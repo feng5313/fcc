@@ -367,6 +367,7 @@ bool compilePS(const char* src, ID3D11PixelShader** out) {
 ID3D11Buffer* s_oscBuf = nullptr;            // StructuredBuffer<float4> 状态
 ID3D11ShaderResourceView* s_oscSrv = nullptr;
 ID3D11UnorderedAccessView* s_oscUav = nullptr;
+ID3D11Buffer* s_oscStaging = nullptr;        // θ回读staging (--debug 探针)
 ID3D11ComputeShader* s_solverCS = nullptr;
 ID3D11Buffer* s_solverCb = nullptr;
 int s_solverGen = -1;                        // shaderMgr 热重载代
@@ -375,6 +376,7 @@ void releaseSolver() {
     SAFE_RELEASE(s_oscSrv);
     SAFE_RELEASE(s_oscUav);
     SAFE_RELEASE(s_oscBuf);
+    SAFE_RELEASE(s_oscStaging);
     SAFE_RELEASE(s_solverCS);
     SAFE_RELEASE(s_solverCb);
     s_solverGen = -1;
@@ -447,6 +449,16 @@ bool ensureSolver() {
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_solverCb))) {
         cliPrint("[sway] ensureSolver FAIL: CreateBuffer solverCb\n"); // #1694 临时诊断
+        releaseSolver();   // 失败整体回滚
+        return false;
+    }
+    // θ回读 staging (--debug 探针: GPU弹簧角位移统计 → 幅度↔风力关联实证)
+    D3D11_BUFFER_DESC sbd = {};
+    sbd.ByteWidth = 2048 * 16;
+    sbd.Usage = D3D11_USAGE_STAGING;
+    sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(g_dx11.device->CreateBuffer(&sbd, nullptr, &s_oscStaging))) {
+        cliPrint("[sway] ensureSolver FAIL: CreateBuffer oscStaging\n");
         releaseSolver();   // 失败整体回滚
         return false;
     }
@@ -1090,6 +1102,50 @@ void frame(const Params& p) {
                      (int)s_entities.size(), (int)s_detect.lines.size(),
                      (int)forestOn, (int)grassOn, cb.r3[0], cb.r3[2],
                      grassFreqHz, s_swayMs);
+        }
+    }
+    // θ回读探针(--debug, 节流1s): GPU弹簧角位移统计 — 幅度↔风力关联实证
+    //   理论: mean|θ| ≈ 0.45×0.06×windAmp×env̄(≈0.8)×gGain (树gGain=1/草=grassDriveGain)
+    {
+        static double s_lastTheta = -1.0;
+        double nowT2 = platformGetTime();
+        if (logDebugEnabled() && s_oscStaging && s_oscBuf &&
+            nowT2 - s_lastTheta >= 1.0) {
+            s_lastTheta = nowT2;
+            g_dx11.context->CopyResource(s_oscStaging, s_oscBuf);
+            D3D11_MAPPED_SUBRESOURCE mt;
+            if (SUCCEEDED(g_dx11.context->Map(s_oscStaging, 0,
+                                              D3D11_MAP_READ, 0, &mt))) {
+                int n = (int)s_entities.size();
+                if (n > 2048) n = 2048;
+                double sumT = 0, maxT = 0; int cntT = 0;
+                double sumG = 0, maxG = 0; int cntG = 0;
+                const uint8_t* base = (const uint8_t*)mt.pData;
+                for (int i = 0; i < n; i++) {
+                    float th;
+                    memcpy(&th, base + (size_t)i * 16, 4);
+                    double a = th < 0 ? -(double)th : (double)th;
+                    if (s_entities[i].isForest) {
+                        sumT += a; cntT++;
+                        if (a > maxT) maxT = a;
+                    } else {
+                        sumG += a; cntG++;
+                        if (a > maxG) maxG = a;
+                    }
+                }
+                g_dx11.context->Unmap(s_oscStaging, 0);
+                if (cntT > 0 || cntG > 0) {
+                    double wa = (double)ampSafe;
+                    double thTree = 0.45 * 0.06 * wa * 0.8;
+                    double thGrass = thTree * (double)g_config.swayGrassDriveGain;
+                    dbgPrint("[摆动θ] windAmp=%.2f tree mean=%.5f max=%.5f "
+                             "(n=%d, 理论ss≈%.5f) grass mean=%.5f max=%.5f "
+                             "(n=%d, 理论ss≈%.5f)\n",
+                             wa, cntT ? sumT / cntT : 0.0, maxT, cntT,
+                             thTree, cntG ? sumG / cntG : 0.0, maxG, cntG,
+                             thGrass);
+                }
+            }
         }
     }
     double swayT0 = platformGetTime();

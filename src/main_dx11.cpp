@@ -1956,6 +1956,10 @@ int main(int argc, char **argv) {
   ap.add_argument("--sway-fb-test")
       .flag()
       .help("FB验收自测（注入树林×3+草地线框→默认显示线框+物理数据→FB 1/4导出temp/fb.jpg，#1694）");
+  ap.add_argument("--sway-fb-test-amp")
+      .help("fb-test 注风幅值覆盖 (0~1; 默认0.55; 双档对比验证幅度↔风力关联)")
+      .scan<'g', float>()
+      .default_value(0.55f);
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -2107,6 +2111,7 @@ int main(int argc, char **argv) {
   // ---- #1694 FB验收自测: 注入树林×3+草地线框(与selftest陆地盒一致) →
   //      默认显示线框+物理数据 → 等识别稳定 → FB 1/4 导出 temp/fb.jpg ----
   bool swayFbTest = ap.is_used("--sway-fb-test");
+  float swayFbTestAmp = ap.get<float>("--sway-fb-test-amp");
 
   // ---- 编辑器fcp动画模式端到端自测: 需要GUI(渲染管线), 主循环驱动 ----
   bool editFcpTest = ap.is_used("--edit-fcp-test");
@@ -5960,7 +5965,7 @@ int main(int argc, char **argv) {
         //   导出序列全静止, 摆动/曲线耦合/连续性无从验收 (01:44 复审实测
         //   fb vs fb_t2 树草区逐位零差)
         if (swayFbTest) {
-          sp.windAmp = 0.55f;
+          sp.windAmp = swayFbTestAmp;
           sp.windDirX = 0.94f;
           sp.windDirY = -0.34f;
           sp.windSpeed = 6.0f;   // 等效风速≥3 → 草频率进入随风段 (#8206)
@@ -5969,7 +5974,8 @@ int main(int argc, char **argv) {
           static bool s_windPrinted = false;   // 帧率失控下限频 (原每帧打)
           if (!s_windPrinted) {
             s_windPrinted = true;
-            cliPrint("v14 fb-test: 注风 amp=0.55 dir=(0.94,-0.34)\n");
+            cliPrint("v14 fb-test: 注风 amp=%.2f dir=(0.94,-0.34)\n",
+                     (double)swayFbTestAmp);
           }
         }
         g_curStageStr = "sway-frame";    // #1694 临时: frame定位

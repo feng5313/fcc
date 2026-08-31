@@ -202,9 +202,13 @@ struct FccConfig {
     float windWavelength = 0.4f;   // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
     float windFrequency = 0.8f;    // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
-    // 树林/草地随风摆动 (#1694 v12) — 识别=形态学几何, 摆动=树草共用弹簧
-    float swayCapTree = 0.010f;        // 树摆动位移上限(UV): 满风顶摆≈37px@4K
-    float swayGrassAmpMult = 3.0f;     // 草摆动幅度上限 = 树上限 × 此倍数
+    // 树林/草地随风摆动 (#1694 v13) — 识别=形态学几何, 摆动=树草共用弹簧
+    // 风主 17:32 反馈修复: v12 位移系数(55/75)比 r29h 链(0.010×55=0.55)大100倍
+    //   → 稳态位移超 cap 6~19倍被硬钳成常数平移 → ①幅度与微风/声浪设置解耦
+    //   ②割裂像素。v13 回归 r29h 数值链: 位移∝windAmp 全程线性(稳态不触cap),
+    //   cap 仅作阵风/惯性瞬态安全钳 (≈满风稳态×2.4 ≈ "上限x1.5"语义)。
+    float swayCapTree = 0.004f;        // 树摆动位移上限(UV): 瞬态钳≈15px@4K; 满风稳态≈6px
+    float swayGrassAmpMult = 3.0f;     // 草摆动幅度上限 = 树上限 × 此倍数 (风主: 草x3)
     float swayGrassFreqMin = 0.5f;     // 草摆动频率下限(Hz); 风速<阈值时固定
     float swayGrassFreqMax = 2.0f;     // 草摆动频率上限(Hz)
     float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin (#8206)
@@ -214,8 +218,8 @@ struct FccConfig {
     float swayGrassWaveHLen = 3.0f;    // 草横向水波: 宽度内波长数 (波长=宽/此值)
     float swayGrassWaveHAmp = 10.0f;   // 草横向水波: 波幅 = 宽 / 此值
     float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
-    float swayTreeBendAmp = 55.0f;     // 树弹簧角→UV位移比例系数
-    float swayGrassBendAmp = 75.0f;    // 草弹簧角→UV位移比例系数
+    float swayTreeBendAmp = 0.55f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈6px@4K)
+    float swayGrassBendAmp = 6.0f;     // 草弹簧角→UV位移系数 (弹簧θ≈0.043×梢长0.03×6≈满风草梢14px@4K)
     // 识别 (sway_recog v13 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
     float recogMinDepth = 0.006f;      // 最小凸起深度 (UV) — 去锚点抖动
     float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶
