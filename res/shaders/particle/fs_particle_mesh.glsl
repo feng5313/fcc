@@ -2756,7 +2756,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float isRedPatch = smoothstep(0.15, 0.35, tc.r - tc.g) * smoothstep(0.40, 0.60, tc.r);
     // #R9n61u: 白底锦鲤背灰带根治 — backF压暗把白底压成灰蓝带(渲染实锤断层灰带,
     // 真Kohaku白底纯白无背腹压暗), 锦鲤backF×0.22弱化(红斑自身已豁免)
-    float koiBackF = backF * ((fsv==1) ? 0.22f : 1.0f) * (1.0-isRedPatch*0.88);
+    // #R9n63: 0.22→0.10 — 渲染实锤0.22残留蓝灰背带仍明显, 真Kohaku侧视背线纯白
+    float koiBackF = backF * ((fsv==1) ? 0.10f : 1.0f) * (1.0-isRedPatch*0.88);
     body=mix(body, body*vec3(0.50,0.58,0.72), koiBackF*0.85);
     // #R9n60y: 红斑直接锁定鲜艳朱红(豁免后剩余压暗源upDot/pbr/waterTint叠加
     // 仍致暗棕, 锁色=Kohaku绯盘恒定鲜艳)
@@ -2824,6 +2825,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         body*=1.18;
         float rootFuse = 1.0-smoothstep(0.0,0.30,vUV.y);
         body = mix(body, vec3(0.38,0.40,0.43), rootFuse*0.55);
+    }
+    // #R9n63: 鲑(fsv2)尾鳍深化 — 渲染实锤叉尾洗白半透明(真鲑尾暗橄榄灰, salmon.jpg),
+    // 尾vSamp取深背色区(0.30起)+中性灰化0.72
+    if(utag<0.5 && fsv==2){
+        body=mix(body, body*vec3(0.80,0.84,0.82), 0.72);
     }
     // #R9n46: 鲸(fsv6)尾叶提亮0.75 — 0.62共享分支在海豚合适但鲸尾叶过暗(渲染图实锤左端黑块)
     if(utag<0.5 && fsv==6) body*=0.75;
@@ -3062,6 +3068,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1709v27: 贴图眼已删除 — v26 mesh眼球(utag6实体几何)取代之; 双眼并存=
     // 鱼身2-3个黑点(vision: "多孔洞/多黑点"), 且贴图眼位置(5.4%L)与mesh眼(10%L)错位
     if(utag>3.5&&utag<4.5){
+     // #R9n63: 吻端截面盖片压暗 — 平截头(mesh headBlunt)端面盖片法线朝前吃满
+     // 平行光=亮白圆盘"纸筒头"(鲑/杂鱼/海豚群渲染实锤); 吻尖12%长度内平滑压暗
+     // ×0.45=吻端阴影(真鱼吻端背光暗), 全物种生效(海豚/鲨吻端本深色无副作用)
+     body *= 1.0 - 0.55*(1.0 - smoothstep(0.0, 0.012, ufrac));
      // #1699R9f: 背缝窄带压暗 — 行波台阶墙面在背脊产生高光棱线(贯穿明暗线),
      // 无粒子内depth test无法几何根治, 着色侧沿背缝(v<0.16)窄带平滑压暗掩盖
      float ridgeD = 1.0 - smoothstep(0.0, 0.30, vUV.y);
@@ -3158,7 +3168,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       vec2 dcE = euvi - vec2(0.5);
       float ddE = length(dcE) * 2.0;
       if(ddE > 0.92) discard;                                              // alpha-test圆外
-      vec3 eyeC = mix(vec3(0.86,0.58,0.20), vec3(0.50,0.30,0.12), smoothstep(0.32,0.88,ddE)); // 琥珀虹膜
+      // #R9n63: 眼色分物种 — 琥珀虹膜对鲤科/鲑真实, 但海豚/鲸/海豚群(fsv5/6/9)
+      // 与鲨(fsv3)真眼=近黑(深灰虹膜仅隐约环), 琥珀金圈=塑料假眼(渲染实锤)
+      bool darkEye = (fsv==3||fsv==5||fsv==6||fsv==9);
+      vec3 irisC = darkEye ? vec3(0.10,0.10,0.12) : vec3(0.86,0.58,0.20);
+      vec3 irisR = darkEye ? vec3(0.22,0.22,0.26) : vec3(0.50,0.30,0.12);
+      vec3 eyeC = mix(irisC, irisR, smoothstep(0.32,0.88,ddE));            // 虹膜(琥珀/深灰)
       eyeC = mix(vec3(0.02,0.02,0.03), eyeC, smoothstep(0.40,0.50,ddE));   // 黑瞳
       eyeC += vec3(0.95)*smoothstep(0.32,0.0,length(dcE-vec2(-0.13,0.13)));// 高光点
       body = eyeC;

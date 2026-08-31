@@ -263,8 +263,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 第二根分离白刺(真侧视只见近侧鳍), 同镜像机制与近侧重合
         bool finPairFar = (muv.x > 2.0 && muv.x < 3.0 && mpos.x < 0.0)
                        || (muv.x > 3.0 && muv.x < 4.0 && mpos.x < 0.0);
+        // #R9n62: 眼镜像删除 — 眼quad凸出体表(|x|0.059>halfW0.047), yaw旋转后
+        // worldZ=localX: 镜像把x<0(近侧worldZ=-0.059朝相机)翻到x>0(远侧+0.059)
+        // =两眼全被身体深度遮挡=眼不可见根因(dbg26品红0像素实锤)。
+        // 深度测试自然正确: 近侧眼worldZ=-0.059<体表-0.047可见/远侧被遮挡
         if(typeHere > 5.5 && typeHere < 6.5 && mpos.x < 0.0
-           && ((muv.x > 5.5 && muv.x < 6.5) || finPairFar))
+           && (finPairFar))
             mpos.x = -mpos.x;
     }
     float size=particleData[base+3];
@@ -1232,6 +1236,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         dyawF = mod(dyawF + 3.14159265, 6.2831853) - 3.14159265;
         float yawHF = yawCurF + dyawF * alignBF;
         float ycaF = cos(yawHF), ysaF = sin(yawHF);
+        // #R9n63: 远侧眼剔除v2 — 眼quad法线局部(±1,0,0), 经yaw(ycaF,ysaF)+camPitch
+        // (cca=cos(camPitchAng)≥0)旋转后z分量=∓ysaF*cca。相机在+Z侧(viewZ=cameraDist
+        // -worldPos.z, FS"N.z<0=背面"同源印证) → z分量<0=背面朝相机=远侧眼。
+        // 游向无关(任意yaw符号都正确) — R9f旧版固定镜像x<0只对一个游向正确, 另一
+        // 游向双眼全翻远侧被身体深度吞没(R9n62删除根因); R9n62的×3外移治标导致
+        // 俯视眼球悬浮头外0.124(4倍眼半径)=#8202"鱼眼和身体脱节"复发。
+        // 远侧眼镜像到近侧对称位置(与近侧眼顶点重合: 同UV同相位零撕裂, R9f已验证
+        // 机制), 法线x同步翻转→与近侧眼完全一致(无背面z-fight)。
+        // |ysaF|<0.05死区: 正面对称视角双眼均在轮廓边缘, 不剔除。
+        if(abs(ysaF) > 0.05 && muv.x > 5.5 && muv.x < 6.5 && ((rp.x > 0.0) == (ysaF > 0.0))){
+            rp.x = -rp.x;
+            rn.x = -rn.x;
+            rnr.x = -rnr.x;
+        }
         float rpx_yF = rp.x*ycaF + rp.z*ysaF;
         float rpz_yF = -rp.x*ysaF + rp.z*ycaF;
         rp = vec3(rpx_yF, rp.y, rpz_yF);
@@ -1284,6 +1302,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float b_z = rbit.y*csa + rbit.z*cca;
         rbit = vec3(rbit.x, b_y, b_z);
     }
+    // #R9n63: 眼quad视图空间深度偏置 — 眼球贴附体表(凸出仅0.0044)后深度差不足以
+    // 稳赢体表z-test(透视深度分辨率0.011@z_view60) → 旋转全部完成后对眼顶点直接
+    // 向相机(+Z)推0.010: 屏幕XY完全不变(persp项0.15%可忽略), 任何yaw/俯仰都无
+    // 轮廓凸起, 深度差0.0044+0.010=0.0144>0.011恒胜体表。实证0.0088量级即可稳定
+    // 赢z-test(k=1.4渲染实锤眼球压体表之上)。
+    if(type==6u && muv.x > 5.5 && muv.x < 6.5) rp.z += 0.010;
     // 炫彩蝶展示模式(uInsectDisplayMode=1): mesh质心居中补偿, 正式飞行(0)不受影响
     // (头向上展平姿态下质心偏上偏右, 实测 mesh偏移 +0.28,+1.33)
     if(uInsectDisplayMode > 0.5 && type == 16u){

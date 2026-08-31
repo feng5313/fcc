@@ -1517,21 +1517,29 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     // #R9n61t: Kohaku绯盘格点化v4 — sin伪随机实锤失效(13:09渲染:
                     // gu0-4×gv0-1的10格sin(127.1×gu+311.7×gv)高度相关几乎全hasPatch
                     // =红斑仍70%+吞全身); v4: Knuth整数散列真随机+斑径格55%+概率40%
+                    // #R9n63: 绯盘大块化v5 — 18:30渲染实锤红斑=沿背线小圆点(直径~9%
+                    // 体长), 真Kohaku=2-4块大绯盘(单块15-30%体长)从背脊延伸到体侧
+                    // ①半径2.2→1.45(斑径×1.5) ②腹向权重(0.66-w)→(0.82-w)绯盘下探
+                    // 体侧 ③Perlin双频扰动±0.08格=有机边缘(非图章正圆) ④hasPatch
+                    // 0.40→0.50(少而大: 10格约5斑, 相邻融合≈3-4大块)
                     float cu = u * 5.0f, cv = w * 2.0f;
                     int gu = (int)cu, gv = (int)cv;
                     float fu = cu - gu, fv = cv - gv;
                     uint32_t hu = ((uint32_t)gu * 73856093u) ^ ((uint32_t)gv * 19349663u);
                     hu = hu * 2654435761u;
                     float h = (float)(hu & 0xFFFFu) / 65535.0f;
-                    float hasPatch = (h > 0.40f) ? 1.0f : 0.0f;
+                    float hasPatch = (h > 0.50f) ? 1.0f : 0.0f;
                     float pcu = 0.25f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;
                     float pcv = 0.40f + 0.25f * (float)((hu >> 16) & 0xFFu) / 255.0f;
                     // #R9n61w: 绯盘不规则化 — 渲染实锤正圆列队(图章感); 椭圆化
                     // (dx÷0.75横长)+斑径随机(0.75-1.25)≈真Kohaku不规则大绯盘
                     float pScale = 0.75f + 0.50f * (float)((hu >> 20) & 0xFFu) / 255.0f;
-                    float dx = (fu - pcu) / 0.75f, dy = fv - pcv;
-                    float blob = hasPatch * clamp01(1.0f - std::sqrt(dx * dx + dy * dy) * 2.2f * pScale);
-                    blob *= clamp01((0.66f - w) * 3.2f + 0.2f) * clamp01((0.98f - u) * 4.0f);
+                    // #R9n63: 边缘有机扰动 — n1低频+n2高频双频位移, 消除几何正圆感
+                    float wobU = (n1 - 0.5f) * 0.10f + (n2 - 0.5f) * 0.05f;
+                    float wobW = (n2 - 0.5f) * 0.10f + (n1 - 0.5f) * 0.05f;
+                    float dx = (fu - pcu + wobU) / 0.75f, dy = fv - pcv + wobW;
+                    float blob = hasPatch * clamp01(1.0f - std::sqrt(dx * dx + dy * dy) * 1.45f * pScale);
+                    blob *= hasPatch * clamp01((0.82f - w) * 2.8f + 0.12f) * clamp01((0.98f - u) * 4.0f);
                     // 边缘描边: blob 0.35~0.75过渡带 → 深柿色缘 (真鲤斑缘深色收边)
                     float blobEdge = smoothstep(clamp01(blob / 0.75f))
                                    * (1.0f - smoothstep(clamp01((blob - 0.75f) / 0.25f)));

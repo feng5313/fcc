@@ -1151,7 +1151,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 34; // v34: #R9n61ap 分界波浪化+侧线减淡+spots减半(黑V箭头锯齿根治) — ⚠️纪律: 贴图配色/图案/槽位布局改动必须递增(否则加载旧atlas cache改动全部无效)
+static const uint32_t CACHE_VERSION = 35; // v35: #R9n63 锦鲤绯盘大块化v5(半径×1.5+腹向下探0.82+Perlin有机边缘+hasPatch0.50少而大; 鳐斑点尝试已回滚 — ray.jpg标准图实锤纯深褐无斑, L3009分支正确) — ⚠️纪律: 贴图配色/图案/槽位布局改动必须递增(否则加载旧atlas cache改动全部无效)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
