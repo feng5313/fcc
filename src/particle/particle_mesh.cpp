@@ -1864,9 +1864,9 @@ ParticleMesh generateFishMesh(int variant) {
         float back1 = spB.eval(1.0f), belly1 = spV.eval(1.0f);
         float zPole = (back1 + belly1) * 0.5f * len;
         float yPole = len + bendUp(1.0f);
-        // #R9n69: 月牙尾18°挥动相姿态 — 纯水平叶侧视=薄边铁丝鞭(旧#R9n66n教训),
-        // 18°下挥侧视弦向轮廓可见+俯视cos18°=0.95月牙保留
-        const float tailTilt = (F.tMode == 1) ? 0.32f : 0.0f;
+        // #R9n69: 月牙尾11°挥动相姿态 — 纯水平叶侧视=薄边铁丝鞭(旧#R9n66n教训),
+        // 11°下挥侧视弦向轮廓可见+俯视cos11°=0.98月牙保留(18°实锤过垂成断尾钩)
+        const float tailTilt = (F.tMode == 1) ? 0.20f : 0.0f;
         const float tcy = cosf(tailTilt), tsy = sinf(tailTilt);
         for (int s = 0; s < 8; s++) {
             float fs = (float)s / 7.0f;
@@ -2046,7 +2046,9 @@ ParticleMesh generateFishMesh(int variant) {
         // 坐标变换后法线随变换修正 — 移到最终变换内统一处理
     }
 
-    // ═══ 坐标变换: y居中 + (x,y,z)→(x,z,-y) 头朝-Z ═══
+    // ═══ 坐标变换: y居中 + (x,y,z)→(x,z,+y) 头朝-Z ═══
+    // #R9n69: 新放样y=t*len(头0尾len)与旧代码(头len尾0)相反 — 变换取+z使头(0)在
+    // -z侧尾(len)在+z侧, 与VS"头=-Z方向前进"约定吻合(旧-x.y翻转公式会让鱼倒游)
     {
         float yMid = 0.0f;
         for (const auto& v : m.vertices) yMid += v.y;
@@ -2056,10 +2058,10 @@ ParticleMesh generateFishMesh(int variant) {
     for (auto& v : m.vertices) {
         float oldY = v.y, oldZ = v.z;
         v.y = oldZ;
-        v.z = -oldY;
+        v.z = oldY;
         float oldNy = v.ny, oldNz = v.nz;
         v.ny = oldNz;
-        v.nz = -oldNy;
+        v.nz = oldNy;
     }
     dbgPrint("[FISH-V2] v=%d verts=%zu tris=%zu\n", variant, m.vertices.size(), m.indices.size() / 3);
     return m;
