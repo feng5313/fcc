@@ -1839,7 +1839,10 @@ ParticleMesh generateFishMesh(int variant) {
             return p.hMax * p.flat * disc * sweep + hProf(t) * p.flat * 0.06f; // #R9n14: 0.30→0.06 体腔隆起窄条环间台阶=盘前缘梳齿锯齿根源(0.96宽vs盘宽仅SN16边1-2边)
         }
         // 宽度峰略后于高度峰 (鱼最宽处在胸鳍后方) → 头部圆润不呈楔形
-        float tw = mixf(t, p.tPeak, 0.18f);
+        // #8202: 头端宽度收口 — 旧tw=mixf(t,tPeak,0.18)在t→0时tw=0.061>0=
+        // 头端截面宽度不减(高清帧实锤海豚/鲸头端"垂直切面柱"), 平切感的宽度
+        // 维度根源! t<0.03-0.18段平滑过渡到t(宽度随高度同步收口), 之后恢复前移
+        float tw = mixf(t, p.tPeak, 0.18f * smooth01(clampF01((t - 0.03f) / 0.15f)));
         return hProf(tw) * p.flat;
     };
 
