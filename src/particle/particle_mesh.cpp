@@ -1801,7 +1801,7 @@ ParticleMesh generateFishMesh(int variant) {
             float xx = P.x, zz = P.z;
             float back0 = spB.eval(0.0f), belly0 = spV.eval(0.0f);
             float back1 = spB.eval(1.0f), belly1 = spV.eval(1.0f);
-            if (j == 0)      { xx = 0.0f; zz = (back0 + belly0) * 0.5f + (back0 - belly0) * 0.5f * 0.30f; } // 吻极点(偏背30%=上唇突出尖吻)
+            if (j == 0)      { xx = 0.0f; zz = (back0 + belly0) * 0.5f + (back0 - belly0) * 0.5f * 0.10f; } // 吻极点(微偏背10%, 0.30实锤鹰喙下弯)
             if (j == NR - 1) { xx = 0.0f; zz = (back1 + belly1) * 0.5f; }        // 尾柄极点
             // 解析法线: n = normalize(dP/dt × dP/dθ) 中心差分
             float eT = 0.004f, eH = 0.05f;
