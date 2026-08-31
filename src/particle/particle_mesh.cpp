@@ -1898,7 +1898,7 @@ ParticleMesh generateFishMesh(int variant) {
         // 辐角: 上叶→凹口→下叶连续 (#1699R6: aTop 0.50+0.25s→0.22+0.14s —
         // 旧37°上翘×upLen1.68=悬空巨剑(vision判决); 新上叶主轴贴近体轴延长线,
         // 尾尖上翘由sin(ang)×ln小角度提供 = 真鲨尾"贴体后伸+尾部上翘")
-        float aTop = (p.tailMode == 2) ? 0.0f : ((variant == 3) ? 0.42f : (0.22f + 0.14f * p.sweepU)); // #R9n59: 鲨0.35→0.42上翘(上叶缩短后需更明显上扬=真大白鲨新月尾尖上勾)
+        float aTop = (p.tailMode == 2) ? 0.0f : ((variant == 3) ? 0.30f : (0.22f + 0.14f * p.sweepU)); // #R9n60t: 鲨0.42→0.30(渲染图实锤尾上叶旗尖上翘过度, 真大白鲨上叶=厚实直叶微翘)
         // #R9n58: 鲨上叶0.05→0.35rad(20°上翘) — 渲染图实锤上叶"等高细长棍"根因=
         // sin(aTop)×lenU≈zRootU巧合等高无渐细; 真大白鲨上叶新月形后伸+上翘渐细
         // #R9n50: 鲨上叶0.13→0.05rad — 渲染图实锤上叶30°上翘弯刀(真大白鲨上叶沿背线后伸)
@@ -2167,7 +2167,7 @@ ParticleMesh generateFishMesh(int variant) {
                     out[1] = y0 + uy * span * fcol - 0.30f * span * g * sinf(p.pecSweep)
                            - 0.20f * span * fcol * fcol
                            - g * span * 0.28f * (0.55f + 0.45f * fcol)
-                           - 0.12f * span * sinf(fcol * 6.0f) * g;
+                           - 0.30f * span * sinf(fcol * 3.5f) * g;
                     // #R9n59b: 弦向camber 0.12→0.35×span(非鳐) — 侧视胸鳍"窄直刀"
                     // 根因=弦向无弯曲(静态帧实锤), 真鲸胸鳍侧视=宽弯月叶(叶宽来自
                     // 弦向曲面投影); 0.35×0.34len=0.12len弯深
