@@ -623,7 +623,7 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
                 crown.u.push_back(peakU + rx * cosf(a));
                 crown.v.push_back(peakV + b + b * sinf(a));
             }
-            polylineToBez(crown);
+            polylineToBez(crown, true);   // 保形: 无过冲穿插邻冠 #8238
         }
         E.cx = midU;
         E.cy = 0.5f * (crownV + botV);
