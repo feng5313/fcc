@@ -2479,7 +2479,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复审) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/身体17环×12边加密/退化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 104; // v104: #R9n60j/k海豚吻端0.015+额隆+颈凹骨架+尾鳍根弦前伸+鳍根贴体+背鳍三角(第九波后忘递增→cache命中旧骨架=雪茄体形渲染实锤)
+static const uint32_t MESH_CACHE_VERSION = 105; // v105: #R9n60 鲸头宽大化0.060/0.082/0.092+体宽0.095系列+海豚额隆0.052/0.064/0.056+鲨根锚1.4+尾鳍螺距17辐+rootFwd根弦+浅埋0.03+鳍根贴体0.9+背鳍三角+眼位0.40+dome per-species — ⚠️纪律: 每次mesh改动必须递增(cache命中即return不实时生成)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
