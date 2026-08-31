@@ -1513,7 +1513,9 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 // #1699R5(vision): 旧阈0.56/宽0.20=斑块边界糊成渐变(vision"像廉价红白渐变")
                 // → 阈0.515/宽0.075 边界锐利成真绯盘; 边缘带深色描边(锦鲤绯盘黑缘moyo)
                 float blob = clamp01((pn - 0.515f) / 0.075f);
-                blob *= clamp01(w * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
+                // #R9n60w: 红斑集中背部 — 渲染实锤红斑反了(腹部红多, 真Kohaku绯盘
+                // 在背脊两侧, 腹部白): w翻转0.1-1.0权重
+                blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
                 if (variant == 1) {       // 锦鲤红斑
                     // 边缘描边: blob 0.35~0.75过渡带 → 深柿色缘 (真鲤斑缘深色收边)
                     float blobEdge = smoothstep(clamp01(blob / 0.75f))
