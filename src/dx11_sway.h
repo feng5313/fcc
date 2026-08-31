@@ -46,20 +46,9 @@ bool recogValid();
 /// 每帧渲染 (main_dx11 在 ripples 之后调用)
 void frame(const Params& p);
 
-/// 线框层叠加: 识别出的树林/草地物理数据曲线 (#1694 风主指示)
-///   树冠深绿封闭轮廓/树干橙/柳枝亮黄绿/草叶浅绿; 坐标系与线框 anchors 一致
-void drawPhysicsCurvesOverlay(struct ImDrawList* dl, float centerX,
-                              float centerY, float dispW, float dispH,
-                              float rotationDeg);
-
-/// 物理数据贝塞尔段 (CPU 导出用 — 风主#1694: fb-test 导出图必须可见
-///   树/草物理数据; drawPhysicsCurvesOverlay 屏显已停用, 导出走此接口)
-///   坐标=图片 UV; rgb=按 CurveKind 预着色 (树干黄/树冠草绿)
-struct PhysCurveSeg {
-    float x0, y0, cx1, cy1, cx2, cy2, x1, y1;
-    unsigned char r, g, b;
-};
-bool getPhysicsCurves(std::vector<PhysCurveSeg>& out);
+/// (历史) 物理数据叠加显示接口已删除 — #8249 风主最新指令: 去除树林/草地
+///   物理数据的显示 (drawPhysicsCurvesOverlay/getPhysicsCurves/PhysCurveSeg
+///   全删)。识别数据管线保留: 摆动实体/茎线/JSON·叠加图审计导出同源不动。
 
 /// 立即释放资源 (程序退出)
 void shutdown();

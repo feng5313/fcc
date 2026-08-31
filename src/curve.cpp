@@ -1,7 +1,6 @@
 ﻿#include "curve.h"
 #include "clipper2/clipper.h" // #1702: 澶氳竟褰㈠竷灏旇繍绠?绾挎鍚堝苟/鍘婚噸)
 #include "config.h"
-#include "dx11_sway.h" // #1694: 鐗╃悊鏁版嵁鏇茬嚎鍙犲姞鏄剧ず (drawPhysicsCurvesOverlay)
 #include "file_write_guard.h"
 #include "image_list.h" // #7965: ImageList::isMusicFile (闊充箰妯″紡鍒ゅ畾, 鐙珛浜巊_viewer.isMusic鏃跺簭)
 #include "image_meta.h"
@@ -4765,12 +4764,6 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     }
   }
 
-#ifdef FCC_USE_DX11
-  // #1694: 鏍戞灄/鑽夊湴璇嗗埆鍑虹殑鐗╃悊鏁版嵁鏇茬嚎鍙犲姞鏄剧ず (椋庝富鎸囩ず:
-  //   鏄剧ず绾挎鏃跺悓鏃舵樉绀鸿瘑鍒嚭鐨?鏍戝啝杞粨/鏍戝共/鏌虫灊/鑽夊彾 鐗╃悊鏁版嵁)
-  dx11sway::drawPhysicsCurvesOverlay(dl, centerX, centerY, dispW, dispH,
-                                     rotationDeg);
-#endif
 }
 
 bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,

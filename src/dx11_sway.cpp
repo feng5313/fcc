@@ -2,16 +2,17 @@
 // dx11_sway.cpp — #1694 树林/草地 随风摆动 v12 (DX11 纯GPU后处理)
 //
 // 风主 #8000 重构:
-//   - 识别 = 纯 CPU 形态学几何 (sway_recog_gpu v12): 上部凸起 → 三角/椭圆
-//     树冠+中线树干; 草: 三角丛/半椭圆丛/窄条叶。旧 GPU CS 识别管线
-//     (cs_recog_a/b.hlsl, 2687行) 已完全删除。
+//   - 识别 = 纯 CPU 形态学几何 (sway_recog_gpu): 上部凸起 → 椭圆树冠
+//     (#8249 全椭圆)+中线树干; 草: 三角丛/半椭圆丛/窄条叶。旧 GPU CS 识别
+//     管线 (cs_recog_a/b.hlsl, 2687行) 已完全删除。
 //   - 草的摆动完全复用树的摆动代码 (同一 csSwaySolver 弹簧积分器); 旧草叶
 //     曲线场摆动 (bladeTheta/csBakeNearest/近链场/θ表) 已完全删除。
 //   - 树: 幅度上限 CAP_T, 幅度随风力 (微风+声浪叠加), 频率固定;
 //     草: 幅度上限 3×CAP_T, 幅度+频率随风力 (0.5~2Hz) + 纵向弯曲 +
 //     横向水波伸缩 (ps_sway.hlsl v12)。
-//   - 物理数据显示: 树=1黄贝塞尔树干+1绿树冠; 草丛=1绿三角/半椭圆;
-//     草叶=1绿贝塞尔; 线框外无物理数据。
+//   - 物理数据【仅数据不显示】(#8249 风主最新指令: 去除树林/草地物理数据
+//     的显示 — drawPhysicsCurvesOverlay/getPhysicsCurves/fb导出绘制全删;
+//     识别数据管线保留: 摆动实体/茎线/JSON·叠加图审计导出同源不动)。
 //
 // 坐标约定 (与 dx11_ripples 同一空间): mask = 图片 UV [0,1]²
 // ============================================================================
@@ -881,74 +882,6 @@ int precompileShaders() {
     return precompileShadersImpl();
 }
 
-// ============================================================================
-// 物理数据叠加显示 (风主 #8000 显示方式):
-//   每棵树 = 1条树干纯黄色贝塞尔曲线 + 1条纯绿色树冠 (三角形/椭圆形)
-//   每片草丛 = 1条纯绿色三角形/半椭圆线框
-//   每片草叶/草茎 = 1条纯绿色贝塞尔曲线
-//   线框外无物理数据。物理数据 (bez) 与摆动同源。
-// ============================================================================
-void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
-                              float dispW, float dispH, float rotationDeg) {
-    // 风主#1694(03:35 最新指令): 显示线框时必须显示树/草物理数据!
-    //   (推翻此前"停画物理数据线"指令 — 物理数据=树干黄/树冠·草丛·草叶绿)
-    if (!dl || !s_detect.valid || s_detect.curves.empty()) return;
-    const float rad = rotationDeg * 3.14159265f / 180.0f;
-    const float rc = cosf(rad), rs = sinf(rad);
-    auto toScreen = [&](float u, float v) {
-        float lx = (u - 0.5f) * dispW, ly = (v - 0.5f) * dispH;
-        return ImVec2(centerX + rc * lx - rs * ly, centerY + rs * lx + rc * ly);
-    };
-    const float lw = (std::max)(1.5f, dispW / 1600.0f);
-    // 顶点预算: ImGui 单 DrawCmd 65535 顶点 (#1706 命令分裂丢图元)
-    //   v12 曲线密度: 实体×(16子段×bez段) ≤ 4K 点, 安全
-    constexpr int kMaxCurvesDraw = 4096;
-    constexpr int kVertexBudget = 62000;
-    int vertexUsed = 0;
-    static std::vector<ImVec2> s_pts;             // 复用缓冲 (单渲染线程)
-    int drawn = 0;
-    auto bezP = [](float p0, float p1, float p2, float p3, float t) {
-        float u = 1.0f - t;
-        return u * u * u * p0 + 3.0f * u * u * t * p1 +
-               3.0f * u * t * t * p2 + t * t * t * p3;
-    };
-    for (const auto& C : s_detect.curves) {
-        if (drawn >= kMaxCurvesDraw || vertexUsed >= kVertexBudget) break;
-        if (C.bez.empty()) continue;
-        s_pts.clear();
-        // 物理数据曲线 = 静态叠加 (风主 #8238: 每帧疯狂晃动的绿色线条 =
-        //   狗屎 — 摆动由 ps_sway 像素位移承担, 物理数据保持静止参考)
-        for (const auto& B : C.bez) {
-            for (int k = (s_pts.empty() ? 1 : 0); k <= 8; k++) {
-                float t = (float)k / 8.0f;
-                float u = bezP(B.x0, B.cx1, B.cx2, B.x1, t);
-                float v = bezP(B.y0, B.cy1, B.cy2, B.y1, t);
-                // 物理数据不越出图片范围 (letterbox 黑边禁显示 #8235)
-                u = (std::max)(0.0f, (std::min)(1.0f, u));
-                v = (std::max)(0.0f, (std::min)(1.0f, v));
-                s_pts.push_back(toScreen(u, v));
-            }
-        }
-        if (s_pts.size() < 2) continue;
-        ImU32 col;
-        // 风主验收色标: 树干=纯黄; 树冠/草丛/草叶=纯绿
-        if (C.kind == swayrecog::CK_Trunk)
-            col = IM_COL32(255, 255, 0, 235);
-        else
-            col = IM_COL32(0, 255, 0, 225);
-        // 草叶形加粗 1.35x (盖过 overlay 线框 2.0px, 物理数据清晰可见
-        //   #8238: 线太细=亚像素不可见='没有物理数据')
-        float lwC = (!C.isForest && (C.kind == swayrecog::CK_Tuft ||
-                                     C.kind == swayrecog::CK_Blade))
-                        ? lw * 1.35f
-                        : lw;
-        dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
-                        C.closed ? ImDrawFlags_Closed : 0, lwC);
-        vertexUsed += (int)s_pts.size() * 2;
-        drawn++;
-    }
-}
-
 bool shouldRun() {
     // #7822: 特效级别=无 — 摆动全禁
     if (aq::effectsDisabled()) return false;
@@ -956,29 +889,6 @@ bool shouldRun() {
     if (!g_config.sbEnabled) return false;
     if (!g_dx11.device) return false;
     return hasWindSwayCurves();
-}
-
-bool getPhysicsCurves(std::vector<PhysCurveSeg>& out) {
-    out.clear();
-    if (!s_detect.valid) return false;
-    out.reserve(s_detect.curves.size() * 4);
-    for (const auto& C : s_detect.curves) {
-        for (const auto& B : C.bez) {
-            PhysCurveSeg s;
-            s.x0 = B.x0; s.y0 = B.y0;
-            s.cx1 = B.cx1; s.cy1 = B.cy1;
-            s.cx2 = B.cx2; s.cy2 = B.cy2;
-            s.x1 = B.x1; s.y1 = B.y1;
-            // 风主 #1694 线框模式配色: 树干纯黄, 树冠/草丛/草叶纯绿
-            if (C.kind == swayrecog::CK_Trunk) {
-                s.r = 255; s.g = 255; s.b = 0;
-            } else {
-                s.r = 0; s.g = 255; s.b = 0;
-            }
-            out.push_back(s);
-        }
-    }
-    return !out.empty();
 }
 
 bool recogValid() {

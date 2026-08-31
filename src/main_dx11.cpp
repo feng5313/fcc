@@ -1955,7 +1955,7 @@ int main(int argc, char **argv) {
       .help("树林线框拖动压力自测（自动注入Forest线框+300帧模拟控制点拖动，#1694）");
   ap.add_argument("--sway-fb-test")
       .flag()
-      .help("FB验收自测（注入树林×3+草地线框→默认显示线框+物理数据→FB 1/4导出temp/fb.jpg，#1694）");
+      .help("FB验收自测（注入树林×3+草地线框→默认显示线框→FB 1/4导出temp/fb.jpg，#1694; #8249物理数据显示已去除）");
   ap.add_argument("--sway-fb-test-amp")
       .help("fb-test 注风幅值覆盖 (0~1; 默认0.55; 双档对比验证幅度↔风力关联)")
       .scan<'g', float>()
@@ -2109,7 +2109,7 @@ int main(int argc, char **argv) {
   bool swayDragStress = ap.is_used("--sway-drag-stress");
 
   // ---- #1694 FB验收自测: 注入树林×3+草地线框(与selftest陆地盒一致) →
-  //      默认显示线框+物理数据 → 等识别稳定 → FB 1/4 导出 temp/fb.jpg ----
+  //      默认显示线框 (物理数据显示已去除 #8249) → 等识别稳定 → FB 1/4 导出 temp/fb.jpg ----
   bool swayFbTest = ap.is_used("--sway-fb-test");
   float swayFbTestAmp = ap.get<float>("--sway-fb-test-amp");
 
@@ -4995,7 +4995,7 @@ int main(int argc, char **argv) {
         }
       }
       // ---- #1694 FB验收自测: 注入 树林×3+草地 线框 (与 --sway-recog-selftest
-      //      陆地盒一致) → 默认显示线框+物理数据 → 等识别稳定 → FB 1/4
+      //      陆地盒一致) → 默认显示线框 (物理数据显示已去除 #8249) → 等识别稳定 → FB 1/4
       //      导出 temp/fb.jpg (风主多模态验收) ----
       static bool s_fbDumpNow = false;
       static int s_fbDumpIdx = 0;        // r29d: 0=第1拍(fb_t1) 1=第2拍(fb_t2)
@@ -6718,8 +6718,8 @@ editorSkipRender:
             d[2] = (uint8_t)(s0 / 16);
             d[3] = 255;
           }
-        // ── #1694 风主: 导出图必须可见 树/草物理数据 + 用户线框 ──
-        //   (屏显叠加已停用/1px线1/4缩放不可见 → CPU 2px粗线直绘导出图)
+        // ── 用户线框直绘导出图 (森林=橙/草地=青; #8249 风主最新指令:
+        //   物理数据显示已去除 — 导出图只画线框, 不画物理数据) ──
         {
           auto px = [&](float u, float v, float& ox, float& oy) {
             float lx = (u - 0.5f) * g_viewer.baseW * g_viewer.scale;
@@ -6781,31 +6781,9 @@ editorSkipRender:
               polyUV(wpts, isF ? 255 : 80, isF ? 150 : 200, isF ? 0 : 255);
             }
           }
-          // 物理数据贝塞尔 (树干黄 / 树冠·草丛·草叶绿)
-          {
-            std::vector<dx11sway::PhysCurveSeg> segs;
-            if (dx11sway::getPhysicsCurves(segs)) {
-              auto bezP = [](float p0, float p1, float p2, float p3, float t) {
-                float u = 1.0f - t;
-                return u * u * u * p0 + 3.0f * u * u * t * p1 +
-                       3.0f * u * t * t * p2 + t * t * t * p3;
-              };
-              float ax, ay, bx2, by2;
-              for (const auto& S : segs) {
-                px(S.x0, S.y0, ax, ay);
-                for (int k = 1; k <= 8; k++) {
-                  float t = (float)k / 8.0f;
-                  float uu = (std::max)(0.0f, (std::min)(
-                      1.0f, bezP(S.x0, S.cx1, S.cx2, S.x1, t)));
-                  float vv = (std::max)(0.0f, (std::min)(
-                      1.0f, bezP(S.y0, S.cy1, S.cy2, S.y1, t)));
-                  px(uu, vv, bx2, by2);
-                  line2(ax, ay, bx2, by2, S.r, S.g, S.b);
-                  ax = bx2; ay = by2;
-                }
-              }
-            }
-          }
+          // (#8249 风主最新指令: 去除树林/草地物理数据的显示 — fb 导出图
+          //  不再绘制物理数据贝塞尔 (树干黄/树冠草丛绿); 仅保留用户线框。
+          //  getPhysicsCurves/PhysCurveSeg 接口已删)
         }
         if (stbi_write_jpg("temp\\fb.jpg", dw, dh, 4, out.data(), 90))
           cliPrint("sway-fb-test: FB %dx%d -> 1/4 %dx%d 已导出 temp\\fb.jpg\n"
