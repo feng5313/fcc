@@ -5912,34 +5912,53 @@ int main(int argc, char **argv) {
           bool hasWind = false;
           float gustNorm = 0.0f;
           {
-            // 1) 微风 (breeze): 力已被 forceFactor 缩放到 ~1e-4N, 力的tanh归一
-            // 会让 windAmp≈0.002 → 摆幅≈0.02px 完全不可见 (实测).
-            // 改用包络归一: |力| / 满量程(1N·forceFactor) → 档位线性可视.
-            float bx = getBreezeForceX(), by = getBreezeForceY();
-            // 摆动专用微风幅度平滑 (风主 #1694: 树/草摆动不应应用微风
-            //   "持续时间"参数 — 发生器 sin(πt)渐进渐消包络+随机间隔使
-            //   摆幅阵发性忽大忽小; 幅度标量 τ=2.5s 长低通剥离阵发节奏,
-            //   只保留风力档位量级; 方向取即时归一并保持上次值, 交由
-            //   sway 内部风向旋转低通进一步平滑)
-            static float s_breezeMagSm = 0.0f;
-            static float s_breezeDx = 0.0f, s_breezeDy = -1.0f;
-            static double s_breezeLst = 0.0;
+            // 1) sway 专用微风发生器 (v31 #1694: 树"出图摆几下就停"实测
+            //   根因 — 旧链 getBreezeForce 的发生器 tick 挂在柔体物理步进
+            //   updateSoftBody 里, 柔体门控 GPU 积压 >150ms 时 0 步跳过 →
+            //   微风停发 → windAmp 衰减 → 树 θ 自由衰减 3s 停; sway 每帧
+            //   跑, 自带发生器不断供) + 风主指令: 摆动不应用微风"持续时间/
+            //   间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机游走 + 1s
+            //   平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由内部旋转
+            //   低通; windEnabled=false → 目标归 0 平滑停风
+            static float s_bzAmpSm = 0.0f;
+            static float s_bzAmpTgt = 0.0f;
+            static float s_bzDx = 0.94f, s_bzDy = -0.34f;
+            static double s_bzLst = 0.0, s_bzWalk = 0.0;
             double bNowT = platformGetTime();
-            float bDt = (s_breezeLst > 0.0)
-                            ? (float)(bNowT - s_breezeLst)
-                            : 0.016f;
-            s_breezeLst = bNowT;
+            float bDt = (s_bzLst > 0.0) ? (float)(bNowT - s_bzLst) : 0.016f;
+            s_bzLst = bNowT;
             if (bDt < 0.0f) bDt = 0.0f;
             if (bDt > 0.1f) bDt = 0.1f;
-            float bMagInst = sqrtf(bx * bx + by * by);
-            s_breezeMagSm +=
-                (bMagInst - s_breezeMagSm) *
-                (1.0f - expf(-bDt / 2.5f));
-            if (bMagInst > 1e-9f) {
-              s_breezeDx = bx / bMagInst;
-              s_breezeDy = by / bMagInst;
+            if (bNowT - s_bzWalk >= 2.0) {
+              s_bzWalk = bNowT;
+              if (g_config.windEnabled) {
+                float lo = (std::min)(g_config.windForceMin,
+                                      g_config.windForceMax);
+                float hi = (std::max)(g_config.windForceMin,
+                                      g_config.windForceMax);
+                s_bzAmpTgt = (lo + (hi - lo) *
+                                       ((float)rand() / (float)RAND_MAX)) *
+                             g_config.forceFactor;
+                if (g_config.windDirection < 0.0f) {
+                  float ang = (float)rand() / (float)RAND_MAX *
+                              6.2831853f;
+                  s_bzDx = sinf(ang);
+                  s_bzDy = cosf(ang);
+                } else {
+                  float ang = g_config.windDirection * 3.14159265f /
+                              180.0f;
+                  s_bzDx = sinf(ang);
+                  s_bzDy = -cosf(ang);
+                }
+              } else {
+                s_bzAmpTgt = 0.0f;                 // 微风关 → 平滑停风
+              }
             }
-            float bMag = s_breezeMagSm;
+            s_bzAmpSm += (s_bzAmpTgt - s_bzAmpSm) *
+                         (1.0f - expf(-bDt / 1.0f));
+            float bx = s_bzDx * s_bzAmpSm;
+            float by = s_bzDy * s_bzAmpSm;
+            float bMagInst = s_bzAmpSm;            // 已平滑, 无需再低通
             // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
             float ax = getDirectWindForceX() + getClothWindForceX();
             float ay = getDirectWindForceY() + getClothWindForceY();
@@ -5949,17 +5968,17 @@ int main(int argc, char **argv) {
             //   全丢; 固定量程后 bNorm=用户档位幅度 ∈[0,1] 线性可视)
             float bMax = 1.0f * g_config.forceFactor;
             float bNorm = (bMax > 1e-9f)
-                              ? (std::min)(bMag / bMax, 1.0f)
-                              : (bMag > 1e-7f ? 1.0f : 0.0f);
+                              ? (std::min)(bMagInst / bMax, 1.0f)
+                              : (bMagInst > 1e-7f ? 1.0f : 0.0f);
             // 可见性底线 (风主 #1694: 线性归一后小档位摆幅按比例小到不可
             //   见 "树林看不出摆动"; 而 0.01 与 1 档又必须有差别) —
             //   40% 底线 + 60% 线性段: 0.01档≈41% 满摆(4K顶摆≈2.4px 可见),
             //   1档=100%(≈6px), 档位间摆幅差 2.5 倍单调可辨
             if (bNorm > 1e-4f)
                 bNorm = (std::min)(0.40f + 0.60f * bNorm, 1.0f);
-            if (bNorm > 1e-4f && bMag > 1e-9f) {
-              wx += s_breezeDx * bNorm * 6.0f;     // 微风满档 ≈ 6m/s 等效
-              wy += s_breezeDy * bNorm * 6.0f;
+            if (bNorm > 1e-4f && bMagInst > 1e-9f) {
+              wx += s_bzDx * bNorm * 6.0f;         // 微风满档 ≈ 6m/s 等效
+              wy += s_bzDy * bNorm * 6.0f;
               hasWind = true;
             }
             effTurb = (std::max)(effTurb, 0.35f * bNorm);
