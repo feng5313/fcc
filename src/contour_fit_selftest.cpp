@@ -864,7 +864,8 @@ int contourFitSelftestMain(const std::string& workDir) {
                 fprintf(stderr, "[T9] %s %s render start\n", ci.tag, c.name);
                 fflush(stderr);
                 std::string cname(c.name);
-                if (cname == "def" || cname == "hue50" || cname == "hsvMix") {
+                if (cname == "def" || cname == "hue50" || cname == "hsvMix" ||
+                    cname == "tol64hue" || cname == "tol64hsv") {
                     char fp[512];
                     snprintf(fp, sizeof(fp), "%s/%s_fit_%s",
                              outDir.c_str(), ci.tag, c.name);
