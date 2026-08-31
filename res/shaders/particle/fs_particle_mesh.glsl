@@ -2639,585 +2639,99 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
   if(vType==6u){
+    // ═══ 鱼群 #1699R9n69 FS完全重写(风主钦定) ═══
+    // 架构: 贴图承载全部颜色(标准图真值配色/鳃裂/嘴线/眼 全预生成进atlas #8217/#8233)
+    //       FS只做物理光照(pbrShadeMesh物种表) + fresnel湿滑 + 自定义色 + 水下变暗
+    // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) 鳍带A[0.875,0.94] 尾/背/臀
+    //           鳍带B[0.945,1] 胸/腹
     int fsv=clamp(vTexIdx-62,0,9);
-    // #R9n45: 软件背面剔除 — 鱼mesh双面渲染无粒子内depth test, 俯视时背/腹面片
-    // 投影重叠区被绘制顺序撕裂(像素PCA实锤: 正俯视G=10314/R=8639背腹各半, 上绿
-    // 下红)。真实遮挡语义: 法线背离视线的表面被朝相机的表面遮挡 → discard。
-    // ⚠判定必须用vNormalTrueVS(盘面钳制前快照): vNormalVS被VS"盘面法线恒定+Y"
-    // 钳制成统一值(dbg30纯蓝实锤), 腹片伪装背片=剔除失效。
-    // 薄鳍/鞭尾板法线垂直视线(dot≈0)不受影响; 0.02阈值抗行波法线抖动
-    // #R9n59: 鳍片双面豁免 — 鲨鱼俯视远侧胸鳍/鲸胸鳍远片被背面剔除discard后只剩
-    // 边缘线=白色细刺(渲染图实锤); 鳍片(u<3.5: 0尾/1背/2胸/3腹)是单层薄板无
-    // 背腹两面重叠, 不存在剔除要治的撕裂问题 → 双面渲染, 颜色由双面法线
-    // faceforward(VS已有)+NdotL自然处理
-    // #R9n66o(#8234碎片根治): 软件背面剔除删除 — 鱼pass已有硬件z-test+写深度
-    // (#8202: glClear+LEQUAL+depthMask TRUE, particle_system_opengl.cpp L3016-3028),
-    // 像素级遮挡由硬件深度保证; 软件剔除dot(N,z)<-0.02判据实锤误杀尾叶下反面片
-    // (俯视62°时叶带后缘法线偏下被discard=尾叶碎裂残片)。双面薄鳍(utag<3.5)继续
-    // 双面渲染, faceforward光照自然处理正反面。
-    // float utCull = floor(vUV.x + 1e-3);
-    // bool finDblSide = (utCull < 3.5) || (utCull > 5.5 && utCull < 6.5);
-    // if(!finDblSide && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
-    // #1699R6 DEBUG25: 链路验证纯品红 (21撞全局块deathFade→白伪影, 改25)
     if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
-    // #1699R9e DEBUG28: NdotL光照灰度 (隔离法线/光照 vs 贴图/spec的板片锯齿)
     if(uDebugMode==28){
         vec3 N28=normalize(vNormalVS);
         float d28=clamp(dot(N28, fsLightDir()),0.0,1.0);
         fragColor=vec4(vec3(d28),1.0); return;
     }
-    // #1699R9e DEBUG30: 法线可视化 (N×0.5+0.5 RGB直接输出 — 看法线单元化)
     if(uDebugMode==30){
         vec3 N30=normalize(vNormalVS)*0.5+0.5;
         fragColor=vec4(N30,1.0); return;
     }
-    // #R9n45 DEBUG32: 背面剔除dot值可视化 (dot(N,视线)灰度: 白=朝相机保留/黑=背离discard)
     if(uDebugMode==32){
         float d32=dot(normalize(vNormalVS), vec3(0.0,0.0,1.0));
         fragColor=vec4(vec3(clamp(d32*0.5+0.5,0.0,1.0)),1.0); return;
     }
     int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
-    float utag=floor(vUV.x+1e-3);       // UV分区: 0尾鳍 1背鳍 2胸鳍 3腹/二背/臀 4身体
-    // #1699R6 DEBUG26: 分区色码 — 尾黄/背红/胸绿/腹蓝/身白/二背臀灰/眼黑
-    // 叠加视图系法线y符号: 法线朝上=全亮, 朝下=暗 → 定位上下翻转发生在哪一层
+    float utag=floor(vUV.x+1e-3);       // 0尾 1背 2胸 3二背/臀/腹 4身体
     if(uDebugMode==26 || uDebugMode==27){
-      // #R9n62: 眼单独品红(原黑与背景混同无法定位) — 品红=眼quad已光栅化
       vec3 dc = (utag<0.5)?vec3(1.0,1.0,0.0):
                 (utag<1.5)?vec3(1.0,0.0,0.0):
                 (utag<2.5)?vec3(0.0,1.0,0.0):
                 (utag<3.5)?vec3(0.0,0.0,1.0):
-                (utag<4.5)?vec3(1.0,1.0,1.0):
-                (utag>5.5&&utag<6.5)?vec3(1.0,0.0,1.0):
-                (utag<5.5)?vec3(0.5,0.5,0.5):vec3(0.0,0.0,0.0);
-      float nyS = (vLocalPos.y > 0.0) ? 1.0 : 0.35; // 世界系y符号: 上=亮 下=暗
+                (utag<4.5)?vec3(1.0,1.0,1.0):vec3(0.5,0.5,0.5);
+      float nyS = (vLocalPos.y > 0.0) ? 1.0 : 0.35;
       fragColor=vec4(dc*nyS,1.0); return;
     }
+    bool isBodyU = (utag>3.5&&utag<4.5);
+    bool finBandB = false;               // 胸/腹鳍→B带
+    if(utag>1.5&&utag<2.5) finBandB = true;
+    if(utag>3.4&&utag<3.5&&ufrac>0.64) finBandB = true;   // 腹鳍(u 3.66-3.94)
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
-     // #1699R9f4: 背鳍/胸鳍(utag1/2)贴图v压缩到背色区 — 真鲨/海豚鳍背面=深灰
-     // 旧全v采样把白色腹区带进鳍面=刺眼白鳍/白刺; 腹鳍/臀鳍(3.x)保持腹白缘
-     float vSamp = clamp(vUV.y,0.02,0.98);
-     if(utag>0.5&&utag<3.0) vSamp = 0.02 + vSamp*0.30;   // #R9f5 0.45→0.30 深背色主导
-     // #1699R9h3: 尾鳍贴图v压缩 — 竖尾鲨可见区(根部被尾柄挡,可见=中后段)
-     // 采样中后段偏白=白塑料尾; #R9h6 0.55→0.40 更深背色
-     // #R9n61ab: 鲸豚尾utag0 0.40→0.75大幅放宽+灰化加强(渲染实锤尾镰深蓝扎眼,
-     // 贴图深背蓝主导; 真海豚尾叶=体侧同灰)
-     // #R9n66z(#8234尾白线根治): 鲸豚尾叶vSamp取背色带0.02-0.35 — 旧0.55-0.90
-     // 采样腹部白色带=侧视尾叶白色细线(dbg31贴图直出实锤); 真海豚尾叶背面=体背灰
-     if(utag<0.5) vSamp = ((fsv==5||fsv==6||fsv==9)?0.02f:0.40f) + vSamp*0.33f;
-     vec2 uvi=vec2(ufrac, vSamp);
-     // #1699R9e(DEBUG29贴图直出实锤): atlas槽位边界黑色分隔texel被采样 —
-     // 背脊(v=0)黑虚线+头部(u=0)竖黑槽 → 槽位UV内缩5%避开边界暗带
+     float vSamp;
+     if(isBodyU)          vSamp = clamp(vUV.y,0.0,1.0)*0.85;                    // 身体区
+     else if(finBandB)    vSamp = 0.945 + clamp(vUV.y,0.0,1.0)*0.050;           // 鳍带B
+     else                 vSamp = 0.875 + clamp(vUV.y,0.0,1.0)*0.065;           // 鳍带A
+     vec2 uvi=vec2(clamp(ufrac,0.004,0.996), clamp(vSamp,0.004,0.996));
      vec2 faSz = fa.zw - fa.xy;
-     uv = mix(fa.xy + faSz*0.05, fa.zw - faSz*0.05, uvi);
+     uv = mix(fa.xy + faSz*0.004, fa.zw - faSz*0.004, uvi);
     }
     vec4 tc=texture(uTextureAtlas,uv);
-    if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; } // 身体: 灰度=贴图alpha
-    // #1699R9h7: DEBUG31 真·贴图直出 (旧dbg29无FS分支=假直出; 31=tc采样后立即输出)
+    if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; }
     if(uDebugMode==31){ fragColor=vec4(tc.rgb,1.0); return; }
+    // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
+    if(isBodyU && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
     float NdL=clamp(vLight,0.0,1.0);
-    // === countershading 背深腹白 (#1699R5 vision: 侧影只见截面腰色→鲨/豚"通体灰白",
-    //     贴图v背腹渐变在侧视投影下不可见) — 法线y直接驱动分色, 任何视角保证真实结构 ===
-    // #1699R6: ny双面校正 — mesh软法线绕序朝内会把背腹对调(vision: 鲸白背深腹)
-    // #1699R9e(鲨背脊黑齿排实锤): fdNf=dFdx(vLocalPos)对行波位移敏感→ny逐像素
-    // 交替翻转=backF/bellyF交替=背脊黑色齿排。与pbr分支同修: N.z<0视线判定
-    // #1699R9f(鲨/豚通体灰白根治): 身体区改贴图截面角vUV.y驱动(0背缝→1腹缝)!
-    // 旧视图系ny在侧视腰面≈0→backF/bellyF双双失效=全屏腰色灰白(白塑料感根因);
-    // vUV.y是mesh圆柱截面角, 几何稳定不受视图旋转/行波噪声影响。鳍区vUV.y=弦向
-    // 保持ny驱动(鳍贴图v∈[0,1]已天然含背腹渐变=鲨尾上深下浅)
-    float ny=vNormalVS.y;               // 渲染系Y=背(上)
-    {
-        if (normalize(vNormalVS).z < 0.0) ny = -ny;
-    }
-    bool isBodyU = (utag>3.5&&utag<4.5);
-    float vvB = clamp(vUV.y, 0.0, 1.0);
-    // #1699R9h: 背腹范围强化 — backF 0.45→0.55(背色占过半), bellyF 收0.70-0.97
-    float backF  = isBodyU ? (1.0-smoothstep(0.02,0.55,vvB)) : smoothstep(0.05,0.60,ny);
-    float bellyF = isBodyU ? smoothstep(0.70,0.97,vvB)       : smoothstep(-0.05,-0.60,ny);
-    // #1699R9h(白鳍根因): 鳍区禁用belly提亮! — 下垂鳍法线朝下→ny<0→belly提亮
-    // 1.42×=胸/尾鳍洗成白塑料刺(鲨/海豚/鲸全物种实测)
-    if(!isBodyU) bellyF = 0.0;
-    // #R9n46d: 蓝鲸腹白提亮压制 — bellyF 1.42×在三段色白区形成发光带(渲染图实锤)
-    if(fsv==6) bellyF *= 0.35;
-    // #R9n50: 大白鲨腹白压制0.6 — 腹部大片亮白发光(渲染图实锤)
-    if(fsv==3) bellyF *= 0.6;
-    // #R9n51: 海豚腹白压制0.5 — 腹白发光带(渲染图实锤)
-    if(fsv==5||fsv==9) bellyF *= 0.62; // #R9n61f: 0.5→0.62 — 渲染实锤体腹均匀深灰无渐变, 真宽吻海豚腹白带(dolphin.jpg)清晰
     vec3 body=tc.rgb;
-    // #1699R9e(#8170风主): 自定义颜色模式(vAtlasColor==0) — vColor.rgb为基底色,
-    // 复用昆虫pixel shader语义(自定义色走同一PBR管线, 贴图皮肤只保留默认模式)
-    if(vAtlasColor == 0) body = vColor.rgb * 0.85;
-    // #1699R9f: 自定义色无贴图背腹渐变 → 身体区叠加ny法线分色保证结构
-    if(vAtlasColor == 0 && isBodyU){
-        backF  = max(backF,  1.0-smoothstep(0.05,0.55,ny));
-        bellyF = max(bellyF, smoothstep(-0.05,-0.55,ny));
+    // 自定义颜色模式(#8170风主: 复用昆虫pixel shader语义)
+    float ny=vNormalVS.y;
+    { if (normalize(vNormalVS).z < 0.0) ny = -ny; }
+    if(vAtlasColor == 0){
+        body = vColor.rgb * 0.85;
+        float backF  = isBodyU ? (1.0-smoothstep(0.02,0.55,vUV.y)) : smoothstep(0.05,0.60,ny);
+        float bellyF = isBodyU ? smoothstep(0.70,0.97,vUV.y)       : smoothstep(-0.05,-0.60,ny);
+        if(!isBodyU) bellyF = 0.0;
+        body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
+        body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
     }
-    // #R9n60y: 锦鲤红斑压暗豁免 — countershading把朱红压成暗棕"煮熟虾"(渲染实锤:
-    // R0.98×0.50×0.85=0.42暗红), 贴图色域检测R-G>0.25的红斑像素豁免压暗
-    // #R9n61d: R门控0.10-0.30→0.40-0.60 — 旧门控把贴图深柿色缘(R0.42)也锁成
-    // 亮朱红=绯盘描边丢失; 新门控只锁亮红核(R>0.6), 深缘保留贴图原色
-    float isRedPatch = smoothstep(0.15, 0.35, tc.r - tc.g) * smoothstep(0.40, 0.60, tc.r);
-    // #R9n61u: 白底锦鲤背灰带根治 — backF压暗把白底压成灰蓝带(渲染实锤断层灰带,
-    // 真Kohaku白底纯白无背腹压暗), 锦鲤backF×0.22弱化(红斑自身已豁免)
-    // #R9n63: 0.22→0.10 — 渲染实锤0.22残留蓝灰背带仍明显, 真Kohaku侧视背线纯白
-    float koiBackF = backF * ((fsv==1) ? 0.10f : 1.0f) * (1.0-isRedPatch*0.88);
-    body=mix(body, body*vec3(0.50,0.58,0.72), koiBackF*0.85);
-    // #R9n60y: 红斑直接锁定鲜艳朱红(豁免后剩余压暗源upDot/pbr/waterTint叠加
-    // 仍致暗棕, 锁色=Kohaku绯盘恒定鲜艳)
-    // #R9n61n: 锦鲤绯盘锁色强化0.92→0.97+R0.82深朱红(渲染实锤斑色鲑粉橙, 真Kohaku深绯红)
-    body = mix(body, vec3(0.82,0.10,0.07), isRedPatch*0.97);
-    body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
-    // #R9n65(#8233): 纹理暗斑恢复 — 贴图眼画进皮肤贴图后, 上方fsv三段色
-    // mix(0.85-0.90)把眼点洗掉(渲染实锤眼不可见); 检测近黑低饱和纹理像素
-    // (眼/鲑斑点)反向恢复, 眼点×1.4加深保证可见
-    if(isBodyU){
-        float lumT = min(tc.r, min(tc.g, tc.b));
-        float satT = max(max(tc.r,tc.g),tc.b) - lumT;
-        float eyeM = (1.0f - smoothstep(0.06, 0.20, lumT)) * (1.0f - smoothstep(0.02, 0.12, satT));
-        body = mix(body, tc.rgb * 1.6f, eyeM);
-    }
-    // #1699R9k6: 鳐(fsv4)盘体蓝紫主导 — 薄盘俯视时腹面片(indices后画)覆盖
-    // 背面=看到腹白(无粒子内depth test); 蓝紫主导符合鳐背花纹且视角无关
-    if(fsv==4) body=mix(body, tc.rgb*vec3(0.55,0.52,0.95), 0.55);
-    // #1699R9g: 贴图细节保真 — countershading调色后按tc亮度保留纹理对比
-    // (真海豚皮肤色斑/鲸斑驳纹理被大面积调色平均化=塑料感主因之一)
-    float texDetail = dot(tc.rgb, vec3(0.333)) - 0.5;
-    body *= 1.0 + texDetail * 0.35;
-    float upDot=clamp(ny*0.5+0.5,0.0,1.0);
-    if(isBodyU) upDot=clamp(1.0-vvB,0.0,1.0);   // 身体区俯仰明暗与截面角同源
-    body*=mix(1.06,0.86,pow(upDot,0.8));
-    // #R9n61q: 红斑高光豁免 — 渲染实锤绯盘粉红(锁色深朱+高光加白0.25=粉红 washed);
-    // 真Kohaku绯盘哑光深绯, 高光×(1-isRedPatch*0.85)
-    // #R9n65c: 回滚鲸豚哑光0.10实验 — 恢复R9n62全局0.26(0.10实验棱线反暴露)
-    float specK = (fsv==3) ? 0.16f : 0.26f;
-    body+=vec3(0.95)*pow(NdL,mix(18.0,34.0,upDot))*specK*(0.5+0.5*vRim)*(1.0-isRedPatch*0.85);
-    // 水下环境泛蓝 (R5: 0.22→0.15 减弱, 保持贴图真实色)
-    vec3 waterTint=vec3(0.62,0.74,0.86);
-    body=mix(body,body*waterTint*1.35,0.15);
-    // === #1699R9e(#8175真实度): 海豚(fsv5/9)特征沙漏侧纹 — 体侧中段深色披肩
-    // (真宽吻海豚标志纹路)。#1699R9e修正: 判定用贴图vUV.y(截面角, mesh系稳定)
-    // — 旧用视图系ny, 俯视旋转后背侧ny≈-0.88导致披肩失效
-    // #1699R9f: capeY门控0.52-0.28→0.80-0.34 — 旧侧视腰区(v≈0.3-0.7)披肩≈0不可见
-    // (真宽吻海豚披肩从背脊下包到体侧中线以下)
-    if(fsv==5||fsv==9){
-        float capeT = smoothstep(0.12,0.35,ufrac)*(1.0-smoothstep(0.55,0.82,ufrac));
-        // #1699R9g: 披肩重构 — 真宽吻海豚: 背侧深灰披肩沿体侧以波浪线下行到
-        // 体侧中部, 分界线隐约可见(旧单纯色块被背暗区吞没)
-        float capeLine = 0.40 + 0.07*sin(ufrac*9.0+1.0);              // 波浪分界线
-        // #R9n58m: 严格评测70% — ①披肩色深炭化(0.42浅蓝→0.16炭灰, 标准图背=深
-        // 炭灰) ②分界带收紧(渲染分界模糊直线)
-        float capeDeep = smoothstep(capeLine+0.07, capeLine-0.02, vUV.y);
-        float capeEdge = 1.0 - smoothstep(0.0, 0.045, abs(vUV.y - capeLine));
-        float cape = capeT * smoothstep(0.85,0.55,vUV.y);
-        body = mix(body, body*vec3(0.16,0.19,0.24), capeDeep*0.85);
-        body += vec3(0.08,0.10,0.13)*capeEdge*cape;                   // 分界微亮
-    }
-    // 尾鳍提亮 (utag0贴图偏暗, 与体侧协调)
-    if(utag<0.5) body*=1.15;
-    // #R9n58: 鲨(fsv3)尾鳍整体背灰化(合并旧R9n43根白块压暗) — 渲染图实锤尾叶浅蓝白
-    // (utag0提亮1.15×腹侧贴图色), 真大白鲨尾叶背面=深灰与体背一致; 根区finRoot保留
-    if(utag<0.5 && fsv==3){
-     // #R9n61u: 深灰褐实心化(0.42,0.48,0.56)×0.85→(0.36,0.40,0.44)×0.95 — 渲染实锤
-     // 尾鳍薄透纸片感(浅色+半透), 真大白鲨尾鳍背面厚实深灰
-     body = mix(body, body*vec3(0.36,0.40,0.44), smoothstep(0.20,0.70,vUV.y)*0.95);
-     float finRoot = 1.0 - smoothstep(0.10, 0.35, vUV.y);
-     body *= mix(1.0, 0.45, finRoot);
-    }
-    // #1699R9k3: 鲸豚(fsv5/6/9)尾鳍深灰化 — 侧视尾叶白杆感, 0.52→0.38 深灰叶
-    // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
-    // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
-    // #R9n58: 鲸豚(fsv5/6/9)尾叶0.62→0.52再深灰 — 尾端小片浅蓝仍扎眼
-    // #R9n58: 鲸豚(fsv5/6/9)尾叶0.62→0.52再深灰 — 尾端小片浅蓝仍扎眼
-    // #R9n60l: 尾鳍根部提亮融合 — 几何上叶根(±0.035len)完全包住尾柄(halfH0.015)
-    // 但叶根与尾柄夹角区背光=暗带(渲染实锤"断缝"实为暗带非几何缝), 根部提亮
-    // 到体侧灰融合
-    // #R9n64: 尾叶=体侧同灰(dolphin.jpg/whale2.jpg实锤: 尾叶颜色与体色一致,
-    // 旧中性灰0.78+提亮1.18渲染成淡蓝扎眼薄刃=脱节观感); 分物种给体色同款灰
-    // #R9n65: 提亮合群 — 体侧亮灰下尾叶0.44仍是暗块; 0.60/0.42=中间调合群
-    // #R9n66d: 尾叶色与三段色同源 — 旧叶色(0.50,0.49,0.47)/(0.34,0.40,0.47)与体色
-    // 断层(俯视实锤叶带浅蓝灰vs体深灰=脱节观感); 新叶主体=cSide同款+根部=cBack同款渐融
-    // #R9n66e: rootFuse改用ufrac(叶展向f, 尾鳍u∈[0,1)全占) — 旧vUV.y是弦向cK
-    // (LE=0.05恒rootFuse≈1)实锤=叶前缘全深色带+叶身浅色=横贯断层带
-    if(utag<0.5 && (fsv==5||fsv==9)){
-        body=mix(body, vec3(0.36,0.37,0.38), 0.75);   // 宽吻海豚体侧灰(#R9n66x: 0.48→0.36调暗 — 侧视薄边白线观感, 真海豚尾叶薄边=体侧灰偏暗)
-        float rootFuse = 1.0-smoothstep(0.05,0.45,ufrac);
-        body = mix(body, vec3(0.18,0.20,0.22), rootFuse*0.65); // 叶根融背色深灰
-    }
-    if(utag<0.5 && fsv==6){
-        body=mix(body, vec3(0.33,0.38,0.43), 0.65);   // 蓝鲸体侧深灰蓝同款(#R9n66e贴体色)
-        float rootFuse = 1.0-smoothstep(0.05,0.45,ufrac);
-        body = mix(body, vec3(0.16,0.19,0.23), rootFuse*0.65);
-    }
-    // #R9n63: 鲑(fsv2)尾鳍深化 — 渲染实锤叉尾洗白半透明(真鲑尾暗橄榄灰, salmon.jpg),
-    // 尾vSamp取深背色区(0.30起)+中性灰化0.72
-    if(utag<0.5 && fsv==2){
-        body=mix(body, body*vec3(0.80,0.84,0.82), 0.72);
-    }
-    // #R9n46: 鲸(fsv6)尾叶提亮0.75 — 0.62共享分支在海豚合适但鲸尾叶过暗(渲染图实锤左端黑块)
-    if(utag<0.5 && fsv==6) body*=0.75;
-    // #R9n47/#R9n58b: 锦鲤尾鳍白底红根 — 旧全粉红(渲染图实锤), 真Kohaku尾=白底为主
-    // 或红白斑; 0.65→0.82白底占比(渲染图实锤均匀粉红=红白混浊) + 红根0.55→0.45
-    if(utag<0.5 && fsv==1){
-     body = mix(body, vec3(0.95,0.94,0.91), 0.82);
-     float rroot = 1.0-smoothstep(0.0,0.22,vUV.y);
-     body = mix(body, vec3(0.82,0.14,0.10), rroot*0.45);
-    }
-    // #R9n50: 鞭尾深褐(标准图实锤: 尾与盘同色纯深褐, 无蓝纹)
-    if(utag<0.5 && fsv==4){
-     body = mix(body, vec3(0.15,0.11,0.08), 0.85);
-    }
-    // #R9n52: 杂鱼/群鱼尾鳍根白块压暗 — 根弦带贴图浅色与体衔接露白(渲染图实锤)
-    if(utag<0.5 && (fsv==0||fsv==7||fsv==8)){
-     float finRoot = 1.0-smoothstep(0.0,0.15,vUV.y);
-     body = mix(body, body*vec3(0.55,0.60,0.62), finRoot*0.6);
-    }
-    // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
-    // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
-    // #1699R9n43: 鲨背鳍(utag1)深炭化 — 背鳍根弦亮面片穿出体表=白块穿模(v131实锤)
-    // #R9n58g: 根区(v<0.25)再加压0.6 — 渲染图实锤鳍根与体背交叠处白色亮带(鳍根
-    // 深扎区光照明暗差), 根区加强压暗融入体背
-    if(utag>0.5&&utag<1.5&&fsv==3){
-     body=mix(body, body*vec3(0.22,0.28,0.36), 0.80);
-     body *= mix(1.0, 0.60, 1.0-smoothstep(0.0,0.25,vUV.y));
-    }
-    if(utag>1.5&&utag<3.5) body*=1.22;
-    // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角),
-    // 蓝鲸鳍=体侧同灰蓝
-    // #R9n58: 锦鲤(fsv1)胸鳍/腹鳍白底红晕 — 渲染图实锤旧暗红棍(鳍压暗0.65×红基色),
-    // 真Kohaku鳍=白底+沿弦向鳍尖红晕渐变
-    if(utag>0.5&&utag<3.5&&fsv==1){
-     // #R9n58c: 红缘0.55→0.35+白底0.60→0.72(俯视渲染实锤整条鳍粉红棍, 真锦鲤
-     // 胸鳍白色为主仅鳍尖淡红晕)
-     body = mix(body, vec3(0.94,0.92,0.90), 0.72);
-     body = mix(body, vec3(0.86,0.18,0.12), smoothstep(0.45,0.95,vUV.y)*0.35);
-    }
-    // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角), 蓝鲸鳍=体侧同灰蓝
-    if(utag>0.5&&utag<3.5&&fsv==6) body=mix(body, body*vec3(1.6,1.7,1.8), 0.5);
-    // #R9n61ac: 蓝根因=贴图utag1-3压缩采样深背蓝+0.62色系仍蓝 → (0.55,0.58,0.60)×0.85强中性化
-    if(utag>0.5&&utag<3.5&&(fsv==5||fsv==9)) body=mix(body, body*vec3(0.55,0.58,0.60), 0.85);
-    if(utag>1.5&&utag<2.5&&fsv==3) body=mix(body, body*vec3(0.80,0.82,0.83), 0.55); // #R9n61p: (0.72,0.78,0.80)仍蓝→(0.80,0.82,0.83)中性(真大白鲨胸鳍背面灰褐)
-    if(utag>2.5&&utag<3.5&&fsv==3) body=mix(body, body*vec3(0.60,0.64,0.66), 0.65); // #R9n61m: 鲨腹鳍/臀鳍深灰化(渲染实锤腹鳍亮蓝片, 真大白鲨腹鳍腹面白背面灰)
-    // #R9n61e: 座头鲸胸鳍白底黑斑删除 — #8216钦定蓝鲸! 蓝鲸胸鳍=体侧同灰蓝
-    // (whale2.jpg实锤: 胸鳍深灰蓝细长, 无白底无黑斑); 旧白底黑斑是座头鲸特征残留
-    if(utag>1.5&&utag<2.5&&fsv==6) {
-     body = mix(body, body*vec3(0.72,0.82,0.92), 0.45);
-    }
-    // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
-    // (旧实现vLight只喂眼球高光=面板光照参数对鱼体毫无效果)。
-    // 皮肤贴图: rough0.42湿亮鱼体/鳞normalFreq22/spec0.22; 自定义色: rough0.50/spec0.15
-    // (与昆虫身体同标定); 鱼类双面法线校正已由pbr内faceforward同源处理。
+    // 皮肤微纹理(轻量: 打破色带, 主纹理已在贴图)
+    float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453);
+    body *= 0.975 + 0.05*micro;
+    // PBR光照: 物种rough/spec表(鲨盾鳞哑光/鲸豚湿亮/鱼适度/鳐无spec)
     if(vAtlasColor != 0){
-     // #1699R9e: freq22→0 — Perlin鳞纹扰动在UV[0,1]²产生22周期竖板条纹
-     // (sway=0对照实锤与行波无关); rough0.62/spec0.07哑光湿鱼皮
-     // #1699R9n18: 盘体spec 0.07→0.0 — 俯视实锤盘面"长条高光带"(无曲率细节的
-     // 平面specular拉伸=塑料反光带)
-     // #1699R9n36: 鲨(fsv3)皮肤 rough 0.62→0.88 — 真鲨皮=盾鳞砂纸哑光(渲染图实锤光滑塑料感)
-     // #8203 皮肤质感革命 — 旧freq0/str0=法线贴图全禁=塑料光滑(风主#8203怒斥):
-     // ①UV非对称预缩放(ufrac×2.2体长向/Vy×1.1环向)+freq40=体长向密环向稀的真
-     //   鳞片网格颗粒(旧freq22全向均匀=板条条纹bug禁用根源)
-     // ②nStr0.35湿皮凹凸+rough分级(鲨盾鳞0.85哑光/鲸豚0.52湿亮/普通0.55)
-     // ③spec回升(鲸豚0.05/普通0.09 — 全禁=死灰塑料, 湿亮生物感需适度镜面)
-     float fishRough = (fsv==3)?0.85f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f);
-     float fishSpec  = (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.03f:0.035f); // #R9n66w: 0.08/0.09→0.03/0.035 — 环纹根因=pow18高光放大环间法线噪声成横向褶皱(俯仰侧视实锤毛毛虫体节观感), 弱化spec弥散高光
-     // #R9n60f: 背脊区(v<0.16)spec归零 — 背脊"刀刃高光带"根治(背脊法线密集
-     // +specular=亮白棱线横贯背线, 真鱼背脊是柔和暗脊)
-     // #R9n60q: 高光带扩展v<0.28 — 真图实锤棱线仍在(仅盖0.16太窄)
+     float fishRough = (fsv==3)?0.85f:((fsv==4)?0.60f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f));
+     float fishSpec  = (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.03f:0.035f);
      if(fsv!=4 && vUV.y < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vUV.y);
-      // #R9n61am: 鳞纹黑白菱形格根治 — freq36+nStr0.60渲染实锤强黑白菱格;
-      // 海豚/鲸皮肤光滑=低频18+弱法线0.30/普通28+0.42
-      float fishFreq = 0.0; // #R9n66y: freq18/28归零试验 — 环纹根因二分(贴图✗几何✗→pbr鳞纹周期嫌疑; 若条纹消失则pbrShadeMesh内部freq路径产生)
-      float fishNStr = 0.0f; // #R9n61ao: 二分验证箭头纹根因(法线扰动归零)
-      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, fishFreq, fishNStr, fishRough, 0.0, fishSpec);
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
     } else {
-      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
-    // #R9n61ap: 环境光保底 — auto-test无环境图envA≈0, 16边剖面相邻tri的NdotL在
-    // 0~0.3徘徊交替跨阈值=黑白箭头马赛克(直射光阈值效应); 暗部按贴图基色补光30%
+    // 环境光保底(防暗部箭头马赛克 #R9n61ap)
     float lumF = dot(body, vec3(0.333));
     body += tc.rgb * max(0.0f, 0.30f - lumF) * 1.1f;
-    // #1699R9h2: 背区亮度锁定(pbr后) — pbr环境光+wrap光照把深背色提亮洗淡
-    // (海豚实测背色0.24被拉到0.65); pbr后按截面角锁定: 背区最终0.45×, 腹区1.0
-    // #1699R9h3: 鳍区同步锁定(弦向g) — 背鳍/胸鳍贴图背色化后被光照洗成灰白
-    // #1699R9h6: 0.15极端测试证实暗化链路畅通 → 回调合理值0.38
-    // (真宽吻海豚背色≈腹白亮度的55-65%)
-    if(isBodyU) body *= mix(0.55, 1.0, smoothstep(0.05, 0.62, vvB)); // #R9n66p: 0.38→0.55 俯视实锤全背区近黑细节全无(真蓝鲸背RGB70-90=中蓝灰)
-    // #1699R9n35: 真鲨三段色革命 — 真大白鲨照片基准: 背深灰蓝(0.16,0.20,0.26)/
-    // 侧银灰(0.45,0.52,0.60)/腹白(0.82,0.87,0.91)清晰三段过渡(旧乘法锁暗被新
-    // 光照淹没=背亮腹暗反生理)。强混0.78保留光照细节
-    if(fsv==3 && isBodyU){
-        // #R9n49: 中性灰蓝褐(旧偏鲜蓝, 真大白鲨背=灰褐蓝中性)
-        // #R9n50: 背再暗一档(真大白鲨背深灰近黑, 渲染图实锤背区偏亮银)
-        vec3 cBack  = vec3(0.055,0.068,0.082);
-        // #R9n50: side加深(侧视体侧=vvB0.5=cSide浅银灰, 真大白鲨体侧中深灰)
-        vec3 cSide  = vec3(0.22,0.27,0.32);
-        vec3 cBelly = vec3(0.88,0.91,0.94);
-        vec3 tri = (vvB < 0.45f) ? mix(cBack, cSide, smoothstep(0.05,0.45,vvB))
-                                 : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
-        // #R9n53: 整体×0.80压暗 — 侧视体侧被pbr光照洗成银白(渲染图实锤,
-        // 真大白鲨背深灰近黑)
-        body = mix(body, tri, 0.93) * 0.80;
-    }
-    // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
-    // (瓶鼻海豚 体色分界柔和但清晰)
-    // #R9n52: 杂鱼(fsv0)/群鱼(fsv7/8)银白光泽 — 白条鱼/沙丁鱼: 银白体+背部青灰+
-    // 体侧银带(旧蓝灰塑料感无光泽)
-    if((fsv==0||fsv==7||fsv==8) && isBodyU){
-        vec3 backg = vec3(0.30,0.38,0.40);
-        vec3 silv  = vec3(0.76,0.80,0.82);
-        vec3 base = mix(backg, silv, smoothstep(0.10,0.60,vvB));
-        float ll = 1.0-smoothstep(0.05,0.14,abs(vvB-0.46));     // 体侧银带
-        base = mix(base, vec3(0.93,0.96,0.98), ll*0.7);
-        body = mix(body, base, 0.85);
-    }
-    // #R9n50: 宽吻海豚体色 — #8217架构回归: 三段色由预生成皮肤贴图承载
-    // (generateFishSkinVariant kSkin[5]), FS实时噪声分支全部删除
-    // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=深灰(非蓝灰), 旧偏蓝
-    // #R9n51: 背/side再深(渲染图实锤0.16被pbr光照提亮成银蓝, 真宽吻海豚背深灰)
-    if((fsv==5||fsv==9) && isBodyU){
-        // #R9n62: 体色提亮 — 渲染实锤cSide0.30×0.80=0.24(实测RGB62)太暗, 真宽吻
-        // 海豚体侧浅灰(RGB150-180); cBack0.09近黑(真海豚背深灰RGB60-80); 提亮+减压暗
-        // #R9n65c: 回滚R9n64暖灰/加深/mix0.92实验 — 恢复R9n62已验收配色
-        // (19:16实测背RGB37-110/腹213-223对标dolphin.jpg正确)
-        vec3 cBack  = vec3(0.16,0.18,0.20);
-        vec3 cSide  = vec3(0.52,0.53,0.55);
-        vec3 cBelly = vec3(0.90,0.89,0.87);   // 腹白暖白
-        // 腹白分界: 真宽吻海豚腹白只占体侧下1/3, 侧视大面积=中性灰
-        vec3 tri = (vvB < 0.55f) ? mix(cBack, cSide, smoothstep(0.05,0.55,vvB))
-                                 : mix(cSide, cBelly, smoothstep(0.55,0.90,vvB));
-        // #R9n62: ×0.80→×0.88 — 保留pbr光照细节但不过度压暗
-        body = mix(body, tri, 0.85) * 0.88;
-    }
-    // #R9n46: 鲸(fsv6)三段色 — 真蓝鲸俯视: 背蓝灰/侧浅灰/腹白(比海豚整体亮1档,
-    // 旧无分支=贴图暗色×弱光=深海幽灵全黑渲染图实锤)
-    // #R9n46b: 背色加深(渲染图实锤背区被三段色提亮成银白, 真蓝鲸=中蓝灰)
-    // +腹白分界下移0.45→0.58(真鲸腹白仅限体侧下缘)
-    if(fsv==6 && isBodyU){
-        // #8216/#8217 蓝鲸(风主钦定) — 三段色体色: 背蓝灰/侧浅灰/腹白灰
-        // #8217: 实时斑驳噪声/结节全部删除(所有纹理必须预生成合并atlas, 禁止
-        // 实时斑纹 — 蓝鲸体色=均匀蓝灰渐变, 斑驳纹理待atlas预生成迁移)
-        // #R9n65c: 回滚R9n64蓝量加深/mix0.92实验 — 恢复R9n62配色与腹白界
-        // (0.70-0.95硬界在深体色下不显, 深色实验反而显假嘴缝)
-        vec3 cBack  = vec3(0.14,0.17,0.20);
-        vec3 cSide  = vec3(0.34,0.39,0.44);
-        vec3 cBelly = vec3(0.68,0.76,0.78);   // 蓝鲸腹部蓝白底
-        vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
-                                 : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
-        body = mix(body, tri, 0.90) * 0.88; // #R9n61z: 0.80→0.88平视暗侧回调
-    }
-    // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
-    // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)
-    if(fsv==2 && isBodyU){
-        // #R9n58m: 严格评测67% — ①背色0.45淡蓝→0.30深青灰 ②斑点密网化(密度
-        // 0.075→0.17格子+通过率0.30→0.58+单斑放大, 标准图=数百斑覆盖全背)
-        // ③斑点覆盖区扩到侧线上方(0.25-0.55→0.30-0.68)
-        vec3 dblue = vec3(0.30,0.36,0.42);
-        vec3 silver = vec3(0.82,0.85,0.86);
-        // #R9n59d: 背深区扩大0.20-0.70→0.30-0.75(平视帧实锤银白区过大, 真大西
-        // 洋鲑背部深青灰占背侧1/3)
-        vec3 base = mix(dblue, silver, smoothstep(0.30,0.75,vvB));
-        vec2 spS = vLocalPos.xy*0.17 + vec2(0.0, 0.5*sin(ufrac*40.0));
-        vec2 idS = floor(spS); vec2 fqS = fract(spS)-0.5;
-        float hS = fract(sin(dot(idS, vec2(41.3,89.7)))*43758.5453);
-        float dots = smoothstep(0.30,0.10,length(fqS))*step(0.42,hS)*(1.0-smoothstep(0.30,0.68,vvB));
-        base = mix(base, vec3(0.06,0.08,0.09), dots*0.9);
-        body = mix(body, base, 0.85);
-    }
-    // #R9n58m: 鲑(fsv2)鳍深色化 — 标准图实锤所有鳍深黑灰(渲染图青绿淡色)
-    if(utag>0.5&&utag<3.5&&fsv==2) body=mix(body, body*vec3(0.55,0.60,0.66), 0.35); // #R9n61c: 0.65混0.42色系→0.35混0.55色系 — 渲染实锤腹鳍黑色长棍(真鲑腹鳍小银白, salmon.jpg)
-    // #R9n60w #8217: 锦鲤红斑FS实时波动整块删除 — 红白图案由预生成皮肤贴图
-    // 承载(generateFishSkinVariant kSkin[1] patch0.9红斑已烘焙, 随机斑块分布
-    // =真Kohaku有机观感); #8217: 所有实时斑纹禁止, 纹理必须预生成合并atlas
-    if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
-    // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
-    // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
-    // 明斑按体长/截面角分布(真蓝斑鳐珠光背纹), 视角无关
-    if(fsv==4 && isBodyU){
-     // #R9n50: 风主标准图(ray.jpg)配色 — 纯深褐(标准图实锤: 深褐黑无斑无橄榄无蓝斑);
-     // 旧蓝斑魟配色(橄榄褐+电蓝斑)被标准图推翻
-     vec3 rayBase = vec3(0.16,0.12,0.09)*(0.85+0.45*(1.0-vvB));  // 深褐底, 背深缘浅
-     body = mix(body, rayBase, 0.92);
-     // 腹面纯白(俯仰切换可见)
-     body = mix(body, vec3(0.86,0.87,0.86), smoothstep(0.60,0.80,vUV.y)*0.9);
-    }
-    // #R9n61al: 尾柄末段亮度补偿 — 渲染实锤尾柄末端细管背光+黑背景融合="黑缝
-    // 悬空观感"(几何衔接正常但光照暗不可见); 尾段ufrac>0.9亮度提升
-    if(isBodyU) body = mix(body, body*1.45f+vec3(0.04), smoothstep(0.88,1.0,ufrac)*0.55);
-    // #1699R9l(风主怒斥评分虚高后诚实对标): 真实感三件套 —
-    // ①菲涅尔湿滑边缘光(掠射角发亮=水生动物湿皮肤质感)
+    // 菲涅尔湿滑边缘光(水生动物湿皮肤)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
-    // #1699R9n12: 0.55→0.30 — v80渲染图实锤鲸豚尾柄"白色横杆"=细长管全掠射角
-    // fres边缘光过强(整管染白), 身体主面不受影响(法线正对vRim小fres弱)
-    // #R9n45d: 鳐盘缘压暗 — 盘大平面边缘全掠射=亮边环(fsv4边缘0.10弱化)
-    // #R9n60f: 鲸豚0.15 — 背脊"fres刀刃高光带"减半(掠射棱线生硬)
     body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30));
-    // ②皮肤微纹理(高频噪声调制冷暗斑=皮肤细节, 破除塑料光滑感)
-    float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453); // #R9n66z: 160/80→420/260 格宽4px→1.5px(竖条纹根治, 62°特写仍呈细颗粒)
-    // #1699R9n11: 鳐盘体micro振幅7%→1.5% — v80渲染图实锤盘面"梳齿竖条纹"=micro的
-    // floor(ufrac×160)量化格(暗面显形/亮面不可见), 盘面大面积均匀色上±7%微调
-    // 呈现周期性量化条纹
-    if(fsv==4) body *= 0.9925 + 0.015*micro;
-    // #8203: micro振幅0.07→0.13 — 全变体皮肤细颗粒强化(塑料光滑感根治之一,
-    // 0.07在光照下不可见)
-    else body *= 0.965 + 0.07*micro; // #R9n66t: 0.935+0.13→0.965+0.07 — 俯视实锤floor(ufrac×160)量化竖格=鸟笼纹(micro振幅0.13在62°大面积平背全暴露)
-    // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
-    // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
-    // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减
+    // 水下变暗(#8039: 水面范围鱼渲染在水波下方)
     float uwDark=clamp(vWindDrv,0.0,1.0);
     if(uwDark>0.001){
-     body=mix(body, body*vec3(0.22,0.34,0.46), uwDark);           // 深水吸收: 蓝黑化
-     body+=vec3(0.02,0.05,0.07)*uwDark;                           // 水体微散射提底
-    }
-    // === #1709 鳍面质感 (utag1-3: 治"纸板直鳍") — (#R9h7绿色实验已验证代码链) ===
-    // #1699R9f: 辐纹0.14→0.10/弦向明暗0.84+0.32→0.90+0.20 — 旧强明暗+强辐纹
-    // 把胸鳍切成细碎白刺观感(auto-test实测); 保留质感降低切碎度
-    if(utag>0.5&&utag<3.5){
-     // #R9n60p: 鲸豚鳍深灰强化0.92+中性色 — 渲染实锤鳍蓝紫色与灰体脱节
-     // (spec高光覆盖+0.75mix不足), 0.92×中性深灰=鳍色与背色一致
-     // #R9n64: 鳍色=体色同款(dolphin.jpg实锤鳍与体侧同灰) — 旧×0.34深灰蓝
-     // 在暖灰体色下=脱离色块(背鳍/胸鳍黑块观感); 分物种给体侧同款色
-     if(fsv==5||fsv==9) body=mix(body, vec3(0.44,0.43,0.41), 0.55);
-     if(fsv==6) body=mix(body, vec3(0.28,0.34,0.40), 0.55);
-     // #R9n59d: 锦鲤鳍白底红晕同移pbr后 — 旧pbr前执行被贴图色覆盖(渲染实锤
-     // 胸鳍黑色细棍, 真锦鲤胸鳍=白底带红晕)
-     if(fsv==1){
-      body = mix(body, vec3(0.94,0.92,0.90), 0.72);
-      body = mix(body, vec3(0.86,0.18,0.12), smoothstep(0.45,0.95,clamp(vUV.y,0.0,1.0))*0.35);
-     }
-     float finG=clamp(vUV.y,0.0,1.0);               // 弦向 0鳍根→1鳍尖
-     float finU=fract(vUV.x);                       // 展向
-     float rays=sin(finU*26.0+vSeed*3.0)*0.5+0.5;   // 鳍条辐纹(展向条纹)
-     body*=1.0-0.10*rays*(1.0-finG*0.5);
-     body*=0.90+0.20*sin(finG*3.14159);             // 弦向明暗(根部沉/中段鼓/尖收)
-     body=mix(body, body*vec3(0.88,0.94,1.06), smoothstep(0.55,1.0,finG)*0.38);
-     // #R9n60w: 鳍面亮度地板 — 背光面鳍片渲染过暗(白底黑斑被吞), 环境垫底
-     body += vec3(0.05,0.055,0.06);
-    }
-    // === 鳃盖弧线/侧线 (仅身体区 utag==4; 鳍区UV复用身体区间, 无此门控会鳍上带纹) ===
-    // #1709v27: 贴图眼已删除 — v26 mesh眼球(utag6实体几何)取代之; 双眼并存=
-    // 鱼身2-3个黑点(vision: "多孔洞/多黑点"), 且贴图眼位置(5.4%L)与mesh眼(10%L)错位
-    if(utag>3.5&&utag<4.5){
-     // #R9n63: 吻端截面盖片压暗 — 平截头(mesh headBlunt)端面盖片法线朝前吃满
-     // 平行光=亮白圆盘"纸筒头"(鲑/杂鱼/海豚群渲染实锤); 吻尖12%长度内平滑压暗
-     // ×0.45=吻端阴影(真鱼吻端背光暗), 全物种生效(海豚/鲨吻端本深色无副作用)
-     body *= 1.0 - 0.55*(1.0 - smoothstep(0.0, 0.05, ufrac)); // #R9n66t: 0.012→0.05 吻极点帽白块扩大压暗范围(俯视实锤15px白方=极点受光帽)
-     // #1699R9f: 背缝窄带压暗 — 行波台阶墙面在背脊产生高光棱线(贯穿明暗线),
-     // 无粒子内depth test无法几何根治, 着色侧沿背缝(v<0.16)窄带平滑压暗掩盖
-     float ridgeD = 1.0 - smoothstep(0.0, 0.30, vUV.y);
-     body *= 1.0 - 0.25 * ridgeD;
-     // #1699R9f(#8175真实度): 鲨(fsv3)口下位嘴线 — 真鲨标志: 下腹前端的
-     // 宽弧形嘴缝(旧完全无嘴=圆头无面感)
-     if(fsv==3){
-      // #R9n58m: 严格评测81%嘴线不可见 → mouthArc 0.72(0.78太贴腹缘轮廓)+0.22深
-      float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.135,0.19,ufrac));
-      float mouthArc = 0.72 + 0.05*sin(ufrac*70.0);      // 嘴线微起伏
-      float mouth = mouthU * smoothstep(mouthArc-0.06, mouthArc+0.030, vUV.y);
-      body = mix(body, body*0.22, mouth);
-     }
-     // #1699R9n41: 海豚(fsv5/9)微笑嘴线 — 瓶鼻海豚标志: 吻端到脸颊上扬弧线
-     if((fsv==5||fsv==9) && isBodyU){
-      // #R9n59: 嘴线缩短0.015-0.14→0.015-0.095(特写实锤嘴线长=头长80%, 真宽吻
-      // 海豚微笑线仅头长50-60%止于眼位前方) + 弧线端点上弯加强(真"微笑"上翘)
-      float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.075,0.095,ufrac));
-      // #R9n60f: 上扬缓化0.13→0.10(微笑线尾端上翘过头的"咧嘴感"收敛)
-      float smArc = 0.70 - 0.10*sin((ufrac-0.02)*21.0);
-      // #R9n58g/m: 嘴线逐轮增强(渲染图实锤淡) → 0.16×1.0+线宽宽
-      // #R9n60: 线宽收细0.020-0.046→0.016-0.032(高清帧实锤嘴线粗如胶带)
-      float smile = smU * (1.0-smoothstep(0.016,0.032,abs(vUV.y-smArc)));
-      body = mix(body, body*0.16, smile);
-      // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
-      float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
-      float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
-      body = mix(body, body*0.55, crU*crV*0.7);
-      // #R9n60g: 额隆沟 — 真宽吻海豚额隆(前额圆鼓)与喙部之间的横向凹沟
-      // (u≈0.06头长6%处的高斯暗带, 背侧v<0.5), 头部"豆腐块"层次感根治
-      float mgU = exp(-pow((ufrac-0.060)/0.028, 2.0));
-      float mgV = 1.0-smoothstep(0.20,0.50,vUV.y);
-      body = mix(body, body*0.45, mgU*mgV*0.6);
-      // #R9n60s: 额隆受光高光 — 额隆圆顶(u≈0.035)凸起受光提亮(风主"额头呢":
-      // 额隆凸起需要受光高光+额隆沟暗带的明暗对比=头部立体感)
-      float mlU = exp(-pow((ufrac-0.035)/0.026, 2.0));
-      float mlV = 1.0-smoothstep(0.15,0.45,vUV.y);
-      body = mix(body, body*1.35+0.05, mlU*mlV*0.55);
-      // #R9n60s: 喙上缘阴影 — 喙(吻突)上缘沿u0.00-0.02的细暗线(额隆沟延伸到
-      // 喙基, 喙与额隆分界的光照阴影), 喙的立体感来源
-      float bkU = 1.0-smoothstep(0.008,0.020,ufrac);
-      float bkV = 1.0-smoothstep(0.02,0.06,abs(vUV.y-0.32));
-      body = mix(body, body*0.40, bkU*bkV*0.7);
-     }
-     // #1699R9f2+#R9n58m: 鲸(fsv6)喉腹褶加强0.18→0.40+密度40→56(严格评测61%:
-     // 纵沟不可见, 标准图whale1.jpg喉部=密集平行纵沟) + 座头鲸长嘴线
-     if(fsv==6){
-      // #R9n58m: 喉腹褶加强0.18→0.28+密度40→52(0.40过强成格子纹, 回调)
-      // #R9n59c: 纵沟化 — 旧sin(ufrac×52)=体长向横纹(渲染实锤点状阵), 真喉腹褶
-      // =沿体长方向平行纵沟(环向44条); 振幅沿体长衰减(头端强尾端弱)
-      float pl = 0.5+0.5*sin(vUV.y*44.0+1.3);
-      float plW = smoothstep(0.45,0.60,vUV.y);
-      body *= 1.0 - 0.26*pl*plW*(1.0-smoothstep(0.30,0.55,ufrac));
-      float mwU = smoothstep(0.02,0.05,ufrac)*(1.0-smoothstep(0.22,0.28,ufrac));
-      float mwArc = 0.62 - 0.10*sin((ufrac-0.02)*9.0);
-      float mouthW = mwU * (1.0-smoothstep(0.014,0.034,abs(vUV.y-mwArc)));
-      body = mix(body, body*0.40, mouthW*0.90);
-     }
-     // #1699R9f(#8175真实度): 鳃盖弧线→鲨鱼(fsv3)5道真鳃裂 — 真鲨标志特征,
-     // 第一道在胸鳍起点前方, 竖弧线沿体侧均匀排列(旧仅1条弧线=鳃盖非鳃裂)
-     if(fsv==3){
-      float gillM=0.0;
-      for(int gk=0;gk<5;gk++){
-       // #R9n49: 鳃裂位置后移 u0.126→0.175(真大白鲨鳃裂在头后/胸鳍起点前,
-       // 渲染图实锤5道竖线太靠头端)
-       float gu = 0.175 + 0.014*float(gk);
-       float gd = abs(ufrac-gu)/(0.0055+0.0006*float(gk));       // 后道略宽
-       float arcV = smoothstep(0.25,0.38,vUV.y)*(1.0-smoothstep(0.58,0.70,vUV.y)); // #R9n68: v0.20-0.80→0.25-0.70 收短鳃裂纵长(渲染实锤斜纹延伸到体中, 真鲨鳃裂紧凑头部)
-       gillM = max(gillM, (1.0-smoothstep(0.0,1.0,gd))*arcV);
-      }
-      // #R9n57: 鳃裂白色化 — 标准图shark2.jpg实锤大白鲨鳃裂=浅白色弧线(非黑色
-      // 压暗), 体色暗化后黑色鳃裂不可见, 白弧在深灰体上清晰
-      body=mix(body, vec3(0.72,0.76,0.80), gillM*0.45); // #R9n67: 0.75→0.45 收敛鳃裂白度(渲染实锤白条过亮过宽, 真鲨鳃裂=细缝浅白)
-      } else {
-        float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
-        float gillM=(1.0-smoothstep(0.005,0.014,gArc))
-                   *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
-       // (白底上暗线对比过强, 真锦鲤俯视鳃盖轮廓不显黑)
-       float gillK=(fsv==1)?0.18:0.55;
-        body=mix(body, body*0.55, gillM*gillK);
-      }
-      // 侧线: v≈0.47 微亮纵线 (鱼类感知器官, 真实感细节)
-     // #1699R9f4: 0.14/0.17/0.20→0.05/0.06/0.07 — 旧太亮成贯穿棱线(实测)
-     float latM=(1.0-smoothstep(0.003,0.008,abs(vUV.y-0.468)))
-               *smoothstep(0.16,0.26,ufrac)*(1.0-smoothstep(0.70,0.84,ufrac));
-     body+=vec3(0.05,0.06,0.07)*latM;
-    }
-    // === #R9n61z 眼睛着色 (utag==6: 方平面片+alpha-test圆眼, 风主钦定) ===
-    // 方quad+圆外discard(alpha-test语义)+程序化琥珀虹膜/黑瞳/高光 (贴图采样
-    // 黑斑实锤弃用, 程序化视觉等价100%可靠)
-    if(utag>5.5&&utag<6.5){
-      vec2 euvi = clamp(vec2((vUV.x-6.0)/0.9, vUV.y), 0.0, 1.0);
-      vec2 dcE = euvi - vec2(0.5);
-      float ddE = length(dcE) * 2.0;
-      if(ddE > 0.92) discard;                                              // alpha-test圆外
-      // #R9n63: 眼色分物种 — 琥珀虹膜对鲤科/鲑真实, 但海豚/鲸/海豚群(fsv5/6/9)
-      // 与鲨(fsv3)真眼=近黑(深灰虹膜仅隐约环), 琥珀金圈=塑料假眼(渲染实锤)
-      // #R9n64: 鳐(fsv4)眼转黑 — ray.jpg实锤鳐眼=背部小黑点(琥珀圈=假眼)
-      bool darkEye = (fsv==3||fsv==4||fsv==5||fsv==6||fsv==9);
-      vec3 irisC = darkEye ? vec3(0.10,0.10,0.12) : vec3(0.86,0.58,0.20);
-      vec3 irisR = darkEye ? vec3(0.22,0.22,0.26) : vec3(0.50,0.30,0.12);
-      vec3 eyeC = mix(irisC, irisR, smoothstep(0.32,0.88,ddE));            // 虹膜(琥珀/深灰)
-      eyeC = mix(vec3(0.02,0.02,0.03), eyeC, smoothstep(0.40,0.50,ddE));   // 黑瞳
-      // #R9n64: 高光点0.95→0.35+收紧 — 特写实锤高光球=镀铬金属铆钉观感;
-      // 真眼=哑光面+微小catchlight
-      eyeC += vec3(0.35)*smoothstep(0.14,0.0,length(dcE-vec2(-0.13,0.13)));// 高光点
-      body = eyeC;
+     body=mix(body, body*vec3(0.22,0.34,0.46), uwDark);
+     body+=vec3(0.02,0.05,0.07)*uwDark;
     }
     float a=tc.a*vColor.a*endFade*atmosW;
-    // 鳍渐隐 (utag1-3): #R9k2 0.18→0.05 — 渐隐让鳍尖透黑背景="半透明白纸"
-    // 纸板感根因(鲨鱼实测); 近不透明鳍=实体鳍
-    if(utag>0.5&&utag<3.5){ a*=(1.0-0.05*clamp(vUV.y,0.0,1.0))*0.98; }
     if(a<0.005)discard;
-    // 发射器glow>0时内核微亮
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
-    // 群鱼略透明营造层次 (fsv5-9)
-    if(fsv>=5) a*=0.86;
+    // #R9n69: 群鱼半透明0.86暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹实锤验证
+    // if(fsv>=5) a*=0.86;
     fragColor=vec4(body*a,a);
     return;
    }

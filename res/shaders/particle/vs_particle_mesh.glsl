@@ -564,15 +564,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
         if(!glideFish){
             float wag = sin(uTime * wFreq + phaseF + bodyWavePh);
-            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益; 翼半展≈0.84) ---
+            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益; 盘半宽0.62len归一) ---
             if(fsv==4){
-                float wingK = clamp(abs(mpos.x)/0.84, 0.0, 1.4);
+                float wingK = clamp(abs(mpos.x)/0.25, 0.0, 1.4);
                 mpos.y += sin(uTime*wFreq*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
                 // #1699R9n24: mnor扰动补乘sway(旧无sway=sway0静止时法线仍整体倾斜)
                 mnor = normalize(vec3(mnor.x, mnor.y + cos(uTime*wFreq*0.9+phaseF)*0.4*sway*wingK*wingK, mnor.z));
             }
-            // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 (尾根z≈+0.03) ---
+            // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 ---
+            // #R9n69: rootZ按物种体长计算(新mesh尾根锚定t=0.965, y居中后渲染系z≈0.465len)
+            //         鳍根增益归零(根部=体表锚定点静止贴体, 摆幅沿弦向渐增)
             if(muv.x < 1.0){
+                float lenF = (fsv==0)?0.34:(fsv==1)?0.60:(fsv==2)?0.80:(fsv==3)?0.90:(fsv==4)?0.40
+                           : (fsv==5)?0.62:(fsv==6)?0.94:(fsv==7)?0.30:(fsv==8)?0.36:0.52;
+                float rootZ = 0.465 * lenF;
                 float gain = muv.y;
                 // #R9n66h(#8234动画脱节根治): 尾鳍摆动与身体行波三重同步 —
                 // ①tailShift相位-4.4是旧空间频率行波时代残留, 身体已改驻波(-1.2)
@@ -581,9 +586,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // ②幅度(0.16sway+0.015)→(0.075sway+0.008)严格=身体tAlong=1端点
                 // ③补俯视衰减pitchDamp(身体有mix(1,0.25)尾鳍没有=俯视脱节)
                 float pitchDamp = mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
-                float angT = wag * 0.55 * sway * mix(0.35, 1.0, muv.y)
-                           * ((fsv>=7)?1.25:1.0) * pitchDamp;   // 群鱼摆幅略大更灵动
-                float rootZ = 0.03;
+                float angT = wag * 0.55 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
+                           * ((fsv>=7)?1.25:1.0) * pitchDamp;   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
                 float dz = mpos.z - rootZ;
                 // 位移公式与下方身体行波 tAlong=1 端点严格一致 → 摆动全程无缝
                 float tailShift = sin(uTime * wFreq + phaseF - 1.2) * (0.075 * sway + 0.008) * pitchDamp;

@@ -1463,231 +1463,219 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 鱼群皮肤贴图变体 (#1699任务二2 v2物种表) — 64×64, UV: u=体长[头0→尾1], v=背(0)→腹(1)
-// 0小杂鱼 1锦鲤 2鲑鱼 3鲨鱼 4鳐鱼 5海豚 6鲸鱼 | 7小鱼群 8大鱼群 9海豚群
+// 鱼群皮肤贴图 #1699R9n69 完全重写(风主钦定) — 标准图真值配色+特征全画入贴图
+// 布局: v∈[0,0.875]身体(0背缝→0.5侧腰→1腹缝, FS采样vUV.y×0.85)
+//       v∈[0.875,0.945]鳍带A(尾/背/臀: 根背色→尖微亮) v∈[0.945,1]鳍带B(胸/腹)
+// 特征: 鳃裂/嘴线/眼/斑纹全部程序化画入(#8233眼贴图/#8217 atlas预生成)
+// 物种: 0白条 1锦鲤 2鲑 3大白鲨 4鳐 5宽吻海豚 6蓝鲸 7小鱼群 8沙丁 9海豚群
 // ============================================================================
 Texture generateFishSkinVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 128; // #1699R3: 64→128 (鱼可渲染700px, 64px皮糊化)
+    const int sz = 128;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 37);
     PerlinNoise2D perlin2(seed + variant * 37 + 71);
 
-    // 物种基础配色: 背部深色 / 腹部浅色 / 特征开关
-    // patch: 大斑块; stripe: 竖纹/横槽; spots: 斑点密度; spec: 鳞光
-    struct FishSkin {
-        float backR, backG, backB;
-        float bellyR, bellyG, bellyB;
-        float patch, stripe, spots, spec;
+    struct SkinSpec {
+        float bR,bG,bB;         // 背色(标准图取色)
+        float mR,mG,mB;         // 体侧色
+        float vR,vG,vB;         // 腹色
+        float split;            // 背腹分界v(0.5=侧腰, >0.55=背色过侧腰)
+        float soft;             // 分界柔和(0陡峭1弥漫)
+        float eyeU,eyeV,eyeR;   // 眼(贴图u/v, r=len比例)
+        int   gillN;            // 鳃裂数
+        float gillU0;           // 首道u
+        int   mouth;            // 0无 1鲨弧口 2海豚微笑 3鲑中位
+        float spotK;            // 斑纹强度
+        float stripeK;          // 竖纹(沙丁)
+        float koiK;             // 锦鲤红斑
     };
-    static const FishSkin kSkin[10] = {
-        {0.42f,0.50f,0.58f,  0.94f,0.95f,0.96f,  0.0f,0.0f,0.15f,0.55f}, // 0小杂鱼 浅银 (#1699R9f: 背色加深, 侧视腰色灰白根因之一=背腹对比不足)
-        {0.96f,0.94f,0.91f,  0.98f,0.96f,0.92f,  0.9f,0.0f,0.0f,0.40f},  // 1锦鲤 白底红斑 (#R9n61d: back橙红0.92/0.36/0.28→白底0.96/0.94/0.91 — 渲染实锤红吞全身根因: 背色本身橙红+FS锁色R-G>0.35把红背+红斑全锁朱红; 真Kohaku白底为主红斑仅blob区)
-        {0.30f,0.42f,0.40f,  0.94f,0.82f,0.76f,  0.0f,0.0f,0.35f,0.45f}, // 2鲑鱼 青背银腹+侧粉光
-        {0.32f,0.33f,0.35f,  0.90f,0.91f,0.92f,  0.0f,0.0f,0.10f,0.35f},  // 3鲨鱼 灰褐(#R9n61o: 再中性化(0.30,0.34,0.38)仍偏蓝→(0.32,0.33,0.35), shark1.jpg真大白鲨灰褐)
-        {0.28f,0.26f,0.52f,  0.96f,0.96f,0.98f,  0.0f,0.0f,0.85f,0.30f}, // 4鳐鱼 深蓝紫+亮斑
-        {0.24f,0.32f,0.42f,  0.93f,0.95f,0.97f,  0.0f,0.0f,0.08f,0.25f}, // 5海豚 真宽吻海豚深灰棕蓝(#1699R9f5: 0.34组仍偏淡, pbr环境光提亮后需更深)
-        {0.09f,0.12f,0.20f,  0.66f,0.72f,0.80f,  0.55f,0.0f,0.25f,0.15f},//6鲸鱼 (#R9n68e: spots0.50→0.25弱化 — perlin(20×16)网格伪影在体侧呈等距竖条纹(俯侧视实锤), 弱化+保留大块patch斑驳)
-        {0.48f,0.56f,0.64f,  0.95f,0.96f,0.97f,  0.0f,0.0f,0.10f,0.60f}, // 7小鱼群 浅银蓝
-        {0.32f,0.40f,0.46f,  0.92f,0.94f,0.95f,  0.0f,0.45f,0.12f,0.55f},// 8大鱼群 青灰竖纹(沙丁)
-        {0.42f,0.50f,0.62f,  0.94f,0.96f,0.99f,  0.0f,0.0f,0.06f,0.30f}  // 9海豚群
+    static const SkinSpec kSpec[10] = {
+        {0.30f,0.38f,0.45f, 0.55f,0.60f,0.64f, 0.92f,0.94f,0.96f, 0.52f,0.50f, 0.105f,0.44f,0.022f, 0,0.0f, 0, 0.05f,0.0f,0.0f},//0白条
+        {0.93f,0.92f,0.90f, 0.95f,0.94f,0.92f, 0.97f,0.96f,0.94f, 0.50f,1.00f, 0.135f,0.42f,0.026f, 0,0.0f, 0, 0.0f,0.0f,1.0f},//1锦鲤 白底红斑
+        {0.16f,0.26f,0.28f, 0.62f,0.66f,0.66f, 0.90f,0.92f,0.92f, 0.50f,0.60f, 0.085f,0.42f,0.024f, 0,0.0f, 3, 0.32f,0.0f,0.0f},//2鲑 青背+X斑
+        {0.24f,0.27f,0.29f, 0.40f,0.43f,0.45f, 0.88f,0.89f,0.88f, 0.58f,0.35f, 0.090f,0.40f,0.018f, 5,0.172f, 1, 0.06f,0.0f,0.0f},//3大白鲨(背深灰shark1高对比分界)
+        {0.20f,0.17f,0.13f, 0.28f,0.24f,0.19f, 0.88f,0.88f,0.86f, 0.50f,0.30f, 0.100f,0.06f,0.015f, 0,0.0f, 0, 0.22f,0.0f,0.0f},//4鳐 深褐+背面眼
+        {0.22f,0.27f,0.32f, 0.42f,0.45f,0.47f, 0.80f,0.82f,0.84f, 0.60f,0.80f, 0.160f,0.36f,0.016f, 0,0.0f, 2, 0.04f,0.0f,0.0f},//5宽吻海豚
+        {0.24f,0.31f,0.39f, 0.42f,0.47f,0.53f, 0.76f,0.79f,0.82f, 0.58f,0.90f, 0.100f,0.42f,0.013f, 0,0.0f, 3, 0.40f,0.0f,0.0f},//6蓝鲸 斑驳(眼低位嘴角后+长嘴线)
+        {0.32f,0.40f,0.47f, 0.58f,0.63f,0.67f, 0.93f,0.95f,0.96f, 0.52f,0.50f, 0.105f,0.44f,0.020f, 0,0.0f, 0, 0.05f,0.0f,0.0f},//7小鱼群
+        {0.28f,0.36f,0.42f, 0.60f,0.65f,0.68f, 0.93f,0.94f,0.95f, 0.52f,0.50f, 0.100f,0.44f,0.020f, 0,0.0f, 0, 0.04f,0.55f,0.0f},//8沙丁 竖纹
+        {0.22f,0.27f,0.32f, 0.42f,0.45f,0.47f, 0.80f,0.82f,0.84f, 0.60f,0.80f, 0.160f,0.36f,0.016f, 0,0.0f, 2, 0.04f,0.0f,0.0f},//9海豚群
     };
-    const FishSkin& sk = kSkin[variant];
+    const SkinSpec& sp = kSpec[variant];
+    auto xclamp = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); };
+    auto sstep = [](float a, float b, float x) {
+        float t = (x - a) / (b - a + 1e-6f);
+        t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+        return t * t * (3.f - 2.f * t);
+    };
 
     for (int y = 0; y < sz; y++) {
         for (int x = 0; x < sz; x++) {
-            float u = (float)x / (float)(sz - 1);       // 0头→1尾
-            float w = (float)y / (float)(sz - 1);       // 0背→1腹
+            float u = (float)x / (float)(sz - 1);
+            float w = (float)y / (float)(sz - 1);
             float n1 = perlin.noise(u * 6.0f, w * 4.0f) * 0.5f + 0.5f;
             float n2 = perlin2.noise(u * 14.0f, w * 9.0f) * 0.5f + 0.5f;
-            // 背腹渐变 (#1699R9h8 真实色带分布重构): 旧0.30起+w*0.28线性项=
-            // 侧视腰区70%腹色混合=亮灰"假白"(贴图直出DEBUG31实锤); 真鲨/海豚
-            // 侧视暗色延伸过体侧中线 → 背色占55%+55-90%陡S过渡+纯曲线无线性项
-            // #R9n61ap: 背腹分界锯齿根治 — 渲染实锤黑V箭头=贴图分界锯齿放大3.75×:
-            // ①sideLine暗线(sin(u×7)≈8周期+0.30压暗=锯齿主源)减淡放宽
-            // ②spots压暗减半 ③分界线加低频波浪扰动=自然波浪过渡(真海豚分界)
-            float gradWave = w + 0.035f * std::sinf(u * 5.0f + n1 * 2.5f) * std::sinf(u * 2.3f + 1.0f);
-            float grad = smoothstep(clamp01((gradWave - 0.55f) / 0.35f));
-            float Rv = lerp(sk.backR, sk.bellyR, grad);
-            float Gv = lerp(sk.backG, sk.bellyG, grad);
-            float Bv = lerp(sk.backB, sk.bellyB, grad);
-            // 锦鲤红斑 / 鲸鱼浅色腹斑
-            if (sk.patch > 0.01f) {
-                if (variant == 1) {
-                    // #R9n61t: Kohaku绯盘格点化v4 — sin伪随机实锤失效(13:09渲染:
-                    // gu0-4×gv0-1的10格sin(127.1×gu+311.7×gv)高度相关几乎全hasPatch
-                    // =红斑仍70%+吞全身); v4: Knuth整数散列真随机+斑径格55%+概率40%
-                    // #R9n63: 绯盘大块化v5 — 18:30渲染实锤红斑=沿背线小圆点(直径~9%
-                    // 体长), 真Kohaku=2-4块大绯盘(单块15-30%体长)从背脊延伸到体侧
-                    // ①半径2.2→1.45(斑径×1.5) ②腹向权重(0.66-w)→(0.82-w)绯盘下探
-                    // 体侧 ③Perlin双频扰动±0.08格=有机边缘(非图章正圆) ④hasPatch
-                    // 0.40→0.50(少而大: 10格约5斑, 相邻融合≈3-4大块)
-                    float cu = u * 5.0f, cv = w * 2.0f;
+            float R,G,B;
+            if (w < 0.875f) {
+                // ── 身体: 三段色 back→mid→belly (v 0背→0.875腹, 波状分界) ──
+                float vb = w / 0.875f;
+                float split = sp.split + 0.030f * sinf(u * 7.0f + n1 * 2.5f) + 0.012f * sinf(u * 2.3f + 1.0f);
+                float s1 = sstep(split - sp.soft * 0.30f, split + sp.soft * 0.30f, vb);
+                float s2 = sstep(split + 0.18f, 1.0f - sp.soft * 0.15f, vb);
+                R = (sp.bR + (sp.mR - sp.bR) * s1) * (1.0f - s2) + sp.vR * s2;
+                G = (sp.bG + (sp.mG - sp.bG) * s1) * (1.0f - s2) + sp.vG * s2;
+                B = (sp.bB + (sp.mB - sp.bB) * s1) * (1.0f - s2) + sp.vB * s2;
+                // 锦鲤大块红斑(Kohaku: 2-4块, 背部延伸体侧, 有机缘)
+                if (sp.koiK > 0.5f) {
+                    float cu = u * 4.0f, cv = vb * 2.0f;
                     int gu = (int)cu, gv = (int)cv;
                     float fu = cu - gu, fv = cv - gv;
                     uint32_t hu = ((uint32_t)gu * 73856093u) ^ ((uint32_t)gv * 19349663u);
                     hu = hu * 2654435761u;
-                    float h = (float)(hu & 0xFFFFu) / 65535.0f;
-                    float hasPatch = (h > 0.50f) ? 1.0f : 0.0f;
-                    float pcu = 0.25f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;
-                    float pcv = 0.40f + 0.25f * (float)((hu >> 16) & 0xFFu) / 255.0f;
-                    // #R9n61w: 绯盘不规则化 — 渲染实锤正圆列队(图章感); 椭圆化
-                    // (dx÷0.75横长)+斑径随机(0.75-1.25)≈真Kohaku不规则大绯盘
-                    float pScale = 0.75f + 0.50f * (float)((hu >> 20) & 0xFFu) / 255.0f;
-                    // #R9n63: 边缘有机扰动 — n1低频+n2高频双频位移, 消除几何正圆感
-                    float wobU = (n1 - 0.5f) * 0.10f + (n2 - 0.5f) * 0.05f;
-                    float wobW = (n2 - 0.5f) * 0.10f + (n1 - 0.5f) * 0.05f;
-                    float dx = (fu - pcu + wobU) / 0.75f, dy = fv - pcv + wobW;
-                    float blob = hasPatch * clamp01(1.0f - std::sqrt(dx * dx + dy * dy) * 1.45f * pScale);
-                    blob *= hasPatch * clamp01((0.82f - w) * 2.8f + 0.12f) * clamp01((0.98f - u) * 4.0f);
-                    // 边缘描边: blob 0.35~0.75过渡带 → 深柿色缘 (真鲤斑缘深色收边)
-                    float blobEdge = smoothstep(clamp01(blob / 0.75f))
-                                   * (1.0f - smoothstep(clamp01((blob - 0.75f) / 0.25f)));
-                    // 朱红预补偿 — FS countershading backF压暗红斑, 贴图预提亮鲜艳朱红
-                    Rv = lerp(Rv, 0.98f, blob * sk.patch);
-                    Gv = lerp(Gv, 0.10f, blob * sk.patch);
-                    Bv = lerp(Bv, 0.08f, blob * sk.patch);
-                    Rv = lerp(Rv, 0.42f, blobEdge * blob * 0.85f);
-                    Gv = lerp(Gv, 0.10f, blobEdge * blob * 0.85f);
-                    Bv = lerp(Bv, 0.10f, blobEdge * blob * 0.85f);
-                } else {
-                    // 鲸鱼腹侧浅斑: Perlin低频斑块
-                    // #R9n64: 蓝鲸斑驳纹 — whale2.jpg实锤全身有机大块色斑(预生成
-                    // atlas合规#8217); patch0.35→0.55+阈0.60/0.06→0.52/0.14(大块化)
-                    float pn = perlin2.noise(u * 2.0f + 11.0f, w * 1.6f + 5.0f) * 0.5f + 0.5f;
-                    float blob = clamp01((pn - 0.52f) / 0.14f);
-                    blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
-                    Rv = lerp(Rv, 0.48f, blob * sk.patch);
-                    Gv = lerp(Gv, 0.53f, blob * sk.patch);
-                    Bv = lerp(Bv, 0.60f, blob * sk.patch);
+                    float hsel = (float)(hu & 0xFFFFu) / 65535.0f;
+                    if (hsel > 0.45f) {
+                        float pcu = 0.25f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;
+                        float pcv = 0.25f + 0.30f * (float)((hu >> 16) & 0xFFu) / 255.0f;
+                        float wobU = (n1 - 0.5f) * 0.14f + (n2 - 0.5f) * 0.07f;
+                        float wobV = (n2 - 0.5f) * 0.12f;
+                        float dx = (fu - pcu + wobU) / 0.80f, dy = fv - pcv + wobV;
+                        float blob = xclamp(1.0f - sqrtf(dx * dx + dy * dy) * 1.35f);
+                        blob = blob * blob * (3.0f - 2.0f * blob);
+                        float edge = blob * (1.0f - sstep(0.55f, 0.85f, blob));
+                        R = R * (1.0f - blob) + 0.90f * blob;
+                        G = G * (1.0f - blob) + 0.13f * blob;
+                        B = B * (1.0f - blob) + 0.10f * blob;
+                        R = R * (1.0f - edge * 0.55f) + 0.36f * edge * 0.55f;   // 深柿色缘
+                        G = G * (1.0f - edge * 0.55f) + 0.10f * edge * 0.55f;
+                        B = B * (1.0f - edge * 0.55f) + 0.09f * edge * 0.55f;
+                    }
                 }
-            }
-            // 鲸腹侧喉褶纹 (ventral pleats: 须鲸腹部纵沟) #1699R5
-            // #R9n66: 删除海豚(fsv5) — 真宽吻海豚无喉腹褶(dolphin.jpg实锤光洁喉部);
-            // 且sin(u×46)在128px贴图每周期2.8px=采样混叠成斜黑纹(dbg31头部黑斜纹实锤)
-            if (variant == 6 && w > 0.52f) {
-                float pleat = 0.5f + 0.5f * sinf(u * 46.0f + n1 * 2.0f);
-                float pleatW = clamp01((w - 0.52f) / 0.25f) * clamp01((0.96f - grad) * 1.4f);
-                float dk = pleat * pleatW * 0.26f;
-                Rv *= (1.0f - dk); Gv *= (1.0f - dk); Bv *= (1.0f - dk * 0.85f);
-            }
-            // 鲨皮盾鳞细噪 (沙纸质感微亮噪点) #1699R5
-            // #1699R9f: 周期52/44在128px贴图每周期2.5px=采样混叠成竖白条(DEBUG29旁证)
-            // → 38/32降密+强度0.10→0.07, 保留沙纸质感消除竖条观感
-            if (variant == 3) {
-                float dn = perlin2.noise(u * 38.0f + 3.0f, w * 32.0f + 9.0f) * 0.5f + 0.5f;
-                float dent = clamp01((dn - 0.62f) / 0.30f) * (1.0f - grad * 0.5f);
-                Rv = std::min(1.0f, Rv + dent * 0.07f);
-                Gv = std::min(1.0f, Gv + dent * 0.08f);
-                Bv = std::min(1.0f, Bv + dent * 0.10f);
-            }
-            // 鲑鱼侧线粉光 (生殖期雄鲑侧身玫瑰带)
-            if (variant == 2) {
-                float midP = 0.52f + 0.04f * sinf(u * 6.0f + n1 * 2.0f);
-                float roseBand = clamp01(1.0f - fabsf(w - midP) * 8.5f)
-                               * clamp01(sinf(u * 3.14159f)) ;
-                Rv = lerp(Rv, 0.88f, roseBand * 0.30f);
-                Bv = lerp(Bv, 0.70f, roseBand * 0.18f);
-            }
-            // 竖条纹 (大鱼群沙丁鱼细纹)
-            if (sk.stripe > 0.01f) {
-                float sv = sinf(u * 21.0f + n1 * 1.6f);
-                float sband = clamp01(sv * 2.6f);
-                sband *= clamp01(sinf(w * 3.14159f));
-                Rv *= (1.0f - 0.32f * sband * sk.stripe);
-                Gv *= (1.0f - 0.32f * sband * sk.stripe);
-                Bv *= (1.0f - 0.24f * sband * sk.stripe);
-            }
-            // 斑点/星散 (鳐鱼亮斑最密, 鲨鱼幼斑, 杂鱼碎鳞点)
-            if (sk.spots > 0.01f) {
-                float spN = perlin.noise(u * 20.0f + 31.0f, w * 16.0f + 7.0f) * 0.5f + 0.5f;
-                float spotty = powf(clamp01((spN - 0.70f) / 0.30f), 1.5f) * clamp01(1.2f - grad);
-                if (variant == 4) {          // 鳐鱼: 明亮珠光斑点
-                    Rv = lerp(Rv, 0.75f, spotty * sk.spots);
-                    Gv = lerp(Gv, 0.80f, spotty * sk.spots);
-                    Bv = lerp(Bv, 0.95f, spotty * sk.spots);
-                } else if (variant == 6) {   // 鲸鱼: 密集浅斑
-                    Rv = lerp(Rv, 0.42f, spotty * sk.spots);
-                    Gv = lerp(Gv, 0.46f, spotty * sk.spots);
-                    Bv = lerp(Bv, 0.55f, spotty * sk.spots);
-                } else {                     // 其他: 细微碎斑
-                    Rv *= (1.0f - spotty * sk.spots * 0.30f);
-                    Gv *= (1.0f - spotty * sk.spots * 0.30f);
-                    Bv *= (1.0f - spotty * sk.spots * 0.26f);
+                // 鲑X形黑斑(背部密集体侧稀) + 侧线粉光带
+                if (sp.spotK > 0.02f && variant == 2) {
+                    float spN = perlin.noise(u * 26.0f + 31.0f, vb * 18.0f + 7.0f) * 0.5f + 0.5f;
+                    float spotty = powf(xclamp((spN - 0.62f) / 0.30f), 1.4f) * xclamp(1.3f - vb * 1.1f);
+                    R *= (1.0f - spotty * 0.55f); G *= (1.0f - spotty * 0.55f); B *= (1.0f - spotty * 0.50f);
+                    float rose = xclamp(1.0f - fabsf(vb - 0.52f) * 5.5f) * xclamp(sinf(u * 3.14159f)) * 0.5f;
+                    R = R * (1.0f - rose) + 0.86f * rose;
+                    B = B * (1.0f - rose) + 0.68f * rose;
                 }
-            }
-            // 侧线暗细线 (#R9n61ap: 0.30→0.10减淡+26→14放宽 — 渲染实锤锯齿黑V主源)
-            {
-                float mid = 0.46f + 0.05f * sinf(u * 7.0f + n1 * 2.0f);
-                float line = clamp01(1.0f - fabsf(w - mid) * 14.0f) * ((variant==5||variant==9)?0.05f:0.10f);
-                Rv *= (1.0f - line); Gv *= (1.0f - line); Bv *= (1.0f - line);
-            }
-            // ═══ #R9n65(#8233): 程序化贴图眼 — mesh眼球quad已删除, 眼画进贴图 ═══
-            // u=体长(0头→1尾)与kFish2 eyeT同参照系; v=截面角(0背→1腹)双侧镜像→
-            // 近侧眼自然可见/远侧被体表自身深度遮挡/正面双眼=轮廓缘。鳐(fsv4)=
-            // 背面眼(v≈0.05俯视可见, ray.jpg)。眼深灰近黑+暗环, 哑光无高光
-            {
-                static const float kEyeU[10] = {0.105f,0.150f,0.075f,0.085f,0.10f,0.180f,0.13f,0.105f,0.105f,0.115f};
-                static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.017f,0.018f,0.026f,0.026f,0.017f}; // #R9n66z: 海豚0.024→0.017/群0.024→0.017+鲸0.020(眼暗环斑点过重=db31丑黑斑, 缩小淡化自然)
-                float eu  = kEyeU[variant];
-                float ev  = (variant == 4) ? 0.055f : 0.50f;   // #R9n65c: 0.40→0.50正侧腹((1-c)/2映射: v0.40=φ78°近背脊不可见, 渲染实锤海豚无眼/锦鲤背脊疤痕)
-                float dpx = (u - eu) * (float)sz;
-                // #R9n65b: v轴世界比例=1/5 u轴(1v单位≈0.2len截面弧) — dpy×0.2使
-                // 贴图空间竖椭圆→世界正圆(实测1.0/1.7=70×10水平拖影疤痕, 像素扫描实锤)
-                float dpy = (w - ev) * (float)sz * 0.2f;
-                float rPx = kEyeR[variant] * (float)sz;
-                float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
-                if (ddE < 1.9f) {
-                    float eyeM  = 1.0f - smoothstep(clamp01((ddE - 0.50f) / 0.50f));                       // 眼盘
-                    float ringM = smoothstep(clamp01((ddE - 0.80f) / 0.20f))
-                                * (1.0f - smoothstep(clamp01((ddE - 1.40f) / 0.50f)));                     // 暗环
-                    Rv = lerp(Rv, 0.05f, eyeM * 0.94f);
-                    Gv = lerp(Gv, 0.05f, eyeM * 0.94f);
-                    Bv = lerp(Bv, 0.06f, eyeM * 0.94f);
-                    Rv = lerp(Rv, 0.02f, ringM * 0.55f);
-                    Gv = lerp(Gv, 0.02f, ringM * 0.55f);
-                    Bv = lerp(Bv, 0.03f, ringM * 0.55f);
+                // 蓝鲸斑驳(低频大块浅灰, whale2.jpg)
+                if (variant == 6 && sp.spotK > 0.02f) {
+                    float pn = perlin2.noise(u * 2.4f + 11.0f, vb * 1.9f + 5.0f) * 0.5f + 0.5f;
+                    float blob = xclamp((pn - 0.50f) / 0.18f) * xclamp(1.15f - vb);
+                    R = R * (1.0f - blob * 0.6f) + 0.50f * blob * 0.6f;
+                    G = G * (1.0f - blob * 0.6f) + 0.55f * blob * 0.6f;
+                    B = B * (1.0f - blob * 0.6f) + 0.60f * blob * 0.6f;
                 }
+                // 鳐珠光斑(细密)
+                if (variant == 4 && sp.spotK > 0.02f) {
+                    float spN = perlin.noise(u * 30.0f + 31.0f, vb * 24.0f + 7.0f) * 0.5f + 0.5f;
+                    float spotty = powf(xclamp((spN - 0.66f) / 0.30f), 1.5f) * xclamp(1.25f - vb);
+                    R = R * (1.0f - spotty * 0.5f) + 0.62f * spotty * 0.5f;
+                    G = G * (1.0f - spotty * 0.5f) + 0.60f * spotty * 0.5f;
+                    B = B * (1.0f - spotty * 0.5f) + 0.55f * spotty * 0.5f;
+                }
+                // 沙丁竖纹
+                if (sp.stripeK > 0.02f) {
+                    float sv = sinf(u * 22.0f + n1 * 1.6f);
+                    float sband = xclamp(sv * 2.6f) * xclamp(sinf(vb * 3.14159f));
+                    R *= (1.0f - 0.28f * sband * sp.stripeK);
+                    G *= (1.0f - 0.28f * sband * sp.stripeK);
+                    B *= (1.0f - 0.22f * sband * sp.stripeK);
+                }
+                // 鲨盾鳞沙纸微噪
+                if (variant == 3) {
+                    float dn = perlin2.noise(u * 38.0f + 3.0f, vb * 32.0f + 9.0f) * 0.5f + 0.5f;
+                    float dent = xclamp((dn - 0.60f) / 0.30f) * (1.0f - s2 * 0.5f);
+                    R = (R + dent * 0.06f > 1.0f) ? 1.0f : R + dent * 0.06f;
+                    G = (G + dent * 0.07f > 1.0f) ? 1.0f : G + dent * 0.07f;
+                    B = (B + dent * 0.08f > 1.0f) ? 1.0f : B + dent * 0.08f;
+                }
+                // ── 鳃裂(鲨5道白弧 / 其他单弧鳃盖暗线) ──
+                if (sp.gillN > 0 && vb > 0.16f && vb < 0.46f) {
+                    float gillM = 0.0f;
+                    for (int gk = 0; gk < sp.gillN; gk++) {
+                        float gu = sp.gillU0 + 0.016f * (float)gk;
+                        float gd = fabsf(u - gu) / (0.005f + 0.0007f * (float)gk);
+                        gillM = (gillM > (1.0f - sstep(0.0f, 1.0f, gd))) ? gillM : (1.0f - sstep(0.0f, 1.0f, gd));
+                    }
+                    float arcV = sstep(0.18f, 0.24f, vb) * (1.0f - sstep(0.40f, 0.46f, vb));
+                    R = R * (1.0f - gillM * arcV * 0.35f) + 0.62f * gillM * arcV * 0.35f;
+                    G = G * (1.0f - gillM * arcV * 0.35f) + 0.65f * gillM * arcV * 0.35f;
+                    B = B * (1.0f - gillM * arcV * 0.35f) + 0.68f * gillM * arcV * 0.35f;
+                } else if (sp.gillN == 0 && variant != 1 && variant != 4) {
+                    float gArc = fabsf(u - 0.125f - 0.012f * (vb - 0.5f));
+                    float gillM = (1.0f - sstep(0.005f, 0.014f, gArc)) * sstep(0.24f, 0.34f, vb) * (1.0f - sstep(0.60f, 0.70f, vb));
+                    R *= (1.0f - gillM * 0.40f); G *= (1.0f - gillM * 0.40f); B *= (1.0f - gillM * 0.40f);
+                }
+                // ── 嘴线(鲨下前弧口 / 海豚微笑 / 鲑中位) — 细线不抢主体 ──
+                if (sp.mouth == 1) {
+                    float mU = sstep(0.004f, 0.020f, u) * (1.0f - sstep(0.10f, 0.14f, u));
+                    float mArc = 0.44f + 0.05f * sinf(u * 55.0f);
+                    float m = mU * (1.0f - sstep(0.008f, 0.020f, fabsf(vb - mArc)));
+                    R *= (1.0f - m * 0.55f); G *= (1.0f - m * 0.55f); B *= (1.0f - m * 0.55f);
+                } else if (sp.mouth == 2) {
+                    float mU = sstep(0.014f, 0.030f, u) * (1.0f - sstep(0.075f, 0.095f, u));
+                    float mArc = 0.435f - 0.09f * sinf((u - 0.02f) * 21.0f);
+                    float m = mU * (1.0f - sstep(0.007f, 0.016f, fabsf(vb - mArc)));
+                    R *= (1.0f - m * 0.50f); G *= (1.0f - m * 0.50f); B *= (1.0f - m * 0.50f);
+                } else if (sp.mouth == 3) {
+                    float mu1 = (variant == 6) ? 0.20f : 0.085f;   // 蓝鲸长嘴线(吻尖→眼位)
+                    float mU = sstep(0.004f, 0.014f, u) * (1.0f - sstep(mu1 - 0.02f, mu1, u));
+                    float mArc = 0.42f - 0.05f * u;
+                    float m = mU * (1.0f - sstep(0.008f, 0.018f, fabsf(vb - mArc)));
+                    R *= (1.0f - m * 0.48f); G *= (1.0f - m * 0.48f); B *= (1.0f - m * 0.48f);
+                }
+                // ── 眼(贴图程序化#8233: 黑盘+细暗环, 左右体侧对称自动) ──
+                {
+                    float dpx = (u - sp.eyeU) * (float)sz;
+                    float dpy = (vb - sp.eyeV) * (float)sz * 0.5f;   // v轴世界比例≈u的1/2(截面周长)
+                    float rPx = sp.eyeR * (float)sz;
+                    float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
+                    if (ddE < 2.0f) {
+                        float eyeM = 1.0f - sstep(0.55f, 1.0f, ddE);
+                        float ringM = sstep(1.0f, 1.15f, ddE) * (1.0f - sstep(1.45f, 1.85f, ddE));
+                        R = R * (1.0f - eyeM * 0.88f) + 0.06f * eyeM * 0.88f;
+                        G = G * (1.0f - eyeM * 0.88f) + 0.06f * eyeM * 0.88f;
+                        B = B * (1.0f - eyeM * 0.88f) + 0.07f * eyeM * 0.88f;
+                        R *= (1.0f - ringM * 0.30f); G *= (1.0f - ringM * 0.30f); B *= (1.0f - ringM * 0.30f);
+                    }
+                }
+                // 尾柄微暗
+                float tailDark = xclamp((u - 0.84f) / 0.16f) * 0.12f;
+                R *= (1.0f - tailDark); G *= (1.0f - tailDark); B *= (1.0f - tailDark);
+            } else if (w < 0.945f) {
+                // ── 鳍带A: 尾/背/臀鳍 (根=背色→尖=背色微亮+鳍条辐纹) ──
+                float fa = (w - 0.875f) / 0.070f;
+                float rays = 0.5f + 0.5f * sinf(u * 30.0f);
+                float lum = 0.92f + 0.16f * fa - 0.06f * rays;
+                R = sp.bR * lum * 1.05f; G = sp.bG * lum * 1.05f; B = sp.bB * lum * 1.08f;
+            } else {
+                // ── 鳍带B: 胸/腹鳍 (根=体侧色→尖=浅色; 鲨胸鳍背面深灰shark1) ──
+                float fb = (w - 0.945f) / 0.055f;
+                float rays = 0.5f + 0.5f * sinf(u * 26.0f);
+                float lum = 0.95f + 0.14f * fb - 0.05f * rays;
+                R = sp.mR * lum; G = sp.mG * lum; B = sp.mB * lum;
+                if (variant == 3) { R *= 0.62f; G *= 0.66f; B *= 0.68f; } // 鲨胸鳍深灰褐(白棍根治)
             }
-            float scl = powf(clamp01((n2 - 0.60f) / 0.40f), 2.0f) * (1.0f - grad * 0.7f);
-            Rv = std::min(1.0f, Rv + scl * sk.spec * 0.50f);
-            Gv = std::min(1.0f, Gv + scl * sk.spec * 0.50f);
-            Bv = std::min(1.0f, Bv + scl * sk.spec * 0.55f);
-            // 尾柄区略暗 (u>0.82)
-            float tailDark = clamp01((u - 0.82f) / 0.18f) * 0.18f;
-            Rv *= (1.0f - tailDark); Gv *= (1.0f - tailDark); Bv *= (1.0f - tailDark);
-
             uint8_t* p4 = &t.data[(y * sz + x) * 4];
-            p4[0] = (uint8_t)(clamp01(Rv) * 255.0f);
-            p4[1] = (uint8_t)(clamp01(Gv) * 255.0f);
-            p4[2] = (uint8_t)(clamp01(Bv) * 255.0f);
-            p4[3] = 255; // 皮肤全覆盖不透明 (鱼形轮廓靠mesh)
+            p4[0] = (uint8_t)(xclamp(R) * 255.0f);
+            p4[1] = (uint8_t)(xclamp(G) * 255.0f);
+            p4[2] = (uint8_t)(xclamp(B) * 255.0f);
+            p4[3] = 255;
         }
     }
-    // #R9n61m: 头端接缝修补 — 渲染实锤鲨吻端白色横带: 头端极点收口区UV将贴图
-    // u=0列整列拉伸到吻端一圈, u=0列与u=1列的噪声色差=吻端横带伪影;
-    // 用u=5列颜色覆盖u=0-3列消除接缝
+    // 头端接缝修补(u=0-3列复制u=5列)
     for (int y2 = 0; y2 < sz; y2++)
         for (int x2 = 0; x2 < 4; x2++) {
             uint8_t* dst = &t.data[(y2 * sz + x2) * 4];
             const uint8_t* src = &t.data[(y2 * sz + 5) * 4];
             dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
         }
-    // #R9n61ao: 诊断 — 导出海豚皮肤PPM(查黑三角图案在贴图层还是渲染层)
-    if (variant == 5) {
-        FILE* fp = fopen("temp/diag_dolphin_skin.ppm", "wb");
-        if (fp) {
-            fprintf(fp, "P6\n%d %d\n255\n", sz, sz);
-            for (int y2 = 0; y2 < sz; y2++)
-                for (int x2 = 0; x2 < sz; x2++) {
-                    const uint8_t* p = &t.data[(y2 * sz + x2) * 4];
-                    fwrite(p, 1, 3, fp);
-                }
-            fclose(fp);
-        }
-    }
     return t;
 }
+
 
 // ============================================================================
 // 鱼眼贴图 (#R9n61z 风主钦定) — 64² RGBA, 方平面片+alpha-test圆形眼睛:
