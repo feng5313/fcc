@@ -3013,9 +3013,18 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 6);
             myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            // ── #8202 鱼pass真z-test (风主明确要求) ──
+            // ①清深度: 消stale跨帧深度毒害(旧帧鱼位置≠新帧, LEQUAL下边缘残迹闪烁;
+            //   冰雹跨类型遮挡语义让位于鱼自身像素级正确遮挡)
+            // ②显式enable test+LEQUAL+写深度: 背腹片投影重叠/鳍根埋入/眼球嵌体的
+            //   真实像素遮挡, 配合FS背面剔除双保险
+            glClear(0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+            glEnable(GL_DEPTH_TEST);
+            if (myDepthFunc) myDepthFunc(GL_LEQUAL);
             if (myDepthMask) myDepthMask(GL_TRUE);
             // 绘制范围=单变体展开顶点数 (VS按texIdxF-62偏移+nv裁剪)
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[6] / 10, lastFishAlive_);
+            glDisable(GL_DEPTH_TEST);   // 恢复透明pass默认(不测不写)
             if (myDepthMask) myDepthMask(GL_FALSE);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
         }

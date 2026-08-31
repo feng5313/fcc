@@ -2021,30 +2021,21 @@ ParticleMesh generateFishMesh(int variant) {
                 // #1699R9m: 鳍根锚定切骨架背缘 (略埋入×0.90)
                 // #1699R9n6: 0.90→0.78 — v75渲染图实锤背鳍"蘑菇悬浮"(鳍底平线段贴
                 // 椭圆弧两端翘出), 深埋0.78让鳍根完全没入体面
-                float zc = skBackZ(tc) * 0.78f;
+                // #8202: 0.78→0.95贴背缘 — 风主"鳍与身体脱节", 深埋贴背线
+                float zc = skBackZ(tc) * 0.95f;
                 // #1699R6: 镰刀包络 — 峰位0.30+前缘^0.5陡直前缘
                 // #1699R9g: 后缘指数1.5→2.2+0.8→0.65 — 后缘快速收尖=真镰刀后凹弧
                 // #R9n50: 前缘指数per-species — 鲨0.62陡直三角尖顶(大白鲨背鳍);
                 // 海豚等0.35弯镰凸前缘(标准图dolphin.jpg弯镰背鳍, 旧全局0.62把
                 // 海豚背鳍变方帆实锤)
-                float a1 = clampF01(fcol / 0.30f);
-                // #R9n58: 鲑背鳍0.50方形微镰(渲染图实锤圆包, 真鲑背鳍方形略后镰)
-                // #R9n58h: 锦鲤背鳍0.50半圆帽→方镰
-                // #R9n58n: 杂鱼/群鱼背鳍0.62→0.78直缘斜三角(渲染图实锤圆凸耳廓感)
-                // #R9n59: 海豚0.35→0.25尖弯镰(渲染圆头帆实锤, 真宽吻海豚背镰前缘凸
-                // 顶尖后缘凹)+鲸0.30座头鲸窄弯镰
-                // #R9n59c: 幂语义纠正 — sinf^1=正弦半圆帽(仰视帧实锤仍圆), 尖镰需
-                // 幂>1(1.5-2.0=窄尖峰); 海豚弯镰1.8/鲸1.6 (鲨0.80=饱满直立三角✓)
-                float pk = powf(sinf(a1 * 1.5708f), (variant == 3) ? 0.80f : ((variant==0||variant==7||variant==8) ? 0.78f : ((variant==2||variant==1) ? 0.50f : ((variant==5||variant==9) ? 1.8f : ((variant==6) ? 1.6f : 0.35f))))); // #R9n58h: 锦鲤0.50半圆帽→方镰
-                float a2 = clampF01((fcol - 0.30f) / 0.70f);
-                // #1699R9n36: 后缘幂2.2/0.65→2.8/0.5 — 顶部更快下降=直立三角尖顶
-                // (渲染图实锤"圆包半圆帽", 真鲨背鳍=前缘陡直角三角)
-                // #R9n59c: 幂2.8→4.2+顶点前移a2起点0.30→0.22 — 鲸/海豚背鳍顶圆帽
-                // (dp2后半下降太慢=平台顶, 尖镰需顶点窄)
-                // #R9n59d: 后缘改凹弧(1-a2)^0.35 — 凸弧(1-a^4.2)^0.5=先缓后急下降
-                // (渲染背鳍上缘仍是凸圆弧), 真弯镰后缘=凹弧先急后缓
-                float dp2 = powf(1.0f - a2, 0.35f);
-                float H = p.dH * p.hMax * pk * dp2;
+                // ── #8202 背鳍=三角形(风主明确要求) ──
+                // 旧:pk(sinf幂)×dp2(凹弧)镰刀包络=渲染圆帽/弯镰观感;
+                // 新:线性三角 — 前缘直线升至顶点(pkPeak)+后缘直线降回,
+                // dSwp整体后掠=风主语义"背鳍是三角形"
+                const float pkPeak = 0.40f;
+                float triH = (fcol < pkPeak) ? (fcol / pkPeak)
+                                             : clampF01(1.0f - (fcol - pkPeak) / (1.0f - pkPeak));
+                float H = p.dH * p.hMax * triH;
                 bool degen = (H < 0.004f);              // 矮鳍零面积退化(恒定顶点数)
                 float yTip = yc - p.dSwp * H - H * 0.08f;
                 float zTip = zc + H;
@@ -2119,7 +2110,9 @@ ParticleMesh generateFishMesh(int variant) {
         float z0 = skBellyZ(tPec) * 0.80f;
         for (int sideK = 0; sideK < 2; sideK++) {
             float sx = (sideK == 0) ? 1.0f : -1.0f;
-            float xRoot = sx * skHalfW(tPec) * 1.8f;
+            // #8202: 根部x 1.8→0.9半宽 — 旧根部悬空体外0.8半宽=鳍与身体脱节
+            // (风主点名"和身体脱节"), 0.9=根部埋入体内自然长出
+            float xRoot = sx * skHalfW(tPec) * 0.9f;
             float uBase = 2.02f + 0.48f * sideK;
             for (int cI = 0; cI < nC; cI++)
             for (int rJ = 0; rJ < nR; rJ++) {
@@ -2178,7 +2171,8 @@ ParticleMesh generateFishMesh(int variant) {
         float z0 = skBellyZ(tPel) * 0.85f;
         for (int sideK = 0; sideK < 2; sideK++) {
             float sx = (sideK == 0) ? 1.0f : -1.0f;
-            float xRoot = sx * skHalfW(tPel) * 1.8f;
+            // #8202: 腹鳍根同胸鳍 1.8→0.9半宽贴体
+            float xRoot = sx * skHalfW(tPel) * 0.9f;
             float uBase = 3.06f + 0.44f * sideK;
             for (int cI = 0; cI < nC; cI++)
             for (int rJ = 0; rJ < nR; rJ++) {
@@ -2345,7 +2339,9 @@ ParticleMesh generateFishMesh(int variant) {
                 ax[0]=sx; ax[1]=0; ax[2]=0;
                 // #1699R9n13: 0.18→0.35rE — v82海豚眼球嵌入过深呈"黑逗号"(瞳孔极角
                 // 被体面裁剪), 0.35露出更多球面=圆眼点; 仍远小于旧0.5的外挂黑球
-                cPos[0]=sx*(wE2 + rE*0.35f); cPos[1]=yE; cPos[2]=hE*0.45f;
+                // #8202: 0.35→0.05深埋 — 仰视帧实锤眼球突出头外成"贴纸黑球"与身体
+                // 脱节, 0.05rE=仅瞳孔弧面微露出体表
+                cPos[0]=sx*(wE2 + rE*0.05f); cPos[1]=yE; cPos[2]=hE*0.45f;
                 pp1[0]=0; pp1[1]=1; pp1[2]=0;
                 pp2[0]=0; pp2[1]=0; pp2[2]=1;
             }
