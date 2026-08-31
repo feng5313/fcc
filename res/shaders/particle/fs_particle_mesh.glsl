@@ -2868,7 +2868,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #R9n60f: 背脊区(v<0.16)spec归零 — 背脊"刀刃高光带"根治(背脊法线密集
      // +specular=亮白棱线横贯背线, 真鱼背脊是柔和暗脊)
      if(fsv!=4 && vUV.y < 0.16f) fishSpec *= smoothstep(0.02f, 0.16f, vUV.y);
-     body = pbrShadeMesh(body, vec2(ufrac*2.2, vUV.y*1.1), vSeed, 40.0, 0.50, fishRough, 0.0, fishSpec);
+     // #R9n60g: 鳞纹频率修正 — 旧ufrac×2.2预缩放×freq40=88周期@420px=4.8px/鳞
+     // =逐像素采样混叠(高频噪声→白噪声→视觉均匀灰, "完全光滑塑料"的真根因);
+     // 直接freq36=10px/鳞可分辨颗粒
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 36.0, 0.60, fishRough, 0.0, fishSpec);
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
@@ -3108,6 +3111,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
       float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
       body = mix(body, body*0.55, crU*crV*0.7);
+      // #R9n60g: 额隆沟 — 真宽吻海豚额隆(前额圆鼓)与喙部之间的横向凹沟
+      // (u≈0.06头长6%处的高斯暗带, 背侧v<0.5), 头部"豆腐块"层次感根治
+      float mgU = exp(-pow((ufrac-0.060)/0.028, 2.0));
+      float mgV = 1.0-smoothstep(0.20,0.50,vUV.y);
+      body = mix(body, body*0.45, mgU*mgV*0.6);
      }
      // #1699R9f2+#R9n58m: 鲸(fsv6)喉腹褶加强0.18→0.40+密度40→56(严格评测61%:
      // 纵沟不可见, 标准图whale1.jpg喉部=密集平行纵沟) + 座头鲸长嘴线
