@@ -7,7 +7,7 @@
 //
 //   风主核心规则: 线框有多少个上部凸起 → 就输出多少个树冠/草丛/草叶!
 //
-//   树线框1: 3 个尖峰 (直线斜坡) → 3 三角冠 (PT_Pine) + 3 树干
+//   树线框1: 3 个尖峰 (直线斜坡) → 3 椭圆冠 (#8249 尖峰也全椭圆) + 3 树干
 //   树线框2: 1 个圆弧峰           → 1 椭圆冠 (PT_Broadleaf) + 1 树干
 //   草线框:  2 尖峰丛 + 1 圆弧丛 + 1 窄条叶 → 2 tuft-tri + 1 tuft-arc + 1 blade
 //
@@ -113,15 +113,15 @@ int swayRecogGpuSelftestMain(const std::string &) {
     check(res.segTotal == 8, "segTotal == 8 (凸起数)");
     check(res.entities.size() == 8, "entities == 8 (一一对应)");
 
-    // ── 树断言 ──
-    int nPine = 0, nBroad = 0, nTrunk = 0, nCrownPine = 0, nCrownEll = 0;
+    // ── 树断言 (#8249: 三角形树冠已去除 — 全部椭圆形树冠拟合) ──
+    int nPine = 0, nBroad = 0;
     for (const auto& E : res.entities) {
         if (!E.isForest) continue;
         if (E.type == swayrecog::PT_Pine) nPine++;
         if (E.type == swayrecog::PT_Broadleaf) nBroad++;
     }
-    check(nPine == 3, "tree pine-tri x3");
-    check(nBroad == 1, "tree broadleaf-ell x1");
+    check(nPine == 0, "#8249 pine-tri removed: 0 pine entities");
+    check(nBroad == 4, "all 4 trees broadleaf-ell (#8249)");
 
     // 树干显示曲线 (风主 #1694 03:36 指令恢复: 绿色树冠和黄色树干都要
     //    显示 — v26 曾删, 现每树 1 条 CK_Trunk 黄色竖线 = trunkX 支点轴);
@@ -144,33 +144,30 @@ int swayRecogGpuSelftestMain(const std::string &) {
               "trunk display restored: 1 per tree (#1694)");
     }
 
+    // ── 树冠曲线断言 (#8249: 全部椭圆 — 无三角冠) ──
+    int nCrownEll = 0;
     for (const auto& C : res.curves) {
         if (C.kind != swayrecog::CK_Crown) continue;
         check(C.isForest && C.closed && !C.bez.empty(), "crown closed bez");
-        if (C.species == swayrecog::PT_Pine) {
-            nCrownPine++;
-            check(C.u.size() == 3, "tri crown 3 pts");
-            // 风主 #1694: 树冠延伸到线框底部 (三角底边 v == 线框底 0.80)
-            if (C.v.size() >= 3) {
-                check(fabsf(C.v[0] - 0.80f) < 0.005f,
-                      "tri crown bottom = frame bottom");
-                check(fabsf(C.v[2] - 0.80f) < 0.005f,
-                      "tri crown bottom2 = frame bottom");
-            }
-        } else {
-            nCrownEll++;
-            check(C.u.size() >= 12, "ell crown closed pts");
-            // 椭圆冠底同样到线框底
-            float vMax = -1e9f;
-            for (float v : C.v) vMax = (std::max)(vMax, v);
-            check(fabsf(vMax - 0.80f) < 0.005f,
-                  "ell crown bottom = frame bottom");
+        check(C.species == swayrecog::PT_Broadleaf,
+              "crown species = broadleaf-ell (#8249)");
+        nCrownEll++;
+        check(C.u.size() >= 12, "ell crown closed pts");
+        // 椭圆冠底到线框底 (风主 #1694: 冠延伸到线框底部)
+        float vMax = -1e9f, vMin = 1e9f;
+        for (float v : C.v) {
+            vMax = (std::max)(vMax, v);
+            vMin = (std::min)(vMin, v);
         }
+        check(fabsf(vMax - 0.80f) < 0.005f,
+              "ell crown bottom = frame bottom");
+        // 椭圆顶点 = 峰点 (尖部精确匹配 #8232; 峰最低 0.38, 基线 0.60)
+        check(vMin > 0.30f && vMin < 0.49f, "ell crown apex at peak v");
     }
-    check(nCrownPine == 3, "tri crowns x3");
-    check(nCrownEll == 1, "ell crown x1");
+    check(nCrownEll == 4, "ell crowns x4 (#8249, tri crowns removed)");
 
-    // 树干轴对齐树冠中心 (风主 #1694: 峰点x在斜凸起时歪, 轴=冠中心)
+    // 树干轴对齐树冠中心 (风主 #1694: 峰点x在斜凸起时歪, 轴=冠中心;
+    //   #8249 全椭圆 → 轴 == 椭圆中心 x == (uMin+uMax)/2)
     for (const auto& E : res.entities) {
         if (!E.isForest) continue;
         bool aligned = false;
@@ -184,13 +181,10 @@ int swayRecogGpuSelftestMain(const std::string &) {
             }
             if (E.trunkX < a - 1e-4f || E.trunkX > b + 1e-4f)
                 continue; // 不是这棵树的冠
-            if (C.species == swayrecog::PT_Pine && C.u.size() == 3)
-                aligned = fabsf(E.trunkX - 0.5f * (C.u[0] + C.u[2])) < 1e-4f;
-            else
-                aligned = true; // 椭圆: 中心即轴
+            aligned = fabsf(E.trunkX - 0.5f * (a + b)) < 1e-3f;
             break;
         }
-        check(aligned, "trunk axis at crown center (#1694)");
+        check(aligned, "trunk axis at crown center (#1694/#8249)");
     }
 
     // 峰 x = 树干中线 (3 尖峰: 0.15/0.35/0.55)

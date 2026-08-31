@@ -5,8 +5,8 @@
 // 风主指令 (#8000/#8221/#8232): 直接根据【线框贝塞尔曲线】计算, 完全不分析像素!
 //   线框有多少个上部凸起 → 就输出多少个树冠/草丛/草叶 (一一对应, 无过滤)!
 //
-//   树 (Forest): 三角形凸起 → 三角形树冠 (顶点=峰点); 弧形凸起 → 椭圆树冠
-//     (顶点=峰点); 凸起竖直中线 = 树干 (纯黄贝塞尔)
+//   树 (Forest): 每个上部凸起 → 椭圆形树冠 (顶点=峰点; #8249 去除三角形
+//     树冠 — 尖峰/弧峰统一椭圆拟合); 凸起竖直中线 = 树干 (纯黄贝塞尔)
 //   草 (Grass): 完全以线框上部凸起为标准 — 物理数据上弧精确跟随凸起弧线
 //     (纯绿封闭贝塞尔曲线; 禁止简单三角形/椭圆), 从凸起两端垂直向下补齐
 //     到线框底 + 底边闭合。尖部自动精确匹配; 斜凸出 → 斜草丛/叶 (弧线
@@ -30,10 +30,11 @@ constexpr int kMaskRes = 512;
 constexpr int kMaxEntitiesSlot = 1024;
 
 /// 植株类型 (与 ps_sway.hlsl B.w 打包一致: B.w = 16*槽位 + type)
-///   树: PT_Pine=三角冠, PT_Broadleaf=椭圆冠; 草: 三角丛/半椭圆丛/窄条叶
+///   树: 全部 PT_Broadleaf 椭圆冠 (#8249 去除三角形树冠 — PT_Pine 仅保留
+///     枚举值兼容 GPU 打包, 识别不再输出); 草: 三角丛/半椭圆丛/窄条叶
 enum PlantType {
-    PT_Pine = 0,            // 树 — 三角形树冠
-    PT_Broadleaf = 2,       // 树 — 椭圆形树冠
+    PT_Pine = 0,            // (保留枚举值兼容, 识别不再输出 — 曾=三角形树冠)
+    PT_Broadleaf = 2,       // 树 — 椭圆形树冠 (唯一树冠形状 #8249)
     PT_GrassTuftTri = 4,    // 草 — 三角形草丛
     PT_GrassTuftArc = 5,    // 草 — 半椭圆草丛
     PT_GrassBlade = 6,      // 草 — 窄条草叶/草茎
@@ -56,8 +57,8 @@ struct RecogParams {
 /// 植株实体 (兼容 dx11_sway 上传 / ps_sway.hlsl A·B 表语义)
 ///   GPU 编码: A.x=cx, A.y=rootY, A.z=radius, A.w=vTop
 ///             B.x=trunkX, B.y=crownV, B.z=面积, B.w=16*槽位+type
-///   树: cx=凸起FWHM中心, trunkX=树冠中心x (三角=冠底边中点/椭圆=峰点x;
-///       竖直干轴, 摆动支点 — 风主: 干轴对齐树冠中心, 峰点x斜凸起全歪)
+///   树: cx=凸起FWHM中心, trunkX=树冠中心x (=椭圆中心=峰点x — 椭圆对称
+///       天然对齐树冠中心 #8249 全椭圆; 竖直干轴, 摆动支点)
 ///   草: cx=底边中点 (弧线跟随轮廓向下补齐矩形底 — 摆动支点/归属根),
 ///       trunkX=顶点 x (=凸起峰点; 横波斜中轴 lerp 目标)
 struct Entity {
@@ -65,7 +66,7 @@ struct Entity {
     float rootX = 0, rootY = 0;  // 根锚 (线框底部; rootX=底部锚x)
     float vTop = 0;              // 冠顶 v (=凸起峰点, 恒精确匹配 #8232)
     float crownV = 0;            // 冠底界 (干/冠分界; 椭圆=peakV+2b)
-    float radius = 0;            // 水平半宽 (UV; 三角冠=冠底半宽, 椭圆=a)
+    float radius = 0;            // 水平半宽 (UV; 椭圆=水平半轴 a #8249)
     float areaF = 0;             // 面积 (UV² × 1e4 归一量级)
     bool isForest = false;
     int type = 0;                // PlantType
@@ -80,7 +81,7 @@ struct SwayLine { float x, yRoot, yTop, halfW; bool isForest; };
 /// 曲线种类
 enum CurveKind {
     CK_Trunk = 0,          // 树干 (纯黄贝塞尔)
-    CK_Crown = 1,          // 树冠 (纯绿闭合: 三角形/椭圆)
+    CK_Crown = 1,          // 树冠 (纯绿闭合: 椭圆形 #8249)
     CK_WillowBranch = 2,   // (废弃, 保留枚举值兼容)
     CK_Blade = 3,          // 草叶/草茎 (纯绿贝塞尔)
     CK_Tuft = 4,           // 草丛 (纯绿闭合: 三角形/半椭圆)
@@ -108,7 +109,7 @@ struct Result {
     std::vector<SwayLine> lines;         // 树干/草茎线条 (ps_sway 茎微弯用)
     std::vector<Curve> curves;           // 物理数据曲线
     int segTotal = 0;                    // 凸起段总数 (= 实体数, 一一对应)
-    int nTriF = 0, nArcF = 0;            // 树: 三角冠/椭圆冠
+    int nArcF = 0;                       // 树: 椭圆冠数 (#8249 三角冠已去除)
     int nTriG = 0, nArcG = 0, nBladeG = 0; // 草: 三角丛/半椭圆丛/草叶
     float msTotal = 0;
     std::string statsLine;               // 单行统计 (log 用)

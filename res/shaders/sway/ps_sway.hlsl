@@ -13,11 +13,11 @@
 //       纵向弯曲: 沿高度正弦 (波长=高度/2, 波幅=宽度/5) — 左右弯;
 //       横向波动: 沿横向正弦 (波长=宽度/3) — 水波式像素伸缩。
 //
-// 识别 (sway_recog_gpu v12, 纯 CPU 形态学): 上部凸起 → 三角/椭圆树冠+中线
-//   树干; 草: 三角丛/半椭圆丛/窄条叶。物理数据曲线显示与摆动同源。
+// 识别 (sway_recog_gpu, 纯 CPU 形态学): 上部凸起 → 椭圆树冠 (#8249 去除
+//   三角形树冠)+中线树干; 草: 三角丛/半椭圆丛/窄条叶。物理数据与摆动同源。
 //
 // 实体类型 (B.w = 16*槽位 + type):
-//   树: 0=三角冠(松) 2=椭圆冠(阔叶) | 草: 4=三角丛 5=半椭圆丛 6=窄条叶
+//   树: 2=椭圆冠 (#8249 全椭圆 — 0 保留兼容不再输出) | 草: 4=三角丛 5=半椭圆丛 6=窄条叶
 // 坐标约定: mask = 图片 UV [0,1]² (v 向下, 根=底)
 // ============================================================================
 // cbuffer 布局: 11个float4行 (176字节, 与 C++ CBSway 严格一致)
@@ -191,8 +191,8 @@ float stemFlex(float4 L, float freqScale) {
 
 // ============================================================================
 // 实体归属距离² (形态学域 — 与识别几何同形):
-//   树三角 (松): 顶=峰(vTop,trunkX), 冠底 crownV 处半宽=radius, 对称收窄
-//   椭圆冠树: 中心(trunkX, vTop+b), b=(crownV-vTop)/2 (识别同形)
+//   椭圆冠树 (#8249 全椭圆, 三角冠域已去除): 中心(trunkX, vTop+b),
+//     b=(crownV-vTop)/2 (识别同形)
 //   草披针形域 (#8235): 中轴 lerp(根cx→尖trunkX), 半宽钟形
 //     根0.3r→基线(≈40%高)r→顶尖0 — 与识别披针形同形
 // ============================================================================
@@ -200,22 +200,9 @@ float entityDist2(float2 iuv, float4 A, float4 B, float type) {
     float trunkX = B.x, crownV = B.y, rootY = A.y;
     float radius = max(A.z, 0.002);
     float vTop = A.w;
-    if (type < 0.5) {
-        // ── 树三角域 (对称, 顶=trunkX): 楔形随剪影收窄 — 底宽顶尖。
-        //   风主#1694: 旧式 hw=radius×t (t=1在尖) 楔形颠倒 + 0.004钳使
-        //   细高三角形树中下部归属域塌缩 → 分段割裂/整段不动 (三角形专属)
-        float span = max(crownV - vTop, 0.01);
-        float tt = saturate((iuv.y - vTop) / span);        // 0尖→1底
-        float hw = radius * max(tt, 0.22f);                // 尖部保底域
-        if (iuv.y >= crownV) {
-            hw = radius;                                   // 底缘以下全宽
-        }
-        float dxn = (iuv.x - trunkX) / max(hw * 1.25, 0.004);
-        float dyn = (iuv.y > vTop) ? (iuv.y - vTop) / 0.02
-                  : (iuv.y < rootY) ? (rootY - iuv.y) / 0.035 : 0.0;
-        return dxn * dxn + dyn * dyn;
-    } else if (type < 2.5) {
-        // ── 椭圆冠树 ── (b=(crownV-vTop)/2, 中心=vTop+b — 与识别同形)
+    if (type < 2.5) {
+        // ── 椭圆冠树 (#8249: 树全部椭圆拟合, 三角形冠域已去除) ──
+        // (b=(crownV-vTop)/2, 中心=vTop+b — 与识别同形)
         float b = max((crownV - vTop) * 0.5, 0.01);
         float cy = vTop + b;
         float dxn = (iuv.x - trunkX) / max(radius * 1.15, 0.005);

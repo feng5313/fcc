@@ -5,9 +5,10 @@
 //   线框有多少个上部凸起 → 就输出多少个树冠/草丛/草叶 (一一对应, 无过滤)!
 //
 // 管线: 线框 Catmull-Rom 采样多边形 (调用方, 与渲染一致) → 上/下包络
-//   (1024 分箱线性插值, 光滑无噪) → 峰谷检测 (平台中心化) → 每峰=1段 →
-//   分类 (三角/弧模型残差; 草槽窄条→叶) → 几何补齐 (三角冠/椭圆冠/中线
-//   树干/三角丛/半椭圆丛/窄条叶) → 贝塞尔物理数据 → JSON/叠加图导出。
+//   (2048 分箱线性插值, 光滑无噪) → 峰谷检测 (平台中心化) → 每峰=1段 →
+//   分类 (仅草: 三角/弧模型残差→丛; 草槽窄条→叶; 树不分类 — #8249 全部
+//   椭圆形树冠拟合, 三角形树冠已去除) → 几何补齐 (椭圆冠/中线树干/三角丛/
+//   半椭圆丛/窄条叶) → 贝塞尔物理数据 → JSON/叠加图导出。
 // ============================================================================
 #include "sway_recog_gpu.h"
 #include "log.h"
@@ -115,7 +116,6 @@ struct Seg {
     float peakV = 0, baseV = 0; // 峰 v / 基线 v (领地两端谷较高者)
     float botV = 0;             // 线框底 v (峰列下包络)
     float width = 0, depth = 0; // W = FWHM 宽 (UV), H = baseV-peakV (UV)
-    float slopeL = 0, slopeR = 0; // 峰两侧包络拟合斜率 (d top/d u; 草斜向)
     bool tri = false;
     bool blade = false;
     // 凸起弧线折线采样 (UV, 左谷→峰→右谷; 上缘逐点跟随线框凸出部分
@@ -168,25 +168,6 @@ float segBotMedian(const Env& env, int xp, int w) {
     if (v.empty()) return -1e9f;
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
-}
-
-/// 峰侧包络线性拟合斜率 (最小二乘, d top/d u; 草斜向对齐用)
-///   左侧 [xa,xp]: 斜率 < 0 (top 随 u 增而降); 右侧: > 0。
-///   缓侧 (|m| 小) = 斜草丛/草叶的杆方向侧 — 沿其向底延伸即根锚。
-float fitSlopeTop(const Env& env, int xa, int xb, float inv) {
-    float sx = 0, sy = 0, sxx = 0, sxy = 0;
-    int n = 0;
-    for (int x = xa; x <= xb; x++) {
-        if (x < 0 || x >= env.res) continue;
-        if (env.top[x] > 1e8f) continue;
-        float xv = (x + 0.5f) * inv, yv = env.top[x];
-        sx += xv; sy += yv; sxx += xv * xv; sxy += xv * yv;
-        n++;
-    }
-    if (n < 2) return 0.0f;
-    float den = n * sxx - sx * sx;
-    if (fabsf(den) < 1e-12f) return 0.0f;
-    return (n * sxy - sx * sy) / den;
 }
 
 /// 凸起弧线采样 (UV): 峰点向两侧扩到 top=baseV 交点 (亚箱线性插值;
@@ -368,18 +349,17 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         s.botV = isForest ? segBotMedian(env, p, 2) : frameBot;
         // 草: 线框全局底 (并集填满线框底部); 树: 峰列局部底 (干到坡面)
         if (s.botV < -1e8f) continue;
-        // 分类
-        if (!isForest && s.width <= rp.bladeMaxW &&
-            s.depth >= rp.bladeMinDepth) {
-            s.blade = true;
-        } else {
-            float rTri = modelResidual(env, s, true);
-            float rArc = modelResidual(env, s, false);
-            s.tri = (rTri <= rArc);
+        // 分类 (树 #8249 不再三角/弧分类 — 全部椭圆冠拟合; 草: 窄条→叶,
+        //   其余按 三角/弧模型残差 → 三角丛/半椭圆丛)
+        if (!isForest) {
+            if (s.width <= rp.bladeMaxW && s.depth >= rp.bladeMinDepth) {
+                s.blade = true;
+            } else {
+                float rTri = modelResidual(env, s, true);
+                float rArc = modelResidual(env, s, false);
+                s.tri = (rTri <= rArc);
+            }
         }
-        // 峰两侧包络斜率拟合 (草斜丛/斜叶根锚对齐凸出方向)
-        s.slopeL = fitSlopeTop(env, s.xL, s.xp, inv1);
-        s.slopeR = fitSlopeTop(env, s.xp, s.xR, inv1);
         // 凸起弧线折线采样 (草/树物理数据上弧 = 线框凸出部分精确跟随
         //   — 完全以线框上部凸起为标准 #8237)
         segArcPts(env, s, inv1, s.arcU, s.arcV);
@@ -395,7 +375,9 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
                 printf("[SEG] %s [%d,%d]FWHM[%d,%d]p%d v=%.3f base=%.3f d=%.3f w=%.4f %s\n",
                        isForest ? "F" : "G", s.xl, s.xr, s.xL, s.xR, s.xp,
                        s.peakV, s.baseV, s.depth, s.width,
-                       s.blade ? "blade" : (s.tri ? "tri" : "arc"));
+                       isForest ? "ell"
+                                : (s.blade ? "blade"
+                                           : (s.tri ? "tri" : "arc")));
         }
     }
 
@@ -570,71 +552,34 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
     E.trunkX = peakU;
 
     if (isForest) {
-        // ── 树: 冠 + 干轴 (风主 #1694: 树冠必须延伸到线框底部 — 很多只有
-        //    顶部一小段; 树干轴必须对齐树冠中心 — 峰点x在斜凸起时全歪) ──
+        // ── 树: 椭圆冠 + 干轴 (#8249: 去除三角形树冠 — 尖峰/弧峰全部用
+        //    椭圆形树冠拟合, 一冠一树干; GPU 归属域 b=(crownV-vTop)/2 同形)
         Curve crown;
         crown.kind = CK_Crown;
         crown.isForest = true;
         crown.closed = true;
-        float crownV, radius;
-        if (s.tri) {
-            // 三角形树冠: 顶点=亚箱峰点 (尖部精确匹配 #8232), 斜边沿峰侧
-            // 包络拟合斜率一直延伸到线框底部 botV (风主: 冠到底, 不再
-            // triCrownExt 截短); 水平领地 clamp (禁重叠 #8232)
-            crownV = botV;
-            float cotL = (s.slopeL < -1e-4f)
-                ? -s.slopeL / (std::max)(s.depth, 1e-4f)
-                : ((s.xp > s.xL)
-                    ? float(s.xp - s.xL) * inv / (std::max)(s.depth, 1e-4f)
-                    : 0.3f);
-            float cotR = (s.slopeR > 1e-4f)
-                ? s.slopeR / (std::max)(s.depth, 1e-4f)
-                : ((s.xR > s.xp)
-                    ? float(s.xR - s.xp) * inv / (std::max)(s.depth, 1e-4f)
-                    : 0.3f);
-            float hEx = crownV - peakV;
-            float uL = (std::min)(peakU,
-                (std::max)(terrL, peakU - hEx * cotL));
-            float uR = (std::max)(peakU,
-                (std::min)(terrR, peakU + hEx * cotR));
-            crown.species = PT_Pine;
-            E.type = PT_Pine;
-            E.crownV = crownV;
-            radius = 0.5f * (uR - uL);
-            crown.u = {uL, peakU, uR};
-            crown.v = {crownV, peakV, crownV};
-            // 三角形 = 3 段直边贝塞尔 (保尖峰直边)
-            crown.bez.push_back(bezLine(uL, crownV, peakU, peakV));
-            crown.bez.push_back(bezLine(peakU, peakV, uR, crownV));
-            crown.bez.push_back(bezLine(uR, crownV, uL, crownV));
-            // 树干轴 = 冠中心 (三角=底边中点) — 对齐树冠 (风主: 干轴
-            //   对齐凸出部分/树冠中心, 峰点x在斜凸起时全歪)
-            E.trunkX = 0.5f * (uL + uR);
-        } else {
-            // 椭圆树冠: 顶点 = 亚箱峰点 peakV (尖部精确匹配 #8232);
-            // 垂直半径 b = 到线框底距离一半 → 冠底 crownV = botV 恒成立
-            // (风主: 冠延伸到线框底部); 水平半径收缩到领地内峰点两侧
-            // (禁重叠); GPU 归属域 b=(crownV-vTop)/2 同形
-            float b = (std::max)((botV - peakV) * 0.5f, 0.002f);
-            crownV = peakV + 2.0f * b;
-            crown.species = PT_Broadleaf;
-            E.type = PT_Broadleaf;
-            E.crownV = crownV;
-            E.vTop = peakV;
-            float rx = (std::min)(halfWu,
-                (std::min)(peakU - terrL, terrR - peakU));
-            rx = (std::max)(rx, 0.0008f);
-            radius = rx;
-            constexpr int kN = 24;
-            for (int i = 0; i < kN; i++) {
-                float a = 6.2831853f * float(i) / float(kN);
-                crown.u.push_back(peakU + rx * cosf(a));
-                crown.v.push_back(peakV + b + b * sinf(a));
-            }
-            polylineToBez(crown, true);   // 保形: 无过冲穿插邻冠 #8238
-            // 树干轴 = 椭圆中心 x (=峰点, 椭圆对称天然对齐)
-            E.trunkX = peakU;
+        // 椭圆树冠: 顶点 = 亚箱峰点 peakV (尖部精确匹配 #8232); 垂直半径
+        //   b = 到线框底距离一半 → 冠底 crownV = botV 恒成立 (风主: 冠延伸
+        //   到线框底部); 水平半径收缩到领地内峰点两侧 (禁重叠 #8232)
+        const float b = (std::max)((botV - peakV) * 0.5f, 0.002f);
+        const float crownV = peakV + 2.0f * b;
+        crown.species = PT_Broadleaf;
+        E.type = PT_Broadleaf;
+        E.crownV = crownV;
+        E.vTop = peakV;
+        float rx = (std::min)(halfWu,
+            (std::min)(peakU - terrL, terrR - peakU));
+        rx = (std::max)(rx, 0.0008f);
+        const float radius = rx;
+        constexpr int kN = 24;
+        for (int i = 0; i < kN; i++) {
+            float a = 6.2831853f * float(i) / float(kN);
+            crown.u.push_back(peakU + rx * cosf(a));
+            crown.v.push_back(peakV + b + b * sinf(a));
         }
+        polylineToBez(crown, true);   // 保形: 无过冲穿插邻冠 #8238
+        // 树干轴 = 椭圆中心 x (=峰点, 椭圆对称天然对齐树冠中心;
+        //   已在上方 E.trunkX = peakU 设置)
         E.cx = midU;
         E.cy = 0.5f * (crownV + botV);
         E.radius = radius;
@@ -649,6 +594,8 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
             Curve trunk;
             trunk.kind = CK_Trunk;
             trunk.isForest = true;
+            trunk.species = E.type;   // #8249: 干随所属树 (broadleaf-ell —
+                                      //   默认值 PT_Pine 已不再输出)
             float topV = peakV + rp.trunkTopRatio *
                          (std::max)(botV - peakV, 0.001f);
             topV = (std::min)(topV, botV);
@@ -689,9 +636,9 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
 void buildStatsLine(Result& out) {
     char buf[160];
     snprintf(buf, sizeof(buf),
-             "segs=%d tree(tri=%d ell=%d) grass(tri=%d arc=%d blade=%d) "
+             "segs=%d tree(ell=%d) grass(tri=%d arc=%d blade=%d) "
              "ents=%d curves=%d %.2fms",
-             out.segTotal, out.nTriF, out.nArcF, out.nTriG, out.nArcG,
+             out.segTotal, out.nArcF, out.nTriG, out.nArcG,
              out.nBladeG, (int)out.entities.size(), (int)out.curves.size(),
              out.msTotal);
     out.statsLine = buf;
@@ -751,8 +698,7 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
         if (poly.size() < 3) continue;
         std::vector<Seg> segs;
         splitSegs(poly, true, rp, segs);
-        for (const auto& s : segs)
-            (s.blade ? out.nTriF : (s.tri ? out.nTriF : out.nArcF))++;
+        out.nArcF += (int)segs.size();     // 树全椭圆冠 (#8249)
         out.segTotal += (int)segs.size();
         for (const auto& s : segs) emitSeg(s, true, rp, out);
     }
