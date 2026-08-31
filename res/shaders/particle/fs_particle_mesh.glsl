@@ -2944,12 +2944,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // #8216/#8217 蓝鲸(风主钦定) — 三段色体色: 背蓝灰/侧浅灰/腹白灰
         // #8217: 实时斑驳噪声/结节全部删除(所有纹理必须预生成合并atlas, 禁止
         // 实时斑纹 — 蓝鲸体色=均匀蓝灰渐变, 斑驳纹理待atlas预生成迁移)
-        vec3 cBack  = vec3(0.07,0.085,0.10);
-        vec3 cSide  = vec3(0.26,0.30,0.34);
-        vec3 cBelly = vec3(0.58,0.68,0.70);   // 蓝鲸腹部蓝白底
+        // #R9n60w: 体色提亮(渲染实锤深灰近黑, 真蓝鲸=浅蓝灰: 海面下呈蓝色)
+        vec3 cBack  = vec3(0.14,0.17,0.20);
+        vec3 cSide  = vec3(0.34,0.39,0.44);
+        vec3 cBelly = vec3(0.68,0.76,0.78);   // 蓝鲸腹部蓝白底
         vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
-        body = mix(body, tri, 0.93) * 0.72;
+        body = mix(body, tri, 0.93) * 0.80;
     }
     // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
     // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)
