@@ -1652,7 +1652,7 @@ ParticleMesh generateFishMesh(int variant) {
     // ═══ 物种真值表(标准图逐点重描, 单位=len比例) ═══
     // back: 背缘z / belly: 腹缘z(负) / wid: 半宽 — t=0吻端→1尾柄末, 18点CR样条
     static const float kBack[10][18] = {
-        {0.014f,0.034f,0.054f,0.072f,0.086f,0.096f,0.102f,0.105f,0.104f,0.099f,0.091f,0.081f,0.068f,0.052f,0.038f,0.028f,0.023f,0.019f},//0白条(L/H4.3头锥缓升)
+        {0.008f,0.030f,0.048f,0.070f,0.084f,0.093f,0.100f,0.103f,0.102f,0.097f,0.089f,0.079f,0.066f,0.051f,0.037f,0.028f,0.022f,0.018f},//0白条(L/H4.3吻尖化)
         {0.022f,0.046f,0.068f,0.086f,0.099f,0.108f,0.113f,0.116f,0.116f,0.112f,0.105f,0.096f,0.084f,0.069f,0.055f,0.044f,0.037f,0.030f},//1锦鲤(圆胖L/H3.4)
         {0.006f,0.024f,0.046f,0.070f,0.088f,0.099f,0.106f,0.109f,0.109f,0.106f,0.100f,0.092f,0.082f,0.069f,0.055f,0.044f,0.037f,0.032f},//2鲑(salmon.jpg尖楔吻头段压低)
         {0.008f,0.028f,0.052f,0.078f,0.098f,0.110f,0.116f,0.118f,0.118f,0.112f,0.104f,0.094f,0.082f,0.068f,0.055f,0.045f,0.040f,0.038f},//3鲨(shark1尖吻楔形头直线化)
@@ -1705,7 +1705,7 @@ ParticleMesh generateFishMesh(int variant) {
         {0, 0.240f,0.200f,0.060f,0.550f,  0.55f,0.68f,0.072f,0.025f, 0.80f,0.83f,0.022f, 0.74f,0.80f,0.050f, 0.22f,0.085f,0.060f,0.050f, 0.36f,0.052f},//2鲑 深叉尾+脂鳍
         {0, 0.170f,0.090f,0.150f,0.600f,  0.36f,0.48f,0.160f,0.075f, 0.78f,0.84f,0.026f, 0.72f,0.78f,0.032f, 0.24f,0.340f,0.090f,0.180f, 0.44f,0.055f},//3鲨(细长斜新月尾/高背鳍/大镰胸鳍)
         {2, 0.550f,0.000f,0.000f,0.000f,  0.10f,0.16f,0.008f,0.004f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.20f,0.000f,0.000f,0.000f, 0.00f,0.000f},//4鳐 鞭尾(胸鳍退化=盘即翼)
-        {1, 0.170f,0.170f,0.060f,0.055f,  0.40f,0.48f,0.100f,0.090f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.25f,0.120f,0.075f,0.090f, 0.40f,0.055f},//5海豚(镰刀弯钩背/水平月牙尾)
+        {1, 0.170f,0.170f,0.060f,0.055f,  0.40f,0.48f,0.100f,0.090f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.25f,0.120f,0.055f,0.090f, 0.40f,0.055f},//5海豚(镰刀弯钩背/水平月牙尾)
         {1, 0.185f,0.185f,0.055f,0.060f,  0.72f,0.80f,0.028f,0.018f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.22f,0.095f,0.050f,0.075f, 0.40f,0.048f},//6蓝鲸(小钩背/水平尾)
         {0, 0.180f,0.140f,0.070f,0.420f,  0.30f,0.45f,0.066f,0.028f, 0.60f,0.64f,0.019f, 0.54f,0.60f,0.033f, 0.26f,0.085f,0.060f,0.050f, 0.38f,0.052f},//7小鱼群
         {0, 0.190f,0.145f,0.072f,0.440f,  0.31f,0.46f,0.068f,0.029f, 0.61f,0.65f,0.020f, 0.55f,0.61f,0.034f, 0.26f,0.088f,0.062f,0.052f, 0.38f,0.054f},//8大鱼群
@@ -1858,9 +1858,9 @@ ParticleMesh generateFishMesh(int variant) {
             }
     };
 
-    // ═══ 2. 尾鳍: 8列×3行 根行锚定尾柄环体表面(#8234根治) ═══
+    // ═══ 2. 尾鳍: 12列×3行 根行锚定尾柄环体表面(#8234根治) ═══
     {
-        std::vector<V3> roots(8), tips(8);
+        std::vector<V3> roots(12), tips(12);
         float back1 = spB.eval(1.0f), belly1 = spV.eval(1.0f);
         float zPole = (back1 + belly1) * 0.5f * len;
         float yPole = len + bendUp(1.0f);
@@ -1868,24 +1868,28 @@ ParticleMesh generateFishMesh(int variant) {
         // 11°下挥侧视弦向轮廓可见+俯视cos11°=0.98月牙保留(18°实锤过垂成断尾钩)
         const float tailTilt = (F.tMode == 1) ? 0.20f : 0.0f;
         const float tcy = cosf(tailTilt), tsy = sinf(tailTilt);
-        for (int s = 0; s < 8; s++) {
-            float fs = (float)s / 7.0f;
+        // 竖叉尾12点极坐标轮廓(shark1弯月, 8点表线性插值采样=折线根治)
+        static const float aTab8[8] = { 8.f, 20.f, 32.f, 42.f, 25.f, 8.f, -22.f, -8.f };
+        static const float rTab8[8] = { 0.12f,0.50f,0.85f,1.00f, 0.62f,0.24f,0.50f,0.14f };
+        for (int s = 0; s < 12; s++) {
+            float fs = (float)s / 11.0f;
             float thSpan = (F.tMode == 1) ? 1.35f : 1.05f;          // 水平尾根θ展布加宽(背腹覆盖消白缝)
             V3 R = bodyPt(0.975f, thSpan - fs * thSpan * 2.0f, 0.40f);
             R.y -= 0.004f * len;
             roots[s] = R;
             V3 T;
             if (F.tMode == 0) {
-                // 竖叉尾: 极坐标轮廓(α从-Y尾轴向+Z背仰) — shark1弯月:
-                // 上叶前缘15-42°渐张至尖/后缘42°→8°陡切/浅叉口/短下叶-22°
-                static const float aTab[8] = { 8.f, 20.f, 32.f, 42.f, 25.f, 8.f, -22.f, -8.f };
-                static const float rTab[8] = { 0.12f,0.50f,0.85f,1.00f, 0.62f,0.24f,0.50f,0.14f };
-                float aR = aTab[s] * PI / 180.0f;
-                float rr = rTab[s] * ((aR >= 0.0f) ? F.uLen : F.lLen) * len;
-                if (s == 5) rr = (0.45f - F.tNotch * 0.25f) * F.uLen * len;  // 叉口深浅
+                float tf = fs * 7.0f;
+                int ti = (int)tf; if (ti > 6) ti = 6;
+                float ff = tf - (float)ti;
+                float aDeg = aTab8[ti] + (aTab8[ti + 1] - aTab8[ti]) * ff;
+                float rFac = rTab8[ti] + (rTab8[ti + 1] - rTab8[ti]) * ff;
+                float aR = aDeg * PI / 180.0f;
+                float rr = rFac * ((aR >= 0.0f) ? F.uLen : F.lLen) * len;
+                if (ti == 4 && ff > 0.5f) rr = (0.45f - F.tNotch * 0.25f) * F.uLen * len;  // 叉口深浅
                 float sw = F.tSweep * len * ((aR >= 0.0f) ? 1.0f : 0.55f);
                 T.x = 0.0f;
-                T.y = yPole - rr * cosf(aR) - sw;
+                T.y = yPole + rr * cosf(aR) + sw;   // +y=尾外方向(变换+z, 修正前-rr全翻进体内)
                 T.z = zPole + rr * sinf(aR);
             } else if (F.tMode == 1) {
                 // 水平月牙尾: ±X叶尖展开, 前缘凸弧(beta幂曲线)+中央凹口+叶尖微下反+后掠
@@ -1898,19 +1902,19 @@ ParticleMesh generateFishMesh(int variant) {
                 float dip = powf(fabsf(fs - 0.5f) * 2.0f, 1.5f) * 0.022f * len;
                 float sw = F.tSweep * len * (1.0f - 0.35f * b);
                 T.x = sgn * rad * sinf(beta);
-                T.y = yPole - rad * cosf(beta) - sw + dip;
+                T.y = yPole + rad * cosf(beta) + sw - dip;
                 T.z = zPole + rad * sinf(beta) * 0.08f;      // 月牙面微仰(0.22→0.08侧视薄边)
             } else {
                 // 鞭尾: 窄带沿轴延伸渐尖下垂
                 float ext = (0.10f + 0.90f * fs) * F.uLen * len;
                 float wd = (1.0f - 0.85f * fs) * 0.014f * len;
                 T.x = (fs * 2.0f - 1.0f) * wd * 0.25f;
-                T.y = yPole - ext - 0.22f * len * fs * fs;
+                T.y = yPole + ext + 0.22f * len * fs * fs;
                 T.z = zPole - 0.012f * len * fs;
             }
             tips[s] = T;
         }
-        finGrid(8, 0.0f, 1.0f, roots, tips, 0.45f);
+        finGrid(12, 0.0f, 1.0f, roots, tips, 0.45f);
         // 月牙尾挥动相: 尾鳍顶点(u<1)绕尾柄极点X轴旋转tailTilt
         if (tailTilt > 0.0f) {
             for (auto& v : m.vertices) {
@@ -1931,7 +1935,7 @@ ParticleMesh generateFishMesh(int variant) {
             float fc = (float)i / 6.0f;
             roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.40f);
             float triH = (fc < pk) ? (fc / pk) : clampf(1.0f - (fc - pk) / (1.0f - pk), 0.0f, 1.0f);
-            triH = powf(triH, (fc < pk) ? 0.7f : 1.5f);          // 前缘陡升/后缘快落=镰刀凹弧
+            triH = powf(triH, (fc < pk) ? 0.7f : 1.8f);          // 前缘陡升/后缘深凹快落=镰刀弯钩
             float t = F.dT0 + (F.dT1 - F.dT0) * fc + F.dSwp * (0.55f + 0.45f * triH);
             V3 R = bodyPt(t, 0.0f, 0.0f);
             float hh = F.dH * len * triH;
