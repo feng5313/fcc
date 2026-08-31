@@ -2785,9 +2785,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     body*=mix(1.06,0.86,pow(upDot,0.8));
     // #R9n61q: 红斑高光豁免 — 渲染实锤绯盘粉红(锁色深朱+高光加白0.25=粉红 washed);
     // 真Kohaku绯盘哑光深绯, 高光×(1-isRedPatch*0.85)
-    // #R9n64: 鲸豚哑光肤 — 特写实锤头顶平台高光过曝白斑(真海豚皮肤哑光微光);
-    // 鲨0.16保留, 鲸豚0.26→0.10
-    float specK = (fsv==3) ? 0.16f : ((fsv==5||fsv==6||fsv==9) ? 0.10f : 0.26f);
+    // #R9n65c: 回滚鲸豚哑光0.10实验 — 恢复R9n62全局0.26(0.10实验棱线反暴露)
+    float specK = (fsv==3) ? 0.16f : 0.26f;
     body+=vec3(0.95)*pow(NdL,mix(18.0,34.0,upDot))*specK*(0.5+0.5*vRim)*(1.0-isRedPatch*0.85);
     // 水下环境泛蓝 (R5: 0.22→0.15 减弱, 保持贴图真实色)
     vec3 waterTint=vec3(0.62,0.74,0.86);
@@ -2970,16 +2969,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if((fsv==5||fsv==9) && isBodyU){
         // #R9n62: 体色提亮 — 渲染实锤cSide0.30×0.80=0.24(实测RGB62)太暗, 真宽吻
         // 海豚体侧浅灰(RGB150-180); cBack0.09近黑(真海豚背深灰RGB60-80); 提亮+减压暗
-        // #R9n64: 暖灰化 — dolphin.jpg实锤体色暖棕灰(非冷蓝灰): cBack/cSide/cBelly
-        // 蓝分量各降0.02-0.03
-        vec3 cBack  = vec3(0.12,0.11,0.10);
-        vec3 cSide  = vec3(0.42,0.41,0.38);
-        vec3 cBelly = vec3(0.92,0.90,0.85);   // 腹白暖白
+        // #R9n65c: 回滚R9n64暖灰/加深/mix0.92实验 — 恢复R9n62已验收配色
+        // (19:16实测背RGB37-110/腹213-223对标dolphin.jpg正确)
+        vec3 cBack  = vec3(0.16,0.18,0.20);
+        vec3 cSide  = vec3(0.52,0.53,0.55);
+        vec3 cBelly = vec3(0.90,0.89,0.87);   // 腹白暖白
         // 腹白分界: 真宽吻海豚腹白只占体侧下1/3, 侧视大面积=中性灰
         vec3 tri = (vvB < 0.55f) ? mix(cBack, cSide, smoothstep(0.05,0.55,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.55,0.90,vvB));
-        // #R9n65b: mix0.85→0.92 — 渲染实测背区过淡(贴图白底透出), 三段色主导
-        body = mix(body, tri, 0.92) * 0.88;
+        // #R9n62: ×0.80→×0.88 — 保留pbr光照细节但不过度压暗
+        body = mix(body, tri, 0.85) * 0.88;
     }
     // #R9n46: 鲸(fsv6)三段色 — 真蓝鲸俯视: 背蓝灰/侧浅灰/腹白(比海豚整体亮1档,
     // 旧无分支=贴图暗色×弱光=深海幽灵全黑渲染图实锤)
@@ -2989,14 +2988,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // #8216/#8217 蓝鲸(风主钦定) — 三段色体色: 背蓝灰/侧浅灰/腹白灰
         // #8217: 实时斑驳噪声/结节全部删除(所有纹理必须预生成合并atlas, 禁止
         // 实时斑纹 — 蓝鲸体色=均匀蓝灰渐变, 斑驳纹理待atlas预生成迁移)
-        // #R9n60w: 体色提亮(渲染实锤深灰近黑, 真蓝鲸=浅蓝灰: 海面下呈蓝色)
-        // #R9n64: 蓝量回调 — whale2.jpg实锤背区青蓝(蓝分量>红0.06+), 旧cBack蓝分量不足
-        vec3 cBack  = vec3(0.09,0.12,0.17);
-        vec3 cSide  = vec3(0.27,0.33,0.41);
-        vec3 cBelly = vec3(0.66,0.75,0.79);   // 蓝鲸腹部蓝白底
+        // #R9n65c: 回滚R9n64蓝量加深/mix0.92实验 — 恢复R9n62配色与腹白界
+        // (0.70-0.95硬界在深体色下不显, 深色实验反而显假嘴缝)
+        vec3 cBack  = vec3(0.14,0.17,0.20);
+        vec3 cSide  = vec3(0.34,0.39,0.44);
+        vec3 cBelly = vec3(0.68,0.76,0.78);   // 蓝鲸腹部蓝白底
         vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
-                                 : mix(cSide, cBelly, smoothstep(0.55,0.95,vvB));
-        body = mix(body, tri, 0.92) * 0.88; // #R9n61z: 0.80→0.88平视暗侧回调 (#R9n65b: mix0.92主导+腹白界0.70起缓入0.55(硬线=假嘴缝根治))
+                                 : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
+        body = mix(body, tri, 0.90) * 0.88; // #R9n61z: 0.80→0.88平视暗侧回调
     }
     // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
     // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)

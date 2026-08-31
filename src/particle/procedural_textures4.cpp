@@ -1630,10 +1630,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 static const float kEyeU[10] = {0.105f,0.150f,0.075f,0.085f,0.10f,0.180f,0.13f,0.105f,0.105f,0.115f};
                 static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.024f,0.012f,0.026f,0.026f,0.024f};
                 float eu  = kEyeU[variant];
-                float ev  = (variant == 4) ? 0.055f : 0.40f;
+                float ev  = (variant == 4) ? 0.055f : 0.50f;   // #R9n65c: 0.40→0.50正侧腹((1-c)/2映射: v0.40=φ78°近背脊不可见, 渲染实锤海豚无眼/锦鲤背脊疤痕)
                 float dpx = (u - eu) * (float)sz;
-                float dpy = (w - ev) * (float)sz * 1.7f;   // v轴压缩补偿(截面周长<2×体长)
-                float rPx = kEyeR[variant] * (float)sz * 1.6f;
+                // #R9n65b: v轴世界比例=1/5 u轴(1v单位≈0.2len截面弧) — dpy×0.2使
+                // 贴图空间竖椭圆→世界正圆(实测1.0/1.7=70×10水平拖影疤痕, 像素扫描实锤)
+                float dpy = (w - ev) * (float)sz * 0.2f;
+                float rPx = kEyeR[variant] * (float)sz;
                 float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
                 if (ddE < 1.9f) {
                     float eyeM  = 1.0f - smoothstep(clamp01((ddE - 0.50f) / 0.50f));                       // 眼盘
