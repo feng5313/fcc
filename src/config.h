@@ -229,6 +229,7 @@ struct FccConfig {
     float recogBladeMinDepth = 0.01f;  // 草叶最小凸起深 (UV)
     float recogTriCrownExt = 0.6f;     // 三角树冠向下延伸量 (×凸起深)
     float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
+    float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽) — 斜丛/叶中轴对齐凸出方向 (#8231)
     // fb-test 自动验收状态机 (--sway-fb-test; 风主 #8220: 总时长须 < --exit-sec 5)
     float fbTestSettle = 0.35f;        // Phase1: 识别完成后等待时长(秒)
     float fbTestBeatGap = 0.40f;       // Phase2: 拍1→拍2 间隔(秒) — 摆动相位差

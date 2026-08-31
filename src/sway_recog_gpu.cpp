@@ -118,8 +118,13 @@ struct Seg {
     float slopeL = 0, slopeR = 0; // 峰两侧包络拟合斜率 (d top/d u; 草斜向)
     bool tri = false;
     bool blade = false;
-    // 凸起弧线采样 (UV, 左交点→峰→右交点; 物理数据上弧完全跟随线框 #8232)
+    // 凸起弧线折线采样 (UV, 左谷→峰→右谷; 上缘逐点跟随线框凸出部分
+    //   — 风主 #8237: 尖部(整个凸出段)与线框精确匹配)
     std::vector<float> arcU, arcV;
+    // 左/右谷的延伸方向与流出切线 (相邻实体共享同一条谷边界曲线 →
+    //   并集填满线框且互不重叠 #8237; 向下单位向量)
+    float dirLx = 0, dirLy = 1, tanLx = 0, tanLy = 1;
+    float dirRx = 0, dirRy = 1, tanRx = 0, tanRy = 1;
 };
 
 /// 段轮廓 vs 模型归一残差; tri: 左右直边; arc: 半椭圆
@@ -181,17 +186,16 @@ float fitSlopeTop(const Env& env, int xa, int xb, float inv) {
 }
 
 /// 凸起弧线采样 (UV): 峰点向两侧扩到 top=baseV 交点 (亚箱线性插值;
-/// 未交 = 领地界), 沿包络列采样 (≤~22点), 峰点 (peakU,peakV) 精确插入。
-///   物理数据上弧完全跟随线框凸起 → 尖部精确匹配 + 斜凸出对齐自动满足
-///   (#8232 风主: 草识别完全以线框上部凸起为标准)。交点 (谷分隔) 天然
-///   保证相邻曲线水平不重叠。
+/// 未交 = 领地界), 沿包络列采样 (≤~20 内点), 峰点 (peakU,peakV) 精确
+/// 插入。上弧逐点跟随线框凸出部分 — 需求: 尖部与线框凸出部分精确
+/// 匹配 (#8237); 交点 (谷分隔) 保证相邻物理数据不重叠。
 void segArcPts(const Env& env, const Seg& s, float inv,
                std::vector<float>& au, std::vector<float>& av) {
     const auto& top = env.top;
     au.clear(); av.clear();
     // 基线交点 x (UV): 从峰列向 dir 扫第一个 top≥baseV 的列, 与靠峰侧
     //   邻列线性插值 (峰列 top=peakV<baseV 必不触发; 谷列 top=base≤baseV
-    //   必触发 → 循环必然有交点)
+    //   必触发 → 必有交点)
     auto crossX = [&](int dir) -> float {
         int xe = (dir < 0) ? s.xl : s.xr;
         for (int x = s.xp; (dir > 0) ? x <= xe : x >= xe; x += dir) {
@@ -211,7 +215,6 @@ void segArcPts(const Env& env, const Seg& s, float inv,
     float uR = crossX(+1);
     if (uR < uL) std::swap(uL, uR);
     au.push_back(uL); av.push_back(s.baseV);
-    // 包络列采样 (箱中心 ∈ 开区间 (uL,uR); ≤20 内点)
     int xa = (std::max)(s.xl, (int)ceilf(uL * env.res - 0.5f));
     int xb = (std::min)(s.xr, (int)floorf(uR * env.res - 0.5f));
     int n = (std::max)(0, xb - xa + 1);
@@ -221,7 +224,6 @@ void segArcPts(const Env& env, const Seg& s, float inv,
         if (u <= uL || u >= uR || top[x] > 1e8f) continue;
         au.push_back(u); av.push_back(top[x]);
     }
-    // 亚箱峰点精确插入 (u 有序; 尖部匹配基准点)
     float pu = s.xpf * inv;
     if (pu > uL && pu < uR) {
         size_t i = 0;
@@ -240,6 +242,11 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
     if (env.hi < env.lo) return;
     const auto& top = env.top;
     const float inv1 = 1.0f / rp.envRes;
+    // 线框全局底 (草实体统一底边 → 草丛/草叶并集填满线框底部 #8237)
+    float frameBot = -1e9f;
+    for (int x = env.lo; x <= env.hi; x++)
+        if (env.bot[x] > -1e8f && env.bot[x] > frameBot)
+            frameBot = env.bot[x];
 
     // ── 峰候选: 局部极小 + 平台中心化 (光滑贝塞尔输入, 无噪声) ──
     std::vector<int> peaks;
@@ -312,7 +319,8 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         while (b < xr && top[b + 1] < thr) b++;
         s.xL = a; s.xR = b;
         s.width = float(b - a + 1) / (float)env.res;   // UV
-        s.botV = segBotMedian(env, p, 2);
+        s.botV = isForest ? segBotMedian(env, p, 2) : frameBot;
+        // 草: 线框全局底 (并集填满线框底部); 树: 峰列局部底 (干到坡面)
         if (s.botV < -1e8f) continue;
         // 分类
         if (!isForest && s.width <= rp.bladeMaxW &&
@@ -326,7 +334,8 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         // 峰两侧包络斜率拟合 (草斜丛/斜叶根锚对齐凸出方向)
         s.slopeL = fitSlopeTop(env, s.xL, s.xp, inv1);
         s.slopeR = fitSlopeTop(env, s.xp, s.xR, inv1);
-        // 凸起弧线采样 (草物理数据上弧 = 线框凸起精确跟随 #8232)
+        // 凸起弧线折线采样 (草/树物理数据上弧 = 线框凸出部分精确跟随
+        //   — 完全以线框上部凸起为标准 #8237)
         segArcPts(env, s, inv1, s.arcU, s.arcV);
         segs.push_back(s);
         {
@@ -343,6 +352,66 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
                        s.blade ? "blade" : (s.tri ? "tri" : "arc"));
         }
     }
+
+    // ── 谷边界共享方向 (#8237: 填满线框且不重叠) ──
+    //   相邻实体在共享谷点的延伸边 = 同一条曲线 (由谷点统一决定:
+    //   方向 = 两侧凸起中轴向下向量的平均; 流出切线 = 两侧弧线端点
+    //   切线的平均) → 并集无缝覆盖线框, 互不重叠
+    auto axisDown = [&](const Seg& sg, float& vx, float& vy) {
+        // 中轴向下向量 = 弧线端点(弦)中点 - 峰点 (向下)
+        float cxx = sg.arcU.size() >= 2
+            ? 0.5f * (sg.arcU.front() + sg.arcU.back())
+            : 0.5f * (float)(sg.xl + sg.xr + 1) / (float)rp.envRes;
+        float px = sg.xpf / (float)rp.envRes;
+        vx = cxx - px;
+        vy = sg.baseV - sg.peakV;                  // >0 (向下)
+        float l = sqrtf(vx * vx + vy * vy);
+        if (l < 1e-5f) { vx = 0.0f; vy = 1.0f; }
+        else { vx /= l; vy /= l; }
+    };
+    auto arcTan = [&](const Seg& sg, bool tail, float& vx, float& vy) {
+        size_t n = sg.arcU.size();
+        if (n < 2) { vx = 0.0f; vy = 1.0f; return; }
+        if (tail) {
+            vx = sg.arcU[n - 1] - sg.arcU[n - 2];
+            vy = sg.arcV[n - 1] - sg.arcV[n - 2];
+        } else {
+            vx = sg.arcU[1] - sg.arcU[0];
+            vy = sg.arcV[1] - sg.arcV[0];
+        }
+        float l = sqrtf(vx * vx + vy * vy);
+        if (l < 1e-6f) { vx = 0.0f; vy = 1.0f; }
+        else { vx /= l; vy /= l; }
+        if (vy < 0.0f) { vx = -vx; vy = -vy; }     // 统一向向下
+    };
+    for (size_t i = 0; i < segs.size(); i++) {
+        segs[i].dirLx = segs[i].dirRx = 0.0f;
+        segs[i].dirLy = segs[i].dirRy = 1.0f;
+        segs[i].tanLx = segs[i].tanRx = 0.0f;
+        segs[i].tanLy = segs[i].tanRy = 1.0f;
+    }
+    for (size_t i = 0; i + 1 < segs.size(); i++) {
+        Seg& A = segs[i];
+        Seg& B = segs[i + 1];
+        float ax1, ay1, ax2, ay2;
+        axisDown(A, ax1, ay1);
+        axisDown(B, ax2, ay2);
+        float gx = 0.5f * (ax1 + ax2), gy = 0.5f * (ay1 + ay2);
+        float gl = sqrtf(gx * gx + gy * gy);
+        if (gl < 1e-5f) { gx = 0.0f; gy = 1.0f; }
+        else { gx /= gl; gy /= gl; }
+        float tx1, ty1, tx2, ty2;
+        arcTan(A, true, tx1, ty1);      // A 弧尾切线 (流出)
+        arcTan(B, false, tx2, ty2);     // B 弧首切线 (流出)
+        float ttx = 0.5f * (tx1 + tx2), tty = 0.5f * (ty1 + ty2);
+        float tl = sqrtf(ttx * ttx + tty * tty);
+        if (tl < 1e-5f) { ttx = gx; tty = gy; }
+        else { ttx /= tl; tty /= tl; }
+        A.dirRx = B.dirLx = gx;
+        A.dirRy = B.dirLy = gy;
+        A.tanRx = B.tanLx = ttx;
+        A.tanRy = B.tanLy = tty;
+    }
 }
 
 /// 贝塞尔直线段
@@ -351,7 +420,9 @@ BezSeg bezLine(float x0, float y0, float x1, float y1) {
 }
 
 /// 折线 → Catmull-Rom 贝塞尔样条 (C1 连续; closed 末段回到 P0)
-void polylineToBez(Curve& C) {
+///   shapePreserve: 保形模式 — 极值点切线归零 (锯齿峰/谷精确到达、
+///   无过冲乱线 #8235), 其余点切线幅度限幅 — 光滑且贴形
+void polylineToBez(Curve& C, bool shapePreserve = false) {
     const int n = (int)C.u.size();
     C.bez.clear();
     if (n < 2) return;
@@ -367,10 +438,26 @@ void polylineToBez(Curve& C) {
     for (int i = 0; i < segs; i++) {
         float u0, v0, u1, v1, u2, v2, u3, v3;
         at(i - 1, u0, v0); at(i, u1, v1); at(i + 1, u2, v2); at(i + 2, u3, v3);
+        float tx1 = (u2 - u0) / 6.0f, ty1 = (v2 - v0) / 6.0f;
+        float tx2 = (u3 - u1) / 6.0f, ty2 = (v3 - v1) / 6.0f;
+        if (shapePreserve) {
+            // 端点 i: 若相邻段反向 (极值) → 切线 0; 否则限幅 ≤|短段|×1.5
+            auto lim = [](float d1, float d2, float& t) {
+                if (d1 * d2 < 0.0f) t = 0.0f;
+                else {
+                    float m = 1.5f * (std::min)(fabsf(d1), fabsf(d2));
+                    t = (std::max)(-m, (std::min)(m, t));
+                }
+            };
+            lim(u1 - u0, u2 - u1, tx1);
+            lim(v1 - v0, v2 - v1, ty1);
+            lim(u2 - u1, u3 - u2, tx2);
+            lim(v2 - v1, v3 - v2, ty2);
+        }
         BezSeg B;
         B.x0 = u1; B.y0 = v1;
-        B.cx1 = u1 + (u2 - u0) / 6.0f; B.cy1 = v1 + (v2 - v0) / 6.0f;
-        B.cx2 = u2 - (u3 - u1) / 6.0f; B.cy2 = v2 - (v3 - v1) / 6.0f;
+        B.cx1 = u1 + tx1; B.cy1 = v1 + ty1;
+        B.cx2 = u2 - tx2; B.cy2 = v2 - ty2;
         B.x1 = u2; B.y1 = v2;
         C.bez.push_back(B);
     }
@@ -481,56 +568,25 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
         L.isForest = true;
         out.lines.push_back(L);
     } else {
-        // ── 草丛/草叶统一 (风主 #8232): 上弧 = 线框凸起弧线精确跟随
-        //    (segArcPts 采样, 尖部匹配/斜向对齐自动满足), 两端垂直向下
-        //    补齐到线框底 + 底边闭合 → 纯绿封闭贝塞尔曲线
-        //    (禁止简单三角形/椭圆); 弧线交点 = 谷分隔 → 天然禁重叠 ──
-        Curve tf;
-        tf.kind = s.blade ? CK_Blade : CK_Tuft;
-        tf.isForest = false;
-        tf.closed = true;
-        tf.species = s.blade ? PT_GrassBlade
-                   : (s.tri ? PT_GrassTuftTri : PT_GrassTuftArc);
-        E.type = tf.species;
-        // 上弧: 凸起弧线采样 → Catmull-Rom 贝塞尔 (共线列退化直线 →
-        //   直边凸起保持直边, 弧形凸起光滑跟随)
+        // ── 草丛/草叶摆动实体 (#8237 终版): 轮廓曲线由 recognize 按
+        //    线框统一输出 (每条草线框 1 条封闭贝塞尔, 填满线框不重叠);
+        //    此处只输出摆动实体 (凸起一一对应) + 茎线 ──
         float uL = terrL, uR = terrR;
         if (s.arcU.size() >= 2) {
-            Curve arc;
-            arc.u = s.arcU;
-            arc.v = s.arcV;
-            arc.closed = false;
-            polylineToBez(arc);
-            tf.bez = std::move(arc.bez);
             uL = (std::max)(s.arcU.front(), terrL);
             uR = (std::min)(s.arcU.back(), terrR);
         }
         if (uR < uL) std::swap(uL, uR);
-        if (tf.bez.empty()) {
-            // 防御: 弧线退化 → 峰点直线三角补齐
-            tf.bez.push_back(bezLine(uL, baseV, peakU, peakV));
-            tf.bez.push_back(bezLine(peakU, peakV, uR, baseV));
-        }
-        // 向下补齐 (精确直角直线段): 右竖直 + 底边 + 左竖直 (闭合)
-        tf.bez.push_back(bezLine(uR, baseV, uR, botV));
-        tf.bez.push_back(bezLine(uR, botV, uL, botV));
-        tf.bez.push_back(bezLine(uL, botV, uL, baseV));
-        tf.rU = 0.5f * (uL + uR);        // 根锚 = 底边中点 (叶摆显示支点)
-        tf.rV = botV;
-        // 折线 (u/v: 诊断/重叠断言; bez 为最终物理数据)
-        tf.u = s.arcU;
-        tf.v = s.arcV;
-        tf.u.push_back(uR); tf.v.push_back(botV);
-        tf.u.push_back(uL); tf.v.push_back(botV);
-        E.cx = tf.rU;                    // 底边中点 (GPU 摆动支点/归属根)
+        E.type = s.blade ? PT_GrassBlade
+               : (s.tri ? PT_GrassTuftTri : PT_GrassTuftArc);
+        E.cx = 0.5f * (uL + uR);         // 底边中点 (GPU 摆动支点/归属根)
         E.rootX = E.cx;
         E.cy = 0.5f * (peakV + botV);
         E.crownV = peakV;
-        E.trunkX = peakU;                // 顶点 x (横波斜中轴 lerp 到顶)
+        E.trunkX = peakU;                // 尖 x (横波斜中轴 lerp 到顶)
         E.radius = (std::max)(0.5f * (uR - uL), 0.0008f);
         E.grassW = uR - uL;              // 全宽 (草波动波长/波幅基准)
         E.areaF = (uR - uL) * (botV - peakV);
-        out.curves.push_back(std::move(tf));
         SwayLine L;
         L.x = E.cx; L.yRoot = botV; L.yTop = peakV;
         L.halfW = s.blade ? E.radius                  // 叶: 窄条半宽 (茎弯域)
@@ -580,6 +636,33 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
         }
         out.segTotal += (int)segs.size();
         for (const auto& s : segs) emitSeg(s, false, rp, out);
+        // ── 草丛轮廓曲线 (终版): 物理数据曲线 = 用户线框多边形本身
+        //    (封闭贝塞尔样条化) — 完全以线框为标准, 无任何补齐竖直线/
+        //    自由发挥; 上缘锯齿精确匹配; 填满线框、不重叠 (#8237/#8238)
+        if (!poly.empty()) {
+            Curve tf;
+            tf.kind = CK_Tuft;
+            tf.isForest = false;
+            tf.closed = true;
+            tf.species = PT_GrassTuftArc;
+            size_t n = poly.size();
+            int step = (int)((n + 95) / 96);          // 子采样 ≤96 点保形
+            for (size_t i = 0; i < n; i += step) {
+                tf.u.push_back(poly[i].x);
+                tf.v.push_back(poly[i].y);
+            }
+            if (tf.u.size() >= 3) {
+                float su = 0, sv = 0;
+                for (size_t i = 0; i < tf.u.size(); i++) {
+                    su += tf.u[i];
+                    sv += tf.v[i];
+                }
+                tf.rU = su / (float)tf.u.size();      // 质心 (叶摆显示支点)
+                tf.rV = sv / (float)tf.u.size();
+                polylineToBez(tf, true);
+                out.curves.push_back(std::move(tf));
+            }
+        }
     }
     out.msTotal = (float)((platformGetTime() - t0) * 1000.0);
     buildStatsLine(out);
@@ -722,6 +805,50 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
             }
         }
     }
+    return stbi_write_png(outPath, pw, ph, 4, img.data(), pw * 4) != 0;
+}
+
+/// 线框多边形可视化 (诊断: 树=红, 草=蓝 — 物理数据隔离审查 #8235)
+bool exportPolys(const std::vector<std::vector<Vec2>>& forestPolys,
+                 const std::vector<std::vector<Vec2>>& grassPolys,
+                 const uint8_t* px, int pw, int ph, const char* outPath) {
+    if (!px || pw < 8 || ph < 8) return false;
+    std::vector<uint8_t> img(px, px + (size_t)pw * ph * 4);
+    auto putPx = [&](int x, int y, int cr, int cg, int cb) {
+        if (x < 0 || y < 0 || x >= pw || y >= ph) return;
+        uint8_t* p = &img[((size_t)y * pw + x) * 4];
+        p[0] = (uint8_t)cr; p[1] = (uint8_t)cg; p[2] = (uint8_t)cb;
+    };
+    float thick = (std::max)(2.0f, pw / 1024.0f);
+    auto line = [&](float u0, float v0, float u1, float v1, int cr, int cg,
+                    int cb) {
+        float x0 = u0 * pw, y0 = v0 * ph, x1 = u1 * pw, y1 = v1 * ph;
+        float dx = x1 - x0, dy = y1 - y0;
+        float len = sqrtf(dx * dx + dy * dy);
+        int steps = (std::max)(1, (int)(len / (thick * 0.5f)));
+        int r0 = (int)thick / 2;
+        for (int i = 0; i <= steps; i++) {
+            float t = (float)i / steps;
+            float cx = x0 + dx * t, cy = y0 + dy * t;
+            for (int oy = -r0; oy <= r0; oy++)
+                for (int ox = -r0; ox <= r0; ox++)
+                    putPx((int)cx + ox, (int)cy + oy, cr, cg, cb);
+        }
+    };
+    auto drawPolys = [&](const std::vector<std::vector<Vec2>>& ps, int cr,
+                         int cg, int cb) {
+        for (const auto& poly : ps) {
+            size_t n = poly.size();
+            if (n < 2) continue;
+            for (size_t i = 0; i < n; i++) {
+                const Vec2& a = poly[i];
+                const Vec2& b = poly[(i + 1) % n];
+                line(a.x, a.y, b.x, b.y, cr, cg, cb);
+            }
+        }
+    };
+    drawPolys(forestPolys, 255, 60, 60);   // 树线框 = 红
+    drawPolys(grassPolys, 60, 120, 255);   // 草线框 = 蓝
     return stbi_write_png(outPath, pw, ph, 4, img.data(), pw * 4) != 0;
 }
 

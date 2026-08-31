@@ -178,8 +178,8 @@ float stemFlex(float4 L, float freqScale) {
 // 实体归属距离² (形态学域 — 与识别几何同形):
 //   树三角 (松): 顶=峰(vTop,trunkX), 冠底 crownV 处半宽=radius, 对称收窄
 //   椭圆冠树: 中心(trunkX, vTop+b), b=(crownV-vTop)/2 (识别同形)
-//   草统一矩形域 (#8232 弧线跟随物理数据的向下补齐矩形): 底边
-//     [cx±radius] (cx=A.x=底边中点), 顶=峰 vTop — 丛/叶同形
+//   草披针形域 (#8235): 中轴 lerp(根cx→尖trunkX), 半宽钟形
+//     根0.3r→基线(≈40%高)r→顶尖0 — 与识别披针形同形
 // ============================================================================
 float entityDist2(float2 iuv, float4 A, float4 B, float type) {
     float trunkX = B.x, crownV = B.y, rootY = A.y;
@@ -206,9 +206,12 @@ float entityDist2(float2 iuv, float4 A, float4 B, float type) {
         float dyn = (iuv.y - cy) / max(b * 1.15, 0.02);
         return dxn * dxn + dyn * dyn;
     }
-    // ── 草统一矩形域 (丛/叶 #8232): 弧线跟随物理数据向下补齐的矩形,
-    //    底边 [cx±radius], 顶=峰 — trunkX 仅横波斜中轴用 (不参与归属) ──
-    float dxn = (iuv.x - A.x) / max(radius * 1.25, 0.004);
+    // ── 草披针形域 (丛/叶 #8235): 中轴 lerp(根A.x→尖trunkX), 半宽钟形
+    //    根0.3r → 基线附近 r → 顶尖 0; trunkX=尖x (斜丛/叶中轴终点) ──
+    float tH = saturate((rootY - iuv.y) / max(rootY - vTop, 0.01)); // 0根→1尖
+    float hwG = radius * max(0.3, sin(3.14159 * min(tH * 1.25, 1.0)));
+    float cxG = lerp(A.x, trunkX, tH);
+    float dxn = (iuv.x - cxG) / max(hwG, 0.004);
     float dyn = (iuv.y > rootY) ? (iuv.y - rootY) / 0.03
               : (iuv.y < vTop) ? (vTop - iuv.y) / 0.02 : 0.0;
     return dxn * dxn + dyn * dyn;

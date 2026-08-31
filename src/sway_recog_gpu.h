@@ -49,6 +49,7 @@ struct RecogParams {
     float bladeMinDepth = 0.01f; // 草叶最小凸起深 (UV)
     float triCrownExt = 0.6f;  // 三角树冠向下延伸量 (×凸起深)
     float ellCrownV = 0.55f;   // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时压到底)
+    float rootSkewMax = 1.0f;  // 草根水平偏移上限 (×凸起宽) — 斜丛/叶中轴对齐凸出方向
     float envRes = 2048.0f;    // 上包络分箱分辨率 (2048: 亚箱峰插值误差≤0.5px@5120)
 };
 
@@ -125,5 +126,10 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath);
 /// 叠加图导出: 物理数据画在原图上 (树干=纯黄, 树冠/草丛/草叶=纯绿)
 bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
                    const char* outPath);
+
+/// 线框多边形可视化 (诊断: 树=红, 草=蓝 — 物理数据隔离审查 #8235)
+bool exportPolys(const std::vector<std::vector<Vec2>>& forestPolys,
+                 const std::vector<std::vector<Vec2>>& grassPolys,
+                 const uint8_t* px, int pw, int ph, const char* outPath);
 
 } // namespace swayrecog

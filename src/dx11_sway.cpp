@@ -263,6 +263,7 @@ void runLineDetection() {
     rp.bladeMinDepth = g_config.recogBladeMinDepth;
     rp.triCrownExt = g_config.recogTriCrownExt;
     rp.ellCrownV = g_config.recogEllCrownV;
+    rp.rootSkewMax = g_config.recogRootSkewMax;
     std::vector<std::vector<swayrecog::Vec2>> fPolys, gPolys;
     {
         for (const auto& c : g_overlay.currentCurves()) {
@@ -285,6 +286,34 @@ void runLineDetection() {
     cliPrint("[sway#1694] v13: F多边形=%d G多边形=%d segs=%d 实体=%d 曲线=%d\n",
              (int)fPolys.size(), (int)gPolys.size(), res.segTotal,
              (int)res.entities.size(), (int)res.curves.size());
+    // #8235 诊断: 线框多边形可视化 (树=红/草=蓝; FCC_WIRE_DIAG=1 门控)
+    {
+        char wd[8] = {};
+        if (GetEnvironmentVariableA("FCC_WIRE_DIAG", wd, sizeof(wd)) &&
+            wd[0] == '1') {
+            std::shared_ptr<std::vector<uint8_t>> wpx;
+            int wpw = 0, wph = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                auto it = g_pixelCache.find(g_overlay.currentImage);
+                if (it == g_pixelCache.end()) {
+                    std::string bs = g_overlay.currentImage;
+                    for (auto& c : bs)
+                        if (c == '/') c = '\\';
+                    it = g_pixelCache.find(bs);
+                }
+                if (it != g_pixelCache.end() && it->second.pixels &&
+                    !it->second.pixels->empty()) {
+                    wpx = it->second.pixels;
+                    wpw = it->second.w;
+                    wph = it->second.h;
+                }
+            }
+            if (wpx)
+                swayrecog::exportPolys(fPolys, gPolys, wpx->data(), wpw, wph,
+                                       "temp\\fb_polys.png");
+        }
+    }
     s_detect.lines = std::move(res.lines);
     s_entities = res.entities;              // 拷贝保留 → exportJson 审计
 
@@ -306,17 +335,11 @@ void runLineDetection() {
     s_detect.imgH = s_detect.imgW;
     s_detect.valid = true;
     s_detect.lastMs = (int64_t)((platformGetTime() - t0) * 1000.0);
-    // 物理数据曲线留存 → 线框层叠加显示 (风主 #8000: 显示线框时显示
-    //   树/草物理数据 — v13 重写时此行丢失导致叠加从不显示, 已修复)
-    s_detect.curves = std::move(res.curves);
-    dbgPrint("[摆动#1694] v13 识别: 线条=%d 实体=%d 曲线=%d %s\n",
-             (int)s_detect.lines.size(), (int)s_entities.size(),
-             (int)s_detect.curves.size(), res.statsLine.c_str());
-
-    // 物理数据 (实体+曲线) 导出 json 供人工检查
+    // 物理数据 (实体+曲线) 导出 json 供人工检查 (在 curves move 前调用)
     swayrecog::exportJson(res, g_overlay.currentImage.c_str(),
                           "temp\\sway_entities.json");
-    // FCC_DUMP_FB=1: 叠加图导出 temp/fb.png (审计用)
+    // FCC_DUMP_FB=1: 叠加图导出 temp/fb.png (审计用; 必须在 move 前 —
+    //   v19 曾因 res.curves 先 move 而导出空图, 审查误导 #8235)
     {
         char fb[8] = {};
         if (GetEnvironmentVariableA("FCC_DUMP_FB", fb, sizeof(fb)) &&
@@ -345,9 +368,12 @@ void runLineDetection() {
                                          "temp\\fb.png");
         }
     }
-    // #1694 修复: 此处曾有第二次 `s_detect.curves = std::move(res.curves)`
-    //   — 310 行已 move, 此处把已空 res.curves 再次 move 进来 → 叠加数据
-    //   被清空(物理数据从不显示的真正根因), 删除
+    // 物理数据曲线留存 → 线框层叠加显示 (风主 #8000: 显示线框时显示
+    //   树/草物理数据 — v13 重写时此行丢失导致叠加从不显示, 已修复)
+    s_detect.curves = std::move(res.curves);
+    dbgPrint("[摆动#1694] v13 识别: 线条=%d 实体=%d 曲线=%d %s\n",
+             (int)s_detect.lines.size(), (int)s_entities.size(),
+             (int)s_detect.curves.size(), res.statsLine.c_str());
 }
 
 // ============================================================================
@@ -891,6 +917,9 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
                 float t = (float)k / 8.0f;
                 float u = bezP(B.x0, B.cx1, B.cx2, B.x1, t);
                 float v = bezP(B.y0, B.cy1, B.cy2, B.y1, t);
+                // 物理数据不越出图片范围 (letterbox 黑边禁显示 #8235)
+                u = (std::max)(0.0f, (std::min)(1.0f, u));
+                v = (std::max)(0.0f, (std::min)(1.0f, v));
                 if (blade && bendNow != 0.0f) {
                     // t = 根0 → 梢1; 弯曲量 ∝ shape(t)×弧长 (根锁)
                     float nRaw = (float)C.bez.size();
@@ -910,8 +939,13 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
             col = IM_COL32(255, 255, 0, 235);
         else
             col = IM_COL32(0, 255, 0, 225);
+        // 草轮廓细线 (叶形双边可辨; 树冠/干保持粗线 #8235)
+        float lwC = (!C.isForest && (C.kind == swayrecog::CK_Tuft ||
+                                     C.kind == swayrecog::CK_Blade))
+                        ? lw * 0.55f
+                        : lw;
         dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
-                        C.closed ? ImDrawFlags_Closed : 0, lw);
+                        C.closed ? ImDrawFlags_Closed : 0, lwC);
         vertexUsed += (int)s_pts.size() * 2;
         drawn++;
     }

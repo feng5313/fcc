@@ -733,6 +733,7 @@ static json configToJson() {
   j["sway"]["recog_blade_min_depth"] = g_config.recogBladeMinDepth;
   j["sway"]["recog_tri_crown_ext"] = g_config.recogTriCrownExt;
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
+  j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
   j["sway"]["fbtest_settle"] = g_config.fbTestSettle;
   j["sway"]["fbtest_beat_gap"] = g_config.fbTestBeatGap;
   j["sway"]["fbtest_seq_gap"] = g_config.fbTestSeqGap;
@@ -1027,6 +1028,7 @@ static void jsonToConfig(const json &j) {
     g_config.recogBladeMinDepth = get("sway", "recog_blade_min_depth", g_config.recogBladeMinDepth);
     g_config.recogTriCrownExt = get("sway", "recog_tri_crown_ext", g_config.recogTriCrownExt);
     g_config.recogEllCrownV = get("sway", "recog_ell_crown_v", g_config.recogEllCrownV);
+    g_config.recogRootSkewMax = get("sway", "recog_root_skew_max", g_config.recogRootSkewMax);
     g_config.fbTestSettle = get("sway", "fbtest_settle", g_config.fbTestSettle);
     g_config.fbTestBeatGap = get("sway", "fbtest_beat_gap", g_config.fbTestBeatGap);
     g_config.fbTestSeqGap = get("sway", "fbtest_seq_gap", g_config.fbTestSeqGap);

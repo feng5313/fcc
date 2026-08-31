@@ -160,31 +160,33 @@ int swayRecogGpuSelftestMain(const std::string &) {
     for (size_t i = 0; i < expectX.size(); i++)
         check(hit[i], "trunk x at peak x");
 
-    // ── 草断言 ──
+    // ── 草断言 (#8237 终版) ──
     int nTuftTri = 0, nTuftArc = 0, nBlade = 0;
-    for (const auto& C : res.curves) {
-        if (C.isForest) continue;
-        if (C.kind == swayrecog::CK_Tuft) {
-            check(C.closed && !C.bez.empty(), "tuft closed bez");
-            if (C.species == swayrecog::PT_GrassTuftTri) nTuftTri++;
-            if (C.species == swayrecog::PT_GrassTuftArc) nTuftArc++;
-        }
-        if (C.kind == swayrecog::CK_Blade) {
-            nBlade++;
-            // #8232: 草叶 = 封闭贝塞尔曲线 (弧线跟随 + 向下补齐)
-            check(C.closed && C.bez.size() >= 4, "blade closed bez (#8232)");
-            float vMin = 1e9f, vMax = -1e9f;
-            for (float v : C.v) {
-                vMin = (std::min)(vMin, v);
-                vMax = (std::max)(vMax, v);
-            }
-            check(fabsf(vMax - 0.80f) < 0.005f, "blade bottom = frame bottom");
-            check(vMin < 0.60f, "blade tip near peak");
-        }
+    for (const auto& E : res.entities) {
+        if (E.isForest) continue;
+        if (E.type == swayrecog::PT_GrassTuftTri) nTuftTri++;
+        if (E.type == swayrecog::PT_GrassTuftArc) nTuftArc++;
+        if (E.type == swayrecog::PT_GrassBlade) nBlade++;
     }
-    check(nTuftTri == 2, "tuft-tri x2");
-    check(nTuftArc == 1, "tuft-arc x1");
-    check(nBlade == 1, "blade x1");
+    check(nTuftTri == 2, "tuft-tri ent x2");
+    check(nTuftArc == 1, "tuft-arc ent x1");
+    check(nBlade == 1, "blade ent x1");
+
+    // 每条草线框 = 1 条纯绿封闭贝塞尔轮廓曲线 (填满线框 #8237)
+    int nGrassOutline = 0;
+    for (const auto& C : res.curves) {
+        if (C.isForest || C.kind != swayrecog::CK_Tuft) continue;
+        nGrassOutline++;
+        check(C.closed && !C.bez.empty(), "grass outline closed bez");
+        float vMin = 1e9f, vMax = -1e9f;
+        for (float v : C.v) {
+            vMin = (std::min)(vMin, v);
+            vMax = (std::max)(vMax, v);
+        }
+        check(fabsf(vMax - 0.80f) < 0.005f, "outline bottom = frame bottom");
+        check(vMin < 0.60f, "outline tips follow peaks");
+    }
+    check(nGrassOutline == 1, "grass outline x1 (per wireframe)");
 
     for (const auto& E : res.entities) {
         if (E.isForest) continue;
