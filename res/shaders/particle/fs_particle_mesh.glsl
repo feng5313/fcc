@@ -2792,7 +2792,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
     // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
     // #R9n58: 鲸豚(fsv5/6/9)尾叶0.62→0.52再深灰 — 尾端小片浅蓝仍扎眼
-    if(utag<0.5 && (fsv==5||fsv==9)) body*=0.52;
+    if(utag<0.5 && (fsv==5||fsv==9)) body*=0.62; // #R9n59f: 0.52→0.62(尾叶过暗黑块化回调)
     // #R9n46: 鲸(fsv6)尾叶提亮0.75 — 0.62共享分支在海豚合适但鲸尾叶过暗(渲染图实锤左端黑块)
     if(utag<0.5 && fsv==6) body*=0.75;
     // #R9n47/#R9n58b: 锦鲤尾鳍白底红根 — 旧全粉红(渲染图实锤), 真Kohaku尾=白底为主
@@ -2858,7 +2858,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #1699R9n18: 盘体spec 0.07→0.0 — 俯视实锤盘面"长条高光带"(无曲率细节的
      // 平面specular拉伸=塑料反光带)
      // #1699R9n36: 鲨(fsv3)皮肤 rough 0.62→0.88 — 真鲨皮=盾鳞砂纸哑光(渲染图实锤光滑塑料感)
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, (fsv==3)?0.88f:0.62f, 0.0, (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.03f:0.07f)); // #R9n59d: 鲸豚spec 0.07→0.03(平视帧实锤体侧白色高光带覆盖三段色, 湿皮漫反射为主)
+     // #8203 皮肤质感革命 — 旧freq0/str0=法线贴图全禁=塑料光滑(风主#8203怒斥):
+     // ①UV非对称预缩放(ufrac×2.2体长向/Vy×1.1环向)+freq40=体长向密环向稀的真
+     //   鳞片网格颗粒(旧freq22全向均匀=板条条纹bug禁用根源)
+     // ②nStr0.35湿皮凹凸+rough分级(鲨盾鳞0.85哑光/鲸豚0.52湿亮/普通0.55)
+     // ③spec回升(鲸豚0.05/普通0.09 — 全禁=死灰塑料, 湿亮生物感需适度镜面)
+     float fishRough = (fsv==3)?0.85f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f);
+     float fishSpec  = (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.08f:0.09f);
+     body = pbrShadeMesh(body, vec2(ufrac*2.2, vUV.y*1.1), vSeed, 40.0, 0.35, fishRough, 0.0, fishSpec);
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
@@ -3034,7 +3041,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // floor(ufrac×160)量化格(暗面显形/亮面不可见), 盘面大面积均匀色上±7%微调
     // 呈现周期性量化条纹
     if(fsv==4) body *= 0.9925 + 0.015*micro;
-    else body *= 0.965 + 0.07*micro;
+    // #8203: micro振幅0.07→0.13 — 全变体皮肤细颗粒强化(塑料光滑感根治之一,
+    // 0.07在光照下不可见)
+    else body *= 0.935 + 0.13*micro;
     // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
     // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
     // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减

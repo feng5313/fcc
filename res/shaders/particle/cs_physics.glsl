@@ -1652,6 +1652,10 @@ void main(){
             float spdHF = length(vel.xz);
             float yawCurF = yawVel;
             float emaCF = pitchVel, emaSF = rollVel;
+            // #8202: 特写静态时锁定pitch/roll EMA — fishStatic只锁了yawVel, pitch/roll
+            // EMA仍被vel驱动更新(vel=0→trust=0不更新✓但初值非零持续存在), 渲染帧
+            // roll随机=左右尾叶一上一下/身体倾斜(评测帧角度不可控根因)
+            if(fishStatic){ emaCF = 1.0f; emaSF = 0.0f; yawCurF = -1.5707963f; }
             yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
             float trustF = smoothstep(40.0*pxS, 75.0*pxS, spdHF);
             if(trustF > 0.001){
@@ -1666,20 +1670,25 @@ void main(){
                 float nL = max(length(vec2(emaCF,emaSF)), 1e-4);
                 emaCF/=nL; emaSF/=nL;
             }
-            yawVel = yawCurF; pitchVel = emaCF; rollVel = emaSF;
+            // #8202: 静态帧锁定pitch/roll (ema=1,0正朝向) + yaw出生值-90°;
+            // 非静态=正常EMA更新
+            if(fishStatic){ pitchVel = 1.0f; rollVel = 0.0f; yawVel = -1.5707963f; }
+            else { yawVel = yawCurF; pitchVel = emaCF; rollVel = emaSF; }
         }
 
         // === Banking roll: 转弯倾斜 (+鲸鱼缓滚) ===
         {
             float bankF = 0.0;
             float spdXY = length(vel.xy);
-            if(spdXY > 5.0*pxS && distF > 10.0*pxS){
+            // #8202: 特写静态banking=0 (vel=0时spdXY=5pxS门限自然过✓双保险)
+            if(spdXY > 5.0*pxS && distF > 10.0*pxS && !fishStatic){
                 vec2 vDirF = vel.xy/spdXY;
                 vec2 tDirF = toTargetF.xy/max(distF, 1.0);
                 float crossB = vDirF.x*tDirF.y - vDirF.y*tDirF.x;
                 bankF = clamp(crossB*2.2, -0.5, 0.5) * smoothstep(30.0*pxS, 70.0*pxS, spdXY);
             }
             roll = clamp(bankF + rollFx, -0.6, 0.6);
+            if(fishStatic) roll = 0.0;
         }
         pitch = 0.0;   // heading pitch由VS从vel计算
     }
