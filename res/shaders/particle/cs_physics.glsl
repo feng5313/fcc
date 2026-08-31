@@ -1670,9 +1670,10 @@ void main(){
                 float nL = max(length(vec2(emaCF,emaSF)), 1e-4);
                 emaCF/=nL; emaSF/=nL;
             }
-            // #8202: 静态帧锁定pitch/roll (ema=1,0正朝向) + yaw出生值-90°;
-            // 非静态=正常EMA更新
-            if(fishStatic){ pitchVel = 1.0f; rollVel = 0.0f; yawVel = -1.5707963f; }
+            // #8202: 静态帧锁定pitch/roll (ema=0,1体侧朝相机) + yaw出生值-90°;
+            // 非静态=正常EMA更新 (#R9n60k: 1,0→0,1 — pitch=1实锤展示腹面朝相机
+            // 体色反白, roll=1=体侧正对)
+            if(fishStatic){ pitchVel = 0.0f; rollVel = 1.0f; yawVel = -1.5707963f; }
             else { yawVel = yawCurF; pitchVel = emaCF; rollVel = emaSF; }
         }
 
