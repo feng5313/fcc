@@ -3125,6 +3125,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float mgU = exp(-pow((ufrac-0.060)/0.028, 2.0));
       float mgV = 1.0-smoothstep(0.20,0.50,vUV.y);
       body = mix(body, body*0.45, mgU*mgV*0.6);
+      // #R9n60s: 额隆受光高光 — 额隆圆顶(u≈0.035)凸起受光提亮(风主"额头呢":
+      // 额隆凸起需要受光高光+额隆沟暗带的明暗对比=头部立体感)
+      float mlU = exp(-pow((ufrac-0.035)/0.026, 2.0));
+      float mlV = 1.0-smoothstep(0.15,0.45,vUV.y);
+      body = mix(body, body*1.35+0.05, mlU*mlV*0.55);
+      // #R9n60s: 喙上缘阴影 — 喙(吻突)上缘沿u0.00-0.02的细暗线(额隆沟延伸到
+      // 喙基, 喙与额隆分界的光照阴影), 喙的立体感来源
+      float bkU = 1.0-smoothstep(0.008,0.020,ufrac);
+      float bkV = 1.0-smoothstep(0.02,0.06,abs(vUV.y-0.32));
+      body = mix(body, body*0.40, bkU*bkV*0.7);
      }
      // #1699R9f2+#R9n58m: 鲸(fsv6)喉腹褶加强0.18→0.40+密度40→56(严格评测61%:
      // 纵沟不可见, 标准图whale1.jpg喉部=密集平行纵沟) + 座头鲸长嘴线
