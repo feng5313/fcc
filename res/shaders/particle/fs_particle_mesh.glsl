@@ -544,7 +544,7 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 有符号NdotV: 判断当前看到正面(背部)还是反面(腹部)
     // dot(N,V)>0=正面, <0=反面
     float facingDot = dot(N, V);
-    float facingMul = facingDot >= 0.0 ? 1.0 : 0.35;  // 正面全亮, 反面35%暗
+    float facingMul = (facingDot >= 0.0) ? 1.0 : mix(1.0, 0.55, clamp(-facingDot*2.5, 0.0, 1.0));  // R9n69m: 阶跃0.35→渐变0.55 体侧生硬明暗分界线根治
 
     // 漫反射: wrap-around双面光照, 正反面亮度不同
     float NdotL = max(abs(dot(N, L)) * 0.5 + 0.5 * max(dot(N, L), 0.0), 0.0);
@@ -2703,9 +2703,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
         body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
     }
-    // 皮肤微纹理(轻量: 打破色带, 主纹理已在贴图)
+    // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
     float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453);
-    body *= 0.975 + 0.05*micro;
+    body *= 0.955 + 0.09*micro;
     // PBR光照: 物种rough/spec表(鲨盾鳞哑光/鲸豚湿亮/鱼适度/鳐无spec)
     if(vAtlasColor != 0){
      float fishRough = (fsv==3)?0.85f:((fsv==4)?0.60f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f));

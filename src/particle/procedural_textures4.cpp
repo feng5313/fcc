@@ -1568,6 +1568,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     G = G * (1.0f - blob * 0.6f) + 0.55f * blob * 0.6f;
                     B = B * (1.0f - blob * 0.6f) + 0.60f * blob * 0.6f;
                 }
+                // 海豚/海豚群背部细碎斑驳(真宽吻海豚皮肤斑点, 塑料感根治 R9n69l)
+                if ((variant == 5 || variant == 9) && sp.spotK > 0.02f) {
+                    float spN = perlin2.noise(u * 40.0f + 3.0f, vb * 26.0f + 11.0f) * 0.5f + 0.5f;
+                    float spotty = powf(xclamp((spN - 0.60f) / 0.30f), 1.2f) * xclamp(1.05f - vb * 0.62f);
+                    R *= (1.0f - spotty * 0.30f); G *= (1.0f - spotty * 0.30f); B *= (1.0f - spotty * 0.25f);
+                }
                 // 鳐珠光斑(细密)
                 if (variant == 4 && sp.spotK > 0.02f) {
                     float spN = perlin.noise(u * 30.0f + 31.0f, vb * 24.0f + 7.0f) * 0.5f + 0.5f;
@@ -1604,28 +1610,30 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     R = R * (1.0f - gillM * arcV * 0.35f) + 0.62f * gillM * arcV * 0.35f;
                     G = G * (1.0f - gillM * arcV * 0.35f) + 0.65f * gillM * arcV * 0.35f;
                     B = B * (1.0f - gillM * arcV * 0.35f) + 0.68f * gillM * arcV * 0.35f;
-                } else if (sp.gillN == 0 && variant != 1 && variant != 4) {
+                } else if (sp.gillN == 0 && variant != 1 && variant != 4 && variant != 5 && variant != 9) {   // R9n69o: 海豚无鳃盖线(头部光滑)
                     float gArc = fabsf(u - 0.125f - 0.012f * (vb - 0.5f));
                     float gillM = (1.0f - sstep(0.005f, 0.014f, gArc)) * sstep(0.24f, 0.34f, vb) * (1.0f - sstep(0.60f, 0.70f, vb));
                     R *= (1.0f - gillM * 0.40f); G *= (1.0f - gillM * 0.40f); B *= (1.0f - gillM * 0.40f);
                 }
-                // ── 嘴线(鲨下前弧口 / 海豚微笑 / 鲑中位) — 细线不抢主体 ──
+                // ── 嘴线(鲨下前弧口 / 海豚微笑 / 鲑中位) — R9n69l: 全部移到下颌vb0.54+
+                //    (旧vb0.42-0.44在体侧中位=渲染实锤"头侧竖弧缝"假鳃盖;
+                //     且起点u≥0.03避开吻极点UV径向拉伸区=V形剪刀嘴黑带根治) ──
                 if (sp.mouth == 1) {
-                    float mU = sstep(0.004f, 0.020f, u) * (1.0f - sstep(0.10f, 0.14f, u));
-                    float mArc = 0.44f + 0.05f * sinf(u * 55.0f);
-                    float m = mU * (1.0f - sstep(0.008f, 0.020f, fabsf(vb - mArc)));
-                    R *= (1.0f - m * 0.55f); G *= (1.0f - m * 0.55f); B *= (1.0f - m * 0.55f);
-                } else if (sp.mouth == 2) {
-                    float mU = sstep(0.014f, 0.030f, u) * (1.0f - sstep(0.075f, 0.095f, u));
-                    float mArc = 0.435f - 0.09f * sinf((u - 0.02f) * 21.0f);
-                    float m = mU * (1.0f - sstep(0.007f, 0.016f, fabsf(vb - mArc)));
+                    float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(0.14f, 0.18f, u));
+                    float mArc = 0.56f + 0.04f * sinf(u * 55.0f);
+                    float m = mU * (1.0f - sstep(0.006f, 0.014f, fabsf(vb - mArc)));
                     R *= (1.0f - m * 0.50f); G *= (1.0f - m * 0.50f); B *= (1.0f - m * 0.50f);
+                } else if (sp.mouth == 2) {
+                    float mU = sstep(0.050f, 0.072f, u) * (1.0f - sstep(0.155f, 0.185f, u));
+                    float mArc = 0.575f - 0.07f * sinf((u - 0.05f) * 21.0f);
+                    float m = mU * (1.0f - sstep(0.005f, 0.012f, fabsf(vb - mArc)));
+                    R *= (1.0f - m * 0.45f); G *= (1.0f - m * 0.45f); B *= (1.0f - m * 0.45f);
                 } else if (sp.mouth == 3) {
-                    float mu1 = (variant == 6) ? 0.20f : 0.085f;   // 蓝鲸长嘴线(吻尖→眼位)
-                    float mU = sstep(0.004f, 0.014f, u) * (1.0f - sstep(mu1 - 0.02f, mu1, u));
-                    float mArc = 0.42f - 0.05f * u;
-                    float m = mU * (1.0f - sstep(0.008f, 0.018f, fabsf(vb - mArc)));
-                    R *= (1.0f - m * 0.48f); G *= (1.0f - m * 0.48f); B *= (1.0f - m * 0.48f);
+                    float mu1 = (variant == 6) ? 0.22f : 0.10f;   // 蓝鲸长嘴线(吻尖→眼位)
+                    float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(mu1 - 0.02f, mu1, u));
+                    float mArc = 0.54f - 0.06f * u;
+                    float m = mU * (1.0f - sstep(0.007f, 0.016f, fabsf(vb - mArc)));
+                    R *= (1.0f - m * 0.44f); G *= (1.0f - m * 0.44f); B *= (1.0f - m * 0.44f);
                 }
                 // ── 眼(贴图程序化#8233: 黑盘+细暗环, 左右体侧对称自动) ──
                 {
