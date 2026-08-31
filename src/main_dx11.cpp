@@ -5920,7 +5920,11 @@ int main(int argc, char **argv) {
             float ax = getDirectWindForceX() + getClothWindForceX();
             float ay = getDirectWindForceY() + getClothWindForceY();
             float bMag = sqrtf(bx * bx + by * by);
-            float bMax = g_config.windForceMax * g_config.forceFactor;
+            // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor (风主 #1694: 微风
+            //   风力 0.01 与 1 摆幅无差别根因 — 旧式 bMax=windForceMax*
+            //   forceFactor 分子分母同随档位缩放, bNorm 恒满档, 档位信息
+            //   全丢; 固定量程后 bNorm=用户档位幅度 ∈[0,1] 线性可视)
+            float bMax = 1.0f * g_config.forceFactor;
             float bNorm = (bMax > 1e-9f)
                               ? (std::min)(bMag / bMax, 1.0f)
                               : (bMag > 1e-7f ? 1.0f : 0.0f);

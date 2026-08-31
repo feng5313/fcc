@@ -155,7 +155,10 @@ void csSwaySolver(uint3 id : SV_DispatchThreadID) {
     float proj = dot(float2(A.x, A.y * 0.65), sw1.xy);
     float env = 0.62 + 0.38 * sin(proj * 6.2831853 / max(sw1.w, 0.02)
                                   - sw2.x * 0.9);
-    float side = (sw1.x >= 0.0) ? 1.0 : -1.0;
+    // 顺风侧系数 = 风向水平分量 (连续 ∈[-1,1], CPU 已低通旋转平滑) —
+    //   旧式硬 sign(dirX) 在风向过零瞬间驱动力瞬间反号 = 草弹簧猛弹
+    //   = 间歇性抽搐根因 (草轻质高增益最明显; 风主 #1694 抽搐)
+    float side = sw1.x;
     float gGain = isTree ? 1.0 : max(sw2.w, 0.1); // 草驱动增益 (config)
     float F = sw0.y * env * 0.45 * side * (1.0 + 0.3 * sw0.w) * gGain;
     F += sw0.z * 0.30 * env * gGain;
@@ -369,6 +372,11 @@ float4 main(PS_IN i) : SV_Target {
 
     // 根锁统一作用 — 实体场/草波动/茎弯全部位移过闸 (悬臂梁固定端)
     duv *= rootLock;
+
+    // 最终位移上限二次钳 (风主 #1694: 摆幅绝不能超上限 — 茎内微弯在
+    //   首轮cap后叠加, 根锁缩放后总量仍须 ≤ cap; 软缩放无硬切感)
+    dMag = length(duv);
+    if (dMag > cap) duv *= cap / dMag;
 
     // mask边界保护: 位移后仍在mask内 + 边缘渐隐 (防拉丝)
     float2 iuv2 = iuv + duv;

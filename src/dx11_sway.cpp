@@ -994,7 +994,10 @@ void frame(const Params& p) {
     float dt = (float)(now - s_lastTime);
     s_lastTime = now;
     if (dt < 0.0f) dt = 0.0f;
-    if (dt > 0.25f) dt = 0.25f;
+    // dt 钳 0.05s: 草弹簧 ωn_max≈14.5rad/s, 半隐式欧拉稳定域要求
+    //   ωn·dt<~1 → dt<0.069 — 旧 0.25 上限在偶发卡顿帧数值失稳
+    //   (状态爆→巨幅→cap硬钳→视觉抽一下) (#1694 抽搐加固)
+    if (dt > 0.05f) dt = 0.05f;
     s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
 
     float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收
