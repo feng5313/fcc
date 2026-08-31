@@ -1628,6 +1628,13 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float mArc = 0.575f - 0.07f * sinf((u - 0.05f) * 21.0f);
                     float m = mU * (1.0f - sstep(0.005f, 0.012f, fabsf(vb - mArc)));
                     R *= (1.0f - m * 0.45f); G *= (1.0f - m * 0.45f); B *= (1.0f - m * 0.45f);
+                    // R9n69u: 额隆-吻分界弧线(宽吻海豚吻缝视觉暗示, FC单调插值无法表达的折角用贴图补)
+                    if (variant == 5 || variant == 9) {
+                        float fU = sstep(0.040f, 0.062f, u) * (1.0f - sstep(0.105f, 0.130f, u));
+                        float fArc = 0.325f - 0.035f * sinf((u - 0.04f) * 30.0f);
+                        float fM = fU * (1.0f - sstep(0.006f, 0.016f, fabsf(vb - fArc)));
+                        R *= (1.0f - fM * 0.30f); G *= (1.0f - fM * 0.30f); B *= (1.0f - fM * 0.26f);
+                    }
                 } else if (sp.mouth == 3) {
                     float mu1 = (variant == 6) ? 0.22f : 0.10f;   // 蓝鲸长嘴线(吻尖→眼位)
                     float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(mu1 - 0.02f, mu1, u));

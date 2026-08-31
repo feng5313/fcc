@@ -1937,7 +1937,7 @@ ParticleMesh generateFishMesh(int variant) {
         std::vector<V3> roots(7), tips(7);
         // R9n69o: 海豚/群顶点后移0.45+前缘pow1.25缓升=后掠弯钩镰刀(大三角帆/竖手指根治)
         const float pk = (F.tMode == 1 && (variant == 5 || variant == 9)) ? 0.45f : 0.30f;
-        const float lePow = (variant == 5 || variant == 9) ? 1.25f : 0.7f;
+        const float lePow = (variant == 5 || variant == 9) ? 1.55f : 0.7f;
         const float tePow = (variant == 5 || variant == 9) ? 2.2f : 1.8f;
         for (int i = 0; i < 7; i++) {
             float fc = (float)i / 6.0f;
@@ -2093,7 +2093,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 191; // v191: #R9n69t 海豚额隆强凸弧(球形额隆+吻缝台阶)+背鳍dT0/1 0.34/0.48前移+dSwp0.040底宽恢复+胸鳍下垂0.55回调(侧视见叶面)
+static const uint32_t MESH_CACHE_VERSION = 192; // v192: #R9n69u 海豚背鳍前缘pow1.55顶弯钩(直角帆根治)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
