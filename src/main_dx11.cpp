@@ -5970,12 +5970,9 @@ int main(int argc, char **argv) {
             float bNorm = (bMax > 1e-9f)
                               ? (std::min)(bMagInst / bMax, 1.0f)
                               : (bMagInst > 1e-7f ? 1.0f : 0.0f);
-            // 可见性底线 (风主 #1694: 线性归一后小档位摆幅按比例小到不可
-            //   见 "树林看不出摆动"; 而 0.01 与 1 档又必须有差别) —
-            //   40% 底线 + 60% 线性段: 0.01档≈41% 满摆(4K顶摆≈2.4px 可见),
-            //   1档=100%(≈6px), 档位间摆幅差 2.5 倍单调可辨
-            if (bNorm > 1e-4f)
-                bNorm = (std::min)(0.40f + 0.60f * bNorm, 1.0f);
+            // 风主#1694(03:15): 幅度必须线性跟随风力档位 — 0.001档≈静止,
+            //   1档满摆, 全程单调可辨。旧40%可见性底线把小档位强抬到40%
+            //   满摆 → 风力0.001与1摆幅毫无区别 (风主实测), 底线废除。
             if (bNorm > 1e-4f && bMagInst > 1e-9f) {
               wx += s_bzDx * bNorm * 6.0f;         // 微风满档 ≈ 6m/s 等效
               wy += s_bzDy * bNorm * 6.0f;
@@ -6721,11 +6718,106 @@ editorSkipRender:
             d[2] = (uint8_t)(s0 / 16);
             d[3] = 255;
           }
+        // ── #1694 风主: 导出图必须可见 树/草物理数据 + 用户线框 ──
+        //   (屏显叠加已停用/1px线1/4缩放不可见 → CPU 2px粗线直绘导出图)
+        {
+          auto px = [&](float u, float v, float& ox, float& oy) {
+            float lx = (u - 0.5f) * g_viewer.baseW * g_viewer.scale;
+            float ly = (v - 0.5f) * g_viewer.baseH * g_viewer.scale;
+            float frotRad = (float)g_viewer.rotation * 3.14159265f / 180.0f;
+            ox = (float)g_viewer.screenW * 0.5f + g_viewer.offsetX +
+                 cosf(frotRad) * lx - sinf(frotRad) * ly;
+            oy = (float)g_viewer.screenH * 0.5f + g_viewer.offsetY +
+                 sinf(frotRad) * lx + cosf(frotRad) * ly;
+            ox *= (float)dw / (float)w;          // FB→1/4 导出图坐标
+            oy *= (float)dh / (float)h;
+          };
+          auto plot = [&](int ix, int iy, uint8_t r, uint8_t g2, uint8_t b2) {
+            if (ix < 0 || iy < 0 || ix >= dw || iy >= dh) return;
+            uint8_t* q = &out[((size_t)iy * dw + ix) * 4];
+            q[0] = r; q[1] = g2; q[2] = b2;      // out=RGB (d[0]=R 已在下采样换好)
+          };
+          auto line2 = [&](float ax, float ay, float bx2, float by2,
+                           uint8_t r, uint8_t g2, uint8_t b2) {
+            int x0 = (int)lroundf(ax), y0 = (int)lroundf(ay);
+            int x1 = (int)lroundf(bx2), y1 = (int)lroundf(by2);
+            int dxI = abs(x1 - x0), dyI = -abs(y1 - y0);
+            int sxI = x0 < x1 ? 1 : -1, syI = y0 < y1 ? 1 : -1;
+            int err = dxI + dyI;
+            int guard = 0;
+            while (guard++ < 4096) {
+              // 2x2 块加粗 (JPEG 4:2:0 色度子采样会抹掉 1-2px 彩线)
+              plot(x0, y0, r, g2, b2);
+              plot(x0 + 1, y0, r, g2, b2);
+              plot(x0, y0 + 1, r, g2, b2);
+              plot(x0 + 1, y0 + 1, r, g2, b2);
+              if (x0 == x1 && y0 == y1) break;
+              int e2 = 2 * err;
+              if (e2 >= dyI) { err += dyI; x0 += sxI; }
+              if (e2 <= dxI) { err += dxI; y0 += syI; }
+            }
+          };
+          auto polyUV = [&](const std::vector<ImVec2>& pts, uint8_t r,
+                            uint8_t g2, uint8_t b2) {
+            for (size_t i = 0; i < pts.size(); i++) {
+              float ax, ay, bx2, by2;
+              px(pts[i].x, pts[i].y, ax, ay);
+              const ImVec2& nxt = pts[(i + 1) % pts.size()];
+              px(nxt.x, nxt.y, bx2, by2);
+              line2(ax, ay, bx2, by2, r, g2, b2);
+            }
+          };
+          // 用户线框 (森林=橙 / 草地=青)
+          {
+            auto& cs = g_overlay.imageCurves[g_overlay.currentImage];
+            static std::vector<ImVec2> wpts;
+            for (const auto& c : cs) {
+              bool isF = c.objectKind == ObjectKind::Forest;
+              bool isG = c.objectKind == ObjectKind::Grass;
+              if (!isF && !isG) continue;
+              wpts.clear();
+              for (const auto& a2 : c.anchors) wpts.push_back(a2);
+              if (wpts.size() < 3) continue;
+              polyUV(wpts, isF ? 255 : 80, isF ? 150 : 200, isF ? 0 : 255);
+            }
+          }
+          // 物理数据贝塞尔 (树干黄 / 树冠·草丛·草叶绿)
+          {
+            std::vector<dx11sway::PhysCurveSeg> segs;
+            if (dx11sway::getPhysicsCurves(segs)) {
+              auto bezP = [](float p0, float p1, float p2, float p3, float t) {
+                float u = 1.0f - t;
+                return u * u * u * p0 + 3.0f * u * u * t * p1 +
+                       3.0f * u * t * t * p2 + t * t * t * p3;
+              };
+              float ax, ay, bx2, by2;
+              for (const auto& S : segs) {
+                px(S.x0, S.y0, ax, ay);
+                for (int k = 1; k <= 8; k++) {
+                  float t = (float)k / 8.0f;
+                  float uu = (std::max)(0.0f, (std::min)(
+                      1.0f, bezP(S.x0, S.cx1, S.cx2, S.x1, t)));
+                  float vv = (std::max)(0.0f, (std::min)(
+                      1.0f, bezP(S.y0, S.cy1, S.cy2, S.y1, t)));
+                  px(uu, vv, bx2, by2);
+                  line2(ax, ay, bx2, by2, S.r, S.g, S.b);
+                  ax = bx2; ay = by2;
+                }
+              }
+            }
+          }
+        }
         if (stbi_write_jpg("temp\\fb.jpg", dw, dh, 4, out.data(), 90))
-          cliPrint("sway-fb-test: FB %dx%d -> 1/4 %dx%d 已导出 temp\\fb.jpg\n",
-                   w, h, dw, dh);
+          cliPrint("sway-fb-test: FB %dx%d -> 1/4 %dx%d 已导出 temp\\fb.jpg\n"
+                   "  [视图] scale=%.4f off=(%.1f,%.1f) base=(%.0f,%.0f) "
+                   "rot=%d\n",
+                   w, h, dw, dh, g_viewer.scale, g_viewer.offsetX,
+                   g_viewer.offsetY, g_viewer.baseW, g_viewer.baseH,
+                   g_viewer.rotation);
         else
           cliPrint("sway-fb-test: fb.jpg 导出失败\n");
+        // 无损 PNG 同步导出 (精确审核曲线颜色/线宽 — JPEG 色度子采样失真)
+        stbi_write_png("temp\\fb_ov.png", dw, dh, 4, out.data(), dw * 4);
         // r29d/r29f: 双时刻+摆幅序列导出 — fb_t1 (第1拍), fb_s0..fb_s9
         //   (连拍, 摆动全周期), fb_t2 (最后拍) 后退出
         if (s_fbDumpIdx == 0) {

@@ -263,6 +263,7 @@ void runLineDetection() {
     rp.bladeMinDepth = g_config.recogBladeMinDepth;
     rp.ellCrownV = g_config.recogEllCrownV;
     rp.rootSkewMax = g_config.recogRootSkewMax;
+    rp.trunkTopRatio = g_config.recogTrunkTopRatio;
     std::vector<std::vector<swayrecog::Vec2>> fPolys, gPolys;
     {
         for (const auto& c : g_overlay.currentCurves()) {
@@ -285,6 +286,26 @@ void runLineDetection() {
     cliPrint("[sway#1694] v13: F多边形=%d G多边形=%d segs=%d 实体=%d 曲线=%d\n",
              (int)fPolys.size(), (int)gPolys.size(), res.segTotal,
              (int)res.entities.size(), (int)res.curves.size());
+    // 风主#1694: 树频率按高低诊断 (每次重识别一行, 与 csSwaySolver 同公式)
+    {
+        char buf[256];
+        int n = 0, printed = 0;
+        for (const auto& E : res.entities) {
+            if (!E.isForest) continue;
+            if (n++ >= 8) break;   // 最多8棵防刷屏
+            float h = (std::max)(E.rootY - E.vTop, 0.001f);
+            float hn = (std::min)(h / (std::max)(g_config.swayTreeFreqHeightRef,
+                                                 0.01f), 1.0f);
+            float f = g_config.swayTreeFreqShort +
+                      (g_config.swayTreeFreqTall - g_config.swayTreeFreqShort) * hn;
+            int off = snprintf(buf + printed, sizeof(buf) - printed,
+                               printed ? " h%.3f→%.2fHz" : "树频率[h→Hz]: h%.3f→%.2fHz",
+                               h, f);
+            if (off < 0 || printed + off >= (int)sizeof(buf)) break;
+            printed += off;
+        }
+        if (printed) cliPrint("[sway#1694] %s\n", buf);
+    }
     // #8235 诊断: 线框多边形可视化 (树=红/草=蓝; FCC_WIRE_DIAG=1 门控)
     {
         char wd[8] = {};
@@ -469,7 +490,7 @@ bool ensureSolver() {
         return false;
     }
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 48;   // SolverCB 3×float4
+    cbd.ByteWidth = 64;   // SolverCB 4×float4 (sw3: 树频率按高低 #1694)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -495,12 +516,14 @@ bool ensureSolver() {
 void runSolver(float dt, float windAmp, float gustAmp, float turbAmp,
                float dirX, float dirY, float baseFreq, float waveLen,
                float phase, float grassFreq, float grassDriveGain,
-               int entCount) {
+               float treeFreqShort, float treeFreqTall,
+               float treeFreqHeightRef, int entCount) {
     if (entCount <= 0) return;
     if (!ensureSolver()) return;
-    float cb[12] = { dt, windAmp, gustAmp, turbAmp,
+    float cb[16] = { dt, windAmp, gustAmp, turbAmp,
                      dirX, dirY, baseFreq, waveLen,
-                     phase, (float)entCount, grassFreq, grassDriveGain };
+                     phase, (float)entCount, grassFreq, grassDriveGain,
+                     treeFreqShort, treeFreqTall, treeFreqHeightRef, 0.0f };
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(g_dx11.context->Map(s_solverCb, 0, D3D11_MAP_WRITE_DISCARD,
                                       0, &m))) {
@@ -867,13 +890,8 @@ int precompileShaders() {
 // ============================================================================
 void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
                               float dispW, float dispH, float rotationDeg) {
-    // 风主 #1694 最新指令: 不画物理数据线了 — 草地区域用户线框+物理曲线
-    //   叠加(轮廓+茎线)重复显示成"3种线"(水面线框/草线框/物理贝塞尔),
-    //   视觉杂乱且误导编辑 — 整体停用: 线框模式下只显示用户线框本身;
-    //   摆动(s_detect)照常计算, 仅不叠加绘制物理曲线。
-    (void)dl; (void)centerX; (void)centerY; (void)dispW; (void)dispH;
-    (void)rotationDeg;
-    return;
+    // 风主#1694(03:35 最新指令): 显示线框时必须显示树/草物理数据!
+    //   (推翻此前"停画物理数据线"指令 — 物理数据=树干黄/树冠·草丛·草叶绿)
     if (!dl || !s_detect.valid || s_detect.curves.empty()) return;
     const float rad = rotationDeg * 3.14159265f / 180.0f;
     const float rc = cosf(rad), rs = sinf(rad);
@@ -934,8 +952,33 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
 bool shouldRun() {
     // #7822: 特效级别=无 — 摆动全禁
     if (aq::effectsDisabled()) return false;
+    // 风主#1694: 局部物理(布料开关 sbEnabled)关闭 → 树/草摆动一并关闭
+    if (!g_config.sbEnabled) return false;
     if (!g_dx11.device) return false;
     return hasWindSwayCurves();
+}
+
+bool getPhysicsCurves(std::vector<PhysCurveSeg>& out) {
+    out.clear();
+    if (!s_detect.valid) return false;
+    out.reserve(s_detect.curves.size() * 4);
+    for (const auto& C : s_detect.curves) {
+        for (const auto& B : C.bez) {
+            PhysCurveSeg s;
+            s.x0 = B.x0; s.y0 = B.y0;
+            s.cx1 = B.cx1; s.cy1 = B.cy1;
+            s.cx2 = B.cx2; s.cy2 = B.cy2;
+            s.x1 = B.x1; s.y1 = B.y1;
+            // 风主 #1694 线框模式配色: 树干纯黄, 树冠/草丛/草叶纯绿
+            if (C.kind == swayrecog::CK_Trunk) {
+                s.r = 255; s.g = 255; s.b = 0;
+            } else {
+                s.r = 0; s.g = 255; s.b = 0;
+            }
+            out.push_back(s);
+        }
+    }
+    return !out.empty();
 }
 
 bool recogValid() {
@@ -1064,7 +1107,8 @@ void frame(const Params& p) {
     runSolver(dt, ampForSolver, s_gustSmooth, p.windTurb, s_dirX, s_dirY,
               (std::max)(g_config.windFrequency, 0.3f), 0.18f, s_phase,
               grassFreqHz, g_config.swayGrassDriveGain,
-              (int)s_entities.size());
+              g_config.swayTreeFreqShort, g_config.swayTreeFreqTall,
+              g_config.swayTreeFreqHeightRef, (int)s_entities.size());
 
     // ── 填充 cbuffer (8×float4 行布局, 与 ps_sway.hlsl 一致) ──
     CBSway cb = {};

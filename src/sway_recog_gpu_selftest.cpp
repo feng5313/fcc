@@ -123,14 +123,26 @@ int swayRecogGpuSelftestMain(const std::string &) {
     check(nPine == 3, "tree pine-tri x3");
     check(nBroad == 1, "tree broadleaf-ell x1");
 
-    // 树干显示曲线已删 (风主 #1694: 树干数据没用就别画 — 摆动支点由
-    //    Entity.trunkX=树冠中心承担); 仅断言无 CK_Trunk 曲线输出
-    nTrunk = 0;
-    for (const auto& C : res.curves) {
-        if (C.kind != swayrecog::CK_Trunk) continue;
-        nTrunk++;
+    // 树干显示曲线 (风主 #1694 03:36 指令恢复: 绿色树冠和黄色树干都要
+    //    显示 — v26 曾删, 现每树 1 条 CK_Trunk 黄色竖线 = trunkX 支点轴);
+    //    断言: 树干数 == 森林树冠数 (每树恰好 1 干 1 冠)
+    {
+        int nTrk = 0, nFCrown = 0;
+        for (const auto& C : res.curves) {
+            if (C.kind == swayrecog::CK_Trunk) {
+                nTrk++;
+                // 干线: 竖直线 (x0==x1), 单段
+                check(!C.bez.empty(), "trunk has bez");
+                if (!C.bez.empty()) {
+                    const auto& B = C.bez.front();
+                    check(fabsf(B.x0 - B.x1) < 1e-6f, "trunk vertical");
+                }
+            }
+            if (C.kind == swayrecog::CK_Crown && C.isForest) nFCrown++;
+        }
+        check(nTrk == nFCrown && nTrk > 0,
+              "trunk display restored: 1 per tree (#1694)");
     }
-    check(nTrunk == 0, "trunk display curve removed (#1694)");
 
     for (const auto& C : res.curves) {
         if (C.kind != swayrecog::CK_Crown) continue;
@@ -138,21 +150,25 @@ int swayRecogGpuSelftestMain(const std::string &) {
         if (C.species == swayrecog::PT_Pine) {
             nCrownPine++;
             check(C.u.size() == 3, "tri crown 3 pts");
-            // 风主 #1694: 树冠延伸到线框底部 (三角底边 v == 线框底 0.80)
+            // 风主 #1694(04:12): 冠底 = 凸起自身基线 baseV (植株真实大小,
+            //   不再延伸到线框底 — 山坡类线框产生与植株脱节的巨三角形)。
+            //   断言: 冠底 ∈ (峰点, 线框底 0.80], 两侧底边等高 (对称)
             if (C.v.size() >= 3) {
-                check(fabsf(C.v[0] - 0.80f) < 0.005f,
-                      "tri crown bottom = frame bottom");
-                check(fabsf(C.v[2] - 0.80f) < 0.005f,
-                      "tri crown bottom2 = frame bottom");
+                check(C.v[0] > C.v[1] + 1e-4f && C.v[0] <= 0.805f,
+                      "tri crown bottom = bump baseline");
+                check(C.v[2] > C.v[1] + 1e-4f && C.v[2] <= 0.805f,
+                      "tri crown bottom2 = bump baseline");
+                check(fabsf(C.v[0] - C.v[2]) < 1e-4f,
+                      "tri crown symmetric baseline");
             }
         } else {
             nCrownEll++;
             check(C.u.size() >= 12, "ell crown closed pts");
-            // 椭圆冠底同样到线框底
+            // 椭圆冠底 = 凸起基线 baseV (≤ 线框底), 且中心在冠内
             float vMax = -1e9f;
             for (float v : C.v) vMax = (std::max)(vMax, v);
-            check(fabsf(vMax - 0.80f) < 0.005f,
-                  "ell crown bottom = frame bottom");
+            check(vMax > 0.55f && vMax <= 0.805f,
+                  "ell crown bottom = bump baseline");
         }
     }
     check(nCrownPine == 3, "tri crowns x3");

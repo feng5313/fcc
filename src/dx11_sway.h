@@ -8,6 +8,8 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+#include <vector>
+
 struct ImDrawList;
 
 namespace dx11sway {
@@ -49,6 +51,15 @@ void frame(const Params& p);
 void drawPhysicsCurvesOverlay(struct ImDrawList* dl, float centerX,
                               float centerY, float dispW, float dispH,
                               float rotationDeg);
+
+/// 物理数据贝塞尔段 (CPU 导出用 — 风主#1694: fb-test 导出图必须可见
+///   树/草物理数据; drawPhysicsCurvesOverlay 屏显已停用, 导出走此接口)
+///   坐标=图片 UV; rgb=按 CurveKind 预着色 (树干黄/树冠草绿)
+struct PhysCurveSeg {
+    float x0, y0, cx1, cy1, cx2, cy2, x1, y1;
+    unsigned char r, g, b;
+};
+bool getPhysicsCurves(std::vector<PhysCurveSeg>& out);
 
 /// 立即释放资源 (程序退出)
 void shutdown();

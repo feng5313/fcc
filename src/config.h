@@ -207,12 +207,17 @@ struct FccConfig {
     //   → 稳态位移超 cap 6~19倍被硬钳成常数平移 → ①幅度与微风/声浪设置解耦
     //   ②割裂像素。v13 回归 r29h 数值链: 位移∝windAmp 全程线性(稳态不触cap),
     //   cap 仅作阵风/惯性瞬态安全钳 (≈满风稳态×2.4 ≈ "上限x1.5"语义)。
-    float swayCapTree = 0.004f;        // 树摆动位移上限(UV): 瞬态钳≈15px@4K; 满风稳态≈6px
-    float swayGrassAmpMult = 3.0f;     // 草摆动幅度上限 = 树上限 × 此倍数 (风主: 草x3)
+    float swayCapTree = 0.006f;        // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px (风主#1694: 最大摆幅x2, 原0.004)
+    float swayGrassAmpMult = 2.0f;     // 草摆动幅度上限 = 树上限 × 此倍数 (风主: 草x3)
     float swayGrassFreqMin = 0.5f;     // 草摆动频率下限(Hz); 风速<阈值时固定
     float swayGrassFreqMax = 2.0f;     // 草摆动频率上限(Hz)
     float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin (#8206)
     float swayGrassFreqWindHi = 10.0f; // 风速≥此值 → 草频率取FreqMax (线性段)
+    // 树摆动频率按高低 (风主#1694: 范围0.5~1Hz — 高树慢矮树快; 取代旧
+    //   windFrequency×树种×面积 系数链, 严格限制在此区间)
+    float swayTreeFreqShort = 1.0f;    // 矮树摆动频率 (Hz) — 树高≈0 → 此值
+    float swayTreeFreqTall = 0.5f;     // 高树摆动频率 (Hz) — 树高≥HeightRef → 此值
+    float swayTreeFreqHeightRef = 0.25f; // 树高(UV=rootY-vTop)线性段上界: 0→FreqShort, 此值→FreqTall
     float swayGrassBendVLen = 2.0f;    // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
     float swayGrassBendVAmp = 5.0f;    // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
     float swayGrassWaveHLen = 3.0f;    // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
@@ -221,14 +226,15 @@ struct FccConfig {
     float swayGrassWaveHTimeMul = 1.0f;// 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
     float swayGrassBendVTimeMul = 1.0f;// 草纵弯时间频率倍率 (×grassFreq)
     float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
-    float swayTreeBendAmp = 0.55f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈6px@4K)
-    float swayGrassBendAmp = 6.0f;     // 草弹簧角→UV位移系数 (弹簧θ≈0.043×梢长0.03×6≈满风草梢14px@4K)
+    float swayTreeBendAmp = 0.80f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈12px@4K; 风主#1694: 最大摆幅x2, 原0.55)
+    float swayGrassBendAmp = 12.0f;    // 草弹簧角→UV位移系数 (弹簧θ≈0.043×梢长0.03×6≈满风草梢28px@4K; 风主#1694: 最大摆幅x2, 原6.0)
     // 识别 (sway_recog v13 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
     float recogMinDepth = 0.006f;      // 最小凸起深度 (UV) — 去锚点抖动
     float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶
     float recogBladeMinDepth = 0.01f;  // 草叶最小凸起深 (UV)
     float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
-    float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽) — 斜丛/叶中轴对齐凸出方向 (#8231)
+    float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽)
+    float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = 冠底 crownV − 此值×冠深 (0=冠底 1=峰点; 风主#1694: 恢复黄色树干显示) (#8231)
     // fb-test 自动验收状态机 (--sway-fb-test; 风主 #8220: 总时长须 < --exit-sec 5)
     float fbTestSettle = 0.35f;        // Phase1: 识别完成后等待时长(秒)
     float fbTestBeatGap = 0.40f;       // Phase2: 拍1→拍2 间隔(秒) — 摆动相位差

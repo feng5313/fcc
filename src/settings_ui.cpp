@@ -770,13 +770,18 @@ static json configToJson() {
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
   // 树林/草地随风摆动 (#1694 v12 — 识别形态学参数+摆动物理参数, 无UI)
-  j["sway"]["version"] = 2;   // v2: recog* 语义改 UV (v1 = mask 格 — 旧值全部忽略)
+  //   v3 (#1694): 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
+  //   grass_bend_amp 12.0) — 旧json(v2)值全部作废, config.h 新默认生效
+  j["sway"]["version"] = 3;
   j["sway"]["cap_tree"] = g_config.swayCapTree;
   j["sway"]["grass_amp_mult"] = g_config.swayGrassAmpMult;
   j["sway"]["grass_freq_min"] = g_config.swayGrassFreqMin;
   j["sway"]["grass_freq_max"] = g_config.swayGrassFreqMax;
   j["sway"]["grass_freq_wind_lo"] = g_config.swayGrassFreqWindLo;
   j["sway"]["grass_freq_wind_hi"] = g_config.swayGrassFreqWindHi;
+  j["sway"]["tree_freq_short"] = g_config.swayTreeFreqShort;
+  j["sway"]["tree_freq_tall"] = g_config.swayTreeFreqTall;
+  j["sway"]["tree_freq_height_ref"] = g_config.swayTreeFreqHeightRef;
   j["sway"]["grass_bend_v_len"] = g_config.swayGrassBendVLen;
   j["sway"]["grass_bend_v_amp"] = g_config.swayGrassBendVAmp;
   j["sway"]["grass_wave_h_len"] = g_config.swayGrassWaveHLen;
@@ -792,6 +797,7 @@ static json configToJson() {
   j["sway"]["recog_blade_min_depth"] = g_config.recogBladeMinDepth;
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
   j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
+  j["sway"]["recog_trunk_top_ratio"] = g_config.recogTrunkTopRatio;
   j["sway"]["fbtest_settle"] = g_config.fbTestSettle;
   j["sway"]["fbtest_beat_gap"] = g_config.fbTestBeatGap;
   j["sway"]["fbtest_seq_gap"] = g_config.fbTestSeqGap;
@@ -1063,14 +1069,25 @@ static void jsonToConfig(const json &j) {
   // 树林/草地随风摆动 (#1694) — sway 版本迁移:
   //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
   //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)
-  //   v2 = UV 语义 (当前)
-  if (get("sway", "version", 0) >= 2) {
+  //   v2 = UV 语义
+  //   v3 (#1694) = 摆幅/频率预设重置 + 键分组门控:
+  //     a) v3门控 = 幅度/频率物理键 (cap/bendAmp/freq) — config.h 为唯一
+  //        预设源, v2 json 旧幅度值遮蔽 config.h 新默认 (风主实测: 改
+  //        config.h+重装后摆幅毫无变化 → 根因即此) → v2 值作废
+  //     b) v2门控 = 识别/fbtest 键 — UV 语义 (v2 起) 未再变, 用户调优
+  //        值跨版本保留; 且化石json里 v1 时代的 recog_min_depth=4.0 等
+  //        (mask格语义) 绝不允许因版本晋级被加载 (实测: setold 升 version
+  //        → 4.0UV 毒杀全部凸起 → 实体=0) → 识别键永远只在 >=2 加载
+  if (get("sway", "version", 0) >= 3) {
     g_config.swayCapTree = get("sway", "cap_tree", g_config.swayCapTree);
     g_config.swayGrassAmpMult = get("sway", "grass_amp_mult", g_config.swayGrassAmpMult);
     g_config.swayGrassFreqMin = get("sway", "grass_freq_min", g_config.swayGrassFreqMin);
     g_config.swayGrassFreqMax = get("sway", "grass_freq_max", g_config.swayGrassFreqMax);
     g_config.swayGrassFreqWindLo = get("sway", "grass_freq_wind_lo", g_config.swayGrassFreqWindLo);
     g_config.swayGrassFreqWindHi = get("sway", "grass_freq_wind_hi", g_config.swayGrassFreqWindHi);
+    g_config.swayTreeFreqShort = get("sway", "tree_freq_short", g_config.swayTreeFreqShort);
+    g_config.swayTreeFreqTall = get("sway", "tree_freq_tall", g_config.swayTreeFreqTall);
+    g_config.swayTreeFreqHeightRef = get("sway", "tree_freq_height_ref", g_config.swayTreeFreqHeightRef);
     g_config.swayGrassBendVLen = get("sway", "grass_bend_v_len", g_config.swayGrassBendVLen);
     g_config.swayGrassBendVAmp = get("sway", "grass_bend_v_amp", g_config.swayGrassBendVAmp);
     g_config.swayGrassWaveHLen = get("sway", "grass_wave_h_len", g_config.swayGrassWaveHLen);
@@ -1081,11 +1098,14 @@ static void jsonToConfig(const json &j) {
     g_config.swayGrassDriveGain = get("sway", "grass_drive_gain", g_config.swayGrassDriveGain);
     g_config.swayTreeBendAmp = get("sway", "tree_bend_amp", g_config.swayTreeBendAmp);
     g_config.swayGrassBendAmp = get("sway", "grass_bend_amp", g_config.swayGrassBendAmp);
+  }
+  if (get("sway", "version", 0) >= 2) {
     g_config.recogMinDepth = get("sway", "recog_min_depth", g_config.recogMinDepth);
     g_config.recogBladeMaxW = get("sway", "recog_blade_max_w", g_config.recogBladeMaxW);
     g_config.recogBladeMinDepth = get("sway", "recog_blade_min_depth", g_config.recogBladeMinDepth);
     g_config.recogEllCrownV = get("sway", "recog_ell_crown_v", g_config.recogEllCrownV);
     g_config.recogRootSkewMax = get("sway", "recog_root_skew_max", g_config.recogRootSkewMax);
+    g_config.recogTrunkTopRatio = get("sway", "recog_trunk_top_ratio", g_config.recogTrunkTopRatio);
     g_config.fbTestSettle = get("sway", "fbtest_settle", g_config.fbTestSettle);
     g_config.fbTestBeatGap = get("sway", "fbtest_beat_gap", g_config.fbTestBeatGap);
     g_config.fbTestSeqGap = get("sway", "fbtest_seq_gap", g_config.fbTestSeqGap);

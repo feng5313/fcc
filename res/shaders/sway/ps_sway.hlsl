@@ -115,17 +115,20 @@ float2 imageUVToScreenUV(float2 iuv) {
 // ============================================================================
 // 树+草共用弹簧状态积分器 (CPU 每帧 dispatch; θ/vel 状态在 GPU osc 缓冲)
 //   θ'' = F(t)·kDrive − ωn²·θ − 2ζωn·θ'   (半隐式欧拉, dt=真实帧时间)
-//   树 ωn = 2π·baseFreq × 树种系数 × 大小系数 — 固有节奏固定 (不随风力);
+//   树 ωn = 2π·fTree, fTree = lerp(treeFreqShort, treeFreqTall, 树高归一)
+//     ∈ [0.5,1]Hz 按高低 (风主#1694: 高树慢0.5/矮树快1.0, 固有不随风力);
 //   草 ωn = 2π·grassFreq × 大小系数, grassFreq = 0.5+1.5·windAmp ∈ [0.5,2]Hz
 //     (风主: 草幅度和频率跟随风力, 频率范围 0.5~2Hz)
 //   F(t) = windAmp × 位置波浪包络 × 顺风侧 × 类型增益 (微风/声浪已并入
-//     windAmp/gustAmp; 阵风经同一慢包络注入)
+//     windAmp/gustAmp; 阵风经同一慢包络注入); 树包络时间项以自身 ωn 推进
+//     (0.5~1Hz 共振可见摆动), 草保持全局慢相位 (可见频率在 PS 两向波动)
 //   草驱动增益 ×2 (轻质 — 同风下草丛响应比树明显) + 常在呼吸底噪
 // ============================================================================
 cbuffer SolverCB : register(b1) {
     float4 sw0;   // dt, windAmp(平滑), gustAmp(平滑), turbAmp
-    float4 sw1;   // windDirX, windDirY, baseFreq(Hz树), waveLen
+    float4 sw1;   // windDirX, windDirY, baseFreq(Hz树旧参,弃用), waveLen
     float4 sw2;   // time(phase), entityCount, grassFreq(Hz草), grassDriveGain
+    float4 sw3;   // treeFreqShort(矮树Hz), treeFreqTall(高树Hz), treeFreqHeightRef(UV), 0
 };
 RWStructuredBuffer<float4> oscState : register(u0);  // (θ, vel, 0, 0)/实体
 
@@ -140,21 +143,28 @@ void csSwaySolver(uint3 id : SV_DispatchThreadID) {
     float4 A = entA[k];
     bool isTree = isForest;
     // 固有频率:
-    //   树: 2π·baseFreq × 树种系数(松0.50/椭圆0.55) × 大小(大0.75慢小1.25快)
-    //     → 固有节奏 1.1~4.2s, 固定不随风力 (风主)
+    //   树: 频率按高低直接映射 (风主#1694: 范围0.5~1Hz — 高树慢矮树快):
+    //     hNorm = saturate(树高UV / treeFreqHeightRef)
+    //     fTree = lerp(treeFreqShort, treeFreqTall, hNorm) ∈ [0.5,1]Hz
+    //     (旧 windFrequency×树种×面积 系数链废除 — 会越出范围界)
     //   草: 2π·grassFreq × 大小 (grassFreq=0.5~2Hz 随风力, CPU 传入)
-    float fMul = (type < 0.5) ? 0.50 : 0.55;
-    float sizeMul = lerp(1.25, 0.75, saturate(B.z));
+    float hTree = max(A.y - A.w, 0.001);   // 树高 UV (根→顶)
+    float hNorm = saturate(hTree / max(sw3.z, 0.01));
     float wn = isTree
-        ? sw1.z * 6.2831853 * fMul * sizeMul
+        ? 6.2831853 * lerp(sw3.x, sw3.y, hNorm)
         : sw2.z * 6.2831853 * lerp(1.15, 0.85, saturate(B.z));
     float zeta = 0.09 + 0.06 * frac((float)k * 0.618034);   // 欠阻尼 0.09~0.15
     // 激励: 风 × 位置波浪包络 (确定性低频) — 顺风侧驱动
     //   纯位置连续场 (无实体序号相位): 相邻草丛/树位移同向渐变 —
     //   消除实体独立相位造成的边界反相撕裂 (风主 #8231: 切割像素)
     float proj = dot(float2(A.x, A.y * 0.65), sw1.xy);
+    // 时间项: 树 = 以自身固有频率 wn 推进 (风主#1694: 树须以 0.5~1Hz
+    //   固有节奏可见摆动 — 旧 0.9rad/s(≈0.14Hz) 驱动包络主导弹簧受迫
+    //   响应, ωn 无驱动能量 → 实测只见 ~0.2Hz 慢漂);
+    //   草 = 旧全局相位 (草可见频率由 PS 两向波动 grassFreq 承担)
+    float envRate = isTree ? wn : 0.9;
     float env = 0.62 + 0.38 * sin(proj * 6.2831853 / max(sw1.w, 0.02)
-                                  - sw2.x * 0.9);
+                                  - envRate * sw2.x);
     // 顺风侧驱动强度 = 恒 1 — 弹簧受迫振荡本身即"来回摆"(θ 绕平衡振
     //   荡), 驱动幅=windAmp 全量 (风主 #1694: 树林看不出摆动根因链:
     //   sign(dirX) 过零跳=抽搐 → dirX 随机阵向徘徊0=不起摆 → abs 仍被
@@ -191,13 +201,16 @@ float entityDist2(float2 iuv, float4 A, float4 B, float type) {
     float radius = max(A.z, 0.002);
     float vTop = A.w;
     if (type < 0.5) {
-        // ── 树三角域 (对称, 顶=trunkX) ──
-        float hw;
+        // ── 树三角域 (对称, 顶=trunkX): 楔形随剪影收窄 — 底宽顶尖。
+        //   风主#1694: 旧式 hw=radius×t (t=1在尖) 楔形颠倒 + 0.004钳使
+        //   细高三角形树中下部归属域塌缩 → 分段割裂/整段不动 (三角形专属)
+        float span = max(crownV - vTop, 0.01);
+        float tt = saturate((iuv.y - vTop) / span);        // 0尖→1底
+        float hw = radius * max(tt, 0.22f);                // 尖部保底域
         if (iuv.y >= crownV) {
-            hw = radius;                                   // 干区全宽
-        } else {
-            float t = saturate((crownV - iuv.y) / max(crownV - vTop, 0.01));
-            hw = radius * t;                               // 冠区线性收窄
+            // 冠底以下 = 树干区: 窄柱 (与黄色干线同宽 0.15r — 摆动区域
+            //   忠于物理数据形状: 冠三角+干细柱, 风主#1694)
+            hw = max(0.15f * radius, 0.002f);
         }
         float dxn = (iuv.x - trunkX) / max(hw * 1.25, 0.004);
         float dyn = (iuv.y > vTop) ? (iuv.y - vTop) / 0.02
@@ -266,12 +279,19 @@ float4 main(PS_IN i) : SV_Target {
     w1 /= wSum;
     w2 /= wSum;
 
-    // 高度杠杆: 该点到根的径向权重 (高度场 根底0→顶1) + 列底距 (根锁)
-    float4 ht = heightTex.Sample(sampMask, iuv);
-    float hN = isForest ? ht.r : ht.g;
-    // 根锁边界条件 — 像素到该列 mask 底缘距离 <0.008UV 位移绝对归零,
+    // 高度杠杆 (风主#1694 纵波/分段割裂根修): 旧高度场纹理按 mask 列
+    //   构建 (kHeightRes 列), 细高树仅占 1~2 列 → 采样混入邻树列数据,
+    //   沿树高的 hN/根锁列间跳变 = 分段割裂 + 纵向波纹。
+    //   改为按归属实体几何解析求值 (每像素已知归属实体, 零列污染):
+    //   hN = (rootY−v)/(rootY−vTop) 0根→1顶, 逐实体求值后按 w1/w2 混合
+    float hGeo1 = max(eA1.y - eA1.w, 1e-4);
+    float hN1 = saturate((eA1.y - iuv.y) / hGeo1);
+    float hN2 = (bestD2 < 1e8)
+        ? saturate((eA2.y - iuv.y) / max(eA2.y - eA2.w, 1e-4))
+        : hN1;
+    // 根锁边界条件 — 像素到归属实体根锚竖距 <0.008UV 位移绝对归零,
     //   0.035UV 渐开 (悬臂梁固定端: 近地面位移一律锁零)
-    float rootLock = smoothstep(0.008, 0.035, isForest ? ht.b : ht.a);
+    float rootLock = smoothstep(0.008, 0.035, max(eA1.y - iuv.y, 0.0));
 
     // 实体角位移 — 树+草全走弹簧积分结果 (风主: 草复用树摆动代码)
     float tp1 = eB1.w - (eB1.w >= 8.0 ? 16.0 : 0.0);
@@ -281,22 +301,13 @@ float4 main(PS_IN i) : SV_Target {
 
     // 刚体旋转位移(小角度): 绕根锚转θ → 像素位移=垂直于(根→像素)方向×角度×距离
     //   支点 x: 树=干轴(trunkX, 竖直中线); 草=底锚(cx, 斜丛/叶根部) — #8231
-    // lev 高度梯度: 干区 (rootY→crownV) 0→0.15 线性 (干近刚性微弯);
-    //   冠/丛区 (crownV→vTop) 0.15→1.0 线性 (顶部摆幅最大)
+    //   风主#1694: 高度剖面线性化 — 旧 lev(0.15→1)×hN² 双重剖面在长干隙
+    //   实体上把冠底压到 <9% → "三角形树冠只有顶部1/8在摆动"; 现仅 hN
+    //   单线性 (整冠随摆, 根部锁零由 rootLock 承担)
     float2 rel1 = iuv - float2(isForest ? eB1.x : eA1.x, eA1.y);
     float len1 = max(length(rel1), 1e-4);
-    float span1 = max(eA1.y - eB1.y, 0.02);
-    float crownH1 = max(eB1.y - eA1.w, 0.02);
-    float lev1 = (iuv.y >= eB1.y)
-        ? 0.15 * saturate((eA1.y - iuv.y) / span1)
-        : 0.15 + 0.85 * saturate((eB1.y - iuv.y) / crownH1);
     float2 rel2 = iuv - float2(isForest ? eB2.x : eA2.x, eA2.y);
     float len2 = max(length(rel2), 1e-4);
-    float span2 = max(eA2.y - eB2.y, 0.02);
-    float crownH2 = max(eB2.y - eA2.w, 0.02);
-    float lev2 = (iuv.y >= eB2.y)
-        ? 0.15 * saturate((eA2.y - iuv.y) / span2)
-        : 0.15 + 0.85 * saturate((eB2.y - iuv.y) / crownH2);
 
     float big1 = min(eB1.z * 2.5 + 0.35, 1.4);   // 大实体杠杆略强
     float big2 = min(eB2.z * 2.5 + 0.35, 1.4);
@@ -304,12 +315,13 @@ float4 main(PS_IN i) : SV_Target {
     float2 d1 = (float2(-rel1.y, rel1.x) / len1) * th1;  // 垂直方向×θ
     float2 d2 = (float2(-rel2.y, rel2.x) / len2) * th2;
 
-    if (hN * hN < 1e-4) return plain;          // mask根部行不动
+    if (hN1 * hN1 < 1e-4) return plain;        // mask根部行不动
 
-    // 实体场位移 (树+草全走此路 — 草复用树的摆动)
+    // 实体场位移 (树+草全走此路 — 草复用树的摆动); 高度权重逐实体线性
     float bendAmp = isForest ? treeBendAmp : grassBendAmp; // 弧度→UV系数
-    float2 duv = lerp(d1 * lev1 * big1, d2 * lev2 * big2, 1.0 - w1) *
-                 hN * hN;
+    float2 duv = lerp(d1 * big1 * hN1,
+                      d2 * big2 * hN2,
+                      1.0 - w1);
     duv *= bendAmp;
 
     // ── 草专属两向波动 (风主 #8000 需求 / #8231 重写 — 摆动同源风驱动) ──
@@ -346,6 +358,12 @@ float4 main(PS_IN i) : SV_Target {
         float gw = hNc * hNc * rootLock;
         duv.x += (bendV + dispH) * gw * windGate;
     }
+
+    // ── 实体晕界平滑衰减 (风主#1694: 摆动区域必须贴合三角形剪影 —
+    //   画出的边 dxn≈±0.8→d²≈0.64; 旧 fade d²6→9 使运动区外扩 3.75×半宽
+    //   → 摆动区域根本不在三角形内): d²1.2→2.4 渐降0, 剪影内全幅+微边软
+    float halo = 1.0 - smoothstep(1.2, 2.4, bestD1);
+    duv *= halo;
 
     // ── 位移上限 (风主: 树上限 capTree; 草=3×, cbuffer capGrass) ──
     float cap = isForest ? capTree : capGrass;

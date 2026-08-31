@@ -49,6 +49,7 @@ struct RecogParams {
     float bladeMinDepth = 0.01f; // 草叶最小凸起深 (UV)
     float ellCrownV = 0.55f;   // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时压到底)
     float rootSkewMax = 1.0f;  // 草根水平偏移上限 (×凸起宽) — 斜丛/叶中轴对齐凸出方向
+    float trunkTopRatio = 0.55f; // 树干黄线顶 = peakV + 此值×(rootY−peakV) (#1694 恢复树干显示)
     float envRes = 2048.0f;    // 上包络分箱分辨率 (2048: 亚箱峰插值误差≤0.5px@5120)
 };
 
