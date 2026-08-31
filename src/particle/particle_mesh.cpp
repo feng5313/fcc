@@ -1875,11 +1875,10 @@ ParticleMesh generateFishMesh(int variant) {
         // #1699R9m: 尾鳍根锚定切骨架 — hPed/halfH 用尾柄处骨架半厚(背腹差/2),
         // 与身体环椭圆剖面同源(旧 hProf 与骨架脱节)
         float hPed = (skBackZ(0.94f) - skBellyZ(0.94f)) * 0.5f, wPed = skHalfW(0.94f) * 2.0f;
-        // #R9n58: 鲨上叶根锚高×1.8 — 俯视/侧视渲染实锤上叶"细长柳叶刀"(根高仅尾柄
-        // 半厚0.029len), 真大白鲨上叶根部覆盖整个背半高(≈0.058len)后渐细上翘=宽新月
-        // #R9n59f: ×2.4→×3.0 — 高清帧实锤上叶仍细弯钩(根0.069len), 3.0×=0.087len
-        // 宽根=真大白鲨宽新月基部
-        float zRootU = (variant == 3) ? hPed * 3.0f : hPed, zRootL = -hPed;
+        // #R9n60n: ×3.0→×1.4根锚贴背缘 — 渲染图实锤上叶根悬空背线上方0.06len
+        // (3.0×hPed=0.087len vs 背缘0.024len=断开观感), 宽新月语义应由叶辐角/
+        // 弦长承担而非根位抬高; 1.4×=根略盖背缘
+        float zRootU = (variant == 3) ? hPed * 1.4f : hPed, zRootL = -hPed;
         // #1699R6: 鲸豚水平尾叶展向宽度基于体长(真鲸尾叶半宽≈0.12×体长) —
         // hMax现实化下调后wPed塌缩把尾叶拖成细尖(vision: 鲸尾细尖≠宽尾叶)
         // #1699R9e: 0.125→0.16 展宽(蓝鲸宽圆尾叶, 细长尖叶观感修正)
