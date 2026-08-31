@@ -1510,9 +1510,10 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             // 锦鲤红斑 / 鲸鱼浅色腹斑: 低频噪声大斑块
             if (sk.patch > 0.01f) {
                 float pn = perlin2.noise(u * 3.2f + 11.0f, w * 2.4f + 5.0f) * 0.5f + 0.5f;
-                // #1699R5(vision): 旧阈0.56/宽0.20=斑块边界糊成渐变(vision"像廉价红白渐变")
-                // → 阈0.515/宽0.04 边界锐利(渲染实锤红斑晕染=煮熟虾观感)
-                float blob = clamp01((pn - 0.515f) / 0.04f);
+                // #1699R5(vision): 阈0.515/宽0.04 边界锐利(渲染实锤红斑晕染=煮熟虾观感)
+                // #R9n60z: 阈0.515→0.585+patch0.85 — 渲染实锤红吞全身(红90%白10%,
+                // 真Kohaku红白各半: 2-4大块红斑+大片白底)
+                float blob = clamp01((pn - 0.585f) / 0.04f);
                 // #R9n60w: 红斑集中背部 — 渲染实锤红斑反了(腹部红多, 真Kohaku绯盘
                 // 在背脊两侧, 腹部白): w翻转0.1-1.0权重
                 blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
