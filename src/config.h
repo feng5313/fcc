@@ -213,10 +213,13 @@ struct FccConfig {
     float swayGrassFreqMax = 2.0f;     // 草摆动频率上限(Hz)
     float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin (#8206)
     float swayGrassFreqWindHi = 10.0f; // 风速≥此值 → 草频率取FreqMax (线性段)
-    float swayGrassBendVLen = 2.0f;    // 草纵向弯曲: 高度内波长数 (波长=高/此值)
-    float swayGrassBendVAmp = 5.0f;    // 草纵向弯曲: 波幅 = 宽 / 此值
-    float swayGrassWaveHLen = 3.0f;    // 草横向水波: 宽度内波长数 (波长=宽/此值)
-    float swayGrassWaveHAmp = 10.0f;   // 草横向水波: 波幅 = 宽 / 此值
+    float swayGrassBendVLen = 2.0f;    // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
+    float swayGrassBendVAmp = 5.0f;    // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
+    float swayGrassWaveHLen = 3.0f;    // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
+    float swayGrassStretchAmp = 0.12f; // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割 #8231)
+    float swayGrassWaveWindGain = 1.6f;// 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
+    float swayGrassWaveHTimeMul = 0.8f;// 草横波时间频率倍率 (×grassFreq)
+    float swayGrassBendVTimeMul = 1.0f;// 草纵弯时间频率倍率 (×grassFreq)
     float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
     float swayTreeBendAmp = 0.55f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈6px@4K)
     float swayGrassBendAmp = 6.0f;     // 草弹簧角→UV位移系数 (弹簧θ≈0.043×梢长0.03×6≈满风草梢14px@4K)
@@ -225,7 +228,7 @@ struct FccConfig {
     float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶
     float recogBladeMinDepth = 0.01f;  // 草叶最小凸起深 (UV)
     float recogTriCrownExt = 0.6f;     // 三角树冠向下延伸量 (×凸起深)
-    float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴
+    float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
     // fb-test 自动验收状态机 (--sway-fb-test; 风主 #8220: 总时长须 < --exit-sec 5)
     float fbTestSettle = 0.35f;        // Phase1: 识别完成后等待时长(秒)
     float fbTestBeatGap = 0.40f;       // Phase2: 拍1→拍2 间隔(秒) — 摆动相位差

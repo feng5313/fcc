@@ -80,7 +80,7 @@ ImageXform makeImageXform() {
 // #1632: shader 外部化 — 源码见 res/shaders/sway/ps_sway.hlsl
 static const char* kPSSway() { return shaderMgr::getSource("sway/ps_sway.hlsl", "sway"); }
 
-// cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (10×float4 = 160 字节)
+// cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (11×float4 = 176 字节)
 struct CBSway {
     float r0[4];   // xy=imageCenter, zw=imageDisp
     float r1[4];   // xy=cosSin, z=useMask, w=time
@@ -90,10 +90,11 @@ struct CBSway {
     float r5[4];   // xy=grassBoundsMin, zw=grassBoundsMax
     float r6[4];   // x=树位移cap, y=草位移cap, z=grassFreq(Hz), w=线条数
     float r7[4];   // x=waveLen(1/UV), y=树基频(Hz), zw=保留
-    float r8[4];   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=草横波波幅除数
+    float r8[4];   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=保留
     float r9[4];   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量
+    float r10[4];  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
 };
-static_assert(sizeof(CBSway) == 160, "CBSway must be 160 bytes for DX11 cbuffer");
+static_assert(sizeof(CBSway) == 176, "CBSway must be 176 bytes for DX11 cbuffer");
 
 // ============================================================================
 // v12 识别 = 纯 CPU 形态学 (sway_recog_gpu) — 本文件只消费结果
@@ -525,7 +526,7 @@ bool ensureShaders() {
     if (!compilePS(kPSSway(), &s_psSway)) return false;
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 160; // CBSway (10×float4)
+    cbd.ByteWidth = 176; // CBSway (11×float4)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -651,7 +652,7 @@ void uploadUnits() {
         upad[i * 4 + 1] = E.rootY;     //    根v
         upad[i * 4 + 2] = E.radius;    //    水平半宽UV (冠底半宽/丛半宽/叶半宽)
         upad[i * 4 + 3] = E.vTop;      //    顶v (凸起峰点)
-        apad[i * 4 + 0] = E.trunkX;    // B: 干轴x (凸起竖直中线, 摆动支点)
+        apad[i * 4 + 0] = E.trunkX;    // B: 顶轴x (树=干轴/草=丛顶·叶梢; 支点在shader按槽选)
         apad[i * 4 + 1] = E.crownV;    //    冠底界v (干/冠分界)
         apad[i * 4 + 2] = std::min(E.areaF / 4000.0f, 1.0f); // 面积归一
         // w = 16*槽位 + 类型 (GPU同槽过滤+类型物理查表)
@@ -869,8 +870,12 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         //   风场快照 s_ampSmooth/s_dirX·Y/s_phase — hash 项以连续 sin 近似,
         //   只影响叶间微差不影响同步观感) ──
         const bool blade = (C.kind == swayrecog::CK_Blade && !C.isForest);
-        float rootU = C.u.empty() ? 0.0f : C.u.front();
-        float rootV = C.v.empty() ? 0.0f : C.v.front();
+        float rootU = (C.rU != 0.0f || C.rV != 0.0f)
+                          ? C.rU
+                          : (C.u.empty() ? 0.0f : C.u.front());
+        float rootV = (C.rU != 0.0f || C.rV != 0.0f)
+                          ? C.rV
+                          : (C.v.empty() ? 0.0f : C.v.front());
         float bendNow = 0.0f;
         if (blade && s_height.valid) {
             float hSeed = fmodf(sinf(rootU * 97.31f + rootV * 57.17f) *
@@ -1080,16 +1085,21 @@ void frame(const Params& p) {
     cb.r7[0] = 0.18f;                     // waveLen: 包络波长(UV)
     // 树基频来自 微风图片独立参数 windFrequency (固定, 不随风力)
     cb.r7[1] = (std::max)(g_config.windFrequency, 0.3f);
-    // 草两向波动 (config): 纵弯波长数/波幅除数, 横波波长数/波幅除数
+    // 草两向波动 (config): 纵弯波长数/波幅除数, 横波波长数/(伸缩率幅在r10)
     cb.r8[0] = g_config.swayGrassBendVLen;
     cb.r8[1] = g_config.swayGrassBendVAmp;
     cb.r8[2] = g_config.swayGrassWaveHLen;
-    cb.r8[3] = g_config.swayGrassWaveHAmp;
+    cb.r8[3] = 0.0f;                      // 废弃 (旧波幅除数; 伸缩率幅→r10.y)
     // 草驱动增益 / 树草位移系数 / 茎判定余量
     cb.r9[0] = g_config.swayGrassDriveGain;
     cb.r9[1] = g_config.swayTreeBendAmp;
     cb.r9[2] = g_config.swayGrassBendAmp;
     cb.r9[3] = 0.006f;                    // stemThresh: 茎附近判定余量(UV)
+    // 草两向波动 (config #8231): 风幅门控/伸缩率幅/横波·纵弯时间频率倍率
+    cb.r10[0] = g_config.swayGrassWaveWindGain;
+    cb.r10[1] = g_config.swayGrassStretchAmp;
+    cb.r10[2] = g_config.swayGrassWaveHTimeMul;
+    cb.r10[3] = g_config.swayGrassBendVTimeMul;
 
     // #1694 诊断探针(--debug, 节流1s)
     {

@@ -20,7 +20,7 @@
 //   树: 0=三角冠(松) 2=椭圆冠(阔叶) | 草: 4=三角丛 5=半椭圆丛 6=窄条叶
 // 坐标约定: mask = 图片 UV [0,1]² (v 向下, 根=底)
 // ============================================================================
-// cbuffer 布局: 10个float4行 (160字节, 与 C++ CBSway 严格一致)
+// cbuffer 布局: 11个float4行 (176字节, 与 C++ CBSway 严格一致)
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
     float4 r1;   // xy=cosSin(旋转), z=useMask, w=time(相位秒)
@@ -32,6 +32,7 @@ cbuffer CB : register(b0) {
     float4 r7;   // x=波浪波长(UV), y=树基频(Hz,windFrequency), zw=保留
     float4 r8;   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=草横波波幅除数
     float4 r9;   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量(UV)
+    float4 r10;  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -56,12 +57,16 @@ cbuffer CB : register(b0) {
 #define baseFreq     r7.y
 #define bendVLen     r8.x   // 草纵向弯曲: 高度内波长数 (波长=高/此值)
 #define bendVAmpDiv  r8.y   // 草纵向弯曲: 波幅 = 宽/此值
-#define waveHLen     r8.z   // 草横向水波: 宽度内波长数 (波长=宽/此值)
-#define waveHAmpDiv  r8.w   // 草横向水波: 波幅 = 宽/此值
+#define waveHLen     r8.z   // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值)
+#define waveHAmpDiv  r8.w   // (废弃 — 伸缩率幅已移至 r10.y; r8.w 保留)
 #define grassDrive   r9.x   // 草弹簧驱动增益
 #define treeBendAmp  r9.y   // 树弹簧角→UV位移系数
 #define grassBendAmp r9.z   // 草弹簧角→UV位移系数
 #define stemThresh   r9.w   // 茎判定余量(UV)
+#define grassWaveWindGain r10.x  // 草两向波动风幅门控增益 (无风→波动静默)
+#define grassStretchAmp   r10.y  // 草横波伸缩率幅 (伸缩式水波, 无平移分量)
+#define grassWaveHTimeMul r10.z  // 草横波时间频率倍率 (×grassFreq)
+#define grassBendVTimeMul r10.w  // 草纵弯时间频率倍率 (×grassFreq)
 
 Texture2D sceneTex : register(t0);
 Texture2D forestMask : register(t1);
@@ -145,19 +150,15 @@ void csSwaySolver(uint3 id : SV_DispatchThreadID) {
         : sw2.z * 6.2831853 * lerp(1.15, 0.85, saturate(B.z));
     float zeta = 0.09 + 0.06 * frac((float)k * 0.618034);   // 欠阻尼 0.09~0.15
     // 激励: 风 × 位置波浪包络 (确定性低频) — 顺风侧驱动
+    //   纯位置连续场 (无实体序号相位): 相邻草丛/树位移同向渐变 —
+    //   消除实体独立相位造成的边界反相撕裂 (风主 #8231: 切割像素)
     float proj = dot(float2(A.x, A.y * 0.65), sw1.xy);
     float env = 0.62 + 0.38 * sin(proj * 6.2831853 / max(sw1.w, 0.02)
-                                  - sw2.x * 0.9 + (float)k * 0.618);
+                                  - sw2.x * 0.9);
     float side = (sw1.x >= 0.0) ? 1.0 : -1.0;
     float gGain = isTree ? 1.0 : max(sw2.w, 0.1); // 草驱动增益 (config)
     float F = sw0.y * env * 0.45 * side * (1.0 + 0.3 * sw0.w) * gGain;
     F += sw0.z * 0.30 * env * gGain;
-    // 草常在呼吸底噪 (无风也有微幅活感; 树靠弹簧惯性存活)
-    if (!isTree) {
-        float seed = frac(sin(dot(float2(A.x, A.y), float2(12.9898, 78.233)))
-                          * 43758.5453);
-        F += 0.035 * sin(sw2.x * wn * 0.9 + seed * 6.2831853);
-    }
     // 半隐式欧拉积分 (kDrive=0.06: θ_ss≈0.035rad 满风)
     float th = oscState[k].x;
     float vel = oscState[k].y;
@@ -175,21 +176,20 @@ float stemFlex(float4 L, float freqScale) {
 
 // ============================================================================
 // 实体归属距离² (形态学域 — 与识别几何同形):
-//   三角 (树松/草三角丛): 顶=峰(vTop,trunkX), 冠底 crownV 处半宽=radius,
-//     半宽沿高线性收窄; 干/丛体区全宽
-//   椭圆冠树: 中心(trunkX, baseV), a=radius, b=(crownV-vTop)/1.55
-//   半椭圆丛: 中心(trunkX, rootY), a=radius, b=rootY-vTop (仅上半)
-//   窄条叶: 竖条 |u-cx|≤radius, v∈[vTop,rootY]
+//   树三角 (松): 顶=峰(vTop,trunkX), 冠底 crownV 处半宽=radius, 对称收窄
+//   椭圆冠树: 中心(trunkX, vTop+b), b=(crownV-vTop)/2 (识别同形)
+//   草统一矩形域 (#8232 弧线跟随物理数据的向下补齐矩形): 底边
+//     [cx±radius] (cx=A.x=底边中点), 顶=峰 vTop — 丛/叶同形
 // ============================================================================
 float entityDist2(float2 iuv, float4 A, float4 B, float type) {
     float trunkX = B.x, crownV = B.y, rootY = A.y;
     float radius = max(A.z, 0.002);
     float vTop = A.w;
-    if (type < 0.5 || (type > 3.5 && type < 4.5)) {
-        // ── 三角域 ──
+    if (type < 0.5) {
+        // ── 树三角域 (对称, 顶=trunkX) ──
         float hw;
         if (iuv.y >= crownV) {
-            hw = radius;                                   // 干/丛体区全宽
+            hw = radius;                                   // 干区全宽
         } else {
             float t = saturate((crownV - iuv.y) / max(crownV - vTop, 0.01));
             hw = radius * t;                               // 冠区线性收窄
@@ -199,22 +199,16 @@ float entityDist2(float2 iuv, float4 A, float4 B, float type) {
                   : (iuv.y < rootY) ? (rootY - iuv.y) / 0.035 : 0.0;
         return dxn * dxn + dyn * dyn;
     } else if (type < 2.5) {
-        // ── 椭圆冠树 ── (crownV = baseV + 0.55b → b=(crownV-vTop)/1.55)
-        float b = max((crownV - vTop) / 1.55, 0.01);
-        float cy = crownV - 0.55 * b;
+        // ── 椭圆冠树 ── (b=(crownV-vTop)/2, 中心=vTop+b — 与识别同形)
+        float b = max((crownV - vTop) * 0.5, 0.01);
+        float cy = vTop + b;
         float dxn = (iuv.x - trunkX) / max(radius * 1.15, 0.005);
         float dyn = (iuv.y - cy) / max(b * 1.15, 0.02);
         return dxn * dxn + dyn * dyn;
-    } else if (type < 5.5) {
-        // ── 半椭圆丛 (中心=底, 仅上半; 下方根区容差) ──
-        float b = max(rootY - vTop, 0.01);
-        float dxn = (iuv.x - trunkX) / max(radius * 1.15, 0.005);
-        float dyn = (iuv.y > rootY) ? (iuv.y - rootY) / 0.03
-                                    : (iuv.y - rootY) / max(b * 1.15, 0.02);
-        return dxn * dxn + dyn * dyn;
     }
-    // ── 窄条叶 ──
-    float dxn = (iuv.x - trunkX) / (radius + 0.004);
+    // ── 草统一矩形域 (丛/叶 #8232): 弧线跟随物理数据向下补齐的矩形,
+    //    底边 [cx±radius], 顶=峰 — trunkX 仅横波斜中轴用 (不参与归属) ──
+    float dxn = (iuv.x - A.x) / max(radius * 1.25, 0.004);
     float dyn = (iuv.y > rootY) ? (iuv.y - rootY) / 0.03
               : (iuv.y < vTop) ? (vTop - iuv.y) / 0.02 : 0.0;
     return dxn * dxn + dyn * dyn;
@@ -278,16 +272,17 @@ float4 main(PS_IN i) : SV_Target {
     float th2 = (bestD2 < 1e8) ? oscRd[bestK2].x : 0.0;
 
     // 刚体旋转位移(小角度): 绕根锚转θ → 像素位移=垂直于(根→像素)方向×角度×距离
+    //   支点 x: 树=干轴(trunkX, 竖直中线); 草=底锚(cx, 斜丛/叶根部) — #8231
     // lev 高度梯度: 干区 (rootY→crownV) 0→0.15 线性 (干近刚性微弯);
     //   冠/丛区 (crownV→vTop) 0.15→1.0 线性 (顶部摆幅最大)
-    float2 rel1 = iuv - float2(eB1.x, eA1.y);
+    float2 rel1 = iuv - float2(isForest ? eB1.x : eA1.x, eA1.y);
     float len1 = max(length(rel1), 1e-4);
     float span1 = max(eA1.y - eB1.y, 0.02);
     float crownH1 = max(eB1.y - eA1.w, 0.02);
     float lev1 = (iuv.y >= eB1.y)
         ? 0.15 * saturate((eA1.y - iuv.y) / span1)
         : 0.15 + 0.85 * saturate((eB1.y - iuv.y) / crownH1);
-    float2 rel2 = iuv - float2(eB2.x, eA2.y);
+    float2 rel2 = iuv - float2(isForest ? eB2.x : eA2.x, eA2.y);
     float len2 = max(length(rel2), 1e-4);
     float span2 = max(eA2.y - eB2.y, 0.02);
     float crownH2 = max(eB2.y - eA2.w, 0.02);
@@ -309,8 +304,9 @@ float4 main(PS_IN i) : SV_Target {
                  hN * hN;
     duv *= bendAmp;
 
-    // ── 草专属两向波动 (风主 #8000; 频率=摆动频率 grassFreq) ──
-    //   主导实体为草 (tp1>=4) 时计算; ωg 与 solver 同源 (cbuffer grassFreq)
+    // ── 草专属两向波动 (风主 #8000 需求 / #8231 重写 — 摆动同源风驱动) ──
+    //   频率 = 摆动频率 grassFreq (0.5~2Hz 随风力); 幅度 × 风幅门控
+    //   (windGate: 无风→波动静默, 微风小动, 强风全幅 — 与微风/声浪强关联)
     if (!isForest && tp1 >= 3.5) {
         float hFull = max(eA1.y - eA1.w, 0.005);   // 实体高 (根→顶)
         float hNc = saturate((eA1.y - iuv.y) / hFull); // 0根→1顶
@@ -318,17 +314,24 @@ float4 main(PS_IN i) : SV_Target {
         float omg = 6.2831853 * max(grassFreq, 0.05);
         // 实体相位 (位置 hash — 草丛间独立, 同丛连贯)
         float ph0 = sHash(float2(eB1.x * 91.7, eA1.y * 57.3)) * 6.2831853;
-        // 纵向弯曲: 沿高度正弦, 波长=高/bendVLen, 波幅=宽/bendVAmpDiv
-        float bendV = sin(hNc * bendVLen * 2.0 * 6.2831853
-                          - omg * time + ph0)
-                      * (wGrass / max(bendVAmpDiv, 0.5));
-        // 横向波动: 沿横向正弦 (水波式像素伸缩), 波长=宽/waveHLen
-        float uc = (iuv.x - eB1.x) / max(wGrass / max(waveHLen, 0.5), 0.004);
-        float waveH = sin(uc * 6.2831853 + omg * time * 0.8 + ph0 * 1.7)
-                      * (wGrass / max(waveHAmpDiv, 0.5));
+        float windGate = saturate(windAmp * grassWaveWindGain);
+        // 纵向弯曲: 沿高度正弦 (波长=高/bendVLen=高/2, 波幅=宽/bendVAmpDiv=宽/5)
+        //   连续弯曲位移场 (根部 hNc 渐入) — 草丛/茎/叶统一
+        float bendV = sin(hNc * bendVLen * 6.2831853
+                          - omg * time * grassBendVTimeMul + ph0)
+                      * (wGrass / max(bendVAmpDiv, 0.5)) * hNc * windGate;
+        // 横向伸缩水波: 伸缩率场沿横向 sin (波长=宽/waveHLen=宽/3),
+        //   位移 = 伸缩率的空间积分 (节点处位移 0, 无平移分量) —
+        //   两侧像素围绕节点拉伸/压缩, 图像连续不切割 (风主 #8231)
+        float kw = 6.2831853 * max(waveHLen, 0.5) / wGrass;
+        float phH = ph0 * 1.7;
+        float cxAx = lerp(eA1.x, eB1.x, hNc);      // 该高度斜中轴
+        float phT = omg * time * grassWaveHTimeMul + phH;
+        float dispH = (grassStretchAmp / kw) *
+                      (cos(phT) - cos(kw * (iuv.x - cxAx) + phT));
         // 高度权重: 根部锁死 → 顶部全量 (hNc²); 频率=摆动频率
         float gw = hNc * hNc * rootLock;
-        duv.x += (bendV + waveH) * gw;
+        duv.x += (bendV + dispH) * gw;
     }
 
     // ── 位移上限 (风主: 树上限 capTree; 草=3×, cbuffer capGrass) ──

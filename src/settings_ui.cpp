@@ -721,7 +721,10 @@ static json configToJson() {
   j["sway"]["grass_bend_v_len"] = g_config.swayGrassBendVLen;
   j["sway"]["grass_bend_v_amp"] = g_config.swayGrassBendVAmp;
   j["sway"]["grass_wave_h_len"] = g_config.swayGrassWaveHLen;
-  j["sway"]["grass_wave_h_amp"] = g_config.swayGrassWaveHAmp;
+  j["sway"]["grass_stretch_amp"] = g_config.swayGrassStretchAmp;
+  j["sway"]["grass_wave_wind_gain"] = g_config.swayGrassWaveWindGain;
+  j["sway"]["grass_wave_h_time_mul"] = g_config.swayGrassWaveHTimeMul;
+  j["sway"]["grass_bend_v_time_mul"] = g_config.swayGrassBendVTimeMul;
   j["sway"]["grass_drive_gain"] = g_config.swayGrassDriveGain;
   j["sway"]["tree_bend_amp"] = g_config.swayTreeBendAmp;
   j["sway"]["grass_bend_amp"] = g_config.swayGrassBendAmp;
@@ -1012,7 +1015,10 @@ static void jsonToConfig(const json &j) {
     g_config.swayGrassBendVLen = get("sway", "grass_bend_v_len", g_config.swayGrassBendVLen);
     g_config.swayGrassBendVAmp = get("sway", "grass_bend_v_amp", g_config.swayGrassBendVAmp);
     g_config.swayGrassWaveHLen = get("sway", "grass_wave_h_len", g_config.swayGrassWaveHLen);
-    g_config.swayGrassWaveHAmp = get("sway", "grass_wave_h_amp", g_config.swayGrassWaveHAmp);
+    g_config.swayGrassStretchAmp = get("sway", "grass_stretch_amp", g_config.swayGrassStretchAmp);
+    g_config.swayGrassWaveWindGain = get("sway", "grass_wave_wind_gain", g_config.swayGrassWaveWindGain);
+    g_config.swayGrassWaveHTimeMul = get("sway", "grass_wave_h_time_mul", g_config.swayGrassWaveHTimeMul);
+    g_config.swayGrassBendVTimeMul = get("sway", "grass_bend_v_time_mul", g_config.swayGrassBendVTimeMul);
     g_config.swayGrassDriveGain = get("sway", "grass_drive_gain", g_config.swayGrassDriveGain);
     g_config.swayTreeBendAmp = get("sway", "tree_bend_amp", g_config.swayTreeBendAmp);
     g_config.swayGrassBendAmp = get("sway", "grass_bend_amp", g_config.swayGrassBendAmp);

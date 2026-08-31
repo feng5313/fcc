@@ -2,13 +2,16 @@
 // ============================================================================
 // sway_recog_gpu.h — #1694 v13 树林/草地物理数据识别 (纯贝塞尔曲线直算)
 //
-// 风主指令 (#8000/#8221): 直接根据【线框贝塞尔曲线】计算, 完全不分析像素!
+// 风主指令 (#8000/#8221/#8232): 直接根据【线框贝塞尔曲线】计算, 完全不分析像素!
 //   线框有多少个上部凸起 → 就输出多少个树冠/草丛/草叶 (一一对应, 无过滤)!
 //
-//   树 (Forest): 三角形凸起 → 补齐三角形树冠; 弧形凸起 → 补齐椭圆形树冠;
-//     凸起竖直中线 = 树干 (纯黄贝塞尔)
-//   草 (Grass): 三角形凸起 → 三角形草丛; 弧形凸起 → 到线框底部的半椭圆丛;
-//     窄条形凸起 → 到线框底部草叶/草茎 (宽度 = 窄条宽, 纯绿贝塞尔)
+//   树 (Forest): 三角形凸起 → 三角形树冠 (顶点=峰点); 弧形凸起 → 椭圆树冠
+//     (顶点=峰点); 凸起竖直中线 = 树干 (纯黄贝塞尔)
+//   草 (Grass): 完全以线框上部凸起为标准 — 物理数据上弧精确跟随凸起弧线
+//     (纯绿封闭贝塞尔曲线; 禁止简单三角形/椭圆), 从凸起两端垂直向下补齐
+//     到线框底 + 底边闭合。尖部自动精确匹配; 斜凸出 → 斜草丛/叶 (弧线
+//     天然跟随凸出方向); 弧线交点=谷分隔 → 相邻物理数据禁重叠
+//     (#8232: 丛/叶同构, 仅物种标签 tuft-tri/tuft-arc/blade 区分)
 //
 // 输入 = 线框经 Catmull-Rom 采样的多边形 (与渲染采样一致, 归一化 UV);
 // 输出 = Entity/Curve(贝塞尔)/SwayLine。无 D3D 依赖, selftest 可 headless。
@@ -45,21 +48,26 @@ struct RecogParams {
     float bladeMaxW = 0.01f;   // 窄条判定: 宽 (UV) ≤ 此值 → 草叶 (风主: 窄条)
     float bladeMinDepth = 0.01f; // 草叶最小凸起深 (UV)
     float triCrownExt = 0.6f;  // 三角树冠向下延伸量 (×凸起深)
-    float ellCrownV = 0.55f;   // 椭圆树冠底 = 中心v + 此值×短半轴
-    float envRes = 1024.0f;    // 上包络分箱分辨率
+    float ellCrownV = 0.55f;   // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时压到底)
+    float envRes = 2048.0f;    // 上包络分箱分辨率 (2048: 亚箱峰插值误差≤0.5px@5120)
 };
 
 /// 植株实体 (兼容 dx11_sway 上传 / ps_sway.hlsl A·B 表语义)
+///   GPU 编码: A.x=cx, A.y=rootY, A.z=radius, A.w=vTop
+///             B.x=trunkX, B.y=crownV, B.z=面积, B.w=16*槽位+type
+///   树: cx=凸起FWHM中心, trunkX=峰点x (竖直中线, 摆动支点)
+///   草: cx=底边中点 (弧线跟随轮廓向下补齐矩形底 — 摆动支点/归属根),
+///       trunkX=顶点 x (=凸起峰点; 横波斜中轴 lerp 目标)
 struct Entity {
-    float cx = 0, cy = 0;        // 质心 (UV)
-    float rootX = 0, rootY = 0;  // 根锚 (线框底部, 竖直中线上)
-    float vTop = 0;              // 冠顶 v (凸起峰点)
-    float crownV = 0;            // 冠底界 (干/冠分界)
+    float cx = 0, cy = 0;        // 质心/草底锚 (UV; 语义见上)
+    float rootX = 0, rootY = 0;  // 根锚 (线框底部; rootX=底部锚x)
+    float vTop = 0;              // 冠顶 v (=凸起峰点, 恒精确匹配 #8232)
+    float crownV = 0;            // 冠底界 (干/冠分界; 椭圆=peakV+2b)
     float radius = 0;            // 水平半宽 (UV; 三角冠=冠底半宽, 椭圆=a)
     float areaF = 0;             // 面积 (UV² × 1e4 归一量级)
     bool isForest = false;
     int type = 0;                // PlantType
-    float trunkX = 0, trunkTop = 0;   // 干轴 x / 干顶 v (摆动支点)
+    float trunkX = 0, trunkTop = 0;   // 顶轴 x (树=干轴/草=丛顶·叶梢 x)
     float baseV = 0;             // 凸起基线 v (三角/椭圆的弦)
     float grassW = 0;            // 草丛全宽 (UV; 草波动波长/波幅基准)
 };
@@ -90,6 +98,7 @@ struct Curve {
     std::vector<float> u, v;     // 折线中心线 (UV; 草叶含 halfW)
     std::vector<float> halfW;    // 草叶宽度 (UV 半宽; 其余为空)
     std::vector<BezSeg> bez;     // 贝塞尔样条 (最终物理数据)
+    float rU = 0, rV = 0;        // 根锚 (草叶显示摆动支点; 底边中点/线框底)
 };
 
 struct Result {

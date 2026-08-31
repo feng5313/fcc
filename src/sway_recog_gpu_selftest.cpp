@@ -171,11 +171,15 @@ int swayRecogGpuSelftestMain(const std::string &) {
         }
         if (C.kind == swayrecog::CK_Blade) {
             nBlade++;
-            check(!C.closed && C.bez.size() >= 1, "blade bez open");
-            check(C.halfW.size() >= 2 && C.halfW[0] < 0.008f,
-                  "blade halfW = narrow width");
-            if (!C.v.empty())
-                check(fabsf(C.v[0] - 0.80f) < 0.005f, "blade root = frame bottom");
+            // #8232: 草叶 = 封闭贝塞尔曲线 (弧线跟随 + 向下补齐)
+            check(C.closed && C.bez.size() >= 4, "blade closed bez (#8232)");
+            float vMin = 1e9f, vMax = -1e9f;
+            for (float v : C.v) {
+                vMin = (std::min)(vMin, v);
+                vMax = (std::max)(vMax, v);
+            }
+            check(fabsf(vMax - 0.80f) < 0.005f, "blade bottom = frame bottom");
+            check(vMin < 0.60f, "blade tip near peak");
         }
     }
     check(nTuftTri == 2, "tuft-tri x2");
@@ -186,6 +190,32 @@ int swayRecogGpuSelftestMain(const std::string &) {
         if (E.isForest) continue;
         check(fabsf(E.rootY - 0.80f) < 0.005f, "grass root = frame bottom");
     }
+
+    // ── 物理数据禁重叠 (#8232): 同类曲线水平投影两两不重叠 ──
+    auto xspan = [](const swayrecog::Curve& C, float& a, float& b) {
+        a = 1e9f; b = -1e9f;
+        for (float u : C.u) { a = (std::min)(a, u); b = (std::max)(b, u); }
+    };
+    std::vector<const swayrecog::Curve*> grassC, crownC;
+    for (const auto& C : res.curves) {
+        if (C.bez.empty() || C.u.empty()) continue;
+        if (!C.isForest &&
+            (C.kind == swayrecog::CK_Tuft || C.kind == swayrecog::CK_Blade))
+            grassC.push_back(&C);
+        if (C.isForest && C.kind == swayrecog::CK_Crown) crownC.push_back(&C);
+    }
+    auto noOverlap = [&](const std::vector<const swayrecog::Curve*>& v,
+                         const char* what) {
+        for (size_t i = 0; i < v.size(); i++)
+            for (size_t j = i + 1; j < v.size(); j++) {
+                float a0, a1, b0, b1;
+                xspan(*v[i], a0, a1);
+                xspan(*v[j], b0, b1);
+                check((std::min)(a1, b1) - (std::max)(a0, b0) <= 1e-4f, what);
+            }
+    };
+    noOverlap(grassC, "grass curves x-no-overlap (#8232)");
+    noOverlap(crownC, "crowns x-no-overlap (#8232)");
 
     // ── 边界: 空 input ──
     {
