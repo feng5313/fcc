@@ -2369,7 +2369,7 @@ ParticleMesh generateFishMesh(int variant) {
                 float u = t / 0.16f;
                 // #R9n61y: domeK量级×2 �?13:34渲染实锤吻�?垂直平切�?���?�?���?
                 // �?.45让j0→j1�?.0044len, dome0.065�??架主�?平切); dome0.13
-                float domeK = (p.headBlunt >= 0.75f) ? 0.060f : ((variant == 5 || variant == 9) ? 0.02f : ((variant == 6) ? 0.033f : 0.13f)); // #R9n66c: 鲸0.13→0.033(旧走else通用0.13=吻端前伸尖钩+白边竖线实锤, 恢复R9n59注释原意鲸减半)
+                float domeK = (p.headBlunt >= 0.75f) ? 0.060f : ((variant == 5 || variant == 9) ? 0.02f : ((variant == 6) ? 0.095f : 0.13f)); // #R9n68q: 鲸0.033→0.095 吻端前伸圆弧加大(垂直平切竖边收敛)
                 y += p.len * domeK * (1.0f + cosf(u * 3.14159265f)) * 0.5f;
             }
             // #1699R9f2: 鲸豚尾�?上翘 (尾柄�??向上�? 侧影尾部上扬=真海�?鲸剪�?
