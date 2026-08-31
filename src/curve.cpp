@@ -2575,6 +2575,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         std::vector<uint8_t> fgCopy = mask;
         auto distFg = chamfer(fgCopy, true); // 各像素到fgMask的距离
         float bgTol2 = (float)tol2 * 2.25f;  // 1.5² 宽松背景容差
+        // [诊断实验A: 禁用边缘阻断生长, 恢复全场并入 — 定位salmon def背脊漏]
+        for (int i = 0; i < W * H; i++) {
+          float d2 = yccDist2((size_t)i, bgY, bgCb, bgCr);
+          if (d2 > bgTol2 && distFg[i] <= G)
+            mask[i] = 255; // 非背景且邻近种子区 → 并入目标
+        }
+#if 0
         // 边缘阻断生长 (#8211 whale2 根治): 全场一次并入把"隔着真实轮廓
         // 的大片同色系背景"(亮海水)并进mask, mask边界=背景内部色变线/3d
         // 裁剪人工边界(无目标语义)→吸附乱线/贴线框。BFS从fg0生长, 阻断
@@ -2654,6 +2661,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             }
           }
         }
+#endif
         // 连通性过滤: 目标=与种子空间连通的区域 — 排除远处与线框无关的
         // 非背景噪声块(白浪花/漂浮物等, #8211 whale2右侧凸起根因)
         {
@@ -2692,11 +2700,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   // ---- 3c. 框内主类校验 (#8212 trees 多目标混合框选, 通用非过拟合) ------
   // 线框内是"目标+背景"混合(多棵树+草地间隙/卵石+水+草)时, 单种子flood
   // fill的种子可能落在背景类上 → fgMask只占框内少数且与用户意图不符。
-  // fg∩inside < inside的25% → 触发双类分割; fg>75% (#8213 grasses: 框内
-  // 草+水面+卵石全被容差吞掉 → mask无判别力 → 吸附率崩) 对称触发。
-  // 2-means(YCbCr, 亮度主轴初始化)聚类; 目标类=框内占比-框外占比最大者
-  // (框内显著存在、框外稀少 = 用户框住的目标); 分裂结果框内占比20~90%
-  // 质量守卫通过才采用, 否则保留原mask; mask=目标类重构+连通过滤。
+  // fg∩inside < inside的25% → 触发双类分割: 线框内像素2-means(YCbCr,
+  // 亮度主轴初始化)聚类; 目标类=框内占比-框外占比最大者(框内显著存在、
+  // 框外稀少 = 用户框住的目标); mask=目标类(框内+全图)重构+连通过滤。
+  // (fg>75%对称触发已撤销: salmon def鱼体占框内≈78%误触发2-means分裂,
+  //  亮银腹部被并入白底类 → mask=鱼体上部带, 轮廓退化成内部斜切形 —
+  //  grasses多目标场景该分支也未达成目的, 维持已知限制tol64可用)
   {
     int inCnt = 0, fgIn = 0;
     for (int i = 0; i < W * H; i++)
@@ -2705,7 +2714,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         if (mask[i])
           fgIn++;
       }
-    if (inCnt > 0 && (fgIn * 100 < inCnt * 25 || fgIn * 100 > inCnt * 75)) {
+    if (inCnt > 0 && fgIn * 100 < inCnt * 25) {
       // 触发条件(保守, 视觉验证: 50%阈值会破坏salmon等fg占40-90%的正常
       // 场景): fg只占框内<25% = 种子明显落在少数派背景类才重度干预
       // 线框内像素采样(步进2px)
@@ -3216,8 +3225,11 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           if (ok && lastIdx >= 0) {
             float jx = q.x - lastQ.x, jy = q.y - lastQ.y;
             if (std::sqrt(jx * jx + jy * jy) >
-                6.0f * (float)(i - lastIdx))
+                12.0f * (float)(i - lastIdx))
               ok = false; // 与上一吸附目标跳变过大 → 拒
+                          // 12px/采样点: 嘴部凹口/鳍尖转折处相邻点目标
+                          // 移动6-8px 合法通过(#8204 嘴部斜切根因=6过严);
+                          // 远跳乱线(>40px/点)仍被卡
           }
           if (ok) {
             fitted[i] = q;
@@ -3245,6 +3257,17 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           if (std::sqrt(jx * jx + jy * jy) > 6.0f * (float)(i - lastIdx))
             jumpOk = false; // 与上一吸附目标跳变过大 → 拒
         }
+        // 抢占点必须邻近mask边界: 真实轮廓=mask边界, mask内部纹理边缘
+        // (两侧皆前景, 如鲸皮肤斑纹)的强梯度不允许抢占 — whale2头部
+        // 乱线根因(#8211)
+        if (jumpOk) {
+          int sxi = std::clamp((int)(sq.x + 0.5f), 1, W - 2);
+          int syi = std::clamp((int)(sq.y + 0.5f), 1, H - 2);
+          for (int dyy = -1; dyy <= 1 && jumpOk; dyy++)
+            for (int dxx = -1; dxx <= 1 && jumpOk; dxx++)
+              if (!mask[(size_t)(syi + dyy) * W + sxi + dxx])
+                jumpOk = false; // 3x3存在背景=邻近边界才允许
+        }
         if (jumpOk) {
           if (maskSnap) {
             float dcx = fitted[i].x - p.x, dcy = fitted[i].y - p.y;
@@ -3252,8 +3275,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             float ds = std::fabs(sobOff);
             if (sobScore >= 0.25f && ds <= dc * 2.5f + 12.0f) {
               fitted[i] = sq;
-              lastIdx = i;
-              lastQ = sq;
+              // 抢占点不更新连续性参考(lastQ): 抢占=低置信修正,
+              // 其位置进入参考链会污染后续跳变检查(whale2头部乱线)
             }
           } else {
             fitted[i] = sq;
@@ -3313,7 +3336,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     // 起点无参考可自由吸附 — 若起点落在纹理/无关边界密集区(尾鳍叉/水印)
     // 起步段乱线且污染后续参考。从末端反向再传播一遍, 与反向参考跳变
     // 超限的吸附取消 → 插值补齐, 起步乱线收敛为平滑过渡
-    {
+    // [诊断: 22:00 salmon def内部斜切形未随3c撤销恢复 — 禁用反向复查定位]
+    if (false) {
       int rIdx = -1;
       ImVec2 rQ(0, 0);
       for (int k = n; k >= 1; k--) {
@@ -3401,11 +3425,40 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  // ---- 8c. 未吸附点: 用最近吸附点对直线插值补齐 (保持轮廓连续性) ------
-  // (形状保持插值已回滚: fitted=path+t×(lerp-path) 会把未吸附段沉向
-  //  线框 — salmon腹缘线框远离鱼体85px → 腹缘插值段下坠成深V假轮廓;
-  //  直线插值两端锚在真实吸附点, 中段近似轮廓弦, 无此问题)
+  // ---- 8c. 未吸附段: 沿mask边界BFS行走补齐 (#8204 胸鳍/嘴部根因根治) ----
+  // 直线插值把两锚点间的凸起(胸鳍)/凹陷(嘴叉/尾叉)直接抛弃 — 鲑鱼胸鳍区
+  // red=0、嘴部被斜切实证。改为: 边界图BFS最短路 A→B, 路径天然包含全部
+  // 凹凸细节(鳍尖/嘴缝/尾叉); 路径长>2.5×直线距离+24(绕远/异侧)退回直线。
   {
+    // 8c.0 mask边界像素图
+    std::vector<uint8_t> bmap((size_t)W * H, 0);
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        size_t i = (size_t)y * W + x;
+        if (!mask[i])
+          continue;
+        if (x == 0 || x == W - 1 || y == 0 || y == H - 1 ||
+            !mask[i - 1] || !mask[i + 1] || !mask[i - W] || !mask[i + W])
+          bmap[i] = 1;
+      }
+    auto nearestB = [&](float fx, float fy) -> int {
+      int cx = std::clamp((int)(fx + 0.5f), 0, W - 1);
+      int cy = std::clamp((int)(fy + 0.5f), 0, H - 1);
+      if (bmap[(size_t)cy * W + cx])
+        return cy * W + cx;
+      for (int r = 1; r <= 6; r++)
+        for (int dy = -r; dy <= r; dy++)
+          for (int dx = -r; dx <= r; dx++) {
+            if (std::max(std::abs(dx), std::abs(dy)) != r)
+              continue;
+            int xx = cx + dx, yy = cy + dy;
+            if (xx < 0 || xx >= W || yy < 0 || yy >= H)
+              continue;
+            if (bmap[(size_t)yy * W + xx])
+              return yy * W + xx;
+          }
+      return -1;
+    };
     int first = -1;
     for (int i = 0; i < n; i++)
       if (snapped[i]) {
@@ -3417,8 +3470,86 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     int prev = first;
     for (int kk = 1; kk <= n; kk++) {
       int i = (first + kk) % n;
-      if (snapped[i]) {
-        int gap = (i - prev + n) % n;
+      if (!snapped[i])
+        continue;
+      int gap = (i - prev + n) % n;
+      bool done = false;
+      if (gap > 2) {
+        int a0 = nearestB(fitted[prev].x, fitted[prev].y);
+        int b0 = nearestB(fitted[i].x, fitted[i].y);
+        if (a0 >= 0 && b0 >= 0 && a0 != b0) {
+          float ddx0 = fitted[i].x - fitted[prev].x;
+          float ddy0 = fitted[i].y - fitted[prev].y;
+          float chord = std::sqrt(ddx0 * ddx0 + ddy0 * ddy0);
+          std::vector<int> par((size_t)W * H, -1);
+          std::vector<int> q;
+          q.reserve(1 << 16);
+          q.push_back(a0);
+          par[a0] = a0;
+          size_t head = 0;
+          bool found = false;
+          while (head < q.size() && !found) {
+            int c = q[head++];
+            int cx = c % W, cy = c / W;
+            for (int dy = -1; dy <= 1 && !found; dy++)
+              for (int dx = -1; dx <= 1 && !found; dx++) {
+                if (!dx && !dy)
+                  continue;
+                int nx2 = cx + dx, ny2 = cy + dy;
+                if (nx2 < 0 || nx2 >= W || ny2 < 0 || ny2 >= H)
+                  continue;
+                int nidx = ny2 * W + nx2;
+                if (par[nidx] != -1 || !bmap[nidx])
+                  continue;
+                par[nidx] = c;
+                q.push_back(nidx);
+                if (nidx == b0)
+                  found = true;
+              }
+          }
+          if (found) {
+            std::vector<int> path;
+            for (int c2 = b0;; c2 = par[c2]) {
+              path.push_back(c2);
+              if (c2 == a0)
+                break;
+            }
+            std::reverse(path.begin(), path.end());
+            double plen = 0;
+            for (size_t s = 1; s < path.size(); s++) {
+              double ddx = (double)(path[s] % W - path[s - 1] % W);
+              double ddy = (double)(path[s] / W - path[s - 1] / W);
+              plen += std::sqrt(ddx * ddx + ddy * ddy);
+            }
+            if (plen <= (double)chord * 2.5 + 24.0 && plen > 0) {
+              // 沿路径弧长均匀采样 gap-1 个中间点
+              for (int g = 1; g < gap; g++) {
+                double target = plen * ((double)g / gap);
+                double acc = 0;
+                int xx = path[0] % W, yy = path[0] / W;
+                for (size_t s = 1; s < path.size(); s++) {
+                  int px0 = path[s - 1] % W, py0 = path[s - 1] / W;
+                  int px1 = path[s] % W, py1 = path[s] / W;
+                  double ddx = (double)(px1 - px0);
+                  double ddy = (double)(py1 - py0);
+                  double seg = std::sqrt(ddx * ddx + ddy * ddy);
+                  if (acc + seg >= target) {
+                    float f = seg > 0 ? (float)((target - acc) / seg) : 0;
+                    xx = px0 + (int)((px1 - px0) * f + 0.5f);
+                    yy = py0 + (int)((py1 - py0) * f + 0.5f);
+                    break;
+                  }
+                  acc += seg;
+                }
+                int j = (prev + g) % n;
+                fitted[j] = ImVec2((float)xx, (float)yy);
+              }
+              done = true;
+            }
+          }
+        }
+      }
+      if (!done && gap > 1) {
         for (int g = 1; g < gap; g++) {
           int j = (prev + g) % n;
           float t = (float)g / gap;
@@ -3426,8 +3557,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               fitted[prev].x + (fitted[i].x - fitted[prev].x) * t,
               fitted[prev].y + (fitted[i].y - fitted[prev].y) * t);
         }
-        prev = i;
       }
+      prev = i;
     }
   }
 
