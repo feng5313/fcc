@@ -4217,10 +4217,14 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       anchors = std::move(subdiv);
   }
   // ---- 11c. 闄愬埗鏈€澶ч敋鐐规暟: 瓒呰繃鏃跺潎鍖€涓嬮噰鏍?--------------------------
-  if (anchors.size() > 192) {
+  if (anchors.size() > kWireframeMaxAnchors) {
+    // #1741: hard cap 256 anchors per wireframe (user directive).
+    // ceil-step downsampling keeps count as close to the cap as possible.
     std::vector<ImVec2> ds;
-    size_t step = anchors.size() / 128 + 1;
-    for (size_t i = 0; i < anchors.size(); i += step)
+    ds.reserve(kWireframeMaxAnchors + 1);
+    const size_t n = anchors.size();
+    const size_t step = (n + kWireframeMaxAnchors - 1) / kWireframeMaxAnchors;
+    for (size_t i = 0; i < n; i += step)
       ds.push_back(anchors[i]);
     anchors = std::move(ds);
   }
@@ -4704,39 +4708,27 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       ImDrawFlags_Closed);
 
-    // 鈽?1706 鎺у埗鐐筁OD(绛夊姬闀块棿璺?: 瀵嗛泦閿氱偣(鑽夊湴765鐐? 4K骞冲潎闂磋窛浠?.1px,
-    //   灏忎簬鐐圭洿寰?閫愮偣缁樺埗浼氱啍鎴愬疄绾?鐪嬩笉鍒版帶鍒剁偣銆傛寜绱寮ч暱鎶界█:
-    //   鐩搁偦缁樺埗鐐瑰睆骞曢棿璺濃墺2.5脳鐐圭洿寰? 绋€鐤忔洸绾夸笉鍙楀奖鍝? 鎮仠/鎷栨嫿閿氱偣姘歌繙
-    //   鍏ㄥ昂瀵哥粯鍒? findNearestAnchor鍛戒腑妫€娴嬩笉鍙楀奖鍝?浠嶅叏閲忓弬涓?銆?
-    // 鏍峰紡淇濇寔鍘熸牱(椋庝富鎸囦护): 鐧借壊瀹炲績鏍?绾挎鍚岃壊鎻忚竟, 4.5px鍗婂緞銆?
+    // #1741 (user directive): draw ALL control points — the old #1706 arc-length
+    // LOD thinning (skip dots closer than 2.5x diameter) is removed. Dense
+    // anchors must all be visible; hover/drag highlight (enlarged, amber) is
+    // kept. Style unchanged: white filled core + curve-color outline, r=4.5px.
     const size_t nAnch = curve.anchors.size();
     s_anchorsScr.resize(nAnch);
-    // 鍏堝叏閲忓啓鍏ュ潗鏍囧啀浣跨敤(闈欐€佸鐢ㄧ紦鍐? 涓ョ杈瑰啓杈硅next鏃у€?
+    // Fill all screen coords first (static reuse buffer — no read-while-write).
     for (size_t ai = 0; ai < nAnch; ai++) {
       s_anchorsScr[ai] = normalizedToScreen(curve.anchors[ai], centerX, centerY,
                                             dispW, dispH, rotationDeg);
     }
-    const float kMinDotSpacing = 2.5f * 2.0f * 4.5f;
-    float distSinceDot = kMinDotSpacing; // 棣栭敋鐐圭珛鍗虫弧瓒崇粯鍒舵潯浠?
     for (size_t ai = 0; ai < nAnch; ai++) {
-      if (ai > 0) {
-        const ImVec2 &a = s_anchorsScr[ai];
-        const ImVec2 &b = s_anchorsScr[ai - 1];
-        float dx = b.x - a.x, dy = b.y - a.y;
-        distSinceDot += sqrtf(dx * dx + dy * dy);
-      }
       bool isActive = ((int)ci == g_overlay.dragCurveIdx &&
                        (int)ai == g_overlay.dragAnchorIdx) ||
                       ((int)ci == g_overlay.hoverCurveIdx &&
                        (int)ai == g_overlay.hoverAnchorIdx);
-      if (!isActive && distSinceDot < kMinDotSpacing)
-        continue;
       const ImVec2 &p = s_anchorsScr[ai];
       float r = isActive ? grabRadius : 4.5f;
       ImU32 fillColor = isActive ? hoverColor : handleColor;
       dl->AddCircleFilled(p, r, fillColor);
       dl->AddCircle(p, r, handleBorderColor, 0, 2.0f);
-      distSinceDot = 0.0f;
     }
   }
 

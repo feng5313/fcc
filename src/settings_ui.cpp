@@ -538,31 +538,8 @@ void renderAutoFitContourWindow() {
             ImGui::SetTooltip("%s", _("0.50=原样匹配\n减小=线框向内收缩匹配轮廓\n增大=线框向外扩张匹配轮廓(最大全图)"));
         changed |= ch;
     }
-    {
-        // HSV多维判据 (#8245): 色相/饱和度/明度差异加权计入颜色距离
-        bool ch = false;
-        bool hov = s_afSliderFloat(_("色相权重"), &s_afParams.hueWeight,
-                                   0.0f, 1.0f, "%.2f", &ch);
-        if (hov)
-            ImGui::SetTooltip("%s", _("色相差异计入轮廓判定的强度\n色相环距离对明暗变化稳定\n对症亮度相近但颜色不同的弱对比边界"));
-        changed |= ch;
-    }
-    {
-        bool ch = false;
-        bool hov = s_afSliderFloat(_("饱和度权重"), &s_afParams.satWeight,
-                                   0.0f, 1.0f, "%.2f", &ch);
-        if (hov)
-            ImGui::SetTooltip("%s", _("饱和度差异计入轮廓判定的强度\n区分浓色与淡色/灰白边界"));
-        changed |= ch;
-    }
-    {
-        bool ch = false;
-        bool hov = s_afSliderFloat(_("明度权重"), &s_afParams.valWeight,
-                                   0.0f, 1.0f, "%.2f", &ch);
-        if (hov)
-            ImGui::SetTooltip("%s", _("明度(HSV的V)差异计入轮廓判定的强度\n与亮度容差互补的明暗维度"));
-        changed |= ch;
-    }
+    // (#1741 风主指令: HSV 三个权重参数滑块已移除)
+    // 底层HSV多维判据(hue/sat/valWeight)保留, 默认权重0 = 纯YCbCr判据行为不变
 
     // 状态行: 吸附比例/结果
     ImGui::Separator();

@@ -420,6 +420,10 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep);
 
+// #1741: 单个线框控制点数量硬上限 (风主指令) — 自动匹配线框/编辑模式魔术棒
+// 生成的单条曲线锚点数不得超过此值
+constexpr size_t kWireframeMaxAnchors = 256;
+
 // #1736: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
 // 语义参照图片编辑模式"魔术棒": 容差flood fill + 羽化 + 轮廓追踪 + RDP简化
 struct ContourFitParams {

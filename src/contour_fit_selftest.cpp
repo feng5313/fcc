@@ -127,7 +127,8 @@ int contourFitSelftestMain(const std::string& workDir) {
                 fail("circle-fit", "attributes not inherited");
             else if (out.isRect)
                 fail("circle-fit", "isRect not cleared");
-            else if (out.anchors.size() < 3 || out.anchors.size() > 192)
+            else if (out.anchors.size() < 3 ||
+                     out.anchors.size() > kWireframeMaxAnchors)
                 fail("circle-fit", "anchor count out of range");
             else {
                 cliPrint("  circle: %d anchors, maxErr=%.2fpx avgErr=%.2fpx\n",
