@@ -2728,6 +2728,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      body+=vec3(0.02,0.05,0.07)*uwDark;
     }
     float a=tc.a*vColor.a*endFade*atmosW;
+    // 鳍尖渐隐(#R9n69恢复): 薄膜鳍透感 — 白色系鳍"纸片感"根治, 深色鳍无副作用
+    if(!isBodyU){ a*=(1.0-0.22*clamp(vUV.y,0.0,1.0))*0.97; }
     if(a<0.005)discard;
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
     // #R9n69: 群鱼半透明0.86暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹实锤验证

@@ -1526,30 +1526,30 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 R = (sp.bR + (sp.mR - sp.bR) * s1) * (1.0f - s2) + sp.vR * s2;
                 G = (sp.bG + (sp.mG - sp.bG) * s1) * (1.0f - s2) + sp.vG * s2;
                 B = (sp.bB + (sp.mB - sp.bB) * s1) * (1.0f - s2) + sp.vB * s2;
-                // 锦鲤大块红斑(Kohaku: 2-4块, 背部延伸体侧, 有机缘)
+                // 锦鲤大块红斑(Kohaku): 2块大绯盘(径22-32%len, 有机缘清晰边)
                 if (sp.koiK > 0.5f) {
-                    float cu = u * 4.0f, cv = vb * 2.0f;
-                    int gu = (int)cu, gv = (int)cv;
-                    float fu = cu - gu, fv = cv - gv;
-                    uint32_t hu = ((uint32_t)gu * 73856093u) ^ ((uint32_t)gv * 19349663u);
-                    hu = hu * 2654435761u;
-                    float hsel = (float)(hu & 0xFFFFu) / 65535.0f;
-                    if (hsel > 0.45f) {
-                        float pcu = 0.25f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;
-                        float pcv = 0.25f + 0.30f * (float)((hu >> 16) & 0xFFu) / 255.0f;
-                        float wobU = (n1 - 0.5f) * 0.14f + (n2 - 0.5f) * 0.07f;
-                        float wobV = (n2 - 0.5f) * 0.12f;
-                        float dx = (fu - pcu + wobU) / 0.80f, dy = fv - pcv + wobV;
-                        float blob = xclamp(1.0f - sqrtf(dx * dx + dy * dy) * 1.35f);
-                        blob = blob * blob * (3.0f - 2.0f * blob);
-                        float edge = blob * (1.0f - sstep(0.55f, 0.85f, blob));
-                        R = R * (1.0f - blob) + 0.90f * blob;
-                        G = G * (1.0f - blob) + 0.13f * blob;
-                        B = B * (1.0f - blob) + 0.10f * blob;
-                        R = R * (1.0f - edge * 0.55f) + 0.36f * edge * 0.55f;   // 深柿色缘
-                        G = G * (1.0f - edge * 0.55f) + 0.10f * edge * 0.55f;
-                        B = B * (1.0f - edge * 0.55f) + 0.09f * edge * 0.55f;
+                    float best = 0.0f;
+                    for (int k2 = 0; k2 < 2; k2++) {
+                        uint32_t hu = (uint32_t)(k2 * 2654435761u + variant * 97u + seed);
+                        hu ^= hu >> 15; hu *= 2246822519u; hu ^= hu >> 13;
+                        float pcu = 0.18f + 0.55f * (float)((hu >> 8) & 0xFFu) / 255.0f;   // 前中背部2斑
+                        float pcv = 0.12f + 0.30f * (float)((hu >> 16) & 0xFFu) / 255.0f;
+                        float pr = 0.22f + 0.10f * (float)((hu >> 24) & 0xFFu) / 255.0f;
+                        float wobU = (n1 - 0.5f) * 0.16f + (n2 - 0.5f) * 0.08f;
+                        float wobV = (n2 - 0.5f) * 0.14f;
+                        float dx = (u - pcu + wobU), dy = (vb - pcv + wobV) * 1.30f;
+                        float d2 = sqrtf(dx * dx + dy * dy) / pr;
+                        float b2 = xclamp(1.0f - d2);
+                        if (b2 > best) best = b2;
                     }
+                    float blob = powf(best, 0.8f);
+                    float edge = blob * (1.0f - sstep(0.70f, 0.96f, blob));
+                    R = R * (1.0f - blob) + 0.91f * blob;
+                    G = G * (1.0f - blob) + 0.10f * blob;
+                    B = B * (1.0f - blob) + 0.08f * blob;
+                    R = R * (1.0f - edge * 0.55f) + 0.34f * edge * 0.55f;
+                    G = G * (1.0f - edge * 0.55f) + 0.09f * edge * 0.55f;
+                    B = B * (1.0f - edge * 0.55f) + 0.08f * edge * 0.55f;
                 }
                 // 鲑X形黑斑(背部密集体侧稀) + 侧线粉光带
                 if (sp.spotK > 0.02f && variant == 2) {
@@ -1646,11 +1646,18 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 float tailDark = xclamp((u - 0.84f) / 0.16f) * 0.12f;
                 R *= (1.0f - tailDark); G *= (1.0f - tailDark); B *= (1.0f - tailDark);
             } else if (w < 0.945f) {
-                // ── 鳍带A: 尾/背/臀鳍 (根=背色→尖=背色微亮+鳍条辐纹) ──
+                // ── 鳍带A: 尾/背/臀鳍 (根=背色→尖=背色微亮+鳍条辐纹; 锦鲤白底淡红晕) ──
                 float fa = (w - 0.875f) / 0.070f;
                 float rays = 0.5f + 0.5f * sinf(u * 30.0f);
                 float lum = 0.92f + 0.16f * fa - 0.06f * rays;
                 R = sp.bR * lum * 1.05f; G = sp.bG * lum * 1.05f; B = sp.bB * lum * 1.08f;
+                if (variant == 1) {
+                    R = 0.94f; G = 0.93f; B = 0.91f;                        // 锦鲤鳍白底
+                    float koiR = sstep(0.55f, 0.95f, fa) * 0.30f;           // 鳍尖淡红晕
+                    R = R * (1.0f - koiR) + 0.87f * koiR;
+                    G = G * (1.0f - koiR) + 0.30f * koiR;
+                    B = B * (1.0f - koiR) + 0.26f * koiR;
+                }
             } else {
                 // ── 鳍带B: 胸/腹鳍 (根=体侧色→尖=浅色; 鲨胸鳍背面深灰shark1) ──
                 float fb = (w - 0.945f) / 0.055f;
@@ -1658,6 +1665,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 float lum = 0.95f + 0.14f * fb - 0.05f * rays;
                 R = sp.mR * lum; G = sp.mG * lum; B = sp.mB * lum;
                 if (variant == 3) { R *= 0.62f; G *= 0.66f; B *= 0.68f; } // 鲨胸鳍深灰褐(白棍根治)
+                if (variant == 1) { R = 0.93f; G = 0.92f; B = 0.90f; }    // 锦鲤鳍白底
             }
             uint8_t* p4 = &t.data[(y * sz + x) * 4];
             p4[0] = (uint8_t)(xclamp(R) * 255.0f);
