@@ -1956,8 +1956,8 @@ ParticleMesh generateFishMesh(int variant) {
                     // 断缝+尾叶整体偏上)。新: 根z对称跨尾柄中心±0.5rootThick
                     // #R9n59b: 下反0.08→0.20xr — 静态帧实锤侧视尾叶"细棒"(水平尾侧视
                     // 只显chord×thick, 真鲸月牙尾侧影=宽三角); 加大叶尖下垂=侧视叶高
-                    // 0.20×xr(0.28len)=0.056len三角斜边
-                    out[2] = -(spanS * spanS) * xr * 0.20f * g
+                    // #R9n59d: 0.20→0.14 — 平视帧实锤上叶尖翘过弯(鞭卷感)
+                    out[2] = -(spanS * spanS) * xr * 0.14f * g
                            + rootThick * (0.5f - g * g * g * 0.55f);
                 } else {
                     // 竖尾/鞭尾: 连体扇面展向±Z, 指向-Y, 板面法线X
@@ -2041,7 +2041,9 @@ ParticleMesh generateFishMesh(int variant) {
                 // (渲染图实锤"圆包半圆帽", 真鲨背鳍=前缘陡直角三角)
                 // #R9n59c: 幂2.8→4.2+顶点前移a2起点0.30→0.22 — 鲸/海豚背鳍顶圆帽
                 // (dp2后半下降太慢=平台顶, 尖镰需顶点窄)
-                float dp2 = powf(1.0f - powf(a2, 4.2f), 0.5f);
+                // #R9n59d: 后缘改凹弧(1-a2)^0.35 — 凸弧(1-a^4.2)^0.5=先缓后急下降
+                // (渲染背鳍上缘仍是凸圆弧), 真弯镰后缘=凹弧先急后缓
+                float dp2 = powf(1.0f - a2, 0.35f);
                 float H = p.dH * p.hMax * pk * dp2;
                 bool degen = (H < 0.004f);              // 矮鳍零面积退化(恒定顶点数)
                 float yTip = yc - p.dSwp * H - H * 0.08f;
@@ -2142,9 +2144,11 @@ ParticleMesh generateFishMesh(int variant) {
                     // 新增弦向后伸0.25~0.45span(根部短/尖部长)=真实叶状鳍面
                     static float out[3];
                     out[0] = xRoot + ux * span * fcol;
+                    // #R9n59d: 弦向纵深0.50→0.28(鲸帧实锤胸鳍宽0.14len=巨镰,
+                    // 真座头鲸胸鳍窄叶宽≈0.06len)
                     out[1] = y0 + uy * span * fcol - 0.30f * span * g * sinf(p.pecSweep)
                            - 0.20f * span * fcol * fcol
-                           - g * span * 0.50f * (0.55f + 0.45f * fcol);
+                           - g * span * 0.28f * (0.55f + 0.45f * fcol);
                     // #R9n59b: 弦向camber 0.12→0.35×span(非鳐) — 侧视胸鳍"窄直刀"
                     // 根因=弦向无弯曲(静态帧实锤), 真鲸胸鳍侧视=宽弯月叶(叶宽来自
                     // 弦向曲面投影); 0.35×0.34len=0.12len弯深
@@ -2234,7 +2238,9 @@ ParticleMesh generateFishMesh(int variant) {
             // 不拉尖钩, 同时极点→首环有弧线过渡无平切
             if (t < 0.16f) {
                 float u = t / 0.16f;
-                float domeK = (p.headBlunt >= 0.6f) ? 0.033f : 0.065f;
+                // #R9n59d: 鲸dome阈值0.6→0.75 — 鲨0.62误入减半分支(暗光帧实锤
+                // 鲨头端平切残留), 真箱头鲸仅0.85
+                float domeK = (p.headBlunt >= 0.75f) ? 0.033f : 0.065f;
                 y += p.len * domeK * (1.0f + cosf(u * 3.14159265f)) * 0.5f;
             }
             // #1699R9f2: 鲸豚尾椎上翘 (尾柄末段向上弯, 侧影尾部上扬=真海豚/鲸剪影
@@ -2324,7 +2330,9 @@ ParticleMesh generateFishMesh(int variant) {
         const int eN = 6, eM = 8;                   // 极环×方位
         float tE = p.eyeT;
         float yE = p.len * (1.0f - tE);
-        float hE = skBackZ(tE) * 0.55f, wE2 = skHalfW(tE) * 2.0f;
+        // #R9n59d: 眼位系数0.55→0.40 — 暗光帧实锤鲨/锦鲤眼贴背线(真鱼眼在头侧
+        // 中部≈40%高度), 眼过于靠上=身位观感错误
+        float hE = skBackZ(tE) * 0.40f, wE2 = skHalfW(tE) * 2.0f;
         float rE = p.eyeR * p.len;
         for (int sideK = 0; sideK < 2; sideK++) {
             float sx = (sideK == 0) ? 1.0f : -1.0f;

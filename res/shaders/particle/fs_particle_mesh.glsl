@@ -2839,13 +2839,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(utag>1.5&&utag<2.5&&fsv==6) {
      // #R9n59: 座头鲸胸鳍FS白底黑斑纹 — 旧纯浅灰白0.78=白色直刀片(特写实锤),
      // 真座头鲸胸鳍=白底+不规则黑斑驳群+后缘深色缘边(whale1.jpg标志)
-     body = mix(body, vec3(0.80,0.83,0.84), 0.62);
-     // #R9n59b: 斑格7×5放大(16×11=176格时斑径仅4px肉眼不可见)
+     body = mix(body, vec3(0.82,0.85,0.86), 0.60);
+     // #R9n59d: 斑格7×5放大(16×11=176格时斑径仅4px肉眼不可见)
      vec2 wbP = vec2(fract(vUV.x)*7.0, vUV.y*5.0) + fract(vSeed*7.3)*3.0;
      vec2 wbId = floor(wbP); vec2 wbFq = fract(wbP)-0.5;
      float wbH = fract(sin(dot(wbId, vec2(29.7,71.3)))*43758.5453);
-     float wblob = smoothstep(0.42,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.55,wbH);
-     body = mix(body, vec3(0.09,0.10,0.12), wblob*0.72);
+     float wblob = smoothstep(0.42,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.68,wbH);
+     body = mix(body, vec3(0.09,0.10,0.12), wblob*0.70);
      body = mix(body, vec3(0.13,0.14,0.16), smoothstep(0.78,0.97,vUV.y)*0.55);
     }
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
@@ -2858,7 +2858,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #1699R9n18: 盘体spec 0.07→0.0 — 俯视实锤盘面"长条高光带"(无曲率细节的
      // 平面specular拉伸=塑料反光带)
      // #1699R9n36: 鲨(fsv3)皮肤 rough 0.62→0.88 — 真鲨皮=盾鳞砂纸哑光(渲染图实锤光滑塑料感)
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, (fsv==3)?0.88f:0.62f, 0.0, (fsv==4)?0.0f:0.07f);
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, (fsv==3)?0.88f:0.62f, 0.0, (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.03f:0.07f)); // #R9n59d: 鲸豚spec 0.07→0.03(平视帧实锤体侧白色高光带覆盖三段色, 湿皮漫反射为主)
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
