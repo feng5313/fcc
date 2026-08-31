@@ -2745,7 +2745,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9f4: 背部压暗偏蓝强化 — 背色占比<0.45全暗(0.72→0.85深度):
     // 贴图back色加深后侧视仍偏淡(pbr环境光+光照提亮抵消), countershading
     // 是真实度最大杠杆(真海豚/鲨背色深沉)
-    body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
+    // #R9n60y: 锦鲤红斑豁免 — countershading把朱红压成暗棕"煮熟虾"(渲染实锤:
+    // R0.98×0.50×0.85=0.42暗红), 贴图色域检测R-G>0.25的红斑像素豁免压暗
+    float isRedPatch = smoothstep(0.15, 0.35, tc.r - tc.g) * smoothstep(0.10, 0.30, tc.r);
+    body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85*(1.0-isRedPatch*0.88));
     body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
     // #1699R9k6: 鳐(fsv4)盘体蓝紫主导 — 薄盘俯视时腹面片(indices后画)覆盖
     // 背面=看到腹白(无粒子内depth test); 蓝紫主导符合鳐背花纹且视角无关
