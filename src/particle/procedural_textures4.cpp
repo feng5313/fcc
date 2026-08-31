@@ -1511,8 +1511,8 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             if (sk.patch > 0.01f) {
                 float pn = perlin2.noise(u * 3.2f + 11.0f, w * 2.4f + 5.0f) * 0.5f + 0.5f;
                 // #1699R5(vision): 旧阈0.56/宽0.20=斑块边界糊成渐变(vision"像廉价红白渐变")
-                // → 阈0.515/宽0.075 边界锐利成真绯盘; 边缘带深色描边(锦鲤绯盘黑缘moyo)
-                float blob = clamp01((pn - 0.515f) / 0.075f);
+                // → 阈0.515/宽0.04 边界锐利(渲染实锤红斑晕染=煮熟虾观感)
+                float blob = clamp01((pn - 0.515f) / 0.04f);
                 // #R9n60w: 红斑集中背部 — 渲染实锤红斑反了(腹部红多, 真Kohaku绯盘
                 // 在背脊两侧, 腹部白): w翻转0.1-1.0权重
                 blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
@@ -1520,9 +1520,11 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     // 边缘描边: blob 0.35~0.75过渡带 → 深柿色缘 (真鲤斑缘深色收边)
                     float blobEdge = smoothstep(clamp01(blob / 0.75f))
                                    * (1.0f - smoothstep(clamp01((blob - 0.75f) / 0.25f)));
-                    Rv = lerp(Rv, 0.88f, blob * sk.patch);
-                    Gv = lerp(Gv, 0.16f, blob * sk.patch);
-                    Bv = lerp(Bv, 0.14f, blob * sk.patch);
+                    // #R9n60w: 朱红预补偿 — FS countershading backF压暗红斑(渲染
+                    // 实锤红棕"煮熟虾"), 贴图预提亮R0.98+压G/B=鲜艳朱红
+                    Rv = lerp(Rv, 0.98f, blob * sk.patch);
+                    Gv = lerp(Gv, 0.10f, blob * sk.patch);
+                    Bv = lerp(Bv, 0.08f, blob * sk.patch);
                     Rv = lerp(Rv, 0.42f, blobEdge * blob * 0.85f);
                     Gv = lerp(Gv, 0.10f, blobEdge * blob * 0.85f);
                     Bv = lerp(Bv, 0.10f, blobEdge * blob * 0.85f);
