@@ -1487,7 +1487,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
         {0.32f,0.33f,0.35f,  0.90f,0.91f,0.92f,  0.0f,0.0f,0.10f,0.35f},  // 3鲨鱼 灰褐(#R9n61o: 再中性化(0.30,0.34,0.38)仍偏蓝→(0.32,0.33,0.35), shark1.jpg真大白鲨灰褐)
         {0.28f,0.26f,0.52f,  0.96f,0.96f,0.98f,  0.0f,0.0f,0.85f,0.30f}, // 4鳐鱼 深蓝紫+亮斑
         {0.24f,0.32f,0.42f,  0.93f,0.95f,0.97f,  0.0f,0.0f,0.08f,0.25f}, // 5海豚 真宽吻海豚深灰棕蓝(#1699R9f5: 0.34组仍偏淡, pbr环境光提亮后需更深)
-        {0.09f,0.12f,0.20f,  0.66f,0.72f,0.80f,  0.35f,0.0f,0.50f,0.15f},// 6鲸鱼 蓝鲸深蓝灰(#1699R9f: 旧0.16不够深)
+        {0.09f,0.12f,0.20f,  0.66f,0.72f,0.80f,  0.55f,0.0f,0.50f,0.15f},//6鲸鱼 (#R9n64: patch0.35→0.55斑驳纹加强 whale2.jpg)
         {0.48f,0.56f,0.64f,  0.95f,0.96f,0.97f,  0.0f,0.0f,0.10f,0.60f}, // 7小鱼群 浅银蓝
         {0.32f,0.40f,0.46f,  0.92f,0.94f,0.95f,  0.0f,0.45f,0.12f,0.55f},// 8大鱼群 青灰竖纹(沙丁)
         {0.42f,0.50f,0.62f,  0.94f,0.96f,0.99f,  0.0f,0.0f,0.06f,0.30f}  // 9海豚群
@@ -1552,12 +1552,14 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     Bv = lerp(Bv, 0.10f, blobEdge * blob * 0.85f);
                 } else {
                     // 鲸鱼腹侧浅斑: Perlin低频斑块
+                    // #R9n64: 蓝鲸斑驳纹 — whale2.jpg实锤全身有机大块色斑(预生成
+                    // atlas合规#8217); patch0.35→0.55+阈0.60/0.06→0.52/0.14(大块化)
                     float pn = perlin2.noise(u * 2.0f + 11.0f, w * 1.6f + 5.0f) * 0.5f + 0.5f;
-                    float blob = clamp01((pn - 0.60f) / 0.06f);
+                    float blob = clamp01((pn - 0.52f) / 0.14f);
                     blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
-                    Rv = lerp(Rv, 0.55f, blob * sk.patch);
-                    Gv = lerp(Gv, 0.58f, blob * sk.patch);
-                    Bv = lerp(Bv, 0.64f, blob * sk.patch);
+                    Rv = lerp(Rv, 0.48f, blob * sk.patch);
+                    Gv = lerp(Gv, 0.53f, blob * sk.patch);
+                    Bv = lerp(Bv, 0.60f, blob * sk.patch);
                 }
             }
             // 鲸/海豚腹侧喉褶纹 (ventral pleats: 座头鲸/长须鲸腹部纵沟) #1699R5
@@ -1620,7 +1622,31 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 float line = clamp01(1.0f - fabsf(w - mid) * 14.0f) * ((variant==5||variant==9)?0.05f:0.10f);
                 Rv *= (1.0f - line); Gv *= (1.0f - line); Bv *= (1.0f - line);
             }
-            // 鳞片碎光 (海豚/鲸鱼皮肤光滑 → spec低)
+            // ═══ #R9n65(#8233): 程序化贴图眼 — mesh眼球quad已删除, 眼画进贴图 ═══
+            // u=体长(0头→1尾)与kFish2 eyeT同参照系; v=截面角(0背→1腹)双侧镜像→
+            // 近侧眼自然可见/远侧被体表自身深度遮挡/正面双眼=轮廓缘。鳐(fsv4)=
+            // 背面眼(v≈0.05俯视可见, ray.jpg)。眼深灰近黑+暗环, 哑光无高光
+            {
+                static const float kEyeU[10] = {0.105f,0.150f,0.075f,0.085f,0.10f,0.180f,0.13f,0.105f,0.105f,0.115f};
+                static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.024f,0.012f,0.026f,0.026f,0.024f};
+                float eu  = kEyeU[variant];
+                float ev  = (variant == 4) ? 0.055f : 0.40f;
+                float dpx = (u - eu) * (float)sz;
+                float dpy = (w - ev) * (float)sz * 1.7f;   // v轴压缩补偿(截面周长<2×体长)
+                float rPx = kEyeR[variant] * (float)sz * 1.6f;
+                float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
+                if (ddE < 1.9f) {
+                    float eyeM  = 1.0f - smoothstep(clamp01((ddE - 0.50f) / 0.50f));                       // 眼盘
+                    float ringM = smoothstep(clamp01((ddE - 0.80f) / 0.20f))
+                                * (1.0f - smoothstep(clamp01((ddE - 1.40f) / 0.50f)));                     // 暗环
+                    Rv = lerp(Rv, 0.05f, eyeM * 0.94f);
+                    Gv = lerp(Gv, 0.05f, eyeM * 0.94f);
+                    Bv = lerp(Bv, 0.06f, eyeM * 0.94f);
+                    Rv = lerp(Rv, 0.02f, ringM * 0.55f);
+                    Gv = lerp(Gv, 0.02f, ringM * 0.55f);
+                    Bv = lerp(Bv, 0.03f, ringM * 0.55f);
+                }
+            }
             float scl = powf(clamp01((n2 - 0.60f) / 0.40f), 2.0f) * (1.0f - grad * 0.7f);
             Rv = std::min(1.0f, Rv + scl * sk.spec * 0.50f);
             Gv = std::min(1.0f, Gv + scl * sk.spec * 0.50f);

@@ -11,6 +11,7 @@
 #include <functional>
 #include <tuple>
 #include <string>
+#include <unordered_map>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1686,14 +1687,14 @@ ParticleMesh generateFishMesh(int variant) {
     static const FishSpec2 kFish2[10] = {
         {0.34f,0.071f,0.55f,0.33f,0.78f,0.00f,0.00f,0.00f,0.0f, 0, 0.30f,0.85f,0.78f,0.45f,0.45f, 0.62f,0.30f,0.17f,0.24f, 0.20f,0.82f,0.28f,0.74f, 0.20f,0.62f,0.35f,0.03f, 0.105f,0.032f},//0小杂�?白条 (#R9n61aj: eyeR0.020�?.026全变体眼�??�?渲染实锤9px不可�?)
         {0.60f,0.075f,0.54f,0.34f,0.50f,0.62f,0.00f,0.06f,0.0f, 0, 0.38f,0.78f,0.96f,0.45f,0.22f, 0.55f,0.30f,0.19f,0.20f, 0.10f,0.80f,0.24f,0.72f, 0.12f,0.48f,0.62f,0.04f, 0.150f,0.030f},//1锦鲤 圆尾 (#R9n61ab: hMax0.085�?.075(渲染实锤L/H2.8胖圆再瘦, 真锦�?/H3.5-4))
-        {0.80f,0.115f,0.58f,0.33f,0.50f,0.20f,0.02f,0.15f,0.0f, 0, 0.36f,0.90f,0.72f,0.42f,0.42f, 0.62f,0.40f,0.18f,0.30f, 0.05f,0.84f,0.32f,0.72f, 0.16f,0.55f,0.35f,0.12f, 0.075f,0.036f},//2鲑鱼 大西洋鲑 (#R9n63: headBlunt0.62→0.20 — 0.62越>0.6阈值拿鲸式0.82平头平台=纸筒头; 0.45圆顶仍管状; 0.20微填充配合skBack头段重排, salmon.jpg锥形吻)
-        {0.90f,0.155f,0.95f,0.62f,0.70f,0.62f,0.00f,0.00f,0.0f, 0, 0.50f,0.80f,0.58f,0.30f,0.55f, 1.00f,0.48f,0.15f,0.24f, 0.12f,0.80f,0.30f,0.70f, 0.33f,0.42f,0.12f,0.06f, 0.085f,0.026f},//3鲨鱼 大白�?(#R9n61o: 背鳍dH1.40�?.00(渲染实锤高�?�三角帆, shark1.jpg背鳍高≈0.10-0.12len))
-        {0.40f,0.130f,3.20f,0.40f,0.70f,0.45f,0.00f,0.00f,1.0f, 2, 2.20f,1.00f,1.00f,0.10f,0.10f, 0.06f,0.48f,0.20f,0.20f, 0.00f,0.85f,0.00f,0.75f, 0.00f,0.35f,0.15f,0.00f, 0.10f,0.026f},//4鳐鱼 盘体+�?��+背面�?(#R9n50c: tailLen2.20�?��加长(标准图实锤鞭尾≈1.5倍盘�? �?.3�?��))
-        {0.62f,0.062f,0.85f,0.30f,0.80f,0.52f,0.90f,0.00f,0.0f, 1, 0.30f,0.90f,0.80f,0.30f,0.35f, 0.70f,0.45f,0.17f,0.35f, 0.00f,0.85f,0.06f,0.74f, 0.08f,0.55f,0.55f,0.03f, 0.180f,0.032f},//5海豚 (#R9n62: 背鳍dPos0.55�?.45(渲染实锤背鳍偏尾20%: mesh居中化yMid被tailMode1尾鳍根yRootE0.25len拉高, 背鳍从尾�?3-32%而真海豚35-45%; 参�?�图dolphin.jpg背鳍从头�?3-67%))
-        {0.94f,0.185f,0.80f,0.30f,0.75f,0.72f,0.00f,0.00f,0.0f, 1, 0.30f,0.75f,0.65f,0.30f,0.32f, 0.25f,0.67f,0.12f,0.26f, 0.00f,0.85f,0.08f,0.74f, 0.14f,0.52f,0.38f,0.06f, 0.13f,0.026f},//6鲸鱼 蓝鲸 (#R9n62: 背鳍dPos0.75�?.67(同海豚tailMode1偏尾补偿, 蓝鲸背鳍在体�?/4�?0-80%))
+        {0.80f,0.115f,0.58f,0.33f,0.50f,0.20f,0.02f,0.15f,0.0f, 0, 0.36f,0.90f,0.72f,0.42f,0.42f, 0.62f,0.40f,0.18f,0.30f, 0.05f,0.84f,0.32f,0.72f, 0.16f,0.55f,0.35f,0.12f, 0.075f,0.026f},//2鲑鱼 大西洋鲑 (#R9n63: headBlunt0.62→0.20 — 0.62越>0.6阈值拿鲸式0.82平头平台=纸筒头; 0.45圆顶仍管状; 0.20微填充配合skBack头段重排, salmon.jpg锥形吻) (#R9n64: eyeR0.036→0.026真鲑眼≈1.4%体长)
+        {0.90f,0.155f,0.95f,0.62f,0.70f,0.62f,0.00f,0.00f,0.0f, 0, 0.50f,0.80f,0.58f,0.30f,0.55f, 1.00f,0.48f,0.15f,0.24f, 0.12f,0.80f,0.30f,0.70f, 0.33f,0.42f,0.12f,0.06f, 0.085f,0.020f},//3鲨鱼 大白鲨 (#R9n64: eyeR0.026→0.020真GW眼≈1.6%体长)
+        {0.40f,0.130f,3.20f,0.40f,0.70f,0.45f,0.00f,0.00f,1.0f, 2, 2.20f,1.00f,1.00f,0.10f,0.10f, 0.06f,0.48f,0.20f,0.20f, 0.00f,0.85f,0.00f,0.75f, 0.00f,0.35f,0.15f,0.00f, 0.10f,0.018f},//4鳐鱼 盘体+鞭尾+背面眼 (#R9n50c: tailLen2.20鞭尾加长(标准图实锤鞭尾≈1.5倍盘宽 *R9n63: 1.3倍回调)) (#R9n64: eyeR0.026→0.018鳐眼小黑点)
+        {0.62f,0.062f,0.85f,0.30f,0.80f,0.52f,0.90f,0.00f,0.0f, 1, 0.30f,0.90f,0.80f,0.30f,0.35f, 0.70f,0.45f,0.17f,0.35f, 0.00f,0.85f,0.06f,0.74f, 0.08f,0.55f,0.55f,0.03f, 0.180f,0.024f},//5海豚 (#R9n64: eyeR0.032→0.024真宽吻海豚眼≈1.2%体长, dolphin.jpg小黑点)
+        {0.94f,0.185f,0.80f,0.30f,0.75f,0.66f,0.00f,0.00f,0.0f, 1, 0.30f,0.75f,0.65f,0.30f,0.32f, 0.25f,0.67f,0.12f,0.26f, 0.00f,0.85f,0.08f,0.74f, 0.14f,0.52f,0.38f,0.06f, 0.13f,0.012f},//6鲸鱼 蓝鲸 (#R9n64: headBlunt0.72→0.66减弱0.82平头平台混合(管口切面观感, 配合skBack头段收敛) (#R9n64: eyeR0.026→0.012真蓝鲸眼≈1.2%体长(渲染实锤0.026=腹缘悬挂大眼球, 真蓝鲸眼仅10cm/25m)
         {0.30f,0.063f,0.55f,0.33f,0.78f,0.00f,0.00f,0.00f,0.0f, 0, 0.28f,0.85f,0.78f,0.45f,0.55f, 0.58f,0.30f,0.16f,0.24f, 0.20f,0.82f,0.28f,0.74f, 0.26f,0.62f,0.35f,0.12f, 0.105f,0.026f},//7小鱼�?(#R9n58: tailLen0.28同�?�?���?背鳍前移0.30)
         {0.36f,0.072f,0.55f,0.33f,0.80f,0.00f,0.00f,0.00f,0.0f, 0, 0.30f,0.82f,0.80f,0.45f,0.58f, 0.52f,0.30f,0.16f,0.24f, 0.20f,0.82f,0.28f,0.74f, 0.28f,0.62f,0.35f,0.12f, 0.105f,0.026f},//8大鱼�?沙丁 (#R9n58: tailLen0.30同�?�?���?叶比纠�?+背鳍前移0.30)
-        {0.52f,0.062f,0.68f,0.30f,0.80f,0.52f,0.50f,0.00f,0.0f, 1, 0.27f,1.00f,0.62f,0.30f,0.35f, 0.95f,0.42f,0.17f,0.55f, 0.00f,0.85f,0.18f,0.74f, 0.17f,0.45f,0.75f,0.05f, 0.115f,0.030f},//9海豚�?(#R9n62: 背鳍dPos0.50�?.42(同tailMode1偏尾补偿))
+        {0.52f,0.062f,0.68f,0.30f,0.80f,0.52f,0.50f,0.00f,0.0f, 1, 0.27f,1.00f,0.62f,0.30f,0.35f, 0.95f,0.42f,0.17f,0.55f, 0.00f,0.85f,0.18f,0.74f, 0.17f,0.45f,0.75f,0.05f, 0.115f,0.024f},//9海豚群 (#R9n64: eyeR0.030→0.024同海豚)
     };
     const FishSpec2& p = kFish2[variant];
 
@@ -1706,13 +1707,13 @@ ParticleMesh generateFishMesh(int variant) {
         // #R9n55b: 鲑�?架峰加高0.095�?.110(体高14%偏瘦, 标准图salmon.jpg H/L28%)
         {0.014f,0.052f,0.082f,0.100f,0.110f,0.115f,0.117f,0.115f,0.110f,0.100f,0.093f,0.084f,0.072f,0.056f,0.040f,0.030f,0.024f,0.021f},//2鲑 (#R9n63: 头段重排 — 旧等差直线0.032→0.070(每步+0.010)=背缘直线入吻=纸筒头根因; 新凹形快升0.014→0.082→0.117峰值i6(u0.35≈tPeak), salmon.jpg标准图背缘吻部陡升圆弧)
         {0.036f,0.053f,0.066f,0.075f,0.081f,0.086f,0.090f,0.092f,0.088f,0.082f,0.074f,0.064f,0.062f,0.046f,0.029f,0.019f,0.017f,0.018f},//3�?(#R9n61ac: ×0.8膨胀补偿(渲染实锤L/H3.4, 真大白鲨L/H�?.2))
-        {0.030f,0.042f,0.054f,0.064f,0.072f,0.077f,0.080f,0.078f,0.072f,0.062f,0.052f,0.042f,0.034f,0.028f,0.024f,0.022f,0.020f,0.018f},
-        {0.016f,0.041f,0.050f,0.045f,0.051f,0.058f,0.072f,0.080f,0.080f,0.073f,0.067f,0.055f,0.043f,0.032f,0.026f,0.022f,0.019f,0.017f},//5海豚 (#R9n61ah: 尾�?i13-17回调0.026-0.017(尾柄�??渐细不可见实�? 保持高度衔接尾鳍))
+        {0.030f,0.042f,0.054f,0.064f,0.072f,0.077f,0.080f,0.078f,0.072f,0.062f,0.052f,0.042f,0.034f,0.028f,0.024f,0.022f,0.020f,0.018f},//4鳐 (盘体背缘)
+        {0.016f,0.041f,0.050f,0.045f,0.051f,0.058f,0.072f,0.080f,0.080f,0.073f,0.067f,0.055f,0.040f,0.026f,0.019f,0.015f,0.012f,0.010f},//5海豚 (#R9n64: 尾柄i13-16收细0.032-0.019→0.026-0.012(特写实锤体干全高跑到尾端=气球, dolphin.jpg尾柄80%体长处~25%体高))
         // #R9n46: 鲸头段饱满化 �?旧头�?.028起�?�?��(size18特写实锤吻�?尖钩斜坡,
         // 真蓝鲸吻宽平�?头部占体1/4饱满), 头�?×1.6箱头平滑
         // #R9n46b: i4-i5�?��0.120�?.118被CR放大=背缘�?��凹坑(渲染图实�?形坑), 平台�?
         // #R9n46c: 峰区压平(蓝鲸背缘近直线缓弧无驼峰)+尾�?缓降(�?.130�?.028急降=尾柄塌陷斜坡)
-        {0.069f,0.081f,0.088f,0.092f,0.094f,0.096f,0.098f,0.098f,0.098f,0.090f,0.081f,0.072f,0.063f,0.052f,0.040f,0.031f,0.024f,0.017f},//6�?(#R9n61ac: ×0.92�?���?渲染L/H5.5近真6))
+        {0.050f,0.074f,0.084f,0.090f,0.094f,0.096f,0.098f,0.098f,0.098f,0.090f,0.081f,0.072f,0.063f,0.042f,0.032f,0.024f,0.018f,0.013f},//6鲸 (#R9n64: 头段0.069/0.081/0.088→0.050/0.074/0.084 — 吻端70%峰高平头=管口切面(特写实锤), 真蓝鲸侧视吻端渐收圆弧; 0.050=51%峰高) (#R9n65: 尾柄i13-16收细0.052-0.024→0.042-0.018, whale2.jpg尾柄渐细)
         {0.020f,0.029f,0.037f,0.043f,0.047f,0.049f,0.050f,0.051f,0.052f,0.049f,0.046f,0.043f,0.039f,0.028f,0.017f,0.013f,0.010f,0.008f},//0白条 (#R9n58k: 头背线弧�?.013-0.035�?.020-0.043(渲染图实锤吻�??头斜�?背缘头�?长直�? 真白条头背圆弧过渡尖�?)
         {0.013f,0.023f,0.032f,0.039f,0.046f,0.050f,0.053f,0.057f,0.060f,0.057f,0.053f,0.049f,0.045f,0.033f,0.020f,0.015f,0.011f,0.009f},
         {0.020f,0.035f,0.049f,0.055f,0.061f,0.063f,0.065f,0.066f,0.067f,0.064f,0.060f,0.054f,0.048f,0.037f,0.026f,0.018f,0.012f,0.008f},
@@ -1814,7 +1815,10 @@ ParticleMesh generateFishMesh(int variant) {
             float dH2 = (t - 0.40f) / 0.24f;
             humpT = 1.0f + 0.30f * p.hump * expf(-dH2 * dH2);
         }
-        float pedA = (p.tailMode == 1) ? 0.40f : 0.16f;
+        float pedA = (p.tailMode == 1) ? 0.30f : 0.16f;
+        // #R9n64: pedA 0.40→0.30(海豚) — 特写实锤体干全高跑到尾端=气球无尾柄
+        // (dolphin.jpg尾柄在80%体长处收至~25%体高); tailMode0竖尾鱼16%不变
+        // #R9n9i4: pedB 0.30→0.10 — 渐降终点0.30=尾端恒高平头(管口残留);
         // #1699R9i4: pedB 0.30�?.10 �?渐降终点�?.30=尾�?恒高平头(管口残留);
         // 0.10×hMax�?px细尖(真海豚尾柄末�?-3%len�?
         float pedB = (p.tailMode == 1) ? 0.10f : 0.06f;
@@ -1863,9 +1867,9 @@ ParticleMesh generateFishMesh(int variant) {
         // 下反0.10len), 每叶3顶点1三�?, 侧影=月牙三�?/�??=双三角翼
         if (p.tailMode == 1) {
             bool isDolphinTailE = (variant == 5 || variant == 9);
-            float xTip = (isDolphinTailE ? 0.20f : 0.18f) * p.len;   // 半展(�??月牙: 长�?比≈1.2)
-            float yRootE = 0.25f * p.len;            // 根深�?渲染实锤35px黑缝=�??�??0.20-0.25len�?
-            float yTipE = -0.05f * p.len;            // �?尾后)
+            float xTip = (isDolphinTailE ? 0.15f : 0.13f) * p.len;   // #R9n65(#8234): 0.20/0.18→0.15/0.13 半展收敛
+            float yRootE = 0.12f * p.len;            // #R9n65b: 根深0.06→0.12 — 0.06恰在尾柄极点=白色叶与体脱节悬浮(渲染实锤); 埋深0.12=翼根完全没入体内
+            float yTipE = -0.07f * p.len;            // #R9n65: 叶尖(尾后)0.05→0.07
             float zc = -0.003f * p.len;              // 根z贴中�?
             float rt = 0.055f * p.len;               // 根厚=侧影�?埋入尾柄�?��)
             float tipT = 0.018f * p.len;             // 外缘�?�?���?��)
@@ -1968,67 +1972,23 @@ ParticleMesh generateFishMesh(int variant) {
                     // 投影成一条线, �??正常侧�?消失(DEBUG26分区图实�?!
                     // �? 叶尖下反角spanS²·0.30xr(真海豚尾叶浅V下垂, 侧�?=下后�?
                     // 叶尖) + 根部厚度过渡0.45·zRootU(1-g)(与尾柄截面�?�?
-                    float spanS = fSpan * 2.0f - 1.0f;             // -1左叶�?.0�?��..+1右叶�?
-                    float chord = lobeR2(fSpan);                   // 展向位弦�?叶尖�?�?���?
-                    // #1699R9f5: 叶尖弦向后掠系数 0.35+0.35sweepU�?.18+0.18sweepU �?
-                    // 旧叶尖弦长达0.67chord=0.15len=45px侧�?"黑针"(dbg26暗黄长刺实锤)
+                    float spanS = fSpan * 2.0f - 1.0f;             // -1左叶尖..0中部..+1右叶尖
+                    float chord = lobeR2(fSpan);                   // 展向位弦长
                     float sweepC = 0.18f + 0.18f * p.sweepU;       // 叶尖后掠比例
                     float spanTip = xr * 0.45f + chord * 0.85f;    // 叶尖半展
-                    out[0] = spanS * mixf(wPed, spanTip, g);       // 根±wPed贴体 �?尖全�?
-                    // #R9n61x: 叶尖长度统一�?�?13:31渲染实锤�?海豚�?双刀�?指状分�?"
-                    // 根因: 叶尖y=-g×chord×0.73中chord=lobeR2各辐条不同→叶尖�?��;
-                    // �? 根部chord不均(�?���?+叶尖统一(侧影实心三�?/�??月牙)
-                    // #R9n61y: 统一化限叶内 �?v118渲染实锤"三叉�?(�?��辐条也�?
-                    // 统一到lenU=长刺伸出); �?���?上叶(f<0.45)下叶(f>0.55)
+                    out[0] = spanS * mixf(wPed, spanTip, g);       // 根±wPed贴体 → 尖全展
                     float chordMix = chord;
                     if (fSpan < 0.45f)      chordMix = mixf(chord, lenU, smooth01(g) * clampF01((0.45f - fSpan) / 0.15f));
                     else if (fSpan > 0.55f) chordMix = mixf(chord, lenL, smooth01(g) * clampF01((fSpan - 0.55f) / 0.15f));
-                    // #R9n60j: 根弦带前�?�?渲染图实锤尾鳍与�?��完全�?��(风主#8039
-                    // "尾部脱�?�?��"的真正残�?): 旧根(g=0)仅yRootUp�?条横�?叶向�?
-                    // �? �?��区从尾柄极点向后留出0.05-0.07len空隙=�?��观感;
-                    // #R9n60k: rootFwd 0.05�?.08+(1-g²)衰减 �?渲染复验实锤�?���?
-                    // (g�?.5)仍断(V谷从极点就分�?), (1-g)在g=0.5仅剩50%, (1-g²)=75%
-                    // 加深覆盖
-                    // #R9n61ae: rootFwd 0.08�?.14len+下反0.22�?.15 �?渲染实锤尾根�?
-                    // 尾柄�??黑�?�?前伸覆盖不足)+叶尖下垂过大(镰刀下垂观感);
-                    // rootFwd加深覆盖尾柄�??, 下反收敛=月牙平展侧影
+                    // #R9n65: 回滚R9n64b/c实验参数(0.12/0.50等) — 该分支只服务
+                    // tailMode0/2竖尾鱼(锦鲤圆尾/鲑叉尾/鲨新月), 0.55弦=验收过形态;
+                    // R9n64b/c误把鲸豚尾叶问题修到了这里(鲸豚实际走L1868紧凑翼)
                     float rootFwd = 0.14f * p.len;
                     out[1] = yRootUp + rootFwd * (1.0f - g * g)
                            - g * chordMix * (0.55f + sweepC * fabsf(spanS))
                            - 0.04f * chordMix * g;
-                    // #1699R9f4: 侧�?叶形强化 �?下反�?.30�?.45xr+根部厚度
-                    // 0.45�?.75zRootU: 侧�?尾叶�?��高度�?5px(�?.30/0.45=黑针)
-                    // #1699R9h4: 侧�?叶形强化 �?下反�?.45xr+根部厚度0.75zRootU
-                    // #1699R9i2: 根厚0.75�?.3 �?侧�?叶根宽盖住尾柄�?�?
-                    // #1699R9i5: 鲸豚根厚改绝对�??.045len(渐变保底后zRootU塌缩
-                    // 致根厚仅4px=细线�? �?侧�?叶根13px真尾叶厚�?
-                    // #1699R9n58m: 海豚(fsv5/9)尾叶变薄0.085�?.065len �?严格评测70%:
-                    // 渲染尾�?下垂蓝片过大不自�?标准图侧视尾叶几乎不�??)
                     bool isDolphinTail = (variant == 5 || variant == 9);
-                    // #R9n60q: 海豚尾叶�?��宽月�?�?渲染实锤�?��(�?.35×�?.03),
-                    // 真海豚尾�?�?���?�?.20×�?.10): rootThick 0.070�?.095�?
-                    // #R9n61ab: 海豚尾叶rootThick 0.14�?.16+下反0.15�?.22+xr0.28 �?
-                    // 渲染实锤"深蓝细鞭"(侧影高不�?.6%), 0.16+0.22xr=侧影月牙�?��
                     float rootThick = (p.tailMode == 1) ? (isDolphinTail ? 0.160f : 0.125f) * p.len : zRootU * 1.3f;
-                    // #1699R9k: 根厚三�?缓出 (1-g³) �?线�?�衰减根�?px即细�?
-                    // 缓出保持根部厚度到中�? 尖部�??�收�?真尾叶轮�?
-                    // #1699R9n6: 下反�?.45�?.25xr �?v75渲染图实锤侧�?平�?camPitch=0)
-                    // 水平板面�??板缘, 0.45xr下反把尾叶扭成V形螺旋片=侧�?细线�?
-                    // #1699R9n14: 0.25�?.12 �?v83实锤叶尖下垂片在尾柄�??�?黑色�?
-                    // �?��"(受光背向+深灰�?, 0.12浅�?保持侧�?叶形又受�?
-                    // #R9n59: 根z�?���?�?�?=+rootThick全量偏背(rootThick0.10len�?
-                    // 尾柄半高0.0105len)=尾鳍根悬空在尾柄上方0.06len(静�?�帧实锤黑色
-                    // �?��+尾叶整体偏上)。新: 根z对称跨尾柄中心�?.5rootThick
-                    // #R9n59b: 下反0.08�?.20xr �?静�?�帧实锤侧�?尾叶"细�?"(水平尾侧�?
-                    // �?��chord×thick, 真鲸月牙尾侧�?宽三�?; 加大叶尖下垂=侧�?叶高
-                    // #R9n59d: 0.20�?.14 �?平�?帧实锤上叶尖翘过�?�?���?
-                    // #R9n60: 展向�?��spanS×chord×0.10 �?z-test实锤�?��面尾叶侧�?
-                    // =线�?集合(左右叶投影重合�?深度剔成两根�? roll=0后暴�?;
-                    // 真鲸豚尾叶有螺距�?��(侧�?照片=有厚度月�?, 左右叶弦线错�?
-                    // 0.10×chord=侧影厚度�?��形成
-                    // #R9n61s: 下反0.28�?.15+螺距�?��0.06�?.03 �?侧�?渲染实锤尾�?
-                    // "多根碎蓝丝扫�?(左右�?辐条下反/�?��使侧投影分�?成�?蓝条);
-                    // 真海豚侧影尾�?紧凑单片�?��, 收敛下反/�?��=侧影实心
                     out[2] = -(spanS * spanS) * xr * 0.15f * g
                            + spanS * chordMix * 0.01f * (1.0f - g)
                            + rootThick * (0.5f - g * g * g * 0.55f);
@@ -2431,60 +2391,50 @@ ParticleMesh generateFishMesh(int variant) {
             }
     }
 
-    // �?�? 眼睛: 方平面片+alpha-test圆眼贴图 ×2 (#R9n61z 风主钦定) �?�?
-    // 旧网格凸起小球实锤缺�? va=0平�?"�?��脑�?的黑�?(半球外露黑盘�?��)�?
-    // �? 单张方quad贴在头侧体表, UV tag6, FS采样TEX_FISH_EYE槽位(166)
-    // alpha-test圆�?丢弃 �?真鱼�?体表圆盘无凸�?
-    {
-        float tE = p.eyeT;
-        float yE = p.len * (1.0f - tE);
-        // #R9n59d: 眼位系数0.40 �?真鱼眼在头侧�?���?0%高度
-        float hE = skBackZ(tE) * 0.40f, wE2 = skHalfW(tE) * 2.0f;
-        float rE = p.eyeR * p.len;
-        float hs = rE * 1.05f;                     // 面片半边�?眼贴图�?�?.44�?
-        for (int sideK = 0; sideK < 2; sideK++) {
-            float sx = (sideK == 0) ? 1.0f : -1.0f;
-            float xq, yq0 = yE, zq0;
-            if (p.flatBody > 0.5f) {               // �? 背面�?(面片法线+Z)
-                xq = sx * wE2 * 0.30f; zq0 = hE * 0.55f;
-                uint16_t qB = (uint16_t)m.vertices.size();
-                m.vertices.push_back({xq - hs, yq0, zq0, 6.0f, 0.0f, 0.f, 0.f, 1.f});
-                m.vertices.push_back({xq + hs, yq0, zq0, 6.9f, 0.0f, 0.f, 0.f, 1.f});
-                m.vertices.push_back({xq + hs, yq0, zq0 + hs * 2.0f, 6.9f, 1.0f, 0.f, 0.f, 1.f});
-                m.vertices.push_back({xq - hs, yq0, zq0 + hs * 2.0f, 6.0f, 1.0f, 0.f, 0.f, 1.f});
-                pushTri(qB, qB + 1, qB + 2);
-                pushTri(qB, qB + 2, qB + 3);
-            } else {                               // 常�?: 侧眼 (面片法线±X)
-                xq = sx * (wE2 * 1.12f) * 1.2f;  // #R9n63: ×3(0.177)→×1.2 — ×3俯视实锤眼球悬浮头外0.124(4倍眼半径)=#8202脱节复发, ×1.4实锤黑球戳出头部轮廓(窄头halfW<眼偏移); ×1.2凸出≈1/4眼径=真眼球微凸。z-test胜出由VS视图空间深度偏置+0.010保证(vs R9n63)
-                zq0 = 0.0f;  // #R9n62: 眼高度体高中轴(旧偏背)
-                uint16_t qB = (uint16_t)m.vertices.size();
-                m.vertices.push_back({xq, yq0 - hs, zq0 - hs, 6.0f, 0.0f, sx, 0.f, 0.f});
-                m.vertices.push_back({xq, yq0 + hs, zq0 - hs, 6.9f, 0.0f, sx, 0.f, 0.f});
-                m.vertices.push_back({xq, yq0 + hs, zq0 + hs, 6.9f, 1.0f, sx, 0.f, 0.f});
-                m.vertices.push_back({xq, yq0 - hs, zq0 + hs, 6.0f, 1.0f, sx, 0.f, 0.f});
-                if (sx > 0) { pushTri(qB, qB + 1, qB + 2); pushTri(qB, qB + 2, qB + 3); }
-                else        { pushTri(qB, qB + 2, qB + 1); pushTri(qB, qB + 3, qB + 2); }
-            }
-        }
-    }
+    // ═══ 眼睛mesh quad已删除(#R9n65 风主#8233钦定: 程序化贴图画眼) ═══
+    // 旧mesh眼球历经60+轮修复(凸起小球→贴片quad→X外移×3悬浮→×1.2→×1.05镀铬球
+    // →远侧剔除v2+深度偏置), 特写下仍是"色块球"。贴图眼天然优势: u=体长与eyeT
+    // 同参照系/v=截面角双侧镜像→近侧可见远侧自然遮挡/正面双眼=轮廓缘, 零凸出
+    // 零z-fight零剔除非零成本。眼绘制: generateFishSkinVariant kEyeU/kEyeR表
     m.textureIndex = 0;
 
-    // �?�? 面积加权�?���?(鳍板/体面统一) �?�?
-    for (auto& v : m.vertices) { v.nx = v.ny = v.nz = 0.f; }
-    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
-        auto& a = m.vertices[m.indices[t]];
-        auto& b = m.vertices[m.indices[t+1]];
-        auto& c = m.vertices[m.indices[t+2]];
-        float e1x=b.x-a.x, e1y=b.y-a.y, e1z=b.z-a.z;
-        float e2x=c.x-a.x, e2y=c.y-a.y, e2z=c.z-a.z;
-        float nx=e1y*e2z-e1z*e2y, ny=e1z*e2x-e1x*e2z, nz=e1x*e2y-e1y*e2x;
-        a.nx+=nx; a.ny+=ny; a.nz+=nz;
-        b.nx+=nx; b.ny+=ny; b.nz+=nz;
-        c.nx+=nx; c.ny+=ny; c.nz+=nz;
-    }
-    for (auto& v : m.vertices) {
-        float len2 = sqrtf(v.nx*v.nx + v.ny*v.ny + v.nz*v.nz);
-        if (len2 > 1e-6f) { v.nx/=len2; v.ny/=len2; v.nz/=len2; }
+    // #R9n64c: 位置焊接法线 — addQuad重复顶点(不共享index), 旧按index累积=
+    // 每quad平面着色 → 特写斜射光下面片棱线暴露(背脊暗线/体侧横纹实锤)。
+    // 按量化位置(1e-4, 48bit无碰撞打包)焊接累积法线, 共享角点连续=平滑着色;
+    // 顶点/索引数不变(只影响法线), 拓扑守恒
+    {
+        std::unordered_map<int64_t, uint32_t> weldMap;
+        weldMap.reserve(m.vertices.size() * 2);
+        std::vector<uint32_t> weldId(m.vertices.size());
+        for (uint32_t vi = 0; vi < (uint32_t)m.vertices.size(); vi++) {
+            auto& v = m.vertices[vi];
+            int64_t qx = (int64_t)lroundf(v.x * 10000.0f);
+            int64_t qy = (int64_t)lroundf(v.y * 10000.0f);
+            int64_t qz = (int64_t)lroundf(v.z * 10000.0f);
+            int64_t key = ((qx + 32768) & 0xFFFF)
+                        | (((qy + 32768) & 0xFFFF) << 16)
+                        | (((qz + 32768) & 0xFFFF) << 32);
+            auto it = weldMap.find(key);
+            if (it == weldMap.end()) { weldMap.emplace(key, vi); weldId[vi] = vi; }
+            else weldId[vi] = it->second;
+        }
+        for (auto& v : m.vertices) { v.nx = v.ny = v.nz = 0.f; }
+        for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+            uint32_t ia = weldId[m.indices[t]], ib = weldId[m.indices[t+1]], ic = weldId[m.indices[t+2]];
+            auto& pa = m.vertices[m.indices[t]];
+            auto& pb = m.vertices[m.indices[t+1]];
+            auto& pc = m.vertices[m.indices[t+2]];
+            float e1x=pb.x-pa.x, e1y=pb.y-pa.y, e1z=pb.z-pa.z;
+            float e2x=pc.x-pa.x, e2y=pc.y-pa.y, e2z=pc.z-pa.z;
+            float nx=e1y*e2z-e1z*e2y, ny=e1z*e2x-e1x*e2z, nz=e1x*e2y-e1y*e2x;
+            m.vertices[ia].nx+=nx; m.vertices[ia].ny+=ny; m.vertices[ia].nz+=nz;
+            m.vertices[ib].nx+=nx; m.vertices[ib].ny+=ny; m.vertices[ib].nz+=nz;
+            m.vertices[ic].nx+=nx; m.vertices[ic].ny+=ny; m.vertices[ic].nz+=nz;
+        }
+        for (auto& v : m.vertices) {
+            float len2 = sqrtf(v.nx*v.nx + v.ny*v.ny + v.nz*v.nz);
+            if (len2 > 1e-6f) { v.nx/=len2; v.ny/=len2; v.nz/=len2; }
+        }
     }
 
     // �?�? #1699R9e: 极点重合顶点法线轴向覆盖 (头部�?��状条纹根�? �?�?
@@ -2546,7 +2496,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 155; // v155: #R9n63 鲑skBack头段等差直线重排凹形快升(背缘直线入吻=纸筒头根因) + headBlunt0.45→0.20
+static const uint32_t MESH_CACHE_VERSION = 163; // v163: #R9n65 鲸豚尾叶双叶翼收敛(yRootE0.06+弦0.13len=参考图比例) + 竖尾鱼扇面lambda回滚原值(0.55弦=验收形态)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
