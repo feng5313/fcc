@@ -3741,22 +3741,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       }
     }
     std::vector<uint8_t> segMark((size_t)W * H, 0);
-    {
-      int bcnt = 0, ccnt = 0, pb = 0, pc = 0;
-      for (int y = 225; y < 280; y++)
-        for (int x = 370; x < 450; x++) {
-          size_t i = (size_t)y * W + x;
-          if (bmap[i]) {
-            bcnt++;
-            if (!covered[i])
-              pb++;
-          }
-          if (covered[i])
-            ccnt++;
-        }
-      fprintf(stderr, "[8d2] bmap=%d covered=%d pect_bmap=%d pect_uncovered=%d\n",
-              bcnt, ccnt, pb, pc);
-    }
     std::vector<std::vector<int>> segs;
     for (int y = 0; y < H; y++)
       for (int x = 0; x < W; x++) {
@@ -3874,22 +3858,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     std::sort(insList.begin(), insList.end(),
               [](const Ins &a, const Ins &b) { return a.at > b.at; });
-    fprintf(stderr, "[8d] segs=%zu insList=%zu", segs.size(), insList.size());
-    for (auto &seg : segs) {
-      int mnx = W, mny = H, mxx = 0, myy = 0;
-      for (int c : seg) {
-        int xx = c % W, yy = c / W;
-        mnx = std::min(mnx, xx);
-        mxx = std::max(mxx, xx);
-        mny = std::min(mny, yy);
-        myy = std::max(myy, yy);
-      }
-      fprintf(stderr, " seg[%d..%d,%d..%d]n%d", mnx, mxx, mny, myy,
-              (int)seg.size());
-    }
-    for (auto &ins : insList)
-      fprintf(stderr, " at=%d pts=%zu", ins.at, ins.pts.size());
-    fprintf(stderr, "\n");
     for (auto &ins : insList) {
       fitted.insert(fitted.begin() + ins.at, ins.pts.begin(), ins.pts.end());
       n = (int)fitted.size();
