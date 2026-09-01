@@ -2748,7 +2748,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     float a=tc.a*vColor.a*endFade*atmosW;
     // 鳍尖渐隐(#R9n69恢复): 薄膜鳍透感 — 白色系鳍"纸片感"根治, 深色鳍无副作用
-    if(!isBodyU){ a*=(1.0-0.22*clamp(vUV.y,0.0,1.0))*0.97; }
+    // R9n100m27: 鲸尾鳍透明感修复 — 玻璃暗蓝尾=渐隐0.22对深色鳍过强, 鲸降到0.06
+    if(!isBodyU){ a*=(1.0-((fsv==6)?0.06f:0.22f)*clamp(vUV.y,0.0,1.0))*0.97; }
     if(a<0.005)discard;
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
     // #R9n69: 群鱼半透明0.86暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹实锤验证
