@@ -2157,7 +2157,19 @@ static void handleScreenshotInput() {
                 g_ctx.isDrawingCurve = false;
                 if (g_ctx.curveDrawPoints.size() >= 8) {
                     int numAnchors = g_config.bezierControlPoints;
-                    auto anchors = fitAnchors(g_ctx.curveDrawPoints, numAnchors);
+                    // #8262 (风主指令): 复杂曲线(曲率拐点>3)精确拟合 —
+                    // 不限控制点数(≤256), 精确匹配+最少控制点; 截图屏幕
+                    // 空间即像素空间(无旋转/无归一化), 直接复用共享拟合
+                    std::vector<ImVec2> anchors;
+                    if (curveInflectionCount(g_ctx.curveDrawPoints) >
+                        kFreehandInflectionComplex) {
+                        anchors = fitFreehandAnchorsPrecise(
+                            g_ctx.curveDrawPoints,
+                            2.0f * kFreehandPrecisionDefault);
+                    }
+                    // 简单曲线(拐点≤3)/拟合失败: 原逻辑
+                    if (anchors.empty())
+                        anchors = fitAnchors(g_ctx.curveDrawPoints, numAnchors);
                     if (anchors.size() >= 3) {
                         pushCurveUndo();
                         ShotCurve sc;

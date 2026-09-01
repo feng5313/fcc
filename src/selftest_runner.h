@@ -34,6 +34,11 @@ int contourFitSelftestMain(const std::string& workDir);
 // 返回失败数 (0=全通过)
 int curveBoolSelftestMain(const std::string& workDir);
 
+// 手绘复杂曲线精确拟合自测 (#8262): 拐点计数/精确匹配偏差/尖角4锚结构/
+// 乱线≤256收敛/addCurveFromFreehand分支集成
+// 返回失败数 (0=全通过)
+int curveFitSelftestMain(const std::string& workDir);
+
 // 水面mask排除其他线框自测 (#1717/#8125): 正片并集/挖除/反相挖孔/签名失效
 // 纯CPU (复用 collectSlotPolys/rasterizePolys, 跳过DX11纹理); 实现位于
 // fx_curve_mask.cpp (FCC_USE_DX11 保护) — 仅 DX11 构建可调用

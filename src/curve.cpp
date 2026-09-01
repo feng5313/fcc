@@ -583,10 +583,33 @@ void OverlayState::setCurrentImage(const std::string &path) {
 }
 
 bool OverlayState::addCurveFromFreehand(
-    const std::vector<ImVec2> &normalizedPoints, int numAnchors) {
+    const std::vector<ImVec2> &normalizedPoints, int numAnchors, float dispW,
+    float dispH, float precisionPx) {
   if (normalizedPoints.size() < 3)
     return false;
-  std::vector<ImVec2> anchors = fitAnchors(normalizedPoints, numAnchors);
+  std::vector<ImVec2> anchors;
+  // #8262 (wind directive): 复杂曲线(曲率拐点>3)精确拟合分支 — 在图像像素
+  // 空间(等距度量)做复杂度分析与拟合, 免疫非等比显示缩放造成的曲率失真。
+  // 不限制控制点数量(硬上限 kWireframeMaxAnchors), 精确匹配+最少控制点。
+  if (dispW > 0.0f && dispH > 0.0f) {
+    std::vector<ImVec2> pathPx;
+    pathPx.reserve(normalizedPoints.size());
+    for (const auto &p : normalizedPoints)
+      pathPx.push_back({p.x * dispW, p.y * dispH});
+    if (curveInflectionCount(pathPx) > kFreehandInflectionComplex) {
+      // eps = 2×渲染偏差目标: CR插值偏差≈相邻锚点弦高的1/4, 2×弦高预算
+      // 保证渲染偏差≈precisionPx (#1741 同源补偿系数)
+      anchors = fitFreehandAnchorsPrecise(
+          pathPx, 2.0f * std::max(precisionPx, 0.1f));
+      for (auto &a : anchors) {
+        a.x /= dispW;
+        a.y /= dispH;
+      }
+    }
+  }
+  // 简单曲线(拐点≤3)/未知显示尺寸/精确拟合失败: 原逻辑 numAnchors 均匀采样
+  if (anchors.empty())
+    anchors = fitAnchors(normalizedPoints, numAnchors);
   if (anchors.size() >= 3) {
     pushUndo();
     currentCurves().push_back(makeBezierCurve(std::move(anchors)));
@@ -2184,6 +2207,155 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path,
     ImVec2 p(path[lo].x + t * (path[nextIdx].x - path[lo].x),
              path[lo].y + t * (path[nextIdx].y - path[lo].y));
     anchors.push_back(p);
+  }
+  return anchors;
+}
+
+// ============================================================================
+// #8262 (风主指令): 手绘复杂曲线精确拟合 — 拐点计数 + 最少控制点贝塞尔拟合
+// ============================================================================
+
+int curveInflectionCount(const std::vector<ImVec2> &pathPx) {
+  if (pathPx.size() < 8)
+    return 0;
+  // 1. 64点闭环弧长均匀重采样 — 消除鼠标抖动与采样间距不均
+  std::vector<ImVec2> rs = fitAnchors(pathPx, 64);
+  int n = (int)rs.size();
+  if (n < 8)
+    return 0;
+  // 2. 逐点有符号转角(闭环) — 正=一侧弯, 负=另一侧弯(凹凸性)
+  std::vector<float> ang((size_t)n, 0.0f);
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &prev = rs[(i - 1 + n) % n];
+    const ImVec2 &cur = rs[i];
+    const ImVec2 &next = rs[(i + 1) % n];
+    float d1x = cur.x - prev.x, d1y = cur.y - prev.y;
+    float d2x = next.x - cur.x, d2y = next.y - cur.y;
+    float l1 = std::sqrt(d1x * d1x + d1y * d1y);
+    float l2 = std::sqrt(d2x * d2x + d2y * d2y);
+    if (l1 < 1e-9f || l2 < 1e-9f)
+      continue;
+    float cross = d1x * d2y - d1y * d2x;
+    float dot = d1x * d2x + d1y * d2y;
+    ang[(size_t)i] = atan2f(cross, dot); // (-pi, pi]
+  }
+  // 3. 噪声门限(1.5°): 平直段/抖动置0, 统计剩余角度序列的符号翻转次数
+  const float kNoiseRad = 1.5f * 3.14159265358979f / 180.0f;
+  int infl = 0;
+  int lastSign = 0; // -1/0/+1
+  for (int i = 0; i < n; i++) {
+    int s = ang[(size_t)i] > kNoiseRad ? 1 : (ang[(size_t)i] < -kNoiseRad ? -1 : 0);
+    if (s == 0)
+      continue;
+    if (lastSign != 0 && s != lastSign)
+      infl++;
+    lastSign = s;
+  }
+  return infl;
+}
+
+std::vector<ImVec2>
+fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
+                          int maxAnchors) {
+  int n = (int)pathPx.size();
+  if (n < 3 || epsPx <= 0.0f || maxAnchors < 3)
+    return {};
+  // 包围盒4极值点中最远点对 → 分割闭合环为两条开放链分别RDP
+  // (开放RDP强制保留链端点; 任意闭合环必须拆链才能保证最少+精确, 同#1741)
+  int aMinX = 0, aMaxX = 0, aMinY = 0, aMaxY = 0;
+  float minX = pathPx[0].x, maxX = minX, minY = pathPx[0].y, maxY = minY;
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &p = pathPx[(size_t)i];
+    if (p.x < minX) { minX = p.x; aMinX = i; }
+    if (p.x > maxX) { maxX = p.x; aMaxX = i; }
+    if (p.y < minY) { minY = p.y; aMinY = i; }
+    if (p.y > maxY) { maxY = p.y; aMaxY = i; }
+  }
+  const int cand[4] = {aMinX, aMaxX, aMinY, aMaxY};
+  int i0 = aMinX, i1 = aMaxX;
+  float bestD2 = -1.0f;
+  for (int pp = 0; pp < 4; pp++)
+    for (int qq = pp + 1; qq < 4; qq++) {
+      float dx = pathPx[(size_t)cand[pp]].x - pathPx[(size_t)cand[qq]].x;
+      float dy = pathPx[(size_t)cand[pp]].y - pathPx[(size_t)cand[qq]].y;
+      float d2 = dx * dx + dy * dy;
+      if (d2 > bestD2) {
+        bestD2 = d2;
+        i0 = cand[pp];
+        i1 = cand[qq];
+      }
+    }
+  std::vector<ImVec2> segA, segB;
+  segA.reserve((size_t)n);
+  segB.reserve((size_t)n);
+  for (int i = i0;; i = (i + 1) % n) {
+    segA.push_back(pathPx[(size_t)i]);
+    if (i == i1)
+      break;
+  }
+  for (int i = i1;; i = (i + 1) % n) {
+    segB.push_back(pathPx[(size_t)i]);
+    if (i == i0)
+      break;
+  }
+  auto collectAnchors = [&](float eps) -> std::vector<ImVec2> {
+    std::vector<bool> kA, kB;
+    if (!curveRdpSimplify(segA, eps, kA))
+      kA.assign(segA.size(), true);
+    if (!curveRdpSimplify(segB, eps, kB))
+      kB.assign(segB.size(), true);
+    std::vector<ImVec2> anchors;
+    anchors.reserve(kA.size() + kB.size());
+    // 合并: 段A(去尾) + 段B(去尾) → 闭合锚点环
+    for (size_t i = 0; i + 1 < segA.size(); i++)
+      if (kA[i])
+        anchors.push_back(segA[i]);
+    for (size_t i = 0; i + 1 < segB.size(); i++)
+      if (kB[i])
+        anchors.push_back(segB[i]);
+    return anchors;
+  };
+  float eps = epsPx;
+  std::vector<ImVec2> anchors = collectAnchors(eps);
+  // 硬上限(#8262: ≤256): eps×1.35 迭代重简化直至达标 — RDP eps 单调递增
+  // 保证收敛, 精度逐级让位于控制点预算 (#1743 同源方案)
+  while ((int)anchors.size() > maxAnchors) {
+    eps *= 1.35f;
+    anchors = collectAnchors(eps);
+  }
+  // 相邻重复点去除(<1px) — 禁止无意义重复控制点
+  {
+    std::vector<ImVec2> dedup;
+    dedup.reserve(anchors.size());
+    for (auto &p : anchors) {
+      if (!dedup.empty()) {
+        float dx = p.x - dedup.back().x, dy = p.y - dedup.back().y;
+        if (dx * dx + dy * dy < 1.0f)
+          continue; // <1px 视为重复
+      }
+      dedup.push_back(p);
+    }
+    while (dedup.size() >= 2) {
+      float dx = dedup.front().x - dedup.back().x;
+      float dy = dedup.front().y - dedup.back().y;
+      if (dx * dx + dy * dy < 1.0f)
+        dedup.pop_back(); // 首尾相邻重复
+      else
+        break;
+    }
+    anchors = std::move(dedup);
+  }
+  if ((int)anchors.size() < 3)
+    return {};
+  // CR拐角结构化(贝塞尔特性精确表达): 尖角(转角≥60°且两邻边≥6px)→
+  // [入,角,角,出] 4锚结构, centripetal CR 下直边/尖角零偏差; 平缓点保留
+  // 单点; 直边零中间点(4共线CR点严格保直) → 控制点无冗余。
+  // maxExpand 预算 = 上限-当前, 预算内全部尖角结构化(结构化角数≤budget/3,
+  // 数学保证输出≤maxAnchors)。
+  {
+    int budget = maxAnchors - (int)anchors.size();
+    int maxExpand = budget > 0 ? budget / 3 : 0;
+    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand);
   }
   return anchors;
 }

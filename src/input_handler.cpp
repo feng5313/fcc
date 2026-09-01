@@ -2109,13 +2109,18 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
       // 精度值越小→控制点越多, 值越大→控制点越少
       // 映射: numAnchors = 16 / precision, 范围 [4, 24]
       int numAnchors = g_config.bezierControlPoints;
+      // #8262 (风主指令): 复杂曲线(拐点>3)精确拟合的渲染偏差目标(像素) —
+      // 编辑器=曲线精度滑条值(0.1~3.0px), 非编辑器=2px 精确匹配默认
+      float freehandPrecisionPx = kFreehandPrecisionDefault;
       if (editor::isEditorActive()) {
         float prec = editor::editorCtx().curve.precision;
         numAnchors = (int)std::lround(16.0f / prec);
         numAnchors = std::clamp(numAnchors, 4, 24);
+        freehandPrecisionPx = std::clamp(prec, 0.1f, 3.0f);
       }
-      // 自由手绘曲线: 低精度时必须精确匹配实际画线轨迹
-      // 锚点上限放宽到轨迹点数(仍设192安全上限避免极端复杂)
+      // 自由手绘曲线: 编辑器低精度时简单曲线也要精确匹配实际画线轨迹,
+      // 锚点上限放宽到轨迹点数; 复杂曲线(拐点>3)在 addCurveFromFreehand
+      // 内部走精确拟合分支(不限控制点数, ≤256, #8262), 不受此数约束
       int freehandAnchors = numAnchors;
       if (editor::isEditorActive()) {
         float prec = editor::editorCtx().curve.precision;
@@ -2162,7 +2167,9 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
           }
         }
       } else {
-        if (g_overlay.addCurveFromFreehand(normPoints, freehandAnchors))
+        // #8262: 传入显示尺寸+精度目标 — 复杂曲线(拐点>3)自动切换精确拟合
+        if (g_overlay.addCurveFromFreehand(normPoints, freehandAnchors,
+                                           dispW, dispH, freehandPrecisionPx))
           v.showToast(_("已添加曲线"));
       }
       }
