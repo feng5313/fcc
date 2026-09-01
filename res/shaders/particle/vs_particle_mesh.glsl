@@ -148,6 +148,10 @@ if(type==14u)return vec3(0.22,0.42,0.58);
 }
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
+// #1748R6: Rodrigues 绕轴旋转 (鸟视角立体化: 绕自身头轴roll, 头方向不变)
+vec3 rotAxis(vec3 v, vec3 ax, float c, float s){
+    return v*c + cross(ax,v)*s + ax*dot(ax,v)*(1.0-c);
+}
 void main(){
 // #1667: per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
 vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0);
@@ -1171,6 +1175,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rn = headM * rn;
         rtan = headM * rtan;
         rbit = headM * rbit;
+        // === #1748R6 视角立体化: 绕自身头轴 roll γ(α) ===
+        // R3 headM 精确抵消 camPitch → 鸟恒为贴图(背朝观众), 视角滑条被架空(风主实测)。
+        // γ 让翅膀/身体绕头轴立体倾斜(侧视感), 而绕自身轴旋转不改头方向 →
+        // 头≡速度恒等保持, 滑条恢复作用: 俯视(α=+90°)γ=0贴图俯瞰,
+        // 平视(α=0)γ≈36°翅膀向观察者竖起, 仰视(α=−90°)γ≈72°(看到腹侧)。
+        float gam = (1.5707963 - camPitchAng) * 0.4;
+        if(abs(gam) > 0.001){
+            vec3 hAx = normalize(headM * vec3(0.0, 0.0, -1.0));  // 贴图后头轴(旋转不变轴)
+            float cg = cos(gam), sg = sin(gam);
+            rp = rotAxis(rp, hAx, cg, sg);
+            rn = rotAxis(rn, hAx, cg, sg);
+            rtan = rotAxis(rtan, hAx, cg, sg);
+            rbit = rotAxis(rbit, hAx, cg, sg);
+        }
     }
 
     // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===
