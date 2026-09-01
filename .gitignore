@@ -92,3 +92,4 @@ VERSION
 # Stray files
 output9.txt
 .fcc_cache/ 
+fcc.json 
