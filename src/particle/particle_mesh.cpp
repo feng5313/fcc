@@ -1942,15 +1942,17 @@ ParticleMesh generateFishMesh(int variant) {
                 // LE: P0=(0.12,-0.25)span尾柄前侧根 P1=(0.62,-0.15)span外凸控制 P2=(1.0,+0.22)span叶尖
                 //     (相对连线中点(0.56,-0.015), 实际w0.5点(0.59,-0.08)偏头侧=前缘朝游向凸✓)
                 float leX = sgn * ((wm * wm * 0.12f) + (2.0f * wm * w * 0.62f) + (w * w)) * span;
-                float leY = yPole + ((wm * wm * -0.25f) + (2.0f * wm * w * -0.15f) + (w * w * 0.22f)) * span;
-                // TE: P0=(0,+0.45)span凹口 P1=(0.28,+0.18)span凹弧控制 P2=(1.0,+0.22)span叶尖
+                // R9n99h: 叶尖LE y +0.22→+0.18(与TE尖+0.26分离成短圆缘)
+                // TE: P0=(0,+0.45)span凹口 P1=(0.28,+0.18)span凹弧控制 P2=(1.0,+0.26)span叶尖
                 //     (实际w0.5点(0.39,0.27)在连线(0.5,0.335)头侧=后缘凹弧✓; 凹口深0.45span≈叶展22%)
+                //     R9n99h: LE尖+0.22/TE尖+0.26分离=叶尖短圆缘(旧同点收敛=蛾翅尖细)
                 float teX = sgn * ((2.0f * wm * w * 0.28f) + (w * w)) * span;
-                float teY = yPole + ((wm * wm * 0.45f) + (2.0f * wm * w * 0.18f) + (w * w * 0.22f)) * span;
+                float teY = yPole + ((wm * wm * 0.45f) + (2.0f * wm * w * 0.18f) + (w * w * 0.26f)) * span;
+                float leY2 = yPole + ((wm * wm * -0.25f) + (2.0f * wm * w * -0.15f) + (w * w * 0.18f)) * span;
                 // 叶面攻角: 叶尖下垂0.06span(R9n99d: 0.12仍致俯视叶尖皱缩, 真尾叶近水平);
                 // 整叶基线下俯0.030span=游动下拍相(侧视尾叶与尾柄重叠可见)
                 float dropZ = 0.06f * span * w;
-                tipLE[s] = V3{ leX, leY, zPole - 0.030f * span - dropZ };
+                tipLE[s] = V3{ leX, leY2, zPole - 0.030f * span - dropZ };
                 tipTE[s] = V3{ teX, teY, zPole - 0.030f * span - dropZ - 0.04f * span * wm };
                 T = tipTE[s];
             } else {
@@ -1971,7 +1973,7 @@ ParticleMesh generateFishMesh(int variant) {
         // 竖叉尾窄弦(kRad0.17)/月牙尾宽攻角面(kRad0.30 弦向朝尾后+腹下)
         float vdir_y, vdir_z, kRad;
         if (F.tMode == 1) { vdir_y = 0.78f; vdir_z = -0.63f; kRad = 0.34f; }  // R9n81: 月牙叶弦0.30→0.34(0.42实锤叶面折叠碎片团=尖行偏移跳变)
-        else              { vdir_y = 0.35f; vdir_z = -0.94f; kRad = 0.24f; }  // R9n99g: 竖叉弦0.17→0.24(真鲨尾叶宽≈30%叶长, 旧0.17细刺尾14:54图)
+        else              { vdir_y = 0.35f; vdir_z = -0.94f; kRad = 0.28f; }  // R9n99h: 竖叉弦0.24→0.28(真鲨尾叶宽30%叶长)
         // R9n99: 统一5行 — r1=颈行(t0.995贴体表面)回归! R9n87改4行时necks算而
         // 未用=尾柄锥-鳍面楔形缺口重新暴露=俯视断开间隙+侧视碎片(#8255复发实锤)
         // r0根(埋锚t0.97)/r1颈(t0.995贴体)/月牙: LE中带TE 双轮廓贝塞尔;
@@ -2094,14 +2096,12 @@ ParticleMesh generateFishMesh(int variant) {
             if (F.pLen <= 0.001f) { tips[i] = roots[i]; continue; }   // 退化=零面积
             V3 R = bodyPt(F.pT + 0.007f * (float)i, sgn * 1.72f, 0.0f);
             tips[i].x = R.x + sgn * F.pOut * len * (0.35f + 0.65f * sinf(fc * 1.35f));  // R9n86: 外展沿列弧形渐变=叶缘弯钩
-            // R9n82: 生成系+y=尾向 — 旧减号=鳍尖朝头=前掠(俯视胸鳍"从头部前伸"
-            // #8257观感真因之一); 真鱼胸鳍向后下方掠 → +y后掠
-            // R9n99e: 鲸豚(tMode1)后掠0.30+上翘渐增=俯视叶面朝上受光(铁丝根治)
-            // R9n99g: 鱼类(tMode0)恢复旧0.85后掠+旧上翘0.35(侧视翼blade长度保持,
-            //         99e全物种0.30实锤鲨胸鳍缩成小突起14:51图)
-            float pSwp = (F.tMode == 1) ? 0.30f : 0.85f;
-            tips[i].y = R.y + 0.006f * (float)i * len + F.pLen * len * pSwp * (0.55f + 0.45f * fc);
-            tips[i].z = (F.tMode == 1) ? (R.z + F.pDrop * len * (0.40f + 0.30f * fc))
+            // R9n99h: 鲸豚上翘恒0.15平展(内侧半叶背光发黑融入背景根治)
+            // R9n99h3: 叶尖弧展(-0.15前缘→+1.0后缘)×pLen=鳍平面形(根窄中宽尖圆,
+            //         旧0.30×(0.55+0.45fc)叶尖弧仅4px=前指细角15:02图根治)
+            float pSwp = (F.tMode == 1) ? 1.00f : 0.85f;
+            tips[i].y = R.y + 0.006f * (float)i * len + F.pLen * len * pSwp * (-0.15f + fc);
+            tips[i].z = (F.tMode == 1) ? (R.z + F.pDrop * len * 0.15f)
                                        : (R.z + F.pDrop * len * 0.35f);
         }
         finGrid(6, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f);
@@ -2250,7 +2250,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 244; // v244: #R9n99g2 竖叉尾弦kRad0.17→0.24(尾叶加宽=真鲨尾叶宽比)
+static const uint32_t MESH_CACHE_VERSION = 247; // v247: #R9n99h3 胸鳍平面形(叶尖弧-0.15→+1.0×pLen=根窄中宽尖圆, 前指细角根治)
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
