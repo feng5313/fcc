@@ -1497,7 +1497,10 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateFishSkinVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 128;
+    // R9n100m4: 128→256 鱼皮肤高清(atlas扩容工程)。全函数uv归一化, 特征频率/眼块
+    // (dpx/dpy/rPx均×sz)自动缩放; 唯一需适配=头端接缝修补列数(按sz/32缩放)。
+    // 鱼可渲染700px+, 128px皮在特写下糊化=着色工程主瓶颈(实测定案)。
+    const int sz = 256;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 37);
     PerlinNoise2D perlin2(seed + variant * 37 + 71);
@@ -1700,7 +1703,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                         float pl = sstep(0.03f, 0.06f, u) * (1.0f - sstep(0.26f, 0.32f, u))
                                  * sstep(0.54f, 0.60f, vb) * (1.0f - sstep(0.90f, 0.96f, vb));
                         float pleat = 0.5f + 0.5f * sinf(vb * 62.0f);
-                        float pk2 = pl * pleat * 0.10f;
+                        float pk2 = pl * pleat * 0.22f;   // R9n100m7d: 0.16→0.22(灯光冲淡后侧视可见)
                         R *= (1.0f - pk2); G *= (1.0f - pk2); B *= (1.0f - pk2);
                     }
                 }
@@ -1752,11 +1755,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             p4[3] = 255;
         }
     }
-    // 头端接缝修补(u=0-3列复制u=5列)
+    // 头端接缝修补(前seamW列复制seamW+1列) — R9n100m4: 4列→sz/32列(128→4/256→8, 等比)
+    const int seamW = sz / 32;
     for (int y2 = 0; y2 < sz; y2++)
-        for (int x2 = 0; x2 < 4; x2++) {
+        for (int x2 = 0; x2 < seamW; x2++) {
             uint8_t* dst = &t.data[(y2 * sz + x2) * 4];
-            const uint8_t* src = &t.data[(y2 * sz + 5) * 4];
+            const uint8_t* src = &t.data[(y2 * sz + (seamW + 1)) * 4];
             dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
         }
     return t;
