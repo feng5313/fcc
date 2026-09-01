@@ -2157,6 +2157,9 @@ ParticleMesh generateFishMesh(int variant) {
             // 深色梯形=鳍叶越背线); 真鲸鳍肢位于体侧下方向后下垂 → 负z方向
             tips[i].z = (F.tMode == 1) ? (R.z - F.pDrop * len * 0.50f)
                                        : (R.z + F.pDrop * len * 0.35f);
+            // R9n100m23: 鲸鳍面camber — tips行中展下拱(弓度3%len)打破平贴片
+            // (ruled surface均匀色=平行四边形贴纸观感根因, 弯面产生连续光影渐变)
+            if (variant == 6) tips[i].z -= 0.030f * len * sinf(fc * PI);
         }
         finGrid(PC, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f, true);
     }
