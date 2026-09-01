@@ -4414,19 +4414,19 @@ int main(int argc, char **argv) {
                 {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
                 {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 1.4f},
                 {"fish_fsv6_whale",   6, 13.0f, 150, 35, 1.4f},
-                // 0.05正俯视版 (R9n77: lp35→70俯视背脊/盘背受光) — 屏显全长=
+                // 0.05正俯视版 (R9n84: lp70→88近顶光均匀受光) — 屏显全长=
                 // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
-                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 70, 1.4f, 0.05f},
-                {"fish_fsv1_koi_top",     1, 95.0f, 150, 70, 1.4f, 0.05f},
-                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 70, 1.4f, 0.05f},
-                {"fish_fsv3_shark_top",   3, 42.0f, 150, 70, 1.4f, 0.05f},
-                {"fish_fsv4_ray_top",     4, 55.0f, 150, 70, 1.4f, 0.05f},
-                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 70, 1.4f, 0.05f},
-                {"fish_fsv6_whale_top",   6, 13.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 88, 1.4f, 0.05f},
+                {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 1.4f, 0.05f},
+                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 1.4f, 0.05f},
+                {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 1.4f, 0.05f},
+                {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 1.4f, 0.05f},
+                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 1.4f, 0.05f},
+                {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 1.4f, 0.05f},
                 // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):
                 // ls=0方向光0 + amb=0 → lightGate=0, 任何非0像素=FAIL
                 {"fish_fsv5_dolphin_black", 5, 46.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
-                // R9n79 后视图+实际行波用例(风主#8255/#8257: 后视尾部穿模+俯视头部
+                {"fish_fsv6_whale_black",   6, 13.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
                 // 穿模缺失, 实际场景swayB=0.25行波从未在特写复验) —
                 // roll=180=鱼头朝相机(后视); swayB=0.25=面板默认行波
                 {"fish_fsv5_dolphin_rear", 5, 46.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
