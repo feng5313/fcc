@@ -3,6 +3,8 @@ layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; }
 layout(std430,binding=6) readonly buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
+layout(std430,binding=7) writeonly buffer DbgVertDump { vec4 dbgDump[]; };  // R9n99m15 顶点dump
+uniform int uDbgDumpOn = 0; // R9n99m15: 1=鱼变体3(texIdx65)展开顶点全变换rp回读
 uniform vec2 uScreenSize;
 uniform int uCurrentType;
 uniform float uTime;
@@ -1326,6 +1328,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // 轮廓凸起, 深度差0.0044+0.010=0.0144>0.011恒胜体表。实证0.0088量级即可稳定
     // 赢z-test(k=1.4渲染实锤眼球压体表之上)。
     if(type==6u && muv.x > 5.5 && muv.x < 6.5) rp.z += 0.010;
+    // R9n99m15: 全变换后rp dump (鲨变体3实例0, 全部展开顶点) — 渲染管线真值
+    // m15c自诊断: [5903]=(texIdx,type,777标记) 判定到达/条件分量; [5902]=meshVerts原始d0
+    if(uDbgDumpOn==1 && gl_InstanceID==0){
+        dbgDump[5903] = vec4(texIdxF_early, float(type), 777.0, 1.0);
+        if(type==6u && int(texIdxF_early)==65){
+            dbgDump[gl_VertexID] = vec4(rp, 1.0);
+            dbgDump[2952+gl_VertexID] = vec4(muv, texIdxF_early, 0.0);
+        }
+    }
     // 炫彩蝶展示模式(uInsectDisplayMode=1): mesh质心居中补偿, 正式飞行(0)不受影响
     // (头向上展平姿态下质心偏上偏右, 实测 mesh偏移 +0.28,+1.33)
     if(uInsectDisplayMode > 0.5 && type == 16u){
@@ -1387,7 +1398,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // (旧群鱼0.62系数废除 — 小群成员=小鱼苗1.14已由spScale表达)
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
         float spScale[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
-        float fullLenF[10]=float[10](0.490,0.759,1.088,1.247,0.920,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len
+        float fullLenF[10]=float[10](0.490,0.759,1.088,1.200,1.130,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len; R9n99m17: fsv3=0.90×(1+0.310×1.074)鲨尾回调, fsv4=0.40×2.82鞭尾加长(uLen 1.10+下垂0.22)
         sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
@@ -1501,7 +1512,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
+        // R9n99m6: type6鱼禁用nearFade(0x100折射验收on=0px全黑根因=vNearFade归零,
+        //          fish特写viewZ波动被smoothstep边缘吞掉; 鱼是屏内受控实体无贴脸语义)
         vNearFade = smoothstep(cameraDist * 0.05, cameraDist * 0.15, viewZ);
+        if(type == 6u) vNearFade = 1.0;
         viewZ = max(viewZ, cameraDist * 0.08);  // 防止除零和透视反转
         // 视图空间位置 (供FS dFdx/dFdy计算真实面法线和透视校正)
         vec3 viewPos = vec3(worldPos.x, worldPos.y, viewZ);
@@ -1536,11 +1550,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float hX0 = texture(uRippleHF, clamp(hfC - dUx, clRf, clRf)).r;
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
-                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 0.5;  // 视线向坡度下坡偏折
+                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // R9n99m3: 0.5→1.4 视线向坡度下坡偏折(风主#8259实际场景可见级扭曲)
                         // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
-                        // → 三角形互相穿插撕裂; 0.012UV≈真实水面视位移量级)
+                        // → 三角形互相穿插撕裂; R9n99m3: 0.012→0.035=肉眼可见扭曲量级)
                         float offLen = length(offset);
-                        if(offLen > 0.012) offset *= 0.012 / offLen;
+                        if(offLen > 0.014) offset *= 0.014 / offLen;   // R9n99m10: 0.035→0.014 (w.jpg实测"乱麻面片"=大封顶×4K×windBoost4=390px+波峰两侧相邻顶点反向=三角形翻转撕裂; 0.014=15px安全连续形变)
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
@@ -1548,14 +1562,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
                         offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
                         float offTot = length(offset);
-                        if(offTot > 0.015) offset *= 0.015 / offTot;   // 总偏移封顶 (治撕碎)
+                        if(offTot > 0.019) offset *= 0.019 / offTot;   // R9n99m10: 总封顶0.045→0.019 (防撕碎红线; 同上相邻顶点位移空间连续性)
                         // 折射UV偏移 → FBO px位移: Δpx = offset * perturbance * FBO尺寸
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
-                        // → 内容从源位置q移到显示位置 p = q - offset*pert
-                        // → 鱼顶点(源位置固定)显示位 = 源位 - offset*pert (负号, 跟随背景内容位移)
-                        // R9n82(风主#8259): 扭曲程度由水波风力决定 — windAmp(uRippleC.z
-                        // 0~2滑条)直接放大折射偏移: 风力0=基础perturbance量, 满风力=×2.5扭曲
-                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.75;
+                        // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
+                        // R9n99m10: 0.30保底+1.5系数撤销(乱麻根因=位移过大撕裂; 风力驱动保留
+                        // 满风力×2.6, 封顶0.019红线内空间连续=形变可见且不撕)
+                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.8;
                         screenPos -= offset * uRippleB.y * uScreenSize * windBoost;
                     }
                 }

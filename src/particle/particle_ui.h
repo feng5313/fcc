@@ -336,8 +336,16 @@ public:
     testMouseY_ = y;
     testMouseAttract_ = attract;
   }
+  // #1699R9n100m2: e2e真实鼠标屏蔽 — headless测试环境GetCursorPos返回桌面
+  // 真实光标, 恰在屏幕矩形内时mouseInside=true→uMouse.z=满强度吸引/驱散,
+  // 鼠标力非确定性污染鱼群轨迹e2e(实测vel.z±220px/s原地画圈)。生产恒false。
+  void setTestMouseDisabled(bool off) { testMouseDisabled_ = off; }
   // #1699R9e: 鱼群特写视角注入 (默认-999=不覆盖, 用类型语义视角)
   void setTestViewAngle(float va) { testViewAngle_ = va; }
+  // R9n99m15: VS顶点dump (透传ParticleSystem)
+  void setMeshVertDump(int on) {
+    if (g_particleSystem) g_particleSystem->setMeshVertDump(on);
+  }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
     testVfxE_ = -1.0f;
@@ -353,6 +361,7 @@ public:
     testFlags_ = 0;
     testMouseAttract_ = -999.0f;
     testViewAngle_ = -999.0f;
+    testMouseDisabled_ = false; // #1699R9n100m2
   }
   void setTestSeed(int seed) { testSeed_ = seed; }
   // #7934: 火焰快熄灭态注入 — 覆盖注入粒子寿命比 (0..1, -1=不覆盖)
@@ -488,6 +497,7 @@ private:
   int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
   // #1699R9d: auto-test鼠标注入 (attract=-999哨兵=不覆盖)
   float testMouseX_ = 0.0f, testMouseY_ = 0.0f, testMouseAttract_ = -999.0f;
+  bool testMouseDisabled_ = false; // #1699R9n100m2: e2e真实鼠标屏蔽
   // #1699R9e: auto-test视角注入 (鱼群特写强制0.5平视的旁路; -999=不覆盖)
   float testViewAngle_ = -999.0f;
   // #1699R9n76: auto-test环境光系数注入 (-1=不覆盖; 全黑验证用例)

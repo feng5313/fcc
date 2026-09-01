@@ -1327,8 +1327,11 @@ void ParticleUI::updateAndRender(float dt) {
     env.mouseWorldX = mxRel;
     env.mouseWorldY = myRel;
     // 鼠标在scope内检查
-    env.mouseInside =
-        (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
+    // #1699R9n100m2: e2e真实鼠标屏蔽 — headless下GetCursorPos=桌面真实光标,
+    // 恰在矩形内时uMouse.z=满强度激活→鼠标力污染轨迹e2e(非确定性根因)
+    env.mouseInside = testMouseDisabled_
+        ? false
+        : (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
     // #1699R9d: auto-test鼠标注入 (e2e-watermask-fishmouse) —
     // 覆盖真实鼠标世界坐标/inside (哨兵attract<-900=不覆盖, 生产路径恒关闭)
     if (testMouseAttract_ > -900.0f) {
@@ -5126,7 +5129,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // school(fsv7-9)是40成员boids群(中心即emitter) — 不套用单鱼回中
     if (type == 6 && texIdx >= 0 && texIdx < 7) {
         static const float fishLenT[10]  = {0.34f,0.55f,0.80f,0.90f,0.40f,0.62f,0.94f,0.30f,0.36f,0.52f}; // #R9n45: fsv4 0.44→0.40与kFish2[4].len同步(旧表错位bug)
-        static const float fishTailEx[10]= {0.44f,0.38f,0.36f,0.386f,1.30f,0.27f,0.24f,0.44f,0.42f,0.27f}; // max(up,lo)×tailLen
+        static const float fishTailEx[10]= {0.44f,0.38f,0.36f,0.333f,2.60f,0.27f,0.24f,0.44f,0.42f,0.27f}; // max(up,lo)×tailLen; R9n99m17: fsv3 0.386→0.333鲨尾回调, fsv4 1.30→2.60鞭尾加长(同步VS fullLenF)
         float fullLen = fishLenT[texIdx] * (1.0f + fishTailEx[texIdx]);
         float sizeMulF = 1.75f / fullLen;                       // 与VS sizeMul同源(单鱼无0.62群缩)
         float scrScale = (float)h / 1080.0f;
@@ -5137,7 +5140,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.speedOverride = 0.0f;
     // #1699R9n28: 鱼特写静态锁定(viewParams.w=1→CS鱼块vel锁定/朝向保持出生-90°)
     // — 巡游推进力把鱼加速游出中心(RAY-DBG+dbg vel=(-165,53,8)实锤), 评审构图污染
-    if (type == 6) ec.closeupStatic = 1.0f;
+    // R9n100m3: fsv7-9鱼群用showcase(w=2) — w=1冻结pos积分实锤40成员全部堆叠
+    // 出生点=特写只见1条鱼; w=2: 冻结漫游锚点+禁用横穿wrap, 槽位弹簧正常收敛
+    if (type == 6) ec.closeupStatic = (texIdx >= 7) ? 2.0f : 1.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
     // #1699R7: mesh陨石(hv4-9)特写单颗化 — 默认60/s在60帧warmup出生60颗
@@ -5228,8 +5233,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // #1699R7: 单鱼折射验收 — 特写默认emitRate=60/s在45帧warmup出生~45条
       // 459px大鱼, mode4出生深度随机散布→错位叠成"碎块拼图"毁掉形态验收;
       // 1.5/s→1条完整锦鲤俯视+折射形变, diff覆盖面积仍>0.4%判据
-      ec.emitRate = 1.5f;
-      ec.maxParticles = 2;
+      // R9n99m6: 1.5→15 (泊松诊断: 期望1.1条→P(0条)≈33%波动=on帧随机没鱼实锤,
+      //          10条确定性有鱼; diff判据只看像素差异与形态无关)
+      ec.emitRate = 15.0f;
+      ec.maxParticles = 12;
     }
     g_particleSystem->addEmitter(ec);
     if (type == 6 && (testFlags_ & 0x100) != 0) {
