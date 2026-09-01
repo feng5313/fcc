@@ -1522,8 +1522,8 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
         {0.16f,0.26f,0.28f, 0.62f,0.66f,0.66f, 0.90f,0.92f,0.92f, 0.50f,0.60f, 0.085f,0.42f,0.024f, 0,0.0f, 3, 0.32f,0.0f,0.0f},//2鲑 青背+X斑
         {0.19f,0.22f,0.24f, 0.36f,0.39f,0.41f, 0.88f,0.89f,0.88f, 0.58f,0.35f, 0.090f,0.40f,0.018f, 5,0.172f, 1, 0.06f,0.0f,0.0f},//3大白鲨(背深灰shark1高对比分界)
         {0.34f,0.28f,0.21f, 0.44f,0.38f,0.30f, 0.88f,0.88f,0.86f, 0.50f,0.30f, 0.100f,0.06f,0.015f, 0,0.0f, 0, 0.34f,0.0f,0.0f},//4鳐(R9n78: 背色提亮0.34/0.28/0.21=真鳐深褐灰(旧0.20过暗全黑观感)+珠光斑0.34增强)
-        {0.22f,0.27f,0.32f, 0.42f,0.45f,0.47f, 0.80f,0.82f,0.84f, 0.60f,0.80f, 0.160f,0.36f,0.016f, 0,0.0f, 2, 0.04f,0.0f,0.0f},//5宽吻海豚
-        {0.24f,0.31f,0.39f, 0.42f,0.47f,0.53f, 0.76f,0.79f,0.82f, 0.58f,0.90f, 0.100f,0.42f,0.013f, 0,0.0f, 3, 0.40f,0.0f,0.0f},//6蓝鲸 斑驳(眼低位嘴角后+长嘴线)
+        {0.22f,0.27f,0.32f, 0.42f,0.45f,0.47f, 0.80f,0.82f,0.84f, 0.60f,0.80f, 0.160f,0.36f,0.016f, 0,0.0f, 2, 0.16f,0.0f,0.0f},//5宽吻海豚(R9n81: spotK0.04→0.16皮斑可见化)
+        {0.24f,0.31f,0.39f, 0.42f,0.47f,0.53f, 0.76f,0.79f,0.82f, 0.58f,0.90f, 0.100f,0.42f,0.013f, 0,0.0f, 3, 0.55f,0.0f,0.0f},//6蓝鲸(R9n81: spotK0.40→0.55斑驳强化)
         {0.32f,0.40f,0.47f, 0.58f,0.63f,0.67f, 0.93f,0.95f,0.96f, 0.52f,0.50f, 0.105f,0.44f,0.020f, 0,0.0f, 0, 0.05f,0.0f,0.0f},//7小鱼群
         {0.28f,0.36f,0.42f, 0.60f,0.65f,0.68f, 0.93f,0.94f,0.95f, 0.52f,0.50f, 0.100f,0.44f,0.020f, 0,0.0f, 0, 0.04f,0.55f,0.0f},//8沙丁 竖纹
         {0.22f,0.27f,0.32f, 0.42f,0.45f,0.47f, 0.80f,0.82f,0.84f, 0.60f,0.80f, 0.160f,0.36f,0.016f, 0,0.0f, 2, 0.04f,0.0f,0.0f},//9海豚群
@@ -1586,27 +1586,34 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     R = R * (1.0f - rose) + 0.86f * rose;
                     B = B * (1.0f - rose) + 0.68f * rose;
                 }
-                // 蓝鲸斑驳(低频大块浅灰, whale2.jpg)
+                // 蓝鲸斑驳(低频大块浅灰, whale2.jpg) — R9n81: 强度挂spotK(滑控)
                 if (variant == 6 && sp.spotK > 0.02f) {
                     float pn = perlin2.noise(u * 2.4f + 11.0f, vb * 1.9f + 5.0f) * 0.5f + 0.5f;
                     float blob = xclamp((pn - 0.50f) / 0.18f) * xclamp(1.15f - vb);
-                    R = R * (1.0f - blob * 0.6f) + 0.50f * blob * 0.6f;
-                    G = G * (1.0f - blob * 0.6f) + 0.55f * blob * 0.6f;
-                    B = B * (1.0f - blob * 0.6f) + 0.60f * blob * 0.6f;
+                    float bk = blob * sp.spotK * 1.1f;
+                    R = R * (1.0f - bk) + 0.50f * bk;
+                    G = G * (1.0f - bk) + 0.55f * bk;
+                    B = B * (1.0f - bk) + 0.60f * bk;
                 }
                 // 海豚/海豚群背部细碎斑驳(真宽吻海豚皮肤斑点, 塑料感根治 R9n69l)
+                // R9n81: 强度挂spotK(0.04→0.16=斑驳可见化, 旧硬编码0.30过淡)
                 if ((variant == 5 || variant == 9) && sp.spotK > 0.02f) {
                     float spN = perlin2.noise(u * 40.0f + 3.0f, vb * 26.0f + 11.0f) * 0.5f + 0.5f;
                     float spotty = powf(xclamp((spN - 0.60f) / 0.30f), 1.2f) * xclamp(1.05f - vb * 0.62f);
-                    R *= (1.0f - spotty * 0.30f); G *= (1.0f - spotty * 0.30f); B *= (1.0f - spotty * 0.25f);
+                    float dk = spotty * (0.30f + sp.spotK * 1.2f);
+                    R *= (1.0f - dk); G *= (1.0f - dk); B *= (1.0f - dk * 0.85f);
                 }
-                // 鳐珠光斑(细密)
+                // 鳐虹彩蓝斑(R9n81: 蓝斑魟特征, 两级斑环+亮蓝斑芯, 旧灰白珠光过淡)
                 if (variant == 4 && sp.spotK > 0.02f) {
-                    float spN = perlin.noise(u * 30.0f + 31.0f, vb * 24.0f + 7.0f) * 0.5f + 0.5f;
-                    float spotty = powf(xclamp((spN - 0.66f) / 0.30f), 1.5f) * xclamp(1.25f - vb);
-                    R = R * (1.0f - spotty * 0.5f) + 0.62f * spotty * 0.5f;
-                    G = G * (1.0f - spotty * 0.5f) + 0.60f * spotty * 0.5f;
-                    B = B * (1.0f - spotty * 0.5f) + 0.55f * spotty * 0.5f;
+                    float spN = perlin.noise(u * 22.0f + 31.0f, vb * 18.0f + 7.0f) * 0.5f + 0.5f;
+                    float spotty = powf(xclamp((spN - 0.60f) / 0.28f), 1.3f) * xclamp(1.25f - vb);
+                    float core = powf(spotty, 2.2f);
+                    R = R * (1.0f - spotty * 0.45f) + 0.20f * spotty * 0.45f;
+                    G = G * (1.0f - spotty * 0.45f) + 0.55f * spotty * 0.45f;
+                    B = B * (1.0f - spotty * 0.45f) + 0.85f * spotty * 0.45f;
+                    R = R * (1.0f - core * 0.5f) + 0.30f * core * 0.5f;
+                    G = G * (1.0f - core * 0.5f) + 0.85f * core * 0.5f;
+                    B = B * (1.0f - core * 0.5f) + 1.00f * core * 0.5f;
                 }
                 // 沙丁竖纹
                 if (sp.stripeK > 0.02f) {

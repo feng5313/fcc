@@ -1949,9 +1949,9 @@ ParticleMesh generateFishMesh(int variant) {
         // 128tri(16×4×2), 顶点80(全变体一致)
         // 竖叉尾窄弦(kRad0.17)/月牙尾宽攻角面(kRad0.30 弦向朝尾后+腹下)
         float vdir_y, vdir_z, kRad;
-        if (F.tMode == 1) { vdir_y = 0.78f; vdir_z = -0.63f; kRad = 0.30f; }  // 月牙攻角面
+        if (F.tMode == 1) { vdir_y = 0.78f; vdir_z = -0.63f; kRad = 0.34f; }  // R9n81: 月牙叶弦0.30→0.34(0.42实锤叶面折叠碎片团=尖行偏移跳变)
         else              { vdir_y = 0.35f; vdir_z = -0.94f; kRad = 0.17f; }  // R9n78: 竖叉弦0.12→0.17(白条细刺观感根治)
-        static const float kOff[5] = { 0.0f, 0.0f, 0.55f, -0.22f, -0.60f };  // 行偏移系数(根/颈行0=贴体; 中带前缘+/后缘-)
+        static const float kOff[5] = { 0.0f, 0.0f, 0.50f, -0.15f, -0.30f };  // R9n81: 尖行-0.60→-0.30(折叠根治)
         static const float rf[5]   = { 0.0f, 0.30f, 0.58f, 0.80f, 1.0f };    // 行径向位置(颈行沿鳍径30%)
         {
             const uint16_t tbase = (uint16_t)m.vertices.size();
@@ -2185,7 +2185,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 207; // v207: #R9n80 月牙尾叶面攻角35°(droopK随叶展下垂, 侧视三角翼面根治"尾鳍断开"观感#8255)
+static const uint32_t MESH_CACHE_VERSION = 209; // v209: #R9n81b 月牙叶面折叠根治(kRad0.34+尖行-0.30收敛)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
