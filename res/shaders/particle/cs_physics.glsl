@@ -1263,6 +1263,13 @@ void main(){
         int fsv = clamp(int(shapeParam + 0.5), 0, 9);       // 鱼种/编队 0..9
         float activityF = 0.5 + seedC * 1.0;
         bool isSchool = (fsv >= 7);
+        // R9n100m3: 鱼群特写showcase(外层作用域 — emModeF==3横穿wrap块也引用)
+        bool schoolShow = false;
+        {
+            int emIdSh = int(p.extra.y);
+            if(emIdSh >= 0 && emIdSh < uEmitterWindCount)
+                schoolShow = (emitters[emIdSh].viewParams.w > 1.5f);
+        }
 
         // 游速倍率 vfxF (per-emitter emitParams.w) — 与昆虫/鸟同源
         float flyMulF = 1.0;
@@ -1444,11 +1451,14 @@ void main(){
             }
 
             // --- 慢游牧群锚点 (三群共通: 群体整体在域内缓慢游荡) ---
+            // showcase: 锚点冻结在domain中心(特写构图), 无time漫游
             float trFg = time*((fsv==7)?0.13:(fsv==8)?0.075:0.085) + flockSeed*0.37;
-            vec3 anchorF2 = vec3(
-                boundsCnF.x + sin(trFg)*boundsExtF.x*0.45*(fract(flockSeed*0.7)>0.5?1.0:-1.0),
-                mix(swimLoY+45.0*pxS, swimHiY-35.0*pxS, 0.5+0.30*sin(time*0.09+flockSeed)),
-                sin(time*0.055+flockSeed*0.7)*70.0*pxS);
+            vec3 anchorF2 = schoolShow
+                ? vec3(boundsCnF.x, mix(swimLoY+45.0*pxS, swimHiY-35.0*pxS, 0.5), 0.0)
+                : vec3(
+                    boundsCnF.x + sin(trFg)*boundsExtF.x*0.45*(fract(flockSeed*0.7)>0.5?1.0:-1.0),
+                    mix(swimLoY+45.0*pxS, swimHiY-35.0*pxS, 0.5+0.30*sin(time*0.09+flockSeed)),
+                    sin(time*0.055+flockSeed*0.7)*70.0*pxS);
 
             // --- boids 邻域扫描 (同发射器+同种鱼; SSBO随机读, span上限保护) ---
             // #1699R7 物种现实比例系数 (与vs_particle_mesh spScale同表) —
@@ -1582,7 +1592,11 @@ void main(){
             float slotOX = isSchool ? (targetF.x - anchorF.x) : 0.0;
             float ty = clamp(isSchool ? targetF.y : pos.y, swimLoY, swimHiY);
             float tz = isSchool ? targetF.z : pos.z;
-            targetF = vec3(crossX * 10000.0 + slotOX, ty, tz);
+            // showcase: 禁用横穿wrap cruise(targetF保持anchor+槽位=编队驻留构图)
+            if(!schoolShow)
+                targetF = vec3(crossX * 10000.0 + slotOX, ty, tz);
+            else
+                targetF = vec3(boundsCnF.x + slotOX, mix(swimLoY+45.0*pxS, swimHiY-35.0*pxS, 0.5), tz);
         }
 
         // === Seek二次积分 (与鸟同构) ===
@@ -1653,8 +1667,13 @@ void main(){
         // yaw保持出生值(-90°头朝屏幕右)
         vec3 flightAccelF = accel - basicAccelF;
         int emIdStF = int(p.extra.y);
-        bool fishStatic = (emIdStF >= 0 && emIdStF < uEmitterWindCount
-                           && emitters[emIdStF].viewParams.w > 0.5);
+        // R9n100m3: w=1单鱼静态锁定(pos冻结); w=2鱼群showcase(正常积分, 锚冻结+wrap禁用)
+        bool fishStatic = false;
+        {
+            float cvw = (emIdStF >= 0 && emIdStF < uEmitterWindCount)
+                        ? emitters[emIdStF].viewParams.w : 0.0f;
+            fishStatic = (cvw > 0.5f) && (cvw <= 1.5f);
+        }
         if(fishStatic){
             vel = vec3(0.0);
             // #1699R9n45: 特写yaw锁定 — spawn iyv理论上=atan(-dir)= -90°, 但RAY-DBG+

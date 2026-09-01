@@ -4550,7 +4550,7 @@ int main(int argc, char **argv) {
                 {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 1.4f},
                 {"fish_fsv1_koi",     1, 95.0f, 150, 35, 1.4f},
                 {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 1.4f},
-                {"fish_fsv3_shark",   3, 42.0f, 150, 35, 1.4f, 0.50f, 26},   // R9n99m12: dbg26分区直出(黄=尾鳍)定位叉尾侧视渲染不可见
+                {"fish_fsv3_shark",   3, 42.0f, 150, 35, 1.4f},   // R9n100m3: dbg26污染清除(分区分色调试图已单列_top_dbg/_obl_dbg), 正式验收图必须纯净
                 {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
                 {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 1.4f},
                 {"fish_fsv6_whale",   6, 13.0f, 150, 35, 1.4f},

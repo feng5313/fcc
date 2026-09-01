@@ -5140,7 +5140,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.speedOverride = 0.0f;
     // #1699R9n28: 鱼特写静态锁定(viewParams.w=1→CS鱼块vel锁定/朝向保持出生-90°)
     // — 巡游推进力把鱼加速游出中心(RAY-DBG+dbg vel=(-165,53,8)实锤), 评审构图污染
-    if (type == 6) ec.closeupStatic = 1.0f;
+    // R9n100m3: fsv7-9鱼群用showcase(w=2) — w=1冻结pos积分实锤40成员全部堆叠
+    // 出生点=特写只见1条鱼; w=2: 冻结漫游锚点+禁用横穿wrap, 槽位弹簧正常收敛
+    if (type == 6) ec.closeupStatic = (texIdx >= 7) ? 2.0f : 1.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
     // #1699R7: mesh陨石(hv4-9)特写单颗化 — 默认60/s在60帧warmup出生60颗
