@@ -1146,80 +1146,38 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rbit = vec3(rbx_y, rbit.y, rbz_y);
     }
 
-    // === #1679 飞鸟heading: 头(-Z)对齐飞行方向, 复用昆虫#1668 EMA状态机 ===
-    // CS(cs_physics type5块)写入: rotation.w=EMA sin(yaw), angVel.x=EMA cos(yaw), angVel.w=当前yaw
-    // 鸟姿态: 无+45°头偏置(身体水平, 仅随垂直速度俯仰), 门限40/75(与CS同参)
+    // === #1679 飞鸟heading — #1748R2 图片平面航向 (速度/朝向恒一致, 任意视角解析成立) ===
+    // 语义: 鸟是图片平面上的演员 — 头的屏幕朝向≡屏幕速度方向 atan2(vel.y, vel.x)。
+    // 屏幕不可见的 vel.z 不参与朝向 (只产生透视缩放流)。
+    // CS EMA 平滑 φ (低速冻结, atan(vel.y,vel.x)), 写入 rotation.w=EMA sin / angVel.x=EMA cos。
+    // heading 旋转 = Rx(−α)·Rz(φ−π/2)·Rx(π/2) (α=camPitchAng):
+    //   Step3 的 camPitch Rx(α) 作用后, 鸟恰成"贴图姿态": 头=屏幕航向 φ,
+    //   翅膀在屏幕面内垂直头展开, 背朝观众 — 无混合近似, 任意 α 解析精确。
+    //   验证: 平视(α=0) 头=Rz(φ−90°)Rx(90°)(0,0,−1)=(cosφ,sinφ,0);
+    //         俯视(α=90°) 头世界=(cosφ,0,−sinφ)→camPitch 后屏幕=(cosφ,sinφ) ✓
     if(type==5u){
-        float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos
-        float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin
+        float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos(φ)
+        float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin(φ)
         float emaLen = length(vec2(emaC, emaS));
-        // === #1748 倒飞根治: 与CS EMA块同源的视觉平面映射 ===
-        // 根因: 屏幕可见位移=(vel.x, vel.y); vel.z 只产生透视缩放流(不可见)。
-        // 旧 spdH=length(vel.xz)/yawTgt=atan(-x,-z) 让头朝向与屏幕位移夹角随机 → 倒飞。
-        // 视角权重 sV (与CS sVB 同源: camPitchAng=π/2·(1-2t), s=sin(camPitchAng)):
-        //   俯视(sV=1): 水平前向Z分量=-pVel.y (屏幕Y+ = 世界-Z)
-        //   平视(sV=0): 保持 -pVel.z (pVel.y 为爬升, 走pitch)
-        float sV = clamp(sin(camPitchAng), 0.0, 1.0);
-        float fwdZV = mix(-pVel.z, pVel.y, sV);
-        float spdH = mix(length(pVel.xz), length(pVel.xy), sV);
-        // trust与CS同参: 低速(<40px/s)=0, 巡航(>75px/s)=1
-        float trust = smoothstep(40.0, 75.0, spdH);
-
-        // yaw基准: EMA方向角(低速冻结); 出生退回原始速度方向
-        float yawTgt;
+        float phi;
         if(emaLen > 0.01){
-            yawTgt = atan(emaS, emaC);
+            phi = atan(emaS, emaC);              // EMA 航向 (平滑+低速冻结)
         } else {
-            vec3 fwd = pVel;
-            float fwdLen3D = length(fwd);
-            if(fwdLen3D < 1.0){
-                float blend = fwdLen3D / 1.0;
-                fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
-            }
-            yawTgt = atan(-fwd.x, fwdZV);  // #1748: 视觉平面映射 (原 -fwd.z)
+            // 出生/EMA未建立: CS持久化初始航向 iyv=atan2(dir.y,dir.x) 出生即对齐
+            phi = particleData[base+15];
         }
-
-        // 先Pitch(局部俯仰)后Yaw(世界转向) — 同昆虫变换顺序
-        // #1748: velPitch 乘 (1-sV) — 俯视下 heading pitch 与 camPitch 同轴叠加
-        // (总旋转=Rx(90°+P)), P>45° 时头屏幕投影翻转向下(cos(2P)<0) = 向上飞的鸟
-        // 倒头; 俯视时屏幕Y=深度非高度, 爬升俯仰本就不可见 → 抑制为0。
-        float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust * (1.0 - sV);
-        float pitchH = velPitch;  // 鸟: 无+45°偏置
-        pitchH = clamp(pitchH, -1.0472, 1.0472);  // ±60°
-        float pca = cos(pitchH), psa = sin(pitchH);
-        float rpy_x = rp.y*pca - rp.z*psa;
-        float rpz_x = rp.y*psa + rp.z*pca;
-        rp = vec3(rp.x, rpy_x, rpz_x);
-        float rny_x = rn.y*pca - rn.z*psa;
-        float rnz_x = rn.y*psa + rn.z*pca;
-        rn = vec3(rn.x, rny_x, rnz_x);
-        float rty_x = rtan.y*pca - rtan.z*psa;
-        float rtz_x = rtan.y*psa + rtan.z*pca;
-        rtan = vec3(rtan.x, rty_x, rtz_x);
-        float rby_x = rbit.y*pca - rbit.z*psa;
-        float rbz_x = rbit.y*psa + rbit.z*pca;
-        rbit = vec3(rbit.x, rby_x, rbz_x);
-
-        // Yaw: CS持久化朝向为主 + EMA微调(高速25%)
-        float yawCur = particleData[base+15];  // angVel.w = CS持久化朝向
-        yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
-        float alignBlend = trust * 0.25;
-        float dyaw = yawTgt - yawCur;
-        dyaw = mod(dyaw + 3.14159265, 6.2831853) - 3.14159265;
-        float yawH = yawCur + dyaw * alignBlend;
-        float yca = cos(yawH), ysa = sin(yawH);
-        float rpx_y = rp.x*yca + rp.z*ysa;
-        float rpz_y = -rp.x*ysa + rp.z*yca;
-        rp = vec3(rpx_y, rp.y, rpz_y);
-        float rnx_y = rn.x*yca + rn.z*ysa;
-        float rnz_y = -rn.x*ysa + rn.z*yca;
-        rn = vec3(rnx_y, rn.y, rnz_y);
-        float rtx_y = rtan.x*yca + rtan.z*ysa;
-        float rtz_y = -rtan.x*ysa + rtan.z*yca;
-        rtan = vec3(rtx_y, rtan.y, rtz_y);
-        float rbx_y = rbit.x*yca + rbit.z*ysa;
-        float rbz_y = -rbit.x*ysa + rbit.z*yca;
-        rbit = vec3(rbx_y, rbit.y, rbz_y);
+        // 复合旋转矩阵 (GLSL mat3 列主序)
+        float ca = cos(camPitchAng), sa = sin(camPitchAng);
+        float ph = phi - 1.5707963;
+        float cz = cos(ph), sz = sin(ph);
+        mat3 rxNegA = mat3(1.0,0.0,0.0,  0.0,ca,-sa,  0.0,sa,ca);   // Rx(−α)
+        mat3 rzPhi  = mat3(cz,sz,0.0,  -sz,cz,0.0,   0.0,0.0,1.0);  // Rz(φ−π/2)
+        mat3 rx90   = mat3(1.0,0.0,0.0,  0.0,0.0,1.0,  0.0,-1.0,0.0); // Rx(+π/2)
+        mat3 headM = rxNegA * rzPhi * rx90;
+        rp = headM * rp;
+        rn = headM * rn;
+        rtan = headM * rtan;
+        rbit = headM * rbit;
     }
 
     // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===

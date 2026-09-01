@@ -272,10 +272,9 @@ void main(){
             shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
             irv = 0.0;  // rotation.w复用为朝向EMA sin分量状态, 初始0 (同昆虫#1668)
             ipv = 0.0;  // angVel.x复用为EMA cos分量, 初始0
-            // #1748: 出生头即对齐初速 — dir 已在上面改为视觉平面(cos,sin,0),
-            // 映射公式与CS EMA块俯视支路同源: yawRaw=atan(-vx, vy)
-            // (平视下 vel.y 是爬升非深度, 头有半秒偏差由EMA收敛修正, 可接受)
-            iyv = atan(-dir.x, dir.y);
+            // #1748R2: 出生头即对齐初速 — dir 为视觉平面(cos,sin,0),
+            // φ 公式与CS EMA块同源: φ=atan2(vy,vx) 图片平面速度角
+            iyv = atan(dir.y, dir.x);
             break;
         }
         case 6: {

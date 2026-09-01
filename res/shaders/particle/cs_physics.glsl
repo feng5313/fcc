@@ -1215,28 +1215,14 @@ void main(){
             vel.x = crossDirXB * max(abs(vel.x), minFwd);
         }
 
-        // === #1668 yaw EMA状态机 (与昆虫完全同构, 参数对齐) ===
-        // === #1748 倒飞根治: 朝向输入改视觉平面映射 ===
-        // 根因: vel.z 在屏幕上只产生透视缩放流(不可见), 屏幕可见位移=(vel.x, vel.y);
-        //       旧公式 yawRaw=atan(-vel.x,-vel.z) 让头朝向∝(vel.x,vel.z),
-        //       与屏幕位移夹角随机 → 鸟倒着飞; 上下飞时 vel.xz≈0 atan2 无定义。
-        // 修复: 按视角权重 sVB 混合水平前向的Z分量 (与VS鸟heading块 sV 同源):
-        //   俯视(sVB=1, viewParams.x=0): 屏幕Y+ = 世界-Z("屏幕上方=远")
-        //     → 水平前向=(vel.x, -vel.y), yawRaw=atan(-vel.x, vel.y)
-        //   平视(sVB=0, viewParams.x=0.5): 屏幕Y=世界Y高度(vel.y走pitch),
-        //     水平前向=(vel.x, -vel.z) 保持旧语义 (vel.z 出生已弱化≈0)
+        // === #1748R2 图片平面航向状态机 (根治倒飞) ===
+        // 语义: 鸟是图片平面上的演员 — 头的屏幕朝向≡屏幕速度方向, 任何视角恒成立。
+        // φ = atan2(vel.y, vel.x) 图片平面速度角, EMA 平滑 + 低速冻结;
+        // 屏幕不可见的 vel.z 不参与朝向 (它只产生透视缩放流)。
+        // VS 端用 φ 构造解析旋转 Rx(−α)·Rz(φ−π/2)·Rx(π/2) (α=camPitch),
+        // camPitch 作用后头屏幕投影=φ 方向 — 速度/朝向不一致在数学上不可能。
         {
-            float sVB = 0.0;
-            {
-                int emIdVB = int(p.extra.y);
-                float vaB = 0.5; // 无归属回退平视 (视角滑条per-emitter, 默认0.5)
-                if(emIdVB >= 0 && emIdVB < uEmitterWindCount)
-                    vaB = emitters[emIdVB].viewParams.x;
-                // 视角滑条 t∈[0,1] → camPitchAng=π/2·(1-2t) (VS同源): s=sin(ang)=cos(π·t)
-                sVB = clamp(cos(3.14159265 * clamp(vaB, 0.0, 1.0)), 0.0, 1.0);
-            }
-            float fwdZB = mix(-vel.z, vel.y, sVB);
-            float spdHB = mix(length(vel.xz), length(vel.xy), sVB);
+            float spdHB = length(vel.xy);
             float yawCurB = yawVel;
             float emaCB = pitchVel;
             float emaSB = rollVel;
@@ -1244,7 +1230,7 @@ void main(){
             // 鸟悬停速度谱更高 (海鸥悬停), 门限上调: 40/75
             float trustB = smoothstep(40.0 * pxS, 75.0 * pxS, spdHB);
             if(trustB > 0.001){
-                float yawRawB = atan(-vel.x, fwdZB);
+                float yawRawB = atan(vel.y, vel.x);
                 float kB = 1.0 - exp(-dt / 0.15);
                 emaCB += (cos(yawRawB) - emaCB) * kB;
                 emaSB += (sin(yawRawB) - emaSB) * kB;
