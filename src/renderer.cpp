@@ -852,14 +852,24 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
     if (g_fastRenderMode || aq::effectsDisabled() ||
         v.isVideo || v.isAnimatedGif) {
-        shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
+        // #1728: 视频/动图quad化(58fbd56b2)时误将阴影一并清零 → 视频模式无阴影。
+        // 阴影是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl), 与网格拓扑
+        // 无关, quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
+        // 不损quad化省顶点的收益 → 恢复与图片模式一致判据(shadowEnabled&&!aqOff)。
+        // 仅g_fastRenderMode(WARP软光栅,#7806)保持禁用: 软光栅逐像素exp()开销大。
+        if (g_fastRenderMode) shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
+        shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
+        shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
         static render::MeshHandle s_fastQuad = render::INVALID_MESH;
         if (s_fastQuad == render::INVALID_MESH)
             s_fastQuad = render::g_backend->createQuadMesh();
         if (s_fastQuad != render::INVALID_MESH) {
-            render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f, 0, 0, 0);
+            render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f,
+                                  shadowPadX, shadowPadY,
+                                  (g_config.shadowEnabled && !aqShadowOff && !g_fastRenderMode)
+                                      ? g_config.shadowOpacity : 0.0f);
             return;
         }
     }
@@ -1069,7 +1079,8 @@ void renderFrame() {
         std::string fn;
         if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty())
             fn = pathFilenameToUtf8(fs::path(editor::editorCtx().sourceImagePath));
-        else
+        else if (idx >= 0 && idx < (int)v.images.size())
+            // ★#1706: 先验索引 — 列表空/重排瞬态不再走 entry() 回退路径(避免每帧OOB诊断)
             fn = pathFilenameToUtf8(v.images.entry(idx).path);
         char info[512];
         const char* typeTag = "";
@@ -1428,6 +1439,9 @@ void renderFrame() {
         static const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
                                           _("特效:高"), _("特效:自动")};
         int fxMode = aq::mode();
+        // #1718: 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
+        // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)
+        if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
         float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
         constexpr float kFxGap = 20.0f; // 左右间隔(像素)
         // 编辑模式: info 和 FPS 之间额外留 3 个空格宽度（图层数量到FPS的间隔）
@@ -1499,7 +1513,11 @@ void renderFrame() {
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
                 // hover tooltip: 自动模式显示实际档位(#7830: 完整键, 无拼接无裸键冲突)
-                if ((aq::Mode)fxMode == aq::Mode::Auto) {
+                if (aq::fastRenderBypass()) {
+                    // #1718: 无GPU下特效全禁(快速渲染模式旁路) — 提示不可用,
+                    // 不显示自动档位tooltip(避免误导"当前:高")
+                    ImGui::SetTooltip("%s", _("无GPU: 特效不可用"));
+                } else if ((aq::Mode)fxMode == aq::Mode::Auto) {
                     int lv = aq::currentLevel();
                     const char* tip = (lv == 0) ? _("当前:高")
                                      : (lv <= 4) ? _("当前:中")

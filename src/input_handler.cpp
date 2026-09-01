@@ -1352,10 +1352,10 @@ static void processKeyboard(double curTime) {
           toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
         }
       } else if (action == "open_image_physics") {
-        // 开关全图物理参数窗口（仅线框编辑模式）
+        // 开关全图物理参数窗口 (#8089: 非线框编辑模式也有效, 与右键菜单一致)
         if (isPhysicsParamsOpen())
           closePhysicsParams();
-        else if (g_overlay.visible)
+        else
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
         // 删除全部线框已移至右键菜单, 禁止按键触发
@@ -1388,6 +1388,50 @@ static void processKeyboard(double curTime) {
                                               g_overlay.hoverAnchorIdx)) {
             v.showToast(_("控制点已添加"));
             v.needsUpdate = true;
+          }
+        }
+      } else if (action == "auto_fit_contour") {
+        // 自动匹配轮廓(悬浮控制点打开参数调节窗口), 默认Shift+A(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (openAutoFitContourWindow(g_overlay.hoverCurveIdx) != 1)
+            v.showToast(_("图像像素不可用"));
+        }
+      } else if (action == "merge_overlapping_curves") {
+        // 线框合并(同类型重叠线框并集为单条), 默认H键(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int merged = curveMergeOverlapping(g_overlay.currentCurves(),
+                                             g_overlay.hoverCurveIdx);
+          if (merged > 0) {
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            if (editor::isEditorActive())
+              editor::editorNotifyCurveModifiedForHistory();
+            v.showToast(_("线框已合并"));
+            v.needsUpdate = true;
+          } else if (merged == 0) {
+            v.showToast(_("无重叠线框"));
+          }
+        }
+      } else if (action == "dedup_overlapping_curves") {
+        // 线框去重(其余线框裁掉与悬浮线框的重叠), 默认X键(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int deduped = curveDedupOverlapping(g_overlay.currentCurves(),
+                                              g_overlay.hoverCurveIdx);
+          if (deduped > 0) {
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            if (editor::isEditorActive())
+              editor::editorNotifyCurveModifiedForHistory();
+            v.showToast(_("线框已去重"));
+            v.needsUpdate = true;
+          } else if (deduped == 0) {
+            v.showToast(_("无重叠线框"));
           }
         }
       } else if (action == "delete_file") {
@@ -1547,6 +1591,10 @@ static void processKeyboard(double curTime) {
                  action == "editor_tool_hand") {
         // 编辑器工具切换
         if (!editor::isEditorActive()) continue;
+        // #8089: H键与线框合并共享(悬浮控制点时H=合并优先), 此时跳过切工具
+        if (action == "editor_tool_hand" && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0)
+          continue;
         auto& ec = editor::editorCtx();
         // 工具切换时重置拖拽状态, 防止上个工具的残留状态干扰新工具
         editor::editorResetInteractionState();
@@ -2513,17 +2561,24 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.needsUpdate = true;
         }
         if (s_pressedOnFx && onFx) {
-          // #7822: 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
-          int newFx = (aq::mode() + 1) % 5;
-          aq::setMode(newFx);
-          g_config.fxQuality = newFx;
-          settingsSave();
-          static const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                            _("特效:中"), _("特效:高"),
-                                            _("特效:自动")};
-          v.showToast(fxLabels[newFx]);
-          v.showInfoBar();
-          v.needsUpdate = true;
+          // #1718: 无GPU(快速渲染模式)下特效被更底层旁路, 级别切换无实际
+          // 效果且与信息栏"特效:无"显示矛盾 — 提示后不切换(不污染配置)
+          if (aq::fastRenderBypass()) {
+            v.showToast(_("无GPU: 特效不可用"));
+            v.showInfoBar();
+          } else {
+            // #7822: 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
+            int newFx = (aq::mode() + 1) % 5;
+            aq::setMode(newFx);
+            g_config.fxQuality = newFx;
+            settingsSave();
+            static const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                              _("特效:中"), _("特效:高"),
+                                              _("特效:自动")};
+            v.showToast(fxLabels[newFx]);
+            v.showInfoBar();
+            v.needsUpdate = true;
+          }
         }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
@@ -3079,9 +3134,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         g_overlay.dragCurveLastNorm = npos;
       } else {
         if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size()) {
-          // 矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)
+          // 旧式4角矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)
+          // #1708: 16点直角贝塞尔矩形(size==16)走通用锚点拖拽(逐点自由编辑)
           if (curves[s_dragCurveIdx].isRect &&
-              curves[s_dragCurveIdx].anchors.size() >= 4) {
+              curves[s_dragCurveIdx].anchors.size() == 4) {
             auto &anchors = curves[s_dragCurveIdx].anchors;
             int di = s_dragAnchorIdx;
             anchors[di] = npos;

@@ -202,6 +202,46 @@ struct FccConfig {
     float windWavelength = 0.4f;   // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
     float windFrequency = 0.8f;    // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
+    // 树林/草地随风摆动 (#1694 v13) — 识别=形态学几何, 摆动=树草共用弹簧
+    // 风主 17:32 反馈修复: v12 位移系数(55/75)比 r29h 链(0.010×55=0.55)大100倍
+    //   → 稳态位移超 cap 6~19倍被硬钳成常数平移 → ①幅度与微风/声浪设置解耦
+    //   ②割裂像素。v13 回归 r29h 数值链: 位移∝windAmp 全程线性(稳态不触cap),
+    //   cap 仅作阵风/惯性瞬态安全钳 (≈满风稳态×2.4 ≈ "上限x1.5"语义)。
+    float swayCapTree = 0.006f;        // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px (风主#1694: 最大摆幅x2, 原0.004)
+    float swayGrassAmpMult = 2.0f;     // 草摆动幅度上限 = 树上限 × 此倍数 (风主: 草x3)
+    float swayGrassFreqMin = 0.5f;     // 草摆动频率下限(Hz); 风速<阈值时固定
+    float swayGrassFreqMax = 2.0f;     // 草摆动频率上限(Hz)
+    float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin (#8206)
+    float swayGrassFreqWindHi = 10.0f; // 风速≥此值 → 草频率取FreqMax (线性段)
+    // 树摆动频率按高低 (风主#1694: 范围0.5~1Hz — 高树慢矮树快; 取代旧
+    //   windFrequency×树种×面积 系数链, 严格限制在此区间)
+    float swayTreeFreqShort = 1.0f;    // 矮树摆动频率 (Hz) — 树高≈0 → 此值
+    float swayTreeFreqTall = 0.5f;     // 高树摆动频率 (Hz) — 树高≥HeightRef → 此值
+    float swayTreeFreqHeightRef = 0.25f; // 树高(UV=rootY-vTop)线性段上界: 0→FreqShort, 此值→FreqTall
+    float swayGrassBendVLen = 2.0f;    // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
+    float swayGrassBendVAmp = 5.0f;    // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
+    float swayGrassWaveHLen = 3.0f;    // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
+    float swayGrassStretchAmp = 0.12f; // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割 #8231)
+    float swayGrassWaveWindGain = 1.6f;// 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
+    float swayGrassWaveHTimeMul = 1.0f;// 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
+    float swayGrassBendVTimeMul = 1.0f;// 草纵弯时间频率倍率 (×grassFreq)
+    float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
+    float swayTreeBendAmp = 0.80f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈12px@4K; 风主#1694: 最大摆幅x2, 原0.55)
+    float swayGrassBendAmp = 12.0f;    // 草弹簧角→UV位移系数 (弹簧θ≈0.043×梢长0.03×6≈满风草梢28px@4K; 风主#1694: 最大摆幅x2, 原6.0)
+    // 识别 (sway_recog v13 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
+    float recogMinDepth = 0.006f;      // 最小凸起深度 (UV) — 去锚点抖动
+    float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶
+    float recogBladeMinDepth = 0.01f;  // 草叶最小凸起深 (UV)
+    float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
+    float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽)
+    float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = peakV + 此值×(rootY−peakV) (0=峰点 1=线框底; 风主#1694: 恢复黄色树干显示) (#8231)
+    // fb-test 自动验收状态机 (--sway-fb-test; 风主 #8220: 总时长须 < --exit-sec 5)
+    float fbTestSettle = 0.35f;        // Phase1: 识别完成后等待时长(秒)
+    float fbTestBeatGap = 0.40f;       // Phase2: 拍1→拍2 间隔(秒) — 摆动相位差
+    float fbTestSeqGap = 0.35f;        // Phase3: 摆幅序列连拍间隔(秒)
+    int fbTestSeqFrames = 5;           // 序列总帧数(含拍2; fb_s0..s{N-1})
+    int fbTestTailFrames = 3;          // Phase4: 完成后空转帧数→自动退出
+
     // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
     bool airwaveEnabled = true;      // 声浪开关(默认开)
     bool airwavePanelOpen = false;   // 声浪面板开关(默认关, 运行时不持久化)

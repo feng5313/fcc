@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // 闭合曲线并集 → R8 mask (图片 UV [0,1]²)
-// Slot::Ripple    — ObjectKind::Water (水面水波)
+// Slot::Ripple    — ObjectKind::Water (水面水波; #1717 水面内其他线框内容挖除)
 // Slot::Ground    — ObjectKind::Ground (雨落地水花/水波落点)
 // Slot::Sky       — ObjectKind::Sky (云雾仅在天空内显示)
 // Slot::Obstacle  — Cloth|Prop|Face|Ornament (无天空时: 天气效果避开障碍)
@@ -53,6 +53,11 @@ bool containsScreenPixel(Slot slot, float screenX, float screenY);
 
 /// #1694: 当前图片该槽曲线签名 (线条检测缓存失效判定; 无签名变化返回稳定值)
 size_t currentCurveSig(Slot slot);
+
+/// r29d #1694: 该槽已栅格化 mask 是否已包含 curveSig 对应的曲线状态 —
+///   编辑线框后 mask 每帧限1个heavy槽分帧栅格化, 存在数帧落后;
+///   sway 识别必须等本槽栅格跟上再用 (否则旧mask识别却存新sig → 永不更新)
+bool rasterUpToDate(Slot slot, size_t curveSig);
 
 const uint8_t* cpuData(Slot slot);
 int resolution(Slot slot);

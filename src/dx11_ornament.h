@@ -26,11 +26,16 @@ struct Params {
     float windTurb = 0.0f;        // 湍流调幅 0~2
     float gustAmp = 0.0f;         // 阵风增强 0~1.5 (声浪)
     // 摆动位移幅度 (UV): 满风时最大摆幅
-    // #1699: 幅度×3 (风主指令: 拖动惯性摆动幅度太小), 上限由PS按挂长0.9倍钳制
-    float chainBend = 0.036f;     // 链条: 甩尾幅度 (4K下 ~140px)
-    float pendantBend = 0.030f;   // 吊坠: 整体摆幅
-    float pendulumBend = 0.042f;  // 摆锤: 大幅慢摆
-    float tasselBend = 0.033f;    // 吊穗: 末端高频微颤幅度 (#8025)
+    // #1697v3 可见性放大 (v2 0.010~0.014 → 屏上仅3~5px, 风主实测"毫无摆动";
+    // 参照 sway v3 可见性经验: <1.8% 图片宽不可见)
+    // ★#8073/#8078: 档位定标 — 实测过多大与过小两轮反馈, 取v6.0值×0.75折中
+    float chainBend = 0.0225f;    // 链条: 甩尾幅度
+    float pendantBend = 0.0195f;  // 吊坠: 整体摆幅
+    float pendulumBend = 0.027f;  // 摆锤: 大幅慢摆
+    float tasselBend = 0.021f;    // 吊穗: 末端高频微颤幅度 (#8025)
+    // #8029二轮(#8025实测v4无效后重构): 拖拽惯性直驱水平位移偏置
+    // (-1~1, 已tanh归一; 绕过风向合成包络 — CPU端快攻慢衰平滑后进cb.r7.z)
+    float impulseX = 0.0f;
 };
 
 /// 仅预编译 ornament HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。

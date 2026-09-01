@@ -278,6 +278,16 @@ int currentLevel() {
     return s_level;
 }
 float emaFrameMs() { return (float)s_emaFrameMs; }
+
+// #1718: 无GPU(快速渲染模式)查询 — 信息栏特效开关按实际状态显示/禁切换。
+// g_fastRenderMode 声明于 dx11_context.h(整体在 FCC_USE_DX11 内), GL 构建恒 false。
+bool fastRenderBypass() {
+#ifdef FCC_USE_DX11
+    return ::g_fastRenderMode;
+#else
+    return false;
+#endif
+}
 void setMeshDivHook(MeshDivHook hook) { s_meshHook = hook; }
 
 void setMode(int m) {

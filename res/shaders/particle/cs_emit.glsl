@@ -152,6 +152,7 @@ void main(){
     uint pt=uint(e.typeParams.x);
     float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
     float initPitch=0.0;
+    float meteRoll = -100.0; // #1726 流星: 首帧roll(速度方向对齐), <-99=非流星用随机roll
     // shapeParam编码: angVel.z
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // texIdx先计算(需要用于形状参数)
@@ -239,6 +240,28 @@ void main(){
                 vel = vec3(cos(angE) * spd, (rnd() - 0.5) * 40.0, (rnd() - 0.5) * 60.0);
             }
             // #7931: v9光斑行为=光点(默认发射), 无特殊分支
+            // #1726 真实流星(sv8): 陨石高速斜向划落 — 绝非普通火星的慢速漂移!
+            //  - 初速 900~1600 px/s 斜向下 (倾角10°~35°)
+            //  - 寿命 1.0~2.2s: 短暂划过画面即烧蚀殆尽
+            //  - 头部 11~17px (VS按速度再拉伸成火球+长尾)
+            //  - 水平方向: 发射域在图片内(UI锚定), dirCone.x≠0时沿进场方向
+            //    (逆风侧UI设dirX=进场向), 否则随机左/右划入
+            if (variant == 8u) {
+                // #1726b: 尊重面板「寿命」/「大小」滑条 — 面板值=均值(±20%/±15%随机)
+                // (默认1.8s/12px; 用户拉大寿命/大小流星必须实时响应)
+                life = max(e.lifeParams.x * (0.8 + rnd() * 0.4), 0.3);
+                initLife = life;
+                psize = max(e.lifeParams.z * (0.85 + rnd() * 0.3), 4.0);
+                float mSpd = 900.0 + rnd() * 700.0;
+                float mDirX = (abs(e.dirCone.x) > 0.01)
+                                  ? sign(e.dirCone.x)
+                                  : ((rnd() > 0.5) ? 1.0 : -1.0);
+                float mPitch = radians(10.0 + rnd() * 25.0);
+                vel = normalize(vec3(mDirX * cos(mPitch), -sin(mPitch),
+                                     (rnd() - 0.5) * 0.06)) * mSpd;
+                iyv = 0.0; ipv = 0.0; irv = 0.0;   // 禁角速度扰动尾迹朝向
+                meteRoll = atan(-vel.x, vel.y);    // 与物理CS sv8对齐公式一致
+            }
             break;
         }
         case 5: {
@@ -538,7 +561,9 @@ void main(){
     // 昆虫(#1668)/飞鸟(#1679): roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
     // #1699R6: 鱼群(t6)补入白名单 — 旧随机roll让鱼出生随机翻转(背鳍忽上忽下/
     //          countershading背腹色颠倒, 侧视对称无法察觉的致命视觉bug)
-    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u || pt==6u) ? 0.0 : rnd()*6.2832;
+    // #1726 流星(sv8): 首帧roll即对齐速度方向 (尾迹拖后, 等不到下一帧物理CS)
+    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u || pt==6u) ? 0.0
+                   : (meteRoll > -99.0) ? meteRoll : rnd()*6.2832;
     if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
     // #1679: 飞鸟初始水平平飞, pitch=0
     if(pt==5u){ initPitch=0.0; }

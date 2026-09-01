@@ -5,6 +5,7 @@
 #include "particle/particle_ui.h"
 #include <nlohmann/json.hpp>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -63,12 +64,57 @@ inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
   return c;
 }
 
+/// 矩形直角 → 贝塞尔4控制点结构 (#1708): 每个直角 C 用
+/// [入边点A, C, C, 出边点B] 共4个控制点精确模拟 — A/B 在直边上、双角点重合,
+/// centripetal CR 下: A→C 与 C→B 段切线精确沿边方向 → 两条直边+直角零偏差
+/// (曲线精确经过角点, 非折线非圆角)。输入为4个角点(顺/逆时针均可)。
+inline std::vector<ImVec2>
+rectCornerBezierAnchors(const std::vector<ImVec2> &rectAnchors) {
+  std::vector<ImVec2> out;
+  int n = (int)rectAnchors.size();
+  if (n < 3) {
+    out = rectAnchors;
+    return out;
+  }
+  out.reserve((size_t)n * 4);
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &prev = rectAnchors[(i - 1 + n) % n]; // 入边另一端
+    const ImVec2 &c = rectAnchors[i];                  // 本角
+    const ImVec2 &next = rectAnchors[(i + 1) % n];     // 出边另一端
+    auto edgeLen = [](const ImVec2 &a, const ImVec2 &b) {
+      float dx = b.x - a.x, dy = b.y - a.y;
+      return std::sqrt(dx * dx + dy * dy);
+    };
+    // 入/出点距角 = 0.25×较短邻边 → 永不越过邻角(短边中点内), 不交叉
+    float dIn = 0.25f * std::min(edgeLen(prev, c), edgeLen(c, next));
+    float dOut = dIn;
+    ImVec2 din{(c.x - prev.x) / std::max(edgeLen(prev, c), 1e-12f),
+               (c.y - prev.y) / std::max(edgeLen(prev, c), 1e-12f)};
+    ImVec2 dout{(next.x - c.x) / std::max(edgeLen(c, next), 1e-12f),
+                (next.y - c.y) / std::max(edgeLen(c, next), 1e-12f)};
+    out.push_back({c.x - din.x * dIn, c.y - din.y * dIn}); // A: 入边点
+    out.push_back(c);                                      // 角点 ×2
+    out.push_back(c);
+    out.push_back({c.x + dout.x * dOut, c.y + dout.y * dOut}); // B: 出边点
+  }
+  return out;
+}
+
 /// 新建矩形线框: 4角锚点(归一化坐标), isRect=true
-/// 矩形线框渲染/采样时4角直接作为多边形顶点(直线边), 不过Catmull-Rom平滑
+/// #1708: 矩形每个直角转换为贝塞尔曲线 — 每直角4控制点精确模拟
+/// (rectCornerBezierAnchors), 渲染走 Catmull-Rom(禁折线), 直边/直角零偏差
 inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
-  BezierCurve c = makeBezierCurve(std::move(rectAnchors));
+  BezierCurve c = makeBezierCurve(rectCornerBezierAnchors(rectAnchors));
   c.isRect = true;
   return c;
+}
+
+/// 旧式4角isRect曲线(磁盘旧档/内存残留) → 16点直角贝塞尔结构 (#1708)
+/// 非4锚点原样返回
+inline std::vector<ImVec2> upgradeRectCurveAnchors(const BezierCurve &c) {
+  if (c.isRect && c.anchors.size() == 4)
+    return rectCornerBezierAnchors(c.anchors);
+  return c.anchors;
 }
 
 /// 「布料」属性线框参与柔体/布料物理
@@ -189,6 +235,14 @@ struct PhysicsParams {
   void snapshotFromConfig(const struct FccConfig &cfg);
   /// 应用到 FccConfig
   void applyToConfig(struct FccConfig &cfg) const;
+  /// 仅应用物理+微风字段（不含声浪）到 FccConfig
+  void applyPhysicsToConfig(struct FccConfig &cfg) const;
+  /// 仅应用声浪字段到 FccConfig
+  void applyAirwaveToConfig(struct FccConfig &cfg) const;
+  /// 用 src 的物理+微风字段覆盖本对象；本对象的声浪覆盖(airwaveActive及各
+  /// 声浪字段)保持不变。用于"打开/重置物理参数窗口"时不破坏声浪面板的
+  /// per-image 独立数据。无覆盖时 idleMult 取运行时自动值(由调用方设置)。
+  void adoptPhysicsFrom(const PhysicsParams &src);
   /// 序列化为 nlohmann::json 对象字符串
   std::string toJsonString() const;
   /// 从 JSON 对象解析
@@ -199,12 +253,16 @@ struct PhysicsParams {
 /// 用于"清除本图参数"/"重置为全局默认"时恢复g_config
 const PhysicsParams &getGlobalPhysicsDefaults();
 
-/// #8039: 获取可变的全局物理参数默认值(供设置→物理Tab直接编辑持久层)。
-/// 设计背景: s_physicsDefaults 是 fcc.json 全局物理参数的唯一事实源
-/// (configToJson 序列化时即读取它), 设置面板滑条若绑 g_config 会在当前图有
-/// per-image 覆盖时显示/编辑被覆盖的值且下次切图被 applyToConfig 回卷。
-/// 直接编辑该结构 + 同步 g_config 即可让"用户改全局默认"永不中毒。
-PhysicsParams &mutableGlobalPhysicsDefaults();
+/// 获取系统物理参数可变引用 (设置窗口物理tab直接绑定编辑)。
+/// 系统物理参数是独立数据本体，持久化到 安装目录/fcc.json；
+/// 与全图物理参数(imagePhysics)完全独立，仅在使用时经 applySystemPhysicsToRuntime
+/// 投影到 g_config 运行时值。
+PhysicsParams &systemPhysics();
+
+/// 将系统物理参数应用到 g_config 运行时值（仅物理+微风字段，不动声浪字段）。
+/// 若当前图片有 per-image 物理覆盖(active)，则不覆盖运行时值（全图参数优先）。
+/// 用户在设置窗口修改系统物理参数后调用。
+void applySystemPhysicsToRuntime();
 
 /// 更新全局物理参数默认值 (当用户在设置面板修改全局参数时调用)
 /// 仅当当前图片无专有物理参数时才更新，避免覆盖
@@ -296,6 +354,9 @@ struct OverlayState {
 
   // Undo/Redo
   void pushUndo(); // 修改前快照当前曲线状态
+  // 弹出栈顶undo快照(不恢复) — 用于"取消"类操作撤销本窗口刚push的undo条目
+  // (编辑器模式/栈空返回false)
+  bool popUndo();
   bool undo();
   bool redo();
   void clearUndoRedo() {
@@ -359,23 +420,72 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep);
 
-// #1695: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
+// #1741/#8254 (风主指令): CR拐角结构化 — 精确匹配下控制点最少。
+// 转角≥cornerDeg且两邻边≥minEdge的拐角替换为[入点,角,角,出点]4锚结构(同#1708
+// rectCornerBezierAnchors规则, 入/出点距角=0.25×较短邻边): centripetal CR下
+// 入段切线精确沿入边、出段沿出边 → 直边/拐角零偏差。平缓点原样保留。
+// 直边0中间点(CR共线4点严格保直) — 替代旧"长直边盲目均分插点",
+// 直线/简单弧段上不再堆冗余控制点(每直边≤2结构点, 简单弧段≤4点)。
+// cornerDeg=60°: 只结构化真尖角(矩形90°✓); 自然轮廓噪声级转角(<60°)保留单点
+// 避免4×膨胀。minEdge=6px: 毛刺小特征不结构化。
+std::vector<ImVec2>
+crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
+                         float cornerDeg = 60.0f, float minEdge = 6.0f);
+
+// pair<float,float> 坐标版(编辑器魔术棒像素坐标容器): 逐点转换→结构化→转回
+inline std::vector<std::pair<float, float>>
+crCornerStructureAnchorsP(const std::vector<std::pair<float, float>> &pts,
+                          float cornerDeg = 60.0f, float minEdge = 6.0f) {
+  std::vector<ImVec2> v;
+  v.reserve(pts.size());
+  for (const auto &p : pts)
+    v.push_back({p.first, p.second});
+  v = crCornerStructureAnchors(v, cornerDeg, minEdge);
+  std::vector<std::pair<float, float>> out;
+  out.reserve(v.size());
+  for (const auto &p : v)
+    out.emplace_back(p.x, p.y);
+  return out;
+}
+
+// #1741: 单个线框控制点数量硬上限 (风主指令) — 自动匹配线框/编辑模式魔术棒
+// 生成的单条曲线锚点数不得超过此值
+constexpr size_t kWireframeMaxAnchors = 256;
+
+// #1736: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
+// 语义参照图片编辑模式"魔术棒": 容差flood fill + 羽化 + 轮廓追踪 + RDP简化
 struct ContourFitParams {
-  float searchScale = 0.12f;    // 搜索半径 = 外接对角线×此值 (0.02~0.40)
-  float minContrast = 10.0f;    // 跨边缘两侧最小灰度差 (4~60)
-  float distDecay = 40.0f;      // 距离衰减尺度px (8~120, 越小越贴近处边缘)
-  float rdpEps = 1.2f;          // RDP简化容差px×10 (0.5~4.0, 越小细节越多)
+  float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的RGBA通道差平方和阈值)
+  float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
+  float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
+  float scale = 0.5f;       // 缩放 0~1 (0.5=原样匹配; <0.5向内收缩匹配;
+                            //       >0.5向外扩张匹配, 1.0=扩张至全图)
+  // HSV 多维判据权重 (#8245): 各维度差异归一化后加权计入颜色距离
+  // (0=不启用, 全0时与纯YCbCr判据行为完全一致; 低饱和度区域Cb/Cr抖动大而
+  //  色相环距离稳定 — 色相权重对症亮度相近但颜色不同的弱对比边界)
+  float hueWeight = 0.0f;   // 色相权重 0~1 (色相环差异, 圆形度量)
+  float satWeight = 0.0f;   // 饱和度权重 0~1
+  float valWeight = 0.0f;   // 明度权重 0~1 (HSV明度=通道最大值, 与YCbCr亮度互补)
   bool operator==(const ContourFitParams &o) const {
-    return searchScale == o.searchScale && minContrast == o.minContrast &&
-           distDecay == o.distDecay && rdpEps == o.rdpEps;
+    return tolerance == o.tolerance && feather == o.feather &&
+           precision == o.precision && scale == o.scale &&
+           hueWeight == o.hueWeight && satWeight == o.satWeight &&
+           valWeight == o.valWeight;
   }
 };
 
-// #1695: 自动匹配轮廓 — 沿线框法线方向搜索边缘并吸附线框
+// #1736: 自动匹配轮廓 — 算法中间步骤调试钩子 (selftest/诊断用, 默认空)
+// step: 0=fg flood fill后 1=背景分割后 2=框内主类校验后 3=G范围约束后
+//       4=开运算后 5=羽化后 6=二值化后
+extern std::function<void(int step, const uint8_t *mask, int W, int H)>
+    g_contourFitDebugHook;
+
+// #1736: 自动匹配轮廓 — 魔术棒式轮廓匹配
 // inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)
 // 成功时outCurve=继承属性+新锚点集(矩形→曲线isRect=false); 失败返回false不改outCurve
-// 算法: 密集采样→法线±searchR梯度极大值吸附→插值补齐→平滑→RDP简化
-// snapRatio(可选)=吸附采样点比例输出 (0~1)
+// 算法: 线框内部取种子点 → 容差flood fill → 羽化 → 缩放(距离变换内收/外扩) →
+//   最大连通域边界追踪 → 平滑 → RDP简化(粒度) → 长直边细分
+// snapRatio(可选)=原线框采样点落入匹配区域的比例输出 (0~1)
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                          const uint8_t *rgba, int W, int H,
                          const ContourFitParams &params = ContourFitParams(),
@@ -383,6 +493,24 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
 std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
                                   int numAnchors, float dispW, float dispH);
+
+// ============================================================================
+// #1702: 线框合并/去重 — 基于 Clipper2 多边形布尔运算(精确匹配范围)
+// 曲线经 Catmull-Rom 采样(24段/弧, 与渲染一致)成闭合多边形后参与布尔运算,
+// 结果外轮廓经 RDP 闭合简化+直边细分重建锚点环("自动删除/生成控制点")
+// ============================================================================
+
+// 线框合并: 将 curves[idx] 同类型(objectKind与inverted均相同)且重叠的线框
+// 并集(union)为单条曲线, 属性(inverted/physics/objectKind)继承curves[idx];
+// 并集恰为轴对齐矩形时生成isRect矩形线框
+// 返回被合并吸收的线框数(0=无重叠未变); idx无效或锚点<3返回-1
+int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx);
+
+// 线框去重: 从其余每条线框中裁掉与 curves[idx] 重叠的部分(difference),
+// curves[idx]自身不变; 完全被覆盖的线框删除, 差集分裂为多个连通区域时
+// 生成多条线框(继承原属性) — "必要时自动添加控制点"
+// 返回受影响(裁剪/删除)的线框数(0=无重叠未变); idx无效或锚点<3返回-1
+int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx);
 
 bool isApproximatelyLinear(const std::vector<ImVec2> &path,
                            float aspectThreshold, ImVec2 &outStart,

@@ -18,6 +18,17 @@
 #include "str_convert.h"
 using namespace fcc;  // pathToUtf8 / utf8ToPath（原文件级 static 定义已删）
 
+// ★#1706: entry()/source() 越界访问诊断 — 全进程限流(仅前8次), 定位越界调用方。
+// 出现即说明有调用方在列表空/重排瞬态使用了残留索引(典型: currentIndex()==0 但
+// entries 已被 pollAsyncSort 清空) — 已回退安全空条目, 不再触发 fs::path AV。
+void ImageList::entryOobDiag(int idx) const {
+    static std::atomic<int> s_oobCount{0};
+    if (s_oobCount.fetch_add(1, std::memory_order_relaxed) < 8)
+        dbgPrint("[ImageList] OOB访问回退: idx=%d size=%zu current=%d "
+                 "(调用方越界, 返回空条目 — 请修复调用方!)\n",
+                 idx, entries.size(), currentIdx);
+}
+
 #ifdef _WIN32
 // Normalize for path equality: absolute, lowercase, '\\', no trailing slash.
 static std::wstring normPathKey(const fs::path& p) {

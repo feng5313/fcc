@@ -143,6 +143,8 @@ inline float getDefaultVfxF(ParticleType t) {
 inline float getDefaultBreeze(ParticleType t) {
     // #1643: 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
     if (t == ParticleType::Rain) return 0.0f;
+    // #1733(风主#8167): 云雾默认不受微风影响
+    if (t == ParticleType::Steam) return 0.0f;
     // #7847: 落叶/花瓣/纸片 — fcc.jpg落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
@@ -154,6 +156,8 @@ inline float getDefaultBreeze(ParticleType t) {
 inline float getDefaultAirwave(ParticleType t) {
     // #1643: 雨默认不受声浪影响
     if (t == ParticleType::Rain) return 0.0f;
+    // #1733(风主#8167): 云雾默认不受声浪影响
+    if (t == ParticleType::Steam) return 0.0f;
     // #7847: 落叶/花瓣/纸片 — fcc.jpg落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)

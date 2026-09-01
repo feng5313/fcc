@@ -161,6 +161,9 @@ double s_windEndTime = 0.0;       // 当前微风结束时间(秒)
 float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
+// #8041: 柔体最终合成风力全局镜像 (微风+直接风, 已含sin包络; 供挂饰GPU摆动统一取力)
+float g_sbFinalWindX = 0.0f;
+float g_sbFinalWindY = 0.0f;
 // 微风enveloped力 (供粒子系统叠加使用)
 float s_breezeForceX = 0;        // 当前enveloped微风力X (含sin(π·t)包络)
 float s_breezeForceY = 0;        // 当前enveloped微风力Y
@@ -1086,6 +1089,9 @@ void updateSoftBody(float dt) {
   }
   windScaleX += breezeOnlyX;
   windScaleY += breezeOnlyY;
+  // #8041: 导出最终合成风力 (挂饰GPU摆动与柔体统一用同一份输出)
+  g_sbFinalWindX = s_windActive ? windScaleX : 0.0f;
+  g_sbFinalWindY = s_windActive ? windScaleY : 0.0f;
 
   s_breezeForceX = breezeOnlyX;
   s_breezeForceY = breezeOnlyY;
@@ -1614,6 +1620,12 @@ float getBreezeForceY() { return s_breezeForceY; }
 // #1697: 图片平滑拖动速度 (挂饰GPU摆动惯性源, 与柔体 imageVel 同源)
 float getSoftBodyImageVelX() { return s_smoothVelX; }
 float getSoftBodyImageVelY() { return s_smoothVelY; }
+
+// #8041: 柔体最终合成风力 (微风+直接风叠加后已含sin包络; "统一使用最后的
+// 力度输出"原则) — 挂饰GPU摆动与此同源, 保证挂饰与柔体受力一致。
+bool isSoftBodyWindActive() { return s_windActive; }
+float getSoftBodyWindForceX() { return g_sbFinalWindX; }
+float getSoftBodyWindForceY() { return g_sbFinalWindY; }
 
 float getBreezeEmitMult() {
   float fx = s_breezeForceX;

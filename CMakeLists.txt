@@ -364,6 +364,20 @@ if(MSVC)
     set_target_properties(libwebm PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- Clipper2 (#1702: 线框合并/去重的多边形布尔运算) ----
+# AngusJohnson/Clipper2 v2.0.1 (zlib License) — union/difference/intersection
+# 仅取 boolean 引擎所需源文件(offset/rectclip为clipper.h聚合头依赖), 无全局副作用
+add_library(clipper2 STATIC
+    3rd/clipper2/clipper2/clipper.engine.cpp
+    3rd/clipper2/clipper2/clipper.offset.cpp
+    3rd/clipper2/clipper2/clipper.rectclip.cpp
+)
+target_include_directories(clipper2 PUBLIC 3rd/clipper2)
+if(MSVC)
+    target_compile_options(clipper2 PRIVATE /utf-8 /W1)
+    set_target_properties(clipper2 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- libopus (#1567: WebM A_OPUS 音轨编码) ----
 # 由 build.bat 克隆到 3rd/opus (v1.5.2); 缺失时降级: 不定义 FCC_HAS_OPUS,
 # webm 音轨编码接口返回失败(编译照常通过)。
@@ -691,6 +705,7 @@ add_executable(fcc WIN32
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
     src/encoding_selftest.cpp   # #1603: --encoding-selftest 自测
     src/contour_fit_selftest.cpp # #1695: --contour-fit-selftest 自动匹配轮廓自测
+    src/curve_bool_selftest.cpp # #1702: --curve-bool-selftest 线框合并/去重布尔自测
     src/plugins/plugin_host.cpp
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
@@ -746,7 +761,14 @@ if(FCC_USE_DX11 AND WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
                 "$<TARGET_FILE_DIR:fcc>/shaders"
-        COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
+        # #1708: gen-shader-cache 容错 — cache是预热产物(运行期会按需现场编
+        # 译), 与其他构建/实例并发时GPU/GL上下文资源竞争可致其偶发崩溃退2;
+        # 失败不应阻塞构建(fcc.exe/插件已链接完成) → cmd包装后无条件成功,
+        # 真实错误仍打印到stderr可诊断。路径经env变量传递(免引号嵌套转义)
+        COMMAND ${CMAKE_COMMAND} -E env
+                "FCC_EXE=$<TARGET_FILE:fcc>"
+                "FCC_CACHE_DIR=$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
+                cmd /c "%FCC_EXE% --gen-shader-cache %FCC_CACHE_DIR% & exit /b 0"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
@@ -769,7 +791,7 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/sway_recog_gpu_selftest.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
 else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()
@@ -812,6 +834,8 @@ target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(fcc PRIVATE 3rd/glfw/include)
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
+# Clipper2: 多边形布尔运算 (#1702 线框合并/去重)
+target_link_libraries(fcc PRIVATE clipper2)
 # AnimatedGIF: GIF 动画解码/播放
 target_link_libraries(fcc PRIVATE animated_gif)
 # libwebp: WebP 解码/编码
