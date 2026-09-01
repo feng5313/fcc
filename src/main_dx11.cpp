@@ -6027,6 +6027,30 @@ int main(int argc, char **argv) {
                      (double)swayFbTestAmp);
           }
         }
+        // #1742 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风 (同 fb-test
+        //   参数但不受 60fps 锁限制 — 摆动带风的帧率剖析用)
+        else {
+          char wb[16] = {};
+          if (GetEnvironmentVariableA("FCC_WIND_AMP", wb, sizeof(wb)) &&
+              wb[0]) {
+            float wamp = (float)atof(wb);
+            if (wamp > 0.0f) {
+              sp.windAmp = wamp;
+              sp.windDirX = 0.94f;
+              sp.windDirY = -0.34f;
+              sp.windSpeed = 6.0f;
+              sp.windTurb = 0.8f;
+              sp.gustAmp = 0.6f;
+              static bool s_wwwPrinted = false;
+              if (!s_wwwPrinted) {
+                s_wwwPrinted = true;
+                cliPrint("[sway#1742] FCC_WIND_AMP 注风 amp=%.2f "
+                         "dir=(0.94,-0.34)\n",
+                         (double)wamp);
+              }
+            }
+          }
+        }
         g_curStageStr = "sway-frame";    // #1694 临时: frame定位
         dx11sway::frame(sp);
         g_curStageStr = "sway-done";     // #1694 临时: frame后

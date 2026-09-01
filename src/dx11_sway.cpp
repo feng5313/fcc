@@ -89,8 +89,8 @@ struct CBSway {
     float r3[4];   // x=windAmp, y=turbAmp, z=gustAmp, w=实体数
     float r4[4];   // xy=forestBoundsMin, zw=forestBoundsMax
     float r5[4];   // xy=grassBoundsMin, zw=grassBoundsMax
-    float r6[4];   // x=树位移cap, y=草位移cap, z=grassFreq(Hz), w=线条数
-    float r7[4];   // x=waveLen(1/UV), y=树基频(Hz), zw=保留
+    float r6[4];   // x=树位移cap, y=草位移cap, z=grassFreq(Hz), w=线条总数
+    float r7[4];   // x=waveLen(1/UV), y=树基频(Hz), z=森林段线条数, w=保留
     float r8[4];   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=保留
     float r9[4];   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量
     float r10[4];  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
@@ -203,6 +203,7 @@ ID3D11Buffer* s_cb = nullptr;
 ID3D11Buffer* s_lineBuf = nullptr;       // StructuredBuffer<float4> 线条表
 ID3D11ShaderResourceView* s_lineSRV = nullptr;
 int s_lineCapacity = 0;
+int s_lineCountF = 0;                    // #1742 森林段线条数 (分槽布局 [0..nF))
 ID3D11Buffer* s_unitBuf = nullptr;       // StructuredBuffer<float4> 实体A表
 ID3D11ShaderResourceView* s_unitSRV = nullptr;
 ID3D11Buffer* s_anchorBuf = nullptr;     // StructuredBuffer<float4> 实体B表
@@ -217,6 +218,7 @@ int s_entIdxCapacity = 0;
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
+ID3D11RasterizerState* s_rsScissor = nullptr;   // #1742 ScissorEnable=TRUE
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bsOpaque = nullptr;
 
@@ -246,6 +248,117 @@ float s_dirX = 1.0f, s_dirY = 0.0f;
 bool s_dirInit = false;
 // 本pass CPU侧耗时 (探针诊断)
 float s_swayMs = 0.0f;
+
+// ============================================================================
+// #1742 GPU 时序剖析 (FCC_SWAY_GPU_PROBE=1 启用): 环形 query 池测量
+//   capture(拷贝) / solver(CS) / ps(绘制) 三段 GPU 时间 — 定位瓶颈用
+// ============================================================================
+constexpr int kProbeN = 8;
+struct GpuProbe {
+    ID3D11Query* ts[4] = {};   // t0=capture前 t1=solver前 t2=draw前 t3=draw后
+    ID3D11Query* dis = nullptr;
+    bool issued = false;
+    bool valid = false;
+    float msCap = 0, msSolver = 0, msPs = 0;
+};
+GpuProbe s_probe[kProbeN];
+int s_probeIdx = 0;
+bool s_probeOn = false;
+
+void probeShutdown() {
+    for (auto& P : s_probe) {
+        for (auto*& q : P.ts) SAFE_RELEASE(q);
+        SAFE_RELEASE(P.dis);
+        P.issued = P.valid = false;
+    }
+}
+
+void probeFrameBegin() {
+    if (!s_probeOn) {
+        char b[8] = {};
+        s_probeOn = GetEnvironmentVariableA("FCC_SWAY_GPU_PROBE", b,
+                                            sizeof(b)) && b[0] == '1';
+        static bool s_prDiag = false;
+        if (s_probeOn && !s_prDiag) {
+            s_prDiag = true;
+            cliPrint("[sway] GPU probe ON\n");
+        }
+        if (!s_probeOn && !s_prDiag && b[0]) {
+            s_prDiag = true;
+            cliPrint("[sway] GPU probe env='%s'\n", b);
+        }
+    }
+    if (!s_probeOn || !g_dx11.device || !g_dx11.context) return;
+    GpuProbe& P = s_probe[s_probeIdx];
+    if (!P.ts[0]) {
+        D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP, 0 };
+        for (auto*& q : P.ts)
+            g_dx11.device->CreateQuery(&qd, &q);
+        D3D11_QUERY_DESC dd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+        g_dx11.device->CreateQuery(&dd, &P.dis);
+    }
+    // ── 读回本槽位上一轮发出的测量 (kProbeN 帧前, GPU 早已完成, 无 stall) ──
+    if (P.issued) {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT df = {};
+        UINT64 t[4] = {};
+        HRESULT hrD = g_dx11.context->GetData(P.dis, &df, sizeof(df), 0);
+        static int s_dbgN = 0;
+        if (s_dbgN++ < 3)
+            cliPrint("[sway] probe rd hr=0x%08lX disj=%d freq=%llu\n",
+                     (unsigned long)hrD, (int)df.Disjoint,
+                     (unsigned long long)df.Frequency);
+        if (hrD == S_OK &&
+            df.Disjoint == FALSE && df.Frequency > 0) {
+            bool ok = true;
+            for (int i = 0; i < 4; i++) {
+                HRESULT hrT = P.ts[i]
+                    ? g_dx11.context->GetData(P.ts[i], &t[i], sizeof(UINT64),
+                                              0)
+                    : E_POINTER;
+                if (s_dbgN < 6 && hrT != S_OK)
+                    cliPrint("[sway] probe ts[%d] hr=0x%08lX ptr=%d\n", i,
+                             (unsigned long)hrT, (int)(P.ts[i] != nullptr));
+                if (hrT != S_OK) { ok = false; break; }
+            }
+            if (ok) {
+                P.msCap = (float)((t[1] - t[0]) / (double)df.Frequency * 1000.0);
+                P.msSolver = (float)((t[2] - t[1]) / (double)df.Frequency * 1000.0);
+                P.msPs = (float)((t[3] - t[2]) / (double)df.Frequency * 1000.0);
+                P.valid = true;
+                static double s_lastPr = -1.0;
+                double nowP = platformGetTime();
+                if (nowP - s_lastPr >= 1.0) {
+                    s_lastPr = nowP;
+                    dbgPrint("[摆动GPU] cap=%.3fms solver=%.3fms ps=%.3fms "
+                             "sum=%.3fms\n",
+                             P.msCap, P.msSolver, P.msPs,
+                             P.msCap + P.msSolver + P.msPs);
+                }
+            }
+        }
+        P.issued = false;
+    }
+    // ── 本帧发出 (当前槽位) ──
+    if (P.dis && P.ts[0]) {
+        g_dx11.context->Begin(P.dis);
+        g_dx11.context->End(P.ts[0]);
+    }
+}
+
+void probeMark(int slot) {
+    if (!s_probeOn || !g_dx11.context) return;
+    GpuProbe& P = s_probe[s_probeIdx];
+    if (P.ts[slot]) g_dx11.context->End(P.ts[slot]);
+}
+
+void probeFrameEnd() {
+    if (!s_probeOn || !g_dx11.context) return;
+    GpuProbe& P = s_probe[s_probeIdx];
+    if (P.ts[3]) g_dx11.context->End(P.ts[3]);   // draw后时间戳
+    g_dx11.context->End(P.dis);
+    P.issued = true;
+    s_probeIdx = (s_probeIdx + 1) % kProbeN;
+}
 
 void runLineDetection() {
     double t0 = platformGetTime();
@@ -554,6 +667,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_sampMask);
     SAFE_RELEASE(s_samp);
     SAFE_RELEASE(s_rs);
+    SAFE_RELEASE(s_rsScissor);
     SAFE_RELEASE(s_dss);
     SAFE_RELEASE(s_bsOpaque);
     s_inited = false;
@@ -656,6 +770,11 @@ bool ensureShaders() {
     rd.CullMode = D3D11_CULL_NONE;
     g_dx11.device->CreateRasterizerState(&rd, &s_rs);
 
+    // #1742: scissor 光栅化 — sway 只写 mask bounds∪ 覆盖区, 区域外像素
+    //   完全不跑 PS (旧版全屏 PS 对 mask 外像素也做 scene+mask 采样 early-out)
+    rd.ScissorEnable = TRUE;
+    g_dx11.device->CreateRasterizerState(&rd, &s_rsScissor);
+
     D3D11_DEPTH_STENCIL_DESC dd = {};
     dd.DepthEnable = FALSE;
     g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
@@ -669,6 +788,9 @@ bool ensureShaders() {
 }
 
 // 线条数据变化 → 上传 StructuredBuffer
+// #1742 分槽布局: [0..nF)=forest 段(保序), [nF..nF+nG)=grass 段(保序) —
+//   PS 茎线循环只遍历本槽段 (同槽内相对顺序不变 → "第一条匹配"语义与
+//   旧全量遍历完全一致; mask 内像素线条遍历次数减半)
 void uploadLines() {
     if (!s_lineBuf || !s_detect.valid) return;
     // 填充到容量 (不足补0)
@@ -676,15 +798,22 @@ void uploadLines() {
     pad.assign((size_t)kMaxLines * 4, 0.0f);
     int n = (int)s_detect.lines.size();
     if (n > kMaxLines) n = kMaxLines;
+    int nF = 0;
+    for (int i = 0; i < n; i++)
+        if (s_detect.lines[i].isForest) nF++;
+    int iF = 0, iG = 0;
     for (int i = 0; i < n; i++) {
         const auto& L = s_detect.lines[i];
-        pad[i * 4 + 0] = L.x;
-        pad[i * 4 + 1] = L.yRoot;
-        pad[i * 4 + 2] = L.yTop;
         // halfW 符号编码槽位: >0=forest, <0=grass (GPU abs 解码)
-        pad[i * 4 + 3] = L.isForest ? L.halfW : -L.halfW;
+        float wSlot = L.isForest ? L.halfW : -L.halfW;
+        int dst = L.isForest ? iF++ : nF + iG++;
+        pad[dst * 4 + 0] = L.x;
+        pad[dst * 4 + 1] = L.yRoot;
+        pad[dst * 4 + 2] = L.yTop;
+        pad[dst * 4 + 3] = wSlot;
     }
     g_dx11.context->UpdateSubresource(s_lineBuf, 0, nullptr, pad.data(), 0, 0);
+    s_lineCountF = nF;   // PS r7.z (森林段长)
 }
 
 // 实体表 → GPU 双StructuredBuffer (entityA/entityB)
@@ -834,7 +963,7 @@ bool ensureScene(int w, int h) {
     return s_sceneSrv != nullptr;
 }
 
-bool captureScene() {
+bool captureScene(int cpX, int cpY, int cpW, int cpH) {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return false;  // #1694 防御: 设备移除/未就绪
@@ -844,6 +973,8 @@ bool captureScene() {
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
     if (g_dx11.msaaTex) {
+        // ResolveSubresource 不支持子区域 → MSAA 路径保持全量
+        // (低分辨率屏才启用 MSAA, 全量损失可忽略; 4K 已禁 MSAA 走下方区域拷贝)
         if (g_dx11.msaaCount > 1)
             g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
         else
@@ -852,7 +983,31 @@ bool captureScene() {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
         if (!backBuf) return false;
-        g_dx11.context->CopyResource(s_sceneTex, backBuf);
+        // #1742 区域拷贝: 只刷新 sway 绘制区(scissor)∪位移采样源(cap 余量) —
+        //   PS 对该区域外不写不读(plain/bg 采样均 ⊆ copyRect), 区域外保持
+        //   上一帧内容不被消费 → 后处理语义与全屏 CopyResource 等价
+        //   FCC_SWAY_FULLCOPY=1: 诊断开关, 强制全量拷贝 (对比区域拷贝开销)
+        {
+            static bool fullCopy = []() {
+                char b[8] = {};
+                return GetEnvironmentVariableA("FCC_SWAY_FULLCOPY", b,
+                                               sizeof(b)) && b[0] == '1';
+            }();
+            D3D11_BOX box;
+            box.left = (UINT)cpX;
+            box.top = (UINT)cpY;
+            box.right = (UINT)(cpX + cpW);
+            box.bottom = (UINT)(cpY + cpH);
+            box.front = 0;
+            box.back = 1;
+            if (fullCopy || (cpW == w && cpH == h)) {
+                g_dx11.context->CopyResource(s_sceneTex, backBuf);
+            } else {
+                g_dx11.context->CopySubresourceRegion(s_sceneTex, 0, (UINT)cpX,
+                                                      (UINT)cpY, 0, backBuf, 0,
+                                                      &box);
+            }
+        }
         backBuf->Release();
     }
     return true;
@@ -883,6 +1038,17 @@ int precompileShaders() {
 }
 
 bool shouldRun() {
+    // #1742 性能A/B诊断: FCC_SWAY_OFF=1 → 完全跳过摆动pass
+    //   (同构建同线框下隔离摆动GPU开销的纯净对比开关)
+    {
+        static int swayOff = -1;
+        if (swayOff < 0) {
+            char b[8] = {};
+            swayOff = (GetEnvironmentVariableA("FCC_SWAY_OFF", b, sizeof(b)) &&
+                       b[0] == '1') ? 1 : 0;
+        }
+        if (swayOff) return false;
+    }
     // #7822: 特效级别=无 — 摆动全禁
     if (aq::effectsDisabled()) return false;
     // 风主#1694: 局部物理(布料开关 sbEnabled)关闭 → 树/草摆动一并关闭
@@ -988,7 +1154,113 @@ void frame(const Params& p) {
         }
     }
 
-    if (!captureScene()) return;
+    // ── #1742 sway 覆盖区: 每槽各自 bounds → 屏幕 AABB (双 draw scissor) ──
+    //   森林/草地矩形分开绘制: PS 像素 = 两矩形并集(通常远小于 bounds∪ 单矩形,
+    //   相邻槽不再互相撑大绘制区); 重叠区两次绘制输出相同 (PS 确定性幂等)。
+    //   bounds 缓存由 fx_curve_mask sync() 光栅化时预计算, 每帧 O(1) 读取。
+    float fB[4] = { 0, 0, 1, 1 }, gB[4] = { 0, 0, 1, 1 };
+    const bool fOk = forestOn && fxcurvemask::getBoundsUV(
+        fxcurvemask::Slot::Forest, fB[0], fB[1], fB[2], fB[3]);
+    const bool gOk = grassOn && fxcurvemask::getBoundsUV(
+        fxcurvemask::Slot::Grass, gB[0], gB[1], gB[2], gB[3]);
+    // pad: mask盒模糊柔边(~2texel) + 0.25~0.5 渐变带参与混合的像素
+    const float pad = 8.0f / 512.0f;
+    D3D11_RECT slotRect[2] = {};         // [0]=forest [1]=grass
+    bool rectOk[2] = { false, false };
+    auto calcSlotRect = [&](const float* b, D3D11_RECT& out) {
+        float uMin = (std::max)(0.0f, b[0] - pad);
+        float vMin = (std::max)(0.0f, b[1] - pad);
+        float uMax = (std::min)(1.0f, b[2] + pad);
+        float vMax = (std::min)(1.0f, b[3] + pad);
+        // bounds 4角 → 旋转屏幕像素 AABB (与 PS pixelToImageUV 同一 imageXform)
+        const float cornerUV[4][2] = {
+            {uMin, vMin}, {uMax, vMin}, {uMin, vMax}, {uMax, vMax}};
+        float sxMin = 1e9f, syMin = 1e9f, sxMax = -1e9f, syMax = -1e9f;
+        for (int i = 0; i < 4; i++) {
+            float lx = (cornerUV[i][0] - 0.5f) * xf.dw;
+            float ly = (cornerUV[i][1] - 0.5f) * xf.dh;
+            float sx = xf.cx + xf.cosR * lx - xf.sinR * ly;
+            float sy = xf.cy + xf.sinR * lx + xf.cosR * ly;
+            sxMin = (std::min)(sxMin, sx); syMin = (std::min)(syMin, sy);
+            sxMax = (std::max)(sxMax, sx); syMax = (std::max)(syMax, sy);
+        }
+        out.left = (std::max)(0, (int)(sxMin - 1.0f));
+        out.top = (std::max)(0, (int)(syMin - 1.0f));
+        out.right = (std::min)(g_dx11.width, (int)(sxMax + 2.0f));
+        out.bottom = (std::min)(g_dx11.height, (int)(syMax + 2.0f));
+        return out.right > out.left && out.bottom > out.top;
+    };
+    if (fOk) rectOk[0] = calcSlotRect(fB, slotRect[0]);
+    if (gOk) rectOk[1] = calcSlotRect(gB, slotRect[1]);
+    // 绘制/拷贝总覆盖区 = 两槽矩形并集 (任一槽失败 → 另一槽; 全失败 → 全屏)
+    D3D11_RECT scRect;
+    if (rectOk[0] && rectOk[1]) {
+        scRect.left = (std::min)(slotRect[0].left, slotRect[1].left);
+        scRect.top = (std::min)(slotRect[0].top, slotRect[1].top);
+        scRect.right = (std::max)(slotRect[0].right, slotRect[1].right);
+        scRect.bottom = (std::max)(slotRect[0].bottom, slotRect[1].bottom);
+    } else if (rectOk[0]) {
+        scRect = slotRect[0];
+    } else if (rectOk[1]) {
+        scRect = slotRect[1];
+    } else {
+        scRect.left = scRect.top = 0;
+        scRect.right = g_dx11.width;
+        scRect.bottom = g_dx11.height;
+    }
+    probeFrameBegin();
+    // ── #1742 场景拷贝: 只刷新 PS 会读取的区域 —
+    //    plain 采样 ⊆ 槽矩形; bg 位移采样 ≤ cap → 槽矩形扩 R。
+    //    两槽矩形各自扩 R 后独立拷贝 (比 ∪AABB 省两矩形间空隙);
+    //    相邻/重叠时合并为一次拷贝 (重复拷贝浪费带宽); 全失败 → 全屏。
+    {
+        float capMaxUV = (std::max)(g_config.swayCapTree,
+                                    g_config.swayCapTree *
+                                        g_config.swayGrassAmpMult);
+        float diag = sqrtf(xf.dw * xf.dw + xf.dh * xf.dh);
+        const int R = (int)ceilf(capMaxUV * diag) + 6;
+        auto expandClamp = [&](const D3D11_RECT& in) {
+            D3D11_RECT r;
+            r.left = (std::max)(0, (int)in.left - R);
+            r.top = (std::max)(0, (int)in.top - R);
+            r.right = (std::min)(g_dx11.width, (int)in.right + R);
+            r.bottom = (std::min)(g_dx11.height, (int)in.bottom + R);
+            return r;
+        };
+        auto doCopy = [&](const D3D11_RECT& r) {
+            if (!captureScene(r.left, r.top, r.right - r.left,
+                              r.bottom - r.top)) {
+                probeFrameEnd();   // 提前返回路径也要闭合 DISJOINT
+                return false;
+            }
+            return true;
+        };
+        bool ok = true;
+        if (rectOk[0] && rectOk[1]) {
+            D3D11_RECT r0 = expandClamp(slotRect[0]);
+            D3D11_RECT r1 = expandClamp(slotRect[1]);
+            if (r0.left <= r1.right && r1.left <= r0.right &&
+                r0.top <= r1.bottom && r1.top <= r0.bottom) {
+                // 相邻/重叠 → 一次并集拷贝
+                D3D11_RECT u;
+                u.left = (std::min)(r0.left, r1.left);
+                u.top = (std::min)(r0.top, r1.top);
+                u.right = (std::max)(r0.right, r1.right);
+                u.bottom = (std::max)(r0.bottom, r1.bottom);
+                ok = doCopy(u);
+            } else {
+                ok = doCopy(r0) && doCopy(r1);
+            }
+        } else if (rectOk[0]) {
+            ok = doCopy(expandClamp(slotRect[0]));
+        } else if (rectOk[1]) {
+            ok = doCopy(expandClamp(slotRect[1]));
+        } else {
+            ok = doCopy(D3D11_RECT{ 0, 0, g_dx11.width, g_dx11.height });
+        }
+        if (!ok) return;
+    }
+    probeMark(1);
 
     // ── 弹簧积分步 (每帧; ps_sway 读 oscRd 得各实体 θ — 树+草共用) ──
     float ampForSolver = (s_ampSmooth < 1e-4f) ? 0.0f : s_ampSmooth;
@@ -1019,6 +1291,7 @@ void frame(const Params& p) {
               grassFreqHz, g_config.swayGrassDriveGain,
               g_config.swayTreeFreqShort, g_config.swayTreeFreqTall,
               g_config.swayTreeFreqHeightRef, (int)s_entities.size());
+    probeMark(2);
 
     // ── 填充 cbuffer (8×float4 行布局, 与 ps_sway.hlsl 一致) ──
     CBSway cb = {};
@@ -1042,18 +1315,13 @@ void frame(const Params& p) {
     cb.r3[3] = (float)((int)s_entities.size());
     cb.r4[0] = 0; cb.r4[1] = 0; cb.r4[2] = 1; cb.r4[3] = 1;
     cb.r5[0] = 0; cb.r5[1] = 0; cb.r5[2] = 1; cb.r5[3] = 1;
-    float uMin = 0, vMin = 0, uMax = 1, vMax = 1;
-    if (forestOn &&
-        fxcurvemask::getBoundsUV(fxcurvemask::Slot::Forest, uMin, vMin, uMax,
-                                 vMax)) {
-        cb.r4[0] = uMin; cb.r4[1] = vMin;
-        cb.r4[2] = uMax; cb.r4[3] = vMax;
+    if (fOk) {                            // #1742: bounds 已在 scissor 段取过
+        cb.r4[0] = fB[0]; cb.r4[1] = fB[1];
+        cb.r4[2] = fB[2]; cb.r4[3] = fB[3];
     }
-    if (grassOn &&
-        fxcurvemask::getBoundsUV(fxcurvemask::Slot::Grass, uMin, vMin, uMax,
-                                 vMax)) {
-        cb.r5[0] = uMin; cb.r5[1] = vMin;
-        cb.r5[2] = uMax; cb.r5[3] = vMax;
+    if (gOk) {
+        cb.r5[0] = gB[0]; cb.r5[1] = gB[1];
+        cb.r5[2] = gB[2]; cb.r5[3] = gB[3];
     }
     // 位移上限 (风主: 树×1.5 / 草=树×swayGrassAmpMult — config可配)
     cb.r6[0] = g_config.swayCapTree;
@@ -1063,6 +1331,7 @@ void frame(const Params& p) {
     cb.r7[0] = 0.18f;                     // waveLen: 包络波长(UV)
     // 树基频来自 微风图片独立参数 windFrequency (固定, 不随风力)
     cb.r7[1] = (std::max)(g_config.windFrequency, 0.3f);
+    cb.r7[2] = (float)s_lineCountF;       // #1742 森林段线条数 (分槽布局)
     // 草两向波动 (config): 纵弯波长数/波幅除数, 横波波长数/(伸缩率幅在r10)
     cb.r8[0] = g_config.swayGrassBendVLen;
     cb.r8[1] = g_config.swayGrassBendVAmp;
@@ -1138,7 +1407,7 @@ void frame(const Params& p) {
     }
     double swayT0 = platformGetTime();
 
-    // ── 绘制: 全屏quad, 不透明替换写回 ──
+    // ── 绘制: 全屏quad, 不透明替换写回 (#1742: scissor 限 sway 覆盖区) ──
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     {
         D3D11_VIEWPORT vp = {};
@@ -1149,7 +1418,8 @@ void frame(const Params& p) {
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
         g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
         g_dx11.context->OMSetDepthStencilState(s_dss, 0);
-        g_dx11.context->RSSetState(s_rs);
+        g_dx11.context->RSSetState(s_rsScissor);
+        g_dx11.context->RSSetScissorRects(1, &scRect);
         g_dx11.context->IASetInputLayout(nullptr);
         g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         g_dx11.context->VSSetShader(s_vs, nullptr, 0);
@@ -1179,23 +1449,51 @@ void frame(const Params& p) {
             s_oscSrv,           // t9 弹簧状态 (树+草共用)
         };
         g_dx11.context->PSSetShaderResources(0, 10, srvs);
-        g_dx11.context->Draw(4, 0);
+        // #1742 双矩形绘制: 森林/草地各自 scissor 分别 Draw (PS 像素 = 两矩形
+        //   并集, 远小于 bounds∪ 单矩形); 重叠区两次绘制输出相同 (确定性幂等);
+        //   诊断: FCC_SWAY_NODRAW=1 跳过Draw (保留拷贝/solver — 二分定位)
+        {
+            static bool noDraw = []() {
+                char nb[8] = {};
+                return GetEnvironmentVariableA("FCC_SWAY_NODRAW", nb,
+                                               sizeof(nb)) && nb[0] == '1';
+            }();
+            if (!noDraw) {
+                bool anyRect = false;
+                for (int i = 0; i < 2; i++) {
+                    if (!rectOk[i]) continue;
+                    g_dx11.context->RSSetScissorRects(1, &slotRect[i]);
+                    g_dx11.context->Draw(4, 0);
+                    anyRect = true;
+                }
+                if (!anyRect) {           // 兜底: bounds 全失败 → 全屏绘制
+                    D3D11_RECT full = { 0, 0, g_dx11.width, g_dx11.height };
+                    g_dx11.context->RSSetScissorRects(1, &full);
+                    g_dx11.context->Draw(4, 0);
+                }
+            }
+        }
 
         ID3D11ShaderResourceView* nullSrv[10] = {};
         g_dx11.context->PSSetShaderResources(0, 10, nullSrv);
     }
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
+    probeFrameEnd();
 
-    // 恢复渲染目标状态
+    // 恢复渲染目标状态 (含 #1742 scissor 重置 — 下游 pass 不受裁剪污染)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
     vp.Height = (float)g_dx11.height;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+    D3D11_RECT fullSc = { 0, 0, g_dx11.width, g_dx11.height };
+    g_dx11.context->RSSetScissorRects(1, &fullSc);
+    g_dx11.context->RSSetState(s_rs);
 }
 
 void shutdown() {
+    probeShutdown();
     releaseShaders();
     destroyScene();
     releaseSolver();        // 树+草共用弹簧积分器
@@ -1217,6 +1515,7 @@ void shutdown() {
     s_entities.clear();
     s_entities.shrink_to_fit();
     s_lineCapacity = 0;
+    s_lineCountF = 0;
     s_shaderGen = -1;
     s_lastTime = 0.0;
     s_phase = 0.0f;

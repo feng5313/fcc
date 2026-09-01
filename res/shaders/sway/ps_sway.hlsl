@@ -29,7 +29,7 @@ cbuffer CB : register(b0) {
     float4 r4;   // xy=forestBoundsMin, zw=forestBoundsMax
     float4 r5;   // xy=grassBoundsMin, zw=grassBoundsMax
     float4 r6;   // x=树位移cap(UV), y=草位移cap(UV), z=grassFreq(Hz), w=线条数
-    float4 r7;   // x=波浪波长(UV), y=树基频(Hz,windFrequency), zw=保留
+    float4 r7;   // x=波浪波长(UV), y=树基频(Hz,windFrequency), z=森林段线条数(分槽), w=保留
     float4 r8;   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=草横波波幅除数
     float4 r9;   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量(UV)
     float4 r10;  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
@@ -55,6 +55,7 @@ cbuffer CB : register(b0) {
 #define lineCount    r6.w
 #define waveLen      r7.x
 #define baseFreq     r7.y
+#define lineCountF   r7.z   // #1742 森林段线条数 (线条分槽布局 [0..nF)=forest)
 #define bendVLen     r8.x   // 草纵向弯曲: 高度内波长数 (波长=高/此值)
 #define bendVAmpDiv  r8.y   // 草纵向弯曲: 波幅 = 宽/此值
 #define waveHLen     r8.z   // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值)
@@ -365,10 +366,12 @@ float4 main(PS_IN i) : SV_Target {
     if (dMag > cap) duv *= cap / dMag;
 
     // ── 树干/草茎线条: 茎内微弯叠加 (#8036 槽位符号匹配) ──
-    [loop] for (int k2 = 0; k2 < (int)lineCount; k2++) {
+    // #1742 分槽遍历: buffer 布局 [0..lineCountF)=forest, [lineCountF..lineCount)=grass
+    //   (uploadLines 同槽保序 → 首条匹配语义与旧全量遍历一致, 遍历次数减半)
+    int l0 = 0, l1 = (int)lineCountF;
+    if (!isForest) { l0 = l1; l1 = (int)lineCount; }
+    [loop] for (int k2 = l0; k2 < l1; k2++) {
         float4 L = lineBuf[k2];
-        bool lineF = L.w > 0.0;                // halfW符号=槽位
-        if (lineF != isForest) continue;
         float hf = abs(L.w);
         float dxl = min(abs(iuv.x - L.x), abs(iuv.x - eB1.x)); // 支点=干轴
         if (dxl > hf + stemThresh) continue;

@@ -33,6 +33,11 @@ struct SlotState {
     std::string lastImage;
     size_t lastCurveSig = 0;
     std::vector<uint8_t> cpu;
+    // #1742 bounds 缓存: getBoundsUV 原 O(res²) 全量扫描被 sway 每帧 2 槽
+    //   各调一次 (512²×2 ≈ 52 万迭代/帧 ≈ 0.5-1ms CPU) — 改为 sync() 光栅化
+    //   时算一次缓存, 每帧 O(1) 读取
+    bool boundsValid = false;
+    float boundsUV[4] = { 0, 0, 0, 0 };
 };
 
 SlotState s_slots[(int)Slot::Count];
@@ -317,6 +322,30 @@ bool sync(Slot slot, bool enabled, int resolution) {
     box.back = 1;
     g_dx11.context->UpdateSubresource(s.tex, 0, &box, s.cpu.data(), (UINT)res, 0);
 
+    // #1742: bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次)
+    s.boundsValid = false;
+    {
+        int xMin = res, xMax = -1, yMin = res, yMax = -1;
+        for (int y = 0; y < res; y++) {
+            const uint8_t* row = &s.cpu[(size_t)y * (size_t)res];
+            for (int x = 0; x < res; x++) {
+                if (row[x] > 127) {
+                    if (x < xMin) xMin = x;
+                    if (x > xMax) xMax = x;
+                    if (y < yMin) yMin = y;
+                    if (y > yMax) yMax = y;
+                }
+            }
+        }
+        if (xMax >= 0) {
+            s.boundsUV[0] = (float)xMin / (float)(res - 1);
+            s.boundsUV[1] = (float)yMin / (float)(res - 1);
+            s.boundsUV[2] = (float)xMax / (float)(res - 1);
+            s.boundsUV[3] = (float)yMax / (float)(res - 1);
+            s.boundsValid = true;
+        }
+    }
+
     s.lastEnabled = true;
     s.lastCurveSig = sig;
     s.lastImage = img;
@@ -448,9 +477,18 @@ int resolution(Slot slot) {
 // 获取mask的UV空间包围盒 (uMin, vMin, uMax, vMax)
 // 如果mask未激活或全空, 返回false
 // vMin=顶部(高频侧), vMax=底部(低频侧) — 与UV空间一致
+// #1742: O(1) 读缓存 (扫描已移至 sync() 光栅化路径; 原全量扫描被 sway
+//   每帧调用 2 次 = 52 万迭代/帧)
 bool getBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax) {
     const SlotState& s = slotRef(slot);
     if (!active(slot) || s.cpu.empty() || s.res < 1) return false;
+    if (s.boundsValid) {
+        uMin = s.boundsUV[0];
+        vMin = s.boundsUV[1];
+        uMax = s.boundsUV[2];
+        vMax = s.boundsUV[3];
+        return true;
+    }
     int res = s.res;
     int xMin = res, xMax = -1, yMin = res, yMax = -1;
     for (int y = 0; y < res; y++) {
