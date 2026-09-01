@@ -1233,7 +1233,10 @@ void main(){
                 float yawRawB = atan(vel.y, vel.x);
                 float dB = yawRawB - yawCurB;
                 dB = mod(dB + 3.14159265, 6.2831853) - 3.14159265;
-                yawCurB += dB * min(1.0, 10.0 * dt) * trustB;
+                // #1748R5: 大角差(>45°=速度方向已变)立即贴合 — 头必须跟速度;
+                //           小角差快速平滑(30/s, 抗wander噪声抖头)
+                float kB = (abs(dB) > 0.7853) ? 1.0 : min(1.0, 30.0 * dt);
+                yawCurB += dB * kB * trustB;
                 yawCurB = mod(yawCurB + 3.14159265, 6.2831853) - 3.14159265;
             }
             yawVel = yawCurB;
