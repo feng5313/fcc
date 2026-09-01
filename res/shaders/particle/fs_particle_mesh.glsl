@@ -2694,6 +2694,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; }
     if(uDebugMode==31){ fragColor=vec4(tc.rgb,1.0); return; }
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
+    // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
+    // R9n87b实验: -0.02→-0.28放宽实锤头端背面扇区透出成尖刺伪影(极点区法线
+    // 混杂必须严剔除); 尾根白点=极点扇背景透出, 待极点几何错位方案另修
     if(isBodyU && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
     float NdL=clamp(vLight,0.0,1.0);
     vec3 body=tc.rgb;
