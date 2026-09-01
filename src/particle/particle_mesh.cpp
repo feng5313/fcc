@@ -1706,7 +1706,7 @@ ParticleMesh generateFishMesh(int variant) {
         {0, 0.200f,0.150f,0.075f,0.320f,  0.32f,0.47f,0.058f,0.030f, 0.62f,0.66f,0.020f, 0.56f,0.62f,0.035f, 0.26f,0.075f,0.065f,0.040f, 0.38f,0.055f},//0白条 叉尾(R9n78: tNotch0.32叉口变浅=细刺分叉观感根治; R9n99m: dH0.070→0.058背鳍降17%=方帆根治)
         {0, 0.200f,0.200f,0.090f,0.000f,  0.34f,0.50f,0.032f,0.050f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.24f,0.085f,0.070f,0.045f, 0.36f,0.060f},//1锦鲤(R9n99m: 尾0.150/0.150/sweep0.040→0.200/0.200/0.090大软尾=小尾根治; R9n99f: 背鳍0.34-0.50基+dH0.032低矮)
         {0, 0.240f,0.200f,0.060f,0.550f,  0.55f,0.68f,0.072f,0.025f, 0.80f,0.83f,0.022f, 0.74f,0.80f,0.050f, 0.22f,0.075f,0.060f,0.042f, 0.36f,0.052f},//2鲑 深叉尾+脂鳍(R9n77胸鳍微收)
-        {0, 0.240f,0.130f,0.060f,0.600f,  0.36f,0.48f,0.160f,0.075f, 0.78f,0.84f,0.026f, 0.72f,0.78f,0.032f, 0.24f,0.260f,0.090f,0.140f, 0.44f,0.055f},//3鲨(R9n77: pLen0.260≈29%体长(胸鳍根弦0.018收窄后总长匹配)+pOut0.140; uLen0.24上叶高19%+lLen0.13+tSweep0.06 大白鲨新月歪尾)
+        {0, 0.360f,0.200f,0.060f,0.600f,  0.36f,0.48f,0.160f,0.075f, 0.78f,0.84f,0.026f, 0.72f,0.78f,0.032f, 0.24f,0.260f,0.090f,0.140f, 0.44f,0.055f},//3鲨(R9n99m12: uLen0.240→0.360=尾叶视觉+50%(dbg26实锤轴向投影仅5.6%len"无尾"根治; 真大白鲨尾高25-30%体长))
         {2, 0.550f,0.000f,0.000f,0.000f,  0.10f,0.16f,0.008f,0.004f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.20f,0.000f,0.000f,0.000f, 0.00f,0.000f},//4鳐 鞭尾(胸鳍退化=盘即翼)
         {1, 0.205f,0.205f,0.060f,0.085f,  0.445f,0.545f,0.072f,0.075f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.27f,0.115f,0.055f,0.105f, 0.00f,0.000f},//5海豚(R9n99m5: 尾叶0.185→0.205加宽+tNotch0.085凹缺; pT0.26胸鳍锚微调)
         {1, 0.230f,0.230f,0.070f,0.095f,  0.78f,0.86f,0.014f,0.018f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.26f,0.105f,0.050f,0.050f, 0.00f,0.000f},//6蓝鲸(R9n99m5: 尾叶0.160→0.230=真蓝鲸fluke宽22%体长+凹缺0.095蝶形+tSweep0.070; R9n79 pT0.26; R9n99c去腹鳍=只一对鳍)
@@ -2253,6 +2253,17 @@ ParticleMesh generateFishMesh(int variant) {
                      ymax - ymin, (ymax - ymin) / len * 100.f, xmin, xmax, xmax - xmin, zMid);
         }
         dbgPrint("[BODYDUMP] v=%d bodyZspan=%.4f len=%.4f\n", variant, zmax - zmin, len);
+        // R9n99m12 FIN-DUMP: 各utag区最大背向y — 鳍高几何真值(鲨侧视背鳍仅spec一半+尾鳍隐形定位)
+        {
+            float finMaxY[5] = {0, 0, 0, 0, 0};
+            for (size_t vi2 = 0; vi2 < m.vertices.size(); vi2++) {
+                float uu = m.vertices[vi2].u;
+                int band = (uu < 1.0f) ? 0 : (uu < 2.0f) ? 1 : (uu < 3.0f) ? 2 : (uu < 4.0f) ? 3 : 4;
+                if (m.vertices[vi2].y > finMaxY[band]) finMaxY[band] = m.vertices[vi2].y;
+            }
+            dbgPrint("[FIN-DUMP] v=%d tailMax=%+.4f dorsalMax=%+.4f pectMax=%+.4f d2aMax=%+.4f bodyMax=%+.4f\n",
+                     variant, finMaxY[0], finMaxY[1], finMaxY[2], finMaxY[3], finMaxY[4]);
+        }
         // 数据点验证: FC样条必须精确过数据点(i/17) — 定位init/表错位
         dbgPrint("[BODYDUMP-DP] v=%d kBack:", variant);
         for (int i = 0; i < 18; i++)
@@ -2286,7 +2297,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 259; // v259: R9n99m9 鲸kWid头段加宽(U形宽吻)+debug31背鳍诊断快照
+static const uint32_t MESH_CACHE_VERSION = 260; // v260: R9n99m12 鲨uLen0.360尾叶视觉放大50%+FIN-DUMP基建
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
