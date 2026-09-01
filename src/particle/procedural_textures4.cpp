@@ -1662,11 +1662,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float m = mU * (1.0f - sstep(0.005f, 0.012f, fabsf(vb - mArc)));
                     R *= (1.0f - m * 0.62f); G *= (1.0f - m * 0.62f); B *= (1.0f - m * 0.62f);   // R9n69x: 0.45→0.62 嘴线加深(光照冲淡补偿)
                     // R9n69u: 额隆-吻分界弧线(宽吻海豚吻缝视觉暗示, FC单调插值无法表达的折角用贴图补)
+                    // R9n81: 0.30→0.12淡化(俯视头顶"暗环"观感根因=弧线在头端背面径向映射绕头一圈)
                     if (variant == 5 || variant == 9) {
                         float fU = sstep(0.040f, 0.062f, u) * (1.0f - sstep(0.105f, 0.130f, u));
                         float fArc = 0.325f - 0.035f * sinf((u - 0.04f) * 30.0f);
                         float fM = fU * (1.0f - sstep(0.006f, 0.016f, fabsf(vb - fArc)));
-                        R *= (1.0f - fM * 0.30f); G *= (1.0f - fM * 0.30f); B *= (1.0f - fM * 0.26f);
+                        R *= (1.0f - fM * 0.12f); G *= (1.0f - fM * 0.12f); B *= (1.0f - fM * 0.10f);
                     }
                 } else if (sp.mouth == 3) {
                     float mu1 = (variant == 6) ? 0.22f : 0.10f;   // 蓝鲸长嘴线(吻尖→眼位)
