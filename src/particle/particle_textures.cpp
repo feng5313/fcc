@@ -1152,7 +1152,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 64; // v64: #R9n100m27 鲸体表细纹+擦伤斑质感
+static const uint32_t CACHE_VERSION = 65; // v65: #R9n100m28 鲸皮纹密度双倍频+擦伤4道
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
