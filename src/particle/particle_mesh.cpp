@@ -1852,16 +1852,19 @@ ParticleMesh generateFishMesh(int variant) {
         }
 
     // ═══ 通用鳍面: nCol列×3行(根行sink锚定体表面) 弦向v 0根→1尖 ═══
+    // R9n99i3: yFull=true时中带y用几何中点(胸鳍叶宽=叶尖弧一半; 旧0.6系数把
+    //          中带pinch向根=弯刀宽/长仅13%真宽吻45-55%实锤15:12图)
     auto finGrid = [&](int nCol, float uTag0, float uTag1,
                        const std::vector<V3>& roots, const std::vector<V3>& tips,
-                       float midBlend) {
+                       float midBlend, bool yFull = false) {
         const uint16_t base = (uint16_t)m.vertices.size();
+        float yk = yFull ? 1.0f : 0.6f;
         for (int i = 0; i < nCol; i++) {
             float fc = (nCol > 1) ? (float)i / (float)(nCol - 1) : 0.0f;
             V3 R = roots[i];
             V3 T = tips[i];
             V3 Mv{ R.x * (1.0f - midBlend) + T.x * midBlend,
-                   R.y * (1.0f - midBlend * 0.6f) + T.y * midBlend * 0.6f,
+                   R.y * (1.0f - midBlend * yk) + T.y * midBlend * yk,
                    R.z * (1.0f - midBlend) + T.z * midBlend };
             float vs[3] = { 0.0f, 0.55f, 1.0f };
             V3 rows[3] = { R, Mv, T };
@@ -2104,7 +2107,7 @@ ParticleMesh generateFishMesh(int variant) {
             tips[i].z = (F.tMode == 1) ? (R.z + F.pDrop * len * 0.15f)
                                        : (R.z + F.pDrop * len * 0.35f);
         }
-        finGrid(6, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f);
+        finGrid(6, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f, true);   // R9n99i3: yFull胸鳍几何中带=叶宽展开
     }
     // 腹鳍×2 (vLen=0时退化零面积 — 全变体恒等拓扑约束; 斜后下垂非垂直杆)
     for (int sd = 0; sd < 2; sd++) {
@@ -2250,7 +2253,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 249; // v249: #R9n99i2 胸鳍叶尖弧去-0.15fc前伸分量(纯后掠扇, 前指角根治)
+static const uint32_t MESH_CACHE_VERSION = 250; // v250: #R9n99i3 finGrid yFull参数(胸鳍几何中带=叶宽展开, 弯刀pinch向根根治)
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
