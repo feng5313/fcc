@@ -1153,7 +1153,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos
         float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin
         float emaLen = length(vec2(emaC, emaS));
-        float spdH = length(pVel.xz);
+        // === #1748 倒飞根治: 与CS EMA块同源的视觉平面映射 ===
+        // 根因: 屏幕可见位移=(vel.x, vel.y); vel.z 只产生透视缩放流(不可见)。
+        // 旧 spdH=length(vel.xz)/yawTgt=atan(-x,-z) 让头朝向与屏幕位移夹角随机 → 倒飞。
+        // 视角权重 sV (与CS sVB 同源: camPitchAng=π/2·(1-2t), s=sin(camPitchAng)):
+        //   俯视(sV=1): 水平前向Z分量=-pVel.y (屏幕Y+ = 世界-Z)
+        //   平视(sV=0): 保持 -pVel.z (pVel.y 为爬升, 走pitch)
+        float sV = clamp(sin(camPitchAng), 0.0, 1.0);
+        float fwdZV = mix(-pVel.z, pVel.y, sV);
+        float spdH = mix(length(pVel.xz), length(pVel.xy), sV);
         // trust与CS同参: 低速(<40px/s)=0, 巡航(>75px/s)=1
         float trust = smoothstep(40.0, 75.0, spdH);
 
@@ -1168,11 +1176,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 float blend = fwdLen3D / 1.0;
                 fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
             }
-            yawTgt = atan(-fwd.x, -fwd.z);
+            yawTgt = atan(-fwd.x, fwdZV);  // #1748: 视觉平面映射 (原 -fwd.z)
         }
 
         // 先Pitch(局部俯仰)后Yaw(世界转向) — 同昆虫变换顺序
-        float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust;
+        // #1748: velPitch 乘 (1-sV) — 俯视下 heading pitch 与 camPitch 同轴叠加
+        // (总旋转=Rx(90°+P)), P>45° 时头屏幕投影翻转向下(cos(2P)<0) = 向上飞的鸟
+        // 倒头; 俯视时屏幕Y=深度非高度, 爬升俯仰本就不可见 → 抑制为0。
+        float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust * (1.0 - sV);
         float pitchH = velPitch;  // 鸟: 无+45°偏置
         pitchH = clamp(pitchH, -1.0472, 1.0472);  // ±60°
         float pca = cos(pitchH), psa = sin(pitchH);

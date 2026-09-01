@@ -955,12 +955,16 @@ void main(){
         // === 目标生成 ===
         vec3 boundsCenterB = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
         vec3 boundsExtentB = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
+        // #1748 修复鸟倒飞: vel.z 在屏幕上只产生透视缩放流(不可见), z 纵深目标
+        // 会把速度预算稀释到屏幕不可见方向(观感=悬停/漂移+朝向随机)。z 弱化到 25%。
+        boundsExtentB.z *= 0.25;
         // 顶部/底部: 飞行范围=发射盒 (图片上/下 1/3)
         if(emitModeB==1 || emitModeB==2){
             int emIdB = int(p.extra.y);
             if(emIdB >= 0 && emIdB < uEmitterWindCount){
                 boundsCenterB = emitters[emIdB].posShape.xyz;
                 boundsExtentB = emitters[emIdB].sizeDir.xyz * 0.5;
+                boundsExtentB.z *= 0.25;  // #1748 同上: 目标z纵深弱化
             }
         }
         // #1696: 固定位置+半径 — 飞行活动范围=位置圆盘
@@ -972,9 +976,10 @@ void main(){
                 if(max(esz.x, max(esz.y, esz.z)) > 0.5){
                     boundsCenterB = emitters[emIdB].posShape.xyz;
                     // 半径>0: 最小活动半径防目标退化成单点原地打转
+                    // (#1748: z 项同步弱化 — 目标纵深不可见, 见 extentB.z 注释)
                     boundsExtentB = vec3(max(esz.x, 60.0*pxS),
                                          max(esz.y, 60.0*pxS),
-                                         max(esz.z, 60.0*pxS));
+                                         max(esz.z, 60.0*pxS) * 0.25);
                 }
             }
         }
@@ -1211,8 +1216,27 @@ void main(){
         }
 
         // === #1668 yaw EMA状态机 (与昆虫完全同构, 参数对齐) ===
+        // === #1748 倒飞根治: 朝向输入改视觉平面映射 ===
+        // 根因: vel.z 在屏幕上只产生透视缩放流(不可见), 屏幕可见位移=(vel.x, vel.y);
+        //       旧公式 yawRaw=atan(-vel.x,-vel.z) 让头朝向∝(vel.x,vel.z),
+        //       与屏幕位移夹角随机 → 鸟倒着飞; 上下飞时 vel.xz≈0 atan2 无定义。
+        // 修复: 按视角权重 sVB 混合水平前向的Z分量 (与VS鸟heading块 sV 同源):
+        //   俯视(sVB=1, viewParams.x=0): 屏幕Y+ = 世界-Z("屏幕上方=远")
+        //     → 水平前向=(vel.x, -vel.y), yawRaw=atan(-vel.x, vel.y)
+        //   平视(sVB=0, viewParams.x=0.5): 屏幕Y=世界Y高度(vel.y走pitch),
+        //     水平前向=(vel.x, -vel.z) 保持旧语义 (vel.z 出生已弱化≈0)
         {
-            float spdHB = length(vel.xz);
+            float sVB = 0.0;
+            {
+                int emIdVB = int(p.extra.y);
+                float vaB = 0.5; // 无归属回退平视 (视角滑条per-emitter, 默认0.5)
+                if(emIdVB >= 0 && emIdVB < uEmitterWindCount)
+                    vaB = emitters[emIdVB].viewParams.x;
+                // 视角滑条 t∈[0,1] → camPitchAng=π/2·(1-2t) (VS同源): s=sin(ang)=cos(π·t)
+                sVB = clamp(cos(3.14159265 * clamp(vaB, 0.0, 1.0)), 0.0, 1.0);
+            }
+            float fwdZB = mix(-vel.z, vel.y, sVB);
+            float spdHB = mix(length(vel.xz), length(vel.xy), sVB);
             float yawCurB = yawVel;
             float emaCB = pitchVel;
             float emaSB = rollVel;
@@ -1220,7 +1244,7 @@ void main(){
             // 鸟悬停速度谱更高 (海鸥悬停), 门限上调: 40/75
             float trustB = smoothstep(40.0 * pxS, 75.0 * pxS, spdHB);
             if(trustB > 0.001){
-                float yawRawB = atan(-vel.x, -vel.z);
+                float yawRawB = atan(-vel.x, fwdZB);
                 float kB = 1.0 - exp(-dt / 0.15);
                 emaCB += (cos(yawRawB) - emaCB) * kB;
                 emaSB += (sin(yawRawB) - emaSB) * kB;
