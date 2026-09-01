@@ -1327,8 +1327,11 @@ void ParticleUI::updateAndRender(float dt) {
     env.mouseWorldX = mxRel;
     env.mouseWorldY = myRel;
     // 鼠标在scope内检查
-    env.mouseInside =
-        (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
+    // #1699R9n100m2: e2e真实鼠标屏蔽 — headless下GetCursorPos=桌面真实光标,
+    // 恰在矩形内时uMouse.z=满强度激活→鼠标力污染轨迹e2e(非确定性根因)
+    env.mouseInside = testMouseDisabled_
+        ? false
+        : (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
     // #1699R9d: auto-test鼠标注入 (e2e-watermask-fishmouse) —
     // 覆盖真实鼠标世界坐标/inside (哨兵attract<-900=不覆盖, 生产路径恒关闭)
     if (testMouseAttract_ > -900.0f) {

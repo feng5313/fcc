@@ -1341,6 +1341,13 @@ void main(){
             swimHiX = min(boundsCnF.x + boundsExtF.x, halfWw * 0.94);
         }
 
+        // === #1699R9n100m1 水面鱼mask标志 (提前定义: 目标钳制/软推/硬反射共用) ===
+        // 仅水面鱼(emitters.viewParams.y=锚点在水面范围)+线框mask激活时生效;
+        // mode3横穿排除(横穿语义优先, 出画正常消亡); 非水面鱼/无mask零采样开销。
+        bool maskFish = (uWaterMaskActive > 0.5) && (emModeF != 3)
+                     && (emIdGa >= 0 && emIdGa < uEmitterWindCount)
+                     && (emitters[emIdGa].viewParams.y > 0.5);
+
         // === 目标生成 ===
         vec3 targetF;
         vec3 anchorF = vec3(0.0);
@@ -1550,6 +1557,24 @@ void main(){
             accel += (targetF - pos) * ((fsv==7)?5.0:(fsv==8)?11.0:6.0); // 偏置场弹簧(fsv8需>11: corrV>0.25)
         }
 
+        // === #1699R9n100m1 巡游目标水域钳制 (风主#8039/#8151"鱼游到水面以外"根治) ===
+        // 出生rejection保证出生在水内; 游出界根因=巡游目标域(swimLo/Hi=屏幕/
+        // 发射器域, 非水mask)可落在岸上, seek/偏置弹簧持续把鱼往岸上拉, 而软推
+        // 只在mask边界梯度带有效。目标钳制: 沿目标→当前位置方向黄金收缩
+        // (0.6^k×8步≈原距离1.7%), pos在水内时连续mask边界线必交水内点;
+        // 全失败(pos贴边/瞬态在外)→目标=当前位置(原地缓游等下周期, 由软推
+        // /硬反射负责拉回)。mode3横穿目标∞远在maskFish外, 不受影响。
+        if(maskFish && waterMaskAt(targetF.xy) < 0.5){
+            vec3 toTgtF = targetF - pos;
+            bool clampedF = false;
+            for(int kC = 0; kC < 8; kC++){
+                float tShF = pow(0.6, float(kC + 1));
+                vec3 tTryF = pos + toTgtF * tShF;
+                if(waterMaskAt(tTryF.xy) >= 0.5){ targetF = tTryF; clampedF = true; break; }
+            }
+            if(!clampedF) targetF = pos;
+        }
+
         // mode3 逆风侧横穿: 目标钉在前进方向∞远 (只保留编队相对槽位), 禁折返
         if(emModeF == 3){
             float dx = emitters[emIdGa >= 0 && emIdGa < uEmitterWindCount ? emIdGa : 0].dirCone.x;
@@ -1596,19 +1621,27 @@ void main(){
         }
 
         // === #1699R6 水面线框mask域限制 (风主#8039"水面mask限制活动范围") ===
-        // 仅水面鱼(emitters.viewParams.y=锚点在水面范围)+线框mask激活时生效;
-        // mode3横穿排除(横穿语义优先, 出画正常消亡); 非水面鱼/无mask零采样开销。
-        // 软推: mask值<0.75渐入(法线方向=数值梯度指水内), 提前转弯不硬撞边
-        bool maskFish = (uWaterMaskActive > 0.5) && (emModeF != 3)
-                     && (emIdGa >= 0 && emIdGa < uEmitterWindCount)
-                     && (emitters[emIdGa].viewParams.y > 0.5);
+        // maskFish 已提前至目标生成前定义(#1699R9n100m1)。
+        // 软推: mask值<0.75渐入(法线方向=数值梯度指水内), 提前转弯不硬撞边;
+        // 远岸区梯度全0 → 8方向×110px扫描取mask值最大方向(指水向)兜底。
         if(maskFish){
             float mIn = waterMaskAt(pos.xy);
             if(mIn < 0.75){
                 vec2 eS = vec2(10.0, 0.0);
                 float gxM = waterMaskAt(pos.xy + eS) - waterMaskAt(pos.xy - eS);
                 float gyM = waterMaskAt(pos.xy + eS.yx) - waterMaskAt(pos.xy - eS.yx);
-                vec2 nInM = normalize(vec2(gxM, gyM) + vec2(1e-4, 1e-4));
+                vec2 nInM = vec2(gxM, gyM);
+                if(dot(nInM, nInM) < 1e-10){
+                    float bV = -1.0; vec2 bD = vec2(1.0, 0.0);
+                    for(int kS = 0; kS < 8; kS++){
+                        float aS = float(kS) * 0.7853982;
+                        vec2 dS = vec2(cos(aS), sin(aS));
+                        float vS = waterMaskAt(pos.xy + dS * 110.0);
+                        if(vS > bV){ bV = vS; bD = dS; }
+                    }
+                    nInM = bD;
+                }
+                nInM = normalize(nInM + vec2(1e-4, 1e-4));
                 accel.xy += nInM * clamp((0.75 - mIn) / 0.75, 0.0, 1.0) * 1400.0 * pxS;
             }
         }
@@ -1656,14 +1689,26 @@ void main(){
         }
 
         // === #1699R6 水面mask硬反射兜底 (软推失效/出生在边外时) ===
-        // 数值梯度找水内方向→推回8px+速度法向反弹(0.6恢复); 出域深(mIn<0.2)推距加大
+        // 数值梯度找水内方向→推回8px+速度法向反弹(0.6恢复); 出域深(mIn<0.2)推距加大;
+        // 远岸区梯度全0 → 8方向×420px大尺度扫描指水向(#1699R9n100m1, 与软推同构)
         if(maskFish){
             float mHd = waterMaskAt(pos.xy);
             if(mHd < 0.5){
                 vec2 eH = vec2(2.0, 0.0);
                 float gxH = waterMaskAt(pos.xy + eH) - waterMaskAt(pos.xy - eH);
                 float gyH = waterMaskAt(pos.xy + eH.yx) - waterMaskAt(pos.xy - eH.yx);
-                vec2 nInH = normalize(vec2(gxH, gyH) + vec2(1e-4, 1e-4));
+                vec2 nInH = vec2(gxH, gyH);
+                if(dot(nInH, nInH) < 1e-10){
+                    float bVH = -1.0; vec2 bDH = vec2(1.0, 0.0);
+                    for(int kH = 0; kH < 8; kH++){
+                        float aH = float(kH) * 0.7853982;
+                        vec2 dH = vec2(cos(aH), sin(aH));
+                        float vH = waterMaskAt(pos.xy + dH * 420.0);
+                        if(vH > bVH){ bVH = vH; bDH = dH; }
+                    }
+                    nInH = bDH;
+                }
+                nInH = normalize(nInH + vec2(1e-4, 1e-4));
                 pos.xy += nInH * ((mHd < 0.2) ? 14.0 : 8.0) * pxS;
                 float vOut = dot(vel.xy, -nInH);
                 if(vOut > 0.0) vel.xy += nInH * vOut * 1.6;

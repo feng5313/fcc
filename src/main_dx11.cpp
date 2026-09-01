@@ -1777,15 +1777,139 @@ int main(int argc, char **argv) {
           int ri = ps->readFirstAliveParticle(pd, 4096);
           if (alive && ri >= 0) {
             // dbgPrint: cliPrint直写控制台(-mwindows), 重定向log捕获不到 → 用日志流
-            dbgPrint("[e2e-wind-t8] %-16s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
+            cliPrint("[e2e-wind-t8] %-16s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
                      "vel=(%+6.1f,%+6.1f)\n",
                      bc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5]);
           } else {
-            dbgPrint("[e2e-wind-t8] %-16s NO ALIVE\n", bc.label);
+            cliPrint("[e2e-wind-t8] %-16s NO ALIVE\n", bc.label);
           }
         }
         ps->clearEmitters();
         ps->killAllParticles();
+      }
+      // === R9n99m18 单鱼游动行为e2e (风主#8039: 3D水里游动/不绕自身转圈/缓慢悠闲) ===
+      // mode4中心发射40条满编, 取池前4条鱼7s-21s各自轨迹(每30帧采样0.5s):
+      // 平均/峰值速度(px/s), 直线度(净位移/路径长), z深度波动, 水平转向率。
+      // 判据(4鱼straight中位数, 抗单鱼池槽位随机): medStraight>0.2(非原地绕圈)
+      // && medSpd<250(悠闲) && max zRange>15(3D) && medTurn<120(自然摆尾)
+      // 附首粒子vel dump(诊断"原地小圈": hSpd<vminF保底13px/s=病态线索)
+      {
+        ps->clearEmitters();
+        ps->killAllParticles();
+        ui->clearPendingKillAll();
+        ps->setScreenSize(1920, 1080);
+        particles::ParticleSettings s;
+        s.active = true;
+        s.preset = -1;
+        s.selectedType = 6;
+        s.paramTexIdx = 4;      // 鲨鱼(paramTexIdx=1-based: 1=变体0)
+        s.paramLife = 30.0f;
+        s.paramEmitRate = 150.0f;
+        s.paramSpeed = 1.0f;
+        s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生(缺省0→flyMulF=0.05龟速假象)
+        s.emitRadius = 0.35f;   // #1699R9n100m2: mode4兜底sizeX=sw*0.1(scope=1280→128px)
+                               // →underwaterMode硬钳±134px小盒, 40鱼挤盒=原地画圈假象; 0.35→域±705px
+        // #1699R9n100m2: 屏蔽真实鼠标 — 桌面光标在矩形内时uMouse.z=满激活,
+        // 驱散力-3000px/s²+z力sin周期污染轨迹(实测原地画圈根因#2)
+        ui->setTestMouseDisabled(true);
+        s.emitPositionMode = 4; // 固定位置=图中心
+        s.emitPosX = 0.5f;
+        s.emitPosY = 0.5f;
+        ui->applySettings(s);
+        for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s满编
+        std::vector<float> traj[4];
+        int nFish = 0;
+        for (int f = 420; f < 1260; f++) { // 7s-21s采样14s
+          ui->updateAndRender(1.0f / 60.0f);
+          if (f % 30 == 29) {
+            std::vector<float> p;
+            int nR = ps->readAliveParticlePositions(p, 4);
+            if (nR < 1) continue;
+            if (nFish == 0) nFish = nR > 4 ? 4 : nR;
+            for (int i = 0; i < nFish; i++) {
+              traj[i].push_back(p[i * 3]);
+              traj[i].push_back(p[i * 3 + 1]);
+              traj[i].push_back(p[i * 3 + 2]);
+            }
+            // 首粒子vel dump (每2s一条: 诊断速度构成)
+            if (f % 120 == 119) {
+              float pd[24];
+              if (ps->readFirstAliveParticle(pd, 4096) >= 0)
+                cliPrint("[e2e-fishtraj-dbg] f=%d pos=(%+7.1f,%+7.1f,%+6.1f) "
+                         "vel=(%+6.1f,%+6.1f,%+6.1f) typeCol=(%.1f,%.1f,%.2f,%.2f) "
+                         "rot=(%+.2f,%+.2f,%+.2f)\n",
+                         f, pd[0], pd[1], pd[2], pd[4], pd[5], pd[6],
+                         pd[16], pd[17], pd[18], pd[19], pd[12], pd[13], pd[14]);
+            }
+          }
+        }
+        ps->clearEmitters();
+        double straightA[4], avgSpdA[4], zRangeA[4], turnA[4];
+        bool validA[4] = {false, false, false, false};
+        for (int i = 0; i < nFish; i++) {
+          int nS = (int)(traj[i].size() / 3);
+          if (nS < 8) continue;
+          double pathLen = 0, sumSpd = 0, zMin = 1e9, zMax = -1e9;
+          double turnTotal = 0, prevDx = 0, prevDy = 0; bool havePrev = false;
+          for (int k = 1; k < nS; k++) {
+            double dx = traj[i][k*3] - traj[i][(k-1)*3];
+            double dy = traj[i][k*3+1] - traj[i][(k-1)*3+1];
+            double dz = traj[i][k*3+2] - traj[i][(k-1)*3+2];
+            double d = sqrt(dx*dx + dy*dy + dz*dz);
+            pathLen += d;
+            double spd = d * 2.0; // 0.5s间隔
+            sumSpd += spd;
+            if (traj[i][k*3+2] < zMin) zMin = traj[i][k*3+2];
+            if (traj[i][k*3+2] > zMax) zMax = traj[i][k*3+2];
+            double dh = sqrt(dx*dx + dy*dy);
+            if (dh > 1.0 && havePrev) {
+              double cross = prevDx * dy - prevDy * dx;
+              double dot = prevDx * dx + prevDy * dy;
+              turnTotal += fabs(atan2(cross, dot) * 57.2958);
+            }
+            if (dh > 1.0) { prevDx = dx; prevDy = dy; havePrev = true; }
+          }
+          double dN = traj[i][(nS-1)*3] - traj[i][0];
+          double dNy = traj[i][(nS-1)*3+1] - traj[i][1];
+          double netLen = sqrt(dN*dN + dNy*dNy);
+          straightA[i] = netLen / (pathLen + 1e-9);
+          avgSpdA[i] = sumSpd / (nS - 1);
+          zRangeA[i] = zMax - zMin;
+          turnA[i] = turnTotal / ((nS - 2) * 0.5);
+          validA[i] = true;
+          cliPrint("[e2e-fishtraj] fish#%d n=%d straight=%.2f avgSpd=%.0fpx/s "
+                   "zRange=%.0fpx turnRate=%.0fdeg/s\n",
+                   i, nS, straightA[i], avgSpdA[i], zRangeA[i], turnA[i]);
+        }
+        // 中位数判据 (4鱼取medStraight/medSpd/medTurn + zRange最大)
+        double sSort[4]; int nV = 0;
+        double zMaxAll = 0;
+        for (int i = 0; i < nFish; i++) if (validA[i]) {
+          sSort[nV++] = straightA[i];
+          if (zRangeA[i] > zMaxAll) zMaxAll = zRangeA[i];
+        }
+        if (nV < 3) {
+          cliPrint("[e2e-fishtraj] FAIL valid=%d (采样不足)\n", nV);
+        } else {
+          for (int a = 0; a < nV; a++)
+            for (int b = a + 1; b < nV; b++)
+              if (sSort[a] > sSort[b]) { double t = sSort[a]; sSort[a] = sSort[b]; sSort[b] = t; }
+          double medS = sSort[nV / 2];
+          // medSpd / medTurn
+          double spSort[4], tnSort[4];
+          for (int i = 0; i < nV; i++) { spSort[i] = avgSpdA[i]; tnSort[i] = turnA[i]; }
+          for (int a = 0; a < nV; a++)
+            for (int b = a + 1; b < nV; b++) {
+              if (spSort[a] > spSort[b]) { double t = spSort[a]; spSort[a] = spSort[b]; spSort[b] = t; }
+              if (tnSort[a] > tnSort[b]) { double t = tnSort[a]; tnSort[a] = tnSort[b]; tnSort[b] = t; }
+            }
+          double medSpd = spSort[nV / 2], medTurn = tnSort[nV / 2];
+          bool okTraj = medSpd < 250 && medS > 0.2 && zMaxAll > 15 && medTurn < 120;
+          cliPrint("[e2e-fishtraj] MED nV=%d medStraight=%.2f medSpd=%.0fpx/s "
+                   "maxZ=%.0f medTurn=%.0fdeg/s %s\n",
+                   nV, medS, medSpd, zMaxAll, medTurn, okTraj ? "PASS" : "FAIL");
+        }
+        ps->setScreenSize(1920, 1080);
       }
       // === #1699R6h9d/f 水面线框mask域限制e2e (风主#8151: "还是会游到水面以外") ===
       // 合成非对称水面mask(图下半圆域, 圆心uv(0.5,0.75) r=0.20 — 上/下不对称,
@@ -1814,6 +1938,7 @@ int main(int argc, char **argv) {
           ps->clearEmitters();
           ps->killAllParticles();
           ui->clearPendingKillAll();
+          ui->setTestMouseDisabled(true); // #1699R9n100m2: 屏蔽桌面真实鼠标(位置统计纯净)
           const int Wm = 1920, Hm = 1080;
           ps->setScreenSize(Wm, Hm);
           ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
@@ -1825,6 +1950,8 @@ int main(int argc, char **argv) {
           s.paramLife = 30.0f;
           s.paramEmitRate = 150.0f;
           s.paramSpeed = 1.0f;
+          s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生
+          s.emitRadius = 0.35f;       // #1699R9n100m2: 放宽域让活动限制真被测试(防小盒假PASS)
           s.emitPositionMode = wc.mode;
           s.emitPosX = 0.5f;          // mode4: 发射锚点=mask圆心(图下半) 在线框内 —
           s.emitPosY = 0.25f;         // applyEmitterPose: posY=(emitPosY-0.5)*sh, y向上 → 0.25=屏幕下1/4=图下半(与mask圆同位)
@@ -1845,7 +1972,7 @@ int main(int argc, char **argv) {
             // 软推区0.5~0.75合法游区)内瞬态巡游不算出界 → 容差0.015
             if (distWm <= 0.215f) inWm++; else outWm++;
           }
-          dbgPrint("[e2e-watermask] %s: alive=%d inside=%d outside=%d maxDistUV=%.3f (r=0.200) %s\n",
+          cliPrint("[e2e-watermask] %s: alive=%d inside=%d outside=%d maxDistUV=%.3f (r=0.200) %s\n",
                    wc.label, nWm, inWm, outWm, maxDistWm,
                    (outWm == 0) ? "PASS" : "FAIL");
           ps->clearWaterMask();
@@ -1877,6 +2004,8 @@ int main(int argc, char **argv) {
             s.paramLife = 30.0f;
             s.paramEmitRate = 150.0f;
             s.paramSpeed = 1.0f;
+            s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生
+            s.emitRadius = 0.35f;       // #1699R9n100m2: 域与watermask用例一致
             s.emitPositionMode = 4;
             s.emitPosX = 0.5f;          // 发射锚点=mask圆心 (emitPosY=0.25 → 世界y=-270)
             s.emitPosY = 0.25f;
@@ -1905,7 +2034,7 @@ int main(int argc, char **argv) {
           float ignoreDiff = fabsf(mB - mN);
           bool fmPass = (aN > 0 && aA > 0 && aB > 0) &&
                         pull > 20.0f && ignoreDiff < 40.0f;
-          dbgPrint("[e2e-watermask-fishmouse] alive=%d/%d/%d mDistN=%.0f mA=%.0f mB=%.0f "
+          cliPrint("[e2e-watermask-fishmouse] alive=%d/%d/%d mDistN=%.0f mA=%.0f mB=%.0f "
                    "pull=%.0f(>20) ignore=%.0f(<40) %s\n",
                    aN, aA, aB, mN, mA, mB, pull, ignoreDiff,
                    fmPass ? "PASS" : "FAIL");
@@ -1914,9 +2043,11 @@ int main(int argc, char **argv) {
         ps->clearEmitters();
         ps->killAllParticles();
       }
-      // #1699R6h4(风主#8139: 雪花下落速度×4): flake坠速钉量验证 — 单粒子顶边
-      // 出生全程轨迹采样(每10帧), 落地前vel.y平台=终端坠速 (期望≈-450px/s=
-      // 旧实测110×4; 旧重力/阻力对抗下系数翻倍无观感, R6h4已全权接管垂直运动)
+      // #1699R6h4→R9(风主#8139→后续调校): flake坠速钉量验证 — 单粒子顶边
+      // 出生全程轨迹采样(每10帧), vel.y平台=终端坠速。R9语义: termV=
+      // -fallTargetPx=速度滑条(500×paramSpeed)×famK0.14 → paramSpeed=1.0
+      // 时预期-70px/s平台(R6h4旧-450=滑条1600×0.28时代判据已废; 坠速平台
+      // 稳定性=滑条即时可见性守护, 摆动叠加横速属正常)
       {
         ps->clearEmitters();
         ps->killAllParticles();
@@ -1942,10 +2073,10 @@ int main(int argc, char **argv) {
           if (f % 10 == 0) {
             float pd[24];
             if (ps->readFirstAliveParticle(pd, 4096) >= 0)
-              dbgPrint("[e2e-flake] f=%03d pos=(%+7.1f,%+7.1f) vel=(%+6.1f,%+6.1f)\n",
+              cliPrint("[e2e-flake] f=%03d pos=(%+7.1f,%+7.1f) vel=(%+6.1f,%+6.1f)\n",
                        f, pd[0], pd[1], pd[4], pd[5]);
             else
-              dbgPrint("[e2e-flake] f=%03d DEAD\n", f);
+              cliPrint("[e2e-flake] f=%03d DEAD\n", f);
           }
         }
         ps->clearEmitters();
