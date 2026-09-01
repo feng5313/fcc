@@ -1544,7 +1544,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
                         // → 三角形互相穿插撕裂; R9n99m3: 0.012→0.035=肉眼可见扭曲量级)
                         float offLen = length(offset);
-                        if(offLen > 0.035) offset *= 0.035 / offLen;
+                        if(offLen > 0.014) offset *= 0.014 / offLen;   // R9n99m10: 0.035→0.014 (w.jpg实测"乱麻面片"=大封顶×4K×windBoost4=390px+波峰两侧相邻顶点反向=三角形翻转撕裂; 0.014=15px安全连续形变)
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
@@ -1552,15 +1552,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
                         offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
                         float offTot = length(offset);
-                        if(offTot > 0.045) offset *= 0.045 / offTot;   // R9n99m3: 0.015→0.045 总偏移封顶 (治撕碎)
+                        if(offTot > 0.019) offset *= 0.019 / offTot;   // R9n99m10: 总封顶0.045→0.019 (防撕碎红线; 同上相邻顶点位移空间连续性)
                         // 折射UV偏移 → FBO px位移: Δpx = offset * perturbance * FBO尺寸
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
-                        // R9n82(风主#8259): 扭曲程度由水波风力决定 — windAmp(uRippleC.z
-                        // 0~2滑条)直接放大折射偏移: 满风力=×4扭曲
-                        // R9n99m3: 0.30保底(pert滑条=0仍有基础折射) — w.jpg实测可见级
-                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 1.5;
-                        screenPos -= offset * (0.30 + uRippleB.y) * uScreenSize * windBoost;
+                        // R9n99m10: 0.30保底+1.5系数撤销(乱麻根因=位移过大撕裂; 风力驱动保留
+                        // 满风力×2.6, 封顶0.019红线内空间连续=形变可见且不撕)
+                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.8;
+                        screenPos -= offset * uRippleB.y * uScreenSize * windBoost;
                     }
                 }
             }

@@ -7727,7 +7727,14 @@ editorSkipRender:
       tPresent = platformGetTime() - _tPresStart;
 
       // 截图模式
+      // R9n99m10: shot-delay秒后截图 (首帧截图=粒子未出生/过渡动画, 实际场景审查需稳定帧)
       if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
+        static double shotStartT = -1.0;
+        if (shotStartT < 0.0) shotStartT = platformGetTime();
+        double shotEl = platformGetTime() - shotStartT;
+        if (shotEl < 15.0) {
+          // 未到延迟, 继续渲染 (15秒: 粒子出生+水波sim+鱼群巡游稳定)
+        } else {
         // 内联截图保存逻辑
         int w = g_fboW, h = g_fboH;
         std::string outFile = shotOut.empty() ? "D:\\work\\fcc\\temp\\fcc_shot.bmp" : shotOut;
@@ -7754,7 +7761,19 @@ editorSkipRender:
           fclose(fp);
           dbgPrint("[截图] 已保存: %s\n", outFile.c_str());
         }
+        // R9n99m10: jpg输出分支 (4K png/bmp>20MB超多模态read上限; jpg质量85≈600KB)
+        if (outFile.size() > 4) {
+          std::string ext = outFile.substr(outFile.size() - 4);
+          for (auto& c : ext) c = (char)tolower((int)c);
+          if (ext == ".jpg" || ext == ".jpeg") {
+            int comp = 0;
+            stbi_write_jpg(outFile.c_str(), w, h, 3, g_pixelBuffer, 85);
+            (void)comp;
+            dbgPrint("[截图] jpg已保存: %s\n", outFile.c_str());
+          }
+        }
         g_viewer.shouldExit = true;
+        }   // R9n99m10: shot延迟else块关闭
       }
 
       // #1694 FB验收自测: FB 1/4 box下采样 → temp/fb.jpg (多模态审计)
