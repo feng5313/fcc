@@ -2732,7 +2732,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // "调0还亮"第二根因; pbrShadeMesh内部ambientColor已乘ambCoef双保险)
     float lightGate = clamp(clamp(vEmLight.z, 0.0, 1.0) + clamp(vEmLight.w, 0.0, 1.0), 0.0, 1.0);
     float lumF = dot(body, vec3(0.333));
-    body += tc.rgb * max(0.0f, 0.30f - lumF) * 1.1f * lightGate;
+    // R9n100m22: 阴影区提升0.30/1.1→0.38/1.4(下方flank阴影带融黑背景=胸鳍
+    // 脱离感根因之一; 深色底tc提升过弱, 阴影带被吞进背景)
+    body += tc.rgb * max(0.0f, 0.38f - lumF) * 1.4f * lightGate;
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
     // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
