@@ -4416,13 +4416,15 @@ int main(int argc, char **argv) {
                 {"fish_fsv6_whale",   6, 13.0f, 150, 35, 1.4f},
                 // 0.05正俯视版 (R9n84: lp70→88近顶光均匀受光) — 屏显全长=
                 // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
-                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 88, 1.4f, 0.05f},
-                {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 1.4f, 0.05f},
-                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 1.4f, 0.05f},
-                {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 1.4f, 0.05f},
-                {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 1.4f, 0.05f},
-                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 1.4f, 0.05f},
-                {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 1.4f, 0.05f},
+                // 0.0完全正俯视版(R9n93: va0.05残留8°侧视=双鳍投影不对称+droop偏置) —
+                // lp88近顶光均匀受光; 屏显全长=1.75×size×spScale[fsv]×(h/1080)
+                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 1.4f, 0.0f},
                 // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):
                 // ls=0方向光0 + amb=0 → lightGate=0, 任何非0像素=FAIL
                 {"fish_fsv5_dolphin_black", 5, 46.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},

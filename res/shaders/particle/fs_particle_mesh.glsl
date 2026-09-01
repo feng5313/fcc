@@ -2730,8 +2730,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float lumF = dot(body, vec3(0.333));
     body += tc.rgb * max(0.0f, 0.30f - lumF) * 1.1f * lightGate;
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
+    // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
     body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30)) * lightGate;
+    body += vec3(0.10,0.13,0.17) * fres * ((fsv==5||fsv==6||fsv==9)?0.55:0.35) * lightGate;
     // 水下变暗(#8039: 水面范围鱼渲染在水波下方)
     float uwDark=clamp(vWindDrv,0.0,1.0);
     if(uwDark>0.001){
