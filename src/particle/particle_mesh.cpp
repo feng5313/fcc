@@ -2081,6 +2081,8 @@ ParticleMesh generateFishMesh(int variant) {
         const float pk = (F.tMode == 1 && (variant == 5 || variant == 9)) ? 0.38f : 0.30f;
         const float lePow = (variant == 5 || variant == 9) ? 0.78f : 0.7f;   // R9n99d: 0.92→0.78前缘外凸=镰刀弯(fsv5/9)
         const float tePow = (variant == 5 || variant == 9) ? 2.6f : 1.8f;    // R9n100m3j: 2.1→2.6后缘深凹=falcate钩
+        // R9n100m24: 鲸背鳍圆化路径(真蓝鲸小圆钩非三角尖) — sin拱基+后缘快落
+        const bool roundDorsal = (variant == 6 || variant == 1);
         for (int i = 0; i < 13; i++) {
             float fc = (float)i / 12.0f;
             roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.85f);   // R9n100m22: sink0.75→0.85深埋(细尾柄区背鳍根基座白隙)
@@ -2089,9 +2091,9 @@ ParticleMesh generateFishMesh(int variant) {
                 float le = powf(clampf(fc / pk, 0.0f, 1.0f), lePow);                            // 前缘近直线微凸
                 float te = powf(clampf(1.0f - (fc - pk) / (1.0f - pk), 0.0f, 1.0f), tePow);     // 后缘深凹
                 triH = std::min(le, te);                                                        // 交汇=圆滑顶点
-            } else if (variant == 1) {
-                // R9n100m3: 锦鲤背鳍=光滑圆拱(旧三角profile在低dH下=矩形纸板观感根因);
-                // sin拱无平顶+后缘渐落=真锦鲤小圆背鳍
+            } else if (variant == 1 || roundDorsal) {
+                // R9n100m3/m24: 锦鲤/鲸背鳍=光滑圆拱(旧三角profile在低dH下=矩形纸板观感根因);
+                // sin拱无平顶+后缘渐落=真锦鲤小圆背鳍/真蓝鲸小圆钩
                 triH = sinf(fc * PI);
             } else {
                 triH = (fc < pk) ? (fc / pk) : clampf(1.0f - (fc - pk) / (1.0f - pk), 0.0f, 1.0f);
@@ -2368,7 +2370,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 287; // v287: R9n100m21 鲸头箱形化单变量i1-i3
+static const uint32_t MESH_CACHE_VERSION = 288; // v288: R9n100m24 鲸背鳍sin拱圆化
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
