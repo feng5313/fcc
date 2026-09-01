@@ -4559,38 +4559,40 @@ int main(int argc, char **argv) {
             // R9n76: amb=-1不覆盖/0-2=环境光系数override(全黑验证用例)
             struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.0f; float amb = -1.0f; float roll = 0.0f; };
             const FishSpec fishes[] = {
-                {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 1.4f},
-                {"fish_fsv1_koi",     1, 95.0f, 150, 35, 1.4f},
-                {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 1.4f},
-                {"fish_fsv3_shark",   3, 42.0f, 150, 35, 1.4f},   // R9n100m3: dbg26污染清除(分区分色调试图已单列_top_dbg/_obl_dbg), 正式验收图必须纯净
-                {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
-                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 1.4f},
-                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 1.4f},
+                // R9n100m3p: ls 1.4→0.95(特写测光过强把计数阴影冲白: 反照率0.24×1.4≈0.6+,
+                // 真鱼照片日光下背部仍深暗) — 全鱼用例统一降测光
+                {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 0.95f},
+                {"fish_fsv1_koi",     1, 95.0f, 150, 35, 0.95f},
+                {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 0.95f},
+                {"fish_fsv3_shark",   3, 42.0f, 150, 35, 0.95f},   // R9n100m3: dbg26污染清除(分区分色调试图已单列_top_dbg/_obl_dbg), 正式验收图必须纯净
+                {"fish_fsv4_ray",     4, 55.0f, 150, 35, 0.95f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
+                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 0.95f},
+                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 0.95f},
                 // 0.05正俯视版 (R9n84: lp70→88近顶光均匀受光) — 屏显全长=
                 // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
                 // 0.0完全正俯视版(R9n93: va0.05残留8°侧视=双鳍投影不对称+droop偏置) —
                 // lp88近顶光均匀受光; 屏显全长=1.75×size×spScale[fsv]×(h/1080)
-                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 88, 1.4f, 0.0f},
-                {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 1.4f, 0.0f},
-                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 1.4f, 0.0f},
-                {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 0.95f, 0.0f},
                 // R9n99m15 临时诊断: dbg26分区色顶视/45°斜视 — 尾鳍渲染朝向客观测量(黄=尾鳍像素)
                 {"fish_fsv3_shark_top_dbg", 3, 42.0f, 150, 88, 1.4f, 0.0f, 26},
                 {"fish_fsv3_shark_obl_dbg", 3, 42.0f, 150, 35, 1.4f, 0.25f, 26},
-                {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 1.4f, 0.0f},
-                {"fish_fsv4_ray_side",    4, 55.0f, 150, 35, 1.4f, 0.5f},  // R9n99m17b: 平视侧影验鞭尾下垂弧线可见性
-                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 1.4f, 0.0f},
-                {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv4_ray_side",    4, 55.0f, 150, 35, 0.95f, 0.5f},  // R9n99m17b: 平视侧影验鞭尾下垂弧线可见性
+                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 0.95f, 0.0f},
                 // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):
                 // ls=0方向光0 + amb=0 → lightGate=0, 任何非0像素=FAIL
                 {"fish_fsv5_dolphin_black", 5, 46.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
                 {"fish_fsv6_whale_black",   6, 13.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
                 // 穿模缺失, 实际场景swayB=0.25行波从未在特写复验) —
                 // roll=180=鱼头朝相机(后视); swayB=0.25=面板默认行波
-                {"fish_fsv5_dolphin_rear", 5, 46.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
-                {"fish_fsv6_whale_rear",   6, 13.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
-                {"fish_fsv5_dolphin_sway", 5, 46.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f},
-                {"fish_fsv6_whale_sway",   6, 13.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f},
+                {"fish_fsv5_dolphin_rear", 5, 46.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
+                {"fish_fsv6_whale_rear",   6, 13.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
+                {"fish_fsv5_dolphin_sway", 5, 46.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f},
+                {"fish_fsv6_whale_sway",   6, 13.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f},
             };
             const int fw = 800, fh = 600;
             std::vector<unsigned char> fpx((size_t)fw * fh * 4);
