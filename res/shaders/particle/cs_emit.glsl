@@ -121,16 +121,16 @@ void main(){
         int emitMode = int(e.extraParams.x + 0.5);
         if(emitMode==3){
             // 逆风侧: 横向穿越, 初速沿 dirCone.x (CPU按风向水平分量写入)
-            // #1748: y 微扰动替代旧 z 扰动 — vel.z 屏幕不可见(只透视缩放),
-            //        y 扰动给俯视 birdTop 一点航线起伏
+            // #1749: 出生即3D — y/z适度扰动 (真实飞行微起伏+纵深)
             float dirX = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
-            dir = normalize(vec3(dirX, (rnd()-0.5)*0.15, 0.0));
+            dir = normalize(vec3(dirX, (rnd()-0.5)*0.18, (rnd()-0.5)*0.35));
             sp = max(sp, 40.0);
-        } else {
-            // #1748 倒飞根治: 出生即在视觉平面(XY) — 屏幕可见位移=(vel.x,vel.y),
-            // 旧水平随机 (cos,0,sin) 的 vel.z 屏幕不可见且与出生朝向失配 → 出生倒飞
+        } else if(sp > 0.5){
+            // #1749 真3D出生: 水平主导+适度垂直/纵深扰动 (旧XY平面钉死=2D飞行根因之一)
             float hAng = rnd() * 6.28318;
-            dir = normalize(vec3(cos(hAng), sin(hAng), 0.0));
+            dir = normalize(vec3(cos(hAng), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
+        } else if(dot(dir, dir) < 0.01){
+            dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: iyv=atan(-1,0)=-π/2 头朝+X
         }
     }
     // #1699: 鱼群(type6) — 水平游动起飞×vfxF速度倍率, 初速方向取水平随机
@@ -268,13 +268,13 @@ void main(){
             break;
         }
         case 5: {
-            // Bird(#1679): 飞鸟 — 水平飞行 + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
+            // Bird(#1679): 飞鸟 — 3D飞行(真纵深/俯仰) + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
             shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
-            irv = 0.0;  // rotation.w复用为朝向EMA sin分量状态, 初始0 (同昆虫#1668)
-            ipv = 0.0;  // angVel.x复用为EMA cos分量, 初始0
-            // #1748R2: 出生头即对齐初速 — dir 为视觉平面(cos,sin,0),
-            // φ 公式与CS EMA块同源: φ=atan2(vy,vx) 图片平面速度角
-            iyv = atan(dir.y, dir.x);
+            irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼#1699)
+            ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
+            // #1749: 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
+            // yaw=atan(-vx,-vz) (头(0,0,-1)经Ry(yaw)指向水平速度方向)
+            iyv = atan(-dir.x, -dir.z);
             break;
         }
         case 6: {
