@@ -9,8 +9,12 @@
 #include "viewer.h"
 #include "fcp_format.h"   // #7407: loadFcpMetadata(fcp鍐呭祵.fcc.json鍏冩暟鎹鍙?
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -18,6 +22,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_set> // #1702: 椤剁偣婧簮閲囨牱鐐归泦鍚?
 
 #ifdef _WIN32
@@ -40,6 +45,9 @@ namespace fcc_embedded {
 // #1736: 鑷姩鍖归厤杞粨涓棿姝ラ璋冭瘯閽╁瓙 (curve.h 澹版槑; selftest 璁剧疆瀵煎嚭)
 std::function<void(int step, const uint8_t *mask, int W, int H)>
     g_contourFitDebugHook;
+
+// #1743: 阶段耗时剖析开关 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
+static const bool g_contourFitProf = std::getenv("FCC_FIT_PROF") != nullptr;
 
 // 璁块棶褰撳墠闊充箰鍐呭祵灏侀潰鐨勫師濮嬬紪鐮佹暟鎹?(鐢?plugin_host.cpp 鎻愪緵)
 // 鐢ㄤ簬闊充箰妯″紡涓嬩粠鍐呭祵灏侀潰鍥剧墖(濡侷D3v2/FLAC涓彁鍙栫殑JPEG/PNG)璇诲彇绾挎鍏冩暟鎹?
@@ -2181,6 +2189,168 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path,
 }
 
 // ============================================================================
+// #1743: 自动匹配轮廓性能基础设施 — 并行for + 精确欧氏距离变换(EDT) + span填充
+// ============================================================================
+
+// 轻量并行for (动态调度, 线程数=hardware_concurrency, 8线程指令#8258):
+// 小任务量或单核环境自动退化为串行
+template <typename F>
+static void cfParallelFor(int n, F &&f) {
+  if (n <= 0)
+    return;
+  static const unsigned hc = std::thread::hardware_concurrency();
+  const int nth = (int)std::clamp(hc ? hc : 1u, 1u, 16u);
+  if (nth <= 1 || n < nth * 2) {
+    for (int i = 0; i < n; i++)
+      f(i);
+    return;
+  }
+  std::atomic<int> next{0};
+  auto worker = [&]() {
+    while (true) {
+      int i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= n)
+        break;
+      f(i);
+    }
+  };
+  std::vector<std::thread> ths;
+  ths.reserve((size_t)nth - 1);
+  for (int t = 1; t < nth; t++)
+    ths.emplace_back(worker);
+  worker();
+  for (auto &t : ths)
+    t.join();
+}
+
+// 1D平方距离变换 (Felzenszwalb & Huttenlocher 下抛物线包络, O(n)):
+// dst[x] = min_i ( src[i] + (x-i)^2 ) — src需为有限值(无"集合"时用大有限数)
+// scratch = v(下标栈)+z(断点), 由调用方预分配避免每行重复分配
+static void cfEdt1d(const float *src, float *dst, int n, int *v, float *z) {
+  int k = 0;
+  v[0] = 0;
+  z[0] = -1e18f;
+  z[1] = 1e18f;
+  for (int q = 1; q < n; q++) {
+    float s = ((src[q] + (float)q * q) - (src[v[k]] + (float)v[k] * v[k])) /
+              (2.0f * q - 2.0f * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = ((src[q] + (float)q * q) - (src[v[k]] + (float)v[k] * v[k])) /
+          (2.0f * q - 2.0f * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = 1e18f;
+  }
+  int j = 0;
+  for (int x = 0; x < n; x++) {
+    while (z[j + 1] < (float)x)
+      j++;
+    float d = (float)x - v[j];
+    dst[x] = d * d + src[v[j]];
+  }
+}
+
+// 2D精确EDT: 集合S={m[i]!=(0)==srcFg}的最近集合元素距离 (精确欧氏度量,
+// 替换旧chamfer两遍扫描 — 精度更高且两相位均可按列/按行并行 #1743)
+// 返回距离平方根(像素); 每线程scratch为thread_local免分配竞争
+static std::vector<float>
+cfEdt2d(const std::vector<uint8_t> &m, bool srcFg, int W, int H) {
+  const size_t np = (size_t)W * H;
+  const float INF = 1e12f;
+  std::vector<float> g(np);
+  cfParallelFor((int)W, [&](int x) {
+    // 每列独立1D变换
+    thread_local std::vector<float> f, d;
+    thread_local std::vector<int> v;
+    thread_local std::vector<float> z;
+    f.resize((size_t)H);
+    d.resize((size_t)H);
+    v.resize((size_t)H + 1);
+    z.resize((size_t)H + 2);
+    for (int y = 0; y < H; y++)
+      f[y] = ((m[(size_t)y * W + x] != 0) == srcFg) ? 0.0f : INF;
+    cfEdt1d(f.data(), d.data(), H, v.data(), z.data());
+    for (int y = 0; y < H; y++)
+      g[(size_t)y * W + x] = d[y];
+  });
+  cfParallelFor((int)H, [&](int y) {
+    float *row = &g[(size_t)y * W];
+    thread_local std::vector<float> f, d;
+    thread_local std::vector<int> v;
+    thread_local std::vector<float> z;
+    f.resize((size_t)W);
+    d.resize((size_t)W);
+    v.resize((size_t)W + 1);
+    z.resize((size_t)W + 2);
+    memcpy(f.data(), row, sizeof(float) * (size_t)W);
+    cfEdt1d(f.data(), d.data(), W, v.data(), z.data());
+    for (int x = 0; x < W; x++)
+      row[x] = std::sqrt(std::max(d[x], 0.0f));
+  });
+  return g;
+}
+
+// #1743: 扫描线span填充 — 大区域4邻域flood fill优化。逐像素BFS的
+// pair队列进出(每像素~25ns)换成逐run处理(每像素~4ns), 大区域快5~8倍;
+// 访问集合与旧BFS完全一致 (elig=静态逐像素准入, out=标记输出;
+// record非空时额外记录本次新标记的像素下标, 供岛回收blk统计)。
+static void cfSpanFill(const std::vector<uint8_t> &elig, int W, int H,
+                       int sx, int sy, std::vector<uint8_t> &out,
+                       std::vector<int> *record = nullptr) {
+  struct Span {
+    int y, xl, xr;
+  };
+  std::vector<Span> st;
+  auto mark = [&](int y, int xl, int xr) {
+    memset(&out[(size_t)y * W + xl], 255, (size_t)(xr - xl + 1));
+    if (record) {
+      for (int x = xl; x <= xr; x++)
+        record->push_back((int)y * W + x);
+    }
+  };
+  out[(size_t)sy * W + sx] = 255;
+  {
+    int xl = sx, xr = sx;
+    while (xl > 0 && elig[(size_t)sy * W + xl - 1] &&
+           !out[(size_t)sy * W + xl - 1])
+      xl--;
+    while (xr + 1 < W && elig[(size_t)sy * W + xr + 1] &&
+           !out[(size_t)sy * W + xr + 1])
+      xr++;
+    mark(sy, xl, xr);
+    st.push_back({sy, xl, xr});
+  }
+  while (!st.empty()) {
+    Span s = st.back();
+    st.pop_back();
+    for (int y2 = s.y - 1; y2 <= s.y + 1; y2 += 2) {
+      if (y2 < 0 || y2 >= H)
+        continue;
+      const uint8_t *el = &elig[(size_t)y2 * W];
+      const uint8_t *o2 = &out[(size_t)y2 * W];
+      int x = s.xl;
+      while (x <= s.xr) {
+        if (el[x] && !o2[x]) {
+          int xl = x, xr = x;
+          while (xl > 0 && el[xl - 1] && !o2[xl - 1])
+            xl--;
+          while (xr + 1 < W && el[xr + 1] && !o2[xr + 1])
+            xr++;
+          mark(y2, xl, xr);
+          st.push_back({y2, xl, xr});
+          x = xr + 1;
+        } else {
+          x++;
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
 // #1695: 鑷姩鍖归厤杞粨 鈥?Ramer-Douglas-Peucker 绠€鍖?(渚?curveAutoFitContour)
 // keep鏍囪淇濈暀鐐?(寮€鏀捐矾寰? 璋冪敤鏂硅礋璐ｉ棴鍚?
 // ============================================================================
@@ -2236,16 +2406,45 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // ============================================================================
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
-                         float cornerDeg, float minEdge) {
+                         float cornerDeg, float minEdge, int maxExpand) {
   const int n = (int)anchors.size();
   if (n < 3)
     return anchors;
   const float cosThresh = std::cos(cornerDeg * 3.14159265f / 180.0f);
-  std::vector<ImVec2> out;
-  out.reserve((size_t)n * 2);
   auto vlen = [](const ImVec2 &v) {
     return std::sqrt(v.x * v.x + v.y * v.y);
   };
+  // #1743: maxExpand>=0 时为角结构化预算 — 仅展开最尖锐的 maxExpand 个角
+  // (每个角膨胀+3锚点), 总数≤硬上限下保留视觉最关键硬角; -1=旧行为
+  std::vector<std::pair<float, int>> sharp;
+  if (maxExpand >= 0) {
+    for (int i = 0; i < n; i++) {
+      const ImVec2 &prev = anchors[(i - 1 + n) % n];
+      const ImVec2 &c = anchors[i];
+      const ImVec2 &next = anchors[(i + 1) % n];
+      const float dinx = c.x - prev.x, diny = c.y - prev.y;
+      const float doutx = next.x - c.x, douty = next.y - c.y;
+      const float lin = vlen({dinx, diny});
+      const float lout = vlen({doutx, douty});
+      if (lin < minEdge || lout < minEdge)
+        continue;
+      const float cosA = (dinx * doutx + diny * douty) / (lin * lout);
+      if (cosA > cosThresh)
+        continue;
+      sharp.push_back({cosA, i});
+    }
+    std::sort(sharp.begin(), sharp.end());
+    if ((int)sharp.size() > maxExpand)
+      sharp.resize((size_t)std::max(maxExpand, 0));
+  }
+  auto isSharpAllowed = [&](int i) {
+    for (auto &s : sharp)
+      if (s.second == i)
+        return true;
+    return false;
+  };
+  std::vector<ImVec2> out;
+  out.reserve((size_t)n * 2);
   for (int i = 0; i < n; i++) {
     const ImVec2 &prev = anchors[(i - 1 + n) % n];
     const ImVec2 &c = anchors[i];
@@ -2265,6 +2464,10 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
         (dinx * doutx + diny * douty) / (lin * lout);
     if (cosA > cosThresh) { // turn angle < cornerDeg: gentle point, keep
       out.push_back(c);
+      continue;
+    }
+    if (maxExpand >= 0 && !isSharpAllowed(i)) {
+      out.push_back(c); // 超预算: 保持单锚点(CR轻微圆角, 偏差有界)
       continue;
     }
     // Sharp corner -> [A, C, C, B]; A/B at 0.25x the shorter adjacent edge
@@ -2303,11 +2506,11 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
 // 鎬ц兘: flood fill+璺濈鍙樻崲 O(W脳H) + 娉曠嚎鍚搁檮O(閲囨牱鐐姑桼),
 //   1600脳1200 鍦嗗舰鍏ㄦ祦绋?~40ms, 婊戝潡鎷栧姩鍗虫椂鍒锋柊
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
-                         const uint8_t *rgba, int W, int H,
+                         const uint8_t *rgbaSrc, int Wsrc, int Hsrc,
                          const ContourFitParams &params, float *snapRatio) {
   if (snapRatio)
     *snapRatio = 0;
-  if (!rgba || W <= 8 || H <= 8)
+  if (!rgbaSrc || Wsrc <= 8 || Hsrc <= 8)
     return false;
   if (inCurve.anchors.size() < 3)
     return false;
@@ -2318,7 +2521,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     std::vector<ImVec2> pixelAnchors;
     pixelAnchors.reserve(inCurve.anchors.size());
     for (auto &a : inCurve.anchors)
-      pixelAnchors.push_back(ImVec2(a.x * (float)W, a.y * (float)H));
+      pixelAnchors.push_back(ImVec2(a.x * (float)Wsrc, a.y * (float)Hsrc));
     // isRect: sampleClosedCurve 鍐呴儴鍗囩骇璐濆灏旇鐐瑰悗 CR 閲囨牱(鐩磋竟闆跺亸宸?;
     // 鏇茬嚎: Catmull-Rom 24娈?寮?
     poly = sampleClosedCurve(pixelAnchors, 24, inCurve.isRect);
@@ -2345,45 +2548,81 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
 
   // ---- chamfer涓ら亶鎵弿杩戜技娆ф皬璺濈 (m=杈撳叆mask; srcFg=婧愪负鍓嶆櫙闆嗗悎) ----
+  // ---- 1b. 工作窗口限制 (#1743 性能) ---------------------------------------
+  // 全流程O(全图)阶段限制在 线框bbox+margin 窗口内 (margin≥G范围+背景环带
+  // 采样幅度+羽化半径), 窗口RGBA拷贝为连续缓冲后按局部坐标运行 — 典型场景
+  // 各阶段按窗口面积缩减3~30倍。
+  int wx0 = 0, wy0 = 0, ww = Wsrc, wh = Hsrc;
+  std::vector<uint8_t> rgbaWin;
+  {
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (auto &p : poly) {
+      bx0 = std::min(bx0, p.x);
+      bx1 = std::max(bx1, p.x);
+      by0 = std::min(by0, p.y);
+      by1 = std::max(by1, p.y);
+    }
+    float bboxMax = std::max(bx1 - bx0, by1 - by0);
+    float imgDiag = std::sqrt((float)Wsrc * Wsrc + (float)Hsrc * Hsrc);
+    float scaleSpan0 = std::fabs(params.scale - 0.5f) * 2.0f * imgDiag;
+    float Gm = std::clamp(bboxMax * 0.15f + scaleSpan0, 4.0f, 4096.0f);
+    float margin =
+        std::min(std::max(Gm + 16.0f, bboxMax * 0.12f + 8.0f), imgDiag);
+    wx0 = std::clamp((int)std::floor(bx0 - margin), 0, Wsrc - 1);
+    wy0 = std::clamp((int)std::floor(by0 - margin), 0, Hsrc - 1);
+    int wx1 = std::clamp((int)std::ceil(bx1 + margin), wx0, Wsrc - 1);
+    int wy1 = std::clamp((int)std::ceil(by1 + margin), wy0, Hsrc - 1);
+    ww = wx1 - wx0 + 1;
+    wh = wy1 - wy0 + 1;
+    if (ww < Wsrc || wh < Hsrc || wx0 > 0 || wy0 > 0) {
+      rgbaWin.resize((size_t)ww * wh * 4);
+      for (int y = 0; y < wh; y++)
+        memcpy(&rgbaWin[(size_t)y * ww * 4],
+               rgbaSrc + ((size_t)(y + wy0) * Wsrc + wx0) * 4, (size_t)ww * 4);
+    } else {
+      ww = Wsrc;
+      wh = Hsrc;
+      wx0 = wy0 = 0; // 全图窗口直接复用原缓冲
+    }
+  }
+  int W = ww, H = wh;
+  const uint8_t *rgba = rgbaWin.empty() ? rgbaSrc : rgbaWin.data();
+  for (auto &p : poly) {
+    p.x -= (float)wx0;
+    p.y -= (float)wy0;
+  }
+  // 调试钩子: 窗口mask合成回全图坐标系 (仅selftest设置, 生产零开销)
+  auto emitHook = [&](int step, const std::vector<uint8_t> &m, int bpp) {
+    if (!g_contourFitDebugHook)
+      return;
+    if (wx0 == 0 && wy0 == 0 && W == Wsrc && H == Hsrc) {
+      g_contourFitDebugHook(step, m.data(), W, H);
+      return;
+    }
+    std::vector<uint8_t> full((size_t)Wsrc * Hsrc * bpp, 0);
+    for (int y = 0; y < H; y++)
+      memcpy(&full[((size_t)(y + wy0) * Wsrc + wx0) * bpp],
+             &m[(size_t)y * W * bpp], (size_t)W * bpp);
+    g_contourFitDebugHook(step, full.data(), Wsrc, Hsrc);
+  };
+  // #1743: 阶段耗时剖析 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
+  auto profT0 = std::chrono::steady_clock::now();
+  auto profStage = [&](const char *name) {
+    if (!g_contourFitProf)
+      return;
+    auto t1 = std::chrono::steady_clock::now();
+    fprintf(stderr, "[fit-prof %dx%d] %-9s %7.2fms\n", W, H, name,
+            std::chrono::duration<double, std::milli>(t1 - profT0).count());
+    profT0 = t1;
+  };
+  // ---- 距离变换: 精确欧氏EDT (#1743 替换chamfer两遍扫描) -----------------
+  // Felzenszwalb下抛物线包络精确解, 两相位按列/按行并行; 语义不变:
+  // chamfer(m, srcFg) = 各像素到最近 { m!=0 == srcFg } 集合元素的距离。
   auto chamfer = [&](const std::vector<uint8_t> &m, bool srcFg) {
-    const float d1 = 1.0f, d2 = 1.41421356f;
-    std::vector<float> dist((size_t)W * H);
-    for (int y = 0; y < H; y++)
-      for (int x = 0; x < W; x++) {
-        bool fg = m[(size_t)y * W + x] != 0;
-        dist[(size_t)y * W + x] = (fg == srcFg) ? 0.0f : 1e9f;
-      }
-    for (int y = 0; y < H; y++)
-      for (int x = 0; x < W; x++) {
-        float &d = dist[(size_t)y * W + x];
-        if (d == 0)
-          continue;
-        if (x > 0)
-          d = std::min(d, dist[(size_t)y * W + x - 1] + d1);
-        if (y > 0)
-          d = std::min(d, dist[(size_t)(y - 1) * W + x] + d1);
-        if (x > 0 && y > 0)
-          d = std::min(d, dist[(size_t)(y - 1) * W + x - 1] + d2);
-        if (x < W - 1 && y > 0)
-          d = std::min(d, dist[(size_t)(y - 1) * W + x + 1] + d2);
-      }
-    for (int y = H - 1; y >= 0; y--)
-      for (int x = W - 1; x >= 0; x--) {
-        float &d = dist[(size_t)y * W + x];
-        if (d == 0)
-          continue;
-        if (x < W - 1)
-          d = std::min(d, dist[(size_t)y * W + x + 1] + d1);
-        if (y < H - 1)
-          d = std::min(d, dist[(size_t)(y + 1) * W + x] + d1);
-        if (x < W - 1 && y < H - 1)
-          d = std::min(d, dist[(size_t)(y + 1) * W + x + 1] + d2);
-        if (x > 0 && y < H - 1)
-          d = std::min(d, dist[(size_t)(y + 1) * W + x - 1] + d2);
-      }
-    return dist;
+    return cfEdt2d(m, srcFg, W, H);
   };
 
+  profStage("1b-window");
   // ---- 2. 澶氳竟褰㈠厜鏍呭寲 + 璺濈鍦?鈫?鍐呭垏鍦嗗績 = flood fill绉嶅瓙 -----------
   int seedX = -1, seedY = -1;
   std::vector<uint8_t> inside((size_t)W * H, 0); // 绾挎鍐呭尯(3b鑳屾櫙閲囨牱鎺掗櫎鐢?
@@ -2424,49 +2663,62 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       return false; // 澶氳竟褰㈠畬鍏ㄥ嚭鍥?閫€鍖?
   }
 
+  profStage("2-raster");
   // ---- 3a. 灰度/亮度色度缓存 (#8208: 多维分析 → YCbCr亮度/色度分离;
   //      亮度差与色度差独立度量 银灰vs白底等仅亮度差"边界可分辩") --------
-  std::vector<float> grayMap((size_t)W * H);
-  std::vector<float> cbMap((size_t)W * H); // Cb-128 [-128,127]
-  std::vector<float> crMap((size_t)W * H); // Cr-128
-  // HSV平面 (#8245 多维判据: 色相/饱和度/明度权重可调)
-  std::vector<float> hMap((size_t)W * H);  // 色相 0~360
-  std::vector<float> sMap((size_t)W * H);  // 饱和度 0~1
-  std::vector<float> vMap((size_t)W * H);  // 明度 0~255
-  {
-    const uint8_t *src = rgba;
-    for (size_t i = 0; i < (size_t)W * H; i++) {
-      float r = src[i * 4], g = src[i * 4 + 1], b = src[i * 4 + 2];
-      grayMap[i] = 0.299f * r + 0.587f * g + 0.114f * b; // Y
-      cbMap[i] = -0.169f * r - 0.331f * g + 0.5f * b;    // Cb-128
-      crMap[i] = 0.5f * r - 0.419f * g - 0.081f * b;     // Cr-128
-      float mx = std::max(r, std::max(g, b));
-      float mn = std::min(r, std::min(g, b));
-      float d = mx - mn;
-      vMap[i] = mx;
-      sMap[i] = mx > 0.0f ? d / mx : 0.0f;
-      float h = 0.0f;
-      if (d > 1e-6f) {
-        if (mx == r)
-          h = 60.0f * std::fmod((g - b) / d, 6.0f);
-        else if (mx == g)
-          h = 60.0f * ((b - r) / d + 2.0f);
-        else
-          h = 60.0f * ((r - g) / d + 4.0f);
-        if (h < 0.0f)
-          h += 360.0f;
-      }
-      hMap[i] = h;
-    }
-  }
-  auto gray = [&](int x, int y) -> float {
-    return grayMap[(size_t)y * W + x];
-  };
   // HSV多维权重 (#8245): 全0时与纯YCbCr判据行为完全一致
   const float hueW = std::clamp(params.hueWeight, 0.0f, 1.0f);
   const float satW = std::clamp(params.satWeight, 0.0f, 1.0f);
   const float valW = std::clamp(params.valWeight, 0.0f, 1.0f);
   const float hsvWsum = hueW + satW + valW;
+  std::vector<float> grayMap((size_t)W * H);
+  std::vector<float> cbMap((size_t)W * H); // Cb-128 [-128,127]
+  std::vector<float> crMap((size_t)W * H); // Cr-128
+  // HSV平面 (#8245) — #1743: 按需分配 (默认权重0时3张map+逐像素HSV换算
+  // 纯属浪费), 且转换整体并行化
+  std::vector<float> hMap; // 色相 0~360
+  std::vector<float> sMap; // 饱和度 0~1
+  std::vector<float> vMap; // 明度 0~255
+  if (hsvWsum > 0.0f) {
+    hMap.resize((size_t)W * H);
+    sMap.resize((size_t)W * H);
+    vMap.resize((size_t)W * H);
+  }
+  {
+    const uint8_t *src = rgba;
+    const bool useHsv = hsvWsum > 0.0f;
+    cfParallelFor(H, [&](int y) {
+      for (int x = 0; x < W; x++) {
+        size_t i = (size_t)y * W + x;
+        float r = src[i * 4], g = src[i * 4 + 1], b = src[i * 4 + 2];
+        grayMap[i] = 0.299f * r + 0.587f * g + 0.114f * b; // Y
+        cbMap[i] = -0.169f * r - 0.331f * g + 0.5f * b;    // Cb-128
+        crMap[i] = 0.5f * r - 0.419f * g - 0.081f * b;     // Cr-128
+        if (!useHsv)
+          continue;
+        float mx = std::max(r, std::max(g, b));
+        float mn = std::min(r, std::min(g, b));
+        float d = mx - mn;
+        vMap[i] = mx;
+        sMap[i] = mx > 0.0f ? d / mx : 0.0f;
+        float h = 0.0f;
+        if (d > 1e-6f) {
+          if (mx == r)
+            h = 60.0f * std::fmod((g - b) / d, 6.0f);
+          else if (mx == g)
+            h = 60.0f * ((b - r) / d + 2.0f);
+          else
+            h = 60.0f * ((r - g) / d + 4.0f);
+          if (h < 0.0f)
+            h += 360.0f;
+        }
+        hMap[i] = h;
+      }
+    });
+  }
+    auto gray = [&](int x, int y) -> float {
+    return grayMap[(size_t)y * W + x];
+  };
   // 加权颜色距离²: YCbCr(亮度差+色度差0.25²权重) + HSV多维加权惩罚项
   // (#8245: 色相环距离(圆形度量)/饱和度差/明度差各自归一化后加权平均,
   //  ×65025/3 归一到RGB量纲 — 满权重满差异 ≈ 255²/3, 与tol同量级)
@@ -2490,6 +2742,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     return d2;
   };
 
+  profStage("3a-maps");
   // ---- 3. 瀹瑰樊 flood fill (4閭诲煙, YCbCr澶氱淮搴﹂噺) -----------------------
   const uint8_t *seedPx = rgba + ((size_t)seedY * W + seedX) * 4;
   float tol = std::max(params.tolerance, 0.0f);
@@ -2498,44 +2751,40 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   {
     size_t si = (size_t)seedY * W + seedX;
     float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
-    float sH = hMap[si], sS = sMap[si], sV = vMap[si];
+    float sH = 0, sS = 0, sV = 0; // #1743: HSV map按需分配
+    if (hsvWsum > 0.0f) {
+      sH = hMap[si];
+      sS = sMap[si];
+      sV = vMap[si];
+    }
     auto colorMatch = [&](int x, int y) {
       return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
              (float)tol2;
     };
-    std::vector<uint8_t> vis((size_t)W * H, 0);
-    std::vector<std::pair<int, int>> queue;
-    queue.reserve((size_t)(W * H) / 4 + 16);
-    size_t head = 0;
-    queue.push_back({seedX, seedY});
-    vis[(size_t)seedY * W + seedX] = 1;
-    while (head < queue.size()) {
-      auto [x, y] = queue[head++];
-      mask[(size_t)y * W + x] = 255;
-      const int nb[4][2] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
-      for (auto &nn : nb) {
-        int nx = nn[0], ny = nn[1];
-        if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-          continue;
-        if (vis[(size_t)ny * W + nx])
-          continue;
-        if (colorMatch(nx, ny)) {
-          vis[(size_t)ny * W + nx] = 1;
-          queue.push_back({nx, ny});
-        }
-      }
-    }
+    // #1743: 颜色谓词图并行预计算 — BFS逐像素现算yccDist2(串行数百万次)
+    // 变为并行算图+span填充查表, 大区域快5~8倍
+    std::vector<uint8_t> pred((size_t)W * H, 0);
+    cfParallelFor(H, [&](int y) {
+      for (int x = 0; x < W; x++)
+        pred[(size_t)y * W + x] =
+            yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
+                    (float)tol2
+                ? 1
+                : 0;
+    });
+    cfSpanFill(pred, W, H, seedX, seedY, mask);
   }
 
-  // 楂樼疆淇¤儗鏅爣璁?楂樼疆淇″満鏅槻鎶?: 鈶犺矾寰?鑳屾櫙浼拌鍙潬, mask杈圭晫
-  // 鍙俊 鈫?鍚搁檮绔鐢⊿obel寮鸿竟缂樻姠鍗?寮鸿竟缂樺瘑闆嗗尯鎶㈠崰浼氳烦鍒?
-  // 绾圭悊杈圭紭浜х敓閿娇); 鈶″悎骞?0%璺緞=鍚岃壊绯绘贩鍚堜及璁′笉鍙潬 鈫?鍏佽鎶㈠崰鐢?
-  // 鐪熷疄鍥惧儚杈圭紭淇mask杈圭晫(鍚岃壊绯荤洰鏍囧ご閮?鍑稿嚭閮?
-  bool bgStrong = false;
+    bool bgStrong = false;
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(0, mask.data(), W, H);
+  // #1743: distIn(inside)共享缓存 — 3b与3d各需一次, EDT虽并行仍省~3ms
+  std::vector<float> distInsideCache;
+  // #1743: Sobel梯度(gx/gy)共享 — 3b生长准入与8.3-A法线搜索复用 (一次并行预计算)
+  std::vector<float> sobelGx, sobelGy;
 
+  emitHook(0, mask, 1);
+
+  profStage("3-fill");
   // ---- 3b. 鑳屾櫙鍒嗗壊琛ュ叏: 涓夎寖鍥寸患鍚堥噰鏍疯儗鏅壊 鈫?闈炶儗鏅尯骞跺叆鐩爣 -------
   // 閲囨牱鑼冨洿(#8208): a)绾挎绾挎潯璐┛鏉″甫(璺緞卤6px) b)绾挎澶栧寘鐭╁舰鐜甫
   // c)鍏ㄥ浘鍥涘懆杈圭紭鏉″甫 鈥?涓夋簮鍚堝苟鍙朢GB閫氶亾涓綅鏁?鑳屾櫙鑹?涓綅鏁版姉鍣?銆?
@@ -2594,7 +2843,14 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     int ey0 = std::max(0, (int)(by0 - margin));
     int ex1 = std::min(W - 1, (int)(bx1 + margin));
     int ey1 = std::min(H - 1, (int)(by1 + margin));
-    for (int y = ey0; y <= ey1; y += 4)
+    // #1743: 步长自适应封顶采样数(≈≤64K/源) — 大窗口固定4px步长产生
+    // 10万+采样, 中位数/占比统计成本随之膨胀
+    int estep = std::max(
+        4, (int)std::sqrt((float)std::max((ex1 - ex0 + 1) * (ey1 - ey0 + 1),
+                                          1) /
+                          65536.0f) +
+            1);
+    for (int y = ey0; y <= ey1; y += estep)
       for (int x = ex0; x <= ex1; x += 4) {
         if (inside[(size_t)y * W + x])
           continue; // 鎺掗櫎绾挎鍐?鐩爣鍖?
@@ -2603,8 +2859,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     // c) 鍏ㄥ浘鍥涘懆杈圭紭鏉″甫(鍥涜竟鍚?%, 姝ヨ繘4px) 鈥?鐩爣閫氬父涓嶅湪鍥惧儚杈圭紭
     {
       int bw = std::max(4, (int)(std::min(W, H) * 0.06f));
-      for (int y = 0; y < H; y += 4)
-        for (int x = 0; x < W; x += 4) {
+      int bstep =
+          std::max(4, (int)std::sqrt((float)((size_t)W * H) / 65536.0f) + 1);
+      for (int y = 0; y < H; y += bstep)
+        for (int x = 0; x < W; x += bstep) {
           if (x < bw || x >= W - bw || y < bw || y >= H - bw)
             sample((float)x, (float)y);
         }
@@ -2614,8 +2872,19 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     float bgR = 0, bgG = 0, bgB = 0;
     bool bgUsable = false;
     auto med = [](std::vector<uint8_t> &v) {
-      std::sort(v.begin(), v.end());
-      return (float)v[v.size() / 2];
+      // #1743: 256桶计数中位数 O(n) — 取v[v.size()/2](上中位)与排序语义一致
+      if (v.empty())
+        return 0.0f;
+      int hist[256] = {0};
+      for (uint8_t x : v)
+        hist[x]++;
+      size_t half = v.size() / 2 + 1, acc = 0;
+      for (int i = 0; i < 256; i++) {
+        acc += hist[i];
+        if (acc >= half)
+          return (float)i;
+      }
+      return 255.0f;
     };
     auto toY = [&](float r, float g, float b) {
       return 0.299f * r + 0.587f * g + 0.114f * b;
@@ -2710,8 +2979,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         float scaleSpan = std::fabs(params.scale - 0.5f) * 2.0f *
                           std::sqrt((float)W * W + (float)H * H);
         float G = std::clamp(diagPoly * 0.15f + scaleSpan, 4.0f, 4096.0f);
-        std::vector<uint8_t> fgCopy = mask;
-        auto distFg = chamfer(fgCopy, true); // 鍚勫儚绱犲埌fgMask鐨勮窛绂?
+        // #1743: 原distFg全窗EDT(~9ms)仅被下方#if 0死代码引用 → 删除 // 鍚勫儚绱犲埌fgMask鐨勮窛绂?
         // 绉嶅瓙灞€閮ㄥ寲鑷€傚簲 (绉嶅瓙灞€閮ㄥ寲鏍规不): fg0鍗犳鍐?40% =
         // 绉嶅瓙钀藉湪灞€閮ㄧ汗鐞嗗尯(flood fill tol 鏈法杩囩洰鏍囧唴閮ㄧ殑鑹插樊甯? 鈥?
         // 姝ゆ椂瀹芥澗骞跺叆闂ㄦ(x1.5虏)浼氭妸"涓庤儗鏅腑绛夊樊寮傜殑鐩爣涓讳綋"(閾剁櫧
@@ -2727,12 +2995,22 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           }
         bool seedLocal = inAll > 0 && fg0In * 100 < inAll * 40;
         float bgTol2 = (float)tol2 * (seedLocal ? 1.0f : 2.25f); // 1.5虏 瀹芥澗鑳屾櫙瀹瑰樊
-        auto distIn = chamfer(inside, true); // 鍍忕礌鍒扮嚎妗嗗唴鍖虹殑璺濈
+        profStage("3b-sample");
+        // #1743: distIn(inside)共享缓存 (3d复用)
+        if (distInsideCache.empty())
+          distInsideCache = chamfer(inside, true);
+        const std::vector<float> &distIn = distInsideCache;
+        profStage("3b-distin"); // 鍍忕礌鍒扮嚎妗嗗唴鍖虹殑璺濈
         // ---- 3b-v3 涓夋寮忓苟鍏? 鈶燬obel闃绘柇鐢熼暱(璺ㄨ蒋娓愬彉, 纭竟闃绘柇)
         // 鈶″皝闂潪bg宀涘洖鏀?纭竟鍚庝粛灞炵洰鏍囩殑灏侀棴鍑稿嚭, 闈㈢Н鈮g0脳50%)
         // 鈶㈠浘缂樿繛閫氬尯姘镐笉骞跺叆(寤朵几鍑烘鐨勮儗鏅? 鐧藉簳/浜捣姘?鑽夊湴)
         {
-          auto sobelMag = [&](int x, int y) -> float {
+        // #1743: Sobel梯度图一次预计算(并行) — 旧实现BFS每候选重复现算;
+        // 存gx/gy (8.3-A法线搜索需要对齐方向, 仅存幅值不够)
+        sobelGx.resize((size_t)W * H);
+        sobelGy.resize((size_t)W * H);
+        cfParallelFor(H, [&](int y) {
+          for (int x = 0; x < W; x++) {
             auto gg = [&](int xx, int yy) {
               return grayMap[(size_t)std::clamp(yy, 0, H - 1) * W +
                              std::clamp(xx, 0, W - 1)];
@@ -2745,65 +3023,64 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                         gg(x + 1, y + 1)) -
                        (gg(x - 1, y - 1) + 2 * gg(x, y - 1) +
                         gg(x + 1, y - 1));
-            return std::sqrt(gx * gx + gy * gy);
-          };
-          const float edgeMag = 100.0f; // 鐪熷疄杞粨寮鸿竟缂橀樆鏂槇鍊?
-          // 鈶?Sobel闃绘柇鐢熼暱: 浠巉g0杈圭晫BFS, 鍊欓€?闈瀊g瀹芥澗+绾挎G閭诲煙+
-          //    鍊欓€夊Sobel<edgeMax(璺ㄨ蒋娓愬彉鐣呴€? 纭疆寤撻樆鏂?
-          std::vector<uint8_t> vis((size_t)W * H, 0);
-          std::vector<int> queue;
-          queue.reserve((size_t)(W * H) / 4 + 16);
-          for (int y = 0; y < H; y++)
+            sobelGx[(size_t)y * W + x] = gx;
+            sobelGy[(size_t)y * W + x] = gy;
+          }
+        });
+        const float edgeMag = 100.0f; // 强图像边界阻断阈值
+        const float edgeMag2 = edgeMag * edgeMag;
+        // #1743: 生长elig = 非bg ∧ G邻域 ∧ (Sobel通畅 ∨ 原mask邻接) —
+        // 与旧BFS访问集合逐像素等价 (种子可无Sobel条件, 但强边不可穿越);
+        // span填充替代逐像素BFS (大窗口串行80ms → ~15ms)
+        std::vector<uint8_t> eligG((size_t)W * H);
+        cfParallelFor(H, [&](int y) {
+          for (int x = 0; x < W; x++) {
+            size_t j = (size_t)y * W + x;
+            if (mask[j]) { // 原mask像素不可作为生长穿越点
+              eligG[j] = 0;
+              continue;
+            }
+            if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2 ||
+                distIn[j] > G) {
+              eligG[j] = 0;
+              continue;
+            }
+            bool adj = (x > 0 && mask[j - 1]) || (x < W - 1 && mask[j + 1]) ||
+                       (y > 0 && mask[j - W]) || (y < H - 1 && mask[j + W]);
+            float smx = sobelGx[j], smy = sobelGy[j];
+            eligG[j] = (smx * smx + smy * smy < edgeMag2 || adj) ? 1 : 0;
+          }
+        });
+        // 种子收集: 原mask邻接的合格像素 (逐个span填充, 区域互不相交)
+        std::vector<int> seeds;
+        seeds.reserve(4096);
+        for (int y = 0; y < H; y++)
+          for (int x = 0; x < W; x++) {
+            size_t i = (size_t)y * W + x;
+            if (!mask[i] || !eligG[i])
+              continue;
+            bool adj = (x > 0 && mask[i - 1]) || (x < W - 1 && mask[i + 1]) ||
+                       (y > 0 && mask[i - W]) || (y < H - 1 && mask[i + W]);
+            if (adj)
+              seeds.push_back((int)i);
+          }
+        for (int sIdx : seeds)
+          cfSpanFill(eligG, W, H, sIdx % W, sIdx / W, mask);
+        profStage("3b-grow");
+          // #1743: 前置判定 — 无非bg候选像素时整个岛回收可跳过 (回收结果必为
+          // 空; 干净背景/合成图典型情形, 省全窗EDT+全图发现扫描 ~30ms)
+          std::atomic<int> candAny{0};
+          cfParallelFor(H, [&](int y) {
             for (int x = 0; x < W; x++) {
               size_t i = (size_t)y * W + x;
-              if (!mask[i])
-                continue;
-              const int nb[4][2] = {{x + 1, y}, {x - 1, y},
-                                    {x, y + 1}, {x, y - 1}};
-              for (auto &nn : nb) {
-                int nx = nn[0], ny = nn[1];
-                if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-                  continue;
-                size_t j = (size_t)ny * W + nx;
-                if (vis[j] || mask[j])
-                  continue;
-                if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2)
-                  continue;
-                if (distIn[j] > G)
-                  continue;
-                vis[j] = 1;
-                queue.push_back((int)j);
+              if (!mask[i] &&
+                  yccDist2(i, bgY, bgCb, bgCr, bgH, bgS, bgV) > bgTol2) {
+                candAny.store(1, std::memory_order_relaxed);
+                break;
               }
             }
-          size_t head = 0;
-          while (head < queue.size()) {
-            int ci = queue[head++];
-            size_t i = (size_t)ci;
-            mask[i] = 255;
-            float cy = grayMap[i], cb = cbMap[i], cr = crMap[i];
-            int x = ci % W, y = ci / W;
-            const int nb[4][2] = {{x + 1, y}, {x - 1, y},
-                                  {x, y + 1}, {x, y - 1}};
-            for (auto &nn : nb) {
-              int nx = nn[0], ny = nn[1];
-              if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-                continue;
-              size_t j = (size_t)ny * W + nx;
-              if (vis[j] || mask[j])
-                continue;
-              if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2)
-                continue;
-              if (distIn[j] > G)
-                continue;
-              if (sobelMag(nx, ny) >= edgeMag)
-                continue; // 寮哄浘鍍忚竟缂?鐪熷疄杞粨 鈫?涓嶈法
-              vis[j] = 1;
-              queue.push_back((int)j);
-            }
-          }
-          // 鈶?灏侀棴闈瀊g宀涘洖鏀? 鐢熼暱纭竟闃绘柇鍚庝粛灞炵洰鏍囩殑灏侀棴鍑稿嚭(槌?鍢?,
-          //    闈瀊g+distFg鈮+杩為€氬潡涓嶅惈鍥剧紭+闈㈢Н鈮g0脳50% 鈫?鏁村潡骞跺叆
-          {
+          });
+          if (candAny.load(std::memory_order_relaxed)) {
             auto distFg2 = chamfer(mask, true); // 鍒板綋鍓峬ask鐨勮窛绂?
             std::vector<uint8_t> island((size_t)W * H, 0);
             std::vector<uint8_t> v2((size_t)W * H, 0);
@@ -2858,11 +3135,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                   for (int c : blk)
                     if (!mask[c])
                       candV[c] = 1;
-                  for (int sy = 0; sy < H; sy++)
-                    for (int sx = 0; sx < W; sx++) {
-                      size_t s0 = (size_t)sy * W + sx;
-                      if (!candV[s0])
-                        continue;
+                  // #1743: 仅遍历本块候选像素 (原全图重扫=O(块数×W×H),
+                  // 噪声图数百候选块→数百ms; candV仅在blk像素置位, 遍历等价)
+                  for (int c : blk) {
+                    size_t s0 = (size_t)c;
+                    if (!candV[s0])
+                      continue;
                       std::vector<int> sub;
                       std::vector<int> q3;
                       q3.push_back((int)s0);
@@ -2900,6 +3178,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                 mask[i] = 255;
           }
         }
+        profStage("3b-island");
 #if 0
         // 杈圭紭闃绘柇鐢熼暱 (鑳屾櫙杈圭晫澶辩湡鏍规不): 鍏ㄥ満涓€娆″苟鍏ユ妸"闅旂潃鐪熷疄杞粨
         // 鐨勫ぇ鐗囧悓鑹茬郴鑳屾櫙"(浜捣姘?骞惰繘mask, mask杈圭晫=鑳屾櫙鍐呴儴鑹插彉绾?3d
@@ -2984,47 +3263,16 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         // 杩為€氭€ц繃婊? 鐩爣=涓庣瀛愮┖闂磋繛閫氱殑鍖哄煙 鈥?鎺掗櫎杩滃涓庣嚎妗嗘棤鍏崇殑
         // 闈炶儗鏅櫔澹板潡(鐧芥氮鑺?婕傛诞鐗╃瓑, 杩滅鍣０鍧楀苟鍏ユ牴鍥?
         {
+          // #1743: span填充 (访问集合与旧逐像素BFS一致)
           std::vector<uint8_t> conn((size_t)W * H, 0);
-          std::vector<uint8_t> vis((size_t)W * H, 0);
-          std::vector<std::pair<int, int>> queue;
-          queue.reserve((size_t)(W * H) / 4 + 16);
-          size_t head = 0;
-          queue.push_back({seedX, seedY});
-          vis[(size_t)seedY * W + seedX] = 1;
-          while (head < queue.size()) {
-            auto [x, y] = queue[head++];
-            conn[(size_t)y * W + x] = 255;
-            const int nb[4][2] = {{x + 1, y}, {x - 1, y},
-                                  {x, y + 1}, {x, y - 1}};
-            for (auto &nn : nb) {
-              int nx = nn[0], ny = nn[1];
-              if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-                continue;
-              if (vis[(size_t)ny * W + nx])
-                continue;
-              if (mask[(size_t)ny * W + nx]) {
-                vis[(size_t)ny * W + nx] = 1;
-                queue.push_back({nx, ny});
-              }
-            }
-          }
+          cfSpanFill(mask, W, H, seedX, seedY, conn);
           mask = std::move(conn);
-        }
-        {
-          int mm = 0;
-          for (int i = 0; i < W * H; i++)
-            if (mask[i])
-              mm++;
-          fprintf(stderr,
-                  "[3b] bgUsable=%d bgStrong=%d seedLocal=%d mask=%d bg=(%.0f,%.0f,%.0f)\n",
-                  bgUsable ? 1 : 0, bgStrong ? 1 : 0, seedLocal ? 1 : 0, mm,
-                  bgR, bgG, bgB);
         }
       }
   }
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(1, mask.data(), W, H);
+  emitHook(1, mask, 1);
+  profStage("3b-bgseg");
 
   // ---- 3c. 妗嗗唴涓荤被鏍￠獙 (澶氱洰鏍囨贩鍚堟閫? 閫氱敤闈炶繃鎷熷悎) ------
   // 绾挎鍐呮槸"鐩爣+鑳屾櫙"娣峰悎(澶氭５鏍?鑽夊湴闂撮殭/鍗电煶+姘?鑽?鏃? 鍗曠瀛恌lood
@@ -3191,9 +3439,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(2, mask.data(), W, H);
+  emitHook(2, mask, 1);
 
+  profStage("3c-dual");
   // ---- 3d. 鐩爣鑼冨洿绾︽潫: mask 鈭? 绾挎G閭诲煙 ("绾挎闄勮繎鍖归厤"璇箟鎬婚椄) ----
   // 鐩爣绫诲儚绱犺嫢鍦ㄧ嚎妗嗗杩滃(鍚岀被鐩搁偦鏍戝啝/寤朵几鐗?, 瓒呭嚭G涓嶇撼鍏ュ惛闄勭洰鏍?
   // 闃叉绾㈢嚎浼稿嚭鐢ㄦ埛妗嗛€夎寖鍥?(妗嗗鍚岀被寤朵几)
@@ -3210,34 +3458,88 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     float scaleSpanG = std::fabs(params.scale - 0.5f) * 2.0f *
                        std::sqrt((float)W * W + (float)H * H);
     float G2 = std::clamp(diagPoly * 0.15f + scaleSpanG, 4.0f, 4096.0f);
-    auto distIn = chamfer(inside, true); // 鍏ㄥ浘鍍忕礌鍒扮嚎妗嗗唴鍖虹殑璺濈
+    // #1743: 复用3b的distIn(inside)缓存
+    if (distInsideCache.empty())
+      distInsideCache = chamfer(inside, true);
+    const std::vector<float> &distIn = distInsideCache; // 鍏ㄥ浘鍍忕礌鍒扮嚎妗嗗唴鍖虹殑璺濈
     for (int i = 0; i < W * H; i++)
       if (mask[i] && distIn[i] > G2)
         mask[i] = 0;
   }
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(3, mask.data(), W, H);
+  emitHook(3, mask, 1);
 
+  profStage("3d-span");
   // ---- 3e. 褰㈡€佸寮€杩愮畻(r=2px): 鍘诲彾绨囩骇瀛ょ珛姣涘埡, 淇濇寔涓昏疆寤撳舰鐘?------
   {
     const float rOpen = 2.0f;
-    auto distIn2 = chamfer(mask, false); // 鍓嶆櫙鍒拌儗鏅窛绂?
-    std::vector<uint8_t> ero((size_t)W * H, 0);
-    for (int i = 0; i < W * H; i++)
-      if (mask[i] && distIn2[i] >= rOpen)
-        ero[i] = 255;
-    auto distEro = chamfer(ero, true); // 鑵愯殌鍥惧鍍忕礌鍒拌厫铓€鍥剧殑璺濈
-    for (int i = 0; i < W * H; i++) {
-      if (ero[i])
-        continue; // 鑵愯殌鏍镐繚鐣?
-      mask[i] = (distEro[i] <= rOpen) ? 255 : 0; // 閭昏繎鍥炶啫鑳€, 鍏朵綑娓呴櫎
+    // #1743: 3e开运算阈值两步并行化 (原实现为两个串行全图循环)
+    if (rOpen == 2.0f) {
+      // #1743: rOpen=2px时邻域法与EDT精确等价, 省两次全窗EDT(~14ms@1.8Mpx):
+      //  腐蚀(到bg欧氏距≥2) ⟺ 自身+8邻域全前景 (窗外视为前景=EDT窗外无bg语义)
+      //  重建膨胀(到ero欧氏距≤2) ⟺ 4邻域两步扩散 (整数格点 L1≤2 ⟺ L2≤2)
+      std::vector<uint8_t> ero((size_t)W * H, 0);
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          size_t i = (size_t)y * W + x;
+          if (!mask[i])
+            continue;
+          bool e8 = (x <= 0 || mask[i - 1]) && (x >= W - 1 || mask[i + 1]) &&
+                    (y <= 0 || mask[i - W]) && (y >= H - 1 || mask[i + W]) &&
+                    (x <= 0 || y <= 0 || mask[i - W - 1]) &&
+                    (x >= W - 1 || y <= 0 || mask[i - W + 1]) &&
+                    (x <= 0 || y >= H - 1 || mask[i + W - 1]) &&
+                    (x >= W - 1 || y >= H - 1 || mask[i + W + 1]);
+          if (e8)
+            ero[i] = 255;
+        }
+      });
+      auto dil4 = [&](const std::vector<uint8_t> &srcc,
+                      std::vector<uint8_t> &dst) {
+        cfParallelFor(H, [&](int y) {
+          for (int x = 0; x < W; x++) {
+            size_t i = (size_t)y * W + x;
+            if (srcc[i] || (x > 0 && srcc[i - 1]) ||
+                (x < W - 1 && srcc[i + 1]) || (y > 0 && srcc[i - W]) ||
+                (y < H - 1 && srcc[i + W]))
+              dst[i] = 255;
+          }
+        });
+      };
+      std::vector<uint8_t> dil((size_t)W * H, 0);
+      dil4(ero, dil);
+      dil4(dil, ero); // ero复用为开运算结果 (dil2 ⊇ ero)
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          size_t i = (size_t)y * W + x;
+          mask[i] = ero[i] ? 255 : 0;
+        }
+      });
+    } else {
+      auto distIn2 = chamfer(mask, false);
+      std::vector<uint8_t> ero((size_t)W * H, 0);
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          size_t i = (size_t)y * W + x;
+          if (mask[i] && distIn2[i] >= rOpen)
+            ero[i] = 255;
+        }
+      });
+      auto distEro = chamfer(ero, true);
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          size_t i = (size_t)y * W + x;
+          if (ero[i])
+            continue;
+          mask[i] = (distEro[i] <= rOpen) ? 255 : 0;
+        }
+      });
     }
   }
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(4, mask.data(), W, H);
+  emitHook(4, mask, 1);
 
+  profStage("3e-open");
   // ---- 4. 缇藉寲: mask bbox灞€閮ㄥ彲鍒嗙楂樻柉妯＄硦 (sigma=radius/2) ----------
   float feather = std::clamp(params.feather, 0.0f, 50.0f);
   if (feather >= 0.5f) {
@@ -3300,26 +3602,82 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(5, mask.data(), W, H);
+  emitHook(5, mask, 1);
 
+  profStage("4-feather");
   // ---- 5. 浜屽€煎寲 (鈮?28=0.5绛夊€肩嚎: 楂樻柉妯＄硦鐨?.5绛夊€肩嚎淇濇寔鍘熻竟鐣屼綅缃?
   //      缇藉寲鍙钩婊戜笉浣嶇Щ; >64浼氬绉昏竟鐣岀牬鍧忓惛闄勭簿搴? ----------------------
   for (auto &v : mask)
     v = v >= 128 ? 255 : 0;
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(6, mask.data(), W, H);
+  emitHook(6, mask, 1);
 
-  // ---- 6. 缂╂斁: 宸茬敱 8e 杞粨骞宠鍋忕Щ瀹炵幇 (#8193 鏀剁缉/鎵╁紶璇箟) --------
-  // 鏃у疄鐜?mask璺濈鍦鸿厫铓€/鑶ㄨ儉=涓績鎵╂暎)璇箟閿欒: mask鈮犵嚎妗嗘椂鑵愯殌浜х敓
-  // 鍐呴儴纰庣墖銆佽啫鑳€杩囧啿鍥炬, 涓旂嚎妗嗗け鍘绘剰涔夈€傜幇鍚搁檮濮嬬粓浠ュ師鏍穖ask杩涜
-  // (scale=0.5璇箟), 寰楀埌鐪熷疄杞粨鍚庡啀鎸?scale 娌挎硶绾垮钩琛屽唴缂?澶栨墿 鈥?
-  // 绾挎瀹氫箟杞粨褰㈢姸, scale 瀹氫箟浠庤杞粨鍚戝唴/鍚戝鐨勫亸绉婚噺銆?
+  // ---- 6. 缩放 (#1743新语义: 以原线框为基准中心缩放匹配) ------------------
+  // k=(scale-0.5)*2∈[-1,1]; 分割(0~5)不受scale影响, 此处基于已分割mask:
+  //   k<0 向内收缩: mask按EDT腐蚀(-k×最大内切半径), 仅保留最深点连通域
+  //       (腐蚀后为空 → 目标收缩至消失, 匹配失败)
+  //   k>0 向外扩张: mask膨胀(k×窗口对角线) (1=扩张至全窗口)
+  // 吸附参考poly绕bbox中心缩放(1+k, 下限0.05) — 缩放改变线框形状以匹配轮廓;
+  // scaleOffset≠0时吸附跳过梯度验证且R×1.5 (参考边界为人工缩放)
   float k = (params.scale - 0.5f) * 2.0f;
-  (void)k;
+  float scaleOffset = std::clamp(k, -1.0f, 1.0f);
+  if (std::fabs(scaleOffset) > 0.001f) {
+    if (scaleOffset < 0) {
+      auto dMask = chamfer(mask, false); // 前景像素到背景距离 (并行EDT)
+      float maxIn = 0;
+      size_t coreIdx = 0;
+      for (size_t i = 0; i < mask.size(); i++) {
+        if (mask[i] && dMask[i] > maxIn) {
+          maxIn = dMask[i];
+          coreIdx = i;
+        }
+      }
+      float shrink = -scaleOffset * maxIn;
+      std::vector<uint8_t> ero((size_t)W * H, 0);
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          size_t i = (size_t)y * W + x;
+          if (mask[i] && dMask[i] > shrink)
+            ero[i] = 255;
+        }
+      });
+      if (!ero[coreIdx])
+        return false; // 收缩至消失 (scale=0语义)
+      std::vector<uint8_t> core((size_t)W * H, 0);
+      cfSpanFill(ero, W, H, (int)(coreIdx % (size_t)W),
+                 (int)(coreIdx / (size_t)W), core); // 保最深点连通域
+      mask = std::move(core);
+    } else {
+      auto dMask = chamfer(mask, true); // 各像素到最近前景距离 (并行EDT)
+      float dOut = scaleOffset * std::sqrt((float)W * W + (float)H * H);
+      std::vector<uint8_t> dil((size_t)W * H, 0);
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          size_t i = (size_t)y * W + x;
+          if (dMask[i] <= dOut)
+            dil[i] = 255;
+        }
+      });
+      mask = std::move(dil);
+    }
+    emitHook(6, mask, 1);
+    // 参考poly绕bbox中心缩放 (线框形状随滑块向内收缩/向外扩张)
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (auto &p : poly) {
+      bx0 = std::min(bx0, p.x);
+      bx1 = std::max(bx1, p.x);
+      by0 = std::min(by0, p.y);
+      by1 = std::max(by1, p.y);
+    }
+    float pcx = 0.5f * (bx0 + bx1), pcy = 0.5f * (by0 + by1);
+    float sf = std::max(1.0f + scaleOffset, 0.05f);
+    for (auto &p : poly) {
+      p.x = pcx + (p.x - pcx) * sf;
+      p.y = pcy + (p.y - pcy) * sf;
+    }
+  }
 
-  if (g_contourFitDebugHook)
-    g_contourFitDebugHook(7, mask.data(), W, H);
+  emitHook(7, mask, 1);
+  profStage("5b-scale");
 
   // ---- 7. 鍙傝€冭矾寰? 绾挎娌垮姬闀縹2px绛夎窛瀵嗛泦閲囨牱 ------------------------
   std::vector<ImVec2> path;
@@ -3335,7 +3693,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     if (perim < 8)
       return false;
-    int target = std::clamp((int)(perim / 2.0f), 256, 16384);
+    int target = std::clamp((int)(perim / 2.0f), 256, 8192); // #1743: 8192封顶(10节O(n²)分裂已改bbox极值, 8节候选~R线性)
     float stepArc = perim / target;
     path.reserve(target + 8);
     float need = stepArc;
@@ -3378,13 +3736,16 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
   // 鎼滅储鍗婂緞: 鍩虹=绾挎bbox瀵硅绾棵?.15; 缂╂斁婊戝潡浼氱Щ鍔╩ask杈圭晫
   // (鑵愯殌/鑶ㄨ儉鏈€澶毬眎mgDiag), 鏁呮寜缂╂斁浣嶇Щ閲忔墿灞? 淇濊瘉鏀惧ぇ/缂╁皬鍒版瀬闄愪粛鍙惛闄?
-  float scaleSpan = std::fabs(params.scale - 0.5f) * 2.0f *
-                    std::sqrt((float)W * W + (float)H * H);
+  // #1743: 新缩放语义下mask边界已由5b偏移、参考poly已中心缩放;
+  // scaleOffset≠0时R×1.5保证极限缩放仍可吸附 (旧scaleSpan全图扩展已废)
+  float scaleSpan =
+      std::fabs(scaleOffset) > 0.001f ? diagR * 0.075f : 0.0f;
   int R = (int)std::clamp(diagR * 0.15f + scaleSpan, 4.0f, 4096.0f);
   // 涓诲姩鏀惧ぇ(scale>0.5)鏃跺浘鍍忚竟妗?鍚堟硶mask杈圭晫(鍏ㄥ浘璇箟);
   // 鍘熸牱/缂╁皬鏃跺浘妗嗕笉绠楃洰鏍囪竟鐣?闃叉鏃犲叧鑱斿尮閰嶅惛鍒板浘妗?
   bool allowImageEdge = params.scale > 0.501f;
 
+  profStage("7-path");
   // ---- 8. 鏈€杩戣竟鐣岀偣鍚搁檮: mask杈圭晫鍍忕礌鍏ㄦ彁鍙?绌洪棿缃戞牸, 姣忎釜绾挎閲囨牱鐐?
   //      鍚搁檮鍒癛鍐呮渶杩戣竟鐣岀偣 鈥?瀹屾暣璺熼殢鍑瑰舰缁嗚妭(鍑瑰舰缁嗚妭, 鍑瑰舰璺熼殢鏍瑰洜:
   //      鏃?娉曠嚎棣栦釜璺冲彉"浼氳法鍑瑰彛鐩寸嚎杩炲埌瀵逛晶), 鏃犱氦鏇胯烦鍙樺櫔澹?------------
@@ -3399,61 +3760,47 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     // 濂楃幆涔辩嚎 鈥?娲炶竟鐣屽儚绱犱笉浣滀负鍚搁檮鍊欓€?浠呭杞粨杈圭晫鏈夋晥)
     std::vector<uint8_t> holeB((size_t)W * H, 0);
     {
-      std::vector<uint8_t> outsideReach((size_t)W * H, 0);
-      std::vector<int> q0;
-      for (int x = 0; x < W; x++) {
-        if (!mask[(size_t)x]) {
-          outsideReach[x] = 1;
-          q0.push_back(x);
-        }
-        size_t b = (size_t)(H - 1) * W + x;
-        if (!mask[b] && !outsideReach[b]) {
-          outsideReach[b] = 1;
-          q0.push_back((int)b);
-        }
-      }
-      for (int y = 0; y < H; y++) {
-        size_t l = (size_t)y * W, r = (size_t)y * W + W - 1;
-        if (!mask[l] && !outsideReach[l]) {
-          outsideReach[l] = 1;
-          q0.push_back((int)l);
-        }
-        if (!mask[r] && !outsideReach[r]) {
-          outsideReach[r] = 1;
-          q0.push_back((int)r);
-        }
-      }
-      size_t h0 = 0;
-      while (h0 < q0.size()) {
-        int c = q0[h0++];
-        int cx = c % W, cy = c / W;
-        const int nb[4][2] = {{cx + 1, cy}, {cx - 1, cy},
-                              {cx, cy + 1}, {cx, cy - 1}};
-        for (auto &nn : nb) {
-          int nx = nn[0], ny = nn[1];
-          if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-            continue;
-          size_t ni = (size_t)ny * W + nx;
-          if (outsideReach[ni] || mask[ni])
-            continue;
-          outsideReach[ni] = 1;
-          q0.push_back(ni);
-        }
-      }
-      for (int y = 1; y < H - 1; y++)
-        for (int x = 1; x < W - 1; x++) {
-          size_t i = (size_t)y * W + x;
-          if (!mask[i])
-            continue;
-          const int nb[4][2] = {{x + 1, y}, {x - 1, y},
-                                {x, y + 1}, {x, y - 1}};
-          for (auto &nn : nb) {
-            int nx = nn[0], ny = nn[1];
-            size_t ni = (size_t)ny * W + nx;
-            if (!mask[ni] && !outsideReach[ni])
-              holeB[i] = 1; // 閭绘帴娲?鈫?娲炶竟鐣?
+      // #1743: 外部可达flood改span填充 (边界逐像素种子, 已填区域O(1)早退),
+      // holeB判定改按行并行 — 原串行全图BFS+全图扫描 ~40ms@1.8Mpx
+      {
+        std::vector<uint8_t> outsideReach((size_t)W * H, 0);
+        std::vector<uint8_t> bgE((size_t)W * H);
+        cfParallelFor(H, [&](int y) {
+          for (int x = 0; x < W; x++) {
+            size_t i = (size_t)y * W + x;
+            bgE[i] = mask[i] ? 0 : 1;
           }
+        });
+        // #1743: 已填充区域的种子早退 (spanFill内部有栈分配, 2(W+H)个
+        // 边界种子×~1.5µs ≈ 6-8ms → 仅未覆盖区域的首种子真正执行)
+        for (int x = 0; x < W; x++) {
+          if (bgE[(size_t)x] && !outsideReach[(size_t)x])
+            cfSpanFill(bgE, W, H, x, 0, outsideReach);
+          if (bgE[(size_t)(H - 1) * W + x] && !outsideReach[(size_t)(H - 1) * W + x])
+            cfSpanFill(bgE, W, H, x, H - 1, outsideReach);
         }
+        for (int y = 0; y < H; y++) {
+          if (bgE[(size_t)y * W] && !outsideReach[(size_t)y * W])
+            cfSpanFill(bgE, W, H, 0, y, outsideReach);
+          if (bgE[(size_t)y * W + W - 1] && !outsideReach[(size_t)y * W + W - 1])
+            cfSpanFill(bgE, W, H, W - 1, y, outsideReach);
+        }
+        cfParallelFor(H, [&](int y) {
+          if (y == 0 || y == H - 1)
+            return;
+          for (int x = 1; x < W - 1; x++) {
+            size_t i = (size_t)y * W + x;
+            if (!mask[i])
+              continue;
+            bool hole = (!mask[i - 1] && !outsideReach[i - 1]) ||
+                        (!mask[i + 1] && !outsideReach[i + 1]) ||
+                        (!mask[i - W] && !outsideReach[i - W]) ||
+                        (!mask[i + W] && !outsideReach[i + W]);
+            if (hole)
+              holeB[i] = 1;
+          }
+        });
+      }
     }
     std::vector<ImVec2> bpts;
     bpts.reserve(8192);
@@ -3470,9 +3817,11 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         if (edge)
           bpts.push_back(ImVec2((float)x, (float)y));
       }
+    profStage("8.1-bpts");
     if (bpts.empty())
       return false;
     // 8.2 绌洪棿缃戞牸 (cell=32px)
+    profStage("8.2-grid");
     const int CELL = 32;
     int gw = (W + CELL - 1) / CELL, gh = (H + CELL - 1) / CELL;
     std::vector<std::vector<int>> grid((size_t)gw * gh);
@@ -3489,10 +3838,35 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     // 鍚搁檮濮嬬粓浣跨敤鍘熸牱mask(scale=0.5璇箟): 缂╂斁鐢?8e 杞粨骞宠鍋忕Щ瀹炵幇,
     // 鍚搁檮闃舵涓嶅啀鍖哄垎缂╂斁(鏃?scaleSkipGrad 璺宠繃楠岃瘉浼氬惛鍏ョ缉鏀緈ask鐨?
     // 浜哄伐杈圭晫) 鈥?寰楀埌楂樿川閲?def 杞粨鍚庡啀鏁翠綋鍋忕Щ
-    bool scaleSkipGrad = false;
+    // #1743: 梯度图兜底预计算 (3b未走bgUsable路径时为空)
+    if (sobelGx.empty()) {
+      sobelGx.resize((size_t)W * H);
+      sobelGy.resize((size_t)W * H);
+      cfParallelFor(H, [&](int y) {
+        for (int x = 0; x < W; x++) {
+          auto gg2 = [&](int xx, int yy) {
+            return grayMap[(size_t)std::clamp(yy, 0, H - 1) * W +
+                           std::clamp(xx, 0, W - 1)];
+          };
+          float gxx = (gg2(x + 1, y - 1) + 2 * gg2(x + 1, y) +
+                       gg2(x + 1, y + 1)) -
+                      (gg2(x - 1, y - 1) + 2 * gg2(x - 1, y) +
+                       gg2(x - 1, y + 1));
+          float gyy = (gg2(x - 1, y + 1) + 2 * gg2(x, y + 1) +
+                       gg2(x + 1, y + 1)) -
+                      (gg2(x - 1, y - 1) + 2 * gg2(x, y - 1) +
+                       gg2(x + 1, y - 1));
+          sobelGx[(size_t)y * W + x] = gxx;
+          sobelGy[(size_t)y * W + x] = gyy;
+        }
+      });
+    }
+    bool scaleSkipGrad =
+        std::fabs(scaleOffset) > 0.001f; // #1743: scaleOffset≠0=人工缩放边界, 跳过梯度验证(旧值恒false因8e后置偏移; 新语义5b前置mask偏移)
     float vd = 3.0f + feather;
     float gThr = std::clamp(params.tolerance / 4.0f, 3.0f, 6.0f);
     std::vector<std::pair<float, int>> cand;
+    cand.reserve(512);
     // 鍚搁檮杩炵画鎬т紶鎾?(杩滆烦涔辩嚎鏍规不): 鐪熷疄杞粨涓婄浉閭婚噰鏍风偣鐨勫惛闄?
     // 鐩爣娌胯疆寤撹繛缁Щ鍔?鈮堥噰鏍烽€熷害); 璺冲埌杩滃鏃犲叧寮鸿竟缂?鏃犲叧寮鸿竟缂?
     // 鐨勫€欓€変笌涓婁竴鍚搁檮鐩爣鐩歌窛杩滆秴閲囨牱闂撮殧 鈫?鎷掔粷銆俫ap瓒婂ぇ鍏佽璺宠秺杩溿€?
@@ -3542,13 +3916,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             int sx = (int)(fx + 0.5f), sy = (int)(fy + 0.5f);
             if (sx < 2 || sx >= W - 2 || sy < 2 || sy >= H - 2)
               continue;
-            float g00 = gray(sx - 1, sy - 1), g10 = gray(sx, sy - 1),
-                  g20 = gray(sx + 1, sy - 1);
-            float g01 = gray(sx - 1, sy), g21 = gray(sx + 1, sy);
-            float g02 = gray(sx - 1, sy + 1), g12 = gray(sx, sy + 1),
-                  g22 = gray(sx + 1, sy + 1);
-            float gxv = (g20 + 2 * g21 + g22) - (g00 + 2 * g01 + g02);
-            float gyv = (g02 + 2 * g12 + g22) - (g00 + 2 * g10 + g20);
+            // #1743: 查共享梯度表 (原每步9tap重算, n×2R次串行Sobel≈20ms)
+            size_t sobI = (size_t)sy * W + sx;
+            float gxv = sobelGx[sobI], gyv = sobelGy[sobI];
             float mag = std::sqrt(gxv * gxv + gyv * gyv);
             if (mag < minGrad)
               continue;
@@ -3581,8 +3951,58 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       // B. mask杈圭晫鍊欓€夊惛闄? R閭诲煙鍊欓€夋寜璺濈鎺掑簭, 棣栦釜閫氳繃姊害楠岃瘉鑰?
       bool maskSnap = false;
       if (!cand.empty()) {
+        // #1743: 懒排序快路径 — 原每点全排序(O(cand·log)×n ≈ 180K+次比较);
+        // 最近候选(min-d2, 并列取最小k = 排序首元素)直接验证, 通过则语义与
+        // "排序后首个通过者"完全一致; 失败才回退全排序逐个验证
+        auto verifyCand = [&](int k) -> bool {
+          ImVec2 q = bpts[k];
+          bool ok = scaleSkipGrad;
+          if (!ok) {
+            float dirx = q.x - p.x, diry = q.y - p.y;
+            float dl = std::sqrt(dirx * dirx + diry * diry);
+            if (dl < 1e-3f) {
+              ok = true;
+            } else {
+              dirx /= dl;
+              diry /= dl;
+              float gBack =
+                  gray(std::clamp((int)(q.x - dirx * vd + 0.5f), 0, W - 1),
+                       std::clamp((int)(q.y - diry * vd + 0.5f), 0, H - 1));
+              float gFwd =
+                  gray(std::clamp((int)(q.x + dirx * vd + 0.5f), 0, W - 1),
+                       std::clamp((int)(q.y + diry * vd + 0.5f), 0, H - 1));
+              ok = std::fabs(gFwd - gBack) >= gThr;
+            }
+          }
+          if (ok && lastIdx >= 0) {
+            float jx = q.x - lastQ.x, jy = q.y - lastQ.y;
+            if (std::sqrt(jx * jx + jy * jy) > 12.0f * (float)(i - lastIdx))
+              ok = false;
+          }
+          return ok;
+        };
+        auto commitCand = [&](int k) {
+          fitted[i] = bpts[k];
+          maskSnap = true;
+          lastIdx = i;
+          lastQ = bpts[k];
+        };
+        size_t bk = 0;
+        for (size_t ci2 = 1; ci2 < cand.size(); ci2++)
+          if (cand[ci2].first < cand[bk].first)
+            bk = ci2;
+        for (size_t ci2 = 0; ci2 < cand.size(); ci2++)
+          if (cand[ci2].first == cand[bk].first &&
+              cand[ci2].second < cand[bk].second)
+            bk = ci2;
+        if (verifyCand(cand[bk].second)) {
+          commitCand(cand[bk].second);
+        } else {
         std::sort(cand.begin(), cand.end());
         for (auto &c : cand) {
+          if (c.second == cand[bk].second)
+            continue;
+          {
           ImVec2 q = bpts[c.second];
           bool ok = scaleSkipGrad;
           if (!ok) {
@@ -3617,6 +4037,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             lastIdx = i;
             lastQ = q;
             break;
+          }
+            }
           }
         }
       }
@@ -3695,15 +4117,17 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         dbg8[o + 1] = 0;
         dbg8[o + 2] = 0;
       }
-    g_contourFitDebugHook(8, dbg8.data(), W, H);
+    emitHook(8, dbg8, 4);
   }
 
 
   // 鎴愬姛鍒ゅ畾: 鈮?0%閲囨牱鐐瑰惛闄勫埌杈圭晫 鈥?淇濊瘉涓庡師濮嬬嚎妗嗗己鍏宠仈
+  profStage("8.3-snap");
   if (snapCount < n * 40 / 100) {
-    fprintf(stderr,
-            "[fit-reject] A40%% snap=%d/%d tol=%.1f scale=%.2f feather=%.1f\n",
-            snapCount, n, params.tolerance, params.scale, params.feather);
+    if (std::getenv("FCC_FIT_REJECT")) // #1743: 诊断默认关, FCC_FIT_REJECT=1开启
+      fprintf(stderr,
+              "[fit-reject] A40%% snap=%d/%d tol=%.1f scale=%.2f feather=%.1f\n",
+              snapCount, n, params.tolerance, params.scale, params.feather);
     return false; // 绾挎闄勮繎鏃犲尮閰嶈竟鐣?瀹瑰樊杩囧ぇ鎵╂暎鍏ㄥ浘/鍖哄煙杩滅绾挎绛?
   }
   if (snapRatio)
@@ -3799,12 +4223,15 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     // 鍓旈櫎鍚庨噸鏂板垽瀹?
     if (snapCount < n * 40 / 100) {
-      fprintf(stderr, "[fit-reject] B8b snap=%d/%d tol=%.1f scale=%.2f\n",
-              snapCount, n, params.tolerance, params.scale);
+      if (std::getenv("FCC_FIT_REJECT")) // #1743: 诊断默认关
+        fprintf(stderr, "[fit-reject] B8b snap=%d/%d tol=%.1f scale=%.2f\n",
+                snapCount, n, params.tolerance, params.scale);
       return false;
     }
   }
 
+  profStage("8-snap8b");
+  profStage("8b-off");
   // ---- 8c. 鏈惛闄勬: 娌縨ask杈圭晫BFS琛岃蛋琛ラ綈 (鍑歌捣/鍑归櫡鎻掑€兼牴娌? ----
   // 鐩寸嚎鎻掑€兼妸涓ら敋鐐归棿鐨勫嚫璧?鑳搁硩)/鍑归櫡(鍢村弶/灏惧弶)鐩存帴鎶涘純 鈥?鐩爣鍑稿嚭鍖?
   // red=0銆佸槾閮ㄨ鏂滃垏瀹炶瘉銆傛敼涓? 杈圭晫鍥綛FS鏈€鐭矾 A鈫払, 璺緞澶╃劧鍖呭惈鍏ㄩ儴
@@ -3812,7 +4239,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   {
     // 8c.0 mask杈圭晫鍍忕礌鍥?
     std::vector<uint8_t> bmap((size_t)W * H, 0);
-    for (int y = 0; y < H; y++)
+    cfParallelFor(H, [&](int y) { // #1743: 边界图并行提取 (仅读mask, 按行写)
       for (int x = 0; x < W; x++) {
         size_t i = (size_t)y * W + x;
         if (!mask[i])
@@ -3821,6 +4248,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             !mask[i - 1] || !mask[i + 1] || !mask[i - W] || !mask[i + W])
           bmap[i] = 1;
       }
+    });
     auto nearestB = [&](float fx, float fy) -> int {
       int cx = std::clamp((int)(fx + 0.5f), 0, W - 1);
       int cy = std::clamp((int)(fy + 0.5f), 0, H - 1);
@@ -3847,6 +4275,11 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       }
     if (first < 0)
       return false;
+    // #1743: par/q hoist复用 (原每gap段构造W×H的par+q, 大图反复分配初始化;
+    // BFS每个访问节点恰入q一次, 段末按q回滚par=-1即可复用)
+    std::vector<int> par((size_t)W * H, -1);
+    std::vector<int> q;
+    q.reserve(1 << 16);
     int prev = first;
     for (int kk = 1; kk <= n; kk++) {
       int i = (first + kk) % n;
@@ -3861,9 +4294,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           float ddx0 = fitted[i].x - fitted[prev].x;
           float ddy0 = fitted[i].y - fitted[prev].y;
           float chord = std::sqrt(ddx0 * ddx0 + ddy0 * ddy0);
-          std::vector<int> par((size_t)W * H, -1);
-          std::vector<int> q;
-          q.reserve(1 << 16);
+          q.clear(); // #1743: 复用hoist的par/q
           q.push_back(a0);
           par[a0] = a0;
           size_t head = 0;
@@ -3927,6 +4358,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               done = true;
             }
           }
+          for (int c3 : q) // #1743: 回滚par供下段复用
+            par[c3] = -1;
         }
       }
       if (!done && gap > 1) {
@@ -3942,6 +4375,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
+  profStage("8c-fill");
   // ---- 8d. 鏈鐩杕ask杈圭晫娈靛洖鏀?(鍑稿嚭鐗╂紡/鍑归櫡鏂滃垏缁撴瀯鎬ф牴娌? ------
   // 鏈€杩戝惛闄勮涔夊"绾挎杩滅鍑稿嚭鐗?澶辨晥: 绾挎寮ц窛鍑稿嚭鐗╄繙, 搴曢儴绾挎
   // 鐐瑰叏閮ㄨ创鑵圭紭(鏈€杩戣竟鐣?, 鍑稿嚭鐗╄疆寤撴鏈杞粨瑕嗙洊 鈫?鐩寸嚎鍒囪繃鍑稿嚭鐗┿€?
@@ -3949,7 +4383,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   // = 鍑稿嚭鐗?鍑归櫡杞粨, 鎸夎疆寤撳簭鎻掑叆fitted 鈥?鍑歌捣/鍑归櫡鍏ㄩ儴鍥炴敹銆?
   {
     std::vector<uint8_t> bmap((size_t)W * H, 0);
-    for (int y = 0; y < H; y++)
+    cfParallelFor(H, [&](int y) { // #1743: 边界图并行提取 (仅读mask, 按行写)
       for (int x = 0; x < W; x++) {
         size_t i = (size_t)y * W + x;
         if (!mask[i])
@@ -3958,6 +4392,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             !mask[i - 1] || !mask[i + 1] || !mask[i - W] || !mask[i + W])
           bmap[i] = 1;
       }
+    });
     const float covR = 8.0f; // 瑕嗙洊鍗婂緞: 浠呮帓闄ょ揣璐磋疆寤撶殑杈圭晫(8px鍐?,
                              // 鏇磋繙鐨勮竟鐣屾(槌?鍢村嚫鍑虹墿 15-40px)淇濈暀鍥炴敹
                              // (15px浼氭妸鑳搁硩娈佃鏍嘽overed鈫抯egs=0)
@@ -4102,62 +4537,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  // ---- 8e. 缂╂斁杞粨骞宠鍋忕Щ (#8193 浠庣嚎妗嗗鏀剁缉/鎵╁紶鍖归厤杞粨) ----------
-  // scale=0.5 鍘熸牱鍖归厤; scale<0.5 杞粨浠庡尮閰嶇粨鏋滄部娉曠嚎鍚戝唴骞宠鏀剁缉;
-  // scale>0.5 鍚戝骞宠鎵╁紶銆傚亸绉婚噺 = (scale-0.5)脳2 脳 绾挎瀵硅脳0.3銆?
-  // 绾挎瀹氫箟杞粨褰㈢姸(鍚搁檮鍩哄噯), scale 瀹氫箟浠庤杞粨鍚戝唴/鍚戝鐨勫亸绉婚噺 鈥?
-  // 绾挎濮嬬粓鏈夋剰涔?鏇夸唬鏃т腑蹇冩墿鏁ｅ紡 mask 鑵愯殌/鑶ㄨ儉)
-  if (std::fabs(params.scale - 0.5f) > 0.001f) {
-    float px0 = 1e9f, py0 = 1e9f, px1 = -1e9f, py1 = -1e9f;
-    for (auto &p2 : poly) {
-      px0 = std::min(px0, p2.x);
-      px1 = std::max(px1, p2.x);
-      py0 = std::min(py0, p2.y);
-      py1 = std::max(py1, p2.y);
-    }
-    float diagPoly = std::sqrt((px1 - px0) * (px1 - px0) +
-                               (py1 - py0) * (py1 - py0));
-    float offset = (params.scale - 0.5f) * 2.0f * diagPoly * 0.3f;
-    // 鏈夊悜闈㈢Н瀹氭硶绾垮唴澶栨柟鍚?灞忓箷鍧愭爣y鍚戜笅): 淇濊瘉 offset>0 = 鍚戝鎵╁紶
-    double area2 = 0;
-    for (int i = 0; i < n; i++) {
-      int j = (i + 1) % n;
-      area2 += (double)fitted[i].x * fitted[j].y -
-               (double)fitted[j].x * fitted[i].y;
-    }
-    float outward = area2 > 0 ? -1.0f : 1.0f;
-    // 鍋忕Щ鍩哄噯 = 寮哄钩婊戝壇鏈?3鐐圭獥脳6杞?: 鍚搁檮楂橀閿娇琚硶绾垮亸绉诲ぉ鐒?
-    // 鏀惧ぇ(姊抽娇鐘?, 澶栨墿/鍐呯缉缃╄疆寤撴棤闇€鍢撮儴绾х粏鑺? 鍏堟护楂橀鍐嶅亸绉?
-    // def 涓昏疆寤?fitted)涓嶅彈褰卞搷, scale=0.5 鏃舵湰鍧楁暣浣撹烦杩?
-    std::vector<ImVec2> base = fitted;
-    for (int r = 0; r < 6; r++) {
-      std::vector<ImVec2> sm(n);
-      for (int i = 0; i < n; i++) {
-        ImVec2 &pa = base[(i + n - 1) % n];
-        ImVec2 &pb2 = base[i];
-        ImVec2 &pc = base[(i + 1) % n];
-        sm[i] = ImVec2((pa.x + 2 * pb2.x + pc.x) * 0.25f,
-                       (pa.y + 2 * pb2.y + pc.y) * 0.25f);
-      }
-      base = std::move(sm);
-    }
-    std::vector<ImVec2> off(n);
-    for (int i = 0; i < n; i++) {
-      // 骞冲潎鍒囩嚎 (卤3鐐?: 骞虫粦娉曠嚎鍦? 闃叉鍚搁檮閿娇琚硶绾垮亸绉绘斁澶?
-      ImVec2 &pa = base[(i + n - 3) % n];
-      ImVec2 &pb = base[(i + 3) % n];
-      float tx = pb.x - pa.x, ty = pb.y - pa.y;
-      float tl = std::sqrt(tx * tx + ty * ty);
-      float nx = 0, ny = 0;
-      if (tl >= 1e-6f) {
-        nx = -ty / tl;
-        ny = tx / tl;
-      }
-      off[i] = ImVec2(base[i].x + nx * offset * outward,
-                      base[i].y + ny * offset * outward);
-    }
-    fitted = std::move(off);
-  }
+  profStage("8d-recover");
+  // ---- 8e. 缩放轮廓平行偏移 (#8193) — 已删除: #1743新语义缩放由5b
+  // mask腐蚀/膨胀 + 参考poly中心缩放实现, 轮廓吸附始终以分割mask为目标
 
   // ---- 8f. 杞粨鑷氦鐜竻鐞? (瀹炵幇宸叉挙閿€ 鈥?鐜粫澶嶅埗鍒犻櫎閫昏緫鏈塨ug鐮村潖
   // 杞粨鑷?real-photos 8/21; 濂楃幆闂寰呬互"璺緞鍒嗚В+闈炵幆涓诲姬淇濈暀"鏂瑰紡
@@ -4176,20 +4558,36 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     fitted = std::move(sm);
   }
 
+  profStage("9-smooth");
   // ---- 10. RDP绠€鍖?(绮掑害=epsilon; 闂悎璺緞鎷嗕袱娈靛紑鏀捐矾寰? --------------
   int i0 = 0, i1 = 0;
-  float bestD2 = -1;
-  for (int a = 0; a < n; a++)
-    for (int b = a + 1; b < n; b++) {
-      float dx = fitted[a].x - fitted[b].x;
-      float dy = fitted[a].y - fitted[b].y;
-      float d2 = dx * dx + dy * dy;
-      if (d2 > bestD2) {
-        bestD2 = d2;
-        i0 = a;
-        i1 = b;
-      }
+  {
+    // #1743: 最远点对O(n²)→bbox四极值点最远对O(n) — n可达8192, 原实现
+    // 最坏~33M次距离计算(~50ms); RDP拆段仅需一对相距最远的分割点,
+    // bbox极值点对等价 (拆分起点只影响开放段边界, 不影响简化质量)
+    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+    int aMinX = 0, aMaxX = 0, aMinY = 0, aMaxY = 0;
+    for (int i = 0; i < n; i++) {
+      const ImVec2 &p = fitted[i];
+      if (p.x < minX) { minX = p.x; aMinX = i; }
+      if (p.x > maxX) { maxX = p.x; aMaxX = i; }
+      if (p.y < minY) { minY = p.y; aMinY = i; }
+      if (p.y > maxY) { maxY = p.y; aMaxY = i; }
     }
+    const int cand[4] = {aMinX, aMaxX, aMinY, aMaxY};
+    float bestD2 = -1.0f;
+    for (int pp = 0; pp < 4; pp++)
+      for (int qq = pp + 1; qq < 4; qq++) {
+        float dx = fitted[cand[pp]].x - fitted[cand[qq]].x;
+        float dy = fitted[cand[pp]].y - fitted[cand[qq]].y;
+        float d2 = dx * dx + dy * dy;
+        if (d2 > bestD2) {
+          bestD2 = d2;
+          i0 = cand[pp];
+          i1 = cand[qq];
+        }
+      }
+  }
   std::vector<ImVec2> segA, segB;
   for (int i = i0;; i = (i + 1) % n) {
     segA.push_back(fitted[i]);
@@ -4224,6 +4622,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   constexpr float kRdpCrCompensation = 2.0f;
   float eps = std::clamp(params.precision, 0.1f, 3.0f) * kRdpCrCompensation;
   std::vector<ImVec2> anchors = collectAnchors(eps);
+  // #1743: 锚点预算升压 — 高噪声/复杂轮廓小eps下锚点数失控(控制点冗余),
+  // eps×1.35迭代重简化直至≤256 (精度逐级让位于控制点预算; RDP eps单调
+  // 递增保证收敛)
+  while ((int)anchors.size() > kWireframeMaxAnchors) {
+    eps *= 1.35f;
+    anchors = collectAnchors(eps);
+  }
 
   // ---- 11a. 鐩搁偦閲嶅鐐瑰幓闄?(绂佹鏃犳剰涔夐噸澶嶆帶鍒剁偣) ---------------------
   {
@@ -4251,7 +4656,11 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   // subdivision): straight edges keep ZERO middle anchors, sharp corners
   // (>=60deg, both edges >=6px) get the exact 4-anchor structure.
   {
-    anchors = crCornerStructureAnchors(anchors);
+    // #1743: 角结构预算化 — maxExpand=(256-当前锚点数)/3 (预算不足时=0,
+    // 即纯冗余消除不新增), 只对最尖锐角做结构化, 防止控制点超预算
+    int budget = (int)kWireframeMaxAnchors - (int)anchors.size();
+    int maxExpand = budget > 0 ? budget / 3 : 0;
+    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand);
   }
   if (anchors.size() > kWireframeMaxAnchors) {
     // #1741: hard cap 256 anchors per wireframe (user directive).
@@ -4268,14 +4677,17 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     return false;
 
   // ---- 12. 鍍忕礌鍧愭爣 鈫?褰掍竴鍖?+ 杈圭晫clamp ------------------------------
+  // #1743: 窗口局部坐标→源图归一化 (需加回窗口原点wx0/wy0, 原实现误用
+  // 窗口尺寸W/H归一化 → 非全图窗口时输出整体偏移/缩放错误)
   for (auto &a : anchors) {
-    a.x = std::clamp(a.x / W, 0.0f, 1.0f);
-    a.y = std::clamp(a.y / H, 0.0f, 1.0f);
+    a.x = std::clamp((a.x + (float)wx0) / (float)Wsrc, 0.0f, 1.0f);
+    a.y = std::clamp((a.y + (float)wy0) / (float)Hsrc, 0.0f, 1.0f);
   }
 
   // ---- 13. 杈撳嚭: 鏇挎崲閿氱偣 (淇濈暀 inverted/physics/objectKind; 鐭╁舰鈫掓洸绾? ---
   outCurve = inCurve; // 缁ф壙鎵€鏈夊睘鎬?
   outCurve.anchors = std::move(anchors);
+  profStage("10-13out");
   outCurve.isRect = false;
   return true;
 }

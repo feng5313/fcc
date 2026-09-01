@@ -430,7 +430,8 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // 避免4×膨胀。minEdge=6px: 毛刺小特征不结构化。
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
-                         float cornerDeg = 60.0f, float minEdge = 6.0f);
+                         float cornerDeg = 60.0f, float minEdge = 6.0f,
+                         int maxExpand = -1);
 
 // pair<float,float> 坐标版(编辑器魔术棒像素坐标容器): 逐点转换→结构化→转回
 inline std::vector<std::pair<float, float>>
@@ -458,8 +459,10 @@ struct ContourFitParams {
   float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的RGBA通道差平方和阈值)
   float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
   float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
-  float scale = 0.5f;       // 缩放 0~1 (0.5=原样匹配; <0.5向内收缩匹配;
-                            //       >0.5向外扩张匹配, 1.0=扩张至全图)
+  float scale = 0.5f;       // 缩放 0~1 (#1743 语义: 以原线框为基准中心缩放,
+                            //       寻找轮廓边界改变线框形状匹配;
+                            //       0.5=原样匹配; <0.5 mask腐蚀内收(0=收缩至
+                            //       消失→拒绝); >0.5 mask膨胀外扩(1.0=扩张至全图))
   // HSV 多维判据权重 (#8245): 各维度差异归一化后加权计入颜色距离
   // (0=不启用, 全0时与纯YCbCr判据行为完全一致; 低饱和度区域Cb/Cr抖动大而
   //  色相环距离稳定 — 色相权重对症亮度相近但颜色不同的弱对比边界)
