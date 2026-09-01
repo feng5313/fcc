@@ -5126,7 +5126,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // school(fsv7-9)是40成员boids群(中心即emitter) — 不套用单鱼回中
     if (type == 6 && texIdx >= 0 && texIdx < 7) {
         static const float fishLenT[10]  = {0.34f,0.55f,0.80f,0.90f,0.40f,0.62f,0.94f,0.30f,0.36f,0.52f}; // #R9n45: fsv4 0.44→0.40与kFish2[4].len同步(旧表错位bug)
-        static const float fishTailEx[10]= {0.44f,0.38f,0.36f,0.386f,1.30f,0.27f,0.24f,0.44f,0.42f,0.27f}; // max(up,lo)×tailLen
+        static const float fishTailEx[10]= {0.44f,0.38f,0.36f,0.333f,2.60f,0.27f,0.24f,0.44f,0.42f,0.27f}; // max(up,lo)×tailLen; R9n99m17: fsv3 0.386→0.333鲨尾回调, fsv4 1.30→2.60鞭尾加长(同步VS fullLenF)
         float fullLen = fishLenT[texIdx] * (1.0f + fishTailEx[texIdx]);
         float sizeMulF = 1.75f / fullLen;                       // 与VS sizeMul同源(单鱼无0.62群缩)
         float scrScale = (float)h / 1080.0f;

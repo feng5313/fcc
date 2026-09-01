@@ -4435,6 +4435,7 @@ int main(int argc, char **argv) {
                 {"fish_fsv3_shark_top_dbg", 3, 42.0f, 150, 88, 1.4f, 0.0f, 26},
                 {"fish_fsv3_shark_obl_dbg", 3, 42.0f, 150, 35, 1.4f, 0.25f, 26},
                 {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 1.4f, 0.0f},
+                {"fish_fsv4_ray_side",    4, 55.0f, 150, 35, 1.4f, 0.5f},  // R9n99m17b: 平视侧影验鞭尾下垂弧线可见性
                 {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 1.4f, 0.0f},
                 {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 1.4f, 0.0f},
                 // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):

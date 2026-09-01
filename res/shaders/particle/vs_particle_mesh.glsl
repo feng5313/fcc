@@ -1399,7 +1399,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // (旧群鱼0.62系数废除 — 小群成员=小鱼苗1.14已由spScale表达)
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
         float spScale[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
-        float fullLenF[10]=float[10](0.490,0.759,1.088,1.247,0.920,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len
+        float fullLenF[10]=float[10](0.490,0.759,1.088,1.200,1.130,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len; R9n99m17: fsv3=0.90×(1+0.310×1.074)鲨尾回调, fsv4=0.40×2.82鞭尾加长(uLen 1.10+下垂0.22)
         sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
