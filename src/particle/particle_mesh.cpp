@@ -1679,16 +1679,16 @@ ParticleMesh generateFishMesh(int variant) {
     static const float kWid[10][18] = {
         // R9n69z: kWid同样是"bug态目测绝对值"产物(×len后系统性过窄) — 俯视全宽/体长真值重标定:
         // 白条13%×2.1/锦鲤21%×2.7/鲑14%×2.4/鲨19%×1.6/鳐盘宽长比1.35×2.2/海豚19%×2.4/鲸24%×2.3/群同步
-        {0.021f,0.071f,0.105f,0.122f,0.130f,0.126f,0.116f,0.099f,0.080f,0.086f,0.068f,0.053f,0.041f,0.033f,0.028f,0.024f,0.021f,0.019f},//0白条(R9n85纺锤: 尾段i9-17抬55%缓收, 水滴形根治)
-        {0.043f,0.113f,0.167f,0.194f,0.208f,0.203f,0.186f,0.162f,0.135f,0.138f,0.112f,0.090f,0.072f,0.058f,0.048f,0.041f,0.036f,0.032f},//1锦鲤(R9n85纺锤+尾柄粗壮)
-        {0.019f,0.067f,0.101f,0.125f,0.139f,0.134f,0.122f,0.106f,0.086f,0.090f,0.072f,0.057f,0.045f,0.036f,0.030f,0.026f,0.023f,0.021f},//2鲑(R9n85纺锤)
-        {0.088f,0.141f,0.168f,0.182f,0.189f,0.189f,0.182f,0.170f,0.154f,0.158f,0.134f,0.112f,0.092f,0.075f,0.063f,0.054f,0.048f,0.044f},//3鲨(R9n85纺锤)
+        {0.021f,0.071f,0.105f,0.122f,0.130f,0.126f,0.116f,0.099f,0.080f,0.086f,0.068f,0.080f,0.062f,0.050f,0.042f,0.036f,0.032f,0.029f},//0白条(R9n86d: 尾段再×1.5——渲染目测仅表值1/4, 2.5%细棒根治)
+        {0.043f,0.113f,0.167f,0.194f,0.208f,0.203f,0.186f,0.162f,0.135f,0.138f,0.112f,0.135f,0.108f,0.087f,0.072f,0.062f,0.054f,0.048f},//1锦鲤(R9n86d尾段×1.5)
+        {0.019f,0.067f,0.101f,0.125f,0.139f,0.134f,0.122f,0.106f,0.086f,0.090f,0.072f,0.086f,0.068f,0.054f,0.045f,0.039f,0.035f,0.032f},//2鲑(R9n86d尾段×1.5)
+        {0.088f,0.141f,0.168f,0.182f,0.189f,0.189f,0.182f,0.170f,0.154f,0.158f,0.134f,0.168f,0.138f,0.113f,0.095f,0.081f,0.072f,0.066f},//3鲨(R9n86d尾段×1.5)
         {0.066f,0.308f,0.594f,0.858f,1.056f,1.199f,1.287f,1.342f,1.353f,1.265f,1.122f,0.935f,0.726f,0.528f,0.374f,0.264f,0.187f,0.121f},//4鳐(盘宽/盘长1.35=真鸢魟筝形)
-        {0.034f,0.060f,0.140f,0.182f,0.192f,0.190f,0.178f,0.178f,0.158f,0.132f,0.110f,0.092f,0.078f,0.068f,0.061f,0.056f,0.052f,0.048f},//5海豚(R9n85b: i7=0.178宽保持到t0.53=纺锤最宽在中部; 尾段缓收)
-        {0.100f,0.150f,0.190f,0.236f,0.244f,0.239f,0.225f,0.202f,0.175f,0.172f,0.152f,0.134f,0.118f,0.104f,0.093f,0.084f,0.077f,0.071f},//6鲸(R9n85b: i0-i2=0.100/0.150/0.190渐宽=宽U弧形吻(0.165矩形板砖头根治——极点到宽环锥太短=平直前缘))
-        {0.034f,0.078f,0.107f,0.124f,0.130f,0.126f,0.116f,0.099f,0.080f,0.086f,0.068f,0.053f,0.041f,0.033f,0.028f,0.025f,0.022f,0.019f},//7小鱼群(R9n85纺锤)
-        {0.032f,0.076f,0.105f,0.122f,0.128f,0.124f,0.113f,0.097f,0.078f,0.082f,0.065f,0.051f,0.039f,0.031f,0.027f,0.024f,0.021f,0.018f},//8大鱼群沙丁(R9n85纺锤)
-        {0.072f,0.132f,0.163f,0.182f,0.192f,0.190f,0.178f,0.158f,0.134f,0.132f,0.110f,0.092f,0.076f,0.064f,0.056f,0.051f,0.047f,0.043f},//9海豚群(R9n85纺锤)
+        {0.034f,0.060f,0.140f,0.182f,0.192f,0.190f,0.178f,0.178f,0.158f,0.132f,0.110f,0.138f,0.117f,0.102f,0.092f,0.084f,0.078f,0.072f},//5海豚(R9n86d: 尾段×1.5=尾鳍根全宽14.4%→渲染≈9-10%真宽吻)
+        {0.100f,0.150f,0.190f,0.236f,0.244f,0.239f,0.225f,0.202f,0.175f,0.172f,0.152f,0.201f,0.177f,0.156f,0.140f,0.126f,0.116f,0.107f},//6鲸(R9n86d尾段×1.5)
+        {0.034f,0.078f,0.107f,0.124f,0.130f,0.126f,0.116f,0.099f,0.080f,0.086f,0.068f,0.080f,0.062f,0.050f,0.042f,0.036f,0.032f,0.029f},//7小鱼群(R9n86d尾段×1.5)
+        {0.032f,0.076f,0.105f,0.122f,0.128f,0.124f,0.113f,0.097f,0.078f,0.082f,0.065f,0.077f,0.059f,0.047f,0.041f,0.036f,0.032f,0.027f},//8大鱼群沙丁(R9n86d尾段×1.5)
+        {0.072f,0.132f,0.163f,0.182f,0.192f,0.190f,0.178f,0.158f,0.134f,0.132f,0.110f,0.138f,0.114f,0.096f,0.084f,0.077f,0.071f,0.065f},//9海豚群(R9n86d尾段×1.5)
     };
     // 鳍真值表: tMode尾型 0竖叉尾/1水平月牙/2鞭尾
     //   uLen上叶/lLen下叶(len) tSweep尾展后掠 tNotch中央叉深
@@ -1893,14 +1893,12 @@ ParticleMesh generateFishMesh(int variant) {
             float fs = (float)s / 15.0f;
             float thSpan = (F.tMode == 1) ? 1.35f : 1.40f;          // R9n76: 竖叉尾根θ展布1.05→1.40(尾柄上下缘全覆盖=衔接区加宽)
             float thS = thSpan - fs * thSpan * 2.0f;
-            V3 R = bodyPt(0.955f, thS, 0.45f);   // R9n76: 0.965→0.955+sink0.40→0.45 埋深增加=尾柄-尾叶过渡连续
+            // R9n86d: 根行t0.955→0.97/颈行0.985→0.995 — 尾柄极点锥与叶面之间的
+            // 暴露缝压缩(白点观感#8255余留) + 根锚定更靠尾=尾鳍-尾柄过渡加宽
+            V3 R = bodyPt(0.970f, thS, 0.45f);
             R.y -= 0.004f * len;
             roots[s] = R;
-            // R9n79: 根颈行(t=0.985贴体表面) — 锥形尾柄(t0.955-1.0收尖)与鳍面之间的
-            // 楔形缺口根治(旧缺口被"鳍后画盖身体"绘制序掩盖, index重排后显露=风主
-            // #8255后视尾部断开实锤); 颈行贴体表面=从任何视角无漏光
-            // R9n82: sink0.30→0.45埋深(白节点=颈行与体表z-fighting高光, 深埋消除)
-            necks[s] = bodyPt(0.985f, thS, 0.45f);
+            necks[s] = bodyPt(0.995f, thS, 0.50f);
             V3 T;
             if (F.tMode == 0) {
                 float tf = fs * 7.0f;
@@ -1925,7 +1923,7 @@ ParticleMesh generateFishMesh(int variant) {
                 static const float rTab[9] = { 1.00f, 0.97f, 0.90f, 0.79f, 0.66f, 0.56f, 0.50f, 0.46f, 0.44f };
                 int rk = (int)(fabsf(fs - 0.5f) * 16.0f); if (rk > 8) rk = 8;
                 float rad = rTab[rk] * F.uLen * len;
-                float beta = powf(fabsf(b), 1.15f) * 0.95f;   // R9n78: 指数1.5→1.15叶中段外展加大=月牙外缘凸弧饱满(直边三角根治)
+                float beta = powf(fabsf(b), 1.15f) * 0.95f;   // R9n86b: 0.85回滚(实锤叶中段外展过大=相邻列tip连线交叉面片自交蝴蝶结; 1.15为最优弧度)
                 float dip = powf(fabsf(fs - 0.5f) * 2.0f, 1.5f) * 0.022f * len;
                 float sw = F.tSweep * len * (1.0f - 0.35f * b);
                 T.x = sgn * rad * sinf(beta);
@@ -1955,54 +1953,53 @@ ParticleMesh generateFishMesh(int variant) {
         float vdir_y, vdir_z, kRad;
         if (F.tMode == 1) { vdir_y = 0.78f; vdir_z = -0.63f; kRad = 0.34f; }  // R9n81: 月牙叶弦0.30→0.34(0.42实锤叶面折叠碎片团=尖行偏移跳变)
         else              { vdir_y = 0.35f; vdir_z = -0.94f; kRad = 0.17f; }  // R9n78: 竖叉弦0.12→0.17(白条细刺观感根治)
-        static const float kOff[5] = { 0.0f, 0.0f, 0.50f, -0.15f, -0.30f };  // R9n81: 尖行-0.60→-0.30(折叠根治)
-        static const float rf[5]   = { 0.0f, 0.30f, 0.58f, 0.80f, 1.0f };    // 行径向位置(颈行沿鳍径30%)
+        // R9n87: 统一4行 — 月牙尾: 根(体表t0.97)/上表面(径向0.62+法向thk)/下表面(0.62-thk)/尖(1.0)
+        // 厚度薄透镜截面; 旧5行"颈行→厚度行斜拉面"=俯视折叠碎片实锤(颈行贴体点
+        // 与叶面66%点连线跨越体表-叶面两域=法向混乱)
+        // 竖叉/鞭尾: 根/上弦/下弦/尖 弦向行
+        static const float kOff[4] = { 0.0f, 0.50f, -0.15f, -0.30f };  // 竖叉弦向行偏移
+        static const float rf4[4]  = { 0.0f, 0.62f, 0.62f, 1.0f };     // 行径向位置
         {
             const uint16_t tbase = (uint16_t)m.vertices.size();
             for (int i = 0; i < 16; i++) {
-                V3 R = roots[i], N2 = necks[i], T = tips[i];
+                V3 R = roots[i], T = tips[i];
                 float rx = T.x - R.x, ry = T.y - R.y, rz = T.z - R.z;
                 float rl = sqrtf(rx * rx + ry * ry + rz * rz) + 1e-5f;
-                for (int r = 0; r < 5; r++) {
+                for (int r = 0; r < 4; r++) {
                     V3 P;
                     if (F.tMode == 1) {
-                        // R9n82(风主#1699): 海豚/鲸尾=厚度舵面 — 零厚度单面片+攻角
-                        // 下垂="柔软布片"观感; 真鲸豚尾叶是刚性厚舵(厚≈8%叶展)。
-                        // r2上表面/r3下表面沿叶面法向±thk/2(法向=(0,0.6,0.74)背偏尾,
-                        // 攻角35°叶面的法向), r4尖缘上下汇合=封闭薄透镜截面
-                        // R9n85b: thk0.08→0.05(厚度棱撕裂收敛)
+                        // R9n82(风主#1699): 厚度舵面(风主"尾部不应是柔软面片") —
+                        // r1上表面/r2下表面沿叶面法向(0,0.6,0.74)背偏尾±thk/2,
+                        // r3尖缘汇合=封闭薄透镜; R9n85b thk0.05
                         float thk = 0.05f * rl;
                         if (r == 0)      P = R;
-                        else if (r == 1) P = N2;
-                        else if (r == 2) { float fr = 0.66f;
-                            P = V3{ R.x + rx * fr + 0.0f * thk * 0.5f,
-                                    R.y + ry * fr + 0.60f * thk * 0.5f,
-                                    R.z + rz * fr + 0.74f * thk * 0.5f }; }
-                        else if (r == 3) { float fr = 0.66f;
-                            P = V3{ R.x + rx * fr - 0.0f * thk * 0.5f,
-                                    R.y + ry * fr - 0.60f * thk * 0.5f,
-                                    R.z + rz * fr - 0.74f * thk * 0.5f }; }
-                        else             P = T;
+                        else if (r == 3) P = T;
+                        else {
+                            float fr = 0.62f;
+                            float sgnT = (r == 1) ? 1.0f : -1.0f;
+                            P = V3{ R.x + rx * fr,
+                                    R.y + ry * fr + 0.60f * sgnT * thk * 0.5f,
+                                    R.z + rz * fr + 0.74f * sgnT * thk * 0.5f };
+                        }
                     } else {
                         // 竖叉尾/鞭尾: 弦向行(前后缘带)
                         if (r == 0)      P = R;
-                        else if (r == 1) P = N2;
                         else {
-                            float fr = rf[r];
+                            float fr = rf4[r];
                             float off = kOff[r] * kRad * rl;
                             P = V3{ R.x + rx * fr,
                                     R.y + ry * fr + vdir_y * off,
                                     R.z + rz * fr + vdir_z * off };
                         }
                     }
-                    float vv = (r == 0) ? 0.0f : (r == 1) ? 0.25f : (r == 2) ? 0.50f : (r == 3) ? 0.75f : 1.0f;
+                    float vv = (r == 0) ? 0.0f : (r == 1) ? 0.35f : (r == 2) ? 0.70f : 1.0f;
                     m.vertices.push_back({P.x, P.y, P.z, (float)i / 15.0f, vv, 0.f, 0.f, 0.f});
                 }
             }
             for (int i = 0; i < 15; i++)
-                for (int r = 0; r < 4; r++) {
-                    uint16_t a = tbase + i * 5 + r;
-                    uint16_t b = tbase + (i + 1) * 5 + r;
+                for (int r = 0; r < 3; r++) {
+                    uint16_t a = tbase + i * 4 + r;
+                    uint16_t b = tbase + (i + 1) * 4 + r;
                     uint16_t c = a + 1;
                     uint16_t d = b + 1;
                     pushTri(a, b, d);
@@ -2075,23 +2072,24 @@ ParticleMesh generateFishMesh(int variant) {
         }
         finGrid(4, 3.34f, 3.62f, roots, tips, 0.45f);
     }
-    // 胸鳍×2 (锚体侧下θ=±1.72rad, 宽镰刀叶; pLen=0退化[鳐盘即翼])
+    // 胸鳍×2 (锚体侧下θ=±1.72rad, 弯钩披针叶6列; pLen=0退化[鳐盘即翼])
     for (int sd = 0; sd < 2; sd++) {
         float sgn = (sd == 0) ? 1.0f : -1.0f;
-        std::vector<V3> roots(4), tips(4);
-        for (int i = 0; i < 4; i++) {
-            roots[i] = bodyPt(F.pT + 0.010f * (float)i, sgn * 1.72f, 0.30f);   // R9n83: 根弦0.018→0.010(俯视三角燕翼→窄长披针)
+        std::vector<V3> roots(6), tips(6);
+        for (int i = 0; i < 6; i++) {
+            float fc = (float)i / 5.0f;
+            roots[i] = bodyPt(F.pT + 0.007f * (float)i, sgn * 1.72f, 0.30f);   // R9n86: 6列窄根弦0.007=弯钩披针(直条/燕翼根治)
             if (F.pLen <= 0.001f) { tips[i] = roots[i]; continue; }   // 退化=零面积
-            V3 R = bodyPt(F.pT + 0.010f * (float)i, sgn * 1.72f, 0.0f);
-            tips[i].x = R.x + sgn * F.pOut * len;                    // 外展
+            V3 R = bodyPt(F.pT + 0.007f * (float)i, sgn * 1.72f, 0.0f);
+            tips[i].x = R.x + sgn * F.pOut * len * (0.35f + 0.65f * sinf(fc * 1.35f));  // R9n86: 外展沿列弧形渐变=叶缘弯钩
             // R9n82: 生成系+y=尾向 — 旧减号=鳍尖朝头=前掠(俯视胸鳍"从头部前伸"
             // #8257观感真因之一); 真鱼胸鳍向后下方掠 → +y后掠
-            tips[i].y = R.y + 0.010f * (float)i * len + F.pLen * len * 0.85f;
+            tips[i].y = R.y + 0.006f * (float)i * len + F.pLen * len * 0.85f * (0.55f + 0.45f * fc);
             // R9n85b: 叶面上翘(俯视可见叶面) — 旧下垂0.55len=叶面朝下俯视只见线;
             // 真海豚游动时胸鳍平展叶面朝上微倾 → tips.z背向(+z)上翘0.35×pDrop
             tips[i].z = R.z + F.pDrop * len * 0.35f;
         }
-        finGrid(4, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f);
+        finGrid(6, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f);
     }
     // 腹鳍×2 (vLen=0时退化零面积 — 全变体恒等拓扑约束; 斜后下垂非垂直杆)
     for (int sd = 0; sd < 2; sd++) {
@@ -2151,11 +2149,13 @@ ParticleMesh generateFishMesh(int variant) {
             bv.nx = bodyNrm[bi].x; bv.ny = bodyNrm[bi].y; bv.nz = bodyNrm[bi].z;
         }
         // 极点法线覆盖(轴向) — 头尾放射条纹根治
+        // R9n86c: 极点法线方向修正(生成系头=y0外向-y / 尾=y+len外向+y) —
+        // 旧两极点法线全反=吻端高光点+尾柄末端白点根因
         for (int i = 0; i < NS; i++) {
             auto& vn0 = m.vertices[bodyBase + i];
-            vn0.nx = 0.f; vn0.ny = 1.f; vn0.nz = 0.f;
+            vn0.nx = 0.f; vn0.ny = -1.f; vn0.nz = 0.f;
             auto& vn1 = m.vertices[bodyBase + (NR - 1) * NS + i];
-            vn1.nx = 0.f; vn1.ny = -1.f; vn1.nz = 0.f;
+            vn1.nx = 0.f; vn1.ny = 1.f; vn1.nz = 0.f;
         }
         // 坐标变换后法线随变换修正 — 移到最终变换内统一处理
     }
@@ -2215,7 +2215,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 216; // v216: #R9n85b 鲸宽U弧形吻(板砖头根治)+胸鳍叶面上翘(俯视可见叶面)+月牙厚度/下垂收敛+海豚纺锤峰后移
+static const uint32_t MESH_CACHE_VERSION = 221; // v221: #R9n87 尾鳍统一4行厚度舵面(月牙:根/上表面/下表面/尖=折叠碎片根治; 顶点64/tri96)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");

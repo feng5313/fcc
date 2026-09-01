@@ -587,7 +587,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // R9n79: rootZ 0.465→0.455 对齐 R9n76 尾鳍根锚定 t=0.965→0.955
                 // (轴点偏差0.01len=摆动时尾鳍绕错位轴旋转→与尾柄穿插/白缝, 风主
                 //  #8255"后视图尾部穿模"根因之一)
-                float rootZ = 0.455 * lenF;
+                // R9n86d: 根锚定 t=0.955→0.97 → rootZ 0.47 同步
+                float rootZ = 0.470 * lenF;
                 float gain = muv.y;
                 // #R9n66h(#8234动画脱节根治): 尾鳍摆动与身体行波三重同步 —
                 // ①tailShift相位-4.4是旧空间频率行波时代残留, 身体已改驻波(-1.2)
