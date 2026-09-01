@@ -91,6 +91,4 @@ VERSION
 
 # Stray files
 output9.txt
-
-# fcc.exe runtime config (written to CWD when launched from repo root)
-fcc.json
+.fcc_cache/ 
