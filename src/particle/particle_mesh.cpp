@@ -2083,7 +2083,7 @@ ParticleMesh generateFishMesh(int variant) {
         const float tePow = (variant == 5 || variant == 9) ? 2.6f : 1.8f;    // R9n100m3j: 2.1→2.6后缘深凹=falcate钩
         for (int i = 0; i < 13; i++) {
             float fc = (float)i / 12.0f;
-            roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.75f);   // R9n88: sink0.55→0.75深埋(背鳍根与体表交线顶光高光横带根治)
+            roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.85f);   // R9n100m22: sink0.75→0.85深埋(细尾柄区背鳍根基座白隙)
             float triH;
             if (variant == 5 || variant == 9) {
                 float le = powf(clampf(fc / pk, 0.0f, 1.0f), lePow);                            // 前缘近直线微凸
