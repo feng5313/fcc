@@ -932,7 +932,14 @@ int main(int argc, char **argv) {
     auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                   now.time_since_epoch())
                   .count();
-    srand((unsigned int)(ns & 0xFFFFFFFFu));
+    unsigned int rngSeed = (unsigned int)(ns & 0xFFFFFFFFu);
+    // R9n100m10: auto-test模式固定种子 — 发射相/姿态确定性.
+    // 根因: rand()时间种子→鱼测试捕获帧姿态随机(转向中前视透视) →
+    // 同mesh表L/H实测7.3vs4.8假差异=多模态审计噪声源.
+    for (int i = 1; i < argc; i++) {
+      if (argv[i] && strstr(argv[i], "--auto-test") != nullptr) { rngSeed = 12345u; break; }
+    }
+    srand(rngSeed);
   }
 
   // === D3D11设备异步创建: 在main最入口处启动 ===
@@ -4566,8 +4573,8 @@ int main(int argc, char **argv) {
                 {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 0.95f},
                 {"fish_fsv3_shark",   3, 42.0f, 150, 35, 0.95f},   // R9n100m3: dbg26污染清除(分区分色调试图已单列_top_dbg/_obl_dbg), 正式验收图必须纯净
                 {"fish_fsv4_ray",     4, 55.0f, 150, 35, 0.95f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
-                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 0.95f},
-                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 0.95f},
+                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 0.95f, 0.50f, 0.0f},   // R9n100m10: 显式va0.50纯侧视+roll0(默认帧sway相位侧倾=背surf冲浪板观感)
+                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 0.95f, 0.50f, 0.0f},   // R9n100m10: 同上确定性侧视
                 // 0.05正俯视版 (R9n84: lp70→88近顶光均匀受光) — 屏显全长=
                 // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
                 // 0.0完全正俯视版(R9n93: va0.05残留8°侧视=双鳍投影不对称+droop偏置) —
