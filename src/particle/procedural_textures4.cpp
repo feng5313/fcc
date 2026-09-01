@@ -1652,6 +1652,17 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float dk6 = xclamp(1.0f - vb * 2.8f) * 0.12f;
                     R *= (1.0f - dk6); G *= (1.0f - dk6); B *= (1.0f - dk6);
                 }
+                // R9n100m27: 鲸体表细纹质感(塑料洁感根治) — 高频细纹微明暗
+                // + 2道浅色擦伤斑(真蓝鲸体表密布细纹与寄生擦伤)
+                if (variant == 6) {
+                    float fine = perlin.noise(u * 90.0f + 3.0f, vb * 70.0f + 2.0f) * 0.5f + 0.5f;
+                    float grain = 0.96f + 0.08f * fine;
+                    float scrape = perlin2.noise(u * 14.0f + 77.0f, vb * 5.0f + 31.0f) * 0.5f + 0.5f;
+                    float sc = powf(xclamp((scrape - 0.62f) / 0.14f), 1.4f) * 0.35f;
+                    R = R * grain * (1.0f - sc) + 0.52f * sc;
+                    G = G * grain * (1.0f - sc) + 0.55f * sc;
+                    B = B * grain * (1.0f - sc) + 0.58f * sc;
+                }
                 // ── 鳃裂(鲨5道白弧 / 其他单弧鳃盖暗线) ──
                 if (sp.gillN > 0 && vb > 0.16f && vb < 0.46f) {
                     float gillM = 0.0f;
