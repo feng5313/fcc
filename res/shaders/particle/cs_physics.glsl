@@ -1215,36 +1215,30 @@ void main(){
             vel.x = crossDirXB * max(abs(vel.x), minFwd);
         }
 
-        // === #1748R2 图片平面航向状态机 (根治倒飞) ===
+        // === #1748R3 图片平面航向状态机 (根治倒飞+转向死锁) ===
         // 语义: 鸟是图片平面上的演员 — 头的屏幕朝向≡屏幕速度方向, 任何视角恒成立。
-        // φ = atan2(vel.y, vel.x) 图片平面速度角, EMA 平滑 + 低速冻结;
-        // 屏幕不可见的 vel.z 不参与朝向 (它只产生透视缩放流)。
-        // VS 端用 φ 构造解析旋转 Rx(−α)·Rz(φ−π/2)·Rx(π/2) (α=camPitch),
+        // φ = atan2(vel.y, vel.x) 图片平面速度角; 屏幕不可见的 vel.z 不参与朝向。
+        // ⚠R2教训: 分量式EMA(emaC/emaS线性插值+每帧归一化)在"对顶角反转+过零分量"
+        //   (如左右飞 vy≈0, sin(π)≈1e-16)时归一化与线性收敛互相抵消 → 方向死锁
+        //   ("左右改变方向朝向不变")。R3 改角度最短弧 dB 直接平滑 — 对顶角天然收敛。
+        // VS 用 φ 构造解析旋转 Rx(−α)·Rz(φ−π/2)·Rx(π/2) (α=camPitch),
         // camPitch 作用后头屏幕投影=φ 方向 — 速度/朝向不一致在数学上不可能。
         {
             float spdHB = length(vel.xy);
             float yawCurB = yawVel;
-            float emaCB = pitchVel;
-            float emaSB = rollVel;
             yawCurB = mod(yawCurB + 3.14159265, 6.2831853) - 3.14159265;
             // 鸟悬停速度谱更高 (海鸥悬停), 门限上调: 40/75
             float trustB = smoothstep(40.0 * pxS, 75.0 * pxS, spdHB);
             if(trustB > 0.001){
                 float yawRawB = atan(vel.y, vel.x);
-                float kB = 1.0 - exp(-dt / 0.15);
-                emaCB += (cos(yawRawB) - emaCB) * kB;
-                emaSB += (sin(yawRawB) - emaSB) * kB;
-                float yawTgtB = atan(emaSB, emaCB);
-                float dB = yawTgtB - yawCurB;
+                float dB = yawRawB - yawCurB;
                 dB = mod(dB + 3.14159265, 6.2831853) - 3.14159265;
                 yawCurB += dB * min(1.0, 10.0 * dt) * trustB;
                 yawCurB = mod(yawCurB + 3.14159265, 6.2831853) - 3.14159265;
-                float emaNB = max(length(vec2(emaCB, emaSB)), 1e-4);
-                emaCB /= emaNB; emaSB /= emaNB;
             }
             yawVel = yawCurB;
-            pitchVel = emaCB;
-            rollVel = emaSB;
+            pitchVel = cos(yawCurB);   // angVel.x: 同步通道 (VS主读 angVel.w)
+            rollVel  = sin(yawCurB);   // rotation.w: 同步通道
         }
 
         // === Banking roll: 转弯倾斜 (与昆虫同构) ===

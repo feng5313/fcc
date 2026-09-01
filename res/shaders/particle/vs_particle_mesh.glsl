@@ -1156,16 +1156,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     //   验证: 平视(α=0) 头=Rz(φ−90°)Rx(90°)(0,0,−1)=(cosφ,sinφ,0);
     //         俯视(α=90°) 头世界=(cosφ,0,−sinφ)→camPitch 后屏幕=(cosφ,sinφ) ✓
     if(type==5u){
-        float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos(φ)
-        float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin(φ)
-        float emaLen = length(vec2(emaC, emaS));
-        float phi;
-        if(emaLen > 0.01){
-            phi = atan(emaS, emaC);              // EMA 航向 (平滑+低速冻结)
-        } else {
-            // 出生/EMA未建立: CS持久化初始航向 iyv=atan2(dir.y,dir.x) 出生即对齐
-            phi = particleData[base+15];
-        }
+        // φ = CS 角度平滑航向 (angVel.w): 出生 iyv=atan2(dir.y,dir.x) 已对齐;
+        // CS dB-最短弧角度平滑跟踪 atan2(vel.y,vel.x) — 对顶角反转无死锁(R2分量EMA教训)
+        float phi = particleData[base+15];
         // 复合旋转矩阵 (GLSL mat3 列主序)
         float ca = cos(camPitchAng), sa = sin(camPitchAng);
         float ph = phi - 1.5707963;
