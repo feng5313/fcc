@@ -2714,6 +2714,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
     float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453);
     body *= 0.955 + 0.09*micro;
+    // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因; 水下真鱼腹缘有
+    // form-shadow轮廓线, vUV.y>0.80渐进×0.82恢复剪影完整)
+    if(isBodyU) body *= 1.0 - 0.18 * smoothstep(0.80, 1.0, vUV.y);
     // PBR光照: 物种rough/spec表(R9n100m3l: 湿皮肤光泽写实化 — 旧spec0.02-0.035
     // 哑光平板感根因[特写审计实锤]; 真鱼=湿亮反光: 银鱼高反/鲸豚湿亮/鲨微光/鳐哑光)
     if(vAtlasColor != 0){

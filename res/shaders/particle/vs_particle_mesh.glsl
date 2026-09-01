@@ -1332,7 +1332,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // m15c自诊断: [5903]=(texIdx,type,777标记) 判定到达/条件分量; [5902]=meshVerts原始d0
     if(uDbgDumpOn==1 && gl_InstanceID==0){
         dbgDump[5903] = vec4(texIdxF_early, float(type), 777.0, 1.0);
-        if(type==6u && int(texIdxF_early)==65){
+        if(type==6u && int(texIdxF_early)==67){   // R9n100m15b: 65(鲨已验spec)→67海豚体深83%缺失BODYDUMP
             dbgDump[gl_VertexID] = vec4(rp, 1.0);
             dbgDump[2952+gl_VertexID] = vec4(muv, texIdxF_early, 0.0);
         }
