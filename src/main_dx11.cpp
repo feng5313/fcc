@@ -4609,6 +4609,20 @@ int main(int argc, char **argv) {
             }
         }
 
+        // === R9n99m9 背鳍白方片根因: fsv2鲑 debug31贴图直出 (FS直出tc.rgb绕过着色/alpha) ===
+        {
+            int dw = 480, dh = 480;
+            std::vector<unsigned char> pxD((size_t)dw * dh * 4);
+            particles::g_particleUI->clearTestOverrides();
+            particles::g_particleUI->setTestDebugMode(31);
+            particles::g_particleUI->setTestFlags(0);
+            particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
+            particles::g_particleUI->renderSingleParticleToPixels(
+                pxD.data(), dw, dh, 6, 63, -1.0f, 0.50f, 82.7f, 0.0f, 0.0f, 45);
+            stbi_write_png("temp/auto_test_fish_fsv2_dbg31.png", dw, dh, 4, pxD.data(), dw * 4);
+            particles::g_particleUI->setTestDebugMode(0);
+        }
+
         // === #1699R3 鱼群编队验收: 3种群游40成员×5s仿真 → 位置回读数值判定 ===
         // fsv7饵球: 半径集中(球状) | fsv8 V楔: 航向系V开口朝后(横向|z|与后排正相关)
         // fsv9海豚群: 弧形横向展开
