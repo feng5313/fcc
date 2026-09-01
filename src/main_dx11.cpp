@@ -4610,7 +4610,11 @@ int main(int argc, char **argv) {
                 std::vector<uint8_t> bestPx;
                 int bestW = -1, bestWf = 45;
                 bool okAny = false;
-                for (int wf = 45; wf <= 285; wf += 48) {
+                // R9n100m19: 海豚/鲸跳过俯冲段(发射后垂直速度阻尼需~2s, warmup45
+                // 仍在nose-down dive=背surf帧; 105+已平游) — fsv0-4保持45起
+                int wf0 = (t.fsv >= 5) ? 105 : 45;
+                int wfStep = (t.fsv >= 5) ? 36 : 48;   // m19b: 鲸最平帧141需步36覆盖(48步跳过=153游远帧)
+                for (int wf = wf0; wf <= 285; wf += wfStep) {
                     if (!particles::g_particleUI->renderSingleParticleToPixels(
                             fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
                             t.size, t.roll, 0.0f, wf)) continue;
