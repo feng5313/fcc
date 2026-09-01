@@ -1698,8 +1698,8 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(mu1 - 0.02f, mu1, u));
                     // R9n100m3: 嘴线弧线下潜(0.58+0.10u 下颌低位) + 深度0.18(吻部短划再淡)
                     float mArc = (variant == 6) ? (0.58f + 0.10f * u) : (0.54f - 0.06f * u);
-                    float mDk = (variant == 6) ? 0.30f : 0.18f;   // R9n100m14: 鲸嘴线0.18→0.30(灯光冲淡不可见根因)
-                    float m = mU * (1.0f - sstep(0.007f, 0.016f, fabsf(vb - mArc)));
+                    float mDk = (variant == 6) ? 0.38f : 0.18f;   // R9n100m24: 鲸嘴线0.30→0.38(侧视可见性终值)
+                    float m = mU * (1.0f - sstep(0.005f, 0.020f, fabsf(vb - mArc)));   // m24: 线宽0.007-0.016→0.005-0.020(灯光冲淡补偿)
                     R *= (1.0f - m * mDk); G *= (1.0f - m * mDk); B *= (1.0f - m * mDk);
                     // R9n100m3: 蓝鲸喉腹褶(真蓝鲸签名特征, 侧视"船壳平板"根治) —
                     // 纵向褶皱=固定vb横带(u向长条), vb 0.56-0.92约9道, u 0.03-0.30头部下方
