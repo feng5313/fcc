@@ -1664,6 +1664,9 @@ void main(){
         }
 
         // === yaw EMA状态机 (与鸟完全同构, 门限40/75) ===
+        // R9n82: 门限随vCruise缩放(min(40,vCruise*0.5)/min(75,vCruise)) —
+        // 鲸vCruise30/锦鲤38<固定门限40 → 巡游时trust≡0朝向冻结=侧向滑行
+        // (风主#8259"俯视莫名自转+严重漂移"根因之一: 鱼头不随位移转向)
         {
             float spdHF = length(vel.xz);
             float yawCurF = yawVel;
@@ -1673,7 +1676,9 @@ void main(){
             // roll随机=左右尾叶一上一下/身体倾斜(评测帧角度不可控根因)
             if(fishStatic){ emaCF = 1.0f; emaSF = 0.0f; yawCurF = -1.5707963f; }
             yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
-            float trustF = smoothstep(40.0*pxS, 75.0*pxS, spdHF);
+            float thrLoF = min(40.0, vCruise * 0.5);
+            float thrHiF = min(75.0, vCruise);
+            float trustF = smoothstep(thrLoF*pxS, thrHiF*pxS, spdHF);
             if(trustF > 0.001){
                 float yawRawF = atan(-vel.x, -vel.z);
                 float kF = 1.0 - exp(-dt / (0.15 + 0.25*float(fsv==3||fsv==6)));  // 鲨/鲸转向更缓

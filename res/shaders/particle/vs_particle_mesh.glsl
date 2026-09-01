@@ -250,8 +250,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下
         //       平视时sin(ang)=0 → 仅靠透视投影自然缩放
         // 系数0.3: 控制深度透视强度(不宜过大, 否则远处昆虫飞出屏幕)
+        // R9n82: 鱼群深度透视衰减至25% — 水面鱼同处一个深度平面, pos.z巡游散布
+        // 被0.3×sin(camPitch)拉成屏幕Y散布=俯视"严重漂移"观感根因之二(#8259)
+        float fishZGate = (typeHere > 5.5 && typeHere < 7.5) ? 0.25 : 1.0;
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
-        float depthShift = pos.z * sa * 0.3;
+        float depthShift = pos.z * sa * 0.3 * fishZGate;
         pos.y += depthShift;
         vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换
         // #1699R9f: 鱼群远侧眼球VS级剔除 — 侧视只能见近侧眼; 旧FS"vNormalVS.z<0"
@@ -1550,7 +1553,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert
                         // → 鱼顶点(源位置固定)显示位 = 源位 - offset*pert (负号, 跟随背景内容位移)
-                        screenPos -= offset * uRippleB.y * uScreenSize;
+                        // R9n82(风主#8259): 扭曲程度由水波风力决定 — windAmp(uRippleC.z
+                        // 0~2滑条)直接放大折射偏移: 风力0=基础perturbance量, 满风力=×2.5扭曲
+                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.75;
+                        screenPos -= offset * uRippleB.y * uScreenSize * windBoost;
                     }
                 }
             }
