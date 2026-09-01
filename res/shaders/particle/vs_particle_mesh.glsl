@@ -1502,7 +1502,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
+        // R9n99m6: type6鱼禁用nearFade(0x100折射验收on=0px全黑根因=vNearFade归零,
+        //          fish特写viewZ波动被smoothstep边缘吞掉; 鱼是屏内受控实体无贴脸语义)
         vNearFade = smoothstep(cameraDist * 0.05, cameraDist * 0.15, viewZ);
+        if(type == 6u) vNearFade = 1.0;
         viewZ = max(viewZ, cameraDist * 0.08);  // 防止除零和透视反转
         // 视图空间位置 (供FS dFdx/dFdy计算真实面法线和透视校正)
         vec3 viewPos = vec3(worldPos.x, worldPos.y, viewZ);
@@ -1537,11 +1540,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float hX0 = texture(uRippleHF, clamp(hfC - dUx, clRf, clRf)).r;
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
-                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 0.5;  // 视线向坡度下坡偏折
+                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // R9n99m3: 0.5→1.4 视线向坡度下坡偏折(风主#8259实际场景可见级扭曲)
                         // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
-                        // → 三角形互相穿插撕裂; 0.012UV≈真实水面视位移量级)
+                        // → 三角形互相穿插撕裂; R9n99m3: 0.012→0.035=肉眼可见扭曲量级)
                         float offLen = length(offset);
-                        if(offLen > 0.012) offset *= 0.012 / offLen;
+                        if(offLen > 0.035) offset *= 0.035 / offLen;
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
@@ -1549,15 +1552,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
                         offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
                         float offTot = length(offset);
-                        if(offTot > 0.015) offset *= 0.015 / offTot;   // 总偏移封顶 (治撕碎)
+                        if(offTot > 0.045) offset *= 0.045 / offTot;   // R9n99m3: 0.015→0.045 总偏移封顶 (治撕碎)
                         // 折射UV偏移 → FBO px位移: Δpx = offset * perturbance * FBO尺寸
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
-                        // → 内容从源位置q移到显示位置 p = q - offset*pert
-                        // → 鱼顶点(源位置固定)显示位 = 源位 - offset*pert (负号, 跟随背景内容位移)
+                        // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
                         // R9n82(风主#8259): 扭曲程度由水波风力决定 — windAmp(uRippleC.z
-                        // 0~2滑条)直接放大折射偏移: 风力0=基础perturbance量, 满风力=×2.5扭曲
-                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.75;
-                        screenPos -= offset * uRippleB.y * uScreenSize * windBoost;
+                        // 0~2滑条)直接放大折射偏移: 满风力=×4扭曲
+                        // R9n99m3: 0.30保底(pert滑条=0仍有基础折射) — w.jpg实测可见级
+                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 1.5;
+                        screenPos -= offset * (0.30 + uRippleB.y) * uScreenSize * windBoost;
                     }
                 }
             }

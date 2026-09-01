@@ -1287,6 +1287,13 @@ void main(){
         else if(fsv==7){ vCruise=120.0; seekFF=650.0; }   // 小鱼群 密球急转
         else if(fsv==8){ vCruise=95.0;  seekFF=420.0; }   // 大鱼群 V楔推进
         else           { vCruise=110.0; seekFF=480.0; }   // 海豚群 跃水脉冲
+        // R9n99m7(风主#8259): 未和鼠标交互时, 鱼的游动应该缓慢悠闲!
+        // |uMouse.z|<0.05(无交互)且无散开冲量 → 全物种vCruise×0.45慢速巡游
+        // + 微扰activityF×0.55(悠闲漫游感) + seek弱化; 鼠标交互时恢复原速
+        float idleF = (abs(uMouse.z) < 0.05 && uMouse.w < 0.01) ? 0.45 : 1.0;
+        vCruise *= idleF;
+        activityF *= mix(1.0, 0.55, 1.0 - idleF);
+        seekFF *= mix(1.0, 0.70, 1.0 - idleF);
 
         // 发射模式
         int emIdGa = int(p.extra.y);
@@ -1680,13 +1687,22 @@ void main(){
             float thrHiF = min(75.0, vCruise);
             float trustF = smoothstep(thrLoF*pxS, thrHiF*pxS, spdHF);
             if(trustF > 0.001){
-                float yawRawF = atan(-vel.x, -vel.z);
-                float kF = 1.0 - exp(-dt / (0.15 + 0.25*float(fsv==3||fsv==6)));  // 鲨/鲸转向更缓
+                // R9n99m4(风主#8259"俯视莫名自转+严重漂移"根治): 朝向源改为巡游目标方向
+                // (旧atan(-vel)跟的是合成vel: fbm微扰+分离力推挤持续摆动vel方向→鱼头高频
+                //  摇摆=自转感; 目标方向稳定=俯视鱼头始终指巡游去向). 近目标(<80px)才跟vel
+                //  (到达巡游点后的转向/经过语义)
+                float yawRawF;
+                if(distF > 80.0*pxS){
+                    yawRawF = atan(-toTargetF.x, -toTargetF.z);
+                }else{
+                    yawRawF = atan(-vel.x, -vel.z);
+                }
+                float kF = 1.0 - exp(-dt / (0.35 + 0.30*float(fsv==3||fsv==6)));  // R9n99m4: 0.15→0.35 EMA更沉(噪声滤除); 鲨/鲸0.65更缓
                 emaCF += (cos(yawRawF)-emaCF)*kF;
                 emaSF += (sin(yawRawF)-emaSF)*kF;
                 float yawTgtF = atan(emaSF, emaCF);
                 float dYF = mod(yawTgtF-yawCurF+3.14159265, 6.2831853)-3.14159265;
-                yawCurF += dYF * min(1.0, 10.0*dt) * trustF;
+                yawCurF += dYF * min(1.0, 3.0*dt) * trustF;   // R9n99m4: 10→3 转向沉稳(旧10rad/s=噪声直达)
                 yawCurF = mod(yawCurF+3.14159265, 6.2831853)-3.14159265;
                 float nL = max(length(vec2(emaCF,emaSF)), 1e-4);
                 emaCF/=nL; emaSF/=nL;

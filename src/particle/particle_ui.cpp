@@ -5228,8 +5228,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // #1699R7: 单鱼折射验收 — 特写默认emitRate=60/s在45帧warmup出生~45条
       // 459px大鱼, mode4出生深度随机散布→错位叠成"碎块拼图"毁掉形态验收;
       // 1.5/s→1条完整锦鲤俯视+折射形变, diff覆盖面积仍>0.4%判据
-      ec.emitRate = 1.5f;
-      ec.maxParticles = 2;
+      // R9n99m6: 1.5→15 (泊松诊断: 期望1.1条→P(0条)≈33%波动=on帧随机没鱼实锤,
+      //          10条确定性有鱼; diff判据只看像素差异与形态无关)
+      ec.emitRate = 15.0f;
+      ec.maxParticles = 12;
     }
     g_particleSystem->addEmitter(ec);
     if (type == 6 && (testFlags_ & 0x100) != 0) {
