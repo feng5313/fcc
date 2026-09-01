@@ -2266,6 +2266,29 @@ ParticleMesh generateFishMesh(int variant) {
             dbgPrint("[FIN-DUMP] v=%d tailMax=%+.4f dorsalMax=%+.4f pectMax=%+.4f d2aMax=%+.4f bodyMax=%+.4f\n",
                      variant, finMaxY[0], finMaxY[1], finMaxY[2], finMaxY[3], finMaxY[4]);
         }
+        // R9n99m15 TAILDUMP: 变体3鲨尾鳍(u<1)全顶点三轴范围+16列tip行顶点 —
+        // 侧视9px/俯视147px(0.30单位) vs 公式推算0.12单位=2.5倍矛盾定位(纸面推演失效, mesh真值dump)
+        if (variant == 3) {
+            float xn = 1e9f, xx = -1e9f, yn = 1e9f, yx = -1e9f, zn = 1e9f, zx = -1e9f;
+            int nTail = 0;
+            for (size_t vi2 = 0; vi2 < m.vertices.size(); vi2++) {
+                if (m.vertices[vi2].u >= 1.0f) continue;
+                const auto& V = m.vertices[vi2];
+                if (V.x < xn) xn = V.x; if (V.x > xx) xx = V.x;
+                if (V.y < yn) yn = V.y; if (V.y > yx) yx = V.y;
+                if (V.z < zn) zn = V.z; if (V.z > zx) zx = V.z;
+                nTail++;
+            }
+            dbgPrint("[TAILDUMP] v=3 n=%d x=[%+.4f,%+.4f]w=%.4f y=[%+.4f,%+.4f]h=%.4f z=[%+.4f,%+.4f]d=%.4f\n",
+                     nTail, xn, xx, xx - xn, yn, yx, yx - yn, zn, zx, zx - zn);
+            for (size_t vi2 = 0; vi2 < m.vertices.size(); vi2++) {
+                const auto& V = m.vertices[vi2];
+                if (V.u >= 1.0f) continue;
+                if (V.v > 0.999f)   // r4=tip轮廓行 16列
+                    dbgPrint("[TAILDUMP] tip i=%d u=%.3f xyz=(%+.4f,%+.4f,%+.4f)\n",
+                             (int)(V.u * 15.0f + 0.5f), V.u, V.x, V.y, V.z);
+            }
+        }
         // 数据点验证: FC样条必须精确过数据点(i/17) — 定位init/表错位
         dbgPrint("[BODYDUMP-DP] v=%d kBack:", variant);
         for (int i = 0; i < 18; i++)

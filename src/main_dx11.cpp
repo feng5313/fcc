@@ -4189,7 +4189,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.0f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, 62 + t.fsv, -1.0f, 0.50f,
+                    px.data(), testW, testH, 6, t.fsv, -1.0f,0.50f,
                     t.sizePx, 0.0f, t.pitch, 60);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -4278,7 +4278,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 // size=10 = 新默认大小参数 (getFishSizeBase统一10)
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, 62 + t.fsv, -1.0f, 0.50f,
+                    px.data(), testW, testH, 6, t.fsv, -1.0f,0.50f,
                     10.0f, 0.0f, 0.0f, 60);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -4431,6 +4431,9 @@ int main(int argc, char **argv) {
                 {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 1.4f, 0.0f},
                 {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 1.4f, 0.0f},
                 {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 1.4f, 0.0f},
+                // R9n99m15 临时诊断: dbg26分区色顶视/45°斜视 — 尾鳍渲染朝向客观测量(黄=尾鳍像素)
+                {"fish_fsv3_shark_top_dbg", 3, 42.0f, 150, 88, 1.4f, 0.0f, 26},
+                {"fish_fsv3_shark_obl_dbg", 3, 42.0f, 150, 35, 1.4f, 0.25f, 26},
                 {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 1.4f, 0.0f},
                 {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 1.4f, 0.0f},
                 {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 1.4f, 0.0f},
@@ -4459,8 +4462,18 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestDebugMode(t.dbg);
                 particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    fpx.data(), fw, fh, 6, 62 + t.fsv, -1.0f, t.va,
+                    fpx.data(), fw, fh, 6, t.fsv, -1.0f,t.va,
                     t.size, t.roll, 0.0f, 45);
+                // R9n99m15: 鲨侧视/顶视用例触发VS顶点dump (渲染管线真值)
+                if (t.fsv == 3 && strstr(t.name, "dbg") == nullptr) {
+                    particles::g_particleUI->setMeshVertDump(1);
+                    ok = particles::g_particleUI->renderSingleParticleToPixels(
+                        fpx.data(), fw, fh, 6, t.fsv, -1.0f,t.va,
+                        t.size, t.roll, 0.0f, 45);
+                    char md[160];
+                    snprintf(md, sizeof(md), "temp\\meshdump_%s.bin", t.name);
+                    CopyFileA("temp\\meshdump.bin", md, FALSE);
+                }
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     continue;
@@ -4524,7 +4537,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, 62 + t.fsv, -1.0f, t.va,
+                    px.data(), testW, testH, 6, t.fsv, -1.0f,t.va,
                     // #1699R7 编队守恒: sepRad∝size×spScale → 80/spScale[fsv]使
                     // CS编队几何与旧基线完全一致 (成员视觉全长∝size×spScale同级放大)
                     (t.fsv == 7) ? 70.2f : (t.fsv == 8) ? 35.2f : 10.0f,
@@ -4578,7 +4591,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 return particles::g_particleUI->renderSingleParticleToPixels(
-                    dst, rw, rh, 6, 63, -1.0f, 0.50f,
+                    dst, rw, rh, 6, 1, -1.0f, 0.50f,
                     82.7f, 0.0f, 0.0f, 45); // #1699R7: 420/5.08 spScale守恒 (fsv1锦鲤)
             };
             bool okOff = renderFishRefract(pxOff.data(), 0x200); // 0x200=同参数无折射基线 (#1699R6h9)
@@ -4618,7 +4631,7 @@ int main(int argc, char **argv) {
             particles::g_particleUI->setTestFlags(0);
             particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
             particles::g_particleUI->renderSingleParticleToPixels(
-                pxD.data(), dw, dh, 6, 63, -1.0f, 0.50f, 82.7f, 0.0f, 0.0f, 45);
+                pxD.data(), dw, dh, 6, 2, -1.0f, 0.50f, 82.7f, 0.0f, 0.0f, 45);
             stbi_write_png("temp/auto_test_fish_fsv2_dbg31.png", dw, dh, 4, pxD.data(), dw * 4);
             particles::g_particleUI->setTestDebugMode(0);
         }

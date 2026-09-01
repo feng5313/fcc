@@ -338,6 +338,10 @@ public:
   }
   // #1699R9e: 鱼群特写视角注入 (默认-999=不覆盖, 用类型语义视角)
   void setTestViewAngle(float va) { testViewAngle_ = va; }
+  // R9n99m15: VS顶点dump (透传ParticleSystem)
+  void setMeshVertDump(int on) {
+    if (g_particleSystem) g_particleSystem->setMeshVertDump(on);
+  }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
     testVfxE_ = -1.0f;

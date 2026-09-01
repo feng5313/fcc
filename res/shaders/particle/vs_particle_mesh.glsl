@@ -3,6 +3,8 @@ layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; }
 layout(std430,binding=6) readonly buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
+layout(std430,binding=7) writeonly buffer DbgVertDump { vec4 dbgDump[]; };  // R9n99m15 顶点dump
+uniform int uDbgDumpOn = 0; // R9n99m15: 1=鱼变体3(texIdx65)展开顶点全变换rp回读
 uniform vec2 uScreenSize;
 uniform int uCurrentType;
 uniform float uTime;
@@ -1327,6 +1329,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // 轮廓凸起, 深度差0.0044+0.010=0.0144>0.011恒胜体表。实证0.0088量级即可稳定
     // 赢z-test(k=1.4渲染实锤眼球压体表之上)。
     if(type==6u && muv.x > 5.5 && muv.x < 6.5) rp.z += 0.010;
+    // R9n99m15: 全变换后rp dump (鲨变体3实例0, 全部展开顶点) — 渲染管线真值
+    // m15c自诊断: [5903]=(texIdx,type,777标记) 判定到达/条件分量; [5902]=meshVerts原始d0
+    if(uDbgDumpOn==1 && gl_InstanceID==0){
+        dbgDump[5903] = vec4(texIdxF_early, float(type), 777.0, 1.0);
+        if(type==6u && int(texIdxF_early)==65){
+            dbgDump[gl_VertexID] = vec4(rp, 1.0);
+            dbgDump[2952+gl_VertexID] = vec4(muv, texIdxF_early, 0.0);
+        }
+    }
     // 炫彩蝶展示模式(uInsectDisplayMode=1): mesh质心居中补偿, 正式飞行(0)不受影响
     // (头向上展平姿态下质心偏上偏右, 实测 mesh偏移 +0.28,+1.33)
     if(uInsectDisplayMode > 0.5 && type == 16u){

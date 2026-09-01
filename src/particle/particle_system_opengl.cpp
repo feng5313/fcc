@@ -3032,6 +3032,16 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->fishIndexSSBO);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 6);
+            // R9n99m15: VS顶点dump — 鲨变体3实例0全变换rp写binding=7, 画完回读temp/meshdump.bin
+            if (meshDumpArmed_) {
+                if (!dbgDumpSSBO_) glGenBuffers(1, &dbgDumpSSBO_);
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, dbgDumpSSBO_);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, dbgDumpSSBO_);
+                glBufferData(GL_SHADER_STORAGE_BUFFER, 5904 * 16, nullptr, GL_DYNAMIC_READ);
+                loc = myGetUniformLocation(meshProgram_, "uDbgDumpOn");
+                if (loc >= 0) myUniform1i(loc, 1);
+                dbgPrint("[MESH-DUMP] arm: loc=%d alive=%d\n", loc, lastFishAlive_);
+            }
             myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             // ── #8202 鱼pass真z-test (风主明确要求) ──
             // ①清深度: 消stale跨帧深度毒害(旧帧鱼位置≠新帧, LEQUAL下边缘残迹闪烁;
@@ -3044,6 +3054,23 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             if (myDepthMask) myDepthMask(GL_TRUE);
             // 绘制范围=单变体展开顶点数 (VS按texIdxF-62偏移+nv裁剪)
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[6] / 10, lastFishAlive_);
+            // R9n99m15: dump回读 → temp/meshdump.bin (一次)
+            // m15b: 回读守卫lastFishAlive_>0 — armed期间空绘制帧(粒子未emit,
+            // instanceCount=0空跑)不消耗armed, 否则首帧空跑即回读全0buffer+清armed
+            // (m15实测meshdump.bin全0的根因: warmup首帧lastFishAlive_=0)
+            if (meshDumpArmed_ && lastFishAlive_ > 0) {
+                if (myGetBufferSubData) {
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, dbgDumpSSBO_);
+                    static std::vector<float> dumpBuf;
+                    dumpBuf.resize(5904 * 4);
+                    myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 5904 * 16, dumpBuf.data());
+                    FILE* df = fopen("temp/meshdump.bin", "wb");
+                    if (df) { fwrite(dumpBuf.data(), 4, 5904 * 4, df); fclose(df);
+                        dbgPrint("[MESH-DUMP] saved temp/meshdump.bin (%d verts)\n", 2952); }
+                }
+                meshDumpArmed_ = 0;
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, 0);
+            }
             glDisable(GL_DEPTH_TEST);   // 恢复透明pass默认(不测不写)
             if (myDepthMask) myDepthMask(GL_FALSE);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);

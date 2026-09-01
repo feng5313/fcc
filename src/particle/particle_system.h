@@ -542,6 +542,8 @@ public:
     void setTestSeed(int seed) { testSeed_ = seed; }
     // R9n69q: auto-test正交门控 (1=mesh VS相机拉远15倍压平透视, 形态评估无失真)
     void setTestOrtho(float v) { testOrtho_ = v; }
+    // R9n99m15: VS顶点dump (鲨变体展开顶点经全变换rp回读, 渲染管线真值定位)
+    void setMeshVertDump(int on) { meshDumpArmed_ = on; }
     // #7934: 注入粒子寿命比覆盖 (测试用): -1=按类型默认, 0..1=固定剩余寿命比
     void setTestLifeRatio(float r) { testLifeRatio_ = r; }
 
@@ -716,6 +718,7 @@ private:
     uint32_t emitUBO_ = 0;
 
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
+    uint32_t dbgDumpSSBO_ = 0; int meshDumpArmed_ = 0; // R9n99m15 VS顶点dump
     uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
     // 全图水波 (jquery.ripples 高度场)
     uint32_t rippleDropProgram_ = 0;
