@@ -4321,8 +4321,6 @@ int main(int argc, char **argv) {
                 // 首颗发射在20帧(emitAccumulator累积1.0@3/s) → 52帧=0.87s时3颗已发射
                 // (20/40帧) 首颗飞行中段+第2颗早段 → 拖尾火星链满 (alive≈32颗恒定)
                 // 100帧=1.67s: hv6(坠速1.75/approach3.0)首颗80-90帧触地刚爆10-20帧→
-                // 火星满窗; hv7(1.30/2.0)触地稍晚/hv8(0.95/1.1飘)最晚但100帧时爆裂
-                // 粒子(命0.7-1.3s)仍在窗内; hv9(2.05/3.4最疾)更早触地第2颗补爆叠加 —
                 // 固定时序对四档坠速均落在爆裂窗口(实测见R8)
                 {"meteor_flight_hv6", 6, 52},  {"meteor_impact_hv6", 6, 112},
                 {"meteor_flight_hv7", 7, 52},  {"meteor_impact_hv7", 7, 112},
@@ -4407,7 +4405,7 @@ int main(int argc, char **argv) {
             // #R9n61z语义澄清: uViewAngle 0=俯视/0.5=平视/1=仰视(VS注释实锤) —
             // 误改va=0渲染成俯视图(背脊蝌蚪观感评测全错); 平视=0.50恢复
             // R9n76: amb=-1不覆盖/0-2=环境光系数override(全黑验证用例)
-            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.0f; float amb = -1.0f; };
+            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.0f; float amb = -1.0f; float roll = 0.0f; };
             const FishSpec fishes[] = {
                 {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 1.4f},
                 {"fish_fsv1_koi",     1, 95.0f, 150, 35, 1.4f},
@@ -4428,7 +4426,13 @@ int main(int argc, char **argv) {
                 // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):
                 // ls=0方向光0 + amb=0 → lightGate=0, 任何非0像素=FAIL
                 {"fish_fsv5_dolphin_black", 5, 46.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
-                {"fish_fsv6_whale_black",   6, 13.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
+                // R9n79 后视图+实际行波用例(风主#8255/#8257: 后视尾部穿模+俯视头部
+                // 穿模缺失, 实际场景swayB=0.25行波从未在特写复验) —
+                // roll=180=鱼头朝相机(后视); swayB=0.25=面板默认行波
+                {"fish_fsv5_dolphin_rear", 5, 46.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
+                {"fish_fsv6_whale_rear",   6, 13.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
+                {"fish_fsv5_dolphin_sway", 5, 46.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f},
+                {"fish_fsv6_whale_sway",   6, 13.0f, 150, 35, 1.4f, 0.50f, 0, 0.25f},
             };
             const int fw = 800, fh = 600;
             std::vector<unsigned char> fpx((size_t)fw * fh * 4);
@@ -4445,7 +4449,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
-                    t.size, 0.0f, 0.0f, 45);
+                    t.size, t.roll, 0.0f, 45);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     continue;
