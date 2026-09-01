@@ -1961,11 +1961,12 @@ ParticleMesh generateFishMesh(int variant) {
                 //     (相对连线中点(0.56,-0.015), 实际w0.5点(0.59,-0.08)偏头侧=前缘朝游向凸✓)
                 float leX = sgn * ((wm * wm * 0.12f) + (2.0f * wm * w * 0.62f) + (w * w)) * span;
                 // R9n99h: 叶尖LE y +0.22→+0.18(与TE尖+0.26分离成短圆缘)
-                // TE: P0=(0,+0.45)span凹口 P1=(0.28,+0.18)span凹弧控制 P2=(1.0,+0.30)span叶尖
-                //     (实际w0.5点(0.39,0.27)在连线(0.5,0.335)头侧=后缘凹弧✓; 凹口深0.45span≈叶展22%)
+                // TE: P0=(0,+0.32)span凹口 P1=(0.28,+0.18)span凹弧控制 P2=(1.0,+0.30)span叶尖
+                //     (实际w0.5点(0.39,0.27)在连线(0.5,0.335)头侧=后缘凹弧✓; R9n100m3k: 凹口0.45→0.32
+                //     =侧视LE/TE双线交叠"铁丝圈"减淡)
                 //     R9n99i: LE尖+0.14/TE尖+0.30分离加宽=叶梢短圆缘再宽5%
                 float teX = sgn * ((2.0f * wm * w * 0.28f) + (w * w)) * span;
-                float teY = yPole + ((wm * wm * 0.45f) + (2.0f * wm * w * 0.18f) + (w * w * 0.30f)) * span;
+                float teY = yPole + ((wm * wm * 0.32f) + (2.0f * wm * w * 0.18f) + (w * w * 0.30f)) * span;
                 float leY2 = yPole + ((wm * wm * -0.25f) + (2.0f * wm * w * -0.15f) + (w * w * 0.14f)) * span;
                 // 叶面攻角: R9n99m5(风主#8259"鲸尾柔软面片删除重做"): 旧dropZ叶尖下垂
                 // +(-0.030span)整叶俯角+TE(-0.04×span)梯度=侧视大面片软布垂尾实锤;
@@ -2362,7 +2363,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 274; // v274: R9n100m3j 海豚背鳍dH0.082/dSwp0.11/tePow2.6+鲸胸鳍收敛
+static const uint32_t MESH_CACHE_VERSION = 275; // v275: R9n100m3k 月牙尾凹口0.45→0.32span(侧视铁丝圈减淡)
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
