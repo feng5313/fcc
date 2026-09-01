@@ -1601,12 +1601,16 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 // R9n100m3c: 阈0.52/宽0.16+强度×0.65(旧0.48/1.5整背洗白=浅色飞艇观感根因;
                 // 真蓝鲸斑驳=蓝灰底上30-50%覆盖浅斑, 斑内提亮非整体冲淡)
                 if (variant == 6 && sp.spotK > 0.02f) {
-                    float pn = perlin2.noise(u * 2.4f + 11.0f, vb * 1.9f + 5.0f) * 0.5f + 0.5f;
-                    float blob = xclamp((pn - 0.52f) / 0.16f) * xclamp(1.15f - vb);
-                    float bk = blob * sp.spotK * 0.65f;
-                    R = R * (1.0f - bk) + 0.55f * bk;
-                    G = G * (1.0f - bk) + 0.60f * bk;
-                    B = B * (1.0f - bk) + 0.64f * bk;
+                    // R9n100m8c: 频率4.2/3.2→7.5/5.5+pow1.3锐化(大软blob→大量中小斑块
+                    // =真蓝鲸斑驳形态[拳头级斑块30-40%覆盖], 软渐变在灯光下读作光照渐变根因)
+                    float pn = perlin2.noise(u * 7.5f + 11.0f, vb * 5.5f + 5.0f) * 0.5f + 0.5f;
+                    // 阈0.48/宽0.20(覆盖率~45%), 衰减1.45-1.1vb(侧腰保留0.9×),
+                    // 强度0.80(真蓝鲸浅斑高对比)
+                    float blob = powf(xclamp((pn - 0.48f) / 0.20f), 1.3f) * xclamp(1.45f - vb * 1.1f);
+                    float bk = blob * sp.spotK * 0.80f;
+                    R = R * (1.0f - bk) + 0.58f * bk;
+                    G = G * (1.0f - bk) + 0.62f * bk;
+                    B = B * (1.0f - bk) + 0.66f * bk;
                 }
                 // 海豚/海豚群背部细碎斑驳(真宽吻海豚皮肤斑点, 塑料感根治 R9n69l)
                 // R9n81: 强度挂spotK(0.04→0.16=斑驳可见化, 旧硬编码0.30过淡)
@@ -1662,7 +1666,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     R = R * (1.0f - gillM * arcV * 0.35f) + 0.62f * gillM * arcV * 0.35f;
                     G = G * (1.0f - gillM * arcV * 0.35f) + 0.65f * gillM * arcV * 0.35f;
                     B = B * (1.0f - gillM * arcV * 0.35f) + 0.68f * gillM * arcV * 0.35f;
-                } else if (sp.gillN == 0 && variant != 1 && variant != 4 && variant != 5 && variant != 9) {   // R9n69o: 海豚无鳃盖线(头部光滑)
+                } else if (sp.gillN == 0 && variant != 1 && variant != 4 && variant != 5 && variant != 9 && variant != 6) {   // R9n69o: 海豚无鳃盖线(头部光滑); R9n100m8b: 鲸同免(真蓝鲸无鳃盖线, 旧=u0.125竖黑条"舱门"伪影)
                     float gArc = fabsf(u - 0.125f - 0.012f * (vb - 0.5f));
                     float gillM = (1.0f - sstep(0.005f, 0.014f, gArc)) * sstep(0.24f, 0.34f, vb) * (1.0f - sstep(0.60f, 0.70f, vb));
                     R *= (1.0f - gillM * 0.40f); G *= (1.0f - gillM * 0.40f); B *= (1.0f - gillM * 0.40f);
@@ -1702,8 +1706,8 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     if (variant == 6) {
                         float pl = sstep(0.03f, 0.06f, u) * (1.0f - sstep(0.26f, 0.32f, u))
                                  * sstep(0.54f, 0.60f, vb) * (1.0f - sstep(0.90f, 0.96f, vb));
-                        float pleat = 0.5f + 0.5f * sinf(vb * 62.0f);
-                        float pk2 = pl * pleat * 0.22f;   // R9n100m7d: 0.16→0.22(灯光冲淡后侧视可见)
+                        float pleat = 0.5f + 0.5f * sinf(vb * 130.0f);   // R9n100m8b: 62→130(4粗条→8细沟=真鲸喉褶密度)
+                        float pk2 = pl * pleat * 0.30f;   // R9n100m8: 0.22→0.30(真蓝鲸喉褶深沟高对比, 灯光冲淡补偿)
                         R *= (1.0f - pk2); G *= (1.0f - pk2); B *= (1.0f - pk2);
                     }
                 }
