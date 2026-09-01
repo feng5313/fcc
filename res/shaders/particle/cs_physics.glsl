@@ -2066,7 +2066,11 @@ void main(){
     // 旋转积分 (闪电/烟花/昆虫自管旋转, 禁通用阻尼覆盖)
     // #1674: 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
     // #1699: 鱼群(6)排除 — roll/pitch/yaw全部由游泳块+yaw EMA状态机管理
-    if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u){
+    // #1748R4: 飞鸟(5)排除 — R3把angVel.w语义改为"φ航向角"(非角速度), 此块
+    //   yawVel*=yawDamp 每帧衰减φ 5-12%(向上飞φ=90°数帧内被拽回0°=侧面飞),
+    //   roll+=yawVel*dt*0.3 把φ泄漏进banking, pitch/roll扭矩污染姿态。
+    //   鸟的roll(banking)/pitch(恒0)/φ全部由type5块自管 — 与昆虫/鱼群并列排除。
+    if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u && type!=5u){
     // #1699R3c: 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼(0.5→0.82 防翻滚瞬衰)
     float pitchDamp = (isFlat || flakeFlat) ? mix(0.86, 0.94, seedB)
                     : ((type==8u) ? 0.82 : 0.5);
