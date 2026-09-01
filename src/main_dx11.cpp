@@ -4561,8 +4561,8 @@ int main(int argc, char **argv) {
                 {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 0.95f},
                 {"fish_fsv3_shark",   3, 42.0f, 150, 35, 0.95f},   // R9n100m3: dbg26污染清除(分区分色调试图已单列_top_dbg/_obl_dbg), 正式验收图必须纯净
                 {"fish_fsv4_ray",     4, 55.0f, 150, 35, 0.95f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
-                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 0.95f, 0.50f, 0.0f},   // R9n100m16: 回0.50(m10帧bbox299x63=L/H4.75规格内, "薄板"=白腹浅背景不可见对比度幻觉非几何; 0.60仰视实验证伪)
-                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 0.95f, 0.50f, 0.0f},   // R9n100m16: 同步回0.50
+                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 0.95f, 0.62f, 0.0f},   // R9n100m15b定案: BODYDUMP实测mesh深度=spec99%(几何正确) — "薄板"纯=相机俯角看背surf; va0.62仰向补偿取侧影(m13经验值)
+                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 0.95f, 0.62f, 0.0f},   // R9n100m15b: 同步
                 // 0.05正俯视版 (R9n84: lp70→88近顶光均匀受光) — 屏显全长=
                 // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
                 // 0.0完全正俯视版(R9n93: va0.05残留8°侧视=双鳍投影不对称+droop偏置) —
@@ -4602,11 +4602,11 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestViewAngle(t.va);
                 particles::g_particleUI->setTestDebugMode(t.dbg);
                 particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
-                // R9n100m11/m16: 多帧捕获取最平视帧 — m16改选max bboxH(高度):
-                // bboxW-max会选中偏航斜投影帧(横宽增深不变=假细长, 实测459px帧
-                // 视觉L/H 7.4 vs 同seed m10帧299x63=4.75规格内); 高度最大=最平视
-                // 最少偏航, 白腹浅背景不可见=对比度幻觉与几何无关(BODYDUMP实锤
-                // 鲨mesh深度=spec: y h=0.198 vs 表值0.198)
+                // R9n100m11/m16/m18: 多帧捕获取最平游帧 — 三代选择器演进定案:
+                //  m11 bboxW-max(m13在va0.60下误判) / m16 bboxH-max(俯冲帧对角线
+                //  最高=反选俯冲, 黑背景实锤鱼体速度俯仰未衰减呈nose-down见背surf)
+                //  → m18定案 bboxW-max@va0.50: 速度俯仰只缩短水平投影, 最宽bbox=
+                //  最接近0俯仰的平游帧; 黑测bboxW=-1优雅处理
                 std::vector<uint8_t> bestPx;
                 int bestW = -1, bestWf = 45;
                 bool okAny = false;
@@ -4615,17 +4615,17 @@ int main(int argc, char **argv) {
                             fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
                             t.size, t.roll, 0.0f, wf)) continue;
                     okAny = true;
-                    int minY = fh, maxY = 0;
+                    int minX = fw, maxX = 0;
                     for (int y = 0; y < fh; y++)
                         for (int x = 0; x < fw; x++) {
                             const uint8_t* p4 = &fpx[(y * fw + x) * 4];
                             if (p4[0] > 5 || p4[1] > 5 || p4[2] > 5) {
-                                if (y < minY) minY = y;
-                                if (y > maxY) maxY = y;
+                                if (x < minX) minX = x;
+                                if (x > maxX) maxX = x;
                             }
                         }
-                    int bh = (maxY >= minY) ? (maxY - minY) : -1;
-                    if (bh > bestW) { bestW = bh; bestWf = wf; bestPx = fpx; }
+                    int bw = (maxX >= minX) ? (maxX - minX) : -1;
+                    if (bw > bestW) { bestW = bw; bestWf = wf; bestPx = fpx; }
                 }
                 if (okAny && !bestPx.empty()) fpx = bestPx;
                 bool ok = okAny;
