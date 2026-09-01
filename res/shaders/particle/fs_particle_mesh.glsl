@@ -2714,7 +2714,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // PBR光照: 物种rough/spec表(鲨盾鳞哑光/鲸豚湿亮/鱼适度/鳐无spec)
     if(vAtlasColor != 0){
      float fishRough = (fsv==3)?0.85f:((fsv==4)?0.60f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f));
-     float fishSpec  = (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.03f:0.035f);
+     float fishSpec  = (fsv==4)?0.02f:((fsv==5||fsv==6||fsv==9)?0.03f:0.035f);
      if(fsv!=4 && vUV.y < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vUV.y);
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
     } else {
