@@ -1572,8 +1572,8 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                         float b2 = xclamp(1.0f - d2);
                         if (b2 > best) best = b2;
                     }
-                    float blob = powf(best, 0.8f);
-                    float edge = blob * (1.0f - sstep(0.70f, 0.96f, blob));
+                    float blob = powf(best, 1.1f);   // R9n99i: 0.8→1.1绯盘缘锐化(旧软糊)
+                    float edge = blob * (1.0f - sstep(0.82f, 0.98f, blob));
                     R = R * (1.0f - blob) + 0.80f * blob;   // R9n99f2: 0.91→0.80绯红加深(FS光照冲淡补偿)
                     G = G * (1.0f - blob) + 0.05f * blob;
                     B = B * (1.0f - blob) + 0.04f * blob;
@@ -1667,11 +1667,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     R *= (1.0f - m * 0.62f); G *= (1.0f - m * 0.62f); B *= (1.0f - m * 0.62f);   // R9n69x: 0.45→0.62 嘴线加深(光照冲淡补偿)
                     // R9n69u: 额隆-吻分界弧线(宽吻海豚吻缝视觉暗示, FC单调插值无法表达的折角用贴图补)
                     // R9n81: 0.30→0.12淡化(俯视头顶"暗环"观感根因=弧线在头端背面径向映射绕头一圈)
+                    // R9n99i: 0.12→0.20侧视额隆折角可见化(折角只能靠贴图)
                     if (variant == 5 || variant == 9) {
                         float fU = sstep(0.040f, 0.062f, u) * (1.0f - sstep(0.105f, 0.130f, u));
                         float fArc = 0.325f - 0.035f * sinf((u - 0.04f) * 30.0f);
                         float fM = fU * (1.0f - sstep(0.006f, 0.016f, fabsf(vb - fArc)));
-                        R *= (1.0f - fM * 0.12f); G *= (1.0f - fM * 0.12f); B *= (1.0f - fM * 0.10f);
+                        R *= (1.0f - fM * 0.20f); G *= (1.0f - fM * 0.20f); B *= (1.0f - fM * 0.16f);
                     }
                 } else if (sp.mouth == 3) {
                     float mu1 = (variant == 6) ? 0.22f : 0.10f;   // 蓝鲸长嘴线(吻尖→眼位)
