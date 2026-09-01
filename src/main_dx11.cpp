@@ -4614,9 +4614,32 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestViewAngle(t.va);
                 particles::g_particleUI->setTestDebugMode(t.dbg);
                 particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
-                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    fpx.data(), fw, fh, 6, t.fsv, -1.0f,t.va,
-                    t.size, t.roll, 0.0f, 45);
+                // R9n100m11: 多帧捕获取最侧视帧(max bboxW) — swim转向相位bank使
+                // 捕获帧呈背surf冲浪板观感(同表L/H实测7.3vs4.8假差异); warmup
+                // 45/75/105/135四相采样, 最宽剪影=最接近纯侧视的稳定帧
+                std::vector<uint8_t> bestPx;
+                int bestW = -1, bestWf = 45;
+                bool okAny = false;
+                for (int wf = 45; wf <= 135; wf += 30) {
+                    if (!particles::g_particleUI->renderSingleParticleToPixels(
+                            fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
+                            t.size, t.roll, 0.0f, wf)) continue;
+                    okAny = true;
+                    int minX = fw, maxX = 0;
+                    for (int y = 0; y < fh; y++)
+                        for (int x = 0; x < fw; x++) {
+                            const uint8_t* p4 = &fpx[(y * fw + x) * 4];
+                            if (p4[0] > 5 || p4[1] > 5 || p4[2] > 5) {
+                                if (x < minX) minX = x;
+                                if (x > maxX) maxX = x;
+                            }
+                        }
+                    int bw = (maxX >= minX) ? (maxX - minX) : -1;
+                    if (bw > bestW) { bestW = bw; bestWf = wf; bestPx = fpx; }
+                }
+                if (okAny && !bestPx.empty()) fpx = bestPx;
+                bool ok = okAny;
+                dbgPrint("[auto-test] %s: best warmup=%d bboxW=%d\n", t.name, bestWf, bestW);
                 // R9n99m15: 鲨侧视/顶视用例触发VS顶点dump (渲染管线真值)
                 if (t.fsv == 3 && strstr(t.name, "dbg") == nullptr) {
                     particles::g_particleUI->setMeshVertDump(1);
