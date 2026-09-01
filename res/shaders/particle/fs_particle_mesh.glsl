@@ -483,8 +483,11 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float ambCoef = max(lightParams.w, 0.0);
     // #1699R9e: uEnvAmbient黑图兜底0.30 — 纯黑/无图时背光面被压成死黑
     // (俯视鱼腹面全黑实测); 0.30保底=夜间室内暗环境光的物理量级
+    // R9n76(风主#1699): ambCoef乘法总开关 — 光照和环境光系数都=0必须全黑!
+    // 旧加法结构(ambientStrength与ambCoef无关)=ambCoef=0时环境光仍≥8%·0.30
+    // =鱼群"调0还亮"根因; ambCoef=1默认观感不变, >1部分保持纯白基底增益
     vec3 envA = max(uEnvAmbient, vec3(0.30, 0.31, 0.33));
-    vec3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0))
+    vec3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0)) * clamp(ambCoef, 0.0, 1.0)
                       + vec3(max(ambCoef - 1.0, 0.0));
 
     // === 视线方向 V ===
@@ -583,7 +586,9 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float Vis = smithVis(specNdotV, specNdotL, a2);
     vec3 F = schlickF(VdotH, F0);
 
-    vec3 specular = D * Vis * F * specNdotL * specScale * 3.0;
+    // R9n76: specular乘lStr — 高光是方向光的镜面反射, 光照强度0时高光必须0
+    // (否则光照滑条=0鱼体仍泛白光, "调0还亮"第三根因)
+    vec3 specular = D * Vis * F * specNdotL * specScale * 3.0 * clamp(lStr, 0.0, 1.0);
 
     // --- 宽叶: 高roughness GGX (宽角度柔和高光, 拓宽可见角度范围至50%+) ---
     // roughness=0.75 → GGX分布在NdotH=0.5处仍有峰值的~23%, 确保光源旋转时
@@ -593,8 +598,8 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float a2Wide = aWide * aWide;
     float D_wide = ggxNDF(NdotH, aWide);
     float Vis_wide = smithVis(specNdotV, specNdotL, a2Wide);
-    // 宽叶强度: 约为窄叶的1/3, 不喧宾夺主但确保持续可见
-    specular += D_wide * Vis_wide * F * specNdotL * specScale * 1.0;
+    // 宽叶强度: 约为窄叶的1/3, 不喧宾夺主但确保持续可见 (R9n76: 同乘lStr门控)
+    specular += D_wide * Vis_wide * F * specNdotL * specScale * 1.0 * clamp(lStr, 0.0, 1.0);
 
     // ========================================================================
     // === 漫反射 Diffuse (能量守恒 Lambertian) ===
@@ -2715,12 +2720,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
-    // 环境光保底(防暗部箭头马赛克 #R9n61ap)
+    // 环境光保底(防暗部箭头马赛克 #R9n61ap) — R9n76: 乘lightGate(风主#1699:
+    // 光照和环境光系数都=0必须全黑! 旧硬编码+0.33亮度与光照参数完全无关=
+    // "调0还亮"第二根因; pbrShadeMesh内部ambientColor已乘ambCoef双保险)
+    float lightGate = clamp(clamp(vEmLight.z, 0.0, 1.0) + clamp(vEmLight.w, 0.0, 1.0), 0.0, 1.0);
     float lumF = dot(body, vec3(0.333));
-    body += tc.rgb * max(0.0f, 0.30f - lumF) * 1.1f;
-    // 菲涅尔湿滑边缘光(水生动物湿皮肤)
+    body += tc.rgb * max(0.0f, 0.30f - lumF) * 1.1f * lightGate;
+    // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
-    body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30));
+    body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30)) * lightGate;
     // 水下变暗(#8039: 水面范围鱼渲染在水波下方)
     float uwDark=clamp(vWindDrv,0.0,1.0);
     if(uwDark>0.001){

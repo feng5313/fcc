@@ -3378,7 +3378,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     fillDefaultTypeVfx();
     for (int i = 0; i < (int)ParticleType::Count; i++) {
         // per-type 光照默认值 (无emitter时用全局值, 确保renderOnly不黑)
-        if (typeLight_[i][2] < 0.01f) {
+        // R9n76: typeLightTestSet_[i]=test已注入(全黑用例lr/lp/ls=0)跳过兜底
+        if (typeLight_[i][2] < 0.01f && !typeLightTestSet_[i]) {
             typeLight_[i][0] = lightDirRoll_;
             typeLight_[i][1] = lightDirPitch_;
             typeLight_[i][2] = lightDirStr_;

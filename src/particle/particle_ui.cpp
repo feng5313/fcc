@@ -5172,7 +5172,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.lightDirRoll = tLightRoll;
     ec.lightDirPitch = tLightPitch;
     ec.lightDirStr = tLightStr;
-    ec.envAmbientCoef = envAmbientCoef_;
+    // R9n76: 环境光系数test override (全黑验证用例amb=0; -1=用UI值)
+    ec.envAmbientCoef = (testEnvAmbientCoef_ >= 0.0f) ? testEnvAmbientCoef_ : envAmbientCoef_;
     ec.anisoR = tAnisoR; ec.anisoG = tAnisoG; ec.anisoB = tAnisoB; ec.anisoStrength = tAnisoS;
     ec.normalMapEnabled = normalMapEnabled_;
     ec.normalStrength = normalStrength_;
@@ -5410,7 +5411,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     float tLR = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightRoll_ : lightDirRoll_;
     float tLP = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightPitch_ : lightDirPitch_;
     float tLS = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightStr_ : lightDirStr_;
-    g_particleSystem->setTypeLightForTest(type, tLR, tLP, tLS, envAmbientCoef_);
+    // #1699R9n76: 环境光系数test override (全黑验证用例 lr/lp/ls=0+amb=0)
+    float tAmb = (testEnvAmbientCoef_ >= 0.0f) ? testEnvAmbientCoef_ : envAmbientCoef_;
+    g_particleSystem->setTypeLightForTest(type, tLR, tLP, tLS, tAmb);
     // per-type各向异性/法线
     float fR = 0, fG = 0, fB = 0, fS = 0;
     if (testAnisoEn_) { fR = testAnisoR_; fG = testAnisoG_; fB = testAnisoB_; fS = testAnisoStr_; }

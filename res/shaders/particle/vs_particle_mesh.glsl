@@ -262,6 +262,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 叠加无观感差异; 局域坐标判定视图无关
         // #1699R9f2: 扩展到成对鳍(utag2胸/3腹) — 远侧胸/腹鳍在腹缘显示成
         // 第二根分离白刺(真侧视只见近侧鳍), 同镜像机制与近侧重合
+        // R9n76: 镜像加camPitch门控(abs(sin)<0.5=±30°平视带) — 俯视(va→0,
+        // sin→1)时左右鳍一上一下对称展开是俯视特征, 镜像会吃掉上侧鳍
+        // =俯视单鳍不对称根因(海豚top实锤); 侧视带内保持原镜像逻辑
         bool finPairFar = (muv.x > 2.0 && muv.x < 3.0 && mpos.x < 0.0)
                        || (muv.x > 3.0 && muv.x < 4.0 && mpos.x < 0.0);
         // #R9n62: 眼镜像删除 — 眼quad凸出体表(|x|0.059>halfW0.047), yaw旋转后
@@ -269,7 +272,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // =两眼全被身体深度遮挡=眼不可见根因(dbg26品红0像素实锤)。
         // 深度测试自然正确: 近侧眼worldZ=-0.059<体表-0.047可见/远侧被遮挡
         if(typeHere > 5.5 && typeHere < 6.5 && mpos.x < 0.0
-           && (finPairFar))
+           && finPairFar && abs(sin(camPitchAng)) < 0.5)
             mpos.x = -mpos.x;
     }
     float size=particleData[base+3];

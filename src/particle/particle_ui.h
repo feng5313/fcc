@@ -317,6 +317,8 @@ public:
     testLightPitch_ = pitch;
     testLightStr_ = str;
   }
+  // #1699R9n76: 环境光系数 override (-1=不覆盖; 全黑验证用例 lr/lp/ls=0+amb=0)
+  void setTestEnvAmbientCoef(float c) { testEnvAmbientCoef_ = c; }
   void setTestTime(float t) { testEnvTime_ = t; }
   void setTestAniso(float r, float g, float b, float str) {
     testAnisoR_ = r;
@@ -342,6 +344,7 @@ public:
     testLightRoll_ = -999.0f;
     testLightPitch_ = -999.0f;
     testLightStr_ = -1.0f;
+    testEnvAmbientCoef_ = -1.0f;
     testEnvTime_ = -1.0f;
     testSeed_ = -1;
     testLifeRatio_ = -1.0f;
@@ -487,6 +490,8 @@ private:
   float testMouseX_ = 0.0f, testMouseY_ = 0.0f, testMouseAttract_ = -999.0f;
   // #1699R9e: auto-test视角注入 (鱼群特写强制0.5平视的旁路; -999=不覆盖)
   float testViewAngle_ = -999.0f;
+  // #1699R9n76: auto-test环境光系数注入 (-1=不覆盖; 全黑验证用例)
+  float testEnvAmbientCoef_ = -1.0f;
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles

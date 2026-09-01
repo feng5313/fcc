@@ -510,12 +510,15 @@ public:
         }
     }
     // auto-test专用: 覆盖per-type光照/各向异性/法线 (在injectSingleParticle之后、renderOnly之前)
+    // R9n76: 置位typeLightTestSet_ — renderOnly兜底(typeLight_[i][2]<0.01时回填
+    // 全局默认)会破坏全黑验证用例(lr/lp/ls=0+amb=0), 已test注入的槽跳过兜底
     void setTypeLightForTest(int typeIdx, float roll, float pitch, float str, float ambient) {
         if (typeIdx >= 0 && typeIdx <= 16) {
             typeLight_[typeIdx][0] = roll;
             typeLight_[typeIdx][1] = pitch;
             typeLight_[typeIdx][2] = str;
             typeLight_[typeIdx][3] = ambient;
+            typeLightTestSet_[typeIdx] = true;
         }
     }
     void setTypeAnisoForTest(int typeIdx, float r, float g, float b, float s) {
@@ -604,6 +607,7 @@ private:
     // per-type 光照参数 (由发射器上传, 渲染着色器读取)
     // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
     float typeLight_[17][4] = {};
+    bool typeLightTestSet_[17] = {}; // R9n76: test注入过的槽, renderOnly兜底跳过
     // per-type 各向异性/法线参数 (由发射器上传, 渲染着色器读取)
     // [anisoR, anisoG, anisoB, anisoStrength]
     float typeAniso_[17][4] = {};

@@ -4316,29 +4316,31 @@ int main(int argc, char **argv) {
         {
             // #R9n59: swayB默认0.25→0.0 — 行波扭曲污染形态评测(弓背/尾鳍断开/
             // 头端勾状伪影全是vfxB行波), 形态审查必须纯净无行波帧(#1699R9h同判例)
-            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.0f; };
+            // #R9n61z语义澄清: uViewAngle 0=俯视/0.5=平视/1=仰视(VS注释实锤) —
+            // 误改va=0渲染成俯视图(背脊蝌蚪观感评测全错); 平视=0.50恢复
+            // R9n76: amb=-1不覆盖/0-2=环境光系数override(全黑验证用例)
+            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.0f; float amb = -1.0f; };
             const FishSpec fishes[] = {
-                // #R9n61z语义澄清: uViewAngle 0=俯视/0.5=平视/1=仰视(VS注释实锤) —
-                // 误改va=0渲染成俯视图(背脊蝌蚪观感评测全错); 平视=0.50恢复
                 {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 1.4f},
                 {"fish_fsv1_koi",     1, 95.0f, 150, 35, 1.4f},
                 {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 1.4f},
                 {"fish_fsv3_shark",   3, 42.0f, 150, 35, 1.4f},
-                {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
-                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 1.4f},   // R9n69o: 62→46 全鱼入画(尾鳍出画=构图性尾部"消失"根因)
-                {"fish_fsv5_dolphin_dbg31", 5, 46.0f, 150, 35, 1.4f, 0.50f, 31, 0.0f}, // #R9n61ao: 贴图直出诊断(定位黑V箭头在贴图层还是光照层)
-                {"fish_fsv5_dolphin_dbg28", 5, 46.0f, 150, 35, 1.4f, 0.50f, 28, 0.0f}, // #R9n61ao: NdotL灰度诊断
-                {"fish_fsv5_dolphin_dbg26", 5, 46.0f, 150, 35, 1.4f, 0.50f, 26, 0.0f}, // 分区色码诊断: 背鳍红/尾黄/身白 — 验证背鳍几何渲染位置
-                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 1.4f},   // R9n69o: 18→13 全鱼入画含尾鳍
-                // 0.05正俯视版 (R9n69z: 0.16=61°斜俯=混合视角歪斜, 俯视审查必须接近正俯) —
-                // 定位俯视形态观感/头宽轮廓/左右对称胸鳍/尾叶月牙展开
-                {"fish_fsv3_shark_top",   3, 42.0f, 150, 35, 1.4f, 0.05f},
-                {"fish_fsv5_dolphin_top", 5, 45.0f, 150, 35, 1.4f, 0.05f},
-                {"fish_fsv6_whale_top",   6, 10.0f, 150, 35, 1.4f, 0.05f},
-                {"fish_fsv1_koi_top",     1, 95.0f, 150, 35, 1.4f, 0.05f},
-                // #R9n59: 调试场景清理 — dn/up/fl/dbg26-32/sway0/litB诊断条目
-                // 全部删除(根因已定位修复: 行波伪影swayB=0基准化/背面剔除鳍片豁免/
-                // 法线可视化/贴图直出等历史使命完成, 风主#8039验收条款"验收后清理")
+                {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
+                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 1.4f},
+                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 1.4f},
+                // 0.05正俯视版 (R9n77: lp35→70俯视背脊/盘背受光) — 屏显全长=
+                // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
+                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv1_koi_top",     1, 95.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv3_shark_top",   3, 42.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv4_ray_top",     4, 55.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 70, 1.4f, 0.05f},
+                {"fish_fsv6_whale_top",   6, 13.0f, 150, 70, 1.4f, 0.05f},
+                // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):
+                // ls=0方向光0 + amb=0 → lightGate=0, 任何非0像素=FAIL
+                {"fish_fsv5_dolphin_black", 5, 46.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
+                {"fish_fsv6_whale_black",   6, 13.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
             };
             const int fw = 800, fh = 600;
             std::vector<unsigned char> fpx((size_t)fw * fh * 4);
@@ -4349,6 +4351,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestFlags(0);
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight((float)t.lr, (float)t.lp, t.ls);
+                particles::g_particleUI->setTestEnvAmbientCoef(t.amb);   // R9n76: -1=不覆盖
                 particles::g_particleUI->setTestViewAngle(t.va);
                 particles::g_particleUI->setTestDebugMode(t.dbg);
                 particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
@@ -4373,13 +4376,24 @@ int main(int argc, char **argv) {
                 stbi_write_jpg(jp, fw, fh, 4, fpx.data(), 92);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgLum=%lld -> %s\n",
                          t.name, cov, avgL, jp);
+                if (t.amb >= 0.0f && t.ls < 0.01f) {
+                    // R9n76 全黑用例判定: 光照0+环境光系数0 → 必须全黑(容差0.1%像素)
+                    bool blackOK = nonZero < fw * fh * 0.001;
+                    dbgPrint("[auto-test] %s: BLACK-TEST %s (nonZero=%d/%d)\n",
+                             t.name, blackOK ? "PASS" : "FAIL", nonZero, fw * fh);
+                    if (logf)
+                        fprintf(logf, "DIAG: %s - black-test nonZero=%d\n",
+                                blackOK ? "OK" : "FAIL", nonZero);
+                }
                 if (logf) {
                     fprintf(logf, "--- %s ---\ncoverage=%.2f%% avgLum=%lld\n",
                             t.name, cov, avgL);
-                    if (nonZero < fw * fh * 0.002)
-                        fprintf(logf, "DIAG: FAIL - fish not rendered\n");
-                    else
-                        fprintf(logf, "DIAG: OK - fish rendered\n");
+                    if (!(t.amb >= 0.0f && t.ls < 0.01f)) {
+                        if (nonZero < fw * fh * 0.002)
+                            fprintf(logf, "DIAG: FAIL - fish not rendered\n");
+                        else
+                            fprintf(logf, "DIAG: OK - fish rendered\n");
+                    }
                 }
             }
         }
@@ -4390,11 +4404,14 @@ int main(int argc, char **argv) {
         // 成员sizePx按编队几何守恒换算(80/spScale→sepRad/编队半径与旧基线一致,
         // fsv9=10.0避开emit钳位下限), warmup 420帧=7s(编队收敛, 数值验收corrV@5s=0.69)
         {
-            struct SchoolSpec { const char* name; int fsv; };
+            struct SchoolSpec { const char* name; int fsv; float va = 0.50f; };
             SchoolSpec schools[] = {
                 {"school_fsv7_ball", 7},
                 {"school_fsv8_vee",  8},
                 {"school_fsv9_arc",  9},
+                // R9n76: 群俯视(风主#8039俯视审查) — 0.16=水面鱼默认61°斜俯
+                {"school_fsv8_vee_top",  8, 0.16f},
+                {"school_fsv7_ball_top", 7, 0.16f},
             };
             for (auto& t : schools) {
                 std::fill(px.begin(), px.end(), 0);
@@ -4404,7 +4421,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
+                    px.data(), testW, testH, 6, t.fsv, -1.0f, t.va,
                     // #1699R7 编队守恒: sepRad∝size×spScale → 80/spScale[fsv]使
                     // CS编队几何与旧基线完全一致 (成员视觉全长∝size×spScale同级放大)
                     (t.fsv == 7) ? 70.2f : (t.fsv == 8) ? 35.2f : 10.0f,
