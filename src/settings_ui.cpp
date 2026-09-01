@@ -535,7 +535,7 @@ void renderAutoFitContourWindow() {
         bool hov = s_afSliderFloat(_("缩放"), &s_afParams.scale, 0.0f, 1.0f,
                                    "%.2f", &ch);
         if (hov)
-            ImGui::SetTooltip("%s", _("0.50=原样匹配\n减小=线框向内收缩匹配轮廓\n增大=线框向外扩张匹配轮廓(最大全图)"));
+            ImGui::SetTooltip("%s", _("以原线框为基准中心缩放并在偏移位置匹配轮廓\n0.50=原样匹配\n减小=向内收缩匹配(0=收缩至消失)\n增大=向外扩张匹配(1=扩张至全图)"));
         changed |= ch;
     }
     // (#1741 风主指令: HSV 三个权重参数滑块已移除)

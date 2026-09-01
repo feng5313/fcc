@@ -25,6 +25,16 @@
 // 曲线框数据结构
 // ============================================================================
 
+// #8262 (风主指令): 右键手绘曲线复杂度判定阈值 — 曲率拐点(凹凸翻转点)数
+// 大于此值的路径视为复杂曲线: 不限制控制点数量(≤kWireframeMaxAnchors),
+// 按精确匹配+控制点最少原则拟合。0~3个拐点=简单曲线(圆/椭圆/S弧), 走原
+// numAnchors 均匀采样逻辑。
+constexpr int kFreehandInflectionComplex = 3;
+
+// #8262: 非编辑器模式复杂曲线拟合的默认渲染偏差目标(像素) — 渲染后曲线
+// 与手绘轨迹的最大偏差≈此值(与自动匹配轮廓 precision 默认2.0px 同语义)
+constexpr float kFreehandPrecisionDefault = 2.0f;
+
 // 线框独立物理参数 (覆盖全局/本图参数)
 struct CurvePhysicsParams {
   bool active = false;       // true = 此线框有独立物理参数
@@ -342,8 +352,18 @@ struct OverlayState {
   }
 
   void setCurrentImage(const std::string &path);
+  // #8262 (风主指令): 右键手绘曲线拟合入库。
+  // normalizedPoints: 旋转校正后的图像归一化坐标轨迹(闭合);
+  // numAnchors: 简单曲线(拐点≤3)的锚点数(原逻辑);
+  // dispW/dispH: 当前图片显示尺寸(像素, 用于归一化⇄像素空间换算; ≤0时退回原逻辑);
+  // precisionPx: 复杂曲线精确拟合的渲染偏差目标(像素) — 编辑器=曲线精度滑条,
+  //   非编辑器=2px 默认。
+  // 复杂曲线(曲率拐点>kFreehandInflectionComplex): 不限制控制点数量(硬上限
+  // kWireframeMaxAnchors), 基于精确匹配且控制点最少(无冗余)原则生成贝塞尔曲线。
   bool addCurveFromFreehand(const std::vector<ImVec2> &normalizedPoints,
-                            int numAnchors);
+                            int numAnchors, float dispW = -1.0f,
+                            float dispH = -1.0f,
+                            float precisionPx = kFreehandPrecisionDefault);
   void deleteCurrentCurves();
   void deleteCurve(int curveIdx);
   // 删除指定曲线上的控制点(anchorIdx)，保留至少3个锚点
@@ -415,6 +435,12 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
 
 std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 
+// #8262 (风主指令): 手绘路径曲率拐点计数 — 闭环路径上的凹凸翻转点数。
+// pathPx 为图像像素空间坐标(等距度量, 非等比缩放安全)。先 64 点闭环弧长
+// 均匀重采样消除鼠标抖动/采样不均, 再计算逐点有符号转角(atan2叉积),
+// 低于1.5°的平直段视为0(噪声门限), 统计剩余角度序列的符号翻转次数。
+int curveInflectionCount(const std::vector<ImVec2> &pathPx);
+
 // #1695: Ramer-Douglas-Peucker 简化 (开放路径)
 // keep标记保留点; 点数<3返回false
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
@@ -430,7 +456,8 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // 避免4×膨胀。minEdge=6px: 毛刺小特征不结构化。
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
-                         float cornerDeg = 60.0f, float minEdge = 6.0f);
+                         float cornerDeg = 60.0f, float minEdge = 6.0f,
+                         int maxExpand = -1);
 
 // pair<float,float> 坐标版(编辑器魔术棒像素坐标容器): 逐点转换→结构化→转回
 inline std::vector<std::pair<float, float>>
@@ -452,14 +479,29 @@ crCornerStructureAnchorsP(const std::vector<std::pair<float, float>> &pts,
 // 生成的单条曲线锚点数不得超过此值
 constexpr size_t kWireframeMaxAnchors = 256;
 
+
+// #8262 (风主指令): 复杂手绘曲线精确拟合 — 精确匹配且控制点最少(无冗余)。
+// pathPx: 图像像素空间闭合轨迹; epsPx: RDP弦高容差(像素, 建议传
+// 2×渲染偏差目标 — CR插值偏差≈相邻锚点弦高的1/4, 2×预算保证渲染偏差达标);
+// maxAnchors: 锚点硬上限(超限时 eps 逐级×1.35 重简化直至达标, 精度让位)。
+// 管线(与 curveAutoFitContour #1741/#8254 同源): 包围盒4极值点最远点对分割
+// 双段 → RDP(最少特征点) → 闭合锚点环合并 → <1px 相邻去重 →
+// crCornerStructureAnchors 尖角4锚精确结构(贝塞尔特性: centripetal CR 下
+// 直边零偏差+尖角零偏差)。锚点<3 时返回空。
+std::vector<ImVec2>
+fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
+                          int maxAnchors = (int)kWireframeMaxAnchors);
+
 // #1736: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
 // 语义参照图片编辑模式"魔术棒": 容差flood fill + 羽化 + 轮廓追踪 + RDP简化
 struct ContourFitParams {
   float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的RGBA通道差平方和阈值)
   float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
   float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
-  float scale = 0.5f;       // 缩放 0~1 (0.5=原样匹配; <0.5向内收缩匹配;
-                            //       >0.5向外扩张匹配, 1.0=扩张至全图)
+  float scale = 0.5f;       // 缩放 0~1 (#1743 语义: 以原线框为基准中心缩放,
+                            //       寻找轮廓边界改变线框形状匹配;
+                            //       0.5=原样匹配; <0.5 mask腐蚀内收(0=收缩至
+                            //       消失→拒绝); >0.5 mask膨胀外扩(1.0=扩张至全图))
   // HSV 多维判据权重 (#8245): 各维度差异归一化后加权计入颜色距离
   // (0=不启用, 全0时与纯YCbCr判据行为完全一致; 低饱和度区域Cb/Cr抖动大而
   //  色相环距离稳定 — 色相权重对症亮度相近但颜色不同的弱对比边界)

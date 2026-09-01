@@ -2176,6 +2176,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--curve-bool-selftest")
       .flag()
       .help("线框合并/去重布尔运算自测（并集/差集/类型过滤/覆盖删除/分裂，#1702）");
+  ap.add_argument("--curve-fit-selftest")
+      .flag()
+      .help("手绘复杂曲线精确拟合自测（拐点计数/精确匹配/尖角零偏差/≤256收敛，#8262）");
   ap.add_argument("--fx-mask-selftest")
       .flag()
       .help("水面mask排除其他线框自测（正片并集/挖除/反相挖孔/签名失效，#1717）");
@@ -2322,6 +2325,12 @@ int main(int argc, char **argv) {
   // ---- 线框合并/去重布尔运算自测 (#1702): 并集/差集精确性验证 ----
   if (ap.is_used("--curve-bool-selftest")) {
     int fails = curveBoolSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- 手绘复杂曲线精确拟合自测 (#8262): 拐点计数/精确匹配/尖角/上限 ----
+  if (ap.is_used("--curve-fit-selftest")) {
+    int fails = curveFitSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 

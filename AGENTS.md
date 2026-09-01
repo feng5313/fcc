@@ -3,3 +3,4 @@
 禁止使用 PowerShell！
 运行install.bat编译安装，禁止直接调用cmake！
 不要乱杀fcc.exe进程！ 只能杀和目标fcc.exe路径完全一样的进程！
+禁止在桌面区域显示测试窗口，以免打扰机主工作！
