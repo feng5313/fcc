@@ -1694,19 +1694,22 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                         R *= (1.0f - fM * 0.10f); G *= (1.0f - fM * 0.10f); B *= (1.0f - fM * 0.08f);
                     }
                 } else if (sp.mouth == 3) {
-                    float mu1 = (variant == 6) ? 0.13f : 0.10f;   // R9n100m3j: 蓝鲸嘴线0.16→0.13(旧延伸过长)
+                    float mu1 = (variant == 6) ? 0.16f : 0.10f;   // R9n100m14: 蓝鲸嘴线0.13→0.16(真蓝鲸口裂≈20-25%体长)
                     float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(mu1 - 0.02f, mu1, u));
                     // R9n100m3: 嘴线弧线下潜(0.58+0.10u 下颌低位) + 深度0.18(吻部短划再淡)
                     float mArc = (variant == 6) ? (0.58f + 0.10f * u) : (0.54f - 0.06f * u);
+                    float mDk = (variant == 6) ? 0.30f : 0.18f;   // R9n100m14: 鲸嘴线0.18→0.30(灯光冲淡不可见根因)
                     float m = mU * (1.0f - sstep(0.007f, 0.016f, fabsf(vb - mArc)));
-                    R *= (1.0f - m * 0.18f); G *= (1.0f - m * 0.18f); B *= (1.0f - m * 0.18f);
+                    R *= (1.0f - m * mDk); G *= (1.0f - m * mDk); B *= (1.0f - m * mDk);
                     // R9n100m3: 蓝鲸喉腹褶(真蓝鲸签名特征, 侧视"船壳平板"根治) —
                     // 纵向褶皱=固定vb横带(u向长条), vb 0.56-0.92约9道, u 0.03-0.30头部下方
                     if (variant == 6) {
-                        float pl = sstep(0.03f, 0.06f, u) * (1.0f - sstep(0.26f, 0.32f, u))
-                                 * sstep(0.54f, 0.60f, vb) * (1.0f - sstep(0.90f, 0.96f, vb));
+                        // R9n100m14b: 褶带vb0.54-0.96→0.62-0.94(下移避开嘴线0.58-0.60,
+                        // 旧重叠=头部大黑三角合并伪影)+u带0.03-0.30→0.04-0.24收窄
+                        float pl = sstep(0.04f, 0.07f, u) * (1.0f - sstep(0.20f, 0.26f, u))
+                                 * sstep(0.62f, 0.68f, vb) * (1.0f - sstep(0.88f, 0.94f, vb));
                         float pleat = 0.5f + 0.5f * sinf(vb * 130.0f);   // R9n100m8b: 62→130(4粗条→8细沟=真鲸喉褶密度)
-                        float pk2 = pl * pleat * 0.30f;   // R9n100m8: 0.22→0.30(真蓝鲸喉褶深沟高对比, 灯光冲淡补偿)
+                        float pk2 = pl * pleat * 0.26f;
                         R *= (1.0f - pk2); G *= (1.0f - pk2); B *= (1.0f - pk2);
                     }
                 }
