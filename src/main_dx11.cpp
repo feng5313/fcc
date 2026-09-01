@@ -4189,7 +4189,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.0f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
+                    px.data(), testW, testH, 6, 62 + t.fsv, -1.0f, 0.50f,
                     t.sizePx, 0.0f, t.pitch, 60);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -4278,7 +4278,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 // size=10 = 新默认大小参数 (getFishSizeBase统一10)
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
+                    px.data(), testW, testH, 6, 62 + t.fsv, -1.0f, 0.50f,
                     10.0f, 0.0f, 0.0f, 60);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -4459,7 +4459,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestDebugMode(t.dbg);
                 particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
+                    fpx.data(), fw, fh, 6, 62 + t.fsv, -1.0f, t.va,
                     t.size, t.roll, 0.0f, 45);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -4524,7 +4524,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 6, t.fsv, -1.0f, t.va,
+                    px.data(), testW, testH, 6, 62 + t.fsv, -1.0f, t.va,
                     // #1699R7 编队守恒: sepRad∝size×spScale → 80/spScale[fsv]使
                     // CS编队几何与旧基线完全一致 (成员视觉全长∝size×spScale同级放大)
                     (t.fsv == 7) ? 70.2f : (t.fsv == 8) ? 35.2f : 10.0f,
