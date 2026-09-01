@@ -2714,10 +2714,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
     float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453);
     body *= 0.955 + 0.09*micro;
-    // PBR光照: 物种rough/spec表(鲨盾鳞哑光/鲸豚湿亮/鱼适度/鳐无spec)
+    // PBR光照: 物种rough/spec表(R9n100m3l: 湿皮肤光泽写实化 — 旧spec0.02-0.035
+    // 哑光平板感根因[特写审计实锤]; 真鱼=湿亮反光: 银鱼高反/鲸豚湿亮/鲨微光/鳐哑光)
     if(vAtlasColor != 0){
-     float fishRough = (fsv==3)?0.85f:((fsv==4)?0.60f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f));
-     float fishSpec  = (fsv==4)?0.02f:((fsv==5||fsv==6||fsv==9)?0.03f:0.035f);
+     float fishRough = (fsv==3)?0.55f:((fsv==4)?0.45f:((fsv==5||fsv==6||fsv==9)?0.42f:0.32f));
+     float fishSpec  = (fsv==4)?0.08f:((fsv==5||fsv==6||fsv==9)?0.12f:0.18f);   // R9n100m3m: 鲸豚0.22/0.30→0.12/0.42(GGX全域高光洗白成白木板根因, lp35顶光实测)
      if(fsv!=4 && vUV.y < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vUV.y);
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
     } else {
@@ -2733,7 +2734,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
     body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30)) * lightGate;
-    body += vec3(0.10,0.13,0.17) * fres * ((fsv==5||fsv==6||fsv==9)?0.55:0.35) * lightGate;
+    body += vec3(0.10,0.13,0.17) * fres * ((fsv==5||fsv==6||fsv==9)?0.30:0.35) * lightGate;   // R9n100m3l: 鲸豚0.55→0.30(薄鳍边缘光过亮=苍白帆根因之一)
     // 水下变暗(#8039: 水面范围鱼渲染在水波下方)
     float uwDark=clamp(vWindDrv,0.0,1.0);
     if(uwDark>0.001){
