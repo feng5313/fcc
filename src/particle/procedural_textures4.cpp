@@ -1767,7 +1767,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 float lum = 0.95f + 0.14f * fb - 0.05f * rays;
                 R = sp.mR * lum; G = sp.mG * lum; B = sp.mB * lum;
                 if (variant == 3) { R *= 0.85f; G *= 0.87f; B *= 0.88f; } // 鲨胸鳍(R9n100m3l: ×0.62→0.85深暗小旗观感根治, 贴近体侧色)
-                if (variant == 6) { R = sp.bR * lum * 0.88f; G = sp.bG * lum * 0.88f; B = sp.bB * lum * 0.90f; } // R9n100m3j: 鲸鳍=背色×0.88(旧体侧亮色=苍白色幽灵片)
+                if (variant == 6) { R = sp.mR * lum * 1.00f; G = sp.mG * lum * 1.00f; B = sp.mB * lum * 1.02f; } // R9n100m30b: 鲸鳍带B=体侧色mR(0.30/0.35/0.42亮2倍于背色; bR×1.15在m26深底色下仍=0.17深色贴片)
                 if (variant == 1) { R = 0.93f; G = 0.92f; B = 0.90f; }    // 锦鲤鳍白底
             }
             uint8_t* p4 = &t.data[(y * sz + x) * 4];
