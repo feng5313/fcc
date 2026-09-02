@@ -3578,11 +3578,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.dirY = 0.0f;
       e.dirZ = 0.0f;
       float band = sw * 0.10f;
-      e.posX = ox - flyX * (sw * 0.5f - band * 0.5f);
-      // #1749R6(风主#8291): 出生带限定图片上部1/3 (带心oy+sh/3, 带高0.3sh
-      // → 覆盖oy+0.18sh..oy+0.48sh ≈ 上1/3; 旧全高0.90sh出生=满图乱入)
+      // #1749R9(风主): 出生在图片外部 — 盒心=入口边外侧(图外), 鸟从图外飞入;
+      // dirY=图片半宽传给CS做oob出口基准(uCollision.w=窗口宽, ImageArea下≠图片宽)
+      e.posX = ox - flyX * (sw * 0.5f + band * 0.5f);
       e.posY = oy + sh * 0.33f;
       e.posZ = 0;
+      e.dirY = sw * 0.5f;
       e.sizeX = band;
       e.sizeY = sh * 0.30f;
       e.sizeZ = 200;

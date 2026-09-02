@@ -1004,8 +1004,6 @@ void main(){
         int memberN = 0;
         float spacing = 30.0 * pxS;
         float flockSeed = 0.0;
-        vec3 frontPosB = vec3(0.0);    // mode3前沿鸟实际位置 (邻域扫描捕获)
-        bool iAmFrontB = true;         // 本鸟是否前沿 (x·crossDir同群最大)
 
         if(!isFlock){
             // === 单鸟 #1749: 前向航路点走廊 (根治原地转向) ===
@@ -1160,13 +1158,8 @@ void main(){
             int leaderId = -1;
             vec3 leaderPosB = anchor;
             bool leaderAliveB = false;
-            if(bsv==5 || bsv==6 || emitModeB==3){
-                // #1749R6: mode3群(btv7/8/9同)并入扫描 — 捕获前沿鸟+分离力;
-                // 前沿鸟=同群x·crossDir最大者 → 出图即杀(oob)后顺位自动接替
-                // = 领飞寿终轮换语义 (风主#8291"领飞粒子(寿终轮换)"mode3版)
-                float frontDotB = pos.x * crossDirXB;
-                iAmFrontB = true;
-                frontPosB = pos;
+            if(bsv==5 || bsv==6){
+                // (#1749R9: mode3不再扫描 — 恒速刚体架构无前沿/领队依赖)
                 float leaderTerm = (bsv==5) ? 15.0 : 12.0;
                 leaderId = int(mod(floor(time / leaderTerm) * 3.0 + floor(flockSeed), 32.0));
                 // 领飞者捕获+分离力 (鱼#1709 boids同款邻域扫描; 捕获前移到槽位前,
@@ -1190,15 +1183,6 @@ void main(){
                             leaderAliveB = true;
                         }
                     }
-                    if(emitModeB==3){
-                        // 前沿鸟捕获: 前方更远者记为前沿 (严格>0.01容差防并列抖动)
-                        float qD = q.posSize.x * crossDirXB;
-                        if(qD > frontDotB + 0.01){
-                            frontPosB = q.posSize.xyz;
-                            frontDotB = qD;
-                            iAmFrontB = false;
-                        }
-                    }
                     vec3 dq = q.posSize.xyz - pos;
                     float d2 = dot(dq, dq);
                     if(d2 < sepRadB*sepRadB && d2 > 1e-3){
@@ -1206,8 +1190,7 @@ void main(){
                         sepB -= dq * ((1.0 - d/sepRadB) / max(d, 0.5));
                         nBd++;
                     }
-                    // mode3禁break: 前沿鸟可能在窗口任意处, 必须全扫
-                    if(nBd > 23 && leaderAliveB && emitModeB != 3) break;
+                    if(nBd > 23 && leaderAliveB) break;
                 }
                 accel += sepB * 300.0;
             }
@@ -1269,67 +1252,25 @@ void main(){
             }
         }
 
-        // === #1749R6(风主#8291): 逆风侧横穿编队 ===
-        // 前沿鸟(扫描捕获)全速领航不回头; 跟随者=前沿鸟实际位置后方相对槽位
-        // (z=侧翼/横排, x=后退纵深); 前沿鸟出图即杀(oob)→顺位自动接替=寿终轮换。
-        // 旧版targetB.x=巨量绝对坐标+槽位x偏移 → 成员x永不收敛(出生散布永存=蚊团)。
+        // === #1749R9(风主): 逆风侧恒速刚体横穿 — 完全重写 ===
+        // 无头鸟/无前沿/无槽位/无追赶/无扫描: 全员恒速=巡航×航向(速度模长恒定,
+        // 根治莫名减速与后出生雁慢); 队形=emit出生布局定格(同速同向→相对位置
+        // 永久保持); 出生在图片外入口侧, 出口侧bbox全出图+60px才销毁(图外生灭)。
+        // 个体微起伏只微调航向(模长不变), 不产生速度波动。
         if(emitModeB==3){
-            vec3 v3 = vec3(crossDirXB, 0.0, 0.0);      // 横穿航向
-            float yCap3 = uCollision2.x * 0.5 * 0.88;
             if(isFlock){
-                if(iAmFrontB){
-                    // 前沿鸟: 航向远前方 (velDes经seek钳制=全速横穿)
-                    targetB = vec3(pos.x + crossDirXB * 10000.0,
-                                   clamp(pos.y, -yCap3, yCap3), pos.z);
-                } else {
-                    float backD3, latD3, upD3;
-                    if(bsv==7){
-                        // 雁阵: 一字/人字morphing — 周期6~20s, 段末15%平滑变形
-                        float formPeriod = 6.0 + fract(flockSeed * 0.617) * 14.0;
-                        float phF = fract(time / formPeriod + flockSeed);
-                        float segF = floor(time / formPeriod + flockSeed);
-                        bool lineNowB = fract(sin(segF * 91.7) * 43758.5453) < 0.5;
-                        bool lineNxtB = fract(sin((segF + 1.0) * 91.7) * 43758.5453) < 0.5;
-                        float morphF = smoothstep(0.85, 1.0, phF);
-                        float toLine = (lineNowB == lineNxtB) ? (lineNxtB ? 1.0 : 0.0)
-                                     : mix(lineNowB ? 1.0 : 0.0, lineNxtB ? 1.0 : 0.0, morphF);
-                        float colF3 = mod(float(memberN), 7.0) - 3.0;
-                        float colA3 = abs(colF3);
-                        float side3 = (colF3 >= 0.0) ? 1.0 : -1.0;
-                        float row3 = floor(float(memberN) / 7.0);
-                        float sp3 = spacing * 1.2;
-                        float backV3 = sp3 * (0.5 + colA3 * 0.55 + row3 * 0.5);  // 人字逐级后退
-                        float backL3 = sp3 * 0.5 * (1.0 + row3 * 0.35);          // 一字同排齐平
-                        backD3 = mix(backV3, backL3, toLine);
-                        latD3 = side3 * colA3 * sp3;
-                        upD3 = sin(time * 0.7 + float(memberN) * 1.7) * 6.0;
-                    } else if(bsv==8 || bsv==9){
-                        // 海鸥/火烈鸟: 横排纵列
-                        float colF3 = mod(float(memberN), 7.0) - 3.0;
-                        float row3 = floor(float(memberN) / 7.0);
-                        backD3 = spacing * (0.5 + row3 * 0.55);
-                        latD3 = colF3 * spacing;
-                        upD3 = sin(time * 1.1 + float(memberN) * 0.9) * 4.0;
-                    } else {
-                        // 雀/鸽群: 长列梯队 (sqrt压缩+hash横/纵向散布, 同R5 train)
-                        float latH = fract(sin(seed * 0.1913) * 43758.5453);
-                        float widH = fract(sin(seed * 0.3117) * 43758.5453);
-                        float upH  = fract(sin(seed * 0.2711) * 43758.5453);
-                        backD3 = spacing * (1.0 + sqrt(float(memberN)) * 1.3);
-                        latD3 = (latH - 0.5) * 2.0 * spacing * (1.2 + widH * 1.8);
-                        upD3 = (upH - 0.5) * 2.0 * spacing * 1.1;
-                    }
-                    targetB = frontPosB - v3 * backD3 + vec3(0.0, upD3, latD3);
-                    targetB.y = clamp(targetB.y, -yCap3, yCap3);
-                }
-                // 全员速度匹配横穿航速 (前沿/跟随者一致 → 队形稳态不散)
-                anchorVelB = v3 * maxSpdB;
+                float wobY3 = sin(time * 0.9 + seed * 6.2832) * 8.0 * pxS;   // 个体起伏
+                float wobZ3 = sin(time * 0.6 + seed * 9.42) * 12.0 * pxS     // 侧向摆
+                            + sin(time * 0.13 + flockSeed * 2.1) * 10.0 * pxS; // 群级慢漂
+                vec3 dirW3 = normalize(vec3(crossDirXB * 3000.0, wobY3, wobZ3));
+                anchorVelB = dirW3 * maxSpdB;          // 期望速度=恒定模长=巡航
+                targetB = pos + dirW3 * 400.0;         // 占位目标(仅方向, seek不用放大)
             } else {
-                // 单鸟: 直线横穿, 高度钳入图片
-                targetB = vec3(crossDirXB * 10000.0,
-                               clamp(pos.y, -yCap3, yCap3), pos.z);
+                // 单鸟: 恒速直线横穿 (arrive-seek远目标→恒速巡航)
+                targetB = pos + vec3(crossDirXB * 3000.0, 0.0, 0.0);
             }
         }
+
 
         // === #1749 Seek → Reynolds速度匹配转向 (转向率有界=平滑弧线, 根治急翻) ===
         // 旧位置seek×4=840px/s²在速度饱和70px/s下产生12rad/s瞬时甩头(仿真实锤:
@@ -1344,14 +1285,12 @@ void main(){
                 // 成员速度匹配锚点=随群整体飞行, 无arrive减速→永不停留原地;
                 // 恢复项把脱槽成员拉回槽位; 限幅1.12×巡航(短暂超速追槽, 稳态≈锚速;
                 // v2椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
-                // #1749R6 mode3: 前沿鸟=纯航速 — 若走toT×1.6会被巨量toT饱和推到
-                // cap, 与跟随者同顶速→相对速率为0, 槽位误差永不收敛(仿真实锤)。
-                // 跟随者cap 1.60×=横穿追赶余量(0.60×巡航≈67px/s, R7: 边缘带
-                // 出生的新鸟5s内入队; 队形稳态误差仍≈0)。
+                // #1749R9 mode3: velDes=纯锚速(恒定模长) — 无toT放大项=速度恒定
+                // 零波动(根治莫名减速); cap/末级钳仅1.03×(吸收瞬态)。
                 bool m3FlockB = (emitModeB==3);
-                vec3 velDesB = (m3FlockB && iAmFrontB) ? anchorVelB
+                vec3 velDesB = m3FlockB ? anchorVelB
                              : anchorVelB + toTargetB * 1.6;
-                float capB = maxSpdB * (m3FlockB ? 1.60 : 1.12);
+                float capB = maxSpdB * (m3FlockB ? 1.03 : 1.12);
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
                 accel += (velDesB - vel) * alignKB;
@@ -1416,9 +1355,8 @@ void main(){
         // 速度上限 (散开冲量临时×2) + #1749 巡航速度下限 (活鸟不停滞)
         {
             float scatterBoostB = clamp(uMouse.w * 2.0, 0.0, 1.0);
-            // #1749R6/R7: mode3群末级钳放宽1.60× — 旧1.0×截断seek追赶余量
-            // (前沿与跟随者同速→相对速率0, 槽位误差永不收敛)
-            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.60 : 1.0)
+            // #1749R9: mode3群末级钳1.03× — 恒速横穿(速度恒定, 仅吸收瞬态)
+            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.03 : 1.0)
                                            + scatterBoostB);
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
@@ -3215,19 +3153,26 @@ void main(){
             oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
         }
     }
-    // 飞鸟逆风侧: bbox完全出图片才销毁 (#1749R7风主: 中心点出图即杀=鸟被
-    // 提前裁掉半身; r=粒子尺寸半径, 整个包围盒离开图片才回收, 不回头)
+    // 飞鸟逆风侧: 出生与销毁都在图片外部 (#1749R9风主)
+    // 仅查前进方向出口: pos·dir - r > 图片半宽+60px 才杀 (bbox全出图+裕量);
+    // 入口侧图外出生的鸟不受误杀(鸟不回头)。图片半宽=UI经dirCone.y传入
+    // (uCollision.w=窗口宽, ImageArea/缩放下≠图片宽, 曾致图内误杀)。
     if(type==5u){
         int emIdOob = int(p.extra.y);
         int emModeOob = 0;
         if(emIdOob >= 0 && emIdOob < uEmitterWindCount)
             emModeOob = int(emitters[emIdOob].extraParams.x + 0.5);
         if(emModeOob==3){
-            float halfW = uCollision.w * 0.5;
-            float halfH = uCollision2.x * 0.5;
+            float halfW3 = uCollision.w * 0.5;
+            float dirXO = 1.0;
+            if(emIdOob >= 0 && emIdOob < uEmitterWindCount){
+                float dcy3 = emitters[emIdOob].dirCone.y;
+                if(dcy3 > 1.0) halfW3 = dcy3;          // UI传入的图片半宽
+                float dcx3 = emitters[emIdOob].dirCone.x;
+                if(abs(dcx3) > 0.01) dirXO = sign(dcx3);
+            }
             float rB = abs(p.posSize.w);
-            oob = (pos.x - rB > halfW || pos.x + rB < -halfW ||
-                   pos.y - rB > halfH || pos.y + rB < -halfH);
+            oob = (pos.x * dirXO - rB > halfW3 + 60.0);
         }
         // #1696: 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
         // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)
