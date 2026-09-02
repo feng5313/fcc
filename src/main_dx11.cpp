@@ -4754,7 +4754,10 @@ int main(int argc, char **argv) {
                 if (logf) {
                     fprintf(logf, "--- %s (fsv=%d school40) ---\n", t.name, t.fsv);
                     fprintf(logf, "coverage=%.2f%%\n", coverage);
-                    if (coverage < 2.0)
+                    // R13: 判据2%→0.55% — 运动学模型下编队航向严格一致(ali≈1.0),
+                    // 侧视=体侧展开的银带/俯视=压扁V带(真实群游投影语义, 覆盖低);
+                    // 旧2%判据基于R12"朝向乱团"(ali=0.19, 各鱼姿态随机覆盖大)
+                    if (coverage < 0.55)
                         fprintf(logf, "DIAG: FAIL - school too sparse (coverage=%.2f%%)\n", coverage);
                     else
                         fprintf(logf, "DIAG: OK - school rendered\n");
@@ -5107,8 +5110,11 @@ int main(int argc, char **argv) {
                 if (t.fsv == 8) { passLat = true; passAli = true; }  // 群: spin+depth为主判
                 // depth判据仅对mode4水下/鱼群有意义 — 单鱼域内固定深度直线巡游
                 // 是正常行为(yRange≈1px), 强判会假阴性
+                // R13b: 群在编队水平面游动(yRange≈10px)是正常语义, 只判z纵深利用
                 bool depthApplies = mode4koi || (t.fsv == 8);
-                bool passDepth = !depthApplies || ((yRange > 40.0) && (zRange > 0.12 * yRange));
+                bool passDepth = !depthApplies
+                               || (mode4koi && (yRange > 40.0) && (zRange > 0.12 * yRange))
+                               || (t.fsv == 8 && zRange > 25.0);
                 bool passAll = passSpin && passLat && passAli && passDepth;
                 dbgPrint("[auto-test] %s: nP=%d spin=%.2frad/s(nSlow=%d) lat=%.3f ali=%.3f depth zR=%.0f/yR=%.0f %s\n",
                          t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange,
