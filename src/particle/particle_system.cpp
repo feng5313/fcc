@@ -111,8 +111,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 0.35f;
             p.sizeBase = 18.0f;       // 翅展像素基准 (per-species体型在VS/CS按variant调整)
             p.sizeVariance = 4.0f;
-            p.lifeBase = 30.0f;
-            p.lifeVariance = 10.0f;
+            p.lifeBase = 30.0f;       // #1749R3: 顶格30=无限寿命(cs_emit写1e5) → 默认鸟群常驻
+            p.lifeVariance = 0.0f;    // #1749R3: 10→0 — 方差会跨29.9无限边界造成生死混合;
+                                      // 有限寿命的错峰(±15%)由cs_emit鸟分支rnd提供
             p.speedBase = 120.0f;
             p.speedVariance = 40.0f;
             p.rotationSpeed = 0.0f;

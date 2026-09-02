@@ -758,6 +758,10 @@ void ParticleSystem::removeEmitter(int id) {
         // #1674: 火焰发射器销毁 → 无限寿命火焰粒子须随之消亡 (下一帧CS清除)
         if (emitters_[id].type == ParticleType::Fire)
             pendingKillFire_ = true;
+        // #1749R3: 鸟顶格30=无限寿命同理 — 销毁鸟发射器时清除鸟粒子(火焰同语义,
+        // 防孤儿永生鸟; uKillType整型清除, 存量鸟发射器按配额即时重发)
+        if (emitters_[id].type == ParticleType::Bird)
+            pendingKillType_ = (int)ParticleType::Bird;
 emitters_[id].type = ParticleType::Count; // 标记为无效
         emitters_[id].emitRate = 0;
         emitterFreeList_.push_back(id);
@@ -781,8 +785,11 @@ void ParticleSystem::killTypeParticles(int typeIdx) {
 
 void ParticleSystem::clearEmitters() {
     // #1674: 含火焰发射器时, 无限寿命火焰粒子须随之消亡
-    for (const auto& em : emitters_)
-        if (em.type == ParticleType::Fire) { pendingKillFire_ = true; break; }
+    // #1749R3: 鸟顶格30=无限寿命同理 — 含鸟发射器时鸟粒子须随之消亡
+    for (const auto& em : emitters_) {
+        if (em.type == ParticleType::Fire) pendingKillFire_ = true;
+        if (em.type == ParticleType::Bird) pendingKillType_ = (int)ParticleType::Bird;
+    }
     emitters_.clear();
     emitterFreeList_.clear();
 }
