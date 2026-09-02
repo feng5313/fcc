@@ -3173,7 +3173,8 @@ void main(){
     }
     // 飞鸟逆风侧: 出生与销毁都在图片外部 (#1749R9风主)
     // 仅查前进方向出口: pos·dir - r > 图片半宽+60px 才杀 (bbox全出图+裕量);
-    // 入口侧图外出生的鸟不受误杀(鸟不回头)。图片半宽=UI经dirCone.y传入
+    // 入口侧图外出生的鸟不受误杀(鸟不回头)。图片半宽=出生盒几何反推:
+    // 盒心=ox∓(sw/2+band/2), ox=图片中心=粒子原点 → halfW=|posShape.x|-sizeDir.x/2
     // (uCollision.w=窗口宽, ImageArea/缩放下≠图片宽, 曾致图内误杀)。
     if(type==5u){
         int emIdOob = int(p.extra.y);
@@ -3184,8 +3185,9 @@ void main(){
             float halfW3 = uCollision.w * 0.5;
             float dirXO = 1.0;
             if(emIdOob >= 0 && emIdOob < uEmitterWindCount){
-                float dcy3 = emitters[emIdOob].dirCone.y;
-                if(dcy3 > 1.0) halfW3 = dcy3;          // UI传入的图片半宽
+                float hw3 = abs(emitters[emIdOob].posShape.x)
+                          - emitters[emIdOob].sizeDir.x * 0.5;
+                if(hw3 > 60.0) halfW3 = hw3;            // 出生盒几何反推图片半宽
                 float dcx3 = emitters[emIdOob].dirCone.x;
                 if(abs(dcx3) > 0.01) dirXO = sign(dcx3);
             }

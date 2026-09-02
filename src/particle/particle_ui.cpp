@@ -3578,12 +3578,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.dirY = 0.0f;
       e.dirZ = 0.0f;
       float band = sw * 0.10f;
-      // #1749R9(风主): 出生在图片外部 — 盒心=入口边外侧(图外), 鸟从图外飞入;
-      // dirY=图片半宽传给CS做oob出口基准(uCollision.w=窗口宽, ImageArea下≠图片宽)
+      // #1749R9(风主): 出生在图片外部 — 盒心=入口边外侧(图外), 鸟从图外飞入。
+      // ⚠勿用dirY传图片半宽: CPU侧(L1183)对dirCone.xyz归一化会污染方向向量
+      // →dirX≈0.001<0.01判定失效→风向-x时crossDirXB错为+1=鸟朝图外飞不显示!
+      // CS侧oob改由出生盒几何反推半宽: halfW=|posShape.x|-sizeDir.x/2
       e.posX = ox - flyX * (sw * 0.5f + band * 0.5f);
       e.posY = oy + sh * 0.33f;
       e.posZ = 0;
-      e.dirY = sw * 0.5f;
+      e.dirY = 0.0f;
       e.sizeX = band;
       e.sizeY = sh * 0.30f;
       e.sizeZ = 200;
