@@ -3,6 +3,8 @@ layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; }
 layout(std430,binding=6) readonly buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
+// R10f: 非均匀变体偏移表 [type*12+variant]=展开顶点流内相对偏移
+layout(std430,binding=11) readonly buffer MeshVarOff{int meshVarOff[];};
 layout(std430,binding=7) writeonly buffer DbgVertDump { vec4 dbgDump[]; };  // R9n99m15 顶点dump
 uniform int uDbgDumpOn = 0; // R9n99m15: 1=鱼变体3(texIdx65)展开顶点全变换rp回读
 uniform vec2 uScreenSize;
@@ -170,18 +172,29 @@ int ft=int(typeF);
 // life耗尽/类型不匹配 → 离屏丢弃
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
-int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
+ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
- if((ti==16 || ti==5 || ti==8 || ti==6) && meshInfo[ti].z > 0) nv = meshInfo[ti].z;
+ // R10f(风主#8292指示废除"变体tri数一致"限制): 非均匀变体偏移表 —
+ // meshVarOff[type*12+variant]=本type展开顶点流内相对偏移, [+10]=末项总数;
+ // meshInfo[ti].z==0(且为多变体type) → 表模式: sv加表值, nv=相邻偏移差,
+ // 各变体顶点数/tri数完全自由; z>0时保持旧均匀步长模式(零破坏兼容)
+ float texIdxF_early = particleData[base+17];   // 提前: 变体表寻址需要
+ int fvidx = (ti==16) ? clamp(int(texIdxF_early)-148,0,9)
+           : (ti==5)  ? clamp(int(texIdxF_early)-52,0,9)
+           : (ti==8)  ? clamp(int(texIdxF_early)-82,0,9)
+           : (ti==6)  ? clamp(int(texIdxF_early)-62,0,9) : 0;
+ bool varTab = (meshInfo[ti].z <= 0) && (ti==16 || ti==5 || ti==8 || ti==6);
+ if(varTab){
+     int v0 = meshVarOff[ti*12+fvidx];
+     int v1 = (fvidx<9) ? meshVarOff[ti*12+fvidx+1] : meshVarOff[ti*12+10];
+     sv += v0;
+     nv = v1 - v0;
+ } else {
+     if(meshInfo[ti].z > 0 && (ti==16 || ti==5 || ti==8 || ti==6)) nv = meshInfo[ti].z;
+ }
  if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
- // 单draw-call: 顶点超出该type的mesh范围时跳过
+ // 单draw-call: 顶点超出该type(本变体)的mesh范围时跳过
  if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
-    float texIdxF_early = particleData[base+17];
-    if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
-    if(ti==5){ sv += clamp(int(texIdxF_early)-52,0,9) * meshInfo[5].z; }
-    // #1699: 雪雹陨(t8, TEX_HAIL_BASE=82) / 鱼群(t6, TEX_SNOW_BASE=62) 十变体合并mesh
-    if(ti==8){ sv += clamp(int(texIdxF_early)-82,0,9) * meshInfo[8].z; }
-    if(ti==6){ sv += clamp(int(texIdxF_early)-62,0,9) * meshInfo[6].z; }
     int vi=gl_VertexID;
     // #1699R1 风主钦定: 雪flake(hv0-3) billboard化 — mesh薄盘随机翻滚永远侧对镜头
     // (实测呈"扁扁一条斜线"), gl_VertexID<6构造面向相机quad, 忽略mesh顶点d0/d1;
@@ -569,10 +582,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                                                      // (旧vfxC尾摆+无吸引滑条=风主#8039"鼠标吸引要显示在面板")
         sway = clamp(sway, 0.0, 1.5);
         float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) ;
-        float bodyWavePh = -mpos.z * 3.6;       // 波沿身体向后传播(头小尾大)
-
+        // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
+        //  身体行波尾端ωt+φ-2.33, 见下方wagW)
         if(!glideFish){
-            float wag = sin(uTime * wFreq + phaseF + bodyWavePh);
             // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益; 盘半宽0.62len归一) ---
             if(fsv==4){
                 float wingK = clamp(abs(mpos.x)/0.25, 0.0, 1.4);
@@ -592,18 +604,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // R9n86d: 根锚定 t=0.955→0.97 → rootZ 0.47 同步
                 float rootZ = 0.470 * lenF;
                 float gain = muv.y;
-                // #R9n66h(#8234动画脱节根治): 尾鳍摆动与身体行波三重同步 —
-                // ①tailShift相位-4.4是旧空间频率行波时代残留, 身体已改驻波(-1.2)
-                // →相位差3.2rad≈183°=摆动时尾鳍与尾柄反相甩开(风主实锤"动画摆动
-                // 和身体完全脱节毫无关联")
-                // ②幅度(0.16sway+0.015)→(0.075sway+0.008)严格=身体tAlong=1端点
-                // ③补俯视衰减pitchDamp(身体有mix(1,0.25)尾鳍没有=俯视脱节)
-                float pitchDamp = mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
-                float angT = wag * 0.55 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
-                           * ((fsv>=7)?1.25:1.0) * pitchDamp;   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
+                // R10c(#8234动画脱节续): 尾鳍摆动相位=身体行波尾端(tAlong≈0.97)
+                // 相位ωt+φ-2.33 — 旧驻波-1.2/-4.4残留全废; 尾鳍=尾柄行波的刚体
+                // 延伸(真鱼尾鳍近刚体+叶面微柔), 整叶同相位整体摆✓
+                // R10c: pitchDamp(俯视×0.25)删除 — 俯视=主验收视角, 尾鳍拍动
+                // 必须俯视全幅可见
+                float wagW = sin(uTime * wFreq + phaseF - 2.33);
+                float angT = wagW * 0.55 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
+                           * ((fsv>=7)?1.25:1.0);   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
                 float dz = mpos.z - rootZ;
-                // 位移公式与下方身体行波 tAlong=1 端点严格一致 → 摆动全程无缝
-                float tailShift = sin(uTime * wFreq + phaseF - 1.2) * (0.075 * sway + 0.008) * pitchDamp;
+                // 位移幅度=身体行波tAlong=1端点(0.025+0.145=0.17len×sway)严格一致
+                float tailShift = wagW * 0.17 * sway;
                 if(cetF){
                     // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
                     float cy2 = cos(angT), sy2 = sin(angT);
@@ -637,13 +648,29 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // #1699R9l(风主连日指出的"贯穿全身等距竖条纹/模型破裂感"根治):
                 // 旧行波 sin(ωt-tAlong×4.4) 的空间频率项使相邻环位移差=台阶墙面,
                 // 41环等距明暗竖条纹(sw ay0对照实锤), 着色掩盖(ridgeD)治标不治本。
-                // 驻波摆动: 移除空间频率项, 全后段同相位+纯包络渐增 → 环间零位移差
-                // =条纹根治; 保留1.2rad轻相位维持游动波动感(旧4.4的1/3.7)
-                float swayEnv = pow(tAlong, 1.5) * 0.075 * sway; // #R9n66s: 删+0.008底值 — sway=0静帧仍有底值位移+波相位=体表竖条纹(俯视实锤)
-                swayEnv *= mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
-                float wavePhase = uTime * wFreq + phaseF - tAlong * 1.2;
+                // R10c(A3风主#8039"大部分鱼游动完全没有身体摆动像个木棍"根治):
+                // Lighthill BCF行波 — ①真行波恢复空间频率项kSpatial=2.4rad(整身
+                // ≈0.75波长, 真鱼0.7-1.0波长); 旧"驻波"(全后段同相位)=整段刚体
+                // 平移零波动感=木棍观感直接根因。②幅度包络Carangiform: 头0.025→
+                // 尾0.17(真鱼体波5-17%len)。③删除俯视×0.25衰减 — 风主"以俯视图
+                // 为基准", 俯视是主验收视角, 衰减=俯视木棍直接根因。
+                // (旧竖条纹根因=4.4rad高空间频率×0.16幅度的环间位移台阶光照;
+                //  新2.4rad波长4.5环+法线解析倾斜=平滑波动光影无台阶)
+                float swayEnv = (0.025 + 0.145 * pow(tAlong, 1.6)) * sway;
+                float wavePhase = uTime * wFreq + phaseF - tAlong * 2.4;
                 if(cetF) mpos.y += sin(wavePhase) * swayEnv;
                 else     mpos.x += sin(wavePhase) * swayEnv;
+                // 行波法线解析倾斜 — 表面x=A(t)sin(ωt-k·t): ∂x/∂t=-A·k·cos(phase)
+                // 波峰波谷表面倾角±~20°(尾端) → 光影随波流动=活鱼感
+                // (旧驻波斜率恒0=法线不变=刚体平移光影=木棍)
+                float slopeW = -swayEnv * 2.4 * cos(wavePhase);
+                float cnW = cos(slopeW), snW = sin(slopeW);
+                if(cetF) mnor = normalize(vec3(mnor.x,
+                                               mnor.y*cnW - mnor.z*snW,
+                                               mnor.y*snW + mnor.z*cnW));
+                else     mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
+                                               mnor.y,
+                                               mnor.x*snW + mnor.z*cnW));
                 // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))
                 if(muv.x >= 1.0 && muv.x < 4.0){
                     mpos.x += sin(uTime * wFreq * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
@@ -1554,7 +1581,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
                         // → 三角形互相穿插撕裂; R9n99m3: 0.012→0.035=肉眼可见扭曲量级)
                         float offLen = length(offset);
-                        if(offLen > 0.014) offset *= 0.014 / offLen;   // R9n99m10: 0.035→0.014 (w.jpg实测"乱麻面片"=大封顶×4K×windBoost4=390px+波峰两侧相邻顶点反向=三角形翻转撕裂; 0.014=15px安全连续形变)
+                        // R10h(A5风主"完全看不出扭曲变形"): 封顶放宽0.014→0.030
+                        // (1080p≈32px连续形变=清晰可见; 保空间连续防撕裂)
+                        if(offLen > 0.030) offset *= 0.030 / offLen;
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
@@ -1562,8 +1591,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
                         offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
                         float offTot = length(offset);
-                        if(offTot > 0.019) offset *= 0.019 / offTot;   // R9n99m10: 总封顶0.045→0.019 (防撕碎红线; 同上相邻顶点位移空间连续性)
-                        // 折射UV偏移 → FBO px位移: Δpx = offset * perturbance * FBO尺寸
+                        // (R10h: 旧总封顶0.019行已由上方0.045替代)
+                        // R10h: 总封顶0.019→0.045 (1080p≈48px=清晰可见扭曲)
+                        if(offTot > 0.045) offset *= 0.045 / offTot;
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
                         // R9n99m10: 0.30保底+1.5系数撤销(乱麻根因=位移过大撕裂; 风力驱动保留

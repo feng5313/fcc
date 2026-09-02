@@ -5355,9 +5355,11 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         if (g_particleSystem->readFirstAliveParticle(pdChk, 10000) >= 0) {
           float ageS = pdChk[10] - pdChk[7]; // initLife(rotation.z) - life(velLife.w)
           if (ageS >= 0.8f) mature = true;
-        } else {
-          mature = true; // 尚无粒子: 继续推进发射
         }
+        // R9n101: 空池必须继续推进 (旧else mature=true与注释"继续推进发射"矛盾) —
+        // cs_emit首发射随机延迟0~60帧, 立即break让采集帧撞上未出生/刚出生粒子
+        // (age≈0.017 < birthFade窗0.66) → 特写全黑假阴性 (bolt_hv5-8黑屏根因,
+        // dbg22 birthFade=0全黑实锤; hv4/hv9仅因随机相位早才幸免)
         if (mature) break;
         pBindFBO(GL_FRAMEBUFFER, s_fbo);
         glViewport(0, 0, w, h);

@@ -236,8 +236,12 @@ void main(){
         gravity = 0.0;
     }
     // #1699 鱼群: 水中巡游 — 无重力, 专用游泳块接管运动
+    // R10f(A4风主#8039"鱼不应该被风力/微风系数/声浪影响"): 风感度/湍流一并清零 —
+    // 旧仅清gravity, 面板风(windForce=风×windFactor)仍推动鱼漂移; 火焰t10同款处理
     if(type==6u){
         gravity = 0.0;
+        windFactor = 0.0;
+        turbFactor = 0.0;
     }
     // drag 从 mass 推导
 
@@ -457,7 +461,9 @@ void main(){
         // #1666: 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
         // 微风/声浪与面板风统一在 VS 顶点剪切(uEnvWindExt)共同决定火焰倾斜形态
         // #1726: 流星(sv8)同禁 — 平流层陨石不受微风/声浪, 弹道直线
-        if(type != 10u && !(type==4u && svSp4==8u)){
+        // R10f(A4风主#8039): 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
+        // 此处类型级硬禁=用户误调大系数也不破坏水下物理)
+        if(type != 10u && type != 6u && !(type==4u && svSp4==8u)){
             // 微风力: 直接施加, 不经massInv, 系数含100放大
             windForce += uBreezeWind.xyz * breezeScale * 100.0;
             // 声浪力: 直接施加, 不经massInv, 系数含100放大
@@ -1530,7 +1536,16 @@ void main(){
             float ryW = max(abs(emitters[emIdGa].sizeDir.y), 50.0);
             float rxW = max(abs(emitters[emIdGa].sizeDir.x), 60.0);
             swimHiY = waterYc - 6.0*pxS;                                    // 必须水下
-            swimLoY = max(waterYc - ryW * 1.15, -halfHw * 0.96);
+            // R10g(A2风主#8039"水深默认是鱼长度的10倍"): 水深下限=10×渲染全长
+            // (fishLen=size×spScale[fsv]×1.75×pxS, 与VS sizeMul同源) — 发射器域
+            // 太浅时自动扩深到10倍鱼长(钳屏幕), 3D空间感; 域更深时尊重域
+            {
+                int fsvD = clamp(int(p.typeColor.y - 62.0 + 0.5), 0, 9);
+                float spS[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
+                float fishLenPx = size * spS[fsvD] * 1.75 * pxS;
+                float depthW = max(ryW * 1.15, fishLenPx * 10.0);
+                swimLoY = max(waterYc - depthW, -halfHw * 0.96);
+            }
             swimLoX = max(boundsCnF.x - rxW * 1.05, -halfWw * 0.94);
             swimHiX = min(boundsCnF.x + rxW * 1.05, halfWw * 0.94);
         } else {
@@ -1592,7 +1607,10 @@ void main(){
                 // 目标钳回活动域 (近边时鱼会自然转弯)
                 targetF.x = clamp(targetF.x, swimLoX+16.0*pxS, swimHiX-16.0*pxS);
                 targetF.y = clamp(targetF.y, swimLoY+10.0*pxS, swimHiY-6.0*pxS);
-                targetF.z = clamp(targetF.z, -140.0*pxS, 140.0*pxS);
+                // R10g(A2"3D空间的水里游动"): z域=水深×0.6(旧±140px死值=只有
+                // 浅层2D盘面感), 3D纵深游动利用真实空间
+                float zRngF = max((swimHiY - swimLoY) * 0.6, 140.0 * pxS);
+                targetF.z = clamp(targetF.z, -zRngF, zRngF);
             }
             // 物种轨迹修饰
             if(fsv==1){

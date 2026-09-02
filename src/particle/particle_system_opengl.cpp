@@ -711,16 +711,50 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     // 创建/更新meshInfo SSBO (17个ivec4, 对应ParticleType::Count)
     if (!meshInfoSSBO_) glGenBuffers(1, &meshInfoSSBO_);
     int info[17*4] = {};
+    // R10f(风主#8292指示): 非均匀变体偏移表 — 各变体tri数自由, 不再要求一致!
+    // variantOffSSBO布局: [type*12+variant]=展开顶点流起始偏移,
+    //                     [type*12+10]=末项(=本type展开总数), [+11]=max变体展开数
+    if (!meshVarOffSSBO_) glGenBuffers(1, &meshVarOffSSBO_);
+    {
+        int vOff[17*12];
+        for (int i = 0; i < 17*12; i++) vOff[i] = 0;
+        for (int i = 0; i < count && i < (int)ParticleType::Count; i++) {
+            const auto& mesh = meshes[i];
+            if (mesh.variantOffsets.size() >= 2) {
+                int nVar = (int)mesh.variantOffsets.size() - 1;   // 末项=总数
+                if (nVar > 10) nVar = 10;
+                int maxV = 0;
+                for (int v = 0; v <= nVar; v++) {
+                    int start = mesh.variantOffsets[v];
+                    int end = (v < nVar) ? mesh.variantOffsets[v + 1]
+                                         : mesh.variantOffsets[nVar];
+                    if (v < 10) vOff[i*12 + v] = start;
+                    int span = end - start;
+                    if (span > maxV) maxV = span;
+                }
+                vOff[i*12 + 10] = mesh.variantOffsets[nVar];
+                vOff[i*12 + 11] = maxV;
+                meshVarMaxVerts_[i] = maxV;                      // draw count上限
+                info[i*4+2] = 0;                                  // 0=VS切偏移表模式
+            } else {
+                meshVarMaxVerts_[i] = 0;                          // 旧均匀模式
+            }
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshVarOffSSBO_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(vOff), vOff, GL_STATIC_DRAW);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
     for (int i = 0; i < (int)ParticleType::Count; i++) {
         info[i*4]   = meshOffsets_[i];
         info[i*4+1] = meshCounts_[i];
     }
     // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
-    info[5*4+2]  = meshCounts_[5] / 10;  // 飞鸟: 10种独立mesh
-    info[16*4+2] = meshCounts_[16] / 10;
+    // R10f: variantOffsets非空时.z=0 (VS走偏移表模式, 下方已置0)
+    if (meshVarMaxVerts_[5]  == 0) info[5*4+2]  = meshCounts_[5] / 10;   // 飞鸟: 10种独立mesh
+    if (meshVarMaxVerts_[16] == 0) info[16*4+2] = meshCounts_[16] / 10;
     // #1699: 雪雹陨(t8)/鱼群(t6) 同构十变体合并mesh
-    info[8*4+2]  = meshCounts_[8] / 10;
-    info[6*4+2]  = meshCounts_[6] / 10;
+    if (meshVarMaxVerts_[8]  == 0) info[8*4+2]  = meshCounts_[8] / 10;
+    if (meshVarMaxVerts_[6]  == 0) info[6*4+2]  = meshCounts_[6] / 10;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -2865,6 +2899,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
     glUseProgram(meshProgram_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, meshVarOffSSBO_); // R10f: 非均匀变体偏移表
 
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
@@ -3018,14 +3053,14 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             bool depthWasOn = glIsEnabled(GL_DEPTH_TEST) != 0;
             glDisable(GL_DEPTH_TEST);
             if (myDepthMask) myDepthMask(GL_FALSE);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8] / 10, lastHailAlive_);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, (meshVarMaxVerts_[8] > 0) ? meshVarMaxVerts_[8] : meshCounts_[8] / 10, lastHailAlive_);
 
             // ── 子pass B: 冰雹/陨石mesh (hv4-9) — 关深度测试(stale深度毒害同源)
             //    但保留深度写入 → 后续fish pass深度测试仍被球体遮挡(立体遮挡语义保留) ──
             if (hpmLoc >= 0) myUniform1i(hpmLoc, 2);
             glDisable(GL_DEPTH_TEST);
             if (myDepthMask) myDepthMask(GL_TRUE);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8] / 10, lastHailAlive_);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, (meshVarMaxVerts_[8] > 0) ? meshVarMaxVerts_[8] : meshCounts_[8] / 10, lastHailAlive_);
             if (depthWasOn) glEnable(GL_DEPTH_TEST); // 恢复给fish pass深度测试
             if (hpmLoc >= 0) myUniform1i(hpmLoc, 0);
             if (myDepthMask) myDepthMask(GL_FALSE); // 恢复透明pass默认(不写深度)
@@ -3060,7 +3095,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             if (myDepthFunc) myDepthFunc(GL_LEQUAL);
             if (myDepthMask) myDepthMask(GL_TRUE);
             // 绘制范围=单变体展开顶点数 (VS按texIdxF-62偏移+nv裁剪)
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[6] / 10, lastFishAlive_);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, (meshVarMaxVerts_[6] > 0) ? meshVarMaxVerts_[6] : meshCounts_[6] / 10, lastFishAlive_);
             // R9n99m15: dump回读 → temp/meshdump.bin (一次)
             // m15b: 回读守卫lastFishAlive_>0 — armed期间空绘制帧(粒子未emit,
             // instanceCount=0空跑)不消耗armed, 否则首帧空跑即回读全0buffer+清armed
@@ -3100,7 +3135,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                 int dc = meshCounts_[t];
         if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
          || t == (int)ParticleType::Snow || t == (int)ParticleType::Hail)
-                    dc = meshCounts_[t] / 10;
+                    dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t] : meshCounts_[t] / 10; // R10f: 非均匀变体draw count=max
                 if (dc > maxDraw) maxDraw = dc;
             }
             if (maxDraw > 0) {
@@ -3470,6 +3505,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         glUseProgram(meshProgram_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, meshVarOffSSBO_); // R10f: 非均匀变体偏移表
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
         loc = myGetUniformLocation(meshProgram_, "uTestOrtho");
@@ -3572,9 +3608,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 curType = lastInjectType_;
                 int dc = meshCounts_[curType];
                 // #1699: 雪雹陨(8)/鱼群(6)十变体合并mesh — 每实例顶点数=总数/10
+                // R10f: 非均匀变体表模式下=max变体展开顶点数
                 if (curType == (int)ParticleType::Insect || curType == (int)ParticleType::Bird ||
                     curType == (int)ParticleType::Hail || curType == (int)ParticleType::Snow)
-                    dc = meshCounts_[curType] / 10;
+                    dc = (meshVarMaxVerts_[curType] > 0) ? meshVarMaxVerts_[curType] : meshCounts_[curType] / 10;
                 maxDraw = dc;
             } else {
                 for (int t = 0; t < (int)ParticleType::Count; t++) {
@@ -3582,7 +3619,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                     int dc = meshCounts_[t];
                     if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird ||
                         t == (int)ParticleType::Hail || t == (int)ParticleType::Snow)
-                        dc = meshCounts_[t] / 10;
+                        dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t] : meshCounts_[t] / 10;
                     if (dc > maxDraw) maxDraw = dc;
                 }
             }
