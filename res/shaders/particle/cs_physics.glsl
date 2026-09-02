@@ -1258,24 +1258,72 @@ void main(){
             }
         }
 
-        // === #1749R9(风主): 逆风侧恒速刚体横穿 — 完全重写 ===
-        // 无头鸟/无前沿/无槽位/无追赶/无扫描: 全员恒速=巡航×航向(速度模长恒定,
-        // 根治莫名减速与后出生雁慢); 队形=emit出生布局定格(同速同向→相对位置
-        // 永久保持); 出生在图片外入口侧, 出口侧bbox全出图+60px才销毁(图外生灭)。
-        // 个体微起伏只微调航向(模长不变), 不产生速度波动。
+        // === #1749R11(风主): 逆风侧链式跟随人字阵 — 前方最近粒子 ===
+        // 每鸟扫描"前方最近的同群鸟"(x·dir最小正距离)并跟随其后方槽位:
+        // 链式排布自然收敛成两翼人字(memberN定左右翼/层级); 队首(无前方者)
+        // 恒速领航; 前方者出图→自动接上更前一只=无缝轮换。一字/人字变形
+        // 仅收放z侧向(x槽位恒定=零速度影响)。出生/销毁都在图片外部(R9)。
         if(emitModeB==3){
             if(isFlock){
                 float wobY3 = sin(time * 0.9 + seed * 6.2832) * 8.0 * pxS;   // 个体起伏
-                float wobZ3 = sin(time * 0.6 + seed * 9.42) * 12.0 * pxS     // 侧向摆
-                            + sin(time * 0.13 + flockSeed * 2.1) * 10.0 * pxS; // 群级慢漂
-                vec3 dirW3 = normalize(vec3(crossDirXB * 3000.0, wobY3, wobZ3));
-                anchorVelB = dirW3 * maxSpdB;          // 期望速度=恒定模长=巡航
-                targetB = pos + dirW3 * 400.0;         // 占位目标(仅方向, seek不用放大)
+                vec3 nearPosB = vec3(0.0);
+                float nearD3 = 1e9;
+                bool hasNearB = false;
+                {
+                    int span3 = int(uFrameParams.y);
+                    if(span3 > 4096) span3 = 4096;
+                    for(int k = 0; k < span3; k++){
+                        if(k == int(idx)) continue;
+                        Particle q = particles[k];
+                        if(q.velLife.w <= 0.0) continue;
+                        if(uint(q.typeColor.x) != 5u) continue;
+                        if(abs(q.typeColor.y - p.typeColor.y) > 0.5) continue;  // 同种
+                        if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
+                        float ahead3 = (q.posSize.x - pos.x) * crossDirXB;
+                        if(ahead3 > 1.0 && ahead3 < nearD3){      // 严格在前方且最近
+                            nearD3 = ahead3;
+                            nearPosB = q.posSize.xyz;
+                            hasNearB = true;
+                        }
+                    }
+                }
+                // 槽位: 前方最近者后方backD + z侧向latD (左右翼=memberN符号)
+                float colF3 = mod(float(memberN), 7.0) - 3.0;
+                float colA3 = abs(colF3);
+                float side3 = (colF3 >= 0.0) ? 1.0 : -1.0;
+                float sp3 = spacing * 1.1;
+                float backD3 = sp3 * (0.7 + colA3 * 0.32);       // 翼外逐级后退(两形同x)
+                // 一字/人字morphing: 仅z侧向收放(6~20s周期, 段末25%平滑过渡)
+                float formPer = 6.0 + fract(flockSeed * 0.617) * 14.0;
+                float phM = fract(time / formPer + flockSeed);
+                float segM = floor(time / formPer + flockSeed);
+                bool lineNowM = fract(sin(segM * 91.7) * 43758.5453) < 0.5;
+                bool lineNxtM = fract(sin((segM + 1.0) * 91.7) * 43758.5453) < 0.5;
+                float morphM = smoothstep(0.75, 1.0, phM);
+                float toLine = (lineNowM == lineNxtM) ? (lineNxtM ? 1.0 : 0.0)
+                             : mix(lineNowM ? 1.0 : 0.0, lineNxtM ? 1.0 : 0.0, morphM);
+                float latV3 = side3 * colA3 * sp3 * 0.85;        // 人字: 两翼展开
+                float latL3 = side3 * colA3 * sp3 * 0.12;        // 一字: 近乎同列
+                float latD3 = mix(latV3, latL3, toLine);
+                float upD3 = sin(time * 0.7 + float(memberN) * 1.7) * 5.0 * pxS;
+                if(hasNearB){
+                    // 跟随者: 槽位在前方最近者后方 (温和追赶, k=0.35)
+                    targetB = nearPosB - vec3(crossDirXB * backD3, 0.0, 0.0)
+                            + vec3(0.0, upD3, latD3);
+                    anchorVelB = vec3(crossDirXB, 0.0, 0.0) * maxSpdB;
+                } else {
+                    // 队首: 恒速领航 + 群级慢漂(z向, 全群同相=领航节奏)
+                    float wobZ3 = sin(time * 0.13 + flockSeed * 2.1) * 12.0 * pxS;
+                    vec3 dirW3 = normalize(vec3(crossDirXB * 3000.0, wobY3, wobZ3));
+                    anchorVelB = dirW3 * maxSpdB;
+                    targetB = pos + dirW3 * 400.0;
+                }
             } else {
                 // 单鸟: 恒速直线横穿 (arrive-seek远目标→恒速巡航)
                 targetB = pos + vec3(crossDirXB * 3000.0, 0.0, 0.0);
             }
         }
+
 
 
         // === #1749 Seek → Reynolds速度匹配转向 (转向率有界=平滑弧线, 根治急翻) ===
@@ -1291,12 +1339,18 @@ void main(){
                 // 成员速度匹配锚点=随群整体飞行, 无arrive减速→永不停留原地;
                 // 恢复项把脱槽成员拉回槽位; 限幅1.12×巡航(短暂超速追槽, 稳态≈锚速;
                 // v2椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
-                // #1749R9 mode3: velDes=纯锚速(恒定模长) — 无toT放大项=速度恒定
-                // 零波动(根治莫名减速); cap/末级钳仅1.03×(吸收瞬态)。
+                // #1749R11 mode3: 链式跟随温和追赶 — velDes=锚速+槽位恢复×0.35
+                // (追赶温和±, 稳态误差→0即恒速; cap/末级1.12×吸收瞬态)。
                 bool m3FlockB = (emitModeB==3);
-                vec3 velDesB = m3FlockB ? anchorVelB
+                vec3 velDesB = m3FlockB ? anchorVelB + toTargetB * 0.35
                              : anchorVelB + toTargetB * 1.6;
-                float capB = maxSpdB * (m3FlockB ? 1.03 : 1.12);
+                if(m3FlockB){
+                    // 横穿航向分量下限0.9×巡航 — 链式追赶的超前减速被钳住
+                    // (全程无明显减速; 落后加速不受限, z/y自由)
+                    float vx3 = crossDirXB * velDesB.x;
+                    if(vx3 < maxSpdB * 0.9) velDesB.x = crossDirXB * maxSpdB * 0.9;
+                }
+                float capB = maxSpdB * 1.12;
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
                 accel += (velDesB - vel) * alignKB;
@@ -1361,8 +1415,8 @@ void main(){
         // 速度上限 (散开冲量临时×2) + #1749 巡航速度下限 (活鸟不停滞)
         {
             float scatterBoostB = clamp(uMouse.w * 2.0, 0.0, 1.0);
-            // #1749R9: mode3群末级钳1.03× — 恒速横穿(速度恒定, 仅吸收瞬态)
-            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.03 : 1.0)
+            // #1749R11: mode3群末级钳1.12× — 链式追赶余量(温和, 稳态恒速)
+            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.12 : 1.0)
                                            + scatterBoostB);
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
