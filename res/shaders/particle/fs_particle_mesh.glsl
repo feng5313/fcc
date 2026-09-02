@@ -1744,6 +1744,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   // od = 累积吸收厚度 (transm 下限 0.02 → od ≤ ~3.9); 阈值经CPU值域验证:
   // 中心od 0.07~0.16 >> 上限(中心实心), 窗落在边缘平滑衰减带(羽化连续无阶梯)
   float od = -log(max(transm, 1e-6));
+  // #1759: v60c重构误删 d0/d1 定义但 type9/10/其它类型分支仍引用 → GLSL编译失败
+  // → fs_particle_mesh 全程序不可用 → 几乎所有粒子不可见。恢复原定义(值不变)。
+  float d0=(vType==7u&&vSplash<0.5)?0.0008:((vType==11u||vType==12u)?0.0010:0.0025);
+  float d1=(vType==7u&&vSplash<0.5)?0.018:((vType==11u||vType==12u)?0.018:0.03);
   float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
    ? ((vType==11u||vType==12u) ? smoothstep(0.0005,0.007,od) : smoothstep(d0,d1,peakDens))
    : smoothstep(d0,d1,peakDens)*smoothstep(0.01,0.25,softAccum);
