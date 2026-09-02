@@ -563,6 +563,15 @@ public:
     void debugScanTypeCounts(int counts[17], float firstType4[8], float firstType8[8] = nullptr) const;
     // #1699R3: auto-test鱼群编队验收 — 回读全部活粒子位置(xyz三元组平铺)
     int readAliveParticlePositions(std::vector<float>& out, int maxN = 4096) const;
+    // #1699R12 A2游动行为验收 — 回读全部活粒子状态, 每粒子7 floats:
+    // (px,py,pz, vx,vy,vz, yaw) yaw=SSBO槽15(angVel.w, CS持久化航向,
+    // 语义=atan(-dx,-dz)→航向向量(dx,dz)=(-sin,-cos)); 槽索引顺序=配对稳定
+    int readAliveParticleStates(std::vector<float>& out, int maxN = 4096) const;
+    // #1699R16 鱼轨迹诊断(#8308): 同上, 但每粒子8 floats, 首位=SSBO槽索引
+    // (出生→销毁全程跟踪配对, 不依赖窗内无生死假设); maxSlots限制回读槽范围
+    // (活粒子恒在物理CS窗口内低槽位, 小范围回读供每帧高频调用)
+    int readAliveParticleStatesSlot(std::vector<float>& out, int maxN = 4096,
+                                    int maxSlots = 0) const;
 
     // 统计存活粒子 size 分布 (供 auto-test 诊断 paramSize→psize 链路)
     // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计

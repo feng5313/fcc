@@ -127,6 +127,34 @@ vec2 windRippleOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,wind
     vec2 crossV = vec2(-windDir.y, windDir.x) * (w2 + w5) * 0.15 * amp;
     return windDir * slope + crossV;
 }
+vec3 windSwellOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
+    // #1699R14 风浪涌浪VS专用版 (ps_render.hlsl windRippleOffset低通移植):
+    // 只保留主波列w1+偏转列w1b (k1×1.15) — k2细波(×2.2)/w5鱼鳞纹(×3.6/4.7)
+    // 波长<鱼mesh三角尺寸(30-60px), per-vertex采样必混叠(R12已实证) → 由FS
+    // per-pixel全频版本承担; k1>80(微风毛细波,波长<屏宽/80)整体门控→0
+    if(w.z <= 1e-5) return vec3(0.0);
+    float ampN = clamp(w.z / 0.9, 0.0, 1.0);
+    float k1 = mix(110.0, 28.0, ampN);
+    float swellGate = 1.0 - smoothstep(40.0, 80.0, k1);   // 毛细波不进VS
+    if(swellGate <= 0.001) return vec3(0.0);
+    float turbAmp = tw.x, windPhase = tw.y, turbPhase = tw.z, gustAmp = tw.w;
+    vec2 tUv = iuv * 2.6 + w.xy * windPhase * 0.35;
+    float turb = rippleFbm(tUv + vec2(0.0, turbPhase * 0.18));
+    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb;
+    mod1 = max(mod1, 0.15);
+    float amp = w.z * mod1 * (1.0 + gustAmp * 0.5);
+    float spd1 = mix(2.0, 6.5, ampN);
+    vec2 wq = iuv * 3.5;
+    vec2 warp = vec2(rippleFbm(wq + vec2(0.0, turbPhase * 0.11)),
+                     rippleFbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
+    vec2 wuv = iuv + warp * (0.8 / k1);
+    const float ca = 0.9515, sa = 0.3048;           // cos/sin(17.5°) 偏转列
+    vec2 dirB = vec2(w.xy.x * ca - w.xy.y * sa, w.xy.x * sa + w.xy.y * ca);
+    float w1  = sin(rippleDPhase(k1, w.xy, wuv, windPhase, spd1));
+    float w1b = sin(rippleDPhase(k1 * 1.15, dirB, wuv, windPhase, spd1 * 0.85) + 1.7);
+    float slope = (0.62 * w1 + 0.38 * w1b) * 0.62 * amp * swellGate;
+    return vec3(w.xy * slope, slope);   // xy=折射偏移(与背景同量纲), z=波峰标量(焦散)
+}
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -251,46 +279,40 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 风主#8039"水面范围的鱼都应该是俯视! 现在全是大侧视" (俯视=盘面对相机)
         if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
             fishWaterF = emitters[emIdVa].viewParams.y;
-        // type=6(鱼群) 且水面鱼 → 视角俯仰参数**默认**0.16
+        // type=6(鱼群) 且水面鱼 → 视角俯仰参数默认0.16
         // (#1699R9e 风主#8039"默认设为0.16": 滑条未动(默认0.5平视)时水面鱼用0.16
         //  61.2°斜俯视; 用户显式调整视角滑条后完全尊重用户值 — 默认值语义非强制)
+        // R17修正: 旧type门控笔误>6.5&&<7.5=type7从未生效 → 改为鱼6
         float typeHere = particleData[base+16];
+        bool fishVa = (typeHere > 5.5 && typeHere < 6.5);
         float t=clamp(vaT,0.0,1.0);
-        if(typeHere > 6.5 && typeHere < 7.5 && fishWaterF > 0.5 && abs(vaT - 0.5) < 0.001)
-            t = 0.16;
+        if(fishVa){
+            // showcase特写(viewParams.w>0.5): t=0.5侧视保旧特写观感
+            float cvwVa = (emIdVa >= 0 && emIdVa < uEmitterWindCount)
+                          ? emitters[emIdVa].viewParams.w : 0.0;
+            if(cvwVa > 0.5) t = 0.5;
+            else if(fishWaterF > 0.5 && abs(vaT - 0.5) < 0.001) t = 0.16;
+        }
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
         // 深度透视偏移: Z方向运动→屏幕Y偏移
         // 原理: 俯视时sin(ang)=+1 → pos.z>0(远处)的昆虫屏幕Y偏上(模拟高处更远)
         //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下
         //       平视时sin(ang)=0 → 仅靠透视投影自然缩放
-        // 系数0.3: 控制深度透视强度(不宜过大, 否则远处昆虫飞出屏幕)
-        // R9n82: 鱼群深度透视衰减至25% — 水面鱼同处一个深度平面, pos.z巡游散布
-        // 被0.3×sin(camPitch)拉成屏幕Y散布=俯视"严重漂移"观感根因之二(#8259)
+        // R9n82: 鱼群深度透视衰减至25% — R17鱼纵深带小(±120px), 轻微视差
         float fishZGate = (typeHere > 5.5 && typeHere < 7.5) ? 0.25 : 1.0;
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         float depthShift = pos.z * sa * 0.3 * fishZGate;
         pos.y += depthShift;
         vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换
-        // #1699R9f: 鱼群远侧眼球VS级剔除 — 侧视只能见近侧眼; 旧FS"vNormalVS.z<0"
-        // 判定被朝内软法线失真(auto-test实测海豚/鲨头部双黑点=复眼观感)。
-        // 屏外塌缩方案(-1e4)被行波位移撕裂成细长黑杆(行波按位置相位, 塌缩点
-        // 偏移不一致→三角形拉开覆盖鱼体) → 改x镜像: 远侧眼顶点映射到近侧眼
-        // 对称位置, 位置集合与近侧眼完全重合(行波同相位零撕裂), over-blend
-        // 叠加无观感差异; 局域坐标判定视图无关
-        // #1699R9f2: 扩展到成对鳍(utag2胸/3腹) — 远侧胸/腹鳍在腹缘显示成
-        // 第二根分离白刺(真侧视只见近侧鳍), 同镜像机制与近侧重合
+        // #1699R9f2: 成对鳍(utag2胸/3腹)远侧镜像 — 镜像到近侧对称位置, 位置集合
+        // 与近侧鳍完全重合(行波同相位零撕裂), over-blend叠加无观感差异
         // R9n76: 镜像加camPitch门控(abs(sin)<0.5=±30°平视带) — 俯视(va→0,
         // sin→1)时左右鳍一上一下对称展开是俯视特征, 镜像会吃掉上侧鳍
         // =俯视单鳍不对称根因(海豚top实锤); 侧视带内保持原镜像逻辑
         bool finPairFar = (muv.x > 2.0 && muv.x < 3.0 && mpos.x < 0.0)
                        || (muv.x > 3.0 && muv.x < 4.0 && mpos.x < 0.0);
-        // #R9n62: 眼镜像删除 — 眼quad凸出体表(|x|0.059>halfW0.047), yaw旋转后
-        // worldZ=localX: 镜像把x<0(近侧worldZ=-0.059朝相机)翻到x>0(远侧+0.059)
-        // =两眼全被身体深度遮挡=眼不可见根因(dbg26品红0像素实锤)。
-        // 深度测试自然正确: 近侧眼worldZ=-0.059<体表-0.047可见/远侧被遮挡
-        if(typeHere > 5.5 && typeHere < 6.5 && mpos.x < 0.0
-           && finPairFar && abs(sin(camPitchAng)) < 0.5)
+        if(fishVa && finPairFar && abs(sin(camPitchAng)) < 0.5)
             mpos.x = -mpos.x;
     }
     float size=particleData[base+3];
@@ -581,7 +603,37 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                                                      // vfxC让位鼠标吸引(与昆虫/鸟同源, CS鼠标力块velParams.z)
                                                      // (旧vfxC尾摆+无吸引滑条=风主#8039"鼠标吸引要显示在面板")
         sway = clamp(sway, 0.0, 1.5);
-        float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) ;
+        // R15(风主"摆动和游动速度完全不匹配,像蝌蚪"根治): 尾摆频率耦合游速 —
+        // 真鱼生物力学Strouhal关系 f∝U^0.75。旧固定Hz=慢速游仍高频摆尾
+        // (原地打水蝌蚪观感实锤), 快速游又摆不过来。kin=(spd/物种巡航速)^0.75,
+        // vCr表与CS cs_physics 1434-1443同源; 限幅[0.40,1.65]保持各速度段生动
+        float spdHs = length(vVel.xz);
+        float vCrVs = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
+                    : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
+        float kinF = clamp(pow(clamp(spdHs / max(vCrVs, 1.0), 0.12, 2.0), 0.75), 0.40, 1.65);
+        float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) * kinF;
+        // 慢速收鳍小摆 / 快速全幅 (真鱼慢游减小摆幅防"原地打水")
+        sway = clamp(sway, 0.0, 1.5);
+        sway *= mix(0.72, 1.0, kinF);
+        // --- R16尾鳍俯视水平化: 竖叉/圆尾(tMode0, 非鲸豚非鳐)在渲染系为竖直
+        //     平面(x≈0, y背腹×z体长展开) — 俯视(camPitch→+90°)下侧边对相机=
+        //     细缝不可见 → 绕local-z(体长轴)roll 90°展平成水平扇(真鱼俯视尾鳍
+        //     完全展开); 侧视(camPitch→0)保持竖直真侧影; 先展平后wag: 水平
+        //     扇的wag(x,dz绕y旋)=面内侧摆=真鱼俯视尾摆。视角形状非动画,
+        //     不受glideFish定帧门控(定帧展示俯视外形同样水平) ---
+        if(muv.x < 1.0 && !cetF && fsv != 4){
+            float tailFlatF = smoothstep(0.55, 0.82, sin(camPitchAng));
+            if(tailFlatF > 0.001){
+                float angTF = 1.5707963 * tailFlatF;
+                float cTF = cos(angTF), sTF = sin(angTF);
+                float xOldTF = mpos.x, yOldTF = mpos.y;
+                mpos.x = cTF * xOldTF - sTF * yOldTF;
+                mpos.y = sTF * xOldTF + cTF * yOldTF;
+                float nxTF = mnor.x, nyTF = mnor.y;
+                mnor.x = cTF * nxTF - sTF * nyTF;
+                mnor.y = sTF * nxTF + cTF * nyTF;
+            }
+        }
         // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
         //  身体行波尾端ωt+φ-2.33, 见下方wagW)
         if(!glideFish){
@@ -609,12 +661,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 延伸(真鱼尾鳍近刚体+叶面微柔), 整叶同相位整体摆✓
                 // R10c: pitchDamp(俯视×0.25)删除 — 俯视=主验收视角, 尾鳍拍动
                 // 必须俯视全幅可见
+                // R12(A2根治): 尾摆幅度回归真鱼生物力学 — 旧0.55rad旋转+0.17刚体位移
+                // 双重叠加=尾尖横摆≈50%体长=风主"横向大幅晃动"实锤; 真鱼尾尖摆幅
+                // 10-20%BL。新: 旋转0.22rad(尖摆≈0.22×尾长)+刚体位移0.17(与身体行波
+                // 尾端严格连续) → 总尖摆≈22-25%BL
                 float wagW = sin(uTime * wFreq + phaseF - 2.33);
-                float angT = wagW * 0.55 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
+                float angT = wagW * 0.22 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
                            * ((fsv>=7)?1.25:1.0);   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
                 float dz = mpos.z - rootZ;
-                // 位移幅度=身体行波tAlong=1端点(0.025+0.145=0.17len×sway)严格一致
-                float tailShift = wagW * 0.17 * sway;
+                // 位移幅度=身体行波tAlong=1端点(0.020+0.105=0.125×sway)严格一致
+                // (R12c: 旧0.17与新env 0.125失配=扇尾-尾柄11px错位间隙实锤)
+                float tailShift = wagW * 0.125 * sway;
                 if(cetF){
                     // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
                     float cy2 = cos(angT), sy2 = sin(angT);
@@ -656,7 +713,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 为基准", 俯视是主验收视角, 衰减=俯视木棍直接根因。
                 // (旧竖条纹根因=4.4rad高空间频率×0.16幅度的环间位移台阶光照;
                 //  新2.4rad波长4.5环+法线解析倾斜=平滑波动光影无台阶)
-                float swayEnv = (0.025 + 0.145 * pow(tAlong, 1.6)) * sway;
+                // R12(A2): 幅度包络 0.025/0.145→0.020/0.105 — 尾端0.169=21%BL过大
+                // (真鱼尾柄侧摆10-20%BL上限; 与尾摆0.22rad叠加后总摆动回归真鱼量级)
+                float swayEnv = (0.020 + 0.105 * pow(tAlong, 1.6)) * sway;
                 float wavePhase = uTime * wFreq + phaseF - tAlong * 2.4;
                 if(cetF) mpos.y += sin(wavePhase) * swayEnv;
                 else     mpos.x += sin(wavePhase) * swayEnv;
@@ -1286,12 +1345,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // #R9n63: 远侧眼剔除v2 — 眼quad法线局部(±1,0,0), 经yaw(ycaF,ysaF)+camPitch
         // (cca=cos(camPitchAng)≥0)旋转后z分量=∓ysaF*cca。相机在+Z侧(viewZ=cameraDist
         // -worldPos.z, FS"N.z<0=背面"同源印证) → z分量<0=背面朝相机=远侧眼。
-        // 游向无关(任意yaw符号都正确) — R9f旧版固定镜像x<0只对一个游向正确, 另一
-        // 游向双眼全翻远侧被身体深度吞没(R9n62删除根因); R9n62的×3外移治标导致
-        // 俯视眼球悬浮头外0.124(4倍眼半径)=#8202"鱼眼和身体脱节"复发。
-        // 远侧眼镜像到近侧对称位置(与近侧眼顶点重合: 同UV同相位零撕裂, R9f已验证
-        // 机制), 法线x同步翻转→与近侧眼完全一致(无背面z-fight)。
+        // 游向无关(任意yaw符号都正确)。远侧眼镜像到近侧对称位置(与近侧眼顶点重合:
+        // 同UV同相位零撕裂, R9f已验证机制), 法线x同步翻转→与近侧眼完全一致。
         // |ysaF|<0.05死区: 正面对称视角双眼均在轮廓边缘, 不剔除。
+        // (R17: 鱼回到原生屏幕坐标系, 本规则恢复生效)
         if(abs(ysaF) > 0.05 && muv.x > 5.5 && muv.x < 6.5 && ((rp.x > 0.0) == (ysaF > 0.0))){
             rp.x = -rp.x;
             rn.x = -rn.x;
@@ -1354,6 +1411,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // 向相机(+Z)推0.010: 屏幕XY完全不变(persp项0.15%可忽略), 任何yaw/俯仰都无
     // 轮廓凸起, 深度差0.0044+0.010=0.0144>0.011恒胜体表。实证0.0088量级即可稳定
     // 赢z-test(k=1.4渲染实锤眼球压体表之上)。
+    // R17还原: 原生系鱼朝相机=+z(camPitch旋转后), 眼偏置回rp.z
     if(type==6u && muv.x > 5.5 && muv.x < 6.5) rp.z += 0.010;
     // R9n99m15: 全变换后rp dump (鲨变体3实例0, 全部展开顶点) — 渲染管线真值
     // m15c自诊断: [5903]=(texIdx,type,777标记) 判定到达/条件分量; [5902]=meshVerts原始d0
@@ -1442,6 +1500,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float perspStr = clamp(uRippleB.x, 0.0, 1.0) * 1.5;   // 水波透视0~1 → 原vfxE量程0~1.5
             if(perspStr > 0.01){
                 // 水面线=发射器中心y (viewParams.z); 深度∝水面以下距离
+                // (R17原生: pos.y=屏幕y与viewParams.z同轴)
                 float waterYc = emitters[emIdP].viewParams.z;
                 float ryS = max(abs(emitters[emIdP].sizeDir.y), 60.0);
                 float depthFrac = clamp((waterYc - pos.y) / max(ryS * 1.1, 80.0), 0.0, 1.0);
@@ -1530,6 +1589,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // mode4高度场梯度分支(与ps_render背景完全同源, 仅mode4固定位置水面鱼)
         if(false){}
         // 世界空间顶点: 粒子位置 + mesh偏移 * size
+        // (R17: 鱼原生屏幕坐标 pos.xy=屏幕/z=纵深, 与其他类型同一投影路径)
         vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
                              pos.y + rpHalo.y * size * screenScale,
                              pos.z + rpHalo.z * size * screenScale);
@@ -1577,29 +1637,35 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float hX0 = texture(uRippleHF, clamp(hfC - dUx, clRf, clRf)).r;
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
-                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // R9n99m3: 0.5→1.4 视线向坡度下坡偏折(风主#8259实际场景可见级扭曲)
-                        // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
-                        // → 三角形互相穿插撕裂; R9n99m3: 0.012→0.035=肉眼可见扭曲量级)
-                        float offLen = length(offset);
-                        // R10h(A5风主"完全看不出扭曲变形"): 封顶放宽0.014→0.030
-                        // (1080p≈32px连续形变=清晰可见; 保空间连续防撕裂)
-                        if(offLen > 0.030) offset *= 0.030 / offLen;
+                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // 视线向坡度下坡偏折
+                        // R12(A3): 删per-vertex风噪windRippleOffset(全频毛细波顶点欠采样混叠)
+                        // R14(风主"完全看不出扭曲变形"根治): ①修复R12e双乘pert bug —
+                        //   旧offset封顶0.0012/0.002后再×pert(生产0.03)→实际位移仅
+                        //   0.06-0.23px=完全不可见(R12e注释"0.002×3840≈7px"漏算pert因子);
+                        // ②接入风浪涌浪低通版windSwellOffset(背景ps_render同源: 满风
+                        //   slope~0.87, 与背景50px扭曲同级) — 平静sim(无雨滴/鼠标扰动)时
+                        //   鱼折射不再≡0, 与背景波光粼粼同步
+                        // R15(风主"折射方向和水波完全不同方向"根治): windRipple语义域=
+                        // 图片UV(+v=下, dx11ripples同源), hfUV=GL域(+y=上) → 喂函数前
+                        // y翻转, 输出offset.y再翻回 — 否则波纹方向上下镜像(与背景水波
+                        // 传播方向相反实锤)
+                        vec3 swellRf = windSwellOffset(vec2(hfUV.x, 1.0 - hfUV.y),
+                                                       vec3(uRippleC.xy, uRippleC.z), uRippleD);
+                        offset += vec2(swellRf.x, -swellRf.y);
+                        // 统一×pert(折射幅度滑条控制强度, 与背景iuv2=iuv+off×pert同语义)
+                        offset *= uRippleB.y;
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
                         offset *= max(1.0 - pRf * hfUV.y, 0.1);
-                        // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
-                        offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
+                        // R14封顶0.0035最终UV≈7px@1080p/13px@4K (R12b/e实践验证的安全量级;
+                        // 旧0.03@4K=同心弧阶梯撕裂, 0.0035=轮廓平滑弯扭上限; 图案级扭曲
+                        // 全权由FS per-pixel承担 — 无撕裂风险)
                         float offTot = length(offset);
-                        // (R10h: 旧总封顶0.019行已由上方0.045替代)
-                        // R10h: 总封顶0.019→0.045 (1080p≈48px=清晰可见扭曲)
-                        if(offTot > 0.045) offset *= 0.045 / offTot;
+                        if(offTot > 0.0035) offset *= 0.0035 / offTot;
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
-                        // R9n99m10: 0.30保底+1.5系数撤销(乱麻根因=位移过大撕裂; 风力驱动保留
-                        // 满风力×2.6, 封顶0.019红线内空间连续=形变可见且不撕)
-                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.8;
-                        screenPos -= offset * uRippleB.y * uScreenSize * windBoost;
+                        screenPos -= offset * uScreenSize;
                     }
                 }
             }

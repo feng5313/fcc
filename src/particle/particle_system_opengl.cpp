@@ -1034,10 +1034,12 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         const int effMaxP = std::max(em.maxParticles, 1);
 
         EmitterGPUData g = {};
+        // R17(风主#8311"坐标系完全错误,参照昆虫重写"): 撤销R16鱼y↔z交换 —
+        // 鱼与昆虫/渲染同原生语义 pos.xy=屏幕/z=纵深, 全链无特殊轴
         g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
-        g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
-        g.sizeDir[3] = em.colorAlpha; // alpha浼犻€掑埌Emit CS鐨剆izeDir.w
+        g.posShape[3] = (float)em.shape;
+        g.sizeDir[3] = em.colorAlpha; // alpha浼犻€佸埌Emit CS鐨剆izeDir.w
         g.velParams[0] = (float)effMaxP; // 每发射器活跃上限 (Emit CS)
         g.typeParams[0] = (float)em.type;
 // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种..)
@@ -3878,6 +3880,82 @@ int ParticleSystem::readAliveParticlePositions(std::vector<float>& out, int maxN
         }
     }
     return (int)out.size() / 3;
+}
+
+// #1699R12 A2游动行为验收: pos+vel+yaw 快照 (槽索引顺序, 同窗内无死亡=配对稳定)
+int ParticleSystem::readAliveParticleStates(std::vector<float>& out, int maxN) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    int cnt = maxParticles_;
+    int bytes = cnt * 24 * (int)sizeof(float);
+    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(buf.data(), ptr, bytes);
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    for (int i = 0; i < cnt && (int)out.size() / 7 < maxN; i++) {
+        if (buf[(size_t)i * 24 + 7] > 0.0f) {
+            out.push_back(buf[(size_t)i * 24 + 0]);   // px
+            out.push_back(buf[(size_t)i * 24 + 1]);   // py
+            out.push_back(buf[(size_t)i * 24 + 2]);   // pz
+            out.push_back(buf[(size_t)i * 24 + 4]);   // vx
+            out.push_back(buf[(size_t)i * 24 + 5]);   // vy
+            out.push_back(buf[(size_t)i * 24 + 6]);   // vz
+            out.push_back(buf[(size_t)i * 24 + 15]);  // yaw (angVel.w)
+        }
+    }
+    return (int)out.size() / 7;
+}
+
+// #1699R16 鱼轨迹诊断(#8308): 带SSBO槽索引的活粒子状态回读 (每粒子8 floats)
+// (slot,px,py,pz,vx,vy,vz,yaw); maxSlots>0时只扫描前maxSlots个槽(高频每帧调用省带宽)
+int ParticleSystem::readAliveParticleStatesSlot(std::vector<float>& out, int maxN,
+                                                int maxSlots) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    int cnt = maxParticles_;
+    if (maxSlots > 0 && maxSlots < cnt) cnt = maxSlots;
+    int bytes = cnt * 24 * (int)sizeof(float);
+    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(buf.data(), ptr, bytes);
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    for (int i = 0; i < cnt && (int)out.size() / 8 < maxN; i++) {
+        if (buf[(size_t)i * 24 + 7] > 0.0f) {
+            out.push_back((float)i);             // SSBO槽索引(出生→销毁全程配对)
+            out.push_back(buf[(size_t)i * 24 + 0]);
+            out.push_back(buf[(size_t)i * 24 + 1]);
+            out.push_back(buf[(size_t)i * 24 + 2]);
+            out.push_back(buf[(size_t)i * 24 + 4]);
+            out.push_back(buf[(size_t)i * 24 + 5]);
+            out.push_back(buf[(size_t)i * 24 + 6]);
+            out.push_back(buf[(size_t)i * 24 + 15]);
+        }
+    }
+    return (int)out.size() / 8;
 }
 
 bool ParticleSystem::hasExternalWindConsumers() const {

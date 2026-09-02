@@ -5243,16 +5243,23 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // 1.5/s→1条完整锦鲤俯视+折射形变, diff覆盖面积仍>0.4%判据
       // R9n99m6: 1.5→15 (泊松诊断: 期望1.1条→P(0条)≈33%波动=on帧随机没鱼实锤,
       //          10条确定性有鱼; diff判据只看像素差异与形态无关)
-      ec.emitRate = 15.0f;
-      ec.maxParticles = 12;
+      // R12e: testFlags 0x400=单鱼形态验收 (emitRate 1.5+maxP=2, 45帧期望0.9条
+      //  +0x100同帧注入确定性3drops波场) — 多鱼叠加图不可做形态目检, 单鱼图
+      //  auto_test_fish_refract_single.png 供多模态验收折射扭曲形态
+      if (testFlags_ & 0x400) { ec.emitRate = 1.5f; ec.maxParticles = 2; }
+      else { ec.emitRate = 15.0f; ec.maxParticles = 12; }
     }
     g_particleSystem->addEmitter(ec);
     if (type == 6 && (testFlags_ & 0x100) != 0) {
       // #1699R6h9: 折射验收波场由 rippleStepSim(testOn) 注入 (GL自有水波sim:
       // 边沿一次性3 drops+12 updateSim), 不再合成CPU高度场快照。
       // perturbance=0.12 与老合成链路同值 (diff可测量级); 透视0.8同旧vfxE。
-      g_particleSystem->setRippleWindParams(0.8f, 0.12f, 0.0f, 0.0f, 0.0f,
-                                            0.0f, 0.0f, 0.0f, 0.0f);
+      // R14: testFlags 0x800=风浪折射通道验收 — 满风windAmp=0.9+固定归一风向
+      // (0.868,0.496)+固定windPhase=37, 与0x100(windAmp=0)唯一差异=风生微波;
+      // sim drops注入两用例完全相同 → diff(wind,calm)=风浪贡献的纯净测量
+      float wAmpT = ((testFlags_ & 0x800) != 0) ? 0.9f : 0.0f;
+      g_particleSystem->setRippleWindParams(0.8f, 0.12f, 0.868f, 0.496f, wAmpT,
+                                            1.2f, 37.0f, 0.5f, 0.0f);
     }
 
     // 设置环境: 无风、大边界, 确保粒子不飞出画面
