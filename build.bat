@@ -164,21 +164,15 @@ if errorlevel 1 (
 )
 copy ..\res\fcc.ico .\ >nul 2>&1
 
-rem Determine if reconfigure is needed: not configured / build type or installer
-rem flag mismatch with cache. install mode no longer unconditionally forces
-rem reconfigure (avoids rebuilding 3rd-party libs on every install); reconfigure
-rem happens only when cached FCC_BUILD_INSTALLER differs from this request.
+rem Determine if reconfigure is needed: not configured / build type mismatch
+rem with cache (#8301: installer is NO LONGER a configure flag - the installer
+rem target is always defined in CMakeLists.txt, so switching between build and
+rem install never triggers a full reconfigure / libwebp SIMD re-detection;
+rem packing happens via "cmake --build . --target installer" only).
 set "NEED_CONFIGURE=0"
 if not exist CMakeCache.txt set "NEED_CONFIGURE=1"
 if exist CMakeCache.txt (
     findstr /c:"CMAKE_BUILD_TYPE:STRING=%BUILD_CONFIG%" CMakeCache.txt >nul 2>&1
-    if errorlevel 1 set "NEED_CONFIGURE=1"
-)
-if "%BUILD_INSTALLER%"=="1" (
-    findstr /c:"FCC_BUILD_INSTALLER:BOOL=ON" CMakeCache.txt >nul 2>&1
-    if errorlevel 1 set "NEED_CONFIGURE=1"
-) else (
-    findstr /c:"FCC_BUILD_INSTALLER:BOOL=OFF" CMakeCache.txt >nul 2>&1
     if errorlevel 1 set "NEED_CONFIGURE=1"
 )
 
@@ -191,18 +185,13 @@ if "%NEED_CONFIGURE%"=="1" (
     rem inside parenthesized blocks under chcp 65001 (byte-offset desync turns
     rem comment fragments into bogus "'xxx' is not recognized" commands).
     rem Explicit duplicate command lines instead of %GEN_ARGS% to stay simple.
-    if "%BUILD_INSTALLER%"=="1" (
-        if defined FCC_VS_GENERATOR (
-            cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
-        ) else (
-            cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
-        )
+    rem #8301: single configure command - installer flag removed, the installer
+    rem target is always defined (see CMakeLists.txt) and is packed via a
+    rem dedicated "cmake --build . --target installer" step below.
+    if defined FCC_VS_GENERATOR (
+        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
     ) else (
-        if defined FCC_VS_GENERATOR (
-            cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=OFF
-        ) else (
-            cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=OFF
-        )
+        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
     )
     if errorlevel 1 (
         echo CMAKE CONFIGURE FAILED

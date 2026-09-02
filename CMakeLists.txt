@@ -917,11 +917,13 @@ include(src/plugins/plugin_cmake.cmake)
 # 卸载器(src/fcc_uninstaller.cpp, ~100KB)仍独立构建: staging\uninstall.exe
 # 随 --installer 打包, 安装向导提取后注册控制面板卸载项。
 # ============================================================================
-option(FCC_BUILD_INSTALLER "Build standalone installer EXE" OFF)
-
-if(FCC_BUILD_INSTALLER)
-
-    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
+# Installer targets are ALWAYS defined (#8301): custom targets cost nothing
+# unless built, so there is no need to gate them behind a configure-time cache
+# flag. Gating via -DFCC_BUILD_INSTALLER=ON/OFF forced a FULL reconfigure
+# (incl. libwebp SIMD try_compile detection) on every build<->install switch
+# even though libwebp has zero dependency on installer mode. Packing now
+# happens only via: cmake --build . --target installer
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     set(FCC_VERSION_MAJOR ${CMAKE_MATCH_1})
     set(FCC_VERSION_MINOR ${CMAKE_MATCH_2})
     set(FCC_VERSION_BUILD ${CMAKE_MATCH_3})
@@ -1013,4 +1015,3 @@ if(FCC_BUILD_INSTALLER)
 
     message(STATUS "Installer target: cmake --build . --target installer → ${INSTALLER_FILE_NAME}")
 
-endif()
