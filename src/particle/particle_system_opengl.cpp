@@ -43,7 +43,11 @@ bool isWindEmitBoostType(ParticleType t) {
         || t == ParticleType::Dandelion || t == ParticleType::Paper
         || t == ParticleType::Spark;
 }
-// 低音冲击(6..32) 与 微风(1..16) 取较大值
+// #1755(风主#8298): 「最大粒子数」是硬上限 — 所有类型(含落叶/花瓣/蒲公英/纸片/
+// 火星五大加速类)活粒子数恒 ≤ em.maxParticles, 任何情况不得膨胀。
+// 旧#1726把微风/低音boost(×1..32)同时乘进每发射器配额/aliveLimit/csRange →
+// 音浪期间活粒子最高32倍于面板值(8→256)。现在boost只加速发射率(补员速度,
+// 且保留#1726b发射率<1严格不加速/流星不加速门控), 数量上限严格=参数值。
 float particleEmitBoost() {
     float bass = plugins().bassBurstEmitMult();
     float breeze = getBreezeEmitMult();
@@ -54,14 +58,6 @@ static uint32_t s_emitRng = 0x9E3779B9u;
 float s_emitRand01() {
     s_emitRng ^= s_emitRng << 13; s_emitRng ^= s_emitRng >> 17; s_emitRng ^= s_emitRng << 5;
     return (float)(s_emitRng >> 8) / 16777216.0f;
-}
-int boostedMaxParticles(const EmitterConfig& em, float boost, int poolCap) {
-    if (boost <= 1.001f || !isWindEmitBoostType(em.type))
-        return std::max(em.maxParticles, 1);
-    int n = (int)(em.maxParticles * boost + 0.5f);
-    if (n < 1) n = 1;
-    if (n > poolCap) n = poolCap;
-    return n;
 }
 float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
     float wf = 0.2f;
@@ -1030,12 +1026,12 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         // #1726b: 微风/低音发射加速仅在发射率≥1时生效 —
         //   发射率<1时实际发射率必须严格=参数值 (风主指示: 所有粒子 0.1/s=平均10秒1颗);
         //   流星=罕见天象, 任何情况都不加速
+        // #1755(风主#8298): typeBoost只加速发射率(见下方emitExpected), 不再膨胀配额 —
+        //   effMaxP恒=maxParticles, Emit CS配额/aliveLimit/csRange全部严格
         const float typeBoost =
             (emitBoosting && isWindEmitBoostType(em.type) && !meteorEmit && em.emitRate >= 1.0f)
                 ? emitBoost : 1.0f;
-        const int effMaxP = (typeBoost > 1.001f)
-            ? boostedMaxParticles(em, emitBoost, maxParticles_)
-            : std::max(em.maxParticles, 1);
+        const int effMaxP = std::max(em.maxParticles, 1);
 
         EmitterGPUData g = {};
         g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
@@ -1318,14 +1314,10 @@ envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换�
     // 烟花不再需要满池 (旧"有烟花必须满池1M"导致昆虫mesh满实例化→GPU饱和2fps)
     int totalEmit = stats_.emitAccumulator;
     int emCap = 0;
-    const float emitBoostCs = particleEmitBoost();
-    const bool emitBoostingCs = emitBoostCs > 1.001f;
+    // #1755(风主#8298): 窗口上界也严格按maxParticles累加, 不随boost膨胀
     for (const auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
-        if (emitBoostingCs)
-            emCap += boostedMaxParticles(em, emitBoostCs, maxParticles_);
-        else
-            emCap += std::max(em.maxParticles, 0);
+        emCap += std::max(em.maxParticles, 0);
     }
     int alive = std::max(stats_.activeParticles, 0);
     // 窗口单调不减 (csRangeFloor_): 防止 alive 读数回退时窗外活粒子漏扫描; killAll 重置
@@ -1567,15 +1559,11 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             emitUBO.maxParticles = (uint32_t)maxParticles_;
             // aliveLimit: 鎵€鏈夊彂灏勫櫒maxParticles鐨勬€诲拰(闄愬埗娲昏穬绮掑瓙鎬绘暟)
 // 每个发射器的maxParticles表示"该发射器期望的粒子数", 多发射器场景总限制=各发射器之和
+// #1755(风主#8298): 严格=各发射器maxParticles之和, 低音/微风boost不再膨胀总限
             uint32_t aliveLimit = 0;
-            const float emitBoostAlive = particleEmitBoost();
-            const bool emitBoostingAlive = emitBoostAlive > 1.001f;
             for (auto& em : emitters_) {
                 if (em.type >= ParticleType::Count) continue;
-                if (emitBoostingAlive)
-                    aliveLimit += (uint32_t)boostedMaxParticles(em, emitBoostAlive, maxParticles_);
-                else
-                    aliveLimit += (uint32_t)em.maxParticles;
+                aliveLimit += (uint32_t)std::max(em.maxParticles, 0);
             }
             emitUBO.aliveLimit = aliveLimit;
 // 时间种子: 每帧使用不同的种子确保CPU发射的随机性

@@ -2191,6 +2191,56 @@ int main(int argc, char **argv) {
       ps->killAllParticles();
       cliPrint(_("[visual] 完成\n"));
     }
+    // #1755(风主#8298): 「最大粒子数」硬上限合规 — 落叶(0)/花瓣(1)/蒲公英(2)/
+    // 纸片(3)/火星(4)五大加速类: 低音满级(旧#1726把boost×6..32乘进配额)下,
+    // 活粒子数也必须恒 ≤ 面板「最大粒子数」。驱动 setBassBurstDrive(1,3600)
+    // 模拟满级低音(emitMult=32), maxParticles=8 + 高发射率, 每30帧
+    // debugScanTypeCounts 全池回读断言 count<=8。回归护栏: 旧代码此用例≈256 FAIL。
+    if (ok && particles::g_particleSystem) {
+      auto ps = particles::g_particleSystem;
+      plugins().setBassBurstDrive(1.0f, 3600.0f); // 低音t=1 → emitMult=32 (旧版配额×32)
+      const int boostTypes[] = {0, 1, 2, 3, 4};
+      const int kCap = 8;
+      int maxpFails = 0;
+      for (int tp : boostTypes) {
+        ps->clearEmitters();
+        ps->killAllParticles();
+        particles::EmitterConfig e;
+        e.type = (particles::ParticleType)tp;
+        e.emitRate = 60.0f;             // 高发射率: boost满级时最快冲击上限
+        e.maxParticles = kCap;
+        e.posX = 0; e.posY = 0; e.posZ = 0;
+        e.sizeX = 800; e.sizeY = 400; e.sizeZ = 50;
+        e.colorAlpha = 1.0f;
+        e.textureIndex = -1;
+        e.massOverride = 0.0f;          // 悬浮: 排除坠地出画死亡干扰
+        e.lifeOverride = 30.0f;         // 长寿命: 2.5s窗口内不自然死亡(计数恒定)
+        int id = ps->addEmitter(e);
+        auto& env = ps->getEnvironment();
+        env.boundMinX = -8000; env.boundMaxX = 8000;
+        env.boundMinY = -8000; env.boundMaxY = 8000;
+        env.boundMinZ = -800; env.boundMaxZ = 800;
+        env.groundY = -4000;
+        for (int f = 1; f <= 150; f++) {
+          ps->update(1.0f / 60.0f);
+          if (f % 30 == 0) {
+            int counts[17] = {}; float ft4[8];
+            ps->debugScanTypeCounts(counts, ft4);
+            bool pass = counts[tp] <= kCap;
+            if (!pass) maxpFails++;
+            cliPrint("[maxp] t=%d f=%3d alive=%2d cap=%d %s\n",
+                     tp, f, counts[tp], kCap, pass ? "PASS" : "FAIL");
+          }
+        }
+        if (id >= 0) ps->removeEmitter(id);
+      }
+      plugins().setBassBurstDrive(0.0f, 0.0f);
+      ps->clearEmitters();
+      ps->killAllParticles();
+      cliPrint("[maxp] %s (fails=%d)\n", maxpFails == 0 ? "PASS" : "FAIL",
+               maxpFails);
+      if (maxpFails > 0) ok = false;
+    }
     if (particles::g_particleUI) {
       particles::g_particleUI->shutdown();
       delete particles::g_particleUI;
