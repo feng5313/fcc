@@ -1094,14 +1094,18 @@ void main(){
                 float wP = 0.19 + fract(flockSeed * 0.11) * 0.04;
                 float thP = time * wP + flockSeed * 1.7;
                 float RxP = boundsExtentB.x * 0.78;
+                // R4: z半轴必须绑Ez — v2曾用RxP·0.82(绑Ex), 宽屏Ex_B≫Ez_B时
+                // 锚z最大0.64·Ex+0.2·Ez+gas≈776≫oob线500 → 整群周期性z越界即杀
+                // (=风主"鸟群来不及聚集就消失/寿命修复毫无改善"真根因; R1锚z本就绑Ez)
+                float RzP = boundsExtentB.z * 0.66;
                 anchor = boundsCenterB + vec3(cos(thP) * RxP,
                                               sin(time * wP * 0.5 + flockSeed * 1.3) * boundsExtentB.y * 0.30,
-                                              sin(thP) * RxP * 0.82)
-                        + vec3(0.0, 0.0, sin(time * wP * 0.37 + flockSeed * 3.7) * boundsExtentB.z * 0.20);
+                                              sin(thP) * RzP)
+                        + vec3(0.0, 0.0, sin(time * wP * 0.37 + flockSeed * 3.7) * boundsExtentB.z * 0.12);
                 anchorVel = vec3(-sin(thP) * RxP * wP,
                                  cos(time * wP * 0.5 + flockSeed * 1.3) * boundsExtentB.y * 0.30 * (wP * 0.5),
-                                 cos(thP) * RxP * 0.82 * wP
-                                 + cos(time * wP * 0.37 + flockSeed * 3.7) * boundsExtentB.z * 0.20 * (wP * 0.37));
+                                 cos(thP) * RzP * wP
+                                 + cos(time * wP * 0.37 + flockSeed * 3.7) * boundsExtentB.z * 0.12 * (wP * 0.37));
             } else if(bsv==6){
                 // 雀群: 密集体波浪行进 — 主椭圆xz恒速行进(R2v2同鸽群, 幅度略小) +
                 // 慢调制 + 同步波浪(慢化1.3rad/s)
@@ -1109,14 +1113,15 @@ void main(){
                 float wS = 0.20 + fract(flockSeed * 0.13) * 0.035;
                 float thS = time * wS + flockSeed;
                 float RxS = boundsExtentB.x * 0.70;
+                float RzS = boundsExtentB.z * 0.62;   // R4: z半轴绑Ez(防宽屏z越界oob即杀)
                 anchor = boundsCenterB + vec3(cos(thS) * RxS,
                                               sin(time * wS * 0.5 + flockSeed * 2.0) * boundsExtentB.y * 0.28,
-                                              sin(thS) * RxS * 0.82)
-                        + vec3(0.0, 0.0, sin(time * wS * 0.4 + flockSeed * 4.1) * boundsExtentB.z * 0.22);
+                                              sin(thS) * RzS)
+                        + vec3(0.0, 0.0, sin(time * wS * 0.4 + flockSeed * 4.1) * boundsExtentB.z * 0.12);
                 anchorVel = vec3(-sin(thS) * RxS * wS,
                                  cos(time * wS * 0.5 + flockSeed * 2.0) * boundsExtentB.y * 0.28 * (wS * 0.5),
-                                 cos(thS) * RxS * 0.82 * wS
-                                 + cos(time * wS * 0.4 + flockSeed * 4.1) * boundsExtentB.z * 0.22 * (wS * 0.4));
+                                 cos(thS) * RzS * wS
+                                 + cos(time * wS * 0.4 + flockSeed * 4.1) * boundsExtentB.z * 0.12 * (wS * 0.4));
             } else {
                 // 雁阵(bsv7): 人字/一字 — 锚点直线巡航 (周期折返) + 纵深慢摆
                 anchor = boundsCenterB + vec3(sin(gT * 6.2832) * boundsExtentB.x * 0.60,
