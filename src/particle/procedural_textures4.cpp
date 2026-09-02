@@ -1589,9 +1589,11 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 // =紫霉斑淤块根因[俯/侧视审计实锤]; 新40×30高频+窄阈0.70±0.10+暗化0.55
                 // =盐粒级清晰斑点) + 侧线粉光带
                 if (sp.spotK > 0.02f && variant == 2) {
-                    float spN = perlin.noise(u * 40.0f + 31.0f, vb * 30.0f + 7.0f) * 0.5f + 0.5f;
-                    float spotty = powf(xclamp((spN - 0.70f) / 0.10f), 1.2f) * xclamp(1.35f - vb * 1.1f);
-                    R *= (1.0f - spotty * 0.55f); G *= (1.0f - spotty * 0.55f); B *= (1.0f - spotty * 0.50f);
+                    // R10i: 阈0.70→0.63+暗化0.55→0.68+频率40×30→34×26(斑点更大更密更明显,
+                    // 特写渲染中旧参数斑点≈1px不可辨, 真鲑背部X斑清晰可数)
+                    float spN = perlin.noise(u * 34.0f + 31.0f, vb * 26.0f + 7.0f) * 0.5f + 0.5f;
+                    float spotty = powf(xclamp((spN - 0.63f) / 0.12f), 1.2f) * xclamp(1.35f - vb * 1.1f);
+                    R *= (1.0f - spotty * 0.68f); G *= (1.0f - spotty * 0.68f); B *= (1.0f - spotty * 0.60f);
                     float rose = xclamp(1.0f - fabsf(vb - 0.52f) * 5.5f) * xclamp(sinf(u * 3.14159f)) * 0.25f;
                     R = R * (1.0f - rose) + 0.86f * rose;
                     B = B * (1.0f - rose) + 0.68f * rose;
