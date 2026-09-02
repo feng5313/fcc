@@ -281,12 +281,14 @@ void main(){
             life = clamp(life, 0.3, 30.0);
             if (life >= 29.9) life = 100000.0;
             initLife = life;
-            // #1749R6(风主#8291): 横穿群出生即入群 — 落点=同群质心后方
-            // (新鸟尾随并入队, 根治孤雁掉队/入群前散飞; 群已全出图nF=0
-            // → 回退出生带=新群起航; 扫描限定同种texIdx+同发射器)
+            // #1749R7(风主): 出生点必须在逆风侧边缘带 — 禁"画面中部凭空出现"
+            // (旧R6出生入群=同群质心后方出生, 违反逆风侧进场语义, 已废)。
+            // 集结期补生: 队尾未深入才发射; 队尾深入>1.4×带宽(出生盒x) →
+            // 丢弃本帧(等上一群bbox出图清场后从边缘重新起航; 根治掉队孤雁,
+            // 追赶余量0.50×巡航下1.4×band内出生的鸟5s内可入队)。
             if (int(e.extraParams.x + 0.5) == 3 && variant >= 5u && variant <= 9u) {
                 float dirX3 = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
-                vec3 sumP = vec3(0.0);
+                float tailD = 1e9;
                 float nF = 0.0;
                 int spanF = int(uPhysRange);
                 spanF = clamp(spanF, 512, 4096);
@@ -296,13 +298,12 @@ void main(){
                     if (uint(q.typeColor.x) != 5u) continue;             // 飞鸟
                     if (abs(q.typeColor.y - texIdx) > 0.5) continue;     // 同种(同texIdx)
                     if (int(q.extra.y + 0.5) != em) continue;            // 同发射器
-                    sumP += q.posSize.xyz;
+                    tailD = min(tailD, (q.posSize.x - pos.x) * dirX3);
                     nF += 1.0;
                 }
-                if (nF >= 1.0) {
-                    pos = sumP / nF + vec3(-dirX3 * (60.0 + rnd() * 90.0),
-                                           (rnd() - 0.5) * 60.0,
-                                           (rnd() - 0.5) * 140.0);
+                if (nF >= 1.0 && tailD > e.sizeDir.x * 1.4) {
+                    life = 0.0;      // 丢弃本帧发射 (死粒子下帧复用, 配额由回收归还)
+                    initLife = 0.0;
                 }
             }
             break;

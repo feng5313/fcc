@@ -1346,11 +1346,12 @@ void main(){
                 // v2椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
                 // #1749R6 mode3: 前沿鸟=纯航速 — 若走toT×1.6会被巨量toT饱和推到
                 // cap, 与跟随者同顶速→相对速率为0, 槽位误差永不收敛(仿真实锤)。
-                // 跟随者cap 1.30×=横穿追赶余量(0.30×巡航≈33px/s, 新鸟入队/变形)。
+                // 跟随者cap 1.60×=横穿追赶余量(0.60×巡航≈67px/s, R7: 边缘带
+                // 出生的新鸟5s内入队; 队形稳态误差仍≈0)。
                 bool m3FlockB = (emitModeB==3);
                 vec3 velDesB = (m3FlockB && iAmFrontB) ? anchorVelB
                              : anchorVelB + toTargetB * 1.6;
-                float capB = maxSpdB * (m3FlockB ? 1.30 : 1.12);
+                float capB = maxSpdB * (m3FlockB ? 1.60 : 1.12);
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
                 accel += (velDesB - vel) * alignKB;
@@ -1415,9 +1416,9 @@ void main(){
         // 速度上限 (散开冲量临时×2) + #1749 巡航速度下限 (活鸟不停滞)
         {
             float scatterBoostB = clamp(uMouse.w * 2.0, 0.0, 1.0);
-            // #1749R6: mode3群末级钳放宽1.30× — 旧1.0×截断seek追赶余量
+            // #1749R6/R7: mode3群末级钳放宽1.60× — 旧1.0×截断seek追赶余量
             // (前沿与跟随者同速→相对速率0, 槽位误差永不收敛)
-            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.30 : 1.0)
+            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.60 : 1.0)
                                            + scatterBoostB);
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
@@ -3214,7 +3215,8 @@ void main(){
             oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
         }
     }
-    // 飞鸟逆风侧: 出图片即销毁 (比屏幕+margin更紧, 且不回头)
+    // 飞鸟逆风侧: bbox完全出图片才销毁 (#1749R7风主: 中心点出图即杀=鸟被
+    // 提前裁掉半身; r=粒子尺寸半径, 整个包围盒离开图片才回收, 不回头)
     if(type==5u){
         int emIdOob = int(p.extra.y);
         int emModeOob = 0;
@@ -3223,7 +3225,9 @@ void main(){
         if(emModeOob==3){
             float halfW = uCollision.w * 0.5;
             float halfH = uCollision2.x * 0.5;
-            oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
+            float rB = abs(p.posSize.w);
+            oob = (pos.x - rB > halfW || pos.x + rB < -halfW ||
+                   pos.y - rB > halfH || pos.y + rB < -halfH);
         }
         // #1696: 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
         // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)
