@@ -2343,7 +2343,7 @@ void ParticleUI::renderUI() {
                        -1.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s",
-                              _(u8"正值吸引(鸟群绕鼠标盘旋), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
+                              _(u8"正值吸引(鸟群绕鼠标盘旋), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
           mouseAttract_ = vfxC_;
           pSliderFloat(TI(u8"飞行速度", "##birdflyspd").c_str(), &vfxF_,
@@ -2368,7 +2368,7 @@ void ParticleUI::renderUI() {
                        -1.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s",
-                              _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
+                              _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
           mouseAttract_ = vfxC_;
           // #1674: 飞行速度倍率 — 1=各模型原生速度, 0=悬停, 最大3倍
@@ -2541,7 +2541,7 @@ void ParticleUI::renderUI() {
                          -1.0f, 1.0f, "%.3f");
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s",
-                                _(u8"正值吸引(鱼群绕鼠标游聚), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
+                                _(u8"正值吸引(鱼群绕鼠标游聚), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
             vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
             mouseAttract_ = vfxC_;
             // 尾摆幅度 (vfxB, 自旧vfxC迁入 — VS sway消费; 0=定帧 glideFish)

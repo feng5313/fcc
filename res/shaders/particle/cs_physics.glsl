@@ -535,6 +535,7 @@ void main(){
 
     // --- 3.5 昆虫/飞鸟鼠标交互力 ---
     // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
+    // #8296(风主): 负值驱散距离过大 — 驱散影响半径×0.33 (吸引不变)
     // 昆虫/飞鸟是活体自行飞行, 鼠标交互力与质量无关
     // #1667: uMouse.z 改为「归一化激活度」(符号=当前操作极性, 幅度=动态调制: cooldown/长按渐变);
     //        实际attract = 激活度 × 本发射器|vfxC| → 多昆虫发射器各自强度, 不再互串。
@@ -580,8 +581,9 @@ void main(){
         float dist = length(toMouse);
 
         // 影响半径: |attract| × 图片宽度/2
+        // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
         float imgW = uBoundsMax.x - uBoundsMin.x;
-        float influenceR = abs(attract) * imgW * 0.5;
+        float influenceR = abs(attract) * imgW * 0.5 * ((attract < 0.0) ? 0.33 : 1.0);
 
         if(dist > 1.0 && abs(attract) > 0.001 && dist < influenceR){
             vec2 dir = toMouse / dist;  // 指向鼠标的单位向量
