@@ -659,7 +659,11 @@ void main(){
     float phaseW = 0.0;
     if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
     if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
-    p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
+    // #1762: 鱼出生尾摆相位均匀随机[0,2π) — 否则全群extra.w=0同相位起步
+    // =齐刷刷同步摆尾(木偶兵方阵观感); CS swimPhase累加器从此值连续积分
+    // (extra.w槽位按type与splash/ripple互斥复用)
+    if(pt==6u) phaseW = 6.2831853 * rnd();
+    p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位/鱼swimPhase
     // #1699R6h9e(风主#8151"还是会游到水面以外")R17原生屏幕坐标重写: 出生限制
     // 扩展到全部发射模式。水面鱼(锚点在水面范围)+线框mask激活时: 出生点必须在
     // 水内(mask>0.5, 采样=屏幕pos.xy与mask图/渲染同源), 出界→模式相关重投≤6次,

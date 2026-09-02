@@ -1857,35 +1857,41 @@ ParticleMesh generateFishMesh(int variant) {
             pushTri(a, d, b);
         }
 
-    // ═══ 通用鳍面: nCol列×3行(根行sink锚定体表面) 弦向v 0根→1尖 ═══
-    // R9n99i3: yFull=true时中带y用几何中点(胸鳍叶宽=叶尖弧一半; 旧0.6系数把
-    //          中带pinch向根=弯刀宽/长仅13%真宽吻45-55%实锤15:12图)
-    auto finGrid = [&](int nCol, float uTag0, float uTag1,
-                       const std::vector<V3>& roots, const std::vector<V3>& tips,
-                       float midBlend, bool yFull = false) {
+    // ═══ #1762 鳍膜生成器 finMembrane (#8317重写): 5行弦向膜 + camber鼓弧 + 后缘弯 ═══
+    //   每列: root(体表锚点) → tip(鳍缘); 弦向c∈{0,.25,.5,.75,1}:
+    //   P(c) = R + (T-R)·c + n·sin(πc)·camberAmp + y·c²·trailCurl
+    //   camber=垂直鳍面横向鼓弧(打破平面纸片, 光影随弧流动); trailCurl=鳍缘尾向
+    //   渐弯(后缘扫掠曲率); u编码=tag+根站t(解剖连续) — FS按ufrac=t直接采样身体带
+    //   贴图 → 鳍与身体同一pixel shader同一贴图(#8315); v=弦向0根→1缘
+    auto finMembrane = [&](int nCol, float uTag,
+                           const std::vector<V3>& roots, const std::vector<V3>& tips,
+                           const std::vector<float>& tRoot,
+                           float camberAmp, float trailCurl) {
         const uint16_t base = (uint16_t)m.vertices.size();
-        float yk = yFull ? 1.0f : 0.6f;
+        const int NRM = 5;
         for (int i = 0; i < nCol; i++) {
-            float fc = (nCol > 1) ? (float)i / (float)(nCol - 1) : 0.0f;
-            V3 R = roots[i];
-            V3 T = tips[i];
-            V3 Mv{ R.x * (1.0f - midBlend) + T.x * midBlend,
-                   R.y * (1.0f - midBlend * yk) + T.y * midBlend * yk,
-                   R.z * (1.0f - midBlend) + T.z * midBlend };
-            float vs[3] = { 0.0f, 0.55f, 1.0f };
-            V3 rows[3] = { R, Mv, T };
-            float uu = uTag0 + (uTag1 - uTag0) * fc;
-            for (int r = 0; r < 3; r++)
-                m.vertices.push_back({rows[r].x, rows[r].y, rows[r].z, uu, vs[r], 0.f, 0.f, 0.f});
+            V3 R = roots[i], T = tips[i];
+            float dx = T.x - R.x, dy = T.y - R.y, dz = T.z - R.z;
+            // 横向法向(垂直于弦且水平): n=(dz,0,-dx)/|n| — 竖鳍→±x侧向, 平展鳍→混合
+            float nx = dz, nz = -dx;
+            float nl = sqrtf(nx * nx + nz * nz);
+            if (nl < 1e-5f) { nx = 1.0f; nz = 0.0f; } else { nx /= nl; nz /= nl; }
+            float uu = uTag + tRoot[i];
+            for (int r = 0; r < NRM; r++) {
+                float c = (float)r / (float)(NRM - 1);
+                float camb = sinf((float)PI * c) * camberAmp;
+                V3 P{ R.x + dx * c + nx * camb,
+                      R.y + dy * c + c * c * trailCurl,
+                      R.z + dz * c + nz * camb };
+                m.vertices.push_back({P.x, P.y, P.z, uu, c, 0.f, 0.f, 0.f});
+            }
         }
         for (int i = 0; i < nCol - 1; i++)
-            for (int r = 0; r < 2; r++) {
-                uint16_t a = base + i * 3 + r;
-                uint16_t b = base + (i + 1) * 3 + r;
-                uint16_t c = a + 1;
-                uint16_t d = b + 1;
-                pushTri(a, b, d);
-                pushTri(a, d, c);
+            for (int r = 0; r < NRM - 1; r++) {
+                uint16_t a = base + i * NRM + r;
+                uint16_t b = base + (i + 1) * NRM + r;
+                pushTri(a, b, b + 1);
+                pushTri(a, b + 1, a + 1);
             }
     };
 
@@ -2034,9 +2040,10 @@ ParticleMesh generateFishMesh(int variant) {
         }
     }
 
-    // ═══ 3. 背鳍: 13列×3行(R9n69w: 7→13列加密, 圆滑顶点在列间可表达) 根行背中线深锚定 ═══
+    // ═══ 3. 背鳍: 13列鳍膜 (#8317删除重写: finMembrane 5行弦向膜+camber鼓弧+后缘弯) ═══
     {
         std::vector<V3> roots(13), tips(13);
+        std::vector<float> tR(13);
         // R9n69v: 海豚/群背鳍=前缘近直线微凸(LE)∩后缘深凹(TE)取小交汇 — min(le,te)
         // 自动产生圆滑顶点(直角帆根治); 真宽吻海豚前缘≈55°直线冲+顶部圆转折+后缘深凹
         const float pk = (F.tMode == 1 && (variant == 5 || variant == 9)) ? 0.38f : 0.30f;
@@ -2046,19 +2053,17 @@ ParticleMesh generateFishMesh(int variant) {
         const bool roundDorsal = (variant == 6 || variant == 1);
         for (int i = 0; i < 13; i++) {
             float fc = (float)i / 12.0f;
-            // R9n102c: 根行sink 0.85→0.0 贴体表面 — 顶面朝上被仰视软件背面剔除时,
-            // 体内任何深度的鳍片都透过"被剔除"的背部顶面显形=灰色矩形板伪影
-            // (0.85→0.45板高减半仍残留, 根=θ0体表中线与体表相交=零体内几何根治,
-            //  且根在轮廓线上=鳍基白隙不可能出现)
+            // R9n102c: 根行sink 0贴体表面 — 根=θ0体表中线与体表相交=零体内几何,
+            // 且根在轮廓线上=鳍基白隙不可能出现
             roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.0f);
+            tR[i] = F.dT0 + (F.dT1 - F.dT0) * fc;      // #8317: u=1+体站t解剖连续
             float triH;
             if (variant == 5 || variant == 9) {
                 float le = powf(clampf(fc / pk, 0.0f, 1.0f), lePow);                            // 前缘近直线微凸
                 float te = powf(clampf(1.0f - (fc - pk) / (1.0f - pk), 0.0f, 1.0f), tePow);     // 后缘深凹
                 triH = std::min(le, te);                                                        // 交汇=圆滑顶点
             } else if (variant == 1 || roundDorsal) {
-                // R9n100m3/m24: 锦鲤/鲸背鳍=光滑圆拱(旧三角profile在低dH下=矩形纸板观感根因);
-                // sin拱无平顶+后缘渐落=真锦鲤小圆背鳍/真蓝鲸小圆钩
+                // R9n100m3/m24: 锦鲤/鲸背鳍=光滑圆拱(旧三角profile在低dH下=矩形纸板观感根因)
                 triH = sinf(fc * PI);
             } else {
                 triH = (fc < pk) ? (fc / pk) : clampf(1.0f - (fc - pk) / (1.0f - pk), 0.0f, 1.0f);
@@ -2066,52 +2071,61 @@ ParticleMesh generateFishMesh(int variant) {
             }
             float t = F.dT0 + (F.dT1 - F.dT0) * fc
                     + F.dSwp * (0.55f + 0.45f * triH)
-                            * ((variant == 1) ? 0.3f : 1.0f);   // R9n102c: 锦鲤扫掠×0.3 — 尖行骑扫掠背面=片桥大帆基线(dbg26 dH=0仍34px红块实锤), 真锦鲤小圆鳍贴背
+                            * ((variant == 1) ? 0.3f : 1.0f);   // R9n102c: 锦鲤扫掠×0.3 — 真锦鲤小圆鳍贴背
             V3 R = bodyPt(t, 0.0f, 0.0f);
             float hh = F.dH * len * triH;
             tips[i].x = R.x; tips[i].y = R.y; tips[i].z = R.z + hh;
         }
-        finGrid(13, 1.02f, 1.98f, roots, tips, 0.25f);   // R9n69w: 13列加密
+        // #8317: 鼓弧0.045len=光影随弧流动(平面纸片根治); 后缘弯=扫掠曲率(鳍缘尾向渐弯)
+        finMembrane(13, 1.0f, roots, tips, tR, 0.045f * len, F.dSwp * len * 1.3f);
     }
     // 二背/脂鳍 (d2H=0时退化零面积 — 全变体恒等拓扑约束)
+    //   #8317: finMembrane膜重写, u=1+体站t(与主背鳍同band, FS统一采样)
     {
-        std::vector<V3> roots(4), tips(4);
-        for (int i = 0; i < 4; i++) {
-            float fc = (float)i / 3.0f;
+        std::vector<V3> roots(5), tips(5);
+        std::vector<float> tR(5);
+        for (int i = 0; i < 5; i++) {
+            float fc = (float)i / 4.0f;
             roots[i] = bodyPt(F.d2T0 + (F.d2T1 - F.d2T0) * fc, 0.0f, 0.30f);
+            tR[i] = F.d2T0 + (F.d2T1 - F.d2T0) * fc;
             float t = F.d2T0 + (F.d2T1 - F.d2T0) * fc + 0.012f;
             V3 R = bodyPt(t, 0.0f, 0.0f);
             tips[i].x = R.x; tips[i].y = R.y;
             tips[i].z = R.z + (F.d2H > 0.001f ? F.d2H * len * (0.5f + 0.5f * sinf(fc * PI)) : 0.0f);
             if (F.d2H <= 0.001f) tips[i] = roots[i];   // 退化=零面积
         }
-        finGrid(4, 3.02f, 3.30f, roots, tips, 0.45f);
+        finMembrane(5, 1.0f, roots, tips, tR, 0.03f * len, 0.0f);
     }
-    // 臀鳍 (同恒等约束)
+    // 臀鳍 (同恒等约束) — #8317: finMembrane膜重写, u=3+体站t(与腹鳍同band)
     {
-        std::vector<V3> roots(4), tips(4);
-        for (int i = 0; i < 4; i++) {
-            float fc = (float)i / 3.0f;
+        std::vector<V3> roots(5), tips(5);
+        std::vector<float> tR(5);
+        for (int i = 0; i < 5; i++) {
+            float fc = (float)i / 4.0f;
             roots[i] = bodyPt(F.aT0 + (F.aT1 - F.aT0) * fc, PI, 0.30f);
+            tR[i] = F.aT0 + (F.aT1 - F.aT0) * fc;
             if (F.aH <= 0.001f) { tips[i] = roots[i]; continue; }
             float t = F.aT0 + (F.aT1 - F.aT0) * fc + 0.014f;
             V3 R = bodyPt(t, PI, 0.0f);
-            tips[i].x = R.x; tips[i].y = R.y; tips[i].z = R.z - F.aH * len * (0.45f + 0.55f * sinf(fc * PI));
+            tips[i].x = R.x; tips[i].y = R.y;
+            tips[i].z = R.z - F.aH * len * (0.45f + 0.55f * sinf(fc * PI));
         }
-        finGrid(4, 3.34f, 3.62f, roots, tips, 0.45f);
+        finMembrane(5, 3.0f, roots, tips, tR, 0.03f * len, 0.0f);
     }
-    // 胸鳍×2 (R9n100m3 宽基座三角翼面重建: 旧6列根行0.007len窄条带=发丝触须
-    //   观感根因[俯视审计实锤] — 真鳍=宽基座(前缘根→后缘根沿体轴pBase)×扇形
-    //   后掠翼面(前缘短掠+外展小 → 后缘长掠+外展大)] 8列; pLen=0退化[鳐盘即翼])
+    // 胸鳍×2 (R9n100m3 宽基座三角翼面: 真鳍=宽基座(前缘根→后缘根沿体轴pBase)×扇形
+    //   后掠翼面(前缘短掠+外展小 → 后缘长掠+外展大)) 8列; pLen=0退化[鳐盘即翼]
+    //   #8317: finMembrane膜重写 — 鼓弧0.05len+后缘弯0.18pLen=翼面连续光影渐变
+    //   (ruled surface均匀色=平行四边形贴纸观感根因), u=2+体站t解剖连续
     for (int sd = 0; sd < 2; sd++) {
         float sgn = (sd == 0) ? 1.0f : -1.0f;
         const int PC = 8;
         std::vector<V3> roots(PC), tips(PC);
+        std::vector<float> tR(PC);
         for (int i = 0; i < PC; i++) {
             float fc = (float)i / (float)(PC - 1);
             // 根行: 基座沿体轴 pT(前缘根)→pT+pBase(后缘根), θ=±1.62体侧中线下
-            // R9n99c: sink0.0贴体表面(鳍-体黑隙根除)
             roots[i] = bodyPt(F.pT + F.pBase * fc, sgn * 1.62f, 0.0f);
+            tR[i] = F.pT + F.pBase * fc;
             if (F.pLen <= 0.001f) { tips[i] = roots[i]; continue; }   // 退化=零面积
             V3 R = roots[i];
             // 尖行: 后掠/外展随fc线性渐增=直边三角翼(前缘短直后缘长斜=真鳍剪影);
@@ -2121,25 +2135,24 @@ ParticleMesh generateFishMesh(int variant) {
             float pSwp = (variant == 6) ? 0.85f : (F.tMode == 1) ? 0.55f : 0.85f;   // R9n102b: 海豚胸鳍后掠1.00→0.55(旧大三角后掠=鲨胸观感; 真宽吻胸鳍短桨近体侧)  // R9n100m7d: 鲸0.85后掠细长桨(m6的0.55近垂直下垂=方板观感)
             tips[i].y = R.y + F.pLen * len * pSwp * swpF;
             tips[i].x = R.x + sgn * F.pOut * len * outF;
-            // R9n100m3i: 鲸豚下垂系数0.15→0.50且方向修正为-z(腹向) — mesh系+z=背侧,
-            // 旧+0.15=微上翘平展(藏于剪影), m3c误改+0.50=鳍肢插背"翅膀"实锤(侧视背上
-            // 深色梯形=鳍叶越背线); 真鲸鳍肢位于体侧下方向后下垂 → 负z方向
             // R12c: 鱼类胸鳍尖向下(-z腹向) — 旧+0.35pDrop=鳍尖上翘藏于体侧剪影内
             // (侧视从不露出的根因); 真鱼胸鳍静息=后掠+下垂, 尖须越腹缘才可见
             tips[i].z = (F.tMode == 1) ? (R.z - F.pDrop * len * 0.50f)
                                        : (R.z - F.pDrop * len * 0.55f);
             // R9n100m23: 鲸鳍面camber — tips行中展下拱(弓度3%len)打破平贴片
-            // (ruled surface均匀色=平行四边形贴纸观感根因, 弯面产生连续光影渐变)
             if (variant == 6) tips[i].z -= 0.030f * len * sinf(fc * PI);
         }
-        finGrid(PC, 2.02f + sd * 0.02f, 2.92f + sd * 0.02f, roots, tips, 0.50f, true);
+        finMembrane(PC, 2.0f, roots, tips, tR, 0.05f * len, F.pLen * len * 0.18f);
     }
     // 腹鳍×2 (vLen=0时退化零面积 — 全变体恒等拓扑约束; 斜后下垂非垂直杆)
+    //   #8317: finMembrane膜重写, u=3+体站t解剖连续(与臀鳍同band, FS统一采样)
     for (int sd = 0; sd < 2; sd++) {
         float sgn = (sd == 0) ? 1.0f : -1.0f;
-        std::vector<V3> roots(3), tips(3);
-        for (int i = 0; i < 3; i++) {
+        std::vector<V3> roots(4), tips(4);
+        std::vector<float> tR(4);
+        for (int i = 0; i < 4; i++) {
             roots[i] = bodyPt((F.vT > 0.001f ? F.vT : 0.5f) + 0.014f * (float)i, sgn * 2.5f, 0.30f);
+            tR[i] = (F.vT > 0.001f ? F.vT : 0.5f) + 0.014f * (float)i;
             if (F.vLen <= 0.001f) { tips[i] = roots[i]; continue; }
             V3 R = bodyPt(F.vT + 0.014f * (float)i, sgn * 2.5f, 0.0f);
             tips[i].x = R.x + sgn * F.vLen * len * 0.35f;
@@ -2147,7 +2160,7 @@ ParticleMesh generateFishMesh(int variant) {
             tips[i].y = R.y + 0.008f * (float)i * len + F.vLen * len * 0.85f;
             tips[i].z = R.z - F.vLen * len * 0.55f;                                  // R9n69t: 下垂回调0.50
         }
-        finGrid(3, 3.66f + sd * 0.02f, 3.94f + sd * 0.02f, roots, tips, 0.50f);
+        finMembrane(4, 3.0f, roots, tips, tR, 0.02f * len, 0.0f);
     }
 
     m.textureIndex = 0;

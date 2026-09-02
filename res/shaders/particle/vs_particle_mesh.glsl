@@ -610,11 +610,24 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float spdHs = length(vVel.xz);
         float vCrVs = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
                     : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
-        float kinF = clamp(pow(clamp(spdHs / max(vCrVs, 1.0), 0.12, 2.0), 0.75), 0.40, 1.65);
-        float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) * kinF;
+        float kinF = clamp(pow(clamp(spdHs / max(vCrVs, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
+        // #1762(#8314-2根治"莫名疯狂摆动"): 相位源换CS swimPhase累加器(base+23) —
+        // 旧 uTime*wFreq 中 wFreq随速度实时变化, 真实相位=∫wFreq·dt≠uTime*wFreq,
+        // 速度波动时相位误差∝运行时长(10分钟后微小频率漂移=整周期跳变=疯狂
+        // 摆尾实锤)。CS每帧swimPhase+=wFreq·dt严格积分连续, VS只读不再自积
+        float swimPhase = particleData[base+23];
         // 慢速收鳍小摆 / 快速全幅 (真鱼慢游减小摆幅防"原地打水")
+        // #1762: 下限0.40→0.12(慢游近乎停摆=静悬鱼), smoothstep平滑过渡
         sway = clamp(sway, 0.0, 1.5);
-        sway *= mix(0.72, 1.0, kinF);
+        sway *= mix(0.18, 1.05, smoothstep(0.12, 1.05, kinF));
+        // #1762(#8314-2): 摆幅与转弯行为关联 — dYaw=体朝向yawCur(CS朝向状态机
+        // EMA, base+15)与速度方向差(最短弧), 转弯越急摆幅越大(真鱼转弯C形启动
+        // 大幅摆尾), 直线巡游只轻摆(根治"与游动行为无关的恒定浮夸摆动")
+        float yawRawT = atan(-vVel.x, -vVel.z);
+        float dYawT = particleData[base+15] - yawRawT;
+        dYawT -= 6.2831853 * floor(dYawT * 0.15915494 + 0.5);   // 最短弧wrap到[-π,π]
+        float turnF = clamp(abs(dYawT) / 0.5, 0.0, 1.0);
+        sway *= (1.0 + 0.8 * turnF);
         // --- R16尾鳍俯视水平化: 竖叉/圆尾(tMode0, 非鲸豚非鳐)在渲染系为竖直
         //     平面(x≈0, y背腹×z体长展开) — 俯视(camPitch→+90°)下侧边对相机=
         //     细缝不可见 → 绕local-z(体长轴)roll 90°展平成水平扇(真鱼俯视尾鳍
@@ -640,9 +653,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益; 盘半宽0.62len归一) ---
             if(fsv==4){
                 float wingK = clamp(abs(mpos.x)/0.25, 0.0, 1.4);
-                mpos.y += sin(uTime*wFreq*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
+                mpos.y += sin(swimPhase*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
                 // #1699R9n24: mnor扰动补乘sway(旧无sway=sway0静止时法线仍整体倾斜)
-                mnor = normalize(vec3(mnor.x, mnor.y + cos(uTime*wFreq*0.9+phaseF)*0.4*sway*wingK*wingK, mnor.z));
+                mnor = normalize(vec3(mnor.x, mnor.y + cos(swimPhase*0.9+phaseF)*0.4*sway*wingK*wingK, mnor.z));
             }
             // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 ---
             // #R9n69: rootZ按物种体长计算(新mesh尾根锚定t=0.965, y居中后渲染系z≈0.465len)
@@ -665,7 +678,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 双重叠加=尾尖横摆≈50%体长=风主"横向大幅晃动"实锤; 真鱼尾尖摆幅
                 // 10-20%BL。新: 旋转0.22rad(尖摆≈0.22×尾长)+刚体位移0.17(与身体行波
                 // 尾端严格连续) → 总尖摆≈22-25%BL
-                float wagW = sin(uTime * wFreq + phaseF - 2.33);
+                float wagW = sin(swimPhase + phaseF - 2.33);
                 float angT = wagW * 0.22 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
                            * ((fsv>=7)?1.25:1.0);   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
                 float dz = mpos.z - rootZ;
@@ -715,10 +728,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 //  新2.4rad波长4.5环+法线解析倾斜=平滑波动光影无台阶)
                 // R12(A2): 幅度包络 0.025/0.145→0.020/0.105 — 尾端0.169=21%BL过大
                 // (真鱼尾柄侧摆10-20%BL上限; 与尾摆0.22rad叠加后总摆动回归真鱼量级)
-                float swayEnv = (0.020 + 0.105 * pow(tAlong, 1.6)) * sway;
-                float wavePhase = uTime * wFreq + phaseF - tAlong * 2.4;
+                // #1762(#8314-3种类特征): 包络指数per-species — 鲨/鲸(fsv3/6)头部
+                // 近刚性尾端大摆(thunniform高速推进, envPow2.2头0.012); 小型群游鱼
+                // (fsv0/7/8)全身参与波动(轻快灵动, envPow1.5头0.025); 其余中间1.6头0.020
+                float envPowF = (fsv==3||fsv==6) ? 2.2 : (fsv==0||fsv==7||fsv==8) ? 1.5 : 1.6;
+                float headEnvF = (fsv==3||fsv==6) ? 0.012 : (fsv==0||fsv==7||fsv==8) ? 0.025 : 0.020;
+                float swayEnv = (headEnvF + 0.105 * pow(tAlong, envPowF)) * sway;
+                float wavePhase = swimPhase + phaseF - tAlong * 2.4;
                 if(cetF) mpos.y += sin(wavePhase) * swayEnv;
                 else     mpos.x += sin(wavePhase) * swayEnv;
+                // #1762: 转弯C形侧偏 — 尾甩向转弯外侧(dYaw=朝向-速度向, 右转
+                // dYaw>0尾偏-X=外侧; 真鱼转弯身体C形弯曲尾甩外=蹬水启动)
+                mpos.x += -sign(dYawT) * turnF * 0.04 * sway;
                 // 行波法线解析倾斜 — 表面x=A(t)sin(ωt-k·t): ∂x/∂t=-A·k·cos(phase)
                 // 波峰波谷表面倾角±~20°(尾端) → 光影随波流动=活鱼感
                 // (旧驻波斜率恒0=法线不变=刚体平移光影=木棍)
@@ -732,7 +753,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                                                mnor.x*snW + mnor.z*cnW));
                 // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))
                 if(muv.x >= 1.0 && muv.x < 4.0){
-                    mpos.x += sin(uTime * wFreq * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
+                    mpos.x += sin(swimPhase * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
                 }
             }
             // #1699R9n24: 鳐(fsv4)盘面法线恒定+Y — 移到翼拍/行波扰动之后(旧531行

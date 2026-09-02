@@ -2750,8 +2750,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // ═══ 鱼群 #1699R9n69 FS完全重写(风主钦定) ═══
     // 架构: 贴图承载全部颜色(标准图真值配色/鳃裂/嘴线/眼 全预生成进atlas #8217/#8233)
     //       FS只做物理光照(pbrShadeMesh物种表) + fresnel湿滑 + 自定义色 + 水下变暗
-    // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) 鳍带A[0.875,0.94] 尾/背/臀
-    //           鳍带B[0.945,1] 胸/腹
+    // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) — #8315: 鳍/尾按解剖站
+    //           采样同一身体带(旧鳍带A/B[0.875,1]废弃), 鳍与身体同一pixel shader同一贴图
     int fsv=clamp(vTexIdx-62,0,9);
     if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
     if(uDebugMode==28){
@@ -2780,18 +2780,31 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       fragColor=vec4(dc*nyS,1.0); return;
     }
     bool isBodyU = (utag>3.5&&utag<4.5);
-    bool finBandB = false;               // 胸/腹鳍→B带
-    if(utag>1.5&&utag<2.5) finBandB = true;
-    if(utag>3.4&&utag<3.5&&ufrac>0.64) finBandB = true;   // 腹鳍(u 3.66-3.94)
+    // #8315/#8317: 鳍/尾与身体同一贴图带同一采样 — 旧"鳍带A/B独立带+鳍特判
+    // 光照/鳍条/透光/渐隐全套旁路"=鳍尾与身体颜色亮度域割裂("渲染效果狗屎和
+    // 身体脱节"根因)。新架构: 鳍=身体皮肤延伸膜, u=tag+解剖站t(finMembrane
+    // 重写编码), 按解剖站采样身体同款皮肤带 → 同一pixel shader同一贴图
+    float uB=0.5, vB=0.5;                // 解剖站采样坐标(块外custom色/暗化/PBR共用)
     vec2 faSz = vec2(0.0);               // R14: 提升作用域 — 折射块slot保护/色散/风浪换算共用
     vec2 slotMinV = vec2(0.0), slotMaxV = vec2(1.0);  // R14: slot安全采样带 (块外折射钳制用)
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
-     float vSamp;
-     if(isBodyU)          vSamp = clamp(vUV.y,0.0,1.0)*0.85;                    // 身体区
-     else if(finBandB)    vSamp = 0.945 + clamp(vUV.y,0.0,1.0)*0.050;           // 鳍带B
-     else                 vSamp = 0.875 + clamp(vUV.y,0.0,1.0)*0.065;           // 鳍带A
-     vec2 uvi=vec2(clamp(ufrac,0.004,0.996), clamp(vSamp,0.004,0.996));
+     float vy=clamp(vUV.y,0.0,1.0);
+     if(isBodyU){                        // 身体: 体高展开v∈[0,0.85](0背→0.85腹)
+         uB=ufrac; vB=vy*0.85;
+     } else if(utag<0.5){                // 尾: uB=弦向(尾柄0.87→尾端0.995), vB=轮廓站
+         float ufracK=clamp(ufrac/0.98,0.0,1.0);       // 轮廓0顶叶→1底叶
+         uB=mix(0.87,0.995,vy);
+         vB=(fsv==5||fsv==6||fsv==9) ? mix(0.30,0.60,ufracK)    // 水平月牙尾=体侧中带延伸
+                                      : ((fsv==4) ? 0.45 : 0.85*ufracK);  // 鞭尾中线/竖尾背0→腹0.85
+     } else if(utag<1.5){                // 背鳍+二背: 背侧带(皮色=背部连续)
+         uB=ufrac; vB=0.06+0.10*vy;
+     } else if(utag<2.5){                // 胸鳍: 体侧中带
+         uB=ufrac; vB=0.55+0.18*vy;
+     } else {                            // 臀/腹: 腹侧带
+         uB=ufrac; vB=0.70+0.12*vy;
+     }
+     vec2 uvi=vec2(clamp(uB,0.004,0.996), clamp(vB,0.004,0.996));
      faSz = fa.zw - fa.xy;
      slotMinV = fa.xy + faSz*0.002;
      slotMaxV = fa.zw - faSz*0.002;
@@ -2874,56 +2887,38 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // R9n87b实验: -0.02→-0.28放宽实锤头端背面扇区透出成尖刺伪影(极点区法线
     // 混杂必须严剔除); 尾根白点=极点扇背景透出, 待极点几何错位方案另修
     if(isBodyU && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
-    float NdL=clamp(vLight,0.0,1.0);
-    // R15(风主"鳍尾Shader和身体完全不同"根治): 鳍膜薄膜双面受光补偿 —
-    // 鳍=平面片法线±x, 俯视背光下受光0~0.29 vs 身体背面0.7+=左右鳍一黑一亮/
-    // 整体暗板与身体割裂实锤。真鳍膜=薄结构透光体(双面受光+透射), 光照下限
-    // =|NdL|双面值 → 鳍与身体同一亮度域, 仅保留鳍条纹理微差
-    if(!isBodyU){
-        vec3 nF = normalize(vNormalVS);
-        float ndlF = clamp(abs(dot(nF, fsLightDir())), 0.0, 1.0);
-        float strF = clamp(vEmLight.z, 0.0, 1.0);
-        float ambF = mix(0.08, 0.30, strF) + clamp(vEmLight.w, 0.0, 1.0) * 0.30;
-        float litF = ambF + ndlF * (strF * 0.70);
-        NdL = max(NdL, clamp(litF, 0.0, 1.0));
-    }
+    // #8315: 删鳍膜双面受光旁路补偿 — 该块写入的NdL从未被后续使用(死代码,
+    // 光照全部在pbrShadeMesh内vNormalVS双面翻转完成); 鳍特判分支=鳍尾与
+    // 身体"显示效果不一致"的结构性根因, 统一走身体同一光照路径
     vec3 body=tc.rgb;
-    // 自定义颜色模式(#8170风主: 复用昆虫pixel shader语义)
-    float ny=vNormalVS.y;
-    { if (normalize(vNormalVS).z < 0.0) ny = -ny; }
+    // 自定义颜色模式(#8170风主: 复用昆虫pixel shader语义) — #8315: vb=vB/0.85
+    // 解剖站归一: 背鳍≈0.07-0.19=背色, 胸鳍≈0.65-0.86=腹色, 尾上叶0/下叶0.85,
+    // 身体/鳍/尾同一back/belly公式(旧鳍走法线ny分支=割裂感根因)
+    float vb=vB*1.17647;                 // vB/0.85
     if(vAtlasColor == 0){
         body = vColor.rgb * 0.85;
-        float backF  = isBodyU ? (1.0-smoothstep(0.02,0.55,vUV.y)) : smoothstep(0.05,0.60,ny);
-        float bellyF = isBodyU ? smoothstep(0.70,0.97,vUV.y)       : smoothstep(-0.05,-0.60,ny);
-        if(!isBodyU) bellyF = 0.0;
+        float backF  = 1.0 - smoothstep(0.02, 0.55, vb);
+        float bellyF = smoothstep(0.70, 0.97, vb);
         body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
         body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
     }
     // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
-    float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453);
+    // #8315: 删鳍条放射纹/鳍膜透光地板 — 程序化旁路与身体纹理叠加=割裂感
+    // 根因; 鳍采样身体带皮肤后明暗与身体完全同源; 微纹理坐标同步uB/vB连续
+    float micro = fract(sin(dot(floor(vec2(uB*420.0, vB*260.0)), vec2(12.9898,78.233)))*43758.5453);
     body *= 0.955 + 0.09*micro;
-    // R12b: 鳍条放射纹(!isBodyU鳍区) — ufrac=鳍长参数, 14条radial fin rays明暗
-    // (旧扇尾纯色塑料板观感, 真鳍膜放射鳍条)
-    if(!isBodyU){
-        float rayP = sin(ufrac * 3.14159 * 14.0);
-        body *= 1.0 + rayP * 0.05;
-        // R12c: 鳍膜透光保底 — 垂直鳍面(法线±x)在顶光下受光不足=灰纸板观感;
-        // 真鳍膜半透光, 亮度下限≈贴图色94%(R15: 0.88→0.94贴近身体亮度域,
-        // 配合上方双面受光补偿根治"鳍尾Shader和身体完全不同"割裂感)
-        body = max(body, tc.rgb * vec3(0.94,0.93,0.91));
-    }
-    // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因; 水下真鱼腹缘有
-    // form-shadow轮廓线, vUV.y>0.80渐进×0.82恢复剪影完整)
-    if(isBodyU) body *= 1.0 - 0.18 * smoothstep(0.80, 1.0, vUV.y);
+    // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因) — #8315: 改vb解剖站
+    // (身体/臀鳍/腹鳍/尾下叶腹侧统一暗化, 鳍与身体form-shadow连续)
+    body *= 1.0 - 0.18 * smoothstep(0.80, 1.0, vb);
     // PBR光照: 物种rough/spec表(R9n100m3l: 湿皮肤光泽写实化 — 旧spec0.02-0.035
     // 哑光平板感根因[特写审计实锤]; 真鱼=湿亮反光: 银鱼高反/鲸豚湿亮/鲨微光/鳐哑光)
     if(vAtlasColor != 0){
      float fishRough = (fsv==3)?0.55f:((fsv==4)?0.45f:((fsv==5||fsv==6||fsv==9)?0.42f:0.32f));
      float fishSpec  = (fsv==4)?0.08f:((fsv==5||fsv==6||fsv==9)?0.12f:0.18f);   // R9n100m3m: 鲸豚0.22/0.30→0.12/0.42(GGX全域高光洗白成白木板根因, lp35顶光实测)
-     if(fsv!=4 && vUV.y < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vUV.y);
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
+     if(fsv!=4 && vb < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vb);
+     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
     } else {
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
+     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
     // 环境光保底(防暗部箭头马赛克 #R9n61ap) — R9n76: 乘lightGate(风主#1699:
     // 光照和环境光系数都=0必须全黑! 旧硬编码+0.33亮度与光照参数完全无关=
@@ -2949,10 +2944,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       body += vec3(0.10,0.14,0.18) * rwCaust * 0.6;
      }
     }
+    // #8315: 删鳍尖渐隐/鳍区alpha旁路 — 身体/鳍/尾统一alpha路径(同一pixel shader)
     float a=tc.a*vColor.a*endFade*atmosW;
-    // 鳍尖渐隐(#R9n69恢复): 薄膜鳍透感 — 白色系鳍"纸片感"根治, 深色鳍无副作用
-    // R9n100m27: 鲸尾鳍透明感修复 — 玻璃暗蓝尾=渐隐0.22对深色鳍过强, 鲸降到0.06
-    if(!isBodyU){ a*=(1.0-((fsv==6)?0.05f:0.12f)*clamp(vUV.y,0.0,1.0))*0.97; }
     if(a<0.005)discard;
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
     // #R9n69: 群鱼半透明0.86暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹实锤验证

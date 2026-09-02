@@ -1555,6 +1555,17 @@ void main(){
         vCruise *= idleF;
         activityF *= mix(0.55, 1.0, idleF);
         seekFF *= mix(0.70, 1.0, idleF);
+        // === #8316 游动有动有静: beat-glide(脉冲巡游↔滑翔) — 真鱼鲹科/鲨/鲸
+        // burst-and-glide: beat段摆尾加速, glide段收鳍省力滑行缓降速;
+        // per-species周期T/滑翔占比bgG: 沙丁群几乎不停(0.10)/鲸长周期长滑(22s,0.70)
+        float bgT = (fsv==0)?4.0:(fsv==1)?9.0:(fsv==2)?6.0:(fsv==3)?14.0:(fsv==4)?10.0
+                  : (fsv==5)?7.0:(fsv==6)?22.0:(fsv==7)?3.5:(fsv==8)?4.0:6.0;
+        float bgG = (fsv==0)?0.35:(fsv==1)?0.55:(fsv==2)?0.30:(fsv==3)?0.60:(fsv==4)?0.65
+                  : (fsv==5)?0.45:(fsv==6)?0.70:(fsv==7)?0.15:(fsv==8)?0.10:0.35;
+        float bgCyc = fract(time/bgT + seed*0.137);
+        float drive = smoothstep(bgG, bgG + 0.25, bgCyc) * (1.0 - smoothstep(0.97, 1.0, bgCyc));
+        vCruise *= mix(0.32, 1.0, drive);
+        seekFF   *= mix(0.25, 1.0, drive);
 
         // === 活动域(屏幕空间): mode1/2/4=发射器屏幕矩形; 其余=uBounds全图域 ===
         int emIdGa = int(p.extra.y);
@@ -1769,11 +1780,15 @@ void main(){
                 float orbB7 = time*(1.05+fract(flockSeed*0.11)*0.3)*(0.55+1.1*rN7)
                             + flockSeed + memF*6.28;
                 float rb7 = max((16.0 + 46.0*rN7)*pxS, size*(0.35+0.80*rN7)*spScaleF) * packMul;
-                float incF7 = (hF3-0.5)*0.9;
+                // #1762(#8314-4): 轨道面慢翻转(incF7随时间缓转) — 轨道面静止
+                // =全体成员共面圆环=平面圆盘"三角晶格"观感; 翻转使球各向均匀+缓旋
+                float incF7 = (hF3-0.5)*0.9 + time*0.15;
                 targetF = anchorF2 + vec3(cos(orbB7)*rb7*0.55,
                                           sin(orbB7)*rb7*cos(incF7)*0.55,
                                           sin(orbB7)*rb7*sin(incF7)*0.35)
-                        + vec3(sin(time*9.0+memNf), cos(time*8.0+memNf*1.7), 0.0)*4.0*pxS;
+                        // #1762: 槽位噪声4→9px且降频 — 高频小抖动被boids平衡态
+                        // 吸收=槽位定格晶格; 低频大漂移=槽位持续重排球体松散流动
+                        + vec3(sin(time*1.1+memNf*2.7), cos(time*0.9+memNf*2.1), 0.0)*9.0*pxS;
             } else if(fsv==8){
                 // V楔: 屏幕平面rank基 (fwd近水平迁徙, lat横向; 尺寸自适应防叠)
                 float turn8 = smoothstep(-0.18, 0.18, cos(trFg));
@@ -1788,11 +1803,15 @@ void main(){
                 float vlen8 = min(max(4.0*size*spScaleF, 150.0*pxS),
                                   max((swimHiX - swimLoX) * 0.42, 60.0*pxS));
                 float vlat8 = max(1.15*size*spScaleF, 38.0*pxS);
-                vec3 slot8 = lat8 * (colS8 * latM8 * vlat8 * packMul)
-                           - fwd8 * (rk8 * vlen8 * packMul);
-                slot8 += vec3(sin(time*1.3+memF*5.0)*5.0,
-                              sin(time*2.6-rk8*3.0+colS8*2.0)*5.0,
-                              sin(time*1.7+memF*7.0)*4.0)*pxS;
+                // #1762(#8314-4): V队形呼吸(packMul×(1+0.08sin0.9t)) — 槽距恒定
+                // =刚性三角晶格观感; 呼吸使队形持续胀缩=活群迁徙
+                float packMul8 = packMul * (1.0 + 0.08*sin(time*0.9));
+                vec3 slot8 = lat8 * (colS8 * latM8 * vlat8 * packMul8)
+                           - fwd8 * (rk8 * vlen8 * packMul8);
+                // #1762: 槽位噪声5→8/9px且降频(同fsv7晶格治理)
+                slot8 += vec3(sin(time*1.1+memF*5.0)*8.0,
+                              sin(time*1.4-rk8*3.0+colS8*2.0)*9.0,
+                              sin(time*1.0+memF*7.0)*7.0)*pxS;
                 targetF = anchorF2 + slot8;
             } else {
                 // 海豚群弧pod + 跃水行进波(屏幕y, 波峰成员提速)
@@ -1807,6 +1826,9 @@ void main(){
                 float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arcPos9*1.9 + memF*0.31;
                 targetF = anchorF2 + lat9*(sin(arcA9)*arcR9*0.55) + fwd9*(cos(arcA9)*arcR9*0.28);
                 targetF.y += sin(jp9)*min(halfHw*0.34, 140.0*pxS);
+                // #1762: pod槽位噪声8px低频(同fsv7/8晶格治理, 弧队列松散流动)
+                targetF += vec3(sin(time*1.2+memF*4.0), cos(time*1.0+memNf*2.3),
+                                sin(time*0.9+memF*6.0)*0.5)*8.0*pxS;
             }
             accel += (targetF - pos) * ((fsv==7)?5.0:(fsv==8)?11.0:6.0);
             // R17a: 群巡游推进 — 沿cruiseF恒定加速, 与seek/arrive平衡出稳定巡航
@@ -1858,15 +1880,18 @@ void main(){
             accel.z += clamp((targetF.z - pos.z) * 3.0, -60.0, 60.0) * pxS;
             accel.z -= vel.z * 4.0;
             // wander: 低频fbm微扰(昆虫同构, 幅度小不破航向)
+            // #8316: glide段wander同步收缩(滑翔=直行省力, beat段活跃探索)
             float tFF = time * (0.5 + seedA * 0.5);
             vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
             accel += (vec3(fbm3(npF + vec3(tFF*0.2, 0.0, 0.0)),
                            fbm3(npF + vec3(0.0, tFF*0.2, 0.0)),
                            fbm3(npF + vec3(0.0, 0.0, tFF*0.2))) - vec3(0.5))
-                     * (40.0 * activityF);
+                     * (40.0 * activityF * mix(0.3, 1.0, drive));
             // 二次积分(昆虫): 通用块已vel+=accel·dt, 飞行力单独积分
             vec3 flightAccelF = accel - basicAccelF;
             vel += flightAccelF * dt;
+            // #8316: 滑翔段水阻缓减速(收鳍滑行), beat段全速 — 有动有静的速度层
+            vel *= 1.0 - (1.0 - drive) * 0.55 * dt;
             // 限速: vCruise上限(冲刺/散开瞬时1.6×容许)
             float vmaxF = vCruise * flyMulF * 1.6 + 20.0 * pxS;
             float spdF = length(vel);
@@ -1951,6 +1976,26 @@ void main(){
                 roll = clamp(bankF, -0.4, 0.4);
             }
             pitch = 0.0;   // heading pitch由VS从vel计算
+        }
+
+        // === #1762(#8314-2): swimPhase尾摆相位累加器 → extra.w(base+23) ===
+        // VS/CS同源swimHz表+emitter override(extraParams.z>0.5时velParams.w);
+        // Strouhal kinF=(spd/巡航)^0.75与VS完全同式; 每帧严格积分∫2πf·dt —
+        // VS旧uTime*wFreq在速度变化时相位跳变=疯狂摆尾的根因, 此处根治
+        {
+            float swimHzC = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
+                         : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
+            int emIdPh = int(p.extra.y);
+            if(emIdPh >= 0 && emIdPh < uEmitterWindCount)
+                if(emitters[emIdPh].extraParams.z > 0.5)
+                    swimHzC = emitters[emIdPh].velParams.w;
+            float spdHsC = length(vel.xz);
+            float vCrC = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
+                       : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
+            float kinC = clamp(pow(clamp(spdHsC / max(vCrC, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
+            float swimPhaseN = p.extra.w
+                  + 6.2831853 * swimHzC * mix(0.85, 1.15, fract(seed*0.031)) * kinC * dt;
+            p.extra.w = mod(swimPhaseN, 6.2831853);
         }
     }
 
