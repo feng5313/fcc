@@ -1485,7 +1485,16 @@ void main(){
             float ryW = max(abs(emitters[emIdGa].sizeDir.y), 50.0);
             float rxW = max(abs(emitters[emIdGa].sizeDir.x), 60.0);
             swimHiY = waterYc - 6.0*pxS;                                    // 必须水下
-            swimLoY = max(waterYc - ryW * 1.15, -halfHw * 0.96);
+            // R10g(A2风主#8039"水深默认是鱼长度的10倍"): 水深下限=10×渲染全长
+            // (fishLen=size×spScale[fsv]×1.75×pxS, 与VS sizeMul同源) — 发射器域
+            // 太浅时自动扩深到10倍鱼长(钳屏幕), 3D空间感; 域更深时尊重域
+            {
+                int fsvD = clamp(int(p.typeColor.y - 62.0 + 0.5), 0, 9);
+                float spS[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
+                float fishLenPx = size * spS[fsvD] * 1.75 * pxS;
+                float depthW = max(ryW * 1.15, fishLenPx * 10.0);
+                swimLoY = max(waterYc - depthW, -halfHw * 0.96);
+            }
             swimLoX = max(boundsCnF.x - rxW * 1.05, -halfWw * 0.94);
             swimHiX = min(boundsCnF.x + rxW * 1.05, halfWw * 0.94);
         } else {
@@ -1547,7 +1556,10 @@ void main(){
                 // 目标钳回活动域 (近边时鱼会自然转弯)
                 targetF.x = clamp(targetF.x, swimLoX+16.0*pxS, swimHiX-16.0*pxS);
                 targetF.y = clamp(targetF.y, swimLoY+10.0*pxS, swimHiY-6.0*pxS);
-                targetF.z = clamp(targetF.z, -140.0*pxS, 140.0*pxS);
+                // R10g(A2"3D空间的水里游动"): z域=水深×0.6(旧±140px死值=只有
+                // 浅层2D盘面感), 3D纵深游动利用真实空间
+                float zRngF = max((swimHiY - swimLoY) * 0.6, 140.0 * pxS);
+                targetF.z = clamp(targetF.z, -zRngF, zRngF);
             }
             // 物种轨迹修饰
             if(fsv==1){
