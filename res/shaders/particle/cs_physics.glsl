@@ -236,8 +236,12 @@ void main(){
         gravity = 0.0;
     }
     // #1699 鱼群: 水中巡游 — 无重力, 专用游泳块接管运动
+    // R10f(A4风主#8039"鱼不应该被风力/微风系数/声浪影响"): 风感度/湍流一并清零 —
+    // 旧仅清gravity, 面板风(windForce=风×windFactor)仍推动鱼漂移; 火焰t10同款处理
     if(type==6u){
         gravity = 0.0;
+        windFactor = 0.0;
+        turbFactor = 0.0;
     }
     // drag 从 mass 推导
 
@@ -457,7 +461,9 @@ void main(){
         // #1666: 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
         // 微风/声浪与面板风统一在 VS 顶点剪切(uEnvWindExt)共同决定火焰倾斜形态
         // #1726: 流星(sv8)同禁 — 平流层陨石不受微风/声浪, 弹道直线
-        if(type != 10u && !(type==4u && svSp4==8u)){
+        // R10f(A4风主#8039): 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
+        // 此处类型级硬禁=用户误调大系数也不破坏水下物理)
+        if(type != 10u && type != 6u && !(type==4u && svSp4==8u)){
             // 微风力: 直接施加, 不经massInv, 系数含100放大
             windForce += uBreezeWind.xyz * breezeScale * 100.0;
             // 声浪力: 直接施加, 不经massInv, 系数含100放大

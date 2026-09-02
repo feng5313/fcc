@@ -145,6 +145,8 @@ inline float getDefaultBreeze(ParticleType t) {
     if (t == ParticleType::Rain) return 0.0f;
     // #1733(风主#8167): 云雾默认不受微风影响
     if (t == ParticleType::Steam) return 0.0f;
+    // R10f(A4风主#8039): 鱼群默认不受微风影响 — 水下鱼无风语义
+    if (t == ParticleType::Snow) return 0.0f;
     // #7847: 落叶/花瓣/纸片 — fcc.jpg落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
@@ -158,6 +160,8 @@ inline float getDefaultAirwave(ParticleType t) {
     if (t == ParticleType::Rain) return 0.0f;
     // #1733(风主#8167): 云雾默认不受声浪影响
     if (t == ParticleType::Steam) return 0.0f;
+    // R10f(A4风主#8039): 鱼群默认不受声浪影响 — 水下鱼无声浪语义
+    if (t == ParticleType::Snow) return 0.0f;
     // #7847: 落叶/花瓣/纸片 — fcc.jpg落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
@@ -718,6 +722,11 @@ private:
     uint32_t emitUBO_ = 0;
 
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
+    // R10f(风主#8292指示): 多变体mesh非均匀偏移表 — binding=11, [type*12+variant]
+    // =展开顶点流起始偏移, [+10]=末变体结束, [+11]=max变体展开数(draw count)。
+    // 网格无此表时meshInfo.z>0走旧均匀步长模式, 零破坏兼容。
+    uint32_t meshVarOffSSBO_ = 0;
+    int meshVarMaxVerts_[17] = {};   // 每type最大变体展开顶点数 (0=旧均匀模式)
     uint32_t dbgDumpSSBO_ = 0; int meshDumpArmed_ = 0; // R9n99m15 VS顶点dump
     uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
     // 全图水波 (jquery.ripples 高度场)

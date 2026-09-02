@@ -122,7 +122,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FLY_BASE;
             break;
         case ParticleType::Snow:
-            p.windFactor = 1.5f;
+            // R10f(A4风主#8039"鱼不应该被风力影响"): 1.5→0 — 水下鱼不受面板风,
+            // 游动完全由专用游泳块驱动(CS侧type==6u也硬清windFactor双保险)
+            p.windFactor = 0.0f;
             // #1699R6 (风主#8039): 参数大小默认10 — 各鱼种在此基础上按现实比例
             // 缩放(VS sizeMul=全长归一化: 小杂鱼0.49L~鲨鱼1.54L, 符合真实体型差)
             p.sizeBase = 10.0f;

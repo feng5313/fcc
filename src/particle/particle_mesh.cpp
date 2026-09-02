@@ -1905,26 +1905,22 @@ ParticleMesh generateFishMesh(int variant) {
         // 弦向可见性), 根部保持体表锚定=衔接无缝+俯视月牙全幅
         const float tailTilt = 0.0f;
         const float tcy = cosf(tailTilt), tsy = sinf(tailTilt);
-        // 竖叉尾12点极坐标轮廓(R9n76重制: 旧表8-42/-22°全挤前向=sin42仅0.67竖向
-        // 张开严重不足→侧视细镰刀+弦向薄刺; 新表上叶54°/下叶-46°大幅张开=
-        // sin0.81/-0.72 真鱼叉尾竖向比例; 极轴=+y尾外, 角度背向为正)
-        // 顺序: 根→上叶前缘→上叶尖→上叶后缘→叉口→下叶后缘→下叶尖→回根
-        static const float aTab8[8] = { 8.f, 20.f, 32.f, 42.f, 38.f, 12.f, -28.f, -38.f };
-        static const float rTab8[8] = { 0.12f,0.45f,0.85f,1.00f, 0.60f,0.26f,0.52f,0.92f };
-        // R9n102c: 圆尾专用平滑扇表(tNotch<0.05锦鲤) — 旧aTab8角度回折42→38→12+
-        // 半径锯齿0.85→1.00→0.60→0.26为鲨鱼叉尾折叠轮廓设计, 锦鲤共用=尾部碎裂
-        // 星形观感实锤; 圆尾=角度单调+48°→-48°半径平滑拱(真锦鲤缓扇圆尾)
-        static const float aTab8R[8] = { 48.f, 40.f, 28.f, 12.f, -12.f, -28.f, -40.f, -48.f };
-        static const float rTab8R[8] = { 0.55f, 0.82f, 0.96f, 1.00f, 1.00f, 0.96f, 0.82f, 0.55f };
-        const bool roundTail = (F.tNotch < 0.05f);
-        const float* aTab = roundTail ? aTab8R : aTab8;
-        const float* rTab = roundTail ? rTab8R : rTab8;
-        // R9n99m13: aTab8角度体系全降12-14°(旧4/28/46/54/50/16/-34/-46尾叶斜向背张开=
-        // 轴向投影仅5.6%len"无尾"实锤dbg26; 新8/20/32/42/38/12/-28/-38=cos42°0.74轴向+26%)
+        // (R10f: 旧aTab8/rTab8极坐标扇表+roundTail圆尾表已删 — 竖叉尾改双叶
+        //  LE/TE贝塞尔轮廓拓扑, 无扇辐条/角度表; 历史见git R9n102c前版本)
         for (int s = 0; s < 16; s++) {
             float fs = (float)s / 15.0f;
             float thSpan = (F.tMode == 1) ? 1.35f : 1.40f;          // R9n76: 竖叉尾根θ展布1.05→1.40(尾柄上下缘全覆盖=衔接区加宽)
-            float thS = thSpan - fs * thSpan * 2.0f;
+            // R10f(A1"抹布尾"根治): 竖叉尾双叶条带 — 上叶(s<8)根沿体表背侧半环
+            // θ 0→+1.40, 下叶 0→-1.40 (旧16列全环扫描配合扇辐条尖端=两套角度系统
+            // 映射不一致的折叠源); tMode1/2保持旧全环
+            float thS;
+            if (F.tMode == 0) {
+                int   leafS = (s < 8) ? s : s - 8;
+                float fLr = (float)leafS / 7.0f;
+                thS = ((s < 8) ? 1.0f : -1.0f) * fLr * thSpan;
+            } else {
+                thS = thSpan - fs * thSpan * 2.0f;
+            }
             // R9n86d: 根行t0.955→0.97/颈行0.985→0.995 — 尾柄极点锥与叶面之间的
             // 暴露缝压缩(白点观感#8255余留) + 根锚定更靠尾=尾鳍-尾柄过渡加宽
             // R9n88: 根行sink0.45→0.70深埋(根行环与体表交线的顶光高光白横带根治)
@@ -1934,30 +1930,53 @@ ParticleMesh generateFishMesh(int variant) {
             necks[s] = bodyPt(0.995f, thS, 0.0f);   // R9n96: sink0.60→0.0贴体表面(叶面直接从体表伸出=楔形暴露白点根治)
             V3 T;
             if (F.tMode == 0) {
-                float tf = fs * 7.0f;
-                int ti = (int)tf; if (ti > 6) ti = 6;
-                float ff = tf - (float)ti;
-                float aDeg = aTab[ti] + (aTab[ti + 1] - aTab[ti]) * ff;
-                float rFac = rTab[ti] + (rTab[ti + 1] - rTab[ti]) * ff;
-                float aR = aDeg * PI / 180.0f;
-                float rr = rFac * ((aR >= 0.0f) ? F.uLen : F.lLen) * len;
-                // 段4→5跨叉口: 中点sin下潜到notch深度(0.85-tNotch; 0=圆尾0.85锦鲤/
-                // 0.60深叉鲨鲑/0.45中叉白条) — 平滑V底无半径突变
-                // R9n102c: 圆尾(roundTail)跳过下潜=纯平滑拱扇
-                if (ti == 4 && !roundTail) {
-                    float notchR = (0.85f - F.tNotch) * ((aR >= 0.0f) ? F.uLen : F.lLen) * len;
-                    float dip = sinf(ff * PI);
-                    rr = rr * (1.0f - dip) + notchR * dip;
+                // R10f(A1风主#8039"尾鳍像抹布"根治): 竖叉尾双叶条带 — 每叶8列
+                // 独立闭合(上叶s<8 / 下叶s≥8), LE前缘/TE后缘反向参数化:
+                //   LE: 尾柄背/腹缘(fL=0) → 叶尖(fL=1)  后掠直线微凸
+                //   TE: 叶尖(fL=1) → 叉口底(fL=0)       凹弧后缘+V叉口
+                // 旧aTab8极坐标扇辐条(尖角42→38→12°非单调+半径回折0.85→0.60→0.26
+                // +弦向偏移vdir-0.94z)在侧视投影自折叠=两片碎裂三角"抹布"实锤。
+                // 叶面=yz竖直平面, 厚度在x向(行生成处archX); tSweep调制后掠。
+                // R10b(锦鲤圆尾语义恢复): tNotch<0.05=圆尾 — TE凹口项归零(叶面
+                // 从尾柄平滑展到叶缘=半圆扇, 上下半扇拼合=整圆扇), 根缘收窄。
+                // 旧R9n102c的aTab8R圆尾平滑拱表在本双叶拓扑中的等价表达。
+                bool roundTail10 = (F.tNotch < 0.05f);
+                int   leafS = (s < 8) ? s : s - 8;              // 叶内列0-7
+                float fL = (float)leafS / 7.0f;                 // LE参数: 0=根缘 → 1=叶尖
+                float sgnZ = (s < 8) ? 1.0f : -1.0f;            // 上叶z+ / 下叶z-
+                float span = ((s < 8) ? F.uLen : F.lLen) * len; // 叶展(上/下独立)
+                if (roundTail10) {
+                    // R10b: 圆尾=辐射扇几何 — 列=辐射方向角(fL·85°从背缘扫向中缝),
+                    // 行半径分层: r2外缘弧(1.0)/r3中带(0.62)/r4内缘(0.30)。
+                    // 上下半扇在fL=1(中缝方向)处z=0自然衔接无缝, 无叉口无洞。
+                    // (旧roundTail分支在叉尾TE凹弧上打补丁: 两半扇TE中段凸向叶外
+                    //  =扇间月牙缝隙透黑背景"黑椭圆洞"实锤)
+                    float aRad = fL * 1.4835f;                  // 0→85°
+                    float ca = cosf(aRad), sa = sinf(aRad);
+                    float edgeY = yPole + ca * 0.95f * span;    // 外缘弧(95%叶展)
+                    float edgeZ = zPole + sgnZ * sa * span;
+                    float innY  = yPole + ca * 0.30f * span;    // 内缘弧(30%)
+                    float innZ  = zPole + sgnZ * sa * 0.30f * span;
+                    tipLE[s] = V3{ 0.0f, edgeY, edgeZ };
+                    tipTE[s] = V3{ 0.0f, innY, innZ };
+                    T = tipLE[s];
+                } else {
+                float swF = F.tSweep / (std::max)(F.uLen, 0.05f); // 后掠比0.19~0.43
+                float dyTip = 0.55f + 1.05f * swF;              // 尖端y外延(×span)
+                // LE前缘: P0=(z0.16span贴尾柄, y-0.06span) → P1(z0.58span, y0.30·dyTip) → P2(z1.0span, ydyTip)
+                float wmL = 1.0f - fL;
+                float leZ = sgnZ * ((wmL*wmL*0.16f) + (2.0f*wmL*fL*0.58f) + (fL*fL)) * span;
+                float leY = yPole + ((wmL*wmL*(-0.06f)) + (2.0f*wmL*fL*dyTip*0.30f) + (fL*fL*dyTip)) * span;
+                // TE后缘: P0=(z0叉口底, y0.24span) → P1(z0.36span, y0.55span) → P2(z1.0span, ydyTip=尖)
+                // 反向参数化 wT=1-fL: fL=1(尖)→wT=0, fL=0(叉口)→wT=1
+                float wT = 1.0f - fL;
+                float wmT = 1.0f - wT;
+                float teZ = sgnZ * ((2.0f*wmT*wT*0.36f) + (wT*wT*0.0f)) * span;
+                float teY = yPole + ((wmT*wmT*dyTip) + (2.0f*wmT*wT*0.55f) + (wT*wT*0.24f)) * span;
+                tipLE[s] = V3{ 0.0f, leY, zPole + leZ };
+                tipTE[s] = V3{ 0.0f, teY, zPole + teZ };
+                T = tipTE[s];
                 }
-                float sw = F.tSweep * len * ((aR >= 0.0f) ? 1.0f : 0.55f);
-                // R9n100m3: 叉口语义由rTab8[4]=0.60→rTab8[5]=0.26连续插值承担
-                // (旧ti==4&&ff>0.5半径突变hack=列间三角形交叉撕裂"碎布尾"根因);
-                // 外翻扇改物种tFan(旧硬0.24=鲨俯视lateral fan大三角板: 真鲨垂直尾
-                // 俯视细窄; tFan表: 鲨0.06/鲑白条群0.10/锦鲤0.24游动飘尾)
-                float sgnLob = (fs < 0.5f) ? -1.0f : 1.0f;
-                T.x = sgnLob * rr * F.tFan;
-                T.y = yPole + rr * cosf(aR) + sw;   // +y=尾外方向(变换+z, 修正前-rr全翻进体内)
-                T.z = zPole + rr * sinf(aR);
             } else if (F.tMode == 1) {
                 // R9n98: 月牙尾双轮廓带重构 — 旧"辐射扇"拓扑(叶缘单tip行自极点辐射,
                 // 叶面=尾柄→叶缘直插值)=俯视前缘直边三角形/蝴蝶结实锤(#1699 R9n97复验);
@@ -2013,11 +2032,8 @@ ParticleMesh generateFishMesh(int variant) {
         // R9n78: 12→16列+rTab9档=叶缘折线根治(月牙弧缘16段采样)
         // R9n79: 根颈行填补锥形尾柄-鳍面楔形缺口(#8255断开根因)
         // 128tri(16×4×2), 顶点80(全变体一致)
-        // 竖叉尾窄弦(kRad0.17)/月牙尾宽攻角面(kRad0.30 弦向朝尾后+腹下)
-        float vdir_y, vdir_z, kRad;
-        if (F.tMode == 1) { vdir_y = 0.78f; vdir_z = -0.63f; kRad = 0.34f; }  // R9n81: 月牙叶弦0.30→0.34(0.42实锤叶面折叠碎片团=尖行偏移跳变)
-        else if (F.tMode == 2) { vdir_y = 0.15f; vdir_z = -0.99f; kRad = 0.30f; }  // R9n99m17: 鞭尾专用弦向=近纯z圆截面(vdir_y 0.35会把行拉成阶梯扁带)
-        else              { vdir_y = 0.35f; vdir_z = -0.94f; kRad = 0.30f; }  // R9n99i: 竖叉弦0.28→0.30(真鲨尾叶宽30%叶长达成)
+        // (R10f: 旧vdir_y/vdir_z/kRad弦向偏移参数已删 — tMode0双叶轮廓带用x向
+        //  厚度archX, tMode1用z向archZ, tMode2用±x圆截面, 无统一弦向向量)
         // R9n99: 统一5行 — r1=颈行(t0.995贴体表面)回归! R9n87改4行时necks算而
         // 未用=尾柄锥-鳍面楔形缺口重新暴露=俯视断开间隙+侧视碎片(#8255复发实锤)
         // r0根(埋锚t0.97)/r1颈(t0.995贴体)/月牙: LE中带TE 双轮廓贝塞尔;
@@ -2031,16 +2047,34 @@ ParticleMesh generateFishMesh(int variant) {
                 for (int r = 0; r < 5; r++) {
                     V3 P;
                     if (r == 0)      P = R;
-                    else if (r == 1) P = (F.tMode == 1) ? necks[i] : R;   // R9n99g: 竖叉/鞭尾r1=根行副本(零面积退化, 旧4行视觉保持); 鲸豚=颈行t0.995贴体(断开根治)
-                    else if (F.tMode == 1) {
+                    else if (r == 1) P = (F.tMode == 2) ? R : necks[i];   // R10f: 竖叉同鲸豚r1=颈行t0.995贴体(叶根从体表伸出无缝); 鞭尾保持根副本
+                    else if (F.tMode == 0) {
+                        // R10f: 双叶轮廓带 — r2=LE前缘带 r3=中带 r4=TE后缘带
+                        // 厚度在x向(叶面=yz竖直面, 与tMode1水平叶的z向厚度互换):
+                        // R10b: 两端(叶尖+叉口根)薄化0.006/中段0.056 — 叉口区厚面
+                        // 与对侧叶交叉=黑洞观感根治(真尾鳍=根/缘薄+中带厚刀缘)
+                        int   leafI = (i < 8) ? i : i - 8;
+                        float fsI = (float)leafI / 7.0f;
+                        float archX = (0.006f + 0.050f * sinf(fsI * PI))
+                                    * (((i < 8) ? F.uLen : F.lLen) * len);
+                        if (r == 2)      P = V3{ tipLE[i].x + 0.55f * archX,
+                                                 tipLE[i].y, tipLE[i].z };
+                        else if (r == 3) P = V3{ (tipLE[i].x + tipTE[i].x) * 0.5f + archX,
+                                                 (tipLE[i].y + tipTE[i].y) * 0.5f,
+                                                 (tipLE[i].z + tipTE[i].z) * 0.5f };
+                        else             P = V3{ tipTE[i].x - 0.45f * archX,
+                                                 tipTE[i].y, tipTE[i].z };
+                    } else if (F.tMode == 1) {
                         // R9n98: 前缘LE/中带/后缘TE 双轮廓贝塞尔 = 俯视真月牙
                         // R9n102: 尾叶厚度剖面(弯度翼型) — 旧LE/TE/中带全贴zPole=
                         // 侧视薄铁丝圈+叶-柄"脱离感"根因(真鲸豚尾根截面厚≈尾柄深,
-                        // 向叶尖渐薄); 新: 厚度中央列1.45×0.055span→叶尖1.45×0.016span
-                        // 渐变, LE+0.55/中带+1.0/TE-0.45=有弯度镜片截面 → 侧视叶根
-                        // 融合尾柄/俯视月牙不变
+                        // 向叶尖渐薄); 新: 厚度中央列→叶尖渐变, LE+0.55/中带+1.0/
+                        // TE-0.45=有弯度镜片截面 → 侧视叶根融合尾柄/俯视月牙不变
+                        // R10c: 背拱增强0.055→0.28span(中带) — 侧视月牙叶薄边
+                        // ≈4px不可见="尾鳍缺失"观感(sw ay帧实锤); 0.28span≈20px
+                        // 侧视清晰弦向截面, 俯视投影(z向)月牙不变
                         float fsI = (float)i / 15.0f;
-                        float archZ = (0.016f + 0.039f * sinf(fsI * PI))
+                        float archZ = (0.050f + 0.230f * sinf(fsI * PI))
                                     * F.uLen * len;
                         if (r == 2)      P = V3{ tipLE[i].x, tipLE[i].y,
                                                  tipLE[i].z + 0.55f * archZ };
@@ -2062,20 +2096,14 @@ ParticleMesh generateFishMesh(int variant) {
                         } else {
                             P = T;   // r4尖端
                         }
-                    } else {
-                        // 竖叉尾: 弦向行(前后缘带) — R9n99g: 行位回滚旧4行值
-                        // (0.62/+0.50, 0.62/-0.15, 1.0/-0.30; 99a改0.55/0.78实锤鲨尾皱褶扇)
-                        float fr = (r == 2) ? 0.62f : (r == 3) ? 0.62f : 1.00f;
-                        float off = ((r == 2) ? 0.50f : (r == 3) ? -0.15f : -0.30f) * kRad * rl;
-                        P = V3{ R.x + rx * fr,
-                                R.y + ry * fr + vdir_y * off,
-                                R.z + rz * fr + vdir_z * off };
                     }
+                    // (R10f: 旧竖叉弦向行分支已删 — tMode0走上方双叶轮廓带分支)
                     float vv = (r == 0) ? 0.0f : (r == 1) ? 0.18f : (r == 2) ? 0.40f : (r == 3) ? 0.70f : 1.0f;
                     m.vertices.push_back({P.x, P.y, P.z, (float)i / 15.0f, vv, 0.f, 0.f, 0.f});
                 }
             }
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 15; i++) {
+                if (F.tMode == 0 && i == 7) continue;   // R10f: 双叶独立条带 — 上/下叶不跨缝连接(几何不连续)
                 for (int r = 0; r < 4; r++) {
                     uint16_t a = tbase + i * 5 + r;
                     uint16_t b = tbase + (i + 1) * 5 + r;
@@ -2084,6 +2112,7 @@ ParticleMesh generateFishMesh(int variant) {
                     pushTri(a, b, d);
                     pushTri(a, d, c);
                 }
+            }
         }
         // 月牙尾挥动相: 尾鳍顶点(u<1)绕尾柄极点X轴旋转tailTilt
         if (tailTilt > 0.0f) {
@@ -2492,19 +2521,23 @@ bool ParticleMeshLibrary::initFromScratch() {
             ParticleMesh bm = generateBirdMesh(v);
             if (v == 0) birdVerts = (int)bm.vertices.size();
             else if ((int)bm.vertices.size() != birdVerts)
-                dbgPrint("[pmesh] bird variant %d verts=%d expected=%d (MUST match)\n",
+                dbgPrint("[pmesh] bird variant %d verts=%d (first=%d, 非均匀允许)\n",
                          v, (int)bm.vertices.size(), birdVerts);
+            bird.variantOffsets.push_back((int)bird.indices.size());  // R10f: 展开顶点流偏移
             uint16_t offset = (uint16_t)bird.vertices.size();
             for (auto& vtx : bm.vertices) bird.vertices.push_back(vtx);
             for (auto idx : bm.indices) bird.indices.push_back((uint16_t)(idx + offset));
         }
+        bird.variantOffsets.push_back((int)bird.indices.size());
         bird.textureIndex = 0;
         dbgPrint("[pmesh] bird merged verts=%d idx=%d perVariant=%d\n",
                  (int)bird.vertices.size(), (int)bird.indices.size(), birdVerts);
     }
     ParticleMesh volBox = generateVolumeBoxMesh();
     ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6);
-    // Snow(6)→鱼�?(#1699任务�?): 10种鱼mesh合并 (体形+鳍拓扑一�? VS�?texIdx-62 偏移)
+    // Snow(6)→鱼群(#1699任务二2): 10种鱼mesh合并
+    // R10f(风主#8292指示): 废除"每变体tri数必须一致"限制 — variantOffsets记录
+    // 每变体起始展开顶点偏移, VS按表寻址, 各变体顶点数/tri数完全自由
     {
         ParticleMesh& fish = meshes[6];
         int fishTrisPer = 0;
@@ -2512,15 +2545,26 @@ bool ParticleMeshLibrary::initFromScratch() {
             ParticleMesh fm = generateFishMesh(v);
             if (v == 0) fishTrisPer = (int)fm.indices.size();
             else if ((int)fm.indices.size() != fishTrisPer)
-                dbgPrint("[pmesh] fish variant %d tris=%d expected=%d (MUST match)\n",
+                dbgPrint("[pmesh] fish variant %d tris=%d (first=%d, 非均匀变体允许)\n",
                          v, (int)fm.indices.size(), fishTrisPer);
+            fish.variantOffsets.push_back((int)fish.indices.size());  // 展开顶点流绝对偏移
             uint16_t offset = (uint16_t)fish.vertices.size();
             for (auto& vtx : fm.vertices) fish.vertices.push_back(vtx);
             for (auto idx : fm.indices) fish.indices.push_back((uint16_t)(idx + offset));
         }
+        fish.variantOffsets.push_back((int)fish.indices.size());      // 末项=展开总数
         fish.textureIndex = 0;
-        dbgPrint("[pmesh] fish merged verts=%d idx=%d perVariant=%d\n",
-                 (int)fish.vertices.size(), (int)fish.indices.size(), fishTrisPer);
+        dbgPrint("[pmesh] fish merged verts=%d idx=%d perVarTris=[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]\n",
+                 (int)fish.vertices.size(), (int)fish.indices.size(),
+                 (fish.variantOffsets[1]-fish.variantOffsets[0])/3,
+                 (fish.variantOffsets[2]-fish.variantOffsets[1])/3,
+                 (fish.variantOffsets[3]-fish.variantOffsets[2])/3,
+                 (fish.variantOffsets[4]-fish.variantOffsets[3])/3,
+                 (fish.variantOffsets[5]-fish.variantOffsets[4])/3,
+                 (fish.variantOffsets[6]-fish.variantOffsets[5])/3,
+                 (fish.variantOffsets[7]-fish.variantOffsets[6])/3,
+                 (fish.variantOffsets[8]-fish.variantOffsets[7])/3,
+                 (fish.variantOffsets[9]-fish.variantOffsets[8])/3);
     }
     // Rain(7): 体积盒保留占�? 雨丝+配�?水花/水波走全�?FS
     meshes[7]  = volBoxHi;
@@ -2534,11 +2578,13 @@ bool ParticleMeshLibrary::initFromScratch() {
             else if ((int)bm.indices.size() != boltTrisPer)
                 dbgPrint("[pmesh] snowbolt variant %d tris=%d expected=%d (MUST match)\n",
                          v, (int)bm.indices.size(), boltTrisPer);
+            bolt.variantOffsets.push_back((int)bolt.indices.size());  // R10f: 展开顶点流偏移
             uint16_t offset = (uint16_t)bolt.vertices.size();
             for (auto& vtx : bm.vertices) bolt.vertices.push_back(vtx);
             for (auto idx : bm.indices) bolt.indices.push_back((uint16_t)(idx + offset));
         }
         bolt.textureIndex = 0;
+        bolt.variantOffsets.push_back((int)bolt.indices.size());  // R10f: 末项=展开总数
         dbgPrint("[pmesh] snowbolt merged verts=%d idx=%d perVariant=%d\n",
                  (int)bolt.vertices.size(), (int)bolt.indices.size(), boltTrisPer);
     }
@@ -2558,9 +2604,11 @@ bool ParticleMeshLibrary::initFromScratch() {
             // 合并顶点: 调整索引偏移
             uint16_t offset = (uint16_t)insect.vertices.size();
             for (auto& vtx : im.vertices) insect.vertices.push_back(vtx);
+            insect.variantOffsets.push_back((int)insect.indices.size());  // R10f: 展开顶点流偏移
             for (auto idx : im.indices) insect.indices.push_back(idx + offset);
         }
         insect.textureIndex = 0;
+        insect.variantOffsets.push_back((int)insect.indices.size());  // R10f: 末项=展开总数
     }
     return true;
 }

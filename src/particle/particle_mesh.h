@@ -34,6 +34,12 @@ struct ParticleMesh {
     std::vector<MeshVertex> vertices;
     std::vector<uint16_t> indices;
     int textureIndex = 0;
+    // R10f(风主#8292指示废除"10变体tri数一致"狗屁限制): 多变体合并mesh的
+    // 每变体起始展开顶点偏移表(indices展开后顶点流中的绝对偏移, 共N+1项,
+    // 末项=本type展开总数)。非空 → 上传端构建variantOffSSBO, VS按表寻址;
+    // 空 → 兼容旧"均匀步长"模式(meshInfo.z=展开顶点数/变体数)。
+    // 允许各变体顶点数/tri数完全不同 (鳐鞭尾2880 vs 鲨双叶2976 vs 鲸豚3000...)
+    std::vector<int> variantOffsets;
 
     bool valid() const { return !vertices.empty() && !indices.empty(); }
 };
