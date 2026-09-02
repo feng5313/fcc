@@ -468,35 +468,32 @@ void main(){
     if(pt==6u){
         // #1699 鱼群: 七种鱼大型化(鲨340/鲸380px), 上限与UI滑条一致800; 群鱼由VS二次缩小
         psize = clamp(psize, 10.0, 800.0);
-        // 固定位置发射器钉在水面上(mode4): 出生点强制水下
-        // 水面线=发射器中心y; 水下=y<水面线, 给随机初始深度(不贴皮)
+        // R17(风主#8311"参照昆虫重写"): 原生屏幕坐标 pos.xy=屏幕平面/z=纵深
+        // 固定位置发射器(mode4): 出生=发射器屏幕矩形圆盘 + 纵深小带
         int emModeS = int(emitters[em].extraParams.x + 0.5);
         if(emModeS == 4){
-            float waterYs = emitters[em].posShape.y;
-            float ryS = max(abs(emitters[em].sizeDir.y), 40.0);
-            float depth = abs(waterYs - pos.y) + rnd()*ryS*0.55 + 12.0;
-            pos.y = waterYs - depth;
+            float rzS = max(abs(emitters[em].sizeDir.z), 40.0); // 纵深半域
+            // 出生: 屏幕平面(x,y)圆盘 + 纵深z (10~55%纵深带, 不贴皮)
+            float a4 = rnd()*6.2831853, r4 = sqrt(rnd());
+            pos.x = e.posShape.x + cos(a4)*r4*emitters[em].sizeDir.x;
+            pos.y = e.posShape.y + sin(a4)*r4*emitters[em].sizeDir.y;
+            pos.z = -(12.0 + rnd()*rzS*0.55);
             vel.y = -(abs(vel.y)*0.15 + 6.0*rnd());   // 禁出生朝上跳出水面
             // #1699R6: 水面线框mask限制出生域 (风主#8039) — 水面鱼(viewParams.y)+mask激活:
-            // 出生点不在水内→重投发射器XY圆盘(与sh==6 DiskXY同分布), ≤6次;
-            // 全失败保留末次(极小mask退化场景; 活动域由cs_physics mask反射兜底)
+            // 出生点不在水内→重投屏幕(x,y)圆盘(纵深同步重抽), ≤6次;
+            // 全失败保留末次(极小mask退化场景; 活动域由cs_physics mask软推/硬钳兜底)
             if(emitters[em].viewParams.y > 0.5 && uWaterMaskActive > 0.5){
                 for(int tR = 0; tR < 6; tR++){
-                    // R15: 采样点=水面投影xz — 旧pos.xy把水深y当屏幕y(深出生点必采
-                    // 出mask图→rejection失效+physics侧全体向+x兜底游的下游恶果)
-                    if(waterMaskAt(pos.xz) > 0.5) break;
+                    if(waterMaskAt(pos.xy) > 0.5) break;
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
-                    pos.x = e.posShape.x + cos(aR)*rR*sz.x;
-                    float yR2 = e.posShape.y + sin(aR)*rR*sz.y;
-                    pos.y = waterYs - (abs(waterYs - yR2) + rnd()*ryS*0.55 + 12.0);
-                    pos.z = e.posShape.z + (rnd()-0.5)*2.0*sz.z;   // 纵深同步重投(mask纵向↔z)
+                    pos.x = e.posShape.x + cos(aR)*rR*emitters[em].sizeDir.x;
+                    pos.y = e.posShape.y + sin(aR)*rR*emitters[em].sizeDir.y;
+                    pos.z = -(12.0 + rnd()*rzS*0.55);
                 }
             }
         }
-        // #1699R15(风主"用目标驱动,去随机速度方向"): ψ初值=出生vel方向 —
-        // CS运动学vel≡heading×v, ψ=yawVel槽位(angVel.w); 旧iyv=0与目标驱动
-        // 初速完全脱钩=出生方向瞬跳根因。atan(-vx,-vz)与CS/VS heading同语义,
-        // 出生帧vel=ψ×v与初速严格同向=零瞬跳无缝衔接
+        // R17: 朝向初值=出生vel方向(θ=atan(-vx,-vz), VS yawVel槽位同语义);
+        // EMA槽位由物理CS每帧重写, 此处仅需出生不瞬跳
         iyv = atan(-vel.x, -vel.z);
     }
     if(pt==8u){
@@ -647,31 +644,31 @@ void main(){
     if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
     if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
     p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
-    // #1699R6h9e(风主#8151"还是会游到水面以外"): 出生限制扩展到全部发射模式 —
-    // 旧版出生rejection只在mode4分支内, mode0全图/mode1顶部/mode2底部发射的鱼
-    // 出生在水面线框外(岸上)=违规。水面鱼(锚点在水面范围)+线框mask激活时:
-    // 出生点必须在水内(mask>0.5), 出界→模式相关重投≤6次, 全失败丢弃本帧配额
-    // (life=0, 下帧重试)。mode3横穿豁免(出生在画外是语义, 与活动豁免一致)。
+    // #1699R6h9e(风主#8151"还是会游到水面以外")R17原生屏幕坐标重写: 出生限制
+    // 扩展到全部发射模式。水面鱼(锚点在水面范围)+线框mask激活时: 出生点必须在
+    // 水内(mask>0.5, 采样=屏幕pos.xy与mask图/渲染同源), 出界→模式相关重投≤6次,
+    // 全失败丢弃本帧配额(life=0下帧重试)。mode3横穿豁免(画外出生是语义)。
+    // R17: pos.xy=屏幕/z=纵深 — R16的(x,z)采样与y↔z尺寸分量全部还原原生。
     if(pt==6u && emitters[em].viewParams.y > 0.5 && uWaterMaskActive > 0.5
        && int(e.extraParams.x + 0.5) != 3){
         bool okWm = waterMaskAt(pos.xy) > 0.5;
         for(int tR = 0; tR < 6 && !okWm; tR++){
             if(int(e.extraParams.x + 0.5) == 4){
-                // 固定位置: 发射器XY圆盘+水下深度 (与mode4出生分布同式)
+                // 固定位置: 发射器屏幕(x,y)圆盘 + 纵深z重抽
                 float aR = rnd() * 6.2831853, rR = sqrt(rnd());
-                float wYs = emitters[em].posShape.y;
-                float ryS = max(abs(emitters[em].sizeDir.y), 40.0);
+                float rzS2 = max(abs(emitters[em].sizeDir.z), 40.0);
                 pos.x = emitters[em].posShape.x + cos(aR) * rR * emitters[em].sizeDir.x;
-                float yR2 = emitters[em].posShape.y + sin(aR) * rR * emitters[em].sizeDir.y;
-                pos.y = wYs - (abs(wYs - yR2) + rnd() * ryS * 0.55 + 12.0);
+                pos.y = emitters[em].posShape.y + sin(aR) * rR * emitters[em].sizeDir.y;
+                pos.z = -(12.0 + rnd() * rzS2 * 0.55);
             } else {
-                // 全图/顶部/底部: 全屏随机重投 (uvLocal/常规mask同屏域)
+                // 全图/顶部/底部: 全屏(x,y)随机重投 (屏幕平面=水面)
                 pos.x = (rnd() - 0.5) * uWaterMaskScreen.x;
                 pos.y = (rnd() - 0.5) * uWaterMaskScreen.y;
             }
             okWm = waterMaskAt(pos.xy) > 0.5;
         }
-        if(!okWm) p.velLife.w = 0.0; // 6次全失败: 丢弃 (粒子池槽位下帧复用重试)
+        if(okWm) p.posSize.xyz = pos;   // R16: 重投位置回写(旧版丢弃=白算)
+        else p.velLife.w = 0.0;         // 6次全失败: 丢弃 (粒子池槽位下帧重试)
     }
     particles[pi]=p;
     // 烟花壳占配额: 计入随机种类存活数 (与 orphan 归还成对)

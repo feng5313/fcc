@@ -1970,7 +1970,7 @@ int main(int argc, char **argv) {
           float maxDistWm = 0.0f;
           for (int i = 0; i < nWm; i++) {
             // CPU判定同 emitterWaterFish maskUvLocal修正公式: u=0.5+px/W v=0.5-py/H
-            // (v向下, v=0.75=图下半mask圆心)
+            // (R17原生: 屏幕竖直=粒子y; v向下, v=0.75=图下半mask圆心)
             float du = (0.5f + wp[i * 3 + 0] / (float)Wm) - 0.5f;
             float dv = (0.5f - wp[i * 3 + 1] / (float)Hm) - 0.75f;
             float distWm = sqrtf(du * du + dv * dv);
@@ -2025,6 +2025,7 @@ int main(int argc, char **argv) {
             mDist = 0.0f;
             for (int i = 0; i < aliveN; i++) {
               // 量距基准恒=水内圆心(0,-270) — 三场景同基准可比
+              // (R17原生: 屏幕竖直=粒子y)
               float dx = wp[i * 3 + 0] - 0.0f, dy = wp[i * 3 + 1] - (-270.0f);
               mDist += sqrtf(dx * dx + dy * dy);
             }
@@ -4959,19 +4960,20 @@ int main(int argc, char **argv) {
                     maxR = (std::max)(maxR, r); sumR += r;
                 }
                 double meanR = sumR / nS;
-                // V楔相关: fwd=+x(trF8=0.375rad, cos>0), 后排x小 |z|大 → corr(cx-x, |z-cz|)
+                // V楔相关: fwd=+x(trF8=0.375rad, cos>0), 后排x小 |lat|大 → corr(cx-x, |lat-c|)
+                // R17: 侧展=屏幕y(鱼原生坐标系, 尾槽lat8在xy平面) — 旧z=物理纵深已非侧向
                 double corrV = 0.0;
                 if (t.fsv == 8) {
                     double sx2=0, sy2=0, sxy=0, sx2e=0, sy2e=0;
                     for (int i = 0; i < nS; i++) {
                         double behind = cx2 - posS[i*3];
-                        double latAbs = fabs(posS[i*3+2] - cz2);
+                        double latAbs = fabs(posS[i*3+1] - cy2);
                         sx2 += behind; sy2 += latAbs;
                     }
                     double mx2 = sx2/nS, my2 = sy2/nS;
                     for (int i = 0; i < nS; i++) {
                         double a = (cx2 - posS[i*3]) - mx2;
-                        double b = fabs(posS[i*3+2] - cz2) - my2;
+                        double b = fabs(posS[i*3+1] - cy2) - my2;
                         sxy += a*b; sx2e += a*a; sy2e += b*b;
                     }
                     if (sx2e > 1e-6 && sy2e > 1e-6) corrV = sxy / sqrt(sx2e*sy2e);
@@ -5157,6 +5159,196 @@ int main(int argc, char **argv) {
                 particles::g_particleSystem->killAllParticles();
             }
         }
+
+        // === #1699R16 鱼轨迹诊断(#8308: 记录一条鱼出生→销毁的游动路线) ===
+        // 静态分析疑点(待实证): ①R15 mask采样(x,z)与渲染屏幕(x,y)/CPU判定(x,y)矛盾
+        // → 出生点投影mask图外→maskFish硬反射+前视扫描狂推+ψ乱拽=出生瞬移嫌疑
+        // ②群槽位位置混合无速率上限(mode3 targetF=±10000 → 500px/帧)
+        // 三场景: fsv1锦鲤mode4无mask(基线) / 同+底部水框mask(风主场景) /
+        // fsv8群+mask(群语义)。逐帧记录slot配对轨迹+每帧跳变, 输出
+        // temp/fish_track_<场景>.log + auto_test_result.log汇总
+        {
+            struct TrackSpec {
+                const char* name; int fsv; int mode; bool mask;
+                float ex, ey;   // 发射锚点uv(x: 0~1, y: 0~1上到下→CPU换算)
+            };
+            TrackSpec tks[] = {
+                {"f1_m4_nomask", 1, 4, false, 0.50f, 0.72f},
+                {"f1_m4_mask",   1, 4, true,  0.50f, 0.72f},   // 锚点在水框内(z≈0投影v0.5在框外!)
+                {"f8_m4_mask",   8, 4, true,  0.50f, 0.72f},   // 群
+            };
+            const int TRK_S = 1920, TRK_H = 1080;
+            const int mresT = 256;
+            std::vector<uint8_t> wmT;
+            for (int y = 0; y < mresT; y++)
+                for (int x = 0; x < mresT; x++)
+                    wmT.push_back((y >= (int)(0.60f * mresT)) ? 255 : 0); // 图下40%=水框
+            for (auto& tk : tks) {
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleSystem->clearEmitters();
+                particles::g_particleSystem->killAllParticles();
+                particles::g_particleSystem->clearAtmosMask();
+                particles::g_particleSystem->clearGroundMask();
+                particles::g_particleSystem->clearWaterMask();
+                particles::g_particleSystem->setScreenSize(TRK_S, TRK_H);
+                if (tk.mask)
+                    particles::g_particleSystem->setWaterMask(
+                        wmT.data(), mresT, 0, 0, 0, 0, 1, 0, true);
+                particles::EmitterConfig ec;
+                ec.type = particles::ParticleType::Snow;
+                ec.shape = particles::EmitterShape::Point;
+                bool koT = (tk.fsv == 1);
+                ec.posX = (tk.ex - 0.5f) * TRK_S;
+                ec.posY = (0.5f - tk.ey) * TRK_H;    // 屏幕y: 0.62→水面域中部
+                ec.posZ = 0.0f;
+                ec.sizeX = koT ? 180.0f : 60.0f;
+                ec.sizeY = koT ? 180.0f : 60.0f;
+                ec.sizeZ = 40.0f;
+                ec.emitRate = 3.0f;                  // 慢出生: 逐条鱼干净跟踪
+                ec.maxParticles = koT ? 10 : 20;
+                ec.emitPositionMode = 4;             // mode4固定位置=水下域
+                ec.textureIndex = tk.fsv;
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                ec.lifeOverride = 25.0f;             // cs_emit钳25~60
+                ec.sizeOverride = koT ? 13.8f : 30.8f;
+                ec.vfxF = 1.0f;
+                float dAT, dBT, dCT;
+                particles::getDefaultVfx(particles::ParticleType::Snow, dAT, dBT, dCT);
+                ec.vfxA = dAT; ec.vfxB = dBT; ec.vfxC = dCT;
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
+                particles::g_particleSystem->addEmitter(ec);
+                particles::Environment& envT =
+                    particles::g_particleSystem->getEnvironment();
+                envT.windBaseX = envT.windBaseY = envT.windBaseZ = 0.0f;
+                envT.windTurbulence = 0.0f;
+                envT.breezeWindX = envT.breezeWindY = 0.0f;
+                envT.airwaveWindX = envT.airwaveWindY = 0.0f;
+                envT.boundMinX = -TRK_S * 0.5f; envT.boundMaxX = TRK_S * 0.5f;
+                envT.boundMinY = -TRK_H * 0.5f; envT.boundMaxY = TRK_H * 0.5f;
+                envT.boundMinZ = -TRK_S * 0.5f; envT.boundMaxZ = TRK_S * 0.5f;
+                envT.time = 8.0f;
+                char tpath[160];
+                snprintf(tpath, sizeof(tpath), "temp/fish_track_%s.log", tk.name);
+                FILE* tf = nullptr;
+                fopen_s(&tf, tpath, "w");
+                // 两段跟踪: A出生段(f<240)逐帧@1/60(诊断主目标=出生行为);
+                // B存亡段@dt=1/8粗步进至寿命终结(25s→~170步, 5s看门狗预算内)
+                int trkSlot[3] = {-1, -1, -1};
+                int trkAge[3] = {-1, -1, -1};
+                float trkBirth[3][7] = {};
+                float trkLast[3][3] = {};
+                float trkMaxJump[3] = {};
+                float trkMaxSpd[3] = {};
+                int nTracked = 0, nDead = 0;
+                float dxMax[3] = {};
+                const float dtT = 1.0f / 60.0f, dtB = 1.0f / 8.0f;
+                const int FR_BIRTH = 240;
+                for (int f = 0; f < 900; f++) {
+                    bool phB = (f >= FR_BIRTH);
+                    particles::g_particleSystem->update(phB ? dtB : dtT);
+                    bool needRead = !phB || ((f % 10) == 0);
+                    if (!needRead) continue;
+                    std::vector<float> st;
+                    particles::g_particleSystem->readAliveParticleStatesSlot(st, 4096, 2048);
+                    const int nS = (int)st.size() / 8;
+                    auto findSlot = [&](int s) -> const float* {
+                        for (int i = 0; i < nS; i++)
+                            if ((int)st[i * 8] == s) return &st[i * 8];
+                        return nullptr;
+                    };
+                    // 出生检测: 前4s内新出现的鱼槽
+                    if (!phB && nTracked < 3) {
+                        for (int i = 0; i < nS && nTracked < 3; i++) {
+                            int s = (int)st[i * 8];
+                            bool taken = false;
+                            for (int k = 0; k < 3; k++)
+                                if (trkSlot[k] == s) taken = true;
+                            if (taken) continue;
+                            int k = 0;
+                            while (k < 3 && trkSlot[k] >= 0) k++;
+                            if (k >= 3) break;
+                            trkSlot[k] = s; trkAge[k] = 0; nTracked++;
+                            for (int j = 0; j < 7; j++)
+                                trkBirth[k][j] = st[i * 8 + 1 + j];
+                            trkLast[k][0] = st[i * 8 + 1];
+                            trkLast[k][1] = st[i * 8 + 2];
+                            trkLast[k][2] = st[i * 8 + 3];
+                            if (tf)
+                                fprintf(tf,
+                                    "[BIRTH] f=%d t=%.2f slot=%d pos=(%.1f,%.1f,%.1f) "
+                                    "vel=(%.1f,%.1f,%.1f) yaw=%.3f\n",
+                                    f, f * dtT, s, st[i * 8 + 1], st[i * 8 + 2],
+                                    st[i * 8 + 3], st[i * 8 + 4], st[i * 8 + 5],
+                                    st[i * 8 + 6], st[i * 8 + 7]);
+                        }
+                    }
+                    // 跟踪记录
+                    float frameDt = phB ? (dtB * 10.0f) : dtT;
+                    for (int k = 0; k < 3; k++) {
+                        if (trkSlot[k] < 0) continue;
+                        const float* r = findSlot(trkSlot[k]);
+                        if (!r) {
+                            // 销毁
+                            if (tf)
+                                fprintf(tf,
+                                    "[DEATH] t=%.2f slot=%d lived=%dframes "
+                                    "maxJump=%.1fpx maxSpd=%.0fpx/s dxNet=%.1f\n",
+                                    4.0f + (f - FR_BIRTH) * dtB, trkSlot[k], trkAge[k],
+                                    trkMaxJump[k], trkMaxSpd[k], dxMax[k]);
+                            trkSlot[k] = -2;   // 已销毁, 不再占用
+                            nDead++;
+                            continue;
+                        }
+                        float jx = r[1] - trkLast[k][0];
+                        float jy = r[2] - trkLast[k][1];
+                        float jz = r[3] - trkLast[k][2];
+                        float jump = sqrtf(jx * jx + jy * jy + jz * jz);
+                        float spd = sqrtf(r[4] * r[4] + r[5] * r[5] + r[6] * r[6]);
+                        if (!phB) dxMax[k] += jx;         // 仅出生段计净x位移
+                        if (jump / frameDt > trkMaxSpd[k])
+                            trkMaxSpd[k] = jump / frameDt;
+                        if (!phB && jump > trkMaxJump[k]) trkMaxJump[k] = jump;  // B段10倍速帧跳跃为采样伪影, 只A段计
+                        if (tf)
+                            fprintf(tf,
+                                "f=%d t=%.3f slot=%d pos=(%.1f,%.1f,%.1f) "
+                                "vel=(%.1f,%.1f,%.1f) yaw=%.3f spd=%.0f jump=%.1f%s\n",
+                                f, phB ? 4.0f + (f - FR_BIRTH) * dtB : f * dtT,
+                                trkSlot[k], r[1], r[2], r[3], r[4], r[5],
+                                r[6], r[7], spd, jump,
+                                (jump > 15.0f) ? " <<<JUMP" : "");
+                        trkAge[k]++;
+                        trkLast[k][0] = r[1];
+                        trkLast[k][1] = r[2];
+                        trkLast[k][2] = r[3];
+                    }
+                    // B段: 全部跟踪对象销毁 → 收尾
+                    if (phB && nDead >= nTracked && nTracked > 0) break;
+                }
+                // 汇总
+                float wJump = 0.0f, wSpd = 0.0f, wDx = 0.0f;
+                for (int k = 0; k < 3; k++) {
+                    if (trkMaxJump[k] > wJump) wJump = trkMaxJump[k];
+                    if (trkMaxSpd[k] > wSpd) wSpd = trkMaxSpd[k];
+                    wDx += dxMax[k];
+                }
+                dbgPrint("[fish-track] %s: tracked=%d dead=%d maxFrameJump=%.1fpx "
+                         "maxSpd=%.0fpx/s netDx4s=%.0fpx\n",
+                         tk.name, nTracked, nDead, wJump, wSpd, wDx);
+                if (logf)
+                    fprintf(logf,
+                            "--- fish_track_%s: tracked=%d dead=%d maxFrameJump=%.1fpx "
+                            "maxSpd=%.0fpx/s netDx4s=%.0fpx (detail: %s)\n",
+                            tk.name, nTracked, nDead, wJump, wSpd, wDx, tpath);
+                if (tf) fclose(tf);
+                particles::g_particleSystem->clearEmitters();
+                particles::g_particleSystem->killAllParticles();
+                particles::g_particleSystem->clearWaterMask();
+            }
+        }
+
 
         // === #7913 火星10模型渲染测试: 抽测5变体 (萤火星0/螺旋3/萤火虫5/电弧7/流星8) ===
         {

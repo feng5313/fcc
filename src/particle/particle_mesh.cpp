@@ -2403,15 +2403,29 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
 }
 
 bool ParticleMeshLibrary::init() {
-    // 尝试从exe�?��加载cache
+    // #1699R16修复: cache路径与保存路径统一 (.cache\目录, 同atlas/perlin;
+    // 旧加载路径=exe目录\particle_mesh.cache, 与 --gen-gl-shader-cache/构建后处理
+    // 保存的 .cache\particle_mesh.cache 不一致 → 运行期永远实时生成mesh
+    // (~2s启动浪费+auto-test 5s看门狗超时根因)。优先.cache\, 旧路径回退。
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
         char* slash = strrchr(exePath, '\\');
         if (slash) {
             *slash = '\0';
-            std::string cachePath = std::string(exePath) + "\\particle_mesh.cache";
+            std::string cacheDir = std::string(exePath) + "\\.cache";
+            std::string cachePath = cacheDir + "\\particle_mesh.cache";
             if (loadCache(cachePath.c_str())) return true;
-            dbgPrint("[pmesh] Mesh cache�?��到或无效, 实时生成mesh...\n");
+            std::string legacyPath = std::string(exePath) + "\\particle_mesh.cache";
+            if (loadCache(legacyPath.c_str())) return true;   // 旧路径回退
+            dbgPrint("[pmesh] Mesh cache未找到或无效, 实时生成mesh...\n");
+            bool ok = initFromScratch();
+            if (ok) {
+                // 运行期生成后保存到.cache\ (版本升级首启自愈, 后续启动秒载)
+                CreateDirectoryA(cacheDir.c_str(), nullptr);
+                if (saveCache(cachePath.c_str()))
+                    dbgPrint("[pmesh] Mesh cache运行期已保存: %s\n", cachePath.c_str());
+            }
+            return ok;
         }
     }
     return initFromScratch();
