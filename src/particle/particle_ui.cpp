@@ -5238,8 +5238,11 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // 1.5/s→1条完整锦鲤俯视+折射形变, diff覆盖面积仍>0.4%判据
       // R9n99m6: 1.5→15 (泊松诊断: 期望1.1条→P(0条)≈33%波动=on帧随机没鱼实锤,
       //          10条确定性有鱼; diff判据只看像素差异与形态无关)
-      ec.emitRate = 15.0f;
-      ec.maxParticles = 12;
+      // R12e: testFlags 0x400=单鱼形态验收 (emitRate 1.5+maxP=2, 45帧期望0.9条
+      //  +0x100同帧注入确定性3drops波场) — 多鱼叠加图不可做形态目检, 单鱼图
+      //  auto_test_fish_refract_single.png 供多模态验收折射扭曲形态
+      if (testFlags_ & 0x400) { ec.emitRate = 1.5f; ec.maxParticles = 2; }
+      else { ec.emitRate = 15.0f; ec.maxParticles = 12; }
     }
     g_particleSystem->addEmitter(ec);
     if (type == 6 && (testFlags_ & 0x100) != 0) {

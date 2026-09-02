@@ -1532,14 +1532,16 @@ void main(){
                                mix(swimLoY+40.0*pxS, mix(swimHiY, (swimLoY+swimHiY)*0.55, 0.5), bW),
                                (bW-0.5)*160.0*pxS);
             } else {
-                // 其余单鱼: #1709 前向扇区航路点 — 目标始终在当前航向±68°扇区内
+                // 其余单鱼: #1709 前向扇区航路点 — 目标始终在当前航向±30°扇区内
                 // (旧版全域随机点→鱼到点后绕目标点绕圈/急折返=路线诡异根因);
-                // 路径成为平滑曲弧游线, 到域边自然折回
-                float perF = (fsv==0) ? 2.4+fract(seed*0.371)*3.0      // 杂鱼高频碎目标
-                           : (fsv==1) ? 8.0+fract(seed*0.371)*10.0     // 锦鲤懒换向
-                           : (fsv==2) ? 4.5+fract(seed*0.371)*5.0
-                           : (fsv==4) ? 6.0+fract(seed*0.371)*6.0
-                                      : 5.0+fract(seed*0.371)*5.0;
+                // R12d: 扇区±68°→±30°+换向周期3~4倍拉长 — 旧fsv0每2.4-5.4s
+                // ±68°大折返=左右横移平移观感主源; 真鱼巡游=长直线段+缓弧微调,
+                // 大转向仅靠边折返时发生(目标钳制自然产生)
+                float perF = (fsv==0) ? 7.0+fract(seed*0.371)*9.0      // 杂鱼 长直线巡游
+                           : (fsv==1) ? 12.0+fract(seed*0.371)*10.0    // 锦鲤 悠缓
+                           : (fsv==2) ? 6.0+fract(seed*0.371)*6.0
+                           : (fsv==4) ? 9.0+fract(seed*0.371)*7.0
+                                      : 8.0+fract(seed*0.371)*8.0;
                 float cycF = floor(time/perF + seed*0.01);
                 float t1 = fract(sin(cycF*12.9898+seed*78.233)*43758.5453);
                 float t2 = fract(sin(cycF*93.989+seed*15.781)*16384.0);
@@ -1547,7 +1549,7 @@ void main(){
                 vec3 fDirF = (length(vel.xz) > 25.0*pxS)
                            ? vec3(vel.x, 0.0, vel.z)/max(length(vel.xz), 1e-3)
                            : vec3(cos(seed*3.1), 0.0, sin(seed*3.1));
-                float trnF = (t1-0.5)*2.37;                  // ±68° 转向
+                float trnF = (t1-0.5)*1.05;                  // ±30° 缓转向
                 float cTn = cos(trnF), sTn = sin(trnF);
                 vec3 wDirF = vec3(fDirF.x*cTn - fDirF.z*sTn, 0.0,
                                   fDirF.x*sTn + fDirF.z*cTn);
@@ -1562,10 +1564,16 @@ void main(){
                 targetF.z = clamp(targetF.z, -zRngF, zRngF);
             }
             // 物种轨迹修饰
-            if(fsv==1){
+            if(fsv==0){
+                // R12d: 杂鱼深度缓漂 — 旧完全水平直线=2D盘面感; ±14px缓漂给3D感
+                targetF.y += sin(time*0.20 + seed*1.7) * 14.0 * pxS;
+            } else if(fsv==1){
                 // 锦鲤: 周期性浮至近水面换气 (水面线附近徘徊再下潜)
+                // R12d: gulp>0.55阶跃→smoothstep渐入 — 旧目标瞬跳85%全差距=
+                // 猛冲上浮再坠落(纵向平移感); 渐入=缓弧上浮
                 float gulp = sin(time*0.21 + seed*0.53);
-                targetF.y += gulp > 0.55 ? (swimHiY-2.0*pxS - targetF.y)*0.85 : 0.0;
+                targetF.y += smoothstep(0.55, 0.90, gulp)
+                           * (swimHiY-2.0*pxS - targetF.y) * 0.85;
             } else if(fsv==2){
                 // 鲑鱼: 每~6s一次冲刺脉冲目标外推
                 float burstT = fract(time*0.167 + seed*0.07);
@@ -1723,7 +1731,7 @@ void main(){
                                           140.0*pxS);
                 if(sin(jp9) > 0.6) flyMulF *= 1.45;
             }
-            accel += (targetF - pos) * ((fsv==7)?5.0:(fsv==8)?11.0:6.0); // 偏置场弹簧(fsv8需>11: corrV>0.25)
+            accel += (targetF - pos) * ((fsv==7)?5.0:(fsv==8)?11.0:6.0); // 偏置场弹簧(fsv8需>11: corrV>0.25; R12d实测软化8.0反而破坏成员朝向一致)
         }
 
         // === #1699R9n100m1 巡游目标水域钳制 (风主#8039/#8151"鱼游到水面以外"根治) ===
@@ -1764,17 +1772,27 @@ void main(){
         float distF = length(toTargetF);
         if(distF > 1.0 && !isSchool){
             vec3 seekDirF = toTargetF / distF;
-            float distFacF = smoothstep(0.0, 110.0*pxS, distF);
-            accel += seekDirF * seekFF * distFacF * 4.0;
+            // R12d(A2根治"大幅左右横向整体平移"风主#8039三连骂): arrive语义
+            // (Reynolds steering) — 旧P-only弹簧 seekFF×4(fsv0≈2080px/s²)无速度
+            // 阻尼: vel瞬时对准目标(90px/s仅43ms), 目标换向(±68°/2.4-5.4s)=
+            // 瞬间大折返=整条鱼左右横移平移观感。新: desired=朝目标巡航速
+            // (近目标线性减速), steer=(desired-vel)自带速度阻尼, vel连续渐变
+            // →轨迹为平滑曲弧, 无过冲无折返, 转弯时间常数≈0.42s(真鱼缓弧)
+            float slowRF = 160.0 * pxS;
+            float spdWantF = vCruise * flyMulF * min(1.0, distF / slowRF);
+            vec3 desiredVF = seekDirF * spdWantF;
+            accel += (desiredVF - vel) * 2.4;
         }
 
         // === 有机微扰 (噪声游走感) ===
+        // R12d: 幅度26→12 — ±13px/s²(fsv0 activity~1)的速度噪声在arrive低增益
+        // 下占比大增, 12保留有机感且不破坏轨迹平滑
         float tFF = time * (0.5 + seedA * 0.5);
         vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
         accel += vec3(fbm3(npF+vec3(tFF*0.15,0,0))-0.5,
                       (fbm3(npF+vec3(0,tFF*0.15,0))-0.5)*0.6,
                       fbm3(npF+vec3(0,0,tFF*0.15))*0.5)
-              * 26.0 * activityF * pxS;
+              * 12.0 * activityF * pxS;
 
         // === 鲸鱼缓滚摆 (巨躯慣性侧倾) ===
         float rollFx = 0.0;
@@ -1850,8 +1868,10 @@ void main(){
                 // 维持巡游速率下限 (活物不停滞; 转弯时自然减速到一半)
                 // #1709: school成员下限更低 — 旧0.45×vCruise在槽位附近强迫巡航=
                 // 绕槽位打转/过冲振荡, 也是"疯狂抖动"来源之一
+                // R12d: 单鱼0.45→0.30 — arrive近目标已线性减速, 下限过高=转弯
+                // 仍全速横冲=平移感残留; 0.30允许转弯自然减速(真鱼转弯减速)
                 float hSpdF = length(vel.xz);
-                float vminF = vCruise * flyMulF * (isSchool ? 0.22 : 0.45);
+                float vminF = vCruise * flyMulF * (isSchool ? 0.22 : 0.30);
                 if(hSpdF < vminF && hSpdF > 0.01)
                     vel.xz *= vminF / hSpdF;
             }
@@ -1925,7 +1945,14 @@ void main(){
                 emaSF += (sin(yawRawF)-emaSF)*kF;
                 float yawTgtF = atan(emaSF, emaCF);
                 float dYF = mod(yawTgtF-yawCurF+3.14159265, 6.2831853)-3.14159265;
-                yawCurF += dYF * min(1.0, 3.0*dt) * trustF;   // R9n99m4: 10→3 转向沉稳(旧10rad/s=噪声直达)
+                // R12(A2根治"绕自身原地旋转"): 转向率速度门控 — 旧3rad/s恒定, 低速
+                // 急转弯=原地打转观感; 低速时转向率×0.35(大惯性转弯), 巡航全速
+                float spdGateF = 0.35 + 0.65 * smoothstep(18.0*pxS, 65.0*pxS, spdHF);
+                // R12d: 绝对转向率上限1.15rad/s — arrive语义下68°→30°扇区已缓,
+                // 上限兜底域边折返等大角场景: 任何大转弯都成≥0.9s缓弧, 无甩头
+                float stepYF = dYF * min(1.0, 3.0*dt) * trustF * spdGateF;
+                stepYF = clamp(stepYF, -1.15*dt, 1.15*dt);
+                yawCurF += stepYF;   // R9n99m4: 10→3 转向沉稳
                 yawCurF = mod(yawCurF+3.14159265, 6.2831853)-3.14159265;
                 float nL = max(length(vec2(emaCF,emaSF)), 1e-4);
                 emaCF/=nL; emaSF/=nL;
@@ -1937,6 +1964,19 @@ void main(){
             else { yawVel = yawCurF; pitchVel = emaCF; rollVel = emaSF; }
         }
 
+        // === R12d: 鱼体各向异性阻力 (侧滑根治 = "横向平移"观感最后一环) ===
+        // arrive/避让/分离产生的vel与身体朝向偏差35°(实测ali=0.863)=鱼斜着漂。
+        // 真鱼体阻力各向异性: 侧向阻力≫纵向10倍+, vel被身体约束在航向方向。
+        // 侧向分量按τ≈0.17s衰减 → 转弯变为鱼头引导的真弧线, ali→1.0
+        {
+            float hxAD = -sin(yawVel), hzAD = -cos(yawVel);
+            float vAlongAD = vel.x*hxAD + vel.z*hzAD;
+            float latXAD = vel.x - hxAD*vAlongAD, latZAD = vel.z - hzAD*vAlongAD;
+            float kAD = min(6.0*dt, 1.0);
+            vel.x -= latXAD * kAD;
+            vel.z -= latZAD * kAD;
+        }
+
         // === Banking roll: 转弯倾斜 (+鲸鱼缓滚) ===
         {
             float bankF = 0.0;
@@ -1946,9 +1986,11 @@ void main(){
                 vec2 vDirF = vel.xy/spdXY;
                 vec2 tDirF = toTargetF.xy/max(distF, 1.0);
                 float crossB = vDirF.x*tDirF.y - vDirF.y*tDirF.x;
-                bankF = clamp(crossB*2.2, -0.5, 0.5) * smoothstep(30.0*pxS, 70.0*pxS, spdXY);
+                // R12(A2"横向大幅晃动"治理): banking 0.5→0.28rad — 俯视banking=鱼
+                // 侧翻向镜头露体侧=横向晃动错觉主源之一; 真鱼转弯侧倾温和
+                bankF = clamp(crossB*2.2, -0.28, 0.28) * smoothstep(30.0*pxS, 70.0*pxS, spdXY);
             }
-            roll = clamp(bankF + rollFx, -0.6, 0.6);
+            roll = clamp(bankF + rollFx, -0.4, 0.4);
             if(fishStatic) roll = 0.0;
         }
         pitch = 0.0;   // heading pitch由VS从vel计算

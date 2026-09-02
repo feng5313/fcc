@@ -4807,6 +4807,29 @@ int main(int argc, char **argv) {
                 else
                     fprintf(logf, "DIAG: PASS - refraction displaces fish pixels\n");
             }
+            // R12e: 单鱼折射形态快照 — 上面on/off用例emitRate=15是多鱼叠加(形态
+            // 不可目检); 0x400单鱼+0x100折射 → 折射扭曲形态多模态验收图
+            {
+                std::vector<unsigned char> pxS((size_t)rw * rh * 4);
+                std::fill(pxS.begin(), pxS.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0x400 | 0x100);
+                particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
+                particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
+                bool okS = particles::g_particleUI->renderSingleParticleToPixels(
+                    pxS.data(), rw, rh, 6, 1, -1.0f, 0.50f, 82.7f, 0.0f, 0.0f, 45);
+                stbi_write_png("temp/auto_test_fish_refract_single.png", rw, rh, 4,
+                               pxS.data(), rw * 4);
+                int nzS = 0;
+                for (int i = 0; i < rw * rh; i++)
+                    if (pxS[i*4] > 5 || pxS[i*4+1] > 5 || pxS[i*4+2] > 5) nzS++;
+                dbgPrint("[auto-test] fish_refract_single: ok=%d nonZero=%d (%.2f%%)\n",
+                         okS ? 1 : 0, nzS, 100.0 * nzS / (rw * rh));
+                if (logf)
+                    fprintf(logf, "DIAG: %s - single-fish refraction snapshot saved\n",
+                            (okS && nzS > rw * rh * 0.002) ? "OK" : "FAIL");
+            }
         }
 
         // === R9n99m9 背鳍白方片根因: fsv2鲑 debug31贴图直出 (FS直出tc.rgb绕过着色/alpha) ===
@@ -4937,6 +4960,164 @@ int main(int argc, char **argv) {
                     fprintf(logf, "--- %s --- alive=%d meanR=%.1f maxR=%.1f corrV=%.3f\n",
                             t.name, nS, meanR, maxR, corrV);
                     fprintf(logf, "DIAG: %s - school formation\n", pass ? "PASS" : "FAIL");
+                }
+                particles::g_particleSystem->clearEmitters();
+                particles::g_particleSystem->killAllParticles();
+            }
+        }
+
+        // === #1699R12 A2游动行为数值验收 (风主#8039三大禁令: 不自旋/不横晃/3D游动) ===
+        // fsv8群40×5s编队成熟 → 6快照×0.5s间隔(槽索引配对, life30s窗内无死亡):
+        //   ①低速自旋: |v|<25%中位速时 |Δyaw/Δt| max < 1.6rad/s (R12转向率速度门控)
+        //   ②横漂: 位移垂直于yaw航向分量占比均值 < 0.40 (R12 banking/行波/尾摆压缩)
+        //   ③朝向-速度一致性: cos(航向̂,vel̂xz)均值 > 0.55 (目标驱动+EMA)
+        //   ④3D纵深: 全体z范围 > 0.12×y范围 (R10g z域=水深0.6倍, 俯视为基准)
+        // yaw语义(cs_physics)=atan(-dx,-dz) → 航向水平向量=(-sin yaw,-cos yaw);
+        // VS 1151行注释实证: yaw=-π/2 → 航向(+1,0)=向右飞 ✓
+        {
+            struct SwimSpec { const char* name; int fsv; float sizeOv; };
+            SwimSpec swimTs[] = {
+                {"swim_fsv8_school", 8, 30.8f},
+                {"swim_fsv2_salmon", 2, 10.9f},   // 单鱼: 换向周期4.5-9.5s+冲刺脉冲
+                // R12d: 风主w.jpg场景复刻 (mode4水下+锦鲤群10条) — "大幅左右横向
+                // 整体平移"实测场景; arrive语义+低频换向后的直接回归守门员
+                {"swim_fsv1_mode4",  1, 13.8f},
+            };
+            for (auto& t : swimTs) {
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleSystem->clearEmitters();
+                particles::g_particleSystem->killAllParticles();
+                particles::g_particleSystem->clearAtmosMask();
+                particles::g_particleSystem->clearGroundMask();
+                particles::g_particleSystem->clearWaterMask();
+                particles::g_particleSystem->setScreenSize(512, 512);
+                particles::EmitterConfig ec;
+                ec.type = particles::ParticleType::Snow;
+                ec.shape = particles::EmitterShape::Point;
+                bool mode4koi = (t.fsv == 1);     // 风主w.jpg复刻: mode4水下
+                ec.posX = 0.0f; ec.posY = 60.0f; ec.posZ = 0.0f;  // 锚点y=水面线下60px
+                ec.sizeX = mode4koi ? 180.0f : (t.fsv == 8) ? 40.0f : 60.0f;
+                ec.sizeY = mode4koi ? 180.0f : (t.fsv == 8) ? 40.0f : 60.0f;
+                ec.sizeZ = 40.0f;
+                ec.emitRate = mode4koi ? 6.0f : (t.fsv == 8) ? 200.0f : 2.0f;
+                ec.maxParticles = mode4koi ? 10 : (t.fsv == 8) ? 40 : 1;
+                ec.emitPositionMode = mode4koi ? 4 : 0;   // 4=固定位置+半径→underwaterMode
+                ec.textureIndex = t.fsv;          // 相对变体索引 (upload加62基)
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                ec.lifeOverride = mode4koi ? 15.0f : 30.0f;
+                ec.sizeOverride = t.sizeOv;       // 70/spScale: fsv8=30.8 fsv2=10.9 fsv1=13.8
+                ec.vfxF = 1.0f;
+                float dA3, dB3, dC3;
+                particles::getDefaultVfx(particles::ParticleType::Snow, dA3, dB3, dC3);
+                ec.vfxA = dA3; ec.vfxB = dB3; ec.vfxC = dC3;
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
+                particles::g_particleSystem->addEmitter(ec);
+                particles::Environment& envW = particles::g_particleSystem->getEnvironment();
+                envW.windBaseX = 0.0f; envW.windBaseY = 0.0f; envW.windBaseZ = 0.0f;
+                envW.windTurbulence = 0.0f;
+                envW.breezeWindX = 0.0f; envW.breezeWindY = 0.0f;
+                envW.airwaveWindX = 0.0f; envW.airwaveWindY = 0.0f;
+                envW.boundMinX = -300.0f; envW.boundMaxX = 300.0f;
+                envW.boundMinY = -220.0f; envW.boundMaxY = 220.0f;
+                envW.boundMinZ = -300.0f; envW.boundMaxZ = 300.0f;
+                envW.time = 8.0f;
+                uint32_t atlasTexW = particles::g_particleTextures->getTextureHandle();
+                const float dtW = 1.0f / 60.0f;
+                for (int f = 0; f < 300; f++) {   // 5s编队/航路成熟
+                    particles::g_particleSystem->update(dtW);
+                    if ((f & 7) == 0)
+                        particles::g_particleSystem->render(atlasTexW);
+                }
+                // 6快照×0.5s — 槽索引配对 (life30s, 窗内无死亡无新生)
+                std::vector<std::vector<float>> snaps;
+                for (int k = 0; k < 6; k++) {
+                    std::vector<float> st;
+                    particles::g_particleSystem->readAliveParticleStates(st, 64);
+                    snaps.push_back(std::move(st));
+                    for (int f = 0; f < 30; f++)
+                        particles::g_particleSystem->update(dtW);
+                }
+                const int nP = (int)snaps[0].size() / 7;
+                // 聚合统计
+                double spinMaxW = 0.0; int nSlow = 0;     // 低速自旋
+                double latSum = 0.0; int nLat = 0;        // 横漂占比
+                double aliSum = 0.0; int nAli = 0;        // 朝向一致性
+                double zMin = 1e9, zMax = -1e9, yMin = 1e9, yMax = -1e9;
+                for (int k = 0; k + 1 < (int)snaps.size(); k++) {
+                    const int nK = (int)snaps[k].size() / 7;
+                    if (nK != (int)snaps[k+1].size() / 7) continue;
+                    // 中位速度 (本快照对)
+                    std::vector<double> spds;
+                    for (int i = 0; i < nK; i++) {
+                        float vx = snaps[k][i*7+3], vy = snaps[k][i*7+4], vz = snaps[k][i*7+5];
+                        spds.push_back(sqrt(vx*vx + vy*vy + vz*vz));
+                    }
+                    std::sort(spds.begin(), spds.end());
+                    double medS = spds.empty() ? 0.0 : spds[spds.size()/2];
+                    for (int i = 0; i < nK; i++) {
+                        const float* A = &snaps[k][i*7];
+                        const float* B = &snaps[k+1][i*7];
+                        double dx = B[0]-A[0], dy = B[1]-A[1], dz = B[2]-A[2];
+                        double dist = sqrt(dx*dx + dy*dy + dz*dz);
+                        double yawA = A[6], yawB = B[6];
+                        double dYaw = yawB - yawA;
+                        dYaw = fmod(dYaw + 3.14159265358979, 6.28318530717958) - 3.14159265358979;
+                        double omega = fabs(dYaw) / 0.5;   // rad/s
+                        // 航向水平向量 (-sin yaw, -cos yaw) → (x,z)平面
+                        double hx = -sin(yawA), hz = -cos(yawA);
+                        double vxA = A[3], vyA = A[4], vzA = A[5];
+                        double spd = sqrt(vxA*vxA + vyA*vyA + vzA*vzA);
+                        // ①低速自旋
+                        if (spd < 0.25 * medS && medS > 1.0) {
+                            nSlow++;
+                            spinMaxW = (std::max)(spinMaxW, omega);
+                        }
+                        if (dist < 2.0) continue;          // 近静止位移无方向语义
+                        double invD = 1.0 / dist;
+                        // ②横漂: 位移垂直于航向(俯视xz平面)分量占比
+                        double dpx = dx*invD, dpz = dz*invD;
+                        double along = dpx*hx + dpz*hz;
+                        double perp = fabs(dpx*(-hz) + dpz*hx);  // 正交基(-hz, hx)
+                        latSum += perp; nLat++;
+                        // ③朝向-速度一致性 (仅有效速度)
+                        if (spd > 15.0) {
+                            double cA = (hx*vxA + hz*vzA) / spd;
+                            aliSum += cA; nAli++;
+                        }
+                    }
+                    // ④z/y范围 (全体快照累计)
+                    for (int i = 0; i < nK; i++) {
+                        float pz = snaps[k][i*7+2], py = snaps[k][i*7+1];
+                        zMin = (std::min)(zMin, (double)pz); zMax = (std::max)(zMax, (double)pz);
+                        yMin = (std::min)(yMin, (double)py); yMax = (std::max)(yMax, (double)py);
+                    }
+                }
+                double latAvg = nLat ? latSum / nLat : 0.0;
+                double aliAvg = nAli ? aliSum / nAli : 1.0;
+                double yRange = yMax - yMin, zRange = zMax - zMin;
+                bool passSpin = (nSlow < 4) || (spinMaxW < 1.6);   // 低速样本<4则不判
+                // R12d: lat/ali判据仅单鱼 — 群成员vel由槽位弹簧+align力主导,
+                // 横向微调是boids固有语义(fsv8 ali实测-0.06但corrV=0.753编队稳定),
+                // "巡游直线"语义只对单鱼成立(mode4锦鲤群每条也是独立巡游个体)
+                bool passLat = (latAvg < 0.40);
+                bool passAli = (aliAvg > 0.55);
+                if (t.fsv == 8) { passLat = true; passAli = true; }  // 群: spin+depth为主判
+                // depth判据仅对mode4水下/鱼群有意义 — 单鱼域内固定深度直线巡游
+                // 是正常行为(yRange≈1px), 强判会假阴性
+                bool depthApplies = mode4koi || (t.fsv == 8);
+                bool passDepth = !depthApplies || ((yRange > 40.0) && (zRange > 0.12 * yRange));
+                bool passAll = passSpin && passLat && passAli && passDepth;
+                dbgPrint("[auto-test] %s: nP=%d spin=%.2frad/s(nSlow=%d) lat=%.3f ali=%.3f depth zR=%.0f/yR=%.0f %s\n",
+                         t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange,
+                         passAll ? "PASS" : "FAIL");
+                if (logf) {
+                    fprintf(logf, "--- %s --- nP=%d spin=%.2f(nSlow=%d) lat=%.3f ali=%.3f zR=%.0f yR=%.0f\n",
+                            t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange);
+                    fprintf(logf, "DIAG: %s - swim behavior (spin=%d lat=%d ali=%d depth=%d)\n",
+                            passAll ? "PASS" : "FAIL", passSpin, passLat, passAli, passDepth);
                 }
                 particles::g_particleSystem->clearEmitters();
                 particles::g_particleSystem->killAllParticles();

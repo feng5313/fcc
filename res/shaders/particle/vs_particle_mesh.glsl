@@ -609,12 +609,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 延伸(真鱼尾鳍近刚体+叶面微柔), 整叶同相位整体摆✓
                 // R10c: pitchDamp(俯视×0.25)删除 — 俯视=主验收视角, 尾鳍拍动
                 // 必须俯视全幅可见
+                // R12(A2根治): 尾摆幅度回归真鱼生物力学 — 旧0.55rad旋转+0.17刚体位移
+                // 双重叠加=尾尖横摆≈50%体长=风主"横向大幅晃动"实锤; 真鱼尾尖摆幅
+                // 10-20%BL。新: 旋转0.22rad(尖摆≈0.22×尾长)+刚体位移0.17(与身体行波
+                // 尾端严格连续) → 总尖摆≈22-25%BL
                 float wagW = sin(uTime * wFreq + phaseF - 2.33);
-                float angT = wagW * 0.55 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
+                float angT = wagW * 0.22 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
                            * ((fsv>=7)?1.25:1.0);   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
                 float dz = mpos.z - rootZ;
-                // 位移幅度=身体行波tAlong=1端点(0.025+0.145=0.17len×sway)严格一致
-                float tailShift = wagW * 0.17 * sway;
+                // 位移幅度=身体行波tAlong=1端点(0.020+0.105=0.125×sway)严格一致
+                // (R12c: 旧0.17与新env 0.125失配=扇尾-尾柄11px错位间隙实锤)
+                float tailShift = wagW * 0.125 * sway;
                 if(cetF){
                     // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
                     float cy2 = cos(angT), sy2 = sin(angT);
@@ -656,7 +661,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 为基准", 俯视是主验收视角, 衰减=俯视木棍直接根因。
                 // (旧竖条纹根因=4.4rad高空间频率×0.16幅度的环间位移台阶光照;
                 //  新2.4rad波长4.5环+法线解析倾斜=平滑波动光影无台阶)
-                float swayEnv = (0.025 + 0.145 * pow(tAlong, 1.6)) * sway;
+                // R12(A2): 幅度包络 0.025/0.145→0.020/0.105 — 尾端0.169=21%BL过大
+                // (真鱼尾柄侧摆10-20%BL上限; 与尾摆0.22rad叠加后总摆动回归真鱼量级)
+                float swayEnv = (0.020 + 0.105 * pow(tAlong, 1.6)) * sway;
                 float wavePhase = uTime * wFreq + phaseF - tAlong * 2.4;
                 if(cetF) mpos.y += sin(wavePhase) * swayEnv;
                 else     mpos.x += sin(wavePhase) * swayEnv;
@@ -1577,29 +1584,32 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float hX0 = texture(uRippleHF, clamp(hfC - dUx, clRf, clRf)).r;
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
-                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // R9n99m3: 0.5→1.4 视线向坡度下坡偏折(风主#8259实际场景可见级扭曲)
-                        // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
-                        // → 三角形互相穿插撕裂; R9n99m3: 0.012→0.035=肉眼可见扭曲量级)
+                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // 视线向坡度下坡偏折
+                        // R12(A3重构: 阶梯撕裂根治): ①删除per-vertex风噪windRippleOffset —
+                        //   k1=110波长像素级正弦在低多边形网格逐顶点采样=混叠(十字网纹/
+                        //   阶梯撕裂实锤源; 像素级噪声只该在FS per-pixel用)
+                        // ②只保留sim梯度平滑分量(256²sim双线性=平滑), 轮廓平滑弯扭
+                        // ③封顶0.030→0.014(1080p≈15px平滑轮廓弯扭; 细节扭曲由FS焦散/
+                        //   纹理微扭承担) — per-vertex大位移在粗三角剖分下必产生台阶
+                        // R12b: 封顶0.014→0.004 — 折射位移是per-vertex的, 低多边形
+                        // 尾扇(17点轮廓)单三角≈30-60px, 大位移=每三角刚体平移=阶梯
+                        // 撕裂块(refract_on实锤)。轮廓只留≤8px微弯扭(大三角不可辨),
+                        // 像素级可见扭曲全部由FS承担(纹理微扭+焦散, 平滑无撕裂)
+                        // R12e: 封顶0.004/0.006→0.0012/0.002 — uScreenSize=全屏
+                        // 3840×2160时旧封顶=5-20px位移, 稀疏fan网格仍产生同心弧
+                        // 阶梯层叠(refract_on R12d复验); 0.002×3840≈7px=轮廓微弯
+                        // 扭上限, 图案级扭曲由FS微扭全权承担
                         float offLen = length(offset);
-                        // R10h(A5风主"完全看不出扭曲变形"): 封顶放宽0.014→0.030
-                        // (1080p≈32px连续形变=清晰可见; 保空间连续防撕裂)
-                        if(offLen > 0.030) offset *= 0.030 / offLen;
+                        if(offLen > 0.0012) offset *= 0.0012 / offLen;
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
                         offset *= max(1.0 - pRf * hfUV.y, 0.1);
-                        // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
-                        offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
                         float offTot = length(offset);
-                        // (R10h: 旧总封顶0.019行已由上方0.045替代)
-                        // R10h: 总封顶0.019→0.045 (1080p≈48px=清晰可见扭曲)
-                        if(offTot > 0.045) offset *= 0.045 / offTot;
+                        if(offTot > 0.002) offset *= 0.002 / offTot;
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
-                        // R9n99m10: 0.30保底+1.5系数撤销(乱麻根因=位移过大撕裂; 风力驱动保留
-                        // 满风力×2.6, 封顶0.019红线内空间连续=形变可见且不撕)
-                        float windBoost = 1.0 + clamp(uRippleC.z, 0.0, 2.0) * 0.8;
-                        screenPos -= offset * uRippleB.y * uScreenSize * windBoost;
+                        screenPos -= offset * uRippleB.y * uScreenSize;
                     }
                 }
             }

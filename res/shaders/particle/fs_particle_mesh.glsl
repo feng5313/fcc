@@ -57,6 +57,11 @@ uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGBA: R=height, G=dhdx, B=dhdy)
+// R12(A3): 水面鱼per-pixel折射 (与VS同program共享uniform — cpp侧同一处设置)
+uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
+uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0]
+uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0]
+uniform vec4 uRippleE;         // [0, 0, active, 0]
 // #1686b: 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
 // vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
 // vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
@@ -2690,6 +2695,34 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      vec2 faSz = fa.zw - fa.xy;
      uv = mix(fa.xy + faSz*0.004, fa.zw - faSz*0.004, uvi);
     }
+    // R12(A3): 水面鱼per-pixel折射 — ①纹理微扭(atlas uv随波梯度偏移, 图案扭动)
+    // ②焦散聚光(Laplacian波峰聚焦亮带) — VS只留平滑轮廓弯扭(去per-vertex风噪
+    // 后无混叠), 像素级细节折射在此完成: 平滑无撕裂且扭曲清晰可见
+    float rwCaust = 0.0;
+    float rwGate = clamp(vWindDrv, 0.0, 1.0);
+    if(rwGate > 0.001 && uRippleE.z > 0.5){
+        vec2 sUV = gl_FragCoord.xy / max(uScreenSize, vec2(1.0));
+        float stF = 0.006;
+        vec2 clR = vec2(0.003, 0.997);
+        float hC0 = texture(uRippleHF, clamp(sUV, clR, clR)).r;
+        float hX1 = texture(uRippleHF, clamp(sUV + vec2(stF, 0.0), clR, clR)).r;
+        float hX0 = texture(uRippleHF, clamp(sUV - vec2(stF, 0.0), clR, clR)).r;
+        float hY1 = texture(uRippleHF, clamp(sUV + vec2(0.0, stF), clR, clR)).r;
+        float hY0 = texture(uRippleHF, clamp(sUV - vec2(0.0, stF), clR, clR)).r;
+        vec2 gradW = vec2(hX1 - hX0, hY1 - hY0);      // sim域波梯度(平滑)
+        float lapW = (hX1 + hX0 + hY1 + hY0) * 0.25 - hC0;
+        // R12c: 图案微扭限幅 — 波前陡峭处gradW尖峰→偏移逼近slot宽时同区atlas
+        // 重复采样=扇面弧形层叠重影(refract_on实测); 比例压缩封顶0.012 atlas uv
+        // (≈12%slot宽≈1080p 13px, 自然扭曲量级上限) — 渐变限幅非硬钳, 平滑无撕裂
+        vec2 twOff = gradW * 1.6 * rwGate;
+        float twLen = length(twOff);
+        if(twLen > 0.012) twOff *= 0.012 / twLen;
+        // (R12e鳍膜×0.25衰减已撤销 — refract_on图"层叠"实为测试用例12条鱼
+        //  叠加(particle_ui 5241 emitRate=15设计如此), 非微扭伪影; 风主#8039
+        //  要求折射扭曲清晰可见, 鳍区全幅微扭保留)
+        uv += twOff;
+        rwCaust = clamp(lapW * 34.0, 0.0, 1.0) * rwGate;  // 波峰聚焦焦散强度
+    }
     vec4 tc=texture(uTextureAtlas,uv);
     if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; }
     if(uDebugMode==31){ fragColor=vec4(tc.rgb,1.0); return; }
@@ -2714,6 +2747,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
     float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453);
     body *= 0.955 + 0.09*micro;
+    // R12b: 鳍条放射纹(!isBodyU鳍区) — ufrac=鳍长参数, 14条radial fin rays明暗
+    // (旧扇尾纯色塑料板观感, 真鳍膜放射鳍条)
+    if(!isBodyU){
+        float rayP = sin(ufrac * 3.14159 * 14.0);
+        body *= 1.0 + rayP * 0.05;
+        // R12c: 鳍膜透光保底 — 垂直鳍面(法线±x)在顶光下受光不足=灰纸板观感;
+        // 真鳍膜半透光, 亮度下限≈贴图色88%(背光透射感)
+        body = max(body, tc.rgb * vec3(0.88,0.87,0.85));
+    }
     // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因; 水下真鱼腹缘有
     // form-shadow轮廓线, vUV.y>0.80渐进×0.82恢复剪影完整)
     if(isBodyU) body *= 1.0 - 0.18 * smoothstep(0.80, 1.0, vUV.y);
@@ -2745,11 +2787,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(uwDark>0.001){
      body=mix(body, body*vec3(0.22,0.34,0.46), uwDark);
      body+=vec3(0.02,0.05,0.07)*uwDark;
+     // R12(A3): 焦散聚光亮带(在暗化后叠加=水下视觉核心特征, 随波流动)
+     if(rwCaust > 0.0){
+      body *= 1.0 + rwCaust * 1.1;
+      body += vec3(0.10,0.14,0.18) * rwCaust * 0.6;
+     }
     }
     float a=tc.a*vColor.a*endFade*atmosW;
     // 鳍尖渐隐(#R9n69恢复): 薄膜鳍透感 — 白色系鳍"纸片感"根治, 深色鳍无副作用
     // R9n100m27: 鲸尾鳍透明感修复 — 玻璃暗蓝尾=渐隐0.22对深色鳍过强, 鲸降到0.06
-    if(!isBodyU){ a*=(1.0-((fsv==6)?0.06f:0.22f)*clamp(vUV.y,0.0,1.0))*0.97; }
+    if(!isBodyU){ a*=(1.0-((fsv==6)?0.05f:0.12f)*clamp(vUV.y,0.0,1.0))*0.97; }
     if(a<0.005)discard;
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
     // #R9n69: 群鱼半透明0.86暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹实锤验证
