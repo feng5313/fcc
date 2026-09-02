@@ -281,31 +281,11 @@ void main(){
             life = clamp(life, 0.3, 30.0);
             if (life >= 29.9) life = 100000.0;
             initLife = life;
-            // #1749R7(风主): 出生点必须在逆风侧边缘带 — 禁"画面中部凭空出现"
-            // (旧R6出生入群=同群质心后方出生, 违反逆风侧进场语义, 已废)。
-            // 集结期补生: 队尾未深入才发射; 队尾深入>1.4×带宽(出生盒x) →
-            // 丢弃本帧(等上一群bbox出图清场后从边缘重新起航; 根治掉队孤雁,
-            // 追赶余量0.50×巡航下1.4×band内出生的鸟5s内可入队)。
-            if (int(e.extraParams.x + 0.5) == 3 && variant >= 5u && variant <= 9u) {
-                float dirX3 = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
-                float tailD = 1e9;
-                float nF = 0.0;
-                int spanF = int(uPhysRange);
-                spanF = clamp(spanF, 512, 4096);
-                for (int k = 0; k < spanF; k++) {
-                    Particle q = particles[k];
-                    if (q.velLife.w <= 0.0) continue;
-                    if (uint(q.typeColor.x) != 5u) continue;             // 飞鸟
-                    if (abs(q.typeColor.y - texIdx) > 0.5) continue;     // 同种(同texIdx)
-                    if (int(q.extra.y + 0.5) != em) continue;            // 同发射器
-                    tailD = min(tailD, (q.posSize.x - pos.x) * dirX3);
-                    nF += 1.0;
-                }
-                if (nF >= 1.0 && tailD > e.sizeDir.x * 1.4) {
-                    life = 0.0;      // 丢弃本帧发射 (死粒子下帧复用, 配额由回收归还)
-                    initLife = 0.0;
-                }
-            }
+            // #1749R8(风主): 发射率保真 — 无条件从边缘带发射, 不做集结门槛丢弃
+            // (R7门槛=批处理化: 集结窗口仅~2.4s, 之后发射全丢弃等清场~17s,
+            // 低发射率下表观出生率暴跌"几十秒一个")。中途出生的鸟由CS侧
+            // 1.6×巡航追赶: 追上则入队; 追不上=队尾散兵快速横穿不停留;
+            // 老队伍出图(oob逐个杀)时新鸟自动成为新前沿 → 新队伍无缝衔接。
             break;
         }
         case 6: {
