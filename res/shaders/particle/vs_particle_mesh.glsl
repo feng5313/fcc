@@ -609,7 +609,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                                                      // vfxC让位鼠标吸引(与昆虫/鸟同源, CS鼠标力块velParams.z)
                                                      // (旧vfxC尾摆+无吸引滑条=风主#8039"鼠标吸引要显示在面板")
         sway = clamp(sway, 0.0, 1.5);
-        float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) ;
+        // R15(风主"摆动和游动速度完全不匹配,像蝌蚪"根治): 尾摆频率耦合游速 —
+        // 真鱼生物力学Strouhal关系 f∝U^0.75。旧固定Hz=慢速游仍高频摆尾
+        // (原地打水蝌蚪观感实锤), 快速游又摆不过来。kin=(spd/物种巡航速)^0.75,
+        // vCr表与CS cs_physics 1434-1443同源; 限幅[0.40,1.65]保持各速度段生动
+        float spdHs = length(vVel.xz);
+        float vCrVs = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
+                    : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
+        float kinF = clamp(pow(clamp(spdHs / max(vCrVs, 1.0), 0.12, 2.0), 0.75), 0.40, 1.65);
+        float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) * kinF;
+        // 慢速收鳍小摆 / 快速全幅 (真鱼慢游减小摆幅防"原地打水")
+        sway = clamp(sway, 0.0, 1.5);
+        sway *= mix(0.72, 1.0, kinF);
         // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
         //  身体行波尾端ωt+φ-2.33, 见下方wagW)
         if(!glideFish){
@@ -1620,8 +1631,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // ②接入风浪涌浪低通版windSwellOffset(背景ps_render同源: 满风
                         //   slope~0.87, 与背景50px扭曲同级) — 平静sim(无雨滴/鼠标扰动)时
                         //   鱼折射不再≡0, 与背景波光粼粼同步
-                        vec3 swellRf = windSwellOffset(hfUV, vec3(uRippleC.xy, uRippleC.z), uRippleD);
-                        offset += swellRf.xy;
+                        // R15(风主"折射方向和水波完全不同方向"根治): windRipple语义域=
+                        // 图片UV(+v=下, dx11ripples同源), hfUV=GL域(+y=上) → 喂函数前
+                        // y翻转, 输出offset.y再翻回 — 否则波纹方向上下镜像(与背景水波
+                        // 传播方向相反实锤)
+                        vec3 swellRf = windSwellOffset(vec2(hfUV.x, 1.0 - hfUV.y),
+                                                       vec3(uRippleC.xy, uRippleC.z), uRippleD);
+                        offset += vec2(swellRf.x, -swellRf.y);
                         // 统一×pert(折射幅度滑条控制强度, 与背景iuv2=iuv+off×pert同语义)
                         offset *= uRippleB.y;
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)

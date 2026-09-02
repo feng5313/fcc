@@ -2790,12 +2790,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // R14: 风生微波(全频) — 背景iuv2=iuv+off×pert, 鱼屏上扭动像素=off×pert×
         // 图片像素 ⇒ atlas uv扭动=off×pert×imgPx/slotPx (textureSize严格换算,
         // 与背景像素级同源: 风浪大时鱼与背景扭曲同比放大)
+        // R15(风主"折射方向和水波完全不同方向"根治): windRipple语义域=图片UV
+        // (+v=下, dx11ripples同源), sUV=GL屏幕UV(+y=上) → 喂函数前y翻转, 输出
+        // offset.y再翻回 — 否则波纹方向上下镜像(与背景水波传播方向相反实锤)
         if(uRippleC.z > 1e-4){
-            vec3 wr = r14WindRipple(sUV, vec3(uRippleC.xy, uRippleC.z), uRippleD);
+            vec3 wr = r14WindRipple(vec2(sUV.x, 1.0 - sUV.y),
+                                    vec3(uRippleC.xy, uRippleC.z), uRippleD);
             vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0));
             float slotPx = max(faSz.x * atlasSz.x, 8.0);
             float imgPx = max(uImgRect.z, 1.0);
-            twOff += wr.xy * uRippleB.y * (imgPx / slotPx) * rwGate;
+            twOff += vec2(wr.x, -wr.y) * uRippleB.y * (imgPx / slotPx) * rwGate;
             crestW = wr.z;
         }
         float twLen = length(twOff);
@@ -2836,6 +2840,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 混杂必须严剔除); 尾根白点=极点扇背景透出, 待极点几何错位方案另修
     if(isBodyU && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
     float NdL=clamp(vLight,0.0,1.0);
+    // R15(风主"鳍尾Shader和身体完全不同"根治): 鳍膜薄膜双面受光补偿 —
+    // 鳍=平面片法线±x, 俯视背光下受光0~0.29 vs 身体背面0.7+=左右鳍一黑一亮/
+    // 整体暗板与身体割裂实锤。真鳍膜=薄结构透光体(双面受光+透射), 光照下限
+    // =|NdL|双面值 → 鳍与身体同一亮度域, 仅保留鳍条纹理微差
+    if(!isBodyU){
+        vec3 nF = normalize(vNormalVS);
+        float ndlF = clamp(abs(dot(nF, fsLightDir())), 0.0, 1.0);
+        float strF = clamp(vEmLight.z, 0.0, 1.0);
+        float ambF = mix(0.08, 0.30, strF) + clamp(vEmLight.w, 0.0, 1.0) * 0.30;
+        float litF = ambF + ndlF * (strF * 0.70);
+        NdL = max(NdL, clamp(litF, 0.0, 1.0));
+    }
     vec3 body=tc.rgb;
     // 自定义颜色模式(#8170风主: 复用昆虫pixel shader语义)
     float ny=vNormalVS.y;
@@ -2857,8 +2873,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float rayP = sin(ufrac * 3.14159 * 14.0);
         body *= 1.0 + rayP * 0.05;
         // R12c: 鳍膜透光保底 — 垂直鳍面(法线±x)在顶光下受光不足=灰纸板观感;
-        // 真鳍膜半透光, 亮度下限≈贴图色88%(背光透射感)
-        body = max(body, tc.rgb * vec3(0.88,0.87,0.85));
+        // 真鳍膜半透光, 亮度下限≈贴图色94%(R15: 0.88→0.94贴近身体亮度域,
+        // 配合上方双面受光补偿根治"鳍尾Shader和身体完全不同"割裂感)
+        body = max(body, tc.rgb * vec3(0.94,0.93,0.91));
     }
     // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因; 水下真鱼腹缘有
     // form-shadow轮廓线, vUV.y>0.80渐进×0.82恢复剪影完整)

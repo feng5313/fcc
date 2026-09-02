@@ -1747,13 +1747,16 @@ void main(){
         // (0.6^k×8步≈原距离1.7%), pos在水内时连续mask边界线必交水内点;
         // 全失败(pos贴边/瞬态在外)→目标=当前位置(原地缓游等下周期, 由软推
         // /硬反射负责拉回)。mode3横穿目标∞远在maskFish外, 不受影响。
-        if(maskFish && waterMaskAt(targetF.xy) < 0.5){
+        // R15坐标统一(风主"以俯视图为基准"): 水面mask=俯视水面平面图, 采样点
+        // =鱼的水面投影xz (R13c把y改水深后旧pos.xy把水深当屏幕y=采样点随深度
+        // 飞出mask=边界抖动+乱向偏航根因), 俯视下z即水面纵深↔mask图纵向
+        if(maskFish && waterMaskAt(targetF.xz) < 0.5){
             vec3 toTgtF = targetF - pos;
             bool clampedF = false;
             for(int kC = 0; kC < 8; kC++){
                 float tShF = pow(0.6, float(kC + 1));
                 vec3 tTryF = pos + toTgtF * tShF;
-                if(waterMaskAt(tTryF.xy) >= 0.5){ targetF = tTryF; clampedF = true; break; }
+                if(waterMaskAt(tTryF.xz) >= 0.5){ targetF = tTryF; clampedF = true; break; }
             }
             if(!clampedF) targetF = pos;
         }
@@ -1819,12 +1822,13 @@ void main(){
                                                 : psi + 2.4;
         }
         // ③水面mask前视: 前视点离水→8方向×90px采样取水内方向(风主#8039"mask限制")
+        // R15: 采样点=水面投影xz(前视点lookP已是xz✓)
         if(maskFish && waterMaskAt(lookP) < 0.6){
             float bVM = -1.0; vec2 bDM = fwd2F;
             for(int kM = 0; kM < 8; kM++){
                 float aM = float(kM) * 0.7853982;
                 vec2 dM = vec2(cos(aM), sin(aM));
-                float vM = waterMaskAt(pos.xy + dM * 90.0);
+                float vM = waterMaskAt(pos.xz + dM * 90.0);
                 if(vM > bVM){ bVM = vM; bDM = dM; }
             }
             psiWant = atan(-bDM.x, -bDM.y);
@@ -1891,24 +1895,26 @@ void main(){
         // 数值梯度找水内方向→推回8px+速度法向反弹(0.6恢复); 出域深(mIn<0.2)推距加大;
         // 远岸区梯度全0 → 8方向×420px大尺度扫描指水向(#1699R9n100m1, 与软推同构)
         if(maskFish){
-            float mHd = waterMaskAt(pos.xy);
+            // R15: 采样点=水面投影xz — 旧pos.xy把水深y当屏幕y, 鱼越深采样越偏
+            // (深水鱼在mask图上"瞬移"到图外/岸上→硬反射乱推+ψ乱转=撞边抖动根因)
+            float mHd = waterMaskAt(pos.xz);
             if(mHd < 0.5){
                 vec2 eH = vec2(2.0, 0.0);
-                float gxH = waterMaskAt(pos.xy + eH) - waterMaskAt(pos.xy - eH);
-                float gyH = waterMaskAt(pos.xy + eH.yx) - waterMaskAt(pos.xy - eH.yx);
+                float gxH = waterMaskAt(pos.xz + eH) - waterMaskAt(pos.xz - eH);
+                float gyH = waterMaskAt(pos.xz + eH.yx) - waterMaskAt(pos.xz - eH.yx);
                 vec2 nInH = vec2(gxH, gyH);
                 if(dot(nInH, nInH) < 1e-10){
                     float bVH = -1.0; vec2 bDH = vec2(1.0, 0.0);
                     for(int kH = 0; kH < 8; kH++){
                         float aH = float(kH) * 0.7853982;
                         vec2 dH = vec2(cos(aH), sin(aH));
-                        float vH = waterMaskAt(pos.xy + dH * 420.0);
+                        float vH = waterMaskAt(pos.xz + dH * 420.0);
                         if(vH > bVH){ bVH = vH; bDH = dH; }
                     }
                     nInH = bDH;
                 }
                 nInH = normalize(nInH + vec2(1e-4, 1e-4));
-                pos.xy += nInH * ((mHd < 0.2) ? 14.0 : 8.0) * pxS;
+                pos.xz += nInH * ((mHd < 0.2) ? 14.0 : 8.0) * pxS;
                 // R13: 出水→ψ转向水内方向(速度法向反弹在运动学下无意义, ψ下一帧重写vel)
                 float psiIn = atan(-nInH.x, -nInH.y);
                 psi = mod(psi + 0.5 * (mod(psiIn - psi + 3.14159265, 6.2831853) - 3.14159265)

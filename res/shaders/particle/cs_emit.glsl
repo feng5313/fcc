@@ -133,7 +133,10 @@ void main(){
             dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: iyv=atan(-1,0)=-π/2 头朝+X
         }
     }
-    // #1699: 鱼群(type6) — 水平游动起飞×vfxF速度倍率, 初速方向取水平随机
+    // #1699: 鱼群(type6) — 目标驱动出生 (风主: "必须和昆虫一样用目标驱动,去随机速度方向"
+    // + "3D程序初速不能只水平随机"): 初速方向=指向发射器锚点(水面域心)的3D方向(含深度),
+    // 随机初速方向=出生瞬跳根因(ψ初值0与随机vel完全脱钩, 第一帧运动学vel≡heading
+    // 把随机方向瞬跳到-z); 目标驱动出生+ψ初值对齐初速 → 出生即朝目标游零瞬跳
     if(uint(e.typeParams.x)==6u){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         // #1699R9n28: 尊重sp=0(特写speedOverride=0) — 旧max(sp,1.0)强制sp≥1使
@@ -142,8 +145,22 @@ void main(){
         sp = sp * mix(0.85, 1.25, rnd()) * flyMulF;
         // #1699: 特写/定帧发射器(sp基速0)保留 emitter 原始方向 — 供侧影展示固定朝向
         if (sp > 0.5) {
-            float hAngF = rnd() * 6.28318;
-            dir = normalize(vec3(cos(hAngF), 0.0, sin(hAngF)));
+            vec3 toA0 = e.posShape.xyz - pos;      // 目标=发射器锚点(水面域心)
+            toA0.y *= 0.45;                         // 深度分量适度(过陡=出生扎底/冲面)
+            float dA0 = length(toA0);
+            vec3 uA0 = (dA0 > 2.0) ? toA0 / dA0 : vec3(1.0, 0.0, 0.0);
+            // R15b: 单鱼=直奔锚点(目标驱动); 群(fsv7-9)=撒群语义 — 旧向心聚拢
+            // 5s窗pod弧未成型(school_fsv9 maxR 54→44→36逐版衰减FAIL实锤, 真鱼群
+            // 投放=从入水点向外散射再由boids收编), 群成员出生向外放射+切向旋转,
+            // boids/槽位在散布基础上即刻接管成型
+            int fsvE = int(e.typeParams.y + 0.5) - 62;
+            bool isSchE = (fsvE >= 7);
+            vec3 tan0 = normalize(cross(uA0, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
+            float sgn0 = (fract(sin(dot(pos.xz, vec2(12.9898, 78.233))) * 43758.5453) > 0.5) ? 1.0 : -1.0;
+            vec3 base0 = isSchE ? (uA0 * -0.45) : uA0;
+            float tanW = isSchE ? 0.80 : 0.35;
+            dir = normalize(base0 + tan0 * sgn0 * tanW
+                  + vec3((rnd()-0.5)*0.20, (rnd()-0.5)*0.12, (rnd()-0.5)*0.20));
         }
     }
     vec3 vel=dir*sp;
@@ -465,14 +482,22 @@ void main(){
             // 全失败保留末次(极小mask退化场景; 活动域由cs_physics mask反射兜底)
             if(emitters[em].viewParams.y > 0.5 && uWaterMaskActive > 0.5){
                 for(int tR = 0; tR < 6; tR++){
-                    if(waterMaskAt(pos.xy) > 0.5) break;
+                    // R15: 采样点=水面投影xz — 旧pos.xy把水深y当屏幕y(深出生点必采
+                    // 出mask图→rejection失效+physics侧全体向+x兜底游的下游恶果)
+                    if(waterMaskAt(pos.xz) > 0.5) break;
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
                     pos.x = e.posShape.x + cos(aR)*rR*sz.x;
                     float yR2 = e.posShape.y + sin(aR)*rR*sz.y;
                     pos.y = waterYs - (abs(waterYs - yR2) + rnd()*ryS*0.55 + 12.0);
+                    pos.z = e.posShape.z + (rnd()-0.5)*2.0*sz.z;   // 纵深同步重投(mask纵向↔z)
                 }
             }
         }
+        // #1699R15(风主"用目标驱动,去随机速度方向"): ψ初值=出生vel方向 —
+        // CS运动学vel≡heading×v, ψ=yawVel槽位(angVel.w); 旧iyv=0与目标驱动
+        // 初速完全脱钩=出生方向瞬跳根因。atan(-vx,-vz)与CS/VS heading同语义,
+        // 出生帧vel=ψ×v与初速严格同向=零瞬跳无缝衔接
+        iyv = atan(-vel.x, -vel.z);
     }
     if(pt==8u){
         // #1699 雪雹陨: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
