@@ -255,8 +255,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 0.35f;     // 类似萤火虫
             p.sizeBase = 8.0f;        // #1674: 昆虫默认大小8 (原20)
             p.sizeVariance = 6.0f;
-            p.lifeBase = 30.0f;       // 长寿命 (飞舞)
-            p.lifeVariance = 10.0f;
+            p.lifeBase = 30.0f;       // #1752: 顶格30=无限寿命(cs_emit写1e5) → 默认常驻
+            p.lifeVariance = 0.0f;    // #1752(风主#8295): 寿命禁止随机 — 方差跨29.9无限
+                                       // 寿命边界生死混合(参照鸟#1749R3同款处理)
             p.speedBase = 80.0f;
             p.speedVariance = 40.0f;
             p.rotationSpeed = 0.0f;

@@ -147,12 +147,17 @@ void main(){
         }
     }
     vec3 vel=dir*sp;
-    float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
+    // #1752(风主#8295): 寿命禁止随机,严格=参数 — 除雨(7)/水波(14,15)/闪电(9)/
+    // 烟花(13)/火星(4)五大类外, lifeParams.y方差不再消费(旧±随机寿命不守参数值,
+    // 且跨29.9无限寿命边界造成同批粒子生死混合)
+    uint pt=uint(e.typeParams.x);
+    bool lifeExact=(pt!=4u && pt!=7u && pt!=9u && pt!=13u && pt!=14u && pt!=15u);
+    float life = lifeExact ? max(e.lifeParams.x, 0.1)
+                           : max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
     float initLife=life;
     // (原initialFill首批寿命截断已移除: 它让前80%配额的粒子寿命被随机缩短,
     //  与后继粒子参数不一致; 死亡时间随机化已由 lifeVariance 提供)
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
-    uint pt=uint(e.typeParams.x);
     float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
     float initPitch=0.0;
     float meteRoll = -100.0; // #1726 流星: 首帧roll(速度方向对齐), <-99=非流星用随机roll
@@ -533,18 +538,16 @@ void main(){
                 // 后续每帧由物理CS按「升腾速度」滑条目标趋近, 这里只管起步
                 vel.y = abs(vel.y);
                 uint sv=min(variant, 9u);
+                // #1752: 删各变体寿命系数(0.95/1.15/0.90/1.20) — 寿命严格=参数;
+                // 旧系数让参数30时部分变体27s, 跨29.9无限寿命边界生死混合。psize乘数保留
                 if(sv<=2u){                // 水蒸气(0-2): 大团蓬松
                     psize *= mix(0.85, 1.20, rnd());
-                    life = clamp(life*0.95, 2.0, 30.0);
                 } else if(sv<=5u){         // 热雾(3-5): 宽展薄纱
                     psize *= mix(1.05, 1.35, rnd());
-                    life = clamp(life*1.15, 2.0, 30.0);
                 } else if(sv==6u || sv==8u || sv==9u){ // 炊烟/青烟/蜡烛: 细瘦
                     psize *= mix(0.42, 0.68, rnd());
-                    life = clamp(life*0.90, 2.0, 30.0);
                 } else {                   // 黑烟(7): 粗大浓重
                     psize *= mix(1.00, 1.40, rnd());
-                    life = clamp(life*1.20, 2.0, 30.0);
                 }
             } else {
                 vel.y = max(abs(vel.y), 6.0) * 0.35;
@@ -570,6 +573,14 @@ void main(){
     } else {
         if(pt!=9u) vel.z += (rnd()-0.5)*sp*0.3;
         if(pt==9u){ vel=vec3(0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
+    }
+    // #1752(风主#8295): 通用无限寿命 — 非五大类且寿命>=29.9(滑条顶格30) → 写1e5
+    // ≈27.7h(同火焰#1674/飞鸟#1749先例), 不因寿命到期销毁; 出图(oob出界回收)/
+    // killType等显式清除不受影响。置于所有类型钳制之后(先钳后判, 冰雹陨石2.8s/
+    // 闪电0.9s等短寿命钳制不被顶格值覆盖); 与鸟case5/火焰isVolType既有1e5幂等。
+    if(lifeExact && life >= 29.9){
+        life = 100000.0;
+        initLife = life;
     }
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
