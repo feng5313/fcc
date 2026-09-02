@@ -1731,18 +1731,36 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     }
                 }
                 // ── 眼(贴图程序化#8233: 黑盘+细暗环, 左右体侧对称自动) ──
+                // R11修正: 旧eyeR 0.019-0.034=len的3%直径≈渲染6-17px, 光照+256皮纹
+                // 采样下不可辨(#8292复验无眼实锤); 真鱼眼径≈头高25-35%≈len 4-6%。
+                // R11: eyeR统一×1.6 + 纯黑核心0.92→0.97 + 高光点(真实感)。
+                // R11b: 深色头鱼种(鲨/海豚/鲸/鳐)加浅色眼环衬底 — 黑瞳在深色头上
+                // 不可辨, 真鲨/鲸眼周有浅色睑环; ringLite系数按背色亮度自适应。
                 {
                     float dpx = (u - sp.eyeU) * (float)sz;
                     float dpy = (vb - sp.eyeV) * (float)sz * 0.5f;   // v轴世界比例≈u的1/2(截面周长)
-                    float rPx = sp.eyeR * (float)sz;
+                    float rPx = sp.eyeR * 1.6f * (float)sz;
                     float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
                     if (ddE < 2.0f) {
+                        // 深色头自适应眼环: 背色亮度<0.35的物种环强度0.5, 否则0.15
+                        float backLum = sp.bR * 0.3f + sp.bG * 0.5f + sp.bB * 0.2f;
+                        float haloK = (backLum < 0.35f) ? 0.50f : 0.15f;
+                        float haloM = (1.0f - sstep(1.05f, 1.45f, ddE)) * sstep(0.75f, 1.00f, ddE);
+                        R = R * (1.0f - haloM * haloK) + 0.62f * haloM * haloK;
+                        G = G * (1.0f - haloM * haloK) + 0.64f * haloM * haloK;
+                        B = B * (1.0f - haloM * haloK) + 0.66f * haloM * haloK;
                         float eyeM = 1.0f - sstep(0.60f, 1.05f, ddE);
                         float ringM = sstep(1.0f, 1.15f, ddE) * (1.0f - sstep(1.45f, 1.85f, ddE));
-                        R = R * (1.0f - eyeM * 0.92f) + 0.04f * eyeM * 0.92f;
-                        G = G * (1.0f - eyeM * 0.92f) + 0.04f * eyeM * 0.92f;
-                        B = B * (1.0f - eyeM * 0.92f) + 0.05f * eyeM * 0.92f;
+                        // 高光点: 左上偏移小白斑(眼珠反光, 真实感关键)
+                        float hdx = dpx - rPx * 0.30f, hdy = dpy - rPx * 0.30f;
+                        float hlM = 1.0f - sstep(0.05f, 0.22f, sqrtf(hdx * hdx + hdy * hdy) / rPx);
+                        R = R * (1.0f - eyeM * 0.97f) + 0.03f * eyeM * 0.97f;
+                        G = G * (1.0f - eyeM * 0.97f) + 0.03f * eyeM * 0.97f;
+                        B = B * (1.0f - eyeM * 0.97f) + 0.04f * eyeM * 0.97f;
                         R *= (1.0f - ringM * 0.30f); G *= (1.0f - ringM * 0.30f); B *= (1.0f - ringM * 0.30f);
+                        R = R * (1.0f - hlM) + 0.90f * hlM;
+                        G = G * (1.0f - hlM) + 0.90f * hlM;
+                        B = B * (1.0f - hlM) + 0.92f * hlM;
                     }
                 }
                 // 尾柄微暗

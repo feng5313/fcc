@@ -1961,21 +1961,20 @@ ParticleMesh generateFishMesh(int variant) {
                     tipTE[s] = V3{ 0.0f, innY, innZ };
                     T = tipLE[s];
                 } else {
+                // R11(P1风主#8292复验"细针尾"实锤): 旧LE/TE双贝塞尔几乎重合 —
+                // 鲑midchord仅0.07span(侧视两根交叉细棍)/鲨0.26span(长矛尖刺)。
+                // 真尾鳍叶=2D闭合轮廓面(zy平面): LE前缘快速爬升展宽(z先y后),
+                // TE后缘贴叉口低平缓升(y先z后), 中段弦宽0.25-0.40span=宽三角/镰刀叶;
+                // 尖端(fL=1)双缘交汇=尖叶梢, 叉口底(notch)深浅由tNotch调制。
                 float swF = F.tSweep / (std::max)(F.uLen, 0.05f); // 后掠比0.19~0.43
                 float dyTip = 0.55f + 1.05f * swF;              // 尖端y外延(×span)
-                // LE前缘: P0=(z0.16span贴尾柄, y-0.06span) → P1(z0.58span, y0.30·dyTip) → P2(z1.0span, ydyTip)
-                float wmL = 1.0f - fL;
-                float leZ = sgnZ * ((wmL*wmL*0.16f) + (2.0f*wmL*fL*0.58f) + (fL*fL)) * span;
-                float leY = yPole + ((wmL*wmL*(-0.06f)) + (2.0f*wmL*fL*dyTip*0.30f) + (fL*fL*dyTip)) * span;
-                // TE后缘(内缘): 从尾柄(0,0)呈V张出到叶尖 — R10i真鱼叉口=两叶
-                // 内缘之间的V楔(尖朝尾柄), 不是"远端水平叉口点" — 旧画法TE贴
-                // y=notchD水平线→尾柄到叉口点整段中缝透空=大洞实锤。
-                // kTE=1.1-tNotch调制内缘斜率: 鲨0.60→0.50窄长深叉/鲑0.30→0.80宽V浅叉
-                float wT = fL;                                  // 0=尾柄 → 1=叶尖
-                float wmT = 1.0f - wT;
-                float kTE = 1.1f - F.tNotch;
-                float teZ = sgnZ * ((wmT*wmT*0.04f) + (2.0f*wmT*wT*kTE*0.62f) + (wT*wT)) * span;
-                float teY = yPole + ((wmT*wmT*0.02f) + (2.0f*wmT*wT*0.34f) + (wT*wT*dyTip)) * span;
+                float rootZ  = 0.10f;                            // LE根缘z(叶基宽起点)
+                float notchZ = 0.04f + 0.10f * (1.0f - F.tNotch);   // 叉口底z: 鲨0.08深叉/鲑0.11浅叉
+                float notchY = 0.10f + 0.10f * (1.0f - F.tNotch);   // 叉口底y(×dyTip·span)
+                float leY = yPole + dyTip * span * powf(fL, 0.85f);
+                float leZ = sgnZ * span * (rootZ + (1.0f - rootZ) * powf(fL, 0.75f));
+                float teY = yPole + dyTip * span * (notchY + (1.0f - notchY) * powf(fL, 1.6f));
+                float teZ = sgnZ * span * (notchZ + (1.0f - notchZ) * powf(fL, 2.2f));
                 tipLE[s] = V3{ 0.0f, leY, zPole + leZ };
                 tipTE[s] = V3{ 0.0f, teY, zPole + teZ };
                 T = tipTE[s];
