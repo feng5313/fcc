@@ -916,7 +916,7 @@ void main(){
         float maxSpdB, seekFB, flapLiftB, glideB, flockB;
         float turnMaxB, legPerB, altB, zUseB, bankGB;
         if(bsv==0){            // 麻雀: 低速波浪弹跳, 频繁小转向, 高频扇翅
-            maxSpdB=140.0+activityB*40.0; seekFB=420.0; flapLiftB=60.0; glideB=0.05; flockB=0.0;
+            maxSpdB=280.0+activityB*80.0; seekFB=420.0; flapLiftB=60.0; glideB=0.05; flockB=0.0;
             turnMaxB=0.75; legPerB=1.8+fract(seed*0.371)*1.2; altB=0.0;  zUseB=0.32; bankGB=1.0;
         } else if(bsv==1){     // 燕子: 高速俯冲急转zigzag, 大纵深穿越
             maxSpdB=340.0+activityB*80.0; seekFB=800.0; flapLiftB=45.0; glideB=0.30; flockB=0.0;
@@ -930,11 +930,11 @@ void main(){
         } else if(bsv==4){     // 白鹤: 优雅大弧线慢扑, 中高空
             maxSpdB=130.0+activityB*30.0; seekFB=260.0; flapLiftB=55.0; glideB=0.35; flockB=0.0;
             turnMaxB=0.60; legPerB=6.0+fract(seed*0.371)*4.0;  altB=0.35; zUseB=0.30; bankGB=0.9;
-        } else if(bsv==5){     // 鸽群: 团状绕心盘旋
-            maxSpdB=180.0+activityB*40.0; seekFB=500.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
+        } else if(bsv==5){     // 鸽群: 领飞梯队+快速大回路巡飞 (#1749R5: 速度×1.5)
+            maxSpdB=270.0+activityB*60.0; seekFB=500.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
             turnMaxB=1.0; legPerB=4.0; altB=0.0; zUseB=0.55; bankGB=1.2;
-        } else if(bsv==6){     // 雀群: 密集同步起伏
-            maxSpdB=150.0+activityB*40.0; seekFB=450.0; flapLiftB=60.0; glideB=0.05; flockB=1.0;
+        } else if(bsv==6){     // 雀群: 领飞梯队+密集波浪行进 (#1749R5: 速度×2)
+            maxSpdB=300.0+activityB*80.0; seekFB=450.0; flapLiftB=60.0; glideB=0.05; flockB=1.0;
             turnMaxB=1.1; legPerB=3.0; altB=0.0; zUseB=0.45; bankGB=1.2;
         } else if(bsv==7){     // 雁阵: 人字/一字编队直线巡航
             maxSpdB=200.0+activityB*30.0; seekFB=380.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
@@ -1091,12 +1091,12 @@ void main(){
                 // 极值速度过零+180°折返→成员小半径急转=蚊群残留; 椭圆|v|无零点、方向
                 // 连续旋转永不折返) + 慢调制y/z(路径不重复)
                 // 标定: |v|∈[0.6,1.35]×巡航 均值0.9×, 转弯率≈wP(0.19-0.23rad/s)
-                float wP = 0.19 + fract(flockSeed * 0.11) * 0.04;
+                float wP = 0.29 + fract(flockSeed * 0.11) * 0.05;
                 float thP = time * wP + flockSeed * 1.7;
-                float RxP = boundsExtentB.x * 0.78;
+                // R5: 速度×1.5 → ω×1.55且Rx 0.78→0.62(锚峰值≈cap1.12×巡航);
                 // R4: z半轴必须绑Ez — v2曾用RxP·0.82(绑Ex), 宽屏Ex_B≫Ez_B时
-                // 锚z最大0.64·Ex+0.2·Ez+gas≈776≫oob线500 → 整群周期性z越界即杀
-                // (=风主"鸟群来不及聚集就消失/寿命修复毫无改善"真根因; R1锚z本就绑Ez)
+                // 锚z最大≫oob线 → 整群周期性z越界即杀; R1锚z本就绑Ez
+                float RxP = boundsExtentB.x * 0.62;
                 float RzP = boundsExtentB.z * 0.66;
                 anchor = boundsCenterB + vec3(cos(thP) * RxP,
                                               sin(time * wP * 0.5 + flockSeed * 1.3) * boundsExtentB.y * 0.30,
@@ -1110,10 +1110,11 @@ void main(){
                 // 雀群: 密集体波浪行进 — 主椭圆xz恒速行进(R2v2同鸽群, 幅度略小) +
                 // 慢调制 + 同步波浪(慢化1.3rad/s)
                 // 标定: |v|∈[0.56,1.42]×巡航 常态≈1.0×巡航全速行进
-                float wS = 0.20 + fract(flockSeed * 0.13) * 0.035;
+                float wS = 0.40 + fract(flockSeed * 0.13) * 0.06;
                 float thS = time * wS + flockSeed;
-                float RxS = boundsExtentB.x * 0.70;
-                float RzS = boundsExtentB.z * 0.62;   // R4: z半轴绑Ez(防宽屏z越界oob即杀)
+                // R5: 速度×2 → ω×2且Rx 0.70→0.52(锚峰值≈cap); R4: z半轴绑Ez
+                float RxS = boundsExtentB.x * 0.52;
+                float RzS = boundsExtentB.z * 0.62;
                 anchor = boundsCenterB + vec3(cos(thS) * RxS,
                                               sin(time * wS * 0.5 + flockSeed * 2.0) * boundsExtentB.y * 0.28,
                                               sin(thS) * RzS)
@@ -1134,8 +1135,8 @@ void main(){
             flockAnchor = anchor;
             anchorVelB = anchorVel;    // 传出锚速: 成员速度匹配=整体随群飞行(不停留)
 
-            // 编队槽位: 雀群/鸽群团状(随机散布+向心); 雁阵/海鸥/火烈鸟有序阵型
-            // slotIdx: 粒子seed派生的稳定成员编号 (0..~30)
+            // 编队槽位: 雀/鸽群=领飞梯队(#1749R5); 雁阵/海鸥/火烈鸟有序阵型
+            // slotIdx: 粒子seed派生的稳定成员编号 (0..~31)
             float memberF = fract(sin(seed * 0.7193) * 43758.5453);
             int memberN = int(memberF * 31.0);
             float rowF = floor(memberN / 7.0 + 0.5);        // 每排7只
@@ -1144,6 +1145,51 @@ void main(){
             float colA = abs(colF);                          // 距中轴
             // 阵型基础间距 (px, 随体型)
             float spacing = ((bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0) * pxS;
+
+            // === #1749R5(风主#8291): 领飞粒子(寿终轮换) + 成员分离力 ===
+            // 领飞者: 时间片轮换(任期鸽15s/雀12s, 步进7与32互素遍历全员;
+            // 任期到=老领飞退位居后=寿终轮换; 用户有限寿命下领飞者寿终时
+            // 扫描捕获不到→跟随者自动以锚点为领航直到下任接替=自然顺位)。
+            // 领飞者目标=锚点全速领航; 跟随者槽位=领飞者实际位置后方梯队。
+            int leaderId = -1;
+            vec3 leaderPosB = anchor;
+            bool leaderAliveB = false;
+            if(bsv==5 || bsv==6){
+                float leaderTerm = (bsv==5) ? 15.0 : 12.0;
+                leaderId = int(mod(floor(time / leaderTerm) * 3.0 + floor(flockSeed), 32.0));
+                // 领飞者捕获+分离力 (鱼#1709 boids同款邻域扫描; 捕获前移到槽位前,
+                // break须已捕获领飞者; q.angVel.y=seed→memberN同款哈希)
+                vec3 sepB = vec3(0.0);
+                int nBd = 0;
+                int spanBd = int(uFrameParams.y);
+                if(spanBd > 4096) spanBd = 4096;
+                float sepRadB = max(size * 3.0, 26.0 * pxS);
+                for(int k = 0; k < spanBd; k++){
+                    if(k == int(idx)) continue;
+                    Particle q = particles[k];
+                    if(q.velLife.w <= 0.0) continue;
+                    if(uint(q.typeColor.x) != 5u) continue;
+                    if(abs(q.typeColor.y - p.typeColor.y) > 0.5) continue;  // 同种bsv
+                    if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
+                    if(!leaderAliveB){
+                        int qMemN = int(fract(sin(q.angVel.y * 0.7193) * 43758.5453) * 31.0);
+                        if(qMemN == leaderId){
+                            leaderPosB = q.posSize.xyz;
+                            leaderAliveB = true;
+                        }
+                    }
+                    vec3 dq = q.posSize.xyz - pos;
+                    float d2 = dot(dq, dq);
+                    if(d2 < sepRadB*sepRadB && d2 > 1e-3){
+                        float d = sqrt(d2);
+                        sepB -= dq * ((1.0 - d/sepRadB) / max(d, 0.5));
+                        nBd++;
+                    }
+                    if(nBd > 23 && leaderAliveB) break;
+                }
+                accel += sepB * 300.0;
+            }
+
             // 航向由seek力自然对齐 (锚点运动方向数值微分已废弃)
             // 编队偏移 (世界系近似: 以锚点航向≈X为主, 简化为水平排布+深度)
             if(bsv==7){
@@ -1171,49 +1217,33 @@ void main(){
                 bool hoverSlot = (memberN == 0);
                 if(hoverSlot) targetB.y += sin(time * 2.2) * 18.0;
             } else {
-                // 雀群/鸽群: 团状 — 高斯散布+向心聚拢+成员布朗抖动 (z散布扩大)
-                float gasR = fract(sin(seed * 0.1913) * 43758.5453);
-                float gasA = gasR * 6.2832;
-                float gasD = (bsv==6 ? 90.0 : 120.0) * sqrt(fract(sin(seed * 0.3117) * 43758.5453));
-                targetB = anchor + vec3(cos(gasA) * gasD,
-                                        sin(gasA) * gasD * 0.35,
-                                        sin(gasA * 2.3) * gasD * 0.85);
-                // 雀群特有: 密集同步波浪起伏 (R2慢化5.0→1.3rad/s: 消蚊群式高频嗡嗡,
-                // 槽位峰值垂直速度110→29px/s, 波浪行进特征保留)
+                // #1749R5 雀/鸽群: 领飞梯队 — 领飞者锚点领航, 跟随者沿行进方向
+                // 逐级后退(sqrt压缩)+横向/纵向hash散布 (根治"乱作一团像蚊群")
+                vec3 vDirL = anchorVel / max(length(anchorVel), 1e-3);
+                vec3 sideL = normalize(vec3(-vDirL.z, 0.0, vDirL.x) + vec3(1e-5, 0.0, 0.0));
+                bool isLeaderB = (memberN == leaderId);
+                if(isLeaderB){
+                    targetB = anchor;
+                    targetB.y += sin(time * 1.1 + memberF * 6.0) * 8.0;   // 头鸟节律起伏
+                } else {
+                    float rankF = float((memberN - leaderId + 32) % 32);
+                    float latH = fract(sin(seed * 0.1913) * 43758.5453);
+                    float widH = fract(sin(seed * 0.3117) * 43758.5453);
+                    float upH  = fract(sin(seed * 0.2711) * 43758.5453);
+                    float backD = spacing * (1.0 + sqrt(rankF) * 1.3);
+                    float latD  = (latH - 0.5) * 2.0 * spacing * (1.2 + widH * 1.8);
+                    float upD   = (upH - 0.5) * 2.0 * spacing * 1.1;
+                    // 参照=领飞者实际位置75%+锚点25%(锚点连续→轮换过渡柔, 领飞者仍实领)
+                    vec3 leadRef = mix(leaderPosB, anchor, 0.25);
+                    targetB = leadRef - vDirL * backD + sideL * latD + vec3(0.0, upD, 0.0);
+                }
+                // 雀群特有: 密集同步波浪起伏 (1.3rad/s 波浪行进特征)
                 if(bsv==6) targetB.y += sin(time * 1.3 + flockSeed * 3.0) * 22.0;
-                // 鸽群特有: 成员各自绕心慢漂旋 (R2: 1.2-2.0→0.35-0.60rad/s, 半径26→22,
-                // 轨道线速31→8-13px/s=慢漂有机感, 不嗡嗡)
+                // 鸽群特有: 成员各自慢漂旋 (8-13px/s 慢漂有机感)
                 if(bsv==5){
                     float mAng = time * (0.35 + memberF * 0.25) + memberF * 6.2832;
                     targetB.xz += vec2(cos(mAng), sin(mAng)) * 22.0;
                 }
-            }
-
-            // === #1749 团状群(鸽/雀)成员分离力 — 防叠羽, 群体有机感 ===
-            // (鱼#1709 boids同款邻域扫描, 上限24邻; 有序编队群不需要)
-            if(bsv==5 || bsv==6){
-                vec3 sepB = vec3(0.0);
-                int nBd = 0;
-                int spanBd = int(uFrameParams.y);
-                if(spanBd > 4096) spanBd = 4096;
-                float sepRadB = max(size * 3.0, 26.0 * pxS);
-                for(int k = 0; k < spanBd; k++){
-                    if(k == int(idx)) continue;
-                    Particle q = particles[k];
-                    if(q.velLife.w <= 0.0) continue;
-                    if(uint(q.typeColor.x) != 5u) continue;
-                    if(abs(q.typeColor.y - p.typeColor.y) > 0.5) continue;  // 同种bsv
-                    if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
-                    vec3 dq = q.posSize.xyz - pos;
-                    float d2 = dot(dq, dq);
-                    if(d2 < sepRadB*sepRadB && d2 > 1e-3){
-                        float d = sqrt(d2);
-                        sepB -= dq * ((1.0 - d/sepRadB) / max(d, 0.5));
-                        nBd++;
-                        if(nBd > 23) break;
-                    }
-                }
-                accel += sepB * 300.0;
             }
         }
 
