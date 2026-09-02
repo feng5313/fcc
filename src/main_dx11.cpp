@@ -2191,6 +2191,35 @@ int main(int argc, char **argv) {
       ps->killAllParticles();
       cliPrint(_("[visual] 完成\n"));
     }
+    // #1756 洋葱圈验证: 云雾/烟雾特写渲图 → temp/cloudshot_*.png
+    // (单粒子离屏渲图, 参数同下方 auto-test 烟雾变体测试; OD门控阈值标定用)
+    if (ok && particles::g_particleUI) {
+      auto ui = particles::g_particleUI;
+      const int cw = 512, ch = 512;
+      std::vector<unsigned char> cpx((size_t)cw * ch * 4, 0);
+      struct CloudShot { const char *tag; int type; int sv; bool isSteam; };
+      const CloudShot shots[] = {
+          {"steam_sv0", 11, 0, true},  {"steam_sv4", 11, 4, true},
+          {"cloud_sv5", 11, 5, true},  {"smoke_sv6", 12, 6, false},
+          {"smoke_sv7", 12, 7, false}, {"smoke_sv8", 12, 8, false},
+          {"butterfly16", 16, 156, false}, // 对照: --auto-test 有出图先例的真mesh类型
+      };
+      for (const auto &cs : shots) {
+        ui->clearTestOverrides();
+        ui->setTestDebugMode(0);
+        ui->setTestFlags(0);
+        ui->setTestVfx(0.80f, 0.50f, 0.30f);
+        float hue = -1.0f, sat = -1.0f, lit = -1.0f;
+        if (cs.isSteam) particles::getSteamClassicColor(cs.sv, hue, sat, lit);
+        else particles::getSmokeClassicColor(cs.sv, hue, sat, lit);
+        bool cok = ui->renderSingleParticleToPixels(
+            cpx.data(), cw, ch, cs.type, cs.sv, hue, lit, 220.0f, 0.0f, 0.0f, 180);
+        char cp[96];
+        snprintf(cp, sizeof(cp), "temp/cloudshot_%s.png", cs.tag);
+        if (cok) stbi_write_png(cp, cw, ch, 4, cpx.data(), cw * 4);
+        cliPrint("[cloudshot] %s: %s -> %s\n", cs.tag, cok ? "OK" : "FAIL", cp);
+      }
+    }
     // #1755(风主#8298): 「最大粒子数」硬上限合规 — 落叶(0)/花瓣(1)/蒲公英(2)/
     // 纸片(3)/火星(4)五大加速类: 低音满级(旧#1726把boost×6..32乘进配额)下,
     // 活粒子数也必须恒 ≤ 面板「最大粒子数」。驱动 setBassBurstDrive(1,3600)

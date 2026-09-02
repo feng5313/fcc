@@ -1614,6 +1614,14 @@ bool rayBox(vec3 ro, vec3 rd, out float t0, out float t1){
  return t1>max(t0,0.0);
 }
 
+// === v60c 洋葱圈根治结论存档 (抖动路线三次实测否决, 根因=bodyFade离散max混叠) ===
+// v60a IGN per-step重掷: 10~12层IGN静态图案叠加+IGN斜格纹显形 → 严重网格感。
+// v60b perlin平滑单值jitter: jitter把~10%采样阶梯变成空间相关的alpha起伏 →
+//      云内部明暗斑块露出深色壁纸 = 黑色颗粒感 (用户两次否决, 洞察: 无TAA的
+//      壁纸引擎不能靠per-pixel随机化, 时间平均不存在, 噪声必然可见)。
+// v60c: bodyFade 门控量 peakDens(离散max) → OD=-ln(transm)(离散积分, 平滑),
+//       采样固定 j=0.5, 云内部零扰动。8bit量化带仅~0.4%非根因(FB=R8G8B8A8)。
+
 void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  vec3 lp=vLocalPos;
  float maxC=max(abs(lp.x),max(abs(lp.y),abs(lp.z)));
@@ -1683,9 +1691,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  for(int i=0;i<24;i++){
   if(i>=STEPS)break;
   if(transm<0.02)break;
-  // 云雾禁像素抖动 (那就是砂粒噪点); 其它类型保留抗环抖动
-  float j=(vType==11u||vType==12u)?0.5
-   :fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233))+float(i)*47.13+vSeed*0.017)*43758.5453);
+   // v60c: 云雾/烟雾回到固定采样 (j=0.5) — 环带根因已定量确认: bodyFade 的
+   // peakDens=10~12步离散采样max, 欠采样陡峭密度峰(有效宽~0.38 vs 步长~0.22)
+   // → 径向 ~10% alpha 阶梯(=25/255级), 与8bit量化无关。任何per-pixel随机jitter
+   // 都会把该阶梯变成同量级噪点(云内部露黑底=黑色颗粒感, v60a/v60b两次实锤)。
+   // 治本=下方 OD 门控 (积分是平滑算子, 无阶梯), 采样本身无需抖动。
+   // 其它类型保留原白噪声抗环抖动 (雨/闪电等高频细长形状无环带投诉, 最小改动)
+   float j;
+   if(vType==11u||vType==12u){
+    j=0.5;
+   } else {
+    j=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233))+float(i)*47.13+vSeed*0.017)*43758.5453);
+   }
   float t=tEnter+(float(i)+j)*stepLen;
   vec3 pos=ro+rd*t;
   if(max(abs(pos.x),max(abs(pos.y),abs(pos.z)))>1.1) continue;
@@ -1709,19 +1726,31 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float absMul=(vType==11u||vType==12u)?1.0:1.7;
   transm*=exp(-absorb*stepLen*absMul*edgeW);
  }
- float lifeFade=smoothstep(0.0,0.05,vLifeRatio)*smoothstep(0.0,0.12,1.0-vLifeRatio*0.04);
- // 云雾/烟雾: dens 不乘寿命门; 在最终 alpha 上按寿命 25%/25% 线性淡入淡出
- if(vType==11u||vType==12u) lifeFade=volCloudLifeFade(clamp(vAge,0.0,1.0), clamp(vLifeRatio,0.0,1.0));
- float d0=(vType==7u&&vSplash<0.5)?0.0008:((vType==11u||vType==12u)?0.0010:0.0025);
- float d1=(vType==7u&&vSplash<0.5)?0.018:((vType==11u||vType==12u)?0.018:0.03);
- // 云雾 bodyFade 只看 dens (透明度), 不用盒 softAccum (那会造暗边/方边)
- float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
-  ? smoothstep(d0,d1,peakDens)
-  : smoothstep(d0,d1,peakDens)*smoothstep(0.01,0.25,softAccum);
- float rgbCap=(vType==11u)?1.65:1.8;
- rgb=min(accum*lifeFade, vec3(rgbCap));
- // 火焰额外色帽: 禁止通道顶到白
- if(vType==10u){
+  float lifeFade=smoothstep(0.0,0.05,vLifeRatio)*smoothstep(0.0,0.12,1.0-vLifeRatio*0.04);
+  // 云雾/烟雾: dens 不乘寿命门; 在最终 alpha 上按寿命 25%/25% 线性淡入淡出
+  // v60d: #8295 寿命≥29.9s顶格写 initLife=1e5(无限寿命) → age比例≈0 →
+  // volCloudLifeFade 恒0 = 云雾/烟雾整团消失(实锤: cloudshot HEAD/v60c 全黑)。
+  // 无限寿命改绝对秒淡入(3s, 出生另有 endFade 0.66s 双保险), 常显由 oob 回收管
+  if(vType==11u||vType==12u){
+   if(vInitLife > 1000.0){
+    lifeFade = smoothstep(0.0, 3.0, clamp(vAge,0.0,1.0)*vInitLife);
+   } else {
+    lifeFade = volCloudLifeFade(clamp(vAge,0.0,1.0), clamp(vLifeRatio,0.0,1.0));
+   }
+  }
+  // === v60c OD 门控 (洋葱圈根治): bodyFade 门控量从 peakDens(离散采样max, 阶梯
+  // 混叠=洋葱圈根因) 换成光学深度 OD=-ln(transm)(离散积分, 一阶平滑算子) —
+  // exp高斯剖面沿z的离散求和误差为指数小量 → OD(径向)完全平滑, 零环带零噪点。
+  // od = 累积吸收厚度 (transm 下限 0.02 → od ≤ ~3.9); 阈值经CPU值域验证:
+  // 中心od 0.07~0.16 >> 上限(中心实心), 窗落在边缘平滑衰减带(羽化连续无阶梯)
+  float od = -log(max(transm, 1e-6));
+  float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
+   ? ((vType==11u||vType==12u) ? smoothstep(0.0005,0.007,od) : smoothstep(d0,d1,peakDens))
+   : smoothstep(d0,d1,peakDens)*smoothstep(0.01,0.25,softAccum);
+  float rgbCap=(vType==11u)?1.65:1.8;
+  rgb=min(accum*lifeFade, vec3(rgbCap));
+  // 火焰额外色帽: 禁止通道顶到白
+  if(vType==10u){
   // 保留黑体色阶, 只防冲白; 禁止强行压成统一橙
   float mx=max(rgb.r,max(rgb.g,rgb.b));
   if(mx>1.35) rgb*=1.35/mx;
@@ -2023,11 +2052,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   }
   a *= atmosW;
   // 云雾/烟雾: 预乘 over — 亮云 rgb 已是固有色, *a 得白软边 (禁止边缘灰 rgb 造成黑圈)
-  if(vType==11u||vType==12u){
-   vec3 col=clamp(rgb, 0.0, 1.0);
-   float aOut=clamp(a, 0.0, 1.0);
-   if(aOut<0.002)discard;
-   fragColor=vec4(col*aOut, aOut);
+   if(vType==11u||vType==12u){
+    vec3 col=clamp(rgb, 0.0, 1.0);
+    // v60c: alpha dither 已移除 — 8bit量化带仅~0.4%对比度非洋葱圈根因(实测
+    // v60a的IGN dither反而在云内部产生可见格纹), 保持纯净输出
+    float aOut=clamp(a, 0.0, 1.0);
+    if(aOut<0.002)discard;
+    fragColor=vec4(col*aOut, aOut);
   } else {
    if(a<0.004)discard;
    // 闪电: 非预乘, 配合 SRC_ALPHA,ONE 只乘一次 a
