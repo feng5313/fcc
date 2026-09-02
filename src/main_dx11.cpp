@@ -2353,7 +2353,7 @@ int main(int argc, char **argv) {
       .scan<'i', int>()
       .default_value(0);
   ap.add_argument("--orn-test")
-      .help("#8066 挂饰自动测试: 对当前图注入标准链/坠/穗三线框")
+      .help("#8066 挂饰自动测试: 注入标准链/坠/穗/珠帘/摆锤五线框")
       .default_value(false)
       .implicit_value(true);
 
@@ -2708,7 +2708,18 @@ int main(int argc, char **argv) {
     //   nT=3,nB=1 → Tassel
     addOrn({{0.550f,0.640f},{0.630f,0.635f},{0.710f,0.640f},{0.668f,0.740f},
             {0.630f,0.840f},{0.592f,0.740f}});
-    dbgPrint("[挂饰#1697] --orn-test: 已注入标准链/坠/穗三线框\n");
+    // ★#8264 珠帘(上平下平, p260605.png特征): 顶4(0.100~0.102平)+侧壁4
+    //   (0.170中带)+底4(0.258~0.260平) → nT=4,nB=4, bbW=0.155/bbH=0.160
+    //   (aspect≈1.0≤1.6, bbH>0.15 — 旧规则在此判摆锤=僵硬钟摆!)
+    //   新规则: topBandW/botBandW≈全宽 → Chain(S弯柔性)
+    addOrn({{0.760f,0.100f},{0.810f,0.102f},{0.860f,0.101f},{0.905f,0.100f},
+            {0.910f,0.170f},{0.905f,0.260f},{0.860f,0.258f},{0.810f,0.258f},
+            {0.760f,0.258f},{0.755f,0.170f}});
+    // ★#8265 摆锤(上尖高个): 顶1(0.560,0.400)+侧壁2(0.480中带)+底2(0.560平)
+    //   → nT=1,nB=2, bbH=0.160>0.15 → Pendulum (仅上尖可判锤)
+    addOrn({{0.560f,0.400f},{0.585f,0.480f},{0.582f,0.560f},{0.538f,0.560f},
+            {0.535f,0.480f}});
+    dbgPrint("[挂饰#1697] --orn-test: 已注入标准链/坠/穗/珠帘/摆锤五线框\n");
   }
 
   // ---- 获取屏幕尺寸 ----
@@ -2804,8 +2815,9 @@ int main(int argc, char **argv) {
   // #1694 风主 #8154: 自动测试 (--sway-fb-test/--auto-test/--test-all 等)
   //   窗口绝不闪现主屏 — 先移出屏幕右上角外, 再以 SW_SHOWNOACTIVATE 显示
   //   (渲染/导出不受窗口位置影响; 无激活无抢焦点无遮挡)
+  //   ★#8264 --orn-test 同为自动测试, 一并移出 (桌面区禁显测试窗口)
   // #8094/#8095: auto-test 另不截获输入(RIDEV_INPUTSINK不注册+processRawInput跳过)
-  const bool fccTestMode = swayFbTest || testAll || autoTest;
+  const bool fccTestMode = swayFbTest || testAll || autoTest || ornTestCli;
   if (fccTestMode) {
     HWND hw = GetDesktopWindow();
     RECT dr = {};

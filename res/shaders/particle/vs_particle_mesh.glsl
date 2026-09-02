@@ -1148,69 +1148,68 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rbit = vec3(rbx_y, rbit.y, rbz_y);
     }
 
-    // === #1679 飞鸟heading: 头(-Z)对齐飞行方向, 复用昆虫#1668 EMA状态机 ===
-    // CS(cs_physics type5块)写入: rotation.w=EMA sin(yaw), angVel.x=EMA cos(yaw), angVel.w=当前yaw
-    // 鸟姿态: 无+45°头偏置(身体水平, 仅随垂直速度俯仰), 门限40/75(与CS同参)
+    // === #1749 飞鸟真3D航向 (与鱼/昆虫同构): 头≡3D速度方向 ===
+    // 语义: yaw(CS角度平滑, angVel.w)对齐水平速度 atan(-vx,-vz);
+    //       pitch(本块从pVel.y算, trust门控)对齐垂直速度 → 头≡3D速度(构造性无倒飞)。
+    // 视角滑条(camPitch)在Step3自然旋转mesh: 俯视看背/平视正侧影/仰视看腹,
+    // 与鱼/昆虫渲染语义统一 — 鸟在3D空间的姿态随飞行方向真实变化。
+    // 变换顺序: 先Pitch(局部俯仰)后Yaw(世界转向) — 与昆虫/鱼heading一致
+    // (先Yaw后Pitch时yaw后头的Y/Z=0, Rx不再产生Y偏移→头部不会朝上)。
     if(type==5u){
-        float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos
-        float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin
-        float emaLen = length(vec2(emaC, emaS));
-        float spdH = length(pVel.xz);
-        // trust与CS同参: 低速(<40px/s)=0, 巡航(>75px/s)=1
-        float trust = smoothstep(40.0, 75.0, spdH);
-
-        // yaw基准: EMA方向角(低速冻结); 出生退回原始速度方向
-        float yawTgt;
-        if(emaLen > 0.01){
-            yawTgt = atan(emaS, emaC);
+        float emaC5 = particleData[base+12];  // angVel.x: yaw方向EMA cos (CS写)
+        float emaS5 = particleData[base+11];  // rotation.w: yaw方向EMA sin (CS写)
+        float emaLen5 = length(vec2(emaC5, emaS5));
+        float spdH5 = length(pVel.xz);
+        // 门限低于CS(20/45): CS已按巡航速度门控, VS只需"有可信速度"做pitch/微调
+        float trust5 = smoothstep(20.0, 45.0, spdH5);
+        float yawTgt5;
+        if(emaLen5 > 0.01){
+            yawTgt5 = atan(emaS5, emaC5);
         } else {
-            vec3 fwd = pVel;
-            float fwdLen3D = length(fwd);
-            if(fwdLen3D < 1.0){
-                float blend = fwdLen3D / 1.0;
-                fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
-            }
-            yawTgt = atan(-fwd.x, -fwd.z);
+            // EMA未建立(出生首帧) → 原始速度方向 (iyv出生已对齐同公式)
+            yawTgt5 = (spdH5 > 0.5) ? atan(-pVel.x, -pVel.z) : 0.0;
         }
-
-        // 先Pitch(局部俯仰)后Yaw(世界转向) — 同昆虫变换顺序
-        float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust;
-        float pitchH = velPitch;  // 鸟: 无+45°偏置
-        pitchH = clamp(pitchH, -1.0472, 1.0472);  // ±60°
-        float pca = cos(pitchH), psa = sin(pitchH);
-        float rpy_x = rp.y*pca - rp.z*psa;
-        float rpz_x = rp.y*psa + rp.z*pca;
-        rp = vec3(rp.x, rpy_x, rpz_x);
-        float rny_x = rn.y*pca - rn.z*psa;
-        float rnz_x = rn.y*psa + rn.z*pca;
-        rn = vec3(rn.x, rny_x, rnz_x);
-        float rty_x = rtan.y*pca - rtan.z*psa;
-        float rtz_x = rtan.y*psa + rtan.z*pca;
-        rtan = vec3(rtan.x, rty_x, rtz_x);
-        float rby_x = rbit.y*pca - rbit.z*psa;
-        float rbz_x = rbit.y*psa + rbit.z*pca;
-        rbit = vec3(rbit.x, rby_x, rbz_x);
-
-        // Yaw: CS持久化朝向为主 + EMA微调(高速25%)
-        float yawCur = particleData[base+15];  // angVel.w = CS持久化朝向
-        yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
-        float alignBlend = trust * 0.25;
-        float dyaw = yawTgt - yawCur;
-        dyaw = mod(dyaw + 3.14159265, 6.2831853) - 3.14159265;
-        float yawH = yawCur + dyaw * alignBlend;
-        float yca = cos(yawH), ysa = sin(yawH);
-        float rpx_y = rp.x*yca + rp.z*ysa;
-        float rpz_y = -rp.x*ysa + rp.z*yca;
-        rp = vec3(rpx_y, rp.y, rpz_y);
-        float rnx_y = rn.x*yca + rn.z*ysa;
-        float rnz_y = -rn.x*ysa + rn.z*yca;
-        rn = vec3(rnx_y, rn.y, rnz_y);
-        float rtx_y = rtan.x*yca + rtan.z*ysa;
-        float rtz_y = -rtan.x*ysa + rtan.z*yca;
-        rtan = vec3(rtx_y, rtan.y, rtz_y);
-        float rbx_y = rbit.x*yca + rbit.z*ysa;
-        float rbz_y = -rbit.x*ysa + rbit.z*yca;
-        rbit = vec3(rbx_y, rbit.y, rbz_y);
+        float yawCur5 = particleData[base+15];  // angVel.w: CS持久化航向
+        yawCur5 = mod(yawCur5 + 3.14159265, 6.2831853) - 3.14159265;
+        float dyaw5 = mod(yawTgt5 - yawCur5 + 3.14159265, 6.2831853) - 3.14159265;
+        float yawH = yawCur5 + dyaw5 * (trust5 * 0.25);
+        // Pitch: 俯仰跟垂直速度 (鸟可爬升/俯冲, 夹±60°防翻转)
+        float pitchH5 = clamp(atan(pVel.y, max(spdH5, 0.001)) * trust5, -1.05, 1.05);
+        // Step1: Pitch — 绕X轴(局部): 头(0,0,-1)经Rx(θ): y'=sinθ → pitchH>0头朝上
+        float pca5 = cos(pitchH5), psa5 = sin(pitchH5);
+        float rpy5 = rp.y*pca5 - rp.z*psa5;
+        float rpz5 = rp.y*psa5 + rp.z*pca5;
+        rp = vec3(rp.x, rpy5, rpz5);
+        float rny5 = rn.y*pca5 - rn.z*psa5;
+        float rnz5 = rn.y*psa5 + rn.z*pca5;
+        rn = vec3(rn.x, rny5, rnz5);
+        float rnyT5 = rnr.y*pca5 - rnr.z*psa5;
+        float rnzT5 = rnr.y*psa5 + rnr.z*pca5;
+        rnr = vec3(rnr.x, rnyT5, rnzT5);
+        float rty5 = rtan.y*pca5 - rtan.z*psa5;
+        float rtz5 = rtan.y*psa5 + rtan.z*pca5;
+        rtan = vec3(rtan.x, rty5, rtz5);
+        float rby5 = rbit.y*pca5 - rbit.z*psa5;
+        float rbz5 = rbit.y*psa5 + rbit.z*pca5;
+        rbit = vec3(rbit.x, rby5, rbz5);
+        // Step2: Yaw — 绕Y轴(世界): 头对齐水平飞行方向
+        // Ry(θ): x'=x*cos+z*sin, z'=-x*sin+z*cos; 头(0,0,-1)→(-sinθ,0,-cosθ)
+        float yca5 = cos(yawH), ysa5 = sin(yawH);
+        float rpx5 = rp.x*yca5 + rp.z*ysa5;
+        float rpz5y = -rp.x*ysa5 + rp.z*yca5;
+        rp = vec3(rpx5, rp.y, rpz5y);
+        float rnx5 = rn.x*yca5 + rn.z*ysa5;
+        float rnz5y = -rn.x*ysa5 + rn.z*yca5;
+        rn = vec3(rnx5, rn.y, rnz5y);
+        float rnxT5 = rnr.x*yca5 + rnr.z*ysa5;
+        float rnzT5y = -rnr.x*ysa5 + rnr.z*yca5;
+        rnr = vec3(rnxT5, rnr.y, rnzT5y);
+        float rtx5 = rtan.x*yca5 + rtan.z*ysa5;
+        float rtz5y = -rtan.x*ysa5 + rtan.z*yca5;
+        rtan = vec3(rtx5, rtan.y, rtz5y);
+        float rbx5 = rbit.x*yca5 + rbit.z*ysa5;
+        float rbz5y = -rbit.x*ysa5 + rbit.z*yca5;
+        rbit = vec3(rbx5, rbit.y, rbz5y);
     }
 
     // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===

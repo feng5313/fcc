@@ -121,13 +121,16 @@ void main(){
         int emitMode = int(e.extraParams.x + 0.5);
         if(emitMode==3){
             // 逆风侧: 横向穿越, 初速沿 dirCone.x (CPU按风向水平分量写入)
+            // #1749: 出生即3D — y/z适度扰动 (真实飞行微起伏+纵深)
             float dirX = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
-            dir = normalize(vec3(dirX, 0.0, (rnd()-0.5)*0.25));
+            dir = normalize(vec3(dirX, (rnd()-0.5)*0.18, (rnd()-0.5)*0.35));
             sp = max(sp, 40.0);
-        } else {
-            // 鸟: 水平随机朝向起飞 (后续朝向由CS状态机追踪速度方向)
+        } else if(sp > 0.5){
+            // #1749 真3D出生: 水平主导+适度垂直/纵深扰动 (旧XY平面钉死=2D飞行根因之一)
             float hAng = rnd() * 6.28318;
-            dir = normalize(vec3(cos(hAng), 0.0, sin(hAng)));
+            dir = normalize(vec3(cos(hAng), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
+        } else if(dot(dir, dir) < 0.01){
+            dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: iyv=atan(-1,0)=-π/2 头朝+X
         }
     }
     // #1699: 鱼群(type6) — 水平游动起飞×vfxF速度倍率, 初速方向取水平随机
@@ -265,11 +268,19 @@ void main(){
             break;
         }
         case 5: {
-            // Bird(#1679): 飞鸟 — 水平飞行 + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
+            // Bird(#1679): 飞鸟 — 3D飞行(真纵深/俯仰) + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
             shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
-            irv = 0.0;  // rotation.w复用为朝向EMA sin分量状态, 初始0 (同昆虫#1668)
-            ipv = 0.0;  // angVel.x复用为EMA cos分量, 初始0
-            iyv = 0.0;  // 初始朝向=0(头朝-Z正前方), yaw持久化由CS状态机管理
+            irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼#1699)
+            ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
+            // #1749: 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
+            // yaw=atan(-vx,-vz) (头(0,0,-1)经Ry(yaw)指向水平速度方向)
+            iyv = atan(-dir.x, -dir.z);
+            // #1749R3(风主#8287续): 鸟寿命完全遵守设置 — 顶格30=无限寿命(同火焰#1674
+            // 先例, 写1e5≈27.7h; FS生消=固定0.66s绝对时间, 无限寿命不破坏fade)。
+            // R4(风主): 有限寿命=精确等于设置值, 禁±15%错峰(错峰由发射率控制)。
+            life = clamp(life, 0.3, 30.0);
+            if (life >= 29.9) life = 100000.0;
+            initLife = life;
             break;
         }
         case 6: {

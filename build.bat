@@ -243,11 +243,10 @@ if "%BUILD_INSTALLER%"=="1" (
     dir /b fcc-setup-*-x64.exe 2>nul
     echo.
     echo === Silent install ===
-    rem #8183: kill ONLY fcc.exe whose image path equals the install target
-    rem %LOCALAPPDATA%\fcc\fcc.exe - never blanket-kill other worktree/test
-    rem instances (path-precise filter, VSLANG-safe ASCII comments)
-    powershell -NoProfile -Command "Get-Process fcc -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq ($env:LOCALAPPDATA + '\fcc\fcc.exe') } | Stop-Process -Force" >nul 2>&1
-    ping -n 2 127.0.0.1 >nul 2>&1
+    rem #8288: batch scripts must NOT kill fcc.exe processes. The installer EXE
+    rem itself (/S -> installThread -> killOldInDir) kills ONLY fcc.exe located
+    rem in the install dir via full-path match (#7794) - never blanket-kill
+    rem other worktree/test instances.
     call :silent_install
     if errorlevel 1 (
         popd

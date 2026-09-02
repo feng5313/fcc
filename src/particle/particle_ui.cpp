@@ -2181,6 +2181,9 @@ void ParticleUI::renderUI() {
     }
     pSliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
                  30.0f, "%.3f");
+    // #1749R3: 鸟寿命约定提示 — 30(顶格)=无限(鸟群常驻), 同火焰#1674
+    if (selectedType_ == (int)ParticleType::Bird && ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _(u8"鸟: 30(顶格)=无限寿命(鸟群常驻); <30=有限寿命(±15%错峰)"));
     // #1730: 视角(俯→仰)滑条从面板底部「环境参数」类别移到「发射位置」上方
     // (始终可见; 与粒子渲染相关, 水波时禁用)
     ImGui::BeginDisabled(isRipple);

@@ -5,10 +5,12 @@
 //   每个挂饰线框单独栅格化 R8 mask → Texture2DArray 独立层 → 单 SRV;
 //   每帧截屏(sceneTex) → PS 按悬点+类型位移采样 → 不透明写回 RTV。
 //
-// 类型自动识别 (#8025): 按线框包围盒形状/大小
-//   Chain 链条    aspect(bbH/bbW) > 1.6
-//   Pendulum 摆锤 aspect ≤ 1.6 且 bbH > 0.15
-//   Pendant 吊坠  其余 (小水滴/菱形)
+// 类型自动识别 (#8025): 按线框包围盒形状/大小 + ★#8082/#8264 控制点拓扑
+//   Chain 链条    顶2控制点+底2 / aspect(bbH/bbW)>1.6非水滴 /
+//                 ★#8264 上平下平(顶/底1/4带均近全宽, 珠帘横帘)
+//   Pendant 吊坠  上尖(顶1控制点)且矮(bbH≤0.15) / 水滴细长 / 其余小型
+//   Pendulum 摆锤 ★#8264 仅上尖(顶1控制点)且 bbH>0.15 — 惯量主导慢摆
+//   Tassel 吊穗   顶2~3控制点+底1 / 倒三角(botW < topW×0.6)
 //
 // 风源: 与 #1694 dx11_sway 同一合成 (微风 + 声浪), 由 main_dx11 传入。
 //
@@ -160,6 +162,11 @@ size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
 //   Pendulum 摆锤 aspect≤1.6 且 bbH>0.15 — 大型
 //   Tassel 吊穗   倒三角: botW < topW×0.6
 //   Pendant 吊坠  其余(含水滴细长/矮胖水滴)
+// ★#8264(风主二轮指令, p260605.png实测僵硬钟摆):
+//   (a) 上平下平(顶/底1/4带均接近全宽)线框 = 珠链/横帘 → 一律按链条
+//       处理(S弯柔性甩尾), 严禁落入摆锤(钟摆式刚性摆动太僵硬);
+//   (b) 摆锤仅限"上尖"线框(顶部只有1个控制点) — 锥形悬挂惯量主导
+//       才成立; 多控制点平顶线框不得判摆锤.
 // topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
 OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW,
                          int nTop, int nBot) {
@@ -171,12 +178,20 @@ OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW,
         return (bbH > 0.15f) ? OrnType::Pendulum : OrnType::Pendant;
     if ((nTop == 2 || nTop == 3) && nBot == 1) return OrnType::Tassel;
     float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
+    // ★#8264(a) 上平下平: 顶/底 1/4 高度带内多边形横向跨度均接近全宽
+    //   (顶带宽≥0.70·bbW 且 底带宽≥0.55·bbW) → 珠链/横帘, 按链条处理.
+    //   阈值留裕量: 平顶线框侧壁在上带内展开, 0.70 已可区分"尖顶"
+    //   (尖顶上带跨度通常 <0.4·bbW).
+    if (bbW > 1e-5f && topBandW >= bbW * 0.70f && botBandW >= bbW * 0.55f)
+        return OrnType::Chain;
     if (aspect > 1.6f) {
         bool dropShape = (topBandW > 1e-4f) && (botBandW > topBandW * 1.15f);
         return dropShape ? OrnType::Pendant : OrnType::Chain;
     }
     if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
-    if (bbH > 0.15f) return OrnType::Pendulum;
+    // ★#8264(b) 摆锤收紧: 仅"上尖"(顶1控制点)线框可判摆锤;
+    //   其余矮胖/平顶一律吊坠(刚性小摆幅, 不似钟摆).
+    if (nTop == 1 && bbH > 0.15f) return OrnType::Pendulum;
     return OrnType::Pendant;
 }
 
