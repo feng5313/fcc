@@ -1707,7 +1707,7 @@ ParticleMesh generateFishMesh(int variant) {
     static const Fins kFin[10] = {
         //              tMode uLen  lLen  tSwp  tNch  tFan   dT0  dT1   dH   dSwp  d2T0 d2T1 d2H   aT0  aT1   aH    pT   pLen pDrop pOut  pBase vT   vLen
         {0, 0.200f,0.150f,0.075f,0.320f,0.10f,  0.32f,0.47f,0.058f,0.030f, 0.62f,0.66f,0.020f, 0.56f,0.62f,0.035f, 0.26f,0.085f,0.065f,0.055f,0.050f, 0.38f,0.055f},//0白条 叉尾(R9n78叉口变浅; R9n100m3胸鳍宽基座翼面)
-        {0, 0.200f,0.200f,0.090f,0.000f,0.24f,  0.34f,0.50f,0.032f,0.080f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.24f,0.095f,0.070f,0.050f,0.060f, 0.36f,0.060f},//1锦鲤(R9n100m3: dSwp0.05→0.08圆拱鳍后掠)
+        {0, 0.200f,0.200f,0.090f,0.000f,0.24f,  0.34f,0.50f,0.012f,0.080f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.24f,0.095f,0.070f,0.050f,0.060f, 0.36f,0.060f},//1锦鲤(R9n102c: dH恢复0.012真小圆鳍[根贴体后体内片已零, 无板伪影]; 扫掠×0.3圆拱)
         {0, 0.240f,0.200f,0.060f,0.550f,0.10f,  0.55f,0.68f,0.072f,0.025f, 0.80f,0.83f,0.022f, 0.74f,0.80f,0.050f, 0.22f,0.085f,0.060f,0.050f,0.055f, 0.36f,0.052f},//2鲑 深叉尾+脂鳍
         {0, 0.310f,0.200f,0.060f,0.600f,0.06f,  0.36f,0.48f,0.160f,0.075f, 0.78f,0.84f,0.026f, 0.72f,0.78f,0.032f, 0.24f,0.200f,0.045f,0.110f,0.085f, 0.44f,0.055f},//3鲨(R9n100m3l: pDrop0.09→0.045=胸鳍贴体贴游[旧下垂悬旗观感], 真鲨胸鳍近水平后掠)
         {2, 0.850f,0.000f,0.000f,0.000f,0.00f,  0.10f,0.16f,0.008f,0.004f, 0.00f,0.00f,0.000f, 0.00f,0.00f,0.000f, 0.20f,0.000f,0.000f,0.000f,0.000f, 0.00f,0.000f},//4鳐 鞭尾(R9n100m5: uLen1.10→0.85=鞭长0.85盘长≈真鞭魟尾/盘宽比[渲染实测鞭:盘长2.1×过支配=顶部观感失衡根因])
@@ -1780,9 +1780,11 @@ ParticleMesh generateFishMesh(int variant) {
         float cz = (b + be) * 0.5f;
         float hh = (b - be) * 0.5f;
         float hw = spW.eval(t) * 0.5f;
-        // 截面丰满指数: 0.86+中段略方; 鲸豚尾柄0.80
-        float e = 0.86f + 0.10f * sinf(t * PI);
-        if (F.tMode == 1 && t > 0.80f) e = 0.80f;
+        // 截面丰满指数: R9n102c 0.86+0.10→0.95+0.08 — 旧<1.0亚椭圆=平顶方肩区
+        // 解析法线恒定→斜视角uniform着色=背部"灰色矩形板"伪影(dbg25洋红无轮廓凸出
+        // =纯着色实锤, 全鱼种通用); ≥0.95近椭圆消除平顶区, 极值宽度不变(pow(1,e)=1)
+        float e = 0.95f + 0.08f * sinf(t * PI);
+        if (F.tMode == 1 && t > 0.80f) e = 0.90f;
         float s = sinf(th), c = cosf(th);
         // #R9n69j(比例bug根治): kBack/kBelly/kWid均为len比例, z/x必须×len!
         // 旧px/pz直用比例数值=背腹/宽度不随体长缩放(白条L/H设计5.96渲染2.0,
@@ -1909,6 +1911,14 @@ ParticleMesh generateFishMesh(int variant) {
         // 顺序: 根→上叶前缘→上叶尖→上叶后缘→叉口→下叶后缘→下叶尖→回根
         static const float aTab8[8] = { 8.f, 20.f, 32.f, 42.f, 38.f, 12.f, -28.f, -38.f };
         static const float rTab8[8] = { 0.12f,0.45f,0.85f,1.00f, 0.60f,0.26f,0.52f,0.92f };
+        // R9n102c: 圆尾专用平滑扇表(tNotch<0.05锦鲤) — 旧aTab8角度回折42→38→12+
+        // 半径锯齿0.85→1.00→0.60→0.26为鲨鱼叉尾折叠轮廓设计, 锦鲤共用=尾部碎裂
+        // 星形观感实锤; 圆尾=角度单调+48°→-48°半径平滑拱(真锦鲤缓扇圆尾)
+        static const float aTab8R[8] = { 48.f, 40.f, 28.f, 12.f, -12.f, -28.f, -40.f, -48.f };
+        static const float rTab8R[8] = { 0.55f, 0.82f, 0.96f, 1.00f, 1.00f, 0.96f, 0.82f, 0.55f };
+        const bool roundTail = (F.tNotch < 0.05f);
+        const float* aTab = roundTail ? aTab8R : aTab8;
+        const float* rTab = roundTail ? rTab8R : rTab8;
         // R9n99m13: aTab8角度体系全降12-14°(旧4/28/46/54/50/16/-34/-46尾叶斜向背张开=
         // 轴向投影仅5.6%len"无尾"实锤dbg26; 新8/20/32/42/38/12/-28/-38=cos42°0.74轴向+26%)
         for (int s = 0; s < 16; s++) {
@@ -1927,13 +1937,14 @@ ParticleMesh generateFishMesh(int variant) {
                 float tf = fs * 7.0f;
                 int ti = (int)tf; if (ti > 6) ti = 6;
                 float ff = tf - (float)ti;
-                float aDeg = aTab8[ti] + (aTab8[ti + 1] - aTab8[ti]) * ff;
-                float rFac = rTab8[ti] + (rTab8[ti + 1] - rTab8[ti]) * ff;
+                float aDeg = aTab[ti] + (aTab[ti + 1] - aTab[ti]) * ff;
+                float rFac = rTab[ti] + (rTab[ti + 1] - rTab[ti]) * ff;
                 float aR = aDeg * PI / 180.0f;
                 float rr = rFac * ((aR >= 0.0f) ? F.uLen : F.lLen) * len;
                 // 段4→5跨叉口: 中点sin下潜到notch深度(0.85-tNotch; 0=圆尾0.85锦鲤/
                 // 0.60深叉鲨鲑/0.45中叉白条) — 平滑V底无半径突变
-                if (ti == 4) {
+                // R9n102c: 圆尾(roundTail)跳过下潜=纯平滑拱扇
+                if (ti == 4 && !roundTail) {
                     float notchR = (0.85f - F.tNotch) * ((aR >= 0.0f) ? F.uLen : F.lLen) * len;
                     float dip = sinf(ff * PI);
                     rr = rr * (1.0f - dip) + notchR * dip;
@@ -2098,7 +2109,11 @@ ParticleMesh generateFishMesh(int variant) {
         const bool roundDorsal = (variant == 6 || variant == 1);
         for (int i = 0; i < 13; i++) {
             float fc = (float)i / 12.0f;
-            roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.85f);   // R9n100m22: sink0.75→0.85深埋(细尾柄区背鳍根基座白隙)
+            // R9n102c: 根行sink 0.85→0.0 贴体表面 — 顶面朝上被仰视软件背面剔除时,
+            // 体内任何深度的鳍片都透过"被剔除"的背部顶面显形=灰色矩形板伪影
+            // (0.85→0.45板高减半仍残留, 根=θ0体表中线与体表相交=零体内几何根治,
+            //  且根在轮廓线上=鳍基白隙不可能出现)
+            roots[i] = bodyPt(F.dT0 + (F.dT1 - F.dT0) * fc, 0.0f, 0.0f);
             float triH;
             if (variant == 5 || variant == 9) {
                 float le = powf(clampf(fc / pk, 0.0f, 1.0f), lePow);                            // 前缘近直线微凸
@@ -2112,7 +2127,9 @@ ParticleMesh generateFishMesh(int variant) {
                 triH = (fc < pk) ? (fc / pk) : clampf(1.0f - (fc - pk) / (1.0f - pk), 0.0f, 1.0f);
                 triH = powf(triH, (fc < pk) ? lePow : tePow);        // 前缘形态/后缘深凹快落=镰刀弯钩
             }
-            float t = F.dT0 + (F.dT1 - F.dT0) * fc + F.dSwp * (0.55f + 0.45f * triH);
+            float t = F.dT0 + (F.dT1 - F.dT0) * fc
+                    + F.dSwp * (0.55f + 0.45f * triH)
+                            * ((variant == 1) ? 0.3f : 1.0f);   // R9n102c: 锦鲤扫掠×0.3 — 尖行骑扫掠背面=片桥大帆基线(dbg26 dH=0仍34px红块实锤), 真锦鲤小圆鳍贴背
             V3 R = bodyPt(t, 0.0f, 0.0f);
             float hh = F.dH * len * triH;
             tips[i].x = R.x; tips[i].y = R.y; tips[i].z = R.z + hh;
@@ -2383,7 +2400,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 295; // v295: R9n102b 海豚背鳍直立化+胸鳍短桨下垂(鲨鳍观感根治)
+static const uint32_t MESH_CACHE_VERSION = 302; // v302: R9n102c 背鳍根贴体sink0(体内零片=矩形板根除)+锦鲤dH0.012恢复
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;

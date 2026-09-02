@@ -1555,36 +1555,35 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 R = (sp.bR + (sp.mR - sp.bR) * s1) * (1.0f - s2) + sp.vR * s2;
                 G = (sp.bG + (sp.mG - sp.bG) * s1) * (1.0f - s2) + sp.vG * s2;
                 B = (sp.bB + (sp.mB - sp.bB) * s1) * (1.0f - s2) + sp.vB * s2;
-                // 锦鲤大块红斑(Kohaku): 2块大绯盘(径22-32%len, 有机缘清晰边)
+                // 锦鲤大块红斑(Kohaku): R9n102c 3块大绯盘(径0.18-0.26, 下探侧腰0.62
+                // [旧2块0.15-0.22全在上侧2/3=斜俯视只见背线淡红根因, 真Kohaku侧腰大面积绯])
                 if (sp.koiK > 0.5f) {
                     float best = 0.0f;
-                    for (int k2 = 0; k2 < 2; k2++) {
+                    for (int k2 = 0; k2 < 3; k2++) {
                         uint32_t hu = (uint32_t)(k2 * 2654435761u + variant * 97u + seed);
                         hu ^= hu >> 15; hu *= 2246822519u; hu ^= hu >> 13;
                         // R9n99f: 斑心pcu0.18→0.32起+半径0.22-0.32→0.15-0.22
                         // (旧斑可落头部u<0.2=巨大红斑盖头遮眼实锤14:22锦鲤图)
-                        float pcu = 0.32f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;   // 前中背部2斑
-                        // R9n99f: pcv0.10-0.34全在背条=侧视只见背线红斑根因→0.10-0.52
-                        // 斑块漫延体侧上2/3(真Kohaku绯盘越侧腰)
-                        float pcv = 0.10f + 0.42f * (float)((hu >> 16) & 0xFFu) / 255.0f;
-                        float pr = 0.15f + 0.07f * (float)((hu >> 24) & 0xFFu) / 255.0f;
+                        float pcu = 0.32f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;   // 前中背部3斑
+                        // R9n102c: pcv0.10-0.52→0.12-0.62 斑块下探过侧腰(斜俯视侧腹可见)
+                        float pcv = 0.12f + 0.50f * (float)((hu >> 16) & 0xFFu) / 255.0f;
+                        float pr = 0.22f + 0.08f * (float)((hu >> 24) & 0xFFu) / 255.0f;
                         float wobU = (n1 - 0.5f) * 0.10f + (n2 - 0.5f) * 0.06f;
                         float wobV = (n2 - 0.5f) * 0.10f;
                         float dx = (u - pcu + wobU), dy = (vb - pcv + wobV) * 0.55f;   // R9n99f2: 1.30→0.55=有机圆绯盘(旧3:1横拖影)
                         float d2 = sqrtf(dx * dx + dy * dy) / pr;
-                        float b2 = xclamp(1.0f - d2);
+                        // R9n102c: 实心核重映射 — 50%半径内全红+外侧线性衰减
+                        // [旧1-d2全程渐变=水彩晕染, 真Kohaku=清晰缘大块绯]
+                        float d2c = (d2 > 0.5f) ? (d2 - 0.5f) * 2.0f : 0.0f;
+                        float b2 = xclamp(1.0f - d2c);
                         if (b2 > best) best = b2;
                     }
-                    float blob = powf(best, 1.1f);   // R9n99i: 0.8→1.1绯盘缘锐化(旧软糊)
-                    // R9n100m3: 边缘带加宽0.82-0.98→0.70-0.98+edge混合0.55→0.40
-                    // (旧窄带锐边在双斑相近时=生硬红色涂抹痕)
-                    float edge = blob * (1.0f - sstep(0.70f, 0.98f, blob));
-                    R = R * (1.0f - blob) + 0.80f * blob;   // R9n99f2: 0.91→0.80绯红加深(FS光照冲淡补偿)
-                    G = G * (1.0f - blob) + 0.05f * blob;
-                    B = B * (1.0f - blob) + 0.04f * blob;
-                    R = R * (1.0f - edge * 0.40f) + 0.34f * edge * 0.40f;
-                    G = G * (1.0f - edge * 0.40f) + 0.09f * edge * 0.40f;
-                    B = B * (1.0f - edge * 0.40f) + 0.08f * edge * 0.40f;
+                    float blob = powf(best, 1.3f);   // R9n102c: 缘锐化配合实心核
+                    // R9n102c: 橙红Hi 0.85/0.20/0.08×0.72暗化补偿FS光照冲淡[光照后=
+                    // 中等橙红, 旧0.80/0.05/0.04光照后=粉晕]
+                    R = R * (1.0f - blob) + 0.61f * blob;
+                    G = G * (1.0f - blob) + 0.14f * blob;
+                    B = B * (1.0f - blob) + 0.06f * blob;
                 }
                 // 鲑X形黑斑(R9n100m3: 小而离散真鲑斑点 — 旧26×18大斑块+78%暗化
                 // =紫霉斑淤块根因[俯/侧视审计实锤]; 新40×30高频+窄阈0.70±0.10+暗化0.55
