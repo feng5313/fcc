@@ -127,6 +127,34 @@ vec2 windRippleOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,wind
     vec2 crossV = vec2(-windDir.y, windDir.x) * (w2 + w5) * 0.15 * amp;
     return windDir * slope + crossV;
 }
+vec3 windSwellOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
+    // #1699R14 风浪涌浪VS专用版 (ps_render.hlsl windRippleOffset低通移植):
+    // 只保留主波列w1+偏转列w1b (k1×1.15) — k2细波(×2.2)/w5鱼鳞纹(×3.6/4.7)
+    // 波长<鱼mesh三角尺寸(30-60px), per-vertex采样必混叠(R12已实证) → 由FS
+    // per-pixel全频版本承担; k1>80(微风毛细波,波长<屏宽/80)整体门控→0
+    if(w.z <= 1e-5) return vec3(0.0);
+    float ampN = clamp(w.z / 0.9, 0.0, 1.0);
+    float k1 = mix(110.0, 28.0, ampN);
+    float swellGate = 1.0 - smoothstep(40.0, 80.0, k1);   // 毛细波不进VS
+    if(swellGate <= 0.001) return vec3(0.0);
+    float turbAmp = tw.x, windPhase = tw.y, turbPhase = tw.z, gustAmp = tw.w;
+    vec2 tUv = iuv * 2.6 + w.xy * windPhase * 0.35;
+    float turb = rippleFbm(tUv + vec2(0.0, turbPhase * 0.18));
+    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb;
+    mod1 = max(mod1, 0.15);
+    float amp = w.z * mod1 * (1.0 + gustAmp * 0.5);
+    float spd1 = mix(2.0, 6.5, ampN);
+    vec2 wq = iuv * 3.5;
+    vec2 warp = vec2(rippleFbm(wq + vec2(0.0, turbPhase * 0.11)),
+                     rippleFbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
+    vec2 wuv = iuv + warp * (0.8 / k1);
+    const float ca = 0.9515, sa = 0.3048;           // cos/sin(17.5°) 偏转列
+    vec2 dirB = vec2(w.xy.x * ca - w.xy.y * sa, w.xy.x * sa + w.xy.y * ca);
+    float w1  = sin(rippleDPhase(k1, w.xy, wuv, windPhase, spd1));
+    float w1b = sin(rippleDPhase(k1 * 1.15, dirB, wuv, windPhase, spd1 * 0.85) + 1.7);
+    float slope = (0.62 * w1 + 0.38 * w1b) * 0.62 * amp * swellGate;
+    return vec3(w.xy * slope, slope);   // xy=折射偏移(与背景同量纲), z=波峰标量(焦散)
+}
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -1585,31 +1613,29 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
                         vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // 视线向坡度下坡偏折
-                        // R12(A3重构: 阶梯撕裂根治): ①删除per-vertex风噪windRippleOffset —
-                        //   k1=110波长像素级正弦在低多边形网格逐顶点采样=混叠(十字网纹/
-                        //   阶梯撕裂实锤源; 像素级噪声只该在FS per-pixel用)
-                        // ②只保留sim梯度平滑分量(256²sim双线性=平滑), 轮廓平滑弯扭
-                        // ③封顶0.030→0.014(1080p≈15px平滑轮廓弯扭; 细节扭曲由FS焦散/
-                        //   纹理微扭承担) — per-vertex大位移在粗三角剖分下必产生台阶
-                        // R12b: 封顶0.014→0.004 — 折射位移是per-vertex的, 低多边形
-                        // 尾扇(17点轮廓)单三角≈30-60px, 大位移=每三角刚体平移=阶梯
-                        // 撕裂块(refract_on实锤)。轮廓只留≤8px微弯扭(大三角不可辨),
-                        // 像素级可见扭曲全部由FS承担(纹理微扭+焦散, 平滑无撕裂)
-                        // R12e: 封顶0.004/0.006→0.0012/0.002 — uScreenSize=全屏
-                        // 3840×2160时旧封顶=5-20px位移, 稀疏fan网格仍产生同心弧
-                        // 阶梯层叠(refract_on R12d复验); 0.002×3840≈7px=轮廓微弯
-                        // 扭上限, 图案级扭曲由FS微扭全权承担
-                        float offLen = length(offset);
-                        if(offLen > 0.0012) offset *= 0.0012 / offLen;
+                        // R12(A3): 删per-vertex风噪windRippleOffset(全频毛细波顶点欠采样混叠)
+                        // R14(风主"完全看不出扭曲变形"根治): ①修复R12e双乘pert bug —
+                        //   旧offset封顶0.0012/0.002后再×pert(生产0.03)→实际位移仅
+                        //   0.06-0.23px=完全不可见(R12e注释"0.002×3840≈7px"漏算pert因子);
+                        // ②接入风浪涌浪低通版windSwellOffset(背景ps_render同源: 满风
+                        //   slope~0.87, 与背景50px扭曲同级) — 平静sim(无雨滴/鼠标扰动)时
+                        //   鱼折射不再≡0, 与背景波光粼粼同步
+                        vec3 swellRf = windSwellOffset(hfUV, vec3(uRippleC.xy, uRippleC.z), uRippleD);
+                        offset += swellRf.xy;
+                        // 统一×pert(折射幅度滑条控制强度, 与背景iuv2=iuv+off×pert同语义)
+                        offset *= uRippleB.y;
                         // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
                         offset *= max(1.0 - pRf * hfUV.y, 0.1);
+                        // R14封顶0.0035最终UV≈7px@1080p/13px@4K (R12b/e实践验证的安全量级;
+                        // 旧0.03@4K=同心弧阶梯撕裂, 0.0035=轮廓平滑弯扭上限; 图案级扭曲
+                        // 全权由FS per-pixel承担 — 无撕裂风险)
                         float offTot = length(offset);
-                        if(offTot > 0.002) offset *= 0.002 / offTot;
+                        if(offTot > 0.0035) offset *= 0.0035 / offTot;
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert (负号, 跟随背景内容位移)
-                        screenPos -= offset * uRippleB.y * uScreenSize;
+                        screenPos -= offset * uScreenSize;
                     }
                 }
             }

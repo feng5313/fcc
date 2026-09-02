@@ -61,7 +61,70 @@ uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGB
 uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
 uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0]
 uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0]
+uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp] (R14: FS风浪焦散)
 uniform vec4 uRippleE;         // [0, 0, active, 0]
+
+// ═══ #1699R14 鱼群风生微波折射 (ps_render.hlsl #1652 1:1移植, per-pixel无混叠) ═══
+// 背景: 背景折射=sim梯度+windRippleOffset; 旧鱼FS只采sim梯度 → 平静sim(无雨滴/
+// 鼠标扰动)时≡0, 背景风浪却明显 = 风主"完全看不出扭曲变形"实锤根因之一。
+// FS per-pixel采样无欠采样问题 → 全频(含k2细波/w5鱼鳞纹)与背景完全同源。
+float r14Hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float r14Noise(vec2 p){
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = r14Hash(i);
+    float b = r14Hash(i + vec2(1, 0));
+    float c = r14Hash(i + vec2(0, 1));
+    float d = r14Hash(i + vec2(1, 1));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float r14Fbm(vec2 p){
+    float v = 0.0, a = 0.5;
+    for(int i = 0; i < 3; i++){ v += a * r14Noise(p); p = p * 2.03 + vec2(11.7, 27.3); a *= 0.5; }
+    return v;
+}
+float r14Phase(float k, vec2 dir, vec2 uv, float t, float spd){
+    return dot(uv, dir) * k * 6.2831853 - t * spd;
+}
+// 返回 vec3(offset.xy, slope波峰标量): offset与背景ps_render同量纲(图片UV斜率);
+// slope>0=波峰面(焦散亮带相位), 随windPhase推进扫过鱼身=波光流动
+vec3 r14WindRipple(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
+    if(w.z <= 1e-5) return vec3(0.0);
+    float ampN = clamp(w.z / 0.9, 0.0, 1.0);
+    float k1 = mix(110.0, 28.0, ampN);
+    float k2 = k1 * 2.2;
+    float turbAmp = tw.x, windPhase = tw.y, turbPhase = tw.z, gustAmp = tw.w;
+    vec2 tUv = iuv * 2.6 + w.xy * windPhase * 0.35;
+    float turb = r14Fbm(tUv + vec2(0.0, turbPhase * 0.18));
+    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb;
+    mod1 = max(mod1, 0.15);
+    float amp = w.z * mod1 * (1.0 + gustAmp * 0.5);
+    float spd1 = mix(2.0, 6.5, ampN);
+    vec2 wq = iuv * 3.5;
+    vec2 warp = vec2(r14Fbm(wq + vec2(0.0, turbPhase * 0.11)),
+                     r14Fbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
+    vec2 wuv = iuv + warp * (0.8 / k1);
+    const float ca = 0.9515, sa = 0.3048;
+    vec2 dirB = vec2(w.xy.x * ca - w.xy.y * sa, w.xy.x * sa + w.xy.y * ca);
+    float w1  = sin(r14Phase(k1, w.xy, wuv, windPhase, spd1));
+    float w1b = sin(r14Phase(k1 * 1.15, dirB, wuv, windPhase, spd1 * 0.85) + 1.7);
+    float w2  = sin(r14Phase(k2, w.xy, wuv, windPhase, spd1 * 1.6) + r14Noise(iuv * 9.0) * 2.7);
+    float chop = clamp((ampN - 0.45) / 0.55, 0.0, 1.0);
+    float w5 = 0.0;
+    if(chop > 0.01){
+        const float c35 = 0.8192, s35 = 0.5736;
+        vec2 dirC = vec2(w.xy.x * c35 - w.xy.y * s35, w.xy.x * s35 + w.xy.y * c35);
+        vec2 dirD = vec2(w.xy.x * c35 + w.xy.y * s35, -w.xy.x * s35 + w.xy.y * c35);
+        float w3 = sin(r14Phase(k1 * 3.6, dirC, wuv, windPhase, spd1 * 1.45) + 2.3
+                       + r14Noise(iuv * 13.0) * 1.9);
+        float w4 = sin(r14Phase(k1 * 4.7, dirD, wuv, windPhase, spd1 * 1.7) + 4.1
+                       + r14Noise(iuv * 17.0 + 7.7) * 1.9);
+        w5 = (w3 + w4) * 0.5 * chop;
+    }
+    float slope = (0.62 * w1 + 0.38 * w1b + 0.55 * w2 + 0.75 * w5) * 0.62 * amp;
+    vec2 crossV = vec2(-w.xy.y, w.xy.x) * (w2 + w5) * 0.15 * amp;
+    return vec3(w.xy * slope + crossV, slope);
+}
 // #1686b: 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
 // vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
 // vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
@@ -2685,6 +2748,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     bool finBandB = false;               // 胸/腹鳍→B带
     if(utag>1.5&&utag<2.5) finBandB = true;
     if(utag>3.4&&utag<3.5&&ufrac>0.64) finBandB = true;   // 腹鳍(u 3.66-3.94)
+    vec2 faSz = vec2(0.0);               // R14: 提升作用域 — 折射块slot保护/色散/风浪换算共用
+    vec2 slotMinV = vec2(0.0), slotMaxV = vec2(1.0);  // R14: slot安全采样带 (块外折射钳制用)
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
      float vSamp;
@@ -2692,14 +2757,22 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      else if(finBandB)    vSamp = 0.945 + clamp(vUV.y,0.0,1.0)*0.050;           // 鳍带B
      else                 vSamp = 0.875 + clamp(vUV.y,0.0,1.0)*0.065;           // 鳍带A
      vec2 uvi=vec2(clamp(ufrac,0.004,0.996), clamp(vSamp,0.004,0.996));
-     vec2 faSz = fa.zw - fa.xy;
+     faSz = fa.zw - fa.xy;
+     slotMinV = fa.xy + faSz*0.002;
+     slotMaxV = fa.zw - faSz*0.002;
      uv = mix(fa.xy + faSz*0.004, fa.zw - faSz*0.004, uvi);
     }
     // R12(A3): 水面鱼per-pixel折射 — ①纹理微扭(atlas uv随波梯度偏移, 图案扭动)
     // ②焦散聚光(Laplacian波峰聚焦亮带) — VS只留平滑轮廓弯扭(去per-vertex风噪
     // 后无混叠), 像素级细节折射在此完成: 平滑无撕裂且扭曲清晰可见
+    // R14(风主"完全看不出扭曲变形"根治): ③接入风生微波r14WindRipple(ps_render
+    //   1:1全频, pert×kImg2Atlas严格换算=背景像素级同源) — 平静sim时鱼扭动≠0,
+    //   与背景波光粼粼同步; ④slot边界保护(根治R12c邻slot重影隐患); ⑤色散折射
+    //   (R/B通道分离采样, 真折射色散特征); ⑥风浪波峰焦散亮带(波光扫过鱼身)
     float rwCaust = 0.0;
     float rwGate = clamp(vWindDrv, 0.0, 1.0);
+    vec2 twOff = vec2(0.0);
+    float crestW = 0.0;
     if(rwGate > 0.001 && uRippleE.z > 0.5){
         vec2 sUV = gl_FragCoord.xy / max(uScreenSize, vec2(1.0));
         float stF = 0.006;
@@ -2712,18 +2785,49 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec2 gradW = vec2(hX1 - hX0, hY1 - hY0);      // sim域波梯度(平滑)
         float lapW = (hX1 + hX0 + hY1 + hY0) * 0.25 - hC0;
         // R12c: 图案微扭限幅 — 波前陡峭处gradW尖峰→偏移逼近slot宽时同区atlas
-        // 重复采样=扇面弧形层叠重影(refract_on实测); 比例压缩封顶0.012 atlas uv
-        // (≈12%slot宽≈1080p 13px, 自然扭曲量级上限) — 渐变限幅非硬钳, 平滑无撕裂
-        vec2 twOff = gradW * 1.6 * rwGate;
+        // 重复采样=扇面弧形层叠重影(refract_on实测); 比例压缩封顶平滑无撕裂
+        twOff = gradW * 1.6 * rwGate;
+        // R14: 风生微波(全频) — 背景iuv2=iuv+off×pert, 鱼屏上扭动像素=off×pert×
+        // 图片像素 ⇒ atlas uv扭动=off×pert×imgPx/slotPx (textureSize严格换算,
+        // 与背景像素级同源: 风浪大时鱼与背景扭曲同比放大)
+        if(uRippleC.z > 1e-4){
+            vec3 wr = r14WindRipple(sUV, vec3(uRippleC.xy, uRippleC.z), uRippleD);
+            vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0));
+            float slotPx = max(faSz.x * atlasSz.x, 8.0);
+            float imgPx = max(uImgRect.z, 1.0);
+            twOff += wr.xy * uRippleB.y * (imgPx / slotPx) * rwGate;
+            crestW = wr.z;
+        }
         float twLen = length(twOff);
-        if(twLen > 0.012) twOff *= 0.012 / twLen;
+        if(twLen > 0.018) twOff *= 0.018 / twLen;
         // (R12e鳍膜×0.25衰减已撤销 — refract_on图"层叠"实为测试用例12条鱼
         //  叠加(particle_ui 5241 emitRate=15设计如此), 非微扭伪影; 风主#8039
         //  要求折射扭曲清晰可见, 鳍区全幅微扭保留)
-        uv += twOff;
-        rwCaust = clamp(lapW * 34.0, 0.0, 1.0) * rwGate;  // 波峰聚焦焦散强度
+        rwCaust = clamp(lapW * 34.0, 0.0, 1.0) * rwGate;  // sim波峰聚焦焦散
+        // R14: 风浪波峰亮带 — slope>0=波峰面, 随windPhase推进扫过鱼身(波光流动);
+        // 幅度∝pert(与背景specular同受折射滑条控制), 满风0.87×0.03×18≈0.47可见亮纹
+        rwCaust += max(crestW, 0.0) * uRippleB.y * 18.0 * rwGate;
+        rwCaust = clamp(rwCaust, 0.0, 1.0);
     }
-    vec4 tc=texture(uTextureAtlas,uv);
+    // R14: slot边界保护 — twOff后钳回slot内缩0.002带 (根治R12c遗留: 鱼边缘像素
+    // 基础uv距slot边仅0.004, +0.018微扭必越界采邻slot=扇面弧形层叠重影;
+    // 2%slot宽冻结带位于鳍尖轮廓2px内, 视觉无感)
+    uv = clamp(uv + twOff, slotMinV, slotMaxV);
+    // R14: 色散折射 — 真折射介质色散: 红光偏折<蓝光 → 扭曲边缘R/B分离彩虹边
+    // (扭动<0.002 atlas uv时不色散省采样; ±12%分离, 18px扭动时≈2px彩边)
+    vec4 tc;
+    {
+        float twLenD = length(twOff);
+        if(twLenD > 0.002 && vAtlasColor != 0 && rwGate > 0.001){
+            vec2 uvR = clamp(uv - twOff * 0.12, slotMinV, slotMaxV);
+            vec2 uvB = clamp(uv + twOff * 0.12, slotMinV, slotMaxV);
+            vec4 tcA = texture(uTextureAtlas, uv);
+            tc = vec4(texture(uTextureAtlas, uvR).r, tcA.g,
+                      texture(uTextureAtlas, uvB).b, tcA.a);
+        } else {
+            tc = texture(uTextureAtlas, uv);
+        }
+    }
     if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; }
     if(uDebugMode==31){ fragColor=vec4(tc.rgb,1.0); return; }
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定

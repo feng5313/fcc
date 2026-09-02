@@ -5249,8 +5249,12 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // #1699R6h9: 折射验收波场由 rippleStepSim(testOn) 注入 (GL自有水波sim:
       // 边沿一次性3 drops+12 updateSim), 不再合成CPU高度场快照。
       // perturbance=0.12 与老合成链路同值 (diff可测量级); 透视0.8同旧vfxE。
-      g_particleSystem->setRippleWindParams(0.8f, 0.12f, 0.0f, 0.0f, 0.0f,
-                                            0.0f, 0.0f, 0.0f, 0.0f);
+      // R14: testFlags 0x800=风浪折射通道验收 — 满风windAmp=0.9+固定归一风向
+      // (0.868,0.496)+固定windPhase=37, 与0x100(windAmp=0)唯一差异=风生微波;
+      // sim drops注入两用例完全相同 → diff(wind,calm)=风浪贡献的纯净测量
+      float wAmpT = ((testFlags_ & 0x800) != 0) ? 0.9f : 0.0f;
+      g_particleSystem->setRippleWindParams(0.8f, 0.12f, 0.868f, 0.496f, wAmpT,
+                                            1.2f, 37.0f, 0.5f, 0.0f);
     }
 
     // 设置环境: 无风、大边界, 确保粒子不飞出画面

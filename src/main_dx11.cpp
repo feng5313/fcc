@@ -4833,6 +4833,34 @@ int main(int argc, char **argv) {
                     fprintf(logf, "DIAG: %s - single-fish refraction snapshot saved\n",
                             (okS && nzS > rw * rh * 0.002) ? "OK" : "FAIL");
             }
+            // R14: 风浪折射通道验收 — 0x100|0x800满风(windAmp=0.9) vs 0x100无风(pxOn),
+            // sim drops两用例完全相同 → diff=风生微波贡献的纯净测量
+            // (风主#8039"完全看不出扭曲变形"根因之一: 旧链路无风浪分量, 平静sim时
+            //  鱼折射≡0而背景风浪明显; 现r14WindRipple/windSwellOffset与背景同源)
+            {
+                std::vector<unsigned char> pxW((size_t)rw * rh * 4);
+                bool okW = renderFishRefract(pxW.data(), 0x100 | 0x800);
+                int diffW = 0;
+                for (int i = 0; i < rw * rh; i++) {
+                    const uint8_t* a = &pxOn[(size_t)i * 4];
+                    const uint8_t* b = &pxW[(size_t)i * 4];
+                    if (abs(a[0] - b[0]) > 8 || abs(a[1] - b[1]) > 8 || abs(a[2] - b[2]) > 8)
+                        diffW++;
+                }
+                double diffWPct = 100.0 * diffW / (rw * rh);
+                stbi_write_png("temp/auto_test_fish_refract_wind.png", rw, rh, 4,
+                               pxW.data(), rw * 4);
+                dbgPrint("[auto-test] fish_refract_wind: diffVsNoWind=%dpx (%.3f%%)\n",
+                         diffW, diffWPct);
+                if (logf) {
+                    fprintf(logf, "--- fish_refract_wind (windAmp=0.9 vs calm) ---\n");
+                    fprintf(logf, "diff=%dpx (%.3f%%)\n", diffW, diffWPct);
+                    if (!okW || diffWPct < 0.30)
+                        fprintf(logf, "DIAG: FAIL - wind refraction ineffective (%.3f%% < 0.3%%)\n", diffWPct);
+                    else
+                        fprintf(logf, "DIAG: PASS - wind refraction displaces fish pixels\n");
+                }
+            }
         }
 
         // === R9n99m9 背鳍白方片根因: fsv2鲑 debug31贴图直出 (FS直出tc.rgb绕过着色/alpha) ===
