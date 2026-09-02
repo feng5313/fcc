@@ -1000,6 +1000,12 @@ void main(){
         vec3 flockAnchor = vec3(0.0);
         vec3 anchorVelB = vec3(0.0);   // #1749R2 锚速(群分支赋值) — seek块移动编队控制用
         bool isFlock = (flockB > 0.5);
+        // #1749R6: 群参数提升到flock分支外 (mode3横穿编队块在分支之后, 需复用)
+        int memberN = 0;
+        float spacing = 30.0 * pxS;
+        float flockSeed = 0.0;
+        vec3 frontPosB = vec3(0.0);    // mode3前沿鸟实际位置 (邻域扫描捕获)
+        bool iAmFrontB = true;         // 本鸟是否前沿 (x·crossDir同群最大)
 
         if(!isFlock){
             // === 单鸟 #1749: 前向航路点走廊 (根治原地转向) ===
@@ -1065,7 +1071,7 @@ void main(){
             // 风主#8287: 群体必须"整体快速飞行不原地停留" — 锚点恒运动(R2鸽/雀群
             // 废除慢轨道改大幅行进Lissajous), 成员速度匹配锚速(移动编队控制, 见seek块)
             int emIdG = int(p.extra.y);
-            float flockSeed = float(emIdG >= 0 ? emIdG : 0);
+            flockSeed = float(emIdG >= 0 ? emIdG : 0);
             float gT = time * 0.045 + flockSeed * 0.37;
             vec3 anchor;
             vec3 anchorVel = vec3(0.0);   // 锚速(解析导数) — 成员速度匹配的流动主体
@@ -1138,13 +1144,13 @@ void main(){
             // 编队槽位: 雀/鸽群=领飞梯队(#1749R5); 雁阵/海鸥/火烈鸟有序阵型
             // slotIdx: 粒子seed派生的稳定成员编号 (0..~31)
             float memberF = fract(sin(seed * 0.7193) * 43758.5453);
-            int memberN = int(memberF * 31.0);
+            memberN = int(memberF * 31.0);
             float rowF = floor(memberN / 7.0 + 0.5);        // 每排7只
             float colF = mod(float(memberN), 7.0) - 3.0;    // -3..+3
             float sideS = (colF >= 0.0) ? 1.0 : -1.0;       // 左右翼
             float colA = abs(colF);                          // 距中轴
             // 阵型基础间距 (px, 随体型)
-            float spacing = ((bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0) * pxS;
+            spacing = ((bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0) * pxS;
 
             // === #1749R5(风主#8291): 领飞粒子(寿终轮换) + 成员分离力 ===
             // 领飞者: 时间片轮换(任期鸽15s/雀12s, 步进7与32互素遍历全员;
@@ -1154,7 +1160,13 @@ void main(){
             int leaderId = -1;
             vec3 leaderPosB = anchor;
             bool leaderAliveB = false;
-            if(bsv==5 || bsv==6){
+            if(bsv==5 || bsv==6 || emitModeB==3){
+                // #1749R6: mode3群(btv7/8/9同)并入扫描 — 捕获前沿鸟+分离力;
+                // 前沿鸟=同群x·crossDir最大者 → 出图即杀(oob)后顺位自动接替
+                // = 领飞寿终轮换语义 (风主#8291"领飞粒子(寿终轮换)"mode3版)
+                float frontDotB = pos.x * crossDirXB;
+                iAmFrontB = true;
+                frontPosB = pos;
                 float leaderTerm = (bsv==5) ? 15.0 : 12.0;
                 leaderId = int(mod(floor(time / leaderTerm) * 3.0 + floor(flockSeed), 32.0));
                 // 领飞者捕获+分离力 (鱼#1709 boids同款邻域扫描; 捕获前移到槽位前,
@@ -1178,6 +1190,15 @@ void main(){
                             leaderAliveB = true;
                         }
                     }
+                    if(emitModeB==3){
+                        // 前沿鸟捕获: 前方更远者记为前沿 (严格>0.01容差防并列抖动)
+                        float qD = q.posSize.x * crossDirXB;
+                        if(qD > frontDotB + 0.01){
+                            frontPosB = q.posSize.xyz;
+                            frontDotB = qD;
+                            iAmFrontB = false;
+                        }
+                    }
                     vec3 dq = q.posSize.xyz - pos;
                     float d2 = dot(dq, dq);
                     if(d2 < sepRadB*sepRadB && d2 > 1e-3){
@@ -1185,7 +1206,8 @@ void main(){
                         sepB -= dq * ((1.0 - d/sepRadB) / max(d, 0.5));
                         nBd++;
                     }
-                    if(nBd > 23 && leaderAliveB) break;
+                    // mode3禁break: 前沿鸟可能在窗口任意处, 必须全扫
+                    if(nBd > 23 && leaderAliveB && emitModeB != 3) break;
                 }
                 accel += sepB * 300.0;
             }
@@ -1247,14 +1269,66 @@ void main(){
             }
         }
 
-        // 逆风侧: 横向穿越 — 目标始终在前进方向, 编队只保留相对槽位, 禁止往返掉头
+        // === #1749R6(风主#8291): 逆风侧横穿编队 ===
+        // 前沿鸟(扫描捕获)全速领航不回头; 跟随者=前沿鸟实际位置后方相对槽位
+        // (z=侧翼/横排, x=后退纵深); 前沿鸟出图即杀(oob)→顺位自动接替=寿终轮换。
+        // 旧版targetB.x=巨量绝对坐标+槽位x偏移 → 成员x永不收敛(出生散布永存=蚊团)。
         if(emitModeB==3){
-            float slotX = isFlock ? (targetB.x - flockAnchor.x) : 0.0;
-            float ty = isFlock ? targetB.y : pos.y;
-            float tz = isFlock ? targetB.z : pos.z;
-            float halfH = uCollision2.x * 0.5;
-            ty = clamp(ty, -halfH * 0.88, halfH * 0.88);
-            targetB = vec3(crossDirXB * 10000.0 + slotX, ty, tz);
+            vec3 v3 = vec3(crossDirXB, 0.0, 0.0);      // 横穿航向
+            float yCap3 = uCollision2.x * 0.5 * 0.88;
+            if(isFlock){
+                if(iAmFrontB){
+                    // 前沿鸟: 航向远前方 (velDes经seek钳制=全速横穿)
+                    targetB = vec3(pos.x + crossDirXB * 10000.0,
+                                   clamp(pos.y, -yCap3, yCap3), pos.z);
+                } else {
+                    float backD3, latD3, upD3;
+                    if(bsv==7){
+                        // 雁阵: 一字/人字morphing — 周期6~20s, 段末15%平滑变形
+                        float formPeriod = 6.0 + fract(flockSeed * 0.617) * 14.0;
+                        float phF = fract(time / formPeriod + flockSeed);
+                        float segF = floor(time / formPeriod + flockSeed);
+                        bool lineNowB = fract(sin(segF * 91.7) * 43758.5453) < 0.5;
+                        bool lineNxtB = fract(sin((segF + 1.0) * 91.7) * 43758.5453) < 0.5;
+                        float morphF = smoothstep(0.85, 1.0, phF);
+                        float toLine = (lineNowB == lineNxtB) ? (lineNxtB ? 1.0 : 0.0)
+                                     : mix(lineNowB ? 1.0 : 0.0, lineNxtB ? 1.0 : 0.0, morphF);
+                        float colF3 = mod(float(memberN), 7.0) - 3.0;
+                        float colA3 = abs(colF3);
+                        float side3 = (colF3 >= 0.0) ? 1.0 : -1.0;
+                        float row3 = floor(float(memberN) / 7.0);
+                        float sp3 = spacing * 1.2;
+                        float backV3 = sp3 * (0.5 + colA3 * 0.55 + row3 * 0.5);  // 人字逐级后退
+                        float backL3 = sp3 * 0.5 * (1.0 + row3 * 0.35);          // 一字同排齐平
+                        backD3 = mix(backV3, backL3, toLine);
+                        latD3 = side3 * colA3 * sp3;
+                        upD3 = sin(time * 0.7 + float(memberN) * 1.7) * 6.0;
+                    } else if(bsv==8 || bsv==9){
+                        // 海鸥/火烈鸟: 横排纵列
+                        float colF3 = mod(float(memberN), 7.0) - 3.0;
+                        float row3 = floor(float(memberN) / 7.0);
+                        backD3 = spacing * (0.5 + row3 * 0.55);
+                        latD3 = colF3 * spacing;
+                        upD3 = sin(time * 1.1 + float(memberN) * 0.9) * 4.0;
+                    } else {
+                        // 雀/鸽群: 长列梯队 (sqrt压缩+hash横/纵向散布, 同R5 train)
+                        float latH = fract(sin(seed * 0.1913) * 43758.5453);
+                        float widH = fract(sin(seed * 0.3117) * 43758.5453);
+                        float upH  = fract(sin(seed * 0.2711) * 43758.5453);
+                        backD3 = spacing * (1.0 + sqrt(float(memberN)) * 1.3);
+                        latD3 = (latH - 0.5) * 2.0 * spacing * (1.2 + widH * 1.8);
+                        upD3 = (upH - 0.5) * 2.0 * spacing * 1.1;
+                    }
+                    targetB = frontPosB - v3 * backD3 + vec3(0.0, upD3, latD3);
+                    targetB.y = clamp(targetB.y, -yCap3, yCap3);
+                }
+                // 全员速度匹配横穿航速 (前沿/跟随者一致 → 队形稳态不散)
+                anchorVelB = v3 * maxSpdB;
+            } else {
+                // 单鸟: 直线横穿, 高度钳入图片
+                targetB = vec3(crossDirXB * 10000.0,
+                               clamp(pos.y, -yCap3, yCap3), pos.z);
+            }
         }
 
         // === #1749 Seek → Reynolds速度匹配转向 (转向率有界=平滑弧线, 根治急翻) ===
@@ -1270,8 +1344,13 @@ void main(){
                 // 成员速度匹配锚点=随群整体飞行, 无arrive减速→永不停留原地;
                 // 恢复项把脱槽成员拉回槽位; 限幅1.12×巡航(短暂超速追槽, 稳态≈锚速;
                 // v2椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
-                vec3 velDesB = anchorVelB + toTargetB * 1.6;
-                float capB = maxSpdB * 1.12;
+                // #1749R6 mode3: 前沿鸟=纯航速 — 若走toT×1.6会被巨量toT饱和推到
+                // cap, 与跟随者同顶速→相对速率为0, 槽位误差永不收敛(仿真实锤)。
+                // 跟随者cap 1.30×=横穿追赶余量(0.30×巡航≈33px/s, 新鸟入队/变形)。
+                bool m3FlockB = (emitModeB==3);
+                vec3 velDesB = (m3FlockB && iAmFrontB) ? anchorVelB
+                             : anchorVelB + toTargetB * 1.6;
+                float capB = maxSpdB * (m3FlockB ? 1.30 : 1.12);
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
                 accel += (velDesB - vel) * alignKB;
@@ -1336,7 +1415,10 @@ void main(){
         // 速度上限 (散开冲量临时×2) + #1749 巡航速度下限 (活鸟不停滞)
         {
             float scatterBoostB = clamp(uMouse.w * 2.0, 0.0, 1.0);
-            float maxSpdEffB = maxSpdB * (1.0 + scatterBoostB);
+            // #1749R6: mode3群末级钳放宽1.30× — 旧1.0×截断seek追赶余量
+            // (前沿与跟随者同速→相对速率0, 槽位误差永不收敛)
+            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.30 : 1.0)
+                                           + scatterBoostB);
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
             // 巡航下限: 群成员0.55(#1749R2: 0.25→0.55 移动编队下槽位跟踪不减速停悬);

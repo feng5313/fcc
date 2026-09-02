@@ -3579,10 +3579,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.dirZ = 0.0f;
       float band = sw * 0.10f;
       e.posX = ox - flyX * (sw * 0.5f - band * 0.5f);
-      e.posY = oy;
+      // #1749R6(风主#8291): 出生带限定图片上部1/3 (带心oy+sh/3, 带高0.3sh
+      // → 覆盖oy+0.18sh..oy+0.48sh ≈ 上1/3; 旧全高0.90sh出生=满图乱入)
+      e.posY = oy + sh * 0.33f;
       e.posZ = 0;
       e.sizeX = band;
-      e.sizeY = sh * 0.90f;
+      e.sizeY = sh * 0.30f;
       e.sizeZ = 200;
       break;
     }

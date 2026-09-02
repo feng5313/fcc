@@ -281,6 +281,30 @@ void main(){
             life = clamp(life, 0.3, 30.0);
             if (life >= 29.9) life = 100000.0;
             initLife = life;
+            // #1749R6(风主#8291): 横穿群出生即入群 — 落点=同群质心后方
+            // (新鸟尾随并入队, 根治孤雁掉队/入群前散飞; 群已全出图nF=0
+            // → 回退出生带=新群起航; 扫描限定同种texIdx+同发射器)
+            if (int(e.extraParams.x + 0.5) == 3 && variant >= 5u && variant <= 9u) {
+                float dirX3 = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
+                vec3 sumP = vec3(0.0);
+                float nF = 0.0;
+                int spanF = int(uPhysRange);
+                spanF = clamp(spanF, 512, 4096);
+                for (int k = 0; k < spanF; k++) {
+                    Particle q = particles[k];
+                    if (q.velLife.w <= 0.0) continue;
+                    if (uint(q.typeColor.x) != 5u) continue;             // 飞鸟
+                    if (abs(q.typeColor.y - texIdx) > 0.5) continue;     // 同种(同texIdx)
+                    if (int(q.extra.y + 0.5) != em) continue;            // 同发射器
+                    sumP += q.posSize.xyz;
+                    nF += 1.0;
+                }
+                if (nF >= 1.0) {
+                    pos = sumP / nF + vec3(-dirX3 * (60.0 + rnd() * 90.0),
+                                           (rnd() - 0.5) * 60.0,
+                                           (rnd() - 0.5) * 140.0);
+                }
+            }
             break;
         }
         case 6: {
