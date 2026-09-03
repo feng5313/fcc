@@ -764,12 +764,15 @@ if(FCC_USE_DX11 AND WIN32)
                 "$<TARGET_FILE_DIR:fcc>/shaders"
         # #1708: gen-shader-cache 容错 — cache是预热产物(运行期会按需现场编
         # 译), 与其他构建/实例并发时GPU/GL上下文资源竞争可致其偶发崩溃退2;
-        # 失败不应阻塞构建(fcc.exe/插件已链接完成) → cmd包装后无条件成功,
-        # 真实错误仍打印到stderr可诊断。路径经env变量传递(免引号嵌套转义)
-        COMMAND ${CMAKE_COMMAND} -E env
-                "FCC_EXE=$<TARGET_FILE:fcc>"
-                "FCC_CACHE_DIR=$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
-                cmd /c "%FCC_EXE% --gen-shader-cache %FCC_CACHE_DIR% & exit /b 0"
+        # 失败不应阻塞构建(fcc.exe/插件已链接完成), 真实错误仍打印到stderr可诊断。
+        # #8319: 不得用 cmd /c "... & exit /b 0" 包装 — 引号嵌套易碎(#1708曾改
+        # 用 %env% 传参规避), 而 MSBuild CustomBuild 会把 %XX 按URL转义解码
+        # ("%FCC_CACHE_DIR%" 的 %FC → 字节0xFC 'ü' → "'üC_CACHE_DIR%' 不是内
+        # 部或外部命令")。cmake -P 包装同时避开 cmd 引号与 % 两层坑。
+        COMMAND ${CMAKE_COMMAND}
+                -DFCC_EXE=$<TARGET_FILE:fcc>
+                -DFCC_CACHE_DIR=$<TARGET_FILE_DIR:fcc>/.cache/shader_cache
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_gen_shader_cache.cmake
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
