@@ -4783,17 +4783,17 @@ int main(int argc, char **argv) {
 
         // === #1699R3c 鱼群编队特写: fsv7-9 满编40成员群游 (编队收敛后采集) ===
         // 单粒子特写看不出群游 — 40成员与school数值测试同规格:
-        //   fsv7饵球(密集诱饵球) / fsv8大鱼群V楔 / fsv9海豚群弧+跃水
+        //   fsv7饵球(密集诱饵球) / fsv8洄游群松散纺锤(#1762 V楔废除) / fsv9海豚群侧展+跃水
         // 成员sizePx按编队几何守恒换算(80/spScale→sepRad/编队半径与旧基线一致,
-        // fsv9=10.0避开emit钳位下限), warmup 420帧=7s(编队收敛, 数值验收corrV@5s=0.69)
+        // fsv9=10.0避开emit钳位下限), warmup 420帧=7s(编队收敛)
         {
             struct SchoolSpec { const char* name; int fsv; float va = 0.50f; };
             SchoolSpec schools[] = {
                 {"school_fsv7_ball", 7},
-                {"school_fsv8_vee",  8},
-                {"school_fsv9_arc",  9},
+                {"school_fsv8_herd",  8},
+                {"school_fsv9_pod",  9},
                 // R9n76: 群俯视(风主#8039俯视审查) — 0.16=水面鱼默认61°斜俯
-                {"school_fsv8_vee_top",  8, 0.16f},
+                {"school_fsv8_herd_top",  8, 0.16f},
                 {"school_fsv7_ball_top", 7, 0.16f},
             };
             for (auto& t : schools) {
@@ -4958,12 +4958,12 @@ int main(int argc, char **argv) {
         }
 
         // === #1699R3 鱼群编队验收: 3种群游40成员×5s仿真 → 位置回读数值判定 ===
-        // fsv7饵球: 半径集中(球状) | fsv8 V楔: 航向系V开口朝后(横向|z|与后排正相关)
-        // fsv9海豚群: 弧形横向展开
+        // fsv7饵球: 半径集中(球状) | fsv8洄游群: 松散纺锤团群(#1762 V楔废除) |
+        // fsv9海豚群: 宽浅松散侧展平行群+跃水行进波
         {
             struct SchoolSpec { const char* name; int fsv; };
             SchoolSpec schools[] = {
-                {"school_fsv7_ball", 7}, {"school_fsv8_vee", 8}, {"school_fsv9_pod", 9},
+                {"school_fsv7_ball", 7}, {"school_fsv8_herd", 8}, {"school_fsv9_pod", 9},
             };
             for (auto& t : schools) {
                 particles::g_particleUI->clearTestOverrides();
@@ -5059,7 +5059,12 @@ int main(int argc, char **argv) {
                 }
                 bool pass = false;
                 if (t.fsv == 7) pass = (maxR < 150.0 && meanR > 15.0);
-                else if (t.fsv == 8) pass = (corrV > 0.25 && maxR > 60.0);
+                // #1762: fsv8 V楔判据废除(风主#12:19钦定V字队形废除, cs_physics
+                // 06507641e重写为松散纺锤团群boids主导) — corrV>0.25是旧V字几何
+                // 指标必然塌0; 新语义=群不散不塌: meanR>20(有聚)/35<maxR<150
+                // (松散域内不被boids压成饵球也不炸开; 实测纺锤群meanR34/maxR50,
+                // 旧V楔时代meanR52/maxR91, 两代设计均落在带内)
+                else if (t.fsv == 8) pass = (meanR > 20.0 && maxR > 35.0 && maxR < 150.0);
                 // #1709: fsv9判据maxR 50→45 — 弧pod设计半径arcR9≈67px×sin, 实测
                 // maxR三轮53.5/57.1/49.6在形态带内波动, 50贴线致随机翻转
                 else pass = (maxR > 45.0 && meanR > 20.0);
@@ -5501,28 +5506,35 @@ int main(int argc, char **argv) {
         // 鸟(t5成熟基线)/鱼群(t6)/雪雹陨(t8)同法对照 — 场景间ms差=新特效真实成本;
         // 两档分辨率: 512²轻载(CS/顶点侧) + 1920×1080真实填充率(FS像素侧,
         // 全屏4K下的FS开销只有大FBO才暴露 — 512²测不出像素填充瓶颈)。
+        // #1762(帧率#8314-5 "鱼/鱼群导致3000+fps暴降100-"): 补齐鱼群真实形态
+        // 基准 — ①群游变体(fsv7/8, 200条=CS boids O(n²)邻域扫描+满编绘制);
+        // ②水景链路(water=true: 全水域mask+水波折射/水下变暗/强制俯视+水波ring,
+        // 用户真实场景=水面图+水波特效+鱼); ③3840×2160 4K档(用户实机分辨率,
+        // FS每像素折射fbm开销在4K才完全暴露)。
         {
-            struct PerfCase { const char* name; int type; int texIdx; int count; float rate; };
+            struct PerfCase { const char* name; int type; int texIdx; int count; float rate; bool water; };
             PerfCase cases[] = {
-                {"perf_bird_t5",  5, 2,  60,  60.0f},  // 飞鸟群 基线(成熟管线)
-                {"perf_fish_t6",  6, 1,  60,  60.0f},  // 鱼群满编(锦鲤60条)
-                {"perf_bolt_t8",  8, 4, 140, 100.0f},  // 雪雹陨满编(圆砾雹140, 真实坠速/爆炸)
+                {"perf_bird_t5",  5, 2,  60,  60.0f, false},  // 飞鸟群 基线(成熟管线)
+                {"perf_fish_t6",  6, 1,  60,  60.0f, false},  // 鱼群满编(锦鲤60条)
+                {"perf_school7_200",  6, 7, 200, 200.0f, false},  // 饵球群200条(boids O(n²))
+                {"perf_school8_200",  6, 8, 200, 200.0f, false},  // 沙丁群200条(boids O(n²))
+                {"perf_fish_water60", 6, 1,  60,  60.0f, true},   // 锦鲤60+水景(折射/变暗链路)
+                {"perf_school8w_200", 6, 8, 200, 200.0f, true},   // 沙丁群200+水景(用户真实场景)
+                {"perf_bolt_t8",  8, 4, 140, 100.0f, false},  // 雪雹陨满编(圆砾雹140, 真实坠速/爆炸)
             };
+            struct PerfRes { int w, h, frames; };
+            PerfRes reses[] = { {512, 512, 180}, {1920, 1080, 120}, {3840, 2160, 60} };
             for (auto& pc : cases) {
-                float msS = particles::g_particleUI->benchmarkScenarioMs(
-                    pc.type, pc.texIdx, pc.count, pc.rate, 90, 180, 512, 512);
-                dbgPrint("[perf] %s 512^2: avgMs=%.3f -> est_fps=%.0f (count=%d)\n",
-                         pc.name, msS, msS > 0.0f ? 1000.0f / msS : -1.0f, pc.count);
-                if (logf)
-                    fprintf(logf, "--- %s 512: avgMs=%.3f est_fps=%.0f ---\n",
-                            pc.name, msS, msS > 0.0f ? 1000.0f / msS : -1.0f);
-                float msF = particles::g_particleUI->benchmarkScenarioMs(
-                    pc.type, pc.texIdx, pc.count, pc.rate, 45, 120, 1920, 1080);
-                dbgPrint("[perf] %s 1080p: avgMs=%.3f -> est_fps=%.0f (count=%d)\n",
-                         pc.name, msF, msF > 0.0f ? 1000.0f / msF : -1.0f, pc.count);
-                if (logf)
-                    fprintf(logf, "--- %s 1080p: avgMs=%.3f est_fps=%.0f ---\n",
-                            pc.name, msF, msF > 0.0f ? 1000.0f / msF : -1.0f);
+                for (auto& rr : reses) {
+                    float ms = particles::g_particleUI->benchmarkScenarioMs(
+                        pc.type, pc.texIdx, pc.count, pc.rate, 90, rr.frames, rr.w, rr.h, pc.water);
+                    dbgPrint("[perf] %s %dx%d: avgMs=%.3f -> est_fps=%.0f (count=%d water=%d)\n",
+                             pc.name, rr.w, rr.h, ms, ms > 0.0f ? 1000.0f / ms : -1.0f,
+                             pc.count, pc.water ? 1 : 0);
+                    if (logf)
+                        fprintf(logf, "--- %s %dx%d: avgMs=%.3f est_fps=%.0f ---\n",
+                                pc.name, rr.w, rr.h, ms, ms > 0.0f ? 1000.0f / ms : -1.0f);
+                }
             }
         }
 
@@ -7898,6 +7910,77 @@ int main(int argc, char **argv) {
         }
       } else if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
         s_nvClosedForVideo = true;
+      }
+      // ===== #1762(帧率#8314-5): FCC_FISHSCENE 真实场景注入钩子 =====
+      // 风主"鱼/鱼群导致3000+fps暴降100-": 离线基准(GL侧仅~2.3ms@4K)无法复现
+      // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe实测端到端帧率。
+      //   1=鱼群fsv8×60+水波emitter+全屏水mask (用户完整水景)
+      //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
+      //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
+      //   4=fsv7×26+fsv8×60 双群+水波+mask    (用户多slot叠加场景)
+      // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
+      {
+        static int s_fsMode = -2;             // -2=env未读, -1=未设置, >0=场景号
+        static bool s_fsDone = false;
+        if (s_fsMode == -2) {
+          s_fsMode = -1;
+          if (const char* e = getenv("FCC_FISHSCENE"))
+            if (*e) s_fsMode = atoi(e);
+        }
+        if (s_fsMode > 0 && !s_fsDone && contentReady && s_particleInitDone &&
+            s_partFinishStage >= 4 && particles::g_particleSystem &&
+            particles::g_particleUI) {
+          s_fsDone = true;
+          if (s_fsMode >= 1 && s_fsMode <= 4) {
+            // 全屏水域mask: 鱼出生rejection+活动域限制+折射/俯视/变暗全链路
+            static uint8_t s_fsWater[64 * 64];
+            memset(s_fsWater, 255, sizeof(s_fsWater));
+            particles::g_particleSystem->setWaterMask(
+                s_fsWater, 64, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, true);
+          }
+          if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4) {
+            // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
+            particles::EmitterConfig rc{};
+            rc.type = particles::ParticleType::Ripple;
+            rc.shape = particles::EmitterShape::Box;
+            rc.emitRate = 12.0f;
+            rc.maxParticles = 64;
+            rc.vfxA = 0.30f; rc.vfxB = 0.50f; rc.vfxC = 0.30f;   // getDefaultVfx(Ripple)同值
+            rc.vfxD = particles::getDefaultVfxD(particles::ParticleType::Ripple);
+            rc.vfxE = particles::getDefaultVfxE(particles::ParticleType::Ripple);
+            rc.vfxF = particles::getDefaultVfxF(particles::ParticleType::Ripple);
+            particles::g_particleSystem->addEmitter(rc);
+          }
+          // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
+          auto addFishSchool = [&](int fsv, int count) {
+            particles::EmitterConfig ec{};
+            ec.type = particles::ParticleType::Snow;
+            ec.shape = particles::EmitterShape::Box;
+            ec.textureIndex = fsv;      // 相对变体索引 (upload加TEX_SNOW基)
+            ec.maxParticles = count;
+            ec.emitRate = particles::getFishEmitRate(fsv);
+            ec.sizeOverride = 10.0f;    // getFishSizeBase统一=10
+            ec.speedOverride = -1.0f;
+            ec.massOverride = 0.0f;
+            float dA, dB, dC;
+            particles::getDefaultVfx(particles::ParticleType::Snow, dA, dB, dC);
+            ec.vfxA = particles::getFishSwimHz(fsv);   // 尾摆频率(物种表)
+            ec.vfxB = dB; ec.vfxC = dC;
+            ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Snow);
+            ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
+            ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
+            ec.emitPositionMode = 0;
+            ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
+            float sw = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
+            float sh = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
+            ec.sizeX = sw * 0.30f; ec.sizeY = sh * 0.30f; ec.sizeZ = 40.0f;
+            particles::g_particleSystem->addEmitter(ec);
+          };
+          if (s_fsMode == 1 || s_fsMode == 3) addFishSchool(8, 60);
+          if (s_fsMode == 4) { addFishSchool(7, 26); addFishSchool(8, 60); }
+          particles::g_particleUI->setActive(true);   // 复活全帧渲染路径(否则空闲休眠)
+          dbgPrint("[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水)\n", s_fsMode);
+        }
       }
       if (contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
           particles::g_particleUI && glParticleCtx &&

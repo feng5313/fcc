@@ -5504,9 +5504,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
 // ============================================================================
 float ParticleUI::benchmarkScenarioMs(int type, int texIdx, int count, float emitRate,
                                       int warmupFrames, int measureFrames,
-                                      int bw, int bh) {
+                                      int bw, int bh, bool water) {
   if (!g_particleSystem) return -1.0f;
   const int w = bw > 0 ? bw : 512, h = bh > 0 ? bh : 512;
+  // #1762(帧率#8314-5): water=true → 全水域mask+水波emitter激活 — 复刻用户真实
+  // 水景(鱼+水波+折射): VS/FS折射采样+水下变暗+强制俯视+CS mask限域全链路热路径。
+  // 水波ring粒子(type15)同时渲染 = 用户场景同款(开了水波特效)。
+  static uint8_t s_allWater[64 * 64];
+  if (water) memset(s_allWater, 255, sizeof(s_allWater));
 
   // 自建FBO (静态保持+按尺寸重建, 与特写渲染FBO相互独立避免状态互踩)
   typedef void (*GLGenFramebuffersProc)(int, unsigned int *);
@@ -5562,6 +5567,19 @@ float ParticleUI::benchmarkScenarioMs(int type, int texIdx, int count, float emi
   std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
   g_particleSystem->clearEmitters();
   g_particleSystem->killAllParticles();
+  // #1762(帧率#8314-5): water=true → 全水域mask(uvLocal直通)+水波emitter
+  // (emitRate>0 → queryRippleActive=true → uRippleE.z=1折射全链路+水波ring粒子渲染)
+  if (water) {
+    g_particleSystem->setWaterMask(s_allWater, 64, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, true);
+    EmitterConfig rc;
+    rc.type = ParticleType::Ripple;
+    rc.shape = EmitterShape::Box;
+    rc.posX = 0.0f; rc.posY = 0.0f; rc.posZ = 0.0f;
+    rc.sizeX = 800.0f; rc.sizeY = 600.0f; rc.sizeZ = 100.0f;
+    rc.emitRate = 12.0f;
+    rc.maxParticles = 64;
+    g_particleSystem->addEmitter(rc);
+  }
 
   // 满编 emitter: 真实默认物理 (speed/mass/life全默认 — 下落/爆炸/巡航全走真实路径)
   EmitterConfig ec;
@@ -5630,6 +5648,7 @@ float ParticleUI::benchmarkScenarioMs(int type, int texIdx, int count, float emi
   // 恢复现场
   g_particleSystem->clearEmitters();
   g_particleSystem->killAllParticles();
+  g_particleSystem->clearWaterMask();   // #1762: water基准的水域mask不复位会污染后续用例
   g_particleSystem->setEmitters(savedEmitters);
   return avgMs;
 }

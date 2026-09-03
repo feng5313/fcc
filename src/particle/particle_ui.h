@@ -296,9 +296,11 @@ public:
   // bw/bh=离屏FBO分辨率: 512²轻载对照 + 1920×1080真实填充率(FS像素着色
   // 在4K级分辨率的开销只有大FBO才暴露)。
   // 用途: 鸟(成熟基线)/鱼群/雪雹陨同法对照, 场景间ms差=新特效真实成本。
+  // #1762(帧率#8314-5): water=true → 全水域mask+水波emitter(折射/变暗/俯视/
+  // CS mask限域全链路+水波ring渲染) — 用户真实水景场景对照。
   float benchmarkScenarioMs(int type, int texIdx, int count, float emitRate,
                             int warmupFrames = 90, int measureFrames = 180,
-                            int bw = 512, int bh = 512);
+                            int bw = 512, int bh = 512, bool water = false);
 
 
   // billboard worley 隔离测试: 静止2D quad直接跑worley2D着色
