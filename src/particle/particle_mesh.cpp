@@ -2353,7 +2353,13 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 303; // R12: 尾鳍outline填充扇重建(叉/圆/月牙)+鳍参数(锦鲤背鳍/海豚胸鳍)
+// #1762(P0双bug根治): ①R18改mesh(鳍膜5行+u编码)未bump版本→老v303 cache
+// 永远被加载→新mesh从未生效; ②cache不存variantOffsets→loadCache后为空→
+// setMeshData退均匀步长(总/10)而鱼/鸟/雹/昆虫各变体tri数不同(R10f起允许)→
+// fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
+// 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
+// ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
+static const uint32_t MESH_CACHE_VERSION = 304;
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -2372,6 +2378,10 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
         fwrite(&m.textureIndex, 4, 1, fp);
         if (vc > 0) fwrite(m.vertices.data(), sizeof(MeshVertex), vc, fp);
         if (ic > 0) fwrite(m.indices.data(), sizeof(uint16_t), ic, fp);
+        // #1762: variantOffsets入cache — 不存则加载后空→均匀步长错位(见上)
+        int nvo = (int)m.variantOffsets.size();
+        fwrite(&nvo, 4, 1, fp);
+        if (nvo > 0) fwrite(m.variantOffsets.data(), 4, (size_t)nvo, fp);
     }
     fclose(fp);
     dbgPrint("[pmesh] Mesh cache已保�? %s (%d meshes)\n", path, mc);
@@ -2403,6 +2413,13 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
         if (ic > 0) {
             meshes[i].indices.resize(ic);
             if (fread(meshes[i].indices.data(), sizeof(uint16_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
+        }
+        // #1762: 读回variantOffsets (v304格式; 非均匀变体mesh缺它=均匀步长错位)
+        int nvo = 0;
+        if (fread(&nvo, 4, 1, fp) != 1 || nvo < 0 || nvo > 64) { fclose(fp); return false; }
+        if (nvo > 0) {
+            meshes[i].variantOffsets.resize(nvo);
+            if (fread(meshes[i].variantOffsets.data(), 4, (size_t)nvo, fp) != (size_t)nvo) { fclose(fp); return false; }
         }
     }
     fclose(fp);

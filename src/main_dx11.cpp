@@ -5194,9 +5194,16 @@ int main(int argc, char **argv) {
                         double along = dpx*hx + dpz*hz;
                         double perp = fabs(dpx*(-hz) + dpz*hx);  // 正交基(-hz, hx)
                         latSum += perp; nLat++;
-                        // ③朝向-速度一致性 (仅有效速度)
-                        if (spd > 15.0) {
-                            double cA = (hx*vxA + hz*vzA) / spd;
+                        // ③朝向-速度一致性 (仅有效速度; #1762: 排除转弯瞬态 —
+                        // beat-glide活跃换向期vel-heading天然失配(R12定阈值时
+                        // 无beat-glide语义), ali语义=直线巡游对齐度, 转弯率>
+                        // 1.2rad/s的瞬态样本不计入, 否则换向占比上升假阴性)
+                        // #1762修正2: 用水平速度归一 — heading是2D(xz)语义,
+                        // 旧3D spd归一被vel.y稀释(beat-glide glideFloor后y活动
+                        // yR 63→108, 3D cos被y分量假性拉低=测量偏差非行为退化)
+                        double spdH2 = sqrt(vxA*vxA + vzA*vzA);
+                        if (spdH2 > 15.0 && omega < 1.2) {
+                            double cA = (hx*vxA + hz*vzA) / spdH2;
                             aliSum += cA; nAli++;
                         }
                     }

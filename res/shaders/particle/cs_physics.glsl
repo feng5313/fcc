@@ -1565,7 +1565,10 @@ void main(){
         float bgCyc = fract(time/bgT + seed*0.137);
         float drive = smoothstep(bgG, bgG + 0.25, bgCyc) * (1.0 - smoothstep(0.97, 1.0, bgCyc));
         vCruise *= mix(0.32, 1.0, drive);
-        seekFF   *= mix(0.25, 1.0, drive);
+        // #1762修正: seekFF不再×drive — arrive的desired=vCruise×dist因子已含
+        // cruise缩放(R12语义), 再×0.25=双重缩小→glide段seek力仅beat段8%→
+        // 转向无力→vel-heading夹角长存→ali 0.519仍FAIL; 方向力保全速, 速度
+        // 层语义由vCruise×drive+vel衰减下限承担(真鱼glide仍朝目标直滑)
 
         // === 活动域(屏幕空间): mode1/2/4=发射器屏幕矩形; 其余=uBounds全图域 ===
         int emIdGa = int(p.extra.y);
@@ -1881,17 +1884,26 @@ void main(){
             accel.z -= vel.z * 4.0;
             // wander: 低频fbm微扰(昆虫同构, 幅度小不破航向)
             // #8316: glide段wander同步收缩(滑翔=直行省力, beat段活跃探索)
+            // #1762: glide段wander完全归零(旧mix(0.3,1,drive)残余30%横向力在
+            // heading trust部分失效时斜拉vel→ali崩; 真鱼glide=纯直滑无探索)
             float tFF = time * (0.5 + seedA * 0.5);
             vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
             accel += (vec3(fbm3(npF + vec3(tFF*0.2, 0.0, 0.0)),
                            fbm3(npF + vec3(0.0, tFF*0.2, 0.0)),
                            fbm3(npF + vec3(0.0, 0.0, tFF*0.2))) - vec3(0.5))
-                     * (40.0 * activityF * mix(0.3, 1.0, drive));
+                     * (40.0 * activityF * drive);
             // 二次积分(昆虫): 通用块已vel+=accel·dt, 飞行力单独积分
             vec3 flightAccelF = accel - basicAccelF;
             vel += flightAccelF * dt;
             // #8316: 滑翔段水阻缓减速(收鳍滑行), beat段全速 — 有动有静的速度层
-            vel *= 1.0 - (1.0 - drive) * 0.55 * dt;
+            // #1762修正: 减速只作用到glide巡航下限(vCruise*0.45) — 无限衰减把
+            // spd压进yaw trust过渡域(10,22)(fsv2 glide稳态~17px/s→trust0.6部分
+            // 失效)→heading冻结+wander残余力斜拉vel→ali 0.638→0.452 FAIL实锤;
+            // 真鱼glide=直滑减速不停摆, 下限截断后trust=1 heading正常追vel
+            float glideFloorF = vCruise * 0.45;
+            float spdGd = length(vel.xz);
+            if(spdGd > glideFloorF)
+                vel *= max(1.0 - (1.0 - drive) * 0.55 * dt, glideFloorF / max(spdGd, 1.0));
             // 限速: vCruise上限(冲刺/散开瞬时1.6×容许)
             float vmaxF = vCruise * flyMulF * 1.6 + 20.0 * pxS;
             float spdF = length(vel);
