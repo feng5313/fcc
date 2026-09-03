@@ -9,6 +9,8 @@ layout(std430,binding=2) buffer Counters{
     uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
     uint fwKindAlive[10];
     uint dbgDustTry; uint dbgDustOk; uint dbgDustFail; // DEBUG: 与Physics CS一致
+    uint maxLiveSlot; // [52] #1766-R10: 本帧新分配槽索引atomicMax — 窗口回落安全下限
+                      // (与cs_defrag同槽; defrag帧首记活/待回收, emit帧末记新分配)
 };
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
@@ -56,7 +58,10 @@ bool fwAllocChild(out uint ti){
         uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
         if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);break;}
         uint cand=freeIndices[pf-1u];
-        if(cand<span&&particles[cand].velLife.w<=0.0){ti=cand;return true;}
+        if(cand<span&&particles[cand].velLife.w<=0.0){
+            atomicMax(maxLiveSlot,cand); // #1766-R10: 记录分配索引(窗口回落下限)
+            ti=cand;return true;
+        }
         // 陈旧条目丢弃, 不 restore
     }
     uint base=atomicAdd(fwRing,1u);
@@ -68,6 +73,7 @@ bool fwAllocChild(out uint ti){
         if(pw<=1.5||pw>=2.4)continue;
         uint ep=slotEpoch[cand];
         if(atomicCompSwap(slotEpoch[cand],ep,ep+1u)!=ep)continue; // 他人已索取
+        atomicMax(maxLiveSlot,cand); // #1766-R10
         ti=cand;return true;
     }
     return false;
@@ -103,6 +109,7 @@ void main(){
         if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
         return;
     }
+    atomicMax(maxLiveSlot,pi); // #1766-R10: 主粒子分配索引 (窗口回落安全下限)
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
     vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;
     if(sh==1)pos+=vec3((rnd()-0.5)*sz.x,(rnd()-0.5)*sz.y,(rnd()-0.5)*sz.z);

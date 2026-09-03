@@ -7,28 +7,48 @@
 // 丢弃的死条目 — pop 每次仅消化8条, 爆星 fwAllocStar 每帧只重试一次 → 悬停壳
 // (pitch恒0)以末期 life<0.5s 状态每帧 5% 概率喷 crackle → "永不消失"。
 //
-// 方案: 每帧帧首(CPU清零 freeCount → 本CS扫描窗口内死槽原子游标入栈)全量重建
-// freeList。此时上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照, 无并发
-// 写 → 重建无竞态。orphan/死亡路径的 push(帧中)活一帧即被下帧重建替代, 无双
-// 条目; 待回收槽(rotation.z>0)排除, 仍走 orphan 下帧回收一次入栈。
-// 窗口扩大时新入窗死槽下帧重建自愈(killAll 后首帧重建=全量入栈)。
-// 成本: uDefragRange/64 组 ≈ 正常1-20万线程0.1ms, 雪崩退潮期104万≈0.5ms一次性。
+// 方案: 每帧帧首(CPU清零 freeCount/maxLiveSlot/liveCount → 本CS扫描窗口)重建
+// freeList+收集窗口安全下限。此时上一帧 emit/physics 已 barrier 完成 = 粒子数据
+// 静态快照, 无并发写 → 重建无竞态。orphan/死亡路径的 push(帧中)活一帧即被下帧
+// 重建替代, 无双条目; 待回收槽(rotation.z>0)排除入栈, 仍走 orphan 下帧回收一次。
+// #1766-R10(fwprobe16 STUCK实证): 旧版三处结构性缺陷 —
+//   ① active=max-free 伪计数: 窗外死槽全被当"活" → 窗口被反馈钉在~700k假平衡,
+//     8192/帧回落永远赢不了 → 30万+槽泄漏+高索引壳弹冻结(配额泄漏=停止发射)
+//   ② 窗口可低于最大活索引: 冻结群随窗口摆动整批隐现=同步频闪
+//   ③ 全量乱序入栈: 分配散布全窗, 最大活索引≈窗口顶, 窗口缩不下去
+// 修复: liveCount真活数(替active) + maxLiveSlot安全下限(emit分配侧同记) +
+//       uDefragBudget低索引聚集(窗口可自然回落)
 // ============================================================================
 layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
-// Counters 仅声明首成员 freeCount (offset 0, 与 cs_emit/cs_physics 同缓冲)
-layout(std430,binding=2) buffer Counters{uint freeCount;};
+// Counters 布局对齐主Counters(cs_physics: [0]freeCount...[48]fwKindAlive末,
+// [49..51]dbgDust*) — [52]/[53]为本CS专属产出, CPU每帧帧首清零
+layout(std430,binding=2) buffer Counters{
+    uint freeCount;     // [0]
+    uint _rsv[51];      // [1..51] aliveCount..fwKindAlive..dbgDust
+    uint maxLiveSlot;   // [52] 窗口内最大 活/待回收 槽索引 → 窗口回落安全下限
+    uint liveCount;     // [53] 窗口内真实活粒子数 → 替代 max-free 伪active
+};
 uniform int uDefragRange;
+// #1766-R10: 死槽入栈预算 — 高位死槽不入栈 → 分配聚集低索引 → 最大活索引随
+// 粒子消亡自然回落, 窗口才能真缩(全量入栈=乱序, 分配散布全窗, 窗口永钉高位)
+uniform int uDefragBudget;
 void main(){
     uint idx = gl_GlobalInvocationID.x;
     if(idx >= uint(uDefragRange)) return;
-    // 活槽跳过 (静态快照, 无撕裂读)
-    if(particles[idx].velLife.w > 0.0) return;
-    // 待回收槽(orphan标记 rotation.z>0): 下帧 orphan 路径归还配额+入栈一次,
-    // 此处排除防双条目
-    if(particles[idx].rotation.z > 0.0) return;
+    if(particles[idx].velLife.w > 0.0){
+        atomicMax(maxLiveSlot, idx);      // 活槽: 窗口回落不得低于它
+        atomicAdd(liveCount, 1u);
+        return;
+    }
+    if(particles[idx].rotation.z > 0.0){  // orphan待回收: 需下帧在窗内归还配额
+        atomicMax(maxLiveSlot, idx);
+        return;
+    }
+    // 预算外死槽不入栈 (freeList每帧重建, 无损; 高位槽待窗口回落后自然覆盖)
+    if(int(idx) >= uDefragBudget) return;
     uint slot = atomicAdd(freeCount, 1u);
     freeIndices[slot] = idx;
 }

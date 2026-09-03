@@ -1532,20 +1532,23 @@ int main(int argc, char **argv) {
     int peakCrackle = 0, peakAlive = 0;
     auto runSegment = [&](const char* tag, int frames) {
       cliPrint("[fw-probe] === %s ===\n", tag);
-      cliPrint("[fw-probe] t(s)  shell star trail crackle quota alive13 maxBomb | starBySeed[0..9] | free aliveCnt emAlive fwRing | sfx m/l/h/c\n");
+      cliPrint("[fw-probe] t(s)  shell star trail crackle quota alive13 maxBomb | starBySeed[0..9] | free aliveCnt emAlive fwRing | sfx m/l/h/c | health aliveAll non13 maxLive pend maxPend maxLive13 recyclable winNeed floor STUCK\n");
       for (int f = 0; f < frames; f++) {
         ps->update(dt);
         if ((f % 30) == 29) {
-          int b[6]; float mb; int ss[10]; uint32_t cnt[4], sfx[4];
-          ps->debugScanFireworkPhases(b, mb, ss, cnt);
+          int b[6]; float mb; int ss[10]; uint32_t cnt[4], sfx[4]; int hh[8] = {};
+          ps->debugScanFireworkPhases(b, mb, ss, cnt, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, hh);
           particles::ParticleSystem::getFwSfxTotals(sfx);
           if (b[3] > peakCrackle) peakCrackle = b[3];
           if (b[5] > peakAlive) peakAlive = b[5];
-          cliPrint("[fw-probe] %5.1f  %5d %5d %6d %7d %5d %6d %7.0f | %d,%d,%d,%d,%d,%d,%d,%d,%d,%d | %u %u %u %u | %u/%u/%u/%u\n",
+          int floorV = ps->debugCsRangeFloor();
+          cliPrint("[fw-probe] %5.1f  %5d %5d %6d %7d %5d %6d %7.0f | %d,%d,%d,%d,%d,%d,%d,%d,%d,%d | %u %u %u %u | %u/%u/%u/%u | %d %d %d %d %d %d %d %d %d %s\n",
                    (f + 1) * dt, b[0], b[1], b[2], b[3], b[4], b[5], mb,
                    ss[0], ss[1], ss[2], ss[3], ss[4], ss[5], ss[6], ss[7], ss[8], ss[9],
                    cnt[0], cnt[1], cnt[2], cnt[3],
-                   sfx[0], sfx[1], sfx[2], sfx[3]);
+                   sfx[0], sfx[1], sfx[2], sfx[3],
+                   hh[0], hh[1], hh[2], hh[3], hh[4], hh[5], hh[6], hh[7],
+                   floorV, (hh[7] >= floorV) ? "***STUCK***" : "ok");
         }
       }
     };

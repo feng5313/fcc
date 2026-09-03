@@ -20,6 +20,8 @@ layout(std430, binding = 2) coherent buffer Counters {
     uint dbgDustTry;   // DEBUG: 星尘尝试次数
     uint dbgDustOk;    // DEBUG: 星尘成功次数
     uint dbgDustFail;  // DEBUG: 星尘fwAllocChild失败次数
+    uint maxLiveSlot;  // [52] #1766-R10: 子粒子分配索引atomicMax(窗口回落安全下限,
+                       // 与cs_defrag/cs_emit同槽 — defrag帧首记活/待回收, 帧中各方记新分配)
 };
 
 layout(std140) uniform Env {
@@ -91,6 +93,7 @@ bool fwAllocChildSteal(out uint ti, bool critical){
         float pw2 = particles[cand].extra.w;
         float lf2 = particles[cand].velLife.w;
         if(lf2 <= 0.0 || pw2 <= 1.5 || pw2 >= 2.4) continue;
+        atomicMax(maxLiveSlot, cand); // #1766-R10: 记录分配索引(窗口回落安全下限)
         ti = cand; return true;
     }
     return false;
@@ -101,7 +104,10 @@ bool fwAllocChild(out uint ti){
         uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
         if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
         uint cand = freeIndices[pf - 1u];
-        if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
+        if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){
+            atomicMax(maxLiveSlot, cand); // #1766-R10
+            ti = cand; return true;
+        }
         // 陈旧条目: 已消耗, 不 restore (清堵)
     }
     return fwAllocChildSteal(ti, false);
@@ -113,7 +119,10 @@ bool fwAllocStar(out uint ti){
         uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
         if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
         uint cand = freeIndices[pf - 1u];
-        if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
+        if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){
+            atomicMax(maxLiveSlot, cand); // #1766-R10
+            ti = cand; return true;
+        }
     }
     return fwAllocChildSteal(ti, true);
 }

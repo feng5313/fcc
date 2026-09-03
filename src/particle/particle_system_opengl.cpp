@@ -894,6 +894,7 @@ void ParticleSystem::killAllParticles() {
     fwEmitSoftStart_ = true;
     // 全池清零后无任何活粒子 → 窗口下限同步归零, 恢复按需扩窗
     csRangeFloor_ = 0;
+    fwMaxLiveSlot_ = 0; // #1766-R10: 窗口安全下限同步归零 (counters[52]/[53]已被上方全量重置覆盖)
     // #1766: 全灭(清空/切图/重开) → 烟花弹体会话上限同步回落 (重开首批不出350巨弹)
     s_fwMaxSize = 160.0f;
     // 渲染实例数同步归零 (否则下帧仍按旧值 draw 死槽)
@@ -1327,24 +1328,35 @@ void ParticleSystem::update(float dt) {
     ensureUBO();
     uploadEmitterData();
 
-    // ---- Pass 0: #1766-R6 freeList 全量重建 (排水困境根治, 详见cs_defrag.glsl) ----
-    // 上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照: CPU清零freeCount →
-    // defrag CS 扫描窗口内死槽重建。悬停壳(pitch恒0永不消失)/雪崩退潮后高索引
-    // 死条目堵塞pop(每帧仅消化8条, 排空需13万帧) 一并根除; orphan/死亡路径帧中
-    // push 的条目活一帧即被下帧重建替代(无双条目)。窗口取上帧 csRangeFloor_
-    // (恒≥本帧computed, 活粒子索引恒<窗口; 首帧/killAll后=0 → skip, 由killAll
-    // 逆序全量入栈兜底, 下帧起接管)。窗口扩大时新入窗死槽下帧重建自愈, 无泄漏。
+    // ---- Pass 0: #1766-R10 freeList 重建 + 窗口安全下限收集 (详见cs_defrag.glsl) ----
+    // 上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照: CPU清零
+    // freeCount/maxLiveSlot[52]/liveCount[53] → defrag CS 扫描窗口:
+    //   ①死槽(预算内低索引)入栈 ②maxLiveSlot=窗口内最大活/待回收索引 ③liveCount=真活数
+    // #1766-R10(fwprobe16 STUCK实证): R6的active=max-free伪计数+窗口回落低于最大活索引
+    // = 30万槽泄漏+壳弹冻结配额泄漏(停止发射)+冻结群整批隐现(同步频闪) — 本Pass根治:
+    //   liveCount替代伪active(窗口反馈假平衡消灭), maxLiveSlot作窗口回落硬下限,
+    //   uDefragBudget低索引聚集(分配不再散布全窗, 窗口随粒子消亡自然回落)。
     if (gpu_->defragProgram && csRangeFloor_ > 0) {
         glUseProgram(gpu_->defragProgram);
-        uint32_t zero = 0;
+        uint32_t zeros[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, &zero); // 仅清freeCount(offset0)
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, zeros);              // freeCount
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 52 * sizeof(uint32_t),
+                        sizeof(zeros), zeros);                               // maxLiveSlot/liveCount
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
         GLint drLoc = myGetUniformLocation(gpu_->defragProgram, "uDefragRange");
         if (drLoc >= 0) myUniform1i(drLoc, csRangeFloor_);
+        // 预算: 真活数×3+2048 (下限4096, 上限窗口) — 分配聚集低索引 → 窗口可回落;
+        // 爆发期饥饿由环抢(偷活拖尾)兜底
+        int aliveEst = std::max(stats_.activeParticles, 0);
+        int budget = aliveEst * 3 + 2048;
+        if (budget < 4096) budget = 4096;
+        if (budget > csRangeFloor_) budget = csRangeFloor_;
+        GLint dbLoc = myGetUniformLocation(gpu_->defragProgram, "uDefragBudget");
+        if (dbLoc >= 0) myUniform1i(dbLoc, budget);
         int defragGroups = (csRangeFloor_ + 63) / 64;
         myDispatchCompute(defragGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -1389,16 +1401,19 @@ envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换�
         emCap += std::max(em.maxParticles, 0);
     }
     int alive = std::max(stats_.activeParticles, 0);
-    // 窗口单调不减 (csRangeFloor_): 防止 alive 读数回退时窗外活粒子漏扫描; killAll 重置
+    // 窗口公式: computed(计数×2) 只是量级估计 — 活粒子"索引"可远超 alive×2
+    // (freeList随机序分配散布全窗)。#1766-R10: fwMaxLiveSlot_(defrag帧首收集的
+    // 最大活/待回收索引 ∪ emit新分配索引, post-emit回读)作硬下限 — 窗口永不
+    // 低于任何活/待回收/新分配粒子的索引, R6"渐进回落切活粒子"缺陷(冻结壳配额
+    // 泄漏=停止发射, 冻结群随窗口摆动整批隐现=同步频闪, fwprobe16 STUCK实证)根治。
+    // 窗口回落由 maxLive 自然驱动: 高索引粒子死亡→defrag回收→maxLive下降→窗口缩。
     int csRange = std::max(emCap, alive) * 2 + 512;
     if (csRange < 512) csRange = 512;
+    {
+        int mlFloor = (int)fwMaxLiveSlot_ + 64;
+        if (csRange < mlFloor) csRange = mlFloor;
+    }
     if (csRange > maxParticles_) csRange = maxParticles_;
-    // #1766(风主"鱼/鱼群20fps"): 窗口单调钉死 — 烟花雪崩期alive→1M把csRangeFloor_
-    // 抬到maxParticles后永不回落(killAll才复位) → 事后物理1M线程+compact 1M扫描
-    // 每帧常驻。改渐进回落(每帧≤8192): floor恒≥本帧computed(活粒子恒<computed,
-    // 不漏扫), 雪崩排空后~2s(60fps)窗口回落常态。
-    if (csRange < csRangeFloor_)
-        csRange = std::max(csRange, csRangeFloor_ - 8192);
     csRangeFloor_ = csRange;
 
     envUBO.frameParams[0] = dt;
@@ -1674,6 +1689,23 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         }
     }
 
+    // ---- #1766-R10: 帧末回读窗口安全下限/真活数 ----
+    // [52]=maxLiveSlot (defrag帧首: 窗口内全部活/待回收索引max ∪ emit本帧: 新分配
+    // 索引max — 完整覆盖"下帧仍存在的粒子"的索引上界), [53]=liveCount (defrag真活数,
+    // 替代 max-free 伪active: 旧公式把窗外死槽全当活 → 窗口~700k假平衡永不回落)。
+    // 供下帧 uploadEmitterData: floor=max(computed, maxLive+64) — 窗口永不切活粒子。
+    {
+        uint32_t hb[2] = {0, 0};
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        if (myGetBufferSubData)
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 52 * sizeof(uint32_t),
+                               sizeof(hb), hb);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        fwMaxLiveSlot_ = hb[0];
+        stats_.activeParticles =
+            (hb[1] <= (uint32_t)maxParticles_) ? (int)hb[1] : 0;
+    }
+
 // 活跃类型掩码: 有发射器的类型必画; 另用emitterAlive粘住仍在消亡的粒子类型
 // 根因修复: 旧路径对16种mesh×满池实例化(叶子2880tris×512) → 4K下FPS从数千掉到个位数
     uint32_t typeMask = 0;
@@ -1742,8 +1774,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             }
             if (snapValid) {
                 int fc = (int)cntSnap[0];
-                stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
-// 动态扩/缩已禁用: 池大小仅由init()决定
+                // #1766-R10: active=max-free 公式废除 — 窗口化defrag下free只含窗口内
+                // 死槽, 窗外死槽全被误当"活" → 窗口反馈假平衡(~700k)+槽泄漏。
+                // stats_.activeParticles 改由 post-emit 回读 defrag liveCount(真活数)。
                 (void)fc;
                 s_stickyTypes = 0;
                 for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
@@ -3866,10 +3899,12 @@ void ParticleSystem::debugScanFireworkPhases(int out[6], float& outMaxBomb, int 
                                              uint32_t outCnt[4], int outShellInfo[16],
                                              float outGhost[24], int* outGhostSlot,
                                              int outShellSeed[8], float outBadShell[24],
-                                             int* outBadShellSlot) const {
+                                             int* outBadShellSlot, int outHealth[8]) const {
     for (int i = 0; i < 6; i++) out[i] = 0;
     for (int i = 0; i < 10; i++) outSeedStar[i] = 0;
     for (int i = 0; i < 4; i++) outCnt[i] = 0;
+    if (outHealth) for (int i = 0; i < 8; i++) outHealth[i] = 0;
+    int hAliveAll = 0, hAliveNon13 = 0, hMaxLive = -1, hMaxLive13 = -1, hPend = 0, hMaxPend = -1;
     if (outShellSeed) for (int i = 0; i < 8; i++) outShellSeed[i] = 0;
     int nShellInfo = 0;
     bool gotGhost = false, gotBad = false;
@@ -3890,8 +3925,16 @@ void ParticleSystem::debugScanFireworkPhases(int out[6], float& outMaxBomb, int 
     }
     for (int i = 0; i < maxParticles_; i++) {
         const float* p = ptr + i * 24;
-        if (p[7] <= 0.0f) continue;
-        if ((int)p[16] != 13) continue;
+        // #1766-R9 池健康: 全槽分类 (活all/活非13/最大活索引/待回收orphan)
+        if (p[7] > 0.0f) {
+            hAliveAll++;
+            if (i > hMaxLive) hMaxLive = i;
+            if ((int)p[16] != 13) { hAliveNon13++; continue; }
+            if (i > hMaxLive13) hMaxLive13 = i;
+        } else {
+            if (p[10] > 0.0f) { hPend++; if (i > hMaxPend) hMaxPend = i; } // rotation.z>0 orphan待回收
+            continue;
+        }
         float phase = p[23];
         float bomb = p[14];
         int seedT = (int)(p[15] + 0.5f);   // angVel.w
@@ -3940,6 +3983,13 @@ void ParticleSystem::debugScanFireworkPhases(int out[6], float& outMaxBomb, int 
     }
     myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (outHealth) {
+        outHealth[0] = hAliveAll; outHealth[1] = hAliveNon13;
+        outHealth[2] = hMaxLive;  outHealth[3] = hPend;
+        outHealth[4] = hMaxPend;  outHealth[5] = hMaxLive13;
+        outHealth[6] = maxParticles_ - hAliveAll - hPend; // 可回收死槽(defrag应全入栈)
+        outHealth[7] = std::max(hMaxLive, hMaxPend);      // 窗口必须≥此值+余量
+    }
     // counters: freeCount(0) aliveCount(1) emitterAlive[0](2) fwRing(38)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
     uint32_t* cp = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);

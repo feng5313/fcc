@@ -590,7 +590,10 @@ public:
                                  int* outGhostSlot = nullptr,
                                  int outShellSeed[8] = nullptr,
                                  float outBadShell[24] = nullptr,
-                                 int* outBadShellSlot = nullptr) const;
+                                 int* outBadShellSlot = nullptr,
+                                 int outHealth[8] = nullptr) const;
+    // #1766-R9: 池健康诊断 — 物理窗口回落安全性 (窗口≥最大活索引?)
+    int debugCsRangeFloor() const { return csRangeFloor_; }
     // #1766: fwSfx事件累计 (consume点CPU累加, 探针读取): 0=mortar 1=light 2=heavy 3=crackle
     static void getFwSfxTotals(uint32_t out[4]);
 
@@ -672,6 +675,8 @@ private:
     // fwAllocChild 环抢限制在窗口内 → 活粒子索引恒 < 窗口;
     // 渲染实例数 ≥ 本帧窗口, 替代旧"有烟花必须满池"逻辑 (满池1M×mesh实例化→2fps)
     int csRangeFloor_ = 0;
+   // #1766-R10: defrag收集的窗口安全下限(最大活/待回收/新分配槽索引, 每帧post-emit回读)
+   uint32_t fwMaxLiveSlot_ = 0;
     // #1674: 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
     // #1675: 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
