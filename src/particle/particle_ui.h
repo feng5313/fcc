@@ -90,6 +90,52 @@ struct ParticleSettings {
   bool stardustEnabled = false;
 };
 
+// #1762R20: 字段级相等比较 — memcmp比较含bool后padding垃圾字节(实测byte1-3/
+// 89-91/213每帧栈残留变化)=自动持久化每帧误判changed→每帧全量写盘
+// (9364次/160s); C++17无默认比较, 手写全字段==(padding免疫)
+inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
+  return a.active == b.active && a.preset == b.preset &&
+         a.particleCount == b.particleCount &&
+         a.windStrength == b.windStrength &&
+         a.windDirection == b.windDirection &&
+         a.turbulence == b.turbulence && a.scope == b.scope &&
+         a.selectedType == b.selectedType && a.paramTexIdx == b.paramTexIdx &&
+         a.paramMeshIdx == b.paramMeshIdx &&
+         a.paramGravity == b.paramGravity &&
+         a.paramWindFactor == b.paramWindFactor && a.paramSize == b.paramSize &&
+         a.paramLife == b.paramLife && a.paramEmitRate == b.paramEmitRate &&
+         a.paramSpeed == b.paramSpeed && a.paramHue == b.paramHue &&
+         a.paramLightness == b.paramLightness &&
+         a.paramSaturation == b.paramSaturation &&
+         a.paramAlpha == b.paramAlpha && a.paramBounce == b.paramBounce &&
+         a.paramMass == b.paramMass &&
+         a.pixelCollision == b.pixelCollision &&
+         a.breezeScale == b.breezeScale &&
+         a.airwaveScale == b.airwaveScale &&
+         a.emitPositionMode == b.emitPositionMode &&
+         a.emitPosX == b.emitPosX && a.emitPosY == b.emitPosY &&
+         a.emitRadius == b.emitRadius && a.vfxA == b.vfxA && a.vfxB == b.vfxB &&
+         a.vfxC == b.vfxC && a.vfxD == b.vfxD && a.vfxE == b.vfxE &&
+         a.vfxF == b.vfxF && a.glowR == b.glowR && a.glowG == b.glowG &&
+         a.glowB == b.glowB && a.fwSfxVolume == b.fwSfxVolume &&
+         a.fwMaxRandomKinds == b.fwMaxRandomKinds &&
+         a.viewAngle == b.viewAngle &&
+         a.useCustomColor == b.useCustomColor &&
+         a.anisoMode == b.anisoMode && a.anisoR == b.anisoR &&
+         a.anisoG == b.anisoG && a.anisoB == b.anisoB &&
+         a.anisoStrength == b.anisoStrength &&
+         a.normalMapEnabled == b.normalMapEnabled &&
+         a.normalStrength == b.normalStrength &&
+         a.lightDirRoll == b.lightDirRoll &&
+         a.lightDirPitch == b.lightDirPitch &&
+         a.lightDirStr == b.lightDirStr &&
+         a.envAmbientCoef == b.envAmbientCoef &&
+         a.stardustEnabled == b.stardustEnabled;
+}
+inline bool operator!=(const ParticleSettings &a, const ParticleSettings &b) {
+  return !(a == b);
+}
+
 // 预设效果
 enum class PresetEffect : int {
   None = -1,
@@ -296,9 +342,11 @@ public:
   // bw/bh=离屏FBO分辨率: 512²轻载对照 + 1920×1080真实填充率(FS像素着色
   // 在4K级分辨率的开销只有大FBO才暴露)。
   // 用途: 鸟(成熟基线)/鱼群/雪雹陨同法对照, 场景间ms差=新特效真实成本。
+  // #1762(帧率#8314-5): water=true → 全水域mask+水波emitter(折射/变暗/俯视/
+  // CS mask限域全链路+水波ring渲染) — 用户真实水景场景对照。
   float benchmarkScenarioMs(int type, int texIdx, int count, float emitRate,
                             int warmupFrames = 90, int measureFrames = 180,
-                            int bw = 512, int bh = 512);
+                            int bw = 512, int bh = 512, bool water = false);
 
 
   // billboard worley 隔离测试: 静止2D quad直接跑worley2D着色

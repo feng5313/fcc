@@ -4798,7 +4798,10 @@ void renderCurvePhysicsWindow() {
                                 ImGui::GetFrameHeight()));
       ImGui::SameLine();
     }
-    if (ImGui::Combo(_("物体属性"), &sel, kindNames, (int)ObjectKind::Count)) {
+    // #1767: 下拉框自适应高度、去除滚动条 — 传入 popup_max_height_in_items=全部项数(9)，
+    // 使弹出列表最大高度恰好容纳所有物体属性项，不再出现滚动条。
+    if (ImGui::Combo(_("物体属性"), &sel, kindNames, (int)ObjectKind::Count,
+                     (int)ObjectKind::Count)) {
       if (sel < 0) sel = 0;
       if (sel >= (int)ObjectKind::Count) sel = 0; // 布料
       curve.objectKind = kKindOrder[sel];

@@ -572,6 +572,9 @@ public:
     // (活粒子恒在物理CS窗口内低槽位, 小范围回读供每帧高频调用)
     int readAliveParticleStatesSlot(std::vector<float>& out, int maxN = 4096,
                                     int maxSlots = 0) const;
+    // #1762R19b 漂移诊断(风主#8314续"鱼整体漂移"): 回读type6鱼状态, 每粒子
+    // 8 floats (px,py,pz, vx,vy,vz, yaw, beatE) — 质心/速度场分析用
+    int readFishStates(std::vector<float>& out, int maxN = 4096) const;
 
     // #1766(风主#8321) 烟花crackle乘数效应量化探针 — 全池扫描type13按phase分桶:
     // out[0]=壳弹(phase<0.5) out[1]=爆星(0.5-1.5) out[2]=拖尾(1.5-2.4)

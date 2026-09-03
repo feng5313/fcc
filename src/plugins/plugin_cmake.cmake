@@ -318,7 +318,7 @@ endif()
 # ============================================================================
 # fcc_webm_plugin.dll — WebM(AV1)+AVIF 编解码/播放器插件 (事务#1624)
 # 自主体剥离: webm_codec + audio_codec + selftest + avif_codec + avif_selftest
-# (avif_hw_mf 硬件管线复用编译) 链接: libwebm + opus + avif_static(libaom)
+# (avif_hw_mf 硬件管线复用编译) 链接: libwebm + opus + avif + aom(#1764直链)
 # 主体经 webm_facade/avif_codec 门面懒加载(fcc_webm_get_api), 缺插件安全降级。
 # ============================================================================
 set(WEBM_PLUGIN_SOURCES
@@ -344,12 +344,12 @@ target_include_directories(fcc_webm_plugin PRIVATE ${_wv_aom_inc})
 if(MSVC)
     target_compile_options(fcc_webm_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
     add_compile_definitions(NOMINMAX)
-    # 与主体一致 /MT — avif_static(aom) 也是 /MT
+    # 与主体一致 /MT — avif/aom 预构建库也是 /MT
     set_target_properties(fcc_webm_plugin PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
-# libwebm 容器 + libopus 音轨 + avif_static(libaom)
+# libwebm 容器 + libopus 音轨 + libavif(AVIF本体) + libaom(AV1编解码)
 target_link_libraries(fcc_webm_plugin PRIVATE libwebm)
 if(TARGET opus)
     target_link_libraries(fcc_webm_plugin PRIVATE opus)
@@ -357,7 +357,15 @@ if(TARGET opus)
 else()
     message(WARNING "3rd/opus 缺失 — fcc_webm_plugin 音轨编码降级(运行 build.bat 自动克隆)")
 endif()
-target_link_libraries(fcc_webm_plugin PRIVATE avif_static)
+# #1764: 直链 avif(avif_internal.lib, 真实增量) + aom(IMPORTED 预构建库)。
+# 不再链 avif_static — 其 lib.exe 合并是 PostBuildEvent, MSBuild 命令行构建
+# 每次必跑并重写 avif.lib(mtime 提升) → 本插件每次都被判定过期而真实重链接。
+# avif+aom 两库内容不变时 mtime 稳定 → 插件链接增量判定生效, 零重链。
+target_link_libraries(fcc_webm_plugin PRIVATE avif aom)
+if(TARGET libaom_prebuilt)
+    # aom.lib 由 deploy 步骤(copy_if_different)同步, 链接前必须完成
+    add_dependencies(fcc_webm_plugin libaom_prebuilt)
+endif()
 
 # MF 硬编(MFTEnumEx/MFT): avif_hw_mf.cpp #pragma comment 自带, Win系统库兜底
 if(WIN32)

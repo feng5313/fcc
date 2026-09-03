@@ -325,6 +325,11 @@ if(MSVC)
     # 强制 libavif(静态合并库) 使用与主项目一致的 MSVC 运行时 (/MT)
     set_target_properties(avif_static PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
+# #1764: avif_static 只作为打包形态目标保留(libavif 的 install 规则引用它)。
+# 它的 lib.exe 合并步骤是 PostBuildEvent — MSBuild 命令行构建每次必跑并重写
+# avif.lib, 曾导致链接它的 fcc_webm_plugin 每次构建都真实重链接。
+# 插件现直链 avif + aom(见 plugin_cmake.cmake), 默认构建不再需要 avif_static。
+set_target_properties(avif_static PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
 # ---- AnimatedGIF (bitbank2, via submodule) ----
 # 纯 C++ GIF 解码库，支持逐帧动画播放
@@ -752,30 +757,47 @@ if(MSVC)
 endif()
 
 # ============================================================================
-# POST_BUILD: 生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
+# 运行期资产: 生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
 # #1631 B4: 增量重建 — HLSL(FNV-1a内容寻址)/GL(SHA-1源码+驱动指纹)/
 # atlas(MAGIC+VERSION+布局)/perlin(FCPL v1)/mesh(FCMS v3) 全部自带失效校验，
 # 命中即跳过重编，源码变更按内容精确失效。不再 rm -rf .cache 全量重建。
 # #1632: shader 源码外部化 — 复制 res/shaders → exe旁 shaders/ (运行期加载+热重载)
+# #1764: 由 TARGET POST_BUILD 改为 OUTPUT stamp + DEPENDS(fcc + shader源) 的
+# custom_target — MSBuild 命令行构建中 PostBuildEvent/POST_BUILD 每次必跑
+# (即使零变更也会重跑 shader 拷贝 + cache 生成); stamp 形式可被增量判定,
+# fcc.exe 与 shaders 均未变时整步跳过。fcc 变更(重链接)后仍自动刷新。
 if(FCC_USE_DX11 AND WIN32)
-    add_custom_command(TARGET fcc POST_BUILD
+    file(GLOB_RECURSE FCC_RUNTIME_SHADER_FILES
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
                 "$<TARGET_FILE_DIR:fcc>/shaders"
         # #1708: gen-shader-cache 容错 — cache是预热产物(运行期会按需现场编
         # 译), 与其他构建/实例并发时GPU/GL上下文资源竞争可致其偶发崩溃退2;
-        # 失败不应阻塞构建(fcc.exe/插件已链接完成) → cmd包装后无条件成功,
-        # 真实错误仍打印到stderr可诊断。路径经env变量传递(免引号嵌套转义)
-        COMMAND ${CMAKE_COMMAND} -E env
-                "FCC_EXE=$<TARGET_FILE:fcc>"
-                "FCC_CACHE_DIR=$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
-                cmd /c "%FCC_EXE% --gen-shader-cache %FCC_CACHE_DIR% & exit /b 0"
+        # 失败不应阻塞构建(fcc.exe/插件已链接完成), 真实错误仍打印到stderr可诊断。
+        # #8319: 不得用 cmd /c "... & exit /b 0" 包装 — 引号嵌套易碎(#1708曾改
+        # 用 %env% 传参规避), 而 MSBuild CustomBuild 会把 %XX 按URL转义解码
+        # ("%FCC_CACHE_DIR%" 的 %FC → 字节0xFC 'ü' → "'üC_CACHE_DIR%' 不是内
+        # 部或外部命令")。cmake -P 包装同时避开 cmd 引号与 % 两层坑。
+        COMMAND ${CMAKE_COMMAND}
+                -DFCC_EXE=$<TARGET_FILE:fcc>
+                -DFCC_CACHE_DIR=$<TARGET_FILE_DIR:fcc>/.cache/shader_cache
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_gen_shader_cache.cmake
+        COMMAND ${CMAKE_COMMAND} -E touch
+                "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
+        DEPENDS fcc ${FCC_RUNTIME_SHADER_FILES}
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
         COMMENT "Copy shaders + Ensure .cache (shader/atlas/perlin/mesh, incremental)..."
         VERBATIM
     )
+    # ALL: 默认构建流程(build.bat)包含; install 模式单遍只建 installer 依赖
+    # 闭包, staging 自带 shader 收集, 安装后运行期按需生成 cache, 无需此步。
+    add_custom_target(fcc_runtime_cache ALL
+        DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp")
 elseif(WIN32)
     add_custom_command(TARGET fcc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -1012,6 +1034,12 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         VERBATIM
     )
+    # #1764: 默认构建(ALL_BUILD)排除打包步骤 — add_custom_target 默认进 ALL,
+    # 曾致每次普通 build.bat 都重跑 133MB 打包; 仅 build.bat install 的
+    # "cmake --build --target installer" 显式触发。注: 本机 CMake 4.3.3 的
+    # add_custom_target 不识别 EXCLUDE_FROM_ALL 关键字(词元会泄漏进生成的
+    # .rule 命令 → MSB8066), 故用 set_property 属性形式。
+    set_property(TARGET installer PROPERTY EXCLUDE_FROM_ALL TRUE)
 
     message(STATUS "Installer target: cmake --build . --target installer → ${INSTALLER_FILE_NAME}")
 

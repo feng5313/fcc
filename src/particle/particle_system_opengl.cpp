@@ -4180,6 +4180,44 @@ int ParticleSystem::readAliveParticleStatesSlot(std::vector<float>& out, int max
     return (int)out.size() / 8;
 }
 
+// #1762R19b 漂移诊断(风主"鱼整体漂移"): 回读type6鱼状态 — 每粒子8 floats
+// (px,py,pz, vx,vy,vz, yaw, beatE); 全池拷贝后按type过滤(与上面两个读数同源)
+int ParticleSystem::readFishStates(std::vector<float>& out, int maxN) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    int cnt = maxParticles_;
+    int bytes = cnt * 24 * (int)sizeof(float);
+    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(buf.data(), ptr, bytes);
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    for (int i = 0; i < cnt && (int)out.size() / 8 < maxN; i++) {
+        if (buf[(size_t)i * 24 + 7] > 0.0f && buf[(size_t)i * 24 + 16] == 6.0f) {
+            out.push_back(buf[(size_t)i * 24 + 0]);
+            out.push_back(buf[(size_t)i * 24 + 1]);
+            out.push_back(buf[(size_t)i * 24 + 2]);
+            out.push_back(buf[(size_t)i * 24 + 4]);
+            out.push_back(buf[(size_t)i * 24 + 5]);
+            out.push_back(buf[(size_t)i * 24 + 6]);
+            out.push_back(buf[(size_t)i * 24 + 15]);
+            out.push_back(buf[(size_t)i * 24 + 9]);   // beatE(rotation.y)
+        }
+    }
+    return (int)out.size() / 8;
+}
+
 bool ParticleSystem::hasExternalWindConsumers() const {
     if (!initialized_) return false;
     for (const auto& em : emitters_) {

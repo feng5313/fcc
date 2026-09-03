@@ -818,7 +818,9 @@ static double round6(float v) {
 // 缁熶竴鐨?ParticleSettings JSON 瑙ｆ瀽 (鎵€鏈夊湴鏂瑰叡鐢ㄥ悓涓€涓? 閬垮厤榛樿鍊间笉涓€鑷?
 // 榛樿鍊兼潵鑷?ParticleSettings 缁撴瀯浣撳畾涔?
 static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj) {
-    particles::ParticleSettings ps; // 浣跨敤缁撴瀯浣撻粯璁ゅ€?
+    // #1762R20: 值初始化{}压栈残留padding — ParticleSettings含5个bool后各
+    // 3字节padding为栈垃圾(实测每帧变化), 零初始化防御性清零
+    particles::ParticleSettings ps{}; // 使用结构体默认值
     ps.active        = pj.value("active", ps.active);
     ps.preset        = pj.value("preset", ps.preset);
     ps.particleCount = pj.value("count", ps.particleCount);

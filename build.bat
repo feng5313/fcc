@@ -202,15 +202,23 @@ if "%NEED_CONFIGURE%"=="1" (
     echo === CMake already configured - %BUILD_CONFIG% - skip configure ===
 )
 
-echo === Build (%BUILD_CONFIG%, parallel) ===
-rem /nologo: suppress MSBuild banner; /p:IgnoreWarnIntDirSharingDetected: #1656
-rem   suppress MSB8028 localized warning (VS2026 MSBuild ignores VSLANG=1033,
-rem   Chinese output is mojibake in UTF-8 console/log; see CMakeLists.txt #1656)
-cmake --build . --config %BUILD_CONFIG% -- /nologo /m /p:IgnoreWarnIntDirSharingDetected=true
-if errorlevel 1 (
-    echo BUILD FAILED
-    popd
-    exit /b 1
+rem #1764: install mode skips the general build pass entirely - the installer
+rem target's dependency closure (fcc, fcc_cli, all plugin DLLs, uninstaller,
+rem staging collect) covers everything the general build produces; running
+rem both passes re-ran every custom step and relinked the webm plugin twice.
+if not "%BUILD_INSTALLER%"=="1" (
+    rem NOTE: keep this block free of unescaped ')' inside echo lines - a
+    rem closing paren inside an echo would prematurely close the if-block.
+    echo === Build - %BUILD_CONFIG% - parallel ===
+    rem /nologo: suppress MSBuild banner; /p:IgnoreWarnIntDirSharingDetected: #1656
+    rem   suppress MSB8028 localized warning (VS2026 MSBuild ignores VSLANG=1033,
+    rem   Chinese output is mojibake in UTF-8 console/log; see CMakeLists.txt #1656)
+    cmake --build . --config %BUILD_CONFIG% -- /nologo /m /p:IgnoreWarnIntDirSharingDetected=true
+    if errorlevel 1 (
+        echo BUILD FAILED
+        popd
+        exit /b 1
+    )
 )
 
 if "%BUILD_INSTALLER%"=="1" (
@@ -221,8 +229,8 @@ if "%BUILD_INSTALLER%"=="1" (
     del /q fcc_uninstaller.exe.manifest 2>nul
     echo OK: old setup EXE and manifest cleaned
     echo.
-    echo === Build installer EXE ===
-    cmake --build . --config %BUILD_CONFIG% --target installer -- /nologo /m
+    echo === Build installer EXE - single pass, includes any stale targets ===
+    cmake --build . --config %BUILD_CONFIG% --target installer -- /nologo /m /p:IgnoreWarnIntDirSharingDetected=true
     if errorlevel 1 (
         echo ERROR: installer build failed
         popd
@@ -264,17 +272,9 @@ if errorlevel 1 (
 exit /b 0
 :after_silent_install
 
-echo.
-echo === Ensure local shader cache (incremental, #1631 B4) ===
-rem #1631 B4: shader cache is content-addressed/versioned (HLSL=FNV-1a source
-rem hash, GL=SHA-1 source+driver fingerprint, atlas/perlin/mesh=MAGIC+VERSION);
-rem cache hit skips regeneration - no rm -rf full rebuild needed (#1656 ASCII)
-"%BUILD_CONFIG%\fcc.exe" --gen-shader-cache "%CD%\%BUILD_CONFIG%\.cache\shader_cache"
-if errorlevel 1 (
-    echo WARNING: shader cache generation failed
-) else (
-    echo OK: %BUILD_CONFIG%\.cache\shader_cache
-)
+rem #1764: the explicit "Ensure local shader cache" step was removed - it is
+rem now covered incrementally by the fcc_runtime_cache ALL target inside the
+rem build (runs only when fcc.exe or res/shaders change, see CMakeLists.txt).
 echo.
 if exist "%BUILD_CONFIG%\fcc.exe" (
     echo BUILD OK - %CD%\%BUILD_CONFIG%\fcc.exe [%BUILD_CONFIG%]
