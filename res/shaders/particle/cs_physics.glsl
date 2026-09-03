@@ -1872,11 +1872,14 @@ void main(){
         }
 
         // === R17核心: 昆虫式seek+wander+二次积分 ===
+        float turnRateF = 0.0;   // #1762: 本帧转弯率rad/s(yaw状态机写, beatE消费)
         if(fishStatic){
             // 特写锁定: 位置/速度冻结+yaw保持出生-90°头朝屏幕右(原语义)
+            // #1762: pitch槽位复用=beatE — 静态特写给0.30轻摆(活鱼悬停感, 非0=
+            // 僵尸定帧; swimPhase照常慢积分)
             vel = vec3(0.0);
             yawVel = -1.5707963f; pitchVel = 0.0f; rollVel = 1.0f;
-            roll = 0.0; pitch = 0.0;
+            roll = 0.0; pitch = 0.30;
         } else {
             // seek: 朝目标(有速度惯性→自动绕圈转向不原地转圈; arrive减速)
             vec3 toTgtF = targetF - pos;
@@ -1955,6 +1958,11 @@ void main(){
             // === 朝向yaw状态机(昆虫#1668方案): trust+EMAτ0.12+12rad/s最短弧 ===
             // R17a: trust门控按鱼速域重标定(10,22)px/s — 昆虫(50,90)高于鱼巡速
             // (锦鲤17-38/鲸13)→trust≡0朝向冻结在出生值=ali塌0.06实锤
+            // #1762(#8314-5)严格对齐: vel水平分量重投影到当前朝向 — 速度方向
+            // 构造性≡鱼头朝向(任何时刻): ①转弯=鱼体先转heading、速度跟随重定向
+            // (carve转弯, 消灭"头朝A游向B"侧滑); ②顺序关键: yaw状态机先读自由
+            // 积分的vel求目标方向, 投影放在其后 — 否则vel≡heading会让EMA目标
+            // 冻结死锁; ③速度大小基本保留+急转按偏航角小量能耗(下方turnLoss)
             {
                 float spdH = length(vel.xz);
                 float yawCur = yawVel;
@@ -1962,6 +1970,7 @@ void main(){
                 float emaS = rollVel;
                 yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
                 float trust = smoothstep(10.0, 22.0, spdH);
+                float yawStep = 0.0;
                 if(trust > 0.001){
                     float yawRaw = atan(-vel.x, -vel.z);
                     float k = 1.0 - exp(-dt / 0.12);
@@ -1970,7 +1979,8 @@ void main(){
                     float yawTgt = atan(emaS, emaC);
                     float d = yawTgt - yawCur;
                     d = mod(d + 3.14159265, 6.2831853) - 3.14159265;
-                    yawCur += d * min(1.0, 12.0 * dt) * trust;
+                    yawStep = d * min(1.0, 12.0 * dt) * trust;
+                    yawCur += yawStep;
                     yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
                     float emaN = max(length(vec2(emaC, emaS)), 1e-4);
                     emaC /= emaN; emaS /= emaN;
@@ -1978,6 +1988,17 @@ void main(){
                 yawVel = yawCur;
                 pitchVel = emaC;
                 rollVel = emaS;
+                // --- #8314-5: 速度重投影(严格对齐的构造性保证) ---
+                // 转弯能耗: 偏航步幅越大速度损失越多(真鱼急转减速, 90°转弯
+                // 累计≈-25%; 防止"满速瞬时掉头"违和), trust低速段yawStep≈0无损失
+                float spdHj = length(vel.xz);
+                if(spdHj > 0.25){
+                    spdHj *= 1.0 - 0.30 * min(abs(yawStep) / 1.5707963, 1.0);
+                    vel.x = -sin(yawCur) * spdHj;
+                    vel.z = -cos(yawCur) * spdHj;
+                }
+                // 转弯率rad/s → beatE转弯加成(旧VS端dYaw差值项在对齐后恒0已废)
+                turnRateF = abs(yawStep) / max(dt, 1e-4);
             }
             // === Banking roll: vel×toTarget横向叉积(昆虫同式) + 鲸缓滚 ===
             {
@@ -1993,13 +2014,21 @@ void main(){
                 if(fsv==6) bankF += sin(time*0.23 + seed*0.41)*0.07;
                 roll = clamp(bankF, -0.4, 0.4);
             }
-            pitch = 0.0;   // heading pitch由VS从vel计算
+            pitch = 0.0;   // heading pitch由VS从vel计算 (下方swimPhase块写beatE)
         }
 
         // === #1762(#8314-2): swimPhase尾摆相位累加器 → extra.w(base+23) ===
         // VS/CS同源swimHz表+emitter override(extraParams.z>0.5时velParams.w);
         // Strouhal kinF=(spd/巡航)^0.75与VS完全同式; 每帧严格积分∫2πf·dt —
         // VS旧uTime*wFreq在速度变化时相位跳变=疯狂摆尾的根因, 此处根治
+        // #1762(#8314-2续): 相位频率×drive(beat-glide) — glide段尾摆平滑减速
+        // 归停(配合beatE幅度归零=真鱼burst-and-glide: 脉冲摆尾↔滑翔收鳍)
+        // === #1762(#8314-2彻底): beatE尾摆能量 → rotation.y(base+9)槽位 ===
+        // 鱼heading pitch由VS从vel计算(该槽位对鱼恒0空闲, CPU回读不涉及);
+        // beatE = drive(beat-glide驱动段) × kinC(速比^0.75) × (1+转弯加成1.1
+        // +冲刺加成0.5) — 摆幅完全由游动行为驱动: 加速/急转大幅摆尾(风主
+        // 钦定语义), 滑翔/静止近乎收鳍; 旧VS端速度耦合+turnF差值项废除
+        // (turnF在#8314-5严格对齐后dYaw≡0恒失效, 且不能表达glide收鳍)
         {
             float swimHzC = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
                          : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
@@ -2012,8 +2041,20 @@ void main(){
                        : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
             float kinC = clamp(pow(clamp(spdHsC / max(vCrC, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
             float swimPhaseN = p.extra.w
-                  + 6.2831853 * swimHzC * mix(0.85, 1.15, fract(seed*0.031)) * kinC * dt;
+                  + 6.2831853 * swimHzC * mix(0.85, 1.15, fract(seed*0.031))
+                  * kinC * mix(0.45, 1.0, drive) * dt;
             p.extra.w = mod(swimPhaseN, 6.2831853);
+            // beatE: 静态特写0.30(悬停轻摆); 冲刺=沿航向推力/600px/s²(鲑冲刺/
+            // 鼠标逃散/boids爆发→摆幅立增, drive周期外的瞬时加速也覆盖)
+            if(fishStatic){
+                pitch = 0.30;
+            } else {
+                float thrF = clamp(dot(vec3(-sin(yawVel), 0.0, -cos(yawVel)), accel) / 600.0, 0.0, 1.0);
+                pitch = clamp(drive * kinC
+                              * (1.0 + 1.1 * clamp(turnRateF / 2.2, 0.0, 1.0)
+                                    + 0.5 * thrF),
+                              0.0, 1.9);
+            }
         }
     }
 

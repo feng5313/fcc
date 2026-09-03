@@ -602,32 +602,23 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float sway = clamp(uTypeVfx[6].y, 0.0, 1.5); // #1699R6h6: 尾摆幅度迁vfxB —
                                                      // vfxC让位鼠标吸引(与昆虫/鸟同源, CS鼠标力块velParams.z)
                                                      // (旧vfxC尾摆+无吸引滑条=风主#8039"鼠标吸引要显示在面板")
-        sway = clamp(sway, 0.0, 1.5);
-        // R15(风主"摆动和游动速度完全不匹配,像蝌蚪"根治): 尾摆频率耦合游速 —
-        // 真鱼生物力学Strouhal关系 f∝U^0.75。旧固定Hz=慢速游仍高频摆尾
-        // (原地打水蝌蚪观感实锤), 快速游又摆不过来。kin=(spd/物种巡航速)^0.75,
-        // vCr表与CS cs_physics 1434-1443同源; 限幅[0.40,1.65]保持各速度段生动
-        float spdHs = length(vVel.xz);
-        float vCrVs = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
-                    : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
-        float kinF = clamp(pow(clamp(spdHs / max(vCrVs, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
         // #1762(#8314-2根治"莫名疯狂摆动"): 相位源换CS swimPhase累加器(base+23) —
         // 旧 uTime*wFreq 中 wFreq随速度实时变化, 真实相位=∫wFreq·dt≠uTime*wFreq,
         // 速度波动时相位误差∝运行时长(10分钟后微小频率漂移=整周期跳变=疯狂
         // 摆尾实锤)。CS每帧swimPhase+=wFreq·dt严格积分连续, VS只读不再自积
         float swimPhase = particleData[base+23];
-        // 慢速收鳍小摆 / 快速全幅 (真鱼慢游减小摆幅防"原地打水")
-        // #1762: 下限0.40→0.12(慢游近乎停摆=静悬鱼), smoothstep平滑过渡
-        sway = clamp(sway, 0.0, 1.5);
-        sway *= mix(0.18, 1.05, smoothstep(0.12, 1.05, kinF));
-        // #1762(#8314-2): 摆幅与转弯行为关联 — dYaw=体朝向yawCur(CS朝向状态机
-        // EMA, base+15)与速度方向差(最短弧), 转弯越急摆幅越大(真鱼转弯C形启动
-        // 大幅摆尾), 直线巡游只轻摆(根治"与游动行为无关的恒定浮夸摆动")
-        float yawRawT = atan(-vVel.x, -vVel.z);
-        float dYawT = particleData[base+15] - yawRawT;
-        dYawT -= 6.2831853 * floor(dYawT * 0.15915494 + 0.5);   // 最短弧wrap到[-π,π]
-        float turnF = clamp(abs(dYawT) / 0.5, 0.0, 1.0);
-        sway *= (1.0 + 0.8 * turnF);
+        // #1762(#8314-2彻底): 摆幅=尾摆能量beatE(CS计算经rotation.y/base+9槽位
+        // 传递; 鱼heading pitch由下方heading块从vel计算, 该槽位对鱼空闲恒0,
+        // CPU回读不涉及) — beatE=beat-glide驱动×速比^0.75×(1+转弯1.1+冲刺0.5):
+        // 加速/急转弯大幅摆尾, 滑翔段/近零速近乎收鳍(真鱼burst-and-glide;
+        // 风主钦定"摆动和游动行为关联, 只有加速、转弯才大幅摆动")。旧VS端
+        // kinF速度耦合+dYaw转弯差值两项废除 — 速度耦合不能表达glide收鳍
+        // (glide仍28%摆动=静鱼打水), dYaw项在#8314-5严格对齐后恒≡0失效
+        float beatE = clamp(particleData[base+9], 0.0, 1.9);
+        pitch = 0.0;   // base+9槽位已复用为beatE — 通用pitch旋转必须清零
+        float swayEnvB = mix(0.05, 1.0, smoothstep(0.05, 0.80, beatE))
+                       * mix(1.0, 1.30, clamp(beatE - 1.0, 0.0, 0.9));
+        sway *= swayEnvB;
         // --- R16尾鳍俯视水平化: 竖叉/圆尾(tMode0, 非鲸豚非鳐)在渲染系为竖直
         //     平面(x≈0, y背腹×z体长展开) — 俯视(camPitch→+90°)下侧边对相机=
         //     细缝不可见 → 绕local-z(体长轴)roll 90°展平成水平扇(真鱼俯视尾鳍
@@ -747,9 +738,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 float wavePhase = swimPhase + phaseF - tAlong * 2.4;
                 if(cetF) mpos.y += sin(wavePhase) * swayEnv;
                 else     mpos.x += sin(wavePhase) * swayEnv;
-                // #1762: 转弯C形侧偏 — 尾甩向转弯外侧(dYaw=朝向-速度向, 右转
-                // dYaw>0尾偏-X=外侧; 真鱼转弯身体C形弯曲尾甩外=蹬水启动)
-                mpos.x += -sign(dYawT) * turnF * 0.04 * sway;
+                // #1762(#8314-2续): 转弯C形侧偏项废除 — dYawT/turnF在严格对齐
+                // (#8314-5 vel重投影)后恒≡0失效; 转弯大幅摆尾观感由beatE转弯
+                // 加成承担(CS端turnRate直接进beatE), banking roll给转弯方向感
                 // 行波法线解析倾斜 — 表面x=A(t)sin(ωt-k·t): ∂x/∂t=-A·k·cos(phase)
                 // 波峰波谷表面倾角±~20°(尾端) → 光影随波流动=活鱼感
                 // (旧驻波斜率恒0=法线不变=刚体平移光影=木棍)
@@ -761,8 +752,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 else     mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
                                                mnor.y,
                                                mnor.x*snW + mnor.z*cnW));
-                // #1762: 旧"鳍被动随流抖动"(弦向相位差波浪=抹布)与turnF侧偏
-                // 均已废除 — 鳍区现走完整行波+C形偏移(上方tAlong=解剖站),
+                // #1762: 旧"鳍被动随流抖动"(弦向相位差波浪=抹布)与C形侧偏
+                // 均已废除 — 鳍区现走完整行波(上方tAlong=解剖站),
                 // 鳍=身体mesh一部分, 无任何独立鳍动画路径
             }
             // #1699R9n24: 鳐(fsv4)盘面法线恒定+Y — 移到翼拍/行波扰动之后(旧531行
@@ -1330,27 +1321,19 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
     // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===
     // CS写: rotation.w=EMA sin / angVel.x=EMA cos / angVel.w=当前yaw; 门限40/75
+    // #1762(#8314-5)严格对齐: CS端已把vel水平分量重投影到yawCur → 速度方向
+    // 构造性≡鱼头朝向; VS直接用CS持久化yaw(25%EMA微调混合废除 — 该混合
+    // 使mesh朝向偏离CS yaw=渲染与物理朝向不一致), pitch按全3D速度精确计算
     if(type==6u){
-        float emaCf = particleData[base+12];
-        float emaSf = particleData[base+11];
-        float emaLenF = length(vec2(emaCf, emaSf));
         float spdHf = length(pVel.xz);
-        float trustF = smoothstep(40.0, 75.0, spdHf);
-        float yawTgtF;
-        if(emaLenF > 0.01){
-            yawTgtF = atan(emaSf, emaCf);
-        } else {
-            vec3 fwdF = pVel;
-            float fl3 = length(fwdF);
-            if(fl3 < 1.0){
-                float blendF = fl3;
-                fwdF = mix(vec3(0.0, 0.0, -1.0), fwdF / max(fl3, 0.001), blendF);
-            }
-            yawTgtF = atan(-fwdF.x, -fwdF.z);
-        }
-        // Pitch: 鱼体基本水平, 仅随垂直速度微俯仰(±25°)
-        float velPitchF = atan(pVel.y, max(spdHf, 0.001)) * trustF;
-        float pitchHF = clamp(velPitchF, -0.44, 0.44);
+        // #8314-5: pitch门控改全3D速度(6,16)px/s — 旧水平速度门控(40,75)在
+        // 垂直机动(跃水/俯冲, 水平速度低)时pitch归零=鱼水平姿态垂直移动的
+        // 朝向失配; 门限降到鱼巡速以下, 任何真实运动都精确俯仰对齐
+        float trustF3 = smoothstep(6.0, 16.0, length(pVel));
+        // Pitch: 鱼体随垂直速度俯仰, ±60°完整覆盖跃水/俯冲弧线(旧±25°钳位
+        // =海豚跃水段头仰不足+垂直下潜失配; 真海豚出水仰角可达60°+)
+        float velPitchF = atan(pVel.y, max(spdHf, 0.001)) * trustF3;
+        float pitchHF = clamp(velPitchF, -1.05, 1.05);
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
         float rpz_xF = rp.y*psaF + rp.z*pcaF;
@@ -1364,13 +1347,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rnr = vec3(rnr.x, rnyT_xF, rnzT_xF);
 
         // Banking roll: CS已算roll=转弯倾角; 此处仅应用(Rz在通用块已乘mz,mx)
-        // Yaw: CS持久化朝向为主
+        // Yaw: CS持久化朝向 — CS端vel已重投影≡该朝向, 直接使用(严格对齐)
         float yawCurF = particleData[base+15];
         yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
-        float alignBF = trustF * 0.25;
-        float dyawF = yawTgtF - yawCurF;
-        dyawF = mod(dyawF + 3.14159265, 6.2831853) - 3.14159265;
-        float yawHF = yawCurF + dyawF * alignBF;
+        float yawHF = yawCurF;
         float ycaF = cos(yawHF), ysaF = sin(yawHF);
         // #R9n63: 远侧眼剔除v2 — 眼quad法线局部(±1,0,0), 经yaw(ycaF,ysaF)+camPitch
         // (cca=cos(camPitchAng)≥0)旋转后z分量=∓ysaF*cca。相机在+Z侧(viewZ=cameraDist
