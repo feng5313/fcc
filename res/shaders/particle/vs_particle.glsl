@@ -205,17 +205,37 @@ void main(){
         flipSY = 1.0;
         rot = vec2(off.x, off.y);
         float mul = 0.22;
+        // #1763(风主#8318): 所有烟花主粒子(爆星)大小×1.5 — VS渲染端纯视觉缩放,
+        // 禁改CS端size(decay减法/size<=0死亡判定会连带拉长爆星寿命改变时序)
+        const float kMainMul = 1.2;
+        float cap = 63.0;
+        bool isMain = false;
         if(phase < 0.5) mul = 0.24 * 0.6;       // shell 主体×0.6
-        else if(phase < 1.5) mul = 0.30 * 0.6;  // flair 主体×0.6
-        else if(phase > 2.4) mul = 0.28;        // crackle (含末期 2.6 和盘龙定制 2.5)
+        else if(phase < 1.5){
+            mul = 0.30 * 0.6 * kMainMul;        // flair 主粒子(爆星)×1.5
+            isMain = true;
+        }
+        else if(phase > 2.4){
+            // crackle (含末期 2.6 和盘龙定制 2.5)
+            // 满天星(seedT=4, angVel.w): 爆星恒隐形(size=0.25), 可见主体=末期
+            // crackle星海 → 视为其主粒子同×1.5; 其余模型crackle=余烬次级不变
+            mul = 0.28;
+            if(abs(particleData[base+15] - 4.0) < 0.25){
+                mul *= kMainMul;
+                isMain = true;
+            }
+        }
         else {
             // 普通拖尾×0.5; 曳尾滑条仍影响点径
             float tw = clamp(uFwTrail, 0.0, 1.5);
             mul = 0.28 * (0.70 + tw * 0.55) * 0.5;
         }
+        // 主粒子上限同步×1.5: 大烟花爆星(bombSize>233@1080p)原本已顶格63px,
+        // 不抬上限则×1.5被钳制失效; 壳弹/拖尾/余烬crackle仍受63px上限
+        if(isMain) cap = 63.0 * kMainMul;
         float szMin = (phase > 1.5 && phase < 2.4) ? 2.5 : 2.5;
         float szPx = max(size * mul * screenScale, szMin);
-        rs = clamp(szPx, szMin, 63.0);
+        rs = clamp(szPx, szMin, cap);
     }
     if(type==9u){
         // 正方形画布: 电弧外形 100% 由 FS SDF 决定, 禁拉成长条面片拼接
