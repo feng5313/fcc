@@ -1509,13 +1509,16 @@ void main(){
         pitch = 0.0; // heading pitch由VS从vel计算
     }
 
-    // === #1699R17 鱼群游泳物理 — 参照昆虫(type16)重写 (风主#8311) ===
-    // 坐标系与昆虫/渲染完全同源: pos.xy=屏幕平面, pos.z=纵深(小);
-    // 删除R13ψ运动学/R16 y↔z交换 — "物理平面⊥渲染屏幕"轴向矛盾类根因结构性消灭。
-    // 架构(昆虫同构): 目标驱动seek(80%)+wander噪声(20%) → accel积分vel;
-    // 朝向yaw状态机+EMA(昆虫#1668方案原样), 鼠标accel(通用块)恢复生效。
-    // 物种(0-6): 杂鱼急窜/锦鲤悠缓/鲑巡航冲刺/鲨大回环/鳐滑翔/海豚跃水/鲸慢巡;
-    // 群(7-9): 密球饵球/V楔迁徙/海豚群弧错相跃水
+    // === #1768 鱼群游泳物理 — 参照飞鸟(#1749)架构完全重写 (风主#8324) ===
+    // 坐标系: pos.xy=屏幕平面, pos.z=纵深(小, 透视近大远小), 与昆虫/鸟/渲染同源。
+    // 架构(飞鸟同构, 完全删除旧R17昆虫式seek力+boids三力群游):
+    //   单鱼: 前向航路点走廊(水平航向±turnMax扇区+潜深角限幅引导+深度带) →
+    //         Reynolds arrive-seek速度匹配转向(velDes-vel)×k (替代旧seek力);
+    //   群:   屏幕xy椭圆恒速行进锚点+锚速解析导数+编队槽位+分离力(替代旧boids
+    //         三力/群锚点弱seek/cruise推进力) → Reynolds移动编队控制:
+    //         velDes=锚速+槽位恢复×1.6 (成员速度匹配锚速=整体随群行进不停留);
+    //   鱼特有保留: beat-glide游动节律/深度滑翔角servo/yaw严格对齐vel重投影/
+    //         swimPhase尾摆相位+beatE能量/水面mask出生与活动域限制/特写静态。
     if(type==6u){
         vec3 basicAccelF = accel;
         int fsv = clamp(int(shapeParam + 0.5), 0, 9);
@@ -1538,37 +1541,49 @@ void main(){
         }
         float pxS = max(screenScale, 0.05);
 
-        // === 物种巡游速度(px/s@1080p)/seek刚度 (R6标定表保留) ===
-        float vCruise, seekFF;
-        if(fsv==0){      vCruise=90.0;  seekFF=520.0; }   // 小杂鱼 快而碎
-        else if(fsv==1){ vCruise=38.0;  seekFF=180.0; }   // 锦鲤 悠缓
-        else if(fsv==2){ vCruise=70.0;  seekFF=300.0; }   // 鲑鱼 巡航
-        else if(fsv==3){ vCruise=64.0;  seekFF=170.0; }   // 鲨鱼 大回环
-        else if(fsv==4){ vCruise=42.0;  seekFF=200.0; }   // 鳐鱼 滑翔
-        else if(fsv==5){ vCruise=88.0;  seekFF=340.0; }   // 海豚 跃水推进
-        else if(fsv==6){ vCruise=30.0;  seekFF=140.0; }   // 鲸鱼 巨躯
-        else if(fsv==7){ vCruise=120.0; seekFF=650.0; }   // 小鱼群 密球急转
-        else if(fsv==8){ vCruise=95.0;  seekFF=420.0; }   // 大鱼群 V楔推进
-        else           { vCruise=110.0; seekFF=480.0; }   // 海豚群 跃水脉冲
+        // === 鱼种参数矩阵 (飞鸟#1749十参数制; 巡速沿用旧标定表px/s@1080) ===
+        // cruise: 巡航 | seekK: Reynolds转向增益(1/s, 鸟0.9~4.0同域)
+        // turnMax: 航路点扇区半角(rad) | legPer: 航段周期(s)
+        // diveK: 深度引导潜深角极限(rad); beat-glide滑翔占比=下方bgG表
+        float cruiseF, seekKF, turnMaxF, legPerF, diveKF;
+        if(fsv==0){      // 小杂鱼 快而碎
+            cruiseF=90.0;  seekKF=2.6; turnMaxF=0.55; legPerF=7.0+fract(seed*0.371)*9.0;  diveKF=0.60;
+        } else if(fsv==1){ // 锦鲤 悠缓
+            cruiseF=38.0;  seekKF=1.6; turnMaxF=0.40; legPerF=12.0+fract(seed*0.371)*10.0; diveKF=0.55;
+        } else if(fsv==2){ // 鲑鱼 巡航+冲刺
+            cruiseF=70.0;  seekKF=2.2; turnMaxF=0.50; legPerF=6.0+fract(seed*0.371)*6.0;  diveKF=0.55;
+        } else if(fsv==3){ // 鲨鱼 椭圆大回环(无航路点)
+            cruiseF=64.0;  seekKF=1.8; turnMaxF=0.30; legPerF=10.0;                      diveKF=0.21;
+        } else if(fsv==4){ // 鳐鱼 滑翔
+            cruiseF=42.0;  seekKF=1.7; turnMaxF=0.30; legPerF=9.0+fract(seed*0.371)*7.0;  diveKF=0.50;
+        } else if(fsv==5){ // 海豚 跃水推进
+            cruiseF=88.0;  seekKF=2.8; turnMaxF=0.65; legPerF=8.0+fract(seed*0.371)*7.0;  diveKF=0.61;
+        } else if(fsv==6){ // 鲸鱼 巨躯长直线
+            cruiseF=30.0;  seekKF=1.3; turnMaxF=0.20; legPerF=20.0+fract(seed*0.157)*15.0; diveKF=0.18;
+        } else if(fsv==7){ // 小鱼群 密球急转
+            cruiseF=120.0; seekKF=3.2; turnMaxF=0.70; legPerF=4.0;                       diveKF=0.60;
+        } else if(fsv==8){ // 大鱼群 松散纺锤洄游
+            cruiseF=95.0;  seekKF=2.4; turnMaxF=0.60; legPerF=5.0;                       diveKF=0.60;
+        } else {           // 海豚群 跃水脉冲
+            cruiseF=110.0; seekKF=2.8; turnMaxF=0.65; legPerF=6.0;                       diveKF=0.61;
+        }
+        // 巡航按图片/FBO尺度(鸟同款: ImageArea缩小时不相对图面过快)
+        cruiseF *= flyMulF * pxS;
         // R9n99m7(风主#8259): 无鼠标交互时慢速悠闲巡游
         float idleF = (abs(uMouse.z) < 0.05 && uMouse.w < 0.01) ? 0.45 : 1.0;
-        vCruise *= idleF;
+        cruiseF *= idleF;
         activityF *= mix(0.55, 1.0, idleF);
-        seekFF *= mix(0.70, 1.0, idleF);
-        // === #8316 游动有动有静: beat-glide(脉冲巡游↔滑翔) — 真鱼鲹科/鲨/鲸
-        // burst-and-glide: beat段摆尾加速, glide段收鳍省力滑行缓降速;
-        // per-species周期T/滑翔占比bgG: 沙丁群几乎不停(0.10)/鲸长周期长滑(22s,0.70)
+
+        // === #8316 beat-glide游动节律(有动有静): burst段摆尾加速↔glide段收鳍滑行 ===
+        // 群(fsv7-9)不调制cruise — 锚速=行进主体恒速, 成员cap必须≥锚速(不掉队);
+        // 单鱼保留脉动(巡游有动有静), 群内个体灵动由beatE摆尾/微扰表达。
         float bgT = (fsv==0)?4.0:(fsv==1)?9.0:(fsv==2)?6.0:(fsv==3)?14.0:(fsv==4)?10.0
                   : (fsv==5)?7.0:(fsv==6)?22.0:(fsv==7)?3.5:(fsv==8)?4.0:6.0;
         float bgG = (fsv==0)?0.35:(fsv==1)?0.55:(fsv==2)?0.30:(fsv==3)?0.60:(fsv==4)?0.65
                   : (fsv==5)?0.45:(fsv==6)?0.70:(fsv==7)?0.15:(fsv==8)?0.10:0.35;
         float bgCyc = fract(time/bgT + seed*0.137);
         float drive = smoothstep(bgG, bgG + 0.25, bgCyc) * (1.0 - smoothstep(0.97, 1.0, bgCyc));
-        vCruise *= mix(0.32, 1.0, drive);
-        // #1762修正: seekFF不再×drive — arrive的desired=vCruise×dist因子已含
-        // cruise缩放(R12语义), 再×0.25=双重缩小→glide段seek力仅beat段8%→
-        // 转向无力→vel-heading夹角长存→ali 0.519仍FAIL; 方向力保全速, 速度
-        // 层语义由vCruise×drive+vel衰减下限承担(真鱼glide仍朝目标直滑)
+        if(!isSchool) cruiseF *= mix(0.32, 1.0, drive);
 
         // === 活动域(屏幕空间): mode1/2/4=发射器屏幕矩形; 其余=uBounds全图域 ===
         int emIdGa = int(p.extra.y);
@@ -1579,8 +1594,7 @@ void main(){
             emModeF = int(emitters[emIdGa].extraParams.x + 0.5);
             if(emModeF == 1 || emModeF == 2 || emModeF == 4){
                 // #1699R9e: 固定位置且半径==0 → 活动范围=全图(maskFish仍限制)
-                // R17a: 域半幅=完整sizeDir(=出生盘半径) — 旧·0.5使出生盘外圈
-                // 首帧被域clamp拽回(轨迹实测164.6→94.5单帧-70px"出生瞬移"实锤)
+                // R17a: 域半幅=完整sizeDir(=出生盘半径) — 防"出生瞬移"
                 vec3 eszF = emitters[emIdGa].sizeDir.xyz;
                 if(max(abs(eszF.x), max(abs(eszF.y), abs(eszF.z))) > 0.5){
                     boundsCnF = emitters[emIdGa].posShape.xyz;
@@ -1590,34 +1604,26 @@ void main(){
         }
         float halfWw = uCollision.w * 0.5;
         float halfHw = uCollision2.x * 0.5;
-        // 域: x/y=屏幕矩形; z=纵深薄带(近水面 — mode4纵深=发射器sizeDir.z, 其他±120px)
         float swimLoX = max(boundsCnF.x - boundsExtF.x * 1.05, -halfWw * 0.94);
         float swimHiX = min(boundsCnF.x + boundsExtF.x * 1.05,  halfWw * 0.94);
         float swimLoY = max(boundsCnF.y - boundsExtF.y * 1.05, -halfHw * 0.94);
         float swimHiY = min(boundsCnF.y + boundsExtF.y * 1.05,  halfHw * 0.94);
+        // 域: x/y=屏幕矩形; z=纵深薄带(近水面 — mode4纵深=发射器sizeDir.z, 其他±120px)
         float depthRgF = 120.0 * pxS;
         if(emModeF == 4){
             float rzW = max(abs(emitters[emIdGa].sizeDir.z), 40.0);
-            // #1762R20(风主"鱼整体漂移"): 深度带上限=透视滑动预算。
-            // 旧 R17b fishLenPx*10: 大鱼(鲨spScale11.95/鲸35)在4K下带深
-            // 1500-3000px, 鱼潜至带底 persp=camD/(camD+z)≈0.72 → 整群屏幕
-            // 位置向屏心压缩28%+缩小28%, 40s缓变下潜=「整体漂移走」观感
-            // (driftA实测: 质心z -64→-1700驻留带底)。
-            // 新语义: 带深=min(max(2×纵深半径, 4×渲染全长), 0.16×屏高),
-            // 0.16×屏高 → 最深 persp=2H/(2H+0.16H)=0.926 → 滑动/缩小≤7.4%
-            // (保纵深层次可感且不漂移); 小鱼(4×全长<0.16H)维持体长语义。
-            // R17b zR纵深利用判据不受影响(判据=带内散布利用率, 带变浅仍过)。
+            // #1762R20: 深度带上限=透视滑动预算(0.16×屏高, 防"整体漂移"观感)
             int fsvD = clamp(int(p.typeColor.y - 62.0 + 0.5), 0, 9);
             float spS2[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
             float fishLenPx = size * spS2[fsvD] * 1.75 * pxS;
-            float slideCapZ = uCollision2.x * 0.16;   // screenH×0.16 (VS camD=2×screenH)
+            float slideCapZ = uCollision2.x * 0.16;
             depthRgF = min(max(max(rzW * 2.0, fishLenPx * 4.0), 40.0 * pxS),
                            max(slideCapZ, 60.0 * pxS));
         }
         float swimHiZ = -6.0 * pxS;
         float swimLoZ = swimHiZ - depthRgF;
 
-        // === #1699R9n100m1 水面鱼mask标志 (目标钳制/软推共用) ===
+        // === #1699R9n100m1 水面鱼mask标志 (目标/锚点钳制+软推共用) ===
         bool maskFish = (uWaterMaskActive > 0.5) && (emModeF != 3)
                      && (emIdGa >= 0 && emIdGa < uEmitterWindCount)
                      && (emitters[emIdGa].viewParams.y > 0.5);
@@ -1630,17 +1636,14 @@ void main(){
             fishStatic = (cvw > 0.5f) && (cvw <= 1.5f);
         }
 
-        // === 目标生成(屏幕xy) ===
+        // === 目标生成(鸟式架构) ===
         vec3 targetF;
         vec3 anchorF2 = vec3(0.0);
+        vec3 anchorVelF = vec3(0.0);   // 群锚速(解析导数) — Reynolds移动编队控制用
+        float flockSeed = float(emIdGa >= 0 ? emIdGa : 0);
         if(!isSchool){
             if(fsv==3){
-                // 鲨鱼: 屏幕平面椭圆大回环巡逻 + 恒定个体深度
-                // #1762R21修复(driftA10实锤): 旧z=0.5+0.4sin(orbSh*0.63)每圈
-                // 深度摆动, servo生效后yaw持续偏深水→2D椭圆变z螺旋→投影进动
-                // =质心游走700px+驻留远点(基线≤336px); 真实鲨鱼巡游=同层恒定
-                // 深度(换层是缓慢单向事件非每圈摆); 改每鱼固定深度偏好(哈希,
-                // 群内z分层保留)→椭圆2D闭合轨道稳定
+                // 鲨鱼: 屏幕平面椭圆大回环巡逻 + 每鱼固定深度偏好(R21: 2D闭合轨道)
                 float orbSh = time*(0.10+fract(seed*0.061)*0.05)*(fract(seed*0.77)>0.5?1.0:-1.0) + seed*0.13;
                 float rSh = min(swimHiX-swimLoX, swimHiY-swimLoY)*0.36;
                 float hzSh = clamp(fract(sin(seed*0.013)*43758.5453), 0.10, 0.90);
@@ -1657,31 +1660,31 @@ void main(){
                                mix(swimLoY+30.0*pxS, swimHiY-20.0*pxS, bW),
                                mix(swimLoZ+10.0*pxS, swimHiZ-4.0*pxS, 0.35*bW));
             } else {
-                // #1709 前向扇区航路点: 目标始终在当前航向±30°扇区内
-                // (长直线+缓弧, 到点不绕圈不急折返); 周期表保留R12d标定
-                float perF = (fsv==0) ? 7.0+fract(seed*0.371)*9.0
-                           : (fsv==1) ? 12.0+fract(seed*0.371)*10.0
-                           : (fsv==2) ? 6.0+fract(seed*0.371)*6.0
-                           : (fsv==4) ? 9.0+fract(seed*0.371)*7.0
-                                      : 8.0+fract(seed*0.371)*8.0;
-                float cycF = floor(time/perF + seed*0.01);
+                // 前向航路点走廊(鸟#1749经典分解): 水平航向±turnMax转向 →
+                // 航段长度(域幅度分档) + 深度带哈希偏好+潜深角限幅引导
+                // (航段内z变化≤diveK×legLen → 无"先垂直扎再水平游")
+                float cycF = floor(time/legPerF + seed*0.01);
                 float t1 = fract(sin(cycF*12.9898+seed*78.233)*43758.5453);
-                float t2 = fract(sin(cycF*93.989+seed*15.781)*16384.0);
-                vec2 fDirF = (length(vel.xy) > 25.0*pxS)
+                float t3 = fract(sin(cycF*45.123+seed*31.717)*8192.0);
+                vec2 fDirF = (length(vel.xy) > 20.0*pxS)
                            ? vel.xy / max(length(vel.xy), 1e-3)
-                           : vec2(cos(seed*3.1), sin(seed*3.1));
-                float trnF = (t1-0.5)*1.05;                  // ±30° 缓转向
-                float cTn = cos(trnF), sTn = sin(trnF);
+                           : normalize(vec2(cos(seed*3.1), sin(seed*2.3)*0.4) + vec2(1e-4));
+                float aTF = (t1 - 0.5) * 2.0 * turnMaxF;
+                float cTn = cos(aTF), sTn = sin(aTF);
                 vec2 wDirF = vec2(fDirF.x*cTn - fDirF.y*sTn,
                                   fDirF.x*sTn + fDirF.y*cTn);
-                float dTgtF = min(swimHiX-swimLoX, swimHiY-swimLoY)*(0.32+0.42*t2);
-                // R17b: 深度=每鱼持久偏好带(哈希+慢摆) — 旧恒中层使全群z挤一点
-                // #1762R21: sin-hash强散列(对seed分布零假设, 跨GPU/驱动稳定);
-                // 旧fract(seed*0.473)线性截断对非理想seed有聚集风险
+                float legLenF = (0.30 + 0.45*t3) * min(boundsExtF.x*1.6, boundsExtF.y*2.2);
+                // 深度带: 每鱼持久偏好(哈希+慢摆, R21 sin-hash强散列)
                 float hzF = clamp(fract(sin(seed * 0.013) * 43758.5453) + 0.15*sin(time*0.05 + seed*0.9), 0.05, 0.95);
-                targetF = vec3(pos.xy + wDirF*dTgtF, mix(swimLoZ, swimHiZ, hzF));
-                targetF.x = clamp(targetF.x, swimLoX+16.0*pxS, swimHiX-16.0*pxS);
-                targetF.y = clamp(targetF.y, swimLoY+16.0*pxS, swimHiY-16.0*pxS);
+                float zBandTgt = mix(swimLoZ, swimHiZ, hzF);
+                float dzLegF = clamp(zBandTgt - pos.z, -diveKF*legLenF, diveKF*legLenF);
+                targetF = vec3(pos.x + wDirF.x*legLenF, pos.y + wDirF.y*legLenF, pos.z + dzLegF);
+                targetF = clamp(targetF, vec3(boundsCnF.x - boundsExtF.x*0.92,
+                                              boundsCnF.y - boundsExtF.y*0.92,
+                                              swimLoZ),
+                                       vec3(boundsCnF.x + boundsExtF.x*0.92,
+                                            boundsCnF.y + boundsExtF.y*0.92,
+                                            swimHiZ));
             }
             // 物种轨迹修饰
             if(fsv==0){
@@ -1689,13 +1692,7 @@ void main(){
                 targetF.z += sin(time*0.20 + seed*1.7) * 14.0 * pxS;
                 targetF.xy += vec2(sin(time*2.2+seed*11.0), cos(time*1.9+seed*17.0))*5.0*pxS;
             } else if(fsv==1){
-                // 锦鲤: 偶发浮至近水面换气(smoothstep渐入缓弧上浮)
-                // #1762R21修复(实验C实锤): 旧sin(time*0.21)周期30s/17%占空比
-                // 每周期~5s把target拽向水面-2px→鱼陷"下潜→拽回→再下潜"循环
-                // 永不到达稳态深度带=zR塌29散布压制根因(实验C禁用后zR 29→47
-                // PASS); 真锦鲤换气=分钟级偶发, 降频至0.045rad/s(T≈140s,换气
-                // 弧~24s缓起缓落); 相位seed*53.7大倍数散列(旧*0.53与seed线性
-                // 弱散列同相风险) — 物种灵动特征保留(#8314-3)
+                // 锦鲤: 偶发浮至近水面换气(R21: 分钟级低频缓起缓落弧)
                 float gulp = sin(time*0.045 + seed*53.7);
                 targetF.z += smoothstep(0.55, 0.90, gulp)
                            * (swimHiZ - 2.0*pxS - targetF.z) * 0.85;
@@ -1714,21 +1711,14 @@ void main(){
                 float jPhase = time*(0.55+fract(seed*0.09)*0.18) + seed*6.28;
                 targetF.y += sin(jPhase) * halfHw * 0.30;
             }
-            // === #1762R20 单鱼种同emitter弱群聚力(loose pod) ===
-            // 风主IMG_8474实测: 5×fsv3鲨 meanR 253→650px持续发散 — 单鱼种
-            // (fsv0-6)零互动力, 同点出生的鱼各走各轨道=群散+质心游走=
-            // 「鱼整体漂移/毫无群游特征」; 真实单鱼种共存(鲨群巡游/海豚pod)
-            // =松散caravan: 弱聚合+弱对齐(权重≈群游boids的1/50~1/8, 远小于
-            // seekFF)保物种独有轨道特征不被抹平, 只消除散沙式发散;
-            // count=1发射器零邻居=零影响; 邻域截断(320px)防远距拉扯成团
+            // === #1762R20 单鱼种同emitter弱群聚力(loose pod) 保留 ===
+            // 真实单鱼种共存(鲨群巡游/海豚pod)=松散caravan: 弱聚合+弱对齐保物种
+            // 独有轨道特征, 只消除散沙式发散; count=1零邻居=零影响。
             {
                 int fsvP = clamp(int(shapeParam + 0.5), 0, 9);
                 float spP[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
                 float spScaleP = spP[fsvP];
                 float sepRadP = max(size*0.60*spScaleP, 10.0*pxS);
-                // R20b: 900px感知域 — 320px时散至650px的鱼互相够不着=
-                // 鸡生蛋永不聚合(实测meanR仍640); 弱力×大域=远时弹簧式
-                // 拉回, 近时力趋零, 平衡在松散间距(不成团)
                 float nRadP = max(900.0*pxS, sepRadP*2.0);
                 float nR2P = nRadP*nRadP;
                 vec3 cohP = vec3(0.0), aliP = vec3(0.0), sepP = vec3(0.0);
@@ -1756,23 +1746,14 @@ void main(){
                 }
                 if(nP > 0.5){
                     cohP /= nP; aliP /= nP;
-                    // 弱权重: 聚合0.09/对齐0.7 (群游对应6-15/5.5-9.5的
-                    // ~1/60~1/8) — 平衡态散布≈轨道相位差, 不成团不散沙
                     accel += (cohP - pos) * 0.09;
                     accel += (aliP - vel) * 0.7;
                 }
                 accel += sepP * 1650.0;
             }
         } else {
-            // === #1709 boids三力群游 (加速度式, 原生屏幕空间自动正确) ===
-            // 真实鱼群=动态团块: 分离/对齐/聚集 + 就近邻感知;
-            // 编队特征(饵球/V楔/弧pod)降级为弱偏置场 — boids主导微观运动
-            float flockSeed = float(emIdGa >= 0 ? emIdGa : 0);
-            float hF1 = fract(sin(fract(seed*0.017 + float(idx)*0.618034)*12.9898)*43758.5453);
-            float hF2 = fract(sin(fract(hF1*7.31 + float(idx)*0.754877)*39.346)*24634.63);
-            float hF3 = fract(sin(fract(hF2*11.17 + float(idx)*0.196349)*29.758)*18973.4);
-            float memF = hF1;
-            float memNf = floor(memF*97.0);
+            // === 群(鸟#1749R2式): 椭圆恒速行进锚点 + 锚速解析导数 + 编队槽位 + 分离力 ===
+            // (替代旧boids三力/漫游锚点弱seek/cruise推进力)
             // #1699R3c: vfxD编队紧凑度(windEnv.w, 0=未设置哨兵→1.0)
             float packMul = 1.0;
             {
@@ -1782,142 +1763,111 @@ void main(){
                     packMul = (wPk > 0.01) ? clamp(wPk, 0.4, 1.8) : 1.0;
                 }
             }
-            // 慢游牧群锚点: 屏幕xy漫游 + 纵深带 (showcase: 冻结域中心特写构图)
-            // R17b: 漫游幅度扣编队半长 — V尾280px+漫游±121超半域481px→尾部钉墙
-            // 坍缩(corrV塌0根因); 小域时锚点近驻留, 大域全幅漫游
-            float trFg = time*((fsv==7)?0.13:(fsv==8)?0.075:0.085) + flockSeed*0.37;
-            float ampAxF = max(boundsExtF.x*0.45 - 140.0*pxS, 30.0*pxS);
-            float ampAyF = max(boundsExtF.y*0.60 - 90.0*pxS, 30.0*pxS);
+            // 行进锚点: 屏幕xy椭圆(无折返, |v|无零点, 鸟R2v2鸽群同构) + 深度带慢摆;
+            // ω自适应 = 锚速峰值≈0.55×巡航 ≤ 成员cap(1.12×) → 永不掉队。
+            // (isSchool时cruise未乘drive, 成员cap=1.12×cruise×idle恒≥锚速)
+            float RxA = max(boundsExtF.x * 0.60, 40.0*pxS);
+            float RyA = max(boundsExtF.y * 0.55, 40.0*pxS);
+            float wAnch = clamp(0.55 * cruiseF / max(max(RxA, RyA), 1.0), 0.03, 0.35);
+            float thA = time * wAnch + flockSeed * 1.7;
+            float azA = 0.45 + 0.30*sin(time*0.09 + flockSeed);
             anchorF2 = schoolShow
                 ? vec3(boundsCnF.x, boundsCnF.y, mix(swimLoZ, swimHiZ, 0.5))
-                : vec3(boundsCnF.x + sin(trFg)*ampAxF*(fract(flockSeed*0.7)>0.5?1.0:-1.0),
-                       boundsCnF.y + sin(time*0.055+flockSeed*0.7)*ampAyF,
-                       mix(swimLoZ, swimHiZ, 0.45+0.30*sin(time*0.09+flockSeed)));
-            // --- boids邻域扫描 (同发射器+同种鱼; 半径随视觉尺寸缩放) ---
+                : vec3(boundsCnF.x + cos(thA)*RxA,
+                       boundsCnF.y + sin(thA)*RyA,
+                       mix(swimLoZ, swimHiZ, azA));
+            anchorVelF = schoolShow ? vec3(0.0)
+                : vec3(-sin(thA)*RxA, cos(thA)*RyA, 0.0) * wAnch;
+
+            // --- 分离力(鸟#1749R5式邻域扫描, 替代旧boids三力; 只防撞不聚拢) ---
             float spScaleF;
             {
                 int fsvSc = clamp(int(p.typeColor.y - 62.0 + 0.5), 0, 9);
                 float spS[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
                 spScaleF = spS[fsvSc];
             }
-            float sepRad = max(size*0.60*spScaleF, 10.0*pxS);
-            float nRad   = max(((fsv==7)?54.0:(fsv==8)?70.0:100.0)*pxS, sepRad*2.3);
-            float nR2    = nRad*nRad;
-            vec3  sepA = vec3(0.0), aliA = vec3(0.0), cohA = vec3(0.0);
-            float nSum = 0.0;
-            int spanB = int(uFrameParams.y);
-            if(spanB > 6144) spanB = 6144;
-            for(int k=0; k<spanB; k++){
-                if(k == int(idx)) continue;
-                Particle q = particles[k];
-                if(q.velLife.w <= 0.0) continue;
-                if(uint(q.typeColor.x) != 6u) continue;
-                if(abs(q.typeColor.y - p.typeColor.y) > 0.5) continue;  // 同种fsv
-                if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
-                vec3 dq = q.posSize.xyz - pos;
-                float d2 = dot(dq, dq);
-                if(d2 > nR2 || d2 < 1e-3) continue;
-                float d = sqrt(d2);
-                cohA += q.posSize.xyz;
-                aliA += q.velLife.xyz;
-                nSum += 1.0;
-                if(d < sepRad){
-                    float wS = 1.0 - d/sepRad;
-                    sepA -= dq * (wS*wS / max(d, 0.5));
+            {
+                float sepRadS = max(size*0.60*spScaleF, 10.0*pxS);
+                vec3 sepS = vec3(0.0);
+                int nSd = 0;
+                int spanS = int(uFrameParams.y);
+                if(spanS > 6144) spanS = 6144;
+                for(int k = 0; k < spanS; k++){
+                    if(k == int(idx)) continue;
+                    Particle q = particles[k];
+                    if(q.velLife.w <= 0.0) continue;
+                    if(uint(q.typeColor.x) != 6u) continue;
+                    if(abs(q.typeColor.y - p.typeColor.y) > 0.5) continue;  // 同种fsv
+                    if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
+                    vec3 dq = q.posSize.xyz - pos;
+                    float d2 = dot(dq, dq);
+                    if(d2 < sepRadS*sepRadS && d2 > 1e-3){
+                        float d = sqrt(d2);
+                        sepS -= dq * ((1.0 - d/sepRadS) / max(d, 0.5));
+                        nSd++;
+                    }
+                    if(nSd > 23) break;   // 鸟式截断
                 }
-                if(nSum > 47.5) break;
+                accel += sepS * 1650.0;
             }
-            if(nSum > 0.5){
-                cohA /= nSum;
-                aliA /= nSum;
-                float cohW = (fsv==7) ? 15.0 : (fsv==8) ? 3.0 : 6.0;
-                float aliW = (fsv==7) ? 5.5  : (fsv==8) ? 9.5 : 7.0;
-                accel += (cohA - pos) * cohW;
-                accel += (aliA - vel) * aliW;
-            }
-            accel += sepA * 1650.0;
-            // 群锚点弱seek (维持群体不散出域; 强度远低于单鱼seek)
-            vec3 toAnF = anchorF2 - pos;
-            float dAnF = length(toAnF);
-            if(dAnF > 1.0)
-                accel += (toAnF/dAnF) * seekFF * 0.42 * smoothstep(0.0, 150.0*pxS, dAnF);
 
-            // --- 物种宏观偏置场(屏幕平面, 弱权重晕染轮廓) ---
-            // R17a: cruiseF=群持续巡游方向 — 个体seek到槽位后近似静止→朝向涣散/
-            // boids对齐失效(ali塌0.06实锤); 群沿编队方向恒定推进保持队形流动
-            targetF = anchorF2;
-            vec3 cruiseF = vec3(1.0, 0.0, 0.0);
+            // --- 编队槽位(哈希散布+慢漂移, 成员位置自然交换的流动群) ---
+            // 行进向=锚速方向(纺锤长轴/侧展轴向恒与群行进一致, 真洄游语义)
+            vec2 fwdA2 = anchorVelF.xy;
+            float fwdLen = length(fwdA2);
+            fwdA2 = (fwdLen > 0.5) ? fwdA2 / fwdLen : vec2(1.0, 0.0);
+            vec2 latA2 = vec2(-fwdA2.y, fwdA2.x);
+            float hF1 = fract(sin(fract(seed*0.017 + float(idx)*0.618034)*12.9898)*43758.5453);
+            float hF2 = fract(sin(fract(hF1*7.31 + float(idx)*0.754877)*39.346)*24634.63);
+            float hF3 = fract(sin(fract(hF2*11.17 + float(idx)*0.196349)*29.758)*18973.4);
+            float memF = hF1;
+            float memNf = floor(memF*97.0);
             if(fsv==7){
-                // 饵球: xy径向密度偏置 (boids聚合力实际成球)
-                float aC7 = time*0.20 + flockSeed*2.1;
-                cruiseF = vec3(cos(aC7), sin(aC7)*0.5, 0.0);
+                // 饵球: 轨道面慢翻转的3D球状散布(槽位半径语义)
                 float rN7 = sqrt(hF2);
                 float orbB7 = time*(1.05+fract(flockSeed*0.11)*0.3)*(0.55+1.1*rN7)
                             + flockSeed + memF*6.28;
                 float rb7 = max((16.0 + 46.0*rN7)*pxS, size*(0.35+0.80*rN7)*spScaleF) * packMul;
-                // #1762(#8314-4): 轨道面慢翻转(incF7随时间缓转) — 轨道面静止
-                // =全体成员共面圆环=平面圆盘"三角晶格"观感; 翻转使球各向均匀+缓旋
                 float incF7 = (hF3-0.5)*0.9 + time*0.15;
                 targetF = anchorF2 + vec3(cos(orbB7)*rb7*0.55,
                                           sin(orbB7)*rb7*cos(incF7)*0.55,
                                           sin(orbB7)*rb7*sin(incF7)*0.35)
-                        // #1762: 槽位噪声4→9px且降频 — 高频小抖动被boids平衡态
-                        // 吸收=槽位定格晶格; 低频大漂移=槽位持续重排球体松散流动
                         + vec3(sin(time*1.1+memNf*2.7), cos(time*0.9+memNf*2.1), 0.0)*9.0*pxS;
             } else if(fsv==8){
-                // #1762重写(风主#12:19"为什么要排成V字"): V楔队形彻底废除 —
-                // 真洄游鱼群(鲱/鲹)无V字几何, 是动态流动的松散纺锤团群;
-                // 成员哈希散布3D纺锤域(前窄中宽尾拖尾)+慢漂移=群内位置持续
-                // 交换的自然流, boids聚合对齐主导, 无人工队形
-                float turn8 = smoothstep(-0.18, 0.18, cos(trFg));
-                float hdg8 = mix(3.14159, 0.0, turn8);
-                vec3 fwd8 = vec3(cos(hdg8), sin(hdg8)*0.2, 0.0);
-                vec3 lat8 = vec3(-sin(hdg8), cos(hdg8)*0.8, 0.0);
-                cruiseF = fwd8;
-                // 域内三轴站点(哈希+慢漂移: ~50-80s巡一圈域=位置自然交换)
-                float u8 = fract(flockSeed*0.719 + time*0.021);         // 纵向站
-                float v8 = fract(flockSeed*1.317 + time*0.017)*2.0-1.0; // 横向站
-                float w8 = fract(flockSeed*0.941 + time*0.013)*2.0-1.0; // 垂向站
+                // 洄游群: 松散纺锤站(行进向浅/横向宽/纵深, 哈希+慢漂移)
+                float u8 = fract(flockSeed*0.719 + time*0.021);
+                float v8 = fract(flockSeed*1.317 + time*0.017)*2.0-1.0;
+                float w8 = fract(flockSeed*0.941 + time*0.013)*2.0-1.0;
                 float len8 = min(max(5.0*size*spScaleF, 170.0*pxS),
                                  max((swimHiX - swimLoX) * 0.40, 60.0*pxS));
                 float wid8 = max(1.6*size*spScaleF, 55.0*pxS);
                 float dep8 = max(0.9*size*spScaleF, 30.0*pxS);
-                float taper8 = sin(u8*3.14159);                          // 纺锤轮廓
-                vec3 slot8 = fwd8 * (-(u8-0.35)*len8)
-                           + lat8 * (v8 * wid8 * (0.45+0.75*taper8))
+                float taper8 = sin(u8*3.14159);
+                vec3 slot8 = vec3(fwdA2.x, fwdA2.y, 0.0) * (-(u8-0.35)*len8)
+                           + vec3(latA2.x, latA2.y, 0.0) * (v8 * wid8 * (0.45+0.75*taper8))
                            + vec3(0.0, 0.0, w8 * dep8 * (0.5+0.6*taper8));
-                // 群内自然游动低频微扰(非晶格治理高频小抖, 是游动本身)
                 slot8 += vec3(sin(time*0.8+flockSeed*6.0),
                               cos(time*0.7+flockSeed*9.0),
                               sin(time*0.6+flockSeed*12.0))*10.0*pxS;
                 targetF = anchorF2 + slot8;
             } else {
-                // #1762重写(风主#12:19): 海豚pod=松散侧展平行群 — 真海豚群
-                // 宽浅松散同行, 无sin/cos弧线几何; 成员哈希散布侧宽(纵深)/
-                // 纵浅(行进)/屏y浅域+慢漂移; 跃水行进波保留(灵动特征)
-                float dirSign9 = (fract(flockSeed*0.83)<0.5)?1.0:-1.0;
-                vec3 fwd9 = vec3(dirSign9, 0.0, 0.0);
-                cruiseF = fwd9;
+                // 海豚群: 宽浅侧展平行站(屏y浅+纵深宽) + 跃水行进波
                 float u9 = fract(flockSeed*0.719 + time*0.015);
                 float v9 = fract(flockSeed*1.317 + time*0.012)*2.0-1.0;
                 float w9 = fract(flockSeed*0.941 + time*0.010)*2.0-1.0;
                 float r9 = min(max((80.0+memF*100.0)*pxS, (size*0.9+memF*size*0.8)*spScaleF)*packMul,
                                max((swimHiY - swimLoY)*0.42, 60.0*pxS));
                 targetF = anchorF2
-                        + fwd9 * ((u9*2.0-1.0) * r9 * 0.55)          // 行进向浅散布
-                        + vec3(0.0, v9 * r9 * 0.30, w9 * r9 * 0.85); // 屏y浅+纵深宽=侧展
-                // 跃水行进波(屏幕y, 波峰成员提速) — R17灵动特征保留
+                        + vec3(fwdA2.x, fwdA2.y, 0.0) * ((u9*2.0-1.0) * r9 * 0.55)
+                        + vec3(latA2.x, latA2.y, 0.0) * (v9 * r9 * 0.30)
+                        + vec3(0.0, 0.0, w9 * r9 * 0.85);
                 float arcPos9 = (memF-0.5)*2.0;
                 float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arcPos9*1.9 + memF*0.31;
                 targetF.y += sin(jp9)*min(halfHw*0.34, 140.0*pxS);
             }
-            accel += (targetF - pos) * ((fsv==7)?5.0:(fsv==8)?11.0:6.0);
-            // R17a: 群巡游推进 — 沿cruiseF恒定加速, 与seek/arrive平衡出稳定巡航
-            // (与旧运动学"恒速航向"流动性对齐; 速度上限vmax兜底)
-            accel += cruiseF * (vCruise * 1.4);
         }
 
-        // mode3逆风侧横穿: 目标钉前进方向∞远(seek式, 无位置瞬移), 出屏wrap回绕
+        // mode3逆风侧横穿: 目标钉前进方向∞远, 出屏wrap回绕(保留)
         if(emModeF == 3 && !schoolShow){
             float dxC = (emIdGa >= 0 && emIdGa < uEmitterWindCount)
                         ? emitters[emIdGa].dirCone.x : 1.0;
@@ -1925,13 +1875,26 @@ void main(){
             float slotOX = isSchool ? (targetF.x - anchorF2.x) : 0.0;
             float tyC = clamp(isSchool ? targetF.y : pos.y, swimLoY, swimHiY);
             targetF = vec3(crossX * 10000.0 + slotOX, tyC, targetF.z);
+            if(isSchool) anchorVelF = vec3(crossX, 0.0, 0.0) * cruiseF;  // 链式横穿锚速
             if(crossX > 0.0 && pos.x >  halfWw + 80.0*pxS) pos.x = -halfWw - 40.0*pxS;
             if(crossX < 0.0 && pos.x < -halfWw - 80.0*pxS) pos.x =  halfWw + 40.0*pxS;
         }
 
-        // === 巡游目标水域钳制 (风主#8039/#8151) — 屏幕xy采样黄金收缩 ===
-        // 出生rejection保证出生在水内; 游出界根因=巡游目标可落在岸上;
-        // 沿目标→当前位置方向黄金收缩(0.6^k×8步), 全失败→目标=当前位置
+        // === 巡游目标/群锚点水域钳制 (风主#8039/#8151/#8324) — 黄金收缩 ===
+        // 出生rejection(cs_emit)保证出生在水内; 游出界根因=目标/锚点可落在岸上;
+        // 沿→当前位置方向黄金收缩(0.6^k×8步), 全失败→=当前位置;
+        // 锚点单独钳制(群活动中心恒在水内 → Reynolds锚速+槽位恢复全程水内)
+        if(maskFish && isSchool && !schoolShow && emModeF != 3
+           && waterMaskAt(anchorF2.xy) < 0.5){
+            vec3 toAncW = anchorF2 - pos;
+            bool ancOk = false;
+            for(int kA = 0; kA < 8; kA++){
+                float tShA = pow(0.6, float(kA + 1));
+                vec3 aTry = pos + toAncW * tShA;
+                if(waterMaskAt(aTry.xy) >= 0.5){ anchorF2 = aTry; ancOk = true; break; }
+            }
+            if(!ancOk) anchorF2 = pos;
+        }
         if(maskFish && waterMaskAt(targetF.xy) < 0.5){
             vec3 toTgtW = targetF - pos;
             bool clampedF = false;
@@ -1943,85 +1906,84 @@ void main(){
             if(!clampedF) targetF = pos;
         }
 
-        // === R17核心: 昆虫式seek+wander+二次积分 ===
+        // === Reynolds速度匹配转向 (鸟#1749核心, 替代旧seek力) ===
+        // 期望速度=巡航×目标方向(单鱼arrive近目标减速) 或 锚速+槽位恢复(群),
+        // 比例控制器kAlign收敛 → 转向率有界=平滑弧线, 速度方向恒连续可微。
         float turnRateF = 0.0;   // #1762: 本帧转弯率rad/s(yaw状态机写, beatE消费)
         if(fishStatic){
             // 特写锁定: 位置/速度冻结+yaw保持出生-90°头朝屏幕右(原语义)
-            // #1762: pitch槽位复用=beatE — 静态特写给0.30轻摆(活鱼悬停感, 非0=
-            // 僵尸定帧; swimPhase照常慢积分)
             vel = vec3(0.0);
             yawVel = -1.5707963f; pitchVel = 0.0f; rollVel = 1.0f;
             roll = 0.0; pitch = 0.30;
         } else {
-            // seek: 朝目标(有速度惯性→自动绕圈转向不原地转圈; arrive减速)
             vec3 toTgtF = targetF - pos;
             float dTgtF = length(toTgtF);
-            if(dTgtF > 4.0*pxS){
-                float distFactor = smoothstep(0.0, 100.0*pxS, dTgtF);
-                accel += (toTgtF / dTgtF) * seekFF * distFactor;
+            if(dTgtF > 1.0 && cruiseF > 1.0){
+                if(isSchool && emModeF != 3){
+                    // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s);
+                    // 成员速度匹配锚点=随群整体游动, 限幅1.12×巡航(短暂超速追槽)
+                    vec3 velDesF = anchorVelF + toTgtF * 1.6;
+                    float capF = cruiseF * 1.12;
+                    float vdLenF = length(velDesF);
+                    if(vdLenF > capF) velDesF *= capF / vdLenF;
+                    accel += (velDesF - vel) * seekKF;
+                } else if(emModeF == 3 && isSchool){
+                    // mode3群: 链式横穿温和追赶(×0.35)+横速下限0.9×巡航
+                    float dxC3 = anchorVelF.x;
+                    float crossX3 = (abs(dxC3) > 0.01) ? sign(dxC3) : 1.0;
+                    vec3 velDesF = vec3(crossX3, 0.0, 0.0) * cruiseF + toTgtF * 0.35;
+                    float vx3 = crossX3 * velDesF.x;
+                    if(vx3 < cruiseF * 0.9) velDesF.x = crossX3 * cruiseF * 0.9;
+                    float capF3 = cruiseF * 1.12;
+                    float vdLenF3 = length(velDesF);
+                    if(vdLenF3 > capF3) velDesF *= capF3 / vdLenF3;
+                    accel += (velDesF - vel) * seekKF;
+                } else {
+                    // 单鱼/mode3单鱼: arrive-seek(近目标35%减速, 永不停滞)
+                    vec3 seekDirF = toTgtF / dTgtF;
+                    float arriveF = smoothstep(0.0, 160.0 * pxS, dTgtF);
+                    vec3 velDesF = seekDirF * cruiseF * (0.35 + 0.65 * arriveF);
+                    accel += (velDesF - vel) * seekKF;
+                }
             }
-            // #1762R20(风主钦定"任何弹簧算法都是狗屎"): 纵深z弹簧彻底废除!
-            // 旧 clamp(Δz×3,±)−4vz = 阻尼振荡器(弹簧), 鱼沉浮像挂在弹簧上;
-            // 深度改为纯游动语义: seek已含z分量(朝纵深目标加速), yaw状态机
-            // 按atan(−vx,−vz)转向=鱼转头游向纵深目标(真鱼语义), 水阻/限速
-            // 自然收敛 — P控+水阻=一阶惯性系统, 无弹性无振荡无过冲
-            // wander: 低频fbm微扰(昆虫同构, 幅度小不破航向)
-            // #8316: glide段wander同步收缩(滑翔=直行省力, beat段活跃探索)
-            // #1762: glide段wander完全归零(旧mix(0.3,1,drive)残余30%横向力在
-            // heading trust部分失效时斜拉vel→ali崩; 真鱼glide=纯直滑无探索)
+            // wander: 低频fbm微扰(昆虫/鸟同构; glide段归零=纯直滑省力)
             float tFF = time * (0.5 + seedA * 0.5);
             vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
             accel += (vec3(fbm3(npF + vec3(tFF*0.2, 0.0, 0.0)),
                            fbm3(npF + vec3(0.0, tFF*0.2, 0.0)),
                            fbm3(npF + vec3(0.0, 0.0, tFF*0.2))) - vec3(0.5))
-                     * (40.0 * activityF * drive);
-            // 二次积分(昆虫): 通用块已vel+=accel·dt, 飞行力单独积分
+                     * (40.0 * activityF * (isSchool ? mix(0.5, 1.0, drive) : drive));
+            // 二次积分(鸟/昆虫同构): 通用块已vel+=accel·dt, 飞行力单独积分
             vec3 flightAccelF = accel - basicAccelF;
             vel += flightAccelF * dt;
-            // #8316: 滑翔段水阻缓减速(收鳍滑行), beat段全速 — 有动有静的速度层
-            // #1762修正: 减速只作用到glide巡航下限(vCruise*0.45) — 无限衰减把
-            // spd压进yaw trust过渡域(10,22)(fsv2 glide稳态~17px/s→trust0.6部分
-            // 失效)→heading冻结+wander残余力斜拉vel→ali 0.638→0.452 FAIL实锤;
-            // 真鱼glide=直滑减速不停摆, 下限截断后trust=1 heading正常追vel
-            float glideFloorF = vCruise * 0.45;
+            pos += flightAccelF * dt * dt * 0.5;
+            // #8316: 滑翔段水阻缓减速(收鳍滑行), 下限cruise×0.45(直滑不停摆)
+            float glideFloorF = cruiseF * 0.45;
             float spdGd = length(vel.xz);
             if(spdGd > glideFloorF)
                 vel *= max(1.0 - (1.0 - drive) * 0.55 * dt, glideFloorF / max(spdGd, 1.0));
-            // 限速: vCruise上限(冲刺/散开瞬时1.6×容许)
-            float vmaxF = vCruise * flyMulF * 1.6 + 20.0 * pxS;
-            float spdF = length(vel);
-            if(spdF > vmaxF) vel *= vmaxF / spdF;
-            // === #1762R21 深度滑翔角servo (风主钦定"任何弹簧算法都是狗屎") ===
-            // 纵深控制=运动学滑翔角(与yaw carve同族, 非力-加速度弹簧):
-            // 深度误差→体轴滑翔角(±35°限幅)→vel.z目标, 一阶趋近(τ0.4s)
-            // 无过冲无振荡。
-            // 【位置关键·必须在yaw重投影之前】: x与纵深z同属水平面, yaw状态机
-            // atan(-vel.x,-vel.z)读含z意图的vel→鱼头转向纵深目标(真3D carve
-            // 语义), 重投影把vel.z旋转进航向=速度方向构造性≡鱼头朝向
-            // (#8314-5); 若放在重投影后, servo直写的vel.z与航向解耦→严格
-            // 对齐被破坏+深度修正被旋转稀释。pos积分(通用块pos+=vel*dt)在
-            // type块之前, 帧末vel.z下帧即积分, 无需自带积分。
-            // 【分母关键·1.5s航程参考】: 旧公式atan(dZp,到目标3D距离)数百px
-            // 分母把≤82px带深稀释成≤0.15rad缓角→vz≈2-4px/s潜不动=锦鲤
-            // zR塌29 FAIL实锤; 参考距离=1.5s航程→小误差线性收敛τ≈1.5s,
-            // 大误差满角俯冲, P控+航向旋转=一阶惯性无弹簧。
-            // 【俯仰角物种限幅·driftA9回退修复】: 35°满角对水平巡游物种
-            // (鲨椭圆回环/鲸长直线)的z慢摆+新生大z误差→"先垂直扎再水平游"
-            // 吞掉巡游启动=椭圆轨道失稳+质心游走翻倍(driftA9实测954px vs
-            // 基线452px)+代际撞边; 真实鲨/鲸巡航俯仰≤12°(水平巡游物种语义),
-            // 锦鲤/杂鱼等上下层物种保留35°快潜; 小误差线性段不受限幅影响
+            // 限速: 1.6×巡航容许(冲刺/散开瞬时boost); 特写cruise=0 → cap=0完全静止
+            {
+                float scatterBoostF = clamp(uMouse.w * 0.8, 0.0, 0.8);
+                float vmaxF = cruiseF * (1.6 + scatterBoostF)
+                            + ((cruiseF > 1.0) ? 20.0 * pxS : 0.0);
+                float spdF = length(vel);
+                if(spdF > vmaxF) vel *= vmaxF / spdF;
+            }
+            // === #1762R21 深度滑翔角servo (运动学滑翔角, 非弹簧) ===
+            // 深度误差→体轴滑翔角(物种限幅diveK)→vel.z目标, 一阶趋近τ0.4s;
+            // 必须在yaw重投影之前(x与z同属水平面, servo读含z意图的vel→
+            // 鱼头转向纵深目标=真3D carve, 重投影后速度≡朝向)
             {
                 float dZpF = targetF.z - pos.z;
                 float spdHgl = max(length(vel.xz), 12.0 * pxS);
-                float pitchCapF = (fsv==3) ? 0.21 : (fsv==6) ? 0.18 : 0.6105;
                 float glideAngF = clamp(atan(dZpF, max(spdHgl * 1.5, 30.0 * pxS)),
-                                        -pitchCapF, pitchCapF);
+                                        -diveKF, diveKF);
                 float vzTgtF = tan(glideAngF) * spdHgl;
                 vel.z += (vzTgtF - vel.z) * min(1.0, 2.5 * dt);
             }
-            pos += flightAccelF * dt * dt * 0.5;
 
-            // 域硬钳+反弹(屏幕矩形, 昆虫mode4同款)
+            // 域硬钳+反弹(屏幕矩形)
             if(pos.x < swimLoX){ pos.x = swimLoX; vel.x =  abs(vel.x)*0.6; }
             if(pos.x > swimHiX){ pos.x = swimHiX; vel.x = -abs(vel.x)*0.6; }
             if(pos.y < swimLoY){ pos.y = swimLoY; vel.y =  abs(vel.y)*0.6; }
@@ -2048,8 +2010,6 @@ void main(){
                         nInH = bDH;
                     }
                     nInH = normalize(nInH + vec2(1e-4, 1e-4));
-                    // R17b: 回归=速度式(消外向分量+向水内加速) — 旧8-14px/帧硬推
-                    // = 821px/s"瞬移"观感且帧率相关; 深出界(m<0.15)仅小步位置校正
                     if(mHd < 0.15) pos.xy += nInH * 2.5 * pxS;
                     float vnH = dot(vel.xy, nInH);
                     if(vnH < 0.0) vel.xy -= nInH * vnH * 1.6;
@@ -2057,31 +2017,30 @@ void main(){
                 }
             }
 
-            // === 朝向yaw状态机(昆虫#1668方案): trust+EMAτ0.12+12rad/s最短弧 ===
-            // R17a: trust门控按鱼速域重标定(10,22)px/s — 昆虫(50,90)高于鱼巡速
-            // (锦鲤17-38/鲸13)→trust≡0朝向冻结在出生值=ali塌0.06实锤
-            // #1762(#8314-5)严格对齐: vel水平分量重投影到当前朝向 — 速度方向
-            // 构造性≡鱼头朝向(任何时刻): ①转弯=鱼体先转heading、速度跟随重定向
-            // (carve转弯, 消灭"头朝A游向B"侧滑); ②顺序关键: yaw状态机先读自由
-            // 积分的vel求目标方向, 投影放在其后 — 否则vel≡heading会让EMA目标
-            // 冻结死锁; ③速度大小基本保留+急转按偏航角小量能耗(下方turnLoss)
+            // === yaw状态机(鸟#1749式: 速度缩放trust门限+trust²EMA+大角差立即贴合) ===
+            // + 鱼#8314-5严格对齐vel重投影(速度方向构造性≡鱼头朝向)保留
             {
                 float spdH = length(vel.xz);
+                float thrLoF = min(10.0 * pxS, cruiseF * 0.55 + 4.0 * pxS);
+                float thrHiF = max(min(22.0 * pxS, cruiseF * 1.15 + 6.0 * pxS), thrLoF + 4.0 * pxS);
+                float trust = smoothstep(thrLoF, thrHiF, spdH);
                 float yawCur = yawVel;
                 float emaC = pitchVel;
                 float emaS = rollVel;
                 yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
-                float trust = smoothstep(10.0, 22.0, spdH);
                 float yawStep = 0.0;
                 if(trust > 0.001){
                     float yawRaw = atan(-vel.x, -vel.z);
-                    float k = 1.0 - exp(-dt / 0.12);
+                    // EMA权重×trust²(鸟: 近门限速度的yawRaw噪声翻转强抑制)
+                    float k = (1.0 - exp(-dt / 0.12)) * trust * trust;
                     emaC += (cos(yawRaw) - emaC) * k;
                     emaS += (sin(yawRaw) - emaS) * k;
                     float yawTgt = atan(emaS, emaC);
                     float d = yawTgt - yawCur;
                     d = mod(d + 3.14159265, 6.2831853) - 3.14159265;
-                    yawStep = d * min(1.0, 12.0 * dt) * trust;
+                    // 鸟式: 大角差>45°立即贴合(头必须跟速度), 小角差快速平滑
+                    float kA = (abs(d) > 0.7853) ? 1.0 : min(1.0, 18.0 * dt);
+                    yawStep = d * kA * trust;
                     yawCur += yawStep;
                     yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
                     float emaN = max(length(vec2(emaC, emaS)), 1e-4);
@@ -2090,28 +2049,26 @@ void main(){
                 yawVel = yawCur;
                 pitchVel = emaC;
                 rollVel = emaS;
-                // --- #8314-5: 速度重投影(严格对齐的构造性保证) ---
-                // 转弯能耗: 偏航步幅越大速度损失越多(真鱼急转减速, 90°转弯
-                // 累计≈-25%; 防止"满速瞬时掉头"违和), trust低速段yawStep≈0无损失
+                // --- #8314-5: 速度重投影(严格对齐) + 转弯能耗(90°累计≈-25%) ---
                 float spdHj = length(vel.xz);
                 if(spdHj > 0.25){
                     spdHj *= 1.0 - 0.30 * min(abs(yawStep) / 1.5707963, 1.0);
                     vel.x = -sin(yawCur) * spdHj;
                     vel.z = -cos(yawCur) * spdHj;
                 }
-                // 转弯率rad/s → beatE转弯加成(旧VS端dYaw差值项在对齐后恒0已废)
                 turnRateF = abs(yawStep) / max(dt, 1e-4);
             }
-            // (深度滑翔角servo已上移至vmax钳位后/yaw状态机前 — 严格对齐构造性要求)
-            // === Banking roll: vel×toTarget横向叉积(昆虫同式) + 鲸缓滚 ===
+            // === Banking roll: vel×toTarget横向叉积(昆虫/鸟同式) + 鲸缓滚 ===
             {
                 float bankF = 0.0;
                 float spdXY2 = length(vel.xy);
-                if(spdXY2 > 3.0 && dTgtF > 10.0){
+                vec2 toTgt2 = targetF.xy - pos.xy;
+                float dTgt2 = length(toTgt2);
+                if(spdXY2 > 3.0 * pxS && dTgt2 > 10.0 * pxS){
                     vec2 vDir = vel.xy / spdXY2;
-                    vec2 tDir = toTgtF.xy / max(dTgtF, 1.0);
+                    vec2 tDir = toTgt2 / dTgt2;
                     float crossB = vDir.x * tDir.y - vDir.y * tDir.x;
-                    float trust = smoothstep(10.0, 22.0, spdXY2);
+                    float trust = smoothstep(10.0 * pxS, 22.0 * pxS, spdXY2);
                     bankF = clamp(crossB * 1.2, -0.35, 0.35) * trust;
                 }
                 if(fsv==6) bankF += sin(time*0.23 + seed*0.41)*0.07;
@@ -2122,16 +2079,9 @@ void main(){
 
         // === #1762(#8314-2): swimPhase尾摆相位累加器 → extra.w(base+23) ===
         // VS/CS同源swimHz表+emitter override(extraParams.z>0.5时velParams.w);
-        // Strouhal kinF=(spd/巡航)^0.75与VS完全同式; 每帧严格积分∫2πf·dt —
-        // VS旧uTime*wFreq在速度变化时相位跳变=疯狂摆尾的根因, 此处根治
-        // #1762(#8314-2续): 相位频率×drive(beat-glide) — glide段尾摆平滑减速
-        // 归停(配合beatE幅度归零=真鱼burst-and-glide: 脉冲摆尾↔滑翔收鳍)
-        // === #1762(#8314-2彻底): beatE尾摆能量 → rotation.y(base+9)槽位 ===
-        // 鱼heading pitch由VS从vel计算(该槽位对鱼恒0空闲, CPU回读不涉及);
-        // beatE = drive(beat-glide驱动段) × kinC(速比^0.75) × (1+转弯加成1.1
-        // +冲刺加成0.5) — 摆幅完全由游动行为驱动: 加速/急转大幅摆尾(风主
-        // 钦定语义), 滑翔/静止近乎收鳍; 旧VS端速度耦合+turnF差值项废除
-        // (turnF在#8314-5严格对齐后dYaw≡0恒失效, 且不能表达glide收鳍)
+        // 相位频率×drive(beat-glide) — glide段尾摆平滑归停
+        // === beatE尾摆能量 → rotation.y(base+9)槽位 ===
+        // beatE = drive × kinC(速比^0.75, 分母×pxS归一) × (1+转弯1.1+冲刺0.5)
         {
             float swimHzC = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
                          : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
@@ -2142,13 +2092,12 @@ void main(){
             float spdHsC = length(vel.xz);
             float vCrC = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
                        : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
-            float kinC = clamp(pow(clamp(spdHsC / max(vCrC, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
+            float kinC = clamp(pow(clamp(spdHsC / max(vCrC * pxS, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
             float swimPhaseN = p.extra.w
                   + 6.2831853 * swimHzC * mix(0.85, 1.15, fract(seed*0.031))
                   * kinC * mix(0.45, 1.0, drive) * dt;
             p.extra.w = mod(swimPhaseN, 6.2831853);
-            // beatE: 静态特写0.30(悬停轻摆); 冲刺=沿航向推力/600px/s²(鲑冲刺/
-            // 鼠标逃散/boids爆发→摆幅立增, drive周期外的瞬时加速也覆盖)
+            // beatE: 静态特写0.30(悬停轻摆); 冲刺=沿航向推力/600px/s²
             if(fishStatic){
                 pitch = 0.30;
             } else {
@@ -2160,6 +2109,7 @@ void main(){
             }
         }
     }
+
 
     // === v49: 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
     // 需求来源(消息#5518/5620): 
