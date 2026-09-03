@@ -710,7 +710,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // --- 身体行波: 鱠侧向 / 鲸豚纵向 (幅度头0→尾柄大) ---
                 // #1709 v26: u≥6为眼球网格顶点 — 钳回头部区(眼球随头不随尾摆)
                 float tBodyF = clamp(max(min(muv.x, 4.999), 4.001) - 4.0, 0.0, 1.0);
-                float tAlong = (muv.x >= 5.5) ? 0.10 : tBodyF;
+                // #1762(风主#12:52钦定"把鱼尾鱼鳍和身体合并成一个mesh"): 鳍区
+                // (u∈[1,4))按解剖站ufrac取行波相位/幅度 — 鳍根与体表严格同步
+                // 运动。旧钳tAlong=0(头部刚体站)使体表行波时鳍根零位移→鳍-体
+                // 接缝持续撕裂错位+鳍面相对身体扭动="抹布"观感真根因。新u编码
+                // u=tag+tRoot(#8317), ufrac=鳍根解剖站=体表同站; 膜缘(v→1)沿
+                // 弦向×0.07小滞后=柔性膜随波弯曲(真鱼鳍膜)
+                float uvFrac = muv.x - floor(muv.x);
+                float tAlong = (muv.x >= 5.5) ? 0.10
+                             : (muv.x >= 1.0 && muv.x < 4.0)
+                               ? clamp(uvFrac - muv.y * 0.07, 0.0, 1.0)
+                               : tBodyF;
                 // #1699R9e(DEBUG28 sway=0对照实锤): 行波位移在俯视(无粒子内深度
                 // 测试)下每环台阶墙面光照=背脊梯形板锯齿。两重治理:
                 // 1) 幅度全局降标0.16→0.075(真鱼体波5-10%len, 旧16%过量)
@@ -751,14 +761,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 else     mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
                                                mnor.y,
                                                mnor.x*snW + mnor.z*cnW));
-                // #1762修正(风主#12:19"鳍扭曲成抹布"): 旧"鳍被动随流抖动"
-                // sin(swimPhase*0.7+phaseF+muv.y*5.0)*0.02 — 尾摆相位持续高频
-                // 抖动×弦向5rad相位差=膜面持续波浪翻动=抹布观感! 真鱼巡游鳍
-                // 稳定, 仅转弯时调整姿态; 改turnF驱动整体侧偏(无弦向相位差=
-                // 刚性偏转膜面不扭曲), 与#8314-2摆动-行为关联同源
-                if(muv.x >= 1.0 && muv.x < 4.0){
-                    mpos.x += -sign(dYawT) * turnF * 0.015 * sway;
-                }
+                // #1762: 旧"鳍被动随流抖动"(弦向相位差波浪=抹布)与turnF侧偏
+                // 均已废除 — 鳍区现走完整行波+C形偏移(上方tAlong=解剖站),
+                // 鳍=身体mesh一部分, 无任何独立鳍动画路径
             }
             // #1699R9n24: 鳐(fsv4)盘面法线恒定+Y — 移到翼拍/行波扰动之后(旧531行
             // 钳制被翼拍mnor扰动覆盖: cos(uTime)×0.4×wingK²无sway系数=盘面法线

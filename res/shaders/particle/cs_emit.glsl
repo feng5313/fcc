@@ -157,10 +157,19 @@ void main(){
             bool isSchE = (fsvE >= 7);
             vec3 tan0 = normalize(cross(uA0, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
             float sgn0 = (fract(sin(dot(pos.xz, vec2(12.9898, 78.233))) * 43758.5453) > 0.5) ? 1.0 : -1.0;
-            vec3 base0 = isSchE ? (uA0 * -0.45) : uA0;
-            float tanW = isSchE ? 0.80 : 0.35;
-            dir = normalize(base0 + tan0 * sgn0 * tanW
-                  + vec3((rnd()-0.5)*0.20, (rnd()-0.5)*0.12, (rnd()-0.5)*0.20));
+            // #1762(风主#12:52): 群成员出生即就位(出生域已钳槽位尺度) — 初速
+            // 改缓速小随机(0.30×), 废除向外放射(旧放射初速与seek槽位对抗=
+            // 鱼头方向混乱/横移); CS槽位弹簧/boids/cruise即刻接管, vel平滑
+            // 建立至巡航→鱼头=移动方向
+            if(isSchE){
+                dir = normalize(vec3(tan0.x * sgn0 + (rnd()-0.5)*0.8,
+                                     (rnd()-0.5)*0.3,
+                                     tan0.z * sgn0 + (rnd()-0.5)*0.8));
+                sp *= 0.30;
+            } else {
+                dir = normalize(uA0 + tan0 * sgn0 * 0.35
+                      + vec3((rnd()-0.5)*0.20, (rnd()-0.5)*0.12, (rnd()-0.5)*0.20));
+            }
         }
     }
     vec3 vel=dir*sp;
@@ -483,10 +492,22 @@ void main(){
         int emModeS = int(emitters[em].extraParams.x + 0.5);
         if(emModeS == 4){
             float rzS = max(abs(emitters[em].sizeDir.z), 40.0); // 纵深半域
+            // #1762(风主#12:52"鱼群出生就向中央横移"): 群(fsv7-9)出生域钳到
+            // 槽位尺度(±110/70px, 出生即就位) — 旧出生=发射器矩形圆盘(用户域
+            // 可达数百px), 成员seek槽位(锚点±~110px域)=全体从边缘向中央横移
+            // +向外放射初速对抗=鱼头方向混乱; 出生即就位后CS槽位/boids/cruise
+            // 即刻接管, vel平滑建立→鱼头=移动方向
+            int fsvM4 = int(e.typeParams.y + 0.5) - 62;
+            float rxM4 = emitters[em].sizeDir.x;
+            float ryM4 = emitters[em].sizeDir.y;
+            if(fsvM4 >= 7){
+                rxM4 = min(rxM4, 110.0);
+                ryM4 = min(ryM4, 70.0);
+            }
             // 出生: 屏幕平面(x,y)圆盘 + 纵深z (10~55%纵深带, 不贴皮)
             float a4 = rnd()*6.2831853, r4 = sqrt(rnd());
-            pos.x = e.posShape.x + cos(a4)*r4*emitters[em].sizeDir.x;
-            pos.y = e.posShape.y + sin(a4)*r4*emitters[em].sizeDir.y;
+            pos.x = e.posShape.x + cos(a4)*r4*rxM4;
+            pos.y = e.posShape.y + sin(a4)*r4*ryM4;
             pos.z = -(12.0 + rnd()*rzS*0.55);
             vel.y = -(abs(vel.y)*0.15 + 6.0*rnd());   // 禁出生朝上跳出水面
             // #1699R6: 水面线框mask限制出生域 (风主#8039) — 水面鱼(viewParams.y)+mask激活:
@@ -496,8 +517,8 @@ void main(){
                 for(int tR = 0; tR < 6; tR++){
                     if(waterMaskAt(pos.xy) > 0.5) break;
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
-                    pos.x = e.posShape.x + cos(aR)*rR*emitters[em].sizeDir.x;
-                    pos.y = e.posShape.y + sin(aR)*rR*emitters[em].sizeDir.y;
+                    pos.x = e.posShape.x + cos(aR)*rR*rxM4;
+                    pos.y = e.posShape.y + sin(aR)*rR*ryM4;
                     pos.z = -(12.0 + rnd()*rzS*0.55);
                 }
             }
