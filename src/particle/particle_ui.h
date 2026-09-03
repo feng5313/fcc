@@ -90,6 +90,52 @@ struct ParticleSettings {
   bool stardustEnabled = false;
 };
 
+// #1762R20: 字段级相等比较 — memcmp比较含bool后padding垃圾字节(实测byte1-3/
+// 89-91/213每帧栈残留变化)=自动持久化每帧误判changed→每帧全量写盘
+// (9364次/160s); C++17无默认比较, 手写全字段==(padding免疫)
+inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
+  return a.active == b.active && a.preset == b.preset &&
+         a.particleCount == b.particleCount &&
+         a.windStrength == b.windStrength &&
+         a.windDirection == b.windDirection &&
+         a.turbulence == b.turbulence && a.scope == b.scope &&
+         a.selectedType == b.selectedType && a.paramTexIdx == b.paramTexIdx &&
+         a.paramMeshIdx == b.paramMeshIdx &&
+         a.paramGravity == b.paramGravity &&
+         a.paramWindFactor == b.paramWindFactor && a.paramSize == b.paramSize &&
+         a.paramLife == b.paramLife && a.paramEmitRate == b.paramEmitRate &&
+         a.paramSpeed == b.paramSpeed && a.paramHue == b.paramHue &&
+         a.paramLightness == b.paramLightness &&
+         a.paramSaturation == b.paramSaturation &&
+         a.paramAlpha == b.paramAlpha && a.paramBounce == b.paramBounce &&
+         a.paramMass == b.paramMass &&
+         a.pixelCollision == b.pixelCollision &&
+         a.breezeScale == b.breezeScale &&
+         a.airwaveScale == b.airwaveScale &&
+         a.emitPositionMode == b.emitPositionMode &&
+         a.emitPosX == b.emitPosX && a.emitPosY == b.emitPosY &&
+         a.emitRadius == b.emitRadius && a.vfxA == b.vfxA && a.vfxB == b.vfxB &&
+         a.vfxC == b.vfxC && a.vfxD == b.vfxD && a.vfxE == b.vfxE &&
+         a.vfxF == b.vfxF && a.glowR == b.glowR && a.glowG == b.glowG &&
+         a.glowB == b.glowB && a.fwSfxVolume == b.fwSfxVolume &&
+         a.fwMaxRandomKinds == b.fwMaxRandomKinds &&
+         a.viewAngle == b.viewAngle &&
+         a.useCustomColor == b.useCustomColor &&
+         a.anisoMode == b.anisoMode && a.anisoR == b.anisoR &&
+         a.anisoG == b.anisoG && a.anisoB == b.anisoB &&
+         a.anisoStrength == b.anisoStrength &&
+         a.normalMapEnabled == b.normalMapEnabled &&
+         a.normalStrength == b.normalStrength &&
+         a.lightDirRoll == b.lightDirRoll &&
+         a.lightDirPitch == b.lightDirPitch &&
+         a.lightDirStr == b.lightDirStr &&
+         a.envAmbientCoef == b.envAmbientCoef &&
+         a.stardustEnabled == b.stardustEnabled;
+}
+inline bool operator!=(const ParticleSettings &a, const ParticleSettings &b) {
+  return !(a == b);
+}
+
 // 预设效果
 enum class PresetEffect : int {
   None = -1,

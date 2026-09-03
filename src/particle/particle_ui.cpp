@@ -2971,8 +2971,10 @@ void ParticleUI::renderUI() {
           vec.push_back(newSettings);
         if (currentSlot_ < 0 || currentSlot_ >= (int)vec.size())
           currentSlot_ = 0;
-        bool changed = memcmp(&vec[currentSlot_], &newSettings,
-                              sizeof(particles::ParticleSettings)) != 0;
+        // #1762R20: 字段级比较 — 旧memcmp含bool后padding垃圾字节(实测
+        // byte1-3/89-91/213每帧栈残留)=每帧误判changed→saveToJson每帧
+        // 全量写盘(9364次/160s SSD磨损+I/O卡顿); operator==对padding免疫
+        bool changed = vec[currentSlot_] != newSettings;
         if (changed) {
           vec[currentSlot_] = newSettings;
           lastAppliedSettings_ =
@@ -3287,7 +3289,10 @@ bool initParticleUI(int screenW, int screenH) {
 }
 
 ParticleSettings ParticleUI::getSettings() const {
-  ParticleSettings s;
+  // #1762R20: 值初始化{}压栈残留padding — 5个bool后各3字节padding为栈
+  // 垃圾(实测每帧变化); 比较已改operator==(padding免疫, 见下自动持久化块),
+  // 此处零初始化为防御性加固(防未来memcmp复用复发每帧写盘)
+  ParticleSettings s{};
   s.active = active_;
   s.preset = currentPreset_;
   s.particleCount = particleCount_;

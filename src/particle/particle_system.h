@@ -572,6 +572,9 @@ public:
     // (活粒子恒在物理CS窗口内低槽位, 小范围回读供每帧高频调用)
     int readAliveParticleStatesSlot(std::vector<float>& out, int maxN = 4096,
                                     int maxSlots = 0) const;
+    // #1762R19b 漂移诊断(风主#8314续"鱼整体漂移"): 回读type6鱼状态, 每粒子
+    // 8 floats (px,py,pz, vx,vy,vz, yaw, beatE) — 质心/速度场分析用
+    int readFishStates(std::vector<float>& out, int maxN = 4096) const;
 
     // 统计存活粒子 size 分布 (供 auto-test 诊断 paramSize→psize 链路)
     // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计

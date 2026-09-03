@@ -7922,6 +7922,7 @@ int main(int argc, char **argv) {
       {
         static int s_fsMode = -2;             // -2=env未读, -1=未设置, >0=场景号
         static bool s_fsDone = false;
+        static int s_fsFrame = 0;             // #1762R19b 漂移诊断帧计数(60fps)
         if (s_fsMode == -2) {
           s_fsMode = -1;
           if (const char* e = getenv("FCC_FISHSCENE"))
@@ -7981,6 +7982,45 @@ int main(int argc, char **argv) {
           particles::g_particleUI->setActive(true);   // 复活全帧渲染路径(否则空闲休眠)
           dbgPrint("[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水)\n", s_fsMode);
         }
+        // #1762R19b 漂移诊断(风主"鱼整体漂移"): 每300帧输出鱼群质心/平均
+        // 速度/散布 — 质心持续单向移动=整体漂移实锤; FCC_FISHDRIFT=1独立门控
+        // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置);
+        // 注意: 主线程此点GL ctx未绑定, 无ctx的glBindBuffer/GetBufferSubData
+        // =静默no-op→buf全零nF=0(首轮实测教训), 必须显式MakeContextCurrent
+        static int s_fdMode = -2;   // -2=env未读, 0=off, 1=on
+        if (s_fdMode == -2) {
+          s_fdMode = 0;
+          if (const char* e = getenv("FCC_FISHDRIFT"))
+            if (*e) s_fdMode = (atoi(e) > 0) ? 1 : 0;
+        }
+        static double s_fdT0 = -1.0;
+        if (s_fdMode > 0 && contentReady && s_particleInitDone &&
+            s_partFinishStage >= 4 && particles::g_particleSystem &&
+            glParticleCtx && (s_fsFrame % 300) == 0) {
+          glfwMakeContextCurrent(glParticleCtx);
+          std::vector<float> fs;
+          int nF = particles::g_particleSystem->readFishStates(fs, 512);
+          glfwMakeContextCurrent(nullptr);
+          if (nF > 0) {
+            if (s_fdT0 < 0) s_fdT0 = platformGetTime();
+            double cx=0, cy=0, cz=0, mvx=0, mvy=0, mvz=0;
+            for (int i = 0; i < nF; i++) {
+              cx += fs[i*8+0]; cy += fs[i*8+1]; cz += fs[i*8+2];
+              mvx += fs[i*8+3]; mvy += fs[i*8+4]; mvz += fs[i*8+5];
+            }
+            cx/=nF; cy/=nF; cz/=nF; mvx/=nF; mvy/=nF; mvz/=nF;
+            double rad = 0;
+            for (int i = 0; i < nF; i++) {
+              double dx = fs[i*8+0]-cx, dy = fs[i*8+1]-cy;
+              rad += sqrt(dx*dx + dy*dy);
+            }
+            rad /= nF;
+            dbgPrint("[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
+                     platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
+                     sqrt(mvx*mvx + mvy*mvy + mvz*mvz), rad);
+          }
+        }
+        s_fsFrame++;
       }
       if (contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
           particles::g_particleUI && glParticleCtx &&
