@@ -6,6 +6,10 @@ struct Particle {
 };
 layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
+// #1766-R3: 每槽epoch(单调递增uint) — 安全环抢索取时bump; 槽主帧首快照ep0,
+// 写回前比对≠即被索取→放弃写回(防96B撕裂)。GLSL核心原子仅标量uint,
+// Particle无标量成员 → 独立epoch数组(binding=12)
+layout(std430, binding = 12) coherent buffer SlotEpochs { uint slotEpoch[]; };
 // #1674: 清除火焰粒子 (CPU端发射器销毁/隐藏置1, 单帧脉冲; type=10 → life=0)
 uniform int uKillFire;
 // #1675: 清除指定类型所有粒子 (参数变更→即时重发射); -1=无
@@ -47,28 +51,71 @@ uniform int uTestFlags;        // auto-test调试标志: bit1=关闭身体(仅�
 // 禁抢壳弹/爆星/配额占位(phase≥3); 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
 // 环抢范围=span(=物理CS扫描窗口): 保证活粒子索引恒<span → 渲染/物理无需满池实例化
 // (满池1M实例×昆虫mesh数千顶点会GPU饱和; 见 csRange 计算)
+// 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
+// 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount);
+// #1766-R3(风主"椰树转圈喷发/连续爆发+满天星空爆"): ②安全环抢 — freeList弹尽
+// (窗口饥饿: 拖尾需求>>span=alive*2+512且pop丢弃≥span条目)时回收普通拖尾槽
+// (严格1.5<phase<2.4, 不含crackle 2.5/2.6让其完整活到终结, 不含配额2.9防停发)。
+// 撕裂防护(epoch协议): 偷取者 atomicCompSwap(slotEpoch[cand]→+1) 原子索取; 槽主
+// (死亡/orphan/主写回)帧首快照ep0, 写回前比对≠即被索取→放弃写回→偷取者独占写。
+// 壳/爆星/配额永不被偷(仅偷拖尾), 撕裂仅存"死拖尾×新子粒子"交错=有界无雪崩链。
+// 旧版无索取协议, 偷取与死亡写回无序交错96B撕裂→幽灵壳(phase=0语义)→乘数雪崩
+// (12s alive 100万/crackle 31万)。
+// 索取后复核+水位门 版本见下; critical=爆星环专用(无条件), 其余乘数型走水位门
+bool fwAllocChildSteal(out uint ti, bool critical){
+    uint maxP = uint(uMaxParticlesPhys);
+    uint span = max(uint(uFrameParams.y), 512u);
+    // H2水位门: 乘数型子粒子(拖尾/头/尾迹)池饱和时禁环抢 — 盘龙头尾迹/椰树拖尾
+    // 的潜在负载(头1800×4/帧×多秒)可达数十万, 池紧曾是事实上的限流器, 环抢解锁
+    // 后必须以水位重建预算 (csRange≈alive*2+512 → 阈值maxP/8 ≈ alive<6%池)
+    if(!critical && uint(uFrameParams.y) >= (maxP >> 3)) return false;
+    uint base = atomicAdd(fwRing, 1u);
+    for(int k = 0; k < 64; k++){
+        uint cand = (base + uint(k) * 40503u + base * 2654435761u) % span;
+        // H1双读一致性: velLife→extra→重读velLife (emit主分配写壳时 velLife先落
+        // extra后落 — 单读会把"新壳命+旧拖尾phase"误判为活拖尾 → 索取→与壳写
+        // 交错→伪壳(extra.w=0+子粒子命)→伪壳每帧喷子粒子=乘数雪崩(#1766-R4探针
+        // 实测盘龙段808壳→5.3万头→95万crackle, R1幽灵壳的真正母源))
+        float lf1 = particles[cand].velLife.w;
+        if(lf1 <= 0.0) continue;
+        if(uint(particles[cand].typeColor.x) != 13u) continue;
+        float pw = particles[cand].extra.w;
+        if(pw <= 1.5 || pw >= 2.4) continue;
+        if(particles[cand].velLife.w <= 0.0) continue; // 写序已变, 弃
+        // epoch CAS 索取
+        uint ep = slotEpoch[cand];
+        if(atomicCompSwap(slotEpoch[cand], ep, ep + 1u) != ep) continue;
+        // H1索取后复核: CAS到写之间存在被换防窗口 — 状态不再是活普通拖尾则
+        // 放弃(槽保持他人写入的状态; epoch多+1仅令原主跳过一帧写回, 无害)
+        if(uint(particles[cand].typeColor.x) != 13u) continue;
+        float pw2 = particles[cand].extra.w;
+        float lf2 = particles[cand].velLife.w;
+        if(lf2 <= 0.0 || pw2 <= 1.5 || pw2 >= 2.4) continue;
+        ti = cand; return true;
+    }
+    return false;
+}
 bool fwAllocChild(out uint ti){
     uint maxP = uint(uMaxParticlesPhys);
-    uint span = max(uint(uFrameParams.y), 512u); // 物理CS窗口=本帧csRange
     for(int t = 0; t < 8; t++){
         uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
         if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
         uint cand = freeIndices[pf - 1u];
-        if(cand < span && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
+        if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
         // 陈旧条目: 已消耗, 不 restore (清堵)
     }
-    uint base = atomicAdd(fwRing, 1u);
-    for(int k = 0; k < 64; k++){
-        uint cand = (base + uint(k) * 40503u + base * 2654435761u) % span;
-        float lf = particles[cand].velLife.w;
-        if(lf <= 0.0) continue;
-        // 仅抢拖尾/crackle; 绝抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
-        if(uint(particles[cand].typeColor.x) == 13u){
-            float pw = particles[cand].extra.w;
-            if(pw > 1.5 && pw < 2.9){ ti = cand; return true; }
-        }
+    return fwAllocChildSteal(ti, false);
+}
+// 爆星环专用: 爆星必须瞬间齐全(转圈喷发根因), 环抢不受水位门限制
+bool fwAllocStar(out uint ti){
+    uint maxP = uint(uMaxParticlesPhys);
+    for(int t = 0; t < 8; t++){
+        uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
+        if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
+        uint cand = freeIndices[pf - 1u];
+        if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
     }
-    return false;
+    return fwAllocChildSteal(ti, true);
 }
 uniform sampler2D uCollisionTex;
 uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
@@ -148,6 +195,7 @@ void main(){
     uint idx=gl_GlobalInvocationID.x;
     if(idx>=uint(uFrameParams.y))return;
     Particle p=particles[idx];
+    uint ep0=slotEpoch[idx]; // #1766-R3: 帧首epoch快照(环抢索取比对基准)
     if(p.velLife.w<=0.0){
         // === 孤儿粒子回收 (self-healing) ===
         // rotation.z(initLife) > 0 表示待回收。必须先写回清空标记, 再入 freeList —
@@ -168,10 +216,21 @@ void main(){
                 p.extra.z=0.0;
             }
             p.rotation.z=0.0;
-            particles[idx]=p;
+            // #1766-R5(伪壳根治): 死亡回收改窄写(4B原子分量) — 旧版整体96B写回与
+            // 同帧pop者96B新粒子写交错撕裂, "死壳快照extra.w=0×新粒子velLife.w>0"
+            // 组合出伪壳(phase=0活壳)→以壳身份每帧喷子→死亡入栈→更多pop交错→
+            // 指数雪崩(fwprobe10: crackle95万/GHOST槽49324)。窄写交错极限=误杀
+            // 新粒子(有界丢失), 任何交错组合不可能产生 velLife>0+extra.w=0 伪壳。
+            if(slotEpoch[idx]!=ep0) return;
+            particles[idx].extra.z=0.0;
+            particles[idx].rotation.z=0.0;
             memoryBarrier();
+            if(slotEpoch[idx]!=ep0) return; // 写回中被索取: 不入栈(偷取者接管)
+            // #1766(风主#8321): 守卫改uMaxParticlesPhys(缓冲真实容量) — 旧uFrameParams.y
+            // (≈alive*2+512)当栈容量, 排水期入栈位置超窗被丢但freeCount已++ → 死槽
+            // 永久泄漏+计数虚高 → 池假满 → 全走环抢(撕裂写温床)
             uint slot=atomicAdd(freeCount,1);
-            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+            if(slot<uint(uMaxParticlesPhys))freeIndices[slot]=idx;
         }
         return;
     }
@@ -2392,6 +2451,15 @@ void main(){
     if(uKillType >= 0 && int(type) == uKillType){
         life = 0.0;
     }
+    // #1766-R8: 烟花撕裂杂交体处决 — 96B撕裂写在killAll后全零背景上的残留
+    // "活life×initLife=0×phase<0.5"(fwprobe14 GHOST: trail的posSize/velLife/
+    // typeColor落地+rot/angVel/extra保持零)。initLife<1e-4使其进不了下方烟花块
+    // (2659行门), 走通用物理以其残留life(实测可达2.4s)渲染成杂点。真烟花粒子
+    // initLife恒>0(壳20/拖尾0.06+/配额3.5), 该组合只可能是杂交体 → life=0即死,
+    // 本帧compact即不绘制; 死态走type13窄写(rotation.z=1 orphan标记)下帧回收。
+    if(type==13u && initLife < 1e-4 && p.extra.w < 0.5){
+        life = 0.0;
+    }
 
     // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
     // 雨配套假水花: 非水面区域 FS 绘制; 水面 mask 内避让 (DX 真水波), 可同屏共存
@@ -2598,6 +2666,15 @@ void main(){
     }
 
     if(type==13u && life > 0.0 && initLife > 1e-4){
+        // #1766-R7(雪崩真源根治, fwprobe13 BADSH×147): pop者96B写分6块乱序落地,
+        // 槽主帧首读到中间态(velLife块已落=活 + extra块未落=旧值0) → "extra.w=0×活"
+        // 杂交体 → 以壳身份(phase<0.5)进入盘龙分支每帧喷46子×~2s → 147壳≈81万子
+        // = 百万crackle雪崩。双读校验: 重读不一致=撕裂中间态, 跳过本帧(下帧块
+        // 全落地稳定), 损失1帧更新无害。
+        memoryBarrier();
+        if(particles[idx].extra.w != p.extra.w
+           || particles[idx].velLife.w != p.velLife.w
+           || particles[idx].typeColor.x != p.typeColor.x) return;
         // ================================================================
         // fireworks-master: particle.js + fireworks.js (完整层次)
         // phase: 0=shell 1=flair 2=trail/mortar 3=quota-hold(隐形占「烟花个数」)
@@ -2658,7 +2735,14 @@ void main(){
         // 子粒子: 只在 freeList 真正耗尽时停; 禁人为砍数量/预算
         float trailMul = clamp(typeBounce, 0.15, 1.5);
 
+        // #1766-R7(第二道保险): 喷发逻辑只对真壳开放 — extra.z=1.0=壳弹配额标记
+        // (cs_emit出生写1, orphan回收清0); 爆星/拖尾/crackle z=0。撕裂杂交体/伪壳
+        // (R7双读漏网的极窄窗口)无配额标记 → 跳过全部喷发(升空拖尾/爆星/盘龙46子每帧)
+        // → 沉默物理滑落至死, 乘数链彻底断绝。真壳一生 z 恒1(转配额phase3.0时喷发已完)。
+        // 嵌套而非并联: phase<0.5且z≤0.5的杂交体不得落入 else if(phase<1.5) 星分支
+        // (盘龙头每帧仍喷4 crackle) — 内层 else 留空=纯沉默。
         if(phase < 0.5){
+            if(p.extra.z > 0.5){
             float ageSec = initLife - life;
             if(seedT == 5){
                 // 盘龙升天: 无普通升空/无开爆 — 隐形壳螺旋上冲;
@@ -2836,8 +2920,9 @@ void main(){
                         int idxF = already + i;
                         if(idxF >= nFlair) break;
                         uint ti;
-                        // 必须 fwAllocChild: freeList 耗尽时抢拖尾槽, 避免爆星残缺
-                        if(!fwAllocChild(ti)) break;
+                        // 必须 fwAllocStar(爆星专用): freeList 耗尽时抢拖尾槽不受
+                        // 水位门限制 — 爆星必须瞬间齐全, 水位门截流=转圈喷发根因
+                        if(!fwAllocStar(ti)) break;
                         float fi = float(idxF);
                         float vx, vy, vz;
                         if(seedT == 1){
@@ -2911,6 +2996,7 @@ void main(){
                     }
                 }
             }
+            } // #1766-R7: 真壳配额门闭合 — phase<0.5且z≤0.5杂交体纯沉默
         } else if(phase < 1.5){
             if(seedT == 5){
                 // 盘龙主体头: 贴路径零速亮点; 再落长尾迹跟随, 到顶消失
@@ -2970,7 +3056,10 @@ void main(){
             // ageRatio>0.8: 不论寿命长短, 必须飞过 80% 寿命才进末期窗口
             // phase==1.0 锁存: 触发后置 1.1, 防止同一主粒子重复爆发
             // 对齐原版: 每粒子每帧独立 5% 概率
-            if(seedT != 5 && bombSize > 250.0 && life < kCrackleLifeThr && ageRatio > 0.8 && abs(phase - 1.0) < 0.05){
+            // #1766-R3(风主"满天星空爆"): 满天星(seedT=4)爆星隐形(size=0.25),
+            // crackle是其唯一视觉 — bsz均匀抽取[20,上限]仅~30%超250 → 70%整壳全空炮,
+            // 故豁免250门(其余种类保持原版fireworks.js size>250对齐)
+            if(seedT != 5 && (bombSize > 250.0 || seedT == 4) && life < kCrackleLifeThr && ageRatio > 0.8 && abs(phase - 1.0) < 0.05){
                 float r = fract(sin(dot(vec2(float(idx), time), vec2(12.9898, 78.233))) * 43758.5453);
                 if(r < 0.05){ doCrackle = true; phase = 1.1; p.extra.w = 1.1; }
             }
@@ -3205,11 +3294,17 @@ void main(){
     }
     if(life<=0.0||oob){
         if(type==13u){
-            p.velLife.w = 0.0;
-            p.posSize.w = 0.0;
+            // #1766-R5(伪壳根治,同orphan/非烟花死亡): 烟花死亡不走主写回整体96B写
+            // — velLife.w=0落地瞬间槽变死, 同帧pop者(陈旧条目)96B新粒子写与主写回
+            // 剩余字段交错可重组出伪壳(新粒子velLife.w>0×主写回extra.w=0壳phase)。
+            // 窄写4B原子分量: 交错极限=新粒子单字段被清(误杀,有界), 无伪壳组合可能。
             // 保留 initLife>0 供 orphan 入栈; 勿清 extra.z (壳弹配额由 orphan 归还)
             if(initLife < 1e-4) initLife = 1.0;
-            p.rotation = vec4(0.0, 0.0, initLife, 0.0);
+            if(slotEpoch[idx]!=ep0) return; // 被偷取 → 偷取者独占, 放弃死态写
+            particles[idx].velLife.w = 0.0;
+            particles[idx].posSize.w   = 0.0;
+            particles[idx].rotation.z  = initLife; // orphan标记(下帧orphan路径回收入栈)
+            return;
         } else {
             // 非烟花: 先写死态再入栈, 与 orphan 同序, 防同帧复用被覆盖丢槽
             if(p.extra.z>0.5){
@@ -3221,10 +3316,17 @@ void main(){
                 p.extra.z=0.0;
             }
             p.velLife.w=0.0; p.rotation.z=0.0;
-            particles[idx]=p;
+            // #1766-R5(伪壳根治,同orphan处): 窄写4B原子分量防与同帧pop者96B写
+            // 交错撕裂出伪壳(velLife>0+extra.w=0); 交错极限=误杀新粒子(有界丢失)
+            if(slotEpoch[idx]!=ep0) return;
+            particles[idx].velLife.w=0.0;
+            particles[idx].rotation.z=0.0;
             memoryBarrier();
+            if(slotEpoch[idx]!=ep0) return; // 写回中被索取: 不入栈不计alive
+            memoryBarrier();
+            // #1766: 守卫同orphan处 — uMaxParticlesPhys防泄漏(见上)
             uint slot=atomicAdd(freeCount,1);
-            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+            if(slot<uint(uMaxParticlesPhys))freeIndices[slot]=idx;
             atomicAdd(aliveCount,1u);
             return;
         }
@@ -3278,5 +3380,7 @@ void main(){
         p.rotation=vec4(roll,pitch,initLife,rollVel);
         p.angVel.x=pitchVel; p.angVel.z=shapeParam; p.angVel.w=yawVel;
     }
-    particles[idx]=p;
+    // #1766-R3: 帧内epoch被环抢bump → 槽已易主, 放弃本帧写回(丢一帧更新无害;
+    // 壳/爆星永不被偷, 撕裂仅存"死拖尾×新子粒子"交错=有界无雪崩链)
+    if(slotEpoch[idx]==ep0) particles[idx]=p;
 }

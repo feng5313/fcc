@@ -3,6 +3,8 @@ layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
+// #1766-R3: 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
+layout(std430,binding=12) buffer SlotEpochs{uint slotEpoch[];};
 layout(std430,binding=2) buffer Counters{
     uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
     uint fwKindAlive[10];
@@ -43,7 +45,11 @@ float waterMaskAt(vec2 posPx){
 }
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
-uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 环抢范围, 保证活粒子索引恒<窗口
+uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 弹出候选边界
+// #1766-R3(风主"椰树转圈喷发/满天星空爆"): 安全环抢 — freeList弹尽(窗口饥饿)时
+// 回收普通拖尾(严格1.5<phase<2.4, 绝不抢crackle 2.5/2.6让其活到终结, 不抢配额2.9)。
+// epoch协议防撕裂: atomicCompSwap(slotEpoch→+1)索取, cs_physics槽主帧首快照
+// 比对≠即放弃写回 (emit与physics顺序dispatch, 无同帧并发写)。
 bool fwAllocChild(out uint ti){
     uint span = max(uint(uPhysRange), 512u);
     for(int t=0;t<8;t++){
@@ -56,14 +62,13 @@ bool fwAllocChild(out uint ti){
     uint base=atomicAdd(fwRing,1u);
     for(int k=0;k<64;k++){
         uint cand=(base+uint(k)*40503u+base*2654435761u)%span;
-        float lf=particles[cand].velLife.w;
-        if(lf<=0.0)continue;
-        // 仅抢普通拖尾 (phase 1.5~2.4); 绝不抢 crackle (phase≥2.5) 让其完整活到 life 终结,
-        // 也绝不抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
-        if(uint(particles[cand].typeColor.x)==13u){
-            float pw=particles[cand].extra.w;
-            if(pw>1.5&&pw<2.4){ti=cand;return true;}
-        }
+        if(particles[cand].velLife.w<=0.0)continue;
+        if(uint(particles[cand].typeColor.x)!=13u)continue;
+        float pw=particles[cand].extra.w;
+        if(pw<=1.5||pw>=2.4)continue;
+        uint ep=slotEpoch[cand];
+        if(atomicCompSwap(slotEpoch[cand],ep,ep+1u)!=ep)continue; // 他人已索取
+        ti=cand;return true;
     }
     return false;
 }

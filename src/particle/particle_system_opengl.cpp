@@ -454,6 +454,7 @@ struct ParticleSystem::GPUResources {
     // Compute shaders
     GLuint physicsProgram = 0;
     GLuint emitProgram = 0;
+    GLuint defragProgram = 0; // #1766-R6: 帧首 freeList 全量重建 CS
 
     // 娓叉煋绋嬪簭
     GLuint renderProgram = 0;
@@ -461,6 +462,8 @@ struct ParticleSystem::GPUResources {
     GLuint dummyVAO = 0;
 
     int maxParticles = 0;
+    // #1766-R3: 每槽epoch SSBO — 安全环抢索取bump + 槽主写回比对(防96B撕裂)
+    GLuint slotEpochSSBO = 0;
     bool initialized = false;
 };
 
@@ -470,6 +473,18 @@ struct ParticleSystem::GPUResources {
 
 // 每粒子 96字节 (6*vec4)
 static constexpr int PARTICLE_SIZE = 96; // 6 * vec4 = 96 bytes (v3: +extra.alpha)
+
+// #1766(风主#8321"第一/二批烟花巨量爆发crackle"): 弹体数会话上限 —
+// 成长改按活跃发射时间 +20/s (对齐原版~1发/s的maxSize+=20节奏; 旧+20/发在
+// 发射率3-30/s时160→350只要0.3-3.3s=首两批即出350巨弹); 无烟花发射器时回落
+// 160, 重开烟花/切图重新渐进 (旧static永不回落→重开即满350)。
+static float s_fwMaxSize = 160.0f; // 勿从过低起步爬出劣质头几发
+
+// #1766(风主#8321) 探针: fwSfx事件会话累计 (update消费点累加)
+static uint32_t s_fwSfxTotals[4] = {0, 0, 0, 0};
+void ParticleSystem::getFwSfxTotals(uint32_t out[4]) {
+    for (int i = 0; i < 4; i++) out[i] = s_fwSfxTotals[i];
+}
 
 ParticleSystem::~ParticleSystem() {
     shutdown();
@@ -504,7 +519,7 @@ bool ParticleSystem::init(int maxParticles) {
                  freeIndices.data(), GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // ---- 鍒涘缓璁℃暟鍣⊿SBO ----
+    // ---- 创建计数器SSBO ----
     // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32], [34..37]=fwSfx[4],
 // [38]=fwRing, [39..48]=fwKindAlive[10] → 共49个uint
     glGenBuffers(1, &gpu_->counterSSBO);
@@ -513,6 +528,14 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    // ---- #1766-R3: 每槽epoch SSBO (全零, 单调递增永不清零) ----
+    glGenBuffers(1, &gpu_->slotEpochSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->slotEpochSSBO);
+    std::vector<uint32_t> zeroEpoch((size_t)maxParticles, 0);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, zeroEpoch.size() * sizeof(uint32_t),
+                 zeroEpoch.data(), GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 创建发射器SSBO ----
@@ -528,6 +551,10 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
 
     gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
     if (!gpu_->emitProgram) { shutdown(); return false; }
+
+    // #1766-R6: 帧首 freeList 全量重建 CS (排水困境根治, 详见 cs_defrag.glsl)
+    gpu_->defragProgram = glShaderCache::buildProgramCS("particle_defrag", kCS_Defrag());
+    if (!gpu_->defragProgram) { shutdown(); return false; }
 
     // ---- GPU-driven compact CS + 资源 ----
     gpu_->compactProgram = glShaderCache::buildProgramCS("particle_compact", kCS_Compact());
@@ -605,6 +632,7 @@ void ParticleSystem::shutdown() {
         if (gpu_->particleSSBO) glDeleteBuffers(1, &gpu_->particleSSBO);
         if (gpu_->freeListSSBO) glDeleteBuffers(1, &gpu_->freeListSSBO);
         if (gpu_->counterSSBO) glDeleteBuffers(1, &gpu_->counterSSBO);
+        if (gpu_->slotEpochSSBO) glDeleteBuffers(1, &gpu_->slotEpochSSBO); // #1766-R3
         if (gpu_->emitterSSBO) glDeleteBuffers(1, &gpu_->emitterSSBO);
         if (gpu_->meshIndexSSBO) glDeleteBuffers(1, &gpu_->meshIndexSSBO);
         if (gpu_->bbIndexSSBO) glDeleteBuffers(1, &gpu_->bbIndexSSBO);
@@ -618,6 +646,7 @@ void ParticleSystem::shutdown() {
         if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
         if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
         if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
+        if (gpu_->defragProgram) glDeleteProgram(gpu_->defragProgram); // #1766-R6
         if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
         if (gpu_->dummyVAO) myDeleteVertexArrays(1, &gpu_->dummyVAO);
         delete gpu_;
@@ -865,6 +894,8 @@ void ParticleSystem::killAllParticles() {
     fwEmitSoftStart_ = true;
     // 全池清零后无任何活粒子 → 窗口下限同步归零, 恢复按需扩窗
     csRangeFloor_ = 0;
+    // #1766: 全灭(清空/切图/重开) → 烟花弹体会话上限同步回落 (重开首批不出350巨弹)
+    s_fwMaxSize = 160.0f;
     // 渲染实例数同步归零 (否则下帧仍按旧值 draw 死槽)
     lastMeshAlive_ = 0;
     lastBbAlive_ = 0;
@@ -1011,6 +1042,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         return water > 0 ? 1.0f : 0.0f;
     };
     anyWaterFish_ = false; // #1699R6h8: 每帧重算水面鱼存在标志
+    bool sawFireworkEmitter = false; // #1766: 无烟花发射器→s_fwMaxSize回落重渐进
 
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
@@ -1095,6 +1127,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         em.emitAccumulator = 0.0f; // 泊松薄化不再使用累加器 (字段保留兼容存档)
 // 烟花: 弹体数走会话上限(与UI「大小」无关); 「大小」→爆星寿命系数→typePhysics.w
         if (isFirework) {
+            sawFireworkEmitter = true;
 // 单帧按发射率×本帧dt封顶(至少1), 禁止用maxParticles当作单帧上限
             int rateCap = (int)std::ceil((double)em.emitRate * (double)emitDt + 1e-9);
             if (rateCap < 1) rateCap = 1;
@@ -1102,7 +1135,6 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
             if (fwEmitSoftStart_)
                 emitThisFrame = std::min(emitThisFrame, 1);
             emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
-static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步爬出劣质头几发
             float maxS = std::min(350.0f, s_fwMaxSize);
             g.lifeParams[2] = maxS;
 // lifeParams.w: 随机同时种类上限 (原sizeVariance对烟花无用)
@@ -1110,8 +1142,6 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
             if (maxKinds < 1) maxKinds = 1;
             if (maxKinds > 10) maxKinds = 10;
             g.lifeParams[3] = (float)maxKinds;
-            if (emitThisFrame > 0)
-                s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 20.0f * (float)emitThisFrame);
         }
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
@@ -1254,6 +1284,20 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         totalEmit += emitThisFrame;
     }
     fwEmitSoftStart_ = false;
+    // #1766: 无烟花发射器→s_fwMaxSize回落160, 重开烟花重新渐进 (旧static永不回落→重开即满350巨弹)。
+    // 有→按活跃时间+20/s成长(每帧累加, 非仅发射帧): 1发/s下与原版「每发+20」节奏完全等效,
+    // 高发射率时上限20/s不再加速(旧+20/发在3-30/s时0.3-3.3s即满350)。
+    // ⚠回归教训(#8321续"完全无crackle"): 上一版仅在emitThisFrame>0的帧+20*emitDt,
+    //   1发/s时有效成长仅~0.33/s → bombSize长期<250 → 普通末期crackle门
+    //   (cs_physics bombSize>250, 对齐原版fireworks.js)永不触发。
+    if (sawFireworkEmitter) {
+        float gdt = env_.deltaTime;
+        if (gdt < 0.0f) gdt = 0.0f;
+        if (gdt > 1.0f / 30.0f) gdt = 1.0f / 30.0f;
+        s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 20.0f * gdt);
+    } else {
+        s_fwMaxSize = 160.0f;
+    }
 
     stats_.emitAccumulator = (int)totalEmit;
 
@@ -1282,6 +1326,29 @@ void ParticleSystem::update(float dt) {
 
     ensureUBO();
     uploadEmitterData();
+
+    // ---- Pass 0: #1766-R6 freeList 全量重建 (排水困境根治, 详见cs_defrag.glsl) ----
+    // 上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照: CPU清零freeCount →
+    // defrag CS 扫描窗口内死槽重建。悬停壳(pitch恒0永不消失)/雪崩退潮后高索引
+    // 死条目堵塞pop(每帧仅消化8条, 排空需13万帧) 一并根除; orphan/死亡路径帧中
+    // push 的条目活一帧即被下帧重建替代(无双条目)。窗口取上帧 csRangeFloor_
+    // (恒≥本帧computed, 活粒子索引恒<窗口; 首帧/killAll后=0 → skip, 由killAll
+    // 逆序全量入栈兜底, 下帧起接管)。窗口扩大时新入窗死槽下帧重建自愈, 无泄漏。
+    if (gpu_->defragProgram && csRangeFloor_ > 0) {
+        glUseProgram(gpu_->defragProgram);
+        uint32_t zero = 0;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, &zero); // 仅清freeCount(offset0)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+        GLint drLoc = myGetUniformLocation(gpu_->defragProgram, "uDefragRange");
+        if (drLoc >= 0) myUniform1i(drLoc, csRangeFloor_);
+        int defragGroups = (csRangeFloor_ + 63) / 64;
+        myDispatchCompute(defragGroups, 1, 1);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
 
     // ---- Pass 1: 鐗╃悊姝ヨ繘 ----
     glUseProgram(gpu_->physicsProgram);
@@ -1326,7 +1393,12 @@ envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换�
     int csRange = std::max(emCap, alive) * 2 + 512;
     if (csRange < 512) csRange = 512;
     if (csRange > maxParticles_) csRange = maxParticles_;
-    if (csRange < csRangeFloor_) csRange = csRangeFloor_;
+    // #1766(风主"鱼/鱼群20fps"): 窗口单调钉死 — 烟花雪崩期alive→1M把csRangeFloor_
+    // 抬到maxParticles后永不回落(killAll才复位) → 事后物理1M线程+compact 1M扫描
+    // 每帧常驻。改渐进回落(每帧≤8192): floor恒≥本帧computed(活粒子恒<computed,
+    // 不漏扫), 雪崩排空后~2s(60fps)窗口回落常态。
+    if (csRange < csRangeFloor_)
+        csRange = std::max(csRange, csRangeFloor_ - 8192);
     csRangeFloor_ = csRange;
 
     envUBO.frameParams[0] = dt;
@@ -1486,6 +1558,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); // #1766-R3: 安全环抢epoch
         // #1655: per-emitter 风场 (emitterSSBO binding=3, 与 cs_emit 共用;
         // physics端只读 windEnv 分量, 粒子 extra.y = emitter索引)
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
@@ -1585,6 +1658,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); // #1766-R3
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
 
             // 环抢范围=物理CS窗口: 保证fwAllocChild分配的索引恒<csRange
@@ -1689,6 +1763,11 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                          lightB = needSfx ? cntSnap[35] : 0,
                          heavyB = needSfx ? cntSnap[36] : 0,
                          crackle = needSfx ? cntSnap[37] : 0;
+                // #1766 探针: fwSfx事件会话累计 (getFwSfxTotals读取, 诊断专用)
+                if (mortar) s_fwSfxTotals[0] += mortar;
+                if (lightB) s_fwSfxTotals[1] += lightB;
+                if (heavyB) s_fwSfxTotals[2] += heavyB;
+                if (crackle) s_fwSfxTotals[3] += crackle;
 if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等第一响
                 if (mortar | lightB | heavyB | crackle) {
 // 大slot: 取活跃烟花发射器的最大音量
@@ -1752,7 +1831,7 @@ void ParticleSystem::ensureRainProgram() {
 void ParticleSystem::reloadPrograms() {
     if (!gpu_ || !initialized_) return;
     struct NewProgs {
-        GLuint physics = 0, emit = 0, compact = 0, sort = 0, bbSort = 0, render = 0;
+        GLuint physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0, bbSort = 0, render = 0;
         GLuint mesh = 0, rain = 0;
         GLuint rippleDrop = 0, rippleUpdate = 0, rippleRender = 0; // #1699R6h9
         ~NewProgs() {
@@ -1772,6 +1851,7 @@ void ParticleSystem::reloadPrograms() {
     } n;
     n.physics = glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
     n.emit = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
+    n.defrag = glShaderCache::buildProgramCS("particle_defrag", kCS_Defrag()); // #1766-R6
     n.compact = glShaderCache::buildProgramCS("particle_compact", kCS_Compact());
     n.sort = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort());
     n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort());
@@ -1787,7 +1867,7 @@ void ParticleSystem::reloadPrograms() {
         n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", kVS_FullscreenRain(), kFS_RippleRender());
     }
 
-    if (!n.physics || !n.emit || !n.compact || !n.sort || !n.bbSort || !n.render) {
+    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort || !n.bbSort || !n.render) {
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
         return;  // 析构兜底删除新对象
     }
@@ -1806,6 +1886,7 @@ void ParticleSystem::reloadPrograms() {
     // 全部成功 → 采纳新, 删除旧
     if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
     if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
+    if (gpu_->defragProgram) glDeleteProgram(gpu_->defragProgram); // #1766-R6
     if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
     if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
     if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
@@ -1814,6 +1895,7 @@ void ParticleSystem::reloadPrograms() {
     if (rainProgram_) glDeleteProgram(rainProgram_);
     gpu_->physicsProgram = n.physics;
     gpu_->emitProgram = n.emit;
+    gpu_->defragProgram = n.defrag; // #1766-R6
     gpu_->compactProgram = n.compact;
     gpu_->sortProgram = n.sort;
     gpu_->bbSortProgram = n.bbSort;
@@ -1830,7 +1912,7 @@ void ParticleSystem::reloadPrograms() {
         rippleRenderProgram_ = n.rippleRender;
     }
     // 置零防析构兜底误删已采纳对象
-    n.physics = n.emit = n.compact = n.sort = n.bbSort = n.render = 0;
+    n.physics = n.emit = n.defrag = n.compact = n.sort = n.bbSort = n.render = 0;
     n.mesh = n.rain = 0;
     n.rippleDrop = n.rippleUpdate = n.rippleRender = 0;
     dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
@@ -3776,6 +3858,96 @@ void ParticleSystem::debugScanTypeCounts(int counts[17], float firstType4[8], fl
         }
     }
     myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+// #1766 探针: 爆星桶seedT分解 + counters回读 + 壳弹槽位采样
+void ParticleSystem::debugScanFireworkPhases(int out[6], float& outMaxBomb, int outSeedStar[10],
+                                             uint32_t outCnt[4], int outShellInfo[16],
+                                             float outGhost[24], int* outGhostSlot,
+                                             int outShellSeed[8], float outBadShell[24],
+                                             int* outBadShellSlot) const {
+    for (int i = 0; i < 6; i++) out[i] = 0;
+    for (int i = 0; i < 10; i++) outSeedStar[i] = 0;
+    for (int i = 0; i < 4; i++) outCnt[i] = 0;
+    if (outShellSeed) for (int i = 0; i < 8; i++) outShellSeed[i] = 0;
+    int nShellInfo = 0;
+    bool gotGhost = false, gotBad = false;
+    if (outShellInfo)
+        for (int i = 0; i < 16; i++) outShellInfo[i] = -1;
+    if (outGhost)
+        for (int i = 0; i < 24; i++) outGhost[i] = -1e9f;
+    if (outBadShell)
+        for (int i = 0; i < 24; i++) outBadShell[i] = -1e9f;
+    if (outGhostSlot) *outGhostSlot = -1;
+    if (outBadShellSlot) *outBadShellSlot = -1;
+    if (!gpu_ || !initialized_ || !myMapBuffer || !myUnmapBuffer) return;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+    if (!ptr) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        return;
+    }
+    for (int i = 0; i < maxParticles_; i++) {
+        const float* p = ptr + i * 24;
+        if (p[7] <= 0.0f) continue;
+        if ((int)p[16] != 13) continue;
+        float phase = p[23];
+        float bomb = p[14];
+        int seedT = (int)(p[15] + 0.5f);   // angVel.w
+        out[5]++;
+        if (phase >= 2.9f) out[4]++;
+        else if (phase > 2.4f) out[3]++;
+        else if (phase > 1.5f) out[2]++;
+        else if (phase >= 0.5f) {
+            out[1]++;
+            if (seedT >= 0 && seedT < 10) outSeedStar[seedT]++;
+        } else {
+            out[0]++;
+            // 前4个壳弹: (slot, pitch=已喷计数p[9], life*100, initLife*100)
+            if (outShellInfo && nShellInfo < 4) {
+                int k = nShellInfo * 4;
+                outShellInfo[k] = i;
+                outShellInfo[k + 1] = (int)(p[9] + 0.5f);
+                outShellInfo[k + 2] = (int)(p[7] * 100.0f);
+                outShellInfo[k + 3] = (int)(p[10] * 100.0f);
+                nShellInfo++;
+            }
+            // 幽灵槽位: phase<0.5 且 initLife<0.01 (真壳initLife=20) — 记录完整24 floats
+            // #1766-R5: 槽号走 outGhostSlot, 不再覆盖 outGhost[0](pos.x) — 探针字段对齐
+            if (outGhost && !gotGhost && p[10] < 0.01f) {
+                gotGhost = true;
+                for (int k = 0; k < 24; k++) outGhost[k] = p[k];
+                if (outGhostSlot) *outGhostSlot = i;
+            }
+            // #1766-R6: 真喷子壳(phase<0.5 且 initLife>1e-4 → cs_physics 2659门通过
+            // 会执行升空/爆星逻辑) — 按 seedT 直方图 + 首个完整dump(出生指纹鉴定)
+            if (p[10] > 1e-4f) {
+                if (outShellSeed) {
+                    int st = (int)(p[15] + 0.5f);
+                    if (st < 0) st = 0;
+                    if (st > 7) st = 7;
+                    outShellSeed[st]++;
+                }
+                if (outBadShell && !gotBad) {
+                    gotBad = true;
+                    for (int k = 0; k < 24; k++) outBadShell[k] = p[k];
+                    if (outBadShellSlot) *outBadShellSlot = i;
+                }
+            }
+        }
+        if (phase < 1.5f && bomb > outMaxBomb) outMaxBomb = bomb;
+    }
+    myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // counters: freeCount(0) aliveCount(1) emitterAlive[0](2) fwRing(38)
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+    uint32_t* cp = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+    if (cp) {
+        outCnt[0] = cp[0]; outCnt[1] = cp[1]; outCnt[2] = cp[2];
+        outCnt[3] = cp[38];
+        myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 

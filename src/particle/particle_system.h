@@ -573,6 +573,27 @@ public:
     int readAliveParticleStatesSlot(std::vector<float>& out, int maxN = 4096,
                                     int maxSlots = 0) const;
 
+    // #1766(风主#8321) 烟花crackle乘数效应量化探针 — 全池扫描type13按phase分桶:
+    // out[0]=壳弹(phase<0.5) out[1]=爆星(0.5-1.5) out[2]=拖尾(1.5-2.4)
+    // out[3]=crackle(2.4-2.9) out[4]=配额占位(≥2.9) out[5]=type13总数
+    // outMaxBomb=当前alive爆星/壳弹的最大bombSize(shapeParam)
+    // #1766 探针: outSeedStar[10]=爆星桶(phase0.5-1.5)按seedT(angVel.w)分解
+    // (定位是哪种模型在灌爆星桶); outCnt={freeCount,aliveCount,emitterAlive[0],fwRing}
+    // outShellInfo[16]=前4个壳弹槽位 (slot,pitch已喷计数,life,initLife)×4 —
+    // 判别「壳弹每帧重喷(pitch恒0)」vs「壳弹数量增殖」
+    // outGhost[24]=首个幽灵槽位(phase<0.5且initLife<0.01)完整24 floats, 无则全-1e9
+    // outGhostSlot=幽灵槽位号(与outGhost配对, -1=无) — #1766-R5: 不再覆盖outGhost[0]
+    // (旧版槽号覆盖p[0]=pos.x, 探针打印整体错位1格导致字段误读)
+    void debugScanFireworkPhases(int out[6], float& outMaxBomb, int outSeedStar[10],
+                                 uint32_t outCnt[4], int outShellInfo[16] = nullptr,
+                                 float outGhost[24] = nullptr,
+                                 int* outGhostSlot = nullptr,
+                                 int outShellSeed[8] = nullptr,
+                                 float outBadShell[24] = nullptr,
+                                 int* outBadShellSlot = nullptr) const;
+    // #1766: fwSfx事件累计 (consume点CPU累加, 探针读取): 0=mortar 1=light 2=heavy 3=crackle
+    static void getFwSfxTotals(uint32_t out[4]);
+
     // 统计存活粒子 size 分布 (供 auto-test 诊断 paramSize→psize 链路)
     // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计
     int getParticleSizeStats(float& outMin, float& outMax, float& outAvg) const;

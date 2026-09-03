@@ -1493,6 +1493,149 @@ int main(int argc, char **argv) {
   }
 #endif
 
+  // ── #1766(风主#8321"烟花第一/二批巨量爆发crackle·乘数效应") 量化探针 ──
+  // 无头GL(隐藏16²窗口), UI默认烟花参数(个数5/发射率3/s/随机模型), 全程静音;
+  // 每0.5s全池扫描type13按phase分桶(壳/爆星/拖尾/crackle/配额)+最大bombSize,
+  // 覆盖两个场景: ①冷启动12s(会话maxSize成长曲线) ②模拟"关掉再开"重启8s
+  // (旧实现s_fwMaxSize不回落→重启首批即350巨弹)。数据供根因论证, 不改任何行为。
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--fw-probe") != 0) continue;
+    DeleteFileA("C:\\Tools\\fcc\\particle_shader_error.txt");
+    if (!glfwInit()) { cliPrint("glfwInit FAIL\n"); fccForceExitNow(1); }
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    GLFWwindow* w = glfwCreateWindow(16, 16, "fw_probe", nullptr, nullptr);
+    if (!w) { cliPrint("GL ctx FAIL\n"); fccForceExitNow(2); }
+    glfwMakeContextCurrent(w);
+    if (imgl3wInit() != 0) { cliPrint("imgl3w FAIL\n"); fccForceExitNow(3); }
+    if (!particles::initParticleUI(1280, 720)) { cliPrint("particleUI FAIL\n"); fccForceExitNow(4); }
+    auto ps = particles::g_particleSystem;
+    auto addFw = [&](int texIdx = -1) {
+      particles::EmitterConfig e;
+      e.type = particles::ParticleType::Firework;   // 默认全图升空
+      e.emitRate = 3.0f;                            // UI默认 3/s
+      e.maxParticles = 5;                           // UI默认 烟花个数5
+      e.textureIndex = texIdx;                      // -1=随机模型; 4=大椰树 5=满天星 (锁定种类定向验证)
+      e.fwMaxRandomKinds = 10;                      // #1766续: 随机种类(旧默认0→锁定盘龙,
+                                                    // 掩盖了普通种类bombSize>250门回归)
+      e.sfxVolume = 0.0f;                           // 静音(探针不发声)
+      e.posX = 0.0f; e.posY = 0.0f; e.posZ = 0.0f;
+      e.sizeX = 640.0f; e.sizeY = 360.0f; e.sizeZ = 0.0f;
+      e.dirX = 0.0f; e.dirY = 1.0f; e.dirZ = 0.0f;
+      e.coneAngle = 18.0f;
+      e.colorAlpha = 1.0f;
+      return ps->addEmitter(e);
+    };
+    const float dt = 1.0f / 60.0f;
+    int peakCrackle = 0, peakAlive = 0;
+    auto runSegment = [&](const char* tag, int frames) {
+      cliPrint("[fw-probe] === %s ===\n", tag);
+      cliPrint("[fw-probe] t(s)  shell star trail crackle quota alive13 maxBomb | starBySeed[0..9] | free aliveCnt emAlive fwRing | sfx m/l/h/c\n");
+      for (int f = 0; f < frames; f++) {
+        ps->update(dt);
+        if ((f % 30) == 29) {
+          int b[6]; float mb; int ss[10]; uint32_t cnt[4], sfx[4];
+          ps->debugScanFireworkPhases(b, mb, ss, cnt);
+          particles::ParticleSystem::getFwSfxTotals(sfx);
+          if (b[3] > peakCrackle) peakCrackle = b[3];
+          if (b[5] > peakAlive) peakAlive = b[5];
+          cliPrint("[fw-probe] %5.1f  %5d %5d %6d %7d %5d %6d %7.0f | %d,%d,%d,%d,%d,%d,%d,%d,%d,%d | %u %u %u %u | %u/%u/%u/%u\n",
+                   (f + 1) * dt, b[0], b[1], b[2], b[3], b[4], b[5], mb,
+                   ss[0], ss[1], ss[2], ss[3], ss[4], ss[5], ss[6], ss[7], ss[8], ss[9],
+                   cnt[0], cnt[1], cnt[2], cnt[3],
+                   sfx[0], sfx[1], sfx[2], sfx[3]);
+        }
+      }
+    };
+    int id = addFw();
+    // #1766 雪崩自适应逐帧追踪: 冷启动段全程监测, shell>20或star>2000(雪崩onset)时
+    // 自动开启60帧窗口逐帧dump + 幽灵槽位(phase<0.5且initLife<0.01)完整记录
+    {
+      int trig = -1;
+      for (int f = 0; f < 720; f++) {
+        ps->update(dt);
+        if (f % 10 == 9 || trig >= 0) {  // 触发后逐帧; 触发前每10帧粗扫
+          int b[6]; float mb; int ss[10]; uint32_t cnt[4]; int sh[16]; float gh[24]; int ghSlot = -1;
+          ps->debugScanFireworkPhases(b, mb, ss, cnt, sh, gh, &ghSlot);
+          if (trig < 0 && (b[0] > 20 || b[1] > 2000)) {
+            trig = f;
+            cliPrint("[fw-probe] === AVALANCHE ONSET fr%d ===\n", f);
+          }
+          if (trig >= 0 && f - trig <= 60) {
+            if (ghSlot >= 0)
+              cliPrint("[fw-probe] fr%d GHOST slot=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.2f,%.2f,%.2f) life=%.4f rot=(%.2f,%.2f,%.3f,%.2f) angV=(%.1f,%.1f,%.0f,%.0f) tc=(%.0f,%.0f,%.2f,%.2f) extra=(%.2f,%.1f,%.1f,%.2f)\n",
+                       f, ghSlot, gh[0], gh[1], gh[2], gh[3], gh[4], gh[5], gh[6], gh[7],
+                       gh[8], gh[9], gh[10], gh[11], gh[12], gh[13], gh[14], gh[15],
+                       gh[16], gh[17], gh[18], gh[19], gh[20], gh[21], gh[22], gh[23]);
+            cliPrint("[fw-probe] fr%d shell=%d star=%d trail=%d crackle=%d free=%u | shells(%d,%d,%d,%d)(%d,%d,%d,%d)\n",
+                     f, b[0], b[1], b[2], b[3], cnt[0],
+                     sh[0], sh[1], sh[2] / 100, sh[3] / 100,
+                     sh[4], sh[5], sh[6] / 100, sh[7] / 100);
+          }
+        }
+      }
+    }
+    cliPrint("[fw-probe] === cold-start summary ===\n");
+    // 模拟用户关掉烟花(删发射器)再重新打开 — 测会话上限是否回落
+    if (id >= 0) ps->removeEmitter(id);
+    ps->killAllParticles();
+    // #1766 雪崩窗口逐帧追踪: 重启后 6-10s 逐帧扫描 (壳弹槽位采样判别重喷vs增殖)
+    id = addFw();
+    cliPrint("[fw-probe] === burstwatch frame-trace (restart) ===\n");
+    cliPrint("[fw-probe] fr  shell star crackle free | shellSlots(slot,pitch,life,initLife)x4\n");
+    for (int f = 0; f < 600; f++) {
+      ps->update(dt);
+      if (f >= 330) {  // 5.5s起 — 雪崩前夜开始逐帧
+        int b[6]; float mb; int ss[10]; uint32_t cnt[4]; int sh[16]; float gh[24]; int ghSlot = -1;
+        int shSeed[8]; float badSh[24]; int badSlot = -1;
+        ps->debugScanFireworkPhases(b, mb, ss, cnt, sh, gh, &ghSlot, shSeed, badSh, &badSlot);
+        if (ghSlot >= 0) {
+          // 幽灵槽位完整dump: posSize|velLife|rotation|angVel|typeColor|extra (#1766-R5字段对齐)
+          cliPrint("[fw-probe] fr%d GHOST slot=%d posSize=(%.1f,%.1f,%.1f,%.1f) velLife=(%.2f,%.2f,%.2f,%.4f) rot=(%.2f,%.2f,%.3f,%.2f) angVel=(%.1f,%.1f,%.0f,%.0f) tc=(%.0f,%.0f,%.2f,%.2f) extra=(%.2f,%.1f,%.1f,%.2f)\n",
+                   f, ghSlot, gh[0], gh[1], gh[2], gh[3], gh[4], gh[5], gh[6], gh[7], gh[8],
+                   gh[9], gh[10], gh[11], gh[12], gh[13], gh[14], gh[15], gh[16], gh[17],
+                   gh[18], gh[19], gh[20], gh[21], gh[22], gh[23]);
+        }
+        // #1766-R6: 真喷子壳直方图(seedT分布)+首dump — 定位量产源
+        if (badSlot >= 0 && (f % 10) == 0)
+          cliPrint("[fw-probe] fr%d BADSH slot=%d posSize=(%.1f,%.1f,%.1f,%.1f) velLife=(%.2f,%.2f,%.2f,%.4f) rot=(%.2f,%.2f,%.3f,%.2f) angVel=(%.1f,%.1f,%.0f,%.0f) tc=(%.0f,%.0f,%.2f,%.2f) extra=(%.2f,%.1f,%.1f,%.2f) | shellAlive-bySeed=%d,%d,%d,%d,%d,%d,%d,%d\n",
+                   f, badSlot, badSh[0], badSh[1], badSh[2], badSh[3], badSh[4], badSh[5], badSh[6], badSh[7], badSh[8],
+                   badSh[9], badSh[10], badSh[11], badSh[12], badSh[13], badSh[14], badSh[15], badSh[16], badSh[17],
+                   badSh[18], badSh[19], badSh[20], badSh[21], badSh[22], badSh[23],
+                   shSeed[0], shSeed[1], shSeed[2], shSeed[3], shSeed[4], shSeed[5], shSeed[6], shSeed[7]);
+        cliPrint("[fw-probe] %3d  %5d %7d %7d %7u | (%d,%d,%d,%d) (%d,%d,%d,%d) (%d,%d,%d,%d) (%d,%d,%d,%d)\n",
+                 f, b[0], b[1], b[3], cnt[0],
+                 sh[0], sh[1], sh[2] / 100, sh[3] / 100,
+                 sh[4], sh[5], sh[6] / 100, sh[7] / 100,
+                 sh[8], sh[9], sh[10] / 100, sh[11] / 100,
+                 sh[12], sh[13], sh[14] / 100, sh[15] / 100);
+      }
+    }
+    if (id >= 0) ps->removeEmitter(id);
+    ps->killAllParticles();
+    id = addFw();
+    runSegment("restart 8s (re-enable after prior use)", 480);
+    if (id >= 0) ps->removeEmitter(id);
+    // #1766-R3 定向验证: 锁定种类段 (随机种类0.5%霉运未覆盖时补强)
+    ps->killAllParticles();
+    id = addFw(5);  // 满天星(variant5→seedT4): 星隐形,crackle=唯一视觉 — 验证250门豁免
+    runSegment("满天星 locked 8s (seedT=4, gate豁免验证)", 480);
+    if (id >= 0) ps->removeEmitter(id);
+    ps->killAllParticles();
+    id = addFw(4);  // 大椰树(variant4→seedT6): 拖尾压力最大 — 验证安全环抢下爆星瞬时完成
+    runSegment("大椰树 locked 20s (seedT=6, 窗口饥饿+长时停发压力测试)", 1200);
+    if (id >= 0) ps->removeEmitter(id);
+    ps->killAllParticles();
+    id = addFw(7);  // 盘龙(variant7→seedT5): 回归对照
+    runSegment("盘龙 locked 8s (seedT=5, 对照)", 480);
+    if (id >= 0) ps->removeEmitter(id);
+    cliPrint("[fw-probe] PEAK crackleAlive=%d alive13=%d\n", peakCrackle, peakAlive);
+    cliPrint("[fw-probe] DONE\n");
+    fccForceExitNow(0);
+  }
+
   // 粒子 OpenGL 着色器冒烟测试（无窗口业务逻辑）
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--test-particle-gl") != 0)

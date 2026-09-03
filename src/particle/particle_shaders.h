@@ -24,6 +24,11 @@ static const char* kCS_Physics() { return shaderMgr::getSource("particle/cs_phys
 // === Compute Shader: 粒子发射 (v2: 3D旋转初始化) ===
 // #1632: shader 外部化 — 源码见 res/shaders/particle/cs_emit.glsl (shaderMgr 加载+热重载)
 static const char* kCS_Emit() { return shaderMgr::getSource("particle/cs_emit.glsl", "particles"); }
+// === Compute Shader: #1766-R6 帧首 freeList 全量重建 ===
+// 排水困境根治: 上一帧barrier后粒子数据静态 → CPU清零freeCount → 扫描窗口内
+// 死槽原子游标入栈。悬停壳/crackle永不消失/高索引死条目堵塞pop一并消除。
+// 源码见 res/shaders/particle/cs_defrag.glsl (shaderMgr 加载+热重载)
+static const char* kCS_Defrag() { return shaderMgr::getSource("particle/cs_defrag.glsl", "particles"); }
 // === Compute Shader: 活粒子压缩分类 (GPU-driven 渲染前置pass) ===
 // 扫描 [0, uScanRange) 窗口, life>0 的粒子按渲染pass分类压缩到双索引列表:
 //   meshIdx(binding=6): t0,1,2,3,5,8,11,12,16 → 合并mesh pass (VS按type选mesh范围)
