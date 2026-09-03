@@ -751,9 +751,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 else     mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
                                                mnor.y,
                                                mnor.x*snW + mnor.z*cnW));
-                // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))
+                // #1762修正(风主#12:19"鳍扭曲成抹布"): 旧"鳍被动随流抖动"
+                // sin(swimPhase*0.7+phaseF+muv.y*5.0)*0.02 — 尾摆相位持续高频
+                // 抖动×弦向5rad相位差=膜面持续波浪翻动=抹布观感! 真鱼巡游鳍
+                // 稳定, 仅转弯时调整姿态; 改turnF驱动整体侧偏(无弦向相位差=
+                // 刚性偏转膜面不扭曲), 与#8314-2摆动-行为关联同源
                 if(muv.x >= 1.0 && muv.x < 4.0){
-                    mpos.x += sin(swimPhase * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
+                    mpos.x += -sign(dYawT) * turnF * 0.015 * sway;
                 }
             }
             // #1699R9n24: 鳐(fsv4)盘面法线恒定+Y — 移到翼拍/行波扰动之后(旧531行

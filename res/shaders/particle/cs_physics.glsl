@@ -1793,45 +1793,51 @@ void main(){
                         // 吸收=槽位定格晶格; 低频大漂移=槽位持续重排球体松散流动
                         + vec3(sin(time*1.1+memNf*2.7), cos(time*0.9+memNf*2.1), 0.0)*9.0*pxS;
             } else if(fsv==8){
-                // V楔: 屏幕平面rank基 (fwd近水平迁徙, lat横向; 尺寸自适应防叠)
+                // #1762重写(风主#12:19"为什么要排成V字"): V楔队形彻底废除 —
+                // 真洄游鱼群(鲱/鲹)无V字几何, 是动态流动的松散纺锤团群;
+                // 成员哈希散布3D纺锤域(前窄中宽尾拖尾)+慢漂移=群内位置持续
+                // 交换的自然流, boids聚合对齐主导, 无人工队形
                 float turn8 = smoothstep(-0.18, 0.18, cos(trFg));
                 float hdg8 = mix(3.14159, 0.0, turn8);
                 vec3 fwd8 = vec3(cos(hdg8), sin(hdg8)*0.2, 0.0);
                 vec3 lat8 = vec3(-sin(hdg8), cos(hdg8)*0.8, 0.0);
                 cruiseF = fwd8;
-                float rk8 = memF*memF*(3.0-2.0*memF);        // rank平滑 0领队→1队尾
-                float colS8 = (hF2 > 0.5) ? 1.0 : -1.0;
-                float latM8 = (0.18 + 1.82*pow(rk8, 0.85)) * (0.7 + 0.6*hF3);
-                // R17b: V全长域自适应封顶 — 尾槽超域被clamp钉墙=队形坍缩
-                float vlen8 = min(max(4.0*size*spScaleF, 150.0*pxS),
-                                  max((swimHiX - swimLoX) * 0.42, 60.0*pxS));
-                float vlat8 = max(1.15*size*spScaleF, 38.0*pxS);
-                // #1762(#8314-4): V队形呼吸(packMul×(1+0.08sin0.9t)) — 槽距恒定
-                // =刚性三角晶格观感; 呼吸使队形持续胀缩=活群迁徙
-                float packMul8 = packMul * (1.0 + 0.08*sin(time*0.9));
-                vec3 slot8 = lat8 * (colS8 * latM8 * vlat8 * packMul8)
-                           - fwd8 * (rk8 * vlen8 * packMul8);
-                // #1762: 槽位噪声5→8/9px且降频(同fsv7晶格治理)
-                slot8 += vec3(sin(time*1.1+memF*5.0)*8.0,
-                              sin(time*1.4-rk8*3.0+colS8*2.0)*9.0,
-                              sin(time*1.0+memF*7.0)*7.0)*pxS;
+                // 域内三轴站点(哈希+慢漂移: ~50-80s巡一圈域=位置自然交换)
+                float u8 = fract(flockSeed*0.719 + time*0.021);         // 纵向站
+                float v8 = fract(flockSeed*1.317 + time*0.017)*2.0-1.0; // 横向站
+                float w8 = fract(flockSeed*0.941 + time*0.013)*2.0-1.0; // 垂向站
+                float len8 = min(max(5.0*size*spScaleF, 170.0*pxS),
+                                 max((swimHiX - swimLoX) * 0.40, 60.0*pxS));
+                float wid8 = max(1.6*size*spScaleF, 55.0*pxS);
+                float dep8 = max(0.9*size*spScaleF, 30.0*pxS);
+                float taper8 = sin(u8*3.14159);                          // 纺锤轮廓
+                vec3 slot8 = fwd8 * (-(u8-0.35)*len8)
+                           + lat8 * (v8 * wid8 * (0.45+0.75*taper8))
+                           + vec3(0.0, 0.0, w8 * dep8 * (0.5+0.6*taper8));
+                // 群内自然游动低频微扰(非晶格治理高频小抖, 是游动本身)
+                slot8 += vec3(sin(time*0.8+flockSeed*6.0),
+                              cos(time*0.7+flockSeed*9.0),
+                              sin(time*0.6+flockSeed*12.0))*10.0*pxS;
                 targetF = anchorF2 + slot8;
             } else {
-                // 海豚群弧pod + 跃水行进波(屏幕y, 波峰成员提速)
+                // #1762重写(风主#12:19): 海豚pod=松散侧展平行群 — 真海豚群
+                // 宽浅松散同行, 无sin/cos弧线几何; 成员哈希散布侧宽(纵深)/
+                // 纵浅(行进)/屏y浅域+慢漂移; 跃水行进波保留(灵动特征)
                 float dirSign9 = (fract(flockSeed*0.83)<0.5)?1.0:-1.0;
                 vec3 fwd9 = vec3(dirSign9, 0.0, 0.0);
-                vec3 lat9 = vec3(0.0, dirSign9, 0.0);
                 cruiseF = fwd9;
-                float arcA9 = (memF-0.5)*2.6;
-                float arcR9 = min(max((60.0+memF*110.0)*pxS, (size*0.9 + memF*size*0.8)*spScaleF) * packMul,
-                                  max((swimHiY - swimLoY) * 0.35, 50.0*pxS));
+                float u9 = fract(flockSeed*0.719 + time*0.015);
+                float v9 = fract(flockSeed*1.317 + time*0.012)*2.0-1.0;
+                float w9 = fract(flockSeed*0.941 + time*0.010)*2.0-1.0;
+                float r9 = min(max((80.0+memF*100.0)*pxS, (size*0.9+memF*size*0.8)*spScaleF)*packMul,
+                               max((swimHiY - swimLoY)*0.42, 60.0*pxS));
+                targetF = anchorF2
+                        + fwd9 * ((u9*2.0-1.0) * r9 * 0.55)          // 行进向浅散布
+                        + vec3(0.0, v9 * r9 * 0.30, w9 * r9 * 0.85); // 屏y浅+纵深宽=侧展
+                // 跃水行进波(屏幕y, 波峰成员提速) — R17灵动特征保留
                 float arcPos9 = (memF-0.5)*2.0;
                 float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arcPos9*1.9 + memF*0.31;
-                targetF = anchorF2 + lat9*(sin(arcA9)*arcR9*0.55) + fwd9*(cos(arcA9)*arcR9*0.28);
                 targetF.y += sin(jp9)*min(halfHw*0.34, 140.0*pxS);
-                // #1762: pod槽位噪声8px低频(同fsv7/8晶格治理, 弧队列松散流动)
-                targetF += vec3(sin(time*1.2+memF*4.0), cos(time*1.0+memNf*2.3),
-                                sin(time*0.9+memF*6.0)*0.5)*8.0*pxS;
             }
             accel += (targetF - pos) * ((fsv==7)?5.0:(fsv==8)?11.0:6.0);
             // R17a: 群巡游推进 — 沿cruiseF恒定加速, 与seek/arrive平衡出稳定巡航
