@@ -51,3 +51,8 @@ int fxMaskSelftestMain(const std::string& workDir);
 // cs_recog_a/b 全管线, 物理数据曲线数值校验 + trees-grasses.png 叠加导出
 // 返回失败数 (0=全通过)
 int swayRecogGpuSelftestMain(const std::string& workDir);
+
+// FBX 加载/蒙皮/骨骼动画/软渲染自测 (#1773): ufbx解析/权重归一/动画帧差异/
+// 裁剪稳定/性能/材质/错误处理+播放器端到端
+// 返回失败数 (0=全通过)
+int fbxSelftestMain(const std::string& workDir);

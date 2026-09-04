@@ -96,7 +96,8 @@ static const char* imageExtensions[] = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".tga", ".tif", ".tiff",
     ".ico", ".svg", ".pcx",
     ".cur", ".ani", ".xcur",
-    ".ora", ".fcc"
+    ".ora", ".fcc",
+    ".fbx" // #1773: FBX 3D 模型（内置软渲染播放器）
 };
 
 static const char* videoExtensions[] = {
@@ -127,6 +128,8 @@ bool ImageList::isClothEligible(const fs::path& p) {
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     // 动图走视频管线，无全图布料
     if (ext == ".gif") return false;
+    // #1773: FBX 3D 模型纹理是软渲染产物, 不参与全图布料物理
+    if (ext == ".fbx") return false;
     // 内嵌图 / 静止图扩展名
     for (int i = 0; i < numImageExtensions; ++i) {
         if (ext == imageExtensions[i]) return true;

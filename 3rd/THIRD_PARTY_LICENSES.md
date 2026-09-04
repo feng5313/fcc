@@ -21,6 +21,7 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 | [libavif](https://github.com/AOMediaCodec/libavif) | `3rd/libavif` | BSD-2-Clause | AVIF container |
 | [libaom](https://aomedia.googlesource.com/aom) | `3rd/libavif/ext/aom` | BSD-2-Clause + patent grant | AV1 codec |
 | [libwebm](https://chromium.googlesource.com/webm/libwebm) | `3rd/libwebm` | BSD-3-Clause | WebM container |
+| [ufbx](https://github.com/ufbx/ufbx) | `3rd/ufbx` | MIT / Public Domain (dual) | FBX format parsing: mesh/skin/skeleton/animation (#1773) |
 | [Clipper2](https://github.com/AngusJohnson/Clipper2) | `3rd/clipper2` | zlib/libpng | Polygon boolean ops (wireframe merge/dedup, #1702) |
 | [mpv / libmpv](https://mpv.io) | `3rd/mpv` (binary) | LGPL-2.1-or-later (GPL-2.0-or-later build options) | Video/audio playback engine. Distributed as a separate `libmpv-2.dll`, loaded at runtime by the mpv plugin (`plugins/fcc_mpv_plugin.dll`); the main application does not link against it. |
 | [stb](https://github.com/nothings/stb) | header-only, vendored in `src/` | MIT / Public Domain | `stb_image`, `stb_image_write`, etc. |

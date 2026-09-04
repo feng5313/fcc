@@ -123,6 +123,12 @@ bool imageOpsToggleAnimPause() {
         v.needsUpdate = true;
         return true;
     }
+    // #1773: FBX 骨骼动画（自动旋转不受影响, 仅暂停动画时间）
+    if (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated()) {
+        v.fbxPlayer.setPaused(!v.fbxPlayer.isPaused());
+        v.needsUpdate = true;
+        return true;
+    }
     return false;
 }
 
@@ -494,7 +500,7 @@ void showImage(int idx) {
         if (v.textureIsAnimOwned &&
             !v.gifPlayer.isLoaded() && !v.webpPlayer.isLoaded() &&
             !v.cursorPlayer.isLoaded() && !v.fcpPlayer.isLoaded() &&
-            !v.webmPlayer.isLoaded()) {
+            !v.webmPlayer.isLoaded() && !v.fbxPlayer.isLoaded()) {
             std::string ext = v.images.entry(idx).path.extension().string();
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
             if (ext == ".gif" && !v.pendingGifLoad) {
@@ -521,6 +527,10 @@ void showImage(int idx) {
                 v.pendingWebmLoad = true;
                 v.pendingWebmPath = v.currentSource;
                 v.webmPlayer.loadAsync(v.currentSource);
+            } else if (ext == ".fbx" && !v.pendingFbxLoad) {
+                v.pendingFbxLoad = true;
+                v.pendingFbxPath = v.currentSource;
+                v.fbxPlayer.loadAsync(v.currentSource);
             }
         }
         if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
@@ -591,6 +601,7 @@ void showImage(int idx) {
     bool isCursor = false;
     bool isFcp = false;
     bool isWebm = false;
+    bool isFbx = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
@@ -599,6 +610,7 @@ void showImage(int idx) {
         isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
         isFcp = (ext == ".fcc");
         isWebm = (ext == ".webm");
+        isFbx = (ext == ".fbx"); // #1773: FBX 3D 模型/骨骼动画
     }
 
     // ── #1550 统一作废过期 pending + 释放动画独占纹理 ──
@@ -622,7 +634,9 @@ void showImage(int idx) {
     // WebM智能路由(方案B): AV1且无音轨→内置看图播放器(保留布料/粒子);
     // AV1有音轨 或 非AV1(VP8/VP9) → 回退MPV视频路径(完整音视频)
     bool newIsWebmAnim = isWebm && WebmPlayer::isAv1WebMNoAudio(newSource);
-    bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim || newIsWebmAnim;
+    bool newIsFbxAnim = isFbx; // #1773: FBX 恒走内置 3D 播放器
+    bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim ||
+                    newIsWebmAnim || newIsFbxAnim;
 
     // ── #1550: 离开视频时释放视频显示纹理 ──
     // 旧内容是视频(isVideo)且新目标非视频/音乐 → renderVideoFrame 不再运行，
@@ -674,6 +688,14 @@ void showImage(int idx) {
             v.webmPlayer.abortLoad();
             v.pendingWebmLoad = false;
             v.pendingWebmPath.clear();
+        }
+    }
+    // #1773: 离开 FBX → 中止加载/卸载播放器
+    if (!newIsFbxAnim) {
+        if (v.fbxPlayer.isLoaded() || v.pendingFbxLoad) {
+            v.fbxPlayer.abortLoad();
+            v.pendingFbxLoad = false;
+            v.pendingFbxPath.clear();
         }
     }
     // 动画独占纹理只在离开动画时销毁（gotoAnim 时新动画 handler 自己处理）
@@ -860,6 +882,39 @@ void showImage(int idx) {
         v.displayMode = 0;
         v.needsUpdate = true;
         dbgPrint("[显示图片] WebM(AV1) 异步加载中: %s\n", newSource.c_str());
+        goto skipVideoInit;
+    }
+
+    // FBX 3D 模型 (#1773) — 异步加载播放; 软渲染帧走动画独占纹理管线
+    if (isFbx) {
+        if (media::available()) media::stop();
+        stopFcpAudioPlayback();
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        if (v.textureId && v.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            v.textureId = (ImTextureID)0;
+            v.textureIsAnimOwned = false;
+        }
+
+        v.pendingFbxLoad = true;
+        v.pendingFbxPath = newSource;
+        v.pendingGifLoad = false;
+        v.pendingWebpLoad = false;
+        v.fbxPlayer.loadAsync(newSource);
+
+        v.isVideo = false;
+        v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.pendingVideoInit = false;
+        v.currentSource = newSource;
+        v.images.entry(idx).loadFailed = false;
+        v.videoFullscreen = false;
+        v.displayMode = 0;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] FBX 模型异步加载中: %s\n", newSource.c_str());
         goto skipVideoInit;
     }
 

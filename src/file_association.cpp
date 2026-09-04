@@ -36,7 +36,7 @@
 static const char* kImageExts[] = {
     "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "tga",
     "tif", "tiff", "ico", "svg", "pcx",
-    "cur", "ani", "xcur", "ora", "fcc"
+    "cur", "ani", "xcur", "ora", "fcc", "fbx"
 };
 static constexpr int kNumImageExts = sizeof(kImageExts) / sizeof(kImageExts[0]);
 

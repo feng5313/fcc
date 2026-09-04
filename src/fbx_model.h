@@ -1,0 +1,134 @@
+#pragma once
+// ============================================================================
+// fbx_model.h — FBX 场景加载后的自有序数据模型（#1773）
+//
+// 由 ufbx (3rd/ufbx) 解析 → 转换为紧凑自有结构 → 立即释放 ufbx_scene。
+// 运行期动画/蒙皮/渲染完全不依赖 ufbx 类型。
+//
+// 坐标系: 右手 Y-up（加载时经 ufbx target_axes 统一烘焙）
+// 顶点:   三角形流 per-index 顶点（SoA 利于 CPU 蒙皮/光栅化并行）
+// 动画:   加载期烘焙为 30fps(上限自适应) 每节点 local TRS 关键帧
+// 蒙皮:   每顶点最多 4 骨骼权重；skinMatrix = boneWorld(t) × geometryToBone
+// ============================================================================
+#include "fbx_math.h"
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fbx {
+
+// ----------------------------------------------------------------------------
+// 材质 / 纹理
+// ----------------------------------------------------------------------------
+struct FbxMaterial {
+  float baseColor[4] = {0.8f, 0.8f, 0.8f, 1.0f}; // 直通 alpha（opacity 并入 a）
+  float roughness = 0.75f;                       // Blinn-Phong shininess = f(roughness)
+  int texture = -1;                              // 纹理表索引; -1 = 无
+};
+
+// 纹理 + mip 金字塔（2x2 box 逐层降采样）
+struct FbxTexture {
+  int w = 0, h = 0;
+  std::vector<uint32_t> rgba;   // 顶层（含全部 mip 连续存储）
+  std::vector<int> mipOffsets;  // mip i 像素偏移（w_i = max(1,w>>i)）
+  int mipCount = 0;
+};
+
+// ----------------------------------------------------------------------------
+// 节点表（mesh 节点 ∪ 蒙皮骨骼节点 ∪ 祖先链，拓扑序 parent 先行）
+// ----------------------------------------------------------------------------
+struct FbxNode {
+  std::string name;
+  int parent = -1;
+  // bind pose local TRS（无动画时的静态值）
+  fbxm::Vec3 bindPos;
+  fbxm::Quat bindRot;
+  fbxm::Vec3 bindScale{1, 1, 1};
+  // 该节点作为 skin cluster bone 时的 bind 矩阵（mesh local → bone local）
+  fbxm::Mat4 geometryToBone = fbxm::mat4Identity();
+  bool isBone = false;
+  bool isMeshNode = false;              // 某网格的实例节点
+  fbxm::Mat4 bindNodeWorld = fbxm::mat4Identity(); // bind 时 node_to_world
+};
+
+// ----------------------------------------------------------------------------
+// 网格（每个 ufbx mesh × 材质槽 → 一个 FbxMesh）
+// ----------------------------------------------------------------------------
+struct FbxMesh {
+  int node = -1;                    // 实例节点（节点表索引）
+  int material = -1;                // 材质表索引
+  bool skinned = false;             // 含蒙皮权重（或节点动画驱动）
+  // 三角形流顶点 SoA（count = 三角形数×3）
+  size_t vertexCount = 0;
+  std::vector<float> px, py, pz;    // mesh local 空间
+  std::vector<float> nx, ny, nz;    // 法线（local, 已归一）
+  std::vector<float> u, v;          // uv（无 uv 时全 0）
+  std::vector<uint32_t> color;      // RGBA8 顶点色（缺省 0xFFFFFFFF）
+  // skinned: 每顶点 4 骨骼（节点表索引）+ 4 权重（已归一，不足补 0）
+  // skinned=true 含两种来源: 真蒙皮(权重) / 动画驱动静态网格(单矩阵, boneIdx 空)
+  std::vector<uint16_t> boneIdx;    // vertexCount×4（真蒙皮）
+  std::vector<float> boneW;         // vertexCount×4（真蒙皮）
+  // bind pose 世界包围球（粗剔除/自适应相机）
+  fbxm::Vec3 bindWorldCenter{0, 0, 0};
+  float bindWorldRadius = 0;
+};
+
+// ----------------------------------------------------------------------------
+// 动画剪辑（烘焙关键帧）
+// ----------------------------------------------------------------------------
+struct FbxAnimClip {
+  std::string name;
+  double duration = 0;      // 秒
+  float fps = 30;           // 烘焙帧率（长动画自动降）
+  int frameCount = 0;       // = duration*fps + 1
+  // SoA: [frame * nodeCount + nodeIdx]
+  std::vector<float> tX, tY, tZ;
+  std::vector<float> qX, qY, qZ, qW;
+  std::vector<float> sX, sY, sZ;
+};
+
+// ----------------------------------------------------------------------------
+// 场景
+// ----------------------------------------------------------------------------
+struct FbxSceneData {
+  std::vector<FbxMesh> meshes;
+  std::vector<FbxNode> nodes;       // 拓扑序（parent < self）
+  std::vector<FbxMaterial> materials;
+  std::vector<FbxTexture> textures;
+  std::vector<FbxAnimClip> animations;
+
+  fbxm::Vec3 boundsCenter{0, 0, 0}; // bind pose 世界包围球
+  float boundsRadius = 1;
+  size_t totalTriangles = 0;
+  size_t totalVertices = 0;
+
+  std::string sourcePath;           // 原始 fbx 路径（贴图解析基目录）
+  std::string loadError;            // 非空 = 失败原因
+};
+
+// 加载 FBX 文件并转换（耗时操作: 解析+烘焙动画+解码贴图, 调用方负责放后台线程）。
+// abortFlag 非空时在烘焙帧间检查（置位则中止返回 false）。
+bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
+                  const std::atomic<bool>* abortFlag = nullptr);
+
+// 运行期姿态评估: 对 clip 在 time 秒处插值出每节点 local TRS → 组合 world。
+// worlds: 输出 nodes.size() 个世界矩阵; 无动画时 = bind pose。
+void evaluatePose(const FbxSceneData& s, int clipIdx, double time,
+                  std::vector<fbxm::Mat4>& worlds);
+
+// 每节点「顶点变换矩阵」: 骨骼节点 = world(t) × geometryToBone（蒙皮矩阵）;
+// 动画驱动的静态网格节点 = world(t) × inv(bindWorld); 其余 = identity。
+// skinMesh 直接以该表变换顶点（蒙皮网格按 4 权重取骨骼矩阵）。
+void computeSkinMatrices(const FbxSceneData& s, const std::vector<fbxm::Mat4>& worlds,
+                         std::vector<fbxm::Mat4>& outVertXf);
+
+// CPU 蒙皮/变换: 输入 mesh local 顶点 → 输出世界空间 pos/normal
+// （skinned=true 按 4 权重混合骨骼矩阵; 否则单矩阵 vertXf[mesh.node]）
+void skinMesh(const FbxMesh& m, const std::vector<fbxm::Mat4>& vertXf,
+              std::vector<float>& outPx, std::vector<float>& outPy,
+              std::vector<float>& outPz, std::vector<float>& outNx,
+              std::vector<float>& outNy, std::vector<float>& outNz);
+
+} // namespace fbx

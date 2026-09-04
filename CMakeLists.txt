@@ -383,6 +383,15 @@ if(MSVC)
     set_target_properties(clipper2 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- ufbx (FBX 解析, MIT/Public Domain, 单文件C库) ----
+# https://github.com/ufbx/ufbx — 二进制/ASCII FBX: 网格/蒙皮/骨骼/动画/内嵌纹理
+add_library(ufbx STATIC 3rd/ufbx/ufbx.c)
+target_include_directories(ufbx PUBLIC 3rd/ufbx)
+if(MSVC)
+    target_compile_options(ufbx PRIVATE /utf-8 /W1)
+    set_target_properties(ufbx PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- libopus (#1567: WebM A_OPUS 音轨编码) ----
 # 由 build.bat 克隆到 3rd/opus (v1.5.2); 缺失时降级: 不定义 FCC_HAS_OPUS,
 # webm 音轨编码接口返回失败(编译照常通过)。
@@ -690,6 +699,10 @@ add_executable(fcc WIN32
     src/cursor_format.cpp
     src/cursor_player.cpp
     src/webm_player.cpp
+    src/fbx_model.cpp      # #1773: FBX 解析/蒙皮/动画烘焙（ufbx）
+    src/fbx_render.cpp     # #1773: FBX 多线程 CPU 软光栅化渲染器
+    src/fbx_player.cpp     # #1773: FBX 模型查看播放器
+    src/fbx_selftest.cpp   # #1773: --fbx-selftest 自测
     src/preloader.cpp
     src/image_ops.cpp
     # #7817: 弱GPU自适应画质(帧率驱动特效降级)
@@ -865,6 +878,8 @@ target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 target_link_libraries(fcc PRIVATE clipper2)
 # AnimatedGIF: GIF 动画解码/播放
 target_link_libraries(fcc PRIVATE animated_gif)
+# ufbx: FBX 解析（网格/蒙皮/骨骼动画, #1773）
+target_link_libraries(fcc PRIVATE ufbx)
 # libwebp: WebP 解码/编码
 target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux libwebpmux)
 # libavif: AVIF 解码/编码 — #1624 已整体剥离进 fcc_webm_plugin.dll

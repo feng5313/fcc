@@ -12,6 +12,7 @@
 #include "cursor_player.h"
 #include "fcp_anim_player.h"
 #include "webm_player.h"
+#include "fbx_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -174,6 +175,11 @@ struct ViewerState {
     bool webmFrameDirty = false;
     bool pendingWebmLoad = false;
     std::string pendingWebmPath;
+
+    // 内置 FBX 模型播放器 (.fbx 3D模型/骨骼动画, #1773)
+    FbxPlayer fbxPlayer;
+    bool pendingFbxLoad = false;
+    std::string pendingFbxPath;
 
     // #7407: fcp音频元数据播放状态(看图模式/编辑器预览模式自动播放)
     // fcpAudioActive=当前有fcp内嵌音频在媒体管线播放(空格键暂停/恢复)
