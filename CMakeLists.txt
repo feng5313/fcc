@@ -848,6 +848,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_textures.cpp
     src/particle/particle_ui.cpp
     src/particle/particle_mesh.cpp
+    src/particle/fish_fbx.cpp          # #1776: 鱼群真实FBX素材转换+共享调色板烘焙
     src/particle/particle_collision.cpp
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp

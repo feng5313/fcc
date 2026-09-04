@@ -641,9 +641,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
         //  身体行波尾端ωt+φ-2.33, 见下方wagW)
         if(!glideFish){
-            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益; 盘半宽0.62len归一) ---
+            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益) ---
+            // #1776: wingDenTab[fsv]=FBX素材转换实测翼增益分母(fishfbx输出,
+            //        fsv4蝠鲼=0.3649翼尖增益≈1.33; 其余缺省0.25不消费)
+            float wingDenTab[10]=float[10](0.25,0.25,0.25,0.25,0.3649,0.25,0.25,0.25,0.25,0.25);
             if(fsv==4){
-                float wingK = clamp(abs(mpos.x)/0.25, 0.0, 1.4);
+                float wingK = clamp(abs(mpos.x)/wingDenTab[fsv], 0.0, 1.4);
                 mpos.y += sin(swimPhase*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
                 // #1699R9n24: mnor扰动补乘sway(旧无sway=sway0静止时法线仍整体倾斜)
                 mnor = normalize(vec3(mnor.x, mnor.y + cos(swimPhase*0.9+phaseF)*0.4*sway*wingK*wingK, mnor.z));
@@ -651,14 +654,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 ---
             // #R9n69: rootZ按物种体长计算(新mesh尾根锚定t=0.965, y居中后渲染系z≈0.465len)
             //         鳍根增益归零(根部=体表锚定点静止贴体, 摆幅沿弦向渐增)
+            // #1776: rootZTab[fsv]=FBX素材转换实测尾鳍根部枢轴(fishfbx对尾顶点
+            //        径向最小15%顶点取平均z; 素材鱼尾形各异, 常量表替代旧0.470×lenF)
             if(muv.x < 1.0){
-                float lenF = (fsv==0)?0.34:(fsv==1)?0.60:(fsv==2)?0.80:(fsv==3)?0.90:(fsv==4)?0.40
-                           : (fsv==5)?0.62:(fsv==6)?0.94:(fsv==7)?0.30:(fsv==8)?0.36:0.52;
-                // R9n79: rootZ 0.465→0.455 对齐 R9n76 尾鳍根锚定 t=0.965→0.955
-                // (轴点偏差0.01len=摆动时尾鳍绕错位轴旋转→与尾柄穿插/白缝, 风主
-                //  #8255"后视图尾部穿模"根因之一)
-                // R9n86d: 根锚定 t=0.955→0.97 → rootZ 0.47 同步
-                float rootZ = 0.470 * lenF;
+                float rootZTab[10]=float[10](0.2043,0.3795,0.3834,0.5580,0.1977,0.3853,0.5724,0.2131,0.2419,0.3233);
+                float rootZ = rootZTab[fsv];
                 float gain = muv.y;
                 // R10c(#8234动画脱节续): 尾鳍摆动相位=身体行波尾端(tAlong≈0.97)
                 // 相位ωt+φ-2.33 — 旧驻波-1.2/-4.4残留全废; 尾鳍=尾柄行波的刚体

@@ -5,6 +5,7 @@
 #include "noise_engine.h"
 #include "particle_system.h"
 #include "insect_config.h"
+#include "fish_fbx.h"
 #include "log.h"
 #include <cmath>
 #include <algorithm>
@@ -2359,7 +2360,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
 // 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
 // ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
-static const uint32_t MESH_CACHE_VERSION = 306; // #1762R19: 锦鲤补臀鳍+白条/群鱼d2废除(餐条/鱼苗无第二背鳍, 鳍数量=真实鱼种) — 老cache强制重建
+static const uint32_t MESH_CACHE_VERSION = 307; // #1776: 鱼群mesh换真实FBX素材(fishfbx转换, 共享调色板) — 老cache强制重建
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -2493,15 +2494,32 @@ bool ParticleMeshLibrary::initFromScratch() {
     // Snow(6)→鱼群(#1699任务二2): 10种鱼mesh合并
     // R10f(风主#8292指示): 废除"每变体tri数必须一致"限制 — variantOffsets记录
     // 每变体起始展开顶点偏移, VS按表寻址, 各变体顶点数/tri数完全自由
+    // #1776: 真实FBX素材鱼(res/models/fish_fsv*.fbx 经fishfbx转换, 共享调色板
+    //        贴图机制+UV标签编码与程序化mesh约定一致); 素材缺失逐fsv回退程序化
     {
         ParticleMesh& fish = meshes[6];
+        // exe目录 (fishfbx素材res/models与.cache定位)
+        char exePathF[MAX_PATH] = {0};
+        if (GetModuleFileNameA(nullptr, exePathF, MAX_PATH) > 0) {
+            char* slashF = strrchr(exePathF, '\\');
+            if (slashF) *slashF = '\0';
+        } else {
+            strcpy_s(exePathF, ".");
+        }
+        bool fbxAny = fishfbx::ensureLoaded(exePathF);
         int fishTrisPer = 0;
         for (int v = 0; v < 10; v++) {
-            ParticleMesh fm = generateFishMesh(v);
+            ParticleMesh fm;
+            bool fromFbx = fbxAny && fishfbx::hasMesh(v);
+            if (fromFbx) {
+                fm = fishfbx::getMesh(v);   // 拷贝(合并时需append)
+            } else {
+                fm = generateFishMesh(v);   // 素材缺失回退程序化鱼
+            }
             if (v == 0) fishTrisPer = (int)fm.indices.size();
             else if ((int)fm.indices.size() != fishTrisPer)
-                dbgPrint("[pmesh] fish variant %d tris=%d (first=%d, 非均匀变体允许)\n",
-                         v, (int)fm.indices.size(), fishTrisPer);
+                dbgPrint("[pmesh] fish variant %d tris=%d (first=%d, 非均匀变体允许, src=%s)\n",
+                         v, (int)fm.indices.size(), fishTrisPer, fromFbx ? "fbx" : "proc");
             fish.variantOffsets.push_back((int)fish.indices.size());  // 展开顶点流绝对偏移
             uint16_t offset = (uint16_t)fish.vertices.size();
             for (auto& vtx : fm.vertices) fish.vertices.push_back(vtx);

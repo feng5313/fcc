@@ -4,6 +4,7 @@
 #include "particle_textures.h"
 #include "noise_engine.h"
 #include "insect_config.h"
+#include "fish_fbx.h"
 #include "log.h"
 #include "platform_time.h" // platformGetTime (#1599 worker计时)
 
@@ -658,8 +659,24 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         out = ptex::generateBirdWingVariant(slot - TEX_FLY_BASE, baseSeed);
         return;
     }
-    // === 雪花槽位→鱼群皮肤 (#1699任务二2): 10种鱼 (体色渐变+鳞片+条纹/斑块) ===
-    if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateFishSkinVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
+    // === 雪花槽位→鱼群皮肤 (#1699任务二2): 10种鱼 ===
+    // #1776: 真实FBX素材鱼的调色板烘焙皮肤(fishfbx转换res/models素材, 共享调色板
+    //        Color.png机制逐顶点取色烘焙进atlas — 维持FS身体带采样/PBR/折射全效果);
+    //        素材缺失逐fsv回退程序化generateFishSkinVariant
+    if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) {
+        int v = slot - TEX_SNOW_BASE;
+        char exePathFish[MAX_PATH] = {0};
+        if (GetModuleFileNameA(nullptr, exePathFish, MAX_PATH) > 0) {
+            char* slashFish = strrchr(exePathFish, '\\');
+            if (slashFish) *slashFish = '\0';
+        } else strcpy_s(exePathFish, ".");
+        if (fishfbx::ensureLoaded(exePathFish) && fishfbx::hasSkin(v)) {
+            out = fishfbx::getSkin(v);
+            return;
+        }
+        out = ptex::generateFishSkinVariant(v, baseSeed);
+        return;
+    }
     // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
     if (slot == TEX_FISH_EYE) { out = ptex::generateFishEye(baseSeed); return; }
     // === 10种雨滴 (73-82) ===
@@ -994,7 +1011,19 @@ void ParticleTextureManager::generateAll() {
     for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
     // === 雪花槽位→鱼群皮肤 (#1699任务二2) ===
-    for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
+    // #1776: fishfbx调色板烘焙皮肤优先, 缺失回退程序化 (同generateSlotPixels)
+    {
+        char exePathFish[MAX_PATH] = {0};
+        if (GetModuleFileNameA(nullptr, exePathFish, MAX_PATH) > 0) {
+            char* slashFish = strrchr(exePathFish, '\\');
+            if (slashFish) *slashFish = '\0';
+        } else strcpy_s(exePathFish, ".");
+        bool fbxOk = fishfbx::ensureLoaded(exePathFish);
+        for(int i=0;i<10;i++) {
+            if (fbxOk && fishfbx::hasSkin(i)) textures[TEX_SNOW_BASE+i] = fishfbx::getSkin(i);
+            else                              textures[TEX_SNOW_BASE+i] = ptex::generateFishSkinVariant(i,baseSeed);
+        }
+    }
     dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
     // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);
@@ -1152,7 +1181,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 77; // v77: R12b 鳐眼环缩小0.019→0.013(白巨环根治)
+static const uint32_t CACHE_VERSION = 78; // v78: #1776 鱼群皮肤换fishfbx调色板烘焙(真实FBX素材) — 老cache强制重建
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
