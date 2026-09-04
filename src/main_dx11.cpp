@@ -2543,6 +2543,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--curve-fit-selftest")
       .flag()
       .help("手绘复杂曲线精确拟合自测（拐点计数/精确匹配/尖角零偏差/≤256收敛，#8262）");
+  ap.add_argument("--fbx-selftest")
+      .flag()
+      .help("FBX 加载/蒙皮/骨骼动画/软渲染自测（ufbx解析/权重/动画差异/性能，#1773）");
   ap.add_argument("--fx-mask-selftest")
       .flag()
       .help("水面mask排除其他线框自测（正片并集/挖除/反相挖孔/签名失效，#1717）");
@@ -2695,6 +2698,12 @@ int main(int argc, char **argv) {
   // ---- 手绘复杂曲线精确拟合自测 (#8262): 拐点计数/精确匹配/尖角/上限 ----
   if (ap.is_used("--curve-fit-selftest")) {
     int fails = curveFitSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- FBX 加载/蒙皮/骨骼动画/软渲染自测 (#1773): 纯 CPU 全链路 ----
+  if (ap.is_used("--fbx-selftest")) {
+    int fails = fbxSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 
@@ -3561,7 +3570,8 @@ int main(int argc, char **argv) {
       g_viewer.pendingImagePath.empty() && !g_viewer.isVideo &&
       !g_viewer.isAnimatedGif && !g_viewer.isMusic && !g_viewer.pendingGifLoad &&
       !g_viewer.pendingWebpLoad && !g_viewer.pendingCursorLoad &&
-      !g_viewer.pendingFcpLoad && !g_viewer.pendingWebmLoad) {
+      !g_viewer.pendingFcpLoad && !g_viewer.pendingWebmLoad &&
+      !g_viewer.pendingFbxLoad) { // #1773: FBX 异步加载中不误杀
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
     fccForceExitNow(1);
@@ -6667,6 +6677,71 @@ int main(int argc, char **argv) {
 #endif
               g_viewer.needsUpdate = true;
             }
+        }
+      }
+
+      // FBX 3D 模型异步加载完成检查 (#1773)
+      if (g_viewer.pendingFbxLoad && !g_viewer.fbxPlayer.isLoading()) {
+          g_viewer.pendingFbxLoad = false;
+          // #1550: 迟到结果防御 — 加载期间已切到别的文件，丢弃
+          if (g_viewer.pendingFbxPath != g_viewer.currentSource) {
+              dbgPrint("[显示图片] FBX 迟到结果丢弃: pending=%s cur=%s\n",
+                       g_viewer.pendingFbxPath.c_str(),
+                       g_viewer.currentSource.c_str());
+              g_viewer.pendingFbxPath.clear();
+          } else if (g_viewer.fbxPlayer.isLoaded()) {
+              g_viewer.fbxPlayer.update(0); // 首帧渲染
+              const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
+              int fbW = g_viewer.fbxPlayer.getWidth();
+              int fbH = g_viewer.fbxPlayer.getHeight();
+              if (rgba && fbW > 0 && fbH > 0) {
+                  // #1550: 只销毁动画独占纹理
+                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                  }
+                  unsigned int tex = dx11CreateTexture(rgba, fbW, fbH);
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.textureIsAnimOwned = true;
+                  g_viewer.currentTexW = fbW;
+                  g_viewer.currentTexH = fbH;
+                  g_viewer.images.setDimensions(idx, fbW, fbH);
+                  g_viewer.calcBaseSize(fbW, fbH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] FBX 模型加载完成: %dx%d 网格=%d 骨骼=%d "
+                           "三角形=%d 动画=%d(%.1fs)\n",
+                           fbW, fbH, g_viewer.fbxPlayer.meshCount(),
+                           g_viewer.fbxPlayer.boneCount(),
+                           g_viewer.fbxPlayer.triangleCount(),
+                           g_viewer.fbxPlayer.animCount(),
+                           g_viewer.fbxPlayer.duration());
+              } else {
+                  dbgPrint("[显示图片] FBX 加载失败(无有效帧)\n");
+                  g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+              }
+          } else {
+              dbgPrint("[显示图片] FBX 加载失败\n");
+              g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+          }
+      }
+
+      // FBX 模型动画/旋转帧更新 (#1773: anim-owned 保护, 软渲染节流在 player 内)
+      if (g_viewer.fbxPlayer.isLoaded() &&
+          g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+        double dtFb = curTime - g_viewer.currentTime;
+        if (dtFb > 0 && dtFb < 1.0) {
+          if (g_viewer.fbxPlayer.update(dtFb)) {
+              const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
+              int fbW = g_viewer.fbxPlayer.getWidth();
+              int fbH = g_viewer.fbxPlayer.getHeight();
+              if (rgba && fbW > 0 && fbH > 0) {
+                  dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba,
+                                    fbW, fbH);
+                  g_viewer.needsUpdate = true;
+              }
+          }
         }
       }
 

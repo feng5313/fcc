@@ -20,6 +20,7 @@
 #include "webp_player.h"           // #7422: WebP动画播放控制
 #include "cursor_player.h"         // #7422: ANI动画播放控制
 #include "webm_player.h"           // #1561: WebM(AV1)动画播放控制
+#include "fbx_player.h"           // #1773: FBX 骨骼动画播放控制
 #include "ui_theme.h"             // #1612: 媒体面板主题色
 
 #include "imgui.h"
@@ -42,7 +43,7 @@
 //  seek/stepFrame), 轻量结构体switch分发(无虚表开销, 面板每帧一次判定)
 // ============================================================================
 struct AnimCtl {
-    enum Kind { None = 0, Fcp, Gif, Webp, Cursor, Webm } kind = None;
+    enum Kind { None = 0, Fcp, Gif, Webp, Cursor, Webm, Fbx } kind = None;
     void* p = nullptr;
 
     bool valid() const { return kind != None && p != nullptr; }
@@ -54,6 +55,7 @@ struct AnimCtl {
         case Webp:   static_cast<WebpPlayer*>(p)->setPaused(x); break;
         case Cursor: static_cast<CursorPlayer*>(p)->setPaused(x); break;
         case Webm:   static_cast<WebmPlayer*>(p)->setPaused(x); break;
+        case Fbx:    static_cast<FbxPlayer*>(p)->setPaused(x); break;
         default: break;
         }
     }
@@ -64,6 +66,7 @@ struct AnimCtl {
         case Webp:   return static_cast<WebpPlayer*>(p)->isPaused();
         case Cursor: return static_cast<CursorPlayer*>(p)->isPaused();
         case Webm:   return static_cast<WebmPlayer*>(p)->isPaused();
+        case Fbx:    return static_cast<FbxPlayer*>(p)->isPaused();
         default: return false;
         }
     }
@@ -74,6 +77,7 @@ struct AnimCtl {
         case Webp:   static_cast<WebpPlayer*>(p)->setSpeed(s); break;
         case Cursor: static_cast<CursorPlayer*>(p)->setSpeed(s); break;
         case Webm:   static_cast<WebmPlayer*>(p)->setSpeed(s); break;
+        case Fbx:    static_cast<FbxPlayer*>(p)->setSpeed(s); break;
         default: break;
         }
     }
@@ -84,6 +88,7 @@ struct AnimCtl {
         case Webp:   return static_cast<WebpPlayer*>(p)->getSpeed();
         case Cursor: return static_cast<CursorPlayer*>(p)->getSpeed();
         case Webm:   return static_cast<WebmPlayer*>(p)->getSpeed();
+        case Fbx:    return static_cast<FbxPlayer*>(p)->getSpeed();
         default: return 1.0;
         }
     }
@@ -94,6 +99,7 @@ struct AnimCtl {
         case Webp:   static_cast<WebpPlayer*>(p)->setLoop(on); break;
         case Cursor: static_cast<CursorPlayer*>(p)->setLoop(on); break;
         case Webm:   static_cast<WebmPlayer*>(p)->setLoop(on); break;
+        case Fbx:    static_cast<FbxPlayer*>(p)->setLoop(on); break;
         default: break;
         }
     }
@@ -104,6 +110,7 @@ struct AnimCtl {
         case Webp:   return static_cast<WebpPlayer*>(p)->isLooped();
         case Cursor: return static_cast<CursorPlayer*>(p)->isLooped();
         case Webm:   return static_cast<WebmPlayer*>(p)->isLooped();
+        case Fbx:    return static_cast<FbxPlayer*>(p)->isLooped();
         default: return true;
         }
     }
@@ -114,6 +121,7 @@ struct AnimCtl {
         case Webp:   return static_cast<WebpPlayer*>(p)->duration();
         case Cursor: return static_cast<CursorPlayer*>(p)->duration();
         case Webm:   return static_cast<WebmPlayer*>(p)->duration();
+        case Fbx:    return static_cast<FbxPlayer*>(p)->duration();
         default: return 0;
         }
     }
@@ -124,6 +132,7 @@ struct AnimCtl {
         case Webp:   return static_cast<WebpPlayer*>(p)->position();
         case Cursor: return static_cast<CursorPlayer*>(p)->position();
         case Webm:   return static_cast<WebmPlayer*>(p)->position();
+        case Fbx:    return static_cast<FbxPlayer*>(p)->position();
         default: return 0;
         }
     }
@@ -134,6 +143,7 @@ struct AnimCtl {
         case Webp:   static_cast<WebpPlayer*>(p)->seek(t); break;
         case Cursor: static_cast<CursorPlayer*>(p)->seek(t); break;
         case Webm:   static_cast<WebmPlayer*>(p)->seek(t); break;
+        case Fbx:    static_cast<FbxPlayer*>(p)->seek(t); break;
         default: break;
         }
     }
@@ -144,6 +154,7 @@ struct AnimCtl {
         case Webp:   static_cast<WebpPlayer*>(p)->stepFrame(dir); break;
         case Cursor: static_cast<CursorPlayer*>(p)->stepFrame(dir); break;
         case Webm:   static_cast<WebmPlayer*>(p)->stepFrame(dir); break;
+        case Fbx:    static_cast<FbxPlayer*>(p)->stepFrame(dir); break;
         default: break;
         }
     }
@@ -453,6 +464,9 @@ bool renderVideoControlPanel() {
         anim.kind = AnimCtl::Cursor; anim.p = &v.cursorPlayer;
     } else if (v.webmPlayer.isLoaded() && v.webmPlayer.isAnimated()) {
         anim.kind = AnimCtl::Webm; anim.p = &v.webmPlayer;   // #1561: WebM(AV1)动画
+    
+    } else if (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated()) {
+        anim.kind = AnimCtl::Fbx; anim.p = &v.fbxPlayer;      // #1773: FBX骨骼动画
     }
     bool fcpAnimCtx = anim.valid();   // #7422: 任意内置动画上下文
     bool isMedia=((v.isVideo||v.isAnimatedGif)&&!v.isMusic&&media::available())
