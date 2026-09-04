@@ -89,7 +89,9 @@ float wingGainDen(int fsv) { return (fsv >= 0 && fsv < 10) ? g.e[fsv].wingDen : 
 // cache (exe/.cache/fish_fbx_v1.cache) — 避免每次启动解析FBX+烘焙
 // ---------------------------------------------------------------------------
 static const uint32_t kCacheMagic = 0x46434646; // "FCFF"
-static const uint32_t kCacheVersion = 2;        // 转换算法/素材变更时bump (v2: 鳐鞭尾并body)
+static const uint32_t kCacheVersion = 3;        // 转换算法/素材变更时bump
+                                                // (v2: 鳐鞭尾并body; v3: 解剖坐标烘焙+
+                                                //  细节岛跳过+rootZ叶尖枢轴修复)
 
 static std::string cachePath() { return g.baseDir + "\\.cache\\fish_fbx_v1.cache"; }
 
@@ -168,6 +170,7 @@ struct ConvVert {
     bool tail;           // 尾鳍标签
     bool finSkip;        // 体表鳍(烘焙跳过, 继承体色)
     float t;             // 解剖站(0头→1尾尖, 未clamp)
+    float va;            // 截面角0背→1腹 (所有顶点统一算, 混合三角烘焙用 #1776修复)
 };
 
 // 皮肤烘焙尺寸 (atlas槽62-71=256×256)
@@ -310,6 +313,12 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
         c.pu = r.u; c.pv = r.v;
         c.nx = r.nx; c.ny = r.ny; c.nz = r.nz;
         c.x = r.x; c.y = r.y; c.z = r.z;
+        // 截面角(所有顶点统一计算 — 混合tail/body三角的解剖坐标烘焙用)
+        if (rr < 1e-6f) c.va = 0.5f;
+        else {
+            float dyn = dy / rr;
+            c.va = std::acos(dyn < -1.0f ? -1.0f : (dyn > 1.0f ? 1.0f : dyn)) / 3.14159265f;
+        }
         bool tail = false;
         if (t > tTailRoot) {
             if (isRay) tail = false;   // #1776: 鳐鞭尾并入body(随行波摆动自然, 避免
@@ -334,14 +343,8 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
             c.u = chord; c.v = chord;
         } else {
             float tB = t < 0.002f ? 0.002f : (t > 0.998f ? 0.998f : t);
-            float vA;
-            if (rr < 1e-6f) vA = 0.5f;
-            else {
-                float dyn = dy / rr;
-                vA = std::acos(dyn < -1.0f ? -1.0f : (dyn > 1.0f ? 1.0f : dyn)) / 3.14159265f;
-            }
             c.u = 4.0f + tB;
-            c.v = vA;
+            c.v = c.va;
         }
     }
     // 尾鳍chord第二次遍历(rTailMax首遍后才能归一)
@@ -367,18 +370,22 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
         c.y = (c.y - yMid) * scale;
         c.z = (c.z - zMid) * scale;
     }
-    // 尾摆枢轴z: 尾鳍根部 = 径向最小的15%尾顶点平均z(鳍根环; 比首TAIL骨更贴真实
-    // 摆动枢轴 — 首TAIL骨=尾柄起点, 真鱼尾摆绕尾柄末/鳍根); 鳐鞭尾=鞭根t站点。
-    // 回退: tTailRoot站点
+    // 尾摆枢轴z: 尾鳍根部 = 尾顶点中径向最大50%(两叶叶尖)里 z 最小15%平均
+    // (#1776修复: 旧"径向最小15%"取到鞭尖/月牙尾中央凹点=枢轴偏到尾尖
+    //  fsv6实测0.99站点; 叶尖根部=尾鳍作刚体摆动的真实枢轴)。回退: tTailRoot站点
     float zRootWorld;
     if (isRay || tailRZ.empty()) {
         zRootWorld = z0 + tTailRoot * spanZ;
     } else {
         std::sort(tailRZ.begin(), tailRZ.end(),
                   [](const std::pair<float,float>& a, const std::pair<float,float>& b){ return a.first < b.first; });
-        size_t kDec = std::max((size_t)1, (size_t)(tailRZ.size() * 0.15f));
+        size_t kHalf = std::max((size_t)1, tailRZ.size() / 2);   // 径向最大50%(叶尖侧)
+        std::vector<std::pair<float,float>> tips(tailRZ.end() - kHalf, tailRZ.end());
+        std::sort(tips.begin(), tips.end(),
+                  [](const std::pair<float,float>& a, const std::pair<float,float>& b){ return a.second < b.second; });
+        size_t kDec = std::max((size_t)1, (size_t)(tips.size() * 0.15f));
         float zSum = 0;
-        for (size_t k = 0; k < kDec; k++) zSum += tailRZ[k].second;
+        for (size_t k = 0; k < kDec; k++) zSum += tips[k].second;
         zRootWorld = zSum / (float)kDec;
     }
     float zRoot = (zRootWorld - zMid) * scale;
@@ -419,6 +426,32 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
     }
     dbgPrint("[fishfbx] fsv%d tris=%zu flip=%d tailVerts=%d windingFixed=%d tRoot=%.3f rootZ=%+.4f\n",
              fsv, triCount, (int)flip, nTail, nFixed, tTailRoot, zRoot);
+    // ── 诊断(#1776验证): bbox + 俯视ASCII投影(x-z平面, 头左尾右) ──
+    {
+        float bx0=1e9f,bx1=-1e9f,by0=1e9f,by1=-1e9f,bz0=1e9f,bz1=-1e9f;
+        for (const auto& c : cv) {
+            bx0=std::min(bx0,c.x); bx1=std::max(bx1,c.x);
+            by0=std::min(by0,c.y); by1=std::max(by1,c.y);
+            bz0=std::min(bz0,c.z); bz1=std::max(bz1,c.z);
+        }
+        dbgPrint("[fishfbx] fsv%d bbox x[%.3f,%.3f] y[%.3f,%.3f] z[%.3f,%.3f] 翼展=%.3f 体高=%.3f\n",
+                 fsv, bx0,bx1,by0,by1,bz0,bz1, bx1-bx0, by1-by0);
+        // t桶分类计数(16桶): 定位未烘焙区间根因
+        {
+            int cntBody[16] = {0}, cntTail[16] = {0}, cntFin[16] = {0};
+            for (const auto& c : cv) {
+                int b = (int)(c.t * 15.999f); b = b<0?0:(b>15?15:b);
+                if (c.tail) cntTail[b]++;
+                else if (c.finSkip) cntFin[b]++;
+                else cntBody[b]++;
+            }
+            char row2[256]; int rn = 0;
+            for (int b = 0; b < 16; b++)
+                rn += snprintf(row2+rn, sizeof(row2)-rn, "[%d:%d/%d/%d]",
+                               b, cntBody[b], cntFin[b], cntTail[b]);
+            dbgPrint("[fishfbx] fsv%d t桶分类(body/fin/tail): %s\n", fsv, row2);
+        }
+    }
 
     // ── 9. 皮肤烘焙: 体表三角→FS身体带映射坐标, 调色板取色 ──
     if (s.textures.empty() || s.textures[0].rgba.empty()) {
@@ -431,17 +464,78 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
     tex.data.assign((size_t)(kSkinSize * kSkinSize * 4), 0);
     std::vector<uint8_t> painted((size_t)(kSkinSize * kSkinSize), 0);
     // FS身体带映射: 身体 uvi=(t, vAngle×0.85) (fs_particle_mesh vType==6 isBodyU分支)
+    // ── 主色统计(#1776修复: 嘴/眼/鳃细节岛色块错位烘焙=头/身错色斑根因) ──
+    // 素材调色板=多彩块共享板, 细节部件(嘴线橙/眼黑/鳃裂)映射专属色块; 这些
+    // 三角的解剖位置在身体带内, 烘焙把细节色涂进身体带=错位色斑。体表色直方
+    // 图top3主色(如鲸背黑/腹白/鳍灰), 三角三顶点全不匹配任一主色→细节岛→
+    // 跳过烘焙(FS继承体色, 低模渲染尺寸下比错位花斑干净)
+    uint8_t mainCols[3][4] = {};
+    {
+        const int kQ = 16;                                   // 4bit/通道量化 4096桶
+        std::vector<int> hist((size_t)kQ * kQ * kQ, 0);
+        for (size_t f = 0; f < triCount; f++) {
+            const ConvVert* tv[3] = { &cv[f*3+0], &cv[f*3+1], &cv[f*3+2] };
+            for (int k = 0; k < 3; k++) {
+                if (tv[k]->tail) continue;
+                uint8_t col[4];
+                paletteSample(pal, tv[k]->pu, tv[k]->pv, col);
+                hist[((col[0]>>4)*kQ + (col[1]>>4))*kQ + (col[2]>>4)]++;
+            }
+        }
+        for (int m = 0; m < 3; m++) {
+            int best = -1; int bestC = 0;
+            for (size_t h = 0; h < hist.size(); h++) {
+                if (hist[h] > bestC) { bestC = hist[h]; best = (int)h; }
+            }
+            if (best < 0 || bestC == 0) break;
+            mainCols[m][0] = (uint8_t)(((best / (kQ*kQ)) << 4) + 8);
+            mainCols[m][1] = (uint8_t)((((best / kQ) % kQ) << 4) + 8);
+            mainCols[m][2] = (uint8_t)(((best % kQ) << 4) + 8);
+            mainCols[m][3] = 1;
+            // 清空该桶4bit邻域(防top2/3取到同色近邻)
+            int r0 = best / (kQ*kQ), g0 = (best / kQ) % kQ, b0 = best % kQ;
+            for (int dr = -1; dr <= 1; dr++) for (int dg = -1; dg <= 1; dg++) for (int db = -1; db <= 1; db++) {
+                int r = r0+dr, gg = g0+dg, b = b0+db;
+                if (r<0||r>=kQ||gg<0||gg>=kQ||b<0||b>=kQ) continue;
+                hist[((r*kQ)+gg)*kQ+b] = 0;
+            }
+        }
+        dbgPrint("[fishfbx] fsv%d 主色: (%d,%d,%d)(%d,%d,%d)(%d,%d,%d)\n", fsv,
+                 mainCols[0][0], mainCols[0][1], mainCols[0][2],
+                 mainCols[1][0], mainCols[1][1], mainCols[1][2],
+                 mainCols[2][0], mainCols[2][1], mainCols[2][2]);
+    }
+    auto colDist2 = [](const uint8_t a[4], const uint8_t b[4]) {
+        float dx = (float)a[0]-b[0], dy2 = (float)a[1]-b[1], dz = (float)a[2]-b[2];
+        return dx*dx + dy2*dy2 + dz*dz;
+    };
+    auto isBodyColor = [&](const uint8_t col[4]) {
+        for (int m = 0; m < 3; m++) {
+            if (!mainCols[m][3]) break;                        // 未填充的主色槽跳过
+            if (colDist2(col, mainCols[m]) < 0.30f * 0.30f * 255.0f * 255.0f) return true;
+        }
+        return false;
+    };
     for (size_t f = 0; f < triCount; f++) {
         const ConvVert& A = cv[f*3+0];
         const ConvVert& B = cv[f*3+1];
         const ConvVert& C = cv[f*3+2];
-        if (A.tail || B.tail || C.tail) continue;          // 尾鳍不烘焙(继承体色)
+        if (A.tail && B.tail && C.tail) continue;          // 全尾鳍三角不烘焙(继承体色)
         if (A.finSkip && B.finSkip && C.finSkip) continue; // 全鳍三角不烘焙
+        // 细节岛判定: 三顶点采样色全非体色 → 嘴/眼/鳃细节, 不烘焙(继承体色)
+        {
+            uint8_t ca[4], cb2[4], cc3[4];
+            paletteSample(pal, A.pu, A.pv, ca);
+            paletteSample(pal, B.pu, B.pv, cb2);
+            paletteSample(pal, C.pu, C.pv, cc3);
+            if (!isBodyColor(ca) && !isBodyColor(cb2) && !isBodyColor(cc3)) continue;
+        }
         // 体表三角: 2×2超采样光栅化 (UV空间)
-        // FS身体带映射: uvi=(站点t, 截面角×0.85) (fs_particle_mesh vType==6 isBodyU分支)
+        // 解剖坐标映射(#1776修复): 统一用(c.t, va×0.85) — 旧(c.u-4, c.v×0.85)对
+        // 混合tail三角的尾顶点产生mu<0坐标→光栅化区域偏移+三角被跳→t>0.6体表银灰空洞
         auto mapUV = [](const ConvVert& c, float& mu, float& mv) {
-            mu = (c.u - 4.0f);       // 站点0-1
-            mv = c.v * 0.85f;        // 背0→腹0.85
+            mu = c.t < 0.002f ? 0.002f : (c.t > 0.998f ? 0.998f : c.t);  // 站点0-1
+            mv = c.va * 0.85f;        // 背0→腹0.85
         };
         float au, av, bu, bv, cu2, cv2;
         mapUV(A, au, av); mapUV(B, bu, bv); mapUV(C, cu2, cv2);
@@ -467,10 +561,23 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
                         float w2 = 1.0f - w0 - w1;
                         if (w0 < -0.001f || w1 < -0.001f || w2 < -0.001f) continue;
                         // 重心坐标插值调色板UV(取最大权重顶点最近邻, 避免跨色块混色)
+                        // #1776修复: 混合三角中尾/鳍顶点的岛色不参与采样 — 大白鲨
+                        // 白尾鳍下叶/白鳍缘岛色经混合三角涂进尾柄/背带=亮白竖块根因;
+                        // 尾/鳍顶点仅提供解剖位置, 颜色一律取body顶点(继承体表色)
+                        int wMaxK = (w0 >= w1 && w0 >= w2) ? 0 : (w1 >= w2 ? 1 : 2);
+                        if (cv[f*3+wMaxK].tail || cv[f*3+wMaxK].finSkip) {
+                            // 最大权重者是尾/鳍顶点 → 退而取权重次大的body顶点
+                            float wB = (wMaxK == 0) ? -1.0f : w0;
+                            float wB1 = (wMaxK == 1) ? -1.0f : w1;
+                            float wB2 = (wMaxK == 2) ? -1.0f : w2;
+                            int wAlt = (wB >= wB1 && wB >= wB2) ? 0 : (wB1 >= wB2 ? 1 : 2);
+                            if (cv[f*3+wAlt].tail || cv[f*3+wAlt].finSkip) wAlt = wMaxK; // 全尾鳍兜底
+                            wMaxK = wAlt;
+                        }
                         float pu, pv;
-                        if (w0 >= w1 && w0 >= w2) { pu = A.pu; pv = A.pv; }
-                        else if (w1 >= w2)        { pu = B.pu; pv = B.pv; }
-                        else                      { pu = C.pu; pv = C.pv; }
+                        if (wMaxK == 0)      { pu = A.pu; pv = A.pv; }
+                        else if (wMaxK == 1) { pu = B.pu; pv = B.pv; }
+                        else                 { pu = C.pu; pv = C.pv; }
                         uint8_t col[4];
                         paletteSample(pal, pu, pv, col);
                         uint8_t* p8 = &tex.data[((size_t)py * kSkinSize + px) * 4];
@@ -479,6 +586,31 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
                         painted[(size_t)py * kSkinSize + px] = 1;
                     }
                 }
+            }
+        }
+    }
+    // 列内竖向填充(#1776修复: 低模细尾柄截面顶点稀疏va∈{0,0.5,1}几条线,
+    // (t,vA)映射下三角退化成水平细条, 条间va空隙>膨胀16迭代射程→银灰孤岛
+    // =渲染白色碎斑根因)。同t列内上下最近painted线性插值=同截面va渐变, 语义自然
+    for (int px = 0; px < kSkinSize; px++) {
+        int py = 0;
+        while (py < kSkinSize) {
+            if (painted[(size_t)py * kSkinSize + px]) { py++; continue; }
+            int p0 = py;
+            while (py < kSkinSize && !painted[(size_t)py * kSkinSize + px]) py++;
+            if (py >= kSkinSize) break;                        // 尾部无下界, 膨胀兜底
+            int p1 = py;
+            if (p0 == 0) continue;                             // 顶部无上界, 膨胀兜底
+            const uint8_t* q0 = &tex.data[((size_t)(p0 - 1) * kSkinSize + px) * 4];
+            const uint8_t* q1 = &tex.data[((size_t)p1 * kSkinSize + px) * 4];
+            for (int q = p0; q < p1; q++) {
+                float w = (float)(q - p0 + 1) / (float)(p1 - p0 + 1);
+                uint8_t* p8 = &tex.data[((size_t)q * kSkinSize + px) * 4];
+                p8[0]=(uint8_t)(q0[0]+(q1[0]-q0[0])*w);
+                p8[1]=(uint8_t)(q0[1]+(q1[1]-q0[1])*w);
+                p8[2]=(uint8_t)(q0[2]+(q1[2]-q0[2])*w);
+                p8[3]=255;
+                painted[(size_t)q * kSkinSize + px] = 1;
             }
         }
     }
@@ -519,6 +651,12 @@ static bool convertOne(int fsv, const std::string& path, FishEntry& out) {
         p8[0]=150; p8[1]=160; p8[2]=170; p8[3]=255;
     }
     dbgPrint("[fishfbx] fsv%d 皮肤烘焙完成 %dx%d (调色板%dx%d)\n", fsv, kSkinSize, kSkinSize, pal.w, pal.h);
+    {   // 烘焙覆盖率诊断(银灰孤岛=采样到未烘焙区的量化指标)
+        int nPainted = 0;
+        for (size_t idx = 0; idx < painted.size(); idx++) if (painted[idx]) nPainted++;
+        dbgPrint("[fishfbx] fsv%d 烘焙覆盖率=%.1f%% (painted=%d/65536)\n",
+                 fsv, 100.0 * nPainted / painted.size(), nPainted);
+    }
 
     out.ok = true;
     out.rootZ = zRoot;

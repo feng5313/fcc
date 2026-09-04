@@ -786,11 +786,39 @@ if(FCC_USE_DX11 AND WIN32)
     # 安装目录缺 shader → 运行期 strlen(nullptr) 崩溃(0xC0000005)。
     file(GLOB_RECURSE FCC_RUNTIME_SHADER_FILES CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
+    # #1776: 鱼群FBX素材复制到exe目录 — 必须先于cache生成(cache-gen模式运行
+    # 期fishfbx从exe\res\models加载素材转换, 缺失则回退程序化鱼并固化进cache)。
+    # 安装布局一致(exe\res\...), resolveResDir第一候选直接命中。
+    file(GLOB_RECURSE FCC_FISH_ASSET_FILES CONFIGURE_DEPENDS
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/models/fish_fsv*.fbx"
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/animations/fish_*.fbx")
+    list(SORT FCC_FISH_ASSET_FILES)
+    set(FCC_FISH_COPY_COMMANDS "")
+    set(FCC_FISH_ASSET_DEPS "")
+    foreach(_fa IN LISTS FCC_FISH_ASSET_FILES)
+        if(_fa MATCHES "/res/models/")
+            set(_fadir models)
+        else()
+            set(_fadir animations)
+        endif()
+        get_filename_component(_faname "${_fa}" NAME)
+        list(APPEND FCC_FISH_COPY_COMMANDS
+             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                     "${_fa}" "$<TARGET_FILE_DIR:fcc>/res/${_fadir}/${_faname}")
+        list(APPEND FCC_FISH_ASSET_DEPS "${_fa}")
+    endforeach()
+    set(FCC_FISH_TEX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/res/textures/fish_palette_Color.png")
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
                 "$<TARGET_FILE_DIR:fcc>/shaders"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/res/models"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/res/animations"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/res/textures"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${FCC_FISH_TEX_FILE}" "$<TARGET_FILE_DIR:fcc>/res/textures/fish_palette_Color.png"
+        ${FCC_FISH_COPY_COMMANDS}
         # #1708: gen-shader-cache 容错 — cache是预热产物(运行期会按需现场编
         # 译), 与其他构建/实例并发时GPU/GL上下文资源竞争可致其偶发崩溃退2;
         # 失败不应阻塞构建(fcc.exe/插件已链接完成), 真实错误仍打印到stderr可诊断。
@@ -804,7 +832,7 @@ if(FCC_USE_DX11 AND WIN32)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_gen_shader_cache.cmake
         COMMAND ${CMAKE_COMMAND} -E touch
                 "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
-        DEPENDS fcc ${FCC_RUNTIME_SHADER_FILES}
+        DEPENDS fcc ${FCC_RUNTIME_SHADER_FILES} ${FCC_FISH_ASSET_DEPS} ${FCC_FISH_TEX_FILE}
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
@@ -998,11 +1026,38 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         list(APPEND FCC_INSTALLER_SHADER_FILES
              "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}")
     endforeach()
+    # #1776: 鱼群FBX素材 → staging\res\{models,animations,textures}
+    # (安装布局=exe\res\..., fishfbx resolveResDir 第一候选命中)
+    file(GLOB_RECURSE FCC_INSTALLER_FISH CONFIGURE_DEPENDS
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/models/fish_fsv*.fbx"
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/animations/fish_*.fbx")
+    list(SORT FCC_INSTALLER_FISH)
+    set(INSTALLER_FISH_COMMANDS "")
+    set(FCC_INSTALLER_FISH_FILES "")
+    foreach(_fa IN LISTS FCC_INSTALLER_FISH)
+        if(_fa MATCHES "/res/models/")
+            set(_fadir models)
+        else()
+            set(_fadir animations)
+        endif()
+        get_filename_component(_faname "${_fa}" NAME)
+        list(APPEND INSTALLER_FISH_COMMANDS
+             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                     "${_fa}" "${INSTALLER_STAGING_DIR}/res/${_fadir}/${_faname}")
+        list(APPEND FCC_INSTALLER_FISH_FILES "${_fa}")
+    endforeach()
+    set(FCC_INSTALLER_FISH_TEX "${CMAKE_CURRENT_SOURCE_DIR}/res/textures/fish_palette_Color.png")
     add_custom_command(
         OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/shaders"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/res/models"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/res/animations"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/res/textures"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${FCC_INSTALLER_FISH_TEX}" "${INSTALLER_STAGING_DIR}/res/textures/fish_palette_Color.png"
+        ${INSTALLER_FISH_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
@@ -1014,9 +1069,10 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
         ${INSTALLER_SHADER_COMMANDS}
+        ${INSTALLER_FISH_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
-        DEPENDS ${FCC_INSTALLER_SHADER_FILES}
+        DEPENDS ${FCC_INSTALLER_SHADER_FILES} ${FCC_INSTALLER_FISH_FILES} ${FCC_INSTALLER_FISH_TEX}
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )
