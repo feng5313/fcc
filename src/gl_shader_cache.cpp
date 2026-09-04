@@ -339,6 +339,21 @@ unsigned int buildProgram(const char* name,
                           const char* const* shaderSources) {
     if (!g_inited) init();
 
+    // #1771: 源码指针判空 — shaderMgr::getSource 对缺失文件返回 nullptr
+    // (部署错误, 如安装目录漏 shader 文件), 旧代码直接进 cacheKey 的
+    // strlen(nullptr) → 0xC0000005 崩溃(fcc.exe+0x51ECF1, 复现于安装版
+    // cs_defrag.glsl 未部署)。此处提前拦截: 报清晰错误并返回 0, 让调用方
+    // (如 ParticleSystem::init) 走既有的优雅失败路径(shutdown + return
+    // false → "粒子系统初始化失败(不影响主功能)")。
+    for (int i = 0; i < stageCount; i++) {
+        if (!shaderSources || !shaderSources[i]) {
+            dbgPrint("[gl_shader_cache] ERROR %s: shader source %d is NULL "
+                     "(shader file missing/unreadable — deployment error)\n",
+                     name ? name : "?", i);
+            return 0;
+        }
+    }
+
     // cache key + 文件路径
     std::string key = cacheKey(name, stageCount, shaderTypes, shaderSources);
     std::string path = g_cacheDir + "\\" + key + ".bin";

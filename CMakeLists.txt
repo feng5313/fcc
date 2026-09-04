@@ -767,7 +767,11 @@ endif()
 # (即使零变更也会重跑 shader 拷贝 + cache 生成); stamp 形式可被增量判定,
 # fcc.exe 与 shaders 均未变时整步跳过。fcc 变更(重链接)后仍自动刷新。
 if(FCC_USE_DX11 AND WIN32)
-    file(GLOB_RECURSE FCC_RUNTIME_SHADER_FILES
+    # #1771: CONFIGURE_DEPENDS — 新增/删除 shader 文件时构建期自动重跑
+    # configure 重展开 GLOB。R20 新增 cs_defrag.glsl 后因无此项, GLOB 清单
+    # 冻结在旧 configure 结果 → installer staging 逐文件复制漏掉新文件 →
+    # 安装目录缺 shader → 运行期 strlen(nullptr) 崩溃(0xC0000005)。
+    file(GLOB_RECURSE FCC_RUNTIME_SHADER_FILES CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
@@ -960,7 +964,11 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
 
     # 1. Collect all files into staging directory (= 已安装布局)
     #    #1632: shaders→staging\shaders\<rel> (GLOB在add_custom_command前展开)
-    file(GLOB_RECURSE FCC_INSTALLER_SHADERS
+    #    #1771: CONFIGURE_DEPENDS — 逐文件复制清单来自 configure 期 GLOB 展开,
+    #    无此项时新增 shader 文件(如 R20 的 cs_defrag.glsl)不触发 reconfigure,
+    #    清单冻结 → staging 漏拷 → 安装版缺 shader 运行期崩溃。加上后目录
+    #    内容变化在构建期自动重跑 configure 刷新清单。
+    file(GLOB_RECURSE FCC_INSTALLER_SHADERS CONFIGURE_DEPENDS
          RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
          "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
     list(SORT FCC_INSTALLER_SHADERS)
