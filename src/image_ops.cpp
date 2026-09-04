@@ -1608,6 +1608,24 @@ void tryCompletePendingVideo() {
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
     }
 
+    // #1774 诊断: FCC_NO_VPREFETCH=1 跳过预读槽，直接 cold load 到播放实例
+    // （播放实例 loadFile 会 enableHardwareDecode → GL 互操作渲染路径）。
+    if (getenv("FCC_NO_VPREFETCH")) {
+        if (media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false)) {
+            dbgPrint("[视频] FCC_NO_VPREFETCH cold load: %s\n", v.pendingVideoPath.c_str());
+            v.isVideo = v.pendingVideoIsVideo;
+            v.isAnimatedGif = v.pendingVideoIsGif;
+            v.videoFullscreen = false;
+            v.displayMode = 0;
+            v.needsUpdate = true;
+            v.pendingVideoInit = false;
+            v.pendingVideoPath.clear();
+        } else {
+            dbgPrint("[视频] FCC_NO_VPREFETCH cold load 失败: %s\n", v.pendingVideoPath.c_str());
+        }
+        return;
+    }
+
     // 只尝试晋升 Ready 槽，绝不在主线程 cold load（避免卡预览条滚动）
     media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
 

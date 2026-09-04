@@ -130,6 +130,8 @@ public:
         bool  (*file_changed)(VideoPluginHandle*);
         int   (*frame_w)(VideoPluginHandle*);
         int   (*frame_h)(VideoPluginHandle*);
+        // #1774 可选(GetProcAddress): mpv estimated-vf-fps 视频实际渲染帧率
+        double (*estimated_vf_fps)(VideoPluginHandle*) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
         void  (*seek)(VideoPluginHandle*, double);

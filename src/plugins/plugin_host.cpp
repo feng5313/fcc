@@ -3041,6 +3041,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(file_changed);
         BRIDGE_FN(frame_w);
         BRIDGE_FN(frame_h);
+        m_mpvFuncs.estimated_vf_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.estimated_vf_fps), "vp_estimated_vf_fps");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);

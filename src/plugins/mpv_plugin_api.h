@@ -77,6 +77,8 @@ bool vp_first_frame_ready(VideoPluginHandle* handle);
 bool vp_file_changed(VideoPluginHandle* handle);
 int  vp_frame_w(VideoPluginHandle* handle);
 int  vp_frame_h(VideoPluginHandle* handle);
+// #1774: mpv estimated-vf-fps — 视频实际渲染帧率估计（0=尚无估计）
+double vp_estimated_vf_fps(VideoPluginHandle* handle);
 
 // ---- Controls ----
 void vp_set_volume(VideoPluginHandle* handle, int vol);

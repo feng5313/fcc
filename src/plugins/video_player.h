@@ -96,6 +96,10 @@ public:
     bool standbyMode() const { return m_standby; }
     /// 播放槽切回硬件解码（standby 创建时无 GPU/hwdec=no；晋升后调用）。
     void enableHardwareDecode();
+    /// #1774: 按当前渲染模式设置 video-rotate —— SW 渲染上下文（预读槽/互操作
+    /// 失败回退）强制 no（libmpv SW 渲染 ±90° 旋转视频会崩溃）；GL 互操作设 0
+    /// （叠加语义 0 = 等价 mpv 默认"跟随元数据"，旋转方向正确）。
+    void applyRotateForPlayback();
 #ifdef _WIN32
     void destroyGpuInterop();
 #endif
@@ -107,8 +111,11 @@ public:
     /// 初始化时测得的空实例基线（含 libmpv/render）
     size_t baseOverheadBytes() const { return m_baseOverheadBytes; }
 
-    int frameW() const { return m_frameW; }
-    int frameH() const { return m_frameH; }
+    /// 显示尺寸：元数据旋转 90/270 时宽高对调（#1774）。
+    /// 主程序窗口尺寸/显示/截帧逻辑应使用此尺寸；GPU 路径共享纹理与发布帧
+    /// 尺寸一致采用显示尺寸（mpv GL 渲染把转正内容完整填充目标 FBO）。
+    int frameW() const;
+    int frameH() const;
 
     void setVolume(int vol);
     int volume() const { return m_volume; }
@@ -139,6 +146,10 @@ public:
 
     double duration() const { return m_duration; }
     double position() const;
+
+    /// mpv estimated-vf-fps：视频实际渲染帧率估计（含掉帧影响的真实显示节奏）。
+    /// 0 = 尚无估计（文件未加载/纯音频）。暂停时保持上次估计值。
+    double estimatedVfFps() const { return m_estVfFps.load(std::memory_order_relaxed); }
 
     void setLoop(bool loop);
     bool loop() const { return m_loop; }
@@ -266,8 +277,23 @@ private:
     // 导致 gate 在部分交错下失效 → 串帧残留。acq/rel 序保证可见性与顺序。
     std::atomic<bool> m_sawFirstReconfigAfterLoad{false};
 
+    // #1774: 当前已写入 mpv 的 video-rotate 属性值（-1=no 不旋转，0=跟随元数据）。
+    // SW 渲染上下文（预读槽/GPU互操作失败回退）必须恒为 no —— libmpv 0.41-dev
+    // 的 SW 渲染路径渲染"需要旋转"的帧（±90° 元数据或显式角度）会读无效地址
+    // 崩溃（多解码线程连环 AV，实测 H264/HEVC 8/10bit 全崩）。GL 渲染无此问题，
+    // video-rotate=0 与 mpv 默认行为等价（旋转方向正确）。
+    // 初始 -1 与 init() 中无条件设置的 video-rotate=no 保持一致。
+    std::atomic<int> m_appliedRotate{-1};
+    // #1774: mpv estimated-vf-fps 缓存（信息栏在视频模式显示视频实际帧率，
+    // 而非主循环迭代率 —— 主循环无新帧时快速空转，5000+fps 对用户无意义）。
+    std::atomic<double> m_estVfFps{0.0};
+
     int m_frameW = 0;
     int m_frameH = 0;
+    // #1774: 视频元数据旋转角度（video-params/rotate，0/90/180/270；无视频轨=0）。
+    // 仅在渲染线程 VIDEO_RECONFIG 时读取（只读属性，无写反馈循环）。
+    // frameW()/frameH() 据此返回显示尺寸（90/270 时对调宽高）。
+    std::atomic<int> m_displayRotate{0};
     double m_duration = 0;
     double m_position = 0;
     double m_speed = 1.0;

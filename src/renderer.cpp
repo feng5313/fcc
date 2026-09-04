@@ -1131,7 +1131,17 @@ void renderFrame() {
         // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
         // FPS 文字独立渲染（带颜色），便于点击检测
         char fpsStr[64];
-        snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", v.fps);
+        // #1774(风主): 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
+        // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
+        // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落主循环帧率。
+        {
+            float shownFps = v.fps;
+            if ((v.isVideo || v.isAnimatedGif) && media::available()) {
+                double efps = media::estimatedFps();
+                if (efps > 0) shownFps = (float)efps;
+            }
+            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+        }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {
             auto& ectx = editor::editorCtx();

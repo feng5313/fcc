@@ -1325,6 +1325,10 @@ int vp_frame_h(VideoPluginHandle* h) {
     return h && h->player ? h->player->frameH() : 0;
 }
 
+double vp_estimated_vf_fps(VideoPluginHandle* h) {
+    return h && h->player ? h->player->estimatedVfFps() : 0.0;
+}
+
 void vp_set_volume(VideoPluginHandle* h, int vol) {
     if (h && h->player) try { h->player->setVolume(vol); } catch(...) {}
 }
