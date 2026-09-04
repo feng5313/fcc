@@ -479,16 +479,17 @@ void main(){
         // 鱼群: 七种鱼大型化(鲨340/鲸380px), 上限与UI滑条一致800; 群鱼由VS二次缩小
         psize = clamp(psize, 10.0, 800.0);
         // 固定位置发射器(mode4): 出生=发射器屏幕XY圆盘(半径=sizeDir×0.5, 与CS
-        // 活动域一致 — 出生外圈被域钳=单帧瞬移) + 小纵深带(近水面)
+        // 活动域一致 — 出生外圈被域钳=单帧瞬移) + 对称深度带(#1768R2: 与CS z独立
+        // 深度带max(esz.z,220px)匹配, 旧-(8+0.45rz)全负=出生全在远侧深度恒定)
         int emModeS = int(emitters[em].extraParams.x + 0.5);
         if(emModeS == 4){
             float rxS = emitters[em].sizeDir.x * 0.5;
             float ryS = emitters[em].sizeDir.y * 0.5;
-            float rzS = max(abs(emitters[em].sizeDir.z), 40.0);
+            float rzS = max(abs(emitters[em].sizeDir.z) * 0.20, 88.0);
             float a4 = rnd()*6.2831853, r4 = sqrt(rnd());
             pos.x = e.posShape.x + cos(a4)*r4*rxS;
             pos.y = e.posShape.y + sin(a4)*r4*ryS;
-            pos.z = -(8.0 + rnd()*rzS*0.45);
+            pos.z = (rnd()*2.0 - 1.0) * rzS;
             // #1768(风主#8324需求核心): 发射位置在水面mask内 → 出生位置控制在水内:
             // 出生点不在水内→圆盘重投≤6次; 全失败保留末次(CS mask软推兜底拉回)
             if(uWaterMaskActive > 0.5 && waterMaskAt(e.posShape.xy) > 0.5){
@@ -497,7 +498,7 @@ void main(){
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
                     pos.x = e.posShape.x + cos(aR)*rR*rxS;
                     pos.y = e.posShape.y + sin(aR)*rR*ryS;
-                    pos.z = -(8.0 + rnd()*rzS*0.45);
+                    pos.z = (rnd()*2.0 - 1.0) * rzS;
                 }
             }
         }
