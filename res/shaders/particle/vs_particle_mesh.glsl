@@ -619,25 +619,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float swayEnvB = mix(0.05, 1.0, smoothstep(0.05, 0.80, beatE))
                        * mix(1.0, 1.30, clamp(beatE - 1.0, 0.0, 0.9));
         sway *= swayEnvB;
-        // --- R16尾鳍俯视水平化: 竖叉/圆尾(tMode0, 非鲸豚非鳐)在渲染系为竖直
-        //     平面(x≈0, y背腹×z体长展开) — 俯视(camPitch→+90°)下侧边对相机=
-        //     细缝不可见 → 绕local-z(体长轴)roll 90°展平成水平扇(真鱼俯视尾鳍
-        //     完全展开); 侧视(camPitch→0)保持竖直真侧影; 先展平后wag: 水平
-        //     扇的wag(x,dz绕y旋)=面内侧摆=真鱼俯视尾摆。视角形状非动画,
-        //     不受glideFish定帧门控(定帧展示俯视外形同样水平) ---
-        if(muv.x < 1.0 && !cetF && fsv != 4){
-            float tailFlatF = smoothstep(0.55, 0.82, sin(camPitchAng));
-            if(tailFlatF > 0.001){
-                float angTF = 1.5707963 * tailFlatF;
-                float cTF = cos(angTF), sTF = sin(angTF);
-                float xOldTF = mpos.x, yOldTF = mpos.y;
-                mpos.x = cTF * xOldTF - sTF * yOldTF;
-                mpos.y = sTF * xOldTF + cTF * yOldTF;
-                float nxTF = mnor.x, nyTF = mnor.y;
-                mnor.x = cTF * nxTF - sTF * nyTF;
-                mnor.y = sTF * nxTF + cTF * nyTF;
-            }
-        }
+        // --- R16尾鳍俯视水平化 已废弃(#1776风主#?视角0俯视尾90度扭曲根治) ---
+        //     旧设计: 程序化竖直平面尾(x≈0)俯视侧边对相机=细缝 → 绕原点roll 90°
+        //     放倒成水平扇。#1776 FBX素材鱼尾鳍=真实三维几何(竖直月牙尾/叉尾),
+        //     roll把尾鳍背腹方向硬转到左右方向=整尾放倒扭曲+尾根与身体撕裂。
+        //     真实素材俯视显示竖直薄边=物理正确, 不再做程序化作弊。
         // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
         //  身体行波尾端ωt+φ-2.33, 见下方wagW)
         if(!glideFish){
