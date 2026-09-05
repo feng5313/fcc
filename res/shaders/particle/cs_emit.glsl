@@ -148,6 +148,9 @@ void main(){
     // #1768 鱼群(type6) — 初速参照飞鸟(#1749): 真3D出生=水平主导+适度垂直/纵深扰动;
     // #1776(风主#8343): mode3逆风侧=初速沿dirCone.xy(逆水波风向2D单位向量,CPU写入)
     // + z扰动; 特写sp=0保留发射方向(侧影展示, CS特写块锁定朝向)
+    // #1778(风主#8346"鱼横着向下平移"): mode3初速与cs_physics cruiseDir3严格同源 —
+    // 屏幕纵向按视角拆分世界Y/Z(cosθ/sinθ, vy保底0.35), 纯vy初速在俯视下
+    // yaw无从表达=出生即侧身平移一帧起步
     if(uint(e.typeParams.x)==6u){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMulF;
@@ -155,8 +158,19 @@ void main(){
         if(emitModeF==3){
             vec2 dwF3 = e.dirCone.xy;
             if(dot(dwF3, dwF3) > 0.01){
-                // 逆水波风向穿越: 初速=逆风2D方向 + z深度扰动
-                dir = normalize(vec3(normalize(dwF3), (rnd()-0.5)*0.35));
+                // 视角俯仰角 (与vs_particle_mesh/cs_physics同源公式)
+                float tCpF = clamp(e.viewParams.x, 0.0, 1.0);
+                if(e.viewParams.y > 0.5 && abs(e.viewParams.x - 0.5) < 0.001) tCpF = 0.16;
+                if(e.viewParams.w > 0.5) tCpF = 0.5;
+                float cpAF = (tCpF < 0.5) ? mix(1.5708, 0.0, tCpF * 2.0)
+                                          : mix(0.0, -1.5708, (tCpF - 0.5) * 2.0);
+                vec2 d2F3 = normalize(dwF3);
+                float vy3F = d2F3.y * cos(cpAF);
+                vy3F = (abs(d2F3.y) > 0.01)
+                     ? sign(d2F3.y) * max(abs(vy3F), 0.35 * abs(d2F3.y)) : 0.0;
+                // 逆水波风向穿越: 初速=cruiseDir3 + z深度扰动
+                dir = normalize(vec3(d2F3.x, vy3F,
+                                     -d2F3.y * sin(cpAF) + (rnd()-0.5)*0.35));
             } else {
                 // 回退: 旧水平横穿 (dirCone.xy未写入的兼容路径)
                 float dirXF = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
@@ -506,6 +520,47 @@ void main(){
                     pos.x = e.posShape.x + cos(aR)*rR*rxS;
                     pos.y = e.posShape.y + sin(aR)*rR*ryS;
                     pos.z = (rnd()*2.0 - 1.0) * rzS;
+                }
+            }
+        }
+        // #1778(风主#8346需求3): 底部(mode2)/逆风侧(mode3)出生同样限制在水面mask内
+        // mode2: 出生盒(图内下1/3)内重投≤6次到水内 (mask激活即启用 — 盒内
+        //        无水时重投全败保留盒内点, CS inWaterF路径采样不启用=行为同旧)
+        // mode3: 出生盒在图外(水面mask=0, 盒内rejection必败) → 出生域改为
+        //        图内水域随机采样≤8次 (水mask激活图内必有水域; 全败fallback
+        //        图中心±随机=至少入图可见, CS目标收缩/软推接管归水)
+        else if(emModeS == 2){
+            if(uWaterMaskActive > 0.5){
+                float sx2 = emitters[em].sizeDir.x;
+                float sy2 = emitters[em].sizeDir.y;
+                float sz2 = emitters[em].sizeDir.z;
+                for(int tR = 0; tR < 6; tR++){
+                    if(waterMaskAt(pos.xy) > 0.5) break;
+                    pos.x = e.posShape.x + (rnd() - 0.5) * sx2;
+                    pos.y = e.posShape.y + (rnd() - 0.5) * sy2;
+                    pos.z = (rnd() - 0.5) * sz2;
+                }
+            }
+        }
+        else if(emModeS == 3){
+            if(uWaterMaskActive > 0.5){
+                float wW = uWaterMaskScreen.x;
+                float wH = uWaterMaskScreen.y;
+                float rz3 = max(abs(e.sizeDir.z) * 0.20, 88.0);
+                bool bornW = false;
+                for(int tR = 0; tR < 8; tR++){
+                    vec2 pTry = vec2((rnd() - 0.5) * wW, (rnd() - 0.5) * wH);
+                    if(waterMaskAt(pTry) > 0.5){
+                        pos.xy = pTry;
+                        pos.z = (rnd()*2.0 - 1.0) * rz3;
+                        bornW = true;
+                        break;
+                    }
+                }
+                if(!bornW){
+                    pos.x = (rnd() - 0.5) * wW * 0.3;
+                    pos.y = (rnd() - 0.5) * wH * 0.3;
+                    pos.z = (rnd()*2.0 - 1.0) * rz3;
                 }
             }
         }

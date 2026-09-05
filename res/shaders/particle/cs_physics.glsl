@@ -1622,6 +1622,28 @@ void main(){
             }
         }
 
+        // === #1778(风主#8346): 视角俯仰角 camPitchAng — 与VS vs_particle_mesh
+        // 同源公式(绕X只旋转mesh姿态, 位置投影恒定: 世界X→屏幕X, Y→屏幕Y, Z→深度)。
+        // 用途: mode3行进向按视角拆分世界Y/Z轴 + 垂直带目标按视角衰减 —
+        // 几何事实: 俯视展示下鱼头屏幕指向=(−cosp·sinyaw, cosp·cosyaw)不含
+        // 世界Y贡献 → 世界Y运动无法被鱼头表达=侧身平移; 平视(θ=0)全额Y。
+        float camPitchAngF = 0.0;
+        float viewCosF = 1.0;   // 平视=1, 俯/仰视→0 (Y带衰减系数)
+        {
+            int emIdCp = int(p.extra.y);
+            if(emIdCp >= 0 && emIdCp < uEmitterWindCount){
+                float tCp = clamp(emitters[emIdCp].viewParams.x, 0.0, 1.0);
+                // 水面鱼默认0.16斜俯视 (与VS R9n9e同语义: 滑条默认0.5时)
+                if(emitters[emIdCp].viewParams.y > 0.5 && abs(emitters[emIdCp].viewParams.x - 0.5) < 0.001)
+                    tCp = 0.16;
+                // 特写showcase=0.5侧视 (同VS)
+                if(emitters[emIdCp].viewParams.w > 0.5) tCp = 0.5;
+                camPitchAngF = (tCp < 0.5) ? mix(1.5708, 0.0, tCp * 2.0)
+                                           : mix(0.0, -1.5708, (tCp - 0.5) * 2.0);
+                viewCosF = cos(camPitchAngF);
+            }
+        }
+
         // === 鱼种游动特征参数 (飞鸟十参数制同构) ===
         // maxSpd/seekF: 巡航速度/转向刚度 | turnMax: 航路点扇区半角(rad)
         // legPer: 航段周期(s) | altF: 垂直活动带(-1低~+1高) | zUse: 纵深穿越幅度
@@ -1713,13 +1735,34 @@ void main(){
         // 活动范围控制在水内: 目标/群锚点黄金收缩(下方) + 位置软推+法向反弹
         // 兜底; 出生rejection在cs_emit。#1776(#8343): mode3逆风穿越水面时
         // 同样钳制 — 目标落在岸上即黄金收缩回水内=沿水道穿越
+        // #1778(风主#8346需求3): 底部(mode2)也须限制在水内; mode3发射器
+        // posShape在图外(水面mask=0) → 旧"发射点在水内"判定对mode3恒false
+        // =#1776写入形同虚设! 改为行进路径多点采样(图中心/半程/全程)任一在水内
         bool inWaterF = false;
         {
             int emIdWm = int(p.extra.y);
-            if((emitModeF == 4 || emitModeF == 3) && uWaterMaskActive > 0.5
-               && emIdWm >= 0 && emIdWm < uEmitterWindCount
-               && waterMaskAt(emitters[emIdWm].posShape.xy) > 0.5){
-                inWaterF = true;
+            if(uWaterMaskActive > 0.5 && emIdWm >= 0 && emIdWm < uEmitterWindCount){
+                if(emitModeF == 4){
+                    inWaterF = waterMaskAt(emitters[emIdWm].posShape.xy) > 0.5;
+                } else if(emitModeF == 2){
+                    // 底部: 发射点/发射盒内采样任一水内即启用 (盒=图内下1/3)
+                    vec2 ps2 = emitters[emIdWm].posShape.xy;
+                    vec2 sz2 = emitters[emIdWm].sizeDir.xy * 0.5;
+                    inWaterF = waterMaskAt(ps2) > 0.5
+                            || waterMaskAt(ps2 + vec2( sz2.x*0.7, 0.0)) > 0.5
+                            || waterMaskAt(ps2 + vec2(-sz2.x*0.7, 0.0)) > 0.5
+                            || waterMaskAt(ps2 + vec2(0.0, -sz2.y*0.7)) > 0.5;
+                } else if(emitModeF == 3){
+                    // 逆风侧: 发射器在图外 → 沿行进向采样图内路径点
+                    // (图中心=世界原点 + 行进向0.55/1.0×半对角)
+                    vec2 dwC = emitters[emIdWm].dirCone.xy;
+                    if(dot(dwC, dwC) > 0.01) dwC = normalize(dwC);
+                    else dwC = vec2(crossDirXF, 0.0);
+                    float hdW = length(vec2(uCollision.w, uCollision2.x)) * 0.5;
+                    inWaterF = waterMaskAt(vec2(0.0)) > 0.5
+                            || waterMaskAt(dwC * (hdW * 0.55)) > 0.5
+                            || waterMaskAt(dwC * hdW) > 0.5;
+                }
             }
         }
 
@@ -1838,7 +1881,9 @@ void main(){
             float wAncF = clamp(0.55 * maxSpdF / max(max(RxF, RzF), 1.0), 0.03, 0.30);
             float thF = time * wAncF + flockSeed * 1.7;
             float wYF = wAncF * 0.5;
-            float yWobF = sin(time * wYF + flockSeed * 1.3) * boundsExtF.y * 0.30;
+            // #1778: 锚点y慢波×viewCos — 俯视下世界Y慢波不可被鱼头表达(侧身漂),
+            // 衰减到水平主导; 平视=全额(现状)
+            float yWobF = sin(time * wYF + flockSeed * 1.3) * boundsExtF.y * 0.30 * viewCosF;
             float zWobF = sin(time * wAncF * 0.37 + flockSeed * 3.7) * boundsExtF.z * 0.12;
             anchorF = schoolShow
                 ? vec3(boundsCnF.x, boundsCnF.y, boundsCnF.z)
@@ -1847,7 +1892,7 @@ void main(){
                        boundsCnF.z + sin(thF)*RzF + zWobF);
             anchorVelF = schoolShow ? vec3(0.0)
                 : vec3(-sin(thF)*RxF*wAncF,
-                       cos(time * wYF + flockSeed * 1.3) * boundsExtF.y * 0.30 * wYF,
+                       cos(time * wYF + flockSeed * 1.3) * boundsExtF.y * 0.30 * wYF * viewCosF,
                        cos(thF)*RzF*wAncF
                      + cos(time * wAncF * 0.37 + flockSeed * 3.7)
                        * boundsExtF.z * 0.12 * (wAncF * 0.37));
@@ -1941,6 +1986,15 @@ void main(){
             }
         }
 
+        // === #1778(风主#8346): 垂直带目标按视角衰减 (mode3恒向单独3D化, 下方豁免) ===
+        // 几何根因: 俯视展示(camPitch=+90°)下鱼头屏幕指向=(−cosp·sinyaw, cosp·cosyaw),
+        // 不含世界Y贡献 → 朝世界Y的巡游分量必然"侧身平移"(头不跟移动方向)。
+        // y带偏移×viewCos(cosθ)衰减: 平视=1全额(现状零变化), 俯视=0→水平巡游主导
+        // (垂直运动改由pitch纵深呈现, 头≡移动方向); 群锚yWob已在生成处同衰减
+        if(emitModeF != 3 && !schoolShow){
+            targetF.y = boundsCnF.y + (targetF.y - boundsCnF.y) * viewCosF;
+        }
+
         // === #1768R2 水平近边回拉 (与飞鸟同构) ===
         // 边缘带(>0.70域)内目标xy向域心回拉0.35×ext(k²平滑) — 走廊自然弧线折返,
         // 根治小域"目标钳到边缘=直奔墙硬钳反弹vx翻转"的左右来回; mode3恒向豁免
@@ -1954,7 +2008,13 @@ void main(){
 
         // === mode3 逆风侧: 恒向穿越 (#1776风主#8343改向: 逆着水波风向穿过
         // 水面mask, 旧: 水平横穿图片) — dirCone.xy=CPU写入的逆风2D单位向量,
-        // 目标/群锚速/出屏wrap全沿此方向; 单鱼y钳发射盒域, 群沿行进向编队散布
+        // 目标/群锚速/出屏wrap全沿此方向。
+        // #1778(风主#8346"鱼横着向下平移"根治): 行进向2D按视角拆分世界Y/Z —
+        // 俯视展示下世界Y运动无法被鱼头表达(头屏幕指向=(−cosp·sinyaw,cosp·cosyaw))
+        // → 纯vy行进=头保持水平而身体垂直滑=侧身平移。cruiseDir3=屏幕纵向
+        // V=dirW3.y 分解为 vy=V·viewCos(平视全额, 保底0.35V维持屏幕移动可见)
+        // + vz=−V·sinθ(俯视转纵深: yaw→π头朝屏幕纵向, 头≡移动方向)。
+        // 平视(viewCos=1,sinθ=0)退化为旧纯2D行为, 零变化。
         if(emitModeF==3 && !schoolShow){
             vec2 dirW3 = vec2(crossDirXF, 0.0);
             {
@@ -1964,25 +2024,60 @@ void main(){
                     if(dot(dwC3, dwC3) > 0.01) dirW3 = normalize(dwC3);
                 }
             }
-            vec2 perpW3 = vec2(-dirW3.y, dirW3.x);
+            float vy3F = dirW3.y * viewCosF;
+            vy3F = (abs(dirW3.y) > 0.01)
+                 ? sign(dirW3.y) * max(abs(vy3F), 0.35 * abs(dirW3.y)) : 0.0;
+            vec3 cruiseDir3F = normalize(vec3(dirW3.x, vy3F,
+                                              -dirW3.y * sin(camPitchAngF)));
+            // 编队侧向=同一正交变换T(v)=(v.x, v.y·cosθ, −v.y·sinθ)作用perp2,
+            // T保内积 → perp3⊥cruiseDir3 (编队长轴恒垂直行进向)
+            vec3 perpDir3F = vec3(-dirW3.y, dirW3.x * viewCosF,
+                                  -dirW3.x * sin(camPitchAngF));
             float halfDiag3 = length(vec2(uCollision.w, uCollision2.x)) * 0.5
                             + 120.0 * pxS;
             if(isSchool){
                 // 群: 目标=前方无穷远+编队侧向槽位散布 (行进向编队形态)
                 float latOff3 = (memberFF - 0.5) * 2.0 * spacing * 3.0;
-                targetF = pos + vec3(dirW3 * 10000.0 + perpW3 * latOff3, 0.0);
-                anchorVelF = vec3(dirW3, 0.0) * maxSpdF;
+                targetF = pos + cruiseDir3F * 10000.0 + perpDir3F * latOff3;
+                anchorVelF = cruiseDir3F * maxSpdF;
             } else {
-                // 单鱼: y钳发射盒y域 (带内穿越); 斜向风时y随行进向自由穿越
-                float tyC = clamp(pos.y,
-                                  boundsCnF.y - boundsExtF.y*0.92,
-                                  boundsCnF.y + boundsExtF.y*0.92);
-                targetF = vec3(pos.x + dirW3.x * 10000.0, tyC, pos.z);
-                if(abs(dirW3.y) > 0.3) targetF.y = pos.y + dirW3.y * 10000.0;
+                // 单鱼: 恒向穿越目标=行进向∞远 (#1778: 旧y钳发射盒+|dy|>0.3分支
+                // 废除 — 3D cruise已按视角正确承载纵向, y钳会与行进向打架)
+                targetF = pos + cruiseDir3F * 10000.0;
             }
-            // 出屏wrap: 沿行进向投影超出对角半长 → 传送回入口侧 (持续流)
-            float projW3 = dot(pos.xy, dirW3);
-            if(projW3 > halfDiag3) pos.xy -= dirW3 * (halfDiag3 * 2.0 + 40.0*pxS);
+            // 最低前游速度: 沿行进向投影钳制 (#1778: 旧vel.x=crossDirX×max(|vx|,min)
+            // 是水平横穿残留 — 斜向风时y主导而x被强钳, 速度方向(斜下)与yaw(水平)
+            // 脱节=侧身平移直接推手; 现改为沿cruiseDir3标量投影, 方向语义统一)
+            {
+                float minFwdF = max(maxSpdF * 0.35, 20.0 * pxS);
+                float fwdProjF = dot(vel, cruiseDir3F);
+                if(fwdProjF < minFwdF) vel += cruiseDir3F * (minFwdF - fwdProjF);
+            }
+            // 出屏wrap:
+            // #1778(风主#8346需求3): 水域限定时(inWaterF) — 恒向循环完全发生在
+            // 水面mask内, 全程waterMaskAt实测命中门控(无盲跳=无失控可能):
+            //   前方(行进向)有水 → 传送到最近入水点, 自然继续穿越;
+            //   前方无水(=水域下游端) → 回传到上游方向最远水内点(z同回卷),
+            //   从上游重启穿越 = 观感为鱼群持续沿单一方向流过水面;
+            //   双向都miss → 留原地(软推接管)。
+            // 旧版"大跳838px+48步盲走"在图外(waterMaskAt恒0=岸)跑满步数,
+            // 位置单调漂出10万px实测失控 — 根治。
+            if(inWaterF && waterMaskAt(pos.xy) < 0.5){
+                // 48步×48px≈2300px扫描半径 (单循环双向采样, 减编译/JIT负担)
+                float firstFwd = -1.0, lastBack = -1.0;
+                for(int kT = 1; kT <= 48; kT++){
+                    float d = 48.0 * pxS * float(kT);
+                    if(firstFwd < 0.0 && waterMaskAt(pos.xy + cruiseDir3F.xy * d) > 0.5) firstFwd = d;
+                    if(waterMaskAt(pos.xy - cruiseDir3F.xy * d) > 0.5) lastBack = d;
+                }
+                if(firstFwd > 0.0) pos.xy += cruiseDir3F.xy * firstFwd;
+                else if(lastBack > 0.0) pos -= cruiseDir3F * lastBack;
+            } else if(!inWaterF){
+                // 无水域限定: 原对角wrap持续流 (z同回卷 — 俯视时行进含纵深
+                // 分量, 只卷xy会让z单调漂出透视带)
+                float projW3 = dot(pos, cruiseDir3F);
+                if(projW3 > halfDiag3) pos -= cruiseDir3F * (halfDiag3 * 2.0 + 40.0*pxS);
+            }
         }
 
         // === #1768 巡游目标/群锚点水域钳制 — 黄金收缩 (与飞鸟唯一差异) ===
@@ -2069,24 +2164,24 @@ void main(){
             // 顶部/底部/固定位置: 钳在发射盒/位置圆盘内 (碰边折返, 不出域)
             // #1768R2: z同钳(0.5衰减反弹) — z带目标+软回中为主控, 位置钳兜底
             // 防大dt/极端扰动下深度漂移出域(轨迹实测zR 774px>2×220域)
+            // #1778(风主#8346需求4"图片边界不得阻挡鱼游动"): 底部(mode2)且
+            // 水面mask限制激活(inWaterF) → xy硬钳废除, 活动域=水面mask全权
+            // (目标收缩+软推接管) — 旧盒钳=图底/左右边速度翻转=隐形墙; z钳保留
             if(emitModeF==1 || emitModeF==2 || emitModeF==4){
-                float yLoF = boundsCnF.y - boundsExtF.y;
-                float yHiF = boundsCnF.y + boundsExtF.y;
-                float xLoF = boundsCnF.x - boundsExtF.x;
-                float xHiF = boundsCnF.x + boundsExtF.x;
                 float zLoF = boundsCnF.z - boundsExtF.z;
                 float zHiF = boundsCnF.z + boundsExtF.z;
-                if(pos.y < yLoF){ pos.y = yLoF; vel.y = abs(vel.y); }
-                if(pos.y > yHiF){ pos.y = yHiF; vel.y = -abs(vel.y); }
-                if(pos.x < xLoF){ pos.x = xLoF; vel.x = abs(vel.x); }
-                if(pos.x > xHiF){ pos.x = xHiF; vel.x = -abs(vel.x); }
                 if(pos.z < zLoF){ pos.z = zLoF; vel.z = abs(vel.z)*0.5; }
                 if(pos.z > zHiF){ pos.z = zHiF; vel.z = -abs(vel.z)*0.5; }
-            }
-            // 逆风侧: 锁定期望前进方向, 最低前游速度, 禁止掉头
-            if(emitModeF==3){
-                float minFwdF = max(maxSpdF * 0.35, 20.0 * pxS);
-                vel.x = crossDirXF * max(abs(vel.x), minFwdF);
+                if(!(emitModeF==2 && inWaterF)){
+                    float yLoF = boundsCnF.y - boundsExtF.y;
+                    float yHiF = boundsCnF.y + boundsExtF.y;
+                    float xLoF = boundsCnF.x - boundsExtF.x;
+                    float xHiF = boundsCnF.x + boundsExtF.x;
+                    if(pos.y < yLoF){ pos.y = yLoF; vel.y = abs(vel.y); }
+                    if(pos.y > yHiF){ pos.y = yHiF; vel.y = -abs(vel.y); }
+                    if(pos.x < xLoF){ pos.x = xLoF; vel.x = abs(vel.x); }
+                    if(pos.x > xHiF){ pos.x = xHiF; vel.x = -abs(vel.x); }
+                }
             }
 
             // === #1768 水面mask活动域软推+法向反弹 (与飞鸟唯一差异) ===
@@ -2098,22 +2193,27 @@ void main(){
                 float gyH = waterMaskAt(pos.xy + eH.yx) - waterMaskAt(pos.xy - eH.yx);
                 vec2 nInH = vec2(gxH, gyH);
                 if(dot(nInH, nInH) < 1e-10){
-                    // 梯度退化: 8方向探测最近水内方向
-                    float bVH = -1.0; vec2 bDH = vec2(1.0, 0.0);
+                    // 梯度退化: 8方向探测最近水内方向; #1778: 全无水(420px内
+                    // 皆岸, 如mode3图外出生远离水域)→不加盲推力 — 旧bDH=(1,0)
+                    // 默认向右推会扰乱行进向(鱼群逆风穿越被推向右拐弯)
+                    float bVH = -1.0; vec2 bDH = vec2(0.0);
                     for(int kH = 0; kH < 8; kH++){
                         float aH = float(kH) * 0.7853982;
                         vec2 dH = vec2(cos(aH), sin(aH));
                         float vH = waterMaskAt(pos.xy + dH * 420.0);
                         if(vH > bVH){ bVH = vH; bDH = dH; }
                     }
-                    nInH = bDH;
+                    if(bVH <= 0.0) nInH = vec2(0.0);
+                    else nInH = bDH;
                 }
-                nInH = normalize(nInH + vec2(1e-4, 1e-4));
-                float mHd = waterMaskAt(pos.xy);
-                if(mHd < 0.15) pos.xy += nInH * 2.5 * pxS;   // 深入岸内小步校正
-                float vnH = dot(vel.xy, nInH);
-                if(vnH < 0.0) vel.xy -= nInH * vnH * 1.6;     // 出水速度反弹
-                vel.xy += nInH * 400.0 * dt;                   // 持续向水内推
+                if(dot(nInH, nInH) > 1e-12){
+                    nInH = normalize(nInH);
+                    float mHd = waterMaskAt(pos.xy);
+                    if(mHd < 0.15) pos.xy += nInH * 2.5 * pxS;   // 深入岸内小步校正
+                    float vnH = dot(vel.xy, nInH);
+                    if(vnH < 0.0) vel.xy -= nInH * vnH * 1.6;     // 出水速度反弹
+                    vel.xy += nInH * 400.0 * dt;                   // 持续向水内推
+                }
             }
 
             // === 3D航向状态机 (飞鸟同构: yaw=atan(-vx,-vz)) ===
@@ -3421,12 +3521,16 @@ void main(){
     }
     // #1696: 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
     // #1699: 鱼群固定位置(水下域)同理 — 圆盘/水域边界由游泳块钳制, 不按屏幕bounds误杀
+    // #1778(风主#8346需求4"图片边界不得阻挡鱼游动"): 鱼群逆风侧(mode3)同样
+    // 豁免 — mode3有自身恒向wrap(halfDiag3+120>窗口半宽), 但旧oob窗口边界
+    // 先于wrap杀鱼: wrap线恒在窗口外(对角半长≥内接矩形) → wrap是死代码,
+    // 鱼出窗口即消失=被边界"阻挡"。豁免后生命周期完全由wrap传送循环接管。
     if(type==16u || type==6u){
         int emIdOobI = int(p.extra.y);
         int emModeOobI = 0;
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
             emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
-        if(emModeOobI==4) oob = false;
+        if(emModeOobI==4 || emModeOobI==3) oob = false;
     }
     if(life<=0.0||oob){
         if(type==13u){

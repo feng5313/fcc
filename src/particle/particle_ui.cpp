@@ -212,6 +212,12 @@ bool ParticleUI::init(int screenW, int screenH) {
     g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                   g_particleMeshes->getMeshCount());
   }
+  // #1778 出图后卡死治理定案(对照实验实测): 驱动SASS JIT成本thread-local —
+  // 后台线程warmup(phys=1905ms)后, 主线程stage1 warmup仍重收(phys=2118ms)。
+  // JIT源自巨型physics CS(216KB源码)的IL→SASS编译, glProgramBinary路径
+  // 绕过NV driver cache, 每次进程启动必付一次。收敛到主线程stage1一次性
+  // 收取(时点=图片显示后约2s, 粒子尚未渲染, 首帧update/render零lazy —
+  // main_dx11 pumpParticleAsync stage1), 后台不做(纯浪费+拖慢GL就绪)。
   return true;
 }
 

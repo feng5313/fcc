@@ -29,6 +29,7 @@
 #include <cstring>
 #include <cmath>
 #include <climits>
+#include <chrono>
 #include <vector>
 #include <algorithm>
 #include <initializer_list>
@@ -274,6 +275,16 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 #endif
 #ifndef GL_COPY_WRITE_BUFFER
 #define GL_COPY_WRITE_BUFFER 0x8F37
+#endif
+// #1778: warmupCompute 代理mask纹理所需常量 (imgl3w loader 未覆盖)
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+#ifndef GL_TEXTURE7
+#define GL_TEXTURE7 0x84C7
 #endif
 
 typedef void (*PFN_COPYBUFFERSUBDATA)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
@@ -1315,6 +1326,9 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_) return;
+    // #1778 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —
+    // 出图后卡死监控 (warmup缺位时驱动SASS JIT会在这里爆~2s冻结)
+    auto updClock0 = std::chrono::steady_clock::now();
 
 // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
     // ensureCapacity(recommendedCapacity());
@@ -1327,6 +1341,36 @@ void ParticleSystem::update(float dt) {
 
     ensureUBO();
     uploadEmitterData();
+
+    // ---- #1778: emit UBO 提前到所有dispatch之前上传 —
+    // 实测[upd-slow]分段: physics dispatch提交之后的首个buffer操作会承担
+    // 驱动deferred验证(实测1.9s), dispatch之前则零成本。语义等价: emitUBO
+    // 只需在emit dispatch前就绪。
+    {
+        int totalEmitPre = stats_.emitAccumulator; // uploadEmitterData已更新
+        (void)totalEmitPre; // 无条件预上传(32B orphan零同步), totalEmit=0时无人消费
+        struct EmitUBOPre {
+            uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
+            float elapsedTime;
+        } emitUBOPre;
+        emitUBOPre.emitterCount = 0;
+        for (auto& em : emitters_)
+            if (em.type < ParticleType::Count) emitUBOPre.emitterCount++;
+        emitUBOPre.maxParticles = (uint32_t)maxParticles_;
+        uint32_t aliveLimitPre = 0;
+        for (auto& em : emitters_) {
+            if (em.type >= ParticleType::Count) continue;
+            aliveLimitPre += (uint32_t)std::max(em.maxParticles, 0);
+        }
+        emitUBOPre.aliveLimit = aliveLimitPre;
+        static uint32_t s_frameSeedPre = 0;
+        s_frameSeedPre++;
+        emitUBOPre.timeSeed = s_frameSeedPre * 2654435761u + (uint32_t)(rand() << 8) + 1u;
+        emitUBOPre.elapsedTime = (float)env_.time;
+        glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(emitUBOPre), &emitUBOPre, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    }
 
     // ---- Pass 0: #1766-R10 freeList 重建 + 窗口安全下限收集 (详见cs_defrag.glsl) ----
     // 上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照: CPU清零
@@ -1561,8 +1605,13 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     if (env_.scatterImpulse < 0.01f) env_.scatterImpulse = 0.0f;
 
     // 更新预创建UBO (避免每帧alloc/free)
+    // #1778 卡死根修: glBufferSubData→glBufferData(orphan重分配) — subData对
+    // in-use buffer隐式同步等待GPU排空, 主循环无vsync全速空转时GPU队列积压
+    // 数百帧, 首帧粒子update的首次subData承担全部积压=实测2.1s卡死
+    // (auto-test探针[upd-slow] emit段subData=1900ms实锤)。orphan由驱动重
+    // 分配存储+延迟回收旧存储, CPU零等待, 每帧UBO上传语义不变。
     glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(envUBO), &envUBO);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(envUBO), &envUBO, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
 
     GLuint envBlockIdx = myGetUniformBlockIndex(gpu_->physicsProgram, "Env");
@@ -1639,34 +1688,8 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
 
         GLuint emitBlockIdx = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
         if (emitBlockIdx != GL_INVALID_INDEX) {
-            struct EmitUBO {
-                uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
-                float elapsedTime;
-            } emitUBO;
-            emitUBO.emitterCount = 0;
-            for (auto& em : emitters_)
-                if (em.type < ParticleType::Count) emitUBO.emitterCount++;
-            emitUBO.maxParticles = (uint32_t)maxParticles_;
-            // aliveLimit: 鎵€鏈夊彂灏勫櫒maxParticles鐨勬€诲拰(闄愬埗娲昏穬绮掑瓙鎬绘暟)
-// 每个发射器的maxParticles表示"该发射器期望的粒子数", 多发射器场景总限制=各发射器之和
-// #1755(风主#8298): 严格=各发射器maxParticles之和, 低音/微风boost不再膨胀总限
-            uint32_t aliveLimit = 0;
-            for (auto& em : emitters_) {
-                if (em.type >= ParticleType::Count) continue;
-                aliveLimit += (uint32_t)std::max(em.maxParticles, 0);
-            }
-            emitUBO.aliveLimit = aliveLimit;
-// 时间种子: 每帧使用不同的种子确保CPU发射的随机性
-// xorshift初始状态不能为0, 用单调递增的帧计数+rand组合确保非零且每次不同
-            static uint32_t s_frameSeed = 0;
-            s_frameSeed++;
-            emitUBO.timeSeed = s_frameSeed * 2654435761u + (uint32_t)(rand() << 8) + 1u;
-            emitUBO.elapsedTime = (float)env_.time;
-
-            glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
-            glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(emitUBO), &emitUBO);
-            glBindBuffer(GL_UNIFORM_BUFFER, 0);
-
+            // #1778: UBO内容已在update开头预上传(dispatch之前的buffer操作
+            // 不触发驱动deferred验证) — 此处只做绑定+uniform+dispatch
             myUniformBlockBinding(gpu_->emitProgram, emitBlockIdx, 0);
             myBindBufferBase(GL_UNIFORM_BUFFER, 0, emitUBO_);
 
@@ -1829,6 +1852,14 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
         typeMask |= s_stickyTypes;
     }
     drawTypeMask_ = typeMask ? typeMask : 0u;
+    // #1778 慢帧探针输出 (">200ms=卡死级冻结, 正常稳态<5ms)
+    {
+        double updMs = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - updClock0).count();
+        if (updMs > 200.0)
+            dbgPrint("[upd-slow] dispatch序列=%.0fms (alive=%d em=%d)\n",
+                     updMs, stats_.activeParticles, (int)emitters_.size());
+    }
     // 渲染实例数 ≥ 本帧物理CS窗口 (csRangeFloor_): fwAllocChild分配限制在窗口内,
     // 活粒子索引恒 < csRange → 烟花/昆虫星尘不再触发满池1M实例化 (2fps根因)
     {
@@ -1850,6 +1881,225 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
     }
 
     glUseProgram(0);
+}
+
+// === #1778 出图后卡死根治: compute program 预热 (详见 particle_system.h 声明注) ===
+// 全部1-group最小dispatch, 对初始全死槽状态零副作用; 尾部glFinish保证驱动
+// SASS JIT全部完成 — 接入主线程后首帧update()/render()不再承担~1.9s JIT冻结。
+// 仅限后台初始化线程调用(GL上下文已current, 在initParticleUI末尾)。
+void ParticleSystem::warmupCompute() {
+    if (!initialized_ || !gpu_) return;
+    // #1778: warmup分段计时 — 定位驱动lazy成本的实际收取点
+    auto wuClock0 = std::chrono::steady_clock::now();
+    auto wuSeg = [wuClock0](double& s, double& prev) {
+        s = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - wuClock0).count();
+        prev = s;
+    };
+    double wuT[6] = {0,0,0,0,0,0}, wuPrev = 0;  // [0]ensure [1]defrag [2]phys [3]emit [4]compact [5]finish
+    (void)wuPrev;
+
+    // #1778 实验: 基线glFinish (区分"等DX/GPU队列"vs"等JIT")
+    {
+        typedef void (*PFN_FINISH)(void);
+        static PFN_FINISH pF0 = (PFN_FINISH)getGLFunc("glFinish");
+        if (pF0) pF0();
+        wuT[0] = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - wuClock0).count();
+    }
+    // #1778 关键2: TEXTURE7采样路径必须带有效纹理JIT — 旧版warmup绑定纹理0
+    // (mask未上传), 驱动对无有效绑定的采样管线跳过完整编译, 正式首帧带
+    // 真实mask纹理dispatch时才完成剩余JIT(实测emit段1900ms固定代价)。
+    // 创建1×1 R8代理纹理复刻正式绑定状态(格式同flushMaskTextures的R8)。
+    GLuint warmMaskTex = 0;
+    {
+        glGenTextures(1, &warmMaskTex);
+        glBindTexture(GL_TEXTURE_2D, warmMaskTex);
+        uint8_t px1 = 255;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &px1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glActiveTexture(GL_TEXTURE7);
+        glBindTexture(GL_TEXTURE_2D, warmMaskTex);
+    }
+
+    // ---- defrag: 帧首计数清零(与update Pass0同) → 1-group扫描[0,64)死槽 ----
+    if (gpu_->defragProgram) {
+        glUseProgram(gpu_->defragProgram);
+        uint32_t zeros[2] = {0, 0};
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, zeros);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 52 * sizeof(uint32_t),
+                        sizeof(zeros), zeros);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+        GLint drLoc = myGetUniformLocation(gpu_->defragProgram, "uDefragRange");
+        if (drLoc >= 0) myUniform1i(drLoc, 64);
+        GLint dbLoc = myGetUniformLocation(gpu_->defragProgram, "uDefragBudget");
+        if (dbLoc >= 0) myUniform1i(dbLoc, 64);
+        myDispatchCompute(1, 1, 1);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        glUseProgram(0);
+    }
+        {
+            typedef void (*PFN_FINISH)(void);
+            static PFN_FINISH pF1 = (PFN_FINISH)getGLFunc("glFinish");
+            if (pF1) pF1();
+            wuT[1] = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - wuClock0).count();
+        }
+
+    // ---- physics: 最小Env UBO(窗口64=全死槽early-return) + 无发射器 ----
+    if (gpu_->physicsProgram) {
+        glUseProgram(gpu_->physicsProgram);
+        EnvUBO envUBO;
+        memset(&envUBO, 0, sizeof(envUBO));
+        envUBO.frameParams[1] = 64.0f;   // 扫描窗口=[0,64) 全死槽
+        glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(envUBO), &envUBO, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        GLuint blockIdx = myGetUniformBlockIndex(gpu_->physicsProgram, "Env");
+        if (blockIdx != GL_INVALID_INDEX) {
+            myUniformBlockBinding(gpu_->physicsProgram, blockIdx, 0);
+            myBindBufferBase(GL_UNIFORM_BUFFER, 0, envUBO_);
+        }
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        GLint wcLoc = myGetUniformLocation(gpu_->physicsProgram, "uEmitterWindCount");
+        if (wcLoc >= 0) myUniform1i(wcLoc, 0);
+        GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
+        if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);
+        GLint tfLoc = myGetUniformLocation(gpu_->physicsProgram, "uTestFlags");
+        if (tfLoc >= 0) myUniform1i(tfLoc, 0);
+        GLint kfLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillFire");
+        if (kfLoc >= 0) myUniform1i(kfLoc, 0);
+        GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
+        if (ktLoc >= 0) myUniform1i(ktLoc, -1);
+        // #1778: TEXTURE7 mask uniform复刻正式激活态 + warmMaskTex有效绑定
+        // (不调bindWaterMaskUniforms — 它会绑回纹理0破坏JIT完整性)
+        {
+            GLint wmaLoc = myGetUniformLocation(gpu_->physicsProgram, "uWaterMaskActive");
+            if (wmaLoc >= 0) myUniform1f(wmaLoc, 1.0f);
+            GLint wmlLoc = myGetUniformLocation(gpu_->physicsProgram, "uWaterMaskUvLocal");
+            if (wmlLoc >= 0) myUniform1i(wmlLoc, 1);
+            GLint wmsLoc = myGetUniformLocation(gpu_->physicsProgram, "uWaterMaskScreen");
+            if (wmsLoc >= 0) myUniform2f(wmsLoc, 512.0f, 512.0f);
+            GLint wmtLoc = myGetUniformLocation(gpu_->physicsProgram, "uWaterMaskTex");
+            if (wmtLoc >= 0) myUniform1i(wmtLoc, 7);
+        }
+        myDispatchCompute(1, 1, 1);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        glUseProgram(0);
+    }
+        {
+            typedef void (*PFN_FINISH)(void);
+            static PFN_FINISH pF2 = (PFN_FINISH)getGLFunc("glFinish");
+            if (pF2) pF2();
+            wuT[2] = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - wuClock0).count();
+        }
+
+    // ---- emit: emitterCount=0 → main全线程立即return (完成JIT即可) ----
+    if (gpu_->emitProgram) {
+        glUseProgram(gpu_->emitProgram);
+        struct {
+            uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
+            float elapsedTime;
+        } emitUBO;
+        emitUBO.emitterCount = 0;
+        emitUBO.maxParticles = (uint32_t)maxParticles_;
+        emitUBO.aliveLimit = 0;
+        emitUBO.timeSeed = 1;
+        emitUBO.elapsedTime = 0.0f;
+        glBindBuffer(GL_UNIFORM_BUFFER, emitUBO_);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(emitUBO), &emitUBO, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        GLuint blockIdxE = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
+        if (blockIdxE != GL_INVALID_INDEX) {
+            myUniformBlockBinding(gpu_->emitProgram, blockIdxE, 0);
+            myBindBufferBase(GL_UNIFORM_BUFFER, 0, emitUBO_);
+        }
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        GLint prLoc = myGetUniformLocation(gpu_->emitProgram, "uPhysRange");
+        if (prLoc >= 0) myUniform1i(prLoc, 64);
+        // #1778: TEXTURE7 mask uniform复刻正式激活态 + warmMaskTex有效绑定
+        {
+            GLint wmaLoc = myGetUniformLocation(gpu_->emitProgram, "uWaterMaskActive");
+            if (wmaLoc >= 0) myUniform1f(wmaLoc, 1.0f);
+            GLint wmlLoc = myGetUniformLocation(gpu_->emitProgram, "uWaterMaskUvLocal");
+            if (wmlLoc >= 0) myUniform1i(wmlLoc, 1);
+            GLint wmsLoc = myGetUniformLocation(gpu_->emitProgram, "uWaterMaskScreen");
+            if (wmsLoc >= 0) myUniform2f(wmsLoc, 512.0f, 512.0f);
+            GLint wmtLoc = myGetUniformLocation(gpu_->emitProgram, "uWaterMaskTex");
+            if (wmtLoc >= 0) myUniform1i(wmtLoc, 7);
+        }
+        myDispatchCompute(1, 1, 1);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        glUseProgram(0);
+    }
+
+        {
+            typedef void (*PFN_FINISH)(void);
+            static PFN_FINISH pF3 = (PFN_FINISH)getGLFunc("glFinish");
+            if (pF3) pF3();
+            wuT[3] = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - wuClock0).count();
+        }
+
+    // ---- compact: 渲染帧首压缩CS — uScanRange=64死槽零输出 ----
+    // (counterAliveSSBO已全零, compact后保持全零; 下帧render帧首重新清零)
+    if (gpu_->compactProgram) {
+        glUseProgram(gpu_->compactProgram);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gpu_->counterAliveSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, gpu_->hailIndexSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, gpu_->fishIndexSSBO);
+        GLint crLoc = myGetUniformLocation(gpu_->compactProgram, "uScanRange");
+        if (crLoc >= 0) myUniform1i(crLoc, 64);
+        myDispatchCompute(1, 1, 1);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        glUseProgram(0);
+        {
+            typedef void (*PFN_FINISH)(void);
+            static PFN_FINISH pF4 = (PFN_FINISH)getGLFunc("glFinish");
+            if (pF4) pF4();
+            wuT[4] = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - wuClock0).count();
+        }
+    }
+
+    // 等待全部dispatch完成 = 驱动SASS JIT/UBO布局解析落盘, 预热才有效。
+    // #1778: 旧fence等待缺flush+不查返回值=可能没等完; 改glFinish动态加载
+    // (GL函数动态加载, 项目内main.cpp:674同款模式)
+    {
+        typedef void (*PFN_FINISH)(void);
+        static PFN_FINISH pFinish = (PFN_FINISH)getGLFunc("glFinish");
+        if (pFinish) pFinish();
+        wuT[5] = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - wuClock0).count();
+        dbgPrint("[particles] warmupCompute分段(ms): 基线=%.0f defrag=%.0f phys=%.0f emit=%.0f compact=%.0f finish=%.0f\n",
+                 wuT[0], wuT[1], wuT[2], wuT[3], wuT[4], wuT[5]);
+    }
+    // 释放1×1代理纹理 (解绑TEXTURE7防止悬挂引用)
+    if (warmMaskTex) {
+        glActiveTexture(GL_TEXTURE7);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glDeleteTextures(1, &warmMaskTex);
+    }
+    dbgPrint("[particles] warmupCompute: 4个compute program JIT预热完成\n");
 }
 
 void ParticleSystem::ensureRainProgram() {

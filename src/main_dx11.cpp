@@ -3312,6 +3312,11 @@ int main(int argc, char **argv) {
     glfwMakeContextCurrent(glParticleCtx);
     if (s_partFinishStage == 1) {
       double t0 = platformGetTime();
+      // #1778 实验: 主线程接入后立即跑warmup — 验证"上下文迁移后驱动
+      // thread-local lazy需在主线程重付"假说 (此帧粒子尚未渲染, 若卡~2s
+      // 即证明成本必须主线程付; warmup分段日志确认)
+      if (particles::g_particleSystem)
+        particles::g_particleSystem->warmupCompute();
       // 异步粒子初始化刚完成, particles::g_particleUI 是新建的, 此时还没有任何旧粒子或 emitter
       // 必须应用 settings 才能让发射器创建并使 active_=true (否则渲染循环跳过整个粒子路径)
       // 但首次应用不需要 killAll (粒子系统刚 init, SSBO 已经是全零/全空闲; 若设 pendingKillAll_
@@ -5272,14 +5277,27 @@ int main(int argc, char **argv) {
         // yaw语义(cs_physics)=atan(-dx,-dz) → 航向水平向量=(-sin yaw,-cos yaw);
         // VS 1151行注释实证: yaw=-π/2 → 航向(+1,0)=向右飞 ✓
         {
-            struct SwimSpec { const char* name; int fsv; float sizeOv; };
+            struct SwimSpec {
+                const char* name; int fsv; float sizeOv;
+                int mode; float dirX, dirY; float viewAng; bool useMask;
+            };
             SwimSpec swimTs[] = {
-                {"swim_fsv8_school", 8, 30.8f},
-                {"swim_fsv2_salmon", 2, 10.9f},   // 单鱼: 换向周期4.5-9.5s+冲刺脉冲
+                {"swim_fsv8_school", 8, 30.8f, 0, 0.0f, 0.0f, 0.5f, false},
+                {"swim_fsv2_salmon", 2, 10.9f, 0, 0.0f, 0.0f, 0.5f, false},   // 单鱼: 换向周期4.5-9.5s+冲刺脉冲
                 // R12d: 风主w.jpg场景复刻 (mode4水下+锦鲤群10条) — "大幅左右横向
                 // 整体平移"实测场景; arrive语义+低频换向后的直接回归守门员
-                {"swim_fsv1_mode4",  1, 13.8f},
+                {"swim_fsv1_mode4",  1, 13.8f, 4, 0.0f, 0.0f, 0.5f, false},
+                // #1778(风主#8346需求2/3): 逆风侧恒向穿越(风向353°→逆风向(0.122,-0.993))
+                // + 视角0纯俯视 + 水面mask(图下40%=水) — 判据: 头≡移动方向(ali) +
+                // 鱼群全程活动在水面mask内 + wrap循环存活数稳定。
+                // fsv0杂鱼(巡速~54px/s@512)8s窗内proj可达419px wrap线=实测传送循环
+                {"swim_fsv0_mode3",  0, 10.0f, 3, 0.1219f, -0.9925f, 0.0f, true},
             };
+            const int swimRes = 256;
+            std::vector<uint8_t> swimMask;
+            for (int y = 0; y < swimRes; y++)
+                for (int x = 0; x < swimRes; x++)
+                    swimMask.push_back((y >= (int)(0.60f * swimRes)) ? 255 : 0);
             for (auto& t : swimTs) {
                 particles::g_particleUI->clearTestOverrides();
                 particles::g_particleUI->setTestFlags(0);
@@ -5289,18 +5307,27 @@ int main(int argc, char **argv) {
                 particles::g_particleSystem->clearAtmosMask();
                 particles::g_particleSystem->clearGroundMask();
                 particles::g_particleSystem->clearWaterMask();
+                if (t.useMask)
+                    particles::g_particleSystem->setWaterMask(
+                        swimMask.data(), swimRes, 0, 0, 0, 0, 1, 0, true);
                 particles::g_particleSystem->setScreenSize(512, 512);
                 particles::EmitterConfig ec;
                 ec.type = particles::ParticleType::Snow;
                 ec.shape = particles::EmitterShape::Point;
-                bool mode4koi = (t.fsv == 1);     // 风主w.jpg复刻: mode4水下
+                bool mode4koi = (t.mode == 4);    // 风主w.jpg复刻: mode4水下
+                bool mode3wind = (t.mode == 3);   // #1778: 逆风侧恒向穿越
                 ec.posX = 0.0f; ec.posY = 60.0f; ec.posZ = 0.0f;  // 锚点y=水面线下60px
                 ec.sizeX = mode4koi ? 180.0f : (t.fsv == 8) ? 40.0f : 60.0f;
                 ec.sizeY = mode4koi ? 180.0f : (t.fsv == 8) ? 40.0f : 60.0f;
                 ec.sizeZ = 40.0f;
                 ec.emitRate = mode4koi ? 6.0f : (t.fsv == 8) ? 200.0f : 2.0f;
                 ec.maxParticles = mode4koi ? 10 : (t.fsv == 8) ? 40 : 1;
-                ec.emitPositionMode = mode4koi ? 4 : 0;   // 4=固定位置+半径→underwaterMode
+                ec.emitPositionMode = t.mode;   // 0=全图 3=逆风侧 4=固定位置+半径
+                if (mode3wind) {
+                    // 模拟CPU applyEmitterPose case3 isFish: dirCone.xy=逆风2D单位向量
+                    ec.dirX = t.dirX; ec.dirY = t.dirY; ec.dirZ = 0.0f;
+                    ec.viewAngle = t.viewAng;   // 视角0=纯俯视 (用户反馈场景)
+                }
                 ec.textureIndex = t.fsv;          // 相对变体索引 (upload加62基)
                 ec.speedOverride = -1.0f;
                 ec.massOverride = 0.0f;
@@ -5416,15 +5443,58 @@ int main(int argc, char **argv) {
                 bool passDepth = !depthApplies
                                || (mode4koi && (yRange > 40.0) && (zRange > 0.12 * yRange))
                                || (t.fsv == 8 && zRange > 25.0);
-                bool passAll = passSpin && passLat && passAli && passDepth;
-                dbgPrint("[auto-test] %s: nP=%d spin=%.2frad/s(nSlow=%d) lat=%.3f ali=%.3f depth zR=%.0f/yR=%.0f %s\n",
+                // #1778(风主#8346): mode3逆风侧专属判据 —
+                // ①水内占比: 全快照全部鱼活动在水面mask水域内(需求3)
+                // ②存活稳定: wrap传送循环接管生命周期, 存活数不衰减(需求4边界不杀)
+                // (ali/lat照用: 头≡移动方向是需求2核心; mode3恒向lat天然低)
+                bool passMask = true, passAlive = true;
+                double maskRatio = 1.0;
+                int nMinAlive = 0, nMaxAlive = 0;
+                if (t.mode == 3) {
+                    // swimMask水域=图下40%: 世界y∈[-256, -51.2) (256²栅格,
+                    // row0=图顶, y>=0.60res为水; uvLocal映射=世界y∈[-256,256))。
+                    // 仅对图片内(py>=-256)样本判定 — 图外=上游/下游水面延续
+                    // (wrap传送点在图外上游再游入, 持续流语义), 岸区(图片内
+                    // 且水域北侧)=需求3禁止活动区
+                    int nTotal = 0, nIn = 0;
+                    nMinAlive = 1 << 30; nMaxAlive = 0;
+                    for (auto& sk : snaps) {
+                        const int nK = (int)sk.size() / 7;
+                        nMinAlive = (std::min)(nMinAlive, nK);
+                        nMaxAlive = (std::max)(nMaxAlive, nK);
+                        for (int i = 0; i < nK; i++) {
+                            float py = sk[i*7+1];
+                            if (py >= -256.0f) {
+                                nTotal++;
+                                if (py < -51.2f + 6.0f) nIn++;   // 6px=软推边缘容差
+                            }
+                        }
+                    }
+                    maskRatio = nTotal ? (double)nIn / (double)nTotal : 1.0;
+                    passMask = (maskRatio >= 0.995);
+                    // maxParticles=1恒定: wrap传送=槽不变, oob杀才会减员
+                    passAlive = (nMaxAlive < nMinAlive + 1);
+                    // #1778 轨迹诊断: 各快照首鱼位置 (wrap失控定位)
+                    for (size_t k2 = 0; k2 < snaps.size(); k2++) {
+                        if (!snaps[k2].empty())
+                            dbgPrint("[auto-test] %s traj[%zu]: p=(%.0f,%.0f,%.0f) v=(%.0f,%.0f,%.0f) yaw=%.2f\n",
+                                     t.name, k2,
+                                     snaps[k2][0], snaps[k2][1], snaps[k2][2],
+                                     snaps[k2][3], snaps[k2][4], snaps[k2][5],
+                                     snaps[k2][6]);
+                    }
+                }
+                bool passAll = passSpin && passLat && passAli && passDepth && passMask && passAlive;
+                dbgPrint("[auto-test] %s: nP=%d spin=%.2frad/s(nSlow=%d) lat=%.3f ali=%.3f depth zR=%.0f/yR=%.0f mask=%.3f alive[%d..%d] %s\n",
                          t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange,
+                         maskRatio, nMinAlive, nMaxAlive,
                          passAll ? "PASS" : "FAIL");
                 if (logf) {
-                    fprintf(logf, "--- %s --- nP=%d spin=%.2f(nSlow=%d) lat=%.3f ali=%.3f zR=%.0f yR=%.0f\n",
-                            t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange);
-                    fprintf(logf, "DIAG: %s - swim behavior (spin=%d lat=%d ali=%d depth=%d)\n",
-                            passAll ? "PASS" : "FAIL", passSpin, passLat, passAli, passDepth);
+                    fprintf(logf, "--- %s --- nP=%d spin=%.2f(nSlow=%d) lat=%.3f ali=%.3f zR=%.0f yR=%.0f mask=%.3f\n",
+                            t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange, maskRatio);
+                    fprintf(logf, "DIAG: %s - swim behavior (spin=%d lat=%d ali=%d depth=%d mask=%d alive=%d)\n",
+                            passAll ? "PASS" : "FAIL", passSpin, passLat, passAli, passDepth,
+                            passMask, passAlive);
                 }
                 particles::g_particleSystem->clearEmitters();
                 particles::g_particleSystem->killAllParticles();

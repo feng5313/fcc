@@ -458,6 +458,17 @@ public:
     // 每帧更新: GPU物理步进
     void update(float dt);
 
+    // #1778 出图后卡死根治: compute program 预热 — 必须**在使用该GL上下文的
+    // 最终线程**(主线程接入后, pumpParticleAsync stage1)调用! 实验结论:
+    // 驱动SASS JIT成本是thread-local的 — 后台线程warmup(各~2.1s)对迁移后的
+    // 主线程无效(首帧emit提交再付~1.9s, [upd-slow]探针实测), 且NV driver
+    // cache跨进程不复用(每次启动都要付)。stage1主线程warmup一次性收取全部
+    // lazy(时点=图片显示后约2s, 粒子尚未渲染), 其后首帧update零lazy。
+    // 全部1-group最小dispatch对死槽零副作用(physics死槽early-return /
+    // emit emitterCount=0全退 / defrag重建死槽freeList下帧Pass0重build /
+    // compact死槽零输出); 1×1 R8代理mask纹理保证TEXTURE7采样路径完整JIT。
+    void warmupCompute();
+
     // R3d(#8090): compact分类计数异步消费 — 帧首(update提交前)调用。
     // fence非阻塞探测上一拍GPU copy, 完成才回读刷新last*Alive_; 否则零阻塞沿用旧值。
     bool tryConsumeCompactCounters();
