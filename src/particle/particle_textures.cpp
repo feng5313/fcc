@@ -319,6 +319,14 @@ float getFishSwimHz(int variantIndex) {
     return k[variantIndex];
 }
 
+float getFishMouseAttract(int variantIndex) {
+    // #8346(风主): 鱼/鱼群鼠标吸引默认=-0.2(轻排斥); 锦鲤例外=+0.36(观赏鱼
+    // 亲人, 绕鼠标游聚) — 与getDefaultVfx(Snow).c=-0.2基线配套, 变体切换/
+    // 恢复默认时按物种表覆盖 (滑条仍可自由调 -1..1)
+    if (variantIndex == 1) return 0.36f;   // 锦鲤
+    return -0.20f;
+}
+
 float getFishEmitRate(int variantIndex) {
     // 单鱼低频自然出现; 鱼群高发射率快速成群
     static const float k[10] = {

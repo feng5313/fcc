@@ -1481,11 +1481,21 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float spScale[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
         float fullLenF[10]=float[10](0.490,0.759,1.088,1.200,1.130,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len; R9n99m17: fsv3=0.90×(1+0.310×1.074)鲨尾回调, fsv4=0.40×2.82鞭尾加长(uLen 1.10+下垂0.22)
         sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
-        float ageSecVS = (1.0 - vLifeRatio) * initLife;
+        // #1778(风主#8346问题1/2根治): 出生=纯尺寸渐变(墙钟) —
+        // 出生时刻存extra.z槽(base+22, cs_emit/cpuBurstEmitFish写入
+        // uElapsedTime+0.6偏移编码, 配额语义">0.5"恒成立; 物理CS活鱼期间
+        // 从不写extra.z)。旧birthScale=smoothstep(0,0.66,ageSec)在无限寿命
+        // (initLife=1e5,#1752)+physDeferred生命冻结期间ageSec恒0 → 鱼上屏后
+        // 隐形数秒, part2物理开跑才0.66s淡入 = 问题1"延迟几秒"+问题2"闪现"。
+        // 新: 1px→全尺寸0.9s平滑长大(钦定"从小1像素变到正常大小"); 解码
+        // (uTime+0.6)-stamp≡粒子真实年龄(与stamp写入同源env_.time域)。
+        float birthStamp = particleData[base+22];
+        float growW = smoothstep(0.0, 0.9, (uTime + 0.6) - birthStamp);
+        float pxFull = size * sizeMul * fullLenF[fsvS] * screenScale;
+        float onePx = 1.0 / max(pxFull, 1.0);
         float remainSecVS = vLifeRatio * initLife;
-        float birthScale = smoothstep(0.0, 0.66, ageSecVS);
         float deathScale = smoothstep(0.0, 0.66, remainSecVS);
-        sizeMul *= mix(0.3, 1.0, birthScale * deathScale);
+        sizeMul *= mix(onePx, 1.0, growW) * deathScale;
         // #1699R6: 鱼群独立"水波透视"参数(vfxE)已删除(风主#8039: 必须复用水波透视参数)
         // 水下透视(上小下大)改用 uRippleB.x = 水波emitter的透视vfxE (同一参数驱动背景折射
         // 透视与鱼群近大远小, 不再有独立滑条); 无水波折射(uRippleE.z<0.5)时无透视 →

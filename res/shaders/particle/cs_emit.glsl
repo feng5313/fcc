@@ -724,7 +724,14 @@ void main(){
     // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
     // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
     if(pt==6u) phaseW = 6.2831853 * rnd();
-    p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位/鱼swimPhase
+    // #1778(风主#8346问题1/2): 鱼(t6) extra.z=出生墙钟时间戳 — VS用
+    // smoothstep(0,0.9,uTime+0.6-stamp)做纯尺寸渐变(1px→全尺寸)。
+    // +0.6偏移编码: 保配额语义(全代码extra.z仅布尔">0.5=已计额"; 物理CS
+    // 活鱼期间从不写extra.z, 死亡归还按>0.5判定与时间戳恒≥0.6兼容);
+    // 旧ageSec=(1-lifeRatio)*initLife在无限寿命(initLife=1e5,#1752)+
+    // physDeferred生命冻结期间恒0 → 出图后鱼隐形数秒(part2开游才闪现)。
+    float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
+    p.extra=vec4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
     // #1768(风主#8324): 出生水域限制收紧为"发射位置=固定位置(mode4)且发射点在
     // 水面mask内" — mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)

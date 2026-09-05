@@ -79,7 +79,7 @@ inline const char* typeName(ParticleType t) {
 inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
-    case ParticleType::Snow:      a=2.0f;  b=0.60f; c=0.60f; break; // #1699R6h6 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(自vfxC迁入, VS sway消费), c=鼠标吸引(0.60=轻吸随鼠标, 与昆虫/鸟同源CS力块)
+    case ParticleType::Snow:      a=2.0f;  b=0.60f; c=-0.20f; break; // #1699R6h6 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(自vfxC迁入, VS sway消费), c=鼠标吸引(#8346风主钦定默认-0.2轻排斥; 锦鲤fsv1例外=+0.36, 见getFishMouseAttract; 与昆虫/鸟同源CS力块)
     case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // #1699 雪雹陨: 晶透/切面/沟壑
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度

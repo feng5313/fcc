@@ -4131,7 +4131,11 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
             part[18] = typeParams[2]; part[19] = typeParams[3];
             part[20] = sizeDir[3];    // alpha
             part[21] = (float)em;     // 发射器索引
-            part[22] = 1.0f;          // 已计入配额
+            // #1778(风主#8346问题1/2): extra.z=出生墙钟时间戳(+0.6偏移编码,
+            // 与cs_emit鱼路径同构; VS growW消费(uTime+0.6-stamp)≡真实年龄,
+            // 1px→全尺寸0.9s; +0.6保配额语义: 全代码extra.z仅布尔">0.5=已计额",
+            // burst时env_.time≈0.02s直接存会<0.5导致死亡不归还配额泄漏)
+            part[22] = env_.time + 0.6f;
             part[23] = 6.2831853f * rnd(); // swimPhase均匀随机
             // 收集待写(按槽合并连续段批量SubData) + 快照标记防同槽复用
             outSlots.push_back(cand);

@@ -1961,6 +1961,9 @@ void ParticleUI::renderUI() {
       vfxA_ = getFishSwimHz(fsvU);
       paramEmitRate_ = getFishEmitRate(fsvU);
       vfxE_ = 0.55f;   // 水波透视(上小下大)默认强度
+      // #8346(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤=+0.36
+      vfxC_ = getFishMouseAttract(fsvU);
+      mouseAttract_ = vfxC_;
     }
     // #1726 火星真实流星(sv8): 恢复默认同样回到真实流星参数 (与变体切换路径一致)
     if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
@@ -2204,6 +2207,9 @@ void ParticleUI::renderUI() {
           vfxA_ = getFishSwimHz(fsvU2);
           paramEmitRate_ = getFishEmitRate(fsvU2);
           vfxE_ = 0.55f;
+          // #8346(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤=+0.36
+          vfxC_ = getFishMouseAttract(fsvU2);
+          mouseAttract_ = vfxC_;
         }
         // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {

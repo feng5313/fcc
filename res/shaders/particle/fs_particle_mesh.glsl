@@ -2090,6 +2090,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float ageSec = ageT31 * max(vInitLife, 0.001);
     float remainSec = vLifeRatio * max(vInitLife, 0.001);
     float birthFade = smoothstep(0.0, 0.66, ageSec);       // 0.66秒淡入
+    // #1778(风主#8346问题1/2): 鱼群出生=纯尺寸渐变(VS墙钟1px→全尺寸0.9s,
+    // 见vs_particle_mesh鱼块birthStamp) — alpha淡入关闭(birthFade恒1):
+    // 旧ageSec式在无限寿命(initLife=1e5)+physDeferred期间恒0 → 鱼出图后
+    // 隐形数秒(part2开跑才0.66s闪现)="延迟几秒"根因; 1px鱼全程可见, 连续
+    // 长大无闪现。死亡淡出deathFade保留(无限鱼remainSec恒大=1)。
+    if(vType==6u) birthFade = 1.0;
     float deathFade = smoothstep(0.0, 0.66, remainSec);     // 最后0.66秒淡出
     float endFade = birthFade * deathFade * vNearFade;
     // #1699R3c alpha谜团插桩: debug15=atmosW / 16=endFade / 17=vNearFade / 18=vColor.a
