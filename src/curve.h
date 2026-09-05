@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <functional>
+#include <mutex>       // #1778-R6(Z6a): g_imgPartMtx
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -296,6 +297,9 @@ struct OverlayState {
   std::unordered_map<std::string, std::string> musicCoverLabels;
 
   // 媒体文件路径 → 粒子设置列表（支持同时显示多种粒子效果）
+  // #1778-R6(Z6a): 粒子GL专用线程会读本表(updateAndRender→rebuildAll/
+  // syncAllEmitterTransforms等), 主线程load/clear/面板会写 → 全局递归互斥
+  // g_imgPartMtx 保护(worker读点+主写点; 主线程只读无需加锁)
   std::unordered_map<std::string, std::vector<particles::ParticleSettings>> imageParticles;
 
   // 当前图片路径
@@ -418,6 +422,8 @@ struct OverlayState {
 };
 
 extern OverlayState g_overlay;
+// #1778-R6(Z6a): imageParticles读写互斥(见OverlayState::imageParticles注释)
+extern std::recursive_mutex g_imgPartMtx;
 
 // ============================================================================
 // 坐标转换

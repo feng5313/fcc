@@ -469,6 +469,36 @@ public:
     // compact死槽零输出); 1×1 R8代理mask纹理保证TEXTURE7采样路径完整JIT。
     void warmupCompute();
 
+    // === #1778-R3 出图后冻结根治(Z3: phys最后提交+计时gate) ===
+    // 实测: ①2s成本=phys dispatch提交后驱动的ctx内部锁工作(per-thread绑定,
+    // 付过永久免费); ②提交本身免费, 但锁内任何后续GL调用(含MakeCurrent/fence/
+    // flush)阻塞等待; ③DX11渲染不受GL锁影响。
+    // 方案: stage1 applySettings后 warmupComputeAsync() 提交 defrag+phys
+    // (phys=最后一个GL调用, 之后立即return且保持ctx current不释放), 主线程
+    // 3.5s内零GL调用(stage37纯计时gate), 锁释放后收尾链(2→3→35→36)继续,
+    // 粒子开跑 — 主循环全程无冻结帧; emit/compact(~0.2s)由粒子首帧付(无感)。
+    void warmupComputeAsync();
+
+    // === #1778 Z6b: 分段warmup(出鱼优先) — warmup全量2.4s中phys首dispatch
+    // specialization独占~2.2s; 拆开让emit/compact先热(~0.25s)即产首帧,
+    // 鱼群随出图立显(静止), phys账随后付完才开始游动 ===
+    void warmupComputePrePhys();   // stage=1: 基线+defrag+emit+compact (跳phys)
+    void warmupComputePhysOnly();  // stage=2: 仅phys段(dispatch+glFinish ~2.2s)
+
+    // Z6b: 置true后update()跳过phys dispatch(绑定/uniform照常, 仅跳dispatch+
+    // barrier) — 配合首帧先出; physDeferred期间粒子保持emit出生位置静止
+    void setPhysDeferred(bool v) { physDeferred_ = v; }
+    bool physDeferred() const { return physDeferred_; }
+
+private:
+    // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
+    // sync=true: defrag+phys提交后立即return — 见上方Z3注释)
+    // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — #1778 Z6b
+    void warmupComputeImpl(bool asyncMode, int stage = 0);
+    bool physDeferred_ = false;   // #1778 Z6b: update()跳过phys dispatch(首帧先出)
+
+public:
+
     // R3d(#8090): compact分类计数异步消费 — 帧首(update提交前)调用。
     // fence非阻塞探测上一拍GPU copy, 完成才回读刷新last*Alive_; 否则零阻塞沿用旧值。
     bool tryConsumeCompactCounters();

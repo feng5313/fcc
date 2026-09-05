@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <atomic>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <windowsx.h>
@@ -316,6 +317,20 @@ static HRGN s_interactiveRgn = nullptr;  // 精确交互区域（不含阴影）
 static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
 
+// #1778-R3: 粒子warmup gate期间置true — SetWindowRgn的DWM合成会同步等GPU,
+// phys绑定工作(~2s)占用GPU时首次调用实测阻塞1.9s; gate解除后置false,
+// 区域变化帧自然补设(见updateWindowHitRegion尾部)
+// #1778-R6b(Z6b): v5前此gate为死代码(无调用者)=1.7s hit段卡死仍在; 改atomic
+// (Z6a收尾job在worker线程开关)并由调用方配合invalidateHitRegionCache强制补设
+static std::atomic<bool> s_hitRgnDeferred{false};
+void setHitRgnDeferred(bool deferred) { s_hitRgnDeferred.store(deferred); }
+
+// #1778 Z6b: 使EqualRgn缓存失效 — gate期间跳过的SetWindowRgn在gate解除后
+// 若区域恰不再变化将被永久漏设(区域陈旧=鼠标穿透错位), 强制下一帧补设一次
+void invalidateHitRegionCache() {
+    if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
+}
+
 void setResidentMode(bool enabled) {
     if (!g_hwnd) return;
     if (enabled) {
@@ -576,7 +591,16 @@ void updateWindowHitRegion() {
         if (s_lastSetRgn) DeleteObject(s_lastSetRgn);
         s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
         CombineRgn(s_lastSetRgn, targetRgn, nullptr, RGN_COPY);
-        SetWindowRgn(g_hwnd, targetRgn, FALSE);
+        // #1778-R3: 粒子warmup锁期间延迟SetWindowRgn — phys dispatch提交后
+        // 驱动锁ctx做~2s绑定工作, SetWindowRgn的DWM合成同步等GPU → 首次调用
+        // 实测阻塞1.9s(帧时序hit段); gate期间跳过, s_lastSetRgn保持旧值,
+        // gate解除后首个变化帧自然补设(区域计算照常, 鼠标穿透判定用s_interactiveRgn不受影响)
+        if (!s_hitRgnDeferred) {
+            SetWindowRgn(g_hwnd, targetRgn, FALSE);
+        } else {
+            DeleteObject(targetRgn);
+            dbgPrint("[fcc] updateWindowHitRegion: SetWindowRgn延迟(粒子warmup锁期间)\n");
+        }
     }
 }
 

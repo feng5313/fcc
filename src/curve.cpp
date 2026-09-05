@@ -62,6 +62,7 @@ namespace fs = std::filesystem;
 // ============================================================================
 
 OverlayState g_overlay;
+std::recursive_mutex g_imgPartMtx;   // #1778-R6(Z6a): imageParticles读写互斥
 
 bool hasWaterSurfaceCurves() {
   const auto& curves = g_overlay.currentCurves();
@@ -77,6 +78,8 @@ bool hasWaterRippleEffect() {
   if (hasWaterSurfaceCurves())
     return true;
   // 婵€娲荤殑姘存尝绮掑瓙slot (Ripple/Splash; Splash鍔犺浇鏃堕噸鏄犲皠涓篟ipple)
+  // #1778-R6(Z6a): imageParticles读需互斥(worker ensureWater可写)
+  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &imgParticles = g_overlay.imageParticles;
   auto it = imgParticles.find(g_overlay.currentImage);
   if (it != imgParticles.end())
@@ -92,7 +95,8 @@ bool hasWaterRippleEffect() {
 }
 
 bool hasActiveParticleEffect() {
-  // 褰撳墠鍥剧墖浠讳竴绮掑瓙slot澶勪簬婵€娲荤姸鎬?(浠绘剰绫诲瀷, 鍚按娉ipple/Splash)
+  // #1778-R6(Z6a): imageParticles读需互斥
+  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &imgParticles = g_overlay.imageParticles;
   auto it = imgParticles.find(g_overlay.currentImage);
   if (it == imgParticles.end())
@@ -1427,8 +1431,10 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     } else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
       vec.push_back(parseParticleSettingsFromJson(imgObj["particle"]));
     }
-    if (!vec.empty())
+    if (!vec.empty()) {
+      std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
       imageParticles[fullImgPath] = std::move(vec);
+    }
   }
 }
 
@@ -1989,10 +1995,13 @@ void OverlayState::load(const std::string &imagePath) {
           if (loadedPhysics.active || loadedPhysics.airwaveActive)
             imagePhysics[imagePath] = loadedPhysics;
           // 绮掑瓙璁剧疆: particles鏁扮粍浼樺厛, 鍏舵鍗昿article瀵硅薄(鍚戝悗鍏煎)
-          if (!loadedParticlesList.empty())
-            imageParticles[imagePath] = std::move(loadedParticlesList);
-          else if (loadedParticle.preset >= 0)
-            imageParticles[imagePath] = {loadedParticle};
+          {
+            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+            if (!loadedParticlesList.empty())
+              imageParticles[imagePath] = std::move(loadedParticlesList);
+            else if (loadedParticle.preset >= 0)
+              imageParticles[imagePath] = {loadedParticle};
+          }
           return;
         }
       }
@@ -2088,10 +2097,13 @@ void OverlayState::load(const std::string &imagePath) {
             if (loadedPhysics.active || loadedPhysics.airwaveActive)
               imagePhysics[imagePath] = loadedPhysics;
             // 绮掑瓙璁剧疆: 鍏冩暟鎹腑鐨刾articles鏁扮粍浼樺厛, 鍏舵鍗昿article瀵硅薄
-            if (!loadedParticlesList.empty())
-              imageParticles[imagePath] = std::move(loadedParticlesList);
-            else if (loadedParticle.preset >= 0)
-              imageParticles[imagePath] = {loadedParticle};
+            {
+              std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+              if (!loadedParticlesList.empty())
+                imageParticles[imagePath] = std::move(loadedParticlesList);
+              else if (loadedParticle.preset >= 0)
+                imageParticles[imagePath] = {loadedParticle};
+            }
             loadUndoRedoFromJson(imagePath);
             // 鎷嗗垎鏂囦欢涓殑particles璁剧疆浼樺厛(鐢ㄦ埛鏈€鏂扮紪杈?
             {
@@ -2102,11 +2114,14 @@ void OverlayState::load(const std::string &imagePath) {
                   std::vector<particles::ParticleSettings> vec;
                   for (const auto &pj : imgObj["particles"])
                     if (pj.is_object()) vec.push_back(parseParticleSettingsFromJson(pj));
-                  if (!vec.empty())
+                  if (!vec.empty()) {
+                    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
                     imageParticles[imagePath] = std::move(vec);
+                  }
                 }
-                // 鏃ф牸寮? "particle"鍗曞璞?(鍚戝悗鍏煎)
+                // 鏃ф牸寮? "particle"鍗曞璞?(鍚戝悗鍏煎)
                 else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
+                  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
                   imageParticles[imagePath] = {parseParticleSettingsFromJson(imgObj["particle"])};
                 }
               }

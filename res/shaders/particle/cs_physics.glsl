@@ -2053,30 +2053,109 @@ void main(){
                 float fwdProjF = dot(vel, cruiseDir3F);
                 if(fwdProjF < minFwdF) vel += cruiseDir3F * (minFwdF - fwdProjF);
             }
-            // 出屏wrap:
-            // #1778(风主#8346需求3): 水域限定时(inWaterF) — 恒向循环完全发生在
-            // 水面mask内, 全程waterMaskAt实测命中门控(无盲跳=无失控可能):
-            //   前方(行进向)有水 → 传送到最近入水点, 自然继续穿越;
-            //   前方无水(=水域下游端) → 回传到上游方向最远水内点(z同回卷),
-            //   从上游重启穿越 = 观感为鱼群持续沿单一方向流过水面;
-            //   双向都miss → 留原地(软推接管)。
-            // 旧版"大跳838px+48步盲走"在图外(waterMaskAt恒0=岸)跑满步数,
-            // 位置单调漂出10万px实测失控 — 根治。
-            if(inWaterF && waterMaskAt(pos.xy) < 0.5){
-                // 48步×48px≈2300px扫描半径 (单循环双向采样, 减编译/JIT负担)
-                float firstFwd = -1.0, lastBack = -1.0;
+            // 出屏wrap (#1778 风主#8346问题2根治重构):
+            //   已出水&&前方有水 → 跳入最近入水点继续穿越;
+            //   前方无水(下游死端, 含仍在水内即提前判定) → 回传上游水内点
+            //   (seed随机距离+侧向散布, 防全群汇聚同一直线);
+            //   双向miss且8向420px皆无水(岸深处搁浅) → 死亡回收归还配额。
+            // 三处旧症: (a)旧版等鱼被min前速推出水才wrap, 软推又把鱼按回
+            // 岸边=贴底横向原地摆动数分钟; (b)旧回传恒到"最远水内点"=全群
+            // 反复汇聚成斜直线(左下角堆积); (c)搁浅鱼永生+oob豁免+无推力
+            // =min前速持续推向岸深处漂移, 占满配额后不再生新鱼。
+            if(inWaterF){
+                bool outW3 = waterMaskAt(pos.xy) < 0.5;
+                // 前向扫描: 最近前方水点(水内正常穿越时k=1即命中, 1次采样)
+                float firstFwd = -1.0;
                 for(int kT = 1; kT <= 48; kT++){
                     float d = 48.0 * pxS * float(kT);
-                    if(firstFwd < 0.0 && waterMaskAt(pos.xy + cruiseDir3F.xy * d) > 0.5) firstFwd = d;
-                    if(waterMaskAt(pos.xy - cruiseDir3F.xy * d) > 0.5) lastBack = d;
+                    if(waterMaskAt(pos.xy + cruiseDir3F.xy * d) > 0.5){
+                        firstFwd = d;
+                        break;
+                    }
                 }
-                if(firstFwd > 0.0) pos.xy += cruiseDir3F.xy * firstFwd;
-                else if(lastBack > 0.0) pos -= cruiseDir3F * lastBack;
+                if(outW3 && firstFwd > 0.0){
+                    pos.xy += cruiseDir3F.xy * firstFwd;   // 跳入最近入水点
+                } else if(firstFwd > 0.0){
+                    // 水内+前方有水: 正常穿越, 无需wrap
+                } else {
+                    // 前方无水(死端/已出水): 反向扫描上游水内最远点
+                    float lastBack = -1.0;
+                    for(int kB = 1; kB <= 48; kB++){
+                        float dB = 48.0 * pxS * float(kB);
+                        if(waterMaskAt(pos.xy - cruiseDir3F.xy * dB) > 0.5) lastBack = dB;
+                    }
+                    if(lastBack > 0.0){
+                        // 首选: 全水域哈希随机点再入(6试, 同cs_emit出生采样语义)
+                        // — 实测-cruise直线回传在斜水道几何下净棘轮: 鱼沿斜臂
+                        // 下行至角落→回传沿臂返回=每循环横移, 质心120s左漂
+                        // 400px收敛左下角(FISHDRIFT两轮实证); 全域均匀再入根治
+                        // 收敛且各水域持续有鱼=单向流观感保持
+                        bool tpOk = false;
+                        for(int kR = 0; kR < 6 && !tpOk; kR++){
+                            float h1 = fract(sin(seed * (127.1 + float(kR) * 11.7)
+                                                + floor(time * 0.37 + seed * 3.1)
+                                                  * 0.618) * 43758.5453);
+                            float h2 = fract(sin(seed * (311.7 + float(kR) * 17.3)
+                                                + floor(time * 0.37 + seed * 3.1)
+                                                  * 0.317) * 43758.5453);
+                            vec2 pTry = vec2((h1 - 0.5) * uWaterMaskScreen.x,
+                                             (h2 - 0.5) * uWaterMaskScreen.y);
+                            if(waterMaskAt(pTry) > 0.5){
+                                pos.xy = pTry;
+                                tpOk = true;
+                            }
+                        }
+                        if(!tpOk){
+                            // 兜底: -cruise回传(seed随机距离+侧向偏移, 逐次wrap
+                            // 符号轮换防棘轮); 实测验水, 失败退保守最远点
+                            float bkR = fract(sin(seed * 91.31) * 43758.5453);
+                            float dBack = lastBack * mix(0.25, 0.95, bkR);
+                            float dUse = dBack;
+                            vec2 perpW2 = vec2(-cruiseDir3F.y, cruiseDir3F.x);
+                            float latW = (fract(sin(seed * 47.17) * 16384.0
+                                       + floor(time * 0.31 + seed * 7.7)) - 0.5) * 2.0
+                                       * max(spacing * 3.0, 60.0 * pxS);
+                            vec2 destW = pos.xy - cruiseDir3F.xy * dBack
+                                       + perpW2 * latW;
+                            if(waterMaskAt(destW) < 0.5){
+                                destW -= perpW2 * latW;
+                                if(waterMaskAt(destW) < 0.5){
+                                    destW = pos.xy - cruiseDir3F.xy * lastBack;
+                                    dUse = lastBack;
+                                }
+                            }
+                            pos.xy = destW;
+                            pos.z -= cruiseDir3F.z * dUse;
+                        }
+                    } else if(outW3){
+                        // 双向miss: 行进线2304px皆岸 — 8向420px侧探, 全无水
+                        // =彻底搁浅 → 死亡回收(life=0, 走统一回收归还配额,
+                        // cs_emit水域8次采样重生新鱼); 侧向有水=窄岸带软推接管
+                        float maxW8 = 0.0;
+                        for(int kH8 = 0; kH8 < 8; kH8++){
+                            float a8 = float(kH8) * 0.7853982;
+                            maxW8 = max(maxW8,
+                                waterMaskAt(pos.xy + vec2(cos(a8), sin(a8)) * 420.0));
+                        }
+                        if(maxW8 <= 0.0) life = 0.0;
+                    }
+                    // (水内+双向miss=孤立微水洼: 留原地, 目标/软推接管)
+                }
             } else if(!inWaterF){
                 // 无水域限定: 原对角wrap持续流 (z同回卷 — 俯视时行进含纵深
                 // 分量, 只卷xy会让z单调漂出透视带)
                 float projW3 = dot(pos, cruiseDir3F);
                 if(projW3 > halfDiag3) pos -= cruiseDir3F * (halfDiag3 * 2.0 + 40.0*pxS);
+            }
+            // z钳(#1778问题2): 回传/对角wrap的3D回卷在斜视角逐次改变z,
+            // 无界随机游走出深度带 — 每帧钳回出生带±max(|sizeDir.z|*0.2,88)
+            // (与cs_emit出生rz3同式)
+            {
+                int emIdZ3 = int(p.extra.y);
+                float rzZ3 = 88.0;
+                if(emIdZ3 >= 0 && emIdZ3 < uEmitterWindCount)
+                    rzZ3 = max(abs(emitters[emIdZ3].sizeDir.z) * 0.20, 88.0);
+                pos.z = clamp(pos.z, -rzZ3, rzZ3);
             }
         }
 

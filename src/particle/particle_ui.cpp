@@ -21,12 +21,40 @@
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
 #include <algorithm>
+#include <atomic>   // #1778-R6(Z6a): owner线程路由
 #include <chrono> // #1699R3c benchmarkScenarioMs 墙钟计时
+
+// ==== #1778-R6(Z6a): 粒子owner线程路由实现 ====
+namespace particles {
+using ::g_imgPartMtx;   // #1778-R6(Z6a): 引入全局imageParticles互斥到本命名空间
+static std::function<void(std::function<void()>)> s_ownerRoute;
+static std::atomic<bool> s_ownerTidSet{false};
+static std::atomic<std::thread::id> s_ownerTid{};
+void setParticleOwnerRoute(std::function<void(std::function<void()>)> route) {
+  s_ownerRoute = std::move(route);
+}
+void enterParticleOwnerThread() {
+  s_ownerTid.store(std::this_thread::get_id());
+  s_ownerTidSet.store(true);
+}
+bool onParticleOwnerThread() {
+  return !s_ownerTidSet.load() ||
+         std::this_thread::get_id() == s_ownerTid.load();
+}
+bool particleRouteActive() { return s_ownerRoute != nullptr; }
+void particleRunOnOwner(std::function<void()> f) {
+  if (s_ownerRoute && !onParticleOwnerThread())
+    s_ownerRoute(std::move(f));
+  else
+    f();
+}
+} // namespace particles
 
 // stbi_write_png for billboard test
 #define STB_IMAGE_WRITE_IMPLEMENTATION_ALREADY
 extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
 #include <mutex>
+#include <thread>   // #1778-R6(Z6a): std::thread::id
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 
@@ -230,6 +258,9 @@ void ParticleUI::shutdown() {
 }
 
 void ParticleUI::clearEmitters() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { clearEmitters(); });
   if (g_particleSystem) {
     for (int id : emitterIds_)
       g_particleSystem->removeEmitter(id);
@@ -239,6 +270,9 @@ void ParticleUI::clearEmitters() {
 }
 
 void ParticleUI::clearAllSlotEmitters() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { clearAllSlotEmitters(); });
   if (g_particleSystem) {
     // 清除emitterIds_中的emitter (当前slot)
     for (int id : emitterIds_)
@@ -257,11 +291,17 @@ void ParticleUI::clearAllSlotEmitters() {
 }
 
 void ParticleUI::syncCurrentSlotEmitters() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { syncCurrentSlotEmitters(); });
   if (currentSlot_ >= 0 && currentSlot_ < (int)slotEmitterGroups_.size())
     slotEmitterGroups_[currentSlot_] = emitterIds_;
 }
 
 void ParticleUI::rebuildCurrentSlotEmitter() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { rebuildCurrentSlotEmitter(); });
   // 仅重建当前slot的emitter, 不影响其他slot的emitter
   if (!g_particleSystem)
     return;
@@ -294,15 +334,21 @@ void ParticleUI::rebuildCurrentSlotEmitter() {
 }
 
 void ParticleUI::rebuildAllEmitters() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { rebuildAllEmitters(); });
   // 重建所有slot的emitter (图片尺寸/位置/缩放变化时调用)
   // 关键: 必须用当前媒体的完整slot列表,
   // 不能只用lastAppliedSettings_或只重建currentSlot_ 否则缩放/FBO尺寸变化时,
   // 第2个及之后的slot发射器停在旧世界坐标, 粒子一出生就被边界回收 →
   // "莫名停止发射"
+  // #1778-R6(Z6a): 本函数读imageParticles且可跑在粒子GL线程
+  // (updateAndRender路径) → 与主线程load/面板写互斥
   if (!g_particleSystem)
     return;
 
   extern OverlayState g_overlay;
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
   if (it != g_overlay.imageParticles.end() && !it->second.empty()) {
     auto &vec = it->second;
@@ -371,6 +417,9 @@ void ParticleUI::setupEnvironment() {
 }
 
 void ParticleUI::applyPreset() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { applyPreset(); });
   clearEmitters();
   if (!g_particleSystem)
     return;
@@ -389,6 +438,9 @@ void ParticleUI::applyPreset() {
 }
 
 void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, ids] { applyCustomParamsToEmitters(ids); });
   if (!g_particleSystem || ids.empty())
     return;
   // 自定义参数永远应用 (不再有useCustomParams开关)
@@ -472,6 +524,9 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
 }
 
 void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, typeIdx, force] { applyTypeDefaults(typeIdx, force); });
   if (typeIdx == (int)ParticleType::Splash)
     typeIdx = (int)ParticleType::Ripple;
 
@@ -764,6 +819,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
 
 // 各向异性/法线贴图默认值恢复 (切换模型分类和恢复默认按钮共用)
 void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, typeIdx, texIdx] { applyAnisoDefaults(typeIdx, texIdx); });
   ParticleType fpt = (ParticleType)typeIdx;
   // 昆虫指定变体: 从INI读取
   if (fpt == ParticleType::Insect && texIdx > 0) {
@@ -806,6 +864,9 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
 // 与 renderUI() 中 typeNames[i] 按钮点击逻辑完全一致
 // ============================================================================
 void ParticleUI::simulateCustomButtonClick(int typeIdx) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, typeIdx] { simulateCustomButtonClick(typeIdx); });
   applyTypeDefaults(typeIdx);
 }
 
@@ -871,6 +932,9 @@ void ParticleUI::setupAutoTestInsect(int isv) {
 namespace particles {
 
 void ParticleUI::setPreset(int presetId) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, presetId] { setPreset(presetId); });
   currentPreset_ = presetId;
   pendingKillAll_ = true; // 先清除所有旧粒子，再重新发射
   // 自定义预设: 用户主动选择时，恢复预设保存的参数到面板
@@ -961,6 +1025,8 @@ bool ParticleUI::isEmitIconVisible() const {
 // slot==-1(当前编辑slot)读面板实时成员 (可能尚未写回)
 // g_overlay 已由 curve.h 全局声明 (extern), 此处直接使用
 static bool slotEmitPos(int slot, const ParticleSettings *&out) {
+  // #1778-R6(Z6a): 可从粒子GL线程(updateAndRender图标定位)读取 → 互斥
+  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
   if (it == vec.end() || slot < 0 || slot >= (int)it->second.size())
@@ -977,7 +1043,8 @@ float ParticleUI::maxFixedEmitRadiusPx() const {
   // 当前编辑slot的面板实时值
   if (emitPositionMode_ == 4)
     best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
-  // 其他slot的持久化值
+  // 其他slot的持久化值 (#1778-R6: 可从粒子GL线程调用 → 互斥)
+  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
   if (it != vec.end()) {
@@ -1071,6 +1138,8 @@ void ParticleUI::emitIconBeginDrag(int slot) {
     return;
   // #7949: 点击/拖动非当前slot的图标 → 自动切换到对应slot (与combo切换同路径)
   if (slot != currentSlot_) {
+    extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
     auto &vec = g_overlay.imageParticles[g_overlay.currentImage];
     if (slot < (int)vec.size() && currentSlot_ >= 0 &&
         currentSlot_ < (int)vec.size()) {
@@ -1566,6 +1635,8 @@ void ParticleUI::renderUI() {
   // 粒子面板是编辑工具: 切换/新增/删除只改变面板编辑目标, 不影响其他slot的显示
   {
     extern OverlayState g_overlay;
+    extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles
+    std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
     auto &vec = g_overlay.imageParticles[g_overlay.currentImage];
     int slotCount = (int)vec.size();
     if (currentSlot_ >= slotCount)
@@ -2974,6 +3045,8 @@ void ParticleUI::renderUI() {
   // (无需手动绑定按钮 — 设置随媒体自动加载/保存)
   {
     extern OverlayState g_overlay;
+    extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles
+    std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
     const std::string &curPath = g_overlay.currentImage;
     if (!curPath.empty()) {
       auto newSettings = getSettings();
@@ -3726,6 +3799,8 @@ void ParticleUI::syncAllEmitterTransforms() {
     return;
   // 只刷新 scope 供 applyEmitterPose 使用。禁止调用 setupEnvironment():
   // 它会重写 windBase, 抹掉 updateAndRender 叠加的微风/声浪 (根因自 966d15a)。
+  // #1778-R6(Z6a): 读imageParticles且跑在粒子GL线程(updateAndRender) → 互斥
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   scopeW_ = (float)screenW_;
   scopeH_ = (float)screenH_;
   scopeOffX_ = 0.0f;
@@ -4106,6 +4181,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
 }
 
 void ParticleUI::applySettings(const ParticleSettings &s) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, s] { applySettings(s); });
   setMembersFromSettings(s);
   if (s.preset >= (int)PresetEffect::CustomPresetBase) {
     // 自定义预设: 使用实际保存的设置(非模板), 用户可能已修改过参数
@@ -4132,6 +4210,9 @@ void ParticleUI::applySettings(const ParticleSettings &s) {
 }
 
 void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, list] { applySettingsList(list); });
   if (list.empty()) {
     clearAllSlotEmitters();
     lastAppliedSettings_.clear();
@@ -4189,6 +4270,9 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
 }
 
 void ParticleUI::ensureWaterRippleParticle() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { ensureWaterRippleParticle(); });
   if (!g_particleSystem)
     return;
 
@@ -4202,6 +4286,8 @@ void ParticleUI::ensureWaterRippleParticle() {
   }
 
   extern OverlayState g_overlay;
+  extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles(可跑GL线程)
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   const std::string &path = g_overlay.currentImage;
   if (path.empty())
     return;
@@ -4278,6 +4364,9 @@ void ParticleUI::ensureWaterRippleParticle() {
 }
 
 void ParticleUI::clearWaterRippleParticles() {
+  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this] { clearWaterRippleParticles(); });
   if (!g_particleSystem)
     return;
 
@@ -4286,6 +4375,8 @@ void ParticleUI::clearWaterRippleParticles() {
   if (path.empty())
     return;
 
+  // #1778-R6(Z6a): 读+删imageParticles(主线程面板/曲线清除路径) → 互斥
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   auto it = g_overlay.imageParticles.find(path);
   if (it == g_overlay.imageParticles.end() || it->second.empty()) {
     // 仍清掉可能残留的水波发射器
@@ -4371,18 +4462,38 @@ void ParticleUI::setCollisionBackground(const uint8_t *data, int w, int h,
     return;
   // 直接存储原始数据(不做CPU端BGRA→RGBA转换)
   // GPU上传时使用GL_BGRA直接上传, 驱动层零成本处理格式转换
+  // #1778-R6(Z6a): 拷贝在调用线程完成(指针生命周期), pending成员的写入
+  // 归owner线程(worker渲染帧会读这些vector → 互斥; legacy直跑)
   size_t sz = (size_t)w * h * 4;
-  pendingCollisionBg_.resize(sz);
-  memcpy(pendingCollisionBg_.data(), data, sz);
-  pendingCollisionBgW_ = w;
-  pendingCollisionBgH_ = h;
-  pendingCollisionBgIsBGRA_ = bgra;
-  hasPendingCollisionBg_ = true;
+  auto buf = std::make_shared<std::vector<uint8_t>>(sz);
+  memcpy(buf->data(), data, sz);
+  particleRunOnOwner([this, buf, w, h, bgra] {
+    pendingCollisionBg_ = std::move(*buf);
+    pendingCollisionBgW_ = w;
+    pendingCollisionBgH_ = h;
+    pendingCollisionBgIsBGRA_ = bgra;
+    hasPendingCollisionBg_ = true;
+  });
+}
+
+void ParticleUI::setSceneSnap(const SceneSnap &s) {
+  std::lock_guard<std::mutex> lk(snapMtx_);
+  sceneSnap_ = s;
 }
 
 void ParticleUI::syncViewerImageToScene() {
   if (!g_particleSystem || !g_collisionSystem)
     return;
+
+  // #1778-R6(Z6a): worker模式消费主线程快照(currentSource字符串/plugins
+  // override不能跨线程直读); legacy(快照无效)直读g_viewer/plugins
+  SceneSnap snap;
+  {
+    std::lock_guard<std::mutex> lk(snapMtx_);
+    snap = sceneSnap_;
+  }
+  const std::string &curSrc = snap.valid ? snap.source : g_viewer.currentSource;
+  const bool dimsLoaded = snap.valid ? snap.dimsLoaded : g_viewer.dimsLoaded;
 
   // 验收/显式 setCollisionBackground: 保持全屏 UV
   if (hasPendingCollisionBg_) {
@@ -4393,7 +4504,7 @@ void ParticleUI::syncViewerImageToScene() {
   }
 
   // ImageArea: 用当前图的像素缓存做折射源 (切图才重传, 零每帧回读)
-  if (scope_ != Scope::ImageArea || !g_viewer.dimsLoaded) {
+  if (scope_ != Scope::ImageArea || !dimsLoaded) {
     sceneUVMode_ = 0;
     g_particleSystem->setSceneUVMode(0);
     // 无 ImageArea 原图时不清纹理; 水花仍可画, 暗部过滤仅在有图时生效
@@ -4405,11 +4516,11 @@ void ParticleUI::syncViewerImageToScene() {
 
   // 音乐封面等: display override 才是可见图; currentSource 往往是 .mp3/.flac。
   // 旧逻辑对音频路径每粒子帧 readFileBytes+stbi → part≈0.5ms, 音乐锁死 ~1kfps。
-  if (plugins().isDisplayOverridden()) {
-    int ovW = 0, ovH = 0;
-    const uint8_t *ov = plugins().displayOverridePixels(&ovW, &ovH);
-    uint64_t ver = plugins().displayOverrideVersion();
+  const bool ovActive = snap.valid ? snap.ovActive
+                                   : plugins().isDisplayOverridden();
+  if (ovActive) {
     char keyBuf[64];
+    uint64_t ver = snap.valid ? snap.ovVer : plugins().displayOverrideVersion();
     snprintf(keyBuf, sizeof(keyBuf), "display_override:%llu",
              (unsigned long long)ver);
     const std::string ovrKey(keyBuf);
@@ -4420,6 +4531,17 @@ void ParticleUI::syncViewerImageToScene() {
             g_collisionSystem->getCollisionTexture());
       g_particleSystem->setHasSceneBg(true);
       return;
+    }
+    const uint8_t *ov = nullptr;
+    int ovW = 0, ovH = 0;
+    if (snap.valid) {
+      if (snap.ovPx && snap.ovW > 0 && snap.ovH > 0) {
+        ov = snap.ovPx->data();
+        ovW = snap.ovW;
+        ovH = snap.ovH;
+      }
+    } else {
+      ov = plugins().displayOverridePixels(&ovW, &ovH);
     }
     if (ov && ovW > 0 && ovH > 0) {
       g_collisionSystem->uploadBackground(ov, ovW, ovH, false);
@@ -4433,13 +4555,13 @@ void ParticleUI::syncViewerImageToScene() {
     }
   }
 
-  if (g_viewer.currentSource.empty()) {
+  if (curSrc.empty()) {
     sceneUVMode_ = 0;
     g_particleSystem->setSceneUVMode(0);
     return;
   }
 
-  if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 1) {
+  if (sceneImageSource_ == curSrc && sceneUVMode_ == 1) {
     g_particleSystem->setSceneUVMode(1);
     if (g_collisionSystem && g_collisionSystem->isReady())
       g_particleSystem->setCollisionTexture(
@@ -4448,7 +4570,7 @@ void ParticleUI::syncViewerImageToScene() {
     return;
   }
   // 解码失败也记住 source, 避免每粒子帧对非图片文件反复整文件读入
-  if (sceneImageSource_ == g_viewer.currentSource && sceneUVMode_ == 0) {
+  if (sceneImageSource_ == curSrc && sceneUVMode_ == 0) {
     g_particleSystem->setSceneUVMode(0);
     g_particleSystem->setHasSceneBg(false);
     return;
@@ -4459,21 +4581,21 @@ void ParticleUI::syncViewerImageToScene() {
   PixelData pd;
   {
     std::lock_guard<std::mutex> lk(g_pixelMutex);
-    auto it = g_pixelCache.find(g_viewer.currentSource);
+    auto it = g_pixelCache.find(curSrc);
     if (it != g_pixelCache.end() && it->second.pixels && it->second.w > 0 &&
         it->second.h > 0)
       pd = it->second;
   }
   // 像素缓存未命中时现场解码 — 否则 uHasScene=0, 暗部过滤永远无效
   if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-    pd = decodeFileDownsampled(g_viewer.currentSource, g_maxTextureSize);
+    pd = decodeFileDownsampled(curSrc, g_maxTextureSize);
     if (pd.pixels && pd.w > 0 && pd.h > 0) {
       std::lock_guard<std::mutex> lk(g_pixelMutex);
-      g_pixelCache[g_viewer.currentSource] = pd;
+      g_pixelCache[curSrc] = pd;
     }
   }
   if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-    sceneImageSource_ = g_viewer.currentSource;
+    sceneImageSource_ = curSrc;
     sceneUVMode_ = 0;
     g_particleSystem->setSceneUVMode(0);
     g_particleSystem->setHasSceneBg(false);
@@ -4503,7 +4625,7 @@ void ParticleUI::syncViewerImageToScene() {
       g_particleSystem->setEnvAmbient(avgR, avgG, avgB);
     }
   }
-  sceneImageSource_ = g_viewer.currentSource;
+  sceneImageSource_ = curSrc;
   sceneUVMode_ = 1;
   g_particleSystem->setSceneUVMode(1);
   g_particleSystem->setHasSceneBg(true);

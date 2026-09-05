@@ -9,11 +9,26 @@
 #include "particle_system.h"
 #include "particle_textures.h"
 #include <cstdint>
+#include <functional>   // #1778-R6(Z6a): owner线程路由
 #include <map>
+#include <memory>       // #1778-R6(Z6a): SceneSnap shared_ptr
+#include <mutex>        // #1778-R6(Z6a): snapMtx_
 #include <string>
 #include <vector>
 
 namespace particles {
+
+// ==== #1778-R6(Z6a): 粒子owner线程路由 ====
+// 驱动specialization账是per-thread的(#1778 Z5实证), 粒子GL全部搬专用线程
+// 后, 主线程对粒子系统的GL/重活调用必须路由到owner线程执行。
+// 主线程在粒子方法入口处调用particleRunOnOwner自动投递; owner线程内部
+// 调用直跑不回流。
+void setParticleOwnerRoute(std::function<void(std::function<void()>)> route);
+void enterParticleOwnerThread();   // owner(GL)线程启动时调用一次
+bool onParticleOwnerThread();      // 当前是否owner线程(未设置=true, legacy直跑)
+bool particleRouteActive();        // 是否已启用路由(worker模式)
+void particleRunOnOwner(std::function<void()> f);   // owner直跑/否则投递
+
 
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {
@@ -242,6 +257,21 @@ public:
   bool needsSceneCapture() const { return false; }
   // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
   void syncViewerImageToScene();
+
+  // ==== #1778-R6(Z6a): 场景同步快照 ====
+  // 粒子GL专用线程模式下, g_viewer.currentSource(字符串)/plugins display
+  // override 不能跨线程直读 → 主线程投帧前快照, syncViewerImageToScene消费。
+  // (g_pixelCache自带g_pixelMutex可跨线程; 标量字段x64对齐读良性)
+  struct SceneSnap {
+    bool valid = false;
+    std::string source;      // g_viewer.currentSource快照
+    bool dimsLoaded = false; // g_viewer.dimsLoaded快照
+    bool ovActive = false;   // plugins().isDisplayOverridden()
+    uint64_t ovVer = 0;      // plugins().displayOverrideVersion()
+    std::shared_ptr<std::vector<uint8_t>> ovPx;  // override像素拷贝(ver变化时)
+    int ovW = 0, ovH = 0;
+  };
+  void setSceneSnap(const SceneSnap &s);   // 主线程: 每次投帧前(锁内拷贝)
 
   // UI可见性
   void toggleUI() { showUI_ = !showUI_; }
@@ -652,6 +682,9 @@ private:
   // 折射: 当前已上传到 GL 的图片源 (切图时重传)
   std::string sceneImageSource_;
   int sceneUVMode_ = 0; // 0=验收棋盘全屏UV, 1=图片UV
+  // #1778-R6(Z6a): 场景同步快照(主线程写/owner读, snapMtx_保护)
+  SceneSnap sceneSnap_;
+  std::mutex snapMtx_;
 };
 
 // 全局演示实例

@@ -71,6 +71,12 @@ void setResidentMode(bool enabled);
 /// 更新窗口交互区域 + 动态WS_EX_TRANSPARENT鼠标穿透
 void updateWindowHitRegion();
 
+/// #1778-R3: 粒子warmup gate期间延迟SetWindowRgn(DWM合成同步等GPU会阻塞~2s)
+void setHitRgnDeferred(bool deferred);
+
+/// #1778 Z6b: gate解除后强制下一帧补设SetWindowRgn(清EqualRgn缓存防漏设)
+void invalidateHitRegionCache();
+
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
