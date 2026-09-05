@@ -188,6 +188,11 @@ public:
   void applySettingsList(const std::vector<ParticleSettings> &list);
   // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
   void clearPendingKillAll() { pendingKillAll_ = false; }
+  // #1778 Z6c-v2: 首帧CPU鱼群爆发 — part1置数, updateAndRender在
+  // syncAllEmitterTransforms(发射器按当前scope/RT重摆)之后、update(dt)之前
+  // 一次性消费(置0); 调用ParticleSystem::cpuBurstEmitFish(emit CS JIT移出
+  // 出鱼关键路径, 哑帧只付defrag+render JIT)
+  void setFishBurstPending(int n) { fishBurstPending_ = n; }
   // #7822: 请求清空全部粒子(下一帧GL context内执行; 特效级别切"无"等)
   void requestKillAll() { pendingKillAll_ = true; }
   // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
@@ -586,6 +591,7 @@ private:
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles
+  int fishBurstPending_ = 0;    // #1778 Z6c-v2: 首帧CPU鱼群爆发(一次性, 消费后置0)
   Scope lastScope_ =
       Scope::ImageArea; // scope 变化检测基线 (applySettingsList/init 同步)
 

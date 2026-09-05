@@ -512,14 +512,26 @@ bool ParticleSystem::init(int maxParticles) {
     gpu_ = new GPUResources();
     gpu_->maxParticles = maxParticles;
 
-    // ---- 鍒涘缓绮掑瓙SSBO ----
+    // ---- 创建粒子SSBO ----
     glGenBuffers(1, &gpu_->particleSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
-    // 鍒濆鍖栨墍鏈夌矑瀛愪负"姝讳骸"鐘舵€?(life=0)
-    std::vector<uint8_t> zeroData((size_t)maxParticles * PARTICLE_SIZE, 0);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, zeroData.size(), zeroData.data(), GL_DYNAMIC_COPY);
+    // 初始化所有粒子为"死亡"状态(life=0)
+    // #1778 Z6c-v2: GPU端清零(96MB CPU memset+上传约50ms在启动关键路径,
+    // 拖慢worker GL就绪; GL_R32UI清零值=0对任意字节布局等价全零)
+    glBufferData(GL_SHADER_STORAGE_BUFFER,
+                 (GLsizeiptr)maxParticles * PARTICLE_SIZE, nullptr,
+                 GL_DYNAMIC_COPY);
+    if (myClearBufferSubData) {
+        static const uint32_t zero = 0;
+        myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0,
+                             (GLsizeiptr)maxParticles * PARTICLE_SIZE,
+                             GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    } else {
+        // 回退路径 (GL<4.3 或函数指针缺失)
+        std::vector<uint8_t> zeroData((size_t)maxParticles * PARTICLE_SIZE, 0);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
     // ---- 鍒涘缓绌洪棽鍒楄〃SSBO ----
     glGenBuffers(1, &gpu_->freeListSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
@@ -559,10 +571,10 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 224, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // ---- 缂栬瘧Compute Shaders (璧?GL program binary cache) ----
-    gpu_->physicsProgram = glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
-    if (!gpu_->physicsProgram) { shutdown(); return false; }
-
+    // ---- 编译Compute Shaders (走GL program binary cache) ----
+    // #1778 Z6c-v2: physics(485KB bin解析~35ms)懒加载 — physDeferred窗口内
+    // update()的glUseProgram(0)/uniform查询均为no-op, 真正加载推迟到
+    // warmupComputeImpl(stage=2, part2 phys JIT前) — 不占启动关键路径
     gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
     if (!gpu_->emitProgram) { shutdown(); return false; }
 
@@ -620,11 +632,13 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAliveRead), initAliveRead, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // ---- 缂栬瘧娓叉煋鐫€鑹插櫒 ----
-    gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
-    if (!gpu_->renderProgram) { shutdown(); return false; }
+    // ---- 渲染着色器 ----
+    // #1778 Z6c-v2: renderProgram(279KB bin)懒加载 — billboard pass仅
+    // bb类型场景使用(鱼/水波走mesh pass); ensure在render()/renderOnly()用点
+    // (needBillboard时), 不占启动关键路径
+    // gpu_->renderProgram = glShaderCache::buildProgramVSFS(...) — 懒加载
 
-    // ---- 鍒涘缓绌篤AO ----
+    // ---- 创建空VAO ----
     myGenVertexArrays(1, &gpu_->dummyVAO);
 
     gpu_->initialized = true;
@@ -1692,7 +1706,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     }
 
     // ---- Pass 2: 粒子发射 ----
-    if (totalEmit > 0) {
+    // #1778 Z6c-v2: emitDeferred — 首帧哑帧跳过emit dispatch(emit CS JIT ~150ms
+    // 移出出鱼关键路径), 鱼群由cpuBurstEmitFish在updateAndRender内CPU直写SSBO
+    if (totalEmit > 0 && !emitDeferred_) {
         glUseProgram(gpu_->emitProgram);
 
         GLuint emitBlockIdx = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
@@ -1906,6 +1922,14 @@ void ParticleSystem::warmupComputePhysOnly() { warmupComputeImpl(false, 2); }
 
 void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
     if (!initialized_ || !gpu_) return;
+    // Z6c-v2: physics程序懒加载(485KB bin解析不在启动关键路径;
+    // 仅phys JIT前需要 — stage=2=physOnly / stage=0=全量同步warmup)
+    if (stage != 1 && !gpu_->physicsProgram) {
+        gpu_->physicsProgram =
+            glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
+        dbgPrint("[particles] physics程序懒加载: prog=%d\n",
+                 (int)gpu_->physicsProgram);
+    }
     // #1778: warmup分段计时 — 定位驱动lazy成本的实际收取点
     auto wuClock0 = std::chrono::steady_clock::now();
     auto wuSeg = [wuClock0](double& s, double& prev) {
@@ -2919,6 +2943,9 @@ void ParticleSystem::rippleQueueDrop(float iu0, float iv0, float iu1, float iv1,
 //   - 消费DX转发落点队列 → 多点drop (线段插值, 连续线状) + 每帧 updateSim×1
 //   - testOn (testFlags 0x100 / testMode): 验收注入固定3 drops+12 update
 void ParticleSystem::rippleStepSim(bool testMode) {
+    // #1778 Z6c-v2: 首帧跳过水面sim初始化(3程序编译+FBO ~50ms移出关键路径) —
+    // part2的ensureRippleSim再启; queryRippleActive也免(避免早探)
+    if (rippleSimDeferred_) return;
     const bool testOn = testMode || (testFlags_ & 0x100) != 0;
     const bool active = testOn || queryRippleActive();
     if (!active) {
@@ -3007,7 +3034,7 @@ void ParticleSystem::rippleStepSim(bool testMode) {
 }
 
 void ParticleSystem::drawFullscreenRipples(bool testMode) {
-    ensureRippleSim();
+    if (!rippleSimDeferred_) ensureRippleSim(); // #1778 Z6c-v2: 首帧延后(同rippleStepSim)
     if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
 
 // 无场景图: 绝不用(避免黑不透明盖住萤火虫/布料/其它粒子)
@@ -3105,6 +3132,16 @@ bool ParticleSystem::tryConsumeCompactCounters() {
 
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
+    // #1778 Z6c-v2诊断: render()首3帧分段(head/sorts/mesh/bb) — 定位render JIT 310ms构成
+    static int s_rN2 = 0;
+    static double s_rT2[6] = {0, 0, 0, 0, 0, 0};
+    int rIdx = ++s_rN2;
+    auto rMark2 = [&](int k) {
+        s_rT2[k] = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                       .count();
+    };
+    rMark2(0);
 
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -3178,6 +3215,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         //   键=-z升序=z降序=远(z大)先画, over混合正确。
         //   排序范围=nextPow2(max(lastMeshAlive_, 本帧实例数上限…))覆盖VS读取
         //   的全部槽位 [0, lastMeshAlive_), 哨兵槽VS端过滤。
+        rMark2(4);   // head+compact+回读完成
         if (gpu_->sortProgram && gpu_->fillSentinelProgram && lastMeshAlive_ > 1) {
             int nReal = lastMeshAlive_;
             int padded = 1;
@@ -3259,6 +3297,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             glUseProgram(0);
         }
+        rMark2(1);   // sorts完成(fillSentinel+meshsort+bbsort)
     }
     // VS读取分类索引: mesh pass=6, billboard pass=8
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
@@ -3560,6 +3599,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
     }
+    rMark2(2);   // mesh pass完成(含t15体积raymarch)
 
     // ===== Pass 2: Billboard (Spark/Lightning/Fire/Firework; #1679飞鸟/#1699鱼群已移mesh pass) =====
     const uint32_t bbMask = (1u << 4) | (1u << 9) | (1u << 10) | (1u << 13);
@@ -3571,6 +3611,10 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
     // 纯陨石场景drawTypeMask只有bit8, 不开bb pass → 拖尾/爆炸火星永不渲染!
     const bool needBoltFx = (drawTypeMask_ & (1u << 8)) != 0;
     const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0 || needBoltFx;
+    // Z6c-v2: renderProgram懒加载(首用即载, 非启动关键路径)
+    if (needBillboard && !gpu_->renderProgram)
+        gpu_->renderProgram = glShaderCache::buildProgramVSFS(
+            "particle_render", kVS_Particle(), kFS_Particle());
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
         loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
@@ -3657,6 +3701,12 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
     glDisable(GL_BLEND);
     glUseProgram(0);
+    rMark2(3);   // bb pass完成
+    if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0)
+        dbgPrint("[rndr#%d] head=%.1f sorts=%.1f mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d)\n",
+                 rIdx, s_rT2[4] - s_rT2[0], s_rT2[1] - s_rT2[4],
+                 s_rT2[2] - s_rT2[1], s_rT2[3] - s_rT2[2],
+                 s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_);
 
 }
 
@@ -3783,6 +3833,350 @@ particle[20] = 1.0f;       // extra.x = alpha (默认不透明)
     // 鍐欏叆绮掑瓙0
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, PARTICLE_SIZE, particle);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+// ============================================================================
+// #1778 Z6c-v2: CPU端鱼群爆发注入 — 精确复刻cs_emit type6路径
+// (res/shaders/particle/cs_emit.glsl), 把emit CS JIT(~150ms)移出出鱼关键路径:
+// 首帧哑帧只付defrag+render JIT, 鱼由CPU直写particleSSBO(纯SubData零JIT),
+// 与GPU发射字节级等价(同水面mask rejection采样/同初速cruiseDir3视角公式/
+// 同寿命钳制/同swimPhase均匀随机)。簿记仿cs_emit: 配额emitterAlive/freeList
+// 弹出/freeCount/aliveCount/maxLiveSlot/liveCount — 下帧defrag全量重建自愈。
+// 调用点: ParticleUI::updateAndRender内syncAllEmitterTransforms之后update(dt)
+// 之前(发射器已按当前scope/RT重摆, screenW_/H_已对齐哑帧RT)。
+// 返回: 实际注入总条数(各鱼群发射器min(count, 配额余量)之和)
+// ============================================================================
+int ParticleSystem::cpuBurstEmitFish(int count) {
+    if (!gpu_ || !initialized_ || count <= 0) return 0;
+    // 1) 找全部鱼群发射器 (Snow槽位=鱼群 #1699; 上限32与emitterSSBO/配额表一致)
+    std::vector<int> fishEm;
+    for (size_t i = 0; i < emitters_.size() && i < 32; ++i)
+        if (emitters_[i].type == ParticleType::Snow) fishEm.push_back((int)i);
+    if (fishEm.empty()) return 0;
+
+    // 2) 发射器数据上GPU (dt临时=0: emitThisFrame=0零副作用; 纯SubData零JIT;
+    //    apply后emitters_已就绪但emitterSSBO可能从未上传过)
+    float savedDt = env_.deltaTime;
+    env_.deltaTime = 0.0f;
+    uploadEmitterData();
+    env_.deltaTime = savedDt;
+
+    // 3) 读回发射器14×vec4打包数据 (与GPU cs_emit完全同源输入)
+    int emitCnt = (int)std::min<size_t>(emitters_.size(), 32);
+    std::vector<float> ed((size_t)emitCnt * 56);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
+    bool gotEm = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, ed.size() * sizeof(float),
+                           ed.data());
+        gotEm = true;
+    } else if (myMapBuffer && myUnmapBuffer) {
+        float* p = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (p) { memcpy(ed.data(), p, ed.size() * sizeof(float)); myUnmapBuffer(GL_SHADER_STORAGE_BUFFER); gotEm = true; }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!gotEm) return 0;
+
+    // 4) 读回计数器 ([0]freeCount [1]aliveCount [2..33]emitterAlive [52]maxLiveSlot [53]liveCount)
+    uint32_t cnt[56] = {};
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+    bool gotCnt = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(cnt), cnt);
+        gotCnt = true;
+    } else if (myMapBuffer && myUnmapBuffer) {
+        uint32_t* p = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (p) { memcpy(cnt, p, sizeof(cnt)); myUnmapBuffer(GL_SHADER_STORAGE_BUFFER); gotCnt = true; }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!gotCnt) return 0;
+
+    // 水面mask采样 (与cs_emit waterMaskAt同源: 粒子中心化px(y向上)→mask UV;
+    // uvLocal(ImageArea): u=fx/W, v=fy/H; 否则旋转+中心+dW/dH映射)
+    const bool wmOn = waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty();
+    auto maskIn = [&](float px, float py) -> bool {
+        if (!wmOn) return false;
+        const float fx = px + (float)screenW_ * 0.5f;
+        const float fy = (float)screenH_ * 0.5f - py;
+        float u, v;
+        if (maskUvLocal_) {
+            u = fx / (float)std::max(screenW_, 1);
+            v = fy / (float)std::max(screenH_, 1);
+        } else {
+            float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
+            float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
+            float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
+            u = lx / std::max(waterMaskDispW_, 1.0f) + 0.5f;
+            v = ly / std::max(waterMaskDispH_, 1.0f) + 0.5f;
+        }
+        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return false;
+        int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
+        int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
+        return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127;
+    };
+
+    // xorshift32 RNG (与cs_emit xs()/rnd()同族, 结果分布等价即可)
+    uint32_t rngS = (uint32_t)(env_.time * 1000.0f) ^ 0x9E3779B9u + 1u;
+    auto xs = [&]() -> uint32_t {
+        rngS ^= rngS << 13; rngS ^= rngS >> 17; rngS ^= rngS << 5;
+        return rngS;
+    };
+    auto rnd = [&]() -> float { return (float)xs() / 4294967296.0f; };
+    if (!rngS) rngS = 1u;
+
+    // 5) 逐发射器注入: 配额检查(emitterAlive[2+em]<emMax) + freeList弹栈取死槽
+    //    (弹栈序与GPU一致: freeIndices[freeCount-1]向下; 候选须<512=窗口最小值
+    //    且粒子life<=0 — 陈旧活槽跳过, 下帧defrag全量重建自愈)
+    const uint32_t spanE = 512u; // csRange恒≥512 (update L1472-1473)
+    int totalInjected = 0;
+    uint32_t maxSlotUsed = cnt[52];
+    std::vector<float> part(24);
+    std::vector<float> snap;               // 粒子快照[0,spanE)×24f (一次读回)
+    bool snapValid = false;
+    std::vector<uint32_t> outSlots;        // 待写槽(全局累积, 尾部连续段合并写)
+    std::vector<float> outParts;           // 待写粒子数据(与outSlots同序)
+    for (int em : fishEm) {
+        const float* P = ed.data() + (size_t)em * 56; // 14×vec4
+        const float* posShape  = P + 0;   // xyz=center, w=shape
+        const float* sizeDir   = P + 4;   // xyz=size, w=alpha
+        const float* velParams = P + 8;   // x=effMaxP
+        const float* typeParams= P + 12;  // x=type, y=texIdx, z=hue, w=lightness
+        const float* lifeParams= P + 16;  // x=lifeBase y=lifeVar z=sizeBase w=sizeVar
+        const float* emitParams= P + 20;  // x=emitThisFrame y=speedBase z=speedVar w=vfxF
+        const float* extraParams=P + 24;  // x=emitPositionMode y=windFactor z=锁变体 w=typeBase
+        const float* dirCone   = P + 28;  // xyz=dir, w=coneAngleRad
+        const float* viewParams= P + 52;  // x=viewAngle y=waterFish z=posY w=closeupStatic
+
+        const int emMax = (int)(velParams[0] + 0.5f);
+        uint32_t emAlive = cnt[2 + em];
+        int quotaLeft = (emMax > 0) ? (emMax - (int)emAlive) : count;
+        if (quotaLeft <= 0) continue;
+        int want = std::min(count, quotaLeft);
+
+        // ---- 批量取槽: freeList顶一批256条一次读回 + 粒子快照[0,spanE)一次
+        //      读回(48KB) — 逐槽4B读回实测12.7ms(64次驱动往返), 批量~0.2ms;
+        //      快照标记防同槽复用(freeList陈旧重复条目), 收满want即止 ----
+        int got = 0;
+        uint32_t fc = cnt[0]; // 本发射器弹栈的局部游标(读侧)
+        if (!snapValid) {
+            snap.assign((size_t)spanE * 24, 0.0f);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                               snap.size() * sizeof(float), snap.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            snapValid = true;
+        }
+        while (got < want && fc > 0 && fc <= (uint32_t)maxParticles_) {
+            // 弹栈一批freeList条目 (栈顶向下, 与GPU弹序一致)
+            int batch = (int)std::min<uint32_t>(fc, 256);
+            if (batch < 1) break;
+            uint32_t fl[256];
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                               (GLintptr)((fc - (uint32_t)batch) * sizeof(uint32_t)),
+                               (GLsizeiptr)(batch * sizeof(uint32_t)), fl);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            fc -= (uint32_t)batch;
+            for (int bi = batch - 1; bi >= 0 && got < want; bi--) {
+                uint32_t cand = fl[bi];
+                if (cand >= spanE || cand >= (uint32_t)maxParticles_) continue;
+                if (snap[(size_t)cand * 24 + 7] > 0.0f) continue; // 活槽/已用
+                // ---- 出生 (cs_emit L114-120通用shape + L499-570鱼群mode块) ----
+            float pos[3] = { posShape[0], posShape[1], posShape[2] };
+            const int sh = (int)(posShape[3] + 0.5f);
+            if (sh == 1) {
+                pos[0] += (rnd() - 0.5f) * sizeDir[0];
+                pos[1] += (rnd() - 0.5f) * sizeDir[1];
+                pos[2] += (rnd() - 0.5f) * sizeDir[2];
+            } else if (sh == 2) {
+                float t = rnd() * 6.2832f, ph = acosf(2.0f * rnd() - 1.0f),
+                      r = powf(rnd(), 1.0f / 3.0f);
+                pos[0] += r * sinf(ph) * cosf(t) * sizeDir[0];
+                pos[1] += r * sinf(ph) * sinf(t) * sizeDir[1];
+                pos[2] += r * cosf(ph) * sizeDir[2];
+            } else if (sh == 3) {
+                float a = rnd() * 6.2832f, r = sqrtf(rnd());
+                pos[0] += cosf(a) * r * sizeDir[0];
+                pos[2] += sinf(a) * r * sizeDir[2];
+            } else if (sh == 5) {
+                float a = rnd() * dirCone[3], az = rnd() * 6.2832f,
+                      r = tanf(a) * sizeDir[1];
+                pos[0] += cosf(az) * r; pos[2] += sinf(az) * r;
+            } else if (sh == 6) {
+                float a = rnd() * 6.2832f, r = sqrtf(rnd());
+                pos[0] += cosf(a) * r * sizeDir[0];
+                pos[1] += sinf(a) * r * sizeDir[1];
+            }
+            // ---- 初速 (cs_emit L121-187鱼群路径, mode3=逆风侧cruiseDir3同源) ----
+            float dir[3] = { dirCone[0], dirCone[1], dirCone[2] };
+            const float cr = dirCone[3];
+            if (cr > 0.0f) {
+                float t = rnd() * cr, ph = rnd() * 6.2832f;
+                float jx = sinf(t) * cosf(ph) * 0.5f, jy = sinf(t) * sinf(ph) * 0.5f,
+                      jz = cosf(t) * 0.5f;
+                float dn = sqrtf((dir[0] + jx) * (dir[0] + jx) +
+                                 (dir[1] + jy) * (dir[1] + jy) +
+                                 (dir[2] + jz) * (dir[2] + jz));
+                if (dn > 1e-6f) { dir[0] = (dir[0] + jx) / dn; dir[1] = (dir[1] + jy) / dn; dir[2] = (dir[2] + jz) / dn; }
+            }
+            float sp = emitParams[1] + (rnd() - 0.5f) * 2.0f * emitParams[2];
+            const float flyMulF = std::min(std::max(emitParams[3], 0.0f), 3.0f);
+            sp = std::max(sp, 1.0f) * flyMulF;
+            const int emitModeF = (int)(extraParams[0] + 0.5f);
+            if (emitModeF == 3) {
+                float d2x = dirCone[0], d2y = dirCone[1];
+                float d2len = sqrtf(d2x * d2x + d2y * d2y);
+                if (d2len * d2len > 0.01f) {
+                    d2x /= d2len; d2y /= d2len;
+                    float tCpF = std::min(std::max(viewParams[0], 0.0f), 1.0f);
+                    if (viewParams[1] > 0.5f && fabsf(viewParams[0] - 0.5f) < 0.001f)
+                        tCpF = 0.16f;
+                    if (viewParams[3] > 0.5f) tCpF = 0.5f;
+                    float cpAF = (tCpF < 0.5f)
+                        ? (1.5708f + (0.0f - 1.5708f) * (tCpF * 2.0f))
+                        : (0.0f + (-1.5708f - 0.0f) * ((tCpF - 0.5f) * 2.0f));
+                    float vy3F = d2y * cosf(cpAF);
+                    vy3F = (fabsf(d2y) > 0.01f)
+                        ? ((d2y > 0 ? 1.0f : -1.0f) *
+                           std::max(fabsf(vy3F), 0.35f * fabsf(d2y)))
+                        : 0.0f;
+                    float dx3 = d2x, dy3 = vy3F,
+                          dz3 = -d2y * sinf(cpAF) + (rnd() - 0.5f) * 0.35f;
+                    float dn = sqrtf(dx3 * dx3 + dy3 * dy3 + dz3 * dz3);
+                    if (dn > 1e-6f) { dir[0] = dx3 / dn; dir[1] = dy3 / dn; dir[2] = dz3 / dn; }
+                } else {
+                    float dirXF = (fabsf(dirCone[0]) > 0.01f)
+                        ? ((dirCone[0] > 0) ? 1.0f : -1.0f) : 1.0f;
+                    float dx3 = dirXF, dy3 = (rnd() - 0.5f) * 0.18f,
+                          dz3 = (rnd() - 0.5f) * 0.35f;
+                    float dn = sqrtf(dx3 * dx3 + dy3 * dy3 + dz3 * dz3);
+                    dir[0] = dx3 / dn; dir[1] = dy3 / dn; dir[2] = dz3 / dn;
+                }
+                sp = std::max(sp, 40.0f);
+            } else if (sp > 0.5f) {
+                float hAngF = rnd() * 6.28318f;
+                float dx3 = cosf(hAngF), dy3 = (rnd() - 0.5f) * 0.3f,
+                      dz3 = (rnd() - 0.5f) * 0.7f;
+                float dn = sqrtf(dx3 * dx3 + dy3 * dy3 + dz3 * dz3);
+                dir[0] = dx3 / dn; dir[1] = dy3 / dn; dir[2] = dz3 / dn;
+            } else if (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] < 0.01f) {
+                dir[0] = 1.0f; dir[1] = 0.0f; dir[2] = 0.0f;
+            }
+            // ---- 出生水域限制 (cs_emit L499-570: mode3图内水域rejection/
+            //      mode2盒内重投/mode4圆盘重投; mask未激活=保持盒采样同GPU) ----
+            const int emModeS = (int)(extraParams[0] + 0.5f);
+            if (wmOn) {
+                const float wW = (float)std::max(screenW_, 1);
+                const float wH = (float)std::max(screenH_, 1);
+                if (emModeS == 3) {
+                    const float rz3 = std::max(fabsf(sizeDir[2]) * 0.20f, 88.0f);
+                    bool bornW = false;
+                    for (int tR = 0; tR < 8; tR++) {
+                        float pTx = (rnd() - 0.5f) * wW, pTy = (rnd() - 0.5f) * wH;
+                        if (maskIn(pTx, pTy)) {
+                            pos[0] = pTx; pos[1] = pTy;
+                            pos[2] = (rnd() * 2.0f - 1.0f) * rz3;
+                            bornW = true;
+                            break;
+                        }
+                    }
+                    if (!bornW) {
+                        pos[0] = (rnd() - 0.5f) * wW * 0.3f;
+                        pos[1] = (rnd() - 0.5f) * wH * 0.3f;
+                        pos[2] = (rnd() * 2.0f - 1.0f) * rz3;
+                    }
+                } else if (emModeS == 2) {
+                    for (int tR = 0; tR < 6; tR++) {
+                        if (maskIn(pos[0], pos[1])) break;
+                        pos[0] = posShape[0] + (rnd() - 0.5f) * sizeDir[0];
+                        pos[1] = posShape[1] + (rnd() - 0.5f) * sizeDir[1];
+                        pos[2] = posShape[2] + (rnd() - 0.5f) * sizeDir[2];
+                    }
+                } else if (emModeS == 4 && maskIn(posShape[0], posShape[1])) {
+                    const float rxS = sizeDir[0] * 0.5f, ryS = sizeDir[1] * 0.5f;
+                    const float rzS = std::max(fabsf(sizeDir[2]) * 0.20f, 88.0f);
+                    for (int tR = 0; tR < 6; tR++) {
+                        if (maskIn(pos[0], pos[1])) break;
+                        float a4 = rnd() * 6.2831853f, r4 = sqrtf(rnd());
+                        pos[0] = posShape[0] + cosf(a4) * r4 * rxS;
+                        pos[1] = posShape[1] + sinf(a4) * r4 * ryS;
+                        pos[2] = (rnd() * 2.0f - 1.0f) * rzS;
+                    }
+                }
+            }
+            // ---- 寿命/尺寸/变体 (cs_emit L191-198, L334-347, L499) ----
+            float life = std::max(lifeParams[0], 0.1f); // fish=lifeExact禁随机
+            life = std::min(std::max(life, 25.0f), 60.0f);
+            if (life >= 29.9f) life = 100000.0f; // 滑条顶格=无限寿命(#1752)
+            const float initLife = life;
+            float psize = lifeParams[2] + (rnd() - 0.5f) * 2.0f * lifeParams[3];
+            psize = std::min(std::max(psize, 10.0f), 800.0f);
+            float texIdx = (extraParams[2] > 0.5f)
+                ? typeParams[1]
+                : typeParams[1] + floorf(rnd() * 10.0f);
+            const int variant = std::min(std::max(
+                (int)(texIdx - extraParams[3] + 0.5f), 0), 9);
+            // ---- 组装24 floats (Particle布局同injectSingleParticle;
+            //      yaw=0由CS状态机首帧贴合速度方向, roll/pitch=0禁随机翻转) ----
+            part[0] = pos[0]; part[1] = pos[1]; part[2] = pos[2];
+            part[3] = psize;
+            part[4] = dir[0] * sp; part[5] = dir[1] * sp; part[6] = dir[2] * sp;
+            part[7] = life;
+            part[8] = 0.0f;  part[9] = 0.0f;
+            part[10] = initLife; part[11] = 0.0f;
+            part[12] = 0.0f; part[13] = rnd() * 1000.0f;
+            part[14] = (float)variant; part[15] = 0.0f; // iyv=0 (cs_emit L569)
+            part[16] = (float)(int)ParticleType::Snow;
+            part[17] = texIdx;
+            part[18] = typeParams[2]; part[19] = typeParams[3];
+            part[20] = sizeDir[3];    // alpha
+            part[21] = (float)em;     // 发射器索引
+            part[22] = 1.0f;          // 已计入配额
+            part[23] = 6.2831853f * rnd(); // swimPhase均匀随机
+            // 收集待写(按槽合并连续段批量SubData) + 快照标记防同槽复用
+            outSlots.push_back(cand);
+            outParts.insert(outParts.end(), part.begin(), part.end());
+            memcpy(&snap[(size_t)cand * 24], part.data(), 24 * sizeof(float));
+            if (cand > maxSlotUsed) maxSlotUsed = cand;
+            cnt[2 + em]++;
+            got++;
+            }
+        }
+        cnt[0] -= (uint32_t)got;
+        cnt[1] += (uint32_t)got;
+        cnt[53] += (uint32_t)got;
+        totalInjected += got;
+    }
+    if (totalInjected > 0) {
+        cnt[52] = maxSlotUsed;
+        // 连续段合并写回particleSSBO (新鲜freeList槽0..N-1 → 单次SubData)
+        std::vector<uint32_t> order(outSlots.size());
+        for (size_t i = 0; i < order.size(); i++) order[i] = (uint32_t)i;
+        std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+            return outSlots[a] < outSlots[b];
+        });
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+        size_t i = 0;
+        while (i < order.size()) {
+            size_t j = i;
+            uint32_t s0 = outSlots[order[i]], s1 = s0;
+            while (j + 1 < order.size() && outSlots[order[j + 1]] == s1 + 1) {
+                j++; s1++;
+            }
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                            (GLintptr)((size_t)s0 * 24 * sizeof(float)),
+                            (GLsizeiptr)((size_t)(s1 - s0 + 1) * 24 * sizeof(float)),
+                            &outParts[(size_t)order[i] * 24]);
+            i = j + 1;
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(cnt), cnt);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        fwMaxLiveSlot_ = std::max(fwMaxLiveSlot_, maxSlotUsed);
+        stats_.activeParticles += totalInjected;
+    }
+    return totalInjected;
 }
 
 void ParticleSystem::renderOnly(uint32_t textureAtlas) {
@@ -4048,6 +4442,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     }
     }
     // ===== Pass 2: Billboard娓叉煋 =====
+    // Z6c-v2: renderProgram懒加载(renderOnly为测试路径)
+    if (!gpu_->renderProgram)
+        gpu_->renderProgram = glShaderCache::buildProgramVSFS(
+            "particle_render", kVS_Particle(), kFS_Particle());
     glUseProgram(gpu_->renderProgram);
     if (!gpu_->renderProgram) {
         dbgPrint("[particle_render] !!! renderOnly: renderProgram=0 (shader compile failed?)\n");

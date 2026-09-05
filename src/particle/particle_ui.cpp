@@ -205,31 +205,42 @@ ParticleUI::~ParticleUI() { shutdown(); }
 bool ParticleUI::init(int screenW, int screenH) {
   screenW_ = screenW;
   screenH_ = screenH;
-  dbgPrint("[particle_ui] init(%d,%d): initParticleTextures...\n", screenW,
-           screenH);
+  // #1778 Z6c-v2: 各阶段计时(worker GL就绪218ms拆解, 启动关键路径)
+  auto iuNow = []() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+  double iuT0 = iuNow();
+  dbgPrint("[particle_ui] init(%d,%d): initParticleTextures... (+%.0fms)\n",
+           screenW, screenH, 0.0);
   fflush(stderr);
   if (!initParticleTextures()) {
     dbgPrint("[particle_ui] Failed to init textures\n");
     return false;
   }
-  dbgPrint("[particle_ui] textures OK, initParticleSystem...\n");
+  dbgPrint("[particle_ui] textures OK, initParticleSystem... (+%.0fms)\n",
+           iuNow() - iuT0);
   fflush(stderr);
   // 固定池 1M; 禁用运行时动态扩容 (否则帧率不回升)
   if (!initParticleSystem(1048576)) {
     dbgPrint("[particle_ui] Failed to init particle system\n");
     return false;
   }
-  dbgPrint("[particle_ui] system OK, initCollisionSystem...\n");
+  dbgPrint("[particle_ui] system OK, initCollisionSystem... (+%.0fms)\n",
+           iuNow() - iuT0);
   fflush(stderr);
   if (!initCollisionSystem(screenW, screenH)) {
     dbgPrint("[particle_ui] Failed to init collision system (non-fatal)\n");
   }
-  dbgPrint("[particle_ui] collision OK, initParticleMeshes...\n");
+  dbgPrint("[particle_ui] collision OK, initParticleMeshes... (+%.0fms)\n",
+           iuNow() - iuT0);
   fflush(stderr);
   if (!initParticleMeshes()) {
     dbgPrint("[particle_ui] Failed to init meshes (non-fatal)\n");
   }
-  dbgPrint("[particle_ui] meshes OK, finalizing...\n");
+  dbgPrint("[particle_ui] meshes OK, finalizing... (+%.0fms)\n",
+           iuNow() - iuT0);
   fflush(stderr);
   g_particleSystem->setScreenSize(screenW, screenH);
   if (g_particleTextures) {
@@ -1466,6 +1477,17 @@ void ParticleUI::updateAndRender(float dt) {
 
   // #1776诊断: 首帧卡死分段 — update(物理CS)/render(含ripple init)各自耗时
   double tUpd0 = platformGetTime();
+  // #1778 Z6c-v2: 首帧CPU鱼群爆发 — 此点发射器已按当前scope/RT重摆
+  // (syncAllEmitterTransforms)、screenW_/H_已对齐哑帧RT(renderToPixels入口
+  // 设置), 且水面mask已由part1主动同步(fxcurvemask prebake数据);
+  // cpuBurstEmitFish直写SSBO(零JIT), 哑帧update跳过emit dispatch(JIT移出)
+  if (fishBurstPending_ > 0 && g_particleSystem) {
+    double tB0 = platformGetTime();
+    int nBurst = g_particleSystem->cpuBurstEmitFish(fishBurstPending_);
+    fishBurstPending_ = 0;
+    dbgPrint("[Z6c] cpuBurstEmitFish注入=%d条 耗%.1fms\n", nBurst,
+             (platformGetTime() - tB0) * 1000.0);
+  }
   g_particleSystem->update(dt);
   double tUpd1 = platformGetTime();
 
@@ -4953,8 +4975,11 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
         memset(pixelBuffer, 0, frameSize);
       }
     } else {
-      // 首帧: 无历史数据, 输出透明帧
-      memset(pixelBuffer, 0, frameSize);
+      // Z6c-v2 FIX(#8351出图同时显示鱼): 首帧同步回读本帧(一次~7ms) —
+      // 旧版memset透明帧 → 首个消费帧是空纹理, 真鱼像素要等frame#2
+      // (若phys JIT先跑则+2.1s) — 出图与鱼相差数秒的直接根因
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     s_pboIdx = 1 - s_pboIdx;

@@ -490,12 +490,23 @@ public:
     void setPhysDeferred(bool v) { physDeferred_ = v; }
     bool physDeferred() const { return physDeferred_; }
 
+    // === #1778 Z6c-v2: 首帧鱼立现三件套 ===
+    // emitDeferred: 首帧跳过emit dispatch(emit CS JIT ~150ms移出出鱼关键路径)
+    void setEmitDeferred(bool v) { emitDeferred_ = v; }
+    // rippleSimDeferred: 首帧跳过水面sim初始化(3程序编译+FBO) — part2再启
+    void setRippleSimDeferred(bool v) { rippleSimDeferred_ = v; }
+    // CPU端鱼群爆发注入: 精确复刻cs_emit的type6路径(mode3水面mask rejection
+    // 采样/初速yaw/swimPhase/寿命), 直写SSBO+配额簿记; 返回实际注入数
+    int cpuBurstEmitFish(int count);
+
 private:
     // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
     // sync=true: defrag+phys提交后立即return — 见上方Z3注释)
     // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — #1778 Z6b
     void warmupComputeImpl(bool asyncMode, int stage = 0);
     bool physDeferred_ = false;   // #1778 Z6b: update()跳过phys dispatch(首帧先出)
+    bool emitDeferred_ = false;   // #1778 Z6c-v2: update()跳过emit dispatch(首帧CPU注入)
+    bool rippleSimDeferred_ = false; // #1778 Z6c-v2: 首帧跳过水面sim init
 
 public:
 
