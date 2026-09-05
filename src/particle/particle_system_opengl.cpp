@@ -1234,12 +1234,12 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
         g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
         // #1699R3c: windEnv.w 按类型复用 (鱼群/雪雹陨无星尘语义):
-        //   鱼群(t6)   = vfxD 编队紧凑度 (0.4稀散~1.8紧密, 1=标定间距; CS群游块消费)
+        //   鱼群(t6)   = 编队紧凑度vfxD已删除(#1776风主#8343: 群游间距类型物理
+        //                标定恒1.0, 强制1.0防旧存档vfxD残留值隐形生效, CS消费同步移除)
         //   雪雹陨(t8) = vfxF 旋转翻滚倍率 (#1699R6h4: 滑条已删, 恒1.0标定)
         //   其他类型   = 星尘开关 (#1667 原语义不变)
         if (em.type == ParticleType::Snow)
-            g.windEnv[3] = (em.vfxD <= 0.0f) ? 1.0f          // #1709: 未设置(0)=默认标定间距1.0
-                                             : std::clamp(em.vfxD, 0.4f, 1.8f);
+            g.windEnv[3] = 1.0f; // #1776(风主#8343): 编队紧凑度滑条已删除 — 强制标定1.0
         else if (em.type == ParticleType::Hail)
             g.windEnv[3] = 1.0f; // #1699R6h4(风主#8139): 旋转翻滚滑条已删除 — 强制标定1.0,
                                  // 防旧存档vfxF残留值隐形生效(面板已无可调项)

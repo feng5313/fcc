@@ -1709,12 +1709,14 @@ void main(){
         }
 
         // === #1768 水面mask限定 (与飞鸟唯一差异, 需求#8324) ===
-        // 发射位置=固定位置(mode4) 且 发射点在水面mask内 → 活动范围控制在水内:
-        // 目标/群锚点黄金收缩(下方) + 位置软推+法向反弹兜底; 出生rejection在cs_emit
+        // 发射位置=固定位置(mode4)/逆风侧(mode3) 且 发射点在水面mask内 →
+        // 活动范围控制在水内: 目标/群锚点黄金收缩(下方) + 位置软推+法向反弹
+        // 兜底; 出生rejection在cs_emit。#1776(#8343): mode3逆风穿越水面时
+        // 同样钳制 — 目标落在岸上即黄金收缩回水内=沿水道穿越
         bool inWaterF = false;
         {
             int emIdWm = int(p.extra.y);
-            if(emitModeF == 4 && uWaterMaskActive > 0.5
+            if((emitModeF == 4 || emitModeF == 3) && uWaterMaskActive > 0.5
                && emIdWm >= 0 && emIdWm < uEmitterWindCount
                && waterMaskAt(emitters[emIdWm].posShape.xy) > 0.5){
                 inWaterF = true;
@@ -1824,15 +1826,9 @@ void main(){
             // === 群 #1749R2同构: 恒速行进锚点 + 锚速解析导数 + 编队槽位 ===
             // 群体整体恒速行进不原地停留 — 锚点椭圆恒速(|v|无零点无折返),
             // 成员速度匹配锚速(移动编队控制, 见seek块)
-            // vfxD编队紧凑度 (windEnv.w, 0哨兵→1.0)
+            // #1776(风主#8343): vfxD编队紧凑度已删除 — 群游间距类型物理标定,
+            // CPU强制windEnv.w=1.0, packMul恒1.0 (旧0.4~1.8滑条消费移除)
             float packMulF = 1.0;
-            {
-                int emIdPk = int(p.extra.y);
-                if(emIdPk >= 0 && emIdPk < uEmitterWindCount){
-                    float wPk = emitters[emIdPk].windEnv.w;
-                    packMulF = (wPk > 0.01) ? clamp(wPk, 0.4, 1.8) : 1.0;
-                }
-            }
             // 行进锚点: xz平面恒速主椭圆(深度穿越=近大远小, 鸽群#1749R2v2同构) +
             // y慢波调制; ω自适应=锚速峰值≈0.55×巡航 ≤ 成员cap(1.12×) → 永不掉队
             // (#1768R2风主"z方向深度变化也要有": 旧xy椭圆=屏幕平面打圈深度恒定)
@@ -1956,20 +1952,37 @@ void main(){
             targetF.xy -= sign(relXYF) * pullF * pullF * 0.35 * eXYF;
         }
 
-        // === mode3 逆风侧: 恒向横穿 (飞鸟mode3语义; 出生域可含图内 → 出屏wrap
-        // 回绕保持持续流, 飞鸟图外出生+出口销毁不适用) ===
+        // === mode3 逆风侧: 恒向穿越 (#1776风主#8343改向: 逆着水波风向穿过
+        // 水面mask, 旧: 水平横穿图片) — dirCone.xy=CPU写入的逆风2D单位向量,
+        // 目标/群锚速/出屏wrap全沿此方向; 单鱼y钳发射盒域, 群沿行进向编队散布
         if(emitModeF==3 && !schoolShow){
-            float slotOX = isSchool ? (targetF.x - anchorF.x) : 0.0;
-            float tyC = clamp(isSchool ? targetF.y : pos.y,
-                              boundsCnF.y - boundsExtF.y*0.92,
-                              boundsCnF.y + boundsExtF.y*0.92);
-            // #1768R2: 横穿深度起伏波 (z持续穿越可见, 近大远小)
-            float zw3F = sin(time*0.35 + flockSeed*2.1) * boundsExtF.z * 0.30;
-            targetF = vec3(crossDirXF * 10000.0 + slotOX, tyC, targetF.z + zw3F);
-            if(isSchool) anchorVelF = vec3(crossDirXF, 0.0, 0.0) * maxSpdF;
-            float halfWw = uCollision.w * 0.5;
-            if(crossDirXF > 0.0 && pos.x >  halfWw + 80.0*pxS) pos.x = -halfWw - 40.0*pxS;
-            if(crossDirXF < 0.0 && pos.x < -halfWw - 80.0*pxS) pos.x =  halfWw + 40.0*pxS;
+            vec2 dirW3 = vec2(crossDirXF, 0.0);
+            {
+                int emIdW3 = int(p.extra.y);
+                if(emIdW3 >= 0 && emIdW3 < uEmitterWindCount){
+                    vec2 dwC3 = emitters[emIdW3].dirCone.xy;
+                    if(dot(dwC3, dwC3) > 0.01) dirW3 = normalize(dwC3);
+                }
+            }
+            vec2 perpW3 = vec2(-dirW3.y, dirW3.x);
+            float halfDiag3 = length(vec2(uCollision.w, uCollision2.x)) * 0.5
+                            + 120.0 * pxS;
+            if(isSchool){
+                // 群: 目标=前方无穷远+编队侧向槽位散布 (行进向编队形态)
+                float latOff3 = (memberFF - 0.5) * 2.0 * spacing * 3.0;
+                targetF = pos + vec3(dirW3 * 10000.0 + perpW3 * latOff3, 0.0);
+                anchorVelF = vec3(dirW3, 0.0) * maxSpdF;
+            } else {
+                // 单鱼: y钳发射盒y域 (带内穿越); 斜向风时y随行进向自由穿越
+                float tyC = clamp(pos.y,
+                                  boundsCnF.y - boundsExtF.y*0.92,
+                                  boundsCnF.y + boundsExtF.y*0.92);
+                targetF = vec3(pos.x + dirW3.x * 10000.0, tyC, pos.z);
+                if(abs(dirW3.y) > 0.3) targetF.y = pos.y + dirW3.y * 10000.0;
+            }
+            // 出屏wrap: 沿行进向投影超出对角半长 → 传送回入口侧 (持续流)
+            float projW3 = dot(pos.xy, dirW3);
+            if(projW3 > halfDiag3) pos.xy -= dirW3 * (halfDiag3 * 2.0 + 40.0*pxS);
         }
 
         // === #1768 巡游目标/群锚点水域钳制 — 黄金收缩 (与飞鸟唯一差异) ===

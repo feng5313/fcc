@@ -146,15 +146,22 @@ void main(){
         }
     }
     // #1768 鱼群(type6) — 初速参照飞鸟(#1749): 真3D出生=水平主导+适度垂直/纵深扰动;
-    // mode3横穿=恒向dirCone.x; 特写sp=0保留发射方向(侧影展示, CS特写块锁定朝向)
+    // #1776(风主#8343): mode3逆风侧=初速沿dirCone.xy(逆水波风向2D单位向量,CPU写入)
+    // + z扰动; 特写sp=0保留发射方向(侧影展示, CS特写块锁定朝向)
     if(uint(e.typeParams.x)==6u){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMulF;
         int emitModeF = int(e.extraParams.x + 0.5);
         if(emitModeF==3){
-            // 逆风侧: 横向穿越, 初速沿 dirCone.x + y/z适度扰动 (飞鸟同款)
-            float dirXF = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
-            dir = normalize(vec3(dirXF, (rnd()-0.5)*0.18, (rnd()-0.5)*0.35));
+            vec2 dwF3 = e.dirCone.xy;
+            if(dot(dwF3, dwF3) > 0.01){
+                // 逆水波风向穿越: 初速=逆风2D方向 + z深度扰动
+                dir = normalize(vec3(normalize(dwF3), (rnd()-0.5)*0.35));
+            } else {
+                // 回退: 旧水平横穿 (dirCone.xy未写入的兼容路径)
+                float dirXF = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
+                dir = normalize(vec3(dirXF, (rnd()-0.5)*0.18, (rnd()-0.5)*0.35));
+            }
             sp = max(sp, 40.0);
         } else if(sp > 0.5){
             float hAngF = rnd() * 6.28318;

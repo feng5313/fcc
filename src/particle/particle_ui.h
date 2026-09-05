@@ -498,6 +498,9 @@ private:
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
   float emitRadius_ = 0.0f; // #1696: 固定位置发射半径 0~1 (0=旧点行为)
+  // #1776(风主#8343): 水波slot的风向(度) — 鱼群逆风侧发射沿此逆风穿越;
+  // syncAllEmitterTransforms每帧扫描刷新; -1=当前图无水波slot(回退本slot风向)
+  float rippleWindDirDeg_ = -1.0f;
   float vfxA_ = 0.7f;
   float vfxB_ = 0.6f;
   float vfxC_ = 0.5f;

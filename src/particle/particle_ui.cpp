@@ -2442,6 +2442,9 @@ void ParticleUI::renderUI() {
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else {
           const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
+          // #1776(风主#8343): Snow槽位=鱼群专属(#1699雪花已全面鱼群化) —
+          // 旧"蓬松度/闪光/翻滚"三滑条(雪语义标签,对鱼群无意义)已删除;
+          // 鱼群面板只保留: 尾摆幅度/鼠标吸引 (vfxB/vfxC, 见下方鱼群分支)
           switch (pt) {
           case ParticleType::Rain:
             // 风速走环境「风力/风向」+「风感度」; 密度/粗细/水花(含假水花尺寸)
@@ -2454,11 +2457,6 @@ void ParticleUI::renderUI() {
             la = u8"水面远近";
             lb = u8"折射幅度";
             lc = u8"涟漪强度";
-            break;
-          case ParticleType::Snow:
-            la = u8"蓬松度";
-            lb = u8"闪光";
-            lc = u8"翻滚";
             break;
           case ParticleType::Hail:
             la = u8"晶透";
@@ -2491,17 +2489,23 @@ void ParticleUI::renderUI() {
           // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
           bool isRipple =
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
-          float vfxAMax = isRipple ? 1.0f : 1.5f;
-          const char *vfxAFmt = "%.3f";
-          bool vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
-          // #1675: 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
-          if (pt == ParticleType::Fire && pSliderWasHovered())
-            ImGui::SetTooltip("%s",
-                              _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
-                                u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
-          bool vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
-          float vfxCMax = (pt == ParticleType::Smoke) ? 10.0f : (isRipple ? 1.0f : 1.5f); // v58: 烟雾升腾速度0~10
-          bool vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
+          // #1776(风主#8343): 鱼群(Snow槽位)不显示通用vfxA/B/C三滑条 —
+          // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
+          bool isFishPanel = (pt == ParticleType::Snow);
+          bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
+          if (!isFishPanel) {
+            float vfxAMax = isRipple ? 1.0f : 1.5f;
+            const char *vfxAFmt = "%.3f";
+            vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
+            // #1675: 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
+            if (pt == ParticleType::Fire && pSliderWasHovered())
+              ImGui::SetTooltip("%s",
+                                _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
+                                  u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
+            vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
+            float vfxCMax = (pt == ParticleType::Smoke) ? 10.0f : (isRipple ? 1.0f : 1.5f); // v58: 烟雾升腾速度0~10
+            vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
+          }
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
           // v52: 光照设置在面板底部「环境参数」折叠类别
           if (pt == ParticleType::Firework) {
@@ -2541,10 +2545,8 @@ void ParticleUI::renderUI() {
             // #1699R6 (风主#8039): 鱼群独立"水波透视"滑条已删除 —
             // 必须复用水波(Ripple)的透视参数: 水下近大远小/折射透视全部由
             // 水波特效的「透视效果」滑条驱动, 鱼群不再有独立透视参数
-            // #1699R3c: 鱼群编队紧凑度 (vfxD) — 群游半径/间距整体缩放
-            if (pSliderFloat(TI(u8"编队紧凑度", "##fishD").c_str(), &vfxD_, 0.4f, 1.8f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"鱼群群游半径/间距倍率: 0.4=稀疏散群, 1.0=标定, 1.8=紧密诱饵球"));
+            // #1776(风主#8343): "编队紧凑度"(vfxD)滑条已删除 — 群游间距由
+            // 类型物理标定恒1.0, CS packMul消费同步移除
             // #1699R6h6(风主#8039变更): 鼠标吸引滑条 — 与昆虫/飞鸟完全同源
             // (vfxC→velParams.z→cs_physics鼠标力块t5/t6/t16共用, 正=绕盘旋/负=驱散)
             pSliderFloat(TI(u8"鼠标吸引", "##fishattract").c_str(), &vfxC_,
@@ -3482,6 +3484,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // (与火/蒸汽/烟雾同策略), 否则流星在图外烧尽=完全不显示
   const bool meteorInside =
       (t == (int)ParticleType::Spark && s.paramTexIdx == 9);
+  // #1776(风主#8343): Snow槽位=鱼群专属(#1699雪花槽位已全面鱼群化) —
+  // 顶部/底部发射域与飞鸟同款(图内上/下1/3, 旧图外出生+游动域=图外=鱼不显示)
+  const bool isFish = (t == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode;
   // #1699R6: 视角 per-emitter (风主#8039"调一个粒子视角所有粒子都变"修复) —
   // 每个slot的视角滑条只写本slot发射器, VS/排序CS按粒子归属emitter读取
@@ -3527,8 +3532,10 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.sizeZ = 200;
     break;
   case 1: { // 顶部 — X 方向逆风扩展 (Y 已在顶部边缘)
-    if (isBird) {
-      // 飞鸟顶部: 发射+飞行都限制在图片上部 1/3 (图内, 不从图外落入)
+    if (isBird || isFish) {
+      // 飞鸟/鱼群顶部: 发射+活动都限制在图片上部 1/3 (图内, 不从图外落入)
+      // #1776(风主#8343): 鱼群与飞鸟同款 — 旧图外出生+CS游动域=发射盒=图外
+      // → 鱼永远在图外不显示
       e.posX = ox;
       e.posY = oy + sh / 3.0f;
       e.posZ = 0;
@@ -3556,8 +3563,8 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     break;
   }
   case 2: { // 底部 — X 方向逆风扩展 (Y 已在底部边缘)
-    if (isBird) {
-      // 飞鸟底部: 发射+飞行都限制在图片下部 1/3
+    if (isBird || isFish) {
+      // 飞鸟/鱼群底部: 发射+活动都限制在图片下部 1/3 (#1776 风主#8343 鱼群同鸟)
       e.posX = ox;
       e.posY = oy - sh / 3.0f;
       e.posZ = 0;
@@ -3603,6 +3610,30 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.dirY = 0.0f;
       e.sizeX = band;
       e.sizeY = sh * 0.30f;
+      e.sizeZ = 200;
+      break;
+    }
+    if (isFish) {
+      // #1776(风主#8343): 鱼群逆风侧 — 逆着水波风向穿过水面mask (旧: 水平横穿
+      // 图片)。风向来源=水波slot的windDirection(无水波slot回退本slot滑条)。
+      // dirCone.xy=逆风2D单位向量 → cs_emit出生初速 + cs_physics恒向目标/wrap
+      // 全沿此方向; 出生盒=图外逆风侧条带(垂直于行进向覆盖全图投影)。
+      float effWind = (rippleWindDirDeg_ >= 0.0f) ? rippleWindDirDeg_
+                                                  : s.windDirection;
+      float windRad3 = effWind * 3.14159265f / 180.0f;
+      float wdx3 = sinf(windRad3), wdy3 = cosf(windRad3);
+      float lenW3 = sqrtf(wdx3 * wdx3 + wdy3 * wdy3);
+      float axX = (lenW3 > 1e-4f) ? -wdx3 / lenW3 : 1.0f;   // 逆风单位向量
+      float axY = (lenW3 > 1e-4f) ? -wdy3 / lenW3 : 0.0f;
+      e.dirX = axX;
+      e.dirY = axY;
+      e.dirZ = 0.0f;
+      float band3 = (std::max)(sw, sh) * 0.12f;
+      float halfDiag3 = sqrtf(sw * sw + sh * sh) * 0.5f;
+      e.posX = ox - axX * (halfDiag3 + band3 * 0.5f);
+      e.posY = oy - axY * (halfDiag3 + band3 * 0.5f);
+      e.sizeX = halfDiag3 * 2.0f;   // 轴对齐盒覆盖行进垂直向的全图投影
+      e.sizeY = halfDiag3 * 2.0f;
       e.sizeZ = 200;
       break;
     }
@@ -3703,6 +3734,17 @@ void ParticleUI::syncAllEmitterTransforms() {
     list = &lastAppliedSettings_;
 
   if (list) {
+    // #1776(风主#8343): 扫描当前图的水波slot风向 — 鱼群逆风侧发射方向来源
+    rippleWindDirDeg_ = -1.0f;
+    for (const auto &ps : *list) {
+      if (!ps.active)
+        continue;
+      if (ps.selectedType == (int)ParticleType::Ripple ||
+          ps.selectedType == (int)ParticleType::Splash) {
+        rippleWindDirDeg_ = ps.windDirection;
+        break;
+      }
+    }
     for (int si = 0; si < (int)list->size(); si++) {
       if (!(*list)[si].active)
         continue;
