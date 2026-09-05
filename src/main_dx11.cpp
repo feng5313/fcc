@@ -3306,8 +3306,8 @@ int main(int argc, char **argv) {
     }
     if (!s_particleInitDone || !glParticleCtx || !particles::g_particleUI)
       return;
-    if (s_partFinishStage <= 0 || s_partFinishStage >= 4)
-      return;
+    if (s_partFinishStage <= 0 || s_partFinishStage == 4)
+      return;   // 4=完成态; 1/2/3/35/36=分帧收尾步 (#1776: 35=atlas上传 36=ripple+interop预热)
 
     glfwMakeContextCurrent(glParticleCtx);
     if (s_partFinishStage == 1) {
@@ -3370,6 +3370,30 @@ int main(int argc, char **argv) {
         particles::g_particleUI->toggleUI();
 
       dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n",
+               (platformGetTime() - t0) * 1000.0);
+      s_partFinishStage = 35;
+    } else if (s_partFinishStage == 35) {
+      // #1776 出图后卡死几秒根治(分帧摊薄): 首帧render原本承担 atlas全量上传
+      // (167slot 10.6MB+mipmap)+ripple惰性创建+interop首次GL↔DX同步 三重重活
+      // =单帧2.2s冻结(实测part=2165ms)+随后~1.2s驱动JIT渐进恢复(fps13→42→180)。
+      // 3.5a: atlas上传单独成帧; 3.5b: ripple预创建+interop空转预热。此后
+      // 首帧render无大活, 冻结帧消失。stage35/36期间 >=4 门控跳过粒子渲染。
+      double t0 = platformGetTime();
+      if (particles::g_particleTextures)
+        particles::g_particleTextures->flushPendingUploads();
+      dbgPrint("[fcc] 异步收尾3.5a: atlas全量上传 (%.1fms)\n",
+               (platformGetTime() - t0) * 1000.0);
+      s_partFinishStage = 36;
+    } else if (s_partFinishStage == 36) {
+      double t0 = platformGetTime();
+      if (particles::g_particleSystem)
+        particles::g_particleSystem->ensureRippleSim();   // 幂等(ready即return)
+      if (s_particleInterop.available) {
+        // interop GL↔DX 首次lock同步预热 (此后首帧render的lock无队列等待)
+        if (particleInteropBegin(s_particleInterop))
+          particleInteropEnd(s_particleInterop);
+      }
+      dbgPrint("[fcc] 异步收尾3.5b: ripple预创建+interop预热 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 4;
     }

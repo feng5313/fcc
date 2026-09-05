@@ -1389,7 +1389,10 @@ void ParticleUI::updateAndRender(float dt) {
       scatterImpulse_ = 0.0f;
   }
 
+  // #1776诊断: 首帧卡死分段 — update(物理CS)/render(含ripple init)各自耗时
+  double tUpd0 = platformGetTime();
   g_particleSystem->update(dt);
+  double tUpd1 = platformGetTime();
 
   // v46→v52: 各向异性/法线/光照/环境光/风力系数 — 全部per-emitter, 不再写全局
   // 这些参数在createCustomEmitter时已写入emitter, 渲染时从uTypeLight/Aniso/NormalWind数组读取
@@ -1402,6 +1405,13 @@ void ParticleUI::updateAndRender(float dt) {
   // ImageArea FBO 已裁到图片, 无需再 scissor
   if (g_particleTextures)
     g_particleSystem->render(g_particleTextures->getTextureHandle());
+  double tUpd2 = platformGetTime();
+  {
+    static int s_uarN = 0;
+    if (++s_uarN <= 5 || (tUpd2 - tUpd0) > 0.05)
+      dbgPrint("[uar#%d] update=%.1fms render=%.1fms\n", s_uarN,
+               (tUpd1 - tUpd0) * 1000.0, (tUpd2 - tUpd1) * 1000.0);
+  }
 }
 
 void ParticleUI::renderUI() {
@@ -4522,11 +4532,22 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
       g_particleSystem->setHasSceneBg(true);
     }
   } else {
-    syncViewerImageToScene();
+    // (syncViewerImageToScene 移至下方诊断打点段统一调用)
   }
 
   // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
+  // #1776诊断: 首帧卡死定位 — sync/updateAndRender 分段计时(前5帧)
+  double tDiag0 = platformGetTime();
+  syncViewerImageToScene();
+  double tDiag1 = platformGetTime();
   updateAndRender(dt);
+  double tDiag2 = platformGetTime();
+  {
+    static int s_diagN = 0;
+    if (++s_diagN <= 5 || (tDiag2 - tDiag0) > 0.05)
+      dbgPrint("[rtbf#%d] sync=%.1fms updateRender=%.1fms\n", s_diagN,
+               (tDiag1 - tDiag0) * 1000.0, (tDiag2 - tDiag1) * 1000.0);
+  }
 
   int emitterCount = g_particleSystem->getEmitterCount();
   return emitterCount > 0;

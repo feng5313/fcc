@@ -632,6 +632,10 @@ public:
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();
 
+    /// #1776: 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
+    /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
+    void ensureRippleSim();
+
 private:
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
@@ -820,8 +824,7 @@ private:
     void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
                              float& windFactor, float& density, float& streak,
                              float& splash) const;
-    // 全图水波 (jquery.ripples MIT)
-    void ensureRippleSim();
+    // 水波sim预创建 → 已公开化至上方 public 区 (#1776)
     void destroyRippleSim();
     // x,y: 元素内像素坐标, 原点左上 (与 jquery.ripples drop() 一致)
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);
