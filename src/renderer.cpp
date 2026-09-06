@@ -921,39 +921,6 @@ void updateViewerFrameLogic() {
         v.scale = v.targetScale;
     }
 
-    // #1778R19测试钩子: FCC_ZOOMTEST=1 — 程序化缩放序列(免手测, 风主#8383
-    // "放大鱼游出mask/缩小活动范围变小"回归验证): 10s→2x, 14s→1x,
-    // 18s→0.5x, 22s→1x(屏心缩放, offset不变)。stderr打点供temp脚本解析。
-    {
-        static bool s_ztInit = false;
-        static bool s_ztOn = false;
-        static double s_ztT0 = 0.0;
-        static int s_ztStage = -1;
-        if (!s_ztInit) {
-            s_ztInit = true;
-            const char* e = getenv("FCC_ZOOMTEST");
-            s_ztOn = (e && e[0] == '1');
-            if (s_ztOn) s_ztT0 = v.currentTime;
-        }
-        if (s_ztOn) {
-            double el = v.currentTime - s_ztT0;
-            int st = (el >= 22.0) ? 4 : (el >= 18.0) ? 3 : (el >= 14.0) ? 2
-                   : (el >= 10.0) ? 1 : 0;
-            static const float kScale[5] = { 1.0f, 2.0f, 1.0f, 0.5f, 1.0f };
-            if (st != s_ztStage) {
-                s_ztStage = st;
-                v.scale = kScale[st];
-                v.targetScale = kScale[st];
-                v.zoomAnimating = false;
-                v.needsUpdate = true;
-                fprintf(stderr, "[ZOOMTEST] t=%.2f stage=%d scale=%.2f "
-                        "offset=(%.1f,%.1f)\n", el, st, v.scale,
-                        v.offsetX, v.offsetY);
-                fflush(stderr);
-            }
-        }
-    }
-
     // 旋转动画
     if (v.rotAnimating) {
         float t = std::min((float)(v.currentTime - v.rotAnimStartTime) / g_config.zoomAnimDuration, 1.0f);

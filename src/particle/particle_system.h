@@ -405,6 +405,9 @@ public:
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
     // #1778R7: 设置世界屏幕尺寸(显示空间=粒子世界坐标域, 与RT尺寸分离)
     void setWorldScreenSize(int w, int h) { worldW_ = w; worldH_ = h; }
+    // #1778R19/R21: mask矩形鱼域坐标计算与mesh VS绑定(鱼透视v坐标)
+    void computeFishMaskRect(float &rcx, float &rcy, float &rhw, float &rhh) const;
+    void bindFishMaskRectUniforms(uint32_t program);
 
     // 碰撞/场景折射纹理
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }

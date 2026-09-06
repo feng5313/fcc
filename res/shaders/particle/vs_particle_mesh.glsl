@@ -59,6 +59,8 @@ flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微
 // ── #1699R6h9 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
 uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
 uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0] (dx11ripples同源)
+uniform vec4 uFishMaskRect;    // #1778R21: mask矩形鱼域坐标(cx,cy,hw,hh) — 鱼透视v坐标换算(同cs_physics)
+uniform vec2 uWaterMaskCosSin; // #1778R21: 图旋转cos/sin(同cs_physics maskLocal19)
 uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (#1652 风生微波同源)
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
 uniform vec4 uRippleE;         // [0, 0, active, 0]
@@ -1498,26 +1500,30 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float remainSecVS = vLifeRatio * initLife;
         float deathScale = smoothstep(0.0, 0.66, remainSecVS);
         sizeMul *= mix(onePx, 1.0, growW) * deathScale;
-        // #1699R6: 鱼群独立"水波透视"参数(vfxE)已删除(风主#8039: 必须复用水波透视参数)
-        // 水下透视(上小下大)改用 uRippleB.x = 水波emitter的透视vfxE (同一参数驱动背景折射
-        // 透视与鱼群近大远小, 不再有独立滑条); 无水波折射(uRippleE.z<0.5)时无透视 →
-        // 鱼群发射位置不在水面 = 无水波效果, 与需求"当且仅当水面范围的鱼"一致
-        if(uRippleE.z > 0.5 && fishWaterF > 0.5){
+        // #1778R21(风主#19:06钦定): 逆风侧(洄游mode3)/固定位置(mode4)鱼
+        // **上小下大** — 图片底部原大小(×1.0), 图片顶部×(1−T), 线性过渡;
+        // T=水波透视效果参数(Ripple emitter vfxE, uRippleB.x同源, 无独立滑条
+        // #1699R6)。v=图片高度坐标(底=1/顶=0), 由uFishMaskRect鱼域→mask局部
+        // 换算(与cs_physics maskLocal19同源, 含旋转)。旧#1699R6块(发射器水线
+        // viewParams.z+盒深驱动0.66~1.48倍)废除 — 用户指定以图片高度为唯一
+        // 自变量; 18:59版"顶20%"=T0.8实例, 19:06版泛化为T参数。
+        if(fishWaterF > 0.5){
             int emIdP = int(particleData[base+21]);
             if(emIdP >= 0 && emIdP < uEmitterWindCount){
-            float perspStr = clamp(uRippleB.x, 0.0, 1.0) * 1.5;   // 水波透视0~1 → 原vfxE量程0~1.5
-            if(perspStr > 0.01){
-                // 水面线=发射器中心y (viewParams.z); 深度∝水面以下距离
-                // (R17原生: pos.y=屏幕y与viewParams.z同轴)
-                float waterYc = emitters[emIdP].viewParams.z;
-                float ryS = max(abs(emitters[emIdP].sizeDir.y), 60.0);
-                float depthFrac = clamp((waterYc - pos.y) / max(ryS * 1.1, 80.0), 0.0, 1.0);
-                // 上小下大: 近水面小(远) → 深处大(近); 强度=kS
-                float kS = perspStr / 1.5;
-                sizeMul *= mix(mix(1.06, 0.66, kS),   // 水面
-                               mix(1.12, 1.48, kS),   // 深处
-                               depthFrac);
-            }
+                float emModeP = emitters[emIdP].extraParams.x;
+                if(emModeP > 2.5 && emModeP < 4.5){
+                    float T21 = clamp(uRippleB.x, 0.0, 1.0);
+                    if(T21 > 0.003){
+                        vec2 d21 = vec2(pos.x - uFishMaskRect.x,
+                                        uFishMaskRect.y - pos.y);
+                        vec2 l21 = vec2(
+                            uWaterMaskCosSin.x*d21.x + uWaterMaskCosSin.y*d21.y,
+                            -uWaterMaskCosSin.y*d21.x + uWaterMaskCosSin.x*d21.y);
+                        float v21 = clamp(l21.y / max(2.0*uFishMaskRect.w, 1.0)
+                                          + 0.5, 0.0, 1.0);
+                        sizeMul *= 1.0 - T21 * (1.0 - v21);
+                    }
+                }
             }
         }
     }
