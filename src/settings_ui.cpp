@@ -687,6 +687,8 @@ static json configToJson() {
   j["zoom"]["anim_duration"] = g_config.zoomAnimDuration;
   // Toast
   j["display"]["toast_duration"] = g_config.toastDuration;
+  // #1782: 幻灯片切图间隔（秒）
+  j["display"]["slideshow_interval"] = g_config.slideshowInterval;
   // Interaction
   j["interaction"]["click_threshold_ms"] = g_config.clickThresholdMs;
   j["interaction"]["drag_threshold"] = g_config.dragThreshold;
@@ -954,6 +956,11 @@ static void jsonToConfig(const json &j) {
   g_config.zoomAnimDuration =
       get("zoom", "anim_duration", g_config.zoomAnimDuration);
   g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
+  // #1782: 幻灯片切图间隔（秒，防呆钳制1~60）
+  g_config.slideshowInterval =
+      get("display", "slideshow_interval", g_config.slideshowInterval);
+  if (g_config.slideshowInterval < 1.0f) g_config.slideshowInterval = 1.0f;
+  if (g_config.slideshowInterval > 60.0f) g_config.slideshowInterval = 60.0f;
   // Interaction
   g_config.clickThresholdMs =
       get("interaction", "click_threshold_ms", g_config.clickThresholdMs);
@@ -2921,6 +2928,7 @@ void renderSettingsWindow() {
           g_config.preloadCount = d.preloadCount;
           g_config.infoBarDurationMs = d.infoBarDurationMs;
           g_config.toastDuration = d.toastDuration;
+          g_config.slideshowInterval = d.slideshowInterval; // #1782 幻灯片间隔
           g_config.alwaysOnTop = d.alwaysOnTop;
           applyAlwaysOnTop(); // #1623: 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
@@ -2969,6 +2977,8 @@ void renderSettingsWindow() {
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
+      // #1782: 幻灯片模式切图间隔（信息栏播放/暂停按钮开启）
+      configSliderFloat(_("幻灯片间隔(秒)"), &g_config.slideshowInterval, 1.0f, 60.0f, "%.1f");
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       {
         bool onTop = g_config.alwaysOnTop; // #1623: 勾选立即应用到窗口 z-order

@@ -35,6 +35,8 @@ struct FccConfig {
     int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
     float zoomAnimDuration = 0.15f;  // 平滑缩放动画时长（秒）
     float toastDuration = 1.0f;      // Toast 显示时长（秒）
+    // #1782: 幻灯片模式切图间隔（秒，信息栏播放/暂停按钮开启）
+    float slideshowInterval = 3.0f;
 
     // 窗口
     bool alwaysOnTop = false;  // 窗口始终置顶

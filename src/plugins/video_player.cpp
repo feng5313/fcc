@@ -351,8 +351,11 @@ void VideoPlayer::renderThreadFunc() {
         int h = m_asyncRenderH.load();
 #ifdef _WIN32
         if (m_gpuInterop) {
-            w = m_frameW;
-            h = m_frameH;
+            // #1774: GPU 路径使用"显示尺寸"（元数据 90/270 时对调宽高）——
+            // mpv GL 渲染把转正后的完整画面适配目标 FBO（无内部 letterbox），
+            // 发布帧尺寸与显示一致 → 主程序窗口尺寸/截帧/封面全链路竖屏正确。
+            w = frameW();
+            h = frameH();
             if (w <= 0 || h <= 0) {
                 Sleep(1);
                 continue;
@@ -745,6 +748,7 @@ bool VideoPlayer::tryEnableGpuInterop() {
     mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
     mpv_render_context_set_parameter(m_mpvGl, blockParam);
     applyGpuHwdec();
+    applyRotateForPlayback(); // #1774: GL 恢复元数据角度（若已有文件）
     if (m_fileLoaded && m_mpv && !m_currentPath.empty()) {
         // 预读槽用 SW render context 加载；换成 GL 后 vo 不再发 UPDATE_FRAME，
         // 4K 大文件会一直黑屏。replace 让硬解+GL vo 重新初始化。
@@ -790,6 +794,7 @@ void VideoPlayer::destroyGpuInterop() {
         mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
         mpv_render_context_set_parameter(m_mpvGl, blockParam);
     }
+    applyRotateForPlayback(); // #1774: 回到 SW 渲染必须屏蔽旋转（防崩溃）
     videoGpuLog("[视频] GPU路径: 已关闭 GPU 互操作（降级为 SW）\n");
 }
 #endif
@@ -801,6 +806,7 @@ void VideoPlayer::enableHardwareDecode() {
         tryEnableGpuInterop();
     if (m_gpuInterop) {
         applyGpuHwdec();
+        applyRotateForPlayback(); // #1774: GL 恢复元数据角度（预读槽带 no 晋升而来）
         return;
     }
 #endif
@@ -808,10 +814,45 @@ void VideoPlayer::enableHardwareDecode() {
     const char* vcodec = mpv_get_property_string(m_mpv, "video-codec");
     if (vcodec && strstr(vcodec, "av1")) {
         mpv_free((void*)vcodec);
+        applyRotateForPlayback(); // #1774: SW 渲染保持 no（防旋转崩溃）
         return;
     }
     if (vcodec) mpv_free((void*)vcodec);
     mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+    applyRotateForPlayback(); // #1774: SW 渲染保持 no（防旋转崩溃）
+}
+
+// #1774: 按"当前渲染模式"选择 video-rotate —— mpv 0.41-dev 的 SW 渲染
+// (MPV_RENDER_API_TYPE_SW) 在渲染任何需要旋转的帧（±90° 元数据或显式角度）时
+// 会读无效地址崩溃（实测 H264/HEVC 8/10bit 全崩）。GL 互操作渲染旋转正常。
+//   - SW 渲染上下文（预读槽 / 互操作失败回退）→ video-rotate=no（不旋转，保命；
+//     预读槽画面不上屏无副作用；播放槽 SW 回退属罕见降级，画面方向暂不校正）。
+//   - GL 互操作（播放槽）→ video-rotate=<元数据角度>（绝对角度语义，实测与
+//     "跟随元数据"行为一致；角度来自 video-params/rotate 解码层属性）。
+void VideoPlayer::applyRotateForPlayback() {
+    if (!m_mpv) return;
+#ifdef _WIN32
+    // DX11 后端: 仅 GPU 互操作（GL 渲染）安全；否则为 SW 渲染。
+    // OpenGL 后端: mpv render context 本身是 GL，旋转渲染安全。
+    bool gl = m_useDx11 ? (m_gpuInterop && m_gpu && m_gpu->ready()) : true;
+#else
+    bool gl = true;
+#endif
+    // mpv video-rotate 语义实测（#1774 E1/横躺对照实验）：叠加在旋转元数据之上的
+    // 额外角度；0 = 等价默认（跟随元数据），no = 忽略元数据（不旋转）。
+    //   - SW 渲染 → no（不旋转保命；预读槽画面不上屏无副作用）
+    //   - GL 渲染 → 0（等价 mpv 默认，旋转正常且方向正确）
+    int target = gl ? 0 : -1;
+    // 幂等守卫：与已应用值一致时不写属性（写属性会触发 mpv 内部 reconfig 抖动）
+    if (m_appliedRotate.load(std::memory_order_relaxed) == target)
+        return;
+    if (gl)
+        mpv_set_property_string(m_mpv, "video-rotate", "0");
+    else
+        mpv_set_property_string(m_mpv, "video-rotate", "no");
+    m_appliedRotate.store(target, std::memory_order_relaxed);
+    dbgPrint("[视频] #1774 video-rotate => %s (gl=%d standby=%d)\n",
+             gl ? "0" : "no", (int)gl, (int)m_standby);
 }
 
 bool VideoPlayer::init(bool useDx11, bool standby) {
@@ -871,6 +912,22 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_set_option_string(m_mpv, "input-vo-keyboard", "no");
     mpv_set_option_string(m_mpv, "config", "no");
     mpv_set_option_string(m_mpv, "load-scripts", "no");
+    // #1774 修复: libmpv 的 SW 渲染路径（MPV_RENDER_API_TYPE_SW）在渲染带 ±90°
+    // 旋转元数据的视频时崩溃（READ 无效地址，多解码线程连环崩；实测 H264/HEVC
+    // 8/10bit、有无 DOVI 均崩，仅与 display matrix 旋转相关）。所有实例初始统一
+    // video-rotate=no（与 m_appliedRotate=-1 初始值一致），之后由
+    // applyRotateForPlayback() 按"当前渲染模式"动态切换：
+    //   - 预读槽(standby, SW 渲染) 恒为 no —— 画面从不直接上屏，无显示副作用；
+    //   - 播放槽 GL 互操作 恢复为元数据角度（绝对角度语义，与默认行为等效）。
+    // 必须在 loadFile 之前就设 no：mpv 内部 vo 线程渲染首帧早于任何用户侧干预。
+    mpv_set_option_string(m_mpv, "video-rotate", "no");
+    m_appliedRotate.store(-1, std::memory_order_relaxed);
+    // #1774 诊断开关: FCC_VIDEO_ROTATE 覆盖 video-rotate（如 no/90/180/270）。
+    if (const char* vr = getenv("FCC_VIDEO_ROTATE")) {
+        mpv_set_option_string(m_mpv, "video-rotate", vr);
+        m_appliedRotate.store(strcmp(vr, "no") == 0 ? -1 : atoi(vr),
+                              std::memory_order_relaxed);
+    }
     if (const char* dbg = getenv("FCC_MPV_MSG")) {
         // 诊断: FCC_MPV_MSG=vd=v,demux=v 终端打印解码/demux日志
         mpv_set_option_string(m_mpv, "terminal", "yes");
@@ -1017,6 +1074,8 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
     // #1687: 容器帧率 — SW渲染分辨率自适应降级用(发布率<视频帧率时缩渲染尺寸)
     mpv_observe_property(m_mpv, 10, "container-fps", MPV_FORMAT_DOUBLE);
+    // #1774: 视频实际渲染帧率估计（信息栏在视频模式显示此值而非主循环空转率）
+    mpv_observe_property(m_mpv, 22, "estimated-vf-fps", MPV_FORMAT_DOUBLE);
     mpv_request_log_messages(m_mpv, "warn");
 
     // Start async render thread for SW (DX11) path
@@ -1527,6 +1586,14 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 if (self->m_gpu) self->m_gpu->noteSeek();
 #endif
             }
+            if (self) {
+                // #1774: 缓存元数据旋转角度（只读属性查询，无写反馈循环）。
+                // unavailable（音乐封面/关视频轨）→ 0。
+                char* r = mpv_get_property_string(mpv, "video-params/rotate");
+                int rot = 0;
+                if (r) { rot = atoi(r) % 360; if (rot < 0) rot += 360; mpv_free(r); }
+                self->m_displayRotate.store(rot, std::memory_order_relaxed);
+            }
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
             // AO 重建完成；current-ao 的 PROPERTY_CHANGE 会同步更新缓存
@@ -1554,7 +1621,15 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 if (prop->format == MPV_FORMAT_DOUBLE) f = *(double*)prop->data;
                 else if (prop->format == MPV_FORMAT_INT64) f = (double)*(int64_t*)prop->data;
                 if (self) self->m_containerFps.store(f > 0 && f < 1000 ? f : 0.0,
-                                                    std::memory_order_relaxed);
+                                                     std::memory_order_relaxed);
+            }
+            else if (strcmp(prop->name, "estimated-vf-fps") == 0 && self) {
+                // #1774: mpv 视频实际渲染帧率估计（暂停时 mpv 保持上次值）
+                double f = 0;
+                if (prop->format == MPV_FORMAT_DOUBLE) f = *(double*)prop->data;
+                else if (prop->format == MPV_FORMAT_INT64) f = (double)*(int64_t*)prop->data;
+                self->m_estVfFps.store(f > 0 && f < 1000 ? f : 0.0,
+                                       std::memory_order_relaxed);
             }
             else if (strcmp(prop->name, "width") == 0 && prop->format == MPV_FORMAT_INT64) {
                 // 无条件接受 width：迟到的旧文件尺寸即便满足 publish 前置条件，
@@ -1725,6 +1800,16 @@ void VideoPlayer::releaseSWFrame() {
     m_mainReading.store(-1, std::memory_order_release);
     m_consumedVersion.store(m_frameVersion.load(std::memory_order_acquire),
                             std::memory_order_release);
+}
+
+int VideoPlayer::frameW() const {
+    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90)
+               ? m_frameH : m_frameW;
+}
+
+int VideoPlayer::frameH() const {
+    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90)
+               ? m_frameW : m_frameH;
 }
 
 bool VideoPlayer::gpuInteropActive() const {

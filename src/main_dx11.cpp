@@ -7734,6 +7734,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         if (!autoTest && !testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
             !softBodyActive && !videoPlaying && !uiActive &&
+            !g_viewer.slideshowActive && // #1782: 幻灯片模式定时切图不可休眠
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
             g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0) {
           std::this_thread::sleep_for(std::chrono::microseconds(500));
@@ -9978,6 +9979,15 @@ editorSkipRender:
           }
           if (targetFrameTime > 0.0)
             hpWaitUntil(frameStart + targetFrameTime);
+          else if (!desktopWallpaperIsActive() &&
+                   (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
+            // #1774(风主): 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=200)时
+            // 主循环全速空转（实测 5000+fps）——视频帧由 mpv 解码节奏发布（如
+            // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
+            // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转
+            // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
+            Sleep(1);
+          }
         }
       }
 

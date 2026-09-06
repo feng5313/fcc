@@ -47,6 +47,29 @@ extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮�
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
 extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
 extern InfoBarClickRect g_infoBarFxBtn;          // #7822 特效级别文字（FPS左侧）
+/// #1782: 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换，样式参照音乐控制面板）
+/// 播放/暂停按钮：媒体模式=播放暂停；图片模式=幻灯片开关
+extern InfoBarClickRect g_infoBarPrevBtn;        // 左切换（上一张）
+extern InfoBarClickRect g_infoBarPlayBtn;        // 播放/暂停（媒体||幻灯片）
+extern InfoBarClickRect g_infoBarNextBtn;        // 右切换（下一张）
+
+/// #1781: 图片区域右上角"最小化/关闭"按钮的屏幕矩形（鼠标悬浮显示时有效）。
+/// 由 renderFrame() 写入，由 input_handler.cpp 在鼠标点击时读取。
+struct ImgCornerBtnRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
+extern ImgCornerBtnRect g_imgCornerMinBtn;
+extern ImgCornerBtnRect g_imgCornerCloseBtn;
+
+/// #1781: 图片区域右上角按钮几何（renderer/input_handler 共用，保证触发区一致）
+struct ImgCornerBtnGeom {
+    float zoneX1=0, zoneY1=0, zoneX2=0, zoneY2=0; // 悬停触发区（按钮条+外扩边距）
+    float btnSize=24.0f;                          // 按钮边长（小图自适应缩小）
+    float stripR=0, stripT=0;                     // 按钮条右缘/顶缘（屏幕坐标，已钳制）
+    bool available=false;                         // 已加载图片且非编辑器/桌面壁纸模式
+};
+/// 计算图片右上角按钮几何（旋转感知 AABB，钳制到屏幕内）
+ImgCornerBtnGeom computeImgCornerBtnGeom();
+/// 鼠标当前是否处于图片右上角按钮触发区（信息栏可见/顶部悬停条不算）
+bool imgCornerHovered();
 
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();

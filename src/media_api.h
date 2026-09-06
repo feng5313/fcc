@@ -188,6 +188,14 @@ inline int frameH() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->frame_h ? vf->frame_h(vh) : 0;
 }
+// #1774: 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
+// 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
+inline double estimatedFps() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->estimated_vf_fps) return 0.0;
+    return mpv->estimated_vf_fps((VideoPluginHandle*)vh);
+}
 
 // ---- Controls ----
 inline void setVolume(int vol) {

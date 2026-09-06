@@ -613,7 +613,8 @@ int main(int argc, char **argv) {
       bool pluginUIActive = plugins().hasDrawCallbacks();
       if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
-          !softBodyActive && !particleActive && !pluginUIActive) {
+          !softBodyActive && !particleActive && !pluginUIActive &&
+          !g_viewer.slideshowActive) { // #1782: 幻灯片模式定时切图不可休眠
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         continue;
       }
