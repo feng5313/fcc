@@ -112,6 +112,60 @@ InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
 InfoBarClickRect g_infoBarFxBtn; // #7822 特效级别开关
 
+// #1781: 图片区域右上角"最小化/关闭"按钮矩形（悬浮显示时由 renderFrame 更新）
+ImgCornerBtnRect g_imgCornerMinBtn;
+ImgCornerBtnRect g_imgCornerCloseBtn;
+// #1781: 图片右上角按钮淡入淡出状态（0=隐藏 1=完全显示）
+static float s_imgCornerAlpha = 0.0f;
+static double s_imgCornerLastT = 0.0;
+
+// #1781: 计算图片区域右上角按钮几何（旋转感知 AABB，钳制到屏幕内）
+// 按钮条 = 关闭(右)+最小化(左) 两个 btnSize 正方形，内缩 4px 贴图片右上角；
+// 小图自适应缩小（两按钮+边距能放进图片，最小 10px）；触发区 = 按钮条外扩 12px。
+ImgCornerBtnGeom computeImgCornerBtnGeom() {
+    ImgCornerBtnGeom g;
+    auto& v = g_viewer;
+    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0 || !v.textureId)
+        return g;
+    if (editor::isEditorActive() || desktopWallpaperIsActive())
+        return g;
+    float ax, ay, aw, ah;
+    v.displayQuadAABB(ax, ay, aw, ah); // 任意角度旋转的屏幕 AABB
+    if (aw <= 1.0f || ah <= 1.0f)
+        return g;
+    constexpr float kInset = 4.0f;   // 与图片边缘的间距
+    constexpr float kMinBtn = 10.0f; // 按钮最小边长
+    // 按钮尺寸：同信息栏 24px；小图时按宽（两按钮）/高（一按钮）自适应缩小
+    float bs = 24.0f;
+    bs = std::min(bs, std::max(kMinBtn, (aw - kInset * 2.0f) * 0.5f));
+    bs = std::min(bs, std::max(kMinBtn, ah - kInset * 2.0f));
+    // 按钮条锚点（钳制到屏幕可见区，图片拖出屏幕时按钮仍可见可点）
+    float stripR = std::min(ax + aw - kInset, v.screenW - 2.0f);
+    float stripT = std::max(ay + kInset, 2.0f);
+    g.btnSize = bs;
+    g.stripR = stripR;
+    g.stripT = stripT;
+    constexpr float kZonePad = 12.0f; // 触发区外扩（隐藏时可"摸到"）
+    g.zoneX1 = stripR - bs * 2.0f - kZonePad;
+    g.zoneY1 = stripT - kZonePad;
+    g.zoneX2 = stripR + kZonePad;
+    g.zoneY2 = stripT + bs + kZonePad;
+    g.available = true;
+    return g;
+}
+
+// #1781: 鼠标是否处于图片右上角按钮触发区
+// 信息栏可见时不触发（屏幕右上已有同款按钮，避免重叠）；鼠标在顶部 32px
+// 悬停条（信息栏即将显示）也不触发。信息栏悬停条高度与 renderer.cpp 内
+// kInfoBarHoverTriggerH 保持一致（32px）。
+bool imgCornerHovered() {
+    auto& v = g_viewer;
+    ImgCornerBtnGeom g = computeImgCornerBtnGeom();
+    return g.available && !v.infoBarVisible && v.lastMouseY >= 32.0f &&
+           v.lastMouseX >= g.zoneX1 && v.lastMouseX <= g.zoneX2 &&
+           v.lastMouseY >= g.zoneY1 && v.lastMouseY <= g.zoneY2;
+}
+
 // ============================================================================
 // UI 主题 — 根据用户配置的背景色和文字色，设置 ImGui 全局颜色样式
 // 在 ImGui::NewFrame() 后、所有窗口渲染前调用
@@ -966,6 +1020,32 @@ void updateViewerFrameLogic() {
     if (v.infoBarVisible && v.currentTime > v.infoBarHideTime)
         v.infoBarVisible = false;
 
+    // #1781: 图片右上角最小化/关闭按钮 悬浮淡入/淡出
+    // 唤醒：进入触发区时 input_handler(trackCursor) 置 needsUpdate；
+    // 此处在渲染帧内推进透明度动画，动画未完成期间持续置 needsUpdate
+    // （离开触发区后淡出仍能获得连续渲染帧）。
+    {
+        bool hovered = imgCornerHovered();
+        float target = hovered ? 1.0f : 0.0f;
+        if (s_imgCornerAlpha != target) {
+            float dt = (float)(v.currentTime - s_imgCornerLastT);
+            if (dt < 0.0f) dt = 0.0f;
+            if (dt > 0.25f) dt = 0.25f;
+            s_imgCornerLastT = v.currentTime;
+            // 淡入 ~0.13s / 淡出 ~0.2s（线性），到达目标即吸附
+            float speed = target > s_imgCornerAlpha ? 8.0f : 5.0f;
+            float step = speed * dt;
+            float diff = target - s_imgCornerAlpha;
+            if (std::abs(diff) <= step)
+                s_imgCornerAlpha = target;
+            else
+                s_imgCornerAlpha += (diff > 0.0f ? step : -step);
+            v.needsUpdate = true; // 动画期间保持渲染
+        } else {
+            s_imgCornerLastT = v.currentTime;
+        }
+    }
+
     // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
     v.frameCount++;
     if (v.currentTime - v.fpsUpdateTime >= 0.5) {
@@ -1741,6 +1821,68 @@ void renderFrame() {
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
         g_infoBarFxBtn.valid = false;
+    }
+
+    // #1781: 图片区域右上角"最小化/关闭"按钮 — 同信息栏右侧图标样式，
+    // 默认隐藏，鼠标悬浮图片右上角触发区时淡入显示（见 computeImgCornerBtnGeom）。
+    // 信息栏可见时不绘制（屏幕右上已有同款按钮，避免重叠）。
+    {
+        ImgCornerBtnGeom geom = computeImgCornerBtnGeom();
+        bool show = geom.available && !v.infoBarVisible && s_imgCornerAlpha > 0.01f;
+        if (show) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            float alpha = s_imgCornerAlpha;
+            float bs = geom.btnSize;
+            ImVec2 mp = ImGui::GetIO().MousePos;
+            // 关闭（右）+ 最小化（左），两个相邻正方形贴图片右上角
+            float closeX2 = geom.stripR, closeX1 = geom.stripR - bs;
+            float minX2 = closeX1, minX1 = closeX1 - bs;
+            float y1 = geom.stripT, y2 = geom.stripT + bs;
+
+            // 最小化按钮 "—"（浅灰白横线，悬停加亮+半透明白底）
+            {
+                bool hov = (mp.x >= minX1 && mp.x <= minX2 &&
+                            mp.y >= y1 && mp.y <= y2);
+                if (hov) {
+                    dl->AddRectFilled(ImVec2(minX1, y1), ImVec2(minX2, y2),
+                                      IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+                }
+                ImU32 minCol = hov ? IM_COL32(255, 255, 255, (int)(255 * alpha))
+                                   : IM_COL32(210, 210, 210, (int)(230 * alpha));
+                float inset = bs * 0.28f;
+                float tk = std::max(1.5f, bs * 0.09f);
+                float midY = (y1 + y2) * 0.5f;
+                dl->AddLine(ImVec2(minX1 + inset, midY),
+                            ImVec2(minX2 - inset, midY), minCol, tk);
+                g_imgCornerMinBtn.x1 = minX1; g_imgCornerMinBtn.y1 = y1;
+                g_imgCornerMinBtn.x2 = minX2; g_imgCornerMinBtn.y2 = y2;
+                g_imgCornerMinBtn.valid = true;
+            }
+            // 关闭按钮 "✕"（红色 X，悬停加亮+半透明白底）
+            {
+                bool hov = (mp.x >= closeX1 && mp.x <= closeX2 &&
+                            mp.y >= y1 && mp.y <= y2);
+                if (hov) {
+                    dl->AddRectFilled(ImVec2(closeX1, y1), ImVec2(closeX2, y2),
+                                      IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+                }
+                ImU32 xCol = hov ? IM_COL32(255, 110, 110, (int)(255 * alpha))
+                                 : IM_COL32(220, 90, 90, (int)(230 * alpha));
+                float inset = bs * 0.28f;
+                float tk = std::max(1.5f, bs * 0.09f);
+                dl->AddLine(ImVec2(closeX1 + inset, y1 + inset),
+                            ImVec2(closeX2 - inset, y2 - inset), xCol, tk);
+                dl->AddLine(ImVec2(closeX2 - inset, y1 + inset),
+                            ImVec2(closeX1 + inset, y2 - inset), xCol, tk);
+                g_imgCornerCloseBtn.x1 = closeX1; g_imgCornerCloseBtn.y1 = y1;
+                g_imgCornerCloseBtn.x2 = closeX2; g_imgCornerCloseBtn.y2 = y2;
+                g_imgCornerCloseBtn.valid = true;
+            }
+        } else {
+            // 隐藏/不可用时矩形无效（点击不拦截）
+            g_imgCornerMinBtn.valid = false;
+            g_imgCornerCloseBtn.valid = false;
+        }
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方

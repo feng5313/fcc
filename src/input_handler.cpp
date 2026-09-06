@@ -2243,6 +2243,13 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   v.lastMouseX = newMouseX;
   v.lastMouseY = newMouseY;
 
+  // #1781: 图片右上角最小化/关闭按钮 — 鼠标进入触发区时唤醒渲染（淡入）。
+  // 必须放在输入路径：主循环脏标志跳过渲染时 updateViewerFrameLogic 不执行，
+  // 悬浮检测若只在渲染帧做，静止画面下按钮永远无法出现。
+  // 悬停期间持续置 needsUpdate（悬停高亮/按下反馈实时刷新）。
+  if (imgCornerHovered())
+    v.needsUpdate = true;
+
   if (v.residentMode) {
     if (!s.mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
@@ -2474,6 +2481,52 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!lmbDownNow) {
         s_lmbPressedOnCloseBtn = false;
         s_lmbPressedOnMinBtn = false;
+      }
+      // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
+      v.lmbWasDown = lmbDownNow;
+      v.mouseOnImage = false;
+      return;
+    }
+  }
+
+  // #1781: 图片区域右上角"最小化/关闭"按钮（鼠标悬浮显示）：点击拦截
+  // 与信息栏按钮同样的按下→释放同区域判定；矩形仅按钮实际显示时有效
+  // （g_imgCornerXxxBtn.valid 由 renderFrame 按 s_imgCornerAlpha 更新）
+  {
+    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool onCloseBtn = g_imgCornerCloseBtn.valid &&
+                      cursorPos.x >= (long)g_imgCornerCloseBtn.x1 &&
+                      cursorPos.x <= (long)g_imgCornerCloseBtn.x2 &&
+                      cursorPos.y >= (long)g_imgCornerCloseBtn.y1 &&
+                      cursorPos.y <= (long)g_imgCornerCloseBtn.y2;
+    bool onMinBtn = g_imgCornerMinBtn.valid &&
+                    cursorPos.x >= (long)g_imgCornerMinBtn.x1 &&
+                    cursorPos.x <= (long)g_imgCornerMinBtn.x2 &&
+                    cursorPos.y >= (long)g_imgCornerMinBtn.y1 &&
+                    cursorPos.y <= (long)g_imgCornerMinBtn.y2;
+    if (onCloseBtn || onMinBtn) {
+      // 仅当按下动作也发生在按钮上时才触发（防止从图片拖拽到此释放误触发）
+      static bool s_lmbPressedOnImgCloseBtn = false;
+      static bool s_lmbPressedOnImgMinBtn = false;
+      if (lmbDownNow && !v.lmbWasDown) {
+        if (onCloseBtn) s_lmbPressedOnImgCloseBtn = true;
+        if (onMinBtn) s_lmbPressedOnImgMinBtn = true;
+      }
+      if (!lmbDownNow && v.lmbWasDown) {
+        if (s_lmbPressedOnImgCloseBtn && onCloseBtn) {
+          dbgPrint("[退出] 图片右上角退出按钮被点击\n");
+          v.shouldExit = true;
+        }
+        if (s_lmbPressedOnImgMinBtn && onMinBtn) {
+          dbgPrint("[最小化] 图片右上角最小化按钮被点击\n");
+          ShowWindow(g_hwnd, SW_MINIMIZE);
+        }
+        s_lmbPressedOnImgCloseBtn = false;
+        s_lmbPressedOnImgMinBtn = false;
+      }
+      if (!lmbDownNow) {
+        s_lmbPressedOnImgCloseBtn = false;
+        s_lmbPressedOnImgMinBtn = false;
       }
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
