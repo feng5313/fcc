@@ -47,6 +47,11 @@ extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮�
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
 extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
 extern InfoBarClickRect g_infoBarFxBtn;          // #7822 特效级别文字（FPS左侧）
+/// #1782: 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换，样式参照音乐控制面板）
+/// 播放/暂停按钮：媒体模式=播放暂停；图片模式=幻灯片开关
+extern InfoBarClickRect g_infoBarPrevBtn;        // 左切换（上一张）
+extern InfoBarClickRect g_infoBarPlayBtn;        // 播放/暂停（媒体||幻灯片）
+extern InfoBarClickRect g_infoBarNextBtn;        // 右切换（下一张）
 
 /// #1781: 图片区域右上角"最小化/关闭"按钮的屏幕矩形（鼠标悬浮显示时有效）。
 /// 由 renderFrame() 写入，由 input_handler.cpp 在鼠标点击时读取。

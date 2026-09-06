@@ -111,6 +111,10 @@ InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
 InfoBarClickRect g_infoBarFxBtn; // #7822 特效级别开关
+// #1782: 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换）
+InfoBarClickRect g_infoBarPrevBtn;
+InfoBarClickRect g_infoBarPlayBtn;
+InfoBarClickRect g_infoBarNextBtn;
 
 // #1781: 图片区域右上角"最小化/关闭"按钮矩形（悬浮显示时由 renderFrame 更新）
 ImgCornerBtnRect g_imgCornerMinBtn;
@@ -943,6 +947,30 @@ void updateViewerFrameLogic() {
     auto& v = g_viewer;
     v.currentTime = getTimeNow();
 
+    // #1782: 幻灯片模式 — 每间隔切下一张（图片/GIF/内置动画等看图内容）
+    // 切到视频/音乐（showImage 同步置位 isVideo/isMusic）或进入编辑器时
+    // 自动停止；列表空防御性停止。主循环脏标志已放行保证 tick 连续运行。
+    if (v.slideshowActive) {
+        if (editor::isEditorActive() || v.images.empty()) {
+            v.slideshowActive = false;
+            v.showToast(_("幻灯片: 关"));
+            v.needsUpdate = true;
+        } else if (v.isVideo || v.isMusic) {
+            // 幻灯片自动切到媒体文件（或用户在幻灯片中切到）→ 停止，
+            // 让视频/音乐按自身逻辑播放（避免3秒后被强行切走）
+            v.slideshowActive = false;
+            v.showToast(_("幻灯片: 关"));
+            v.needsUpdate = true;
+        } else if (v.currentTime >= v.slideshowNextTime) {
+            showImageSkipSmall(1);
+            // 计时重置在 showImage 内统一处理（手动切图同样重置）；
+            // 单图列表/同图早退路径不会走到重置 → 此处兜底防每帧空调用
+            if (v.currentTime >= v.slideshowNextTime)
+                v.slideshowNextTime = v.currentTime +
+                    std::max(1.0f, g_config.slideshowInterval);
+        }
+    }
+
     // 缩放动画
     if (v.zoomAnimating && !v.isDragging) {
         float lerp = 0.4f;
@@ -1539,7 +1567,13 @@ void renderFrame() {
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        float centerW = infoW + editorFpsGap + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + topmostW + residentW;
+        // #1782: 文件名左侧导航三按钮区（左切换/播放暂停/右切换）
+        // 按钮边长24px同右上角按钮，间距2px同音乐面板gap，与info文字间隔10px
+        constexpr float kNavBtnS = 24.0f;
+        constexpr float kNavBtnGap = 2.0f;
+        constexpr float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
+        constexpr float kNavInfoGap = 10.0f;
+        float centerW = kNavBtnsW + kNavInfoGap + infoW + editorFpsGap + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + topmostW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -1570,6 +1604,91 @@ void renderFrame() {
         // center 区（字体 0.93）
         ImGui::PushFont(nullptr, baseSize * 0.93f);
         float centerFontH = ImGui::GetTextLineHeight();
+
+        // ── #1782: 导航三按钮（左切换/播放暂停/右切换）─ 文件名左侧 ──
+        // 样式参照音乐控制面板 iconBtn：hover 半透明高亮底 + 主题图标色；
+        // 形状复用音乐面板 IC_Prev/IC_Play/IC_Pause/IC_Next。
+        // 点击处理在 input_handler.cpp（矩形经 g_infoBarXxxBtn 传递）。
+        // 垂直对齐: 按钮中心 = info 文字中心（文字 y=4 起、行高 centerFontH），
+        // 尺寸默认 24px，若上下溢出信息栏(0~32)则按中心自适应缩小。
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImVec2 mp = ImGui::GetIO().MousePos;
+            float textCY = 4.0f + centerFontH * 0.5f; // info 文字垂直中心
+            float btnS = std::min(kNavBtnS,
+                std::min(textCY - 1.0f, 31.0f - textCY) * 2.0f); // 完整落入 1~31
+            if (btnS < 10.0f) btnS = 10.0f;                       // 最小可点击尺寸
+            float by1 = textCY - btnS * 0.5f;
+            float by2 = textCY + btnS * 0.5f;
+            int a8 = (int)(255 * alpha);
+            // 播放/暂停语义（与点击行为严格对齐，见 input_handler.cpp）：
+            // 媒体上下文=mpv视频/动图/音乐、fcp内嵌音频、动画fcp → 反映实际播放状态；
+            // 纯图片模式（含内置GIF/WebP/Cursor/FBX看图动画）= 幻灯片开关状态
+            bool mediaCtx = media::available() &&
+                (v.isVideo || v.isAnimatedGif || v.isMusic ||
+                 v.fcpAudioActive || v.fcpAudioAnimMode);
+            bool showPauseIcon;
+            if (v.fcpAudioActive && media::available())
+                showPauseIcon = !media::isPaused();         // fcp音频播放状态
+            else if (v.fcpAudioAnimMode && v.fcpPlayer.isLoaded())
+                showPauseIcon = !v.fcpPlayer.isPaused();    // 动画fcp播放状态
+            else if (mediaCtx)
+                showPauseIcon = !media::isPaused();         // mpv媒体播放状态
+            else
+                showPauseIcon = v.slideshowActive;          // 图片模式=幻灯片开关
+
+            // 单个按钮绘制（kind: 0=左切换 1=播放暂停 2=右切换）
+            auto drawNavBtn = [&](InfoBarClickRect* rect, float bx1, int kind) {
+                float bx2 = bx1 + btnS;
+                float cx = (bx1 + bx2) * 0.5f, cy = (by1 + by2) * 0.5f;
+                bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
+                if (hov) {
+                    dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
+                                      mpHov(a8), 4.0f);
+                    const char* tip;
+                    switch (kind) {
+                        case 0: tip = _("上一张"); break;
+                        case 2: tip = _("下一张"); break;
+                        default: tip = mediaCtx ? _("播放/暂停") : _("幻灯片"); break;
+                    }
+                    ImGui::SetTooltip("%s", tip);
+                }
+                ImU32 col = hov ? mpIconHi(a8) : mpIcon((int)(230 * alpha));
+                // 图标几何（与音乐面板 iconBtn 完全一致的三角/竖条形状）
+                float s = btnS * 0.35f;
+                float h = s * 0.75f;
+                auto tri = [&](float ox, bool right) {
+                    if (right) dl->AddTriangleFilled({ox - s * 0.5f, cy - h},
+                                                     {ox - s * 0.5f, cy + h},
+                                                     {ox + s * 0.6f, cy}, col);
+                    else dl->AddTriangleFilled({ox + s * 0.5f, cy - h},
+                                               {ox + s * 0.5f, cy + h},
+                                               {ox - s * 0.6f, cy}, col);
+                };
+                auto vb = [&](float x) { // 竖条：半高s*0.6 半宽s*0.075
+                    dl->AddRectFilled({x - s * 0.075f, cy - s * 0.6f},
+                                      {x + s * 0.075f, cy + s * 0.6f}, col);
+                };
+                switch (kind) {
+                    case 0: vb(cx - s * 0.6f); tri(cx + s * 0.2f, false); break; // ◀|
+                    case 1:
+                        if (showPauseIcon) { vb(cx - s * 0.3f); vb(cx + s * 0.3f); } // ⏸
+                        else tri(cx, true);                                            // ▶
+                        break;
+                    case 2: tri(cx - s * 0.2f, true); vb(cx + s * 0.6f); break;      // |▶
+                }
+                rect->x1 = bx1; rect->y1 = by1;
+                rect->x2 = bx2; rect->y2 = by2;
+                rect->valid = true;
+            };
+
+            // 实际按钮组宽 < 布局槽位(kNavBtnsW)时整组水平居中（间距均匀）
+            float navStart = curX + (kNavBtnsW - (btnS * 3.0f + kNavBtnGap * 2.0f)) * 0.5f;
+            drawNavBtn(&g_infoBarPrevBtn, navStart, 0);
+            drawNavBtn(&g_infoBarPlayBtn, navStart + btnS + kNavBtnGap, 1);
+            drawNavBtn(&g_infoBarNextBtn, navStart + (btnS + kNavBtnGap) * 2.0f, 2);
+            curX += kNavBtnsW + kNavInfoGap;
+        }
 
         // info 部分（白色）
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
@@ -1821,6 +1940,10 @@ void renderFrame() {
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
         g_infoBarFxBtn.valid = false;
+        // #1782: 导航三按钮
+        g_infoBarPrevBtn.valid = false;
+        g_infoBarPlayBtn.valid = false;
+        g_infoBarNextBtn.valid = false;
     }
 
     // #1781: 图片区域右上角"最小化/关闭"按钮 — 同信息栏右侧图标样式，

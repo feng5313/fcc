@@ -70,6 +70,12 @@ struct ViewerState {
     double infoBarHideTime = 0;
     double currentTime = 0; // 当前时间（秒）
 
+    // #1782: 幻灯片模式（信息栏播放/暂停按钮开启，图片模式专用）
+    // 运行时状态不持久化；每 slideshowInterval 秒自动切下一张。
+    // 切到视频/音乐或进入编辑器时由 tick 自动停止（见 updateViewerFrameLogic）
+    bool slideshowActive = false;
+    double slideshowNextTime = 0; // 下一次切图时间（秒，时间源同 currentTime）
+
     // 提示文字（Toast）
     std::string toastText;
     double toastHideTime = 0;

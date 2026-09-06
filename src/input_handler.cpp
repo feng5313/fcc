@@ -2553,14 +2553,22 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
     bool onFx = checkClickRect(g_infoBarFxBtn); // #7822 特效级别开关
+    // #1782: 导航三按钮（文件名左侧：左切换/播放暂停/右切换）
+    bool onNavPrev = checkClickRect(g_infoBarPrevBtn);
+    bool onNavPlay = checkClickRect(g_infoBarPlayBtn);
+    bool onNavNext = checkClickRect(g_infoBarNextBtn);
 
-    if (onWheelMode || onTopMost || onResident || onFps || onFx) {
+    if (onWheelMode || onTopMost || onResident || onFps || onFx ||
+        onNavPrev || onNavPlay || onNavNext) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
       static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
       static bool s_pressedOnFps = false;
       static bool s_pressedOnFx = false;
+      static bool s_pressedOnNavPrev = false; // #1782 导航按钮
+      static bool s_pressedOnNavPlay = false;
+      static bool s_pressedOnNavNext = false;
 
       if (lmbDownNow && !v.lmbWasDown) {
         s_lmbPressedOnText = true;
@@ -2569,6 +2577,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnResident = onResident;
         s_pressedOnFps = onFps;
         s_pressedOnFx = onFx;
+        s_pressedOnNavPrev = onNavPrev;
+        s_pressedOnNavPlay = onNavPlay;
+        s_pressedOnNavNext = onNavNext;
       }
       if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnText) {
         if (s_pressedOnWheel && onWheelMode) {
@@ -2640,12 +2651,41 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             v.needsUpdate = true;
           }
         }
+        // #1782: 导航三按钮 — 左切换/右切换=切图；播放/暂停=媒体控制(同空格键)或幻灯片开关
+        if (s_pressedOnNavPrev && onNavPrev) {
+          showImageSkipSmall(-1);
+          v.showInfoBar();
+        }
+        if (s_pressedOnNavPlay && onNavPlay) {
+          // 播放/暂停（语义与图标渲染端对齐，见 renderer.cpp）：
+          //   fcp音频/动画fcp → 空格键同款处理（音频+动画同步暂停/恢复）
+          //   mpv视频/动图/音乐 → media::togglePause()（与视频/音乐控制面板播放按钮一致）
+          //   纯图片模式（含内置GIF/WebP/Cursor/FBX看图动画）→ 幻灯片开关
+          if (!imageOpsToggleFcpAudioPause()) {
+            if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+              media::togglePause(); // 媒体播放/暂停（同音乐/视频面板按钮）
+            } else {
+              v.slideshowActive = !v.slideshowActive;
+              v.slideshowNextTime = v.currentTime + g_config.slideshowInterval;
+              v.showToast(v.slideshowActive ? _("幻灯片: 开") : _("幻灯片: 关"));
+            }
+          }
+          v.showInfoBar();
+          v.needsUpdate = true;
+        }
+        if (s_pressedOnNavNext && onNavNext) {
+          showImageSkipSmall(1);
+          v.showInfoBar();
+        }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
         s_pressedOnFx = false;
+        s_pressedOnNavPrev = false;
+        s_pressedOnNavPlay = false;
+        s_pressedOnNavNext = false;
       }
       if (!lmbDownNow) {
         s_lmbPressedOnText = false;
@@ -2654,6 +2694,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnResident = false;
         s_pressedOnFps = false;
         s_pressedOnFx = false;
+        s_pressedOnNavPrev = false;
+        s_pressedOnNavPlay = false;
+        s_pressedOnNavNext = false;
       }
       // 在文字区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;

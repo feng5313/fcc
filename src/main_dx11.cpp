@@ -6794,6 +6794,7 @@ int main(int argc, char **argv) {
         if (!autoTest && !testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
             !softBodyActive && !videoPlaying && !uiActive &&
+            !g_viewer.slideshowActive && // #1782: 幻灯片模式定时切图不可休眠
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
             g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0) {
           std::this_thread::sleep_for(std::chrono::microseconds(500));

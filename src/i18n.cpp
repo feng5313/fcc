@@ -390,6 +390,12 @@ void I18n::initDefaults() {
     t["滚轮切换"] = "Wheel: Switch";
     t["顶置: 开"] = "Topmost: On";
     t["顶置: 关"] = "Topmost: Off";
+    // #1782 幻灯片模式（信息栏播放/暂停按钮）
+    t["幻灯片: 开"] = "Slideshow: On";
+    t["幻灯片: 关"] = "Slideshow: Off";
+    t["幻灯片"] = "Slideshow";
+    t["幻灯片间隔(秒)"] = "Slideshow interval(s)";
+    t["播放/暂停"] = "Play/Pause";
     // #7822 特效级别开关 (完整键, 避免与均衡器"中"=C等裸键冲突)
     t["特效:无"] = "FX:None";
     t["特效:低"] = "FX:Low";
@@ -1828,6 +1834,12 @@ t["光斑"] = "GlowSpot";
     t["滚轮切换"] = "ホイール: 切替";
     t["顶置: 开"] = "最前面: オン";
     t["顶置: 关"] = "最前面: オフ";
+    // #1782 幻灯片模式（信息栏播放/暂停按钮）
+    t["幻灯片: 开"] = "スライドショー: オン";
+    t["幻灯片: 关"] = "スライドショー: オフ";
+    t["幻灯片"] = "スライドショー";
+    t["幻灯片间隔(秒)"] = "スライドショー間隔(秒)";
+    t["播放/暂停"] = "再生/一時停止";
     // #7822 特效级别开关
     t["特效:无"] = "エフェクト:なし";
     t["特效:低"] = "エフェクト:低";
@@ -3484,6 +3496,12 @@ t["光斑"] = "光の玉";
     t["滚轮切换"] = "Molette: Commuter";
     t["顶置: 开"] = "Premier plan: Activé";
     t["顶置: 关"] = "Premier plan: Désactivé";
+    // #1782 幻灯片模式（信息栏播放/暂停按钮）
+    t["幻灯片: 开"] = "Diaporama: Activé";
+    t["幻灯片: 关"] = "Diaporama: Désactivé";
+    t["幻灯片"] = "Diaporama";
+    t["幻灯片间隔(秒)"] = "Intervalle diaporama(s)";
+    t["播放/暂停"] = "Lecture/Pause";
     // #7822 特效级别开关
     t["特效:无"] = "Effets : Aucun";
     t["特效:低"] = "Effets : Bas";
@@ -4867,6 +4885,12 @@ t["光斑"] = "Tache lumineuse";
     t["滚轮切换"] = "Rad: Wechseln";
     t["顶置: 开"] = "Oben: Ein";
     t["顶置: 关"] = "Oben: Aus";
+    // #1782 幻灯片模式（信息栏播放/暂停按钮）
+    t["幻灯片: 开"] = "Diashow: An";
+    t["幻灯片: 关"] = "Diashow: Aus";
+    t["幻灯片"] = "Diashow";
+    t["幻灯片间隔(秒)"] = "Diashow-Intervall(s)";
+    t["播放/暂停"] = "Wiedergabe/Pause";
     // #7822 特效级别开关
     t["特效:无"] = "Effekte: Aus";
     t["特效:低"] = "Effekte: Niedrig";
@@ -6249,6 +6273,12 @@ t["光斑"] = "Lichtfleck";
     t["滚轮切换"] = "Rueda: Cambiar";
     t["顶置: 开"] = "Fijo: Sí";
     t["顶置: 关"] = "Fijo: No";
+    // #1782 幻灯片模式（信息栏播放/暂停按钮）
+    t["幻灯片: 开"] = "Presentación: Activada";
+    t["幻灯片: 关"] = "Presentación: Desactivada";
+    t["幻灯片"] = "Presentación";
+    t["幻灯片间隔(秒)"] = "Intervalo presentación(s)";
+    t["播放/暂停"] = "Reproducir/Pausar";
     // #7822 特效级别开关
     t["特效:无"] = "Efectos: Ninguno";
     t["特效:低"] = "Efectos: Bajo";

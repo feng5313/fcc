@@ -1225,6 +1225,11 @@ void showImage(int idx) {
 
     // 音乐文件不显示信息栏
     if (!v.isMusic) v.showInfoBar();
+
+    // #1782: 幻灯片运行中切图（自动tick或用户手动导航）→ 统一重新计时。
+    // 切到视频/音乐时的停止判定由 updateViewerFrameLogic 的 tick 处理。
+    if (v.slideshowActive)
+        v.slideshowNextTime = platformGetTime() + g_config.slideshowInterval;
 }
 
 void showImageSkipSmall(int direction) {
