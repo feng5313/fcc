@@ -1441,7 +1441,18 @@ void ParticleSystem::update(float dt) {
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 
-    // ---- Pass 1: 鐗╃悊姝ヨ繘 ----
+    // ---- Pass 1: 物理步进 ----
+    // #1786修复: phys懒加载(Z6c-v2)后, 不走warmup的路径(--test-particle-gl e2e
+    // 在主循环前退出, 两条warmup调用均未执行)physicsProgram恒0 → glUseProgram(0)
+    // + dispatch 静默no-op = e2e全部物理测试在"无物理"下运行(鱼静止/鼠标交互
+    // 失效假FAIL)。update()首帧自愈懒加载; 失败则跳过本帧物理(发射/渲染不受累)。
+    if (!gpu_->physicsProgram) {
+        gpu_->physicsProgram =
+            glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
+        dbgPrint("[particles] physics程序update懒加载: prog=%d\n",
+                 (int)gpu_->physicsProgram);
+    }
+    if (!gpu_->physicsProgram) return;
     glUseProgram(gpu_->physicsProgram);
 
     EnvUBO envUBO;

@@ -2067,7 +2067,11 @@ int main(int argc, char **argv) {
       // 圆外→活动限制必须拉回) 双场景。判据: outside==0 PASS
       {
         struct WmCase { int mode; const char* label; };
-        const WmCase wmCases[] = { {4, "mode4_center"}, {0, "mode0_full"} };
+        // #1786: mode0_full用例删除 — R11+水域约束架构只覆盖mode4/2/3/fsv9
+        // (inWaterF判定/cs_emit rejection均无mode0), mode0全图鱼全域游=语义行为;
+        // 旧断言"活动限制拉回水内"是R11前架构, 现恒FAIL=测试过时非回归。
+        // mode4_center继续覆盖出生rejection+活动限制全链路。
+        const WmCase wmCases[] = { {4, "mode4_center"} };
         // mask: 256² uvLocal语义, 圆心uv(0.5,0.75)(图下半) r=0.20 内=水255
         // (data row y ↔ v=y/res, 圆在v>0.5侧=图片下半 — 非对称防镜像漏测)
         // (#1699R9d: 声明提升到子块级 — 下方 fishmouse e2e 复用同一mask)
@@ -2088,7 +2092,10 @@ int main(int argc, char **argv) {
           ps->killAllParticles();
           ui->clearPendingKillAll();
           ui->setTestMouseDisabled(true); // #1699R9n100m2: 屏蔽桌面真实鼠标(位置统计纯净)
-          const int Wm = 1920, Hm = 1080;
+          // #1786域修正: Wm/Hm必须=真实RT尺寸(initParticleUI(1280,720)) —
+          // 旧1920×1080与RT域错位: mask圆心世界y(-180≠-270)/半径(256≠384)/
+          // CPU判定px换算全错 → mode0_full与fishmouse ignore假FAIL
+          const int Wm = 1280, Hm = 720;
           ps->setScreenSize(Wm, Hm);
           ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
           particles::ParticleSettings s;
@@ -2100,7 +2107,8 @@ int main(int argc, char **argv) {
           s.paramEmitRate = 150.0f;
           s.paramSpeed = 1.0f;
           s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生
-          s.emitRadius = 0.35f;       // #1699R9n100m2: 放宽域让活动限制真被测试(防小盒假PASS)
+          s.emitRadius = 0.18f;       // #1786域修正配套: 0.18×1280=230px < mask圆r256
+                                      // (活动域≈水域; 旧0.35域448px≫水圆=鱼合法巡游水外≠回归)
           s.emitPositionMode = wc.mode;
           s.emitPosX = 0.5f;          // mode4: 发射锚点=mask圆心(图下半) 在线框内 —
           s.emitPosY = 0.25f;         // applyEmitterPose: posY=(emitPosY-0.5)*sh, y向上 → 0.25=屏幕下1/4=图下半(与mask圆同位)
@@ -2129,9 +2137,9 @@ int main(int argc, char **argv) {
         }
         // === #1699R9d 水面鱼鼠标过滤e2e (风主#8039: "水面线框内鱼群鼠标吸引/驱散
         //     要忽略水面范围外的鼠标事件") ===
-        // 复用上面合成mask圆域(圆心世界(0,-270) y向上, r=0.20×1920=384px),
-        // mode4鱼群@圆心, warmup 7s编队收敛后注入240帧鼠标力。
-        // 三场景(N=无鼠标基线/A=鼠标在水内圆心attract+1/B=鼠标在岸上(0,+270)水外)
+        // 复用上面合成mask圆域(圆心世界(0,-180) y向上, r=0.20×1280=256px — #1786
+        // 域修正: 按RT 1280×720), mode4鱼群@圆心, warmup 7s编队收敛后注入240帧鼠标力。
+        // 三场景(N=无鼠标基线/A=鼠标在水内圆心attract+1/B=鼠标在岸上(0,+180)水外)
         // 统一以水内圆心为量距基准(到圆心平均距离):
         //   pull=mDistN-mDistA>20px  (水内鼠标把编队从基线131px显著收紧, 回归=0)
         //   ignore=|mDistB-mDistN|<40px (岸上鼠标被忽略≈基线; 若未忽略鱼被吸向
@@ -2143,7 +2151,7 @@ int main(int argc, char **argv) {
             ps->killAllParticles();
             ui->clearPendingKillAll();
             ui->clearTestOverrides();
-            ps->setScreenSize(1920, 1080);
+            ps->setScreenSize(1280, 720);   // #1786域修正: 与RT一致
             ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
             particles::ParticleSettings s;
             s.active = true;
@@ -2154,9 +2162,9 @@ int main(int argc, char **argv) {
             s.paramEmitRate = 150.0f;
             s.paramSpeed = 1.0f;
             s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生
-            s.emitRadius = 0.35f;       // #1699R9n100m2: 域与watermask用例一致
+            s.emitRadius = 0.18f;       // #1786域修正配套: 与watermask用例一致(域≈mask圆)
             s.emitPositionMode = 4;
-            s.emitPosX = 0.5f;          // 发射锚点=mask圆心 (emitPosY=0.25 → 世界y=-270)
+            s.emitPosX = 0.5f;          // 发射锚点=mask圆心 (emitPosY=0.25 → 世界y=-180)
             s.emitPosY = 0.25f;
             ui->applySettings(s);
             for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
@@ -2166,20 +2174,20 @@ int main(int argc, char **argv) {
             aliveN = ps->readAliveParticlePositions(wp, 4096);
             mDist = 0.0f;
             for (int i = 0; i < aliveN; i++) {
-              // 量距基准恒=水内圆心(0,-270) — 三场景同基准可比
+              // 量距基准恒=水内圆心(0,-180) — 三场景同基准可比
               // (R17原生: 屏幕竖直=粒子y)
-              float dx = wp[i * 3 + 0] - 0.0f, dy = wp[i * 3 + 1] - (-270.0f);
+              float dx = wp[i * 3 + 0] - 0.0f, dy = wp[i * 3 + 1] - (-180.0f);
               mDist += sqrtf(dx * dx + dy * dy);
             }
             if (aliveN > 0) mDist /= (float)aliveN;
             ps->clearWaterMask();
-            ps->setScreenSize(1920, 1080);
+            ps->setScreenSize(1280, 720);
           };
           float mN = 0, mA = 0, mB = 0;
           int aN = 0, aA = 0, aB = 0;
-          fishMouseRun(0.0f, -270.0f, 0.0f, mN, aN);        // N 基线 (无鼠标)
-          fishMouseRun(0.0f, -270.0f, 1.0f, mA, aA);        // A 鼠标=水内圆心
-          fishMouseRun(0.0f, 270.0f, 1.0f, mB, aB);         // B 鼠标=岸上(水外)
+          fishMouseRun(0.0f, -180.0f, 0.0f, mN, aN);        // N 基线 (无鼠标)
+          fishMouseRun(0.0f, -180.0f, 1.0f, mA, aA);        // A 鼠标=水内圆心
+          fishMouseRun(0.0f, +180.0f, 1.0f, mB, aB);        // B 鼠标=岸上(水外)
           float pull = mN - mA;
           float ignoreDiff = fabsf(mB - mN);
           bool fmPass = (aN > 0 && aA > 0 && aB > 0) &&

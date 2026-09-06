@@ -1800,7 +1800,13 @@ void main(){
         // 图片底部正常速度, 图片顶部×(1-T)线性过渡(T=水波slot「透视效果」vfxE,
         // 鱼无独立透视滑条复用水波)。maxSpdF是全部速度统一源(mode3锚速/前速/
         // seek/钳制/vminF(L2475从maxSpdF派生)全消费它) → 一处乘全链生效。
-        if(emitModeF == 3 || emitModeF == 4 || fsv == 9){
+        // #1786(风主#8390"鱼群鼠标交互失效, 参照飞鸟修复"): 鼠标交互激活期
+        // (fishSteerW>0)豁免T衰减 — maxSpdF同时是转向seek的动力源(velDes=
+        // seekDir×maxSpdF, 差值控制加速度∝它), 鱼群默认位置图上部(t01≈0.8)
+        // ×T后速度仅剩44%~20% → 鼠标驱散/吸引的转向动力同步衰减=几乎无响应
+        // 观感; 飞鸟交互力直推accel独立于巡航速度恒生效。交互期恢复全速,
+        // 驶出影响域(fishSteerW归零)自然回落透视减速 — 透视观感与交互灵敏兼得。
+        if((emitModeF == 3 || emitModeF == 4 || fsv == 9) && fishSteerW <= 0.001){
             if(uFishPerspT > 0.001){
                 // 域=活动区y范围: mask激活用mask矩形(hw>0.5双保险防默认值0.5误判),
                 // 否则emitter盒(posShape.y±sizeDir.y*0.5), 越界兜底全速

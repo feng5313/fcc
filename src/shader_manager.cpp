@@ -114,21 +114,21 @@ static std::string locateRoot() {
         // #1778(风主"exe直接识别项目res, 复制个屁"): 开发树项目res**优先**
         // — 旧 exe/shaders 优先=改项目res不生效需手动复制到build; 现项目
         // res(若有)直接生效+热重载; 安装版无项目res回退exe/shaders不受影响
-        size_t p1 = exe.find_last_of('/');
-        if (p1 != std::string::npos) {
-            std::string buildCfg = exe.substr(0, p1);          // .../build/Release
-            size_t p2 = buildCfg.find_last_of('/');
-            if (p2 != std::string::npos) {
-                std::string buildDir = buildCfg.substr(0, p2); // .../build
-                size_t p3 = buildDir.find_last_of('/');
-                if (p3 != std::string::npos) {
-                    std::string rootDir = buildDir.substr(0, p3);
-                    std::string c2 = rootDir + "/res/shaders";
-                    if (dirExists(c2)) return c2;
-                }
-                // 也支持 <root>\build\fcc.exe 布局
-                std::string c2b = buildDir + "/../res/shaders";
-                if (dirExists(c2b)) return c2b;
+        // #1786修复: 旧推导在 build/Release (VS两级布局)下错位一级 —
+        // exe=.../build/Release → 旧c2=rootDir/res 即 .../res (多退一级),
+        // c2b=build/../res 同错 → 项目res从未命中, 开发树一直读exe旁陈旧
+        // shaders副本(改项目res不生效, e2e全测旧shader)。改逐级向上探测
+        // <ancestor>/res/shaders (≤4级, 覆盖 build/Release、build/RelWithDebInfo、
+        // build、自定义多级), 安装版(各级无项目res)自然回退exe/shaders。
+        {
+            std::string dir = exe;
+            for (int up = 0; up < 4 && !dir.empty(); up++) {
+                size_t p = dir.find_last_of('/');
+                if (p == std::string::npos) break;
+                dir = dir.substr(0, p); // 向上一级
+                if (dir.empty()) break;
+                std::string cand = dir + "/res/shaders";
+                if (dirExists(cand)) return cand;
             }
         }
         std::string c1 = exe + "/shaders";
