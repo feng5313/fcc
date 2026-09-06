@@ -678,6 +678,9 @@ void main(){
     // 冲刺, 1=吸引回转绕弧); +2.0偏移=吸引语义(消费端解码orb=w-2·attr, 省
     // 独立flag寄存器 — 全kernel寄存器压力敏感: 附加局部数组曾致鸟/雹2×回归)
     float fishSteerOrbit = 0.0;
+    // #1790R4(风主#8402/#8403): 群锚点鼠标导向用发射器级attract(门控后,
+    // 全体成员同值=编队一致; 无状态纯函数, 行为目标级无速度/位置硬改)
+    float fishMouseAttract = 0.0;
     if(type==16u || type==5u || type==6u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
@@ -714,6 +717,9 @@ void main(){
             }
         }
         if(!waterMouseIgnore){
+        // #1790R4: 发射器级attract(全体成员同值) — 群锚点鼠标导向消费;
+        // 仅type6鱼块读取(鸟/昆虫不消费, 赋值无害)
+        fishMouseAttract = attract;
         float scatter = uMouse.w;       // 瞬时散开冲量 (全局, 点击散开对所有昆虫生效)
         // R17: 鱼原生屏幕坐标 pos.xy — accel积分式物理下鼠标力直接生效
         vec2 toMouse = mousePos - pos.xy;
@@ -721,8 +727,12 @@ void main(){
 
         // 影响半径: |attract| × 图片宽度/2
         // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
+        // #1790R4(风主#8400"驱散逻辑混乱重写"): 鱼废除×0.33缩小 — 鱼群驱散
+        // 须覆盖群体范围(0.2滑条×1280下42px微型泡=驱散不可见根因之一);
+        // 昆虫/飞鸟保持原语义。
         float imgW = uBoundsMax.x - uBoundsMin.x;
-        float influenceR = abs(attract) * imgW * 0.5 * ((attract < 0.0) ? 0.33 : 1.0);
+        float influenceR = abs(attract) * imgW * 0.5
+                         * ((attract < 0.0 && type != 6u) ? 0.33 : 1.0);
 
         // #1790R3(风主#8396/#8400): 鱼吸引=穿掠-回转循环 — 影响半径须容纳
         // "越过鼠标3~8身长的回转点"(每鱼seed随机), 否则滑条|vfxC|小时回转
@@ -799,12 +809,11 @@ void main(){
             } else {
                 // === 驱散(负值): 远离鼠标 ===
                 if(type == 6u){
-                    // #1778R3(风主): 鱼转向语义 — 记录背离鼠标方向+强度,
-                    // 由鱼块偏转行进向实现"快速摆尾掉头/弧线绕过"。
-                    // #1786R2b(风主#8390): 禁斥力直推 — 推出水面mask+硬改速度;
-                    // 逃逸爆发力由鱼块行为强化+C-start逃逸块承载。
-                    // #1790R3: orbit=0=驱离敏捷段(100ms摆尾转向+加速,
-                    // 刚度×(1+9w)+速度×(1+1.2w)+速度矢量直转)。
+                    // #1790R4(风主#8400/#8402"驱散逻辑重写, 不分群/单鱼"):
+                    // 鱼=期望行进向背离鼠标(与吸引同构反向), 由鱼块目标偏转
+                    // (mixCap 0.88)+期望速度×(1+1.2w)+刚度×(1+9w)承载 —
+                    // 行为目标级: 无斥力直推/无速度硬改/无群单之分;
+                    // 群的整体让位由锚点鼠标导向块承载(见锚点计算处)。
                     fishSteerDir2 = -dir;
                     fishSteerW = falloff;
                     fishSteerOrbit = 0.0;
@@ -1879,9 +1888,9 @@ void main(){
         // 出水面mask+离心甩散+R3倒退同源, 全废; 行为驱动目标方向经下方
         // 黄金收缩恒在水内=驱散永不推出水面)。驶出影响域steerW归零, 期望
         // 速度/刚度自然回落(行为参数, 非渐涨源)。
-        // #1790R3(风主#8396/#8400): ①驱离/点击散开"100ms内完成摆尾转向和加速"
-        // — 刚度×(1+9·w)(τ≈36~67ms)+速度: 驱离×(1+1.2w)≈×2.2巡航(≈飞鸟驱离
-        // 直推量级)+C-start逃逸块速度矢量直转; 吸引穿掠×(1+0.3w)=×1.3巡航
+        // #1790R4(风主#8396/#8400/#8403): ①驱离/点击散开"100ms内完成摆尾转向
+        // 和加速" — 纯行为驱动(seek力): 刚度×(1+9·w)(τ≈36~67ms)+速度: 驱离
+        // ×(1+1.2w)≈×2.2巡航(≈飞鸟驱离量级); 吸引穿掠×(1+0.3w)=×1.3巡航
         // (风主钦定穿掠速度)。②吸引回转段(解码orb=orbit-2): 速度×0.5=正常
         // 游速一半(风主钦定绕行速度)+刚度×0.65=慢速绕1/4圈弧。③mode3/fsv9
         // 洄游恒速豁免速度调制(恒速钳瞬时归一=段切换一帧急刹)。④dt守卫:
@@ -2119,6 +2128,32 @@ void main(){
                      + cos(time * wAncF * 0.37 + flockSeed * 3.7)
                        * boundsExtF.z * 0.12 * (wAncF * 0.37));
 
+            // === #1790R4(风主#8400/#8402): 群锚点鼠标统一导向(行为目标级) ===
+            // 锚点=群的家基地: 旧版锚点无视鼠标 — 驱散时槽位弹簧把躲开的
+            // 成员拉回原锚点=整群缩团对抗驱散; 吸引时锚点仍在发射区游走
+            // =偏离鼠标漂移团。改锚点纯函数偏移(全体成员同值=编队一致,
+            // 无状态无速度/位置硬改; 下游黄金收缩仍把锚点钳在水内):
+            //   吸引: 锚点向鼠标60%滑移(鼠标进入1.6R范围线性渐入)
+            //         → 群团以鼠标位置为中心;
+            //   驱散: 锚点被推离至1.5R外(线性连续) → 整群让位被驱离。
+            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 鱼0.33已废)。
+            if(isSchool && !schoolShow && abs(fishMouseAttract) > 0.001){
+                float RAnc = abs(fishMouseAttract)
+                           * (uBoundsMax.x - uBoundsMin.x) * 0.5;
+                vec2 aDv = uMouse.xy - anchorF.xy;
+                float aD = length(aDv);
+                if(aD > 1.0){
+                    if(fishMouseAttract > 0.0){
+                        float pullA = clamp(1.0 - aD / max(RAnc * 1.6, 1.0),
+                                            0.0, 1.0);
+                        anchorF.xy += aDv * (0.6 * pullA);
+                    } else {
+                        float pushA = max(0.0, RAnc * 1.5 - aD);
+                        anchorF.xy -= (aDv / aD) * pushA;
+                    }
+                }
+            }
+
             // 编队槽位: seed派生稳定成员编号 (0..31)
             memberFF = fract(sin(seed * 0.7193) * 43758.5453);
             memberN = int(memberFF * 31.0);
@@ -2185,12 +2220,16 @@ void main(){
             } else {
                 // 大鱼群/锦鲤群/鲑鱼群(6/7/8): 松散纺锤站 (行进向长/横向宽/纵深浅,
                 // 哈希+慢漂移; #1768R2 dep 0.9/30→1.3/45 纵深加厚)
+                // #1790R4(风主#8400"过于集中成团, 平均间距应1/2身长"): 槽位
+                // 尺度×2按体长标定 — 40成员纺锤容积≈(0.5L)³×N=平均间距半身长
+                // (旧size×spScale尺度≈0.27L间距=过密成团; 分离半径0.5L配套
+                // 保下限, 大域生产生效; 小测试域clamp上限自然收紧)
                 float u8 = fract(flockSeed*0.719 + time*0.021);
                 float v8 = fract(flockSeed*1.317 + time*0.017)*2.0-1.0;
                 float w8 = fract(flockSeed*0.941 + time*0.013)*2.0-1.0;
-                float len8 = clamp(3.0*size*spScaleF, 90.0*pxS, boundsExtF.x * 0.45);
-                float wid8 = max(1.0*size*spScaleF, 55.0*pxS);
-                float dep8 = max(1.3*size*spScaleF, 45.0*pxS);
+                float len8 = clamp(6.0*size*spScaleF, 90.0*pxS, boundsExtF.x * 0.45);
+                float wid8 = max(2.0*size*spScaleF, 55.0*pxS);
+                float dep8 = max(2.6*size*spScaleF, 45.0*pxS);
                 float taper8 = sin(u8*3.14159);
                 vec3 slot8 = vec3(fwdF2.x, fwdF2.y, 0.0) * (-(u8-0.35)*len8)
                            + vec3(latF2.x, latF2.y, 0.0) * (v8 * wid8 * (0.45+0.75*taper8))
@@ -2534,15 +2573,13 @@ void main(){
             vec3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
             if(distF > 1.0 && maxSpdF > 1.0){
-                if(isSchool && fishSteerW <= 0.001){
+                if(isSchool){
                     // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s);
                     // 成员速度匹配锚点=随群整体游动, 限幅1.12×巡航(短暂超速追槽)
-                    // #1790R3(风主#8400): 交互期群成员=**独立行为体** — 槽位
-                    // 弹簧把成员钉在锚点(锚点不随鼠标移动)=驱离"缩团不散开"
-                    // +吸引"偏离鼠标漂移团"双根因; 交互期走单鱼arrive-seek
-                    // (吸引=各自穿掠过鼠标=以鼠标为中心的鱼群团, 驱离=各自
-                    // 径向逃逸+分离力散开), 驶出影响域w→0槽位语义自动恢复
-                    // =群在远离鼠标处重新集结。
+                    // #1790R4(风主#8402"驱散不分群/单鱼"): 群/单鱼统一目标偏转
+                    // (mixCap块对所有鱼同构); 群的整体鼠标响应由锚点导向块
+                    // 承载(吸引=锚滑向鼠标=以鼠标为中心的团; 驱散=锚保持
+                    // 1.5R外=整群让位), 成员不再有交互期特殊分支。
                     vec3 velDesF = anchorVelF + toTgtF * 1.6;
                     float capF = maxSpdF * 1.12;
                     float vdLenF = length(velDesF);
@@ -2604,40 +2641,11 @@ void main(){
                    && life > 0.7) vel *= vminF / spd3F;
             }
 
-            // === #1790R2(风主#8400): C-start逃逸 — 摆尾转身+加速同帧同时 ===
-            // seek控制器结构缺陷: 大角度差时(velDes−vel)×K主要产生制动分量 →
-            // 鱼先减速掉头再加速="先转身再加速"拖沓观感(风主钦定禁止)。
-            // 改: 驱离/点击敏捷段(orbit<0.5编码=驱离语义专属, 吸引≥2天然
-            // 排除)直接旋转速度矢量(角速度15+20·w rad/s: 180°≈80~120ms)
-            // +幅度只增指数逼近(τ=1/(25w), 无减速谷) — 转向与加速同一帧
-            // 同时完成; 旋转目标=黄金收缩后targetF方向(水域约束保持)。
-            // 航向EMA时间常数同步缩短(τ/(1+8w), 见yaw块) → yawStep大→
-            // beatE=kinC×1.9满档=转身必见大幅摆尾。mode3/fsv9洄游不适用
-            // (R9a自旋抖动教训), 消亡鱼/特写豁免。
-            if(fishSteerW > 0.001 && fishSteerOrbit < 0.5 && life > 0.66
-               && emitModeF != 3 && fsv != 9 && !fishStatic && !schoolShow){
-                vec2 eDir = targetF.xy - pos.xy;
-                float eDL = length(eDir);
-                float v2LE = length(vel.xy);
-                if(eDL > 1.0 && v2LE > 1.0){
-                    eDir /= eDL;
-                    vec2 v2nE = vel.xy / v2LE;
-                    // 叉积=速度→目标有符号角(sin): 正=目标在速度CCW侧
-                    float crossE = v2nE.x * eDir.y - v2nE.y * eDir.x;
-                    float angE = atan(abs(crossE), dot(eDir, v2nE));
-                    float dAngE = min(angE, (15.0 + 20.0 * fishSteerW) * dt);
-                    float sgnE = crossE >= 0.0 ? 1.0 : -1.0;
-                    float caE = cos(dAngE * sgnE), saE = sin(dAngE * sgnE);
-                    vel.xy = vec2(caE * vel.x - saE * vel.y,
-                                  saE * vel.x + caE * vel.y);
-                    // 幅度同步加速(只增不减 — 同时性关键)
-                    float spdE = length(vel);
-                    if(spdE < maxSpdF && spdE > 0.01){
-                        float kE = min(1.0, 25.0 * fishSteerW * dt);
-                        vel *= (spdE + (maxSpdF - spdE) * kE) / spdE;
-                    }
-                }
-            }
+            // #1790R4(风主#8403"行为驱动, 禁止硬改位置/速度"): 旧C-start逃逸块
+            // (速度矢量直转+幅度硬提升)已整体删除 — 100ms级摆尾转向+加速由
+            // 行为强化块唯一承载: 刚度×(1+9w)(τ≈40~70ms全转)+期望速度
+            // ×(1+1.2w)(seek比例控制器=力, 合法行为驱动); 转身中途惯性减速≈
+            // ln2/τ≈25~35ms=真实鱼类C-start急停急转节律。
 
             // 顶部/底部/固定位置: 钳在发射盒/位置圆盘内 (碰边折返, 不出域)
             // #1768R2: z同钳(0.5衰减反弹) — z带目标+软回中为主控, 位置钳兜底
