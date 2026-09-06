@@ -2693,6 +2693,15 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
             vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
+            // #1778R7(风主#8358): 游动速度系数 — 实际游速=物种巡航×系数
+            // (vfxF→emitParams.w→cs_physics maxSpdF×flyMulF/cs_emit与cpuBurst
+            //  出生初速×flyMulF, 0~3与滑条一致; 与飞鸟/昆虫"飞行速度"同管线,
+            // 应用走applyCustomParamsToEmitters通用同步, i18n经TI/_)
+            if (pSliderFloat(TI(u8"游动速度", "##fishspd").c_str(), &vfxF_,
+                             0.0f, 3.0f, "%.2f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
+            vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
           }
           // #1699R3c: 雪雹陨 vfxD 自发光 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
           if (pt == ParticleType::Hail) {

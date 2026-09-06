@@ -2926,6 +2926,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因) — #8315: 改vb解剖站
     // (身体/臀鳍/腹鳍/尾下叶腹侧统一暗化, 鳍与身体form-shadow连续)
     body *= 1.0 - 0.18 * smoothstep(0.80, 1.0, vb);
+    // #1778R6(风主#8346-4"光照强度参数效果减半"根治): 水下暗化(#8039 水面
+    // 范围鱼渲染在水波下方)从"乘在PBR输出之后"改为**albedo染色路径** —
+    // 旧 mix(body, body·tint, uwDark) 把光照结果一并压缩, 光照强度滑条响应
+    // 被压到 (1-uwDark·0.78)≈减半; 新路径基底先染色, NdotL/specular在染色
+    // 基底上全额响应 → 滑条灵敏度恢复, 观感仍是水下青蓝暗。
+    float uwDark=clamp(vWindDrv,0.0,1.0);
+    vec3 uwTint = mix(vec3(1.0), vec3(0.22,0.34,0.46), uwDark);
+    body *= uwTint;
     // PBR光照: 物种rough/spec表(R9n100m3l: 湿皮肤光泽写实化 — 旧spec0.02-0.035
     // 哑光平板感根因[特写审计实锤]; 真鱼=湿亮反光: 银鱼高反/鲸豚湿亮/鲨微光/鳐哑光)
     if(vAtlasColor != 0){
@@ -2943,18 +2951,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float lumF = dot(body, vec3(0.333));
     // R9n100m22: 阴影区提升0.30/1.1→0.38/1.4(下方flank阴影带融黑背景=胸鳍
     // 脱离感根因之一; 深色底tc提升过弱, 阴影带被吞进背景)
-    body += tc.rgb * max(0.0f, 0.38f - lumF) * 1.4f * lightGate;
+    body += tc.rgb * uwTint * max(0.0f, 0.38f - lumF) * 1.4f * lightGate;
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
     // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
-    body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30)) * lightGate;
-    body += vec3(0.10,0.13,0.17) * fres * ((fsv==5||fsv==6||fsv==9)?0.30:0.35) * lightGate;   // R9n100m3l: 鲸豚0.55→0.30(薄鳍边缘光过亮=苍白帆根因之一)
-    // 水下变暗(#8039: 水面范围鱼渲染在水波下方)
-    float uwDark=clamp(vWindDrv,0.0,1.0);
+    body += uwTint * vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30)) * lightGate;
+    body += uwTint * vec3(0.10,0.13,0.17) * fres * ((fsv==5||fsv==6||fsv==9)?0.30:0.35) * lightGate;   // R9n100m3l: 鲸豚0.55→0.30(薄鳍边缘光过亮=苍白帆根因之一)
+    // #1778R6: 水下加色+焦散(暗化已前移albedo, 此处只做加色/焦散聚光)
     if(uwDark>0.001){
-     body=mix(body, body*vec3(0.22,0.34,0.46), uwDark);
      body+=vec3(0.02,0.05,0.07)*uwDark;
-     // R12(A3): 焦散聚光亮带(在暗化后叠加=水下视觉核心特征, 随波流动)
+     // R12(A3): 焦散聚光亮带(水下视觉核心特征, 随波流动)
      if(rwCaust > 0.0){
       body *= 1.0 + rwCaust * 1.1;
       body += vec3(0.10,0.14,0.18) * rwCaust * 0.6;

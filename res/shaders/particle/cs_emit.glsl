@@ -166,8 +166,9 @@ void main(){
                                           : mix(0.0, -1.5708, (tCpF - 0.5) * 2.0);
                 vec2 d2F3 = normalize(dwF3);
                 float vy3F = d2F3.y * cos(cpAF);
+                // #1778R6b: vy保底0.35→0.70 与cs_physics同步 (俯视穿越全速)
                 vy3F = (abs(d2F3.y) > 0.01)
-                     ? sign(d2F3.y) * max(abs(vy3F), 0.35 * abs(d2F3.y)) : 0.0;
+                     ? sign(d2F3.y) * max(abs(vy3F), 0.70 * abs(d2F3.y)) : 0.0;
                 // 逆水波风向穿越: 初速=cruiseDir3 + z深度扰动
                 dir = normalize(vec3(d2F3.x, vy3F,
                                      -d2F3.y * sin(cpAF) + (rnd()-0.5)*0.35));
@@ -341,7 +342,10 @@ void main(){
             iyv = atan(-dir.x, -dir.z);
             initPitch = 0.0;
             // 单鱼寿命长 (巡游持久); 群鱼略短保持循环流动性
-            life = clamp(life, 25.0, 60.0);
+            // #1778R7(风主#8358"无论寿命参数设为多少都是无限寿命"): 旧钳制
+            // [25,60]=任何设置都≥25s观感无限; 改同鸟L325语义: [0.3,30]精确
+            // 遵守设置, 顶格30=无限(1e5, #1752钦定规则在L683统一处理)。
+            life = clamp(life, 0.3, 30.0);
             initLife = life;
             break;
         }
@@ -546,12 +550,25 @@ void main(){
         }
         else if(emModeS == 3){
             if(uWaterMaskActive > 0.5){
+                // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面线框
+                // 矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时(4K屏
+                // 1000x667图≈8%)8试全败率≈77% → fallback图中心±随机 = 大量
+                // 鱼出生在岸上/图外, 沿风向乱穿=不遵水道根因! 矩形域内采样
+                // 命中率≈水域占比(~40%), 8试全败率≈1%, fallback也在矩形内。
                 float wW = uWaterMaskScreen.x;
                 float wH = uWaterMaskScreen.y;
+                float cxS = 0.0, cyS = 0.0;
+                if(uWaterMaskUvLocal == 0){
+                    wW = uWaterMaskDisp.x;
+                    wH = uWaterMaskDisp.y;
+                    cxS = uWaterMaskCenter.x - uWaterMaskScreen.x*0.5;
+                    cyS = uWaterMaskScreen.y*0.5 - uWaterMaskCenter.y;
+                }
                 float rz3 = max(abs(e.sizeDir.z) * 0.20, 88.0);
                 bool bornW = false;
                 for(int tR = 0; tR < 8; tR++){
-                    vec2 pTry = vec2((rnd() - 0.5) * wW, (rnd() - 0.5) * wH);
+                    vec2 pTry = vec2(cxS + (rnd() - 0.5) * wW,
+                                     cyS + (rnd() - 0.5) * wH);
                     if(waterMaskAt(pTry) > 0.5){
                         pos.xy = pTry;
                         pos.z = (rnd()*2.0 - 1.0) * rz3;
@@ -560,8 +577,8 @@ void main(){
                     }
                 }
                 if(!bornW){
-                    pos.x = (rnd() - 0.5) * wW * 0.3;
-                    pos.y = (rnd() - 0.5) * wH * 0.3;
+                    pos.x = cxS + (rnd() - 0.5) * wW * 0.6;
+                    pos.y = cyS + (rnd() - 0.5) * wH * 0.6;
                     pos.z = (rnd()*2.0 - 1.0) * rz3;
                 }
             }

@@ -1025,7 +1025,10 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
     //   2) 无线框但GL水波sim激活 → 图片显示矩形=水面 (全图水波语义)
     //   3) 都没有 → 非水面鱼 (无折射/不变暗/不强制俯视/无mask限制)
     auto emitterWaterFish = [&](float posX, float posY, float halfW, float halfH) -> float {
-        if (screenW_ < 1 || screenH_ < 1) return 0.0f;
+        // #1778R7: 世界域尺寸(渲染路径把screenW_覆写成RT尺寸, 发射器坐标是世界域)
+        const float ewW = (float)(worldW_ > 0 ? worldW_ : screenW_);
+        const float ewH = (float)(worldH_ > 0 ? worldH_ : screenH_);
+        if (ewW < 1.0f || ewH < 1.0f) return 0.0f;
         // 单点采样: frag坐标(y向下) → 水内1 / 岸或域外0 / 无mask体系-1
         auto maskSample = [&](float fx, float fy) -> int {
             if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
@@ -1034,8 +1037,8 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
                     // ImageArea: FBO即图片矩形, UV直接归一化
                     // #1699R6h9f: v=fy/H直通 (fy已y向下0=顶; mask row0=曲线v=0=图顶) —
                     // 旧1.0-fy/H上下镜像=限制到镜像区域(鱼游出真实水面)
-                    u = fx / (float)std::max(screenW_, 1);
-                    v = fy / (float)std::max(screenH_, 1);
+                    u = fx / std::max(ewW, 1.0f);
+                    v = fy / std::max(ewH, 1.0f);
                 } else {
                     float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
                     float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
@@ -1051,7 +1054,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
             // 无线框但GL水波sim激活 → 图片显示矩形=水面
             if (rippleSimReady_ && queryRippleActive() &&
                 imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
-                const float fyUp = (float)screenH_ - fy;
+                const float fyUp = ewH - fy;
                 return (fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
                         fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3]) ? 1 : 0;
             }
@@ -1061,8 +1064,8 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         int water = 0, unknown = 0;
         for (int sy = -2; sy <= 2; sy++) {
             for (int sx = -2; sx <= 2; sx++) {
-                float fx = posX + (float)screenW_ * 0.5f + (float)sx * halfW * 0.5f;
-                float fy = (float)screenH_ * 0.5f - (posY + (float)sy * halfH * 0.5f);
+                float fx = posX + ewW * 0.5f + (float)sx * halfW * 0.5f;
+                float fy = ewH * 0.5f - (posY + (float)sy * halfH * 0.5f);
                 int r = maskSample(fx, fy);
                 if (r > 0) water++;
                 else if (r < 0) unknown++;
@@ -2570,6 +2573,12 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
     if (loc >= 0) myUniform2f(loc, waterMaskDispW_, waterMaskDispH_);
     loc = myGetUniformLocation(program, "uWaterMaskCosSin");
     if (loc >= 0) myUniform2f(loc, waterMaskCosR_, waterMaskSinR_);
+    // #1778R7: 世界屏幕尺寸(显示空间=粒子世界坐标域) — 供mode3出屏判定/
+    // 半对角wrap等几何语义; uCollision保持RT语义(巡航速度=FBO尺度校准,
+    // 风主钦定现状速度, 勿动!)。worldW_≤0回退screenW_。
+    loc = myGetUniformLocation(program, "uWorldScreen");
+    if (loc >= 0) myUniform2f(loc, (float)(worldW_ > 0 ? worldW_ : screenW_),
+                                       (float)(worldH_ > 0 ? worldH_ : screenH_));
     loc = myGetUniformLocation(program, "uWaterMaskTex");
     if (loc >= 0) myUniform1i(loc, texUnit);
     glActiveTexture(GL_TEXTURE0 + texUnit);
@@ -3896,12 +3905,14 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
     const bool wmOn = waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty();
     auto maskIn = [&](float px, float py) -> bool {
         if (!wmOn) return false;
-        const float fx = px + (float)screenW_ * 0.5f;
-        const float fy = (float)screenH_ * 0.5f - py;
+        const float bW7 = (float)(worldW_ > 0 ? worldW_ : screenW_);   // #1778R7世界域
+        const float bH7 = (float)(worldH_ > 0 ? worldH_ : screenH_);
+        const float fx = px + bW7 * 0.5f;
+        const float fy = bH7 * 0.5f - py;
         float u, v;
         if (maskUvLocal_) {
-            u = fx / (float)std::max(screenW_, 1);
-            v = fy / (float)std::max(screenH_, 1);
+            u = fx / std::max(bW7, 1.0f);
+            v = fy / std::max(bH7, 1.0f);
         } else {
             float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
             float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
@@ -4036,9 +4047,10 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
                         ? (1.5708f + (0.0f - 1.5708f) * (tCpF * 2.0f))
                         : (0.0f + (-1.5708f - 0.0f) * ((tCpF - 0.5f) * 2.0f));
                     float vy3F = d2y * cosf(cpAF);
+                    // #1778R6b: vy保底0.35→0.70 与cs_emit/cs_physics同步(俯视全速穿越)
                     vy3F = (fabsf(d2y) > 0.01f)
                         ? ((d2y > 0 ? 1.0f : -1.0f) *
-                           std::max(fabsf(vy3F), 0.35f * fabsf(d2y)))
+                           std::max(fabsf(vy3F), 0.70f * fabsf(d2y)))
                         : 0.0f;
                     float dx3 = d2x, dy3 = vy3F,
                           dz3 = -d2y * sinf(cpAF) + (rnd() - 0.5f) * 0.35f;
@@ -4066,13 +4078,26 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
             //      mode2盒内重投/mode4圆盘重投; mask未激活=保持盒采样同GPU) ----
             const int emModeS = (int)(extraParams[0] + 0.5f);
             if (wmOn) {
-                const float wW = (float)std::max(screenW_, 1);
-                const float wH = (float)std::max(screenH_, 1);
                 if (emModeS == 3) {
+                    // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面
+                    // 线框矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时
+                    // (4K屏1000x667图≈8%)8试全败率≈77% → fallback图中心±随机
+                    // =大量鱼出生在岸上/图外乱穿(GPU cs_emit同步修); burst是
+                    // 初始鱼群唯一来源(无限寿命无重生), 必须与GPU同源。
+                    float sW6 = (float)std::max(worldW_ > 0 ? worldW_ : screenW_, 1);
+                    float sH6 = (float)std::max(worldH_ > 0 ? worldH_ : screenH_, 1);
+                    float wW6 = sW6, wH6 = sH6, cx6 = 0.0f, cy6 = 0.0f;
+                    if (!maskUvLocal_) {
+                        wW6 = std::max(waterMaskDispW_, 1.0f);
+                        wH6 = std::max(waterMaskDispH_, 1.0f);
+                        cx6 = waterMaskCenterX_ - sW6 * 0.5f;
+                        cy6 = sH6 * 0.5f - waterMaskCenterY_;
+                    }
                     const float rz3 = std::max(fabsf(sizeDir[2]) * 0.20f, 88.0f);
                     bool bornW = false;
                     for (int tR = 0; tR < 8; tR++) {
-                        float pTx = (rnd() - 0.5f) * wW, pTy = (rnd() - 0.5f) * wH;
+                        float pTx = cx6 + (rnd() - 0.5f) * wW6,
+                              pTy = cy6 + (rnd() - 0.5f) * wH6;
                         if (maskIn(pTx, pTy)) {
                             pos[0] = pTx; pos[1] = pTy;
                             pos[2] = (rnd() * 2.0f - 1.0f) * rz3;
@@ -4081,8 +4106,8 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
                         }
                     }
                     if (!bornW) {
-                        pos[0] = (rnd() - 0.5f) * wW * 0.3f;
-                        pos[1] = (rnd() - 0.5f) * wH * 0.3f;
+                        pos[0] = cx6 + (rnd() - 0.5f) * wW6 * 0.6f;
+                        pos[1] = cy6 + (rnd() - 0.5f) * wH6 * 0.6f;
                         pos[2] = (rnd() * 2.0f - 1.0f) * rz3;
                     }
                 } else if (emModeS == 2) {
@@ -4107,7 +4132,9 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
             }
             // ---- 寿命/尺寸/变体 (cs_emit L191-198, L334-347, L499) ----
             float life = std::max(lifeParams[0], 0.1f); // fish=lifeExact禁随机
-            life = std::min(std::max(life, 25.0f), 60.0f);
+            // #1778R7(风主#8358): 与GPU cs_emit同步 [0.3,30]精确遵守设置
+            // (旧[25,60]=寿命参数形同虚设观感无限); 顶格30=无限(#1752钦定)
+            life = std::min(std::max(life, 0.3f), 30.0f);
             if (life >= 29.9f) life = 100000.0f; // 滑条顶格=无限寿命(#1752)
             const float initLife = life;
             float psize = lifeParams[2] + (rnd() - 0.5f) * 2.0f * lifeParams[3];

@@ -403,6 +403,8 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+    // #1778R7: 设置世界屏幕尺寸(显示空间=粒子世界坐标域, 与RT尺寸分离)
+    void setWorldScreenSize(int w, int h) { worldW_ = w; worldH_ = h; }
 
     // 碰撞/场景折射纹理
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }
@@ -691,6 +693,11 @@ public:
 private:
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
+    // #1778R7: 世界屏幕尺寸(显示空间, 粒子世界坐标域) — 与RT尺寸分离:
+    // Z6c渲染路径把screenW_覆写成RT尺寸(图片AABB量化≈1024×704), 但uCollision
+    // /mask采样等是世界空间语义 → pxS速度缩放/半对角wrap全被缩小3.8×(4K下
+    // 鱼速只剩27%=风主"边界减速"总根因)。worldW_≤0时回退screenW_(兼容旧路径)。
+    int worldW_ = 0, worldH_ = 0;
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
     float insectDisplayMode_ = 0.0f; // 1=单粒子展示模式(仅炫彩蝶头向上展平居中), 0=正式飞行
 

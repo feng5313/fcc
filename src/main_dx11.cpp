@@ -2577,6 +2577,10 @@ int main(int argc, char **argv) {
       .help("N秒后自动退出（调试用）")
       .scan<'i', int>()
       .default_value(0);
+  ap.add_argument("--fish-dump")
+      .help("每N秒dump活粒子位置(粒子px, y向上原点屏心) — #1778R6验证用")
+      .scan<'f', float>()
+      .default_value(0.0f);
   ap.add_argument("--orn-test")
       .help("#8066 挂饰自动测试: 注入标准链/坠/穗/珠帘/摆锤五线框")
       .default_value(false)
@@ -2604,6 +2608,8 @@ int main(int argc, char **argv) {
   bool logPositions = ap.get<bool>("--log-positions");
   bool noExit = ap.get<bool>("--no-exit");
   int exitSec = ap.get<int>("--exit-sec");
+  // #1778R6: 活粒子位置周期dump (帧循环内消费)
+  float fishDumpSec = ap.get<float>("--fish-dump");
   // ★#8066 挂饰自动测试开关(#1697)
   bool ornTestCli = ap.get<bool>("--orn-test");
   bool shotMode = ap.is_used("--shot");
@@ -3011,6 +3017,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
     r.h = particleH;
     if (glfwGetCurrentContext() != glParticleCtx)
       glfwMakeContextCurrent(glParticleCtx);
+    // #1778R7: 世界屏幕尺寸=显示空间(粒子世界坐标域) — uCollision/mask采样
+    // 消费; 与RT尺寸(图片AABB量化)分离, RT泄漏进物理=4K鱼速缩到27%根因。
+    if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
+      particles::g_particleSystem->setWorldScreenSize(g_dx11.width, g_dx11.height);
     static bool s_fboFuncsInitCore = false;
     if (!s_fboFuncsInitCore) {
       initFBOFuncs();
@@ -4463,6 +4473,37 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
         if (dtMs > 30.0) {
           dbgPrint("[帧间隔] dt=%.1fms (上一帧含异常处理/pumpParticle/收尾)\n", dtMs);
+        }
+        // #1778R6 --fish-dump: 活粒子位置周期dump (粒子px, y向上, 原点=屏心)
+        // ⚠GL读取必须归owner线程(Z6c粒子GL专用线程, 主线程直调GL=AV崩溃)
+        if (fishDumpSec > 0.01f && particles::g_particleSystem) {
+          static double s_fdLast = 0;
+          if (s_fdLast == 0) s_fdLast = frameStart - fishDumpSec; // 首帧即dump
+          if (frameStart - s_fdLast >= (double)fishDumpSec) {
+            s_fdLast = frameStart;
+            double fdT = (s_exitSecStart != 0) ? (frameStart - s_exitSecStart) : 0.0;
+            particles::particleRunOnOwner([fdT]() {
+              std::vector<float> fp;
+              int nF = particles::g_particleSystem
+                         ? particles::g_particleSystem->readAliveParticleStates(fp, 512)
+                         : 0;
+              if (nF > 0) {
+                std::string line;
+                line.reserve((size_t)nF * 26);
+                char buf[40];
+                for (int i = 0; i < nF; i++) {
+                  // x,y,vx,vy,vz (速度分量诊断: 检查巡航/减速/深度分量)
+                  snprintf(buf, sizeof(buf), "%.0f,%.0f,%.0f,%.0f,%.0f ",
+                           fp[i*7], fp[i*7+1],
+                           fp[i*7+3], fp[i*7+4], fp[i*7+5]);
+                  line += buf;
+                }
+                dbgPrint("[fishdump t=%.1f] n=%d %s\n", fdT, nF, line.c_str());
+              } else {
+                dbgPrint("[fishdump t=%.1f] n=0\n", fdT);
+              }
+            });
+          }
         }
         // TEMP #1699R6h7 fps探针: 每120帧输出实测fps+粒子发射器概况 (--log捕获)
         static int s_fpsProbeN = 0;
