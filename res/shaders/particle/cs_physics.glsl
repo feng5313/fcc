@@ -2310,6 +2310,42 @@ void main(){
                     dirW3 = dwT3;   // 下游perpDir3F/wrap用转向后方向
                 }
             }
+            // === #1778R8h(风主#8366"垂直边界OK但还是会游出mask"): 离岸
+            // 硬保持 — mask等值线级保持受渐变带物理限制(blur后0.5→0.75线
+            // 距岸仅2~6px, 大型鱼半身压岸观感残留; 贴岸平行游前向扫描也
+            // 不触发滑行块)。此处对水域mode3鱼**每帧**做4向离岸扫描
+            // (±x±y各2步×0.25鱼长), 离岸<0.5鱼长→位置沿离岸方向步进推出
+            // (目标须为水, 窄水道不越对岸) — 鱼群沿岸游动的"沿"=恒离岸
+            // ≥半鱼长, 视觉全身在水内。8次采样/鱼, 60鱼480采样/帧可承受。
+            if(inWaterF && maskRectIn(pos.xy) && waterMaskAt(pos.xy) > 0.5){
+                vec2 dirs4[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0),
+                                        vec2(0.0, 1.0), vec2(0.0, -1.0));
+                float dMin4 = 2.0;
+                vec2 dAway4 = vec2(0.0);
+                // #1778R8i: 扫描扩到3步×0.25鱼长=0.75鱼长程(旧2步0.5程漏检
+                // 中距岸); 命中即测得离岸档位0/0.25/0.5
+                for(int k4 = 0; k4 < 4; k4++){
+                    for(int kD4 = 1; kD4 <= 3; kD4++){
+                        vec2 cq4 = pos.xy + dirs4[k4] * fishLenPx3 * 0.25
+                                        * float(kD4);
+                        if(!maskRectIn(cq4) || waterMaskAt(cq4) < 0.5){
+                            float dd4 = 0.25 * float(kD4 - 1);
+                            if(dd4 < dMin4){ dMin4 = dd4; dAway4 = -dirs4[k4]; }
+                            break;
+                        }
+                    }
+                }
+                if(dMin4 < 0.5 && (dAway4.x != 0.0 || dAway4.y != 0.0)){
+                    float pushPx4 = (0.5 - dMin4) * fishLenPx3;
+                    for(int kP4 = 0; kP4 < 6 && pushPx4 > 0.5; kP4++){
+                        vec2 np4 = pos.xy + dAway4
+                                        * min(pushPx4, fishLenPx3 * 0.15);
+                        if(!maskRectIn(np4) || waterMaskAt(np4) < 0.5) break;
+                        pos.xy = np4;
+                        pushPx4 -= fishLenPx3 * 0.15;
+                    }
+                }
+            }
             vec3 perpDir3F = vec3(-dirW3.y, dirW3.x * viewCosF,
                                   -dirW3.x * sin(camPitchAngF));
             // #1778R7: 半对角用世界尺寸(uCollision=RT尺度会让wrap在屏内触发=闪现)
@@ -2668,13 +2704,16 @@ void main(){
                     }
                 }
                 bool back8 = false;
+                // #1778R8i(风主#8366"完全游出水面很远"): 投影步长升鱼长尺度
+                // max(8px, 0.15×鱼长) — 旧8px×12步=96px对大鱼(可达600px+)
+                // 完全失效=鱼深入岸区后拉不回; 现覆盖1.8×鱼长恢复域。
                 for(int kP8 = 0; kP8 < 12; kP8++){
                     if(waterMaskAt(pos.xy) >= 0.5){ back8 = true; break; }
                     vec2 g8 = vec2(
                         waterMaskAt(pos.xy + eG8) - waterMaskAt(pos.xy - eG8),
                         waterMaskAt(pos.xy + eG8.yx) - waterMaskAt(pos.xy - eG8.yx));
                     if(dot(g8, g8) < 1e-12) break;
-                    pos.xy += normalize(g8) * 8.0 * pxS;
+                    pos.xy += normalize(g8) * max(8.0, fishLen8 * 0.15) * pxS;
                 }
                 if(back8){
                     vec2 g8b = vec2(
@@ -2695,6 +2734,18 @@ void main(){
                             vel.xy -= nIn8 * vn8 * 1.9;
                             vel.xy *= 0.9;
                             life = min(life, 0.66);
+                            // #1778R8h: 弹出即离岸 — 位置沿法向步进推出
+                            // 0.5×鱼长(目标须为水), 淡出期不滞留岸区
+                            float pushPx8 = fishLen8 * 0.5;
+                            for(int kP8b = 0; kP8b < 6 && pushPx8 > 0.5;
+                                kP8b++){
+                                vec2 np8 = pos.xy + nIn8
+                                                * min(pushPx8, fishLen8 * 0.15);
+                                if(!maskRectIn(np8) || waterMaskAt(np8) < 0.5)
+                                    break;
+                                pos.xy = np8;
+                                pushPx8 -= fishLen8 * 0.15;
+                            }
                         } else if(vn8 < 0.0){
                             vel.xy -= nIn8 * vn8 * 1.6;
                         }
@@ -2708,9 +2759,9 @@ void main(){
                         }
                     }
                 } else {
-                    // #1778R8c: 深岸搁浅淡出期冻结 — 旧仅life=0.66淡出, 鱼
-                    // 在岸上按原速继续游0.66s="上岸游动"穿帮; 冻结原地淡出。
-                    life = min(life, 0.66);
+                    // #1778R8i: 深岸搁浅(1.8×鱼长恢复域仍无水=真深岸)快速
+                    // 消亡0.30s+冻结(旧0.66s=用户目睹岸上远处活鱼0.66s)
+                    life = min(life, 0.30);
                     vel *= 0.0;
                 }
             }
