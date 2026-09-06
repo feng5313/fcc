@@ -2259,33 +2259,19 @@ void main(){
                         if(dot(tang3, dirW3) < 0.0) tang3 = -tang3;
                         if(gnL3 > 1e-4) gN3 /= gnL3; else gN3 = vec2(0.0);
                     }
-                    // #1778R8d(风主#8366钦定最终策略): 按**风向与边界几何
-                    // 关系**分流 —
-                    //   边界⊥风向(dot(dirW3,gN3)<-0.45, 行进向正对岸约±63°锥)
-                    //     → **阻挡+弹出**: 行进向镜面反射绕岸线法向翻转(朝水
-                    //     内, =鱼掉头回游), 叠加0.35切向防凹角来回弹;
-                    //   边界∥风向(斜岸/顺岸段)
-                    //     → **沿岸滑行**: 切向为主+上游回贴+每鱼法向带状散布
-                    //     (bandSeed∈[0,1]恒向水内单侧, bSeed=0贴岸线→1深水带,
-                    //     鱼群只散布在水域内 — 旧±band半群被-gN3推上岸实锤)。
+                    // #1778R8k(风主#8366"还是会快速反弹"): ⊥风向分支删除
+                    // 掉头(掉头观感=反弹!) — ⊥时鱼保持直行冲岸, 触碰岸线
+                    // 由硬投影块**阻挡+原地冻结+变小变透明消亡**(无反弹无
+                    // 掉头无瞬移); ∥风向: 沿岸滑行(切向+上游回贴+离岸度
+                    // 自适应偏置+bSeed深水散布)。
                     float incW3 = dot(dirW3, gN3);     // gN3指向水内, 撞岸者<0
                     float bSeed3 = (memberFF > 0.001) ? memberFF
                                                       : fract(seed * 0.7193);
                     vec2 dwT3;
                     if(gN3.x != 0.0 || gN3.y != 0.0){
-                        if(incW3 < -0.45){
-                            vec2 vRe3 = dirW3 - (2.0 * incW3) * gN3; // 反射朝水内
-                            dwT3 = normalize(vRe3 + tang3 * 0.35);
-                            // 弹出即消亡: 0.66s尺寸+alpha平滑淡出(变小变透明,
-                            // 风主#8366钦定"被阻挡后弹出(变小变透明)")
-                            life = min(life, 0.66);
-                        } else {
-                            // #1778R8f(T1d诊断: 平行岸线游动时前向扫描不触
-                            // 发, wander把鱼压回0.5等值线=大型鱼半身压岸):
-                            // **离岸度自适应** — 朝岸(-gN3)法向扫描5步×0.4
-                            // 鱼长测贴岸度, 越贴岸向水内偏置越强(0.25基线
-                            // +0.45×贴岸度), bSeed调制深水散布; 鱼群沿岸流
-                            // 且个体中心随贴岸度被推离岸线。
+                        if(incW3 >= -0.45){
+                            // ∥风向: 滑行 — 离岸度自适应(朝岸法向扫描5步×
+                            // 0.4鱼长, 越贴岸向水内偏置越强)
                             float shoreProx3 = 0.0;
                             for(int kS3 = 1; kS3 <= 5; kS3++){
                                 vec2 sq3 = pos.xy - gN3 * fishLenPx3 * 0.4
@@ -2298,6 +2284,9 @@ void main(){
                             dwT3 = normalize(tang3 * 0.60 + dirW3 * 0.40
                                 + gN3 * (0.25 + 0.45 * shoreProx3
                                        + 0.20 * bSeed3));
+                        } else {
+                            // ⊥风向: 保持直行(冲岸→触碰消亡, 岸线块不干预)
+                            dwT3 = normalize(dirW3);
                         }
                     } else {
                         // gN3=0(开阔水孤点, 罕见): 保守滑行
@@ -2336,14 +2325,9 @@ void main(){
                     }
                 }
                 if(dMin4 < 0.5 && (dAway4.x != 0.0 || dAway4.y != 0.0)){
-                    float pushPx4 = (0.5 - dMin4) * fishLenPx3;
-                    for(int kP4 = 0; kP4 < 6 && pushPx4 > 0.5; kP4++){
-                        vec2 np4 = pos.xy + dAway4
-                                        * min(pushPx4, fishLenPx3 * 0.15);
-                        if(!maskRectIn(np4) || waterMaskAt(np4) < 0.5) break;
-                        pos.xy = np4;
-                        pushPx4 -= fishLenPx3 * 0.15;
-                    }
+                    // #1778R8m(钦定"改变行为不硬拉位置"): 只加向水内转向
+                    // 加速度(自然转弯带摆尾), 位置零修正
+                    accel.xy += dAway4 * 400.0;
                 }
             }
             vec3 perpDir3F = vec3(-dirW3.y, dirW3.x * viewCosF,
@@ -2704,63 +2688,35 @@ void main(){
                     }
                 }
                 bool back8 = false;
-                // #1778R8i(风主#8366"完全游出水面很远"): 投影步长升鱼长尺度
-                // max(8px, 0.15×鱼长) — 旧8px×12步=96px对大鱼(可达600px+)
-                // 完全失效=鱼深入岸区后拉不回; 现覆盖1.8×鱼长恢复域。
-                for(int kP8 = 0; kP8 < 12; kP8++){
-                    if(waterMaskAt(pos.xy) >= 0.5){ back8 = true; break; }
-                    vec2 g8 = vec2(
-                        waterMaskAt(pos.xy + eG8) - waterMaskAt(pos.xy - eG8),
-                        waterMaskAt(pos.xy + eG8.yx) - waterMaskAt(pos.xy - eG8.yx));
-                    if(dot(g8, g8) < 1e-12) break;
-                    pos.xy += normalize(g8) * max(8.0, fishLen8 * 0.15) * pxS;
-                }
-                if(back8){
-                    vec2 g8b = vec2(
-                        waterMaskAt(pos.xy + eG8) - waterMaskAt(pos.xy - eG8),
-                        waterMaskAt(pos.xy + eG8.yx) - waterMaskAt(pos.xy - eG8.yx));
-                    if(dot(g8b, g8b) > 1e-12){
-                        vec2 nIn8 = normalize(g8b);
-                        float vn8 = dot(vel.xy, nIn8);
-                        // #1778R8d(风主#8366钦定最终策略): 边界⊥风向(约±63°
-                        // 锥正对岸) → **阻挡+弹出且变小变透明** — 速度镜面反
-                        // 射回弹×0.9 + life=0.66s触发VS deathScale尺寸+alpha
-                        // 平滑淡出(岸边活鱼观感根除); 边界∥风向 → **沿岸滑
-                        // 行**(仅清入岸法向分量, 保留切向速度)。判定用与
-                        // dirW3同源的emitter.dirCone.xy逆风向量。
-                        float incW8 = (emM8==3 && dot(dirW8, dirW8) > 0.01)
-                                    ? dot(dirW8, nIn8) : 0.0;
-                        if(incW8 < -0.45){
-                            vel.xy -= nIn8 * vn8 * 1.9;
-                            vel.xy *= 0.9;
-                            life = min(life, 0.66);
-                            // #1778R8h: 弹出即离岸 — 位置沿法向步进推出
-                            // 0.5×鱼长(目标须为水), 淡出期不滞留岸区
-                            float pushPx8 = fishLen8 * 0.5;
-                            for(int kP8b = 0; kP8b < 6 && pushPx8 > 0.5;
-                                kP8b++){
-                                vec2 np8 = pos.xy + nIn8
-                                                * min(pushPx8, fishLen8 * 0.15);
-                                if(!maskRectIn(np8) || waterMaskAt(np8) < 0.5)
-                                    break;
-                                pos.xy = np8;
-                                pushPx8 -= fishLen8 * 0.15;
-                            }
-                        } else if(vn8 < 0.0){
-                            vel.xy -= nIn8 * vn8 * 1.6;
-                        }
-                        // #1778R8c(风主#8366"左侧还是游出mask"残留): 旧只回
-                        // 0.5等值线 — 鱼在mask渐变带(blur 4~8px)边缘, 下帧
-                        // 物理步进又越线=贴岸线持续震荡。推到mask≥0.75深水
-                        // 侧(步进式, 窄水道不过头), 一次离开渐变带。
-                        for(int kD8 = 0; kD8 < 6; kD8++){
-                            if(waterMaskAt(pos.xy) >= 0.75) break;
-                            pos.xy += nIn8 * max(4.0, fishLen8 * 0.12);
-                        }
+                // #1778R8m(风主#8366钦定"改变鱼的行为, 不硬拉位置"): 位置
+                // 投影循环全删 — 触碰边界只修正**行为**(速度/加速度/寿命),
+                // 位置由物理积分自然演化, 零瞬移零弹跳零硬拉。
+                float gLen8 = 0.0;
+                vec2 g8 = vec2(
+                    waterMaskAt(pos.xy + eG8) - waterMaskAt(pos.xy - eG8),
+                    waterMaskAt(pos.xy + eG8.yx) - waterMaskAt(pos.xy - eG8.yx));
+                gLen8 = length(g8);
+                if(gLen8 > 1e-6){
+                    back8 = true;
+                    vec2 nIn8 = normalize(g8);
+                    float vn8 = dot(vel.xy, nIn8);
+                    // 风向⊥/∥边界分流(与dirW3同源emitter.dirCone.xy)
+                    float incW8 = (emM8==3 && dot(dirW8, dirW8) > 0.01)
+                                ? dot(dirW8, nIn8) : 0.0;
+                    if(incW8 < -0.45){
+                        // ⊥边界: **阻挡** — 速度冻结+0.66s变小变透明消散
+                        // (无反弹无掉头无拉回)
+                        vel *= 0.0;
+                        life = min(life, 0.66);
+                    } else {
+                        // ∥边界: **沿岸滑行转向(带摆尾)** — 清除入岸法向
+                        // 速度分量(纯清除1.0无反弹)+持续向水内加速度(自然
+                        // 转弯由Reynolds转向驱动beatE尾摆)
+                        if(vn8 < 0.0) vel.xy -= nIn8 * vn8;
+                        accel.xy += nIn8 * 400.0;
                     }
                 } else {
-                    // #1778R8i: 深岸搁浅(1.8×鱼长恢复域仍无水=真深岸)快速
-                    // 消亡0.30s+冻结(旧0.66s=用户目睹岸上远处活鱼0.66s)
+                    // 岸区深处(2px梯度退化=深岸): 阻挡+0.30s消散
                     life = min(life, 0.30);
                     vel *= 0.0;
                 }
@@ -2795,10 +2751,9 @@ void main(){
                 }
                 if(dot(nInH, nInH) > 1e-12){
                     nInH = normalize(nInH);
-                    float mHd = waterMaskAt(pos.xy);
-                    if(mHd < 0.15) pos.xy += nInH * 2.5 * pxS;   // 深入岸内小步校正
                     float vnH = dot(vel.xy, nInH);
-                    if(vnH < 0.0) vel.xy -= nInH * vnH * 1.6;     // 出水速度反弹
+                    // #1778R8m: 反弹1.6→1.0纯清除+深岸位置校正删(行为驱动)
+                    if(vnH < 0.0) vel.xy -= nInH * vnH;
                     vel.xy += nInH * 400.0 * dt;                   // 持续向水内推
                 }
             }
