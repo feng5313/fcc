@@ -2228,8 +2228,9 @@ void main(){
                         waterMaskAt(pos.xy + eG3) - waterMaskAt(pos.xy - eG3),
                         waterMaskAt(pos.xy + eG3.yx) - waterMaskAt(pos.xy - eG3.yx));
                     vec2 tang3;
+                    vec2 gN3 = vec2(0.0);   // 指向水内法向(带状散布用, 作用域提升)
                     if(dot(g3, g3) > 1e-10){
-                        vec2 gN3 = normalize(g3);            // 指向水内法向
+                        gN3 = normalize(g3);
                         tang3 = vec2(-gN3.y, gN3.x);         // 岸线切向
                         if(dot(tang3, dirW3) < 0.0) tang3 = -tang3;
                     } else {
@@ -2239,8 +2240,12 @@ void main(){
                         float wR3 = waterAt3(pos.xy - perpS3 * 160.0 * pxS);
                         tang3 = perpS3 * ((wR3 > wL3) ? -1.0 : 1.0);
                     }
-                    // 切向为主+少量上游回贴(贴岸不脱队)
-                    vec2 dwT3 = normalize(tang3 * 0.85 + dirW3 * 0.15);
+                    // 切向为主+少量上游回贴+**每鱼法向带状散布**(bandSeed∈±1
+                    // →鱼分布在与岸不同距离的水带内, 不收敛成一条线/不堆边缘)
+                    float bSeed3 = (memberFF > 0.001) ? memberFF
+                                                      : fract(seed * 0.7193);
+                    vec2 dwT3 = normalize(tang3 * 0.85 + dirW3 * 0.15
+                                          - gN3 * ((bSeed3 - 0.5) * 2.0) * 0.45);
                     // 转向后vy=纯视角投影不加保底(保底=顶穿岸线根因)
                     float vyT3 = dwT3.y * viewCosF;
                     cruiseDir3F = normalize(vec3(dwT3.x, vyT3,
@@ -2577,6 +2582,36 @@ void main(){
                     if(pos.y > yHiF){ pos.y = yHiF; vel.y = -abs(vel.y); }
                     if(pos.x < xLoF){ pos.x = xLoF; vel.x = abs(vel.x); }
                     if(pos.x > xHiF){ pos.x = xHiF; vel.x = -abs(vel.x); }
+                }
+            }
+
+            // === #1778R8(风主#8365"风180仍出mask"根治): 图内岸区**硬投影回水面**
+            // — 渐变下降沿mask梯度步进至mask≥0.5(≤12步), 成功后清除入岸法向
+            // 速度; 失败(12步仍无水=深岸搁浅)→0.66s淡出回收。任何岸形自适应
+            // (纯mask梯度, 零过拟合); 与切向滑行/软推互补: 滑行减少触岸,
+            // 本块保证触岸者**当帧立即回水**=活动范围硬性限定在水面mask内。
+            if(inWaterF && maskRectIn(pos.xy) && waterMaskAt(pos.xy) < 0.5){
+                vec2 eG8 = vec2(2.0, 0.0);
+                bool back8 = false;
+                for(int kP8 = 0; kP8 < 12; kP8++){
+                    if(waterMaskAt(pos.xy) >= 0.5){ back8 = true; break; }
+                    vec2 g8 = vec2(
+                        waterMaskAt(pos.xy + eG8) - waterMaskAt(pos.xy - eG8),
+                        waterMaskAt(pos.xy + eG8.yx) - waterMaskAt(pos.xy - eG8.yx));
+                    if(dot(g8, g8) < 1e-12) break;
+                    pos.xy += normalize(g8) * 8.0 * pxS;
+                }
+                if(back8){
+                    vec2 g8b = vec2(
+                        waterMaskAt(pos.xy + eG8) - waterMaskAt(pos.xy - eG8),
+                        waterMaskAt(pos.xy + eG8.yx) - waterMaskAt(pos.xy - eG8.yx));
+                    if(dot(g8b, g8b) > 1e-12){
+                        vec2 nIn8 = normalize(g8b);
+                        float vn8 = dot(vel.xy, nIn8);
+                        if(vn8 < 0.0) vel.xy -= nIn8 * vn8 * 1.6;
+                    }
+                } else {
+                    life = min(life, 0.66);
                 }
             }
 
