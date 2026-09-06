@@ -2208,12 +2208,19 @@ void main(){
             // 恒定偏流不自旋; 下方目标/锚速/前速/wrap全消费新行进向), 鱼沿
             // 水道岸线流动, 从图片侧边水路穿出图; 水路连续到图边=不转正常
             // 穿出。任何情况下出生/活动不出水面mask。 ===
+            // #1778R8c: 鱼渲染长度(VS vs_particle_mesh同源=size×spScale×
+            // 1.75×pxS px)提升到水域控制块级 — shoreAhead3前向探测与岸区
+            // 硬投影深水回推两处共用, 随体型/size滑条/分辨率自适应。
+            float spScaleP3[10] = float[10](1.00,5.08,6.47,11.95,9.81,
+                                            11.37,35.00,1.14,2.27,11.37);
+            float fishLenPx3 = size * spScaleP3[fsv] * 1.75 * pxS;
             if(inWaterF && maskRectIn(pos.xy) && waterMaskAt(pos.xy) > 0.5){
                 bool shoreAhead3 = false;
-                // 近岸判定(480px): 转向过早点火=鱼中途横漂向边缘; 只在岸真正
-                // 临近时才偏转, 尽量保持上游直进。
-                for(int kT3 = 1; kT3 <= 12; kT3++){
-                    float d3 = 40.0 * pxS * float(kT3);
+                // 近岸判定(2×鱼渲染长度, 风主#8366钦定): 步长0.4×鱼长×5步
+                // =探测深度2×鱼长, 零硬编码像素; 鱼尽量保持上游直进, 岸
+                // 真正临近才偏转。
+                for(int kT3 = 1; kT3 <= 5; kT3++){
+                    float d3 = fishLenPx3 * 0.4 * float(kT3);
                     vec2 sp3 = pos.xy + cruiseDir3F.xy * d3;
                     if(!maskRectIn(sp3)) break;            // 出图边=水面延续可穿
                     if(waterMaskAt(sp3) < 0.5){ shoreAhead3 = true; break; }
@@ -2234,18 +2241,68 @@ void main(){
                         tang3 = vec2(-gN3.y, gN3.x);         // 岸线切向
                         if(dot(tang3, dirW3) < 0.0) tang3 = -tang3;
                     } else {
+                        // #1778R8c(#8366"沿图片边缘向上游出mask"根因): 旧
+                        // waterAt3图外返回1.0"水面延续", 贴图片边缘鱼两侧
+                        // probe皆1.0 → 择向退化到固定符号perpS3 → 整群被
+                        // 引向图边直冲岸区。图外probe改判岸(销毁域)后:
+                        // 贴左边鱼gN3_est指向图内, tang3⊥gN3=纯上游方向,
+                        // 且gN3_est供带状散布(旧此分支散布恒失效)。
                         vec2 perpS3 = normalize(vec2(-cruiseDir3F.y,
                                                      cruiseDir3F.x));
-                        float wL3 = waterAt3(pos.xy + perpS3 * 160.0 * pxS);
-                        float wR3 = waterAt3(pos.xy - perpS3 * 160.0 * pxS);
-                        tang3 = perpS3 * ((wR3 > wL3) ? -1.0 : 1.0);
+                        vec2 pL3 = pos.xy + perpS3 * 160.0 * pxS;
+                        vec2 pR3 = pos.xy - perpS3 * 160.0 * pxS;
+                        float wL3 = maskRectIn(pL3) ? waterAt3(pL3) : 0.0;
+                        float wR3 = maskRectIn(pR3) ? waterAt3(pR3) : 0.0;
+                        gN3 = perpS3 * (wL3 - wR3);   // 水多侧=水内法向
+                        float gnL3 = length(gN3);
+                        tang3 = (gnL3 > 1e-4) ? vec2(-gN3.y, gN3.x) : perpS3;
+                        if(dot(tang3, dirW3) < 0.0) tang3 = -tang3;
+                        if(gnL3 > 1e-4) gN3 /= gnL3; else gN3 = vec2(0.0);
                     }
-                    // 切向为主+少量上游回贴+**每鱼法向带状散布**(bandSeed∈±1
-                    // →鱼分布在与岸不同距离的水带内, 不收敛成一条线/不堆边缘)
+                    // #1778R8d(风主#8366钦定最终策略): 按**风向与边界几何
+                    // 关系**分流 —
+                    //   边界⊥风向(dot(dirW3,gN3)<-0.45, 行进向正对岸约±63°锥)
+                    //     → **阻挡+弹出**: 行进向镜面反射绕岸线法向翻转(朝水
+                    //     内, =鱼掉头回游), 叠加0.35切向防凹角来回弹;
+                    //   边界∥风向(斜岸/顺岸段)
+                    //     → **沿岸滑行**: 切向为主+上游回贴+每鱼法向带状散布
+                    //     (bandSeed∈[0,1]恒向水内单侧, bSeed=0贴岸线→1深水带,
+                    //     鱼群只散布在水域内 — 旧±band半群被-gN3推上岸实锤)。
+                    float incW3 = dot(dirW3, gN3);     // gN3指向水内, 撞岸者<0
                     float bSeed3 = (memberFF > 0.001) ? memberFF
                                                       : fract(seed * 0.7193);
-                    vec2 dwT3 = normalize(tang3 * 0.85 + dirW3 * 0.15
-                                          - gN3 * ((bSeed3 - 0.5) * 2.0) * 0.45);
+                    vec2 dwT3;
+                    if(gN3.x != 0.0 || gN3.y != 0.0){
+                        if(incW3 < -0.45){
+                            vec2 vRe3 = dirW3 - (2.0 * incW3) * gN3; // 反射朝水内
+                            dwT3 = normalize(vRe3 + tang3 * 0.35);
+                            // 弹出即消亡: 0.66s尺寸+alpha平滑淡出(变小变透明,
+                            // 风主#8366钦定"被阻挡后弹出(变小变透明)")
+                            life = min(life, 0.66);
+                        } else {
+                            // #1778R8f(T1d诊断: 平行岸线游动时前向扫描不触
+                            // 发, wander把鱼压回0.5等值线=大型鱼半身压岸):
+                            // **离岸度自适应** — 朝岸(-gN3)法向扫描5步×0.4
+                            // 鱼长测贴岸度, 越贴岸向水内偏置越强(0.25基线
+                            // +0.45×贴岸度), bSeed调制深水散布; 鱼群沿岸流
+                            // 且个体中心随贴岸度被推离岸线。
+                            float shoreProx3 = 0.0;
+                            for(int kS3 = 1; kS3 <= 5; kS3++){
+                                vec2 sq3 = pos.xy - gN3 * fishLenPx3 * 0.4
+                                                * float(kS3);
+                                if(!maskRectIn(sq3) || waterMaskAt(sq3) < 0.5){
+                                    shoreProx3 = 1.25 - float(kS3) * 0.25;
+                                    break;
+                                }
+                            }
+                            dwT3 = normalize(tang3 * 0.60 + dirW3 * 0.40
+                                + gN3 * (0.25 + 0.45 * shoreProx3
+                                       + 0.20 * bSeed3));
+                        }
+                    } else {
+                        // gN3=0(开阔水孤点, 罕见): 保守滑行
+                        dwT3 = normalize(tang3 * 0.60 + dirW3 * 0.40);
+                    }
                     // 转向后vy=纯视角投影不加保底(保底=顶穿岸线根因)
                     float vyT3 = dwT3.y * viewCosF;
                     cruiseDir3F = normalize(vec3(dwT3.x, vyT3,
@@ -2592,6 +2649,24 @@ void main(){
             // 本块保证触岸者**当帧立即回水**=活动范围硬性限定在水面mask内。
             if(inWaterF && maskRectIn(pos.xy) && waterMaskAt(pos.xy) < 0.5){
                 vec2 eG8 = vec2(2.0, 0.0);
+                // #1778R8c: 鱼渲染长度本块局部重算(与shoreAhead3块跨分支不
+                // 共享作用域, 曾致C1503编译错误鱼全冻结)。
+                float spS8[10] = float[10](1.00,5.08,6.47,11.95,9.81,11.37,
+                                           35.00,1.14,2.27,11.37);
+                float fishLen8 = size * spS8[clamp(int(shapeParam + 0.5), 0, 9)]
+                               * 1.75 * pxS;
+                // mode3逆风单位向量(与L2166 dirW3同源: emitter.dirCone.xy) —
+                // 风向⊥/∥边界分流判定用; 非mode3/无效向量退回纯入岸清除。
+                vec2 dirW8 = vec2(0.0);
+                int emM8 = 0;
+                {
+                    int emIdW8 = int(p.extra.y);
+                    if(emIdW8 >= 0 && emIdW8 < uEmitterWindCount){
+                        emM8 = int(emitters[emIdW8].extraParams.x + 0.5);
+                        vec2 dwC8 = emitters[emIdW8].dirCone.xy;
+                        if(dot(dwC8, dwC8) > 0.01) dirW8 = normalize(dwC8);
+                    }
+                }
                 bool back8 = false;
                 for(int kP8 = 0; kP8 < 12; kP8++){
                     if(waterMaskAt(pos.xy) >= 0.5){ back8 = true; break; }
@@ -2608,10 +2683,35 @@ void main(){
                     if(dot(g8b, g8b) > 1e-12){
                         vec2 nIn8 = normalize(g8b);
                         float vn8 = dot(vel.xy, nIn8);
-                        if(vn8 < 0.0) vel.xy -= nIn8 * vn8 * 1.6;
+                        // #1778R8d(风主#8366钦定最终策略): 边界⊥风向(约±63°
+                        // 锥正对岸) → **阻挡+弹出且变小变透明** — 速度镜面反
+                        // 射回弹×0.9 + life=0.66s触发VS deathScale尺寸+alpha
+                        // 平滑淡出(岸边活鱼观感根除); 边界∥风向 → **沿岸滑
+                        // 行**(仅清入岸法向分量, 保留切向速度)。判定用与
+                        // dirW3同源的emitter.dirCone.xy逆风向量。
+                        float incW8 = (emM8==3 && dot(dirW8, dirW8) > 0.01)
+                                    ? dot(dirW8, nIn8) : 0.0;
+                        if(incW8 < -0.45){
+                            vel.xy -= nIn8 * vn8 * 1.9;
+                            vel.xy *= 0.9;
+                            life = min(life, 0.66);
+                        } else if(vn8 < 0.0){
+                            vel.xy -= nIn8 * vn8 * 1.6;
+                        }
+                        // #1778R8c(风主#8366"左侧还是游出mask"残留): 旧只回
+                        // 0.5等值线 — 鱼在mask渐变带(blur 4~8px)边缘, 下帧
+                        // 物理步进又越线=贴岸线持续震荡。推到mask≥0.75深水
+                        // 侧(步进式, 窄水道不过头), 一次离开渐变带。
+                        for(int kD8 = 0; kD8 < 6; kD8++){
+                            if(waterMaskAt(pos.xy) >= 0.75) break;
+                            pos.xy += nIn8 * max(4.0, fishLen8 * 0.12);
+                        }
                     }
                 } else {
+                    // #1778R8c: 深岸搁浅淡出期冻结 — 旧仅life=0.66淡出, 鱼
+                    // 在岸上按原速继续游0.66s="上岸游动"穿帮; 冻结原地淡出。
                     life = min(life, 0.66);
+                    vel *= 0.0;
                 }
             }
 
@@ -3966,12 +4066,37 @@ void main(){
     // 豁免 — mode3有自身恒向wrap(halfDiag3+120>窗口半宽), 但旧oob窗口边界
     // 先于wrap杀鱼: wrap线恒在窗口外(对角半长≥内接矩形) → wrap是死代码,
     // 鱼出窗口即消失=被边界"阻挡"。豁免后生命周期完全由wrap传送循环接管。
+    // #1778R8c(风主#8366钦定"鱼整体出图就应该销毁, 不是触碰边界"): mode3鱼
+    // 中心出图片矩形且超出鱼渲染半长=整鱼离开图片 → 立即回收; 贴边/触边鱼
+    // 不受影响。出图销毁线恒在wrap传送线内侧 → R7恒向wrap成死代码自然失效
+    // (dump实锤: 出图鱼在图外岸区贴图片边缘持续上游y=2→241, 即"游出水面
+    // mask"观感成分)。mode4固定位置/无mask保持豁免。判框与maskRectIn同源
+    // (含旋转mask分支)。
     if(type==16u || type==6u){
         int emIdOobI = int(p.extra.y);
         int emModeOobI = 0;
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
             emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
-        if(emModeOobI==4 || emModeOobI==3) oob = false;
+        if(type==6u && emModeOobI==3 && uWaterMaskActive > 0.5){
+            float fx6 = pos.x + uWaterMaskScreen.x * 0.5;
+            float fy6 = uWaterMaskScreen.y * 0.5 - pos.y;
+            float lx6 = fx6, ly6 = fy6;
+            float rW6 = uWaterMaskScreen.x, rH6 = uWaterMaskScreen.y;
+            if(uWaterMaskUvLocal == 0){
+                float dx6 = fx6 - uWaterMaskCenter.x;
+                float dy6 = fy6 - uWaterMaskCenter.y;
+                lx6 =  uWaterMaskCosSin.x*dx6 + uWaterMaskCosSin.y*dy6;
+                ly6 = -uWaterMaskCosSin.y*dx6 + uWaterMaskCosSin.x*dy6;
+                rW6 = uWaterMaskDisp.x; rH6 = uWaterMaskDisp.y;
+            }
+            float spS6[10] = float[10](1.00,5.08,6.47,11.95,9.81,11.37,
+                                       35.00,1.14,2.27,11.37);
+            int fsv6 = clamp(int(shapeParam + 0.5), 0, 9);
+            float pxS6 = max(screenScale, 0.05);
+            float rF6 = size * spS6[fsv6] * 1.75 * pxS6 * 0.5; // 渲染半长
+            oob = (lx6 < -rF6 || lx6 > rW6 + rF6
+                || ly6 < -rF6 || ly6 > rH6 + rF6);
+        } else if(emModeOobI==4 || emModeOobI==3) oob = false;
     }
     if(life<=0.0||oob){
         if(type==13u){
