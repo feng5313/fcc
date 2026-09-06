@@ -2141,12 +2141,16 @@ int main(int argc, char **argv) {
         // 域修正: 按RT 1280×720), mode4鱼群@圆心, warmup 7s编队收敛后注入240帧鼠标力。
         // 三场景(N=无鼠标基线/A=鼠标在水内圆心attract+1/B=鼠标在岸上(0,+180)水外)
         // 统一以水内圆心为量距基准(到圆心平均距离):
-        //   pull=mDistN-mDistA>20px  (水内鼠标把编队从基线131px显著收紧, 回归=0)
         //   ignore=|mDistB-mDistN|<40px (岸上鼠标被忽略≈基线; 若未忽略鱼被吸向
-        //    岸上点→到圆心距离大增) → 响应/忽略双向成立 PASS
+        //    岸上点→到圆心距离大增)
+        // #1790(风主#8396"吸引不得聚团"): 旧判据pull>20(吸向鼠标收紧)与新语义
+        // 冲突 — 吸引=穿掠-回转循环, 鱼不聚点。改用A场景逐鱼时序极差:
+        //   loop=medRange(24跟踪鱼4s内到鼠标距离dMax-dMin中位数)≥90px
+        //   (穿掠往复=接近/远离大幅交替; 聚团/贴点绕圈≈10~30px) → 响应+不聚团
+        //   双向成立 PASS; A均值mA仅作sanity(|mA-mN|<150防鱼整体出域)。
         {
           auto fishMouseRun = [&](float mx, float my, float attract,
-                                  float &mDist, int &aliveN) {
+                                  float &mDist, int &aliveN, float &medRange) {
             ps->clearEmitters();
             ps->killAllParticles();
             ui->clearPendingKillAll();
@@ -2167,9 +2171,41 @@ int main(int argc, char **argv) {
             s.emitPosX = 0.5f;          // 发射锚点=mask圆心 (emitPosY=0.25 → 世界y=-180)
             s.emitPosY = 0.25f;
             ui->applySettings(s);
+            ui->setTestMouseDisabled(true); // #1790: 屏蔽桌面真实鼠标(warmup轨迹纯净;
+                                            // setTestMouse注入不受disable影响)
             for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
+            // #1790: 跟踪槽采集(激活前一次, 选前24活鱼)
+            const int TRK = 24;
+            std::vector<int> trkSlot;
+            std::vector<float> trkMin, trkMax;
+            std::vector<int> trkCnt;
+            if (attract != 0.0f) {
+              std::vector<float> st0;
+              int n0 = ps->readAliveParticleStatesSlot(st0, 4096, 2048);
+              for (int i = 0; i < n0 && (int)trkSlot.size() < TRK; i++) {
+                trkSlot.push_back((int)st0[i * 8]);
+                trkMin.push_back(1e9f); trkMax.push_back(0.0f); trkCnt.push_back(0);
+              }
+            }
             if (attract != 0.0f) ui->setTestMouse(mx, my, attract); // 哨兵外=注入
-            for (int f = 0; f < 240; f++) ui->updateAndRender(1.0f / 60.0f); // 4s鼠标力
+            for (int f = 0; f < 240; f++) {
+              ui->updateAndRender(1.0f / 60.0f); // 4s鼠标力
+              if (attract != 0.0f && (f % 6) == 5) { // 10Hz采样穿掠时序
+                std::vector<float> st;
+                int nS = ps->readAliveParticleStatesSlot(st, 4096, 2048);
+                for (int k = 0; k < (int)trkSlot.size(); k++) {
+                  for (int i = 0; i < nS; i++) {
+                    if ((int)st[i * 8] != trkSlot[k]) continue;
+                    float dx = st[i * 8 + 1] - mx, dy = st[i * 8 + 2] - my;
+                    float d = sqrtf(dx * dx + dy * dy);
+                    if (d < trkMin[k]) trkMin[k] = d;
+                    if (d > trkMax[k]) trkMax[k] = d;
+                    trkCnt[k]++;
+                    break;
+                  }
+                }
+              }
+            }
             std::vector<float> wp;
             aliveN = ps->readAliveParticlePositions(wp, 4096);
             mDist = 0.0f;
@@ -2180,22 +2216,211 @@ int main(int argc, char **argv) {
               mDist += sqrtf(dx * dx + dy * dy);
             }
             if (aliveN > 0) mDist /= (float)aliveN;
+            medRange = -1.0f;
+            if (attract != 0.0f) {
+              std::vector<float> rng;
+              for (int k = 0; k < (int)trkSlot.size(); k++)
+                if (trkCnt[k] >= 20 && trkMax[k] > trkMin[k])
+                  rng.push_back(trkMax[k] - trkMin[k]);
+              if ((int)rng.size() >= 6) {
+                std::sort(rng.begin(), rng.end());
+                medRange = rng[rng.size() / 2];
+              }
+            }
             ps->clearWaterMask();
             ps->setScreenSize(1280, 720);
           };
-          float mN = 0, mA = 0, mB = 0;
+          float mN = 0, mA = 0, mB = 0, rngA = -1, rngB = -1;
           int aN = 0, aA = 0, aB = 0;
-          fishMouseRun(0.0f, -180.0f, 0.0f, mN, aN);        // N 基线 (无鼠标)
-          fishMouseRun(0.0f, -180.0f, 1.0f, mA, aA);        // A 鼠标=水内圆心
-          fishMouseRun(0.0f, +180.0f, 1.0f, mB, aB);        // B 鼠标=岸上(水外)
-          float pull = mN - mA;
+          fishMouseRun(0.0f, -180.0f, 0.0f, mN, aN, rngA);  // N 基线 (无鼠标)
+          fishMouseRun(0.0f, -180.0f, 1.0f, mA, aA, rngA);  // A 鼠标=水内圆心
+          fishMouseRun(0.0f, +180.0f, 1.0f, mB, aB, rngB);  // B 鼠标=岸上(水外)
           float ignoreDiff = fabsf(mB - mN);
           bool fmPass = (aN > 0 && aA > 0 && aB > 0) &&
-                        pull > 20.0f && ignoreDiff < 40.0f;
+                        rngA >= 90.0f && ignoreDiff < 40.0f &&
+                        fabsf(mA - mN) < 150.0f;
           cliPrint("[e2e-watermask-fishmouse] alive=%d/%d/%d mDistN=%.0f mA=%.0f mB=%.0f "
-                   "pull=%.0f(>20) ignore=%.0f(<40) %s\n",
-                   aN, aA, aB, mN, mA, mB, pull, ignoreDiff,
+                   "loopRange=%.0f(>=90) ignore=%.0f(<40) %s\n",
+                   aN, aA, aB, mN, mA, mB, rngA, ignoreDiff,
                    fmPass ? "PASS" : "FAIL");
+          ui->clearTestOverrides();
+        }
+        // === #1790(风主#8396) 鱼群鼠标吸引穿掠循环e2e — 无mask全域专项 ===
+        // mode4小鱼(variant0, size20, pxS=1.185): 身长L=size×1.75×pxS≈41.7px,
+        // 越过距离O3=每鱼随机3~8L(124~332px)。吸引+0.35(影响半径224px被鱼域
+        // 扩展到max(224, 1.9O3+60), 同时验证#1790半径扩展)。鼠标@域中心(0,0)
+        // 6s, 24鱼12Hz跟踪到鼠标距离; 穿掠速度×1.3巡航/绕行×0.5+随机侧绕:
+        //   medMax≥138(≥1.1×O3min: 越过鼠标≥3.3身长) && medMin≤87(≤0.7×O3min:
+        //   穿近鼠标) && medRange≥90(接近/远离大幅交替=往复穿掠; 聚团≈10~30px)
+        {
+          ps->clearEmitters();
+          ps->killAllParticles();
+          ui->clearPendingKillAll();
+          ui->clearTestOverrides();
+          ps->setScreenSize(1280, 720);
+          ps->clearWaterMask();
+          particles::ParticleSettings s;
+          s.active = true;
+          s.preset = -1;
+          s.selectedType = 6;
+          s.paramTexIdx = 1;      // 小鱼 variant0 (1-based)
+          s.paramLife = 30.0f;
+          s.paramEmitRate = 150.0f;
+          s.paramSpeed = 1.0f;
+          s.vfxC = 0.35f;         // 吸引强度(正) — 影响半径224px+鱼域扩展297px
+          s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
+          s.emitRadius = 0.35f;   // 域448px: 容纳O3+回转弧不出域钳
+          s.emitPositionMode = 4;
+          s.emitPosX = 0.5f;
+          s.emitPosY = 0.5f;      // 域心=世界(0,0)=鼠标点
+          ui->applySettings(s);
+          ui->setTestMouseDisabled(true);
+          for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
+          const int TRK2 = 24;
+          std::vector<int> trkSlot2;
+          std::vector<float> trkMin2, trkMax2;
+          std::vector<int> trkCnt2;
+          {
+            std::vector<float> st0;
+            int n0 = ps->readAliveParticleStatesSlot(st0, 4096, 2048);
+            for (int i = 0; i < n0 && (int)trkSlot2.size() < TRK2; i++) {
+              trkSlot2.push_back((int)st0[i * 8]);
+              trkMin2.push_back(1e9f); trkMax2.push_back(0.0f); trkCnt2.push_back(0);
+            }
+          }
+          ui->setTestMouse(0.0f, 0.0f, 1.0f);
+          for (int f = 0; f < 360; f++) {
+            ui->updateAndRender(1.0f / 60.0f); // 6s吸引循环
+            if ((f % 5) == 4) { // 12Hz采样
+              std::vector<float> st;
+              int nS = ps->readAliveParticleStatesSlot(st, 4096, 2048);
+              for (int k = 0; k < (int)trkSlot2.size(); k++) {
+                for (int i = 0; i < nS; i++) {
+                  if ((int)st[i * 8] != trkSlot2[k]) continue;
+                  float dx = st[i * 8 + 1], dy = st[i * 8 + 2];
+                  float d = sqrtf(dx * dx + dy * dy);
+                  if (d < trkMin2[k]) trkMin2[k] = d;
+                  if (d > trkMax2[k]) trkMax2[k] = d;
+                  trkCnt2[k]++;
+                  break;
+                }
+              }
+            }
+          }
+          std::vector<float> vMin, vMax, vRange;
+          for (int k = 0; k < (int)trkSlot2.size(); k++) {
+            if (trkCnt2[k] >= 48) {
+              vMin.push_back(trkMin2[k]);
+              vMax.push_back(trkMax2[k]);
+              vRange.push_back(trkMax2[k] - trkMin2[k]);
+            }
+          }
+          float medMin2 = -1, medMax2 = -1, medRange2 = -1;
+          bool flOk = false;
+          int alive2 = (int)vMin.size();
+          if (alive2 >= 8) {
+            std::sort(vMin.begin(), vMin.end());
+            std::sort(vMax.begin(), vMax.end());
+            std::sort(vRange.begin(), vRange.end());
+            medMin2 = vMin[vMin.size() / 2];
+            medMax2 = vMax[vMax.size() / 2];
+            medRange2 = vRange[vRange.size() / 2];
+            flOk = (medMax2 >= 138.0f) && (medMin2 <= 87.0f) && (medRange2 >= 90.0f);
+          }
+          cliPrint("[e2e-fishmouse-loop] tracked=%d(>=8) medMin=%.0f(<=87) "
+                   "medMax=%.0f(>=138) medRange=%.0f(>=90) %s\n",
+                   alive2, medMin2, medMax2, medRange2, flOk ? "PASS" : "FAIL");
+          ui->clearTestOverrides();
+        }
+        // === #1790(风主#8396) 鱼群鼠标驱离100ms转向+加速e2e ===
+        // mode4小鱼中心, vfxC=-0.8(驱离, 影响半径=0.8×1280×0.5×0.33≈169px)。
+        // 鼠标开启瞬间逐帧采样40帧(1/60s分辨率), 选鼠开时距鼠标25~80px的鱼
+        // (falloff≥0.53=刚度×5.7), away=normalize(pos-鼠标):
+        //   tHead=首帧 dot(vel.xy,away)/|vel.xy|≥0.8 (摆尾转向完成)
+        //   tSpd =首帧 |vel|≥1.5×v0 (受惊加速完成, v0=鼠开时速度)
+        // PASS: tracked≥6 && medTHead≤0.10s && medTSpd≤0.15s
+        {
+          ps->clearEmitters();
+          ps->killAllParticles();
+          ui->clearPendingKillAll();
+          ui->clearTestOverrides();
+          ps->setScreenSize(1280, 720);
+          ps->clearWaterMask();
+          particles::ParticleSettings s;
+          s.active = true;
+          s.preset = -1;
+          s.selectedType = 6;
+          s.paramTexIdx = 1;      // 小鱼 variant0
+          s.paramLife = 30.0f;
+          s.paramEmitRate = 150.0f;
+          s.paramSpeed = 1.0f;
+          s.vfxC = -0.8f;         // 强驱离 — 影响半径169px
+          s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
+          s.emitRadius = 0.12f;   // 域154px: 提高内区鱼密度(选样充足)
+          s.emitPositionMode = 4;
+          s.emitPosX = 0.5f;
+          s.emitPosY = 0.5f;
+          ui->applySettings(s);
+          ui->setTestMouseDisabled(true);
+          for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
+          // 鼠开前采样: 选内区鱼 + away方向 + 初速
+          std::vector<float> st0;
+          int n0 = ps->readAliveParticleStatesSlot(st0, 4096, 2048);
+          std::vector<int> fSlot;
+          std::vector<float> fAwayX, fAwayY, fV0;
+          for (int i = 0; i < n0 && (int)fSlot.size() < 24; i++) {
+            float px = st0[i * 8 + 1], py = st0[i * 8 + 2];
+            float d = sqrtf(px * px + py * py);
+            if (d < 25.0f || d > 80.0f) continue;
+            float vx = st0[i * 8 + 4], vy = st0[i * 8 + 5];
+            float vz = st0[i * 8 + 6];
+            fSlot.push_back((int)st0[i * 8]);
+            fAwayX.push_back(px / d); fAwayY.push_back(py / d);
+            fV0.push_back(sqrtf(vx * vx + vy * vy + vz * vz));
+          }
+          ui->setTestMouse(0.0f, 0.0f, -1.0f);
+          std::vector<float> tHead((size_t)fSlot.size(), -1.0f);
+          std::vector<float> tSpd((size_t)fSlot.size(), -1.0f);
+          for (int f = 0; f < 40; f++) {
+            ui->updateAndRender(1.0f / 60.0f);
+            if ((f % 2) != 1) continue; // 30Hz采样(33ms分辨率, 够100/150ms判据)
+            std::vector<float> st;
+            int nS = ps->readAliveParticleStatesSlot(st, 4096, 2048);
+            for (int k = 0; k < (int)fSlot.size(); k++) {
+              if (tHead[k] >= 0.0f && tSpd[k] >= 0.0f) continue;
+              for (int i = 0; i < nS; i++) {
+                if ((int)st[i * 8] != fSlot[k]) continue;
+                float vx = st[i * 8 + 4], vy = st[i * 8 + 5], vz = st[i * 8 + 6];
+                float sH = sqrtf(vx * vx + vy * vy);
+                float spd = sqrtf(vx * vx + vy * vy + vz * vz);
+                float tS = (f + 1) / 60.0f;
+                if (tHead[k] < 0.0f && sH > 1.0f &&
+                    (vx * fAwayX[k] + vy * fAwayY[k]) / sH >= 0.8f)
+                  tHead[k] = tS;
+                if (tSpd[k] < 0.0f && fV0[k] > 1.0f && spd >= 1.5f * fV0[k])
+                  tSpd[k] = tS;
+                break;
+              }
+            }
+          }
+          std::vector<float> vHead, vSpd;
+          for (int k = 0; k < (int)fSlot.size(); k++) {
+            if (tHead[k] >= 0.0f) vHead.push_back(tHead[k]);
+            if (tSpd[k] >= 0.0f) vSpd.push_back(tSpd[k]);
+          }
+          float medHead = -1, medSpd = -1;
+          bool ffOk = false;
+          if ((int)vHead.size() >= 6 && (int)vSpd.size() >= 6) {
+            std::sort(vHead.begin(), vHead.end());
+            std::sort(vSpd.begin(), vSpd.end());
+            medHead = vHead[vHead.size() / 2];
+            medSpd = vSpd[vSpd.size() / 2];
+            ffOk = (medHead <= 0.100f) && (medSpd <= 0.150f);
+          }
+          cliPrint("[e2e-fishmouse-flee] tracked=%d(>=6) head=%d spd=%d "
+                   "medTHead=%.0fms(<=100) medTSpd=%.0fms(<=150) %s\n",
+                   (int)fSlot.size(), (int)vHead.size(), (int)vSpd.size(),
+                   medHead * 1000.0f, medSpd * 1000.0f, ffOk ? "PASS" : "FAIL");
           ui->clearTestOverrides();
         }
         ps->clearEmitters();
@@ -5990,6 +6215,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     swimMask.push_back((y >= (int)(0.60f * swimRes)) ? 255 : 0);
             for (auto& t : swimTs) {
                 particles::g_particleUI->clearTestOverrides();
+                // #1790: 屏蔽桌面真实鼠标 — swim段未禁用时光标恰在测试域内
+                // →uMouse.z满激活→驱散力污染横漂统计(实测lat 0.074→0.432假FAIL,
+                // 同码基线PASS实证=环境非确定性与#1699R9n100m2同源);
+                // clearTestOverrides()会复位testMouseDisabled_ ✓
+                particles::g_particleUI->setTestMouseDisabled(true);
                 particles::g_particleUI->setTestFlags(0);
                 particles::g_particleUI->setTestDebugMode(0);
                 particles::g_particleSystem->clearEmitters();
