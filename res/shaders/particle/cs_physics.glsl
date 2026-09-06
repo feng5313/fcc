@@ -143,22 +143,35 @@ uniform sampler2D uWaterMaskTex;
 // #1778R7: 世界屏幕尺寸(显示空间=粒子世界坐标域) — mode3出屏wrap等几何
 // 语义专用; uCollision保持RT语义(巡航速度=FBO尺度校准, 风主钦定, 勿动!)
 uniform vec2  uWorldScreen;
-// 水面mask采样: 粒子中心化px(y向上) → mask UV; 无mask=1全域放行(风主: 不在线框内不用mask)
-// #1699R6h9f: uvLocal分支 v=fy/H 直通(fy已y向下, mask row0=曲线v=0=图片顶) —
-// 旧1.0-fy/H上下镜像, 水面线框限制到镜像区域=鱼游出真实水面 (详见cs_emit同函数注释)
+// #1778R19(风主#8383"放大图片鱼游出mask/缩小图片活动范围变小"根治):
+// mask矩形中心+半宽高, **鱼模拟域坐标**(y上, 原点=鱼域中心: ImageArea=
+// 图片AABB RT局部原点图心 / FullScreen=全屏RT局部原点屏心)。
+// 旧waterMaskAt的fx=posPx.x+W/2公式把鱼域当世界屏域 — 仅"图居中+RT==AABB"
+// 时误差恰好为0; 缩放后图心偏离屏心(光标锚点缩放)+RT封顶(2x屏像素)/量化
+// (256x64块+缩半滞回)使RT≠AABB → 放大=鱼坐标欠缩放=采样误判水内=游出mask;
+// 缩小=过缩放=活动范围塌缩。所有mask消费点(waterMaskAt/maskRectIn/waterAt3/
+// oob判框/rc3探针/cs_emit出生域)统一走maskLocal19()单公式, C++按scope把
+// 矩形换算成鱼域坐标一次到位。
+uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
+// #1778R19: 鱼域pos → mask局部坐标(矩形心原点, 已旋转) — 唯一坐标出口。
+// ⚠ y必须取反: 鱼域y上, mask纹理v=0=图顶(y向下) — 旧代码 fy=H/2−pos.y 的
+// 取反语义必须保留(d.y=rect.y−pos.y), 漏取反=v镜像=鱼全出生在镜像水域
+// (实测w.jpg: 鱼全上楼区=风主#8383"出生/活动脱离水面mask"回归根因)。
+// 旋转绕矩形心, 平移不变 → 鱼域与mask局部共用cosSin。
+vec2 maskLocal19(vec2 posPx, out vec2 rHalf19){
+    vec2 d19 = vec2(posPx.x - uFishMaskRect.x, uFishMaskRect.y - posPx.y);
+    rHalf19 = uFishMaskRect.zw;
+    return vec2(uWaterMaskCosSin.x*d19.x + uWaterMaskCosSin.y*d19.y,
+                -uWaterMaskCosSin.y*d19.x + uWaterMaskCosSin.x*d19.y);
+}
+// 水面mask采样: 鱼域px → mask UV; 无mask=1全域放行(风主: 不在线框内不用mask)
+// #1699R6h9f: v=l.y/hh直通(l.y已y向下, mask row0=曲线v=0=图片顶)
 float waterMaskAt(vec2 posPx){
     if(uWaterMaskActive < 0.5) return 1.0;
-    float fx = posPx.x + uWaterMaskScreen.x*0.5;
-    float fy = uWaterMaskScreen.y*0.5 - posPx.y;
-    vec2 muv;
-    if(uWaterMaskUvLocal != 0){
-        muv = vec2(fx/max(uWaterMaskScreen.x,1.0), fy/max(uWaterMaskScreen.y,1.0));
-    } else {
-        float dx = fx - uWaterMaskCenter.x, dy = fy - uWaterMaskCenter.y;
-        float lx = uWaterMaskCosSin.x*dx + uWaterMaskCosSin.y*dy;
-        float ly = -uWaterMaskCosSin.y*dx + uWaterMaskCosSin.x*dy;
-        muv = vec2(lx/max(uWaterMaskDisp.x,1.0)+0.5, ly/max(uWaterMaskDisp.y,1.0)+0.5);
-    }
+    vec2 rH19;
+    vec2 l19 = maskLocal19(posPx, rH19);
+    vec2 muv = vec2(l19.x/max(2.0*rH19.x, 1.0)+0.5,
+                    l19.y/max(2.0*rH19.y, 1.0)+0.5);
     if(muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0) return 0.0;
     return textureLod(uWaterMaskTex, muv, 0.0).r;
 }
@@ -170,59 +183,29 @@ float waterMaskAt(vec2 posPx){
 // 无mask(uWaterMaskActive<0.5)恒false=无"图内"概念(全域放行)。
 bool maskRectIn(vec2 posPx){
     if(uWaterMaskActive < 0.5) return false;
-    float fx = posPx.x + uWaterMaskScreen.x*0.5;
-    float fy = uWaterMaskScreen.y*0.5 - posPx.y;
-    if(uWaterMaskUvLocal != 0){
-        return fx >= 0.0 && fx <= uWaterMaskScreen.x
-            && fy >= 0.0 && fy <= uWaterMaskScreen.y;
-    }
-    float dx = fx - uWaterMaskCenter.x, dy = fy - uWaterMaskCenter.y;
-    float lx = uWaterMaskCosSin.x*dx + uWaterMaskCosSin.y*dy;
-    float ly = -uWaterMaskCosSin.y*dx + uWaterMaskCosSin.x*dy;
-    return abs(lx) <= uWaterMaskDisp.x*0.5 && abs(ly) <= uWaterMaskDisp.y*0.5;
+    vec2 rH19;
+    vec2 l19 = maskLocal19(posPx, rH19);
+    return abs(l19.x) <= rH19.x && abs(l19.y) <= rH19.y;
 }
 
-// #1778R6: mask感知采样 — 图外=水面延续(R14f修订: 见下), 图内=mask真值。
+// #1778R6: mask感知采样 — 图内=mask真值(边缘带赦blur软边), 图外=陆(R16)。
 // 供mode3触碰/探针/约束门控使用。
 // #1778R6b(风主"图片底部等边界还是减速阻挡"): 边缘带(距矩形边<14px)也
 // 视为水 — mask栅格blur软边(256res×blur1≈4-8px渐变)在图片最后几像素
 // 值<0.5, 软推把它当岸推回=边缘隐形墙; 边缘带放行=鱼流畅穿出图。
 // #1778R14c: 边缘带只豁免blur软边(raw>0.25), 不豁免深地(raw≈0)。
-// #1778R14f(风主#8346根治"骑边鱼"): 图外采样**钳到矩形最近点** —
-// "水面延续"仅在水的确贴到图边处成立(图外贴水侧=水→放行穿出✓);
-// 图外贴陆侧=陆 → 穿出侧边贴陆的鱼:touched/4向探针全链生效(探针点
-// 同样钳制) → 四向全陆相消 → 深岸消散(0.30s)/邻水则切向归水。
-// 旧"图外无条件=1.0"让穿出侧边的鱼在图外零转向, 沿边65px/s巡游7s+
-// 直到角部oob(R14实测骑边鱼残留路径; 对角岸与图边间陆地带R14c已修
-// 图内侧, 本修图外侧)。
+// #1778R16(风主"还是会向上游出mask/没有出界保护"根治): 图矩形=**硬边界**
+// — 图外=陆(0.0): 矩形内水面mask是鱼的唯一活动域, 图边即岸(4向探针探到
+// 图外=岸→离岸向恒指回图内→鱼贴边滑行绝不穿出); R13 oob整鱼出图销毁
+// 保留为最后兜底(正常流不再触发=双保险出界保护)。旧"图外=水面延续"(R6)
+// /"钳制采样"(R14f)让水贴边处(左/底/右下, 多边形延伸出图)的鱼游出图边
+// 在桌面背景上巡游="完全游出水面很远"观感残留。
 float waterAt3(vec2 posPx){
-    float fx = posPx.x + uWaterMaskScreen.x*0.5;
-    float fy = uWaterMaskScreen.y*0.5 - posPx.y;
-    float lx = fx, ly = fy;
-    float rW = uWaterMaskScreen.x, rH = uWaterMaskScreen.y;
-    if(uWaterMaskUvLocal == 0){
-        float dx = fx - uWaterMaskCenter.x, dy = fy - uWaterMaskCenter.y;
-        lx =  uWaterMaskCosSin.x*dx + uWaterMaskCosSin.y*dy;
-        ly = -uWaterMaskCosSin.y*dx + uWaterMaskCosSin.x*dy;
-        rW = uWaterMaskDisp.x; rH = uWaterMaskDisp.y;
-    }
-    // 钳到矩形内最近点(局部系) → 逆变回世界系采样
-    float clx = clamp(lx, -rW*0.5, rW*0.5);
-    float cly = clamp(ly, -rH*0.5, rH*0.5);
-    vec2 cPx;
-    if(uWaterMaskUvLocal != 0){
-        cPx = vec2(clx - uWaterMaskScreen.x*0.5,
-                   uWaterMaskScreen.y*0.5 - cly);
-    } else {
-        float wx = uWaterMaskCenter.x + uWaterMaskCosSin.x*clx
-                 - uWaterMaskCosSin.y*cly;
-        float wy = uWaterMaskCenter.y + uWaterMaskCosSin.y*clx
-                 + uWaterMaskCosSin.x*cly;
-        cPx = vec2(wx - uWaterMaskScreen.x*0.5,
-                   uWaterMaskScreen.y*0.5 - wy);
-    }
-    float dE = min(rW*0.5 - abs(clx), rH*0.5 - abs(cly));
-    float raw3 = waterMaskAt(cPx);
+    if(!maskRectIn(posPx)) return 0.0;
+    vec2 rH19;
+    vec2 l19 = maskLocal19(posPx, rH19);
+    float dE = min(rH19.x - abs(l19.x), rH19.y - abs(l19.y));
+    float raw3 = waterMaskAt(posPx);
     if(dE < 14.0 && raw3 > 0.25) return 1.0;  // 只赦blur软边, 不赦深地
     return raw3;
 }
@@ -1884,14 +1867,11 @@ void main(){
                     vec2 dwC2 = emitters[emIdWm].dirCone.xy;
                     if(dot(dwC2, dwC2) > 0.01) dwC2 = normalize(dwC2);
                     else dwC2 = vec2(crossDirXF, 0.0);
-                    float rw3 = uWaterMaskScreen.x, rh3 = uWaterMaskScreen.y;
-                    vec2 rc3 = vec2(0.0);
-                    if(uWaterMaskUvLocal == 0){
-                        rw3 = uWaterMaskDisp.x; rh3 = uWaterMaskDisp.y;
-                        rc3 = vec2(uWaterMaskCenter.x - uWaterMaskScreen.x*0.5,
-                                   uWaterMaskScreen.y*0.5 - uWaterMaskCenter.y);
-                    }
-                    float rd3 = length(vec2(rw3, rh3)) * 0.5;
+                    // #1778R19: 矩形鱼域坐标单源(uFishMaskRect) — 旧世界域
+                    // center换算在缩放/图心偏移下错位(九点探针采错域=水域
+                    // 机制整体失效=游出mask的连带根因之一)
+                    vec2 rc3 = uFishMaskRect.xy;
+                    float rd3 = length(uFishMaskRect.zw);
                     for(int kS3 = 0; kS3 < 9; kS3++){
                         float tS3 = (float(kS3) / 8.0 * 2.0 - 1.0) * rd3;
                         if(waterMaskAt(rc3 + dwC2 * tS3) > 0.5){
@@ -1907,7 +1887,13 @@ void main(){
         vec3 targetF;
         vec3 anchorF = vec3(0.0);
         vec3 anchorVelF = vec3(0.0);   // 群锚速(解析导数) — 移动编队控制用
-        bool isSchool = (flockF > 0.5);
+        // #1778R16(风主"出生和活动范围远小于mask范围"根治): 逆风侧=模拟洄游
+        // — 撤销编队: 旧群锚+槽位把全种群捆成±3×spacing(~百px)小团, 槽位seek
+        // 把任意出生位置的鱼秒拖进编队=出生/活动范围观感塌缩 vs mask全水域。
+        // 洄游语义=分布式种群: 每鱼独立恒向巡游(mode3单鱼target=pos+cruise
+        // ×10000), 出生全水域均匀采样(cs_emit R12b), 种群沿各自洄游线铺满
+        // 水面mask, 触岸切向滑行(R15)。
+        bool isSchool = (flockF > 0.5) && !(emitModeF == 3 && !schoolShow);
         int memberN = 0;
         float memberFF = 0.0;
         float spacing = 26.0 * pxS;
@@ -2237,97 +2223,93 @@ void main(){
                                             11.37,35.00,1.14,2.27,11.37);
             float fishLenPx3 = size * spScaleP3[fsv] * 1.75 * pxS;
             if(inWaterF && life > 0.66){
-                // 4向离岸测距(0.125鱼长×4步=半鱼长程; 图边方向放行)
-                // #1778R12c(风主#8379"倾斜边界为什么让鱼掉头"): 离岸向改
-                // **距离平方反比加权合成** — 旧"单一最短方向"是轴向量
-                // 化(斜岸→最近轴向, 最坏45°误差)→斜岸被误判⊥→消散掉头。
-                // 合成后斜岸两侧距离差→离岸向自然斜向(连续法向); 贴岸
-                // 方向(d=0,w=256)主导, 远向(d=0.5,w≈4)微权, 帧间稳定
-                // (量化步长0.125鱼长天然平滑锯齿)。
+                // #1778R20(风主#8383"底部横着游/斜边体垂直平移/回头向下游"
+                // 根治, 架构级替换R12c 4轴×4步探针): **mask梯度真法向** —
+                // 4轴探针的离岸向是轴加权合成, 斜岸上±30~45°误差(轴向量化)
+                // →切向歪=蹭岸横移+⊥误判消散+回头摆动; 近⊥岸切向投影退化
+                // (0.014,0)→normalize→(1,0)纯水平=底部横着游。改: 中心+±x±y
+                // 5采样mask梯度 g=∇waterAt3 → n=g/|g| = **任意岸角真法向**
+                // (连续无轴偏); 岸距=沿−n 1D射线0.125鱼长×4步(≤4采样)。
+                // g≈0(开阔水域全1/深陆全0)→自由/深岸, 与旧语义一致。
                 float dMin4 = 2.0;
                 vec2 dAway4 = vec2(0.0);
-                float wSum4 = 0.0;
-                bool touched4 = false;   // 触碰岸(waterAt3<0.5)
-                // #1778R14f: 去掉maskRectIn(pos)门控 — 图外贴陆侧的骑边鱼
-                // 同样受岸线控制(waterAt3钳制采样已统一图内外语义);
-                // 探针去掉!maskRectIn(cq4)break — 探针点出图同样钳制采样
-                // (指向图外的探针在"水贴边"处=水(放行✓), 贴陆处=陆(归位✓))
-                if(waterAt3(pos.xy) < 0.5) touched4 = true;
+                bool touched4 = (waterAt3(pos.xy) < 0.5);
                 {
-                    vec2 dirs4[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0),
-                                            vec2(0.0, 1.0), vec2(0.0, -1.0));
-                    for(int k4 = 0; k4 < 4; k4++){
-                        for(int kD4 = 1; kD4 <= 4; kD4++){
-                            vec2 cq4 = pos.xy + dirs4[k4] * fishLenPx3 * 0.125
-                                            * float(kD4);
-                            if(waterAt3(cq4) < 0.5){
-                                float dd4 = 0.125 * float(kD4 - 1);
-                                if(dd4 < dMin4) dMin4 = dd4;
-                                float w4 = 1.0 / (dd4 * dd4 + 0.0039);
-                                dAway4 += (-dirs4[k4]) * w4;
-                                wSum4 += w4;
+                    float dS20 = 0.30 * max(fishLenPx3, 8.0);
+                    vec2 g20 = vec2(
+                        waterAt3(pos.xy + vec2( dS20, 0.0))
+                      - waterAt3(pos.xy + vec2(-dS20, 0.0)),
+                        waterAt3(pos.xy + vec2(0.0,  dS20))
+                      - waterAt3(pos.xy + vec2(0.0, -dS20)));
+                    float gL20 = length(g20);
+                    if(gL20 > 0.02){
+                        dAway4 = g20 / gL20;    // 指向水深增大=离岸向(真法向)
+                        for(int kD4 = 0; kD4 <= 4; kD4++){
+                            if(waterAt3(pos.xy - dAway4
+                                        * (fishLenPx3 * 0.125 * float(kD4))) < 0.5){
+                                dMin4 = 0.125 * float(kD4);
                                 break;
                             }
                         }
                     }
-                    // #1778R14d: 4向全陆(陆地条带/深岸)时合成向量=(0,0),
-                    // normalize(0)=NaN未定义(依赖NaN比较偶合落深岸分支)
-                    // → 显式守卫: 零向量=vec2(0)直接落深岸消散分支
-                    if(wSum4 > 0.0 && dot(dAway4, dAway4) > 1e-8)
-                        dAway4 = normalize(dAway4);
-                    else dAway4 = vec2(0.0);
+                    // g≈0且touched=深陆(全岸)→dAway4零=深岸消散分支(旧语义)
                 }
                 if(touched4){
-                    // === 触碰岸: ⊥阻挡消散 / ∥沿岸游 (风主#8379钦定: 与
-                    // 风向非垂直的边界必须沿边界游动, 倾斜边界绝不掉头) ===
-                    // R10力源统一: 法向源dAway4(R12c=加权合成连续方向);
-                    // 旧单帧梯度在锯齿边界帧间翻转=抖动根因已废。∥分支
-                    // 修行进向cruiseDir3F(下游seek/minFwd/恒速钳全消费它=
-                    // 平滑沿岸游)。⊥阈值-0.45→-0.85(风主#8379): 仅近垂直
-                    // (±31°内)触碰才阻挡消散, 陡斜岸(31°~59°入射)也沿岸
-                    // 游 — 旧-0.45把63°内入射都算∥但63°~90°算⊥=倾斜
-                    // 边界掉头根因。
+                    // === 触碰岸消散判定 (#1778R15/R17) ===
+                    // ⊥判据=岸法向vs洄游向(R15: 风主语义"垂直于风向的边界"),
+                    // |dot|>0.98(±11.5°, 仅近水平岸); dAway4零=4向全陆深岸。
+                    // 倾斜/∥岸触碰不在此消散, 落下方R17统一沿岸修正滑行。
                     if(dAway4.x != 0.0 || dAway4.y != 0.0){
-                        // dAway4=离岸向(指向水内); inc<0=行进向朝岸
                         float incW3 = dot(dirW3, dAway4);
-                        if(incW3 < -0.85){
-                            // ⊥: 阻挡+变小变透明消散(风主#8366钦定;
-                            // 下游minFwd已豁免消亡鱼+R8x积分拦截=全链冻结)
+                        if(incW3 < -0.98){
                             vel *= 0.0;
                             life = min(life, 0.66);
-                        } else {
-                            // ∥/斜: 沿岸游 — 行进向切向化(清向岸分量+离岸
-                            // 分量∝贴岸度, 触碰dMin4=0→wV4=1.5最强, 与
-                            // 下方安全域分支连续过渡) + 一次性清除已有向
-                            // 岸动量(不再持续推, 修正后的行进向由下游力源
-                            // 自然执行=无对抗)
-                            float wV4 = clamp((0.5 - dMin4) * 3.0, 0.0, 1.5);
-                            vec2 cXY4 = cruiseDir3F.xy;
-                            vec2 dV4 = normalize(cXY4
-                                                 - dAway4 * min(dot(cXY4, dAway4), 0.0)
-                                                 + dAway4 * wV4);
-                            float vyV4 = dV4.y * viewCosF;
-                            cruiseDir3F = normalize(vec3(dV4.x, vyV4,
-                                                         -dV4.y * sin(camPitchAngF)));
-                            float vn3 = dot(vel.xy, dAway4);
-                            if(vn3 < 0.0) vel.xy -= dAway4 * vn3;
                         }
                     } else {
-                        // 深岸(4向第一步全出图/全岸): 阻挡+0.30s消散
                         vel *= 0.0;
                         life = min(life, 0.30);
                     }
-                } else if(dMin4 < 0.5
-                          && (dAway4.x != 0.0 || dAway4.y != 0.0)){
-                    // === 半鱼长安全域: cruiseDir滑行修正 ===
-                    // 切向保留+离岸分量∝贴岸度(与seek同向不打架, 渲染全身
-                    // 恒在水内); 图边"水贴边"方向探针无岸=不修正(放行直行
-                    // 穿出销毁), 贴陆方向探针有岸=修正(R14f统一语义)
-                    float wV4 = (0.5 - dMin4) * 3.0;
-                    vec2 dV4 = normalize(cruiseDir3F.xy + dAway4 * wV4);
-                    float vyV4 = dV4.y * viewCosF;
-                    cruiseDir3F = normalize(vec3(dV4.x, vyV4,
-                                                 -dV4.y * sin(camPitchAngF)));
+                }
+                // === #1778R17 统一沿岸修正(触碰+安全域同式, 连续无状态翻转) ===
+                // R15的"触碰=切向+0.45离岸 / 安全域=纯切向插值"两式在触碰边界
+                // 跳变(0.45↔0): 触碰帧推离岸→下帧未触碰→cruiseDir每帧自dirW3
+                // 重建回正上行→又触岸→... =风主"光滑斜边爬楼梯样抖游"根因。
+                // 新: 单一连续式 — 沿岸向=洄游沿岸切向(归一, 恒与洄游同向:
+                // dot(tanW,dirW3)=1−dot²≥0 绝不掉头) + 离岸偏置hug随探得岸距
+                // 连续衰减(触岸0.45 → 半鱼长0), 方向场连续无翻转=光滑沿岸滑行;
+                // 岸尽处dAway4消失, cruiseDir下帧自dirW3重建=自动归航。
+                if(dMin4 < 0.5 && (dAway4.x != 0.0 || dAway4.y != 0.0)
+                   && life > 0.66){
+                    float incW3 = dot(dirW3, dAway4);
+                    // #1778R20: 近⊥岸(|inc|>0.98)安全域**不切向化** — 切向
+                    // 投影|tanW|=√(1−inc²)→0, normalize放大噪声=纯水平巡游
+                    // (底部横着游根因)。保持洄游向直行, 触碰即由上方⊥消散
+                    // 接管 — 与R15"近水平岸消散"语义闭环。
+                    // 斜岸(≤0.98)切向化+hug: hug离岸偏置可反转上游性(dV4·
+                    // dirW3=upK+hug·inc, inc→−1时0.45|inc|>upK=掉头下游,
+                    // R19实测w.jpg斜岸dot≈−0.13<0)。钳hug≤(upK−0.20)/(−inc)
+                    // 保dot≥0.20(≈11.5°, 与⊥守卫边界连续: inc=−0.98时
+                    // upK=0.199→hug=0, 平滑过渡); 好处: 斜岸滑行向≈真实岸
+                    // 切向(不再被hug压平成横移), 贴岸靠vn3动量清除+微hug。
+                    if(abs(incW3) <= 0.98){
+                        float hugW = clamp(1.0 - dMin4 * 2.0, 0.0, 1.0) * 0.45;
+                        if(incW3 < -0.001){
+                            float upK20 = sqrt(max(1.0 - incW3 * incW3, 0.0));
+                            hugW = min(hugW, max(0.0, (upK20 - 0.20) / (-incW3)));
+                        }
+                        vec2 tanW15 = dirW3 - dAway4 * incW3;
+                        if(dot(tanW15, tanW15) > 0.04){
+                            vec2 dV4 = normalize(normalize(tanW15)
+                                                 + dAway4 * hugW);
+                            float vyV4 = dV4.y * viewCosF;
+                            cruiseDir3F = normalize(vec3(dV4.x, vyV4,
+                                                         -dV4.y * sin(camPitchAngF)));
+                            if(touched4){
+                                float vn3 = dot(vel.xy, dAway4);
+                                if(vn3 < 0.0) vel.xy -= dAway4 * vn3;
+                            }
+                        }
+                    }
                 }
                 // else: 自由 — cruiseDir=逆风向直行(已构建, 不干预)
                 // 消亡鱼(life≤0.66): 本块零干预, 下游积分拦截冻结(R8x)
@@ -3949,27 +3931,22 @@ void main(){
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
             emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
         if(type==6u && emModeOobI==3 && uWaterMaskActive > 0.5){
-            // #1778R13: 判框=图矩形(center/disp旋转公式, 与maskRectIn同源;
-            // uWaterMaskScreen=世界域 — 旧RT域fx6错位=图外鱼永不销毁=用户
-            // "鱼完全游出水面很远"根因)
-            float fx6 = pos.x + uWaterMaskScreen.x * 0.5;
-            float fy6 = uWaterMaskScreen.y * 0.5 - pos.y;
-            float lx6 = fx6, ly6 = fy6;
-            float rW6 = uWaterMaskScreen.x, rH6 = uWaterMaskScreen.y;
-            if(uWaterMaskUvLocal == 0){
-                float dx6 = fx6 - uWaterMaskCenter.x;
-                float dy6 = fy6 - uWaterMaskCenter.y;
-                lx6 =  uWaterMaskCosSin.x*dx6 + uWaterMaskCosSin.y*dy6;
-                ly6 = -uWaterMaskCosSin.y*dx6 + uWaterMaskCosSin.x*dy6;
-                rW6 = uWaterMaskDisp.x; rH6 = uWaterMaskDisp.y;
-            }
+            // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, 与maskRectIn
+            // 同源maskLocal19) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时
+            // 成立(R13的"世界域修复"实为center==W/2时±W/2相消的意外成立),
+            // 缩放即错位(图心偏移+RT封顶/量化)。
+            vec2 rH19;
+            vec2 l19 = maskLocal19(pos.xy, rH19);
             float spS6[10] = float[10](1.00,5.08,6.47,11.95,9.81,11.37,
                                        35.00,1.14,2.27,11.37);
             int fsv6 = clamp(int(shapeParam + 0.5), 0, 9);
             float pxS6 = max(screenScale, 0.05);
             float rF6 = size * spS6[fsv6] * 1.75 * pxS6 * 0.5; // 渲染半长
-            oob = (lx6 < -rF6 || lx6 > rW6 + rF6
-                || ly6 < -rF6 || ly6 > rH6 + rF6);
+            // #1778R18居中式判框保留: 整鱼出图(中心超出半宽+渲染半长);
+            // R19后鱼域恒为矩形心原点 → 两分支统一为居中式(旧uvLocal左上
+            // 原点形式随旧fx6换算一并废除)
+            oob = (abs(l19.x) > rH19.x + rF6
+                || abs(l19.y) > rH19.y + rF6);
         } else if(emModeOobI==4 || emModeOobI==3) oob = false;
     }
     if(life<=0.0||oob){

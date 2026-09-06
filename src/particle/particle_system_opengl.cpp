@@ -2129,6 +2129,12 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
             if (wmlLoc >= 0) myUniform1i(wmlLoc, 1);
             GLint wmsLoc = myGetUniformLocation(gpu_->emitProgram, "uWaterMaskScreen");
             if (wmsLoc >= 0) myUniform2f(wmsLoc, 512.0f, 512.0f);
+            // #1778R19: warmup假矩形(哑帧结果丢弃, 仅付JIT账)
+            GLint fmrLoc = myGetUniformLocation(gpu_->emitProgram, "uFishMaskRect");
+            if (fmrLoc >= 0) {
+                float fv[4] = { 0.0f, 0.0f, 256.0f, 256.0f };
+                myUniform4fv(fmrLoc, 1, fv);
+            }
             GLint wmtLoc = myGetUniformLocation(gpu_->emitProgram, "uWaterMaskTex");
             if (wmtLoc >= 0) myUniform1i(wmtLoc, 7);
         }
@@ -2589,7 +2595,7 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
     GLint loc = myGetUniformLocation(program, "uWaterMaskActive");
     if (loc >= 0) myUniform1f(loc, wmActive ? 1.0f : 0.0f);
     loc = myGetUniformLocation(program, "uWaterMaskUvLocal");
-    if (loc >= 0) myUniform1i(loc, 0);
+    if (loc >= 0) myUniform1i(loc, maskUvLocal_ ? 1 : 0);
     loc = myGetUniformLocation(program, "uWaterMaskScreen");
     if (loc >= 0) {
         int mw = (worldW_ > 0 && worldH_ > 0) ? worldW_ : screenW_;
@@ -2602,6 +2608,38 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
     if (loc >= 0) myUniform2f(loc, waterMaskDispW_, waterMaskDispH_);
     loc = myGetUniformLocation(program, "uWaterMaskCosSin");
     if (loc >= 0) myUniform2f(loc, waterMaskCosR_, waterMaskSinR_);
+    // #1778R19(风主#8383"放大鱼游出mask/缩小活动范围变小"根治): mask矩形
+    // **鱼模拟域**坐标单源 — 鱼域=VS渲染域(ndc=pos/(uScreenSize/2)):
+    // ImageArea=图片AABB RT局部(原点图心, RT有2x屏像素封顶+256x64块量化滞回),
+    // FullScreen=全屏RT局部(原点屏心)。旧shader的fx=pos+W/2世界域换算仅
+    // "图居中+RT==AABB"时误差恰好为0; 缩放后图心偏移(光标锚点)+RT≠AABB →
+    // 放大=欠缩放游出mask / 缩小=过缩放范围塌缩。所有mask消费点
+    // (waterMaskAt/maskRectIn/waterAt3/oob/rc3/cs_emit出生域)统一消费本矩形。
+    // ImageArea: 矩形=RT边界本身(0,0,RT/2) — 天然免疫封顶/量化/图心偏移;
+    // FullScreen: center/disp转鱼域坐标(鱼域==世界, 与旧行为数学等价)。
+    {
+        const float fw = (screenW_ > 0) ? (float)screenW_
+                        : (float)((worldW_ > 0) ? worldW_ : 1);
+        const float fh = (screenH_ > 0) ? (float)screenH_
+                        : (float)((worldH_ > 0) ? worldH_ : 1);
+        float rcx, rcy, rhw, rhh;
+        if (maskUvLocal_) {
+            rcx = 0.0f; rcy = 0.0f;
+            rhw = fw * 0.5f; rhh = fh * 0.5f;
+        } else {
+            const float W = (worldW_ > 0) ? (float)worldW_ : fw;
+            const float H = (worldH_ > 0) ? (float)worldH_ : fh;
+            rcx = waterMaskCenterX_ - W * 0.5f;
+            rcy = H * 0.5f - waterMaskCenterY_;
+            rhw = waterMaskDispW_ * 0.5f;
+            rhh = waterMaskDispH_ * 0.5f;
+        }
+        loc = myGetUniformLocation(program, "uFishMaskRect");
+        if (loc >= 0) {
+            float fv[4] = { rcx, rcy, rhw, rhh };
+            myUniform4fv(loc, 1, fv);
+        }
+    }
     // #1778R7: 世界屏幕尺寸(显示空间=粒子世界坐标域) — 供mode3出屏判定/
     // 半对角wrap等几何语义; uCollision保持RT语义(巡航速度=FBO尺度校准,
     // 风主钦定现状速度, 勿动!)。worldW_≤0回退screenW_。
@@ -2618,18 +2656,56 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
     // R14b周期打印+256×256栅格base64 dump已完成使命(R14c-R14f三轮验证过)。
     {
         static int s_maskDiagN = 0;
+        static float s_lastCx = 1e9f, s_lastDw = 0;
+        static int s_lastRTW = 0;
+        bool diagPrint = false;
         if (s_maskDiagN < 4) {
             s_maskDiagN++;
+            diagPrint = true;
+        }
+        // #1778R19: 矩形/RT变化期周期打印(缩放验证仪器) — 静止期不刷屏
+        if (!diagPrint && wmActive &&
+            (std::abs(waterMaskCenterX_ - s_lastCx) > 0.5f ||
+             std::abs(waterMaskDispW_ - s_lastDw) > 0.5f ||
+             screenW_ != s_lastRTW)) {
+            static auto s_lastPrint = std::chrono::steady_clock::now();
+            auto now = std::chrono::steady_clock::now();
+            if (now - s_lastPrint > std::chrono::milliseconds(2000)) {
+                s_lastPrint = now;
+                diagPrint = true;
+            }
+        }
+        s_lastCx = waterMaskCenterX_;
+        s_lastDw = waterMaskDispW_;
+        s_lastRTW = screenW_;
+        if (diagPrint) {
             float rotDeg = 0.0f;
             if (waterMaskCosR_ != 0.0f || waterMaskSinR_ != 0.0f)
                 rotDeg = std::atan2(waterMaskSinR_, waterMaskCosR_) * 57.2957795f;
+            float rcx = 0, rcy = 0, rhw = 0, rhh = 0;
+            if (maskUvLocal_) {
+                float fw = (screenW_ > 0) ? (float)screenW_ : 1.0f;
+                float fh = (screenH_ > 0) ? (float)screenH_ : 1.0f;
+                rhw = fw * 0.5f; rhh = fh * 0.5f;
+            } else {
+                float W = (worldW_ > 0) ? (float)worldW_ : (float)(screenW_ > 0 ? screenW_ : 1);
+                float H = (worldH_ > 0) ? (float)worldH_ : (float)(screenH_ > 0 ? screenH_ : 1);
+                rcx = waterMaskCenterX_ - W * 0.5f;
+                rcy = H * 0.5f - waterMaskCenterY_;
+                rhw = waterMaskDispW_ * 0.5f;
+                rhh = waterMaskDispH_ * 0.5f;
+            }
             dbgPrint("[maskDiag#%d] active=%d uvLocal=%d world=%dx%d screen(RT)=%dx%d "
-                     "center=(%.2f,%.2f) disp=(%.2f,%.2f) res=%d cosR=%.6f sinR=%.6f rot=%.2fdeg\n",
+                     "fishDom=%dx%d "
+                     "center=(%.2f,%.2f) disp=(%.2f,%.2f) res=%d cosR=%.6f sinR=%.6f rot=%.2fdeg "
+                     "fishRect=(%.1f,%.1f,%.1f,%.1f)\n",
                      s_maskDiagN, wmActive ? 1 : 0, maskUvLocal_ ? 1 : 0,
                      worldW_, worldH_, screenW_, screenH_,
+                     screenW_, screenH_,
                      waterMaskCenterX_, waterMaskCenterY_,
                      waterMaskDispW_, waterMaskDispH_, waterMaskRes_,
-                     waterMaskCosR_, waterMaskSinR_, rotDeg);
+                     waterMaskCosR_, waterMaskSinR_, rotDeg,
+                     rcx, rcy, rhw, rhh);
         }
     }
 }
