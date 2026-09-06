@@ -1922,8 +1922,11 @@ void ParticleUI::renderUI() {
     // 保留当前粒子类型 + 程序化模型, 只恢复其它参数到该类型默认
     const int keepType = selectedType_;
     const int keepTex = paramTexIdx_;
+    // #1778R4(风主#8354): 同变体切换 — 整包闭包路由owner原子执行, 防
+    // applyTypeDefaults异步全量重置(paramTexIdx_=0)覆盖keepTex的竞态
+    auto restoreDefaults = [this, keepType, keepTex]() {
     applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
-    paramTexIdx_ = keepTex; // 禁止改回「随机」
+    paramTexIdx_ = keepTex; // 禁止改回「随机」(重置后恢复, 同#8354竞态修复)
     // 关闭自定义颜色开关, 恢复模型默认颜色 (火星已是多模型, 无例外)
     useCustomColor_ = false;
     // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
@@ -1982,6 +1985,11 @@ void ParticleUI::renderUI() {
     pendingKillAll_ = true;
     rebuildCurrentSlotEmitter();
     currentPreset_ = -1;
+    }; // end restoreDefaults lambda
+    if (!onParticleOwnerThread() && particleRouteActive())
+      particleRunOnOwner(restoreDefaults);
+    else
+      restoreDefaults();
   }
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
@@ -2155,8 +2163,14 @@ void ParticleUI::renderUI() {
       if (paramTexIdx_ != prevTexIdx) {
         const int keepType = selectedType_;
         const int keepTex = paramTexIdx_;
+        // #1778R4(风主#8354「无法从随机模式选择模型分类」根治):
+        // renderUI在主线程, applyTypeDefaults(Z6a)仅投递owner异步执行 —
+        // 旧时序: UI线程paramTexIdx_=keepTex → owner线程执行L624全量重置
+        // paramTexIdx_=0(覆盖keepTex!) → 后投递的rebuild读到0 → 变体选择
+        // 丢失弹回随机。整包闭包路由owner原子执行: 重置→恢复→rebuild无窗口。
+        auto switchVariant = [this, keepType, keepTex]() {
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
-        paramTexIdx_ = keepTex;
+        paramTexIdx_ = keepTex; // 重置后恢复用户所选变体 (applyTypeDefaults清0)
         // #1699R6h(风主): 雪雹陨陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
         // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
         // #1699R6h2(风主): 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
@@ -2234,6 +2248,11 @@ void ParticleUI::renderUI() {
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
+        }; // end switchVariant lambda
+        if (!onParticleOwnerThread() && particleRouteActive())
+          particleRunOnOwner(switchVariant);
+        else
+          switchVariant();
       }
     }
     // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
@@ -2338,6 +2357,8 @@ void ParticleUI::renderUI() {
             em.posX = nx;
             em.posY = ny;
             // #1696: 半径变化原地更新发射圆盘 (粒子继续存活, 新粒子按新半径出生)
+            // #1778R5(风主#8346-3): 鱼 er≤0.5 → size哨兵0=出生单点(x,y)+域全图
+            // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
             float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
                        (std::max)(scopeW_, scopeH_);
             if (er > 0.5f) {
@@ -2345,6 +2366,11 @@ void ParticleUI::renderUI() {
               em.sizeX = er;
               em.sizeY = er;
               em.sizeZ = 40.0f;
+            } else if (selectedType_ == (int)ParticleType::Snow) {
+              em.shape = EmitterShape::Box;
+              em.sizeX = 0.0f;
+              em.sizeY = 0.0f;
+              em.sizeZ = 0.0f;
             }
           }
         }
@@ -3785,6 +3811,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeX = emitR;
       e.sizeY = emitR;
       e.sizeZ = 40.0f;
+    } else if (st == (int)ParticleType::Snow) {
+      // #1778R5(风主#8346-3): 鱼固定位置半径0 → 出生点=(x,y)单点 + 活动范围
+      // 全图。size哨兵0: cs_emit圆盘公式退化单点; cs_physics域钳
+      // (max(esz)>0.5门控)不覆盖bounds=全局域, 圆形钳r>0.5不生效=全图。
+      e.shape = EmitterShape::Box;
+      e.sizeX = 0.0f;
+      e.sizeY = 0.0f;
+      e.sizeZ = 0.0f;
     } else if (st == (int)ParticleType::Fire) {
       float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
       float sep = 4.0f * (1.0f + 2.0f * wf); // 0→4, 1→12

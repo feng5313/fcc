@@ -4093,7 +4093,8 @@ int ParticleSystem::cpuBurstEmitFish(int count) {
                         pos[2] = posShape[2] + (rnd() - 0.5f) * sizeDir[2];
                     }
                 } else if (emModeS == 4 && maskIn(posShape[0], posShape[1])) {
-                    const float rxS = sizeDir[0] * 0.5f, ryS = sizeDir[1] * 0.5f;
+                    // #1778R5: 半径语义统一 — sizeDir=半径全量(与UI圈一致, 原×0.5)
+                    const float rxS = sizeDir[0], ryS = sizeDir[1];
                     const float rzS = std::max(fabsf(sizeDir[2]) * 0.20f, 88.0f);
                     for (int tR = 0; tR < 6; tR++) {
                         if (maskIn(pos[0], pos[1])) break;

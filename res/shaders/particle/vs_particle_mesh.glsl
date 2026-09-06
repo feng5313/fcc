@@ -1490,7 +1490,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 新: 1px→全尺寸0.9s平滑长大(钦定"从小1像素变到正常大小"); 解码
         // (uTime+0.6)-stamp≡粒子真实年龄(与stamp写入同源env_.time域)。
         float birthStamp = particleData[base+22];
-        float growW = smoothstep(0.0, 0.9, (uTime + 0.6) - birthStamp);
+        // #1778R5(风主#8346钦定时长): 淡入=0.66s线性 1px→全尺寸 — 出生即
+        // 1px且每帧匀速可感知长大; 淡出同步0.66s(见deathScale)。
+        float growW = clamp(((uTime + 0.6) - birthStamp) * 1.5151515, 0.0, 1.0);
         float pxFull = size * sizeMul * fullLenF[fsvS] * screenScale;
         float onePx = 1.0 / max(pxFull, 1.0);
         float remainSecVS = vLifeRatio * initLife;

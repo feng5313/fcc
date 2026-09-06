@@ -499,13 +499,15 @@ void main(){
     if(pt==6u){
         // 鱼群: 七种鱼大型化(鲨340/鲸380px), 上限与UI滑条一致800; 群鱼由VS二次缩小
         psize = clamp(psize, 10.0, 800.0);
-        // 固定位置发射器(mode4): 出生=发射器屏幕XY圆盘(半径=sizeDir×0.5, 与CS
-        // 活动域一致 — 出生外圈被域钳=单帧瞬移) + 对称深度带(#1768R2: 与CS z独立
-        // 深度带max(esz.z,220px)匹配, 旧-(8+0.45rz)全负=出生全在远侧深度恒定)
+        // 固定位置发射器(mode4): 出生=发射器屏幕XY圆盘(半径=sizeDir全量,
+        // #1778R5统一半径语义=sizeX=UI圈半径, 原各自×0.5=半半径错位;
+        // r==0→sizeDir全0→圆盘退化=出生点(x,y)单点, 活动域全图)
+        // + 对称深度带(#1768R2: 与CS z独立深度带max(esz.z,220px)匹配,
+        // 旧-(8+0.45rz)全负=出生全在远侧深度恒定)
         int emModeS = int(emitters[em].extraParams.x + 0.5);
         if(emModeS == 4){
-            float rxS = emitters[em].sizeDir.x * 0.5;
-            float ryS = emitters[em].sizeDir.y * 0.5;
+            float rxS = emitters[em].sizeDir.x;
+            float ryS = emitters[em].sizeDir.y;
             float rzS = max(abs(emitters[em].sizeDir.z) * 0.20, 88.0);
             float a4 = rnd()*6.2831853, r4 = sqrt(rnd());
             pos.x = e.posShape.x + cos(a4)*r4*rxS;
@@ -658,11 +660,13 @@ void main(){
         if(pt!=9u) vel.z += (rnd()-0.5)*sp*0.3;
         if(pt==9u){ vel=vec3(0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
     }
-    // #1752(风主#8295): 通用无限寿命 — 非五大类且寿命>=29.9(滑条顶格30) → 写1e5
+    // #1752(风主#8295): 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
     // ≈27.7h(同火焰#1674/飞鸟#1749先例), 不因寿命到期销毁; 出图(oob出界回收)/
     // killType等显式清除不受影响。置于所有类型钳制之后(先钳后判, 冰雹陨石2.8s/
     // 闪电0.9s等短寿命钳制不被顶格值覆盖); 与鸟case5/火焰isVolType既有1e5幂等。
-    if(lifeExact && life >= 29.9){
+    // #1778R5(风主#8346-4): 去除lifeExact门控 — 寿命>29.9对**全部类型**必须
+    // 无限寿命处理 (旧: 火星/雨/烟花/水花/水波随机寿命路径不顶格=30s到期消失)
+    if(life >= 29.9){
         life = 100000.0;
         initLife = life;
     }
