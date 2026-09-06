@@ -728,23 +728,17 @@ void main(){
 
             if(attract > 0.0){
                 if(type == 6u){
-                    // #1778R6(风主#8346-2): 鱼吸引=轨道转向语义 — 期望行进向=
-                    // 切向(orbitSign按emitter派生=整群同向) + 径向修正(向orbitR
-                    // 环收敛, 不聚点); 由鱼块偏转行进向, 与驱离同一条转向链。
-                    // 旧直推accel: ①鱼横滑不转头 ②per-fish随机切向(fract(seed*
-                    // 0.137))半群顺时针半群逆时针=正值分两团根因。
-                    float orbitR = mix(influenceR * 0.4, influenceR * 0.08, attract);
-                    int emOrb = int(p.extra.y);
-                    float oSeed = (emOrb >= 0 && emOrb < uEmitterWindCount)
-                                ? float(emOrb) + 3.7 : seed;
-                    float orbitSign = (fract(oSeed * 0.137) > 0.5) ? 1.0 : -1.0;
-                    vec2 tangent = vec2(-dir.y, dir.x) * orbitSign;
-                    float radErr = clamp((dist - orbitR) / max(orbitR, 1.0), -1.0, 1.0);
-                    vec2 want = tangent - dir * (radErr * 0.8);
-                    float wL = length(want);
-                    fishSteerDir2 = (wL > 1e-4) ? want / wL : tangent;
+                    // #1786R2c(风主#8390): 鱼吸引=**穿掠行为**(与飞鸟/昆虫绕圈
+                    // 不同) — 期望方向直接指向鼠标(fishSteerDir2=dir, 无切向
+                    // 轨道分量): 远处直线冲刺→穿过鼠标点→鼠标转至身后, dir
+                    // 反向→转向率限制(turnMax/2.5rad/s)下弧线绕回→再穿,
+                    // "穿掠-绕回"循环自动涌现(行为驱动, 无状态机无直推)。
+                    // 快速=行为强化块(期望速度×1.8+刚度×2, 见maxSpdF块);
+                    // 水域=偏转目标经黄金收缩恒在水内, 穿掠不出水面mask。
+                    // (旧R6轨道切向=绕圈观感根因, 废)
+                    fishSteerDir2 = dir;      // 直接冲向鼠标(穿过)
                     fishSteerW = falloff;
-                    fishSteerOrbit = 1.0;
+                    fishSteerOrbit = 0.0;     // 非轨道: 直线冲刺语义
                 } else {
                 // === 吸引(正值): 绕鼠标附近飞行, 不聚点 (昆虫/飞鸟保持直推) ===
                 float orbitR = mix(influenceR * 0.4, influenceR * 0.08, attract);
@@ -759,11 +753,10 @@ void main(){
             } else {
                 // === 驱散(负值): 远离鼠标 ===
                 if(type == 6u){
-                    // #1778R3(风主): 鱼转向语义 — 只记录背离鼠标方向+强度,
-                    // 由鱼块旋转行进向实现"快速摆尾掉头/弧线绕过"; 头≡移动
-                    // 方向由seek锚速保证。禁直推vel(倒退根因见块前注释)。
-                    // #1778R6: 废R5追加的vel直转 — 直转与群槽位恢复(velDes=
-                    // 锚速+槽位×1.6)持续打架, 转向期鱼被拽向锚点=挤一小团。
+                    // #1778R3(风主): 鱼转向语义 — 记录背离鼠标方向+强度,
+                    // 由鱼块偏转行进向实现"快速摆尾掉头/弧线绕过"。
+                    // #1786R2b(风主#8390): 禁斥力直推 — 推出水面mask+硬改速度;
+                    // 逃逸爆发力由鱼块行为强化(期望速度×1.8)承载。
                     fishSteerDir2 = -dir;
                     fishSteerW = falloff;
                 } else {
@@ -782,7 +775,10 @@ void main(){
             vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
             if(type == 6u){
                 // #1778R3(风主): 点击散开同转语义 — 记录各自背离方向(群体径向
-                // 炸开), 由鱼块旋转行进向; 禁直推vel防倒退。
+                // 炸开), 由鱼块旋转行进向。
+                // #1786R2b(风主#8390): 禁冲量直推(硬改速度+冲出水面mask);
+                // 炸群爆发由行为强化承载(fishSteerW=0.9·falloff2 → 期望速度
+                // ×1.7+转向刚度×1.9, 见maxSpdF行为强化块)。
                 fishSteerDir2 = -normalize(dir2);
                 fishSteerW = max(fishSteerW, 0.9 * falloff2);
                 fishSteerOrbit = 0.0;
@@ -1824,6 +1820,19 @@ void main(){
                 float t01 = clamp((pos.y - vBot) / max(vTop - vBot, 1.0), 0.0, 1.0);
                 maxSpdF *= 1.0 - uFishPerspT * t01;
             }
+        }
+
+        // #1786R2b(风主#8390"参照飞鸟, 效果要明显" + "行为驱动, 禁硬推"):
+        // 鼠标交互**行为强化** — 期望速度+转向刚度随交互激活度(fishSteerW
+        // =falloff 0~1)提升: ①maxSpdF是期望速度/锚速/vmin/上限统一源(seek
+        // 平滑趋近=行为目标级, 非速度硬改; 逃逸/绕行最高×1.8巡航=受惊加速
+        // 观感立竿见影); ②alignKF转向刚度+100%=快速摆尾掉头(R2直推实测
+        // 出水面mask+离心甩散+R3倒退同源, 全废; 行为驱动目标方向经下方
+        // 黄金收缩恒在水内=驱散永不推出水面)。驶出影响域steerW归零, 期望
+        // 速度/刚度自然回落(行为参数, 非渐涨源)。
+        if(fishSteerW > 0.001){
+            maxSpdF *= 1.0 + 0.8 * fishSteerW;
+            alignKF *= 1.0 + fishSteerW;
         }
 
         // === 特写静态 (auto-test特写API专用, 生产恒0) ===
