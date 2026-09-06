@@ -2210,8 +2210,8 @@ void main(){
             // 穿出。任何情况下出生/活动不出水面mask。 ===
             if(inWaterF && maskRectIn(pos.xy) && waterMaskAt(pos.xy) > 0.5){
                 bool shoreAhead3 = false;
-                // 近岸判定(480px): 转向过早点火=鱼中途横漂向边缘(风170实测);
-                // 只在岸真正临近时才偏转, 尽量保持上游直进。
+                // 近岸判定(480px): 转向过早点火=鱼中途横漂向边缘; 只在岸真正
+                // 临近时才偏转, 尽量保持上游直进。
                 for(int kT3 = 1; kT3 <= 12; kT3++){
                     float d3 = 40.0 * pxS * float(kT3);
                     vec2 sp3 = pos.xy + cruiseDir3F.xy * d3;
@@ -2219,18 +2219,29 @@ void main(){
                     if(waterMaskAt(sp3) < 0.5){ shoreAhead3 = true; break; }
                 }
                 if(shoreAhead3){
-                    vec2 perpS3 = normalize(vec2(-cruiseDir3F.y, cruiseDir3F.x));
-                    float wL3 = waterAt3(pos.xy + perpS3 * 160.0 * pxS);
-                    float wR3 = waterAt3(pos.xy - perpS3 * 160.0 * pxS);
-                    // 45°斜向偏流: 保留大部分上游分量沿斜岸线行进(72°曾致
-                    // 横漂到边缘才上游=风主"先向边缘集中再向上游")
-                    float aT3 = 0.7854 * ((wR3 > wL3) ? -1.0 : 1.0);
-                    float cT3 = cos(aT3), sT3 = sin(aT3);
-                    vec2 dwT3 = vec2(dirW3.x*cT3 - dirW3.y*sT3,
-                                     dirW3.x*sT3 + dirW3.y*cT3);
-                    // 转向后vy=纯视角投影, **不加0.70保底** — 保底=沿原风向上游
-                    // 分量, 会以~37px/s持续把鱼顶穿岸线(风170°实测根因); 转向
-                    // 语义=沿岸流动, 屏幕运动由切向分量承载。
+                    // #1778R7c(#8359"先向左边缘集中再向上游"): 岸线切向滑动 —
+                    // 旧固定角度偏转+湿度probe择向=整群同侧横漂到边; 新: mask
+                    // 梯度法向的切向, 取与上游期望点积为正者=沿岸滑行且上游
+                    // 分量最大化(岸形几何自适应, 无左右硬编码)。
+                    vec2 eG3 = vec2(2.0, 0.0);
+                    vec2 g3 = vec2(
+                        waterMaskAt(pos.xy + eG3) - waterMaskAt(pos.xy - eG3),
+                        waterMaskAt(pos.xy + eG3.yx) - waterMaskAt(pos.xy - eG3.yx));
+                    vec2 tang3;
+                    if(dot(g3, g3) > 1e-10){
+                        vec2 gN3 = normalize(g3);            // 指向水内法向
+                        tang3 = vec2(-gN3.y, gN3.x);         // 岸线切向
+                        if(dot(tang3, dirW3) < 0.0) tang3 = -tang3;
+                    } else {
+                        vec2 perpS3 = normalize(vec2(-cruiseDir3F.y,
+                                                     cruiseDir3F.x));
+                        float wL3 = waterAt3(pos.xy + perpS3 * 160.0 * pxS);
+                        float wR3 = waterAt3(pos.xy - perpS3 * 160.0 * pxS);
+                        tang3 = perpS3 * ((wR3 > wL3) ? -1.0 : 1.0);
+                    }
+                    // 切向为主+少量上游回贴(贴岸不脱队)
+                    vec2 dwT3 = normalize(tang3 * 0.85 + dirW3 * 0.15);
+                    // 转向后vy=纯视角投影不加保底(保底=顶穿岸线根因)
                     float vyT3 = dwT3.y * viewCosF;
                     cruiseDir3F = normalize(vec3(dwT3.x, vyT3,
                                                  -dwT3.y * sin(camPitchAngF)));
