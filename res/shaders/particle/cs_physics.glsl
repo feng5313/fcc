@@ -17,10 +17,7 @@ uniform int uKillType;
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
-    uint dbgDustTry;   // DEBUG: 星尘尝试次数
-    uint dbgDustOk;    // DEBUG: 星尘成功次数
-    uint dbgDustFail;  // DEBUG: 星尘fwAllocChild失败次数
-    uint maxLiveSlot;  // [52] #1766-R10: 子粒子分配索引atomicMax(窗口回落安全下限,
+    uint maxLiveSlot;  // [49] #1766-R10: 子粒子分配索引atomicMax(窗口回落安全下限,
                        // 与cs_defrag/cs_emit同槽 — defrag帧首记活/待回收, 帧中各方记新分配)
 };
 
@@ -4174,10 +4171,8 @@ void main(){
         if(type==16u && shapeParam >= 8.0 && emStardust){
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
             if(dustChance > 0.83){ // ~17% per frame ≈ 10/s (v3: 密度加倍, 原0.915/8.5%)
-                atomicAdd(dbgDustTry, 1u);
                 uint dustSlot;
                 if(fwAllocChild(dustSlot)){
-                    atomicAdd(dbgDustOk, 1u);
                     float insectHue = p.typeColor.z;
                     float ds = fract(sin(seed * 0.043 + time * 13.7) * 16384.0);
                     float ds2 = fract(sin(seed * 0.089 + time * 7.3) * 8192.0);
@@ -4198,8 +4193,6 @@ void main(){
                     dust.typeColor = vec4(4.0, 42.0, dHue, 0.50); // type=4 Spark, texIdx=42, hue完全=昆虫
                     dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
-                } else {
-                    atomicAdd(dbgDustFail, 1u);
                 }
             }
         }

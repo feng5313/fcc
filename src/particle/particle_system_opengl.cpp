@@ -548,10 +548,11 @@ bool ParticleSystem::init(int maxParticles) {
 
     // ---- 创建计数器SSBO ----
     // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32], [34..37]=fwSfx[4],
-// [38]=fwRing, [39..48]=fwKindAlive[10] → 共49个uint
+    // [38]=fwRing, [39..48]=fwKindAlive[10], [49]=maxLiveSlot, [50]=liveCount
+    // (历史dbgDust[49..51]调试槽已删, #1797清理) → 正式字段共51个uint
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩减免影响子程序)
+std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cntSnap[56]依赖, 不缩减)
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -1409,7 +1410,7 @@ void ParticleSystem::update(float dt) {
 
     // ---- Pass 0: #1766-R10 freeList 重建 + 窗口安全下限收集 (详见cs_defrag.glsl) ----
     // 上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照: CPU清零
-    // freeCount/maxLiveSlot[52]/liveCount[53] → defrag CS 扫描窗口:
+    // freeCount/maxLiveSlot[49]/liveCount[50] → defrag CS 扫描窗口:
     //   ①死槽(预算内低索引)入栈 ②maxLiveSlot=窗口内最大活/待回收索引 ③liveCount=真活数
     // #1766-R10(fwprobe16 STUCK实证): R6的active=max-free伪计数+窗口回落低于最大活索引
     // = 30万槽泄漏+壳弹冻结配额泄漏(停止发射)+冻结群整批隐现(同步频闪) — 本Pass根治:
@@ -1420,7 +1421,7 @@ void ParticleSystem::update(float dt) {
         uint32_t zeros[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, zeros);              // freeCount
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 52 * sizeof(uint32_t),
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t),
                         sizeof(zeros), zeros);                               // maxLiveSlot/liveCount
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
@@ -1768,15 +1769,15 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     }
 
     // ---- #1766-R10: 帧末回读窗口安全下限/真活数 ----
-    // [52]=maxLiveSlot (defrag帧首: 窗口内全部活/待回收索引max ∪ emit本帧: 新分配
-    // 索引max — 完整覆盖"下帧仍存在的粒子"的索引上界), [53]=liveCount (defrag真活数,
+    // [49]=maxLiveSlot (defrag帧首: 窗口内全部活/待回收索引max ∪ emit本帧: 新分配
+    // 索引max — 完整覆盖"下帧仍存在的粒子"的索引上界), [50]=liveCount (defrag真活数,
     // 替代 max-free 伪active: 旧公式把窗外死槽全当活 → 窗口~700k假平衡永不回落)。
     // 供下帧 uploadEmitterData: floor=max(computed, maxLive+64) — 窗口永不切活粒子。
     {
         uint32_t hb[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         if (myGetBufferSubData)
-            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 52 * sizeof(uint32_t),
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t),
                                sizeof(hb), hb);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         fwMaxLiveSlot_ = hb[0];
@@ -2002,7 +2003,7 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
         uint32_t zeros[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, zeros);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 52 * sizeof(uint32_t),
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t),
                         sizeof(zeros), zeros);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
@@ -3656,16 +3657,6 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->fishIndexSSBO);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 6);
-            // R9n99m15: VS顶点dump — 鲨变体3实例0全变换rp写binding=7, 画完回读temp/meshdump.bin
-            if (meshDumpArmed_) {
-                if (!dbgDumpSSBO_) glGenBuffers(1, &dbgDumpSSBO_);
-                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, dbgDumpSSBO_);
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, dbgDumpSSBO_);
-                glBufferData(GL_SHADER_STORAGE_BUFFER, 5904 * 16, nullptr, GL_DYNAMIC_READ);
-                loc = myGetUniformLocation(meshProgram_, "uDbgDumpOn");
-                if (loc >= 0) myUniform1i(loc, 1);
-                dbgPrint("[MESH-DUMP] arm: loc=%d alive=%d\n", loc, lastFishAlive_);
-            }
             myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             // ── #8202 鱼pass真z-test (风主明确要求) ──
             // ①清深度: 消stale跨帧深度毒害(旧帧鱼位置≠新帧, LEQUAL下边缘残迹闪烁;
@@ -3678,23 +3669,6 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             if (myDepthMask) myDepthMask(GL_TRUE);
             // 绘制范围=单变体展开顶点数 (VS按texIdxF-62偏移+nv裁剪)
             myDrawArraysInstanced(GL_TRIANGLES, 0, (meshVarMaxVerts_[6] > 0) ? meshVarMaxVerts_[6] : meshCounts_[6] / 10, lastFishAlive_);
-            // R9n99m15: dump回读 → temp/meshdump.bin (一次)
-            // m15b: 回读守卫lastFishAlive_>0 — armed期间空绘制帧(粒子未emit,
-            // instanceCount=0空跑)不消耗armed, 否则首帧空跑即回读全0buffer+清armed
-            // (m15实测meshdump.bin全0的根因: warmup首帧lastFishAlive_=0)
-            if (meshDumpArmed_ && lastFishAlive_ > 0) {
-                if (myGetBufferSubData) {
-                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, dbgDumpSSBO_);
-                    static std::vector<float> dumpBuf;
-                    dumpBuf.resize(5904 * 4);
-                    myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 5904 * 16, dumpBuf.data());
-                    FILE* df = fopen("temp/meshdump.bin", "wb");
-                    if (df) { fwrite(dumpBuf.data(), 4, 5904 * 4, df); fclose(df);
-                        dbgPrint("[MESH-DUMP] saved temp/meshdump.bin (%d verts)\n", 2952); }
-                }
-                meshDumpArmed_ = 0;
-                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, 0);
-            }
             glDisable(GL_DEPTH_TEST);   // 恢复透明pass默认(不测不写)
             if (myDepthMask) myDepthMask(GL_FALSE);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);

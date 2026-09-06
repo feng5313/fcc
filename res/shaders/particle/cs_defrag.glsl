@@ -23,13 +23,13 @@ layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
-// Counters 布局对齐主Counters(cs_physics: [0]freeCount...[48]fwKindAlive末,
-// [49..51]dbgDust*) — [52]/[53]为本CS专属产出, CPU每帧帧首清零
+// Counters 布局对齐主Counters(cs_physics: [0]freeCount...[48]fwKindAlive末)
+// — [49]/[50]为本CS专属产出, CPU每帧帧首清零
 layout(std430,binding=2) buffer Counters{
     uint freeCount;     // [0]
-    uint _rsv[51];      // [1..51] aliveCount..fwKindAlive..dbgDust
-    uint maxLiveSlot;   // [52] 窗口内最大 活/待回收 槽索引 → 窗口回落安全下限
-    uint liveCount;     // [53] 窗口内真实活粒子数 → 替代 max-free 伪active
+    uint _rsv[48];      // [1..48] aliveCount..fwKindAlive
+    uint maxLiveSlot;   // [49] 窗口内最大 活/待回收 槽索引 → 窗口回落安全下限
+    uint liveCount;     // [50] 窗口内真实活粒子数 → 替代 max-free 伪active
 };
 uniform int uDefragRange;
 // #1766-R10: 死槽入栈预算 — 高位死槽不入栈 → 分配聚集低索引 → 最大活索引随

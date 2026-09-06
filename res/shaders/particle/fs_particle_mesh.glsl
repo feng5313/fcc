@@ -2104,16 +2104,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         birthFade = 1.0;
     }
     float endFade = birthFade * deathFade * vNearFade;
-    // #1699R3c alpha谜团插桩: debug15=atmosW / 16=endFade / 17=vNearFade / 18=vColor.a
-    // (灰度直出, auto-test渲flake特写定位压alpha环节)
-    if(uDebugMode==15){ fragColor=vec4(vec3(atmosW),1.0); return; }
-    if(uDebugMode==16){ fragColor=vec4(vec3(endFade),1.0); return; }
-    if(uDebugMode==17){ fragColor=vec4(vec3(vNearFade),1.0); return; }
-    if(uDebugMode==18){ fragColor=vec4(vec3(vColor.a),1.0); return; }
-    if(uDebugMode==19){ fragColor=vec4(vec3(ageSec*0.5),1.0); return; }
-    if(uDebugMode==20){ fragColor=vec4(vec3(vLifeRatio),1.0); return; }
-    if(uDebugMode==21){ fragColor=vec4(vec3(deathFade),1.0); return; }
-    if(uDebugMode==22){ fragColor=vec4(vec3(birthFade),1.0); return; }
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
   if(vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
@@ -2372,9 +2362,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             // === worley基础色: 直接用userCol, 不做乘法压暗 ===
             col = userCol;
 
-            // DEBUG: uDebugMode==10 直接输出PBR前颜色
-            if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
-
             // === 光晕在pbrShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
         }
         // ====================================================================
@@ -2516,8 +2503,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         col = clamp(col, 0.0, 4.0);
         // DEBUG: uDebugMode==13 直接输出col(不乘alpha)看真实颜色
         if(uDebugMode == 13){ fragColor = vec4(col, 1.0); return; }
-        // DEBUG: uDebugMode==12 输出PBR+光晕后颜色(光晕前)
-        if(uDebugMode == 12 && isv == 8){ fragColor = vec4(col*a, a); return; }
         fragColor = vec4(col*a, a);
         return;
       } else if(vType==5u){
@@ -2765,32 +2750,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) — #8315: 鳍/尾按解剖站
     //           采样同一身体带(旧鳍带A/B[0.875,1]废弃), 鳍与身体同一pixel shader同一贴图
     int fsv=clamp(vTexIdx-62,0,9);
-    if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
-    if(uDebugMode==28){
-        vec3 N28=normalize(vNormalVS);
-        float d28=clamp(dot(N28, fsLightDir()),0.0,1.0);
-        fragColor=vec4(vec3(d28),1.0); return;
-    }
-    if(uDebugMode==30){
-        vec3 N30=normalize(vNormalVS)*0.5+0.5;
-        fragColor=vec4(N30,1.0); return;
-    }
-    if(uDebugMode==32){
-        float d32=dot(normalize(vNormalVS), vec3(0.0,0.0,1.0));
-        fragColor=vec4(vec3(clamp(d32*0.5+0.5,0.0,1.0)),1.0); return;
-    }
     int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
     float utag=floor(vUV.x+1e-3);       // 0尾 1背 2胸 3二背/臀/腹 4身体
-    if(uDebugMode==26 || uDebugMode==27){
-      vec3 dc = (utag<0.5)?vec3(1.0,1.0,0.0):
-                (utag<1.5)?vec3(1.0,0.0,0.0):
-                (utag<2.5)?vec3(0.0,1.0,0.0):
-                (utag<3.5)?vec3(0.0,0.0,1.0):
-                (utag<4.5)?vec3(1.0,1.0,1.0):vec3(0.5,0.5,0.5);
-      float nyS = (vLocalPos.y > 0.0) ? 1.0 : 0.35;
-      fragColor=vec4(dc*nyS,1.0); return;
-    }
     bool isBodyU = (utag>3.5&&utag<4.5);
     // #8315/#8317: 鳍/尾与身体同一贴图带同一采样 — 旧"鳍带A/B独立带+鳍特判
     // 光照/鳍条/透光/渐隐全套旁路"=鳍尾与身体颜色亮度域割裂("渲染效果狗屎和
@@ -2892,8 +2854,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             tc = texture(uTextureAtlas, uv);
         }
     }
-    if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; }
-    if(uDebugMode==31){ fragColor=vec4(tc.rgb,1.0); return; }
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
     // R9n87b实验: -0.02→-0.28放宽实锤头端背面扇区透出成尖刺伪影(极点区法线

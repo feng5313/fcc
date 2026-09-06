@@ -523,7 +523,6 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     processWin32Input(curTime);
     mousesample::update(curTime); // #7641 统一鼠标采样/平滑(固定频率,帧率无关,与物理帧率无关)
-    // maybeDebugCvTest(curTime, debugMode);
     runAutoTest(curTime);
 
     // 延迟视频初始化（等待MPV插件异步加载完成后）

@@ -1858,11 +1858,6 @@ int main(int argc, char **argv) {
           float pd[24];
           int ri = ps->readFirstAliveParticle(pd, 4096);
           if (alive && ri >= 0) {
-            // TEMP-DIAG t8: texY=锁定变体验证 shape=变体 life=寿命 yaw=朝向
-            if (tp == 8)
-              dbgPrint("[e2e-dbg] %-18s texY=%.0f shape=%.1f life=%.1f "
-                       "pos=(%.1f,%.1f,%.1f)\n",
-                       sc.label, pd[17], pd[14], pd[7], pd[0], pd[1], pd[2]);
             cliPrint("[e2e-wind] t=%d %-18s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
                      "vel=(%+6.1f,%+6.1f) emWind=(%.1f,%.1f,%.2f)\n",
                      tp, sc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5],
@@ -5427,28 +5422,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
                     t.sizePx, 0.0f, t.pitchDeg, 60);
-                // #1699R3c alpha谜团插桩: hv0/hv6 debug15-22 灰度定位压alpha环节
-                // #1699R5(污染bug修复): 旧实现dbg循环直接覆盖px→正式图统计/PNG保存的
-                // 全是dbg22(birthFade灰度)残影 — vision看到的"flake实心白块/陨石白点"
-                // 全是插桩残影而非真实渲染! 改用独立缓冲, 正式图不再被污染
-                if (ok && (t.hv == 0 || t.hv == 6)) {
-                    std::vector<unsigned char> pxDbg(testW * testH * 4, 0);
-                    for (int dm = 15; dm <= 22; dm++) {
-                        std::fill(pxDbg.begin(), pxDbg.end(), 0);
-                        particles::g_particleUI->clearTestOverrides();
-                        particles::g_particleUI->setTestDebugMode(dm);
-                        particles::g_particleUI->setTestLight(70.0f, 60.0f, 1.0f);
-                        particles::g_particleUI->renderSingleParticleToPixels(
-                            pxDbg.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
-                            t.sizePx, 0.0f, t.pitchDeg, 60);
-                        char dbgPath[128];
-                        snprintf(dbgPath, sizeof(dbgPath), "temp/auto_test_dbg%d_hv%d.png", dm, t.hv);
-                        stbi_write_png(dbgPath, testW, testH, 4, pxDbg.data(), testW * 4);
-                    }
-                    particles::g_particleUI->clearTestOverrides();
-                    // 恢复正式渲染状态 (debugMode=0) — px保留首次正式渲染结果
-                    particles::g_particleUI->setTestDebugMode(0);
-                }
+                // (#1699R3c alpha谜团dbg15-22插桩循环已删 — 谜团判决完成, #1797清理)
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
@@ -5534,7 +5508,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             for (auto& t : fishes) {
                 std::fill(px.begin(), px.end(), 0);
                 particles::g_particleUI->clearTestOverrides();
-                particles::g_particleUI->setTestDebugMode(0); // TEMP-DIAG已还原(根因=glReadPixels行序上下颠倒, 非渲染bug)
+                particles::g_particleUI->setTestDebugMode(0); // 正式渲染(非调试模式)
                 particles::g_particleUI->setTestFlags(0);
                 // vfxA=0 定帧展示外形(同鸟glide); vfxB微幅水波扭曲点亮轮廓
                 // #1699R9h: vfxB 0.25→0.0 — 行波位移面片交替覆盖=背脊黑梳齿
@@ -5835,16 +5809,6 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 if (okAny && !bestPx.empty()) fpx = bestPx;
                 bool ok = okAny;
                 dbgPrint("[auto-test] %s: best warmup=%d bboxW=%d\n", t.name, bestWf, bestW);
-                // R9n99m15: 侧视用例触发VS顶点dump (渲染管线真值) — #1784: 金锦鲤(fsv3)抽查
-                if ((t.fsv == 3) && strstr(t.name, "dbg") == nullptr) {
-                    particles::g_particleUI->setMeshVertDump(1);
-                    ok = particles::g_particleUI->renderSingleParticleToPixels(
-                        fpx.data(), fw, fh, 6, t.fsv, -1.0f,t.va,
-                        t.size, t.roll, 0.0f, 45);
-                    char md[160];
-                    snprintf(md, sizeof(md), "temp\\meshdump_%s.bin", t.name);
-                    CopyFileA("temp\\meshdump.bin", md, FALSE);
-                }
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     continue;

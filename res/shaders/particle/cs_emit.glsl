@@ -8,8 +8,7 @@ layout(std430,binding=12) buffer SlotEpochs{uint slotEpoch[];};
 layout(std430,binding=2) buffer Counters{
     uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
     uint fwKindAlive[10];
-    uint dbgDustTry; uint dbgDustOk; uint dbgDustFail; // DEBUG: 与Physics CS一致
-    uint maxLiveSlot; // [52] #1766-R10: 本帧新分配槽索引atomicMax — 窗口回落安全下限
+    uint maxLiveSlot; // [49] #1766-R10: 本帧新分配槽索引atomicMax — 窗口回落安全下限
                       // (与cs_defrag同槽; defrag帧首记活/待回收, emit帧末记新分配)
 };
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;};
