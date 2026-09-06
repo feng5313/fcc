@@ -774,10 +774,15 @@ endif()
 # #1631 B4: 增量重建 — HLSL(FNV-1a内容寻址)/GL(SHA-1源码+驱动指纹)/
 # atlas(MAGIC+VERSION+布局)/perlin(FCPL v1)/mesh(FCMS v3) 全部自带失效校验，
 # 命中即跳过重编，源码变更按内容精确失效。不再 rm -rf .cache 全量重建。
-# #1632: shader 源码外部化 — 复制 res/shaders → exe旁 shaders/ (运行期加载+热重载)
+# #1632: shader 源码外部化 — 仅安装 staging 复制 res/shaders → 安装布局
+# shaders/ (运行期加载+热重载)。
+# #1778(风主指示"只有安装文件才复制"): 开发树**零复制** — exe 旁不再复制
+# shaders/res, 运行期直读项目根 res/: shader_manager locateRoot 项目
+# res/shaders 优先候选; fishfbx resolveResDir 的 exe\..\..\res\models 回退
+# 候选恰好命中 build\Release 布局。cache 预热步骤保留(源码同样直读项目res)。
 # #1764: 由 TARGET POST_BUILD 改为 OUTPUT stamp + DEPENDS(fcc + shader源) 的
 # custom_target — MSBuild 命令行构建中 PostBuildEvent/POST_BUILD 每次必跑
-# (即使零变更也会重跑 shader 拷贝 + cache 生成); stamp 形式可被增量判定,
+# (即使零变更也会重跑 cache 生成); stamp 形式可被增量判定,
 # fcc.exe 与 shaders 均未变时整步跳过。fcc 变更(重链接)后仍自动刷新。
 if(FCC_USE_DX11 AND WIN32)
     # #1771: CONFIGURE_DEPENDS — 新增/删除 shader 文件时构建期自动重跑
@@ -786,39 +791,19 @@ if(FCC_USE_DX11 AND WIN32)
     # 安装目录缺 shader → 运行期 strlen(nullptr) 崩溃(0xC0000005)。
     file(GLOB_RECURSE FCC_RUNTIME_SHADER_FILES CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
-    # #1776: 鱼群FBX素材复制到exe目录 — 必须先于cache生成(cache-gen模式运行
-    # 期fishfbx从exe\res\models加载素材转换, 缺失则回退程序化鱼并固化进cache)。
-    # 安装布局一致(exe\res\...), resolveResDir第一候选直接命中。
+    # #1776: 鱼群FBX素材 — 开发树零复制(#1778): cache-gen 与运行期均经
+    # resolveResDir 的 exe\..\..\res 回退候选直读项目根素材。GLOB 清单仅作
+    # stamp DEPENDS: FBX 变化 → cache 预热重跑(fish cache 按内容版本自失效)。
     file(GLOB_RECURSE FCC_FISH_ASSET_FILES CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/res/models/fish_fsv*.fbx"
          "${CMAKE_CURRENT_SOURCE_DIR}/res/animations/fish_*.fbx")
     list(SORT FCC_FISH_ASSET_FILES)
-    set(FCC_FISH_COPY_COMMANDS "")
     set(FCC_FISH_ASSET_DEPS "")
     foreach(_fa IN LISTS FCC_FISH_ASSET_FILES)
-        if(_fa MATCHES "/res/models/")
-            set(_fadir models)
-        else()
-            set(_fadir animations)
-        endif()
-        get_filename_component(_faname "${_fa}" NAME)
-        list(APPEND FCC_FISH_COPY_COMMANDS
-             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                     "${_fa}" "$<TARGET_FILE_DIR:fcc>/res/${_fadir}/${_faname}")
         list(APPEND FCC_FISH_ASSET_DEPS "${_fa}")
     endforeach()
-    set(FCC_FISH_TEX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/res/textures/fish_palette_Color.png")
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
-                "$<TARGET_FILE_DIR:fcc>/shaders"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/res/models"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/res/animations"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/res/textures"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${FCC_FISH_TEX_FILE}" "$<TARGET_FILE_DIR:fcc>/res/textures/fish_palette_Color.png"
-        ${FCC_FISH_COPY_COMMANDS}
         # #1708: gen-shader-cache 容错 — cache是预热产物(运行期会按需现场编
         # 译), 与其他构建/实例并发时GPU/GL上下文资源竞争可致其偶发崩溃退2;
         # 失败不应阻塞构建(fcc.exe/插件已链接完成), 真实错误仍打印到stderr可诊断。
@@ -832,25 +817,17 @@ if(FCC_USE_DX11 AND WIN32)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_gen_shader_cache.cmake
         COMMAND ${CMAKE_COMMAND} -E touch
                 "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp"
-        DEPENDS fcc ${FCC_RUNTIME_SHADER_FILES} ${FCC_FISH_ASSET_DEPS} ${FCC_FISH_TEX_FILE}
+        DEPENDS fcc ${FCC_RUNTIME_SHADER_FILES} ${FCC_FISH_ASSET_DEPS}
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
-        COMMENT "Copy shaders + Ensure .cache (shader/atlas/perlin/mesh, incremental)..."
+        COMMENT "Ensure .cache (shader/atlas/perlin/mesh, incremental, sources from project res/)..."
         VERBATIM
     )
     # ALL: 默认构建流程(build.bat)包含; install 模式单遍只建 installer 依赖
     # 闭包, staging 自带 shader 收集, 安装后运行期按需生成 cache, 无需此步。
     add_custom_target(fcc_runtime_cache ALL
         DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp")
-elseif(WIN32)
-    add_custom_command(TARGET fcc POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
-                "$<TARGET_FILE_DIR:fcc>/shaders"
-        COMMENT "Copy shaders..."
-        VERBATIM
-    )
 endif()
 
 # backward.cpp: MinGW 用，MSVC 用自己的 SEH 处理
