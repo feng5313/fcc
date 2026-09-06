@@ -2210,8 +2210,10 @@ void main(){
             // 穿出。任何情况下出生/活动不出水面mask。 ===
             if(inWaterF && maskRectIn(pos.xy) && waterMaskAt(pos.xy) > 0.5){
                 bool shoreAhead3 = false;
-                for(int kT3 = 1; kT3 <= 24; kT3++){
-                    float d3 = 64.0 * pxS * float(kT3);
+                // 近岸判定(480px): 转向过早点火=鱼中途横漂向边缘(风170实测);
+                // 只在岸真正临近时才偏转, 尽量保持上游直进。
+                for(int kT3 = 1; kT3 <= 12; kT3++){
+                    float d3 = 40.0 * pxS * float(kT3);
                     vec2 sp3 = pos.xy + cruiseDir3F.xy * d3;
                     if(!maskRectIn(sp3)) break;            // 出图边=水面延续可穿
                     if(waterMaskAt(sp3) < 0.5){ shoreAhead3 = true; break; }
@@ -2220,7 +2222,9 @@ void main(){
                     vec2 perpS3 = normalize(vec2(-cruiseDir3F.y, cruiseDir3F.x));
                     float wL3 = waterAt3(pos.xy + perpS3 * 160.0 * pxS);
                     float wR3 = waterAt3(pos.xy - perpS3 * 160.0 * pxS);
-                    float aT3 = 1.2566 * ((wR3 > wL3) ? -1.0 : 1.0);
+                    // 45°斜向偏流: 保留大部分上游分量沿斜岸线行进(72°曾致
+                    // 横漂到边缘才上游=风主"先向边缘集中再向上游")
+                    float aT3 = 0.7854 * ((wR3 > wL3) ? -1.0 : 1.0);
                     float cT3 = cos(aT3), sT3 = sin(aT3);
                     vec2 dwT3 = vec2(dirW3.x*cT3 - dirW3.y*sT3,
                                      dirW3.x*sT3 + dirW3.y*cT3);
