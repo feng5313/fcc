@@ -727,12 +727,11 @@ void main(){
 
         // 影响半径: |attract| × 图片宽度/2
         // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
-        // #1790R4(风主#8400"驱散逻辑混乱重写"): 鱼废除×0.33缩小 — 鱼群驱散
-        // 须覆盖群体范围(0.2滑条×1280下42px微型泡=驱散不可见根因之一);
-        // 昆虫/飞鸟保持原语义。
+        // #1790R5(风主06:44): 鱼恢复×0.33 — R4废除后负值半径过大; 鱼和昆虫/
+        // 飞鸟统一原样; 滑条|attract|→0时半径→0(公式天然满足)。
         float imgW = uBoundsMax.x - uBoundsMin.x;
         float influenceR = abs(attract) * imgW * 0.5
-                         * ((attract < 0.0 && type != 6u) ? 0.33 : 1.0);
+                         * ((attract < 0.0) ? 0.33 : 1.0);
 
         // #1790R3(风主#8396/#8400): 鱼吸引=穿掠-回转循环 — 影响半径须容纳
         // "越过鼠标3~8身长的回转点"(每鱼seed随机), 否则滑条|vfxC|小时回转
@@ -1791,9 +1790,10 @@ void main(){
             int emIdCp = int(p.extra.y);
             if(emIdCp >= 0 && emIdCp < uEmitterWindCount){
                 float tCp = clamp(emitters[emIdCp].viewParams.x, 0.0, 1.0);
-                // 水面鱼默认0.16斜俯视 (与VS R9n9e同语义: 滑条默认0.5时)
+                // 水面鱼默认0纯俯视 (#1790R5风主06:44: 鱼默认视角=0纯俯视,
+                // 旧0.16斜俯视废除; 覆盖条件=滑条旧默认0.5未动 — 新默认0天然满足)
                 if(emitters[emIdCp].viewParams.y > 0.5 && abs(emitters[emIdCp].viewParams.x - 0.5) < 0.001)
-                    tCp = 0.16;
+                    tCp = 0.0;
                 // 特写showcase=0.5侧视 (同VS)
                 if(emitters[emIdCp].viewParams.w > 0.5) tCp = 0.5;
                 camPitchAngF = (tCp < 0.5) ? mix(1.5708, 0.0, tCp * 2.0)
@@ -2136,10 +2136,11 @@ void main(){
             //   吸引: 锚点向鼠标60%滑移(鼠标进入1.6R范围线性渐入)
             //         → 群团以鼠标位置为中心;
             //   驱散: 锚点被推离至1.5R外(线性连续) → 整群让位被驱离。
-            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 鱼0.33已废)。
+            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 负值×0.33同缩)。
             if(isSchool && !schoolShow && abs(fishMouseAttract) > 0.001){
                 float RAnc = abs(fishMouseAttract)
-                           * (uBoundsMax.x - uBoundsMin.x) * 0.5;
+                           * (uBoundsMax.x - uBoundsMin.x) * 0.5
+                           * ((fishMouseAttract < 0.0) ? 0.33 : 1.0);
                 vec2 aDv = uMouse.xy - anchorF.xy;
                 float aD = length(aDv);
                 if(aD > 1.0){

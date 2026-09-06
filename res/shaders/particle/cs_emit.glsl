@@ -156,8 +156,9 @@ void main(){
             vec2 dwF3 = e.dirCone.xy;
             if(dot(dwF3, dwF3) > 0.01){
                 // 视角俯仰角 (与vs_particle_mesh/cs_physics同源公式)
+                // #1790R5(风主06:44): 水面鱼默认0纯俯视 (旧0.16废除, 三处同源统一)
                 float tCpF = clamp(e.viewParams.x, 0.0, 1.0);
-                if(e.viewParams.y > 0.5 && abs(e.viewParams.x - 0.5) < 0.001) tCpF = 0.16;
+                if(e.viewParams.y > 0.5 && abs(e.viewParams.x - 0.5) < 0.001) tCpF = 0.0;
                 if(e.viewParams.w > 0.5) tCpF = 0.5;
                 float cpAF = (tCpF < 0.5) ? mix(1.5708, 0.0, tCpF * 2.0)
                                           : mix(0.0, -1.5708, (tCpF - 0.5) * 2.0);

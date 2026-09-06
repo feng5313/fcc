@@ -282,9 +282,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 风主#8039"水面范围的鱼都应该是俯视! 现在全是大侧视" (俯视=盘面对相机)
         if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
             fishWaterF = emitters[emIdVa].viewParams.y;
-        // type=6(鱼群) 且水面鱼 → 视角俯仰参数默认0.16
-        // (#1699R9e 风主#8039"默认设为0.16": 滑条未动(默认0.5平视)时水面鱼用0.16
-        //  61.2°斜俯视; 用户显式调整视角滑条后完全尊重用户值 — 默认值语义非强制)
+        // type=6(鱼群) 且水面鱼 → 视角俯仰参数默认0纯俯视
+        // (#1790R5 风主06:44"鱼默认视角=0纯俯视": 滑条未动(默认)时水面鱼用0;
+        //  旧R9n9e为0.16斜俯视已废除; 用户显式调整视角滑条后完全尊重用户值 —
+        //  默认值语义非强制; 覆盖哨兵=旧默认0.5, 新CPU默认0天然满足)
         // R17修正: 旧type门控笔误>6.5&&<7.5=type7从未生效 → 改为鱼6
         float typeHere = particleData[base+16];
         bool fishVa = (typeHere > 5.5 && typeHere < 6.5);
@@ -294,7 +295,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float cvwVa = (emIdVa >= 0 && emIdVa < uEmitterWindCount)
                           ? emitters[emIdVa].viewParams.w : 0.0;
             if(cvwVa > 0.5) t = 0.5;
-            else if(fishWaterF > 0.5 && abs(vaT - 0.5) < 0.001) t = 0.16;
+            else if(fishWaterF > 0.5 && abs(vaT - 0.5) < 0.001) t = 0.0;
         }
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);

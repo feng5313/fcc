@@ -693,14 +693,17 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
                             paramLightness_);
     break;
   case ParticleType::Snow:
-    // #1699R6 (风主#8039): 鱼群默认发射位置=固定位置 x0.66,y0.2 半径0.2 —
+    // #1699R6 (风主#8039): 鱼群默认发射位置=固定位置 —
     // 粒子出生和活动范围用固定位置半径参数; emitPosY为y向上坐标(0=底部,1=顶部)
+    // #1790R5(风主06:44): 默认半径0.2→0.5(半域活动范围, 更自然的鱼群散布);
+    // 默认视角0.5平视→0纯俯视(鱼群俯视盘面展示, shader三处水面鱼覆盖同步0.16→0)
     particleCount_ = 100;
     paramEmitRate_ = 45.0f;
     emitPositionMode_ = 4;
     emitPosX_ = 0.66f;
     emitPosY_ = 0.2f;
-    emitRadius_ = 0.2f;
+    emitRadius_ = 0.5f;
+    viewAngle_ = 0.0f;   // 纯俯视 (鱼/鱼群默认)
     mouseAttract_ = vfxC_; // #1699R6h6: 同步鼠标吸引默认值 (与昆虫/鸟同门)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
