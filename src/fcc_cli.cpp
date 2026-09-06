@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string>
 
 // ============================================================================
 // i18n: 基于系统 UI 语言选择 fcc_cli 自身消息的语言
@@ -36,36 +37,82 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
     PipeReaderArgs* args = (PipeReaderArgs*)param;
     char buf[8192];
     DWORD bytesRead;
+    // #1786R3: 跨块 UTF-8 尾序列残留 — 管道按 8KB 分块, 中文 UTF-8 三字节
+    // 序列可能被块边界切断, 必须把不完整尾序列留待下一块拼接, 否则严格
+    // 校验(MB_ERR_INVALID_CHARS)会把切断序列误判非法 → 误走 ACP 回退 →
+    // UTF-8 正常输出反而乱码。
+    std::string pending;
 
     while (ReadFile(args->hRead, buf, sizeof(buf), &bytesRead, NULL) && bytesRead > 0) {
+        std::string chunk(buf, buf + bytesRead);
+        if (!pending.empty()) { chunk = pending + chunk; pending.clear(); }
         if (args->isConsole) {
-            // UTF-8 → wchar_t → WriteConsoleW（不依赖控制台代码页设置，i18n 安全）
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, buf, (int)bytesRead, NULL, 0);
+            // 剥离尾部可能不完整的 UTF-8 序列(≤4 字节)留待下块
+            if (!chunk.empty()) {
+                size_t keep = chunk.size(), trail = 0;
+                while (trail < 4 && trail < keep) {
+                    unsigned char c = (unsigned char)chunk[keep - 1 - trail];
+                    if ((c & 0xC0) == 0x80) { trail++; continue; }  // 续字节
+                    if (trail > 0) trail++;                          // 起始字节
+                    break;
+                }
+                if (trail > 0 && trail < keep) {
+                    unsigned char c0 = (unsigned char)chunk[keep - trail];
+                    size_t seqLen = 0;
+                    if      ((c0 & 0xE0) == 0xC0) seqLen = 2;
+                    else if ((c0 & 0xF0) == 0xE0) seqLen = 3;
+                    else if ((c0 & 0xF8) == 0xF0) seqLen = 4;
+                    if (seqLen > trail) {  // 序列未完: 残留待拼接
+                        pending = chunk.substr(keep - trail);
+                        chunk.resize(keep - trail);
+                    }
+                }
+            }
+            if (chunk.empty()) continue;
+            // #1786R3: 严格 UTF-8 校验 — fcc.exe 崩溃时系统 WER/CRT 异常消息
+            // 以 ACP(GBK) 写入管道(如"试图访问无效的地址"), 旧代码 CP_UTF8
+            // 无校验对 GBK 字节"成功"误转 → 错字乱码。严格校验失败 → 回退
+            // CP_ACP 解码(GBK 正确显示), 再失败透传原始字节。
+            int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                           chunk.data(), (int)chunk.size(), NULL, 0);
+            UINT cp = CP_UTF8;
+            if (wlen <= 0) {
+                wlen = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS,
+                                           chunk.data(), (int)chunk.size(), NULL, 0);
+                cp = CP_ACP;
+            }
             if (wlen > 0) {
                 wchar_t* wbuf = (wchar_t*)malloc(wlen * sizeof(wchar_t));
                 if (wbuf) {
-                    int conv = MultiByteToWideChar(CP_UTF8, 0, buf, (int)bytesRead, wbuf, wlen);
+                    int conv = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS,
+                                                   chunk.data(), (int)chunk.size(),
+                                                   wbuf, wlen);
                     if (conv > 0) {
                         DWORD written = 0;
                         WriteConsoleW(args->hTarget, wbuf, conv, &written, NULL);
                     } else {
                         DWORD written = 0;
-                        WriteFile(args->hTarget, buf, bytesRead, &written, NULL);
+                        WriteFile(args->hTarget, chunk.data(), (DWORD)chunk.size(), &written, NULL);
                     }
                     free(wbuf);
                 } else {
                     DWORD written = 0;
-                    WriteFile(args->hTarget, buf, bytesRead, &written, NULL);
+                    WriteFile(args->hTarget, chunk.data(), (DWORD)chunk.size(), &written, NULL);
                 }
             } else {
                 DWORD written = 0;
-                WriteFile(args->hTarget, buf, bytesRead, &written, NULL);
+                WriteFile(args->hTarget, chunk.data(), (DWORD)chunk.size(), &written, NULL);
             }
         } else {
             // 非控制台（重定向到文件等）：直接写原始 UTF-8 字节（#1591 统一管道编码）
             DWORD written = 0;
-            WriteFile(args->hTarget, buf, bytesRead, &written, NULL);
+            WriteFile(args->hTarget, chunk.data(), (DWORD)chunk.size(), &written, NULL);
         }
+    }
+    // 管道 EOF: 残留尾序列(孤立不完整 UTF-8)直接透传
+    if (!pending.empty() && args->isConsole) {
+        DWORD written = 0;
+        WriteFile(args->hTarget, pending.data(), (DWORD)pending.size(), &written, NULL);
     }
 
     CloseHandle(args->hRead);

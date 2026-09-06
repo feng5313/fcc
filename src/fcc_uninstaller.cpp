@@ -16,6 +16,7 @@
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <string>
+#include <vector>
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
 #endif
@@ -39,6 +40,11 @@ static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninst
 static const wchar_t* CFGK=L"Software\\fcc";
 
 // === Install manifest: exactly what the installer extracts (keep in sync with installer staging) ===
+// #1786R3: 内置清单仅为【旧版安装(无 manifest 文件)】的回退; 新版安装会
+// 在安装目录生成 uninstall_manifest.txt(与安装包尾部 100% 同步), 卸载
+// 优先按它删除 — 根治本清单漂移(曾漏 ornament/sway/新 particle shader
+// 共 8 个文件: 漏删残留 + 陈旧异步 cleanup 与后续重装竞争误删新装文件
+// → 安装版 shaders/softbody 缺失 → 运行期 strlen(nullptr) 崩溃)。
 static const wchar_t* kInstallFiles[]={
     // 仅安装程序提取的文件。fcc.json/language.json 等运行期自动生成文件
     // (含用户配置)一律不删 — #1648: 禁止乱删非安装文件。
@@ -46,7 +52,7 @@ static const wchar_t* kInstallFiles[]={
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
     L"plugins\\fcc_webm_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc_download.lua",
-    // #1632: shaders (安装器 G_SH[] 全量 — 40个文件)
+    // #1632: shaders (安装器 G_SH[] 全量 — 48个文件)
     L"shaders\\dx11\\hold_ps.hlsl",L"shaders\\dx11\\hold_vs.hlsl",
     L"shaders\\gl\\backend_fs.glsl",L"shaders\\gl\\backend_vs.glsl",
     L"shaders\\particle\\cs_bb_sort.glsl",L"shaders\\particle\\cs_compact.glsl",
@@ -55,6 +61,9 @@ static const wchar_t* kInstallFiles[]={
     L"shaders\\particle\\fs_fullscreen_rain.glsl",L"shaders\\particle\\fs_particle.glsl",
     L"shaders\\particle\\fs_particle_mesh.glsl",L"shaders\\particle\\vs_fullscreen_rain.glsl",
     L"shaders\\particle\\vs_particle.glsl",L"shaders\\particle\\vs_particle_mesh.glsl",
+    // #1786R3 补齐: particle 新增(#1771 cs_defrag + ripple 三件套)
+    L"shaders\\particle\\cs_defrag.glsl",L"shaders\\particle\\fs_ripple_drop.glsl",
+    L"shaders\\particle\\fs_ripple_render.glsl",L"shaders\\particle\\fs_ripple_update.glsl",
     L"shaders\\render\\adjust_ps.hlsl",L"shaders\\render\\adjust_vs.hlsl",
     L"shaders\\render\\beauty_adjust_ps.hlsl",L"shaders\\render\\beauty_smooth_ps.hlsl",
     L"shaders\\render\\blur_ps.hlsl",L"shaders\\render\\brush_ps.hlsl",
@@ -67,6 +76,10 @@ static const wchar_t* kInstallFiles[]={
     L"shaders\\softbody\\cs_bind_rigid_accum.hlsl",L"shaders\\softbody\\cs_bind_rigid_apply.hlsl",
     L"shaders\\softbody\\cs_pbd.hlsl",L"shaders\\softbody\\cs_render.hlsl",
     L"shaders\\softbody\\cs_render_bilinear.hlsl",L"shaders\\softbody\\cs_verlet.hlsl",
+    // #1786R3 补齐: ornament/sway(此前整个缺失)
+    L"shaders\\ornament\\ps_ornament.hlsl",
+    L"shaders\\sway\\cs_recog_a.hlsl",L"shaders\\sway\\cs_recog_b.hlsl",
+    L"shaders\\sway\\ps_sway.hlsl",
 };
 
 // === Path helpers ===
@@ -141,7 +154,24 @@ static void RmDirR(const std::wstring&d){
 }
 
 // Force-delete a single file with retries
-static void ForceDeleteFile(const std::wstring&path){
+// #1786R3: t0 = 卸载时刻(100ns)。仅删除 mtime < t0 的文件 — 异步
+// cleanup(fcc_cleanup.exe)与紧随其后的重装并发时, 旧代码无脑删清单文件
+// 会误删刚装好的新文件(实测: shaders/softbody 被删 → 安装版运行
+// strlen(nullptr) 崩溃)。mtime >= t0 视为并发新装, 一律跳过。
+static void ForceDeleteFile(const std::wstring&path,ULONGLONG t0=0){
+    // #1786R3: 不存在的文件秒过 — 旧代码对不存在文件也盲跑 10×300ms
+    // 重试(cleanup pass2 全是不存在文件 → 58 个×3 秒≈3 分钟! cleanup 长期
+    // 滞留后台, 恰是"卸载后立即重装被误删"的竞争窗口放大器)。
+    if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)return;
+    if(t0){
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if(GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&fa)){
+            ULARGE_INTEGER ul;
+            ul.HighPart=fa.ftLastWriteTime.dwHighDateTime;
+            ul.LowPart=fa.ftLastWriteTime.dwLowDateTime;
+            if(ul.QuadPart>=t0)return;  // 新于卸载时刻: 并发新装, 绝不动
+        }
+    }
     for(int i=0;i<10;i++){
         if(DeleteFileW(path.c_str()))return;
         // Try clearing read-only attribute
@@ -153,14 +183,53 @@ static void ForceDeleteFile(const std::wstring&path){
     MoveFileExW(path.c_str(),0,MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
+// === #1786R3: 动态安装清单 ===
+// 新版安装器在安装目录生成 uninstall_manifest.txt(UTF-8, 每行一个相对
+// 路径, 与安装包尾部文件表 100% 同步)。存在则优先按它删除(文件增删随
+// 安装包自动同步, 不再依赖内置清单手工维护); 不存在(旧版安装)回退
+// kInstallFiles。返回是否成功加载。
+static const wchar_t* kManifestName=L"uninstall_manifest.txt";
+static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out){
+    HANDLE h=CreateFileW((dir+L"\\"+kManifestName).c_str(),
+        GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    std::string data;
+    char buf[4096];DWORD rd;
+    while(ReadFile(h,buf,sizeof(buf),&rd,nullptr)&&rd>0)data.append(buf,rd);
+    CloseHandle(h);
+    std::string cur;
+    for(size_t i=0;i<=data.size();i++){
+        if(i==data.size()||data[i]=='\n'||data[i]=='\r'){
+            if(!cur.empty()){
+                int wl=MultiByteToWideChar(CP_UTF8,0,cur.c_str(),(int)cur.size(),nullptr,0);
+                if(wl>0){
+                    std::wstring w(wl,0);
+                    MultiByteToWideChar(CP_UTF8,0,cur.c_str(),(int)cur.size(),&w[0],wl);
+                    for(auto&c:w)if(c==L'/')c=L'\\';
+                    out.push_back(w);
+                }
+                cur.clear();
+            }
+        }else cur+=data[i];
+    }
+    return !out.empty();
+}
+
 // Delete only the installed files from the manifest (user files are preserved).
 // skipUninstaller: uninstall.exe is locked while the uninstaller is still running
 // from it — skip it on the first pass; the --cleanup pass deletes it after exit.
-static void DeleteInstallFiles(const std::wstring&dir,bool skipUninstaller=false){
-    for(const wchar_t* rel:kInstallFiles){
-        if(skipUninstaller&&!wcscmp(rel,L"uninstall.exe"))continue;
-        ForceDeleteFile(dir+L"\\"+rel);
+// #1786R3: manifest 优先; t0 时间戳防并发新装误删(见 ForceDeleteFile)。
+static void DeleteInstallFiles(const std::wstring&dir,bool skipUninstaller=false,ULONGLONG t0=0){
+    std::vector<std::wstring> files;
+    if(!LoadManifest(dir,files)){
+        files.assign(kInstallFiles,kInstallFiles+sizeof(kInstallFiles)/sizeof(kInstallFiles[0]));
     }
+    for(const std::wstring&rel:files){
+        if(skipUninstaller&&rel==L"uninstall.exe")continue;
+        ForceDeleteFile(dir+L"\\"+rel,t0);
+    }
+    // 清单文件自身也要删除(cleanup pass 2 / manifest 加载失败后残留)
+    ForceDeleteFile(dir+L"\\"+kManifestName,t0);
 }
 
 // Directory contains no entries other than . / .. ?
@@ -184,8 +253,10 @@ static bool IsDirEmpty(const std::wstring&d){
 static void RemoveEmptyDirs(const std::wstring&dir){
     static const wchar_t* subdirs[]={
         // #1632: shader 子目录 (MkDirR 创建的嵌套) — 深层在前
+        // #1786R3: 补 ornament/sway(此前缺失, 卸载后空壳残留)
         L"shaders\\dx11",L"shaders\\gl",L"shaders\\particle",
         L"shaders\\render",L"shaders\\ripples",L"shaders\\softbody",
+        L"shaders\\ornament",L"shaders\\sway",
         L"plugins",L"lua",L"shaders"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
@@ -251,11 +322,14 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
 
 // === Cleanup: running from %TEMP%, finish manifest deletion, self-delete on reboot ===
 // #1648: 去除最后的成功提示窗口 — 静默退出。
-static void DoCleanup(const std::wstring&dir){
+// #1786R3: t0=卸载时刻下传 — cleanup 是异步 fire-and-forget, 与紧随其后的
+// 重装并发时只删 mtime<t0 的旧文件, 刚装好的新文件绝不动。
+static void DoCleanup(const std::wstring&dir,ULONGLONG t0){
     // Wait for uninstaller to fully exit and release all file locks
     Sleep(1000);
     // Second pass over the install manifest (uninstall.exe deletes itself in pass 1 → locked)
-    DeleteInstallFiles(dir);
+    // #1786R3: t0=0(解析异常, 见 wWinMain)时放弃删除 — fail-safe, 绝不误删
+    if(t0)DeleteInstallFiles(dir,false,t0);
     // Drop install dirs only when empty (user files keep them alive on purpose)
     RemoveEmptyDirs(dir);
     // Schedule self for deletion on next reboot
@@ -274,6 +348,13 @@ static bool DoUninstall(){
     if(lastSlash==std::wstring::npos)return false;
     dir.resize(lastSlash);
     std::wstring exe=dir+L"\\fcc.exe";
+    // #1786R3: 卸载时刻 T0 — 全部删除只针对 mtime<T0 的文件(防异步 cleanup
+    // 与后续重装竞争误删刚装好的新文件, 详见 ForceDeleteFile)。
+    ULONGLONG t0=0;{
+        FILETIME ft;GetSystemTimeAsFileTime(&ft);
+        ULARGE_INTEGER u;u.HighPart=ft.dwHighDateTime;u.LowPart=ft.dwLowDateTime;
+        t0=u.QuadPart;
+    }
     // 0. Kill running fcc.exe in install dir first (incl. resident) so files can be deleted
     //    (#7794: 只杀安装目录内的实例, 不碰其他目录的 fcc.exe)
     bool wallpaperOn=ShouldRestoreDesktopWallpaper(dir);
@@ -309,7 +390,7 @@ static bool DoUninstall(){
     RegDeleteTreeW(HKEY_CURRENT_USER,CFGK);
     // 4. Delete installed files ONLY (fcc.json 等运行期生成文件不删),
     //    empty dirs handled by cleanup
-    DeleteInstallFiles(dir,true);
+    DeleteInstallFiles(dir,true,t0);
     // 4b. fcc-managed cache tree (no user data): pre-generated caches are
     //     disposable → 递归删除 .cache。#1648: 禁止删除任何其他目录/文件。
     RmDirR(dir+L"\\.cache");
@@ -318,7 +399,9 @@ static bool DoUninstall(){
     wchar_t tmpDir[MAX_PATH];GetTempPathW(MAX_PATH,tmpDir);
     std::wstring tmpExe=std::wstring(tmpDir)+L"fcc_cleanup.exe";
     CopyFileW(selfPath,tmpExe.c_str(),FALSE);
-    std::wstring cleanupCmd=L"\""+tmpExe+L"\" --cleanup \""+dir+L"\"";
+    // #1786R3: T0 以十六进制下传 cleanup(异步 pass 只删旧文件, 并发新装绝不动)
+    wchar_t t0buf[32];swprintf(t0buf,32,L"%016llx",(unsigned long long)t0);
+    std::wstring cleanupCmd=L"\""+tmpExe+L"\" --cleanup \""+dir+L"\" "+t0buf;
     STARTUPINFOW si{};si.cb=sizeof(si);
     PROCESS_INFORMATION pi={};
     CreateProcessW(0,(LPWSTR)cleanupCmd.c_str(),0,0,FALSE,CREATE_NO_WINDOW,0,0,&si,&pi);
@@ -334,12 +417,29 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         const wchar_t*p=wcsstr(cmd,L"--cleanup");
         p+=9;while(*p==L' ')p++;
         std::wstring dir;
-        if(*p==L'"'){p++;while(*p&&*p!=L'"')dir+=*p++;}
+        if(*p==L'"'){p++;while(*p&&*p!=L'"')dir+=*p++;
+            if(*p==L'"')p++;   // #1786R3: 跳过闭引号 — 漏此步则 T0 解析停在 '"' 上, wcstoull 失败返 0 → 无保护模式误删并发新装文件(实测!)
+        }
         else while(*p&&*p!=L' ')dir+=*p++;
-        DoCleanup(dir);
+        // #1786R3: 可选十六进制 T0 参数(卸载时刻); 缺省/解析失败=0。
+        // fail-safe: T0 无效时【放弃删除】(只清空目录+自删) — cleanup 唯一
+        // 调用方是本程序 DoUninstall(总是带 T0), t0=0 只可能是解析异常,
+        // 宁可残留文件也绝不误删并发新装文件。
+        while(*p==L' ')p++;
+        ULONGLONG t0=0;
+        if(*p)t0=wcstoull(p,nullptr,16);
+        DoCleanup(dir,t0);
         return 0;
     }
     // --uninstall mode: show confirmation, do uninstall
+    // #1786R3: /S(-S) 静默卸载 — 对称安装器 /S 惯例; 自动化部署/无人值守
+    // 场景(无交互会话中 MessageBox 创建失败直接返回, 卸载永远无法执行)。
+    bool silent=false;
+    for(const wchar_t*q=cmd;q&&*q;q++){
+        if((*q==L'/'||*q==L'-')&&(q[1]==L's'||q[1]==L'S')&&
+           (q[2]==0||q[2]==L' ')){silent=true;break;}
+    }
+    if(silent){DoUninstall();return 0;}
     std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
     std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
     std::wstring uc=an+L"\n"+L(S_UnConf);

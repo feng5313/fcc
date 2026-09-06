@@ -121,6 +121,14 @@ static int s_numColors = 0;
 // 工具函数
 // ============================================================================
 static ID3D11ComputeShader *compileCS(const char *src, const char *name) {
+  // #1786R3: getSource 判空双保险 — shader 文件缺失时 shaderMgr::getSource
+  // 返回 nullptr(dx11CompileShader 已判空, 此处给出更精准的组名诊断),
+  // initGPUImpl 后续聚合计查走 CPU 回退, 不再崩溃。
+  if (!src || !src[0]) {
+    dbgPrint("[GPU布料] CS 源码缺失(跳过编译): %s — shaders/softbody 未部署或被删除\n",
+             name);
+    return nullptr;
+  }
   ID3DBlob *blob = nullptr;
   if (!dx11CompileShader(src, "main", "cs_5_0", &blob)) {
     dbgPrint("[GPU布料] CS编译失败: %s\n", name);

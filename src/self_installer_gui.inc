@@ -380,6 +380,31 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                 kStepExtract);
     }
 
+    // #1786R3: 写安装清单文件 — 卸载器优先按本清单删除(文件与安装包尾部
+    // 100% 同步), 无清单时回退内置 kInstallFiles。根治清单漂移: 卸载器
+    // 内置清单曾漏 ornament/sway/新 particle shader(注释还写"40个文件"),
+    // 漏删残留 + 陈旧异步 cleanup 与后续安装竞争误删新装文件, 导致安装版
+    // shaders/softbody 缺失 → softbody 后台线程 strlen(nullptr) 崩溃。
+    {
+        std::ofstream mf(dir / "uninstall_manifest.txt",
+                         std::ios::binary | std::ios::trunc);
+        for (const auto& e : s.entries) mf << e.name << "\n";
+    }
+    // #1786R3: 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
+    // 隔离等一切外部干扰)。缺失时明确失败(旧代码静默"安装完成"留下
+    // 必崩现场, 崩溃 dump 才暴露 shaders 缺 5 个子目录)。
+    for (const auto& e : s.entries) {
+        std::error_code ec2;
+        fs::path p = dir / fcc::utf8ToPath(e.name);
+        if (!fs::exists(p, ec2) ||
+            (uint64_t)fs::file_size(p, ec2) != e.size) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: 安装后校验失败(文件缺失或大小不符): ") + e.name;
+            st.done = true; st.ok = false;
+            return;
+        }
+    }
+
     // 3. 预生成缓存
     if (o.cache) {
         setProg(st, 0.70f, kStepCache);
@@ -387,37 +412,23 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                              L"\\.cache\\shader_cache\"");
     }
 
-    // 4. 关联文件类型: 以安装后 exe 路径重注册当前已关联到 fcc 的扩展名
-    //    (#7771: UI 复用设置窗口关联区块即时操作注册表; 此处仅把注册表
-    //     中指向 fcc 的关联刷新为安装目录 exe, 保证指向正确新路径)
-    //    #1648(需求1): 取消勾选时安装后不得残留任何 fcc 关联 —
-    //    ① fcc.json 持久化 auto_associate=false(经 --set-auto-associate=0,
-    //     与 fcc 设置保存同源: 键名/合并语义一致, 其他用户设置无损) —
-    //     否则默认 true 会让首启 ensureFileAssociations 全量补全关联
-    //     (即"取消勾选仍被关联"的根因); 勾选时写 true(升级前未勾选、
-    //     本次勾选 → 恢复自动补全)。
-    //    ② 清注册表既有 fcc 关联(含旧版本/向导区块注册到 setup 临时路径
-    //     的残留), 避免出现"关联指向已删除的临时目录"的坏关联。
+    // 4. 关联文件类型: 勾选即设置全部支持类型为默认打开方式
+    //    #1786R3(风主#8390: 静默安装 jpg 未关联): 旧逻辑"从注册表收集当前
+    //    已关联到 fcc 的扩展名再刷新" — 首次安装/卸载清关联后注册表恒空
+    //    → 收集 list 恒空 → 一个关联都不设置! "关联文件类型"选项的语义即
+    //    "设为默认查看器", 改为无参 --associate_file_types(fcc 内部 =
+    //    image+video+music 全部注册); 卸载侧 --unassociate_file_types 全清,
+    //    语义对称。
+    //    #1648 的"取消勾选不得残留关联"逻辑保留(auto_associate=0 + 主动清)。
     setProg(st, 0.82f, kStepAssoc);
     runFccExe(dirW,
               std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
     if (o.assoc) {
-        // 从注册表收集当前关联到 fcc 的扩展名(与 isExtAssociatedWithFcc 同判定)
-        std::string list;
-        for (const std::string& ext : getAllSupportedExts()) {
-            if (isExtAssociatedWithFcc(ext)) {
-                if (!list.empty()) list += ",";
-                list += ext;
-            }
-        }
-        if (!list.empty()) {
-            std::wstring wlist;
-            for (char c : list) wlist += (wchar_t)(unsigned char)c;
-            runFccExe(dirW, L"--associate_file_types=" + wlist);
-        }
+        runFccExe(dirW, L"--associate_file_types");
     } else {
         runFccExe(dirW, L"--unassociate_file_types");
     }
+
 
     // 5. 快捷方式 + 卸载注册表(#1648: 截屏热键选项已删除, 不再写
     //    Software\fcc 热键注册表 — 热键默认配置由 fcc 首启自身处理)

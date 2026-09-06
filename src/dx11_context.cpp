@@ -955,6 +955,16 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
     if (!s_pD3DCompile || !outBlob) return false;
+    // #1786R3(风主#8390): 源码/入口判空 — shaderMgr::getSource 对缺失文件返回
+    // nullptr(安装目录 shaders/softbody 等被删/部署不全, 实测: 卸载器陈旧清单
+    // 误删新装文件), 旧代码 strlen(nullptr) → 0xC0000005 崩溃(dump RVA
+    // 0x57A951, softbody_gpu_dx11 initGPU 后台线程)。同 #1771 GL 路径判空。
+    // 提前拦截: 报清晰错误返回 false, 调用方走优雅降级(softbody CPU 回退等)。
+    if (!src || !src[0] || !entry || !entry[0] || !target || !target[0]) {
+        dbgPrint("[DX11] ERROR shader source/entry/target is NULL (shader "
+                 "file missing — deployment error, shaders/ incomplete?)\n");
+        return false;
+    }
     *outBlob = nullptr;
 
     // hash = FNV-1a(source + entry + target)
