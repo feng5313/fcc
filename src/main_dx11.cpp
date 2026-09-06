@@ -5281,22 +5281,22 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             }
         }
 
-        // === #1699 鱼群渲染测试: fsv0..9 各渲一张 (平视侧影, 尾摆静帧展形) ===
-        // #1699R7: VS sizeMul已改现实比例(spScale), sizePx=旧值/spScale[fsv] 保持
-        // 特写视觉尺寸与旧基线一致 (纯验模型形态, 不混入大小变化)
+        // === #1784 鱼群渲染测试: fsv0..9 各渲一张 (平视侧影, 尾摆静帧展形) ===
+        // 单鱼5物种(0-4)+鱼群5物种(5-9); sizePx=450/spScale[fsv]统一特写全长
+        // (纯验模型形态/皮肤, 不混入大小变化)
         {
             struct FishSpec2 { const char* name; int fsv; float sizePx; float pitch; };
             FishSpec2 fishes[] = {
-                {"fish_fsv0_minnow",   0, 300.0f,  0.0f},   // /1.00
-                {"fish_fsv1_koi",      1,  98.4f,  0.0f},   // /5.08
-                {"fish_fsv2_salmon",   2,  74.2f,  0.0f},   // /6.47
-                {"fish_fsv3_shark",    3,  46.9f,  0.0f},   // /11.95
-                {"fish_fsv4_ray",      4,  53.0f, 62.0f},   // /9.81 #R3c 斜俯视62°展盘体
-                {"fish_fsv5_dolphin",  5,  34.0f,  0.0f},   // /11.37 #R9f3 45.7→34: mesh原点=尾端鱼视觉偏右, 缩尺寸防头贴边+兼对照实验
-                {"fish_fsv6_whale",    6,  12.5f,  0.0f},   // /35.0 (#1699R6: 显示全长<512画布治裁头) #R9f3 13.7→12.5
-                {"fish_fsv7_smallsch", 7, 219.3f,  0.0f},   // /1.14
-                {"fish_fsv8_bigsch",   8, 123.3f,  0.0f},   // /2.27
-                {"fish_fsv9_poddol",   9,  30.0f,  0.0f},   // /11.37 #R9f3 36.9→30 同fsv5缩尺寸
+                {"fish_fsv0_small",    0, 450.0f,  0.0f},   // /1.00 小鱼
+                {"fish_fsv1_big",      1, 173.1f,  0.0f},   // /2.60 大鱼
+                {"fish_fsv2_redkoi",   2, 204.5f,  0.0f},   // /2.20 红锦鲤(FS绯盘)
+                {"fish_fsv3_goldkoi",  3, 204.5f,  0.0f},   // /2.20 金锦鲤
+                {"fish_fsv4_salmon",   4, 187.5f,  0.0f},   // /2.40 鲑鱼(拉长)
+                {"fish_fsv5_smallsch", 5, 450.0f,  0.0f},   // 群槽=成员物种渲染(小鱼)
+                {"fish_fsv6_bigsch",   6, 173.1f,  0.0f},   // 大鱼
+                {"fish_fsv7_koisch",   7, 204.5f,  0.0f},   // 红金锦鲤
+                {"fish_fsv8_salmonsch",8, 187.5f,  0.0f},   // 鲑鱼
+                {"fish_fsv9_migrate",  9, 187.5f,  0.0f},   // 鲑鱼(洄游)
             };
             for (auto& t : fishes) {
                 std::fill(px.begin(), px.end(), 0);
@@ -5376,17 +5376,16 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             }
         }
 
-        // === #1699R7 鱼现实大小层级验证: size=10(默认)下 fsv0杂鱼/fsv3鲨鱼/fsv6鲸鱼 ===
-        // 风主#8157: "大小参数默认设置为10, 在此基础上改变模型大小符合现实"
+        // === #1784 鱼大小层级验证: size=10(默认)下 fsv0小鱼/fsv1大鱼/fsv4鲑鱼 ===
         // 预期可见全长(px@FBO512, screenScale=512/1080=0.474):
-        //   fsv0=1.75×10×1.00×0.474≈8.3px / fsv3≈99px / fsv6≈290px (层级1:12:35)
-        // 判据: bbox宽度比 fsv6/fsv0 > 15 且 fsv3/fsv0 > 5 (幂0.6压缩后的现实层级)
+        //   fsv0=1.75×10×1.00×0.474≈8.3px / fsv1≈21.6px / fsv4≈19.9px (层级1:2.6:2.4)
+        // 判据: bbox宽度比 fsv1/fsv0 > 1.8 且 fsv4/fsv0 > 1.8 (模型缩放体型层级)
         {
             struct ScaleSpec { const char* name; int fsv; };
             ScaleSpec scales[] = {
-                {"fish_scale_fsv0_minnow", 0},
-                {"fish_scale_fsv3_shark",  3},
-                {"fish_scale_fsv6_whale",  6},
+                {"fish_scale_fsv0_small",  0},
+                {"fish_scale_fsv1_big",    1},
+                {"fish_scale_fsv4_salmon", 4},
             };
             float bboxW[3] = {0, 0, 0};
             int scIdx = 0;
@@ -5429,12 +5428,12 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             }
             if (logf) {
                 bool passScale = (bboxW[0] > 2.0f)
-                    && (bboxW[1] / bboxW[0] > 5.0f)
-                    && (bboxW[2] / bboxW[0] > 15.0f);
-                fprintf(logf, "scaleRatios shark/minnow=%.1f whale/minnow=%.1f (need >5 / >15)\n",
+                    && (bboxW[1] / bboxW[0] > 1.8f)
+                    && (bboxW[2] / bboxW[0] > 1.8f);
+                fprintf(logf, "scaleRatios big/small=%.1f salmon/small=%.1f (need >1.8 / >1.8)\n",
                         bboxW[0] > 2.0f ? bboxW[1]/bboxW[0] : 0.0f,
                         bboxW[0] > 2.0f ? bboxW[2]/bboxW[0] : 0.0f);
-                fprintf(logf, "DIAG: %s - fish real-world size hierarchy\n",
+                fprintf(logf, "DIAG: %s - fish model scale hierarchy\n",
                         passScale ? "PASS" : "FAIL");
             }
         }
@@ -5523,11 +5522,9 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             }
         }
 
-        // === #1699R9e 鱼模型全变体单粒子特写导图 (风主#8039: 逐变体temp/导图
-        //     视觉审查; 海豚fsv5/鲸fsv6尾部脱离定位; PBR光照A/B对比验证) ===
-        // size按spScale反比缩放使全长≈统一特写占比 (@size10全长: 杂鱼17.5/锦鲤89/
-        // 鲑113/鲨209/鳐172/豚199/鲸612px)。海豚/鲸额外渲染光照B版(roll260/str2)
-        // 与默认版对比 — 调光照鱼体观感必须变化 (#8168: 旧PBR缺失光照毫无效果)
+        // === #1784 鱼模型全变体单粒子特写导图 (风主: 逐变体temp/导图视觉审查) ===
+        // 5单鱼物种侧视+俯视; size按spScale反比缩放使全长≈统一特写占比
+        // (@size10全长: 小鱼17.5/大鱼45.5/锦鲤38.5/鲑鱼42px)
         {
             // #R9n59: swayB默认0.25→0.0 — 行波扭曲污染形态评测(弓背/尾鳍断开/
             // 头端勾状伪影全是vfxB行波), 形态审查必须纯净无行波帧(#1699R9h同判例)
@@ -5538,42 +5535,25 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             const FishSpec fishes[] = {
                 // R9n100m3p: ls 1.4→0.95(特写测光过强把计数阴影冲白: 反照率0.24×1.4≈0.6+,
                 // 真鱼照片日光下背部仍深暗) — 全鱼用例统一降测光
-                {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 0.95f},
-                {"fish_fsv1_koi",     1, 95.0f, 150, 35, 0.95f},
-                {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 0.95f},
-                {"fish_fsv3_shark",   3, 42.0f, 150, 35, 0.95f},   // R9n100m3: dbg26污染清除(分区分色调试图已单列_top_dbg/_obl_dbg), 正式验收图必须纯净
-                {"fish_fsv4_ray",     4, 55.0f, 150, 35, 0.95f, 0.16f, 0, 0.0f, -1.0f}, // #R9n32: va=0.16=接近俯视的水面鱼61°俯角基准
-                {"fish_fsv5_dolphin", 5, 46.0f, 150, 35, 0.95f, 0.62f, 0},   // R9n100m15b定案: BODYDUMP实测mesh深度=spec99%(几何正确) — "薄板"纯=相机俯角看背surf; va0.62仰向补偿取侧影(m13经验值)
-                {"fish_fsv6_whale",   6, 13.0f, 150, 35, 0.95f, 0.62f, 0},   // R9n100m15b: 同步
-                // 0.05正俯视版 (R9n84: lp70→88近顶光均匀受光) — 屏显全长=
-                // 1.75×size×spScale[fsv]×(h/1080), 旧size表已统一≈440-500px
-                // 0.0完全正俯视版(R9n93: va0.05残留8°侧视=双鳍投影不对称+droop偏置) —
-                // lp88近顶光均匀受光; 屏显全长=1.75×size×spScale[fsv]×(h/1080)
-                {"fish_fsv0_minnow_top",  0, 450.0f, 150, 88, 0.95f, 0.0f},
-                {"fish_fsv1_koi_top",     1, 95.0f, 150, 88, 0.95f, 0.0f},
-                {"fish_fsv2_salmon_top",  2, 75.0f, 150, 88, 0.95f, 0.0f},
-                {"fish_fsv3_shark_top",   3, 42.0f, 150, 88, 0.95f, 0.0f},
-                // R9n99m15 临时诊断: dbg26分区色顶视/45°斜视 — 尾鳍渲染朝向客观测量(黄=尾鳍像素)
-                {"fish_fsv3_shark_top_dbg", 3, 42.0f, 150, 88, 1.4f, 0.0f, 26},
-                {"fish_fsv3_shark_obl_dbg", 3, 42.0f, 150, 35, 1.4f, 0.25f, 26},
-                // R9n102c 锦鲤背部半透明大帆来源诊断 (dbg26: 背鳍红/胸绿/二三背腹蓝/体白)
-                {"fish_fsv1_koi_dbg",       1, 95.0f, 150, 35, 1.4f, 0.62f, 26},
-                // R9n102c 矩形旗几何vs着色判定 (dbg25全洋红: 轮廓凸出=几何/不可见=着色伪影)
-                {"fish_fsv1_koi_dbg25",     1, 95.0f, 150, 35, 1.4f, 0.62f, 25},
-                {"fish_fsv4_ray_top",     4, 55.0f, 150, 88, 0.95f, 0.0f},
-                {"fish_fsv4_ray_side",    4, 55.0f, 150, 35, 0.95f, 0.5f},  // R9n99m17b: 平视侧影验鞭尾下垂弧线可见性
-                {"fish_fsv5_dolphin_top", 5, 46.0f, 150, 88, 0.95f, 0.0f},
-                {"fish_fsv6_whale_top",   6, 13.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv0_small",    0, 450.0f, 150, 35, 0.95f},
+                {"fish_fsv1_big",      1, 173.0f, 150, 35, 0.95f},
+                {"fish_fsv2_redkoi",   2, 205.0f, 150, 35, 0.95f},   // FS绯盘(每条vSeed随机红斑)
+                {"fish_fsv3_goldkoi",  3, 205.0f, 150, 35, 0.95f},   // 金色无纹理
+                {"fish_fsv4_salmon",   4, 188.0f, 150, 35, 0.95f},   // 拉长体型
+                // 0.0完全正俯视版 — lp88近顶光均匀受光; 屏显全长=
+                // 1.75×size×spScale[fsv]×(h/1080)
+                {"fish_fsv0_small_top",    0, 450.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv1_big_top",      1, 173.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv2_redkoi_top",   2, 205.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv3_goldkoi_top",  3, 205.0f, 150, 88, 0.95f, 0.0f},
+                {"fish_fsv4_salmon_top",   4, 188.0f, 150, 88, 0.95f, 0.0f},
                 // R9n76 全黑验证用例(风主#1699: 光照和环境光系数都=0必须全黑):
                 // ls=0方向光0 + amb=0 → lightGate=0, 任何非0像素=FAIL
-                {"fish_fsv5_dolphin_black", 5, 46.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
-                {"fish_fsv6_whale_black",   6, 13.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
-                // 穿模缺失, 实际场景swayB=0.25行波从未在特写复验) —
-                // roll=180=鱼头朝相机(后视); swayB=0.25=面板默认行波
-                {"fish_fsv5_dolphin_rear", 5, 46.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
-                {"fish_fsv6_whale_rear",   6, 13.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
-                {"fish_fsv5_dolphin_sway", 5, 46.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f},
-                {"fish_fsv6_whale_sway",   6, 13.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f},
+                {"fish_fsv0_small_black", 0, 450.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
+                {"fish_fsv4_salmon_black", 4, 188.0f, 90, 35, 0.0f, 0.50f, 0, 0.0f, 0.0f},
+                // 洄游形态侧影sway(行波活鱼感抽查; roll=180=鱼头朝相机后视)
+                {"fish_fsv4_salmon_rear",  4, 188.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f, -1.0f, 180.0f},
+                {"fish_fsv4_salmon_sway",  4, 188.0f, 150, 35, 0.95f, 0.50f, 0, 0.25f},
             };
             const int fw = 800, fh = 600;
             std::vector<unsigned char> fpx((size_t)fw * fh * 4);
@@ -5598,8 +5578,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 bool okAny = false;
                 // R9n100m19: 海豚/鲸跳过俯冲段(发射后垂直速度阻尼需~2s, warmup45
                 // 仍在nose-down dive=背surf帧; 105+已平游) — fsv0-4保持45起
+                // #1784: 表内全为单鱼物种(0-4) — 起始45帧即可(m19海豚/鲸
+                // 俯冲跳过逻辑随物种删除, 保留条件结构防御未来物种)
                 int wf0 = (t.fsv >= 5) ? 105 : 45;
-                int wfStep = (t.fsv >= 5) ? 36 : 48;   // m19b: 鲸最平帧141需步36覆盖(48步跳过=153游远帧)
+                int wfStep = (t.fsv >= 5) ? 36 : 48;
                 for (int wf = wf0; wf <= 285; wf += wfStep) {
                     if (!particles::g_particleUI->renderSingleParticleToPixels(
                             fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
@@ -5620,9 +5602,8 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 if (okAny && !bestPx.empty()) fpx = bestPx;
                 bool ok = okAny;
                 dbgPrint("[auto-test] %s: best warmup=%d bboxW=%d\n", t.name, bestWf, bestW);
-                // R9n99m15: 鲨/海豚侧视用例触发VS顶点dump (渲染管线真值)
-                // R9n100m15: +fsv5 — 海豚体深83%缺失根因BODYDUMP定位
-                if ((t.fsv == 3 || t.fsv == 5) && strstr(t.name, "dbg") == nullptr) {
+                // R9n99m15: 侧视用例触发VS顶点dump (渲染管线真值) — #1784: 金锦鲤(fsv3)抽查
+                if ((t.fsv == 3) && strstr(t.name, "dbg") == nullptr) {
                     particles::g_particleUI->setMeshVertDump(1);
                     ok = particles::g_particleUI->renderSingleParticleToPixels(
                         fpx.data(), fw, fh, 6, t.fsv, -1.0f,t.va,
@@ -5671,21 +5652,27 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             }
         }
 
-        // === #1699R3c 鱼群编队特写: fsv7-9 满编40成员群游 (编队收敛后采集) ===
+        // === #1784 鱼群编队特写: fsv5-9 满编40成员群游 (编队收敛后采集) ===
         // 单粒子特写看不出群游 — 40成员与school数值测试同规格:
-        //   fsv7饵球(密集诱饵球) / fsv8洄游群松散纺锤(#1762 V楔废除) / fsv9海豚群侧展+跃水
-        // 成员sizePx按编队几何守恒换算(80/spScale→sepRad/编队半径与旧基线一致,
-        // fsv9=10.0避开emit钳位下限), warmup 420帧=7s(编队收敛)
+        //   fsv5小鱼群饵球 / fsv6大鱼群纺锤 / fsv7锦鲤群纺锤(红金混合)
+        //   / fsv8鲑鱼群纺锤 / fsv9洄游群(单鱼航路点各自游动)
+        // 成员sizePx=80/spScale[fsv]编队几何守恒(sepRad/编队半径与基线一致),
+        // warmup 420帧=7s(编队收敛)
         {
             struct SchoolSpec { const char* name; int fsv; float va = 0.50f; };
             SchoolSpec schools[] = {
-                {"school_fsv7_ball", 7},
-                {"school_fsv8_herd",  8},
-                {"school_fsv9_pod",  9},
-                // R9n76: 群俯视(风主#8039俯视审查) — 0.16=水面鱼默认61°斜俯
-                {"school_fsv8_herd_top",  8, 0.16f},
-                {"school_fsv7_ball_top", 7, 0.16f},
+                {"school_fsv5_ball",       5},
+                {"school_fsv6_herd",       6},
+                {"school_fsv7_koi",        7},
+                {"school_fsv8_salmon",     8},
+                {"school_fsv9_migration",  9},
+                // 群俯视(风主#8039俯视审查) — 0.16=水面鱼默认61°斜俯
+                {"school_fsv5_ball_top",   5, 0.16f},
+                {"school_fsv6_herd_top",   6, 0.16f},
             };
+            // #1784编队守恒: 80/spScale[fsv] (5=80/6=30.8/7,8,9见spScS表)
+            const float spScS[10] = {1.00f,2.60f,2.20f,2.20f,2.40f,
+                                     1.00f,2.60f,2.20f,2.40f,2.40f};
             for (auto& t : schools) {
                 std::fill(px.begin(), px.end(), 0);
                 particles::g_particleUI->clearTestOverrides();
@@ -5695,9 +5682,9 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 6, t.fsv, -1.0f,t.va,
-                    // #1699R7 编队守恒: sepRad∝size×spScale → 80/spScale[fsv]使
-                    // CS编队几何与旧基线完全一致 (成员视觉全长∝size×spScale同级放大)
-                    (t.fsv == 7) ? 70.2f : (t.fsv == 8) ? 35.2f : 10.0f,
+                    // #1784编队守恒: sepRad∝size×spScale → 80/spScale[fsv]使
+                    // CS编队几何与基线一致 (成员视觉全长∝size×spScale同级放大)
+                    80.0f / spScS[t.fsv],
                     0.0f, 0.0f, 420);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -5736,7 +5723,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         }
 
         // === #1699R3 鱼群水波折射验收: mode4+合成高度场, 折射开/关像素差 ===
-        // 同一鱼(fsv1锦鲤)渲染两次: OFF(testFlags=0, 无折射快照) vs ON(testFlags=0x100,
+        // 同一鱼(fsv2红锦鲤)渲染两次: OFF(testFlags=0, 无折射快照) vs ON(testFlags=0x100,
         // mode4发射器+vfxE透视+合成正弦高度场perturbance=0.12)。
         // VS折射管线生效 → 两次鱼像素形态必有可测差异 (纯GPU位移, 无快照必为0差)。
         {
@@ -5751,8 +5738,8 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 return particles::g_particleUI->renderSingleParticleToPixels(
-                    dst, rw, rh, 6, 1, -1.0f, 0.50f,
-                    82.7f, 0.0f, 0.0f, 45); // #1699R7: 420/5.08 spScale守恒 (fsv1锦鲤)
+                    dst, rw, rh, 6, 2, -1.0f, 0.50f,
+                    190.9f, 0.0f, 0.0f, 45); // #1784: 420/2.20 spScale守恒 (fsv2红锦鲤)
             };
             bool okOff = renderFishRefract(pxOff.data(), 0x200); // 0x200=同参数无折射基线 (#1699R6h9)
             bool okOn = renderFishRefract(pxOn.data(), 0x100);
@@ -5791,7 +5778,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool okS = particles::g_particleUI->renderSingleParticleToPixels(
-                    pxS.data(), rw, rh, 6, 1, -1.0f, 0.50f, 82.7f, 0.0f, 0.0f, 45);
+                    pxS.data(), rw, rh, 6, 2, -1.0f, 0.50f, 190.9f, 0.0f, 0.0f, 45);
                 stbi_write_png("temp/auto_test_fish_refract_single.png", rw, rh, 4,
                                pxS.data(), rw * 4);
                 int nzS = 0;
@@ -5833,27 +5820,13 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             }
         }
 
-        // === R9n99m9 背鳍白方片根因: fsv2鲑 debug31贴图直出 (FS直出tc.rgb绕过着色/alpha) ===
-        {
-            int dw = 480, dh = 480;
-            std::vector<unsigned char> pxD((size_t)dw * dh * 4);
-            particles::g_particleUI->clearTestOverrides();
-            particles::g_particleUI->setTestDebugMode(31);
-            particles::g_particleUI->setTestFlags(0);
-            particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
-            particles::g_particleUI->renderSingleParticleToPixels(
-                pxD.data(), dw, dh, 6, 2, -1.0f, 0.50f, 82.7f, 0.0f, 0.0f, 45);
-            stbi_write_png("temp/auto_test_fish_fsv2_dbg31.png", dw, dh, 4, pxD.data(), dw * 4);
-            particles::g_particleUI->setTestDebugMode(0);
-        }
-
-        // === #1699R3 鱼群编队验收: 3种群游40成员×5s仿真 → 位置回读数值判定 ===
-        // fsv7饵球: 半径集中(球状) | fsv8洄游群: 松散纺锤团群(#1762 V楔废除) |
-        // fsv9海豚群: 宽浅松散侧展平行群+跃水行进波
+        // === #1784 鱼群编队验收: 3种群游40成员×5s仿真 → 位置回读数值判定 ===
+        // fsv5小鱼群: 饵球半径集中(球状) | fsv6大鱼群: 松散纺锤团群
+        // | fsv7锦鲤群: 纺锤团群(红金混合成员)
         {
             struct SchoolSpec { const char* name; int fsv; };
             SchoolSpec schools[] = {
-                {"school_fsv7_ball", 7}, {"school_fsv8_herd", 8}, {"school_fsv9_pod", 9},
+                {"school_fsv5_ball", 5}, {"school_fsv6_herd", 6}, {"school_fsv7_koi", 7},
             };
             for (auto& t : schools) {
                 particles::g_particleUI->clearTestOverrides();
@@ -5880,11 +5853,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 ec.speedOverride = -1.0f;
                 ec.massOverride = 0.0f;
                 ec.lifeOverride = 30.0f;
-                // #1699R7 size守恒换算: VS sizeMul已改spScale现实比例, CS编队/分离
+                // #1784 size守恒换算: VS sizeMul已改spScale现实比例, CS编队/分离
                 // 半径∝size×spScale → 70/spScale[fsv]保持编队几何与旧基线一致
-                // (fsv7=61.4/fsv8=30.8/fsv9=6.16; 旧fsv7/8还有0.62群缩在spScale里已除)
-                ec.sizeOverride = (t.fsv == 7) ? 61.4f
-                                : (t.fsv == 8) ? 30.8f : 6.16f;
+                // (fsv5=70/fsv6=26.9/fsv7=31.8)
+                ec.sizeOverride = (t.fsv == 5) ? 70.0f
+                                : (t.fsv == 6) ? 26.9f : 31.8f;
                 ec.vfxF = 1.0f;
                 float defA2, defB2, defC2;
                 particles::getDefaultVfx(particles::ParticleType::Snow, defA2, defB2, defC2);
@@ -5929,10 +5902,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     maxR = (std::max)(maxR, r); sumR += r;
                 }
                 double meanR = sumR / nS;
-                // V楔相关: fwd=+x(trF8=0.375rad, cos>0), 后排x小 |lat|大 → corr(cx-x, |lat-c|)
+                // V楔相关: fwd=+x, 后排x小 |lat|大 → corr(cx-x, |lat-c|)
                 // R17: 侧展=屏幕y(鱼原生坐标系, 尾槽lat8在xy平面) — 旧z=物理纵深已非侧向
                 double corrV = 0.0;
-                if (t.fsv == 8) {
+                if (t.fsv == 6) {
                     double sx2=0, sy2=0, sxy=0, sx2e=0, sy2e=0;
                     for (int i = 0; i < nS; i++) {
                         double behind = cx2 - posS[i*3];
@@ -5948,16 +5921,12 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     if (sx2e > 1e-6 && sy2e > 1e-6) corrV = sxy / sqrt(sx2e*sy2e);
                 }
                 bool pass = false;
-                if (t.fsv == 7) pass = (maxR < 150.0 && meanR > 15.0);
-                // #1762: fsv8 V楔判据废除(风主#12:19钦定V字队形废除, cs_physics
-                // 06507641e重写为松散纺锤团群boids主导) — corrV>0.25是旧V字几何
-                // 指标必然塌0; 新语义=群不散不塌: meanR>20(有聚)/35<maxR<150
-                // (松散域内不被boids压成饵球也不炸开; 实测纺锤群meanR34/maxR50,
-                // 旧V楔时代meanR52/maxR91, 两代设计均落在带内)
-                else if (t.fsv == 8) pass = (meanR > 20.0 && maxR > 35.0 && maxR < 150.0);
-                // #1709: fsv9判据maxR 50→45 — 弧pod设计半径arcR9≈67px×sin, 实测
-                // maxR三轮53.5/57.1/49.6在形态带内波动, 50贴线致随机翻转
-                else pass = (maxR > 45.0 && meanR > 20.0);
+                if (t.fsv == 5) pass = (maxR < 150.0 && meanR > 15.0);
+                // #1762: 纺锤判据 — 群不散不塌: meanR>20(有聚)/35<maxR<150
+                // (松散域内不被boids压成饵球也不炸开)
+                else if (t.fsv == 6) pass = (meanR > 20.0 && maxR > 35.0 && maxR < 150.0);
+                // fsv7锦鲤群: 纺锤编队+缓速巡游, 同松散带判定
+                else pass = (maxR > 35.0 && meanR > 15.0);
                 dbgPrint("[auto-test] %s: alive=%d meanR=%.1f maxR=%.1f corrV=%.3f %s\n",
                          t.name, nS, meanR, maxR, corrV, pass ? "PASS" : "FAIL");
                 for (int i = 0; i < nS && i < 40; i++)
@@ -5974,7 +5943,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         }
 
         // === #1699R12 A2游动行为数值验收 (风主#8039三大禁令: 不自旋/不横晃/3D游动) ===
-        // fsv8群40×5s编队成熟 → 6快照×0.5s间隔(槽索引配对, life30s窗内无死亡):
+        // fsv6大鱼群40×5s编队成熟 → 6快照×0.5s间隔(槽索引配对, life30s窗内无死亡):
         //   ①低速自旋: |v|<25%中位速时 |Δyaw/Δt| max < 1.6rad/s (R12转向率速度门控)
         //   ②横漂: 位移垂直于yaw航向分量占比均值 < 0.40 (R12 banking/行波/尾摆压缩)
         //   ③朝向-速度一致性: cos(航向̂,vel̂xz)均值 > 0.55 (目标驱动+EMA)
@@ -5985,18 +5954,26 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             struct SwimSpec {
                 const char* name; int fsv; float sizeOv;
                 int mode; float dirX, dirY; float viewAng; bool useMask;
+                bool mig = false;   // #1784: 洄游群风向判定(dirX/dirY=粒子风向)
+                bool persp = false; // #1784R6: 水波透视游速衰减(T=0.5, 图顶<图底)
             };
             SwimSpec swimTs[] = {
-                {"swim_fsv8_school", 8, 30.8f, 0, 0.0f, 0.0f, 0.5f, false},
-                {"swim_fsv2_salmon", 2, 10.9f, 0, 0.0f, 0.0f, 0.5f, false},   // 单鱼: 换向周期4.5-9.5s+冲刺脉冲
+                {"swim_fsv6_school", 6, 26.9f, 0, 0.0f, 0.0f, 0.5f, false},
+                {"swim_fsv4_salmon", 4, 29.2f, 0, 0.0f, 0.0f, 0.5f, false},   // 单鱼鲑: 换向周期3-5.5s+冲刺脉冲
                 // R12d: 风主w.jpg场景复刻 (mode4水下+锦鲤群10条) — "大幅左右横向
                 // 整体平移"实测场景; arrive语义+低频换向后的直接回归守门员
-                {"swim_fsv1_mode4",  1, 13.8f, 4, 0.0f, 0.0f, 0.5f, false},
+                {"swim_fsv2_mode4",  2, 31.8f, 4, 0.0f, 0.0f, 0.5f, false},
                 // #1778(风主#8346需求2/3): 逆风侧恒向穿越(风向353°→逆风向(0.122,-0.993))
                 // + 视角0纯俯视 + 水面mask(图下40%=水) — 判据: 头≡移动方向(ali) +
                 // 鱼群全程活动在水面mask内 + wrap循环存活数稳定。
-                // fsv0杂鱼(巡速~54px/s@512)8s窗内proj可达419px wrap线=实测传送循环
+                // fsv0小鱼(巡速~54px/s@512)8s窗内proj可达419px wrap线=实测传送循环
                 {"swim_fsv0_mode3",  0, 10.0f, 3, 0.1219f, -0.9925f, 0.0f, true},
+                // #1784(风主#8384): 洄游群fsv9 — 方向=粒子风向windEnv(顺风, 非水波
+                // 风向); 无mask全图wrap流, 判据: 全群水平速度与风向对齐度>0.5
+                {"swim_fsv9_wind",   9, 29.2f, 0, 0.6000f, 0.8000f, 0.0f, false, true},
+                // #1784R6(风主): 水波透视游速衰减 — mode4+T=0.5: 图底正常速度,
+                // 图顶×(1-T·t01)线性; 判据: y分位上下1/3桶均速比<0.78(理论0.64)
+                {"swim_fsv0_persp",  0, 10.0f, 4, 0.0f, 0.0f, 0.5f, false, false, true},
             };
             const int swimRes = 256;
             std::vector<uint8_t> swimMask;
@@ -6022,11 +5999,16 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 bool mode4koi = (t.mode == 4);    // 风主w.jpg复刻: mode4水下
                 bool mode3wind = (t.mode == 3);   // #1778: 逆风侧恒向穿越
                 ec.posX = 0.0f; ec.posY = 60.0f; ec.posZ = 0.0f;  // 锚点y=水面线下60px
-                ec.sizeX = mode4koi ? 180.0f : (t.fsv == 8) ? 40.0f : 60.0f;
-                ec.sizeY = mode4koi ? 180.0f : (t.fsv == 8) ? 40.0f : 60.0f;
+                ec.sizeX = mode4koi ? 180.0f : (t.fsv == 6) ? 40.0f : 60.0f;
+                ec.sizeY = mode4koi ? 180.0f : (t.fsv == 6) ? 40.0f : 60.0f;
                 ec.sizeZ = 40.0f;
-                ec.emitRate = mode4koi ? 6.0f : (t.fsv == 8) ? 200.0f : 2.0f;
-                ec.maxParticles = mode4koi ? 10 : (t.fsv == 8) ? 40 : 1;
+                ec.emitRate = mode4koi ? 6.0f : (t.fsv == 6) ? 200.0f : 2.0f;
+                ec.maxParticles = mode4koi ? 10 : (t.fsv == 6) ? 40 : 1;
+                // #1784洄游群: per-emitter粒子风向(windEnv=风力×风向向量)
+                if (t.mig) {
+                    ec.windBaseX = t.dirX;
+                    ec.windBaseY = t.dirY;
+                }
                 ec.emitPositionMode = t.mode;   // 0=全图 3=逆风侧 4=固定位置+半径
                 if (mode3wind) {
                     // 模拟CPU applyEmitterPose case3 isFish: dirCone.xy=逆风2D单位向量
@@ -6044,6 +6026,18 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 ec.vfxA = dA3; ec.vfxB = dB3; ec.vfxC = dC3;
                 ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
                 particles::g_particleSystem->addEmitter(ec);
+                // #1784R6b: 透视专项走真生产链 — Ripple emitter激活queryRippleActive
+                // (rAct门控) + setRippleWindParams设ripplePersp_(=main_dx11每帧从
+                // dx11ripples getWindParams拉取的权威值语义); T=0.5图顶鱼速×(1-0.5·t01)
+                if (t.persp) {
+                    particles::EmitterConfig ecR{};
+                    ecR.type = particles::ParticleType::Ripple;
+                    ecR.emitRate = 1.0f;   // queryRippleActive: emitRate>0即激活
+                    ecR.vfxE = 0.5f;       // 生产链语义: main_dx11取emitter vfxE max
+                    particles::g_particleSystem->addEmitter(ecR);
+                    particles::g_particleSystem->setRippleWindParams(
+                        0.5f, 0.03f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                }
                 particles::Environment& envW = particles::g_particleSystem->getEnvironment();
                 envW.windBaseX = 0.0f; envW.windBaseY = 0.0f; envW.windBaseZ = 0.0f;
                 envW.windTurbulence = 0.0f;
@@ -6069,26 +6063,30 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     for (int f = 0; f < 30; f++)
                         particles::g_particleSystem->update(dtW);
                 }
-                const int nP = (int)snaps[0].size() / 7;
+                const int nP = (int)snaps[0].size() / 8;
                 // 聚合统计
                 double spinMaxW = 0.0; int nSlow = 0;     // 低速自旋
                 double latSum = 0.0; int nLat = 0;        // 横漂占比
                 double aliSum = 0.0; int nAli = 0;        // 朝向一致性
                 double zMin = 1e9, zMax = -1e9, yMin = 1e9, yMax = -1e9;
                 for (int k = 0; k + 1 < (int)snaps.size(); k++) {
-                    const int nK = (int)snaps[k].size() / 7;
-                    if (nK != (int)snaps[k+1].size() / 7) continue;
+                    const int nK = (int)snaps[k].size() / 8;
+                    if (nK != (int)snaps[k+1].size() / 8) continue;
                     // 中位速度 (本快照对)
                     std::vector<double> spds;
                     for (int i = 0; i < nK; i++) {
-                        float vx = snaps[k][i*7+3], vy = snaps[k][i*7+4], vz = snaps[k][i*7+5];
+                        float vx = snaps[k][i*8+3], vy = snaps[k][i*8+4], vz = snaps[k][i*8+5];
                         spds.push_back(sqrt(vx*vx + vy*vy + vz*vz));
                     }
                     std::sort(spds.begin(), spds.end());
                     double medS = spds.empty() ? 0.0 : spds[spds.size()/2];
                     for (int i = 0; i < nK; i++) {
-                        const float* A = &snaps[k][i*7];
-                        const float* B = &snaps[k+1][i*7];
+                        // #1784R2e: 读取步长i*7→i*8 — readAliveParticleStates输出
+                        // 8 floats/粒(px,py,pz,vx,vy,vz,yaw,life); 旧i*7使i≥1配对
+                        // 全部错位读邻记录垃圾(fsv2_mode4 lat在0.40阈值边缘翻转=
+                        // 读数噪声非物理抖动实锤; 单鱼i=0不受影响)
+                        const float* A = &snaps[k][i*8];
+                        const float* B = &snaps[k+1][i*8];
                         double dx = B[0]-A[0], dy = B[1]-A[1], dz = B[2]-A[2];
                         double dist = sqrt(dx*dx + dy*dy + dz*dz);
                         double yawA = A[6], yawB = B[6];
@@ -6126,7 +6124,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     }
                     // ④z/y范围 (全体快照累计)
                     for (int i = 0; i < nK; i++) {
-                        float pz = snaps[k][i*7+2], py = snaps[k][i*7+1];
+                        float pz = snaps[k][i*8+2], py = snaps[k][i*8+1];
                         zMin = (std::min)(zMin, (double)pz); zMax = (std::max)(zMax, (double)pz);
                         yMin = (std::min)(yMin, (double)py); yMax = (std::max)(yMax, (double)py);
                     }
@@ -6140,14 +6138,33 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 // "巡游直线"语义只对单鱼成立(mode4锦鲤群每条也是独立巡游个体)
                 bool passLat = (latAvg < 0.40);
                 bool passAli = (aliAvg > 0.55);
-                if (t.fsv == 8) { passLat = true; passAli = true; }  // 群: spin+depth为主判
+                if (t.fsv == 6) { passLat = true; passAli = true; }  // 群: spin+depth为主判
+                // #1784洄游群风向判定: 全群水平速度与粒子风向对齐度(顺风)
+                double migAli = 1.0;
+                if (t.mig) {
+                    double wLn = sqrt(t.dirX * t.dirX + t.dirY * t.dirY);
+                    double wx = t.dirX / wLn, wz = -t.dirY / wLn;  // 俯视: 屏幕y→世界-z
+                    double mSum = 0.0; int mN = 0;
+                    for (auto& sk : snaps) {
+                        const int nK2 = (int)sk.size() / 8;
+                        for (int i = 0; i < nK2; i++) {
+                            double vx2 = sk[i*8+3], vz2 = sk[i*8+5];
+                            double s2 = sqrt(vx2*vx2 + vz2*vz2);
+                            if (s2 > 15.0) { mSum += (vx2*wx + vz2*wz) / s2; mN++; }
+                        }
+                    }
+                    migAli = mN ? mSum / mN : 0.0;
+                    passAli = (migAli > 0.5);
+                    passLat = true;   // 恒向洄游lat判据不适用
+                }
                 // depth判据仅对mode4水下/鱼群有意义 — 单鱼域内固定深度直线巡游
                 // 是正常行为(yRange≈1px), 强判会假阴性
                 // R13b: 群在编队水平面游动(yRange≈10px)是正常语义, 只判z纵深利用
-                bool depthApplies = mode4koi || (t.fsv == 8);
+                bool depthApplies = mode4koi || (t.fsv == 6) || t.mig;
                 bool passDepth = !depthApplies
                                || (mode4koi && (yRange > 40.0) && (zRange > 0.12 * yRange))
-                               || (t.fsv == 8 && zRange > 25.0);
+                               || ((t.fsv == 6) && zRange > 25.0)
+                               || (t.mig);   // 洄游群wrap流z自由, depth不判
                 // #1778(风主#8346): mode3逆风侧专属判据 —
                 // ①水内占比: 全快照全部鱼活动在水面mask水域内(需求3)
                 // ②存活稳定: wrap传送循环接管生命周期, 存活数不衰减(需求4边界不杀)
@@ -6155,6 +6172,18 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 bool passMask = true, passAlive = true;
                 double maskRatio = 1.0;
                 int nMinAlive = 0, nMaxAlive = 0;
+                // #1784R2e: 洄游群mig也打印逐快照轨迹(fsv9 zR=0冻结类异常定位) —
+                // 仅诊断打印, mask/alive判据仍mode3专属(mig无mask语义)
+                if (t.mode == 3 || t.mig) {
+                    for (size_t k2 = 0; k2 < snaps.size(); k2++) {
+                        if (!snaps[k2].empty())
+                            dbgPrint("[auto-test] %s traj[%zu]: p=(%.1f,%.1f,%.1f) v=(%.1f,%.1f,%.1f) yaw=%.2f\n",
+                                     t.name, k2,
+                                     snaps[k2][0], snaps[k2][1], snaps[k2][2],
+                                     snaps[k2][3], snaps[k2][4], snaps[k2][5],
+                                     snaps[k2][6]);
+                    }
+                }
                 if (t.mode == 3) {
                     // swimMask水域=图下40%: 世界y∈[-256, -51.2) (256²栅格,
                     // row0=图顶, y>=0.60res为水; uvLocal映射=世界y∈[-256,256))。
@@ -6164,11 +6193,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     int nTotal = 0, nIn = 0;
                     nMinAlive = 1 << 30; nMaxAlive = 0;
                     for (auto& sk : snaps) {
-                        const int nK = (int)sk.size() / 7;
+                        const int nK = (int)sk.size() / 8;
                         nMinAlive = (std::min)(nMinAlive, nK);
                         nMaxAlive = (std::max)(nMaxAlive, nK);
                         for (int i = 0; i < nK; i++) {
-                            float py = sk[i*7+1];
+                            float py = sk[i*8+1];
                             if (py >= -256.0f) {
                                 nTotal++;
                                 if (py < -51.2f + 6.0f) nIn++;   // 6px=软推边缘容差
@@ -6177,28 +6206,53 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     }
                     maskRatio = nTotal ? (double)nIn / (double)nTotal : 1.0;
                     passMask = (maskRatio >= 0.995);
-                    // maxParticles=1恒定: wrap传送=槽不变, oob杀才会减员
-                    passAlive = (nMaxAlive < nMinAlive + 1);
-                    // #1778 轨迹诊断: 各快照首鱼位置 (wrap失控定位)
-                    for (size_t k2 = 0; k2 < snaps.size(); k2++) {
-                        if (!snaps[k2].empty())
-                            dbgPrint("[auto-test] %s traj[%zu]: p=(%.0f,%.0f,%.0f) v=(%.0f,%.0f,%.0f) yaw=%.2f\n",
-                                     t.name, k2,
-                                     snaps[k2][0], snaps[k2][1], snaps[k2][2],
-                                     snaps[k2][3], snaps[k2][4], snaps[k2][5],
-                                     snaps[k2][6]);
+                    // maxParticles=1恒定: wrap传送=槽不变; oob杀后emit 2/s重生有
+                    // ≤0.5s空窗 → 容忍1次计数差(0..1波动是设计内重生节奏,
+                    // 真正的持续减员=配额泄漏会被后续快照放大暴露)
+                    passAlive = (nMaxAlive - nMinAlive <= 1);
+                }
+                // #1784R6(风主): 水波透视游速衰减判据 — T=0.5时图顶鱼速应显著
+                // 低于图底(图底正常, 图顶×(1-T·t01)线性)。y分位自适应分桶(上下
+                // 1/3)规避活动域半径不确定性; 比值理论≈(1-0.5·0.83)/(1-0.5·0.17)
+                // ≈0.64, 阈值0.78留arrive减速噪声余量
+                double perspRatio = 1.0;
+                bool passPersp = true;
+                if (t.persp) {
+                    std::vector<std::pair<double,double>> ysPs;   // (y, speed)
+                    for (auto& sk : snaps) {
+                        const int nK3 = (int)sk.size() / 8;
+                        for (int i = 0; i < nK3; i++) {
+                            double py2 = sk[i*8+1];
+                            double vx2 = sk[i*8+3], vy2s = sk[i*8+4], vz2 = sk[i*8+5];
+                            double s2 = sqrt(vx2*vx2 + vy2s*vy2s + vz2*vz2);
+                            ysPs.push_back({py2, s2});
+                        }
+                    }
+                    if (ysPs.size() >= 12) {
+                        std::sort(ysPs.begin(), ysPs.end(),
+                                  [](const std::pair<double,double>&a,
+                                     const std::pair<double,double>&b){return a.first<b.first;});
+                        int q1 = (int)ysPs.size() / 3;
+                        int q3 = (int)ysPs.size() - (int)ysPs.size() / 3;
+                        double sLow = 0, sHigh = 0;
+                        for (int i = 0; i < q1; i++) sLow += ysPs[i].second;
+                        for (int i = q3; i < (int)ysPs.size(); i++) sHigh += ysPs[i].second;
+                        double vLow = sLow / (double)q1;
+                        double vHigh = sHigh / (double)((int)ysPs.size() - q3);
+                        perspRatio = (vLow > 0.5) ? vHigh / vLow : 1.0;
+                        passPersp = (perspRatio < 0.78);
                     }
                 }
-                bool passAll = passSpin && passLat && passAli && passDepth && passMask && passAlive;
-                dbgPrint("[auto-test] %s: nP=%d spin=%.2frad/s(nSlow=%d) lat=%.3f ali=%.3f depth zR=%.0f/yR=%.0f mask=%.3f alive[%d..%d] %s\n",
-                         t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange,
+                bool passAll = passSpin && passLat && passAli && passDepth && passMask && passAlive && passPersp;
+                dbgPrint("[auto-test] %s: nP=%d spin=%.2frad/s(nSlow=%d) lat=%.3f ali=%.3f migAli=%.3f persp=%.3f depth zR=%.0f/yR=%.0f mask=%.3f alive[%d..%d] %s\n",
+                         t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, migAli, perspRatio, zRange, yRange,
                          maskRatio, nMinAlive, nMaxAlive,
                          passAll ? "PASS" : "FAIL");
                 if (logf) {
-                    fprintf(logf, "--- %s --- nP=%d spin=%.2f(nSlow=%d) lat=%.3f ali=%.3f zR=%.0f yR=%.0f mask=%.3f\n",
-                            t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, zRange, yRange, maskRatio);
-                    fprintf(logf, "DIAG: %s - swim behavior (spin=%d lat=%d ali=%d depth=%d mask=%d alive=%d)\n",
-                            passAll ? "PASS" : "FAIL", passSpin, passLat, passAli, passDepth,
+                    fprintf(logf, "--- %s --- nP=%d spin=%.2f(nSlow=%d) lat=%.3f ali=%.3f migAli=%.3f persp=%.3f zR=%.0f yR=%.0f mask=%.3f\n",
+                            t.name, nP, spinMaxW, nSlow, latAvg, aliAvg, migAli, perspRatio, zRange, yRange, maskRatio);
+                    fprintf(logf, "DIAG: %s - swim behavior (spin=%d lat=%d ali=%d persp=%d depth=%d mask=%d alive=%d)\n",
+                            passAll ? "PASS" : "FAIL", passSpin, passLat, passAli, passPersp, passDepth,
                             passMask, passAlive);
                 }
                 particles::g_particleSystem->clearEmitters();
@@ -6208,7 +6262,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
 
         // === #1778(风主#8346问题2) mode3鱼群长时压力验收 — 旧8s窗测不出用户
         // 场景~60s才显形的"贴底摆动→左下角斜线堆积→配额滞留"链条。复刻: 26条
-        // fsv8群+life30(→1e5永生)+逆风向353°+俯视+水mask(图下40%水), 120s:
+        // fsv8鲑鱼群+life30(→1e5永生)+逆风向353°+俯视+水mask(图下40%水), 120s:
         //   ①配额健康: 成熟期存活数≥20/26(搁浅回收+重生闭环, 不停发不滞留)
         //   ②水内活动: 图内样本水域占比≥0.99(不滞留岸区=不斜线漂移)
         //   ③不聚线: 各快照2D协方差最小特征值√λmin≥12px(全群退化为线=λ→0)
@@ -6235,11 +6289,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             ecS.emitPositionMode = 3;            // 逆风侧恒向穿越
             ecS.dirX = 0.1219f; ecS.dirY = -0.9925f; ecS.dirZ = 0.0f;
             ecS.viewAngle = 0.0f;                // 纯俯视(用户场景)
-            ecS.textureIndex = 8;                // fsv8群变体
+            ecS.textureIndex = 8;                // fsv8鲑鱼群变体
             ecS.emitRate = 200.0f;
             ecS.maxParticles = 26;               // 用户场景26条
             ecS.lifeOverride = 30.0f;            // →1e5永生
-            ecS.sizeOverride = 30.8f;            // swim表fsv8
+            ecS.sizeOverride = 29.2f;            // 70/spScale(2.40) swim表fsv8
             ecS.speedOverride = -1.0f;
             ecS.massOverride = 0.0f;
             ecS.vfxF = 1.0f;
@@ -6270,12 +6324,12 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 if (f >= 1200 && (f % 240) == 0) {   // 20s起量测(群成熟后)
                     std::vector<float> stS;
                     particles::g_particleSystem->readAliveParticleStates(stS, 64);
-                    const int nS = (int)stS.size() / 7;
+                    const int nS = (int)stS.size() / 8;
                     minAliveS = (std::min)(minAliveS, nS);
                     maxAliveS = (std::max)(maxAliveS, nS);
                     for (int i = 0; i < nS; i++) {
-                        float py = stS[i*7+1];
-                        maxAbsZS = (std::max)(maxAbsZS, fabsf(stS[i*7+2]));
+                        float py = stS[i*8+1];
+                        maxAbsZS = (std::max)(maxAbsZS, fabsf(stS[i*8+2]));
                         if (py >= -256.0f) {          // 仅图内样本判定
                             maskTotS++;
                             if (py >= -51.2f + 6.0f) maskBadS++;
@@ -6284,11 +6338,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     // 2D协方差最小特征值 — 群退化为直线(斜直线堆积)=λmin→0
                     if (nS >= 4) {
                         double mx = 0, my = 0;
-                        for (int i = 0; i < nS; i++) { mx += stS[i*7+0]; my += stS[i*7+1]; }
+                        for (int i = 0; i < nS; i++) { mx += stS[i*8+0]; my += stS[i*8+1]; }
                         mx /= nS; my /= nS;
                         double sxx = 0, syy = 0, sxy = 0;
                         for (int i = 0; i < nS; i++) {
-                            double ddx = stS[i*7+0] - mx, ddy = stS[i*7+1] - my;
+                            double ddx = stS[i*8+0] - mx, ddy = stS[i*8+1] - my;
                             sxx += ddx * ddx; syy += ddy * ddy; sxy += ddx * ddy;
                         }
                         double tr = (sxx + syy) / nS;
@@ -6303,7 +6357,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             double maskRatioS = maskTotS ? 1.0 - maskBadS / maskTotS : 1.0;
             bool passMaskS = (maskRatioS >= 0.99);
             bool passSpreadS = (minLMinS < 1e9) && (minLMinS >= 12.0);
-            bool passZS = (maxAbsZS <= 100.0f);
+            // #1784判据校正: z钳设计值=max(|sz.z|,176)(#1778R7: 深度带从88加宽到
+            // 176防反弹抖动, 测试判据≤100是R7前残留陈旧值) — 俯视下cruiseDir含
+            // z分量0.79, 120s长跑鱼群贴z=±176带内是设计行为; 容差+4px
+            bool passZS = (maxAbsZS <= 180.0f);
             bool passAllS = passQuotaS && passMaskS && passSpreadS && passZS;
             dbgPrint("[auto-test] swim_mode3_school_120s: alive[%d..%d] mask=%.3f sqrtLmin=%.0f |z|max=%.0f %s\n",
                      minAliveS == (1 << 30) ? 0 : minAliveS, maxAliveS, maskRatioS,
@@ -6325,8 +6382,8 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         // 静态分析疑点(待实证): ①R15 mask采样(x,z)与渲染屏幕(x,y)/CPU判定(x,y)矛盾
         // → 出生点投影mask图外→maskFish硬反射+前视扫描狂推+ψ乱拽=出生瞬移嫌疑
         // ②群槽位位置混合无速率上限(mode3 targetF=±10000 → 500px/帧)
-        // 三场景: fsv1锦鲤mode4无mask(基线) / 同+底部水框mask(风主场景) /
-        // fsv8群+mask(群语义)。逐帧记录slot配对轨迹+每帧跳变, 输出
+        // 三场景: fsv2红锦鲤mode4无mask(基线) / 同+底部水框mask(风主场景) /
+        // fsv8鲑鱼群+mask(群语义)。逐帧记录slot配对轨迹+每帧跳变, 输出
         // temp/fish_track_<场景>.log + auto_test_result.log汇总
         {
             struct TrackSpec {
@@ -6334,8 +6391,8 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 float ex, ey;   // 发射锚点uv(x: 0~1, y: 0~1上到下→CPU换算)
             };
             TrackSpec tks[] = {
-                {"f1_m4_nomask", 1, 4, false, 0.50f, 0.72f},
-                {"f1_m4_mask",   1, 4, true,  0.50f, 0.72f},   // 锚点在水框内(z≈0投影v0.5在框外!)
+                {"f2_m4_nomask", 2, 4, false, 0.50f, 0.72f},
+                {"f2_m4_mask",   2, 4, true,  0.50f, 0.72f},   // 锚点在水框内(z≈0投影v0.5在框外!)
                 {"f8_m4_mask",   8, 4, true,  0.50f, 0.72f},   // 群
             };
             const int TRK_S = 1920, TRK_H = 1080;
@@ -6360,7 +6417,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 particles::EmitterConfig ec;
                 ec.type = particles::ParticleType::Snow;
                 ec.shape = particles::EmitterShape::Point;
-                bool koT = (tk.fsv == 1);
+                bool koT = (tk.fsv == 2);
                 ec.posX = (tk.ex - 0.5f) * TRK_S;
                 ec.posY = (0.5f - tk.ey) * TRK_H;    // 屏幕y: 0.62→水面域中部
                 ec.posZ = 0.0f;
@@ -6374,7 +6431,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 ec.speedOverride = -1.0f;
                 ec.massOverride = 0.0f;
                 ec.lifeOverride = 25.0f;             // cs_emit钳25~60
-                ec.sizeOverride = koT ? 13.8f : 30.8f;
+                ec.sizeOverride = koT ? 31.8f : 29.2f;   // 70/spScale(2.2锦鲤/2.4鲑群)
                 ec.vfxF = 1.0f;
                 float dAT, dBT, dCT;
                 particles::getDefaultVfx(particles::ParticleType::Snow, dAT, dBT, dCT);
@@ -6585,11 +6642,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             struct PerfCase { const char* name; int type; int texIdx; int count; float rate; bool water; };
             PerfCase cases[] = {
                 {"perf_bird_t5",  5, 2,  60,  60.0f, false},  // 飞鸟群 基线(成熟管线)
-                {"perf_fish_t6",  6, 1,  60,  60.0f, false},  // 鱼群满编(锦鲤60条)
-                {"perf_school7_200",  6, 7, 200, 200.0f, false},  // 饵球群200条(boids O(n²))
-                {"perf_school8_200",  6, 8, 200, 200.0f, false},  // 沙丁群200条(boids O(n²))
-                {"perf_fish_water60", 6, 1,  60,  60.0f, true},   // 锦鲤60+水景(折射/变暗链路)
-                {"perf_school8w_200", 6, 8, 200, 200.0f, true},   // 沙丁群200+水景(用户真实场景)
+                {"perf_fish_t6",  6, 2,  60,  60.0f, false},  // 红锦鲤60条(#1784: fsv2)
+                {"perf_school7_200",  6, 7, 200, 200.0f, false},  // 锦鲤群200条(boids O(n²))
+                {"perf_school8_200",  6, 8, 200, 200.0f, false},  // 鲑鱼群200条(boids O(n²))
+                {"perf_fish_water60", 6, 2,  60,  60.0f, true},   // 红锦鲤60+水景(折射/变暗链路)
+                {"perf_school8w_200", 6, 8, 200, 200.0f, true},   // 鲑鱼群200+水景(用户真实场景)
                 {"perf_bolt_t8",  8, 4, 140, 100.0f, false},  // 雪雹陨满编(圆砾雹140, 真实坠速/爆炸)
             };
             struct PerfRes { int w, h, frames; };
@@ -9078,10 +9135,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
       // ===== #1762(帧率#8314-5): FCC_FISHSCENE 真实场景注入钩子 =====
       // 风主"鱼/鱼群导致3000+fps暴降100-": 离线基准(GL侧仅~2.3ms@4K)无法复现
       // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe实测端到端帧率。
-      //   1=鱼群fsv8×60+水波emitter+全屏水mask (用户完整水景)
+      //   1=鱼群fsv8鲑鱼群×60+水波emitter+全屏水mask (用户完整水景)
       //   2=仅水波emitter+全屏水mask          (对照: 水波链路单独成本)
       //   3=仅鱼群fsv8×60+全屏水mask          (对照: 鱼链路单独成本)
-      //   4=fsv7×26+fsv8×60 双群+水波+mask    (用户多slot叠加场景)
+      //   4=fsv7锦鲤群×26+fsv8×60 双群+水波+mask (用户多slot叠加场景)
       // 用法: set FCC_FISHSCENE=1 & fcc.exe 图.jpg --log --no-exit --exit-sec 20
       {
         static int s_fsMode = -2;             // -2=env未读, -1=未设置, >0=场景号

@@ -854,12 +854,19 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ = ic.normalMapEnabled;
     normalStrength_ = 0.3f;
   } else {
-    bool isAnisoType =
-        (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
-    anisoMode_ = isAnisoType ? 1 : 0;
-    anisoR_ = 0.529f;
-    anisoG_ = 0.808f;
-    anisoB_ = 0.922f;
+    // #1784(风主): 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)强度0.4
+    bool isAnisoType = (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
+    bool isFishAniso = (fpt == ParticleType::Snow);
+    anisoMode_ = (isAnisoType || isFishAniso) ? 1 : 0;
+    if (isFishAniso) {
+      anisoR_ = 0.55f;
+      anisoG_ = 0.75f;
+      anisoB_ = 0.90f;
+    } else {
+      anisoR_ = 0.529f;
+      anisoG_ = 0.808f;
+      anisoB_ = 0.922f;
+    }
     anisoStrength_ = 0.4f;
     // 法线贴图默认: 有纹理细节的类型=开; 其他=关
     normalMapEnabled_ =
@@ -1956,7 +1963,7 @@ void ParticleUI::renderUI() {
       vfxA_ = getFishSwimHz(fsvU);
       paramEmitRate_ = getFishEmitRate(fsvU);
       vfxE_ = 0.55f;   // 水波透视(上小下大)默认强度
-      // #8346(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤=+0.36
+      // #1784(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤(红金/群)=+0.3
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
@@ -2052,7 +2059,7 @@ void ParticleUI::renderUI() {
         baseLabel = _(u8"随机");
         break;
       }
-      case ParticleType::Snow: { // #1699 鱼群: 七种鱼+三种鱼群 (原雪花槽位)
+      case ParticleType::Snow: { // #1784 鱼群: 5单鱼+5鱼群 (原雪花槽位, 全程序化)
         for (int i = 0; i < 10; i++)
           variantNames[i] = _(g_fishNames[i].cn);
         variantCount = 10;
@@ -2213,7 +2220,7 @@ void ParticleUI::renderUI() {
           vfxA_ = getFishSwimHz(fsvU2);
           paramEmitRate_ = getFishEmitRate(fsvU2);
           vfxE_ = 0.55f;
-          // #8346(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤=+0.36
+          // #1784(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤(红金/群)=+0.3
           vfxC_ = getFishMouseAttract(fsvU2);
           mouseAttract_ = vfxC_;
         }
@@ -5348,7 +5355,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         g_particleSystem->setViewAngle(0.0f);
       }
     } else if (type == 6) {
-      float fishVA = (texIdx == 4) ? (0.5f - pitchDeg / 180.0f) : 0.5f;
+      // #1784: 删鳐鱼(fsv4)俯仰盘面特判 — 单chunk基础mesh统一侧视0.5特写
+      float fishVA = 0.5f;
       // #1699R9e: auto-test视角注入 (0.16俯视版特写/形态审查用; -999=不覆盖)
       if (testViewAngle_ > -900.0f) fishVA = testViewAngle_;
       closeupViewAngle = fishVA;
@@ -5372,9 +5380,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleSystem->killAllParticles();
 
     // 创建单粒子发射器 (中心位置, 零初速, 漂浮)
-    // #1699R3c: 鱼群编队特写(type6, fsv7-9) → 40成员发射器(与school数值测试同规格),
-    // 群游语义只有满编才可验证 — 单粒子特写看不出编队
-    bool isSchoolTest = (type == 6 && texIdx >= 7);
+    // #1699R3c: 鱼群编队特写(type6, fsv5-9) → 40成员发射器(与school数值测试同规格),
+    // 群游语义只有满编才可验证 — 单粒子特写看不出编队 (#1784: 群槽=5-9)
+    bool isSchoolTest = (type == 6 && texIdx >= 5);
     EmitterConfig ec;
     ec.type = (ParticleType)type;
     ec.shape = EmitterShape::Point;
@@ -5389,30 +5397,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // #1699R9n28: dirY/dirZ显式置零 — 构造默认值非零致iyv=atan(-1,-z0)≠-90°,
     // 渲染图实锤盘长轴45°斜立(v99飞镖形真因; RAY-DBG实证closeupVA传值正确)
     if (type == 6) { ec.dirX = 1.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f; }
-    // #1699R6 鱼特写构图回中: 鱼mesh沿体长轴不对称(y∈[0,+len], 原点=尾柄, 头侧质量大),
-    // yaw=-90°后头朝屏幕+x → 鱼体偏右出画(vision: 海豚/鲨头贴边被裁)。
-    // mesh原点=尾柄(尾摆摆心)不可平移mesh → 用发射器posX左移几何中心回中。
-    // ⚠ 量纲必须与VS同源: mesh单位→px = size × sizeMul × screenScale,
-    //   sizeMul=1.75/fullLen(FS同表 fullLen=len×(1+max(upLen,loLen)×tailLen)),
-    //   screenScale=uScreenSize.y/1080(特写=本FBO的h/1080)。旧公式缺sizeMul倍 →
-    //   海豚回中量少2.2倍, 头仍被裁。
-    // school(fsv7-9)是40成员boids群(中心即emitter) — 不套用单鱼回中
-    if (type == 6 && texIdx >= 0 && texIdx < 7) {
-        static const float fishLenT[10]  = {0.34f,0.55f,0.80f,0.90f,0.40f,0.62f,0.94f,0.30f,0.36f,0.52f}; // #R9n45: fsv4 0.44→0.40与kFish2[4].len同步(旧表错位bug)
-        static const float fishTailEx[10]= {0.44f,0.38f,0.36f,0.333f,2.60f,0.27f,0.24f,0.44f,0.42f,0.27f}; // max(up,lo)×tailLen; R9n99m17: fsv3 0.386→0.333鲨尾回调, fsv4 1.30→2.60鞭尾加长(同步VS fullLenF)
-        float fullLen = fishLenT[texIdx] * (1.0f + fishTailEx[texIdx]);
-        float sizeMulF = 1.75f / fullLen;                       // 与VS sizeMul同源(单鱼无0.62群缩)
-        float scrScale = (float)h / 1080.0f;
-        float tailExt = fishTailEx[texIdx] * fishLenT[texIdx];  // 尾鳍y向延伸(mesh单位)
-        float zC = -0.5f * (fishLenT[texIdx] - tailExt);        // 可见整体几何中心, 负=头侧(鞭尾鳐>0=尾侧)
-        ec.posX = zC * size * sizeMulF * scrScale;              // 屏幕系平移回中(px, 与VS同量纲)
-    }
+    // #1784: 单chunk基础mesh已z居中(gen_fish_header.py提取时居中[-0.216,0.216])
+    // — 旧fishLenT回中偏移块整体删除(ec.posX=0即几何中心)
     ec.speedOverride = 0.0f;
     // #1699R9n28: 鱼特写静态锁定(viewParams.w=1→CS鱼块vel锁定/朝向保持出生-90°)
     // — 巡游推进力把鱼加速游出中心(RAY-DBG+dbg vel=(-165,53,8)实锤), 评审构图污染
-    // R9n100m3: fsv7-9鱼群用showcase(w=2) — w=1冻结pos积分实锤40成员全部堆叠
+    // R9n100m3: fsv5-9鱼群用showcase(w=2) — w=1冻结pos积分实锤40成员全部堆叠
     // 出生点=特写只见1条鱼; w=2: 冻结漫游锚点+禁用横穿wrap, 槽位弹簧正常收敛
-    if (type == 6) ec.closeupStatic = (texIdx >= 7) ? 2.0f : 1.0f;
+    if (type == 6) ec.closeupStatic = (texIdx >= 5) ? 2.0f : 1.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
     // #1699R7: mesh陨石(hv4-9)特写单颗化 — 默认60/s在60帧warmup出生60颗
@@ -5549,9 +5541,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // flake上飘/冰雹落地弹出 — 不缩框则特写全部飘走(coverage≈0假阴性)
     if (type == 5 || type == 6 || type == 8) {
       bool boltMeshFam = (type == 8 && texIdx >= 4);
-      // #1699R3c: 鱼群编队特写(fsv7-9) 40成员 meanR≈75px+成员体长 → 框±250;
-      // 单鱼(fsv0-6)vfxF=0停在原点 ±40 即可
-      bool fishSchool = (type == 6 && texIdx >= 7);
+      // #1699R3c: 鱼群编队特写(fsv5-9) 40成员 meanR≈75px+成员体长 → 框±250;
+      // 单鱼(fsv0-4)vfxF=0停在原点 ±40 即可
+      bool fishSchool = (type == 6 && texIdx >= 5);
       // #1699R6: 单鱼bounds ±40→±260 — 构图回中posX偏移达-118px(whale),
       // 出界±40会导致粒子出生即被CS清除(fsv1-6 coverage=0假阴性);
       // vfxF=0钳速 → 大bounds无游走风险, 仅防极端

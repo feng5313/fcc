@@ -153,6 +153,12 @@ uniform vec2  uWorldScreen;
 // oob判框/rc3探针/cs_emit出生域)统一走maskLocal19()单公式, C++按scope把
 // 矩形换算成鱼域坐标一次到位。
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
+// #1784R6b(风主): 水波透视T(0~1, 全局) — 生产权威链: Ripple emitter vfxE →
+// main_dx11 rp.perspective → dx11ripples → getWindParams → setRippleWindParams
+// → ripplePersp_(与mesh VS鱼折射/透视渲染uRippleB.x同源); CPU随
+// bindWaterMaskUniforms每帧上传(rAct门控: 水波未激活=0)。消费: 鱼块
+// mode3/fsv9/mode4游速图顶×(1-T)。
+uniform float uFishPerspT;
 // #1778R19: 鱼域pos → mask局部坐标(矩形心原点, 已旋转) — 唯一坐标出口。
 // ⚠ y必须取反: 鱼域y上, mask纹理v=0=图顶(y向下) — 旧代码 fy=H/2−pos.y 的
 // 取反语义必须保留(d.y=rect.y−pos.y), 漏取反=v镜像=鱼全出生在镜像水域
@@ -1749,26 +1755,26 @@ void main(){
         float maxSpdF, seekFF, turnMaxF, legPerF, altF, zUseF, bankGF, flockF;
         // #1768R2: legPer缩短~35%(航段频更新=y/z带目标常换, 参照鸟短航段)+
         //          zUse↑(深度穿越幅度增大)
-        if(fsv==0){            // 小杂鱼: 快而碎, 频繁小转向
+        // #1784(风主)重构物种表: 5单鱼(小鱼/大鱼/红金锦鲤/鲑鱼)+5鱼群
+        // (小鱼群/大鱼群/锦鲤群/鲑鱼群/洄游群 — 洄游群flock0走mode3恒向行为)
+        if(fsv==0){            // 小鱼: 快而碎, 频繁小转向
             maxSpdF=90.0+activityF*25.0; seekFF=450.0; turnMaxF=0.55; legPerF=2.2+fract(seed*0.371)*1.4; altF=0.0;  zUseF=0.55; bankGF=1.0; flockF=0.0;
-        } else if(fsv==1){     // 锦鲤: 悠缓漫游, 偶发上浮
+        } else if(fsv==1){     // 大鱼: 稳重巡航, 大回环慢转
+            maxSpdF=60.0+activityF*18.0; seekFF=380.0; turnMaxF=0.42; legPerF=4.0+fract(seed*0.371)*4.0;  altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
+        } else if(fsv==2 || fsv==3){ // 红锦鲤/金锦鲤: 悠缓漫游, 偶发上浮
             maxSpdF=38.0+activityF*10.0; seekFF=300.0; turnMaxF=0.40; legPerF=5.0+fract(seed*0.371)*4.0;  altF=-0.2; zUseF=0.45; bankGF=0.9; flockF=0.0;
-        } else if(fsv==2){     // 鲑鱼: 巡航+周期冲刺
+        } else if(fsv==4){     // 鲑鱼: 巡航+周期冲刺
             maxSpdF=70.0+activityF*20.0; seekFF=420.0; turnMaxF=0.50; legPerF=3.0+fract(seed*0.371)*2.5;  altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
-        } else if(fsv==3){     // 鲨鱼: 椭圆大回环巡逻(无航路点)
-            maxSpdF=64.0+activityF*15.0; seekFF=380.0; turnMaxF=0.30; legPerF=8.0+fract(seed*0.371)*5.0;  altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
-        } else if(fsv==4){     // 鳐鱼: 贴低缓滑
-            maxSpdF=42.0+activityF*10.0; seekFF=320.0; turnMaxF=0.30; legPerF=5.0+fract(seed*0.371)*3.0;  altF=-0.5; zUseF=0.45; bankGF=0.7; flockF=0.0;
-        } else if(fsv==5){     // 海豚: 跃水弧线巡游
-            maxSpdF=88.0+activityF*22.0; seekFF=500.0; turnMaxF=0.65; legPerF=3.5+fract(seed*0.371)*2.0;  altF=0.3;  zUseF=0.50; bankGF=1.1; flockF=0.0;
-        } else if(fsv==6){     // 鲸鱼: 巨躯长直线
-            maxSpdF=30.0+activityF*8.0;  seekFF=260.0; turnMaxF=0.20; legPerF=10.0+fract(seed*0.371)*8.0; altF=0.0;  zUseF=0.40; bankGF=0.8; flockF=0.0;
-        } else if(fsv==7){     // 小鱼群: 密集饵球急转
+        } else if(fsv==5){     // 小鱼群: 密集饵球急转
             maxSpdF=120.0+activityF*30.0; seekFF=550.0; turnMaxF=0.70; legPerF=2.0+fract(seed*0.371)*1.5; altF=0.0;  zUseF=0.50; bankGF=1.2; flockF=1.0;
-        } else if(fsv==8){     // 大鱼群: 松散纺锤洄游
+        } else if(fsv==6){     // 大鱼群: 松散纺锤洄游
             maxSpdF=95.0+activityF*20.0; seekFF=450.0; turnMaxF=0.60; legPerF=2.5+fract(seed*0.371)*1.5; altF=0.0;  zUseF=0.45; bankGF=1.1; flockF=1.0;
-        } else {               // 海豚群: 侧展编队+跃水行进波
-            maxSpdF=110.0+activityF*25.0; seekFF=500.0; turnMaxF=0.65; legPerF=3.0+fract(seed*0.371)*1.5; altF=0.2;  zUseF=0.55; bankGF=1.1; flockF=1.0;
+        } else if(fsv==7){     // 锦鲤群: 缓游聚团, 悠然巡游
+            maxSpdF=45.0+activityF*12.0; seekFF=320.0; turnMaxF=0.40; legPerF=4.5+fract(seed*0.371)*3.0; altF=-0.1; zUseF=0.45; bankGF=0.9; flockF=1.0;
+        } else if(fsv==8){     // 鲑鱼群: 纺锤编队巡航冲刺
+            maxSpdF=88.0+activityF*22.0; seekFF=430.0; turnMaxF=0.55; legPerF=2.8+fract(seed*0.371)*2.0; altF=0.0;  zUseF=0.50; bankGF=1.1; flockF=1.0;
+        } else {               // 9洄游群: 鲑鱼洄游 — 单向恒向(方向=粒子风向, mode3行为强制)
+            maxSpdF=75.0+activityF*20.0; seekFF=420.0; turnMaxF=0.50; legPerF=3.0+fract(seed*0.371)*2.5; altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
         }
 
         // 游速倍率 vfxF: per-emitter (emitParams.w), 无归属回退 uTypeBuoyancy[4].w
@@ -1789,6 +1795,30 @@ void main(){
         // 巡航按图片/FBO尺度 (1080 为 1): ImageArea缩小时不相对图面游太快
         float pxS = max(screenScale, 0.05);
         maxSpdF *= flyMulF * pxS;
+
+        // #1784R6(风主): 水波透视游速衰减 — mode3逆风侧/fsv9洄游/mode4固定位置:
+        // 图片底部正常速度, 图片顶部×(1-T)线性过渡(T=水波slot「透视效果」vfxE,
+        // 鱼无独立透视滑条复用水波)。maxSpdF是全部速度统一源(mode3锚速/前速/
+        // seek/钳制/vminF(L2475从maxSpdF派生)全消费它) → 一处乘全链生效。
+        if(emitModeF == 3 || emitModeF == 4 || fsv == 9){
+            if(uFishPerspT > 0.001){
+                // 域=活动区y范围: mask激活用mask矩形(hw>0.5双保险防默认值0.5误判),
+                // 否则emitter盒(posShape.y±sizeDir.y*0.5), 越界兜底全速
+                float vTop, vBot;
+                if(uWaterMaskActive > 0.5 && uFishMaskRect.z > 0.5){
+                    vTop = uFishMaskRect.y + uFishMaskRect.w;   // 鱼域y上(L155)
+                    vBot = uFishMaskRect.y - uFishMaskRect.w;
+                } else {
+                    int emIdPt = int(p.extra.y);
+                    if(emIdPt >= 0 && emIdPt < uEmitterWindCount){
+                        vTop = emitters[emIdPt].posShape.y + emitters[emIdPt].sizeDir.y*0.5;
+                        vBot = emitters[emIdPt].posShape.y - emitters[emIdPt].sizeDir.y*0.5;
+                    } else { vTop = 1.0; vBot = 0.0; }
+                }
+                float t01 = clamp((pos.y - vBot) / max(vTop - vBot, 1.0), 0.0, 1.0);
+                maxSpdF *= 1.0 - uFishPerspT * t01;
+            }
+        }
 
         // === 特写静态 (auto-test特写API专用, 生产恒0) ===
         // w∈(0.5,1.5]=单鱼静态锁定(速度冻结+头朝屏幕右侧影); w>1.5=群showcase
@@ -1857,14 +1887,16 @@ void main(){
                             || waterMaskAt(ps2 + vec2( sz2.x*0.7, 0.0)) > 0.5
                             || waterMaskAt(ps2 + vec2(-sz2.x*0.7, 0.0)) > 0.5
                             || waterMaskAt(ps2 + vec2(0.0, -sz2.y*0.7)) > 0.5;
-                } else if(emitModeF == 3){
-                    // 逆风侧: 沿行进向穿水面矩形中心线的9点采样 —
+                } else if(emitModeF == 3 || fsv == 9){
+                    // 逆风侧/洄游群: 沿行进向穿水面矩形中心线的9点采样 —
                     // #1778R7(风主#8358"风170°穿mask/出生mask外"根治): 旧3点
                     // (图中心/0.55/1.0×半对角)采样域=uCollision(RT 1024)半对角
                     // 且点稀疏 → 斜风/陡岸线图(水面线在中下)三点全落岸/图外
                     // → inWaterF恒false=整个水域机制(转向/钳制/软推/重生)失效!
                     // 新: 矩形中心±行进向×矩形半对角, 9点均匀, 任一水内即启用。
-                    vec2 dwC2 = emitters[emIdWm].dirCone.xy;
+                    // #1784: fsv9洄游群行进向=粒子风向windEnv(顺风), mode3=逆风dirCone
+                    vec2 dwC2 = (fsv == 9) ? emitters[emIdWm].windEnv.xy
+                              : emitters[emIdWm].dirCone.xy;
                     if(dot(dwC2, dwC2) > 0.01) dwC2 = normalize(dwC2);
                     else dwC2 = vec2(crossDirXF, 0.0);
                     // #1778R19: 矩形鱼域坐标单源(uFishMaskRect) — 旧世界域
@@ -1893,7 +1925,9 @@ void main(){
         // 洄游语义=分布式种群: 每鱼独立恒向巡游(mode3单鱼target=pos+cruise
         // ×10000), 出生全水域均匀采样(cs_emit R12b), 种群沿各自洄游线铺满
         // 水面mask, 触岸切向滑行(R15)。
-        bool isSchool = (flockF > 0.5) && !(emitModeF == 3 && !schoolShow);
+        // #1784: fsv9洄游群恒走单鱼分布式洄游(flock0+mode3恒向行为) — 群锚+
+        // 槽位会把种群捆成小团, 与洄游"铺满水域各自洄游线"语义冲突
+        bool isSchool = (flockF > 0.5) && fsv != 9 && !(emitModeF == 3 && !schoolShow);
         int memberN = 0;
         float memberFF = 0.0;
         float spacing = 26.0 * pxS;
@@ -1903,27 +1937,15 @@ void main(){
             // === 单鱼 #1749: 前向航路点走廊 (根治原地转向) ===
             // 目标恒在当前航向±turnMax扇区前方 → 永不到点悬停/原地掉头;
             // 航段周期到达即换新目标, 路径=平滑曲弧
-            if(fsv==3){
-                // 鲨鱼: 大椭圆回环巡逻 — 绕慢漂中心恒速回环(老鹰热气流螺旋同构),
-                // 中心含z漂 → 纵深穿越的大回环 (#1768R2: z漂0.021→0.06Hz周期
-                // 48s→17s+幅度0.60, 深度变化可见)
-                float eOrbF = time*(0.10+fract(seed*0.061)*0.05)
-                            * ((fract(seed*0.77)>0.5)?1.0:-1.0) + seed*0.13;
-                vec3 eccF = boundsCnF + vec3(sin(time*0.035+seed)*boundsExtF.x*0.30,
-                                             boundsExtF.y*altF*0.8,
-                                             sin(time*0.06+seed*0.7)*boundsExtF.z*0.60);
-                float rEF = boundsExtF.x*(0.30+0.18*fract(seed*0.313));
-                targetF = eccF + vec3(cos(eOrbF)*rEF, 0.0, sin(eOrbF)*rEF*0.85);
-                targetF = clamp(targetF, boundsCnF - boundsExtF*0.92,
-                                           boundsCnF + boundsExtF*0.92);
-            } else {
+            // (#1784: 全单鱼统一航路点 — 旧鲨鱼椭圆回环分支随物种删除)
+            {
                 // 经典航路点分解 — 水平航向转向(含y分量) + 垂直带爬升角限幅引导 +
                 // 深度带回归 (#1768R2风主"只会左右来回游动"根治: 旧丢hRotF.y=
                 // 转向纯x化 + 一次性z偏移收敛后0速 + y带收敛后0速 → x平板来回;
                 // 鱼水中垂直机动自由(鸟0.5权重, 鱼全权重1.0), 统一slopeMax限幅)
-                float slopeMaxF = (fsv==5) ? 0.60 : (fsv==2) ? 0.55
-                                : (fsv==6) ? 0.20 : (fsv==4) ? 0.28
-                                : (fsv==1) ? 0.35 : 0.50;  // 物种俯仰极限(水动力好)
+                // #1784物种表: 锦鲤(2/3)俯仰缓0.35 / 大鱼(1)0.30 / 其余0.50
+                float slopeMaxF = (fsv==2 || fsv==3) ? 0.35
+                                : (fsv==1) ? 0.30 : 0.50;  // 物种俯仰极限(水动力好)
                 vec2 vXYF = vel.xy;
                 float hLenF = length(vXYF);
                 vec2 hDirF = (hLenF > 12.0*pxS) ? vXYF / hLenF
@@ -1964,18 +1986,19 @@ void main(){
             }
             // 物种轨迹节律修饰 (#1768R2: 全物种y/z正弦节律, 参照鸟燕子/麻雀持续
             // 驱动 — 旧仅2物种且低频=y收敛后0速平板; 目标级偏移由seek平滑=无抖动)
+            // #1784物种表: 小鱼dart / 红金锦鲤慢游起伏 / 鲑鱼周期冲刺
             if(fsv==0){
-                // 小杂鱼: 轻快dart微扰 + y高频弹跳 + z快穿越
+                // 小鱼: 轻快dart微扰 + y高频弹跳 + z快穿越
                 targetF.xy += vec2(sin(time*2.2+seed*11.0), cos(time*1.9+seed*17.0)) * 5.0*pxS;
                 targetF.y += sin(time*1.8 + seed*13.0) * boundsExtF.y * 0.10;
                 targetF.z += sin(time*0.30 + seed*7.0) * boundsExtF.z * 0.22;
-            } else if(fsv==1){
-                // 锦鲤: 慢游起伏+偶发上浮换气 (分钟级低频) + z潜浮 (三维巡游)
+            } else if(fsv==2 || fsv==3){
+                // 红锦鲤/金锦鲤: 慢游起伏+偶发上浮换气 (分钟级低频) + z潜浮 (三维巡游)
                 targetF.y += sin(time*0.12 + seed*47.0) * boundsExtF.y * 0.15;
                 targetF.y += smoothstep(0.55, 0.90, sin(time*0.045 + seed*53.7))
                            * boundsExtF.y * 0.25;
                 targetF.z += sin(time*0.15 + seed*29.0) * boundsExtF.z * 0.25;
-            } else if(fsv==2){
+            } else if(fsv==4){
                 // 鲑鱼: 周期冲刺目标外推 + y俯冲摆 + z穿越
                 if(fract(time*0.167 + seed*0.07) < 0.14){
                     vec3 toCF = normalize(targetF - pos + vec3(1e-3));
@@ -1983,19 +2006,6 @@ void main(){
                 }
                 targetF.y += sin(time*0.5 + seed*19.0) * boundsExtF.y * 0.13;
                 targetF.z += sin(time*0.30 + seed*23.0) * boundsExtF.z * 0.25;
-            } else if(fsv==4){
-                // 鳐鱼: 平缓滑翔沉浮 (y缓摆+纵深正弦)
-                targetF.y += sin(time*0.30 + seed*31.0) * boundsExtF.y * 0.08;
-                targetF.z += sin(time*0.5 + seed*0.29) * boundsExtF.z * 0.30;
-            } else if(fsv==5){
-                // 海豚: 跃水弧线 — 周期大振幅垂直摆 (弧顶出水语义) + z斜切
-                targetF.y += sin(time*(0.55+fract(seed*0.09)*0.18) + seed*6.28)
-                           * boundsExtF.y * 0.30;
-                targetF.z += sin(time*0.40 + seed*37.0) * boundsExtF.z * 0.25;
-            } else if(fsv==6){
-                // 鲸鱼: 巨躯缓起伏 + 深缓潜
-                targetF.y += sin(time*0.08 + seed*41.0) * boundsExtF.y * 0.20;
-                targetF.z += sin(time*0.06 + seed*43.0) * boundsExtF.z * 0.30;
             }
         } else {
             // === 群 #1749R2同构: 恒速行进锚点 + 锚速解析导数 + 编队槽位 ===
@@ -2036,9 +2046,10 @@ void main(){
             memberFF = fract(sin(seed * 0.7193) * 43758.5453);
             memberN = int(memberFF * 31.0);
             // 体型系数 (鱼mesh全长 = size×spScale×1.75, 编队间距按体型)
+            // #1784新表: 群槽=成员物种dup(5小鱼/6大鱼/7锦鲤/8鲑鱼/9洄游鲑)
             float spScaleF;
             {
-                float spSF[10] = float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
+                float spSF[10] = float[10](1.00,2.60,2.20,2.20,2.40,1.00,2.60,2.20,2.40,2.40);
                 spScaleF = spSF[fsv];
             }
             spacing = max(26.0 * pxS, size * 0.5) * packMulF;
@@ -2055,7 +2066,10 @@ void main(){
                     Particle q = particles[k];
                     if(q.velLife.w <= 0.0) continue;
                     if(uint(q.typeColor.x) != 6u) continue;
-                    if(abs(q.typeColor.y - p.typeColor.y) > 0.5) continue;  // 同种fsv
+                    // #1784: typeColor.y=渲染texIdx(62-66, cs_emit映射)而非shapeParam
+                    // — 锦鲤群成员红(64)/金(65)随机混合必须互不分离: 判定放宽为
+                    // 渲染物种域62-66内(|diff|<5.5)+同发射器(群归属由发射器区分)
+                    if(abs(q.typeColor.y - p.typeColor.y) > 5.5) continue;  // 同群渲染域
                     if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
                     vec3 dqF = q.posSize.xyz - pos;
                     float d2F = dot(dqF, dqF);
@@ -2069,13 +2083,15 @@ void main(){
                 accel += sepF * 300.0;
             }
 
-            // === 编队槽位 (鱼群特有形态: 饵球/纺锤/侧展; 飞鸟槽位+锚点架构) ===
+            // === 编队槽位 (鱼群特有形态: 饵球/纺锤; 飞鸟槽位+锚点架构) ===
             // 行进向=锚速方向(编队长轴恒与群行进一致, 真洄游语义)
+            // #1784: 小鱼群(5)=饵球; 大鱼群/锦鲤群/鲑鱼群(6/7/8)=松散纺锤;
+            //        洄游群(9)flock0永不入isSchool — 旧海豚侧展分支删除
             vec2 fwdF2 = anchorVelF.xy;
             float fwdLenF = length(fwdF2);
             fwdF2 = (fwdLenF > 0.5) ? fwdF2 / fwdLenF : vec2(1.0, 0.0);
             vec2 latF2 = vec2(-fwdF2.y, fwdF2.x);
-            if(fsv==7){
+            if(fsv==5){
                 // 饵球: 轨道面慢翻转的球状散布 (槽位半径语义; #1768R2 z 0.35→0.50)
                 float rN7 = sqrt(fract(sin(seed*0.017)*43758.5453));
                 float orb7 = time*(1.05+fract(flockSeed*0.11)*0.3)*(0.55+1.1*rN7)
@@ -2086,9 +2102,9 @@ void main(){
                                           sin(orb7)*rb7*cos(inc7)*0.55,
                                           sin(orb7)*rb7*sin(inc7)*0.50)
                         + vec3(sin(time*1.1+memberN*2.7), cos(time*0.9+memberN*2.1), 0.0)*9.0*pxS;
-            } else if(fsv==8){
-                // 洄游群: 松散纺锤站 (行进向长/横向宽/纵深浅, 哈希+慢漂移;
-                // #1768R2 dep 0.9/30→1.3/45 纵深加厚)
+            } else {
+                // 大鱼群/锦鲤群/鲑鱼群(6/7/8): 松散纺锤站 (行进向长/横向宽/纵深浅,
+                // 哈希+慢漂移; #1768R2 dep 0.9/30→1.3/45 纵深加厚)
                 float u8 = fract(flockSeed*0.719 + time*0.021);
                 float v8 = fract(flockSeed*1.317 + time*0.017)*2.0-1.0;
                 float w8 = fract(flockSeed*0.941 + time*0.013)*2.0-1.0;
@@ -2103,21 +2119,6 @@ void main(){
                               cos(time*0.7+flockSeed*9.0),
                               sin(time*0.6+flockSeed*12.0))*10.0*pxS;
                 targetF = anchorF + slot8;
-            } else {
-                // 海豚群: 宽浅侧展平行站 + 跃水行进波
-                float u9 = fract(flockSeed*0.719 + time*0.015);
-                float v9 = fract(flockSeed*1.317 + time*0.012)*2.0-1.0;
-                float w9 = fract(flockSeed*0.941 + time*0.010)*2.0-1.0;
-                float r9 = min(max((80.0+memberFF*100.0)*pxS,
-                                   (size*0.9+memberFF*size*0.8)*spScaleF)*packMulF,
-                               max(boundsExtF.y * 0.84, 60.0*pxS));
-                targetF = anchorF
-                        + vec3(fwdF2.x, fwdF2.y, 0.0) * ((u9*2.0-1.0) * r9 * 0.55)
-                        + vec3(latF2.x, latF2.y, 0.0) * (v9 * r9 * 0.30)
-                        + vec3(0.0, 0.0, w9 * r9 * 0.85);
-                float arc9 = (memberFF-0.5)*2.0;
-                float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arc9*1.9 + memberFF*0.31;
-                targetF.y += sin(jp9) * min(boundsExtF.y*0.34, 140.0*pxS);
             }
         }
 
@@ -2161,19 +2162,33 @@ void main(){
         // === mode3 逆风侧: 恒向穿越 (#1776风主#8343改向: 逆着水波风向穿过
         // 水面mask, 旧: 水平横穿图片) — dirCone.xy=CPU写入的逆风2D单位向量,
         // 目标/群锚速/出屏wrap全沿此方向。
+        // #1784(风主#8384): fsv9洄游群强制本块行为(任意emitter mode) — 鲑鱼洄游
+        // 单向游动; 方向=粒子风向windEnv.xy(顺风!与mode3的逆风dirCone相反,
+        // 非水波风向), wind小回退dirCone.xy再回退(1,0)。
         // #1778(风主#8346"鱼横着向下平移"根治): 行进向2D按视角拆分世界Y/Z —
         // 俯视展示下世界Y运动无法被鱼头表达(头屏幕指向=(−cosp·sinyaw,cosp·cosyaw))
         // → 纯vy行进=头保持水平而身体垂直滑=侧身平移。cruiseDir3=屏幕纵向
         // V=dirW3.y 分解为 vy=V·viewCos(平视全额, 保底0.35V维持屏幕移动可见)
         // + vz=−V·sinθ(俯视转纵深: yaw→π头朝屏幕纵向, 头≡移动方向)。
         // 平视(viewCos=1,sinθ=0)退化为旧纯2D行为, 零变化。
-        if(emitModeF==3 && !schoolShow){
+        if((emitModeF==3 || fsv==9) && !schoolShow){
             vec2 dirW3 = vec2(crossDirXF, 0.0);
             {
                 int emIdW3 = int(p.extra.y);
                 if(emIdW3 >= 0 && emIdW3 < uEmitterWindCount){
-                    vec2 dwC3 = emitters[emIdW3].dirCone.xy;
-                    if(dot(dwC3, dwC3) > 0.01) dirW3 = normalize(dwC3);
+                    vec2 dwW9 = (fsv==9) ? emitters[emIdW3].windEnv.xy   // 顺风=粒子风向
+                              : emitters[emIdW3].dirCone.xy;              // 逆风侧=逆风向
+                    if(dot(dwW9, dwW9) > 0.01){
+                        dirW3 = normalize(dwW9);
+                    } else if(fsv==9){
+                        // 洄游群风向缺失(本slot风力=0)回退: dirCone原样直接使用 —
+                        // mode3时=逆风向(鲑鱼逆流洄游观感), 非mode3=发射器方向控制
+                        // (默认mode4+dirX=1=向右); 不取反: 非mode3取反=背离用户方向
+                        vec2 dc9 = emitters[emIdW3].dirCone.xy;
+                        if(dot(dc9, dc9) > 0.01) dirW3 = normalize(dc9);
+                        // 再缺失保持初值crossDirXF(水平)
+                    }
+                    // 非fsv9且dirCone缺失: 保持初值crossDirXF(旧语义)
                 }
             }
             float vy3F = dirW3.y * viewCosF;
@@ -2219,8 +2234,8 @@ void main(){
             //         透明消散(无反弹无掉头无瞬移; 消亡鱼积分拦截见下游)
             // 图边14px带=水面延续放行(waterAt3), 整体出图销毁(oob块)。
             // 删除: wrap位置传送(瞬移源, 见下)/R8v轴向修正/多层离岸补丁。
-            float spScaleP3[10] = float[10](1.00,5.08,6.47,11.95,9.81,
-                                            11.37,35.00,1.14,2.27,11.37);
+            float spScaleP3[10] = float[10](1.00,2.60,2.20,2.20,2.40,
+                                            1.00,2.60,2.20,2.40,2.40);
             float fishLenPx3 = size * spScaleP3[fsv] * 1.75 * pxS;
             if(inWaterF && life > 0.66){
                 // #1778R20(风主#8383"底部横着游/斜边体垂直平移/回头向下游"
@@ -2659,8 +2674,11 @@ void main(){
         // 相位频率×速度比kinC(慢游慢摆/冲刺快摆); beatE=kinC×(1+转弯响应) —
         // VS摆幅包络: 静止近收鳍, 巡航全幅, 急转/冲刺大幅摆尾
         {
-            float swimHzF = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
-                          : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
+            // #1784物种表: 小鱼3.0/大鱼1.8/锦鲤1.4/鲑鱼2.0/群5-9对应成员
+            float swimHzF = (fsv==0) ? 3.0 : (fsv==1) ? 1.8
+                          : (fsv==2||fsv==3) ? 1.4 : (fsv==4) ? 2.0
+                          : (fsv==5) ? 3.2 : (fsv==6) ? 2.2 : (fsv==7) ? 1.5
+                          : (fsv==8) ? 2.2 : 2.0;
             {
                 int emIdPh = int(p.extra.y);
                 if(emIdPh >= 0 && emIdPh < uEmitterWindCount)
@@ -2673,8 +2691,9 @@ void main(){
             // ≈0.08=肉眼不摆尾。尾摆频率∝全速度(生物正确), 改全速度量:
             // 平视垂直行进/俯视纵深行进全速计入, 摆尾恒正常。
             float spdHsF = length(vel);
-            float vCrF = (fsv==0)?90.0:(fsv==1)?38.0:(fsv==2)?70.0:(fsv==3)?64.0:(fsv==4)?42.0
-                       : (fsv==5)?88.0:(fsv==6)?30.0:(fsv==7)?120.0:(fsv==8)?95.0:110.0;
+            // #1784物种巡航速度: 与maxSpd基线同源 {90,60,38,38,70,120,95,55,88,75}
+            float vCrF = (fsv==0)?90.0:(fsv==1)?60.0:(fsv==2)?38.0:(fsv==3)?38.0:(fsv==4)?70.0
+                       : (fsv==5)?120.0:(fsv==6)?95.0:(fsv==7)?55.0:(fsv==8)?88.0:75.0;
             float kinCF = clamp(pow(clamp(spdHsF / max(vCrF * pxS, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
             p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * kinCF
                             * mix(0.85, 1.15, fract(seed*0.031)) * dt, 6.2831853);
@@ -3930,18 +3949,19 @@ void main(){
         int emModeOobI = 0;
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
             emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
-        if(type==6u && emModeOobI==3 && uWaterMaskActive > 0.5){
+        int fsvOob6 = (type==6u) ? clamp(int(shapeParam + 0.5), 0, 9) : 0;
+        if(type==6u && uWaterMaskActive > 0.5 && (emModeOobI==3 || fsvOob6==9)){
             // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, 与maskRectIn
             // 同源maskLocal19) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时
             // 成立(R13的"世界域修复"实为center==W/2时±W/2相消的意外成立),
             // 缩放即错位(图心偏移+RT封顶/量化)。
+            // #1784: fsv9洄游群与mode3同走mask矩形判框(洄游穿越mask水域)
             vec2 rH19;
             vec2 l19 = maskLocal19(pos.xy, rH19);
-            float spS6[10] = float[10](1.00,5.08,6.47,11.95,9.81,11.37,
-                                       35.00,1.14,2.27,11.37);
-            int fsv6 = clamp(int(shapeParam + 0.5), 0, 9);
+            float spS6[10] = float[10](1.00,2.60,2.20,2.20,2.40,1.00,
+                                       2.60,2.20,2.40,2.40);
             float pxS6 = max(screenScale, 0.05);
-            float rF6 = size * spS6[fsv6] * 1.75 * pxS6 * 0.5; // 渲染半长
+            float rF6 = size * spS6[fsvOob6] * 1.75 * pxS6 * 0.5; // 渲染半长
             // #1778R18居中式判框保留: 整鱼出图(中心超出半宽+渲染半长);
             // R19后鱼域恒为矩形心原点 → 两分支统一为居中式(旧uvLocal左上
             // 原点形式随旧fx6换算一并废除)

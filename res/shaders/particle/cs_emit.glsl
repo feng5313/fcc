@@ -531,6 +531,8 @@ void main(){
         //        无水时重投全败→不出生)
         // mode3: 出生盒在图外(水面mask=0, 盒内rejection必败) → 出生域改为
         //        图内水域随机采样≤8次 (水mask激活图内必有水域)
+        // #1784: 洄游群(variant9)与mode3同门 — 单向洄游的鱼必须出生在图内
+        //        水域(图外出生=顺流穿越整图前半无水区=岸上行军观感)
         // #1778R11(风主#8379钦定"鱼就不应该在水面mask外出生"): mode2/mode3
         // 重投全败→**不出生**(归还配额return, 下帧重试) — 旧mode3 fallback
         // 图内随机点仍可能落在岸上=出生在mask外漏洞; 弹出的freeList槽由
@@ -553,7 +555,7 @@ void main(){
                 }
             }
         }
-        else if(emModeS == 3){
+        else if(emModeS == 3 || variant == 9u){
             if(uWaterMaskActive > 0.5){
                 // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面
                 // 线框矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时(4K屏
@@ -723,6 +725,15 @@ void main(){
     if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
     p.rotation=vec4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
+    // #1784鱼群重构: 鱼群槽位(variant5-9)出生时映射渲染物种texIdx=62-66 —
+    // shapeParam保留群槽位(cs_physics群行为/mode3洄游), 渲染mesh/皮肤=成员物种:
+    // 小鱼群→小鱼(62) / 大鱼群→大鱼(63) / 锦鲤群→红金锦鲤随机混合(64/65)
+    // / 鲑鱼群·洄游群→鲑鱼(66); atlas槽67-71=dup皮肤(旧存档兼容)
+    if(pt==6u && variant >= 5u){
+        float rSp = (variant==5u) ? 0.0 : (variant==6u) ? 1.0
+                  : (variant==7u) ? ((rnd() < 0.5) ? 2.0 : 3.0) : 4.0;
+        texIdx = typeBase + rSp;
+    }
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
     // 烟花随机色: 禁止白色主粒子 — 仅彩色 (S=0.99 L=0.5)
     if(pt==13u && e.typeParams.z < 0.0){

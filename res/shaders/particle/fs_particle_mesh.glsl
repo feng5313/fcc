@@ -2807,8 +2807,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      } else if(utag<0.5){                // 尾: uB=弦向(尾柄0.87→尾端0.995), vB=轮廓站
          float ufracK=clamp(ufrac/0.98,0.0,1.0);       // 轮廓0顶叶→1底叶
          uB=mix(0.87,0.995,vy);
-         vB=(fsv==5||fsv==6||fsv==9) ? mix(0.30,0.60,ufracK)    // 水平月牙尾=体侧中带延伸
-                                      : ((fsv==4) ? 0.45 : 0.85*ufracK);  // 鞭尾中线/竖尾背0→腹0.85
+          vB=(fsv==5||fsv==6||fsv==9) ? mix(0.30,0.60,ufracK)    // 水平月牙尾=体侧中带延伸(旧存档兼容)
+                                       : 0.85*ufracK;  // 竖尾背0→腹0.85(#1784: fsv4鲑鱼=标准竖尾采样)
      } else if(utag<1.5){                // 背鳍+二背: 背侧带(皮色=背部连续)
          uB=ufrac; vB=0.06+0.10*vy;
      } else if(utag<2.5){                // 胸鳍: 体侧中带
@@ -2907,6 +2907,51 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 解剖站归一: 背鳍≈0.07-0.19=背色, 胸鳍≈0.65-0.86=腹色, 尾上叶0/下叶0.85,
     // 身体/鳍/尾同一back/belly公式(旧鳍走法线ny分支=割裂感根因)
     float vb=vB*1.17647;                 // vB/0.85
+    float koiBlobMask = 0.0;             // #1784R2f: 绯盘掩码(环境光保底提升豁免用)
+    // #1784R5(风主钦定): 红锦鲤(fsv2)绯盘=**预生成atlas噪音纹理塑形** —
+    // TEX_PERLIN(147,128²fBm灰度)双偏移采样做域扭曲(有机不规则斑形) +
+    // TEX_WORLEY_FLOW(158,128² 8×8 tileable Voronoi: r=F1/g=细胞壁强度)
+    // 细胞壁阈值侵蚀=真锦鲤绯盘块状缘; 斑位/大小/相位=vSeed hash出生完全随机;
+    // 3斑分层布点(u三层0.20/0.49/0.78±0.05)防全合并保白底, 正红(0.78,0.05,0.025)
+    if(fsv==2 && vAtlasColor != 0){
+        uint hBase = uint(vSeed * 1048576.0);
+        float bestK = 0.0;
+        vec4 faPe = uAtlasUVs[147];
+        vec4 faWo = uAtlasUVs[158];
+        // mirror tile(Perlin 147非tileable): fract×2-1镜像循环槽内无缝;
+        // Worley(158)本身tileable → 直接fract无缝循环(槽padding 2px防跨缝)
+        vec2 tpP = abs(fract(vec2(uB*1.7, vb*1.1) + vSeed*7.3)*2.0 - 1.0);
+        vec2 tpQ = abs(fract(vec2(uB*1.7, vb*1.1) + vSeed*7.3 + 0.37)*2.0 - 1.0);
+        vec2 tpW = fract(vec2(uB*0.8, vb*0.5) + vSeed*4.7);
+        vec2 warp = vec2(texture(uTextureAtlas, mix(faPe.xy, faPe.zw, tpP)).r,
+                         texture(uTextureAtlas, mix(faPe.xy, faPe.zw, tpQ)).r) - 0.5;
+        float worF1 = texture(uTextureAtlas, mix(faWo.xy, faWo.zw, tpW)).r;
+        for(int k2 = 0; k2 < 3; k2++){
+            uint hu = (hBase + uint(k2) * 2654435761u) * 2246822519u;
+            hu ^= hu >> 13;
+            float r1 = float((hu >> 8) & 0xFFu) / 255.0;
+            float r2 = float((hu >> 16) & 0xFFu) / 255.0;
+            float r3 = float((hu >> 24) & 0xFFu) / 255.0;
+            float pcu = 0.20 + 0.29 * float(k2) + 0.10 * (r1 - 0.5);
+            float pcv = 0.10 + 0.35 * r2;
+            float pr  = 0.13 + 0.06 * r3;
+            // Perlin域扭曲坐标warp(每鱼独立vSeed相位=斑形各异)
+            float dxK = uB - pcu + warp.x * 0.22;
+            float dyK = (vb - pcv + warp.y * 0.22) * 0.60;
+            // Worley F1细胞核场交集切割: F1>0.55(细胞外缘/壁区)处dK抬升 —
+            // 椭圆斑∩细胞核区=大块壁缘斑(细胞≈15%体长, kohaku块级; 旧g壁高频
+            // 全幅侵蚀=条码状实锤废弃)
+            float dK = sqrt(dxK*dxK + dyK*dyK) / pr;
+            dK += max(0.0, worF1 - 0.55) * 1.6;
+            // 实心核重映射: 62%半径内全红+外侧线性衰减=清晰缘大块绯
+            float dKc = (dK > 0.62) ? (dK - 0.62) * 2.6 : 0.0;
+            bestK = max(bestK, clamp(1.0 - dKc, 0.0, 1.0));
+        }
+        float blobK = pow(bestK, 1.15);   // 缘锐化配合实心核
+        koiBlobMask = blobK;
+        // #1784R4(风主"正红不是深红"): (0.78,0.05,0.025)正红; R2f环境光豁免防洗白
+        body = mix(body, vec3(0.78, 0.05, 0.025), blobK);
+    }
     if(vAtlasColor == 0){
         body = vColor.rgb * 0.85;
         float backF  = 1.0 - smoothstep(0.02, 0.55, vb);
@@ -2934,12 +2979,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float uwDark=clamp(vWindDrv,0.0,1.0);
     vec3 uwTint = mix(vec3(1.0), vec3(0.22,0.34,0.46), uwDark);
     body *= uwTint;
-    // PBR光照: 物种rough/spec表(R9n100m3l: 湿皮肤光泽写实化 — 旧spec0.02-0.035
-    // 哑光平板感根因[特写审计实锤]; 真鱼=湿亮反光: 银鱼高反/鲸豚湿亮/鲨微光/鳐哑光)
+    // PBR光照: 物种统一湿皮肤(rough0.30/spec0.18 — #1784重构全鱼类同量级湿亮)
     if(vAtlasColor != 0){
-     float fishRough = (fsv==3)?0.55f:((fsv==4)?0.45f:((fsv==5||fsv==6||fsv==9)?0.42f:0.32f));
-     float fishSpec  = (fsv==4)?0.08f:((fsv==5||fsv==6||fsv==9)?0.12f:0.18f);   // R9n100m3m: 鲸豚0.22/0.30→0.12/0.42(GGX全域高光洗白成白木板根因, lp35顶光实测)
-     if(fsv!=4 && vb < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vb);
+     float fishRough = 0.30f;
+     float fishSpec  = 0.18f;
+     if(vb < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vb);
      body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
     } else {
      body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
@@ -2951,12 +2995,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float lumF = dot(body, vec3(0.333));
     // R9n100m22: 阴影区提升0.30/1.1→0.38/1.4(下方flank阴影带融黑背景=胸鳍
     // 脱离感根因之一; 深色底tc提升过弱, 阴影带被吞进背景)
-    body += tc.rgb * uwTint * max(0.0f, 0.38f - lumF) * 1.4f * lightGate;
+    // #1784R2f(绯盘洗粉根因): 提升项按tc.rgb(白底物种=纯白)平推阴影区 —
+    // 深绯盘PBR后lum0.12<0.38被+0.35白光洗成粉(实测179,120,125)实锤;
+    // 绯盘掩码豁免85%提升(保阴影带轮廓提升语义, 斑块保深绯饱和度)
+    body += tc.rgb * uwTint * max(0.0f, 0.38f - lumF) * 1.4f * lightGate
+          * (1.0f - 0.85f * koiBlobMask);
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
     // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
-    body += uwTint * vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30)) * lightGate;
-    body += uwTint * vec3(0.10,0.13,0.17) * fres * ((fsv==5||fsv==6||fsv==9)?0.30:0.35) * lightGate;   // R9n100m3l: 鲸豚0.55→0.30(薄鳍边缘光过亮=苍白帆根因之一)
+    body += uwTint * vec3(0.16,0.20,0.26) * fres * 0.30 * lightGate;
+    body += uwTint * vec3(0.10,0.13,0.17) * fres * 0.35 * lightGate;
     // #1778R6: 水下加色+焦散(暗化已前移albedo, 此处只做加色/焦散聚光)
     if(uwDark>0.001){
      body+=vec3(0.02,0.05,0.07)*uwDark;

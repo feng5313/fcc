@@ -4,7 +4,6 @@
 #include "particle_textures.h"
 #include "noise_engine.h"
 #include "insect_config.h"
-#include "fish_fbx.h"
 #include "log.h"
 #include "platform_time.h" // platformGetTime (#1599 worker计时)
 
@@ -65,11 +64,13 @@ const VariantName g_petalNames[12] = {
     {u8"菊花","Chrysanthemum"}, {u8"风信子","Hyacinth"}, {u8"月见草","EveningPrimrose"},
     {u8"茶花","Camellia"}, {u8"梅花","PlumBlossom"}, {u8"腊梅","Wintersweet"}
 };
-// #1699任务二2: 原雪花槽位=鱼群 — 七种鱼(独特游动特征)+三种鱼群(不同群游效果)
+// #1784(风主): 鱼群重构 — 5单鱼+5鱼群, 全程序化生成(头文件mesh+程序化皮肤),
+// 缩放/拉长/加宽模型实现物种体型差异, 不再依赖res/models的FBX素材
 const VariantName g_fishNames[10] = {
-    {u8"小杂鱼","Minnow"}, {u8"锦鲤","Koi"}, {u8"鲑鱼","Salmon"},
-    {u8"鲨鱼","Shark"}, {u8"鳐鱼","Ray"}, {u8"海豚","Dolphin"}, {u8"鲸鱼","Whale"},
-    {u8"小鱼群","SmallSchool"}, {u8"大鱼群","BigSchool"}, {u8"海豚群","DolphinPod"}
+    {u8"小鱼","SmallFish"}, {u8"大鱼","BigFish"}, {u8"红锦鲤","RedKoi"},
+    {u8"金锦鲤","GoldKoi"}, {u8"鲑鱼","Salmon"}, {u8"小鱼群","SmallSchool"},
+    {u8"大鱼群","BigSchool"}, {u8"锦鲤群","KoiSchool"}, {u8"鲑鱼群","SalmonSchool"},
+    {u8"洄游群","Migration"}
 };
 const VariantName g_steamNames[10] = {
     {u8"水蒸气01","Steam01"}, {u8"水蒸气02","Steam02"},
@@ -273,8 +274,8 @@ float getBirdEmitRate(int variantIndex) {
 }
 
 // ============================================================================
-// 鱼群 per-variant 默认参数 (#1699任务二2, v2物种表)
-// 七种鱼(0-6)各有独特游动特征; 三种鱼群(7-9): 小鱼群/大鱼群/海豚群
+// 鱼群 per-variant 默认参数 (#1784重构, v3物种表)
+// 5单鱼(0-4)+5鱼群(5-9); 鱼群成员由cs_emit映射渲染物种, 数量按群规模
 // ============================================================================
 float getFishSizeBase(int variantIndex) {
     // #1699R7(风主#8157): 大小参数默认统一=10 — 物种现实体型差异不再走sizeBase
@@ -286,52 +287,52 @@ float getFishSizeBase(int variantIndex) {
 
 int getFishParticleCount(int variantIndex) {
     static const int k[10] = {
-        10,  // 0 小杂鱼
-        4,   // 1 锦鲤
-        5,   // 2 鲑鱼
-        3,   // 3 鲨鱼
-        3,   // 4 鳐鱼
-        4,   // 5 海豚
-        2,   // 6 鲸鱼
-        26,  // 7 小鱼群
-        60,  // 8 大鱼群
-        14   // 9 海豚群
+        10,  // 0 小鱼
+        4,   // 1 大鱼
+        6,   // 2 红锦鲤
+        6,   // 3 金锦鲤
+        5,   // 4 鲑鱼
+        26,  // 5 小鱼群
+        60,  // 6 大鱼群
+        20,  // 7 锦鲤群
+        18,  // 8 鲑鱼群
+        40   // 9 洄游群
     };
     if (variantIndex < 0 || variantIndex > 9) return 12;
     return k[variantIndex];
 }
 
 float getFishSwimHz(int variantIndex) {
-    // 尾摆频率基线 (独特特征在CS/VS按fsv分化: 鳐=翼拍/鲸=慢滚)
+    // 尾摆频率基线: 小鱼灵巧快摆, 大鱼/锦鲤悠缓, 鲑鱼巡航有力
     static const float k[10] = {
-        3.0f,  // 0 小杂鱼 灵巧快摆
-        1.4f,  // 1 锦鲤 悠缓
-        2.0f,  // 2 鲑鱼 巡航
-        1.2f,  // 3 鲨鱼 沉稳
-        1.1f,  // 4 鳐鱼 翼拍(语义转翼频)
-        1.9f,  // 5 海豚
-        0.55f, // 6 鲸鱼 巨躯缓摆
-        3.2f,  // 7 小鱼群
-        2.2f,  // 8 大鱼群
-        2.4f   // 9 海豚群
+        3.0f,  // 0 小鱼 灵巧快摆
+        1.8f,  // 1 大鱼
+        1.4f,  // 2 红锦鲤 悠缓
+        1.4f,  // 3 金锦鲤 悠缓
+        2.0f,  // 4 鲑鱼 巡航
+        3.2f,  // 5 小鱼群
+        2.2f,  // 6 大鱼群
+        1.5f,  // 7 锦鲤群
+        2.2f,  // 8 鲑鱼群
+        2.0f   // 9 洄游群
     };
     if (variantIndex < 0 || variantIndex > 9) return 2.0f;
     return k[variantIndex];
 }
 
 float getFishMouseAttract(int variantIndex) {
-    // #8346(风主): 鱼/鱼群鼠标吸引默认=-0.2(轻排斥); 锦鲤例外=+0.36(观赏鱼
-    // 亲人, 绕鼠标游聚) — 与getDefaultVfx(Snow).c=-0.2基线配套, 变体切换/
-    // 恢复默认时按物种表覆盖 (滑条仍可自由调 -1..1)
-    if (variantIndex == 1) return 0.36f;   // 锦鲤
+    // #1784(风主): 锦鲤=观赏鱼亲人, 绕鼠标游聚+0.3; 其余鱼/鱼群默认-0.2(轻排斥)
+    // — 与getDefaultVfx(Snow).c=-0.2基线配套, 变体切换/恢复默认时按物种表覆盖
+    // (滑条仍可自由调 -1..1)
+    if (variantIndex == 2 || variantIndex == 3 || variantIndex == 7) return 0.30f;
     return -0.20f;
 }
 
 float getFishEmitRate(int variantIndex) {
-    // 单鱼低频自然出现; 鱼群高发射率快速成群
+    // 单鱼低频自然出现; 鱼群高发射率快速成群; 洄游群单方向中等密度
     static const float k[10] = {
-        6.0f, 8.0f, 5.0f, 2.0f, 2.0f, 3.0f, 1.0f,
-        30.0f, 60.0f, 16.0f
+        6.0f, 3.0f, 4.0f, 4.0f, 5.0f,
+        30.0f, 60.0f, 20.0f, 18.0f, 10.0f
     };
     if (variantIndex < 0 || variantIndex > 9) return 4.0f;
     return k[variantIndex];
@@ -667,22 +668,10 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         out = ptex::generateBirdWingVariant(slot - TEX_FLY_BASE, baseSeed);
         return;
     }
-    // === 雪花槽位→鱼群皮肤 (#1699任务二2): 10种鱼 ===
-    // #1776: 真实FBX素材鱼的调色板烘焙皮肤(fishfbx转换res/models素材, 共享调色板
-    //        Color.png机制逐顶点取色烘焙进atlas — 维持FS身体带采样/PBR/折射全效果);
-    //        素材缺失逐fsv回退程序化generateFishSkinVariant
+    // === 雪花槽位→鱼群皮肤 (#1784重构): 10种鱼全程序化生成 ===
+    // 5真实物种皮肤 + 5鱼群dup槽(兼容旧存档textureIndex 5-9, cs_emit映射渲染texIdx)
     if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) {
-        int v = slot - TEX_SNOW_BASE;
-        char exePathFish[MAX_PATH] = {0};
-        if (GetModuleFileNameA(nullptr, exePathFish, MAX_PATH) > 0) {
-            char* slashFish = strrchr(exePathFish, '\\');
-            if (slashFish) *slashFish = '\0';
-        } else strcpy_s(exePathFish, ".");
-        if (fishfbx::ensureLoaded(exePathFish) && fishfbx::hasSkin(v)) {
-            out = fishfbx::getSkin(v);
-            return;
-        }
-        out = ptex::generateFishSkinVariant(v, baseSeed);
+        out = ptex::generateFishSkinVariant(slot - TEX_SNOW_BASE, baseSeed);
         return;
     }
     // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
@@ -1018,20 +1007,8 @@ void ParticleTextureManager::generateAll() {
     // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
     for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
-    // === 雪花槽位→鱼群皮肤 (#1699任务二2) ===
-    // #1776: fishfbx调色板烘焙皮肤优先, 缺失回退程序化 (同generateSlotPixels)
-    {
-        char exePathFish[MAX_PATH] = {0};
-        if (GetModuleFileNameA(nullptr, exePathFish, MAX_PATH) > 0) {
-            char* slashFish = strrchr(exePathFish, '\\');
-            if (slashFish) *slashFish = '\0';
-        } else strcpy_s(exePathFish, ".");
-        bool fbxOk = fishfbx::ensureLoaded(exePathFish);
-        for(int i=0;i<10;i++) {
-            if (fbxOk && fishfbx::hasSkin(i)) textures[TEX_SNOW_BASE+i] = fishfbx::getSkin(i);
-            else                              textures[TEX_SNOW_BASE+i] = ptex::generateFishSkinVariant(i,baseSeed);
-        }
-    }
+    // === 雪花槽位→鱼群皮肤 (#1784重构): 全程序化生成 ===
+    for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
     // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);

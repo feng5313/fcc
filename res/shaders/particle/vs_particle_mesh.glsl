@@ -211,8 +211,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
  float texIdxF_early = particleData[base+17];   // 提前: 变体表寻址需要
  int fvidx = (ti==16) ? clamp(int(texIdxF_early)-148,0,9)
            : (ti==5)  ? clamp(int(texIdxF_early)-52,0,9)
-           : (ti==8)  ? clamp(int(texIdxF_early)-82,0,9)
-           : (ti==6)  ? clamp(int(texIdxF_early)-62,0,9) : 0;
+           : (ti==8)  ? clamp(int(texIdxF_early)-82,0,9) : 0;
+ // #1784: 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
+ //        非均匀缩放, fvidx恒0(集群5-9由cs_emit映射渲染texIdx 62-66)
  bool varTab = (meshInfo[ti].z <= 0) && (ti==16 || ti==5 || ti==8 || ti==6);
  if(varTab){
      int v0 = meshVarOff[ti*12+fvidx];
@@ -573,25 +574,27 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==6u){
-        // === #1699R3 鱼群: 尾摆游动 + 身体波动 (变体=texIdxF-62; 真鱼形mesh) ===
+        // === #1784 鱼群重构: 尾摆游动 + 身体波动 (变体=渲染物种texIdxF-62; 单chunk基础mesh) ===
         // UV分区: [0,1)尾鳍(上0-0.5/下0.5-1) [1,2)背鳍 [2,3)胸鳍 [3,4)腹鳍+二背+臀
         //         [4,5)身体(u内含沿体长t)
         // 渲染系: 头=-Z方向前进, X=左右侧扁, Y=背腹 → 游动波沿-Z传播
-        // 鲸豚类(fsv5/6/9=海豚/鲸/海豚群): 水平尾鳍+纵向(垂直面)波动 — 基因学正确;
-        // 鱼类(其余): 竖尾+侧向(水平面)波动
+        // #1784: 全物种共享单chunk基础mesh(fish_mesh_data.h, 原小鱼群素材提取),
+        //        物种体型差异=程序化皮肤+kFishScale非均匀缩放(缩放/拉长/加宽/压扁)
         int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(L372数组下标必须整型)
-        bool cetF = (fsv==5 || fsv==6 || fsv==9); // 鲸豚类: 垂直波动+尾鳍俯仰
-        // #1699R9n8: 鳐(fsv4)盘面法线钳向+Y — 盘体低多边形环边界棱线=梳齿条纹。
-        // #R9n15: 1.0完全钳死。#R9n16: z分量+0.02微正恒定 — 盘面垂直视线z≈0,
-        // FS faceforward的z符号判定在对角线两侧三角形±抖动=翻转交替条纹(实锤),
-        // 恒正z使faceforward恒不翻转
-        // #R9n45: 此处旧钳制已删(R9n24"移到翼拍后"时残留的死代码 — 翼拍扰动
-        // 基于钳制值计算+sway=0时污染mnorTrue真实法线快照), 权威钳制在动画块末尾
-        // --- 物种体型morph (#1699R3: 真鱼形mesh自带形态, 此处归一不再叠加) ---
-        mpos *= vec3(1.0, 1.0, 1.0);
+        // --- 物种体型morph: kFishScale=(sx,sy,sz) per渲染物种 ---
+        // 0小鱼(1,1,0.72)压扁缩小 / 1大鱼(1.05,1,1.65)放大 / 2,3锦鲤(1.45,1.15,1.42)放大加宽
+        // / 4鲑鱼(0.92,1.05,1.85)放大拉长; 5-9=对应鱼群槽位(dup, 旧存档兼容)
+        vec3 kFishScale[10]=vec3[10](
+            vec3(1.00,1.00,0.72), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
+            vec3(1.45,1.15,1.42), vec3(0.92,1.05,1.85),
+            vec3(1.00,1.00,0.72), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
+            vec3(0.92,1.05,1.85), vec3(0.92,1.05,1.85));
+        vec3 fs3 = kFishScale[fsv];
+        mpos *= fs3;
+        mnor = normalize(vec3(mnor.x/fs3.x, mnor.y/fs3.y, mnor.z/fs3.z));
         float phaseF = fract(seed * 0.013) * 6.2832;
-        float swimHz = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
-                     : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
+        float swimHzTab[10]=float[10](3.0,1.8,1.4,1.4,2.0, 3.2,2.2,1.5,2.2,2.0);
+        float swimHz = swimHzTab[fsv];
         {
             // 锁定变体: 面板 vfxA=尾摆频率Hz override (与昆虫/鸟同门控 extraParams.z>0.5)
             int emIdFs = int(particleData[base+21]);
@@ -629,25 +632,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
         //  身体行波尾端ωt+φ-2.33, 见下方wagW)
         if(!glideFish){
-            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益) ---
-            // #1776: wingDenTab[fsv]=FBX素材转换实测翼增益分母(fishfbx输出,
-            //        fsv4蝠鲼=0.3649翼尖增益≈1.33; 其余缺省0.25不消费)
-            float wingDenTab[10]=float[10](0.25,0.25,0.25,0.25,0.3649,0.25,0.25,0.25,0.25,0.25);
-            if(fsv==4){
-                float wingK = clamp(abs(mpos.x)/wingDenTab[fsv], 0.0, 1.4);
-                mpos.y += sin(swimPhase*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
-                // #1699R9n24: mnor扰动补乘sway(旧无sway=sway0静止时法线仍整体倾斜)
-                mnor = normalize(vec3(mnor.x, mnor.y + cos(swimPhase*0.9+phaseF)*0.4*sway*wingK*wingK, mnor.z));
-            }
-            // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 ---
+            // --- 尾鳍整体摆动: 绕Y轴左右侧摆 (#1784: 删鳐翼拍/鲸豚俯仰分支, 全物种统一竖尾侧摆) ---
             // #R9n69: rootZ按物种体长计算(新mesh尾根锚定t=0.965, y居中后渲染系z≈0.465len)
             //         鳍根增益归零(根部=体表锚定点静止贴体, 摆幅沿弦向渐增)
-            // #1776: rootZTab[fsv]=FBX素材转换实测尾鳍根部枢轴(fishfbx对尾顶点
-            //        径向最大50%叶尖中z最小15%平均; 素材鱼尾形各异, 常量表替代旧0.470×lenF)
+            // #1784: rootZTab=单chunk基础mesh尾根枢轴0.1747×kFishScale.z(体长缩放后)
             if(muv.x < 1.0){
-                float rootZTab[10]=float[10](0.2244,0.3414,0.3635,0.3404,0.1977,0.3467,0.5152,0.1747,0.2419,0.2919);
+                float rootZTab[10]=float[10](0.1258,0.2883,0.2481,0.2481,0.3232,0.1258,0.2883,0.2481,0.3232,0.3232);
                 float rootZ = rootZTab[fsv];
-                float gain = muv.y;
                 // R10c(#8234动画脱节续): 尾鳍摆动相位=身体行波尾端(tAlong≈0.97)
                 // 相位ωt+φ-2.33 — 旧驻波-1.2/-4.4残留全废; 尾鳍=尾柄行波的刚体
                 // 延伸(真鱼尾鳍近刚体+叶面微柔), 整叶同相位整体摆✓
@@ -655,38 +646,26 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 必须俯视全幅可见
                 // R12(A2根治): 尾摆幅度回归真鱼生物力学 — 旧0.55rad旋转+0.17刚体位移
                 // 双重叠加=尾尖横摆≈50%体长=风主"横向大幅晃动"实锤; 真鱼尾尖摆幅
-                // 10-20%BL。新: 旋转0.22rad(尖摆≈0.22×尾长)+刚体位移0.17(与身体行波
-                // 尾端严格连续) → 总尖摆≈22-25%BL
+                // 10-20%BL。新: 旋转0.22rad(尖摆≈0.22×尾长)+刚体位移(与身体行波
+                // 尾端严格连续) → 总尖摆≈22-25%BL; #1784删群鱼×1.25加成(摆幅由
+                // per-species swimHz/sway区分, 加成导致集群摆幅失真)
                 float wagW = sin(swimPhase + phaseF - 2.33);
-                float angT = wagW * 0.22 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2))
-                           * ((fsv>=7)?1.25:1.0);   // 群鱼摆幅略大更灵动; 根增益0=贴体静止
+                float angT = wagW * 0.22 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2));
                 float dz = mpos.z - rootZ;
                 // 位移幅度=身体行波tAlong=1端点(0.020+0.105=0.125×sway)严格一致
                 // (R12c: 旧0.17与新env 0.125失配=扇尾-尾柄11px错位间隙实锤)
                 float tailShift = wagW * 0.125 * sway;
-                if(cetF){
-                    // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
-                    float cy2 = cos(angT), sy2 = sin(angT);
-                    float ryA = cy2 * mpos.y - sy2 * dz;
-                    float rzA = sy2 * mpos.y + cy2 * dz;
-                    mpos.y = ryA + tailShift;
-                    mpos.z = rootZ + rzA;
-                    mnor = normalize(vec3(mnor.x,
-                                          mnor.y*cy2 - mnor.z*sy2,
-                                          mnor.y*sy2*0.4 + mnor.z*cy2));
-                } else {
-                    // 鱠类: 尾鳍侧摆 (绕Y轴)
-                    float ca2 = cos(angT), sa2 = sin(angT);
-                    float nxA = ca2 * mpos.x + sa2 * dz;
-                    float nzA = -sa2 * mpos.x + ca2 * dz;
-                    mpos.x = nxA + tailShift;
-                    mpos.z = rootZ + nzA;
-                    mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
-                                          mnor.y,
-                                          mnor.x*sa2*0.4 + mnor.z*ca2));
-                }
+                // 鱼类: 尾鳍侧摆 (绕Y轴)
+                float ca2 = cos(angT), sa2 = sin(angT);
+                float nxA = ca2 * mpos.x + sa2 * dz;
+                float nzA = -sa2 * mpos.x + ca2 * dz;
+                mpos.x = nxA + tailShift;
+                mpos.z = rootZ + nzA;
+                mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
+                                      mnor.y,
+                                      mnor.x*sa2*0.4 + mnor.z*ca2));
             } else {
-                // --- 身体行波: 鱠侧向 / 鲸豚纵向 (幅度头0→尾柄大) ---
+                // --- 身体行波: 侧向 (幅度头0→尾柄大) ---
                 // #1709 v26: u≥6为眼球网格顶点 — 钳回头部区(眼球随头不随尾摆)
                 float tBodyF = clamp(max(min(muv.x, 4.999), 4.001) - 4.0, 0.0, 1.0);
                 // #1762(风主#12:52钦定"把鱼尾鱼鳍和身体合并成一个mesh"): 鳍区
@@ -717,15 +696,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 //  新2.4rad波长4.5环+法线解析倾斜=平滑波动光影无台阶)
                 // R12(A2): 幅度包络 0.025/0.145→0.020/0.105 — 尾端0.169=21%BL过大
                 // (真鱼尾柄侧摆10-20%BL上限; 与尾摆0.22rad叠加后总摆动回归真鱼量级)
-                // #1762(#8314-3种类特征): 包络指数per-species — 鲨/鲸(fsv3/6)头部
-                // 近刚性尾端大摆(thunniform高速推进, envPow2.2头0.012); 小型群游鱼
-                // (fsv0/7/8)全身参与波动(轻快灵动, envPow1.5头0.025); 其余中间1.6头0.020
-                float envPowF = (fsv==3||fsv==6) ? 2.2 : (fsv==0||fsv==7||fsv==8) ? 1.5 : 1.6;
-                float headEnvF = (fsv==3||fsv==6) ? 0.012 : (fsv==0||fsv==7||fsv==8) ? 0.025 : 0.020;
+                // #1784物种表: 小型群游鱼(fsv0, 兼容槽5/6/8)全身参与波动(轻快灵动,
+                // envPow1.5头0.025); 其余(大鱼/锦鲤/鲑鱼)中间1.6头0.020
+                float envPowF = (fsv==0 || (fsv>=5 && fsv!=7 && fsv!=9)) ? 1.5 : 1.6;
+                float headEnvF = (fsv==0) ? 0.025 : 0.020;
                 float swayEnv = (headEnvF + 0.105 * pow(tAlong, envPowF)) * sway;
                 float wavePhase = swimPhase + phaseF - tAlong * 2.4;
-                if(cetF) mpos.y += sin(wavePhase) * swayEnv;
-                else     mpos.x += sin(wavePhase) * swayEnv;
+                mpos.x += sin(wavePhase) * swayEnv;
                 // #1762(#8314-2续): 转弯C形侧偏项废除 — dYawT/turnF在严格对齐
                 // (#8314-5 vel重投影)后恒≡0失效; 转弯大幅摆尾观感由beatE转弯
                 // 加成承担(CS端turnRate直接进beatE), banking roll给转弯方向感
@@ -734,26 +711,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // (旧驻波斜率恒0=法线不变=刚体平移光影=木棍)
                 float slopeW = -swayEnv * 2.4 * cos(wavePhase);
                 float cnW = cos(slopeW), snW = sin(slopeW);
-                if(cetF) mnor = normalize(vec3(mnor.x,
-                                               mnor.y*cnW - mnor.z*snW,
-                                               mnor.y*snW + mnor.z*cnW));
-                else     mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
-                                               mnor.y,
-                                               mnor.x*snW + mnor.z*cnW));
+                mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
+                                       mnor.y,
+                                       mnor.x*snW + mnor.z*cnW));
                 // #1762: 旧"鳍被动随流抖动"(弦向相位差波浪=抹布)与C形侧偏
                 // 均已废除 — 鳍区现走完整行波(上方tAlong=解剖站),
                 // 鳍=身体mesh一部分, 无任何独立鳍动画路径
             }
-            // #1699R9n24: 鳐(fsv4)盘面法线恒定+Y — 移到翼拍/行波扰动之后(旧531行
-            // 钳制被翼拍mnor扰动覆盖: cos(uTime)×0.4×wingK²无sway系数=盘面法线
-            // 整体倾斜45°="斜立盘面"+faceforward z符号抖动=梳齿条纹双元凶)。
-            // z分量+0.02微正恒定使faceforward恒不翻转
-            // #R9n45: 真实几何法线快照(钳制前) — 钳制只服务光照(防梳齿条纹),
-            // 遮挡判定(FS软件背面剔除)必须用真实法线, 否则腹片伪装背片=剔除失效
+            // #R9n45: 真实几何法线快照 — 遮挡判定(FS软件背面剔除)必须用真实法线
             mnorTrue = mnor;
-            if(fsv==4 && muv.x>4.001 && muv.x<4.999){
-                mnor = vec3(0.0,1.0,0.02);
-            }
         }
     }
 
@@ -1471,17 +1437,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // #1699R7(风主#8157): 物种现实体长比例 — 旧sizeMul=1.75/fullLenF全长归一化
-        // 把10种鱼的模型len差异(0.30-0.94)完全抹除 → "大小差异微小完全不符合现实"
-        // 新: 可见全长 = 1.75单位 × size × spScale[fsv]; size默认10(风主钦定),
-        // spScale=现实体长(cm/4)^0.6幂压缩(真实375×不可显示, 0.6保留层级感):
-        //   杂鱼4cm→1.00 / 锦鲤60→5.08 / 鲑90→6.47 / 鲨250→11.95 / 鳐180→9.81
-        //   豚230→11.37 / 鲸1500→35.0 / 小群5→1.14 / 大群15→2.27 / 豚群230→11.37
-        // size=10预期可见全长(px@1080p): 17.5/89/113/209/172/199/612/20/40/199
-        // (旧群鱼0.62系数废除 — 小群成员=小鱼苗1.14已由spScale表达)
+        // #1784(鱼群重构): 物种体长比例 — 单chunk基础mesh全长0.432, 物种体型
+        // 由kFishScale(动画块)拉伸后fullLenF=0.432×sz; spScale=现实体长层级:
+        //   小鱼4cm→1.00 / 大鱼60→2.60 / 锦鲤60→2.20 / 鲑鱼90→2.40
+        //   群槽5-9=对应成员物种dup(5小鱼群/6大鱼群/7锦鲤群/8鲑鱼群/9洄游群)
+        // 可见全长 = 1.75 × size × spScale[fsv] (×screenScale); size默认10
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
-        float spScale[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
-        float fullLenF[10]=float[10](0.490,0.759,1.088,1.200,1.130,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len; R9n99m17: fsv3=0.90×(1+0.310×1.074)鲨尾回调, fsv4=0.40×2.82鞭尾加长(uLen 1.10+下垂0.22)
+        float spScale[10]=float[10](1.00,2.60,2.20,2.20,2.40,1.00,2.60,2.20,2.40,2.40);
+        float fullLenF[10]=float[10](0.311,0.713,0.613,0.613,0.799,0.311,0.713,0.613,0.799,0.799); // 0.432×kFishScale.sz
         sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
         // #1778(风主#8346问题1/2根治): 出生=纯尺寸渐变(墙钟) —
         // 出生时刻存extra.z槽(base+22, cs_emit/cpuBurstEmitFish写入
@@ -1719,7 +1682,7 @@ hue = floor(hue);
 float sat=0.8;
 if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.22;
 else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
-else if(type==6u)sat=0.0;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
+else if(type==6u)sat=0.80;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
 else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
 else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  else if(type==14u||type==15u)sat=0.45;

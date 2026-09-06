@@ -2659,6 +2659,17 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
         float fv[4] = { rcx, rcy, rhw, rhh };
         myUniform4fv(loc, 1, fv);
     }
+    // #1784R6b(风主): 水波透视T — mode3/fsv9/mode4鱼速随图深衰减(图顶×(1-T))。
+    // 权威生产链: Ripple emitter vfxE → main_dx11 rp.perspective(max) →
+    // dx11ripples::frame → getWindParams → setRippleWindParams → ripplePersp_
+    // (与mesh VS鱼折射/透视渲染uRippleB.x同源单一来源); rAct门控(与renderMesh
+    // L3554同公式)=水波未激活→0(无水波不透视)
+    loc = myGetUniformLocation(program, "uFishPerspT");
+    if (loc >= 0) {
+        const bool rActPt = rippleSimReady_ &&
+            (queryRippleActive() || (testFlags_ & 0x100) != 0);
+        myUniform1f(loc, rActPt ? ripplePersp_ : 0.0f);
+    }
     // #1778R7: 世界屏幕尺寸(显示空间=粒子世界坐标域) — 供mode3出屏判定/
     // 半对角wrap等几何语义; uCollision保持RT语义(巡航速度=FBO尺度校准,
     // 风主钦定现状速度, 勿动!)。worldW_≤0回退screenW_。
