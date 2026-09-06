@@ -111,9 +111,9 @@ static std::string locateRoot() {
     std::string exe = exeDirUtf8();
     if (!exe.empty()) {
         normalizeSlashes(exe);
-        std::string c1 = exe + "/shaders";
-        if (dirExists(c1)) return c1;
-        // 开发树: <root>\build\Release\fcc.exe → <root>\res\shaders
+        // #1778(风主"exe直接识别项目res, 复制个屁"): 开发树项目res**优先**
+        // — 旧 exe/shaders 优先=改项目res不生效需手动复制到build; 现项目
+        // res(若有)直接生效+热重载; 安装版无项目res回退exe/shaders不受影响
         size_t p1 = exe.find_last_of('/');
         if (p1 != std::string::npos) {
             std::string buildCfg = exe.substr(0, p1);          // .../build/Release
@@ -131,6 +131,8 @@ static std::string locateRoot() {
                 if (dirExists(c2b)) return c2b;
             }
         }
+        std::string c1 = exe + "/shaders";
+        if (dirExists(c1)) return c1;
     }
     if (dirExists("res/shaders")) return "res/shaders";
     return std::string();

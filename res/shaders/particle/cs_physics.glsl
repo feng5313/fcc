@@ -2180,11 +2180,14 @@ void main(){
             vec3 cruiseDir3F = normalize(vec3(dirW3.x, vy3F,
                                               -dirW3.y * sin(camPitchAngF)));
             // #1778R3/R6(风主): 鼠标交互转向 — cruiseDir朝期望行进向偏转
-            // (驱离=背离鼠标限速8rad/s快速摆尾掉头; 吸引=轨道切向限速3rad/s
-            // 柔和弧线绕行); 下游targetF/锚速/min前速/wrap全部消费转后的
-            // 行进向 → 头≡移动方向恒成立, 驶出影响域后steerW归零自然回正
-            // (逆风穿越语义保持)。
-            if(fishSteerW > 0.001){
+            // (驱离=背离鼠标快速摆尾掉头; 吸引=轨道切向柔和弧线绕行);
+            // 下游targetF/锚速/min前速/wrap全部消费转后的行进向 → 头≡移动
+            // 方向恒成立, 驶出影响域后steerW归零自然回正(逆风穿越语义保持)。
+            // #1778R9a(风主#8366"垂直阻挡头部逆转疯狂抖动"): ①消亡鱼
+            // (life≤0.66)不转向(阻挡消散中cruiseDir仍在转=头部逆转观感)
+            // ②驱离转向率8→2.5rad/s(8×steerW0.9=7.2rad/s≈412°/s=自旋级
+            // 疯狂回头抖动; 2.5rad/s=143°/s仍是敏捷掉头)
+            if(fishSteerW > 0.001 && life > 0.66){
                 vec3 flee3 = vec3(fishSteerDir2.x, fishSteerDir2.y * viewCosF,
                                   -fishSteerDir2.y * sin(camPitchAngF));
                 float flL = length(flee3);
@@ -2192,7 +2195,7 @@ void main(){
                     flee3 /= flL;
                     float dA = acos(clamp(dot(cruiseDir3F, flee3), -1.0, 1.0));
                     if(dA > 1e-4){
-                        float rateA = (fishSteerOrbit > 0.5) ? 3.0 : 8.0;
+                        float rateA = (fishSteerOrbit > 0.5) ? 3.0 : 2.5;
                         float tA = min(1.0, rateA * fishSteerW * dt / dA);
                         vec3 mixedD = mix(cruiseDir3F, flee3, tA);
                         float mL = length(mixedD);
