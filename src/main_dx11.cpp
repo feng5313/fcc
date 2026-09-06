@@ -5989,6 +5989,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 particles::g_particleSystem->clearAtmosMask();
                 particles::g_particleSystem->clearGroundMask();
                 particles::g_particleSystem->clearWaterMask();
+                // #1784R6b: 复位水波透视T — 模拟生产"无水波帧ripplePersp_=0"语义
+                // (上游refract系列renderSingle设0.8残留; rippleSimReady_一旦true
+                // 不回落, rAct=true → T=0.8把mode3/fsv9鱼速压到0.2倍=migAli=0实锤)
+                particles::g_particleSystem->setRippleWindParams(
+                    0.0f, 0.03f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
                 if (t.useMask)
                     particles::g_particleSystem->setWaterMask(
                         swimMask.data(), swimRes, 0, 0, 0, 0, 1, 0, true);
@@ -6212,9 +6217,8 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                     passAlive = (nMaxAlive - nMinAlive <= 1);
                 }
                 // #1784R6(风主): 水波透视游速衰减判据 — T=0.5时图顶鱼速应显著
-                // 低于图底(图底正常, 图顶×(1-T·t01)线性)。y分位自适应分桶(上下
-                // 1/3)规避活动域半径不确定性; 比值理论≈(1-0.5·0.83)/(1-0.5·0.17)
-                // ≈0.64, 阈值0.78留arrive减速噪声余量
+                // 低于图底。Pearson速度-y相关系数(理论r≈-0.5~-0.8, 对照T=0时≈0;
+                // 分桶比值受出生随机y分布波动0.64~0.78不稳=已废弃)
                 double perspRatio = 1.0;
                 bool passPersp = true;
                 if (t.persp) {
@@ -6229,18 +6233,21 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                         }
                     }
                     if (ysPs.size() >= 12) {
-                        std::sort(ysPs.begin(), ysPs.end(),
-                                  [](const std::pair<double,double>&a,
-                                     const std::pair<double,double>&b){return a.first<b.first;});
-                        int q1 = (int)ysPs.size() / 3;
-                        int q3 = (int)ysPs.size() - (int)ysPs.size() / 3;
-                        double sLow = 0, sHigh = 0;
-                        for (int i = 0; i < q1; i++) sLow += ysPs[i].second;
-                        for (int i = q3; i < (int)ysPs.size(); i++) sHigh += ysPs[i].second;
-                        double vLow = sLow / (double)q1;
-                        double vHigh = sHigh / (double)((int)ysPs.size() - q3);
-                        perspRatio = (vLow > 0.5) ? vHigh / vLow : 1.0;
-                        passPersp = (perspRatio < 0.78);
+                        double nP2 = (double)ysPs.size();
+                        double sY = 0, sS = 0, sYY = 0, sSS = 0, sYS = 0;
+                        for (auto& p2 : ysPs) {
+                            sY += p2.first; sS += p2.second;
+                            sYY += p2.first * p2.first;
+                            sSS += p2.second * p2.second;
+                            sYS += p2.first * p2.second;
+                        }
+                        double covYS = sYS - sY * sS / nP2;
+                        double varY = sYY - sY * sY / nP2;
+                        double varS = sSS - sS * sS / nP2;
+                        double r = (varY > 1e-6 && varS > 1e-6)
+                                 ? covYS / sqrt(varY * varS) : 0.0;
+                        perspRatio = r;   // 打印槽复用: 负值=图顶慢
+                        passPersp = (r < -0.30);
                     }
                 }
                 bool passAll = passSpin && passLat && passAli && passDepth && passMask && passAlive && passPersp;
