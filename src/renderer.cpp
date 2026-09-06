@@ -1233,9 +1233,14 @@ void renderFrame() {
         char suffixStr[128] = "";
         if (volStr[0]) strncat(suffixStr, volStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
         if (posStr[0]) strncat(suffixStr, posStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
-        snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  ",
-                 idx + 1, v.images.size(), fn.c_str(), typeTag,
-                 dimStr, actualZoom);
+        // #1782(风主R4): 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
+        // 中间段 info 仅保留 序号/类型/尺寸/缩放（其余布局不变）
+        if (typeTag[0])
+            snprintf(info, sizeof(info), "%d / %zu  %s  %s  %d%%  ",
+                     idx + 1, v.images.size(), typeTag, dimStr, actualZoom);
+        else
+            snprintf(info, sizeof(info), "%d / %zu  %s  %d%%  ",
+                     idx + 1, v.images.size(), dimStr, actualZoom);
         // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
         // FPS 文字独立渲染（带颜色），便于点击检测
         char fpsStr[64];
@@ -1280,13 +1285,12 @@ void renderFrame() {
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
-        // ── 左侧：EXIF 信息（左对齐，从 x=10 开始）──
+        // ── EXIF 数据准备（#1782: 绘制移至下方"最左组"文件名右侧）──
         // 音乐模式/内嵌图片(无真实文件)跳过 EXIF 读取
+        char leftInfo[512] = "";
         bool isEmbeddedPath = v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/";
         if (!v.isMusic && !isEmbeddedPath)
         {
-            float baseSizeL = ImGui::GetStyle().FontSizeBase;
-
             // ── WIC EXIF 读取（缓存：每文件只读一次）──
             // EXIF 包含：相机型号、拍摄参数(光圈/快门/ISO/焦距)、GPS 坐标等
             struct ExifInfo {
@@ -1472,7 +1476,6 @@ void renderFrame() {
             }
 
             // 格式化 EXIF 显示
-            char leftInfo[512] = "";
             if (s_cachedValid) {
                 const char* sep = "  |  ";
                 if (!s_cachedExif.camera.empty()) {
@@ -1506,17 +1509,7 @@ void renderFrame() {
                     strncat(leftInfo, s_cachedExif.dateTime.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
                 }
             }
-
-            // 绘制左侧 EXIF 信息（浅灰小字，左对齐）
-            if (leftInfo[0]) {
-                ImGui::PushFont(nullptr, baseSizeL * 0.72f);
-                ImGui::PushStyleColor(ImGuiCol_Text,
-                    IM_COL32(190, 190, 190, (int)(220 * alpha)));
-                ImGui::SetCursorScreenPos(ImVec2(10, 9));
-                ImGui::TextUnformatted(leftInfo);
-                ImGui::PopStyleColor();
-                ImGui::PopFont();
-            }
+            // 绘制已移至下方"最左组"（文件名右侧，#1782）
         }
 
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
@@ -1562,18 +1555,16 @@ void renderFrame() {
         if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
         float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
         constexpr float kFxGap = 20.0f; // 左右间隔(像素)
-        // 编辑模式: info 和 FPS 之间额外留 3 个空格宽度（图层数量到FPS的间隔）
-        float editorFpsGap = editor::isEditorActive() ? ImGui::CalcTextSize("   ").x : 0.0f;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        // #1782: 文件名左侧导航三按钮区（左切换/播放暂停/右切换）
-        // 按钮边长24px同右上角按钮，间距2px同音乐面板gap，与info文字间隔10px
+        // #1782: 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
+        // （文件名单独绘制于信息栏最左侧，见下方最左组）
         constexpr float kNavBtnS = 24.0f;
         constexpr float kNavBtnGap = 2.0f;
         constexpr float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
         constexpr float kNavInfoGap = 10.0f;
-        float centerW = kNavBtnsW + kNavInfoGap + infoW + editorFpsGap + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + topmostW + residentW;
+        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + topmostW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -1605,8 +1596,82 @@ void renderFrame() {
         ImGui::PushFont(nullptr, baseSize * 0.93f);
         float centerFontH = ImGui::GetTextLineHeight();
 
-        // ── #1782: 导航三按钮（左切换/播放暂停/右切换）─ 文件名左侧 ──
-        // 样式参照音乐控制面板 iconBtn：hover 半透明高亮底 + 主题图标色；
+        // ── #1782 最左组: 文件名 + EXIF ──
+        // （风主R4: 仅文件名移至信息栏最左侧, EXIF 在其右侧; 其余信息不动）
+        {
+            constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            // 文件名（白色 0.93 字号；长文件名尾部省略号截断防与中间段重叠）
+            const char* fnStr = fn.c_str();
+            float actualFnW = 0.0f;
+            {
+                ImFont* fi = ImGui::GetFont();
+                float fis = ImGui::GetFontSize();
+                ImVec2 tsz = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, fnStr);
+                float maxW = startX - kLeftMargin - 10.0f; // 距中间段(appName起点)留10px
+                if (maxW < 40.0f) maxW = 40.0f;            // 极窄屏兜底：至少可读
+                if (tsz.x <= maxW) {
+                    dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
+                                IM_COL32(255, 255, 255, (int)(255 * alpha)), fnStr);
+                    actualFnW = tsz.x;
+                } else {
+                    float ellW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, "...").x;
+                    float avail = maxW - ellW;
+                    int len = (int)strlen(fnStr), cutBytes = 0;
+                    for (int i = 0; i < len;) {
+                        unsigned char c = (unsigned char)fnStr[i]; int cl = 1;
+                        if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
+                        if (i + cl > len) break;
+                        char tmp[512]; memcpy(tmp, fnStr, i + cl); tmp[i + cl] = 0;
+                        if (fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, tmp).x > avail) break;
+                        cutBytes = i + cl; i += cl;
+                    }
+                    char disp[512];
+                    snprintf(disp, sizeof(disp), "%.*s...", cutBytes, fnStr);
+                    dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
+                                IM_COL32(255, 255, 255, (int)(255 * alpha)), disp);
+                    actualFnW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, disp).x;
+                }
+            }
+            float fnEnd = kLeftMargin + actualFnW;
+
+            // EXIF（浅灰小字0.72，文件名右侧，垂直中心对齐；尾部截断防与中间段重叠）
+            if (leftInfo[0]) {
+                ImGui::PushFont(nullptr, baseSize * 0.72f);
+                float exifLineH = ImGui::GetTextLineHeight();
+                float exifY = 4.0f + centerFontH * 0.5f - exifLineH * 0.5f;
+                float exifX = fnEnd + 16.0f;
+                float maxW = startX - exifX - 10.0f;
+                if (maxW > 30.0f) {
+                    ImFont* ef = ImGui::GetFont();
+                    float efs = ImGui::GetFontSize();
+                    ImVec2 tsz = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, leftInfo);
+                    ImU32 exifCol = IM_COL32(190, 190, 190, (int)(220 * alpha));
+                    if (tsz.x <= maxW) {
+                        dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, leftInfo);
+                    } else {
+                        float ellW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, "...").x;
+                        float avail = maxW - ellW;
+                        int len = (int)strlen(leftInfo), cutBytes = 0;
+                        for (int i = 0; i < len;) {
+                            unsigned char c = (unsigned char)leftInfo[i]; int cl = 1;
+                            if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
+                            if (i + cl > len) break;
+                            char tmp[512]; memcpy(tmp, leftInfo, i + cl); tmp[i + cl] = 0;
+                            if (ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, tmp).x > avail) break;
+                            cutBytes = i + cl; i += cl;
+                        }
+                        char disp[512];
+                        snprintf(disp, sizeof(disp), "%.*s...", cutBytes, leftInfo);
+                        dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, disp);
+                    }
+                }
+                ImGui::PopFont();
+            }
+        }
+
+        // ── #1782: 导航三按钮（左切换/播放暂停/右切换）─ ver之后 info(序号/类型/尺寸)之前 ──
+        // 按钮样式参照音乐控制面板 iconBtn：hover 半透明高亮底 + 主题图标色；
         // 形状复用音乐面板 IC_Prev/IC_Play/IC_Pause/IC_Next。
         // 点击处理在 input_handler.cpp（矩形经 g_infoBarXxxBtn 传递）。
         // 垂直对齐: 按钮中心 = info 文字中心（文字 y=4 起、行高 centerFontH），
@@ -1690,15 +1755,12 @@ void renderFrame() {
             curX += kNavBtnsW + kNavInfoGap;
         }
 
-        // info 部分（白色）
+        // info 部分（序号/类型/尺寸/缩放，白色；文件名已移至最左组）
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
         ImGui::SetCursorScreenPos(ImVec2(curX, 4));
         ImGui::TextUnformatted(info);
         ImGui::PopStyleColor();
         curX += infoW;
-
-        // 编辑模式: info 和 FPS 之间的额外间隔（3 个空格宽度）
-        curX += editorFpsGap;
 
         // #7822: 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
         curX += kFxGap;
