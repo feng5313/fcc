@@ -3342,11 +3342,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         // B哑帧(正确RT尺寸)只剩CPU爆发注入+快渲染(~30ms) → 出鱼提前~60ms。
         if (particles::g_particleSystem) {
           particles::g_particleSystem->setPhysDeferred(true);   // Z6b: phys账延后
-          // Z6c-v2: 鱼群场景emit dispatch跳过(emit CS JIT ~150ms移出关键路径,
-          // 鱼群由cpuBurstEmitFish CPU直写SSBO) + 水面sim init延后(3程序
+          // Z6c-v2(R11修订): emitDeferred删除 — emit CS JIT实测仅4ms(warmup
+          // prePhys已预热), 旧"~150ms移出关键路径"前提不成立; 出生回归GPU
+          // cs_emit单源(风主#8379钦定纯GPU) + 水面sim init延后(3程序
           // 编译+FBO ~50ms) — part2统一付账再启用
           if (hasFishSlot) {
-            particles::g_particleSystem->setEmitDeferred(true);
             particles::g_particleSystem->setRippleSimDeferred(true);
           }
         }
@@ -3407,11 +3407,14 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
           }
         }
         {
-          // Z6c-v2: 鱼群爆发置数 — B哑帧updateAndRender内消费(该点发射器已
-          // 按当前RT/scope重摆+screenW_/H_已对齐); 64=图内全部, 函数内
+          // R11(风主#8379钦定纯GPU): 鱼群爆发置数 — B哑帧update(dt)内
+          // uploadEmitterData按gpuBurstPending_调度本帧发射数, 出生采样/
+          // 水域rejection全部由cs_emit GPU单源执行; waitMask=wantWaterW:
+          // 水面mask数据未就绪(prebake超时)时逐帧保留pending, 就绪帧才
+          // 放行burst(必经水域采样=出生恒在水内)。64=图内全部, GPU侧
           // min(emMax配额)截断。非鱼场景dt=1.0(z6r6 GPU爆发发射路径)
-          if (particles::g_particleUI && hasFishSlot)
-            particles::g_particleUI->setFishBurstPending(64);
+          if (particles::g_particleSystem && hasFishSlot)
+            particles::g_particleSystem->setGpuBurstPending(64, wantWaterW);
           double tf0 = platformGetTime();
           PwResult r0 = runParticleGLCore(dw, dh,
                                           hasFishSlot ? (1.0f / 60.0f) : 1.0f);
@@ -3492,11 +3495,9 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             if (particles::g_particleSystem) {
               // ★付账: phys段sync warmup(含glFinish) ~2.2s在本worker线程收,
               // 主线程以首帧PBO持续合成(DX11零冻结)
-              // Z6c-v2: 鱼群场景先解defer+付emit CS JIT(prePhys ~150ms, 防首
-              // 发射帧卡顿 — 用户#8346"出图后卡死"同类账必须在worker付清);
-              // 非鱼场景emit JIT已在B哑帧(dt=1.0)付过, 跳过
+              // Z6c-v2(R11修订): emitDeferred已删 — 鱼群场景prePhys warmup
+              // 保留(防御性预热emit/compact JIT, 实测~4ms), phys JIT紧随其后
               if (hasFishSlot) {
-                particles::g_particleSystem->setEmitDeferred(false);
                 particles::g_particleSystem->warmupComputePrePhys();
               }
               particles::g_particleSystem->setRippleSimDeferred(false);
@@ -4492,10 +4493,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                 line.reserve((size_t)nF * 26);
                 char buf[40];
                 for (int i = 0; i < nF; i++) {
-                  // x,y,vx,vy,vz (速度分量诊断: 检查巡航/减速/深度分量)
-                  snprintf(buf, sizeof(buf), "%.0f,%.0f,%.0f,%.0f,%.0f ",
-                           fp[i*7], fp[i*7+1],
-                           fp[i*7+3], fp[i*7+4], fp[i*7+5]);
+                  // x,y,z,vx,vy,yaw,life (R12: z/yaw/life入列 — 图外鱼消散
+                  // 判定/深度越带/头部朝向/生命状态实测诊断)
+                  snprintf(buf, sizeof(buf), "%.0f,%.0f,%.0f,%.0f,%.0f,%.2f,%.2f ",
+                           fp[i*8], fp[i*8+1], fp[i*8+2],
+                           fp[i*8+3], fp[i*8+4], fp[i*8+6], fp[i*8+7]);
                   line += buf;
                 }
                 dbgPrint("[fishdump t=%.1f] n=%d %s\n", fdT, nF, line.c_str());

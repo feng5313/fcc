@@ -492,14 +492,21 @@ public:
     void setPhysDeferred(bool v) { physDeferred_ = v; }
     bool physDeferred() const { return physDeferred_; }
 
-    // === #1778 Z6c-v2: 首帧鱼立现三件套 ===
-    // emitDeferred: 首帧跳过emit dispatch(emit CS JIT ~150ms移出出鱼关键路径)
-    void setEmitDeferred(bool v) { emitDeferred_ = v; }
+    // === #1778 Z6c-v2: 首帧鱼立现 (R11重构: 出生回归GPU cs_emit单源) ===
     // rippleSimDeferred: 首帧跳过水面sim初始化(3程序编译+FBO) — part2再启
     void setRippleSimDeferred(bool v) { rippleSimDeferred_ = v; }
-    // CPU端鱼群爆发注入: 精确复刻cs_emit的type6路径(mode3水面mask rejection
-    // 采样/初速yaw/swimPhase/寿命), 直写SSBO+配额簿记; 返回实际注入数
-    int cpuBurstEmitFish(int count);
+    // === #1778 R11(风主#8379钦定纯GPU): GPU鱼群爆发 — CPU仅调度"本帧发射
+    // 数量"(本就是CPU职责), 出生采样/水域rejection/初速全部由cs_emit单源
+    // 执行(旧cpuBurstEmitFish CPU复刻路径整体删除 — 双源不同步=出生在
+    // mask外的根因); emit CS JIT实测仅4ms(warmup已预热), emitDeferred
+    // 机制一并删除。waitMask=true: 水面mask数据未就绪(waterMaskActive_=
+    // false)时保留pending逐帧重试, 就绪帧才放行burst — 保证burst出生
+    // 必经水域rejection; waitMask=false(场景无水面): 无mask语义=发射盒
+    // 出生(旧行为), 立即消费。
+    void setGpuBurstPending(int n, bool waitMask) {
+        gpuBurstPending_ = n;
+        gpuBurstWaitMask_ = waitMask;
+    }
 
 private:
     // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
@@ -507,8 +514,9 @@ private:
     // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — #1778 Z6b
     void warmupComputeImpl(bool asyncMode, int stage = 0);
     bool physDeferred_ = false;   // #1778 Z6b: update()跳过phys dispatch(首帧先出)
-    bool emitDeferred_ = false;   // #1778 Z6c-v2: update()跳过emit dispatch(首帧CPU注入)
     bool rippleSimDeferred_ = false; // #1778 Z6c-v2: 首帧跳过水面sim init
+    int gpuBurstPending_ = 0;     // #1778 R11: GPU burst待发数(鱼群发射器)
+    bool gpuBurstWaitMask_ = false; // R11: 等水面mask就绪再消费burst
 
 public:
 

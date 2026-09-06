@@ -1477,17 +1477,9 @@ void ParticleUI::updateAndRender(float dt) {
 
   // #1776诊断: 首帧卡死分段 — update(物理CS)/render(含ripple init)各自耗时
   double tUpd0 = platformGetTime();
-  // #1778 Z6c-v2: 首帧CPU鱼群爆发 — 此点发射器已按当前scope/RT重摆
-  // (syncAllEmitterTransforms)、screenW_/H_已对齐哑帧RT(renderToPixels入口
-  // 设置), 且水面mask已由part1主动同步(fxcurvemask prebake数据);
-  // cpuBurstEmitFish直写SSBO(零JIT), 哑帧update跳过emit dispatch(JIT移出)
-  if (fishBurstPending_ > 0 && g_particleSystem) {
-    double tB0 = platformGetTime();
-    int nBurst = g_particleSystem->cpuBurstEmitFish(fishBurstPending_);
-    fishBurstPending_ = 0;
-    dbgPrint("[Z6c] cpuBurstEmitFish注入=%d条 耗%.1fms\n", nBurst,
-             (platformGetTime() - tB0) * 1000.0);
-  }
+  // #1778 R11: 鱼群出生纯GPU — GPU burst由uploadEmitterData按gpuBurstPending_
+  // 调度本帧发射数(出生采样/水域rejection全cs_emit单源); 旧cpuBurstEmitFish
+  // CPU复刻直写SSBO路径已整体删除(双源不同步=出生在mask外根因)
   g_particleSystem->update(dt);
   double tUpd1 = platformGetTime();
 

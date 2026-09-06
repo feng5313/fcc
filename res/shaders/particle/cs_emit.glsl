@@ -531,30 +531,38 @@ void main(){
         }
         // #1778(风主#8346需求3): 底部(mode2)/逆风侧(mode3)出生同样限制在水面mask内
         // mode2: 出生盒(图内下1/3)内重投≤6次到水内 (mask激活即启用 — 盒内
-        //        无水时重投全败保留盒内点, CS inWaterF路径采样不启用=行为同旧)
+        //        无水时重投全败→不出生)
         // mode3: 出生盒在图外(水面mask=0, 盒内rejection必败) → 出生域改为
-        //        图内水域随机采样≤8次 (水mask激活图内必有水域; 全败fallback
-        //        图中心±随机=至少入图可见, CS目标收缩/软推接管归水)
+        //        图内水域随机采样≤8次 (水mask激活图内必有水域)
+        // #1778R11(风主#8379钦定"鱼就不应该在水面mask外出生"): mode2/mode3
+        // 重投全败→**不出生**(归还配额return, 下帧重试) — 旧mode3 fallback
+        // 图内随机点仍可能落在岸上=出生在mask外漏洞; 弹出的freeList槽由
+        // 帧首defrag全量重建自愈(#1766-R6), 零泄漏。
         else if(emModeS == 2){
             if(uWaterMaskActive > 0.5){
                 float sx2 = emitters[em].sizeDir.x;
                 float sy2 = emitters[em].sizeDir.y;
                 float sz2 = emitters[em].sizeDir.z;
-                for(int tR = 0; tR < 6; tR++){
-                    if(waterMaskAt(pos.xy) > 0.5) break;
+                bool born2 = waterMaskAt(pos.xy) > 0.5;
+                for(int tR = 0; tR < 6 && !born2; tR++){
                     pos.x = e.posShape.x + (rnd() - 0.5) * sx2;
                     pos.y = e.posShape.y + (rnd() - 0.5) * sy2;
-                    pos.z = (rnd() - 0.5) * sz2;
+                    pos.z = e.posShape.z + (rnd() - 0.5) * sz2;
+                    if(waterMaskAt(pos.xy) > 0.5){ born2 = true; break; }
+                }
+                if(!born2){
+                    if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
+                    return;
                 }
             }
         }
         else if(emModeS == 3){
             if(uWaterMaskActive > 0.5){
-                // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面线框
-                // 矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时(4K屏
+                // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面
+                // 线框矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时(4K屏
                 // 1000x667图≈8%)8试全败率≈77% → fallback图中心±随机 = 大量
                 // 鱼出生在岸上/图外, 沿风向乱穿=不遵水道根因! 矩形域内采样
-                // 命中率≈水域占比(~40%), 8试全败率≈1%, fallback也在矩形内。
+                // 命中率≈水域占比(~40%), 8试全败率≈1%。
                 float wW = uWaterMaskScreen.x;
                 float wH = uWaterMaskScreen.y;
                 float cxS = 0.0, cyS = 0.0;
@@ -566,10 +574,15 @@ void main(){
                 }
                 float rz3 = max(abs(e.sizeDir.z) * 0.20, 88.0);
                 bool bornW = false;
+                // #1778R12(风主#8379"鱼不应出生在mask外"): 两级水深阈值 —
+                // mask经blur栅格化(值≈离岸度渐变), 首级>0.72=深水区出生
+                // (避开岸带: 贴岸出生→游向⊥岸即触碰消散=出生即死循环,
+                // 风180实测0~6.6s全灭空窗根因); 全败降级>0.5(窄水域兜底),
+                // 再败不出生(下帧重试)。纯GPU单源, 零额外采样成本。
                 for(int tR = 0; tR < 8; tR++){
                     vec2 pTry = vec2(cxS + (rnd() - 0.5) * wW,
                                      cyS + (rnd() - 0.5) * wH);
-                    if(waterMaskAt(pTry) > 0.5){
+                    if(waterMaskAt(pTry) > 0.72){
                         pos.xy = pTry;
                         pos.z = (rnd()*2.0 - 1.0) * rz3;
                         bornW = true;
@@ -577,9 +590,20 @@ void main(){
                     }
                 }
                 if(!bornW){
-                    pos.x = cxS + (rnd() - 0.5) * wW * 0.6;
-                    pos.y = cyS + (rnd() - 0.5) * wH * 0.6;
-                    pos.z = (rnd()*2.0 - 1.0) * rz3;
+                    for(int tR = 0; tR < 8; tR++){
+                        vec2 pTry = vec2(cxS + (rnd() - 0.5) * wW,
+                                         cyS + (rnd() - 0.5) * wH);
+                        if(waterMaskAt(pTry) > 0.5){
+                            pos.xy = pTry;
+                            pos.z = (rnd()*2.0 - 1.0) * rz3;
+                            bornW = true;
+                            break;
+                        }
+                    }
+                }
+                if(!bornW){
+                    if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
+                    return;
                 }
             }
         }
