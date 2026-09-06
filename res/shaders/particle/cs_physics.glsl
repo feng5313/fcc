@@ -2590,7 +2590,10 @@ void main(){
             // 速度上限 (散开冲量临时boost) + 巡航速度下限 (活鱼不停滞)
             {
                 float scatterBoostF = clamp(uMouse.w * 2.0, 0.0, 1.0);
-                float maxSpdEffF = maxSpdF * (1.0 + scatterBoostF * 0.6);
+                // #1778R8n(风主#8366"逆风侧游动速度越来越快"): mode3洄游
+                // 语义恒速 — 禁鼠标散开boost(洄游不受交互加速)
+                float boostW3 = (emitModeF==3) ? 0.0 : 1.0;
+                float maxSpdEffF = maxSpdF * (1.0 + scatterBoostF * 0.6 * boostW3);
                 float spd3F = length(vel);
                 if(spd3F > maxSpdEffF){ vel *= maxSpdEffF / spd3F; }
                 // 巡航下限: 群成员0.55(移动编队下槽位跟踪不减速停悬);
@@ -2759,6 +2762,15 @@ void main(){
             }
 
             // === 3D航向状态机 (飞鸟同构: yaw=atan(-vx,-vz)) ===
+            // #1778R8n(风主#8366"逆风侧游动速度越来越快"根治): mode3恒速
+            // 行进钳放在**所有速度修改源之后**(cap块/硬投影/软推+6.4每帧/
+            // R8h加速度) — 实测群形成期meanSpd 40→55渐涨(槽位恢复+分离力
+            // 随密度增强)+cap后软推恒定+6.4超速绕过cap; 洄游=严格恒速巡游
+            // (生物学正确), maxSpdF=0(vfxF=0特写)不钳。
+            if(emitModeF==3 && !schoolShow && maxSpdF > 1.0){
+                float spd3mF = length(vel);
+                if(spd3mF > 1.0) vel *= maxSpdF / spd3mF;
+            }
             // 头≡3D速度的水平方向; VS侧pitch=atan(vy,|vxz|)补垂直 → 头≡3D速度。
             // 分量EMA仅作平滑中间量, 权威朝向yawVel用角度最短弧直接平滑;
             // 大角差(>45°)立即贴合(头必须跟速度), 小角差快速平滑;
