@@ -572,6 +572,14 @@ public:
     // 8 floats (px,py,pz, vx,vy,vz, yaw, beatE) — 质心/速度场分析用
     int readFishStates(std::vector<float>& out, int maxN = 4096) const;
 
+    // #1805诊断(临时, 跳变定位用): 回读全部type6鱼原始槽(每粒子24 floats) +
+    // uniform快照块 + Snow emitter参数块 — VS鱼尺寸公式全部输入单源快照。
+    // 输出布局: [0]=1(版本) [1]=nFish [2]=env块起始 每鱼24f, 之后
+    // env块20f(time,dt,ripplePersp,perturb,rAct,maskActive,cx,cy,dw,dh,
+    // cosR,sinR,rtW,rtH,worldW,worldH,uvLocal,imgRect0..3) + [nEm] + 每
+    // Snow emitter 11f(mode,px,py,pz,sx,sy,sz,viewAngle,rate,vfxE,waterFish)
+    int dumpFishDiagnostics(std::vector<float>& out) const;
+
     /// #1686: 是否存在会消费外部风(微风/声浪)的活跃发射器 —
     /// 任何类型只要微风/声浪系数>0即算消费 (雨/火焰等系数为0时自然不算)。
     /// 供 softbody_render(微风源) / airwave(声浪WASAPI捕获) 判定
@@ -692,6 +700,10 @@ private:
     float waterMaskDispW_ = 1, waterMaskDispH_ = 1;
     float waterMaskCosR_ = 1, waterMaskSinR_ = 0;
     bool maskUvLocal_ = true; // ImageArea: FBO=图片矩形
+    // #1805: 水域纵向范围(mask局部v域[0,1], row0=图顶): 鱼透视上小下大/速度
+    // 衰减的参考域 — 全图水域[0,1]≡旧图片高度语义; 底部条带水域满量程缩放。
+    // setWaterMask按mask含水行扫描更新; 无mask体系恒[0,1]。
+    float waterSpanTop_ = 0.0f, waterSpanBot_ = 1.0f;
 
     // 天空/障碍 atmos mask (与地面 mask 独立)
     uint32_t atmosMaskTex_ = 0;
@@ -716,6 +728,8 @@ private:
     void flushMaskTextures(); // 粒子 GL 上下文内上传脏 mask
     void bindAtmosMaskUniforms(uint32_t program, int texUnit);
     void bindMaskUvUniforms(uint32_t program);
+    // #1805: 发射器水面鱼判定(自uploadEmitterData lambda抽取, 诊断复用同源)
+    float computeEmitterWaterFish(float posX, float posY, float halfW, float halfH) const;
     // #1699R6: 水面线框mask → CS (鱼群出生rejection+活动域限制, 风主#8039"水面mask
     // 限制出生和活动范围") — emit/physics dispatch前调用; texUnit建议7(4已被collision占用)
     void bindWaterMaskUniforms(uint32_t program, int texUnit);

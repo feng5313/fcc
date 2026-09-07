@@ -2108,7 +2108,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
     if (!s_pwModeDecided) {
       s_pwModeDecided = true;
       bool envDiag = false;
-      for (const char* e : {"FCC_FISHSCENE", "FCC_FISHDRIFT"}) {
+      for (const char* e : {"FCC_FISHSCENE", "FCC_FISHDRIFT", "FCC_FISHSIZE"}) {
         if (const char* v = getenv(e))
           if (*v && atoi(v) > 0) envDiag = true;
       }
@@ -5346,14 +5346,18 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             s_partFinishStage >= 4 && particles::g_particleSystem &&
             particles::g_particleUI) {
           s_fsDone = true;
-          if (s_fsMode >= 1 && s_fsMode <= 4) {
+          if (s_fsMode >= 1 && s_fsMode <= 5) {
             // 全屏水域mask: 鱼出生rejection+活动域限制+折射/俯视/变暗全链路
+            // (#1805: 传真实全屏桌面矩形center/disp — 旧(0,0,1,1)规范化参数
+            //  在#1805图片矩形域采样下退化为1×1矩形, waterFish判定全灭)
             static uint8_t s_fsWater[64 * 64];
             memset(s_fsWater, 255, sizeof(s_fsWater));
+            float fsW = (float)(g_dx11.width > 0 ? g_dx11.width : 3840);
+            float fsH = (float)(g_dx11.height > 0 ? g_dx11.height : 2160);
             particles::g_particleSystem->setWaterMask(
-                s_fsWater, 64, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, true);
+                s_fsWater, 64, fsW * 0.5f, fsH * 0.5f, fsW, fsH, 1.0f, 0.0f, true);
           }
-          if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4) {
+          if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4 || s_fsMode == 5) {
             // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
             particles::EmitterConfig rc{};
             rc.type = particles::ParticleType::Ripple;
@@ -5391,10 +5395,42 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             ec.sizeX = sw * 0.30f; ec.sizeY = sh * 0.30f; ec.sizeZ = 40.0f;
             particles::g_particleSystem->addEmitter(ec);
           };
+          // #1805诊断: mode4固定位置/任意模式鱼注入 (透视跳变repro: 上部圆盘锦鲤群+洄游群)
+          auto addFishAt = [&](int fsv, int count, int mode,
+                               float px, float py, float sx, float sy) {
+            particles::EmitterConfig ec{};
+            ec.type = particles::ParticleType::Snow;
+            ec.shape = particles::EmitterShape::Box;
+            ec.textureIndex = fsv;
+            ec.maxParticles = count;
+            ec.emitRate = particles::getFishEmitRate(fsv);
+            ec.sizeOverride = 10.0f;
+            ec.speedOverride = -1.0f;
+            ec.massOverride = 0.0f;
+            float dA, dB, dC;
+            particles::getDefaultVfx(particles::ParticleType::Snow, dA, dB, dC);
+            ec.vfxA = particles::getFishSwimHz(fsv);
+            ec.vfxB = dB; ec.vfxC = dC;
+            ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Snow);
+            ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
+            ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
+            ec.emitPositionMode = mode;
+            ec.posX = px; ec.posY = py; ec.posZ = 0.0f;
+            ec.sizeX = sx; ec.sizeY = sy; ec.sizeZ = 40.0f;
+            particles::g_particleSystem->addEmitter(ec);
+          };
           if (s_fsMode == 1 || s_fsMode == 3) addFishSchool(8, 60);
           if (s_fsMode == 4) { addFishSchool(7, 26); addFishSchool(8, 60); }
+          // #1805: 5=mode4上部圆盘锦鲤群+洄游群(UI mode4/物理mode3)+水波+全屏mask
+          // (透视上小下大repro: 群锚Lissajous纵向游走→尺寸连续缩放, 观测跳变)
+          if (s_fsMode == 5) {
+            float sw5 = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
+            float sh5 = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
+            addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
+            addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
+          }
           particles::g_particleUI->setActive(true);   // 复活全帧渲染路径(否则空闲休眠)
-          dbgPrint("[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水)\n", s_fsMode);
+          dbgPrint("[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n", s_fsMode);
         }
         // #1762R19b 漂移诊断(风主"鱼整体漂移"): 每300帧输出鱼群质心/平均
         // 速度/散布 — 质心持续单向移动=整体漂移实锤; FCC_FISHDRIFT=1独立门控
@@ -5432,6 +5468,31 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
             dbgPrint("[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
                      platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
                      sqrt(mvx*mvx + mvy*mvy + mvz*mvz), rad);
+          }
+        }
+        // #1805诊断(临时): 鱼透视尺寸跳变定位 — 每15帧回读全部鱼槽24f原始数据+
+        // uniform快照+emitter块, 追加写CWD/fishsize_diag.txt (离线Python重放VS尺寸
+        // 公式, 逐帧因子分解定位跳变源)。FCC_FISHSIZE=1门控, 2400帧后自动停止。
+        static int s_fszMode = -2;   // -2=env未读, 0=off, 1=on
+        if (s_fszMode == -2) {
+          s_fszMode = 0;
+          if (const char* e = getenv("FCC_FISHSIZE"))
+            if (*e) s_fszMode = (atoi(e) > 0) ? 1 : 0;
+        }
+        if (s_fszMode > 0 && s_fsFrame < 2400 && contentReady &&
+            s_particleInitDone && s_partFinishStage >= 4 &&
+            particles::g_particleSystem && glParticleCtx &&
+            (s_fsFrame % 15) == 0 && s_fsFrame > 0) {
+          glfwMakeContextCurrent(glParticleCtx);
+          std::vector<float> ds;
+          int nFish = particles::g_particleSystem->dumpFishDiagnostics(ds);
+          glfwMakeContextCurrent(nullptr);
+          FILE* df = fopen("fishsize_diag.txt", "a");
+          if (df) {
+            fprintf(df, "F %d %d", s_fsFrame, nFish);
+            for (float v : ds) fprintf(df, " %.6g", v);
+            fprintf(df, "\n");
+            fclose(df);
           }
         }
         s_fsFrame++;

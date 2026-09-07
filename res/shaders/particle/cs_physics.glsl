@@ -155,6 +155,9 @@ uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
 // bindWaterMaskUniforms每帧上传(rAct门控: 水波未激活=0)。消费: 鱼块
 // mode3/fsv9/mode4游速图顶×(1-T)。
 uniform float uFishPerspT;
+// #1805: 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 游速透视
+// 衰减参考域(与mesh VS上小下大同一来源bindWaterMaskUniforms上传)
+uniform vec2  uFishPerspSpan;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_emit同源统一;
 // 依赖的uniform已在上方声明: uWaterMaskActive/uWaterMaskCosSin/uFishMaskRect/uWaterMaskTex)
 #include "common/water_mask.glsl"
@@ -673,17 +676,19 @@ void main(){
             int emIdAt = int(p.extra.y);
             if(emIdAt >= 0 && emIdAt < uEmitterWindCount){
                 attract *= abs(emitters[emIdAt].velParams.z); // per-emitter |vfxC| 强度
-                if(emitters[emIdAt].viewParams.y > 0.5){
+                // #1699R9e(风主#8039): 发射位置为固定位置且半径>0 — 鼠标吸引/驱散/
+                // 点击散开忽略发射半径范围外的鼠标事件 (飞鸟/昆虫/鱼群统一;
+                // 半径==0点发射器无鼠标域限制, 交互全图生效)
+                int emModeAt = int(emitters[emIdAt].extraParams.x + 0.5);
+                // #1803(风主#8417): 发射位置为全图(0)/顶部(1)/底部(2)时, 鼠标交互
+                // 不限制在水面mask内 — 仅mode3(逆风侧)/mode4(固定位置)保留mask限制
+                if(emitters[emIdAt].viewParams.y > 0.5 && emModeAt != 0 && emModeAt != 1 && emModeAt != 2){
                     float mIn = (uWaterMaskActive > 0.5)
                         ? waterMaskAt(mousePos)
                         : ((mousePos.x > uBoundsMin.x && mousePos.x < uBoundsMax.x &&
                             mousePos.y > uBoundsMin.y && mousePos.y < uBoundsMax.y) ? 1.0 : 0.0);
                     if(mIn < 0.5) waterMouseIgnore = true;
                 }
-                // #1699R9e(风主#8039): 发射位置为固定位置且半径>0 — 鼠标吸引/驱散/
-                // 点击散开忽略发射半径范围外的鼠标事件 (飞鸟/昆虫/鱼群统一;
-                // 半径==0点发射器无鼠标域限制, 交互全图生效)
-                int emModeAt = int(emitters[emIdAt].extraParams.x + 0.5);
                 if(emModeAt == 4){
                     // R17: 鱼原生坐标(与其他类型一致) — posShape.xy/sizeDir.xy即屏幕域
                     float radAt = max(abs(emitters[emIdAt].sizeDir.x),
@@ -1859,7 +1864,14 @@ void main(){
                     } else { vTop = 1.0; vBot = 0.0; }
                 }
                 float t01 = clamp((pos.y - vBot) / max(vTop - vBot, 1.0), 0.0, 1.0);
-                maxSpdF *= 1.0 - uFishPerspT * t01;
+                // #1805(风主#8422"毫无透视效果"): 参考域改水域纵向范围 — t01
+                // (图底0/图顶1)按水域v区间[uFishPerspSpan.y=水底v, .x=水顶v]
+                // 重映射为水域内满量程(水顶=1最慢/水底=0全速); 全图水域
+                // [0,1]≡旧图片高度语义零变化; 与VS上小下大同一参考域。
+                float sT01 = clamp((t01 - (1.0 - uFishPerspSpan.y))
+                                 / max(uFishPerspSpan.y - uFishPerspSpan.x,
+                                       0.001), 0.0, 1.0);
+                maxSpdF *= 1.0 - uFishPerspT * sT01;
             }
         }
 
@@ -2863,14 +2875,15 @@ void main(){
                     // yaw的z消费连续替换为y消费: 平视(|sinθ|=0)=atan(-vx,-vz)原
                     // 语义零变化; 纯俯视(sinθ=+1)=atan(-vx,vy)头恒贴屏幕运动;
                     // 纯仰视(sinθ=-1)=atan(-vx,-vy)(仰视头投影y'=-cosYaw·cosP)。
-                    // 行为驱动: 只改朝向目标方向, 不动速度/位置。mode3洄游的
-                    // "俯视转纵深"(vz=-dy·sinθ+vy保底0.70)依赖旧z消费语义, 豁免。
-                    float azYawF = -vel.z;
-                    if(fishModeF != 3){
-                        float kPitF = sin(camPitchAngF);
-                        azYawF = (1.0 - abs(kPitF)) * (-vel.z)
-                               + kPitF * abs(kPitF) * vel.y;
-                    }
+                    // 行为驱动: 只改朝向目标方向, 不动速度/位置。
+                    // #1805(风主#8423"还会横着平移向上/向下"): mode3豁免废除 —
+                    // 旧豁免保"俯视转纵深"(yaw吃vz), 但mode3 vy保底0.70使屏幕
+                    // 纵向移动来自vy而z带钳反弹(R12)后vz≈0 → yaw=atan(-vx,~0)
+                    // 水平头+纯vy垂直移动=侧身平移(违反行为驱动准则)。纵深语义
+                    // 由pitch(全3D速度)承载; 头≡屏幕运动全部模式统一。
+                    float kPitF = sin(camPitchAngF);
+                    float azYawF = (1.0 - abs(kPitF)) * (-vel.z)
+                                 + kPitF * abs(kPitF) * vel.y;
                     float yawRawF = atan(-vel.x, azYawF);
                     // EMA权重×trust² (近门限速度的yawRaw噪声翻转强抑制)
                     // #1790R2(风主"转身必须摆尾"): 交互期EMA时间常数/(1+8w)
@@ -4220,9 +4233,21 @@ void main(){
             // 原点形式随旧fx6换算一并废除)
             oob = (abs(l19.x) > rH19.x + rF6
                 || abs(l19.y) > rH19.y + rF6);
+            // #1805(风主#8419"跳变"根治): 出图销毁平滑收尾 — 旧"出图即life=0
+            // 瞬移消失": 侧缘出口的销毁线(x=图缘+半长)落在图片与屏幕间的桌面
+            // 背景带内**可见** → 满尺寸鱼一帧消失=大小跳变。改岸线阻挡消散同款
+            // (L2486): 出图鱼life钳0.66随dt衰减 → VS deathScale 0.66s平滑缩没
+            // (与出生1px渐入对称), R8x消亡鱼速度衰减(4/s冻结)同步接管; life≤0
+            // 走真死路径(配额归还/freeList/alive账目全不变)。衰减期oob持续
+            // 成立(鱼继续远离), min幂等; 仅鱼mask销毁路径平滑, 通用bounds回收
+            // (图外恒屏外不可见)/烟花/飞鸟路径语义不变。
+            if(oob){
+                life = min(life, 0.66);
+                oob = false;   // 不瞬杀, 由life自然衰减至0回收
+            }
         } else if(fishModeOob6==4 || fishModeOob6==3) oob = false;
     }
-    if(life<=0.0||oob){
+    if(life<=0.0){
         // (#1778R14: TEMP-DIAG死因码已删 — 标记只改局部life/vel, death分支
         // 无return落空后主写回写的是陈旧p(velLife只在else存活分支更新),
         // 标记永不持久化=仪器失效; oob执行性已由R13判框数学+runw25实测

@@ -975,6 +975,83 @@ void ParticleSystem::fillDefaultTypeVfx() {
 }
 
 
+// ── #1699R6: 发射器水面范围判定 (风主#8110+#8151"还是会游到水面以外") ──
+// 判定优先级:
+//   1) 水面线框mask(Ripple slot)激活 → 锚点+发射域5×5采样, 任一点在水内=水面鱼
+//      (#1699R6h9g: 锚点单点判定扩展为发射域采样 — mode0全图发射锚点=屏心,
+//       锚点可能在框外但发射域覆盖水面线框, 鱼会出生/游进水内必须限制;
+//       锚点在框外的小域mode4发射器若不触水→9/25点全岸→不限制, 保持#8110语义)
+//   2) 无线框但GL水波sim激活 → 图片显示矩形=水面 (全图水波语义)
+//   3) 都没有 → 非水面鱼 (无折射/不变暗/不强制俯视/无mask限制)
+// #1805: 自uploadEmitterData内lambda抽取为私有方法(诊断dumpFishDiagnostics
+// 复用同源实现, 避免判定逻辑双份漂移)。
+// #1805根治(风主#8419"上方出生的鱼过大/透视缩放跳变"): 实测用户mode3逆风侧
+// 场景waterFish恒0 — ①旧uvLocal分支u=fx/ewW把**世界域**当mask域(图≠全屏时
+// 整体错位, 与shader maskLocal19图片矩形域不一致); ②逆风侧(mode3)/顶部(1)/
+// 底部(2)发射器posShape在**图片外**, 25样本仅1-2个落入图内且常在旱区 →
+// viewParams.y=0 → VS透视上小下大/强制俯视/折射/变暗全灭。
+// 修: ①采样统一图片矩形域(中心+disp+旋转, 与shader同源); ②样本**贴边钳入**
+// 图片矩形再采样(图外发射域→最近图边采样=该发射域是否触达图片水域, 与
+// cs_physics waterAt3贴边求值同哲学) — 逆风侧穿越线必触水域=水面鱼✓。
+float ParticleSystem::computeEmitterWaterFish(float posX, float posY, float halfW, float halfH) const {
+    // #1778R7: 世界域尺寸(渲染路径把screenW_覆写成RT尺寸, 发射器坐标是世界域)
+    const float ewW = (float)(worldW_ > 0 ? worldW_ : screenW_);
+    const float ewH = (float)(worldH_ > 0 ? worldH_ : screenH_);
+    if (ewW < 1.0f || ewH < 1.0f) return 0.0f;
+    // 图片显示矩形(桌面系y下): 中心(centerX,centerY)+disp — mask纹理域
+    // (uvLocal与非uvLocal统一: RT=图矩形, 中心/disp恒有效单一来源)
+    const float hwImg = waterMaskDispW_ * 0.5f, hhImg = waterMaskDispH_ * 0.5f;
+    // 单点采样: frag坐标(y向下) → 水内1 / 岸或域外0 / 无mask体系-1
+    // #1805: 优先图片矩形域(center/disp桌面像素系+旋转); 退化矩形(disp<8px,
+    // 旧规范化调用遗留)回退世界全域映射(mask=全屏语义)
+    const bool imgRectOk = (waterMaskDispW_ >= 8.0f && waterMaskDispH_ >= 8.0f);
+    auto maskSample = [&](float fx, float fy) -> int {
+        if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
+            float u, v;
+            if (imgRectOk) {
+                // 图片局部坐标(含旋转) + 贴边钳入矩形(#1805: 图外发射域采样最近图边)
+                float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
+                float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
+                float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
+                lx = std::clamp(lx, -hwImg, hwImg);
+                ly = std::clamp(ly, -hhImg, hhImg);
+                u = lx / (2.0f * hwImg) + 0.5f;
+                v = ly / (2.0f * hhImg) + 0.5f;
+            } else {
+                // 旧uvLocal世界全域语义(mask矩形=全屏)
+                u = fx / std::max(ewW, 1.0f);
+                v = fy / std::max(ewH, 1.0f);
+            }
+            if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0;
+            int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
+            int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
+            return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1 : 0;
+        }
+        // 无线框但GL水波sim激活 → 图片显示矩形=水面
+        if (rippleSimReady_ && queryRippleActive() &&
+            imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
+            const float fyUp = ewH - fy;
+            return (fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
+                    fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3]) ? 1 : 0;
+        }
+        return -1;
+    };
+    // 锚点+发射域5×5采样 (halfW/H=发射域半宽高; 全图发射域=屏幕 → 角点=屏4角;
+    // 图外域贴边钳到图边=近图边采样, 见函数头#1805注记)
+    int water = 0, unknown = 0;
+    for (int sy = -2; sy <= 2; sy++) {
+        for (int sx = -2; sx <= 2; sx++) {
+            float fx = posX + ewW * 0.5f + (float)sx * halfW * 0.5f;
+            float fy = ewH * 0.5f - (posY + (float)sy * halfH * 0.5f);
+            int r = maskSample(fx, fy);
+            if (r > 0) water++;
+            else if (r < 0) unknown++;
+        }
+    }
+    if (unknown == 25) return 0.0f; // 无任何水面mask体系 → 非水面鱼
+    return water > 0 ? 1.0f : 0.0f;
+}
+
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
@@ -1012,65 +1089,8 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
     // 重置 per-type 星尘开关
     memset(typeStardust_, 0, sizeof(typeStardust_));
 
-    // ── #1699R6: 发射器水面范围判定 (风主#8110+#8151"还是会游到水面以外") ──
-    // 判定优先级:
-    //   1) 水面线框mask(Ripple slot)激活 → 锚点+发射域5×5采样, 任一点在水内=水面鱼
-    //      (#1699R6h9g: 锚点单点判定扩展为发射域采样 — mode0全图发射锚点=屏心,
-    //       锚点可能在框外但发射域覆盖水面线框, 鱼会出生/游进水内必须限制;
-    //       锚点在框外的小域mode4发射器若不触水→9/25点全岸→不限制, 保持#8110语义)
-    //   2) 无线框但GL水波sim激活 → 图片显示矩形=水面 (全图水波语义)
-    //   3) 都没有 → 非水面鱼 (无折射/不变暗/不强制俯视/无mask限制)
-    auto emitterWaterFish = [&](float posX, float posY, float halfW, float halfH) -> float {
-        // #1778R7: 世界域尺寸(渲染路径把screenW_覆写成RT尺寸, 发射器坐标是世界域)
-        const float ewW = (float)(worldW_ > 0 ? worldW_ : screenW_);
-        const float ewH = (float)(worldH_ > 0 ? worldH_ : screenH_);
-        if (ewW < 1.0f || ewH < 1.0f) return 0.0f;
-        // 单点采样: frag坐标(y向下) → 水内1 / 岸或域外0 / 无mask体系-1
-        auto maskSample = [&](float fx, float fy) -> int {
-            if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
-                float u, v;
-                if (maskUvLocal_) {
-                    // ImageArea: FBO即图片矩形, UV直接归一化
-                    // #1699R6h9f: v=fy/H直通 (fy已y向下0=顶; mask row0=曲线v=0=图顶) —
-                    // 旧1.0-fy/H上下镜像=限制到镜像区域(鱼游出真实水面)
-                    u = fx / std::max(ewW, 1.0f);
-                    v = fy / std::max(ewH, 1.0f);
-                } else {
-                    float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
-                    float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
-                    float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
-                    u = lx / std::max(waterMaskDispW_, 1.0f) + 0.5f;
-                    v = ly / std::max(waterMaskDispH_, 1.0f) + 0.5f;
-                }
-                if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0;
-                int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
-                int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
-                return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1 : 0;
-            }
-            // 无线框但GL水波sim激活 → 图片显示矩形=水面
-            if (rippleSimReady_ && queryRippleActive() &&
-                imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
-                const float fyUp = ewH - fy;
-                return (fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
-                        fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3]) ? 1 : 0;
-            }
-            return -1;
-        };
-        // 锚点+发射域5×5采样 (halfW/H=发射域半宽高; 全图发射域=屏幕 → 角点=屏4角)
-        int water = 0, unknown = 0;
-        for (int sy = -2; sy <= 2; sy++) {
-            for (int sx = -2; sx <= 2; sx++) {
-                float fx = posX + ewW * 0.5f + (float)sx * halfW * 0.5f;
-                float fy = ewH * 0.5f - (posY + (float)sy * halfH * 0.5f);
-                int r = maskSample(fx, fy);
-                if (r > 0) water++;
-                else if (r < 0) unknown++;
-            }
-        }
-        if (unknown == 25) return 0.0f; // 无任何水面mask体系 → 非水面鱼
-        return water > 0 ? 1.0f : 0.0f;
-    };
     anyWaterFish_ = false; // #1699R6h8: 每帧重算水面鱼存在标志
+
     bool sawFireworkEmitter = false; // #1766: 无烟花发射器→s_fwMaxSize回落重渐进
 
     for (auto& em : emitters_) {
@@ -1307,7 +1327,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)
         //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
         const float waterFish = (em.type == ParticleType::Snow)
-            ? emitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY) : 0.0f;
+            ? computeEmitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY) : 0.0f;
         if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 本帧存在水面鱼 (诊断/聚合)
         g.viewParams[0] = em.viewAngle;
         g.viewParams[1] = waterFish;
@@ -2414,6 +2434,23 @@ void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
         waterMaskCpu_.assign(r8, r8 + n);
         waterMaskRes_ = res;
         waterMaskDirty_ = true;
+        // #1805: 水域纵向范围扫描(行=mask局部v, row0=图顶) — 首末含水行
+        // 归一化为v∈[0,1]区间; 无水行兜底[0,1](全图透视, 消费端clamp安全)
+        int rowTop = -1, rowBot = -1;
+        for (int y = 0; y < res; y++) {
+            const uint8_t* row = waterMaskCpu_.data() + (size_t)y * res;
+            for (int x = 0; x < res; x++) {
+                if (row[x] > 127) { if (rowTop < 0) rowTop = y; rowBot = y; break; }
+            }
+        }
+        if (rowTop >= 0) {
+            waterSpanTop_ = std::clamp((float)rowTop / (float)res, 0.0f, 0.95f);
+            waterSpanBot_ = std::clamp((float)(rowBot + 1) / (float)res,
+                                       waterSpanTop_ + 0.05f, 1.0f);
+        } else {
+            waterSpanTop_ = 0.0f;
+            waterSpanBot_ = 1.0f;
+        }
     }
     waterMaskActive_ = true;
 }
@@ -2616,6 +2653,9 @@ void ParticleSystem::bindFishMaskRectUniforms(uint32_t program) {
     }
     loc = myGetUniformLocation(program, "uWaterMaskCosSin");
     if (loc >= 0) myUniform2f(loc, waterMaskCosR_, waterMaskSinR_);
+    // #1805: 水域纵向范围(mask局部v域) — 鱼透视上小下大参考域
+    loc = myGetUniformLocation(program, "uFishPerspSpan");
+    if (loc >= 0) myUniform2f(loc, waterSpanTop_, waterSpanBot_);
 }
 
 void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
@@ -2665,6 +2705,9 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
         const bool rActPt = rippleSimReady_ && queryRippleActive();
         myUniform1f(loc, rActPt ? ripplePersp_ : 0.0f);
     }
+    // #1805: 水域纵向范围(mask局部v域[0,1]) — 鱼速透视衰减参考域
+    loc = myGetUniformLocation(program, "uFishPerspSpan");
+    if (loc >= 0) myUniform2f(loc, waterSpanTop_, waterSpanBot_);
     // #1778R7: 世界屏幕尺寸(显示空间=粒子世界坐标域) — 供mode3出屏判定/
     // 半对角wrap等几何语义; uCollision保持RT语义(巡航速度=FBO尺度校准,
     // 风主钦定现状速度, 勿动!)。worldW_≤0回退screenW_。
@@ -3454,6 +3497,12 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
+        // #1803(风主#8417): 世界域尺寸 — VS鱼群透视cameraDist/focalLen消费
+        // (pos是世界域坐标, RT尺寸≠世界尺寸时persp跳变; worldW_≤0回退RT)
+        loc = myGetUniformLocation(meshProgram_, "uWorldScreen");
+        if (loc >= 0) myUniform2f(loc,
+                                  (float)(worldW_ > 0 ? worldW_ : screenW_),
+                                  (float)(worldH_ > 0 ? worldH_ : screenH_));
         loc = myGetUniformLocation(meshProgram_, "uTextureAtlas");
         myUniform1i(loc, 0);
         loc = myGetUniformLocation(meshProgram_, "uAtlasCount");
@@ -3837,6 +3886,80 @@ bool ParticleSystem::hasExternalWindConsumers() const {
         if (em.breezeScale > 0.0f || em.airwaveScale > 0.0f) return true;
     }
     return false;
+}
+
+// #1805诊断(临时): VS鱼尺寸公式全部输入单源快照 — 透视跳变定位用
+int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    const int cnt = maxParticles_;
+    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, cnt * 24 * (int)sizeof(float), buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(buf.data(), ptr, (size_t)cnt * 24 * sizeof(float));
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    // 鱼槽: velLife.w>0 且 type==6, 上限600条
+    const int kMaxFish = 600;
+    int nFish = 0;
+    for (int i = 0; i < cnt && nFish < kMaxFish; i++) {
+        if (buf[(size_t)i * 24 + 7] > 0.0f && buf[(size_t)i * 24 + 16] == 6.0f) {
+            for (int k = 0; k < 24; k++) out.push_back(buf[(size_t)i * 24 + k]);
+            nFish++;
+        }
+    }
+    // env/uniform块(19): time, dt, ripplePersp, perturb, rAct, maskActive,
+    // cx, cy, dw, dh, cosR, sinR, rtW, rtH, worldW, worldH, uvLocal, imgRectW, imgRectH
+    out.push_back((float)env_.time);
+    out.push_back(env_.deltaTime);
+    out.push_back(ripplePersp_);
+    out.push_back(ripplePerturbance_);
+    out.push_back((rippleSimReady_ && queryRippleActive()) ? 1.0f : 0.0f);
+    out.push_back(waterMaskActive_ ? 1.0f : 0.0f);
+    out.push_back(waterMaskCenterX_);
+    out.push_back(waterMaskCenterY_);
+    out.push_back(waterMaskDispW_);
+    out.push_back(waterMaskDispH_);
+    out.push_back(waterMaskCosR_);
+    out.push_back(waterMaskSinR_);
+    out.push_back((float)screenW_);
+    out.push_back((float)screenH_);
+    out.push_back((float)worldW_);
+    out.push_back((float)worldH_);
+    out.push_back(maskUvLocal_ ? 1.0f : 0.0f);
+    out.push_back(imgRectFbo_[2] > 1.0f ? imgRectFbo_[2] : 0.0f);
+    out.push_back(imgRectFbo_[3] > 1.0f ? imgRectFbo_[3] : 0.0f);
+    out.push_back(waterSpanTop_);   // #1805 env块19..20: 水域v区间
+    out.push_back(waterSpanBot_);
+    // Snow emitter块: [nEm] + 每emitter 11f(idx,mode,px,py,pz,sx,sy,sz,view,rate,vfxE,waterFish→12f)
+    int nEm = 0;
+    std::vector<float> emBlock;
+    for (size_t ei = 0; ei < emitters_.size(); ei++) {
+        const auto& em = emitters_[ei];
+        if (em.type != ParticleType::Snow) continue;
+        emBlock.push_back((float)ei);
+        emBlock.push_back((float)em.emitPositionMode);
+        emBlock.push_back(em.posX); emBlock.push_back(em.posY); emBlock.push_back(em.posZ);
+        emBlock.push_back(em.sizeX); emBlock.push_back(em.sizeY); emBlock.push_back(em.sizeZ);
+        emBlock.push_back(em.viewAngle);
+        emBlock.push_back(em.emitRate);
+        emBlock.push_back(em.vfxE);
+        emBlock.push_back(computeEmitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY));
+        nEm++;
+    }
+    out.push_back((float)nEm);
+    out.insert(out.end(), emBlock.begin(), emBlock.end());
+    return nFish;
 }
 
 } // namespace particles

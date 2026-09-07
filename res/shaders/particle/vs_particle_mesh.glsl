@@ -6,6 +6,7 @@ layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
 // R10f: 非均匀变体偏移表 [type*12+variant]=展开顶点流内相对偏移
 layout(std430,binding=11) readonly buffer MeshVarOff{int meshVarOff[];};
 uniform vec2 uScreenSize;
+uniform vec2 uWorldScreen; // #1803: 世界域尺寸(粒子pos坐标域) — 透视cameraDist/focalLen用此, 非RT
 uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
@@ -58,6 +59,7 @@ uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO
 uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0] (dx11ripples同源)
 uniform vec4 uFishMaskRect;    // #1778R21: mask矩形鱼域坐标(cx,cy,hw,hh) — 鱼透视v坐标换算(同cs_physics)
 uniform vec2 uWaterMaskCosSin; // #1778R21: 图旋转cos/sin(同cs_physics maskLocal19)
+uniform vec2 uFishPerspSpan;   // #1805: 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 透视参考域
 uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (#1652 风生微波同源)
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
 uniform vec4 uRippleE;         // [0, 0, active, 0]
@@ -1401,22 +1403,33 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 换算(与cs_physics maskLocal19同源, 含旋转)。旧#1699R6块(发射器水线
         // viewParams.z+盒深驱动0.66~1.48倍)废除 — 用户指定以图片高度为唯一
         // 自变量; 18:59版"顶20%"=T0.8实例, 19:06版泛化为T参数。
+        // #1805(风主#8419"上方出生的鱼应出生即透视正确"): 废除mode3/4发射位置
+        // 门控 — 门控改fishWaterF单一(水面鱼=透视上小下大, 全图/顶部/底部/
+        // 逆风侧/固定位置一律生效); 旧mode门把非3/4模式水面鱼整个排除=上方
+        // 出生全尺寸(过大)。出生渐变mix(1px→全尺寸)与本因子相乘=出生即按
+        // 当前高度透视正确(钦定"出生时就把大小按透视效果设置正确")。
         if(fishWaterF > 0.5){
             int emIdP = int(particleData[base+21]);
             if(emIdP >= 0 && emIdP < uEmitterWindCount){
-                float emModeP = emitters[emIdP].extraParams.x;
-                if(emModeP > 2.5 && emModeP < 4.5){
-                    float T21 = clamp(uRippleB.x, 0.0, 1.0);
-                    if(T21 > 0.003){
-                        vec2 d21 = vec2(pos.x - uFishMaskRect.x,
-                                        uFishMaskRect.y - pos.y);
-                        vec2 l21 = vec2(
-                            uWaterMaskCosSin.x*d21.x + uWaterMaskCosSin.y*d21.y,
-                            -uWaterMaskCosSin.y*d21.x + uWaterMaskCosSin.x*d21.y);
-                        float v21 = clamp(l21.y / max(2.0*uFishMaskRect.w, 1.0)
-                                          + 0.5, 0.0, 1.0);
-                        sizeMul *= 1.0 - T21 * (1.0 - v21);
-                    }
+                float T21 = clamp(uRippleB.x, 0.0, 1.0);
+                if(T21 > 0.003){
+                    vec2 d21 = vec2(pos.x - uFishMaskRect.x,
+                                    uFishMaskRect.y - pos.y);
+                    vec2 l21 = vec2(
+                        uWaterMaskCosSin.x*d21.x + uWaterMaskCosSin.y*d21.y,
+                        -uWaterMaskCosSin.y*d21.x + uWaterMaskCosSin.x*d21.y);
+                    float v21 = clamp(l21.y / max(2.0*uFishMaskRect.w, 1.0)
+                                      + 0.5, 0.0, 1.0);
+                    // #1805(风主#8422/#8423"毫无透视效果"): 参考域改**水域纵向
+                    // 范围** — 旧图片高度全量程在水域只占图片局部条带时透视
+                    // 几乎不可见(底部条带水域实测仅0.63~0.89); 按水域v区间
+                    // [uFishPerspSpan.x=水顶, .y=水底]重映射: 水域顶=×(1-T)
+                    // 满量程上小下大, 全图水域区间[0,1]≡旧语义零变化。
+                    // 出生即按当前高度透视正确(grow渐变与本因子相乘)。
+                    float vS21 = clamp((v21 - uFishPerspSpan.x)
+                                     / max(uFishPerspSpan.y - uFishPerspSpan.x,
+                                           0.001), 0.0, 1.0);
+                    sizeMul *= 1.0 - T21 * (1.0 - vS21);
                 }
             }
         }
@@ -1501,8 +1514,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
                              pos.y + rpHalo.y * size * screenScale,
                              pos.z + rpHalo.z * size * screenScale);
-        float cameraDist = uScreenSize.y * 2.0;  // 相机距离(像素) — 较近以增强Z方向透视感
-        float focalLen   = uScreenSize.y * 2.0;  // 焦距(像素)
+        // #1803(风主#8417): cameraDist/focalLen用世界域尺寸(uWorldScreen)而非RT(uScreenSize)
+        // 根因: pos是世界域坐标(如3840×2160), RT可能仅1024×704 → cameraDist=1408
+        // 远小于世界高度2160 → persp=2048/1408≈1.45(z=0), z±220时persp跳变20%
+        // 修复: cameraDist=worldH*2=4320 → persp≈1.0(z=0), z±220仅±5%平滑变化
+        float camH = max(uWorldScreen.y, uScreenSize.y); // 世界域高度(回退RT)
+        float cameraDist = camH * 2.0;
+        float focalLen   = camH * 2.0;
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
