@@ -26,7 +26,6 @@
 #include "softbody.h"
 #include "softbody_render.h"
 #include "stb_image_write.h"
-#include "test_runner.h" // 用于 cvScreenshotTest
 #include "video_control_panel.h"
 #include "viewer.h"
 #include <imgui.h>
@@ -220,14 +219,9 @@ void saveVideoFrame() {
 }
 
 // ============================================================================
-// 测试标志
+// 调试标志
 // ============================================================================
-bool g_testAll = false;
-bool g_testAllMode = false;
-bool g_autoTest = false;  // --auto-test 模式: 跳过鼠标移出退出等干扰
-bool g_testDragMode = false;
-bool g_logPositions = false;
-bool g_noExit = false;
+bool g_noExit = false;  // --no-exit: 不自动退出(鼠标移出图片不退出)
 
 // F1键状态(全局共享, 避免设置窗口打开/关闭时重复触发)
 bool g_f1WasDownGlobal = false;
@@ -348,15 +342,6 @@ static void inputEnsureVkMap() {
   once = true;
   for (int i = 0; i < g_vkToGlfwCount; i++)
     inputRegisterVkGlfw(g_vkToGlfw[i].vk, g_vkToGlfw[i].glfw);
-}
-
-void setTestFlags(bool testAll, bool testDragMode, bool logPositions,
-                  bool noExit) {
-  g_testAll = testAll;
-  g_testAllMode = testAll;
-  g_testDragMode = testDragMode;
-  g_logPositions = logPositions;
-  g_noExit = noExit;
 }
 
 // ============================================================================
@@ -2424,7 +2409,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     v.mouseWasOnImage = false;
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
-  } else if (!g_testAll && !g_autoTest && !g_noExit && !v.residentMode && !v.isMusic &&
+  } else if (!g_noExit && !v.residentMode && !v.isMusic &&
               !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&

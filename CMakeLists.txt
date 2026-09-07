@@ -681,14 +681,10 @@ endif()
 
 add_executable(fcc WIN32
     src/image_decoder.cpp
-    # #1624: avif编解码剥离插件 — 主体保留门面(facade转发)与selftest宿主
+    # #1624: avif编解码剥离插件 — 主体保留门面(facade转发)
     src/avif_codec.cpp
-    src/avif_selftest_host.cpp
-    # #1624: webm编解码剥离插件 — 主体保留门面(facade/player转发/selftest入口)
+    # #1624: webm编解码剥离插件 — 主体保留门面(facade/player转发)
     src/webm_facade.cpp
-    src/webm_selftest_host.cpp
-    src/fcp_selftest.cpp
-    src/fcp_anim_selftest.cpp
     src/image_save.cpp
     src/image_transform.cpp
     src/fcp_format.cpp
@@ -702,7 +698,6 @@ add_executable(fcc WIN32
     src/fbx_model.cpp      # #1773: FBX 解析/蒙皮/动画烘焙（ufbx）
     src/fbx_render.cpp     # #1773: FBX 多线程 CPU 软光栅化渲染器
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
-    src/fbx_selftest.cpp   # #1773: --fbx-selftest 自测
     src/preloader.cpp
     src/image_ops.cpp
     # #7817: 弱GPU自适应画质(帧率驱动特效降级)
@@ -721,18 +716,12 @@ add_executable(fcc WIN32
     src/music_control_panel.cpp
     src/text_encoding.cpp       # #1603: 文本编码自动检测（CUE/LRC）
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
-    src/encoding_selftest.cpp   # #1603: --encoding-selftest 自测
-    src/contour_fit_selftest.cpp # #1695: --contour-fit-selftest 自动匹配轮廓自测
-    src/curve_bool_selftest.cpp # #1702: --curve-bool-selftest 线框合并/去重布尔自测
-    src/curve_fit_selftest.cpp  # #8262: --curve-fit-selftest 手绘复杂曲线精确拟合自测
     src/plugins/plugin_host.cpp
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp
     src/system_audio_capture.cpp
     src/i18n.cpp
-    src/auto_test_runner.cpp  # #1797 A3: --auto-test 状态机(原main_dx11.cpp内联~2050行)
-    src/filmstrip_test.cpp    # #1797 E1: --filmstrip-test 状态机(原main_dx11.cpp内联240行)
     src/settings_ui.cpp
     src/keybind_system.cpp
     src/file_association.cpp
@@ -742,8 +731,6 @@ add_executable(fcc WIN32
     src/photo_editor/editor_history.cpp
     src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp
-    src/photo_editor/editor_test.cpp
-    src/photo_editor/editor_real_test.cpp
     src/color_popup.cpp
 )
 
@@ -829,7 +816,7 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/sway_recog_gpu_selftest.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
 else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()

@@ -522,11 +522,6 @@ struct ContourFitParams {
   }
 };
 
-// #1736: 自动匹配轮廓 — 算法中间步骤调试钩子 (selftest/诊断用, 默认空)
-// step: 0=fg flood fill后 1=背景分割后 2=框内主类校验后 3=G范围约束后
-//       4=开运算后 5=羽化后 6=二值化后
-extern std::function<void(int step, const uint8_t *mask, int W, int H)>
-    g_contourFitDebugHook;
 
 // #1736: 自动匹配轮廓 — 魔术棒式轮廓匹配
 // inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)

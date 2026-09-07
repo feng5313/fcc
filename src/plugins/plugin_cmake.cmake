@@ -317,7 +317,7 @@ endif()
 
 # ============================================================================
 # fcc_webm_plugin.dll — WebM(AV1)+AVIF 编解码/播放器插件 (事务#1624)
-# 自主体剥离: webm_codec + audio_codec + selftest + avif_codec + avif_selftest
+# 自主体剥离: webm_codec + audio_codec + avif_codec
 # (avif_hw_mf 硬件管线复用编译) 链接: libwebm + opus + avif + aom(#1764直链)
 # 主体经 webm_facade/avif_codec 门面懒加载(fcc_webm_get_api), 缺插件安全降级。
 # ============================================================================
@@ -325,12 +325,9 @@ set(WEBM_PLUGIN_SOURCES
     src/plugins/webm/webm_plugin.cpp
     src/plugins/webm/webm_codec.cpp
     src/plugins/webm/audio_codec.cpp
-    src/plugins/webm/webm_selftest.cpp
-    src/str_convert.cpp          # #1631 Q2: 宽窄/路径编码转换(webm_selftest)
     src/avif_codec_impl.cpp  # #1624: AVIF软编软解(libaom)本体(仅插件编译;
                              # 主体 avif_codec.cpp=门面, 同接口转发本插件)
     src/avif_hw_mf.cpp       # MF AV1 硬编硬解管线 — 与主体复用同一源
-    src/avif_selftest.cpp    # #1624: --avif-selftest 本体(avifSelftestCore)
     src/log.cpp
 )
 add_library(fcc_webm_plugin SHARED ${WEBM_PLUGIN_SOURCES})

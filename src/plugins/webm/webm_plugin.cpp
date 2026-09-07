@@ -476,13 +476,6 @@ static int wvIsAv1NoAudioFile(const char* pathUtf8) {
     return webmc::hasAudioTrack(bytes.data(), bytes.size()) ? 0 : 1;
 }
 
-// ---- selftest (插件内 CLI 输出经 host console_write) ----
-int webmSelftestCore(const std::string& workDir,
-                     int (*out)(const char*, int));  // webm_selftest.cpp
-static int wvSelftest(const char* workDirUtf8, int (*consoleWrite)(const char*, int)) {
-    return webmSelftestCore(workDirUtf8 ? workDirUtf8 : ".", consoleWrite);
-}
-
 // ============================================================================
 // AVIF/AV1 组实现 (#1624: avifc:: 本体已随 avif_codec.cpp 编入本插件;
 // C 包装转发, 主体经 avif_codec.cpp 门面消费)
@@ -637,13 +630,6 @@ static void avStreamClose(AvStream s) {
     delete (avifc::AnimFrameStream*)s;
 }
 
-// ---- AVIF selftest 本体(avif_selftest.cpp 编入插件) ----
-int avifSelftestCore(const std::string& workDir,
-                     int (*out)(const char*, int));  // avif_selftest_plugin.cpp
-static int avSelftest(const char* workDirUtf8, int (*consoleWrite)(const char*, int)) {
-    return avifSelftestCore(workDirUtf8 ? workDirUtf8 : ".", consoleWrite);
-}
-
 
 // ============================================================================
 // FccWebmApi 表
@@ -659,14 +645,13 @@ static const FccWebmApi kWebmApi = {
     wvPlayerReset, wvPlayerSetPaused, wvPlayerIsPaused, wvPlayerSetSpeed,
     wvPlayerGetSpeed, wvPlayerSetLoop, wvPlayerIsLooped, wvPlayerDuration,
     wvPlayerPosition, wvPlayerSeek, wvPlayerStepFrame, wvPlayerCurrentFrame,
-    wvPlayerTotalFrames, wvIsAv1NoAudioFile, wvSelftest,
+    wvPlayerTotalFrames, wvIsAv1NoAudioFile,
     // v2: AVIF组 (#1624 avif剥离进插件)
     avIsAvifData, avHasAlphaTag, avProbeSize,
     avDecodeRgba, avDecodeAnim, avEncodeRgba, avEncodeAnim, avVersionString,
     avHwPrewarmAsync, avHwDetectRefresh, avHwDecodeAvail, avHwEncodeAvail,
     avHwAv1ExtMissing, avHwDetectorName,
     avStreamOpen, avStreamNext, avStreamFrameCount, avStreamClose,
-    avSelftest,
 };
 
 // 导出(FCC_WEBM_PLUGIN_BUILD → fcc_webm_api.h 内声明带 dllexport)

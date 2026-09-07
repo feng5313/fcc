@@ -17,16 +17,8 @@ struct Win32InputBreakdown {
 };
 void processWin32Input(double curTime, Win32InputBreakdown *out = nullptr);
 
-/// 测试标志（从命令行设置，主循环读取）
-extern bool g_testAll;
-extern bool g_testAllMode;
-extern bool g_autoTest;
-extern bool g_testDragMode;
-extern bool g_logPositions;
-extern bool g_noExit;
-
-/// 设置从解析的命令行标志
-void setTestFlags(bool testAll, bool testDragMode, bool logPositions, bool noExit);
+/// 调试标志（从命令行设置，主循环读取）
+extern bool g_noExit;  // --no-exit: 不自动退出
 
 /// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 void saveVideoFrame();

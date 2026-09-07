@@ -1714,8 +1714,6 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // (csRange/uFrameParams.y在昆虫场景下被缩小, 不能用于freeCount边界)
         GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
         if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);
-        GLint tfLoc = myGetUniformLocation(gpu_->physicsProgram, "uTestFlags");
-        if (tfLoc >= 0) myUniform1i(tfLoc, testFlags_);
         // #1674: 清除火焰粒子 (发射器销毁/隐藏 → 无限寿命火焰消亡)
         GLint kfLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillFire");
         if (kfLoc >= 0) myUniform1i(kfLoc, pendingKillFire_ ? 1 : 0);
@@ -2060,8 +2058,6 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
         if (wcLoc >= 0) myUniform1i(wcLoc, 0);                               wuPTick("getUL+set uEmitterWindCount");
         GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
         if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);                   wuPTick("getUL+set uMaxParticlesPhys");
-        GLint tfLoc = myGetUniformLocation(gpu_->physicsProgram, "uTestFlags");
-        if (tfLoc >= 0) myUniform1i(tfLoc, 0);                               wuPTick("getUL+set uTestFlags");
         GLint kfLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillFire");
         if (kfLoc >= 0) myUniform1i(kfLoc, 0);                               wuPTick("getUL+set uKillFire");
         GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
@@ -3607,11 +3603,9 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
           loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
           if (loc >= 0) myUniform1f(loc, nS);
         }
-        // auto-test调试uniform (renderOnly也有, render路径补上)
+        // 调试uniform (renderOnly也有, render路径补上)
         loc = myGetUniformLocation(meshProgram_, "uDebugMode");
         if (loc >= 0) myUniform1i(loc, debugMode_);
-        loc = myGetUniformLocation(meshProgram_, "uTestFlags");
-        if (loc >= 0) myUniform1i(loc, testFlags_);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -4163,8 +4157,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         }
         loc = myGetUniformLocation(meshProgram_, "uDebugMode");
         if (loc >= 0) myUniform1i(loc, debugMode_);
-        loc = myGetUniformLocation(meshProgram_, "uTestFlags");
-        if (loc >= 0) myUniform1i(loc, testFlags_);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         // 单draw-call: 合并所有mesh类型的渲染

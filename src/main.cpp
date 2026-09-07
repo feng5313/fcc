@@ -33,7 +33,6 @@
 #include "ui_theme.h"
 #include "settings_ui.h"
 #include "file_write_guard.h"
-#include "test_runner.h"
 #include "texture_cache.h"
 #ifdef _WIN32
 #include "desktop_wallpaper.h"
@@ -136,11 +135,9 @@ int main(int argc, char **argv) {
 
   // ---- 解析命令行 ----
   std::string pathArg;
-  bool debugMode = false, testAll = false;
-  bool shotMode = false, testDragMode = false, logPositions = false,
-       noExit = false;
+  bool debugMode = false;
+  bool noExit = false;
   bool desktopWallpaperCli = false;
-  std::string shotOut;
 
   if (argc < 2) {
     // 无参数运行: 使用内嵌fcc.jpg
@@ -150,24 +147,12 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--debug") == 0 || strcmp(argv[i], "--log") == 0)
       debugMode = true;
-    else if (strcmp(argv[i], "--test-all") == 0)
-      testAll = true;
-    else if (strcmp(argv[i], "--test-drag") == 0) {
-      testAll = true;
-      testDragMode = true;
-    } else if (strcmp(argv[i], "--log-positions") == 0) {
-      logPositions = true;
-      noExit = true;
-    } else if (strcmp(argv[i], "--no-exit") == 0) {
+    else if (strcmp(argv[i], "--no-exit") == 0) {
       noExit = true;
     } else if (strcmp(argv[i], "--cpu") == 0) {
       setForceCPUSoftBody(true);
     } else if (strcmp(argv[i], "--desktop-wallpaper") == 0) {
       desktopWallpaperCli = true;
-    } else if (strcmp(argv[i], "--shot") == 0) {
-      shotMode = true;
-      if (i + 1 < argc && argv[i + 1][0] != '-')
-        shotOut = argv[++i];
     } else
       pathArg = argv[i];
   }
@@ -176,11 +161,10 @@ int main(int argc, char **argv) {
     dbgPrint("[fcc] 未指定路径，加载内嵌图片\n");
     pathArg = "__embedded__";
   }
+  g_noExit = noExit;
 
-  setTestFlags(testAll, testDragMode, logPositions, noExit);
-
-  // 启用调试日志 (#1591: 仅显式 --debug/--log/--test-all 时开启)
-  if (debugMode || testAll)
+  // 启用调试日志 (#1591: 仅显式 --debug/--log 时开启)
+  if (debugMode)
     setDebugEnabled(true, "");
   else
     setDebugEnabled(false, "");
@@ -523,7 +507,6 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     processWin32Input(curTime);
     mousesample::update(curTime); // #7641 统一鼠标采样/平滑(固定频率,帧率无关,与物理帧率无关)
-    runAutoTest(curTime);
 
     // 延迟视频初始化（等待MPV插件异步加载完成后）
     tryCompletePendingVideo();
@@ -610,7 +593,7 @@ int main(int argc, char **argv) {
                               particles::g_particleUI->isPanelOpen()));
       // Lua/plugin draw callbacks need continuous rendering
       bool pluginUIActive = plugins().hasDrawCallbacks();
-      if (!testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
+      if (!g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
           !softBodyActive && !particleActive && !pluginUIActive &&
           !g_viewer.slideshowActive) { // #1782: 幻灯片模式定时切图不可休眠
@@ -627,13 +610,6 @@ int main(int argc, char **argv) {
     }
 
     renderFrame();
-
-    // 记录位置用于外部分析
-    if (g_logPositions && g_viewer.dimsLoaded) {
-      float cx, cy;
-      g_viewer.imageCenter(cx, cy);
-      dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, glfwGetTime());
-    }
 
     // 全屏 FBO 渲染
     if (!ensureFBO((int)g_viewer.screenW, (int)g_viewer.screenH)) {
@@ -677,17 +653,6 @@ int main(int argc, char **argv) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, g_pixelBuffer);
     myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-    // 截图模式
-    if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
-      if (runShotMode(shotOut))
-        g_viewer.shouldExit = true;
-    }
-
-    // 测试模式
-    if (g_testDragMode && g_viewer.dimsLoaded)
-      // runDragTest(curTime);
-      // runTestAll(curTime);
 
     // 呈现
 #ifdef _WIN32

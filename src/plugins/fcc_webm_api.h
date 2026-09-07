@@ -111,10 +111,6 @@ int      wv_player_total_frames(WvPlayer p);
 // 静态探测(读文件头): AV1且无音轨=1(内置看图播放器路由)
 int      wv_is_av1_no_audio_file(const char* pathUtf8);
 
-// ---- selftest ----
-// 返回失败数(0=全过); 输出经 host console_write
-int wv_selftest(const char* workDirUtf8, int (*console_write)(const char*, int));
-
 // ============================================================================
 // AVIF/AV1 编解码组 (#1624: avif_static/libaom 一并剥离进本插件)
 // 命名前缀 av_; C ABI; 内存约定同上(输出缓冲 wv_free_buffer 释放)
@@ -176,10 +172,6 @@ int     av_stream_next(AvStream s, uint8_t** outRgba, int* outW, int* outH,
 int     av_stream_frame_count(AvStream s);
 void    av_stream_close(AvStream s);
 
-// ---- AVIF 编解码自测(#1624 剥离前 --avif-selftest 本体) ----
-// 返回失败数(0=全过); 输出经 host console_write
-int av_selftest(const char* workDirUtf8, int (*console_write)(const char*, int));
-
 
 // ABI 版本入口
 typedef struct FccWebmApi {
@@ -227,7 +219,6 @@ typedef struct FccWebmApi {
     int      (*player_current_frame)(WvPlayer);
     int      (*player_total_frames)(WvPlayer);
     int      (*is_av1_no_audio_file)(const char*);
-    int      (*selftest)(const char*, int(*)(const char*, int));
     // ---- v2: AVIF/AV1 编解码组(#1624 avif剥离) ----
     int  (*av_is_avif_data)(const uint8_t*, size_t);
     int  (*av_has_alpha_tag)(const uint8_t*, size_t);
@@ -252,7 +243,6 @@ typedef struct FccWebmApi {
     int  (*av_stream_next)(AvStream, uint8_t**, int*, int*, double*);
     int  (*av_stream_frame_count)(AvStream);
     void (*av_stream_close)(AvStream);
-    int  (*av_selftest)(const char*, int(*)(const char*, int));
 } FccWebmApi;
 
 // 插件DLL侧: 定义带 __declspec(dllexport); 主体侧仅声明消费。

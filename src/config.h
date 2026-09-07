@@ -237,12 +237,6 @@ struct FccConfig {
     float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
     float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽)
     float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = peakV + 此值×(rootY−peakV) (0=峰点 1=线框底; 风主#1694: 恢复黄色树干显示) (#8231)
-    // fb-test 自动验收状态机 (--sway-fb-test; 风主 #8220: 总时长须 < --exit-sec 5)
-    float fbTestSettle = 0.35f;        // Phase1: 识别完成后等待时长(秒)
-    float fbTestBeatGap = 0.40f;       // Phase2: 拍1→拍2 间隔(秒) — 摆动相位差
-    float fbTestSeqGap = 0.35f;        // Phase3: 摆幅序列连拍间隔(秒)
-    int fbTestSeqFrames = 5;           // 序列总帧数(含拍2; fb_s0..s{N-1})
-    int fbTestTailFrames = 3;          // Phase4: 完成后空转帧数→自动退出
 
     // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
     bool airwaveEnabled = true;      // 声浪开关(默认开)

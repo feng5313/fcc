@@ -39,7 +39,6 @@ uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
 uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出aniso
-uniform int uTestFlags = 0; // auto-test调试标志: bit1=关闭身体(仅翅膀)
 uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
@@ -2453,9 +2452,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
        return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
-       // auto-test: uTestFlags bit1=关闭身体, 只渲染翅膀便于调试
-       if((uTestFlags & 2) != 0){ discard; return; }
-       float bodyPos = clamp(utag - 5.0, 0.0, 1.0); // 0=头部, 0.5=胸部, 1=尾端
+        float bodyPos = clamp(utag - 5.0, 0.0, 1.0); // 0=头部, 0.5=胸部, 1=尾端
        float bodyA = vColor.a * endFade * atmosW;
        if(bodyA < 0.005) discard;
        vec3 bodyCol;

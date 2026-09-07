@@ -16,9 +16,6 @@
 
 #include "file_association.h"
 #include "avif_codec.h"
-#include "selftest_runner.h"
-#include "auto_test_runner.h" // #1797 A3: --auto-test 状态机(原main内联~2050行)
-#include "filmstrip_test.h"     // #1797 E1: --filmstrip-test 状态机(原main内联)
 #include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
 #include "i18n.h"
 #include "fcc_jpg.h"
@@ -938,14 +935,7 @@ int main(int argc, char **argv) {
     auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                   now.time_since_epoch())
                   .count();
-    unsigned int rngSeed = (unsigned int)(ns & 0xFFFFFFFFu);
-    // R9n100m10: auto-test模式固定种子 — 发射相/姿态确定性.
-    // 根因: rand()时间种子→鱼测试捕获帧姿态随机(转向中前视透视) →
-    // 同mesh表L/H实测7.3vs4.8假差异=多模态审计噪声源.
-    for (int i = 1; i < argc; i++) {
-      if (argv[i] && strstr(argv[i], "--auto-test") != nullptr) { rngSeed = 12345u; break; }
-    }
-    srand(rngSeed);
+    srand((unsigned int)(ns & 0xFFFFFFFFu));
   }
 
   // === D3D11设备异步创建 (Z6c-v2: 移至早kick后) ===
@@ -1054,13 +1044,12 @@ int main(int argc, char **argv) {
 #endif
 
   // 尽早加载配置（CLI i18n 语言）。日志默认关闭(#1591)：
-  // 仅当命令行带 --debug/--log/--test-all/--auto-test 时启用日志输出；
+  // 仅当命令行带 --debug/--log 时启用日志输出；
   // fcc.json 的 debug 字段不再控制日志。
   {
     bool cliLog = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
-          !strcmp(argv[i], "--test-all") || !strcmp(argv[i], "--auto-test")) {
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log")) {
         cliLog = true;
         break;
       }
@@ -1125,7 +1114,6 @@ int main(int argc, char **argv) {
           !strncmp(argv[i], "--associate_file_types", 22) ||
           !strcmp(argv[i], "--unassociate_file_types") ||
           !strcmp(argv[i], "--screenshot") ||
-          !strcmp(argv[i], "--test-particle-gl") ||
           !strcmp(argv[i], "--installer") ||  // #1637: 生成安装程序(CLI)
           !strcmp(argv[i], "--i18n-dump") ||  // #1797: 导出翻译表(CLI)
           !strcmp(argv[i], "--log") ||
@@ -1504,1183 +1492,19 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  // ── #1766(风主#8321"烟花第一/二批巨量爆发crackle·乘数效应") 量化探针 ──
-  // 无头GL(隐藏16²窗口), UI默认烟花参数(个数5/发射率3/s/随机模型), 全程静音;
-  // 每0.5s全池扫描type13按phase分桶(壳/爆星/拖尾/crackle/配额)+最大bombSize,
-  // 覆盖两个场景: ①冷启动12s(会话maxSize成长曲线) ②模拟"关掉再开"重启8s
-  // (旧实现s_fwMaxSize不回落→重启首批即350巨弹)。数据供根因论证, 不改任何行为。
-  for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--fw-probe") != 0) continue;
-    DeleteFileA("C:\\Tools\\fcc\\particle_shader_error.txt");
-    if (!glfwInit()) { cliPrint("glfwInit FAIL\n"); fccForceExitNow(1); }
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    GLFWwindow* w = glfwCreateWindow(16, 16, "fw_probe", nullptr, nullptr);
-    if (!w) { cliPrint("GL ctx FAIL\n"); fccForceExitNow(2); }
-    glfwMakeContextCurrent(w);
-    if (imgl3wInit() != 0) { cliPrint("imgl3w FAIL\n"); fccForceExitNow(3); }
-    if (!particles::initParticleUI(1280, 720)) { cliPrint("particleUI FAIL\n"); fccForceExitNow(4); }
-    auto ps = particles::g_particleSystem;
-    auto addFw = [&](int texIdx = -1) {
-      particles::EmitterConfig e;
-      e.type = particles::ParticleType::Firework;   // 默认全图升空
-      e.emitRate = 3.0f;                            // UI默认 3/s
-      e.maxParticles = 5;                           // UI默认 烟花个数5
-      e.textureIndex = texIdx;                      // -1=随机模型; 4=大椰树 5=满天星 (锁定种类定向验证)
-      e.fwMaxRandomKinds = 10;                      // #1766续: 随机种类(旧默认0→锁定盘龙,
-                                                    // 掩盖了普通种类bombSize>250门回归)
-      e.sfxVolume = 0.0f;                           // 静音(探针不发声)
-      e.posX = 0.0f; e.posY = 0.0f; e.posZ = 0.0f;
-      e.sizeX = 640.0f; e.sizeY = 360.0f; e.sizeZ = 0.0f;
-      e.dirX = 0.0f; e.dirY = 1.0f; e.dirZ = 0.0f;
-      e.coneAngle = 18.0f;
-      e.colorAlpha = 1.0f;
-      return ps->addEmitter(e);
-    };
-    const float dt = 1.0f / 60.0f;
-    int peakCrackle = 0, peakAlive = 0;
-    auto runSegment = [&](const char* tag, int frames) {
-      cliPrint("[fw-probe] === %s ===\n", tag);
-      cliPrint("[fw-probe] t(s)  shell star trail crackle quota alive13 maxBomb | starBySeed[0..9] | free aliveCnt emAlive fwRing | sfx m/l/h/c | health aliveAll non13 maxLive pend maxPend maxLive13 recyclable winNeed floor STUCK\n");
-      for (int f = 0; f < frames; f++) {
-        ps->update(dt);
-        if ((f % 30) == 29) {
-          int b[6]; float mb; int ss[10]; uint32_t cnt[4], sfx[4]; int hh[8] = {};
-          ps->debugScanFireworkPhases(b, mb, ss, cnt, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, hh);
-          particles::ParticleSystem::getFwSfxTotals(sfx);
-          if (b[3] > peakCrackle) peakCrackle = b[3];
-          if (b[5] > peakAlive) peakAlive = b[5];
-          int floorV = ps->debugCsRangeFloor();
-          cliPrint("[fw-probe] %5.1f  %5d %5d %6d %7d %5d %6d %7.0f | %d,%d,%d,%d,%d,%d,%d,%d,%d,%d | %u %u %u %u | %u/%u/%u/%u | %d %d %d %d %d %d %d %d %d %s\n",
-                   (f + 1) * dt, b[0], b[1], b[2], b[3], b[4], b[5], mb,
-                   ss[0], ss[1], ss[2], ss[3], ss[4], ss[5], ss[6], ss[7], ss[8], ss[9],
-                   cnt[0], cnt[1], cnt[2], cnt[3],
-                   sfx[0], sfx[1], sfx[2], sfx[3],
-                   hh[0], hh[1], hh[2], hh[3], hh[4], hh[5], hh[6], hh[7],
-                   floorV, (hh[7] >= floorV) ? "***STUCK***" : "ok");
-        }
-      }
-    };
-    int id = addFw();
-    // #1766 雪崩自适应逐帧追踪: 冷启动段全程监测, shell>20或star>2000(雪崩onset)时
-    // 自动开启60帧窗口逐帧dump + 幽灵槽位(phase<0.5且initLife<0.01)完整记录
-    {
-      int trig = -1;
-      for (int f = 0; f < 720; f++) {
-        ps->update(dt);
-        if (f % 10 == 9 || trig >= 0) {  // 触发后逐帧; 触发前每10帧粗扫
-          int b[6]; float mb; int ss[10]; uint32_t cnt[4]; int sh[16]; float gh[24]; int ghSlot = -1;
-          ps->debugScanFireworkPhases(b, mb, ss, cnt, sh, gh, &ghSlot);
-          if (trig < 0 && (b[0] > 20 || b[1] > 2000)) {
-            trig = f;
-            cliPrint("[fw-probe] === AVALANCHE ONSET fr%d ===\n", f);
-          }
-          if (trig >= 0 && f - trig <= 60) {
-            if (ghSlot >= 0)
-              cliPrint("[fw-probe] fr%d GHOST slot=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.2f,%.2f,%.2f) life=%.4f rot=(%.2f,%.2f,%.3f,%.2f) angV=(%.1f,%.1f,%.0f,%.0f) tc=(%.0f,%.0f,%.2f,%.2f) extra=(%.2f,%.1f,%.1f,%.2f)\n",
-                       f, ghSlot, gh[0], gh[1], gh[2], gh[3], gh[4], gh[5], gh[6], gh[7],
-                       gh[8], gh[9], gh[10], gh[11], gh[12], gh[13], gh[14], gh[15],
-                       gh[16], gh[17], gh[18], gh[19], gh[20], gh[21], gh[22], gh[23]);
-            cliPrint("[fw-probe] fr%d shell=%d star=%d trail=%d crackle=%d free=%u | shells(%d,%d,%d,%d)(%d,%d,%d,%d)\n",
-                     f, b[0], b[1], b[2], b[3], cnt[0],
-                     sh[0], sh[1], sh[2] / 100, sh[3] / 100,
-                     sh[4], sh[5], sh[6] / 100, sh[7] / 100);
-          }
-        }
-      }
-    }
-    cliPrint("[fw-probe] === cold-start summary ===\n");
-    // 模拟用户关掉烟花(删发射器)再重新打开 — 测会话上限是否回落
-    if (id >= 0) ps->removeEmitter(id);
-    ps->killAllParticles();
-    // #1766 雪崩窗口逐帧追踪: 重启后 6-10s 逐帧扫描 (壳弹槽位采样判别重喷vs增殖)
-    id = addFw();
-    cliPrint("[fw-probe] === burstwatch frame-trace (restart) ===\n");
-    cliPrint("[fw-probe] fr  shell star crackle free | shellSlots(slot,pitch,life,initLife)x4\n");
-    for (int f = 0; f < 600; f++) {
-      ps->update(dt);
-      if (f >= 330) {  // 5.5s起 — 雪崩前夜开始逐帧
-        int b[6]; float mb; int ss[10]; uint32_t cnt[4]; int sh[16]; float gh[24]; int ghSlot = -1;
-        int shSeed[8]; float badSh[24]; int badSlot = -1;
-        ps->debugScanFireworkPhases(b, mb, ss, cnt, sh, gh, &ghSlot, shSeed, badSh, &badSlot);
-        if (ghSlot >= 0) {
-          // 幽灵槽位完整dump: posSize|velLife|rotation|angVel|typeColor|extra (#1766-R5字段对齐)
-          cliPrint("[fw-probe] fr%d GHOST slot=%d posSize=(%.1f,%.1f,%.1f,%.1f) velLife=(%.2f,%.2f,%.2f,%.4f) rot=(%.2f,%.2f,%.3f,%.2f) angVel=(%.1f,%.1f,%.0f,%.0f) tc=(%.0f,%.0f,%.2f,%.2f) extra=(%.2f,%.1f,%.1f,%.2f)\n",
-                   f, ghSlot, gh[0], gh[1], gh[2], gh[3], gh[4], gh[5], gh[6], gh[7], gh[8],
-                   gh[9], gh[10], gh[11], gh[12], gh[13], gh[14], gh[15], gh[16], gh[17],
-                   gh[18], gh[19], gh[20], gh[21], gh[22], gh[23]);
-        }
-        // #1766-R6: 真喷子壳直方图(seedT分布)+首dump — 定位量产源
-        if (badSlot >= 0 && (f % 10) == 0)
-          cliPrint("[fw-probe] fr%d BADSH slot=%d posSize=(%.1f,%.1f,%.1f,%.1f) velLife=(%.2f,%.2f,%.2f,%.4f) rot=(%.2f,%.2f,%.3f,%.2f) angVel=(%.1f,%.1f,%.0f,%.0f) tc=(%.0f,%.0f,%.2f,%.2f) extra=(%.2f,%.1f,%.1f,%.2f) | shellAlive-bySeed=%d,%d,%d,%d,%d,%d,%d,%d\n",
-                   f, badSlot, badSh[0], badSh[1], badSh[2], badSh[3], badSh[4], badSh[5], badSh[6], badSh[7], badSh[8],
-                   badSh[9], badSh[10], badSh[11], badSh[12], badSh[13], badSh[14], badSh[15], badSh[16], badSh[17],
-                   badSh[18], badSh[19], badSh[20], badSh[21], badSh[22], badSh[23],
-                   shSeed[0], shSeed[1], shSeed[2], shSeed[3], shSeed[4], shSeed[5], shSeed[6], shSeed[7]);
-        cliPrint("[fw-probe] %3d  %5d %7d %7d %7u | (%d,%d,%d,%d) (%d,%d,%d,%d) (%d,%d,%d,%d) (%d,%d,%d,%d)\n",
-                 f, b[0], b[1], b[3], cnt[0],
-                 sh[0], sh[1], sh[2] / 100, sh[3] / 100,
-                 sh[4], sh[5], sh[6] / 100, sh[7] / 100,
-                 sh[8], sh[9], sh[10] / 100, sh[11] / 100,
-                 sh[12], sh[13], sh[14] / 100, sh[15] / 100);
-      }
-    }
-    if (id >= 0) ps->removeEmitter(id);
-    ps->killAllParticles();
-    id = addFw();
-    runSegment("restart 8s (re-enable after prior use)", 480);
-    if (id >= 0) ps->removeEmitter(id);
-    // #1766-R3 定向验证: 锁定种类段 (随机种类0.5%霉运未覆盖时补强)
-    ps->killAllParticles();
-    id = addFw(5);  // 满天星(variant5→seedT4): 星隐形,crackle=唯一视觉 — 验证250门豁免
-    runSegment("满天星 locked 8s (seedT=4, gate豁免验证)", 480);
-    if (id >= 0) ps->removeEmitter(id);
-    ps->killAllParticles();
-    id = addFw(4);  // 大椰树(variant4→seedT6): 拖尾压力最大 — 验证安全环抢下爆星瞬时完成
-    runSegment("大椰树 locked 20s (seedT=6, 窗口饥饿+长时停发压力测试)", 1200);
-    if (id >= 0) ps->removeEmitter(id);
-    ps->killAllParticles();
-    id = addFw(7);  // 盘龙(variant7→seedT5): 回归对照
-    runSegment("盘龙 locked 8s (seedT=5, 对照)", 480);
-    if (id >= 0) ps->removeEmitter(id);
-    cliPrint("[fw-probe] PEAK crackleAlive=%d alive13=%d\n", peakCrackle, peakAlive);
-    cliPrint("[fw-probe] DONE\n");
-    fccForceExitNow(0);
-  }
-
-  // 粒子 OpenGL 着色器冒烟测试（无窗口业务逻辑）
-  for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--test-particle-gl") != 0)
-      continue;
-    DeleteFileA("C:\\Tools\\fcc\\particle_shader_error.txt");
-    if (!glfwInit()) {
-      cliPrint(_("错误: glfwInit 失败\n"));
-      fccForceExitNow(1);
-    }
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    GLFWwindow* w = glfwCreateWindow(16, 16, "particle_gl_test", nullptr, nullptr);
-    if (!w) {
-      cliPrint(_("错误: 无法创建 GL 4.3 上下文\n"));
-      fccForceExitNow(2);
-    }
-    glfwMakeContextCurrent(w);
-    if (imgl3wInit() != 0) {
-      cliPrint(_("错误: imgl3wInit 失败\n"));
-      fccForceExitNow(3);
-    }
-    bool ok = particles::initParticleUI(1280, 720);
-    cliPrint(_("粒子系统初始化: %s\n"), ok ? "OK" : "FAIL");
-    if (!ok)
-      cliPrint(_("详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"));
-    // 烟花冒烟: 发射器 + 数帧 update (含 SFX 回调路径)
-    if (ok && particles::g_particleSystem) {
-      particles::EmitterConfig e;
-      e.type = particles::ParticleType::Firework;
-      e.emitRate = 6.0f;
-      e.maxParticles = 4;
-      e.sizeOverride = 80.0f;
-      e.posX = 640; e.posY = 600; e.posZ = 0;
-      e.sizeX = 40; e.sizeY = 20; e.sizeZ = 20;
-      e.dirX = 0; e.dirY = 1; e.dirZ = 0;
-      e.coneAngle = 18.0f;
-      e.colorAlpha = 1.0f;
-      e.textureIndex = -1;
-      int id = particles::g_particleSystem->addEmitter(e);
-      for (int f = 0; f < 90; f++) {
-        particles::g_particleSystem->update(1.0f / 60.0f);
-        particles::g_particleSystem->render(0);
-      }
-      if (id >= 0) particles::g_particleSystem->removeEmitter(id);
-      cliPrint(_("烟花 90 帧 update/render: OK\n"));
-    }
-    // #1686 风力敏感性测试: 云雾(11)/烟雾(12) × {风力梯度/负风/风感度/湍流/微风/声浪}
-    // 各120物理帧后 readFirstAliveParticle 对比位移。直接以世界风向量驱动emitter,
-    // 验证CS物理对正/负风向的响应对称性(#7987: 旧版负风被哨兵清零)。
-    if (ok && particles::g_particleSystem) {
-      auto ps = particles::g_particleSystem;
-      // DirectWindInput: 直接施加世界风向量的底层用例
-      //   worldWindX: 世界X风分量 (负=向左, 即270°方向)
-      //   windTurb / breeze / airwave: 湍流与外部风分量
-      //   windFactor: 风感度 (<0=类型默认); breezeScale: 微风系数
-      struct DirectWindInput {
-        const char *label;
-        float worldWindX, windTurb, breeze, airwave;
-        float windFactor, breezeScale;
-      };
-      const DirectWindInput windInputs[] = {
-          {"east_w0",          0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"east_w1",          1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"east_w5",          5.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"east_w10",        10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"east_w30",        30.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          // #1686f: 负风(270°向左)用例 — 旧">=0才有效"哨兵把负风清零成无风(#7987)
-          {"west_w30",       -30.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"west_w10",       -10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"east_w30_wf0.1",  30.0f, 0.0f, 0.0f, 0.0f,  0.1f, 0.0f},
-          {"east_w30_wf0.5",  30.0f, 0.0f, 0.0f, 0.0f,  0.5f, 0.0f},
-          {"turb2",            0.0f, 2.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"breeze0.1",        0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 0.0f},
-          {"breeze0.1_bs5000", 0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 5000.0f},
-          {"airwave1e-4",      0.0f, 0.0f, 0.0f, 1e-4f, -1.0f, 0.0f},
-      };
-      const int types[] = {11, 12};
-      for (int tp : types) {
-        for (const auto &wi : windInputs) {
-          ps->clearEmitters();
-          ps->killAllParticles();
-          particles::EmitterConfig e;
-          e.type = (particles::ParticleType)tp;
-          e.emitRate = 60.0f;
-          e.maxParticles = 8;
-          e.posX = 0; e.posY = 0; e.posZ = 0;
-          e.sizeX = 10; e.sizeY = 10; e.sizeZ = 10;
-          e.dirX = 0; e.dirY = 1; e.dirZ = 0;
-          e.colorAlpha = 1.0f;
-          e.textureIndex = -1;
-          e.windFactorOverride = wi.windFactor;
-          e.lifeOverride = 30.0f;
-          e.massOverride = 0.0f;
-          // per-emitter 风 (#1655): 模拟面板写入
-          e.windBaseX = wi.worldWindX;
-          e.windBaseY = 0.0f;
-          e.windTurbulence = wi.windTurb;
-          // 微风/声浪系数 (默认值, 同 getDefaultBreeze/getDefaultAirwave)
-          e.breezeScale = (wi.breezeScale > 0.0f) ? wi.breezeScale : 20000.0f;
-          e.airwaveScale = 15000.0f;
-          int id = ps->addEmitter(e);
-          // 全局 env: 仅外部风源 (面板风已per-emitter; #1686: env.windBase恒0,
-          // 粒子面板没有全局参数)
-          auto& env = ps->getEnvironment();
-          env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
-          env.windTurbulence = 0.0f;
-          env.breezeWindX = wi.breeze; env.breezeWindY = 0.0f;
-          env.airwaveWindX = wi.airwave; env.airwaveWindY = 0.0f;
-          env.boundMinX = -8000; env.boundMaxX = 8000;
-          env.boundMinY = -8000; env.boundMaxY = 8000;
-          env.boundMinZ = -800; env.boundMaxZ = 800;
-          env.groundY = -4000;
-          float x0 = 0, y0 = 0;
-          bool alive = false;
-          for (int f = 0; f < 130; f++) {
-            ps->update(1.0f / 60.0f);
-            if (f == 9) { // 前10帧发射, 记基准
-              float pd[24];
-              if (ps->readFirstAliveParticle(pd, 4096) >= 0) {
-                x0 = pd[0]; y0 = pd[1]; alive = true;
-              }
-            }
-          }
-          float pd[24];
-          int ridx = ps->readFirstAliveParticle(pd, 4096);
-          if (alive && ridx >= 0) {
-            cliPrint("[windtest] type=%d %-16s dx=%+9.1f dy=%+9.1f vel=(%.1f,%.1f)\n",
-                     tp, wi.label, pd[0] - x0, pd[1] - y0, pd[4], pd[5]);
-          } else {
-            cliPrint("[windtest] type=%d %-16s NO ALIVE (alive0=%d ridx=%d)\n",
-                     tp, wi.label, (int)alive, ridx);
-          }
-          if (id >= 0) ps->removeEmitter(id);
-        }
-      }
-      ps->clearEmitters();
-      ps->killAllParticles();
-      cliPrint(_("[windtest] 完成\n"));
-    }
-    // #1686-R2 端到端测试: 走真实 UI 链路 (applySettings → createCustomEmitter
-    // → applyEmitterPose → updateAndRender)。低层windtest通过但用户实测无效,
-    // 说明断点在 UI 链路。dt=0 模拟无图片场景(g_viewer.dimsLoaded=false)。
-    if (ok && particles::g_particleUI) {
-      auto ui = particles::g_particleUI;
-      auto ps = particles::g_particleSystem;
-      // #1686g: 风向端到端测试 — 角度0~360°(0/360=12点上, 90=3点右, 180=6点下,
-      // 270=9点左, 顺时针连续浮点)。旧#7987bug: 9点(=270°)风X分量为负,
-      // 被"-1未设置哨兵"判空清零 → 向左风变无风, 烟雾只剩升腾(粒子向上飘)。
-      // 本组核对全部基准方向+斜向+参数梯度。
-      struct WindScenario {
-        const char *label;  // 用例名(角度+参数)
-        float angleDeg;     // 风向角度0~360 (0/360=上, 顺时针)
-        float strength;     // 风力
-        float windFactor;   // 风感度 (<0=类型默认)
-        float turb;         // 湍流
-      };
-      const WindScenario scenarios[] = {
-          {"270deg_w0",       270.0f,  0.0f, -1.0f, 1.0f},
-          {"270deg_w1",       270.0f,  1.0f, -1.0f, 1.0f},
-          {"270deg_w10",      270.0f, 10.0f, -1.0f, 1.0f},
-          {"270deg_w30",      270.0f, 30.0f, -1.0f, 1.0f},  // 向左: vX=-30 (旧bug=0)
-          {"0deg_w30",          0.0f, 30.0f, -1.0f, 1.0f},  // 向上: vY=+30
-          {"360deg_w30",      360.0f, 30.0f, -1.0f, 1.0f},  // 12≡0: 与0°同为上
-          {"90deg_w30",        90.0f, 30.0f, -1.0f, 1.0f},  // 向右: vX=+30
-          {"180deg_w30",      180.0f, 30.0f, -1.0f, 1.0f},  // 向下: vY=-30 (旧bug=0)
-          {"315deg_w30",      315.0f, 30.0f, -1.0f, 1.0f},  // 左上斜: vX<0,vY>0
-          {"135deg_w30",      135.0f, 30.0f, -1.0f, 1.0f},  // 右下斜: vX>0,vY<0
-          {"270deg_w30_wf0",  270.0f, 30.0f,  0.0f, 1.0f},
-          {"270deg_w30_wf05", 270.0f, 30.0f,  0.5f, 1.0f},
-          {"270deg_w30_wf1",  270.0f, 30.0f,  1.0f, 1.0f},
-          {"270deg_w30_t0",   270.0f, 30.0f, -1.0f, 0.0f},
-          {"270deg_w30_t2",   270.0f, 30.0f, -1.0f, 2.0f},
-      };
-      const int types2[] = {11, 12, 8}; // #1699R6f: +t8雪flake — 面板风响应e2e数值验证
-      for (int tp : types2) {
-        for (const auto &sc : scenarios) {
-          ps->clearEmitters();
-          ps->killAllParticles();
-          ui->clearPendingKillAll();
-          particles::ParticleSettings s;
-          s.active = true;
-          s.preset = -1;
-          s.selectedType = tp;
-          s.paramTexIdx = 0;
-          s.windDirection = sc.angleDeg;
-          s.windStrength = sc.strength;
-          s.turbulence = sc.turb;
-          // #1699R6g: t8锁flake hv0 — paramTexIdx=1-based变体号(textureIndex=paramTexIdx-1,
-          // CPU端+base82才是绝对槽位): hv0→paramTexIdx=1 (83会=82+82=164→clamp成hv9!)
-          if (tp == 8) { s.paramTexIdx = 1; s.paramMass = 0.1f; } // flake真实默认质量0.1
-          if (sc.windFactor >= 0.0f) s.paramWindFactor = sc.windFactor;
-          else s.paramWindFactor = particles::getDefaultParams(
-                                      (particles::ParticleType)tp).windFactor;
-          s.paramLife = 30.0f;
-          s.paramEmitRate = 60.0f;
-          s.paramSpeed = 1.0f;
-          // #1699R6h3: t8保留上面0.1 — 旧paramMass=0覆盖→mass0漂浮→termV=clamp40
-          // →e2e雪花读数全部是漂浮态假象(真面板applyTypeDefaults=0.1正常下落)
-          if (tp != 8) s.paramMass = 0.0f;
-          s.emitPositionMode = 4;
-          s.emitPosX = 0.5f;
-          s.emitPosY = 0.5f;
-          s.breezeScale = particles::getDefaultBreeze(
-              (particles::ParticleType)tp);
-          s.airwaveScale = particles::getDefaultAirwave(
-              (particles::ParticleType)tp);
-          ui->applySettings(s);
-          float x0 = 0, y0 = 0;
-          bool alive = false;
-          for (int f = 0; f < 130; f++) {
-            ui->updateAndRender(1.0f / 60.0f);
-            if (f == 9) {
-              float pd[24];
-              if (ps->readFirstAliveParticle(pd, 4096) >= 0) {
-                x0 = pd[0]; y0 = pd[1]; alive = true;
-              }
-            }
-          }
-          float pd[24];
-          int ri = ps->readFirstAliveParticle(pd, 4096);
-          if (alive && ri >= 0) {
-            cliPrint("[e2e-wind] t=%d %-18s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
-                     "vel=(%+6.1f,%+6.1f) emWind=(%.1f,%.1f,%.2f)\n",
-                     tp, sc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5],
-                     ps->getEmitterCount() > 0
-                         ? ps->getEmitter(0).windBaseX : -999.0f,
-                     ps->getEmitterCount() > 0
-                         ? ps->getEmitter(0).windBaseY : -999.0f,
-                     ps->getEmitterCount() > 0
-                         ? ps->getEmitter(0).windTurbulence : -999.0f);
-          } else {
-            cliPrint("[e2e-wind] t=%d %-18s NO ALIVE (alive0=%d ri=%d emCnt=%d)\n",
-                     tp, sc.label, (int)alive, ri, ps->getEmitterCount());
-          }
-        }
-      }
-      // #1699R6f(风主#8039): 雪雹陨(t8) 面板风力/风向/湍流响应 e2e数值验证 —
-      // 冰雹(hv4 texIdx86)/陨石(hv6 texIdx88) 90°向右风: w30对w0的横向位移差
-      // 即面板风生效铁证; t0/t5对比湍流响应
-      {
-        struct BoltWindCase { const char *label; int texIdx; float strength; float turb; float mass; };
-        const BoltWindCase boltCases[] = {
-            {"hail_w0",   5,  0.0f, 1.0f, 3.0f},    // 1-based变体号: 5→textureIndex4=hv4冰雹, mass3
-            {"hail_w30",  5, 30.0f, 1.0f, 3.0f},
-            {"meteor_w0",  7,  0.0f, 1.0f, 10.0f},  // 7→textureIndex6=hv6陨铁, mass10
-            {"meteor_w30", 7, 30.0f, 1.0f, 10.0f},
-            {"meteor_w30_t0", 89, 30.0f, 0.0f},
-            {"meteor_w30_t5", 89, 30.0f, 5.0f},
-        };
-        for (const auto &bc : boltCases) {
-          ps->clearEmitters();
-          ps->killAllParticles();
-          ui->clearPendingKillAll();
-          particles::ParticleSettings s;
-          s.active = true;
-          s.preset = -1;
-          s.selectedType = 8;
-          s.paramTexIdx = bc.texIdx; // 锁定hv变体
-          s.windDirection = 90.0f;   // 向右
-          s.windStrength = bc.strength;
-          s.turbulence = bc.turb;
-          s.paramLife = 30.0f;
-          s.paramEmitRate = 60.0f;
-          s.paramSpeed = 1.0f;
-          s.paramMass = bc.mass; // #1699R6h2: 质量3/10 (0会漂浮)
-          s.emitPositionMode = 4;
-          s.emitPosX = 0.5f;
-          s.emitPosY = 0.5f;
-          ui->applySettings(s);
-          float x0 = 0, y0 = 0;
-          bool alive = false;
-          for (int f = 0; f < 130; f++) {
-            ui->updateAndRender(1.0f / 60.0f);
-            if (f == 9) {
-              float pd[24];
-              if (ps->readFirstAliveParticle(pd, 4096) >= 0) {
-                x0 = pd[0]; y0 = pd[1]; alive = true;
-              }
-            }
-          }
-          float pd[24];
-          int ri = ps->readFirstAliveParticle(pd, 4096);
-          if (alive && ri >= 0) {
-            // dbgPrint: cliPrint直写控制台(-mwindows), 重定向log捕获不到 → 用日志流
-            cliPrint("[e2e-wind-t8] %-16s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
-                     "vel=(%+6.1f,%+6.1f)\n",
-                     bc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5]);
-          } else {
-            cliPrint("[e2e-wind-t8] %-16s NO ALIVE\n", bc.label);
-          }
-        }
-        ps->clearEmitters();
-        ps->killAllParticles();
-      }
-      // === R9n99m18 单鱼游动行为e2e (风主#8039: 3D水里游动/不绕自身转圈/缓慢悠闲) ===
-      // mode4中心发射40条满编, 取池前4条鱼7s-21s各自轨迹(每30帧采样0.5s):
-      // 平均/峰值速度(px/s), 直线度(净位移/路径长), z深度波动, 水平转向率。
-      // 判据(4鱼straight中位数, 抗单鱼池槽位随机): medStraight>0.2(非原地绕圈)
-      // && medSpd<250(悠闲) && max zRange>15(3D) && medTurn<120(自然摆尾)
-      // 附首粒子vel dump(诊断"原地小圈": hSpd<vminF保底13px/s=病态线索)
-      {
-        ps->clearEmitters();
-        ps->killAllParticles();
-        ui->clearPendingKillAll();
-        ps->setScreenSize(1920, 1080);
-        particles::ParticleSettings s;
-        s.active = true;
-        s.preset = -1;
-        s.selectedType = 6;
-        s.paramTexIdx = 4;      // 鲨鱼(paramTexIdx=1-based: 1=变体0)
-        s.paramLife = 30.0f;
-        s.paramEmitRate = 150.0f;
-        s.paramSpeed = 1.0f;
-        s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生(缺省0→flyMulF=0.05龟速假象)
-        s.emitRadius = 0.35f;   // #1699R9n100m2: mode4兜底sizeX=sw*0.1(scope=1280→128px)
-                               // →underwaterMode硬钳±134px小盒, 40鱼挤盒=原地画圈假象; 0.35→域±705px
-        // #1699R9n100m2: 屏蔽真实鼠标 — 桌面光标在矩形内时uMouse.z=满激活,
-        // 驱散力-3000px/s²+z力sin周期污染轨迹(实测原地画圈根因#2)
-        ui->setTestMouseDisabled(true);
-        s.emitPositionMode = 4; // 固定位置=图中心
-        s.emitPosX = 0.5f;
-        s.emitPosY = 0.5f;
-        ui->applySettings(s);
-        for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s满编
-        std::vector<float> traj[4];
-        int nFish = 0;
-        for (int f = 420; f < 1260; f++) { // 7s-21s采样14s
-          ui->updateAndRender(1.0f / 60.0f);
-          if (f % 30 == 29) {
-            std::vector<float> p;
-            int nR = ps->readAliveParticlePositions(p, 4);
-            if (nR < 1) continue;
-            if (nFish == 0) nFish = nR > 4 ? 4 : nR;
-            for (int i = 0; i < nFish; i++) {
-              traj[i].push_back(p[i * 3]);
-              traj[i].push_back(p[i * 3 + 1]);
-              traj[i].push_back(p[i * 3 + 2]);
-            }
-            // 首粒子vel dump (每2s一条: 诊断速度构成)
-            if (f % 120 == 119) {
-              float pd[24];
-              if (ps->readFirstAliveParticle(pd, 4096) >= 0)
-                cliPrint("[e2e-fishtraj-dbg] f=%d pos=(%+7.1f,%+7.1f,%+6.1f) "
-                         "vel=(%+6.1f,%+6.1f,%+6.1f) typeCol=(%.1f,%.1f,%.2f,%.2f) "
-                         "rot=(%+.2f,%+.2f,%+.2f)\n",
-                         f, pd[0], pd[1], pd[2], pd[4], pd[5], pd[6],
-                         pd[16], pd[17], pd[18], pd[19], pd[12], pd[13], pd[14]);
-            }
-          }
-        }
-        ps->clearEmitters();
-        double straightA[4], avgSpdA[4], zRangeA[4], turnA[4];
-        bool validA[4] = {false, false, false, false};
-        for (int i = 0; i < nFish; i++) {
-          int nS = (int)(traj[i].size() / 3);
-          if (nS < 8) continue;
-          double pathLen = 0, sumSpd = 0, zMin = 1e9, zMax = -1e9;
-          double turnTotal = 0, prevDx = 0, prevDy = 0; bool havePrev = false;
-          for (int k = 1; k < nS; k++) {
-            double dx = traj[i][k*3] - traj[i][(k-1)*3];
-            double dy = traj[i][k*3+1] - traj[i][(k-1)*3+1];
-            double dz = traj[i][k*3+2] - traj[i][(k-1)*3+2];
-            double d = sqrt(dx*dx + dy*dy + dz*dz);
-            pathLen += d;
-            double spd = d * 2.0; // 0.5s间隔
-            sumSpd += spd;
-            if (traj[i][k*3+2] < zMin) zMin = traj[i][k*3+2];
-            if (traj[i][k*3+2] > zMax) zMax = traj[i][k*3+2];
-            double dh = sqrt(dx*dx + dy*dy);
-            if (dh > 1.0 && havePrev) {
-              double cross = prevDx * dy - prevDy * dx;
-              double dot = prevDx * dx + prevDy * dy;
-              turnTotal += fabs(atan2(cross, dot) * 57.2958);
-            }
-            if (dh > 1.0) { prevDx = dx; prevDy = dy; havePrev = true; }
-          }
-          double dN = traj[i][(nS-1)*3] - traj[i][0];
-          double dNy = traj[i][(nS-1)*3+1] - traj[i][1];
-          double netLen = sqrt(dN*dN + dNy*dNy);
-          straightA[i] = netLen / (pathLen + 1e-9);
-          avgSpdA[i] = sumSpd / (nS - 1);
-          zRangeA[i] = zMax - zMin;
-          turnA[i] = turnTotal / ((nS - 2) * 0.5);
-          validA[i] = true;
-          cliPrint("[e2e-fishtraj] fish#%d n=%d straight=%.2f avgSpd=%.0fpx/s "
-                   "zRange=%.0fpx turnRate=%.0fdeg/s\n",
-                   i, nS, straightA[i], avgSpdA[i], zRangeA[i], turnA[i]);
-        }
-        // 中位数判据 (4鱼取medStraight/medSpd/medTurn + zRange最大)
-        double sSort[4]; int nV = 0;
-        double zMaxAll = 0;
-        for (int i = 0; i < nFish; i++) if (validA[i]) {
-          sSort[nV++] = straightA[i];
-          if (zRangeA[i] > zMaxAll) zMaxAll = zRangeA[i];
-        }
-        if (nV < 3) {
-          cliPrint("[e2e-fishtraj] FAIL valid=%d (采样不足)\n", nV);
-        } else {
-          for (int a = 0; a < nV; a++)
-            for (int b = a + 1; b < nV; b++)
-              if (sSort[a] > sSort[b]) { double t = sSort[a]; sSort[a] = sSort[b]; sSort[b] = t; }
-          double medS = sSort[nV / 2];
-          // medSpd / medTurn
-          double spSort[4], tnSort[4];
-          for (int i = 0; i < nV; i++) { spSort[i] = avgSpdA[i]; tnSort[i] = turnA[i]; }
-          for (int a = 0; a < nV; a++)
-            for (int b = a + 1; b < nV; b++) {
-              if (spSort[a] > spSort[b]) { double t = spSort[a]; spSort[a] = spSort[b]; spSort[b] = t; }
-              if (tnSort[a] > tnSort[b]) { double t = tnSort[a]; tnSort[a] = tnSort[b]; tnSort[b] = t; }
-            }
-          double medSpd = spSort[nV / 2], medTurn = tnSort[nV / 2];
-          bool okTraj = medSpd < 250 && medS > 0.2 && zMaxAll > 15 && medTurn < 120;
-          cliPrint("[e2e-fishtraj] MED nV=%d medStraight=%.2f medSpd=%.0fpx/s "
-                   "maxZ=%.0f medTurn=%.0fdeg/s %s\n",
-                   nV, medS, medSpd, zMaxAll, medTurn, okTraj ? "PASS" : "FAIL");
-        }
-        ps->setScreenSize(1920, 1080);
-      }
-      // === #1699R6h9d/f 水面线框mask域限制e2e (风主#8151: "还是会游到水面以外") ===
-      // 合成非对称水面mask(图下半圆域, 圆心uv(0.5,0.75) r=0.20 — 上/下不对称,
-      // 采样v轴若翻转立即FAIL)+鱼群7s warmup, 统计mask外活鱼数:
-      // mode4(固定位置=圆心, 出生rejection生效性) + mode0(全图发射, 出生大量在
-      // 圆外→活动限制必须拉回) 双场景。判据: outside==0 PASS
-      {
-        struct WmCase { int mode; const char* label; };
-        // #1786: mode0_full用例删除 — R11+水域约束架构只覆盖mode4/2/3/fsv9
-        // (inWaterF判定/cs_emit rejection均无mode0), mode0全图鱼全域游=语义行为;
-        // 旧断言"活动限制拉回水内"是R11前架构, 现恒FAIL=测试过时非回归。
-        // mode4_center继续覆盖出生rejection+活动限制全链路。
-        const WmCase wmCases[] = { {4, "mode4_center"} };
-        // mask: 256² uvLocal语义, 圆心uv(0.5,0.75)(图下半) r=0.20 内=水255
-        // (data row y ↔ v=y/res, 圆在v>0.5侧=图片下半 — 非对称防镜像漏测)
-        // (#1699R9d: 声明提升到子块级 — 下方 fishmouse e2e 复用同一mask)
-        static std::vector<uint8_t> wmTab;
-        const int mres = 256;
-        wmTab.assign((size_t)mres * mres, 0);
-        const float cWm = 0.5f * (float)(mres - 1);
-        const float rWm = 0.75f * (float)(mres - 1);
-        const float rrWm = 0.20f * (float)mres;
-        for (int y = 0; y < mres; y++)
-          for (int x = 0; x < mres; x++) {
-            float dx = (float)x - cWm;
-            float dy = (float)y - rWm;
-            if (dx * dx + dy * dy <= rrWm * rrWm) wmTab[(size_t)y * mres + x] = 255;
-          }
-        for (const auto& wc : wmCases) {
-          ps->clearEmitters();
-          ps->killAllParticles();
-          ui->clearPendingKillAll();
-          ui->setTestMouseDisabled(true); // #1699R9n100m2: 屏蔽桌面真实鼠标(位置统计纯净)
-          // #1786域修正: Wm/Hm必须=真实RT尺寸(initParticleUI(1280,720)) —
-          // 旧1920×1080与RT域错位: mask圆心世界y(-180≠-270)/半径(256≠384)/
-          // CPU判定px换算全错 → mode0_full与fishmouse ignore假FAIL
-          const int Wm = 1280, Hm = 720;
-          ps->setScreenSize(Wm, Hm);
-          ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
-          particles::ParticleSettings s;
-          s.active = true;
-          s.preset = -1;
-          s.selectedType = 6;
-          s.paramTexIdx = 0;          // 随机鱼种
-          s.paramLife = 30.0f;
-          s.paramEmitRate = 150.0f;
-          s.paramSpeed = 1.0f;
-          s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生
-          s.emitRadius = 0.18f;       // #1786域修正配套: 0.18×1280=230px < mask圆r256
-                                      // (活动域≈水域; 旧0.35域448px≫水圆=鱼合法巡游水外≠回归)
-          s.emitPositionMode = wc.mode;
-          s.emitPosX = 0.5f;          // mode4: 发射锚点=mask圆心(图下半) 在线框内 —
-          s.emitPosY = 0.25f;         // applyEmitterPose: posY=(emitPosY-0.5)*sh, y向上 → 0.25=屏幕下1/4=图下半(与mask圆同位)
-          ui->applySettings(s);
-          for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s
-          std::vector<float> wp;
-          int nWm = ps->readAliveParticlePositions(wp, 4096);
-          int inWm = 0, outWm = 0;
-          float maxDistWm = 0.0f;
-          for (int i = 0; i < nWm; i++) {
-            // CPU判定同 emitterWaterFish maskUvLocal修正公式: u=0.5+px/W v=0.5-py/H
-            // (R17原生: 屏幕竖直=粒子y; v向下, v=0.75=图下半mask圆心)
-            float du = (0.5f + wp[i * 3 + 0] / (float)Wm) - 0.5f;
-            float dv = (0.5f - wp[i * 3 + 1] / (float)Hm) - 0.75f;
-            float distWm = sqrtf(du * du + dv * dv);
-            if (distWm > maxDistWm) maxDistWm = distWm;
-            // 判据对齐shader语义: 硬边界=mask值0.5≈r0.200, 柔边带(blur1≈0.004+
-            // 软推区0.5~0.75合法游区)内瞬态巡游不算出界 → 容差0.015
-            if (distWm <= 0.215f) inWm++; else outWm++;
-          }
-          cliPrint("[e2e-watermask] %s: alive=%d inside=%d outside=%d maxDistUV=%.3f (r=0.200) %s\n",
-                   wc.label, nWm, inWm, outWm, maxDistWm,
-                   (outWm == 0) ? "PASS" : "FAIL");
-          ps->clearWaterMask();
-          ps->setScreenSize(1920, 1080);
-        }
-        // === #1699R9d 水面鱼鼠标过滤e2e (风主#8039: "水面线框内鱼群鼠标吸引/驱散
-        //     要忽略水面范围外的鼠标事件") ===
-        // 复用上面合成mask圆域(圆心世界(0,-180) y向上, r=0.20×1280=256px — #1786
-        // 域修正: 按RT 1280×720), mode4鱼群@圆心, warmup 7s编队收敛后注入240帧鼠标力。
-        // 三场景(N=无鼠标基线/A=鼠标在水内圆心attract+1/B=鼠标在岸上(0,+180)水外)
-        // 统一以水内圆心为量距基准(到圆心平均距离):
-        //   ignore=|mDistB-mDistN|<40px (岸上鼠标被忽略≈基线; 若未忽略鱼被吸向
-        //    岸上点→到圆心距离大增)
-        // #1790(风主#8396"吸引不得聚团"): 旧判据pull>20(吸向鼠标收紧)与新语义
-        // 冲突 — 吸引=穿掠-回转循环, 鱼不聚点。改用A场景逐鱼时序极差:
-        //   loop=medRange(24跟踪鱼4s内到鼠标距离dMax-dMin中位数)≥90px
-        //   (穿掠往复=接近/远离大幅交替; 聚团/贴点绕圈≈10~30px) → 响应+不聚团
-        //   双向成立 PASS; A均值mA仅作sanity(|mA-mN|<150防鱼整体出域)。
-        {
-          auto fishMouseRun = [&](float mx, float my, float attract,
-                                  float &mDist, int &aliveN, float &medRange) {
-            ps->clearEmitters();
-            ps->killAllParticles();
-            ui->clearPendingKillAll();
-            ui->clearTestOverrides();
-            ps->setScreenSize(1280, 720);   // #1786域修正: 与RT一致
-            ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
-            particles::ParticleSettings s;
-            s.active = true;
-            s.preset = -1;
-            s.selectedType = 6;
-            s.paramTexIdx = 0;          // 随机鱼种
-            s.paramLife = 30.0f;
-            s.paramEmitRate = 150.0f;
-            s.paramSpeed = 1.0f;
-            s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow); // 游速倍率1=原生
-            s.emitRadius = 0.18f;       // #1786域修正配套: 与watermask用例一致(域≈mask圆)
-            s.emitPositionMode = 4;
-            s.emitPosX = 0.5f;          // 发射锚点=mask圆心 (emitPosY=0.25 → 世界y=-180)
-            s.emitPosY = 0.25f;
-            ui->applySettings(s);
-            ui->setTestMouseDisabled(true); // #1790: 屏蔽桌面真实鼠标(warmup轨迹纯净;
-                                            // setTestMouse注入不受disable影响)
-            for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
-            // #1790: 跟踪槽采集(激活前一次, 选前24活鱼)
-            const int TRK = 24;
-            std::vector<int> trkSlot;
-            std::vector<float> trkMin, trkMax;
-            std::vector<int> trkCnt;
-            if (attract != 0.0f) {
-              std::vector<float> st0;
-              int n0 = ps->readAliveParticleStatesSlot(st0, 4096, 2048);
-              for (int i = 0; i < n0 && (int)trkSlot.size() < TRK; i++) {
-                trkSlot.push_back((int)st0[i * 8]);
-                trkMin.push_back(1e9f); trkMax.push_back(0.0f); trkCnt.push_back(0);
-              }
-            }
-            if (attract != 0.0f) ui->setTestMouse(mx, my, attract); // 哨兵外=注入
-            for (int f = 0; f < 240; f++) {
-              ui->updateAndRender(1.0f / 60.0f); // 4s鼠标力
-              if (attract != 0.0f && (f % 6) == 5) { // 10Hz采样穿掠时序
-                std::vector<float> st;
-                int nS = ps->readAliveParticleStatesSlot(st, 4096, 2048);
-                for (int k = 0; k < (int)trkSlot.size(); k++) {
-                  for (int i = 0; i < nS; i++) {
-                    if ((int)st[i * 8] != trkSlot[k]) continue;
-                    float dx = st[i * 8 + 1] - mx, dy = st[i * 8 + 2] - my;
-                    float d = sqrtf(dx * dx + dy * dy);
-                    if (d < trkMin[k]) trkMin[k] = d;
-                    if (d > trkMax[k]) trkMax[k] = d;
-                    trkCnt[k]++;
-                    break;
-                  }
-                }
-              }
-            }
-            std::vector<float> wp;
-            aliveN = ps->readAliveParticlePositions(wp, 4096);
-            mDist = 0.0f;
-            for (int i = 0; i < aliveN; i++) {
-              // 量距基准恒=水内圆心(0,-180) — 三场景同基准可比
-              // (R17原生: 屏幕竖直=粒子y)
-              float dx = wp[i * 3 + 0] - 0.0f, dy = wp[i * 3 + 1] - (-180.0f);
-              mDist += sqrtf(dx * dx + dy * dy);
-            }
-            if (aliveN > 0) mDist /= (float)aliveN;
-            medRange = -1.0f;
-            if (attract != 0.0f) {
-              std::vector<float> rng;
-              for (int k = 0; k < (int)trkSlot.size(); k++)
-                if (trkCnt[k] >= 20 && trkMax[k] > trkMin[k])
-                  rng.push_back(trkMax[k] - trkMin[k]);
-              if ((int)rng.size() >= 6) {
-                std::sort(rng.begin(), rng.end());
-                medRange = rng[rng.size() / 2];
-              }
-            }
-            ps->clearWaterMask();
-            ps->setScreenSize(1280, 720);
-          };
-          float mN = 0, mA = 0, mB = 0, rngA = -1, rngB = -1;
-          int aN = 0, aA = 0, aB = 0;
-          fishMouseRun(0.0f, -180.0f, 0.0f, mN, aN, rngA);  // N 基线 (无鼠标)
-          fishMouseRun(0.0f, -180.0f, 1.0f, mA, aA, rngA);  // A 鼠标=水内圆心
-          fishMouseRun(0.0f, +180.0f, 1.0f, mB, aB, rngB);  // B 鼠标=岸上(水外)
-          float ignoreDiff = fabsf(mB - mN);
-          bool fmPass = (aN > 0 && aA > 0 && aB > 0) &&
-                        rngA >= 90.0f && ignoreDiff < 40.0f &&
-                        fabsf(mA - mN) < 150.0f;
-          cliPrint("[e2e-watermask-fishmouse] alive=%d/%d/%d mDistN=%.0f mA=%.0f mB=%.0f "
-                   "loopRange=%.0f(>=90) ignore=%.0f(<40) %s\n",
-                   aN, aA, aB, mN, mA, mB, rngA, ignoreDiff,
-                   fmPass ? "PASS" : "FAIL");
-          ui->clearTestOverrides();
-        }
-        // === #1790(风主#8396) 鱼群鼠标吸引穿掠循环e2e — 无mask全域专项 ===
-        // mode4小鱼(variant0, size20, pxS=1.185): 身长L=size×1.75×pxS≈41.7px,
-        // 越过距离O3=每鱼随机3~8L(124~332px)。吸引+0.35(影响半径224px被鱼域
-        // 扩展到max(224, 1.9O3+60), 同时验证#1790半径扩展)。鼠标@域中心(0,0)
-        // 6s, 24鱼12Hz跟踪到鼠标距离; 穿掠速度×1.3巡航/绕行×0.5+随机侧绕:
-        //   medMax≥138(≥1.1×O3min: 越过鼠标≥3.3身长) && medMin≤87(≤0.7×O3min:
-        //   穿近鼠标) && medRange≥90(接近/远离大幅交替=往复穿掠; 聚团≈10~30px)
-        {
-          ps->clearEmitters();
-          ps->killAllParticles();
-          ui->clearPendingKillAll();
-          ui->clearTestOverrides();
-          ps->setScreenSize(1280, 720);
-          ps->clearWaterMask();
-          particles::ParticleSettings s;
-          s.active = true;
-          s.preset = -1;
-          s.selectedType = 6;
-          s.paramTexIdx = 1;      // 小鱼 variant0 (1-based)
-          s.paramLife = 30.0f;
-          s.paramEmitRate = 150.0f;
-          s.paramSpeed = 1.0f;
-          s.vfxC = 0.35f;         // 吸引强度(正) — 影响半径224px+鱼域扩展297px
-          s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
-          s.emitRadius = 0.35f;   // 域448px: 容纳O3+回转弧不出域钳
-          s.emitPositionMode = 4;
-          s.emitPosX = 0.5f;
-          s.emitPosY = 0.5f;      // 域心=世界(0,0)=鼠标点
-          ui->applySettings(s);
-          ui->setTestMouseDisabled(true);
-          for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
-          const int TRK2 = 24;
-          std::vector<int> trkSlot2;
-          std::vector<float> trkMin2, trkMax2;
-          std::vector<int> trkCnt2;
-          {
-            std::vector<float> st0;
-            int n0 = ps->readAliveParticleStatesSlot(st0, 4096, 2048);
-            for (int i = 0; i < n0 && (int)trkSlot2.size() < TRK2; i++) {
-              trkSlot2.push_back((int)st0[i * 8]);
-              trkMin2.push_back(1e9f); trkMax2.push_back(0.0f); trkCnt2.push_back(0);
-            }
-          }
-          ui->setTestMouse(0.0f, 0.0f, 1.0f);
-          for (int f = 0; f < 360; f++) {
-            ui->updateAndRender(1.0f / 60.0f); // 6s吸引循环
-            if ((f % 5) == 4) { // 12Hz采样
-              std::vector<float> st;
-              int nS = ps->readAliveParticleStatesSlot(st, 4096, 2048);
-              for (int k = 0; k < (int)trkSlot2.size(); k++) {
-                for (int i = 0; i < nS; i++) {
-                  if ((int)st[i * 8] != trkSlot2[k]) continue;
-                  float dx = st[i * 8 + 1], dy = st[i * 8 + 2];
-                  float d = sqrtf(dx * dx + dy * dy);
-                  if (d < trkMin2[k]) trkMin2[k] = d;
-                  if (d > trkMax2[k]) trkMax2[k] = d;
-                  trkCnt2[k]++;
-                  break;
-                }
-              }
-            }
-          }
-          std::vector<float> vMin, vMax, vRange;
-          for (int k = 0; k < (int)trkSlot2.size(); k++) {
-            if (trkCnt2[k] >= 48) {
-              vMin.push_back(trkMin2[k]);
-              vMax.push_back(trkMax2[k]);
-              vRange.push_back(trkMax2[k] - trkMin2[k]);
-            }
-          }
-          float medMin2 = -1, medMax2 = -1, medRange2 = -1;
-          bool flOk = false;
-          int alive2 = (int)vMin.size();
-          if (alive2 >= 8) {
-            std::sort(vMin.begin(), vMin.end());
-            std::sort(vMax.begin(), vMax.end());
-            std::sort(vRange.begin(), vRange.end());
-            medMin2 = vMin[vMin.size() / 2];
-            medMax2 = vMax[vMax.size() / 2];
-            medRange2 = vRange[vRange.size() / 2];
-            flOk = (medMax2 >= 138.0f) && (medMin2 <= 87.0f) && (medRange2 >= 90.0f);
-          }
-          cliPrint("[e2e-fishmouse-loop] tracked=%d(>=8) medMin=%.0f(<=87) "
-                   "medMax=%.0f(>=138) medRange=%.0f(>=90) %s\n",
-                   alive2, medMin2, medMax2, medRange2, flOk ? "PASS" : "FAIL");
-          ui->clearTestOverrides();
-        }
-        // === #1790(风主#8396) 鱼群鼠标驱离100ms转向+加速e2e ===
-        // mode4小鱼中心, vfxC=-0.8(驱离, 影响半径=0.8×1280×0.5×0.33≈169px)。
-        // 鼠标开启瞬间逐帧采样40帧(1/60s分辨率), 选鼠开时距鼠标25~80px的鱼
-        // (falloff≥0.53=刚度×5.7), away=normalize(pos-鼠标):
-        //   tHead=首帧 dot(vel.xy,away)/|vel.xy|≥0.8 (摆尾转向完成)
-        //   tSpd =首帧 |vel|≥1.5×v0 (受惊加速完成, v0=鼠开时速度)
-        // PASS: tracked≥6 && medTHead≤0.10s && medTSpd≤0.15s
-        {
-          ps->clearEmitters();
-          ps->killAllParticles();
-          ui->clearPendingKillAll();
-          ui->clearTestOverrides();
-          ps->setScreenSize(1280, 720);
-          ps->clearWaterMask();
-          particles::ParticleSettings s;
-          s.active = true;
-          s.preset = -1;
-          s.selectedType = 6;
-          s.paramTexIdx = 1;      // 小鱼 variant0
-          s.paramLife = 30.0f;
-          s.paramEmitRate = 150.0f;
-          s.paramSpeed = 1.0f;
-          s.vfxC = -0.8f;         // 强驱离 — 影响半径169px
-          s.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
-          s.emitRadius = 0.12f;   // 域154px: 提高内区鱼密度(选样充足)
-          s.emitPositionMode = 4;
-          s.emitPosX = 0.5f;
-          s.emitPosY = 0.5f;
-          ui->applySettings(s);
-          ui->setTestMouseDisabled(true);
-          for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s warmup
-          // 鼠开前采样: 选内区鱼 + away方向 + 初速
-          std::vector<float> st0;
-          int n0 = ps->readAliveParticleStatesSlot(st0, 4096, 2048);
-          std::vector<int> fSlot;
-          std::vector<float> fAwayX, fAwayY, fV0;
-          for (int i = 0; i < n0 && (int)fSlot.size() < 24; i++) {
-            float px = st0[i * 8 + 1], py = st0[i * 8 + 2];
-            float d = sqrtf(px * px + py * py);
-            if (d < 25.0f || d > 80.0f) continue;
-            float vx = st0[i * 8 + 4], vy = st0[i * 8 + 5];
-            float vz = st0[i * 8 + 6];
-            fSlot.push_back((int)st0[i * 8]);
-            fAwayX.push_back(px / d); fAwayY.push_back(py / d);
-            fV0.push_back(sqrtf(vx * vx + vy * vy + vz * vz));
-          }
-          ui->setTestMouse(0.0f, 0.0f, -1.0f);
-          std::vector<float> tHead((size_t)fSlot.size(), -1.0f);
-          std::vector<float> tSpd((size_t)fSlot.size(), -1.0f);
-          for (int f = 0; f < 40; f++) {
-            ui->updateAndRender(1.0f / 60.0f);
-            if ((f % 2) != 1) continue; // 30Hz采样(33ms分辨率, 够100/150ms判据)
-            std::vector<float> st;
-            int nS = ps->readAliveParticleStatesSlot(st, 4096, 2048);
-            for (int k = 0; k < (int)fSlot.size(); k++) {
-              if (tHead[k] >= 0.0f && tSpd[k] >= 0.0f) continue;
-              for (int i = 0; i < nS; i++) {
-                if ((int)st[i * 8] != fSlot[k]) continue;
-                float vx = st[i * 8 + 4], vy = st[i * 8 + 5], vz = st[i * 8 + 6];
-                float sH = sqrtf(vx * vx + vy * vy);
-                float spd = sqrtf(vx * vx + vy * vy + vz * vz);
-                float tS = (f + 1) / 60.0f;
-                if (tHead[k] < 0.0f && sH > 1.0f &&
-                    (vx * fAwayX[k] + vy * fAwayY[k]) / sH >= 0.8f)
-                  tHead[k] = tS;
-                if (tSpd[k] < 0.0f && fV0[k] > 1.0f && spd >= 1.5f * fV0[k])
-                  tSpd[k] = tS;
-                break;
-              }
-            }
-          }
-          std::vector<float> vHead, vSpd;
-          for (int k = 0; k < (int)fSlot.size(); k++) {
-            if (tHead[k] >= 0.0f) vHead.push_back(tHead[k]);
-            if (tSpd[k] >= 0.0f) vSpd.push_back(tSpd[k]);
-          }
-          float medHead = -1, medSpd = -1;
-          bool ffOk = false;
-          if ((int)vHead.size() >= 6 && (int)vSpd.size() >= 6) {
-            std::sort(vHead.begin(), vHead.end());
-            std::sort(vSpd.begin(), vSpd.end());
-            medHead = vHead[vHead.size() / 2];
-            medSpd = vSpd[vSpd.size() / 2];
-            ffOk = (medHead <= 0.100f) && (medSpd <= 0.150f);
-          }
-          cliPrint("[e2e-fishmouse-flee] tracked=%d(>=6) head=%d spd=%d "
-                   "medTHead=%.0fms(<=100) medTSpd=%.0fms(<=150) %s\n",
-                   (int)fSlot.size(), (int)vHead.size(), (int)vSpd.size(),
-                   medHead * 1000.0f, medSpd * 1000.0f, ffOk ? "PASS" : "FAIL");
-          ui->clearTestOverrides();
-        }
-        ps->clearEmitters();
-        ps->killAllParticles();
-      }
-      // #1699R6h4→R9(风主#8139→后续调校): flake坠速钉量验证 — 单粒子顶边
-      // 出生全程轨迹采样(每10帧), vel.y平台=终端坠速。R9语义: termV=
-      // -fallTargetPx=速度滑条(500×paramSpeed)×famK0.14 → paramSpeed=1.0
-      // 时预期-70px/s平台(R6h4旧-450=滑条1600×0.28时代判据已废; 坠速平台
-      // 稳定性=滑条即时可见性守护, 摆动叠加横速属正常)
-      {
-        ps->clearEmitters();
-        ps->killAllParticles();
-        ui->clearPendingKillAll();
-        particles::ParticleSettings s;
-        s.active = true;
-        s.preset = -1;
-        s.selectedType = 8;
-        s.paramTexIdx = 1;            // 1-based变体号1 → hv0 flake
-        s.paramMass = 0.1f;           // flake真实默认质量
-        s.windDirection = 270.0f;
-        s.windStrength = 0.0f;        // 无风纯直落
-        s.turbulence = 1.0f;
-        s.paramLife = 30.0f;
-        s.paramEmitRate = 1.0f;       // 单粒子纯净轨迹 (maxParticles=1)
-        s.paramSpeed = 1.0f;
-        s.emitPositionMode = 4;
-        s.emitPosX = 0.5f;
-        s.emitPosY = 1.0f;            // 顶边出生, 全程720px可观测
-        ui->applySettings(s);
-        for (int f = 0; f <= 130; f++) {
-          ui->updateAndRender(1.0f / 60.0f);
-          if (f % 10 == 0) {
-            float pd[24];
-            if (ps->readFirstAliveParticle(pd, 4096) >= 0)
-              cliPrint("[e2e-flake] f=%03d pos=(%+7.1f,%+7.1f) vel=(%+6.1f,%+6.1f)\n",
-                       f, pd[0], pd[1], pd[4], pd[5]);
-            else
-              cliPrint("[e2e-flake] f=%03d DEAD\n", f);
-          }
-        }
-        ps->clearEmitters();
-        ps->killAllParticles();
-      }
-      ps->clearEmitters();
-      ps->killAllParticles();
-      cliPrint(_("[e2e-wind] 完成\n"));
-    }
-    // #1686b: 双类型共存 per-emitter 互斥验证 —
-    // 云雾+烟雾 同屏, 各自emitter风独立(用户报告互串的回归测试)。
-    // 采样两类粒子各自首例的 vel.x (per-emitter drive 应各自独立)。
-    if (ok && particles::g_particleUI) {
-      auto ui = particles::g_particleUI;
-      auto ps = particles::g_particleSystem;
-      // DualWindPair: 双类型(云雾+烟雾)共存下的独立风力组合
-      //   steamStrength / smokeStrength: 各slot的风力滑条值 (风向同90°向右)
-      struct DualWindPair {
-        const char *label;
-        float steamStrength, smokeStrength;
-      };
-      const DualWindPair dualPairs[] = {
-          {"steam30_smoke0", 30.0f, 0.0f},
-          {"steam0_smoke30", 0.0f, 30.0f},
-          {"both30",         30.0f, 30.0f},
-          {"both0",           0.0f, 0.0f},
-      };
-      for (const auto &dp : dualPairs) {
-        ps->clearEmitters();
-        ps->killAllParticles();
-        ui->clearPendingKillAll();
-        particles::ParticleSettings sa;
-        sa.active = true; sa.preset = -1; sa.selectedType = 11;
-        sa.windDirection = 90.0f; sa.windStrength = dp.steamStrength; sa.turbulence = 1.0f; // #1686g: 90°=向右
-        sa.paramWindFactor = particles::getDefaultParams(
-                                 particles::ParticleType::Steam).windFactor;
-        sa.paramSize = 200.0f; sa.paramLife = 30.0f; sa.paramEmitRate = 60.0f;
-        sa.paramSpeed = 1.0f; sa.paramMass = 0.0f;
-        sa.emitPositionMode = 4; sa.emitPosX = 0.3f; sa.emitPosY = 0.5f;
-        sa.breezeScale = 0.0f; sa.airwaveScale = 0.0f;
-        particles::ParticleSettings sb = sa;
-        sb.selectedType = 12;
-        sb.windStrength = dp.smokeStrength;
-        sb.emitPosX = 0.7f;
-        std::vector<particles::ParticleSettings> lst = {sa, sb};
-        ui->applySettingsList(lst);
-        for (int f = 0; f < 130; f++)
-          ui->updateAndRender(1.0f / 60.0f);
-        float a[5], b[5];
-        bool fa = ps->readFirstAliveOfType(11, a, 8192);
-        bool fb = ps->readFirstAliveOfType(12, b, 8192);
-        // 期望满速: t11 wf=0.4×30/12=1.0→cap1800; t12 wf=0.35×30/12=0.875→cap~2231
-        // (加速时间0.5s内未达上限, 报实际值即可; 关键: 前两行各自"另一方"≈基速)
-        cliPrint("[dual] %-16s t11 vx=%+8.1f(em%.0f) t12 vx=%+8.1f(em%.0f) %s\n",
-                 dp.label,
-                 fa ? a[2] : -9999.0f, fa ? a[4] : -1.0f,
-                 fb ? b[2] : -9999.0f, fb ? b[4] : -1.0f,
-                 (fa && fb) ? "" : "NO-ALIVE");
-      }
-      ps->clearEmitters();
-      ps->killAllParticles();
-      cliPrint(_("[dual] 完成\n"));
-    }
-    // #1686-R4 视觉验证: 云雾渲染像素对比 — 风0 vs 风30 (相同uTime下FS密度场
-    // 平流应产生可见差异)。e2e物理已证有效; 此处量化"用户看到的"纹理飘动。
-    // 注: renderToPixels 走PBO双缓冲(首读滞后), headless下偶发全空 —
-    // 改用 computeCloudWindDrive 数值验证 + 渲染冒烟(有像素即过)。
-    if (ok && particles::g_particleUI) {
-      auto ui = particles::g_particleUI;
-      auto ps = particles::g_particleSystem;
-      // CloudDriveProbe: 云雾FS密度场平流drive数值验证 (风力/风感度梯度)
-      //   strength: 风力; windFactor: 风感度 (<0=类型默认)
-      struct CloudDriveProbe {
-        const char *label;
-        float strength, windFactor;
-      };
-      const CloudDriveProbe driveProbes[] = {
-          {"w0", 0.0f, -1.0f},   {"w1", 1.0f, -1.0f},
-          {"w5", 5.0f, -1.0f},   {"w10", 10.0f, -1.0f},
-          {"w30", 30.0f, -1.0f}, {"w30_wf0", 30.0f, 0.0f},
-          {"w30_wf1", 30.0f, 1.0f},
-      };
-      for (const auto &probe : driveProbes) {
-        ps->clearEmitters();
-        ps->killAllParticles();
-        ui->clearPendingKillAll();
-        particles::ParticleSettings s;
-        s.active = true; s.preset = -1; s.selectedType = 11;
-        s.windDirection = 90.0f; s.windStrength = probe.strength; s.turbulence = 1.0f; // #1686g: 90°=向右
-        s.paramWindFactor = (probe.windFactor >= 0.0f) ? probe.windFactor : particles::getDefaultParams(
-                                particles::ParticleType::Steam).windFactor;
-        s.paramSize = 200.0f; s.paramLife = 30.0f;
-        s.paramEmitRate = 40.0f; s.paramSpeed = 1.0f; s.paramMass = 0.0f;
-        s.emitPositionMode = 4; s.emitPosX = 0.5f; s.emitPosY = 0.5f;
-        s.breezeScale = 0.0f; s.airwaveScale = 0.0f;
-        ui->applySettings(s);
-        ui->updateAndRender(1.0f / 60.0f);
-        float d11 = 0, d12 = 0;
-        ps->computeCloudWindDrive(d11, d12);
-        // FS滚动速度(单位/s)=drive×0.30; 盒半宽~200px → 像素速度
-        cliPrint("[visual] %-9s drv11=%.3f drv12=%.3f fsPx/s=(%.0f,%.0f)\n",
-                 probe.label, d11, d12, d11 * 0.30f * 200.0f, d12 * 0.30f * 200.0f);
-      }
-      ps->clearEmitters();
-      ps->killAllParticles();
-      cliPrint(_("[visual] 完成\n"));
-    }
-    // #1756 洋葱圈验证: 云雾/烟雾特写渲图 → temp/cloudshot_*.png
-    // (单粒子离屏渲图, 参数同下方 auto-test 烟雾变体测试; OD门控阈值标定用)
-    if (ok && particles::g_particleUI) {
-      auto ui = particles::g_particleUI;
-      const int cw = 512, ch = 512;
-      std::vector<unsigned char> cpx((size_t)cw * ch * 4, 0);
-      struct CloudShot { const char *tag; int type; int sv; bool isSteam; };
-      const CloudShot shots[] = {
-          {"steam_sv0", 11, 0, true},  {"steam_sv4", 11, 4, true},
-          {"cloud_sv5", 11, 5, true},  {"smoke_sv6", 12, 6, false},
-          {"smoke_sv7", 12, 7, false}, {"smoke_sv8", 12, 8, false},
-          {"butterfly16", 16, 156, false}, // 对照: --auto-test 有出图先例的真mesh类型
-      };
-      for (const auto &cs : shots) {
-        ui->clearTestOverrides();
-        ui->setTestDebugMode(0);
-        ui->setTestFlags(0);
-        ui->setTestVfx(0.80f, 0.50f, 0.30f);
-        float hue = -1.0f, sat = -1.0f, lit = -1.0f;
-        if (cs.isSteam) particles::getSteamClassicColor(cs.sv, hue, sat, lit);
-        else particles::getSmokeClassicColor(cs.sv, hue, sat, lit);
-        bool cok = ui->renderSingleParticleToPixels(
-            cpx.data(), cw, ch, cs.type, cs.sv, hue, lit, 220.0f, 0.0f, 0.0f, 180);
-        char cp[96];
-        snprintf(cp, sizeof(cp), "temp/cloudshot_%s.png", cs.tag);
-        if (cok) stbi_write_png(cp, cw, ch, 4, cpx.data(), cw * 4);
-        cliPrint("[cloudshot] %s: %s -> %s\n", cs.tag, cok ? "OK" : "FAIL", cp);
-      }
-    }
-    // #1755(风主#8298): 「最大粒子数」硬上限合规 — 落叶(0)/花瓣(1)/蒲公英(2)/
-    // 纸片(3)/火星(4)五大加速类: 低音满级(旧#1726把boost×6..32乘进配额)下,
-    // 活粒子数也必须恒 ≤ 面板「最大粒子数」。驱动 setBassBurstDrive(1,3600)
-    // 模拟满级低音(emitMult=32), maxParticles=8 + 高发射率, 每30帧
-    // debugScanTypeCounts 全池回读断言 count<=8。回归护栏: 旧代码此用例≈256 FAIL。
-    if (ok && particles::g_particleSystem) {
-      auto ps = particles::g_particleSystem;
-      plugins().setBassBurstDrive(1.0f, 3600.0f); // 低音t=1 → emitMult=32 (旧版配额×32)
-      const int boostTypes[] = {0, 1, 2, 3, 4};
-      const int kCap = 8;
-      int maxpFails = 0;
-      for (int tp : boostTypes) {
-        ps->clearEmitters();
-        ps->killAllParticles();
-        particles::EmitterConfig e;
-        e.type = (particles::ParticleType)tp;
-        e.emitRate = 60.0f;             // 高发射率: boost满级时最快冲击上限
-        e.maxParticles = kCap;
-        e.posX = 0; e.posY = 0; e.posZ = 0;
-        e.sizeX = 800; e.sizeY = 400; e.sizeZ = 50;
-        e.colorAlpha = 1.0f;
-        e.textureIndex = -1;
-        e.massOverride = 0.0f;          // 悬浮: 排除坠地出画死亡干扰
-        e.lifeOverride = 30.0f;         // 长寿命: 2.5s窗口内不自然死亡(计数恒定)
-        int id = ps->addEmitter(e);
-        auto& env = ps->getEnvironment();
-        env.boundMinX = -8000; env.boundMaxX = 8000;
-        env.boundMinY = -8000; env.boundMaxY = 8000;
-        env.boundMinZ = -800; env.boundMaxZ = 800;
-        env.groundY = -4000;
-        for (int f = 1; f <= 150; f++) {
-          ps->update(1.0f / 60.0f);
-          if (f % 30 == 0) {
-            int counts[17] = {}; float ft4[8];
-            ps->debugScanTypeCounts(counts, ft4);
-            bool pass = counts[tp] <= kCap;
-            if (!pass) maxpFails++;
-            cliPrint("[maxp] t=%d f=%3d alive=%2d cap=%d %s\n",
-                     tp, f, counts[tp], kCap, pass ? "PASS" : "FAIL");
-          }
-        }
-        if (id >= 0) ps->removeEmitter(id);
-      }
-      plugins().setBassBurstDrive(0.0f, 0.0f);
-      ps->clearEmitters();
-      ps->killAllParticles();
-      cliPrint("[maxp] %s (fails=%d)\n", maxpFails == 0 ? "PASS" : "FAIL",
-               maxpFails);
-      if (maxpFails > 0) ok = false;
-    }
-    if (particles::g_particleUI) {
-      particles::g_particleUI->shutdown();
-      delete particles::g_particleUI;
-      particles::g_particleUI = nullptr;
-    }
-    glfwDestroyWindow(w);
-    glfwTerminate();
-    fccForceExitNow(ok ? 0 : 10);
-  }
 
 #ifdef _WIN32
-  // --debug / --log / --auto-test / --test-all 是测试场景，需要独占运行，
+  // --debug / --log 是诊断场景，需要独占运行，
   // 不做单实例互杀（避免被驻留实例挡住或把命令行转发给老实例）
   {
     bool testMode = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
-          !strcmp(argv[i], "--auto-test")
-          || !strcmp(argv[i], "--filmstrip-test")
-          || !strcmp(argv[i], "--test-all")) {
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log")) {
         testMode = true; break;
       }
     }
     if (testMode) {
-      dbgPrint("[fcc] 测试模式(--debug/--log/--auto-test): 跳过单实例检查\n");
+      dbgPrint("[fcc] 诊断模式(--debug/--log): 跳过单实例检查\n");
     } else {
       killExistingInstance();
     }
@@ -2722,14 +1546,6 @@ int main(int argc, char **argv) {
       .nargs('?')
       .default_value(std::string{});
 
-  ap.add_argument("--auto-test").flag().help("自动化测试");
-  // #7319: watchdog默认5s(自动测试必须5秒内退出); --auto-test-timeout N 可覆盖
-  ap.add_argument("--auto-test-timeout").help("auto-test watchdog秒数(默认5)").default_value(std::string("5"));
-  ap.add_argument("--filmstrip-test").flag().help("预览条端到端测试(打开预览条+设为封面)");
-  ap.add_argument("--test-all").flag().help("全量测试");
-  ap.add_argument("--test-drag").flag().help("拖拽测试");
-  ap.add_argument("--log-positions").flag().help("记录位置");
-  ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
   ap.add_argument("--cpu").flag().help(
@@ -2740,15 +1556,6 @@ int main(int argc, char **argv) {
   ap.add_argument("--aq-stress")
       .flag()
       .help("#7817 自适应画质压测: 目标帧率提至240fps驱动全链降级验证");
-  ap.add_argument("--test-zoom")
-      .help("#1681 缩放性能测试: 启动N秒后平滑缩放到指定倍率(如2.8/4.0)并保持, 观察帧率")
-      .default_value(std::string(""));
-  ap.add_argument("--test-zoom-delay")
-      .help("#1681 缩放前的等待秒数(默认2.0, 等粒子就绪)")
-      .default_value(std::string("2.0"));
-  ap.add_argument("--test-zoom-shot")
-      .help("#1681 缩放到位后截图BMP(视觉验证RT变换正确性)再退出")
-      .default_value(std::string(""));
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
@@ -2758,52 +1565,6 @@ int main(int argc, char **argv) {
   // 格式转换模式
   ap.add_argument("--convert")
       .help("格式转换目标路径（无 UI，扩展名决定格式）");
-  ap.add_argument("--avif-selftest")
-      .flag()
-      .help("AVIF 编解码自测（无 UI，纯 CPU 往返验证）");
-  ap.add_argument("--fcp-selftest")
-      .flag()
-      .help("FCP 格式自测（动画往返 + 多层有损/无损策略）");
-  ap.add_argument("--fcp-anim-selftest")
-      .flag()
-      .help("FCP 动画播放器自测（帧序列/起播/子集/插值/内存帧源）");
-  ap.add_argument("--webm-selftest")
-      .flag()
-      .help("WebM(AV1) 编解码自测（编码往返/探测/变长帧时长）");
-  ap.add_argument("--encoding-selftest")
-      .flag()
-      .help("文本编码自动检测自测（BOM/UTF-8/系统ANSI，CUE/LRC乱码，#1603）");
-  ap.add_argument("--contour-fit-selftest")
-      .flag()
-      .help("自动匹配轮廓算法自测（合成图像边缘吸附精度/属性继承/失败路径，#1695）");
-  ap.add_argument("--curve-bool-selftest")
-      .flag()
-      .help("线框合并/去重布尔运算自测（并集/差集/类型过滤/覆盖删除/分裂，#1702）");
-  ap.add_argument("--curve-fit-selftest")
-      .flag()
-      .help("手绘复杂曲线精确拟合自测（拐点计数/精确匹配/尖角零偏差/≤256收敛，#8262）");
-  ap.add_argument("--fbx-selftest")
-      .flag()
-      .help("FBX 加载/蒙皮/骨骼动画/软渲染自测（ufbx解析/权重/动画差异/性能，#1773）");
-  ap.add_argument("--fx-mask-selftest")
-      .flag()
-      .help("水面mask排除其他线框自测（正片并集/挖除/反相挖孔/签名失效，#1717）");
-  ap.add_argument("--sway-recog-selftest")
-      .flag()
-      .help("树林/草地GPU Compute Shader识别自测（物理数据曲线数值校验+trees-grasses.png，#1694）");
-  ap.add_argument("--sway-drag-stress")
-      .flag()
-      .help("树林线框拖动压力自测（自动注入Forest线框+300帧模拟控制点拖动，#1694）");
-  ap.add_argument("--sway-fb-test")
-      .flag()
-      .help("FB验收自测（注入树林×3+草地线框→默认显示线框→FB 1/4导出temp/fb.jpg，#1694; #8249物理数据显示已去除）");
-  ap.add_argument("--sway-fb-test-amp")
-      .help("fb-test 注风幅值覆盖 (0~1; 默认0.55; 双档对比验证幅度↔风力关联)")
-      .scan<'g', float>()
-      .default_value(0.55f);
-  ap.add_argument("--edit-fcp-test")
-      .flag()
-      .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
   ap.add_argument("--quality")
       .help("JPEG/WebP 质量 (1-100)")
       .scan<'i', int>()
@@ -2820,14 +1581,6 @@ int main(int argc, char **argv) {
       .help("N秒后自动退出（调试用）")
       .scan<'i', int>()
       .default_value(0);
-  ap.add_argument("--fish-dump")
-      .help("每N秒dump活粒子位置(粒子px, y向上原点屏心) — #1778R6验证用")
-      .scan<'f', float>()
-      .default_value(0.0f);
-  ap.add_argument("--orn-test")
-      .help("#8066 挂饰自动测试: 注入标准链/坠/穗/珠帘/摆锤五线框")
-      .default_value(false)
-      .implicit_value(true);
 
   try {
     ap.parse_args(argc, argv);
@@ -2843,50 +1596,13 @@ int main(int argc, char **argv) {
 
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0,
            pathArg.c_str());
-  bool autoTest = ap.get<bool>("--auto-test");
-  g_autoTest = autoTest;
-  // #1797 A3: --auto-test-timeout 预解析(auto-test runner watchdog 用,
-  // 原 watchdog 段内联的 argparse 查询移至此处一次完成)
-  int autoTestTimeoutSec = 5;
-  try {
-    auto v = ap.get<std::string>("--auto-test-timeout");
-    int s = std::atoi(v.c_str());
-    if (s > 0) autoTestTimeoutSec = s;
-  } catch (...) {}
-  bool filmstripTest = ap.get<bool>("--filmstrip-test");
-  bool testAll = ap.get<bool>("--test-all");
-  bool testDragMode = ap.get<bool>("--test-drag");
-  bool logPositions = ap.get<bool>("--log-positions");
   bool noExit = ap.get<bool>("--no-exit");
+  g_noExit = noExit;
   int exitSec = ap.get<int>("--exit-sec");
-  // #1778R6: 活粒子位置周期dump (帧循环内消费)
-  float fishDumpSec = ap.get<float>("--fish-dump");
-  // ★#8066 挂饰自动测试开关(#1697)
-  bool ornTestCli = ap.get<bool>("--orn-test");
-  bool shotMode = ap.is_used("--shot");
-  std::string shotOut =
-      ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
   bool alwaysClothesCli = ap.get<bool>("--always-clothes");
-  // #1681 --test-zoom: 启动delay秒后平滑缩放到zoom倍率并保持 (配--exit-sec N用)
-  float testZoomTarget = 0.0f;   // >0 启用
-  double testZoomDelay = 2.0;    // 延迟(秒)
-  std::string testZoomShot;      // 非空=到位后截图
-  {
-    std::string zs = ap.get<std::string>("--test-zoom");
-    if (!zs.empty()) {
-      testZoomTarget = (float)atof(zs.c_str());
-      if (testZoomTarget > 0.01f) {
-        testZoomDelay = atof(ap.get<std::string>("--test-zoom-delay").c_str());
-        if (testZoomDelay < 0.0) testZoomDelay = 0.0;
-        testZoomShot = ap.get<std::string>("--test-zoom-shot");
-        dbgPrint("[test-zoom] 已启用: %.2fs后缩放到%.2fx%s\n", testZoomDelay,
-                 testZoomTarget, testZoomShot.empty() ? "" : " (到位后截图)");
-      } else testZoomTarget = 0.0f;
-    }
-  }
 #ifdef _WIN32
   bool desktopWallpaperCli = ap.get<bool>("--desktop-wallpaper");
 #else
@@ -2902,90 +1618,6 @@ int main(int argc, char **argv) {
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
-  // ---- AVIF 编解码自测：无 UI，纯 CPU 往返验证后退出 ----
-  // 覆盖: 静态有损/无损、动画序列(跨帧)、探测、硬件检测报告
-  // #1624: avif剥离插件 — 自测本体在插件内, 门面转发(缺插件=明确失败)
-  if (ap.is_used("--avif-selftest")) {
-    int fails = avifSelftestHostMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- FCP 格式自测：动画往返 + 多层有损/无损策略 ----
-  if (ap.is_used("--fcp-selftest")) {
-    int fails = fcpSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- FCP 动画播放器自测：帧序列/起播/子集/插值/内存帧源 ----
-  if (ap.is_used("--fcp-anim-selftest")) {
-    int fails = fcpAnimSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- WebM(AV1) 编解码自测：编码往返(硬编优先)/探测/变长帧时长 ----
-  // #1624: webm剥离插件 — 主体转发: ①插件selftest(经console_write回调)
-  // ②editor端到端用例(editor保存→facade→插件, 主体侧验证)
-  if (ap.is_used("--webm-selftest")) {
-    int fails = webmSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- 文本编码自动检测自测 (#1603): CUE/LRC 乱码修复验证 ----
-  if (ap.is_used("--encoding-selftest")) {
-    int fails = encodingSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- 自动匹配轮廓算法自测 (#1695): 合成图像边缘吸附验证 ----
-  if (ap.is_used("--contour-fit-selftest")) {
-    int fails = contourFitSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- 线框合并/去重布尔运算自测 (#1702): 并集/差集精确性验证 ----
-  if (ap.is_used("--curve-bool-selftest")) {
-    int fails = curveBoolSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- 手绘复杂曲线精确拟合自测 (#8262): 拐点计数/精确匹配/尖角/上限 ----
-  if (ap.is_used("--curve-fit-selftest")) {
-    int fails = curveFitSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- FBX 加载/蒙皮/骨骼动画/软渲染自测 (#1773): 纯 CPU 全链路 ----
-  if (ap.is_used("--fbx-selftest")) {
-    int fails = fbxSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- 水面mask排除其他线框自测 (#1717/#8125): 挖除/反相挖孔/签名失效 ----
-  if (ap.is_used("--fx-mask-selftest")) {
-    int fails = fxcurvemask::fxMaskSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- #1694 v10 GPU识别自测: headless D3D11 全管线 + 曲线数值校验 ----
-  if (ap.is_used("--sway-recog-selftest")) {
-    int fails = swayRecogGpuSelftestMain(pathToUtf8(fs::current_path()));
-    fccForceExitNow(fails == 0 ? 0 : 1);
-  }
-
-  // ---- #1694 拖动压力自测: 需要真实窗口+swapchain (复现风主拖树林线框崩溃) ----
-  bool swayDragStress = ap.is_used("--sway-drag-stress");
-
-  // ---- #1694 FB验收自测: 注入树林×3+草地线框(与selftest陆地盒一致) →
-  //      默认显示线框 (物理数据显示已去除 #8249) → 等识别稳定 → FB 1/4 导出 temp/fb.jpg ----
-  bool swayFbTest = ap.is_used("--sway-fb-test");
-  float swayFbTestAmp = ap.get<float>("--sway-fb-test-amp");
-
-  // ---- 编辑器fcp动画模式端到端自测: 需要GUI(渲染管线), 主循环驱动 ----
-  bool editFcpTest = ap.is_used("--edit-fcp-test");
-  if (editFcpTest && pathArg.empty()) {
-    cliPrint(_("错误: --edit-fcp-test 需要指定 .fcc 动画文件\n"));
-    fccForceExitNow(1);
-  }
 
   // ---- 命令行转换模式：无 UI，直接转换后退出 ----
   if (ap.is_used("--convert")) {
@@ -3002,7 +1634,7 @@ int main(int argc, char **argv) {
     fccForceExitNow(ok ? 0 : 1);
   }
 
-  if (pathArg.empty() && !autoTest) {
+  if (pathArg.empty()) {
     // No arguments: display embedded fcc.jpg directly from memory
     g_viewer.embeddedDisplay = true;
     g_viewer.residentMode = true; // 无参数启动：速退模式默认关闭（驻留）
@@ -3010,9 +1642,6 @@ int main(int argc, char **argv) {
     dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
   }
 
-  setTestFlags(testAll, testDragMode, logPositions, noExit);
-  if (swayFbTest)
-    setTestFlags(false, false, false, true);   // #1694: FB验收自测禁鼠标移出退出
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
@@ -3032,9 +1661,7 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
   // ---- 截屏全局热键注册（配置已加载） ----
-  // #8094: auto-test 不注册系统级热键 (RegisterHotKey(nullptr)=全系统截获该组合键)
-  if (!autoTest)
-    registerScreenshotHotkeyFromConfig();
+  registerScreenshotHotkeyFromConfig();
 #endif
 
 #ifdef _WIN32
@@ -3139,12 +1766,8 @@ int main(int argc, char **argv) {
 #endif
   double tDirEnd = platformGetTime();
   if (g_viewer.images.empty()) {
-    // auto-test模式: 不需要图片参数, 测试自己加载测试数据
-    if (autoTest) {
-      dbgPrint("[auto-test] 无图片参数, 使用内置测试数据\n");
-    }
     // 如果输入是视频文件且MPV不可用，给出明确提示
-    else if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
+    if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                                 ImageList::isMusicFile(utf8ToPath(pathArg))))
       cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"),
                pathArg.c_str());
@@ -3160,7 +1783,7 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
            g_viewer.images.empty()
-               ? "(auto-test内置数据)"
+               ? "(无图)"
                : g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
   dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
            (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
@@ -3171,8 +1794,6 @@ int main(int argc, char **argv) {
   g_viewer.screenW = (float)fbW;
   g_viewer.screenH = (float)fbH;
 
-  // Z6c-v2: fccTestMode声明前移(原窗口类注册后), kick模式裁定需要
-  const bool fccTestMode = swayFbTest || testAll || autoTest || ornTestCli;
   // ---- 粒子系统：全程异步（后台 GL 初始化；主线程分帧收尾 DX/设置）----
   // 禁止在 Present 前/同帧同步 init（会卡 100ms+）。ImGui 面板仅主线程。
   // #1778-R6: static化 — captureless lambda(热重载注册/worker访问)要求
@@ -3491,8 +2112,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         if (const char* v = getenv(e))
           if (*v && atoi(v) > 0) envDiag = true;
       }
-      s_pwMode = !autoTest && !testAll && !swayFbTest && !fccTestMode &&
-                 !envDiag && !g_fastRenderMode;
+      s_pwMode = !envDiag && !g_fastRenderMode;
       if (s_pwMode) {
         // 主线程的粒子GL/重活调用 → 路由到worker作业队列
         particles::setParticleOwnerRoute(
@@ -3893,47 +2513,6 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
   }
 #endif
 
-  // ★#8066 挂饰自动测试(#1697): 对当前图注入标准链/坠/穗三线框 —
-  //   棋盘格等任意图片立变挂饰测试床; 配合 --exit-sec N / FCC_ORN_DUMP
-  //   使用: fcc.exe --debug --orn-test --exit-sec 20 <图片>
-  if (ornTestCli && !g_viewer.images.empty()) {
-    auto addOrn = [](std::vector<ImVec2> a) {
-      BezierCurve c;
-      c.anchors = std::move(a);
-      c.isRect = false;
-      c.objectKind = ObjectKind::Ornament;
-      g_overlay.currentCurves().push_back(c);
-    };
-    // ★#8082 烟测床锚点按控制点拓扑设计(风主明示分类规则, classifyOrnament
-    //   拓扑规则优先于形状启发): 链=顶2底2, 坠=顶1底3(bbH<0.15非锤),
-    //   穗=顶3底1. 中间锚点全部落在中间1/2高度带内.
-    // 链条(细长竖条): 顶2(0.100)+中2(0.300)+底2(0.550) → nT=2,nB=2 → Chain
-    addOrn({{0.312f,0.100f},{0.338f,0.100f},{0.339f,0.300f},{0.335f,0.550f},
-            {0.315f,0.550f},{0.311f,0.300f}});
-    // 吊坠(水滴: 尖顶+圆肚): 顶1(0.660)+中2(0.730)+底3(0.790~0.800) →
-    //   nT=1,nB=3, bbH=0.140<0.15 → Pendant (非摆锤)
-    addOrn({{0.440f,0.660f},{0.490f,0.730f},{0.470f,0.790f},{0.440f,0.800f},
-            {0.410f,0.790f},{0.390f,0.730f}});
-    // 吊穗(倒三角: 上宽下尖): 顶3(0.635~0.640)+中2(0.740)+底1(0.840) →
-    //   nT=3,nB=1 → Tassel
-    addOrn({{0.550f,0.640f},{0.630f,0.635f},{0.710f,0.640f},{0.668f,0.740f},
-            {0.630f,0.840f},{0.592f,0.740f}});
-    // ★#8264 珠帘(上平下平, p260605.png特征): 顶4(0.100~0.102平)+侧壁4
-    //   (0.170中带)+底4(0.258~0.260平) → nT=4,nB=4, bbW=0.155/bbH=0.160
-    //   (aspect≈1.0≤1.6, bbH>0.15 — 旧规则在此判摆锤=僵硬钟摆!)
-    //   新规则: topBandW/botBandW≈全宽 → Chain(S弯柔性)
-    addOrn({{0.760f,0.100f},{0.810f,0.102f},{0.860f,0.101f},{0.905f,0.100f},
-            {0.910f,0.170f},{0.905f,0.260f},{0.860f,0.258f},{0.810f,0.258f},
-            {0.760f,0.258f},{0.755f,0.170f}});
-    // ★#8265 摆锤(上尖高个): 顶1(0.560,0.400)+侧壁2(0.480中带)+底2(0.560平)
-    //   → nT=1,nB=2, bbH=0.160>0.15 → Pendulum (仅上尖可判锤)
-    addOrn({{0.560f,0.400f},{0.585f,0.480f},{0.582f,0.560f},{0.538f,0.560f},
-            {0.535f,0.480f}});
-    dbgPrint("[挂饰#1697] --orn-test: 已注入标准链/坠/穗/珠帘/摆锤五线框\n");
-  }
-
-  // (Z6c-v2: 获取屏幕尺寸块已前移到首图就绪后)
-
   // 禁止Windows创建ghost窗口 — 必须在任何窗口创建之前调用
   // WS_EX_NOREDIRECTIONBITMAP + DComp窗口在SetWindowRgn后可能被DWM误判为"不响应"
   // 导致ghost窗口(半透明幽灵化)覆盖真实窗口 → 交互冻结
@@ -4018,30 +2597,14 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
   }
 #endif
 
-  // #1694 风主 #8154: 自动测试 (--sway-fb-test/--auto-test/--test-all 等)
-  //   窗口绝不闪现主屏 — 先移出屏幕右上角外, 再以 SW_SHOWNOACTIVATE 显示
-  //   (渲染/导出不受窗口位置影响; 无激活无抢焦点无遮挡)
-  //   ★#8264 --orn-test 同为自动测试, 一并移出 (桌面区禁显测试窗口)
-  // #8094/#8095: auto-test 另不截获输入(RIDEV_INPUTSINK不注册+processRawInput跳过)
-  // (Z6c-v2: fccTestMode声明已前移到首图就绪后)
-  if (fccTestMode) {
-    HWND hw = GetDesktopWindow();
-    RECT dr = {};
-    GetWindowRect(hw, &dr);
-    SetWindowPos(g_hwnd, HWND_TOPMOST, dr.right + 64, dr.top + 32,
-                 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-    dbgPrint("[fcc] 测试模式窗口已移出屏幕 (%d,%d)\n", dr.right + 64,
-             dr.top + 32);
-  }
-  ShowWindow(g_hwnd, fccTestMode ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+  ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
   // WS_EX_TOPMOST 降级为 NOTOPMOST）
-  if (!autoTest)
-    applyAlwaysOnTop();
+  applyAlwaysOnTop();
 
-  // 注册原始鼠标滚轮输入 (auto-test 不注册 — 不监听任何用户输入)
-  if (!autoTest) {
+  // 注册原始鼠标滚轮输入
+  {
     RAWINPUTDEVICE rid = {};
     rid.usUsagePage = 0x01;
     rid.usUsage = 0x02;
@@ -4370,23 +2933,12 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
   airwave::registerAirwaveKeybinds();
   double tPluginEnd = platformGetTime();
 
-  // ---- auto-test: now runs inside main loop (see auto_test_runner.cpp) ----
-  // Old synchronous test removed: it was sequential/blocking and couldn't measure
-  // real throughput, FPS, or priority ordering. The new test opens the video
-  // normally, enters the main loop, triggers the filmstrip, fires all thumbnail
-  // requests, and measures everything in-window before exiting within 10s.
-
-
-
   // 应用速退模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
   // defaultResidentMode=true → 速退开启(residentMode=false)
   // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
   // 音乐文件始终驻留(速退关闭)
   // 无参数启动(embeddedDisplay)固定速退模式，无论设置如何
-  // 自动测试模式强制驻留(#1631)：CI/本机验收跑 --auto-test/--test-all 时
-  // 无人工鼠标在场，「鼠标离图即退出」会在渲染验证完成前杀死进程
-  // （实测：fcc.json 里 defaultResidentMode=true 的机器上 auto-test 必挂）。
-  if (inputIsMusic || autoTest || testAll ||
+  if (inputIsMusic ||
       (!g_config.defaultResidentMode && !g_viewer.embeddedDisplay)) {
     applyResidentMode(true); // residentMode=true = 速退关闭
   }
@@ -4469,7 +3021,6 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   {
     bool needParticles = openParticle;
-    if (autoTest) needParticles = true; // auto-test: 强制启动粒子系统
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -4515,10 +3066,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
            (tTotalEnd - tLoadStart) * 1000,
            (tTotalEnd - tStart) * 1000);
 
-  // #1631: autoTest 使用内置测试数据（images 为空是预期，见上方 1854 注释），
-  // 粒子渲染验证状态机在主循环内运行 — 必须豁免本致命退出分支，否则
-  // 无图参数的 --auto-test 在进入主循环前即被杀（CI/本机验收必挂）。
-  if (!autoTest && !g_viewer.dimsLoaded &&
+  if (!g_viewer.dimsLoaded &&
       g_viewer.pendingImagePath.empty() && !g_viewer.isVideo &&
       !g_viewer.isAnimatedGif && !g_viewer.isMusic && !g_viewer.pendingGifLoad &&
       !g_viewer.pendingWebpLoad && !g_viewer.pendingCursorLoad &&
@@ -4726,129 +3274,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         if (dtMs > 30.0) {
           dbgPrint("[帧间隔] dt=%.1fms (上一帧含异常处理/pumpParticle/收尾)\n", dtMs);
         }
-        // #1778R6 --fish-dump: 活粒子位置周期dump (粒子px, y向上, 原点=屏心)
-        // ⚠GL读取必须归owner线程(Z6c粒子GL专用线程, 主线程直调GL=AV崩溃)
-        if (fishDumpSec > 0.01f && particles::g_particleSystem) {
-          static double s_fdLast = 0;
-          if (s_fdLast == 0) s_fdLast = frameStart - fishDumpSec; // 首帧即dump
-          if (frameStart - s_fdLast >= (double)fishDumpSec) {
-            s_fdLast = frameStart;
-            double fdT = (s_exitSecStart != 0) ? (frameStart - s_exitSecStart) : 0.0;
-            particles::particleRunOnOwner([fdT]() {
-              std::vector<float> fp;
-              int nF = particles::g_particleSystem
-                         ? particles::g_particleSystem->readAliveParticleStates(fp, 512)
-                         : 0;
-              if (nF > 0) {
-                std::string line;
-                line.reserve((size_t)nF * 26);
-                char buf[40];
-                for (int i = 0; i < nF; i++) {
-                  // x,y,z,vx,vy,yaw,life (R12: z/yaw/life入列 — 图外鱼消散
-                  // 判定/深度越带/头部朝向/生命状态实测诊断)
-                  snprintf(buf, sizeof(buf), "%.0f,%.0f,%.0f,%.0f,%.0f,%.2f,%.2f ",
-                           fp[i*8], fp[i*8+1], fp[i*8+2],
-                           fp[i*8+3], fp[i*8+4], fp[i*8+6], fp[i*8+7]);
-                  line += buf;
-                }
-                dbgPrint("[fishdump t=%.1f] n=%d %s\n", fdT, nF, line.c_str());
-              } else {
-                dbgPrint("[fishdump t=%.1f] n=0\n", fdT);
-              }
-            });
-          }
-        }
-        // TEMP #1699R6h7 fps探针: 每120帧输出实测fps+粒子发射器概况 (--log捕获)
-        static int s_fpsProbeN = 0;
-        static double s_fpsProbeT0 = 0;
-        if (s_fpsProbeN == 0) s_fpsProbeT0 = frameStart;
-        if (++s_fpsProbeN >= 120) {
-          double el = frameStart - s_fpsProbeT0;
-          int emCnt = particles::g_particleSystem ? particles::g_particleSystem->getEmitterCount() : -1;
-          int emType = -1;
-          long long emMaxP = 0;
-          if (emCnt > 0) {
-            emType = (int)particles::g_particleSystem->getEmitter(0).type;
-            emMaxP = (long long)particles::g_particleSystem->getEmitter(0).maxParticles;
-          }
-          dbgPrint("[fpsprobe] fps=%.0f emitters=%d type=%d maxP=%lld\n",
-                   el > 0 ? 120.0 / el : 0.0, emCnt, emType, emMaxP);
-          s_fpsProbeN = 0;
-        }
       }
       s_lastFrameStart = frameStart;
     }
 
-    // #1681 --test-zoom: 延迟到期后模拟滚轮逐步放大到目标倍率
-    // (与用户滚轮操作同路径: applyZoomFactor×多步+clampZoomTarget吸附, 可达任意倍率)
-    if (testZoomTarget > 0.01f && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
-      static double s_tzStart = 0;
-      static double s_tzShotAt = 0;
-      static int s_tzState = 0; // 0=等待delay, 1=放大中, 2=到位
-      static double s_tzLastStep = 0;
-      if (s_tzState == 0) {
-        if (s_tzStart == 0) s_tzStart = frameStart;
-        if (frameStart - s_tzStart >= testZoomDelay && s_particleInitDone &&
-            s_partFinishStage >= 4) {
-          s_tzState = 1;
-          s_tzLastStep = frameStart;
-          dbgPrint("[test-zoom] 开始逐级放大: scale=%.3f → 目标%.2fx (图片AABB=%.0fx%.0f)\n",
-                   g_viewer.scale, testZoomTarget,
-                   g_viewer.baseW * g_viewer.scale, g_viewer.baseH * g_viewer.scale);
-        }
-      } else if (s_tzState == 1) {
-        const bool zoomIn = testZoomTarget > g_viewer.scale;
-        const float kStepFactor = zoomIn ? 1.1f : (1.0f / 1.1f); // 每步10% (同滚轮粒度)
-        if (frameStart - s_tzLastStep >= 0.08 && !g_viewer.zoomAnimating) {
-          s_tzLastStep = frameStart;
-          applyZoomFactor(kStepFactor);
-          bool done = zoomIn ? (g_viewer.scale >= testZoomTarget * 0.995f)
-                             : (g_viewer.scale <= testZoomTarget * 1.005f);
-          if (done) {
-            s_tzState = 2;
-            dbgPrint("[test-zoom] 到位: scale=%.3f AABB=%.0fx%.0f\n", g_viewer.scale,
-                     g_viewer.baseW * g_viewer.scale,
-                     g_viewer.baseH * g_viewer.scale);
-            if (!testZoomShot.empty())
-              s_tzShotAt = frameStart; // 稳定几帧后截图(粒子viewScale收敛+动画过渡)
-          }
-        }
-      } else if (s_tzState == 2 && !testZoomShot.empty() && s_tzShotAt > 0 &&
-                 frameStart - s_tzShotAt >= 1.0) {
-        // 到位1秒后截图(backbuffer已有稳定放大画面) — 用shot管线保存BMP
-        if (g_fboW > 0 && g_fboH > 0 && g_pixelBuffer) {
-          dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
-          int w = g_fboW, h = g_fboH;
-          FILE* fp = fopen(testZoomShot.c_str(), "wb");
-          if (fp) {
-            int rowSize = ((w * 3 + 3) / 4) * 4;
-            uint8_t hdr[54] = {};
-            hdr[0]='B'; hdr[1]='M';
-            *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
-            *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
-            *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
-            fwrite(hdr,1,54,fp);
-            std::vector<uint8_t> bmp(rowSize);
-            for (int y = h - 1; y >= 0; y--) {
-              for (int x = 0; x < w; x++) {
-                int idx = (y * w + x) * 4;
-                bmp[x*3] = g_pixelBuffer[idx+2];
-                bmp[x*3+1] = g_pixelBuffer[idx+1];
-                bmp[x*3+2] = g_pixelBuffer[idx];
-              }
-              memset(&bmp[w*3], 0, rowSize - w*3);
-              fwrite(bmp.data(), 1, rowSize, fp);
-            }
-            fclose(fp);
-            dbgPrint("[test-zoom] 截图已保存: %s\n", testZoomShot.c_str());
-          }
-        }
-        s_tzShotAt = 0;
-        g_viewer.shouldExit = true;
-        running = false;
-        break;
-      }
-    }
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
@@ -4856,21 +3285,9 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
     // #1632: shader 热重载检测 (内部节流500ms; 变化时主线程回调各组重建)
     shaderMgr::pollHotReload();
 
-    // ── auto-test: 昆虫粒子渲染验证(#1797 A3: 状态机整体移出 main() →
-    //    src/auto_test_runner.cpp, 此处仅保留每帧调用) ──
-    if (autoTest) {
-      autoTestRunner::frame({s_particleInitDone && s_partFinishStage >= 4 &&
-                                 glParticleCtx && particles::g_particleUI,
-                             glParticleCtx, autoTestTimeoutSec});
-    }
-
-
-
-
     // Win32 消息泵
     double _tPumpStart = platformGetTime();
-    if (!autoTest)
-      processRawInput(); // #8094: auto-test 不读原始输入(不截获滚轮/键盘)
+    processRawInput();
     MSG msg;
     // #1778-R3诊断: 泵慢时输出本泵处理的消息序列(定位DWM同步阻塞消息)
     static bool s_msgDiagOn = false;
@@ -4908,11 +3325,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
 
     // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
     double _tHitStart = platformGetTime();
-    if (!autoTest) updateWindowHitRegion();
+    updateWindowHitRegion();
     tHit = platformGetTime() - _tHitStart;
 
     Win32InputBreakdown inputBreak;
-    if (!autoTest) processWin32Input(curTime, &inputBreak);
+    processWin32Input(curTime, &inputBreak);
     tInput = inputBreak.kbMouseSec;
     tCursor = inputBreak.cursorSec;
     // #7641: 统一鼠标采样/平滑 — 固定频率(mouseFps,默认90Hz,与物理帧率无关)帧率无关推进。
@@ -5071,12 +3488,6 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
 
       // #7433: plugin阶段后续子段诊断标记
       g_curStageStr = "plugin.post";
-
-      // ---- filmstrip-test: 端到端验证预览条+设为封面(#1797 E1: 状态机移出
-      //      main → src/filmstrip_test.cpp) ----
-      filmstrip::frame(filmstripTest, curTime);
-
-      // ---- auto-test: 旧缩略图测试已移除 ----
 
       // 挂起的异步图像加载
       // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
@@ -5738,7 +4149,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
                          (particles::g_particleUI->isPanelOpen() ||
                           particles::g_particleUI->isActive())) ||
                         plugins().hasDrawCallbacks();
-        if (!autoTest && !testAll && !g_viewer.needsUpdate && !animating && !overlayActive &&
+        if (!g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
             !softBodyActive && !videoPlaying && !uiActive &&
             !g_viewer.slideshowActive && // #1782: 幻灯片模式定时切图不可休眠
@@ -5819,151 +4230,6 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
       }
 
       double _tUIStart = platformGetTime();
-      // ---- #1694 拖动压力自测: 自动注入树林线框+每帧改锚点(=拖动) ----
-      //  sig 每帧变 → 每帧 GPU 识别 + ps_sway 全路径 (风主崩溃路径)
-      if (swayDragStress) {
-        static int s_stressPhase = 0;
-        static int s_stressFrame = 0;
-        static double s_stressT0 = 0;
-        if (s_stressPhase == 0 && g_viewer.dimsLoaded &&
-            g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
-          std::vector<ImVec2> pts = { { 0.02f, 0.05f }, { 0.38f, 0.05f },
-                                      { 0.38f, 0.48f }, { 0.02f, 0.48f } };
-          BezierCurve c = makeBezierCurve(pts);
-          c.objectKind = ObjectKind::Forest;
-          // 第二条: 右下山坡树林
-          std::vector<ImVec2> pts2 = { { 0.62f, 0.42f }, { 0.98f, 0.40f },
-                                       { 0.98f, 0.50f }, { 0.62f, 0.50f } };
-          BezierCurve c2 = makeBezierCurve(pts2);
-          c2.objectKind = ObjectKind::Forest;
-          g_overlay.imageCurves[g_overlay.currentImage].push_back(c);
-          g_overlay.imageCurves[g_overlay.currentImage].push_back(c2);
-          g_overlay.visible = true;
-          s_stressPhase = 1;
-          s_stressFrame = 0;
-          cliPrint("sway-drag-stress: Forest curve injected\n");
-        } else if (s_stressPhase == 1) {
-          // r26: 模拟真实拖拽 — 置 isDraggingPoint (识别门控生效, 拖动中
-          //   不再每帧重识别 = 卡死根治路径); 抬起后等重识别完成再 PASS
-          g_overlay.isDraggingPoint = true;
-          auto &cs = g_overlay.currentCurves();
-          if (!cs.empty()) {
-            cs[0].anchors[0].x =
-                0.2f + 0.05f * sinf((float)s_stressFrame * 0.3f);
-            cs[0].anchors[0].y =
-                0.2f + 0.03f * cosf((float)s_stressFrame * 0.23f);
-          }
-          if (s_stressFrame % 100 == 0)
-            cliPrint("sway-drag-stress: frame=%d curves=%zu\n", s_stressFrame,
-                     cs.size());
-          if (++s_stressFrame > 300) {
-            g_overlay.isDraggingPoint = false;     // 鼠标抬起
-            s_stressPhase = 2;
-            s_stressFrame = 0;
-            cliPrint("sway-drag-stress: 拖拽300帧完成, 等待抬起后重识别\n");
-          }
-        } else if (s_stressPhase == 2) {
-          // r26 看门狗: 抬起后 >20s 未完成重识别 = 挂死 → 自动退出防拖死系统
-          if (s_stressFrame == 0) {
-            s_stressT0 = platformGetTime();
-          } else if (s_stressFrame % 60 == 0) {
-            cliPrint("sway-drag-stress: 抬起后 %d帧 (%.1fs)\n", s_stressFrame,
-                     platformGetTime() - s_stressT0);
-          }
-          if (platformGetTime() - s_stressT0 > 20.0) {
-            cliPrint("sway-drag-stress: FAIL 抬起后20s未完成重识别 (挂死)\n");
-            fflush(stdout);
-            fccForceExitNow(7);
-          }
-          if (++s_stressFrame > 90) {              // 门控放行→识别1次(270ms)
-            cliPrint("sway-drag-stress: PASS (300帧拖拽无卡死, 抬起重识别完成)\n");
-            fflush(stdout);
-            fccForceExitNow(0);
-          }
-        }
-      }
-      // ---- #1694 FB验收自测: 注入 树林×3+草地 线框 (与 --sway-recog-selftest
-      //      陆地盒一致) → 默认显示线框 (物理数据显示已去除 #8249) → 等识别稳定 → FB 1/4
-      //      导出 temp/fb.jpg (风主多模态验收) ----
-      static bool s_fbDumpNow = false;
-      static int s_fbDumpIdx = 0;        // r29d: 0=第1拍(fb_t1) 1=第2拍(fb_t2)
-      static double s_fbT0 = 0.0;        // r29g4: 帧率测量基准
-      if (swayFbTest) {
-        static int s_fbPhase = 0;
-        static int s_fbFrame = 0;
-        if (s_fbPhase == 0 && g_viewer.dimsLoaded &&
-            g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
-          // r29i #8179: 线框 = 用户手绘 (.fcc_cache/*.fcc.json 启动时已
-          //   加载), 绝不清空绝不信注入 — 旧版硬编码 Forest x3 + Grass 7点
-          //   与用户实际线框完全不符 (乱画线框 → 识别范围错误 → 验收失真)
-          // r29e: 历史粒子仍清 — 旧会话粒子(流星/草絮等)在草丛/天空区
-          //   持续飘动, 污染草根位移的帧间 diff 量化 (top热点 u0.2 v0.0)
-          {
-            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
-            g_overlay.imageParticles[g_overlay.currentImage].clear();
-          }
-          g_overlay.undoStack.clear();
-          g_overlay.redoStack.clear();
-          {
-            int nF = 0, nG = 0;
-            for (const auto& c :
-                 g_overlay.imageCurves[g_overlay.currentImage]) {
-              if (c.objectKind == ObjectKind::Forest) nF++;
-              if (c.objectKind == ObjectKind::Grass) nG++;
-            }
-            cliPrint("sway-fb-test: 线框=用户手绘 (Forest %d + Grass %d)\n",
-                     nF, nG);
-          }
-          g_overlay.visible = true;          // 测试默认显示线框 (风主要求)
-          s_fbPhase = 1;
-          s_fbFrame = 0;
-          s_fbT0 = platformGetTime();        // r29g4: 帧率测量基准
-        } else if (s_fbPhase == 1) {
-          // 风主 #8220: 自动测试必须 --exit-sec 5 (5秒自动退出) → 流程
-          //   时间门控压缩; 门控 = 识别完成(dx11sway::recogValid) + 时长
-          //   (帧率失控时纯帧计数会在识别前瞬间 dump 初始画面 — 已踩坑)
-          double el = platformGetTime() - s_fbT0;
-          if (dx11sway::recogValid() && el > (double)g_config.fbTestSettle) {
-            cliPrint("sway-fb-test: Phase1->2 t=%.2fs (拍1)\n",
-                     platformGetTime());
-            s_fbDumpIdx = 0;                 // 第1拍 → fb.jpg + fb_t1.jpg
-            s_fbDumpNow = true;
-            s_fbPhase = 2;
-            s_fbT0 = platformGetTime();
-          } else if (++s_fbFrame % 600 == 0) {  // 失控帧率限频诊断
-            cliPrint("sway-fb-test: Phase1 wait valid=%d t=%.2fs\n",
-                     (int)dx11sway::recogValid(), el);
-          }
-        } else if (s_fbPhase == 2) {
-          // 第2拍 — fbTestBeatGap 后再导一帧 (摆动相位差明显) → fb_t2.jpg
-          if (!s_fbDumpNow && platformGetTime() - s_fbT0 > (double)g_config.fbTestBeatGap) {
-            cliPrint("sway-fb-test: Phase2->3 (拍2)\n");
-            s_fbDumpIdx = 1;
-            s_fbDumpNow = true;
-            s_fbPhase = 3;
-            s_fbT0 = platformGetTime();
-          }
-        } else if (s_fbPhase == 3) {
-          // 摆幅序列连拍 — 每 fbTestSeqGap 一帧 fb_s0..s{N-1} (覆盖摆动半周期)
-          if (!s_fbDumpNow && platformGetTime() - s_fbT0 > (double)g_config.fbTestSeqGap) {
-            cliPrint("sway-fb-test: Phase3 拍%d\n", s_fbDumpIdx + 1);
-            s_fbDumpIdx++;
-            s_fbDumpNow = true;
-            s_fbT0 = platformGetTime();
-            if (s_fbDumpIdx >= g_config.fbTestSeqFrames) {
-              s_fbPhase = 4;
-              s_fbFrame = 0;
-              cliPrint("sway-fb-test: Phase3完成 -> Phase4\n");
-            }
-          }
-        } else if (s_fbPhase == 4) {
-          // v11: 连拍完成 → fbTestTailFrames 帧后自动退出 (自动测试零驻留)
-          if (++s_fbFrame > g_config.fbTestTailFrames) {
-            cliPrint("sway-fb-test: 完成, 自动退出\n");
-            fccForceExitNow(0);
-          }
-        }
-      }
       // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。
       // 跳过的帧复用上一帧 DrawData 做 Present。
       clearPerfPanelDrawMs();
@@ -5977,17 +4243,11 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         // 渲染完成后立即更新窗口命中区域：
         // 本帧新弹出的ImGui Popup（颜色调色板/下拉菜单等）此时已在g.Windows中，
         // 立即纳入命中区域，防止鼠标点击透穿到图片或桌面导致无法操作
-        if (!autoTest) updateWindowHitRegion();
+        updateWindowHitRegion();
       } else {
         updateViewerFrameLogic();
       }
       tUI = platformGetTime() - _tUIStart;
-
-      if (g_logPositions && g_viewer.dimsLoaded) {
-        float cx, cy;
-        g_viewer.imageCenter(cx, cy);
-        dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, platformGetTime());
-      }
 
       // #7433: 分段诊断标记
       g_curStageStr = "plugin.syncCover";
@@ -6049,10 +4309,10 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         // #1699R3d(#8090 50fps断崖): 旧梯度>33ms仍给2步 — div=256柔体每步~10ms时
         // 2步=20ms GPU → 帧≥38ms锁死25fps死循环(帧慢→补步多→更慢)。改为1步:
         // 帧≈12ms回升→稳态70-90fps, 物理频率等效70-90Hz接近满速, 布料观感平滑。
-        // 注意: >66ms 区间必须保留 1 步(不能 0) — auto-test/冷启动期大量慢帧,
+        // 注意: >66ms 区间必须保留 1 步(不能 0) — 冷启动期大量慢帧,
         // 若 0 步则柔体永不步进 → clothReady 永不就绪 → display-gate hold 全黑。
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = testAll ? 1 : 0;
+          s_physStepsThisFrame = 0;
         else if (s_prevFrameTotal > 0.033)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.022)
@@ -6908,26 +5168,9 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
           sp.windTurb = effTurb;
           sp.gustAmp = 1.5f * gustNorm;
         }
-        // #1694 v14 fb-test: 无音频环境注常值测试风 — 无风是"风停"设计态,
-        //   导出序列全静止, 摆动/曲线耦合/连续性无从验收 (01:44 复审实测
-        //   fb vs fb_t2 树草区逐位零差)
-        if (swayFbTest) {
-          sp.windAmp = swayFbTestAmp;
-          sp.windDirX = 0.94f;
-          sp.windDirY = -0.34f;
-          sp.windSpeed = 6.0f;   // 等效风速≥3 → 草频率进入随风段 (#8206)
-          sp.windTurb = 0.8f;
-          sp.gustAmp = 0.6f;
-          static bool s_windPrinted = false;   // 帧率失控下限频 (原每帧打)
-          if (!s_windPrinted) {
-            s_windPrinted = true;
-            cliPrint("v14 fb-test: 注风 amp=%.2f dir=(0.94,-0.34)\n",
-                     (double)swayFbTestAmp);
-          }
-        }
-        // #1742 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风 (同 fb-test
-        //   参数但不受 60fps 锁限制 — 摆动带风的帧率剖析用)
-        else {
+        // #1742 诊断: FCC_WIND_AMP=<0~1> 无音频环境注常值测试风
+        //   (摆动带风的帧率剖析用)
+        {
           char wb[16] = {};
           if (GetEnvironmentVariableA("FCC_WIND_AMP", wb, sizeof(wb)) &&
               wb[0]) {
@@ -7321,7 +5564,7 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 60.0;
-        bool runParticleFrame = testAll || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+        bool runParticleFrame = (s_particleBudget >= kParticleInterval) || !s_particleTex;
 
         // 编辑器激活时: 暂停粒子效果
         if (editor::isEditorActive()) {
@@ -7453,168 +5696,13 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
       }
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
-      // auto-test: 跳过4K CopyResource(33MB/帧), 减少GPU管线长度提升Present吞吐
       // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
       g_curStageStr = "holdCapture";
 
-      // ── --edit-fcp-test: 编辑器fcp动画模式端到端状态机验证 ──
-      // 链路: fcp动画加载→enterEditor(动画模式/帧层)→预览(播放器帧数/子集)→
-      //       退出预览→保存→重载→动画属性往返→退出
-      if (editFcpTest) {
-        static int eftPhase = 0;
-        static int eftWait = 0;
-        static double eftT0 = 0;
-        static std::string eftSavePath;
-        static int eftFrameCount = 0; // 实际动画帧数(兼容任意fcp测试文件)
-        static double eftSrcFps = 12.0; // #7294: 源文件实际fps(往返一致性断言用)
-        static int eftFrameMetaItems = 0; // #7412: 帧级元数据条目数(保存往返断言)
-        auto& ec = editor::editorCtx();
-        auto eftFail = [&](const char* why) {
-          dbgPrint("[edit-fcp-test] FAIL: %s\n", why);
-          fccForceExitNow(1, 200);
-        };
-        if (eftPhase == 0) { // 等FCP动画看图加载完成
-          eftT0 = curTime;
-          eftPhase = 1;
-        } else if (eftPhase == 1) {
-          // 首帧渐进显示后, 后台软解全帧(28帧)叠加启动期高负载最坏可超10s
-          if (curTime - eftT0 > 25.0) eftFail("FCP动画加载超时");
-          // 渐进加载(#7272): 首帧秒显, 等后台全帧补解完成再断言帧数
-          if (g_viewer.fcpPlayer.isLoaded() && g_viewer.dimsLoaded &&
-              !g_viewer.fcpPlayer.isProgressiveLoading()) {
-            eftFrameCount = g_viewer.fcpPlayer.getFrameCount();
-            if (eftFrameCount < 1) eftFail("看图帧数<1");
-            // 记录源fps(任意合法值; phase2断言编辑器读入一致)
-            {
-              fcp::FcpDocument d0;
-              if (fcp::loadFcp(g_viewer.currentSource, d0, true) && d0.anim.enabled)
-                eftSrcFps = d0.anim.fps > 0 ? d0.anim.fps : 12.0;
-            }
-            dbgPrint("[edit-fcp-test] PASS: viewer FCP anim loaded (%d帧)\n",
-                     eftFrameCount);
-            // 进编辑器
-            g_pendingEnterEditor = true;
-            g_pendingEditorPath = g_viewer.currentSource;
-            eftPhase = 2; eftWait = 0;
-          }
-        } else if (eftPhase == 2) { // 等编辑器就绪
-          if (++eftWait > 600) eftFail("编辑器进入超时");
-          if (editor::isEditorActive() && ec.canvasW > 0 && !ec.layers.empty()) {
-            int nAF = 0;
-            for (auto& l : ec.layers) if (l && l->isAnimationFrame) nAF++;
-            if (!ec.animMode) eftFail("编辑器animMode未开启");
-            if (nAF != eftFrameCount) eftFail("编辑器动画帧层数≠看图帧数");
-            if (std::abs(ec.animFps - eftSrcFps) > 0.05)
-              eftFail("fps≠源文件fps"); // #7294: 任意源fps一致往返
-            // #7412: 记录帧级元数据条目总数(加载分发应与manifest帧级条目一致)
-            eftFrameMetaItems = 0;
-            for (auto& l : ec.layers)
-              for (auto& fm : l->frameMetadata) eftFrameMetaItems++;
-            dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, %d帧层, fps=%.1f, %d帧元数据)\n",
-                     nAF, ec.animFps, eftFrameMetaItems);
-            // ── #7318: 导入fcp为图层应导入全部图层(loadFcp展开层结构) ──
-            {
-              // 导入前记录原图层指针身份(恢复用 — import插入位置=activeLayerIdx+1
-              // 可能在中间, resize(before)会误删原始层; 按身份剔除才正确 #7412测试暴露)
-              std::vector<editor::Layer*> origLayers;
-              origLayers.reserve(ec.layers.size());
-              for (auto& l : ec.layers) origLayers.push_back(l.get());
-              int before = (int)ec.layers.size();
-              if (!editor::editorImportLayers(g_viewer.currentSource))
-                eftFail("导入fcp图层失败");
-              int after = (int)ec.layers.size();
-              if (after - before != eftFrameCount)
-                eftFail("导入层数≠源fcp层数(只导1帧?)");
-              int nAF2 = 0;
-              for (int i = before; i < after; i++)
-                if (ec.layers[i] && ec.layers[i]->isAnimationFrame) nAF2++;
-              if (nAF2 != eftFrameCount) eftFail("导入层动画帧标记数不符");
-              dbgPrint("[edit-fcp-test] PASS: import fcp as layers (%d层全导入)\n",
-                       after - before);
-              // 按身份剔除导入层(恢复原始层集与顺序)
-              {
-                std::vector<std::unique_ptr<editor::Layer>> restored;
-                restored.reserve(origLayers.size());
-                for (auto& l : ec.layers) {
-                  bool isOrig = false;
-                  for (editor::Layer* p : origLayers)
-                    if (p == l.get()) { isOrig = true; break; }
-                  if (isOrig) restored.push_back(std::move(l));
-                }
-                ec.layers = std::move(restored);
-                if ((int)ec.layers.size() != before) eftFail("恢复原始层集失败");
-                ec.activeLayerIdx = std::min(ec.activeLayerIdx, before - 1);
-              }
-            }
-            // 选中帧1(动画帧序1=图层idx2) → 预览应从帧1起播
-            int selIdx = std::min(2, (int)ec.layers.size() - 1);
-            ec.activeLayerIdx = selIdx;
-            editor::editorEnterPreviewMode();
-            if (!editor::editorIsPreviewMode()) eftFail("预览模式进入失败");
-            eftPhase = 3; eftWait = 0;
-          }
-        } else if (eftPhase == 3) { // 预览模式验证
-          if (++eftWait > 600) eftFail("预览验证超时");
-          // 渲染帧跑起来后检查(等1帧时间)
-          if (eftWait > 30) {
-            // 预览播放器内部状态: 选中1层(非多选)→全部播放从帧1起
-            // (无法直接查内部帧序, 通过帧内容不可行—纯逻辑断言状态即可)
-            if (!editor::editorIsPreviewMode()) eftFail("预览模式意外退出");
-            dbgPrint("[edit-fcp-test] PASS: preview mode active (从选中帧起播)\n");
-            editor::editorExitPreviewMode();
-            if (editor::editorIsPreviewMode()) eftFail("预览模式退出失败");
-            // 图层帧属性修改 → 保存 → 重载验证往返
-            for (auto& l : ec.layers)
-              if (l && l->isAnimationFrame) { l->frameDelay = 0.25f; l->frameInterp = 2; }
-            ec.animFps = 24.0;
-            std::string savePath = ".peng_edit_roundtrip.fcc";
-            {
-              // 异步保存并阻塞等待完成(测试专用导出)
-              if (!editor::editorSaveToPathForTest(savePath)) eftFail("测试保存失败");
-            }
-            eftSavePath = savePath;
-            eftPhase = 4; eftWait = 0;
-          }
-        } else if (eftPhase == 4) { // 等保存完成→重载验证
-          if (++eftWait > 3000) eftFail("保存超时");
-          if (!editor::editorIsSaving() && ++eftWait > 60) {
-            // 保存完成: 用FcpDocument直接验证动画属性往返
-            fcp::FcpDocument doc;
-            if (!fcp::loadFcp(eftSavePath, doc)) eftFail("重载fcp失败");
-            if (!doc.anim.enabled) eftFail("anim.enabled丢失");
-            if (std::abs(doc.anim.fps - 24.0) > 0.01) eftFail("fps往返≠24");
-            int nAF = 0;
-            bool durOk = true, interpOk = true;
-            int metaCnt = 0; // #7412: 帧级元数据往返计数
-            for (auto& l : doc.layers)
-              if (l.isAnimationFrame) {
-                nAF++;
-                if (std::abs(l.frameDurationSec - 0.25) > 0.005) durOk = false;
-                if (l.frameInterp != 2) interpOk = false;
-                metaCnt += (int)l.frameMetadata.size();
-              }
-            if (nAF != eftFrameCount) eftFail("重载动画帧层数不符");
-            if (!durOk) eftFail("帧时长往返≠0.25");
-            if (!interpOk) eftFail("帧插值往返≠2");
-            if (metaCnt != eftFrameMetaItems) eftFail("帧级元数据往返数不符(加载丢/保存丢)");
-            dbgPrint("[edit-fcp-test] PASS: save/reload roundtrip (fps=24, dur=0.25, interp=2, frameMeta=%d)\n",
-                     metaCnt);
-            // 播放器重载验证新时长生效
-            FcpAnimPlayer rp;
-            if (!rp.load(eftSavePath)) eftFail("播放器重载失败");
-            if (rp.getFrameCount() != eftFrameCount) eftFail("播放器重载帧数不符");
-            dbgPrint("[edit-fcp-test] PASS: player reload (%d帧)\n", eftFrameCount);
-            std::remove(eftSavePath.c_str());
-            dbgPrint("[edit-fcp-test] ALL PASS\n");
-            fccForceExitNow(0, 200);
-          }
-        }
-      }
 
-      if (contentReady && !autoTest && !editor::isEditorActive())
+      if (contentReady && !editor::isEditorActive())
         dx11HoldFrameCapture();
 
-editorSkipRender:
       // ImGui 渲染（最上层）
       // dx11HoldFrameCapture 会把 RT 清成 nullptr; imgui backend 自己管 RT,
       // 但实测在 NVIDIA 驱动下首次 RenderDrawData 时 RT 为 null 会触发 d3d11.dll
@@ -7622,9 +5710,7 @@ editorSkipRender:
       if (g_dx11.context && g_dx11.rtv)
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
       g_curStageStr = "imgui";
-      // auto-test: 也需要渲染ImGui(编辑器面板需要ImGui帧)
-      if (!autoTest || editor::isEditorActive())
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
       // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标
       if (editor::isEditorActive())
         editor::drawEditorCursorGPU();
@@ -7632,11 +5718,6 @@ editorSkipRender:
       tImGui = _tAfterImGui - _tAfterPart;
       t3D = _tAfterImGui - t3DStart;
 
-
-      // 测试回读 — 必须在 Present 之前读取 backbuffer
-      if ((shotMode || testAll || swayFbTest) && g_fboW > 0 && g_fboH > 0) {
-        dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
-      }
 
 
       double _tPresStart = platformGetTime();
@@ -7653,186 +5734,7 @@ editorSkipRender:
       dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
 
-      // 截图模式
-      // R9n99m10: shot-delay秒后截图 (首帧截图=粒子未出生/过渡动画, 实际场景审查需稳定帧)
-      if (shotMode && g_viewer.dimsLoaded && g_pixelBuffer) {
-        static double shotStartT = -1.0;
-        if (shotStartT < 0.0) shotStartT = platformGetTime();
-        double shotEl = platformGetTime() - shotStartT;
-        if (shotEl < 15.0) {
-          // 未到延迟, 继续渲染 (15秒: 粒子出生+水波sim+鱼群巡游稳定)
-        } else {
-        // 内联截图保存逻辑
-        int w = g_fboW, h = g_fboH;
-        std::string outFile = shotOut.empty() ? "D:\\work\\fcc\\temp\\fcc_shot.bmp" : shotOut;
-        FILE* fp = fopen(outFile.c_str(), "wb");
-        if (fp) {
-          int rowSize = ((w * 3 + 3) / 4) * 4;
-          uint8_t hdr[54] = {};
-          hdr[0]='B'; hdr[1]='M';
-          *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
-          *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
-          *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
-          fwrite(hdr,1,54,fp);
-          std::vector<uint8_t> bmp(rowSize);
-          for (int y = h - 1; y >= 0; y--) {
-            for (int x = 0; x < w; x++) {
-              int idx = (y * w + x) * 4;
-              bmp[x*3] = g_pixelBuffer[idx+2];
-              bmp[x*3+1] = g_pixelBuffer[idx+1];
-              bmp[x*3+2] = g_pixelBuffer[idx];
-            }
-            memset(&bmp[w*3], 0, rowSize - w*3);
-            fwrite(bmp.data(), 1, rowSize, fp);
-          }
-          fclose(fp);
-          dbgPrint("[截图] 已保存: %s\n", outFile.c_str());
-        }
-        // R9n99m10: jpg输出分支 (4K png/bmp>20MB超多模态read上限; jpg质量85≈600KB)
-        if (outFile.size() > 4) {
-          std::string ext = outFile.substr(outFile.size() - 4);
-          for (auto& c : ext) c = (char)tolower((int)c);
-          if (ext == ".jpg" || ext == ".jpeg") {
-            int comp = 0;
-            stbi_write_jpg(outFile.c_str(), w, h, 3, g_pixelBuffer, 85);
-            (void)comp;
-            dbgPrint("[截图] jpg已保存: %s\n", outFile.c_str());
-          }
-        }
-        g_viewer.shouldExit = true;
-        }   // R9n99m10: shot延迟else块关闭
-      }
 
-      // #1694 FB验收自测: FB 1/4 box下采样 → temp/fb.jpg (多模态审计)
-      if (swayFbTest && s_fbDumpNow) {
-        if (!g_pixelBuffer || g_fboW <= 0)
-          cliPrint("sway-fb-test: DUMP SKIP pixel=%p fboW=%d\n",
-                   (void*)g_pixelBuffer, g_fboW);
-      }
-      if (swayFbTest && s_fbDumpNow && g_pixelBuffer && g_fboW > 0) {
-        s_fbDumpNow = false;
-        int w = g_fboW, h = g_fboH;
-        int dw = w / 4, dh = h / 4;
-        std::vector<uint8_t> out((size_t)dw * dh * 4);
-        for (int y = 0; y < dh; y++)
-          for (int x = 0; x < dw; x++) {
-            int s0 = 0, s1 = 0, s2 = 0;
-            for (int dy = 0; dy < 4; dy++)
-              for (int dx = 0; dx < 4; dx++) {
-                const uint8_t* p =
-                    g_pixelBuffer + (((size_t)(y * 4 + dy)) * w + x * 4 + dx) *
-                                        4;   // 回读缓冲行0=顶 (实测翻转验证)
-                s0 += p[0]; s1 += p[1]; s2 += p[2];
-              }
-            uint8_t* d = &out[((size_t)y * dw + x) * 4];
-            d[0] = (uint8_t)(s2 / 16);           // BGRA → JPEG RGB
-            d[1] = (uint8_t)(s1 / 16);
-            d[2] = (uint8_t)(s0 / 16);
-            d[3] = 255;
-          }
-        // ── 用户线框直绘导出图 (森林=橙/草地=青; #8249 风主最新指令:
-        //   物理数据显示已去除 — 导出图只画线框, 不画物理数据) ──
-        {
-          auto px = [&](float u, float v, float& ox, float& oy) {
-            float lx = (u - 0.5f) * g_viewer.baseW * g_viewer.scale;
-            float ly = (v - 0.5f) * g_viewer.baseH * g_viewer.scale;
-            float frotRad = (float)g_viewer.rotation * 3.14159265f / 180.0f;
-            ox = (float)g_viewer.screenW * 0.5f + g_viewer.offsetX +
-                 cosf(frotRad) * lx - sinf(frotRad) * ly;
-            oy = (float)g_viewer.screenH * 0.5f + g_viewer.offsetY +
-                 sinf(frotRad) * lx + cosf(frotRad) * ly;
-            ox *= (float)dw / (float)w;          // FB→1/4 导出图坐标
-            oy *= (float)dh / (float)h;
-          };
-          auto plot = [&](int ix, int iy, uint8_t r, uint8_t g2, uint8_t b2) {
-            if (ix < 0 || iy < 0 || ix >= dw || iy >= dh) return;
-            uint8_t* q = &out[((size_t)iy * dw + ix) * 4];
-            q[0] = r; q[1] = g2; q[2] = b2;      // out=RGB (d[0]=R 已在下采样换好)
-          };
-          auto line2 = [&](float ax, float ay, float bx2, float by2,
-                           uint8_t r, uint8_t g2, uint8_t b2) {
-            int x0 = (int)lroundf(ax), y0 = (int)lroundf(ay);
-            int x1 = (int)lroundf(bx2), y1 = (int)lroundf(by2);
-            int dxI = abs(x1 - x0), dyI = -abs(y1 - y0);
-            int sxI = x0 < x1 ? 1 : -1, syI = y0 < y1 ? 1 : -1;
-            int err = dxI + dyI;
-            int guard = 0;
-            while (guard++ < 4096) {
-              // 2x2 块加粗 (JPEG 4:2:0 色度子采样会抹掉 1-2px 彩线)
-              plot(x0, y0, r, g2, b2);
-              plot(x0 + 1, y0, r, g2, b2);
-              plot(x0, y0 + 1, r, g2, b2);
-              plot(x0 + 1, y0 + 1, r, g2, b2);
-              if (x0 == x1 && y0 == y1) break;
-              int e2 = 2 * err;
-              if (e2 >= dyI) { err += dyI; x0 += sxI; }
-              if (e2 <= dxI) { err += dxI; y0 += syI; }
-            }
-          };
-          auto polyUV = [&](const std::vector<ImVec2>& pts, uint8_t r,
-                            uint8_t g2, uint8_t b2) {
-            for (size_t i = 0; i < pts.size(); i++) {
-              float ax, ay, bx2, by2;
-              px(pts[i].x, pts[i].y, ax, ay);
-              const ImVec2& nxt = pts[(i + 1) % pts.size()];
-              px(nxt.x, nxt.y, bx2, by2);
-              line2(ax, ay, bx2, by2, r, g2, b2);
-            }
-          };
-          // 用户线框 (森林=橙 / 草地=青)
-          {
-            auto& cs = g_overlay.imageCurves[g_overlay.currentImage];
-            static std::vector<ImVec2> wpts;
-            for (const auto& c : cs) {
-              bool isF = c.objectKind == ObjectKind::Forest;
-              bool isG = c.objectKind == ObjectKind::Grass;
-              if (!isF && !isG) continue;
-              wpts.clear();
-              for (const auto& a2 : c.anchors) wpts.push_back(a2);
-              if (wpts.size() < 3) continue;
-              polyUV(wpts, isF ? 255 : 80, isF ? 150 : 200, isF ? 0 : 255);
-            }
-          }
-          // (#8249 风主最新指令: 去除树林/草地物理数据的显示 — fb 导出图
-          //  不再绘制物理数据贝塞尔 (树干黄/树冠草丛绿); 仅保留用户线框。
-          //  getPhysicsCurves/PhysCurveSeg 接口已删)
-        }
-        if (stbi_write_jpg("temp\\fb.jpg", dw, dh, 4, out.data(), 90))
-          cliPrint("sway-fb-test: FB %dx%d -> 1/4 %dx%d 已导出 temp\\fb.jpg\n"
-                   "  [视图] scale=%.4f off=(%.1f,%.1f) base=(%.0f,%.0f) "
-                   "rot=%d\n",
-                   w, h, dw, dh, g_viewer.scale, g_viewer.offsetX,
-                   g_viewer.offsetY, g_viewer.baseW, g_viewer.baseH,
-                   g_viewer.rotation);
-        else
-          cliPrint("sway-fb-test: fb.jpg 导出失败\n");
-        // 无损 PNG 同步导出 (精确审核曲线颜色/线宽 — JPEG 色度子采样失真)
-        stbi_write_png("temp\\fb_ov.png", dw, dh, 4, out.data(), dw * 4);
-        // r29d/r29f: 双时刻+摆幅序列导出 — fb_t1 (第1拍), fb_s0..fb_s9
-        //   (连拍, 摆动全周期), fb_t2 (最后拍) 后退出
-        if (s_fbDumpIdx == 0) {
-          stbi_write_jpg("temp\\fb_t1.jpg", dw, dh, 4, out.data(), 90);
-          // r29g5: 全尺寸 FB 导出 (BGRA→RGB) — 1:1 树区/草区裁剪审查
-          //   (1/4 缩略会掩盖干线悬空/三角罩群, 风主 #1694)
-          {
-            std::vector<uint8_t> full((size_t)w * h * 4);
-            for (size_t i = 0; i < (size_t)w * h; i++) {
-              full[i * 4 + 0] = g_pixelBuffer[i * 4 + 2];
-              full[i * 4 + 1] = g_pixelBuffer[i * 4 + 1];
-              full[i * 4 + 2] = g_pixelBuffer[i * 4 + 0];
-              full[i * 4 + 3] = 255;
-            }
-            stbi_write_png("temp\\fb_full.png", w, h, 4, full.data(), w * 4);
-          }
-        } else if (s_fbDumpIdx >= 1 && s_fbDumpIdx <= 10) {
-          char seq[40];
-          snprintf(seq, sizeof(seq), "temp\\fb_s%d.jpg", s_fbDumpIdx - 1);
-          stbi_write_jpg(seq, dw, dh, 4, out.data(), 90);
-        } else {
-          stbi_write_jpg("temp\\fb_t2.jpg", dw, dh, 4, out.data(), 90);
-          g_viewer.shouldExit = true;
-        }
-      }
 
       // 帧时序诊断 + 记录本帧总耗时供下一帧自适应使用
       {
@@ -7933,9 +5835,6 @@ editorSkipRender:
       // vsync=false + maxFps=200: 无限制
       {
         int fpsCap = g_config.maxFps;
-        // #1694: fb-test 自动测试锁60 — 防止 Present(0) 失控帧率(实测2600fps)
-        //   空转烧CPU + 状态机秒级时序失真 (拍间隔按墙钟但日志噪声放大)
-        if (swayFbTest && (fpsCap <= 0 || fpsCap > 60)) fpsCap = 60;
         // #1692: 移除视频/动图强制锁60 — 提交3e04ba4374曾因「解码与UI帧抢CPU/GPU」
         // 无条件 fpsCap=60, 导致信息栏帧率恒显60FPS且覆盖用户fpsMode(180/无限/vsync)。
         // 锁帧前提已失效: 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
@@ -7957,7 +5856,7 @@ editorSkipRender:
         //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
         //   maxFps<200 时取更严的 maxFps 限制(如 vsync+60=锁60)。
         double vsyncFrameTime = 0.0;
-        if (!autoTest && !testAll && g_config.vsync) {
+        if (g_config.vsync) {
           static double s_vsyncFrameTime = 0.0;
           static double s_lastQueryT = -1e9;
           if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
@@ -7970,7 +5869,7 @@ editorSkipRender:
           }
           vsyncFrameTime = s_vsyncFrameTime;
         }
-        if (!autoTest && !testAll) {
+        {
           double targetFrameTime = 0.0;
           if (vsyncFrameTime > 0.0) {
             // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;

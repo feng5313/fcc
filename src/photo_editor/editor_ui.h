@@ -57,22 +57,4 @@ void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
 // 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用,
 // 由per-frame curve-layer sync回写图层锚点后push统一历史(undo/redo生效)
 void editorNotifyCurveModifiedForHistory();
-
-// Auto-test API
-void runEditorAutoTest();
-bool editorTestDone();
-int editorTestPassCount();
-int editorTestFailCount();
-
-// Real image pipeline test
-void runEditorRealTest();
-bool realTestDone();
-int realTestPass();
-int realTestFail();
-
-// UI verification test
-void runEditorUITest();
-bool uiTestDone();
-int uiTestPass();
-int uiTestFail();
 }

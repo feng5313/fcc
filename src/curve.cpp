@@ -42,9 +42,6 @@ namespace fcc_embedded {
     size_t metaSize();
 }
 
-// #1736: 鑷姩鍖归厤杞粨涓棿姝ラ璋冭瘯閽╁瓙 (curve.h 澹版槑; selftest 璁剧疆瀵煎嚭)
-std::function<void(int step, const uint8_t *mask, int W, int H)>
-    g_contourFitDebugHook;
 
 // #1743: 阶段耗时剖析开关 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
 static const bool g_contourFitProf = std::getenv("FCC_FIT_PROF") != nullptr;
@@ -1260,7 +1257,6 @@ static json loadImageJsonObj(const std::string &imagePath) {
 }
 
 void OverlayState::saveToJson(const std::string &imagePath) const {
-  if (g_autoTest) return;  // auto-test: 璺宠繃纾佺洏鍐欏叆閬垮厤鎬ц兘骞叉壈
   if (imagePath.empty())
     return;
   FileWriteGuard writeGuard;
@@ -2780,20 +2776,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     p.x -= (float)wx0;
     p.y -= (float)wy0;
   }
-  // 调试钩子: 窗口mask合成回全图坐标系 (仅selftest设置, 生产零开销)
-  auto emitHook = [&](int step, const std::vector<uint8_t> &m, int bpp) {
-    if (!g_contourFitDebugHook)
-      return;
-    if (wx0 == 0 && wy0 == 0 && W == Wsrc && H == Hsrc) {
-      g_contourFitDebugHook(step, m.data(), W, H);
-      return;
-    }
-    std::vector<uint8_t> full((size_t)Wsrc * Hsrc * bpp, 0);
-    for (int y = 0; y < H; y++)
-      memcpy(&full[((size_t)(y + wy0) * Wsrc + wx0) * bpp],
-             &m[(size_t)y * W * bpp], (size_t)W * bpp);
-    g_contourFitDebugHook(step, full.data(), Wsrc, Hsrc);
-  };
   // #1743: 阶段耗时剖析 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
   auto profT0 = std::chrono::steady_clock::now();
   auto profStage = [&](const char *name) {
@@ -2971,7 +2953,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   // #1743: Sobel梯度(gx/gy)共享 — 3b生长准入与8.3-A法线搜索复用 (一次并行预计算)
   std::vector<float> sobelGx, sobelGy;
 
-  emitHook(0, mask, 1);
 
   profStage("3-fill");
   // ---- 3b. 鑳屾櫙鍒嗗壊琛ュ叏: 涓夎寖鍥寸患鍚堥噰鏍疯儗鏅壊 鈫?闈炶儗鏅尯骞跺叆鐩爣 -------
@@ -3379,7 +3360,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       }
   }
 
-  emitHook(1, mask, 1);
   profStage("3b-bgseg");
 
   // ---- 3c. 妗嗗唴涓荤被鏍￠獙 (澶氱洰鏍囨贩鍚堟閫? 閫氱敤闈炶繃鎷熷悎) ------
@@ -3547,7 +3527,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  emitHook(2, mask, 1);
 
   profStage("3c-dual");
   // ---- 3d. 鐩爣鑼冨洿绾︽潫: mask 鈭? 绾挎G閭诲煙 ("绾挎闄勮繎鍖归厤"璇箟鎬婚椄) ----
@@ -3575,7 +3554,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         mask[i] = 0;
   }
 
-  emitHook(3, mask, 1);
 
   profStage("3d-span");
   // ---- 3e. 褰㈡€佸寮€杩愮畻(r=2px): 鍘诲彾绨囩骇瀛ょ珛姣涘埡, 淇濇寔涓昏疆寤撳舰鐘?------
@@ -3645,7 +3623,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  emitHook(4, mask, 1);
 
   profStage("3e-open");
   // ---- 4. 缇藉寲: mask bbox灞€閮ㄥ彲鍒嗙楂樻柉妯＄硦 (sigma=radius/2) ----------
@@ -3710,14 +3687,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  emitHook(5, mask, 1);
 
   profStage("4-feather");
   // ---- 5. 浜屽€煎寲 (鈮?28=0.5绛夊€肩嚎: 楂樻柉妯＄硦鐨?.5绛夊€肩嚎淇濇寔鍘熻竟鐣屼綅缃?
   //      缇藉寲鍙钩婊戜笉浣嶇Щ; >64浼氬绉昏竟鐣岀牬鍧忓惛闄勭簿搴? ----------------------
   for (auto &v : mask)
     v = v >= 128 ? 255 : 0;
-  emitHook(6, mask, 1);
 
   // ---- 6. 缩放 (#1743新语义: 以原线框为基准中心缩放匹配) ------------------
   // k=(scale-0.5)*2∈[-1,1]; 分割(0~5)不受scale影响, 此处基于已分割mask:
@@ -3767,7 +3742,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       });
       mask = std::move(dil);
     }
-    emitHook(6, mask, 1);
     // 参考poly绕bbox中心缩放 (线框形状随滑块向内收缩/向外扩张)
     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
     for (auto &p : poly) {
@@ -3784,7 +3758,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  emitHook(7, mask, 1);
   profStage("5b-scale");
 
   // ---- 7. 鍙傝€冭矾寰? 绾挎娌垮姬闀縹2px绛夎窛瀵嗛泦閲囨牱 ------------------------
@@ -4203,30 +4176,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  if (g_contourFitDebugHook && snapped.size() == (size_t)n) {
-    // step8: 鍚搁檮鍚庣殑杞粨鍙犲姞鍙鍖?(绾㈢嚎=鍚搁檮鐐? 鐏板簳=mask)
-    static thread_local std::vector<uint8_t> dbg8;
-    dbg8.assign((size_t)W * H * 4, 0);
-    for (int y = 0; y < H; y++)
-      for (int x = 0; x < W; x++) {
-        size_t i = (size_t)y * W + x;
-        uint8_t v = mask[i] ? 255 : 40;
-        dbg8[i * 4] = v;
-        dbg8[i * 4 + 1] = v;
-        dbg8[i * 4 + 2] = v;
-        dbg8[i * 4 + 3] = 255;
-      }
-    for (int i = 0; i < n; i++)
-      if (snapped[i]) {
-        int x = std::clamp((int)(fitted[i].x + 0.5f), 0, W - 1);
-        int y = std::clamp((int)(fitted[i].y + 0.5f), 0, H - 1);
-        size_t o = ((size_t)y * W + x) * 4;
-        dbg8[o] = 255;
-        dbg8[o + 1] = 0;
-        dbg8[o + 2] = 0;
-      }
-    emitHook(8, dbg8, 4);
-  }
 
 
   // 鎴愬姛鍒ゅ畾: 鈮?0%閲囨牱鐐瑰惛闄勫埌杈圭晫 鈥?淇濊瘉涓庡師濮嬬嚎妗嗗己鍏宠仈

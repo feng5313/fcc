@@ -777,11 +777,6 @@ static json configToJson() {
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
   j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
   j["sway"]["recog_trunk_top_ratio"] = g_config.recogTrunkTopRatio;
-  j["sway"]["fbtest_settle"] = g_config.fbTestSettle;
-  j["sway"]["fbtest_beat_gap"] = g_config.fbTestBeatGap;
-  j["sway"]["fbtest_seq_gap"] = g_config.fbTestSeqGap;
-  j["sway"]["fbtest_seq_frames"] = g_config.fbTestSeqFrames;
-  j["sway"]["fbtest_tail_frames"] = g_config.fbTestTailFrames;
   // AirWave (PhysicsParams管理的字段用gp, 开关/基础参数用g_config)
   j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
   j["airwave"]["enabled"] = g_config.airwaveEnabled;
@@ -1090,11 +1085,6 @@ static void jsonToConfig(const json &j) {
     g_config.recogEllCrownV = get("sway", "recog_ell_crown_v", g_config.recogEllCrownV);
     g_config.recogRootSkewMax = get("sway", "recog_root_skew_max", g_config.recogRootSkewMax);
     g_config.recogTrunkTopRatio = get("sway", "recog_trunk_top_ratio", g_config.recogTrunkTopRatio);
-    g_config.fbTestSettle = get("sway", "fbtest_settle", g_config.fbTestSettle);
-    g_config.fbTestBeatGap = get("sway", "fbtest_beat_gap", g_config.fbTestBeatGap);
-    g_config.fbTestSeqGap = get("sway", "fbtest_seq_gap", g_config.fbTestSeqGap);
-    g_config.fbTestSeqFrames = get("sway", "fbtest_seq_frames", g_config.fbTestSeqFrames);
-    g_config.fbTestTailFrames = get("sway", "fbtest_tail_frames", g_config.fbTestTailFrames);
   }
   // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
   {

@@ -115,15 +115,14 @@ static size_t systemAvailPhys() {
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 // Writes to %TEMP%\fcc_plugin.log — ONLY when the host enabled logging
-// (--debug/--log/--test-all/--auto-test), matching requirement #1591:
+// (--debug/--log), matching requirement #1591:
 // no log output by default.
 static FILE* getPluginLogFile() {
     static FILE* s_logFile = []() -> FILE* {
         // Follow host log switch: the DLL's own g_debugEnabled copy is
         // independent from the exe, so query the host via has_arg().
         if (s_hostApi && s_hostApi->has_arg) {
-            bool on = s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log") ||
-                      s_hostApi->has_arg("--test-all") || s_hostApi->has_arg("--auto-test");
+            bool on = s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log");
             if (!on) return nullptr;
         } else {
             return nullptr; // no host API yet -> no logging
@@ -141,8 +140,7 @@ static FILE* getPluginLogFile() {
 // pluginLog called before init() stays silent.
 static bool pluginLogEnabled() {
     if (!s_hostApi || !s_hostApi->has_arg) return false;
-    return s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log") ||
-           s_hostApi->has_arg("--test-all") || s_hostApi->has_arg("--auto-test");
+    return s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log");
 }
 
 // Write UTF-8 buf to stderr. Pipe protocol is unified UTF-8 (#1591):
@@ -1993,10 +1991,9 @@ static bool std_plugin_init(const FccHostApi* host) {
     // #1687 关键修复: DLL 编译了独立的 log.cpp 副本(static g_debugEnabled=false),
     // video_player.cpp 的所有 dbgPrint(渲染线程心跳/SW发布率自适应/FILE_LOADED
     // 状态机)在插件内被静默吞掉 — 这是多轮"渲染线程日志缺失"误诊的根因。
-    // 这里镜像 host 的调试开关: --debug/--log/--test-all/--auto-test 时开启
+    // 这里镜像 host 的调试开关: --debug/--log 时开启
     // DLL 侧日志(写同一 %TEMP%\fcc_log.txt, 与主程序日志汇合)。
-    if (host && host->has_arg && (host->has_arg("--debug") || host->has_arg("--log") ||
-        host->has_arg("--test-all") || host->has_arg("--auto-test"))) {
+    if (host && host->has_arg && (host->has_arg("--debug") || host->has_arg("--log"))) {
         setDebugEnabled(true);
     }
 

@@ -2147,13 +2147,6 @@ bool editorLastSaveWasFcp() {
     return e0 == '.' && e1 == 'f' && e2 == 'c' && e3 == 'c';
 }
 
-// 测试用: 异步保存并等待完成 (阻塞, 仅 --edit-fcp-test 自测使用)
-bool editorSaveToPathForTest(const std::string& path) {
-    editorSaveToPathAsync(path);
-    waitForAsyncSave();
-    return editorSaveSucceeded();
-}
-
 // ============================================================================
 // WebP保存模式: 0=自动 1=动画(图层作为帧) 2=合并(图层完全合并)
 // ============================================================================

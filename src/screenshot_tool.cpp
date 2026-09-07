@@ -2527,8 +2527,7 @@ int runScreenshotMode() {
         getAppArgs(&argc, &argv);
         bool logOn = false;
         for (int i = 1; i < argc; i++) {
-            if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
-                !strcmp(argv[i], "--test-all") || !strcmp(argv[i], "--auto-test")) {
+            if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log")) {
                 logOn = true; break;
             }
         }
