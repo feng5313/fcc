@@ -12,6 +12,9 @@
 #include "softbody_render.h"  // suppressTextureRebuildFrames
 #include "photo_editor/editor.h"
 
+#include <atomic>   // #1797 B3: getMemoryBudget 节流缓存
+#include <chrono>   // #1797 B3
+
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
 extern "C" void dx11DestroyTexture(uint32_t);
@@ -59,12 +62,25 @@ std::string g_prevSource;
 // ============================================================================
 size_t getMemoryBudget() {
 #ifdef _WIN32
-    MEMORYSTATUSEX memInfo;
-    memInfo.dwLength = sizeof(memInfo);
-    GlobalMemoryStatusEx(&memInfo);
-    // 完全以系统实际可用物理内存为准（取一半，保留给系统/其它进程）。
-    // 不再硬封顶：大内存机器可充分利用全部空闲内存。
-    return (size_t)memInfo.ullAvailPhys / 2;
+    // #1797 B3: 2秒节流缓存 — 预算是慢变量(系统空闲内存/2), 原每次调用
+    // GlobalMemoryStatusEx 系统调用, enqueuePreload 滚动连发时重复开销大。
+    // 无锁快路径: 原子读缓存; 过期时单线程刷新(CAS 失败者直接复用旧值)。
+    static std::atomic<int64_t> s_lastMs{0};
+    static std::atomic<size_t> s_cached{0};
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t last = s_lastMs.load(std::memory_order_relaxed);
+    if (nowMs - last >= 2000) {
+        if (s_lastMs.compare_exchange_strong(last, nowMs, std::memory_order_relaxed)) {
+            MEMORYSTATUSEX memInfo;
+            memInfo.dwLength = sizeof(memInfo);
+            GlobalMemoryStatusEx(&memInfo);
+            // 完全以系统实际可用物理内存为准（取一半，保留给系统/其它进程）。
+            // 不再硬封顶：大内存机器可充分利用全部空闲内存。
+            s_cached.store((size_t)memInfo.ullAvailPhys / 2, std::memory_order_relaxed);
+        }
+    }
+    return s_cached.load(std::memory_order_relaxed);
 #else
     return (size_t)4 * 1024 * 1024 * 1024; // 4GB 回退值
 #endif
