@@ -141,8 +141,16 @@ void main(){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMulF;
         int emitModeF = int(e.extraParams.x + 0.5);
-        if(emitModeF==3){
-            vec2 dwF3 = e.dirCone.xy;
+        // #1800(风主#8413-1): 洄游群(锁定variant9=textureIndex-typeBase==9)
+        // 初速与mode3同门(fishModeE), 方向源=自身风向: windEnv.xy(顺风; 风力=0
+        // 时xy=(0,0)缺失)→dirCone.xy(CPU #1800已携带自身风向单位向量)兜底;
+        // mode3方向源=dirCone.xy(逆水波风向)不变。出生即沿洄游向(零转向瞬态)
+        bool mig9E = (e.extraParams.z > 0.5)
+                  && (uint(max(0.0, e.typeParams.y - e.extraParams.w)) == 9u);
+        int fishModeE = mig9E ? 3 : emitModeF;
+        if(fishModeE==3){
+            vec2 dwF3 = (mig9E && dot(e.windEnv.xy, e.windEnv.xy) > 0.01)
+                      ? e.windEnv.xy : e.dirCone.xy;
             if(dot(dwF3, dwF3) > 0.01){
                 // 视角俯仰角 (与vs_particle_mesh/cs_physics同源公式)
                 // #1790R5(风主06:44): 水面鱼默认0纯俯视 (旧0.16废除, 三处同源统一)
@@ -496,7 +504,11 @@ void main(){
         // + 对称深度带(#1768R2: 与CS z独立深度带max(esz.z,220px)匹配,
         // 旧-(8+0.45rz)全负=出生全在远侧深度恒定)
         int emModeS = int(emitters[em].extraParams.x + 0.5);
-        if(emModeS == 4){
+        // #1800(风主#8413-1): 洄游群(variant9)出生与mode3全parity — 有效模式
+        // 恒mode3(全水域均匀采样铺满各自洄游线), 真实emitter mode不再分流出生
+        // (旧mode4圆盘/mode2底部盒出生=种群捆在发射域小团, 与洄游语义冲突)
+        int fishModeS = (variant == 9u) ? 3 : emModeS;
+        if(fishModeS == 4){
             float rxS = emitters[em].sizeDir.x;
             float ryS = emitters[em].sizeDir.y;
             float rzS = max(abs(emitters[em].sizeDir.z) * 0.20, 88.0);
@@ -504,15 +516,24 @@ void main(){
             pos.x = e.posShape.x + cos(a4)*r4*rxS;
             pos.y = e.posShape.y + sin(a4)*r4*ryS;
             pos.z = (rnd()*2.0 - 1.0) * rzS;
-            // #1768(风主#8324需求核心): 发射位置在水面mask内 → 出生位置控制在水内:
-            // 出生点不在水内→圆盘重投≤6次; 全失败保留末次(CS mask软推兜底拉回)
-            if(uWaterMaskActive > 0.5 && waterMaskAt(e.posShape.xy) > 0.5){
-                for(int tR = 0; tR < 6; tR++){
-                    if(waterMaskAt(pos.xy) > 0.5) break;
+            // #1800(风主#8413-3)根治"固定位置+半径超出水面mask时出生在mask外":
+            // 旧版门控=发射器中心在水内才启用rejection(中心在岸上/圆盘跨界时
+            // 零rejection=整盘出生在岸上), 且重投全败保留末次出生点(仍在岸上)。
+            // 新: mask激活即rejection(≤8次圆盘重投); 全败不出生(归还配额,
+            // #8379风主钦定"鱼就不应该在水面mask外出生", 下帧重试; freeList槽
+            // 由帧首defrag全量重建自愈, 零泄漏 — 同mode2/3语义)
+            if(uWaterMaskActive > 0.5){
+                bool born4 = waterMaskAt(pos.xy) > 0.5;
+                for(int tR = 0; tR < 8 && !born4; tR++){
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
                     pos.x = e.posShape.x + cos(aR)*rR*rxS;
                     pos.y = e.posShape.y + sin(aR)*rR*ryS;
                     pos.z = (rnd()*2.0 - 1.0) * rzS;
+                    if(waterMaskAt(pos.xy) > 0.5) born4 = true;
+                }
+                if(!born4){
+                    if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
+                    return;
                 }
             }
         }
@@ -527,7 +548,7 @@ void main(){
         // 重投全败→**不出生**(归还配额return, 下帧重试) — 旧mode3 fallback
         // 图内随机点仍可能落在岸上=出生在mask外漏洞; 弹出的freeList槽由
         // 帧首defrag全量重建自愈(#1766-R6), 零泄漏。
-        else if(emModeS == 2){
+        else if(fishModeS == 2){
             if(uWaterMaskActive > 0.5){
                 float sx2 = emitters[em].sizeDir.x;
                 float sy2 = emitters[em].sizeDir.y;
@@ -545,7 +566,7 @@ void main(){
                 }
             }
         }
-        else if(emModeS == 3 || variant == 9u){
+        else if(fishModeS == 3){
             if(uWaterMaskActive > 0.5){
                 // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面
                 // 线框矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时(4K屏

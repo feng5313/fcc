@@ -3789,6 +3789,18 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.sizeZ = 200;
     break;
   }
+  // #1800(风主#8413-1): 鱼群dirCone携带「自身风向」单位向量 — 洄游群(variant9,
+  // paramTexIdx=10)任意模式 / 其他鱼变体非mode3时覆盖。洄游群行进方向源=
+  // windEnv.xy(风力×风向), 风力=0时xy=(0,0)方向丢失 → GPU回退dirCone=自身风向
+  // (旧mode4默认dirCone=(0,-1)=洄游朝下)。mode3非洄游群保持逆水波风向向量
+  // (applyEmitterPose case3写入, 逆风侧穿越语义不变)。
+  // 本函数每帧经syncAllEmitterTransforms刷新 → 风向滑条实时生效。
+  if (isFish && (s.emitPositionMode != 3 || s.paramTexIdx == 10)) {
+    float windRadOw = s.windDirection * 3.14159265f / 180.0f;
+    e.dirX = sinf(windRadOw);
+    e.dirY = cosf(windRadOw);
+    e.dirZ = 0.0f;
+  }
 }
 
 void ParticleUI::syncAllEmitterTransforms() {
