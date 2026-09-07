@@ -1182,14 +1182,55 @@ void renderFrame() {
         float rem = (float)(v.infoBarHideTime - v.currentTime);
         if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
         int idx = v.images.currentIndex();
-        // #7426: 编辑器模式文件名以编辑上下文为准 — 另存新路径后sourceImagePath
-        // 已切换为实际保存路径(信息栏实时更新), 列表索引可能仍指旧文件
+        // #1797 B1: 文件名/路径仅(索引,path)变化时重建 — 原每帧
+        // pathFilenameToUtf8+wstring→UTF-8 转换共 2 次堆分配
+        struct CurImgCache {
+            std::wstring native;  // key: entry(idx).path.native()
+            int idx = -2;         // key: 列表索引
+            std::string fnUtf8;   // 文件名(信息栏最左)
+            std::string pathUtf8; // 完整路径 UTF-8 (EXIF 缓存键)
+        };
+        static CurImgCache s_curImg;
+        static std::string s_fnEditor;     // 编辑器模式文件名(独立缓存)
+        static std::string s_fnEditorKey;  // key: sourceImagePath
+        static bool s_fnEditorActive = false;
+
         std::string fn;
-        if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty())
-            fn = pathFilenameToUtf8(fs::path(editor::editorCtx().sourceImagePath));
-        else if (idx >= 0 && idx < (int)v.images.size())
+        if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty()) {
+            const std::string& p = editor::editorCtx().sourceImagePath;
+            if (!s_fnEditorActive || p != s_fnEditorKey) {
+                s_fnEditorActive = true;
+                s_fnEditorKey = p;
+                s_fnEditor = pathFilenameToUtf8(fs::path(p));
+            }
+            fn = s_fnEditor;
+        } else {
+            s_fnEditorActive = false;
             // ★#1706: 先验索引 — 列表空/重排瞬态不再走 entry() 回退路径(避免每帧OOB诊断)
-            fn = pathFilenameToUtf8(v.images.entry(idx).path);
+            if (idx >= 0 && idx < (int)v.images.size()) {
+                const fs::path& fp = v.images.entry(idx).path;
+                const std::wstring& nat = fp.native();
+                if (idx != s_curImg.idx || nat != s_curImg.native) {
+                    s_curImg.idx = idx;
+                    s_curImg.native = nat;
+                    s_curImg.fnUtf8 = pathFilenameToUtf8(fp);
+                    s_curImg.pathUtf8 = [&fp]() {
+                        #ifdef _WIN32
+                        std::string out;
+                        int len = WideCharToMultiByte(CP_UTF8, 0, fp.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                        if (len > 0) {
+                            out.resize(len - 1);
+                            WideCharToMultiByte(CP_UTF8, 0, fp.c_str(), -1, out.data(), len, nullptr, nullptr);
+                        }
+                        return out;
+                        #else
+                        return fp.string();
+                        #endif
+                    }();
+                }
+                fn = s_curImg.fnUtf8;
+            }
+        }
         char info[512];
         const char* typeTag = "";
         char volStr[32] = "";
@@ -1280,14 +1321,16 @@ void renderFrame() {
                      tn, _("画布"), ectx.canvasW, ectx.canvasH, _("图层"), ectx.layers.size());
             strcat(info, edInfo);
         }
-        std::string modeHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
+        // #1797 B1: 删除未使用的 modeHint(与下方 residentHint 重复的死代码, 每帧一次堆分配)
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
         // ── EXIF 数据准备（#1782: 绘制移至下方"最左组"文件名右侧）──
         // 音乐模式/内嵌图片(无真实文件)跳过 EXIF 读取
-        char leftInfo[512] = "";
+        // #1797 B2: leftInfo = EXIF LRU 队首预格式化串(零每帧拼接)
+        static const std::string s_leftInfoEmpty;
+        const std::string* leftInfoPtr = &s_leftInfoEmpty;
         bool isEmbeddedPath = v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/";
         if (!v.isMusic && !isEmbeddedPath)
         {
@@ -1303,28 +1346,38 @@ void renderFrame() {
                 std::string dateTime; // 拍摄时间（EXIF DateTimeOriginal）
             };
 
-            // 缓存：按文件路径 → EXIF 信息（避免每帧重读）
-            static std::string s_cachedPath;
-            static ExifInfo s_cachedExif;
-            static bool s_cachedValid = false;
+            // ── #1797 B2: EXIF 缓存 单slot → LRU(8项, native键) ──
+            // 快速前后切图(A↔B↔A)不再每帧重读 WIC; native 比较零每帧转换;
+            // leftInfo 预格式化(#1797 B1: 原每帧 strncat×6 拼接 → 未命中一次)
+            struct ExifEntry {
+                fs::path::string_type pathNative;  // key: entry path native
+                ExifInfo info;
+                bool valid = false;
+                std::string leftInfo;              // 预格式化显示串
+            };
+            static std::vector<ExifEntry> s_exifLru;  // front = 最近使用
 
             const auto& filePath = v.images.entry(idx).path;
-            // UTF-8 路径字符串用于缓存键比较
-            std::string pathStr;
-            #ifdef _WIN32
-            {
-                std::wstring ws = filePath.wstring();
-                int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                if (len > 0) { pathStr.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, pathStr.data(), len, nullptr, nullptr); }
-            }
-            #else
-            pathStr = filePath.string();
-            #endif
 
-            if (pathStr != s_cachedPath) {
-                s_cachedPath = pathStr;
-                s_cachedValid = false;
-                s_cachedExif = ExifInfo{};
+            // LRU 查找(仅命中/未命中; 命中非队首时提升为 MRU)
+            size_t lruHit = SIZE_MAX;
+            for (size_t i = 0; i < s_exifLru.size(); i++) {
+                if (s_exifLru[i].pathNative == filePath.native()) { lruHit = i; break; }
+            }
+            if (lruHit == SIZE_MAX) {
+                ExifEntry entry;
+                entry.pathNative = filePath.native();
+                // UTF-8 路径(仅读取时转换一次; 原每帧转换 #1797 B1)
+                std::string pathStr;
+                #ifdef _WIN32
+                {
+                    std::wstring ws = filePath.wstring();
+                    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                    if (len > 0) { pathStr.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, pathStr.data(), len, nullptr, nullptr); }
+                }
+                #else
+                pathStr = filePath.string();
+                #endif
 
             #ifdef _WIN32
                 // WIC EXIF 读取
@@ -1406,15 +1459,15 @@ void renderFrame() {
                                     // WIC native query syntax: /app1/ifd/... (EXIF standard tag IDs)
                                     readStr(L"/app1/ifd/{ushort=271}", make);              // Make
                                     readStr(L"/app1/ifd/{ushort=272}", model);             // Model
-                                    readStr(L"/app1/ifd/exif/{ushort=36867}", s_cachedExif.dateTime); // DateTimeOriginal
+                                    readStr(L"/app1/ifd/exif/{ushort=36867}", entry.info.dateTime); // DateTimeOriginal
                                     // LensModel: may be in EXIF or in IFD depending on camera
-                                    readStr(L"/app1/ifd/exif/{ushort=42036}", s_cachedExif.lens);
-                                    if (s_cachedExif.lens.empty())
-                                        readStr(L"/app1/ifd/{ushort=42036}", s_cachedExif.lens);
+                                    readStr(L"/app1/ifd/exif/{ushort=42036}", entry.info.lens);
+                                    if (entry.info.lens.empty())
+                                        readStr(L"/app1/ifd/{ushort=42036}", entry.info.lens);
 
                                     // RATIONAL fields: WIC returns VT_UI8 (hi=dword=denominator, lo=dword=numerator)
-                                    readRational(L"/app1/ifd/exif/{ushort=33437}", s_cachedExif.fnum);      // FNumber
-                                    readRational(L"/app1/ifd/exif/{ushort=37386}", s_cachedExif.focalLen);  // FocalLength
+                                    readRational(L"/app1/ifd/exif/{ushort=33437}", entry.info.fnum);      // FNumber
+                                    readRational(L"/app1/ifd/exif/{ushort=37386}", entry.info.focalLen);  // FocalLength
 
                                     // ExposureTime is RATIONAL: format as "1/200" or "0.5"
                                     {
@@ -1437,33 +1490,33 @@ void renderFrame() {
                                                         snprintf(tmp2, sizeof(tmp2), "%.1f", val);
                                                     }
                                                 }
-                                                s_cachedExif.exposure = tmp2;
+                                                entry.info.exposure = tmp2;
                                             }
                                         }
                                         PropVariantClear(&pv);
                                     }
 
                                     // ISOSpeedRatings: SHORT array, WIC returns VT_UI2
-                                    readUI16(L"/app1/ifd/exif/{ushort=34855}", s_cachedExif.iso);
+                                    readUI16(L"/app1/ifd/exif/{ushort=34855}", entry.info.iso);
 
                                     // 组合相机 = Make + Model
                                     if (!model.empty()) {
-                                        s_cachedExif.camera = make.empty() ? model : (make + " " + model);
+                                        entry.info.camera = make.empty() ? model : (make + " " + model);
                                     } else if (!make.empty()) {
-                                        s_cachedExif.camera = make;
+                                        entry.info.camera = make;
                                     }
                                     // 光圈格式
-                                    if (!s_cachedExif.fnum.empty())
-                                        s_cachedExif.fnum = "f/" + s_cachedExif.fnum;
+                                    if (!entry.info.fnum.empty())
+                                        entry.info.fnum = "f/" + entry.info.fnum;
                                     // 焦距单位
-                                    if (!s_cachedExif.focalLen.empty())
-                                        s_cachedExif.focalLen += "mm";
+                                    if (!entry.info.focalLen.empty())
+                                        entry.info.focalLen += "mm";
                                     // 快门格式：WIC 返回 "1/200" 形式
-                                    if (!s_cachedExif.exposure.empty())
-                                        s_cachedExif.exposure += "s";
+                                    if (!entry.info.exposure.empty())
+                                        entry.info.exposure += "s";
 
                                     pReader->Release();
-                                    s_cachedValid = true;
+                                    entry.valid = true;
                                 }
                                 pFrame->Release();
                             }
@@ -1473,42 +1526,46 @@ void renderFrame() {
                     factory->Release();
                 }
             #endif
+                // 预格式化显示串(语义同原 strncat 版; 字段已过滤≤100B总量远小于
+                // 原512上限, 无截断差异)
+                if (entry.valid) {
+                    std::string& li = entry.leftInfo;
+                    const char* sep = "  |  ";
+                    if (!entry.info.camera.empty()) li += entry.info.camera;
+                    // 拍摄参数：光圈 快门 ISO 焦距
+                    std::string params;
+                    auto appendP = [&](const std::string& x) {
+                        if (x.empty()) return;
+                        if (!params.empty()) params += " ";
+                        params += x;
+                    };
+                    appendP(entry.info.fnum);
+                    appendP(entry.info.exposure);
+                    if (!entry.info.iso.empty()) appendP("ISO" + entry.info.iso);
+                    appendP(entry.info.focalLen);
+                    if (!params.empty()) {
+                        if (!li.empty()) li += sep;
+                        li += params;
+                    }
+                    // 镜头
+                    if (!entry.info.lens.empty()) {
+                        if (!li.empty()) li += sep;
+                        li += entry.info.lens;
+                    }
+                    // 拍摄时间
+                    if (!entry.info.dateTime.empty()) {
+                        if (!li.empty()) li += sep;
+                        li += entry.info.dateTime;
+                    }
+                }
+                s_exifLru.insert(s_exifLru.begin(), std::move(entry));
+                if (s_exifLru.size() > 8) s_exifLru.pop_back();
+            } else if (lruHit != 0) {
+                ExifEntry entry = std::move(s_exifLru[lruHit]);
+                s_exifLru.erase(s_exifLru.begin() + (long)lruHit);
+                s_exifLru.insert(s_exifLru.begin(), std::move(entry));
             }
-
-            // 格式化 EXIF 显示
-            if (s_cachedValid) {
-                const char* sep = "  |  ";
-                if (!s_cachedExif.camera.empty()) {
-                    strncat(leftInfo, s_cachedExif.camera.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
-                }
-                // 拍摄参数：光圈 快门 ISO 焦距
-                char params[256] = "";
-                bool first = true;
-                auto appendP = [&](const char* s) {
-                    if (!s[0]) return;
-                    if (!first) strncat(params, " ", sizeof(params)-strlen(params)-1);
-                    strncat(params, s, sizeof(params)-strlen(params)-1);
-                    first = false;
-                };
-                appendP(s_cachedExif.fnum.c_str());
-                appendP(s_cachedExif.exposure.c_str());
-                appendP(s_cachedExif.iso.empty() ? "" : (std::string("ISO") + s_cachedExif.iso).c_str());
-                appendP(s_cachedExif.focalLen.c_str());
-                if (params[0]) {
-                    if (leftInfo[0]) strncat(leftInfo, sep, sizeof(leftInfo)-strlen(leftInfo)-1);
-                    strncat(leftInfo, params, sizeof(leftInfo)-strlen(leftInfo)-1);
-                }
-                // 镜头
-                if (!s_cachedExif.lens.empty()) {
-                    if (leftInfo[0]) strncat(leftInfo, sep, sizeof(leftInfo)-strlen(leftInfo)-1);
-                    strncat(leftInfo, s_cachedExif.lens.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
-                }
-                // 拍摄时间
-                if (!s_cachedExif.dateTime.empty()) {
-                    if (leftInfo[0]) strncat(leftInfo, sep, sizeof(leftInfo)-strlen(leftInfo)-1);
-                    strncat(leftInfo, s_cachedExif.dateTime.c_str(), sizeof(leftInfo)-strlen(leftInfo)-1);
-                }
-            }
+            leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
             // 绘制已移至下方"最左组"（文件名右侧，#1782）
         }
 
@@ -1524,12 +1581,16 @@ void renderFrame() {
         const char* ver = FCC_VERSION_STR;
 
         // 信息提示：分为 info + 滚轮模式 + 顶置开关 + 速退模式 四段
-        // 滚轮模式文字（可点击切换）
-        std::string wheelHint = std::string("  ") + _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换");
+        // #1797 B1: 三段提示栈缓冲(原每帧 3 个 std::string 拼接堆分配)
+        char wheelHint[128], topmostHint[128], residentHint[128];
+        snprintf(wheelHint, sizeof(wheelHint), "  %s",
+                 _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
         // 顶置开关文字（可点击切换，#1623）
-        std::string topmostHint = std::string("  ") + _(g_config.alwaysOnTop ? "顶置: 开" : "顶置: 关");
+        snprintf(topmostHint, sizeof(topmostHint), "  %s",
+                 _(g_config.alwaysOnTop ? "顶置: 开" : "顶置: 关"));
         // 速退模式文字（可点击切换）
-        std::string residentHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
+        snprintf(residentHint, sizeof(residentHint), "  %s",
+                 _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
 
         // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + topmostHint + residentHint
         float baseSize = ImGui::GetStyle().FontSizeBase;
@@ -1543,9 +1604,9 @@ void renderFrame() {
         float infoW = ImGui::CalcTextSize(info).x;
         float fpsW = ImGui::CalcTextSize(fpsStr).x;
         float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
-        float wheelW = ImGui::CalcTextSize(wheelHint.c_str()).x;
-        float topmostW = ImGui::CalcTextSize(topmostHint.c_str()).x;
-        float residentW = ImGui::CalcTextSize(residentHint.c_str()).x;
+        float wheelW = ImGui::CalcTextSize(wheelHint).x;
+        float topmostW = ImGui::CalcTextSize(topmostHint).x;
+        float residentW = ImGui::CalcTextSize(residentHint).x;
         // #7822: 特效级别开关(FPS左侧, 左右各20px间隔)
         static const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
                                           _("特效:高"), _("特效:自动")};
@@ -1602,41 +1663,51 @@ void renderFrame() {
             constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
             ImDrawList* dl = ImGui::GetWindowDrawList();
             // 文件名（白色 0.93 字号；长文件名尾部省略号截断防与中间段重叠）
+            // #1797 B1: 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算 —
+            // 原每帧执行(1000fps空转+信息栏可见时长文件名可达百次字形测量/帧)
             const char* fnStr = fn.c_str();
             float actualFnW = 0.0f;
             {
                 ImFont* fi = ImGui::GetFont();
                 float fis = ImGui::GetFontSize();
-                ImVec2 tsz = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, fnStr);
                 float maxW = startX - kLeftMargin - 10.0f; // 距中间段(appName起点)留10px
                 if (maxW < 40.0f) maxW = 40.0f;            // 极窄屏兜底：至少可读
-                if (tsz.x <= maxW) {
-                    dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
-                                IM_COL32(255, 255, 255, (int)(255 * alpha)), fnStr);
-                    actualFnW = tsz.x;
-                } else {
-                    float ellW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, "...").x;
-                    float avail = maxW - ellW;
-                    int len = (int)strlen(fnStr), cutBytes = 0;
-                    for (int i = 0; i < len;) {
-                        unsigned char c = (unsigned char)fnStr[i]; int cl = 1;
-                        if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
-                        if (i + cl > len) break;
-                        char tmp[512]; memcpy(tmp, fnStr, i + cl); tmp[i + cl] = 0;
-                        if (fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, tmp).x > avail) break;
-                        cutBytes = i + cl; i += cl;
+                static std::string s_fnTruncIn, s_fnTruncDisp;
+                static float s_fnTruncMaxW = -1.0f, s_fnTruncW = 0.0f, s_fnTruncSize = 0.0f;
+                static const ImFont* s_fnTruncFont = nullptr;
+                if (s_fnTruncIn != fnStr || s_fnTruncMaxW != maxW ||
+                    s_fnTruncFont != fi || s_fnTruncSize != fis) {
+                    s_fnTruncIn = fnStr; s_fnTruncMaxW = maxW;
+                    s_fnTruncFont = fi; s_fnTruncSize = fis;
+                    ImVec2 tsz = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, fnStr);
+                    if (tsz.x <= maxW) {
+                        s_fnTruncDisp = fnStr;
+                    } else {
+                        float ellW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, "...").x;
+                        float avail = maxW - ellW;
+                        int len = (int)strlen(fnStr), cutBytes = 0;
+                        for (int i = 0; i < len;) {
+                            unsigned char c = (unsigned char)fnStr[i]; int cl = 1;
+                            if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
+                            if (i + cl > len) break;
+                            char tmp[512]; memcpy(tmp, fnStr, i + cl); tmp[i + cl] = 0;
+                            if (fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, tmp).x > avail) break;
+                            cutBytes = i + cl; i += cl;
+                        }
+                        char disp[512];
+                        snprintf(disp, sizeof(disp), "%.*s...", cutBytes, fnStr);
+                        s_fnTruncDisp = disp;
                     }
-                    char disp[512];
-                    snprintf(disp, sizeof(disp), "%.*s...", cutBytes, fnStr);
-                    dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
-                                IM_COL32(255, 255, 255, (int)(255 * alpha)), disp);
-                    actualFnW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, disp).x;
+                    s_fnTruncW = fi->CalcTextSizeA(fis, FLT_MAX, 0.0f, s_fnTruncDisp.c_str()).x;
                 }
+                actualFnW = s_fnTruncW;
+                dl->AddText(fi, fis, ImVec2(kLeftMargin, 4.0f),
+                            IM_COL32(255, 255, 255, (int)(255 * alpha)), s_fnTruncDisp.c_str());
             }
             float fnEnd = kLeftMargin + actualFnW;
 
             // EXIF（浅灰小字0.72，文件名右侧，垂直中心对齐；尾部截断防与中间段重叠）
-            if (leftInfo[0]) {
+            if (!leftInfoPtr->empty()) {
                 ImGui::PushFont(nullptr, baseSize * 0.72f);
                 float exifLineH = ImGui::GetTextLineHeight();
                 float exifY = 4.0f + centerFontH * 0.5f - exifLineH * 0.5f;
@@ -1645,26 +1716,39 @@ void renderFrame() {
                 if (maxW > 30.0f) {
                     ImFont* ef = ImGui::GetFont();
                     float efs = ImGui::GetFontSize();
-                    ImVec2 tsz = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, leftInfo);
-                    ImU32 exifCol = IM_COL32(190, 190, 190, (int)(220 * alpha));
-                    if (tsz.x <= maxW) {
-                        dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, leftInfo);
-                    } else {
-                        float ellW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, "...").x;
-                        float avail = maxW - ellW;
-                        int len = (int)strlen(leftInfo), cutBytes = 0;
-                        for (int i = 0; i < len;) {
-                            unsigned char c = (unsigned char)leftInfo[i]; int cl = 1;
-                            if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
-                            if (i + cl > len) break;
-                            char tmp[512]; memcpy(tmp, leftInfo, i + cl); tmp[i + cl] = 0;
-                            if (ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, tmp).x > avail) break;
-                            cutBytes = i + cl; i += cl;
+                    const char* leftInfo = leftInfoPtr->c_str();
+                    // #1797 B1: 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算
+                    static std::string s_exTruncIn, s_exTruncDisp;
+                    static float s_exTruncMaxW = -1.0f, s_exTruncW = 0.0f, s_exTruncSize = 0.0f;
+                    static const ImFont* s_exTruncFont = nullptr;
+                    if (s_exTruncIn != leftInfo || s_exTruncMaxW != maxW ||
+                        s_exTruncFont != ef || s_exTruncSize != efs) {
+                        s_exTruncIn = leftInfo; s_exTruncMaxW = maxW;
+                        s_exTruncFont = ef; s_exTruncSize = efs;
+                        ImVec2 tsz = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, leftInfo);
+                        if (tsz.x <= maxW) {
+                            s_exTruncDisp = leftInfo;
+                        } else {
+                            float ellW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, "...").x;
+                            float avail = maxW - ellW;
+                            int len = (int)strlen(leftInfo), cutBytes = 0;
+                            for (int i = 0; i < len;) {
+                                unsigned char c = (unsigned char)leftInfo[i]; int cl = 1;
+                                if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
+                                if (i + cl > len) break;
+                                char tmp[512]; memcpy(tmp, leftInfo, i + cl); tmp[i + cl] = 0;
+                                if (ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, tmp).x > avail) break;
+                                cutBytes = i + cl; i += cl;
+                            }
+                            char disp[512];
+                            snprintf(disp, sizeof(disp), "%.*s...", cutBytes, leftInfo);
+                            s_exTruncDisp = disp;
                         }
-                        char disp[512];
-                        snprintf(disp, sizeof(disp), "%.*s...", cutBytes, leftInfo);
-                        dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, disp);
+                        s_exTruncW = ef->CalcTextSizeA(efs, FLT_MAX, 0.0f, s_exTruncDisp.c_str()).x;
                     }
+                    (void)s_exTruncW;
+                    ImU32 exifCol = IM_COL32(190, 190, 190, (int)(220 * alpha));
+                    dl->AddText(ef, efs, ImVec2(exifX, exifY), exifCol, s_exTruncDisp.c_str());
                 }
                 ImGui::PopFont();
             }
@@ -1870,7 +1954,7 @@ void renderFrame() {
             }
             ImGui::PushStyleColor(ImGuiCol_Text, wheelCol);
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(wheelHint.c_str());
+            ImGui::TextUnformatted(wheelHint);
             ImGui::PopStyleColor();
             // 记录点击区域
             g_infoBarWheelModeBtn.x1 = wx1; g_infoBarWheelModeBtn.y1 = wy1;
@@ -1896,7 +1980,7 @@ void renderFrame() {
             }
             ImGui::PushStyleColor(ImGuiCol_Text, topCol);
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(topmostHint.c_str());
+            ImGui::TextUnformatted(topmostHint);
             ImGui::PopStyleColor();
             // 记录点击区域
             g_infoBarTopMostBtn.x1 = tx1; g_infoBarTopMostBtn.y1 = ty1;
@@ -1919,7 +2003,7 @@ void renderFrame() {
             }
             ImGui::PushStyleColor(ImGuiCol_Text, resCol);
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(residentHint.c_str());
+            ImGui::TextUnformatted(residentHint);
             ImGui::PopStyleColor();
             // 记录点击区域
             g_infoBarResidentBtn.x1 = rx1; g_infoBarResidentBtn.y1 = ry1;
