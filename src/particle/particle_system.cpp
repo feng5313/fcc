@@ -129,8 +129,12 @@ TypeParams getDefaultParams(ParticleType type) {
             // 缩放(VS sizeMul=全长归一化: 小杂鱼0.49L~鲨鱼1.54L, 符合真实体型差)
             p.sizeBase = 10.0f;
             p.sizeVariance = 3.0f;    // ±30%: 同种鱼也有现实大小差
-            p.lifeBase = 15.0f;
-            p.lifeVariance = 5.0f;
+            // #1799(风主#8412): 鱼群默认寿命15→30 — 顶格30=无限寿命(cs_emit
+            // 通用规则写1e5≈27.7h, 同鸟#1749R3/昆虫#1752先例) → 鱼群默认常驻。
+            // cs_emit lifeExact(#1752)对鱼群(t6)已不消费方差, 归零为防御性自洽
+            // (防未来lifeExact规则变更时跨29.9无限边界生死混合, 参照鸟/昆虫同款)。
+            p.lifeBase = 30.0f;
+            p.lifeVariance = 0.0f;
             p.speedBase = 10.0f;
             p.speedVariance = 5.0f;
             p.rotationSpeed = 1.0f;

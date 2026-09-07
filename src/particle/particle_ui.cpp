@@ -697,12 +697,16 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     // #1790R5(风主06:44): 默认半径0.2→0.5(半域活动范围, 更自然的鱼群散布);
     // 默认视角0.5平视→0纯俯视(鱼群俯视盘面展示, shader三处水面鱼覆盖同步0.16→0)
     particleCount_ = 100;
-    paramEmitRate_ = 45.0f;
+    // #1799(风主#8412): 鱼群默认发射率45→16
+    paramEmitRate_ = 16.0f;
     emitPositionMode_ = 4;
     emitPosX_ = 0.66f;
     emitPosY_ = 0.2f;
     emitRadius_ = 0.5f;
     viewAngle_ = 0.0f;   // 纯俯视 (鱼/鱼群默认)
+    // #1799(风主#8412): 鱼群默认光照强度1.0→0.18 (覆盖上方公共默认1.0;
+    // 水下柔和光照, per-emitter写入em.lightDirStr→uTypeLight)
+    lightDirStr_ = 0.18f;
     mouseAttract_ = vfxC_; // #1699R6h6: 同步鼠标吸引默认值 (与昆虫/鸟同门)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -797,6 +801,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     particleCount_ = 1;
     paramEmitRate_ = 12.0f;
     emitPositionMode_ = 0;
+    // #1799(风主#8412): 水波默认光照强度1.0→0.18 (覆盖公共默认1.0;
+    // 槽位settings.lightDirStr→getRippleSlotLight→main_dx11 rp.lightStr→DX水波高光)
+    lightDirStr_ = 0.18f;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
