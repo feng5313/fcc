@@ -40,11 +40,19 @@ struct ShaderEntry {
     std::string relPath;      // 规范化 (正斜杠)
     std::string fsPath;       // 实际文件系统路径 (正斜杠)
     std::string group;        // 逻辑组名
-    std::string content;      // 缓存内容 (NUL 结尾由 c_str 保证)
+    std::string content;      // 缓存内容 (展开#include后, NUL 结尾由 c_str 保证)
     uint64_t mtime = 0;       // 上次 stat 的 mtime (100ns)
     int64_t size = -1;        // 上次 stat 的 size
     bool loaded = false;      // 是否已成功读盘
     bool dirty = false;       // poll 检测到变化待重建
+    // #include 依赖 (#1797 common库): 展开时引用的文件 (含递归), 热重载需检测
+    struct Dep {
+        std::string relPath;
+        std::string fsPath;
+        uint64_t mtime = 0;
+        int64_t size = -1;
+    };
+    std::vector<Dep> deps;
 };
 
 struct GroupEntry {
@@ -211,6 +219,159 @@ static void initLocked() {
     dbgPrint("[shaderMgr] root=%s\n", g_root.empty() ? "<NOT FOUND>" : g_root.c_str());
 }
 
+// ------------------------------------------------ #include 预处理展开 (#1797)
+// GLSL/HLSL 均无跨文件函数库 → common/ 公共库由本管理器在加载时文本展开。
+// 语法: 行首 #include "rel/path.glsl" — 路径相对 shader 根 (res/shaders)。
+// 展开插入 #line 指令保编译错误行号可读 (include 内容从1计, 结束后恢复主文件行号)。
+// 内容寻址编译缓存 (GL SHA-1 / HLSL FNV-1a) 以展开后源码为键 → common 文件变更
+// → 主文件展开结果变 → hash 变 → 自动重编, 无需额外失效逻辑。
+static const int kMaxIncludeDepth = 8;
+
+// 解析 include 路径: 先按根目录相对, 不存在再按当前文件目录相对 (支持 ./ ../)
+static std::string resolveInclude(const std::string& inc, const std::string& curRel) {
+    std::string p = inc;
+    normalizeSlashes(p);
+    // 根目录相对
+    {
+        std::string fs = g_root + "/" + p;
+        uint64_t mt; int64_t sz;
+        if (statFile(fs, mt, sz)) return fs;
+    }
+    // 当前文件目录相对
+    size_t slash = curRel.find_last_of('/');
+    std::string dir = (slash == std::string::npos) ? std::string() : curRel.substr(0, slash);
+    // 拼出与根一致的相对路径 (用于日志/依赖记录)
+    for (int up = 0; up < 4 && !p.empty(); up++) {
+        if (p.rfind("./", 0) == 0) { p = p.substr(2); continue; }
+        if (p.rfind("../", 0) == 0) {
+            p = p.substr(3);
+            size_t s2 = dir.find_last_of('/');
+            dir = (s2 == std::string::npos) ? std::string() : dir.substr(0, s2);
+            continue;
+        }
+        break;
+    }
+    std::string rel = dir.empty() ? p : dir + "/" + p;
+    std::string fs = g_root + "/" + rel;
+    uint64_t mt; int64_t sz;
+    if (statFile(fs, mt, sz)) return fs;
+    return std::string();
+}
+
+// 展开 src 中的 #include 行。out 为结果; deps 收集全部被包含文件 (含递归);
+// stack 为当前展开链 (循环检测)。depth 防过深递归。
+static bool expandIncludes(const std::string& src, const std::string& curRel,
+                           std::vector<ShaderEntry::Dep>& deps,
+                           std::vector<std::string>& stack, int depth,
+                           std::string& out) {
+    if (depth > kMaxIncludeDepth) {
+        dbgPrint("[shaderMgr] ERROR #include nesting >%d in %s\n",
+                 kMaxIncludeDepth, curRel.c_str());
+        return false;
+    }
+    size_t pos = 0;
+    int lineNo = 1;
+    while (pos < src.size()) {
+        size_t eol = src.find('\n', pos);
+        if (eol == std::string::npos) eol = src.size();
+        std::string line = src.substr(pos, eol - pos);
+        size_t next = (eol < src.size()) ? eol + 1 : src.size();
+        // 匹配: ^[ \t]*#include[ \t]+"path"[ \t]*$
+        static const char* kPat = "#include";
+        size_t h = line.find_first_not_of(" \t\r");
+        if (h != std::string::npos && line.compare(h, 8, kPat) == 0) {
+            size_t q1 = line.find('"', h + 8);
+            size_t q2 = (q1 == std::string::npos) ? std::string::npos : line.find('"', q1 + 1);
+            if (q1 == std::string::npos || q2 == std::string::npos) {
+                dbgPrint("[shaderMgr] ERROR malformed #include in %s:%d\n",
+                         curRel.c_str(), lineNo);
+                return false;
+            }
+            std::string inc = line.substr(q1 + 1, q2 - q1 - 1);
+            std::string incFs = resolveInclude(inc, curRel);
+            if (incFs.empty()) {
+                dbgPrint("[shaderMgr] ERROR #include \"%s\" not found (from %s:%d)\n",
+                         inc.c_str(), curRel.c_str(), lineNo);
+                return false;
+            }
+            // 循环检测
+            for (auto& s : stack) {
+                if (s == incFs) {
+                    dbgPrint("[shaderMgr] ERROR #include cycle: %s -> %s\n",
+                             curRel.c_str(), inc.c_str());
+                    return false;
+                }
+            }
+            std::string incBody;
+            uint64_t mt; int64_t sz;
+            if (!statFile(incFs, mt, sz) || !readFileUtf8(incFs, incBody)) {
+                dbgPrint("[shaderMgr] ERROR cannot read #include \"%s\" (from %s:%d)\n",
+                         inc.c_str(), curRel.c_str(), lineNo);
+                return false;
+            }
+            // 记录依赖 (去重)
+            {
+                bool dup = false;
+                for (auto& d : deps)
+                    if (d.fsPath == incFs) { dup = true; d.mtime = mt; d.size = sz; break; }
+                if (!dup) {
+                    ShaderEntry::Dep d;
+                    d.fsPath = incFs;
+                    size_t rl = incFs.rfind(g_root + "/");
+                    d.relPath = (rl == 0) ? incFs.substr(g_root.size() + 1) : incFs;
+                    d.mtime = mt; d.size = sz;
+                    deps.push_back(std::move(d));
+                }
+            }
+            stack.push_back(incFs);
+            std::string expanded;
+            // 行号指令: include 内容从 1 计; 展开完恢复主文件行号 (下一行)
+            bool ok = expandIncludes(incBody, inc, deps, stack, depth + 1, expanded);
+            stack.pop_back();
+            if (!ok) return false;
+            out += "#line 1\n";
+            out += expanded;
+            if (!expanded.empty() && expanded.back() != '\n') out += '\n';
+            out += "#line " + std::to_string(lineNo + 1) + "\n";
+        } else {
+            out += line;
+            if (next <= src.size() && eol < src.size()) out += '\n';
+        }
+        pos = next;
+        lineNo++;
+    }
+    return true;
+}
+
+// (重)加载 entry: 读主文件 → 展开 #include → 更新缓存。返回 false=读盘/展开失败
+static bool reloadEntryLocked(ShaderEntry& e) {
+    std::string content;
+    uint64_t mt;
+    int64_t sz;
+    if (!statFile(e.fsPath, mt, sz) || !readFileUtf8(e.fsPath, content)) {
+        dbgPrint("[shaderMgr] ERROR cannot read %s (group=%s)\n",
+                 e.fsPath.c_str(), e.group.c_str());
+        return false;
+    }
+    // 含 #include 才走展开路径 (纯文件零开销)
+    if (content.find("#include") != std::string::npos) {
+        std::vector<ShaderEntry::Dep> deps;
+        std::vector<std::string> stack;
+        std::string expanded;
+        stack.push_back(e.fsPath);
+        if (!expandIncludes(content, e.relPath, deps, stack, 0, expanded)) return false;
+        e.deps = std::move(deps);
+        e.content = std::move(expanded);
+    } else {
+        e.deps.clear();
+        e.content = std::move(content);
+    }
+    e.mtime = mt;
+    e.size = sz;
+    e.loaded = true;
+    return true;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- public
@@ -240,18 +401,7 @@ const char* getSource(const char* relPath, const char* group) {
     }
     ShaderEntry& e = it->second;
     if (!e.loaded) {
-        std::string content;
-        uint64_t mt;
-        int64_t sz;
-        if (!statFile(e.fsPath, mt, sz) || !readFileUtf8(e.fsPath, content)) {
-            dbgPrint("[shaderMgr] ERROR cannot read %s (group=%s)\n",
-                     e.fsPath.c_str(), group);
-            return nullptr;
-        }
-        e.content = std::move(content);
-        e.mtime = mt;
-        e.size = sz;
-        e.loaded = true;
+        if (!reloadEntryLocked(e)) return nullptr;
     }
     return e.content.c_str();
 }
@@ -281,22 +431,32 @@ void pollHotReload() {
             uint64_t mt;
             int64_t sz;
             if (!statFile(e.fsPath, mt, sz)) continue;   // 暂时不可读: 不处理
-            if (mt != e.mtime || sz != e.size) {
-                std::string content;
-                if (!readFileUtf8(e.fsPath, content)) continue;
-                if (content != e.content) {
-                    e.content = std::move(content);
-                    e.mtime = mt;
-                    e.size = sz;
+            bool changed = (mt != e.mtime || sz != e.size);
+            // #include 依赖检测: 任一 common 文件变化 → 重新展开 (#1797)
+            if (!changed) {
+                for (auto& d : e.deps) {
+                    uint64_t dmt; int64_t dsz;
+                    if (statFile(d.fsPath, dmt, dsz) && (dmt != d.mtime || dsz != d.size)) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (changed) {
+                std::string old = std::move(e.content);
+                e.content.clear();
+                if (!reloadEntryLocked(e)) {
+                    e.content = std::move(old);   // 重载失败: 保留旧内容(重建用旧shader)
+                    e.loaded = true;
+                    continue;
+                }
+                if (e.content != old) {
                     e.dirty = true;
                     anyDirty = true;
                     dbgPrint("[shaderMgr] RELOAD %s (group=%s)\n",
                              e.relPath.c_str(), e.group.c_str());
-                } else {
-                    // touch-only (内容未变, 如仅保存时间戳变化)
-                    e.mtime = mt;
-                    e.size = sz;
                 }
+                // 内容相同(touch-only/include无实质变化): mtime/size 已在 reload 更新
             }
         }
         if (!anyDirty) return;

@@ -974,22 +974,24 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     set(INSTALLER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
     # 1. Collect all files into staging directory (= 已安装布局)
-    #    #1632: shaders→staging\shaders\<rel> (GLOB在add_custom_command前展开)
-    #    #1771: CONFIGURE_DEPENDS — 逐文件复制清单来自 configure 期 GLOB 展开,
-    #    无此项时新增 shader 文件(如 R20 的 cs_defrag.glsl)不触发 reconfigure,
-    #    清单冻结 → staging 漏拷 → 安装版缺 shader 运行期崩溃。加上后目录
-    #    内容变化在构建期自动重跑 configure 刷新清单。
-    file(GLOB_RECURSE FCC_INSTALLER_SHADERS CONFIGURE_DEPENDS
+    # #1797(+#1771教训根治): shader staging 复制从"configure期GLOB逐文件清单"改为
+    # build期目录镜像(remove+copy_directory)。旧法GLOB在configure期展开固化,
+    # 新增文件/子目录(如common/)未触发reconfigure时清单冻结 → staging漏拷 →
+    # 安装版缺shader运行期崩溃(CONFIGURE_DEPENDS在VS generator上实测检测不可靠)。
+    # GLOB仍保留 → 仅用于 DEPENDS 增量触发(修改现有shader必重收集; 纯新增文件
+    # 且不改任何现有文件的场景依赖reconfigure, 实践中同批变更必涉旧文件)。
+    # remove+copy_directory = 精确镜像: 漏拷与staging残留(已删shader)一并根治。
+    file(GLOB_RECURSE FCC_INSTALLER_SHADERS
          RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
          "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
     list(SORT FCC_INSTALLER_SHADERS)
-    set(INSTALLER_SHADER_COMMANDS "")
+    set(INSTALLER_SHADER_COMMANDS
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${INSTALLER_STAGING_DIR}/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
+                "${INSTALLER_STAGING_DIR}/shaders")
     set(FCC_INSTALLER_SHADER_FILES "")   # 绝对路径列表 → staging DEPENDS
     foreach(_sh IN LISTS FCC_INSTALLER_SHADERS)
-        list(APPEND INSTALLER_SHADER_COMMANDS
-             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                     "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}"
-                     "${INSTALLER_STAGING_DIR}/shaders/${_sh}")
         list(APPEND FCC_INSTALLER_SHADER_FILES
              "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}")
     endforeach()

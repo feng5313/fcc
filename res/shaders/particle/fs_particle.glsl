@@ -86,27 +86,14 @@ vec3 applyUserColor(vec3 baseCol){
     return mix(baseCol, tintCol() * (0.40 + 0.90 * lum), 0.90);
 }
 
-vec3 hash33(vec3 p){
-    p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));
-    return -1.0+2.0*fract(sin(p)*43758.5453123);
-}
-float perlin3D(vec3 p){
-    vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);
-    return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),
-                   mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),
-               mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),
-                   mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);
-}
-float fbm3(vec3 p){
-    float v=0.0,a=0.5;
-    for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}
-    return v;
-}
+// 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (#1797 与cs/vs/fs_mesh同源统一;
+// 本文件fbm3历史版=旋转偏移变体 → 调用点已改用fbm3Rot, 语义不变)
+#include "common/noise.glsl"
 // 近似 curl / 域扭曲 (Niagara Fluids 风格涡度扰动)
 vec3 domainWarp(vec3 p, float str){
-    float n1=fbm3(p);
-    float n2=fbm3(p+vec3(17.1,31.4,5.2));
-    float n3=fbm3(p+vec3(7.3,13.9,41.2));
+    float n1=fbm3Rot(p);
+    float n2=fbm3Rot(p+vec3(17.1,31.4,5.2));
+    float n3=fbm3Rot(p+vec3(7.3,13.9,41.2));
     return p + str * vec3(n1,n2,n3);
 }
 // 近似黑体辐射: t=0 暗红 → 1 亮黄白 (Niagara Temperature→Blackbody)
@@ -255,43 +242,9 @@ void renderRain(inout vec3 rgb, inout float alpha){
 }
 
 // ---- 雪晶: 10种程序化风格 (真实4/卡通3/玄幻3) 纯SDF ----
-float snowFold60(float ang){
-    float a=mod(ang,6.2831853); if(a<0.0)a+=6.2831853;
-    a=mod(a,1.0471976);
-    if(a>0.5235988)a=1.0471976-a;
-    return a;
-}
-float snowHexR(float ang){
-    float a=snowFold60(ang);
-    return 0.8660254/max(0.2,cos(a));
-}
-float snowSoft(float d, float hw){ return clamp(1.0-d/max(0.001,hw),0.0,1.0); }
-float snowSeg(vec2 p, vec2 a, vec2 b, float hw){
-    vec2 pa=p-a, ba=b-a;
-    float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
-    return snowSoft(length(pa-ba*h), hw);
-}
-float snowDendriteArms(float r, float a6, float armW){
-    float ax=r*cos(a6), ay=r*sin(a6);
-    vec2 p=vec2(ax,ay);
-    float d=snowSoft(ay,armW)*clamp(1.0-ax/0.90,0.0,1.0)*smoothstep(0.0,0.04,ax);
-    for(int k=0;k<5;k++){
-        float along=0.16+float(k)*0.13;
-        float sLen=0.11+float(k)*0.012;
-        float hw1=armW*(0.72-float(k)*0.04);
-        vec2 o=vec2(along,0.0);
-        vec2 tip=o+vec2(0.50,0.866)*sLen;
-        d=max(d, snowSeg(p,o,tip,hw1));
-        vec2 mid=mix(o,tip,0.55);
-        float s2=sLen*0.42;
-        d=max(d, snowSeg(p, mid, mid+vec2(0.87,0.50)*s2, hw1*0.65));
-        d=max(d, snowSeg(p, mid, mid+vec2(0.00,1.00)*s2*0.85, hw1*0.55));
-    }
-    vec2 tip0=vec2(0.78,0.0);
-    d=max(d, snowSeg(p, tip0, tip0+vec2(0.45,0.78)*0.14, armW*0.55));
-    d=max(d, clamp(1.0-r/0.10,0.0,1.0)); // 实心芯, 禁止圆环框
-    return d;
-}
+// (#1797 snowFold60/snowHexR/snowSoft/snowSeg/snowDendriteArms 与fs_particle_mesh
+//  两处完整重复 → 统一 common/snow.glsl)
+#include "common/snow.glsl"
 
 void renderSnowFlake(inout vec3 rgb, inout float alpha){
     vec2 p = vUV * 2.0 - 1.0;
@@ -338,7 +291,7 @@ void renderSnowFlake(inout vec3 rgb, inout float alpha){
         float fluff=pow(clamp(1.0-r/(0.42+0.22*va),0.0,1.0),1.3);
         float stub=pow(snowSoft(a6*r,0.12+0.08*va)*clamp(1.0-r/0.82,0.0,1.0),1.15)*0.85;
         dens=max(fluff,stub);
-        float n=fbm3(vec3(p*3.5,vSeed*0.01))*0.5+0.5;
+        float n=fbm3Rot(vec3(p*3.5,vSeed*0.01))*0.5+0.5;
         dens*=clamp(1.0-(r-0.05-0.08*(n-0.5))/0.85,0.0,1.0);
         dens=pow(clamp(dens,0.0,1.0),0.85);
         dens*=1.0-smoothstep(0.92,0.98,r);
@@ -380,7 +333,7 @@ void renderSnowFlake(inout vec3 rgb, inout float alpha){
         dens=clamp(dens*1.15,0.0,1.0);
     }
 
-    float n = fbm3(vec3(p * 5.0, vSeed * 0.01 + uTime * 0.35)) * 0.5 + 0.5;
+    float n = fbm3Rot(vec3(p * 5.0, vSeed * 0.01 + uTime * 0.35)) * 0.5 + 0.5;
     float sparkle = pow(n, mix(8.0,3.5,clamp(vb/1.5,0.0,1.0))) * (0.35 + 1.1*vb) * (0.5 + 0.5 * sin(uTime * 11.0 + vSeed));
     dens = clamp(dens * (0.75 + 1.0*va) + sparkle, 0.0, 1.0);
     dens *= (1.0 - smoothstep(0.82, 1.0, r));
@@ -408,7 +361,7 @@ void renderHail(inout vec3 rgb, inout float alpha){
         facets += exp(-d*d*(40.0+50.0*va)) * body;
     }
     float hl = exp(-length(q - vec2(-0.2,0.25))*8.0) * body;
-    float n = fbm3(vec3(q*3.5, vSeed*0.02))*0.5+0.5;
+    float n = fbm3Rot(vec3(q*3.5, vSeed*0.02))*0.5+0.5;
     float dens = clamp(body * (0.55 + 0.35*n) + facets*0.45 + hl*0.5, 0.0, 1.0);
     dens *= (1.0 - smoothstep(0.85, 1.0, r));
     vec3 ice = applyUserColor(vec3(0.93,0.94,0.96));
@@ -645,7 +598,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
     // 烛火(sv4): 底部即全宽 (烛芯上直接起焰, 无下方渐宽)
     if(sv==4) body *= smoothstep(-1.15, -0.80, q.y);
 
-    float n = fbm3(vec3(q.x*(2.4/max(fat,0.2)), q.y*1.8 - tFlick*(1.8+0.6*fTurb), vSeed*0.03))*0.5+0.5;
+    float n = fbm3Rot(vec3(q.x*(2.4/max(fat,0.2)), q.y*1.8 - tFlick*(1.8+0.6*fTurb), vSeed*0.03))*0.5+0.5;
     float n2 = perlin3D(vec3(q.x*3.5, q.y*2.5 - tFlick*2.2, 9.0))*0.5+0.5;
     float gas;
     if(narrowFire){
@@ -814,7 +767,7 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             float rad = mix(0.62*fat, tip, pow(yN, 0.55));
             vec3 np = vec3(pos.x/fat*2.1, pos.y*1.55 - tAnim*(2.2+0.8*fTurb), pos.z/fat*2.1) + seedOff*0.05;
             np = domainWarp(np, warp*fTurb);
-            float n = fbm3(np)*0.5+0.5;
+            float n = fbm3Rot(np)*0.5+0.5;
             float n2 = perlin3D(np*2.6)*0.5+0.5;
             float rXZ = length(vec2(pos.x/fat, pos.z/fat));
             float axis = exp(-(rXZ*rXZ)/(max(rad*rad,1e-4)*1.15));
@@ -848,8 +801,8 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             float eRate = eCtrl * eCtrl * 0.02;
             vec3 np = vec3(pos.x*1.7, pos.y*1.5 - tAnim*0.85*eRate, pos.z*1.7) + seedOff*0.035;
             np = domainWarp(np, 0.45*max(eRate*20.0, 0.05));
-            float n = fbm3(np)*0.5+0.5;
-            float n2 = fbm3(np*1.9+21.0)*0.5+0.5;
+            float n = fbm3Rot(np)*0.5+0.5;
+            float n2 = fbm3Rot(np*1.9+21.0)*0.5+0.5;
             dens = shell * pow(smoothstep(sSoft, 0.78, n), 0.85) * (0.5+0.5*n2) * sDens * 1.6;
             albedo = applyUserColor(vec3(0.90,0.92,0.94));
             emit = albedo * dens * 1.35;
@@ -877,7 +830,7 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
                 if(shShell <= 0.0) break;
                 shShell = clamp(shShell,0.0,1.0);
                 vec3 snp = domainWarp(vec3(lp.x*2.1, lp.y*1.5 - tAnim*1.7*shE, lp.z*2.1)+seedOff*0.04, 0.35);
-                float sn = fbm3(snp)*0.5+0.5;
+                float sn = fbm3Rot(snp)*0.5+0.5;
                 float sd = shShell * smoothstep(0.18, 0.74, sn);
                 shadow *= exp(-sd * lStep * (vType==10u ? 1.7 : 2.2));
             }

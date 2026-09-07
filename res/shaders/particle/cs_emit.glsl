@@ -28,19 +28,9 @@ uniform sampler2D uWaterMaskTex;
 // =出生采样错域根因。
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
 uint rngState;
-// 水面mask采样: 鱼域px → mask UV; 无mask=1全域放行(风主: 不在线框内不用mask)
-// #1699R6h9f: l.y已y向下(0=图顶), mask栅格化row0=曲线v=0=图片顶 → v直通。
-float waterMaskAt(vec2 posPx){
-    if(uWaterMaskActive < 0.5) return 1.0;
-    // ⚠ y取反: 鱼域y上, mask v=0=图顶(y向下) — 同cs_physics maskLocal19
-    vec2 d19 = vec2(posPx.x - uFishMaskRect.x, uFishMaskRect.y - posPx.y);
-    vec2 l19 = vec2(uWaterMaskCosSin.x*d19.x + uWaterMaskCosSin.y*d19.y,
-                    -uWaterMaskCosSin.y*d19.x + uWaterMaskCosSin.x*d19.y);
-    vec2 muv = vec2(l19.x/max(2.0*uFishMaskRect.z, 1.0)+0.5,
-                    l19.y/max(2.0*uFishMaskRect.w, 1.0)+0.5);
-    if(muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0) return 0.0;
-    return textureLod(uWaterMaskTex, muv, 0.0).r;
-}
+// 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
+// 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
+#include "common/water_mask.glsl"
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
 uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 弹出候选边界

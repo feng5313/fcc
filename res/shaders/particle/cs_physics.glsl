@@ -156,28 +156,9 @@ uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
 // bindWaterMaskUniforms每帧上传(rAct门控: 水波未激活=0)。消费: 鱼块
 // mode3/fsv9/mode4游速图顶×(1-T)。
 uniform float uFishPerspT;
-// #1778R19: 鱼域pos → mask局部坐标(矩形心原点, 已旋转) — 唯一坐标出口。
-// ⚠ y必须取反: 鱼域y上, mask纹理v=0=图顶(y向下) — 旧代码 fy=H/2−pos.y 的
-// 取反语义必须保留(d.y=rect.y−pos.y), 漏取反=v镜像=鱼全出生在镜像水域
-// (实测w.jpg: 鱼全上楼区=风主#8383"出生/活动脱离水面mask"回归根因)。
-// 旋转绕矩形心, 平移不变 → 鱼域与mask局部共用cosSin。
-vec2 maskLocal19(vec2 posPx, out vec2 rHalf19){
-    vec2 d19 = vec2(posPx.x - uFishMaskRect.x, uFishMaskRect.y - posPx.y);
-    rHalf19 = uFishMaskRect.zw;
-    return vec2(uWaterMaskCosSin.x*d19.x + uWaterMaskCosSin.y*d19.y,
-                -uWaterMaskCosSin.y*d19.x + uWaterMaskCosSin.x*d19.y);
-}
-// 水面mask采样: 鱼域px → mask UV; 无mask=1全域放行(风主: 不在线框内不用mask)
-// #1699R6h9f: v=l.y/hh直通(l.y已y向下, mask row0=曲线v=0=图片顶)
-float waterMaskAt(vec2 posPx){
-    if(uWaterMaskActive < 0.5) return 1.0;
-    vec2 rH19;
-    vec2 l19 = maskLocal19(posPx, rH19);
-    vec2 muv = vec2(l19.x/max(2.0*rH19.x, 1.0)+0.5,
-                    l19.y/max(2.0*rH19.y, 1.0)+0.5);
-    if(muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0) return 0.0;
-    return textureLod(uWaterMaskTex, muv, 0.0).r;
-}
+// 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_emit同源统一;
+// 依赖的uniform已在上方声明: uWaterMaskActive/uWaterMaskCosSin/uFishMaskRect/uWaterMaskTex)
+#include "common/water_mask.glsl"
 
 
 // #1778R6(风主#8346-1): 水面线框矩形内判定 — 采样点是否在图片显示区
@@ -213,9 +194,8 @@ float waterAt3(vec2 posPx){
     return raw3;
 }
 
-vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
-float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
-float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p*=2.0;a*=0.5;}return v;}
+// 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与vs/fs粒子shader同源统一)
+#include "common/noise.glsl"
 // 闪电路径点: t∈[0,1] 沿电弧延伸; 随 time 抖动 (CS 链式粒子)
 vec3 boltPathPoint(vec3 root, float t, float seed, float time, int sv, float jag, float lenPx){
     vec3 p;

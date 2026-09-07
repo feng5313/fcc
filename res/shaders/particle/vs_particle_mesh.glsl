@@ -63,70 +63,10 @@ uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (#1652 风生
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
 uniform vec4 uRippleE;         // [0, 0, active, 0]
 
-// #1652 风生微波折射偏移 (ps_render windRippleOffset 1:1移植, 图片UV空间)
-float rippleHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-float rippleNoise(vec2 p){
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = rippleHash(i);
-    float b = rippleHash(i + vec2(1, 0));
-    float c = rippleHash(i + vec2(0, 1));
-    float d = rippleHash(i + vec2(1, 1));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-float rippleFbm(vec2 p){
-    float v = 0.0, a = 0.5;
-    for(int i = 0; i < 3; i++){ v += a * rippleNoise(p); p = p * 2.03 + vec2(11.7, 27.3); a *= 0.5; }
-    return v;
-}
-float rippleDPhase(float k, vec2 dir, vec2 uv, float t, float spd){
-    return dot(uv, dir) * k * 6.2831853 - t * spd;
-}
-vec2 windRippleOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
-    if(w.z <= 1e-5) return vec2(0.0);
-    vec2 windDir = w.xy;
-    float turbAmp = tw.x, windPhase = tw.y, turbPhase = tw.z, gustAmp = tw.w;
-    float ampN = clamp(w.z / 0.9, 0.0, 1.0);        // 归一化风力 0~1
-    float k1 = mix(110.0, 28.0, ampN);              // 主波长数 (低风毛细波→大风涌浪)
-    float k2 = k1 * 2.2;                            // 细波层
-    // 湍流调制: 波面强弱区域不均匀 (风浪的阵风带)
-    vec2 tUv = iuv * 2.6 + windDir * windPhase * 0.35;
-    float turb = rippleFbm(tUv + vec2(0.0, turbPhase * 0.18));
-    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb;
-    mod1 = max(mod1, 0.15);
-    float amp = w.z * mod1 * (1.0 + gustAmp * 0.5); // 阵风: 幅度增强
-    float ph = windPhase;
-    float spd1 = mix(2.0, 6.5, ampN);               // 相速度随风速增大
-    // #7834 domain warp: 波峰线弯曲消除平直栅纹
-    vec2 wq = iuv * 3.5;
-    vec2 warp = vec2(rippleFbm(wq + vec2(0.0, turbPhase * 0.11)),
-                     rippleFbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
-    vec2 wuv = iuv + warp * (0.8 / k1);
-    const float ca = 0.9515, sa = 0.3048;           // cos/sin(17.5°) 双方向波列干涉
-    vec2 dirB = vec2(windDir.x * ca - windDir.y * sa,
-                     windDir.x * sa + windDir.y * ca);
-    float w1  = sin(rippleDPhase(k1, windDir, wuv, ph, spd1));
-    float w1b = sin(rippleDPhase(k1 * 1.15, dirB, wuv, ph, spd1 * 0.85) + 1.7);
-    float w2  = sin(rippleDPhase(k2, windDir, wuv, ph, spd1 * 1.6) + rippleNoise(iuv * 9.0) * 2.7);
-    // #7836 鱼鳞纹: 大风短峰交叉波列 (风力>3逐渐显现)
-    float chop = clamp((ampN - 0.45) / 0.55, 0.0, 1.0);
-    float w5 = 0.0;
-    if(chop > 0.01){
-        const float c35 = 0.8192, s35 = 0.5736;     // ±35°
-        vec2 dirC = vec2(windDir.x * c35 - windDir.y * s35,
-                         windDir.x * s35 + windDir.y * c35);
-        vec2 dirD = vec2(windDir.x * c35 + windDir.y * s35,
-                         -windDir.x * s35 + windDir.y * c35);
-        float w3 = sin(rippleDPhase(k1 * 3.6, dirC, wuv, ph, spd1 * 1.45) + 2.3
-                       + rippleNoise(iuv * 13.0) * 1.9);
-        float w4 = sin(rippleDPhase(k1 * 4.7, dirD, wuv, ph, spd1 * 1.7) + 4.1
-                       + rippleNoise(iuv * 17.0 + 7.7) * 1.9);
-        w5 = (w3 + w4) * 0.5 * chop;
-    }
-    float slope = (0.62 * w1 + 0.38 * w1b + 0.55 * w2 + 0.75 * w5) * 0.62 * amp;
-    vec2 crossV = vec2(-windDir.y, windDir.x) * (w2 + w5) * 0.15 * amp;
-    return windDir * slope + crossV;
-}
+// #1652/#1699R14 风生微波公共库: rippleHash/Noise/Fbm/DPhase + windRippleVec
+// (#1797 与fs_particle_mesh统一; vs消费=windSwellOffset低通涌浪版;
+//  全频windRippleOffset死代码已删 — R12(A3)删per-vertex风噪调用后遗留)
+#include "common/wind_ripple.glsl"
 vec3 windSwellOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
     // #1699R14 风浪涌浪VS专用版 (ps_render.hlsl windRippleOffset低通移植):
     // 只保留主波列w1+偏转列w1b (k1×1.15) — k2细波(×2.2)/w5鱼鳞纹(×3.6/4.7)
@@ -178,8 +118,8 @@ if(type==14u)return vec3(0.22,0.42,0.58);
   if(type==6u)return vec3(0.85,0.88,0.90); // #1699 鱼群银灰兜底 (FS主导真实着色)
  return vec3(1.0);
 }
-vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
-float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
+// 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与cs/fs粒子shader同源统一)
+#include "common/noise.glsl"
 void main(){
 // #1667: per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
 vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0);

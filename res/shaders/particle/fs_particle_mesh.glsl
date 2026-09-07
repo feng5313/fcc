@@ -64,67 +64,13 @@ uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0]
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp] (R14: FS风浪焦散)
 uniform vec4 uRippleE;         // [0, 0, active, 0]
 
-// ═══ #1699R14 鱼群风生微波折射 (ps_render.hlsl #1652 1:1移植, per-pixel无混叠) ═══
-// 背景: 背景折射=sim梯度+windRippleOffset; 旧鱼FS只采sim梯度 → 平静sim(无雨滴/
+// ═══ #1699R14 鱼群风生微波折射 (#1797 与vs_particle_mesh统一common库) ═══
+// 背景: 背景折射=sim梯度+windRippleVec; 旧鱼FS只采sim梯度 → 平静sim(无雨滴/
 // 鼠标扰动)时≡0, 背景风浪却明显 = 风主"完全看不出扭曲变形"实锤根因之一。
 // FS per-pixel采样无欠采样问题 → 全频(含k2细波/w5鱼鳞纹)与背景完全同源。
-float r14Hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-float r14Noise(vec2 p){
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = r14Hash(i);
-    float b = r14Hash(i + vec2(1, 0));
-    float c = r14Hash(i + vec2(0, 1));
-    float d = r14Hash(i + vec2(1, 1));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-float r14Fbm(vec2 p){
-    float v = 0.0, a = 0.5;
-    for(int i = 0; i < 3; i++){ v += a * r14Noise(p); p = p * 2.03 + vec2(11.7, 27.3); a *= 0.5; }
-    return v;
-}
-float r14Phase(float k, vec2 dir, vec2 uv, float t, float spd){
-    return dot(uv, dir) * k * 6.2831853 - t * spd;
-}
-// 返回 vec3(offset.xy, slope波峰标量): offset与背景ps_render同量纲(图片UV斜率);
-// slope>0=波峰面(焦散亮带相位), 随windPhase推进扫过鱼身=波光流动
-vec3 r14WindRipple(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
-    if(w.z <= 1e-5) return vec3(0.0);
-    float ampN = clamp(w.z / 0.9, 0.0, 1.0);
-    float k1 = mix(110.0, 28.0, ampN);
-    float k2 = k1 * 2.2;
-    float turbAmp = tw.x, windPhase = tw.y, turbPhase = tw.z, gustAmp = tw.w;
-    vec2 tUv = iuv * 2.6 + w.xy * windPhase * 0.35;
-    float turb = r14Fbm(tUv + vec2(0.0, turbPhase * 0.18));
-    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb;
-    mod1 = max(mod1, 0.15);
-    float amp = w.z * mod1 * (1.0 + gustAmp * 0.5);
-    float spd1 = mix(2.0, 6.5, ampN);
-    vec2 wq = iuv * 3.5;
-    vec2 warp = vec2(r14Fbm(wq + vec2(0.0, turbPhase * 0.11)),
-                     r14Fbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
-    vec2 wuv = iuv + warp * (0.8 / k1);
-    const float ca = 0.9515, sa = 0.3048;
-    vec2 dirB = vec2(w.xy.x * ca - w.xy.y * sa, w.xy.x * sa + w.xy.y * ca);
-    float w1  = sin(r14Phase(k1, w.xy, wuv, windPhase, spd1));
-    float w1b = sin(r14Phase(k1 * 1.15, dirB, wuv, windPhase, spd1 * 0.85) + 1.7);
-    float w2  = sin(r14Phase(k2, w.xy, wuv, windPhase, spd1 * 1.6) + r14Noise(iuv * 9.0) * 2.7);
-    float chop = clamp((ampN - 0.45) / 0.55, 0.0, 1.0);
-    float w5 = 0.0;
-    if(chop > 0.01){
-        const float c35 = 0.8192, s35 = 0.5736;
-        vec2 dirC = vec2(w.xy.x * c35 - w.xy.y * s35, w.xy.x * s35 + w.xy.y * c35);
-        vec2 dirD = vec2(w.xy.x * c35 + w.xy.y * s35, -w.xy.x * s35 + w.xy.y * c35);
-        float w3 = sin(r14Phase(k1 * 3.6, dirC, wuv, windPhase, spd1 * 1.45) + 2.3
-                       + r14Noise(iuv * 13.0) * 1.9);
-        float w4 = sin(r14Phase(k1 * 4.7, dirD, wuv, windPhase, spd1 * 1.7) + 4.1
-                       + r14Noise(iuv * 17.0 + 7.7) * 1.9);
-        w5 = (w3 + w4) * 0.5 * chop;
-    }
-    float slope = (0.62 * w1 + 0.38 * w1b + 0.55 * w2 + 0.75 * w5) * 0.62 * amp;
-    vec2 crossV = vec2(-w.xy.y, w.xy.x) * (w2 + w5) * 0.15 * amp;
-    return vec3(w.xy * slope + crossV, slope);
-}
+// (旧r14Hash/r14Noise/r14Fbm/r14Phase/r14WindRipple → common/wind_ripple.glsl,
+//  调用点 r14WindRipple → windRippleVec 语义不变)
+#include "common/wind_ripple.glsl"
 // #1686b: 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
 // vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
 // vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
@@ -317,55 +263,9 @@ float atmosCoverage(uint pType){
   return 1.0 - m;
 }
 
-// ============================================================================
-// hash33: 3D哈希函数 — 将整数坐标映射到 [-1,1]³ 的伪随机梯度向量
-// ============================================================================
-// 需求来源: Perlin噪声(1985, Ken Perlin)的核心组件 — 每个整数网格角点需要一个
-//           确定性的伪随机梯度方向, 用于后续的梯度投影插值
-// 数据来源: 输入p=整数坐标(floor后的网格角点位置), 来自perlin3D的调用链
-//           (perlin3D ← pbrShadeMesh的法线贴图height field梯度计算)
-// 原理: 3组不同质数(127.1,311.7,74.7 / 269.5,183.3,246.1 / 113.5,271.9,124.6)
-//        做点积将3D坐标投影到3个独立轴, sin+fract×大质数构造均匀分布的伪随机值
-//        输出[-1,1]³方向向量, 作为该网格点的梯度方向
-// 意图: 为Perlin噪声提供确定性随机梯度 — 同一坐标永远返回同一梯度(可复现)
-// 合理性: 这是最经典的GPU Perlin噪声哈希方案, 性能好(无分支)且分布均匀
-//         质数选择经过Perlin本人验证, 避免了周期性伪影
-// ============================================================================
-vec3 hash33(vec3 p){
-    // 3组质数点积: 将(x,y,z)混合到3个独立标量 — 不同质数确保3个分量统计独立
-    p=vec3(dot(p,vec3(127.1,311.7,74.7)),    // X: 第一组质数 → p.x的哈希分量
-           dot(p,vec3(269.5,183.3,246.1)),   // Y: 第二组质数 → p.y的哈希分量(与X独立)
-           dot(p,vec3(113.5,271.9,124.6)));  // Z: 第三组质数 → p.z的哈希分量(与X,Y独立)
-    // sin×43758.5453123: 经典伪随机映射常量; fract取小数部分→[0,1]; ×2-1→[-1,1]
-    return -1.0+2.0*fract(sin(p)*43758.5453123); // 输出: [-1,1]³ 范围的伪随机梯度向量
-}
-// ============================================================================
-// perlin3D: 3D Perlin梯度噪声 — C1连续的平滑伪随机函数
-// ============================================================================
-// 需求来源: 法线贴图(pbrShadeMesh)需要程序化生成连续的高度场(翅脉/鳞片纹理)
-//           要求C1连续(导数连续)→法线扰动无跳变; 不能用dFdx(GPU硬件微分,
-//           在三角形边界产生离散跳变→棋盘格纹路!)
-// 数据来源: 输入p=3D噪声坐标, 由pbrShadeMesh构建: vec3(uv×freq, seed)
-//           uv来自翅膀/身体mesh顶点的纹理坐标, seed来自每粒子的随机种子
-// 原理: Perlin噪声(Improved Noise, 2002版)三步走:
-//   1. 量化: i=floor(p)定位到8个整数网格角点, f=fract(p)是小数偏移[0,1)
-//   2. 梯度投影: 每个角点用hash33获得伪随机梯度, dot(梯度, f-角点)得到该角点对当前点的贡献
-//   3. 平滑插值: u=f²×(3-2f)是三次Hermite曲线, 保证在角点处导数=0(C1连续)
-//      先沿X插值4条棱→再沿Y插值2个面→最后沿Z插值1个体
-// 意图: 为法线贴图提供空间连续的随机高度值 — 相邻像素采样连续过渡, 无网格纹
-// 合理性: Perlin噪声是图形学标准方案(Oscar技术成就奖), C1连续性保证法线导数连续
-// ============================================================================
-float perlin3D(vec3 p){
-    vec3 i=floor(p),f=fract(p);
-    vec3 u=f*f*(3.0-2.0*f);
-    // 三轴嵌套mix: 8角点梯度投影, 先X→Y→Z逐层插值. dot(hash33(角点),f-角点)=梯度投影
-    return mix(
-        mix(mix(dot(hash33(i),f),                   dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),
-            mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)), dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),
-        mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)), dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),
-            mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)), dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),
-        u.z);
-}
+// 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (#1797 与cs/vs/fs粒子shader同源统一;
+// 原"教学注释版"hash33/perlin3D与各处压缩版数学逐字符一致 — 已验证)
+#include "common/noise.glsl"
 // ============================================================================
 // fsLightDir: 从UI参数(roll°,pitch°,强度)重建归一化光源方向L
 // ============================================================================
@@ -1001,49 +901,8 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   // 其他style的densMul均>1.0, 移除下限不影响它们
   return env*body*densAmt;
  }
-// 雪花SDF辅助 (10种风格共用)
-float snowFold60(float ang){
- float a=mod(ang,6.2831853); if(a<0.0)a+=6.2831853;
- a=mod(a,1.0471976);
- if(a>0.5235988)a=1.0471976-a;
- return a;
-}
-float snowHexR(float ang){
- float a=snowFold60(ang);
- return 0.8660254/max(0.2,cos(a));
-}
-float snowSoft(float d, float hw){ return clamp(1.0-d/max(0.001,hw),0.0,1.0); }
-// 线段软距离 — 多重分支用
-float snowSeg(vec2 p, vec2 a, vec2 b, float hw){
- vec2 pa=p-a, ba=b-a;
- float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
- return snowSoft(length(pa-ba*h), hw);
-}
-// 六臂多重分枝 (L1侧枝+L2细叉+末端开叉) — fold60对称域内只需画一侧
-float snowDendriteArms(float r, float a6, float armW){
- float ax=r*cos(a6), ay=r*sin(a6);
- vec2 p=vec2(ax,ay);
- float d=snowSoft(ay,armW)*clamp(1.0-ax/0.90,0.0,1.0)*smoothstep(0.0,0.04,ax);
- // L1: 沿主臂多站 ±60° 侧枝 (fold后画+侧即可)
- for(int k=0;k<5;k++){
-  float along=0.16+float(k)*0.13;
-  float sLen=0.11+float(k)*0.012;
-  float hw1=armW*(0.72-float(k)*0.04);
-  vec2 o=vec2(along,0.0);
-  vec2 tip=o+vec2(0.50,0.866)*sLen;
-  d=max(d, snowSeg(p,o,tip,hw1));
-  // L2: 侧枝中段再分小叉
-  vec2 mid=mix(o,tip,0.55);
-  float s2=sLen*0.42;
-  d=max(d, snowSeg(p, mid, mid+vec2(0.87,0.50)*s2, hw1*0.65));
-  d=max(d, snowSeg(p, mid, mid+vec2(0.00,1.00)*s2*0.85, hw1*0.55));
- }
- // 末端开叉
- vec2 tip0=vec2(0.78,0.0);
- d=max(d, snowSeg(p, tip0, tip0+vec2(0.45,0.78)*0.14, armW*0.55));
- d=max(d, clamp(1.0-r/0.10,0.0,1.0)); // 实心芯, 禁止圆环框
- return d;
-}
+// 雪花SDF公共库 (10种风格共用) — #1797 与fs_particle两处完整重复统一
+#include "common/snow.glsl"
 // 火焰黑体: 深红→橙→黄, 严禁冲白
 vec3 fireBody(float t){
  t=clamp(t,0.0,1.0);
@@ -2816,7 +2675,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // (+v=下, dx11ripples同源), sUV=GL屏幕UV(+y=上) → 喂函数前y翻转, 输出
         // offset.y再翻回 — 否则波纹方向上下镜像(与背景水波传播方向相反实锤)
         if(uRippleC.z > 1e-4){
-            vec3 wr = r14WindRipple(vec2(sUV.x, 1.0 - sUV.y),
+            vec3 wr = windRippleVec(vec2(sUV.x, 1.0 - sUV.y),
                                     vec3(uRippleC.xy, uRippleC.z), uRippleD);
             vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0));
             float slotPx = max(faSz.x * atlasSz.x, 8.0);
