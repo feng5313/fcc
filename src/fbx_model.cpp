@@ -174,10 +174,17 @@ static void convertMaterial(const ufbx_material* mat, FbxMaterial& out, int texI
       float sh = (float)mat->fbx.specular_exponent.value_real;
       if (sh > 1.0f) roughness = std::max(0.05f, 1.0f - std::log10(sh) / 4.0f);
     }
-    if (mat->pbr.opacity.has_value)
+    if (mat->pbr.opacity.has_value) {
       opacity = fbxm::clampf((float)mat->pbr.opacity.value_real, 0.0f, 1.0f);
-    else if (mat->fbx.transparency_factor.has_value)
-      opacity = fbxm::clampf(1.0f - (float)mat->fbx.transparency_factor.value_real, 0.0f, 1.0f);
+    } else if (mat->fbx.transparency_factor.has_value) {
+      float f = (float)mat->fbx.transparency_factor.value_real;
+      // #1813: FBX 导出器 TransparencyFactor 约定分裂（Unity 导入器为此设
+      // "Invert Transparency Factor" 选项）— 3ds Max/Blender/多数游戏素材
+      // 写 1.0 表示"完全不透明"(含义反转), 真实半透明材质写 0~1 中间值。
+      // 旧实现直接 1-f → factor=1 时 opacity=0 → 整模型每像素被 alpha
+      // 剔除 → "打开 fbx 无画面"（Clownfish.fbx 实测 0 像素渲染）。
+      opacity = (f >= 0.999f) ? 1.0f : fbxm::clampf(1.0f - f, 0.0f, 1.0f);
+    }
   }
   out.baseColor[0] = fbxm::clampf(base.x, 0.0f, 4.0f);
   out.baseColor[1] = fbxm::clampf(base.y, 0.0f, 4.0f);
@@ -361,6 +368,17 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
   size_t totalTris = 0;
   fbxm::Bounds bounds;
   const bool hasAnyAnim = scene->anim_stacks.count > 0;
+  // #1813: bind 蒙皮矩阵表（bindNodeWorld × geometryToBone）— 供蒙皮网格计算
+  // bind 世界包围盒。旧实现用 mesh-local 顶点 × geometry_to_world，对真蒙皮
+  // 网格空间完全错误（barbarian 实测半径 12.5 vs 蒙皮后真实 3.8 → 相机被推远
+  // 3 倍, 模型缩成一点 = 用户看到的"打开 fbx 无画面"）。
+  std::vector<fbxm::Mat4> bindVertXf;
+  if (hasAnyAnim) {
+    std::vector<fbxm::Mat4> bindWorlds(out.nodes.size());
+    for (size_t ni = 0; ni < out.nodes.size(); ++ni)
+      bindWorlds[ni] = out.nodes[ni].bindNodeWorld;
+    computeSkinMatrices(out, bindWorlds, bindVertXf);
+  }
   for (size_t mi = 0; mi < scene->meshes.count; ++mi) {
     const ufbx_mesh* m = scene->meshes.data[mi];
     if (m->instances.count == 0 || m->num_indices < 3) continue;
@@ -439,6 +457,22 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
       FbxMaterial fmat;
       convertMaterial(umat, fmat, internTexture(utex));
       fm.material = (int)out.materials.size();
+      // #1813: 运行期矩阵补全段 — 仅动画场景需要（静态场景顶点已烘焙世界
+      // 空间, geometryToWorld 恒 identity 保证 skinMesh 不重复变换）
+      if (hasAnyAnim) fm.geometryToWorld = xfToWorld;
+      // #1813: 材质贴图 UV 变换（ufbx uv_to_texture, 官方 ufbx_transform_position
+      // 展开 2x3 仿射 — 不依赖 ufbx_matrix 内存布局细节）
+      if (utex && utex->has_uv_transform) {
+        const ufbx_matrix& mt2 = utex->uv_to_texture;
+        ufbx_vec3 o = ufbx_transform_position(&mt2, {0, 0, 0});
+        ufbx_vec3 pu = ufbx_transform_position(&mt2, {1, 0, 0});
+        ufbx_vec3 pv = ufbx_transform_position(&mt2, {0, 1, 0});
+        fm.hasUvXf = true;
+        fm.uvXf[0] = (float)(pu.x - o.x); fm.uvXf[1] = (float)(pv.x - o.x);
+        fm.uvXf[2] = (float)o.x;
+        fm.uvXf[3] = (float)(pu.y - o.y); fm.uvXf[4] = (float)(pv.y - o.y);
+        fm.uvXf[5] = (float)o.y;
+      }
       out.materials.push_back(std::move(fmat));
       idx = (int)out.meshes.size();
       out.meshes.push_back(std::move(fm));
@@ -456,6 +490,11 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         const ufbx_vec2& uv =
             m->vertex_uv.values.data[m->vertex_uv.indices.data[index]];
         t = {(float)uv.x, (float)uv.y};
+        if (fm.hasUvXf) { // #1813: 材质贴图 UV 变换（FBX UV 空间 2x3 仿射）
+          const float* xf = fm.uvXf;
+          t = {xf[0] * t.x + xf[1] * t.y + xf[2],
+               xf[3] * t.x + xf[4] * t.y + xf[5]};
+        }
       }
       uint32_t col = 0xFFFFFFFF;
       if (m->vertex_color.exists) {
@@ -502,19 +541,36 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         ++totalTris;
       }
     }
-    // bind 世界包围（逻辑顶点级; 蒙皮用 skinned_position）
+    // bind 世界包围（#1813 重写: 蒙皮网格必须用 bind 蒙皮矩阵加权混合;
+    // 节点驱动/静态网格沿用 raw×geometry_to_world — 该空间对其正确）
     {
       fbxm::Bounds mb;
-      const bool skinnedLocal = hasSkin && m->skinned_position.exists;
-      for (size_t vi = 0; vi < m->num_vertices; ++vi) {
-        fbxm::Vec3 p;
-        if (skinnedLocal) {
-          const ufbx_vec3& sp = m->skinned_position.values.data[vi];
-          p = fbxm::mat4TransformPoint(xfToWorld, {(float)sp.x, (float)sp.y, (float)sp.z});
-        } else {
-          p = fbxm::mat4TransformPoint(xfToWorld, toV3(m->vertices.data[vi]));
+      if (needWeights && !bindVertXf.empty()) {
+        // 真蒙皮: p_world(bind) = Σ_k w_k · (bindNodeWorld_k × geometryToBone_k) · v
+        for (size_t vi = 0; vi < m->num_vertices; ++vi) {
+          fbxm::Vec3 p = toV3(m->vertices.data[vi]);
+          fbxm::Vec3 bp{0, 0, 0};
+          for (int k = 0; k < 4; ++k) {
+            float w = vwW.empty() ? 0.0f : vwW[(size_t)vi * 4 + k];
+            if (w <= 0.0f) continue;
+            uint16_t bi = vwIdx.empty() ? 0 : vwIdx[(size_t)vi * 4 + k];
+            if (bi >= bindVertXf.size()) continue;
+            bp += mat4TransformPoint(bindVertXf[bi], p) * w;
+          }
+          mb.add(bp);
         }
-        mb.add(p);
+      } else {
+        const bool skinnedLocal = hasSkin && m->skinned_position.exists;
+        for (size_t vi = 0; vi < m->num_vertices; ++vi) {
+          fbxm::Vec3 p;
+          if (skinnedLocal) {
+            const ufbx_vec3& sp = m->skinned_position.values.data[vi];
+            p = fbxm::mat4TransformPoint(xfToWorld, {(float)sp.x, (float)sp.y, (float)sp.z});
+          } else {
+            p = fbxm::mat4TransformPoint(xfToWorld, toV3(m->vertices.data[vi]));
+          }
+          mb.add(p);
+        }
       }
       fbxm::Vec3 c = mb.valid() ? mb.center() : fbxm::Vec3{0, 0, 0};
       float r = mb.valid() ? mb.radius() : 1.0f;
@@ -540,6 +596,10 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
   }
   out.boundsCenter = bounds.valid() ? bounds.center() : fbxm::Vec3{0, 0, 0};
   out.boundsRadius = std::max(0.001f, bounds.radius());
+  if (bounds.valid()) { // #1813: AABB 供播放器宽高双拟合取景
+    out.boundsMin = bounds.mn;
+    out.boundsMax = bounds.mx;
+  }
 
   // ---- 动画烘焙（失败→静态降级; 用户中止→整体失败）----
   bool animOk = bakeAnimationsImpl(scene, uNodes, out, abortFlag);
@@ -639,9 +699,13 @@ void skinMesh(const FbxMesh& m, const std::vector<fbxm::Mat4>& vertXf,
       outNx[i] = nx; outNy[i] = ny; outNz[i] = nz;
     }
   } else {
-    const fbxm::Mat4& xf = (m.node >= 0 && m.node < (int)vertXf.size())
-                               ? vertXf[m.node]
-                               : fbxm::mat4Identity();
+    const fbxm::Mat4& base = (m.node >= 0 && m.node < (int)vertXf.size())
+                                 ? vertXf[m.node]
+                                 : fbxm::mat4Identity();
+    // #1813: 补全 geometry→node 段（节点驱动网格: world(t)×inv(bindNodeWorld)
+    // 只到节点空间; ×bind 时 geometryToWorld 才是完整 geometry→world(t)）。
+    // 静态场景 geometryToWorld=identity → 与旧行为一致。
+    const fbxm::Mat4 xf = fbxm::mat4Mul(base, m.geometryToWorld);
     const float* M = xf.m;
     for (size_t i = 0; i < n; ++i) {
       float x = m.px[i], y = m.py[i], z = m.pz[i];

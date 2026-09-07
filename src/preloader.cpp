@@ -48,6 +48,9 @@ static void preloaderWorker() {
             std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
             for (auto& c : ext) c = (char)tolower((unsigned char)c);
             if (ext == ".fcc" && FcpAnimPlayer::isAnimatedFile(path)) continue;
+            // #1813: FBX 3D 模型由 FbxPlayer 异步加载软渲染, 图片解码必失败
+            // (白耗线程 + 每次浏览 fbx 目录刷"解码失败"日志噪音)
+            if (ext == ".fbx") continue;
         }
 
         // 如果已缓存则跳过

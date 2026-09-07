@@ -36,7 +36,8 @@ struct FbxPlayer::Impl {
   bool paused = false;
   double speed = 1.0;
   bool loop = true;
-  int curAnim = -1; // -1 = 自动（首个）; 场景无动画时恒 -1
+  int curAnim = 0;              // #1813: 从头循环轮播全部剪辑（不再只选最长）
+  bool cycleAllAnims = true;    // #1813: 循环播放"所有"动画剪辑
 
   // 渲染
   int W = 768, H = 432;
@@ -61,26 +62,31 @@ struct FbxPlayer::Impl {
     firstFrame = true;
     lastAnimFrame = -1;
     lastRotStep = -1;
-    curAnim = -1;
-    if (scene && !scene->animations.empty()) {
-      // 默认选最长剪辑（首个常为短 idle/Base）
-      int best = 0;
-      for (size_t a = 1; a < scene->animations.size(); ++a)
-        if (scene->animations[a].duration > scene->animations[best].duration)
-          best = (int)a;
-      curAnim = best;
-    }
+    cycleAllAnims = true;
+    curAnim = scene && !scene->animations.empty() ? 0 : -1;
     if (scene) {
       cam.target = scene->boundsCenter;
-      float r = std::max(0.01f, scene->boundsRadius);
-      cam.dist = r / std::tan(cam.fovY * 0.5f) * 1.18f;
-      cam.yaw = 0.7f;
-      cam.pitch = 0.32f;
+      // #1813: AABB 宽高双拟合（替代球面半径拟合）— 长条模型（如海豚
+      // 身长≫身高）不再被推到 3~4 倍远导致"画面里只有一小块"。
+      // 水平取 x/z 较大者覆盖任意 orbit 角度; 1.18 余量吸收动画摆动。
+      float halfH = 0.5f * std::max(scene->boundsMax.y - scene->boundsMin.y,
+                                    0.02f);
+      float halfW = 0.5f * std::max(std::max(scene->boundsMax.x - scene->boundsMin.x,
+                                             scene->boundsMax.z - scene->boundsMin.z),
+                                    0.02f);
       // 软渲染分辨率: 按三角形数自适应（大屏 fit 显示更大; 性能保护降档）
       if (scene->totalTriangles > 300000) { W = 960; H = 540; }
       else if (scene->totalTriangles > 50000) { W = 1280; H = 720; }
       else { W = 1920; H = 1080; }
       if (scene->totalTriangles > 1000000) { W = 640; H = 360; }
+      float aspect = (float)W / (float)H;
+      float tanY = std::tan(cam.fovY * 0.5f);
+      float tanX = tanY * aspect; // fovX/2 的 tan
+      float distV = halfH / tanY;
+      float distH = halfW / tanX;
+      cam.dist = std::max(distV, distH) * 1.18f;
+      cam.yaw = 0.7f;
+      cam.pitch = 0.32f;
       frame.assign((size_t)W * H, 0);
       zbuf.assign((size_t)W * H, 1.0f);
       posedBuf.clear();
@@ -126,7 +132,7 @@ struct FbxPlayer::Impl {
       posedMeshes.push_back(pm);
     }
     fbxr::renderScene(posedMeshes, s.materials, s.textures, cam, frame.data(),
-                      W, H, zbuf.data(), &stats);
+                      W, H, zbuf.data(), &stats, 0xFF000000u); // #1813: 黑色背景
   }
 
   void stopWorker() {
@@ -206,30 +212,43 @@ bool FbxPlayer::update(double dtSeconds) {
     I.consumeScene();
   }
   if (!I.scene) return false;
-  bool changed = false;
   const bool animated = !I.scene->animations.empty();
   if (!I.paused && animated && I.curAnim >= 0) {
+    const int nClips = (int)I.scene->animations.size();
     double dur = I.scene->animations[I.curAnim].duration;
     I.time += dtSeconds * I.speed;
     if (dur > 0) {
       if (I.loop) {
-        if (I.time >= dur) I.time -= dur * std::floor(I.time / dur);
+        // #1813: 循环轮播全部剪辑 — 当前剪辑播完自动进位下一剪辑
+        // （clip0→clip1→…→clipN-1→clip0…）, 溢出时间跨剪辑进位不丢帧;
+        // cycleAllAnims=false（手动 selectAnim 定格）时单剪辑环绕
+        int guard = nClips + 1; // 防零时长剪辑死循环
+        while (dur > 0 && I.time >= dur && guard-- > 0) {
+          if (I.cycleAllAnims && nClips > 1) {
+            I.time -= dur;
+            I.curAnim = (I.curAnim + 1) % nClips;
+            dur = I.scene->animations[I.curAnim].duration;
+          } else {
+            I.time -= dur * std::floor(I.time / dur);
+          }
+        }
         if (I.time < 0) I.time += dur;
       } else if (I.time > dur) {
         I.time = dur;
         I.paused = true;
       }
     }
-    changed = true;
   }
   if (I.autoRotate) { // 自动旋转独立于动画暂停（暂停时可继续转模型观察）
-    I.cam.yaw += (float)(dtSeconds * 0.45);
+    // #1813: 0.45 rad/s(71s/圈)观感几乎静止("动画过慢"), 提速一倍 7s/圈
+    I.cam.yaw += (float)(dtSeconds * 0.9);
     if (I.cam.yaw > fbxm::kPi * 2) I.cam.yaw -= fbxm::kPi * 2;
   }
-  // 帧内容变化检测（30fps 等效节流: 动画帧号 / 旋转步进任一变化才渲染）
+  // 帧内容变化检测（30fps 等效节流: 动画帧号 / 旋转步进任一变化才渲染;
+  // #1813: 旋转步进 6°→2° — 自转提速后 6° 步进仅 8.5fps 会明显卡顿）
   int animFrame = animated && I.curAnim >= 0
                       ? (int)(I.time * I.scene->animations[I.curAnim].fps) : 0;
-  int rotStep = (int)(I.cam.yaw / fbxm::radians(6.0f));
+  int rotStep = (int)(I.cam.yaw / fbxm::radians(2.0f));
   bool needRender = I.firstFrame || animFrame != I.lastAnimFrame ||
                     rotStep != I.lastRotStep;
   if (needRender) {
@@ -239,7 +258,10 @@ bool FbxPlayer::update(double dtSeconds) {
     I.firstFrame = false;
     return true;
   }
-  return changed;
+  // #1813: 无新帧恒返回 false — 旧实现返回 changed=true 使主循环把重复帧
+  // 当新帧全速空转(数千轮/秒), 渲染后 currentTime 立即刷新令 dtFb 碎片化,
+  // 既白耗 CPU 又把动画时间基切碎(与 dt 时钟修复配套)
+  return false;
 }
 
 const uint8_t* FbxPlayer::getFrameRGBA() const {
@@ -320,6 +342,9 @@ void FbxPlayer::selectAnim(int i) {
     m_impl->time = 0;
     m_impl->firstFrame = true;
   }
+  // #1813: 手动选择定格单剪辑; selectAnim(-1)=bind pose 后恢复轮播由
+  // consumeScene（重载文件）负责
+  m_impl->cycleAllAnims = i < 0;
 }
 int FbxPlayer::currentAnim() const { return m_impl->curAnim; }
 

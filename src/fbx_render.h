@@ -42,11 +42,13 @@ struct RenderStats {
 
 // 渲染一帧。rgba: w*h 预乘 alpha 输出; zbufScratch: w*h 浮点深度 scratch（外部
 // 复用以避免每帧分配）。线程安全: 内部并行, 不同帧不可并发调用同一目标缓冲。
+// clearColor: 清屏色（默认 0=透明背景; FBX 查看器传 0xFF000000 不透明黑底）
 void renderScene(const std::vector<PosedMesh>& meshes,
                  const std::vector<fbx::FbxMaterial>& materials,
                  const std::vector<fbx::FbxTexture>& textures,
                  const Camera& cam, uint32_t* rgba, int w, int h,
-                 float* zbufScratch, RenderStats* stats = nullptr);
+                 float* zbufScratch, RenderStats* stats = nullptr,
+                 uint32_t clearColor = 0);
 
 // 硬件并发线程数（渲染/蒙皮共用; 至少 1）
 int workerThreadCount();

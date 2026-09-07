@@ -2740,6 +2740,45 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
   static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
   static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
+  // #1813: FBX 模型右键拖拽旋转（orbit 相机）状态
+  static bool s_rmbOrbitFbx = false;
+  static bool s_rmbOrbitFbxMoved = false;
+  static float s_rmbOrbitLastX = 0, s_rmbOrbitLastY = 0;
+
+  // FBX 查看模式: 右键拖拽=旋转模型（按住右键移动鼠标）, 快速单击仍弹菜单。
+  // 优先于柔体/曲线绘制（FBX 无布料物理; 曲线覆盖层极罕见, 旋转优先）
+  const bool fbxViewActive = v.fbxPlayer.isLoaded() && !rmbOnEditorPanel;
+  if (fbxViewActive) {
+    if (rmbDown && !s_rmbWasDown) {
+      s_rmbOrbitFbx = true;
+      s_rmbOrbitFbxMoved = false;
+      s_rmbOrbitLastX = (float)cursorPos.x;
+      s_rmbOrbitLastY = (float)cursorPos.y;
+      s_rmbDownTime = curTime;
+      s_rmbDownX = (float)cursorPos.x;
+      s_rmbDownY = (float)cursorPos.y;
+    } else if (rmbDown && s_rmbWasDown && s_rmbOrbitFbx) {
+      float dx = (float)cursorPos.x - s_rmbOrbitLastX;
+      float dy = (float)cursorPos.y - s_rmbOrbitLastY;
+      if (s_rmbOrbitFbxMoved ||
+          std::abs(dx) + std::abs(dy) > g_config.dragThreshold) {
+        if (!s_rmbOrbitFbxMoved) {
+          s_rmbOrbitFbxMoved = true;
+          // 手动视角接管: 停止自动旋转避免与拖拽互搏
+          v.fbxPlayer.setAutoRotate(false);
+        }
+        v.fbxPlayer.orbitDrag(dx, dy);
+        v.needsUpdate = true;
+        s_rmbOrbitLastX = (float)cursorPos.x;
+        s_rmbOrbitLastY = (float)cursorPos.y;
+      }
+    } else if (!rmbDown && s_rmbWasDown && s_rmbOrbitFbx) {
+      s_rmbOrbitFbx = false;
+      // 拖拽旋转过 → 置 s_rmbWasDown=false 让主链释放分支整体跳过(不弹菜单);
+      // 纯单击(未动) → 保留 s_rmbWasDown, 主链正常走释放分支弹右键菜单
+      if (s_rmbOrbitFbxMoved) s_rmbWasDown = false;
+    }
+  }
 
   auto screenToNorm = [&](POINT cp) -> ImVec2 {
     float dispW = v.baseW * v.scale;
@@ -2779,7 +2818,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
     // 右键拖拽质点: 通过keybind检查（默认右键 → rmb_drag_particle）
     // 仅线框隐藏时生效(线框可见时用于绘制曲线)
+    // #1813: FBX 模式下右键已被拖拽旋转接管, 不进入柔体拖拽
     if (!g_overlay.visible && v.dimsLoaded && g_softbody.active &&
+        !s_rmbOrbitFbx &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       int rmbMods = getCurrentMods();
       auto rmbActions =
@@ -2803,7 +2844,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
     // 线框可见时同时可以绘制曲线 (但右键在控制点上时不绘制)
+    // #1813: FBX 模式右键=旋转模型, 不启动曲线绘制
     if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
+        !s_rmbOrbitFbx &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       startDrawing((float)cursorPos.x, (float)cursorPos.y);
       v.needsUpdate = true;
@@ -2812,10 +2855,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 按住期间: 检测是否开始拖动, 取消绘制/布料拖拽
     float moveDist = std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
+    // #1813: FBX 模式长按无意义(线框覆盖切换对3D模型无意义)且易误触 —
+    // 按住右键旋转期间不标记长按
     if (moveDist > g_config.dragThreshold) {
       // 已开始拖动, 取消可能的长按
       s_rmbLongPressed = false;
-    } else {
+    } else if (!s_rmbOrbitFbx) {
       // 未移动, 到时间标记长按(释放时才真正触发)
       double holdDur = curTime - s_rmbDownTime;
       if (holdDur >= g_config.rmbHoldDuration &&

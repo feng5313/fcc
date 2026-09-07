@@ -4086,9 +4086,16 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
       }
 
       // FBX 模型动画/旋转帧更新 (#1773: anim-owned 保护, 软渲染节流在 player 内)
+      // #1813: dt 必须用独立单调时钟 — 旧实现 dtFb=curTime-currentTime(渲染
+      // 时刻), 而本块每轮循环都执行: 渲染后 currentTime 立即刷新 → 每轮 dt
+      // 只有 ~0.1ms, 渲染/输入/物理耗时被系统性丢弃 → 动画实际速率仅 ~0.12x
+      // ("动画过慢"根因, 实测 6s 墙钟动画只走 0.7s)
       if (g_viewer.fbxPlayer.isLoaded() &&
           g_viewer.textureIsAnimOwned && g_viewer.textureId) {
-        double dtFb = curTime - g_viewer.currentTime;
+        static double s_lastFbxWall = 0;
+        double nowFb = platformGetTime();
+        double dtFb = s_lastFbxWall > 0 ? nowFb - s_lastFbxWall : 0;
+        s_lastFbxWall = nowFb;
         if (dtFb > 0 && dtFb < 1.0) {
           if (g_viewer.fbxPlayer.update(dtFb)) {
               const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();

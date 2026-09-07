@@ -323,9 +323,13 @@ void stage1Job(int job, void* context) {
     const SVtx& A = R->verts[vBegin + i0];
     const SVtx& B = R->verts[vBegin + i1];
     const SVtx& C = R->verts[vBegin + i2];
-    // 屏幕有向面积（y 向下: 右手系 CCW 世界正面 → 屏幕 CW → 面积为正）
+    // 屏幕有向面积与背面剔除（#1813 修正面向约定）:
+    // FBX 顶点绕序叉积方向 = 顶点法线方向（barbarian/dolphin/clownfish 实测
+    // 100% 同向）。正面（法线朝相机）经 viewProj+像素 y 翻转后屏幕有向面积
+    // 为「负」。旧代码剔除 area<=0 = 把正面全部剔除只画背面 → 用户看到
+    // 模型内部（法线背离相机的面只有环境光, 灯光全灭, 明暗怪异）。
     float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
-    if (area <= 0) continue; // 背面（或退化）
+    if (area >= 0) continue; // 背面/退化（正面 area<0）
     tryEmit(i0, i1, i2);
   }
   R->meshTriCount[job] = emitted;
@@ -402,16 +406,21 @@ void tileRowJob(int job, void* context) {
       const float eABx = B.y - A.y, eABy = A.x - B.x; // ∂E(A,B,·)/∂x, ∂/∂y
       const float eBCx = C.y - B.y, eBCy = B.x - C.x;
       const float eCAx = A.y - C.y, eCAy = C.x - A.x;
-      // 有向面积（与 stage1Job 同公式同号, 正面>0）; w0/w1/w2 为真 edge
-      // （内部为负, 顶点处 = -area）→ b = w / (-area) ∈ [0,1]
+      // 有向面积（与 stage1Job 同公式同号, 正面<0）; w0/w1/w2 为真 edge
+      // （内部为正, 顶点处 = -area）→ b = w / (-area) ∈ [0,1]
+      // #1813: 正面=area<0（与装配阶段同步翻转, 两阶段符号必须同构）
       const float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
-      if (area <= 1e-12f) continue; // 退化（装配已剔除背面, 防御）
+      if (area >= -1e-12f) continue; // 背面/退化（防御）
       const float invArea = -1.0f / area;
       // clamp 像素范围 ∩ tile
+      // #1813: 钳制值必须用像素"中心坐标"(tileX1-0.5)而非像素索引(tileX1-1)!
+      // 旧代码钳到 tileX1-1 再经 px1=floor(mxx-0.5) 二次减半像素 → 每个 tile
+      // 的最后一行/列像素永不光栅化 → 三角形跨 tile 边界处丢失 1px → 画面
+      // 呈 32px 间距网格线（用户可见"棋盘网格"伪影）
       float mnx = std::max((float)tileX0, std::min(A.x, std::min(B.x, C.x)));
-      float mxx = std::min((float)tileX1 - 1.0f, std::max(A.x, std::max(B.x, C.x)));
+      float mxx = std::min((float)tileX1 - 0.5f, std::max(A.x, std::max(B.x, C.x)));
       float mny = std::max((float)rowY0, std::min(A.y, std::min(B.y, C.y)));
-      float mxy = std::min((float)rowY1 - 1.0f, std::max(A.y, std::max(B.y, C.y)));
+      float mxy = std::min((float)rowY1 - 0.5f, std::max(A.y, std::max(B.y, C.y)));
       int px0 = (int)std::ceil(mnx - 0.5f);
       int px1 = (int)std::floor(mxx - 0.5f + 1e-3f);
       int py0 = (int)std::ceil(mny - 0.5f);
@@ -450,8 +459,9 @@ void tileRowJob(int job, void* context) {
         const float d0 = eBCx, d1 = eCAx, d2 = eABx; // ∂/∂x
         for (int px = px0; px <= px1; ++px, ++fb, ++zb,
              w0 += d0, w1 += d1, w2 += d2) {
-          // 内部: 真 edge 与面积异号（负为内部; 含边界 0）
-          if (w0 > 0 || w1 > 0 || w2 > 0) continue;
+          // 内部: 真 edge 与 -area 同号 — 正面 area<0 → 内部 w>0（含边界 0）
+          // #1813: 随面向约定翻转（原剔除 w>0, 现剔除 w<0）
+          if (w0 < 0 || w1 < 0 || w2 < 0) continue;
           float b0 = w0 * invArea, b1 = w1 * invArea, b2 = w2 * invArea;
           float iw = b0 * A.invW + b1 * B.invW + b2 * C.invW;
           if (iw <= 1e-12f) continue;
@@ -505,9 +515,14 @@ void renderScene(const std::vector<PosedMesh>& meshes,
                  const std::vector<fbx::FbxMaterial>& materials,
                  const std::vector<fbx::FbxTexture>& textures,
                  const Camera& cam, uint32_t* rgba, int w, int h,
-                 float* zbufScratch, RenderStats* stats) {
+                 float* zbufScratch, RenderStats* stats, uint32_t clearColor) {
   if (!rgba || w <= 0 || h <= 0) return;
-  std::memset(rgba, 0, (size_t)w * h * 4);
+  // #1813: clearColor 支持不透明背景（FBX 查看器传 0xFF000000 黑底）
+  if (clearColor == 0) {
+    std::memset(rgba, 0, (size_t)w * h * 4);
+  } else {
+    for (int i = 0, n = w * h; i < n; ++i) rgba[i] = clearColor;
+  }
   if (meshes.empty() || !zbufScratch) {
     if (stats) { stats->lastMs = 0; stats->drawnTriangles = 0; }
     return;

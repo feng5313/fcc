@@ -73,6 +73,15 @@ struct FbxMesh {
   // bind pose 世界包围球（粗剔除/自适应相机）
   fbxm::Vec3 bindWorldCenter{0, 0, 0};
   float bindWorldRadius = 0;
+  // #1813: mesh local → bind 世界矩阵（= 加载时 geometry_to_world）。
+  // 节点驱动(无权重)动画网格运行期矩阵 = world(t)×inv(bindNodeWorld) 只把
+  // 顶点变到节点空间, 缺 geometry→node 段; 补乘本矩阵才是完整 geometry→world(t)。
+  // 常规文件 geometry 变换为 identity → 与旧行为完全一致。
+  fbxm::Mat4 geometryToWorld = fbxm::mat4Identity();
+  // #1813: 材质贴图 UV 变换（ufbx uv_to_texture 的 2x3 仿射展开, 无变换时
+  // hasUvXf=false 零开销）。u' = a*u+b*v+c; v' = d*u+e*v+f（FBX UV 空间）
+  bool hasUvXf = false;
+  float uvXf[6] = {1, 0, 0, 0, 1, 0};
 };
 
 // ----------------------------------------------------------------------------
@@ -101,6 +110,10 @@ struct FbxSceneData {
 
   fbxm::Vec3 boundsCenter{0, 0, 0}; // bind pose 世界包围球
   float boundsRadius = 1;
+  // #1813: bind pose 世界 AABB（蒙皮网格经 bind 蒙皮矩阵混合后的真实包围,
+  // 供播放器按宽高双拟合取景; 旧球面拟合把长条模型推得太远）
+  fbxm::Vec3 boundsMin{0, 0, 0};
+  fbxm::Vec3 boundsMax{0, 0, 0};
   size_t totalTriangles = 0;
   size_t totalVertices = 0;
 
