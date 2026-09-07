@@ -1002,6 +1002,18 @@ int main(int argc, char **argv) {
   // GUI模式稍后 settingsInit/I18n::init 会再次设置, 互不影响。
   I18n::instance().init();
 
+  // ---- #1797 A2: --i18n-dump <path> 导出运行期完整翻译表后退出 ----
+  // (官方 res/i18n/*.json + language.json 用户自定义合并结果; 外置化等价
+  // 验证与翻译编辑工具用; 无参数默认输出 i18n_dump.json 到 cwd)
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--i18n-dump") != 0) continue;
+    const char *out = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1]
+                                                              : "i18n_dump.json";
+    bool ok = I18n::instance().dumpAll(out);
+    cliPrint(ok ? "i18n dump -> %s\n" : "i18n dump FAILED: %s\n", out);
+    fccForceExitNow(ok ? 0 : 1);
+  }
+
 #ifdef _WIN32
   // ---- #1637 自安装: --installer <target> 生成安装程序版 ----
   // exe 尾部附加全部需安装文件(不压缩) + 文件表 + 标记; 生成后退出。
@@ -1113,6 +1125,7 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--test-particle-gl") ||
           !strcmp(argv[i], "--installer") ||  // #1637: 生成安装程序(CLI)
+          !strcmp(argv[i], "--i18n-dump") ||  // #1797: 导出翻译表(CLI)
           !strcmp(argv[i], "--log") ||
           !strcmp(argv[i], "--debug")) {
         isCli = true;

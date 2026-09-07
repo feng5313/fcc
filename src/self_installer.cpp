@@ -324,6 +324,8 @@ std::string makeInstaller(const std::string& targetPath) {
         }
         // shaders/** (递归)
         collectDirFiles(exeDir / "shaders", "shaders/", disk);
+        // #1797 A2: i18n/*.json 翻译表(递归收集, 目录镜像 staging/i18n)
+        collectDirFiles(exeDir / "i18n", "i18n/", disk);
         for (auto& [name, path] : disk)
             items.push_back({name, false, path, 0, 0});
     }
@@ -340,7 +342,7 @@ std::string makeInstaller(const std::string& targetPath) {
                 items.end());
 
     if (items.empty())
-        return _("错误: exe 目录下未找到任何可打包文件 (plugins/lua/shaders/fcc_cli.exe)\n");
+        return _("错误: exe 目录下未找到任何可打包文件 (plugins/lua/shaders/i18n/fcc_cli.exe)\n");
 
     // 3. 组装 payload + 文件表
     std::vector<uint8_t> payload, table;

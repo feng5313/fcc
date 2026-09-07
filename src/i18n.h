@@ -62,6 +62,10 @@ public:
     // Check if a key exists in current language
     bool hasTranslation(const std::string& key) const;
 
+    // #1797 A2: Dump full runtime translation table to JSON file
+    // (--i18n-dump CLI: official res/i18n + language.json merged result)
+    bool dumpAll(const std::string& path) const;
+
 private:
     I18n();
     void initDefaults();

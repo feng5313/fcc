@@ -80,6 +80,9 @@ static const wchar_t* kInstallFiles[]={
     L"shaders\\ornament\\ps_ornament.hlsl",
     L"shaders\\sway\\cs_recog_a.hlsl",L"shaders\\sway\\cs_recog_b.hlsl",
     L"shaders\\sway\\ps_sway.hlsl",
+    // #1797 A2: i18n 翻译外置(官方 6 语言 JSON)
+    L"i18n\\zh_CN.json",L"i18n\\en_US.json",L"i18n\\ja_JP.json",
+    L"i18n\\fr_FR.json",L"i18n\\de_DE.json",L"i18n\\es_ES.json",
 };
 
 // === Path helpers ===
@@ -257,7 +260,7 @@ static void RemoveEmptyDirs(const std::wstring&dir){
         L"shaders\\dx11",L"shaders\\gl",L"shaders\\particle",
         L"shaders\\render",L"shaders\\ripples",L"shaders\\softbody",
         L"shaders\\ornament",L"shaders\\sway",
-        L"plugins",L"lua",L"shaders"};
+        L"plugins",L"lua",L"i18n",L"shaders"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
         if(GetFileAttributesW(d.c_str())!=INVALID_FILE_ATTRIBUTES&&(GetFileAttributesW(d.c_str())&FILE_ATTRIBUTE_DIRECTORY)

@@ -995,6 +995,22 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         list(APPEND FCC_INSTALLER_SHADER_FILES
              "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}")
     endforeach()
+    # #1797 A2: i18n 翻译外置 res/i18n/*.json — staging 目录镜像(同 shaders
+    # remove+copy_directory 方式, 根治漏拷与残留); 运行期 exe 定位 <exe>\i18n
+    file(GLOB_RECURSE FCC_INSTALLER_I18N
+         RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n"
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n/*")
+    list(SORT FCC_INSTALLER_I18N)
+    set(INSTALLER_I18N_COMMANDS
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${INSTALLER_STAGING_DIR}/i18n"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n"
+                "${INSTALLER_STAGING_DIR}/i18n")
+    set(FCC_INSTALLER_I18N_FILES "")     # 绝对路径列表 → staging DEPENDS
+    foreach(_ij IN LISTS FCC_INSTALLER_I18N)
+        list(APPEND FCC_INSTALLER_I18N_FILES
+             "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n/${_ij}")
+    endforeach()
     # #1784(鱼群重构): 鱼群FBX素材staging复制块删除 — 全程序化无外部数据,
     # 安装包不再携带res/{models,animations,textures}鱼素材。
     add_custom_command(
@@ -1002,6 +1018,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/shaders"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
@@ -1013,9 +1030,11 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
         ${INSTALLER_SHADER_COMMANDS}
+        ${INSTALLER_I18N_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
         DEPENDS ${FCC_INSTALLER_SHADER_FILES}
+        DEPENDS ${FCC_INSTALLER_I18N_FILES}
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )
