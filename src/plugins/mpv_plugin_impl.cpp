@@ -614,20 +614,22 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         s_activeHandle = h;
     }
 
-    // 降级槽立即释放资源（stop 而非留 Ready）：prefetch 马上会以 standby 模式
-    // 重新加载新 current 的 ±1 邻居（若旧 active 恰好仍是邻居会立即重载回来）。
-    // 留 Ready 的问题：连续切换视频时降级实例持有 demux 缓存/句柄/解码面，
-    // 旧逻辑只在池满时才覆盖它 → 实例越积越多（线程/NVDEC/VRAM 累积）。
-    // 停止后槽标 Idle，步骤1（复用 Idle 槽）优先复用它 → 池规模稳定。
-    if (!from->currentPath().empty()) {
-        lk.unlock();
-        try { from->stop(); } catch (...) {}
-        lk.lock();
-    }
+    // #1806: 降级槽保留 Ready（不再 stop）— A↔B 来回切换时旧文件槽直接命中
+    // 秒切（<100ms）；stop→重新 loadFile 全量加载（4K demux+解码+首帧 500ms+）
+    // 正是来回切换"非常卡顿"的根因。资源回收交给既有机制：池满/内存紧时
+    // acquireStandbySlot 覆盖 LRU Ready 槽、evictLruUntilMemoryOk 驱逐 ——
+    // 旧注释"越积越多"描述的是无 LRU 覆盖时代的现象，现行回收机制已覆盖。
+    // 该槽 demote 时已 pause+mute+standby 化（渲染线程停、静音、demux 减档），
+    // 保留无副作用；下次 promote 由 mpvFileMatchesCurrent 校验文件一致性。
     const int fromIdx2 = findSlotIndexByVp(h, from);
     if (fromIdx2 >= 0 && h->slots[fromIdx2].vp == from) {
-        h->slots[fromIdx2].path.clear();
-        h->slots[fromIdx2].state = SlotState::Idle;
+        if (!from->currentPath().empty()) {
+            h->slots[fromIdx2].path = from->currentPath();
+            h->slots[fromIdx2].state = SlotState::Ready;
+        } else {
+            h->slots[fromIdx2].path.clear();
+            h->slots[fromIdx2].state = SlotState::Idle;
+        }
         h->slots[fromIdx2].loadId++; // 作废遗留回调
     }
     h->slots[newToIdx].path = to->currentPath();

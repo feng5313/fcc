@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 
 extern void pluginLog(const char* fmt, ...);
 bool fccPluginWaitDx11Copies(int maxMs);
@@ -110,6 +111,7 @@ typedef void (APIENTRY *PFN_glClearColor)(float, float, float, float);
 typedef void (APIENTRY *PFN_glClear)(GLbitfield);
 typedef void (APIENTRY *PFN_glDisable)(GLenum);
 typedef GLenum (APIENTRY *PFN_glGetError)(void);
+typedef void (APIENTRY *PFN_glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 typedef void (APIENTRY *PFN_glGenMemoryObjectsEXT)(GLsizei, GLuint*);
 typedef void (APIENTRY *PFN_glDeleteMemoryObjectsEXT)(GLsizei, const GLuint*);
 typedef void (APIENTRY *PFN_glMemoryObjectParameterivEXT)(GLuint, GLenum, const GLint*);
@@ -153,6 +155,7 @@ static PFN_glClearColor pClearColor = nullptr;
 static PFN_glClear pClear = nullptr;
 static PFN_glDisable pDisable = nullptr;
 static PFN_glGetError pGetError = nullptr;
+static PFN_glReadPixels pReadPixels = nullptr;
 static PFN_glGenMemoryObjectsEXT pGenMem = nullptr;
 static PFN_glDeleteMemoryObjectsEXT pDelMem = nullptr;
 static PFN_glMemoryObjectParameterivEXT pMemParam = nullptr;
@@ -181,7 +184,17 @@ static FILE* gpuLogFile() {
         if (!GetTempPathA(MAX_PATH, dir)) return nullptr;
         char path[MAX_PATH];
         snprintf(path, sizeof(path), "%sfcc_video_gpu.log", dir);
-        f = fopen(path, "w");
+        // #1806: 追加模式（此前每进程重写，复现日志常被后续运行覆盖丢失证据）
+        f = fopen(path, "a");
+        if (f) {
+            time_t tNow = time(nullptr);
+            struct tm lt;
+            localtime_s(&lt, &tNow);
+            fprintf(f, "\n======== fcc_video_gpu %04d-%02d-%02d %02d:%02d:%02d pid=%lu ========\n",
+                    lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                    lt.tm_hour, lt.tm_min, lt.tm_sec, GetCurrentProcessId());
+            fflush(f);
+        }
     }
     return f;
 }
@@ -333,6 +346,7 @@ void VideoGpuDx11::loadGlFuncs() {
     pClear = (PFN_glClear)loadGl("glClear");
     pDisable = (PFN_glDisable)loadGl("glDisable");
     pGetError = (PFN_glGetError)loadGl("glGetError");
+    pReadPixels = (PFN_glReadPixels)loadGl("glReadPixels");
     pGenMem = (PFN_glGenMemoryObjectsEXT)loadGl("glGenMemoryObjectsEXT");
     pDelMem = (PFN_glDeleteMemoryObjectsEXT)loadGl("glDeleteMemoryObjectsEXT");
     pMemParam = (PFN_glMemoryObjectParameterivEXT)loadGl("glMemoryObjectParameterivEXT");
@@ -375,7 +389,7 @@ bool VideoGpuDx11::probe() {
     return false;
 }
 
-bool VideoGpuDx11::create(void* hostD3dDevice) {
+bool VideoGpuDx11::create(void* hostD3dDevice, bool lite) {
     destroy();
     if (!hostD3dDevice) {
         gpuLog("[视频] GPU路径: 无 D3D11 device\n");
@@ -450,6 +464,15 @@ bool VideoGpuDx11::create(void* hostD3dDevice) {
         destroy();
         return false;
     }
+    if (lite) {
+        // #1806 lite 模式：只持有 GL 上下文（预读槽首帧锁存/晋升免重建 render
+        // context 用），不探测 interop、不开 NV 设备 — 多槽共存无双设备楔死风险。
+        m_ok = true;
+        m_lite = true;
+        m_mode = Mode::None;
+        gpuLog("[视频] GPU路径: lite-GL 上下文已建（interop 待晋升时升级）\n");
+        return true;
+    }
     if (!probe()) {
         gpuLog("[视频] GPU路径: 无可用 GL↔D3D 共享（NV-DX 或 memory_object）\n");
         destroy();
@@ -460,8 +483,6 @@ bool VideoGpuDx11::create(void* hostD3dDevice) {
         destroy();
         return false;
     }
-    makeCurrent();
-    m_ok = true;
     gpuLog("[视频] GPU路径: mpv 画进%s；主线程 mutex 下 Copy 到展示纹理\n",
            m_mode == Mode::NvHost ? "GL FBO（私有设备 blit 时 lock）" : interopName());
     return true;
@@ -485,7 +506,103 @@ void VideoGpuDx11::destroy() {
     if (m_hostDev) { ((ID3D11Device*)m_hostDev)->Release(); m_hostDev = nullptr; }
     m_w = m_h = 0;
     m_ok = false;
+    m_lite = false;
     m_mode = Mode::None;
+}
+
+bool VideoGpuDx11::upgradeNv() {
+    if (!m_ok) return false;
+    if (!m_lite) return true; // 已是完整 interop
+    if (m_mode != Mode::None) return true;
+    makeCurrent();
+    // #1806 关键: 重置尺寸缓存。lite 期 ensureLatchTarget 曾把 m_w/m_h 设为
+    // 锁存尺寸（且只分配了画目标，未分配 3 个 interop 共享槽）。若不重置，
+    // 晋升后渲染线程 "m_gpu->width()==w" 判定尺寸已就绪 → 跳过 ensureSize →
+    // 共享槽从未分配 → begin() 因 glFbo==0 静默失败死循环（直开2K复现：
+    // 锁存1080x1920 == 渲染尺寸1080x1920 时必现；4K 因封顶后尺寸不同而侥幸）。
+    m_w = m_h = 0;
+    // #1806: 复用历史探测结果 — A↔B 来回切换每次晋升都要 upgrade，跳过
+    // probe 的 64x64 试分配（CreateTexture2D+共享句柄+register+lock+free，
+    // 实测 ~5-15ms）。进程生命周期内驱动能力不变，缓存安全。
+    if (m_knownMode == 1) {
+        m_mode = Mode::MemoryObject;
+        m_lite = false;
+        unbind();
+        gpuLog("[视频] GPU路径: 晋升升级 interop 完成（%s, 缓存模式）\n", interopName());
+        return true;
+    }
+    if (m_knownMode == 2) {
+        if (ensureVideoDevice() && pOpenDev && (m_nvDxDev = pOpenDev(m_videoDev))) {
+            m_mode = Mode::NvHost;
+            m_lite = false;
+            unbind();
+            gpuLog("[视频] GPU路径: 晋升升级 interop 完成（%s, 缓存模式）\n", interopName());
+            return true;
+        }
+        gpuLog("[视频] GPU路径: 缓存模式 NV 设备打开失败，回退完整探测\n");
+    }
+    // probe(): memory_object 优先（主机设备纹理，无 NV 设备竞争）→ NV 私有设备。
+    if (!probe()) {
+        gpuLog("[视频] GPU路径: 晋升升级 interop 失败，保持 lite（SW 消费管线）\n");
+        unbind(); // 释放上下文（调用方在主线程）
+        return false;
+    }
+    m_knownMode = (m_mode == Mode::MemoryObject) ? 1 : 2;
+    if (m_mode == Mode::NvHost && !pBlit) {
+        gpuLog("[视频] GPU路径: 升级后无 glBlitFramebuffer，回退 lite\n");
+        for (int i = 0; i < 3; ++i) { freeSlot(m_slots[i]); m_slots[i] = Slot{}; }
+        if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+        m_mode = Mode::None;
+        unbind(); // 关键：主线程用完必须释放，渲染线程才能 makeCurrent（WGL 上下文同一时刻只属一个线程）
+        return false;
+    }
+    m_lite = false;
+    unbind(); // 关键：同上
+    gpuLog("[视频] GPU路径: 晋升升级 interop 完成（%s）\n", interopName());
+    return true;
+}
+
+void VideoGpuDx11::downgrade() {
+    if (!m_ok) return;
+    if (m_lite) return; // 已是 lite
+    makeCurrent();
+    for (int i = 0; i < 3; ++i) { freeSlot(m_slots[i]); m_slots[i] = Slot{}; }
+    for (int i = 0; i < m_retireN; ++i) freeSlot(m_retire[i]);
+    m_retireN = 0;
+    if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+    freeDrawTarget();
+    m_w = m_h = 0;
+    m_skipBlit = 0;
+    m_mode = Mode::None;
+    m_lite = true; // 保留 GL 上下文/窗口/私有设备引用（下次升级免重建）
+    unbind();      // 关键：主线程用完必须释放，渲染线程才能 makeCurrent
+    gpuLog("[视频] GPU路径: interop 已降级为 lite（保留 GL ctx，render ctx 不动）\n");
+}
+
+bool VideoGpuDx11::ensureLatchTarget(int w, int h) {
+    if (!m_ok || !m_lite || w < 2 || h < 2) return false;
+    if (m_drawFbo && m_w == w && m_h == h) return true;
+    freeDrawTarget();
+    if (!allocDrawTarget(w, h)) return false;
+    m_w = w;
+    m_h = h;
+    return true;
+}
+
+bool VideoGpuDx11::latchRead(int w, int h, void* outRgba) {
+    if (!pReadPixels || !outRgba || !m_drawFbo) return false;
+    // mpv render 结束后 FBO 绑定被恢复（通常 0）→ 读回前显式绑到画目标
+    if (pBindFBO) pBindFBO(GL_READ_FRAMEBUFFER, m_drawFbo);
+    drainGlError();
+    pReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, outRgba);
+    GLenum err = peekGlError();
+    if (pBindFBO) pBindFBO(GL_FRAMEBUFFER, 0);
+    if (err) {
+        gpuLog("[视频] GPU路径: latchRead glReadPixels 失败 0x%x %dx%d\n",
+               (unsigned)err, w, h);
+        return false;
+    }
+    return true;
 }
 
 bool VideoGpuDx11::makeCurrent() const {

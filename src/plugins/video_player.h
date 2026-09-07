@@ -288,6 +288,15 @@ private:
     // 而非主循环迭代率 —— 主循环无新帧时快速空转，5000+fps 对用户无意义）。
     std::atomic<double> m_estVfFps{0.0};
 
+    // #1806: promote 秒切（SW→GL 上下文热切换，不再 loadfile replace）看门狗。
+    // tryEnableGpuInterop 切 GL 时记录基线；渲染线程监测 GPU 帧发布：
+    //   350ms 无发布 → frame-step 强制一帧（暂停态 mpv 可能不推 UPDATE_FRAME）；
+    //   1000ms 仍无 → 回退旧 loadfile replace 行为兜底（防 4K 黑屏回归）。
+    std::atomic<uint32_t> m_glSwitchT0Ms{0};     // GL 切换时刻 tick(0=无监视)
+    std::atomic<uint64_t> m_gpuPubCount{0};      // GPU 帧发布计数(渲染线程递增)
+    std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
+    std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace
+
     int m_frameW = 0;
     int m_frameH = 0;
     // #1774: 视频元数据旋转角度（video-params/rotate，0/90/180/270；无视频轨=0）。

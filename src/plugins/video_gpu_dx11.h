@@ -17,8 +17,17 @@ public:
     VideoGpuDx11(const VideoGpuDx11&) = delete;
     VideoGpuDx11& operator=(const VideoGpuDx11&) = delete;
 
-    bool create(void* hostD3dDevice);
+    // lite=true: 只建窗口/HDC/WGL 上下文（不探测 NV/memory_object、不开设备）—
+    // 预读槽从出生即持有 GL render context；晋升时 upgradeNv() 只补 interop，
+    // render context 永不重建（#1806: 重建 render context 后 mpv 不推帧，
+    // 旧 3e04ba437 只能 loadfile replace 重载 → 切换延迟 300ms+）。
+    bool create(void* hostD3dDevice, bool lite = false);
     void destroy();
+    /// lite → 完整 interop（memory_object 优先，NV 私有设备兜底）。已升级=幂等true。
+    bool upgradeNv();
+    /// 完整 → lite：释放共享槽/画目标/NV 设备，保留 GL 上下文与主机设备引用。
+    void downgrade();
+    bool lite() const { return m_lite; }
 
     bool makeCurrent() const;
     void unbind() const;
@@ -31,6 +40,11 @@ public:
     bool begin(int slot);
     bool end(int slot); // false：NV lock/blit 失败，调用方不得 publish 该槽
     void noteSeek(); // 循环/seek 后跳过若干帧 lock，避免解码器重置时楔死
+    /// #1806 lite-GL 首帧锁存：mpv 画进普通 GL FBO（复用画目标），glReadPixels
+    /// 回读 RGBA 到 SW 三缓冲 — 预读槽 firstFrameReady 锁存路径（无 interop）。
+    bool ensureLatchTarget(int w, int h);
+    unsigned latchFbo() const { return m_drawFbo; }
+    bool latchRead(int w, int h, void* outRgba);
     void* d3dTex(int slot) const; // 主设备上的共享视图，供 CopyResource
     unsigned fbo(int slot) const;
     unsigned drawFbo() const; // mpv_render 目标（NV：普通 GL FBO；其它：槽 FBO）
@@ -79,6 +93,8 @@ private:
     int m_w = 0, m_h = 0;
     int m_skipBlit = 0;
     bool m_ok = false;
+    bool m_lite = false;   // true=仅 GL 上下文（无 interop 设备/槽）
+    int m_knownMode = 0;   // #1806 历史探测成功模式：0=未知 1=MemoryObject 2=NvHost（downgrade 保留）
     Mode m_mode = Mode::None;
 };
 
