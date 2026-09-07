@@ -732,6 +732,7 @@ add_executable(fcc WIN32
     src/system_audio_capture.cpp
     src/i18n.cpp
     src/auto_test_runner.cpp  # #1797 A3: --auto-test 状态机(原main_dx11.cpp内联~2050行)
+    src/filmstrip_test.cpp    # #1797 E1: --filmstrip-test 状态机(原main_dx11.cpp内联240行)
     src/settings_ui.cpp
     src/keybind_system.cpp
     src/file_association.cpp
