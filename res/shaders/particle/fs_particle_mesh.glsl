@@ -2718,7 +2718,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // TEX_PERLIN(147,128²fBm灰度)双偏移采样做域扭曲(有机不规则斑形) +
     // TEX_WORLEY_FLOW(158,128² 8×8 tileable Voronoi: r=F1/g=细胞壁强度)
     // 细胞壁阈值侵蚀=真锦鲤绯盘块状缘; 斑位/大小/相位=vSeed hash出生完全随机;
-    // 3斑分层布点(u三层0.20/0.49/0.78±0.05)防全合并保白底, 正红(0.78,0.05,0.025)
+    // 3斑分层布点(u三层0.20/0.49/0.78±0.05)防全合并保白底, 纯红#ff0000(1,0,0)
     if(fsv==2 && vAtlasColor != 0){
         uint hBase = uint(vSeed * 1048576.0);
         float bestK = 0.0;
@@ -2755,8 +2755,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         }
         float blobK = pow(bestK, 1.15);   // 缘锐化配合实心核
         koiBlobMask = blobK;
-        // #1784R4(风主"正红不是深红"): (0.78,0.05,0.025)正红; R2f环境光豁免防洗白
-        body = mix(body, vec3(0.78, 0.05, 0.025), blobK);
+        // #1800(风主#8413-6): albedo=纯红#ff0000(旧(0.78,0.05,0.025)正红偏暗);
+        // R2f环境光豁免防洗白; 观察色末端再锚定(见下方koiBlobMask重锚行)
+        body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
     }
     if(vAtlasColor == 0){
         body = vColor.rgb * 0.85;

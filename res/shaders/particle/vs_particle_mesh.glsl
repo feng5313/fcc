@@ -1213,9 +1213,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
     // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===
     // CS写: rotation.w=EMA sin / angVel.x=EMA cos / angVel.w=当前yaw; 门限40/75
-    // #1762(#8314-5)严格对齐: CS端已把vel水平分量重投影到yawCur → 速度方向
-    // 构造性≡鱼头朝向; VS直接用CS持久化yaw(25%EMA微调混合废除 — 该混合
-    // 使mesh朝向偏离CS yaw=渲染与物理朝向不一致), pitch按全3D速度精确计算
+    // #1762(#8314-5)旧"vel水平分量重投影"机制已在#1768重写时丢失(本注释曾
+    // 与实现脱节); #1802(风主#8416"出生后平移")改由CS侧yaw目标按视角混合
+    // z/y消费(俯视yawRaw=atan(-vx,vy)=头≡屏幕运动方向)承载严格对齐语义;
+    // VS直接用CS持久化yaw(25%EMA微调混合保持废除 — 该混合使mesh朝向偏离
+    // CS yaw=渲染与物理朝向不一致), pitch按全3D速度精确计算
     if(type==6u){
         float spdHf = length(pVel.xz);
         // #8314-5: pitch门控改全3D速度(6,16)px/s — 旧水平速度门控(40,75)在
@@ -1239,7 +1241,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rnr = vec3(rnr.x, rnyT_xF, rnzT_xF);
 
         // Banking roll: CS已算roll=转弯倾角; 此处仅应用(Rz在通用块已乘mz,mx)
-        // Yaw: CS持久化朝向 — CS端vel已重投影≡该朝向, 直接使用(严格对齐)
+        // Yaw: CS持久化朝向 — CS端#1802 yaw目标已按视角适配屏幕运动(严格对齐)
         float yawCurF = particleData[base+15];
         yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
         float yawHF = yawCurF;

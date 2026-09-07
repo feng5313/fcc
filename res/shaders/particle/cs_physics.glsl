@@ -2210,6 +2210,26 @@ void main(){
                         anchorVelF.xy *= 1.0 - 0.6 * mgn4;
                     }
                 }
+                // === #1802(风主#8416"排成V字"根治第二链): 锚点域心黄金收缩 ===
+                // 让行push有限(200pxS/6×spacing), 锚点Lissajous游走域(Rx=0.55×
+                // boundsExt)常大于水域时让行后仍在岸上(waterAt3<0.5) → 下游
+                // 目标黄金收缩逐鱼把成员压在岸线=全群贴岸排成岸线形状(V形湾
+                // →V字队形, 模拟实证755×2px)。修: 域心→锚点方向黄金收缩
+                // (0.75^k×8步)到水内=锚点恒贴岸内侧游走(沿岸巡游生态), 群槽位
+                // 以水内锚点为基散布。全败(域心也深陆/路径无水)保持让行位置
+                // (下游目标收缩兜底)。参考点=域心(非旧逐鱼pos版—见下方死代码
+                // 删除注记), 全员一致=编队整体绕岸不打架。
+                if(waterAt3(anchorF.xy) < 0.5){
+                    vec2 toA8 = anchorF.xy - boundsCnF.xy;
+                    for(int kA8 = 0; kA8 < 8; kA8++){
+                        float tA8 = pow(0.75, float(kA8 + 1));
+                        vec2 pA8 = boundsCnF.xy + toA8 * tA8;
+                        if(waterAt3(pA8) >= 0.5){
+                            anchorF.xy = pA8;
+                            break;
+                        }
+                    }
+                }
             }
 
             // === 分离力 (飞鸟邻域扫描同构; 只防撞不聚拢) ===
@@ -2270,9 +2290,16 @@ void main(){
                 // 尺度×2按体长标定 — 40成员纺锤容积≈(0.5L)³×N=平均间距半身长
                 // (旧size×spScale尺度≈0.27L间距=过密成团; 分离半径0.5L配套
                 // 保下限, 大域生产生效; 小测试域clamp上限自然收紧)
-                float u8 = fract(flockSeed*0.719 + time*0.021);
-                float v8 = fract(flockSeed*1.317 + time*0.017)*2.0-1.0;
-                float w8 = fract(flockSeed*0.941 + time*0.013)*2.0-1.0;
+                // #1802(风主#8416"锦鲤群排成V字"根治): 散布/微扰变量 flockSeed
+                // (发射器索引, 同群全员相同)→seed(每鱼) — 旧版u8/v8/w8+微扰相位
+                // 全员相同=槽位退化为单点: 全群seek同一点+分离力=挤团, 锚点
+                // 岸界让行把单点拖到岸边+目标黄金收缩逐鱼压回=全群贴岸排成
+                // 岸线形状(V形湾→V字队形, 数值模拟实证755×2px贴岸线)。
+                // 恢复#1762钦定"成员哈希散布3D纺锤域"语义(慢漂移保留=群内
+                // 位置自然交换)。
+                float u8 = fract(seed*0.719 + time*0.021);
+                float v8 = fract(seed*1.317 + time*0.017)*2.0-1.0;
+                float w8 = fract(seed*0.941 + time*0.013)*2.0-1.0;
                 float len8 = clamp(6.0*size*spScaleF, 90.0*pxS, boundsExtF.x * 0.45);
                 float wid8 = max(2.0*size*spScaleF, 55.0*pxS);
                 float dep8 = max(2.6*size*spScaleF, 45.0*pxS);
@@ -2280,9 +2307,10 @@ void main(){
                 vec3 slot8 = vec3(fwdF2.x, fwdF2.y, 0.0) * (-(u8-0.35)*len8)
                            + vec3(latF2.x, latF2.y, 0.0) * (v8 * wid8 * (0.45+0.75*taper8))
                            + vec3(0.0, 0.0, w8 * dep8 * (0.5+0.6*taper8));
-                slot8 += vec3(sin(time*0.8+flockSeed*6.0),
-                              cos(time*0.7+flockSeed*9.0),
-                              sin(time*0.6+flockSeed*12.0))*10.0*pxS;
+                // #1802: 微扰相位同改seed派生(旧flockSeed=全员同相同步晃)
+                slot8 += vec3(sin(time*0.8+seed*6.0),
+                              cos(time*0.7+seed*9.0),
+                              sin(time*0.6+seed*12.0))*10.0*pxS;
                 targetF = anchorF + slot8;
             }
         }
@@ -2580,26 +2608,19 @@ void main(){
             }
         }
 
-        // === #1768 巡游目标/群锚点水域钳制 — 黄金收缩 (与飞鸟唯一差异) ===
-        // 出生rejection(cs_emit)保证出生在水内; 游出界根因=目标/锚点可落在岸上;
-        // 沿→当前位置方向黄金收缩(0.6^k×8步), 全失败→=当前位置(软推/反弹兜底);
-        // 锚点单独钳制(群活动中心恒在水内 → Reynolds锚速+槽位恢复全程水内)
+        // === #1768 巡游目标水域钳制 — 黄金收缩 (与飞鸟唯一差异) ===
+        // 出生rejection(cs_emit)保证出生在水内; 游出界根因=目标可落在岸上;
+        // 沿→当前位置方向黄金收缩(0.6^k×8步), 全失败→=当前位置(软推/反弹兜底)
         // #1778R14f: 谓词统一waterAt3(R14f钳制版) — 图外目标/锚点按"贴边
         // 最近点"求值: 水贴边处=水(放行穿出, 鱼不被拽停✓旧mode3图外豁免
         // 语义保留且精确化); 贴陆处=陆(收缩拉回=图外贴陆目标不再是逃逸
         // 漏洞, 与触碰/探针单一语义源)。mode3图外豁免条件删除(被精确
         // 谓词取代); 收缩试探点同谓词。
-         if(inWaterF && isSchool && !schoolShow
-            && waterAt3(anchorF.xy) < 0.5){
-            vec3 toAncW = anchorF - pos;
-            bool ancOk = false;
-            for(int kA = 0; kA < 8; kA++){
-                float tShA = pow(0.6, float(kA + 1));
-                vec3 aTry = pos + toAncW * tShA;
-                if(waterAt3(aTry.xy) >= 0.5){ anchorF = aTry; ancOk = true; break; }
-            }
-            if(!ancOk) anchorF = pos;
-        }
+        // #1802: 旧"锚点黄金收缩"块(anchorF=pos+toA×0.6^k)删除 — #1800重构
+        // 后它在编队槽位targetF=anchorF+slot计算**之后**改anchorF, 后续
+        // seek消费targetF/anchorVelF, anchorF再无读取=死代码(逐鱼参考pos
+        // 收缩还使成员锚点各不相同=编队内聚力来源混乱)。锚点水域感知已由
+        // 上方岸界让行块+域心黄金收缩(参考域心, 全员一致)接管。
         if(inWaterF && waterAt3(targetF.xy) < 0.5){
             vec3 toTgtW = targetF - pos;
             bool clampedF = false;
@@ -2834,7 +2855,23 @@ void main(){
                 float emaCF = pitchVel, emaSF = rollVel;
                 yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
                 if(trustF > 0.001){
-                    float yawRawF = atan(-vel.x, -vel.z);
+                    // #1802(风主#8416"出生后几秒平移"根治): 头≡**屏幕**运动方向 —
+                    // 渲染是伪3D(pos.xy=屏幕, camPitch只转mesh姿态不转位置投影):
+                    // 俯视下头屏幕投影=(-sinYaw·cosP, cosYaw·cosP), 其y分量∝-vz
+                    // 而屏幕移动y分量=vy → yaw吃vz时vz≠0即侧身平移(出生z扰动大
+                    // =出生后数秒平移; 稳态锚点z波/槽位z带持续注入vz)。按视角把
+                    // yaw的z消费连续替换为y消费: 平视(|sinθ|=0)=atan(-vx,-vz)原
+                    // 语义零变化; 纯俯视(sinθ=+1)=atan(-vx,vy)头恒贴屏幕运动;
+                    // 纯仰视(sinθ=-1)=atan(-vx,-vy)(仰视头投影y'=-cosYaw·cosP)。
+                    // 行为驱动: 只改朝向目标方向, 不动速度/位置。mode3洄游的
+                    // "俯视转纵深"(vz=-dy·sinθ+vy保底0.70)依赖旧z消费语义, 豁免。
+                    float azYawF = -vel.z;
+                    if(fishModeF != 3){
+                        float kPitF = sin(camPitchAngF);
+                        azYawF = (1.0 - abs(kPitF)) * (-vel.z)
+                               + kPitF * abs(kPitF) * vel.y;
+                    }
+                    float yawRawF = atan(-vel.x, azYawF);
                     // EMA权重×trust² (近门限速度的yawRaw噪声翻转强抑制)
                     // #1790R2(风主"转身必须摆尾"): 交互期EMA时间常数/(1+8w)
                     // (130ms→14ms级) — C-start逃逸速度矢量80~120ms转完时头
@@ -4149,19 +4186,25 @@ void main(){
     // (dump实锤: 出图鱼在图外岸区贴图片边缘持续上游y=2→241, 即"游出水面
     // mask"观感成分)。判框与maskLocal19同源(含旋转mask分支)。
     // #1800(风主#8413-5"此逻辑要对所有模式起效果"): mask激活时整鱼出图销毁
-    // 从mode3/fsv9扩展到**全部鱼模式** — 配套waterAt3图外贴边放行(图边/与图边
+    // 扩展到全部鱼模式 — 配套waterAt3图外贴边放行(图边/与图边
     // 重叠的mask边不阻挡, 鱼不改速度方向穿出), 出图即销毁不滞留图外(R16曾以
-    // "图外=陆"硬边界防桌面巡游, 现由本销毁根治)。无mask时mode4/3豁免语义
-    // 不变(圆盘可伸出图外/由wrap接管)。
+    // "图外=陆"硬边界防桌面巡游, 现由本销毁根治)。
+    // #1800回归修复(风主#8413-7"小鱼群/大鱼群/鲑鱼群群游失效"): 全模式销毁
+    // 废除 — mode4固定位置圆盘(默认半径0.5=半域)锚点/编队槽位**合法活动区
+    // 本就伸出图外**(#1696豁免语义: 圆盘可大部分在图外), mode0/1/2鱼沿水贴
+    // 边穿出即被销毁=群持续流血失员 → 群游观感整体失效。恢复mode3/洄游群
+    // 专属销毁(恒向穿越生命周期)与非mode3的原有豁免/屏幕bounds回收; 图边
+    // 放行(waterAt3贴边求值)保留 — 鱼不再被图边阻挡, 但不因出图即死。
     if(type==16u || type==6u){
         int emIdOobI = int(p.extra.y);
         int emModeOobI = 0;
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
             emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
         int fsvOob6 = (type==6u) ? clamp(int(shapeParam + 0.5), 0, 9) : 0;
-        // #1800(风主#8413-1): 洄游群(fsv9)有效模式≡mode3 — 无mask豁免同源
+        // #1800(风主#8413-1): 洄游群(fsv9)有效模式≡mode3 — oob生命周期同源
+        // (mask激活=整鱼出图销毁, 无mask=豁免屏幕bounds回收由wrap接管)
         int fishModeOob6 = (fsvOob6 == 9) ? 3 : emModeOobI;
-        if(type==6u && uWaterMaskActive > 0.5){
+        if(type==6u && uWaterMaskActive > 0.5 && fishModeOob6==3){
             // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, maskLocal19
             // 同源) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时
             // 成立(R13的"世界域修复"实为center==W/2时±W/2相消的意外成立),
