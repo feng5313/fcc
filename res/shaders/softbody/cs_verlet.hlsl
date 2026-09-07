@@ -20,7 +20,7 @@ StructuredBuffer<float> bufDomeZ  : register(t3);  // per-particle domeZ (rest z
 // ---- Perlin 2D 噪声 (GPU实现, 波峰位置随机化) ----
 float2 hash22(float2 p) {
     p = float2(dot(p, float2(127.1, 311.7)),
-              dot(p, float2(269.5, 183.3)));
+               dot(p, float2(269.5, 183.3)));
     return -1.0 + 2.0 * frac(sin(p) * 43758.5453123);
 }
 float perlin2D(float2 p) {
@@ -32,6 +32,23 @@ float perlin2D(float2 p) {
     float c = dot(hash22(i + float2(0.0, 1.0)), f - float2(0.0, 1.0));
     float d = dot(hash22(i + float2(1.0, 1.0)), f - float2(1.0, 1.0));
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+// ---- #1797 F1: 风力 ripple 系数(曲线/布料两分支共用) ----
+// 原两分支完整复制(仅方向 windDir 不同): perlin噪声调制正弦波场。
+// 提为函数消除复制粘贴漂移风险(#1788 报告 P3)。
+float windRippleFactor(float2 restXY, float wavelength, float freq,
+                       float timeVal, float2 windDir) {
+    float2 noiseUV = restXY / wavelength;
+    float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
+    float n = perlin2D(noiseUV + timeOffset);
+    float windLen = length(windDir);
+    float proj = 0;
+    if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
+    float kWave = 6.2831853 / wavelength;
+    float omega = 6.2831853 * freq;
+    float sineWave = sin(kWave * proj + omega * timeVal);
+    return 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
 }
 
 [numthreads(64,1,1)]
@@ -130,43 +147,22 @@ void main(uint3 tid : SV_DispatchThreadID) {
         
         // ---- 曲线柔体粒子: 使用力度方向 (p7.xy) ----
         // 微风模式: 曲线粒子也受p7影响; 声浪模式: 同样受p7影响
+        // #1797 F1: ripple 计算提取为 windRippleFactor (数学与原内联一致)
         if (isCurveParticle) {
-            float wavelength = max(p8.x, 0.001);
-            float freq = max(p8.y, 0.0);
-            float timeVal = p8.z;
-            float2 noiseUV = restXY / wavelength;
-            float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
-            float n = perlin2D(noiseUV + timeOffset);
-            float2 windDir = float2(p7.x, p7.y);
-            float windLen = length(windDir);
-            float proj = 0;
-            if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
-            float kWave = 6.2831853 / wavelength;
-            float omega = 6.2831853 * freq;
-            float sineWave = sin(kWave * proj + omega * timeVal);
-            float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+            float ripple = windRippleFactor(restXY, max(p8.x, 0.001),
+                                            max(p8.y, 0.0), p8.z,
+                                            float2(p7.x, p7.y));
             // 曲线粒子 clothBoost = 1.0
             rawVel.x += p7.x * ripple * pos.w * p0.x;
             rawVel.y += p7.y * ripple * pos.w * p0.x;
         }
-        
+
         // ---- 全图布料粒子: 使用气动方向 (p9.xy) ----
         // 仅在声浪模式(p8.w>0.5)且布料风力激活(p9.z>0.5)时施加
         if (!isCurveParticle && p8.w > 0.5 && p9.z > 0.5) {
-            float wavelength = max(p8.x, 0.001);
-            float freq = max(p8.y, 0.0);
-            float timeVal = p8.z;
-            float2 noiseUV = restXY / wavelength;
-            float2 timeOffset = float2(timeVal * freq * 0.31, timeVal * freq * 0.17);
-            float n = perlin2D(noiseUV + timeOffset);
-            float2 windDir = float2(p9.x, p9.y);
-            float windLen = length(windDir);
-            float proj = 0;
-            if (windLen > 1e-6) proj = dot(restXY, windDir / windLen);
-            float kWave = 6.2831853 / wavelength;
-            float omega = 6.2831853 * freq;
-            float sineWave = sin(kWave * proj + omega * timeVal);
-            float ripple = 0.5 + 0.5 * sineWave * (0.6 + 0.4 * n);
+            float ripple = windRippleFactor(restXY, max(p8.x, 0.001),
+                                            max(p8.y, 0.0), p8.z,
+                                            float2(p9.x, p9.y));
             // 布料粒子 clothBoost = p7.w (airwaveClothBoost × idleMult)
             rawVel.x += p9.x * p7.w * ripple * pos.w * p0.x;
             rawVel.y += p9.y * p7.w * ripple * pos.w * p0.x;
