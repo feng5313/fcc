@@ -2976,10 +2976,17 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     }
 
     const FccPluginApi* api = getApi();
-    if (!api || api->version != FCC_PLUGIN_API_VERSION) {
-        dbgPrint("[Plugin] %s: API version mismatch (got %u, expected %d)\n",
+    // #1797 D1: 严格相等改为向后兼容语义 —
+    //  插件 version > host(其 FccHostApi 视图可能含 host 没有的尾部字段,
+    //  init 时读越界) → 拒绝; 插件旧于 host(FccHostApi 尾部追加设计, 旧
+    //  插件仅读其编译时可见的前段字段) → 接受。原实现 version 曾冻结在 5
+    //  而结构体已追加至 v29, 严格 == 检查使版本语义失效。
+    if (!api || api->version > FCC_PLUGIN_API_VERSION ||
+        api->version < FCC_PLUGIN_API_VERSION_MIN) {
+        dbgPrint("[Plugin] %s: API version incompatible (plugin %u, host %d, min %d)\n",
                  pathToUtf8(utf8ToPath(path).filename()).c_str(),
-                 api ? api->version : 0, FCC_PLUGIN_API_VERSION);
+                 api ? api->version : 0, FCC_PLUGIN_API_VERSION,
+                 FCC_PLUGIN_API_VERSION_MIN);
         FreeLibrary(dll);
         return false;
     }

@@ -1,11 +1,19 @@
 // ============================================================================
-// fcc Plugin API v4 - Standard Third-Party Plugin Interface
+// fcc Plugin API v29 - Standard Third-Party Plugin Interface
 //
 // Design principles:
 // 1. Pure DLL - no headers needed by plugin developers
 // 2. Plugin exports ONE function: fcc_plugin_get_api() returning a struct
 // 3. Host provides an FccHostApi struct to the plugin for callbacks
 // 4. ABI stable via explicit C interface + version field
+// 5. (#1797 D1) FccHostApi 仅做尾部追加(append-only), FCC_PLUGIN_API_VERSION
+//    = 当前布局版本(结构体尾部追加序号最大值, 与下方 vN 历史标记一致):
+//      - 插件编译时的头版本决定其可见的 FccHostApi 字段范围;
+//      - 旧插件(小 version)只读前段字段, 在新 host 上天然兼容;
+//      - 插件在 init 里应检查 host->version >= 需要的 vN 再调用该 vN 函数;
+//      - host 拒绝 version > FCC_PLUGIN_API_VERSION 的插件(其可能读越界)。
+//    历史教训: version 曾长期停留在 5 而结构体已追加至 v29, 版本语义失效
+//    (新头插件配旧 host 无法检测, 存在越界读隐患)。
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
@@ -112,7 +120,12 @@ extern "C" {
 // ============================================================================
 // API Version
 // ============================================================================
-#define FCC_PLUGIN_API_VERSION 5
+// #1797 D1: = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
+// host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
+// 设计天然兼容(仅读其编译时可见的前段字段)。
+#define FCC_PLUGIN_API_VERSION 29
+// host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
+#define FCC_PLUGIN_API_VERSION_MIN 4
 
 // Plugin categories
 typedef enum {

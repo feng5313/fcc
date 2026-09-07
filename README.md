@@ -247,7 +247,7 @@ fcc/
 
 ## 🔌 插件系统
 
-基于稳定 C ABI（见 `src/plugins/fcc_plugin_api.h`，当前 API v5+）。插件导出单一入口 `fcc_plugin_get_api()`，宿主注入 `FccHostApi*`；主程序**不直接链接 libmpv**，运行时按类别加载 DLL。
+基于稳定 C ABI（见 `src/plugins/fcc_plugin_api.h`，当前 API v29，FccHostApi 仅尾部追加、旧插件天然兼容）。插件导出单一入口 `fcc_plugin_get_api()`，宿主注入 `FccHostApi*`；主程序**不直接链接 libmpv**，运行时按类别加载 DLL。
 
 **插件类别**：video / image_processing(SR) / ui / input / softbody / renderer / python / file_format / audio / physics / custom。宿主提供配置读写、视图控制、纹理/FBO、UI(ImGui)、输入注入、文件系统、剪贴板、i18n、缩略图管线等回调。
 
