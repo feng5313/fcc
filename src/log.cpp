@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdarg>
+#include <cstring>
 #include <atomic>
 #include <string>
 #include <ctime>
@@ -86,17 +87,24 @@ bool logDebugEnabled() {
     return g_debugEnabled.load();
 }
 
-void dbgPrint(const char* fmt, ...) {
+// #1797 C2: va_list 版核心(供 dbgPrint/dbgPrintLevel 转发 — 可变参数函数
+// 无法直接转发 va_list 给另一个可变参数函数, 必须经 V 版本)
+static void dbgPrintLevelV(int level, const char* fmt, va_list args) {
     char buf[4096];
-    va_list args;
-    va_start(args, fmt);
-    int n = vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
+    int n = 0;
+    if (level == 2) {
+        // LOGW: 带 [WARN] 前缀便于日志检索/过滤
+        memcpy(buf, "[WARN] ", 7);
+        n = vsnprintf(buf + 7, sizeof(buf) - 7, fmt, args);
+        if (n > 0) n += 7;
+        else n = 7; // 格式化失败也保留前缀
+    } else {
+        n = vsnprintf(buf, sizeof(buf), fmt, args);
+    }
     if (n <= 0) return;
+    if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
 
 #ifdef _WIN32
-    // 仅 debug 模式输出
-    if (!g_debugEnabled.load()) return;
     // 写日志文件（用宽字符API支持Unicode路径）
     if (g_logReady && !g_logPath.empty()) {
         int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
@@ -113,7 +121,25 @@ void dbgPrint(const char* fmt, ...) {
     fwrite(buf, 1, (size_t)n, stderr);
     fflush(stderr);
 #else
-    if (g_debugEnabled.load())
-        fwrite(buf, 1, (size_t)n, stderr);
+    fwrite(buf, 1, (size_t)n, stderr);
 #endif
+}
+
+void dbgPrint(const char* fmt, ...) {
+    // #1797 C2: 开关检查提前 — 原实现在 vsnprintf(4KB栈buffer格式化)之后才
+    // 判断开关, 非 debug 模式(默认状态/Release日常)每条日志白做一次格式化。
+    if (!g_debugEnabled.load()) return;
+    va_list args;
+    va_start(args, fmt);
+    dbgPrintLevelV(1, fmt, args);
+    va_end(args);
+}
+
+void dbgPrintLevel(int level, const char* fmt, ...) {
+    // #1797 C2: 分级日志 — level 0=LOGD 1=LOGI 2=LOGW
+    if (!g_debugEnabled.load()) return;
+    va_list args;
+    va_start(args, fmt);
+    dbgPrintLevelV(level, fmt, args);
+    va_end(args);
 }

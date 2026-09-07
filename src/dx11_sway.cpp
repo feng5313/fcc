@@ -394,7 +394,7 @@ void runLineDetection() {
     }
     swayrecog::Result res;
     if (!swayrecog::recognize(fPolys, gPolys, res, rp)) {
-        dbgPrint("[摆动#1694] 识别失败 (保持旧数据)\n");
+        LOGW("[摆动#1694] 识别失败 (保持旧数据)\n");  // #1797 C2: 错误路径归级
         return;
     }
     cliPrint("[sway#1694] v13: F多边形=%d G多边形=%d segs=%d 实体=%d 曲线=%d\n",

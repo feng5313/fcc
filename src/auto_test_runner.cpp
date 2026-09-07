@@ -17,10 +17,13 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <atomic>            // #1797 C1: watchdog 完成标志
 #include <chrono>
 #include <cmath>
+#include <condition_variable> // #1797 C1
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>             // #1797 C1
 #include <thread>
 #include <vector>
 
@@ -36,6 +39,11 @@
 
 namespace autoTestRunner {
 
+// #1797 C1: watchdog 完成标志 — 测试完成路径置位, wd 线程被唤醒后静默退出
+static std::atomic<bool> s_testDone{false};
+static std::mutex s_wdMtx;
+static std::condition_variable s_wdCV;
+
 void frame(const FrameCtx &ctx) {
   // ── auto-test: 昆虫粒子渲染验证 ──
   // 等待粒子系统就绪后, 用 renderSingleParticleToPixels 渲染炫彩蝶/小精灵,
@@ -50,8 +58,15 @@ void frame(const FrameCtx &ctx) {
     // 侧 argparse 预解析后经 ctx.timeoutSec 传入)
     int wdSec = ctx.timeoutSec;
     dbgPrint("[auto-test] insect particle test, watchdog=%ds\n", wdSec);
+    // #1797 C1: 悬空 detach 修复 — 原线程 sleep 满后无条件 ExitProcess(1):
+    // 测试正常完成(略超时或收尾中)也会被强杀 → 退出码被污染为 1 + 与
+    // fccForceExitNow 收尾竞态。改为 condition_variable 唤醒: 完成点置
+    // s_testDone+notify → wd 线程静默返回; 真超时才强杀。
     std::thread([wdSec]() {
-      std::this_thread::sleep_for(std::chrono::seconds(wdSec));
+      std::unique_lock<std::mutex> lk(s_wdMtx);
+      bool done = s_wdCV.wait_for(lk, std::chrono::seconds(wdSec),
+                                  [] { return s_testDone.load(); });
+      if (done) return;
       dbgPrint("[auto-test] WATCHDOG: %ds timeout, force exit!\n", wdSec);
       ExitProcess(1);
     }).detach();
@@ -2079,6 +2094,9 @@ void frame(const FrameCtx &ctx) {
           fclose(logf);
       }
       dbgPrint("[auto-test] DONE\n");
+      // #1797 C1: 唤醒 watchdog 线程 — 测试已完成, wd 静默退出不再强杀
+      s_testDone.store(true);
+      s_wdCV.notify_all();
       fccForceExitNow(0, 200);
   }
 }
