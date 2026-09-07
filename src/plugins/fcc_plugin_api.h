@@ -123,7 +123,7 @@ extern "C" {
 // #1797 D1: = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
 // 设计天然兼容(仅读其编译时可见的前段字段)。
-#define FCC_PLUGIN_API_VERSION 29
+#define FCC_PLUGIN_API_VERSION 30
 // host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
 #define FCC_PLUGIN_API_VERSION_MIN 4
 
@@ -776,6 +776,19 @@ typedef struct FccHostApi {
     // (MusicLyrics state is not thread-safe). Actual rebuild happens within
     // the next rendered frame. Empty path is ignored.
     void (*rebuild_lyrics)(const char* musicPath);
+
+    // ---- v30: #1815 Env singleton access + generic RPC (append-only) ----
+    // Env 单例(全局状态统一注册表)的 JSON 访问:
+    //   env_get_json(name) → 值 JSON 字符串(静态缓冲, 立即拷贝; 失败 nullptr)
+    //   env_set_json(name, jsonVal) → 0=成功
+    //   env_list_json(prefix) → 字段元信息数组 JSON(可为 nullptr=无前缀过滤)
+    const char* (*env_get_json)(const char* name);
+    int  (*env_set_json)(const char* name, const char* jsonVal);
+    const char* (*env_list_json)(const char* prefix);
+    // 通用 RPC: domain("app"/"env"/"particle"/"fbx"/...) + op + JSON 参数
+    // → JSON 结果字符串(静态缓冲, 立即拷贝)
+    const char* (*fcc_rpc)(const char* domain, const char* op,
+                           const char* jsonArgs);
 
 } FccHostApi;
 

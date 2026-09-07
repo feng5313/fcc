@@ -304,5 +304,23 @@ float getDefaultMass(ParticleType type) {
     }
 }
 
+// ============================================================================
+// #1815: Env 单例访问器 (env.cpp 弱包含 — 此处拥有完整头, 判空安全)
+// ============================================================================
+bool envParticleReady() {
+    return g_particleSystem && g_particleSystem->isReady();
+}
+int envParticleActive() {
+    return g_particleSystem ? g_particleSystem->getStats().activeParticles : 0;
+}
+int envParticleCapacity() {
+    return g_particleSystem ? g_particleSystem->getMaxParticles() : 0;
+}
+int envParticleEmitterCount() {
+    return g_particleSystem ? g_particleSystem->getEmitterCount() : 0;
+}
+int envParticleAtlasCount() {
+    return g_particleTextures ? g_particleTextures->getAtlasCount() : 0;
+}
 
 } // namespace particles

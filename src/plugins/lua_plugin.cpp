@@ -2084,6 +2084,86 @@ static int l_add_file_to_list(lua_State* L) {
     return 1;
 }
 
+// ---- v30 #1815: Env 单例访问 (host->version >= 30) ----
+static bool hostHasEnvApi() {
+    return g_host && g_host->version >= 30 && g_host->env_get_json &&
+           g_host->env_set_json && g_host->env_list_json;
+}
+
+// fcc.env_get(name) → 值(自动JSON解码; 字段不存在返回nil)
+static int l_env_get(lua_State* L) {
+    if (!hostHasEnvApi()) { lua_pushnil(L); return 1; }
+    const char* name = luaL_checkstring(L, 1);
+    const char* j = g_host->env_get_json(name);
+    if (!j) { lua_pushnil(L); return 1; }
+    const char* p = j;
+    lua_push_json_value(L, p, p + strlen(j));
+    return 1;
+}
+
+// fcc.env_set(name, value) → bool
+static int l_env_set(lua_State* L) {
+    if (!hostHasEnvApi()) { lua_pushboolean(L, 0); return 1; }
+    const char* name = luaL_checkstring(L, 1);
+    std::string json;
+    json_encode_value(L, 2, json);
+    lua_pushboolean(L, g_host->env_set_json(name, json.c_str()) == 0 ? 1 : 0);
+    return 1;
+}
+
+// fcc.env_list([prefix]) → {{name=,type=,readOnly=,desc=},...} (nil=host不支持)
+static int l_env_list(lua_State* L) {
+    if (!hostHasEnvApi()) { lua_pushnil(L); return 1; }
+    const char* prefix = lua_isstring(L, 1) ? lua_tostring(L, 1) : "";
+    const char* j = g_host->env_list_json(prefix);
+    if (!j) { lua_newtable(L); return 1; }
+    const char* p = j;
+    lua_push_json_value(L, p, p + strlen(j));
+    return 1;
+}
+
+// prefix 参数打包 {"prefix": "..."} (env_dump/env_list 用)
+static std::string prefixArgJson(lua_State* L) {
+    std::string out = "{\"prefix\":";
+    if (lua_isstring(L, 1)) {
+        json_encode_string(lua_tostring(L, 1), strlen(lua_tostring(L, 1)), out);
+    } else {
+        out += "\"\"";
+    }
+    out += "}";
+    return out;
+}
+
+// fcc.env_dump([prefix]) → {name=value,...} (nil=host不支持)
+static int l_env_dump(lua_State* L) {
+    if (!hostHasEnvApi() || !g_host->fcc_rpc) { lua_pushnil(L); return 1; }
+    std::string args = prefixArgJson(L);
+    const char* r = g_host->fcc_rpc("env", "dump", args.c_str());
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    return 1;
+}
+
+// fcc.rpc(domain, op [, argsTable]) → 结果(自动JSON解码; 无rpc支持返回nil)
+static int l_rpc(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushnil(L); return 1;
+    }
+    const char* domain = luaL_checkstring(L, 1);
+    const char* op = luaL_checkstring(L, 2);
+    std::string args = "{}";
+    if (!lua_isnoneornil(L, 3)) {
+        args.clear();
+        json_encode_value(L, 3, args);
+    }
+    const char* r = g_host->fcc_rpc(domain, op, args.c_str());
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    return 1;
+}
+
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
     {"config_get",l_config_get},{"config_set",l_config_set},
@@ -2201,6 +2281,10 @@ static const luaL_Reg fcc_funcs[] = {
     {"register_menu_item",l_register_menu_item},
     // keybind
     {"register_keybind",l_register_keybind},
+    // v30 #1815: Env 单例访问 + 通用RPC
+    {"env_get",l_env_get},{"env_set",l_env_set},
+    {"env_list",l_env_list},{"env_dump",l_env_dump},
+    {"rpc",l_rpc},
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
@@ -2307,6 +2391,29 @@ static void loadAutoScripts() {
 }
 
 // ============================================================================
+// #1815: print 捕获 — GUI 进程无 stdout, print 原本丢失。
+// 覆盖全局 print: 任务执行期间(worker线程)输出捕获进当前任务缓冲,
+// 随任务结果一起返回(fcc_lua_exec/poll + --lua + debug-server 可见);
+// 非任务上下文(on_update等回调) → 仅转发日志。
+// ============================================================================
+static std::string* g_curTaskPrint = nullptr;  // 仅 worker 线程读写
+
+static int l_print_override(lua_State* L) {
+    int n = lua_gettop(L);
+    std::string out;
+    for (int i = 1; i <= n; i++) {
+        if (i > 1) out += "\t";
+        if (lua_isnil(L, i)) { out += "nil"; continue; }
+        const char* s = lua_tostring(L, i);  // number→字符串; table等→指针串
+        if (s) out += s;
+        else out += lua_typename(L, lua_type(L, i));
+    }
+    if (g_curTaskPrint) *g_curTaskPrint += out + "\n";
+    if (g_host && g_host->log) g_host->log("[Lua print] %s", out.c_str());
+    return 0;
+}
+
+// ============================================================================
 // Worker thread: owns Lua state exclusively
 // Processes: exec tasks, update callbacks, image-loaded callbacks
 // ============================================================================
@@ -2334,6 +2441,10 @@ static void workerThreadFunc() {
             bool ok = true;
             std::string errMsg;
 
+            // #1815: 本任务 print 捕获缓冲(结果= print输出+返回值)
+            std::string printBuf;
+            g_curTaskPrint = &printBuf;
+
             // Wrap in a function to capture return value
             std::string wrapped = "return (function() " + task.code + " end)()";
             int r = luaL_dostring(g_L, wrapped.c_str());
@@ -2353,6 +2464,8 @@ static void workerThreadFunc() {
                     output = lua_toboolean(g_L, -1) ? "true" : "false";
                 }
             }
+            g_curTaskPrint = nullptr;  // 捕获结束(后续回调 print 只走日志)
+            if (!printBuf.empty()) output = printBuf + output;
             lua_settop(g_L, top);
 
             // Store result
@@ -2511,6 +2624,9 @@ static bool pluginInit(const FccHostApi* host) {
     // Register fcc module as global (Lua 5.1 / LuaJIT compatible)
     luaopen_fcc(g_L);
     lua_setglobal(g_L, "fcc");
+    // #1815: print 捕获(GUI进程无stdout — 任务结果携带print输出)
+    lua_pushcfunction(g_L, l_print_override);
+    lua_setglobal(g_L, "print");
     // v30 (#7751): install pure-Lua async HTTP layer (fcc.async etc.)
     installAsyncBootstrap(g_L);
     g_luaReady = true;

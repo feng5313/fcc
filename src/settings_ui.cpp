@@ -2,6 +2,7 @@
 // fcc Settings UI Implementation
 // ============================================================================
 #include "settings_ui.h"
+#include "env.h"       // #1815: envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
 #include "color_popup.h"  // ColorPopupButton4
 #include "ui_theme.h"
 #include "file_association.h"
@@ -1271,6 +1272,16 @@ static void jsonToConfig(const json &j) {
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
+
+// ============================================================================
+// #1815: Env 单例桥 — config 全量 JSON 快照 / 部分应用
+// (包装本文件静态 configToJson/jsonToConfig; Env 的 config.* 字段经此读写,
+//  与设置面板/fcc.json 持久化路径完全同源)
+// ============================================================================
+namespace envbridge {
+json ConfigToJsonSnapshot() { return configToJson(); }
+void ApplyConfigJson(const json &j) { jsonToConfig(j); }
+} // namespace envbridge
 
 void settingsInit(const std::string &exeDir) {
   s_jsonPath = exeDir + "\\fcc.json";

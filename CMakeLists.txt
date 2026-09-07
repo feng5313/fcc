@@ -717,6 +717,10 @@ add_executable(fcc WIN32
     src/text_encoding.cpp       # #1603: 文本编码自动检测（CUE/LRC）
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
     src/plugins/plugin_host.cpp
+    # #1815: 远程调试 — Env全局状态单例 + 通用RPC分发 + HTTP debug-server
+    src/env.cpp
+    src/fcc_rpc.cpp
+    src/debug_server.cpp
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp
@@ -836,6 +840,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_collision.cpp
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp
+    src/particle/particle_registry.cpp  # #1815: 动态变体注册表+particle rpc域
 )
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 

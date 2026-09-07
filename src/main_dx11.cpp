@@ -52,6 +52,9 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "fcp_format.h"
 #include "screenshot_tool.h"
 #include "self_installer.h"  // #1637: 自安装单文件(--installer/安装GUI)
+#include "env.h"             // #1815: 全局状态统一单例(远程调试)
+#include "fcc_rpc.h"         // #1815: 通用RPC分发(app/env/particle/fbx域)
+#include "debug_server.h"    // #1815: --debug-server HTTP调试服务 + --host客户端
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -133,6 +136,9 @@ namespace fs = std::filesystem;
 // 全局查看器状态
 ViewerState g_viewer;
 
+int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号
+                     // #1815: 文件级定义(main内旧局部提升 — env.cpp app.frameNo 经extern访问)
+
 // #7649: 文件对话框初始目录 — 当前查看/编辑图片所在目录(主线程调用)
 // 编辑模式优先编辑对象路径, 否则看图当前图片; 取目录部分
 std::string fileDialogInitialDir() {
@@ -177,6 +183,13 @@ double platformGetTime() {
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
   return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
+}
+
+// #1815: Env.dx11.width/height 访问器(env.cpp 经 extern 声明调用;
+// dx11_context.h 结构体布局不进 env.h, 用此稳定桥)
+void envGetDx11Size(int* w, int* h) {
+  if (w) *w = g_dx11.width;
+  if (h) *h = g_dx11.height;
 }
 
 #ifdef _WIN32
@@ -1117,7 +1130,9 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--installer") ||  // #1637: 生成安装程序(CLI)
           !strcmp(argv[i], "--i18n-dump") ||  // #1797: 导出翻译表(CLI)
           !strcmp(argv[i], "--log") ||
-          !strcmp(argv[i], "--debug")) {
+          !strcmp(argv[i], "--debug") ||
+          !strcmp(argv[i], "--lua") ||   // #1815: lua脚本执行(打印结果)
+          !strcmp(argv[i], "--host")) {  // #1815: 远程调试客户端
         isCli = true;
       }
     }
@@ -1496,15 +1511,18 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
   // --debug / --log 是诊断场景，需要独占运行，
   // 不做单实例互杀（避免被驻留实例挡住或把命令行转发给老实例）
+  // #1815: --host(远程调试客户端)与 --lua(脚本执行)同属诊断场景 —
+  // 客户端实例尤其不能误杀正在运行 debug-server 的目标实例
   {
     bool testMode = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log")) {
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
+          !strcmp(argv[i], "--host") || !strcmp(argv[i], "--lua")) {
         testMode = true; break;
       }
     }
     if (testMode) {
-      dbgPrint("[fcc] 诊断模式(--debug/--log): 跳过单实例检查\n");
+      dbgPrint("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
     } else {
       killExistingInstance();
     }
@@ -1518,6 +1536,140 @@ int main(int argc, char **argv) {
   argv = argvPtrs.data();
   argc = realArgc;
 #endif
+
+  // ==== #1815: 远程调试参数预扫(--debug-server / --lua / --host) ====
+  // 手动解析并从 argv 移除后再走 argparse — 规避两类歧义:
+  //   1) --debug-server [port] 的可选端口值会被位置参数 "path" 误吞;
+  //   2) --lua <str> 的代码字符串任意开头, argparse 无法区分。
+  // 语法:
+  //   --debug-server [port] | --debug-server=port   默认端口 8620
+  //   --lua <lua代码字符串|脚本文件路径>
+  //   --host <addr[:port]>   与 --lua 配合=把代码发往远程 debug-server 执行
+  static int s_dbgSrvPort = 0;        // >0 = 本进程开 debug-server
+  static std::string s_luaCode;       // --lua 内容(文件已读入)
+  static bool s_luaIsFile = false;
+  static std::string s_hostAddr;      // --host 目标(空=本地执行)
+  static int s_hostPort = 8620;
+  {
+    std::vector<std::string> kept;
+    for (int i = 0; i < argc; i++) {
+      std::string a = argv[i] ? argv[i] : "";
+      if (a == "--debug-server") {
+        s_dbgSrvPort = 8620;
+        if (i + 1 < argc) {  // 可选端口(纯数字才算)
+          std::string nx = argv[i + 1] ? argv[i + 1] : "";
+          bool num = !nx.empty() && nx.size() <= 5;
+          for (char c : nx)
+            if (!isdigit((unsigned char)c)) { num = false; break; }
+          if (num) { s_dbgSrvPort = atoi(nx.c_str()); i++; }
+        }
+      } else if (a.rfind("--debug-server=", 0) == 0) {
+        s_dbgSrvPort = atoi(a.c_str() + 16);
+        if (s_dbgSrvPort <= 0) s_dbgSrvPort = 8620;
+      } else if (a == "--lua" && i + 1 < argc) {
+        s_luaCode = argv[++i] ? argv[i] : "";
+      } else if (a == "--host" && i + 1 < argc) {
+        std::string hp = argv[++i] ? argv[i] : "";
+        size_t colon = hp.rfind(':');
+        if (colon != std::string::npos && colon > 0) {
+          s_hostAddr = hp.substr(0, colon);
+          s_hostPort = atoi(hp.c_str() + colon + 1);
+          if (s_hostPort <= 0) s_hostPort = 8620;
+        } else {
+          s_hostAddr = hp;
+        }
+      } else if (i > 0) {
+        kept.push_back(a);
+      } else {
+        kept.push_back(a);  // argv[0]
+      }
+    }
+    // 重建 argv(静态存储保活 — utf8Argv 生命周期不可靠)
+    static std::vector<std::string> s_keptStrs;
+    static std::vector<char *> s_keptArgv;
+    s_keptStrs = kept;
+    s_keptArgv.clear();
+    for (auto &s : s_keptStrs) s_keptArgv.push_back(s.data());
+    s_keptArgv.push_back(nullptr);
+    argv = s_keptArgv.data();
+    argc = (int)s_keptArgv.size() - 1;
+  }
+
+  // ---- #1815: --host + --lua = 纯客户端模式(无窗口/无GL/无单实例交互) ----
+  // POST http://host:port/lua → 打印远程结果 → 退出
+  if (!s_hostAddr.empty()) {
+    if (s_luaCode.empty()) {
+      cliPrint(_("错误: --host 需要与 --lua 配合使用\n"));
+      fccForceExitNow(1);
+    }
+    // --lua 是文件路径且存在 → 读入
+    std::string code = s_luaCode;
+    {
+      fs::path p = utf8ToPath(code);
+      std::error_code ec;
+      if (fs::is_regular_file(p, ec)) {
+        std::ifstream f(p.wstring().c_str(), std::ios::binary);
+        if (f) {
+          std::string content((std::istreambuf_iterator<char>(f)),
+                              std::istreambuf_iterator<char>());
+          code = content;
+          s_luaIsFile = true;
+        } else {
+          cliPrint(_("错误: 无法读取 lua 文件: %s\n"), code.c_str());
+          fccForceExitNow(1);
+        }
+      }
+    }
+    std::string resp, err;
+    cliPrint("[fcc] 远程执行: http://%s:%d/lua (%zu 字节)\n",
+             s_hostAddr.c_str(), s_hostPort, code.size());
+    if (!debugServerHttpPost(s_hostAddr, s_hostPort, "/lua", code, 60000,
+                             resp, err)) {
+      cliPrint(_("错误: 连接 %s:%d 失败: %s\n"), s_hostAddr.c_str(),
+               s_hostPort, err.c_str());
+      fccForceExitNow(1);
+    }
+    // 解析 {"ok":bool,"output":str,"error":str?}
+    int rc = 0;
+    try {
+      auto j = nlohmann::json::parse(resp, nullptr, false);
+      if (j.is_discarded()) {
+        cliPrint("%s\n", resp.c_str());
+        rc = 1;
+      } else if (j.value("ok", false)) {
+        std::string output = j.value("output", "");
+        if (!output.empty()) cliPrint("%s", output.c_str());
+        if (output.empty() || output.back() != '\n') cliPrint("\n");
+      } else {
+        cliPrint("%s", j.value("output", "").c_str());
+        cliPrint(_("Lua错误: %s\n"), j.value("error", "?").c_str());
+        rc = 1;
+      }
+    } catch (...) {
+      cliPrint("%s\n", resp.c_str());
+      rc = 1;
+    }
+    fccForceExitNow(rc);
+  }
+
+  // ---- #1815: --lua(本地) = 文件路径读入; 否则原样作为代码 ----
+  if (!s_luaCode.empty()) {
+    fs::path p = utf8ToPath(s_luaCode);
+    std::error_code ec;
+    if (fs::is_regular_file(p, ec)) {
+      std::ifstream f(p.wstring().c_str(), std::ios::binary);
+      if (f) {
+        s_luaCode.assign((std::istreambuf_iterator<char>(f)),
+                         std::istreambuf_iterator<char>());
+        s_luaIsFile = true;
+      } else {
+        cliPrint(_("错误: 无法读取 lua 文件: %s\n"), s_luaCode.c_str());
+        fccForceExitNow(1);
+      }
+    }
+    dbgPrint("[fcc] --lua 待执行(%s, %zu 字节), 应用启动后经 lua 插件运行\n",
+             s_luaIsFile ? "文件" : "代码串", s_luaCode.size());
+  }
 
   // ---- 内建 CLI 子命令分发: convert / resize / rotate ----
   // 语法: fcc convert <in> <out> [--quality N]
@@ -1658,6 +1810,21 @@ int main(int argc, char **argv) {
   // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
   dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
   aq::setMode(g_config.fxQuality);
+
+  // ---- #1815: --debug-server [port] HTTP 远程调试服务 ----
+  // Env 单例在首次访问时注册 config.*(依赖 settingsInit 已加载 fcc.json)。
+  if (s_dbgSrvPort > 0) {
+    Env::instance().debugServerPort = s_dbgSrvPort;
+    int got = debugServerStart(s_dbgSrvPort);
+    if (got > 0) {
+      Env::instance().debugServerPort = got;
+      cliPrint("[fcc] debug-server: http://127.0.0.1:%d "
+               "(/health /env /lua /rpc)\n", got);
+    } else {
+      cliPrint(_("错误: debug-server 启动失败(端口 %d 可能被占用)\n"),
+               s_dbgSrvPort);
+    }
+  }
 
 #ifdef _WIN32
   // ---- 截屏全局热键注册（配置已加载） ----
@@ -1852,7 +2019,6 @@ int main(int argc, char **argv) {
   auto particlesReadyFlag = [&]() {
     return s_pwMode ? s_pwReady.load() : s_partFinishStage >= 4;
   };
-int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW日志消费)
   // #1632: 粒子热重载访问器 (局部 static → 文件级桥接; registerGroup 需无捕获函数指针)
   struct ParticleHotReloadAccess {
     GLFWwindow** ctx; bool* initDone; int* finishStage;
@@ -3464,6 +3630,59 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
         }
       }
       tPlugin = platformGetTime() - _tPlugStart;
+
+      // ---- #1815: --lua 本地启动脚本 pump ----
+      // 插件异步扫描完成 → luaExec 入队(每帧重试直到成功); 结果到达 →
+      // console 打印; 无 --no-exit 且未开 debug-server → 退出
+      if (!s_luaCode.empty()) {
+        static int64_t s_luaTaskId = 0;
+        static bool s_luaDone = false;
+        static double s_luaFirstTry = 0;
+        if (!s_luaDone) {
+          if (s_luaTaskId <= 0) {
+            if (s_luaFirstTry == 0) s_luaFirstTry = curTime;
+            if (plugins().pluginsScanned()) {
+              s_luaTaskId = plugins().luaExec(s_luaCode.c_str());
+              if (s_luaTaskId > 0)
+                dbgPrint("[fcc] --lua 已入队 (task=%lld)\n",
+                         (long long)s_luaTaskId);
+            }
+            // 60s 仍无法入队(无lua插件) → 报错退出
+            if (s_luaTaskId <= 0 && curTime - s_luaFirstTry > 60.0) {
+              cliPrint(_("错误: lua 插件不可用(fcc_lua_plugin.dll), "
+                         "--lua 无法执行\n"));
+              s_luaDone = true;
+              g_viewer.shouldExit = true;
+            }
+          } else {
+            char rbuf[65536];
+            int64_t rid = plugins().luaPoll(rbuf, sizeof(rbuf));
+            if (rid == s_luaTaskId) {
+              std::string result(rbuf);
+              size_t epos = result.find("[LUA_ERROR: ");
+              if (epos != std::string::npos) {
+                cliPrint("%s", result.substr(0, epos).c_str());
+                cliPrint(_("Lua错误: %s\n"),
+                         result.substr(epos + 12, result.size() - epos - 13)
+                             .c_str());
+              } else {
+                if (!result.empty()) cliPrint("%s", result.c_str());
+                if (result.empty() || result.back() != '\n') cliPrint("\n");
+              }
+              s_luaDone = true;
+              // 无 --no-exit 且未开 debug-server → 打印完即退出
+              if (!noExit && s_dbgSrvPort <= 0)
+                g_viewer.shouldExit = true;
+              else
+                dbgPrint("[fcc] --lua 完成(--no-exit/--debug-server 保持运行)\n");
+            }
+            // rid>0 且非本任务: 转入 debug-server 共享 stash(其等待者按
+            // taskid 认领 — 两个消费者(pump/HTTP线程)并发 poll 不丢结果)
+            if (rid > 0 && rid != s_luaTaskId)
+              debugServerStashLuaResult(rid, rbuf);
+          }
+        }
+      }
 
       // #1626: 声浪/声场系统更新(主体内置) — 参数同步 + 固定60Hz步进 + 声场冲击分发
       // (原位于 fcc_mpv_plugin.dll 的 std_plugin_update, 剥离后不再依赖插件)
@@ -5992,5 +6211,6 @@ int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号(pumpParticleAsync/SLOW�
   }
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
+  debugServerStop();  // #1815: 关闭调试服务socket+线程(优雅退出)
   fccForceExitNow(0, 200);
 }

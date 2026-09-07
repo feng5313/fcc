@@ -2517,6 +2517,46 @@ static void cb_rebuild_lyrics(const char* musicPath) {
      s_rebuildLyricsQueue.push_back(musicPath);}
 }
 
+// ---- v30: #1815 Env 单例 + 通用 RPC (线程安全, 静态缓冲立即拷贝语义) ----
+#include "../env.h"
+#include "../fcc_rpc.h"
+#include <nlohmann/json.hpp>
+static thread_local std::string s_envStrBuf;
+static const char* cb_env_get_json(const char* name) {
+    if (!name) return nullptr;
+    try {
+        nlohmann::json v;
+        if (!Env::instance().getJson(name, v)) return nullptr;
+        s_envStrBuf = v.dump();
+        return s_envStrBuf.c_str();
+    } catch (...) {
+        return nullptr;
+    }
+}
+static int cb_env_set_json(const char* name, const char* jsonVal) {
+    if (!name || !jsonVal) return -1;
+    try {
+        nlohmann::json v = nlohmann::json::parse(jsonVal, nullptr, false);
+        if (v.is_discarded()) return -2;
+        return Env::instance().setJson(name, v) ? 0 : -3;
+    } catch (...) {
+        return -4;
+    }
+}
+static const char* cb_env_list_json(const char* prefix) {
+    try {
+        auto arr = Env::instance().listJson(prefix ? prefix : "");
+        s_envStrBuf = arr.dump();
+        return s_envStrBuf.c_str();
+    } catch (...) {
+        return nullptr;
+    }
+}
+static const char* cb_fcc_rpc(const char* domain, const char* op,
+                              const char* jsonArgs) {
+    return fccRpcDispatch(domain, op, jsonArgs);
+}
+
 // ---- v5: Music cover label persistence ----
 #include "../curve.h"
 #include "../image_save.h"
@@ -2855,6 +2895,11 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_mouse_down = cb_ui_mouse_down;
     // v29 — lyrics rebuild request (#1634, thread-safe enqueue)
     m_hostApi->rebuild_lyrics = cb_rebuild_lyrics;
+    // v30 — #1815 Env 单例 + 通用 RPC
+    m_hostApi->env_get_json = cb_env_get_json;
+    m_hostApi->env_set_json = cb_env_set_json;
+    m_hostApi->env_list_json = cb_env_list_json;
+    m_hostApi->fcc_rpc = cb_fcc_rpc;
 }
 
 // ============================================================================

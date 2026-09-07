@@ -1,0 +1,396 @@
+// ============================================================================
+// env.cpp — #1815 全局变量统一单例 Env 实现
+//
+// 字段注册范围:
+//   config.*   — g_config 全字段(经 settings 的 JSON 序列化桥, 热改同面板路径)
+//   viewer.*   — g_viewer 实时状态(缩放/偏移/旋转/屏幕/图片尺寸/索引/来源)
+//   app.*      — 版本/构建信息/运行时长/帧号/exe目录/debug-server端口
+//   particle.* — 粒子系统状态(就绪/活粒子数/容量/发射器数/atlas槽数)
+//   dx11.*     — 渲染后端尺寸
+// ============================================================================
+#define _CRT_SECURE_NO_WARNINGS
+#include "env.h"
+
+#include <nlohmann/json.hpp>
+#include "config.h"
+#include "viewer.h"
+#include "settings_ui.h"  // settingsSave(节流持久化)
+#include "fcc_version.h"
+#include "log.h"
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+// viewer.h: extern ViewerState g_viewer;
+// config.h: extern FccConfig g_config;
+
+// main_dx11.cpp 文件级定义
+extern int g_frameNo;
+
+// 粒子系统弱链接访问器(定义在 particle_system.cpp; 判空安全)
+// (命名空间定义不允许出现在函数体内 → 声明放文件作用域)
+namespace particles {
+bool envParticleReady();
+int envParticleActive();
+int envParticleCapacity();
+int envParticleEmitterCount();
+int envParticleAtlasCount();
+} // namespace particles
+
+namespace {
+// app.uptime 基准: 首次访问 Env 时记录(≈进程启动)
+int64_t qpcFreq() {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+}
+double uptimeSeconds(int64_t startQpc) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    int64_t freq = qpcFreq();
+    if (freq <= 0) return 0.0;
+    return (double)(now.QuadPart - startQpc) / (double)freq;
+}
+} // namespace
+
+// ============================================================================
+// 便捷值型注册实现
+// ============================================================================
+void Env::registerFloat(const std::string& name, std::function<double()> g,
+                        std::function<void(double)> s,
+                        const std::string& desc) {
+    registerField(name, "float", !s,
+        [g](JsonRef& out) { out = g(); return true; },
+        s ? [s](const JsonRef& v) {
+            if (!v.is_number()) return false;
+            s(v.get<double>());
+            return true;
+        } : SetFn(nullptr),
+        desc);
+}
+
+void Env::registerInt(const std::string& name, std::function<long long()> g,
+                      std::function<void(long long)> s,
+                      const std::string& desc) {
+    registerField(name, "int", !s,
+        [g](JsonRef& out) { out = g(); return true; },
+        s ? [s](const JsonRef& v) {
+            if (!v.is_number_integer()) return false;
+            s(v.get<long long>());
+            return true;
+        } : SetFn(nullptr),
+        desc);
+}
+
+void Env::registerBool(const std::string& name, std::function<bool()> g,
+                       std::function<void(bool)> s,
+                       const std::string& desc) {
+    registerField(name, "bool", !s,
+        [g](JsonRef& out) { out = g(); return true; },
+        s ? [s](const JsonRef& v) {
+            if (!v.is_boolean()) return false;
+            s(v.get<bool>());
+            return true;
+        } : SetFn(nullptr),
+        desc);
+}
+
+void Env::registerString(const std::string& name, std::function<std::string()> g,
+                         std::function<void(const std::string&)> s,
+                         const std::string& desc) {
+    registerField(name, "string", !s,
+        [g](JsonRef& out) { out = g(); return true; },
+        s ? [s](const JsonRef& v) {
+            if (!v.is_string()) return false;
+            s(v.get<std::string>());
+            return true;
+        } : SetFn(nullptr),
+        desc);
+}
+
+void Env::registerField(const std::string& name, const std::string& type,
+                        bool readOnly, GetFn get, SetFn set,
+                        const std::string& desc) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    Field f;
+    f.type = type;
+    f.readOnly = readOnly || !set;
+    f.get = get;
+    f.set = f.readOnly ? SetFn(nullptr) : set;
+    f.desc = desc;
+    fields_[name] = std::move(f);  // 后注册覆盖(幂等)
+}
+
+// ============================================================================
+// 读写入口
+// ============================================================================
+bool Env::exists(const std::string& name) const {
+    return fields_.find(name) != fields_.end();
+}
+
+size_t Env::fieldCount() const { return fields_.size(); }
+
+bool Env::getJson(const std::string& name, JsonRef& out) {
+    Field f;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = fields_.find(name);
+        if (it == fields_.end() || !it->second.get) return false;
+        f = it->second;  // 拷贝闭包, 锁外调用(闭包可能读全局状态)
+    }
+    return f.get(out);
+}
+
+bool Env::setJson(const std::string& name, const JsonRef& v) {
+    Field f;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = fields_.find(name);
+        if (it == fields_.end()) return false;
+        if (it->second.readOnly || !it->second.set) return false;
+        f = it->second;
+    }
+    return f.set(v);
+}
+
+Env::JsonRef Env::listJson(const std::string& prefix) const {
+    JsonRef arr = JsonRef::array();
+    for (const auto& [name, f] : fields_) {
+        if (!prefix.empty() && name.compare(0, prefix.size(), prefix) != 0)
+            continue;
+        JsonRef e;
+        e["name"] = name;
+        e["type"] = f.type;
+        e["readOnly"] = f.readOnly;
+        e["desc"] = f.desc;
+        arr.push_back(std::move(e));
+    }
+    return arr;
+}
+
+Env::JsonRef Env::dumpJson(const std::string& prefix) const {
+    JsonRef obj = JsonRef::object();
+    for (const auto& [name, f] : fields_) {
+        if (!prefix.empty() && name.compare(0, prefix.size(), prefix) != 0)
+            continue;
+        if (!f.get) continue;
+        JsonRef v;
+        try {
+            if (f.get(v)) obj[name] = std::move(v);
+        } catch (...) {
+            // 单字段失败不拖垮整份快照
+        }
+    }
+    return obj;
+}
+
+// ============================================================================
+// 内置字段注册
+// ============================================================================
+void Env::initBuiltins() {
+    // ---- app.* ----
+    registerString("app.version", [] { return std::string(FCC_VERSION_STR); },
+                   nullptr, "fcc 版本号");
+    registerString("app.buildType", [] { return std::string(FCC_BUILD_TYPE); },
+                   nullptr, "构建类型");
+    registerString("app.buildDate",
+                   [] { return std::string(FCC_BUILD_DATE " " FCC_BUILD_TIME); },
+                   nullptr, "编译时间");
+    registerFloat("app.uptime",
+                  [start = startQpc_]() mutable {
+                      if (start <= 0) {
+                          LARGE_INTEGER s;
+                          QueryPerformanceCounter(&s);
+                          start = s.QuadPart;
+                      }
+                      return uptimeSeconds(start);
+                  },
+                  nullptr, "运行时长(秒, 首次访问起计)");
+    registerInt("app.frameNo", [] { return (long long)g_frameNo; }, nullptr,
+                "主循环帧号");
+    registerInt("app.debugServerPort", [this]() { return (long long)debugServerPort; },
+                nullptr, "--debug-server 监听端口(0=未开启)");
+#ifdef _WIN32
+    registerString("app.exeDir", [] {
+        wchar_t buf[MAX_PATH];
+        if (GetModuleFileNameW(nullptr, buf, MAX_PATH) == 0) return std::string();
+        std::wstring w(buf);
+        size_t pos = w.find_last_of(L"\\/");
+        if (pos != std::string::npos) w = w.substr(0, pos);
+        int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0,
+                                      nullptr, nullptr);
+        if (len <= 0) return std::string();
+        std::string out(len - 1, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out.data(), len,
+                            nullptr, nullptr);
+        return out;
+    }, nullptr, "exe 所在目录(UTF-8)");
+#endif
+
+    // ---- viewer.* (实时状态, 快照读) ----
+    registerFloat("viewer.scale", [] { return (double)g_viewer.scale; },
+                  [](double v) {
+                      if (v < 0.0001f) v = 0.0001f;
+                      g_viewer.scale = (float)v;
+                  }, "当前缩放");
+    registerFloat("viewer.offsetX", [] { return (double)g_viewer.offsetX; },
+                  [](double v) { g_viewer.offsetX = (float)v; }, "水平偏移(像素)");
+    registerFloat("viewer.offsetY", [] { return (double)g_viewer.offsetY; },
+                  [](double v) { g_viewer.offsetY = (float)v; }, "垂直偏移(像素)");
+    registerInt("viewer.rotation", [] { return (long long)g_viewer.rotation; },
+                [](long long v) { g_viewer.rotation = (int)v; }, "旋转角度(度)");
+    registerFloat("viewer.screenW", [] { return (double)g_viewer.screenW; },
+                  nullptr, "屏幕宽(像素)");
+    registerFloat("viewer.screenH", [] { return (double)g_viewer.screenH; },
+                  nullptr, "屏幕高(像素)");
+    registerInt("viewer.imageW", [] { return (long long)g_viewer.currentNaturalW; },
+                nullptr, "当前图原始宽");
+    registerInt("viewer.imageH", [] { return (long long)g_viewer.currentNaturalH; },
+                nullptr, "当前图原始高");
+    registerInt("viewer.currentIndex",
+                [] { return (long long)g_viewer.images.currentIndex(); },
+                nullptr, "当前图索引");
+    registerInt("viewer.imageCount",
+                [] { return (long long)g_viewer.images.size(); },
+                nullptr, "图片列表总数");
+    registerString("viewer.currentSource",
+                   [] { return g_viewer.currentSource; }, nullptr,
+                   "当前图来源路径");
+    registerBool("viewer.residentMode", [] { return g_viewer.residentMode; },
+                 [](bool v) { g_viewer.residentMode = v; }, "驻留模式(false=速退)");
+
+    // ---- dx11.* ----
+    {
+        // dx11_context.h: extern DX11Ctx g_dx11; (仅取宽高, 避免头依赖:
+        // 结构体布局耦合 — 通过弱访问器; main_dx11 提供 envGetDx11Size)
+        extern void envGetDx11Size(int* w, int* h);
+        registerInt("dx11.width", [] {
+            int w = 0, h = 0;
+            envGetDx11Size(&w, &h);
+            return (long long)w;
+        }, nullptr, "DX11 后端宽");
+        registerInt("dx11.height", [] {
+            int w = 0, h = 0;
+            envGetDx11Size(&w, &h);
+            return (long long)h;
+        }, nullptr, "DX11 后端高");
+    }
+
+    // ---- particle.* (粒子系统可能尚未初始化 → 访问器自带判空) ----
+    // 声明见文件顶部 namespace particles(函数内不允许命名空间定义)
+    {
+        registerBool("particle.ready", [] { return particles::envParticleReady(); },
+                     nullptr, "粒子系统就绪");
+        registerInt("particle.activeParticles",
+                    [] { return (long long)particles::envParticleActive(); },
+                    nullptr, "活跃粒子数");
+        registerInt("particle.maxParticles",
+                    [] { return (long long)particles::envParticleCapacity(); },
+                    nullptr, "粒子池容量");
+        registerInt("particle.emitterCount",
+                    [] { return (long long)particles::envParticleEmitterCount(); },
+                    nullptr, "发射器数量");
+        registerInt("particle.atlasCount",
+                    [] { return (long long)particles::envParticleAtlasCount(); },
+                    nullptr, "纹理图集槽数");
+    }
+
+    // ---- config.* (全字段动态注册: 以当前快照键位为准, 嵌套键扁平化) ----
+    // fcc.json 是嵌套结构(display.preload_count / eq.balance / ...),
+    // Env 扁平化为点分路径 config.<分类>.<键>;
+    // get: 从 configToJson() 快照取值(实时重建快照保证最新);
+    // set: 单键嵌套 patch → jsonToConfig 应用(与设置面板同一路径), 置脏持久化。
+    {
+        std::string curPath;  // 相对 config. 的点分路径
+        std::function<void(const nlohmann::json&)> walk =
+            [&](const nlohmann::json& node) {
+                if (node.is_object()) {
+                    for (auto it = node.begin(); it != node.end(); ++it) {
+                        std::string save = curPath;
+                        if (!curPath.empty()) curPath += '.';
+                        curPath += it.key();
+                        walk(it.value());
+                        curPath = save;
+                    }
+                    return;
+                }
+                // 叶子(含数组) → 注册 config.<path>
+                const std::string path = curPath;
+                if (path.empty()) return;
+                const std::string fname = "config." + path;
+                // ⚠ splitPath 必须**值捕获** path — 注册进字段的闭包生命期
+                // 远长于本循环作用域, 引用捕获=悬空引用(get永远nil/set乱写)
+                auto splitPath = [path]() {
+                    // "display.preload_count" → ["display","preload_count"]
+                    std::vector<std::string> parts;
+                    size_t start = 0;
+                    for (size_t i = 0; i <= path.size(); i++) {
+                        if (i == path.size() || path[i] == '.') {
+                            parts.push_back(path.substr(start, i - start));
+                            start = i + 1;
+                        }
+                    }
+                    return parts;
+                };
+                registerField(
+                    fname,
+                    node.is_boolean() ? "bool"
+                    : node.is_number_float() ? "float"
+                    : node.is_number_integer() ? "int"
+                    : node.is_array() ? "array"
+                    : "string",
+                    false,
+                    [path, splitPath](JsonRef& out) {
+                        nlohmann::json s = envbridge::ConfigToJsonSnapshot();
+                        nlohmann::json* cur = &s;
+                        for (const auto& p : splitPath()) {
+                            if (!cur->is_object() || !cur->contains(p)) return false;
+                            cur = &(*cur)[p];
+                        }
+                        out = *cur;
+                        return true;
+                    },
+                    [path, splitPath](const JsonRef& v) {
+                        nlohmann::json patch = nlohmann::json::object();
+                        nlohmann::json* leaf = &patch;
+                        auto parts = splitPath();
+                        for (size_t i = 0; i + 1 < parts.size(); i++) {
+                            leaf = &((*leaf)[parts[i]]);  // operator[] 自动建对象
+                        }
+                        (*leaf)[parts.back()] = v;
+                        envbridge::ApplyConfigJson(patch);
+                        // 持久化(节流): 与设置面板修改一致
+                        settingsSave();
+                        return true;
+                    },
+                    "fcc.json 配置项(嵌套键扁平化)");
+            };
+        try {
+            nlohmann::json snap = envbridge::ConfigToJsonSnapshot();
+            if (snap.is_object()) walk(snap);
+        } catch (...) {
+            dbgPrint("[env] config.* 注册失败(快照异常)\n");
+        }
+    }
+}
+
+// ============================================================================
+// 单例
+// ============================================================================
+Env& Env::instance() {
+    static Env s_env;
+    if (!s_env.inited_) {
+        LARGE_INTEGER s;
+        QueryPerformanceCounter(&s);
+        s_env.startQpc_ = s.QuadPart;
+        s_env.initBuiltins();
+        s_env.inited_ = true;
+        dbgPrint("[env] Env 单例初始化: %zu 字段\n", s_env.fields_.size());
+    }
+    return s_env;
+}
