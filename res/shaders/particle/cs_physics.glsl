@@ -160,35 +160,36 @@ uniform float uFishPerspT;
 #include "common/water_mask.glsl"
 
 
-// #1778R6(风主#8346-1): 水面线框矩形内判定 — 采样点是否在图片显示区
-// (waterMaskAt的uv域[0,1]²)。图内→mask生效(鱼限水内); 图外→"水面延续"
-// (视为水, mode3穿图沿风向流畅穿出图片边缘, 无隐形墙)。
-// 无mask(uWaterMaskActive<0.5)恒false=无"图内"概念(全域放行)。
-bool maskRectIn(vec2 posPx){
-    if(uWaterMaskActive < 0.5) return false;
-    vec2 rH19;
-    vec2 l19 = maskLocal19(posPx, rH19);
-    return abs(l19.x) <= rH19.x && abs(l19.y) <= rH19.y;
-}
+// #1778R6曾在此定义maskRectIn(图内判定) — #1800后waterAt3图外改贴边最近点
+// 求值(不再需要独立图内判定), 无调用者已删; 图内/图外语义见waterAt3。
 
-// #1778R6: mask感知采样 — 图内=mask真值(边缘带赦blur软边), 图外=陆(R16)。
-// 供mode3触碰/探针/约束门控使用。
+// #1778R6: mask感知采样 — 图内=mask真值(边缘带赦blur软边)。
 // #1778R6b(风主"图片底部等边界还是减速阻挡"): 边缘带(距矩形边<14px)也
 // 视为水 — mask栅格blur软边(256res×blur1≈4-8px渐变)在图片最后几像素
 // 值<0.5, 软推把它当岸推回=边缘隐形墙; 边缘带放行=鱼流畅穿出图。
 // #1778R14c: 边缘带只豁免blur软边(raw>0.25), 不豁免深地(raw≈0)。
-// #1778R16(风主"还是会向上游出mask/没有出界保护"根治): 图矩形=**硬边界**
-// — 图外=陆(0.0): 矩形内水面mask是鱼的唯一活动域, 图边即岸(4向探针探到
-// 图外=岸→离岸向恒指回图内→鱼贴边滑行绝不穿出); R13 oob整鱼出图销毁
-// 保留为最后兜底(正常流不再触发=双保险出界保护)。旧"图外=水面延续"(R6)
-// /"钳制采样"(R14f)让水贴边处(左/底/右下, 多边形延伸出图)的鱼游出图边
-// 在桌面背景上巡游="完全游出水面很远"观感残留。
+// #1778R16曾改"图外=恒陆(图矩形硬边界)"根治"鱼在桌面背景巡游" — 但图边
+// 重现隐形墙(#1800风主#8413-5"图边/与图边重叠的mask边不得阻挡鱼的游动")。
+// #1800(风主#8413-5): 图外恢复R14f贴边最近点求值 — local钳到矩形内, 逆变换
+// 回鱼域采样(maskLocal19逆: pos=center+(c·lx−s·ly, −(s·lx+c·ly))同源y翻转):
+//   水贴边处=水面延续(=水, 放行穿出图边, 不改速度方向; "桌面巡游"由oob整鱼
+//   出图销毁根治——已扩展到全部鱼模式, 鱼整体出图即刻销毁不滞留);
+//   陆贴边处=陆(延伸常量场: 不穿越陆地, 梯度≈0不再产生图边推回)。
+// 全部水域消费点(黄金收缩/mode3触岸状态机/软推/锚点让行)单源生效。
 float waterAt3(vec2 posPx){
-    if(!maskRectIn(posPx)) return 0.0;
     vec2 rH19;
     vec2 l19 = maskLocal19(posPx, rH19);
-    float dE = min(rH19.x - abs(l19.x), rH19.y - abs(l19.y));
-    float raw3 = waterMaskAt(posPx);
+    vec2 sPx = posPx;
+    if(abs(l19.x) > rH19.x || abs(l19.y) > rH19.y){
+        // 图外: 贴边最近点(角域clamp=角点)
+        vec2 lc19 = clamp(l19, -rH19, rH19);
+        sPx = vec2(uFishMaskRect.x + uWaterMaskCosSin.x*lc19.x
+                                    - uWaterMaskCosSin.y*lc19.y,
+                   uFishMaskRect.y - uWaterMaskCosSin.y*lc19.x
+                                    - uWaterMaskCosSin.x*lc19.y);
+    }
+    float dE = min(rH19.x - abs(l19.x), rH19.y - abs(l19.y));  // 图外为负<14恒赦
+    float raw3 = waterMaskAt(sPx);
     if(dE < 14.0 && raw3 > 0.25) return 1.0;  // 只赦blur软边, 不赦深地
     return raw3;
 }
@@ -2719,6 +2720,8 @@ void main(){
                 // 圆钳∩mask — 钳点(圆周)落在岸上→沿半径黄金收缩找圆内水点;
                 // 全败→放弃本帧硬钳(mask软推优先接管拉回水内) — 旧钳把鱼
                 // 钳到岸上与软推来回打架=出mask+边界卡死根因。
+                // #1800(风主#8413-5): waterMaskAt→waterAt3 — 圆周钳点在图外
+                // 水贴边处=水面延续(非岸), 不收缩=鱼可占圆盘伸出图边的水延伸段
                 if(fishModeF==4){
                     int emIdC4 = int(p.extra.y);
                     if(emIdC4 >= 0 && emIdC4 < uEmitterWindCount){
@@ -2730,12 +2733,12 @@ void main(){
                             if(d4 > rad4){
                                 vec2 pCl4 = boundsCnF.xy + rel4 * (rad4 / d4);
                                 bool clOk4 = true;
-                                if(inWaterF && waterMaskAt(pCl4) < 0.5){
+                                if(inWaterF && waterAt3(pCl4) < 0.5){
                                     clOk4 = false;
                                     for(int kC4 = 0; kC4 < 6; kC4++){
                                         float tS4 = pow(0.75, float(kC4 + 1));
                                         vec2 pT4 = boundsCnF.xy + rel4 * (rad4 / d4) * tS4;
-                                        if(waterMaskAt(pT4) >= 0.5){
+                                        if(waterAt3(pT4) >= 0.5){
                                             pCl4 = pT4;
                                             clOk4 = true;
                                             break;
@@ -2770,12 +2773,16 @@ void main(){
 
             // #1778R9: 软推块mode3豁免 — 水域约束由上游统一状态机全权
             // (触碰/滑行/自由三态); 本块仅服务非mode3水面鱼(1/2/4模式)。
+            // #1800(风主#8413-5): 判定/梯度/探针 waterMaskAt→waterAt3 — 严格版
+            // 图外恒0, 鱼穿出图边(水贴边=水面延续)瞬间被推回=图边隐形墙;
+            // waterAt3图外=贴边最近点(水贴边=水) → 图外水延伸处零梯度零推力,
+            // 鱼不改速度方向顺畅穿出, 整体出图由oob块销毁
             float landChkH = (fishModeF==3 && !schoolShow)
-                           ? 1.0 : waterMaskAt(pos.xy);
+                           ? 1.0 : waterAt3(pos.xy);
             if(inWaterF && landChkH < 0.5){
                 vec2 eH = vec2(2.0, 0.0);
-                float gxH = waterMaskAt(pos.xy + eH) - waterMaskAt(pos.xy - eH);
-                float gyH = waterMaskAt(pos.xy + eH.yx) - waterMaskAt(pos.xy - eH.yx);
+                float gxH = waterAt3(pos.xy + eH) - waterAt3(pos.xy - eH);
+                float gyH = waterAt3(pos.xy + eH.yx) - waterAt3(pos.xy - eH.yx);
                 vec2 nInH = vec2(gxH, gyH);
                 if(dot(nInH, nInH) < 1e-10){
                     // 梯度退化: 8方向探测最近水内方向; #1778: 全无水(420px内
@@ -2785,7 +2792,7 @@ void main(){
                     for(int kH = 0; kH < 8; kH++){
                         float aH = float(kH) * 0.7853982;
                         vec2 dH = vec2(cos(aH), sin(aH));
-                        float vH = waterMaskAt(pos.xy + dH * 420.0);
+                        float vH = waterAt3(pos.xy + dH * 420.0);
                         if(vH > bVH){ bVH = vH; bDH = dH; }
                     }
                     if(bVH <= 0.0) nInH = vec2(0.0);
@@ -4140,23 +4147,25 @@ void main(){
     // 中心出图片矩形且超出鱼渲染半长=整鱼离开图片 → 立即回收; 贴边/触边鱼
     // 不受影响。出图销毁线恒在wrap传送线内侧 → R7恒向wrap成死代码自然失效
     // (dump实锤: 出图鱼在图外岸区贴图片边缘持续上游y=2→241, 即"游出水面
-    // mask"观感成分)。mode4固定位置/无mask保持豁免。判框与maskRectIn同源
-    // (含旋转mask分支)。
+    // mask"观感成分)。判框与maskLocal19同源(含旋转mask分支)。
+    // #1800(风主#8413-5"此逻辑要对所有模式起效果"): mask激活时整鱼出图销毁
+    // 从mode3/fsv9扩展到**全部鱼模式** — 配套waterAt3图外贴边放行(图边/与图边
+    // 重叠的mask边不阻挡, 鱼不改速度方向穿出), 出图即销毁不滞留图外(R16曾以
+    // "图外=陆"硬边界防桌面巡游, 现由本销毁根治)。无mask时mode4/3豁免语义
+    // 不变(圆盘可伸出图外/由wrap接管)。
     if(type==16u || type==6u){
         int emIdOobI = int(p.extra.y);
         int emModeOobI = 0;
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
             emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
         int fsvOob6 = (type==6u) ? clamp(int(shapeParam + 0.5), 0, 9) : 0;
-        // #1800(风主#8413-1): 洄游群(fsv9)有效模式≡mode3 — oob生命周期同源
-        // (mask激活=整鱼出图销毁, 无mask=豁免屏幕bounds回收由wrap接管)
+        // #1800(风主#8413-1): 洄游群(fsv9)有效模式≡mode3 — 无mask豁免同源
         int fishModeOob6 = (fsvOob6 == 9) ? 3 : emModeOobI;
-        if(type==6u && uWaterMaskActive > 0.5 && fishModeOob6==3){
-            // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, 与maskRectIn
-            // 同源maskLocal19) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时
+        if(type==6u && uWaterMaskActive > 0.5){
+            // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, maskLocal19
+            // 同源) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时
             // 成立(R13的"世界域修复"实为center==W/2时±W/2相消的意外成立),
             // 缩放即错位(图心偏移+RT封顶/量化)。
-            // #1784: fsv9洄游群与mode3同走mask矩形判框(洄游穿越mask水域)
             vec2 rH19;
             vec2 l19 = maskLocal19(pos.xy, rH19);
             float spS6[10] = float[10](1.00,2.60,2.20,2.20,2.40,1.00,
