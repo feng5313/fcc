@@ -721,6 +721,8 @@ add_executable(fcc WIN32
     src/env.cpp
     src/fcc_rpc.cpp
     src/debug_server.cpp
+    src/main_dispatch.cpp       # #1815: 主线程任务分发(fbx等rpc域的主线程路由)
+    src/fbx_rpc.cpp            # #1815: fbx rpc域(Lua加载/控制FBX+网格快照喂粒子)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp
@@ -1023,6 +1025,8 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
+        # #1815: 纸片粒子类别重构(10变体, 面板联动+程序化贴图+每变体Shader参数)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua" "${INSTALLER_STAGING_DIR}/lua/particle-papers.lua"
         ${INSTALLER_SHADER_COMMANDS}
         ${INSTALLER_I18N_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"

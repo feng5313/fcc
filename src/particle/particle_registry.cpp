@@ -2,17 +2,24 @@
 // particle_registry.cpp — #1815 粒子动态变体注册表实现
 //
 // 第一部分: 元信息注册 + i18n + 参数存储 + rpcParticle(info/register_variant/
-//           set_params/info 查询);
-// 第二部分扩展: 像素上传/变体mesh/发射器操作(见下方 rpc 分发表 — GPU 应用经
-//           main_dx11 的 owner 线程路由)。
+//           set_params/get_params 查询);
+// 第二部分扩展: 像素上传(set_pixels)/变体mesh(set_mesh)/发射器操作
+//           (emitters.add/remove/list)/槽位管理(ensure_slots/slot_info)/
+//           kill_type — GPU 应用经 particleRunOnOwner 路由 owner 线程。
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #include "particle_registry.h"
 
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <future>
+#include <vector>
 #include "i18n.h"
 #include "log.h"
+#include "particle_textures.h"
+#include "particle_mesh.h"
+#include "particle_system.h"
+#include "particle_ui.h"       // particleRunOnOwner (#1778-R6 owner线程路由)
 
 namespace particles {
 
@@ -38,6 +45,9 @@ static int typeTexBase(int type) {
         default: return -1;  // 无变体贴图域(Ripple 等)
     }
 }
+
+// 公共版本(particle_system / main 等外部消费; uTexBase uniform 单源)
+int particleTypeTexBase(int type) { return typeTexBase(type); }
 
 int ParticleRegistry::defineVariant(
     int type, int slot, const std::string& id, const std::string& cn,
@@ -80,20 +90,25 @@ int ParticleRegistry::defineVariant(
 
 int ParticleRegistry::getVariantNames(int type,
                                       std::vector<std::string>& names) const {
+    // #1815: 非压缩语义 — names[variantIdx] 与变体位严格对齐:
+    //   names[v]=""(空串)=该变体未注册(UI回退内置名表); 返回值=最高注册位+1
+    // (旧压缩数组把注册项前移, 消费方按下标对位时错位 → 面板/rpc变体名乱序根因)
     names.clear();
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = variants_.find(type);
     if (it == variants_.end()) return 0;
+    names.assign(it->second.size(), "");
     int count = 0;
     for (int v = 0; v < (int)it->second.size(); v++) {
         const auto& m = it->second[v];
         if (m.slot >= 0) {
-            names.push_back(m.cn);
+            names[v] = m.cn;
             count = v + 1;
         }
     }
     return count;
 }
+
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
                                  VariantParams& out) const {
@@ -135,6 +150,22 @@ bool ParticleRegistry::hasCustomVariants(int type) const {
     for (const auto& m : it->second)
         if (m.slot >= 0) return true;
     return false;
+}
+
+// 变体域总数: 内置默认数 vs 注册变体数取大(cs_emit numVariants 扩域用)
+int ParticleRegistry::variantDomainCount(int type) const {
+    int builtin = 1;
+    switch (type) {
+        case 0: builtin = 10; break;  // Leaf
+        case 1: builtin = 12; break;  // Petal
+        case 7: builtin = 1;  break;  // Rain
+        default:
+            builtin = (typeTexBase(type) >= 0) ? 10 : 1;
+            break;
+    }
+    std::vector<std::string> names;
+    int n = getVariantNames(type, names);
+    return n > builtin ? n : builtin;
 }
 
 // 内置纸片10变体默认参数 = 旧硬编码观感(vs_particle_mesh pmode/paspect/pscale
@@ -180,27 +211,183 @@ ParticleRegistry& ParticleRegistry::instance() {
 } // namespace particles
 
 // ============================================================================
-// rpc 域: particle — 第一部分实现注册/查询; 第二部分扩展 GPU 应用类操作
+// rpc 域: particle — 元信息注册/查询 + GPU 应用类操作(set_pixels/set_mesh/
+// emitters/ensure_slots/kill_type)
 // ============================================================================
 namespace fccrpc {
 using nlohmann::json;
+using particles::particleRunOnOwner;      // #1778-R6 owner线程路由
+using particles::onParticleOwnerThread;
+using particles::particleRouteActive;
+
+// ---- #1815: base64 解码(set_pixels 像素传输; JSON 路径对二进制不安全) ----
+static bool b64Decode(const std::string& in, std::vector<uint8_t>& out) {
+    static int8_t rev[256];
+    static bool init = false;
+    if (!init) {
+        memset(rev, -1, sizeof(rev));
+        const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; i++) rev[(uint8_t)tbl[i]] = (int8_t)i;
+        init = true;
+    }
+    out.clear();
+    out.reserve(in.size() / 4 * 3 + 3);
+    int val = 0, bits = 0;
+    for (char c : in) {
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        int8_t d = rev[(uint8_t)c];
+        if (d < 0) return false;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back((uint8_t)(val >> bits));
+        }
+    }
+    return true;
+}
+
+// ---- #1815: rpc线程同步执行owner线程任务(emitter增删需拿id/读列表) ----
+// owner直跑(路由未激活/已在owner线程)零开销; 否则HTTP线程阻塞等owner消费
+// (主循环每帧消费job队列, 等待≈≤1帧; fcc.rpc禁止在owner线程阻塞调用自身)
+template <typename T>
+static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
+    if (onParticleOwnerThread() || !particleRouteActive())
+        return f();
+    std::promise<T> pr;
+    auto fut = pr.get_future();
+    particleRunOnOwner([&pr, &f] { pr.set_value(f()); });
+    return fut.get();
+}
+static void rpcOnOwnerAsync(std::function<void()> f) {
+    particleRunOnOwner(std::move(f));
+}
+
+// ---- #1815: rpc构造EmitterConfig(类型物理/特效默认 + json字段覆盖) ----
+static particles::EmitterConfig rpcMakeEmitter(const json& args) {
+    using namespace particles;
+    int type = args.value("type", 0);
+    EmitterConfig cfg;
+    cfg.type = (type >= 0 && type < (int)ParticleType::Count)
+                   ? (ParticleType)type : ParticleType::Leaf;
+    TypeParams tp = getDefaultParams(cfg.type);
+    getDefaultVfx(cfg.type, cfg.vfxA, cfg.vfxB, cfg.vfxC);
+    cfg.vfxD = getDefaultVfxD(cfg.type);
+    cfg.vfxE = getDefaultVfxE(cfg.type);
+    cfg.vfxF = getDefaultVfxF(cfg.type);
+    cfg.breezeScale = getDefaultBreeze(cfg.type);
+    cfg.airwaveScale = getDefaultAirwave(cfg.type);
+    cfg.pixelCollision = getDefaultPixelCollision(cfg.type);
+    cfg.massOverride = getDefaultMass(cfg.type);
+    cfg.sizeOverride = tp.sizeBase;
+    cfg.lifeOverride = tp.lifeBase;
+    cfg.speedOverride = tp.speedBase;
+    cfg.gravityOverride = tp.gravity;
+    cfg.windFactorOverride = tp.windFactor;
+    cfg.textureIndex = -1;          // 默认随机变体(cs_emit 域=variantDomainCount)
+    // 默认发射区: 全图(Box, 世界坐标原点=屏幕中心)
+    cfg.shape = EmitterShape::Box;
+    cfg.posX = 0; cfg.posY = 0; cfg.posZ = 0;
+    cfg.sizeX = 900; cfg.sizeY = 560; cfg.sizeZ = 60;
+    cfg.dirY = -1;
+    cfg.emitRate = 30.0f;
+    cfg.maxParticles = 800;
+    // json 覆盖(常见字段; 未提供保持默认)
+    auto rdF = [&](const char* k, float& v) {
+        if (args.contains(k)) v = args[k].get<float>();
+    };
+    auto rdI = [&](const char* k, int& v) {
+        if (args.contains(k)) v = args[k].get<int>();
+    };
+    int shapeTmp = -1;
+    rdI("shape_i", shapeTmp);
+    if (shapeTmp >= 0 && shapeTmp <= 6) cfg.shape = (EmitterShape)shapeTmp;
+    rdF("posX", cfg.posX); rdF("posY", cfg.posY); rdF("posZ", cfg.posZ);
+    rdF("sizeX", cfg.sizeX); rdF("sizeY", cfg.sizeY); rdF("sizeZ", cfg.sizeZ);
+    rdF("emitRate", cfg.emitRate);
+    rdI("maxParticles", cfg.maxParticles);
+    rdF("dirX", cfg.dirX); rdF("dirY", cfg.dirY); rdF("dirZ", cfg.dirZ);
+    rdF("coneAngle", cfg.coneAngle);
+    rdI("textureIndex", cfg.textureIndex);   // 相对变体索引0-15(锁定); -1=随机
+                                               // (uploadEmitterData: 绝对槽=tp.textureIndex+此值)
+    rdF("gravityOverride", cfg.gravityOverride);
+    rdF("windFactorOverride", cfg.windFactorOverride);
+    rdF("sizeOverride", cfg.sizeOverride);
+    rdF("lifeOverride", cfg.lifeOverride);
+    rdF("speedOverride", cfg.speedOverride);
+    rdF("massOverride", cfg.massOverride);
+    rdF("colorHue", cfg.colorHue);
+    rdF("colorSaturation", cfg.colorSaturation);
+    rdF("colorLightness", cfg.colorLightness);
+    rdF("colorAlpha", cfg.colorAlpha);
+    rdF("vfxA", cfg.vfxA); rdF("vfxB", cfg.vfxB); rdF("vfxC", cfg.vfxC);
+    rdF("vfxD", cfg.vfxD); rdF("vfxE", cfg.vfxE); rdF("vfxF", cfg.vfxF);
+    rdF("breezeScale", cfg.breezeScale);
+    rdF("airwaveScale", cfg.airwaveScale);
+    rdF("viewAngle", cfg.viewAngle);
+    rdI("emitPositionMode", cfg.emitPositionMode);
+    return cfg;
+}
 
 bool rpcParticle(const char* op, const json& args, json& out) {
-    auto& reg = particles::ParticleRegistry::instance();
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
     if (!strcmp(op, "info")) {
         json types = json::array();
         for (int t = 0; t <= 16; t++) {
             std::vector<std::string> names;
             int n = reg.getVariantNames(t, names);
-            if (n <= 0) continue;
+            if (n <= 0 && particleTypeTexBase(t) < 0) continue;
             json entry;
             entry["type"] = t;
             json arr = json::array();
-            for (int i = 0; i < n; i++) arr.push_back(names[i]);
+            int domain = reg.variantDomainCount(t);
+            for (int i = 0; i < domain; i++) {
+                json v;
+                std::string nm = (i < n) ? names[i] : "";
+                if (nm.empty()) {
+                    v["cn"] = nullptr;
+                } else {
+                    v["cn"] = nm;
+                }
+                v["slot"] = particleTypeTexBase(t) + i;
+                if (g_particleTextures) {
+                    int slot = particleTypeTexBase(t) + i;
+                    if (slot >= 0) {
+                        int w = 0, h = 0;
+                        g_particleTextures->getSlotDim(slot, w, h);
+                        v["w"] = w; v["h"] = h;
+                        v["generated"] = g_particleTextures->slotGenerated(slot);
+                        v["uploaded"] = g_particleTextures->slotUploaded(slot);
+                    }
+                }
+                arr.push_back(std::move(v));
+            }
             entry["variants"] = std::move(arr);
             types.push_back(std::move(entry));
         }
         out["types"] = std::move(types);
+        // 发射器列表 + 全局统计(emitters_ 非线程安全 → owner线程同步读)
+        if (g_particleSystem) {
+            json ems = rpcOnOwnerSync<json>([] {
+                json arr = json::array();
+                for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+                    const EmitterConfig& e = g_particleSystem->getEmitter(i);
+                    if (e.type == ParticleType::Count) continue;
+                    json j;
+                    j["id"] = i;
+                    j["type"] = (int)e.type;
+                    j["rate"] = e.emitRate;
+                    j["max"] = e.maxParticles;
+                    j["tex"] = e.textureIndex;
+                    arr.push_back(std::move(j));
+                }
+                return arr;
+            }, json::array());
+            out["emitters"] = std::move(ems);
+            out["active_particles"] = g_particleSystem->getStats().activeParticles;
+        }
+        out["ready"] = g_particleSystem != nullptr;
         return true;
     }
     if (!strcmp(op, "register_variant")) {
@@ -252,6 +439,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         readVec("fallA", p.fallA);
         readVec("fallB", p.fallB);
         reg.setParams(type, variant, p);
+        // #1815: 参数写registry(权威源)后立即推GPU副本(线程安全; GL线程脏上传)
+        if (g_particleSystem)
+            g_particleSystem->setVariantParams(type, variant,
+                                               p.shape, p.fallA, p.fallB);
         out["ok"] = true;
         return true;
     }
@@ -275,15 +466,277 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["custom"] = p.custom;
         return true;
     }
+    // === #1815: 程序化贴图 — Lua生成RGBA像素直接写入atlas槽位(异步上传GPU) ===
+    if (!strcmp(op, "set_pixels")) {
+        // args: {type, variant, w, h, pixels_b64} — w/h必须与槽位布局一致
+        // (动态槽=128x128; 内置槽查slot_info; 尺寸不符拒绝)
+        int type = args.value("type", -1);
+        int variant = args.value("variant", -1);
+        int base = particleTypeTexBase(type);
+        if (base < 0 || variant < 0 || variant >= 16) {
+            out["error"] = "set_pixels: invalid type/variant";
+            return true;
+        }
+        if (!g_particleTextures) {
+            out["error"] = "set_pixels: texture manager not ready";
+            return true;
+        }
+        int w = args.value("w", 0), h = args.value("h", 0);
+        std::string b64 = args.value("pixels_b64", "");
+        std::vector<uint8_t> px;
+        if (w <= 0 || h <= 0 || b64.empty() || !b64Decode(b64, px) ||
+            (int)px.size() < w * h * 4) {
+            out["error"] = "set_pixels: invalid pixels_b64/w/h";
+            return true;
+        }
+        int slot = base + variant;
+        int sw = 0, sh = 0;
+        g_particleTextures->getSlotDim(slot, sw, sh);
+        if (w != sw || h != sh) {
+            out["error"] = "set_pixels: size mismatch (slot is " +
+                           std::to_string(sw) + "x" + std::to_string(sh) +
+                           ", given " + std::to_string(w) + "x" +
+                           std::to_string(h) + ")";
+            return true;
+        }
+        bool ok = g_particleTextures->setSlotPixelsAsync(slot, px.data(), w, h);
+        out["ok"] = ok;
+        if (!ok) out["error"] = "set_pixels: setSlotPixelsAsync failed";
+        return true;
+    }
+    if (!strcmp(op, "slot_info")) {
+        int type = args.value("type", -1);
+        int variant = args.value("variant", 0);
+        int base = particleTypeTexBase(type);
+        if (base < 0 || variant < 0 || variant >= 16) {
+            out["error"] = "slot_info: invalid type/variant";
+            return true;
+        }
+        int slot = base + variant;
+        out["slot"] = slot;
+        if (g_particleTextures) {
+            int w = 0, h = 0;
+            g_particleTextures->getSlotDim(slot, w, h);
+            out["w"] = w; out["h"] = h;
+            out["generated"] = g_particleTextures->slotGenerated(slot);
+            out["uploaded"] = g_particleTextures->slotUploaded(slot);
+        }
+        return true;
+    }
+    // === #1815: 程序化模型 — Lua提交整type的每变体mesh(verts+indices) ===
+    if (!strcmp(op, "set_mesh")) {
+        // args: {type, variants: [{verts:[x,y,z,u,v,nx,ny,nz ×N], indices:[i0,i1,i2...]}, ...≤16]}
+        int type = args.value("type", -1);
+        if (type < 0 || type >= (int)ParticleType::Count) {
+            out["error"] = "set_mesh: invalid type";
+            return true;
+        }
+        if (!g_particleMeshes || !g_particleSystem) {
+            out["error"] = "set_mesh: mesh library not ready";
+            return true;
+        }
+        if (!args.contains("variants") || !args["variants"].is_array() ||
+            args["variants"].empty()) {
+            out["error"] = "set_mesh: missing variants array";
+            return true;
+        }
+        const auto& vars = args["variants"];
+        if ((int)vars.size() > 16) {
+            out["error"] = "set_mesh: too many variants (max 16)";
+            return true;
+        }
+        // 预解析+校验(rpc线程; 避免owner线程抛异常)
+        struct MeshIn { std::vector<MeshVertex> verts;
+                        std::vector<uint16_t> idx; };
+        std::vector<MeshIn> parsed;
+        for (const auto& v : vars) {
+            MeshIn m;
+            if (!v.contains("verts") || !v["verts"].is_array() ||
+                v["verts"].size() % 8 != 0) {
+                out["error"] = "set_mesh: verts must be flat array of 8 floats/vertex";
+                return true;
+            }
+            const auto& va = v["verts"];
+            int nv = (int)va.size() / 8;
+            m.verts.resize(nv);
+            for (int i = 0; i < nv; i++) {
+                MeshVertex& mv = m.verts[i];
+                mv.x = va[i*8+0].get<float>();
+                mv.y = va[i*8+1].get<float>();
+                mv.z = va[i*8+2].get<float>();
+                mv.u = va[i*8+3].get<float>();
+                mv.v = va[i*8+4].get<float>();
+                mv.nx = va[i*8+5].get<float>();
+                mv.ny = va[i*8+6].get<float>();
+                mv.nz = va[i*8+7].get<float>();
+            }
+            if (v.contains("indices") && v["indices"].is_array()) {
+                m.idx.reserve(v["indices"].size());
+                for (const auto& ii : v["indices"]) {
+                    int iv = ii.get<int>();
+                    if (iv < 0 || iv >= nv) {
+                        out["error"] = "set_mesh: index out of range";
+                        return true;
+                    }
+                    m.idx.push_back((uint16_t)iv);
+                }
+            } else {
+                // 无索引: 顶点直通
+                m.idx.resize(nv);
+                for (int i = 0; i < nv; i++) m.idx[i] = (uint16_t)i;
+            }
+            if (m.idx.empty() || m.idx.size() % 3 != 0) {
+                out["error"] = "set_mesh: indices must be triangles";
+                return true;
+            }
+            parsed.push_back(std::move(m));
+        }
+        // 写库 + 路由owner线程全量重传(mesh库与GL均owner管理)
+        rpcOnOwnerAsync([type, parsed = std::move(parsed)] {
+            ParticleMesh* dst = g_particleMeshes->mutableMesh(type);
+            if (!dst) return;
+            dst->vertices.clear();
+            dst->indices.clear();
+            dst->variantOffsets.clear();
+            int off = 0;
+            for (const auto& m : parsed) {
+                dst->variantOffsets.push_back(off);
+                for (uint16_t i : m.idx) dst->indices.push_back(i);
+                for (const auto& mv : m.verts) dst->vertices.push_back(mv);
+                off += (int)m.idx.size();
+            }
+            dst->variantOffsets.push_back(off);   // 末项=总展开数
+            dst->textureIndex = particleTypeTexBase(type);
+            g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
+                                          g_particleMeshes->getMeshCount());
+        });
+        out["ok"] = true;
+        out["variants"] = (int)parsed.size();
+        return true;
+    }
+    if (!strcmp(op, "ensure_slots")) {
+        // args: {type, count?} — 内置槽程序化异步生成; 动态槽由set_pixels提供
+        int type = args.value("type", -1);
+        int base = particleTypeTexBase(type);
+        if (base < 0) {
+            out["error"] = "ensure_slots: type has no texture domain";
+            return true;
+        }
+        if (!g_particleTextures) {
+            out["error"] = "ensure_slots: texture manager not ready";
+            return true;
+        }
+        int count = args.value("count", reg.variantDomainCount(type));
+        if (count < 1) count = 1;
+        if (base + count > TEX_SLOT_CAPACITY) count = TEX_SLOT_CAPACITY - base;
+        g_particleTextures->ensureSlots(base, count);
+        out["ok"] = true;
+        out["base"] = base;
+        out["count"] = count;
+        return true;
+    }
+    if (!strcmp(op, "kill_type")) {
+        int type = args.value("type", -1);
+        if (type < 0 || type >= (int)ParticleType::Count || !g_particleSystem) {
+            out["error"] = "kill_type: invalid type";
+            return true;
+        }
+        rpcOnOwnerAsync([type] {
+            g_particleSystem->killTypeParticles(type);
+        });
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "select_type")) {
+        // #1815(#8437面板联动验收): 面板程序化切类型 — 与点击类型按钮完全
+        // 同路径(applyTypeDefaults内部自动路由owner线程: ensureSlots+全量默认)
+        int type = args.value("type", -1);
+        if (type < 0 || type >= (int)ParticleType::Count) {
+            out["error"] = "select_type: invalid type";
+            return true;
+        }
+        if (!g_particleUI) {
+            out["error"] = "select_type: particle UI not ready";
+            return true;
+        }
+        g_particleUI->applyTypeDefaults(type);
+        out["ok"] = true;
+        out["type"] = type;
+        return true;
+    }
+    if (!strcmp(op, "select_variant")) {
+        // #1815(#8437): 面板程序化选变体(模型分类滑条) — {type, variant0基}
+        // owner线程: 全量重置到type默认 + paramTexIdx_=variant+1 + 重建发射器
+        int type = args.value("type", -1);
+        int variant = args.value("variant", 0);
+        if (type < 0 || type >= (int)ParticleType::Count || variant < 0 ||
+            variant >= 16) {
+            out["error"] = "select_variant: invalid type/variant";
+            return true;
+        }
+        if (!g_particleUI) {
+            out["error"] = "select_variant: particle UI not ready";
+            return true;
+        }
+        // 两步串行owner线程执行: applyTypeDefaults(self-route直跑)+
+        // setPanelVariant(paramTexIdx_写+rebuildCurrentSlotEmitter需GL)
+        rpcOnOwnerAsync([type, variant] {
+            g_particleUI->applyTypeDefaults(type);
+            g_particleUI->setPanelVariant(variant + 1);
+        });
+        out["ok"] = true;
+        out["type"] = type;
+        out["variant"] = variant;
+        return true;
+    }
+    // === #1815: 发射器管理(Lua远程添加/删除/查询粒子发射器) ===
+    if (!strcmp(op, "emitters.add")) {
+        if (!g_particleSystem) {
+            out["error"] = "emitters.add: particle system not ready";
+            return true;
+        }
+        EmitterConfig cfg = rpcMakeEmitter(args);
+        // 贴图槽位预生成(异步; 随机变体域=variantDomainCount)
+        if (g_particleTextures) {
+            int base = particleTypeTexBase((int)cfg.type);
+            if (base >= 0)
+                g_particleTextures->ensureSlots(base,
+                    reg.variantDomainCount((int)cfg.type));
+        }
+        int id = rpcOnOwnerSync<int>([cfg] {
+            return g_particleSystem->addEmitter(cfg);
+        }, -1);
+        out["id"] = id;
+        if (id < 0) out["error"] = "emitters.add failed";
+        return true;
+    }
+    if (!strcmp(op, "emitters.remove")) {
+        int id = args.value("id", -1);
+        if (!g_particleSystem || id < 0) {
+            out["error"] = "emitters.remove: invalid id";
+            return true;
+        }
+        rpcOnOwnerAsync([id] {
+            g_particleSystem->removeEmitter(id);
+        });
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "emitters.clear")) {
+        if (!g_particleSystem) {
+            out["error"] = "emitters.clear: particle system not ready";
+            return true;
+        }
+        rpcOnOwnerAsync([] {
+            g_particleSystem->clearEmitters();
+        });
+        out["ok"] = true;
+        return true;
+    }
     out["error"] = std::string("particle: unknown op '") + op + "'";
     return true;
 }
 
-// 第一部分存根 — 第二部分(fbx_rpc.cpp)完整实现将替换链接符号
-bool rpcFbx(const char* op, const json& args, json& out) {
-    (void)args;
-    out["error"] = std::string("fbx: not yet implemented (op='") + op + "')";
-    return true;
-}
+// rpcFbx 完整实现已迁移至 src/fbx_rpc.cpp (#1815 2.7)
 
 } // namespace fccrpc

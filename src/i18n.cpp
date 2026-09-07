@@ -388,12 +388,14 @@ bool I18n::dumpAll(const std::string &path) const {
 }
 
 void I18n::setLanguage(const std::string &code) {
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   if (m_languages.count(code)) {
     m_currentCode = code;
   }
 }
 
 void I18n::setLanguage(Language lang) {
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   switch (lang) {
   case Language::en_US:
     m_currentCode = "en_US";
@@ -436,6 +438,9 @@ const char *I18n::tr(const char *key) const {
   if (!key)
     return "";
 
+  // #1815: 并发保护(lua worker setTranslation与渲染线程tr同时发生)
+  // (unordered_map元素引用稳定: 解锁后返回元素内部指针仍安全, 无erase路径)
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   // Current language lookup
   auto it = m_languages.find(m_currentCode);
   if (it != m_languages.end()) {
@@ -453,6 +458,7 @@ std::string I18n::trs(const std::string &key) const {
 }
 
 void I18n::addLanguage(const std::string &code, const std::string &name) {
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   LanguageData &ld = m_languages[code];
   ld.code = code;
   ld.name = name;
@@ -461,10 +467,25 @@ void I18n::addLanguage(const std::string &code, const std::string &name) {
 
 void I18n::setTranslation(const std::string &langCode, const std::string &key,
                           const std::string &value) {
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   m_languages[langCode].translations[key] = value;
 }
 
+std::string I18n::trIn(const std::string &langCode, const char *key) const {
+  if (!key)
+    return "";
+  std::lock_guard<std::mutex> lk(m_rwMtx);
+  auto it = m_languages.find(langCode);
+  if (it != m_languages.end()) {
+    auto tit = it->second.translations.find(key);
+    if (tit != it->second.translations.end())
+      return tit->second;
+  }
+  return key;
+}
+
 bool I18n::hasTranslation(const std::string &key) const {
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   auto it = m_languages.find(m_currentCode);
   if (it == m_languages.end())
     return false;

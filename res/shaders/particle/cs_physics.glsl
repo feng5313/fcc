@@ -43,6 +43,13 @@ struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, e
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
+// === #1815: 动态变体系统 ===
+// uTexBase[type]=每类型贴图基址(variantIdx = typeColor.y - base; -1=无变体域)
+uniform int uTexBase[17];
+// varParams[type*48+variant*3+i] (binding=13; 与 vs_particle_mesh 同布局):
+//   i=0 shape(mode,aspect,scale,bend) / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
+//   / 2 fallB(swayHz,glide,dragMul,massMul) — 默认=旧硬编码观感(零回归)
+layout(std430, binding = 13) readonly buffer VariantParams { vec4 varParams[]; };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
 // 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
@@ -400,6 +407,17 @@ void main(){
     // 雪花"轻"已由坠速块(termV)+drag(0.1)+风力直加(不经massInv)表达; 气动响应
     // 封顶=落叶级(massInv≈1.0), 冰雹3/陨石10的massInv 0.33/0.1不受影响
     if(type==8u && massInv > 1.0) massInv = 1.0;
+    // === #1815: 纸片per-variant飘落参数(读一次, 质量/阻力/滑翔/摆动/扭矩块共用) ===
+    // 默认 fallA=(1,1,0,0) fallB=(0,0,1,1) = 旧硬编码观感(零回归)
+    vec4 paperFA = vec4(1.0, 1.0, 0.0, 0.0);   // flutterMul, tumbleMul, yawSpin, swayAmp
+    vec4 paperFB = vec4(0.0, 0.0, 1.0, 1.0);   // swayHz, glide, dragMul, massMul
+    if(type==3u){
+        uint pv3 = uint(clamp(p.typeColor.y - float(uTexBase[3]), 0.0, 15.0));
+        paperFA = varParams[3*48 + pv3*3 + 1];
+        paperFB = varParams[3*48 + pv3*3 + 2];
+        // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
+        massInv /= max(paperFB.w, 0.05);
+    }
     // 空气阻力系数: 从质量推导
     // 质量为0的粒子(萤火虫/蒲公英): 极低阻力, 保持灵动飞舞
     float drag;
@@ -455,6 +473,10 @@ void main(){
         // #1699R5e/R6f: 湍流响应(陨石0.60/冰雹0.45/雨0.06) + flake 1.1轻灵摇摆
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : (hvPhys<=3u) ? 1.1 : 0.45) : 0.06;
     }
+    // #1815 glide(纸片滑翔): 重力按滑翔系数衰减 — 信纸大面滑翔缓降,
+    // 报纸/纸屑 glide=0 观感不变; drag/massMul独立控制终端速度层次
+    if(type==3u && paperFB.y > 0.001)
+        gravity *= clamp(1.0 - 0.85 * paperFB.y, 0.15, 1.0);
     gravity *= (0.8 + seedA * 0.4);
     if(boltStatic) gravity = 0.0;   // 特写静态展台: 零重力 (mesh陨石原地展示)
     // #1699R6h4(风主#8139: 雪花下落速度×4毫无改善的根因修复): flake(hv0-3)垂直
@@ -840,8 +862,10 @@ void main(){
     if(isFlat || flakeFlat) {
         float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
         // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
-        float dragMul = mix(1.0, 0.12, 1.0 - projArea*projArea);
-        dragK = drag * dragMul;
+        float dragMulF = mix(1.0, 0.12, 1.0 - projArea*projArea);
+        dragK = drag * dragMulF;
+        // #1815: 纸片per-variant阻力倍率(纸巾高阻缓降/报纸低阻直坠)
+        if(type==3u) dragK *= max(paperFB.z, 0.05);
     } else {
         dragK = drag;
     }
@@ -874,6 +898,14 @@ void main(){
         liftMag *= (0.5 + min(abs(pitchVel) * 0.1, 1.0));
         accel.x += perp.x * liftMag * sign(liftC);
         accel.y += perp.y * liftMag * sign(liftC);
+    }
+
+    // #1815: 纸片附加横向摆动(swayAmp px/s², swayHz Hz, 相位per-particle)
+    // — 报纸大幅左右摇曳/彩纸屑高频微颤; swayAmp=0完全不加(零回归)
+    if(type==3u && paperFA.w > 0.5){
+        vec2 swayDir2 = vec2(-velDir.y, velDir.x);
+        float swPh3 = time * max(paperFB.x, 0.05) * 6.2831853 + seed * 6.2831853;
+        accel.xy += swayDir2 * sin(swPh3) * paperFA.w * screenScale;
     }
 
     // === 积分 ===
@@ -3270,12 +3302,15 @@ void main(){
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
     } else if(type==3u) {
         // 纸片: 翻滚最明显 + 随机突变
+        // #1815: per-variant倍率(variantParams, Lua可改):
+        //   flutterMul×颤动频率 / tumbleMul×翻滚扭矩(整块) / yawSpin=追加自旋扭矩
+        float flutP3 = flutterFreq * max(paperFA.x, 0.05);
         float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
         if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
-        aeroTorquePitch = rotDir * dynamicPress * massInv * 0.5
-                        + sin(time * flutterFreq * 1.5 + seed*8.0) * 45.0
-                        + gustImpulse * 35.0;
-        aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0;
+        aeroTorquePitch = (rotDir * dynamicPress * massInv * 0.5
+                        + sin(time * flutP3 * 1.5 + seed*8.0) * 45.0
+                        + gustImpulse * 35.0) * max(paperFA.y, 0.05);
+        aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0 + paperFA.z * 30.0;
     // #1699: 鱼群(t6)姿态由游泳块+yaw状态机管理 — 删除旧雪花翻滚扭矩分支
     } else if(isFlat && !grounded) {
         // 其他扁平粒子: 随机旋转 + 阵风

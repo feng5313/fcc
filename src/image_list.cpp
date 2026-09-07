@@ -633,3 +633,20 @@ bool ImageList::addFile(const fs::path& p) {
              pathToUtf8(p).c_str(), entries.size());
     return true;
 }
+
+// ★#1815: 按路径定位索引 — normPathKey归一化匹配(与contains/applyPaths同一
+// 语义)。addFile存入sources的是fs::absolute(经GetFullPathNameW把'/'规范为'\'),
+// 调用方若持正斜杠原串直比source(i)必然失配 → 必须走本归一化路径。
+int ImageList::indexOfPath(const fs::path& p) const {
+    if (p.empty() || entries.empty()) return -1;
+    std::wstring key = normPathKey(p);
+    int n = (int)entries.size();
+#ifdef _WIN32
+    for (int i = 0; i < n; i++)
+        if (normPathKey(entries[i].path) == key) return i;
+#else
+    for (int i = 0; i < n; i++)
+        if (entries[i].path == p) return i;
+#endif
+    return -1;
+}

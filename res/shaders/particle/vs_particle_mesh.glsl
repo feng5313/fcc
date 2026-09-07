@@ -27,6 +27,16 @@ uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type�
 // #1686b: 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (X右 Y上, 世界坐标)
 uniform float uTypeWindFactor[17]; // per-type 风感度(回退: emitter无override时)
+// === #1815: 动态变体系统 ===
+// uTexBase[ti]=每类型贴图基址(variantIdx = texIdx - base; -1=无变体域)
+uniform int uTexBase[17];
+// uVarTabMask bit t: type t 有非均匀变体偏移表(meshVarOff表模式)
+uniform uint uVarTabMask;
+// varParams[type*48+variant*3+i]: i=0 shape(mode,aspect,scale,bend)
+//                                  / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
+//                                  / 2 fallB(swayHz,glide,dragMul,massMul)
+// 默认值=旧硬编码观感(零回归): 纸片10变体由CPU init上传registry基准
+layout(std430,binding=13) readonly buffer VariantParams { vec4 varParams[]; };
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -144,19 +154,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
  int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
  // R10f(风主#8292指示废除"变体tri数一致"限制): 非均匀变体偏移表 —
- // meshVarOff[type*12+variant]=本type展开顶点流内相对偏移, [+10]=末项总数;
- // meshInfo[ti].z==0(且为多变体type) → 表模式: sv加表值, nv=相邻偏移差,
+ // #1815: 表布局[type*18+v](v=0..15)=本type展开顶点流内相对偏移, [16]=末项总数,
+ // [17]=max变体展开数; 变体域扩至16(Lua动态注册)
+ // meshInfo[ti].z==0(且uVarTabMask置位) → 表模式: sv加表值, nv=相邻偏移差,
  // 各变体顶点数/tri数完全自由; z>0时保持旧均匀步长模式(零破坏兼容)
  float texIdxF_early = particleData[base+17];   // 提前: 变体表寻址需要
- int fvidx = (ti==16) ? clamp(int(texIdxF_early)-148,0,9)
-           : (ti==5)  ? clamp(int(texIdxF_early)-52,0,9)
-           : (ti==8)  ? clamp(int(texIdxF_early)-82,0,9) : 0;
+ // #1815: 变体号统一寻址 fvidx = texIdx - uTexBase[ti] (0..15; 无域类型=0)
+ int tbV = uTexBase[ti];
+ int fvidx = (tbV >= 0) ? clamp(int(texIdxF_early) - tbV, 0, 15) : 0;
  // #1784: 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
  //        非均匀缩放, fvidx恒0(集群5-9由cs_emit映射渲染texIdx 62-66)
- bool varTab = (meshInfo[ti].z <= 0) && (ti==16 || ti==5 || ti==8 || ti==6);
+ bool varTab = (meshInfo[ti].z <= 0) && ((uVarTabMask & (1u << uint(ti))) != 0u);
  if(varTab){
-     int v0 = meshVarOff[ti*12+fvidx];
-     int v1 = (fvidx<9) ? meshVarOff[ti*12+fvidx+1] : meshVarOff[ti*12+10];
+     int v0 = meshVarOff[ti*18+fvidx];
+     int v1 = (fvidx < 15) ? meshVarOff[ti*18+fvidx+1] : meshVarOff[ti*18+16];
      sv += v0;
      nv = v1 - v0;
  } else {
@@ -171,7 +182,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // vUV四角映射[0,1]² 六芒星贴图直采; vi>=6出屏丢弃。
     // #1699: 雪雹陨pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
     // flake是平面billboard, 与stale深度互相冲突(随机杀片元) → 独立无深度通道
-    bool flakeBB = (ti==8 && clamp(int(texIdxF_early)-82,0,9)<=3);
+    bool flakeBB = (ti==8 && clamp(int(texIdxF_early)-uTexBase[8],0,9)<=3);
     if(uHailPassMode==1 && !(flakeBB && vi<6)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
     }
@@ -409,23 +420,19 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==3u){
-        // === Paper: 10种形状变体, 从报纸到小纸屑 ===
-        // variant = texIdx - TEX_PAPER_BASE(32), range 0~9
-        int pvariant = clamp(int(texIdxF) - 32, 0, 9);
-        // per-variant aspect ratio + shape mode
-        // mode 0=rectangle, 1=triangle, 2=torn, 3=small scrap
-        int pmode[10] = int[10](0,0,1,1,2,0,3,2,1,3);       // shape modes
-        float paspect[10] = float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
-        float pscale[10] = float[10](1.0,0.85,0.95,0.7,1.1,0.8,0.35,1.0,0.55,0.25);
-        
-        float asp = paspect[pvariant];
-        float scl = pscale[pvariant];
-        int mode = pmode[pvariant];
-        
+        // === Paper: 10内置+6动态变体, 报纸→纸屑; #1815: 外形参数改读variantParams
+        //    SSBO(Lua可实时改); CPU端已上传registry内置默认(=旧硬编码表, 零回归)
+        int pvariant = fvidx;              // = clamp(texIdxF-32, 0, 15)
+        vec4 psh = varParams[3*48 + pvariant*3 + 0];   // (mode, aspect, scale, bend)
+        float asp = psh.y;
+        float scl = psh.z;
+        int mode = int(psh.x + 0.5);
+        float bend = psh.w;
+
         mpos.x *= asp;
         mpos.xy *= scl;
         mpos.z *= (0.3 + seedN * 0.5);
-        
+
         if(mode==1){
             // Triangle: cut one corner
             float cutDir = mod(float(pvariant), 2.0) > 0.5 ? 1.0 : -1.0;
@@ -444,16 +451,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             mpos.z += perlin3D(vec3(muv.x*12.0, muv.y*12.0, seed*0.2)) * 0.2;
             mpos.x += perlin3D(vec3(muv.x*10.0+5.0, muv.y*10.0, seed*0.2)) * 0.08;
         }
-        // Slight random bend for all
+        // Slight random bend for all — #1815: bend>0时覆盖随机弯曲量(每变体可调)
         float bendV = muv.y*2.0-1.0;
-        mpos.z += bendV*bendV * (0.1 + seedN*0.2);
+        float bendAmt = (bend > 0.001) ? bend : (0.1 + seedN*0.2);
+        mpos.z += bendV*bendV * bendAmt;
         mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
     }
 
     if(type==8u && !flakeBB){
         // #1699R1 雪雹陨: 冰雹(hv4/5)+陨石(hv6-9) mesh形变 (flake已billboard化不走此路径)
         // 冰雹: 原版拉伸+bump软面 / 陨石: 粗粝沟壑+随机弹道拉伸+灼热脉动
-        int hv=clamp(int(texIdxF)-82,0,9);
+        int hv=clamp(int(texIdxF)-uTexBase[8],0,9);
         float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
         float bump;
         if(hv<=5){
@@ -1438,7 +1446,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // #1699 雪雹陨: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
         // param×0.55≈37px@1080p) / #1699R3c 陨石1.15+大石感 (需求语义: 陨石≫冰雹,
         // 旧0.85让陨石视觉比flake六芒星还小 → 风主#8090"形态无本质差异"抱怨之一)
-        int hv=clamp(int(texIdxF)-82,0,9);
+        int hv=clamp(int(texIdxF)-uTexBase[8],0,9);
         float baseMul;
         if(hv<=3)     baseMul = 1.15 * mix(0.85, 1.10, clamp(fract(seed*0.037),0.0,1.0));
         else if(hv<=5) baseMul = 0.55 * ((hv==5) ? 1.12 : 1.00);

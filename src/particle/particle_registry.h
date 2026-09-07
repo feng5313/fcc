@@ -72,6 +72,10 @@ public:
 
     bool hasCustomVariants(int type) const;
 
+    // 变体域总数(供 cs_emit 随机发射域): max(内置默认数, 已注册变体数)
+    // 内置: leaf=10, petal=12, rain=1, 其余有贴图域类型=10, 无域=1
+    int variantDomainCount(int type) const;
+
 private:
     ParticleRegistry() = default;
     mutable std::mutex mtx_;
@@ -79,6 +83,10 @@ private:
     std::map<int, std::vector<VariantMeta>> variants_;
     std::map<int, std::vector<VariantParams>> params_;
 };
+
+// 每类型贴图基址(variantIdx = texIdx - base; 无变体贴图域返回-1)
+// 与 particle_textures.h TEX_* 常量严格一致 — VS/CS uTexBase[17] 单源
+int particleTypeTexBase(int type);
 
 } // namespace particles
 

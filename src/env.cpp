@@ -17,6 +17,8 @@
 #include "settings_ui.h"  // settingsSave(节流持久化)
 #include "fcc_version.h"
 #include "log.h"
+#include "particle/particle_ui.h"  // #1815: g_particleUI(particle.uiVisible)
+#include "main_dispatch.h"         // #1815: mainThreadPost(UI状态写路由主线程)
 #include <vector>
 
 #ifdef _WIN32
@@ -298,6 +300,18 @@ void Env::initBuiltins() {
         registerInt("particle.atlasCount",
                     [] { return (long long)particles::envParticleAtlasCount(); },
                     nullptr, "纹理图集槽数");
+        // #1815: 粒子面板可见性(远程调试可开合; showUI_属主线程UI状态→写经
+        // mainThreadPost路由; 读为对齐bool良性)
+        registerBool("particle.uiVisible",
+                     [] { return particles::g_particleUI &&
+                                 particles::g_particleUI->isUIVisible(); },
+                     [](bool v) {
+                         fcc::mainThreadPost([v] {
+                             if (particles::g_particleUI)
+                                 particles::g_particleUI->setUIVisible(v);
+                         });
+                     },
+                     "粒子面板可见");
     }
 
     // ---- config.* (全字段动态注册: 以当前快照键位为准, 嵌套键扁平化) ----

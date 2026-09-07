@@ -359,3 +359,47 @@ void FbxPlayer::orbitDrag(float dx, float dy) {
 }
 
 double FbxPlayer::lastRenderMs() const { return m_impl->stats.lastMs; }
+
+// #1815: 网格快照 — bind pose 合并网格 → 归一化8分量顶点流(粒子特效用)
+bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
+  Impl& I = *m_impl;
+  verts8.clear();
+  if (!I.scene || I.scene->meshes.empty()) return false;
+  const auto& s = *I.scene;
+  // 归一化域: 世界包围球 → [-0.5, 0.5]³ (与粒子mesh单位空间一致)
+  fbxm::Vec3 c = s.boundsCenter;
+  float r = s.boundsRadius > 1e-6f ? s.boundsRadius : 1.0f;
+  float inv = 0.5f / r;
+  // 总三角形数(meshes求和)
+  size_t totalTris = 0;
+  for (const auto& m : s.meshes) totalTris += m.vertexCount / 3;
+  if (totalTris == 0) return false;
+  // 均匀抽样步长(maxTris=0 → 全量)
+  size_t stride = 1;
+  if (maxTris > 0 && totalTris > (size_t)maxTris)
+    stride = (totalTris + maxTris - 1) / maxTris;
+  verts8.reserve((totalTris / stride + 1) * 3 * 8);
+  size_t triCursor = 0;      // 全局三角形游标(抽样对齐)
+  auto emitTri = [&](const fbx::FbxMesh& m, size_t base) {
+    for (int k = 0; k < 3; k++) {
+      size_t i = base + k;
+      fbxm::Vec3 p = fbxm::mat4TransformPoint(m.geometryToWorld,
+                                              {m.px[i], m.py[i], m.pz[i]});
+      verts8.push_back((p.x - c.x) * inv);
+      verts8.push_back((p.y - c.y) * inv);
+      verts8.push_back((p.z - c.z) * inv);
+      verts8.push_back(m.u.empty() ? 0.f : m.u[i]);
+      verts8.push_back(m.v.empty() ? 0.f : m.v[i]);
+      verts8.push_back(m.nx.empty() ? 0.f : m.nx[i]);
+      verts8.push_back(m.ny.empty() ? 0.f : m.ny[i]);
+      verts8.push_back(m.nz.empty() ? 1.f : m.nz[i]);
+    }
+  };
+  for (const auto& m : s.meshes) {
+    size_t meshTris = m.vertexCount / 3;
+    for (size_t t = 0; t < meshTris; t++, triCursor++) {
+      if ((triCursor % stride) == 0) emitTri(m, t * 3);
+    }
+  }
+  return !verts8.empty();
+}

@@ -18,7 +18,15 @@
 #include <string>
 
 #include "viewer.h"   // g_viewer.shouldExit (app.exit 安全异步退出)
+#include "i18n.h"     // #1815: app.i18n 翻译查询(trIn)
 #include "log.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>  // GetTempPathA (app.screenshot 默认路径)
+#endif
 
 // ---- 第二部分(particle/fbx 域)在独立翻译单元注册, 保持本文件精简 ----
 // 返回 true=已处理(out 填充结果); false=域不存在(由本文件回 error)
@@ -53,6 +61,37 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         // 直接 ExitProcess — 会跳过 GL/DX 资源回收与配置落盘)
         g_viewer.shouldExit = true;
         out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "screenshot")) {
+        // #1815: 下一帧Present前回读backbuffer(含ImGui面板)→PNG
+        // path须ASCII(stb走fopen); 省略时默认 %TEMP%/fcc_shot.png
+        std::string path = args.value("path", "");
+        if (path.empty()) {
+            char tmp[512];
+            DWORD len = GetTempPathA(sizeof(tmp), tmp);
+            path = (len > 0) ? std::string(tmp) + "fcc_shot.png"
+                             : std::string("fcc_shot.png");
+        }
+        if (fccRequestScreenshot(path)) {
+            out["ok"] = true;
+            out["path"] = path;
+            out["note"] = "captured at next frame Present";
+        } else {
+            out["error"] = "screenshot: invalid path";
+        }
+        return true;
+    }
+    if (!strcmp(op, "i18n")) {
+        // #1815: 翻译查询 {key, lang?} — 验证setTranslation端到端(trIn无副作用)
+        // lang省略=当前UI语言; 未注册键返回原文键
+        std::string key = args.value("key", "");
+        std::string lang = args.value("lang", "");
+        if (key.empty()) { out["error"] = "i18n: missing 'key'"; return true; }
+        std::string useLang = lang.empty() ? I18n::instance().currentLanguageCode() : lang;
+        out["key"] = key;
+        out["lang"] = useLang;
+        out["text"] = I18n::instance().trIn(useLang, key.c_str());
         return true;
     }
     (void)args;

@@ -502,7 +502,7 @@ bool ParticleTextureManager::init() {
 // computeLayout — 只计算atlas布局, 不生成像素数据
 // 所有贴图尺寸是固定常量, 不需要实际生成即可计算UV
 // ============================================================================
-static struct { int w, h; } s_slotDims[TEX_COUNT];
+static struct { int w, h; } s_slotDims[TEX_SLOT_CAPACITY];
 
 static void initSlotDims() {
     memset(s_slotDims, 0, sizeof(s_slotDims)); // 默认0x0(不放入atlas)
@@ -561,6 +561,10 @@ static void initSlotDims() {
     }
     // Worley噪音纹理: 供炫彩蝶流光UV动画采样
     s_slotDims[TEX_WORLEY_FLOW] = {128, 128};
+    // #1815: 动态变体槽位 — 预排 89 个 128x128 槽(Lua 注册新变体即用;
+    // 布局init时定死 → atlas cache 版本号已同步 bump 防旧cache错位)
+    for (int i = 0; i < TEX_SLOT_CAPACITY - TEX_DYN_BASE; i++)
+        s_slotDims[TEX_DYN_BASE + i] = {128, 128};
 }
 
 void ParticleTextureManager::computeLayout() {
@@ -568,13 +572,14 @@ void ParticleTextureManager::computeLayout() {
     initSlotDims();
 
     // 创建dummy textures (只有尺寸, 不分配像素数据) 来计算atlas布局
-    ptex::Texture dummyTex[TEX_COUNT];
-    for (int i = 0; i < TEX_COUNT; i++) {
+    // #1815: 全容量布局(内置+动态槽) — 动态槽预占位, 注册变体零重建
+    ptex::Texture dummyTex[TEX_SLOT_CAPACITY];
+    for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
         dummyTex[i].width = s_slotDims[i].w;
         dummyTex[i].height = s_slotDims[i].h;
         // data保持为空, TextureAtlas::build会跳过空数据的像素拷贝
     }
-    atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_COUNT, 2);
+    atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_SLOT_CAPACITY, 2);
 
     // 构建UV数组
     atlasUVData_.resize(atlas_.entries.size() * 4);
@@ -813,7 +818,7 @@ void ParticleTextureManager::workerLoop() {
 void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     if (!layoutReady_) computeLayout();
     if (!workerStarted_) startWorker();
-    int end = std::min(baseSlot + count, TEX_COUNT);
+    int end = std::min(baseSlot + count, TEX_SLOT_CAPACITY);
     int enqueued = 0;
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
@@ -836,7 +841,7 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
 // ============================================================================
 void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
     if (!layoutReady_) computeLayout();
-    int end = std::min(baseSlot + count, TEX_COUNT);
+    int end = std::min(baseSlot + count, TEX_SLOT_CAPACITY);
     for (int slot = std::max(0, baseSlot); slot < end; slot++) {
         if (!slotGenerated_[slot]) {
             ptex::Texture tex;
@@ -909,7 +914,7 @@ void ParticleTextureManager::flushPendingUploads() {
         slotUploaded_[slot] = true;
     }
     if (minX >= maxX || minY >= maxY) {
-        pendingUploadStart_ = TEX_COUNT;
+        pendingUploadStart_ = TEX_SLOT_CAPACITY;
         pendingUploadEnd_ = 0;
         return;
     }
@@ -934,7 +939,7 @@ void ParticleTextureManager::flushPendingUploads() {
     dbgPrint("[ptex] flushPendingUploads: slots %d-%d, region (%d,%d %dx%d)\n",
              pendingUploadStart_, pendingUploadEnd_ - 1, minX, minY, regionW, regionH);
 
-    pendingUploadStart_ = TEX_COUNT;
+    pendingUploadStart_ = TEX_SLOT_CAPACITY;
     pendingUploadEnd_ = 0;
 }
 
@@ -1115,6 +1120,50 @@ const uint8_t* ParticleTextureManager::getSlotPixels(int slot, int& w, int& h, i
     return atlas_.texture.pixel(e.x, e.y);
 }
 
+// ============================================================================
+// #1815: 动态变体支持 — 外部像素异步上传 + 状态查询
+// ============================================================================
+bool ParticleTextureManager::setSlotPixelsAsync(int slot, const uint8_t* rgba,
+                                                int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return false;
+    if (!layoutReady_) computeLayout();  // 无GL调用, 任意线程安全
+    if (slot < 0 || slot >= TEX_SLOT_CAPACITY ||
+        slot >= (int)atlas_.entries.size())
+        return false;
+    const auto& e = atlas_.entries[slot];
+    if (w != e.w || h != e.h) {
+        dbgPrint("[ptex] setSlotPixelsAsync: slot %d 尺寸不匹配 (给 %dx%d, "
+                 "槽位 %dx%d)\n", slot, w, h, e.w, e.h);
+        return false;
+    }
+    ptex::Texture tex;
+    tex.width = w;
+    tex.height = h;
+    tex.data.assign(rgba, rgba + (size_t)w * h * 4);
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        completedTextures_.push_back({slot, std::move(tex)});
+        slotQueued_[slot] = false;   // 后续ensureSlots可覆盖重生成
+        slotGenerated_[slot] = false; // flush拾取时置回true
+        // ★关键: 强制重传(cache加载路径该槽可能已标uploaded, 不清则新像素永不上传GPU)
+        slotUploaded_[slot] = false;
+    }
+    return true;  // GL线程 flushPendingUploads 拾取上传
+}
+
+bool ParticleTextureManager::slotGenerated(int slot) const {
+    return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotGenerated_[slot] : false;
+}
+bool ParticleTextureManager::slotUploaded(int slot) const {
+    return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotUploaded_[slot] : false;
+}
+void ParticleTextureManager::getSlotDim(int slot, int& w, int& h) const {
+    if (slot < 0 || slot >= TEX_SLOT_CAPACITY) { w = h = 0; return; }
+    w = s_slotDims[slot].w;
+    h = s_slotDims[slot].h;
+}
+
+
 void ParticleTextureManager::regenerateSlot(int slot) {
     // 简化版: 重新生成并更新图集
     // 完整实现需要重新构建整个图集
@@ -1166,7 +1215,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 78; // v78: #1776 鱼群皮肤换fishfbx调色板烘焙(真实FBX素材) — 老cache强制重建
+static const uint32_t CACHE_VERSION = 79; // v79: #1815 动态变体槽位(atlas布局167→256槽) — 老cache强制重建
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
@@ -1246,12 +1295,13 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     fclose(fp);
 
     // 所有slot标记为已生成+已上传(下次flushPendingUploads会上传到GPU)
-    for (int i = 0; i < TEX_COUNT; i++) {
+    // #1815: 含动态槽(cache像素全量落盘/回读, 动态槽未注册时为空白无害)
+    for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
         slotGenerated_[i] = true;
         slotUploaded_[i] = false;
     }
     pendingUploadStart_ = 0;
-    pendingUploadEnd_ = TEX_COUNT;
+    pendingUploadEnd_ = TEX_SLOT_CAPACITY;
 
     dbgPrint("[ptex] Atlas cache已加载: %s (%dx%d, %.1fMB), 所有slot就绪\n",
              path, w, h, dataSize / 1048576.0);

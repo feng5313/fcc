@@ -72,6 +72,12 @@ public:
   /// 软渲染统计（调试/自测）
   double lastRenderMs() const;
 
+  /// #1815: 网格快照(粒子特效用) — bind pose 合并网格 → 8分量顶点流
+  /// verts8: 每顶点(x,y,z,u,v,nx,ny,nz)平面数组; 顶点已归一化到[-0.5,0.5]域
+  /// (世界包围球中心/半径), 法线保留local方向; maxTris=均匀抽样上限(0=全量)
+  /// 顶点流即三角形流(顺序直通, lua端可直接喂 particle.set_mesh)
+  bool meshSnapshot(std::vector<float>& verts8, int maxTris = 0) const;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> m_impl;

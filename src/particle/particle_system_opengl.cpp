@@ -12,6 +12,7 @@
 #include "particle_shaders.h"
 #include "particle_mesh.h"
 #include "particle_textures.h"
+#include "particle_registry.h"   // #1815: per-variant参数registry快照/typeTexBase
 #include "firework_sfx.h"
 #include "log.h"
 #include "fcc_version.h"
@@ -117,6 +118,8 @@ typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFN_BLENDFUNC)(GLenum, GLenum);
 typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
 typedef void (*PFN_UNIFORM1FV)(GLint, GLsizei, const GLfloat*); // #1686b: uTypeWindFactor[17]
+typedef void (*PFN_UNIFORM1IV)(GLint, GLsizei, const GLint*);   // #1815: uTexBase[17]
+typedef void (*PFN_UNIFORM1UI)(GLint, GLuint);                  // #1815: uVarTabMask
 typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef void (*PFN_DEPTHFUNC)(GLenum);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
@@ -149,6 +152,8 @@ static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 static PFN_UNIFORM1FV       myUniform1fv = nullptr; // #1686b
+static PFN_UNIFORM1IV       myUniform1iv = nullptr; // #1815: uTexBase[17]
+static PFN_UNIFORM1UI       myUniform1ui = nullptr; // #1815: uVarTabMask
 static PFN_CLEARBUFFERSUBDATA myClearBufferSubData = nullptr;
 static PFN_TEXIMAGE2D       myTexImage2D = nullptr; // #1699R6h9: 驱动入口 (RG32F)
 
@@ -349,6 +354,8 @@ static bool loadGLFuncs() {
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
     myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
     myUniform1fv = (PFN_UNIFORM1FV)getGLFunc("glUniform1fv"); // #1686b
+    myUniform1iv = (PFN_UNIFORM1IV)getGLFunc("glUniform1iv"); // #1815
+    myUniform1ui = (PFN_UNIFORM1UI)getGLFunc("glUniform1ui"); // #1815
     myGenFramebuffers = (PFN_GENFRAMEBUFFERS)getGLFunc("glGenFramebuffers");
     myDeleteFramebuffers = (PFN_DELETEFRAMEBUFFERS)getGLFunc("glDeleteFramebuffers");
     myBindFramebuffer = (PFN_BINDFRAMEBUFFER)getGLFunc("glBindFramebuffer");
@@ -637,6 +644,13 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     // ---- 创建空VAO ----
     myGenVertexArrays(1, &gpu_->dummyVAO);
 
+    // ---- #1815: per-variant参数SSBO(registry快照=内置默认/零回归基准) ----
+    // init线程即GL owner线程(粒子SSBO均在此创建), warmup前就绪
+    initVariantParamsFromRegistry();
+    ensureVariantSSBO();
+    if (variantSSBO_ && variantDirty_.exchange(false))
+        uploadVariantParamsGL();
+
     gpu_->initialized = true;
     initialized_ = true;
     stats_.maxParticles = maxParticles;
@@ -681,6 +695,7 @@ void ParticleSystem::shutdown() {
     if (emitUBO_) { glDeleteBuffers(1, &emitUBO_); emitUBO_ = 0; }
     if (meshVertSSBO_) { glDeleteBuffers(1, &meshVertSSBO_); meshVertSSBO_ = 0; }
     if (meshInfoSSBO_) { glDeleteBuffers(1, &meshInfoSSBO_); meshInfoSSBO_ = 0; }
+    if (variantSSBO_) { glDeleteBuffers(1, &variantSSBO_); variantSSBO_ = 0; } // #1815
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
     clearGroundMask();
@@ -711,6 +726,62 @@ void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
     if (count > 256) count = 256;
     memcpy(atlasUVs_, uvs, count * 4 * sizeof(float));
     atlasCount_ = count;
+}
+
+// ============================================================================
+// #1815: per-variant Shader 参数(动态注册/修改; binding=13 SSBO)
+// ============================================================================
+void ParticleSystem::setVariantParams(int type, int variantIdx,
+                                      const float shape[4], const float fallA[4],
+                                      const float fallB[4]) {
+    if (type < 0 || type >= 17 || variantIdx < 0 || variantIdx >= 16) return;
+    int off = (type * 48 + variantIdx * 3) * 4;
+    {
+        std::lock_guard<std::mutex> lk(variantMtx_);
+        if (shape) memcpy(&variantParams_[off + 0],  shape,  4 * sizeof(float));
+        if (fallA) memcpy(&variantParams_[off + 4],  fallA,  4 * sizeof(float));
+        if (fallB) memcpy(&variantParams_[off + 8],  fallB,  4 * sizeof(float));
+    }
+    variantDirty_.store(true);
+}
+
+void ParticleSystem::initVariantParamsFromRegistry() {
+    auto& reg = ParticleRegistry::instance();
+    std::lock_guard<std::mutex> lk(variantMtx_);
+    for (int t = 0; t < 17; t++) {
+        VariantParams snap[16];
+        reg.snapshotParams(t, snap);
+        // 未注册类型 snapshot 填默认 VariantParams{} = 零回归基准
+        // (shape=(0,1,1,0) / fallA=(1,1,0,0) / fallB=(0,0,1,1))
+        int off = t * 48 * 4;
+        for (int v = 0; v < 16; v++) {
+            memcpy(&variantParams_[off + v * 12 + 0],  snap[v].shape,  16);
+            memcpy(&variantParams_[off + v * 12 + 4],  snap[v].fallA,  16);
+            memcpy(&variantParams_[off + v * 12 + 8],  snap[v].fallB,  16);
+        }
+    }
+    variantDirty_.store(true);
+}
+
+void ParticleSystem::ensureVariantSSBO() {
+    if (variantSSBO_) return;
+    std::lock_guard<std::mutex> lk(variantMtx_);
+    if (variantSSBO_) return;   // 双检
+    glGenBuffers(1, &variantSSBO_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, variantSSBO_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(variantParams_),
+                 variantParams_, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+void ParticleSystem::uploadVariantParamsGL() {
+    if (!variantSSBO_) return;
+    std::lock_guard<std::mutex> lk(variantMtx_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, variantSSBO_);
+    // orphan式重分配(与EnvUBO同理: 避免in-use buffer隐式同步)
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(variantParams_),
+                 variantParams_, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
 void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
@@ -762,28 +833,30 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     if (!meshInfoSSBO_) glGenBuffers(1, &meshInfoSSBO_);
     int info[17*4] = {};
     // R10f(风主#8292指示): 非均匀变体偏移表 — 各变体tri数自由, 不再要求一致!
-    // variantOffSSBO布局: [type*12+variant]=展开顶点流起始偏移,
-    //                     [type*12+10]=末项(=本type展开总数), [+11]=max变体展开数
+    // #1815: 表布局扩容 12→18项/变体10→16:
+    //   [type*18+v] (v=0..15)=各变体展开顶点流起始偏移
+    //   [type*18+16]=末项(=本type展开总数), [type*18+17]=max变体展开数(draw count)
+    // VS寻址同步 *12→*18 (旧10变体布局是16变体的前缀, 数据迁移零回归)
     if (!meshVarOffSSBO_) glGenBuffers(1, &meshVarOffSSBO_);
     {
-        int vOff[17*12];
-        for (int i = 0; i < 17*12; i++) vOff[i] = 0;
+        int vOff[17*18];
+        for (int i = 0; i < 17*18; i++) vOff[i] = 0;
         for (int i = 0; i < count && i < (int)ParticleType::Count; i++) {
             const auto& mesh = meshes[i];
             if (mesh.variantOffsets.size() >= 2) {
                 int nVar = (int)mesh.variantOffsets.size() - 1;   // 末项=总数
-                if (nVar > 10) nVar = 10;
+                if (nVar > 16) nVar = 16;
                 int maxV = 0;
                 for (int v = 0; v <= nVar; v++) {
                     int start = mesh.variantOffsets[v];
                     int end = (v < nVar) ? mesh.variantOffsets[v + 1]
                                          : mesh.variantOffsets[nVar];
-                    if (v < 10) vOff[i*12 + v] = start;
+                    if (v < 16) vOff[i*18 + v] = start;
                     int span = end - start;
                     if (span > maxV) maxV = span;
                 }
-                vOff[i*12 + 10] = mesh.variantOffsets[nVar];
-                vOff[i*12 + 11] = maxV;
+                vOff[i*18 + 16] = mesh.variantOffsets[nVar];
+                vOff[i*18 + 17] = maxV;
                 meshVarMaxVerts_[i] = maxV;                      // draw count上限
                 info[i*4+2] = 0;                                  // 0=VS切偏移表模式
             } else {
@@ -1391,6 +1464,11 @@ void ParticleSystem::update(float dt) {
     ensureUBO();
     uploadEmitterData();
 
+    // ---- #1815: per-variant参数SSBO 懒创建 + 脏标记上传(物理/发射/渲染全消费方前置) ----
+    ensureVariantSSBO();
+    if (variantSSBO_ && variantDirty_.exchange(false))
+        uploadVariantParamsGL();
+
     // ---- #1778: emit UBO 提前到所有dispatch之前上传 —
     // 实测[upd-slow]分段: physics dispatch提交之后的首个buffer操作会承担
     // 驱动deferred验证(实测1.9s), dispatch之前则零成本。语义等价: emitUBO
@@ -1690,6 +1768,16 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             GLint wcLoc = myGetUniformLocation(gpu_->physicsProgram, "uEmitterWindCount");
             if (wcLoc >= 0) myUniform1i(wcLoc, emitterWindCount_);
         }
+        // #1815: per-variant Shader参数(binding=13; 纸片per-variant飘落物理)
+        if (variantSSBO_) {
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
+            GLint tbLoc = myGetUniformLocation(gpu_->physicsProgram, "uTexBase[0]");
+            if (tbLoc >= 0 && myUniform1iv) {
+                int tb[17];
+                for (int i = 0; i < 17; i++) tb[i] = particleTypeTexBase(i);
+                myUniform1iv(tbLoc, 17, tb);
+            }
+        }
 
 // 始终绑定背景图: 雨配套水花暗部检测需要亮度采样; 像素碰撞仍由uCollision2.w门控
 // hasSceneBg_: 从ImageArea/验收图实际上传后为true (纯黑纹理不得当暗部)
@@ -1765,6 +1853,23 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); // #1766-R3
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+            // #1815: 变体参数(纸片aspect发射) + 变体域动态扩域(注册变体可被随机发射)
+            if (variantSSBO_) {
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
+                GLint tbLoc = myGetUniformLocation(gpu_->emitProgram, "uTexBase[0]");
+                if (tbLoc >= 0 && myUniform1iv) {
+                    int tb[17];
+                    for (int i = 0; i < 17; i++) tb[i] = particleTypeTexBase(i);
+                    myUniform1iv(tbLoc, 17, tb);
+                }
+                GLint vcLoc = myGetUniformLocation(gpu_->emitProgram, "uTypeVariantCount[0]");
+                if (vcLoc >= 0 && myUniform1iv) {
+                    int vc[17];
+                    auto& reg = ParticleRegistry::instance();
+                    for (int i = 0; i < 17; i++) vc[i] = reg.variantDomainCount(i);
+                    myUniform1iv(vcLoc, 17, vc);
+                }
+            }
 
             // 环抢范围=物理CS窗口: 保证fwAllocChild分配的索引恒<csRange
             GLint prLoc = myGetUniformLocation(gpu_->emitProgram, "uPhysRange");
@@ -2062,6 +2167,9 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);   wuPTick("bindBase SSBO2 counter");
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); wuPTick("bindBase SSBO12 epoch");
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);   wuPTick("bindBase SSBO3 emitter");
+        // #1815: 变体参数SSBO(warmup期绑定, shader编译期引用binding13)
+        if (variantSSBO_)
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
         GLint wcLoc = myGetUniformLocation(gpu_->physicsProgram, "uEmitterWindCount");
         if (wcLoc >= 0) myUniform1i(wcLoc, 0);                               wuPTick("getUL+set uEmitterWindCount");
         GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
@@ -3494,6 +3602,23 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, meshVarOffSSBO_); // R10f: 非均匀变体偏移表
+        // #1815: per-variant Shader参数(uTexBase变体寻址/uVarTabMask表模式/SSBO外形+飘落)
+        if (variantSSBO_) {
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
+            GLint tbLoc = myGetUniformLocation(meshProgram_, "uTexBase[0]");
+            if (tbLoc >= 0 && myUniform1iv) {
+                int tb[17];
+                for (int i = 0; i < 17; i++) tb[i] = particleTypeTexBase(i);
+                myUniform1iv(tbLoc, 17, tb);
+            }
+            GLint vmLoc = myGetUniformLocation(meshProgram_, "uVarTabMask");
+            if (vmLoc >= 0 && myUniform1ui) {
+                uint32_t vmask = 0;
+                for (int t = 0; t < 17; t++)
+                    if (meshVarMaxVerts_[t] > 0) vmask |= (1u << t);
+                myUniform1ui(vmLoc, vmask);
+            }
+        }
 
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);

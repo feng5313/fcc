@@ -13,6 +13,7 @@
 #include "log.h"
 #include "particle_collision.h"
 #include "particle_mesh.h"
+#include "particle_registry.h"    // #1815: lua注册变体名/动态域(面板联动)
 #include "platform_time.h"       // platformGetTime (R3d分段插桩)
 #include "platform_win32.h"      // g_hwnd
 #include "plugins/plugin_host.h" // display override (music cover)
@@ -533,8 +534,21 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
   }
 }
 
-void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+// #1815: 面板程序化选变体(rpc select_variant调用; owner线程) —
+// 等价"模型分类"滑条切到texIdx: 设值+杀当前粒子+重建发射器。
+// (纸片等无变体专属默认逻辑的类型与滑条onChange完全同效; 昆虫/鸟/鱼等
+//  有变体默认参数的类型, 滑条路径的额外分支在renderUI UI线程侧, 此处不
+//  复刻 — 调试用途以纸片类为准)
+void ParticleUI::setPanelVariant(int texIdx) {
+  if (texIdx < 0) texIdx = 0;
+  if (texIdx > 16) texIdx = 16;
+  paramTexIdx_ = texIdx;
+  pendingKillAll_ = true;
+  rebuildCurrentSlotEmitter();
+  currentPreset_ = -1;
+}
+
+void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, typeIdx, force] { applyTypeDefaults(typeIdx, force); });
   if (typeIdx == (int)ParticleType::Splash)
@@ -551,54 +565,61 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   } // end if (!force)
   selectedType_ = typeIdx;
   if (g_particleTextures) {
+    // ★#1815: 动态变体域 — lua注册的动态槽位(vIdx≥内置数, 上限16)一并
+    // ensureSlots(贴图atlas生成/上传按需扩展); 无注册时=内置数(零回归)。
+    // 与 cs_emit uTypeVariantCount(实时读variantDomainCount)同源。
+    auto domCnt = [](int t, int builtin) {
+      int dom = ParticleRegistry::instance().variantDomainCount(t);
+      return dom > builtin ? dom : builtin;
+    };
     switch ((ParticleType)typeIdx) {
     case ParticleType::Leaf:
-      g_particleTextures->ensureSlots(TEX_LEAF_BASE, TEX_LEAF_COUNT);
+      g_particleTextures->ensureSlots(TEX_LEAF_BASE, domCnt(typeIdx, TEX_LEAF_COUNT));
       break;
     case ParticleType::Petal:
-      g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT);
+      g_particleTextures->ensureSlots(TEX_PETAL_BASE, domCnt(typeIdx, TEX_PETAL_COUNT));
       break;
     case ParticleType::Dandelion:
-      g_particleTextures->ensureSlots(TEX_DAND_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_DAND_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Paper:
-      g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_PAPER_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // #7913 火星开放10种模型
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, domCnt(typeIdx, 10)); // #7913 火星开放10种模型
       break;
     case ParticleType::Bird:
-      g_particleTextures->ensureSlots(TEX_FLY_BASE, TEX_FLY_COUNT);
+      g_particleTextures->ensureSlots(TEX_FLY_BASE, domCnt(typeIdx, TEX_FLY_COUNT));
       break;
     case ParticleType::Snow:
-      g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_SNOW_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Rain:
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // #1699 雪雹陨10变体
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, domCnt(typeIdx, 10)); // #1699 雪雹陨10变体
       break;
     case ParticleType::Lightning:
-      g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_LIGHT_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Fire:
-      g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_FIRE_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Steam:
-      g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_STEAM_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Smoke:
-      g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_SMOKE_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Firework:
-      g_particleTextures->ensureSlots(TEX_FW_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_FW_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Ripple:
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Insect:
-      g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+      g_particleTextures->ensureSlots(TEX_INSECT_BASE, domCnt(typeIdx, TEX_INSECT_COUNT));
       g_particleTextures->ensureSlots(TEX_WING_PNG_BASE, TEX_WING_PNG_COUNT);
       // #1599/#7658: perlin改为异步请求 — cache缺失时后台worker生成(不卡主线程~2s),
       // 就绪前 getPerlinNormalTex()=0, shader采样得0, flush时自动上传GPU+cache自愈 (#7658删除worley)
@@ -1970,7 +1991,7 @@ void ParticleUI::renderUI() {
     int prevTexIdx = paramTexIdx_;
     // 贴图选择 — 按selectedType_显示对应类型变体名称
     {
-      const char *variantNames[12];
+      const char *variantNames[16];   // #1815: 12→16(动态注册变体域上限)
       int variantCount = 0;
       const char *baseLabel = _(u8"默认");
       switch ((ParticleType)selectedType_) {
@@ -2074,6 +2095,30 @@ void ParticleUI::renderUI() {
         baseLabel = _(u8"随机");
         break;
       }
+      }
+      // ★#1815(风主#8437) 面板联动: lua注册变体覆盖/追加 —
+      // register_variant 注册的名字(i18n六语言已注入)替换内置名显示;
+      // 动态槽位(vIdx≥内置数, 域上限16)追加到滑条; 注册间隙位用通用名兜底。
+      // 每帧读取 → lua运行期注册/改名后面板即时刷新。
+      {
+        const int builtinCount = variantCount; // switch填的内置数(各类型不同)
+        std::vector<std::string> regNames;
+        int regN = ParticleRegistry::instance().getVariantNames(
+            selectedType_, regNames);
+        if (regN > 16) regN = 16;
+        if (regN > variantCount) variantCount = regN;
+        static char s_dynName[16][24];
+        for (int i = 0; i < variantCount; i++) {
+          bool reg = (i < (int)regNames.size() && !regNames[i].empty());
+          if (reg) {
+            variantNames[i] = _(regNames[i].c_str()); // i18n翻译名
+          } else if (i >= builtinCount) {
+            // 动态区间未注册的间隙位: 通用名(未注册i18n键→_()回显原文)
+            snprintf(s_dynName[i], sizeof(s_dynName[i]), u8"变体%d", i + 1);
+            variantNames[i] = _(s_dynName[i]);
+          }
+          // else: 保留switch内置名(纸片未注册时=default通用名, 零回归)
+        }
       }
       int maxIdx = variantCount;
       if (paramTexIdx_ < 0)

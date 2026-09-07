@@ -526,8 +526,17 @@ private:
       const ParticleSettings &s); // 仅设置成员变量(不创建emitter)
   void applyCustomParamsToEmitters(
       const std::vector<int> &ids);    // 将自定义参数应用到指定emitter列表
-  void applyTypeDefaults(int typeIdx, bool force = false); // 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
   void applyAnisoDefaults(int typeIdx, int texIdx); // 各向异性/法线贴图默认值恢复 (切换模型/恢复默认共用)
+
+public:
+  // #1815: 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
+  // (rpc select_type / 面板类型按钮共用; 内部自动路由owner线程)
+  void applyTypeDefaults(int typeIdx, bool force = false);
+  // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
+  // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
+  void setPanelVariant(int texIdx);
+
+private:
 
 
   // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)

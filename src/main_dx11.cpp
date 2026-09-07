@@ -55,6 +55,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "env.h"             // #1815: 全局状态统一单例(远程调试)
 #include "fcc_rpc.h"         // #1815: 通用RPC分发(app/env/particle/fbx域)
 #include "debug_server.h"    // #1815: --debug-server HTTP调试服务 + --host客户端
+#include "main_dispatch.h"   // #1815: 主线程任务分发(fbx等rpc域的主线程路由)
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -138,6 +139,81 @@ ViewerState g_viewer;
 
 int g_frameNo = 0;   // #1778-R3诊断: 主循环帧号
                      // #1815: 文件级定义(main内旧局部提升 — env.cpp app.frameNo 经extern访问)
+
+// ==== #1815: rpc截图(app.screenshot) — 任意线程请求, 主线程Present前消费 ====
+// 回读backbuffer(含ImGui粒子面板) → PNG落盘; 远程调试可视验收用。
+static std::atomic<bool> s_shotReq{false};
+static std::string s_shotPath;
+static std::mutex s_shotMtx;
+
+bool fccRequestScreenshot(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lk(s_shotMtx);
+        s_shotPath = pathUtf8;
+    }
+    s_shotReq.store(true);
+    return true;
+}
+
+// 主线程: ImGui渲染完成后、Present前调用(此刻backbuffer=完整帧含面板)
+static void consumeShotRequest() {
+    if (!s_shotReq.exchange(false)) return;
+    std::string path;
+    { std::lock_guard<std::mutex> lk(s_shotMtx); path = s_shotPath; }
+    if (path.empty() || !g_dx11.device || !g_dx11.context) return;
+
+    UINT w = (UINT)g_dx11.width, h = (UINT)g_dx11.height;
+    if (w < 2 || h < 2) return;
+    D3D11_TEXTURE2D_DESC sd = {};
+    sd.Width = w; sd.Height = h;
+    sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* stg = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &stg)) || !stg)
+        return;
+    // MSAA→resolve / 直接copy backbuffer
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        g_dx11.context->ResolveSubresource(stg, 0, g_dx11.msaaTex, 0,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    } else {
+        ID3D11Texture2D* bb = nullptr;
+        if (SUCCEEDED(g_dx11.swapChain->GetBuffer(
+                0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb) {
+            g_dx11.context->CopyResource(stg, bb);
+            bb->Release();
+        } else {
+            stg->Release();
+            return;
+        }
+    }
+    D3D11_MAPPED_SUBRESOURCE mp = {};
+    if (SUCCEEDED(g_dx11.context->Map(stg, 0, D3D11_MAP_READ, 0, &mp))) {
+        std::vector<uint8_t> rgba((size_t)w * h * 4);
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* row = (const uint8_t*)mp.pData + (size_t)y * mp.RowPitch;
+            uint8_t* o = rgba.data() + (size_t)y * w * 4;
+            for (UINT x = 0; x < w; ++x) {   // BGRA→RGBA
+                o[x*4+0] = row[x*4+2];
+                o[x*4+1] = row[x*4+1];
+                o[x*4+2] = row[x*4+0];
+                o[x*4+3] = row[x*4+3];
+            }
+        }
+        g_dx11.context->Unmap(stg, 0);
+        // stb_write用fopen(char*) — 路径须ASCII; 中文路径场景请调用方传ASCII路径
+        if (stbi_write_png(path.c_str(), (int)w, (int)h, 4, rgba.data(),
+                           (int)w * 4)) {
+            dbgPrint("[rpc-screenshot] %ux%u -> %s\n", w, h, path.c_str());
+        } else {
+            dbgPrint("[rpc-screenshot] PNG写入失败: %s\n", path.c_str());
+        }
+    }
+    stg->Release();
+}
 
 // #7649: 文件对话框初始目录 — 当前查看/编辑图片所在目录(主线程调用)
 // 编辑模式优先编辑对象路径, 否则看图当前图片; 取目录部分
@@ -968,7 +1044,10 @@ int main(int argc, char **argv) {
     if (code == 0xE06D7363 ||         // C++ exception — 已有 try-catch
         code == 0x80000003 ||         // breakpoint
         code == 0x406D1388 ||         // SetThreadName (MSVC线程命名，正常行为)
-        code == DBG_PRINTEXCEPTION_C) // OutputDebugString
+        code == DBG_PRINTEXCEPTION_C || // OutputDebugString
+        (code & 0xFFFFFF00u) == 0xE24C4A00u) // #1815: LuaJIT LJ_EXCODE(lua
+                                             // error()/运行时错误的SEH投递,
+                                             // lua_pcall一阶即捕获, 非崩溃)
       return EXCEPTION_CONTINUE_SEARCH;
 
     char tmp[512];
@@ -1813,6 +1892,7 @@ int main(int argc, char **argv) {
 
   // ---- #1815: --debug-server [port] HTTP 远程调试服务 ----
   // Env 单例在首次访问时注册 config.*(依赖 settingsInit 已加载 fcc.json)。
+  fcc::mainThreadInit();  // #1815: 标记主线程id(须先于debug-server收rpc请求)
   if (s_dbgSrvPort > 0) {
     Env::instance().debugServerPort = s_dbgSrvPort;
     int got = debugServerStart(s_dbgSrvPort);
@@ -3447,6 +3527,11 @@ int main(int argc, char **argv) {
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
+
+    // #1815: 主线程任务泵 — 每帧顶部无条件执行(mainThreadSync等待者在此
+    // 完成; 配套lua renderDrawCallback try_lock_for防互等死锁, 详见
+    // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
+    fcc::mainThreadPump();
 
     // #1632: shader 热重载检测 (内部节流500ms; 变化时主线程回调各组重建)
     shaderMgr::pollHotReload();
@@ -6009,6 +6094,8 @@ int main(int argc, char **argv) {
 
       double _tPresStart = platformGetTime();
       g_curStageStr = "present";
+      // #1815: rpc截图请求消费 — 此刻backbuffer含完整帧(ImGui面板已渲染)
+      consumeShotRequest();
       // VSync (#1647): vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
       // (见下方帧率限制段), 不再用 Present(1):
       //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;

@@ -38,6 +38,7 @@
 #include <deque>
 #include <tuple>
 #include <condition_variable>
+#include <chrono>   // #1815: timed_mutex try_lock_for(ms) 防互等死锁
 #include <unordered_map>
 
 namespace fs = std::filesystem;
@@ -100,7 +101,10 @@ static std::mutex g_resultQueueMutex;
 
 // Render-thread UI callbacks (executed inside ImGui frame on main/render thread)
 static std::vector<int> g_cbRenderUI;
-static std::mutex g_luaRenderMutex; // Protects Lua state during render-thread callbacks
+// Protects Lua state during render-thread callbacks.
+// #1815: timed_mutex — renderDrawCallback用try_lock_for限时获取(见其注释),
+// 消除"worker持锁等主线程pump ↔ 主线程阻塞抢锁"互等死锁。
+static std::timed_mutex g_luaRenderMutex;
 
 static std::thread g_workThread;
 static std::atomic<bool> g_workThreadRunning{false};
@@ -1438,7 +1442,10 @@ static bool menuVisibleBridge(void* userdata) {
         if (it != g_menuVisibleRef.end()) visRef = it->second;
     }
     if (visRef == 0) return true;
-    std::lock_guard<std::mutex> lk(g_luaRenderMutex);
+    // #1815: 限时获取(防worker持锁rpc同步期间主线程阻塞死锁, 同renderDrawCallback);
+    // 拿不到锁时按"可见"处理(菜单少过滤一项, 无功能损坏)
+    std::unique_lock<std::timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
+    if (!lk.try_lock_for(std::chrono::milliseconds(2))) return true;
     lua_rawgeti(g_L, LUA_REGISTRYINDEX, visRef);
     if (lua_pcall(g_L, 0, 1, 0) != LUA_OK) {
         lua_pop(g_L, 1);
@@ -1520,17 +1527,31 @@ static void renderDrawCallback(void* /*userdata*/) {
     if (g_L && !g_cbRenderUI.empty()) {
         std::vector<int> cbs;
         {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
-        // Lock Lua state mutex to prevent concurrent access from worker thread
-        std::lock_guard<std::mutex> lk(g_luaRenderMutex);
-        for (int ref : cbs) {
-            int top = lua_gettop(g_L);
-            lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
-            int r = lua_pcall(g_L, 0, 0, 0);
-            if (r != LUA_OK) {
-                const char* err = lua_tostring(g_L, -1);
-                luaLog("[Lua] on_render error: %s", err ? err : "(unknown)");
+        // #1815: 限时获取 — lua worker可能正持锁执行长rpc任务(fcc.rpc主线程
+        // 同步等待主循环pump), 若此处无限阻塞抢锁 → 主线程停摆 → pump永不执行
+        // → worker永等 → 互等死锁。改为2ms内拿不到就跳过本帧lua on_render
+        // 回调(画面轻微停帧可接受, 主循环帧率不受损—同步往返更快); 下方
+        // drawQueue段不涉lua状态, 照常执行。
+        std::unique_lock<std::timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
+        if (lk.try_lock_for(std::chrono::milliseconds(2))) {
+            for (int ref : cbs) {
+                int top = lua_gettop(g_L);
+                lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
+                int r = lua_pcall(g_L, 0, 0, 0);
+                if (r != LUA_OK) {
+                    const char* err = lua_tostring(g_L, -1);
+                    luaLog("[Lua] on_render error: %s", err ? err : "(unknown)");
+                }
+                lua_settop(g_L, top);
             }
-            lua_settop(g_L, top);
+        } else if (!cbs.empty()) {
+            // 限流: 每秒最多1条(长任务期间每帧都跳, 不刷日志)
+            static std::chrono::steady_clock::time_point s_lastSkipLog{};
+            auto now = std::chrono::steady_clock::now();
+            if (now - s_lastSkipLog >= std::chrono::seconds(1)) {
+                s_lastSkipLog = now;
+                luaLog("[Lua] on_render skipped: worker busy (rpc sync)");
+            }
         }
     }
 
@@ -2434,7 +2455,7 @@ static void workerThreadFunc() {
 
         for (auto& task : tasks) {
             if (!g_L) break;
-            std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+            std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
             int top = lua_gettop(g_L);
             // Execute code and capture return value as string
             std::string output;
@@ -2478,7 +2499,7 @@ static void workerThreadFunc() {
         // --- Process update callbacks (throttled) ---
         if (g_needUpdateCallback.exchange(false)) {
             if (g_L) {
-                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 std::vector<int> cbs;
                 {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
                 double t = g_pendingUpdateTime;
@@ -2509,7 +2530,7 @@ static void workerThreadFunc() {
                 }
             }
             if (hasEvt && g_L) {
-                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 auto& [source, w, h] = evt;
                 std::vector<int> cbs;
                 {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
@@ -2544,7 +2565,7 @@ static void workerThreadFunc() {
                  auto it = g_keybindHandlers.find(actionId);
                  if (it != g_keybindHandlers.end()) handlerRef = it->second;}
                 if (handlerRef < 0) continue;
-                std::lock_guard<std::mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 int top = lua_gettop(g_L);
                 lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
                 int r = lua_pcall(g_L, 0, 0, 0);
@@ -2561,7 +2582,7 @@ static void workerThreadFunc() {
         // while coroutines yield, so the render thread is never stalled by
         // long downloads).
         if (g_L) {
-            std::lock_guard<std::mutex> rlk(g_luaRenderMutex);
+            std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
             int top = lua_gettop(g_L);
             pumpHttpResultsLocked(g_L);
             lua_settop(g_L, top);
@@ -2672,7 +2693,7 @@ static void pluginShutdown() {
     // Clear render callbacks first so renderDrawCallback stops touching Lua
     {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.clear();}
     if (g_luaReady && g_L) {
-        std::lock_guard<std::mutex> rlk(g_luaRenderMutex);
+        std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
         for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbRenderUI) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);

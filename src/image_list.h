@@ -139,6 +139,11 @@ public:
     /// @return true 表示新条目已加入
     bool addFile(const fs::path& p);
 
+    /// ★#1815: 按路径定位列表索引(与contains/applyPaths同一normPathKey归一化:
+    /// weakly_canonical+小写+分隔符统一), 正/反斜杠/相对路径均可匹配。
+    /// 找不到返回-1。主线程调用(列表可能被异步排序重排)。
+    int indexOfPath(const fs::path& p) const;
+
 private:
     void cancelAsyncList();
     /// ★#1706: entry()/source() 越界访问诊断 — 限流打印(仅前8次), 定位越界调用方

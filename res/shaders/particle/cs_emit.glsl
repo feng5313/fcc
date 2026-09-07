@@ -27,6 +27,14 @@ uniform sampler2D uWaterMaskTex;
 // 世界域换算仅"图居中+RT==AABB"时成立, 缩放(图心偏移+RT封顶/量化)即错位
 // =出生采样错域根因。
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
+// === #1815: 动态变体系统 ===
+// uTypeVariantCount[type]=随机发射变体域总数(=max(内置数, registry注册数))
+// — Lua注册的动态变体(槽位base+10..15)可被随机发射到
+uniform int uTypeVariantCount[17];
+// varParams[type*48+variant*3+i](binding=13, 与vs/cs_physics同布局):
+// i=0 shape(mode,aspect,scale,bend) — 纸片出生aspect从SSBO读(默认=旧表)
+uniform int uTexBase[17];
+layout(std430,binding=13) readonly buffer VariantParams { vec4 varParams[]; };
 uint rngState;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
 // 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
@@ -202,6 +210,12 @@ void main(){
     // Leaf 10种, Petal 12种, Rain 1种, 火星10种(#7913), 飞鸟10种(#1679), 其余10种
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
                    : (pt==7u) ? 1.0 : 10.0;
+    // #1815: 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
+    // Lua注册的新变体(base+10..15)随机发射可选中
+    {
+        int dvc = uTypeVariantCount[min(int(pt), 16)];
+        if (dvc > int(numVariants)) numVariants = float(dvc);
+    }
     // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
     // 不再在shader中硬编码, 避免删/增粒子类型时遗漏
     float typeBase = e.extraParams.w;
@@ -261,8 +275,9 @@ void main(){
         }
         case 2: shapeParam=0.3; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
         case 3: { // Paper: shapeParam varies by variant for mesh VS deformation
-            float pa[10]=float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
-            shapeParam = pa[min(variant,9u)];
+            // #1815: aspect读variantParams SSBO(默认=旧硬编码表; Lua改aspect即时生效于新粒子)
+            vec4 psh = varParams[3*48 + min(variant,15u)*3 + 0];
+            shapeParam = max(psh.y, 0.05);
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
             irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
             break;

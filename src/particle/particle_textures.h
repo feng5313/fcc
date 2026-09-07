@@ -86,6 +86,14 @@ static constexpr int TEX_FISH_EYE = 166;
 
 static constexpr int TEX_COUNT   = 167;
 
+// ============================================================================
+// #1815: 动态变体槽位 — 把固定槽数扩成可动态添加的容量
+// atlas UV 表(ParticleSystem::atlasUVs_[256*4])原生上限 256;
+// [TEX_COUNT, TEX_SLOT_CAPACITY) 为动态槽(Lua 注册新变体用, 固定 128x128)
+// ============================================================================
+static constexpr int TEX_SLOT_CAPACITY = 256;
+static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
+
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
@@ -161,6 +169,15 @@ public:
     // 返回null表示slot无效
     const uint8_t* getSlotPixels(int slot, int& w, int& h, int& stride) const;
 
+    // === #1815: 动态变体支持 ===
+    // 外部(Lua)自定义像素直接入异步上传队列(线程安全; 像素拷贝后返回)
+    // w/h 必须与槽位布局一致(动态槽=128x128); GL线程 flushPendingUploads 上传
+    bool setSlotPixelsAsync(int slot, const uint8_t* rgba, int w, int h);
+    // slot 状态查询(rpc/info 用)
+    bool slotGenerated(int slot) const;
+    bool slotUploaded(int slot) const;
+    void getSlotDim(int slot, int& w, int& h) const;
+
 private:
     ptex::TextureAtlas atlas_;
     std::vector<float> atlasUVData_;
@@ -168,9 +185,10 @@ private:
     uint32_t perlinNormalTex_ = 0; // Perlin法线贴图纹理 (256x256)
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
-    bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素(已拷贝到atlas CPU缓冲)
-    bool slotUploaded_[TEX_COUNT] = {};  // 每个slot是否已上传GPU
-    int pendingUploadStart_ = TEX_COUNT; // 待上传范围起始
+    // #1815: 数组容量 167内置+89动态 = TEX_SLOT_CAPACITY(256)
+    bool slotGenerated_[TEX_SLOT_CAPACITY] = {}; // 每个slot是否已生成像素(已拷贝到atlas CPU缓冲)
+    bool slotUploaded_[TEX_SLOT_CAPACITY] = {};  // 每个slot是否已上传GPU
+    int pendingUploadStart_ = TEX_SLOT_CAPACITY; // 待上传范围起始
     int pendingUploadEnd_ = 0;           // 待上传范围结束
 
     // === 异步纹理生成 (后台worker线程) ===
@@ -178,7 +196,7 @@ private:
     std::mutex asyncMutex_;
     std::condition_variable asyncCV_;
     std::queue<int> pendingSlots_;       // 等待生成的slot队列
-    bool slotQueued_[TEX_COUNT] = {};    // 标记slot已入队(防止重复入队)
+    bool slotQueued_[TEX_SLOT_CAPACITY] = {};    // 标记slot已入队(防止重复入队)
     std::vector<std::pair<int, ptex::Texture>> completedTextures_; // worker完成的纹理
     std::atomic<bool> shutdownFlag_{false};
     bool workerStarted_ = false;

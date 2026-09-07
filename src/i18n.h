@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 #include <cstdint>
+#include <mutex>   // #1815: setTranslation(lua worker运行期注册) vs tr(渲染线程)并发保护
 
 // Supported languages
 enum class Language {
@@ -59,6 +60,9 @@ public:
     // Set translation for a key in a specific language
     void setTranslation(const std::string& langCode, const std::string& key, const std::string& value);
 
+    // #1815: 指定语言查询(不切换当前语言, 无副作用; 未注册回退key原文)
+    std::string trIn(const std::string& langCode, const char* key) const;
+
     // Check if a key exists in current language
     bool hasTranslation(const std::string& key) const;
 
@@ -69,6 +73,11 @@ public:
 private:
     I18n();
     void initDefaults();
+
+    // #1815: 运行期翻译注册(lua worker)与查询(渲染线程)并发保护。
+    // unordered_map节点稳定(插入不失效既有元素引用) — tr()解锁后返回
+    // 元素内部c_str()仍安全(无erase路径)。
+    mutable std::mutex m_rwMtx;
 
     // alignas(64) 防止false sharing和内存对齐导致的SSO损坏
     alignas(64) std::string m_currentCode = "en_US";

@@ -121,6 +121,10 @@ public:
     const ParticleMesh& getMesh(int type) const { return meshes[type]; }
     int getMeshCount() const { return (int)meshes.size(); }
     const ParticleMesh* getAllMeshes() const { return meshes.data(); }
+    // #1815: Lua set_mesh — 可变访问(整type重建后需重新setMeshData上传GPU)
+    ParticleMesh* mutableMesh(int type) {
+        return (type >= 0 && type < (int)meshes.size()) ? &meshes[type] : nullptr;
+    }
 
     // === Mesh Cache (预生成, 避免每次运行时生成82728顶点) ===
     bool saveCache(const char* path);
