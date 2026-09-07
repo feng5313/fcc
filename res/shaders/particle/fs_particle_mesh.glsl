@@ -38,7 +38,6 @@ uniform vec2 uScreenSize;
 uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
-uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出aniso
 uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
@@ -681,11 +680,6 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
         //             shiftedColor接管显示, 模拟结构色在掠射角发光!
         finalDiffuse = mix(diffuse, shiftedColor, blend);
     }
-    // debug modes
-    if(uDebugMode == 1) return diffuse;
-    if(uDebugMode == 2) return clamp(specular, 0.0, 1.0);
-    if(uDebugMode == 3) return N_spec * 0.5 + 0.5;
-    if(uDebugMode == 4) return finalDiffuse;
 
     return finalDiffuse + specular;
 }
@@ -2176,8 +2170,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         } else {
         a = tc.a * vColor.a * endFade * atmosW;
         if(a < 0.005) discard;
-        // DEBUG: uDebugMode==14 输出贴图alpha灰度 (验证翅膀形状是否来自贴图)
-        if(uDebugMode == 14){ fragColor = vec4(vec3(tc.a), tc.a); return; }
         // ====================================================================
         // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色各向异性
         // ====================================================================
@@ -2359,8 +2351,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异
         // 归一化会把增亮的眩光斑点压回1.0, 抹掉明暗对比
         col = clamp(col, 0.0, 4.0);
-        // DEBUG: uDebugMode==13 直接输出col(不乘alpha)看真实颜色
-        if(uDebugMode == 13){ fragColor = vec4(col, 1.0); return; }
         fragColor = vec4(col*a, a);
         return;
       } else if(vType==5u){

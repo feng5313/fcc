@@ -532,12 +532,6 @@ public:
     void render(uint32_t textureAtlas);
     const SystemStats& getStats() const { return stats_; }
 
-    // === 测试接口: 直接写入单粒子数据到SSBO并渲染 ===
-    // 写入一个正面朝向(pitch=0,roll=0)的静态粒子, 跳过物理模拟
-    void injectSingleParticle(int type, int texIdx, float hue, float lightness,
-                              float size, float posZ = 0.0f, float rollDeg = 0.0f, float pitchDeg = 0.0f);
-    // 仅渲染(不执行update/physics/emit)
-    void renderOnly(uint32_t textureAtlas);
     // 棉花白云光照方向
     void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
 
@@ -573,114 +567,16 @@ public:
     void setNormalStrength(float s) {
         for (auto& em : emitters_) em.normalStrength = s;
     }
-    void setDebugMode(int m) { debugMode_ = m; }
-    void setTestFlags(int f) { testFlags_ = f; }
 
-    // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
-    void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
-        if (typeIdx >= 0 && typeIdx <= 16) {
-            typeVfx_[typeIdx][0] = a; typeVfx_[typeIdx][1] = b; typeVfx_[typeIdx][2] = c;
-        }
-    }
-    // auto-test专用: 覆盖per-type光照/各向异性/法线 (在injectSingleParticle之后、renderOnly之前)
-    // R9n76: 置位typeLightTestSet_ — renderOnly兜底(typeLight_[i][2]<0.01时回填
-    // 全局默认)会破坏全黑验证用例(lr/lp/ls=0+amb=0), 已test注入的槽跳过兜底
-    void setTypeLightForTest(int typeIdx, float roll, float pitch, float str, float ambient) {
-        if (typeIdx >= 0 && typeIdx <= 16) {
-            typeLight_[typeIdx][0] = roll;
-            typeLight_[typeIdx][1] = pitch;
-            typeLight_[typeIdx][2] = str;
-            typeLight_[typeIdx][3] = ambient;
-            typeLightTestSet_[typeIdx] = true;
-        }
-    }
-    void setTypeAnisoForTest(int typeIdx, float r, float g, float b, float s) {
-        if (typeIdx >= 0 && typeIdx <= 16) {
-            typeAniso_[typeIdx][0] = r; typeAniso_[typeIdx][1] = g;
-            typeAniso_[typeIdx][2] = b; typeAniso_[typeIdx][3] = s;
-        }
-    }
-    void setTypeNormalForTest(int typeIdx, float useNormal, float strength) {
-        if (typeIdx >= 0 && typeIdx <= 16) {
-            typeNormalWind_[typeIdx][0] = useNormal;
-            typeNormalWind_[typeIdx][1] = strength;
-        }
-    }
-    void setEnvTimeForTest(float t) { env_.time = t; }
-    // 固定种子 (测试用): -1=随机(默认), >=0=固定种子
-    void setTestSeed(int seed) { testSeed_ = seed; }
-    // R9n69q: auto-test正交门控 (1=mesh VS相机拉远15倍压平透视, 形态评估无失真)
-    void setTestOrtho(float v) { testOrtho_ = v; }
-    // #7934: 注入粒子寿命比覆盖 (测试用): -1=按类型默认, 0..1=固定剩余寿命比
-    void setTestLifeRatio(float r) { testLifeRatio_ = r; }
-
-    // 获取particleSSBO句柄 (供test_runner直接读回粒子数据)
-    uint32_t getParticleSSBO() const;
-
-    // 读取第一个存活粒子的数据 (供test_runner使用)
-    // out: 24 floats (posSize, velLife, rotation, angVel, typeColor, extra)
-    // 返回粒子索引, -1=没有存活粒子
-    int readFirstAliveParticle(float out[24], int maxSearch = 0) const;
-    // #1699R5 诊断: 全池alive粒子按type统计 + 第一颗type4(火星)详情
-    // (idx,x,y,size,life,texIdx,vx,vy) — 拖尾/爆炸spawn链验证, auto-test专用
-    void debugScanTypeCounts(int counts[17], float firstType4[8], float firstType8[8] = nullptr) const;
-    // #1699R3: auto-test鱼群编队验收 — 回读全部活粒子位置(xyz三元组平铺)
-    int readAliveParticlePositions(std::vector<float>& out, int maxN = 4096) const;
-    // #1699R12 A2游动行为验收 — 回读全部活粒子状态, 每粒子7 floats:
-    // (px,py,pz, vx,vy,vz, yaw) yaw=SSBO槽15(angVel.w, CS持久化航向,
-    // 语义=atan(-dx,-dz)→航向向量(dx,dz)=(-sin,-cos)); 槽索引顺序=配对稳定
-    int readAliveParticleStates(std::vector<float>& out, int maxN = 4096) const;
-    // #1699R16 鱼轨迹诊断(#8308): 同上, 但每粒子8 floats, 首位=SSBO槽索引
-    // (出生→销毁全程跟踪配对, 不依赖窗内无生死假设); maxSlots限制回读槽范围
-    // (活粒子恒在物理CS窗口内低槽位, 小范围回读供每帧高频调用)
-    int readAliveParticleStatesSlot(std::vector<float>& out, int maxN = 4096,
-                                    int maxSlots = 0) const;
     // #1762R19b 漂移诊断(风主#8314续"鱼整体漂移"): 回读type6鱼状态, 每粒子
     // 8 floats (px,py,pz, vx,vy,vz, yaw, beatE) — 质心/速度场分析用
     int readFishStates(std::vector<float>& out, int maxN = 4096) const;
-
-    // #1766(风主#8321) 烟花crackle乘数效应量化探针 — 全池扫描type13按phase分桶:
-    // out[0]=壳弹(phase<0.5) out[1]=爆星(0.5-1.5) out[2]=拖尾(1.5-2.4)
-    // out[3]=crackle(2.4-2.9) out[4]=配额占位(≥2.9) out[5]=type13总数
-    // outMaxBomb=当前alive爆星/壳弹的最大bombSize(shapeParam)
-    // #1766 探针: outSeedStar[10]=爆星桶(phase0.5-1.5)按seedT(angVel.w)分解
-    // (定位是哪种模型在灌爆星桶); outCnt={freeCount,aliveCount,emitterAlive[0],fwRing}
-    // outShellInfo[16]=前4个壳弹槽位 (slot,pitch已喷计数,life,initLife)×4 —
-    // 判别「壳弹每帧重喷(pitch恒0)」vs「壳弹数量增殖」
-    // outGhost[24]=首个幽灵槽位(phase<0.5且initLife<0.01)完整24 floats, 无则全-1e9
-    // outGhostSlot=幽灵槽位号(与outGhost配对, -1=无) — #1766-R5: 不再覆盖outGhost[0]
-    // (旧版槽号覆盖p[0]=pos.x, 探针打印整体错位1格导致字段误读)
-    void debugScanFireworkPhases(int out[6], float& outMaxBomb, int outSeedStar[10],
-                                 uint32_t outCnt[4], int outShellInfo[16] = nullptr,
-                                 float outGhost[24] = nullptr,
-                                 int* outGhostSlot = nullptr,
-                                 int outShellSeed[8] = nullptr,
-                                 float outBadShell[24] = nullptr,
-                                 int* outBadShellSlot = nullptr,
-                                 int outHealth[8] = nullptr) const;
-    // #1766-R9: 池健康诊断 — 物理窗口回落安全性 (窗口≥最大活索引?)
-    int debugCsRangeFloor() const { return csRangeFloor_; }
-    // #1766: fwSfx事件累计 (consume点CPU累加, 探针读取): 0=mortar 1=light 2=heavy 3=crackle
-    static void getFwSfxTotals(uint32_t out[4]);
-
-    // 统计存活粒子 size 分布 (供 auto-test 诊断 paramSize→psize 链路)
-    // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计
-    int getParticleSizeStats(float& outMin, float& outMax, float& outAvg) const;
 
     /// #1686: 是否存在会消费外部风(微风/声浪)的活跃发射器 —
     /// 任何类型只要微风/声浪系数>0即算消费 (雨/火焰等系数为0时自然不算)。
     /// 供 softbody_render(微风源) / airwave(声浪WASAPI捕获) 判定
     /// 纯粒子场景(云雾/烟雾等)不因无线框/水波而失去风力源。
     bool hasExternalWindConsumers() const;
-
-    /// #1686: 计算云雾(t11)/烟雾(t12) 的FS密度场风致平流 drive (0~1) —
-    /// 公式与物理CS动态平流上限一致: max(|合成风|×windFactor/12, 归一化外部风)。
-    /// windFactor取该类型首个emitter的override, 无则类型默认。
-    void computeCloudWindDrive(float& drvSteam, float& drvSmoke) const;
-
-    /// #1686b: 诊断 — 按类型扫描粒子SSBO, 返回该类型第一个活粒子的
-    /// [posX, posY, velX, velY, extraY(emitterId)]; 找不到返回false
-    bool readFirstAliveOfType(int type, float out[5], int maxSearch = 0) const;
 
     // jquery.ripples interactive: 元素内像素坐标(原点左上) + 按下态
     void setRipplePointer(float x, float y, bool inside, bool buttonDown);
@@ -725,7 +621,6 @@ private:
     // per-type 光照参数 (由发射器上传, 渲染着色器读取)
     // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
     float typeLight_[17][4] = {};
-    bool typeLightTestSet_[17] = {}; // R9n76: test注入过的槽, renderOnly兜底跳过
     // per-type 各向异性/法线参数 (由发射器上传, 渲染着色器读取)
     // [anisoR, anisoG, anisoB, anisoStrength]
     float typeAniso_[17][4] = {};
@@ -850,7 +745,6 @@ private:
     float rippleDropAccum_ = 0.0f;
     bool rippleSimReady_ = false;
     bool rippleSimWasActive_ = false; // #1699R6h9: active上升沿清残留波场
-    bool rippleTestInjected_ = false; // #1699R6h9: 0x100验收注入边沿 (一次性)
     int rippleSimFailCnt_ = 0;        // #1699R6h9: 创建失败冷却计数 (≥3停止重试)
     // interactive pointer (jquery.ripples)
     float ripplePtrX_ = -1.0f, ripplePtrY_ = -1.0f;
@@ -862,22 +756,16 @@ private:
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
     int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
-    int lastInjectType_ = -1;      // injectSingleParticle 的类型 (renderOnly 优化)
     // 全局方向光照: roll/pitch [0,360), strength [0,2]
     float lightDirRoll_ = 0.0f;   // 光照方向旋转角 (度)
     float lightDirPitch_ = 0.0f;  // 光照俯仰角 (度)
     float lightDirStr_ = 1.0f;    // 0=无方向光照, 1=默认, 2=强
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
-    int testSeed_ = -1; // auto-test固定种子: -1=随机, >=0=固定
-    float testOrtho_ = 0.0f; // R9n69q: mesh VS正交门控(auto-test形态评估用)
-    float testLifeRatio_ = -1.0f; // #7934: 注入寿命比覆盖: -1=按类型默认, 0..1=固定
 
     // v50: 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float envAmbientCoef_ = 0.8f;
-    int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=aniso
-    int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();
@@ -898,7 +786,7 @@ private:
     void rippleUpdateSim();
     // #1699R6h9: 模拟驱动 (render() mesh pass前调用; GL上下文内):
     // 消费DX转发落点队列 + 每帧 updateSim×1; testMode=0x100验收注入
-    void rippleStepSim(bool testMode);
+    void rippleStepSim();
     void drawFullscreenRipples(bool testMode);
     bool queryRippleActive() const;
     void queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,

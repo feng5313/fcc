@@ -353,126 +353,6 @@ public:
   // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理
   bool renderToBoundFBO(int w, int h, float dt);
 
-  // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
-  // type=0..16, texIdx=atlas相对变体索引(与正式emitter一致: vTexIdx=typeBase+texIdx,
-  //   昆虫texIdx=0..9对应变体, 如8=炫彩蝶), hue/lit/size=粒子参数
-  // rollDeg/pitchDeg: 粒子旋转角度 (0,0=正面俯视, 90,0=侧视)
-  // warmupFrames: 渲染前物理预热帧数(昆虫翅膀扇动进入稳定态, 0=只渲染当前态)
-  bool renderSingleParticleToPixels(unsigned char *pixelBuffer, int w, int h,
-                                    int type, int texIdx, float hue, float lit,
-                                    float size, float rollDeg = 0.0f,
-                                    float pitchDeg = 0.0f,
-                                    int warmupFrames = 0);
-  double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
-
-  // #1699R3c 帧率基准(#8090 "4000fps→50fps"): 满编稳态场景每帧实测成本
-  // (type/texIdx=粒子类型与变体, count/emitRate=满编数与出生率,
-  //  warmupFrames预热后计测measureFrames帧: 每帧=完整GPU管线 update+render,
-  //  无readback干扰, 结尾glFinish同步取墙钟) — 返回平均帧毫秒(-1=失败)。
-  // bw/bh=离屏FBO分辨率: 512²轻载对照 + 1920×1080真实填充率(FS像素着色
-  // 在4K级分辨率的开销只有大FBO才暴露)。
-  // 用途: 鸟(成熟基线)/鱼群/雪雹陨同法对照, 场景间ms差=新特效真实成本。
-  // #1762(帧率#8314-5): water=true → 全水域mask+水波emitter(折射/变暗/俯视/
-  // CS mask限域全链路+水波ring渲染) — 用户真实水景场景对照。
-  float benchmarkScenarioMs(int type, int texIdx, int count, float emitRate,
-                            int warmupFrames = 90, int measureFrames = 180,
-                            int bw = 512, int bh = 512, bool water = false);
-
-
-  // billboard worley 隔离测试: 静止2D quad直接跑worley2D着色
-  void renderWorleyBillboardTest();
-  // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
-  // 设置后, inject 之后 renderOnly 之前会覆盖 typeVfx / lightDir / envTime
-  void setTestVfx(float a, float b, float c) {
-    testVfxA_ = a;
-    testVfxB_ = b;
-    testVfxC_ = c;
-  }
-  // #1675/#1686i: 火焰喷射方向 override (角度0~360°, 0=上,90=右,顺时针); -1=不覆盖
-  void setTestVfxE(float e) { testVfxE_ = e; }
-  void setTestLight(float roll, float pitch, float str) {
-    testLightRoll_ = roll;
-    testLightPitch_ = pitch;
-    testLightStr_ = str;
-  }
-  // #1699R9n76: 环境光系数 override (-1=不覆盖; 全黑验证用例 lr/lp/ls=0+amb=0)
-  void setTestEnvAmbientCoef(float c) { testEnvAmbientCoef_ = c; }
-  void setTestTime(float t) { testEnvTime_ = t; }
-  void setTestAniso(float r, float g, float b, float str) {
-    testAnisoR_ = r;
-    testAnisoG_ = g;
-    testAnisoB_ = b;
-    testAnisoStr_ = str;
-    testAnisoEn_ = true;
-  }
-  void setTestDebugMode(int m) { testDebugMode_ = m; }
-  void setTestFlags(int f) { testFlags_ = f; }
-  // #1699R9d: auto-test鼠标注入 (e2e-watermask-fishmouse 水面鱼鼠标过滤) —
-  // 覆盖真实鼠标世界坐标/吸引激活度 (attract=-999哨兵=不覆盖; inside强制true)
-  void setTestMouse(float x, float y, float attract) {
-    testMouseX_ = x;
-    testMouseY_ = y;
-    testMouseAttract_ = attract;
-  }
-  // #1699R9n100m2: e2e真实鼠标屏蔽 — headless测试环境GetCursorPos返回桌面
-  // 真实光标, 恰在屏幕矩形内时mouseInside=true→uMouse.z=满强度吸引/驱散,
-  // 鼠标力非确定性污染鱼群轨迹e2e(实测vel.z±220px/s原地画圈)。生产恒false。
-  void setTestMouseDisabled(bool off) { testMouseDisabled_ = off; }
-  // #1699R9e: 鱼群特写视角注入 (默认-999=不覆盖, 用类型语义视角)
-  void setTestViewAngle(float va) { testViewAngle_ = va; }
-  void clearTestOverrides() {
-    testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
-    testVfxE_ = -1.0f;
-    testLightRoll_ = -999.0f;
-    testLightPitch_ = -999.0f;
-    testLightStr_ = -1.0f;
-    testEnvAmbientCoef_ = -1.0f;
-    testEnvTime_ = -1.0f;
-    testSeed_ = -1;
-    testLifeRatio_ = -1.0f;
-    testAnisoEn_ = false;
-    testDebugMode_ = 0;
-    testFlags_ = 0;
-    testMouseAttract_ = -999.0f;
-    testViewAngle_ = -999.0f;
-    testMouseDisabled_ = false; // #1699R9n100m2
-  }
-  void setTestSeed(int seed) { testSeed_ = seed; }
-  // #7934: 火焰快熄灭态注入 — 覆盖注入粒子寿命比 (0..1, -1=不覆盖)
-  void setTestLifeRatio(float r) { testLifeRatio_ = r; }
-
-  // 测试接口: 清除所有发射器 (用于auto-test)
-  void clearAllEmitters() { clearAllSlotEmitters(); }
-  // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)
-  void simulateCustomButtonClick(int typeIdx);
-  // auto-test专用: 设置昆虫类型+指定变体(0-based isv), 从INI读取颜色/glow/freq
-  void setupAutoTestInsect(int isv);
-  // 测试接口: 获取指定slot的emitter ID列表
-  const std::vector<int> &getEmitterIdsForSlot(int slot) const {
-    static const std::vector<int> empty;
-    if (slot < 0 || slot >= (int)slotEmitterGroups_.size())
-      return empty;
-    return slotEmitterGroups_[slot];
-  }
-  // 测试接口: 获取slot数量
-  int getSlotCount() const { return (int)slotEmitterGroups_.size(); }
-  // 测试接口: 获取/设置当前slot (auto-test诊断用)
-  int getCurrentSlot() const { return currentSlot_; }
-  void setCurrentSlotForTest(int s) { currentSlot_ = s; }
-  // 测试接口: 获取内部scope计算结果 (auto-test诊断用)
-  void getScopeParams(float &w, float &h, float &offX, float &offY) const {
-    w = scopeW_;
-    h = scopeH_;
-    offX = scopeOffX_;
-    offY = scopeOffY_;
-  }
-  int getScreenW() const { return screenW_; }
-  int getScreenH() const { return screenH_; }
-  // 测试接口: 获取最后应用的设置列表
-  const std::vector<ParticleSettings> &getLastAppliedSettings() const {
-    return lastAppliedSettings_;
-  }
-
 private:
   void setScreenSize(int w, int h) {
     screenW_ = w;
@@ -560,26 +440,6 @@ private:
   bool normalMapEnabled_ = true; // 法线贴图开关 (默认开)
   float normalStrength_ = 0.3f;  // 法线贴图强度 (0~1, 默认0.3)
 
-  // === auto-test 参数 override ===
-  float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
-  float testVfxE_ = -1.0f; // #1675: 火焰喷射方向override(-1=不覆盖)
-  float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f,
-        testLightStr_ = -1.0f;
-  float testEnvTime_ = -1.0f;
-  int testSeed_ = -1;
-  float testLifeRatio_ = -1.0f; // #7934: 火焰快熄灭态注入(-1=不覆盖)
-  bool testAnisoEn_ = false;
-  float testAnisoR_ = 0, testAnisoG_ = 0, testAnisoB_ = 0, testAnisoStr_ = 0;
-  int testDebugMode_ = 0;
-  int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
-  // #1699R9d: auto-test鼠标注入 (attract=-999哨兵=不覆盖)
-  float testMouseX_ = 0.0f, testMouseY_ = 0.0f, testMouseAttract_ = -999.0f;
-  bool testMouseDisabled_ = false; // #1699R9n100m2: e2e真实鼠标屏蔽
-  // #1699R9e: auto-test视角注入 (鱼群特写强制0.5平视的旁路; -999=不覆盖)
-  float testViewAngle_ = -999.0f;
-  // #1699R9n76: auto-test环境光系数注入 (-1=不覆盖; 全黑验证用例)
-  float testEnvAmbientCoef_ = -1.0f;
-
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles
   Scope lastScope_ =
@@ -623,7 +483,6 @@ private:
   // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
   float lastWinH_ = 0;
   float lastWinBottom_ = 0;
-  double lastSingleParticleGpuMs_ = 0;
 
   // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
   std::vector<int> emitterIds_;
