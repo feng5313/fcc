@@ -1734,6 +1734,17 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // #1675: 清除指定类型粒子 (参数变更 → 即时重发射)
         GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
         if (ktLoc >= 0) myUniform1i(ktLoc, pendingKillType_);
+        // #1849: killType(烟花)参数变更即时重发 — 本帧烟花粒子全灭。残留fwSfx
+        // 事件(上次同步消费后的同帧尾差/未消费积累)在dispatch前清零丢弃;
+        // 命令序: 清零→physics杀粒子(不再产生新事件), 无合法事件丢失。
+        // 否则改参数瞬间残留boom/crackle被当帧同步读消费 = 突兀爆响。
+        if (pendingKillType_ == (int)ParticleType::Firework && gpu_->counterSSBO) {
+            uint32_t zeros[4] = {0, 0, 0, 0};
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t),
+                            sizeof(zeros), zeros);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
         pendingKillType_ = -1; // 本帧已消费
 
         // #1778 Z6b: physDeferred(Z6a收尾job首帧先出窗口) — 跳过phys dispatch,
@@ -1878,10 +1889,37 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                     if (ti >= 0 && ti < (int)ParticleType::Count) s_stickyTypes |= (1u << ti);
                 }
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
+                // #1849残弹音画同步: 发射器删除(type=Count死槽不置sticky)后天上
+                // 残弹仍在演 — fwKindAlive[39..48]是壳/hold占位计数(归还成对,
+                // cs_physics:256带下溢守卫) = "烟花演出未结束"精确信号。
+                // 只要壳还活着就保持烟花sticky位: 残弹爆开/crackle照常发声且继续
+                // 绘制, 壳死光后位自清 → 事件回归上方丢弃路径, 不累积不幽灵响。
+                if (!(s_stickyTypes & (1u << 13))) {
+                    uint32_t kindAlive = 0;
+                    for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[39 + k];
+                    if (kindAlive) s_stickyTypes |= (1u << 13);
+                }
 
 
+                // #1849根治(风主#8435"莫名播放烟花音效"): fwSfx事件跨窗口残留累积。
+                // 旧假设"needSfx=false时发射器已无事件可清"不成立 — 烟花弹体/爆星
+                // 寿命(升空3.5s+hold3.25s+爆星曳尾)独立于发射器: 发射器删除/切换
+                // (type=Count)或killType(13)后天上残弹继续爆, GPU持续atomicAdd而
+                // 无人消费; 下次needSfx变true时首次同步读一次性消费全部残留 =
+                // 与画面完全不同步的莫名连响。
+                // 修: 统计路径读到非零事件 → 无烟花播放语义, 一律丢弃+清零源
+                // counterSSBO[34..37]。残留事件最多延迟~1s(2拍stale)被丢弃, 不再
+                // 跨窗口累积。(needSfx=true恒走同步分支, 与此互斥不吞合法事件)
+                if (!needSfx &&
+                    (cntSnap[34] | cntSnap[35] | cntSnap[36] | cntSnap[37])) {
+                    uint32_t zeros[4] = {0, 0, 0, 0};
+                    // 显式绑定源counterSSBO (本路径当前绑定counterReadSSBO)
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t),
+                                    sizeof(zeros), zeros);
+                }
                 // fwSfx事件只由同步路径消费: 异步快照是~500ms前旧数据,
-                // 消费会重复触发音效; needSfx=false时发射器已无事件可清
+                // 消费会重复触发音效
                 unsigned mortar = needSfx ? cntSnap[34] : 0,
                          lightB = needSfx ? cntSnap[35] : 0,
                          heavyB = needSfx ? cntSnap[36] : 0,
