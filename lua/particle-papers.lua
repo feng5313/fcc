@@ -412,7 +412,9 @@ local function startAero(gen)
 
     -- 泊松阵风事件驱动(折→弛豫展→再折循环; 六轮加速): 2s脉冲=1.2s满幅
     -- 平台+0.8s线性释放; 间隔随风强缩短(强风=阵风密≈持续折叠/弱风=稀疏
-    -- 轻折); 幅度×panelWind(阵风是风的脉动, 无风凭空起风不物理)
+    -- 轻折); 幅度×panelWind(阵风是风的脉动) — **保底0.35**: 面板风读不到
+    -- /为0的场合(壁纸场景/存档缺风字段)纸片仍有折叠循环(风主核心诉求),
+    -- 有风时面板风调制增强
     if t >= nextGust then
       gustAmp = 0.75 + math.random() * 0.55
       gustLeft = 2.0
@@ -422,13 +424,16 @@ local function startAero(gen)
     local gust = 0
     if gustLeft > 0 then
       local env = (gustLeft > 0.8) and 1.0 or (gustLeft / 0.8)
-      gust = gustAmp * panelWind * env
+      gust = gustAmp * math.max(panelWind, 0.35) * env
     end
 
     -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=坠速+风压
+    -- 调试钩子: _G.__PAPERS_WIND_OVERRIDE 覆盖panelWind(debug-server /lua 可设)
+    local pwEff = panelWind
+    if _G.__PAPERS_WIND_OVERRIDE ~= nil then pwEff = _G.__PAPERS_WIND_OVERRIDE end
     local dragCur = B0[3] + (B1[3] - B0[3]) * foldF
     local vTerm = 300 / math.sqrt(math.max(dragCur, 0.1))
-    local windN = clamp(0.30 * panelWind + 0.10 * turb + gust, 0, 1)
+    local windN = clamp(0.30 * pwEff + 0.10 * turb + gust, 0, 1)
     local q = clamp((0.55 * vTerm + 560 * windN) / 900, 0, 1)
 
     -- ③ 折叠惯性跟随(不对称: 折快1.2s / 展慢1.8s; τ再快则10Hz提交步进
