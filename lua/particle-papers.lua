@@ -1,5 +1,6 @@
 -- ============================================================================
 -- particle-papers.lua — #1815(风主) 纸片粒子类别重构
+--                        #8445(风主) 报纸细密纹理+气动展开/折叠(纯Lua)
 --
 -- 内容: 10种纸片变体(覆盖内置10槽位 32..41), 每种:
 --   1. register_variant: 重新命名 + i18n六语言(zh=cn/en/ja_JP/fr_FR/de_DE/es_ES)
@@ -10,7 +11,20 @@
 --      从variantParams SSBO实时读取, 每种飘落姿态不同
 --   3. set_pixels: 纯Lua程序化128x128 RGBA贴图(异步上传atlas槽位)
 --
--- 品类: 报纸 / 纸巾 / 信纸 / 废纸片×3(揉皱·撕裂·碎屑) / 彩纸屑×4(红·金·蓝·彩虹)
+-- #8445 报纸气动折叠(纯Lua, 本体仅用通用API):
+--   4. set_mesh: type3全变体mesh表 — v0报纸对折关键帧(9级, 折角0..73°,
+--      绕纵折线两翼收缩+抬起+折痕微凹+法线倾斜), v1-v9标准quad复刻
+--      (z=0.15*(1-u²)主项, perlin微噪不可感知省略)
+--   5. 气动状态机(on_update常驻): 阵风推演(慢波基风+泊松脉冲)→动压闭环
+--      (vTerm∝1/√drag)→折叠foldF惯性跟随(τ0.6s)→set_params实时插值
+--      (展开=大面滑翔慢摆 glide0.30/drag1.15/sway380; 折叠=低阻快坠微颤
+--      drag0.28/sway60) — 展开⇄折叠双向耦合: 折叠→drag↓→坠速↑→动压↑自持;
+--      风停→展开→高阻→慢飘; 中风→连续气动平衡态
+--   6. 自热重载(#8448): 1Hz监视本文件内容hash→dofile自重载, 代际号
+--      _G.__PAPERS_GEN防旧回调(on_update注册累积无注销), 无需重启fcc
+--
+-- 品类: 报纸(气动折叠) / 纸巾 / 信纸 / 废纸片×3(揉皱·撕裂·碎屑) /
+--       彩纸屑×4(红·金·蓝·彩虹)
 --
 -- 幂等: 重复执行覆盖同槽位(值更新); 粒子系统未就绪时(冷启动自动加载早于GL)
 --       经 on_update 重试直到成功(贴图管理器就绪)。
@@ -47,31 +61,60 @@ local function clamp(v, lo, hi)
 end
 
 -- ── 程序化贴图生成器(每种视觉可分辨) ─────────────────────────────────────
+-- #8445(风主): 报纸文字细密化 — 行周期16→10px(行数+60%), 字符点阵周期13px
+-- 内部再分两级亮度(笔画断续感), 双栏+中缝线+页脚线, 视觉密度≈旧版2.2倍
 local texNewspaper = function()
   local rnd = mkRng(18150)
   local noise = {}
   for i = 1, 128 * 128 do noise[i] = rnd() end
   return buildTex(function(x, y)
-    if y >= 3 and y <= 11 then                       -- 报头黑条
+    -- 报头黑条 + 反白报名点缀
+    if y >= 3 and y <= 10 then
+      if x >= 14 and x <= 50 and y >= 5 and y <= 8 then
+        if (x + y) % 7 < 5 then return 208, 206, 198 end   -- 反白字
+      end
       local n = (x * 7 + y * 3) % 9
-      return 44 + n, 44 + n, 50 + n
+      return 40 + n, 40 + n, 46 + n
     end
-    if x >= 8 and x <= 54 and y >= 20 and y <= 52 then -- 照片框
-      if x <= 10 or x >= 52 or y <= 22 or y >= 50 then return 90, 90, 92 end
-      local n = noise[y * 128 + x + 1] * 70
-      return 120 + n, 118 + n, 116 + n
+    if y == 12 then return 150, 148, 140 end                 -- 报头下细线
+    if y >= 14 and y <= 16 and x >= 6 and x <= 90 then       -- 日期行(小字)
+      if (x * 17 + y * 5) % 11 < 7 then return 96, 96, 100 end
     end
-    -- 双栏文字行
-    local band = math.floor((y - 14) / 8)
-    if y >= 14 and y <= 122 and band % 2 == 0 and
-       ((x >= 8 and x <= 54) or (x >= 70 and x <= 120)) then
-      if (x * 31 + band * 17) % 13 < 9 then
-        local v = 62 + (x + band * 7) % 38
-        return v, v, v + 3
+    -- 右上照片框 (y22-52, 右栏)
+    if x >= 70 and x <= 122 and y >= 22 and y <= 52 then
+      if x <= 72 or x >= 120 or y <= 24 or y >= 50 then return 88, 88, 90 end
+      local n = noise[y * 128 + x + 1] * 72
+      return 118 + n, 116 + n, 114 + n
+    end
+    -- 正文: 双栏密排文字 (行周期10px: 5px文字带+5px行距)
+    if y >= 20 and y <= 124 then
+      local band = math.floor((y - 20) / 5)
+      local inTextRow = band % 2 == 0
+      if inTextRow then
+        local cx = (x >= 6 and x <= 58) and x - 6 or (x >= 70 and x <= 122) and x - 70 or nil
+        if cx then
+          local col = math.floor(cx / 13)                   -- 13px字符槽
+          local fx = cx % 13                                 -- 槽内相位
+          if fx >= 2 and fx <= 10 then                       -- 字符主体(首尾留空)
+            local h1 = (x * 61 + band * 89 + col * 47) % 13
+            local h2 = (x * 29 + band * 13 + col * 7) % 5
+            if h1 < 8 then
+              local v = 58 + h2 * 9 + (x + band * 5) % 21   -- 两级亮度笔画
+              return v, v, v + 3
+            end
+          elseif fx == 0 or fx == 12 then                    -- 字间隙淡点(标点感)
+            if (x * 31 + col * 17) % 29 < 4 then return 92, 92, 95 end
+          end
+        end
       end
     end
+    if x >= 62 and x <= 64 and y >= 20 and y <= 124 then     -- 中缝细竖线
+      if x == 63 then return 172, 170, 162 end
+      return 208, 205, 197
+    end
+    if y >= 126 and y <= 127 then return 158, 156, 148 end   -- 页脚线
     local n = noise[y * 128 + x + 1] * 7
-    return 224 + n, 221 + n, 213 + n                 -- 泛黄纸底
+    return 224 + n, 221 + n, 213 + n                         -- 泛黄纸底
   end)
 end
 
@@ -173,11 +216,12 @@ end
 -- fallA = {flutterMul, tumbleMul, yawSpin, swayAmp}  翻滚/自旋/摆幅
 -- fallB = {swayHz, glide, dragMul, massMul}          摆频/滑翔/阻力/质量
 local PAPERS = {
-  { -- 1. 报纸: 大张宽幅, 重摆慢振
+  { -- 1. 报纸: 大张宽幅 — #8445 气动基线(展开态): 大面滑翔缓降+慢摆大幅;
+    --    折叠态由脚本内气动状态机实时插值(见 paperAero 模块)
     id = "newspaper", cn = "报纸", en = "Newspaper",
     tr = { ja_JP = "新聞紙", fr_FR = "Journal", de_DE = "Zeitung", es_ES = "Diario" },
     shape = { 0, 1.3, 1.55, 0.22 },
-    fallA = { 0.55, 1.5, 0.08, 350 }, fallB = { 0.35, 0.0, 1.0, 1.6 },
+    fallA = { 0.50, 1.35, 0.05, 380 }, fallB = { 0.32, 0.30, 1.15, 1.65 },
     tex = texNewspaper },
   { -- 2. 纸巾: 轻软大弯, 极轻乱舞
     id = "tissue", cn = "纸巾", en = "Tissue",
@@ -264,6 +308,168 @@ local function b64(s)
   return table.concat(out)
 end
 
+-- ── #8445(风主) 报纸气动折叠 — 纯Lua实现(本体仅用通用API) ────────────────
+-- 通道: set_mesh(变体mesh表, varTab寻址自动)/set_params(VS+CS每帧读SSBO,
+--       现存粒子即时生效)/on_update(10Hz节流回调)
+-- 职责分离: mesh=对折关键帧(真3D两翼抬起+折痕) / shape.bend=微拱 /
+--           fallA+fallB=气动特性(随折叠态实时改变)
+-- 气动闭环(展开⇄折叠双向): 阵风→动压q→折叠foldF→drag↓坠速↑→动压↑自持;
+--   风停→tgt↓→展开→高阻慢飘; 中等持续风→连续平衡态(拖曳-动压反馈收敛点)
+-- ──────────────────────────────────────────────────────────────────────────
+local THIS_PATH = debug.getinfo(1, "S").source:sub(2)   -- '@路径'→路径
+local function fileSig(path)                            -- 内容hash(热重载监视)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local data = f:read("*a")
+  f:close()
+  local h = 5381
+  for i = 1, #data do h = (h * 33 + data:byte(i)) % 4294967296 end
+  return h
+end
+local BASE_SIG = fileSig(THIS_PATH)
+
+local function sstep(a, b, x)
+  local t = (x - a) / (b - a)
+  if t < 0 then return 0 elseif t > 1 then return 1 end
+  return t * t * (3 - 2 * t)
+end
+
+-- 标准纸片quad(复刻C++ generatePaperMesh主项 z=bend*(1-u²); perlin 0.02微噪
+-- 不可感知省略) — 4x4细分25顶点/32三角, indices 0基(set_mesh C++校验)
+local function stdQuad(bendZ)
+  local verts, idx = {}, {}
+  for j = 0, 4 do
+    for i = 0, 4 do
+      local u, v = i / 2 - 1, j / 2 - 1
+      verts[#verts + 1] = u
+      verts[#verts + 1] = v
+      verts[#verts + 1] = bendZ * (1 - u * u)
+      verts[#verts + 1] = (u + 1) * 0.5
+      verts[#verts + 1] = (v + 1) * 0.5
+      verts[#verts + 1] = 0
+      verts[#verts + 1] = 0
+      verts[#verts + 1] = 1
+    end
+  end
+  for j = 0, 3 do
+    for i = 0, 3 do
+      local a = j * 5 + i
+      idx[#idx + 1] = a; idx[#idx + 1] = a + 1; idx[#idx + 1] = a + 5
+      idx[#idx + 1] = a + 1; idx[#idx + 1] = a + 6; idx[#idx + 1] = a + 5
+    end
+  end
+  return { verts = verts, indices = idx }
+end
+
+-- 报纸对折mesh: lvl 0..8 → 折角0..73°(绕纵折线x=0): 两翼收缩(x·cosθ)+
+-- 抬起(|x|·sinθ)+折痕微凹; 法线左右翼相向倾斜(nx=±sinθ, nz=cosθ)
+local function paperFoldMesh(lvl)
+  local q = stdQuad(0.15)
+  if lvl <= 0 then return q end
+  local f = lvl / 8
+  local ang = f * 1.28
+  local ca, sa = math.cos(ang), math.sin(ang)
+  local verts = q.verts
+  for k = 0, 24 do
+    local o = k * 8
+    local x = verts[o + 1]
+    local z = verts[o + 3]
+    verts[o + 1] = x * ca
+    local crease = math.exp(-(x * x) / 0.09) * 0.05
+    verts[o + 3] = z + math.abs(x) * sa * 0.92 - f * crease
+    verts[o + 6] = (x < 0) and sa or -sa
+    verts[o + 8] = ca
+  end
+  return q
+end
+
+-- type3全变体mesh表(v0报纸按折叠级; v1-v9标准quad=零回归)
+local function buildMeshTable(lvl)
+  local variants = { paperFoldMesh(lvl) }
+  for _ = 1, 9 do variants[#variants + 1] = stdQuad(0.15) end
+  return { type = 3, variants = variants }
+end
+
+-- 报纸气动状态机(常驻on_update): 阵风推演→动压闭环→折叠惯性→参数/mesh提交
+local function startAero(gen)
+  -- 气动两端点: 展开态(大面滑翔慢摆) / 折叠态(低阻快坠微颤)
+  local A0 = { 0.50, 1.35, 0.05, 380 }   -- fallA展开: flutter/tumble/yawSpin/swayAmp
+  local A1 = { 0.32, 0.50, 0.28, 60 }    -- fallA折叠
+  local B0 = { 0.32, 0.30, 1.15, 1.65 }  -- fallB展开: swayHz/glide/drag/mass
+  local B1 = { 0.95, 0.00, 0.28, 1.10 }  -- fallB折叠
+  local bend0, bend1 = 0.22, 0.36
+
+  local foldF = 0          -- 折叠态 0..1
+  local lastParamF = -1    -- 上次set_params的fold
+  local lastParamT = -10
+  local meshLvl = 0        -- 当前mesh折叠级(量化9级)
+  local lastMeshT = -10
+  local gustPulse = 0      -- 阵风脉冲强度
+  local nextGust = 3 + math.random() * 5
+  local ph1 = math.random() * 6.28
+  local ph2 = math.random() * 6.28
+  local tick, lastT = 0, nil
+
+  fcc.on_update(function(t)
+    if _G.__PAPERS_GEN ~= gen then return end   -- 旧代际回调自杀(热重载后)
+    local dt = lastT and (t - lastT) or 0.1
+    lastT = t
+    if dt <= 0 or dt > 1 then dt = 0.1 end
+    tick = tick + 1
+
+    -- ① 阵风推演: 慢波基风(双正弦包络) + 泊松阵风脉冲(τ=1.8s指数衰减)
+    nextGust = nextGust - dt
+    if nextGust <= 0 then
+      gustPulse = 0.45 + math.random() * 0.55
+      nextGust = 5 + math.random() * 9
+    end
+    gustPulse = gustPulse * math.exp(-dt / 1.8)
+    local baseW = 0.5 + 0.5 * math.sin(t * 0.27 + ph1) * math.sin(t * 0.65 + ph2)
+    local gust = clamp(baseW * 0.45 + gustPulse, 0, 1)
+
+    -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=(坠速贡献+阵风)
+    local dragCur = B0[3] + (B1[3] - B0[3]) * foldF
+    local vTerm = 300 / math.sqrt(math.max(dragCur, 0.1))
+    local q = clamp((0.62 * vTerm + 680 * gust) / 980, 0, 1)
+
+    -- ③ 折叠惯性跟随(τ=0.6s): 连续映射(无滞回锁死) — 无风收敛展开/
+    --    强风自持折叠/中风连续气动平衡
+    local tgt = sstep(0.30, 0.55, q)
+    foldF = clamp(foldF + (tgt - foldF) * math.min(dt / 0.6, 1), 0, 1)
+
+    -- ④ 气动参数实时插值(限频: |Δf|>0.03 即提; 微漂移0.25s兜底; 稳态0提交)
+    if math.abs(foldF - lastParamF) > 0.03
+       or (t - lastParamT > 0.25 and math.abs(foldF - lastParamF) > 0.001) then
+      lastParamF, lastParamT = foldF, t
+      local function mx(a, b) return a + (b - a) * foldF end
+      fcc.rpc("particle", "set_params", {
+        type = 3, variant = 0,
+        shape = { 0, 1.3, 1.55, mx(bend0, bend1) },
+        fallA = { mx(A0[1], A1[1]), mx(A0[2], A1[2]), mx(A0[3], A1[3]), mx(A0[4], A1[4]) },
+        fallB = { mx(B0[1], B1[1]), mx(B0[2], B1[2]), mx(B0[3], B1[3]), mx(B0[4], B1[4]) } })
+    end
+
+    -- ⑤ 折叠关键帧mesh(量化9级; 级别变化且≥0.15s才全表重传, 峰值≤6.7Hz)
+    local lvl = math.floor(foldF * 8 + 0.5)
+    if lvl ~= meshLvl and t - lastMeshT > 0.15 then
+      meshLvl, lastMeshT = lvl, t
+      local ok = fcc.rpc("particle", "set_mesh", buildMeshTable(lvl))
+      if not ok or ok.ok ~= true then meshLvl = -1 end   -- 失败下tick重试
+    end
+
+    -- ⑥ 热重载(#8448): 1Hz监视本文件内容hash, 变化→dofile自重载
+    --    (新代际接管; 旧回调由①代际检查静默退出; pcall防语法错刷屏)
+    if tick % 10 == 0 and BASE_SIG then
+      local sig = fileSig(THIS_PATH)
+      if sig and sig ~= BASE_SIG then
+        print("[papers] 检测到脚本修改, 热重载...")
+        local okr = pcall(dofile, THIS_PATH)
+        if not okr then print("[papers] 热重载失败(保留旧状态, 下秒重试)") end
+      end
+    end
+  end)
+end
+
 -- ── 应用: 注册全部变体(幂等; 未就绪返回false供重试) ──────────────────────
 local texCache = {}
 local function applyOnce()
@@ -286,25 +492,34 @@ local function applyOnce()
       return false
     end
   end
+  -- 报纸初始mesh(展开态fold=0; 其他变体标准quad)
+  fcc.rpc("particle", "set_mesh", buildMeshTable(0))
   return true
 end
 
+math.randomseed((os.time() % 100000) + 1822)   -- 阵风相位/时刻每次运行不同
+local gen = (_G.__PAPERS_GEN or 0) + 1         -- 代际号: 热重载后旧回调自杀
+_G.__PAPERS_GEN = gen
+
 local applied = applyOnce()
 if applied then
-  print("[papers] 10种纸片变体已注册(报纸/纸巾/信纸/废纸片x3/彩纸屑x4)")
+  print("[papers] 10种纸片变体已注册(报纸气动折叠状态机已启动)")
+  startAero(gen)
 else
   -- 冷启动: 自动加载早于粒子GL就绪 → on_update轮询重试(就绪后一次到位)
   -- 失败上限保护: 贴图生成/上传持续失败时放弃并留日志(不无限刷)
   print("[papers] 粒子系统未就绪, 等待重试...")
   local attempts = 0
   fcc.on_update(function()
+    if _G.__PAPERS_GEN ~= gen then return end
     if applied then return end
     attempts = attempts + 1
     if attempts > 200 then return end   -- ~数十秒后放弃
     local ok, err = pcall(applyOnce)
     if ok and err then
       applied = true
-      print("[papers] 10种纸片变体已注册(延迟就绪)")
+      print("[papers] 10种纸片变体已注册(延迟就绪, 气动状态机启动)")
+      startAero(gen)
     elseif not ok and attempts == 200 then
       print("[papers] 注册重试达上限放弃: " .. tostring(err))
     end
