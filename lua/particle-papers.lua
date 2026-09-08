@@ -12,14 +12,15 @@
 --   3. set_pixels: 纯Lua程序化128x128 RGBA贴图(异步上传atlas槽位)
 --
 -- #8445 报纸气动折叠(纯Lua, 本体仅用通用API):
---   4. set_mesh: type3全变体mesh表 — v0报纸对折关键帧(9级, 折角0..73°,
---      绕纵折线两翼收缩+抬起+折痕微凹+法线倾斜), v1-v9标准quad复刻
---      (z=0.15*(1-u²)主项, perlin微噪不可感知省略)
---   5. 气动状态机(on_update常驻): 阵风推演(慢波基风+泊松脉冲)→动压闭环
---      (vTerm∝1/√drag)→折叠foldF惯性跟随(τ0.6s)→set_params实时插值
---      (展开=大面滑翔慢摆 glide0.30/drag1.15/sway380; 折叠=低阻快坠微颤
---      drag0.28/sway60) — 展开⇄折叠双向耦合: 折叠→drag↓→坠速↑→动压↑自持;
---      风停→展开→高阻→慢飘; 中风→连续气动平衡态
+--   4. 折叠形变=shape.bend连续通道(VS每帧读SSBO: mpos.z+=bendV²·bend 纵向
+--      拱折) — 平面尺寸恒定(折叠绝不缩水), 60fps连续平滑无关键帧跳变;
+--      不提交mesh(保持C++原生paper quad)
+--   5. 气动状态机(on_update常驻): 面板风实时锚定(viewer.currentSource→
+--      .fcc_cache/{name}.fcc.json→纸片发射器windStrength, 2s轮询) + 动压
+--      闭环(vTerm∝1/√drag) → 折叠foldF惯性跟随(τ1.1s) → set_params连续
+--      插值(展开=大面滑翔慢摆 glide0.30/drag1.15/sway380/bend0.20;
+--      折叠=低阻快坠打转 drag0.28/sway60/bend0.95) — 双向耦合: 折叠→
+--      drag↓→坠速↑→动压↑自持; 风停→展开→高阻→慢飘(因果画面可见)
 --   6. 自热重载(#8448): 1Hz监视本文件内容hash→dofile自重载, 代际号
 --      _G.__PAPERS_GEN防旧回调(on_update注册累积无注销), 无需重启fcc
 --
@@ -309,12 +310,16 @@ local function b64(s)
 end
 
 -- ── #8445(风主) 报纸气动折叠 — 纯Lua实现(本体仅用通用API) ────────────────
--- 通道: set_mesh(变体mesh表, varTab寻址自动)/set_params(VS+CS每帧读SSBO,
---       现存粒子即时生效)/on_update(10Hz节流回调)
--- 职责分离: mesh=对折关键帧(真3D两翼抬起+折痕) / shape.bend=微拱 /
---           fallA+fallB=气动特性(随折叠态实时改变)
--- 气动闭环(展开⇄折叠双向): 阵风→动压q→折叠foldF→drag↓坠速↑→动压↑自持;
---   风停→tgt↓→展开→高阻慢飘; 中等持续风→连续平衡态(拖曳-动压反馈收敛点)
+-- 通道: set_params(shape.bend + fallA/fallB — VS/CS每帧读SSBO现存粒子即时生效)
+-- 折叠形变=shape.bend连续通道(VS: mpos.z += bendV²·bend 纵向拱折):
+--   · 平面尺寸(x/y投影)恒定不变 — 折叠绝不缩水(#8445风主钦定)
+--   · VS每帧读取SSBO → 60fps连续平滑, 无关键帧跳变
+-- 气动关联(真实信号驱动, 非随机表演):
+--   · 面板风: viewer.currentSource → {dir}/.fcc_cache/{name}.fcc.json →
+--     纸片发射器(selectedType=3)的windStrength — 用户拖风滑条, 报纸折叠态
+--     实时响应(2s轮询+延迟写盘); 无风=展开慢飘, 满风=深折快坠
+--   · 动压闭环: vTerm∝1/√drag(drag又由fold决定) → q → fold — 折叠降低
+--     阻力→坠速↑→动压↑(折叠自持); 风停→展开→高阻→慢飘(因果可见)
 -- ──────────────────────────────────────────────────────────────────────────
 local THIS_PATH = debug.getinfo(1, "S").source:sub(2)   -- '@路径'→路径
 local function fileSig(path)                            -- 内容hash(热重载监视)
@@ -334,78 +339,51 @@ local function sstep(a, b, x)
   return t * t * (3 - 2 * t)
 end
 
--- 标准纸片quad(复刻C++ generatePaperMesh主项 z=bend*(1-u²); perlin 0.02微噪
--- 不可感知省略) — 4x4细分25顶点/32三角, indices 0基(set_mesh C++校验)
-local function stdQuad(bendZ)
-  local verts, idx = {}, {}
-  for j = 0, 4 do
-    for i = 0, 4 do
-      local u, v = i / 2 - 1, j / 2 - 1
-      verts[#verts + 1] = u
-      verts[#verts + 1] = v
-      verts[#verts + 1] = bendZ * (1 - u * u)
-      verts[#verts + 1] = (u + 1) * 0.5
-      verts[#verts + 1] = (v + 1) * 0.5
-      verts[#verts + 1] = 0
-      verts[#verts + 1] = 0
-      verts[#verts + 1] = 1
+-- 当前图片纸片发射器的面板风强度(0..1; 无配置/解析失败=0)
+-- 优先级: fcc.env_get("viewer.currentSource") → {dir}/.fcc_cache/{name}.fcc.json
+-- → particles[]中selectedType==3且active的windStrength取最大(主导发射器)
+local function readPanelWind()
+  local ok, src = pcall(function() return fcc.env_get("viewer.currentSource") end)
+  if not ok or type(src) ~= "string" or #src == 0 then return 0 end
+  local dir, name = src:match("^(.*)\\([^\\]+)$")
+  if not dir then dir, name = src:match("^(.*)/([^/]+)$") end
+  if not dir or not name then return 0 end
+  local f = io.open(dir .. "/.fcc_cache/" .. name .. ".fcc.json", "rb")
+  if not f then return 0 end
+  local content = f:read("*a")
+  f:close()
+  local arr = content:match('"particles"%s*:%s*(%b[])')
+  if not arr then return 0 end
+  local best = 0
+  for obj in arr:gmatch("%b{}") do
+    local st = obj:match('"selectedType"%s*:%s*(%-?%d+)')
+    if st and tonumber(st) == 3 then
+      local act = obj:match('"active"%s*:%s*(%a+)')
+      if act ~= "false" then
+        local ws = obj:match('"windStrength"%s*:%s*([%d%.]+)')
+        if ws then
+          local v = tonumber(ws) or 0
+          if v > best then best = v end
+        end
+      end
     end
   end
-  for j = 0, 3 do
-    for i = 0, 3 do
-      local a = j * 5 + i
-      idx[#idx + 1] = a; idx[#idx + 1] = a + 1; idx[#idx + 1] = a + 5
-      idx[#idx + 1] = a + 1; idx[#idx + 1] = a + 6; idx[#idx + 1] = a + 5
-    end
-  end
-  return { verts = verts, indices = idx }
+  return clamp(best / 22.0, 0, 1)   -- 面板风0..~22+ → 0..1
 end
 
--- 报纸对折mesh: lvl 0..8 → 折角0..73°(绕纵折线x=0): 两翼收缩(x·cosθ)+
--- 抬起(|x|·sinθ)+折痕微凹; 法线左右翼相向倾斜(nx=±sinθ, nz=cosθ)
-local function paperFoldMesh(lvl)
-  local q = stdQuad(0.15)
-  if lvl <= 0 then return q end
-  local f = lvl / 8
-  local ang = f * 1.28
-  local ca, sa = math.cos(ang), math.sin(ang)
-  local verts = q.verts
-  for k = 0, 24 do
-    local o = k * 8
-    local x = verts[o + 1]
-    local z = verts[o + 3]
-    verts[o + 1] = x * ca
-    local crease = math.exp(-(x * x) / 0.09) * 0.05
-    verts[o + 3] = z + math.abs(x) * sa * 0.92 - f * crease
-    verts[o + 6] = (x < 0) and sa or -sa
-    verts[o + 8] = ca
-  end
-  return q
-end
-
--- type3全变体mesh表(v0报纸按折叠级; v1-v9标准quad=零回归)
-local function buildMeshTable(lvl)
-  local variants = { paperFoldMesh(lvl) }
-  for _ = 1, 9 do variants[#variants + 1] = stdQuad(0.15) end
-  return { type = 3, variants = variants }
-end
-
--- 报纸气动状态机(常驻on_update): 阵风推演→动压闭环→折叠惯性→参数/mesh提交
+-- 报纸气动状态机(常驻on_update): 面板风+动压闭环 → foldF → bend/气动实时插值
 local function startAero(gen)
-  -- 气动两端点: 展开态(大面滑翔慢摆) / 折叠态(低阻快坠微颤)
+  -- 气动两端点: 展开态(大面滑翔慢摆) / 折叠态(低阻快坠打转)
   local A0 = { 0.50, 1.35, 0.05, 380 }   -- fallA展开: flutter/tumble/yawSpin/swayAmp
   local A1 = { 0.32, 0.50, 0.28, 60 }    -- fallA折叠
   local B0 = { 0.32, 0.30, 1.15, 1.65 }  -- fallB展开: swayHz/glide/drag/mass
   local B1 = { 0.95, 0.00, 0.28, 1.10 }  -- fallB折叠
-  local bend0, bend1 = 0.22, 0.36
+  local bend0, bend1 = 0.20, 0.95        -- shape.bend: 轻拱→强折拱(平面尺寸不变)
 
   local foldF = 0          -- 折叠态 0..1
-  local lastParamF = -1    -- 上次set_params的fold
-  local lastParamT = -10
-  local meshLvl = 0        -- 当前mesh折叠级(量化9级)
-  local lastMeshT = -10
-  local gustPulse = 0      -- 阵风脉冲强度
-  local nextGust = 3 + math.random() * 5
+  local lastParamF = -1
+  local panelWind = 0      -- 面板风(2s轮询)
+  local nextPoll = 0
   local ph1 = math.random() * 6.28
   local ph2 = math.random() * 6.28
   local tick, lastT = 0, nil
@@ -417,30 +395,29 @@ local function startAero(gen)
     if dt <= 0 or dt > 1 then dt = 0.1 end
     tick = tick + 1
 
-    -- ① 阵风推演: 慢波基风(双正弦包络) + 泊松阵风脉冲(τ=1.8s指数衰减)
-    nextGust = nextGust - dt
-    if nextGust <= 0 then
-      gustPulse = 0.45 + math.random() * 0.55
-      nextGust = 5 + math.random() * 9
+    -- ① 面板风轮询(2s): 用户风滑条实时锚定(存档延迟写盘, 轮询吸收)
+    if t >= nextPoll then
+      nextPoll = t + 2.0
+      local ok, w = pcall(readPanelWind)
+      if ok and type(w) == "number" then panelWind = w end
     end
-    gustPulse = gustPulse * math.exp(-dt / 1.8)
-    local baseW = 0.5 + 0.5 * math.sin(t * 0.27 + ph1) * math.sin(t * 0.65 + ph2)
-    local gust = clamp(baseW * 0.45 + gustPulse, 0, 1)
+    -- 微尺度湍流起伏(28%权重 — 主驱动是面板风)
+    local turb = 0.5 + 0.5 * math.sin(t * 0.5 + ph1) * math.sin(t * 1.3 + ph2)
 
-    -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=(坠速贡献+阵风)
+    -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=坠速+风压
     local dragCur = B0[3] + (B1[3] - B0[3]) * foldF
     local vTerm = 300 / math.sqrt(math.max(dragCur, 0.1))
-    local q = clamp((0.62 * vTerm + 680 * gust) / 980, 0, 1)
+    local windN = clamp(0.72 * panelWind + 0.28 * turb, 0, 1)
+    local q = clamp((0.55 * vTerm + 560 * windN) / 900, 0, 1)
 
-    -- ③ 折叠惯性跟随(τ=0.6s): 连续映射(无滞回锁死) — 无风收敛展开/
-    --    强风自持折叠/中风连续气动平衡
+    -- ③ 折叠惯性跟随(τ=1.1s慢化): 无风收敛展开/强风自持折叠/中风连续平衡
     local tgt = sstep(0.30, 0.55, q)
-    foldF = clamp(foldF + (tgt - foldF) * math.min(dt / 0.6, 1), 0, 1)
+    foldF = clamp(foldF + (tgt - foldF) * math.min(dt / 1.1, 1), 0, 1)
 
-    -- ④ 气动参数实时插值(限频: |Δf|>0.03 即提; 微漂移0.25s兜底; 稳态0提交)
-    if math.abs(foldF - lastParamF) > 0.03
-       or (t - lastParamT > 0.25 and math.abs(foldF - lastParamF) > 0.001) then
-      lastParamF, lastParamT = foldF, t
+    -- ④ 连续提交(10Hz步进≤0.02级 — VS每帧读取, 平滑无跳变):
+    --    bend=折叠形变(平面尺寸不变) / fallA+fallB=气动特性随折叠实时改变
+    if math.abs(foldF - lastParamF) > 0.002 then
+      lastParamF = foldF
       local function mx(a, b) return a + (b - a) * foldF end
       fcc.rpc("particle", "set_params", {
         type = 3, variant = 0,
@@ -449,15 +426,7 @@ local function startAero(gen)
         fallB = { mx(B0[1], B1[1]), mx(B0[2], B1[2]), mx(B0[3], B1[3]), mx(B0[4], B1[4]) } })
     end
 
-    -- ⑤ 折叠关键帧mesh(量化9级; 级别变化且≥0.15s才全表重传, 峰值≤6.7Hz)
-    local lvl = math.floor(foldF * 8 + 0.5)
-    if lvl ~= meshLvl and t - lastMeshT > 0.15 then
-      meshLvl, lastMeshT = lvl, t
-      local ok = fcc.rpc("particle", "set_mesh", buildMeshTable(lvl))
-      if not ok or ok.ok ~= true then meshLvl = -1 end   -- 失败下tick重试
-    end
-
-    -- ⑥ 热重载(#8448): 1Hz监视本文件内容hash, 变化→dofile自重载
+    -- ⑤ 热重载(#8448): 1Hz监视本文件内容hash, 变化→dofile自重载
     --    (新代际接管; 旧回调由①代际检查静默退出; pcall防语法错刷屏)
     if tick % 10 == 0 and BASE_SIG then
       local sig = fileSig(THIS_PATH)
@@ -492,8 +461,8 @@ local function applyOnce()
       return false
     end
   end
-  -- 报纸初始mesh(展开态fold=0; 其他变体标准quad)
-  fcc.rpc("particle", "set_mesh", buildMeshTable(0))
+  -- 不提交mesh: 保持C++原生paper quad(报纸折叠全走shape.bend连续通道,
+  -- 平面尺寸恒定; #8445风主: 折叠绝不改变尺寸/无关键帧跳变)
   return true
 end
 
