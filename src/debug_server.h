@@ -15,7 +15,8 @@
 //   GET  /actions             → #1826 全部可调用UI动作清单(内置+插件)
 //   POST /action/<name>       → #1826 同步触发UI动作(所有模式所有UI功能,
 //                                主线程执行完成后返回; 语义=键盘keybind)
-//   GET  /screenshot?x=&y=&w=&h= → #1822 渲染帧区域抓取(BMP 24bpp)
+//   GET  /screenshot?x=&y=&w=&h=[&fmt=bmp] → #1822/#1839 渲染帧区域抓取
+//                                (默认PNG; fmt=bmp 24bpp兼容, R/B已修正)
 //
 // 线程: 独立 accept 线程 + 每连接线程(上限8并发); /lua 经 PluginHost 异步
 // 架构入队, 绝不阻塞主线程。
@@ -45,16 +46,21 @@ bool debugServerHttpPost(const std::string& host, int port,
 // debug-server 等待者按 taskid 认领(跨线程结果路由, 防丢)。
 void debugServerStashLuaResult(int64_t taskId, const char* output);
 
-// ── #1822(风主): /screenshot — 渲染帧区域抓取(BMP 24bpp) ──────────────────
+// ── #1822(风主)/#1839: /screenshot — 渲染帧区域抓取 ────────────────────────
 // 需求: 禁止外部截屏, 只能截取 fcc 自渲染内容(图片/面板/设置窗口) —
 // 全部合成于 DX11 交换链后备缓冲, 抓帧=读自己的渲染产物(非屏幕DC)。
-// HTTP: GET /screenshot?x=&y=&w=&h= (w/h=0→全帧; 坐标=渲染分辨率像素)
-//       → 200 image/bmp 直出 | 503 {error} (渲染线程未就绪/超时)
-// 线程: HTTP连接线程提交请求+条件变量等待(≤2.5s); 渲染主循环每帧
-//       Present前调 debugServerCaptureFrameTick() 消费(DX11 CopySubresource
-//       →staging→Map→裁剪编码), 两线程仅经请求状态交互。
+// HTTP: GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png] (w/h=0→全帧; 坐标=渲染
+//       分辨率像素) → 200 image/png(默认) | image/bmp(fmt=bmp, 24bpp)
+//       | 503 {error} (渲染线程未就绪/超时/并发占用)
+// 格式: 默认 PNG(RGB 24bpp, stb_image_write 内存编码); fmt=bmp 保留兼容。
+// #1839修复: 后备缓冲=DXGI_FORMAT_B8G8R8A8_UNORM(B,G,R,A), 旧代码按 RGBA
+//       假设取通道致 R/B 互换(蓝天截成黄天)。
+// 线程: HTTP连接线程提交请求+条件变量等待(≤2.5s), 唤醒后在本线程做 PNG/BMP
+//       压缩编码(不占渲染帧预算); 渲染主循环每帧 Present 前调
+//       debugServerCaptureFrameTick() 消费(DX11 CopySubresource→staging→Map
+//       →BGRA→RGBA 转储), 两线程仅经请求状态交互。
 // 返回 false: 超时/并发占用/渲染未就绪。
-bool debugServerCaptureFrame(int x, int y, int w, int h,
-                             std::vector<uint8_t>* outBmp, int* outW, int* outH);
+bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
+                             std::vector<uint8_t>* outImg, int* outW, int* outH);
 // 渲染主循环每帧调用(Present前): 有pending请求则执行抓帧并唤醒等待者
 void debugServerCaptureFrameTick();

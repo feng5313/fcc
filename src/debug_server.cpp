@@ -30,6 +30,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "stb_image_write.h"   // #1839: /screenshot PNG编码(stbi_write_png_to_func)
+
 #include "env.h"
 #include "fcc_rpc.h"
 #include "fcc_version.h"
@@ -267,7 +269,7 @@ void handleClient(SOCKET client) {
             "POST /rpc/<domain>/<op> (body=JSON args)",
             "GET /actions",
             "POST /action/<name>",
-            "GET /screenshot?x=&y=&w=&h="});
+            "GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png]"});
         info["endpoints"] = std::move(eps);
         sendJson(client, 200, info);
         return;
@@ -307,9 +309,10 @@ void handleClient(SOCKET client) {
         sendJson(client, 200, h);
         return;
     }
-    // #1822(风主): 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/设置
-    // 窗口), 不碰屏幕DC。**无坐标参数时默认=图片显示区域(viewer.imgRect
-    // 精确矩形, 含纸片)**; 带x/y/w/h截任意区域; 返回BMP 24bpp直出
+    // #1822(风主)/#1839: 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/
+    // 设置窗口), 不碰屏幕DC。**无坐标参数时默认=图片显示区域(viewer.imgRect
+    // 精确矩形, 含纸片)**; 带x/y/w/h截任意区域; 返回PNG(默认, image/png)或
+    // ?fmt=bmp(24bpp兼容, R/B通道已修正)
     if (isGet && path == "/screenshot") {
         int x = atoi(queryParam("x").c_str());
         int y = atoi(queryParam("y").c_str());
@@ -329,9 +332,10 @@ void handleClient(SOCKET client) {
                 h = (int)r[3].get<double>();
             }
         }
-        std::vector<uint8_t> bmp;
+        const bool asBmp = _stricmp(queryParam("fmt").c_str(), "bmp") == 0;
+        std::vector<uint8_t> img;
         int ow = 0, oh = 0;
-        if (!debugServerCaptureFrame(x, y, w, h, &bmp, &ow, &oh)) {
+        if (!debugServerCaptureFrame(x, y, w, h, asBmp, &img, &ow, &oh)) {
             sendJson(client, 503,
                      {{"error", "capture failed (render not ready / timeout / "
                                 "concurrent capture in progress)"}});
@@ -340,16 +344,16 @@ void handleClient(SOCKET client) {
         char hdr[160];
         int hn = snprintf(hdr, sizeof(hdr),
                           "HTTP/1.1 200 OK\r\n"
-                          "Content-Type: image/bmp\r\n"
+                          "Content-Type: image/%s\r\n"
                           "X-Capture-W: %d\r\n"
                           "X-Capture-H: %d\r\n"
                           "Access-Control-Allow-Origin: *\r\n"
                           "Content-Length: %zu\r\n"
                           "Connection: close\r\n\r\n",
-                          ow, oh, bmp.size());
+                          asBmp ? "bmp" : "png", ow, oh, img.size());
         if (hn > 0) {
             sendAll(client, hdr, (size_t)hn);
-            sendAll(client, (const char*)bmp.data(), bmp.size());
+            sendAll(client, (const char*)img.data(), img.size());
         }
         return;
     }
@@ -467,9 +471,13 @@ void acceptLoop(int port) {
 } // namespace
 
 // ============================================================================
-// #1822(风主): /screenshot — 渲染帧区域抓取(BMP 24bpp)
+// #1822(风主)/#1839: /screenshot — 渲染帧区域抓取(默认PNG; ?fmt=bmp兼容)
 // 只截取 fcc 自渲染内容(图片/粒子/面板/设置窗口全合成于DX11交换链后备缓冲),
 // 读自己的渲染产物而非屏幕DC → 不触碰机主桌面其他窗口。
+// 线程分工: 渲染(GX owner)线程只做 staging Map + BGRA→RGBA 像素转储(毫秒级);
+// PNG/BMP 压缩编码在 HTTP 连接线程执行, 不占渲染帧预算。
+// #1839修复: 交换链格式为 DXGI_FORMAT_B8G8R8A8_UNORM(内存字节序 B,G,R,A),
+// 旧代码按 RGBA 假设取通道致 R/B 互换(蓝天截图变黄天); 现按实际布局重排。
 // ============================================================================
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
@@ -483,15 +491,70 @@ struct SnapReq {
     bool pending = false;   // HTTP线程置位 → 渲染线程消费
     bool done = false;
     int x = 0, y = 0, w = 0, h = 0;
-    std::vector<uint8_t> bmp;
+    std::vector<uint8_t> rgba;   // 紧凑RGBA(顶行优先, w*h*4); 编码前原始像素
     int ow = 0, oh = 0;
     bool ok = false;
 };
 SnapReq g_snap;
+
+// ── #1839: RGBA → PNG(RGB 24bpp) 内存编码 ──────────────────────────────────
+// stb_image_write 写到内存缓冲; alpha 不参与(后备缓冲alpha无语义, 文件更小)。
+bool encodePngFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
+                       std::vector<uint8_t>* out) {
+    out->clear();
+    auto cb = [](void* ctx, void* data, int size) {
+        auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+        const uint8_t* p = static_cast<const uint8_t*>(data);
+        v->insert(v->end(), p, p + size);
+    };
+    std::vector<uint8_t> rgb((size_t)w * h * 3);
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+        rgb[i*3+0] = rgba[i*4+0];   // R
+        rgb[i*3+1] = rgba[i*4+1];   // G
+        rgb[i*3+2] = rgba[i*4+2];   // B
+    }
+    if (!stbi_write_png_to_func(cb, out, w, h, 3, rgb.data(), w * 3))
+        return false;
+    return !out->empty();
+}
+
+// ── #1839: RGBA → BMP 24bpp 内存编码(底行优先+行4字节对齐; 兼容旧用法) ──
+bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
+                       std::vector<uint8_t>* out) {
+    const int rowB = (w * 3 + 3) & ~3;
+    const size_t imgSz = (size_t)rowB * h;
+    const size_t offBits = 54;
+    out->assign(offBits + imgSz, 0);
+    auto put16 = [&](size_t p, uint16_t v) {
+        (*out)[p] = (uint8_t)(v & 0xff); (*out)[p+1] = (uint8_t)(v >> 8);
+    };
+    auto put32 = [&](size_t p, uint32_t v) {
+        (*out)[p] = (uint8_t)(v & 0xff); (*out)[p+1] = (uint8_t)((v >> 8) & 0xff);
+        (*out)[p+2] = (uint8_t)((v >> 16) & 0xff); (*out)[p+3] = (uint8_t)(v >> 24);
+    };
+    (*out)[0] = 'B'; (*out)[1] = 'M';
+    put32(2, (uint32_t)(offBits + imgSz));
+    put32(10, (uint32_t)offBits);
+    put32(14, 40);                       // BITMAPINFOHEADER
+    put32(18, (uint32_t)w); put32(22, (uint32_t)h);
+    put16(26, 1); put16(28, 24);
+    put32(34, (uint32_t)imgSz);
+    put32(38, 2835); put32(42, 2835);    // 72dpi
+    for (int r = 0; r < h; r++) {
+        const uint8_t* src = &rgba[(size_t)r * w * 4];
+        uint8_t* dst = out->data() + offBits + (size_t)(h - 1 - r) * rowB;
+        for (int c = 0; c < w; c++) {
+            dst[c*3+0] = src[c*4+2];   // B
+            dst[c*3+1] = src[c*4+1];   // G
+            dst[c*3+2] = src[c*4+0];   // R
+        }
+    }
+    return true;
+}
 } // namespace
 
-bool debugServerCaptureFrame(int x, int y, int w, int h,
-                             std::vector<uint8_t>* outBmp, int* outW, int* outH) {
+bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
+                             std::vector<uint8_t>* outImg, int* outW, int* outH) {
     {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
         if (g_snap.pending) return false;   // 上一请求未消费(并发占用)
@@ -506,10 +569,15 @@ bool debugServerCaptureFrame(int x, int y, int w, int h,
         g_snap.pending = false;             // 超时作废(防僵尸请求)
         return false;
     }
-    outBmp->swap(g_snap.bmp);
+    std::vector<uint8_t> rgba;
+    rgba.swap(g_snap.rgba);
     *outW = g_snap.ow; *outH = g_snap.oh;
     g_snap.pending = false;
-    return true;
+    lk.unlock();
+    // PNG/BMP 编码在本(HTTP连接)线程: 渲染线程只做像素转储, 压缩耗时
+    // (1080p PNG 约 20-60ms)不占渲染帧预算。
+    return asBmp ? encodeBmpFromRgba(rgba, *outW, *outH, outImg)
+                 : encodePngFromRgba(rgba, *outW, *outH, outImg);
 }
 
 void debugServerCaptureFrameTick() {
@@ -520,7 +588,7 @@ void debugServerCaptureFrameTick() {
         if (!g_snap.pending || g_snap.done) return;
         x = g_snap.x; y = g_snap.y; w = g_snap.w; h = g_snap.h;
     }
-    // ── 渲染(GX owner)线程内: 后备缓冲 → staging 区域拷贝 → Map → BMP ──
+    // ── 渲染(GX owner)线程内: 后备缓冲 → staging 区域拷贝 → Map → RGBA转储 ──
     DX11Ctx& dx = g_dx11;
     auto fail = [&] {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
@@ -560,40 +628,25 @@ void debugServerCaptureFrameTick() {
     if (FAILED(dx.context->Map(st, 0, D3D11_MAP_READ, 0, &mp))) {
         st->Release(); fail(); return;
     }
-    // BMP 24bpp(无调色板, 底行优先, 行4字节对齐)
-    const int rowB = (w * 3 + 3) & ~3;
-    const size_t imgSz = (size_t)rowB * h;
-    const size_t offBits = 54;
-    std::vector<uint8_t> bmp(offBits + imgSz, 0);
-    auto put16 = [&](size_t p, uint16_t v) {
-        bmp[p] = (uint8_t)(v & 0xff); bmp[p+1] = (uint8_t)(v >> 8);
-    };
-    auto put32 = [&](size_t p, uint32_t v) {
-        bmp[p] = (uint8_t)(v & 0xff); bmp[p+1] = (uint8_t)((v >> 8) & 0xff);
-        bmp[p+2] = (uint8_t)((v >> 16) & 0xff); bmp[p+3] = (uint8_t)(v >> 24);
-    };
-    bmp[0]='B'; bmp[1]='M';
-    put32(2, (uint32_t)(offBits + imgSz));
-    put32(10, (uint32_t)offBits);
-    put32(14, 40);                       // BITMAPINFOHEADER
-    put32(18, (uint32_t)w); put32(22, (uint32_t)h);
-    put16(26, 1); put16(28, 24);
-    put32(34, (uint32_t)imgSz);
-    put32(38, 2835); put32(42, 2835);    // 72dpi
+    // RGBA 紧凑转储(顶行优先)。后备缓冲=B8G8R8A8_UNORM: 内存字节序
+    // [0]=B [1]=G [2]=R [3]=A → 重排为 RGBA。
+    // #1839修复: 旧代码按RGBA假设直写BMP致R/B互换(蓝天截成黄天)。
+    std::vector<uint8_t> rgba((size_t)w * h * 4);
     for (int r = 0; r < h; r++) {
         const uint8_t* src = (const uint8_t*)mp.pData + (size_t)r * mp.RowPitch;
-        uint8_t* dst = &bmp[offBits] + (size_t)(h - 1 - r) * rowB;   // BMP底行优先
+        uint8_t* dst = &rgba[(size_t)r * w * 4];
         for (int c = 0; c < w; c++) {
-            dst[c*3+0] = src[c*4+2];   // B
-            dst[c*3+1] = src[c*4+1];   // G
-            dst[c*3+2] = src[c*4+0];   // R
+            dst[c*4+0] = src[c*4+2];   // R
+            dst[c*4+1] = src[c*4+1];   // G
+            dst[c*4+2] = src[c*4+0];   // B
+            dst[c*4+3] = src[c*4+3];   // A(原样保留; PNG/BMP输出均不使用)
         }
     }
     dx.context->Unmap(st, 0);
     st->Release();
     {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
-        g_snap.bmp.swap(bmp);
+        g_snap.rgba.swap(rgba);
         g_snap.ow = w; g_snap.oh = h;
         g_snap.done = true; g_snap.ok = true;
     }
