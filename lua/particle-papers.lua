@@ -388,6 +388,10 @@ local function startAero(gen)
   local nextPoll = 0
   local ph1 = math.random() * 6.28
   local ph2 = math.random() * 6.28
+  -- #8445四轮(风主"折叠无过程"): 泊松阵风事件 — 每5-9s一次脉冲(幅度0.45-1.0,
+  -- 1.8s线性衰减包络), 强度×panelWind(阵风是风的脉动, 无风时凭空起风不物理)
+  local gustAmp, gustLeft = 0.0, 0.0
+  local nextGust = 4 + math.random() * 5
   local tick, lastT = 0, nil
 
   fcc.on_update(function(t)
@@ -403,19 +407,29 @@ local function startAero(gen)
       local ok, w = pcall(readPanelWind)
       if ok and type(w) == "number" then panelWind = w end
     end
-    -- 微尺度湍流起伏(28%权重 — 主驱动是面板风)
+    -- 微尺度湍流起伏(35%权重 — 主驱动是面板风+阵风脉冲)
     local turb = 0.5 + 0.5 * math.sin(t * 0.5 + ph1) * math.sin(t * 1.3 + ph2)
+
+    -- 泊松阵风事件驱动(折→弛豫展→再折循环): 到时刻点火, gustLeft倒计时衰减
+    if t >= nextGust then
+      gustAmp = 0.45 + math.random() * 0.55
+      gustLeft = 1.8
+      nextGust = t + 5 + math.random() * 4
+    end
+    if gustLeft > 0 then gustLeft = gustLeft - dt end
+    local gust = (gustLeft > 0) and (gustAmp * panelWind * gustLeft / 1.8) or 0
 
     -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=坠速+风压
     local dragCur = B0[3] + (B1[3] - B0[3]) * foldF
     local vTerm = 300 / math.sqrt(math.max(dragCur, 0.1))
-    local windN = clamp(0.72 * panelWind + 0.28 * turb, 0, 1)
+    local windN = clamp(0.55 * panelWind + 0.35 * turb + gust, 0, 1)
     local q = clamp((0.55 * vTerm + 560 * windN) / 900, 0, 1)
 
     -- ③ 折叠惯性跟随(不对称: 折快1.2s / 展慢1.8s; τ再快则10Hz提交步进
     --    可感知跳变 — 深折幅度2.2×(dt/τ)≤0.19 bend/步, 翻滚姿态运动掩盖):
-    --    无风收敛展开/强风自持折叠/中风连续平衡
-    local tgt = sstep(0.30, 0.55, q)
+    --    阈值带(0.42,0.88)上移拉宽: 恒定风下q落动态带内, 阵风冲高深折/
+    --    阵风歇弛豫展开(无风收敛展开/强风自持折叠/中风连续平衡)
+    local tgt = sstep(0.42, 0.88, q)
     local tau = (tgt > foldF) and 1.2 or 1.8
     foldF = clamp(foldF + (tgt - foldF) * math.min(dt / tau, 1), 0, 1)
 

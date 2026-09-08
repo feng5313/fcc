@@ -3923,7 +3923,8 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             for (int t = 0; t < (int)ParticleType::Count; t++) {
                 if (meshCounts_[t] <= 0) continue;
                 // #1699: t6鱼群改走mesh pass, 从排他列表移除 (t8仍由深度pass专属绘制)
-                if (t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
+                // #1822: t3纸片移出合并pass → 下方Pass 1a01真深度通道(排序翻转闪烁根治)
+                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
                 if ((mask & (1u << t)) == 0) continue;
                 int dc = meshCounts_[t];
         if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
@@ -3949,6 +3950,36 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                 }
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, lastMeshAlive_);
             }
+        }
+
+        // ===== Pass 1a01: 纸片(t3)真深度通道 (#1822 风主z-fighting全局根治) =====
+        // 根因: 合并pass纯画家算法(cs_mesh_sort键=-z), 深折V形纸片间z接近→排序键
+        // 几乎相等→bitonic结果随compact顺序每帧翻转→交替覆盖闪烁。
+        // 修复(鱼/雹同款已验证模式): 纸片材质不透明→FS cutout(uPaperDepthPass=1,
+        // a<0.5 discard)+写深度硬遮挡=顺序无关帧间稳定; 单纸两翼深度差极小时
+        // LEQUAL+固定顶点序亦稳定。放合并pass后: 云雾(键-1e6沉底先画)仍在纸片
+        // 颜色之下, 层序不变; 叶/瓣(不测深度)被纸片覆盖(罕见同场景, 记录)。
+        // draw count=meshCounts_[3]全量: 纸片=单quad+VS shape变换架构(非10变体合并流)
+        if (meshCounts_[3] > 0 && (mask & (1u << 3)) != 0) {
+            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+            myUniform1i(loc, 3);
+            GLint pdpLoc = myGetUniformLocation(meshProgram_, "uPaperDepthPass");
+            if (pdpLoc >= 0) myUniform1i(pdpLoc, 1);
+            // 清stale跨帧深度(纸片翻滚每帧位置变, LEQUAL对旧帧深度失败→残迹
+            // 丢失, 雪flake同因); 雹/鱼像素已画入颜色缓冲, 清深度不影响
+            glClear(0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+            glEnable(GL_DEPTH_TEST);
+            if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+            if (myDepthMask) myDepthMask(GL_TRUE);
+            // GPU-driven: 实例数=lastMeshAlive_, VS按uCurrentType=3裁剪非纸片
+            // draw count: 变体表模式取max变体宽(未来set_mesh), 均匀模式=单quad全量
+            myDrawArraysInstanced(GL_TRIANGLES, 0,
+                (meshVarMaxVerts_[3] > 0) ? meshVarMaxVerts_[3] : meshCounts_[3],
+                lastMeshAlive_);
+            if (myDepthMask) myDepthMask(GL_FALSE);
+            glDisable(GL_DEPTH_TEST);
+            if (pdpLoc >= 0) myUniform1i(pdpLoc, 0);
+            myUniform1i(loc, -1);
         }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);

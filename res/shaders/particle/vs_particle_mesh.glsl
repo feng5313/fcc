@@ -147,8 +147,10 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
- if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
-// life耗尽/类型不匹配 → 离屏丢弃
+ if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
+ // life耗尽/类型不匹配 → 离屏丢弃
+ // #1822: t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
+ // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
  int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);

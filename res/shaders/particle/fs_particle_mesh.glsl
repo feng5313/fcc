@@ -39,6 +39,9 @@ uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
 uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
+// #1822(风主): 纸片专属真深度pass标志 — 1=cutout alpha test(a<0.5 discard,
+// 半透明/淡入淡出片元不写深度, 防硬边遮挡闪烁); 默认0=正常over混合路径
+uniform int uPaperDepthPass = 0;
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
 uniform vec3 uEnvAmbient = vec3(0.15, 0.15, 0.15); // 全局环境光颜色(图片平均色)
@@ -2944,9 +2947,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   return;
  }
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
- vec4 tc=texture(uTextureAtlas,uv);
- float a=tc.a*vColor.a*endFade*atmosW;
-  if(a<0.005)discard;
+  vec4 tc=texture(uTextureAtlas,uv);
+  float a=tc.a*vColor.a*endFade*atmosW;
+  // #1822: 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
+  // 根治深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
+  if(uPaperDepthPass==1 && a<0.5) discard;
+   if(a<0.005)discard;
   vec3 col;
   if(vAtlasColor!=0){
       col=tc.rgb;
