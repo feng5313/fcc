@@ -193,6 +193,30 @@ void main(){
     // 烟花(13)/火星(4)五大类外, lifeParams.y方差不再消费(旧±随机寿命不守参数值,
     // 且跨29.9无限寿命边界造成同批粒子生死混合)
     uint pt=uint(e.typeParams.x);
+    // #1840(风主#8499): 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z充分随机错开防重叠 —
+    // 根因: ①DiskXY(sh==6, UI固定位置+半径)出生z偏移恒0(sizeZ被忽略) → 全部粒子
+    //   出生在同一深度平面, 屏幕重叠=零层次互相穿插; ②小z域(rpc默认sizeZ=60半幅30)
+    //   + 同帧批量出生独立均匀随机, 挤同一#1837排序band(16px)概率高(birthday)。
+    // 方案(替换式分层错开): pos.z = posShape.z ± 分层深度域。
+    //   帧内序li走黄金比例低差异序列(additive recurrence 0.6180339887=1/φ):
+    //   同帧同发射器N个粒子的层位fract(li*φ+phase)铺满[0,1), 最小z间距≈带宽/N,
+    //   远优于独立随机的撞车概率; 帧间相位=rnd()(rngState含uTimeSeed每帧变)
+    //   → 跨帧不扎堆, 长期分布仍均匀。z是#1837深度排序键/近大远小
+    //   depthF=1+z*0.001/俯视投影y2=y·ca-z·sa的单源 → 错开后重叠粒子获得
+    //   真实前后遮挡层次(排序band内id决胜保证层序稳定不闪)。
+    //   zHalf=max(|sizeZ|*0.5, 60px保底): 尊重发射器形状z域(全图Box 200→±100),
+    //   DiskXY(sz.z=40被旧路径忽略)/点/小域由60px保底兜住充分错开。
+    //   特写静态展台(viewParams.w, 同case4陨石vFall=0判据)跳过: 特写构图确定性
+    //   + auto-test对照零漂移(不消耗rnd(), 后续属性随机序列与旧版逐位一致)。
+    if(pt==0u||pt==1u||pt==3u||pt==4u){
+        bool zCloseup = (em >= 0 && em < int(uEmitterCount) && emitters[em].viewParams.w > 0.5);
+        if(!zCloseup){
+            float zHalf = max(abs(sz.z) * 0.5, 60.0);
+            float zStrata = fract(float(li) * 0.6180339887 + rnd());
+            pos.z = e.posShape.z + (zStrata - 0.5) * 2.0 * zHalf;
+        }
+    }
+
     bool lifeExact=(pt!=4u && pt!=7u && pt!=9u && pt!=13u && pt!=14u && pt!=15u);
     float life = lifeExact ? max(e.lifeParams.x, 0.1)
                            : max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
