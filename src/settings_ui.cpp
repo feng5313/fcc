@@ -2504,10 +2504,15 @@ void renderContextMenu() {
     }
     } // end if (!isVid)
 
-    // ---- 线框编辑模式：撤销/重做 ----
+    // ---- 编辑模式：撤销/重做 (线框编辑 或 粒子面板开启; #1818 混合历史) ----
     // #1639: 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)
     // 仅在右键控制点时的精简菜单中提供; 非控制点右键此处不再显示(原为禁用置灰)
-    if (g_overlay.visible) {
+    // #1818: 粒子面板开启时同样显示 — 撤销/重做为线框+粒子编辑统一时间线,
+    // 位置保持"保存到文件元数据"上方
+    bool undoRedoVisible =
+        g_overlay.visible ||
+        (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+    if (undoRedoVisible) {
       ImGui::Separator();
       {
         std::string sc = keybinds().shortcutForAction("undo");

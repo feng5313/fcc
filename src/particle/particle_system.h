@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <atomic>
 
 namespace particles {
 
@@ -450,11 +451,26 @@ public:
     bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
+    // === #1815: per-variant Shader 参数(Lua动态注册/修改) ===
+    // 布局与 GLSL VariantParams SSBO(binding=13)严格一致:
+    //   variantParams_[type*48 + variant*3 + i*4 + c]  (i: 0=shape 1=fallA 2=fallB)
+    //   shape = (mode, aspect, scale, bend); fallA = (flutterMul, tumbleMul, yawSpin,
+    //   swayAmp); fallB = (swayHz, glide, dragMul, massMul)
+    // 线程安全: 任意线程写CPU副本+置脏; GL线程帧循环消费dirty上传GPU
+    void setVariantParams(int type, int variantIdx,
+                          const float shape[4], const float fallA[4],
+                          const float fallB[4]);
+    // 从 ParticleRegistry 快照全量初始化(粒子系统 init 后调用一次; 零回归默认)
+    void initVariantParamsFromRegistry();
     // #1674: 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
     void killFireParticles();
     // #1675: 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
     // 水波(t15)/雨(t7)无持久粒子状态, 调用无效果
     void killTypeParticles(int typeIdx);
+    // #1818: 清除指定发射器的所有存量粒子 (下一帧物理CS置life=0) —
+    // 面板删除slot时立刻清除该slot已发射的粒子 (发射器移除只停发射不清存量);
+    // addEmitter复用发射器ID时自动撤销对应待清除项, 防误杀新发射器粒子
+    void killEmitterParticles(const std::vector<int> &ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
     // 复用UBO
@@ -660,6 +676,11 @@ private:
     // #1675: 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
     // 泛化 #1674 uKillFire: 参数调节即时反映 — 清除旧参数粒子, 由发射器按新参数重发
     int pendingKillType_ = -1;
+    // #1818: 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
+    // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
+    // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
+    static constexpr int kMaxKillEmitters = 8;
+    int pendingKillEmitters_[kMaxKillEmitters] = {};
     // 上一帧 compact 的分类活粒子数 (帧首从 counterSSBO 回读, 紧随 update 的回读同步点):
     // 本帧各 pass instanced draw 的实例数 — 与烟花等无关的分类计数:
     //   mesh pass: 叶/瓣/雪壳外的mesh类+冰雹+烟/雾/昆虫 (烟花爆发不影响)
@@ -736,6 +757,13 @@ private:
     // 纹理图集UV数据
     float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
     int atlasCount_ = 0;
+    // === #1815: per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
+    std::mutex variantMtx_;
+    float variantParams_[17 * 16 * 3 * 4] = {};
+    std::atomic<bool> variantDirty_{false};
+    uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
+    void ensureVariantSSBO();        // GL线程: 懒创建+首上传
+    void uploadVariantParamsGL();    // GL线程: dirty时整表上传(52KB, 低频)
     // 复用UBO
     uint32_t envUBO_ = 0;
     uint32_t emitUBO_ = 0;

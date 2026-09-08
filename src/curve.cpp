@@ -702,10 +702,20 @@ void OverlayState::pushUndo() {
     return;
   if (currentImage.empty())
     return;
-  undoStack.push_back(currentCurves()); // snapshot
+  // #1818: 先把粒子持久化变更(若有)入栈, 再入本编辑快照 — 保证混合时间线
+  // 顺序正确: 撤销时先回退线框编辑, 再回退未入栈的粒子编辑
+  observeParticlesForUndo();
+  OverlaySnapshot snap;
+  snap.curves = currentCurves(); // snapshot
+  if (undoObservedValid) {
+    snap.particles = undoObservedParticles;
+    snap.hasParticles = true;
+  }
+  undoStack.push_back(std::move(snap));
   if (undoStack.size() > MAX_UNDO)
     undoStack.erase(undoStack.begin());
   redoStack.clear(); // new action invalidates redo history
+  undoParticlesLastPush = false; // 栈顶=线框条目 (突发并入仅限observe连续推送)
 }
 
 bool OverlayState::popUndo() {
@@ -717,27 +727,146 @@ bool OverlayState::popUndo() {
 }
 
 bool OverlayState::undo() {
+  dbgPrint("[Undo#1818] undo()调用: undo栈=%zu redo栈=%zu\n", undoStack.size(),
+           redoStack.size());
+  // #1818: 未入栈的粒子持久化变更先入栈 (可能与栈空判断交互, 必须先observe)
+  observeParticlesForUndo();
   if (undoStack.empty())
     return false;
-  // Save current state to redo
-  redoStack.push_back(currentCurves());
+  // Save current state to redo (曲线+粒子持久化值)
+  {
+    if (!undoObservedValid)
+      syncUndoObservedParticles();
+    OverlaySnapshot cur;
+    cur.curves = currentCurves();
+    cur.particles = undoObservedParticles;
+    cur.hasParticles = undoObservedValid;
+    redoStack.push_back(std::move(cur));
+    if (redoStack.size() > MAX_UNDO)
+      redoStack.erase(redoStack.begin());
+  }
   // Restore from undo
-  currentCurves() = std::move(undoStack.back());
+  OverlaySnapshot snap = std::move(undoStack.back());
   undoStack.pop_back();
+  currentCurves() = std::move(snap.curves);
+  if (snap.hasParticles) {
+    dbgPrint("[Undo#1818] undo恢复粒子: slots=%zu\n", snap.particles.size());
+    restoreParticlesForUndo(snap.particles);
+  }
+  undoParticlesLastPush = false; // 栈顶已被消费
   save(currentImage);
   return true;
 }
 
 bool OverlayState::redo() {
+  // #1818: 未入栈的粒子持久化变更先入栈 (observe可能清空redoStack → 恰当:
+  // 新动作作废重做历史, 本次redo自然失败)
+  observeParticlesForUndo();
   if (redoStack.empty())
     return false;
   // Save current state to undo
-  undoStack.push_back(currentCurves());
+  {
+    OverlaySnapshot cur;
+    cur.curves = currentCurves();
+    cur.particles = undoObservedParticles;
+    cur.hasParticles = undoObservedValid;
+    undoStack.push_back(std::move(cur));
+    if (undoStack.size() > MAX_UNDO)
+      undoStack.erase(undoStack.begin());
+  }
   // Restore from redo
-  currentCurves() = std::move(redoStack.back());
+  OverlaySnapshot snap = std::move(redoStack.back());
   redoStack.pop_back();
+  currentCurves() = std::move(snap.curves);
+  if (snap.hasParticles) {
+    dbgPrint("[Undo#1818] redo恢复粒子: slots=%zu\n", snap.particles.size());
+    restoreParticlesForUndo(snap.particles);
+  }
+  undoParticlesLastPush = false; // 栈顶为本次压入的当前状态快照
   save(currentImage);
   return true;
+}
+
+// ============================================================================
+// #1818 粒子编辑撤销 (以持久化数据为基准, 与线框编辑混合时间线)
+// ============================================================================
+
+void OverlayState::syncUndoObservedParticles() {
+  undoObservedImage = currentImage;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+    auto it = imageParticles.find(currentImage);
+    undoObservedParticles =
+        (it != imageParticles.end()) ? it->second : std::vector<particles::ParticleSettings>();
+  }
+  undoObservedValid = !currentImage.empty();
+  // 基准重建 → 突发状态复位 (防跨图/跨加载错误并入)
+  undoParticlesLastChange = 0.0;
+  undoParticlesLastPush = false;
+}
+
+void OverlayState::observeParticlesForUndo() {
+  if (activeCurveOverride)
+    return; // 编辑器模式: 统一历史由editor::HistoryManager管理
+  if (currentImage.empty())
+    return;
+  // 切图后首次/基准未初始化: 仅重建基准 (不入栈)
+  if (!undoObservedValid || undoObservedImage != currentImage) {
+    syncUndoObservedParticles();
+    return;
+  }
+  // 读取当前持久化粒子列表 (g_imgPartMtx: worker线程可能写)
+  std::vector<particles::ParticleSettings> now;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+    auto it = imageParticles.find(currentImage);
+    if (it != imageParticles.end())
+      now = it->second;
+  }
+  if (now == undoObservedParticles)
+    return; // 无变化
+  const double nowT =
+      std::chrono::duration<double>(std::chrono::steady_clock::now()
+                                        .time_since_epoch())
+          .count();
+  const bool burst = undoParticlesLastPush && undoParticlesLastChange > 0.0 &&
+                     (nowT - undoParticlesLastChange) < 0.8;
+  undoParticlesLastChange = nowT;
+  // 旧基准 = 变化前状态 (突发时栈顶条目已持有突发起点, 无需再入栈)
+  std::vector<particles::ParticleSettings> before =
+      std::move(undoObservedParticles);
+  undoObservedParticles = std::move(now);
+  if (burst)
+    return; // 连续编辑突发: 并入栈顶已有粒子条目 (撤销一次=回退整段拖动)
+  // 持久化粒子变化 → 变化前状态入栈 (曲线组件=当前值, 本操作不动曲线)
+  OverlaySnapshot snap;
+  snap.curves = currentCurves();
+  snap.particles = std::move(before);
+  snap.hasParticles = true;
+  undoStack.push_back(std::move(snap));
+  if (undoStack.size() > MAX_UNDO)
+    undoStack.erase(undoStack.begin());
+  redoStack.clear(); // 新动作作废重做历史
+  undoParticlesLastPush = true;
+  dbgPrint("[Undo#1818] 粒子编辑入栈: undo=%zu burst=%d\n", undoStack.size(),
+           burst ? 1 : 0);
+}
+
+void OverlayState::restoreParticlesForUndo(
+    const std::vector<particles::ParticleSettings> &ps) {
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+    if (ps.empty())
+      imageParticles.erase(currentImage);
+    else
+      imageParticles[currentImage] = ps;
+  }
+  undoObservedParticles = ps;
+  undoObservedValid = !currentImage.empty();
+  undoObservedImage = currentImage;
+  // 发射器/面板以恢复的持久化数据重建 (显示立刻随undo/redo更新)
+  if (onParticlesRestored)
+    onParticlesRestored();
 }
 
 // ============================================================================
@@ -1065,12 +1194,104 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
   return curves;
 }
 
-// 搴忓垪鍖栧巻鍙插揩鐓?
+// #1818: 粒子设置列表序列化 (持久化数据基准 — 撤销快照与imageParticles同源)
 static json
-historyToJsonObj(const std::vector<std::vector<BezierCurve>> &hist) {
+particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
+  json pArr = json::array();
+  for (const auto &ps : list) {
+    json p;
+    p["active"] = ps.active;
+    p["preset"] = ps.preset;
+    p["count"] = ps.particleCount;
+    p["windStrength"] = round6(ps.windStrength);
+    p["windDirection"] = round6(ps.windDirection);
+    p["turbulence"] = round6(ps.turbulence);
+    p["scope"] = ps.scope;
+    p["selectedType"] = ps.selectedType;
+    p["paramTexIdx"] = ps.paramTexIdx;
+    p["paramMeshIdx"] = ps.paramMeshIdx;
+    p["paramGravity"] = 9.8f;
+    p["paramWindFactor"] = round6(ps.paramWindFactor);
+    p["paramSize"] = round6(ps.paramSize);
+    p["paramLife"] = round6(ps.paramLife);
+    p["paramEmitRate"] = round6(ps.paramEmitRate);
+    p["paramSpeed"] = round6(ps.paramSpeed);
+    p["paramHue"] = round6(ps.paramHue);
+    p["paramLightness"] = round6(ps.paramLightness);
+    p["paramSaturation"] = round6(ps.paramSaturation);
+    p["paramAlpha"] = ps.paramAlpha;
+    p["paramBounce"] = round6(ps.paramBounce);
+    p["paramMass"] = round6(ps.paramMass);
+    p["pixelCollision"] = ps.pixelCollision;
+    p["breezeScale"] = round6(ps.breezeScale);
+    p["airwaveScale"] = round6(ps.airwaveScale);
+    p["emitPositionMode"] = ps.emitPositionMode;
+    p["emitPosX"] = round6(ps.emitPosX);
+    p["emitPosY"] = round6(ps.emitPosY);
+    p["emitRadius"] = round6(ps.emitRadius); // #1696
+    p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
+    p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
+    p["fwSfxVolume"] = round6(ps.fwSfxVolume);
+    p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
+    p["viewAngle"] = round6(ps.viewAngle);
+    p["useCustomColor"] = ps.useCustomColor;
+    p["anisoMode"] = ps.anisoMode;
+    p["anisoR"] = round6(ps.anisoR); p["anisoG"] = round6(ps.anisoG); p["anisoB"] = round6(ps.anisoB);
+    p["anisoStrength"] = round6(ps.anisoStrength);
+    p["normalMapEnabled"] = ps.normalMapEnabled;
+    p["normalStrength"] = round6(ps.normalStrength);
+    p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
+    p["envAmbientCoef"] = round6(ps.envAmbientCoef);
+    p["stardustEnabled"] = ps.stardustEnabled;
+    pArr.push_back(std::move(p));
+  }
+  return pArr;
+}
+
+// #1818: 粒子设置列表反序列化 ("particles"数组; 空数组/非数组返回空)
+static std::vector<particles::ParticleSettings>
+particlesListFromJson(const json &arr) {
+  std::vector<particles::ParticleSettings> vec;
+  if (!arr.is_array())
+    return vec;
+  for (const auto &pj : arr)
+    if (pj.is_object())
+      vec.push_back(parseParticleSettingsFromJson(pj));
+  return vec;
+}
+
+// #1818: 撤销快照序列化 — 新格式=对象{curves,particles}; 旧版条目(仅曲线)
+// 保持纯曲线数组格式 (旧档fcc.json可读)
+static json snapshotToJsonObj(const OverlayState::OverlaySnapshot &snap) {
+  if (!snap.hasParticles)
+    return curvesToJsonObj(snap.curves);
+  json obj = json::object();
+  obj["curves"] = curvesToJsonObj(snap.curves);
+  obj["particles"] = particlesListToJson(snap.particles);
+  return obj;
+}
+
+// #1818: 撤销快照反序列化 — 兼容旧格式(纯曲线数组)与新格式(对象{curves,particles})
+static OverlayState::OverlaySnapshot snapshotFromJson(const json &snap) {
+  OverlayState::OverlaySnapshot s;
+  if (snap.is_array()) {
+    s.curves = curvesFromJsonObj(snap); // 旧版条目: 仅曲线
+  } else if (snap.is_object()) {
+    if (snap.contains("curves"))
+      s.curves = curvesFromJsonObj(snap["curves"]);
+    if (snap.contains("particles") && snap["particles"].is_array()) {
+      s.particles = particlesListFromJson(snap["particles"]);
+      s.hasParticles = true;
+    }
+  }
+  return s;
+}
+
+// 序列化历史快照
+static json historyToJsonObj(const std::vector<OverlayState::OverlaySnapshot> &hist) {
   json arr = json::array();
   for (const auto &snapshot : hist)
-    arr.push_back(curvesToJsonObj(snapshot));
+    arr.push_back(snapshotToJsonObj(snapshot));
   return arr;
 }
 
@@ -1183,59 +1404,10 @@ static json buildImageJsonObj(
   if (mit != musicCoverLabels.end() && !mit->second.empty())
     imgObj["music_cover_label"] = mit->second;
 
-  // particle settings 鍒楄〃
+  // particle settings 鍒楄〃 (#1818: 复用particlesListToJson, 与撤销快照同源)
   auto pit2 = imageParticles.find(imagePath);
-  if (pit2 != imageParticles.end() && !pit2->second.empty()) {
-    json pArr = json::array();
-    for (const auto &ps : pit2->second) {
-      json p;
-      p["active"] = ps.active;
-      p["preset"] = ps.preset;
-      p["count"] = ps.particleCount;
-      p["windStrength"] = round6(ps.windStrength);
-      p["windDirection"] = round6(ps.windDirection);
-      p["turbulence"] = round6(ps.turbulence);
-      p["scope"] = ps.scope;
-      p["selectedType"] = ps.selectedType;
-      p["paramTexIdx"] = ps.paramTexIdx;
-      p["paramMeshIdx"] = ps.paramMeshIdx;
-      p["paramGravity"] = 9.8f;
-      p["paramWindFactor"] = round6(ps.paramWindFactor);
-      p["paramSize"] = round6(ps.paramSize);
-      p["paramLife"] = round6(ps.paramLife);
-      p["paramEmitRate"] = round6(ps.paramEmitRate);
-      p["paramSpeed"] = round6(ps.paramSpeed);
-      p["paramHue"] = round6(ps.paramHue);
-      p["paramLightness"] = round6(ps.paramLightness);
-      p["paramSaturation"] = round6(ps.paramSaturation);
-      p["paramAlpha"] = ps.paramAlpha;
-      p["paramBounce"] = round6(ps.paramBounce);
-      p["paramMass"] = round6(ps.paramMass);
-      p["pixelCollision"] = ps.pixelCollision;
-      p["breezeScale"] = round6(ps.breezeScale);
-      p["airwaveScale"] = round6(ps.airwaveScale);
-      p["emitPositionMode"] = ps.emitPositionMode;
-      p["emitPosX"] = round6(ps.emitPosX);
-      p["emitPosY"] = round6(ps.emitPosY);
-      p["emitRadius"] = round6(ps.emitRadius); // #1696
-      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
-      p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
-      p["fwSfxVolume"] = round6(ps.fwSfxVolume);
-      p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
-      p["viewAngle"] = round6(ps.viewAngle);
-      p["useCustomColor"] = ps.useCustomColor;
-      p["anisoMode"] = ps.anisoMode;
-      p["anisoR"] = round6(ps.anisoR); p["anisoG"] = round6(ps.anisoG); p["anisoB"] = round6(ps.anisoB);
-      p["anisoStrength"] = round6(ps.anisoStrength);
-      p["normalMapEnabled"] = ps.normalMapEnabled;
-      p["normalStrength"] = round6(ps.normalStrength);
-      p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
-      p["envAmbientCoef"] = round6(ps.envAmbientCoef);
-      p["stardustEnabled"] = ps.stardustEnabled;
-      pArr.push_back(p);
-    }
-    imgObj["particles"] = pArr;
-  }
+  if (pit2 != imageParticles.end() && !pit2->second.empty())
+    imgObj["particles"] = particlesListToJson(pit2->second);
 
   return imgObj;
 }
@@ -1308,20 +1480,26 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       imageCurves[fullImgPath] = std::move(curves);
   }
 
-  // undo/redo (浠呭綋鍓嶅浘鐗?
+  // undo/redo (浠呭綋鍓嶅浘鐗? #1818: 兼容旧版纯曲线数组与新版{curves,particles}对象)
   if (fullImgPath == imagePath) {
     if (imgObj.contains("undo")) {
       const auto &undoArr = imgObj["undo"];
       if (undoArr.is_array()) {
         for (const auto &snap : undoArr)
-          undoStack.push_back(curvesFromJsonObj(snap));
+          undoStack.push_back(snapshotFromJson(snap));
+        dbgPrint("[Undo#1818] 载入undo=%zu条(粒子条目=%zu)\n", undoStack.size(),
+                 (size_t)std::count_if(undoStack.begin(), undoStack.end(),
+                                       [](const OverlaySnapshot &s) {
+                                         return s.hasParticles;
+                                       }));
       }
     }
     if (imgObj.contains("redo")) {
       const auto &redoArr = imgObj["redo"];
       if (redoArr.is_array()) {
         for (const auto &snap : redoArr)
-          redoStack.push_back(curvesFromJsonObj(snap));
+          redoStack.push_back(snapshotFromJson(snap));
+        dbgPrint("[Undo#1818] 载入redo=%zu条\n", redoStack.size());
       }
     }
   }
@@ -1479,11 +1657,11 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
 
   if (imgObj.contains("undo") && imgObj["undo"].is_array()) {
     for (const auto &snap : imgObj["undo"])
-      undoStack.push_back(curvesFromJsonObj(snap));
+      undoStack.push_back(snapshotFromJson(snap));
   }
   if (imgObj.contains("redo") && imgObj["redo"].is_array()) {
     for (const auto &snap : imgObj["redo"])
-      redoStack.push_back(curvesFromJsonObj(snap));
+      redoStack.push_back(snapshotFromJson(snap));
   }
   dbgPrint("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
            undoStack.size(), redoStack.size(), fname.c_str());
@@ -2133,10 +2311,17 @@ void OverlayState::load(const std::string &imagePath) {
           if (!undoHist.empty() || !redoHist.empty()) {
             dbgPrint("[鍏冩暟鎹甝 妫€娴嬪埌鏃х増 undo/redo, 姝ｅ湪杩佺Щ鍒版媶鍒嗘枃浠禱n");
             // 濡傛灉鎷嗗垎鏂囦欢娌℃湁鏁版嵁, 浣跨敤鍏冩暟鎹腑鐨勬棫鐗?undo/redo
-            if (undoStack.empty() && !undoHist.empty())
-              undoStack = std::move(undoHist);
-            if (redoStack.empty() && !redoHist.empty())
-              redoStack = std::move(redoHist);
+            // (#1818: 旧版快照=纯曲线数组 → 转换为仅曲线条目 hasParticles=false)
+            if (undoStack.empty() && !undoHist.empty()) {
+              for (auto &c : undoHist)
+                undoStack.push_back(OverlaySnapshot{std::move(c), {}, false});
+              undoHist.clear();
+            }
+            if (redoStack.empty() && !redoHist.empty()) {
+              for (auto &c : redoHist)
+                redoStack.push_back(OverlaySnapshot{std::move(c), {}, false});
+              redoHist.clear();
+            }
             // 鎸佷箙鍖?undo/redo 鍒版媶鍒嗘枃浠?(涓嶄慨鏀瑰浘鐗囨枃浠?
             saveToJson(imagePath);
           }

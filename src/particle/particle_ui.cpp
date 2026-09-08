@@ -1440,6 +1440,16 @@ void ParticleUI::updateAndRender(float dt) {
 }
 
 void ParticleUI::renderUI() {
+  // #1818: 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
+  // 视频播放时粒子GL冻结(与视频NV-DX抢设备), 面板无意义且编辑会写入视频路径
+  // 的持久化配置。强制关闭+结束十字星拖拽, 落入下方!showUI_早退。
+  if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
+    if (showUI_) {
+      showUI_ = false;
+      emitIconEndDrag();
+      dbgPrint("[particle_ui] 视频模式: 粒子面板已强制关闭\n");
+    }
+  }
   if (!showUI_) {
     panelRectValid_ = false;
     wasOpen_ = false;
@@ -1733,6 +1743,12 @@ void ParticleUI::renderUI() {
       if (ImGui::Button(TI(u8"删除", "##delslot").c_str())) {
         // 移除当前slot的emitter
         if (currentSlot_ < (int)slotEmitterGroups_.size()) {
+          // #1818: 先清除该slot已发射的存量粒子 (下一帧物理CS置life=0) —
+          // 发射器移除只停发射, 鱼群/飞鸟等长寿命粒子原会残留到自然消亡,
+          // 删除必须立刻清除显示
+          if (g_particleSystem)
+            g_particleSystem->killEmitterParticles(
+                slotEmitterGroups_[currentSlot_]);
           for (int id : slotEmitterGroups_[currentSlot_])
             g_particleSystem->removeEmitter(id);
           slotEmitterGroups_.erase(slotEmitterGroups_.begin() + currentSlot_);
@@ -3301,6 +3317,12 @@ void ParticleUI::renderUI() {
 bool initParticleUI(int screenW, int screenH) {
   if (g_particleUI)
     return true;
+  // #1818: 混合撤销/重做 — 粒子恢复回调 (OverlayState::undo/redo恢复粒子后
+  // 重建发射器+面板; 主线程调用, applySettingsList内部自行路由owner线程)
+  ::g_overlay.onParticlesRestored = [] {
+    if (g_particleUI)
+      g_particleUI->restoreFromPersisted();
+  };
   g_particleUI = new ParticleUI();
   if (!g_particleUI->init(screenW, screenH)) {
     delete g_particleUI;
@@ -4189,6 +4211,44 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.shape = EmitterShape::Cone;
   }
   outIds.push_back(g_particleSystem->addEmitter(e));
+}
+
+// #1818: 撤销/重做恢复粒子 — 严格以imageParticles持久化数据为基准重建:
+// 1) 读取当前媒体的持久化粒子列表(可跑owner线程, 与applySettingsList同路由);
+// 2) applySettingsList重建全部slot发射器(pendingKillAll清屏→按恢复列表重发射);
+// 3) 面板成员采纳持久化值(不回写面板实时值 — 与rebuildAllEmitters的关键差异:
+//    恢复语义=面板跟随持久化数据, 而非持久化数据跟随面板)。
+void ParticleUI::restoreFromPersisted() {
+  extern OverlayState g_overlay;
+  extern std::recursive_mutex g_imgPartMtx;
+  std::vector<ParticleSettings> vec;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+    if (it != g_overlay.imageParticles.end())
+      vec = it->second;
+  }
+  int savedSlot = currentSlot_;
+  applySettingsList(vec); // 空列表 → clearAllSlotEmitters(含pendingKillAll)+清面板状态
+  if (!vec.empty()) {
+    if (savedSlot < 0 || savedSlot >= (int)vec.size())
+      savedSlot = 0;
+    currentSlot_ = savedSlot;
+    setMembersFromSettings(vec[savedSlot]);
+    currentPreset_ = (vec[savedSlot].preset >= (int)PresetEffect::CustomPresetBase)
+                         ? vec[savedSlot].preset
+                         : -1;
+    active_ = vec[savedSlot].active;
+    if (savedSlot < (int)slotEmitterGroups_.size())
+      emitterIds_ = slotEmitterGroups_[savedSlot];
+    else
+      emitterIds_.clear();
+  } else {
+    currentSlot_ = 0;
+    currentPreset_ = -1;
+    active_ = false;
+    emitterIds_.clear();
+  }
 }
 
 void ParticleUI::applySettings(const ParticleSettings &s) {

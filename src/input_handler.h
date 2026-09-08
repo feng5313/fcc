@@ -19,6 +19,7 @@ void processWin32Input(double curTime, Win32InputBreakdown *out = nullptr);
 
 /// 调试标志（从命令行设置，主循环读取）
 extern bool g_noExit;  // --no-exit: 不自动退出
+extern int g_debugExitSec; // --exit-sec N>0: 调试/自动测试模式(旁路驻留门, 允许后台键盘注入)
 
 /// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 void saveVideoFrame();

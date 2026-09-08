@@ -2270,6 +2270,12 @@ void renderFrame() {
     if (particles::g_particleUI)
         particles::g_particleUI->renderUI();
 
+    // #1818 混合撤销/重做: 帧行末观察粒子持久化数据变化 —
+    // imageParticles[currentImage]相对观察基准有变化时把"变化前状态"入栈。
+    // 放在本帧全部面板/输入处理之后: 保证下帧输入阶段(线框pushUndo/undo等)
+    // 观察基准永远新鲜, 混合时间线入栈顺序正确。
+    g_overlay.observeParticlesForUndo();
+
     // 照片编辑器面板 (在renderFrame内渲染, 非全屏模式)
     {
         extern bool g_pendingEnterEditor;

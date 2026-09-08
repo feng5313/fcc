@@ -606,6 +606,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     return 0;
   case WM_KEYDOWN:
   case WM_SYSKEYDOWN:
+    dbgPrint("[kbd-probe] down VK=%X lParam=%llX\n", (unsigned)wParam,
+             (unsigned long long)lParam); // #1818临时探针
     inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
     break;
   case WM_KEYUP:
@@ -1599,6 +1601,7 @@ int main(int argc, char **argv) {
   bool noExit = ap.get<bool>("--no-exit");
   g_noExit = noExit;
   int exitSec = ap.get<int>("--exit-sec");
+  g_debugExitSec = exitSec; // 调试/自动测试模式: input_handler驻留门旁路(允许后台键盘注入)
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
