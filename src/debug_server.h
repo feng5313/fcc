@@ -11,6 +11,11 @@
 //   POST /lua         body=lua代码 → 异步执行(fcc_lua_exec/poll), ?timeout=ms
 //                                → {ok, output} (print输出+返回值)
 //   POST /rpc/<domain>/<op> body=JSON参数 → fccRpcDispatch 通用 RPC
+//                                域: app/env/ui/overlay/particle/fbx
+//   GET  /actions             → #1826 全部可调用UI动作清单(内置+插件)
+//   POST /action/<name>       → #1826 同步触发UI动作(所有模式所有UI功能,
+//                                主线程执行完成后返回; 语义=键盘keybind)
+//   GET  /screenshot?x=&y=&w=&h= → #1822 渲染帧区域抓取(BMP 24bpp)
 //
 // 线程: 独立 accept 线程 + 每连接线程(上限8并发); /lua 经 PluginHost 异步
 // 架构入队, 绝不阻塞主线程。

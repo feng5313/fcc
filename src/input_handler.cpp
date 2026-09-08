@@ -974,8 +974,677 @@ static void toggleFullscreen(ViewerState &v) {
 }
 
 
+// ============================================================================
+// #1826: 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
+//
+// 键盘路径(processKeyboard扫描)与编程路径(debug-server /lua /rpc ui域、
+// --lua脚本经fcc.action触发)共用同一分发链 dispatchUIAction, 保证远程调用
+// 与真实按键行为完全一致(含编辑器模式过滤/fastRenderMode禁用/toast等全部语义)。
+//
+// 线程模型: queueUIAction 任意线程(互斥队列); pumpUIActions 由
+// processKeyboard 顶部每帧调用(位于全部键盘门卫之前 — 设置窗口打开/驻留/
+// 壁纸/失焦等状态下远程动作依然可达); executeUIActionNow 仅主线程
+// (fcc::mainThreadSync 同步路径)。
+// ============================================================================
+#include <deque>
+#include <mutex>
+
+static std::mutex s_uiActionMtx;
+static std::deque<std::string> s_uiActionQueue;   // 待主线程执行的动作名
+
+// 单个动作分发 — processKeyboard原分发循环体(continue→return语义等价)。
+// glfwKey: 源按键(0=编程调用, 仅exit的Esc特判用); particlePanelOpen:
+// 粒子面板状态(close_popup用); popupClosedThisKey/deferredNav: 同批动作间
+// 共享状态(close_popup后同键exit不退出; 导航类延迟到批末执行)。
+static void dispatchUIAction(const std::string &action, ViewerState &v,
+                             int glfwKey, bool particlePanelOpen,
+                             bool &popupClosedThisKey,
+                             std::string &deferredNav) {
+      // #7815: 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
+      // 相关action统一禁用(菜单已同步隐藏)
+#ifdef FCC_USE_DX11
+      if (g_fastRenderMode &&
+          (action == "toggle_overlay" || action == "toggle_softbody" ||
+           action == "toggle_cloth" || action == "toggle_wind" ||
+           action == "toggle_particle_panel" ||
+           action == "edit_curve_physics" ||
+           action == "open_image_physics")) {
+        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      }
+#endif
+      // close_popup: 关闭弹窗（粒子面板），优先于exit处理
+      if (action == "close_popup") {
+        if (particlePanelOpen && particles::g_particleUI) {
+          particles::g_particleUI->toggleUI();
+          popupClosedThisKey = true;
+        }
+        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      }
+      // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
+      if (action == "exit") {
+        // 编辑器激活时: exit键改为退出编辑器(带保存提示), 不退出程序
+        if (editor::isEditorActive()) {
+          editor::requestExitEditor();
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        }
+        if (popupClosedThisKey)
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        // 插件全屏UI（如预览条）打开时：仅 Esc 先关 UI 不退出（同键有 explorer_close）。
+        // Q 等其它 exit 绑定仍应直接退出程序。
+        if (v.pluginFullscreenUI && glfwKey == GLFW_KEY_ESCAPE) {
+          popupClosedThisKey = true;
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        }
+        if (!g_noExit) {
+          dbgPrint("[退出] keybind触发退出\n");
+          v.shouldExit = true;
+        }
+        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      }
+      // Plugin-registered actions: dispatch to plugin callback
+      // Skip when ImGui has text input focus (e.g. search box) to avoid conflicts
+      if (keybinds().isPluginAction(action)) {
+        if (!ImGui::GetIO().WantTextInput)
+          keybinds().executePluginAction(action);
+        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      }
+      // 编辑器模式: 跳过看图模式全局快捷键(与编辑器工具切换键冲突)
+      // 编辑器专用action在下面单独处理
+      // 注意: delete_curve/delete_all_curves 不跳过, 需要到达后面的处理逻辑
+      if (editor::isEditorActive()) {
+        if (action == "toggle_overlay" || action == "toggle_wind" ||
+            action == "toggle_fullscreen" || action == "toggle_softbody" ||
+            action == "toggle_cloth" || action == "toggle_particle_panel" ||
+            action == "edit_curve_physics" || action == "open_image_physics" ||
+            action == "close_popup" || action == "exit")
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      }
+      if (action == "next_image" || action == "prev_image" ||
+          action == "first_image" || action == "last_image" ||
+          action == "page_up_image" || action == "page_down_image") {
+        // 编辑器模式：暂停按键切图
+        if (editor::isEditorActive())
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        deferredNav = action; // 延迟到循环结束后执行
+        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      }
+      if (action == "toggle_pause") {
+        // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
+        if (imageOpsToggleFcpAudioPause()) {
+          // 已处理
+        } else if (imageOpsToggleAnimPause()) {
+          // #7422: 内置动画(GIF/WebP/ANI) 已处理
+        } else if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
+          media::togglePause();
+      } else if (action == "screenshot") {
+        // 视频截帧（仅视频/GIF有效，看图时无效）
+        if (v.isVideo || v.isAnimatedGif)
+          saveVideoFrame();
+      } else if (action == "toggle_settings") {
+        if (isSettingsOpen())
+          closeSettings();
+        else
+          openSettingsToTab(0);
+      } else if (action == "toggle_keybind_settings") {
+        toggleKeybindSettings();
+      } else if (action == "rotate_right") {
+        if (editor::isEditorActive()) return;  // 编辑模式暂停旋转
+        rotateBy90(90);
+        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        // 音乐模式下旋转存储在 overlay key (含封面标签)，普通模式存储在图片路径
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
+        for (auto &c : normSrc)
+          if (c == '\\')
+            c = '/';
+        v.imageRotations[normSrc] = rotVal;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar();
+      } else if (action == "rotate_left") {
+        if (editor::isEditorActive()) return;  // 编辑模式暂停旋转
+        rotateBy90(-90);
+        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
+        for (auto &c : normSrc)
+          if (c == '\\')
+            c = '/';
+        v.imageRotations[normSrc] = rotVal;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar();
+      } else if (action == "toggle_overlay") {
+        toggleOverlayWithResident();
+      } else if (action == "toggle_wind") {
+        bool enabled = toggleWind();
+        g_config.windEnabled = enabled; // 同步到config以持久化
+        v.showToast(enabled ? _("微风开") : _("微风关"));
+      } else if (action == "toggle_softbody") {
+        g_config.sbEnabled = !g_config.sbEnabled;
+        v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
+        v.needsUpdate = true;
+      } else if (action == "toggle_particle_panel") {
+        // #1818: 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
+        // (与视频NV-DX抢设备, pumpParticleAsync直接return), 面板无意义;
+        // 与右键菜单一致(菜单本就只在非视频显示特效编辑项)
+        if (v.isVideo || v.isAnimatedGif) {
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        }
+        if (particles::g_particleUI) {
+          particles::g_particleUI->toggleUI();
+          // 面板开关不弹toast
+        } else {
+          v.requestParticleInit = true;
+          v.requestParticlePanel = true;
+        }
+      } else if (action == "toggle_perf_panel") {
+        bool on = togglePerfPanel();
+        // 面板开关不弹toast
+      } else if (action == "toggle_cloth") {
+        g_config.clothEnabled = !g_config.clothEnabled;
+        v.showToast(g_config.clothEnabled ? _("全图布料: 开")
+                                          : _("全图布料: 关"));
+        v.needsUpdate = true;
+      } else if (action == "toggle_fullscreen") {
+        toggleFullscreen(v);
+      } else if (action == "delete_curve") {
+        // Shift+D: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
+        if (g_overlay.hoverCurveIdx >= 0) {
+          g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
+          g_overlay.hoverCurveIdx = -1;
+          g_overlay.hoverAnchorIdx = -1;
+          v.showToast(_("曲线已删除"));
+          v.needsUpdate = true;
+        }
+      } else if (action == "edit_curve_physics") {
+        // 鼠标在控制点上时开关局部物体参数窗口；已打开时再按可关闭
+        if (isCurvePhysicsOpen() &&
+            (g_overlay.hoverCurveIdx < 0 || g_overlay.hoverAnchorIdx < 0)) {
+          closeCurvePhysicsParams();
+        } else if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+                   g_overlay.hoverAnchorIdx >= 0) {
+          toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
+        }
+      } else if (action == "open_image_physics") {
+        // 开关全图物理参数窗口 (#8089: 非线框编辑模式也有效, 与右键菜单一致)
+        if (isPhysicsParamsOpen())
+          closePhysicsParams();
+        else
+          openPhysicsParams();
+      } else if (action == "delete_all_curves") {
+        // 删除全部线框已移至右键菜单, 禁止按键触发
+        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+      } else if (action == "delete_ctrl_point") {
+        // 删除悬停的控制点(锚点), 默认D键(键鼠设置可自定义)
+        if (editor::isEditorActive()) {
+          // 编辑器模式: 统一入口(含toast+历史快照)
+          editor::editorDeleteHoverCtrlPoint();
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        }
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
+                                           g_overlay.hoverAnchorIdx)) {
+            v.showToast(_("控制点已删除"));
+            v.needsUpdate = true;
+          }
+        }
+      } else if (action == "duplicate_ctrl_point") {
+        // 添加控制点(复制悬停的锚点), 默认A键(键鼠设置可自定义)
+        if (editor::isEditorActive()) {
+          // 编辑器模式: 统一入口(含toast+历史快照)
+          editor::editorDuplicateHoverCtrlPoint();
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        }
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
+                                              g_overlay.hoverAnchorIdx)) {
+            v.showToast(_("控制点已添加"));
+            v.needsUpdate = true;
+          }
+        }
+      } else if (action == "auto_fit_contour") {
+        // 自动匹配轮廓(悬浮控制点打开参数调节窗口), 默认Shift+A(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (openAutoFitContourWindow(g_overlay.hoverCurveIdx) != 1)
+            v.showToast(_("图像像素不可用"));
+        }
+      } else if (action == "merge_overlapping_curves") {
+        // 线框合并(同类型重叠线框并集为单条), 默认H键(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int merged = curveMergeOverlapping(g_overlay.currentCurves(),
+                                             g_overlay.hoverCurveIdx);
+          if (merged > 0) {
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            if (editor::isEditorActive())
+              editor::editorNotifyCurveModifiedForHistory();
+            v.showToast(_("线框已合并"));
+            v.needsUpdate = true;
+          } else if (merged == 0) {
+            v.showToast(_("无重叠线框"));
+          }
+        }
+      } else if (action == "dedup_overlapping_curves") {
+        // 线框去重(其余线框裁掉与悬浮线框的重叠), 默认X键(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int deduped = curveDedupOverlapping(g_overlay.currentCurves(),
+                                              g_overlay.hoverCurveIdx);
+          if (deduped > 0) {
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            if (editor::isEditorActive())
+              editor::editorNotifyCurveModifiedForHistory();
+            v.showToast(_("线框已去重"));
+            v.needsUpdate = true;
+          } else if (deduped == 0) {
+            v.showToast(_("无重叠线框"));
+          }
+        }
+      } else if (action == "delete_file") {
+        // 编辑模式下暂停移入回收站功能
+        if (!editor::isEditorActive())
+          requestDeleteCurrentFile();
+      } else if (action == "edit_image") {
+        if (editor::isEditorActive()) {
+          // 编辑器已激活: Ctrl+E退出编辑器
+          editor::requestExitEditor();
+        } else if (!v.embeddedDisplay) {
+          // 无参数启动(embeddedDisplay)时禁用编辑图片
+          extern bool g_pendingEnterEditor;
+          extern std::string g_pendingEditorPath;
+          std::string src = v.images.source(v.images.currentIndex());
+          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
+            g_pendingEnterEditor = true;
+            g_pendingEditorPath = src;
+          }
+        }
+      } else if (action == "save_image") {
+        // 编辑器模式: Ctrl+S = 保存(统一入口: 工具面板保存按钮逻辑)
+        if (editor::isEditorActive()) {
+          editor::editorUnifiedSave(std::string());
+        } else {
+          std::string src = v.images.source(v.images.currentIndex());
+          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
+            showSaveAsDialog();
+          } else if (v.isVideo || v.isAnimatedGif || v.isMusic) {
+            v.showToast(_("不支持视频格式转换"));
+          }
+        }
+      } else if (action == "save_to_metadata") {
+        // 编辑器模式: Ctrl+Shift+S = 保存到源路径(填入工具面板输入框+异步保存)
+        if (editor::isEditorActive()) {
+          editor::editorUnifiedSave(editor::editorCtx().sourceImagePath);
+        } else {
+          if (saveCurrentToFileMetadata()) {
+            v.showToast(_("已保存到文件元数据"));
+          } else {
+            v.showToast(_("保存失败"));
+          }
+        }
+      } else if (action == "resident_mode") {
+        toggleResidentMode();
+      } else if (action == "copy_curve") {
+        // 编辑器模式: Ctrl+C由编辑器处理选区复制
+        if (editor::isEditorActive()) return; 
+        if (g_overlay.visible) {
+          g_overlay.copyCurves();
+          int n = (int)g_overlay.clipboard.size();
+          if (n > 0) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
+            v.showToast(msg);
+          } else {
+            v.showToast(_("无曲线可复制"));
+          }
+        } else {
+          // 非线框模式: 复制文件到系统剪贴板（HDROP + 路径文本）
+          std::string path = v.images.source(v.images.currentIndex());
+          if (!path.empty() && copyFileToClipboard(path)) {
+            v.showToast(std::string(_("已复制: ")) +
+                            wideToUtf8(utf8ToPath(path).filename().wstring()),
+                        3.0);
+          }
+        }
+      } else if (action == "paste_curve") {
+        // 编辑器模式: Ctrl+V由编辑器处理选区粘贴
+        if (editor::isEditorActive()) return; 
+        if (g_overlay.visible) {
+          float dispW = v.baseW * v.scale;
+          float dispH = v.baseH * v.scale;
+          float cx = v.screenW * 0.5f + v.offsetX;
+          float cy = v.screenH * 0.5f + v.offsetY;
+          ImVec2 mouseNorm = screenToNormalized(
+              ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx, cy, dispW,
+              dispH, (float)v.rotation);
+          if (g_overlay.pasteCurves(mouseNorm)) {
+            int n = (int)g_overlay.clipboard.size();
+            char msg[64];
+            snprintf(msg, sizeof(msg), "已粘贴 %d 条曲线", n);
+            v.showToast(msg);
+            v.needsUpdate = true;
+          } else {
+            v.showToast(_("剪贴板为空"));
+          }
+        }
+      } else if (action == "cut_curve") {
+        // 编辑器模式: Ctrl+X由编辑器处理选区剪切
+        if (editor::isEditorActive()) return; 
+        if (g_overlay.visible) {
+          int before = (int)g_overlay.currentCurves().size();
+          g_overlay.cutCurves();
+          int n = (int)g_overlay.clipboard.size();
+          if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
+            v.showToast(msg);
+          } else {
+            v.showToast(_("无曲线可剪切"));
+          }
+          v.needsUpdate = true;
+        }
+      } else if (action == "undo") {
+        // 编辑器模式: undo由编辑器handleKeys统一处理(含编辑器+曲线)
+        if (editor::isEditorActive()) return; 
+        if (g_overlay.undo()) {
+          v.showToast(_("撤销"));
+          v.needsUpdate = true;
+        }
+      } else if (action == "redo") {
+        // 编辑器模式: redo由编辑器handleKeys统一处理(含编辑器+曲线)
+        if (editor::isEditorActive()) return; 
+        if (g_overlay.redo()) {
+          v.showToast(_("重做"));
+          v.needsUpdate = true;
+        } else if (g_overlay.visible) {
+          v.showToast(_("无可重做"));
+        }
+      } else if (action == "editor_select_all") {
+        // 编辑器模式: 由handleKeys统一处理
+        if (editor::isEditorActive()) return; 
+      } else if (action == "editor_deselect") {
+        // 编辑器模式: 清除选区(统一入口, 默认Ctrl+D可自定义)
+        if (editor::isEditorActive()) {
+          editor::editorClearSelection();
+        }
+      } else if (action == "editor_delete_sel") {
+        // 编辑器模式: Del键删除选区像素
+        if (editor::isEditorActive()) {
+          editor::editorDeleteSelection();
+          g_viewer.needsUpdate = true;
+        }
+      } else if (action == "editor_invert_sel") {
+        // 编辑器模式: 由handleKeys统一处理
+        if (editor::isEditorActive()) return; 
+      } else if (action == "editor_exit") {
+        // 编辑器模式: 退出编辑器
+        if (editor::isEditorActive()) {
+          editor::requestExitEditor();
+        }
+      } else if (action == "editor_preview") {
+        // 编辑器预览模式切换: 看图模式语义预览fcp图片/动画 (v键)
+        if (editor::isEditorActive()) {
+          if (editor::editorIsPreviewMode()) editor::editorExitPreviewMode();
+          else editor::editorEnterPreviewMode();
+          g_viewer.needsUpdate = true;
+        }
+      } else if (action == "editor_tool_brush" ||
+                 action == "editor_tool_eraser" ||
+                 action == "editor_tool_fill" ||
+                 action == "editor_tool_gradient" ||
+                 action == "editor_tool_eyedropper" ||
+                 action == "editor_tool_magic" ||
+                 action == "editor_tool_move" ||
+                 action == "editor_tool_hand") {
+        // 编辑器工具切换
+        if (!editor::isEditorActive()) return; 
+        // #8089: H键与线框合并共享(悬浮控制点时H=合并优先), 此时跳过切工具
+        if (action == "editor_tool_hand" && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0)
+          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        auto& ec = editor::editorCtx();
+        // 工具切换时重置拖拽状态, 防止上个工具的残留状态干扰新工具
+        editor::editorResetInteractionState();
+        if (action == "editor_tool_brush") ec.currentTool = editor::Tool::Brush;
+        else if (action == "editor_tool_eraser") ec.currentTool = editor::Tool::Eraser;
+        else if (action == "editor_tool_fill") ec.currentTool = editor::Tool::Fill;
+        else if (action == "editor_tool_gradient") ec.currentTool = editor::Tool::Gradient;
+        else if (action == "editor_tool_eyedropper") ec.currentTool = editor::Tool::Eyedropper;
+        else if (action == "editor_tool_magic") ec.currentTool = editor::Tool::SelectMagic;
+        else if (action == "editor_tool_move") ec.currentTool = editor::Tool::Move;
+        else if (action == "editor_tool_hand") ec.currentTool = editor::Tool::Hand;
+      } else if (action == "editor_invert_curve") {
+        // 反相线框: 翻转悬停曲线的inverted相位
+        if (editor::isEditorActive() && g_overlay.visible && g_overlay.hoverCurveIdx >= 0) {
+          auto& curves = g_overlay.currentCurves();
+          int ci = g_overlay.hoverCurveIdx;
+          if (ci < (int)curves.size()) {
+            curves[ci].inverted = !curves[ci].inverted;
+            g_viewer.needsUpdate = true;
+          }
+        }
+      } else if (action == "zoom_in") {
+        float step = g_config.keyboardZoomFactor;
+        applyZoomFactor(step);
+      } else if (action == "zoom_out") {
+        float step = g_config.keyboardZoomFactor;
+        applyZoomFactor(1.0f / step);
+      } else if (action == "nudge_left") {
+        breakDisplayMode();
+        v.targetOffsetX -= 60.0f;
+        v.offsetAnimating = true;
+        v.needsUpdate = true;
+        v.showInfoBar();
+      } else if (action == "nudge_right") {
+        breakDisplayMode();
+        v.targetOffsetX += 60.0f;
+        v.offsetAnimating = true;
+        v.needsUpdate = true;
+        v.showInfoBar();
+      } else if (action == "nudge_up") {
+        breakDisplayMode();
+        v.targetOffsetY -= 60.0f;
+        v.offsetAnimating = true;
+        v.needsUpdate = true;
+        v.showInfoBar();
+      } else if (action == "nudge_down") {
+        breakDisplayMode();
+        v.targetOffsetY += 60.0f;
+        v.offsetAnimating = true;
+        v.needsUpdate = true;
+        v.showInfoBar();
+      } else if (action == "video_seek_back") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          media::seekRelative(-5.0);
+          v.showInfoBar();
+        }
+      } else if (action == "video_seek_fwd") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          media::seekRelative(5.0);
+          v.showInfoBar();
+        }
+      } else if (action == "video_speed_up") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          double sp = media::speed() + 0.1;
+          media::setSpeed(sp);
+          char m[32];
+          snprintf(m, sizeof(m), "%.0f%%", sp * 100);
+          v.showToast(m);
+        }
+      } else if (action == "video_speed_dn") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          double sp = media::speed() - 0.1;
+          media::setSpeed(sp);
+          char m[32];
+          snprintf(m, sizeof(m), "%.0f%%", sp * 100);
+          v.showToast(m);
+        }
+      } else if (action == "rotate_cw_fine") {
+        if (editor::isEditorActive()) return;  // 编辑模式暂停旋转
+        rotateBy(10);
+        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
+        for (auto &c : normSrc)
+          if (c == '\\')
+            c = '/';
+        v.imageRotations[normSrc] = rotVal;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar();
+      } else if (action == "rotate_ccw_fine") {
+        if (editor::isEditorActive()) return;  // 编辑模式暂停旋转
+        rotateBy(-10);
+        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
+        for (auto &c : normSrc)
+          if (c == '\\')
+            c = '/';
+        v.imageRotations[normSrc] = rotVal;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar();
+      } else if (action == "rotate_cw_1") {
+        if (editor::isEditorActive()) return;  // 编辑模式暂停旋转
+        rotateBy(1);
+        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
+        for (auto &c : normSrc)
+          if (c == '\\')
+            c = '/';
+        v.imageRotations[normSrc] = rotVal;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar();
+      } else if (action == "volume_up") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          int nv = std::min(100, v.videoVolume + 5);
+          if (nv != v.videoVolume) {
+            v.videoVolume = nv;
+            media::setVolume(nv);
+            char m[64];
+            snprintf(m, sizeof(m), _("音量: %d%%"), nv);
+            v.showToast(m);
+          }
+        }
+      } else if (action == "volume_down") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          int nv = std::max(0, v.videoVolume - 5);
+          if (nv != v.videoVolume) {
+            v.videoVolume = nv;
+            media::setVolume(nv);
+            char m[64];
+            snprintf(m, sizeof(m), _("音量: %d%%"), nv);
+            v.showToast(m);
+          }
+        }
+      } else if (action == "volume_mute") {
+        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
+          if (v.videoVolume > 0) {
+            v.mutedVolumeBackup = v.videoVolume;
+            v.videoVolume = 0;
+            media::setVolume(0);
+            v.showToast(_("静音"));
+          } else {
+            v.videoVolume = v.mutedVolumeBackup > 0 ? v.mutedVolumeBackup : 50;
+            media::setVolume(v.videoVolume);
+            char m[64];
+            snprintf(m, sizeof(m), _("音量: %d%%"), v.videoVolume);
+            v.showToast(m);
+          }
+        }
+      }
+  return;   // 分发链为if-else链; 未知动作空过(已知性由isKnownUIAction校验)
+}
+
+// 导航类动作延迟执行 — processKeyboard批末与编程路径共用
+static void execDeferredNav(const std::string &nav) {
+  auto &v = g_viewer;
+  if (nav == "next_image")
+    showImageSkipSmall(1);
+  else if (nav == "prev_image")
+    showImageSkipSmall(-1);
+  else if (nav == "first_image")
+    showImageFirst();
+  else if (nav == "last_image")
+    showImageLast();
+  else if (nav == "page_up_image")
+    showImagePage(-1);
+  else if (nav == "page_down_image")
+    showImagePage(1);
+}
+
+// 动作名是否已注册(内置keybind action + 插件注册action均在actions()表)。
+// 任意线程安全(actions()只读遍历; 注册仅启动期发生)。
+bool isKnownUIAction(const std::string &action) {
+  for (const auto &a : keybinds().actions())
+    if (a.name == action)
+      return true;
+  return false;
+}
+
+// 投递动作到主线程队列(下一帧pump执行, 异步)。任意线程安全。
+void queueUIAction(const std::string &action) {
+  std::lock_guard<std::mutex> lk(s_uiActionMtx);
+  if (s_uiActionQueue.size() < 64)   // 防御性上限: 远程洪泛不拖垮主循环
+    s_uiActionQueue.push_back(action);
+}
+
+// 主线程每帧消费队列(processKeyboard顶部调用)。pump位于全部键盘门卫之前,
+// 任何UI状态下远程动作均可达 — 这正是"所有模式所有UI功能调用能力"的语义。
+void pumpUIActions() {
+  std::deque<std::string> q;
+  {
+    std::lock_guard<std::mutex> lk(s_uiActionMtx);
+    q.swap(s_uiActionQueue);
+  }
+  for (auto &action : q)
+    executeUIActionNow(action);
+}
+
+// 主线程立即执行一个动作并等待完成(同步; fcc::mainThreadSync路径调用)。
+// 显式编程调用意图明确, 不受WantTextInput误触发保护限制(该门卫仅防打字
+// 误触发, 编程调用无此风险)。未知动作返回false。
+bool executeUIActionNow(const std::string &action) {
+  if (!isKnownUIAction(action))
+    return false;
+  auto &v = g_viewer;
+  bool popupClosed = false;
+  std::string deferredNav;
+  dispatchUIAction(action, v, 0,
+                   particles::g_particleUI &&
+                       particles::g_particleUI->isPanelOpen(),
+                   popupClosed, deferredNav);
+  if (!deferredNav.empty())
+    execDeferredNav(deferredNav);
+  return true;
+}
+
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
+  // #1826: 编程式UI动作队列消费 — 必须在全部键盘门卫(设置窗口/驻留/失焦/
+  // 壁纸模式提前return)之前, 保证任意UI状态下远程动作可达
+  pumpUIActions();
   inputEnsureVkMap();
   inputPollSpecialKeys(); // media keys etc.
 
@@ -1179,598 +1848,11 @@ static void processKeyboard(double curTime) {
     // 这样切换图片不会影响其他操作在同一张图片上执行
     std::string deferredNav; // "next_image" or "prev_image", 延迟执行
     bool popupClosedThisKey = false; // close_popup是否已处理（防止同键exit重复退出）
-    for (auto &action : actions) {
-      // #7815: 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
-      // 相关action统一禁用(菜单已同步隐藏)
-#ifdef FCC_USE_DX11
-      if (g_fastRenderMode &&
-          (action == "toggle_overlay" || action == "toggle_softbody" ||
-           action == "toggle_cloth" || action == "toggle_wind" ||
-           action == "toggle_particle_panel" ||
-           action == "edit_curve_physics" ||
-           action == "open_image_physics")) {
-        continue;
-      }
-#endif
-      // close_popup: 关闭弹窗（粒子面板），优先于exit处理
-      if (action == "close_popup") {
-        if (particlePanelOpen && particles::g_particleUI) {
-          particles::g_particleUI->toggleUI();
-          popupClosedThisKey = true;
-        }
-        continue;
-      }
-      // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
-      if (action == "exit") {
-        // 编辑器激活时: exit键改为退出编辑器(带保存提示), 不退出程序
-        if (editor::isEditorActive()) {
-          editor::requestExitEditor();
-          continue;
-        }
-        if (popupClosedThisKey)
-          continue;
-        // 插件全屏UI（如预览条）打开时：仅 Esc 先关 UI 不退出（同键有 explorer_close）。
-        // Q 等其它 exit 绑定仍应直接退出程序。
-        if (v.pluginFullscreenUI && glfwKey == GLFW_KEY_ESCAPE) {
-          popupClosedThisKey = true;
-          continue;
-        }
-        if (!g_noExit) {
-          dbgPrint("[退出] keybind触发退出\n");
-          v.shouldExit = true;
-        }
-        continue;
-      }
-      // Plugin-registered actions: dispatch to plugin callback
-      // Skip when ImGui has text input focus (e.g. search box) to avoid conflicts
-      if (keybinds().isPluginAction(action)) {
-        if (!ImGui::GetIO().WantTextInput)
-          keybinds().executePluginAction(action);
-        continue;
-      }
-      // 编辑器模式: 跳过看图模式全局快捷键(与编辑器工具切换键冲突)
-      // 编辑器专用action在下面单独处理
-      // 注意: delete_curve/delete_all_curves 不跳过, 需要到达后面的处理逻辑
-      if (editor::isEditorActive()) {
-        if (action == "toggle_overlay" || action == "toggle_wind" ||
-            action == "toggle_fullscreen" || action == "toggle_softbody" ||
-            action == "toggle_cloth" || action == "toggle_particle_panel" ||
-            action == "edit_curve_physics" || action == "open_image_physics" ||
-            action == "close_popup" || action == "exit")
-          continue;
-      }
-      if (action == "next_image" || action == "prev_image" ||
-          action == "first_image" || action == "last_image" ||
-          action == "page_up_image" || action == "page_down_image") {
-        // 编辑器模式：暂停按键切图
-        if (editor::isEditorActive())
-          continue;
-        deferredNav = action; // 延迟到循环结束后执行
-        continue;
-      }
-      if (action == "toggle_pause") {
-        // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
-        if (imageOpsToggleFcpAudioPause()) {
-          // 已处理
-        } else if (imageOpsToggleAnimPause()) {
-          // #7422: 内置动画(GIF/WebP/ANI) 已处理
-        } else if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
-          media::togglePause();
-      } else if (action == "screenshot") {
-        // 视频截帧（仅视频/GIF有效，看图时无效）
-        if (v.isVideo || v.isAnimatedGif)
-          saveVideoFrame();
-      } else if (action == "toggle_settings") {
-        if (isSettingsOpen())
-          closeSettings();
-        else
-          openSettingsToTab(0);
-      } else if (action == "toggle_keybind_settings") {
-        toggleKeybindSettings();
-      } else if (action == "rotate_right") {
-        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
-        rotateBy90(90);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        // 音乐模式下旋转存储在 overlay key (含封面标签)，普通模式存储在图片路径
-        std::string rotKey = v.isMusic
-                                 ? g_overlay.currentImage
-                                 : v.images.source(v.images.currentIndex());
-        v.imageRotations[rotKey] = rotVal;
-        std::string normSrc = rotKey;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (action == "rotate_left") {
-        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
-        rotateBy90(-90);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic
-                                 ? g_overlay.currentImage
-                                 : v.images.source(v.images.currentIndex());
-        v.imageRotations[rotKey] = rotVal;
-        std::string normSrc = rotKey;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (action == "toggle_overlay") {
-        toggleOverlayWithResident();
-      } else if (action == "toggle_wind") {
-        bool enabled = toggleWind();
-        g_config.windEnabled = enabled; // 同步到config以持久化
-        v.showToast(enabled ? _("微风开") : _("微风关"));
-      } else if (action == "toggle_softbody") {
-        g_config.sbEnabled = !g_config.sbEnabled;
-        v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
-        v.needsUpdate = true;
-      } else if (action == "toggle_particle_panel") {
-        // #1818: 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
-        // (与视频NV-DX抢设备, pumpParticleAsync直接return), 面板无意义;
-        // 与右键菜单一致(菜单本就只在非视频显示特效编辑项)
-        if (v.isVideo || v.isAnimatedGif) {
-          continue;
-        }
-        if (particles::g_particleUI) {
-          particles::g_particleUI->toggleUI();
-          // 面板开关不弹toast
-        } else {
-          v.requestParticleInit = true;
-          v.requestParticlePanel = true;
-        }
-      } else if (action == "toggle_perf_panel") {
-        bool on = togglePerfPanel();
-        // 面板开关不弹toast
-      } else if (action == "toggle_cloth") {
-        g_config.clothEnabled = !g_config.clothEnabled;
-        v.showToast(g_config.clothEnabled ? _("全图布料: 开")
-                                          : _("全图布料: 关"));
-        v.needsUpdate = true;
-      } else if (action == "toggle_fullscreen") {
-        toggleFullscreen(v);
-      } else if (action == "delete_curve") {
-        // Shift+D: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
-        if (g_overlay.hoverCurveIdx >= 0) {
-          g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
-          g_overlay.hoverCurveIdx = -1;
-          g_overlay.hoverAnchorIdx = -1;
-          v.showToast(_("曲线已删除"));
-          v.needsUpdate = true;
-        }
-      } else if (action == "edit_curve_physics") {
-        // 鼠标在控制点上时开关局部物体参数窗口；已打开时再按可关闭
-        if (isCurvePhysicsOpen() &&
-            (g_overlay.hoverCurveIdx < 0 || g_overlay.hoverAnchorIdx < 0)) {
-          closeCurvePhysicsParams();
-        } else if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-                   g_overlay.hoverAnchorIdx >= 0) {
-          toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
-        }
-      } else if (action == "open_image_physics") {
-        // 开关全图物理参数窗口 (#8089: 非线框编辑模式也有效, 与右键菜单一致)
-        if (isPhysicsParamsOpen())
-          closePhysicsParams();
-        else
-          openPhysicsParams();
-      } else if (action == "delete_all_curves") {
-        // 删除全部线框已移至右键菜单, 禁止按键触发
-        continue;
-      } else if (action == "delete_ctrl_point") {
-        // 删除悬停的控制点(锚点), 默认D键(键鼠设置可自定义)
-        if (editor::isEditorActive()) {
-          // 编辑器模式: 统一入口(含toast+历史快照)
-          editor::editorDeleteHoverCtrlPoint();
-          continue;
-        }
-        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0) {
-          if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
-                                           g_overlay.hoverAnchorIdx)) {
-            v.showToast(_("控制点已删除"));
-            v.needsUpdate = true;
-          }
-        }
-      } else if (action == "duplicate_ctrl_point") {
-        // 添加控制点(复制悬停的锚点), 默认A键(键鼠设置可自定义)
-        if (editor::isEditorActive()) {
-          // 编辑器模式: 统一入口(含toast+历史快照)
-          editor::editorDuplicateHoverCtrlPoint();
-          continue;
-        }
-        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0) {
-          if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
-                                              g_overlay.hoverAnchorIdx)) {
-            v.showToast(_("控制点已添加"));
-            v.needsUpdate = true;
-          }
-        }
-      } else if (action == "auto_fit_contour") {
-        // 自动匹配轮廓(悬浮控制点打开参数调节窗口), 默认Shift+A(可自定义)
-        // 仅悬浮在控制点上时有效(#8089)
-        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0) {
-          if (openAutoFitContourWindow(g_overlay.hoverCurveIdx) != 1)
-            v.showToast(_("图像像素不可用"));
-        }
-      } else if (action == "merge_overlapping_curves") {
-        // 线框合并(同类型重叠线框并集为单条), 默认H键(可自定义)
-        // 仅悬浮在控制点上时有效(#8089)
-        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0) {
-          int merged = curveMergeOverlapping(g_overlay.currentCurves(),
-                                             g_overlay.hoverCurveIdx);
-          if (merged > 0) {
-            g_overlay.save(g_overlay.currentImage);
-            g_overlay.resetInteraction();
-            if (editor::isEditorActive())
-              editor::editorNotifyCurveModifiedForHistory();
-            v.showToast(_("线框已合并"));
-            v.needsUpdate = true;
-          } else if (merged == 0) {
-            v.showToast(_("无重叠线框"));
-          }
-        }
-      } else if (action == "dedup_overlapping_curves") {
-        // 线框去重(其余线框裁掉与悬浮线框的重叠), 默认X键(可自定义)
-        // 仅悬浮在控制点上时有效(#8089)
-        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0) {
-          int deduped = curveDedupOverlapping(g_overlay.currentCurves(),
-                                              g_overlay.hoverCurveIdx);
-          if (deduped > 0) {
-            g_overlay.save(g_overlay.currentImage);
-            g_overlay.resetInteraction();
-            if (editor::isEditorActive())
-              editor::editorNotifyCurveModifiedForHistory();
-            v.showToast(_("线框已去重"));
-            v.needsUpdate = true;
-          } else if (deduped == 0) {
-            v.showToast(_("无重叠线框"));
-          }
-        }
-      } else if (action == "delete_file") {
-        // 编辑模式下暂停移入回收站功能
-        if (!editor::isEditorActive())
-          requestDeleteCurrentFile();
-      } else if (action == "edit_image") {
-        if (editor::isEditorActive()) {
-          // 编辑器已激活: Ctrl+E退出编辑器
-          editor::requestExitEditor();
-        } else if (!v.embeddedDisplay) {
-          // 无参数启动(embeddedDisplay)时禁用编辑图片
-          extern bool g_pendingEnterEditor;
-          extern std::string g_pendingEditorPath;
-          std::string src = v.images.source(v.images.currentIndex());
-          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
-            g_pendingEnterEditor = true;
-            g_pendingEditorPath = src;
-          }
-        }
-      } else if (action == "save_image") {
-        // 编辑器模式: Ctrl+S = 保存(统一入口: 工具面板保存按钮逻辑)
-        if (editor::isEditorActive()) {
-          editor::editorUnifiedSave(std::string());
-        } else {
-          std::string src = v.images.source(v.images.currentIndex());
-          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
-            showSaveAsDialog();
-          } else if (v.isVideo || v.isAnimatedGif || v.isMusic) {
-            v.showToast(_("不支持视频格式转换"));
-          }
-        }
-      } else if (action == "save_to_metadata") {
-        // 编辑器模式: Ctrl+Shift+S = 保存到源路径(填入工具面板输入框+异步保存)
-        if (editor::isEditorActive()) {
-          editor::editorUnifiedSave(editor::editorCtx().sourceImagePath);
-        } else {
-          if (saveCurrentToFileMetadata()) {
-            v.showToast(_("已保存到文件元数据"));
-          } else {
-            v.showToast(_("保存失败"));
-          }
-        }
-      } else if (action == "resident_mode") {
-        toggleResidentMode();
-      } else if (action == "copy_curve") {
-        // 编辑器模式: Ctrl+C由编辑器处理选区复制
-        if (editor::isEditorActive()) continue;
-        if (g_overlay.visible) {
-          g_overlay.copyCurves();
-          int n = (int)g_overlay.clipboard.size();
-          if (n > 0) {
-            char msg[64];
-            snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
-            v.showToast(msg);
-          } else {
-            v.showToast(_("无曲线可复制"));
-          }
-        } else {
-          // 非线框模式: 复制文件到系统剪贴板（HDROP + 路径文本）
-          std::string path = v.images.source(v.images.currentIndex());
-          if (!path.empty() && copyFileToClipboard(path)) {
-            v.showToast(std::string(_("已复制: ")) +
-                            wideToUtf8(utf8ToPath(path).filename().wstring()),
-                        3.0);
-          }
-        }
-      } else if (action == "paste_curve") {
-        // 编辑器模式: Ctrl+V由编辑器处理选区粘贴
-        if (editor::isEditorActive()) continue;
-        if (g_overlay.visible) {
-          float dispW = v.baseW * v.scale;
-          float dispH = v.baseH * v.scale;
-          float cx = v.screenW * 0.5f + v.offsetX;
-          float cy = v.screenH * 0.5f + v.offsetY;
-          ImVec2 mouseNorm = screenToNormalized(
-              ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx, cy, dispW,
-              dispH, (float)v.rotation);
-          if (g_overlay.pasteCurves(mouseNorm)) {
-            int n = (int)g_overlay.clipboard.size();
-            char msg[64];
-            snprintf(msg, sizeof(msg), "已粘贴 %d 条曲线", n);
-            v.showToast(msg);
-            v.needsUpdate = true;
-          } else {
-            v.showToast(_("剪贴板为空"));
-          }
-        }
-      } else if (action == "cut_curve") {
-        // 编辑器模式: Ctrl+X由编辑器处理选区剪切
-        if (editor::isEditorActive()) continue;
-        if (g_overlay.visible) {
-          int before = (int)g_overlay.currentCurves().size();
-          g_overlay.cutCurves();
-          int n = (int)g_overlay.clipboard.size();
-          if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
-            char msg[64];
-            snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
-            v.showToast(msg);
-          } else {
-            v.showToast(_("无曲线可剪切"));
-          }
-          v.needsUpdate = true;
-        }
-      } else if (action == "undo") {
-        // 编辑器模式: undo由编辑器handleKeys统一处理(含编辑器+曲线)
-        if (editor::isEditorActive()) continue;
-        if (g_overlay.undo()) {
-          v.showToast(_("撤销"));
-          v.needsUpdate = true;
-        }
-      } else if (action == "redo") {
-        // 编辑器模式: redo由编辑器handleKeys统一处理(含编辑器+曲线)
-        if (editor::isEditorActive()) continue;
-        if (g_overlay.redo()) {
-          v.showToast(_("重做"));
-          v.needsUpdate = true;
-        } else if (g_overlay.visible) {
-          v.showToast(_("无可重做"));
-        }
-      } else if (action == "editor_select_all") {
-        // 编辑器模式: 由handleKeys统一处理
-        if (editor::isEditorActive()) continue;
-      } else if (action == "editor_deselect") {
-        // 编辑器模式: 清除选区(统一入口, 默认Ctrl+D可自定义)
-        if (editor::isEditorActive()) {
-          editor::editorClearSelection();
-        }
-      } else if (action == "editor_delete_sel") {
-        // 编辑器模式: Del键删除选区像素
-        if (editor::isEditorActive()) {
-          editor::editorDeleteSelection();
-          g_viewer.needsUpdate = true;
-        }
-      } else if (action == "editor_invert_sel") {
-        // 编辑器模式: 由handleKeys统一处理
-        if (editor::isEditorActive()) continue;
-      } else if (action == "editor_exit") {
-        // 编辑器模式: 退出编辑器
-        if (editor::isEditorActive()) {
-          editor::requestExitEditor();
-        }
-      } else if (action == "editor_preview") {
-        // 编辑器预览模式切换: 看图模式语义预览fcp图片/动画 (v键)
-        if (editor::isEditorActive()) {
-          if (editor::editorIsPreviewMode()) editor::editorExitPreviewMode();
-          else editor::editorEnterPreviewMode();
-          g_viewer.needsUpdate = true;
-        }
-      } else if (action == "editor_tool_brush" ||
-                 action == "editor_tool_eraser" ||
-                 action == "editor_tool_fill" ||
-                 action == "editor_tool_gradient" ||
-                 action == "editor_tool_eyedropper" ||
-                 action == "editor_tool_magic" ||
-                 action == "editor_tool_move" ||
-                 action == "editor_tool_hand") {
-        // 编辑器工具切换
-        if (!editor::isEditorActive()) continue;
-        // #8089: H键与线框合并共享(悬浮控制点时H=合并优先), 此时跳过切工具
-        if (action == "editor_tool_hand" && g_overlay.hoverCurveIdx >= 0 &&
-            g_overlay.hoverAnchorIdx >= 0)
-          continue;
-        auto& ec = editor::editorCtx();
-        // 工具切换时重置拖拽状态, 防止上个工具的残留状态干扰新工具
-        editor::editorResetInteractionState();
-        if (action == "editor_tool_brush") ec.currentTool = editor::Tool::Brush;
-        else if (action == "editor_tool_eraser") ec.currentTool = editor::Tool::Eraser;
-        else if (action == "editor_tool_fill") ec.currentTool = editor::Tool::Fill;
-        else if (action == "editor_tool_gradient") ec.currentTool = editor::Tool::Gradient;
-        else if (action == "editor_tool_eyedropper") ec.currentTool = editor::Tool::Eyedropper;
-        else if (action == "editor_tool_magic") ec.currentTool = editor::Tool::SelectMagic;
-        else if (action == "editor_tool_move") ec.currentTool = editor::Tool::Move;
-        else if (action == "editor_tool_hand") ec.currentTool = editor::Tool::Hand;
-      } else if (action == "editor_invert_curve") {
-        // 反相线框: 翻转悬停曲线的inverted相位
-        if (editor::isEditorActive() && g_overlay.visible && g_overlay.hoverCurveIdx >= 0) {
-          auto& curves = g_overlay.currentCurves();
-          int ci = g_overlay.hoverCurveIdx;
-          if (ci < (int)curves.size()) {
-            curves[ci].inverted = !curves[ci].inverted;
-            g_viewer.needsUpdate = true;
-          }
-        }
-      } else if (action == "zoom_in") {
-        float step = g_config.keyboardZoomFactor;
-        applyZoomFactor(step);
-      } else if (action == "zoom_out") {
-        float step = g_config.keyboardZoomFactor;
-        applyZoomFactor(1.0f / step);
-      } else if (action == "nudge_left") {
-        breakDisplayMode();
-        v.targetOffsetX -= 60.0f;
-        v.offsetAnimating = true;
-        v.needsUpdate = true;
-        v.showInfoBar();
-      } else if (action == "nudge_right") {
-        breakDisplayMode();
-        v.targetOffsetX += 60.0f;
-        v.offsetAnimating = true;
-        v.needsUpdate = true;
-        v.showInfoBar();
-      } else if (action == "nudge_up") {
-        breakDisplayMode();
-        v.targetOffsetY -= 60.0f;
-        v.offsetAnimating = true;
-        v.needsUpdate = true;
-        v.showInfoBar();
-      } else if (action == "nudge_down") {
-        breakDisplayMode();
-        v.targetOffsetY += 60.0f;
-        v.offsetAnimating = true;
-        v.needsUpdate = true;
-        v.showInfoBar();
-      } else if (action == "video_seek_back") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          media::seekRelative(-5.0);
-          v.showInfoBar();
-        }
-      } else if (action == "video_seek_fwd") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          media::seekRelative(5.0);
-          v.showInfoBar();
-        }
-      } else if (action == "video_speed_up") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          double sp = media::speed() + 0.1;
-          media::setSpeed(sp);
-          char m[32];
-          snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-          v.showToast(m);
-        }
-      } else if (action == "video_speed_dn") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          double sp = media::speed() - 0.1;
-          media::setSpeed(sp);
-          char m[32];
-          snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-          v.showToast(m);
-        }
-      } else if (action == "rotate_cw_fine") {
-        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
-        rotateBy(10);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic
-                                 ? g_overlay.currentImage
-                                 : v.images.source(v.images.currentIndex());
-        v.imageRotations[rotKey] = rotVal;
-        std::string normSrc = rotKey;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (action == "rotate_ccw_fine") {
-        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
-        rotateBy(-10);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic
-                                 ? g_overlay.currentImage
-                                 : v.images.source(v.images.currentIndex());
-        v.imageRotations[rotKey] = rotVal;
-        std::string normSrc = rotKey;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (action == "rotate_cw_1") {
-        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
-        rotateBy(1);
-        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-        std::string rotKey = v.isMusic
-                                 ? g_overlay.currentImage
-                                 : v.images.source(v.images.currentIndex());
-        v.imageRotations[rotKey] = rotVal;
-        std::string normSrc = rotKey;
-        for (auto &c : normSrc)
-          if (c == '\\')
-            c = '/';
-        v.imageRotations[normSrc] = rotVal;
-        g_overlay.save(g_overlay.currentImage);
-        v.showInfoBar();
-      } else if (action == "volume_up") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          int nv = std::min(100, v.videoVolume + 5);
-          if (nv != v.videoVolume) {
-            v.videoVolume = nv;
-            media::setVolume(nv);
-            char m[64];
-            snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-            v.showToast(m);
-          }
-        }
-      } else if (action == "volume_down") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          int nv = std::max(0, v.videoVolume - 5);
-          if (nv != v.videoVolume) {
-            v.videoVolume = nv;
-            media::setVolume(nv);
-            char m[64];
-            snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-            v.showToast(m);
-          }
-        }
-      } else if (action == "volume_mute") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
-          if (v.videoVolume > 0) {
-            v.mutedVolumeBackup = v.videoVolume;
-            v.videoVolume = 0;
-            media::setVolume(0);
-            v.showToast(_("静音"));
-          } else {
-            v.videoVolume = v.mutedVolumeBackup > 0 ? v.mutedVolumeBackup : 50;
-            media::setVolume(v.videoVolume);
-            char m[64];
-            snprintf(m, sizeof(m), _("音量: %d%%"), v.videoVolume);
-            v.showToast(m);
-          }
-        }
-      }
-    } // end for (auto& action : actions)
+    for (auto &action : actions)
+      dispatchUIAction(action, v, glfwKey, particlePanelOpen,
+                       popupClosedThisKey, deferredNav);
 
-    // 延迟执行图片切换（确保其他操作在当前图片上执行完毕）
-    if (!deferredNav.empty()) {
-      if (deferredNav == "next_image")
-        showImageSkipSmall(1);
-      else if (deferredNav == "prev_image")
-        showImageSkipSmall(-1);
-      else if (deferredNav == "first_image")
-        showImageFirst();
-      else if (deferredNav == "last_image")
-        showImageLast();
-      else if (deferredNav == "page_up_image")
-        showImagePage(-1);
-      else if (deferredNav == "page_down_image")
-        showImagePage(1);
-    }
+    execDeferredNav(deferredNav);
   }
 
   // ========================================================================

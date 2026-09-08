@@ -2,6 +2,7 @@
 // ============================================================================
 // fcc — 输入处理：GLFW 回调 + Win32 原始输入轮询
 // ============================================================================
+#include <string>
 
 // 注册 GLFW 输入回调
 void registerInputCallbacks();
@@ -36,3 +37,17 @@ void toggleOverlayWithResident();
 
 /// 切换速退模式（含音乐模式保护：音乐模式下不允许关闭）
 void toggleResidentMode();
+
+// ============================================================================
+// #1826: 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
+// 键盘路径与编程路径(debug-server /lua /rpc ui域、fcc.action)共用同一分发链
+// dispatchUIAction, 保证远程调用与真实按键行为完全一致。
+// ============================================================================
+/// 动作名是否已注册（内置keybind action + 插件注册action）。任意线程安全。
+bool isKnownUIAction(const std::string& action);
+/// 投递动作到主线程队列（下一帧pump执行，异步）。任意线程安全。
+void queueUIAction(const std::string& action);
+/// 主线程每帧消费队列（processKeyboard顶部调用，位于全部键盘门卫之前）。
+void pumpUIActions();
+/// 主线程立即执行一个动作并等待完成（同步）。未知动作返回false。仅主线程。
+bool executeUIActionNow(const std::string& action);

@@ -264,9 +264,39 @@ void handleClient(SOCKET client) {
             "GET /health", "GET /env?prefix=", "GET /env/<name>",
             "POST /env/<name> (body=JSON value)",
             "POST /lua (body=code, ?timeout=ms)",
-            "POST /rpc/<domain>/<op> (body=JSON args)"});
+            "POST /rpc/<domain>/<op> (body=JSON args)",
+            "GET /actions",
+            "POST /action/<name>",
+            "GET /screenshot?x=&y=&w=&h="});
         info["endpoints"] = std::move(eps);
         sendJson(client, 200, info);
+        return;
+    }
+    // #1826: UI动作编程调用 — GET /actions 列出全部可调用动作(内置keybind +
+    // 插件注册); POST /action/<name> 同步触发(主线程执行完成后返回, 自动化
+    // 测试友好)。动作语义=键盘keybind action, 覆盖所有模式所有UI功能。
+    if (isGet && path == "/actions") {
+        const char* result = fccRpcDispatch("ui", "actions", "{}");
+        nlohmann::json out = nlohmann::json::parse(result ? result : "{}",
+                                                   nullptr, false);
+        if (out.is_discarded()) out = {{"error", "invalid rpc result"}};
+        sendJson(client, 200, out);
+        return;
+    }
+    if (isPost && path.rfind("/action/", 0) == 0) {
+        std::string action = path.substr(8);
+        if (action.empty()) {
+            sendJson(client, 400, {{"error", "expected /action/<name>"}});
+            return;
+        }
+        nlohmann::json args = {{"action", action}};
+        const char* result = fccRpcDispatch("ui", "trigger_sync", args.dump().c_str());
+        nlohmann::json out = nlohmann::json::parse(result ? result : "{}",
+                                                   nullptr, false);
+        if (out.is_discarded()) out = {{"error", "invalid rpc result"}};
+        bool ok = out.contains("ok") && out["ok"].is_boolean() &&
+                  out["ok"].get<bool>();
+        sendJson(client, ok ? 200 : 400, out);
         return;
     }
     if (isGet && path == "/health") {
@@ -364,7 +394,9 @@ void handleClient(SOCKET client) {
         sendJson(client, 200, handleLuaExec(body, timeout));
         return;
     }
-    if (isPost && path.rfind("/rpc/", 0) == 0) {
+    if ((isGet || isPost) && path.rfind("/rpc/", 0) == 0) {
+        // #1826: GET也放行(只读查询类op如 overlay.list/ui.actions 用GET更方便;
+        // 写操作仍建议POST)
         std::string rest = path.substr(5);
         size_t slash = rest.find('/');
         if (slash == std::string::npos || slash == 0 ||
@@ -412,7 +444,8 @@ void acceptLoop(int port) {
     s_port.store(port);
     s_running.store(true);
     dbgPrint("[debug-server] HTTP 调试服务已启动: http://127.0.0.1:%d "
-             "(endpoints: /health /env /lua /rpc)\n", port);
+             "(endpoints: /health /env /lua /rpc /actions /action /screenshot)\n",
+             port);
 
     while (s_running.load()) {
         sockaddr_in cli;

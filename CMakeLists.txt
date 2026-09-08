@@ -723,6 +723,7 @@ add_executable(fcc WIN32
     src/debug_server.cpp
     src/main_dispatch.cpp       # #1815: 主线程任务分发(fbx等rpc域的主线程路由)
     src/fbx_rpc.cpp            # #1815: fbx rpc域(Lua加载/控制FBX+网格快照喂粒子)
+    src/overlay_rpc.cpp        # #1826: 属性线框rpc域(Lua添加/修改线框及物理参数)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp

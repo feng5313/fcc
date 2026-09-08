@@ -297,6 +297,12 @@ void syncLastTextureId() {
   s_lastTextureId = g_viewer.textureId;
 }
 
+// #1826: 程序化修改线框后强制下帧 rebuild — s_lastCurveCount 置为不可能值,
+// 下帧 curCount 比对必然不等 → needRebuild。见 softbody_render.h 注释。
+void noteCurvesExternallyModified() {
+  s_lastCurveCount = (size_t)-1;
+}
+
 bool prepareFirstFramePhysics() {
   // GPU 未就绪则短等, 禁止直接 return 导致首显无物理
   {

@@ -2,11 +2,15 @@
 // fcc_rpc.cpp — #1815 通用 RPC 分发器实现
 //
 // 域:
-//   app     — info / exit
+//   app     — info / exit / screenshot / i18n
 //   env     — get / set / list / dump  (Env 单例桥)
-//   particle — 见 particle_rpc.cpp 注册的回调(第二部分扩展: register_variant/
-//              set_pixels/set_params/set_mesh/emitters/info/ensure_slots...)
-//   fbx     — load/unload/show/pose/anim/info/get_mesh_snapshot(第二部分)
+//   ui      — #1826 actions / trigger / trigger_sync (所有模式所有UI功能)
+//   overlay — #1826 kinds / list / add / remove / clear / set_kind /
+//             set_inverted / set_points (属性线框, overlay_rpc.cpp)
+//   particle — particle_registry.cpp (emitters.add/remove/clear, select_type/
+//              variant, set_pixels/set_mesh, set_params, info, ensure_slots...)
+//   fbx     — load/unload/info/pause/speed/loop/seek/anim/orbit/auto_rotate/
+//             mesh_snapshot (fbx_rpc.cpp)
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -20,6 +24,10 @@
 #include "viewer.h"   // g_viewer.shouldExit (app.exit 安全异步退出)
 #include "i18n.h"     // #1815: app.i18n 翻译查询(trIn)
 #include "log.h"
+#include "input_handler.h" // #1826: ui域 — isKnownUIAction/queueUIAction/
+                           // executeUIActionNow(所有模式所有UI功能调用)
+#include "main_dispatch.h" // #1826: mainThreadSync(ui.trigger_sync主线程执行)
+#include "keybind_system.h" // #1826: keybinds().actions() 动作清单
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -28,11 +36,12 @@
 #include <windows.h>  // GetTempPathA (app.screenshot 默认路径)
 #endif
 
-// ---- 第二部分(particle/fbx 域)在独立翻译单元注册, 保持本文件精简 ----
+// ---- 第二部分(particle/fbx/overlay 域)在独立翻译单元注册, 保持本文件精简 ----
 // 返回 true=已处理(out 填充结果); false=域不存在(由本文件回 error)
 namespace fccrpc {
 bool rpcParticle(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
+bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
 } // namespace fccrpc
 
 namespace {
@@ -136,6 +145,66 @@ bool rpcEnv(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     return true;
 }
 
+// ---- ui 域 (#1826: 所有模式所有UI功能编程调用) ----
+// 动作语义 = 键盘keybind action(input_handler.cpp分发链), 覆盖全部模式:
+// 看图(导航/缩放/旋转/全屏)、视频(暂停/seek/速度/音量/截帧)、音乐、
+// 线框编辑、照片编辑器(工具/选区/保存/退出)、粒子面板、设置窗口、
+// 性能面板、驻留模式、退出等约80个动作(完整清单: ui.actions)。
+bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
+    if (!strcmp(op, "actions")) {
+        // 全部可调用动作(内置+插件注册): [{name,desc,category,fixed},...]
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& a : keybinds().actions()) {
+            nlohmann::json e;
+            e["name"] = a.name;
+            e["desc"] = a.description;
+            e["category"] = a.category;
+            e["fixed"] = a.fixedBinding;
+            arr.push_back(std::move(e));
+        }
+        out["actions"] = std::move(arr);
+        out["count"] = (int)keybinds().actions().size();
+        return true;
+    }
+    if (!strcmp(op, "trigger")) {
+        // 异步触发: 入队下一帧主线程执行(非阻塞); 主线程调用时立即执行
+        std::string action = args.value("action", "");
+        if (action.empty()) { out["error"] = "ui.trigger: missing 'action'"; return true; }
+        if (!isKnownUIAction(action)) {
+            out["error"] = "ui.trigger: unknown action '" + action + "'";
+            return true;
+        }
+        if (fcc::onMainThread()) {
+            executeUIActionNow(action);
+            out["ok"] = true; out["executed"] = true;
+        } else {
+            queueUIAction(action);
+            out["ok"] = true; out["queued"] = true;
+            out["note"] = "executes on main thread next frame";
+        }
+        return true;
+    }
+    if (!strcmp(op, "trigger_sync")) {
+        // 同步触发: 主线程执行完成(或超时)才返回 — 自动化测试/脚本验证友好
+        std::string action = args.value("action", "");
+        int timeoutMs = args.value("timeout_ms", 500);
+        if (timeoutMs < 0 || timeoutMs > 10000) timeoutMs = 500;
+        if (action.empty()) { out["error"] = "ui.trigger_sync: missing 'action'"; return true; }
+        if (!isKnownUIAction(action)) {
+            out["error"] = "ui.trigger_sync: unknown action '" + action + "'";
+            return true;
+        }
+        bool ok = fcc::mainThreadSync<bool>(
+            [&action] { return executeUIActionNow(action); },
+            false, timeoutMs);
+        if (ok) { out["ok"] = true; out["executed"] = true; }
+        else    { out["error"] = "ui.trigger_sync: main thread busy (timeout)"; }
+        return true;
+    }
+    out["error"] = std::string("ui: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -151,8 +220,10 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         nlohmann::json args = parseArgs(jsonArgs);
         if (!strcmp(domain, "app"))  handled = rpcApp(op, args, out);
         else if (!strcmp(domain, "env"))  handled = rpcEnv(op, args, out);
+        else if (!strcmp(domain, "ui")) handled = rpcUi(op, args, out);
         else if (!strcmp(domain, "particle")) handled = fccrpc::rpcParticle(op, args, out);
         else if (!strcmp(domain, "fbx")) handled = fccrpc::rpcFbx(op, args, out);
+        else if (!strcmp(domain, "overlay")) handled = fccrpc::rpcOverlay(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;

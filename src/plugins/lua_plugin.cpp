@@ -2185,6 +2185,72 @@ static int l_rpc(lua_State* L) {
     return 1;
 }
 
+// ---- #1826: 编程式UI动作 — 所有模式所有UI功能调用(走 ui 域) ----
+// fcc.action("toggle_particle_panel") 与键盘按下该action的绑定键行为完全
+// 一致(同一分发链); 完整动作清单: fcc.actions() 或 /rpc/ui/actions。
+
+// fcc.actions() → {{name=,desc=,category=,fixed=},...} (nil=host不支持)
+static int l_actions(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushnil(L); return 1;
+    }
+    const char* r = g_host->fcc_rpc("ui", "actions", "{}");
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    // 解包: {actions=[...],count=N} → 返回 actions 数组本身(调用更顺手)
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "actions");
+        if (lua_istable(L, -1)) { lua_remove(L, -2); return 1; }
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
+// ui.trigger/trigger_sync 公共: 构造args→调用→提取ok/error
+static bool uiActionRpc(lua_State* L, const char* op, bool sync,
+                        bool& outOk) {
+    const char* name = luaL_checkstring(L, 1);
+    std::string args = "{\"action\":";
+    json_encode_string(name, strlen(name), args);
+    int timeoutMs = 500;
+    if (sync && !lua_isnoneornil(L, 2)) {
+        double t = luaL_checknumber(L, 2);
+        if (t < 0 || t > 10000) t = 500;
+        timeoutMs = (int)t;
+        args += ",\"timeout_ms\":" + std::to_string(timeoutMs);
+    }
+    args += "}";
+    outOk = false;
+    const char* r = g_host->fcc_rpc("ui", op, args.c_str());
+    if (!r) return false;
+    // 轻量判定: 含 "\"ok\":true" 即成功(避免完整JSON解析)
+    outOk = strstr(r, "\"ok\":true") != nullptr;
+    return true;
+}
+
+// fcc.action(name) → ok(bool)  异步触发(主线程下一帧执行; 非阻塞)
+static int l_action(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushboolean(L, 0); return 1;
+    }
+    bool ok = false;
+    uiActionRpc(L, "trigger", false, ok);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+// fcc.action_sync(name[, timeout_ms=500]) → ok(bool)  同步触发(执行完成才返回)
+static int l_action_sync(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushboolean(L, 0); return 1;
+    }
+    bool ok = false;
+    uiActionRpc(L, "trigger_sync", true, ok);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
     {"config_get",l_config_get},{"config_set",l_config_set},
@@ -2306,6 +2372,9 @@ static const luaL_Reg fcc_funcs[] = {
     {"env_get",l_env_get},{"env_set",l_env_set},
     {"env_list",l_env_list},{"env_dump",l_env_dump},
     {"rpc",l_rpc},
+    // #1826: 编程式UI动作 — 所有模式所有UI功能调用(overlay/particle/fbx/env
+    // 参数走 fcc.rpc 对应域)
+    {"actions",l_actions},{"action",l_action},{"action_sync",l_action_sync},
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
@@ -2425,6 +2494,10 @@ static int l_print_override(lua_State* L) {
     for (int i = 1; i <= n; i++) {
         if (i > 1) out += "\t";
         if (lua_isnil(L, i)) { out += "nil"; continue; }
+        if (lua_isboolean(L, i)) {           // #1826: boolean不能lua_tostring
+            out += lua_toboolean(L, i) ? "true" : "false";
+            continue;
+        }
         const char* s = lua_tostring(L, i);  // number→字符串; table等→指针串
         if (s) out += s;
         else out += lua_typename(L, lua_type(L, i));

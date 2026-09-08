@@ -81,6 +81,11 @@ void noteTextureContentOnlySwap();
 /// 避免编辑器退出时因物理尚未step导致 s_lastTextureId 未同步而黑屏闪烁.
 void syncLastTextureId();
 
+/// #1826: 程序化修改线框后强制下帧 rebuild (overlay_rpc.cpp 调用).
+/// 曲线数量/属性hash检测覆盖不到"同数量锚点修改"等场景, 由本函数兜底;
+/// 与手绘拖拽(松开0.3s后rebuild)行为对齐, 幂等无副作用。主线程调用。
+void noteCurvesExternallyModified();
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 
