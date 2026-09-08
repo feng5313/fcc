@@ -979,8 +979,86 @@ void getAppArgs(int* outArgc, char*** outArgv) {
   if (outArgv) *outArgv = s_appArgv;
 }
 
+// ==== #1815/#1835: --lua 参数状态(文件级: main 预扫赋值, pump/drain 共享) ====
+static std::string s_luaCode;       // --lua 内容(文件已读入)
+static bool s_luaIsFile = false;
+static int64_t s_luaTaskId = 0;     // >0 = 已入队
+static bool s_luaDone = false;      // 结果已打印
+static double s_luaFirstTry = 0;    // 首次入队尝试时刻(60s插件不可用超时)
+
+// --lua 结果打印(print输出+返回值; [LUA_ERROR: ]前缀解析)
+static void fccLuaPrintResult(const std::string &result) {
+  size_t epos = result.find("[LUA_ERROR: ");
+  if (epos != std::string::npos) {
+    cliPrint("%s", result.substr(0, epos).c_str());
+    cliPrint(_("Lua错误: %s\n"),
+             result.substr(epos + 12, result.size() - epos - 13).c_str());
+  } else {
+    if (!result.empty()) cliPrint("%s", result.c_str());
+    if (result.empty() || result.back() != '\n') cliPrint("\n");
+  }
+}
+
+// 每帧 pump: 插件异步扫描完成 → luaExec 入队(重试); 结果到达 → console 打印。
+// #1835(风主钦定): --lua = 启动脚本语义 — 结果打印后查看器保持运行
+// (内嵌fcc.jpg/用户图片均显示不退出); 一次性求值用 --host 客户端或
+// fcc.exit() / --exit-sec N。
+static void fccLuaPumpTick(double curTime) {
+  if (s_luaCode.empty() || s_luaDone) return;
+  if (s_luaTaskId <= 0) {
+    if (s_luaFirstTry == 0) s_luaFirstTry = curTime;
+    if (plugins().pluginsScanned()) {
+      s_luaTaskId = plugins().luaExec(s_luaCode.c_str());
+      if (s_luaTaskId > 0)
+        dbgPrint("[fcc] --lua 已入队 (task=%lld)\n", (long long)s_luaTaskId);
+    }
+    // 60s 仍无法入队(无lua插件) → 报错退出(带退出码)
+    if (s_luaTaskId <= 0 && curTime - s_luaFirstTry > 60.0) {
+      cliPrint(_("错误: lua 插件不可用(fcc_lua_plugin.dll), "
+                 "--lua 无法执行\n"));
+      fccForceExitNow(1, 200);
+    }
+    return;
+  }
+  char rbuf[65536];
+  int64_t rid = plugins().luaPoll(rbuf, sizeof(rbuf));
+  if (rid == s_luaTaskId) {
+    fccLuaPrintResult(std::string(rbuf));
+    s_luaDone = true;
+    dbgPrint("[fcc] --lua 完成(保持运行; 一次性退出用--exit-sec/fcc.exit)\n");
+    return;
+  }
+  // rid>0 且非本任务: 转入 debug-server 共享 stash(其等待者按 taskid
+  // 认领 — 两个消费者(pump/HTTP线程)并发 poll 不丢结果)
+  if (rid > 0) debugServerStashLuaResult(rid, rbuf);
+}
+
+// #1835: 退出前最后一次排水 — 主循环退出检查(帧首/输入后处理)先于 pump
+// 执行; worker 侧 fcc.exit()(置 shouldExit)与结果入队是两步, 中间可隔帧
+// → 结果来不及打印。退出前同步等待本任务结果 ≤2s 并打印, 之后调用方退出。
+static void fccLuaPumpDrainOnExit() {
+  if (s_luaCode.empty() || s_luaTaskId <= 0 || s_luaDone) return;
+  const double t0 = platformGetTime();
+  while (platformGetTime() - t0 < 2.0) {
+    char rbuf[65536];
+    int64_t rid = plugins().luaPoll(rbuf, sizeof(rbuf));
+    if (rid == s_luaTaskId) {
+      fccLuaPrintResult(std::string(rbuf));
+      s_luaDone = true;
+      dbgPrint("[fcc] --lua 结果已退出前排水打印\n");
+      return;
+    }
+    if (rid > 0) debugServerStashLuaResult(rid, rbuf);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  dbgPrint("[fcc] --lua 排水2s仍无结果(脚本可能仍在执行/挂起)\n");
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+  // #1835: 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
+  // WM_QUIT/shouldExit检查/错误退出)统一先排干待打印的 --lua 结果
+  g_fccPreExitHook = fccLuaPumpDrainOnExit;
 
   s_appArgc = argc;
   s_appArgv = argv;
@@ -1624,8 +1702,7 @@ int main(int argc, char **argv) {
   //   --lua <lua代码字符串|脚本文件路径>
   //   --host <addr[:port]>   与 --lua 配合=把代码发往远程 debug-server 执行
   static int s_dbgSrvPort = 0;        // >0 = 本进程开 debug-server
-  static std::string s_luaCode;       // --lua 内容(文件已读入)
-  static bool s_luaIsFile = false;
+  // #1835: s_luaCode/s_luaIsFile 已提升为文件级(pump/drain 函数共享)
   static std::string s_hostAddr;      // --host 目标(空=本地执行)
   static int s_hostPort = 8620;
   {
@@ -1675,27 +1752,39 @@ int main(int argc, char **argv) {
 
   // ---- #1815: --host + --lua = 纯客户端模式(无窗口/无GL/无单实例交互) ----
   // POST http://host:port/lua → 打印远程结果 → 退出
+  // #1835: --lua 文件路径解析助手 — 先按原样(进程cwd)探测; 相对路径未命中
+  // 再探测 FCC_CLI_CWD(fcc_cli.exe 透传的调用者cwd — fcc_cli 会把子进程
+  // cwd 设为 exe 目录, 丢失用户 shell cwd, 此处还原)。命中则把参数重写为
+  // 绝对路径并返回 true; 未命中=false(参数作为 lua 代码字符串执行)。
+  auto luaArgResolveFile = [](std::string &code) -> bool {
+    fs::path p = utf8ToPath(code);
+    std::error_code ec;
+    if (!code.empty() && fs::is_regular_file(p, ec)) return true;
+    if (code.empty() || p.is_absolute()) return false;
+    const char *cliCwd = getenv("FCC_CLI_CWD");
+    if (!cliCwd || !*cliCwd) return false;
+    std::error_code ec2;
+    fs::path alt = fs::path(utf8ToPath(cliCwd)) / p;
+    if (!fs::is_regular_file(alt, ec2)) return false;
+    code = pathToUtf8(alt);
+    return true;
+  };
   if (!s_hostAddr.empty()) {
     if (s_luaCode.empty()) {
       cliPrint(_("错误: --host 需要与 --lua 配合使用\n"));
       fccForceExitNow(1);
     }
-    // --lua 是文件路径且存在 → 读入
+    // --lua 是文件路径且存在 → 读入; 否则原样作为代码(#1835含调用者cwd解析)
     std::string code = s_luaCode;
-    {
-      fs::path p = utf8ToPath(code);
-      std::error_code ec;
-      if (fs::is_regular_file(p, ec)) {
-        std::ifstream f(p.wstring().c_str(), std::ios::binary);
-        if (f) {
-          std::string content((std::istreambuf_iterator<char>(f)),
-                              std::istreambuf_iterator<char>());
-          code = content;
-          s_luaIsFile = true;
-        } else {
-          cliPrint(_("错误: 无法读取 lua 文件: %s\n"), code.c_str());
-          fccForceExitNow(1);
-        }
+    if (luaArgResolveFile(code)) {
+      std::ifstream f(utf8ToPath(code).wstring().c_str(), std::ios::binary);
+      if (f) {
+        code.assign((std::istreambuf_iterator<char>(f)),
+                    std::istreambuf_iterator<char>());
+        s_luaIsFile = true;
+      } else {
+        cliPrint(_("错误: 无法读取 lua 文件: %s\n"), code.c_str());
+        fccForceExitNow(1);
       }
     }
     std::string resp, err;
@@ -1731,11 +1820,11 @@ int main(int argc, char **argv) {
   }
 
   // ---- #1815: --lua(本地) = 文件路径读入; 否则原样作为代码 ----
+  // #1835: 文件探测含 FCC_CLI_CWD(调用者cwd)相对路径解析
   if (!s_luaCode.empty()) {
-    fs::path p = utf8ToPath(s_luaCode);
-    std::error_code ec;
-    if (fs::is_regular_file(p, ec)) {
-      std::ifstream f(p.wstring().c_str(), std::ios::binary);
+    if (luaArgResolveFile(s_luaCode)) {
+      std::ifstream f(utf8ToPath(s_luaCode).wstring().c_str(),
+                      std::ios::binary);
       if (f) {
         s_luaCode.assign((std::istreambuf_iterator<char>(f)),
                          std::istreambuf_iterator<char>());
@@ -2047,7 +2136,15 @@ int main(int argc, char **argv) {
       cliPrint(_("错误: --always-clothes 未找到可做全图布料的静止图 "
                 "(已排除视频/音乐/GIF): %s\n"),
                pathArg.c_str());
-    else {
+    else if (!s_luaCode.empty()) {
+      // #1835: --lua 模式图片列表为空(路径无效/目录无图) → 回退内嵌图
+      // 继续执行 lua(与无图启动一致, 显示 fcc.jpg), 不再静默退出
+      cliPrint(_("[fcc] 未找到图片: %s — 回退内嵌图继续执行 --lua\n"),
+               pathArg.c_str());
+      g_viewer.embeddedDisplay = true;
+      pathArg = "embedded://fcc.jpg";
+      g_viewer.images.buildSingle(utf8ToPath(pathArg));
+    } else {
       dbgPrint("未找到图片\n");
       fccForceExitNow(1);
     }
@@ -3594,6 +3691,7 @@ int main(int argc, char **argv) {
     }
     s_msgDiagN = 0;
     (void)s_msgDiagOn;
+    // #1835: 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
     if (g_viewer.shouldExit)
       fccForceExitNow(0, 200);
 
@@ -3612,6 +3710,7 @@ int main(int argc, char **argv) {
     // 须在 trackCursor(写入 lastMouseX/Y)之后、各 GPU 消费方(水波/粒子)之前调用。
     mousesample::update(curTime);
     // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
+    // #1835: 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
     if (g_viewer.shouldExit)
       fccForceExitNow(0, 200);
 
@@ -3741,58 +3840,8 @@ int main(int argc, char **argv) {
       }
       tPlugin = platformGetTime() - _tPlugStart;
 
-      // ---- #1815: --lua 本地启动脚本 pump ----
-      // 插件异步扫描完成 → luaExec 入队(每帧重试直到成功); 结果到达 →
-      // console 打印; 无 --no-exit 且未开 debug-server → 退出
-      if (!s_luaCode.empty()) {
-        static int64_t s_luaTaskId = 0;
-        static bool s_luaDone = false;
-        static double s_luaFirstTry = 0;
-        if (!s_luaDone) {
-          if (s_luaTaskId <= 0) {
-            if (s_luaFirstTry == 0) s_luaFirstTry = curTime;
-            if (plugins().pluginsScanned()) {
-              s_luaTaskId = plugins().luaExec(s_luaCode.c_str());
-              if (s_luaTaskId > 0)
-                dbgPrint("[fcc] --lua 已入队 (task=%lld)\n",
-                         (long long)s_luaTaskId);
-            }
-            // 60s 仍无法入队(无lua插件) → 报错退出
-            if (s_luaTaskId <= 0 && curTime - s_luaFirstTry > 60.0) {
-              cliPrint(_("错误: lua 插件不可用(fcc_lua_plugin.dll), "
-                         "--lua 无法执行\n"));
-              s_luaDone = true;
-              g_viewer.shouldExit = true;
-            }
-          } else {
-            char rbuf[65536];
-            int64_t rid = plugins().luaPoll(rbuf, sizeof(rbuf));
-            if (rid == s_luaTaskId) {
-              std::string result(rbuf);
-              size_t epos = result.find("[LUA_ERROR: ");
-              if (epos != std::string::npos) {
-                cliPrint("%s", result.substr(0, epos).c_str());
-                cliPrint(_("Lua错误: %s\n"),
-                         result.substr(epos + 12, result.size() - epos - 13)
-                             .c_str());
-              } else {
-                if (!result.empty()) cliPrint("%s", result.c_str());
-                if (result.empty() || result.back() != '\n') cliPrint("\n");
-              }
-              s_luaDone = true;
-              // 无 --no-exit 且未开 debug-server → 打印完即退出
-              if (!noExit && s_dbgSrvPort <= 0)
-                g_viewer.shouldExit = true;
-              else
-                dbgPrint("[fcc] --lua 完成(--no-exit/--debug-server 保持运行)\n");
-            }
-            // rid>0 且非本任务: 转入 debug-server 共享 stash(其等待者按
-            // taskid 认领 — 两个消费者(pump/HTTP线程)并发 poll 不丢结果)
-            if (rid > 0 && rid != s_luaTaskId)
-              debugServerStashLuaResult(rid, rbuf);
-          }
-        }
-      }
+      // ---- #1815/#1835: --lua 本地启动脚本 pump (文件级函数, 见 main 前) ----
+      fccLuaPumpTick(curTime);
 
       // #1626: 声浪/声场系统更新(主体内置) — 参数同步 + 固定60Hz步进 + 声场冲击分发
       // (原位于 fcc_mpv_plugin.dll 的 std_plugin_update, 剥离后不再依赖插件)

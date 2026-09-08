@@ -198,6 +198,18 @@ int main(int argc, char* argv[]) {
         CloseHandle(hStdoutRead); CloseHandle(hStdoutWrite); free(cmdLine); return 1;
     }
 
+    // ---- 3.5 #1835: 把调用者 cwd 传给 fcc.exe ----
+    // 本代理把子进程工作目录固定为 fcc.exe 所在目录, 用户 shell 的相对路径
+    // (--lua 脚本文件等)会解析失败; 通过环境变量透传调用者 cwd, fcc.exe 侧
+    // --lua 文件探测未命中时回退按此目录解析。CreateProcessW 的
+    // lpEnvironment=NULL → 子进程继承本进程环境块, 无需自建 env block。
+    {
+        wchar_t callerCwd[MAX_PATH];
+        DWORD cwdLen = GetCurrentDirectoryW(MAX_PATH, callerCwd);
+        if (cwdLen > 0 && cwdLen < MAX_PATH)
+            SetEnvironmentVariableW(L"FCC_CLI_CWD", callerCwd);
+    }
+
     // ---- 4. STARTUPINFO + CreateProcess ----
     STARTUPINFOW si = {};
     si.cb = sizeof(si);

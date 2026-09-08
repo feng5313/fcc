@@ -31,6 +31,12 @@ void settingsFlushPending();
 /// 必须用此函数退出：TerminateProcess 避免 DLL_PROCESS_DETACH 卡死。
 [[noreturn]] void fccForceExitNow(int exitCode = 0, int waitMs = 400);
 
+/// #1835: 退出前置钩子 — fccForceExitNow 在任何动作前调用（可阻塞≤2s）。
+/// main_dx11 注册为 --lua 结果排水（所有退出路径统一: WM_CLOSE/WM_QUIT/
+/// shouldExit 检查/错误退出 全覆盖）。空指针=无钩子。
+using FccPreExitFn = void (*)();
+extern FccPreExitFn g_fccPreExitHook;
+
 // Render right-click context menu (call inside ImGui frame)
 // Returns true if a menu item was clicked (consumes the right-click)
 void renderContextMenu();

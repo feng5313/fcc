@@ -2251,6 +2251,19 @@ static int l_action_sync(lua_State* L) {
     return 1;
 }
 
+// fcc.exit() → ok(bool)  #1835: 主动安全退出 fcc — 复用 app/exit rpc 置
+// shouldExit 标志, 主循环走正常清理路径(配置落盘/GL/DX资源回收), lua
+// 线程绝不直接 ExitProcess。与 fcc.rpc('app','exit') / ui 'exit' action
+// 同一退出通路。
+static int l_exit(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushboolean(L, 0); return 1;
+    }
+    const char* r = g_host->fcc_rpc("app", "exit", "{}");
+    lua_pushboolean(L, (r && strstr(r, "\"ok\":true")) ? 1 : 0);
+    return 1;
+}
+
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
     {"config_get",l_config_get},{"config_set",l_config_set},
@@ -2375,6 +2388,7 @@ static const luaL_Reg fcc_funcs[] = {
     // #1826: 编程式UI动作 — 所有模式所有UI功能调用(overlay/particle/fbx/env
     // 参数走 fcc.rpc 对应域)
     {"actions",l_actions},{"action",l_action},{"action_sync",l_action_sync},
+    {"exit",l_exit},  // #1835: fcc.exit() 主动安全退出
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {

@@ -1631,7 +1631,16 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
   return true;
 }
 
+// #1835: 退出前置钩子(main_dx11 注册 --lua 结果排水; 见 settings_ui.h)
+FccPreExitFn g_fccPreExitHook = nullptr;
+
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
+  // #1835: 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
+  // 走钩子 — 排干待打印的 --lua 结果, 保证 fcc_cli 单命令输出不丢。
+  if (g_fccPreExitHook) {
+    try { g_fccPreExitHook(); } catch (...) {}
+    g_fccPreExitHook = nullptr;  // 只跑一次(防重入/递归退出)
+  }
   // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
   try { settingsFlushPending(); } catch (...) {}
