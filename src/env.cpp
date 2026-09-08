@@ -265,6 +265,27 @@ void Env::initBuiltins() {
                    "当前图来源路径");
     registerBool("viewer.residentMode", [] { return g_viewer.residentMode; },
                  [](bool v) { g_viewer.residentMode = v; }, "驻留模式(false=速退)");
+    // #1822(风主): 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取
+    // 与 platform_win32.cpp 命中区域同源公式(旋转包围盒, 无阴影), clamp 屏内
+    registerField("viewer.imgRect", "json", true, [](JsonRef& out) {
+        if (!g_viewer.dimsLoaded) { out = nullptr; return true; }
+        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        float hw = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float hh = g_viewer.baseH * g_viewer.scale * 0.5f;
+        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+        float bw = hw * c + hh * s, bh = hw * s + hh * c;
+        float x1 = cx - bw, y1 = cy - bh;
+        float w = bw * 2.0f, h = bh * 2.0f;
+        if (x1 < 0.0f) { w += x1; x1 = 0.0f; }
+        if (y1 < 0.0f) { h += y1; y1 = 0.0f; }
+        if (x1 + w > g_viewer.screenW)  w = g_viewer.screenW - x1;
+        if (y1 + h > g_viewer.screenH) h = g_viewer.screenH - y1;
+        out = JsonRef::array({ (double)x1, (double)y1,
+                               (double)(w > 0 ? w : 0), (double)(h > 0 ? h : 0) });
+        return true;
+    }, nullptr, "图片显示区域[左,上,宽,高]像素(旋转包围盒, 截图用)");
 
     // ---- dx11.* ----
     {

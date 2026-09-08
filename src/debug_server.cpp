@@ -277,6 +277,52 @@ void handleClient(SOCKET client) {
         sendJson(client, 200, h);
         return;
     }
+    // #1822(风主): 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/设置
+    // 窗口), 不碰屏幕DC。**无坐标参数时默认=图片显示区域(viewer.imgRect
+    // 精确矩形, 含纸片)**; 带x/y/w/h截任意区域; 返回BMP 24bpp直出
+    if (isGet && path == "/screenshot") {
+        int x = atoi(queryParam("x").c_str());
+        int y = atoi(queryParam("y").c_str());
+        int w = atoi(queryParam("w").c_str());
+        int h = atoi(queryParam("h").c_str());
+        const bool explicitRect = !queryParam("x").empty() ||
+                                  !queryParam("y").empty() ||
+                                  !queryParam("w").empty() ||
+                                  !queryParam("h").empty();
+        if (!explicitRect) {
+            Env::JsonRef r;
+            if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
+                r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {
+                x = (int)r[0].get<double>();
+                y = (int)r[1].get<double>();
+                w = (int)r[2].get<double>();
+                h = (int)r[3].get<double>();
+            }
+        }
+        std::vector<uint8_t> bmp;
+        int ow = 0, oh = 0;
+        if (!debugServerCaptureFrame(x, y, w, h, &bmp, &ow, &oh)) {
+            sendJson(client, 503,
+                     {{"error", "capture failed (render not ready / timeout / "
+                                "concurrent capture in progress)"}});
+            return;
+        }
+        char hdr[160];
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "HTTP/1.1 200 OK\r\n"
+                          "Content-Type: image/bmp\r\n"
+                          "X-Capture-W: %d\r\n"
+                          "X-Capture-H: %d\r\n"
+                          "Access-Control-Allow-Origin: *\r\n"
+                          "Content-Length: %zu\r\n"
+                          "Connection: close\r\n\r\n",
+                          ow, oh, bmp.size());
+        if (hn > 0) {
+            sendAll(client, hdr, (size_t)hn);
+            sendAll(client, (const char*)bmp.data(), bmp.size());
+        }
+        return;
+    }
     if (isGet && path == "/env") {
         sendJson(client, 200,
                  Env::instance().dumpJson(queryParam("prefix")));
@@ -386,6 +432,141 @@ void acceptLoop(int port) {
 }
 
 } // namespace
+
+// ============================================================================
+// #1822(风主): /screenshot — 渲染帧区域抓取(BMP 24bpp)
+// 只截取 fcc 自渲染内容(图片/粒子/面板/设置窗口全合成于DX11交换链后备缓冲),
+// 读自己的渲染产物而非屏幕DC → 不触碰机主桌面其他窗口。
+// ============================================================================
+#ifdef FCC_USE_DX11
+#include "dx11_context.h"
+#include <d3d11.h>
+#endif
+
+namespace {
+struct SnapReq {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool pending = false;   // HTTP线程置位 → 渲染线程消费
+    bool done = false;
+    int x = 0, y = 0, w = 0, h = 0;
+    std::vector<uint8_t> bmp;
+    int ow = 0, oh = 0;
+    bool ok = false;
+};
+SnapReq g_snap;
+} // namespace
+
+bool debugServerCaptureFrame(int x, int y, int w, int h,
+                             std::vector<uint8_t>* outBmp, int* outW, int* outH) {
+    {
+        std::lock_guard<std::mutex> lk(g_snap.mtx);
+        if (g_snap.pending) return false;   // 上一请求未消费(并发占用)
+        g_snap.x = x; g_snap.y = y; g_snap.w = w; g_snap.h = h;
+        g_snap.pending = true; g_snap.done = false; g_snap.ok = false;
+    }
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(2500);
+    std::unique_lock<std::mutex> lk(g_snap.mtx);
+    g_snap.cv.wait_until(lk, deadline, [] { return g_snap.done; });
+    if (!g_snap.done || !g_snap.ok) {
+        g_snap.pending = false;             // 超时作废(防僵尸请求)
+        return false;
+    }
+    outBmp->swap(g_snap.bmp);
+    *outW = g_snap.ow; *outH = g_snap.oh;
+    g_snap.pending = false;
+    return true;
+}
+
+void debugServerCaptureFrameTick() {
+#ifdef FCC_USE_DX11
+    int x = 0, y = 0, w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_snap.mtx);
+        if (!g_snap.pending || g_snap.done) return;
+        x = g_snap.x; y = g_snap.y; w = g_snap.w; h = g_snap.h;
+    }
+    // ── 渲染(GX owner)线程内: 后备缓冲 → staging 区域拷贝 → Map → BMP ──
+    DX11Ctx& dx = g_dx11;
+    auto fail = [&] {
+        std::lock_guard<std::mutex> lk(g_snap.mtx);
+        g_snap.done = true; g_snap.ok = false;
+        g_snap.cv.notify_all();
+    };
+    if (!dx.swapChain || !dx.device || !dx.context) { fail(); return; }
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(dx.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                       (void**)&back)) || !back) { fail(); return; }
+    D3D11_TEXTURE2D_DESC d;
+    back->GetDesc(&d);
+    const int W = (int)d.Width, H = (int)d.Height;
+    // 区域钳制: w/h<=0 → 右/下满幅
+    x = x < 0 ? 0 : (x >= W ? W - 1 : x);
+    y = y < 0 ? 0 : (y >= H ? H - 1 : y);
+    w = (w <= 0 || x + w > W) ? (W - x) : w;
+    h = (h <= 0 || y + h > H) ? (H - y) : h;
+    if (w <= 0 || h <= 0) { back->Release(); fail(); return; }
+
+    D3D11_TEXTURE2D_DESC sd = d;
+    sd.Width = (UINT)w; sd.Height = (UINT)h;
+    sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D* st = nullptr;
+    if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &st)) || !st) {
+        back->Release(); fail(); return;
+    }
+    D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
+                   (UINT)(x + w), (UINT)(y + h), 1u };
+    dx.context->CopySubresourceRegion(st, 0, 0, 0, 0, back, 0, &box);
+    back->Release();
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (FAILED(dx.context->Map(st, 0, D3D11_MAP_READ, 0, &mp))) {
+        st->Release(); fail(); return;
+    }
+    // BMP 24bpp(无调色板, 底行优先, 行4字节对齐)
+    const int rowB = (w * 3 + 3) & ~3;
+    const size_t imgSz = (size_t)rowB * h;
+    const size_t offBits = 54;
+    std::vector<uint8_t> bmp(offBits + imgSz, 0);
+    auto put16 = [&](size_t p, uint16_t v) {
+        bmp[p] = (uint8_t)(v & 0xff); bmp[p+1] = (uint8_t)(v >> 8);
+    };
+    auto put32 = [&](size_t p, uint32_t v) {
+        bmp[p] = (uint8_t)(v & 0xff); bmp[p+1] = (uint8_t)((v >> 8) & 0xff);
+        bmp[p+2] = (uint8_t)((v >> 16) & 0xff); bmp[p+3] = (uint8_t)(v >> 24);
+    };
+    bmp[0]='B'; bmp[1]='M';
+    put32(2, (uint32_t)(offBits + imgSz));
+    put32(10, (uint32_t)offBits);
+    put32(14, 40);                       // BITMAPINFOHEADER
+    put32(18, (uint32_t)w); put32(22, (uint32_t)h);
+    put16(26, 1); put16(28, 24);
+    put32(34, (uint32_t)imgSz);
+    put32(38, 2835); put32(42, 2835);    // 72dpi
+    for (int r = 0; r < h; r++) {
+        const uint8_t* src = (const uint8_t*)mp.pData + (size_t)r * mp.RowPitch;
+        uint8_t* dst = &bmp[offBits] + (size_t)(h - 1 - r) * rowB;   // BMP底行优先
+        for (int c = 0; c < w; c++) {
+            dst[c*3+0] = src[c*4+2];   // B
+            dst[c*3+1] = src[c*4+1];   // G
+            dst[c*3+2] = src[c*4+0];   // R
+        }
+    }
+    dx.context->Unmap(st, 0);
+    st->Release();
+    {
+        std::lock_guard<std::mutex> lk(g_snap.mtx);
+        g_snap.bmp.swap(bmp);
+        g_snap.ow = w; g_snap.oh = h;
+        g_snap.done = true; g_snap.ok = true;
+    }
+    g_snap.cv.notify_all();
+#endif // FCC_USE_DX11
+}
 
 // ============================================================================
 // 公开接口

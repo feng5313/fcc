@@ -331,7 +331,6 @@ local function fileSig(path)                            -- 内容hash(热重载�
   for i = 1, #data do h = (h * 33 + data:byte(i)) % 4294967296 end
   return h
 end
-local BASE_SIG = fileSig(THIS_PATH)
 
 local function sstep(a, b, x)
   local t = (x - a) / (b - a)
@@ -407,22 +406,29 @@ local function startAero(gen)
       local ok, w = pcall(readPanelWind)
       if ok and type(w) == "number" then panelWind = w end
     end
-    -- 微尺度湍流起伏(35%权重 — 主驱动是面板风+阵风脉冲)
+    -- 微尺度湍流起伏(10%微幅装饰 — 主循环靠阵风脉冲, 对比度拉满:
+    -- 常态→平展滑翔, 阵风→深折快坠, 避免全程卡在半折叠中段)
     local turb = 0.5 + 0.5 * math.sin(t * 0.5 + ph1) * math.sin(t * 1.3 + ph2)
 
-    -- 泊松阵风事件驱动(折→弛豫展→再折循环): 到时刻点火, gustLeft倒计时衰减
+    -- 泊松阵风事件驱动(折→弛豫展→再折循环; 六轮加速): 2s脉冲=1.2s满幅
+    -- 平台+0.8s线性释放; 间隔随风强缩短(强风=阵风密≈持续折叠/弱风=稀疏
+    -- 轻折); 幅度×panelWind(阵风是风的脉动, 无风凭空起风不物理)
     if t >= nextGust then
-      gustAmp = 0.45 + math.random() * 0.55
-      gustLeft = 1.8
-      nextGust = t + 5 + math.random() * 4
+      gustAmp = 0.75 + math.random() * 0.55
+      gustLeft = 2.0
+      nextGust = t + 1.2 + math.random() * 2.8 + (1 - panelWind) * 4
     end
     if gustLeft > 0 then gustLeft = gustLeft - dt end
-    local gust = (gustLeft > 0) and (gustAmp * panelWind * gustLeft / 1.8) or 0
+    local gust = 0
+    if gustLeft > 0 then
+      local env = (gustLeft > 0.8) and 1.0 or (gustLeft / 0.8)
+      gust = gustAmp * panelWind * env
+    end
 
     -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=坠速+风压
     local dragCur = B0[3] + (B1[3] - B0[3]) * foldF
     local vTerm = 300 / math.sqrt(math.max(dragCur, 0.1))
-    local windN = clamp(0.55 * panelWind + 0.35 * turb + gust, 0, 1)
+    local windN = clamp(0.30 * panelWind + 0.10 * turb + gust, 0, 1)
     local q = clamp((0.55 * vTerm + 560 * windN) / 900, 0, 1)
 
     -- ③ 折叠惯性跟随(不对称: 折快1.2s / 展慢1.8s; τ再快则10Hz提交步进
@@ -430,10 +436,13 @@ local function startAero(gen)
     --    阈值带(0.42,0.88)上移拉宽: 恒定风下q落动态带内, 阵风冲高深折/
     --    阵风歇弛豫展开(无风收敛展开/强风自持折叠/中风连续平衡)
     local tgt = sstep(0.42, 0.88, q)
-    local tau = (tgt > foldF) and 1.2 or 1.8
+    -- ③ 折叠惯性跟随(风主#8445六轮: "折叠展开是非常迅速的过程"!):
+    --    折0.55s/展0.8s — 阵风瞬折(<0.6s满折)风歇速展; 10Hz提交步进≤0.4
+    --    bend/步被翻滚姿态(tumbleMul1.35≈1.4转/s)运动掩盖, 视觉连续
+    local tau = (tgt > foldF) and 0.55 or 0.8
     foldF = clamp(foldF + (tgt - foldF) * math.min(dt / tau, 1), 0, 1)
 
-    -- ④ 连续提交(10Hz步进≤0.02级 — VS每帧读取, 平滑无跳变):
+    -- ④ 连续提交(10Hz; fold动即提交):
     --    bend=折叠形变(平面尺寸不变) / fallA+fallB=气动特性随折叠实时改变
     if math.abs(foldF - lastParamF) > 0.002 then
       lastParamF = foldF
@@ -445,14 +454,39 @@ local function startAero(gen)
         fallB = { mx(B0[1], B1[1]), mx(B0[2], B1[2]), mx(B0[3], B1[3]), mx(B0[4], B1[4]) } })
     end
 
-    -- ⑤ 热重载(#8448): 1Hz监视本文件内容hash, 变化→dofile自重载
-    --    (新代际接管; 旧回调由①代际检查静默退出; pcall防语法错刷屏)
-    if tick % 10 == 0 and BASE_SIG then
-      local sig = fileSig(THIS_PATH)
-      if sig and sig ~= BASE_SIG then
-        print("[papers] 检测到脚本修改, 热重载...")
-        local okr = pcall(dofile, THIS_PATH)
-        if not okr then print("[papers] 热重载失败(保留旧状态, 下秒重试)") end
+    -- 诊断心跳(#1822六轮, 验证期): 2s落盘状态流 → D:\work\temp\papers_debug.log
+    if tick % 20 == 0 then
+      local df = io.open("D:/work/temp/papers_debug.log", "a")
+      if df then
+        df:write(("t=%.2f fold=%.3f bend=%.3f pw=%.3f gust=%.3f q=%.3f tgt=%.3f\n")
+          :format(t, foldF, 0.2 + 2.2 * foldF, panelWind, gust, q, tgt))
+        df:close()
+      end
+    end
+  end)
+end
+
+-- ── 热重载watchdog(#8448六轮修): 独立于状态机的永生回调 ──────────────────
+-- 根因(五轮事故): ①状态机回调内的fileSig检查在copy部分写入时dofile半文件,
+--   头部已递增gen→旧代际全体自杀+dofile失败→全灭且永不恢复(重试逻辑死在
+--   已死回调里) → set_params冻结、渲染恒定。
+-- 修复: watchdog无gen检查(仅_G.__PAPERS_WD防重注册), 状态机死活不影响;
+--   0.5Hz双稳确认(连续同hash才触发, 消copy中间态) + dofile失败下周期自愈。
+if not _G.__PAPERS_WD then
+  _G.__PAPERS_WD = true
+  local wdSig = fileSig(THIS_PATH)
+  fcc.on_update(function(t)
+    if not _G.__PAPERS_WD then return end
+    if math.floor(t * 2) % 2 ~= 0 then return end    -- 0.5Hz
+    local sig = fileSig(THIS_PATH)
+    if sig and wdSig and sig ~= wdSig then
+      local sig2 = fileSig(THIS_PATH)                 -- 双稳确认
+      if sig2 == sig then
+        wdSig = sig
+        print("[papers] watchdog: 检测到脚本修改, 热重载...")
+        if not pcall(dofile, THIS_PATH) then
+          print("[papers] watchdog: 热重载失败(下周期自愈重试)")
+        end
       end
     end
   end)

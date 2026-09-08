@@ -6099,6 +6099,8 @@ int main(int argc, char **argv) {
       g_curStageStr = "present";
       // #1815: rpc截图请求消费 — 此刻backbuffer含完整帧(ImGui面板已渲染)
       consumeShotRequest();
+      // #1822(风主): /screenshot 区域抓帧消费 — 同一完整帧时点(BMP直出)
+      debugServerCaptureFrameTick();
       // VSync (#1647): vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
       // (见下方帧率限制段), 不再用 Present(1):
       //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;

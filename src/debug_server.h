@@ -16,6 +16,7 @@
 // 架构入队, 绝不阻塞主线程。
 // ============================================================================
 #include <string>
+#include <vector>
 
 // 启动 HTTP 调试服务(幂等; port<=0 用默认 8620)。
 // 返回实际监听端口, 失败返回 -1。
@@ -38,3 +39,17 @@ bool debugServerHttpPost(const std::string& host, int port,
 // lua 结果共享 stash: 主循环 --lua pump 弹到"非本任务"结果时转入此处,
 // debug-server 等待者按 taskid 认领(跨线程结果路由, 防丢)。
 void debugServerStashLuaResult(int64_t taskId, const char* output);
+
+// ── #1822(风主): /screenshot — 渲染帧区域抓取(BMP 24bpp) ──────────────────
+// 需求: 禁止外部截屏, 只能截取 fcc 自渲染内容(图片/面板/设置窗口) —
+// 全部合成于 DX11 交换链后备缓冲, 抓帧=读自己的渲染产物(非屏幕DC)。
+// HTTP: GET /screenshot?x=&y=&w=&h= (w/h=0→全帧; 坐标=渲染分辨率像素)
+//       → 200 image/bmp 直出 | 503 {error} (渲染线程未就绪/超时)
+// 线程: HTTP连接线程提交请求+条件变量等待(≤2.5s); 渲染主循环每帧
+//       Present前调 debugServerCaptureFrameTick() 消费(DX11 CopySubresource
+//       →staging→Map→裁剪编码), 两线程仅经请求状态交互。
+// 返回 false: 超时/并发占用/渲染未就绪。
+bool debugServerCaptureFrame(int x, int y, int w, int h,
+                             std::vector<uint8_t>* outBmp, int* outW, int* outH);
+// 渲染主循环每帧调用(Present前): 有pending请求则执行抓帧并唤醒等待者
+void debugServerCaptureFrameTick();
