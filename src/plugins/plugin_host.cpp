@@ -877,6 +877,20 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     int comp = 4;
     bool ok = false;
 
+    // #1825: AVIF 优先 — 与缩略图磁盘缓存(thumbCacheEncodeWrite)同款编码器，
+    // "设为封面"直写 .fcc_cache/<stem>.avif 才能命中宿主首选缓存(旧 .avif 遮蔽
+    // 新 .jpg 的问题由此根治)；Lua 侧失败时回退 jpeg。
+    if (fmt == "avif") {
+        int q = (quality > 0) ? quality : 85;
+        auto bytes = avifc::encodeRGBA(rgba, w, h, q, false, 8);
+        if (bytes.empty()) return false;
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) return false;
+        ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+        fclose(f);
+        return ok;
+    }
+
     FILE* f = _wfopen(outPathW.c_str(), L"wb");
     if (!f) return false;
 

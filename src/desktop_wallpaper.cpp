@@ -855,6 +855,15 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
       dbgPrint("[desktop] video export: media unavailable\n");
       return false;
     }
+    // #1825: GPU interop 模式渲染器 SW 缓存恒空且 renderToSW 无 SW 像素可拷，
+    // copyLatestSW 内部按需回读画目标帧（截帧/设为封面同路径）
+    {
+      std::vector<uint8_t> pixels;
+      int lw = 0, lh = 0;
+      if (media::copyLatestSW(pixels, lw, lh) && lw > 0 && lh > 0 &&
+          writeWallpaperJpg(outWpath, pixels.data(), lw, lh, mode))
+        return true;
+    }
     int fw = media::frameW();
     int fh = media::frameH();
     // 与渲染器封顶分辨率对齐：先试缓存尺寸，再试原始帧尺寸

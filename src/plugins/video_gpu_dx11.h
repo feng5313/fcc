@@ -45,6 +45,12 @@ public:
     bool ensureLatchTarget(int w, int h);
     unsigned latchFbo() const { return m_drawFbo; }
     bool latchRead(int w, int h, void* outRgba);
+    /// #1825 GPU interop 按需 SW 回读：完整 interop 模式下截帧/设为封面/桌面
+    /// 壁纸取帧（copyLatestSW 消费）。读取当前画目标现存内容（NvHost=普通
+    /// 画目标 FBO；MemoryObject=槽共享 FBO），暂停时也保留最后帧。
+    /// 与 SW 分支同朝向（mpv 默认 FLIP_Y=0），glReadPixels 直读=SW 帧语义，
+    /// 不做行序翻转（实测翻转反而颠倒）。仅限渲染线程调用（GL 上下文属于它）。
+    bool readFrameRgba(int slot, int w, int h, void* outRgba);
     void* d3dTex(int slot) const; // 主设备上的共享视图，供 CopyResource
     unsigned fbo(int slot) const;
     unsigned drawFbo() const; // mpv_render 目标（NV：普通 GL FBO；其它：槽 FBO）

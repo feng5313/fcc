@@ -292,6 +292,16 @@ void VideoPlayer::renderThreadFunc() {
             continue;
         }
 
+        // #1825: GPU interop 按需 SW 回读 — 放在 UPDATE_FRAME 检查之前：
+        // 暂停时 mpv 不推新帧（下方 flags 分支 Sleep(1) continue），发布路径
+        // 永远到不了；而画目标 FBO 仍保留最后渲染帧，glReadPixels 随时可读。
+        // 截帧/设为封面/桌面壁纸经 copyLatestSW → requestGpuSwLatch 置请求，
+        // 此处消费（渲染线程独占 GL 上下文，读取安全）。
+#ifdef _WIN32
+        if (m_swLatchReq.load(std::memory_order_acquire))
+            tryGpuSwLatch(glBound);
+#endif
+
         // Process ALL mpv events in this thread to avoid lock contention.
         // mpv_wait_event and mpv_render_context_render share internal locks.
         // If main thread calls mpv_wait_event while render thread calls
@@ -2096,8 +2106,24 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     const uint64_t readyEp = m_readyEpoch.load(std::memory_order_acquire);
     if (readyEp == 0 || readyEp != pathEp) return false;
     FrameBuf& fb = m_frames[readyIdx];
-    if (fb.w <= 0 || fb.h <= 0 || fb.pixels.empty()) return false;
-    // 出生证比对（同 renderToSW）
+    if (fb.w <= 0 || fb.h <= 0 || fb.pixels.empty()) {
+        // #1825: GPU interop 模式 SW 像素恒空（渲染线程 fb.pixels.clear()）。
+        // 按需请求渲染线程从画目标 FBO 回读一帧（暂停时也可用），再从回读
+        // 缓冲取像素。出生证同硬门：回读帧的路径必须等于当前播放路径。
+        if (!requestGpuSwLatch()) return false;
+        std::lock_guard<std::mutex> lk(m_latchMutex);
+        if (m_latchW <= 0 || m_latchH <= 0 ||
+            m_latchPath.empty() || m_latchPath != m_currentPath)
+            return false;
+        if (!outPixels) {
+            *outW = m_latchW;
+            *outH = m_latchH;
+            return true;
+        }
+        if (*outW != m_latchW || *outH != m_latchH) return false;
+        memcpy(outPixels, m_latchPixels.data(), (size_t)m_latchW * m_latchH * 4);
+        return true;
+    }
     if (fb.path.empty() || fb.path != m_currentPath) return false;
 
     if (!outPixels) {
@@ -2111,6 +2137,71 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     memcpy(outPixels, fb.pixels.data(), (size_t)fb.w * fb.h * 4);
     m_mainReading.store(-1, std::memory_order_release);
     return true;
+}
+
+// #1825: 渲染线程侧 — 消费回读请求。读最近一次成功渲染的画目标内容：
+// 暂停时 mpv 不推新帧，但 FBO 内容保留（begin 的 clear 在下一次 render 前
+// 才发生），所以放在发布路径之外、循环早期执行。出生证闸门：只回读已发布
+// 且 fb.path==m_currentPath 的帧，杜绝把上一文件残留像素交给消费者。
+void VideoPlayer::tryGpuSwLatch(bool glBound) {
+#ifdef _WIN32
+    if (!m_swLatchReq.exchange(false, std::memory_order_acq_rel))
+        return;
+    bool ok = false;
+    do {
+        if (!glBound || !m_gpuInterop || !m_gpu || m_gpu->lite() || !m_gpu->ready())
+            break;
+        int slot = m_latestReady.load(std::memory_order_acquire);
+        if (slot < 0 || slot > 2) break;
+        FrameBuf& fb = m_frames[slot];
+        if (fb.w <= 0 || fb.h <= 0 || fb.path.empty() || fb.path != m_currentPath)
+            break;
+        // 尺寸一致性：画目标/槽在最近一次渲染 ensureSize(w,h)，与 fb.w/h 同源
+        if (m_gpu->width() != fb.w || m_gpu->height() != fb.h) break;
+        std::lock_guard<std::mutex> lk(m_latchMutex);
+        m_latchPixels.resize((size_t)fb.w * fb.h * 4);
+        if (m_gpu->readFrameRgba(slot, fb.w, fb.h, m_latchPixels.data())) {
+            m_latchW = fb.w;
+            m_latchH = fb.h;
+            m_latchPath = fb.path;
+            ok = true;
+        } else {
+            m_latchW = 0;
+            m_latchH = 0;
+            m_latchPath.clear();
+        }
+    } while (false);
+    if (!ok) {
+        std::lock_guard<std::mutex> lk(m_latchMutex);
+        m_latchW = 0;
+        m_latchH = 0;
+        m_latchPath.clear();
+    }
+    m_swLatchSeq.fetch_add(1, std::memory_order_release);
+#endif
+}
+
+// #1825: 消费者侧（主线程/插件渲染线程）— 置请求并自旋等待渲染线程完成。
+// 渲染线程循环 ~1ms 一轮（Sleep(1) 节流），正常 60fps 播放与暂停状态都能
+// 在几毫秒内响应；100ms 上限兜底（升级/降级瞬态、无已发布帧等）。
+bool VideoPlayer::requestGpuSwLatch() {
+#ifdef _WIN32
+    if (!m_gpuInterop || !m_gpu || m_gpu->lite() || !m_gpu->ready())
+        return false;
+    // 渲染线程未跑（预读槽暂停渲染/stopRenderThread）时无法服务请求
+    if (!m_renderThreadRunning.load(std::memory_order_acquire))
+        return false;
+    const uint64_t before = m_swLatchSeq.load(std::memory_order_acquire);
+    m_swLatchReq.store(true, std::memory_order_release);
+    for (int waited = 0; waited < 100; ++waited) {
+        if (m_swLatchSeq.load(std::memory_order_acquire) != before)
+            return true;
+        Sleep(1);
+    }
+    return false;
+#else
+    return false;
+#endif
 }
 
 bool VideoPlayer::mpvFileMatchesCurrent() const {

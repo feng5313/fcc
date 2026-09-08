@@ -51,6 +51,8 @@ public:
     /// 复制最新已就绪 SW 帧（不要求“未消费新帧”，暂停时也可用）。
     /// outPixels==nullptr 时只填写 *outW/*outH。
     /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
+    /// #1825: GPU interop 模式（SW 像素为空）时按需请求渲染线程回读当前
+    /// 画目标帧，成功后从回读缓冲拷出（同样做出生证比对）。
     bool copyLatestSW(uint8_t* outPixels, int* outW, int* outH);
 
     /// promote 秒切校验：主动询问 mpv 当前实际播放的 filename，
@@ -408,9 +410,29 @@ private:
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
 
+    // ── #1825 GPU interop 按需 SW 回读 ──
+    // 完整 interop 模式渲染线程清空 fb.pixels（零拷贝语义），截帧/设为封面/
+    // 桌面壁纸的 copyLatestSW 三级取帧全部失败。按需回读：主线程置 m_swLatchReq，
+    // 渲染线程从当前画目标 FBO glReadPixels 一帧进 m_latchPixels（暂停时 FBO
+    // 仍保留最后帧，暂停选帧正是设封面的主要场景），seq 前进唤醒等待方。
+    // 平时零开销（渲染线程每帧一次原子 load）；回读缓冲仅用户触发时填充。
+    std::atomic<bool> m_swLatchReq{false};
+    std::atomic<uint64_t> m_swLatchSeq{0};   // 每次回读完成（含失败）+1
+    std::mutex m_latchMutex;                 // 保护 m_latch* 三字段
+    std::vector<uint8_t> m_latchPixels;      // 渲染线程写入，主线程/插件线程读取
+    int m_latchW = 0;
+    int m_latchH = 0;
+    std::string m_latchPath;                 // 出生证：回读帧所属片源路径
+
     void startRenderThread();
     void stopRenderThread();
     void renderThreadFunc();
+    /// #1825 渲染线程侧：处理 m_swLatchReq（读画目标 FBO → m_latch*）。
+    /// glBound=渲染线程当前是否持有 GL 上下文（完整 interop 模式才有意义）。
+    void tryGpuSwLatch(bool glBound);
+    /// #1825 消费者侧：请求渲染线程回读并自旋等待完成（≤100ms）。
+    /// 返回 false=超时/不可用（非 GPU interop 模式、无已发布帧等）。
+    bool requestGpuSwLatch();
 
     // 声卡热插拔恢复：Windows IMM 通知 + mpv audio-device-list → 防抖 ao-reload
     void updateCurrentAo(const char* aoName);

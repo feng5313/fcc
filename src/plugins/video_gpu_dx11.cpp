@@ -620,6 +620,35 @@ bool VideoGpuDx11::latchRead(int w, int h, void* outRgba) {
     return true;
 }
 
+bool VideoGpuDx11::readFrameRgba(int slot, int w, int h, void* outRgbaTopDown) {
+    if (!pReadPixels || !outRgbaTopDown || w <= 0 || h <= 0 || m_lite) return false;
+    // 读回目标：NvHost=普通画目标 FBO（mpv 直画，blit 后内容保留）；
+    // MemoryObject=槽共享 FBO（mpv 直画进共享纹理）。两者都是最近一次
+    // 成功渲染的帧 — 暂停时无新渲染，FBO 仍保留最后帧（begin 的 clear
+    // 只发生在下一次 render 之前）。
+    unsigned srcFbo = 0;
+    if (m_mode == Mode::NvHost) {
+        srcFbo = m_drawFbo;
+    } else if (slot >= 0 && slot < 3) {
+        srcFbo = m_slots[slot].glFbo;
+    }
+    if (!srcFbo) return false;
+    if (pBindFBO) pBindFBO(GL_READ_FRAMEBUFFER, srcFbo);
+    drainGlError();
+    pReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, outRgbaTopDown);
+    GLenum err = peekGlError();
+    if (pBindFBO) pBindFBO(GL_FRAMEBUFFER, 0);
+    if (err) {
+        gpuLog("[视频] GPU路径: readFrameRgba glReadPixels 失败 0x%x %dx%d\n",
+               (unsigned)err, w, h);
+        return false;
+    }
+    // 不做行序翻转：GPU 分支与 SW 分支同为 mpv 默认朝向(FLIP_Y=0)，glReadPixels
+    // 直读结果与 SW_POINTER 帧语义一致（实测合成视频上红下蓝校验：翻转反而
+    // 上下颠倒；lite 锁存路径 flipY=1 是独立约定，与此无关）。
+    return true;
+}
+
 bool VideoGpuDx11::makeCurrent() const {
     if (!m_hdc || !m_hglrc) return false;
     return wglMakeCurrent((HDC)m_hdc, (HGLRC)m_hglrc) == TRUE;

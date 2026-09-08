@@ -2609,7 +2609,11 @@ void renderContextMenu() {
       auto& items = plugins().menuItems();
       for (auto &mi : items) {
         if (mi.afterLabel == "视频截帧" && (!mi.visible || mi.visible())) {
-          if (ImGui::MenuItem(_(mi.label.c_str()))) {
+          // #1825: label 与键鼠 action description 一致时显示快捷键
+          // (设为封面 → set_video_cover → Shift+F11, 可在键鼠设置改绑)
+          std::string miSc = keybinds().shortcutForLabel(mi.label);
+          if (ImGui::MenuItem(_(mi.label.c_str()),
+                              miSc.empty() ? nullptr : miSc.c_str())) {
             mi.callback();
             ImGui::CloseCurrentPopup();
           }
