@@ -466,6 +466,17 @@ public:
     void initVariantParamsFromRegistry();
     // #1822: 最近一次 shader 热重载(含 Lua 注入)编译成败 — lua 注入后轮询验证
     bool lastShaderReloadOk() const { return lastReloadOk_.load(); }
+    // #1822: 最近一次编译失败的驱动 infoLog(空串=无错误) — RPC particle/info
+    // 的 shader_reload_error 字段输出; 修复"编译失败但无从得知原因"(此前
+    // 只走 dbgPrint 调试器通道)
+    std::string lastReloadError() const {
+        std::lock_guard<std::mutex> lk(reloadErrMu_);
+        return lastReloadError_;
+    }
+    void setReloadError(const std::string& e) {
+        std::lock_guard<std::mutex> lk(reloadErrMu_);
+        lastReloadError_ = e;
+    }
     // #1674: 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
     void killFireParticles();
     // #1675: 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
@@ -766,6 +777,8 @@ private:
     float variantParams_[17 * 16 * 4 * 4] = {};  // #1822: 4×vec4/变体(+user通道)
     std::atomic<bool> variantDirty_{false};
     std::atomic<bool> lastReloadOk_{true};   // #1822: shader热重载(含Lua注入)编译状态
+    mutable std::mutex reloadErrMu_;         // #1822: 编译错误串互斥(GL线程写/HTTP线程读)
+    std::string lastReloadError_;            // #1822: 最近编译失败infoLog(空=无错)
     uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
     void ensureVariantSSBO();        // GL线程: 懒创建+首上传
     void uploadVariantParamsGL();    // GL线程: dirty时整表上传(52KB, 低频)

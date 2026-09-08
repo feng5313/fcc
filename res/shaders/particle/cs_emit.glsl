@@ -13,7 +13,7 @@ layout(std430,binding=2) buffer Counters{
 };
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
-layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
+layout(std430,binding=3) buffer EmitterBuffer{EmitterGPU emitters[];};
 // #1699R6: 水面线框mask (鱼群出生rejection, 风主#8039"水面mask限制出生和活动范围";
 // 活动域限制在cs_physics同源实现) — CPU bindWaterMaskUniforms每帧写入, TEXTURE7
 uniform float uWaterMaskActive;   // 1=水面线框mask激活
@@ -34,7 +34,7 @@ uniform int uTypeVariantCount[17];
 // varParams[type*48+variant*3+i](binding=13, 与vs/cs_physics同布局):
 // i=0 shape(mode,aspect,scale,bend) — 纸片出生aspect从SSBO读(默认=旧表)
 uniform int uTexBase[17];
-layout(std430,binding=13) readonly buffer VariantParams { vec4 varParams[]; };
+layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 uint rngState;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
 // 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)

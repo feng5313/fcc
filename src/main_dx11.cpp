@@ -2796,7 +2796,7 @@ int main(int argc, char **argv) {
       if (!ok) {
         dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
         if (logDebugEnabled()) {
-          FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+          FILE* ef = fopen((getLogDir() + "\\particle_shader_error.txt").c_str(), "ab");
           if (ef) {
             fprintf(ef, "\n---- initParticleUI FAILED (async) ----\n");
             fclose(ef);

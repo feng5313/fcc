@@ -388,6 +388,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["active_particles"] = g_particleSystem->getStats().activeParticles;
             // #1822: 最近一次shader热重载(含Lua注入)编译成败 — 注入验证
             out["shader_reload_ok"] = g_particleSystem->lastShaderReloadOk();
+            // #1822: 编译失败原因(驱动infoLog, 空串=无错) — 排障不再盲猜
+            out["shader_reload_error"] = g_particleSystem->lastReloadError();
         }
         out["ready"] = g_particleSystem != nullptr;
         return true;

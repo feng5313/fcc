@@ -21,7 +21,7 @@
 // ============================================================================
 layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
-layout(std430,binding=0) readonly buffer ParticleBuffer{Particle particles[];};
+layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 // Counters 布局对齐主Counters(cs_physics: [0]freeCount...[48]fwKindAlive末)
 // — [49]/[50]为本CS专属产出, CPU每帧帧首清零

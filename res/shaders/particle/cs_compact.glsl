@@ -1,7 +1,7 @@
 #version 430 core
 layout(local_size_x = 64) in;
 struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
-layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding=0) buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
 layout(std430, binding=9) buffer HailDrawIndices { uint hailIdx[]; }; // v58: t8专属(排序后meshIdx顺序≠分类顺序, 冰雹深度pass需专属列表)

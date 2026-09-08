@@ -1,7 +1,7 @@
 #version 430 core
 layout(local_size_x = 256) in;
 struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
-layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding=0) buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 uniform int uCount;      // 排序范围 (2的幂, 含哨兵)
 uniform int uStage;      // bitonic 阶段 k (外层)

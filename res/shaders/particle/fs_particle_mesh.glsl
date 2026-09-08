@@ -2954,16 +2954,23 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   if(uPaperDepthPass==1 && a<0.5) discard;
    if(a<0.005)discard;
   vec3 col;
-  if(vAtlasColor!=0){
-      col=tc.rgb;
-  }else{
+   if(vAtlasColor!=0){
+       col=tc.rgb;
+   }else{
       float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
       col=vColor.rgb*(0.3+texLum*0.7);
       col=mix(col,tc.rgb*vColor.rgb*1.8,0.25);
   }
    // 叶/瓣等非昆虫实体mesh: 简单光照(master分支方式), 不走PBR
-   if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim)*1.15; }
-   else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
+   // #1822(风主#8503"都为0时还是很亮"根因2): vRim掠射角因子与光照参数
+   // 无关, vLight=0时vRim>0 → 边缘残亮; rim受vLight门控(光照全关→全黑,
+   // 同鱼分支L2804 lightGate语义)
+   float litGateG = smoothstep(0.0, 0.06, vLight);
+   if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim*litGateG)*1.15; }
+   else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
    if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
+   // #1822: 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
+   // 旧位置在L2957首个col赋值后被L2969-2970光照覆盖=注入无效根因
+   // @LUA_INJECT:fs_paper_color
    fragColor=vec4(col*a,a);
   }

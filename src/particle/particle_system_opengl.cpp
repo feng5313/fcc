@@ -399,7 +399,7 @@ static bool loadGLFuncs() {
         dbgPrint("[particles] Shader compile error:\n%s\n", log);
 // #1591: 落盘仅在日志开启时（--debug/--log/--test-all/--auto-test）
         if (logDebugEnabled()) {
-            FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+            FILE* ef = fopen((getLogDir() + "\\particle_shader_error.txt").c_str(), "ab");
             if (ef) {
                 fprintf(ef, "\n---- type=0x%x ----\n%s\n", (unsigned)type, log);
                 fclose(ef);
@@ -422,7 +422,7 @@ static bool loadGLFuncs() {
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
         dbgPrint("[particles] Program link error:\n%s\n", log);
         if (logDebugEnabled()) {
-            FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+            FILE* ef = fopen((getLogDir() + "\\particle_shader_error.txt").c_str(), "ab");
             if (ef) {
                 fprintf(ef, "\n---- LINK ----\n%s\n", log);
                 fclose(ef);
@@ -668,7 +668,7 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     initialized_ = true;
     stats_.maxParticles = maxParticles;
     if (logDebugEnabled()) {
-        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "wb");
+        FILE* ef = fopen((getLogDir() + "\\particle_shader_error.txt").c_str(), "wb");
         if (ef) {
             fprintf(ef, "OK particle shaders compiled (maxP=%d)\n", maxParticles);
             fclose(ef);
@@ -2511,21 +2511,25 @@ void ParticleSystem::reloadPrograms() {
 
     if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort || !n.bbSort || !n.fillSentinel || !n.render) {
         lastReloadOk_.store(false);   // #1822: 编译状态回报(lua注入验证)
+        setReloadError(glShaderCache::lastBuildError());   // #1822: 编译失败原因(RPC可查)
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
         return;  // 析构兜底删除新对象
     }
     if ((meshProgram_ || meshTotalVerts_ > 0) && !n.mesh) {
         lastReloadOk_.store(false);   // #1822
+        setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
         return;
     }
     if (rainProgram_ && !n.rain) {
         lastReloadOk_.store(false);   // #1822
+        setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
         return;
     }
     if (rippleSimReady_ && (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender)) {
         lastReloadOk_.store(false);   // #1822
+        setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
         return;
     }
@@ -2564,6 +2568,7 @@ void ParticleSystem::reloadPrograms() {
     n.mesh = n.rain = 0;
     n.rippleDrop = n.rippleUpdate = n.rippleRender = 0;
     lastReloadOk_.store(true);   // #1822: 编译状态回报(lua注入验证)
+    setReloadError("");          // #1822: 成功清空编译错误
     dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
 }
 

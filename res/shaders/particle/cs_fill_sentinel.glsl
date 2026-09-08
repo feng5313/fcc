@@ -2,7 +2,7 @@
 layout(local_size_x = 256) in;
 layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
-layout(std430, binding=7) readonly buffer AliveCounter { uint meshAlive; uint bbAlive; uint hailAlive; };
+layout(std430, binding=7) buffer AliveCounter { uint meshAlive; uint bbAlive; uint hailAlive; };
 uniform int uPadded;   // 2的幂排序范围
 uniform int uMode;     // 0=填meshIdx, 1=填bbIdx
 void main() {

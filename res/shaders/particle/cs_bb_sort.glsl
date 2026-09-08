@@ -1,10 +1,10 @@
 #version 430 core
 layout(local_size_x = 256) in;
 struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
-layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding=0) buffer ParticleBuffer { Particle particles[]; };
 // #1699R6: per-emitter 视角 — 结构与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4)
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
-layout(std430, binding=3) readonly buffer EmitterSortBuffer { EmitterGPU emitters[]; };
+layout(std430, binding=3) buffer EmitterSortBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount;
 layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
 uniform int uCount;

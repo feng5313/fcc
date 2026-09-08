@@ -321,30 +321,48 @@ local NEWSPAPER_VS_DEFORM = [[
 // (风主#8496禁止每帧lua: 状态机全部移入本GLSL, lua仅启动时提交一次)
 if(type==3u && fvidx==0){
     float phN = fract(seed * 0.013) * 6.2832;
-    // 阵风脉冲化(#8499风现实): pow尖峰=0.3s快速折起, 谷底=明确展开驻留;
-    // 双频取max=随机事件感; per-particle相位差 → 群体永不整齐划一
-    float p1N = pow(max(0.0, sin(uTime * 0.45 + phN)), 6.0);
-    float p2N = pow(max(0.0, sin(uTime * 0.23 + phN * 2.1)), 8.0) * 0.85;
-    float p3N = pow(max(0.0, sin(uTime * 0.71 + phN * 3.3)), 9.0) * 0.7;
+    // 阵风脉冲化(#8499风现实): 尖峰=快速折起, 谷底=完全展开驻留。
+    // ★v13占比修复(风主#8505"全是折叠态毫无随机性"): v9/v10的pow6/5/6+
+    //   门槛smoothstep(0.15,0.62)+基线0.18 → sin正半周50%时间foldAng>25°
+    //   = 空中纸多数时间半折。v13: pow8/6/7压窄峰(sin>0.87才峰)+门槛抬高
+    //   (0.35,0.80)+基线0.12 → 可感知折叠(>29°)占比~19%/频, 三频并集~30%
+    //   — 空中2/3展开1/3折叠; 频率个体系数+相位差 → 谁在折完全随机
+    // v12个体节奏: 频率×(0.78+0.5*rndF) 每片折-展周期各异(CS同款同步)
+    float rndF = fract(sin(seed * 0.0617) * 43758.5453);
+    float fqN = 0.78 + 0.50 * rndF;
+    float p1N = pow(max(0.0, sin(uTime * 0.45 * fqN + phN)), 8.0);
+    float p2N = pow(max(0.0, sin(uTime * 0.23 * fqN + phN * 2.1)), 6.0) * 0.85;
+    float p3N = pow(max(0.0, sin(uTime * 0.71 * fqN + phN * 3.3)), 7.0) * 0.7;
     float pulseN = max(p1N, max(p2N, p3N));
     // 发射器面板风增强(VS直读emitters SSBO): 大风→折态驻留加深
     float wStrN = 0.0;
     int emIdN = int(particleData[base + 21]);
     if(emIdN >= 0 && emIdN < uEmitterWindCount)
         wStrN = clamp(length(emitters[emIdN].windEnv.xy) / 14.0, 0.0, 1.0);
-    float driveN = clamp(pulseN + 0.18 + 0.5 * wStrN + 0.45 * clamp(length(pVel) / 700.0, 0.0, 1.0), 0.0, 1.0);
-    // ★双向闭环①气动→折叠: 阵风脉冲+面板风+本片动压(pVel, 坠越快折越深)
-    //   →foldAng↑ → 投影面积小 → CS阻力降 → 坠更快 → 动压更大(自持深化);
-    //   风停+慢速 → drive跌至0.18以下 → smoothstep归0 → 完全展开慢飘
-    float foldAng = mix(0.06, 1.62, smoothstep(0.12, 0.75, driveN))
-                  * (0.90 + 0.20 * seedN);
+    // ★v10解锁展开(风主#8501"只会折叠不会展开"根因): 旧driveN含动压加法项
+    //   (+0.45*|pVel|/700) = 折态→快坠→动压恒≥0.3 → drive永不回落 → 永不展开
+    //   的正反馈锁死! v10: driveN=pulse+基线+面板风(风驱动折起, 无坠速锁死);
+    //   动压改乘法深度调制: 坠越快折痕越深(气动→折叠), 但pulse谷底foldAng≈0
+    //   强制完全展开(重力项锁不死展开) — 真双向: 风折/坠深/风停展开
+    float dynN = clamp(length(pVel) / 700.0, 0.0, 1.0);
+    // v13: 基线0.18→0.12(谷底更彻底展开); 面板风0.5→0.55(风=折叠主因)
+    float driveN = clamp(pulseN + 0.12 + 0.55 * wStrN, 0.0, 1.0);
+    // v13门槛(0.15,0.62)→(0.35,0.80): 只有真脉冲峰才折(起折0.25s仍凌厉),
+    // 峰平台drive>0.8=全折角; 深折1.62→1.50rad(86°, 细条不至于过分)
+    float foldAng = min(mix(0.05, 1.50, smoothstep(0.35, 0.80, driveN))
+                  * (0.90 + 0.20 * seedN)
+                  * (0.80 + 0.45 * dynN), 1.75);
     if(foldAng > 0.002){
-        // 竖折: 左右两翼绕竖直脊线(mpos.x=0)向后合拢 — 报纸对折直觉,
-        // 折痕竖直, 侧向观察宽度收窄+立体折痕
+        // ★v9对折几何修复(风主#8492"重叠报纸不是V形折叠"根因):
+        // 旧公式右翼z+=mx*fs/左翼z-=-mx*fs → 两翼一前一后=S形扭麻花,
+        // 且与法线旋转(下sgn逻辑=右翼Ry(+φ)左翼Ry(-φ)=∧形对折)不一致!
+        // 真对折=两翼绕竖直折痕相向合拢 → 位置z同向(两翼同侧向后窝,
+        // ∧形折痕朝相机突出), 与法线旋转严格一致, 折痕光影几何统一;
+        // x投影收窄+翼z深度=真3D折叠任意视角可辨
         float fs = sin(foldAng), fc = cos(foldAng);
         float mx = mpos.x;
         mpos.x = mx * fc;
-        mpos.z += (mx >= 0.0) ? (mx * fs) : (-mx * fs);
+        mpos.z -= abs(mx) * fs;
         float sgn = (mx >= 0.0) ? 1.0 : -1.0;
         mnor = normalize(vec3(mnor.x * fc + sgn * mnor.z * fs,
                               mnor.y,
@@ -353,10 +371,9 @@ if(type==3u && fvidx==0){
                                   mnorTrue.y,
                                   mnorTrue.z * fc - sgn * mnorTrue.x * fs));
     }
-    mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
-    // 不锁姿态(#8498全锁=统一正矩形僵硬): V折形变叠加自然翻滚 —
-    // 深折93°翼投影收窄至6%宽度剧变即折叠过程, 竖折痕光影(mnor旋转)
-    // + per-particle相位差(群体总有片在折/展, 永不整齐划一)
+    // v9: 删除旧 mnor.z+0.3 伪倾斜覆盖 — type3基础块(L495, 全变体)已有同款,
+    // 此处重复叠加会压缩两翼法线差 → 折痕明暗对比减弱(#8498时代遗产);
+    // 不锁姿态: 对折形变叠加自然翻滚, per-particle相位差群体永不整齐划一
 }
 // === #1822 lua注入: type3纸片 出生/消失淡入淡出0.6s(风主#8503) ===
 // 同type16昆虫birthScale/deathScale语义(vs_particle_mesh L1505-1516):
@@ -374,49 +391,111 @@ if(type==3u){
 }
 ]]
 
--- ★ 报纸折态 compute shader 气动(纯GPU): 速度反馈"纸飞机效应" —
---   快速下坠的折纸翻滚骤减(稳定滑翔), 慢速保持颤摆(半折不稳气动)。
+-- ★ 报纸折态 compute shader 气动(纯GPU): foldC(折叠状态真值)直接驱动 —
+--   v10: 气动不再用坠速间接推断(spdN在速度未起时气动修正不生效),
+--   改为与VS完全同源的foldC直接缩放气动参数 = 真"折叠/展开→气动变化":
+--   折起→翻滚骤停+低阻疾坠+滑翔关闭; 展开→全量恢复自然乱舞缓降。
 --   CS每帧本就执行注入代码 = 气动联动在GPU, lua零参与。
 local PAPER_CS_AERO = [[
 // === #1822 lua注入: 报纸(pv3==0) 折态气动+姿态收敛 — CS每帧GPU执行 ===
-// ★双向闭环②折叠→气动: 本片坠速(折态果)→阻力/滑翔/翻滚实时修正 —
-//   折态(快坠)低阻滑翔弱=疾坠; 展态(慢飘)高阻滑翔强=缓降乱舞
-// ★折态姿态收敛(#8501"折叠后下落姿态毫无变化"): foldC与VS折叠驱动完全
-//   同源重算(seedA≡VS seedN同公式 fract(sin(seed*0.013)*43758.5453)) —
-//   折起时翻滚扭矩/角速度强衰减+pitch朝个体对齐角收敛+roll回正 =
-//   折叠前后姿态剧变(挺括定向滑落), 展开恢复自然乱舞; 目标角带seed
-//   偏移±0.28rad → 挺括但不整齐划一(非#8498全锁)。写回链: 钩子改
-//   pitch/roll/pitchVel局部量→L3366积分块→L4390写p.rotation/p.angVel
+// ★v10双向闭环(风主#8501气动↔折叠):
+//   ①气动→折叠(VS): 阵风脉冲+面板风→折起; 动压乘法加深折痕(不锁死展开)
+//   ②折叠→气动(CS): foldC直接缩放 — 折态: 翻滚停/低阻疾坠/滑翔关;
+//     展开: 气动全量恢复乱舞缓降。foldC=与VS同源重算(同pow6/5/6同smoothstep)
+// ★折态姿态收敛(#8501"折叠后下落姿态毫无变化"): foldC驱动翻滚扭矩/角速度
+//   强衰减+pitch朝个体对齐角收敛+roll回正 = 折叠前后姿态剧变(挺括定向
+//   滑落), 展开恢复自然乱舞; 目标角带seed偏移±0.28rad → 挺括但不整齐
+//   划一(非#8498全锁)。写回链: 钩子改pitch/roll/pitchVel局部量→L3366
+//   积分块→L4390写p.rotation/p.angVel
 if(pv3==0u){
-    float spdN = clamp(length(p.velLife.xyz) / 520.0, 0.0, 1.0);
-    paperFA.y *= mix(1.0, 0.25, spdN);      // tumbleMul: 快坠→翻滚骤减(纸飞机稳定)
-    paperFA.x *= mix(1.0, 0.65, spdN);      // flutterMul: 快坠→颤振减弱
-    paperFB.z *= mix(1.0, 0.55, spdN);      // dragMul: 快坠→阻力降→更疾坠(闭环)
-    paperFB.y *= mix(1.0, 0.0, spdN);       // glide: 慢飘保留滑翔, 快坠纯落体
-    // ── foldC: 与VS折叠驱动同源(pulse三频取max+基线+面板风+动压, #8499同参) ──
+    // ── foldC: 与VS折叠驱动v12完全同源(pulse三频max+基线+面板风; 无坠速项;
+    //    rndF频率个体系数与VS同公式同seed → 折叠与姿态收敛严格同步) ──
     float phC = fract(seed * 0.013) * 6.2832;
-    float q1C = pow(max(0.0, sin(time * 0.45 + phC)), 6.0);
-    float q2C = pow(max(0.0, sin(time * 0.23 + phC * 2.1)), 8.0) * 0.85;
-    float q3C = pow(max(0.0, sin(time * 0.71 + phC * 3.3)), 9.0) * 0.7;
+    float fqC = 0.78 + 0.50 * fract(sin(seed * 0.0617) * 43758.5453);
+    // v13同步VS: pow8/6/7窄峰+门槛(0.35,0.80)+基线0.12+风0.55 — foldC只在
+    // 真脉冲峰激活(占比~30%), 姿态收敛/气动切换与折叠严格同相
+    float q1C = pow(max(0.0, sin(time * 0.45 * fqC + phC)), 8.0);
+    float q2C = pow(max(0.0, sin(time * 0.23 * fqC + phC * 2.1)), 6.0) * 0.85;
+    float q3C = pow(max(0.0, sin(time * 0.71 * fqC + phC * 3.3)), 7.0) * 0.7;
     float wStrC = 0.0;
     int emIdC = int(p.extra.y);
     if(emIdC >= 0 && emIdC < uEmitterWindCount)
         wStrC = clamp(length(emitters[emIdC].windEnv.xy) / 14.0, 0.0, 1.0);
-    float driveC = clamp(max(q1C, max(q2C, q3C)) + 0.18 + 0.5 * wStrC
-                       + 0.45 * clamp(length(p.velLife.xyz) / 700.0, 0.0, 1.0), 0.0, 1.0);
-    float foldC = smoothstep(0.12, 0.75, driveC);
+    float driveC = clamp(max(q1C, max(q2C, q3C)) + 0.12 + 0.55 * wStrC, 0.0, 1.0);
+    float foldC = smoothstep(0.35, 0.80, driveC);
+    // ── v12个体随机化(风主#8502"下落行为太统一缺少翻滚随机性"):
+    // 每片永续的翻滚/自旋/阻力个体系数(seed派生, 与折态无关) —
+    // 群体翻滚幅度/快慢/沉浮节奏各异, 同变体也无两只相同
+    float rndT = fract(sin(seed * 0.0521) * 43758.5453);
+    float rndD = fract(sin(seed * 0.0291) * 16384.0 + 0.5);
+    paperFA.y *= 0.55 + 1.00 * rndT;        // 翻滚扭矩个体0.55~1.55
+    paperFA.z *= 0.50 + 1.20 * rndD;        // yaw自旋个体0.50~1.70
+    paperFB.z *= 0.85 + 0.30 * rndT;        // 阻力个体0.85~1.15(沉浮快慢差异)
+    // ── ②折叠→气动: foldC直接驱动(折态果→气动变, 展开即恢复; v12折态保留翻滚余量) ──
+    paperFA.y *= mix(1.0, 0.35, foldC);     // 折态→翻滚骤减但保留35%(半折纸风中仍晃翻)
+    paperFA.x *= mix(1.0, 0.55, foldC);     // flutterMul: 折态→颤振减弱
+    paperFB.z *= mix(1.0, 0.50, foldC);     // dragMul: 折态→阻力降→疾坠
+    paperFB.y *= mix(1.0, 0.0, foldC);      // glide: 折态滑翔关闭(纯落体), 展开缓降
+    // ── v12风力/湍流响应修复(风主#8502"湍流参数毫无效果"):
+    // 根因①: cs_physics L3316纸片扭矩块无turbFactor项 → 湍流滑条对纸片
+    //   翻滚零接入(叶子L3294/L3312有pitchNoise*turbFactor, 纸片分支漏配);
+    // 根因②: windFactor=0.32落叶级 → 面板风力推纸片弱。
+    // 注入修复: 风感×2.2(0.32→0.70大而轻纸片, 滑条仍线性) + 湍流感×1.8
+    //   (drift漂移L656同步) + 补齐湍流翻滚扭矩(perlin噪声×turbFactor,
+    //   个体系数0.4~1.6×seed→群体翻滚各不相同; 折态×(1-0.7foldC)气动稳)
+    windFactor *= 2.2;
+    turbFactor *= 1.8;
+    float turbPk = max(turbFactor, 0.6) * 20.0;
+    float turbGate = 1.0 - 0.7 * foldC;
+    pitchVel += perlin3D(vec3(seed * 0.1, time * 0.8, pos.y * 0.008))
+              * turbPk * (0.4 + 1.2 * rndT) * dt * turbGate;
+    yawVel   += perlin3D(vec3(seed * 0.05, time * 0.5, seed * 0.3))
+              * turbPk * 0.45 * dt * turbGate;
+    // ── 折态姿态收敛(v12调柔保留翻滚余量): 目标角=对齐角+大范围个体偏移
+    // (pitch±46°/roll±26°)+折痕气动钟摆微摆 — 折叠前后姿态剧变且折态彼此
+    // 不同, 收敛率放慢(pitch 1.2/roll 1.6)留自然残摆
     if(foldC > 0.003){
-        // 乱舞源衰减: 折态翻滚扭矩几乎归零(姿态剧变的物理根因)
-        paperFA.y *= mix(1.0, 0.05, foldC);
-        paperFA.z *= mix(1.0, 0.20, foldC);   // yawSpin: 折态自旋同步停
-        // 角速度额外衰减(叠加后续pitchDamp≈0.9, 折起0.3s内姿态稳住)
-        pitchVel *= mix(1.0, 0.80, foldC);
-        // pitch朝最近半圈对齐角收敛(个体偏移±0.28rad, 率2.5*foldC*dt≈0.4s收敛)
-        float tgtPC = floor(pitch / 3.14159 + 0.5) * 3.14159 + (seedA - 0.5) * 0.55;
-        pitch += (tgtPC - pitch) * min(0.5, 2.5 * foldC * dt);
-        // roll回正: yaw泄漏残留歪斜归零(率3.0*foldC*dt, 时间常数≈0.33s)
-        roll -= roll * min(0.5, 3.0 * foldC * dt);
+        paperFA.z *= mix(1.0, 0.45, foldC);   // yawSpin: 折态自旋减半保留
+        pitchVel *= mix(1.0, 0.88, foldC);
+        float tpC = floor(pitch / 3.14159 + 0.5) * 3.14159
+                  + (seedA - 0.5) * 1.6
+                  + sin(time * 1.3 + seedC * 6.2832) * 0.10;
+        pitch += (tpC - pitch) * min(0.5, 1.2 * foldC * dt);
+        float trC = (seedB - 0.5) * 0.9
+                  + sin(time * 1.1 + seedA * 6.2832) * 0.08;
+        roll += (trC - roll) * min(0.5, 1.6 * foldC * dt);
     }
+}
+]]
+
+-- ★ 彩纸屑随机色 FS 注入(纯lua, 风主#8505"未指定自定义颜色时每片出生随机"):
+--   fs_particle_mesh 通用分支 @LUA_INJECT:fs_paper_color 标记行(本体仅标记)。
+--   hue=-1哨兵(未指定色)→vAtlasColor=1直通贴图色路径; 红38/金39/蓝40按
+--   vSeed每片固定随机色相旋转(出生即定, 一生不变, HSL转HSV域); 彩虹41
+--   保持渐变语义; vAtlasColor=0(用户指定色)不进本分支(自定义色优先)
+local PAPER_FS_COLOR = [[
+// === #1822 lua注入: 彩纸屑每片随机色相+金属光泽(未指定自定义颜色时) ===
+// 随机色相: 红槽38/金39/蓝40; 彩虹41保持渐变; 报纸等其他变体不旋转
+if(vType==3u && vTexIdx>=38 && vTexIdx<=40){
+    float hpR = fract(vSeed * 0.0457) * 360.0;
+    vec3 hsvC = rgb2hsv(col);
+    hsvC.x = fract(hsvC.x + hpR / 360.0);
+    col = hsv2rgb(hsvC);
+}
+// ★金属光泽(风主#8506): 全彩纸屑变体38-41 — 铝箔/金属彩带质感。
+// 方向高光(per-emitter光方向fsLightDir+视图空间法线) + 广域反光 +
+// 掠射角闪光(翻滚时不同朝向闪烁=金属片特征)
+if(vType==3u && vTexIdx>=38 && vTexIdx<=41){
+    vec3 Lm = fsLightDir();
+    vec3 Nm = normalize(vNormalVS);
+    if(Nm.z < 0.0) Nm = -Nm;                          // 纸片双面
+    vec3 Hm = normalize(Lm + vec3(0.0, 0.0, 1.0));    // V=(0,0,1)视图空间
+    float specM  = pow(max(dot(Nm, Hm), 0.0), 28.0);  // 尖锐镜面高光
+    float sheenM = pow(max(dot(Nm, Lm), 0.0), 3.0);   // 广域金属反光
+    float glintM = pow(1.0 - abs(Nm.z), 6.0);         // 掠射角边缘闪光
+    col += vec3(1.0, 0.98, 0.92) * specM * 0.9;
+    col += col * sheenM * 0.45;
+    col += vec3(1.0, 0.99, 0.95) * glintM * 0.35;
 }
 ]]
 
@@ -426,13 +505,18 @@ local function submitShaders()
                      { hook = "vs_type_deform", code = NEWSPAPER_VS_DEFORM })
   local r2 = fcc.rpc("shader", "set_inject",
                      { hook = "cs_paper_aero", code = PAPER_CS_AERO })
+  local r3 = fcc.rpc("shader", "set_inject",
+                     { hook = "fs_paper_color", code = PAPER_FS_COLOR })
   local ok1 = type(r1) == "table" and r1.ok == true
   local ok2 = type(r2) == "table" and r2.ok == true
+  local ok3 = type(r3) == "table" and r3.ok == true
   print("[papers] shader注入: vs_type_deform=" .. tostring(ok1) ..
         " cs_paper_aero=" .. tostring(ok2) ..
+        " fs_paper_color=" .. tostring(ok3) ..
         " (gen=" .. tostring(r1 and r1.gen or "?") .. "/" ..
-        tostring(r2 and r2.gen or "?") .. ")")
-  return ok1 and ok2
+        tostring(r2 and r2.gen or "?") .. "/" ..
+        tostring(r3 and r3.gen or "?") .. ")")
+  return ok1 and ok2 and ok3
 end
 
 -- ── #8445 报纸气动状态机(低频参数驱动; 折叠形变在VS) ─────────────────────
@@ -507,7 +591,7 @@ _G.__PAPERS_GEN = gen
 
 local applied = applyOnce()
 if applied then
-  print("[papers] v8 淡入淡出600ms+折态姿态收敛: 10种纸片+V折/气动/收敛shader注入完成(lua运行期零参与)")
+  print("[papers] v14 彩纸屑随机色(fs注入)+占比修复: 注入完成(lua运行期零参与)")
 else
   print("[papers] 粒子系统未就绪, 等待重试...")
   local attempts = 0
@@ -519,7 +603,7 @@ else
     local ok, err = pcall(applyOnce)
     if ok and err then
       applied = true
-      print("[papers] v8 淡入淡出+姿态收敛(延迟就绪): 变体+注入完成")
+      print("[papers] v14 随机色+占比修复(延迟就绪): 变体+注入完成")
     elseif not ok and attempts == 200 then
       print("[papers] 注册重试达上限放弃: " .. tostring(err))
     end

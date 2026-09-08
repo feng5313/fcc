@@ -43,7 +43,7 @@ layout(std140) uniform Env {
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
 // lightParams/anisoParams/normalWind = #1667 per-emitter光照/各向异性/法线+风系数
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
-layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
+layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
 // === #1815: 动态变体系统 ===
@@ -53,7 +53,7 @@ uniform int uTexBase[17];
 //   i=0 shape(mode,aspect,scale,bend) / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //   / 2 fallB(swayHz,glide,dragMul,massMul) / 3 user(#1822 lua自由通道)
 //   — 默认=旧硬编码观感(零回归)
-layout(std430, binding = 13) readonly buffer VariantParams { vec4 varParams[]; };
+layout(std430, binding = 13) buffer VariantParams { vec4 varParams[]; };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
 // 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
@@ -3504,6 +3504,13 @@ void main(){
             }
             life = 0.0;          // 走统一死亡回收
             vel = vec3(0.0);
+        } else if(type==3u) {
+            // === #1822(风主#8504"纸片落地不应该有反弹"): 纸片柔着陆 ===
+            // 纸片本走else弹跳分支(groundBounce=max(typeBounce,uGround.y),
+            // uGround.y默认0.3恒>0 → 纸落地弹跳违背轻纸物理)。纸落地=
+            // 贴地短滑行静止, 不弹不消亡加速(保持寿命语义, 躺地到寿终淡出)
+            vel = vec3(vel.x * 0.25, 0.0, vel.z * 0.25);
+            pitchVel *= 0.4; rollVel *= 0.4; yawVel *= 0.4;
         } else if(type==8u && hvG <= 3u){
             // === 雪flake柔着陆融化 (原isLight路径同款) ===
             vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);

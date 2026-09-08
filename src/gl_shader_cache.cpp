@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <atomic>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -272,6 +273,16 @@ bool saveToCache(const std::string& path, unsigned int prog) {
     return out.good();
 }
 
+// === #1822: 编译/链接失败原因缓存 (mutex保护, RPC经 lastBuildError() 查询;
+// 此前失败只走 dbgPrint 调试器通道, 无 debugger 时无法获知失败原因) ===
+static std::mutex g_errMu;
+static std::string g_lastBuildError;
+
+static void setBuildError(const char* who, const char* log) {
+    std::lock_guard<std::mutex> lk(g_errMu);
+    g_lastBuildError = std::string(who) + ": " + log;
+}
+
 // 后备: 运行时编译 + 链接 (与原 compileShader/linkProgram 等价)
 unsigned int buildByCompile(int stageCount,
                             const unsigned int* types,
@@ -288,6 +299,7 @@ unsigned int buildByCompile(int stageCount,
             char log[4096];
             glGetShaderInfoLog(s, sizeof(log), nullptr, log);
             dbgPrint("[gl_shader_cache] compile error:\n%s\n", log);
+            setBuildError("compile error", log);
             glDeleteShader(s);
             for (GLuint sh : shaders) glDeleteShader(sh);
             return 0;
@@ -303,6 +315,7 @@ unsigned int buildByCompile(int stageCount,
         char log[4096];
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
         dbgPrint("[gl_shader_cache] link error:\n%s\n", log);
+        setBuildError("link error", log);
         glDeleteProgram(prog);
         prog = 0;
     }
@@ -358,6 +371,10 @@ unsigned int buildProgram(const char* name,
     std::string key = cacheKey(name, stageCount, shaderTypes, shaderSources);
     std::string path = g_cacheDir + "\\" + key + ".bin";
     g_touchedKeys.insert(key);  // #1631 B4: 记录在案（pruneOrphans 判活）
+    {   // #1822: 每次构建前清空上次错误 (构建结束时: 成功=空, 失败=infoLog)
+        std::lock_guard<std::mutex> lk(g_errMu);
+        g_lastBuildError.clear();
+    }
 
     // 1) 尝试命中
     if (g_supported) {
@@ -399,6 +416,11 @@ unsigned int buildProgramCS(const char* name, const char* csSrc) {
 
 int hitCount()  { return g_hits.load(); }
 int missCount() { return g_misses.load(); }
+
+const char* lastBuildError() {
+    std::lock_guard<std::mutex> lk(g_errMu);
+    return g_lastBuildError.c_str();
+}
 
 // #1631 B4: 清理孤儿缓存 — 删除 g_cacheDir 下本次进程未使用过的 .bin。
 // 内容寻址缓存（key=源码+驱动指纹SHA1）在源码变更后会产生旧hash孤儿文件，

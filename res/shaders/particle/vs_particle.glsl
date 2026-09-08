@@ -1,6 +1,6 @@
 #version 430 core
-layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
-layout(std430, binding=8) readonly buffer BbDrawIndices { uint bbIdx[]; };
+layout(std430, binding=0) buffer ParticleBuffer{ float particleData[]; };
+layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 // #7917: 火焰细分网格 — 单列×48行=48单元×6顶点=288顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
@@ -19,7 +19,7 @@ uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率); lightParams/anisoParams/normalWind=#1667
 // viewParams=#1699R6: x=视角(per-emitter), y=水面鱼标志, z=水面线y
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
-layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
+layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount;
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)
 uniform vec4 uTypeVfx[17]; // 雪花蓬松→尺寸等 (含type16昆虫)

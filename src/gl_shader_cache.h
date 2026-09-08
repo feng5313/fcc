@@ -53,4 +53,9 @@ int missCount();
 /// gen-shader-cache 流程结束时调用。返回删除数。
 int pruneOrphans();
 
+/// #1822: 最近一次 buildProgram 编译/链接失败的驱动 infoLog（跨线程安全）。
+/// 成功/缓存命中时清空。供 RPC/诊断查询编译失败原因（此前只走 dbgPrint
+/// 调试器通道, 无 debugger 时无法获知失败原因）。
+const char* lastBuildError();
+
 } // namespace glShaderCache

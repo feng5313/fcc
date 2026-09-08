@@ -1,10 +1,13 @@
 #version 430 core
-layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
-layout(std430,binding=6) readonly buffer MeshDrawIndices { uint meshIdx[]; };
-layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
-layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
+// #1822(风主#8503): 去掉ParticleBuffer的readonly — readonly只阻碍远程调试
+// (VS注入无法写per-particle数据如hue/槽位); 本帧写同值/帧间barrier由管线
+// 既有SSBO barrier保证, 不写则零影响
+layout(std430,binding=0) buffer ParticleBuffer{ float particleData[]; };
+layout(std430,binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
+layout(std430,binding=4) buffer MeshData{vec4 meshVerts[];};
+layout(std430,binding=5) buffer MeshInfo{ivec4 meshInfo[17];};
 // R10f: 非均匀变体偏移表 [type*12+variant]=展开顶点流内相对偏移
-layout(std430,binding=11) readonly buffer MeshVarOff{int meshVarOff[];};
+layout(std430,binding=11) buffer MeshVarOff{int meshVarOff[];};
 uniform vec2 uScreenSize;
 uniform vec2 uWorldScreen; // #1803: 世界域尺寸(粒子pos坐标域) — 透视cameraDist/focalLen用此, 非RT
 uniform int uCurrentType;
@@ -22,7 +25,7 @@ uniform vec4 uTypeNormalWind[17];
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B)
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
-layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
+layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
 // #1686b: 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (X右 Y上, 世界坐标)
@@ -37,7 +40,7 @@ uniform uint uVarTabMask;
 //                                  / 2 fallB(swayHz,glide,dragMul,massMul)
 //                                  / 3 user(#1822 lua自由通道, 注入代码消费)
 // 默认值=旧硬编码观感(零回归): 纸片10变体由CPU init上传registry基准
-layout(std430,binding=13) readonly buffer VariantParams { vec4 varParams[]; };
+layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -1708,7 +1711,12 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     float cp = cos(pitchRad), sp = sin(pitchRad);
     vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
     // 光照强度: 0=几乎纯黑(0.08环境光), 1=默认(0.30环境+0.70方向), 2=强光
-    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
+    // #1822(风主#8503"光照强度环境光都为0还是很亮"根因): ambient无视
+    // lightParams.w(环境光系数滑条) → 系数=0时环境光仍8%地板残亮;
+    // 修复: ambient乘ambCoef → lStr=0且ambCoef=0 → vLight=0 → 全黑
+    // (方向项dirAmt随lStr独立归零, 环境光系数只门控环境分量)
+    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0))
+                  * clamp(lightParams.w, 0.0, 1.0);
     float dirAmt = lStr * 0.70;
     // #1699R6 双面光照(two-sided): 鱼类mesh软法线在绕序下整体朝内 →
     // 背面片(法线z<0)翻转后受光, 封闭体正面无影响, 双面渲染的鳍板/背面片光向正确
