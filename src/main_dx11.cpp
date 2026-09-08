@@ -1594,18 +1594,15 @@ int main(int argc, char **argv) {
   // 不做单实例互杀（避免被驻留实例挡住或把命令行转发给老实例）
   // #1815: --host(远程调试客户端)与 --lua(脚本执行)同属诊断场景 —
   // 客户端实例尤其不能误杀正在运行 debug-server 的目标实例
+  // #8462: 实际 kill 延后到 settingsInit 之后执行（需读取 fcc.json 的
+  // "允许多开"配置决定是否跳过；见下方单实例强制块）
+  bool diagMode = false;
   {
-    bool testMode = false;
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
           !strcmp(argv[i], "--host") || !strcmp(argv[i], "--lua")) {
-        testMode = true; break;
+        diagMode = true; break;
       }
-    }
-    if (testMode) {
-      dbgPrint("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
-    } else {
-      killExistingInstance();
     }
   }
   auto utf8Argv = getUtf8Argv();
@@ -1892,6 +1889,29 @@ int main(int argc, char **argv) {
   // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
   dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
   aq::setMode(g_config.fxQuality);
+
+#ifdef _WIN32
+  // ---- 单实例强制（#8462: 移至 settingsInit 之后） ----
+  // 须在配置加载后：读取"允许多开"(interaction.allow_multi_instance)决定
+  // 是否跳过；须在 debug-server 启动/截屏热键注册之前：替换旧实例后
+  // 端口/全局热键才能注册成功。
+  // 允许多开+本实例以驻留(速退关)模式启动 → 不杀已有实例（可与旧速退/
+  // 驻留实例共存）；速退模式只允许单实例 → 本实例速退开启时照常替换。
+  // 驻留判定与下方 applyResidentMode 启动逻辑一致：音乐始终驻留、
+  // 无参数启动(embeddedDisplay)固定驻留、否则由 defaultResidentMode 决定。
+  if (diagMode) {
+    dbgPrint("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
+  } else {
+    bool startupResident = g_viewer.embeddedDisplay ||
+                           ImageList::isMusicFile(utf8ToPath(pathArg)) ||
+                           !g_config.defaultResidentMode;
+    if (g_config.allowMultiInstance && startupResident) {
+      dbgPrint("[fcc] 允许多开: 跳过单实例检查(驻留模式启动)\n");
+    } else {
+      killExistingInstance();
+    }
+  }
+#endif
 
   // ---- #1815: --debug-server [port] HTTP 远程调试服务 ----
   // Env 单例在首次访问时注册 config.*(依赖 settingsInit 已加载 fcc.json)。

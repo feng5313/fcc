@@ -179,6 +179,9 @@ struct FccConfig {
     float longPressMaxDuration = 2.0f;  // 长按判定上限(秒): 超过此值不判定为长按
     bool defaultResidentMode =
         false;  // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
+    // #8462: 允许多开 — 新实例以驻留(速退关)模式启动时不终止已有实例；
+    // 速退模式只允许单实例：新实例速退开启时照常替换旧实例
+    bool allowMultiInstance = false;
     int defaultWheelMode = 0;  // 默认滚轮模式：0=Zoom(缩放), 1=Switch(切图)
 
     // EDSR 超分辨率放大

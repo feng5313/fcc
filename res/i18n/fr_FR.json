@@ -267,6 +267,7 @@
   "垂直同步": "Sync. vertic.",
   "信息栏显示FPS": "FPS dans barre info",
   "默认速退模式": "Mode résident par défaut",
+  "允许多开": "Autoriser plusieurs instances",
   "默认滚轮模式": "Mode molette par défaut",
   "最大帧率(200=不限)": "FPS max(200=illimité)",
   "鼠标隐藏延迟(秒,最大=不隐藏)": "Délai masquage souris(s,max=jamais)",

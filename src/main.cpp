@@ -120,7 +120,8 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
-  killExistingInstance();
+  // #8462: killExistingInstance 延后到 settingsInit 之后执行
+  // （需读取 fcc.json "允许多开"配置决定是否跳过，见下方单实例强制块）
 
   // Windows: Unicode 安全的 UTF-8 参数替换 argv
   auto utf8Argv = getUtf8Argv();
@@ -185,6 +186,23 @@ int main(int argc, char **argv) {
     }
     settingsInit(exeDir);
   }
+
+#ifdef _WIN32
+  // ---- 单实例强制（#8462: 移至 settingsInit 之后，读取"允许多开"配置） ----
+  // 允许多开+本实例以驻留(速退关)模式启动 → 不杀已有实例；
+  // 速退模式只允许单实例 → 本实例速退开启时照常替换旧实例。
+  // 驻留判定与文件末尾 applyResidentMode 启动逻辑保持一致。
+  {
+    bool startupResident =
+        ImageList::isMusicFile(utf8ToPath(pathArg)) ||
+        !g_config.defaultResidentMode;
+    if (g_config.allowMultiInstance && startupResident) {
+      dbgPrint("[fcc] 允许多开: 跳过单实例检查(驻留模式启动)\n");
+    } else {
+      killExistingInstance();
+    }
+  }
+#endif
 #ifdef _WIN32
   if (desktopWallpaperPrepareStartup(desktopWallpaperCli, pathArg)) {
     dbgPrint("[fcc] 桌面背景模式启动\n");

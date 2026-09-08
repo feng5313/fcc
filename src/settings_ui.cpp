@@ -833,6 +833,8 @@ static json configToJson() {
   j["interaction"]["resident_hold_duration"] = g_config.residentHoldDuration;
   j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
   j["interaction"]["default_resident_mode"] = g_config.defaultResidentMode;
+  // #8462: 允许多开（新实例驻留启动不杀已有实例；速退模式仍单实例）
+  j["interaction"]["allow_multi_instance"] = g_config.allowMultiInstance;
   j["interaction"]["default_wheel_mode"] = g_config.defaultWheelMode;
   // File association
   j["association"]["associate_images"] = g_config.associateImages;
@@ -1204,6 +1206,8 @@ static void jsonToConfig(const json &j) {
                                       g_config.longPressMaxDuration);
   g_config.defaultResidentMode =
       get("interaction", "default_resident_mode", g_config.defaultResidentMode);
+  g_config.allowMultiInstance =
+      get("interaction", "allow_multi_instance", g_config.allowMultiInstance);
   g_config.defaultWheelMode =
       get("interaction", "default_wheel_mode", g_config.defaultWheelMode);
   // File association
@@ -2942,6 +2946,7 @@ void renderSettingsWindow() {
           g_config.alwaysOnTop = d.alwaysOnTop;
           applyAlwaysOnTop(); // #1623: 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
+          g_config.allowMultiInstance = d.allowMultiInstance; // #8462 允许多开
           g_config.waitPhysicsReady = d.waitPhysicsReady;
           // 内嵌图片起始宽度：embeddedDisplay模式下即时应用重置值
           if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0 &&
@@ -2999,6 +3004,9 @@ void renderSettingsWindow() {
         }
       }
       configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
+      // #8462: 允许多开 — 开启时新实例以驻留(速退关)模式启动不终止已有
+      // 实例；速退模式只允许单实例(速退启动照常替换旧实例)
+      configCheckbox(_("允许多开"), &g_config.allowMultiInstance);
       {
         // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
         // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，
