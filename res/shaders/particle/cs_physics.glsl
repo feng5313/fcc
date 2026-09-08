@@ -14,6 +14,9 @@ layout(std430, binding = 12) coherent buffer SlotEpochs { uint slotEpoch[]; };
 uniform int uKillFire;
 // #1675: 清除指定类型所有粒子 (参数变更→即时重发射); -1=无
 uniform int uKillType;
+// #1818: 清除指定发射器所有存量粒子 (面板删除slot→该slot粒子立刻消亡);
+// 粒子 extra.y=发射器索引; -1=空槽; 单帧脉冲 (CPU端killEmitterParticles置位, update消费)
+uniform int uKillEmitters[8];
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
@@ -3389,6 +3392,13 @@ void main(){
     // #1675: 指定类型清除脉冲 (参数变更→旧参数粒子即时消亡, 新参数重发)
     if(uKillType >= 0 && int(type) == uKillType){
         life = 0.0;
+    }
+    // #1818: 指定发射器清除脉冲 (面板删除slot→该slot存量粒子立刻消亡;
+    // 走下方统一死亡回收: 写死态+入freeList+counter清账)
+    for(int ke = 0; ke < 8; ke++){
+        if(uKillEmitters[ke] >= 0 && int(p.extra.y) == uKillEmitters[ke]){
+            life = 0.0;
+        }
     }
     // #1766-R8: 烟花撕裂杂交体处决 — 96B撕裂写在killAll后全零背景上的残留
     // "活life×initLife=0×phase<0.5"(fwprobe14 GHOST: trail的posSize/velLife/

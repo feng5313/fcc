@@ -186,6 +186,10 @@ public:
   void applySettings(const ParticleSettings &s);
   // 应用多个slot的设置列表 (切媒体时加载)
   void applySettingsList(const std::vector<ParticleSettings> &list);
+  // #1818: 撤销/重做恢复粒子 — 严格以imageParticles[currentImage]持久化数据为
+  // 基准重建发射器(含面板成员采纳持久化值, 不回写)。显示立刻更新
+  // (pendingKillAll清屏+按恢复列表重发射)。
+  void restoreFromPersisted();
   // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
   void clearPendingKillAll() { pendingKillAll_ = false; }
   // #7822: 请求清空全部粒子(下一帧GL context内执行; 特效级别切"无"等)

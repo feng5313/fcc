@@ -222,6 +222,7 @@ void saveVideoFrame() {
 // 调试标志
 // ============================================================================
 bool g_noExit = false;  // --no-exit: 不自动退出(鼠标移出图片不退出)
+int g_debugExitSec = 0; // --exit-sec N>0: 调试/自动测试模式(旁路驻留门, 允许后台键盘注入)
 
 // F1键状态(全局共享, 避免设置窗口打开/关闭时重复触发)
 bool g_f1WasDownGlobal = false;
@@ -1082,7 +1083,8 @@ static void processKeyboard(double curTime) {
   // 速退关闭(驻留)（含音乐模式）：窗口在后台时不响应键盘操作
   // 避免用户在其他应用中按ESC/Q/Enter时意外关闭fcc（如关闭浏览器弹窗、游戏ESC等）
   // 注意: 不使用GetForegroundWindow()检查 — WS_EX_NOREDIRECTIONBITMAP窗口可能永远不是前台窗口
-  if (v.residentMode && GetForegroundWindow() != g_hwnd) {
+  // --exit-sec调试/自动测试模式旁路: 无用户在场不存在误触, 允许PostMessage后台注入键盘
+  if (v.residentMode && GetForegroundWindow() != g_hwnd && g_debugExitSec <= 0) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
     // 焦点外：清空边缘，同步电平，避免回来后误触发
@@ -1142,6 +1144,8 @@ static void processKeyboard(double curTime) {
 
     if (!pressed)
       continue; // 只处理边缘触发
+    dbgPrint("[kbd-probe] edge glfw=%d vk=%X mods=%d wantText=%d\n", glfwKey,
+             vk, mods, (int)ImGui::GetIO().WantTextInput); // #1818临时探针
 
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
     // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
@@ -1163,6 +1167,10 @@ static void processKeyboard(double curTime) {
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
+    dbgPrint("[kbd-probe] acts glfw=%d n=%d", glfwKey, (int)actions.size()); // #1818临时探针
+    for (auto &a : actions)
+      dbgPrint(" '%s'", a.c_str());
+    dbgPrint("\n");
 
     if (actions.empty())
       continue;
@@ -1301,6 +1309,12 @@ static void processKeyboard(double curTime) {
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_particle_panel") {
+        // #1818: 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
+        // (与视频NV-DX抢设备, pumpParticleAsync直接return), 面板无意义;
+        // 与右键菜单一致(菜单本就只在非视频显示特效编辑项)
+        if (v.isVideo || v.isAnimatedGif) {
+          continue;
+        }
         if (particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
           // 面板开关不弹toast

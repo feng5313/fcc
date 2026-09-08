@@ -329,10 +329,32 @@ struct OverlayState {
   int hoverAnchorIdx = -1;
 
   // --- Undo/Redo (Memento 模式) ---
-  // 记录当前图片的曲线快照历史，切换图片时清空
-  std::vector<std::vector<BezierCurve>> undoStack;
-  std::vector<std::vector<BezierCurve>> redoStack;
+  // #1818 混合撤销/重做: 快照=持久化数据(曲线+粒子配置列表)统一时间线 —
+  // 线框编辑与粒子编辑共用一条历史, Ctrl+Z按时间顺序依次回退两类编辑;
+  // hasParticles=false 为旧版条目(仅曲线, 反序列化旧档), undo/redo跳过粒子恢复
+  struct OverlaySnapshot {
+    std::vector<BezierCurve> curves;
+    std::vector<particles::ParticleSettings> particles;
+    bool hasParticles = false;
+  };
+  // 记录当前图片的快照历史，切换图片时load()重建(从.fcc.json恢复)
+  std::vector<OverlaySnapshot> undoStack;
+  std::vector<OverlaySnapshot> redoStack;
   static const size_t MAX_UNDO = 50;
+
+  // --- #1818 粒子编辑撤销观察基准 ---
+  // 最近一次入栈(或确认)的 imageParticles[currentImage] 快照 — 每帧行末
+  // observeParticlesForUndo() 与实时值比对, 差异即把"变化前状态"入栈。
+  // 面板成员变量未提交(auto-save写回imageParticles之前)的修改不入历史。
+  std::vector<particles::ParticleSettings> undoObservedParticles;
+  std::string undoObservedImage; // 观察基准对应的图片路径
+  bool undoObservedValid = false;
+  // 撤销/重做恢复粒子后的发射器/面板重建回调 (particle_ui设置; 主线程调用)
+  std::function<void()> onParticlesRestored;
+  // 连续编辑防抖(滑条拖动每帧都变): 0.8s突发窗口内的变化并入同一条目,
+  // 撤销一次=回退整段连续拖动; 切图/线框入栈时复位
+  double undoParticlesLastChange = 0.0; // 最近一次粒子持久化变化时刻(steady秒)
+  bool undoParticlesLastPush = false;   // undo栈顶是否为observe推送的粒子条目
 
   // --- 剪贴板 (跨图片复制/粘贴) ---
   std::vector<BezierCurve> clipboard;
@@ -377,7 +399,7 @@ struct OverlayState {
   void toggleVisible() { visible = !visible; }
 
   // Undo/Redo
-  void pushUndo(); // 修改前快照当前曲线状态
+  void pushUndo(); // 修改前快照当前曲线状态 (含最新已观察粒子状态, 混合历史)
   // 弹出栈顶undo快照(不恢复) — 用于"取消"类操作撤销本窗口刚push的undo条目
   // (编辑器模式/栈空返回false)
   bool popUndo();
@@ -387,6 +409,17 @@ struct OverlayState {
     undoStack.clear();
     redoStack.clear();
   }
+
+  // --- #1818 粒子编辑撤销支持 ---
+  // 帧行末调用(主线程): imageParticles[currentImage] 与观察基准不一致时,
+  // 把变化前状态作为混合快照入栈(粒子编辑自动进入与线框共用的时间线)。
+  // 切换图片/首次调用时仅重建观察基准(不入栈)。
+  void observeParticlesForUndo();
+  // 把观察基准同步为当前imageParticles[currentImage] (不入栈; 切图/惰性初始化用)
+  void syncUndoObservedParticles();
+  // undo/redo恢复粒子: 写回imageParticles+更新观察基准+触发发射器重建回调
+  void restoreParticlesForUndo(
+      const std::vector<particles::ParticleSettings> &ps);
 
   // 复制/粘贴/剪切
   void copyCurves(); // 复制悬停曲线（无悬停则复制全部）到剪贴板

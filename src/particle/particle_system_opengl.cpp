@@ -118,7 +118,7 @@ typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFN_BLENDFUNC)(GLenum, GLenum);
 typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
 typedef void (*PFN_UNIFORM1FV)(GLint, GLsizei, const GLfloat*); // #1686b: uTypeWindFactor[17]
-typedef void (*PFN_UNIFORM1IV)(GLint, GLsizei, const GLint*);   // #1815: uTexBase[17]
+typedef void (*PFN_UNIFORM1IV)(GLint, GLsizei, const GLint*);   // #1815: uTexBase[17] / #1818: uKillEmitters[8]
 typedef void (*PFN_UNIFORM1UI)(GLint, GLuint);                  // #1815: uVarTabMask
 typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef void (*PFN_DEPTHFUNC)(GLenum);
@@ -152,7 +152,7 @@ static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 static PFN_UNIFORM1FV       myUniform1fv = nullptr; // #1686b
-static PFN_UNIFORM1IV       myUniform1iv = nullptr; // #1815: uTexBase[17]
+static PFN_UNIFORM1IV       myUniform1iv = nullptr; // #1815: uTexBase[17] / #1818: uKillEmitters[8]
 static PFN_UNIFORM1UI       myUniform1ui = nullptr; // #1815: uVarTabMask
 static PFN_CLEARBUFFERSUBDATA myClearBufferSubData = nullptr;
 static PFN_TEXIMAGE2D       myTexImage2D = nullptr; // #1699R6h9: 驱动入口 (RG32F)
@@ -354,7 +354,7 @@ static bool loadGLFuncs() {
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
     myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
     myUniform1fv = (PFN_UNIFORM1FV)getGLFunc("glUniform1fv"); // #1686b
-    myUniform1iv = (PFN_UNIFORM1IV)getGLFunc("glUniform1iv"); // #1815
+    myUniform1iv = (PFN_UNIFORM1IV)getGLFunc("glUniform1iv"); // #1815/#1818
     myUniform1ui = (PFN_UNIFORM1UI)getGLFunc("glUniform1ui"); // #1815
     myGenFramebuffers = (PFN_GENFRAMEBUFFERS)getGLFunc("glGenFramebuffers");
     myDeleteFramebuffers = (PFN_DELETEFRAMEBUFFERS)getGLFunc("glDeleteFramebuffers");
@@ -511,6 +511,9 @@ bool ParticleSystem::init(int maxParticles) {
     if (!loadGLFuncs()) return false;
 
     maxParticles_ = maxParticles;
+    // #1818: kill脉冲槽位清空 (-1=无; 默认零初始化的0是合法发射器ID, 禁当空槽)
+    for (int &k : pendingKillEmitters_)
+        k = -1;
     gpu_ = new GPUResources();
     gpu_->maxParticles = maxParticles;
 
@@ -907,6 +910,11 @@ int ParticleSystem::addEmitter(const EmitterConfig& config) {
         id = (int)emitters_.size();
         emitters_.push_back(config);
     }
+    // #1818: 发射器ID被复用 → 撤销该ID的待清除脉冲 (防误杀新发射器的粒子)
+    for (int &k : pendingKillEmitters_) {
+        if (k == id)
+            k = -1;
+    }
     return id;
 }
 
@@ -938,6 +946,23 @@ void ParticleSystem::killTypeParticles(int typeIdx) {
         typeIdx == (int)ParticleType::Rain)
         return;
     pendingKillType_ = typeIdx;
+}
+
+// #1818: 清除指定发射器所有存量粒子 — 面板删除slot时立刻清除该slot粒子显示
+// (发射器移除只停发射; 已发射粒子原本存活到自然消亡, 鱼/鸟等长寿命类型残留明显)
+// 置pendingKillEmitters_空槽; 下一帧物理CS对extra.y=命中ID的粒子置life=0,
+// 走统一死亡回收(写死态+入freeList+counter清账)。
+void ParticleSystem::killEmitterParticles(const std::vector<int> &ids) {
+    for (int id : ids) {
+        if (id < 0)
+            continue;
+        bool already = false;
+        for (int &k : pendingKillEmitters_) {
+            if (k == id) { already = true; break; }
+            if (k < 0) { k = id; already = true; break; }
+        }
+        (void)already; // 槽满(>8个/帧)时丢弃 — 单slot发射器数=1, 实际不可达
+    }
 }
 
 void ParticleSystem::clearEmitters() {
@@ -1822,7 +1847,41 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // #1675: 清除指定类型粒子 (参数变更 → 即时重发射)
         GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
         if (ktLoc >= 0) myUniform1i(ktLoc, pendingKillType_);
+        // #1849: killType(烟花)参数变更即时重发 — 本帧烟花粒子全灭。残留fwSfx
+        // 事件(上次同步消费后的同帧尾差/未消费积累)在dispatch前清零丢弃;
+        // 命令序: 清零→physics杀粒子(不再产生新事件), 无合法事件丢失。
+        // 否则改参数瞬间残留boom/crackle被当帧同步读消费 = 突兀爆响。
+        if (pendingKillType_ == (int)ParticleType::Firework && gpu_->counterSSBO) {
+            uint32_t zeros[4] = {0, 0, 0, 0};
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t),
+                            sizeof(zeros), zeros);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
         pendingKillType_ = -1; // 本帧已消费
+        // #1818: 清除指定发射器存量粒子 (面板删除slot → 立刻清除该slot粒子显示)
+        {
+            GLint keLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillEmitters[0]");
+            if (keLoc >= 0 && myUniform1iv) {
+                int keArr[kMaxKillEmitters];
+                bool kePending = false;
+                for (int i = 0; i < kMaxKillEmitters; i++) {
+                    keArr[i] = pendingKillEmitters_[i];
+                    if (keArr[i] >= 0) kePending = true;
+                }
+                myUniform1iv(keLoc, kMaxKillEmitters, keArr);
+                // 仅在phys dispatch实际执行时消费; physDeferred帧(启动收尾)
+                // 跳过dispatch → 保留到下帧 (删除操作发生在启动收尾后, 兜底正确性)
+                if (!physDeferred_ && kePending) {
+                    for (int &k : pendingKillEmitters_)
+                        k = -1;
+                }
+            } else {
+                // program无此uniform(旧缓存shader?) → 直接丢弃防永久滞留
+                for (int &k : pendingKillEmitters_)
+                    k = -1;
+            }
+        }
 
         // #1778 Z6b: physDeferred(Z6a收尾job首帧先出窗口) — 跳过phys dispatch,
         // UBO/绑定/uniform照常(零成本); 仅启动收尾几秒内使用, 期间kill脉冲
@@ -1983,10 +2042,37 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                     if (ti >= 0 && ti < (int)ParticleType::Count) s_stickyTypes |= (1u << ti);
                 }
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
+                // #1849残弹音画同步: 发射器删除(type=Count死槽不置sticky)后天上
+                // 残弹仍在演 — fwKindAlive[39..48]是壳/hold占位计数(归还成对,
+                // cs_physics:256带下溢守卫) = "烟花演出未结束"精确信号。
+                // 只要壳还活着就保持烟花sticky位: 残弹爆开/crackle照常发声且继续
+                // 绘制, 壳死光后位自清 → 事件回归上方丢弃路径, 不累积不幽灵响。
+                if (!(s_stickyTypes & (1u << 13))) {
+                    uint32_t kindAlive = 0;
+                    for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[39 + k];
+                    if (kindAlive) s_stickyTypes |= (1u << 13);
+                }
 
 
+                // #1849根治(风主#8435"莫名播放烟花音效"): fwSfx事件跨窗口残留累积。
+                // 旧假设"needSfx=false时发射器已无事件可清"不成立 — 烟花弹体/爆星
+                // 寿命(升空3.5s+hold3.25s+爆星曳尾)独立于发射器: 发射器删除/切换
+                // (type=Count)或killType(13)后天上残弹继续爆, GPU持续atomicAdd而
+                // 无人消费; 下次needSfx变true时首次同步读一次性消费全部残留 =
+                // 与画面完全不同步的莫名连响。
+                // 修: 统计路径读到非零事件 → 无烟花播放语义, 一律丢弃+清零源
+                // counterSSBO[34..37]。残留事件最多延迟~1s(2拍stale)被丢弃, 不再
+                // 跨窗口累积。(needSfx=true恒走同步分支, 与此互斥不吞合法事件)
+                if (!needSfx &&
+                    (cntSnap[34] | cntSnap[35] | cntSnap[36] | cntSnap[37])) {
+                    uint32_t zeros[4] = {0, 0, 0, 0};
+                    // 显式绑定源counterSSBO (本路径当前绑定counterReadSSBO)
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t),
+                                    sizeof(zeros), zeros);
+                }
                 // fwSfx事件只由同步路径消费: 异步快照是~500ms前旧数据,
-                // 消费会重复触发音效; needSfx=false时发射器已无事件可清
+                // 消费会重复触发音效
                 unsigned mortar = needSfx ? cntSnap[34] : 0,
                          lightB = needSfx ? cntSnap[35] : 0,
                          heavyB = needSfx ? cntSnap[36] : 0,
@@ -2178,6 +2264,16 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
         if (kfLoc >= 0) myUniform1i(kfLoc, 0);                               wuPTick("getUL+set uKillFire");
         GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
         if (ktLoc >= 0) myUniform1i(ktLoc, -1);                              wuPTick("getUL+set uKillType");
+        // #1818: kill脉冲哨兵 — GL新program uniform默认0=合法发射器ID, 必须显式置-1
+        // 防warmup的phys dispatch按默认0误杀发射器0的全部粒子
+        {
+            GLint keLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillEmitters[0]");
+            if (keLoc >= 0 && myUniform1iv) {
+                int keArr[kMaxKillEmitters];
+                for (int i = 0; i < kMaxKillEmitters; i++) keArr[i] = -1;
+                myUniform1iv(keLoc, kMaxKillEmitters, keArr);
+            }
+        }
         // #1778: TEXTURE7 mask uniform复刻正式激活态 + warmMaskTex有效绑定
         // (不调bindWaterMaskUniforms — 它会绑回纹理0破坏JIT完整性)
         {
