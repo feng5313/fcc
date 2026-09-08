@@ -861,7 +861,11 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                 vOff[i*18 + 16] = mesh.variantOffsets[nVar];
                 vOff[i*18 + 17] = maxV;
                 meshVarMaxVerts_[i] = maxV;                      // draw count上限
-                info[i*4+2] = 0;                                  // 0=VS切偏移表模式
+                // #1821: 负值=VS偏移表模式+mesh变体数(VS钳mvidx防越表) —
+                // 鱼群=单chunk基础mesh(1变体)而粒子携带物种texIdx62-66, #1815
+                // 统一寻址fvidx=texIdx-base后未钳→fvidx≥1查零宽偏移(nv≤0)=
+                // "只有小鱼显示"根因; z≤0表模式门控语义不变(0=无表默认)
+                info[i*4+2] = -nVar;
             } else {
                 meshVarMaxVerts_[i] = 0;                          // 旧均匀模式
             }

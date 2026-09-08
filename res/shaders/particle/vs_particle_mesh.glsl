@@ -163,11 +163,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
  int tbV = uTexBase[ti];
  int fvidx = (tbV >= 0) ? clamp(int(texIdxF_early) - tbV, 0, 15) : 0;
  // #1784: 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
- //        非均匀缩放, fvidx恒0(集群5-9由cs_emit映射渲染texIdx 62-66)
+ //        非均匀缩放, mesh变体表仅1项(集群5-9由cs_emit映射渲染texIdx 62-66)
  bool varTab = (meshInfo[ti].z <= 0) && ((uVarTabMask & (1u << uint(ti))) != 0u);
  if(varTab){
-     int v0 = meshVarOff[ti*18+fvidx];
-     int v1 = (fvidx < 15) ? meshVarOff[ti*18+fvidx+1] : meshVarOff[ti*18+16];
+     // #1821修复: mesh变体数(meshInfo.z=-N)小于贴图变体域时钳到有效mesh变体 —
+     // 鱼群=单chunk基础mesh(1变体, 物种差异=VS kFishScale缩放+程序化皮肤)而粒子
+     // 携带物种渲染texIdx 62-66(fvidx 0-4): #1815统一寻址后fvidx≥1查零宽偏移
+     // (nv=v1-v0≤0)→全部顶点离屏丢弃="只有小鱼(fvidx0)显示, 其他鱼/鱼群全部
+     // 不可见"根因。钳位后全物种共用唯一基础mesh正常渲染; 鸟/雹/昆虫10变体表
+     // fvidx 0-9不受影响; Lua set_mesh表短于随机变体域时渲染末变体而非隐形。
+     // (mvidx独立副本: fvidx另有纸片pvariant等后续消费, 禁污染)
+     int meshVarCnt = -meshInfo[ti].z;
+     int mvidx = (meshVarCnt > 0 && fvidx >= meshVarCnt) ? meshVarCnt - 1 : fvidx;
+     int v0 = meshVarOff[ti*18+mvidx];
+     int v1 = (mvidx < 15) ? meshVarOff[ti*18+mvidx+1] : meshVarOff[ti*18+16];
      sv += v0;
      nv = v1 - v0;
  } else {
