@@ -870,6 +870,7 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
     if (standby) {
         stopAudioDeviceWatch();
         m_aoReloadPending = false;
+        m_aoReloadAllowHealthy = false;
         m_aoNeedsRecovery = false;
     } else if (!m_devEnum) {
         startAudioDeviceWatch();
@@ -882,6 +883,23 @@ void VideoPlayer::applyGpuHwdec() {
     // 零拷贝 nvdec/d3d11va 会与主机 D3D / NV lock 抢设备。copy 回 GL 再共享。
     mpv_set_property_string(m_mpv, "hwdec", "nvdec-copy,d3d11va-copy");
     mpv_set_property_string(m_mpv, "gpu-api", "opengl");
+}
+
+// #1832: 当前文件选中的视频轨是否只是「内嵌封面图」(attached picture/album art)。
+// FLAC/MP3 内嵌封面在 mpv 里是一条单帧 PNG/JPG 视频轨(albumart=yes)：预读期帧
+// 已锁存渲染，promote 升级 interop 后 mpv 不会再推 UPDATE_FRAME → GPU 帧发布
+// 计数(m_gpuPubCount)永不前进。若按视频文件武装秒切看门狗，1000ms 后必然误判
+// 「无GPU帧」回退 loadfile replace → 整曲从头重播(用户听感=第一秒重复播放)。
+// 音乐封面由主体 display override 显示，本就不消费 mpv 视频帧；此类文件一律
+// 不武装看门狗。属性查询失败(无视频轨/vid=no/老mpv)按「非封面轨」处理，保持
+// 旧视频行为不变。
+static bool mpvSelectedVideoIsAlbumArt(mpv_handle* mpv) {
+    if (!mpv) return false;
+    char* aa = mpv_get_property_string(mpv, "current-tracks/video/albumart");
+    if (!aa) return false;
+    bool isArt = (strcmp(aa, "yes") == 0);
+    mpv_free(aa);
+    return isArt;
 }
 
 bool VideoPlayer::tryEnableGpuInterop() {
@@ -927,7 +945,9 @@ bool VideoPlayer::tryEnableGpuInterop() {
     mpv_render_context_set_parameter(m_mpvGl, blockParam);
     applyGpuHwdec();
     applyRotateForPlayback(); // #1774: GL 恢复元数据角度（若已有文件）
-    if (m_fileLoaded && m_mpv && !m_currentPath.empty()) {
+    // #1832: 内嵌封面轨(音乐)永不产生新 GPU 帧 — 武装看门狗只会误触发 replace
+    if (m_fileLoaded && m_mpv && !m_currentPath.empty() &&
+        !mpvSelectedVideoIsAlbumArt(m_mpv)) {
         // #1806: 不再 loadfile replace！旧逻辑（3e04ba437）为让硬解+GL vo 重新
         // 初始化，把已预读的文件整个 reload → mpv 重新解码首帧 → 每次切换视频
         // 延迟 300ms+（promote 秒切回退的根因）。GL render context 重建后：
@@ -1092,7 +1112,12 @@ void VideoPlayer::enableHardwareDecode() {
             if (m_fileLoaded && m_mpv && !m_currentPath.empty()) {
                 int64_t vwq = 0;
                 bool vpOk = mpv_get_property(m_mpv, "video-params/w", MPV_FORMAT_INT64, &vwq) >= 0;
-                if ((vpOk && vwq > 0) || m_hasVideo) {
+                // #1832: vwq>0/m_hasVideo 可能来自内嵌封面轨(单帧图片, albumart=yes)
+                // — 音乐封面不走 mpv 渲染、帧已锁存，发布计数永不前进；武装看门狗
+                // 必在 1000ms 误判「无GPU帧」回退 loadfile replace → 歌曲从头重播
+                // (第一秒重复播放的根因)。封面轨一律不武装。
+                if (((vpOk && vwq > 0) || m_hasVideo) &&
+                    !mpvSelectedVideoIsAlbumArt(m_mpv)) {
                     m_hasVideo = true;
                     m_glPubAtSwitch.store(m_gpuPubCount.load(std::memory_order_relaxed),
                                           std::memory_order_relaxed);
@@ -1536,6 +1561,7 @@ void VideoPlayer::shutdown() {
     m_firstFrameReady = false;
     m_currentAo.clear();
     m_aoReloadPending = false;
+    m_aoReloadAllowHealthy = false;
     m_aoNeedsRecovery = false;
     m_aoReloadDueMs = 0;
     m_lastAoRecoveryAttemptMs = 0;
@@ -1612,6 +1638,10 @@ void VideoPlayer::updateCurrentAo(const char* aoName) {
 void VideoPlayer::scheduleAoReload(const char* reason) {
     if (m_aoReloadPending) return;
     m_aoReloadPending = true;
+    // #1832: 仅 IMM 默认设备变化允许在健康 AO 上 reload（用户切换默认输出设备，
+    // 需跟随新设备）；死AO恢复类(device-list/null-retry)在 flush 时若 AO 已恢复
+    // 则丢弃，避免无谓销毁重建正常发声的 AO。
+    m_aoReloadAllowHealthy = (reason && strcmp(reason, "imm-device") == 0);
     m_aoReloadDueMs = GetTickCount64() + 500;
     dbgPrint("[视频] schedule ao-reload (%s) in 500ms (current-ao=%s)\n",
              reason ? reason : "?",
@@ -1622,8 +1652,16 @@ void VideoPlayer::flushPendingAoReload() {
     if (!m_mpv || m_standby) return; // 待命槽不碰 AO，避免多实例并发 ao-reload
 
     // Windows IMM 或 mpv 设备列表变化 → 置脏后在此合并调度
-    if (m_audioDeviceDirty.exchange(false, std::memory_order_acq_rel))
-        scheduleAoReload("imm-device");
+    if (m_audioDeviceDirty.exchange(false, std::memory_order_acq_rel)) {
+        if (m_aoReloadPending) {
+            // #1832: IMM 默认设备变化优先级高于已有恢复类 pending — 升级其语义
+            // 为「允许健康 AO reload」，避免 flush 时按「AO 已恢复」误丢弃
+            // 用户切换默认输出设备的跟随意图。
+            m_aoReloadAllowHealthy = true;
+        } else {
+            scheduleAoReload("imm-device");
+        }
+    }
 
     // AO 卡在 null：设备恢复时 mpv 可能不再推送 audio-device-list，周期性重试
     if (m_aoNeedsRecovery && m_fileLoaded && !m_aoReloadPending) {
@@ -1635,7 +1673,24 @@ void VideoPlayer::flushPendingAoReload() {
     if (!m_aoReloadPending) return;
     if (GetTickCount64() < m_aoReloadDueMs) return;
 
+    // #1832: 过时 pending 丢弃 — 死AO恢复类(device-list/null-retry)调度时 AO
+    // 未起(典型：预读槽加载期 current-ao 尚空)，待命槽 flush 被搁置，晋升成
+    // 播放槽后才真正 flush — 彼时 AO 已健康(wasapi 正常发声)。此时执行
+    // ao-reload 会把音频设备销毁重建 → 歌曲开头可闻卡顿/漏音。AO 已恢复的
+    // 恢复类 pending 直接丢弃；仅 IMM 默认设备变化(imm-device)保留原有
+    // 「健康 AO 也 reload 以跟随新默认设备」语义。
+    const bool aoHealthyNow = !m_currentAo.empty() && m_currentAo != "null";
+    if (!m_aoReloadAllowHealthy && aoHealthyNow) {
+        m_aoReloadPending = false;
+        m_aoReloadAllowHealthy = false;
+        m_aoReloadDueMs = 0;
+        dbgPrint("[视频] ao-reload 丢弃（AO 已恢复: %s，pending 已过时）\n",
+                 m_currentAo.c_str());
+        return;
+    }
+
     m_aoReloadPending = false;
+    m_aoReloadAllowHealthy = false;
     m_aoReloadDueMs = 0;
     m_lastAoRecoveryAttemptMs = GetTickCount64();
 
@@ -2625,6 +2680,7 @@ void VideoPlayer::stop() {
     std::lock_guard<std::mutex> gate(m_mpvGate);
     stopRenderThread();
     m_aoReloadPending = false;
+    m_aoReloadAllowHealthy = false;
     m_aoNeedsRecovery = false;
     m_aoReloadDueMs = 0;
     m_audioDeviceDirty.store(false, std::memory_order_relaxed);

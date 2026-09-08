@@ -469,6 +469,12 @@ private:
 
     std::string m_currentAo;
     bool m_aoReloadPending = false;
+    // #1832: pending 的 ao-reload 是否允许在健康 AO 上执行。
+    // imm-device(IMM默认设备变化→跟随新设备) = true；
+    // 死AO恢复类(device-list/null-retry) = false — flush 时 AO 已恢复则丢弃
+    // (预读槽加载期调度的恢复 pending 常在晋升后才 flush，彼时 AO 已健康，
+    //  执行会销毁重建正常发声的 wasapi → 开头可闻卡顿/漏音)。
+    bool m_aoReloadAllowHealthy = false;
     bool m_aoNeedsRecovery = false; // current-ao 为 null/空且已加载文件
     uint64_t m_aoReloadDueMs = 0;
     uint64_t m_lastAoRecoveryAttemptMs = 0;
