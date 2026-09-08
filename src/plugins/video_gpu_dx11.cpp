@@ -185,8 +185,14 @@ static FILE* gpuLogFile() {
         char path[MAX_PATH];
         snprintf(path, sizeof(path), "%sfcc_video_gpu.log", dir);
         // #1806: 追加模式（此前每进程重写，复现日志常被后续运行覆盖丢失证据）
+        // #1824: 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
+        // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码(报障现场无法阅读)。
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        bool fresh = !GetFileAttributesExA(path, GetFileExInfoStandard, &fad) ||
+                     (fad.nFileSizeHigh == 0 && fad.nFileSizeLow == 0);
         f = fopen(path, "a");
         if (f) {
+            if (fresh) fwrite("\xEF\xBB\xBF", 1, 3, f);
             time_t tNow = time(nullptr);
             struct tm lt;
             localtime_s(&lt, &tNow);
@@ -375,7 +381,16 @@ bool VideoGpuDx11::probe() {
         gpuLog("[视频] GPU路径: GL_EXT_memory_object_win32（不开 NV OpenDevice）\n");
         return true;
     }
-    gpuLog("[视频] GPU路径: memory_object 探测失败，回退 NV interop\n");
+    if (!(pGenMem && pImportMem && pTexStorageMem)) {
+        // #1824: 明确缺失的扩展入口 — 之前只打"探测失败"无从区分"驱动不支持
+        // GL_EXT_memory_object_win32"与"64x64 试分配失败"(两者修复方向完全不同)
+        gpuLog("[视频] GPU路径: memory_object 扩展函数缺失(%s%s%s)，回退 NV interop\n",
+               pGenMem ? "" : " glGenMemoryObjectsEXT",
+               pImportMem ? "" : " glImportMemoryWin32HandleEXT",
+               pTexStorageMem ? "" : " glTexStorageMem2DEXT");
+    } else {
+        gpuLog("[视频] GPU路径: memory_object 探测失败(64x64 试分配)，回退 NV interop\n");
+    }
     if (pOpenDev && pRegister && pLock && pUnlock && ensureVideoDevice()) {
         m_nvDxDev = pOpenDev(m_videoDev);
         if (m_nvDxDev && tryMode(Mode::NvHost)) {
@@ -1052,10 +1067,17 @@ bool VideoGpuDx11::end(int slot) {
         }
         // mpv/nvdec 写的是普通 FBO。先等 GPU 画完再碰 NV-DX，不要 glFinish。
         if (!waitGlDone(12)) {
-            s_skipGl++;
-            gpuBeat();
-            if (pBindFBO) pBindFBO(GL_FRAMEBUFFER, 0);
-            return false;
+            // #1824: GPU 偶发繁忙(系统合成高峰/其它任务)时 fence 短超时直接丢帧
+            // 会形成恶性循环: 丢帧不清空已积压的 GL 命令 → 下一帧提交在更长队列
+            // 上 → 更容易超时 → 全丢帧(4K60 表现为无画面只有声音)。帧已画完,
+            // 追加一轮长等待把它 blit 出去比丢帧后重画便宜; 等待期间本线程阻塞
+            // 不占 CPU, 同时天然形成背压让 GL 队列排空。
+            if (!waitGlDone(40)) {
+                s_skipGl++;
+                gpuBeat();
+                if (pBindFBO) pBindFBO(GL_FRAMEBUFFER, 0);
+                return false;
+            }
         }
         if (!fccPluginWaitDx11Copies(16)) {
             s_skipCopy++;

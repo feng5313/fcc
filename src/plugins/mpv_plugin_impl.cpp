@@ -131,7 +131,14 @@ static FILE* getPluginLogFile() {
         if (!GetTempPathA(MAX_PATH, tmpDir)) return nullptr;
         char logPath[MAX_PATH];
         snprintf(logPath, sizeof(logPath), "%sfcc_plugin.log", tmpDir);
-        return fopen(logPath, "a");
+        // #1824: 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
+        // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码。
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        bool fresh = !GetFileAttributesExA(logPath, GetFileExInfoStandard, &fad) ||
+                     (fad.nFileSizeHigh == 0 && fad.nFileSizeLow == 0);
+        FILE* f = fopen(logPath, "a");
+        if (f && fresh) fwrite("\xEF\xBB\xBF", 1, 3, f);
+        return f;
     }();
     return s_logFile;
 }

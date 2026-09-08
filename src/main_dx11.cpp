@@ -6232,8 +6232,15 @@ int main(int argc, char **argv) {
         //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
         //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
         //   maxFps<200 时取更严的 maxFps 限制(如 vsync+60=锁60)。
+        // #1824: 刷新率查询条件扩到媒体模式 — 媒体内容更新率 ≤ 视频帧率 ≤ 刷新率,
+        // 任何超出刷新率的主循环重绘都是纯浪费(DWM 只按刷新率合成), 且 4K 下
+        // Present(0) 本身 ~3.7ms GPU 时间, 无限制重绘会把 GPU 灌满(实测 4090D
+        // 100%/221W), mpv GL 渲染的 fence 永远排队超时 → 视频帧全丢(4K60 无画面
+        // 只有声音的根因, 详见下方 #1824 封顶注释)。
+        const bool mediaMode = !desktopWallpaperIsActive() &&
+            (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         double vsyncFrameTime = 0.0;
-        if (g_config.vsync) {
+        if (g_config.vsync || mediaMode) {
           static double s_vsyncFrameTime = 0.0;
           static double s_lastQueryT = -1e9;
           if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
@@ -6248,7 +6255,7 @@ int main(int argc, char **argv) {
         }
         {
           double targetFrameTime = 0.0;
-          if (vsyncFrameTime > 0.0) {
+          if (vsyncFrameTime > 0.0 && g_config.vsync) {
             // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
             // 实测余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
             // maxFps<200 时再取更严的 maxFps 限制(60=锁60)
@@ -6260,15 +6267,27 @@ int main(int argc, char **argv) {
           } else if (fpsCap > 0 && fpsCap < 200) {
             targetFrameTime = 1.0 / (double)fpsCap;
           }
+          // #1824: 媒体模式统一封顶刷新率 — 修复 4K 视频无画面只有声音。
+          // #1774 的 Sleep(1) 只压 CPU 空转, 压不住 Present-bound 循环:
+          // 4K Present(0) ~3.7ms GPU → 主循环 155fps 狂 Present → GPU 100%
+          // 饱和 → mpv GL render 的 fence(waitGlDone 12ms)永远超时 → 帧全丢。
+          // #1692 "UI帧率提高不放大成本"的论断只对 CPU 成立(无新帧快速返回),
+          // Present 本身的 GPU 成本与队列反压是它漏算的部分。
+          // 封顶后视频 60fps@60Hz 全帧率流畅, GPU 队列浅, mpv fence 即时完成;
+          // 与 fpsMode=0(vsync) 用户长期体验一致, 音乐粒子/面板 UI 60Hz 响应不变。
+          if (mediaMode && vsyncFrameTime > 0.0 &&
+              (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
+            targetFrameTime = vsyncFrameTime * 0.98;
           if (targetFrameTime > 0.0)
             hpWaitUntil(frameStart + targetFrameTime);
-          else if (!desktopWallpaperIsActive() &&
-                   (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
+          else if (mediaMode) {
             // #1774(风主): 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=200)时
             // 主循环全速空转（实测 5000+fps）——视频帧由 mpv 解码节奏发布（如
             // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
             // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转
             // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
+            // (#1824: 刷新率查询失败 vsyncFrameTime=0 才会落到这里, 正常媒体
+            // 模式已被上方封顶接管)
             Sleep(1);
           }
         }

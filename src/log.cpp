@@ -55,9 +55,17 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
                 LARGE_INTEGER sz;
                 if (GetFileSizeEx(hFile, &sz) && sz.QuadPart > 5 * 1024 * 1024) {
                     SetEndOfFile(hFile);  // 文件太大，截断
+                    sz.QuadPart = 0;      // #1824: 截断后为空, 补写 BOM
                 }
                 LARGE_INTEGER zero{};
                 SetFilePointerEx(hFile, zero, nullptr, FILE_END);
+                // #1824: 新建/空文件写 UTF-8 BOM — 中文 Windows 记事本等默认按
+                // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码(旧文件不迁移,
+                // 删除后自然重建)。
+                if (sz.QuadPart == 0) {
+                    DWORD bomWritten = 0;
+                    WriteFile(hFile, "\xEF\xBB\xBF", 3, &bomWritten, nullptr);
+                }
                 // 写入会话分隔线
                 time_t now = time(nullptr);
                 struct tm lt;
