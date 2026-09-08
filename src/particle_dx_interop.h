@@ -13,6 +13,7 @@ struct ParticleDxInterop {
   int w = 0, h = 0;
   unsigned int glFbo = 0;
   unsigned int glTex = 0; // registered name (GL_TEXTURE_2D)
+  unsigned int glDepthRb = 0; // #1837 z-fighting根治: FBO深度附件(24bit), DX共享不含它
   void* dxDevice = nullptr; // HANDLE
   void* dxObject = nullptr; // HANDLE registered object
   void* d3dTex = nullptr;   // ID3D11Texture2D* (owned by dxTexId map)

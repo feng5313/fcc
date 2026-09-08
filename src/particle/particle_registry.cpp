@@ -653,6 +653,19 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         return true;
     }
+    if (!strcmp(op, "kill_all")) {
+        // #1837: 清发射器+已出生粒子一并清除 (clear只删发射器, 已出生粒子
+        // 按寿命继续存在 — 永生粒子会永远滞留画面)
+        if (!g_particleSystem) {
+            out["error"] = "kill_all: system not ready";
+            return true;
+        }
+        rpcOnOwnerAsync([] {
+            g_particleSystem->killAllParticles();
+        });
+        out["ok"] = true;
+        return true;
+    }
     if (!strcmp(op, "select_type")) {
         // #1815(#8437面板联动验收): 面板程序化切类型 — 与点击类型按钮完全
         // 同路径(applyTypeDefaults内部自动路由owner线程: ensureSlots+全量默认)

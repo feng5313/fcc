@@ -599,6 +599,14 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     // v58: billboard pass 深度排序 CS (雪花/火焰/烟花等交叠闪烁同理)
     gpu_->bbSortProgram = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort());
     if (!gpu_->bbSortProgram) { shutdown(); return false; }
+    // #1837 z-fighting终极根因修复: fillSentinelProgram 只剩声明从未创建 —
+    // render()排序块条件 (sortProgram && fillSentinelProgram && alive>1) 自
+    // v58b上线起恒false → mesh/bb bitonic深度排序一次都没执行过 → 透明粒子
+    // 绘制顺序=compact的atomicAdd竞争序=每帧随机 → 落叶/花瓣/纸片重叠疯狂
+    // z-fighting (#1822注释诊断的"排序翻转"实为compact序翻转, 纸片真深度
+    // 通道是绕过排序的补救)。创建缺失的CS, 排序管线首次真正激活。
+    gpu_->fillSentinelProgram = glShaderCache::buildProgramCS("particle_fill_sentinel", kCS_FillSentinel());
+    if (!gpu_->fillSentinelProgram) { shutdown(); return false; }
     // drawIndices: 双列表各=窗口最大值(maxParticles, 安全侧)
     glGenBuffers(1, &gpu_->meshIndexSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->meshIndexSSBO);
@@ -688,6 +696,7 @@ void ParticleSystem::shutdown() {
         if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
         if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
         if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
+        if (gpu_->fillSentinelProgram) glDeleteProgram(gpu_->fillSentinelProgram); // #1837
         if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
         if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
         if (gpu_->defragProgram) glDeleteProgram(gpu_->defragProgram); // #1766-R6
@@ -2463,6 +2472,7 @@ void ParticleSystem::reloadPrograms() {
     struct NewProgs {
         GLuint physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0, bbSort = 0, render = 0;
         GLuint mesh = 0, rain = 0;
+        GLuint fillSentinel = 0; // #1837: 排序前置哨兵填充CS (热重载路径同步重建)
         GLuint rippleDrop = 0, rippleUpdate = 0, rippleRender = 0; // #1699R6h9
         ~NewProgs() {
             // 失败路径兜底: 未采纳的新对象直接删除
@@ -2471,6 +2481,7 @@ void ParticleSystem::reloadPrograms() {
             if (compact) glDeleteProgram(compact);
             if (sort) glDeleteProgram(sort);
             if (bbSort) glDeleteProgram(bbSort);
+            if (fillSentinel) glDeleteProgram(fillSentinel);
             if (render) glDeleteProgram(render);
             if (mesh) glDeleteProgram(mesh);
             if (rain) glDeleteProgram(rain);
@@ -2485,6 +2496,7 @@ void ParticleSystem::reloadPrograms() {
     n.compact = glShaderCache::buildProgramCS("particle_compact", kCS_Compact());
     n.sort = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort());
     n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort());
+    n.fillSentinel = glShaderCache::buildProgramCS("particle_fill_sentinel", kCS_FillSentinel()); // #1837
     n.render = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
     if (meshProgram_ || meshTotalVerts_ > 0)
         n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh(), kFS_ParticleMesh());
@@ -2497,7 +2509,7 @@ void ParticleSystem::reloadPrograms() {
         n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", kVS_FullscreenRain(), kFS_RippleRender());
     }
 
-    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort || !n.bbSort || !n.render) {
+    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort || !n.bbSort || !n.fillSentinel || !n.render) {
         lastReloadOk_.store(false);   // #1822: 编译状态回报(lua注入验证)
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
         return;  // 析构兜底删除新对象
@@ -2524,6 +2536,7 @@ void ParticleSystem::reloadPrograms() {
     if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
     if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
     if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
+    if (gpu_->fillSentinelProgram) glDeleteProgram(gpu_->fillSentinelProgram);
     if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
     if (meshProgram_) glDeleteProgram(meshProgram_);
     if (rainProgram_) glDeleteProgram(rainProgram_);
@@ -2533,6 +2546,7 @@ void ParticleSystem::reloadPrograms() {
     gpu_->compactProgram = n.compact;
     gpu_->sortProgram = n.sort;
     gpu_->bbSortProgram = n.bbSort;
+    gpu_->fillSentinelProgram = n.fillSentinel; // #1837
     gpu_->renderProgram = n.render;
     meshProgram_ = n.mesh;
     rainProgram_ = n.rain;
@@ -2546,7 +2560,7 @@ void ParticleSystem::reloadPrograms() {
         rippleRenderProgram_ = n.rippleRender;
     }
     // 置零防析构兜底误删已采纳对象
-    n.physics = n.emit = n.defrag = n.compact = n.sort = n.bbSort = n.render = 0;
+    n.physics = n.emit = n.defrag = n.compact = n.sort = n.bbSort = n.fillSentinel = n.render = 0;
     n.mesh = n.rain = 0;
     n.rippleDrop = n.rippleUpdate = n.rippleRender = 0;
     lastReloadOk_.store(true);   // #1822: 编译状态回报(lua注入验证)
@@ -3702,13 +3716,20 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 // 曲线mask纹理必须在本GL上下文上传
     flushMaskTextures();
 
-    // 璁剧疆娓叉煋鐘舵€?
+    // 设置渲染状态
     glViewport(0, 0, screenW_, screenH_);
     glEnable(GL_BLEND);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST);
     if (myDepthFunc) myDepthFunc(GL_LEQUAL);
-if (myDepthMask) myDepthMask(GL_FALSE); // 透明粒子不写深度, 仅测试
+    // #1837 z-fighting全局根治: 帧首统一清深度 — 目标FBO(interop D24/PBO FBO
+    // D24/默认帧缓冲)挂深度附件后此处清真实生效; 消除跨帧stale深度对鱼/纸片
+    // LEQUAL的毒害(上帧位置≠本帧→片元残迹丢失, 雪flake #1699实证同源)。
+    // ⚠ GL规范: DepthMask(FALSE)时glClear(DEPTH)被门控为NO-OP(#8490风主实测
+    // 纸片全隐根因) → 必须先置TRUE清完再恢复FALSE。
+    if (myDepthMask) myDepthMask(GL_TRUE);
+    glClear(0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+    if (myDepthMask) myDepthMask(GL_FALSE); // 透明粒子不写深度, 仅测试
 glDisable(GL_CULL_FACE); // 确保双面渲染
 
     GLint loc;

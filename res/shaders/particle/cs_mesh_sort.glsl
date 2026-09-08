@@ -21,7 +21,20 @@ void main() {
              : -particles[ai].posSize.z - ((uint(particles[ai].typeColor.x)==11u) ? 1e6 : 0.0);
     float kl = (al == 0xffffffffu) ? 1e30
              : -particles[al].posSize.z - ((uint(particles[al].typeColor.x)==11u) ? 1e6 : 0.0);
-    if ((ka > kl) == ascending) {
+    // #1837 z-fighting全局根治 — 两层机制:
+    // ① band量化: 排序键按16px深度带粗化(floor(k/BAND)) — 物理湍流使粒子z
+    //   持续微漂(随机游走), 旧连续键下两片重叠叶子的相对z每帧随机交叉→层序
+    //   高频切换=疯狂闪烁。量化后: 深度差<16px的粒子(≈屏幕重叠粒子)锁定同一
+    //   band→层序稳定; 真实分离(跨带)仍按深度序正确遮挡。band边界穿越是低频
+    //   事件(需漂移16px), 观感=自然遮挡变化而非抖动。
+    // ② id决胜: 同band内按槽位id(活粒子帧间恒定)决胜 → (band,id)构成全序 →
+    //   bitonic排序输出与compact顺序无关的唯一确定结果 → 同band粒子帧间层序
+    //   恒定, 闪烁根除。哨兵(key=1e30)量化后仍沉尾。
+    const float BAND = 16.0;
+    float qa = floor(ka / BAND);
+    float ql = floor(kl / BAND);
+    bool bFirst = (qa != ql) ? (ql < qa) : (al < ai);
+    if (bFirst == ascending) {
         meshIdx[i] = al;
         meshIdx[l] = ai;
     }

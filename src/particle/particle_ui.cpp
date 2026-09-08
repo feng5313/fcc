@@ -4769,7 +4769,17 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 
   glViewport(0, 0, w, h);
   glClearColor(0, 0, 0, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
+  // #1837 z-fighting全局根治: 帧首连深度一起清 — interop FBO已挂D24附件,
+  // 消除跨帧stale深度(上帧鱼/纸片位置≠本帧, LEQUAL对旧深度失败→片元残迹丢失,
+  // 雪flake #1699同源实证); 粒子每帧全量重画, 清深度零副作用。
+  // ⚠ GL规范: DepthMask(FALSE)时glClear(DEPTH)是NO-OP(#8490) — 上一帧
+  // renderParticles收尾停在FALSE, 此处必须先置TRUE。
+  {
+    typedef void (*GLDepthMaskProc)(int);
+    static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
+    if (pDepthMask) pDepthMask(GL_TRUE);
+  }
+  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
 
   bool screenSizeChanged = (screenW_ != w || screenH_ != h);
   g_particleSystem->setScreenSize(w, h);
@@ -4908,7 +4918,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   if (!pGenFBO || !pBindFBO || !pFBOTexture)
     return false;
 
-  static unsigned int s_fbo = 0, s_fboTex = 0;
+  static unsigned int s_fbo = 0, s_fboTex = 0, s_fboDepthRb = 0; // #1837: 深度附件
   static int s_fboW = 0, s_fboH = 0;
 
   // 尺寸变化时重建FBO
@@ -4916,6 +4926,14 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
     if (s_fboTex) {
       glDeleteTextures(1, &s_fboTex);
       s_fboTex = 0;
+    }
+    if (s_fboDepthRb) { // #1837: 旧深度附件
+      typedef void (*GLDeleteRenderbuffersProc)(int, const unsigned int *);
+      static GLDeleteRenderbuffersProc pDelRb = (GLDeleteRenderbuffersProc)glfwGetProcAddress("glDeleteRenderbuffers");
+      if (pDelRb) {
+        pDelRb(1, &s_fboDepthRb);
+        s_fboDepthRb = 0;
+      }
     }
     if (s_fbo && pDelFBO) {
       pDelFBO(1, &s_fbo);
@@ -4933,6 +4951,27 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex,
                 0);
+    // #1837 z-fighting全局根治: PBO回读FBO挂24bit深度附件(纯GL侧资源) —
+    // 使鱼/纸片真深度通道在本路径真实生效(旧无深度附件=深度语义全no-op)
+    {
+      typedef void (*GLGenRenderbuffersProc)(int, unsigned int *);
+      typedef void (*GLBindRenderbufferProc)(unsigned int, unsigned int);
+      typedef void (*GLRenderbufferStorageProc)(unsigned int, unsigned int,
+                                                int, int);
+      typedef void (*GLFramebufferRenderbufferProc)(unsigned int, unsigned int,
+                                                    unsigned int, unsigned int);
+      static GLGenRenderbuffersProc pGenRb = (GLGenRenderbuffersProc)glfwGetProcAddress("glGenRenderbuffers");
+      static GLBindRenderbufferProc pBindRb = (GLBindRenderbufferProc)glfwGetProcAddress("glBindRenderbuffer");
+      static GLRenderbufferStorageProc pRbStorage = (GLRenderbufferStorageProc)glfwGetProcAddress("glRenderbufferStorage");
+      static GLFramebufferRenderbufferProc pFboRb = (GLFramebufferRenderbufferProc)glfwGetProcAddress("glFramebufferRenderbuffer");
+      if (pGenRb && pBindRb && pRbStorage && pFboRb) {
+        pGenRb(1, &s_fboDepthRb);
+        pBindRb(0x8D41 /*GL_RENDERBUFFER*/, s_fboDepthRb);
+        pRbStorage(0x8D41 /*GL_RENDERBUFFER*/, 0x81A6 /*GL_DEPTH_COMPONENT24*/, w, h);
+        pBindRb(0x8D41 /*GL_RENDERBUFFER*/, 0);
+        pFboRb(GL_FRAMEBUFFER, 0x8D00 /*GL_DEPTH_ATTACHMENT*/, 0x8D41 /*GL_RENDERBUFFER*/, s_fboDepthRb);
+      }
+    }
     pBindFBO(GL_FRAMEBUFFER, 0);
     s_fboW = w;
     s_fboH = h;
@@ -4941,7 +4980,14 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   pBindFBO(GL_FRAMEBUFFER, s_fbo);
   glViewport(0, 0, w, h);
   glClearColor(0, 0, 0, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
+  // #1837: 帧首清深度(附件已挂) — 消除跨帧stale深度毒害
+  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP(#8490) — 先置TRUE
+  {
+    typedef void (*GLDepthMaskProc)(int);
+    static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
+    if (pDepthMask) pDepthMask(GL_TRUE);
+  }
+  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
 
   // 关键: 确保粒子系统的屏幕尺寸与FBO匹配!
   // render()中的VS使用uScreenSize计算NDC坐标:
@@ -5130,7 +5176,14 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
   glViewport(0, 0, g_fboW, g_fboH);
   glClearColor(0, 0, 0, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
+  // #1837: 帧首清深度(ensureFBO已挂D24附件) — 消除跨帧stale深度
+  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP(#8490) — 先置TRUE
+  {
+    typedef void (*GLDepthMaskProc)(int);
+    static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
+    if (pDepthMask) pDepthMask(GL_TRUE);
+  }
+  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
   setCollisionFBO((uint32_t)(uintptr_t)g_fbo, g_fboW, g_fboH);
   updateAndRender(dt);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);

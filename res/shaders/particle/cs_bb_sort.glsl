@@ -34,7 +34,14 @@ void main() {
     uint al = bbIdx[l];
     float ka = (ai == 0xffffffffu) ? 1e30 : bbDepth(ai);
     float kl = (al == 0xffffffffu) ? 1e30 : bbDepth(al);
-    if ((ka > kl) == ascending) {
+    // #1837 z-fighting全局根治: ①深度键16px band量化 — 湍流z微漂使重叠billboard
+    // (火星/闪电/烟花)层序高频切换闪烁, 量化后同band层序稳定、真实跨带仍正确;
+    // ②同band按槽位id决胜(全序) → bitonic输出确定, 帧间层序恒定。
+    const float BAND = 16.0;
+    float qa = floor(ka / BAND);
+    float ql = floor(kl / BAND);
+    bool bFirst = (qa != ql) ? (ql < qa) : (al < ai);
+    if (bFirst == ascending) {
         bbIdx[i] = al;
         bbIdx[l] = ai;
     }

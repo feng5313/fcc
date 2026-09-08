@@ -27,6 +27,18 @@
 #ifndef GL_TEXTURE_2D
 #define GL_TEXTURE_2D 0x0DE1
 #endif
+// #1837 z-fighting全局根治: interop FBO深度附件 —
+// 旧FBO只挂COLOR0 → 无深度缓冲 → glEnable(GL_DEPTH_TEST)/glDepthMask/
+// glClear(DEPTH) 在DX11桌面壁纸主路径上全部无效 → #1822纸片/#8202鱼的
+// "真深度通道"在此路径是no-op, 透明/不透明粒子交叠闪烁依旧。
+// 挂 GL_DEPTH_COMPONENT24 renderbuffer(纯GL侧资源, 不参与DX共享)后
+// 深度语义全路径真实生效: 鱼群/纸片像素级硬遮挡跨后端一致。
+#ifndef GL_DEPTH_ATTACHMENT
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#endif
+#ifndef GL_DEPTH_COMPONENT24
+#define GL_DEPTH_COMPONENT24 0x81A6
+#endif
 #ifndef WGL_ACCESS_WRITE_DISCARD_NV
 #define WGL_ACCESS_READ_ONLY_NV 0x0000
 #define WGL_ACCESS_READ_WRITE_NV 0x0001
@@ -63,12 +75,25 @@ typedef void (*PFN_glDeleteTextures)(int, const unsigned int*);
 typedef void (*PFN_glBindTexture)(unsigned int, unsigned int);
 typedef void (*PFN_glTexParameteri)(unsigned int, unsigned int, int);
 typedef void (*PFN_glFlush)(void);
+// #1837: 深度附件 (GL 2.0+ 核心, 任何4.x上下文必有)
+typedef void (*PFN_glGenRenderbuffers)(int, unsigned int*);
+typedef void (*PFN_glDeleteRenderbuffers)(int, const unsigned int*);
+typedef void (*PFN_glBindRenderbuffer)(unsigned int, unsigned int);
+typedef void (*PFN_glRenderbufferStorage)(unsigned int, unsigned int, int, int);
+typedef void (*PFN_glFramebufferRenderbuffer)(unsigned int, unsigned int, unsigned int, unsigned int);
+typedef int (*PFN_glCheckFramebufferStatus)(unsigned int);
 
 static PFN_glGenFramebuffers pGenFBO = nullptr;
 static PFN_glDeleteFramebuffers pDelFBO = nullptr;
 static PFN_glBindFramebuffer pBindFBO = nullptr;
 static PFN_glFramebufferTexture2D pFBOTex = nullptr;
 static PFN_glFlush pFlush = nullptr;
+static PFN_glGenRenderbuffers pGenRb = nullptr;
+static PFN_glDeleteRenderbuffers pDelRb = nullptr;
+static PFN_glBindRenderbuffer pBindRb = nullptr;
+static PFN_glRenderbufferStorage pRbStorage = nullptr;
+static PFN_glFramebufferRenderbuffer pFboRb = nullptr;
+static PFN_glCheckFramebufferStatus pCheckFbo = nullptr;
 
 static HANDLE nvDxMutex() {
   static HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\fccNvDxLock");
@@ -90,6 +115,12 @@ bool particleInteropProbe() {
   pBindFBO = (PFN_glBindFramebuffer)glfwGetProcAddress("glBindFramebuffer");
   pFBOTex = (PFN_glFramebufferTexture2D)glfwGetProcAddress("glFramebufferTexture2D");
   pFlush = (PFN_glFlush)glfwGetProcAddress("glFlush");
+  pGenRb = (PFN_glGenRenderbuffers)glfwGetProcAddress("glGenRenderbuffers");
+  pDelRb = (PFN_glDeleteRenderbuffers)glfwGetProcAddress("glDeleteRenderbuffers");
+  pBindRb = (PFN_glBindRenderbuffer)glfwGetProcAddress("glBindRenderbuffer");
+  pRbStorage = (PFN_glRenderbufferStorage)glfwGetProcAddress("glRenderbufferStorage");
+  pFboRb = (PFN_glFramebufferRenderbuffer)glfwGetProcAddress("glFramebufferRenderbuffer");
+  pCheckFbo = (PFN_glCheckFramebufferStatus)glfwGetProcAddress("glCheckFramebufferStatus");
   s_probeOk = pOpenDev && pCloseDev && pRegister && pUnregister && pLock && pUnlock &&
               pGenFBO && pDelFBO && pBindFBO && pFBOTex;
   dbgPrint("[particle_interop] WGL_NV_DX_interop2 %s\n", s_probeOk ? "OK" : "unavailable (fallback PBO)");
@@ -114,6 +145,11 @@ void particleInteropClose(ParticleDxInterop& io) {
   if (io.dxObject && io.dxDevice && pUnregister) {
     pUnregister(io.dxDevice, io.dxObject);
     io.dxObject = nullptr;
+  }
+  // #1837: 先删深度renderbuffer再删FBO
+  if (io.glDepthRb && pDelRb) {
+    pDelRb(1, &io.glDepthRb);
+    io.glDepthRb = 0;
   }
   if (io.glFbo && pDelFBO) {
     pDelFBO(1, &io.glFbo);
@@ -151,6 +187,10 @@ bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h) {
   if (io.dxObject && pUnregister) {
     pUnregister(io.dxDevice, io.dxObject);
     io.dxObject = nullptr;
+  }
+  if (io.glDepthRb && pDelRb) { // #1837: 旧深度附件
+    pDelRb(1, &io.glDepthRb);
+    io.glDepthRb = 0;
   }
   if (io.glFbo && pDelFBO) {
     pDelFBO(1, &io.glFbo);
@@ -211,6 +251,28 @@ bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h) {
   pGenFBO(1, &fbo);
   pBindFBO(GL_FRAMEBUFFER, fbo);
   pFBOTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glName, 0);
+
+  // #1837 z-fighting全局根治: 挂24bit深度附件 — 深度是纯GL侧renderbuffer,
+  // 不参与DX共享(WGL只锁颜色纹理), 对DX11零影响。挂上后:
+  //  - 鱼群(t6)/纸片(t3)真深度通道(glClear+LEQUAL+写深度硬遮挡)在本路径真实生效
+  //  - renderToBoundFBO帧首清深度有真实落点
+  bool depthOk = false;
+  if (pGenRb && pDelRb && pBindRb && pRbStorage && pFboRb) {
+    unsigned int depthRb = 0;
+    pGenRb(1, &depthRb);
+    pBindRb(GL_RENDERBUFFER, depthRb);
+    pRbStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    pBindRb(GL_RENDERBUFFER, 0);
+    pFboRb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthRb);
+    io.glDepthRb = depthRb;
+    depthOk = true;
+  }
+  if (pCheckFbo) {
+    unsigned int st = (unsigned int)pCheckFbo(GL_FRAMEBUFFER);
+    dbgPrint("[particle_interop] fbo %dx%d depth=%s status=0x%X%s\n", w, h,
+             depthOk ? "D24" : "none", st,
+             st == 0x8CD5 ? "" : "  !!! INCOMPLETE");
+  }
   pBindFBO(GL_FRAMEBUFFER, 0);
 
   io.dxTexId = texId;
