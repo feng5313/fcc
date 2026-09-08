@@ -12,8 +12,8 @@
 --   1. 10种纸片变体(槽位32..41): register_variant+i18n 六语言 /
 --      set_params(shape mode0-5: 矩形/方形/三角切角/撕裂/揉皱/多边形…) /
 --      set_pixels 程序化128×128贴图
---      #8442: 废纸片×3+彩纸屑×4 形状两两各异(矩形/方形/三角形/不规则
---      多边形/细长条), 出生每片大小随机(cs_emit 0.55~1.5×)
+--      #8442: 废纸片×3+彩纸屑×4 形状两两各异(皱缩团块/不规则多边形/细长条/
+--      三角形/方形/矩形/三角切角五边), 出生每片大小随机(cs_emit 0.55~1.5×)
 --   2. NEWSPAPER_VS_DEFORM: 报纸V形折叠 vertex shader 代码(lua持有,
 --      注入 vs_type_deform 钩子) — 两翼绕脊线(muv.y=0.5)旋转+法线同步,
 --      折角=user.x(SSBO每帧读; 气动状态机10Hz写)+seed每片±15%差异;
@@ -274,11 +274,12 @@ local PAPERS = {
     shape = { 0, 1.50, 0.50, 0.04 },
     fallA = { 0.9, 0.6, 0.2, 600 }, fallB = { 0.8, 0.0, 1.1, 0.6 },
     tex = function() return texConfetti(58, 140, 235, "v") end },
-  { -- 10. 彩纸屑·彩虹: 细长光滑弯飘带(aspect0.32+bend0.42)
+  { -- 10. 彩纸屑·彩虹: 三角切角(mode1切右上角=五边形感, #8442与碎屑37细长条解重复
+    -- 7种形状两两不同: 皱缩团块/不规则多边形/细长条/三角形/方形/矩形/切角五边)
     id = "confetti_rainbow", cn = "彩纸屑·彩虹", en = "Confetti Rainbow",
     tr = { ja_JP = "虹色紙吹雪", fr_FR = "Confettis arc-en-ciel",
            de_DE = "Regenbogenkonfetti", es_ES = "Confeti arcoíris" },
-    shape = { 0, 0.32, 0.55, 0.42 },
+    shape = { 1, 1.00, 0.55, 0.15 },
     fallA = { 1.5, 1.1, 1.2, 420 }, fallB = { 1.0, 0.5, 1.0, 0.65 },
     tex = texRainbow },
 }

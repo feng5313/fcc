@@ -567,6 +567,11 @@ void pollHotReload() {
     }
 }
 
+unsigned injectGen() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    return g_injectGen;
+}
+
 unsigned version() { return g_version.load(); }
 int reloadCount() { return g_reloadCount; }
 

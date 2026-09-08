@@ -310,6 +310,11 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("coneAngle", cfg.coneAngle);
     rdI("textureIndex", cfg.textureIndex);   // 相对变体索引0-15(锁定); -1=随机
                                                // (uploadEmitterData: 绝对槽=tp.textureIndex+此值)
+    // #1822(风主#8503调试加固): 越界textureIndex曾致绝对槽=32+39=71(越入type6
+    // 花瓣贴图域)+fvidx=clamp(71-32,0,15)=15未注册变体(内置默认参数) → 银白
+    // 卷曲大片+注入(38-41条件)全失效且kill后30/s重发难排查。防御: 超0-15钳0,
+    // 保留-1随机语义 — 调试API必须稳健, 拒绝制造悬案
+    if (cfg.textureIndex > 15 || cfg.textureIndex < -1) cfg.textureIndex = -1;
     rdF("gravityOverride", cfg.gravityOverride);
     rdF("windFactorOverride", cfg.windFactorOverride);
     rdF("sizeOverride", cfg.sizeOverride);

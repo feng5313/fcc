@@ -72,4 +72,11 @@ unsigned setLuaInject(const char* hook, const char* code);
 /// 供诊断/RPC 状态回报。
 const char* getLuaInjectsJson();
 
+/// #1822: 当前注入代数 (setLuaInject 每次实际变化 +1)。
+/// 子系统 init 可快照比对: init 完成后 gen 已前进 → 说明 init 编译未含
+/// 最新注入 (lua 提交晚于 getSource 首调) → 主动 reload 一次补上 —
+/// 修复"启动早期注入提交被 reloadPrograms(!initialized) 静默丢弃且无重试"
+/// 的安装版彩纸屑随机色失效问题。
+unsigned injectGen();
+
 } // namespace shaderMgr

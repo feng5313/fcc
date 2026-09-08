@@ -511,6 +511,11 @@ ParticleSystem::~ParticleSystem() {
 bool ParticleSystem::init(int maxParticles) {
     if (initialized_) return true;
     if (!loadGLFuncs()) return false;
+    // #1822: 快照注入代数 — lua 插件加载(提交注入)与粒子系统 init 的时序
+    // 竞争: 若 lua 在 init 中途提交注入, reloadPrograms 会被 pollHotReload
+    // 提前触发并因 !initialized_ 静默 return, injectDirty 已清 → 注入丢失
+    // 且无重试(安装版彩纸屑随机色失效根因)。init 尾部比对代数补一次 reload。
+    unsigned initInjectGen = shaderMgr::injectGen();
 
     maxParticles_ = maxParticles;
     // #1818: kill脉冲槽位清空 (-1=无; 默认零初始化的0是合法发射器ID, 禁当空槽)
@@ -667,6 +672,14 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     gpu_->initialized = true;
     initialized_ = true;
     stats_.maxParticles = maxParticles;
+    // #1822: init 完成后比对注入代数 — lua 提交晚于本 init 各 getSource 首调
+    // (或中途提交, 此前 rebuild 被 !initialized_ 吞掉)时, 主动补一次全组重建,
+    // 此时 initialized_=true, reloadPrograms 真正执行(含最新注入的重编译)。
+    if (shaderMgr::injectGen() != initInjectGen) {
+        dbgPrint("[particles] init: injectGen %u→%u 前进, 补跑 reloadPrograms\n",
+                 initInjectGen, shaderMgr::injectGen());
+        reloadPrograms();
+    }
     if (logDebugEnabled()) {
         FILE* ef = fopen((getLogDir() + "\\particle_shader_error.txt").c_str(), "wb");
         if (ef) {

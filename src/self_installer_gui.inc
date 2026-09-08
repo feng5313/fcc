@@ -408,6 +408,10 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 3. 预生成缓存
     if (o.cache) {
         setProg(st, 0.70f, kStepCache);
+        // #1822(风主"安装时应该强制编译所有shader"): 先删旧版缓存 — 旧条目
+        // 按旧源码SHA1键控永远不会再命中, 残留只占空间且语义陈旧; 清空后
+        // gen-shader-cache按当前源码全新编译, 安装版首次运行即最新shader
+        fs::remove_all(dir / ".cache" / "shader_cache", ec);
         runFccExe(dirW, L"--gen-shader-cache \"" + dirW +
                              L"\\.cache\\shader_cache\"");
     }

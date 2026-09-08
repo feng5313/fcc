@@ -3245,6 +3245,19 @@ int main(int argc, char **argv) {
       dbgPrint("[fcc] 异步收尾3.5b: ripple预创建+interop预热 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 4;
+      // #1822(安装版彩纸屑随机色失效根因): 启动早期(异步init期间) lua 提交
+      // 的注入会被 fccParticlesHotReloadImpl(finishStage<4 早退) 与
+      // reloadPrograms(!initialized_ 早退) 双重静默丢弃, 而 injectDirty 已被
+      // shaderMgr 清除 → 无重试机制 → 注入永不生效(dev树因人工touch文件
+      // 侥幸触发, 安装版无人touch=注入丢失)。stage=4 时 GL 就绪, 主动补跑
+      // 一次全组重建: reloadPrograms 重新 getSource(拼接最新注入)后走内容
+      // 寻址缓存 — 源码无变化 HIT 零成本, 有新注入自动重编译, 幂等安全
+      {
+          glfwMakeContextCurrent(glParticleCtx);
+          if (particles::g_particleSystem)
+              particles::g_particleSystem->reloadPrograms();
+          glfwMakeContextCurrent(nullptr);
+      }
     }
 
     // #1778-R3诊断: 尾部释放ctx计时 — wglMakeCurrent(null)可能冲刷ctx待处理
