@@ -453,16 +453,6 @@ local function startAero(gen)
         fallA = { mx(A0[1], A1[1]), mx(A0[2], A1[2]), mx(A0[3], A1[3]), mx(A0[4], A1[4]) },
         fallB = { mx(B0[1], B1[1]), mx(B0[2], B1[2]), mx(B0[3], B1[3]), mx(B0[4], B1[4]) } })
     end
-
-    -- 诊断心跳(#1822六轮, 验证期): 2s落盘状态流 → D:\work\temp\papers_debug.log
-    if tick % 20 == 0 then
-      local df = io.open("D:/work/temp/papers_debug.log", "a")
-      if df then
-        df:write(("t=%.2f fold=%.3f bend=%.3f pw=%.3f gust=%.3f q=%.3f tgt=%.3f\n")
-          :format(t, foldF, 0.2 + 2.2 * foldF, panelWind, gust, q, tgt))
-        df:close()
-      end
-    end
   end)
 end
 
