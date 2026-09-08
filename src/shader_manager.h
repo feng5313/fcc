@@ -49,4 +49,27 @@ unsigned version();
 /// 诊断: 本进程触发热重载的次数。
 int reloadCount();
 
+// ----------------------------------------------------------------------------
+// #1822: Lua 运行时 Shader 注入 (通用能力, 任意脚本/类型可用)
+//
+// 机制: shader 源文件中放置标记行 (整行), 形如:
+//     // @LUA_INJECT:hookName
+// getSource 返回前, 该标记行整行被替换为注册的注入代码 (hook 未注册则
+// 保留原标记行=无害注释)。拼接结果缓存在 entry (签名 = 注入代数+内容代数,
+// 文件热重载/注入更新任一变化均重新拼接)。
+//
+// 生效链: setLuaInject 保存代码 → 相关 entry 标 injectDirty → 主线程
+// pollHotReload (≤500ms) 收集组回调 rebuild → 子系统重新编译 (内容寻址
+// 缓存按拼接后源码自动重编; 编译失败由子系统兜底保留旧 program)。
+//
+// 线程: setLuaInject 任意线程 (内部互斥); 重建仍走主线程 pollHotReload。
+///
+/// 注册/更新注入代码。code=nullptr 或空串 = 清除该 hook (恢复标记行)。
+/// 返回注入代数 (每次实际变化 +1)。
+unsigned setLuaInject(const char* hook, const char* code);
+
+/// 查询已注册 hook 列表 (含代码长度)。out 形如 {"hook": {"len": N}, ...}。
+/// 供诊断/RPC 状态回报。
+const char* getLuaInjectsJson();
+
 } // namespace shaderMgr

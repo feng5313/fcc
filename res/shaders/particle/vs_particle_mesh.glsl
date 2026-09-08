@@ -32,9 +32,10 @@ uniform float uTypeWindFactor[17]; // per-type 风感度(回退: emitter无overr
 uniform int uTexBase[17];
 // uVarTabMask bit t: type t 有非均匀变体偏移表(meshVarOff表模式)
 uniform uint uVarTabMask;
-// varParams[type*48+variant*3+i]: i=0 shape(mode,aspect,scale,bend)
+// varParams[type*64+variant*4+i]: i=0 shape(mode,aspect,scale,bend)
 //                                  / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //                                  / 2 fallB(swayHz,glide,dragMul,massMul)
+//                                  / 3 user(#1822 lua自由通道, 注入代码消费)
 // 默认值=旧硬编码观感(零回归): 纸片10变体由CPU init上传registry基准
 layout(std430,binding=13) readonly buffer VariantParams { vec4 varParams[]; };
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
@@ -434,7 +435,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // === Paper: 10内置+6动态变体, 报纸→纸屑; #1815: 外形参数改读variantParams
         //    SSBO(Lua可实时改); CPU端已上传registry内置默认(=旧硬编码表, 零回归)
         int pvariant = fvidx;              // = clamp(texIdxF-32, 0, 15)
-        vec4 psh = varParams[3*48 + pvariant*3 + 0];   // (mode, aspect, scale, bend)
+        vec4 psh = varParams[3*64 + pvariant*4 + 0];   // (mode, aspect, scale, bend)
+        vec4 pUser = varParams[3*64 + pvariant*4 + 3]; // #1822 user通道(lua注入代码消费)
         float asp = psh.y;
         float scl = psh.z;
         int mode = int(psh.x + 0.5);
@@ -899,6 +901,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     float impactStr = shapeParam;
     vec2 impactDir = vec2(particleData[base+12], particleData[base+15]); // pitchVel, yawVel 复用为撞击方向
     float volExtX = 1.0; // 保存云雾ext.x供VS size补偿
+    // ===== #1822: Lua 注入钩子 — 通用 per-type 顶点形变入口 =====
+    // 本体只放标记行: shader.set_inject("vs_type_deform", code) 注册的 GLSL
+    // (Lua运行时提交) 整行替换此标记 → 重编译 → 每帧GPU执行。作用域可见:
+    // type(uint) / mpos,mnor,mnorTrue,muv / fvidx(变体号) / seed,seedN /
+    // pitch,roll(可修改, 下方通用旋转消费) / size / pVel / splashW /
+    // varParams SSBO(type*64+variant*4: shape/fallA/fallB/user) / uTime。
+    // 编译失败由 reloadPrograms 兜底保留旧 program(画面不崩)。
+    // @LUA_INJECT:vs_type_deform
     // #1686b: 云雾/烟雾 per-emitter 风致平流drive/风向 —
     // 与物理CS同公式: drive=max(|emitter面板风|×风感度/12, 归一化外部风),
     // 外部风归一用 本emitter 的微风/声浪系数(emitters[emId].normalWind.zw),

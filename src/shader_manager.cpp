@@ -6,6 +6,7 @@
 #include "self_installer.h"  // #1637: 安装程序版 shader 根目录钩子
 
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <cstdint>
 #include <string>
@@ -45,6 +46,13 @@ struct ShaderEntry {
     int64_t size = -1;        // 上次 stat 的 size
     bool loaded = false;      // 是否已成功读盘
     bool dirty = false;       // poll 检测到变化待重建
+    // #1822 Lua 注入拼接缓存: 签名=(injectGenApplied, contentGenApplied)
+    // 任一变化 → getSource 时重新扫描标记行并拼接
+    std::string injected;     // 拼接后内容 (无标记文件=空)
+    unsigned injectGenApplied = 0;
+    unsigned contentGenApplied = 0;
+    bool injectScanned = false;   // 已确认无标记行 (避免每 getSource 全文扫描)
+    bool injectDirty = false;     // 注入变化待重建 (#1822: 独立于文件 mtime)
     // #include 依赖 (#1797 common库): 展开时引用的文件 (含递归), 热重载需检测
     struct Dep {
         std::string relPath;
@@ -69,6 +77,71 @@ bool g_inited = false;
 std::atomic<unsigned> g_version{0};
 int g_reloadCount = 0;
 double g_lastPollTime = 0.0;
+
+// #1822 Lua 注入表: hook名 → GLSL/HLSL 代码 (整行替换源文件中的
+// "@LUA_INJECT:hook" 标记行; 未注册 hook 保留标记行=无害注释)
+std::map<std::string, std::string> g_injects;
+unsigned g_injectGen = 0;                       // 注入代数 (每次实际变化 +1)
+std::string g_injectsJson;                      // 诊断快照 (代数变化时懒重建)
+unsigned g_injectsJsonGen = 0xFFFFFFFFu;
+unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
+static const char kInjectTag[] = "@LUA_INJECT:";
+
+// ---------------------------------------------------------------- #1822 注入拼接
+// 扫描 entry.content 中的 "@LUA_INJECT:hook" 标记行, 整行替换为注册代码,
+// 结果缓存进 e.injected。签名=(g_injectGen, g_contentGen) — 文件热重载或
+// 注入更新任一变化都会重新拼接; 无标记行文件记 injectScanned 零后续开销。
+// 调用方必须持有 g_mutex。
+static void applyInjectsLocked(ShaderEntry& e) {
+    if (!e.loaded) return;
+    if (e.injectGenApplied == g_injectGen && e.contentGenApplied == g_contentGen)
+        return;   // 签名命中: 拼接缓存有效
+    e.injectGenApplied = g_injectGen;
+    e.contentGenApplied = g_contentGen;
+    e.injected.clear();
+    e.injectScanned = false;
+    if (g_injects.empty()) return;
+    if (e.content.find(kInjectTag) == std::string::npos) {
+        e.injectScanned = true;   // 该文件无任何标记行
+        return;
+    }
+    std::string out;
+    out.reserve(e.content.size() + 1024);
+    size_t pos = 0;
+    bool lastNl = true;
+    while (pos < e.content.size()) {
+        size_t eol = e.content.find('\n', pos);
+        if (eol == std::string::npos) eol = e.content.size();
+        std::string line = e.content.substr(pos, eol - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t tag = line.find(kInjectTag);
+        if (tag != std::string::npos) {
+            size_t b = tag + sizeof(kInjectTag) - 1;
+            size_t en = b;
+            while (en < line.size() &&
+                   (unsigned char)line[en] > ' ') en++;
+            std::string hook = line.substr(b, en - b);
+            auto it = g_injects.find(hook);
+            if (it != g_injects.end() && !it->second.empty()) {
+                if (!lastNl) out += '\n';
+                out += it->second;          // 标记行 → 注入代码
+                lastNl = !it->second.empty() && it->second.back() == '\n';
+                if (!lastNl) { out += '\n'; lastNl = true; }
+            } else {
+                out += line;                // hook 未注册: 保留原标记行(注释)
+                lastNl = false;
+            }
+            e.injectScanned = true;
+        } else {
+            if (!lastNl) out += '\n';
+            out += line;
+            lastNl = false;
+        }
+        pos = (eol < e.content.size()) ? eol + 1 : eol;
+    }
+    if (out.empty() || out.back() != '\n') out += '\n';
+    e.injected = std::move(out);
+}
 
 // ---------------------------------------------------------------- 路径定位
 static bool dirExists(const std::string& utf8Dir) {
@@ -369,6 +442,7 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     e.mtime = mt;
     e.size = sz;
     e.loaded = true;
+    g_contentGen++;   // #1822: 内容代数++ → 各 entry 注入拼接缓存失效重拼
     return true;
 }
 
@@ -403,7 +477,9 @@ const char* getSource(const char* relPath, const char* group) {
     if (!e.loaded) {
         if (!reloadEntryLocked(e)) return nullptr;
     }
-    return e.content.c_str();
+    // #1822: 应用 Lua 注入标记行替换 (无标记文件零开销 — 拼接缓存签名命中)
+    applyInjectsLocked(e);
+    return e.injected.empty() ? e.content.c_str() : e.injected.c_str();
 }
 
 void registerGroup(const char* name, RebuildFn fn, void* userdata) {
@@ -459,11 +535,19 @@ void pollHotReload() {
                 // 内容相同(touch-only/include无实质变化): mtime/size 已在 reload 更新
             }
         }
+        if (!anyDirty) {
+            // #1822: Lua 注入变化 (独立于文件 mtime) — 含变更 hook 标记行的
+            // entries 视为 dirty, 与文件热重载同管线收组重建
+            for (auto& kv : g_entries) {
+                if (kv.second.injectDirty) { anyDirty = true; break; }
+            }
+        }
         if (!anyDirty) return;
-        // 收集 dirty 文件涉及的组 (去重)
+        // 收集 dirty 文件涉及的组 (去重) — injectDirty 并入同集合
         for (auto& kv : g_entries) {
-            if (!kv.second.dirty) continue;
+            if (!kv.second.dirty && !kv.second.injectDirty) continue;
             kv.second.dirty = false;
+            kv.second.injectDirty = false;
             auto git = g_groups.find(kv.second.group);
             if (git != g_groups.end()) {
                 bool dup = false;
@@ -485,5 +569,58 @@ void pollHotReload() {
 
 unsigned version() { return g_version.load(); }
 int reloadCount() { return g_reloadCount; }
+
+// ---------------------------------------------------------------- #1822 注入 API
+unsigned setLuaInject(const char* hook, const char* code) {
+    if (!hook || !*hook) return g_injectGen;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    std::string key(hook);
+    std::string val(code ? code : "");
+    bool changed;
+    auto it = g_injects.find(key);
+    if (val.empty()) {
+        changed = (it != g_injects.end());
+        if (changed) g_injects.erase(it);
+    } else {
+        changed = (it == g_injects.end()) || (it->second != val);
+        if (changed) g_injects[key] = val;
+    }
+    if (!changed) return g_injectGen;
+    g_injectGen++;
+    // 标记含该 hook 标记行的已加载 entries → 下轮 pollHotReload (≤500ms)
+    // 收组回调 rebuild → 重新 getSource (拼接新代码) → 内容寻址自动重编
+    std::string tag = std::string(kInjectTag) + key;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        if (!e.loaded) continue;
+        if (e.content.find(tag) != std::string::npos) e.injectDirty = true;
+    }
+    dbgPrint("[shaderMgr] LUA_INJECT '%s' %s (gen=%u)\n", key.c_str(),
+             val.empty() ? "cleared" : "updated", g_injectGen);
+    return g_injectGen;
+}
+
+const char* getLuaInjectsJson() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_injectsJsonGen != g_injectGen) {
+        std::string out = "{";
+        bool first = true;
+        for (const auto& kv : g_injects) {
+            if (!first) out += ",";
+            first = false;
+            // hook 名仅允许 [A-Za-z0-9_] (避免 JSON 转义问题)
+            bool safe = !kv.first.empty();
+            for (char c : kv.first)
+                if (!(isalnum((unsigned char)c) || c == '_')) safe = false;
+            if (!safe) continue;
+            out += "\"" + kv.first + "\":" + std::to_string(kv.second.size());
+        }
+        out += ",\"gen\":" + std::to_string(g_injectGen) + "}";
+        g_injectsJson = std::move(out);
+        g_injectsJsonGen = g_injectGen;
+    }
+    return g_injectsJson.c_str();   // 有效期: 到下次代数变化 (调用方应立即拷贝)
+}
 
 } // namespace shaderMgr

@@ -386,6 +386,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             }, json::array());
             out["emitters"] = std::move(ems);
             out["active_particles"] = g_particleSystem->getStats().activeParticles;
+            // #1822: 最近一次shader热重载(含Lua注入)编译成败 — 注入验证
+            out["shader_reload_ok"] = g_particleSystem->lastShaderReloadOk();
         }
         out["ready"] = g_particleSystem != nullptr;
         return true;
@@ -438,11 +440,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         readVec("shape", p.shape);
         readVec("fallA", p.fallA);
         readVec("fallB", p.fallB);
+        readVec("user", p.user);   // #1822: lua 自由通道(注入shader代码消费)
         reg.setParams(type, variant, p);
         // #1815: 参数写registry(权威源)后立即推GPU副本(线程安全; GL线程脏上传)
         if (g_particleSystem)
             g_particleSystem->setVariantParams(type, variant,
-                                               p.shape, p.fallA, p.fallB);
+                                               p.shape, p.fallA, p.fallB, p.user);
         out["ok"] = true;
         return true;
     }
@@ -454,15 +457,18 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "get_params: invalid type/variant";
             return true;
         }
-        json shape = json::array(), fa = json::array(), fb = json::array();
+        json shape = json::array(), fa = json::array(), fb = json::array(),
+             fu = json::array();
         for (int i = 0; i < 4; i++) {
             shape.push_back(p.shape[i]);
             fa.push_back(p.fallA[i]);
             fb.push_back(p.fallB[i]);
+            fu.push_back(p.user[i]);
         }
         out["shape"] = std::move(shape);
         out["fallA"] = std::move(fa);
         out["fallB"] = std::move(fb);
+        out["user"] = std::move(fu);
         out["custom"] = p.custom;
         return true;
     }

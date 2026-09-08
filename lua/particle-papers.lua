@@ -1,35 +1,37 @@
 -- ============================================================================
--- particle-papers.lua — #1815(风主) 纸片粒子类别重构
---                        #8445(风主) 报纸细密纹理+气动展开/折叠(纯Lua)
+-- particle-papers.lua — #1822/#8442 纸片类别 + #8445 报纸气动折叠
 --
--- 内容: 10种纸片变体(覆盖内置10槽位 32..41), 每种:
---   1. register_variant: 重新命名 + i18n六语言(zh=cn/en/ja_JP/fr_FR/de_DE/es_ES)
---      → 粒子面板"模型分类"滑条即时显示翻译名(#8437面板联动)
---   2. set_params: 每变体Shader外形shape(mode,aspect,scale,bend) +
---      独特飘落行为 fallA(flutterMul,tumbleMul,yawSpin,swayAmp) /
---      fallB(swayHz,glide,dragMul,massMul) — vs_particle_mesh/cs_physics
---      从variantParams SSBO实时读取, 每种飘落姿态不同
---   3. set_pixels: 纯Lua程序化128x128 RGBA贴图(异步上传atlas槽位)
+-- ★ 契约(风主#8473/#8474/#8475/#8476/#8478):
+--   纸片新行为(含V形折叠)完全用本脚本实现 — 形变逻辑以 GLSL 字符串
+--   形式写在本文件里, 经 shader.set_inject 通用API运行时注入
+--   vs_particle_mesh/cs_physics 的 @LUA_INJECT 钩子并热编译;
+--   折叠每帧在 vertex shader(GPU)执行, lua 零每帧几何计算;
+--   本体零纸片逻辑(只提供通用注入API)。
 --
--- #8445 报纸气动折叠(纯Lua, 本体仅用通用API):
---   4. 折叠形变=shape.bend连续通道(VS每帧读SSBO: mpos.z+=bendV²·bend 纵向
---      拱折) — 平面尺寸恒定(折叠绝不缩水), 60fps连续平滑无关键帧跳变;
---      不提交mesh(保持C++原生paper quad)
---   5. 气动状态机(on_update常驻): 面板风实时锚定(viewer.currentSource→
---      .fcc_cache/{name}.fcc.json→纸片发射器windStrength, 2s轮询) + 动压
---      闭环(vTerm∝1/√drag) → 折叠foldF惯性跟随(τ1.1s) → set_params连续
---      插值(展开=大面滑翔慢摆 glide0.30/drag1.15/sway380/bend0.20;
---      折叠=低阻快坠打转 drag0.28/sway60/bend0.95) — 双向耦合: 折叠→
---      drag↓→坠速↑→动压↑自持; 风停→展开→高阻→慢飘(因果画面可见)
---   6. 自热重载(#8448): 1Hz监视本文件内容hash→dofile自重载, 代际号
---      _G.__PAPERS_GEN防旧回调(on_update注册累积无注销), 无需重启fcc
+-- 内容:
+--   1. 10种纸片变体(槽位32..41): register_variant+i18n 六语言 /
+--      set_params(shape mode0-5: 矩形/方形/三角切角/撕裂/揉皱/多边形…) /
+--      set_pixels 程序化128×128贴图
+--      #8442: 废纸片×3+彩纸屑×4 形状两两各异(矩形/方形/三角形/不规则
+--      多边形/细长条), 出生每片大小随机(cs_emit 0.55~1.5×)
+--   2. NEWSPAPER_VS_DEFORM: 报纸V形折叠 vertex shader 代码(lua持有,
+--      注入 vs_type_deform 钩子) — 两翼绕脊线(muv.y=0.5)旋转+法线同步,
+--      折角=user.x(SSBO每帧读; 气动状态机10Hz写)+seed每片±15%差异;
+--      折态pitch锁定(V形侧对镜头两翼张开); xy投影收窄任意视角可辨
+--   3. PAPER_CS_AERO: 报纸折态 compute shader 气动(lua持有, 注入
+--      cs_paper_aero 钩子) — per-particle 折角×速度 → 翻滚阻尼/阻力
+--      修正(快纸片折得更稳, 与VS形变同源闭环)
+--   4. 气动状态机(on_update 10Hz节流): 面板风+动压闭环 → foldF 惯性
+--      (τ折0.9s/展1.3s) → set_params 连续插值(fallA/fallB 气动特性+
+--      user.x 折角) — 折叠改变气动/气动改变折叠双向耦合
+--   5. 热重载: watchdog 1Hz监视本文件 hash → dofile 自重载(代际号
+--      _G.__PAPERS_GEN 防旧回调); 重载后幂等重提交注入(内容相同不重编)。
+--      shader文件热重载(#1632)与lua注入正交共存。
 --
--- 品类: 报纸(气动折叠) / 纸巾 / 信纸 / 废纸片×3(揉皱·撕裂·碎屑) /
+-- 品类: 报纸(气动V折) / 纸巾 / 信纸 / 废纸片×3(揉皱·撕裂·碎屑) /
 --       彩纸屑×4(红·金·蓝·彩虹)
---
--- 幂等: 重复执行覆盖同槽位(值更新); 粒子系统未就绪时(冷启动自动加载早于GL)
---       经 on_update 重试直到成功(贴图管理器就绪)。
 -- ============================================================================
+
 local W, H = 128, 128
 
 -- 确定性LCG(每次生成相同贴图, 幂等)
@@ -62,60 +64,57 @@ local function clamp(v, lo, hi)
 end
 
 -- ── 程序化贴图生成器(每种视觉可分辨) ─────────────────────────────────────
--- #8445(风主): 报纸文字细密化 — 行周期16→10px(行数+60%), 字符点阵周期13px
--- 内部再分两级亮度(笔画断续感), 双栏+中缝线+页脚线, 视觉密度≈旧版2.2倍
+-- #8445(风主): 报纸文字细密化 — 行周期10px, 字符点阵13px槽, 双级亮度
+-- 笔画, 双栏+中缝+页脚, 视觉密度≈旧版2.2倍
 local texNewspaper = function()
   local rnd = mkRng(18150)
   local noise = {}
   for i = 1, 128 * 128 do noise[i] = rnd() end
   return buildTex(function(x, y)
-    -- 报头黑条 + 反白报名点缀
-    if y >= 3 and y <= 10 then
+    if y >= 3 and y <= 10 then                             -- 报头黑条
       if x >= 14 and x <= 50 and y >= 5 and y <= 8 then
         if (x + y) % 7 < 5 then return 208, 206, 198 end   -- 反白字
       end
       local n = (x * 7 + y * 3) % 9
       return 40 + n, 40 + n, 46 + n
     end
-    if y == 12 then return 150, 148, 140 end                 -- 报头下细线
-    if y >= 14 and y <= 16 and x >= 6 and x <= 90 then       -- 日期行(小字)
+    if y == 12 then return 150, 148, 140 end               -- 报头下细线
+    if y >= 14 and y <= 16 and x >= 6 and x <= 90 then     -- 日期行
       if (x * 17 + y * 5) % 11 < 7 then return 96, 96, 100 end
     end
-    -- 右上照片框 (y22-52, 右栏)
-    if x >= 70 and x <= 122 and y >= 22 and y <= 52 then
+    if x >= 70 and x <= 122 and y >= 22 and y <= 52 then   -- 右上照片框
       if x <= 72 or x >= 120 or y <= 24 or y >= 50 then return 88, 88, 90 end
       local n = noise[y * 128 + x + 1] * 72
       return 118 + n, 116 + n, 114 + n
     end
-    -- 正文: 双栏密排文字 (行周期10px: 5px文字带+5px行距)
-    if y >= 20 and y <= 124 then
+    if y >= 20 and y <= 124 then                           -- 正文双栏密排
       local band = math.floor((y - 20) / 5)
       local inTextRow = band % 2 == 0
       if inTextRow then
         local cx = (x >= 6 and x <= 58) and x - 6 or (x >= 70 and x <= 122) and x - 70 or nil
         if cx then
-          local col = math.floor(cx / 13)                   -- 13px字符槽
-          local fx = cx % 13                                 -- 槽内相位
-          if fx >= 2 and fx <= 10 then                       -- 字符主体(首尾留空)
+          local col = math.floor(cx / 13)
+          local fx = cx % 13
+          if fx >= 2 and fx <= 10 then
             local h1 = (x * 61 + band * 89 + col * 47) % 13
             local h2 = (x * 29 + band * 13 + col * 7) % 5
             if h1 < 8 then
-              local v = 58 + h2 * 9 + (x + band * 5) % 21   -- 两级亮度笔画
+              local v = 58 + h2 * 9 + (x + band * 5) % 21
               return v, v, v + 3
             end
-          elseif fx == 0 or fx == 12 then                    -- 字间隙淡点(标点感)
+          elseif fx == 0 or fx == 12 then
             if (x * 31 + col * 17) % 29 < 4 then return 92, 92, 95 end
           end
         end
       end
     end
-    if x >= 62 and x <= 64 and y >= 20 and y <= 124 then     -- 中缝细竖线
+    if x >= 62 and x <= 64 and y >= 20 and y <= 124 then   -- 中缝
       if x == 63 then return 172, 170, 162 end
       return 208, 205, 197
     end
-    if y >= 126 and y <= 127 then return 158, 156, 148 end   -- 页脚线
+    if y >= 126 and y <= 127 then return 158, 156, 148 end -- 页脚线
     local n = noise[y * 128 + x + 1] * 7
-    return 224 + n, 221 + n, 213 + n                         -- 泛黄纸底
+    return 224 + n, 221 + n, 213 + n                       -- 泛黄纸底
   end)
 end
 
@@ -125,18 +124,18 @@ local texTissue = function()
   for i = 1, 128 * 128 do n[i] = rnd() end
   return buildTex(function(x, y)
     local base = 250
-    if (x + y * 3) % 24 < 2 then base = base - 16 end       -- 横向皱纹
-    if (x * 2 - y) % 31 < 2 then base = base - 10 end       -- 斜向皱纹
-    base = base - math.floor(n[y * 128 + x + 1] * 8) -- 柔噪
+    if (x + y * 3) % 24 < 2 then base = base - 16 end
+    if (x * 2 - y) % 31 < 2 then base = base - 10 end
+    base = base - math.floor(n[y * 128 + x + 1] * 8)
     return clamp(base, 0, 255), clamp(base, 0, 255), clamp(base - 2, 0, 255)
   end)
 end
 
 local texLetter = function()
   return buildTex(function(x, y)
-    if x >= 16 and x <= 18 then return 212, 88, 88 end       -- 左侧红色装订线
-    if y % 14 == 4 and y >= 10 then return 148, 182, 224 end -- 淡蓝横线
-    if y >= 4 and y <= 7 and x >= 24 and x <= 88 then return 120, 130, 160 end -- 日期行
+    if x >= 16 and x <= 18 then return 212, 88, 88 end
+    if y % 14 == 4 and y >= 10 then return 148, 182, 224 end
+    if y >= 4 and y <= 7 and x >= 24 and x <= 88 then return 120, 130, 160 end
     return 255, 255, 251
   end)
 end
@@ -147,9 +146,9 @@ local texCrumpled = function()
   for i = 1, 128 * 128 do n[i] = rnd() end
   return buildTex(function(x, y)
     local d = 0
-    if (x + y) % 34 < 3 then d = d - 46 end                  -- 主折痕(对角)
-    if (x * 2 - y) % 46 < 3 then d = d - 30 end              -- 次折痕
-    d = d - math.floor(n[y * 128 + x + 1] * 22)       -- 揉皱噪声
+    if (x + y) % 34 < 3 then d = d - 46 end
+    if (x * 2 - y) % 46 < 3 then d = d - 30 end
+    d = d - math.floor(n[y * 128 + x + 1] * 22)
     return clamp(172 + d, 0, 255), clamp(152 + d, 0, 255), clamp(120 + d, 0, 255)
   end)
 end
@@ -160,8 +159,8 @@ local texTorn = function()
   for i = 1, 128 * 128 do n[i] = rnd() end
   return buildTex(function(x, y)
     local d = 0
-    if (x - y * 2) % 30 < 4 then d = d - 42 end              -- 锯齿撕裂带
-    if x < 6 or x > 122 or y < 5 or y > 123 then d = d - 26 end -- 边缘毛边
+    if (x - y * 2) % 30 < 4 then d = d - 42 end
+    if x < 6 or x > 122 or y < 5 or y > 123 then d = d - 26 end
     d = d - math.floor(n[y * 128 + x + 1] * 14)
     return clamp(192 + d, 0, 255), clamp(190 + d, 0, 255), clamp(184 + d, 0, 255)
   end)
@@ -170,7 +169,7 @@ end
 local texShredded = function()
   local rnd = mkRng(18155)
   return buildTex(function(x, y)
-    local s = ((x * 29 + y * 17) % 97) - 48                  -- 强碎屑噪声
+    local s = ((x * 29 + y * 17) % 97) - 48
     local v = clamp(125 + s, 0, 255)
     return v, clamp(v - 3, 0, 255), clamp(v - 6, 0, 255)
   end)
@@ -179,9 +178,9 @@ end
 local texConfetti = function(r, g, b, mode)
   return buildTex(function(x, y)
     local dr, dg, db = 0, 0, 0
-    if mode == "v" then                                      -- 纵向渐变
+    if mode == "v" then
       dr, dg, db = 18 * y / H, 18 * y / H, 18 * y / H
-    elseif mode == "shimmer" then                            -- 斜向闪光带
+    elseif mode == "shimmer" then
       if (x + y * 2) % 36 < 5 then dr, dg, db = 25, 22, 15 end
     end
     return clamp(r + dr, 0, 255), clamp(g + dg, 0, 255), clamp(b + db, 0, 255)
@@ -206,22 +205,17 @@ local texRainbow = function()
   end)
 end
 
--- ── 10种纸片定义 ─────────────────────────────────────────────────────────
+-- ── 10种纸片定义(#8442 形状两两各异) ─────────────────────────────────────
 -- shape = {mode, aspect, scale, bend}
 --   mode: 0矩形(方形=aspect1/细长条=aspect≪1) 1三角切角 2撕裂边 3揉皱屑
---         4不规则多边形(#1822径向谐波硬边, 每片不同) 5真三角形(#1822)
---   | aspect纵横比 | scale整体缩放 | bend弯曲
--- #1822(风主#8442): 废纸片x3+彩纸屑x4 形状两两各异, 覆盖5类形状:
---   不规则多边形(揉皱皱团/撕裂多角片) 细长条(碎屑毛边条/彩虹弯飘带)
---   三角形(红) 方形(金) 矩形(蓝); 出生每片大小随机(cs_emit 0.55~1.5×)
--- fallA = {flutterMul, tumbleMul, yawSpin, swayAmp}  翻滚/自旋/摆幅
--- fallB = {swayHz, glide, dragMul, massMul}          摆频/滑翔/阻力/质量
+--         4不规则多边形(径向谐波硬边, 每片不同) 5真三角形
+-- fallA = {flutterMul, tumbleMul, yawSpin, swayAmp}
+-- fallB = {swayHz, glide, dragMul, massMul}
 local PAPERS = {
-  { -- 1. 报纸: 大张宽幅 — #8445 气动基线(展开态): 大面滑翔缓降+慢摆大幅;
-    --    折叠态由脚本内气动状态机实时插值(见 paperAero 模块)
+  { -- 1. 报纸: 大张宽幅 — 气动V形折叠(VS/CS注入代码见下)
     id = "newspaper", cn = "报纸", en = "Newspaper",
     tr = { ja_JP = "新聞紙", fr_FR = "Journal", de_DE = "Zeitung", es_ES = "Diario" },
-    shape = { 0, 1.3, 1.55, 0.22 },
+    shape = { 0, 1.3, 1.55, 0.001 },
     fallA = { 0.50, 1.35, 0.05, 380 }, fallB = { 0.32, 0.30, 1.15, 1.65 },
     tex = texNewspaper },
   { -- 2. 纸巾: 轻软大弯, 极轻乱舞
@@ -245,7 +239,7 @@ local PAPERS = {
     shape = { 3, 0.85, 0.80, 0.28 },
     fallA = { 1.2, 2.2, 0.1, 200 }, fallB = { 0.6, 0.0, 1.1, 0.9 },
     tex = texCrumpled },
-  { -- 5. 废纸片·撕裂: 不规则多边形碎片(mode4硬边多角, 每片轮廓不同), 翻滚+自旋
+  { -- 5. 废纸片·撕裂: 不规则多边形碎片(mode4硬边多角, 每片轮廓不同)
     id = "scrap_torn", cn = "废纸片·撕裂", en = "Torn Scrap",
     tr = { ja_JP = "破れた紙", fr_FR = "Morceau déchiré", de_DE = "Zerrissenes Fragment",
            es_ES = "Trozo rasgado" },
@@ -280,7 +274,7 @@ local PAPERS = {
     shape = { 0, 1.50, 0.50, 0.04 },
     fallA = { 0.9, 0.6, 0.2, 600 }, fallB = { 0.8, 0.0, 1.1, 0.6 },
     tex = function() return texConfetti(58, 140, 235, "v") end },
-  { -- 10. 彩纸屑·彩虹: 细长光滑弯飘带(aspect0.32+bend0.42, 与碎屑毛边条区分), 翻摆+滑翔
+  { -- 10. 彩纸屑·彩虹: 细长光滑弯飘带(aspect0.32+bend0.42)
     id = "confetti_rainbow", cn = "彩纸屑·彩虹", en = "Confetti Rainbow",
     tr = { ja_JP = "虹色紙吹雪", fr_FR = "Confettis arc-en-ciel",
            de_DE = "Regenbogenkonfetti", es_ES = "Confeti arcoíris" },
@@ -289,7 +283,7 @@ local PAPERS = {
     tex = texRainbow },
 }
 
--- ── base64 编码(标准字母表, set_pixels用) ────────────────────────────────
+-- ── base64 编码(set_pixels用) ────────────────────────────────────────────
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local function b64(s)
   local out, i = {}, 1
@@ -309,20 +303,88 @@ local function b64(s)
   return table.concat(out)
 end
 
--- ── #8445(风主) 报纸气动折叠 — 纯Lua实现(本体仅用通用API) ────────────────
--- 通道: set_params(shape.bend + fallA/fallB — VS/CS每帧读SSBO现存粒子即时生效)
--- 折叠形变=shape.bend连续通道(VS: mpos.z += bendV²·bend 纵向拱折):
---   · 平面尺寸(x/y投影)恒定不变 — 折叠绝不缩水(#8445风主钦定)
---   · VS每帧读取SSBO → 60fps连续平滑, 无关键帧跳变
--- 气动关联(真实信号驱动, 非随机表演):
---   · 面板风: viewer.currentSource → {dir}/.fcc_cache/{name}.fcc.json →
---     纸片发射器(selectedType=3)的windStrength — 用户拖风滑条, 报纸折叠态
---     实时响应(2s轮询+延迟写盘); 无风=展开慢飘, 满风=深折快坠
---   · 动压闭环: vTerm∝1/√drag(drag又由fold决定) → q → fold — 折叠降低
---     阻力→坠速↑→动压↑(折叠自持); 风停→展开→高阻→慢飘(因果可见)
--- ──────────────────────────────────────────────────────────────────────────
-local THIS_PATH = debug.getinfo(1, "S").source:sub(2)   -- '@路径'→路径
-local function fileSig(path)                            -- 内容hash(热重载监视)
+-- ============================================================================
+-- ★ #8445 报纸 V形折叠 — vertex shader 代码(本脚本持有, 注入运行)
+-- ============================================================================
+-- 经 fcc.rpc("shader","set_inject",{hook="vs_type_deform"}) 注入
+-- vs_particle_mesh 的 @LUA_INJECT:vs_type_deform 标记行, 每帧GPU执行。
+-- 作用域(vs_particle_mesh 钩子处可见变量):
+--   type(uint) mpos mnor mnorTrue muv / fvidx(变体号) seed seedN /
+--   pitch roll(可改, 下方通用旋转消费) / varParams SSBO / pVel
+-- 折角驱动 = varParams[3*64+0*4+3].x (user通道; 气动状态机10Hz写SSBO,
+-- GPU每帧读 → 折叠连续平滑, lua零每帧几何计算)。
+-- 几何: 两翼绕脊线(muv.y=0.5)旋转 — y投影收窄(cos)+翼z深度(sin) = 真3D
+-- 折叠任意视角可辨(旧bendV²纯z平移透视差1.2%不可见的根治)。
+local NEWSPAPER_VS_DEFORM = [[
+// === #1822 lua注入: 报纸(fvidx==0) 气动V形折叠 — 每帧GPU执行 ===
+if(type==3u && fvidx==0){
+    vec4 npUser = varParams[3*64 + 0*4 + 3];      // user通道(x=折角rad)
+    // 每片折角差异±10%(seedN): 同一阵风下各纸片折起程度天然不同
+    float foldAng = clamp(npUser.x * (0.90 + 0.20 * seedN), 0.0, 1.62);
+    if(foldAng > 0.002){
+        float fs = sin(foldAng), fc = cos(foldAng);
+        float my = mpos.y;
+        mpos.y = my * fc;
+        mpos.z += (my >= 0.0) ? (my * fs) : (-my * fs);
+        // 翼法线同步旋转(折痕光照硬边=真实纸片折痕); 真实法线随动(FS背面剔除)
+        float sgn = (my >= 0.0) ? 1.0 : -1.0;
+        mnor = normalize(vec3(mnor.x,
+                              mnor.y * fc + sgn * mnor.z * fs,
+                              mnor.z * fc - sgn * mnor.y * fs));
+        mnorTrue = normalize(vec3(mnorTrue.x,
+                                  mnorTrue.y * fc + sgn * mnorTrue.z * fs,
+                                  mnorTrue.z * fc - sgn * mnorTrue.y * fs));
+    }
+    mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
+    // 折态姿态锁定: V形折纸空气动力稳定姿态=脊线侧对镜头(两翼在屏幕
+    // 上下张开成V字, 任意roll下V形轮廓锁定可见); 提前到43°起锁
+    float foldLock = smoothstep(0.5, 1.05, foldAng);
+    pitch = mix(pitch, 1.5708, foldLock);
+}
+]]
+
+-- ★ #8445 报纸折态 compute shader 气动(本脚本持有, 注入运行)
+-- 经 cs_paper_aero 钩子注入 cs_physics 纸片参数块(type==3u块内,
+-- pv3/paperFA/paperFB/paperUser/massInv/p 可见), CS每帧GPU执行。
+-- per-particle 气动闭环: 折角(与VS同源user.x)×本片速度 → 翻滚阻尼/
+-- 颤振修正 — 快速下坠的折纸更稳(纸飞机效应), 与CPU气动状态机的全局
+-- fallA插值叠加但不重复(状态机管宏观过程, 此处管per-particle差异)。
+local PAPER_CS_AERO = [[
+// === #1822 lua注入: 报纸(pv3==0) 折态气动 — CS每帧GPU执行 ===
+if(pv3==0u){
+    float foldG = clamp(paperUser.x / 1.5, 0.0, 1.0);
+    if(foldG > 0.01){
+        // 本片速度归一(终端坠速域~900px/s): 快折纸=稳定滑翔(纸飞机),
+        // 慢折纸=保持颤摆(半折纸片气动不稳定, 真实观感)
+        float spdN = clamp(length(p.velLife.xyz) / 900.0, 0.0, 1.0);
+        float stab = foldG * (0.45 + 0.55 * spdN);
+        paperFA.y *= mix(1.0, 0.35, stab);      // tumbleMul↓: 折+快→翻滚骤减
+        paperFA.x *= mix(1.0, 0.70, stab);      // flutterMul↓: 折态颤振减弱
+    }
+}
+]]
+
+-- 提交全部 shader 注入(幂等: 内容相同注入代数不变不重编)
+local function submitShaders()
+  local r1 = fcc.rpc("shader", "set_inject",
+                     { hook = "vs_type_deform", code = NEWSPAPER_VS_DEFORM })
+  local r2 = fcc.rpc("shader", "set_inject",
+                     { hook = "cs_paper_aero", code = PAPER_CS_AERO })
+  local ok1 = type(r1) == "table" and r1.ok == true
+  local ok2 = type(r2) == "table" and r2.ok == true
+  print("[papers] shader注入: vs_type_deform=" .. tostring(ok1) ..
+        " cs_paper_aero=" .. tostring(ok2) ..
+        " (gen=" .. tostring(r1 and r1.gen or "?") .. "/" ..
+        tostring(r2 and r2.gen or "?") .. ")")
+  return ok1 and ok2
+end
+
+-- ── #8445 报纸气动状态机(低频参数驱动; 折叠形变在VS) ─────────────────────
+-- THIS_PATH: source 惯用取文件路径 — 兼容宿主 chunkname 无"@"前缀的
+-- 情形(旧版 lua_plugin loadbuffer 无@ → sub(2)砍首字符 → fileSig 永败)
+local srcInfo = debug.getinfo(1, "S").source
+local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
+local function fileSig(path)
   local f = io.open(path, "rb")
   if not f then return nil end
   local data = f:read("*a")
@@ -338,9 +400,8 @@ local function sstep(a, b, x)
   return t * t * (3 - 2 * t)
 end
 
--- 当前图片纸片发射器的面板风强度(0..1; 无配置/解析失败=0)
--- 优先级: fcc.env_get("viewer.currentSource") → {dir}/.fcc_cache/{name}.fcc.json
--- → particles[]中selectedType==3且active的windStrength取最大(主导发射器)
+-- 面板风(0..1): viewer.currentSource → .fcc_cache/{name}.fcc.json →
+-- 纸片发射器(selectedType==3, active)的 windStrength 最大值
 local function readPanelWind()
   local ok, src = pcall(function() return fcc.env_get("viewer.currentSource") end)
   if not ok or type(src) ~= "string" or #src == 0 then return 0 end
@@ -367,106 +428,93 @@ local function readPanelWind()
       end
     end
   end
-  return clamp(best / 22.0, 0, 1)   -- 面板风0..~22+ → 0..1
+  return clamp(best / 22.0, 0, 1)
 end
 
--- 报纸气动状态机(常驻on_update): 面板风+动压闭环 → foldF → bend/气动实时插值
+-- 气动状态机: 面板风+动压闭环 → foldF惯性 → 10Hz set_params
+--   user.x = foldF*1.5 rad 折角(VS注入代码消费, GPU每帧读)
+--   fallA/fallB = 气动特性随折叠实时插值(展开滑翔↔折叠快坠)
 local function startAero(gen)
-  -- 气动两端点: 展开态(大面滑翔慢摆) / 折叠态(低阻快坠打转)
-  local A0 = { 0.50, 1.35, 0.05, 380 }   -- fallA展开: flutter/tumble/yawSpin/swayAmp
-  local A1 = { 0.32, 0.45, 0.35, 60 }    -- fallA折叠: 折纸低翻滚+快自旋
-  local B0 = { 0.32, 0.30, 1.15, 1.65 }  -- fallB展开: swayHz/glide/drag/mass
+  local A0 = { 0.50, 1.35, 0.05, 380 }   -- fallA展开
+  local A1 = { 0.32, 0.12, 0.35, 60 }    -- fallA折叠(翻滚近停, V形稳定)
+  local B0 = { 0.32, 0.30, 1.15, 1.65 }  -- fallB展开
   local B1 = { 0.95, 0.00, 0.28, 1.10 }  -- fallB折叠
-  -- #8445风主二审("只是1/4弧度弯曲"): bend0.95折角仅44°/端 — 提到2.40
-  -- (折角67°/端, V形开口45°=真对折形态; VS端bendAmt无钳制, 大值直通)
-  local bend0, bend1 = 0.20, 2.40        -- shape.bend: 微拱→深折V形
+  -- 折角映射(user.x): 下限26°基线微折 + 满折83° — foldF仅0.3即43°明显
+  -- 可见(翼投影收窄27%), 过程全程可辨; 满折79°时V开口22°两翼几乎对合
+  local FOLD_MIN, FOLD_MAX = 0.46, 1.45
 
-  local foldF = 0          -- 折叠态 0..1
+  local foldF = 0
   local lastParamF = -1
-  local panelWind = 0      -- 面板风(2s轮询)
+  local panelWind = 0
   local nextPoll = 0
   local ph1 = math.random() * 6.28
   local ph2 = math.random() * 6.28
-  -- #8445四轮(风主"折叠无过程"): 泊松阵风事件 — 每5-9s一次脉冲(幅度0.45-1.0,
-  -- 1.8s线性衰减包络), 强度×panelWind(阵风是风的脉动, 无风时凭空起风不物理)
+  -- 泊松阵风: 3.6s脉冲=2.1s满幅平台(深折驻留, 人眼确认V形)+1.5s释放;
+  -- 间隔2.5-6s随风强缩短
   local gustAmp, gustLeft = 0.0, 0.0
   local nextGust = 4 + math.random() * 5
-  local tick, lastT = 0, nil
+  local lastT = nil
 
   fcc.on_update(function(t)
-    if _G.__PAPERS_GEN ~= gen then return end   -- 旧代际回调自杀(热重载后)
+    if _G.__PAPERS_GEN ~= gen then return end   -- 旧代际回调自杀
     local dt = lastT and (t - lastT) or 0.1
     lastT = t
     if dt <= 0 or dt > 1 then dt = 0.1 end
-    tick = tick + 1
 
-    -- ① 面板风轮询(2s): 用户风滑条实时锚定(存档延迟写盘, 轮询吸收)
+    -- ① 面板风轮询(2s)
     if t >= nextPoll then
       nextPoll = t + 2.0
       local ok, w = pcall(readPanelWind)
       if ok and type(w) == "number" then panelWind = w end
     end
-    -- 微尺度湍流起伏(10%微幅装饰 — 主循环靠阵风脉冲, 对比度拉满:
-    -- 常态→平展滑翔, 阵风→深折快坠, 避免全程卡在半折叠中段)
     local turb = 0.5 + 0.5 * math.sin(t * 0.5 + ph1) * math.sin(t * 1.3 + ph2)
 
-    -- 泊松阵风事件驱动(折→弛豫展→再折循环; 六轮加速): 2s脉冲=1.2s满幅
-    -- 平台+0.8s线性释放; 间隔随风强缩短(强风=阵风密≈持续折叠/弱风=稀疏
-    -- 轻折); 幅度×panelWind(阵风是风的脉动) — **保底0.35**: 面板风读不到
-    -- /为0的场合(壁纸场景/存档缺风字段)纸片仍有折叠循环(风主核心诉求),
-    -- 有风时面板风调制增强
+    -- 阵风事件(幅度×max(panelWind,0.55)保底: 无面板风读数时仍有强折叠
+    -- 循环 — 风主钦定"折叠/展开过程要肉眼可辨"; 面板有风时叠加增强)
     if t >= nextGust then
       gustAmp = 0.75 + math.random() * 0.55
-      gustLeft = 2.0
-      nextGust = t + 1.2 + math.random() * 2.8 + (1 - panelWind) * 4
+      gustLeft = 3.6
+      nextGust = t + 2.5 + math.random() * 3.5 + (1 - panelWind) * 3
     end
     if gustLeft > 0 then gustLeft = gustLeft - dt end
     local gust = 0
     if gustLeft > 0 then
-      local env = (gustLeft > 0.8) and 1.0 or (gustLeft / 0.8)
-      gust = gustAmp * math.max(panelWind, 0.35) * env
+      local env = (gustLeft > 1.5) and 1.0 or (gustLeft / 1.5)
+      gust = gustAmp * math.max(panelWind, 0.55) * env
     end
 
-    -- ② 动压闭环: 当前drag定终端坠速(vTerm∝1/√drag), q=坠速+风压
-    -- 调试钩子: _G.__PAPERS_WIND_OVERRIDE 覆盖panelWind(debug-server /lua 可设)
+    -- ② 动压闭环: drag定终端坠速(vTerm∝1/√drag), q=坠速+风压
     local pwEff = panelWind
     if _G.__PAPERS_WIND_OVERRIDE ~= nil then pwEff = _G.__PAPERS_WIND_OVERRIDE end
     local dragCur = B0[3] + (B1[3] - B0[3]) * foldF
     local vTerm = 300 / math.sqrt(math.max(dragCur, 0.1))
     local windN = clamp(0.30 * pwEff + 0.10 * turb + gust, 0, 1)
-    local q = clamp((0.55 * vTerm + 560 * windN) / 900, 0, 1)
+    local q = clamp((0.25 * vTerm + 560 * windN) / 700, 0, 1)
 
-    -- ③ 折叠惯性跟随(不对称: 折快1.2s / 展慢1.8s; τ再快则10Hz提交步进
-    --    可感知跳变 — 深折幅度2.2×(dt/τ)≤0.19 bend/步, 翻滚姿态运动掩盖):
-    --    阈值带(0.42,0.88)上移拉宽: 恒定风下q落动态带内, 阵风冲高深折/
-    --    阵风歇弛豫展开(无风收敛展开/强风自持折叠/中风连续平衡)
-    local tgt = sstep(0.42, 0.88, q)
-    -- ③ 折叠惯性跟随(风主#8445六轮: "折叠展开是非常迅速的过程"!):
-    --    折0.55s/展0.8s — 阵风瞬折(<0.6s满折)风歇速展; 10Hz提交步进≤0.4
-    --    bend/步被翻滚姿态(tumbleMul1.35≈1.4转/s)运动掩盖, 视觉连续
-    local tau = (tgt > foldF) and 0.55 or 0.8
+    -- ③ 折叠惯性(折0.7s快折/展1.3s缓展 — 风主"折叠是非常迅速的过程")
+    -- sstep窗口(0.35,0.75): 阵风q 0.47-0.72 → foldF 0.2-0.93 全程明显
+    -- (旧窗0.42-0.88太靠上, 阵风q够不到深折区=折叠不可见的根因)
+    local tgt = sstep(0.35, 0.75, q)
+    local tau = (tgt > foldF) and 0.7 or 1.3
     foldF = clamp(foldF + (tgt - foldF) * math.min(dt / tau, 1), 0, 1)
 
-    -- ④ 连续提交(10Hz; fold动即提交):
-    --    bend=折叠形变(平面尺寸不变) / fallA+fallB=气动特性随折叠实时改变
+    -- ④ 10Hz节流提交(fold动才提交): user.x折角 + 气动插值
+    --    (参数走SSBO, VS/CS注入代码GPU每帧消费 — lua零每帧几何计算)
     if math.abs(foldF - lastParamF) > 0.002 then
       lastParamF = foldF
       local function mx(a, b) return a + (b - a) * foldF end
       fcc.rpc("particle", "set_params", {
         type = 3, variant = 0,
-        shape = { 0, 1.3, 1.55, mx(bend0, bend1) },
+        shape = { 0, 1.3, 1.55, 0.001 },    -- bend微(随机弯0.1幅度), 折角走user
+        user = { FOLD_MIN + (FOLD_MAX - FOLD_MIN) * foldF, 0, 0, 0 },
         fallA = { mx(A0[1], A1[1]), mx(A0[2], A1[2]), mx(A0[3], A1[3]), mx(A0[4], A1[4]) },
         fallB = { mx(B0[1], B1[1]), mx(B0[2], B1[2]), mx(B0[3], B1[3]), mx(B0[4], B1[4]) } })
     end
   end)
 end
 
--- ── 热重载watchdog(#8448六轮修): 独立于状态机的永生回调 ──────────────────
--- 根因(五轮事故): ①状态机回调内的fileSig检查在copy部分写入时dofile半文件,
---   头部已递增gen→旧代际全体自杀+dofile失败→全灭且永不恢复(重试逻辑死在
---   已死回调里) → set_params冻结、渲染恒定。
--- 修复: watchdog无gen检查(仅_G.__PAPERS_WD防重注册), 状态机死活不影响;
---   0.5Hz双稳确认(连续同hash才触发, 消copy中间态) + dofile失败下周期自愈。
+-- ── 热重载watchdog(#8448): 永生回调, 0.5Hz双稳确认, dofile自重载 ─────────
+-- 重载后本脚本重执行: 重新注册变体+重提交注入(幂等)+重启状态机(代际号)
 if not _G.__PAPERS_WD then
   _G.__PAPERS_WD = true
   local wdSig = fileSig(THIS_PATH)
@@ -475,7 +523,7 @@ if not _G.__PAPERS_WD then
     if math.floor(t * 2) % 2 ~= 0 then return end    -- 0.5Hz
     local sig = fileSig(THIS_PATH)
     if sig and wdSig and sig ~= wdSig then
-      local sig2 = fileSig(THIS_PATH)                 -- 双稳确认
+      local sig2 = fileSig(THIS_PATH)                 -- 双稳确认(消copy中间态)
       if sig2 == sig then
         wdSig = sig
         print("[papers] watchdog: 检测到脚本修改, 热重载...")
@@ -487,13 +535,15 @@ if not _G.__PAPERS_WD then
   end)
 end
 
--- ── 应用: 注册全部变体(幂等; 未就绪返回false供重试) ──────────────────────
+-- ── 应用: 注册全部变体 + 提交shader注入(幂等; 未就绪返回false重试) ────────
 local texCache = {}
 local function applyOnce()
+  -- shader注入不依赖粒子就绪(shaderMgr全局; 冷启动早于GL=注入先于首编译)
+  submitShaders()
   local info = fcc.rpc("particle", "info")
   if not info or info.ready ~= true then return false end
   for i, d in ipairs(PAPERS) do
-    local v = i - 1   -- 覆盖内置槽位 32+v (variant索引0..9)
+    local v = i - 1   -- 覆盖内置槽位 32+v
     fcc.rpc("particle", "register_variant", {
       type = 3, slot = 32 + v, id = d.id, cn = d.cn, en = d.en,
       translations = d.tr })
@@ -509,29 +559,25 @@ local function applyOnce()
       return false
     end
   end
-  -- 不提交mesh: 保持C++原生paper quad(报纸折叠全走shape.bend连续通道,
-  -- 平面尺寸恒定; #8445风主: 折叠绝不改变尺寸/无关键帧跳变)
   return true
 end
 
-math.randomseed((os.time() % 100000) + 1822)   -- 阵风相位/时刻每次运行不同
+math.randomseed((os.time() % 100000) + 1822)
 local gen = (_G.__PAPERS_GEN or 0) + 1         -- 代际号: 热重载后旧回调自杀
 _G.__PAPERS_GEN = gen
 
 local applied = applyOnce()
 if applied then
-  print("[papers] 10种纸片变体已注册(报纸气动折叠状态机已启动)")
+  print("[papers] v6 WATCHDOG触发成功: 10种纸片+V折shader注入(气动状态机启动)")
   startAero(gen)
 else
-  -- 冷启动: 自动加载早于粒子GL就绪 → on_update轮询重试(就绪后一次到位)
-  -- 失败上限保护: 贴图生成/上传持续失败时放弃并留日志(不无限刷)
   print("[papers] 粒子系统未就绪, 等待重试...")
   local attempts = 0
   fcc.on_update(function()
     if _G.__PAPERS_GEN ~= gen then return end
     if applied then return end
     attempts = attempts + 1
-    if attempts > 200 then return end   -- ~数十秒后放弃
+    if attempts > 200 then return end
     local ok, err = pcall(applyOnce)
     if ok and err then
       applied = true

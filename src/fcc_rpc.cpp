@@ -11,6 +11,8 @@
 //              variant, set_pixels/set_mesh, set_params, info, ensure_slots...)
 //   fbx     — load/unload/info/pause/speed/loop/seek/anim/orbit/auto_rotate/
 //             mesh_snapshot (fbx_rpc.cpp)
+//   shader  — #1822 set_inject/info (Lua运行时GLSL注入, @LUA_INJECT:hook标记
+//             行整行替换 + 热重载组 ≤500ms 重编译; 全局通用非粒子专用)
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -28,6 +30,7 @@
                            // executeUIActionNow(所有模式所有UI功能调用)
 #include "main_dispatch.h" // #1826: mainThreadSync(ui.trigger_sync主线程执行)
 #include "keybind_system.h" // #1826: keybinds().actions() 动作清单
+#include "shader_manager.h" // #1822: shader域 — Lua运行时注入/热更新
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -43,6 +46,46 @@ bool rpcParticle(const char* op, const nlohmann::json& args, nlohmann::json& out
 bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
 } // namespace fccrpc
+
+// ---- #1822: shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
+// 能力矩阵(#8475/#8478): lua 经本域提交 GLSL 代码片段 → shader 源标记行
+// (@LUA_INJECT:hook)整行替换 → 所属热重载组 ≤500ms 内重编译(内容寻址缓存
+// 自动失效; 编译失败由各组 rebuild 兜底保留旧 program, 画面不崩)。
+// 与文件热重载(#1632)正交共存: shader 文件改动/注入改动任一触发重建,
+// getSource 每次重新拼接(文件新内容+当前注入)。
+namespace {
+bool rpcShader(const char* op, const nlohmann::json& args, nlohmann::json& out) {
+    if (!strcmp(op, "set_inject")) {
+        // args: {hook, code?} — code 缺省/null/空串 = 清除该 hook 注入
+        std::string hook = args.value("hook", "");
+        if (hook.empty()) {
+            out["error"] = "set_inject: missing hook";
+            return true;
+        }
+        std::string code = args.value("code", "");
+        unsigned gen = shaderMgr::setLuaInject(hook.c_str(), code.c_str());
+        out["ok"] = true;
+        out["gen"] = gen;
+        out["cleared"] = code.empty();
+        // 生效链: pollHotReload(主线程, ≤500ms 节流) 收组 → rebuild →
+        // 重新 getSource(拼接注入) → 内容寻址重编译。
+        out["apply"] = "async (<=500ms via pollHotReload group rebuild)";
+        return true;
+    }
+    if (!strcmp(op, "info")) {
+        // 注入表 + 热重载诊断
+        nlohmann::json inj = nlohmann::json::parse(shaderMgr::getLuaInjectsJson(),
+                                                    nullptr, false);
+        out["injects"] = inj.is_discarded()
+                             ? nlohmann::json::object() : std::move(inj);
+        out["content_version"] = shaderMgr::version();
+        out["reload_count"] = shaderMgr::reloadCount();
+        return true;
+    }
+    out["error"] = std::string("shader: unknown op '") + op + "'";
+    return true;
+}
+} // namespace
 
 namespace {
 
@@ -224,6 +267,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (!strcmp(domain, "particle")) handled = fccrpc::rpcParticle(op, args, out);
         else if (!strcmp(domain, "fbx")) handled = fccrpc::rpcFbx(op, args, out);
         else if (!strcmp(domain, "overlay")) handled = fccrpc::rpcOverlay(op, args, out);
+        else if (!strcmp(domain, "shader")) handled = rpcShader(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;

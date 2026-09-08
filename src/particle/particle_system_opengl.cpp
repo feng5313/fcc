@@ -735,15 +735,16 @@ void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
 // #1815: per-variant Shader 参数(动态注册/修改; binding=13 SSBO)
 // ============================================================================
 void ParticleSystem::setVariantParams(int type, int variantIdx,
-                                      const float shape[4], const float fallA[4],
-                                      const float fallB[4]) {
+                                       const float shape[4], const float fallA[4],
+                                       const float fallB[4], const float user[4]) {
     if (type < 0 || type >= 17 || variantIdx < 0 || variantIdx >= 16) return;
-    int off = (type * 48 + variantIdx * 3) * 4;
+    int off = (type * 64 + variantIdx * 4) * 4;   // #1822: 4×vec4/变体(+user通道)
     {
         std::lock_guard<std::mutex> lk(variantMtx_);
         if (shape) memcpy(&variantParams_[off + 0],  shape,  4 * sizeof(float));
         if (fallA) memcpy(&variantParams_[off + 4],  fallA,  4 * sizeof(float));
         if (fallB) memcpy(&variantParams_[off + 8],  fallB,  4 * sizeof(float));
+        if (user)  memcpy(&variantParams_[off + 12], user,   4 * sizeof(float));
     }
     variantDirty_.store(true);
 }
@@ -755,16 +756,18 @@ void ParticleSystem::initVariantParamsFromRegistry() {
         VariantParams snap[16];
         reg.snapshotParams(t, snap);
         // 未注册类型 snapshot 填默认 VariantParams{} = 零回归基准
-        // (shape=(0,1,1,0) / fallA=(1,1,0,0) / fallB=(0,0,1,1))
-        int off = t * 48 * 4;
+        // (shape=(0,1,1,0) / fallA=(1,1,0,0) / fallB=(0,0,1,1) / user=(0,0,0,0))
+        int off = t * 64 * 4;   // #1822: 4×vec4/变体
         for (int v = 0; v < 16; v++) {
-            memcpy(&variantParams_[off + v * 12 + 0],  snap[v].shape,  16);
-            memcpy(&variantParams_[off + v * 12 + 4],  snap[v].fallA,  16);
-            memcpy(&variantParams_[off + v * 12 + 8],  snap[v].fallB,  16);
+            memcpy(&variantParams_[off + v * 16 + 0],  snap[v].shape,  16);
+            memcpy(&variantParams_[off + v * 16 + 4],  snap[v].fallA,  16);
+            memcpy(&variantParams_[off + v * 16 + 8],  snap[v].fallB,  16);
+            memcpy(&variantParams_[off + v * 16 + 12], snap[v].user,   16);
         }
     }
     variantDirty_.store(true);
 }
+
 
 void ParticleSystem::ensureVariantSSBO() {
     if (variantSSBO_) return;
@@ -2469,18 +2472,22 @@ void ParticleSystem::reloadPrograms() {
     }
 
     if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort || !n.bbSort || !n.render) {
+        lastReloadOk_.store(false);   // #1822: 编译状态回报(lua注入验证)
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
         return;  // 析构兜底删除新对象
     }
     if ((meshProgram_ || meshTotalVerts_ > 0) && !n.mesh) {
+        lastReloadOk_.store(false);   // #1822
         dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
         return;
     }
     if (rainProgram_ && !n.rain) {
+        lastReloadOk_.store(false);   // #1822
         dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
         return;
     }
     if (rippleSimReady_ && (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender)) {
+        lastReloadOk_.store(false);   // #1822
         dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
         return;
     }
@@ -2516,6 +2523,7 @@ void ParticleSystem::reloadPrograms() {
     n.physics = n.emit = n.defrag = n.compact = n.sort = n.bbSort = n.render = 0;
     n.mesh = n.rain = 0;
     n.rippleDrop = n.rippleUpdate = n.rippleRender = 0;
+    lastReloadOk_.store(true);   // #1822: 编译状态回报(lua注入验证)
     dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
 }
 

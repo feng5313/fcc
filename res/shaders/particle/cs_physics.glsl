@@ -49,9 +49,10 @@ uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边�
 // === #1815: 动态变体系统 ===
 // uTexBase[type]=每类型贴图基址(variantIdx = typeColor.y - base; -1=无变体域)
 uniform int uTexBase[17];
-// varParams[type*48+variant*3+i] (binding=13; 与 vs_particle_mesh 同布局):
+// varParams[type*64+variant*4+i] (binding=13; 与 vs_particle_mesh 同布局):
 //   i=0 shape(mode,aspect,scale,bend) / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
-//   / 2 fallB(swayHz,glide,dragMul,massMul) — 默认=旧硬编码观感(零回归)
+//   / 2 fallB(swayHz,glide,dragMul,massMul) / 3 user(#1822 lua自由通道)
+//   — 默认=旧硬编码观感(零回归)
 layout(std430, binding = 13) readonly buffer VariantParams { vec4 varParams[]; };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
@@ -414,12 +415,21 @@ void main(){
     // 默认 fallA=(1,1,0,0) fallB=(0,0,1,1) = 旧硬编码观感(零回归)
     vec4 paperFA = vec4(1.0, 1.0, 0.0, 0.0);   // flutterMul, tumbleMul, yawSpin, swayAmp
     vec4 paperFB = vec4(0.0, 0.0, 1.0, 1.0);   // swayHz, glide, dragMul, massMul
+    vec4 paperUser = vec4(0.0);                // #1822 user通道(lua注入代码消费)
     if(type==3u){
         uint pv3 = uint(clamp(p.typeColor.y - float(uTexBase[3]), 0.0, 15.0));
-        paperFA = varParams[3*48 + pv3*3 + 1];
-        paperFB = varParams[3*48 + pv3*3 + 2];
+        paperFA   = varParams[3*64 + pv3*4 + 1];
+        paperFB   = varParams[3*64 + pv3*4 + 2];
+        paperUser = varParams[3*64 + pv3*4 + 3];
         // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
         massInv /= max(paperFB.w, 0.05);
+        // ===== #1822: Lua 注入钩子 — 纸片气动特性扩展入口 =====
+        // 本体只放标记行: shader.set_inject("cs_paper_aero", code) 注册的
+        // GLSL(Lua运行时提交)整行替换此标记 → 重编译 → CS每帧GPU执行。
+        // 作用域可见: type(uint)/pv3(纸片变体号)/paperFA,paperFB,paperUser/
+        // massInv/gravity/dt/p(seed,vel,pos,rot...)。修改质量/重力/后续
+        // drag/翻滚扭矩块消费的参数即可改变气动特性(与VS形变闭环)。
+        // @LUA_INJECT:cs_paper_aero
     }
     // 空气阻力系数: 从质量推导
     // 质量为0的粒子(萤火虫/蒲公英): 极低阻力, 保持灵动飞舞

@@ -27,14 +27,18 @@
 
 namespace particles {
 
-// 每变体 Shader 参数(与 GLSL variantParams SSBO 布局一致: 3×vec4)
+// 每变体 Shader 参数(与 GLSL variantParams SSBO 布局一致: 4×vec4)
 //   shape: [mode, aspect, scale, bend]   — VS 外形(形状模式/纵横比/缩放/弯曲)
 //   fallA: [flutterMul, tumbleMul, yawSpin, swayAmp]  — CS 翻滚/摆动
 //   fallB: [swayHz, glide, dragMul, massMul]          — CS 滑翔/阻力/质量
+//   user:  [#1822 lua 自由通道] — 语义完全由 lua 注入的 shader 代码定义
+//          (如报纸折角驱动/姿态锁定系数); 本体 VS/CS 内置逻辑零消费,
+//          lua 低频 set_params 更新 → SSBO → GPU 每帧读取
 struct VariantParams {
     float shape[4] = {0, 1, 1, 0};
     float fallA[4] = {1, 1, 0, 0};
     float fallB[4] = {0, 0, 1, 1};
+    float user[4] = {0, 0, 0, 0};
     bool  custom = false;  // lua/外部设置过(区别于内置默认)
 };
 

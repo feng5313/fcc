@@ -453,15 +453,19 @@ public:
     void setAtlasUVs(const float* uvs, int count);
     // === #1815: per-variant Shader 参数(Lua动态注册/修改) ===
     // 布局与 GLSL VariantParams SSBO(binding=13)严格一致:
-    //   variantParams_[type*48 + variant*3 + i*4 + c]  (i: 0=shape 1=fallA 2=fallB)
+    //   variantParams_[type*64 + variant*4*4 + i*4 + c]
+    //   (i: 0=shape 1=fallA 2=fallB 3=user)
     //   shape = (mode, aspect, scale, bend); fallA = (flutterMul, tumbleMul, yawSpin,
-    //   swayAmp); fallB = (swayHz, glide, dragMul, massMul)
+    //   swayAmp); fallB = (swayHz, glide, dragMul, massMul);
+    //   user = (#1822 lua 自由通道, 语义由 lua 注入 shader 代码定义)
     // 线程安全: 任意线程写CPU副本+置脏; GL线程帧循环消费dirty上传GPU
     void setVariantParams(int type, int variantIdx,
                           const float shape[4], const float fallA[4],
-                          const float fallB[4]);
+                          const float fallB[4], const float user[4] = nullptr);
     // 从 ParticleRegistry 快照全量初始化(粒子系统 init 后调用一次; 零回归默认)
     void initVariantParamsFromRegistry();
+    // #1822: 最近一次 shader 热重载(含 Lua 注入)编译成败 — lua 注入后轮询验证
+    bool lastShaderReloadOk() const { return lastReloadOk_.load(); }
     // #1674: 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
     void killFireParticles();
     // #1675: 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
@@ -759,8 +763,9 @@ private:
     int atlasCount_ = 0;
     // === #1815: per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
     std::mutex variantMtx_;
-    float variantParams_[17 * 16 * 3 * 4] = {};
+    float variantParams_[17 * 16 * 4 * 4] = {};  // #1822: 4×vec4/变体(+user通道)
     std::atomic<bool> variantDirty_{false};
+    std::atomic<bool> lastReloadOk_{true};   // #1822: shader热重载(含Lua注入)编译状态
     uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
     void ensureVariantSSBO();        // GL线程: 懒创建+首上传
     void uploadVariantParamsGL();    // GL线程: dirty时整表上传(52KB, 低频)

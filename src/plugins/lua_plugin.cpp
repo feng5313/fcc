@@ -2415,7 +2415,30 @@ static void loadAutoScripts() {
     }
 
     if (!usedList) {
+        // #1822(风主钦定, 与 shaderMgr #1786 同哲学): 开发树直接运行
+        // build 目录 exe 时**优先识别项目源码树 lua/** — 从 exe 目录逐级
+        // 向上(≤4级)探测 <ancestor>/lua, 命中即直接加载源码脚本(改源码
+        // 即热生效, 禁止任何复制副本链); 安装版(各级无源码树)自然回落
+        // exe\lua 不受影响。
+        fs::path scriptsDirOverride;
+        {
+            fs::path dir = exeDirPath;
+            for (int up = 0; up < 4; up++) {
+                if (!dir.has_parent_path()) break;
+                dir = dir.parent_path();
+                if (dir.empty() || dir == dir.root_path()) break;
+                fs::path cand = dir / "lua";
+                if (fs::exists(cand) && fs::is_directory(cand) &&
+                    fs::exists(cand / "particle-papers.lua")) {
+                    scriptsDirOverride = cand;
+                    luaLog("[Lua] dev tree lua dir detected: %s",
+                           pathToUtf8(cand).c_str());
+                    break;
+                }
+            }
+        }
         fs::path scriptsDir = exeDirPath / "lua";
+        if (!scriptsDirOverride.empty()) scriptsDir = scriptsDirOverride;
         // #1637: 安装程序版 — exe 旁无 lua/ 时向主 exe 查询尾部提取的
         // 临时脚本目录(插件 DLL 不链接主 exe 符号, 走 C 导出 + GetProcAddress)
         if (!fs::exists(scriptsDir)) {
@@ -2456,7 +2479,12 @@ static void loadAutoScripts() {
                     std::string buf(sz, '\0');
                     size_t rd = fread(buf.data(), 1, sz, f);
                     buf.resize(rd);
-                    int r = luaL_loadbuffer(g_L, buf.data(), buf.size(), path.c_str());
+                    // #1822: chunkname 必须 "@" 前缀 — Lua语义中 source="@path"
+                    // 表示文件来源; 无@时脚本内 debug.getinfo(1,"S").source:sub(2)
+                    // (社区标准取文件路径惯用法)会砍掉路径首字符 → 脚本自监控
+                    // 热重载(watchdog fileSig)全部静默失效。
+                    std::string chunk = "@" + path;
+                    int r = luaL_loadbuffer(g_L, buf.data(), buf.size(), chunk.c_str());
                     if (r == LUA_OK) r = lua_pcall(g_L, 0, LUA_MULTRET, 0);
                     if (r != LUA_OK) {
                         const char* err = lua_tostring(g_L, -1);
