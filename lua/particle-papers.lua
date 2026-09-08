@@ -375,10 +375,12 @@ end
 local function startAero(gen)
   -- 气动两端点: 展开态(大面滑翔慢摆) / 折叠态(低阻快坠打转)
   local A0 = { 0.50, 1.35, 0.05, 380 }   -- fallA展开: flutter/tumble/yawSpin/swayAmp
-  local A1 = { 0.32, 0.50, 0.28, 60 }    -- fallA折叠
+  local A1 = { 0.32, 0.45, 0.35, 60 }    -- fallA折叠: 折纸低翻滚+快自旋
   local B0 = { 0.32, 0.30, 1.15, 1.65 }  -- fallB展开: swayHz/glide/drag/mass
   local B1 = { 0.95, 0.00, 0.28, 1.10 }  -- fallB折叠
-  local bend0, bend1 = 0.20, 0.95        -- shape.bend: 轻拱→强折拱(平面尺寸不变)
+  -- #8445风主二审("只是1/4弧度弯曲"): bend0.95折角仅44°/端 — 提到2.40
+  -- (折角67°/端, V形开口45°=真对折形态; VS端bendAmt无钳制, 大值直通)
+  local bend0, bend1 = 0.20, 2.40        -- shape.bend: 微拱→深折V形
 
   local foldF = 0          -- 折叠态 0..1
   local lastParamF = -1
@@ -410,9 +412,12 @@ local function startAero(gen)
     local windN = clamp(0.72 * panelWind + 0.28 * turb, 0, 1)
     local q = clamp((0.55 * vTerm + 560 * windN) / 900, 0, 1)
 
-    -- ③ 折叠惯性跟随(τ=1.1s慢化): 无风收敛展开/强风自持折叠/中风连续平衡
+    -- ③ 折叠惯性跟随(不对称: 折快1.2s / 展慢1.8s; τ再快则10Hz提交步进
+    --    可感知跳变 — 深折幅度2.2×(dt/τ)≤0.19 bend/步, 翻滚姿态运动掩盖):
+    --    无风收敛展开/强风自持折叠/中风连续平衡
     local tgt = sstep(0.30, 0.55, q)
-    foldF = clamp(foldF + (tgt - foldF) * math.min(dt / 1.1, 1), 0, 1)
+    local tau = (tgt > foldF) and 1.2 or 1.8
+    foldF = clamp(foldF + (tgt - foldF) * math.min(dt / tau, 1), 0, 1)
 
     -- ④ 连续提交(10Hz步进≤0.02级 — VS每帧读取, 平滑无跳变):
     --    bend=折叠形变(平面尺寸不变) / fallA+fallB=气动特性随折叠实时改变
