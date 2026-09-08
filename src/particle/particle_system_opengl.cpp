@@ -42,6 +42,8 @@ namespace particles {
 
 namespace {
 bool isWindEmitBoostType(ParticleType t) {
+    // #1836(风主#8484): 落叶/花瓣/纸片/火星的boost豁免统一在uploadEmitterData的
+    // emitFidelity 处理(与云雾/烟雾/流星同类), 此处保留原判定供其余类型使用
     return t == ParticleType::Leaf || t == ParticleType::Petal
         || t == ParticleType::Dandelion || t == ParticleType::Paper
         || t == ParticleType::Spark;
@@ -1208,16 +1210,40 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
-        const bool meteorEmit = (em.type == ParticleType::Spark && em.textureIndex == 8);
-        // #1726b: 微风/低音发射加速仅在发射率≥1时生效 —
-        //   发射率<1时实际发射率必须严格=参数值 (风主指示: 所有粒子 0.1/s=平均10秒1颗);
-        //   流星=罕见天象, 任何情况都不加速
-        // #1755(风主#8298): typeBoost只加速发射率(见下方emitExpected), 不再膨胀配额 —
-        //   effMaxP恒=maxParticles, Emit CS配额/aliveLimit/csRange全部严格
+        // #1836(风主#8484): 发射率保真 — 落叶/花瓣/纸片/云雾/烟雾/火星(含流星
+        // 全部变体)的实际发射率恒严格=「发射率(/秒)」参数值, 任何情况(微风/
+        // 低音/任意发射率档位)都不加速 (原流星#1726b豁免语义推广到全部飘落类,
+        // 参照流星"参数0.3/秒=实际0.3/秒"的守恒标准); 蒲公英等其余类型保留
+        // 原微风/低音加速 (仅发射率≥1时生效)。
+        const bool emitFidelity =
+            em.type == ParticleType::Leaf || em.type == ParticleType::Petal ||
+            em.type == ParticleType::Paper || em.type == ParticleType::Steam ||
+            em.type == ParticleType::Smoke || em.type == ParticleType::Spark;
+        // #1755(风主#8298): typeBoost只加速发射率(见下方emitExpected), 不膨胀配额;
+        // #1836: 保真类完全豁免boost — boost曾是"实际发射率≠参数"的直接来源(×1..32)
         const float typeBoost =
-            (emitBoosting && isWindEmitBoostType(em.type) && !meteorEmit && em.emitRate >= 1.0f)
+            (emitBoosting && isWindEmitBoostType(em.type) && !emitFidelity && em.emitRate >= 1.0f)
                 ? emitBoost : 1.0f;
-        const int effMaxP = std::max(em.maxParticles, 1);
+        // #1836: 发射率守恒的配额保证 — 稳态活粒子数=发射率×寿命, Emit CS 每发射器
+        // 配额(velParams.x)必须≥该需求, 否则配额满员拒绝发射 → 实际发射率被压到
+        // maxParticles/life << 参数值 (落叶15配额/12s寿命: 参数5.6/s实测仅1.25/s=22%,
+        // 火星30→6.7, 云雾10→2.3 — "完全对不上"的物理根因)。
+        // 保真类配额自动扩至 ceil(rate×life)+1 (流星0.3×1.8→2≪20观感不变);
+        // 其余类型严格=maxParticles (#1755语义不变)。全局池1048576充裕, csRange
+        // 由maxLiveSlot动态自适应, 死亡归还emitterAlive — 扩容零额外成本。
+        int effMaxP = std::max(em.maxParticles, 1);
+        if (emitFidelity) {
+            // 火星按最坏变体寿命计: cs_emit对萤火虫(sv5)强制寿命30±20s, 覆盖
+            // 面板寿命 — 按3s均值算配额会让萤火虫高发射率仍被压 (流星sv8均值
+            // 1.8s不受影响: 0.3×30→10 < 20 默认配额内)
+            float lifeQ = tp.lifeBase;
+            if (em.type == ParticleType::Spark)
+                lifeQ = std::max(lifeQ, 30.0f);
+            const int rateNeed =
+                (int)std::ceil((double)em.emitRate * (double)lifeQ) + 1;
+            if (rateNeed > effMaxP)
+                effMaxP = rateNeed;
+        }
 
         EmitterGPUData g = {};
         // R17(风主#8311"坐标系完全错误,参照昆虫重写"): 撤销R16鱼y↔z交换 —
