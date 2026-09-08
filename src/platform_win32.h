@@ -27,8 +27,13 @@ int dpii(int logicalPx);
 /// 从 Windows 命令行获取 Unicode 安全的 UTF-8 argv
 std::vector<std::string> getUtf8Argv();
 
-/// 终止已存在的 fcc.exe 进程（单实例强制）
-void killExistingInstance();
+/// 终止已存在的同路径 fcc.exe 进程（单实例强制）
+/// killResident=false: 驻留(速退关)实例受保护, 仅终止速退实例
+///   （"允许多开"开启时速退新实例仅替换旧速退实例）
+/// killResident=true: 严格单实例 — 连驻留实例一并终止, 保留新的关闭老的
+///   （"允许多开"未勾选时）。壁纸模式(fcc_desktop_mode/PID文件)、截屏进程、
+///   插件忙碌实例在任何模式下都受保护不受影响 (#8463)
+void killExistingInstance(bool killResident = false);
 
 /// 终止其他音乐模式 fcc.exe 进程（即使处于速退关闭(驻留)也终止）
 void killMusicInstances();

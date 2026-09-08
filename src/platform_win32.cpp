@@ -172,7 +172,9 @@ std::vector<std::string> getUtf8Argv() {
 }
 
 // ============================================================================
-// 单实例强制（速退关闭(驻留)实例受保护，速退开启实例被终止）
+// 单实例强制（速退开启实例总是被终止；驻留实例仅在 killResident=false 时受保护）
+// #8463: killResident=true = 严格单实例（未勾选"允许多开"）— 驻留实例一并终止,
+//        保留新的关闭老的; 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
 // 注意：仅当目标进程与本进程的 exe 完整路径相同时才视为"同一实例"。
 //       不同路径（例如 D:\work\fcc\build\debug\fcc.exe 与发布版安装路径）互不影响。
 // ============================================================================
@@ -181,7 +183,7 @@ static bool getProcessFullPath(HANDLE hProc, wchar_t* buf, DWORD bufCnt) {
     return QueryFullProcessImageNameW(hProc, 0, buf, &bufCnt) != FALSE;
 }
 
-void killExistingInstance() {
+void killExistingInstance(bool killResident) {
     DWORD myPid = GetCurrentProcessId();
     // 本进程 exe 完整路径（用于路径比较；不同构建/安装路径互不杀）
     wchar_t myPath[MAX_PATH] = {};
@@ -225,18 +227,18 @@ void killExistingInstance() {
                         dbgPrint("[fcc] 跳过截屏进程 PID=%lu\n", pe.th32ProcessID);
                         continue;
                     }
-                    // 检查目标进程是否受保护（速退关闭(驻留) 或 插件忙碌）
+                    // 检查目标进程是否受保护（插件忙碌/壁纸始终保护；驻留仅非严格模式保护）
                     bool isProtected = false;
                     HWND hw = nullptr;
                     while ((hw = FindWindowExW(nullptr, hw, L"fccWindow", nullptr)) != nullptr) {
                         DWORD wndPid = 0;
                         GetWindowThreadProcessId(hw, &wndPid);
                         if (wndPid != pe.th32ProcessID) continue;
-                        // 速退关闭(驻留)
-                        if (GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
+                        // 速退关闭(驻留): killResident=true(严格单实例 #8463)时不再受保护
+                        if (!killResident && GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
                         // 插件忙碌（任意 fcc_plugin_* 属性）
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
-                        // 桌面背景模式：不被其他 fcc 进程替代/杀死
+                        // 桌面背景模式：不被其他 fcc 进程替代/杀死（任何模式下保护 #8463）
                         if (GetPropW(hw, L"fcc_desktop_mode")) { isProtected = true; break; }
                     }
                     if (isProtected) {
@@ -248,7 +250,8 @@ void killExistingInstance() {
                         TerminateProcess(hProc, 0);
                         WaitForSingleObject(hProc, 2000);
                         CloseHandle(hProc);
-                        dbgPrint("[fcc] 已终止速退开启实例 PID=%lu\n", pe.th32ProcessID);
+                        dbgPrint("[fcc] 已终止旧实例 PID=%lu%s\n", pe.th32ProcessID,
+                                 killResident ? " (严格单实例)" : "");
                     }
                 }
             } while (Process32NextW(snap, &pe));

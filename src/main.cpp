@@ -188,9 +188,11 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
-  // ---- 单实例强制（#8462: 移至 settingsInit 之后，读取"允许多开"配置） ----
-  // 允许多开+本实例以驻留(速退关)模式启动 → 不杀已有实例；
-  // 速退模式只允许单实例 → 本实例速退开启时照常替换旧实例。
+  // ---- 单实例强制（#8462/#8463: 移至 settingsInit 之后，读取"允许多开"配置） ----
+  // 未勾选"允许多开"=严格单实例：保留新的关闭老的 — 连驻留实例一并替换；
+  // 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
+  // 勾选"允许多开"：驻留启动 → 不杀已有实例（多开）；速退启动 → 仅替换
+  // 旧速退实例（速退模式只允许单实例）。
   // 驻留判定与文件末尾 applyResidentMode 启动逻辑保持一致。
   {
     bool startupResident =
@@ -199,7 +201,7 @@ int main(int argc, char **argv) {
     if (g_config.allowMultiInstance && startupResident) {
       dbgPrint("[fcc] 允许多开: 跳过单实例检查(驻留模式启动)\n");
     } else {
-      killExistingInstance();
+      killExistingInstance(!g_config.allowMultiInstance);
     }
   }
 #endif
