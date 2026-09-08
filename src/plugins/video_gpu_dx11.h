@@ -39,6 +39,11 @@ public:
     bool ensureSize(int w, int h);
     bool begin(int slot);
     bool end(int slot); // false：NV lock/blit 失败，调用方不得 publish 该槽
+    /// #1824: end() 中"双 fence 超时"(waitGlDone 12+40ms 全败)的连续次数。
+    /// 持续增长 = 本 GL 上下文的命令队列被驱动楔死（围栏永不信号），任何
+    /// 后续命令只能排在楔死命令之后 — 唯一出路是销毁整个 GL 上下文。
+    /// 任何一次成功 end() 归零。
+    int wedgeStreak() const { return m_wedgeStreak; }
     void noteSeek(); // 循环/seek 后跳过若干帧 lock，避免解码器重置时楔死
     /// #1806 lite-GL 首帧锁存：mpv 画进普通 GL FBO（复用画目标），glReadPixels
     /// 回读 RGBA 到 SW 三缓冲 — 预读槽 firstFrameReady 锁存路径（无 interop）。
@@ -98,6 +103,7 @@ private:
     int m_retireN = 0;
     int m_w = 0, m_h = 0;
     int m_skipBlit = 0;
+    int m_wedgeStreak = 0; // #1824: 连续"双fence超时"计数（成功end()归零）
     bool m_ok = false;
     bool m_lite = false;   // true=仅 GL 上下文（无 interop 设备/槽）
     int m_knownMode = 0;   // #1806 历史探测成功模式：0=未知 1=MemoryObject 2=NvHost（downgrade 保留）

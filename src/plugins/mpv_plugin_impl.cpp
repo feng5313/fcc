@@ -1290,6 +1290,12 @@ bool vp_gpu_path_active(VideoPluginHandle* h) {
 bool vp_acquire_gpu_frame(VideoPluginHandle* h, void** outD3dTex, int* outW, int* outH) {
     if (!h || !h->player || !outD3dTex || !outW || !outH) return false;
     try {
+        // #1824: GL 队列楔死自恢复 hook — 渲染线程检测到连续双 fence 超时后
+        // 已停靠（本函数由主线程每帧调用，gpuPathActive 为真期间必达）。
+        // 在此执行拆 interop + SW 渲染上下文重建（主线程才能安全停/起渲染
+        // 线程），随后返回 false 让 renderer 本帧落 SW 分支继续播放。
+        if (h->player->gpuWedgeTripped())
+            h->player->recoverFromGpuWedge();
         return h->player->acquireGpuFrame(outD3dTex, outW, outH);
     } catch (...) {
         dbgPrint("[插件] vp_acquire_gpu_frame 异常(已捕获)\n");

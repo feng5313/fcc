@@ -104,6 +104,17 @@ public:
     void applyRotateForPlayback();
 #ifdef _WIN32
     void destroyGpuInterop();
+    /// #1824: NV-DX interop GL 队列楔死检测（渲染线程置位，主线程消费）。
+    /// 触发条件：end() 连续 20 次"双 fence 超时"（12+40ms 全败）= GL 上下文
+    /// 命令队列被驱动永久楔死（4K 实测：围栏永不信号，画面冻在第1帧，
+    /// watchdog frame-step/loadfile replace 均无法自救）。
+    bool gpuWedgeTripped() const { return m_gpuWedgeTripped.load(std::memory_order_acquire); }
+    /// #1824: 主线程执行的自恢复：停渲染线程 → 拆 interop（销毁楔死 GL 上下文）
+    /// → 重建 SW 渲染上下文 → 武装发布看门狗 → 拉起渲染线程。mpv 通常直接
+    /// 续播（位置连续）；若 ctx 重建后不推帧（#1806 已知行为），看门狗
+    /// frame-step/loadfile replace 兜底（位置回 0 重播）。
+    /// NV-DX 模式楔死时同时毒化本会话（g_nvDxPoisoned），后续不再尝试 NV-DX。
+    void recoverFromGpuWedge();
 #endif
 
     /// 估算本实例占用（不调用 mpv API，避免与渲染线程死锁）
@@ -298,6 +309,14 @@ private:
     std::atomic<uint64_t> m_gpuPubCount{0};      // GPU 帧发布计数(渲染线程递增)
     std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
     std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace
+
+    // #1824: GL 队列楔死检测 — 渲染线程连续 20 次双 fence 超时后置位并停靠
+    // （Sleep 等待），主线程 vp_acquire_gpu_frame 每帧检查并执行
+    // recoverFromGpuWedge()（拆 interop 换 SW 渲染上下文）。
+    std::atomic<bool> m_gpuWedgeTripped{false};
+    // #1824: SW 自恢复后首帧发布确认日志一次性标志（recoverFromGpuWedge 置位，
+    // 公共发布点消费并打日志，证明渲染管线真正恢复）。
+    std::atomic<bool> m_swRecoveryArmed{false};
 
     int m_frameW = 0;
     int m_frameH = 0;

@@ -1103,6 +1103,12 @@ bool VideoGpuDx11::end(int slot) {
             // 不占 CPU, 同时天然形成背压让 GL 队列排空。
             if (!waitGlDone(40)) {
                 s_skipGl++;
+                // #1824: 12ms+40ms 双 fence 超时 — 本上下文先前提交的 GPU 命令
+                // 在 52ms 内一个都没完成（4090D 上 mpv 一帧渲染本应 <5ms）。
+                // 连击计数：连续发生 = GL 命令队列被驱动楔死（4K NV-DX interop
+                // 实测：永久楔死，后续 ensureSize/丢帧均无法排空，画面冻在第1帧），
+                // 由 VideoPlayer 渲染线程消费此计数触发 SW 自恢复。
+                m_wedgeStreak++;
                 gpuBeat();
                 if (pBindFBO) pBindFBO(GL_FRAMEBUFFER, 0);
                 return false;
@@ -1142,6 +1148,7 @@ bool VideoGpuDx11::end(int slot) {
         }
         s_consecLockFail = 0;
         s_lockOk++;
+        m_wedgeStreak = 0; // #1824: 成功 blit 出一帧 = 队列在正常流动，楔死连击归零
         const DWORD totalMs = GetTickCount() - t0;
         if (lockMs > 20 || totalMs > 32)
             gpuLog("[视频] GPU路径: blit慢 lock=%lums 总=%lums %dx%d\n",

@@ -122,6 +122,17 @@ static std::mutex g_midiGlobalMutex;
 static HMIDIOUT g_activeMidiOut = nullptr;
 static VideoPlayer* g_activeMidiPlayer = nullptr;
 
+// #1824: 本会话 NV-DX interop 已因 GL 队列楔死被毒化 — 不再尝试（进程级）。
+// 楔死复现（4K ajdDy9TgS4Q_4K_2160p60.mp4, 4090D, memory_object 扩展缺失机器）：
+// NV-DX 私有设备路径下渲染线程 GL 上下文命令队列被驱动永久楔死（fence 永不
+// 信号, 唯一一帧成功后 80s+ 全部双超时丢弃）→ 画面冻在第1帧、音频 underrun。
+// 毒化后本会话所有实例走 lite/SW 消费管线（保播放），重启进程后重试 GPU。
+static std::atomic<bool> g_nvDxPoisoned{false};
+// #1824: 触发 SW 自恢复的楔死连击阈值 — end() 连续 20 次"双 fence 超时"。
+// 楔死时每次尝试 ≈100-200ms（mpv render 阻塞+fence 52ms+Sleep16），20 次
+// ≈ 2.5-4s；正常瞬时 GPU 繁忙不可能连续 20 次 52ms 零完成（4090D 一帧 <5ms）。
+static constexpr int kWedgeTripStreak = 20;
+
 VideoPlayer::VideoPlayer() {
     // MIDI 播放线程在工作线程中运行，不阻塞主线程
     m_midiThreadRun = true;
@@ -277,6 +288,15 @@ void VideoPlayer::renderThreadFunc() {
     }
 #endif
     while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
+        // #1824: GL 队列楔死已触发 → 停靠等待主线程 recoverFromGpuWedge()。
+        // 拆 interop/重建 SW ctx 必须在主线程做：m_gpu 指针被 acquireGpuFrame/
+        // gpuPathActive 等主线程路径裸读（现有时序保证=渲染线程先停），且
+        // stopRenderThread 的 join 不能由本线程对自己执行。停靠期间不再提交
+        // 任何 GL/mpv 渲染（楔死队列只增不减，再渲染纯属浪费）。
+        if (m_gpuWedgeTripped.load(std::memory_order_acquire)) {
+            Sleep(50);
+            continue;
+        }
         // #1806: makeCurrent 失败后重试（WGL 上下文可能被 upgradeNv/downgrade
         // 短暂占用后被释放；绑定成功才允许 GL 分支真正工作）
 #ifdef _WIN32
@@ -339,8 +359,11 @@ void VideoPlayer::renderThreadFunc() {
         // 迟迟不推 UPDATE_FRAME（旧观察：4K 黑屏），frame-step 强制一帧；
         // 仍无则回退旧 loadfile replace 兜底（渲染线程独占 mpv，安全下发）。
         // 已有 GPU 帧发布（计数前进）即解除监视。
+        // #1824: 门卫去掉 m_gpuInterop 要求 — SW 自恢复（recoverFromGpuWedge）
+        // 重建 render context 后 mpv 同样可能不再推 UPDATE_FRAME（#1806 已知
+        // 行为），恢复路径显式武装本看门狗；SW-from-init 槽从不武装不受影响。
 #ifdef _WIN32
-        if (m_gpuInterop && m_videoEnabled && m_mpv &&
+        if (m_videoEnabled && m_mpv &&
             m_glSwitchT0Ms.load(std::memory_order_relaxed)) {
             // #1806: 不再要求 m_hasVideo —— 事件丢失时它同样是 false（直开2K
             // 无画面路径），看门狗会整体失效。武装时已确认过视频存在。
@@ -356,7 +379,11 @@ void VideoPlayer::renderThreadFunc() {
                         m_glKickStage.store(1, std::memory_order_relaxed);
                         const char* step[] = {"frame-step", nullptr};
                         mpv_command(m_mpv, step);
-                        videoGpuLog("[视频] GPU秒切看门狗: 350ms无GPU帧, frame-step踢一帧\n");
+                        // #1824: frame-step 会顺带暂停播放（mpv 语义：pause+步进一帧）。
+                        // 立即解除暂停，恢复"边播边等"状态；若这一步踢活了渲染管线，
+                        // UPDATE_FRAME 恢复推送 → 发布计数前进 → 看门狗解除。
+                        mpv_set_property_string(m_mpv, "pause", "no");
+                        videoGpuLog("[视频] GPU秒切看门狗: 350ms无GPU帧, frame-step踢一帧(+解暂停)\n");
                     } else if (stage == 1 && el >= 1000) {
                         m_glKickStage.store(2, std::memory_order_relaxed);
                         m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
@@ -537,6 +564,17 @@ void VideoPlayer::renderThreadFunc() {
             mpv_render_context_report_swap(m_mpvGl);
             fb.pixels.clear();
             if (!gpuOk) {
+                // #1824: 楔死触发检测 — end() 连续 N 次"双 fence 超时"= 本 GL
+                // 上下文命令队列被驱动永久楔死（围栏永不信号；实测 4K NV-DX
+                // interop 一旦楔死，后续 ensureSize/丢帧/watchdog replace 都
+                // 无法排空队列）。置位后本线程停靠，主线程
+                // vp_acquire_gpu_frame→recoverFromGpuWedge() 拆 interop 换 SW。
+                if (m_gpu->wedgeStreak() >= kWedgeTripStreak) {
+                    m_gpuWedgeTripped.store(true, std::memory_order_release);
+                    videoGpuLog("[视频] GPU楔死: 连续%d次GL fence双超时(队列永久阻塞), "
+                                "触发SW自恢复(渲染线程停靠, 等待主线程拆interop)\n",
+                                m_gpu->wedgeStreak());
+                }
                 Sleep(16);
                 continue;
             }
@@ -681,13 +719,19 @@ void VideoPlayer::renderThreadFunc() {
         m_frameVersion.fetch_add(1, std::memory_order_release);
         m_firstFrameReady = true;
         m_fileChanged = false;
+        // #1824: 通用发布计数（GPU/SW/lite 同点）— #1806 秒切看门狗与 #1824
+        // SW 自恢复看门狗都以"发布计数前进"为解除依据。
+        m_gpuPubCount.fetch_add(1, std::memory_order_relaxed);
+        if (m_swRecoveryArmed.exchange(false, std::memory_order_relaxed))
+            videoGpuLog("[视频] SW自恢复首帧已发布 %dx%d (渲染管线已恢复)\n", w, h);
 #ifdef _WIN32
         if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
             static int s_pub = 0;
             static DWORD s_t0 = 0;
             if (!s_t0) s_t0 = GetTickCount();
             s_pub++;
-            m_gpuPubCount.fetch_add(1, std::memory_order_relaxed); // #1806 秒切看门狗
+            // #1824: m_gpuPubCount 移到公共发布点统一计数（GPU/SW/lite 都算）—
+            // SW 自恢复后看门狗解除依据同样是"有帧发布"。
             DWORD now = GetTickCount();
             if (now - s_t0 >= 1000) {
                 videoGpuLog("[视频] GPU路径: 1s 发布=%d\n", s_pub);
@@ -843,6 +887,8 @@ void VideoPlayer::applyGpuHwdec() {
 bool VideoPlayer::tryEnableGpuInterop() {
     if (m_gpuInterop || !m_useDx11 || !m_mpv) return false;
     if (getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC")) return false;
+    // #1824: 本会话 NV-DX interop 已因 GL 队列楔死被毒化 — 不再尝试
+    if (g_nvDxPoisoned.load(std::memory_order_relaxed)) return false;
     void* d3dDev = nullptr;
     fccPluginGetDx11Device(&d3dDev, nullptr);
     auto gpu = std::make_unique<VideoGpuDx11>();
@@ -940,6 +986,81 @@ void VideoPlayer::destroyGpuInterop() {
     applyRotateForPlayback(); // #1774: 回到 SW 渲染必须屏蔽旋转（防崩溃）
     videoGpuLog("[视频] GPU路径: 已关闭 GPU 互操作（降级为 SW）\n");
 }
+
+void VideoPlayer::recoverFromGpuWedge() {
+    // #1824: GL 队列楔死自恢复（仅主线程调用，vp_acquire_gpu_frame 每帧检查）。
+    // 渲染线程检测到连续双 fence 超时后已停靠（Sleep 循环，不再碰 GL/mpv），
+    // 这里复用 promoteSlot 降级同款时序：停渲染线程 → 变更 → 拉起。
+    // 关键差异 vs destroyGpuInterop：① 楔死的 GL 上下文必须彻底销毁
+    // （wglDeleteContext），不能 downgrade 保留 — 楔死命令还在队列里，保留
+    // 上下文后续任何同步 GL 调用（lite 锁存的 glReadPixels 等）都会永久阻塞；
+    // ② hwdec 用 auto-copy 组合（而非 no）：SW 渲染 + 硬解拷贝合法，保住
+    // 4K60 解码性能（NVDEC 拷贝到内存，mpv SW 渲染封顶 1080p）。
+    if (!m_gpuWedgeTripped.exchange(false, std::memory_order_acq_rel))
+        return;
+    try {
+        std::lock_guard<std::mutex> gate(m_mpvGate);
+        if (m_renderThreadRunning.load(std::memory_order_relaxed))
+            stopRenderThread();
+        const bool wasNv = m_gpu && m_gpu->nvLockMode();
+        if (m_gpu) m_gpu->makeCurrent();
+        if (m_mpvGl) {
+            mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+            mpv_render_context_free(m_mpvGl);
+            m_mpvGl = nullptr;
+        }
+        if (m_gpu) {
+            m_gpu->destroy();   // 含 wglDeleteContext：楔死队列随上下文一起消亡
+            m_gpu.reset();
+        }
+        m_gpuInterop = false;
+        if (!m_mpv) return;
+        // SW 渲染上下文（与 init 的 GL 创建失败回退同款组合）
+        mpv_render_param sw[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        int err = mpv_render_context_create(&m_mpvGl, m_mpv, sw);
+        if (err >= 0 && m_mpvGl) {
+            mpv_render_context_set_update_callback(m_mpvGl, s_updateCallback, this);
+            int blockFlag = 0;
+            mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
+            mpv_render_context_set_parameter(m_mpvGl, blockParam);
+        } else {
+            videoGpuLog("[视频] GPU楔死自恢复: SW render ctx 创建失败 ret=%d\n", err);
+        }
+        // SW 安全组合（与 init GL 失败回退一致）：auto-copy 硬解 + av1 排除 +
+        // 旋转屏蔽（#1774 SW 渲染 ±90° 旋转崩溃防护）
+        mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+        mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+        mpv_set_property_string(m_mpv, "video-rotate", "no");
+        m_appliedRotate.store(-1, std::memory_order_relaxed);
+        // #1824: 武装发布看门狗（不是解除！）— render context 重建后 mpv 可能
+        // 不再推 UPDATE_FRAME（#1806 已知行为："重建后 mpv 不推帧=旧黑屏根源"，
+        // 实测 run2：恢复后 position 前进但画面 0% 像素变化=SW 帧从未发布）。
+        // 350ms 无发布 → frame-step 踢一帧(+解暂停)；1000ms 仍无 → loadfile
+        // replace 兜底。SW 帧发布推进 m_gpuPubCount → 首帧到达即自动解除。
+        m_glPubAtSwitch.store(m_gpuPubCount.load(std::memory_order_relaxed),
+                              std::memory_order_relaxed);
+        m_glKickStage.store(0, std::memory_order_relaxed);
+        m_glSwitchT0Ms.store((uint32_t)GetTickCount(), std::memory_order_relaxed);
+        m_swRecoveryArmed.store(true, std::memory_order_relaxed); // 首帧确认日志一次性
+        // SW 自适应发布率评估重新热身（GL 期间的计数不作数）
+        m_swRateArmed = false;
+        m_swRateStartT = 0.0;
+        if (wasNv) {
+            g_nvDxPoisoned.store(true, std::memory_order_relaxed);
+            videoGpuLog("[视频] GPU楔死自恢复完成→SW渲染; NV-DX interop 本会话已毒化"
+                        "(后续文件直接SW, 重启进程后重试GPU)\n");
+        } else {
+            videoGpuLog("[视频] GPU楔死自恢复完成→SW渲染\n");
+        }
+        if (m_mpvGl)
+            startRenderThread();
+    } catch (...) {
+        dbgPrint("[视频] recoverFromGpuWedge 异常(已捕获)\n");
+    }
+}
 #endif
 
 void VideoPlayer::enableHardwareDecode() {
@@ -948,6 +1069,16 @@ void VideoPlayer::enableHardwareDecode() {
     // #1806: lite-GL 槽晋升 — 只升级 interop（memory_object/NV 私有设备），
     // render context 不重建 → mpv 解码/vo 状态原样延续 → 预读锁存帧直接续播。
     if (m_gpuInterop && m_gpu && m_gpu->lite()) {
+        // #1824: 本会话 NV-DX 已毒化 — 保持 lite（主线程走 SW 消费管线），
+        // 不再升级 interop（升级→楔死→自恢复的循环毫无意义）
+        if (g_nvDxPoisoned.load(std::memory_order_relaxed)) {
+            static bool s_poisonLogged = false;
+            if (!s_poisonLogged) {
+                s_poisonLogged = true;
+                videoGpuLog("[视频] GPU路径: NV-DX 本会话已毒化, 保持 lite/SW 消费\n");
+            }
+            return;
+        }
         if (m_gpu->upgradeNv()) {
             applyGpuHwdec();      // init 已设同值 → no-op（无解码器重init）
             applyRotateForPlayback(); // init 已设 0 → no-op（无 RECONFIG）
