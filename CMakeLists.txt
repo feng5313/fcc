@@ -1007,6 +1007,13 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         list(APPEND FCC_INSTALLER_I18N_FILES
              "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n/${_ij}")
     endforeach()
+    # #1822: lua脚本staging依赖跟踪 — 旧DEPENDS只列目标+shader+i18n, lua修改
+    # 不触发staging重收集(风主#8445实测"安装后报纸毫无变化": staging陈旧12:21
+    # 的旧lua被打包安装); 与shader/i18n同构补文件级DEPENDS
+    set(FCC_INSTALLER_LUA_FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua"
+        "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua"
+        "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua")
     # #1784(鱼群重构): 鱼群FBX素材staging复制块删除 — 全程序化无外部数据,
     # 安装包不再携带res/{models,animations,textures}鱼素材。
     add_custom_command(
@@ -1033,6 +1040,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
         DEPENDS ${FCC_INSTALLER_SHADER_FILES}
         DEPENDS ${FCC_INSTALLER_I18N_FILES}
+        DEPENDS ${FCC_INSTALLER_LUA_FILES}
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )
