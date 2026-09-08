@@ -278,6 +278,10 @@ void main(){
             // #1815: aspect读variantParams SSBO(默认=旧硬编码表; Lua改aspect即时生效于新粒子)
             vec4 psh = varParams[3*48 + min(variant,15u)*3 + 0];
             shapeParam = max(psh.y, 0.05);
+            // #1822(风主#8442): 废纸片/彩纸屑(v3揉皱..v9彩虹)出生每片大小随机
+            // (0.55~1.5×, 叠加于全局size滑条; 报纸/纸巾/信纸v0-2不受影响;
+            //  psize不进cs_physics → 纯视觉随机, 飘落行为仍由fallA/fallB掌控)
+            if(variant >= 3u) psize *= 0.55 + rnd() * 0.95;
             initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
             irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
             break;

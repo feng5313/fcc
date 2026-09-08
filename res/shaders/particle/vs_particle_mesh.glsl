@@ -459,6 +459,30 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             // Small scrap: crumpled
             mpos.z += perlin3D(vec3(muv.x*12.0, muv.y*12.0, seed*0.2)) * 0.2;
             mpos.x += perlin3D(vec3(muv.x*10.0+5.0, muv.y*10.0, seed*0.2)) * 0.08;
+        } else if(mode==4){
+            // #1822(风主#8442): 不规则多边形 — 径向谐波边界R(θ)(2/3/5次,
+            // seed驱动相位)超界顶点径向收缩 → 硬边多角碎片轮廓, 每片形状都不同
+            // (mpos已含asp/scl缩放 → 边界为矩形内缩R比例的多边形; 4x4细分
+            //  mesh棱角=多边形特征而非缺陷)
+            float ang4 = atan(mpos.y, mpos.x);
+            float r4   = length(mpos.xy);
+            // 矩形边界半径(角度相关): x∈±asp*scl, y∈±scl
+            float rB4  = 1.0 / max(abs(cos(ang4)) / max(asp*scl, 1e-4),
+                                   abs(sin(ang4)) / max(scl, 1e-4));
+            float n4a = fract(sin(seed*0.0173)*43758.5453);
+            float n4b = fract(sin(seed*0.0291)*43758.5453);
+            float R4 = 0.80 + 0.15*sin(ang4*2.0 + n4a*6.2832)
+                            + 0.10*sin(ang4*3.0 - n4b*6.2832)
+                            + 0.05*sin(ang4*5.0 + n4a*12.566);
+            R4 = clamp(R4, 0.45, 1.0);
+            if(r4 > R4 * rB4) mpos.xy *= (R4 * rB4) / max(r4, 1e-4);
+        } else if(mode==5){
+            // #1822(风主#8442): 真三角形 — muv.y>0.3起x向中轴平方收缩(顶点
+            // 归零) + seed随机歪斜 → 下宽上尖三角碎片(每片尖角偏移不同)
+            float t5 = clamp((muv.y - 0.3) / 0.7, 0.0, 1.0);
+            mpos.x *= (1.0 - t5*t5);
+            float sk5 = fract(sin(seed*0.0437)*43758.5453) - 0.5;
+            mpos.x += sk5 * t5 * t5 * scl;
         }
         // Slight random bend for all — #1815: bend>0时覆盖随机弯曲量(每变体可调)
         float bendV = muv.y*2.0-1.0;

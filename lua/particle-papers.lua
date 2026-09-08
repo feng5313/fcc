@@ -164,7 +164,12 @@ end
 
 -- ── 10种纸片定义 ─────────────────────────────────────────────────────────
 -- shape = {mode, aspect, scale, bend}
---   mode: 0矩形 1三角切角 2撕裂边 3揉皱屑 | aspect纵横比 | scale整体缩放 | bend弯曲
+--   mode: 0矩形(方形=aspect1/细长条=aspect≪1) 1三角切角 2撕裂边 3揉皱屑
+--         4不规则多边形(#1822径向谐波硬边, 每片不同) 5真三角形(#1822)
+--   | aspect纵横比 | scale整体缩放 | bend弯曲
+-- #1822(风主#8442): 废纸片x3+彩纸屑x4 形状两两各异, 覆盖5类形状:
+--   不规则多边形(揉皱皱团/撕裂多角片) 细长条(碎屑毛边条/彩虹弯飘带)
+--   三角形(红) 方形(金) 矩形(蓝); 出生每片大小随机(cs_emit 0.55~1.5×)
 -- fallA = {flutterMul, tumbleMul, yawSpin, swayAmp}  翻滚/自旋/摆幅
 -- fallB = {swayHz, glide, dragMul, massMul}          摆频/滑翔/阻力/质量
 local PAPERS = {
@@ -188,54 +193,54 @@ local PAPERS = {
     shape = { 0, 0.78, 1.0, 0.12 },
     fallA = { 0.5, 0.35, 0.03, 180 }, fallB = { 0.25, 0.8, 1.0, 0.85 },
     tex = texLetter },
-  { -- 4. 废纸片·揉皱: 揉皱形, 快速翻滚
+  { -- 4. 废纸片·揉皱: 不规则多边形(皱缩团块轮廓), 快速翻滚
     id = "scrap_crumpled", cn = "废纸片·揉皱", en = "Crumpled Scrap",
     tr = { ja_JP = "くしゃくしゃの紙", fr_FR = "Morceau froissé", de_DE = "Zerknülltes Fragment",
            es_ES = "Trozo arrugado" },
-    shape = { 3, 0.7, 0.85, 0.3 },
+    shape = { 3, 0.85, 0.80, 0.28 },
     fallA = { 1.2, 2.2, 0.1, 200 }, fallB = { 0.6, 0.0, 1.1, 0.9 },
     tex = texCrumpled },
-  { -- 5. 废纸片·撕裂: 撕裂边, 翻滚+自旋
+  { -- 5. 废纸片·撕裂: 不规则多边形碎片(mode4硬边多角, 每片轮廓不同), 翻滚+自旋
     id = "scrap_torn", cn = "废纸片·撕裂", en = "Torn Scrap",
     tr = { ja_JP = "破れた紙", fr_FR = "Morceau déchiré", de_DE = "Zerrissenes Fragment",
            es_ES = "Trozo rasgado" },
-    shape = { 2, 0.5, 0.65, 0.15 },
+    shape = { 4, 0.90, 0.70, 0.12 },
     fallA = { 1.0, 2.0, 0.8, 260 }, fallB = { 0.9, 0.0, 1.05, 0.8 },
     tex = texTorn },
-  { -- 6. 废纸片·碎屑: 细小屑, 乱舞高阻缓沉
+  { -- 6. 废纸片·碎屑: 撕裂毛边细长条(碎纸机条), 乱舞高阻缓沉
     id = "scrap_shred", cn = "废纸片·碎屑", en = "Shredded Scrap",
     tr = { ja_JP = "紙くず", fr_FR = "Papier schnipsel", de_DE = "Papierschnipsel",
            es_ES = "Trozo triturado" },
-    shape = { 3, 0.32, 0.5, 0.2 },
+    shape = { 2, 0.20, 0.55, 0.08 },
     fallA = { 1.8, 1.2, 0.15, 320 }, fallB = { 1.4, 0.0, 1.5, 0.5 },
     tex = texShredded },
-  { -- 7. 彩纸屑·红: 三角小片, 自旋飘落
+  { -- 7. 彩纸屑·红: 真三角形(mode5, 尖角每片随机歪斜), 自旋飘落
     id = "confetti_red", cn = "彩纸屑·红", en = "Confetti Red",
     tr = { ja_JP = "赤い紙吹雪", fr_FR = "Confettis rouges", de_DE = "Rotes Konfetti",
            es_ES = "Confeti rojo" },
-    shape = { 1, 1.0, 0.45, 0.0 },
+    shape = { 5, 1.00, 0.50, 0.0 },
     fallA = { 1.0, 0.9, 1.5, 240 }, fallB = { 1.0, 0.0, 1.0, 0.7 },
     tex = function() return texConfetti(225, 45, 60, "v") end },
-  { -- 8. 彩纸屑·金: 三角小片, 快速自旋闪光
+  { -- 8. 彩纸屑·金: 正方形(aspect1), 快速自旋闪光
     id = "confetti_gold", cn = "彩纸屑·金", en = "Confetti Gold",
     tr = { ja_JP = "金色紙吹雪", fr_FR = "Confettis dorés", de_DE = "Goldkonfetti",
            es_ES = "Confeti dorado" },
-    shape = { 1, 1.0, 0.45, 0.0 },
+    shape = { 0, 1.00, 0.50, 0.0 },
     fallA = { 1.1, 1.0, 2.2, 280 }, fallB = { 1.3, 0.0, 1.0, 0.7 },
     tex = function() return texConfetti(250, 202, 62, "shimmer") end },
-  { -- 9. 彩纸屑·蓝: 小矩形, 大幅左右摆动
+  { -- 9. 彩纸屑·蓝: 横长矩形(aspect1.5), 大幅左右摆动
     id = "confetti_blue", cn = "彩纸屑·蓝", en = "Confetti Blue",
     tr = { ja_JP = "青い紙吹雪", fr_FR = "Confettis bleus", de_DE = "Blaues Konfetti",
            es_ES = "Confeti azul" },
-    shape = { 0, 0.8, 0.4, 0.05 },
+    shape = { 0, 1.50, 0.50, 0.04 },
     fallA = { 0.9, 0.6, 0.2, 600 }, fallB = { 0.8, 0.0, 1.1, 0.6 },
     tex = function() return texConfetti(58, 140, 235, "v") end },
-  { -- 10. 彩纸屑·彩虹: 彩虹渐变, 翻摆+滑翔混合
+  { -- 10. 彩纸屑·彩虹: 细长光滑弯飘带(aspect0.32+bend0.42, 与碎屑毛边条区分), 翻摆+滑翔
     id = "confetti_rainbow", cn = "彩纸屑·彩虹", en = "Confetti Rainbow",
     tr = { ja_JP = "虹色紙吹雪", fr_FR = "Confettis arc-en-ciel",
            de_DE = "Regenbogenkonfetti", es_ES = "Confeti arcoíris" },
-    shape = { 1, 1.2, 0.5, 0.0 },
-    fallA = { 1.5, 1.1, 1.2, 420 }, fallB = { 1.0, 0.3, 1.0, 0.65 },
+    shape = { 0, 0.32, 0.55, 0.42 },
+    fallA = { 1.5, 1.1, 1.2, 420 }, fallB = { 1.0, 0.5, 1.0, 0.65 },
     tex = texRainbow },
 }
 
