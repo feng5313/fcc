@@ -23,6 +23,7 @@
 #include "../image_save.h"
 #include "../image_list.h"
 #include "../image_ops.h"  // showImage() — needed by navigation callbacks
+#include "../fbx_player.h" // #1833: renderFbxThumbnail — FBX 缩略图软渲染
 #include "../font_registry.h"  // getUIFont() — for plugin font control
 #include "../cpu_idle.h"
 #include "../self_installer.h"  // #1637: 安装程序版插件目录钩子
@@ -1154,6 +1155,20 @@ static int effectiveVideoThumbMaxConcurrent() {
         return VIDEO_THUMB_MAX_CONCURRENT_PLAYING;
     return VIDEO_THUMB_MAX_CONCURRENT;
 }
+// #1833: FBX 软渲染缩略图并发限制 — ufbx 解析+CPU 光栅化 CPU/内存密集
+// （渲染段另有 fbx_render.cpp 进程级互斥; 此处限"同时解析"的峰值开销,
+//  与查看器正在播放 fbx/视频时互不阻塞但让出 CPU）
+static const int FBX_THUMB_MAX_CONCURRENT = 2;
+static const int FBX_THUMB_MAX_CONCURRENT_PLAYING = 1; // 主视频播放中让路
+static std::atomic<int> s_fbxThumbInFlight{0};
+// FBX 加载中止标志（注意与 s_thumbThreadRunning 语义相反: 本标志 true=中止,
+//  传给 loadFbxScene 的 abortFlag 在烘焙帧间检查点生效, 退出无需等大模型解析完）
+static std::atomic<bool> s_fbxThumbAbort{false};
+static int effectiveFbxThumbMaxConcurrent() {
+    if (media::available() && !media::isPaused())
+        return FBX_THUMB_MAX_CONCURRENT_PLAYING;
+    return FBX_THUMB_MAX_CONCURRENT;
+}
 static const size_t THUMB_QUEUE_CAP = 512;
 static const size_t THUMB_CACHE_MAX_ENTRIES = 512;
 static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
@@ -1531,6 +1546,92 @@ static void thumbWorker() {
             }
             continue;
         }
+        // #1833: FBX 3D 模型缩略图 — CPU 软渲染首帧（16:9 黑底, 相机取景与
+        // 查看器同参）+ .fcc_cache 磁盘缓存。fbx 非图像格式, 走通用解码必失败;
+        // 大模型 ufbx 解析可达秒级 → 磁盘缓存（mtime 校验同视频/音乐）避免
+        // 每次打开预览条都重新解析+渲染。
+        if (ImageList::isFbxFile(utf8ToPath(item.path))) {
+            // ---- Disk cache: .fcc_cache/<stem>.avif 优先, 旧 .jpg 兼容 ----
+            {
+                std::string dir = item.path;
+                size_t slash = dir.find_last_of("/\\");
+                std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
+                std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
+                size_t dot = fn.rfind('.');
+                if (dot != std::string::npos) fn = fn.substr(0, dot);
+                for (auto& c : fn)
+                    if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+                std::string cacheDir = parentDir + "\\.fcc_cache";
+                std::string cachePath = cacheDir + "\\" + fn + ".avif";
+                namespace fsf = std::filesystem;
+                auto fbxPath = utf8ToPath(item.path);
+                std::string found = thumbCacheFind(cacheDir, fn);
+                if (found.empty()) found = cachePath;
+                auto cacheFsPath = utf8ToPath(found);
+                std::error_code ec;
+                if (!found.empty() && fsf::exists(cacheFsPath, ec) && fsf::exists(fbxPath, ec)) {
+                    auto fbxTime = fsf::last_write_time(fbxPath, ec);
+                    auto cacheTime = fsf::last_write_time(cacheFsPath, ec);
+                    if (!ec && cacheTime >= fbxTime) {
+                        PixelData cpd = decodeFileDownsampled(found, item.maxDim);
+                        if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
+                            size_t sz = (size_t)cpd.w * cpd.h * 4;
+                            std::vector<uint8_t> buf(cpd.pixels->data(), cpd.pixels->data() + sz);
+                            publishThumbReady(item.path, std::move(buf), cpd.w, cpd.h,
+                                              cpd.origW, cpd.origH, -1.0);
+                            continue;  // cache hit — skip soft render
+                        }
+                    }
+                }
+            }
+            // 并发限制（解析+蒙皮 CPU/内存密集; 渲染段另有进程级互斥）。
+            // 超限 → 释放所有权重新入队, 与视频分支同款排队模式。
+            int prev = s_fbxThumbInFlight.fetch_add(1);
+            if (prev >= effectiveFbxThumbMaxConcurrent()) {
+                s_fbxThumbInFlight.fetch_sub(1);
+                {
+                    std::lock_guard<std::mutex> lk(s_thumbMutex);
+                    auto it = s_thumbCache.find(item.path);
+                    if (it != s_thumbCache.end()) it->second.processing = false;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
+                    enqueueThumbReq(item.path, item.maxDim, item.priority);
+                }
+                Sleep(2);
+                continue;
+            }
+            std::vector<uint8_t> rgba;
+            int tw = 0, th = 0;
+            // 独立中止标志（语义: true=中止; s_thumbThreadRunning=true 是"运行中"）
+            bool ok = renderFbxThumbnail(item.path, item.maxDim, rgba, tw, th,
+                                         &s_fbxThumbAbort);
+            s_fbxThumbInFlight.fetch_sub(1);
+            if (ok && tw > 0 && th > 0 && rgba.size() == (size_t)tw * th * 4) {
+                // 磁盘缓存（AVIF 优先, JPEG 回退）— origW/origH 传 0（fbx 无
+                // 分辨率概念; publishThumbReady 内部回填渲染尺寸, Lua 端按
+                // 扩展名特判不显示假分辨率）
+                {
+                    std::string dir = item.path;
+                    size_t slash = dir.find_last_of("/\\");
+                    std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
+                    std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
+                    size_t dot = fn.rfind('.');
+                    if (dot != std::string::npos) fn = fn.substr(0, dot);
+                    for (auto& c : fn)
+                        if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+                    std::string cDir = parentDir + "\\.fcc_cache";
+                    std::string cPath = cDir + "\\" + fn + ".avif";
+                    std::error_code ec;
+                    std::filesystem::create_directories(utf8ToPath(cDir), ec);
+                    thumbCacheEncodeWrite(cPath, rgba.data(), tw, th);
+                }
+                publishThumbReady(item.path, std::move(rgba), tw, th, 0, 0, -1.0);
+            } else {
+                publishThumbFailed(item.path);
+            }
+            continue;
+        }
         // Decode thumbnail at small size
         PixelData pd = decodeFileDownsampled(item.path, item.maxDim);
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
@@ -1546,6 +1647,7 @@ static void thumbWorker() {
 static void ensureThumbThread() {
     if (!s_thumbThreadRunning.load()) {
         s_thumbThreadRunning.store(true);
+        s_fbxThumbAbort.store(false);  // #1833: 复位 FBX 加载中止标志
         s_thumbThreads.clear();
         for (int i = 0; i < THUMB_THREAD_COUNT; i++) {
             s_thumbThreads.emplace_back(thumbWorker);
@@ -3441,6 +3543,7 @@ void PluginHost::unload() {
 #ifdef _WIN32
     // Stop thumbnail thread pool
     s_thumbThreadRunning.store(false);
+    s_fbxThumbAbort.store(true);  // #1833: 中止进行中的 FBX 缩略图加载（烘焙帧间检查点）
     s_thumbCV.notify_all();
     for (auto& t : s_thumbThreads) {
         if (t.joinable()) t.join();

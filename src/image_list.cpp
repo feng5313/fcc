@@ -194,6 +194,15 @@ bool ImageList::isVideoFile(const fs::path& p) {
     return false;
 }
 
+// #1833: FBX 3D 模型 — 已列于 imageExtensions（列表收录）, 但缩略图管线
+// 需单独识别（thumbWorker 走 renderFbxThumbnail 软渲染而非图像解码）
+bool ImageList::isFbxFile(const fs::path& p) {
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".fbx";
+}
+
 void ImageList::buildSingle(const fs::path& inputPath) {
     cancelAsyncList();
     entries.clear();

@@ -327,6 +327,7 @@ local MEDIA_EXTS = {
     [".tiff"]=true, [".ico"]=true, [".svg"]=true, [".pcx"]=true,
     [".cur"]=true, [".ani"]=true, [".xcur"]=true, [".ora"]=true,
     [".fcc"]=true, [".avif"]=true, [".heic"]=true, [".heif"]=true,
+    [".fbx"]=true,  -- #1833: FBX 3D 模型（缩略图=宿主软渲染首帧, 磁盘缓存 .fcc_cache）
     -- videos
     [".mp4"]=true, [".mkv"]=true, [".avi"]=true, [".mov"]=true,
     [".wmv"]=true, [".flv"]=true, [".webm"]=true, [".m4v"]=true,
@@ -360,6 +361,14 @@ local function isVideoPath(path)
     local ext = path:match("%.([^.]+)$")
     if not ext then return false end
     return VIDEO_EXTS["." .. ext:lower()] == true
+end
+
+-- #1833: FBX 3D 模型 — 缩略图为宿主软渲染首帧（无 origW/origH 分辨率语义,
+-- publishThumbReady 会把 origW 回填为渲染尺寸 → 悬停标签需特判不显示假分辨率）
+local function isFbxPath(path)
+    local ext = path:match("%.([^.]+)$")
+    if not ext then return false end
+    return ext:lower() == "fbx"
 end
 
 -- Get directory from a path (handles both / and \)
@@ -1156,6 +1165,9 @@ local function renderFilmstrip()
                         end
                         displayText = fname .. "  " .. durStr
                     end
+                elseif isFbxPath(hoverPath) then
+                    -- #1833: FBX 缩略图 origW/origH 是宿主回填的渲染尺寸, 非真实
+                    -- 分辨率 — 不显示, 悬停仅显示文件名
                 elseif ht and ht.origW > 0 and ht.origH > 0 then
                     displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
                 end

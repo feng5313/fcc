@@ -19,6 +19,56 @@
 #include <windows.h> // Sleep（同步load轮询）
 #endif
 
+// ----------------------------------------------------------------------------
+// #1833: 姿态评估 + 蒙皮 + posed mesh 流组装 — renderFrame 与离屏缩略图共用
+// （单一事实源; clipIdx<0 = bind pose）
+// 注意: 先蒙皮填充 scratch, 再取稳定指针组装 out（空缓冲 data()=nullptr
+// 且 resize 会改变指针, 顺序不可反）
+// ----------------------------------------------------------------------------
+namespace {
+struct PosedScratch {
+  std::vector<float> px, py, pz, nx, ny, nz;
+};
+void buildPosedMeshes(const fbx::FbxSceneData& s, int clipIdx, double time,
+                      std::vector<fbxm::Mat4>& worlds,
+                      std::vector<fbxm::Mat4>& vertXf,
+                      std::vector<PosedScratch>& scratch,
+                      std::vector<fbxr::PosedMesh>& out) {
+  fbx::evaluatePose(s, clipIdx, time, worlds);
+  fbx::computeSkinMatrices(s, worlds, vertXf);
+  if (scratch.size() != s.meshes.size()) scratch.resize(s.meshes.size());
+  for (size_t i = 0; i < s.meshes.size(); ++i) {
+    if (s.meshes[i].skinned) {
+      fbx::skinMesh(s.meshes[i], vertXf, scratch[i].px, scratch[i].py,
+                    scratch[i].pz, scratch[i].nx, scratch[i].ny,
+                    scratch[i].nz);
+    }
+  }
+  out.clear();
+  out.reserve(s.meshes.size());
+  for (size_t i = 0; i < s.meshes.size(); ++i) {
+    fbxr::PosedMesh pm;
+    pm.mesh = &s.meshes[i];
+    if (s.meshes[i].skinned) {
+      pm.px = scratch[i].px.data();
+      pm.py = scratch[i].py.data();
+      pm.pz = scratch[i].pz.data();
+      pm.nx = scratch[i].nx.data();
+      pm.ny = scratch[i].ny.data();
+      pm.nz = scratch[i].nz.data();
+    } else {
+      pm.px = s.meshes[i].px.data();
+      pm.py = s.meshes[i].py.data();
+      pm.pz = s.meshes[i].pz.data();
+      pm.nx = s.meshes[i].nx.data();
+      pm.ny = s.meshes[i].ny.data();
+      pm.nz = s.meshes[i].nz.data();
+    }
+    out.push_back(pm);
+  }
+}
+} // namespace
+
 struct FbxPlayer::Impl {
   // 异步加载状态机: idle → loading → done(loadOk?) → 消费(isLoaded)
   std::atomic<bool> loading{false};
@@ -44,10 +94,7 @@ struct FbxPlayer::Impl {
   std::vector<uint32_t> frame;
   std::vector<float> zbuf;
   std::vector<fbxm::Mat4> worlds, vertXf;
-  struct Posed {
-    std::vector<float> px, py, pz, nx, ny, nz;
-  };
-  std::vector<Posed> posedBuf;
+  std::vector<PosedScratch> posedBuf;   // #1833: 与 buildPosedMeshes 共用类型
   std::vector<fbxr::PosedMesh> posedMeshes;
   fbxr::Camera cam;
   bool autoRotate = true;
@@ -97,40 +144,8 @@ struct FbxPlayer::Impl {
   void renderFrame() {
     if (!scene) return;
     const fbx::FbxSceneData& s = *scene;
-    fbx::evaluatePose(s, curAnim, time, worlds);
-    fbx::computeSkinMatrices(s, worlds, vertXf);
-    // 先蒙皮填充缓冲, 再取稳定指针构建 posedMeshes（顺序不可反: 空缓冲
-    // data()=nullptr 且 resize 会改变指针）
-    if (posedBuf.size() != s.meshes.size()) posedBuf.resize(s.meshes.size());
-    for (size_t i = 0; i < s.meshes.size(); ++i) {
-      if (s.meshes[i].skinned) {
-        fbx::skinMesh(s.meshes[i], vertXf, posedBuf[i].px, posedBuf[i].py,
-                      posedBuf[i].pz, posedBuf[i].nx, posedBuf[i].ny,
-                      posedBuf[i].nz);
-      }
-    }
-    posedMeshes.clear();
-    posedMeshes.reserve(s.meshes.size());
-    for (size_t i = 0; i < s.meshes.size(); ++i) {
-      fbxr::PosedMesh pm;
-      pm.mesh = &s.meshes[i];
-      if (s.meshes[i].skinned) {
-        pm.px = posedBuf[i].px.data();
-        pm.py = posedBuf[i].py.data();
-        pm.pz = posedBuf[i].pz.data();
-        pm.nx = posedBuf[i].nx.data();
-        pm.ny = posedBuf[i].ny.data();
-        pm.nz = posedBuf[i].nz.data();
-      } else {
-        pm.px = s.meshes[i].px.data();
-        pm.py = s.meshes[i].py.data();
-        pm.pz = s.meshes[i].pz.data();
-        pm.nx = s.meshes[i].nx.data();
-        pm.ny = s.meshes[i].ny.data();
-        pm.nz = s.meshes[i].nz.data();
-      }
-      posedMeshes.push_back(pm);
-    }
+    // #1833: 姿态评估+蒙皮+组装 提取到 buildPosedMeshes（与离屏缩略图共用）
+    buildPosedMeshes(s, curAnim, time, worlds, vertXf, posedBuf, posedMeshes);
     fbxr::renderScene(posedMeshes, s.materials, s.textures, cam, frame.data(),
                       W, H, zbuf.data(), &stats, 0xFF000000u); // #1813: 黑色背景
   }
@@ -402,4 +417,85 @@ bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
     }
   }
   return !verts8.empty();
+}
+
+// ----------------------------------------------------------------------------
+// #1833: 离屏 FBX 缩略图（预览条/缩略图后台线程; 独立临时场景, 不碰 FbxPlayer）
+// ----------------------------------------------------------------------------
+bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
+                        std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                        const std::atomic<bool>* abortFlag) {
+  outRgba.clear();
+  outW = outH = 0;
+  // 输出高度封顶 [96,256]: 预览条最大档 256（1:1 无放大显示）, 下限防滥用
+  if (maxDim < 96) maxDim = 96;
+  if (maxDim > 256) maxDim = 256;
+
+  fbx::FbxSceneData s;
+  if (!fbx::loadFbxScene(pathUtf8, s, abortFlag)) return false;
+  if (s.meshes.empty() || s.totalTriangles == 0) return false;
+
+  // 输出 16:9（与查看器同 aspect; 预览条 MAX_ASPECT=2.5 之内）
+  const int oH = maxDim;
+  const int oW = oH * 16 / 9;
+  // 超采样: ≤10万三角形 2x（软光栅无 MSAA, 缩略图下边缘锯齿明显 → 4x SSAA
+  // + 2x2 box）; 大模型 1x（渲染成本保护, 细节密锯齿反而不显）
+  const int ss = s.totalTriangles <= 100000 ? 2 : 1;
+  const int W = oW * ss, H = oH * ss;
+
+  // 相机取景: 与 Impl::consumeScene 完全同参 — AABB 宽高双拟合 + 1.18 余量
+  // （长条模型不被推远）+ 固定 yaw/pitch/fovY, 缩略图与查看器观感一致
+  fbxr::Camera cam;
+  cam.target = s.boundsCenter;
+  cam.fovY = fbxm::radians(40.0f);
+  const float halfH = 0.5f * std::max(s.boundsMax.y - s.boundsMin.y, 0.02f);
+  const float halfW = 0.5f * std::max(std::max(s.boundsMax.x - s.boundsMin.x,
+                                               s.boundsMax.z - s.boundsMin.z),
+                                      0.02f);
+  const float aspect = (float)W / (float)H;
+  const float tanY = std::tan(cam.fovY * 0.5f);
+  const float tanX = tanY * aspect; // fovX/2 的 tan
+  cam.dist = std::max(halfH / tanY, halfW / tanX) * 1.18f;
+  cam.yaw = 0.7f;
+  cam.pitch = 0.32f;
+
+  // 首帧姿态: 有动画取 clip0 t=0（= 查看器打开时的首帧）, 无动画 bind pose
+  const int clip = s.animations.empty() ? -1 : 0;
+  std::vector<fbxm::Mat4> worlds, vertXf;
+  std::vector<PosedScratch> scratch;
+  std::vector<fbxr::PosedMesh> posed;
+  buildPosedMeshes(s, clip, 0.0, worlds, vertXf, scratch, posed);
+
+  std::vector<uint32_t> frame((size_t)W * H);
+  std::vector<float> zbuf((size_t)W * H, 1.0f);
+  // 与查看器一致的黑底不透明（renderScene 进程级互斥, 可与主线程渲染并发）
+  fbxr::renderScene(posed, s.materials, s.textures, cam, frame.data(), W, H,
+                    zbuf.data(), nullptr, 0xFF000000u);
+
+  // 输出 RGBA8 字节流（uint32 小端内存序 = [R,G,B,A] → 直通上传纹理）
+  outRgba.resize((size_t)oW * oH * 4);
+  if (ss == 1) {
+    std::memcpy(outRgba.data(), frame.data(), outRgba.size());
+  } else {
+    uint8_t* dst = outRgba.data();
+    for (int y = 0; y < oH; ++y) {
+      const uint32_t* r0 = frame.data() + (size_t)(y * 2) * W;
+      const uint32_t* r1 = r0 + W;
+      for (int x = 0; x < oW; ++x) {
+        const uint32_t a = r0[x * 2], b = r0[x * 2 + 1];
+        const uint32_t c = r1[x * 2], d = r1[x * 2 + 1];
+        uint32_t px = 0;
+        for (int sh = 0; sh <= 24; sh += 8) { // 2x2 box: 逐通道平均
+          const uint32_t v = ((a >> sh) & 0xFF) + ((b >> sh) & 0xFF)
+                           + ((c >> sh) & 0xFF) + ((d >> sh) & 0xFF);
+          px |= (v >> 2) << sh;
+        }
+        std::memcpy(dst, &px, 4);
+        dst += 4;
+      }
+    }
+  }
+  outW = oW;
+  outH = oH;
+  return true;
 }

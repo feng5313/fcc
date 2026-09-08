@@ -10,6 +10,7 @@
 // 播放控制对齐视频面板: pause/speed/loop/seek/stepFrame/duration/position
 // 模型查看: 轨道相机自动旋转 + selectAnim 多剪辑切换 + orbitDrag 拖拽旋转
 // ============================================================================
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -82,3 +83,21 @@ private:
   struct Impl;
   std::unique_ptr<Impl> m_impl;
 };
+
+// ============================================================================
+// #1833: FBX 离屏缩略图渲染（独立于 FbxPlayer 实例, 供缩略图后台线程调用）
+//
+// - 加载(ufbx 解析+烘焙+贴图) → 首帧姿态(有动画取 clip0 t=0, 与查看器打开
+//   首帧一致; 无动画 bind pose) → CPU 软渲染一帧 → 下采样输出
+// - 相机取景与查看器 consumeScene 同参（AABB 宽高双拟合 + 1.18 余量 +
+//   yaw=0.7/pitch=0.32/fovY=40°）, 16:9 黑底不透明（0xFF000000）
+// - ≤10万三角形 2x 超采样 + 2x2 box 下采样抗锯齿; 大模型 1x（成本保护）
+// - outRgba: RGBA8 直通 alpha, 行主序 top-to-bottom; 输出高 = maxDim(96~256),
+//   宽 = 高*16/9（预览条 cell aspect 正确且 < MAX_ASPECT=2.5）
+// - abortFlag: 置位时中止加载返回 false（thumbWorker 退出响应）
+// - 线程安全: 与查看器 renderScene 经 fbx_render.cpp 进程级互斥锁串行;
+//   多线程并发调用本函数亦安全（各自独立 FbxSceneData, 渲染段互斥）
+// ============================================================================
+bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
+                        std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                        const std::atomic<bool>* abortFlag = nullptr);

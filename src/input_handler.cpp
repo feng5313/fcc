@@ -2480,7 +2480,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                       (v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated()) ||
                       (v.gifPlayer.isLoaded() && v.gifPlayer.isAnimated()) ||
                       (v.webpPlayer.isLoaded() && v.webpPlayer.isAnimated()) ||
-                      (v.cursorPlayer.isLoaded() && v.cursorPlayer.isAnimated());
+                      (v.cursorPlayer.isLoaded() && v.cursorPlayer.isAnimated()) ||
+                      // #1833: FBX 骨骼动画同有播放控制面板 — 速退模式下鼠标
+                      // 移到面板上不算"离开图片", 不触发退出（与 #7422 内置动画同款豁免）
+                      (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated());
   bool mouseInPanel = false;
   if (isVideoMedia && v.dimsLoaded && v.baseW > 0) {
     float dispW = v.baseW * v.scale;

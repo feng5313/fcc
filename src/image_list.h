@@ -48,6 +48,8 @@ public:
     static bool isImageFile(const fs::path& p);
     static bool isVideoFile(const fs::path& p);
     static bool isMusicFile(const fs::path& p);
+    /// #1833: FBX 3D 模型（缩略图管线走 renderFbxThumbnail 软渲染, 非图像解码）
+    static bool isFbxFile(const fs::path& p);
 
     /// 控制视频文件是否视为"图片"加入列表
     /// MPV插件不可用时应设为 false

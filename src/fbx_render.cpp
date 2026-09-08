@@ -516,6 +516,12 @@ void renderScene(const std::vector<PosedMesh>& meshes,
                  const std::vector<fbx::FbxTexture>& textures,
                  const Camera& cam, uint32_t* rgba, int w, int h,
                  float* zbufScratch, RenderStats* stats, uint32_t clearColor) {
+  // #1833: 进程级渲染互斥 — pool() 是进程级单例线程池且 run() 不可重入
+  // (fn/ctx 单槽)。查看器主线程(FbxPlayer)与缩略图后台线程(renderFbxThumbnail)
+  // 并发调用 renderScene 会互相践踏 job 上下文 → 花屏/崩溃。渲染本身毫秒级,
+  // 锁开销可忽略。
+  static std::mutex s_renderMutex;
+  std::lock_guard<std::mutex> renderLock(s_renderMutex);
   if (!rgba || w <= 0 || h <= 0) return;
   // #1813: clearColor 支持不透明背景（FBX 查看器传 0xFF000000 黑底）
   if (clearColor == 0) {
