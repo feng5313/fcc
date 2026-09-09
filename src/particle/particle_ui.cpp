@@ -2286,6 +2286,11 @@ void ParticleUI::renderUI() {
           else if (spt == ParticleType::Fire) {
             szMin = 0.0f;
             szMax = 160.0f;
+          } else if (spt == ParticleType::Rain) {
+            // #1846: 雨大小=彩虹占圆形百分比(0~100%, 固定位置模式);
+            // 全屏程序化雨丝粒径由shader物理标定, 该滑条对普通雨无效果
+            szMin = 0.0f;
+            szMax = 100.0f;
           } else if (spt == ParticleType::Bird ||
                      spt == ParticleType::Leaf ||
                      spt == ParticleType::Petal ||
@@ -2300,6 +2305,11 @@ void ParticleUI::renderUI() {
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
                        szMax, "%.3f");
+          // #1846: 雨大小=彩虹占比语义提示
+          if (spt == ParticleType::Rain && pSliderWasHovered())
+            ImGui::SetTooltip("%s",
+                _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
+                  u8"普通(全图/顶部)雨该参数无视觉效果"));
         }
       }
     }
@@ -2314,6 +2324,12 @@ void ParticleUI::renderUI() {
     pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
                  0.0f, 1.0f, "%.3f");
     ImGui::EndDisabled();
+    // #1846b: 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
+    if ((ParticleType)selectedType_ == ParticleType::Rain &&
+        emitPositionMode_ == 4 && pSliderWasHovered())
+      ImGui::SetTooltip("%s",
+          _(u8"视角=彩虹弧中心位置: 0.5=顶部, 0/1=底部, "
+            u8"0~0.5经左侧线性过渡, 0.5~1经右侧线性过渡"));
     // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
     {
       const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
@@ -2351,7 +2367,13 @@ void ParticleUI::renderUI() {
             // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
             float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
                        (std::max)(scopeW_, scopeH_);
-            if (er > 0.5f) {
+            if (selectedType_ == (int)ParticleType::Rain) {
+              // #1846: 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
+              em.shape = EmitterShape::DiskXY;
+              em.sizeX = er;
+              em.sizeY = er;
+              em.sizeZ = 40.0f;
+            } else if (er > 0.5f) {
               em.shape = EmitterShape::DiskXY;
               em.sizeX = er;
               em.sizeY = er;
@@ -2366,6 +2388,21 @@ void ParticleUI::renderUI() {
         }
       }
       if (prevMode != emitPositionMode_) {
+        // #1846(风主#8518/#8519): 雨「固定位置」=彩虹模式 — 切入即给彩虹观感默认:
+        // 圆心居中xy=0.5,0.5; 半径0.3; 大小=彩虹占圆形% 默认30;
+        // 雨丝密度0.2/雨丝粗细0.2/水花大小0.3 (轻雨衬彩虹)
+        // #8522: 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左); 大小默认36
+        if (emitPositionMode_ == 4 &&
+            selectedType_ == (int)ParticleType::Rain) {
+          emitPosX_ = 0.5f;
+          emitPosY_ = 0.5f;
+          emitRadius_ = 0.3f;
+          paramSize_ = 36.0f;
+          vfxA_ = 0.2f;
+          vfxB_ = 0.2f;
+          vfxC_ = 0.3f;
+          viewAngle_ = 0.4f;
+        }
         pendingKillAll_ = true; // 清掉旧位置粒子, 让新位置立即生效
         rebuildCurrentSlotEmitter();
       }
@@ -2428,8 +2465,15 @@ void ParticleUI::renderUI() {
     if ((ParticleType)selectedType_ == ParticleType::Rain) {
       // #1699R6h4(风主#8139): "下落速度(px/s)"滑条已删除 — 雨速由类型默认
       // speedBase内部标定, 无用户可调项 (paramSpeed_滑条保留但雨不再展示)
+      // #1846: 下限0.05→0 — 不透明度=彩虹清晰度, 0=最清晰必须可达
       pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
-                   0.05f, 1.0f, "%.3f");
+                   0.0f, 1.0f, "%.3f");
+      // #1846: 固定位置(彩虹)模式下语义提示
+      if (emitPositionMode_ == 4 && pSliderWasHovered())
+        ImGui::SetTooltip("%s",
+            _(u8"不透明度=彩虹清晰度: 0最清晰, 1不可见, 线性过渡 "
+              u8"(最清晰时彩虹透明度0.5); 同时控制雨丝浓度。"
+              u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
       // #1699R6h3/h4(风主): "下落速度(px/s)"/"坠落速度"/"旋转翻滚"滑条已全部删除 —
       // 雪雹陨坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
@@ -3811,7 +3855,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     // #1696: 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
     // 半径归一化0~1对应图片长/宽中较大者: R = radius * max(sw, sh)
     float emitR = std::clamp(s.emitRadius, 0.0f, 1.0f) * (std::max)(sw, sh);
-    if (emitR > 0.5f) {
+    if (st == (int)ParticleType::Rain) {
+      // #1846: 雨「固定位置」=彩虹 — 全屏FS消费em.sizeX当彩虹圆半径,
+      // 恒DiskXY真值(0=点也合法), 禁走通用0.1sw兜底(会把半径0错读成大圆)
+      e.shape = EmitterShape::DiskXY;
+      e.sizeX = emitR;
+      e.sizeY = emitR;
+      e.sizeZ = 40.0f;
+    } else if (emitR > 0.5f) {
       e.shape = EmitterShape::DiskXY;
       e.sizeX = emitR;
       e.sizeY = emitR;

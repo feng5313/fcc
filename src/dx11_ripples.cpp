@@ -143,6 +143,8 @@ static const char* kPSUpdate() { return shaderMgr::getSource("ripples/ps_update.
 // 高度场 = 图片 UV; 屏幕像素 → 图片 UV 后采样/折射
 // #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
 static const char* kPSRender() { return shaderMgr::getSource("ripples/ps_render.hlsl", "ripples"); }
+// #1844: 扭曲结果缓存 blit 纯拷贝 — 源码见 res/shaders/ripples/ps_copy.hlsl
+static const char* kPSCopy() { return shaderMgr::getSource("ripples/ps_copy.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
@@ -269,6 +271,13 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
+// #1844: 扭曲结果缓存 — 跳帧(水波帧节流)时 blit 上次扭曲画面回 RT,
+// 消除"扭曲/干净画面交替闪烁" (水波是不透明替换写回, 直接跳帧=闪烁)。
+ID3D11Texture2D* s_dispTex = nullptr;
+ID3D11ShaderResourceView* s_dispSrv = nullptr;
+ID3D11PixelShader* s_psCopy = nullptr;   // ripples/ps_copy.hlsl 纯拷贝
+int s_dispW = 0, s_dispH = 0;
+bool s_dispValid = false;
 
 float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
@@ -333,6 +342,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_psRender);
     SAFE_RELEASE(s_psUpdate);
     SAFE_RELEASE(s_psDrop);
+    SAFE_RELEASE(s_psCopy);   // #1844: 缓存 blit 纯拷贝
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_sampMask);
@@ -364,7 +374,7 @@ int precompileShadersImpl() {
 
 bool ensureShaders() {
     // #1632: shaderGen 绑定 shaderMgr 全局版本 — 源文件变化后自动重建
-    if (s_vs && s_psRender && s_psDrop && s_psUpdate &&
+    if (s_vs && s_psRender && s_psDrop && s_psUpdate && s_psCopy &&
         s_shaderGen == (int)shaderMgr::version())
         return true;
     releaseShaders();
@@ -378,6 +388,7 @@ bool ensureShaders() {
     if (!compilePS(kPSDrop(), &s_psDrop)) return false;
     if (!compilePS(kPSUpdate(), &s_psUpdate)) return false;
     if (!compilePS(kPSRender(), &s_psRender)) return false;
+    if (!compilePS(kPSCopy(), &s_psCopy)) return false;   // #1844: 缓存 blit 纯拷贝
 
     D3D11_BUFFER_DESC cbd = {};
     cbd.ByteWidth = 128; // CBRender (含光照 + 风生微波参数)
@@ -489,6 +500,11 @@ void destroyScene() {
     SAFE_RELEASE(s_sceneSrv);
     SAFE_RELEASE(s_sceneTex);
     s_sceneW = s_sceneH = 0;
+    // #1844: 扭曲结果缓存同生命周期释放
+    SAFE_RELEASE(s_dispSrv);
+    SAFE_RELEASE(s_dispTex);
+    s_dispW = s_dispH = 0;
+    s_dispValid = false;
 }
 
 bool ensureScene(int w, int h) {
@@ -533,6 +549,104 @@ bool captureScene() {
     return true;
 }
 
+// ============================================================================
+// #1844: 扭曲结果缓存 — 跳帧(水波帧节流 maxHz)时 blit 上次扭曲画面回 RT。
+// 水波是"不透明替换写回 RT"的后处理: 若跳帧直接跳过, 画面在
+// "扭曲/干净image"间以 maxHz 交替 = 疯狂闪烁。缓存扭曲后(粒子前)画面,
+// 跳帧时原样铺回 → 视觉连续 (波纹以 maxHz 刷新, 与节流语义一致)。
+// ============================================================================
+static bool ensureDispTex(int w, int h) {
+    if (w < 1 || h < 1) return false;
+    if (s_dispTex && s_dispW == w && s_dispH == h && s_dispSrv) return true;
+    SAFE_RELEASE(s_dispSrv);
+    SAFE_RELEASE(s_dispTex);
+    s_dispW = s_dispH = 0;
+    s_dispValid = false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;   // 只作 Copy 目标/SRV 源, 无需 RTV
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_dispTex))) return false;
+    g_dx11.device->CreateShaderResourceView(s_dispTex, nullptr, &s_dispSrv);
+    if (!s_dispSrv) { SAFE_RELEASE(s_dispTex); return false; }
+    s_dispW = w;
+    s_dispH = h;
+    return true;
+}
+
+// 执行帧尾部: 抓取扭曲后的 RT 画面 (applyRender 之后、粒子 overlay 之前)
+void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
+                ID3D11PixelShader* ps,
+                ID3D11ShaderResourceView* srv0,
+                ID3D11ShaderResourceView* srv1,
+                ID3D11ShaderResourceView* srv2,
+                const void* cbData, size_t cbSize);   // #1844: blitDispFrame 前向引用
+static void captureDisp() {
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w < 1 || h < 1) return;
+    if (!ensureDispTex(w, h)) return;
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    if (g_dx11.msaaTex) {
+        if (g_dx11.msaaCount > 1)
+            g_dx11.context->ResolveSubresource(s_dispTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+        else
+            g_dx11.context->CopyResource(s_dispTex, g_dx11.msaaTex);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf)) || !backBuf)
+            return;
+        g_dx11.context->CopyResource(s_dispTex, backBuf);
+        backBuf->Release();
+    }
+    s_dispValid = true;
+}
+
+// 跳帧: 上次扭曲画面原样铺回 RT (不透明全屏)。画面时点=当前帧 image+sway 之前
+// 已被本函数覆盖, 后续 sway/ornament/粒子照常叠加 — 与执行帧管线完全一致。
+static void blitDispFrame() {
+    if (!s_dispValid || !s_dispTex || !s_dispSrv) return;
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w < 1 || h < 1 || w != s_dispW || h != s_dispH) return;
+
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !dx11MsaaBypass()) {
+        // MSAA RT: non-MSAA 缓存 → MSAA 目标只能走 draw quad (PS 输出自动 resolve)
+        drawQuadTo(rtv, w, h, s_psCopy, s_dispSrv, nullptr, nullptr, nullptr, 0);
+        // drawQuadTo 内部已设 viewport/RT; 恢复主 RT 绑定交由后续 stage
+        ID3D11RenderTargetView* rtv2 = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
+        g_dx11.context->OMSetRenderTargets(1, &rtv2, nullptr);
+    } else if (g_dx11.msaaTex) {
+        // 非 MSAA msaaTex: CopyResource 需先解绑 RT (目标不能同时绑定为 RT)
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        g_dx11.context->CopyResource(g_dx11.msaaTex, s_dispTex);
+        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    } else {
+        // backbuffer 直渲 (无 msaaTex)
+        ID3D11Texture2D* backBuf = nullptr;
+        if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf)) || !backBuf)
+            return;
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        g_dx11.context->CopyResource(backBuf, s_dispTex);
+        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+        backBuf->Release();
+    }
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)w;
+    vp.Height = (float)h;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+}
+
 void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11PixelShader* ps,
                 ID3D11ShaderResourceView* srv0,
@@ -555,10 +669,12 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
     g_dx11.context->PSSetSamplers(0, 2, samps);
 
-    D3D11_MAPPED_SUBRESOURCE mapped;
-    if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        memcpy(mapped.pData, cbData, cbSize);
-        g_dx11.context->Unmap(s_cb, 0);
+    if (cbData && cbSize > 0) {   // #1844: blitDispFrame 复用本函数时不带 cb (nullptr,0) — 防 memcpy UB
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            memcpy(mapped.pData, cbData, cbSize);
+            g_dx11.context->Unmap(s_cb, 0);
+        }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
@@ -914,6 +1030,36 @@ bool shouldRun() {
 
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+
+    // #1844: 水波帧处理频率节流 — captureScene(全屏CopyResource)+applyRender
+    // (全屏扭曲PS pass) 与渲染帧率 1:1, 无限帧率下(1000-4000fps)每秒上千次
+    // 全屏 pass 是帧率瓶颈 (全屏1:1档实测仅~1000fps, 窗口档4000+)。
+    // 节流到 maxHz 后: 波场仍以 kSimHz=60Hz 固定步长推进 (s_simAccum 跨节流
+    // 间隔正确累积, kMaxSteps=3 catch-up, 波速不变), 仅 capture/扭曲渲染降频。
+    // 跳帧副作用均安全: 待触发落点(triggerTime)/鼠标轨迹线段(s_dropU基准点)
+    // 在下个执行帧统一补处理; s_simLastTime 只在执行帧更新, dt 累积正确。
+    // ★跳帧时 blit 上次扭曲画面回 RT (blitDispFrame) — 水波是不透明替换写回,
+    //   直接跳过会"扭曲/干净画面"以 maxHz 交替闪烁 (实测疯狂闪烁)。
+    // Env FCC_RIPPLE_MAX_HZ: 默认120; >0=上限频率(封顶1000防呆); ≤0=水波处理
+    // 完全禁用。与 GL 侧粒子水波 rippleStepSim(#1844) 同名同语义, 统一控制。
+    static float s_maxHz = -1.0f;
+    if (s_maxHz < 0.0f) {
+        s_maxHz = 120.0f;
+        const char* e = getenv("FCC_RIPPLE_MAX_HZ");
+        if (e && e[0]) {
+            float v = (float)atof(e);
+            s_maxHz = (v > 0.0f) ? (std::min)(v, 1000.0f) : 0.0f;
+        }
+    }
+    if (s_maxHz <= 0.0f) return;
+    static double s_frameLastT = -1.0;
+    const double tNow = platformGetTime();
+    if (s_frameLastT >= 0.0 && (tNow - s_frameLastT) < 1.0 / (double)s_maxHz) {
+        blitDispFrame();   // 铺回上次扭曲画面, 消除闪烁
+        return;
+    }
+    s_frameLastT = tNow;
+
     if (!ensureShaders()) return;
 
     ImageXform xf = makeImageXform();
@@ -1111,6 +1257,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf, p);
 
+    // #1844: 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
+    // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
+    captureDisp();
+
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -1235,6 +1385,7 @@ void clearHeightField() {
     // 清空待处理落点 + 取消进行中的软重置 (已整体清零, 无需再走衰减)
     s_pendingDrops.clear();
     s_softResetActive = false;
+    s_dispValid = false;   // #1844: 波场已清零, 缓存扭曲画面随之失效
 }
 
 void shutdown() {

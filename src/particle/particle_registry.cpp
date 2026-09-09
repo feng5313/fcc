@@ -330,6 +330,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("breezeScale", cfg.breezeScale);
     rdF("airwaveScale", cfg.airwaveScale);
     rdF("viewAngle", cfg.viewAngle);
+    rdF("lightDirStr", cfg.lightDirStr); // #1846c: 调试注入光照强度(彩虹清晰度系数验证)
     rdI("emitPositionMode", cfg.emitPositionMode);
     return cfg;
 }

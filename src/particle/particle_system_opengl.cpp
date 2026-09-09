@@ -27,6 +27,7 @@
 #include <GLFW/glfw3.h>
 
 #include <cstdio>
+#include <cstdlib>   // #1844: getenv/atof (FCC_RIPPLE_MAX_HZ 水波更新频率)
 #include <cstring>
 #include <cmath>
 #include <climits>
@@ -3056,6 +3057,43 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     if (loc >= 0) myUniform1f(loc, splash);
     loc = myGetUniformLocation(rainProgram_, "uTestMode");
     if (loc >= 0) myUniform1i(loc, testMode ? 1 : 0);
+// === #1846: 雨「固定位置」=彩虹 — 圆心(XY)+半径圆上GPU画拱形彩虹 ===
+// 每条mode4雨emitter一条弧(≤4): 圆心=世界坐标(原点屏幕中心,Y上)→DX像素(y下);
+// 半径=em.sizeX(applyEmitterPose case4雨分支恒DiskXY真值);
+// 弧占比=大小参数%/100; 清晰度α=0.5*(1-不透明度参数) 线性 (0最清晰, 1不可见)
+// #1846c: 光照强度=额外清晰度系数 f(L)=max(0,1-|L-1|) — L=1最清晰, 0/2线性衰减到不可见
+// #1846b: 视角参数=弧中心方位: 0.5=顶部; 0/1=底部; 0~0.5经左侧线性; 0.5~1经右侧线性
+//   v≤0.5: θ=−π/2−2πv (0=底→0.25=左→0.5=顶);  v≥0.5: θ=π/2−2π(v−0.5) (0.5=顶→0.75=右→1=底)
+    {
+        float rbArc[4][4] = {};
+        float rbAlpha[4] = {};
+        float rbTheta[4] = {};
+        int rbCount = 0;
+        for (const auto& e : emitters_) {
+            if (e.type != ParticleType::Rain || e.emitRate <= 0.0f) continue;
+            if (e.emitPositionMode != 4 || rbCount >= 4) continue;
+            rbArc[rbCount][0] = (float)screenW_ * 0.5f + e.posX;
+            rbArc[rbCount][1] = (float)screenH_ * 0.5f - e.posY;
+            rbArc[rbCount][2] = std::max(e.sizeX, 0.0f);
+            rbArc[rbCount][3] = std::clamp(e.sizeOverride, 0.0f, 100.0f) / 100.0f;
+            float lightK = (std::max)(0.0f, 1.0f - std::fabs(e.lightDirStr - 1.0f));
+            rbAlpha[rbCount] = 0.5f * (1.0f - std::clamp(e.colorAlpha, 0.0f, 1.0f)) * lightK;
+            float v = std::clamp(e.viewAngle, 0.0f, 1.0f);
+            // 系数=2π: 半个视角域走半圆 (旧4π bug=v0.5落到底部, #8522风主实测)
+            rbTheta[rbCount] = (v <= 0.5f)
+                ? (-1.5707964f - v * 6.2831853f)
+                : (1.5707964f - (v - 0.5f) * 6.2831853f);
+            rbCount++;
+        }
+        loc = myGetUniformLocation(rainProgram_, "uRainbowCount");
+        if (loc >= 0) myUniform1i(loc, rbCount);
+        loc = myGetUniformLocation(rainProgram_, "uRainbowArc[0]");
+        if (loc >= 0 && myUniform4fv) myUniform4fv(loc, 4, &rbArc[0][0]);
+        loc = myGetUniformLocation(rainProgram_, "uRainbowAlpha[0]");
+        if (loc >= 0 && myUniform1fv) myUniform1fv(loc, 4, rbAlpha);
+        loc = myGetUniformLocation(rainProgram_, "uRainbowTheta[0]");
+        if (loc >= 0 && myUniform1fv) myUniform1fv(loc, 4, rbTheta);
+    }
 // 非随机模型: 雨丝用自定义色(参考向量)
     {
         float rR = 0.72f, rG = 0.80f, rB = 0.90f;
@@ -3386,6 +3424,28 @@ void ParticleSystem::rippleStepSim() {
     if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
     // 无场景图不跑 (避免无背景时浪费)
     if (!(collisionTexture_ && hasSceneBg_)) return;
+
+    // #1844: 水波更新频率节流 — 高帧率(>maxHz)时 updateSim/落点消费降频。
+    // 无限帧率场景(1300-2000fps)下 sim 每秒跑上千次全屏 pass(256²RG32F),
+    // 视觉上 120Hz 已远超人眼对波纹传播的感知上限, 纯属 GPU 浪费。
+    // sim 是持久乒乓 FBO 状态: 跳步仅延迟波场推进(渲染继续采旧波场), 无闪烁。
+    // DX11 主波场(dx11_ripples)模拟步进已是固定 60Hz(kSimDt), 天然满足 ≤120。
+    // Env FCC_RIPPLE_MAX_HZ: 默认 120; >0=更新频率上限(封顶1000防呆); ≤0=禁用更新(波场冻结)。
+    static float s_maxHz = -1.0f;
+    if (s_maxHz < 0.0f) {
+        s_maxHz = 120.0f;
+        const char* e = getenv("FCC_RIPPLE_MAX_HZ");
+        if (e && e[0]) {
+            float v = (float)atof(e);
+            s_maxHz = (v > 0.0f) ? (std::min)(v, 1000.0f) : 0.0f;
+        }
+    }
+    if (s_maxHz <= 0.0f) return;
+    static double s_lastStepT = -1.0;
+    const double nowS = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (s_lastStepT >= 0.0 && (nowS - s_lastStepT) < 1.0 / (double)s_maxHz) return;
+    s_lastStepT = nowS;
 
     // 保存GL状态 (在mesh program uniform设置序列中被调用)
     GLint prevFbo = 0;
