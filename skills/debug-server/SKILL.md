@@ -8,7 +8,7 @@ description: fcc 内置 HTTP 远程调试服务。启动 fcc --debug-server 后,
 ## 启动
 
 ```bat
-:: 服务端(被调试方): 端口缺省 8620
+:: 服务端(被调试方): 端口缺省 8620，用daemon工具运行避免阻塞流程！
 fcc.exe <图片或目录> --debug-server [port] --no-exit
 
 :: 客户端(跨机远程执行lua): 把代码发往远程 debug-server, 打印结果即退出
@@ -43,7 +43,7 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 
 **退出语义（#1835 风主钦定）**：
 - 本地 `--lua` = 启动脚本：lua 结果打印到 console 后**查看器保持运行**
-  （无图显示内嵌 fcc.jpg，带图显示该图）。
+  （命令行参数带图则显示该图，无图显示内嵌 fcc.jpg）。
 - 主动退出：lua 代码调 `fcc.exit()`；或 `--exit-sec N` 定时退出；
   或直接关窗。`--host` 客户端模式纯求值、打印即退出（退出码：成功0/lua错误1/连接失败1）。
 - 图片路径无效且带 `--lua`：回退内嵌图继续执行 lua（console 有提示）。
@@ -59,7 +59,7 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 | `POST /env/<name>` body=JSON值 | 写字段(热改, 同设置面板路径) |
 | `POST /lua?timeout=ms` body=lua代码 | 异步执行lua → `{ok, output}`(print+返回值) |
 | `POST /rpc/<domain>/<op>` body=JSON参数 | 通用RPC(GET亦可用于只读查询) |
-| `GET /screenshot?x=&y=&w=&h=[&fmt=bmp]` | 渲染帧区域抓取PNG(缺省=图片显示区; fmt=bmp为24bpp兼容, R/B已修正) |
+| `GET /screenshot?x=&y=&w=&h=[&fmt=bmp]` | 渲染帧区域抓取PNG或指定格式(缺省=图片显示区) |
 
 ## RPC 域
 
