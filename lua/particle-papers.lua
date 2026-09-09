@@ -218,19 +218,20 @@ local PAPERS = {
     shape = { 0, 1.3, 1.55, 0.001 },
     fallA = { 0.50, 1.35, 0.05, 380 }, fallB = { 0.32, 0.30, 1.15, 1.65 },
     tex = texNewspaper },
-  { -- 2. 纸巾: 轻软大弯, 极轻乱舞
+  { -- 2. 纸巾: 轻软大弯 — #8506气动复用彩纸屑·蓝(大幅左右摆动), 区别:
+    -- 速度减半(dragMul 1.1→2.2 阻力加倍≈终端下落速度½)+翻滚减半(0.6→0.3)
     id = "tissue", cn = "纸巾", en = "Tissue",
     tr = { ja_JP = "ティッシュ", fr_FR = "Mouchoir en papier", de_DE = "Taschentuch",
            es_ES = "Pañuelo de papel" },
     shape = { 0, 1.0, 1.15, 0.5 },
-    fallA = { 2.0, 0.8, 0.05, 520 }, fallB = { 1.1, 0.0, 1.35, 0.3 },
+    fallA = { 0.9, 0.3, 0.2, 600 }, fallB = { 0.8, 0.0, 2.2, 0.6 },
     tex = texTissue },
-  { -- 3. 信纸: 竖长平滑, 滑翔下降
+  { -- 3. 信纸: 竖长平滑 — #8506气动复用彩纸屑·蓝(大幅左右摆动, 同速同翻滚)
     id = "letter", cn = "信纸", en = "Letter Paper",
     tr = { ja_JP = "レターペーパー", fr_FR = "Papier à lettre", de_DE = "Briefpapier",
            es_ES = "Papel de carta" },
     shape = { 0, 0.78, 1.0, 0.12 },
-    fallA = { 0.5, 0.35, 0.03, 180 }, fallB = { 0.25, 0.8, 1.0, 0.85 },
+    fallA = { 0.9, 0.6, 0.2, 600 }, fallB = { 0.8, 0.0, 1.1, 0.6 },
     tex = texLetter },
   { -- 4. 废纸片·揉皱: 不规则多边形(皱缩团块轮廓), 快速翻滚
     id = "scrap_crumpled", cn = "废纸片·揉皱", en = "Crumpled Scrap",
