@@ -1278,11 +1278,12 @@ bool renderVideoControlPanel() {
             ImGui::PopStyleColor();
             ImGui::Separator();
 
-            // ── 声道平衡 ──
+            // ── 声道平衡 ── (#8530: 滑条带左右微调按钮, 参考图片编辑器面板布局)
             {
                 float balance = g_config.audioBalance * 100.0f;
                 float lblW = 18.0f;
-                float sliderW = eqPopW - 2 * padX - 2 * lblW - 8.0f;
+                float btnW = ImGui::GetFrameHeight() * 0.7f;
+                float sliderW = eqPopW - 2 * padX - 2 * lblW - 8.0f - 2 * (btnW + 2.0f);
                 // "左" 标签
                 ImGui::SetCursorPosX(padX);
                 ImGui::AlignTextToFramePadding();
@@ -1296,10 +1297,23 @@ bool renderVideoControlPanel() {
                 ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrab, mpGrab(230));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, mpGrabActive(255));
+                // 左微调按钮 — #8530: 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音)
+                ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, mpBtnActive(255));
+                ImGui::PushID("##veqbal");
+                if (ImGui::Button("<", {btnW, 0})) {
+                    balance = std::clamp(balance - 1.0f, -100.0f, 100.0f);
+                    g_config.audioBalance = balance / 100.0f;
+                    media::setAudioBalance(g_config.audioBalance);
+                    v.needsUpdate = true;
+                    setPanelResident(v);
+                }
+                ImGui::SameLine(0, 2);
                 ImGui::SetNextItemWidth(sliderW);
                 // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
                 // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
-                if(ImGui::SliderFloat("##veqbal", &balance, -100.0f, 100.0f, "%.0f")) {
+                if(ImGui::SliderFloat("##s", &balance, -100.0f, 100.0f, "%.0f")) {
                     g_config.audioBalance = balance / 100.0f;
                     v.needsUpdate = true;
                     setPanelResident(v);
@@ -1309,7 +1323,16 @@ bool renderVideoControlPanel() {
                     v.needsUpdate = true;
                     setPanelResident(v);
                 }
-                ImGui::PopStyleColor(5);
+                ImGui::SameLine(0, 2);
+                if (ImGui::Button(">", {btnW, 0})) {
+                    balance = std::clamp(balance + 1.0f, -100.0f, 100.0f);
+                    g_config.audioBalance = balance / 100.0f;
+                    media::setAudioBalance(g_config.audioBalance);
+                    v.needsUpdate = true;
+                    setPanelResident(v);
+                }
+                ImGui::PopID();
+                ImGui::PopStyleColor(8);
                 // "右" 标签
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();

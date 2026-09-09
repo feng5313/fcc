@@ -608,11 +608,77 @@ static bool cb_ui_button(const char* label) { return ImGui::Button(_(label)); }
 static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
 static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(_(label), v); }
-static bool cb_ui_slider_float(const char* label, float* v, float min, float max) {
-    return ImGui::SliderFloat(_(label), v, min, max);
+
+// #8530: 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
+// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton #1654)
+static bool cb_ui_repeat_button(const char* label, const ImVec2& size) {
+    ImGui::PushButtonRepeat(true);
+    bool clicked = ImGui::Button(label, size);
+    ImGui::PopButtonRepeat();
+    return clicked;
 }
+
+// #8530: 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
+//   < 按钮 + 滑条 + > 按钮 + 右侧标签(label中##前部分); 步进=(max-min)/1000, 长按重复
+// 滑条宽=CalcItemWidth()扣除两侧按钮 (尊重插件通过cb_ui_set_next_item_width设置的宽度)
+// API签名不变, 插件无需重新编译
+static bool cb_ui_slider_float(const char* label, float* v, float min, float max) {
+    bool changed = false;
+    float step = (max - min) * 0.001f;
+    float btnW = ImGui::GetFrameHeight() * 0.7f;
+    float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
+    ImGui::PushID(label);
+    if (cb_ui_repeat_button("<", {btnW, 0})) {
+        *v = std::clamp(*v - step, min, max);
+        changed = true;
+    }
+    ImGui::SameLine(0, 2);
+    ImGui::SetNextItemWidth(sliderW);
+    changed = ImGui::SliderFloat("##s", v, min, max) || changed;
+    ImGui::SameLine(0, 2);
+    if (cb_ui_repeat_button(">", {btnW, 0})) {
+        *v = std::clamp(*v + step, min, max);
+        changed = true;
+    }
+    ImGui::PopID();
+    // 标签右置: 显示##之前部分 (与编辑器面板sliderRow布局一致)
+    const char* shown = _(label);
+    const char* hash = strstr(shown, "##");
+    ImGui::SameLine();
+    if (hash)
+        ImGui::TextUnformatted(shown, hash);
+    else
+        ImGui::TextUnformatted(shown);
+    return changed;
+}
+
 static bool cb_ui_slider_int(const char* label, int* v, int min, int max) {
-    return ImGui::SliderInt(_(label), v, min, max);
+    bool changed = false;
+    int step = std::max(1, (int)(((float)(max - min) * 0.001f) + 0.5f));
+    float btnW = ImGui::GetFrameHeight() * 0.7f;
+    float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
+    ImGui::PushID(label);
+    if (cb_ui_repeat_button("<", {btnW, 0})) {
+        *v = std::clamp(*v - step, min, max);
+        changed = true;
+    }
+    ImGui::SameLine(0, 2);
+    ImGui::SetNextItemWidth(sliderW);
+    changed = ImGui::SliderInt("##s", v, min, max) || changed;
+    ImGui::SameLine(0, 2);
+    if (cb_ui_repeat_button(">", {btnW, 0})) {
+        *v = std::clamp(*v + step, min, max);
+        changed = true;
+    }
+    ImGui::PopID();
+    const char* shown = _(label);
+    const char* hash = strstr(shown, "##");
+    ImGui::SameLine();
+    if (hash)
+        ImGui::TextUnformatted(shown, hash);
+    else
+        ImGui::TextUnformatted(shown);
+    return changed;
 }
 static void cb_ui_plot_lines(const char* label, const float* values, int values_count,
                              float scale_min, float scale_max,

@@ -3036,12 +3036,12 @@ static void renderLeftPanel(){
                 ImGui::PushID("##lsscale");
                 lblW=ImGui::CalcTextSize(_("缩放图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
                 float stepVal=(200.f-1.f)*0.001f;
-                if(ImGui::Button("<",{btnW,0})){scalePct=std::clamp(scalePct-stepVal,1.f,200.f);}
+                if(repeatButton("<",{btnW,0})){scalePct=std::clamp(scalePct-stepVal,1.f,200.f);}
                 ImGui::SameLine(0,2);
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
                 ImGui::SliderFloat("##lssl",&scalePct,1.f,200.f,"%.1f%%");
                 ImGui::SameLine(0,2);
-                if(ImGui::Button(">",{btnW,0})){scalePct=std::clamp(scalePct+stepVal,1.f,200.f);}
+                if(repeatButton(">",{btnW,0})){scalePct=std::clamp(scalePct+stepVal,1.f,200.f);}
                 ImGui::SameLine();
                 ImGui::Text("%s",_("缩放图层"));
                 ImGui::PopID();
@@ -3084,12 +3084,12 @@ static void renderLeftPanel(){
                 prevRot = rotDeg;
                 ImGui::PushID("##lsrot");
                 lblW=ImGui::CalcTextSize(_("旋转图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
-                if(ImGui::Button("<",{btnW,0})){rotDeg=std::clamp(rotDeg-1.f,-180.f,180.f);}
+                if(repeatButton("<",{btnW,0})){rotDeg=std::clamp(rotDeg-1.f,-180.f,180.f);}
                 ImGui::SameLine(0,2);
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
                 ImGui::SliderFloat("##lsrl",&rotDeg,-180.f,180.f,"%.1f°");
                 ImGui::SameLine(0,2);
-                if(ImGui::Button(">",{btnW,0})){rotDeg=std::clamp(rotDeg+1.f,-180.f,180.f);}
+                if(repeatButton(">",{btnW,0})){rotDeg=std::clamp(rotDeg+1.f,-180.f,180.f);}
                 ImGui::SameLine();
                 ImGui::Text("%s",_("旋转图层"));
                 ImGui::PopID();

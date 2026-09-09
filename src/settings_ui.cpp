@@ -2762,14 +2762,87 @@ void renderContextMenu() {
 // (s_configDirty defined above, before renderContextMenu)
 // ============================================================================
 
+// #8530: 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
+// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton #1654)
+static bool s_uiRepeatButton(const char *label, const ImVec2 &size) {
+  ImGui::PushButtonRepeat(true);
+  bool clicked = ImGui::Button(label, size);
+  ImGui::PopButtonRepeat();
+  return clicked;
+}
+
+// #8530: 滑条右侧的可见标签: label中"##"之前的部分 (与编辑器面板sliderRow布局一致)
+static void s_uiLabelRight(const char *label) {
+  const char *hash = strstr(label, "##");
+  ImGui::SameLine();
+  if (hash)
+    ImGui::TextUnformatted(label, hash);
+  else
+    ImGui::TextUnformatted(label);
+}
+
+// #8530: 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
+//   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进=(max-min)/1000, 长按按KeyRepeatRate重复
+// 滑条宽=CalcItemWidth()扣除两侧按钮 (尊重所在窗口PushItemWidth宽度域)
+static bool uiSliderFloat(const char *label, float *v, float mn, float mx,
+                          const char *fmt = "%.3f") {
+  bool changed = false;
+  float step = (mx - mn) * 0.001f;
+  float btnW = ImGui::GetFrameHeight() * 0.7f;
+  float sliderW =
+      (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
+  ImGui::PushID(label);
+  if (s_uiRepeatButton("<", {btnW, 0})) {
+    *v = std::clamp(*v - step, mn, mx);
+    changed = true;
+  }
+  ImGui::SameLine(0, 2);
+  ImGui::SetNextItemWidth(sliderW);
+  changed = ImGui::SliderFloat("##s", v, mn, mx, fmt) || changed;
+  ImGui::SameLine(0, 2);
+  if (s_uiRepeatButton(">", {btnW, 0})) {
+    *v = std::clamp(*v + step, mn, mx);
+    changed = true;
+  }
+  ImGui::PopID();
+  s_uiLabelRight(label);
+  return changed;
+}
+
+// #8530: 带左右微调按钮的整型滑条 (同上布局; 步进=max(1, 范围/1000))
+static bool uiSliderInt(const char *label, int *v, int mn, int mx,
+                        const char *fmt = "%d") {
+  bool changed = false;
+  int step = (std::max)(1, (int)(((float)(mx - mn) * 0.001f) + 0.5f));
+  float btnW = ImGui::GetFrameHeight() * 0.7f;
+  float sliderW =
+      (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
+  ImGui::PushID(label);
+  if (s_uiRepeatButton("<", {btnW, 0})) {
+    *v = std::clamp(*v - step, mn, mx);
+    changed = true;
+  }
+  ImGui::SameLine(0, 2);
+  ImGui::SetNextItemWidth(sliderW);
+  changed = ImGui::SliderInt("##s", v, mn, mx, fmt) || changed;
+  ImGui::SameLine(0, 2);
+  if (s_uiRepeatButton(">", {btnW, 0})) {
+    *v = std::clamp(*v + step, mn, mx);
+    changed = true;
+  }
+  ImGui::PopID();
+  s_uiLabelRight(label);
+  return changed;
+}
+
 static void configSliderFloat(const char *label, float *v, float min, float max,
                               const char *fmt = "%.3f") {
-  if (ImGui::SliderFloat(label, v, min, max, fmt))
+  if (uiSliderFloat(label, v, min, max, fmt))
     s_configDirty = true;
 }
 
 static void configSliderInt(const char *label, int *v, int min, int max) {
-  if (ImGui::SliderInt(label, v, min, max))
+  if (uiSliderInt(label, v, min, max))
     s_configDirty = true;
 }
 
@@ -2780,14 +2853,14 @@ static void configSliderInt(const char *label, int *v, int min, int max) {
 // (当前图有 per-image 物理覆盖时不覆盖, 全图参数优先)。
 static void sysSliderFloat(const char *label, float *v, float min, float max,
                            const char *fmt = "%.3f") {
-  if (ImGui::SliderFloat(label, v, min, max, fmt)) {
+  if (uiSliderFloat(label, v, min, max, fmt)) {
     s_configDirty = true;
     applySystemPhysicsToRuntime();
   }
 }
 
 static void sysSliderInt(const char *label, int *v, int min, int max) {
-  if (ImGui::SliderInt(label, v, min, max)) {
+  if (uiSliderInt(label, v, min, max)) {
     s_configDirty = true;
     applySystemPhysicsToRuntime();
   }
@@ -3094,7 +3167,7 @@ void renderSettingsWindow() {
       // ---- UI字号 ----
       {
         int sz = g_config.uiFontSize;
-        if (ImGui::SliderInt(_("界面字号"), &sz, 10, 32)) {
+        if (uiSliderInt(_("界面字号"), &sz, 10, 32)) {
           g_config.uiFontSize = sz;
           s_configDirty = true;
         }
@@ -4621,8 +4694,8 @@ void renderPhysicsParamsWindow() {
       applyImageBgmPlayback(imgPath); // 路径生效: 存在则播放, 清空则停止
     }
 
-    // 音量 (0~100, 播放中实时生效)
-    if (ImGui::SliderInt(_("音量"), &params.bgmVolume, 0, 100, "%d%%")) {
+    // 音量 (0~100, 播放中实时生效) — #8530 带左右微调按钮
+    if (uiSliderInt(_("音量"), &params.bgmVolume, 0, 100, "%d%%")) {
       params.settingsActive = true;
       bgm::setVolume(params.bgmVolume / 100.0f);
       g_overlay.save(imgPath);
@@ -4632,90 +4705,90 @@ void renderPhysicsParamsWindow() {
   // ---- #8524: 微风 (移至布料上方/设置下方) ----
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("微风"));
-  if (ImGui::SliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
-                         60.0f, "%.1f"))
+  if (uiSliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
+                   60.0f, "%.1f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
-                         60.0f, "%.1f"))
+  if (uiSliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
+                   60.0f, "%.1f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 1.0f,
-                         "%.3f"))
+  if (uiSliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 1.0f,
+                   "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
-                         "%.3f"))
+  if (uiSliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
+                   "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
-                         "%.1f"))
+  if (uiSliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
+                   "%.1f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
-                         "%.3f"))
+  if (uiSliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
+                   "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
-                         "%.2f"))
+  if (uiSliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
+                   "%.2f"))
     s_ppDirty = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("布料"));
-  if (ImGui::SliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
+  if (uiSliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
+  if (uiSliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
     s_ppDirty = true;
-  if (ImGui::SliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
+  if (uiSliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 2000.0f, "%.0f"))
+  if (uiSliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 2000.0f, "%.0f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("距离刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
+  if (uiSliderFloat(_("距离刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 36.0f, "%.3f"))
+  if (uiSliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 36.0f, "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
-                         "%.3f"))
+  if (uiSliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
+                   "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderInt(_("碰撞迭代"), &params.sbCollisionIterations, 0, 6))
+  if (uiSliderInt(_("碰撞迭代"), &params.sbCollisionIterations, 0, 6))
     s_ppDirty = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
-  if (ImGui::SliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
-                         "%.4f"))
+  if (uiSliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
+                   "%.4f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 30.0f,
-                         "%.2f"))
+  if (uiSliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 30.0f,
+                   "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("拖拽惯性"), &params.sbDragInfluence, 0.0f, 5.0f,
-                         "%.2f"))
+  if (uiSliderFloat(_("拖拽惯性"), &params.sbDragInfluence, 0.0f, 5.0f,
+                   "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("嵌套质量倍率"), &params.sbNestingMassMult, 1.0f,
-                         10.0f, "%.1f"))
+  if (uiSliderFloat(_("嵌套质量倍率"), &params.sbNestingMassMult, 1.0f,
+                   10.0f, "%.1f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f,
-                         "%.2f"))
+  if (uiSliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f,
+                   "%.2f"))
     s_ppDirty = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("全图布料"));
-  if (ImGui::SliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
+  if (uiSliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
-                         "%.2f"))
+  if (uiSliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
+                   "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 2000.0f,
-                         "%.0f"))
+  if (uiSliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 2000.0f,
+                   "%.0f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料刚度"), &params.sbClothStiffness, 0.6f,
-                         1.0f, "%.2f"))
+  if (uiSliderFloat(_("全图布料刚度"), &params.sbClothStiffness, 0.6f,
+                   1.0f, "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 36.0f,
-                         "%.3f"))
+  if (uiSliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 36.0f,
+                   "%.3f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料拖拽惯性"), &params.sbClothDragInfluence,
-                         0.0f, 12.0f, "%.1f"))
+  if (uiSliderFloat(_("全图布料拖拽惯性"), &params.sbClothDragInfluence,
+                   0.0f, 12.0f, "%.1f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
-                         0.0f, 5.0f, "%.2f"))
+  if (uiSliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
+                   0.0f, 5.0f, "%.2f"))
     s_ppDirty = true;
-  if (ImGui::SliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
-                         2.0f, "%.2f"))
+  if (uiSliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
+                   2.0f, "%.2f"))
     s_ppDirty = true;
 
   ImGui::PopItemWidth();
@@ -4985,17 +5058,17 @@ void renderCurvePhysicsWindow() {
   if (curvePhys.active) {
     ImGui::Separator();
     ImGui::TextColored(getAccentColor(), _("物理参数"));
-    if (ImGui::SliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f, "%.1f")) {
+    if (uiSliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f, "%.1f")) {
       curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
       s_cpDirty = true;
     }
-    if (ImGui::SliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 2000.0f, "%.0f"))
+    if (uiSliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 2000.0f, "%.0f"))
       s_cpDirty = true;
-    if (ImGui::SliderFloat(_("距离刚度"), &curvePhys.stiffness, 0.0f, 1.0f,
-                           "%.2f"))
+    if (uiSliderFloat(_("距离刚度"), &curvePhys.stiffness, 0.0f, 1.0f,
+                     "%.2f"))
       s_cpDirty = true;
-    if (ImGui::SliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 36.0f,
-                           "%.3f"))
+    if (uiSliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 36.0f,
+                     "%.3f"))
       s_cpDirty = true;
   } else {
     ImGui::Separator();

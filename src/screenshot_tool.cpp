@@ -1616,8 +1616,23 @@ static void renderScreenshotUI(double dt) {
         ImGui::SameLine();
         ImGui::TextUnformatted(_("大小"));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(80 * g_ctx.dpiScale);
-        ImGui::SliderInt("##fontsize", &g_ctx.textFontSize, 8, 96);
+        // #8530: 带左右微调按钮 (参考图片编辑器面板布局, 长按按KeyRepeatRate重复)
+        float fsBtnW = ImGui::GetFrameHeight() * 0.7f;
+        float fsSliderW = 80 * g_ctx.dpiScale - 2 * fsBtnW - 4;
+        ImGui::PushID("##fontsize");
+        ImGui::PushButtonRepeat(true);
+        if (ImGui::Button("<", {fsBtnW, 0}))
+            g_ctx.textFontSize = std::clamp(g_ctx.textFontSize - 1, 8, 96);
+        ImGui::PopButtonRepeat();
+        ImGui::SameLine(0, 2);
+        ImGui::SetNextItemWidth(fsSliderW);
+        ImGui::SliderInt("##fs", &g_ctx.textFontSize, 8, 96);
+        ImGui::SameLine(0, 2);
+        ImGui::PushButtonRepeat(true);
+        if (ImGui::Button(">", {fsBtnW, 0}))
+            g_ctx.textFontSize = std::clamp(g_ctx.textFontSize + 1, 8, 96);
+        ImGui::PopButtonRepeat();
+        ImGui::PopID();
         ImGui::Separator();
         // Only set focus on first frame so Combo/DragInt can receive clicks
         if (ImGui::IsWindowAppearing())
