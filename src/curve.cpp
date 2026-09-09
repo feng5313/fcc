@@ -2,6 +2,7 @@
 #include "clipper2/clipper.h" // #1702: 澶氳竟褰㈠竷灏旇繍绠?绾挎鍚堝苟/鍘婚噸)
 #include "config.h"
 #include "file_write_guard.h"
+#include "image_bgm.h" // #8523: image background music (settings category)
 #include "image_list.h" // #7965: ImageList::isMusicFile (闊充箰妯″紡鍒ゅ畾, 鐙珛浜巊_viewer.isMusic鏃跺簭)
 #include "image_meta.h"
 #include "input_handler.h"
@@ -241,6 +242,40 @@ void updateGlobalPhysicsDefaults() {
   }
 }
 
+// #8523: 当前图片有效阴影开关 — 本图“设置”覆盖(settingsActive)优先,
+// 否则用全局 g_config.shadowEnabled。渲染/命中区域/插件查询统一走此入口。
+// (不改写 g_config.shadowEnabled, 避免per-image值污染全局持久化)
+bool imageShadowEnabled() {
+  auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+  if (pit != g_overlay.imagePhysics.end() && pit->second.settingsActive)
+    return pit->second.shadow;
+  return g_config.shadowEnabled;
+}
+
+// #8523: 按图片路径应用背景音乐播放(循环, 独立通道不显示音乐面板)。
+// 调用点: showImage 媒体类型确定后(图片类内容才调用; 音乐模式封面切换
+// 不触发)。路径归一化后查imagePhysics“设置”覆盖。
+void applyImageBgmPlayback(const std::string &imgPath) {
+  std::string norm = imgPath;
+  for (auto &c : norm)
+    if (c == '\\')
+      c = '/';
+  if (norm.empty() || g_viewer.isMusic) {
+    bgm::stop();
+    return;
+  }
+  auto sit = g_overlay.imagePhysics.find(norm);
+  if (sit != g_overlay.imagePhysics.end() && sit->second.settingsActive &&
+      !sit->second.bgmPath.empty()) {
+    std::error_code ec;
+    if (fs::exists(fs::u8path(sit->second.bgmPath), ec)) {
+      bgm::play(sit->second.bgmPath, sit->second.bgmVolume / 100.0f);
+      return;
+    }
+  }
+  bgm::stop();
+}
+
 void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbScale = cfg.sbScale;
   sbMass = cfg.sbMass;
@@ -348,7 +383,11 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
         awIdleMult = airwaveIdleMult, awDirection = airwaveDirection,
         awAeroDirection = airwaveAeroDirection;
   bool awSoundField = airwaveSoundField;
-  // 鐗╃悊+寰瀛楁浠?src 鎷疯礉锛堝０娴瓧娈靛厛鏆傚瓨, 缁撴潫鍓嶆仮澶嶏級
+  // #8523: 设置覆盖(阴影/背景音乐)是独立数据, 不随物理字段重置
+  bool setAct = settingsActive;
+  bool setShadow = shadow;
+  std::string setBgmPath = bgmPath;
+  int setBgmVol = bgmVolume;
   *this = src;
   airwaveActive = awActive;
   airwaveVolume = awVolume;
@@ -361,6 +400,10 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
   airwaveDirection = awDirection;
   airwaveAeroDirection = awAeroDirection;
   airwaveSoundField = awSoundField;
+  settingsActive = setAct;
+  shadow = setShadow;
+  bgmPath = std::move(setBgmPath);
+  bgmVolume = setBgmVol;
 }
 
 std::string PhysicsParams::toJsonString() const {
@@ -407,6 +450,11 @@ std::string PhysicsParams::toJsonString() const {
   j["airwaveDirection"] = round6(airwaveDirection);
   j["airwaveAeroDirection"] = round6(airwaveAeroDirection);
   j["airwaveSoundField"] = airwaveSoundField;
+  // #8523: 设置(阴影/背景音乐)
+  j["settingsActive"] = settingsActive;
+  j["shadow"] = shadow;
+  j["bgmPath"] = bgmPath;
+  j["bgmVolume"] = bgmVolume;
   return j.dump();
 }
 
@@ -468,6 +516,11 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   airwaveDirection = getF("airwaveDirection", airwaveDirection);
   airwaveAeroDirection = getF("airwaveAeroDirection", airwaveAeroDirection);
   airwaveSoundField = j.value("airwaveSoundField", airwaveSoundField);
+  // #8523: 设置(阴影/背景音乐)
+  settingsActive = j.value("settingsActive", settingsActive);
+  shadow = j.value("shadow", shadow);
+  bgmPath = j.value("bgmPath", bgmPath);
+  bgmVolume = j.value("bgmVolume", bgmVolume);
   return true;
 }
 
@@ -575,11 +628,14 @@ void OverlayState::setCurrentImage(const std::string &path) {
         particles::g_particleUI->applySettingsList({});
       }
     } else {
-      // 灏氭湭鎳掑姞杞斤細鍒囧埌甯︾矑瀛愮殑鍥炬椂璇锋眰鍒濆鍖?
+      // 尚未懒加载: 切到带粒子的图时请求初始化
       auto partIt = imageParticles.find(normPath);
       if (partIt != imageParticles.end() && !partIt->second.empty())
         g_viewer.requestParticleInit = true;
     }
+    // #8523: 背景音乐触发在 showImage 媒体类型确定后统一处理
+    // (applyImageBgmPlayback) — 此处不能判定新媒体类型(视频/音乐需停止,
+    // isMusic此时仍是旧媒体状态)。
   }
 }
 
@@ -1122,7 +1178,8 @@ static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
   if (!jroot.is_object())
     return false;
   return jroot.contains("curves") || jroot.contains("physics") ||
-         jroot.contains("undo") || jroot.contains("redo");
+         jroot.contains("undo") || jroot.contains("redo") ||
+         jroot.contains("settings"); // #8523: 设置(阴影/背景音乐)也是用户编辑
 }
 
 // 搴忓垪鍖栨洸绾挎暟缁?
@@ -1399,6 +1456,17 @@ static json buildImageJsonObj(
     imgObj["airwave"] = aw;
   }
 
+  // #8523: 设置 (阴影/背景音乐, 独立于physics, 即使physics.active=false也可有)
+  if (pit != imagePhysics.end() && pit->second.settingsActive) {
+    const auto &ph = pit->second;
+    json st;
+    st["active"] = true;
+    st["shadow"] = ph.shadow;
+    st["bgmPath"] = ph.bgmPath;
+    st["bgmVolume"] = ph.bgmVolume;
+    imgObj["settings"] = st;
+  }
+
   // music cover label
   auto mit = musicCoverLabels.find(imagePath);
   if (mit != musicCoverLabels.end() && !mit->second.empty())
@@ -1591,6 +1659,24 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     }
   }
 
+  // #8523: 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
+  if (imgObj.contains("settings")) {
+    const auto &st = imgObj["settings"];
+    if (st.is_object()) {
+      auto &pp = imagePhysics[fullImgPath];
+      // 无物理覆盖时以默认值为基线, 只覆盖settings字段
+      if (!pp.active && !pp.airwaveActive) {
+        ensurePhysicsDefaults();
+        pp = s_physicsDefaults;
+        pp.active = false;
+      }
+      pp.settingsActive = true;
+      pp.shadow = st.value("shadow", true);
+      pp.bgmPath = st.value("bgmPath", std::string());
+      pp.bgmVolume = st.value("bgmVolume", 60);
+    }
+  }
+
   // music cover label
   if (imgObj.contains("music_cover_label")) {
     musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
@@ -1737,10 +1823,18 @@ static std::string serializeSingleImage(
     p["airwaveBeatMult"] = round6(physics->airwaveBeatMult);
     p["airwaveBassMult"] = round6(physics->airwaveBassMult);
     p["airwaveIdleMult"] = round6(physics->airwaveIdleMult);
-    p["airwaveDirection"] = round6(physics->airwaveDirection);
     p["airwaveAeroDirection"] = round6(physics->airwaveAeroDirection);
     p["airwaveSoundField"] = physics->airwaveSoundField;
     obj["physics"] = p;
+  }
+  // #8523: 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
+  if (physics && physics->settingsActive) {
+    json st;
+    st["active"] = true;
+    st["shadow"] = physics->shadow;
+    st["bgmPath"] = physics->bgmPath;
+    st["bgmVolume"] = physics->bgmVolume;
+    obj["settings"] = st;
   }
   // 绮掑瓙璁剧疆: 淇濆瓨鎵€鏈塻lots鍒板厓鏁版嵁 (闄ndo/redo澶栫殑瀹屾暣鏁版嵁)
   if (particleList && !particleList->empty()) {
@@ -1947,6 +2041,17 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
     }
   }
 
+  // #8523: 独立settings节 (阴影/背景音乐, 即使physics.active=false也可有)
+  if (root.contains("settings") && outPhysics) {
+    const auto &st = root["settings"];
+    if (st.is_object()) {
+      outPhysics->settingsActive = true;
+      outPhysics->shadow = st.value("shadow", true);
+      outPhysics->bgmPath = st.value("bgmPath", std::string());
+      outPhysics->bgmVolume = st.value("bgmVolume", 60);
+    }
+  }
+
   // 绮掑瓙璁剧疆 (瀹屾暣鍙傛暟闆? 鍚戝悗鍏煎)
   if (root.contains("particle") && outParticle) {
     const auto &pj = root["particle"];
@@ -2148,7 +2253,8 @@ void OverlayState::load(const std::string &imagePath) {
           }
         }
         bool hasData = hasRotation || !curves.empty() ||
-                       loadedPhysics.active || loadedPhysics.airwaveActive;
+                       loadedPhysics.active || loadedPhysics.airwaveActive ||
+                       loadedPhysics.settingsActive;
         if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
         if (hasData) {
           dbgPrint("[鍏冩暟鎹甝 鍐呭祵灏侀潰'%s': 浠庡厓鏁版嵁鍔犺浇鎴愬姛 (curves=%zu particles=%zu)\n",
@@ -2166,9 +2272,10 @@ void OverlayState::load(const std::string &imagePath) {
           }
           // undo/redo 涓嶄粠鍐呭祵鍏冩暟鎹姞杞? 鑰屾槸浠庢媶鍒嗘枃浠跺姞杞?
           loadUndoRedoFromJson(imagePath);
-          if (loadedPhysics.active || loadedPhysics.airwaveActive)
+          if (loadedPhysics.active || loadedPhysics.airwaveActive ||
+              loadedPhysics.settingsActive)
             imagePhysics[imagePath] = loadedPhysics;
-          // 绮掑瓙璁剧疆: particles鏁扮粍浼樺厛, 鍏舵鍗昿article瀵硅薄(鍚戝悗鍏煎)
+          // particle settings: prefer "particles" array, fallback single "particle"
           {
             std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
             if (!loadedParticlesList.empty())
@@ -2253,7 +2360,7 @@ void OverlayState::load(const std::string &imagePath) {
         // 鍏冩暟鎹负绌猴紙濡?{}锛夎鏄庢暟鎹凡杩佺Щ鍒?.fcc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
                        !redoHist.empty() || loadedPhysics.active ||
-                       loadedPhysics.airwaveActive;
+                       loadedPhysics.airwaveActive || loadedPhysics.settingsActive;
         if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
         if (hasData) {
           if (hasRotation && rotations) {
@@ -2268,7 +2375,8 @@ void OverlayState::load(const std::string &imagePath) {
             // 鍏冩暟鎹湁 curves/physics/airwave 鈫?浣跨敤鍏冩暟鎹紝浠?.fcc.json 琛ュ厖 undo/redo
             if (!curves.empty())
               imageCurves[imagePath] = std::move(curves);
-            if (loadedPhysics.active || loadedPhysics.airwaveActive)
+            if (loadedPhysics.active || loadedPhysics.airwaveActive ||
+                loadedPhysics.settingsActive)
               imagePhysics[imagePath] = loadedPhysics;
             // 绮掑瓙璁剧疆: 鍏冩暟鎹腑鐨刾articles鏁扮粍浼樺厛, 鍏舵鍗昿article瀵硅薄
             {

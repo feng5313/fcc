@@ -10,6 +10,7 @@
 #include "viewer.h"
 #include "config.h"
 #include "adaptive_quality.h" // #7817 阴影降级查询(命中区域同步)
+#include "curve.h" // #8523 imageShadowEnabled(本图"设置"阴影覆盖, 命中区域同步)
 #include "settings_ui.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -370,7 +371,8 @@ void updateWindowHitRegion() {
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
         float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        // #8523: imageShadowEnabled()=本图"设置"覆盖优先(与渲染一致)
+        float shadowPx = imageShadowEnabled() ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
 #ifdef FCC_USE_DX11
         // #7806: 快速渲染模式禁用阴影 → 命中区域也不含阴影边距(与渲染一致)
         if (g_fastRenderMode) shadowPx = 0.0f;

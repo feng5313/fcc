@@ -700,6 +700,7 @@ add_executable(fcc WIN32
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
     src/preloader.cpp
     src/image_ops.cpp
+    src/image_bgm.cpp     # #8523: 图片背景音乐播放(MF+XAudio2流式循环)
     # #7817: 弱GPU自适应画质(帧率驱动特效降级)
     src/adaptive_quality.cpp
     src/renderer.cpp

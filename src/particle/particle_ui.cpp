@@ -1563,7 +1563,7 @@ void ParticleUI::renderUI() {
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
 
-  if (!ImGui::Begin(_(u8"粒子效果"), &showUI_, flags)) {
+  if (!ImGui::Begin(_(u8"特效编辑"), &showUI_, flags)) { // #8523: 原标题"粒子效果"
     panelRectValid_ = false;
     ImGui::End();
     return;

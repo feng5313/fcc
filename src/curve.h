@@ -232,6 +232,13 @@ struct PhysicsParams {
   float airwaveAeroDirection = 300.0f; // 气动方向(全图气动): 0~360°; -1=随机 (#1686i旧10→300)
   bool airwaveSoundField = true;  // 声场模式开关
 
+  // 设置 (#8523 图片参数面板“设置”类别) — 独立于物理/声浪覆盖,
+  // 可单独存在(settingsActive)而不激活物理覆盖(active)
+  bool settingsActive = false; // true = 此图有“设置”覆盖(阴影/背景音乐)
+  bool shadow = true;          // 阴影开关(settingsActive时覆盖全局shadowEnabled)
+  std::string bgmPath;         // 背景音乐文件路径(空=无)
+  int bgmVolume = 60;          // 背景音乐音量 0~100
+
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
   float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
@@ -251,8 +258,9 @@ struct PhysicsParams {
   /// 仅应用声浪字段到 FccConfig
   void applyAirwaveToConfig(struct FccConfig &cfg) const;
   /// 用 src 的物理+微风字段覆盖本对象；本对象的声浪覆盖(airwaveActive及各
-  /// 声浪字段)保持不变。用于"打开/重置物理参数窗口"时不破坏声浪面板的
-  /// per-image 独立数据。无覆盖时 idleMult 取运行时自动值(由调用方设置)。
+  /// 声浪字段)与设置覆盖(settingsActive/shadow/bgmPath/bgmVolume)保持不变。
+  /// 用于"打开/重置物理参数窗口"时不破坏声浪面板/设置的 per-image 独立数据。
+  /// 无覆盖时 idleMult 取运行时自动值(由调用方设置)。
   void adoptPhysicsFrom(const PhysicsParams &src);
   /// 序列化为 nlohmann::json 对象字符串
   std::string toJsonString() const;
@@ -278,6 +286,15 @@ void applySystemPhysicsToRuntime();
 /// 更新全局物理参数默认值 (当用户在设置面板修改全局参数时调用)
 /// 仅当当前图片无专有物理参数时才更新，避免覆盖
 void updateGlobalPhysicsDefaults();
+
+/// 当前图片有效阴影开关 (#8523): 本图“设置”覆盖(settingsActive)优先,
+/// 否则用全局 g_config.shadowEnabled。渲染/命中区域/插件查询统一走此入口。
+bool imageShadowEnabled();
+
+/// #8523: 按图片路径应用背景音乐播放 — 本图“设置”有bgm路径且文件存在则
+/// 以设定音量循环播放(独立XAudio2通道, 不显示音乐面板), 否则停止。
+/// 切图入口: showImage(媒体类型确定后)。音乐模式调用方不应触发播放。
+void applyImageBgmPlayback(const std::string &imgPath);
 
 // ============================================================================
 // OverlayState: 曲线框管理器 + 交互状态 + JSON持久化

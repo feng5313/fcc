@@ -160,7 +160,7 @@ void KeyBindSystem::initDefaults() {
       {"dedup_overlapping_curves", "线框去重(悬浮控制点)", "编辑", false},
       {"delete_all_curves", "删除所有曲线(仅右键菜单)", "编辑", true},
       {"edit_curve_physics", "鼠标在控制点上时开关局部物体参数", "编辑", false},
-      {"open_image_physics", "打开/关闭全图物理参数", "编辑", false},
+      {"open_image_physics", "打开/关闭图片参数", "编辑", false},
       {"delete_file", "移动当前文件到回收站", "编辑", false},
       {"edit_image", "编辑图片（进入照片编辑器）", "编辑", false},
       {"editor_select_all", "全选(编辑器)", "编辑", false},

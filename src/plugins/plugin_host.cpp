@@ -192,7 +192,8 @@ static int cb_config_get_int(const char* key) {
 bool isEditorActive_forPlugin() { return editor::isEditorActive(); }
 
 static bool cb_config_get_bool(const char* key) {
-    if (strcmp(key, "shadowEnabled") == 0) return g_config.shadowEnabled;
+    // #8523: shadowEnabled 走 imageShadowEnabled() — 本图"设置"覆盖优先
+    if (strcmp(key, "shadowEnabled") == 0) return imageShadowEnabled();
     if (strcmp(key, "alwaysOnTop") == 0) return g_config.alwaysOnTop;
     if (strcmp(key, "vsync") == 0) return g_config.vsync;
     if (strcmp(key, "sbEnabled") == 0) return g_config.sbEnabled;
@@ -246,7 +247,7 @@ static void cb_config_set_float(const char* key, float val) {
             // 仅在首次设置(既无物理覆盖也无声浪覆盖)时初始化默认值
             // 关键修复: 原条件 !pp.active 每次slider拖动都满足 → getGlobalPhysicsDefaults()
             // 重置所有声浪参数 → 用户调一个slider其余全恢复默认
-            if (!pp.active && !pp.airwaveActive) {
+            if (!pp.active && !pp.airwaveActive && !pp.settingsActive) {
                 extern const PhysicsParams &getGlobalPhysicsDefaults();
                 pp = getGlobalPhysicsDefaults();
                 pp.active = false;

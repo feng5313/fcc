@@ -7,6 +7,7 @@
 #include "config.h"
 #include "settings_ui.h"
 #include "curve.h"
+#include "image_bgm.h" // #8523: 背景音乐播放/停止(切图触发)
 #include "texture_cache.h"
 #include "preloader.h"
 #include "media_api.h"
@@ -637,6 +638,15 @@ void showImage(int idx) {
     bool newIsFbxAnim = isFbx; // #1773: FBX 恒走内置 3D 播放器
     bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim ||
                     newIsWebmAnim || newIsFbxAnim;
+
+    // #8523: 背景音乐(循环, 独立通道, 不显示音乐面板) — 切到图片类内容
+    // (静止图/gif/webp/光标/fbx/fcp)时按本图“设置”播放; 切到视频/音乐时停止
+    // (媒体自带音频)。此处新媒体类型已确定(避免setCurrentImage时isMusic
+    // 仍为旧媒体状态的时序问题)。
+    if (!isVideo && !isMusic)
+        applyImageBgmPlayback(newSource);
+    else
+        bgm::stop();
 
     // ── #1550: 离开视频时释放视频显示纹理 ──
     // 旧内容是视频(isVideo)且新目标非视频/音乐 → renderVideoFrame 不再运行，

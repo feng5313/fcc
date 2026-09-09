@@ -711,7 +711,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
             // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
             // 编辑模式也显示阴影边框 (#7817: 自适应降级时同步关闭)
-            float shadowPx = (g_config.shadowEnabled && !aq::shadowOff())
+            // #8523: imageShadowEnabled()=本图"设置"覆盖优先的全局阴影开关
+            float shadowPx = (imageShadowEnabled() && !aq::shadowOff())
                                  ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
             // 编辑器有效缩放: 使显示尺寸 = baseW * scale (与面板定位一致)
             float edScale = v.scale * v.baseW / (float)ectx.canvasW;
@@ -732,7 +733,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                     // 棋盘格不需要真实纹理采样, 用任意有效纹理
                     render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f,
                                                   shadowPadX, shadowPadY,
-                                                  (g_config.shadowEnabled && !aq::shadowOff())
+                                                  (imageShadowEnabled() && !aq::shadowOff())
                                                       ? g_config.shadowOpacity : 0.0f);
                     render::g_backend->setCheckerMode(false);
                     render::g_backend->setForceOpaque(false);
@@ -890,8 +891,9 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     }
 
     // #7817: 自适应画质降级第1档=阴影关闭(运行时旁路, 不改用户配置)
+    // #8523: imageShadowEnabled()=本图"设置"覆盖优先的阴影开关
     bool aqShadowOff = aq::shadowOff();
-    float shadowPx = (g_config.shadowEnabled && !aqShadowOff)
+    float shadowPx = (imageShadowEnabled() && !aqShadowOff)
                          ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
@@ -926,7 +928,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         if (s_fastQuad != render::INVALID_MESH) {
             render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f,
                                   shadowPadX, shadowPadY,
-                                  (g_config.shadowEnabled && !aqShadowOff && !g_fastRenderMode)
+                                  (imageShadowEnabled() && !aqShadowOff && !g_fastRenderMode)
                                       ? g_config.shadowOpacity : 0.0f);
             return;
         }
@@ -934,7 +936,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
     render::g_backend->renderMesh(g_mesh, renderTex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
-                          (g_config.shadowEnabled && !aqShadowOff)
+                          (imageShadowEnabled() && !aqShadowOff)
                               ? g_config.shadowOpacity : 0.0f);
 }
 

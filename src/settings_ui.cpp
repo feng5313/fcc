@@ -9,6 +9,7 @@
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "image_meta.h"
+#include "image_bgm.h" // #8523: 图片背景音乐(图片参数面板设置类别)
 #include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
@@ -23,6 +24,7 @@
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
+#include "curve.h" // #8523: imageShadowEnabled/applyImageBgmPlayback(g_overlay)
 #include "viewer.h"
 #include "font_registry.h"
 #include "photo_editor/editor.h"
@@ -2473,16 +2475,6 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // 全图物理参数 (本图专用, 非线框编辑模式也可见 #8089)
-      {
-        std::string ipSc = keybinds().shortcutForAction("open_image_physics");
-        if (ImGui::MenuItem(_("全图物理参数"),
-                            ipSc.empty() ? nullptr : ipSc.c_str(),
-                            isPhysicsParamsOpen())) {
-          togglePhysicsParams();
-          ImGui::CloseCurrentPopup();
-        }
-      }
       // 局部物体参数（仅线框可见且右键点击控制点时可用）
       {
         std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
@@ -2507,6 +2499,16 @@ void renderContextMenu() {
         }
       }
       ImGui::EndMenu();
+    }
+    // 图片参数 (原“全图物理参数”, 本图专用; #8523 移到特效编辑上方并改名)
+    {
+      std::string ipSc = keybinds().shortcutForAction("open_image_physics");
+      if (ImGui::MenuItem(_("图片参数"),
+                          ipSc.empty() ? nullptr : ipSc.c_str(),
+                          isPhysicsParamsOpen())) {
+        togglePhysicsParams();
+        ImGui::CloseCurrentPopup();
+      }
     }
     // 特效编辑（原粒子系统编辑）
     {
@@ -4400,7 +4402,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
 }
 
 // ============================================================================
-// 物理参数窗口渲染 (per-image) — 仿照设置窗口
+// 图片参数窗口渲染 (per-image, 原物理参数窗口 #8523) — 仿照设置窗口
 // ============================================================================
 
 void renderPhysicsParamsWindow() {
@@ -4471,21 +4473,25 @@ void renderPhysicsParamsWindow() {
     params.adoptPhysicsFrom(systemPhysics());
     params.active = true;
     params.airwaveIdleMult = autoIdleMult; // 保持当前自动逻辑值
+    // #8523: 无设置覆盖时阴影开关基线=当前有效值(本图覆盖或全局)
+    if (!params.settingsActive)
+      params.shadow = imageShadowEnabled();
   }
 
   float initW = 520.0f;
-  float initH = 600.0f;
+  float initH = 660.0f; // #8523: 新增“设置”类别, 默认高度略增(仍可调整)
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(360, 300),
                                       ImVec2(v.screenW, v.screenH));
+  // #8526: 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
-                          ImGuiCond_FirstUseEver);
+                          ImGuiCond_Appearing);
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
-  std::string title = std::string(_("物理参数")) + "###PhysicsParamsWin";
+  std::string title = std::string(_("图片参数")) + "###PhysicsParamsWin";
   bool open = s_physicsParamsOpen;
   ImGui::Begin(title.c_str(), &open, flags);
   s_physicsParamsOpen = open;
@@ -4510,6 +4516,143 @@ void renderPhysicsParamsWindow() {
   // 标题提示
   ImGui::TextDisabled("%s: %s", _("当前图片"),
                       imgPath.substr(imgPath.find_last_of("\\/") + 1).c_str());
+
+  // ---- #8523: 设置 (阴影/背景音乐/音量) ----
+  ImGui::Separator();
+  ImGui::TextColored(getAccentColor(), _("设置"));
+  {
+    // 背景音乐路径输入框缓冲 (切图/浏览选曲后重载)
+    static char s_bgmBuf[1024] = "";
+    static std::string s_bgmBufImg; // 输入框缓冲所属图片
+    if (s_bgmBufImg != imgPath) {
+      snprintf(s_bgmBuf, sizeof(s_bgmBuf), "%s", params.bgmPath.c_str());
+      s_bgmBufImg = imgPath;
+    }
+
+    // 浏览按钮工作线程 → 主线程邮箱 (路径选择结果)
+    static std::mutex s_bgmPickMu;
+    static std::string s_bgmPickPath;
+    static bool s_bgmPickReady = false;
+    {
+      std::string picked;
+      {
+        std::lock_guard<std::mutex> lk(s_bgmPickMu);
+        if (s_bgmPickReady) {
+          picked = s_bgmPickPath;
+          s_bgmPickReady = false;
+        }
+      }
+      if (!picked.empty()) {
+        params.bgmPath = picked;
+        params.settingsActive = true;
+        g_overlay.save(imgPath);
+        snprintf(s_bgmBuf, sizeof(s_bgmBuf), "%s", params.bgmPath.c_str());
+        applyImageBgmPlayback(imgPath); // 立即以新路径播放
+      }
+    }
+
+    // 阴影开关 (per-image覆盖全局, 渲染/命中区域实时生效)
+    if (ImGui::Checkbox(_("阴影"), &params.shadow)) {
+      params.settingsActive = true;
+      g_overlay.save(imgPath);
+      v.needsUpdate = true; // 阴影边距变化 → 重建渲染
+    }
+
+    // 背景音乐: 路径输入框 + 浏览按钮
+    bool bgmApply = false;
+    if (ImGui::InputText(_("背景音乐"), s_bgmBuf, sizeof(s_bgmBuf),
+                         ImGuiInputTextFlags_EnterReturnsTrue))
+      bgmApply = true;
+    if (ImGui::IsItemDeactivatedAfterEdit())
+      bgmApply = true;
+    ImGui::SameLine();
+    if (ImGui::Button(_("浏览"))) {
+      // 异步文件对话框(音频文件), 结果经邮箱回主线程 (同"打开..."模式)
+      std::string initDir = fileDialogInitialDir();
+      std::thread([initDir]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        wchar_t szFile[MAX_PATH] = L"";
+        std::wstring initDirW;
+        if (!initDir.empty()) {
+          int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+          if (wl > 1) {
+            initDirW.resize(wl - 1);
+            MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl);
+          }
+        }
+        OPENFILENAMEW ofn = {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFile = szFile;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrFilter =
+            L"音频文件\0*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;"
+            L"*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts\0"
+            L"所有文件\0*.*\0";
+        ofn.nFilterIndex = 1;
+        ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (GetOpenFileNameW(&ofn)) {
+          int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0,
+                                        nullptr, nullptr);
+          std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+          if (len > 1)
+            WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len,
+                                nullptr, nullptr);
+          std::lock_guard<std::mutex> lk(s_bgmPickMu);
+          s_bgmPickPath = utf8Path;
+          s_bgmPickReady = true;
+        }
+        CoUninitialize();
+      }).detach();
+    }
+    // #8528: 清除按钮 — 清空背景音乐输入框并停止播放
+    ImGui::SameLine();
+    if (ImGui::Button(_("清除"))) {
+      params.bgmPath.clear();
+      params.settingsActive = true; // 设置仍存在(阴影独立保留)
+      g_overlay.save(imgPath);
+      s_bgmBuf[0] = '\0';
+      bgm::stop();
+    }
+    if (bgmApply) {
+      params.bgmPath = s_bgmBuf;
+      params.settingsActive = true;
+      g_overlay.save(imgPath);
+      applyImageBgmPlayback(imgPath); // 路径生效: 存在则播放, 清空则停止
+    }
+
+    // 音量 (0~100, 播放中实时生效)
+    if (ImGui::SliderInt(_("音量"), &params.bgmVolume, 0, 100, "%d%%")) {
+      params.settingsActive = true;
+      bgm::setVolume(params.bgmVolume / 100.0f);
+      g_overlay.save(imgPath);
+    }
+  }
+
+  // ---- #8524: 微风 (移至布料上方/设置下方) ----
+  ImGui::Separator();
+  ImGui::TextColored(getAccentColor(), _("微风"));
+  if (ImGui::SliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
+                         60.0f, "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
+                         60.0f, "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 1.0f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
+                         "%.1f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
+                         "%.3f"))
+    s_ppDirty = true;
+  if (ImGui::SliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
+                         "%.2f"))
+    s_ppDirty = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("布料"));
@@ -4575,30 +4718,6 @@ void renderPhysicsParamsWindow() {
                          2.0f, "%.2f"))
     s_ppDirty = true;
 
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _("微风"));
-  if (ImGui::SliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
-                         60.0f, "%.1f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
-                         60.0f, "%.1f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 1.0f,
-                         "%.3f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
-                         "%.3f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
-                         "%.1f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
-                         "%.3f"))
-    s_ppDirty = true;
-  if (ImGui::SliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
-                         "%.2f"))
-    s_ppDirty = true;
-
   ImGui::PopItemWidth();
 
   // 按钮: 重置为全局默认 + 保存
@@ -4619,7 +4738,8 @@ void renderPhysicsParamsWindow() {
     // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
     getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
-    v.needsUpdate = true;
+    bgm::stop();    // #8523: 设置(含背景音乐)一并清除
+    v.needsUpdate = true; // 阴影恢复全局默认
     closePhysicsParams();
     ImGui::End();
     return;
@@ -4760,8 +4880,9 @@ void renderCurvePhysicsWindow() {
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(320, 280),
                                       ImVec2(v.screenW, v.screenH));
+  // #8526: 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
-                          ImGuiCond_FirstUseEver);
+                          ImGuiCond_Appearing);
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
