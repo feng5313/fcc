@@ -19,6 +19,7 @@
 #endif
 #include "keybind_system.h"
 #include "log.h"
+#include "str_convert.h"  // #1851: utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
 #include "media_api.h"
 #include "particle/particle_ui.h"
 #include "platform_time.h"
@@ -1434,9 +1435,124 @@ void settingsSaveNow() {
   }
 }
 
+// ============================================================================
+// #1851(消息#8532): 关于页"安装目录"操作 — 重新打包安装程序
+// 工作线程: 另存为对话框(选目标exe路径) → selfinst::makeInstaller(全量
+// 收集已安装目录, 缓存除外; 进度回调) → 结果写入 g_repack。
+// 主线程: settingsTick 每帧 drain(新结果 toast 一次, 设置窗口已关也不丢);
+//         关于页渲染进度条/结果状态行。
+// ============================================================================
+namespace {
+
+struct RepackState {
+    std::mutex mtx;
+    int phase = 0;          // 0=空闲 1=另存为对话框中 2=打包中 3=成功 4=失败
+    float progress = 0.0f;  // 0..1 (phase==2 有效)
+    std::string target;     // 目标路径(UTF-8)
+    std::string error;      // phase==4 错误消息(makeInstaller 返回值)
+    bool fresh = false;     // 主线程尚未 toast 的新结果
+};
+RepackState g_repack;
+
+// 每帧消费(主线程): 结果新鲜时 toast 一次并清除标记
+static void repackDrainToast() {
+    int phase = 0;
+    std::string target, error;
+    {
+        std::lock_guard<std::mutex> lk(g_repack.mtx);
+        if (!g_repack.fresh) return;
+        g_repack.fresh = false;
+        phase = g_repack.phase;
+        target = g_repack.target;
+        error = g_repack.error;
+    }
+    if (phase == 3)
+        g_viewer.showToast(std::string(_("打包完成")) + ": " + target);
+    else if (phase == 4)
+        g_viewer.showToast(std::string(_("打包失败")) + ": " + error);
+}
+
+// 点击"重新打包安装程序": 忙时忽略; 否则起工作线程执行 对话框+打包
+static void startRepackFlow() {
+    {
+        std::lock_guard<std::mutex> lk(g_repack.mtx);
+        if (g_repack.phase == 1 || g_repack.phase == 2) return;  // 进行中
+        g_repack.phase = 1;
+        g_repack.progress = 0.0f;
+        g_repack.target.clear();
+        g_repack.error.clear();
+        g_repack.fresh = false;
+    }
+    std::thread([]() {
+        // ---- 另存为对话框(系统窗口指定安装程序输出路径) ----
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        wchar_t szFile[MAX_PATH * 4] = L"";
+        wcscpy_s(szFile, L"fcc_setup.exe");  // 默认文件名
+        wchar_t deskW[MAX_PATH];
+        std::wstring initDir;
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY,
+                                       nullptr, 0, deskW)))
+            initDir = deskW;  // 默认桌面(可写、用户易找)
+        // 过滤器本地化(嵌入NUL需逐段拼接, utf8ToWide 按 -1 长度截断)
+        std::wstring filt;
+        filt += fcc::utf8ToWide(_("安装程序"));
+        filt.push_back(L'\0');
+        filt += L"*.exe";
+        filt.push_back(L'\0');
+        filt += fcc::utf8ToWide(_("所有文件"));
+        filt.push_back(L'\0');
+        filt += L"*.*";
+        filt.push_back(L'\0');
+        OPENFILENAMEW ofn = {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = g_hwnd;
+        ofn.lpstrFile = szFile;
+        ofn.nMaxFile = MAX_PATH * 4;
+        ofn.lpstrFilter = filt.c_str();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrInitialDir = initDir.empty() ? nullptr : initDir.c_str();
+        ofn.lpstrDefExt = L"exe";
+        // NOCHANGEDIR: 防对话框改动进程 CWD(相对路径/缓存目录解析依赖)
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY |
+                    OFN_NOCHANGEDIR;
+        bool picked = GetSaveFileNameW(&ofn) != 0;
+        std::string targetUtf8;
+        if (picked) targetUtf8 = fcc::wideToUtf8(szFile);
+        CoUninitialize();
+        if (!picked) {
+            std::lock_guard<std::mutex> lk(g_repack.mtx);
+            g_repack.phase = 0;  // 用户取消 → 回到空闲
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_repack.mtx);
+            g_repack.phase = 2;
+            g_repack.target = targetUtf8;
+        }
+        // ---- 打包(同线程; 读自身+源文件, 写新目标文件, 与渲染无冲突) ----
+        std::string err = selfinst::makeInstaller(
+            targetUtf8, [](float p) {
+                std::lock_guard<std::mutex> lk(g_repack.mtx);
+                g_repack.progress = p;
+            });
+        std::lock_guard<std::mutex> lk(g_repack.mtx);
+        if (err.empty()) {
+            g_repack.phase = 3;
+            g_repack.progress = 1.0f;
+        } else {
+            g_repack.phase = 4;
+            g_repack.error = err;
+        }
+        g_repack.fresh = true;
+    }).detach();
+}
+
+}  // namespace
+
 // 每帧 tick — 脏且距上次落盘 ≥500ms 才真正写出（合并滑块拖动风暴）。
 // 返回 true 表示本帧执行了写盘（供性能观测）。
 bool settingsTick() {
+  repackDrainToast();  // #1851: 重新打包结果 toast(每帧消费, 无节流)
   if (!s_configDirty)
     return false;
   double now = platformGetTime();
@@ -4460,6 +4576,76 @@ const FccPluginApi* fcc_plugin_get_api(void);
       // 构建信息
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           __DATE__, __TIME__);
+
+      // ---- #1851(消息#8532): 安装目录操作 ----
+      ImGui::Dummy(ImVec2(0, 6));
+      ImGui::Separator();
+      ImGui::Dummy(ImVec2(0, 4));
+      ImGui::TextColored(getAccentColor(), _("安装目录"));
+      {
+        // 状态快照(工作线程 → 主线程)
+        int phase;
+        float prog;
+        std::string target, error;
+        {
+          std::lock_guard<std::mutex> lk(g_repack.mtx);
+          phase = g_repack.phase;
+          prog = g_repack.progress;
+          target = g_repack.target;
+          error = g_repack.error;
+        }
+        bool busy = (phase == 1 || phase == 2);
+        ImGui::BeginDisabled(busy);
+        // 打开安装目录: 系统文件浏览器(资源管理器)打开 exe 所在目录
+        if (ImGui::Button(_("打开安装目录"))) {
+          wchar_t exePath[MAX_PATH * 4];
+          UINT pn = GetModuleFileNameW(nullptr, exePath, MAX_PATH * 4);
+          bool opened = false;
+          if (pn > 0 && pn < MAX_PATH * 4) {
+            std::wstring dir(exePath);
+            size_t pos = dir.find_last_of(L"\\/");
+            if (pos != std::wstring::npos) {
+              dir.resize(pos);
+              HINSTANCE h = ShellExecuteW(nullptr, L"open", dir.c_str(),
+                                          nullptr, nullptr, SW_SHOWNORMAL);
+              opened = reinterpret_cast<INT_PTR>(h) > 32;
+            }
+          }
+          if (!opened)
+            g_viewer.showToast(_("打开安装目录失败"));
+        }
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", _("在系统文件管理器中打开程序所在目录"));
+        ImGui::SameLine();
+        // 重新打包安装程序: 系统另存为窗口指定路径 → makeInstaller 打包
+        // 安装目录全部程序与数据(缓存/运行期配置除外), 保留用户新增的
+        // 额外脚本/Shader/数据
+        if (ImGui::Button(_("重新打包安装程序")))
+          startRepackFlow();  // 忙时内部直接忽略
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(
+              "%s",
+              _("把安装目录的程序和所有数据（缓存除外）重新打包为安装程序"));
+        ImGui::EndDisabled();
+
+        // 打包状态行(进度 / 结果; 结果常驻显示至下次打包)
+        if (phase == 1) {
+          ImGui::TextDisabled("%s", _("正在选择保存位置..."));
+        } else if (phase == 2) {
+          ImGui::ProgressBar(prog, ImVec2(-1, 0));
+          ImGui::TextDisabled("%s", _("正在打包安装程序..."));
+        } else if (phase == 3 && !target.empty()) {
+          ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+          ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s: %s",
+                             _("打包完成"), target.c_str());
+          ImGui::PopTextWrapPos();
+        } else if (phase == 4 && !error.empty()) {
+          ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+          ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
+                             error.c_str());
+          ImGui::PopTextWrapPos();
+        }
+      }
 
       ImGui::EndTabItem();
     }

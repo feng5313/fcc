@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -226,8 +227,14 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out) {
 
 // ============================================================================
 // 生成安装程序: --installer <target>
-// 数据源: ①自身尾部文件表(安装版 — 支持单文件再分发, 需求6)
-//         ②磁盘 exe 目录(已安装版/开发树)
+// 数据源(#1851 消息#8532 "重新打包安装程序"):
+//  ①安装程序版自身尾部文件表(完整闭包; exe目录可能是下载盘不做磁盘收集)
+//  ②磁盘 exe 目录(已安装版):
+//     - 已安装布局(有 uninstall.exe/uninstall_manifest.txt): 全量收集
+//       (程序+所有数据, 含用户新增额外脚本/Shader/数据; 仅排除缓存
+//       .cache/.wallpaper/.fcc_cache 与运行期生成物 fcc.json 等)
+//     - 开发树: 白名单(plugins/*.dll、lua/*.lua、shaders/**、i18n/**、
+//       fcc_cli.exe/fcc.ico/uninstall.exe/LICENSE)
 // 同名文件: 尾部优先(自身内容自洽), 磁盘版本仅在尾部缺失时补充。
 // ============================================================================
 static void collectDirFiles(const fs::path& dir, const std::string& prefix,
@@ -251,7 +258,8 @@ struct PackItem {
     uint64_t tailSize = 0;
 };
 
-std::string makeInstaller(const std::string& targetPath) {
+std::string makeInstaller(const std::string& targetPath,
+                          const std::function<void(float)>& progress) {
     const State& s = ensureDetected();
 
     // 1. 基础 exe = 自身(已安装版=全文件; 安装版=剥离旧尾)
@@ -262,70 +270,126 @@ std::string makeInstaller(const std::string& targetPath) {
             return _("错误: 自身尾部基础 exe 大小非法\n");
         exe.resize((size_t)s.baseExeSize);
     }
+    if (progress) progress(0.02f);
 
-    // 2. 收集数据源
+    // 2. 收集数据源(#1851 消息#8532 "重新打包安装程序"):
+    //    - 安装程序版: 仅尾部(尾部即当初 --installer 打包的完整闭包; 安装
+    //      程序版的 exe 目录多为下载盘, 全量收集必误打包无关文件)
+    //    - 已安装布局(有 uninstall.exe/uninstall_manifest.txt): 全量收集
+    //      exe 目录(程序+所有数据, 含用户新增的额外脚本/Shader/数据, 仅
+    //      排除缓存与运行期生成物)
+    //    - 开发树: 白名单收集(build 产物目录含海量测试图/.lib/.map 垃圾)
     std::vector<PackItem> items;
-    // 2a. 自身尾部文件(安装版): 全部纳入, 尾部优先
-    for (const auto& e : s.entries)
-        items.push_back({e.name, true, fs::path(), e.offset, e.size});
-    // 2b. 磁盘 exe 目录
     wchar_t wexe[MAX_PATH * 4];
     DWORD n = GetModuleFileNameW(nullptr, wexe, MAX_PATH * 4);
     if (n == 0) return _("错误: 无法确定 exe 路径\n");
     fs::path exeDir = fs::path(wexe).parent_path();
-    {
+    // 2a. 自身尾部文件(安装版): 全部纳入, 尾部优先(与磁盘同名时去重保留尾部)
+    for (const auto& e : s.entries)
+        items.push_back({e.name, true, fs::path(), e.offset, e.size});
+    // 2b. 磁盘 exe 目录(仅非安装程序版 — 见上)
+    if (!s.installerMode) {
         std::vector<std::pair<std::string, fs::path>> disk;
         std::error_code ec;
-        // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收; 用户协议页数据源 #7768/#7773)
-        for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe", "LICENSE"}) {
-            fs::path p = exeDir / f;
-            if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
-                disk.push_back({f, p});
-                continue;
-            }
-            // 开发树回退: exe 在 build\Release, LICENSE 在仓库根 — 向上最多3级查找
-            if (strcmp(f, "LICENSE") == 0) {
-                fs::path q = exeDir;
-                for (int up = 0; up < 3; up++) {
-                    q = q.parent_path();
-                    fs::path cand = q / f;
-                    if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
-                        disk.push_back({f, cand});
-                        break;
+        // 已安装布局判定: 卸载器或安装清单任一存在(#1786R3 起安装必写
+        // 清单; 更早版本安装必有 uninstall.exe)
+        bool installed = fs::exists(exeDir / "uninstall.exe", ec) ||
+                         fs::exists(exeDir / "uninstall_manifest.txt", ec);
+        if (installed) {
+            // 全量递归收集 — 仅排除:
+            //  · 缓存目录 .cache/.wallpaper/.fcc_cache(任意深度, fcc 自管)
+            //  · 运行期生成文件: fcc.json/language.json(用户配置 — 卸载器
+            //    #1648 永不删, 同理不打包, 免得装到新机覆盖他人配置)、
+            //    uninstall_manifest.txt(安装时重新生成)、.fcc.json/.icc.json
+            //    (图片同目录缓存)
+            //  · 自身 fcc.exe(基础 exe 已单独作为包体) / 目标输出文件自身
+            fs::path selfExe(wexe);
+            fs::path targetP = fcc::utf8ToPath(targetPath);
+            auto isExcludedName = [](const std::string& name) {
+                return name == "fcc.json" || name == "language.json" ||
+                       name == "uninstall_manifest.txt" ||
+                       name == ".fcc.json" || name == ".icc.json";
+            };
+            std::function<void(const fs::path&, const std::string&)> sweep =
+                [&](const fs::path& dir, const std::string& prefix) {
+                    for (auto& entry : fs::directory_iterator(dir, ec)) {
+                        if (ec) return;
+                        std::error_code ec2;
+                        std::string fname =
+                            entry.path().filename().generic_string();
+                        // 目录: 跳过缓存目录; 不跟随符号链接(防循环)
+                        if (entry.is_directory(ec2) && !entry.is_symlink(ec2)) {
+                            if (fname == ".cache" || fname == ".wallpaper" ||
+                                fname == ".fcc_cache")
+                                continue;
+                            sweep(entry.path(), prefix + fname + "/");
+                            continue;
+                        }
+                        if (!entry.is_regular_file(ec2)) continue;
+                        if (isExcludedName(fname)) continue;
+                        std::error_code eqec;
+                        if (fs::equivalent(entry.path(), selfExe, eqec))
+                            continue;  // 自身 exe
+                        if (entry.path() == targetP)
+                            continue;  // 目标输出文件自身
+                        disk.push_back({prefix + fname, entry.path()});
+                    }
+                };
+            sweep(exeDir, "");
+        } else {
+            // 开发树白名单(原 #1637 逻辑, 保持不变)
+            // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收;
+            // 用户协议页数据源 #7768/#7773)
+            for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe", "LICENSE"}) {
+                fs::path p = exeDir / f;
+                if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
+                    disk.push_back({f, p});
+                    continue;
+                }
+                // 开发树回退: exe 在 build\Release, LICENSE 在仓库根 — 向上最多3级查找
+                if (strcmp(f, "LICENSE") == 0) {
+                    fs::path q = exeDir;
+                    for (int up = 0; up < 3; up++) {
+                        q = q.parent_path();
+                        fs::path cand = q / f;
+                        if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
+                            disk.push_back({f, cand});
+                            break;
+                        }
                     }
                 }
             }
-        }
-        // plugins/*.dll (含 libmpv-2.dll)
-        fs::path pluginsDir = exeDir / "plugins";
-        if (fs::exists(pluginsDir, ec) && fs::is_directory(pluginsDir, ec)) {
-            for (auto& entry : fs::directory_iterator(pluginsDir, ec)) {
-                if (ec) break;
-                if (!entry.is_regular_file(ec)) continue;
-                std::string ext = entry.path().extension().string();
-                for (auto& c : ext) c = (char)tolower((unsigned char)c);
-                if (ext != ".dll") continue;
-                disk.push_back({"plugins/" + entry.path().filename().generic_string(),
-                                entry.path()});
+            // plugins/*.dll (含 libmpv-2.dll)
+            fs::path pluginsDir = exeDir / "plugins";
+            if (fs::exists(pluginsDir, ec) && fs::is_directory(pluginsDir, ec)) {
+                for (auto& entry : fs::directory_iterator(pluginsDir, ec)) {
+                    if (ec) break;
+                    if (!entry.is_regular_file(ec)) continue;
+                    std::string ext = entry.path().extension().string();
+                    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                    if (ext != ".dll") continue;
+                    disk.push_back({"plugins/" + entry.path().filename().generic_string(),
+                                    entry.path()});
+                }
             }
-        }
-        // lua/*.lua
-        fs::path luaDir = exeDir / "lua";
-        if (fs::exists(luaDir, ec) && fs::is_directory(luaDir, ec)) {
-            for (auto& entry : fs::directory_iterator(luaDir, ec)) {
-                if (ec) break;
-                if (!entry.is_regular_file(ec)) continue;
-                std::string ext = entry.path().extension().string();
-                for (auto& c : ext) c = (char)tolower((unsigned char)c);
-                if (ext != ".lua") continue;
-                disk.push_back({"lua/" + entry.path().filename().generic_string(),
-                                entry.path()});
+            // lua/*.lua
+            fs::path luaDir = exeDir / "lua";
+            if (fs::exists(luaDir, ec) && fs::is_directory(luaDir, ec)) {
+                for (auto& entry : fs::directory_iterator(luaDir, ec)) {
+                    if (ec) break;
+                    if (!entry.is_regular_file(ec)) continue;
+                    std::string ext = entry.path().extension().string();
+                    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                    if (ext != ".lua") continue;
+                    disk.push_back({"lua/" + entry.path().filename().generic_string(),
+                                    entry.path()});
+                }
             }
+            // shaders/** (递归)
+            collectDirFiles(exeDir / "shaders", "shaders/", disk);
+            // #1797 A2: i18n/*.json 翻译表(递归收集, 目录镜像 staging/i18n)
+            collectDirFiles(exeDir / "i18n", "i18n/", disk);
         }
-        // shaders/** (递归)
-        collectDirFiles(exeDir / "shaders", "shaders/", disk);
-        // #1797 A2: i18n/*.json 翻译表(递归收集, 目录镜像 staging/i18n)
-        collectDirFiles(exeDir / "i18n", "i18n/", disk);
         for (auto& [name, path] : disk)
             items.push_back({name, false, path, 0, 0});
     }
@@ -342,12 +406,14 @@ std::string makeInstaller(const std::string& targetPath) {
                 items.end());
 
     if (items.empty())
-        return _("错误: exe 目录下未找到任何可打包文件 (plugins/lua/shaders/i18n/fcc_cli.exe)\n");
+        return _("错误: exe 目录下未找到任何可打包文件\n");
 
     // 3. 组装 payload + 文件表
     std::vector<uint8_t> payload, table;
     uint64_t off = 0;
     std::error_code ec;
+    size_t itemIdx = 0;
+    const size_t itemCount = items.size();
     for (const auto& it : items) {
         uint64_t sz = 0;
         uint64_t start = payload.size();
@@ -366,6 +432,9 @@ std::string makeInstaller(const std::string& targetPath) {
             if ((uint64_t)f.gcount() != sz)
                 return _("错误: 读取不完整: ") + it.name + "\n";
         }
+        if (progress)
+            progress(0.10f + 0.80f * (float)(itemIdx + 1) / (float)itemCount);
+        ++itemIdx;
         // 表项
         uint8_t hb[4];
         wrU32(hb, (uint32_t)it.name.size());
@@ -399,6 +468,7 @@ std::string makeInstaller(const std::string& targetPath) {
     out.write((const char*)tr, kTrailerSize);
     if (!out.good()) return _("错误: 写入目标文件失败: ") + targetPath + "\n";
     out.close();
+    if (progress) progress(1.0f);
 
     char buf[512];
     // #7772: 管道模式(MSBuild 捕获自定义命令输出按 ACP 打回控制台)下

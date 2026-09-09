@@ -1230,6 +1230,19 @@
   "视频轨尺寸/帧数不符": "taille/nombre d'images de la piste vidéo non conformes",
   "视频轨解码异常": "erreur de décodage de la piste vidéo",
   "解码帧数不符": "nombre d'images décodées non conforme",
-  "读取失败": "échec de lecture"
+  "读取失败": "échec de lecture",
+  "安装目录": "Dossier d'installation",
+  "打开安装目录": "Ouvrir le dossier d'installation",
+  "重新打包安装程序": "Recréer l'installateur",
+  "在系统文件管理器中打开程序所在目录": "Ouvrir le dossier du programme dans l'Explorateur",
+  "把安装目录的程序和所有数据（缓存除外）重新打包为安装程序": "Recréer un installateur à partir du programme et de toutes les données du dossier d'installation (hors cache)",
+  "正在选择保存位置...": "Choix de l'emplacement de sauvegarde...",
+  "正在打包安装程序...": "Création de l'installateur...",
+  "打包完成": "Installateur créé",
+  "打包失败": "Échec de la création de l'installateur",
+  "打开安装目录失败": "Impossible d'ouvrir le dossier d'installation",
+  "安装程序": "Installateur",
+  "所有文件": "Tous les fichiers",
+  "错误: exe 目录下未找到任何可打包文件\n": "Erreur : aucun fichier à empaqueter trouvé à côté de l'exe\n"
  }
 }

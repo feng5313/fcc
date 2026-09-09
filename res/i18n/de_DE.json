@@ -1228,6 +1228,19 @@
   "视频轨尺寸/帧数不符": "Videospur-Größe/Bildanzahl stimmt nicht überein",
   "视频轨解码异常": "Videospur-Dekodierfehler",
   "解码帧数不符": "dekodierte Bildanzahl stimmt nicht überein",
-  "读取失败": "Lesen fehlgeschlagen"
+  "读取失败": "Lesen fehlgeschlagen",
+  "安装目录": "Installationsordner",
+  "打开安装目录": "Installationsordner öffnen",
+  "重新打包安装程序": "Installer neu erstellen",
+  "在系统文件管理器中打开程序所在目录": "Programmordner im Explorer öffnen",
+  "把安装目录的程序和所有数据（缓存除外）重新打包为安装程序": "Programm und alle Daten im Installationsordner (ohne Cache) zu einem Installer neu verpacken",
+  "正在选择保存位置...": "Speicherort wird gewählt...",
+  "正在打包安装程序...": "Installationspaket wird erstellt...",
+  "打包完成": "Installationspaket erstellt",
+  "打包失败": "Erstellen des Installationspakets fehlgeschlagen",
+  "打开安装目录失败": "Installationsordner konnte nicht geöffnet werden",
+  "安装程序": "Installer",
+  "所有文件": "Alle Dateien",
+  "错误: exe 目录下未找到任何可打包文件\n": "Fehler: keine paketierbaren Dateien neben der exe gefunden\n"
  }
 }

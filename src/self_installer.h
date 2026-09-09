@@ -25,6 +25,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -57,12 +58,24 @@ bool hasTailFile(const std::string& name);
 
 // ── 安装程序生成: --installer <target> ────────────────────────────────────
 
-// 以"exe 目录"为安装源目录收集文件并生成安装程序到 target:
-//   plugins/*.dll + 3rd mpv 的 libmpv-2.dll(若在源目录 plugins/ 下)
-//   lua/*.lua、shaders/**(递归)、fcc_cli.exe、fcc.ico、uninstall.exe(存在才收)
+// 以"exe 目录"为安装源目录收集文件并生成安装程序到 target。
+// 收集策略(#1851 消息#8532 "重新打包安装程序"):
+//   - 安装程序版自身(尾部已有文件表): 仅取尾部(其exe目录多为目的盘/下载
+//     目录, 全量收集会误打包无关文件; 尾部即当初打包的完整闭包)
+//   - 已安装布局(exe目录含 uninstall.exe / uninstall_manifest.txt):
+//     全量收集 exe 目录(程序+所有数据, 含用户新增的额外脚本/Shader/数据),
+//     仅排除缓存与运行期生成物: .cache/.wallpaper/.fcc_cache 目录(任意
+//     深度)、fcc.json/language.json(用户配置 — 卸载器 #1648 永不删, 同理
+//     不打包以免装到新机覆盖他人配置)、uninstall_manifest.txt(安装时重新
+//     生成)、.fcc.json/.icc.json(图片缓存)、自身 exe、目标输出文件自身
+//   - 开发树(无卸载器): 保持白名单收集(fcc_cli.exe/fcc.ico/LICENSE/
+//     plugins/*.dll/lua/*.lua/shaders/**/i18n/**), 避免把 build 产物目录
+//     的测试图/.lib/.map 等垃圾打进安装包; LICENSE 向上最多3级查找
 // 基础 exe = 自身剥离旧尾部(若自身已是安装版)。
+// progress(可选): 打包进度回调(0..1, 工作线程调用; UI 进度条用)。
 // 返回空串=成功; 否则 UTF-8 错误消息。
-std::string makeInstaller(const std::string& targetPath);
+std::string makeInstaller(const std::string& targetPath,
+                          const std::function<void(float)>& progress = {});
 
 // ── 运行期加载钩子(安装版全功能运行) ──────────────────────────────────────
 

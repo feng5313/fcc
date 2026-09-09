@@ -1229,6 +1229,19 @@
   "视频轨尺寸/帧数不符": "tamaño/número de fotogramas de la pista de vídeo no coincide",
   "视频轨解码异常": "error de decodificación de la pista de vídeo",
   "解码帧数不符": "número de fotogramas decodificados no coincide",
-  "读取失败": "fallo de lectura"
+  "读取失败": "fallo de lectura",
+  "安装目录": "Carpeta de instalación",
+  "打开安装目录": "Abrir carpeta de instalación",
+  "重新打包安装程序": "Reempaquetar instalador",
+  "在系统文件管理器中打开程序所在目录": "Abrir la carpeta del programa en el Explorador",
+  "把安装目录的程序和所有数据（缓存除外）重新打包为安装程序": "Reempaquetar el programa y todos los datos de la carpeta de instalación (excepto la caché) en un instalador",
+  "正在选择保存位置...": "Eligiendo ubicación de guardado...",
+  "正在打包安装程序...": "Empaquetando instalador...",
+  "打包完成": "Instalador creado",
+  "打包失败": "Error al empaquetar el instalador",
+  "打开安装目录失败": "No se pudo abrir la carpeta de instalación",
+  "安装程序": "Instalador",
+  "所有文件": "Todos los archivos",
+  "错误: exe 目录下未找到任何可打包文件\n": "Error: no se encontraron archivos empaquetables junto al exe\n"
  }
 }

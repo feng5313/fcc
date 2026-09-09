@@ -1261,6 +1261,18 @@
   "视频轨解码异常": "video track decode error",
   "解码帧数不符": "decoded frame count mismatch",
   "读取失败": "read failed",
-  "错误: exe 目录下未找到任何可打包文件 (plugins/lua/shaders/i18n/fcc_cli.exe)\n": "Error: no packable files found next to exe (plugins/lua/shaders/i18n/fcc_cli.exe)\n"
+  "安装目录": "Installation Folder",
+  "打开安装目录": "Open Install Folder",
+  "重新打包安装程序": "Repackage Installer",
+  "在系统文件管理器中打开程序所在目录": "Open the program folder in File Explorer",
+  "把安装目录的程序和所有数据（缓存除外）重新打包为安装程序": "Repackage the program and all data in the install folder (excluding cache) into an installer",
+  "正在选择保存位置...": "Choosing save location...",
+  "正在打包安装程序...": "Packaging installer...",
+  "打包完成": "Installer created",
+  "打包失败": "Packaging failed",
+  "打开安装目录失败": "Failed to open install folder",
+  "安装程序": "Installer",
+  "所有文件": "All files",
+  "错误: exe 目录下未找到任何可打包文件\n": "Error: no packable files found next to the exe\n"
  }
 }
