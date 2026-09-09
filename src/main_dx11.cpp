@@ -2229,20 +2229,29 @@ int main(int argc, char **argv) {
   static auto fccParticlesHotReloadImpl = []() {
     // #1778-R6(Z6a): worker模式 → reloadPrograms(GL)投递到owner线程;
     // legacy → 主线程MakeCurrent直跑 (guarded by callers)
+    // #1822(随机色死局根治): 早退路径不再消费 injectDirty(pollHotReload
+    // 已改为延迟清除) — 未就绪窗口期提交的注入保留 dirty 下轮重试;
+    // 实际执行 reloadPrograms 后 clearInjectDirtyIfUnchanged 对账清除。
     if (s_pwMode) {
       if (!glParticleCtx || !s_particleInitDone || !s_pwReady.load())
         return;
       if (!particles::g_particleSystem) return;
-      pwPostJob([&] { particles::g_particleSystem->reloadPrograms(); });
+      unsigned gen = shaderMgr::injectGen();
+      pwPostJob([gen] {                    // #1822: 按值捕获 — [&]引用捕获在
+        particles::g_particleSystem->reloadPrograms();  // 异步job执行时已悬垂
+        shaderMgr::clearInjectDirtyIfUnchanged(gen);
+      });
       return;
     }
     if (!*s_partAccess.ctx || !*s_partAccess.initDone ||
         *s_partAccess.finishStage < 4)
       return;
     if (!particles::g_particleSystem) return;
+    unsigned gen = shaderMgr::injectGen();
     glfwMakeContextCurrent(*s_partAccess.ctx);
     particles::g_particleSystem->reloadPrograms();
     glfwMakeContextCurrent(nullptr);
+    shaderMgr::clearInjectDirtyIfUnchanged(gen);
   };
 
   // ---- #1778-R6(Z6a): 粒子帧GL核心 — worker线程与legacy主线程共用 ----

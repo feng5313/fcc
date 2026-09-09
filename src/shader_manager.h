@@ -79,4 +79,11 @@ const char* getLuaInjectsJson();
 /// 的安装版彩纸屑随机色失效问题。
 unsigned injectGen();
 
+/// #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 组重建回调在
+/// reloadPrograms 实际执行后调用; 仅当自投递(快照 gen)以来无新注入提交时
+/// 才清除各 entry 的 injectDirty。早退(pwMode 未就绪窗口等)不调用 →
+/// dirty 保留 → pollHotReload 下轮重试, 根治"启动窗口期注入被回调早退
+/// 静默吞掉(先清 dirty 后回调)且内容相同提交不再置 dirty = 永久死局"。
+void clearInjectDirtyIfUnchanged(unsigned gen);
+
 } // namespace shaderMgr

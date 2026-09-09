@@ -82,6 +82,9 @@ double g_lastPollTime = 0.0;
 // "@LUA_INJECT:hook" 标记行; 未注册 hook 保留标记行=无害注释)
 std::map<std::string, std::string> g_injects;
 unsigned g_injectGen = 0;                       // 注入代数 (每次实际变化 +1)
+unsigned g_inflightInjectGen = 0;               // #1822: 已投递待编译的注入代数
+                                                // (pollHotReload投递回调前置位;
+                                                // clearInjectDirtyIfUnchanged对账后清)
 std::string g_injectsJson;                      // 诊断快照 (代数变化时懒重建)
 unsigned g_injectsJsonGen = 0xFFFFFFFFu;
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
@@ -544,17 +547,36 @@ void pollHotReload() {
         }
         if (!anyDirty) return;
         // 收集 dirty 文件涉及的组 (去重) — injectDirty 并入同集合
+        bool anyInjectDirty = false;
         for (auto& kv : g_entries) {
             if (!kv.second.dirty && !kv.second.injectDirty) continue;
-            kv.second.dirty = false;
-            kv.second.injectDirty = false;
-            auto git = g_groups.find(kv.second.group);
-            if (git != g_groups.end()) {
-                bool dup = false;
-                for (auto& t : toRebuild)
-                    if (t.name == git->second.name) { dup = true; break; }
-                if (!dup) toRebuild.push_back(git->second);
+            if (kv.second.dirty) {
+                kv.second.dirty = false;
+                auto git = g_groups.find(kv.second.group);
+                if (git != g_groups.end()) {
+                    bool dup = false;
+                    for (auto& t : toRebuild)
+                        if (t.name == git->second.name) { dup = true; break; }
+                    if (!dup) toRebuild.push_back(git->second);
+                }
             }
+            if (kv.second.injectDirty) anyInjectDirty = true;
+        }
+        // #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 此处不再清除,
+        // 由组重建回调在 reloadPrograms 实际执行后 clearInjectDirtyIfUnchanged()
+        // 清除。旧逻辑"先清 dirty 再回调"在回调早退(pwMode !s_pwReady 等未就绪
+        // 窗口)时静默吞掉注入, 且内容相同的重复提交不置 dirty → 无自愈 = 死局
+        // (彩纸屑随机色/金属光泽回归根因)。保留 dirty → 未就绪时下轮重试直到
+        // 回调真正执行。
+        if (anyInjectDirty) {
+            bool hasParticles = false;
+            for (auto& t : toRebuild)
+                if (t.name == "particles") { hasParticles = true; break; }
+            if (!hasParticles) {
+                auto git = g_groups.find("particles");
+                if (git != g_groups.end()) toRebuild.push_back(git->second);
+            }
+            g_inflightInjectGen = g_injectGen;   // 对账基准(投递时的代数)
         }
         if (toRebuild.empty()) return;
         g_version.fetch_add(1);
@@ -565,6 +587,15 @@ void pollHotReload() {
         dbgPrint("[shaderMgr] rebuild group '%s'\n", g.name.c_str());
         g.fn(g.userdata);
     }
+}
+
+// #1822: 注入延迟消费的对账清除 — 仅当自投递以来无新注入提交(代数未前进)时
+// 才清 injectDirty; 有新提交则保留 dirty 由下轮带最新内容重编, 零丢失。
+void clearInjectDirtyIfUnchanged(unsigned gen) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (gen != g_inflightInjectGen) return;   // 期间有新提交: 保留重试
+    for (auto& kv : g_entries) kv.second.injectDirty = false;
+    g_inflightInjectGen = 0;
 }
 
 unsigned injectGen() {
