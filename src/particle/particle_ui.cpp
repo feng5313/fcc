@@ -681,7 +681,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     paramLightness_ = 0.45f;
     paramSaturation_ = 0.7f;
     // #7847: fcc.jpg落叶柳叶实测默认值 (count/发射率/寿命, 顶部发射)
-    particleCount_ = 15;
+    // #1842(风主#8509): 默认最大粒子数 15→50
+    particleCount_ = 50;
     paramEmitRate_ = 5.6f;
     paramLife_ = 12.0f;
     emitPositionMode_ = 1;
@@ -690,15 +691,15 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     paramHue_ = 340;
     paramLightness_ = 0.70f;
     paramSaturation_ = 0.8f;
-    // #7847: 同落叶
-    particleCount_ = 15;
+    // #7847: 同落叶 (#1842: 默认最大粒子数 15→50)
+    particleCount_ = 50;
     paramEmitRate_ = 5.6f;
     paramLife_ = 12.0f;
     emitPositionMode_ = 1;
     break; // 顶部
   case ParticleType::Paper:
-    // #7847: 同落叶
-    particleCount_ = 15;
+    // #7847: 同落叶 (#1842: 默认最大粒子数 15→50)
+    particleCount_ = 50;
     paramEmitRate_ = 5.6f;
     paramLife_ = 12.0f;
     emitPositionMode_ = 1; // 顶部
@@ -766,7 +767,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
                             paramLightness_);
     break;
   case ParticleType::Spark:
-    particleCount_ = 20;
+    particleCount_ = 50; // #1842(风主#8509): 默认最大粒子数 20→50
     paramEmitRate_ = 30.0f;
     paramLife_ = 3.0f; // #1674: 火星默认寿命3秒
     emitPositionMode_ = 2; // #1674: 火星默认底部发射
