@@ -210,6 +210,37 @@ int main(int argc, char* argv[]) {
             SetEnvironmentVariableW(L"FCC_CLI_CWD", callerCwd);
     }
 
+    // ---- 3.6 #1854: Job Object — 杀 fcc_cli.exe 时连带终止 fcc.exe 进程树 ----
+    // taskkill /F 即 TerminateProcess, 用户态无清理机会, fcc.exe 会成孤儿。
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 是内核机制: 本进程(唯一 Job 句柄
+    // 持有者)死亡(含强杀)时内核关闭句柄 → 自动终止 Job 内全部进程(fcc.exe
+    // 及其子进程树)。JOB_OBJECT_LIMIT_BREAKAWAY_OK 允许 fcc.exe 内部用
+    // CREATE_BREAKAWAY_FROM_JOB 启动需独立存活的新实例(如设置"打开..."换文件)。
+    // 任一步失败均容错降级: 退化为现状(不连带), 不阻塞代理功能。
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+        jeli.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation,
+                                     &jeli, sizeof(jeli))) {
+            CloseHandle(hJob);
+            hJob = NULL;
+        }
+    }
+    // #1854 R2: 代理进程自身先入 Job — Win8+ 内核保证 CreateProcess 的子进程
+    // 原子地嵌套继承父的全部 Job, fcc.exe 出生第一条指令即在 Job 内。相比
+    // "挂起创建→事后 Assign→恢复"模式, 消除了并发启动场景下事后 Assign 的
+    // 瞬时竞态失败窗口(实测双实例并发时偶发 Assign 失败 → fcc.exe 逃逸成孤儿)。
+    if (hJob) {
+        if (!AssignProcessToJobObject(hJob, GetCurrentProcess())) {
+            fwprintf(stderr, L"%s %lu\n",
+                     s_isZh ? L"警告: 代理进程加入Job失败, 强杀代理将不连带结束 fcc.exe"
+                            : L"Warning: AssignProcessToJobObject(self) failed, killing proxy won't kill fcc.exe",
+                     GetLastError());
+        }
+    }
+
     // ---- 4. STARTUPINFO + CreateProcess ----
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
@@ -225,7 +256,9 @@ int main(int argc, char* argv[]) {
         cmdLine,       // lpCommandLine: "fccPath" args... (quoted path + args)
         NULL, NULL,    // default security attributes (handles inherit via bInheritHandles)
         TRUE,          // bInheritHandles: required for STARTF_USESTDHANDLES pipe inheritance
-        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, // GUI app: no console window; unicode env block
+        // #1854 R2: 不需 CREATE_SUSPENDED — 上方父进程已自入 Job,
+        // fcc.exe 由内核 CreateProcess 原子路径自动嵌套继承, 出生即在 Job 内。
+        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
         NULL,          // inherit parent environment
         workDir,       // working directory = fcc's directory (trailing \)
         &si, &pi);
@@ -233,8 +266,16 @@ int main(int argc, char* argv[]) {
     if (!ok) {
         fwprintf(stderr, L"%s %lu\n", s_isZh ? L"错误: 启动 fcc.exe 失败" : L"Error: CreateProcess(fcc.exe) failed", GetLastError());
         CloseHandle(hStdoutRead); CloseHandle(hStdoutWrite);
-        CloseHandle(hStderrRead); CloseHandle(hStderrWrite); free(cmdLine); return 1;
+        CloseHandle(hStderrRead); CloseHandle(hStderrWrite); free(cmdLine);
+        // hJob 不显式关闭: 本进程已在 Job 内, CloseHandle 会立即触发内核
+        // kill-on-close 杀掉自身并覆盖退出码; 由进程退出时内核回收句柄,
+        // 届时 Job 内已无存活进程, 无副作用。
+        return 1;
     }
+
+    // #1854 R2: fcc.exe 已由上方"父自入 Job"+内核自动嵌套继承纳入 Job
+    // (Win8+ 项目最低支持 Win10)。此处不再事后 Assign: 重复 Assign 已关联
+    // 进程语义有歧义, 且并发场景存在瞬时失败窗口(见 3.6 注释)。
 
     free(cmdLine);
 
@@ -257,7 +298,9 @@ int main(int argc, char* argv[]) {
         fwprintf(stderr, L"%s\n", s_isZh ? L"错误: 创建读取线程失败" : L"Error: CreateThread failed");
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);
-        CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return 1;
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        // hJob 同上: 不显式关闭, 由进程退出时内核回收(见 CreateProcess 失败分支注释)
+        return 1;
     }
 
     // ---- 6. 等待 fcc.exe 退出 ----
@@ -271,6 +314,10 @@ int main(int argc, char* argv[]) {
     WaitForSingleObject(thErr, INFINITE);
 
     CloseHandle(thOut); CloseHandle(thErr); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+
+    // #1854 R2: hJob 不显式关闭 — fcc.exe 已退出(上方等待完毕), Job 内仅剩
+    // 本进程自身; 显式 CloseHandle 会立即触发内核 kill-on-close 杀掉自身并
+    // 覆盖透传的退出码。由进程退出时内核回收句柄, 届时 Job 内无存活进程。
 
     return (int)exitCode;
 }

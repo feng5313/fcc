@@ -1868,8 +1868,12 @@ void renderContextMenu() {
             si.cb = sizeof(si);
             PROCESS_INFORMATION pi = {};
             std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
+            // #1854: CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
+            // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(g_viewer.shouldExit),
+            // 新实例必须脱离 Job 才不会被代理的 Job 连坐杀死。本实例不经 fcc_cli
+            // 启动(如双击)时不在任何 Job 中, 此标志无效果(MSDN: no effect)。
             if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
-                               0, nullptr, nullptr, &si, &pi)) {
+                               CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)) {
               CloseHandle(pi.hThread);
               CloseHandle(pi.hProcess);
               g_viewer.shouldExit = true;
