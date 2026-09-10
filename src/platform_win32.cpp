@@ -358,15 +358,18 @@ void updateWindowHitRegion() {
     HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 
     // 顶部信息栏触发条：始终存在（即使信息栏隐藏），
-    // 保证鼠标移到屏幕顶部时能被检测到 → 触发显示信息栏
+    // 保证鼠标贴近屏幕顶部边缘(kInfoBarTopEdgeH, #1856 贴顶触发)时
+    // 能被检测到 → 触发显示信息栏
     {
-        HRGN topStrip = CreateRectRgn(0, 0, (int)g_viewer.screenW, 8);
+        HRGN topStrip = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)kInfoBarTopEdgeH);
         CombineRgn(hitRgn, hitRgn, topStrip, RGN_OR);
         DeleteObject(topStrip);
     }
 
     // 图片区域（含阴影——SetWindowRgn在DComp窗口同时裁剪渲染和命中）
-    if (g_viewer.dimsLoaded) {
+    // #1857: 图片隐藏模式 — 图片与阴影均不渲染，命中区域同步排除
+    // （鼠标穿透到桌面/下层窗口；全屏粒子 overlay 是独立窗口不受影响）
+    if (g_viewer.dimsLoaded && !g_viewer.imageHidden) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
@@ -625,12 +628,50 @@ static void setAppUserModelID(const wchar_t* appId) {
     }
 }
 
+// ============================================================================
+// #1857: 图片隐藏模式的恢复触发 — 任务栏 fcc 图标点击
+// 任务栏点击对窗口的两条消息路径：
+//   1) 窗口非激活 → 激活: WM_ACTIVATE(WA_ACTIVE/WA_CLICKACTIVE)
+//   2) 窗口已激活 → shell 任务栏切换语义: WM_SYSCOMMAND(SC_MINIMIZE)
+// 隐藏态下两者都解释为"恢复显示"(后者拦截, 不真最小化 — 否则需点两次)。
+// 在主窗口 WndProc 中调用(DX11: main_dx11.cpp；GL: 下方 glForwardWndProc)。
+// 返回 true=消息已消费(调用方勿再传 DefWindowProcW)；false=继续默认处理。
+// ============================================================================
+bool fccHiddenImageRestoreMsg(UINT msg, WPARAM wParam) {
+    if (!g_viewer.imageHidden)
+        return false;
+    if (msg == WM_ACTIVATE) {
+        if (LOWORD(wParam) != WA_INACTIVE) {
+            g_viewer.imageHidden = false;
+            g_viewer.needsUpdate = true;
+            g_viewer.showInfoBar();
+            dbgPrint("[#1857] 窗口激活(任务栏图标/切回)，恢复图片显示\n");
+        }
+        return false; // WM_ACTIVATE 仍需 DefWindowProc 完成焦点处理
+    }
+    if (msg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_MINIMIZE) {
+        g_viewer.imageHidden = false;
+        g_viewer.needsUpdate = true;
+        g_viewer.showInfoBar();
+        dbgPrint("[#1857] 任务栏点击(SC_MINIMIZE拦截)，恢复图片显示\n");
+        return true; // 拦截：不真最小化窗口
+    }
+    return false;
+}
+
+// GL 路径(main.cpp)窗口过程：转发 + #1857 恢复触发
+static LRESULT WINAPI glForwardWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (fccHiddenImageRestoreMsg(msg, wp))
+        return 0;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
 void registerWindowClass(HICON hIcon) {
     setAppUserModelID(L"Peng.fcc");
 
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = glForwardWndProc;
     wc.hInstance = GetModuleHandle(nullptr);
     wc.hIcon = hIcon;
     wc.hIconSm = hIcon;

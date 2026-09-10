@@ -16,6 +16,13 @@
 
 enum class WheelMode { Zoom, Switch };
 
+// #1856(风主): 信息栏隐藏时鼠标贴近屏幕顶部边缘才触发显示 —
+// 边缘触发条高度(像素)。与 platform_win32.cpp 命中区域顶部触发条同高
+// (保证该条内鼠标可被检测)，renderer 悬停触发与 input_handler 贴顶唤醒共用。
+constexpr float kInfoBarTopEdgeH = 8.0f;
+// 信息栏本体高度(像素)：信息栏已显示时鼠标悬停其上保持显示的判定高度。
+constexpr float kInfoBarH = 32.0f;
+
 struct ViewerState {
     // 图像列表
     ImageList images;
@@ -69,6 +76,12 @@ struct ViewerState {
     bool infoBarVisible = false;
     double infoBarHideTime = 0;
     double currentTime = 0; // 当前时间（秒）
+
+    // #1857: 图片隐藏模式 — 图片右上角最小化按钮触发：
+    // 隐藏图片与图片阴影（全屏粒子 overlay 不受影响），主窗口该区域
+    // 命中/渲染一并裁掉（鼠标穿透）。点击任务栏 fcc 图标或信息栏恢复。
+    // 编辑器/桌面壁纸模式激活时自动取消（见 updateViewerFrameLogic）。
+    bool imageHidden = false;
 
     // #1782: 幻灯片模式（信息栏播放/暂停按钮开启，图片模式专用）
     // 运行时状态不持久化；每 slideshowInterval 秒自动切下一张。

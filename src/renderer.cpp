@@ -133,6 +133,9 @@ ImgCornerBtnGeom computeImgCornerBtnGeom() {
         return g;
     if (editor::isEditorActive() || desktopWallpaperIsActive())
         return g;
+    // #1857: 图片隐藏模式 — 图片不可见，右上角按钮无依附对象（防空白处悬浮按钮）
+    if (v.imageHidden)
+        return g;
     float ax, ay, aw, ah;
     v.displayQuadAABB(ax, ay, aw, ah); // 任意角度旋转的屏幕 AABB
     if (aw <= 1.0f || ah <= 1.0f)
@@ -159,13 +162,13 @@ ImgCornerBtnGeom computeImgCornerBtnGeom() {
 }
 
 // #1781: 鼠标是否处于图片右上角按钮触发区
-// 信息栏可见时不触发（屏幕右上已有同款按钮，避免重叠）；鼠标在顶部 32px
-// 悬停条（信息栏即将显示）也不触发。信息栏悬停条高度与 renderer.cpp 内
-// kInfoBarHoverTriggerH 保持一致（32px）。
+// 信息栏可见时不触发（屏幕右上已有同款按钮，避免重叠）；鼠标在屏幕顶部
+// 边缘触发条（信息栏即将显示，#1856 贴顶触发区）也不触发。高度与
+// viewer.h 的 kInfoBarTopEdgeH 保持一致。
 bool imgCornerHovered() {
     auto& v = g_viewer;
     ImgCornerBtnGeom g = computeImgCornerBtnGeom();
-    return g.available && !v.infoBarVisible && v.lastMouseY >= 32.0f &&
+    return g.available && !v.infoBarVisible && v.lastMouseY >= kInfoBarTopEdgeH &&
            v.lastMouseX >= g.zoneX1 && v.lastMouseX <= g.zoneX2 &&
            v.lastMouseY >= g.zoneY1 && v.lastMouseY <= g.zoneY2;
 }
@@ -684,6 +687,10 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
+    // #1857: 图片隐藏模式 — 跳过图片/阴影/编辑器图层绘制（覆盖 DX11 与 GL 路径）。
+    // 帧缓冲已清为全透明（主循环 dx11Clear(0,0,0,0) / glClear 透明色），
+    // ImGui 信息栏等 UI 照常绘制；全屏粒子在独立 overlay 窗口不受影响。
+    if (v.imageHidden) return;
 
     // 音乐封面保留纹理 alpha（透明 PNG）。视频帧无 alpha 语义：
     // GPU FBO 常写出 A=0，预乘后整帧变全透明 → 无画面。视频强制不透明。
@@ -1033,17 +1040,31 @@ void updateViewerFrameLogic() {
         v.needsUpdate = true;
     }
 
-    // 信息栏：鼠标移到屏幕顶部信息栏区域时显示（即使隐藏也会显示）
-    // 触发区高度覆盖整个信息栏(32px)，鼠标停留在信息栏上时保持显示
-    constexpr float kInfoBarHoverTriggerH = 32.0f;
-    if (v.lastMouseY >= 0 && v.lastMouseY < kInfoBarHoverTriggerH &&
-        v.lastMouseX >= 0 && v.lastMouseX < v.screenW) {
-        v.showInfoBar();
+    // 信息栏：鼠标贴近屏幕顶部边缘(kInfoBarTopEdgeH=8px)时才显示（即使隐藏）
+    // #1856(风主): 原触发区=整个信息栏高度(32px)——鼠标经过信息栏区域底部/
+    // 图片上部即误弹出 → 收窄为屏幕顶部边缘条(8px)，与 platform_win32 命中
+    // 区域顶部触发条及 input_handler 贴顶唤醒一致。
+    // 信息栏已显示时，鼠标悬停在信息栏本体(kInfoBarH=32px)上保持显示，
+    // 防止阅读信息期间超时消失；移出后到时隐藏，需再贴顶重新触发。
+    {
+        float triggerH = v.infoBarVisible ? kInfoBarH : kInfoBarTopEdgeH;
+        if (v.lastMouseY >= 0 && v.lastMouseY < triggerH &&
+            v.lastMouseX >= 0 && v.lastMouseX < v.screenW) {
+            v.showInfoBar();
+        }
     }
 
     // 编辑器模式: 信息栏持续显示（自动隐藏但鼠标移动时刷新）
     if (editor::isEditorActive()) {
         v.showInfoBar();
+    }
+
+    // #1857: 图片隐藏模式的互斥场景自动恢复 —
+    // 编辑器需要画布/图层可见；桌面壁纸模式图片即壁纸不可隐藏。
+    if (v.imageHidden && (editor::isEditorActive() || desktopWallpaperIsActive())) {
+        v.imageHidden = false;
+        v.needsUpdate = true;
+        dbgPrint("[#1857] 编辑器/壁纸模式激活，自动取消图片隐藏\n");
     }
 
     // 信息栏自动隐藏
@@ -1157,7 +1178,8 @@ void renderFrame() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##fcc", nullptr, flags);
 
-    if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId) {
+    if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId &&
+        !v.imageHidden) { // #1857: 隐藏模式不建 ##img 占位/不画曲线overlay
         float imgX = (v.screenW - v.baseW) * 0.5f;
         float imgY = (v.screenH - v.baseH) * 0.5f;
         float dispW = v.baseW * v.scale;
@@ -2187,15 +2209,17 @@ void renderFrame() {
         v.toastText.clear();
         v.needsUpdate = true;
     }
-    // 右键菜单（桌面壁纸模式不显示）
-    if (!desktopWallpaperIsActive()) {
+    // 右键菜单（桌面壁纸模式不显示；#1857 图片隐藏模式一并隐藏弹窗）
+    if (!desktopWallpaperIsActive() && !v.imageHidden) {
       extern void settingsTryOpenContextMenu();
       settingsTryOpenContextMenu();
       extern void renderContextMenu();
       renderContextMenu();
     }
 
-    drawPerfPanel();
+    // #1857: 性能面板(F9)同属弹层 — 图片隐藏模式一并隐藏
+    if (!v.imageHidden)
+        drawPerfPanel();
 
     // #1637: 安装程序版"安装"文字入口(BackgroundDrawList 直绘, 任意位置安全)
     selfInstOverlayHook();
@@ -2210,11 +2234,14 @@ void renderFrame() {
     plugins().broadcastUIDraw();
 
     // #1626: 声浪/声场设置面板(主体内置, 从mpv插件剥离) — 与插件面板同样的顶层窗口
-    airwave::drawAirwavePanel();
+    // #1857: 图片隐藏模式一并隐藏设置面板
+    if (!v.imageHidden)
+        airwave::drawAirwavePanel();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     // 桌面壁纸模式：隐藏所有面板/信息栏
-    if (!desktopWallpaperIsActive()) {
+    // #1857: 图片隐藏模式面板冻结跳过渲染（内部可见状态保持，恢复显示时原样回来）
+    if (!desktopWallpaperIsActive() && !v.imageHidden) {
       // #7416/#7420: fcp音频/动画控制面板分发 —
       //   动画fcp(含帧动画, 有无音频均可)→视频面板控制(接管动画+内嵌音频:
       //     播放/seek/倍率/循环/帧步进; fcpAnimCtx在面板内部判定);
@@ -2255,7 +2282,9 @@ void renderFrame() {
     }
 
     // 设置窗口 / 关联提示 / 物理参数窗口（桌面壁纸模式不显示）
-    if (!desktopWallpaperIsActive()) {
+    // #1857: 图片隐藏模式设置类窗口不渲染（隐藏前不可能打开—点击被设置窗口
+    // 拦截；隐藏期间键盘误开则由 updateViewerFrameLogic 自动恢复图片显示）
+    if (!desktopWallpaperIsActive() && !v.imageHidden) {
       renderSettingsWindow();
       renderAssocPrompt();
       renderPhysicsParamsWindow();
@@ -2269,7 +2298,8 @@ void renderFrame() {
     settingsTick();
 
     // 粒子系统UI
-    if (particles::g_particleUI)
+    // #1857: 粒子控制面板随图隐藏（全屏粒子渲染在独立overlay不受影响）
+    if (particles::g_particleUI && !v.imageHidden)
         particles::g_particleUI->renderUI();
 
     // #1818 混合撤销/重做: 帧行末观察粒子持久化数据变化 —

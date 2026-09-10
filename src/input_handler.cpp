@@ -2331,6 +2331,15 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   if (imgCornerHovered())
     v.needsUpdate = true;
 
+  // #1856(风主): 信息栏隐藏时鼠标贴近屏幕顶部边缘 → 唤醒渲染以触发显示。
+  // 同#1781原因：静止休眠画面 updateViewerFrameLogic 不执行，若只在渲染帧
+  // 检测贴顶，信息栏永远无法弹出。仅信息栏可显示的场景唤醒（桌面壁纸模式
+  // 不显示信息栏），且窗口可交互（mouseOnOurWindow 含顶部触发条命中）时
+  // 才唤醒，被其他窗口遮挡时不弹。信息栏已显示时由 needsRefresh 保持渲染。
+  if (!v.infoBarVisible && !desktopWallpaperIsActive() && s.mouseOnOurWindow &&
+      v.lastMouseY >= 0 && v.lastMouseY < kInfoBarTopEdgeH)
+    v.needsUpdate = true;
+
   if (v.residentMode) {
     if (!s.mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
@@ -2512,7 +2521,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
               !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
-              !editor::isEditorActive()) {
+              !editor::isEditorActive() &&
+              !v.imageHidden) { // #1857: 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
@@ -2526,6 +2536,27 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.lmbWasDown = false;
     v.mouseOnImage = false;
     return;
+  }
+
+  // #1857: 图片隐藏模式 — 点击信息栏(kInfoBarH=32px条)恢复显示图片与阴影。
+  // 按下→释放均在信息栏内判定（与按钮一致的防误触模式）；
+  // 不 return：信息栏各按钮(关闭/最小化/导航/开关)仍按原逻辑处理。
+  if (v.imageHidden && cursorPos.y >= 0 &&
+      cursorPos.y <= (long)kInfoBarH && cursorPos.x >= 0 &&
+      cursorPos.x <= (long)v.screenW) {
+    static bool s_lmbPressedOnBar = false;
+    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (lmbDownNow && !v.lmbWasDown)
+      s_lmbPressedOnBar = true;
+    if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnBar) {
+      s_lmbPressedOnBar = false;
+      v.imageHidden = false;
+      v.needsUpdate = true;
+      v.showInfoBar();
+      dbgPrint("[#1857] 点击信息栏，恢复图片显示\n");
+    }
+    if (!lmbDownNow)
+      s_lmbPressedOnBar = false;
   }
 
   // 信息栏右上角"退出"按钮：左键点击退出程序
@@ -2602,8 +2633,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.shouldExit = true;
         }
         if (s_lmbPressedOnImgMinBtn && onMinBtn) {
-          dbgPrint("[最小化] 图片右上角最小化按钮被点击\n");
-          ShowWindow(g_hwnd, SW_MINIMIZE);
+          // #1857: 图片右上角最小化按钮 → 隐藏图片与图片阴影（不最小化窗口）。
+          // 全屏粒子在独立 overlay 窗口继续显示；点击任务栏 fcc 图标或信息栏恢复。
+          dbgPrint("[#1857] 图片右上角最小化按钮被点击 → 隐藏图片与阴影\n");
+          v.imageHidden = true;
+          v.needsUpdate = true;
+          v.showInfoBar(); // 信息栏保持可见，提示恢复入口
+          v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
         }
         s_lmbPressedOnImgCloseBtn = false;
         s_lmbPressedOnImgMinBtn = false;

@@ -86,6 +86,13 @@ void invalidateHitRegionCache();
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
+/// #1857: 图片隐藏模式恢复触发 — 在主窗口 WndProc 中调用。
+/// WM_ACTIVATE(激活)且图片隐藏 → 恢复显示(不消费消息)；
+/// WM_SYSCOMMAND(SC_MINIMIZE)且图片隐藏 → 恢复显示并拦截(任务栏已激活态
+/// 单击的切换语义, 不真最小化)。其余情况直接返回 false。
+/// 返回 true=消息已消费(勿再传 DefWindowProcW)。
+bool fccHiddenImageRestoreMsg(UINT msg, WPARAM wParam);
+
 // === #1855R3: 全屏粒子(发射位置=5)全穿透DComp overlay窗口 ===
 // WS_EX_LAYERED+SLWA(255)|WS_EX_TRANSPARENT|NOREDIRECTIONBITMAP = 命中全穿透
 // (实验裁决: 单纯WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP无效, LAYERED是穿透

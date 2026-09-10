@@ -715,6 +715,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     break;
   }
 
+  // #1857: 图片隐藏模式恢复 — 任务栏 fcc 图标点击(激活/SC_MINIMIZE)
+  // 置于 ImGui 处理之前，确保不依赖 ImGui 对这两个消息的透传
+  if (fccHiddenImageRestoreMsg(msg, wParam))
+    return 0;
+
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return true;
   switch (msg) {
@@ -4862,7 +4867,7 @@ int main(int argc, char **argv) {
 
       double t3DStart = platformGetTime();
       g_curStageStr = "3d-draw";
-      if (contentReady) {
+      if (contentReady && !g_viewer.imageHidden) {
 #ifdef _WIN32
         if (desktopWallpaperIsActive())
           dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -4870,6 +4875,11 @@ int main(int argc, char **argv) {
 #endif
           dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+      } else if (g_viewer.imageHidden) {
+        // #1857: 图片隐藏模式 — 图片/阴影不渲染，清成全透明
+        // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
+        // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
+        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
       } else {
         // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
         // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
@@ -5018,6 +5028,7 @@ int main(int argc, char **argv) {
       }
       s_ripplePrevEditorActive = rippleEditorActive;
       if (contentReady && particlesReadyFlag() && !rippleEditorActive &&
+          !g_viewer.imageHidden && // #1857: 隐藏图片时水波后处理不绘制(暂停)
           dx11ripples::shouldRun()) {
         g_curStageStr = "ripples";   // #1694 临时异常定位标记
         dx11ripples::Params rp;
@@ -5528,6 +5539,7 @@ int main(int argc, char **argv) {
       //   (如p260605)没人kickParticleInitAsync→stage永0→挂饰被永久拦截
       //   "毫无效果"! 粒子未就绪时粒子层本就不绘制, 不存在覆盖问题.
       const bool ornRun = contentReady && !editor::isEditorActive() &&
+                          !g_viewer.imageHidden && // #1857: 隐藏图片时挂饰不绘制
                           dx11orn::shouldRun();
       // ★#8101 TEMP诊断(节流5次): p260605挂饰无效果 — ornRun各条件值
       {
@@ -5543,6 +5555,7 @@ int main(int argc, char **argv) {
       //   无人调用 → s_partFinishStage 恒0 → 识别/摆动被永久拦截, 实测
       //   forest_test2 零曲线零识别print)
       if (contentReady && !editor::isEditorActive() &&
+          !g_viewer.imageHidden && // #1857: 隐藏图片时摆动后处理不绘制(暂停)
           dx11sway::shouldRun()) {
         g_curStageStr = "sway";      // #1694 临时异常定位标记
         dx11sway::Params sp;
@@ -6216,7 +6229,8 @@ int main(int argc, char **argv) {
       }
 
       // 粒子纹理叠加: ImageArea 只混合图片矩形 (hold 帧期间不叠加, 避免错图特效)
-      if (contentReady && s_particleTex) {
+      // #1857: 图片隐藏时不叠加(图片区域粒子随图隐藏; 全屏粒子在独立overlay不受影响)
+      if (contentReady && s_particleTex && !g_viewer.imageHidden) {
         float map8[8] = {};
         ID3D11ShaderResourceView* msrv = nullptr;
         int ox = s_overlayX, oy = s_overlayY, ow = s_overlayW, oh = s_overlayH;
@@ -6265,7 +6279,8 @@ int main(int argc, char **argv) {
       g_curStageStr = "holdCapture";
 
 
-      if (contentReady && !editor::isEditorActive())
+      if (contentReady && !editor::isEditorActive() &&
+          !g_viewer.imageHidden) // #1857: 隐藏帧(全透明)不入hold
         dx11HoldFrameCapture();
 
       // ImGui 渲染（最上层）
