@@ -45,7 +45,8 @@ bool rpcMedia(const char* op, const json& args, json& out) {
                 const int mode =
                     g_overlay.vrStereoModeFor(g_overlay.currentImage);
                 j["stereo_mode"] = mode;
-                j["is_vr_video"] = media::isVrVideo(mode);
+                j["is_vr_video"] =
+                    media::isVrVideo(mode, g_overlay.currentImage.c_str());
                 auto* vf = plugins().videoFuncs();
                 auto* vh = plugins().videoHandle();
                 if (vf && vh && vf->frame_w && vf->frame_h) {

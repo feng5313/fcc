@@ -14,6 +14,7 @@
 #include "plugins/fcc_plugin_api.h"
 #include "plugins/mpv_plugin_api.h"
 #include "config.h"
+#include <cctype>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -360,16 +361,31 @@ inline void setStereoMode(int mode) {
     mpv->set_stereo_mode((VideoPluginHandle*)vh, mode);
 }
 
-// ---- #1863 VR 分屏视频启发式识别（业界通用规则, 基于 源分辨率宽高比+高度下限） ----
-// 命中规则:
-//   AR≈2.0  且 高≥1440 → VR180 SBS(单眼方形鱼眼) / 360 TB      [8192×4096, 3840×1920...]
-//   AR≈4.0  且 高≥1080 → 360° 全景 SBS(单眼2:1 equirect)        [8192×2048...]
-//   AR≈1.0  且 高≥2048 → 360° 全景 TB(单眼2:1 上下排)           [4096×4096...]
-//   AR≈0.5  且 高≥1080 → VR180 TB                               [4096×8192...]
-// 普通视频(16:9=1.78 / 2.35电影 / 方形1080p)均不命中。
+// ---- #1863 VR 分屏视频识别 ----
+// 判据(任一命中即认为是VR视频, 显示右键"VR"菜单):
+//   a) 源分辨率启发式(业界通用规则, 宽高比+高度下限):
+//      AR≈2.0 且 高≥1440 → VR180 SBS / 360 TB   [8192×4096, 3840×1920...]
+//      AR≈4.0 且 高≥1080 → 360° 全景 SBS         [8192×2048...]
+//      AR≈1.0 且 高≥2048 → 360° 全景 TB          [4096×4096...]
+//      AR≈0.5 且 高≥1080 → VR180 TB              [4096×8192...]
+//   b) 文件名含 "VR" 或 "3D"(大小写不敏感, 风主#8620指示) — 普通分辨率但
+//      命名标注的源也能手动选VR模式。只查basename, 目录名不算。
+// 普通视频(16:9=1.78 / 2.35电影 / 方形1080p)且文件名无标注均不命中。
 // stereoMode: 当前已启用的立体模式(1/3/5=SBS 2/4/6=TB) — frame_w/h 在立体
 // 模式下返回单眼推算尺寸, 此处先还原源分辨率再判定。
-inline bool isVrVideo(int stereoMode) {
+// srcPathUtf8: 当前源路径(可选; 用于文件名判定)。
+inline bool isVrVideo(int stereoMode, const char* srcPathUtf8 = nullptr) {
+    // b) 文件名标注判定(优先, 不依赖已就绪的视频插件)
+    if (srcPathUtf8 && *srcPathUtf8) {
+        const char* base = srcPathUtf8;
+        for (const char* p = srcPathUtf8; *p; ++p)
+            if (*p == '/' || *p == '\\') base = p + 1;   // basename
+        std::string low(base);
+        for (auto& c : low) c = (char)tolower((unsigned char)c);
+        if (low.find("vr") != std::string::npos ||
+            low.find("3d") != std::string::npos)
+            return true;
+    }
     auto* vf = plugins().videoFuncs();
     auto* vh = plugins().videoHandle();
     if (!vf || !vh || !vf->frame_w || !vf->frame_h) return false;

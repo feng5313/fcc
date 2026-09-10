@@ -2565,9 +2565,10 @@ void renderContextMenu() {
     if (isVid && media::available()) {
       std::string vidPathVr = v.images.source(v.images.currentIndex());
       int curVrMode = g_overlay.vrStereoModeFor(vidPathVr);
-      // 自动识别: 仅VR分屏视频显示菜单(非VR视频不显示, 风主指示);
+      // 自动识别: 仅VR视频显示菜单(非VR视频不显示, 风主指示);
+      // 判据: 源分辨率AR启发式 + 文件名含VR/3D(风主#8620);
       // 已手动启用模式的视频保持显示(可随时关闭)
-      if (media::isVrVideo(curVrMode) || curVrMode > 0) {
+      if (media::isVrVideo(curVrMode, vidPathVr.c_str()) || curVrMode > 0) {
       ImGui::Separator();
       if (ImGui::BeginMenu(_("VR"))) {
         // 模式: 0=关 1=SBS平面 2=TB平面 3=SBS VR180 4=TB VR180 5=SBS全景360 6=TB全景360
