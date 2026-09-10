@@ -306,6 +306,7 @@ private:
     //   350ms 无发布 → frame-step 强制一帧（暂停态 mpv 可能不推 UPDATE_FRAME）；
     //   1000ms 仍无 → 回退旧 loadfile replace 行为兜底（防 4K 黑屏回归）。
     std::atomic<uint32_t> m_glSwitchT0Ms{0};     // GL 切换时刻 tick(0=无监视)
+    std::atomic<uint32_t> m_glAssertUntilMs{0};  // #1862: frame-step 步进断言窗口截止tick(0=关)
     std::atomic<uint64_t> m_gpuPubCount{0};      // GPU 帧发布计数(渲染线程递增)
     std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
     std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace

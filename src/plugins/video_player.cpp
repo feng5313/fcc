@@ -362,7 +362,36 @@ void VideoPlayer::renderThreadFunc() {
         // #1824: 门卫去掉 m_gpuInterop 要求 — SW 自恢复（recoverFromGpuWedge）
         // 重建 render context 后 mpv 同样可能不再推 UPDATE_FRAME（#1806 已知
         // 行为），恢复路径显式武装本看门狗；SW-from-init 槽从不武装不受影响。
+        // #1862: frame-step 步进断言窗口 — mpv playloop 处理完 step_frames 后会
+        // 强制 set_pause(true)（防止步进期间帧被跳过的 mpv 内建语义）。watchdog
+        // 紧随 frame-step 写的一次性 pause=no 若早于该强制暂停执行（软解重建+
+        // 慢速解码时几乎必然），会被它覆盖 → mpv 永久 Paused、画面冻结
+        // （实测 5K@64fps：ver=2 后 5000 循环 0 帧发布，心跳恒 pause=1）。
+        // 改为窗口期内每轮循环比对「目标播放状态 vs mpv 实际 pause」：期望播放
+        // （m_paused==false）而 mpv 实际 paused → 重写 pause=no。窗口 1.5s
+        // （足够软解一帧）后自动关闭；用户此后主动暂停经 setPaused 同步
+        // m_paused=true → 断言条件不成立，不会误解除用户暂停。
+        // 独立于 m_glSwitchT0Ms 武装状态：发布计数前进解除监视后窗口仍生效
+        // （step 帧的「发布前进」恰发生在强制暂停之前，二者顺序不可依赖）。
 #ifdef _WIN32
+        if (m_glAssertUntilMs.load(std::memory_order_relaxed) && m_mpv) {
+            uint32_t nowMs = (uint32_t)GetTickCount();
+            uint32_t until = m_glAssertUntilMs.load(std::memory_order_relaxed);
+            if ((int32_t)(nowMs - until) >= 0) {
+                m_glAssertUntilMs.store(0, std::memory_order_relaxed);
+            } else if (!m_paused) {
+                int mpvPaused = 0;
+                if (mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &mpvPaused) >= 0 &&
+                    mpvPaused) {
+                    mpv_set_property_string(m_mpv, "pause", "no");
+                    static thread_local int s_assertLog = 0;
+                    if (++s_assertLog <= 3)
+                        videoGpuLog("[视频] 看门狗断言: mpv被步进强制暂停, 重写pause=no (#%d)\n",
+                                    s_assertLog);
+                }
+            }
+        }
+
         if (m_videoEnabled && m_mpv &&
             m_glSwitchT0Ms.load(std::memory_order_relaxed)) {
             // #1806: 不再要求 m_hasVideo —— 事件丢失时它同样是 false（直开2K
@@ -383,7 +412,12 @@ void VideoPlayer::renderThreadFunc() {
                         // 立即解除暂停，恢复"边播边等"状态；若这一步踢活了渲染管线，
                         // UPDATE_FRAME 恢复推送 → 发布计数前进 → 看门狗解除。
                         mpv_set_property_string(m_mpv, "pause", "no");
-                        videoGpuLog("[视频] GPU秒切看门狗: 350ms无GPU帧, frame-step踢一帧(+解暂停)\n");
+                        // #1862: mpv playloop 处理完 step_frames 后会再次强制暂停
+                        // （覆盖上面的一次性 pause=no → 永久冻结）。开 1.5s 断言
+                        // 窗口，窗口期内持续比对并恢复播放状态（见上方断言块）。
+                        m_glAssertUntilMs.store((uint32_t)GetTickCount() + 1500,
+                                                std::memory_order_relaxed);
+                        videoGpuLog("[视频] GPU秒切看门狗: 350ms无GPU帧, frame-step踢一帧(+断言窗口1.5s)\n");
                     } else if (stage == 1 && el >= 1000) {
                         m_glKickStage.store(2, std::memory_order_relaxed);
                         m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
@@ -594,6 +628,15 @@ void VideoPlayer::renderThreadFunc() {
                 videoGpuLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
                             renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
                             m_gpu->interopName());
+                // #1862: 硬解回退软解的明确提示（报障定位）—— nvdec/d3d11va 对
+                // 超出硬件上限的文件（如宽>4096 的 H264）双双失败，mpv 静默回退
+                // 软解，此前只有 hwdec-current=no 一处迹象，用户只看到"卡顿"。
+                if (hw && strcmp(hw, "no") == 0) {
+                    dbgPrint("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
+                             "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
+                    pluginLog("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
+                              "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
+                }
                 if (hw) mpv_free(hw);
                 if (rot) mpv_free(rot);
             }
@@ -1085,6 +1128,13 @@ void VideoPlayer::recoverFromGpuWedge() {
 
 void VideoPlayer::enableHardwareDecode() {
     if (!m_mpv || !m_useDx11) return; // GL 后端 init 时已 auto-safe，无需切换
+    // #1862: 预读槽 init 用 vd-lavc-threads=2 轻量解码省 CPU，但 promote 后
+    // 该全局 option 无人重设 —— 硬解不可用的文件（如 >4096 宽 H264，NVDEC
+    // H264 硬件上限 4096x4096）回退软解时将永久 2 线程，远低于内容帧率
+    // （实测 5K@64fps 幻灯片卡顿）。播放槽重设为 auto(0)：硬解成功时无影响，
+    // 软解时全核自适应（与 mpv.exe 默认一致）。调用点（promoteSlot /
+    // vp_load_file 冷加载）渲染线程均已 stop（m_mpvGate 独占），主线程写 mpv 安全。
+    mpv_set_property_string(m_mpv, "vd-lavc-threads", "0");
 #ifdef _WIN32
     // #1806: lite-GL 槽晋升 — 只升级 interop（memory_object/NV 私有设备），
     // render context 不重建 → mpv 解码/vo 状态原样延续 → 预读锁存帧直接续播。
@@ -1237,7 +1287,11 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
             mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
             mpv_set_option_string(m_mpv, "hwdec-codec", "no,av1");
         }
-        mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "8");
+        // #1862: 播放槽软解线程用 auto(0) —— 旧值 8 在硬解不可用的文件上
+        // （如 >4096 宽 H264, NVDEC H264 硬件上限 4096x4096）会远低于内容帧率
+        // （实测 5K@64fps: threads=8→0.85x/54fps 不够, threads=0→1.66x 流畅,
+        // 与 mpv.exe 默认一致）。硬解成功时线程数无影响; 低核机器 auto 自适应。
+        mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "0");
         if (!m_gpuInterop) {
             mpv_set_option_string(m_mpv, "sw-fast", "yes");
             mpv_set_option_string(m_mpv, "dither", "no");
