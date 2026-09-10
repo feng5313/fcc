@@ -30,13 +30,27 @@ endif()
 
 file(MAKE_DIRECTORY "${FCC_CACHE_DIR}")
 
+# #1869(风主"静默安装不需要手动操作, 不是让你不打印错误!"): fcc退出码语义
+#   0 = 成功 | 2 = GPU上下文资源竞争偶发崩溃(#1708容错, 不阻塞构建) |
+#   3 = 真实GLSL编译/链接错误(errorCount>0) — 后者必须阻塞构建!
+# 此前子进程退出码被完全忽略(#1708旧注释), 坏shader被静默发布。
 execute_process(
     COMMAND "${FCC_EXE}" --gen-shader-cache "${FCC_CACHE_DIR}"
+    RESULT_VARIABLE _genRv
     OUTPUT_FILE "${FCC_CACHE_DIR}/gen_log.txt"
     ERROR_FILE  "${FCC_CACHE_DIR}/gen_err.txt"
-    # no RESULT_VARIABLE: child exit code is IGNORED (#1708 fault tolerance;
-    # COMMAND_ERROR_IS_ANY is unavailable in some CMake 4.x point releases)
+    # COMMAND_ERROR_IS_ANY unavailable in some CMake 4.x point releases —
+    # 改用 RESULT_VARIABLE 手工分派(2容错/3致命/其他=崩溃视同2容错)
 )
+if(_genRv EQUAL 3)
+    message(FATAL_ERROR
+        "gen-shader-cache: GLSL compile/link error(s) detected (exit 3)!\n"
+        "See ${FCC_CACHE_DIR}/gen_err.txt and gen_log.txt for driver infoLogs.\n"
+        "Fix the shader source before building/installing.")
+elseif(NOT _genRv EQUAL 0)
+    # 2=资源竞争崩溃, 其他非零=意外崩溃 — #1708容错语义保留(运行期按需现编)
+    message(STATUS "gen-shader-cache crashed (exit ${_genRv}) - tolerated (#1708); runtime recompiles on demand")
+endif()
 
 # Success check: cache dir must contain produced cache files (gl/ subdir or
 # top-level artifacts). Empty dir = genuine prewarm failure -> ASCII-only

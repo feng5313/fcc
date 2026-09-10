@@ -254,20 +254,60 @@ static void killOldInDir(const std::wstring& dir) {
     }
 }
 
+// #1869 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
+static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
+                           const wchar_t* logPath);
+
 // 运行安装目录 fcc.exe <params>, 返回退出码(-1=启动失败)
 static int runFccExe(const std::wstring& dir, const std::wstring& params) {
+    return runFccExeLogged(dir, params, nullptr);
+}
+
+// #1869(风主"静默安装是不需要手动操作, 不是让你不打印错误!"): fcc.exe为
+// GUI子系统程序, 安装器 CreateProcess 不传 std 句柄时其 stdout/stderr
+// (含 [gl_shader_cache] compile error 详细日志)凭空丢弃; 退出码亦曾被
+// 忽略 → 坏 shader 静默安装(粒子全灭只剩雨), 控制台全程零报错。
+// logPath 非空: 重定向子进程 stdout/stderr 到该文件供事后诊断。
+static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
+                           const wchar_t* logPath) {
     std::wstring exe = dir + L"\\fcc.exe";
     std::wstring cmd = L"\"" + exe + L"\" " + params;
     STARTUPINFOW si{}; si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+    HANDLE hLog = nullptr;
+    if (logPath) {
+        // 父目录可能被上方 remove_all 清除 — CreateFileW 不建目录, 先重建
+        const wchar_t* slash = wcsrchr(logPath, L'\\');
+        if (slash) {
+            std::wstring parent(logPath, slash - logPath);
+            CreateDirectoryW(parent.c_str(), nullptr);
+        }
+        hLog = CreateFileW(logPath, GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hLog != INVALID_HANDLE_VALUE) {
+            // 句柄默认不可继承: 必须显式标记+CreateProcess(bInheritHandles
+            // =TRUE), 否则 GUI 子进程(fcc.exe)拿不到 std 句柄=输出仍丢弃
+            SetHandleInformation(hLog, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdOutput = hLog;
+            si.hStdError  = hLog;
+            si.hStdInput  = nullptr;
+        } else {
+            hLog = nullptr;   // 落盘失败不阻塞安装(容错同#1708)
+        }
+    }
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi))
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE,
+                        CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
+        if (hLog) CloseHandle(hLog);
         return -1;
+    }
     WaitForSingleObject(pi.hProcess, 300000);
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    if (hLog) CloseHandle(hLog);
     return (int)code;
 }
 
@@ -412,8 +452,47 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         // 按旧源码SHA1键控永远不会再命中, 残留只占空间且语义陈旧; 清空后
         // gen-shader-cache按当前源码全新编译, 安装版首次运行即最新shader
         fs::remove_all(dir / ".cache" / "shader_cache", ec);
-        runFccExe(dirW, L"--gen-shader-cache \"" + dirW +
-                             L"\\.cache\\shader_cache\"");
+        // #1869(风主"静默安装不需要手动操作, 不是让你不打印错误!"): 编译
+        // 错误此前被双重吞噬(子进程stderr无句柄丢弃+退出码忽略) → 坏
+        // shader静默安装, 粒子全灭只剩雨。现: stderr落盘gen_install.txt +
+        // 退出码3(GLSL编译错误, fcc端errorCount计数) → 报错终止安装。
+        std::wstring genLog = dirW + L"\\.cache\\shader_cache\\gen_install.txt";
+        // runFccExeLogged 的 CreateFileW 不会建父目录 — 上方 remove_all 已
+        // 删整个 shader_cache, 不重建则句柄创建失败=输出无重定向(容错继续
+        // 但摘要恒空)。显式重建目录(#1822语义: gen按当前源码全新编译)。
+        fs::create_directories(fs::path(dir) / ".cache" / "shader_cache", ec);
+        int grc = runFccExeLogged(dirW, L"--gen-shader-cache \"" + dirW +
+                                       L"\\.cache\\shader_cache\"", genLog.c_str());
+        if (grc == 3) {
+            // 真正读取gen_install.txt内容(路径转字符串≠读文件, 旧bug致摘要恒空)
+            std::string tail;
+            {
+                std::ifstream tf(fs::path(dir) / ".cache" / "shader_cache" /
+                                     "gen_install.txt",
+                                 std::ios::binary);
+                if (tf) {
+                    std::ostringstream ss;
+                    ss << tf.rdbuf();
+                    tail = ss.str();
+                }
+            }
+            // 摘要: 抓"FAILED"起的错误段(含失败计数+last error驱动infoLog,
+            // 每行截断; GUI面板/静默控制台均可读; 上限500字符防刷屏)
+            std::string summary;
+            {
+                size_t p = tail.find("GL shader cache FAILED");
+                if (p == std::string::npos) p = tail.find("compile error");
+                if (p != std::string::npos) {
+                    summary = tail.substr(p);
+                    if (summary.size() > 500) summary.resize(500);
+                }
+            }
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: shader 预编译失败(GLSL 语法错误), 安装中止 — "
+                         "详见 gen_install.txt: ") + summary;
+            st.done = true; st.ok = false;
+            return;
+        }
     }
 
     // 4. 关联文件类型: 勾选即设置全部支持类型为默认打开方式

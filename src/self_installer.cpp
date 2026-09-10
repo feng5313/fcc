@@ -18,6 +18,7 @@
 #include <functional>
 #include <mutex>
 #include <set>
+#include <sstream>   // #1869: 安装器shader预编译失败摘要读文件(std::ostringstream)
 #include <thread>
 
 #include "self_installer.h"

@@ -277,10 +277,16 @@ bool saveToCache(const std::string& path, unsigned int prog) {
 // 此前失败只走 dbgPrint 调试器通道, 无 debugger 时无法获知失败原因) ===
 static std::mutex g_errMu;
 static std::string g_lastBuildError;
+// #1869: 累计编译/链接失败次数(gen-shader-cache退出码消费) — GLSL语法
+// 错误此前只走dbgPrint调试器通道+不改退出码, 安装器/build静默吞错
+// (风主: "静默安装是不需要手动操作, 不是让你不打印错误!" — 坏shader
+// 被静默安装, 用户重启后粒子全灭只剩雨特效, 控制台全程零报错)。
+static int g_errorCount = 0;
 
 static void setBuildError(const char* who, const char* log) {
     std::lock_guard<std::mutex> lk(g_errMu);
     g_lastBuildError = std::string(who) + ": " + log;
+    ++g_errorCount;
 }
 
 // 后备: 运行时编译 + 链接 (与原 compileShader/linkProgram 等价)
@@ -420,6 +426,14 @@ int missCount() { return g_misses.load(); }
 const char* lastBuildError() {
     std::lock_guard<std::mutex> lk(g_errMu);
     return g_lastBuildError.c_str();
+}
+
+// #1869: 本次进程累计编译/链接失败次数 — gen-shader-cache 以此区分
+// "GLSL语法错误"(应阻塞构建/安装并打印, 退出码3)与"GPU上下文资源竞争
+// 偶发崩溃"(#1708容错, 退出码2不阻塞)。
+int errorCount() {
+    std::lock_guard<std::mutex> lk(g_errMu);
+    return g_errorCount;
 }
 
 // #1631 B4: 清理孤儿缓存 — 删除 g_cacheDir 下本次进程未使用过的 .bin。

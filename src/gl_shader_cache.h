@@ -58,4 +58,8 @@ int pruneOrphans();
 /// 调试器通道, 无 debugger 时无法获知失败原因）。
 const char* lastBuildError();
 
+/// #1869: 本次进程累计编译/链接失败次数（不因成功清零）。gen-shader-cache
+/// 退出码消费: >0 → exit 3 (构建/安装可据此阻断坏 shader 静默发布)。
+int errorCount();
+
 } // namespace glShaderCache

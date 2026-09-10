@@ -1211,14 +1211,17 @@ int main(int argc, char **argv) {
 
   // ---- #1637 自安装: /S 静默安装(兼容旧安装器参数, build.bat install 用) ----
   // 安装程序版: 无 UI 同步安装到 %LOCALAPPDATA%\fcc(默认全选项), 退出码=结果。
+  // #1869: 处理点移至下方 isCli AttachConsole 之后 — 此前在前, 静默安装的
+  // 失败详情(shader编译错误等)经cliPrint输出时console尚未挂接=凭空丢弃,
+  // build.bat只显示"ERROR: silent install failed"看不到任何原因。
+  bool g_silentInstallRequested = false;
   if (selfinst::g_installerMode) {
     for (int i = 1; i < argc; i++) {
       if (_stricmp(argv[i], "/S") == 0 || _stricmp(argv[i], "-S") == 0) {
-        fccForceExitNow(selfinst::silentInstall());
+        g_silentInstallRequested = true;
       }
     }
   }
-#endif
 
   // 尽早加载配置（CLI i18n 语言）。日志默认关闭(#1591)：
   // 仅当命令行带 --debug/--log 时启用日志输出；
@@ -1293,6 +1296,9 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--installer") ||  // #1637: 生成安装程序(CLI)
           !strcmp(argv[i], "--i18n-dump") ||  // #1797: 导出翻译表(CLI)
+          !_stricmp(argv[i], "/S") ||         // #1869: 静默安装 — 失败详情
+          !_stricmp(argv[i], "-S") ||         //   (shader编译错误等)必须打到
+                                              //   build.bat 控制台(AttachConsole)
           !strcmp(argv[i], "--log") ||
           !strcmp(argv[i], "--debug") ||
           !strcmp(argv[i], "--lua") ||   // #1815: lua脚本执行(打印结果)
@@ -1334,6 +1340,12 @@ int main(int argc, char **argv) {
         }
       }
     }
+  }
+#endif
+  // ---- #1637/#1869: /S 静默安装实际执行点(isCli AttachConsole之后) —
+  // silentInstall的cliPrint失败详情可正常打到build.bat控制台
+  if (g_silentInstallRequested) {
+    fccForceExitNow(selfinst::silentInstall());
   }
 #endif
   // 手动拦截 -h/--help
@@ -1450,6 +1462,21 @@ int main(int argc, char **argv) {
               }
             } else {
               cliPrint("GL shader cache WARNING: particle system init failed\n");
+            }
+            // #1869(风主"静默安装不需要手动操作, 不是让你不打印错误"):
+            // GLSL编译/链接失败此前只走dbgPrint调试器通道+退出码恒0 —
+            // 坏shader被安装器/build静默发布(粒子全灭只剩雨), 控制台零
+            // 报错。现累计失败数>0 → 打印摘要+exit 3 (构建/安装可阻断);
+            // 与#1708容错区分: 2=GPU上下文竞争崩溃(不阻塞), 3=真实GLSL错误。
+            int glErr = glShaderCache::errorCount();
+            if (glErr > 0) {
+              cliPrint("GL shader cache FAILED: %d program compile/link error(s)\n"
+                       "last error: %s\n",
+                       glErr, glShaderCache::lastBuildError());
+              glfwMakeContextCurrent(nullptr);
+              glfwDestroyWindow(gw);
+              glfwTerminate();
+              fccForceExitNow(3);
             }
             if (particles::g_particleUI) {
               particles::g_particleUI->shutdown();

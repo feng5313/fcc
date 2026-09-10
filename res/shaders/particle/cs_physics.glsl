@@ -249,6 +249,7 @@ vec3 boltPathPoint(vec3 root, float t, float seed, float time, int sv, float jag
 }
 
 void main(){
+
     uint idx=gl_GlobalInvocationID.x;
     if(idx>=uint(uFrameParams.y))return;
     Particle p=particles[idx];
@@ -1865,7 +1866,8 @@ void main(){
         } else if(fsv==4){     // 鲑鱼: 巡航+周期冲刺
             maxSpdF=70.0+activityF*20.0; seekFF=420.0; turnMaxF=0.50; legPerF=3.0+fract(seed*0.371)*2.5;  altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
         } else if(fsv==5){     // 小鱼群: 密集饵球急转
-            maxSpdF=120.0+activityF*30.0; seekFF=550.0; turnMaxF=0.70; legPerF=2.0+fract(seed*0.371)*1.5; altF=0.0;  zUseF=0.50; bankGF=1.2; flockF=1.0;
+            // #1869(风主): 小鱼速度×0.66 — 旧120+30act过于夸张(全场最快最躁)
+            maxSpdF=(120.0+activityF*30.0)*0.66; seekFF=550.0; turnMaxF=0.70; legPerF=2.0+fract(seed*0.371)*1.5; altF=0.0;  zUseF=0.50; bankGF=1.2; flockF=1.0;
         } else if(fsv==6){     // 大鱼群: 松散纺锤洄游
             maxSpdF=95.0+activityF*20.0; seekFF=450.0; turnMaxF=0.60; legPerF=2.5+fract(seed*0.371)*1.5; altF=0.0;  zUseF=0.45; bankGF=1.1; flockF=1.0;
         } else if(fsv==7){     // 锦鲤群: 缓游聚团, 悠然巡游
@@ -2715,6 +2717,13 @@ void main(){
         // 期望速度=巡航×目标方向(单鱼arrive近目标减速) 或 锚速+槽位恢复(群),
         // 比例控制器alignK收敛 → 转向率有界=平滑弧线, 速度方向恒连续可微
         float yawStepF = 0.0;   // 本帧偏航步进(尾摆beatE转弯响应消费)
+        // #1869(风主"转身必须伴随大幅度摆尾")R3: 机动需求=EMA目标与当前头
+        // 的角差|dF|(**限幅前**, 转身全程持续高值) — 限幅后yawStep被ω钳制
+        // 约束+R2e掉头减速v↓→kinC↓, 旧激励源|yawStep|/dt与频率kinC双崩=
+        // 慢速转身时尾鳍几乎不动(最不自然); 摆尾激励与限幅后角速度解耦,
+        // 由目标角差驱动=转身必见大幅快摆。⚠须声明于fishStatic块外
+        // (航向块else内赋值, 尾摆块消费 — 跨块同层可见)。
+        float turnNavF = 0.0;
         if(fishStatic){
             // 特写静态锁定: 位置/速度冻结+头朝屏幕右(侧影展示)
             vel = vec3(0.0);
@@ -2955,12 +2964,6 @@ void main(){
             // 分量EMA仅作平滑中间量, 权威朝向yawVel用角度最短弧直接平滑;
             // 大角差(>45°)立即贴合(头必须跟速度), 小角差快速平滑;
             // 门限随巡航速度缩放 — 慢鱼(鲸15px/s)巡游时trust不全冻结
-            // #1869(风主"转身必须伴随大幅度摆尾")R3: 机动需求=EMA目标与当前
-            // 头的角差|dF|(**限幅前**, 转身全程持续高值) — 限幅后yawStep被
-            // ω钳制约束+R2e掉头减速v↓→kinC↓, 旧激励源|yawStep|/dt与频率
-            // kinC双崩=慢速转身时尾鳍几乎不动(最不自然); 摆尾激励与限幅后
-            // 角速度解耦, 由目标角差驱动=转身必见大幅快摆。
-            float turnNavF = 0.0;
             {
                 float spdHF = length(vel.xz);
                 float thrLoF = min(15.0 * pxS, maxSpdF * 0.55);
@@ -3069,8 +3072,10 @@ void main(){
             // 平视垂直行进/俯视纵深行进全速计入, 摆尾恒正常。
             float spdHsF = length(vel);
             // #1784物种巡航速度: 与maxSpd基线同源 {90,60,38,38,70,120,95,55,88,75}
+            // #1869(风主): fsv5小鱼速度×0.66 → vCr同步缩放, kinC速度比/摆频
+            // 节律不变(摆幅衰减另由VS端sway×0.5承担, 频率保持灵动)
             float vCrF = (fsv==0)?90.0:(fsv==1)?60.0:(fsv==2)?38.0:(fsv==3)?38.0:(fsv==4)?70.0
-                       : (fsv==5)?120.0:(fsv==6)?95.0:(fsv==7)?55.0:(fsv==8)?88.0:75.0;
+                       : (fsv==5)?79.0:(fsv==6)?95.0:(fsv==7)?55.0:(fsv==8)?88.0:75.0;
             float kinCF = clamp(pow(clamp(spdHsF / max(vCrF * pxS, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
             // #1869(风主"转身必须伴随大幅度摆尾")R3: 摆尾频率/幅度与限幅后
             // 角速度解耦 — ①频率: 巡航kinC(慢游慢摆)∪机动满频1.05(掉头减速

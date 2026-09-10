@@ -612,6 +612,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float swayEnvB = mix(0.05, 1.0, smoothstep(0.05, 0.80, beatE))
                        * mix(1.0, 1.30, clamp(beatE - 1.0, 0.0, 0.9));
         sway *= swayEnvB;
+        // #1869(风主): 小鱼(fsv5)摆尾幅度×0.5 — 小鱼体型小(swimHz 3.2最快
+        // +beatE机动满档), 同幅度观感摆动过猛; 频率保持(灵动节律不变, 只压幅)
+        if(fsv == 5) sway *= 0.5;
         // --- R16尾鳍俯视水平化 已废弃(#1776风主#?视角0俯视尾90度扭曲根治) ---
         //     旧设计: 程序化竖直平面尾(x≈0)俯视侧边对相机=细缝 → 绕原点roll 90°
         //     放倒成水平扇。#1776 FBX素材鱼尾鳍=真实三维几何(竖直月牙尾/叉尾),
