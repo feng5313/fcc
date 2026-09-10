@@ -982,7 +982,8 @@ bool fsOvlCreate() {
     s_fsOvlHwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT |
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        L"fccFsOverlay", L"", WS_POPUP, mr.left, mr.top, sw, sh, nullptr,
+        L"fccFsOverlay", L"", WS_POPUP, mr.left, mr.top, sw, sh,
+        (g_hwnd && IsWindow(g_hwnd)) ? g_hwnd : nullptr, // #1868: owner=主窗
         nullptr, GetModuleHandle(nullptr), nullptr);
     if (!s_fsOvlHwnd)
         return false;
@@ -994,11 +995,29 @@ bool fsOvlCreate() {
     return true;
 }
 
+// #1868: overlay z-order/band 跟随主窗的机制说明 (ctypes实验三连验证,
+// 结论归档如下):
+// ① owner关系(上方CreateWindowExW hWndParent=g_hwnd): 系统自动维护 —
+//    主窗开/关顶置(TOPMOST/NOTOPMOST切换)时overlay的WS_EX_TOPMOST即时跟随
+//    同band迁移; 主窗激活被提升时系统把owned窗口一并带到主窗上方; 主窗最小化
+//    时overlay自动隐藏(恢复自动显示)。无owner时关顶置overlay滞留topmost band
+//    浮在所有窗口上、开顶置overlay滞留普通band被其他窗口盖住(用户所见bug)。
+// ② 顺序例外: applyAlwaysOnTop的SetWindowPos(主窗,HWND_TOPMOST)会把主窗提到
+//    overlay上方(owner机制只跟band不动顺序) → acquire每帧检测ovl不在主窗上方
+//    则SetWindowPos(ovl,主窗)归位(一次修复顺序+band,insertAfter=主窗自动继承
+//    其band: 顶置=TOPMOST盖所有窗口=需求#1868, 非顶置=普通band可被正常覆盖)。
+// ③ 检测器必须从主窗向上遍历z-order找overlay(允许中间隔窗口): 系统窗口
+//    (MSCTFIME UI/ThumbnailDeviceHelperWnd等)会插在两窗之间, 精确匹配
+//    GetWindow(ovl,GW_HWNDPREV)==主窗会每帧误判抖动。
+
 // 粒子面板打开时从overlay抠洞 (视觉层级=面板在鱼上; 洞内点击穿透到主窗面板)
 void fsOvlUpdateHole() {
     float hole[4] = {-1, -1, -1, -1};
+    // #1868+#1857: 图片隐藏模式面板冻结(isPanelOpen保持隐藏前状态) → 不抠洞,
+    // 否则隐藏期间粒子仍被不存在的面板矩形裁剪(与上方updateWindowHitRegion
+    // 485行面板矩形排除同款条件)
     if (particles::g_particleUI && particles::g_particleUI->isPanelOpen() &&
-        particles::g_particleUI->isPanelRectValid()) {
+        !g_viewer.imageHidden && particles::g_particleUI->isPanelRectValid()) {
         float pl, pt, pr, pb;
         particles::g_particleUI->getPanelRect(pl, pt, pr, pb);
         if (pr > pl && pb > pt) {
@@ -1039,18 +1058,43 @@ HWND platformFsOverlayAcquire() {
             return nullptr;
         }
     } else {
+        // #1868: owner关系防御性校验 — 壁纸模式SetParent(主窗,WorkerW)实测
+        // 不断链, 但系统行为无契约保证, 断链则band跟随失效, 重设自愈(幂等)。
+        if (g_hwnd && IsWindow(g_hwnd) &&
+            GetWindow(s_fsOvlHwnd, GW_OWNER) != g_hwnd)
+            SetWindowLongPtrW(s_fsOvlHwnd, GWLP_HWNDPARENT, (LONG_PTR)g_hwnd);
         // 跟随主窗移动/缩放 (1:1像素映射前提=overlay rect≡主窗客户区;
         // 主窗WS_POPUP无边框→GetWindowRect即客户区)。位置变化→抠洞缓存失效。
+        // 最小化时owner机制已自动隐藏overlay, 跳过同步(rect=-32000无意义,
+        // 恢复时顺序/位置由系统与下帧检测恢复)。
         RECT mr = {0, 0, 0, 0}, or_ = {0, 0, 0, 0};
-        if (g_hwnd && IsWindow(g_hwnd)) {
+        if (g_hwnd && IsWindow(g_hwnd) && !IsIconic(g_hwnd)) {
             GetWindowRect(g_hwnd, &mr);
             GetWindowRect(s_fsOvlHwnd, &or_);
-            if (mr.left != or_.left || mr.top != or_.top ||
-                mr.right != or_.right || mr.bottom != or_.bottom) {
-                SetWindowPos(s_fsOvlHwnd, HWND_TOPMOST, mr.left, mr.top,
+            bool posChanged = (mr.left != or_.left || mr.top != or_.top ||
+                               mr.right != or_.right || mr.bottom != or_.bottom);
+            // #1868: z-order检测 — overlay必须在主窗上方(允许中间隔系统窗口,
+            // 见fsOvlCreate上方注释③)。开顶置瞬间/第三方提窗时主窗会压过overlay
+            // → 归位一次修复(顺序+band)。第三方窗口激活不误判: 它只压到两窗
+            // 之上, 主窗与overlay相对顺序不变。
+            bool ovlAbove = false;
+            HWND h = g_hwnd;
+            for (int guard = 0; guard < 64 && h; ++guard) {
+                h = GetWindow(h, GW_HWNDPREV);
+                if (h == s_fsOvlHwnd) {
+                    ovlAbove = true;
+                    break;
+                }
+            }
+            if (posChanged || !ovlAbove) {
+                // insertAfter=主窗(勿用HWND_TOPMOST: 非顶置模式主窗移动时会把
+                // overlay误提为topmost浮在所有窗口上, #1868反向bug):
+                // 归位主窗正上方+自动继承主窗band
+                SetWindowPos(s_fsOvlHwnd, g_hwnd, mr.left, mr.top,
                              mr.right - mr.left, mr.bottom - mr.top,
                              SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                s_fsOvlLastHole[0] = -1; // 窗口坐标域变了, 抠洞重算
+                if (posChanged)
+                    s_fsOvlLastHole[0] = -1; // 窗口坐标域变了, 抠洞重算
             }
         }
     }
