@@ -2172,6 +2172,10 @@ int main(int argc, char **argv) {
   static uint32_t s_particleTex = 0;
   static int s_particleTexW = 0, s_particleTexH = 0;
   static bool s_particleTexIsStreaming = false;
+  // #1855(风主#8589): 全屏粒子第二叠加纹理 (流式DEFAULT纹理, PBO路径专用;
+  // 主线程consume维护/合成/销毁 — 与图片overlay同款默认管线)
+  static uint32_t s_fsParticleTex = 0;
+  static int s_fsParticleTexW = 0, s_fsParticleTexH = 0;
   // 0=idle 1=running 2=gl_ready 3=failed
   static std::atomic<int> s_partAsync{0};
   static std::atomic<bool> s_partWantPanel{false};
@@ -2196,13 +2200,20 @@ int main(int argc, char **argv) {
   static std::atomic<bool> s_sidecarReady{false};    // Z6c-v2: setCurrentImage后置位(worker part1等待侧车解析)
   struct PwFrameParams { float dt = 0; int w = 0, h = 0; };
   static PwFrameParams s_pwFrame;
-  struct PwResult { bool rendered = false; bool usedInterop = false; int w = 0, h = 0; };
+  // #1855(风主#8589): fsRendered/fsW/fsH=全屏粒子第二RT产出 (与图片RT独立 —
+  // 全屏slot单独全屏显示, 走默认PBO→DX11流纹理合成管线+鼠标穿透)
+  struct PwResult {
+    bool rendered = false; bool usedInterop = false; int w = 0, h = 0;
+    bool fsRendered = false; int fsW = 0, fsH = 0;
+  };
   static PwResult s_pwResult;            // worker最新帧产出(主线程消费)
   static uint64_t s_pwResultSeq = 0;     // worker完成序号
   static uint64_t s_pwConsumedSeq = 0;   // 主线程已消费序号
   static std::vector<std::function<void()>> s_pwJobs;  // 一次性GL任务队列
   static uint8_t* s_pwPx = nullptr;      // PBO路径共享像素buffer(worker写/主读)
   static int s_pwPxSize = 0;
+  static uint8_t* s_fsPwPx = nullptr;    // #1855: 全屏粒子RT像素buffer(worker写/主读)
+  static int s_fsPwPxSize = 0;
   // 投递一次性GL任务(任意线程; 主线程面板/切图/热重载路径)
   // captureless: 函数域static在无捕获lambda内可访问(热重载注册需无捕获)
   static auto pwPostJob = [](std::function<void()> j) {
@@ -2239,6 +2250,8 @@ int main(int argc, char **argv) {
       unsigned gen = shaderMgr::injectGen();
       pwPostJob([gen] {                    // #1822: 按值捕获 — [&]引用捕获在
         particles::g_particleSystem->reloadPrograms();  // 异步job执行时已悬垂
+        if (particles::g_particleSystemFS)              // #1855: FS系统同源热重载
+          particles::g_particleSystemFS->reloadPrograms();
         shaderMgr::clearInjectDirtyIfUnchanged(gen);
       });
       return;
@@ -2250,6 +2263,8 @@ int main(int argc, char **argv) {
     unsigned gen = shaderMgr::injectGen();
     glfwMakeContextCurrent(*s_partAccess.ctx);
     particles::g_particleSystem->reloadPrograms();
+    if (particles::g_particleSystemFS)          // #1855: FS系统同源热重载
+      particles::g_particleSystemFS->reloadPrograms();
     glfwMakeContextCurrent(nullptr);
     shaderMgr::clearInjectDirtyIfUnchanged(gen);
   };
@@ -2298,6 +2313,35 @@ int main(int argc, char **argv) {
 
     if (particles::g_particleUI->isActive() && !g_viewer.isVideo &&
         !g_viewer.isAnimatedGif) {
+      // ===== #1855(风主#8589): 全屏粒子pass — 先于图片RT渲染(不同FBO, 顺序无关) =====
+      // 发射位置=全屏(5)的slot的粒子在独立全屏RT渲染(世界=整屏, 独立FS粒子
+      // 系统), PBO回读后由主线程consume为s_fsParticleTex并整屏alpha叠加;
+      // RT像素封顶~1080p级(4K屏按sqrt等比降采样, 防整屏33MB回读); 哑帧
+      // (16x16 JIT预热)跳过。无FS emitter时函数内部早退(仍消费pendingKillAllFs_
+      // 清残留粒子 — 模式切走后FS发射器已删但存量粒子需清场)。
+      if (g_dx11.width > 16 && g_dx11.height > 16) {
+        int fsw = g_dx11.width, fsh = g_dx11.height;
+        {
+          const double kFsMaxRTPixels = 1920.0 * 1080.0;
+          double px = (double)fsw * (double)fsh;
+          if (px > kFsMaxRTPixels) {
+            double sc = sqrt(kFsMaxRTPixels / px);
+            fsw = std::max(16, (int)((double)fsw * sc));
+            fsh = std::max(16, (int)((double)fsh * sc));
+          }
+        }
+        r.fsW = fsw;
+        r.fsH = fsh;
+        int fsNeed = fsw * fsh * 4;
+        if (fsNeed > s_fsPwPxSize) {
+          delete[] s_fsPwPx;
+          s_fsPwPx = new uint8_t[fsNeed];
+          s_fsPwPxSize = fsNeed;
+        }
+        r.fsRendered = particles::g_particleUI->renderFsToPixels(
+            s_fsPwPx, fsw, fsh, particleDt, g_dx11.width, g_dx11.height);
+      }
+
       // ---- 零拷贝路径 (仅legacy; interop的NV mutex/GL lock与主线程DXGI
       // Present并发会驱动级死锁——#1778-R6实测1/8复现t=10s冻结于present段,
       // worker模式强制PBO: 无interop/无共享DX纹理/worker零D3D调用) ----
@@ -2432,6 +2476,90 @@ int main(int argc, char **argv) {
       }
       s_particleTexW = 0;
       s_particleTexH = 0;
+    }
+    // ===== #1855(风主#8589): 全屏粒子第二RT纹理维护+显示区域tiles =====
+    // 纹理: PBO路径流式纹理(仅主线程触碰, 无需退休机制);
+    // tiles: 从回读像素的alpha覆盖计算64px屏幕网格 — updateWindowHitRegion
+    // 并入窗口命中区域(类似设置面板区域), 其余区域鼠标穿透。像素行序=
+    // GL bottom-up(与overlay_vs.hlsl非翻转UV约定一致) → 屏幕y换算翻转。
+    if (r.fsRendered && r.fsW > 0 && r.fsH > 0 && s_fsPwPx) {
+      if (s_fsParticleTex &&
+          (s_fsParticleTexW != r.fsW || s_fsParticleTexH != r.fsH)) {
+        dx11DestroyTexture(s_fsParticleTex);
+        s_fsParticleTex = 0;
+      }
+      if (!s_fsParticleTex) {
+        s_fsParticleTex = dx11CreateStreamingTexture(r.fsW, r.fsH);
+        s_fsParticleTexW = r.fsW;
+        s_fsParticleTexH = r.fsH;
+      }
+      if (s_fsParticleTex)
+        dx11UpdateTexture(s_fsParticleTex, s_fsPwPx, r.fsW, r.fsH);
+      {
+        const int tilePx = 64;
+        const int winW = g_dx11.width, winH = g_dx11.height;
+        if (winW > 0 && winH > 0) {
+          const int tw = (winW + tilePx - 1) / tilePx;
+          const int th = (winH + tilePx - 1) / tilePx;
+          const float kx = (float)r.fsW / (float)winW;  // 屏幕→RT
+          const float ky = (float)r.fsH / (float)winH;
+          std::vector<unsigned char> hit(tw * th, 0);
+          const uint8_t* px = s_fsPwPx;
+          for (int ty = 0; ty < th; ty++) {
+            for (int tx = 0; tx < tw; tx++) {
+              // 每tile 4x4采样点(stride 16px, 偏8) — 鱼/大粒子足够密,
+              // 极小粒子(<16px)可能漏 → 膨胀1 tile兜底
+              bool on = false;
+              for (int sy = 0; sy < 4 && !on; sy++) {
+                float yScr = ty * (float)tilePx + sy * 16.0f + 8.0f;
+                int ry = (int)(((float)winH - yScr) * ky);  // 屏幕y→RT行(翻转)
+                if (ry < 0) ry = 0;
+                if (ry >= r.fsH) continue;
+                const uint8_t* row = px + (size_t)ry * r.fsW * 4;
+                for (int sx = 0; sx < 4; sx++) {
+                  float xScr = tx * (float)tilePx + sx * 16.0f + 8.0f;
+                  int rx = (int)(xScr * kx);
+                  if (rx < 0 || rx >= r.fsW) continue;
+                  if (row[rx * 4 + 3] > 6) { on = true; break; }
+                }
+              }
+              if (on) hit[ty * tw + tx] = 1;
+            }
+          }
+          // 构建矩形 (每tile膨胀1 tile: 粒子软边/微粒子防裁剪, 不越屏)
+          std::vector<float> rects;
+          int cnt = 0;
+          const int kMaxRects = 800;
+          for (int ty = 0; ty < th && cnt <= kMaxRects; ty++) {
+            for (int tx = 0; tx < tw && cnt <= kMaxRects; tx++) {
+              if (!hit[ty * tw + tx]) continue;
+              float l = std::max(0.0f, (tx - 1) * (float)tilePx);
+              float t = std::max(0.0f, (ty - 1) * (float)tilePx);
+              float rr = std::min((float)winW, (tx + 2) * (float)tilePx);
+              float b = std::min((float)winH, (ty + 2) * (float)tilePx);
+              rects.push_back(l); rects.push_back(t);
+              rects.push_back(rr); rects.push_back(b);
+              cnt++;
+            }
+          }
+          if (cnt > kMaxRects) {
+            // 覆盖近满屏(全屏雨等): 直接整屏矩形
+            rects.clear();
+            rects.push_back(0.0f); rects.push_back(0.0f);
+            rects.push_back((float)winW); rects.push_back((float)winH);
+          }
+          if (particles::g_particleUI)
+            particles::g_particleUI->fsSetTileRects(std::move(rects));
+        }
+      }
+    } else {
+      // FS未渲染: 清残留纹理+区域 (区域清空→全屏粒子区域不再拦截鼠标)
+      if (s_fsParticleTex) {
+        dx11DestroyTexture(s_fsParticleTex);
+        s_fsParticleTex = 0;
+      }
+      if (particles::g_particleUI)
+        particles::g_particleUI->fsSetTileRects({});
     }
     // 退休纹理: 距其记录seq已消费≥2帧 → 主线程此刻空闲(worker仅在post后
     // 活跃), 安全销毁
@@ -5712,14 +5840,23 @@ int main(int argc, char **argv) {
           particles::g_particleSystem && s_particleTex &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         // #1778-R6: killAllParticles含GL → 归owner线程 ([&]捕获main域static, 生存期=进程)
-        particles::particleRunOnOwner(
-            [&] { particles::g_particleSystem->killAllParticles(); });
+        particles::particleRunOnOwner([&] {
+          particles::g_particleSystem->killAllParticles();
+          if (particles::g_particleSystemFS)   // #1855: FS粒子一并清场
+            particles::g_particleSystemFS->killAllParticles();
+        });
         if (s_particleTex && s_particleTex != s_particleInterop.dxTexId)
           dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;
         s_particleTexW = 0;
         s_particleTexH = 0;
         s_pwPxSize = 0;   // (buffer容量保留, 复位标记)
+        if (s_fsParticleTex) {                 // #1855: FS纹理+区域一并清
+          dx11DestroyTexture(s_fsParticleTex);
+          s_fsParticleTex = 0;
+        }
+        if (particles::g_particleUI)
+          particles::g_particleUI->fsSetTileRects({});
       }
       static bool s_nvClosedForVideo = false;
       if (!(g_viewer.isVideo || g_viewer.isAnimatedGif) && s_nvClosedForVideo) {
@@ -6114,6 +6251,14 @@ int main(int argc, char **argv) {
       } // particles active
 
       // 粒子未激活时清理残留纹理
+      // #1855: FS粒子纹理/显示区域一并清理
+      if (particles::g_particleUI && !particles::g_particleUI->isActive()) {
+        if (s_fsParticleTex) {
+          dx11DestroyTexture(s_fsParticleTex);
+          s_fsParticleTex = 0;
+        }
+        particles::g_particleUI->fsSetTileRects({});
+      }
       if (particles::g_particleUI && !particles::g_particleUI->isActive() && s_particleTex) {
         if (s_particleTex != s_particleInterop.dxTexId)
           dx11DestroyTexture(s_particleTex);
@@ -6133,6 +6278,13 @@ int main(int argc, char **argv) {
         dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
                                    true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
       }
+      // ===== #1855(风主#8589): 全屏粒子第二RT叠加 — 整屏alpha混合, 与图片
+      // overlay同一默认管线; 窗口命中区域由粒子覆盖tiles动态露出(鼠标穿透,
+      // 见updateWindowHitRegion), DComp区域裁剪保证区域外像素不可见 =====
+      if (contentReady && s_fsParticleTex && g_dx11.width > 0 && g_dx11.height > 0)
+        dx11DrawTexturedRectMasked(s_fsParticleTex, 0, 0, g_dx11.width,
+                                   g_dx11.height, true, false, nullptr, nullptr);
+
       double _tAfterPart = platformGetTime();
       tPart = _tAfterPart - _tPartStart;
       // #1683诊断: FCC_PARTDBG=1时逐帧记录partMs, 每秒汇总(均值/最大/尖峰计数)

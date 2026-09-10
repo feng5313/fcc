@@ -1033,7 +1033,9 @@ void updateSoftBody(float dt) {
     // particles::g_particleSystem (particle_system.cpp 定义; 头文件已含声明)
     windHasParticles =
         (particles::g_particleSystem &&
-         particles::g_particleSystem->hasExternalWindConsumers());
+         particles::g_particleSystem->hasExternalWindConsumers()) ||
+        (particles::g_particleSystemFS && // #1855: 全屏粒子同为微风消费者
+         particles::g_particleSystemFS->hasExternalWindConsumers());
   }
   // #1694: 树林/草地摆动也是微风消费者 (dx11sway 采样 getBreezeForce)
   bool windHasSway = hasWindSwayCurves();

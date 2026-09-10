@@ -487,6 +487,23 @@ void updateWindowHitRegion() {
         }
     }
 
+    // #1855(风主#8589): 全屏粒子(发射位置=全屏)显示区域 — 每帧更新的粒子像素
+    // 覆盖tile矩形并入命中区域(类似上方设置面板/粒子面板区域方式); 其余屏幕
+    // 区域鼠标穿透。tile由主线程consume从FS粒子RT回读alpha计算(64px网格)。
+    // 注意: 不走forceFullScreen(那会整屏拦截鼠标, 无法点选其他程序 — 已废弃)。
+    if (particles::g_particleUI && particles::g_particleUI->isActive()) {
+        int nTiles = particles::ParticleUI::fsTileRectCount();
+        for (int i = 0; i < nTiles; i++) {
+            float tl, tt, tr, tb;
+            if (!particles::ParticleUI::fsTileRect(i, tl, tt, tr, tb))
+                break;
+            if (tr <= tl || tb <= tt)
+                continue;
+            HRGN trgn = CreateRectRgn((int)tl, (int)tt, (int)tr, (int)tb);
+            CombineRgn(hitRgn, hitRgn, trgn, RGN_OR); DeleteObject(trgn);
+        }
+    }
+
     // Toast 提示区域（Toast 可能在信息栏/图片/面板之外，需要纳入窗口可见区域）
     if (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime) {
         // 估算 Toast 矩形：与 renderer.cpp 中 toast 渲染逻辑一致

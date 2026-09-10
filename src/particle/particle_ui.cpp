@@ -23,6 +23,7 @@
 #include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
 #include <algorithm>
 #include <atomic>   // #1778-R6(Z6a): owner线程路由
+#include <climits>  // #1855: INT_MIN (fsIsFsId防护)
 
 // ==== #1778-R6(Z6a): 粒子owner线程路由实现 ====
 namespace particles {
@@ -87,6 +88,44 @@ namespace particles {
 // 辅助：翻译标签 + "##id" 运行时拼接 (const char* 不能用字面量拼接)
 static std::string TI(const char *label, const char *id) {
   return std::string(_(label)) + id;
+}
+
+// ==== #1855(风主#8589): 全屏粒子(发射位置=5)双系统路由 ====
+// slot的emitter按发射位置路由: mode 0~4 → 主系统g_particleSystem(图片区,
+// 渲染零改动), mode 5 → g_particleSystemFS(独立世界=整屏)。
+// 两系统emitter ID各自独立(每系统一个vector索引), 为免ID歧义, FS系统
+// emitter在slotEmitterGroups_/emitterIds_中记录为 rawId|kFsIdBase 偏移ID;
+// 所有getEmitter经sysForId解析归属系统。
+static constexpr int kFsIdBase = 0x40000000; // 发射器数远小于2^30, 高位标记安全
+static bool fsIsFsId(int id) { return id != INT_MIN && (id & kFsIdBase) != 0; }
+static int fsBiasId(int rawId) { return rawId | kFsIdBase; }
+static int fsRawId(int id) { return id & ~kFsIdBase; }
+static ParticleSystem *sysForId(int id) {
+  return fsIsFsId(id) ? g_particleSystemFS : g_particleSystem;
+}
+// 安全取emitter (ID无效/系统缺失返回nullptr) — 替代裸getEmitter
+static EmitterConfig *emById(int id) {
+  ParticleSystem *sys = sysForId(id);
+  if (!sys) return nullptr;
+  int raw = fsIsFsId(id) ? fsRawId(id) : id;
+  if (raw < 0 || raw >= sys->getEmitterCount()) return nullptr;
+  return &sys->getEmitter(raw);
+}
+
+// #1855: 全屏粒子像素覆盖tile矩形 (屏幕坐标l,t,r,b四元组)。
+// 主线程consume写入 / updateWindowHitRegion读取 — 严格同线程, 无需锁。
+static std::vector<float> s_fsTileRects;
+void ParticleUI::fsSetTileRects(std::vector<float> &&rects) {
+  s_fsTileRects = std::move(rects);
+}
+int ParticleUI::fsTileRectCount() { return (int)(s_fsTileRects.size() / 4); }
+bool ParticleUI::fsTileRect(int i, float &l, float &t, float &r, float &b) {
+  if (i < 0 || (size_t)(i * 4 + 3) >= s_fsTileRects.size()) return false;
+  l = s_fsTileRects[i * 4 + 0];
+  t = s_fsTileRects[i * 4 + 1];
+  r = s_fsTileRects[i * 4 + 2];
+  b = s_fsTileRects[i * 4 + 3];
+  return true;
 }
 
 // ============================================================================
@@ -251,6 +290,21 @@ bool ParticleUI::init(int screenW, int screenH) {
     g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                   g_particleMeshes->getMeshCount());
   }
+  // #1855(风主#8589): 全屏粒子第二系统 — 与主系统同GL上下文懒初始化,
+  // 共享atlas/mesh/变体参数表(纹理图集与mesh SSBO是GL全局资源, 双系统
+  // 各自绑定消费)。失败非致命(mode5 slot回退主系统图域mode0盒)。
+  if (initParticleSystemFS()) {
+    g_particleSystemFS->setScreenSize(screenW, screenH);
+    if (g_particleTextures)
+      g_particleSystemFS->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                      g_particleTextures->getAtlasCount());
+    if (g_particleMeshes)
+      g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
+                                      g_particleMeshes->getMeshCount());
+    g_particleSystemFS->initVariantParamsFromRegistry();
+    g_particleSystemFS->setPerlinNormalTex(
+        g_particleTextures ? g_particleTextures->getPerlinNormalTex() : 0);
+  }
   // #1778 出图后卡死治理定案(对照实验实测): 驱动SASS JIT成本thread-local —
   // 后台线程warmup(phys=1905ms)后, 主线程stage1 warmup仍重收(phys=2118ms)。
   // JIT源自巨型physics CS(216KB源码)的IL→SASS编译, glProgramBinary路径
@@ -272,9 +326,11 @@ void ParticleUI::clearEmitters() {
   // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { clearEmitters(); });
-  if (g_particleSystem) {
-    for (int id : emitterIds_)
-      g_particleSystem->removeEmitter(id);
+  // #1855: 偏移ID路由 — FS系统emitter从FS系统移除
+  for (int id : emitterIds_) {
+    ParticleSystem *sys = sysForId(id);
+    if (sys)
+      sys->removeEmitter(fsIsFsId(id) ? fsRawId(id) : id);
   }
   emitterIds_.clear();
   syncCurrentSlotEmitters();
@@ -284,21 +340,26 @@ void ParticleUI::clearAllSlotEmitters() {
   // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { clearAllSlotEmitters(); });
-  if (g_particleSystem) {
-    // 清除emitterIds_中的emitter (当前slot)
-    for (int id : emitterIds_)
-      g_particleSystem->removeEmitter(id);
-    // 清除所有slot groups中的emitter
-    for (auto &group : slotEmitterGroups_) {
-      for (int id : group)
-        g_particleSystem->removeEmitter(id);
-    }
-    // 清除粒子系统中的所有emitter (防止有未跟踪的emitter残留)
-    g_particleSystem->clearEmitters();
+  // #1855: 偏移ID路由(当前slot+全部groups)
+  for (int id : emitterIds_) {
+    ParticleSystem *sys = sysForId(id);
+    if (sys)
+      sys->removeEmitter(fsIsFsId(id) ? fsRawId(id) : id);
   }
+  for (auto &group : slotEmitterGroups_) {
+    for (int id : group) {
+      ParticleSystem *sys = sysForId(id);
+      if (sys)
+        sys->removeEmitter(fsIsFsId(id) ? fsRawId(id) : id);
+    }
+  }
+  if (g_particleSystem)
+    g_particleSystem->clearEmitters();
+  if (g_particleSystemFS) // #1855: 防未跟踪FS残留
+    g_particleSystemFS->clearEmitters();
   slotEmitterGroups_.clear();
   emitterIds_.clear();
-  pendingKillAll_ = true; // 下一帧在GL上下文中清除所有存活粒子
+  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 下一帧在GL上下文中清除所有存活粒子
 }
 
 void ParticleUI::syncCurrentSlotEmitters() {
@@ -317,9 +378,12 @@ void ParticleUI::rebuildCurrentSlotEmitter() {
   if (!g_particleSystem)
     return;
 
-  // 1. 移除当前slot的旧emitter
-  for (int id : emitterIds_)
-    g_particleSystem->removeEmitter(id);
+  // 1. 移除当前slot的旧emitter (#1855: 偏移ID路由双系统)
+  for (int id : emitterIds_) {
+    ParticleSystem *sys = sysForId(id);
+    if (sys)
+      sys->removeEmitter(fsIsFsId(id) ? fsRawId(id) : id);
+  }
   emitterIds_.clear();
 
   // 2. 确保slotEmitterGroups_足够大
@@ -459,7 +523,10 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
   int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
   int nEm = (int)ids.size();
   for (int id : ids) {
-    EmitterConfig &em = g_particleSystem->getEmitter(id);
+    EmitterConfig *emp = emById(id); // #1855: 偏移ID路由双系统
+    if (!emp)
+      continue;
+    EmitterConfig &em = *emp;
     em.windFactorOverride = paramWindFactor_;
     em.sizeOverride = paramSize_;
     em.vfxA = vfxA_;
@@ -543,7 +610,7 @@ void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
   if (texIdx > 16) texIdx = 16;
   paramTexIdx_ = texIdx;
-  pendingKillAll_ = true;
+  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
   rebuildCurrentSlotEmitter();
   currentPreset_ = -1;
 }
@@ -855,7 +922,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
 
   currentPreset_ = -1;
   active_ = true;
-  pendingKillAll_ = true; // 清掉上一类型残留粒子
+  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 清掉上一类型残留粒子
   rebuildCurrentSlotEmitter();
 }
 
@@ -922,7 +989,7 @@ void ParticleUI::setPreset(int presetId) {
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, presetId] { setPreset(presetId); });
   currentPreset_ = presetId;
-  pendingKillAll_ = true; // 先清除所有旧粒子，再重新发射
+  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 先清除所有旧粒子，再重新发射
   // 自定义预设: 用户主动选择时，恢复预设保存的参数到面板
   if (presetId >= (int)PresetEffect::CustomPresetBase) {
     int idx = presetId - (int)PresetEffect::CustomPresetBase;
@@ -1157,7 +1224,10 @@ void ParticleUI::emitIconDragTo(float mx, float my) {
   // 原地更新emitter位置 (#7949: 位置差写入一次性shift, 已有粒子GPU端实时平移跟随)
   if (!emitterIds_.empty() && g_particleSystem) {
     for (int id : emitterIds_) {
-      EmitterConfig &em = g_particleSystem->getEmitter(id);
+      EmitterConfig *emp = emById(id); // #1855: 路由(mode4恒主系统, 防御性统一)
+      if (!emp)
+        continue;
+      EmitterConfig &em = *emp;
       float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
       float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
       em.shiftX += nx - em.posX;
@@ -1184,7 +1254,10 @@ void ParticleUI::emitIconScroll(int dir) {
   if (!emitterIds_.empty() && g_particleSystem) {
     float er = emitRadius_ * (std::max)(scopeW_, scopeH_);
     for (int id : emitterIds_) {
-      EmitterConfig &em = g_particleSystem->getEmitter(id);
+      EmitterConfig *emp = emById(id); // #1855: 路由
+      if (!emp)
+        continue;
+      EmitterConfig &em = *emp;
       if (er > 0.5f) {
         em.shape = EmitterShape::DiskXY;
         em.sizeX = er;
@@ -1768,11 +1841,25 @@ void ParticleUI::renderUI() {
           // #1818: 先清除该slot已发射的存量粒子 (下一帧物理CS置life=0) —
           // 发射器移除只停发射, 鱼群/飞鸟等长寿命粒子原会残留到自然消亡,
           // 删除必须立刻清除显示
-          if (g_particleSystem)
-            g_particleSystem->killEmitterParticles(
-                slotEmitterGroups_[currentSlot_]);
-          for (int id : slotEmitterGroups_[currentSlot_])
-            g_particleSystem->removeEmitter(id);
+          // #1855: 偏移ID路由 — FS系统slot的粒子/emitter在FS系统清除
+          {
+            std::vector<int> rawMain, rawFs;
+            for (int id : slotEmitterGroups_[currentSlot_]) {
+              if (fsIsFsId(id))
+                rawFs.push_back(fsRawId(id));
+              else
+                rawMain.push_back(id);
+            }
+            if (g_particleSystem && !rawMain.empty())
+              g_particleSystem->killEmitterParticles(rawMain);
+            if (g_particleSystemFS && !rawFs.empty())
+              g_particleSystemFS->killEmitterParticles(rawFs);
+            for (int id : slotEmitterGroups_[currentSlot_]) {
+              ParticleSystem *sys = sysForId(id);
+              if (sys)
+                sys->removeEmitter(fsIsFsId(id) ? fsRawId(id) : id);
+            }
+          }
           slotEmitterGroups_.erase(slotEmitterGroups_.begin() + currentSlot_);
         }
         vec.erase(vec.begin() + currentSlot_);
@@ -1782,7 +1869,7 @@ void ParticleUI::renderUI() {
           emitterIds_.clear();
           active_ = false;
           currentPreset_ = -1;
-          pendingKillAll_ = true;
+          pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
         } else {
           if (currentSlot_ >= (int)vec.size())
             currentSlot_ = (int)vec.size() - 1;
@@ -1948,7 +2035,7 @@ void ParticleUI::renderUI() {
       }
     }
     // 全量同步面板参数到 emitter
-    pendingKillAll_ = true;
+    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
     rebuildCurrentSlotEmitter();
     currentPreset_ = -1;
     }; // end restoreDefaults lambda
@@ -2235,7 +2322,7 @@ void ParticleUI::renderUI() {
             turbulence_ = 0.0f;        // 弹道直线, 无湍流漂移
           }
         }
-        pendingKillAll_ = true;
+        pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
         }; // end switchVariant lambda
@@ -2332,12 +2419,24 @@ void ParticleUI::renderUI() {
             u8"0~0.5经左侧线性过渡, 0.5~1经右侧线性过渡"));
     // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
     {
+      // #1855(风主#8589): 新增5=全屏 — 该slot粒子单独全屏显示(默认管线+
+      // 鼠标穿透, 粒子覆盖区域并入窗口命中区域), 不影响其他slot; 全屏鱼群
+      // 不受水面mask约束。水波(图片域效果)不提供全屏。
+      const bool allowFs = !isRipple;
       const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
-                                    _(u8"逆风侧"), _(u8"固定位置")};
+                                    _(u8"逆风侧"), _(u8"固定位置"),
+                                    _(u8"全屏")};
+      int modeMax = allowFs ? 5 : 4;
+      if (emitPositionMode_ > modeMax)
+        emitPositionMode_ = modeMax; // 水波旧档mode5回退
       int prevMode = emitPositionMode_;
       pSliderInt(
-          TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, 4,
-          posModeNames[emitPositionMode_ > 4 ? 0 : emitPositionMode_]);
+          TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, modeMax,
+          posModeNames[emitPositionMode_ > modeMax ? 0 : emitPositionMode_]);
+      if (emitPositionMode_ == 5 && pSliderWasHovered())
+        ImGui::SetTooltip("%s",
+            _(u8"粒子在整块屏幕上显示(不受图片与水面线框限制); "
+              u8"鼠标可穿透粒子区域点选桌面/其他程序"));
       if (emitPositionMode_ == 4) {
         // 固定位置: 显示X/Y滑条
         bool posXChanged = pSliderFloat(TI(u8"位置X", "##emitpx").c_str(),
@@ -2353,7 +2452,10 @@ void ParticleUI::renderUI() {
         if ((posXChanged || posYChanged || radiusChanged) &&
             !emitterIds_.empty() && g_particleSystem) {
           for (int id : emitterIds_) {
-            EmitterConfig &em = g_particleSystem->getEmitter(id);
+            EmitterConfig *emp = emById(id); // #1855: 路由(mode4恒主系统, 防御统一)
+            if (!emp)
+              continue;
+            EmitterConfig &em = *emp;
             // #1682: Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
             float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
             float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
@@ -2403,7 +2505,7 @@ void ParticleUI::renderUI() {
           vfxC_ = 0.3f;
           viewAngle_ = 0.4f;
         }
-        pendingKillAll_ = true; // 清掉旧位置粒子, 让新位置立即生效
+        pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
         rebuildCurrentSlotEmitter();
       }
     }
@@ -2453,8 +2555,10 @@ void ParticleUI::renderUI() {
         if (!emitterIds_.empty() && g_particleSystem) {
           int nEm = (int)emitterIds_.size();
           for (int id : emitterIds_) {
-            EmitterConfig &em = g_particleSystem->getEmitter(id);
-            em.maxParticles = std::max(particleCount_ / nEm, 1);
+            EmitterConfig *emp = emById(id); // #1855: 路由
+            if (!emp)
+              continue;
+            emp->maxParticles = std::max(particleCount_ / nEm, 1);
           }
         }
       }
@@ -2770,9 +2874,10 @@ void ParticleUI::renderUI() {
               float jetRad = vfxE_ * 3.14159265f / 180.0f;
               if (!emitterIds_.empty() && g_particleSystem) {
                 for (int id : emitterIds_) {
-                  if (id < 0 || id >= g_particleSystem->getEmitterCount())
+                  EmitterConfig *emp = emById(id); // #1855: 路由
+                  if (!emp)
                     continue;
-                  EmitterConfig &em = g_particleSystem->getEmitter(id);
+                  EmitterConfig &em = *emp;
                   if (em.type != ParticleType::Fire) continue;
                   em.dirX = sinf(jetRad);
                   em.dirY = cosf(jetRad);
@@ -2800,17 +2905,19 @@ void ParticleUI::renderUI() {
         if (anyVfxChanged) {
           // #1675: 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
           // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
+          // #1855: 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
           if (g_particleSystem) {
             int kT = (int)pt;
             g_particleSystem->killTypeParticles(kT);
+            if (g_particleSystemFS)
+              g_particleSystemFS->killTypeParticles(kT);
           }
           // 写入当前 slot 的 emitters
           for (int id : emitterIds_) {
-            if (!g_particleSystem)
-              break;
-            if (id < 0 || id >= g_particleSystem->getEmitterCount())
+            EmitterConfig *emp = emById(id); // #1855: 路由
+            if (!emp)
               continue;
-            EmitterConfig &em = g_particleSystem->getEmitter(id);
+            EmitterConfig &em = *emp;
             em.vfxA = vfxA_;
             em.vfxB = vfxB_;
             em.vfxC = vfxC_;
@@ -2978,7 +3085,10 @@ void ParticleUI::renderUI() {
     if (!emitterIds_.empty() && g_particleSystem) {
       int nEm = (int)emitterIds_.size();
       for (int id : emitterIds_) {
-        EmitterConfig &em = g_particleSystem->getEmitter(id);
+        EmitterConfig *emp = emById(id); // #1855: 路由
+        if (!emp)
+          continue;
+        EmitterConfig &em = *emp;
         em.windFactorOverride = paramWindFactor_;
         em.sizeOverride = paramSize_;
         em.lifeOverride = paramLife_;
@@ -3899,6 +4009,17 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     }
     break;
   }
+  case 5: { // #1855(风主#8589): 全屏 — 主系统兜底(FS系统init失败时降级:
+    // 发射盒=整个scope=图片全域, 粒子仍限制在图片AABB内; 正常路径此case
+    // 不会进主系统 — mode5的emitter路由g_particleSystemFS)
+    e.posX = ox + upShiftX;
+    e.posY = oy + upShiftY;
+    e.posZ = 0;
+    e.sizeX = sw + upSizeX;
+    e.sizeY = sh + upSizeY;
+    e.sizeZ = 200;
+    break;
+  }
   default:
     e.posX = ox;
     e.posY = oy;
@@ -3965,7 +4086,13 @@ void ParticleUI::syncAllEmitterTransforms() {
       // 当前编辑slot用面板实时值 (可能尚未写回 imageParticles)
       if (si == currentSlot_)
         s = getSettings();
+      // #1855: 全屏slot(偏移ID)的位姿由renderFsToPixels→syncFsEmitterTransforms
+      // 按FS世界(整屏)重算 — 此处跳过, 防止按图片区scope错误改写FS发射盒
+      if (s.emitPositionMode == 5 && g_particleSystemFS)
+        continue;
       for (int id : slotEmitterGroups_[si]) {
+        if (fsIsFsId(id))
+          continue; // #1855: 偏移ID防御跳过(上continue已覆盖)
         if (id < 0 || id >= g_particleSystem->getEmitterCount())
           continue;
         EmitterConfig &em = g_particleSystem->getEmitter(id);
@@ -3977,12 +4104,102 @@ void ParticleUI::syncAllEmitterTransforms() {
   } else if (!emitterIds_.empty()) {
     ParticleSettings s = getSettings();
     for (int id : emitterIds_) {
+      if (fsIsFsId(id))
+        continue; // #1855: FS位姿归syncFsEmitterTransforms
       if (id < 0 || id >= g_particleSystem->getEmitterCount())
         continue;
       EmitterConfig &em = g_particleSystem->getEmitter(id);
       if (em.type >= ParticleType::Count)
         continue;
       applyEmitterPose(s, em);
+    }
+  }
+}
+
+// #1855(风主#8589): FS系统发射器位姿 — 世界=整个屏幕(原点=屏心, Y+向上),
+// 发射盒=整屏(mode5唯一可达; 含逆风扩展让风生粒子从屏外吹入)。
+// 鱼群不受水面mask约束由FS系统永不设mask天然保证(无mask=全域洄游)。
+void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
+                                    EmitterConfig &e) const {
+  // 帧内fsScope(=窗口)优先; 首帧未跑时回退viewer屏幕尺寸(screenW_此时
+  // =图片RT尺寸, 仅影响出生头几帧, 下帧sync即纠正)
+  float sw = fsScopeW_ > 0.0f ? fsScopeW_
+            : (g_viewer.screenW > 0 ? (float)g_viewer.screenW : (float)screenW_);
+  float sh = fsScopeH_ > 0.0f ? fsScopeH_
+            : (g_viewer.screenH > 0 ? (float)g_viewer.screenH : (float)screenH_);
+  const int t = s.selectedType;
+  const bool isFish = (t == (int)ParticleType::Snow);
+  e.emitPositionMode = s.emitPositionMode; // =5
+  e.viewAngle = s.viewAngle;               // per-emitter视角(#1699R6)
+  // per-emitter 面板风 (#1655, 与applyEmitterPose同款)
+  {
+    float windRad = s.windDirection * 3.14159265f / 180.0f;
+    e.windBaseX = sinf(windRad) * s.windStrength;
+    e.windBaseY = cosf(windRad) * s.windStrength;
+    e.windTurbulence = s.turbulence;
+  }
+  // 逆风扩展 (mode0同款公式, 域=整屏): 风生粒子从屏外逆风侧生成再吹入
+  float upShiftX = 0.0f, upShiftY = 0.0f, upSizeX = 0.0f, upSizeY = 0.0f;
+  {
+    float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
+    if (wf > 0.01f) {
+      float windRad = s.windDirection * 3.14159265f / 180.0f;
+      float wdx = sinf(windRad), wdy = cosf(windRad);
+      float f = 0.30f * (wf / 15.0f);
+      upShiftX = -wdx * sw * f * 0.5f;
+      upShiftY = -wdy * sh * f * 0.5f;
+      upSizeX = fabsf(wdx) * sw * f;
+      upSizeY = fabsf(wdy) * sh * f;
+    }
+  }
+  // 全屏发射盒: 整屏满幅(鱼群CS域钳按发射盒→全域游动)
+  e.posX = upShiftX;
+  e.posY = upShiftY;
+  e.posZ = 0;
+  e.sizeX = sw + upSizeX;
+  e.sizeY = sh + upSizeY;
+  e.sizeZ = 200;
+  // #1800同款: 鱼群dirCone=自身风向单位向量(洄游群fsv9行进方向源)
+  if (isFish) {
+    float windRadOw = s.windDirection * 3.14159265f / 180.0f;
+    e.dirX = sinf(windRadOw);
+    e.dirY = cosf(windRadOw);
+    e.dirZ = 0.0f;
+  }
+}
+
+// #1855: 每帧重算全部FS slot发射器位姿(renderFsToPixels内调用, GL owner线程)
+void ParticleUI::syncFsEmitterTransforms() {
+  if (!g_particleSystemFS)
+    return;
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
+  extern OverlayState g_overlay;
+  auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+  const std::vector<ParticleSettings> *list = nullptr;
+  if (it != g_overlay.imageParticles.end() && !it->second.empty())
+    list = &it->second;
+  else if (!lastAppliedSettings_.empty())
+    list = &lastAppliedSettings_;
+  if (!list)
+    return;
+  for (int si = 0; si < (int)list->size(); si++) {
+    if (!(*list)[si].active)
+      continue;
+    if (si >= (int)slotEmitterGroups_.size())
+      continue;
+    ParticleSettings s = (*list)[si];
+    if (si == currentSlot_)
+      s = getSettings(); // 面板实时值
+    for (int id : slotEmitterGroups_[si]) {
+      if (!fsIsFsId(id))
+        continue;
+      int raw = fsRawId(id);
+      if (raw < 0 || raw >= g_particleSystemFS->getEmitterCount())
+        continue;
+      EmitterConfig &em = g_particleSystemFS->getEmitter(raw);
+      if (em.type >= ParticleType::Count)
+        continue;
+      applyEmitterPoseFS(s, em);
     }
   }
 }
@@ -4307,7 +4524,16 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     else if (s.paramMeshIdx == 3)
       e.shape = EmitterShape::Cone;
   }
-  outIds.push_back(g_particleSystem->addEmitter(e));
+  // #1855(风主#8589): 发射位置=全屏(5) → emitter加入FS系统(记录偏移ID);
+  // 水波类(图片域效果)不路由(FS无意义); FS系统init失败回退主系统
+  // (applyEmitterPose case5兜底=图域全屏盒)
+  bool toFs = (s.emitPositionMode == 5 && g_particleSystemFS &&
+               selType != (int)ParticleType::Ripple &&
+               selType != (int)ParticleType::Splash);
+  if (toFs)
+    outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(e)));
+  else
+    outIds.push_back(g_particleSystem->addEmitter(e));
 }
 
 // #1818: 撤销/重做恢复粒子 — 严格以imageParticles持久化数据为基准重建:
@@ -4360,13 +4586,13 @@ void ParticleUI::applySettings(const ParticleSettings &s) {
     setupEnvironment();
     createCustomEmitter(s, emitterIds_);
     active_ = s.active;
-    pendingKillAll_ = true;
+    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
     syncCurrentSlotEmitters();
   } else if (s.active) {
     // 单粒子类型模式 (preset=-1, 旧内置预设0~8降级为-1)
     currentPreset_ = -1;
     clearEmitters();
-    pendingKillAll_ = true;
+    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
     setupEnvironment();
     createCustomEmitter(s, emitterIds_);
     active_ = true;
@@ -4397,7 +4623,7 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
 
   // 清除所有旧slot的emitter
   clearAllSlotEmitters();
-  pendingKillAll_ = true;
+  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
 
   // 设置环境 (使用第一个slot的参数, 环境参数对所有slot共享)
   setMembersFromSettings(list[0]);
@@ -4595,7 +4821,7 @@ void ParticleUI::clearWaterRippleParticles() {
     emitterIds_.clear();
     active_ = false;
     currentPreset_ = -1;
-    pendingKillAll_ = true;
+    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
     g_overlay.imageParticles.erase(path);
     lastAppliedSettings_.clear();
   } else {
@@ -5242,6 +5468,316 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
   myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
   return true;
+#endif
+}
+
+// #1855(风主#8589): 是否存在全屏slot的emitter — 帧驱动/区域/叠加门控用。
+// 只读slotEmitterGroups_(owner线程写/主线程读, 标量宽松一致可接受)
+bool ParticleUI::hasFsEmitters() const {
+  for (const auto &g : slotEmitterGroups_) {
+    for (int id : g)
+      if (fsIsFsId(id))
+        return true;
+  }
+  return false;
+}
+
+// #1855(风主#8589): 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
+// 架构: 与主系统(图片区RT=图片AABB)完全隔离的第二次渲染目标, 走默认
+// PBO→DX11流纹理→dx11DrawTexturedRectMasked合成管线(无新窗口);
+// 世界=整屏(原点=屏心, RT可降采样), 永不设水面/地面mask → 全屏鱼群
+// 不受水面mask约束(无mask=全域洄游)。
+// 调用: GL owner线程(runParticleGLCore), 与图片RT渲染同帧先后无关。
+bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
+                                  float dt, int winW, int winH) {
+#ifdef FCC_USE_DX11
+  if (!g_particleSystemFS || !pixelBuffer || w <= 0 || h <= 0)
+    return false;
+
+  bool anyEmitters = hasFsEmitters();
+  // 即使无发射器, pendingKillAllFs_仍需消费(GPU清零旧粒子)
+  if (pendingKillAllFs_) {
+    g_particleSystemFS->killAllParticles();
+    pendingKillAllFs_ = false;
+  }
+  if (!anyEmitters)
+    return false;
+
+  // FBO函数 (与renderToPixels同款加载方式)
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+  typedef void (*GLGenFramebuffersProc)(int, unsigned int *);
+  typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int *);
+  typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
+  typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int,
+                                             unsigned int, unsigned int, int);
+  static GLGenFramebuffersProc pGenFBO =
+      (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+  static GLDeleteFramebuffersProc pDelFBO =
+      (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
+  static GLBindFramebufferProc pBindFBO =
+      (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
+  static GLFramebufferTexture2DProc pFBOTexture =
+      (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
+  if (!pGenFBO || !pBindFBO || !pFBOTexture)
+    return false;
+
+  // 独立静态FBO (RGBA8颜色+D24深度, #1837鱼/纸片真深度通道同renderToPixels)
+  static unsigned int s_fsFbo = 0, s_fsFboTex = 0, s_fsFboDepthRb = 0;
+  static int s_fsFboW = 0, s_fsFboH = 0;
+  if (s_fsFboW != w || s_fsFboH != h) {
+    if (s_fsFboTex) {
+      glDeleteTextures(1, &s_fsFboTex);
+      s_fsFboTex = 0;
+    }
+    if (s_fsFboDepthRb) {
+      typedef void (*GLDeleteRenderbuffersProc)(int, const unsigned int *);
+      static GLDeleteRenderbuffersProc pDelRb =
+          (GLDeleteRenderbuffersProc)glfwGetProcAddress("glDeleteRenderbuffers");
+      if (pDelRb) {
+        pDelRb(1, &s_fsFboDepthRb);
+        s_fsFboDepthRb = 0;
+      }
+    }
+    if (s_fsFbo && pDelFBO) {
+      pDelFBO(1, &s_fsFbo);
+      s_fsFbo = 0;
+    }
+  }
+  if (!s_fsFbo) {
+    pGenFBO(1, &s_fsFbo);
+    glGenTextures(1, &s_fsFboTex);
+    glBindTexture(GL_TEXTURE_2D, s_fsFboTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr); // GL_RGBA8
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    pBindFBO(GL_FRAMEBUFFER, s_fsFbo);
+    pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fsFboTex,
+                0);
+    {
+      typedef void (*GLGenRenderbuffersProc)(int, unsigned int *);
+      typedef void (*GLBindRenderbufferProc)(unsigned int, unsigned int);
+      typedef void (*GLRenderbufferStorageProc)(unsigned int, unsigned int,
+                                                int, int);
+      typedef void (*GLFramebufferRenderbufferProc)(unsigned int, unsigned int,
+                                                    unsigned int, unsigned int);
+      static GLGenRenderbuffersProc pGenRb =
+          (GLGenRenderbuffersProc)glfwGetProcAddress("glGenRenderbuffers");
+      static GLBindRenderbufferProc pBindRb =
+          (GLBindRenderbufferProc)glfwGetProcAddress("glBindRenderbuffer");
+      static GLRenderbufferStorageProc pRbStorage =
+          (GLRenderbufferStorageProc)glfwGetProcAddress("glRenderbufferStorage");
+      static GLFramebufferRenderbufferProc pFboRb =
+          (GLFramebufferRenderbufferProc)glfwGetProcAddress("glFramebufferRenderbuffer");
+      if (pGenRb && pBindRb && pRbStorage && pFboRb) {
+        pGenRb(1, &s_fsFboDepthRb);
+        pBindRb(0x8D41 /*GL_RENDERBUFFER*/, s_fsFboDepthRb);
+        pRbStorage(0x8D41, 0x81A6 /*GL_DEPTH_COMPONENT24*/, w, h);
+        pBindRb(0x8D41, 0);
+        pFboRb(GL_FRAMEBUFFER, 0x8D00 /*GL_DEPTH_ATTACHMENT*/, 0x8D41,
+               s_fsFboDepthRb);
+      }
+    }
+    pBindFBO(GL_FRAMEBUFFER, 0);
+    s_fsFboW = w;
+    s_fsFboH = h;
+  }
+
+  pBindFBO(GL_FRAMEBUFFER, s_fsFbo);
+  glViewport(0, 0, w, h);
+  glClearColor(0, 0, 0, 0);
+  {
+    typedef void (*GLDepthMaskProc)(int);
+    static GLDepthMaskProc pDepthMask =
+        (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
+    if (pDepthMask) pDepthMask(GL_TRUE);
+  }
+  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+
+  // 世界/RT尺寸语义与主系统#1778R7同构: setScreenSize=RT(渲染),
+  // setWorldScreenSize=显示空间(=窗口) — 鼠标/游速等世界语义不受降采样影响
+  g_particleSystemFS->setScreenSize(w, h);
+  g_particleSystemFS->setWorldScreenSize(winW, winH);
+  fsScopeW_ = (float)winW;
+  fsScopeH_ = (float)winH;
+
+  // 每帧重算FS slot发射器位姿 (面板实时值同步, 同syncAllEmitterTransforms)
+  syncFsEmitterTransforms();
+
+  // FS env: 独立实例, 边界=整屏±margin; 永不设mask(水面/地面/天空全无)
+  {
+    Environment &env = g_particleSystemFS->getEnvironment();
+    float margX = (float)winW * 0.15f;
+    float margY = (float)winH * 0.15f;
+    env.boundMinX = -(float)winW * 0.5f - margX;
+    env.boundMaxX = (float)winW * 0.5f + margX;
+    env.boundMinY = -(float)winH * 0.5f - margY;
+    env.boundMaxY = (float)winH * 0.5f + margY;
+    env.boundMinZ = -800.0f;
+    env.boundMaxZ = 800.0f;
+    env.groundY = -(float)winH * 0.5f;
+    env.viewScale = 1.0f;
+    env.viewPivotX = 0.0f;
+    env.viewPivotY = 0.0f;
+    env.viewDeltaX = 0.0f;
+    env.viewDeltaY = 0.0f;
+    env.windBaseX = 0.0f;
+    env.windBaseY = 0.0f;
+    env.windBaseZ = 0.0f;
+    env.windTurbulence = 0.0f;
+    env.windScale = 0.1f;
+    env.windTimeScale = 0.3f;
+    // 外部风(微风/声浪)同源 (#1686: 面板风已per-emitter, 全局env风恒0)
+    float bx = getBreezeForceX(), by = getBreezeForceY();
+    float ax = getDirectWindForceX() + getClothWindForceX();
+    float ay = getDirectWindForceY() + getClothWindForceY();
+    env.breezeWindX = bx;
+    env.breezeWindY = -by;
+    env.airwaveWindX = ax;
+    env.airwaveWindY = -ay;
+
+    // 鼠标交互 (与updateAndRender同逻辑, 状态独立fsMouse_防双实例互串):
+    // 世界=整屏原点屏心 → 屏幕坐标直接减屏心 (Y翻转向正)
+    const auto &msmp = mousesample::get();
+    float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
+    float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
+    env.mouseWorldX = mx - (float)winW * 0.5f;
+    env.mouseWorldY = (float)winH * 0.5f - my;
+    env.mouseInside =
+        (mx >= 0.0f && mx <= (float)winW && my >= 0.0f && my <= (float)winH);
+    float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
+    bool lmbDown =
+        env.mouseInside &&
+        (msmp.valid ? msmp.leftDown
+                    : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
+    bool inCooldown = fsMouse_.cooldown > 0.0f;
+    if (inCooldown)
+      fsMouse_.cooldown -= dt;
+    if (mouseAttract_ > 0.0f) {
+      if (lmbDown && !fsMouse_.lmbWasDown) {
+        env.scatterImpulse = std::max(env.scatterImpulse, 0.5f);
+        fsMouse_.cooldown = 10.0f;
+        inCooldown = true;
+      }
+      if (inCooldown)
+        effectiveAttract = 0.0f;
+      fsMouse_.holdTime = 0.0f;
+    } else {
+      if (lmbDown && !inCooldown) {
+        fsMouse_.holdTime += dt;
+        if (fsMouse_.holdTime > 0.3f)
+          effectiveAttract =
+              std::min(fsMouse_.holdTime - 0.3f, 1.0f) * 0.8f;
+      } else {
+        fsMouse_.holdTime = 0.0f;
+      }
+    }
+    env.attractStrength = effectiveAttract;
+    env.mouseAttractBase = fabsf(mouseAttract_);
+    fsMouse_.lmbWasDown = lmbDown;
+  }
+
+  // 纹理图集/perlin (GL全局资源, 每帧重绑)
+  if (g_particleTextures) {
+    g_particleSystemFS->setPerlinNormalTex(
+        g_particleTextures->getPerlinNormalTex());
+  }
+
+  // 无场景折射源 (FS粒子不采图片像素; 碰撞纹理不设)
+  g_particleSystemFS->setCollisionTexture(0);
+  g_particleSystemFS->setSceneUVMode(0);
+  g_particleSystemFS->setHasSceneBg(false);
+
+  g_particleSystemFS->update(dt);
+  if (g_particleTextures)
+    g_particleSystemFS->render(g_particleTextures->getTextureHandle());
+
+  // 无emitter内容时跳过回读 (省整屏GPU→CPU传输)
+  if (g_particleSystemFS->getEmitterCount() <= 0) {
+    pBindFBO(GL_FRAMEBUFFER, 0);
+    return false;
+  }
+
+  // PBO双缓冲回读 (与renderToPixels同款: 1帧延迟换零stall)
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER 0x88EB
+#endif
+#ifndef GL_STREAM_READ
+#define GL_STREAM_READ 0x88E5
+#endif
+#ifndef GL_READ_ONLY_ARB
+#define GL_READ_ONLY_ARB 0x88BA
+#endif
+#ifndef GL_MAP_READ_BIT
+#define GL_MAP_READ_BIT 0x0001
+#endif
+  typedef void *(*PFN_MAPBUFFER_PBO2)(unsigned int, unsigned int);
+  typedef bool (*PFN_UNMAPBUFFER_PBO2)(unsigned int);
+  typedef void *(*PFN_MAPBUFFERRANGE_PBO2)(unsigned int, long long, long long,
+                                           unsigned int);
+  static PFN_MAPBUFFER_PBO2 pMapBuf2 =
+      (PFN_MAPBUFFER_PBO2)glfwGetProcAddress("glMapBuffer");
+  static PFN_UNMAPBUFFER_PBO2 pUnmapBuf2 =
+      (PFN_UNMAPBUFFER_PBO2)glfwGetProcAddress("glUnmapBuffer");
+  static PFN_MAPBUFFERRANGE_PBO2 pMapRange2 =
+      (PFN_MAPBUFFERRANGE_PBO2)glfwGetProcAddress("glMapBufferRange");
+
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  size_t frameSize = (size_t)w * h * 4;
+  if (pMapRange2 && pUnmapBuf2) {
+    static unsigned int s_pbo[2] = {0, 0};
+    static int s_pboIdx = 0;
+    static int s_pboReady = 0;
+    static long long s_pboSize = 0;
+    if (s_pboSize != (long long)frameSize) {
+      for (int i = 0; i < 2; i++) {
+        if (s_pbo[i]) {
+          glDeleteBuffers(1, &s_pbo[i]);
+          s_pbo[i] = 0;
+        }
+        glGenBuffers(1, &s_pbo[i]);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
+        glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
+      }
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      s_pboSize = (long long)frameSize;
+      s_pboReady = 0;
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
+    if (s_pboReady > 0) {
+      int prev = 1 - s_pboIdx;
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
+      void *ptr = pMapRange2(GL_PIXEL_PACK_BUFFER, 0, (long long)frameSize,
+                             GL_MAP_READ_BIT);
+      if (ptr) {
+        memcpy(pixelBuffer, ptr, frameSize);
+        pUnmapBuf2(GL_PIXEL_PACK_BUFFER);
+      } else {
+        memset(pixelBuffer, 0, frameSize);
+      }
+    } else {
+      // 首帧同步回读 (同Z6c-v2 FIX: 首个消费帧即有真实内容)
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    s_pboIdx = 1 - s_pboIdx;
+    s_pboReady++;
+  } else {
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+  }
+
+  pBindFBO(GL_FRAMEBUFFER, 0);
+  return true;
+#else
+  (void)pixelBuffer; (void)w; (void)h; (void)dt; (void)winW; (void)winH;
+  return false;
 #endif
 }
 

@@ -1241,6 +1241,8 @@
   "打开安装目录失败": "Installationsordner konnte nicht geöffnet werden",
   "安装程序": "Installer",
   "所有文件": "Alle Dateien",
-  "错误: exe 目录下未找到任何可打包文件\n": "Fehler: keine paketierbaren Dateien neben der exe gefunden\n"
+  "错误: exe 目录下未找到任何可打包文件\n": "Fehler: keine paketierbaren Dateien neben der exe gefunden\n",
+  "全屏": "Vollbild",
+  "粒子在整块屏幕上显示(不受图片与水面线框限制); 鼠标可穿透粒子区域点选桌面/其他程序": "Partikel werden auf dem gesamten Bildschirm angezeigt (nicht durch Bild und Wasseroberflächen-Rahmen begrenzt); die Maus kann durch Partikelbereiche hindurch auf Desktop/andere Programme klicken"
  }
 }

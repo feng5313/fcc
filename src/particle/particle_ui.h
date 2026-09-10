@@ -66,7 +66,10 @@ struct ParticleSettings {
   float breezeScale = 0.0f;  // 微风→粒子风力倍率 (0=不受微风影响; per-type默认见getDefaultBreeze)
   float airwaveScale = 0.0f; // 声浪→粒子风力倍率 (0=不受声浪影响; per-type默认见getDefaultAirwave)
   // 粒子发射位置设置
-  int emitPositionMode = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+  // #1855(风主#8589): 5=全屏 — 该slot单独全屏显示(emitter路由到
+  // g_particleSystemFS, 世界=整屏), 不影响其他slot(图片区渲染零改动);
+  // 全屏鱼群不受水面mask约束(FS系统永不设mask)
+  int emitPositionMode = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置, 5=全屏
   float emitPosX = 0.5f;    // 固定位置X (0.0~1.0)
   float emitPosY = 0.5f;    // 固定位置Y (0.0~1.0)
   // #1696: 固定位置发射半径 (0~1, 对应图片长/宽中较大者; 0=保持旧行为不扩散)
@@ -357,6 +360,20 @@ public:
   // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理
   bool renderToBoundFBO(int w, int h, float dt);
 
+  // === #1855(风主#8589): 全屏粒子(发射位置=5)专用通道 ===
+  // 是否存在全屏slot的emitter (owner线程写/任意线程读, 标量宽松一致)
+  bool hasFsEmitters() const;
+  // 全屏系统整帧: 独立全屏RT(静态FBO+D24)+FS物理+渲染+回读。GL owner线程
+  // 调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(可降采样)。
+  // 返回是否有emitter渲染 (像素写入pixelBuffer, RGBA, GL bottom-up行序)
+  bool renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
+                        float dt, int winW, int winH);
+  // 全屏粒子像素覆盖tile矩形 (屏幕坐标) — 主线程consume写入/
+  // updateWindowHitRegion读取(同线程), 类似设置面板区域并入命中区域
+  static void fsSetTileRects(std::vector<float> &&rects);
+  static int fsTileRectCount();
+  static bool fsTileRect(int i, float &l, float &t, float &r, float &b);
+
 private:
   void setScreenSize(int w, int h) {
     screenW_ = w;
@@ -403,8 +420,8 @@ private:
   // 外部风力叠加系数 (per-image持久化, 0=使用全局默认)
   float breezeScale_ = 0.0f;
   float airwaveScale_ = 0.0f;
-  // 粒子发射位置设置
-  int emitPositionMode_ = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+  // 粒子发射位置设置 (5=全屏见struct注释)
+  int emitPositionMode_ = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置, 5=全屏
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
   float emitRadius_ = 0.0f; // #1696: 固定位置发射半径 0~1 (0=旧点行为)
@@ -446,6 +463,7 @@ private:
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles
+  bool pendingKillAllFs_ = false; // #1855: FS系统的killAll (与主系统分开消费)
   Scope lastScope_ =
       Scope::ImageArea; // scope 变化检测基线 (applySettingsList/init 同步)
 
@@ -542,6 +560,19 @@ public:
 
 private:
 
+  // #1855: 全屏(5)slot专用 — FS系统发射器位姿(世界=整屏, 原点=屏心)
+  void applyEmitterPoseFS(const ParticleSettings &s, EmitterConfig &e) const;
+  // #1855: 每帧按fsScope重算全部FS slot发射器位置/区域(renderFsToPixels内)
+  void syncFsEmitterTransforms();
+  // #1855: FS粒子系统帧内鼠标交互状态 (与主系统独立, 防双实例互串)
+  struct MouseInteractState {
+    float cooldown = 0.0f;
+    float holdTime = 0.0f;
+    bool lmbWasDown = false;
+  };
+  MouseInteractState fsMouse_;
+  // #1855: FS世界尺寸(=窗口, renderFsToPixels每帧刷新; 供emit位姿/半径基准)
+  float fsScopeW_ = 0.0f, fsScopeH_ = 0.0f;
 
   // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
   float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;

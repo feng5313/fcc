@@ -1242,6 +1242,8 @@
   "打开安装目录失败": "No se pudo abrir la carpeta de instalación",
   "安装程序": "Instalador",
   "所有文件": "Todos los archivos",
-  "错误: exe 目录下未找到任何可打包文件\n": "Error: no se encontraron archivos empaquetables junto al exe\n"
+  "错误: exe 目录下未找到任何可打包文件\n": "Error: no se encontraron archivos empaquetables junto al exe\n",
+  "全屏": "Pantalla completa",
+  "粒子在整块屏幕上显示(不受图片与水面线框限制); 鼠标可穿透粒子区域点选桌面/其他程序": "Las partículas se muestran en toda la pantalla (sin límite de imagen ni marco de superficie del agua); el ratón atraviesa las zonas de partículas para seleccionar el escritorio/otros programas"
  }
 }

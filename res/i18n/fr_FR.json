@@ -1243,6 +1243,8 @@
   "打开安装目录失败": "Impossible d'ouvrir le dossier d'installation",
   "安装程序": "Installateur",
   "所有文件": "Tous les fichiers",
-  "错误: exe 目录下未找到任何可打包文件\n": "Erreur : aucun fichier à empaqueter trouvé à côté de l'exe\n"
+  "错误: exe 目录下未找到任何可打包文件\n": "Erreur : aucun fichier à empaqueter trouvé à côté de l'exe\n",
+  "全屏": "Plein écran",
+  "粒子在整块屏幕上显示(不受图片与水面线框限制); 鼠标可穿透粒子区域点选桌面/其他程序": "Les particules s'affichent sur tout l'écran (non limitées à l'image ni au cadre de la surface de l'eau); la souris traverse les zones de particules pour cliquer sur le bureau ou d'autres programmes"
  }
 }

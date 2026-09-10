@@ -662,7 +662,9 @@ void frameUpdateAirwave() {
         hasRipple = hasWaterRippleEffect();
         hasParticleWindConsumer =
             (particles::g_particleSystem &&
-             particles::g_particleSystem->hasExternalWindConsumers());
+             particles::g_particleSystem->hasExternalWindConsumers()) ||
+            (particles::g_particleSystemFS && // #1855: 全屏粒子同为声浪消费者
+             particles::g_particleSystemFS->hasExternalWindConsumers());
         hasSwayConsumer = hasWindSwayCurves();
         if (!hasCurves && !hasRipple && !hasParticleWindConsumer &&
             !hasSwayConsumer)

@@ -9,6 +9,8 @@ namespace particles {
 
 // global instance
 ParticleSystem* g_particleSystem = nullptr;
+// #1855(风主#8589): 全屏粒子(发射位置=5)专用第二实例 — 见particle_system.h注释
+ParticleSystem* g_particleSystemFS = nullptr;
 
 bool initParticleSystem(int maxParticles) {
     if (g_particleSystem) return true;
@@ -22,12 +24,32 @@ bool initParticleSystem(int maxParticles) {
     return true;
 }
 
+// #1855: 全屏粒子系统 — 主系统init成功后调用(GL上下文内)。
+// 容量131072: 全屏slot(鱼群≤300/天气数千)远小于主池, 控制显存(~13MB vs 96MB)。
+// 程序编译复用驱动盘缓存; 首帧phys JIT账在首个FS帧一次付清(约2s, 与
+// shader变更后重启同款既有行为)。
+bool initParticleSystemFS() {
+    if (g_particleSystemFS || !g_particleSystem) return g_particleSystemFS != nullptr;
+    g_particleSystemFS = new ParticleSystem();
+    if (!g_particleSystemFS->init(131072)) {
+        delete g_particleSystemFS;
+        g_particleSystemFS = nullptr;
+        return false;
+    }
+    return true;
+}
+
 void shutdownParticleSystem() {
     shutdownFireworkSfx();
     if (g_particleSystem) {
         g_particleSystem->shutdown();
         delete g_particleSystem;
         g_particleSystem = nullptr;
+    }
+    if (g_particleSystemFS) {   // #1855
+        g_particleSystemFS->shutdown();
+        delete g_particleSystemFS;
+        g_particleSystemFS = nullptr;
     }
 }
 

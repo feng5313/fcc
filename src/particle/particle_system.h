@@ -856,6 +856,15 @@ private:
 // 全局粒子系统实例
 extern ParticleSystem* g_particleSystem;
 
+// #1855(风主#8589): 全屏粒子专用第二实例 — 发射位置=全屏(5)的slot的emitter
+// 路由到此系统: 独立世界=整个屏幕(原点=屏心), 独立物理域/边界, 永不设置
+// 水面/地面mask(全屏鱼不受水面mask约束)。与主系统(图片区, RT=图片AABB)
+// 完全隔离互不影响; 同一GL上下文/同一线程, 懒初始化于initParticleUI。
+extern ParticleSystem* g_particleSystemFS;
+
+// #1855: FS系统初始化(主系统init成功后、GL上下文内调用)
+bool initParticleSystemFS();
+
 // 初始化/销毁全局实例
 bool initParticleSystem(int maxParticles = 1048576);
 void shutdownParticleSystem();
