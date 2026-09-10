@@ -86,15 +86,17 @@ void invalidateHitRegionCache();
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
-// === #1855R2: 全屏粒子(发射位置=5)UPLW全穿透overlay呈现层 ===
-// WS_EX_LAYERED|WS_EX_TRANSPARENT = 整窗鼠标穿透(点击/悬停直达桌面),
+// === #1855R3: 全屏粒子(发射位置=5)全穿透DComp overlay窗口 ===
+// WS_EX_LAYERED+SLWA(255)|WS_EX_TRANSPARENT|NOREDIRECTIONBITMAP = 命中全穿透
+// (实验裁决: 单纯WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP无效, LAYERED是穿透
+// 开关, 见platform_win32.cpp fsOvlCreate注释)+GPU呈现(零CPU拉伸)。
 // 鼠标吸引/驱离由GetCursorPos全局轮询驱动, 穿透与交互共存。
-// bgra = 预乘BGRA bottom-up (GL GL_BGRA回读直出), 尺寸w×h=RT尺寸
-// (可降采样), UPLW按窗口尺寸(全屏)拉伸呈现。
-void platformFsOverlayUpdate(const uint8_t *bgra, int w, int h);
-/// 隐藏overlay (FS未渲染/粒子关闭/切视频/壁纸模式; 隐藏后零开销)
+// 像素呈现: dx11FsOverlayEnsure/Present (dx11_context.h)。
+/// 确保overlay窗口存在且可见(含面板抠洞), 返回hwnd; 壁纸模式/失败→nullptr
+HWND platformFsOverlayAcquire();
+/// 隐藏overlay (FS未渲染/粒子关闭/切视频; 隐藏后呈现调用方跳过)
 void platformFsOverlayHide();
-/// 销毁overlay (程序退出)
+/// 销毁overlay (程序退出; DComp交换链由dx11FsOverlayRelease另行释放)
 void platformFsOverlayShutdown();
 
 #endif // _WIN32

@@ -2490,6 +2490,11 @@ void ParticleUI::renderUI() {
           vfxC_ = 0.3f;
           viewAngle_ = 0.4f;
         }
+        // #8597(风主): 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
+        // 显示在桌面暗底上, 面板默认/图片亮底调校值会偏暗; 直接改面板滑条
+        // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
+        if (emitPositionMode_ == 5 && prevMode != 5)
+          lightDirStr_ = 1.0f;
         pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
         rebuildCurrentSlotEmitter();
       }
@@ -2570,13 +2575,18 @@ void ParticleUI::renderUI() {
     }
     // #1675: 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
     // 由发射器按新参数即时重发 (雨/水波在 killTypeParticles 内部豁免)
+    // #1855R3: 全屏slot粒子在FS系统 — 双系统一并清杀, 否则长寿命粒子(鱼群
+    // 寿命30=无限)永不变新参数=用户所见"改大小/寿命全屏粒子无更新"
     {
       const bool emitParamChanged =
           snapMass != paramMass_ || snapSize != paramSize_ ||
           snapLife != paramLife_ || snapSpeed != paramSpeed_ ||
           snapEmit != paramEmitRate_;
-      if (emitParamChanged && g_particleSystem) {
-        g_particleSystem->killTypeParticles(selectedType_);
+      if (emitParamChanged) {
+        if (g_particleSystem)
+          g_particleSystem->killTypeParticles(selectedType_);
+        if (g_particleSystemFS)
+          g_particleSystemFS->killTypeParticles(selectedType_);
       }
     }
     ImGui::EndDisabled();
@@ -4515,15 +4525,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   // #1855(风主#8589): 发射位置=全屏(5) → emitter加入FS系统(记录偏移ID);
   // 水波类(图片域效果)不路由(FS无意义); FS系统init失败回退主系统
   // (applyEmitterPose case5兜底=图域全屏盒)
+  // (#8597光照置1在面板层处理: renderUI发射位置切到全屏时把光照强度滑条置1,
+  //  经createCustomEmitter自然生效 — 面板可见可再调, 非静默覆盖)
   bool toFs = (s.emitPositionMode == 5 && g_particleSystemFS &&
                selType != (int)ParticleType::Ripple &&
                selType != (int)ParticleType::Splash);
-  if (toFs) {
-    // #8597(风主): 全屏模式鱼群在桌面暗底上显示 → 光照强度恒1(方向光+环境光
-    // 默认档), 不随面板滑条 — 面板值面向图片亮底调校, 全屏暗底会偏暗
-    e.lightDirStr = 1.0f;
+  if (toFs)
     outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(e)));
-  } else
+  else
     outIds.push_back(g_particleSystem->addEmitter(e));
 }
 
@@ -5474,12 +5483,12 @@ bool ParticleUI::hasFsEmitters() const {
 }
 
 // #1855(风主#8589): 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
-// 架构(#1855R2修订): 与主系统完全隔离的第二次渲染目标; 回读像素=预乘BGRA
-// (GL混合GL_ONE/INV_SRC_ALPHA已预乘, glReadPixels GL_BGRA直出) 由主线程
-// 呈现到UPLW全穿透overlay窗口(platformFsOverlayUpdate) — 不占主swapchain、
-// 不进窗口区域 → FS粒子像素永不拦截鼠标(SetWindowRgn在DComp窗口同时裁剪
-// 渲染+命中, 区域方案无法"可见且穿透", 这是区域方案闪烁+拦截的根因)。
-// 世界=整屏(原点=屏心, RT可降采样), 永不设水面/地面mask → 全屏鱼群
+// 架构(#1855R3修订): 与主系统完全隔离的第二次渲染目标; 回读像素=预乘RGBA
+// (GL混合GL_ONE/INV_SRC_ALPHA已预乘) 由主线程consume上传D3D流式纹理并经
+// DComp合成交换链GPU呈现(dx11FsOverlayPresent, RT=窗口1:1零拉伸) — 不占主
+// swapchain、不进窗口区域 → FS粒子像素永不拦截鼠标(SetWindowRgn在DComp窗口
+// 同时裁剪渲染+命中, 区域方案无法"可见且穿透", 这是区域方案闪烁+拦截的根因)。
+// 世界=整屏(原点=屏心), 永不设水面/地面mask → 全屏鱼群
 // 不受水面mask约束(无mask=全域洄游)。
 // 调用: GL owner线程(runParticleGLCore), 与图片RT渲染同帧先后无关。
 bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
@@ -5731,25 +5740,8 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   size_t frameSize = (size_t)w * h * 4;
-  // #1855R2: 回读格式GL_BGRA — UPLW overlay需要预乘BGRA(小端字节序B,G,R,A);
-  // 预乘已由GL混合(GL_ONE/INV_SRC_ALPHA)在RT内完成, GL_BGRA直出免CPU逐像素
-  // swizzle。个别驱动不支持GL_BGRA回读(glGetError非零) → 首帧探测一次,
-  // 失败永久回退GL_RGBA+CPU swizzle(仅此路径付逐像素开销)。
-  enum { kReadGlBgra = 0x80E1, kReadGlRgba = 0x1908 };
-  static int s_readFmt = -1; // -1=未探测
-  if (s_readFmt == -1) {
-    while (glGetError() != 0) {
-    } // 清历史错误
-    glReadPixels(0, 0, 1, 1, kReadGlBgra, GL_UNSIGNED_BYTE, pixelBuffer);
-    s_readFmt = (glGetError() == 0) ? kReadGlBgra : kReadGlRgba;
-  }
-  auto fsSwizzleIfRgba = [&](void *dst) {
-    if (s_readFmt != kReadGlRgba || !dst)
-      return;
-    uint8_t *px = (uint8_t *)dst;
-    for (size_t i = 0; i < frameSize; i += 4)
-      std::swap(px[i], px[i + 2]); // RGBA→BGRA
-  };
+  // #1855R3: 回读GL_RGBA (dx11UpdateTexture流式纹理输入; RT内已是预乘值
+  // — GL混合GL_ONE/INV_SRC_ALPHA, overlay像素着色器按预乘语义采样输出)
   if (pMapRange2 && pUnmapBuf2) {
     static unsigned int s_pbo[2] = {0, 0};
     static int s_pboIdx = 0;
@@ -5770,7 +5762,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
       s_pboReady = 0;
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
-    glReadPixels(0, 0, w, h, s_readFmt, GL_UNSIGNED_BYTE, nullptr);
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
     if (s_pboReady > 0) {
       int prev = 1 - s_pboIdx;
       glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
@@ -5779,22 +5771,19 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
       if (ptr) {
         memcpy(pixelBuffer, ptr, frameSize);
         pUnmapBuf2(GL_PIXEL_PACK_BUFFER);
-        fsSwizzleIfRgba(pixelBuffer);
       } else {
         memset(pixelBuffer, 0, frameSize);
       }
     } else {
       // 首帧同步回读 (同Z6c-v2 FIX: 首个消费帧即有真实内容)
       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      glReadPixels(0, 0, w, h, s_readFmt, GL_UNSIGNED_BYTE, pixelBuffer);
-      fsSwizzleIfRgba(pixelBuffer);
+      glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     s_pboIdx = 1 - s_pboIdx;
     s_pboReady++;
   } else {
-    glReadPixels(0, 0, w, h, s_readFmt, GL_UNSIGNED_BYTE, pixelBuffer);
-    fsSwizzleIfRgba(pixelBuffer);
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
   }
 
   pBindFBO(GL_FRAMEBUFFER, 0);

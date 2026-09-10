@@ -2172,8 +2172,12 @@ int main(int argc, char **argv) {
   static uint32_t s_particleTex = 0;
   static int s_particleTexW = 0, s_particleTexH = 0;
   static bool s_particleTexIsStreaming = false;
-  // #1855R2: 全屏粒子像素经UPLW全穿透overlay呈现(platformFsOverlayUpdate),
-  // 不再占用主swapchain纹理/合成(区域方案无法可见+穿透共存, 已废弃)
+  // #1855R3: 全屏粒子流式纹理 — 主线程consume上传(dx11UpdateTexture)后经
+  // DComp合成交换链GPU呈现(dx11FsOverlayEnsure/Present), 零CPU拉伸零UPLW
+  static uint32_t s_fsParticleTex = 0;
+  static int s_fsParticleTexW = 0, s_fsParticleTexH = 0;
+  // #1855R3: DComp overlay创建失败(无DComp环境)→永久停用, 防每帧刷错误日志
+  static bool s_fsOvlDead = false;
   // 0=idle 1=running 2=gl_ready 3=failed
   static std::atomic<int> s_partAsync{0};
   static std::atomic<bool> s_partWantPanel{false};
@@ -2311,23 +2315,14 @@ int main(int argc, char **argv) {
 
     if (particles::g_particleUI->isActive() && !g_viewer.isVideo &&
         !g_viewer.isAnimatedGif) {
-      // ===== #1855(风主#8589)→#1855R2: 全屏粒子pass — 先于图片RT渲染(不同FBO, 顺序无关) =====
+      // ===== #1855R2→R3: 全屏粒子pass — 先于图片RT渲染(不同FBO, 顺序无关) =====
       // 发射位置=全屏(5)的slot的粒子在独立全屏RT渲染(物理域=RT px, 独立FS粒子
-      // 系统), PBO回读(预乘BGRA)后由主线程consume送UPLW全穿透overlay呈现;
-      // RT像素封顶~1080p级(4K屏按sqrt等比降采样, 防整屏33MB回读); 哑帧
+      // 系统), PBO回读(预乘RGBA)后由主线程consume上传流式纹理+DComp合成交换链
+      // GPU呈现(1:1像素, R2的1080p降采样锯齿/UPLW CPU拉伸已废弃); 哑帧
       // (16x16 JIT预热)跳过。无FS emitter时函数内部早退(仍消费pendingKillAllFs_
       // 清残留粒子 — 模式切走后FS发射器已删但存量粒子需清场)。
       if (g_dx11.width > 16 && g_dx11.height > 16) {
         int fsw = g_dx11.width, fsh = g_dx11.height;
-        {
-          const double kFsMaxRTPixels = 1920.0 * 1080.0;
-          double px = (double)fsw * (double)fsh;
-          if (px > kFsMaxRTPixels) {
-            double sc = sqrt(kFsMaxRTPixels / px);
-            fsw = std::max(16, (int)((double)fsw * sc));
-            fsh = std::max(16, (int)((double)fsh * sc));
-          }
-        }
         r.fsW = fsw;
         r.fsH = fsh;
         int fsNeed = fsw * fsh * 4;
@@ -2475,15 +2470,43 @@ int main(int argc, char **argv) {
       s_particleTexW = 0;
       s_particleTexH = 0;
     }
-    // ===== #1855(风主#8589)→#1855R2: 全屏粒子第二RT呈现 =====
-    // FS像素(预乘BGRA bottom-up, GL_BGRA直出)送UPLW全穿透overlay窗口
-    // (platformFsOverlayUpdate) — SetWindowRgn在DComp窗口同时裁剪渲染+命中,
-    // 区域方案无法"粒子可见且鼠标穿透"(实测拦截+tile未覆盖闪烁), overlay
-    // 整窗WS_EX_TRANSPARENT穿透, 鼠标交互走GetCursorPos全局轮询不受影响。
-    if (r.fsRendered && r.fsW > 0 && r.fsH > 0 && s_fsPwPx) {
-      platformFsOverlayUpdate(s_fsPwPx, r.fsW, r.fsH);
+    // ===== #1855(风主#8589)→#1855R3: 全屏粒子第二RT呈现 — DComp合成交换链 =====
+    // FS像素(预乘RGBA, RT=窗口1:1)上传流式纹理 → 全穿透overlay窗口上的
+    // CreateSwapChainForComposition(PREMULTIPLIED) GPU呈现。R2的UPLW方案
+    // (4K全屏DIB逐帧CPU拷贝)已废弃=2000→50fps根因; 合成走DWM GPU零CPU拉伸。
+    // overlay整窗WS_EX_TRANSPARENT穿透, 鼠标交互走GetCursorPos全局轮询不受影响。
+    if (!s_fsOvlDead && r.fsRendered && r.fsW > 0 && r.fsH > 0 && s_fsPwPx) {
+      if (s_fsParticleTex &&
+          (s_fsParticleTexW != r.fsW || s_fsParticleTexH != r.fsH)) {
+        dx11DestroyTexture(s_fsParticleTex);
+        s_fsParticleTex = 0;
+      }
+      if (!s_fsParticleTex) {
+        s_fsParticleTex = dx11CreateStreamingTexture(r.fsW, r.fsH);
+        s_fsParticleTexW = r.fsW;
+        s_fsParticleTexH = r.fsH;
+      }
+      if (s_fsParticleTex)
+        dx11UpdateTexture(s_fsParticleTex, s_fsPwPx, r.fsW, r.fsH);
+      HWND ovl = platformFsOverlayAcquire(); // 壁纸模式/创建失败→nullptr(已隐藏)
+      if (ovl) {
+        if (!dx11FsOverlayEnsure(ovl, g_dx11.width, g_dx11.height)) {
+          // DComp交换链/target创建失败=环境不支持(VM兼容模式等) → 永久停用
+          s_fsOvlDead = true;
+          platformFsOverlayHide();
+          dbgPrint("[fcc] FS overlay DComp不可用, 全屏粒子overlay停用\n");
+        } else {
+          dx11FsOverlayPresent(s_fsParticleTex, g_dx11.width, g_dx11.height);
+        }
+      }
     } else {
-      // FS未渲染: 隐藏overlay (无内容零合成开销)
+      // FS未渲染/停用: 清纹理+隐藏overlay (无内容零合成开销)
+      if (s_fsParticleTex) {
+        dx11DestroyTexture(s_fsParticleTex);
+        s_fsParticleTex = 0;
+      }
+      s_fsParticleTexW = 0;
+      s_fsParticleTexH = 0;
       platformFsOverlayHide();
     }
     // 退休纹理: 距其记录seq已消费≥2帧 → 主线程此刻空闲(worker仅在post后
@@ -5776,7 +5799,12 @@ int main(int argc, char **argv) {
         s_particleTexW = 0;
         s_particleTexH = 0;
         s_pwPxSize = 0;   // (buffer容量保留, 复位标记)
-        platformFsOverlayHide();               // #1855R2: overlay隐藏
+        if (s_fsParticleTex) {                // #1855R3: FS纹理一并清理
+          dx11DestroyTexture(s_fsParticleTex);
+          s_fsParticleTex = 0;
+          s_fsParticleTexW = s_fsParticleTexH = 0;
+        }
+        platformFsOverlayHide();               // #1855R3: overlay隐藏
       }
       static bool s_nvClosedForVideo = false;
       if (!(g_viewer.isVideo || g_viewer.isAnimatedGif) && s_nvClosedForVideo) {
@@ -6171,8 +6199,13 @@ int main(int argc, char **argv) {
       } // particles active
 
       // 粒子未激活时清理残留纹理
-      // #1855R2: FS overlay隐藏
+      // #1855R3: FS纹理清理+overlay隐藏
       if (particles::g_particleUI && !particles::g_particleUI->isActive()) {
+        if (s_fsParticleTex) {
+          dx11DestroyTexture(s_fsParticleTex);
+          s_fsParticleTex = 0;
+          s_fsParticleTexW = s_fsParticleTexH = 0;
+        }
         platformFsOverlayHide();
       }
       if (particles::g_particleUI && !particles::g_particleUI->isActive() && s_particleTex) {
@@ -6194,8 +6227,8 @@ int main(int argc, char **argv) {
         dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
                                    true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
       }
-      // #1855R2: 全屏粒子不再进主swapchain合成 — UPLW全穿透overlay呈现
-      // (见consumeParticleGLResult内platformFsOverlayUpdate)
+      // #1855R3: 全屏粒子不进主swapchain合成 — DComp合成交换链overlay呈现
+      // (见consumeParticleGLResult内dx11FsOverlayPresent)
 
       double _tAfterPart = platformGetTime();
       tPart = _tAfterPart - _tPartStart;
@@ -6479,7 +6512,7 @@ int main(int argc, char **argv) {
   }
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
-  platformFsOverlayShutdown(); // #1855R2: 销毁FS全穿透overlay窗口
+  platformFsOverlayShutdown(); // #1855R3: 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)
   debugServerStop();  // #1815: 关闭调试服务socket+线程(优雅退出)
   fccForceExitNow(0, 200);
 }

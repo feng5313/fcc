@@ -36,6 +36,11 @@ struct DX11Ctx {
     ID3D11RenderTargetView* msaaRtv = nullptr;
     UINT                    msaaCount = 1;   // 1=禁用, 4=4xMSAA
     UINT                    msaaQuality = 0;
+    // #1855R3: 全屏粒子全穿透overlay窗口的合成交换链 (与主窗同一DComp设备)
+    IDXGISwapChain1*        fsSwapChain = nullptr;
+    ID3D11RenderTargetView* fsRtv = nullptr;
+    IDCompositionTarget*    fsDcompTarget = nullptr;
+    IDCompositionVisual*    fsDcompVisual = nullptr;
 };
 
 extern DX11Ctx g_dx11;
@@ -121,5 +126,14 @@ void dx11HoldFrameInvalidate();
 
 /// #1632: hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
 void dx11HoldPipelineReload();
+
+// === #1855R3: 全屏粒子全穿透overlay (DComp合成交换链, GPU呈现零CPU拉伸) ===
+// hwnd=全穿透overlay窗口(platform_win32创建); 幂等; 主窗尺寸变化由调用方
+// 先调 dx11FsOverlayRelease()。失败返回false (调用方永久停用overlay)。
+bool dx11FsOverlayEnsure(HWND hwnd, int w, int h);
+/// 呈现一帧: 透明清屏+全屏draw纹理+Present(0) — 主线程consume调用
+void dx11FsOverlayPresent(uint32_t texId, int w, int h);
+/// 释放overlay交换链/RTV/DComp target (窗口销毁/程序退出/主窗尺寸变化)
+void dx11FsOverlayRelease();
 
 #endif // FCC_USE_DX11

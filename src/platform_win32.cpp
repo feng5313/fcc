@@ -879,32 +879,46 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
 #endif
 
 // ============================================================================
-// #1855R2: 全屏粒子(发射位置=5)专用呈现层 — UPLW 全穿透 overlay 窗口
-// FS粒子像素由主线程consume写入本模块的DIB并UpdateLayeredWindow呈现。
+// #1855R3: 全屏粒子(发射位置=5)专用呈现层 — 全穿透 DComp overlay 窗口
+// 本模块只负责窗口生命周期/样式/层级/抠洞; 像素呈现由 dx11FsOverlayEnsure/
+// Present (dx11_context.cpp) 在同设备 DComp 合成交换链上 GPU 完成。
 // 为什么独立窗口: SetWindowRgn在DComp窗口同时裁剪渲染+命中(区域=可见性=
 // 命中), 单窗口无法"粒子可见且鼠标穿透" — 区域方案实测粒子拦截鼠标且
-// tile未覆盖处闪烁。WS_EX_LAYERED|WS_EX_TRANSPARENT = 整窗点击/悬停全穿透
-// (经典click-through overlay), 鼠标吸引/驱离由GetCursorPos全局轮询驱动,
-// 不依赖窗口消息 → 穿透与交互天然共存(先处理交互再穿透)。
-// 像素格式: 预乘BGRA bottom-up (GL GL_BGRA直出+GL混合已预乘, DIB正高度
-// =bottom-up行序一致零翻转)。
+// tile未覆盖处闪烁。WS_EX_TRANSPARENT = 整窗点击/悬停穿透直达桌面,
+// 鼠标吸引/驱离由GetCursorPos全局轮询驱动, 不依赖窗口消息 → 穿透与交互
+// 天然共存(先处理交互再穿透)。WS_EX_NOREDIRECTIONBITMAP = DComp呈现,
+// 主循环零CPU拷贝(已废弃的UPLW方案4K全屏DIB逐帧上传=2000→50fps根因)。
 // 注意: 桌面壁纸模式(WorkerW子窗口)下隐藏 — topmost overlay会盖住桌面。
 // ============================================================================
 namespace {
 HWND s_fsOvlHwnd = nullptr;
-HDC s_fsOvlDc = nullptr;
-HBITMAP s_fsOvlBmp = nullptr;
-void *s_fsOvlBits = nullptr;
-int s_fsOvlW = 0, s_fsOvlH = 0;
 bool s_fsOvlShown = false;
-bool s_fsOvlFailed = false; // UPLW连续失败→永久隐藏(防每帧刷错误日志)
+bool s_fsOvlFailed = false; // 创建持续失败→永久停用(防每帧刷错误日志)
+float s_fsOvlLastHole[4] = {-1, -1, -1, -1};
 
-bool fsOvlEnsureWindow() {
-    if (s_fsOvlHwnd && IsWindow(s_fsOvlHwnd))
-        return true;
+// #1855R3b: overlay命中穿透机制 — WS_EX_LAYERED|WS_EX_TRANSPARENT+SLWA(255)。
+// 相关实验结论(ctypes矩阵+真击实验, temp/r3_hittest_matrix.py / r3_realclick2.py):
+// ① WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP窗口无命中穿透(实验A: WindowFromPoint
+//    返回本窗)=用户实测整屏拦截+fccOnTop门控全灭+点击无法归焦连环杀死键盘的根因
+// ② WM_NCHITTEST→HTTRANSPARENT: WindowFromPoint查询可跳过(实验C)但真实点击
+//    仅同线程转发(实验: cover收到NCHITTEST返HTTRANSPARENT后跨线程接收窗零消息)
+//    — 桌面/其他进程区域投递不可靠, 弃用
+// ③ WS_EX_LAYERED是命中穿透的正确开关(R2生产验证UPLW全穿透同款机制, 实验B/D);
+//    SLWA(alpha=255)非ULW路径: 不劫持呈现像素流, 仅标志窗口为layered使
+//    WS_EX_TRANSPARENT命中跳过生效 — DComp合成交换链是否仍上屏需实测,
+//    不上屏则回退去NOREDIRECTIONBITMAP(重定向表面存在, DComp visual全窗覆盖)
+static BOOL fsOvlApplyLayered(HWND h) {
+    return SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+}
+
+static LRESULT CALLBACK fsOvlWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+bool fsOvlCreate() {
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = fsOvlWndProc;
     wc.hInstance = GetModuleHandle(nullptr);
     wc.lpszClassName = L"fccFsOverlay";
     RegisterClassExW(&wc); // 重复注册失败无害
@@ -918,12 +932,13 @@ bool fsOvlEnsureWindow() {
         sh = GetSystemMetrics(SM_CYSCREEN);
     }
     s_fsOvlHwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
-            WS_EX_TOPMOST,
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT |
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         L"fccFsOverlay", L"", WS_POPUP, mr.left, mr.top, sw, sh, nullptr,
         nullptr, GetModuleHandle(nullptr), nullptr);
     if (!s_fsOvlHwnd)
         return false;
+    fsOvlApplyLayered(s_fsOvlHwnd); // alpha=255: 视觉全显, 命中全穿透
     // 置于主窗正上方(同 topmost band), 不抢激活
     if (g_hwnd && IsWindow(g_hwnd))
         SetWindowPos(s_fsOvlHwnd, g_hwnd, 0, 0, 0, 0,
@@ -931,105 +946,8 @@ bool fsOvlEnsureWindow() {
     return true;
 }
 
-bool fsOvlEnsureDC(int w, int h) {
-    if (s_fsOvlDc && s_fsOvlBmp && s_fsOvlW == w && s_fsOvlH == h)
-        return true;
-    if (s_fsOvlBmp) { DeleteObject(s_fsOvlBmp); s_fsOvlBmp = nullptr; }
-    if (s_fsOvlDc) { DeleteDC(s_fsOvlDc); s_fsOvlDc = nullptr; }
-    HDC screenDC = GetDC(nullptr);
-    if (!screenDC) return false;
-    BITMAPINFO bi = {};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = +h; // bottom-up: 与GL回读行序一致, 零翻转
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    s_fsOvlDc = CreateCompatibleDC(screenDC);
-    if (s_fsOvlDc)
-        s_fsOvlBmp = CreateDIBSection(screenDC, &bi, DIB_RGB_COLORS,
-                                      &s_fsOvlBits, nullptr, 0);
-    ReleaseDC(nullptr, screenDC);
-    if (s_fsOvlBmp) {
-        HBITMAP old = (HBITMAP)SelectObject(s_fsOvlDc, s_fsOvlBmp);
-        if (old) DeleteObject(old);
-        s_fsOvlW = w;
-        s_fsOvlH = h;
-        return true;
-    }
-    if (s_fsOvlDc) { DeleteDC(s_fsOvlDc); s_fsOvlDc = nullptr; }
-    return false;
-}
-
-// RT像素(w×h)最近邻放大到DIB(dw×dh)。整数倍走快路径(行复制+纵向memcpy),
-// 非整数倍走通用最近邻。4K屏: RT=1920×1080 → DIB=3840×2160, 2×整数快路径。
-void fsOvlStretchCopy(const uint8_t *src, int w, int h, uint8_t *dst, int dw, int dh) {
-    if (dw == w && dh == h) { // 同尺寸直拷
-        memcpy(dst, src, (size_t)w * h * 4);
-        return;
-    }
-    if (dw % w == 0 && dh % h == 0) { // 整数倍: 行内像素复制+行memcpy
-        const int sx = dw / w, sy = dh / h;
-        const size_t dstRowBytes = (size_t)dw * 4;
-        for (int y = 0; y < h; y++) {
-            const uint32_t *srcRow = (const uint32_t *)(src + (size_t)y * w * 4);
-            uint8_t *dstBase = dst + (size_t)y * sy * dstRowBytes;
-            if (sx == 1) {
-                memcpy(dstBase, srcRow, dstRowBytes);
-            } else {
-                uint32_t *dstRow = (uint32_t *)dstBase;
-                for (int x = 0; x < w; x++) {
-                    uint32_t p = srcRow[x];
-                    for (int i = 0; i < sx; i++)
-                        dstRow[x * sx + i] = p;
-                }
-            }
-            for (int yy = 1; yy < sy; yy++)
-                memcpy(dstBase + yy * dstRowBytes, dstBase, dstRowBytes);
-        }
-        return;
-    }
-    // 通用最近邻
-    for (int y = 0; y < dh; y++) {
-        const uint8_t *srcRow = src + (size_t)((int)((float)y * h / dh)) * w * 4;
-        uint32_t *dstRow = (uint32_t *)(dst + (size_t)y * dw * 4);
-        for (int x = 0; x < dw; x++)
-            dstRow[x] = ((const uint32_t *)srcRow)[(int)((float)x * w / dw)];
-    }
-}
-} // namespace
-
-/// 呈现一帧FS粒子像素 (主线程consume调用; bgra=预乘BGRA bottom-up, 尺寸w×h=RT)
-/// 实测UPLW不拉伸: psize≠位图尺寸时整窗不绘制(临时实验V3/V4证实) → DIB=窗口
-/// (全屏)尺寸, RT像素本地放大后拷入DIB, UPLW psize=窗口尺寸。
-/// 粒子面板/信息栏打开时从overlay抠洞 — 视觉层级与旧swapchain合成一致
-/// (面板在鱼之上, 鱼不遮挡编辑UI); 洞内点击本就穿透到主窗面板, 交互不变。
-void platformFsOverlayUpdate(const uint8_t *bgra, int w, int h) {
-    if (!bgra || w <= 0 || h <= 0 || s_fsOvlFailed)
-        return;
-    if (desktopWallpaperIsActive()) { // 壁纸模式隐藏(见上注)
-        platformFsOverlayHide();
-        return;
-    }
-    if (!fsOvlEnsureWindow()) {
-        s_fsOvlFailed = true;
-        return;
-    }
-    RECT mr = {0, 0, 0, 0};
-    GetWindowRect(s_fsOvlHwnd, &mr);
-    int dw = mr.right - mr.left, dh = mr.bottom - mr.top;
-    if (dw <= 0 || dh <= 0) {
-        s_fsOvlFailed = true;
-        return;
-    }
-    if (!fsOvlEnsureDC(dw, dh)) {
-        s_fsOvlFailed = true;
-        return;
-    }
-    fsOvlStretchCopy(bgra, w, h, (uint8_t *)s_fsOvlBits, dw, dh);
-
-    // 抠洞 (仅在面板/信息栏矩形变化时重建region, 防每帧SetWindowRgn的DWM开销)
-    static float s_lastHole[4] = {-1, -1, -1, -1}; // pl,pt,pr,pb (含信息栏合并)
+// 粒子面板打开时从overlay抠洞 (视觉层级=面板在鱼上; 洞内点击穿透到主窗面板)
+void fsOvlUpdateHole() {
     float hole[4] = {-1, -1, -1, -1};
     if (particles::g_particleUI && particles::g_particleUI->isPanelOpen() &&
         particles::g_particleUI->isPanelRectValid()) {
@@ -1039,45 +957,64 @@ void platformFsOverlayUpdate(const uint8_t *bgra, int w, int h) {
             hole[0] = pl; hole[1] = pt; hole[2] = pr; hole[3] = pb;
         }
     }
-    bool holeChanged = memcmp(hole, s_lastHole, sizeof(hole)) != 0;
-    if (holeChanged) {
-        RECT mr = {0, 0, 0, 0};
-        GetWindowRect(s_fsOvlHwnd, &mr);
-        int sw = mr.right - mr.left, sh = mr.bottom - mr.top;
-        HRGN ovlRgn = CreateRectRgn(0, 0, sw, sh);
-        if (hole[2] > hole[0] && hole[3] > hole[1]) {
-            HRGN panelRgn = CreateRectRgn((int)hole[0], (int)hole[1],
-                                          (int)hole[2] + 1, (int)hole[3] + 1);
-            CombineRgn(ovlRgn, ovlRgn, panelRgn, RGN_DIFF);
-            DeleteObject(panelRgn);
-        }
-        SetWindowRgn(s_fsOvlHwnd, ovlRgn, FALSE); // 调用后系统持有ovlRgn
-        memcpy(s_lastHole, hole, sizeof(hole));
+    if (memcmp(hole, s_fsOvlLastHole, sizeof(hole)) == 0)
+        return; // 未变化跳过 (防每帧SetWindowRgn的DWM重组合)
+    RECT mr = {0, 0, 0, 0};
+    GetWindowRect(s_fsOvlHwnd, &mr);
+    int sw = mr.right - mr.left, sh = mr.bottom - mr.top;
+    HRGN ovlRgn = CreateRectRgn(0, 0, sw, sh);
+    if (hole[2] > hole[0] && hole[3] > hole[1]) {
+        HRGN panelRgn = CreateRectRgn((int)hole[0], (int)hole[1],
+                                      (int)hole[2] + 1, (int)hole[3] + 1);
+        CombineRgn(ovlRgn, ovlRgn, panelRgn, RGN_DIFF);
+        DeleteObject(panelRgn);
     }
+    SetWindowRgn(s_fsOvlHwnd, ovlRgn, FALSE); // 调用后系统持有ovlRgn
+    memcpy(s_fsOvlLastHole, hole, sizeof(hole));
+}
+} // namespace
 
-    RECT mr2 = {0, 0, 0, 0};
-    GetWindowRect(s_fsOvlHwnd, &mr2);
-    POINT ptSrc = {0, 0};
-    SIZE sizeWnd = {mr2.right - mr2.left, mr2.bottom - mr2.top};
-    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    if (!UpdateLayeredWindow(s_fsOvlHwnd, nullptr, nullptr, &sizeWnd,
-                             s_fsOvlDc, &ptSrc, 0, &blend, ULW_ALPHA)) {
-        // 首次失败重试一次(窗口首帧rect未就绪等瞬态); 仍失败→永久放弃
-        static int s_failN = 0;
-        if (++s_failN > 8) {
-            s_fsOvlFailed = true;
-            dbgPrint("[fcc] FS overlay UPLW持续失败, 停用 (err=%lu)\n",
-                     GetLastError());
-        }
-        return;
+/// 确保overlay窗口存在且可见, 返回hwnd (主线程consume每帧调用, 幂等轻量)。
+/// 壁纸模式/创建失败/连续失败自停用 → 返回nullptr (调用方跳过呈现)。
+HWND platformFsOverlayAcquire() {
+    if (s_fsOvlFailed)
+        return nullptr;
+    if (desktopWallpaperIsActive()) { // 壁纸模式隐藏(见上注)
+        platformFsOverlayHide();
+        return nullptr;
     }
+    if (!s_fsOvlHwnd || !IsWindow(s_fsOvlHwnd)) {
+        s_fsOvlShown = false;
+        s_fsOvlLastHole[0] = -1;
+        if (!fsOvlCreate()) {
+            s_fsOvlFailed = true;
+            return nullptr;
+        }
+    } else {
+        // 跟随主窗移动/缩放 (1:1像素映射前提=overlay rect≡主窗客户区;
+        // 主窗WS_POPUP无边框→GetWindowRect即客户区)。位置变化→抠洞缓存失效。
+        RECT mr = {0, 0, 0, 0}, or_ = {0, 0, 0, 0};
+        if (g_hwnd && IsWindow(g_hwnd)) {
+            GetWindowRect(g_hwnd, &mr);
+            GetWindowRect(s_fsOvlHwnd, &or_);
+            if (mr.left != or_.left || mr.top != or_.top ||
+                mr.right != or_.right || mr.bottom != or_.bottom) {
+                SetWindowPos(s_fsOvlHwnd, HWND_TOPMOST, mr.left, mr.top,
+                             mr.right - mr.left, mr.bottom - mr.top,
+                             SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                s_fsOvlLastHole[0] = -1; // 窗口坐标域变了, 抠洞重算
+            }
+        }
+    }
+    fsOvlUpdateHole();
     if (!s_fsOvlShown) {
         ShowWindow(s_fsOvlHwnd, SW_SHOWNA); // 不抢激活
         s_fsOvlShown = true;
     }
+    return s_fsOvlHwnd;
 }
 
-/// 隐藏FS overlay (FS未渲染/粒子关闭/切视频时调用; 隐藏后跳过UPLW零开销)
+/// 隐藏FS overlay (FS未渲染/粒子关闭/切视频时调用; 隐藏后呈现调用方跳过)
 void platformFsOverlayHide() {
     if (s_fsOvlHwnd && s_fsOvlShown && IsWindow(s_fsOvlHwnd)) {
         ShowWindow(s_fsOvlHwnd, SW_HIDE);
@@ -1085,15 +1022,13 @@ void platformFsOverlayHide() {
     }
 }
 
-/// 销毁FS overlay (程序退出)
+/// 销毁FS overlay (程序退出; DComp交换链由dx11FsOverlayRelease另行释放)
 void platformFsOverlayShutdown() {
-    if (s_fsOvlBmp) { DeleteObject(s_fsOvlBmp); s_fsOvlBmp = nullptr; }
-    if (s_fsOvlDc) { DeleteDC(s_fsOvlDc); s_fsOvlDc = nullptr; }
     if (s_fsOvlHwnd && IsWindow(s_fsOvlHwnd))
         DestroyWindow(s_fsOvlHwnd);
     s_fsOvlHwnd = nullptr;
-    s_fsOvlBits = nullptr;
     s_fsOvlShown = false;
+    s_fsOvlFailed = false;
 }
 
 // ============================================================================

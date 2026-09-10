@@ -366,6 +366,7 @@ void dx11Resize(int w, int h) {
 }
 
 void dx11Shutdown() {
+    dx11FsOverlayRelease(); // #1855R3: overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
     SAFE_RELEASE(g_dx11.msaaRtv);
     SAFE_RELEASE(g_dx11.msaaTex);
@@ -381,6 +382,102 @@ void dx11Shutdown() {
     if (g_d3d11dll) { FreeLibrary(g_d3d11dll); g_d3d11dll = nullptr; }
     if (g_dcompdll) { FreeLibrary(g_dcompdll); g_dcompdll = nullptr; }
     if (g_d3dcompilerdll) { FreeLibrary(g_d3dcompilerdll); g_d3dcompilerdll = nullptr; }
+}
+
+// ============================================================================
+// #1855R3: 全屏粒子全穿透overlay — DComp合成交换链 (GPU呈现, 零CPU拉伸)
+// UPLW方案被否原因: ①4K全屏DIB逐帧CPU拷贝+系统重合成=主循环2000→50fps
+// ②1080p RT降采样抗锯齿差。DComp方案: RT=窗口1:1(GPU纹理), 主线程仅
+// dx11UpdateTexture上传(与图片粒子RT同量级既有成本), 合成走DWM GPU。
+// ============================================================================
+
+// render_backend_dx11.cpp 实现 (overlay绘制复用overlay VS/PS/混合态)
+extern "C" void dx11DrawTexturedRectMaskedOnRTV(void *rtv, uint32_t texId, int x, int y,
+                                                int w, int h, bool alphaBlend, bool flipY);
+
+bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
+    if (!g_dx11.device || !g_dx11.dcompDevice || !hwnd || w <= 0 || h <= 0)
+        return false;
+    if (g_dx11.fsSwapChain && g_dx11.fsRtv) {
+        // 尺寸变化(主窗resize/显示器切换) → 重建交换链
+        DXGI_SWAP_CHAIN_DESC1 cur = {};
+        if (SUCCEEDED(g_dx11.fsSwapChain->GetDesc1(&cur)) &&
+            (int)cur.Width == w && (int)cur.Height == h)
+            return true;
+        dx11FsOverlayRelease();
+    }
+    DXGI_SWAP_CHAIN_DESC1 scd = {};
+    scd.Width = (UINT)w;
+    scd.Height = (UINT)h;
+    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scd.SampleDesc.Count = 1;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.BufferCount = 2;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    HRESULT hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+        (IUnknown *)g_dx11.device, &scd, nullptr, &g_dx11.fsSwapChain);
+    if (FAILED(hr)) {
+        dbgPrint("[DX11] FS overlay CreateSwapChainForComposition 失败: 0x%08lX\n",
+                 (unsigned long)hr);
+        return false;
+    }
+    hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE,
+                                                 &g_dx11.fsDcompTarget);
+    if (FAILED(hr)) {
+        dbgPrint("[DX11] FS overlay CreateTargetForHwnd 失败: 0x%08lX\n",
+                 (unsigned long)hr);
+        dx11FsOverlayRelease();
+        return false;
+    }
+    hr = g_dx11.dcompDevice->CreateVisual(&g_dx11.fsDcompVisual);
+    if (SUCCEEDED(hr))
+        hr = g_dx11.fsDcompVisual->SetContent((IUnknown *)g_dx11.fsSwapChain);
+    if (SUCCEEDED(hr))
+        hr = g_dx11.fsDcompTarget->SetRoot(g_dx11.fsDcompVisual);
+    if (SUCCEEDED(hr))
+        g_dx11.dcompDevice->Commit();
+    if (FAILED(hr)) {
+        dbgPrint("[DX11] FS overlay DComp visual 失败: 0x%08lX\n",
+                 (unsigned long)hr);
+        dx11FsOverlayRelease();
+        return false;
+    }
+    ID3D11Texture2D *buf = nullptr;
+    hr = g_dx11.fsSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                       (void **)&buf);
+    if (SUCCEEDED(hr) && buf) {
+        hr = g_dx11.device->CreateRenderTargetView(buf, nullptr, &g_dx11.fsRtv);
+        buf->Release();
+    }
+    if (FAILED(hr) || !g_dx11.fsRtv) {
+        dbgPrint("[DX11] FS overlay RTV 失败\n");
+        dx11FsOverlayRelease();
+        return false;
+    }
+    dbgPrint("[DX11] FS overlay 就绪: %dx%d\n", w, h);
+    return true;
+}
+
+void dx11FsOverlayPresent(uint32_t texId, int w, int h) {
+    if (!g_dx11.fsSwapChain || !g_dx11.fsRtv || !g_dx11.context)
+        return;
+    FLOAT clr[4] = {0, 0, 0, 0}; // 预乘透明
+    g_dx11.context->ClearRenderTargetView(g_dx11.fsRtv, clr);
+    dx11DrawTexturedRectMaskedOnRTV(g_dx11.fsRtv, texId, 0, 0, w, h, true, false);
+    g_dx11.fsSwapChain->Present(0, 0);
+}
+
+void dx11FsOverlayRelease() {
+    // 先解绑RTV防context持有释放后的视图
+    if (g_dx11.context && g_dx11.fsRtv) {
+        ID3D11RenderTargetView *nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    }
+    SAFE_RELEASE(g_dx11.fsRtv);
+    SAFE_RELEASE(g_dx11.fsDcompVisual);
+    SAFE_RELEASE(g_dx11.fsDcompTarget);
+    SAFE_RELEASE(g_dx11.fsSwapChain);
 }
 
 // #1687: 帧级MSAA旁路标志 — 在 BeginFrame 采样一次, 本帧所有 RTV 选择/resolve

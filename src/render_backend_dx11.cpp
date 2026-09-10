@@ -1835,12 +1835,15 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
 }
 
 // imageMap8: useMask, pad, centerX, centerY, dispW, dispH, cosR, sinR (可空)
-void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY,
-                                ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
-    if (!g_dx11.context || !g_dx11.rtv || w <= 0 || h <= 0) return;
+// 内部: 在指定RTV上绘制纹理矩形 (#1855R3: 供FS overlay交换链复用)
+static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
+                                           int vpRestoreW, int vpRestoreH,
+                                           uint32_t texId, int x, int y, int w,
+                                           int h, bool alphaBlend, bool flipY,
+                                           ID3D11ShaderResourceView *maskSrv,
+                                           const float *imageMap8) {
+    if (!g_dx11.context || !rtv || w <= 0 || h <= 0) return;
 
-    // #1687: 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
-    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
 
     if (!s_overlayVS) {
@@ -1937,10 +1940,27 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool
     g_dx11.context->PSSetShaderResources(0, 2, nullSrv);
 
     D3D11_VIEWPORT full = {};
-    full.Width = (float)g_dx11.width;
-    full.Height = (float)g_dx11.height;
+    full.Width = (float)vpRestoreW;
+    full.Height = (float)vpRestoreH;
     full.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &full);
+}
+
+void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY,
+                                ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
+    if (!g_dx11.rtv) return;
+    // #1687: 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
+    drawTexturedRectMaskedInternal(rtv, g_dx11.width, g_dx11.height, texId, x, y,
+                                   w, h, alphaBlend, flipY, maskSrv, imageMap8);
+}
+
+// #1855R3: 在FS overlay交换链RTV上绘制 (dx11_context.cpp dx11FsOverlayPresent调用)
+extern "C" void dx11DrawTexturedRectMaskedOnRTV(void *rtv, uint32_t texId, int x,
+                                                int y, int w, int h,
+                                                bool alphaBlend, bool flipY) {
+    drawTexturedRectMaskedInternal((ID3D11RenderTargetView *)rtv, w, h, texId, x,
+                                   y, w, h, alphaBlend, flipY, nullptr, nullptr);
 }
 
 // 仅在目标矩形内混合 — ImageArea 小图粒子勿全屏 4K blend (否则帧率锁死 ~100)

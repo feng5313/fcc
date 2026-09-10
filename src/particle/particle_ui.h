@@ -364,10 +364,10 @@ public:
   // 是否存在全屏slot的emitter (owner线程写/任意线程读, 标量宽松一致)
   bool hasFsEmitters() const;
   // 全屏系统整帧: 独立全屏RT(静态FBO+D24)+FS物理+渲染+回读。GL owner线程
-  // 调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(可降采样)。
-  // 返回是否有emitter渲染 (像素写入pixelBuffer, 预乘BGRA(GL_BGRA回读, 预乘
-  // 已由GL混合GL_ONE/INV_SRC_ALPHA完成), GL bottom-up行序 — 供UPLW全穿透
-  // overlay窗口直接呈现, 见platform_win32 platformFsOverlayUpdate)
+  // 调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(R3=窗口1:1)。
+  // 返回是否有emitter渲染 (像素写入pixelBuffer, 预乘RGBA(GL混合GL_ONE/
+  // INV_SRC_ALPHA已预乘), GL bottom-up行序 — 主线程consume上传D3D流式纹理
+  // 后经DComp合成交换链呈现, 见dx11_context dx11FsOverlayPresent)
   bool renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                         float dt, int winW, int winH);
 
