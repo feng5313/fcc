@@ -3304,6 +3304,8 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.set_audio_balance = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_audio_balance), "vp_set_audio_balance");
         m_mpvFuncs.get_audio_balance = RESOLVE_FN(dll, decltype(m_mpvFuncs.get_audio_balance), "vp_get_audio_balance");
         m_mpvFuncs.set_equalizer = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_equalizer), "vp_set_equalizer");
+        // #1863 VR stereo mode (可选: 旧插件DLL无此导出 → 空指针, 调用侧判空)
+        m_mpvFuncs.set_stereo_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_stereo_mode), "vp_set_stereo_mode");
         #undef BRIDGE_FN
         // Music cover browsing functions — loaded via GetProcAddress (not in standard API struct)
 #ifdef _WIN32

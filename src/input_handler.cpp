@@ -2915,6 +2915,57 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
+  // #1863: VR立体模式(equirect180/360, mode>=3)右键拖拽=球面视角旋转, 快速单击
+  // 仍弹右键菜单。仿 FBX orbit 模式接管主链。视角是渲染端 GPU shader 的透视相机
+  // uniform(setVrViewParams), 每帧应用零成本 → 无需节流, 丝滑无畸变。
+  static bool s_rmbVrPan = false;
+  static bool s_rmbVrPanMoved = false;
+  static float s_rmbVrPanLastX = 0, s_rmbVrPanLastY = 0;
+  static std::string s_vrLastSource;
+  const bool vrPanActive =
+      (v.isVideo || v.isAnimatedGif) &&
+      g_overlay.vrStereoModeFor(v.currentSource) >= 3 && !rmbOnEditorPanel;
+  if (vrPanActive) {
+    // 换视频: 视角归零(每片源独立视角)
+    if (s_vrLastSource != v.currentSource) {
+      s_vrLastSource = v.currentSource;
+      v.vrYaw = 0;
+      v.vrPitch = 0;
+    }
+    if (rmbDown && !s_rmbWasDown) {
+      s_rmbVrPan = true;
+      s_rmbVrPanMoved = false;
+      s_rmbVrPanLastX = (float)cursorPos.x;
+      s_rmbVrPanLastY = (float)cursorPos.y;
+      s_rmbDownTime = curTime;
+      s_rmbDownX = (float)cursorPos.x;
+      s_rmbDownY = (float)cursorPos.y;
+    } else if (rmbDown && s_rmbWasDown && s_rmbVrPan) {
+      float dx = (float)cursorPos.x - s_rmbVrPanLastX;
+      float dy = (float)cursorPos.y - s_rmbVrPanLastY;
+      if (s_rmbVrPanMoved ||
+          std::abs(dx) + std::abs(dy) > g_config.dragThreshold) {
+        s_rmbVrPanMoved = true;
+        // 灵敏度: 0.16°/px(VR播放器常用手感); 鼠标上移(dy<0)=视角向上
+        constexpr float kDegPerPx = 0.16f;
+        v.vrYaw += dx * kDegPerPx;
+        v.vrPitch -= dy * kDegPerPx;
+        // VR180(mode3/4): 经度仅±90°, yaw超±89°全是背后黑屏 → 钳制;
+        // 360(mode5/6): 全景可绕圈, 不钳制
+        if (g_overlay.vrStereoModeFor(v.currentSource) <= 4)
+          v.vrYaw = std::clamp(v.vrYaw, -89.0f, 89.0f);
+        v.vrPitch = std::clamp(v.vrPitch, -89.0f, 89.0f);
+        v.needsUpdate = true;
+        s_rmbVrPanLastX = (float)cursorPos.x;
+        s_rmbVrPanLastY = (float)cursorPos.y;
+      }
+    } else if (!rmbDown && s_rmbWasDown && s_rmbVrPan) {
+      s_rmbVrPan = false;
+      // 拖拽旋转过 → 主链释放分支跳过(不弹菜单); 纯单击 → 主链弹右键菜单
+      if (s_rmbVrPanMoved) s_rmbWasDown = false;
+    }
+  }
+
   auto screenToNorm = [&](POINT cp) -> ImVec2 {
     float dispW = v.baseW * v.scale;
     float dispH = v.baseH * v.scale;

@@ -1377,6 +1377,19 @@ static json buildImageJsonObj(
       imgObj["rotation"] = rit->second;
   }
 
+  // #1863 VR立体模式 (仅非0时写, 保持JSON干净)。
+  // 规范化路径后查询 — imageVrModes 的 key 恒为正斜杠(统一在 setVrStereoModeFor
+  // 写入侧规范化), 而 imagePath 参数可能是调用方传入的原始反斜杠格式。
+  {
+    std::string vrKey = imagePath;
+    for (auto &c : vrKey)
+      if (c == '\\')
+        c = '/';
+    auto vit = overlay->imageVrModes.find(vrKey);
+    if (vit != overlay->imageVrModes.end() && vit->second != 0)
+      imgObj["vr_stereo_mode"] = vit->second;
+  }
+
   // curves
   auto cit = imageCurves.find(imagePath);
   if (cit != imageCurves.end() && !cit->second.empty())
@@ -1539,6 +1552,15 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
   // rotation
   if (imgObj.contains("rotation") && rotations) {
     (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
+  }
+
+  // #1863 VR立体模式 (0或缺失=关闭, 不建条目)
+  if (imgObj.contains("vr_stereo_mode")) {
+    int vrMode = imgObj["vr_stereo_mode"].get<int>();
+    if (vrMode > 0)
+      imageVrModes[fullImgPath] = vrMode;
+    else
+      imageVrModes.erase(fullImgPath);
   }
 
   // curves

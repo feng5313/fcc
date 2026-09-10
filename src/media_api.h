@@ -350,6 +350,43 @@ inline void clearEqualizer() {
     setEqualizer(nullptr, nullptr, 0);
 }
 
+// ---- #1863 VR stereo mode (video filter chain) ----
+// VR 分屏视频立体分离（mpv vf stereo3d）。mode: 0=关 1/3/5=SBS 2/4/6=TB。
+// 反畸变重映射与视角旋转在 fcc 渲染端 GPU shader(正规VR眼镜管线)。
+inline void setStereoMode(int mode) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->set_stereo_mode) return;
+    mpv->set_stereo_mode((VideoPluginHandle*)vh, mode);
+}
+
+// ---- #1863 VR 分屏视频启发式识别（业界通用规则, 基于 源分辨率宽高比+高度下限） ----
+// 命中规则:
+//   AR≈2.0  且 高≥1440 → VR180 SBS(单眼方形鱼眼) / 360 TB      [8192×4096, 3840×1920...]
+//   AR≈4.0  且 高≥1080 → 360° 全景 SBS(单眼2:1 equirect)        [8192×2048...]
+//   AR≈1.0  且 高≥2048 → 360° 全景 TB(单眼2:1 上下排)           [4096×4096...]
+//   AR≈0.5  且 高≥1080 → VR180 TB                               [4096×8192...]
+// 普通视频(16:9=1.78 / 2.35电影 / 方形1080p)均不命中。
+// stereoMode: 当前已启用的立体模式(1/3/5=SBS 2/4/6=TB) — frame_w/h 在立体
+// 模式下返回单眼推算尺寸, 此处先还原源分辨率再判定。
+inline bool isVrVideo(int stereoMode) {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    if (!vf || !vh || !vf->frame_w || !vf->frame_h) return false;
+    int w = vf->frame_w(vh);
+    int h = vf->frame_h(vh);
+    if (w <= 0 || h <= 0) return false;
+    // 还原源分辨率(立体模式下单眼推算 → 源)
+    if (stereoMode == 1 || stereoMode == 3 || stereoMode == 5) w *= 2;
+    else if (stereoMode == 2 || stereoMode == 4 || stereoMode == 6) h *= 2;
+    float ar = (float)w / (float)h;
+    if (ar >= 1.9f && ar <= 2.1f && h >= 1440) return true;
+    if (ar >= 3.5f && ar <= 4.5f && h >= 1080) return true;
+    if (ar >= 0.9f && ar <= 1.1f && h >= 2048) return true;
+    if (ar >= 0.45f && ar <= 0.55f && h >= 1080) return true;
+    return false;
+}
+
 // ---- Music cover browsing (delegates to plugin legacy API) ----
 // Legacy mpv() funcs use VideoPluginHandle*, which is ABI-compatible with void*
 // music_cover_* 是纯文件 I/O，不依赖 VideoPlayer；只要插件已加载即可调用。

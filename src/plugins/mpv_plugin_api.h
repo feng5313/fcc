@@ -127,6 +127,13 @@ float vp_get_audio_balance(VideoPluginHandle* handle);
 // Passing count=0 clears the equalizer filter.
 void vp_set_equalizer(VideoPluginHandle* handle, const float* freqs, const float* gains, int count);
 
+// ---- #1863 VR stereo mode (video filter chain) ----
+// 把 VR 分屏视频还原为单眼画面（正规VR播放方式: mpv vf 立体分离 stereo3d）。
+// mode: 0=关闭 1/3/5=SBS(平面/鱼眼/全景) 2/4/6=TB — 立体分离在插件,
+// 反畸变重映射与视角旋转在 fcc 渲染端 GPU shader(正规VR眼镜管线)。
+// 滤镜输出帧=单眼画面, 帧尺寸随之变化(主体按新尺寸自动适配)。
+void vp_set_stereo_mode(VideoPluginHandle* handle, int mode);
+
 // ---- Music cover browsing ----
 // Build cover list for a music file. Returns total count (item 0 = mpv default).
 int  vp_music_cover_build(VideoPluginHandle* handle, const char* musicPath);

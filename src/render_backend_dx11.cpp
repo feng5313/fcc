@@ -205,6 +205,17 @@ public:
     void setBlendMode(int mode) override { m_blendMode = mode; }
     int getBlendMode() override { return m_blendMode; }
 
+    // #1863: VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时写入 PS cbuffer
+    void setVrViewParams(int projMode, float yawDeg, float pitchDeg,
+                         float tanHalfFov, float eyeHalfRad, float winAspect) override {
+        m_vrProjMode = projMode;
+        m_vrYaw = yawDeg;
+        m_vrPitch = pitchDeg;
+        m_vrTanHalf = tanHalfFov;
+        m_vrEyeHalf = eyeHalfRad;
+        m_vrAspect = winAspect;
+    }
+
     TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
         if (!rgba || w <= 0 || h <= 0) return INVALID_TEX;
         D3D11_TEXTURE2D_DESC td = {};
@@ -434,7 +445,14 @@ public:
         struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
-        struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY; } psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY };
+        // #1863: 16 floats = 64B — 前8个为原有参数, 后8个为 VR 立体重投影参数
+        // (projMode 0=关 1=equirect180(VR180) 2=equirect360全景; yaw/pitch 度;
+        // tanHalfFov=tan(输出水平FOV/2); eyeHalfRad=旧鱼眼参数已弃占位;
+        // winAspect=窗口高/宽)
+        struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY;
+                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrPad1,vrPad2; }
+            psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY,
+                       (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, 0.f, 0.f };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
@@ -1263,6 +1281,12 @@ private:
     float m_checkerScaleX = 64.0f, m_checkerScaleY = 64.0f; // 棋盘格密度(每轴)
     bool m_tileMode = false; // WRAP寻址模式
     bool m_nearestFilter = false; // 最近邻过滤(像素点对点)
+    // #1863: VR 立体重投影参数（setVrViewParams 写入, renderMesh 送上 PS cbuffer）
+    int m_vrProjMode = 0;      // 0=关 1=equirect180(VR180) 2=equirect(360°全景)
+    float m_vrYaw = 0.f, m_vrPitch = 0.f;   // 视角(度)
+    float m_vrTanHalf = 1.f;   // tan(输出水平FOV/2), 90°FOV=1.0
+    float m_vrEyeHalf = 1.5707964f; // (旧鱼眼半角, 已弃占位; cbuffer布局不动)
+    float m_vrAspect = 1.f;    // 输出窗口 高/宽
     ID3D11SamplerState* m_samplerWrap = nullptr;
     ID3D11SamplerState* m_samplerPoint = nullptr; // POINT过滤(像素点对点)
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
@@ -1347,7 +1371,7 @@ public:
         cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufVS);
-        cbd.ByteWidth = 32; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);
+        cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);
         return true;
     }
 

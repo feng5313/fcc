@@ -25,6 +25,12 @@ struct FccConfig {
     float shadowOpacity = 0.36f;
     float shadowSpread = 24.0f;
 
+    // #1863: VR 重投影输出水平FOV(度) — 观看偏好参数(屏幕尺寸/观看距离因人而异):
+    // 小FOV=透视自然畸变小但视野窄; 大FOV=视野大但 rectilinear 边缘拉伸感强。
+    // 业界VR播放器(SKYBOX/DeoVR)屏幕模式均提供此调节(60~150°)。
+    // 默认130°: 离线模拟实测 90/110°主体占比过大(近距VR源), 140°边缘现广角感。
+    float vrFovDeg = 130.0f;
+
     // 交互
     int clickThresholdMs = 500;   // 点击检测阈值（毫秒）
     float dragThreshold = 3.0f;   // 拖拽检测阈值（像素）

@@ -313,6 +313,10 @@ struct OverlayState {
   // 音乐文件路径 → 封面标签（记住用户最后查看的封面）
   std::unordered_map<std::string, std::string> musicCoverLabels;
 
+  // #1863 媒体文件路径 → VR立体模式（0=关 1=SBS平面 2=TB平面 3/4=鱼眼180 5/6=全景360）
+  // 持久化到 .fcc_cache/<文件名>.fcc.json 的 "vr_stereo_mode" 字段(每视频独立)
+  std::unordered_map<std::string, int> imageVrModes;
+
   // 媒体文件路径 → 粒子设置列表（支持同时显示多种粒子效果）
   // #1778-R6(Z6a): 粒子GL专用线程会读本表(updateAndRender→rebuildAll/
   // syncAllEmitterTransforms等), 主线程load/clear/面板会写 → 全局递归互斥
@@ -456,6 +460,31 @@ struct OverlayState {
   // 解析单个图片的 JSON 对象 (供 loadFromJson 共用)
   void parseImageJsonEntry(const std::string &dir, const std::string &imagePath,
                            const std::string &fname, const nlohmann::json &imgObj);
+
+  // #1863 VR立体模式 per-video 存取（持久化 .fcc_cache/<名>.fcc.json）
+  // 路径统一规范化(\→/) — imageVrModes 的 key 来自 loadFromJson 的
+  // fullImgPath(dir+"/"+fname, 正斜杠), 调用方传入的路径可能是原始反斜杠格式。
+  // vrStereoModeFor: 无记录返回 0（原生播放）
+  int vrStereoModeFor(const std::string &path) const {
+    std::string p = path;
+    for (auto &c : p)
+      if (c == '\\')
+        c = '/';
+    auto it = imageVrModes.find(p);
+    return it != imageVrModes.end() ? it->second : 0;
+  }
+  // setVrStereoModeFor: 写内存映射; mode=0 时擦除条目(保持JSON干净)。
+  // 调用方负责随后 saveToJson(path) 落盘。
+  void setVrStereoModeFor(const std::string &path, int mode) {
+    std::string p = path;
+    for (auto &c : p)
+      if (c == '\\')
+        c = '/';
+    if (mode == 0)
+      imageVrModes.erase(p);
+    else
+      imageVrModes[p] = mode;
+  }
 
   void resetInteraction() {
     isDrawing = false;

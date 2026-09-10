@@ -1001,6 +1001,8 @@ void showImage(int idx) {
             bool hasEqGain = false;
             for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
             if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
+            // #1863 VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
+            media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
         }
@@ -1024,6 +1026,9 @@ void showImage(int idx) {
             v.pendingVideoInit = false;
             v.pendingVideoPath.clear();
             dbgPrint("[显示图片] 媒体秒切(promote): %s\n", newSource.c_str());
+            // #1863: promote 的预读槽是独立 VideoPlayer 实例（其立体模式为默认0）,
+            // 必须重新同步该视频的 overlay 模式（pending vf → FILE_LOADED reapply 或即时 set vf）
+            media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
         }
         // 保留上一帧画面，等新视频首帧就绪
         v.currentSource = newSource;
@@ -1619,6 +1624,8 @@ void tryCompletePendingVideo() {
         bool hasEqGain = false;
         for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
         if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
+        // #1863 VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
+        media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
     }
@@ -1657,6 +1664,8 @@ void tryCompletePendingVideo() {
         return;
 
     dbgPrint("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());
+    // #1863: promote 的预读槽是独立 VideoPlayer 实例, 重新同步该视频 overlay 模式
+    media::setStereoMode(g_overlay.vrStereoModeFor(v.pendingVideoPath));
     v.isVideo = v.pendingVideoIsVideo;
     v.isAnimatedGif = v.pendingVideoIsGif;
     v.videoFullscreen = false;

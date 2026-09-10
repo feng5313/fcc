@@ -165,6 +165,10 @@ struct ViewerState {
     bool isAnimatedGif = false;
     bool isMusic = false;  // 音乐播放模式
 
+    // #1863: VR 视角（度, 渲染端 GPU shader 透视相机; 右键拖动更新, 换视频重置）
+    float vrYaw = 0.0f;
+    float vrPitch = 0.0f;
+
     // 内置 GIF 动画播放器（不依赖 mpv）
     GifPlayer gifPlayer;
     bool gifFrameDirty = false;  // GIF 帧已更新，需要重新上传纹理

@@ -204,6 +204,12 @@ public:
     // count=0 clears the filter
     void setEqualizer(const float* freqs, const float* gains, int count);
 
+    // #1863 VR stereo mode: 把 VR 分屏视频还原为单眼正常2D画面（mpv vf 滤镜链）
+    // mode: 0=关 1/3/5=SBS平面/鱼眼/全景 2/4/6=TB — 立体分离在此, 反畸变+视角
+    // 旋转在 fcc 渲染端 GPU shader(正规VR眼镜管线), 插件不涉及视角。
+    void setStereoMode(int mode);
+    int stereoMode() const { return m_stereoMode; }
+
     // Internal: queue an af filter chain update for the render thread
     void queueAfFilter(const std::string& filter);
 
@@ -371,15 +377,28 @@ private:
     float m_balance = 0.0f;  // 缓存当前 balance 值供 getAudioBalance 返回
     bool m_eqActive = false;  // 当前是否有 EQ 增益非零（决定是否加 firequalizer）
     std::string m_lastEqGains;  // 最后设置的 EQ gains（用于文件加载后重新应用，格式 "31,3;62,2;..."）
+    // #1863 VR 立体模式: 视频滤镜链(vf)与 af 同模式 — pending + 渲染线程安全应用
+    // 该 mpv 版本同样只支持 mpv_set_property("vf") 整链设置。
+    std::string m_pendingVfFilter;  // 待应用的完整 vf 滤镜链字符串（空=无pending）
+    bool m_vfPending = false;
+    int m_stereoMode = 0;  // 当前VR立体模式（0=关, 1..6 见 setStereoMode）
+    // #1863 滤镜输出尺寸（mpv dwidth/dheight, 0=未知; VR模式 frameW/H 用它覆写源尺寸,
+    // 否则单眼镜像帧被按源比例拉进显示矩形 → 画面横向拉伸）
+    std::atomic<int> m_vfOutW{0};
+    std::atomic<int> m_vfOutH{0};
 
     void flushPendingControls();
     void flushPendingDemuxer();
     void reapplyAudioFilters();
+    void reapplyVideoFilters();
+    void queueVfFilter(const std::string& filter);
     void queueMpvVolume(int mpvVol);
     /// 渲染线程未跑时立即 flush；否则等渲染线程消费
     void kickPendingControls();
     /// 构建完整 af 滤镜链（pan + firequalizer 组合），空串=无滤镜
     std::string buildAfFilterString();
+    /// #1863 构建 VR 立体 vf 滤镜链（stereo3d 立体分离 + v360 投影重映射），空串=无滤镜
+    std::string buildVfFilterString();
     /// 停渲染线程期间独占 mpv（防主线程/预读/插件线程并发 join）
     std::mutex m_mpvGate;
 

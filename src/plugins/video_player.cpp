@@ -1483,6 +1483,12 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 11, "video-params/w", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 12, "video-params/h", MPV_FORMAT_INT64);
+    // #1863: 滤镜链输出尺寸(视频滤镜处理后) — VR立体模式 frameW/H 用它覆写。
+    // 注意不能用 dwidth/dheight: 那是 VO 显示尺寸, 会跟随渲染线程传入的
+    // mpvFbo 尺寸(=显示矩形)形成循环依赖; video-out-params/w/h 才是滤镜
+    // 管线最终输出帧尺寸, 与窗口无关。
+    mpv_observe_property(m_mpv, 23, "video-out-params/w", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 24, "video-out-params/h", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
     // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
@@ -2021,6 +2027,8 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 重新应用音频滤镜（mpv 加载新文件时音频滤镜链被重置）
             if (self) {
                 self->reapplyAudioFilters();
+                // #1863: 视频滤镜链(VR立体模式)同理被重置, 重应用 vf
+                self->reapplyVideoFilters();
             }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
@@ -2103,6 +2111,15 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             else if (strcmp(prop->name, "video-params/h") == 0 && prop->format == MPV_FORMAT_INT64) {
                 int nh = (int)*(int64_t*)prop->data;
                 if (nh > 0) frameH = nh;
+            }
+            else if (strcmp(prop->name, "video-out-params/w") == 0 && prop->format == MPV_FORMAT_INT64 && self) {
+                // #1863: 滤镜链输出宽（管线最终帧, 与窗口无关）— VR 模式 frameW 覆写用
+                int nw = (int)*(int64_t*)prop->data;
+                if (nw > 0) self->m_vfOutW.store(nw, std::memory_order_release);
+            }
+            else if (strcmp(prop->name, "video-out-params/h") == 0 && prop->format == MPV_FORMAT_INT64 && self) {
+                int nh = (int)*(int64_t*)prop->data;
+                if (nh > 0) self->m_vfOutH.store(nh, std::memory_order_release);
             }
             else if (strcmp(prop->name, "aid") == 0 && prop->format == MPV_FORMAT_FLAG)
                 hasAudio = *(int*)prop->data;
@@ -2268,13 +2285,27 @@ void VideoPlayer::releaseSWFrame() {
 }
 
 int VideoPlayer::frameW() const {
-    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90)
-               ? m_frameH : m_frameW;
+    // #1863: VR立体模式 stereo3d 已分离出单眼镜像帧 — 输出尺寸可直接推算:
+    // SBS(1/3/5)=宽减半, TB(2/4/6)=高减半。不依赖 mpv 属性(video-params 是
+    // 解码源尺寸; dwidth 跟随 VO 窗口循环依赖; video-out-params 部分版本不
+    // 上报) — 推算值与滤镜输出严格一致。画面显示比例随之正确(方形源=方形窗)。
+    int w = m_frameW, h = m_frameH;
+    switch (m_stereoMode) {
+    case 1: case 3: case 5: w = (m_frameW + 1) / 2; break;   // SBS
+    case 2: case 4: case 6: h = (m_frameH + 1) / 2; break;   // TB
+    default: break;
+    }
+    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90) ? h : w;
 }
 
 int VideoPlayer::frameH() const {
-    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90)
-               ? m_frameW : m_frameH;
+    int w = m_frameW, h = m_frameH;
+    switch (m_stereoMode) {
+    case 1: case 3: case 5: w = (m_frameW + 1) / 2; break;
+    case 2: case 4: case 6: h = (m_frameH + 1) / 2; break;
+    default: break;
+    }
+    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90) ? w : h;
 }
 
 bool VideoPlayer::gpuInteropActive() const {
@@ -2518,6 +2549,88 @@ std::string VideoPlayer::buildAfFilterString() {
     return "lavfi=[" + filters + "]";
 }
 
+// ============================================================================
+// #1863 VR立体模式 vf 滤镜链 — 正规VR播放方式还原单眼正常2D画面
+//
+// 原理(正规VR播放器管线, 同 VLC/mpv 手册 3D→2D 用法):
+//   1. stereo3d 立体分离: sbsl(全宽左右分屏,左眼左半)/tbl(全高上下分屏,左眼上半)
+//      → ml(mono left 单眼输出)。左右/上下眼画面内容几乎一致, 取左(上)眼为惯例。
+//   2. v360 投影重映射(解决畸变)【已废弃, 历史方案】: 原设想 CPU v360 滤镜做
+//      鱼眼/equirect→rectilinear 反投影; 后证 VR180 分发源(每眼1:1)实为
+//      equirect180 而非圆形鱼眼(源帧数值分析), 且 CPU remap 视角变化卡帧。
+//      现方案: 立体分离在 mpv vf, 投影重映射在渲染端 GPU shader (R2, 见下)。
+//   3. 滤镜输出帧即正常2D画面, 帧尺寸=单眼尺寸 → 主体显示/截帧/壁纸全链路
+//      自动正确(渲染端零改动)。
+//
+// 硬解兼容: 本项目 hwdec 全为 *-copy 模式(帧在系统内存), vf 软件滤镜链正常工作。
+// 转义说明: gain_entry='...'/min(iw,ih) 引号内的逗号由 FFmpeg filtergraph 引号
+// 规则保护(与 af firequalizer 同款, mpv lavfi 桥已验证)。
+// ============================================================================
+std::string VideoPlayer::buildVfFilterString() {
+    // #1863 R2 架构(正规VR眼镜播放器管线): mpv 只做立体分离(stereo3d, 纯重排
+    // 零畸变), 反畸变重映射与视角旋转在 fcc 渲染端 GPU shader 完成(贴球面+透视
+    // 相机, renderer.cpp setVrViewParams)。v360 滤镜方案已废弃: CPU remap 每次
+    // 视角变化重算(~30ms 卡帧)且投影参数与片源强耦合难匹配。
+    //   mode 1/3/5 = SBS(左右3D取左眼)  mode 2/4/6 = TB(上下3D取左/上眼)
+    //   3/4=equirect180(VR180分发标准, 每眼1:1等距柱状)  5/6=equirect360(全景)
+    //   — 投影模型由渲染端按模式选择; 鱼眼假设已证伪(源帧数值分析, 风主#8615)
+    switch (m_stereoMode) {
+    case 1:
+    case 3:
+    case 5: return "lavfi=[stereo3d=sbsl:ml]";   // SBS → 左眼
+    case 2:
+    case 4:
+    case 6: return "lavfi=[stereo3d=tbl:ml]";    // TB → 上眼
+    default: return "";                          // 关闭
+    }
+}
+
+void VideoPlayer::queueVfFilter(const std::string& filter) {
+    {
+        std::lock_guard<std::mutex> lk(m_eqMutex);
+        m_pendingVfFilter = filter;
+        m_vfPending = true;
+    }
+    kickPendingControls();
+}
+
+void VideoPlayer::setStereoMode(int mode) {
+    if (m_isMidi) return;
+    if (mode < 0) mode = 0;
+    if (mode > 6) mode = 6;
+    m_stereoMode = mode;
+    // 模式切换时使滤镜输出尺寸缓存失效（新滤镜链重新上报 dwidth/dheight）
+    m_vfOutW.store(0, std::memory_order_release);
+    m_vfOutH.store(0, std::memory_order_release);
+    // 重新构建 vf 滤镜链并排队应用（渲染线程安全, 与 af 同机制）
+    queueVfFilter(buildVfFilterString());
+    pluginLog("[视频] setStereoMode=%d vf=%s\n", mode,
+              m_pendingVfFilter.c_str());
+}
+
+void VideoPlayer::reapplyVideoFilters() {
+    // 在渲染线程上下文中调用（FILE_LOADED 事件处理器内）
+    // mpv 加载新文件后视频滤镜链被重置（与 af 同理），需要重新设置 vf
+    if (!m_mpv) return;
+
+    // pending 优先: promote 后主线程可能刚 setStereoMode 排了新链,
+    // FILE_LOADED 若晚到, 直接 reapply m_stereoMode 亦可 — 但若 pending
+    // 尚未消费(渲染线程刚起), 让 flushPendingControls 消费最新值, 此处跳过
+    // 避免旧状态先写一次再被 pending 覆盖(两次滤镜链重建, 视频管线抖动)。
+    {
+        std::lock_guard<std::mutex> lk(m_eqMutex);
+        if (m_vfPending) {
+            pluginLog("[视频] FILE_LOADED reapply vf: pending优先, 跳过\n");
+            return;
+        }
+    }
+
+    std::string vf = buildVfFilterString();
+    int ret = mpv_set_property_string(m_mpv, "vf", vf.c_str());
+    pluginLog("[视频] FILE_LOADED 重新应用 vf ret=%d mode=%d filter=%s\n",
+              ret, m_stereoMode, vf.c_str());
+}
+
 void VideoPlayer::flushPendingControls() {
     if (!m_mpv) return;
     flushPendingDemuxer();
@@ -2585,6 +2698,26 @@ void VideoPlayer::flushPendingControls() {
         if (hasPending) {
             int ret = mpv_set_property_string(m_mpv, "af", afFilter.c_str());
             pluginLog("[音频] set af ret=%d filter=%s\n", ret, afFilter.c_str());
+        }
+    }
+    // #1863 VR 立体视频滤镜链 (vf): 与 af 同模式 — 该 mpv 版本只支持 set vf
+    // 属性设置整个滤镜链。空串=清空滤镜链（恢复原生播放）。
+    {
+        std::string vfFilter;
+        bool hasPending = false;
+        {
+            std::lock_guard<std::mutex> lk(m_eqMutex);
+            if (m_vfPending) {
+                vfFilter = m_pendingVfFilter;
+                m_vfPending = false;
+                m_pendingVfFilter.clear();
+                hasPending = true;
+            }
+        }
+        if (hasPending) {
+            int ret = mpv_set_property_string(m_mpv, "vf", vfFilter.c_str());
+            pluginLog("[视频] set vf ret=%d mode=%d filter=%s\n",
+                      ret, m_stereoMode, vfFilter.c_str());
         }
     }
 }

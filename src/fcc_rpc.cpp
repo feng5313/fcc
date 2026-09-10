@@ -45,6 +45,7 @@ namespace fccrpc {
 bool rpcParticle(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
+bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out); // #1863
 } // namespace fccrpc
 
 // ---- #1822: shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
@@ -267,6 +268,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (!strcmp(domain, "particle")) handled = fccrpc::rpcParticle(op, args, out);
         else if (!strcmp(domain, "fbx")) handled = fccrpc::rpcFbx(op, args, out);
         else if (!strcmp(domain, "overlay")) handled = fccrpc::rpcOverlay(op, args, out);
+        else if (!strcmp(domain, "media")) handled = fccrpc::rpcMedia(op, args, out); // #1863
         else if (!strcmp(domain, "shader")) handled = rpcShader(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";

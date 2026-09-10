@@ -902,6 +902,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     bool aqShadowOff = aq::shadowOff();
     float shadowPx = (imageShadowEnabled() && !aqShadowOff)
                          ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+    // #1863: 默认关闭 VR 重投影(视频分支按需开启; 防切图后旧参数残留)
+    render::g_backend->setVrViewParams(0, 0, 0, 1.0f, 1.5707964f, 1.0f);
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
@@ -929,6 +931,27 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
         shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
         shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
+
+        // #1863: VR 立体重投影参数 — 正规VR眼镜渲染管线(贴球面+透视相机):
+        // mpv 纹理此时是单眼镜像帧(stereo3d 分离), PS 内按投影模型(equirect180/
+        // equirect360)反重映射到球面方向, 经 yaw/pitch 透视相机采样 → 无畸变输出,
+        // 视角旋转=uniform 更新(零成本)。输出窗口=图片显示矩形(方形帧即方形窗)。
+        {
+            int vrMode = (v.isVideo || v.isAnimatedGif)
+                             ? g_overlay.vrStereoModeFor(v.currentSource) : 0;
+            float vrProj = 0.f;   // 0=关 1=equirect180(VR180) 2=equirect360
+            if (vrMode == 3 || vrMode == 4) vrProj = 1.f;
+            else if (vrMode == 5 || vrMode == 6) vrProj = 2.f;
+            // 输出水平FOV可调(g_config.vrFovDeg, 菜单"VR/视野"): 透视自然度与
+            // 视野宽度的权衡 — 小FOV边缘畸变小, 大FOV视野大但rectilinear拉伸感强。
+            // 末实参=eyeHalf(旧鱼眼参数已弃, 占位)。
+            const float kDeg2Rad = 3.14159265f / 180.0f;
+            float tanHalf = tanf(g_config.vrFovDeg * 0.5f * kDeg2Rad);
+            render::g_backend->setVrViewParams((int)vrProj, v.vrYaw, v.vrPitch,
+                                               tanHalf, 1.5707964f,
+                                               dispW > 1.0f ? dispH / dispW : 1.0f);
+        }
+
         static render::MeshHandle s_fastQuad = render::INVALID_MESH;
         if (s_fastQuad == render::INVALID_MESH)
             s_fastQuad = render::g_backend->createQuadMesh();

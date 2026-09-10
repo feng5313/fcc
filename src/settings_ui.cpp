@@ -682,6 +682,8 @@ static json configToJson() {
   j["shadow"]["blur"] = g_config.shadowBlur;
   j["shadow"]["opacity"] = g_config.shadowOpacity;
   j["shadow"]["spread"] = g_config.shadowSpread;
+  // #1863: VR 重投影输出FOV
+  j["video"]["vr_fov_deg"] = g_config.vrFovDeg;
   // Zoom
   j["zoom"]["min_scale"] = g_config.minScale;
   j["zoom"]["speed_factor"] = g_config.zoomSpeedFactor;
@@ -945,6 +947,9 @@ static void jsonToConfig(const json &j) {
   g_config.shadowBlur = get("shadow", "blur", g_config.shadowBlur);
   g_config.shadowOpacity = get("shadow", "opacity", g_config.shadowOpacity);
   g_config.shadowSpread = get("shadow", "spread", g_config.shadowSpread);
+  // #1863: VR 重投影输出FOV (合理区间钳制防脏数据)
+  g_config.vrFovDeg = get("video", "vr_fov_deg", g_config.vrFovDeg);
+  g_config.vrFovDeg = std::min(150.0f, std::max(60.0f, g_config.vrFovDeg));
   // Zoom
   g_config.minScale = get("zoom", "min_scale", g_config.minScale);
   g_config.zoomSpeedFactor =
@@ -2547,6 +2552,93 @@ void renderContextMenu() {
           }
         }
         ImGui::EndMenu();
+      }
+    }
+
+    // ---- VR（仅视频且识别为VR分屏时显示, #1863） ----
+    // VR分屏视频 → 单眼正常2D画面（正规VR播放方式: mpv vf 立体分离 + 渲染端
+    // GPU shader 贴球重投影）。
+    // 持久化: 每视频独立, 存 .fcc_cache/<视频名>.fcc.json (风主#8611)
+    if (isVid && media::available()) {
+      std::string vidPathVr = v.images.source(v.images.currentIndex());
+      int curVrMode = g_overlay.vrStereoModeFor(vidPathVr);
+      // 自动识别: 仅VR分屏视频显示菜单(非VR视频不显示, 风主指示);
+      // 已手动启用模式的视频保持显示(可随时关闭)
+      if (media::isVrVideo(curVrMode) || curVrMode > 0) {
+      ImGui::Separator();
+      if (ImGui::BeginMenu(_("VR"))) {
+        // 模式: 0=关 1=SBS平面 2=TB平面 3=SBS VR180 4=TB VR180 5=SBS全景360 6=TB全景360
+        // (3/4 投影=equirect180: VR180分发标准, 每眼1:1等距柱状; 非圆形鱼眼,
+        //  源帧数值分析实证 — 圆形鱼眼假设是"视野小畸变严重"根因, 已修正)
+        // vidPath 必须用 g_overlay.currentImage(规范化正斜杠, 与 imageVrModes
+        // key/saveToJson 内部查询一致; v.images.source() 是原始反斜杠格式,
+        // 会导致 saveToJson 查不到 vr 条目 → 持久化丢失, 风主实测踩坑)
+        std::string vidPath = g_overlay.currentImage.empty()
+                                  ? v.images.source(v.images.currentIndex())
+                                  : g_overlay.currentImage;
+        auto setVrMode = [&](int mode, const char* toast) {
+          g_overlay.setVrStereoModeFor(vidPath, mode);
+          g_overlay.saveToJson(vidPath);   // 立即落盘到 .fcc_cache/<名>.fcc.json
+          media::setStereoMode(mode);
+          v.showToast(toast);
+          ImGui::CloseCurrentPopup();
+        };
+        int cur = g_overlay.vrStereoModeFor(vidPath);
+        if (ImGui::MenuItem(_("关闭"), nullptr, cur == 0))
+          setVrMode(0, _("VR: 关"));
+        ImGui::Separator();
+        if (ImGui::MenuItem(_("左右分屏·平面 (SBS 3D)"), nullptr, cur == 1))
+          setVrMode(1, _("VR: 左右分屏"));
+        if (ImGui::MenuItem(_("上下分屏·平面 (TB 3D)"), nullptr, cur == 2))
+          setVrMode(2, _("VR: 上下分屏"));
+        ImGui::Separator();
+        if (ImGui::MenuItem(_("左右分屏 (VR180)"), nullptr, cur == 3))
+          setVrMode(3, _("VR: 左右分屏 VR180"));
+        if (ImGui::MenuItem(_("上下分屏 (VR180)"), nullptr, cur == 4))
+          setVrMode(4, _("VR: 上下分屏 VR180"));
+        if (ImGui::MenuItem(_("左右分屏 (360°全景)"), nullptr, cur == 5))
+          setVrMode(5, _("VR: 左右分屏 360°"));
+        if (ImGui::MenuItem(_("上下分屏 (360°全景)"), nullptr, cur == 6))
+          setVrMode(6, _("VR: 上下分屏 360°"));
+        // ---- 视野(FOV)调节: 观看偏好, 小FOV=畸变小视野窄, 大FOV反之 ----
+        {
+          char fovLbl[64];
+          snprintf(fovLbl, sizeof(fovLbl), "%s (%d°)", _("视野 FOV"),
+                   (int)(g_config.vrFovDeg + 0.5f));
+          if (ImGui::BeginMenu(fovLbl)) {
+          auto setFov = [&](float fov, const char* toast) {
+            g_config.vrFovDeg = std::min(150.0f, std::max(60.0f, fov));
+            s_configDirty = true;   // 持久化到 fcc.json
+            v.showToast(toast);
+            ImGui::CloseCurrentPopup();
+          };
+          if (ImGui::MenuItem(_("缩小 5°"), nullptr, false,
+                              g_config.vrFovDeg > 60.5f))
+            setFov(g_config.vrFovDeg - 5.0f, _("VR 视野: 缩小"));
+          for (int fov : {80, 90, 100, 110, 120, 130, 140}) {
+            char lbl[32];
+            snprintf(lbl, sizeof(lbl), "%d°", fov);
+            if (ImGui::MenuItem(_(lbl), nullptr,
+                                (int)(g_config.vrFovDeg + 0.5f) == fov))
+              setFov((float)fov, _("VR 视野: 已调"));
+          }
+          if (ImGui::MenuItem(_("放大 5°"), nullptr, false,
+                              g_config.vrFovDeg < 149.5f))
+            setFov(g_config.vrFovDeg + 5.0f, _("VR 视野: 放大"));
+          ImGui::EndMenu();
+          }   // end BeginMenu(fovLbl)
+        }     // end FOV label block
+        // 重置视角(拖拽旋转后一键回正; 换视频时也会自动归零)
+        if (cur >= 3 && (std::abs(v.vrYaw) > 0.01f || std::abs(v.vrPitch) > 0.01f)) {
+          if (ImGui::MenuItem(_("重置视角"))) {
+            v.vrYaw = 0;
+            v.vrPitch = 0;
+            v.needsUpdate = true;
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        ImGui::EndMenu();
+      }
       }
     }
 

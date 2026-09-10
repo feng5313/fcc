@@ -1461,6 +1461,11 @@ void vp_set_equalizer(VideoPluginHandle* h, const float* freqs, const float* gai
     if (h && h->player) try { h->player->setEqualizer(freqs, gains, count); } catch(...) {}
 }
 
+// ---- #1863 VR stereo mode (video filter chain) ----
+void vp_set_stereo_mode(VideoPluginHandle* h, int mode) {
+    if (h && h->player) try { h->player->setStereoMode(mode); } catch(...) {}
+}
+
 // ---- Music cover browsing ----
 
 // (异步构建轮询已移除: 封面列表构建为同步零解码操作，无异步结果)

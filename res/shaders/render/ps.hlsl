@@ -1,11 +1,46 @@
 
 Texture2D uTex : register(t0);
 SamplerState uSamp : register(s0);
-cbuffer PSConst : register(b0) { 
-    float uAlpha; float2 uShadowPad; float uShadowOpacity; 
+// #1863: cbuffer 扩到 16 floats (64B) — 前8个原有参数, 后6个 VR 立体重投影
+// (与 render_backend_dx11.cpp PSData 严格一致)
+cbuffer PSConst : register(b0) {
+    float uAlpha; float2 uShadowPad; float uShadowOpacity;
     float uForceOpaque; float uCheckerMode; float2 uCheckerScale;
+    float uVrMode;      // 0=关 1=equirect180(VR180标准) 2=equirect(360°全景)
+    float uVrYaw;       // 相机yaw(度)
+    float uVrPitch;     // 相机pitch(度)
+    float uVrTanHalf;   // tan(输出水平FOV/2)
+    float uVrEyeHalf;   // (保留占位: 旧鱼眼半角参数, 当前投影模型未使用)
+    float uVrAspect;    // 输出窗口 高/宽
+    float2 uVrPad;
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+// #1863: VR 球面重投影 — 输出窗口像素 → 透视相机光线 → yaw/pitch 旋转 →
+// 球面方向 → equirect180/360 反投影回源UV (正规VR播放器渲染方式)
+// 源格式判定(风主#8615后源帧数值分析): VR180分发标准=SBS每眼1:1等距柱状
+// (经度180°×纬度180°, 天顶/天底为帧上下边缘), 非圆形鱼眼。
+float2 vrProject(float2 tu) {
+    // 窗口UV → 相机空间光线 (x右 y上 z前; 窗口UV v向下故 nd.y 取负)
+    float2 nd = (tu - 0.5) * 2.0 * float2(uVrTanHalf, -uVrTanHalf * uVrAspect);
+    float3 ray = normalize(float3(nd.x, nd.y, 1.0));
+    // yaw 绕 Y 轴
+    float cy = cos(radians(uVrYaw)), sy = sin(radians(uVrYaw));
+    float3 r1 = float3(ray.x * cy + ray.z * sy, ray.y, -ray.x * sy + ray.z * cy);
+    // pitch 绕 X 轴
+    float cp = cos(radians(uVrPitch)), sp = sin(radians(uVrPitch));
+    float3 dir = float3(r1.x, r1.y * cp - r1.z * sp, r1.y * sp + r1.z * cp);
+    float lon = atan2(dir.x, dir.z);                  // [-π,π], 前方=0
+    float lat = asin(clamp(dir.y, -1.0, 1.0));        // [-π/2,π/2], 上=+
+    if (uVrMode < 1.5) {
+        // equirect180: 单眼帧1:1 = 经度180°×纬度180°, 水平中心=正前方
+        if (abs(lon) > 1.5707964) return float2(-1.0, -1.0);  // 背后无内容
+        return float2(0.5 + lon * 0.3183099, 0.5 - lat * 0.3183099);
+    }
+    // equirect360: 单眼全景帧
+    return float2(0.5 + lon * 0.1591549, 0.5 - lat * 0.3183099);
+}
+
 float4 main(PS_IN i) : SV_Target {
     float2 mn = uShadowPad; float2 mx = float2(1,1) - uShadowPad;
     bool in_ = (i.uv.x>=mn.x && i.uv.x<=mx.x && i.uv.y>=mn.y && i.uv.y<=mx.y);
@@ -19,7 +54,14 @@ float4 main(PS_IN i) : SV_Target {
             float a = uAlpha;
             return float4(g, g, g, a);
         }
-        float4 c = uTex.Sample(uSamp, tu);
+        float4 c;
+        if (uVrMode > 0.5) {
+            float2 uv = vrProject(tu);
+            if (uv.x < 0.0) return float4(0, 0, 0, uAlpha);  // VR180 视野外
+            c = uTex.Sample(uSamp, uv);
+        } else {
+            c = uTex.Sample(uSamp, tu);
+        }
         float a = (uForceOpaque > 0.5) ? uAlpha : c.a * uAlpha;
         return float4(c.rgb * a, a);
     } else {

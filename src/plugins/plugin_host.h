@@ -161,6 +161,8 @@ public:
         float  (*get_audio_balance)(VideoPluginHandle*);
         // Equalizer (multi-band firequalizer)
         void   (*set_equalizer)(VideoPluginHandle*, const float*, const float*, int);
+        // #1863 VR stereo mode (video filter chain): 0=off 1/3/5=SBS 2/4/6=TB
+        void   (*set_stereo_mode)(VideoPluginHandle*, int);
         // Music cover browsing
         int    (*music_cover_build)(VideoPluginHandle*, const char*);
         int    (*music_cover_navigate)(VideoPluginHandle*, int);
