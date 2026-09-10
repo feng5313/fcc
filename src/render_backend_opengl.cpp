@@ -144,13 +144,14 @@ public:
   // #1863: VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时上传 uniform
   void setVrViewParams(int projMode, float yawDeg, float pitchDeg,
                        float tanHalfFov, float eyeHalfRad,
-                       float winAspect) override {
+                       float winAspect, float outProj) override {
     m_vrProjMode = projMode;
     m_vrYaw = yawDeg;
     m_vrPitch = pitchDeg;
     m_vrTanHalf = tanHalfFov;
     m_vrEyeHalf = eyeHalfRad;
     m_vrAspect = winAspect;
+    m_vrOutProj = outProj;
   }
 
   TexHandle createTexture(const uint8_t *rgba, int w, int h) override {
@@ -401,16 +402,17 @@ public:
     loadUniform2fv(m_uShadowPad, 1, pad);
     loadUniform1fv(m_uShadowOpacity, 1, &shadowOpacity);
 
-    // #1863: VR 立体重投影参数（与 dx11 PS cbuffer 后 6 floats 同源语义）
+    // #1863: VR 立体重投影参数（与 dx11 PS cbuffer 后 8 floats 同源语义）
     if (m_uVrMode >= 0) {
-      float vr[6] = {(float)m_vrProjMode, m_vrYaw, m_vrPitch,
-                     m_vrTanHalf, m_vrEyeHalf, m_vrAspect};
+      float vr[7] = {(float)m_vrProjMode, m_vrYaw, m_vrPitch,
+                     m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj};
       loadUniform1fv(m_uVrMode, 1, vr);
       loadUniform1fv(m_uVrYawU, 1, vr + 1);
       loadUniform1fv(m_uVrPitch, 1, vr + 2);
       loadUniform1fv(m_uVrTanHalf, 1, vr + 3);
       loadUniform1fv(m_uVrEyeHalf, 1, vr + 4);
       loadUniform1fv(m_uVrAspect, 1, vr + 5);
+      if (m_uVrOutProj >= 0) loadUniform1fv(m_uVrOutProj, 1, vr + 6);
     }
 
     glBindTexture(GL_TEXTURE_2D, glTexId);
@@ -470,9 +472,10 @@ private:
   // #1863: VR 重投影 uniforms (shader 无声明时 location=-1, 上传自动跳过)
   GLint m_uVrMode = -1, m_uVrYawU = -1, m_uVrPitch = -1;
   GLint m_uVrTanHalf = -1, m_uVrEyeHalf = -1, m_uVrAspect = -1;
+  GLint m_uVrOutProj = -1;
   int m_vrProjMode = 0;
   float m_vrYaw = 0.f, m_vrPitch = 0.f, m_vrTanHalf = 1.f;
-  float m_vrEyeHalf = 1.5707964f, m_vrAspect = 1.f;
+  float m_vrEyeHalf = 1.5707964f, m_vrAspect = 1.f, m_vrOutProj = 0.f;
   std::unordered_map<TexHandle, TexInfo> m_textures;
   std::unordered_map<MeshHandle, MeshInfo> m_meshes;
   std::unordered_map<MeshHandle, int> m_meshDiv; // 网格细分数
@@ -549,6 +552,7 @@ private:
     m_uVrTanHalf = glGetUniformLocation(m_program, "uVrTanHalf");
     m_uVrEyeHalf = glGetUniformLocation(m_program, "uVrEyeHalf");
     m_uVrAspect = glGetUniformLocation(m_program, "uVrAspect");
+    m_uVrOutProj = glGetUniformLocation(m_program, "uVrOutProj");
 
     return true;
   }
@@ -574,6 +578,7 @@ private:
         m_uVrTanHalf = glGetUniformLocation(m_program, "uVrTanHalf");
         m_uVrEyeHalf = glGetUniformLocation(m_program, "uVrEyeHalf");
         m_uVrAspect = glGetUniformLocation(m_program, "uVrAspect");
+        m_uVrOutProj = glGetUniformLocation(m_program, "uVrOutProj");
       }
       return;
     }

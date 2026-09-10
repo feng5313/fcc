@@ -10,20 +10,37 @@ uniform float uVrPitch;    // degrees
 uniform float uVrTanHalf;  // tan(output horizontal fov / 2)
 uniform float uVrEyeHalf;  // (reserved: legacy fisheye half-angle, unused now)
 uniform float uVrAspect;   // window height / width
+uniform float uVrOutProj;  // output projection: 0=rectilinear 1=cylindrical
 in vec2 vUV;
 out vec4 oColor;
 
-// #1863: VR sphere reprojection — window pixel -> perspective ray ->
-// yaw/pitch rotation -> sphere direction -> equirect180/360 source UV
+// #1863: VR sphere reprojection — window pixel -> camera-space direction
+// (rectilinear / cylindrical) -> yaw/pitch rotation -> sphere direction ->
+// equirect180/360 source UV
 // Source format (frame numeric analysis): VR180 distribution standard =
 // SBS per-eye 1:1 equirectangular (lon 180 deg x lat 180 deg), not circular fisheye.
+// Output projection (fix for "severe distortion when rotating the view"):
+// rectilinear stretches subjects near window edges (1/cos^2); cylindrical
+// maps lon/lat linearly to pixels, so distortion stays constant at any yaw/pitch.
 vec2 vrProject(vec2 tu) {
-    vec2 nd = (tu - 0.5) * 2.0 * vec2(uVrTanHalf, -uVrTanHalf * uVrAspect);
-    vec3 ray = normalize(vec3(nd.x, nd.y, 1.0));
+    vec3 dir;
+    if (uVrOutProj > 0.5) {
+        // cylindrical (equidistant): lon/lat linear in pixel coords
+        float lonHalf = atan(uVrTanHalf);               // horizontal half-fov
+        float latHalf = atan(uVrTanHalf * uVrAspect);   // vertical half-fov
+        float lon = (tu.x - 0.5) * 2.0 * lonHalf;
+        float lat = (0.5 - tu.y) * 2.0 * latHalf;       // window v is down
+        float cl = cos(lat);
+        dir = vec3(sin(lon) * cl, sin(lat), cos(lon) * cl);
+    } else {
+        // rectilinear: window UV -> camera-space ray (window v is down)
+        vec2 nd = (tu - 0.5) * 2.0 * vec2(uVrTanHalf, -uVrTanHalf * uVrAspect);
+        dir = normalize(vec3(nd.x, nd.y, 1.0));
+    }
     float cy = cos(radians(uVrYaw)), sy = sin(radians(uVrYaw));
-    vec3 r1 = vec3(ray.x * cy + ray.z * sy, ray.y, -ray.x * sy + ray.z * cy);
+    vec3 r1 = vec3(dir.x * cy + dir.z * sy, dir.y, -dir.x * sy + dir.z * cy);
     float cp = cos(radians(uVrPitch)), sp = sin(radians(uVrPitch));
-    vec3 dir = vec3(r1.x, r1.y * cp - r1.z * sp, r1.y * sp + r1.z * cp);
+    dir = vec3(r1.x, r1.y * cp - r1.z * sp, r1.y * sp + r1.z * cp);
     float lon = atan(dir.x, dir.z);              // [-PI,PI], forward=0
     float lat = asin(clamp(dir.y, -1.0, 1.0));   // [-PI/2,PI/2], up=+
     if (uVrMode < 1.5) {

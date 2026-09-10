@@ -30,6 +30,10 @@ struct FccConfig {
     // 业界VR播放器(SKYBOX/DeoVR)屏幕模式均提供此调节(60~150°)。
     // 默认130°: 离线模拟实测 90/110°主体占比过大(近距VR源), 140°边缘现广角感。
     float vrFovDeg = 130.0f;
+    // #1863: VR 输出投影 — 0=透视rectilinear(静止直线平直, 转动主体偏离中心
+    // 时 1/cos² 拉伸), 1=圆柱cylindrical(lon/lat与像素线性对应, 转动任意位置
+    // 畸变恒定, 水平直线略弯)。默认圆柱: 治"转动视角畸变严重"(风主#8617)。
+    int vrOutProj = 1;
 
     // 交互
     int clickThresholdMs = 500;   // 点击检测阈值（毫秒）

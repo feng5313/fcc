@@ -903,7 +903,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPx = (imageShadowEnabled() && !aqShadowOff)
                          ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     // #1863: 默认关闭 VR 重投影(视频分支按需开启; 防切图后旧参数残留)
-    render::g_backend->setVrViewParams(0, 0, 0, 1.0f, 1.5707964f, 1.0f);
+    render::g_backend->setVrViewParams(0, 0, 0, 1.0f, 1.5707964f, 1.0f, 0.0f);
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
@@ -944,12 +944,14 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             else if (vrMode == 5 || vrMode == 6) vrProj = 2.f;
             // 输出水平FOV可调(g_config.vrFovDeg, 菜单"VR/视野"): 透视自然度与
             // 视野宽度的权衡 — 小FOV边缘畸变小, 大FOV视野大但rectilinear拉伸感强。
-            // 末实参=eyeHalf(旧鱼眼参数已弃, 占位)。
+            // 末两参: eyeHalf(旧鱼眼参数已弃, 占位) + outProj(输出投影,
+            // 圆柱模式转动视角畸变恒定, 治"转动畸变严重")。
             const float kDeg2Rad = 3.14159265f / 180.0f;
             float tanHalf = tanf(g_config.vrFovDeg * 0.5f * kDeg2Rad);
-            render::g_backend->setVrViewParams((int)vrProj, v.vrYaw, v.vrPitch,
-                                               tanHalf, 1.5707964f,
-                                               dispW > 1.0f ? dispH / dispW : 1.0f);
+            render::g_backend->setVrViewParams(
+                (int)vrProj, v.vrYaw, v.vrPitch, tanHalf, 1.5707964f,
+                dispW > 1.0f ? dispH / dispW : 1.0f,
+                g_config.vrOutProj == 1 ? 1.0f : 0.0f);
         }
 
         static render::MeshHandle s_fastQuad = render::INVALID_MESH;

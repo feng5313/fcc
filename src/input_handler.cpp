@@ -2950,11 +2950,45 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         constexpr float kDegPerPx = 0.16f;
         v.vrYaw += dx * kDegPerPx;
         v.vrPitch -= dy * kDegPerPx;
-        // VR180(mode3/4): 经度仅±90°, yaw超±89°全是背后黑屏 → 钳制;
-        // 360(mode5/6): 全景可绕圈, 不钳制
-        if (g_overlay.vrStereoModeFor(v.currentSource) <= 4)
-          v.vrYaw = std::clamp(v.vrYaw, -89.0f, 89.0f);
-        v.vrPitch = std::clamp(v.vrPitch, -89.0f, 89.0f);
+        // VR180(mode3/4): 源经度仅±90°, 且实测拼接黑边弧形区约从±85°开始
+        // (非90°硬边界), 视窗超出即露黑区; 主体越接近视窗边缘 rectilinear
+        // 拉伸越重(1/cos²) → yaw 按FOV动态钳制在源内容内, 余量7°避开黑边弧:
+        // e.g. FOV130° → yaw≤±18°, 主体相对视窗偏角≤18° → 拉伸≤1.11倍(几乎无感)。
+        // pitch: 两重约束 —
+        //   a) 极区(|lat|>75°)为源强拉伸区+黑边(天顶/天底整行像素展开);
+        //   b) pitch 倾斜时视窗"斜角"经度会向±90°收敛(数值: FOV110/pitch34
+        //      时角点 lon_final=88° → 四角黑弧, 风主实测"上下两端畸变严重"),
+        //      要求角点 lon_f ≤ 82°: tan82·(C·cos p − S·sin p) ≥ X,
+        //      C=cos hHalf·cos vHalf, S=sin vHalf, X=sin hHalf·cos vHalf
+        //      → p ≤ acos(X/R) − φ,  R=√(C²+S²), φ=atan2(S,C)。
+        // 360(mode5/6): yaw 可绕圈不钳; pitch 同样钳制防极点拉丝入画。
+        constexpr float kD2R = 0.0174532925f;
+        constexpr float kYawMargin = 7.0f;    // 源经度黑边弧起始≈±85°
+        constexpr float kPolarSafe = 75.0f;   // 极区安全纬度: 以上内容拉伸+黑边
+        constexpr float kSeamSafe = 82.0f;    // 角点经度安全界: 黑边弧再留3°
+        const float halfFov = g_config.vrFovDeg * 0.5f;
+        const float aspect =
+            g_viewer.screenW > 1.0f ? g_viewer.screenH / g_viewer.screenW
+                                    : 0.5625f;
+        const float vHalfFov =
+            atanf(tanf(halfFov * kD2R) * aspect) / kD2R;  // 垂直视窗半角(度)
+        if (g_overlay.vrStereoModeFor(v.currentSource) <= 4) {
+            const float yawMax = 90.0f - halfFov - kYawMargin;
+            v.vrYaw = std::clamp(v.vrYaw, -yawMax, yawMax);
+        }
+        // pitch 上限 = min(极区约束, 角点经度约束)
+        const float hHalfRad = halfFov * kD2R;
+        const float vHalfRad = vHalfFov * kD2R;
+        const float Cc = cosf(hHalfRad) * cosf(vHalfRad);
+        const float Sv = sinf(vHalfRad);
+        const float Rr = sqrtf(Cc * Cc + Sv * Sv);
+        const float Xr = sinf(hHalfRad) * cosf(vHalfRad) /
+                         tanf(kSeamSafe * kD2R) / Rr;
+        float pCorner = 90.0f;
+        if (Xr < 1.0f) pCorner = acosf(Xr) / kD2R - atan2f(Sv, Cc) / kD2R;
+        const float pitchMax = std::min(kPolarSafe - vHalfFov - 2.0f,
+                                        std::max(0.0f, pCorner - 2.0f));
+        v.vrPitch = std::clamp(v.vrPitch, -pitchMax, pitchMax);
         v.needsUpdate = true;
         s_rmbVrPanLastX = (float)cursorPos.x;
         s_rmbVrPanLastY = (float)cursorPos.y;

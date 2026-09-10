@@ -167,13 +167,14 @@ public:
   // ---- #1863 VR 立体重投影 (equirect 贴球 + 透视相机, 正规VR眼镜渲染管线) ----
   // projMode: 0=关 1=equirect180(VR180标准) 2=equirect(360°全景)
   // yawDeg/pitchDeg: 相机视角(度); tanHalfFov=tan(输出水平FOV/2)
-  // eyeHalfRad: 鱼眼半角(弧度, 180°鱼眼=π/2); winAspect: 输出窗口 高/宽
+  // eyeHalfRad: (旧鱼眼半角参数, 已弃占位); winAspect: 输出窗口 高/宽
+  // outProj: 输出投影 0=透视rectilinear 1=圆柱cylindrical(转动畸变恒定)
   // 默认空实现(后端不支持时 VR 模式退化为平面显示)。
   virtual void setVrViewParams(int projMode, float yawDeg, float pitchDeg,
                                float tanHalfFov, float eyeHalfRad,
-                               float winAspect) {
+                               float winAspect, float outProj = 0.0f) {
     (void)projMode; (void)yawDeg; (void)pitchDeg;
-    (void)tanHalfFov; (void)eyeHalfRad; (void)winAspect;
+    (void)tanHalfFov; (void)eyeHalfRad; (void)winAspect; (void)outProj;
   }
   // 使用纹理、MVP 矩阵、alpha 渲染网格。
   // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。

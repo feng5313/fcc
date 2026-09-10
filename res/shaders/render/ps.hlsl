@@ -12,24 +12,38 @@ cbuffer PSConst : register(b0) {
     float uVrTanHalf;   // tan(输出水平FOV/2)
     float uVrEyeHalf;   // (保留占位: 旧鱼眼半角参数, 当前投影模型未使用)
     float uVrAspect;    // 输出窗口 高/宽
-    float2 uVrPad;
+    float uVrOutProj;   // 输出投影: 0=透视rectilinear(直线平直) 1=圆柱cylindrical(转动畸变恒定)
+    float uVrPad;
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
-// #1863: VR 球面重投影 — 输出窗口像素 → 透视相机光线 → yaw/pitch 旋转 →
-// 球面方向 → equirect180/360 反投影回源UV (正规VR播放器渲染方式)
+// #1863: VR 球面重投影 — 输出窗口像素 → 相机本地方向(透视/圆柱) → yaw/pitch
+// 旋转 → 球面方向 → equirect180/360 反投影回源UV (正规VR播放器渲染方式)
 // 源格式判定(风主#8615后源帧数值分析): VR180分发标准=SBS每眼1:1等距柱状
 // (经度180°×纬度180°, 天顶/天底为帧上下边缘), 非圆形鱼眼。
+// 输出投影(风主"转动视角畸变严重"根治): rectilinear 转动时主体必然偏离视窗
+// 中心 → 1/cos² 边缘拉伸; cylindrical 与像素线性对应 → 任意转动位置畸变恒定。
 float2 vrProject(float2 tu) {
-    // 窗口UV → 相机空间光线 (x右 y上 z前; 窗口UV v向下故 nd.y 取负)
-    float2 nd = (tu - 0.5) * 2.0 * float2(uVrTanHalf, -uVrTanHalf * uVrAspect);
-    float3 ray = normalize(float3(nd.x, nd.y, 1.0));
+    float3 dir;
+    if (uVrOutProj > 0.5) {
+        // 圆柱(等距圆柱): lon/lat 与像素坐标线性对应, 像素方形(vHalf=hHalf*aspect)
+        float lonHalf = atan(uVrTanHalf);                 // 水平视窗半角(弧度)
+        float latHalf = atan(uVrTanHalf * uVrAspect);     // 垂直视窗半角(弧度)
+        float lon = (tu.x - 0.5) * 2.0 * lonHalf;
+        float lat = (0.5 - tu.y) * 2.0 * latHalf;         // 窗口v向下 → lat取负
+        float cl = cos(lat);
+        dir = float3(sin(lon) * cl, sin(lat), cos(lon) * cl);
+    } else {
+        // 透视rectilinear: 窗口UV → 相机空间光线 (x右 y上 z前; v向下故nd.y取负)
+        float2 nd = (tu - 0.5) * 2.0 * float2(uVrTanHalf, -uVrTanHalf * uVrAspect);
+        dir = normalize(float3(nd.x, nd.y, 1.0));
+    }
     // yaw 绕 Y 轴
     float cy = cos(radians(uVrYaw)), sy = sin(radians(uVrYaw));
-    float3 r1 = float3(ray.x * cy + ray.z * sy, ray.y, -ray.x * sy + ray.z * cy);
+    float3 r1 = float3(dir.x * cy + dir.z * sy, dir.y, -dir.x * sy + dir.z * cy);
     // pitch 绕 X 轴
     float cp = cos(radians(uVrPitch)), sp = sin(radians(uVrPitch));
-    float3 dir = float3(r1.x, r1.y * cp - r1.z * sp, r1.y * sp + r1.z * cp);
+    dir = float3(r1.x, r1.y * cp - r1.z * sp, r1.y * sp + r1.z * cp);
     float lon = atan2(dir.x, dir.z);                  // [-π,π], 前方=0
     float lat = asin(clamp(dir.y, -1.0, 1.0));        // [-π/2,π/2], 上=+
     if (uVrMode < 1.5) {

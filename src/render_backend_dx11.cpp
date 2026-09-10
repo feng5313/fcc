@@ -207,13 +207,15 @@ public:
 
     // #1863: VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时写入 PS cbuffer
     void setVrViewParams(int projMode, float yawDeg, float pitchDeg,
-                         float tanHalfFov, float eyeHalfRad, float winAspect) override {
+                         float tanHalfFov, float eyeHalfRad, float winAspect,
+                         float outProj) override {
         m_vrProjMode = projMode;
         m_vrYaw = yawDeg;
         m_vrPitch = pitchDeg;
         m_vrTanHalf = tanHalfFov;
         m_vrEyeHalf = eyeHalfRad;
         m_vrAspect = winAspect;
+        m_vrOutProj = outProj;
     }
 
     TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
@@ -448,11 +450,11 @@ public:
         // #1863: 16 floats = 64B — 前8个为原有参数, 后8个为 VR 立体重投影参数
         // (projMode 0=关 1=equirect180(VR180) 2=equirect360全景; yaw/pitch 度;
         // tanHalfFov=tan(输出水平FOV/2); eyeHalfRad=旧鱼眼参数已弃占位;
-        // winAspect=窗口高/宽)
+        // winAspect=窗口高/宽; outProj 0=透视rectilinear 1=圆柱cylindrical)
         struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY;
-                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrPad1,vrPad2; }
+                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrOutProj,vrPad2; }
             psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY,
-                       (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, 0.f, 0.f };
+                       (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj, 0.f };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
@@ -1287,6 +1289,7 @@ private:
     float m_vrTanHalf = 1.f;   // tan(输出水平FOV/2), 90°FOV=1.0
     float m_vrEyeHalf = 1.5707964f; // (旧鱼眼半角, 已弃占位; cbuffer布局不动)
     float m_vrAspect = 1.f;    // 输出窗口 高/宽
+    float m_vrOutProj = 0.f;   // 输出投影: 0=透视rectilinear 1=圆柱cylindrical
     ID3D11SamplerState* m_samplerWrap = nullptr;
     ID3D11SamplerState* m_samplerPoint = nullptr; // POINT过滤(像素点对点)
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;

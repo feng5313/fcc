@@ -127,6 +127,25 @@ bool rpcMedia(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // ---- set_out_proj: 切输出投影 0=透视rectilinear 1=圆柱cylindrical ----
+    if (!strcmp(op, "set_out_proj")) {
+        if (!args.contains("proj") || !args["proj"].is_number_integer()) {
+            out["error"] = "set_out_proj: missing int 'proj' (0/1)";
+            return true;
+        }
+        int proj = args["proj"].get<int>();
+        if (proj < 0 || proj > 1) {
+            out["error"] = "set_out_proj: proj must be 0(rectilinear) or 1(cylindrical)";
+            return true;
+        }
+        bool ok = mainThreadSync<bool>(
+            [proj] { g_config.vrOutProj = proj; return true; }, false);
+        if (!ok) { out["error"] = "set_out_proj: main thread busy"; return true; }
+        out["ok"] = true;
+        out["vr_out_proj"] = proj;
+        return true;
+    }
+
     out["error"] = std::string("media: unknown op '") + op + "'";
     return true;
 }

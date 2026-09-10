@@ -684,6 +684,7 @@ static json configToJson() {
   j["shadow"]["spread"] = g_config.shadowSpread;
   // #1863: VR 重投影输出FOV
   j["video"]["vr_fov_deg"] = g_config.vrFovDeg;
+  j["video"]["vr_out_proj"] = g_config.vrOutProj;
   // Zoom
   j["zoom"]["min_scale"] = g_config.minScale;
   j["zoom"]["speed_factor"] = g_config.zoomSpeedFactor;
@@ -950,6 +951,8 @@ static void jsonToConfig(const json &j) {
   // #1863: VR 重投影输出FOV (合理区间钳制防脏数据)
   g_config.vrFovDeg = get("video", "vr_fov_deg", g_config.vrFovDeg);
   g_config.vrFovDeg = std::min(150.0f, std::max(60.0f, g_config.vrFovDeg));
+  g_config.vrOutProj = get("video", "vr_out_proj", g_config.vrOutProj);
+  if (g_config.vrOutProj < 0 || g_config.vrOutProj > 1) g_config.vrOutProj = 1;
   // Zoom
   g_config.minScale = get("zoom", "min_scale", g_config.minScale);
   g_config.zoomSpeedFactor =
@@ -2628,6 +2631,24 @@ void renderContextMenu() {
           ImGui::EndMenu();
           }   // end BeginMenu(fovLbl)
         }     // end FOV label block
+        // 输出投影: 圆柱=转动视角时主体畸变恒定(治转动变形); 透视=直线平直
+        if (ImGui::BeginMenu(_("画面模式"))) {
+          if (ImGui::MenuItem(_("全景视角 (转动不变形)"), nullptr,
+                              g_config.vrOutProj == 1)) {
+            g_config.vrOutProj = 1;
+            s_configDirty = true;
+            v.showToast(_("画面模式: 全景视角"));
+            ImGui::CloseCurrentPopup();
+          }
+          if (ImGui::MenuItem(_("平面视角 (直线平直)"), nullptr,
+                              g_config.vrOutProj == 0)) {
+            g_config.vrOutProj = 0;
+            s_configDirty = true;
+            v.showToast(_("画面模式: 平面视角"));
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::EndMenu();
+        }
         // 重置视角(拖拽旋转后一键回正; 换视频时也会自动归零)
         if (cur >= 3 && (std::abs(v.vrYaw) > 0.01f || std::abs(v.vrPitch) > 0.01f)) {
           if (ImGui::MenuItem(_("重置视角"))) {
