@@ -365,14 +365,11 @@ public:
   bool hasFsEmitters() const;
   // 全屏系统整帧: 独立全屏RT(静态FBO+D24)+FS物理+渲染+回读。GL owner线程
   // 调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(可降采样)。
-  // 返回是否有emitter渲染 (像素写入pixelBuffer, RGBA, GL bottom-up行序)
+  // 返回是否有emitter渲染 (像素写入pixelBuffer, 预乘BGRA(GL_BGRA回读, 预乘
+  // 已由GL混合GL_ONE/INV_SRC_ALPHA完成), GL bottom-up行序 — 供UPLW全穿透
+  // overlay窗口直接呈现, 见platform_win32 platformFsOverlayUpdate)
   bool renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                         float dt, int winW, int winH);
-  // 全屏粒子像素覆盖tile矩形 (屏幕坐标) — 主线程consume写入/
-  // updateWindowHitRegion读取(同线程), 类似设置面板区域并入命中区域
-  static void fsSetTileRects(std::vector<float> &&rects);
-  static int fsTileRectCount();
-  static bool fsTileRect(int i, float &l, float &t, float &r, float &b);
 
 private:
   void setScreenSize(int w, int h) {
@@ -571,8 +568,11 @@ private:
     bool lmbWasDown = false;
   };
   MouseInteractState fsMouse_;
-  // #1855: FS世界尺寸(=窗口, renderFsToPixels每帧刷新; 供emit位姿/半径基准)
+  // #1855: FS世界尺寸(=窗口显示px, renderFsToPixels每帧刷新; 供emit位姿基准)
   float fsScopeW_ = 0.0f, fsScopeH_ = 0.0f;
+  // #1855R2: 显示→RT坐标比例 (CS物理域=RT px, vs_particle ndc=pos/(uScreenSize/2);
+  // 发射盒/边界/鼠标world必须×此比例, 否则4K下为2×=交互位置偏离+发射盒越视口闪烁)
+  float fsWorldK_ = 1.0f;
 
   // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
   float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;

@@ -5,6 +5,7 @@
 
 #ifdef _WIN32
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <windows.h>
@@ -84,6 +85,17 @@ void invalidateHitRegionCache();
 
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
+
+// === #1855R2: 全屏粒子(发射位置=5)UPLW全穿透overlay呈现层 ===
+// WS_EX_LAYERED|WS_EX_TRANSPARENT = 整窗鼠标穿透(点击/悬停直达桌面),
+// 鼠标吸引/驱离由GetCursorPos全局轮询驱动, 穿透与交互共存。
+// bgra = 预乘BGRA bottom-up (GL GL_BGRA回读直出), 尺寸w×h=RT尺寸
+// (可降采样), UPLW按窗口尺寸(全屏)拉伸呈现。
+void platformFsOverlayUpdate(const uint8_t *bgra, int w, int h);
+/// 隐藏overlay (FS未渲染/粒子关闭/切视频/壁纸模式; 隐藏后零开销)
+void platformFsOverlayHide();
+/// 销毁overlay (程序退出)
+void platformFsOverlayShutdown();
 
 #endif // _WIN32
 

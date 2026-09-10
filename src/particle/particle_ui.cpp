@@ -112,21 +112,6 @@ static EmitterConfig *emById(int id) {
   return &sys->getEmitter(raw);
 }
 
-// #1855: 全屏粒子像素覆盖tile矩形 (屏幕坐标l,t,r,b四元组)。
-// 主线程consume写入 / updateWindowHitRegion读取 — 严格同线程, 无需锁。
-static std::vector<float> s_fsTileRects;
-void ParticleUI::fsSetTileRects(std::vector<float> &&rects) {
-  s_fsTileRects = std::move(rects);
-}
-int ParticleUI::fsTileRectCount() { return (int)(s_fsTileRects.size() / 4); }
-bool ParticleUI::fsTileRect(int i, float &l, float &t, float &r, float &b) {
-  if (i < 0 || (size_t)(i * 4 + 3) >= s_fsTileRects.size()) return false;
-  l = s_fsTileRects[i * 4 + 0];
-  t = s_fsTileRects[i * 4 + 1];
-  r = s_fsTileRects[i * 4 + 2];
-  b = s_fsTileRects[i * 4 + 3];
-  return true;
-}
 
 // ============================================================================
 // #1654: 带左右微调按钮的滑动条 (参考图片编辑器面板 editor_ui.cpp 的实现)
@@ -4119,6 +4104,8 @@ void ParticleUI::syncAllEmitterTransforms() {
 // #1855(风主#8589): FS系统发射器位姿 — 世界=整个屏幕(原点=屏心, Y+向上),
 // 发射盒=整屏(mode5唯一可达; 含逆风扩展让风生粒子从屏外吹入)。
 // 鱼群不受水面mask约束由FS系统永不设mask天然保证(无mask=全域洄游)。
+// #1855R2: 输出坐标×fsWorldK_换算到CS物理域(=RT px, 与主系统#1681同款
+// "CS物理在RT空间运行"), 否则RT<显示(4K k=0.5)时盒=2×视口=边缘闪烁根因。
 void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
                                     EmitterConfig &e) const {
   // 帧内fsScope(=窗口)优先; 首帧未跑时回退viewer屏幕尺寸(screenW_此时
@@ -4127,15 +4114,16 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
             : (g_viewer.screenW > 0 ? (float)g_viewer.screenW : (float)screenW_);
   float sh = fsScopeH_ > 0.0f ? fsScopeH_
             : (g_viewer.screenH > 0 ? (float)g_viewer.screenH : (float)screenH_);
+  const float k = fsWorldK_; // 显示→RT比例 (renderFsToPixels每帧刷新)
   const int t = s.selectedType;
   const bool isFish = (t == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode; // =5
   e.viewAngle = s.viewAngle;               // per-emitter视角(#1699R6)
-  // per-emitter 面板风 (#1655, 与applyEmitterPose同款)
+  // per-emitter 面板风 (#1655, 与applyEmitterPose同款); 风力=加速度×k同域
   {
     float windRad = s.windDirection * 3.14159265f / 180.0f;
-    e.windBaseX = sinf(windRad) * s.windStrength;
-    e.windBaseY = cosf(windRad) * s.windStrength;
+    e.windBaseX = sinf(windRad) * s.windStrength * k;
+    e.windBaseY = cosf(windRad) * s.windStrength * k;
     e.windTurbulence = s.turbulence;
   }
   // 逆风扩展 (mode0同款公式, 域=整屏): 风生粒子从屏外逆风侧生成再吹入
@@ -4152,12 +4140,12 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
       upSizeY = fabsf(wdy) * sh * f;
     }
   }
-  // 全屏发射盒: 整屏满幅(鱼群CS域钳按发射盒→全域游动)
-  e.posX = upShiftX;
-  e.posY = upShiftY;
+  // 全屏发射盒: 整屏满幅×k (鱼群CS域钳按发射盒→全域游动; 盒恰好=视口+逆风缘)
+  e.posX = upShiftX * k;
+  e.posY = upShiftY * k;
   e.posZ = 0;
-  e.sizeX = sw + upSizeX;
-  e.sizeY = sh + upSizeY;
+  e.sizeX = (sw + upSizeX) * k;
+  e.sizeY = (sh + upSizeY) * k;
   e.sizeZ = 200;
   // #1800同款: 鱼群dirCone=自身风向单位向量(洄游群fsv9行进方向源)
   if (isFish) {
@@ -4530,9 +4518,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   bool toFs = (s.emitPositionMode == 5 && g_particleSystemFS &&
                selType != (int)ParticleType::Ripple &&
                selType != (int)ParticleType::Splash);
-  if (toFs)
+  if (toFs) {
+    // #8597(风主): 全屏模式鱼群在桌面暗底上显示 → 光照强度恒1(方向光+环境光
+    // 默认档), 不随面板滑条 — 面板值面向图片亮底调校, 全屏暗底会偏暗
+    e.lightDirStr = 1.0f;
     outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(e)));
-  else
+  } else
     outIds.push_back(g_particleSystem->addEmitter(e));
 }
 
@@ -5483,8 +5474,11 @@ bool ParticleUI::hasFsEmitters() const {
 }
 
 // #1855(风主#8589): 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
-// 架构: 与主系统(图片区RT=图片AABB)完全隔离的第二次渲染目标, 走默认
-// PBO→DX11流纹理→dx11DrawTexturedRectMasked合成管线(无新窗口);
+// 架构(#1855R2修订): 与主系统完全隔离的第二次渲染目标; 回读像素=预乘BGRA
+// (GL混合GL_ONE/INV_SRC_ALPHA已预乘, glReadPixels GL_BGRA直出) 由主线程
+// 呈现到UPLW全穿透overlay窗口(platformFsOverlayUpdate) — 不占主swapchain、
+// 不进窗口区域 → FS粒子像素永不拦截鼠标(SetWindowRgn在DComp窗口同时裁剪
+// 渲染+命中, 区域方案无法"可见且穿透", 这是区域方案闪烁+拦截的根因)。
 // 世界=整屏(原点=屏心, RT可降采样), 永不设水面/地面mask → 全屏鱼群
 // 不受水面mask约束(无mask=全域洄游)。
 // 调用: GL owner线程(runParticleGLCore), 与图片RT渲染同帧先后无关。
@@ -5600,27 +5594,33 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
 
   // 世界/RT尺寸语义与主系统#1778R7同构: setScreenSize=RT(渲染),
-  // setWorldScreenSize=显示空间(=窗口) — 鼠标/游速等世界语义不受降采样影响
+  // setWorldScreenSize=显示空间(=窗口) — 透视(#1803 focalLen)/uCollision等
+  // 世界语义不受降采样影响。fsWorldK_=显示→RT坐标比例: CS物理域=RT px
+  // (vs_particle ndc=pos/(uScreenSize*0.5), #1681主系统同款), 发射盒/边界/
+  // 鼠标world必须×k, 否则RT<显示(4K降采样k=0.5)时全为2× → 交互位置偏离
+  // 屏幕边缘外+发射盒越视口=粒子在屏幕边缘消失/重现(闪烁根因)。
   g_particleSystemFS->setScreenSize(w, h);
   g_particleSystemFS->setWorldScreenSize(winW, winH);
   fsScopeW_ = (float)winW;
   fsScopeH_ = (float)winH;
+  fsWorldK_ = (winW > 0) ? (float)w / (float)winW : 1.0f;
+  const float k = fsWorldK_;
 
   // 每帧重算FS slot发射器位姿 (面板实时值同步, 同syncAllEmitterTransforms)
   syncFsEmitterTransforms();
 
-  // FS env: 独立实例, 边界=整屏±margin; 永不设mask(水面/地面/天空全无)
+  // FS env: 独立实例, 边界=整屏±margin(×k换算到RT域); 永不设mask(水面/地面/天空全无)
   {
     Environment &env = g_particleSystemFS->getEnvironment();
-    float margX = (float)winW * 0.15f;
-    float margY = (float)winH * 0.15f;
-    env.boundMinX = -(float)winW * 0.5f - margX;
-    env.boundMaxX = (float)winW * 0.5f + margX;
-    env.boundMinY = -(float)winH * 0.5f - margY;
-    env.boundMaxY = (float)winH * 0.5f + margY;
+    float margX = (float)winW * 0.15f * k;
+    float margY = (float)winH * 0.15f * k;
+    env.boundMinX = -(float)winW * 0.5f * k - margX;
+    env.boundMaxX = (float)winW * 0.5f * k + margX;
+    env.boundMinY = -(float)winH * 0.5f * k - margY;
+    env.boundMaxY = (float)winH * 0.5f * k + margY;
     env.boundMinZ = -800.0f;
     env.boundMaxZ = 800.0f;
-    env.groundY = -(float)winH * 0.5f;
+    env.groundY = -(float)winH * 0.5f * k;
     env.viewScale = 1.0f;
     env.viewPivotX = 0.0f;
     env.viewPivotY = 0.0f;
@@ -5633,21 +5633,23 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.windScale = 0.1f;
     env.windTimeScale = 0.3f;
     // 外部风(微风/声浪)同源 (#1686: 面板风已per-emitter, 全局env风恒0)
-    float bx = getBreezeForceX(), by = getBreezeForceY();
-    float ax = getDirectWindForceX() + getClothWindForceX();
-    float ay = getDirectWindForceY() + getClothWindForceY();
+    // 风力=加速度(px/s²) → 与位置同域×k, 保证轨迹视觉速度不随降采样翻倍
+    float bx = getBreezeForceX() * k, by = getBreezeForceY() * k;
+    float ax = (getDirectWindForceX() + getClothWindForceX()) * k;
+    float ay = (getDirectWindForceY() + getClothWindForceY()) * k;
     env.breezeWindX = bx;
     env.breezeWindY = -by;
     env.airwaveWindX = ax;
     env.airwaveWindY = -ay;
 
     // 鼠标交互 (与updateAndRender同逻辑, 状态独立fsMouse_防双实例互串):
-    // 世界=整屏原点屏心 → 屏幕坐标直接减屏心 (Y翻转向正)
+    // 世界=RT域原点屏心 → 屏幕坐标减屏心后×k (Y翻转向正);
+    // mouseInside保持显示域判定(屏幕内外语义, 与比例无关)
     const auto &msmp = mousesample::get();
     float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
     float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
-    env.mouseWorldX = mx - (float)winW * 0.5f;
-    env.mouseWorldY = (float)winH * 0.5f - my;
+    env.mouseWorldX = (mx - (float)winW * 0.5f) * k;
+    env.mouseWorldY = ((float)winH * 0.5f - my) * k;
     env.mouseInside =
         (mx >= 0.0f && mx <= (float)winW && my >= 0.0f && my <= (float)winH);
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
@@ -5729,6 +5731,25 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   size_t frameSize = (size_t)w * h * 4;
+  // #1855R2: 回读格式GL_BGRA — UPLW overlay需要预乘BGRA(小端字节序B,G,R,A);
+  // 预乘已由GL混合(GL_ONE/INV_SRC_ALPHA)在RT内完成, GL_BGRA直出免CPU逐像素
+  // swizzle。个别驱动不支持GL_BGRA回读(glGetError非零) → 首帧探测一次,
+  // 失败永久回退GL_RGBA+CPU swizzle(仅此路径付逐像素开销)。
+  enum { kReadGlBgra = 0x80E1, kReadGlRgba = 0x1908 };
+  static int s_readFmt = -1; // -1=未探测
+  if (s_readFmt == -1) {
+    while (glGetError() != 0) {
+    } // 清历史错误
+    glReadPixels(0, 0, 1, 1, kReadGlBgra, GL_UNSIGNED_BYTE, pixelBuffer);
+    s_readFmt = (glGetError() == 0) ? kReadGlBgra : kReadGlRgba;
+  }
+  auto fsSwizzleIfRgba = [&](void *dst) {
+    if (s_readFmt != kReadGlRgba || !dst)
+      return;
+    uint8_t *px = (uint8_t *)dst;
+    for (size_t i = 0; i < frameSize; i += 4)
+      std::swap(px[i], px[i + 2]); // RGBA→BGRA
+  };
   if (pMapRange2 && pUnmapBuf2) {
     static unsigned int s_pbo[2] = {0, 0};
     static int s_pboIdx = 0;
@@ -5749,7 +5770,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
       s_pboReady = 0;
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
+    glReadPixels(0, 0, w, h, s_readFmt, GL_UNSIGNED_BYTE, nullptr);
     if (s_pboReady > 0) {
       int prev = 1 - s_pboIdx;
       glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
@@ -5758,19 +5779,22 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
       if (ptr) {
         memcpy(pixelBuffer, ptr, frameSize);
         pUnmapBuf2(GL_PIXEL_PACK_BUFFER);
+        fsSwizzleIfRgba(pixelBuffer);
       } else {
         memset(pixelBuffer, 0, frameSize);
       }
     } else {
       // 首帧同步回读 (同Z6c-v2 FIX: 首个消费帧即有真实内容)
       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+      glReadPixels(0, 0, w, h, s_readFmt, GL_UNSIGNED_BYTE, pixelBuffer);
+      fsSwizzleIfRgba(pixelBuffer);
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     s_pboIdx = 1 - s_pboIdx;
     s_pboReady++;
   } else {
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+    glReadPixels(0, 0, w, h, s_readFmt, GL_UNSIGNED_BYTE, pixelBuffer);
+    fsSwizzleIfRgba(pixelBuffer);
   }
 
   pBindFBO(GL_FRAMEBUFFER, 0);
