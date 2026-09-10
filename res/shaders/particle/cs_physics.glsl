@@ -788,11 +788,19 @@ void main(){
                     //     (转身权重→1: 速度×0.5巡航+方向±75°随机侧偏
                     //     =每鱼随机左右绕1/4圈弧转身);
                     //   回转对准后再次快速穿回鼠标, 如此循环(连续场无翻转点
-                    //   无状态机; 航向ĥ=当前速度方向: 穿越鼠标瞬间ĥ连续,
-                    //   前导点冻结于冲刺方向=越过点前不折返)。
-                    vec2 h2 = (length(vel.xy) > 6.0)
-                            ? normalize(vel.xy)
-                            : normalize(toMouse + vec2(1e-3, 0.0));
+                    //   无状态机; 前导点冻结于冲刺方向=越过点前不折返)。
+                    // #1869(风主#8621"原地快速绕自身旋转转身/抖动"根治):
+                    //   航向源h2=头朝向(yawVel持久状态) — 旧值=速度水平投影
+                    //   normalize(门限6px/s), 垂直游动/悬停时|vel.xy|低信噪比
+                    //   =噪声方向, 而h2以mixCap(0.88)权重驱动交互目标方向
+                    //   → 高刚度seek(×10)拉速度矢量乱转 → 水平投影更乱 → 正反馈
+                    //   闭环 = 原地自旋根因(数值模拟实证: 鱼在距鼠标~940px的
+                    //   80×70px区域以4000°/s连续旋转1067ms, EMA(τ=16ms)死跟
+                    //   +大角差kAF=1瞬跳放大)。头朝向=EMA平滑持久状态, 无速度
+                    //   反馈环天然稳定; 高速时头≡速度方向语义自动一致(EMA收敛),
+                    //   低速时冻结稳定; 映射: yawRaw=atan2(-vx,vy) → 单位速度
+                    //   方向(vx,vy)∝(-cos(yawVel), sin(yawVel))。
+                    vec2 h2 = vec2(-cos(yawVel), sin(yawVel));
                     vec2 toT = toMouse + h2 * fishO3;
                     float tL = length(toT);
                     if(tL > 2.0){
@@ -2420,6 +2428,14 @@ void main(){
                 vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
                                           min(fishSteerW * mixCap, mixCap)));
                 targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
+                // #1869(风主#8621"原地快速旋转/抖动")R2d: 偏转后目标clamp回
+                // 域盒±0.92 — 交互期望向(驱散背离/吸引回转)可指域外, 旧无限
+                // 约束=seek持续外拉+域钳位置拦截=边界振荡原地抖动转弯(数值
+                // 模拟: mode1速度硬翻转+mode4反弹1.5叠加seek外拉)。与目标
+                // 软收缩带(0.70eXY)同语义硬兜底; mode4内接方0.7071r恒在圆内。
+                targetF.xy = clamp(targetF.xy,
+                                   boundsCnF.xy - boundsExtF.xy * 0.92,
+                                   boundsCnF.xy + boundsExtF.xy * 0.92);
             }
         }
 
@@ -2707,7 +2723,15 @@ void main(){
         } else {
             vec3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
+            // #1869(风主#8621"原地快速旋转/抖动")R2e/f: velDes与vel夹角余弦
+            // — 大夹角(掉头中)时R2e减速转身+R2f豁免vmin。dump根因: 驱散交互
+            // 高刚度seek(×3.2)+vmin钳(0.55maxSpd恒拉)=鱼被迫恒速小半径
+            // (dump实测20px)螺旋打转280°+; 真实鱼掉头=先减速→转身→加速。
+            float cosSeekF = 1.0;
             if(distF > 1.0 && maxSpdF > 1.0){
+                // 夹角>~72°(cos<0.3)期望速度模长衰减至30~100%线性(cos=-0.5
+                // →30%地板): 方向引导保留, 速度期望↓=自然减速入弯转身
+                float vlBF = length(vel);
                 if(isSchool){
                     // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s);
                     // 成员速度匹配锚点=随群整体游动, 限幅1.12×巡航(短暂超速追槽)
@@ -2719,12 +2743,23 @@ void main(){
                     float capF = maxSpdF * 1.12;
                     float vdLenF = length(velDesF);
                     if(vdLenF > capF) velDesF *= capF / vdLenF;
+                    if(vlBF > 1.0 && vdLenF > 1.0){
+                        cosSeekF = dot(velDesF, vel) / (vlBF * vdLenF);
+                        if(cosSeekF < 0.3)
+                            velDesF *= 0.30 + 0.70 * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
+                    }
                     accel += (velDesF - vel) * alignKF;
                 } else {
                     // 单鱼: arrive-seek (近目标35%减速盘旋)
                     vec3 seekDirF = toTgtF / distF;
                     float arriveF = smoothstep(0.0, 120.0 * pxS, distF);
                     vec3 velDesiredF = seekDirF * maxSpdF * (0.35 + 0.65 * arriveF);
+                    float vdLenBF = length(velDesiredF);
+                    if(vlBF > 1.0 && vdLenBF > 1.0){
+                        cosSeekF = dot(velDesiredF, vel) / (vlBF * vdLenBF);
+                        if(cosSeekF < 0.3)
+                            velDesiredF *= 0.30 + 0.70 * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
+                    }
                     accel += (velDesiredF - vel) * alignKF;
                 }
             }
@@ -2773,6 +2808,10 @@ void main(){
                 // 被下限钳唤醒vmin=24px/s, 0.45侧帧再冻结=速度0↔24振荡+
                 // 位置两侧抖动根因; 消亡鱼应静止渐隐(⊥)或滑行渐隐(∥)
                 float vminF = maxSpdF * (isSchool ? 0.55 : 0.45);
+                // #1869 R2f: 掉头中(夹角>75°)豁免vmin — 旧恒拉0.55×maxSpd=
+                // 鱼被迫恒速完成小半径掉头=观感原地转(dump: 速度矢量20px半径
+                // 螺旋, vmin钳是帮凶); 减速转身是鱼类掉头本能(非C-start)。
+                if(cosSeekF < 0.25) vminF = 0.0;
                 if(maxSpdF > 1.0 && spd3F < vminF && spd3F > 0.01
                    && life > 0.7) vel *= vminF / spd3F;
             }
@@ -2833,7 +2872,10 @@ void main(){
                                     pos.xy = pCl4;
                                     vec2 n4 = rel4 / d4;
                                     float vn4 = dot(vel.xy, n4);
-                                    if(vn4 > 0.0) vel.xy -= n4 * vn4 * 1.5;
+                                    // #1869 R2c: 反弹1.5→1.0纯清除(与R8m岸线
+                                    // 软推语义统一) — 旧1.5反弹+seek持续外拉+
+                                    // 位置钳=圆边振荡原地抖动转弯
+                                    if(vn4 > 0.0) vel.xy -= n4 * vn4;
                                 }
                             }
                         }
@@ -2843,10 +2885,14 @@ void main(){
                     float yHiF = boundsCnF.y + boundsExtF.y;
                     float xLoF = boundsCnF.x - boundsExtF.x;
                     float xHiF = boundsCnF.x + boundsExtF.x;
-                    if(pos.y < yLoF){ pos.y = yLoF; vel.y = abs(vel.y); }
-                    if(pos.y > yHiF){ pos.y = yHiF; vel.y = -abs(vel.y); }
-                    if(pos.x < xLoF){ pos.x = xLoF; vel.x = abs(vel.x); }
-                    if(pos.x > xHiF){ pos.x = xHiF; vel.x = -abs(vel.x); }
+                    // #1869(风主#8621"原地快速旋转/抖动")R2b: 速度硬翻转(abs=
+                    // 负值变正=完全反弹)→法向分量清除(负值归零=沿边滑行) —
+                    // 旧翻转+seek持续外拉+位置钳=边界处速度每帧正负翻转=
+                    // 原地抖动+急转弯(数值模拟: 事件61→0)
+                    if(pos.y < yLoF){ pos.y = yLoF; vel.y = max(vel.y, 0.0); }
+                    if(pos.y > yHiF){ pos.y = yHiF; vel.y = min(vel.y, 0.0); }
+                    if(pos.x < xLoF){ pos.x = xLoF; vel.x = max(vel.x, 0.0); }
+                    if(pos.x > xHiF){ pos.x = xHiF; vel.x = min(vel.x, 0.0); }
                 }
             }
 
@@ -2909,6 +2955,12 @@ void main(){
             // 分量EMA仅作平滑中间量, 权威朝向yawVel用角度最短弧直接平滑;
             // 大角差(>45°)立即贴合(头必须跟速度), 小角差快速平滑;
             // 门限随巡航速度缩放 — 慢鱼(鲸15px/s)巡游时trust不全冻结
+            // #1869(风主"转身必须伴随大幅度摆尾")R3: 机动需求=EMA目标与当前
+            // 头的角差|dF|(**限幅前**, 转身全程持续高值) — 限幅后yawStep被
+            // ω钳制约束+R2e掉头减速v↓→kinC↓, 旧激励源|yawStep|/dt与频率
+            // kinC双崩=慢速转身时尾鳍几乎不动(最不自然); 摆尾激励与限幅后
+            // 角速度解耦, 由目标角差驱动=转身必见大幅快摆。
+            float turnNavF = 0.0;
             {
                 float spdHF = length(vel.xz);
                 float thrLoF = min(15.0 * pxS, maxSpdF * 0.55);
@@ -2950,6 +3002,25 @@ void main(){
                     dF = mod(dF + 3.14159265, 6.2831853) - 3.14159265;
                     float kAF = (abs(dF) > 0.7853) ? 1.0 : min(1.0, 26.0 * dt);
                     yawStepF = dF * kAF * trustF;
+                    // #1869 R3: 机动需求=限幅前角差(0.8rad≈46°满档) — 供尾摆块
+                    turnNavF = clamp(abs(dF) / 0.8, 0.0, 1.0);
+                    // #1869(风主#8621"原地快速绕自身旋转/抖动")R2a: 转弯率
+                    // 物理上限ω=k·v/L(转弯半径r=L/k, 体长L=size·spScale·1.75
+                    // ·pxS) — 统一k=2.5(r=0.4L机动转弯; 慢鱼180°掉头≈2.9s
+                    // 自然弧线, EMA目标瞬跳峰值9121°/s被钳)**无下限**: 低速时
+                    // 上限自动降低=物理一致(C-start爆发期速度快速拉升→ω上限
+                    // 随之升高, 敏捷保留; 旧固定下限8rad/s=低速交互鱼458°/s
+                    // 持续打转500ms+根因)。数值模拟(4场景×多seed): spin帧
+                    // 26.49%→0.00%, 原地转366→0, 掉头转身全程beatE≈1.7大幅
+                    // 摆尾(R3)。⚠spScale禁局部数组(性能回归), 三元链内联。
+                    {
+                        float spScF2 = (fsv == 0 || fsv == 5) ? 1.00
+                                     : (fsv == 1 || fsv == 6) ? 2.60
+                                     : (fsv == 4 || fsv == 8 || fsv == 9) ? 2.40 : 2.20;
+                        float bodyLenF = max(size * spScF2 * 1.75 * pxS, 1.0);
+                        float rateCapF = (length(vel) / bodyLenF) * 2.5 * dt;
+                        yawStepF = clamp(yawStepF, -rateCapF, rateCapF);
+                    }
                     yawCurF += yawStepF;
                     yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
                     float nLF = max(length(vec2(emaCF, emaSF)), 1e-4);
@@ -3001,13 +3072,21 @@ void main(){
             float vCrF = (fsv==0)?90.0:(fsv==1)?60.0:(fsv==2)?38.0:(fsv==3)?38.0:(fsv==4)?70.0
                        : (fsv==5)?120.0:(fsv==6)?95.0:(fsv==7)?55.0:(fsv==8)?88.0:75.0;
             float kinCF = clamp(pow(clamp(spdHsF / max(vCrF * pxS, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
-            p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * kinCF
+            // #1869(风主"转身必须伴随大幅度摆尾")R3: 摆尾频率/幅度与限幅后
+            // 角速度解耦 — ①频率: 巡航kinC(慢游慢摆)∪机动满频1.05(掉头减速
+            // kinC↓但机动加成拉起=真实鱼机动转身尾鳍全力拍水, 频率不随前进
+            // 速度跌落; 静止/直线巡游turnNav=0零影响); ②幅度: beatE=
+            // kinC+1.1×max(限幅后turnRF/2.2, 机动需求) — 转身全程(即使ω被
+            // 物理上限钳慢)满档1.3×增强段大幅摆尾(0.8=满幅, >1=增强)。
+            float hzEffF = max(kinCF, turnNavF * 1.05);
+            p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * hzEffF
                             * mix(0.85, 1.15, fract(seed*0.031)) * dt, 6.2831853);
             if(fishStatic){
                 pitch = 0.30;   // 特写悬停轻摆
             } else {
                 float turnRF = abs(yawStepF) / max(dt, 1e-4);
-                pitch = clamp(kinCF * (1.0 + 0.9 * clamp(turnRF / 2.2, 0.0, 1.0)), 0.0, 1.9);
+                float turnEffF = max(clamp(turnRF / 2.2, 0.0, 1.0), turnNavF);
+                pitch = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
             }
         }
     }
