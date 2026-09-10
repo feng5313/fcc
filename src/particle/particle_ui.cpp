@@ -1837,8 +1837,12 @@ void ParticleUI::renderUI() {
             }
             if (g_particleSystem && !rawMain.empty())
               g_particleSystem->killEmitterParticles(rawMain);
-            if (g_particleSystemFS && !rawFs.empty())
+            if (g_particleSystemFS && !rawFs.empty()) {
               g_particleSystemFS->killEmitterParticles(rawFs);
+              // #1870(风主#8622-2): FS存量粒子被定向清除 → 回读PBO旧帧失效
+              // (renderFsToPixels消费; 防下一帧呈现仍含被删slot粒子的旧画面)
+              fsPboInvalidate_ = true;
+            }
             for (int id : slotEmitterGroups_[currentSlot_]) {
               ParticleSystem *sys = sysForId(id);
               if (sys)
@@ -2585,8 +2589,10 @@ void ParticleUI::renderUI() {
       if (emitParamChanged) {
         if (g_particleSystem)
           g_particleSystem->killTypeParticles(selectedType_);
-        if (g_particleSystemFS)
+        if (g_particleSystemFS) {
           g_particleSystemFS->killTypeParticles(selectedType_);
+          fsPboInvalidate_ = true; // #1870: FS该类型粒子将被清 → 旧帧画面失效
+        }
       }
     }
     ImGui::EndDisabled();
@@ -2904,8 +2910,10 @@ void ParticleUI::renderUI() {
           if (g_particleSystem) {
             int kT = (int)pt;
             g_particleSystem->killTypeParticles(kT);
-            if (g_particleSystemFS)
+            if (g_particleSystemFS) {
               g_particleSystemFS->killTypeParticles(kT);
+              fsPboInvalidate_ = true; // #1870: FS该类型粒子将被清 → 旧帧画面失效
+            }
           }
           // 写入当前 slot 的 emitters
           for (int id : emitterIds_) {
@@ -5497,14 +5505,41 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   if (!g_particleSystemFS || !pixelBuffer || w <= 0 || h <= 0)
     return false;
 
+  // ==== #1870(风主#8622-2): FS回读PBO双缓冲流水线状态 (函数级static,
+  // 早退路径与时间间隔检测都需重置) ====
+  // PBO ping-pong 读的是"上一次调用"的内容; 跨会话间隔(发射位置切走/面板
+  // 关闭/视频播放期间本函数不被调用或早退)后 PBO 里残留**上一会话最后一帧**
+  // (满屏旧粒子) → 重新启用全屏粒子时首帧把它 memcpy 上屏 = "闪现上次全屏
+  // 粒子"。重置 s_fsPboReady=0 → 首帧走同步回读当前真实内容(下方既有分支)。
+  static unsigned int s_fsPbo[2] = {0, 0};
+  static int s_fsPboIdx = 0;
+  static int s_fsPboReady = 0;
+  static long long s_fsPboSize = 0;
+  static double s_fsLastRenderT = -1e9;
+  if (platformGetTime() - s_fsLastRenderT > 0.5) // 距上次实际渲染>0.5s → PBO内容必陈旧
+    s_fsPboReady = 0;
+
   bool anyEmitters = hasFsEmitters();
   // 即使无发射器, pendingKillAllFs_仍需消费(GPU清零旧粒子)
   if (pendingKillAllFs_) {
     g_particleSystemFS->killAllParticles();
     pendingKillAllFs_ = false;
+    // #1870(风主#8622-2): 内容不连续 — 全场清空后PBO双缓冲里残留的上一帧
+    // 旧粒子画面(满屏)无效, 不重置则下一帧呈现的仍是它 = "闪现上次全屏粒子"
+    // (连续渲染时无时间间隔, 间隔检测覆盖不到, 必须在清场点显式失效)
+    s_fsPboReady = 0;
   }
-  if (!anyEmitters)
+  if (fsPboInvalidate_) {
+    // #1870: slot删除路径killEmitterParticles(rawFs)同理 — 存量粒子被定向
+    // 清除后, 上一帧画面(含被删slot的粒子)不再代表当前状态
+    fsPboInvalidate_ = false;
+    s_fsPboReady = 0;
+  }
+  if (!anyEmitters) {
+    s_fsPboReady = 0; // #1870: 会话结束, PBO流水线重置(下次激活首帧同步回读)
     return false;
+  }
+  s_fsLastRenderT = platformGetTime();
 
   // FBO函数 (与renderToPixels同款加载方式)
 #ifndef GL_FRAMEBUFFER
@@ -5715,6 +5750,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   // 无emitter内容时跳过回读 (省整屏GPU→CPU传输)
   if (g_particleSystemFS->getEmitterCount() <= 0) {
     pBindFBO(GL_FRAMEBUFFER, 0);
+    s_fsPboReady = 0; // #1870: 无内容帧, PBO流水线重置(防下次激活闪现旧帧)
     return false;
   }
 
@@ -5747,29 +5783,27 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   // #1855R3: 回读GL_RGBA (dx11UpdateTexture流式纹理输入; RT内已是预乘值
   // — GL混合GL_ONE/INV_SRC_ALPHA, overlay像素着色器按预乘语义采样输出)
   if (pMapRange2 && pUnmapBuf2) {
-    static unsigned int s_pbo[2] = {0, 0};
-    static int s_pboIdx = 0;
-    static int s_pboReady = 0;
-    static long long s_pboSize = 0;
-    if (s_pboSize != (long long)frameSize) {
+    // #1870: s_fsPbo/s_fsPboIdx/s_fsPboReady/s_fsPboSize 已提升到函数开头
+    // (早退路径/时间间隔检测需重置 — 防跨会话残留上一会话最后一帧闪现)
+    if (s_fsPboSize != (long long)frameSize) {
       for (int i = 0; i < 2; i++) {
-        if (s_pbo[i]) {
-          glDeleteBuffers(1, &s_pbo[i]);
-          s_pbo[i] = 0;
+        if (s_fsPbo[i]) {
+          glDeleteBuffers(1, &s_fsPbo[i]);
+          s_fsPbo[i] = 0;
         }
-        glGenBuffers(1, &s_pbo[i]);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
+        glGenBuffers(1, &s_fsPbo[i]);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fsPbo[i]);
         glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
       }
       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      s_pboSize = (long long)frameSize;
-      s_pboReady = 0;
+      s_fsPboSize = (long long)frameSize;
+      s_fsPboReady = 0;
     }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fsPbo[s_fsPboIdx]);
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
-    if (s_pboReady > 0) {
-      int prev = 1 - s_pboIdx;
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
+    if (s_fsPboReady > 0) {
+      int prev = 1 - s_fsPboIdx;
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fsPbo[prev]);
       void *ptr = pMapRange2(GL_PIXEL_PACK_BUFFER, 0, (long long)frameSize,
                              GL_MAP_READ_BIT);
       if (ptr) {
@@ -5779,13 +5813,14 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
         memset(pixelBuffer, 0, frameSize);
       }
     } else {
-      // 首帧同步回读 (同Z6c-v2 FIX: 首个消费帧即有真实内容)
+      // 首帧同步回读 (同Z6c-v2 FIX: 首个消费帧即有真实内容;
+      // #1870: 会话重启/间隔>0.5s后也走此路径 — PBO内容必陈旧)
       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
       glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    s_pboIdx = 1 - s_pboIdx;
-    s_pboReady++;
+    s_fsPboIdx = 1 - s_fsPboIdx;
+    s_fsPboReady++;
   } else {
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
   }

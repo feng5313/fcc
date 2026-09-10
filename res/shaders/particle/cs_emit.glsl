@@ -501,8 +501,15 @@ void main(){
             // maxSize 从 20 起每发烟花 +20 (原版 this.maxSize += 20)
             // 用 elapsedTime × emitRate 近似发射次数; 5 发后 maxSize 才到 120, 后期才偶有大烟花
             float launchCount = uElapsedTime * 3.0;  // emitRate≈3/s
-            float maxSizeCur = min(maxS, 20.0 + floor(launchCount) * 20.0);
-            float bsz = 20.0 + rnd() * maxSizeCur;
+            // #1870(风主#8622-1): 斜坡下限对齐160 — uElapsedTime是系统全局时间,
+            // 首次选烟花时≈0 → 旧斜坡从20起步, 首批弹bsz仅40px(nFlair=40颗×8px
+            // 精灵)=稀疏粗颗粒"分辨率非常低"; CPU侧s_fwMaxSize已160起步(注释
+            // "勿从过低起步爬出劣质头几发"), GPU侧launchCount斜坡对齐同一下限
+            float maxSizeCur = min(maxS, max(160.0, 20.0 + floor(launchCount) * 20.0));
+            // #1870(风主#8622-1): 按上方注释既定意图实现 [≥75%上限, 上限] 采样 —
+            // 旧代码漏改仍为 20+rnd*max: maxS=160时bsz中位仅100、25%概率<60px
+            // = 暗淡稀疏劣质弹("分辨率非常低"的弹体侧成因)
+            float bsz = maxSizeCur * (0.75 + rnd() * 0.25);
             bsz = clamp(bsz, 40.0, 350.0);
             psize = bsz;
             shapeParam = bsz;

@@ -133,6 +133,11 @@ void dx11HoldPipelineReload();
 bool dx11FsOverlayEnsure(HWND hwnd, int w, int h);
 /// 呈现一帧: 透明清屏+全屏draw纹理+Present(0) — 主线程consume调用
 void dx11FsOverlayPresent(uint32_t texId, int w, int h);
+/// #1870(风主#8622-2): 呈现一帧全透明并标记交换链为空(幂等早退) — 停用/
+/// 隐藏overlay前调用。根因: SW_HIDE不清除DComp visual的最后呈现帧, 重新
+/// SW_SHOWNA时DWM先合成旧帧(上一会话满屏粒子)=切换全屏时闪现旧粒子;
+/// 隐藏前把交换链内容替换为全透明帧, 重显瞬间零残留(新Present到达前无旧画面)
+void dx11FsOverlayClearPresent();
 /// 释放overlay交换链/RTV/DComp target (窗口销毁/程序退出/主窗尺寸变化)
 void dx11FsOverlayRelease();
 

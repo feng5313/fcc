@@ -2539,6 +2539,10 @@ int main(int argc, char **argv) {
       }
       s_fsParticleTexW = 0;
       s_fsParticleTexH = 0;
+      // #1870(风主#8622-2): 隐藏前把overlay交换链替换为全透明帧 — SW_HIDE
+      // 不清除DComp visual最后呈现帧, 重显(SW_SHOWNA)时DWM先合成旧帧=
+      // 闪现上次全屏粒子; 清空后重显瞬间零残留(幂等早退, 停用期零开销)
+      dx11FsOverlayClearPresent();
       platformFsOverlayHide();
     }
     // 退休纹理: 距其记录seq已消费≥2帧 → 主线程此刻空闲(worker仅在post后
@@ -5844,6 +5848,7 @@ int main(int argc, char **argv) {
           s_fsParticleTex = 0;
           s_fsParticleTexW = s_fsParticleTexH = 0;
         }
+        dx11FsOverlayClearPresent();          // #1870: 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();               // #1855R3: overlay隐藏
       }
       static bool s_nvClosedForVideo = false;
@@ -6132,12 +6137,20 @@ int main(int argc, char **argv) {
           // 迟滞防抖: slot开关/发射率调整会让低频类型瞬时消失/重现,
           // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
           // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
+          // #1870(风主#8622-1): 滞回仅适用于"低频缺席且无任何高频内容"的空窗 —
+          // 高频类型(烟花/雨/火星等)在场时必须立即恢复全分辨率RT, 否则从云雾/
+          // 水波切到烟花后前2秒烟花以1/4分辨率渲染再4x拉伸 = "前几秒烟花
+          // 分辨率非常低"(风主实测)。高频在场→立即关, RT重建一次性成本可接受。
           static bool s_lowFreqDownsample = false;
           static double s_lastLowFreqSeen = 0.0;
           if (onlyCloudFog) {
             s_lowFreqDownsample = true;
             s_lastLowFreqSeen = curTime;
-          } else if (s_lowFreqDownsample && curTime - s_lastLowFreqSeen > 2.0) {
+          } else if (s_lowFreqDownsample &&
+                     (activeVolEmitters < 0 ||
+                      curTime - s_lastLowFreqSeen > 2.0)) {
+            // activeVolEmitters==-1: 有活跃高频发射器(需像素清晰度) → 立即恢复
+            // ==0: 无任何活跃发射(空窗) → 保留2秒滞回防slot开关抖动重建
             s_lowFreqDownsample = false;
           }
           onlyCloudFog = s_lowFreqDownsample;
@@ -6246,6 +6259,7 @@ int main(int argc, char **argv) {
           s_fsParticleTex = 0;
           s_fsParticleTexW = s_fsParticleTexH = 0;
         }
+        dx11FsOverlayClearPresent(); // #1870: 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();
       }
       if (particles::g_particleUI && !particles::g_particleUI->isActive() && s_particleTex) {

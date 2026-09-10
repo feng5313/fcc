@@ -395,6 +395,10 @@ void dx11Shutdown() {
 extern "C" void dx11DrawTexturedRectMaskedOnRTV(void *rtv, uint32_t texId, int x, int y,
                                                 int w, int h, bool alphaBlend, bool flipY);
 
+// #1870: overlay交换链内容是否已知为全透明帧 (true=无需ClearPresent早退)
+// Present内容帧→false; ClearPresent→true; Release/重建→true(见各自实现)
+static bool s_fsOvlContentEmpty = true;
+
 bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
     if (!g_dx11.device || !g_dx11.dcompDevice || !hwnd || w <= 0 || h <= 0)
         return false;
@@ -456,6 +460,9 @@ bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
         return false;
     }
     dbgPrint("[DX11] FS overlay 就绪: %dx%d\n", w, h);
+    // #1870: 新交换链内容未定义(非空帧) — 置false让首次停用的ClearPresent
+    // 兜底清一次(正常路径随后紧跟内容Present会再置false, 无行为差异)
+    s_fsOvlContentEmpty = false;
     return true;
 }
 
@@ -466,6 +473,21 @@ void dx11FsOverlayPresent(uint32_t texId, int w, int h) {
     g_dx11.context->ClearRenderTargetView(g_dx11.fsRtv, clr);
     dx11DrawTexturedRectMaskedOnRTV(g_dx11.fsRtv, texId, 0, 0, w, h, true, false);
     g_dx11.fsSwapChain->Present(0, 0);
+    s_fsOvlContentEmpty = false; // 已呈现内容帧
+}
+
+// #1870(风主#8622-2): 呈现全透明帧并标记交换链为空 — 隐藏overlay前调用,
+// 消除SW_HIDE期间DComp visual残留旧帧(下一会话SW_SHOWNA重显时DWM先合成
+// 旧帧=闪现上次全屏粒子)。幂等: 已是空帧早退(停用期每帧调用零开销)。
+void dx11FsOverlayClearPresent() {
+    if (!g_dx11.fsSwapChain || !g_dx11.fsRtv || !g_dx11.context)
+        return;
+    if (s_fsOvlContentEmpty)
+        return; // 交换链内容已是全透明, 无需重复Present
+    FLOAT clr[4] = {0, 0, 0, 0}; // 预乘透明
+    g_dx11.context->ClearRenderTargetView(g_dx11.fsRtv, clr);
+    g_dx11.fsSwapChain->Present(0, 0);
+    s_fsOvlContentEmpty = true;
 }
 
 void dx11FsOverlayRelease() {
@@ -478,6 +500,7 @@ void dx11FsOverlayRelease() {
     SAFE_RELEASE(g_dx11.fsDcompVisual);
     SAFE_RELEASE(g_dx11.fsDcompTarget);
     SAFE_RELEASE(g_dx11.fsSwapChain);
+    s_fsOvlContentEmpty = true; // 无交换链=无残留
 }
 
 // #1687: 帧级MSAA旁路标志 — 在 BeginFrame 采样一次, 本帧所有 RTV 选择/resolve

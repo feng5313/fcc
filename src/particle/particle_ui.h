@@ -461,6 +461,11 @@ private:
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles
   bool pendingKillAllFs_ = false; // #1855: FS系统的killAll (与主系统分开消费)
+  // #1870(风主#8622-2): FS回读PBO内容失效标志 — FS粒子被清场(pendingKillAllFs_
+  // 消费/slot删除killEmitterParticles)后, PBO双缓冲里的上一帧旧粒子画面已成
+  // 无效内容; 不重置则下一帧呈现的仍是旧帧=闪现1帧旧全屏粒子。
+  // renderFsToPixels消费后复位。owner线程写/owner线程读(renderFsToPixels同线程)。
+  bool fsPboInvalidate_ = false;
   Scope lastScope_ =
       Scope::ImageArea; // scope 变化检测基线 (applySettingsList/init 同步)
 
