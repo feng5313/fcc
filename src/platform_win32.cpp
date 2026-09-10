@@ -405,7 +405,8 @@ void updateWindowHitRegion() {
     }
 
     // 视频/音乐面板区域（仅面板可见时纳入，不含触发区扩展）
-    {
+    // #1857: 图片隐藏模式面板渲染冻结 → 矩形同步排除(防幽灵命中区挡鼠标)
+    if (!g_viewer.imageHidden) {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         bool panelVisible = g_viewer.isMusic ? musicControlPanelVisible()
                                               : videoControlPanelVisible();
@@ -439,8 +440,8 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 设置窗口
-    if (isSettingsOpen()) {
+    // 设置窗口（#1857: 图片隐藏模式排除——该状态下设置窗要么没开要么已触发自动恢复）
+    if (isSettingsOpen() && !g_viewer.imageHidden) {
         float winLeft, winTop, winRight, winBottom;
         if (getSettingsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
@@ -451,14 +452,14 @@ void updateWindowHitRegion() {
             CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
-    if (isPhysicsParamsOpen()) {
+    if (isPhysicsParamsOpen() && !g_viewer.imageHidden) {
         float winLeft, winTop, winRight, winBottom;
         if (getPhysicsParamsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
             CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         }
     }
-    if (isCurvePhysicsOpen()) {
+    if (isCurvePhysicsOpen() && !g_viewer.imageHidden) {
         float winLeft, winTop, winRight, winBottom;
         if (getCurvePhysicsWindowRect(winLeft, winTop, winRight, winBottom)) {
             HRGN sr = CreateRectRgn((int)winLeft, (int)winTop, (int)winRight, (int)winBottom);
@@ -467,7 +468,7 @@ void updateWindowHitRegion() {
     }
 
     // 关联提示窗口
-    if (isAssocPromptOpen()) {
+    if (isAssocPromptOpen() && !g_viewer.imageHidden) {
         float apL, apT, apR, apB;
         if (getAssocPromptRect(apL, apT, apR, apB)) {
             HRGN sr = CreateRectRgn((int)apL, (int)apT, (int)apR, (int)apB);
@@ -480,8 +481,9 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 粒子面板
-    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) {
+    // 粒子面板（#1857: 图片隐藏模式面板冻结 → 矩形排除）
+    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen() &&
+        !g_viewer.imageHidden) {
         float pl, pt, pr, pb;
         particles::g_particleUI->getPanelRect(pl, pt, pr, pb);
         if (particles::g_particleUI->isPanelRectValid() && pr > pl && pb > pt) {
@@ -685,6 +687,11 @@ void registerWindowClass(HICON hIcon) {
 // 分层窗口创建
 // ============================================================================
 HWND createLayeredWindow(int width, int height) {
+    // #1857: WS_MINIMIZEBOX — 无此样式时窗口已处于前台的情况下点击任务栏图标,
+    // shell 既不发 WM_ACTIVATE 也不发 SC_MINIMIZE(零消息) → "点击任务栏恢复
+    // 隐藏图片"失效。补上后任务栏获得标准切换语义: 窗口前台时点击图标 →
+    // shell 发 SC_MINIMIZE → fccHiddenImageRestoreMsg 在隐藏态拦截转为恢复;
+    // 非隐藏态 → DefWindowProc 正常最小化(与旧信息栏最小化按钮行为一致)。
 #ifdef FCC_USE_DX11
     // DX11 模式：WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
     // #1650: VM/BasicRenderDriver 下 DComp 内容不上屏 → 用 HWND 交换链，
@@ -696,7 +703,7 @@ HWND createLayeredWindow(int width, int height) {
     g_hwnd = CreateWindowExW(
         vmCompatEx,
         L"fccWindow", L"fcc",
-        WS_POPUP,
+        WS_POPUP | WS_MINIMIZEBOX,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
     if (vmCompat)
@@ -706,7 +713,7 @@ HWND createLayeredWindow(int width, int height) {
     g_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_APPWINDOW,
         L"fccWindow", L"fcc",
-        WS_POPUP,
+        WS_POPUP | WS_MINIMIZEBOX,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
 #endif

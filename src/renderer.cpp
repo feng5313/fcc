@@ -1060,11 +1060,14 @@ void updateViewerFrameLogic() {
     }
 
     // #1857: 图片隐藏模式的互斥场景自动恢复 —
-    // 编辑器需要画布/图层可见；桌面壁纸模式图片即壁纸不可隐藏。
-    if (v.imageHidden && (editor::isEditorActive() || desktopWallpaperIsActive())) {
+    // 编辑器需要画布/图层可见；桌面壁纸模式图片即壁纸不可隐藏；
+    // 设置类窗口被键盘误开（渲染已被跳过）→ 恢复图片避免"隐形窗口挡输入"。
+    if (v.imageHidden && (editor::isEditorActive() || desktopWallpaperIsActive() ||
+                          isSettingsOpen() || isPhysicsParamsOpen() ||
+                          isCurvePhysicsOpen() || isAssocPromptOpen())) {
         v.imageHidden = false;
         v.needsUpdate = true;
-        dbgPrint("[#1857] 编辑器/壁纸模式激活，自动取消图片隐藏\n");
+        dbgPrint("[#1857] 编辑器/壁纸/设置窗口激活，自动取消图片隐藏\n");
     }
 
     // 信息栏自动隐藏
