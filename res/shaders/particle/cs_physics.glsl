@@ -755,21 +755,56 @@ void main(){
                          * ((attract < 0.0) ? 0.33 : 1.0)
                          * uMouseRadiusScale.x;
 
-        // #1790R3(风主#8396/#8400): 鱼吸引=穿掠-回转循环 — 影响半径须容纳
-        // "越过鼠标3~8身长的回转点"(每鱼seed随机), 否则滑条|vfxC|小时回转
-        // 中途出影响域=循环断裂。⚠禁局部数组(动态索引→编译器提升出分支=
-        // 全类型粒子局部内存代价, 鸟/雹实测2×帧率回归): 物种身长比例用
-        // 三元链内联(与鱼块spSF表同值)。
+        // #1790R3(风主#8396/#8400): 鱼吸引=穿掠-回转循环(抢食行为) — 影响半径
+        // 容纳完整穿掠-回转活动域(1.9×O3+60)。⚠禁局部数组(动态索引→编译器
+        // 提升出分支=全类型粒子局部内存代价, 鸟/雹实测2×帧率回归): 物种身长
+        // 比例用三元链内联(与鱼块spSF表同值)。
+        // #1871(风主#8623/#8624) 抢食终版 — 快速穿梭为主体, 全链行为驱动
+        // (目标生成/期望速度调制/转向刚度, 无速度/位置硬改):
+        //   ①航向源 h2=(-sin(yawVel),cos(yawVel))=速度单位向量(yaw=atan2
+        //     (-vx,vy)下恒等), 任意来向的鱼都能进入穿掠模式;
+        //   ②掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ=±28~63°, ~6s慢变hash+
+        //     末15%交叉淡入)·O3 — 目标恒在航向侧前方(冲刺主体), 穿掠线方向
+        //     每循环随机漂移;
+        //   ③O3=1.5~3.2身长每循环hash重抽, 封顶0.28×图宽(30px保底) —
+        //     穿掠距离随机;
+        //   ④对齐门限(-0.15,0.35): 对准即冲刺, 转身段最短;
+        //   ⑤回转段速度×0.80+刚度×2.5+mixCap 0.70 = C-start爆发急转
+        //     (0.3~0.5s完成掉头), 快速大幅度摆尾由尾摆链承载(turnNavF
+        //     角差→beatE增强段, #1869 R3);
+        //   ⑥掉头减速下限交互回转段0.85(转身不失速);
+        //   ⑦交互期转向率上限ω=k·v/L的速度垫底0.6×巡航(全程机动)。
+        //   数值模拟(90s×8鱼): 快速穿梭占比~58%, 入射方向圆均值R≈0.2
+        //   (路径随机不重复), 轨迹范围483~749px。
         float fishO3 = 0.0;
+        float fishOrbSide71 = 0.0;    // 回转侧向系数(-1~+1连续, 侧偏/前导δ共用)
+        float fishOrbMag71 = 1.309;   // 回转侧偏幅度rad(45°~90°每循环hash)
+        float fishLead71 = 0.0;       // 前导侧偏角δ(rad): 穿掠线方向随机漂移
         if(type == 6u && attract > 0.0){
             int fsvM = clamp(int(shapeParam + 0.5), 0, 9);
             float spScL = (fsvM == 0 || fsvM == 5) ? 1.00
                         : (fsvM == 1 || fsvM == 6) ? 2.60
                         : (fsvM == 4 || fsvM == 8 || fsvM == 9) ? 2.40 : 2.20;
-            // #1790R2(风主): 越过距离每鱼随机3~8身长(seed派生, 终身固定)
-            float rOL = fract(seed * 0.7193);
-            fishO3 = max((3.0 + 5.0 * rOL) * size * spScL * 1.75
-                         * max(screenScale, 0.05), 40.0);
+            // 每循环hash: floor(time·0.16+seed)为循环号, 末15%淡入下一循环
+            // (无状态纯函数; 鱼类航段hash同法)
+            float tcI = time * 0.16 + seed * 7.13;
+            float cycI = floor(tcI);
+            float fI = smoothstep(0.85, 1.0, fract(tcI));
+            float h1a = fract(sin(cycI * 12.9898 + seed * 78.233) * 43758.5453);
+            float h1b = fract(sin((cycI + 1.0) * 12.9898 + seed * 78.233) * 43758.5453);
+            float h2a = fract(sin(cycI * 93.989 + seed * 15.781) * 16384.0);
+            float h2b = fract(sin((cycI + 1.0) * 93.989 + seed * 15.781) * 16384.0);
+            float h3a = fract(sin(cycI * 45.123 + seed * 31.717) * 8192.0);
+            float h3b = fract(sin((cycI + 1.0) * 45.123 + seed * 31.717) * 8192.0);
+            float rOL = mix(h1a, h1b, fI);
+            float rOS = mix(h2a, h2b, fI);
+            float rOM = mix(h3a, h3b, fI);
+            float bodyL71 = size * spScL * 1.75 * max(screenScale, 0.05);
+            float imgW71 = uBoundsMax.x - uBoundsMin.x;
+            fishO3 = clamp((1.5 + 1.7 * rOL) * bodyL71, 30.0, imgW71 * 0.28);
+            fishOrbSide71 = rOS * 2.0 - 1.0;            // 连续侧向(无符号阶跃)
+            fishOrbMag71 = mix(0.785, 1.571, rOM);      // 回转侧偏45°~90°
+            fishLead71 = fishOrbSide71 * (0.5 + 0.6 * rOM);  // 前导δ=±28~63°
             influenceR = max(influenceR, 1.9 * fishO3 + 60.0);
         }
 
@@ -801,18 +836,28 @@ void main(){
                     //   反馈环天然稳定; 高速时头≡速度方向语义自动一致(EMA收敛),
                     //   低速时冻结稳定; 映射: yawRaw=atan2(-vx,vy) → 单位速度
                     //   方向(vx,vy)∝(-cos(yawVel), sin(yawVel))。
-                    vec2 h2 = vec2(-cos(yawVel), sin(yawVel));
-                    vec2 toT = toMouse + h2 * fishO3;
+                    // 航向源h2=头朝向(yawVel持久EMA状态): 高速时头≡速度方向,
+                    // 低速时冻结稳定(垂直游动/悬停时速度投影低信噪比不可用)。
+                    // #1871: h2=(-sin,cos)=速度单位向量(yaw=atan2(-vx,vy)恒等
+                    // 映射) — 任意来向的鱼 alignH 都能对准穿掠方向。
+                    vec2 h2 = vec2(-sin(yawVel), cos(yawVel));
+                    // #1871: 掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ)·O3 —
+                    // 目标恒在航向侧前方(冲刺为主体), δ每循环hash(±28~63°)
+                    // 使穿掠线方向随机漂移。
+                    float hAng71 = atan(h2.y, h2.x);
+                    float phi71 = hAng71 + fishLead71;
+                    vec2 toT = toMouse + vec2(cos(phi71), sin(phi71)) * fishO3;
                     float tL = length(toT);
                     if(tL > 2.0){
                         vec2 dT = toT / tL;
                         float alignH = dot(h2, dT);
-                        float orbA = 1.0 - smoothstep(0.05, 0.45, alignH);
-                        // #1790R2(风主): 回转绕行方向每鱼随机(seed派生±1) —
-                        // 转身段方向偏置±75°(×转身权重): 追逐偏置方向=鱼沿
-                        // 选定侧划弧; 对准后权重衰减偏置归零=直线冲刺穿回。
-                        float biasT = ((fract(seed * 0.9137) > 0.5) ? 1.0 : -1.0)
-                                      * orbA * 1.309;   // 75°
+                        // 对齐门限(-0.15,0.35): 对准即冲刺(orbA→0), 背离即
+                        // 回转(orbA→1) — 转身段最短, 快速穿梭为主体
+                        float orbA = 1.0 - smoothstep(-0.15, 0.35, alignH);
+                        // 回转绕行方向偏置(×转身权重orbA): 鱼沿hash选定侧划弧
+                        // 转身; 对准后权重衰减偏置归零=直线冲刺穿回。
+                        // 侧向/幅度每循环hash(连续侧向×45°~90°随机幅度)。
+                        float biasT = fishOrbSide71 * orbA * fishOrbMag71;
                         float caT = cos(biasT), saT = sin(biasT);
                         fishSteerDir2 = vec2(caT * dT.x - saT * dT.y,
                                             saT * dT.x + caT * dT.y);
@@ -1944,18 +1989,18 @@ void main(){
         // 速度/刚度自然回落(行为参数, 非渐涨源)。
         // #1790R4(风主#8396/#8400/#8403): ①驱离/点击散开"100ms内完成摆尾转向
         // 和加速" — 纯行为驱动(seek力): 刚度×(1+9·w)(τ≈36~67ms)+速度: 驱离
-        // ×(1+1.2w)≈×2.2巡航(≈飞鸟驱离量级); 吸引穿掠×(1+0.3w)=×1.3巡航
-        // (风主钦定穿掠速度)。②吸引回转段(解码orb=orbit-2): 速度×0.5=正常
-        // 游速一半(风主钦定绕行速度)+刚度×0.65=慢速绕1/4圈弧。③mode3/fsv9
-        // 洄游恒速豁免速度调制(恒速钳瞬时归一=段切换一帧急刹)。④dt守卫:
-        // 显式欧拉K·dt≤0.85(warmup dt=1/8发散防护)。
+        // ×(1+1.2w)≈×2.2巡航(≈飞鸟驱离量级); 吸引穿掠×(1+0.4w)=×1.4巡航
+        // (抢食冲刺)。②吸引回转段(orb=1): 速度×0.80+刚度×2.5 = 抢食C-start
+        // 爆发急转(0.3~0.5s完成掉头, 快速大幅度摆尾由尾摆链turnNavF→beatE
+        // 承载)。③mode3/fsv9洄游恒速豁免速度调制(恒速钳瞬时归一=段切换
+        // 一帧急刹)。④dt守卫: 显式欧拉K·dt≤0.85(warmup dt=1/8发散防护)。
         if(fishSteerW > 0.001){
             bool atrF = fishSteerOrbit > 1.5;                  // 吸引语义
             float orbF = atrF ? fishSteerOrbit - 2.0 : fishSteerOrbit;
-            float spdAgiF = atrF ? 0.3 : 1.2;
+            float spdAgiF = atrF ? 0.4 : 1.2;
             if(fishModeF == 3) orbF = 0.0;             // 洄游恒速豁免
-            maxSpdF *= mix(1.0 + spdAgiF * fishSteerW, 0.5, orbF);
-            alignKF *= 1.0 + mix(9.0 * fishSteerW, -0.35, orbF);
+            maxSpdF *= mix(1.0 + spdAgiF * fishSteerW, 0.80, orbF);
+            alignKF *= 1.0 + mix(9.0 * fishSteerW, 1.5, orbF);
             float kGuard = alignKF * dt;
             if(kGuard > 0.85) alignKF = 0.85 / max(dt, 1e-4);
         }
@@ -2146,6 +2191,11 @@ void main(){
                 targetF.xy += vec2(sin(time*2.2+seed*11.0), cos(time*1.9+seed*17.0)) * 5.0*pxS;
                 targetF.y += sin(time*1.8 + seed*13.0) * boundsExtF.y * 0.10;
                 targetF.z += sin(time*0.30 + seed*7.0) * boundsExtF.z * 0.22;
+            } else if(fsv==1){
+                // 大鱼: 稳重低频缓波 — y缓起伏 + z慢潜浮 (与"稳重巡航
+                // 大回环"气质一致, 深度穿越持续)
+                targetF.y += sin(time*0.08 + seed*31.0) * boundsExtF.y * 0.12;
+                targetF.z += sin(time*0.10 + seed*37.0) * boundsExtF.z * 0.22;
             } else if(fsv==2 || fsv==3){
                 // 红锦鲤/金锦鲤: 慢游起伏+偶发上浮换气 (分钟级低频) + z潜浮 (三维巡游)
                 targetF.y += sin(time*0.12 + seed*47.0) * boundsExtF.y * 0.15;
@@ -2401,32 +2451,27 @@ void main(){
             targetF.xy -= sign(relXYF) * pullF * pullF * 0.35 * eXYF;
         }
 
-        // === #1778(风主#8346): 垂直带目标按视角衰减 (mode3恒向单独3D化, 下方豁免) ===
-        // 几何根因: 俯视展示(camPitch=+90°)下鱼头屏幕指向=(−cosp·sinyaw, cosp·cosyaw),
-        // 不含世界Y贡献 → 朝世界Y的巡游分量必然"侧身平移"(头不跟移动方向)。
-        // #1800(风主#8413-2)根治"活动范围塌缩到中线/出生向中线平移": 衰减参考点
-        // 域心→当前位置 — 旧式targetF.y=域心+偏移×viewCos在俯视(viewCos=0)把
-        // 全部目标y钉在域心横线=全体seek中线; 新式参考pos.y: 俯视=targetF.y=pos.y
-        // (零y寻的, 鱼保持出生y分布铺满设置范围), 平视(viewCos=1)恒等原值零变化,
-        // 斜视角按视角比例连续插值; y带/节律/近边回拉的y分量同被衰减=俯视纯水平巡游
-        // #1778R6(风主#8346-3): 群成员豁免 — 槽位横向散布(v8·wid/饵球orb)被压回
-        // 域心y=编队被压扁成横线的帮凶; 锚点y已是独立双频游走(非世界Y表达问题)。
-        if(fishModeF != 3 && !schoolShow && !isSchool){
-            targetF.y = pos.y + (targetF.y - pos.y) * viewCosF;
-        }
+        // === 单鱼目标=全视角3D (水平转向+y带引导+z深度带) ===
+        // 坐标系与飞鸟/昆虫/渲染同源: pos.xy=屏幕平面(世界Y+向上), pos.z=纵深
+        // (负=远, 透视近大远小); 上下游动=Y方向(物种垂直带altF), 纵深穿越=Z。
+        // 头≡屏幕运动方向由yaw视角拆分(#1802/#1805: 俯视yawRaw=atan(-vx,vy))
+        // 与VS端pitch视角拆分(#1871: 俯视pitch=atan(vz,|vxy|))共同保证 —
+        // 任意视角下y/z游动头与身体姿态恒正确。
+        // 群成员的y由锚点双频游走+槽位散布承载; mode3恒向块在下方重建
+        // targetF(pos+cruiseDir×10000)不受影响; 平视(viewCosF=1)恒等。
 
         // === #1778R3/R6(风主): 鼠标交互转向(非mode3) — 目标方向朝期望行进向
         // 偏转(驱离=背离鼠标; 吸引=穿掠/回转目标方向), seek把鱼体拉转向=头≡vel;
         // 驶出影响域steerW归零回原目标。
         // #1790R3: 混合上限随转身权重连续插值 — 敏捷段(驱离/穿掠冲刺)0.88=
-        // 目标大比例贴期望向=急速掉头/直线冲刺; 回转段0.55=保留原向分量=
-        // 弧线回转不甩头(旧二值0.60/0.85)。
+        // 目标大比例贴期望向=急速掉头/直线冲刺; 回转段0.70=保留30%原向分量=
+        // 弧线急转不甩头(#1871: 0.55→0.70 抢食急转主导)。
         if(fishSteerW > 0.001 && fishModeF != 3 && !schoolShow){
             vec2 curSteer = targetF.xy - pos.xy;
             float csL = length(curSteer);
             if(csL > 1.0){
                 float orbC = fishSteerOrbit > 1.5 ? fishSteerOrbit - 2.0 : fishSteerOrbit;
-                float mixCap = mix(0.88, 0.55, orbC);
+                float mixCap = mix(0.88, 0.70, orbC);
                 vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
                                           min(fishSteerW * mixCap, mixCap)));
                 targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
@@ -2766,8 +2811,19 @@ void main(){
                     float vdLenBF = length(velDesiredF);
                     if(vlBF > 1.0 && vdLenBF > 1.0){
                         cosSeekF = dot(velDesiredF, vel) / (vlBF * vdLenBF);
-                        if(cosSeekF < 0.3)
-                            velDesiredF *= 0.30 + 0.70 * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
+                        if(cosSeekF < 0.3){
+                            // #1871: 掉头减速下限按交互回转权重插值 — 非交互
+                            // 巡游掉头0.30(#1869 减速入弯转身); 抢食交互回转段
+                            // 0.85(C-start爆发急转不失速, 期望速度调制=行为驱动)
+                            float loKF = (fishSteerW > 0.001)
+                                       ? mix(0.30, 0.85,
+                                             fishSteerOrbit > 1.5
+                                               ? fishSteerOrbit - 2.0
+                                               : fishSteerOrbit)
+                                       : 0.30;
+                            velDesiredF *= loKF + (1.0 - loKF)
+                                         * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
+                        }
                     }
                     accel += (velDesiredF - vel) * alignKF;
                 }
@@ -3021,7 +3077,13 @@ void main(){
                                      : (fsv == 1 || fsv == 6) ? 2.60
                                      : (fsv == 4 || fsv == 8 || fsv == 9) ? 2.40 : 2.20;
                         float bodyLenF = max(size * spScF2 * 1.75 * pxS, 1.0);
-                        float rateCapF = (length(vel) / bodyLenF) * 2.5 * dt;
+                        // #1871: 交互期ω上限的速度垫底0.6×巡航 — 鼠标交互
+                        // 回转(抢食C-start急转)全程保持机动转弯率; 非交互巡游
+                        // 掉头由实际速度承载ω上限(减速入弯自然弧线不变)。
+                        float spdCapF = (fishSteerW > 0.001)
+                                      ? max(length(vel), maxSpdF * 0.6)
+                                      : length(vel);
+                        float rateCapF = (spdCapF / bodyLenF) * 2.5 * dt;
                         yawStepF = clamp(yawStepF, -rateCapF, rateCapF);
                     }
                     yawCurF += yawStepF;

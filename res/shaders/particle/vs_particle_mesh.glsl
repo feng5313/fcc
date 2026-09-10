@@ -1285,9 +1285,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 垂直机动(跃水/俯冲, 水平速度低)时pitch归零=鱼水平姿态垂直移动的
         // 朝向失配; 门限降到鱼巡速以下, 任何真实运动都精确俯仰对齐
         float trustF3 = smoothstep(6.0, 16.0, length(pVel));
-        // Pitch: 鱼体随垂直速度俯仰, ±60°完整覆盖跃水/俯冲弧线(旧±25°钳位
-        // =海豚跃水段头仰不足+垂直下潜失配; 真海豚出水仰角可达60°+)
-        float velPitchF = atan(pVel.y, max(spdHf, 0.001)) * trustF3;
+        // Pitch: 鱼体随垂直速度俯仰, ±60°完整覆盖跃水/俯冲弧线(俯仰全量程)。
+        // #1871: pitch视角拆分 — 与CS端yaw视角拆分(#1802 azYawF)对偶。
+        // 渲染链 local→Rx(pitch)→Ry(yaw)→Rx(camPitch), 头≡3D速度在任意
+        // 视角几何精确: 平视(0°) pitch=atan(vy,|vxz|), 俯视(+90°)
+        // pitch=atan(vz,|vxy|)(垂直=深度方向: 上浮vz>0抬头/下潜低头),
+        // 仰视对称。实现: vUp=vy·cosθ+vz·sinθ / vPlane=mix(|vxz|,|vxy|,
+        // |sinθ|) — 平视恒等原式, ±90°三点精确, 中间视角连续插值。
+        float vUpF71 = pVel.y * cos(camPitchAng) + pVel.z * sin(camPitchAng);
+        float vPlaneF71 = mix(spdHf, length(pVel.xy), abs(sin(camPitchAng)));
+        float velPitchF = atan(vUpF71, max(vPlaneF71, 0.001)) * trustF3;
         float pitchHF = clamp(velPitchF, -1.05, 1.05);
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
