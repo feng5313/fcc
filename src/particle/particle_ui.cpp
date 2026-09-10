@@ -5690,6 +5690,10 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     }
     env.attractStrength = effectiveAttract;
     env.mouseAttractBase = fabsf(mouseAttract_);
+    // #1867(风主#8619): FS全屏粒子鼠标吸引/驱离影响半径×2 — 影响半径公式
+    // ∝uBounds宽(=窗口宽×1.3), 非全屏图片粒子的域=图片AABB(用户常放大图片,
+    // AABB≫窗口) → 同滑条下全屏半径体感太小 (CS端influenceR/鱼群锚点RAnc消费)
+    env.mouseRadiusScale = 2.0f;
     fsMouse_.lmbWasDown = lmbDown;
   }
 

@@ -96,6 +96,9 @@ struct EnvUBO {
     float airwaveWind[4];      // uAirwaveWind — 声浪风力基础方向 xyz
     float typeWindScale[9*4];  // uTypeWindScale[9] — per-type [breezeScale, airwaveScale] packed 2 types per vec4
     float mouseInteract[4];    // uMouse — xy=鼠标坐标, z=吸引强度, w=散开冲量
+    float mouseRadiusScale[4]; // uMouseRadiusScale — x=鼠标吸引/驱离影响半径倍率
+                               // (#1867: 主系统1.0, FS全屏粒子2.0; std140末尾追加
+                               //  不破坏现有字段偏移, 其他shader的Env block较小无妨)
 };
 
 // 鎵嬪姩鍔犺浇鐨凣L4.3+鍑芥暟鎸囬拡
@@ -1809,6 +1812,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     }
     envUBO.mouseInteract[2] = env_.mouseInside ? mouseAttractNorm : 0.0f;
     envUBO.mouseInteract[3] = env_.scatterImpulse;
+    // #1867(风主#8619): 鼠标吸引/驱离影响半径倍率 (主系统1.0; FS全屏粒子2.0)
+    // yzw未用补零 — envUBO为栈变量无整体memset, 防垃圾值
+    envUBO.mouseRadiusScale[0] = env_.mouseRadiusScale;
+    envUBO.mouseRadiusScale[1] = envUBO.mouseRadiusScale[2] = envUBO.mouseRadiusScale[3] = 0.0f;
 // 散开冲量衰减 (CPU端每帧×0.85)
     env_.scatterImpulse *= 0.92f;
     if (env_.scatterImpulse < 0.01f) env_.scatterImpulse = 0.0f;

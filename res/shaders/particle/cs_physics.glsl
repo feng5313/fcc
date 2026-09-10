@@ -35,6 +35,7 @@ layout(std140) uniform Env {
     vec4 uAirwaveWind; // 声浪风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
     vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
+    vec4 uMouseRadiusScale; // #1867: x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
 };
 // #1655: per-emitter 面板风场 (风力×风向/湍流随emitter独立)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase (CPU恒0: 无归属=无风)
@@ -746,9 +747,12 @@ void main(){
         // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
         // #1790R5(风主06:44): 鱼恢复×0.33 — R4废除后负值半径过大; 鱼和昆虫/
         // 飞鸟统一原样; 滑条|attract|→0时半径→0(公式天然满足)。
+        // #1867(风主#8619): ×uMouseRadiusScale.x — FS全屏粒子世界=窗口(常远
+        // 小于用户放大图片的AABB), 半径体感太小 → FS设2.0(主系统1.0不变)。
         float imgW = uBoundsMax.x - uBoundsMin.x;
         float influenceR = abs(attract) * imgW * 0.5
-                         * ((attract < 0.0) ? 0.33 : 1.0);
+                         * ((attract < 0.0) ? 0.33 : 1.0)
+                         * uMouseRadiusScale.x;
 
         // #1790R3(风主#8396/#8400): 鱼吸引=穿掠-回转循环 — 影响半径须容纳
         // "越过鼠标3~8身长的回转点"(每鱼seed随机), 否则滑条|vfxC|小时回转
@@ -2190,11 +2194,13 @@ void main(){
             //   吸引: 锚点向鼠标60%滑移(鼠标进入1.6R范围线性渐入)
             //         → 群团以鼠标位置为中心;
             //   驱散: 锚点被推离至1.5R外(线性连续) → 整群让位被驱离。
-            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 负值×0.33同缩)。
+            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 负值×0.33同缩,
+            // #1867: ×uMouseRadiusScale.x与per-fish影响半径同步缩放)。
             if(isSchool && !schoolShow && abs(fishMouseAttract) > 0.001){
                 float RAnc = abs(fishMouseAttract)
                            * (uBoundsMax.x - uBoundsMin.x) * 0.5
-                           * ((fishMouseAttract < 0.0) ? 0.33 : 1.0);
+                           * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
+                           * uMouseRadiusScale.x;
                 vec2 aDv = uMouse.xy - anchorF.xy;
                 float aD = length(aDv);
                 if(aD > 1.0){

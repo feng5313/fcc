@@ -351,6 +351,10 @@ struct Environment {
     float mouseAttractBase = 0.2f; // 默认昆虫面板|vfxC|=0.2
     float scatterImpulse = 0.0f;  // 瞬时散开冲量 (CPU端每帧×0.85衰减)
     bool  mouseInside = false;    // 鼠标是否在粒子画面区域内
+    // #1867(风主#8619): 鼠标吸引/驱离影响半径倍率 — CS端 influenceR×此值。
+    // 主系统(图片粒子)恒1.0(零回归); FS全屏粒子系统世界=窗口(常远小于用户
+    // 放大图片的AABB), 半径体感太小 → FS设2.0放大 (renderFsToPixels)。
+    float mouseRadiusScale = 1.0f;
 };
 
 // ============================================================================
