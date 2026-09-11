@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "fbx_render.h"
+
 class FbxPlayer {
 public:
   FbxPlayer();
@@ -69,6 +71,14 @@ public:
   bool isAutoRotate() const;
   /// 拖拽旋转（dx/dy 像素 → yaw/pitch 增量）
   void orbitDrag(float dx, float dy);
+  /// #1873(风主"固定角度对齐参考图"): 相机绝对定位 — 无模型时为 no-op。
+  /// dist<=0 保持; yaw/pitch 任意弧度; fovYDeg<=0 保持。已加载时立即重渲染。
+  void setCam(float dist, float yaw, float pitch, float fovYDeg);
+  /// 当前相机状态 (dist, yaw, pitch, fovYDeg)
+  void getCam(float out[4]) const;
+  /// #1873: 视点目标绝对定位 (世界坐标; 解算视角用)
+  void setCamTarget(float x, float y, float z);
+  void getCamTarget(float out[3]) const;
 
   /// 软渲染统计（调试/自测）
   double lastRenderMs() const;
@@ -78,6 +88,11 @@ public:
   /// (世界包围球中心/半径), 法线保留local方向; maxTris=均匀抽样上限(0=全量)
   /// 顶点流即三角形流(顺序直通, lua端可直接喂 particle.set_mesh)
   bool meshSnapshot(std::vector<float>& verts8, int maxTris = 0) const;
+
+  /// #1873(风主): PBR 参数 — 与粒子系统鱼群/昆虫 fs_particle_mesh.glsl 对齐
+  /// (自定义颜色/各向异性/法向贴图/光照和环境光/水下波纹开关)。覆盖式设置。
+  void setPbrParams(const fbxr::RenderPbrParams& p);
+  const fbxr::RenderPbrParams& pbrParams() const;
 
 private:
   struct Impl;

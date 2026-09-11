@@ -59,6 +59,7 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 | `POST /env/<name>` body=JSON值 | 写字段(热改, 同设置面板路径) |
 | `POST /lua?timeout=ms` body=lua代码 | 异步执行lua → `{ok, output}`(print+返回值) |
 | `POST /rpc/<domain>/<op>` body=JSON参数 | 通用RPC(GET亦可用于只读查询) |
+| `GET\|POST /restart` | **#1873 重启进程**: 默认按原命令行重启; `?args=`或body `{"args":...}` 换新参数。2s延迟后start新实例+旧进程正常清理退出(workdir保留; 响应`{ok,restarting,delay_s,workdir,launch}`) |
 | `GET /screenshot?x=&y=&w=&h=[&fmt=bmp]` | 渲染帧区域抓取PNG或指定格式(缺省=图片显示区) |
 
 ## RPC 域
@@ -69,8 +70,8 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 | `env` | get/set/list/dump | `config.*` 193字段全热改; 字段名=JSON桥扁平化(**config.cloth.enabled**, 非camelCase); `viewer.*` `app.*` 只读 |
 | `ui` | actions / trigger / trigger_sync | **所有模式所有UI功能**: trigger异步(下一帧), trigger_sync同步(默认500ms超时)。动作=键盘keybind action, 与真实按键完全同路径 |
 | `overlay` | kinds/list/add/remove/clear/set_kind/set_inverted/set_points/set_physics | **属性线框**; points=归一化坐标`[[x,y]...]`(0,1²左上原点); kind接受int或`"cloth"/"water"/"sky"/"ground"/"prop"/"ornament"/"face"/"forest"/"grass"`; rect=true→4角点矩形; 修改自动触发布料rebuild |
-| `particle` | info/select_type/select_variant/emitters.add/remove/clear/set_params/set_pixels/set_mesh/ensure_slots/kill_type | 粒子系统owner线程路由已内置 |
-| `fbx` | load/unload/info/pause/speed/loop/seek/anim/orbit/auto_rotate/mesh_snapshot | load=加入列表并显示; mainThreadSync主线程执行 |
+| `particle` | info/select_type/select_variant/emitters.add/remove/clear/set_params/set_pixels/set_mesh/ensure_slots/kill_type/world_info/mesh_info | 粒子系统owner线程路由已内置; #1873 新增 world_info(RT+世界像素域)/mesh_info(mesh元数据快照) |
+| `fbx` | load/unload/info/pause/speed/loop/seek/anim/orbit/auto_rotate/mesh_snapshot/mesh_groups/mesh_verts/mesh_release | load=加入列表并显示; viewer类op走mainThreadSync主线程执行; **#1873 mesh组3op=独立场景不碰viewer**: `mesh_groups{path[,tex_dirs]}` worker线程解析(~1s)+缓存→成员清单`[{name,node,nverts,tris,tex,u:[min,max],v:[min,max],uvXf}]`+textures`[{name,w,h}]`; `mesh_verts{path,idx[,max_tris]}`→单成员b64顶点流(8float/顶点 xyz+uv+normal, geometryToWorld后); `mesh_release{path}`释放缓存。贴图搜索已内置: exe/res\\textures+fbxDir/textures+fbxDir/../textures(tile域UV自动规范化v-=1, uvXf网格跳过) |
 
 ## lua API (POST /lua、--lua 或 --host)
 
@@ -114,6 +115,12 @@ curl http://127.0.0.1:8621/rpc/overlay/list
 
 :: 4. 单命令远程求值(fcc_cli 不开窗口, 结果即命令输出)
 fcc_cli.exe --host 127.0.0.1:8621 --lua "print(#fcc.actions()); return 'ok'"
+
+:: 5. #1873 重启进程(换端口/换参数) — 2s后新实例接管, curl会先收到ok再断连
+curl "http://127.0.0.1:8620/restart?args=--debug-server+8621+--no-exit"
+
+:: 6. #1873 fbx独立解析→粒子mesh(不弹查看器窗口)
+curl -X POST http://127.0.0.1:8620/rpc/fbx/mesh_groups -d "{\"path\":\"res/models/fish.fbx\"}"
 ```
 
 ## 注意事项

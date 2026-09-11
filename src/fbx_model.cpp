@@ -10,12 +10,15 @@
 // ============================================================================
 #include "fbx_model.h"
 
+#include <cstdlib>
+
 #include "log.h"
 #include "stb_image.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -80,6 +83,168 @@ static bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& 
   }
   stbi_image_free(px);
   return true;
+}
+
+// #1873(fish.fbx 蓝黑斑根治): UV 可达性背景填充 — 抠图素材皮肤区四周是
+// 各色 chroma 背景(蓝/绿/青/黑并存), mip 2x2 平均 + 双线性会把背景色混进
+// 皮肤带边缘(鱼越小 footprint 越大越花)。颜色枚举判定(chroma蓝)有漏网,
+// 本方案改为几何判定: 光栅化全部 mesh 的 UV 三角形 → 被引用像素=皮肤区,
+// 未被引用像素=背景 → 用 4 向最近引用像素的距离反比加权色填充。填充后
+// mip 链在引用区边界两侧颜色连续 → 一切背景污染物理消失。
+
+static void buildMips(FbxTexture& tex);
+
+// #1873(风主"蓝色鳍块"根治): chroma(蓝/绿/青)幕 → alpha 抠图 — 素材鳍贴图=
+// chroma底+半透明鳍条(3DMax 走透明通道; fcc BMP 无 alpha 全渲染=蓝色鳍块)。
+// 判定仅收纯 chroma(r<70 排除鲨鱼条纹等深色体纹), 超量 20..60 线性衰减为
+// 半透明边缘; 配合 buildMips 的 alpha 加权与渲染 over 混合 → 半透明鳍正确。
+static uint32_t chromaAlphaKey(uint32_t c) {
+  float r = (float)(c & 255), g = (float)((c >> 8) & 255), b = (float)((c >> 16) & 255);
+  // 蓝幕: r<55 才参与(鲨鱼体纹深蓝 r≈40 且 g 保留度低, dBlue≈2 远离阈值);
+  // 深蓝底 (35,45,114) dBlue=33 / 纯蓝 (0,0,160) dBlue=160 → 全透。
+  float dBlue  = (r < 55.0f) ? std::min(b - r * 2.0f, b - g * 1.8f) : -1.0f;
+  // 绿幕: 不设 r 限制(绿底 r 可达 96, 如 (96,160,32)); 橄榄/绿鳍条保留。
+  float dGreen = std::min(g - r * 1.35f, g - b * 1.8f);
+  float d = std::max(dBlue, dGreen);
+  if (d < 18.0f) return c;                                   // 非chroma/体纹
+  float a = (d >= 30.0f) ? 0.0f : 1.0f - (d - 18.0f) / 12.0f;
+  return (c & 0x00FFFFFFu) | ((uint32_t)(a * 255.0f + 0.5f) << 24);
+}
+
+// 场景级: 所有贴图无条件 chroma 抠图 + mip 重建(fill 跳过的贴图也必须抠)
+static void chromaKeyAllTextures(FbxSceneData& out) {
+  for (auto& tex : out.textures) {
+    if (tex.w <= 1 || tex.h <= 1 || tex.rgba.empty()) continue;
+    tex.rgba.resize((size_t)tex.w * (size_t)tex.h);   // 截断旧 mip 链
+    for (auto& px : tex.rgba) px = chromaAlphaKey(px);
+    buildMips(tex);
+    // #1873: 通用 alpha 语义扫描 — 存在非不透明像素 → 半透明批次参与排序
+    tex.hasAlpha = false;
+    const size_t n = (size_t)tex.w * (size_t)tex.h;
+    for (size_t i = 0; i < n; ++i) {
+      if (((tex.rgba[i] >> 24) & 0xFF) < 250) { tex.hasAlpha = true; break; }
+    }
+  }
+}
+
+// #1873(fish.fbx 蓝黑斑根治): UV 可达性背景填充 — 抠图素材皮肤区四周是
+// 各色 chroma 背景(蓝/绿/青/黑并存), mip 2x2 平均 + 双线性会把背景色混进
+// 皮肤带边缘(鱼越小 footprint 越大越花)。颜色枚举判定(chroma蓝)有漏网,
+// 本方案改为几何判定: 光栅化全部 mesh 的 UV 三角形 → 被引用像素=皮肤区,
+// 未被引用像素=背景 → 用 4 向最近引用像素的距离反比加权色填充。填充后
+// mip 链在引用区边界两侧颜色连续 → 一切背景污染物理消失。
+static void fillUnreferencedBackdrop(FbxSceneData& out) {
+  std::map<int, std::vector<int>> texMembers; // texIdx -> mesh indices
+  for (size_t mi = 0; mi < out.meshes.size(); ++mi) {
+    const FbxMesh& fm = out.meshes[mi];
+    if (fm.material < 0 || (size_t)fm.material >= out.materials.size()) continue;
+    int ti = out.materials[fm.material].texture;
+    if (ti >= 0 && ti < (int)out.textures.size()) texMembers[ti].push_back((int)mi);
+  }
+  for (auto& [ti, members] : texMembers) {
+    FbxTexture& tex = out.textures[ti];
+    const int W = tex.w, H = tex.h;
+    if (W <= 1 || H <= 1 || tex.rgba.empty()) continue;
+    std::vector<uint8_t> cov((size_t)W * H, 0);
+    auto mark = [&](float u, float v) {
+      int px = (int)std::fmod(u * (float)W, (float)W); if (px < 0) px += W;
+      int py = (int)std::fmod((1.0f - v) * (float)H, (float)H); if (py < 0) py += H;
+      px = std::min(W - 1, std::max(0, px));
+      py = std::min(H - 1, std::max(0, py));
+      cov[(size_t)py * W + px] = 1;
+    };
+    auto edgeDots = [&](float x0, float y0, float x1, float y1) {
+      int steps = (int)std::max(1.0f, std::max(std::abs(x1 - x0), std::abs(y1 - y0)) *
+                                           (float)std::max(W, H));
+      if (steps > 4096) steps = 4096;
+      for (int s = 0; s <= steps; ++s) {
+        float t = (float)s / (float)steps;
+        mark(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+      }
+    };
+    for (int smi : members) {
+      const FbxMesh& fm = out.meshes[smi];
+      const size_t n = fm.u.size();
+      for (size_t t = 0; t + 2 < n; t += 3) {
+        float u0 = fm.u[t], v0 = fm.v[t];
+        float u1 = fm.u[t + 1], v1 = fm.v[t + 1];
+        float u2 = fm.u[t + 2], v2 = fm.v[t + 2];
+        mark(u0, v0); mark(u1, v1); mark(u2, v2);
+        edgeDots(u0, v0, u1, v1);
+        edgeDots(u1, v1, u2, v2);
+        edgeDots(u2, v2, u0, v0);
+        // 内部加密: bbox 内均匀重心采样 (最多 8x8)
+        float mnU = std::min(u0, std::min(u1, u2)), mxU = std::max(u0, std::max(u1, u2));
+        float mnV = std::min(v0, std::min(v1, v2)), mxV = std::max(v0, std::max(v1, v2));
+        int sn = 8;
+        for (int a = 0; a <= sn; ++a)
+          for (int b = 0; b <= sn - a; ++b) {
+            float wa = (float)a / (float)sn, wb = (float)b / (float)sn;
+            float wc = 1.0f - wa - wb;
+            mark(wa * u0 + wb * u1 + wc * u2, wa * v0 + wb * v1 + wc * v2);
+          }
+        (void)mnU; (void)mxU; (void)mnV; (void)mxV;
+      }
+    }
+    // 未覆盖像素统计 + 4 向最近覆盖像素扩散填充
+    size_t uncovered = 0;
+    for (size_t i = 0; i < cov.size(); ++i) if (!cov[i]) ++uncovered;
+    if (uncovered == 0 || uncovered == cov.size()) continue;
+    std::vector<uint32_t> accR(cov.size(), 0), accG(cov.size(), 0), accB(cov.size(), 0);
+    std::vector<uint32_t> accW(cov.size(), 0);
+    // #1873: 填充只负责引用区邻域(≤16px)的双线性边缘防护 — 远区保留原色
+    // 交给 chroma→alpha 透明化。旧 4096 上限会把大面积未引用区填上"4向
+    // 远距离混色"(绿/品红渐变彩条), 不透明像素 chroma 抠不掉 → 渲染彩噪。
+    auto seed = [&](size_t i, int d) {
+      if (d <= 0 || d > 16) return;
+      uint32_t wgt = (uint32_t)(64 / d); if (wgt == 0) wgt = 1;
+      uint32_t c = tex.rgba[i];
+      accR[i] += (c & 0xFF) * wgt;
+      accG[i] += ((c >> 8) & 0xFF) * wgt;
+      accB[i] += ((c >> 16) & 0xFF) * wgt;
+      accW[i] += wgt;
+    };
+    for (int y = 0; y < H; ++y) {
+      size_t row = (size_t)y * W;
+      bool has = false; uint32_t d = 0;
+      for (int x = 0; x < W; ++x) {
+        size_t i = row + x;
+        if (cov[i]) { has = true; d = 0; } else if (has) { ++d; seed(i, (int)d); }
+      }
+      has = false; d = 0;
+      for (int x = W - 1; x >= 0; --x) {
+        size_t i = row + x;
+        if (cov[i]) { has = true; d = 0; } else if (has) { ++d; seed(i, (int)d); }
+      }
+    }
+    for (int x = 0; x < W; ++x) {
+      bool has = false; uint32_t d = 0;
+      for (int y = 0; y < H; ++y) {
+        size_t i = (size_t)y * W + x;
+        if (cov[i]) { has = true; d = 0; } else if (has) { ++d; seed(i, (int)d); }
+      }
+      has = false; d = 0;
+      for (int y = H - 1; y >= 0; --y) {
+        size_t i = (size_t)y * W + x;
+        if (cov[i]) { has = true; d = 0; } else if (has) { ++d; seed(i, (int)d); }
+      }
+    }
+    for (size_t i = 0; i < cov.size(); ++i) {
+      if (cov[i] || accW[i] == 0) continue;
+      uint32_t wv = accW[i];
+      uint32_t r = (accR[i] + wv / 2) / wv;
+      uint32_t g = (accG[i] + wv / 2) / wv;
+      uint32_t b = (accB[i] + wv / 2) / wv;
+      tex.rgba[i] = r | (g << 8) | (b << 16) | (tex.rgba[i] & 0xFF000000u);
+    }
+    // #1873: 填充只改 mip0 — 截断旧 mip 链重建(高层 mip 曾残留 chroma 背景
+    // 原色, foot>1 时蓝黑斑纹随视角浮现)。chroma→alpha 抠图统一在场景级
+    // chromaKeyAllTextures 执行(fill 跳过的贴图也要抠)。
+    tex.rgba.resize((size_t)W * (size_t)H);
+    buildMips(tex);
+    fprintf(stderr, "[backdrop] tex=%d %dx%d cov=%.1f%%\n", ti, W, H,
+            100.0 * (double)(cov.size() - uncovered) / (double)cov.size());
+  }
 }
 
 static void buildMips(FbxTexture& tex) {
@@ -172,6 +337,7 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
       if (!relTail.empty() && tryFile(d + "/" + relTail)) return true;
     }
   }
+  fprintf(stderr, "[tex] LOAD-FAIL fn=%s rel=%s\n", fn.c_str(), rel.c_str());
   return false;
 }
 
@@ -212,6 +378,13 @@ static void convertMaterial(const ufbx_material* mat, FbxMaterial& out, int texI
       opacity = (f >= 0.999f) ? 1.0f : fbxm::clampf(1.0f - f, 0.0f, 1.0f);
     }
   }
+  // #1873 诊断开关: FCC_OPAQUE=1 → 强制全材质不透明 (定位"黑斑=半透明
+  // 部件与黑背景混合"假设)
+  static const int s_forceOpaque = [] {
+    const char* e = std::getenv("FCC_OPAQUE");
+    return e && e[0] == '1';
+  }();
+  if (s_forceOpaque) opacity = 1.0f;
   out.baseColor[0] = fbxm::clampf(base.x, 0.0f, 4.0f);
   out.baseColor[1] = fbxm::clampf(base.y, 0.0f, 4.0f);
   out.baseColor[2] = fbxm::clampf(base.z, 0.0f, 4.0f);
@@ -484,6 +657,71 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
     int numSlots = (int)std::max(m->materials.count, mnode->materials.count);
     if (numSlots <= 0) numSlots = 1;
     std::vector<int> slotMeshIdx(numSlots, -1);
+    // #1873(fish.fbx 鲨鱼亮蓝根治): 最优 UV set 选择 — 部分素材的 mesh 带
+    // 多套 UV(实测 fish.fbx 鲨鱼身体: set0 指向 chroma 蓝背景带, set1 才是
+    // 真皮肤; 3DMax 用 set1 渲染正常, 默认 set0 全蓝)。每 (slot,贴图) 评估
+    // 全部 uv_set 的 chroma 背景占比(蓝/绿/青, 每set取 wrap/镜像解码较优),
+    // 占比最低者胜(tie 保 set0 = 旧行为)。
+    std::vector<const ufbx_vertex_vec2*> slotUv(numSlots, nullptr);
+    auto chooseUvSet = [&](int slot) -> const ufbx_vertex_vec2* {
+      if (slot < 0 || slot >= numSlots) slot = 0;
+      if (slotUv[slot]) return slotUv[slot];
+      const ufbx_vertex_vec2* def = &m->vertex_uv;
+      if (m->uv_sets.count <= 1) return def;
+      int smi = slotMeshIdx.empty() ? -1 : slotMeshIdx[slot];
+      const FbxTexture* tex = nullptr;
+      if (smi >= 0) {
+        const FbxMesh& fm0 = out.meshes[smi];
+        if (fm0.material >= 0 && fm0.material < (int)out.materials.size()) {
+          int ti = out.materials[fm0.material].texture;
+          if (ti >= 0 && ti < (int)out.textures.size()) tex = &out.textures[ti];
+        }
+      }
+      if (!tex || tex->w <= 0 || tex->rgba.empty()) return def;
+      auto setScore = [&](const ufbx_vertex_vec2& va) -> float {
+        if (!va.exists || va.values.count == 0 || va.indices.count == 0) return 2.0f;
+        int chroma = 0, total = 0;
+        size_t step = std::max<size_t>(1, va.indices.count / 512);
+        for (size_t i = 0; i < va.indices.count; i += step) {
+          uint32_t ix = va.indices.data[i];
+          if (ix >= va.values.count) continue;
+          float uu = (float)va.values.data[ix].x;
+          float vv = (float)va.values.data[ix].y;
+          int px = (int)std::fmod(uu * (float)tex->w, (float)tex->w);
+          if (px < 0) px += tex->w;
+          int py = (int)std::fmod((1.0f - vv) * (float)tex->h, (float)tex->h);
+          if (py < 0) py += tex->h;
+          px = std::min(tex->w - 1, std::max(0, px));
+          py = std::min(tex->h - 1, std::max(0, py));
+          uint32_t c = tex->rgba[(size_t)py * tex->w + px];
+          float r = (float)(c & 255), g = (float)((c >> 8) & 255),
+                b = (float)((c >> 16) & 255);
+          bool bg = (b > 110.0f && b > r * 2.0f && b > g * 1.8f) || // 纯蓝/深蓝
+                    (g > 110.0f && g > r * 1.6f && g > b * 1.6f) || // 饱和绿
+                    (b > 110.0f && g > 110.0f && r < 70 &&
+                     std::abs(g - b) < 60);                          // 青
+          if (bg) chroma++;
+          total++;
+        }
+        return total ? (float)chroma / (float)total : 2.0f;
+      };
+      int bestSet = -1;
+      float bestScore = 2.0f;
+      for (size_t s = 0; s < m->uv_sets.count; ++s) {
+        const ufbx_vertex_vec2& va = m->uv_sets.data[s].vertex_uv;
+        // 镜像解码只翻 y: 背景带整体翻到另一端, chroma 占比近似不变 —
+        // 占比作为该 set 分数即可, 无需按解码方向分别评分
+        float sc = setScore(va);
+        if (sc < bestScore) { bestScore = sc; bestSet = (int)s; }
+        fprintf(stderr, "[uvset] mesh=%s slot=%d set=%zu score=%.3f\n",
+                (mnode->name.data ? mnode->name.data : "?"), slot, s, sc);
+      }
+      if (bestSet < 0) return def;
+      const ufbx_vertex_vec2* pick = &m->uv_sets.data[bestSet].vertex_uv;
+      if (!pick->exists) return def;
+      fprintf(stderr, "[uvset] -> set=%d (of %zu)\n", bestSet, m->uv_sets.count);
+      return pick;
+    };
     auto ensureMesh = [&](int slot) -> int {
       if (slot < 0 || slot >= numSlots) slot = 0;
       int& idx = slotMeshIdx[slot];
@@ -528,16 +766,17 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
       return idx;
     };
     // fan 三角化 + per-index 属性展开
-    auto pushVertex = [&](FbxMesh& fm, uint32_t index) {
+    auto pushVertex = [&](FbxMesh& fm, uint32_t index,
+                          const ufbx_vertex_vec2* uvAttrib) {
       uint32_t vi = m->vertex_indices.data[index];
       fbxm::Vec3 p = toV3(m->vertices.data[vi]);
       fbxm::Vec3 n{0, 0, 1};
       if (m->vertex_normal.exists)
         n = toV3(m->vertex_normal.values.data[m->vertex_normal.indices.data[index]]);
       fbxm::Vec2 t{0, 0};
-      if (m->vertex_uv.exists) {
+      if (uvAttrib && uvAttrib->exists) {
         const ufbx_vec2& uv =
-            m->vertex_uv.values.data[m->vertex_uv.indices.data[index]];
+            uvAttrib->values.data[uvAttrib->indices.data[index]];
         t = {(float)uv.x, (float)uv.y};
         if (fm.hasUvXf) { // #1813: 材质贴图 UV 变换（FBX UV 空间 2x3 仿射）
           const float* xf = fm.uvXf;
@@ -569,6 +808,27 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         }
       }
     };
+    // 前置扫描: 每个 slot 预建 mesh(材质/贴图就位) + 选定该 slot 的 UV set
+    {
+      std::vector<int> slotsUsed;
+      auto slotOfFace = [&](size_t f) -> int {
+        if (m->face_material.data && f < m->face_material.count) {
+          uint32_t fs = m->face_material.data[f];
+          return fs < (uint32_t)numSlots ? (int)fs : 0;
+        }
+        return 0;
+      };
+      for (size_t f = 0; f < m->faces.count; ++f) {
+        if (m->faces.data[f].num_indices < 3) continue;
+        int sl = slotOfFace(f);
+        if (std::find(slotsUsed.begin(), slotsUsed.end(), sl) == slotsUsed.end())
+          slotsUsed.push_back(sl);
+      }
+      for (int sl : slotsUsed) {
+        ensureMesh(sl);
+        slotUv[sl < 0 || sl >= numSlots ? 0 : sl] = chooseUvSet(sl);
+      }
+    }
     for (size_t f = 0; f < m->faces.count; ++f) {
       const ufbx_face& face = m->faces.data[f];
       if (face.num_indices < 3) continue;
@@ -577,6 +837,8 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         uint32_t fs = m->face_material.data[f];
         slot = fs < (uint32_t)numSlots ? (int)fs : 0;
       }
+      const ufbx_vertex_vec2* uvAttr =
+          slotUv[slot < 0 || slot >= numSlots ? 0 : slot];
       for (size_t k = 2; k < face.num_indices; ++k) {
         uint32_t i0 = face.index_begin;
         uint32_t i1 = face.index_begin + k - 1;
@@ -584,9 +846,9 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         if (i0 >= m->num_indices || i1 >= m->num_indices || i2 >= m->num_indices)
           continue;
         FbxMesh& fm = out.meshes[ensureMesh(slot)];
-        pushVertex(fm, i0);
-        pushVertex(fm, i1);
-        pushVertex(fm, i2);
+        pushVertex(fm, i0, uvAttr);
+        pushVertex(fm, i1, uvAttr);
+        pushVertex(fm, i2, uvAttr);
         ++totalTris;
       }
     }
@@ -636,6 +898,11 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
       }
     }
   }
+
+  // #1873: UV 可达性背景填充 — 全场景 mesh 转换完成后跑一次 (引用区掩码+扩散)
+  fillUnreferencedBackdrop(out);
+  // #1873(风主): chroma 幕抠图 — 所有贴图无条件执行 (鳍部件蓝/绿底→透明)
+  chromaKeyAllTextures(out);
 
   out.totalTriangles = totalTris;
   if (out.meshes.empty()) {

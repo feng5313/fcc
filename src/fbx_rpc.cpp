@@ -195,6 +195,93 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         else out["auto_rotate"] = (r == 1);
         return true;
     }
+    // ---- #1873(风主): pbr 域 op — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化参数
+    // 支持自定义颜色/各向异性/法向贴图/光照和环境光/水下波纹开关 (覆盖式设置)
+    if (!strcmp(op, "pbr")) {
+        int r = mainThreadSync<int>([&fp, &args] {
+            fbxr::RenderPbrParams p = fp.pbrParams();  // 增量覆盖(未传字段保持现值)
+            auto getf = [&](const char* k, float cur) {
+                return args.contains(k) && args[k].is_number()
+                    ? (float)args[k].get<double>() : cur;
+            };
+            auto geti = [&](const char* k, int cur) {
+                return args.contains(k) && args[k].is_number()
+                    ? args[k].get<int>() : cur;
+            };
+            p.lightRoll = getf("light_roll", p.lightRoll);
+            p.lightPitch = getf("light_pitch", p.lightPitch);
+            p.lightStr = getf("light_str", p.lightStr);
+            p.envAmbientCoef = getf("env_ambient_coef", p.envAmbientCoef);
+            if (args.contains("env_ambient") && args["env_ambient"].is_array()
+                && args["env_ambient"].size() >= 3) {
+                p.envAmbient[0] = (float)args["env_ambient"][0].get<double>();
+                p.envAmbient[1] = (float)args["env_ambient"][1].get<double>();
+                p.envAmbient[2] = (float)args["env_ambient"][2].get<double>();
+            }
+            p.anisoStrength = getf("aniso_strength", p.anisoStrength);
+            if (args.contains("aniso_color") && args["aniso_color"].is_array()
+                && args["aniso_color"].size() >= 3) {
+                p.anisoColor[0] = (float)args["aniso_color"][0].get<double>();
+                p.anisoColor[1] = (float)args["aniso_color"][1].get<double>();
+                p.anisoColor[2] = (float)args["aniso_color"][2].get<double>();
+            }
+            p.useNormalMap = geti("normal_map", p.useNormalMap);
+            p.normalStrength = getf("normal_strength", p.normalStrength);
+            p.normalFreq = getf("normal_freq", p.normalFreq);
+            p.rippleOn = geti("ripple", p.rippleOn);
+            p.rippleAmp = getf("ripple_amp", p.rippleAmp);
+            p.rippleScale = getf("ripple_scale", p.rippleScale);
+            p.metallic = getf("metallic", p.metallic);
+            p.specScale = getf("spec_scale", p.specScale);
+            p.alphaCutoff = getf("alpha_cutoff", p.alphaCutoff);
+            // #1873: UV 寻址模式 (0=REPEAT 1=MIRROR, 对齐 GPU 寻址/3DMax Tiling)
+            p.uvWrapU = geti("uv_wrap_u", p.uvWrapU);
+            p.uvWrapV = geti("uv_wrap_v", p.uvWrapV);
+            fp.setPbrParams(p);
+            return 0;
+        }, -1);
+        if (r < 0) out["error"] = "pbr: main thread busy (timeout)";
+        else out["ok"] = true;
+        return true;
+    }
+    // ---- #1873(风主"固定角度对齐参考图"): cam — 相机绝对定位/查询。
+    // {dist?,yaw?,pitch?,fovY?,target?[x,y,z]} 弧度制(yaw/pitch);
+    // 无参数 = 查询当前状态 {dist,yaw,pitch,fovY,target}。
+    if (!strcmp(op, "cam")) {
+        int r = mainThreadSync<int>([&fp, &args, &out] {
+            float cur[4];
+            fp.getCam(cur);
+            float dist = args.contains("dist") && args["dist"].is_number()
+                ? (float)args["dist"].get<double>() : 0.0f;   // <=0 保持
+            float yaw = cur[1];
+            float pitch = cur[2];
+            if (args.contains("yaw") && args["yaw"].is_number())
+                yaw = (float)args["yaw"].get<double>();
+            if (args.contains("pitch") && args["pitch"].is_number())
+                pitch = (float)args["pitch"].get<double>();
+            float fovY = args.contains("fovY") && args["fovY"].is_number()
+                ? (float)args["fovY"].get<double>() : 0.0f;   // <=0 保持
+            fp.setCam(dist, yaw, pitch, fovY);
+            if (args.contains("target") && args["target"].is_array()
+                && args["target"].size() >= 3
+                && args["target"][0].is_number()) {
+                fp.setCamTarget((float)args["target"][0].get<double>(),
+                                (float)args["target"][1].get<double>(),
+                                (float)args["target"][2].get<double>());
+            }
+            float tgt[3];
+            fp.getCamTarget(tgt);
+            fp.getCam(cur);
+            out["dist"] = cur[0];
+            out["yaw"] = cur[1];
+            out["pitch"] = cur[2];
+            out["fovY"] = cur[3];
+            out["target"] = {tgt[0], tgt[1], tgt[2]};
+            return 0;
+        }, -1);
+        if (r < 0) out["error"] = "cam: main thread busy (timeout)";
+        return true;
+    }
     if (!strcmp(op, "mesh_snapshot")) {
         int maxTris = args.value("max_tris", 0);
         // 顶点流在主线程生成并打包成json返回(与update/渲染串行化)
@@ -239,6 +326,30 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         json arr = json::array();
         for (size_t i = 0; i < scene->meshes.size(); ++i) {
             const auto& m = scene->meshes[i];
+            // #1873(风主"视角一模一样"): 世界空间 AABB — 供脚本做 3D↔2D 相机
+            // 解算(PnP)精确对齐参考图视角。与 mesh_snapshot 同语义: 顶点再乘
+            // geometryToWorld(静态场景多为 identity)。
+            float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
+            float bxx = -1e30f, byx = -1e30f, bzx = -1e30f;
+            if (!m.px.empty()) {
+                for (size_t vi = 0; vi + 2 < m.px.size(); vi += 3) {
+                    fbxm::Vec3 p = fbxm::mat4TransformPoint(
+                        m.geometryToWorld, {m.px[vi], m.py[vi], m.pz[vi]});
+                    bxn = std::min(bxn, p.x); bxx = std::max(bxx, p.x);
+                    byn = std::min(byn, p.y); byx = std::max(byx, p.y);
+                    bzn = std::min(bzn, p.z); bzx = std::max(bzx, p.z);
+                }
+            }
+            // UV 域统计 (诊断 tile 域/uvXf 解码问题)
+            float uMin = 0, uMax = 0, vMin = 0, vMax = 0;
+            if (!m.u.empty()) {
+                uMin = uMax = m.u[0];
+                for (float x : m.u) { if (x < uMin) uMin = x; if (x > uMax) uMax = x; }
+            }
+            if (!m.v.empty()) {
+                vMin = vMax = m.v[0];
+                for (float x : m.v) { if (x < vMin) vMin = x; if (x > vMax) vMax = x; }
+            }
             json g;
             g["idx"] = (int)i;
             g["name"] = (m.node >= 0 && m.node < (int)scene->nodes.size())
@@ -250,6 +361,14 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             g["tex"] = (m.material >= 0 && m.material < (int)scene->materials.size())
                            ? scene->materials[m.material].texture
                            : -1;
+            g["u"] = {uMin, uMax};
+            g["v"] = {vMin, vMax};
+            g["uvXf"] = m.hasUvXf;
+            // #1873: UV tile解码诊断 — uvVDec: 0=原样 1=v-1 2=2-v镜像; uvBlue=蓝占比
+            g["vDec"] = m.uvVDec;
+            g["blue"] = m.uvBlue;
+            // #1873: 世界空间 AABB [xmin,ymin,zmin,xmax,ymax,zmax]
+            g["bounds"] = {bxn, byn, bzn, bxx, byx, bzx};
             arr.push_back(std::move(g));
         }
         json tx = json::array();

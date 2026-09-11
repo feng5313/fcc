@@ -64,3 +64,15 @@ bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
                              std::vector<uint8_t>* outImg, int* outW, int* outH);
 // 渲染主循环每帧调用(Present前): 有pending请求则执行抓帧并唤醒等待者
 void debugServerCaptureFrameTick();
+
+// ── #1873(风主): debug-server API 的进程内等价实现 ──
+// HTTP 端点与 lua fcc.* API 共用同一实现, 保证两侧行为一致。
+// 重启进程(newArgs 空=原命令行重放; 非空=绝对exe路径+新参数串)。
+bool debugServerRestartProcess(const std::string& newArgs,
+                               std::string& outLaunch, std::string& outWorkDir,
+                               std::string& errMsg);
+// 截图保存到文件(fmt "png"(默认)|"bmp"; explicitRect=false 默认 viewer.imgRect)
+bool debugServerScreenshotToFile(const std::string& pathUtf8,
+                                 const std::string& fmt,
+                                 bool explicitRect, int x, int y, int w, int h,
+                                 int* outW, int* outH, std::string& errMsg);

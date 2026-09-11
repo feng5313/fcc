@@ -38,6 +38,7 @@
 #include "fcc_version.h"
 #include "log.h"
 #include "plugins/plugin_host.h"
+#include "viewer.h"
 
 namespace {
 
@@ -270,6 +271,7 @@ void handleClient(SOCKET client) {
             "POST /rpc/<domain>/<op> (body=JSON args)",
             "GET /actions",
             "POST /action/<name>",
+            "GET|POST /restart[?args=|body={\"args\":...}] (#1873 重启进程)",
             "GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png]"});
         info["endpoints"] = std::move(eps);
         sendJson(client, 200, info);
@@ -361,6 +363,33 @@ void handleClient(SOCKET client) {
     if (isGet && path == "/env") {
         sendJson(client, 200,
                  Env::instance().dumpJson(queryParam("prefix")));
+        return;
+    }
+    // #1873(风主): /restart — 重启本进程。默认按原命令行参数重启;
+    // ?args=<新参数串>(或 POST body JSON {"args":...} / 纯文本) 覆盖。
+    // 实现: 写延迟启动bat(2s后start, 等旧进程释放端口/文件锁) →
+    // CreateProcess cmd → 响应客户端 → g_viewer.shouldExit 走正常清理退出。
+    if ((isGet || isPost) && path == "/restart") {
+        std::string newArgs = queryParam("args");
+        if (isPost && !body.empty()) {
+            nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+            if (!j.is_discarded() && j.is_object() &&
+                j.contains("args") && j["args"].is_string())
+                newArgs = j["args"].get<std::string>();
+            else if (j.is_discarded() || j.is_string())
+                newArgs = body;   // 纯文本body=参数串
+        }
+        std::string launchCmd, workDir;
+        std::string err;
+        if (!debugServerRestartProcess(newArgs, launchCmd, workDir, err)) {
+            sendJson(client, 500, {{"error", err}});
+            return;
+        }
+        sendJson(client, 200, {{"ok", true},
+                               {"restarting", true},
+                               {"delay_s", 2},
+                               {"workdir", workDir},
+                               {"launch", launchCmd}});
         return;
     }
     if (path.rfind("/env/", 0) == 0) {
@@ -553,6 +582,82 @@ bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
     return true;
 }
 } // namespace
+
+// ── #1873(风主): debug-server API 的进程内等价实现(HTTP端点与 lua fcc.* 共用) ──
+// 重启进程: 默认按原命令行重放; newArgs 非空 = 绝对exe路径 + 新参数串。
+// 写延迟启动bat(2s后start, 等旧进程释放端口/文件锁) → CreateProcess →
+// g_viewer.shouldExit 走正常清理退出。返回 false 时 errMsg 填原因。
+bool debugServerRestartProcess(const std::string& newArgs,
+                               std::string& outLaunch, std::string& outWorkDir,
+                               std::string& errMsg) {
+  char exePath[MAX_PATH] = {0};
+  GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+  char workDir[MAX_PATH] = {0};
+  GetCurrentDirectoryA(MAX_PATH, workDir);
+  char tmpDir[MAX_PATH] = {0};
+  GetTempPathA(MAX_PATH, tmpDir);
+  outLaunch = newArgs.empty() ? std::string(GetCommandLineA())
+                              : std::string("\"") + exePath + "\" " + newArgs;
+  outWorkDir = workDir;
+  std::string batPath = std::string(tmpDir) + "fcc_restart.bat";
+  {
+    FILE* f = fopen(batPath.c_str(), "wb");
+    if (!f) { errMsg = "cannot write restart bat: " + batPath; return false; }
+    fprintf(f, "@echo off\r\nping -n 3 127.0.0.1 >nul\r\ncd /d \"%s\"\r\n"
+               "start \"\" %s\r\n", workDir, outLaunch.c_str());
+    fclose(f);
+  }
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::string cmdLine = "cmd.exe /c \"" + batPath + "\"";
+  BOOL created = CreateProcessA(nullptr, cmdLine.data(), nullptr, nullptr,
+                                FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                &si, &pi);
+  if (!created) {
+    errMsg = "CreateProcess failed (gle=" + std::to_string(GetLastError()) + ")";
+    return false;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  dbgPrint("[debug-server] restart requested: %s\n", outLaunch.c_str());
+  g_viewer.shouldExit = true;   // 主循环走正常清理路径退出
+  return true;
+}
+
+// 截图保存到文件(与 GET /screenshot 同源): fmt "png"(默认)|"bmp";
+// explicitRect=false 时默认取 viewer.imgRect(图片显示区域)。返回 false 时
+// errMsg 填原因, 成功 outW/outH 填实际尺寸。
+bool debugServerScreenshotToFile(const std::string& pathUtf8,
+                                 const std::string& fmt,
+                                 bool explicitRect, int x, int y, int w, int h,
+                                 int* outW, int* outH, std::string& errMsg) {
+  if (!explicitRect) {
+    Env::JsonRef r;
+    if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
+        r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {
+      x = (int)r[0].get<double>();
+      y = (int)r[1].get<double>();
+      w = (int)r[2].get<double>();
+      h = (int)r[3].get<double>();
+    }
+  }
+  const bool asBmp = _stricmp(fmt.c_str(), "bmp") == 0;
+  std::vector<uint8_t> img;
+  int ow = 0, oh = 0;
+  if (!debugServerCaptureFrame(x, y, w, h, asBmp, &img, &ow, &oh)) {
+    errMsg = "capture failed (render not ready / timeout / concurrent capture)";
+    return false;
+  }
+  FILE* f = fopen(pathUtf8.c_str(), "wb");
+  if (!f) { errMsg = "cannot open file: " + pathUtf8; return false; }
+  fwrite(img.data(), 1, img.size(), f);
+  fclose(f);
+  if (outW) *outW = ow;
+  if (outH) *outH = oh;
+  return true;
+}
+
 
 bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
                              std::vector<uint8_t>* outImg, int* outW, int* outH) {

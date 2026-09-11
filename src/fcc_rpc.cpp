@@ -31,6 +31,9 @@
 #include "main_dispatch.h" // #1826: mainThreadSync(ui.trigger_sync主线程执行)
 #include "keybind_system.h" // #1826: keybinds().actions() 动作清单
 #include "shader_manager.h" // #1822: shader域 — Lua运行时注入/热更新
+#include "debug_server.h"   // #1873(风主): app.restart/screenshot_file —
+                            // debug-server API 的进程内等价实现(HTTP/lua同源)
+#include "fcc_version.h"    // #1873: app.info 对齐 /health 需 version 字段
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -104,9 +107,51 @@ nlohmann::json parseArgs(const char* jsonArgs) {
 // ---- app 域 ----
 bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "info")) {
+        // #1873(风主): 与 GET /health 字段对齐 (status/version/app.*)
         Env::JsonRef dump = Env::instance().dumpJson("app.");
         out = dump;
+        out["status"] = "ok";
+        out["version"] = std::string(FCC_VERSION_STR);
         out["debugServerPort"] = Env::instance().debugServerPort;
+        return true;
+    }
+    if (!strcmp(op, "restart")) {
+        // #1873(风主): debug-server API lua 等价 — 与 GET|POST /restart 同源。
+        // args.args 非空 = 新参数串(绝对exe路径+args); 空 = 原命令行重放。
+        std::string newArgs = args.value("args", "");
+        std::string launchCmd, workDir, err;
+        if (!debugServerRestartProcess(newArgs, launchCmd, workDir, err)) {
+            out["error"] = err;
+            return true;
+        }
+        out["ok"] = true;
+        out["restarting"] = true;
+        out["delay_s"] = 2;
+        out["workdir"] = workDir;
+        out["launch"] = launchCmd;
+        return true;
+    }
+    if (!strcmp(op, "screenshot_file")) {
+        // #1873(风主): debug-server API lua 等价 — 与 GET /screenshot 同源
+        // (区域抓帧, 默认 viewer.imgRect; fmt png|bmp; 同步阻塞≤2.5s)。
+        std::string path = args.value("path", "");
+        if (path.empty()) { out["error"] = "screenshot_file: missing 'path'"; return true; }
+        bool explicitRect = args.contains("x") || args.contains("y") ||
+                            args.contains("w") || args.contains("h");
+        int x = args.value("x", 0), y = args.value("y", 0);
+        int w = args.value("w", 0), h = args.value("h", 0);
+        std::string fmt = args.value("fmt", "png");
+        int ow = 0, oh = 0;
+        std::string err;
+        if (!debugServerScreenshotToFile(path, fmt, explicitRect,
+                                         x, y, w, h, &ow, &oh, err)) {
+            out["error"] = err;
+            return true;
+        }
+        out["ok"] = true;
+        out["path"] = path;
+        out["w"] = ow;
+        out["h"] = oh;
         return true;
     }
     if (!strcmp(op, "exit")) {

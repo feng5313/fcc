@@ -102,6 +102,7 @@ struct FbxPlayer::Impl {
   int lastRotStep = -1;
   bool firstFrame = true;
   fbxr::RenderStats stats;
+  fbxr::RenderPbrParams pbr;   // #1873: 粒子对齐 PBR 参数 (rpc 可设置)
 
   void consumeScene() {
     // 加载完成 → 相机自适应 + 首帧
@@ -147,7 +148,7 @@ struct FbxPlayer::Impl {
     // #1833: 姿态评估+蒙皮+组装 提取到 buildPosedMeshes（与离屏缩略图共用）
     buildPosedMeshes(s, curAnim, time, worlds, vertXf, posedBuf, posedMeshes);
     fbxr::renderScene(posedMeshes, s.materials, s.textures, cam, frame.data(),
-                      W, H, zbuf.data(), &stats, 0xFF000000u); // #1813: 黑色背景
+                      W, H, zbuf.data(), &stats, 0xFF000000u, &pbr); // #1813: 黑色背景
   }
 
   void stopWorker() {
@@ -373,7 +374,49 @@ void FbxPlayer::orbitDrag(float dx, float dy) {
   I.firstFrame = true;
 }
 
+// #1873(风主"固定角度对齐参考图"): 相机绝对定位 — dist/yaw/pitch/fovY 一次设置,
+// 与 consumeScene 的 fit 相机独立(手动设置后 update 不再覆盖, fit 仅在加载时)。
+void FbxPlayer::setCam(float dist, float yaw, float pitch, float fovYDeg) {
+  Impl& I = *m_impl;
+  if (!I.scene) return;
+  if (dist > 0.0f) I.cam.dist = dist;
+  I.cam.yaw = yaw;
+  I.cam.pitch = fbxm::clampf(pitch, -1.45f, 1.45f);
+  if (fovYDeg > 1.0f && fovYDeg < 179.0f)
+    I.cam.fovY = fbxm::radians(fovYDeg);
+  I.firstFrame = true;
+}
+void FbxPlayer::getCam(float out[4]) const {
+  const Impl& I = *m_impl;
+  out[0] = I.cam.dist;
+  out[1] = I.cam.yaw;
+  out[2] = I.cam.pitch;
+  out[3] = fbxm::degrees(I.cam.fovY);
+}
+void FbxPlayer::setCamTarget(float x, float y, float z) {
+  Impl& I = *m_impl;
+  if (!I.scene) return;
+  I.cam.target = {x, y, z};
+  I.firstFrame = true;
+}
+void FbxPlayer::getCamTarget(float out[3]) const {
+  const Impl& I = *m_impl;
+  out[0] = I.cam.target.x;
+  out[1] = I.cam.target.y;
+  out[2] = I.cam.target.z;
+}
+
 double FbxPlayer::lastRenderMs() const { return m_impl->stats.lastMs; }
+
+// #1873(风主): PBR 参数设置 — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化
+void FbxPlayer::setPbrParams(const fbxr::RenderPbrParams& p) {
+  Impl& I = *m_impl;
+  I.pbr = p;
+  I.firstFrame = true;
+}
+const fbxr::RenderPbrParams& FbxPlayer::pbrParams() const {
+  return m_impl->pbr;
+}
 
 // #1815: 网格快照 — bind pose 合并网格 → 归一化8分量顶点流(粒子特效用)
 bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {

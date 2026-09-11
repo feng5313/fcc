@@ -9,6 +9,7 @@
 #include "fbx_render.h"
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -171,11 +172,20 @@ struct RastCtx {
   std::vector<uint32_t> binOffsets;
   std::vector<uint32_t> binTris;
   int tilesX = 0, tilesY = 0;
+  const RenderPbrParams* pbr = nullptr;   // #1873: 粒子对齐 PBR 参数
 };
 
 // ---- 贴图双线性 + mip ----
 struct TexSampler {
   const fbx::FbxTexture* t;
+  int mirU = 0, mirV = 0;   // #1873: UV 寻址 0=REPEAT 1=MIRROR (P.uvWrapU/V)
+  // MIRRORED_REPEAT: |t| 折返, 奇数整数段取 1-f (通用 GPU 寻址语义)
+  static inline float uvMirror(float v) {
+    float a = std::fabs(v);
+    float fl = std::floor(a);
+    float f = a - fl;
+    return (((int)fl) & 1) ? 1.0f - f : f;
+  }
   inline uint32_t sample(float u, float v, float footprint) const {
     if (!t || t->w <= 0) return 0xFFFFFFFFu;
     int mip = 0;
@@ -185,13 +195,18 @@ struct TexSampler {
     }
     int mw = std::max(1, t->w >> mip), mh = std::max(1, t->h >> mip);
     int off = t->mipOffsets[mip];
+    if (mirU) u = uvMirror(u);
+    if (mirV) v = uvMirror(v);
     float fx = u * mw - 0.5f;
     float fy = (1.0f - v) * mh - 0.5f; // FBX uv 左下原点 → 图像行序翻转
     int x0 = (int)fx, y0 = (int)fy;
     float ax = fx - x0, ay = fy - y0;
+    // #1873: repeat wrap 语义 (对齐 3DMax/标准管线) — 素材部件带 tile 列
+    // 负u/v (实测 fish.fbx: u=[-0.274,-0.006] = wrap 后 0.726 的皮肤区)。
+    // 旧 clamp 把越界采样钉死在边缘像素 → 部件渲染成蓝背景纯色块。
     auto px = [&](int x, int y) -> uint32_t {
-      if (x < 0) x = 0; else if (x >= mw) x = mw - 1;
-      if (y < 0) y = 0; else if (y >= mh) y = mh - 1;
+      x %= mw; if (x < 0) x += mw;
+      y %= mh; if (y < 0) y += mh;
       return t->rgba[(size_t)off + (size_t)y * mw + x];
     };
     uint32_t c00 = px(x0, y0), c10 = px(x0 + 1, y0);
@@ -210,41 +225,212 @@ struct TexSampler {
   }
 };
 
-// ---- 三点光照 Blinn-Phong ----
-inline uint32_t shadePixel(float nx, float ny, float nz, uint32_t texel,
-                           uint32_t vcol, const fbx::FbxMaterial& mat,
-                           const fbxm::Vec3& camDir) {
+// ----------------------------------------------------------------------------
+// #1873(风主): pbrShadeFbx — 与粒子系统鱼群/昆虫 fs_particle_mesh.glsl 的
+// pbrShadeMesh 同构的 PBR 着色 (CPU 光栅版): wrap 双面漫反射 + 环境光黑图
+// 兜底 0.30 + GGX 双叶高光 + Schlick/Smith + 各向异性 HSV 结构色 + 法线贴图
+// 噪声扰动(仅高光) + 波纹 UV 扰动开关。粒子 V=(0,0,1) 视图空间的 CPU 等价
+// = 世界空间真实视线 camDir。
+// ----------------------------------------------------------------------------
+
+// value-noise 梯度 (等效 uPerlinNormalTex 的 dhdx/dhdy 解码 — 平滑连续)
+static inline float fbxMixf(float a, float b, float t) { return a + (b - a) * t; }
+static inline float fbxValueNoise(float x, float y, uint32_t seed) {
+  auto hash = [](float fx, float fy, uint32_t s) {
+    uint32_t xi = (uint32_t)(int)std::floor(fx);
+    uint32_t yi = (uint32_t)(int)std::floor(fy);
+    uint32_t h = xi * 374761393u + yi * 668265263u + s * 1274126177u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return ((h ^ (h >> 16)) & 0xFFFFFFu) * (1.0f / 16777216.0f);
+  };
+  float xi = std::floor(x), yi = std::floor(y);
+  float xf = x - xi, yf = y - yi;
+  float u = xf * xf * (3.0f - 2.0f * xf);
+  float v = yf * yf * (3.0f - 2.0f * yf);
+  float a = hash(xi, yi, seed), b = hash(xi + 1, yi, seed);
+  float c = hash(xi, yi + 1, seed), d = hash(xi + 1, yi + 1, seed);
+  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+}
+
+// rgb<->hsv (对齐 pbrShadeMesh 的 rgb2hsv/hsv2rgb — 各向异性色相偏移用)
+static inline void fbxRgb2Hsv(float r, float g, float b, float out[3]) {
+  float cmax = std::max(r, std::max(g, b));
+  float cmin = std::min(r, std::min(g, b));
+  float delta = cmax - cmin;
+  if (cmax < 1e-6f) { out[0] = out[1] = out[2] = 0; return; }
+  float h = 0;
+  if (delta > 1e-6f) {
+    if (cmax == r) h = 60.0f * std::fmod((g - b) / delta, 6.0f);
+    else if (cmax == g) h = 60.0f * ((b - r) / delta + 2.0f);
+    else h = 60.0f * ((r - g) / delta + 4.0f);
+    h /= 360.0f;
+    if (h < 0) h += 1.0f;
+  }
+  out[0] = h;
+  out[1] = (cmax > 1e-6f) ? delta / cmax : 0.0f;
+  out[2] = cmax;
+}
+static inline void fbxHsv2Rgb(const float hsv[3], float out[3]) {
+  float h = hsv[0] * 360.0f, s = hsv[1], v = hsv[2];
+  float c = v * s;
+  float x = c * (1.0f - std::fabs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
+  float m = v - c;
+  if (h < 60)       { out[0]=c; out[1]=x; out[2]=0; }
+  else if (h < 120) { out[0]=x; out[1]=c; out[2]=0; }
+  else if (h < 180) { out[0]=0; out[1]=c; out[2]=x; }
+  else if (h < 240) { out[0]=0; out[1]=x; out[2]=c; }
+  else if (h < 300) { out[0]=x; out[1]=0; out[2]=c; }
+  else              { out[0]=c; out[1]=0; out[2]=x; }
+  out[0] += m; out[1] += m; out[2] += m;
+}
+
+inline uint32_t pbrShadeFbx(float nx, float ny, float nz, uint32_t texel,
+                            uint32_t vcol, const fbx::FbxMaterial& mat,
+                            const fbxm::Vec3& camDir, bool hasTex,
+                            const fbxr::RenderPbrParams& P,
+                            float hitU, float hitV) {
   float len = std::sqrt(nx * nx + ny * ny + nz * nz);
   if (len > 1e-9f) { float inv = 1.0f / len; nx *= inv; ny *= inv; nz *= inv; }
   auto c8 = [](uint32_t c, int sh) { return ((c >> sh) & 0xFF) * (1.0f / 255.0f); };
-  float ar = mat.baseColor[0] * c8(texel, 0) * c8(vcol, 0);
-  float ag = mat.baseColor[1] * c8(texel, 8) * c8(vcol, 8);
-  float ab = mat.baseColor[2] * c8(texel, 16) * c8(vcol, 16);
-  const fbxm::Vec3 L1 = fbxm::normalize({0.5f, 0.8f, 0.55f});
-  const fbxm::Vec3 L2 = fbxm::normalize({-0.6f, 0.15f, 0.3f});
-  const fbxm::Vec3 L3 = fbxm::normalize({-0.2f, 0.4f, -0.8f});
-  float diff = 0, specSum = 0;
-  float r1 = std::max(0.02f, 1.0f - mat.roughness);
-  float shininess = 4.0f + 508.0f * r1 * r1;
-  float specK = 0.30f * r1;
-  auto addLight = [&](const fbxm::Vec3& L, float power, float sp) {
-    float ndl = nx * L.x + ny * L.y + nz * L.z;
-    if (ndl <= 0) return;
-    diff += ndl * power;
-    float hx = L.x + camDir.x, hy = L.y + camDir.y, hz = L.z + camDir.z;
-    float hl = std::sqrt(hx * hx + hy * hy + hz * hz);
-    if (hl > 1e-9f) {
-      float ndh = (nx * hx + ny * hy + nz * hz) / hl;
-      if (ndh > 0) specSum += sp * std::pow(ndh, shininess);
-    }
+  // 有贴图时 texel 直出 (3DMax/标准管线语义=贴图覆盖 diffuse 色)
+  float baseR, baseG, baseB;
+  if (hasTex) { baseR = c8(texel, 0); baseG = c8(texel, 8); baseB = c8(texel, 16); }
+  else { baseR = mat.baseColor[0] * c8(vcol, 0);
+         baseG = mat.baseColor[1] * c8(vcol, 8);
+         baseB = mat.baseColor[2] * c8(vcol, 16); }
+
+  // 光照方向: fsLightDir 同构 — L0=(0.3,0.4,0.8) 绕Z(roll)再绕X(pitch)归一
+  float rr = fbxm::radians(P.lightRoll), pr = fbxm::radians(P.lightPitch);
+  float cr = std::cos(rr), sr = std::sin(rr);
+  float Lx0 = cr * 0.3f - sr * 0.4f, Ly0 = sr * 0.3f + cr * 0.4f;
+  float cp = std::cos(pr), sp = std::sin(pr);
+  fbxm::Vec3 L = fbxm::normalize({Lx0,
+                                  Ly0 * cp - 0.8f * sp,
+                                  Ly0 * sp + 0.8f * cp});
+  float lStr = fbxm::clampf(P.lightStr, 0.0f, 2.0f);
+
+  // 环境光: 黑图兜底 0.30 (对齐 envA=max(uEnvAmbient,vec3(0.30,0.31,0.33)))
+  float ambCoef = std::max(P.envAmbientCoef, 0.0f);
+  float envAr = std::max(P.envAmbient[0], 0.30f);
+  float envAg = std::max(P.envAmbient[1], 0.31f);
+  float envAb = std::max(P.envAmbient[2], 0.33f);
+  float ambientStrength = 0.08f + 0.22f * fbxm::clampf(lStr, 0.0f, 1.0f);
+  float ambMul = (ambientStrength + std::min(ambCoef, 1.0f)) * fbxm::clampf(ambCoef, 0.0f, 1.0f);
+  float ambWhite = std::max(ambCoef - 1.0f, 0.0f);
+  float ambR = envAr * ambMul + ambWhite;
+  float ambG = envAg * ambMul + ambWhite;
+  float ambB = envAb * ambMul + ambWhite;
+
+  // 法线: 双面翻转 (粒子 N.z<0 视图判定 转 CPU 光栅 dot(N,V)<0 等价)
+  fbxm::Vec3 V = camDir;
+  float NdotV0 = nx * V.x + ny * V.y + nz * V.z;
+  if (NdotV0 < 0.0f) { nx = -nx; ny = -ny; nz = -nz; }
+  const float gx = nx, gy = ny, gz = nz;   // 平滑几何法线(各向异性/漫反射用)
+
+  // 法线贴图: 噪声梯度扰动 N_spec (仅高光; 漫反射保持平滑)
+  float roughness = fbxm::clampf(mat.roughness, 0.02f, 1.0f);
+  float nStr = (P.useNormalMap != 0) ? P.normalStrength : 0.0f;
+  float Nsx = nx, Nsy = ny, Nsz = nz;
+  if (nStr > 0.001f) {
+    float tx, ty, tz;
+    if (std::fabs(nx) < 0.7f) { tx = 0; ty = -nz; tz = ny; }
+    else                      { ty = 0; tx = -nz; tz = nx; }
+    float tl = std::sqrt(tx * tx + ty * ty + tz * tz);
+    tx /= tl; ty /= tl; tz /= tl;
+    float bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx;
+    float fs = P.normalFreq * 0.125f;
+    float nU = hitU * fs, nV = hitV * fs;
+    float e = 0.06f;
+    float h0 = fbxValueNoise(nU, nV, 7u);
+    float dhdx = (fbxValueNoise(nU + e, nV, 7u) - h0) / e;
+    float dhdy = (fbxValueNoise(nU, nV + e, 7u) - h0) / e;
+    dhdx = fbxm::clampf(dhdx, -2.0f, 2.0f);
+    dhdy = fbxm::clampf(dhdy, -2.0f, 2.0f);
+    float k = nStr * 0.8f;
+    Nsx = nx + (tx * dhdx + bx * dhdy) * k;
+    Nsy = ny + (ty * dhdx + by * dhdy) * k;
+    Nsz = nz + (tz * dhdx + bz * dhdy) * k;
+    float nl2 = std::sqrt(Nsx*Nsx + Nsy*Nsy + Nsz*Nsz);
+    if (nl2 > 1e-9f) { Nsx/=nl2; Nsy/=nl2; Nsz/=nl2; }
+  }
+
+  // BRDF 向量 (wrap 双面)
+  float Hx = L.x + V.x, Hy = L.y + V.y, Hz = L.z + V.z;
+  float hl = std::sqrt(Hx*Hx + Hy*Hy + Hz*Hz);
+  if (hl > 1e-9f) { Hx/=hl; Hy/=hl; Hz/=hl; }
+  float facingDot = nx * V.x + ny * V.y + nz * V.z;
+  float facingMul = (facingDot >= 0.0f) ? 1.0f
+      : fbxMixf(1.0f, 0.55f, fbxm::clampf(-facingDot * 2.5f, 0.0f, 1.0f));
+  float ndlRaw = nx*L.x + ny*L.y + nz*L.z;
+  float NdotL = std::max(std::fabs(ndlRaw) * 0.5f + 0.5f * std::max(ndlRaw, 0.0f), 0.0f);
+  float NdotV = std::max(std::fabs(nx*V.x + ny*V.y + nz*V.z), 0.001f);
+  float NdotH = std::max(Nsx*Hx + Nsy*Hy + Nsz*Hz, 0.0f);
+  float VdotH = std::max(V.x*Hx + V.y*Hy + V.z*Hz, 0.001f);
+
+  // GGX 双叶高光 (窄叶 roughness + 宽叶 0.75; Smith height-correlated Vis)
+  float metallic = P.metallic;
+  float F0 = 0.04f + 0.30f * metallic;   // 标量 F0(白光); 色彩能量经 kd 保持
+  float a = roughness * roughness, a2 = a * a;
+  float snlRaw = Nsx*L.x + Nsy*L.y + Nsz*L.z;
+  float specNdotL = std::max(std::fabs(snlRaw) * 0.5f + 0.5f * std::max(snlRaw, 0.0f), 0.0f);
+  float specNdotV = std::max(std::fabs(Nsx*V.x + Nsy*V.y + Nsz*V.z), 0.001f);
+  auto ggx = [](float ndh, float av) {
+    float a2v = av * av;
+    float f = (ndh * a2v - ndh) * ndh + 1.0f;
+    return a2v / std::max(f * f, 1e-8f);
   };
-  addLight(L1, 0.95f, specK);
-  addLight(L2, 0.30f, specK * 0.4f);
-  addLight(L3, 0.35f, specK * 0.7f);
-  float hemi = 0.26f + 0.09f * ny;
-  float lr = ar * (hemi + diff) + specSum;
-  float lg = ag * (hemi + diff) + specSum * 0.98f;
-  float lb = ab * (hemi + diff) + specSum * 0.95f;
+  auto smithVis = [](float ndv, float ndl, float a2v) {
+    float gv = ndl * std::sqrt(ndv * ndv * (1.0f - a2v) + a2v);
+    float gl = ndv * std::sqrt(ndl * ndl * (1.0f - a2v) + a2v);
+    return 0.5f / std::max(gv + gl, 1e-8f);
+  };
+  auto schlick = [](float vh, float f0) {
+    return f0 + (1.0f - f0) * std::pow(1.0f - vh, 5.0f);
+  };
+  float D = ggx(NdotH, a);
+  float Vis = smithVis(specNdotV, specNdotL, a2);
+  float F = schlick(VdotH, F0);
+  float lGate = fbxm::clampf(lStr, 0.0f, 1.0f);
+  float specular = D * Vis * F * specNdotL * P.specScale * 3.0f * lGate;
+  float aWide = 0.75f * 0.75f, a2Wide = aWide * aWide;
+  float D_w = ggx(NdotH, aWide);
+  float Vis_w = smithVis(specNdotV, specNdotL, a2Wide);
+  specular += D_w * Vis_w * F * specNdotL * P.specScale * 1.0f * lGate;
+
+  // 漫反射 (能量守恒 kd; 环境光不吃 kd/facingMul — 对齐粒子注释语义)
+  float kd = (1.0f - F) * (1.0f - metallic);
+  float lit = facingMul * kd * NdotL * lStr * 0.70f;
+  float dr = baseR * (ambR + lit);
+  float dg = baseG * (ambG + lit);
+  float db = baseB * (ambB + lit);
+
+  // 各向异性结构色: baseColor HSV 到 aniso 色, 掠射角 blend (对齐 624-685 行)
+  if (P.anisoStrength > 0.001f) {
+    float signedNdotV = gx*V.x + gy*V.y + gz*V.z;
+    float geoNdotL = gx*L.x + gy*L.y + gz*L.z;
+    float anisoFactor = 1.0f - geoNdotL * geoNdotL;
+    anisoFactor *= 0.4f + 0.6f * (1.0f - std::fabs(signedNdotV));
+    if (anisoFactor > 0.001f) {
+      float baseHSV[3], anisoHSV[3];
+      fbxRgb2Hsv(baseR, baseG, baseB, baseHSV);
+      fbxRgb2Hsv(P.anisoColor[0], P.anisoColor[1], P.anisoColor[2], anisoHSV);
+      float hueDiff = anisoHSV[0] - baseHSV[0];
+      if (hueDiff > 0.5f) hueDiff -= 1.0f;
+      if (hueDiff < -0.5f) hueDiff += 1.0f;
+      float blend = anisoFactor * fbxm::clampf(P.anisoStrength, 0.0f, 1.0f);
+      float shiftedHue = std::fmod(baseHSV[0] + hueDiff * blend + 1.0f, 1.0f);
+      float sc[3];
+      float scHSV[3] = {shiftedHue, baseHSV[1], baseHSV[2]};
+      fbxHsv2Rgb(scHSV, sc);
+      dr = fbxMixf(dr, sc[0], blend);
+      dg = fbxMixf(dg, sc[1], blend);
+      db = fbxMixf(db, sc[2], blend);
+    }
+  }
+
+  float lr = dr + specular;
+  float lg = dg + specular * 0.98f;
+  float lb = db + specular * 0.95f;
   auto fin = [](float x) { return (uint32_t)(fbxm::clampf(x, 0.0f, 1.0f) * 255.0f + 0.5f); };
   return fin(lr) | (fin(lg) << 8) | (fin(lb) << 16);
 }
@@ -389,6 +575,7 @@ void tileRowJob(int job, void* context) {
   const int rowY0 = job * kTile;
   const int rowY1 = std::min(R->H, rowY0 + kTile);
   const fbxm::Vec3 camDir = R->camDir;
+  const RenderPbrParams& P = R->pbr ? *R->pbr : RenderPbrParams{};
   for (int tix = 0; tix < tx; ++tix) {
     const int tileX0 = tix * kTile;
     const int tileX1 = std::min(R->W, tileX0 + kTile);
@@ -429,7 +616,7 @@ void tileRowJob(int job, void* context) {
       py0 = std::max(rowY0, py0); py1 = std::min(rowY1 - 1, py1);
       if (px0 > px1 || py0 > py1) continue;
       const bool hasTex = tr.tex && tr.tex->w > 0;
-      const TexSampler sampler{tr.tex};
+      const TexSampler sampler{tr.tex, P.uvWrapU ? 1 : 0, P.uvWrapV ? 1 : 0};
       const fbx::FbxMaterial& mat = tr.mat ? *tr.mat : fbx::FbxMaterial{};
       const float texMax = hasTex ? (float)std::max(tr.tex->w, tr.tex->h) : 1.0f;
       // uv 屏幕导数（屏幕空间近似, mip footprint）
@@ -477,15 +664,31 @@ void tileRowJob(int job, void* context) {
           uint32_t vcol = b0 >= b1 ? (b0 >= b2 ? A.color : C.color)
                                     : (b1 >= b2 ? B.color : C.color);
           uint32_t texel = 0xFFFFFFFFu;
-          if (hasTex) texel = sampler.sample(u, v, footConst);
+          if (hasTex) {
+            // #1873: 水下波纹开关 — UV 波纹扰动 (对齐粒子 FS 折射 twOff 语义)
+            if (P.rippleOn != 0) {
+              float wu = std::sin((u * P.rippleScale + v * P.rippleScale * 0.7f) * 6.2831853f + P.rippleScale);
+              float wv2 = std::cos((v * P.rippleScale * 1.3f - u * P.rippleScale * 0.6f) * 6.2831853f);
+              u += wu * P.rippleAmp * 0.02f;
+              v += wv2 * P.rippleAmp * 0.02f;
+            }
+            texel = sampler.sample(u, v, footConst);
+          }
           float alpha = mat.baseColor[3];
           if (hasTex) alpha *= ((texel >> 24) & 0xFF) * (1.0f / 255.0f);
           alpha *= ((vcol >> 24) & 0xFF) * (1.0f / 255.0f);
-          if (alpha < 0.004f) continue;
-          uint32_t rgb = shadePixel(nx, ny, nz, texel, vcol, mat, camDir);
+          // #1873(风主): 显式 alpha-test 档 — alpha<cutoff 的像素丢弃
+          // (不写色不写深度), 硬边抠图/chroma 贴图不再留半透明垃圾边。
+          if (alpha < std::max(P.alphaCutoff, 0.004f)) continue;
+          uint32_t rgb = pbrShadeFbx(nx, ny, nz, texel, vcol, mat, camDir, hasTex, P, u, v);
           if (alpha >= 0.996f) {
             *fb = rgb | 0xFF000000u;
-          } else { // 预乘 over 混合
+            // #1873(风主"zbuffer深度没用对"根治): 仅不透明像素写深度。
+            // 旧代码混合分支也写 *zb → 半透明鳍/装饰件先渲染时把深度占住,
+            // 后续不透明鱼身被 early-z 剔除 → 透出背景/错误层叠。
+            *zb = z;
+          } else { // 预乘 over 混合(不写深度; 批次已按视深远→近排序, 半透明
+                   // 面间顺序正确)
             uint32_t dst = *fb;
             float da = ((dst >> 24) & 0xFF) * (1.0f / 255.0f);
             float outA = alpha + da * (1.0f - alpha);
@@ -499,7 +702,6 @@ void tileRowJob(int job, void* context) {
             *fb = mix(0) | (mix(8) << 8) | (mix(16) << 16) |
                   ((uint32_t)(outA * 255.0f + 0.5f) << 24);
           }
-          *zb = z;
         }
       }
     }
@@ -515,7 +717,8 @@ void renderScene(const std::vector<PosedMesh>& meshes,
                  const std::vector<fbx::FbxMaterial>& materials,
                  const std::vector<fbx::FbxTexture>& textures,
                  const Camera& cam, uint32_t* rgba, int w, int h,
-                 float* zbufScratch, RenderStats* stats, uint32_t clearColor) {
+                 float* zbufScratch, RenderStats* stats, uint32_t clearColor,
+                 const RenderPbrParams* pbr) {
   // #1833: 进程级渲染互斥 — pool() 是进程级单例线程池且 run() 不可重入
   // (fn/ctx 单槽)。查看器主线程(FbxPlayer)与缩略图后台线程(renderFbxThumbnail)
   // 并发调用 renderScene 会互相践踏 job 上下文 → 花屏/崩溃。渲染本身毫秒级,
@@ -557,6 +760,7 @@ void renderScene(const std::vector<PosedMesh>& meshes,
   for (int i = 0, n = w * h; i < n; ++i) zbufScratch[i] = 1.0f;
   R.vp = cam.viewProj((float)w / (float)h, zNear, zFar);
   R.camDir = fbxm::normalize(cam.target - cam.eyePos());
+  R.pbr = pbr;   // #1873: 粒子对齐 PBR 参数 (空指针=出厂默认)
   // 预分配
   size_t totalVerts = 0, totalTriCap = 0;
   R.meshVertRange.resize(meshes.size());
@@ -571,17 +775,45 @@ void renderScene(const std::vector<PosedMesh>& meshes,
   R.trisRaw.resize(totalTriCap);
   // 阶段1: 变换+装配（每 mesh 一 job）
   pool().run(stage1Job, &R, (int)meshes.size());
-  // 紧凑化三角形（按 mesh 段前移）
+  // 紧凑化三角形（按 mesh 段前移）+ 半透明批次分类 (#1873 风主深度问题)
+  // 分类: 材质 opacity<1 或 贴图含 alpha 语义(hasAlpha) → 半透明批次。
   R.tris.clear();
   R.tris.reserve(totalTriCap);
+  std::vector<TriRefs> transTris;
   {
     uint32_t base = 0;
     for (size_t i = 0; i < meshes.size(); ++i) {
       uint32_t cnt = R.meshTriCount[i];
-      if (cnt) R.tris.insert(R.tris.end(), R.trisRaw.begin() + base,
-                             R.trisRaw.begin() + base + cnt);
+      for (uint32_t k = 0; k < cnt; ++k) {
+        const TriRefs& t = R.trisRaw[base + k];
+        const fbx::FbxMaterial* mat = t.mat;
+        const fbx::FbxTexture* tex = t.tex;
+        bool trans = (mat && mat->baseColor[3] < 0.996f) ||
+                     (tex && tex->hasAlpha);
+        if (trans) transTris.push_back(t);
+        else       R.tris.push_back(t);
+      }
       base += R.meshVertRange[i].second / 3;
     }
+  }
+  // #1873(风主): 半透明面间深度排序 — 按三顶点 NDC z 均值(单调于视深)降序
+  // (远的先画)。批次排在全部不透明面之后, 每像素仅归属一个 tile → tile 内
+  // binTris 序即全局排序序, tile 并行不破坏顺序。配合 over 混合不写深度,
+  // 半透明面间混合顺序确定且正确。
+  if (!transTris.empty()) {
+    std::sort(transTris.begin(), transTris.end(),
+              [&R](const TriRefs& A, const TriRefs& B) {
+                const SVtx& a0 = R.verts[A.a];
+                const SVtx& a1 = R.verts[A.b];
+                const SVtx& a2 = R.verts[A.c];
+                const SVtx& b0 = R.verts[B.a];
+                const SVtx& b1 = R.verts[B.b];
+                const SVtx& b2 = R.verts[B.c];
+                float za = (a0.z + a1.z + a2.z) * (1.0f / 3.0f);
+                float zb = (b0.z + b1.z + b2.z) * (1.0f / 3.0f);
+                return za > zb;   // 远(z大)先画
+              });
+    R.tris.insert(R.tris.end(), transTris.begin(), transTris.end());
   }
   if (R.tris.empty()) {
     if (stats) {
