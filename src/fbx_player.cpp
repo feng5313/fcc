@@ -1,10 +1,21 @@
 // ============================================================================
-// fbx_player.cpp — FBX 模型查看播放器实现（#1773）
+// fbx_player.cpp — FBX 模型查看播放器实现（#1773; #1876 GPU化）
+//
+// #1876(风主): 渲染统一走通用GPU渲染架构 gpuscene (纯GPU铁律):
+//   consumeScene: FbxSceneData → BuildDesc(顶点8f流/GPU蒙皮权重/材质/子网格)
+//                 → GL线程 build + 首帧同步渲染(mode 0)
+//   每帧:         evaluatePose+computeSkinMatrices(CPU, N节点小开销) →
+//                 蒙皮矩阵表SSBO上传 → GPU骨骼蒙皮+PBR渲染 → PBO异步回读
+//   交付:         双缓冲帧 + delivered 原子标志 — steady态每update收集上一帧
+//                 (标准GPU双缓冲1帧延迟); 强制重渲(拖拽/seek/PBR变更)走
+//                 同步mode 0 保证交互即时反馈。
+// 无CPU回退 — GPU服务不可用时渲染不可用(元数据查询仍有效)。
 // ============================================================================
 #include "fbx_player.h"
 
 #include "fbx_model.h"
 #include "fbx_render.h"
+#include "gpu_scene/gpu_scene.h"
 #include "log.h"
 
 #include <atomic>
@@ -21,53 +32,163 @@
 #endif
 
 // ----------------------------------------------------------------------------
-// #1833: 姿态评估 + 蒙皮 + posed mesh 流组装 — renderFrame 与离屏缩略图共用
-// （单一事实源; clipIdx<0 = bind pose）
-// 注意: 先蒙皮填充 scratch, 再取稳定指针组装 out（空缓冲 data()=nullptr
-// 且 resize 会改变指针, 顺序不可反）
+// GPU场景装配 (查看器与缩略图共用 — 单一事实源)
 // ----------------------------------------------------------------------------
 namespace {
-struct PosedScratch {
-  std::vector<float> px, py, pz, nx, ny, nz;
+
+struct GpuSceneData {
+  std::vector<float> verts8;  // 8N: x,y,z,u,v,nx,ny,nz (bind pose, mesh local)
+  std::vector<float> skin8;   // 8N: bidx0..3, w0..3
+  gpuscene::BuildDesc desc;
 };
-void buildPosedMeshes(const fbx::FbxSceneData& s, int clipIdx, double time,
-                      std::vector<fbxm::Mat4>& worlds,
-                      std::vector<fbxm::Mat4>& vertXf,
-                      std::vector<PosedScratch>& scratch,
-                      std::vector<fbxr::PosedMesh>& out) {
+
+// FbxSceneData → GPU BuildDesc。
+// 顶点流: mesh序拼接 (mesh local / 静态场景=已烘焙世界顶点, geometryToWorld=I)
+// 蒙皮权重: weighted(真蒙皮) → 节点表索引 boneIdx/boneW;
+//           非weighted → 槽位 N+meshIdx (矩阵=vertXf[node]×geometryToWorld)
+//           (与 CPU skinMesh 两分支逐项同构)
+// 子网格: 不透明在前([0..opaqueCount)), 透明在后; 质心=geometryToWorld×
+//         顶点均值 (透明批次视深排序键)
+void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out) {
+  const int N = (int)s.nodes.size();
+  const int M = (int)s.meshes.size();
+  size_t totalV = 0;
+  for (const auto& m : s.meshes) totalV += m.vertexCount;
+  out.verts8.clear();
+  out.skin8.clear();
+  out.verts8.reserve(totalV * 8);
+  out.skin8.reserve(totalV * 8);
+
+  struct SubRec {
+    int off, cnt, mat;
+    fbxm::Vec3 centroid;
+    bool trans;
+  };
+  std::vector<SubRec> opaque, transparent;
+  opaque.reserve(s.meshes.size());
+
+  int off = 0;
+  for (int i = 0; i < M; ++i) {
+    const fbx::FbxMesh& m = s.meshes[i];
+    const size_t n = m.vertexCount;
+    const bool weighted = m.skinned && !m.boneIdx.empty();
+    double cx = 0, cy = 0, cz = 0;
+    for (size_t v = 0; v < n; ++v) {
+      float px = m.px[v], py = m.py[v], pz = m.pz[v];
+      float uu = m.u.empty() ? 0.f : m.u[v];
+      float vv = m.v.empty() ? 0.f : m.v[v];
+      float nx = m.nx.empty() ? 0.f : m.nx[v];
+      float ny = m.ny.empty() ? 0.f : m.ny[v];
+      float nz = m.nz.empty() ? 1.f : m.nz[v];
+      float rec[8] = {px, py, pz, uu, vv, nx, ny, nz};
+      out.verts8.insert(out.verts8.end(), rec, rec + 8);
+      if (weighted) {
+        for (int k = 0; k < 4; ++k)
+          out.skin8.push_back((float)m.boneIdx[v * 4 + k]);
+        for (int k = 0; k < 4; ++k)
+          out.skin8.push_back(m.boneW[v * 4 + k]);
+      } else {
+        float sk[8] = {(float)(N + i), 0, 0, 0, 1, 0, 0, 0};
+        out.skin8.insert(out.skin8.end(), sk, sk + 8);
+      }
+      cx += px; cy += py; cz += pz;
+    }
+    fbxm::Vec3 c{0, 0, 0};
+    if (n > 0)
+      c = fbxm::mat4TransformPoint(m.geometryToWorld,
+                                   {(float)(cx / n), (float)(cy / n),
+                                    (float)(cz / n)});
+    const fbx::FbxMaterial* mat =
+        m.material >= 0 && m.material < (int)s.materials.size()
+            ? &s.materials[m.material] : nullptr;
+    const fbx::FbxTexture* tex =
+        mat && mat->texture >= 0 && mat->texture < (int)s.textures.size()
+            ? &s.textures[mat->texture] : nullptr;
+    // 半透明分类: 与CPU光栅同判据 (材质opacity<1 或 贴图含alpha语义)
+    bool trans = (mat && mat->baseColor[3] < 0.996f) || (tex && tex->hasAlpha);
+    SubRec r{off, (int)n, m.material, c, trans};
+    (trans ? transparent : opaque).push_back(r);
+    off += (int)n;
+  }
+
+  out.desc = gpuscene::BuildDesc{};
+  out.desc.verts8 = out.verts8.data();
+  out.desc.vertexCount = (int)totalV;
+  out.desc.skin8 = out.skin8.data();
+  out.desc.opaqueCount = (int)opaque.size();
+  out.desc.submeshes.clear();
+  out.desc.submeshes.reserve(opaque.size() + transparent.size());
+  for (bool transPass : {false, true}) {
+    const auto& list = transPass ? transparent : opaque;
+    for (const SubRec& r : list) {
+      gpuscene::BuildSubMesh b;
+      b.vertexOffset = r.off;
+      b.vertexCount = r.cnt;
+      b.material = r.mat;
+      b.centroid[0] = r.centroid.x;
+      b.centroid[1] = r.centroid.y;
+      b.centroid[2] = r.centroid.z;
+      b.transparent = r.trans;
+      out.desc.submeshes.push_back(b);
+    }
+  }
+  out.desc.materials.clear();
+  out.desc.materials.reserve(s.materials.size());
+  for (const auto& fm : s.materials) {
+    gpuscene::BuildMaterial bm;
+    memcpy(bm.baseColor, fm.baseColor, sizeof(bm.baseColor));
+    bm.roughness = fm.roughness;
+    bm.texture = fm.texture;
+    out.desc.materials.push_back(bm);
+  }
+  out.desc.textures.clear();
+  out.desc.textures.reserve(s.textures.size());
+  for (const auto& ft : s.textures) {
+    gpuscene::BuildTexture bt;
+    bt.w = ft.w;
+    bt.h = ft.h;
+    bt.rgba = ft.rgba.data();
+    bt.mipOffsets = ft.mipOffsets.data();
+    bt.mipCount = ft.mipCount;
+    out.desc.textures.push_back(bt);
+  }
+  out.desc.boundsCenter[0] = s.boundsCenter.x;
+  out.desc.boundsCenter[1] = s.boundsCenter.y;
+  out.desc.boundsCenter[2] = s.boundsCenter.z;
+  out.desc.boundsRadius = s.boundsRadius;
+}
+
+// 蒙皮矩阵表 (CPU姿态评估 — N节点插值, 小开销; 与skinMesh同构):
+//   [0..N)      = computeSkinMatrices 输出 (骨骼=world×geometryToBone;
+//                节点驱动mesh=world×inv(bindNodeWorld); 其余=identity)
+//   [N+i]       = weighted mesh → identity(VS不读); 否则
+//                vertXf[node] × geometryToWorld (静态场景=identity,
+//                顶点加载时已烘焙世界空间)
+// 返回矩阵总数 N+M。
+int buildSkinTable(const fbx::FbxSceneData& s, int clipIdx, double time,
+                   std::vector<fbxm::Mat4>& worlds,
+                   std::vector<fbxm::Mat4>& vertXf,
+                   std::vector<float>& table) {
   fbx::evaluatePose(s, clipIdx, time, worlds);
   fbx::computeSkinMatrices(s, worlds, vertXf);
-  if (scratch.size() != s.meshes.size()) scratch.resize(s.meshes.size());
-  for (size_t i = 0; i < s.meshes.size(); ++i) {
-    if (s.meshes[i].skinned) {
-      fbx::skinMesh(s.meshes[i], vertXf, scratch[i].px, scratch[i].py,
-                    scratch[i].pz, scratch[i].nx, scratch[i].ny,
-                    scratch[i].nz);
+  const int N = (int)s.nodes.size();
+  const int M = (int)s.meshes.size();
+  table.assign((size_t)(N + M) * 16, 0.0f);
+  for (int i = 0; i < N; ++i)
+    memcpy(&table[(size_t)i * 16], vertXf[i].m, 16 * sizeof(float));
+  for (int i = 0; i < M; ++i) {
+    const fbx::FbxMesh& m = s.meshes[i];
+    fbxm::Mat4 xf = fbxm::mat4Identity();
+    if (!(m.skinned && !m.boneIdx.empty())) {
+      const fbxm::Mat4& base =
+          m.node >= 0 && m.node < N ? vertXf[m.node] : fbxm::mat4Identity();
+      xf = fbxm::mat4Mul(base, m.geometryToWorld);
     }
+    memcpy(&table[(size_t)(N + i) * 16], xf.m, 16 * sizeof(float));
   }
-  out.clear();
-  out.reserve(s.meshes.size());
-  for (size_t i = 0; i < s.meshes.size(); ++i) {
-    fbxr::PosedMesh pm;
-    pm.mesh = &s.meshes[i];
-    if (s.meshes[i].skinned) {
-      pm.px = scratch[i].px.data();
-      pm.py = scratch[i].py.data();
-      pm.pz = scratch[i].pz.data();
-      pm.nx = scratch[i].nx.data();
-      pm.ny = scratch[i].ny.data();
-      pm.nz = scratch[i].nz.data();
-    } else {
-      pm.px = s.meshes[i].px.data();
-      pm.py = s.meshes[i].py.data();
-      pm.pz = s.meshes[i].pz.data();
-      pm.nx = s.meshes[i].nx.data();
-      pm.ny = s.meshes[i].ny.data();
-      pm.nz = s.meshes[i].nz.data();
-    }
-    out.push_back(pm);
-  }
+  return N + M;
 }
+
 } // namespace
 
 struct FbxPlayer::Impl {
@@ -90,19 +211,29 @@ struct FbxPlayer::Impl {
   int curAnim = 0;              // #1813: 从头循环轮播全部剪辑（不再只选最长）
   bool cycleAllAnims = true;    // #1813: 循环播放"所有"动画剪辑
 
-  // 渲染
-  int W = 768, H = 432;
-  std::vector<uint32_t> frame;
-  std::vector<float> zbuf;
+  // GPU渲染 (#1876) ----
+  gpuscene::SceneGpu* gpu = nullptr;
+  uint64_t gen = 0;             // 场景代数: 卸载/重载后旧job自弃
+  GpuSceneData gpuData;         // build数据 (指针指向自身vector与scene)
   std::vector<fbxm::Mat4> worlds, vertXf;
-  std::vector<PosedScratch> posedBuf;   // #1833: 与 buildPosedMeshes 共用类型
-  std::vector<fbxr::PosedMesh> posedMeshes;
+  std::vector<float> skinTable;
+  int matrixCount = 0;
+  std::vector<uint32_t> frame[2]; // 双缓冲: GL收集写back, 主线程读front
+  int frameIdx = 0;             // 受 frameMtx 保护 (交付的最新帧buffer)
+  int pendBuf = -1;             // 挂起fence的目标buffer(仅GL线程; -1=无)
+  int nextBuf = 1;              // 下次渲染目标buffer(仅GL线程, 交替)
+  mutable std::mutex frameMtx;  // 保护 frameIdx (const查询方法亦锁)
+  std::atomic<bool> delivered{false}; // 有新帧待主线程上传
+  std::atomic<bool> fencePending{false};
+  std::atomic<bool> collectPosted{false}; // mode2收集job在途去重(防队列洪泛)
+
+  int W = 768, H = 432;
   fbxr::Camera cam;
   bool autoRotate = true;
   int lastAnimFrame = -1;
   int lastRotStep = -1;
   bool firstFrame = true;
-  fbxr::RenderStats stats;
+  gpuscene::RenderStats stats;  // GL线程写/主线程读 (诊断量, 撕裂无害)
   fbxr::RenderPbrParams pbr;   // #1873: 粒子对齐 PBR 参数 (rpc 可设置)
   uint32_t clearColor = 0xFF000000u;  // #1873: 清屏色 (rpc 可设置, 默认黑底)
   // #1873: 通用色度键素材适配参数 + UV 集选择 (默认 off/-1=忠实素材数据;
@@ -120,53 +251,6 @@ struct FbxPlayer::Impl {
     uvSetIdx = uvSet;
   }
 
-  void consumeScene() {
-    // 加载完成 → 相机自适应 + 首帧
-    time = 0;
-    firstFrame = true;
-    lastAnimFrame = -1;
-    lastRotStep = -1;
-    cycleAllAnims = true;
-    curAnim = scene && !scene->animations.empty() ? 0 : -1;
-    if (scene) {
-      cam.target = scene->boundsCenter;
-      // #1813: AABB 宽高双拟合（替代球面半径拟合）— 长条模型（如海豚
-      // 身长≫身高）不再被推到 3~4 倍远导致"画面里只有一小块"。
-      // 水平取 x/z 较大者覆盖任意 orbit 角度; 1.18 余量吸收动画摆动。
-      float halfH = 0.5f * std::max(scene->boundsMax.y - scene->boundsMin.y,
-                                    0.02f);
-      float halfW = 0.5f * std::max(std::max(scene->boundsMax.x - scene->boundsMin.x,
-                                             scene->boundsMax.z - scene->boundsMin.z),
-                                    0.02f);
-      // 软渲染分辨率: 按三角形数自适应（大屏 fit 显示更大; 性能保护降档）
-      if (scene->totalTriangles > 300000) { W = 960; H = 540; }
-      else if (scene->totalTriangles > 50000) { W = 1280; H = 720; }
-      else { W = 1920; H = 1080; }
-      if (scene->totalTriangles > 1000000) { W = 640; H = 360; }
-      float aspect = (float)W / (float)H;
-      float tanY = std::tan(cam.fovY * 0.5f);
-      float tanX = tanY * aspect; // fovX/2 的 tan
-      float distV = halfH / tanY;
-      float distH = halfW / tanX;
-      cam.dist = std::max(distV, distH) * 1.18f;
-      cam.yaw = 0.7f;
-      cam.pitch = 0.32f;
-      frame.assign((size_t)W * H, 0);
-      zbuf.assign((size_t)W * H, 1.0f);
-      posedBuf.clear();
-      posedMeshes.clear();
-    }
-  }
-
-  void renderFrame() {
-    if (!scene) return;
-    const fbx::FbxSceneData& s = *scene;
-    // #1833: 姿态评估+蒙皮+组装 提取到 buildPosedMeshes（与离屏缩略图共用）
-    buildPosedMeshes(s, curAnim, time, worlds, vertXf, posedBuf, posedMeshes);
-    fbxr::renderScene(posedMeshes, s.materials, s.textures, cam, frame.data(),
-                      W, H, zbuf.data(), &stats, clearColor, &pbr); // #1873: 清屏色 rpc 可设(默认黑底)
-  }
-
   void stopWorker() {
     abortFlag.store(true);
     if (worker.joinable()) worker.join();
@@ -174,6 +258,174 @@ struct FbxPlayer::Impl {
     done.store(false);
     abortFlag.store(false);
     pendingPath.clear();
+  }
+
+  // GL线程job公共段: 代数校验 + drawFrame + 双缓冲交付
+  // skin/cam/pbr/cc/WH 按值捕获(异步安全); mode 0=同步 1=异步 2=仅收集
+  void postDraw(std::vector<float> skin, gpuscene::OrbitCamera camC,
+                gpuscene::PbrParams pbrC, uint32_t cc, int w, int h,
+                int mode) {
+    Impl* self = this;
+    uint64_t g = gen;
+    int mc = matrixCount;
+    gpuscene::servicePost([self, g, skin = std::move(skin), camC, pbrC, cc,
+                           w, h, mode, mc]() mutable {
+      if (g != self->gen || !self->gpu) {
+        self->fencePending.store(false);
+        self->collectPosted.store(false);
+        return;
+      }
+      gpuscene::RenderStats st;
+      // deliverFrom = 本次drawFrame内部收集写入的buffer(上次mode1渲染目标)
+      int deliverFrom = self->pendBuf;
+      int buf = self->nextBuf;      // 本次渲染写入buffer(mode2不渲染)
+      if (mode != 2) self->nextBuf = buf ^ 1;
+      uint32_t* dst = mode == 2 ? nullptr : self->frame[buf].data();
+      bool got = self->gpu->drawFrame(
+          mode == 2 || skin.empty() || mc <= 0 ? nullptr : skin.data(), mc,
+          camC, pbrC, cc, w, h, dst, mode, &st);
+      self->stats = st;
+      if (mode == 0) {
+        self->pendBuf = -1;
+        self->fencePending.store(false);
+        // 同步帧直接写入buf — 即为最新
+        if (got) {
+          std::lock_guard<std::mutex> lk(self->frameMtx);
+          self->frameIdx = buf;
+          self->delivered.store(true);
+        }
+      } else if (mode == 1) {
+        self->pendBuf = buf;
+        self->fencePending.store(true);
+        if (got && deliverFrom >= 0) {
+          // 收集到上一帧 → 交付 (deliverFrom缓冲)
+          std::lock_guard<std::mutex> lk(self->frameMtx);
+          self->frameIdx = deliverFrom;
+          self->delivered.store(true);
+        }
+      } else { // mode 2: 仅收集 — 成功则fence清零
+        self->fencePending.store(!got);
+        self->collectPosted.store(false);
+        if (got && deliverFrom >= 0) {
+          std::lock_guard<std::mutex> lk(self->frameMtx);
+          self->frameIdx = deliverFrom;
+          self->delivered.store(true);
+        }
+      }
+    });
+  }
+
+  void consumeScene() {
+    // 加载完成 → 相机自适应 + GPU build + 首帧同步渲染
+    time = 0;
+    firstFrame = true;
+    lastAnimFrame = -1;
+    lastRotStep = -1;
+    cycleAllAnims = true;
+    curAnim = scene && !scene->animations.empty() ? 0 : -1;
+    frame[0].clear();
+    frame[1].clear();
+    {
+      std::lock_guard<std::mutex> lk(frameMtx);
+      frameIdx = 0;
+    }
+    pendBuf = -1;
+    nextBuf = 1;
+    fencePending.store(false);
+    collectPosted.store(false);
+    delivered.store(false);
+    stats = gpuscene::RenderStats{};
+    gpu = nullptr; // unload 已销毁旧实例
+    if (!scene) return;
+    cam.target[0] = scene->boundsCenter.x;
+    cam.target[1] = scene->boundsCenter.y;
+    cam.target[2] = scene->boundsCenter.z;
+    // #1813: AABB 宽高双拟合（替代球面半径拟合）— 长条模型（如海豚
+    // 身长≫身高）不再被推到 3~4 倍远导致"画面里只有一小块"。
+    // 水平取 x/z 较大者覆盖任意 orbit 角度; 1.18 余量吸收动画摆动。
+    float halfH = 0.5f * std::max(scene->boundsMax.y - scene->boundsMin.y,
+                                  0.02f);
+    float halfW = 0.5f * std::max(std::max(scene->boundsMax.x - scene->boundsMin.x,
+                                           scene->boundsMax.z - scene->boundsMin.z),
+                                  0.02f);
+    // 渲染分辨率: 按三角形数自适应（大屏 fit 显示更大; 性能保护降档）
+    if (scene->totalTriangles > 300000) { W = 960; H = 540; }
+    else if (scene->totalTriangles > 50000) { W = 1280; H = 720; }
+    else { W = 1920; H = 1080; }
+    if (scene->totalTriangles > 1000000) { W = 640; H = 360; }
+    float aspect = (float)W / (float)H;
+    float tanY = std::tan(cam.fovY * 0.5f);
+    float tanX = tanY * aspect; // fovX/2 的 tan
+    float distV = halfH / tanY;
+    float distH = halfW / tanX;
+    cam.dist = std::max(distV, distH) * 1.18f;
+    cam.yaw = 0.7f;
+    cam.pitch = 0.32f;
+    frame[0].assign((size_t)W * H, 0);
+    frame[1].assign((size_t)W * H, 0);
+
+    // ---- GPU: build + 首帧同步渲染 (纯GPU, 无CPU回退) ----
+    ++gen; // 使旧job全部自弃
+    buildGpuDesc(*scene, gpuData);
+    matrixCount = buildSkinTable(*scene, curAnim, time, worlds, vertXf,
+                                 skinTable);
+    if (!gpuscene::ensureService()) {
+      dbgPrint("[fbx] GPU渲染服务不可用 — 无CPU回退, 渲染禁用 (元数据查询"
+               "仍有效): %s\n", pendingPath.c_str());
+      return; // gpu=null → getFrameRGBA空, 主循环走加载失败分支
+    }
+    uint64_t g = gen;
+    Impl* self = this;
+    gpuscene::BuildDesc* desc = &gpuData.desc;
+    int mc = matrixCount;
+    bool ok = gpuscene::servicePostWait([self, g, desc, mc]() {
+      if (g != self->gen) return;
+      self->gpu = new gpuscene::SceneGpu();
+      if (!self->gpu->build(*desc)) {
+        delete self->gpu;
+        self->gpu = nullptr;
+      }
+    }, 8000);
+    if (!ok || !gpu) {
+      if (!ok) ++gen; // 超时: 作废迟到job (build失败已由gpu_scene内部日志)
+      gpu = nullptr;
+      dbgPrint("[fbx] GPU场景构建失败: %s\n", pendingPath.c_str());
+      return;
+    }
+    // 首帧同步渲染 (mode 0) — 阻塞至像素就绪(main_dx11 update(0)后立即取帧)
+    // 写入frame[0]; 主线程等待返回后自己置frameIdx=0 (无跨线程frameIdx读)
+    std::vector<float> skin = skinTable;
+    ok = gpuscene::servicePostWait([self, g, skin = std::move(skin),
+                                    camC = cam, pbrC = pbr, cc = clearColor,
+                                    w = W, h = H, mc]() mutable {
+      if (g != self->gen || !self->gpu) return;
+      gpuscene::RenderStats st;
+      bool got = self->gpu->drawFrame(skin.data(), mc, camC, pbrC, cc, w, h,
+                                      self->frame[0].data(), 0, &st);
+      self->stats = st;
+      if (got) self->delivered.store(true);
+    }, 8000);
+    if (!ok) {
+      ++gen; // 迟到的首帧job自弃(其delivered置位无害但帧内容未定 → 弃)
+      delivered.store(false);
+      dbgPrint("[fbx] GPU首帧渲染超时: %s\n", pendingPath.c_str());
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lk(frameMtx);
+      frameIdx = 0; // 首帧在frame[0]
+    }
+    pendBuf = -1;
+    nextBuf = 1;
+    firstFrame = false;
+    lastAnimFrame = 0;
+    lastRotStep = (int)(cam.yaw / fbxm::radians(2.0f));
+  }
+
+  void renderFrame(bool sync) {
+    if (!scene || !gpu) return;
+    buildSkinTable(*scene, curAnim, time, worlds, vertXf, skinTable);
+    postDraw(skinTable, cam, pbr, clearColor, W, H, sync ? 0 : 1);
   }
 };
 
@@ -226,12 +478,29 @@ bool FbxPlayer::load(const std::string& pathUtf8) {
 
 void FbxPlayer::unload() {
   m_impl->stopWorker();
+  ++m_impl->gen;                // 旧job自弃
+  if (m_impl->gpu) {
+    gpuscene::SceneGpu* p = m_impl->gpu;
+    m_impl->gpu = nullptr;
+    gpuscene::servicePost([p] { delete p; }); // FIFO: 在全部绘制job之后
+  }
   m_impl->scene.reset();
   m_impl->loadedPath.clear();
-  m_impl->posedBuf.clear();
-  m_impl->posedMeshes.clear();
-  m_impl->frame.clear();
-  m_impl->zbuf.clear();
+  m_impl->frame[0].clear();
+  m_impl->frame[1].clear();
+  m_impl->gpuData = GpuSceneData{};
+  m_impl->skinTable.clear();
+  m_impl->matrixCount = 0;
+  {
+    std::lock_guard<std::mutex> lk(m_impl->frameMtx);
+    m_impl->frameIdx = 0;
+  }
+  m_impl->pendBuf = -1;
+  m_impl->nextBuf = 1;
+  m_impl->fencePending.store(false);
+  m_impl->collectPosted.store(false);
+  m_impl->delivered.store(false);
+  m_impl->stats = gpuscene::RenderStats{};
   m_impl->time = 0;
   m_impl->firstFrame = true;
   m_impl->curAnim = -1;
@@ -292,21 +561,31 @@ bool FbxPlayer::update(double dtSeconds) {
   int rotStep = (int)(I.cam.yaw / fbxm::radians(2.0f));
   bool needRender = I.firstFrame || animFrame != I.lastAnimFrame ||
                     rotStep != I.lastRotStep;
-  if (needRender) {
-    I.renderFrame();
+  if (needRender && I.gpu) {
+    // 强制重渲(拖拽/seek/PBR/相机变更 firstFrame=true) → 同步mode 0 即时
+    // 反馈; steady态(动画/自动旋转) → 异步mode 1 (收集上一帧+渲染新帧)
+    I.renderFrame(I.firstFrame);
     I.lastAnimFrame = animFrame;
     I.lastRotStep = rotStep;
     I.firstFrame = false;
-    return true;
+  } else if (!needRender && I.gpu && I.fencePending.load() &&
+             !I.collectPosted.load()) {
+    // 渲染停止(暂停/静态)且有挂起fence → 投收集job交付最后一帧
+    // (在途去重: 主循环空转数千轮/秒时防GL队列洪泛)
+    I.collectPosted.store(true);
+    I.postDraw(std::vector<float>(), I.cam, I.pbr, I.clearColor, I.W, I.H, 2);
   }
   // #1813: 无新帧恒返回 false — 旧实现返回 changed=true 使主循环把重复帧
   // 当新帧全速空转(数千轮/秒), 渲染后 currentTime 立即刷新令 dtFb 碎片化,
   // 既白耗 CPU 又把动画时间基切碎(与 dt 时钟修复配套)
-  return false;
+  return I.delivered.exchange(false);
 }
 
 const uint8_t* FbxPlayer::getFrameRGBA() const {
-  return m_impl->frame.empty() ? nullptr : (const uint8_t*)m_impl->frame.data();
+  Impl& I = *m_impl;
+  std::lock_guard<std::mutex> lk(I.frameMtx);
+  return I.frame[I.frameIdx].empty() ? nullptr
+                                     : (const uint8_t*)I.frame[I.frameIdx].data();
 }
 int FbxPlayer::getWidth() const { return m_impl->W; }
 int FbxPlayer::getHeight() const { return m_impl->H; }
@@ -421,14 +700,16 @@ void FbxPlayer::getCam(float out[4]) const {
 void FbxPlayer::setCamTarget(float x, float y, float z) {
   Impl& I = *m_impl;
   if (!I.scene) return;
-  I.cam.target = {x, y, z};
+  I.cam.target[0] = x;
+  I.cam.target[1] = y;
+  I.cam.target[2] = z;
   I.firstFrame = true;
 }
 void FbxPlayer::getCamTarget(float out[3]) const {
   const Impl& I = *m_impl;
-  out[0] = I.cam.target.x;
-  out[1] = I.cam.target.y;
-  out[2] = I.cam.target.z;
+  out[0] = I.cam.target[0];
+  out[1] = I.cam.target[1];
+  out[2] = I.cam.target[2];
 }
 
 double FbxPlayer::lastRenderMs() const { return m_impl->stats.lastMs; }
@@ -524,7 +805,7 @@ bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
   verts8.reserve((totalTris / stride + 1) * 3 * 8);
   size_t triCursor = 0;      // 全局三角形游标(抽样对齐)
   auto emitTri = [&](const fbx::FbxMesh& m, size_t base) {
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 3; ++k) {
       size_t i = base + k;
       fbxm::Vec3 p = fbxm::mat4TransformPoint(m.geometryToWorld,
                                               {m.px[i], m.py[i], m.pz[i]});
@@ -540,7 +821,7 @@ bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
   };
   for (const auto& m : s.meshes) {
     size_t meshTris = m.vertexCount / 3;
-    for (size_t t = 0; t < meshTris; t++, triCursor++) {
+    for (size_t t = 0; t < meshTris; ++t, triCursor++) {
       if ((triCursor % stride) == 0) emitTri(m, t * 3);
     }
   }
@@ -549,6 +830,7 @@ bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
 
 // ----------------------------------------------------------------------------
 // #1833: 离屏 FBX 缩略图（预览条/缩略图后台线程; 独立临时场景, 不碰 FbxPlayer）
+// #1876: GPU渲染 (通用架构 gpuscene; 纯GPU, GPU不可用返回 false)
 // ----------------------------------------------------------------------------
 bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
                         std::vector<uint8_t>& outRgba, int& outW, int& outH,
@@ -562,19 +844,25 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   fbx::FbxSceneData s;
   if (!fbx::loadFbxScene(pathUtf8, s, abortFlag)) return false;
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
+  if (!gpuscene::ensureService()) {
+    dbgPrint("[fbx缩略图] GPU渲染服务不可用: %s\n", pathUtf8.c_str());
+    return false;
+  }
 
   // 输出 16:9（与查看器同 aspect; 预览条 MAX_ASPECT=2.5 之内）
   const int oH = maxDim;
   const int oW = oH * 16 / 9;
-  // 超采样: ≤10万三角形 2x（软光栅无 MSAA, 缩略图下边缘锯齿明显 → 4x SSAA
-  // + 2x2 box）; 大模型 1x（渲染成本保护, 细节密锯齿反而不显）
+  // 超采样: ≤10万三角形 2x + 2x2 box 下采样抗锯齿; 大模型 1x（成本保护,
+  // 细节密锯齿反而不显）
   const int ss = s.totalTriangles <= 100000 ? 2 : 1;
   const int W = oW * ss, H = oH * ss;
 
   // 相机取景: 与 Impl::consumeScene 完全同参 — AABB 宽高双拟合 + 1.18 余量
   // （长条模型不被推远）+ 固定 yaw/pitch/fovY, 缩略图与查看器观感一致
   fbxr::Camera cam;
-  cam.target = s.boundsCenter;
+  cam.target[0] = s.boundsCenter.x;
+  cam.target[1] = s.boundsCenter.y;
+  cam.target[2] = s.boundsCenter.z;
   cam.fovY = fbxm::radians(40.0f);
   const float halfH = 0.5f * std::max(s.boundsMax.y - s.boundsMin.y, 0.02f);
   const float halfW = 0.5f * std::max(std::max(s.boundsMax.x - s.boundsMin.x,
@@ -589,18 +877,29 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
 
   // 首帧姿态: 有动画取 clip0 t=0（= 查看器打开时的首帧）, 无动画 bind pose
   const int clip = s.animations.empty() ? -1 : 0;
+  GpuSceneData data;
+  buildGpuDesc(s, data);
   std::vector<fbxm::Mat4> worlds, vertXf;
-  std::vector<PosedScratch> scratch;
-  std::vector<fbxr::PosedMesh> posed;
-  buildPosedMeshes(s, clip, 0.0, worlds, vertXf, scratch, posed);
+  std::vector<float> table;
+  int mc = buildSkinTable(s, clip, 0.0, worlds, vertXf, table);
 
+  // GPU渲染一帧（同步; 与查看器一致的黑底不透明）
   std::vector<uint32_t> frame((size_t)W * H);
-  std::vector<float> zbuf((size_t)W * H, 1.0f);
-  // 与查看器一致的黑底不透明（renderScene 进程级互斥, 可与主线程渲染并发）
-  fbxr::renderScene(posed, s.materials, s.textures, cam, frame.data(), W, H,
-                    zbuf.data(), nullptr, 0xFF000000u);
+  gpuscene::SceneGpu gpu;
+  gpuscene::PbrParams pbrDft; // 出厂默认 (原 renderScene pbr=nullptr 同义)
+  bool ok = gpuscene::servicePostWait([&]() {
+    if (!gpu.build(data.desc)) return;
+    gpuscene::RenderStats st;
+    gpu.drawFrame(table.data(), mc, cam, pbrDft, 0xFF000000u, W, H,
+                  frame.data(), 0, &st);
+  }, 8000);
+  if (!ok) {
+    dbgPrint("[fbx缩略图] GPU渲染失败/超时: %s\n", pathUtf8.c_str());
+    return false;
+  }
 
-  // 输出 RGBA8 字节流（uint32 小端内存序 = [R,G,B,A] → 直通上传纹理）
+  // 输出 RGBA8 字节流（uint32 小端内存序 = [R,G,B,A] → 直通上传纹理;
+  // 帧为预乘alpha, 不透明背景下采样与直通等价, DX11预乘混合语义正确）
   outRgba.resize((size_t)oW * oH * 4);
   if (ss == 1) {
     std::memcpy(outRgba.data(), frame.data(), outRgba.size());

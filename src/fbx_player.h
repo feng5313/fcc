@@ -1,11 +1,15 @@
 #pragma once
 // ============================================================================
-// fbx_player.h — FBX 模型查看播放器（#1773）
+// fbx_player.h — FBX 模型查看播放器（#1773; #1876 GPU化）
 //
 // 接口与 GifPlayer/WebmPlayer 一致（主循环/面板统一使用模式）:
 //   loadAsync 异步加载(后台线程 ufbx 解析+动画烘焙+贴图解码)
-//   update(dt) 推进骨骼动画/自动旋转 → CPU 软渲染 RGBA 帧
+//   update(dt) 推进骨骼动画/自动旋转 → GPU渲染新帧(异步收集)
 //   getFrameRGBA/getWidth/getHeight 供主循环上传纹理
+//
+// #1876: 渲染走通用GPU渲染架构 gpuscene (纯GPU, 专用GL线程) —
+//   顶点/蒙皮/材质 SSBO + GPU骨骼蒙皮 + 共享PBR着色核 + PBO异步回读。
+//   CPU软光栅已删除, 无CPU回退。
 //
 // 播放控制对齐视频面板: pause/speed/loop/seek/stepFrame/duration/position
 // 模型查看: 轨道相机自动旋转 + selectAnim 多剪辑切换 + orbitDrag 拖拽旋转
@@ -33,7 +37,8 @@ public:
   void abortLoad();
   bool isLoading() const;
 
-  /// 每帧调用: 推进动画/旋转, 需要时软渲染新帧; 返回是否有新帧待上传
+  /// 每帧调用: 推进动画/旋转, 需要时GPU渲染新帧; 返回是否有新帧待上传
+  /// (#1876: GPU异步管线 — steady态每update收集上一帧, 1帧交付延迟)
   bool update(double dtSeconds);
 
   const uint8_t* getFrameRGBA() const;
@@ -81,7 +86,7 @@ public:
   void setCamTarget(float x, float y, float z);
   void getCamTarget(float out[3]) const;
 
-  /// 软渲染统计（调试/自测）
+  /// 软渲染统计（调试/自测; GPU提交+回读耗时）
   double lastRenderMs() const;
 
   /// #1815: 网格快照(粒子特效用) — bind pose 合并网格 → 8分量顶点流
@@ -118,16 +123,16 @@ private:
 // ============================================================================
 // #1833: FBX 离屏缩略图渲染（独立于 FbxPlayer 实例, 供缩略图后台线程调用）
 //
+// #1876: 渲染走通用GPU渲染架构 gpuscene (纯GPU, 与查看器同管线同观感)。
 // - 加载(ufbx 解析+烘焙+贴图) → 首帧姿态(有动画取 clip0 t=0, 与查看器打开
-//   首帧一致; 无动画 bind pose) → CPU 软渲染一帧 → 下采样输出
+//   首帧一致; 无动画 bind pose) → GPU渲染一帧 → 下采样输出
 // - 相机取景与查看器 consumeScene 同参（AABB 宽高双拟合 + 1.18 余量 +
 //   yaw=0.7/pitch=0.32/fovY=40°）, 16:9 黑底不透明（0xFF000000）
 // - ≤10万三角形 2x 超采样 + 2x2 box 下采样抗锯齿; 大模型 1x（成本保护）
-// - outRgba: RGBA8 直通 alpha, 行主序 top-to-bottom; 输出高 = maxDim(96~256),
+// - outRgba: RGBA8 预乘 alpha, 行主序 top-to-bottom; 输出高 = maxDim(96~256),
 //   宽 = 高*16/9（预览条 cell aspect 正确且 < MAX_ASPECT=2.5）
 // - abortFlag: 置位时中止加载返回 false（thumbWorker 退出响应）
-// - 线程安全: 与查看器 renderScene 经 fbx_render.cpp 进程级互斥锁串行;
-//   多线程并发调用本函数亦安全（各自独立 FbxSceneData, 渲染段互斥）
+// - 线程安全: 多线程并发调用安全（GL线程FIFO串行, 各自独立场景/SceneGpu）
 // ============================================================================
 bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
                         std::vector<uint8_t>& outRgba, int& outW, int& outH,

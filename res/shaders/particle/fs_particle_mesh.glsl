@@ -298,59 +298,11 @@ vec3 fsLightDir(){
 }
 
 // ============================================================================
-// GGX法线分布函数 D(NdotH, α) — Trowbridge-Reitz分布
+// #1876 通用渲染架构: PBR BRDF 数学核心共享 — 粒子管线与 FBX 场景查看器
+// (scene/fs_scene_mesh.glsl) 统一 include common/pbr_core.glsl 单一事实源
+// (ggxNDF/smithVis/schlickF/rgb2hsv/hsv2rgb/pbrShadeCore), 两大管线观感严格一致。
 // ============================================================================
-// 需求来源: PBR微表面BRDF(Cook-Torrance 1981)的核心组件 — 计算镜面高光
-//           的强度分布. 法线贴图扰动N后, 只有N接近H的像素D值大→产生可见高光斑
-// 数据来源: NdotH由pbrShadeMesh计算: dot(N, normalize(L+V)), N是扰动后的法线;
-//           a由pbrShadeMesh传入: roughness²(GGX标准参数化, 每物种不同)
-// 原理: 微表面理论假设表面由无数微小镜面组成, D描述法线指向H方向的微面密度
-//        公式: D = a²/π / (NdotH²×(a²-1)+1)², 省略π(由Vis中的0.5系数补偿)
-//        当NdotH=1(法线正对H): D=a²(高光峰); NdotH→0(偏离): D→a²(无高光)
-// 意图: 法线贴图使N在像素间变化→D在像素间变化→高光只出现在N≈H的像素→可见高光斑!
-// 合理性: GGX是当前最先进的NDF(比Blinn-Phong更真实的拖尾高光), 业界主流PBR管线标准
-// ============================================================================
-float ggxNDF(float NdotH, float a){
-    float a2=a*a;                            // a²=roughness⁴: GGX的alpha平方参数
-    // 核心分母项: NdotH²×(a²-1)+1 的化简展开
-    //   原始: NdotH²×a² - NdotH² + 1 = (NdotH×a2 - NdotH)×NdotH + 1
-    float f=(NdotH*a2-NdotH)*NdotH+1.0;      // 分母核心: NdotH越大(法线越对准H)→f越大→D越小(高光集中在峰值)
-    return a2/max(f*f, 1e-8);                // D=a²/f²; max(,1e-8)防爆零(当NdotH=0,a=0时)
-}
-
-// ============================================================================
-// Smith联合遮蔽-阴影函数 Vis(NdotV, NdotL, a²) — height-correlated版本(Karis 2013)
-// ============================================================================
-// 需求来源: PBR BRDF的几何项 — 模拟微表面之间的相互遮挡(掠射角时微面互相挡住)
-//           没有此项, 法线贴图在掠射角处会产生过亮的虚假高光环
-// 数据来源: NdotV/NdotL由pbrShadeMesh计算: dot(N,V)/dot(N,L)
-//           a2=roughness⁴ 由pbrShadeMesh传入(注意是a²即roughness⁴, 非roughness²)
-// 原理: Smith G函数分别计算光源视角(阴影)和相机视角(遮蔽)的遮挡,
-//        业界标准优化: 将G/(4×NdotV×NdotL)合并为0.5/(gv+gl), 省去两次除法
-// 意图: 保证高光在掠射角(NdotV或NdotL→0)时自然衰减, 符合物理
-// 合理性: height-correlated Smith是业界主流引擎使用的精确版本(Karis 2013), 比分离的Smith更真实
-// ============================================================================
-float smithVis(float NdotV, float NdotL, float a2){
-    float gv=NdotL*sqrt(NdotV*NdotV*(1.0-a2)+a2);  // 光源侧遮蔽: NdotL×sqrt(NdotV²×(1-a²)+a²)
-    float gl=NdotV*sqrt(NdotL*NdotL*(1.0-a2)+a2);  // 相机侧遮蔽: NdotV×sqrt(NdotL²×(1-a²)+a²)
-    return 0.5/max(gv+gl, 1e-8);                     // 业界标准合并优化: 含1/(4×NdotV×NdotL)系数; max防爆零
-}
-
-// ============================================================================
-// Schlick各向异性近似 F(V·H, F0) — 用于specular高光的反射率角度依赖
-// ============================================================================
-// 需求来源: PBR BRDF的各向异性项 — 所有材质在掠射角时反射率趋近100%(像镜子)
-//           使高光在掠射角处自然增强, 正面保持低反射率
-// 数据来源: VH=dot(V,H)由pbrShadeMesh计算: 视线与半程向量的夹角余弦
-//           F0由pbrShadeMesh计算: mix(vec3(0.04), baseColor, metallic)
-// 原理: Schlick(1994)近似公式 F=F0+(1-F0)(1-VH)^5, 5次幂近似真实各向异性曲线
-//        VH=1(正面): F=F0(反射率最低); VH→0(掠射): F→1(全反射)
-// 意图: 此F用于specular高光( Cook-Torrance的一部分); 注意与各向异性anisoGlow不同
-// 合理性: Schlick近似是图形学最广泛使用的各向异性近似, 误差<1%, 业界主流PBR管线标准
-// ============================================================================
-vec3 schlickF(float VH, vec3 F0){
-    return F0+(1.0-F0)*pow(1.0-VH, 5.0);    // F0: 正面反射率; (1-F0)×(1-VH)^5: 掠射角增量
-}
+#include "common/pbr_core.glsl"
 
 // ============================================================================
 // ============================================================================
@@ -384,45 +336,12 @@ vec3 schlickF(float VH, vec3 F0){
 //   2. 法线扰动用Perlin噪声(C1连续)而非dFdx(离散跳变)→ 消除棋盘格纹路
 //   3. 各向异性 = 掠射角效应 + 各向异性方向调制 → 模拟鳞片角度依赖散射
 // ============================================================================
-// rgb2hsv / hsv2rgb — 色相空间转换
-// 需求来源: 各向异性需要色相偏移, 必须在HSV空间操作
-// 原理: 标准RGB→HSV转换(6段线性模型), HSV→RGB逆变换
-// 正确性: 经典算法, 已验证对天蓝(0.529,0.808,0.922)→H≈0.547(197°)✓
-vec3 rgb2hsv(vec3 c){
-    float cmax = max(c.r, max(c.g, c.b));
-    float cmin = min(c.r, min(c.g, c.b));
-    float delta = cmax - cmin;
-    // 黑色保护: 无色相
-    if(cmax < 1e-6) return vec3(0.0, 0.0, 0.0);
-    float h = 0.0;
-    if(delta > 1e-6){
-        if(cmax == c.r){
-            h = 60.0 * mod((c.g - c.b) / delta, 6.0);
-        } else if(cmax == c.g){
-            h = 60.0 * ((c.b - c.r) / delta + 2.0);
-        } else {
-            h = 60.0 * ((c.r - c.g) / delta + 4.0);
-        }
-        h = h / 360.0;  // 归一化到[0,1]
-    }
-    float s = (cmax > 1e-6) ? delta / cmax : 0.0;
-    return vec3(h, s, cmax);
-}
-vec3 hsv2rgb(vec3 hsv){
-    float h = hsv.x * 360.0;
-    float s = hsv.y, v = hsv.z;
-    float c = v * s;
-    float x = c * (1.0 - abs(mod(h / 60.0, 2.0) - 1.0));
-    float m = v - c;
-    vec3 rgb;
-    if(h < 60.0)       rgb = vec3(c, x, 0.0);
-    else if(h < 120.0) rgb = vec3(x, c, 0.0);
-    else if(h < 180.0) rgb = vec3(0.0, c, x);
-    else if(h < 240.0) rgb = vec3(0.0, x, c);
-    else if(h < 300.0) rgb = vec3(x, 0.0, c);
-    else               rgb = vec3(c, 0.0, x);
-    return rgb + m;
-}
+// ============================================================================
+// pbrShadeMesh: 完整的逐像素物理正确PBR着色 (Normal Map + GGX Specular + Aniso)
+// (#1876 通用渲染架构: BRDF数学主体已迁 common/pbr_core.glsl pbrShadeCore —
+//  粒子管线与FBX场景查看器(scene/fs_scene_mesh.glsl)统一单一事实源。
+//  本函数=粒子管线条目: 视图空间V=(0,0,1) + perlin贴图法线扰动 + per-emitter
+//  参数装配。核心原则不变: 法线贴图只影响光照, 绝不修改baseColor!)
 // ============================================================================
 vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float normalFreq, float normalStrength,
@@ -441,250 +360,43 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     vec4 lightParams = vEmLight;
     vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-emitter角度重建
     float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
-    // === 全局环境光: 图片平均色 ===
-    // 需求来源(消息#5536): 把全图整体平均颜色作为全局环境光
-    // 数据来源: uEnvAmbient(vec3 uniform), CPU端在上传背景纹理时计算图片平均RGB
-    // 原理: 环境光不再是无色灰色, 而是带有图片主色调的有色环境光
-    //       昆虫颜色=baseColor×(环境光色 + 方向光照), 环境光色影响阴影区域的色调
-    float ambientStrength = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0)); // 环境光强度: lStr=0→8%, lStr≥1→30%
-    // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(用户控制)
-    // 系数>1部分无视全图亮度(纯白基底): coef=2+全黑图 → 环境光整体≥1
-    float ambCoef = max(lightParams.w, 0.0);
-    // #1699R9e: uEnvAmbient黑图兜底0.30 — 纯黑/无图时背光面被压成死黑
-    // (俯视鱼腹面全黑实测); 0.30保底=夜间室内暗环境光的物理量级
-    // R9n76(风主#1699): ambCoef乘法总开关 — 光照和环境光系数都=0必须全黑!
-    // 旧加法结构(ambientStrength与ambCoef无关)=ambCoef=0时环境光仍≥8%·0.30
-    // =鱼群"调0还亮"根因; ambCoef=1默认观感不变, >1部分保持纯白基底增益
-    vec3 envA = max(uEnvAmbient, vec3(0.30, 0.31, 0.33));
-    vec3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0)) * clamp(ambCoef, 0.0, 1.0)
-                      + vec3(max(ambCoef - 1.0, 0.0));
 
-    // === 视线方向 V ===
-    // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(各向异性)
-    // 数据来源: 视图空间约定 — 相机在原点看-Z, mesh面向相机 → V恒为(0,0,1)
-    // 合理性: 因为mesh顶点已经在VS中经过camPitch旋转投影到视图空间, FS中V=(0,0,1)正确
+    // === 视线/法线 (视图空间约定: 相机看-Z, mesh面向相机 → V=(0,0,1)) ===
     vec3 V = vec3(0.0, 0.0, 1.0);
-
-    // ========================================================================
-    // ========================================================================
-    // === 法线: 直接使用mesh顶点的几何法线 ===
-    // ========================================================================
-    // 需求来源: 风主要求 — 法线贴图有自己的法线! 3D旋转位移都是平滑的!
-    //   新坐标系: 翅膀面片法线=(0,1,0)(背部朝天), 经flap(绕Z轴)/roll(绕Z轴)/camPitch(绕X轴)旋转
-    //   得到vNormalVS — 这就是几何法线, 平滑无噪声!
-    //
-    // 数据来源: vNormalVS(VS输出的视图空间法线, 已含flap+roll/pitch+camPitch旋转)
-    //           vTangentVS(=mesh X轴=翅长方向, 经旋转)
-    //           vBitangentVS(=mesh Y轴=翅法线方向, 经旋转)
-    // ========================================================================
-    vec3 N = normalize(vNormalVS);          // 几何法线: mesh法线(0,1,0)经旋转, 平滑
-    // #1699R9e(最终判定): 旧fdN=cross(dFdx(vLocalPos),dFdy)对行波位移敏感 —
-    // 位移改变局部位置梯度→fdN噪声→ffK逐像素跳变=背脊明暗阶梯锯齿(实测
-    // sway衰减40%仍存在)。改视线判定: N.z<0=几何背面(法线插值平滑零噪声),
-    // 整体朝内mesh与侧立鳍板双面同样正确翻转
-    {
-        if (N.z < 0.0) N = -N;
-    }
-    vec3 geoN = N;                           // 几何法线(用于各向异性, 完全平滑无噪声)
+    vec3 N = normalize(vNormalVS);          // 几何法线: mesh法线经旋转, 平滑
+    // 视线判定: N.z<0=几何背面(法线插值平滑零噪声) → 翻转
+    if (N.z < 0.0) N = -N;
+    vec3 geoN = N;                           // 平滑几何法线(各向异性/漫反射用)
     vec3 T = normalize(vTangentVS);          // 切线T: 翅长方向(mesh X轴经旋转)
     vec3 B = normalize(vBitangentVS);        // 副切线B: 翅法线方向(mesh Y轴经旋转)
 
-    // === 程序化法线贴图: Perlin噪声生成微观凹凸细节(只用于高光!) ===
-    // 需求来源: 风主要求 — 程序化法线贴图当然要根据噪声生成凹凸细节感!
-    //   但这只是凹凸细节, 各向异性不用法线贴图(避免棋盘纹)!
-    // 原理: 用Perlin噪声height field梯度扰动法线 → 微观凹凸 → 影响specular高光分布
-    // 关键: 扰动后的N_spec只用于specular GGX计算; 各向异性用geoN(平滑)
-    vec3 N_spec = N;  // 默认=几何法线
+    // === 程序化法线贴图: Perlin预生成贴图查找 → 微观凹凸(仅高光用) ===
+    // N_spec哨兵(-100)=未扰动 → core内部直接用几何法线
+    vec3 N_spec = vec3(-100.0);
     if(useNormalMap != 0 && normalStrength > 0.001){
-        // 预生成Perlin法线贴图查找: 替代3次perlin3D调用
-        // 纹理256x256, 在UV空间tiling(normalFreq个周期/UV单位, 纹理每轴8个周期)
-        // seed偏移在V方向(REPEAT wrap), 每个粒子seed不同→不同凹凸模式
         float tileScale = normalFreq / 8.0;
         vec2 perlinUV = uv * tileScale + vec2(seed * 0.7, seed * 0.3);
         vec3 normalSample = texture(uPerlinNormalTex, perlinUV).rgb;
         float dhdx = normalSample.g * 4.0 - 2.0;  // 解码梯度dx (CPU端/4编码)
         float dhdy = normalSample.b * 4.0 - 2.0;  // 解码梯度dy
-        N_spec = normalize(geoN + (T * dhdx + B * dhdy) * normalStrength * 0.8);
-    }
-    // ========================================================================
-    // === BRDF向量计算 ===
-    // ========================================================================
-    // 高光用N_spec(法线贴图扰动后的法线, 有微观凹凸细节)
-    // 漫反射和各向异性用N(几何法线, 平滑无噪声 → 无棋盘纹)
-    vec3 H = normalize(L + V);              // 半程向量: L和V的角平分线
-
-    // 有符号NdotV: 判断当前看到正面(背部)还是反面(腹部)
-    // dot(N,V)>0=正面, <0=反面
-    float facingDot = dot(N, V);
-    float facingMul = (facingDot >= 0.0) ? 1.0 : mix(1.0, 0.55, clamp(-facingDot*2.5, 0.0, 1.0));  // R9n69m: 阶跃0.35→渐变0.55 体侧生硬明暗分界线根治
-
-    // 漫反射: wrap-around双面光照, 正反面亮度不同
-    float NdotL = max(abs(dot(N, L)) * 0.5 + 0.5 * max(dot(N, L), 0.0), 0.0);
-
-    // 高光NdotV: 双面可见
-    float NdotV = max(abs(dot(N, V)), 0.001);
-
-    // 高光: 用N_spec(法线贴图扰动后的法线, 有凹凸细节 → 高光斑随细节分布)
-    float NdotH = max(dot(N_spec, H), 0.0);
-
-    float VdotH = max(dot(V, H), 0.001);
-
-    // ========================================================================
-    // === GGX镜面高光 Specular — 用N_spec(法线贴图扰动后的法线) ===
-    // ========================================================================
-    // 需求来源: 风主要求法线贴图产生凹凸细节感 — Perlin噪声扰动法线→微观凹凸→高光分布随细节变化
-    //           高光产生效果的光照角度范围太窄, 至少50%角度内应有效果, 弱-强-弱线性过渡
-    // 数据来源: NdotH(用N_spec计算, 有凹凸细节), N_spec(法线贴图扰动后)
-    //           roughness/metallic/specScale(调用方按物种传入)
-    //
-    // 双叶高光(Dual-lobe)方案 — 业界标准(主流引擎高品质角色着色常用):
-    //   1. 窄叶(Narrow lobe): 用原始roughness的GGX, 提供锐利高光峰(细节感)
-    //   2. 宽叶(Wide lobe): 用高roughness(0.75)的GGX, 提供宽角度柔和高光(可见性范围)
-    //   两者都用N_spec计算 → 法线贴图凹凸细节在宽角度范围内都可见
-    //   宽叶确保光源旋转50%+角度时法线贴图高光效果持续可见, 弱-强-弱过渡
-    vec3 F0 = mix(vec3(0.04), baseColor, metallic);
-
-    // --- 窄叶: 原始roughness GGX (锐利细节) ---
-    float a = roughness * roughness;
-    float a2 = a * a;
-
-    float specNdotL = max(abs(dot(N_spec, L)) * 0.5 + 0.5 * max(dot(N_spec, L), 0.0), 0.0);
-    float specNdotV = max(abs(dot(N_spec, V)), 0.001);
-
-    float D = ggxNDF(NdotH, a);
-    float Vis = smithVis(specNdotV, specNdotL, a2);
-    vec3 F = schlickF(VdotH, F0);
-
-    // R9n76: specular乘lStr — 高光是方向光的镜面反射, 光照强度0时高光必须0
-    // (否则光照滑条=0鱼体仍泛白光, "调0还亮"第三根因)
-    vec3 specular = D * Vis * F * specNdotL * specScale * 3.0 * clamp(lStr, 0.0, 1.0);
-
-    // --- 宽叶: 高roughness GGX (宽角度柔和高光, 拓宽可见角度范围至50%+) ---
-    // roughness=0.75 → GGX分布在NdotH=0.5处仍有峰值的~23%, 确保光源旋转时
-    // 法线贴图凹凸产生的高光在宽范围内持续可见
-    float roughWide = 0.75;
-    float aWide = roughWide * roughWide;
-    float a2Wide = aWide * aWide;
-    float D_wide = ggxNDF(NdotH, aWide);
-    float Vis_wide = smithVis(specNdotV, specNdotL, a2Wide);
-    // 宽叶强度: 约为窄叶的1/3, 不喧宾夺主但确保持续可见 (R9n76: 同乘lStr门控)
-    specular += D_wide * Vis_wide * F * specNdotL * specScale * 1.0 * clamp(lStr, 0.0, 1.0);
-
-    // ========================================================================
-    // === 漫反射 Diffuse (能量守恒 Lambertian) ===
-    // ========================================================================
-    // 需求来源: PBR要求能量守恒 — 反射(specular)和漫反射(diffuse)的能量之和不超过入射光
-    //           kd=(1-F)(1-metallic): 反射带走的能量不再用于漫反射
-    // 数据来源: F(上方Schlick计算)/metallic(调用方传入)/baseColor(纹理颜色, 不受法线贴图影响!)
-    //           ambient(光照强度推导)/NdotL(法线贴图扰动的法线)/lStr(用户光照强度)
-    // 原理: Lambert漫反射 × 能量守恒修正
-    //   - (1-F): 各向异性反射带走的光能量(高反射角→少漫反射)
-    //   - (1-metallic): 金属没有漫反射(所有光要么反射要么吸收)
-    // 意图: baseColor×光照 = 受normal map影响的漫反射(通过NdotL), 但baseColor本身不被修改!
-    // 合理性: 业界主流PBR Default Lit式diffuse项标准实现
-    vec3 kd = (1.0 - F) * (1.0 - metallic);
-    // 漫反射: 有色环境光 + 方向光照
-    // 关键1: 环境光(ambientColor)是弥散光, 不受kd(微表面能量守恒)影响!
-    // 关键2: 环境光是无方向漫反射, 对正反面有同样影响 → 不受facingMul影响!
-    //        只有方向光照(NdotL*lStr)受facingMul影响(正反面接收的方向光不同)
-    vec3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * lStr * 0.70);
-    // ========================================================================
-    // === 各向异性 Aniso Scattering — 与方向光照关联 ===
-    // ========================================================================
-    // 需求来源: 风主要求各向异性必须根据方向光照计算! 变色范围收窄!
-    //
-    // 原理: 蝴蝶翅膀鳞片的structural color(结构色)是光学散射现象:
-    //   - 光线以掠射角入射半透明薄膜时产生干涉散射
-    //   - 散射强度同时取决于: 光源角度(NdotL)和观察角度(NdotV)
-    //   - 只在掠射角(光源和视线都接近与表面平行)时才显著
-    //
-    // 数据来源:
-    //   geoN — 几何法线(平滑), L — 方向光照(来自uLightDir), V — 视线(0,0,1)
-    //   uAniso — CPU传入的用户颜色(xyz)+强度(w)
-    //   T/B — 切线/副切线, 用于各向异性方向调制
-    // ========================================================================
-
-    // ========================================================================
-    // === 各向异性 Aniso Scattering — 掠射角色相偏移 ===
-    // ========================================================================
-    // 需求来源: 风主要求 —
-    //   各向异性应该只改变色相! 不是叠加颜色!
-    //   各向异性完全平坦看不出法线贴图影响(用平滑geoN, 不用N_spec)
-    //
-    // 原理: 蝴蝶翅膀鳞片的结构色(structural color)是光学干涉散射:
-    //   不同角度入射/反射的光路径长度不同 → 干涉颜色随角度变化(色相偏移)
-    //   这不是"在原色上加一层颜色", 而是"原色在掠射角时色相发生偏移"!
-    //
-    // 数据来源:
-    //   geoN — 几何法线(平滑), L — 方向光照(来自uLightDir), V — 视线(0,0,1)
-    //   uAniso — CPU传入的用户颜色(xyz: 色相偏移目标色)+强度(w)
-    //   baseColor — 纹理/程序化的原始颜色
-    // ========================================================================
-
-    // === 各向异性色相偏移 ===
-    // 需求来源: 风主要求 — 各向异性只改变色相, 且改变的色相必须与设置的颜色(uAniso.xyz)关联
-    //
-    // 根因修复: 之前用rgb2hsv(diffuse)提取色相, 但diffuse=baseColor*kd*(ambient+NdotL*lStr)*facingMul,
-    //   在掠射角处kd→0(各向异性反射带走能量)→diffuse→黑色→rgb2hsv(黑色)返回H=0(红色)!
-    //   这导致掠射角处色相瞬间变为红色, 与设置颜色毫无关联!
-    // 修复: 用baseColor(原始纹理颜色, 未受光照修正)提取HSV色相, 绝不用diffuse!
-    //
-    // 原理: 蝴蝶翅膀鳞片的结构色(structural color)是光学干涉散射:
-    //   不同角度入射/反射的光路径长度不同 → 干涉颜色随角度变化(色相偏移)
-    //   这不是"在原色上叠加颜色", 而是"原色在掠射角时色相发生偏移"!
-
-    // 掠射角因子: geoN(平滑几何法线)与V(视线)的夹角
-    // 需求: 光照旋转时, 至少50%角度内应有效果, 按照 弱-强-弱 线性过渡
-    // 
-    // 核心分析:
-    //   各向异性效果取决于两个角度的配合:
-    //   1. 视线角 (geoN·V): 观察者与表面的夹角
-    //   2. 光源角 (geoN·L): 光源与表面的夹角 — 用户旋转UI光照角度时此值变化
-    //
-    //   旧代码 anisoFactor=pow(1-|signedNdotV|,2) 完全不依赖L → 旋转光照角度时各向异性不变!
-    //   旧代码 lightMod=1-|geoNdotL|*0.3 范围仅[0.7,1.0] → 几乎看不出光照角度影响
-    //
-    // 新方案: 以 geoNdotL (光源-法线夹角) 为主驱动变量做 弱-强-弱 窗
-    //   geoNdotL=1 (光正对表面)→弱, geoNdotL=0 (光从侧面来)→强, geoNdotL=-1 (背光)→弱
-    //   抛物线: 1-geoNdotL² → 在 geoNdotL=0 时=1(最强), 在 ±1 时=0(最弱)
-    //   这覆盖了从光源正对到背光的完整180°范围的50%+ (geoNdotL∈[-0.7,0.7]区间因子>0.5)
-    float signedNdotV = dot(geoN, V);
-    float geoNdotL = dot(geoN, L);
-    // 主因子: 光源角度的弱-强-弱窗 (以侧光最强)
-    float anisoFactor = 1.0 - geoNdotL * geoNdotL;
-    // 观察角度调制: 掠射角观察时散射增强 (但不为0时也有效果, 用线性而非平方)
-    float viewMod = 0.4 + 0.6 * (1.0 - abs(signedNdotV));  // 正对=0.4, 掠射=1.0
-    anisoFactor *= viewMod;
-
-    // 色相偏移: 只在anisoStrength>0时生效
-    // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
-    // #1699R6: 全类型per-emitter各向异性(vEmAniso由VS按归属emitter填充)
-    vec4 anisoParam = vEmAniso;
-    vec3 finalDiffuse = diffuse;
-    if(anisoParam.w > 0.001 && anisoFactor > 0.001){
-        // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定
-        vec3 baseHSV = rgb2hsv(baseColor);
-        vec3 anisoHSV = rgb2hsv(anisoParam.xyz);
-        // 色相环形最短路径插值: 找到baseColor色相→anisoParam色相的最短旋转方向
-        float hueDiff = anisoHSV.x - baseHSV.x;
-        if(hueDiff > 0.5) hueDiff -= 1.0;
-        if(hueDiff < -0.5) hueDiff += 1.0;
-        // blend: 0(正面)→1(掠射角), 平滑过渡
-        float blend = anisoFactor * clamp(anisoParam.w, 0.0, 1.0);
-        // 偏移后的色相: 从baseColor色相→anisoParam色相
-        float shiftedHue = fract(baseHSV.x + hueDiff * blend + 1.0);
-        // 用baseColor的S和V(原始饱和度和明度)重建偏移后的颜色
-        // — baseColor未受光照影响, S和V稳定, 不会像diffuse那样在掠射角变黑
-        vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
-        // 各向异性结构色是掠射角散射的"额外光":
-        //   正面(blend=0): 用原diffuse
-        //   掠射角(blend=1): 用shiftedColor(色相偏移后的原始色)
-        //   混合方式: linear interpolation — 掠射角处diffuse已经很暗(kd→0),
-        //             shiftedColor接管显示, 模拟结构色在掠射角发光!
-        finalDiffuse = mix(diffuse, shiftedColor, blend);
+        N_spec = geoN + (T * dhdx + B * dhdy) * normalStrength * 0.8;
     }
 
-    return finalDiffuse + specular;
+    // === 共享PBR核心 (BRDF数学单一事实源, 与FBX场景查看器完全同源) ===
+    PbrCoreCtx C;
+    C.N = N;
+    C.V = V;
+    C.L = L;
+    C.lStr = lStr;
+    C.envAmbient = uEnvAmbient;              // 全局环境光(图片平均色)
+    C.ambCoef = max(lightParams.w, 0.0);     // 环境光系数(乘法总开关, >1纯白基底)
+    C.aniso = vEmAniso;                      // 各向异性 xyz=颜色 w=强度
+    C.useNormalMap = useNormalMap;
+    C.normalStrength = normalStrengthUI;
+    C.roughness = roughness;
+    C.metallic = metallic;
+    C.specScale = specScale;
+    return pbrShadeCore(baseColor, N_spec, C);
 }
 vec3 blackbodyApprox(float t){
  t=clamp(t,0.0,1.0);

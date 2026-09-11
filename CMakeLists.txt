@@ -696,7 +696,7 @@ add_executable(fcc WIN32
     src/cursor_player.cpp
     src/webm_player.cpp
     src/fbx_model.cpp      # #1773: FBX 解析/蒙皮/动画烘焙（ufbx）
-    src/fbx_render.cpp     # #1773: FBX 多线程 CPU 软光栅化渲染器
+    src/gpu_scene/gpu_scene.cpp  # #1876: 通用GPU场景渲染架构 (粒子+FBX统一, 纯GPU)
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
     src/preloader.cpp
     src/image_ops.cpp
