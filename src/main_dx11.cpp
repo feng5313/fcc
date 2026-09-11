@@ -98,6 +98,53 @@ extern "C" int imgl3wInit(void);
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
+
+// ── #1873: debug-server 全屏粒子(FS)层像素快照桥 ────────────────────────────
+// worker每帧把FS渲染回读像素写入s_fsPwPx(PBO双缓冲, 预乘RGBA, RT=窗口1:1)。
+// 快照消费方(debug-server HTTP/lua)经下方seqlock接口拷贝最近可用帧:
+// publish(渲染worker, 帧产出后): px/w/h写入+seq自增(release);
+// snapshot(HTTP线程): seq前读→拷贝→seq后读, 不一致=拷贝期间有新帧→重试。
+// 零每帧开销(worker只做几次原子写), 撕裂由读侧重试兜底(≤4次)。
+static struct FsFrameBridge {
+    std::atomic<uint32_t> seq{0};
+    std::atomic<uint8_t*> px{nullptr};
+    std::atomic<int> w{0};
+    std::atomic<int> h{0};
+} g_fsFrameBridge;
+static void fsFramePublish(uint8_t* px, int w, int h) {
+    g_fsFrameBridge.px.store(px, std::memory_order_release);
+    g_fsFrameBridge.w.store(w, std::memory_order_release);
+    g_fsFrameBridge.h.store(h, std::memory_order_release);
+    g_fsFrameBridge.seq.fetch_add(1, std::memory_order_release);
+}
+bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
+                                int reqX, int reqY, int reqW, int reqH) {
+    for (int attempt = 0; attempt < 4; attempt++) {
+        uint32_t s1 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
+        uint8_t* px = g_fsFrameBridge.px.load(std::memory_order_acquire);
+        w = g_fsFrameBridge.w.load(std::memory_order_acquire);
+        h = g_fsFrameBridge.h.load(std::memory_order_acquire);
+        if (!px || w <= 0 || h <= 0) return false;  // 尚无FS帧产出
+        // 区域钳制(渲染分辨率像素; reqW/H<=0→右/下满幅)
+        int x = reqX < 0 ? 0 : (reqX >= w ? w - 1 : reqX);
+        int y = reqY < 0 ? 0 : (reqY >= h ? h - 1 : reqY);
+        int cw = (reqW <= 0 || x + reqW > w) ? (w - x) : reqW;
+        int ch = (reqH <= 0 || y + reqH > h) ? (h - y) : reqH;
+        if (cw <= 0 || ch <= 0) return false;
+        out.resize((size_t)cw * ch * 4);
+        // 行拷贝(顶部行优先, 预乘RGBA原样保留)
+        for (int r = 0; r < ch; r++)
+            memcpy(&out[(size_t)r * cw * 4],
+                   px + ((size_t)(y + r) * w + x) * 4,
+                   (size_t)cw * 4);
+        uint32_t s2 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
+        if (s1 == s2 || attempt == 3) {  // 撕裂重试(末次容忍)
+            w = cw; h = ch;
+            return true;
+        }
+    }
+    return false;
+}
 #include "imgui_freetype.h"
 
 #include "imgui_impl_dx11.h"
@@ -2365,6 +2412,8 @@ int main(int argc, char **argv) {
         }
         r.fsRendered = particles::g_particleUI->renderFsToPixels(
             s_fsPwPx, fsw, fsh, particleDt, g_dx11.width, g_dx11.height);
+        if (r.fsRendered)
+            fsFramePublish(s_fsPwPx, fsw, fsh);  // #1873: FS层快照发布
       }
 
       // ---- 零拷贝路径 (仅legacy; interop的NV mutex/GL lock与主线程DXGI

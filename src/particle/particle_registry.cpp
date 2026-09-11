@@ -376,23 +376,35 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["types"] = std::move(types);
         // 发射器列表 + 全局统计(emitters_ 非线程安全 → owner线程同步读)
         if (g_particleSystem) {
-            json ems = rpcOnOwnerSync<json>([] {
+            ParticleSystem* fsSys = g_particleSystemFS;   // #1873: FS 全屏发射器并入枚举
+            json ems = rpcOnOwnerSync<json>([fsSys] {
                 json arr = json::array();
-                for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
-                    const EmitterConfig& e = g_particleSystem->getEmitter(i);
-                    if (e.type == ParticleType::Count) continue;
-                    json j;
-                    j["id"] = i;
-                    j["type"] = (int)e.type;
-                    j["rate"] = e.emitRate;
-                    j["max"] = e.maxParticles;
-                    j["tex"] = e.textureIndex;
-                    arr.push_back(std::move(j));
-                }
+                auto dump = [&](ParticleSystem* sys, bool bias) {
+                    if (!sys) return;
+                    for (int i = 0; i < sys->getEmitterCount(); i++) {
+                        const EmitterConfig& e = sys->getEmitter(i);
+                        if (e.type == ParticleType::Count) continue;
+                        json j;
+                        j["id"] = bias ? (i | 0x40000000) : i;
+                        j["type"] = (int)e.type;
+                        j["rate"] = e.emitRate;
+                        j["max"] = e.maxParticles;
+                        j["tex"] = e.textureIndex;
+                        j["fs"] = bias;
+                        arr.push_back(std::move(j));
+                    }
+                };
+                dump(g_particleSystem, false);
+                dump(fsSys, true);
                 return arr;
             }, json::array());
             out["emitters"] = std::move(ems);
             out["active_particles"] = g_particleSystem->getStats().activeParticles;
+            // FS系统活跃粒子 — info诊断补齐(与emitters并入FS同例; 路由FS的
+            // 发射器粒子在FS系统, 只看active_particles恒0误导)
+            out["active_particles_fs"] = g_particleSystemFS
+                                             ? g_particleSystemFS->getStats().activeParticles
+                                             : 0;
             // #1822: 最近一次shader热重载(含Lua注入)编译成败 — 注入验证
             out["shader_reload_ok"] = g_particleSystem->lastShaderReloadOk();
             // #1822: 编译失败原因(驱动infoLog, 空串=无错) — 排障不再盲猜
@@ -481,6 +493,17 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["custom"] = p.custom;
         return true;
     }
+    // #1873(风主): 导出atlas大纹理PNG — 贴图内容验证(path缺省temp/atlas.png)
+    if (!strcmp(op, "export_atlas")) {
+        if (!g_particleTextures) {
+            out["error"] = "export_atlas: no textures";
+            return true;
+        }
+        std::string path = args.value("path", "temp/atlas.png");
+        out["ok"] = g_particleTextures->exportAtlasPNG(path.c_str());
+        out["path"] = path;
+        return true;
+    }
     // === #1815: 程序化贴图 — Lua生成RGBA像素直接写入atlas槽位(异步上传GPU) ===
     if (!strcmp(op, "set_pixels")) {
         // args: {type, variant, w, h, pixels_b64} — w/h必须与槽位布局一致
@@ -522,6 +545,19 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bool ok = g_particleTextures->setSlotPixelsAsync(slot, px.data(), w, h);
         out["ok"] = ok;
         if (!ok) out["error"] = "set_pixels: setSlotPixelsAsync failed";
+        // #1873 鱼缸: set_pixels可能首登记槽rect(动态槽/新槽) — 推送atlasUVs到
+        // 主+FS系统。旧态: atlasUVs_仅在init时setAtlasUVs一次快照, 后续
+        // set_pixels的rect变更对渲染不可见 → FS侧faK=旧rect采样错区域
+        // (多鱼同图案/白块, slot_info gen/up=true仍绿灯的"半同步"悬案根因)。
+        if (ok) {
+            if (g_particleSystem)
+                g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                              g_particleTextures->getAtlasCount());
+            if (g_particleSystemFS)
+                g_particleSystemFS->setAtlasUVs(
+                    g_particleTextures->getAtlasUVs(),
+                    g_particleTextures->getAtlasCount());
+        }
         return true;
     }
     if (!strcmp(op, "slot_info")) {
@@ -664,6 +700,45 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["fs"] = dumpSys(g_particleSystemFS);
         return true;
     }
+    // === #1873: FS系统发射器清单+状态 — debug-server"列举全屏粒子"API ===
+    // HTTP: /rpc/particle/fs_list 或 /rpc/fs/list; lua: fcc.rpc('particle','fs_list')
+    // owner线程同步读(FS发射器数组非线程安全)。
+    if (!strcmp(op, "fs_list")) {
+        ParticleSystem* fsSys = g_particleSystemFS;
+        json ems = rpcOnOwnerSync<json>([fsSys] {
+            json arr = json::array();
+            if (!fsSys) return arr;
+            for (int i = 0; i < fsSys->getEmitterCount(); i++) {
+                const EmitterConfig& e = fsSys->getEmitter(i);
+                if (e.type == ParticleType::Count) continue;
+                json j;
+                j["id"] = i | 0x40000000;
+                j["type"] = (int)e.type;
+                j["rate"] = e.emitRate;
+                j["max"] = e.maxParticles;
+                j["tex"] = e.textureIndex;
+                j["mode"] = e.emitPositionMode;
+                j["viewAngle"] = e.viewAngle;
+                j["pos"] = {e.posX, e.posY, e.posZ};
+                j["size"] = {e.sizeX, e.sizeY, e.sizeZ};
+                j["vfx"] = {e.vfxA, e.vfxB, e.vfxC, e.vfxD, e.vfxE, e.vfxF};
+                arr.push_back(std::move(j));
+            }
+            return arr;
+        }, json::array());
+        out["ok"] = true;
+        out["count"] = ems.size();
+        out["emitters"] = std::move(ems);
+        out["active"] = fsSys ? fsSys->getStats().activeParticles : 0;
+        if (fsSys) {
+            int rw, rh, ww, wh;
+            fsSys->getScreenSize(rw, rh);
+            fsSys->getWorldScreenSize(ww, wh);
+            out["rt"] = {rw, rh};
+            out["world"] = {ww, wh};
+        }
+        return true;
+    }
     // === #1873: mesh数据链诊断 — 主/FS两系统的type元数据快照 ===
     if (!strcmp(op, "mesh_info")) {
         int type = args.value("type", -1);
@@ -711,8 +786,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "kill_type: invalid type";
             return true;
         }
+        // #1873: 双系统一并清 (FS 全屏鱼缸的永生粒子同样需要清场)
         rpcOnOwnerAsync([type] {
             g_particleSystem->killTypeParticles(type);
+            if (g_particleSystemFS) g_particleSystemFS->killTypeParticles(type);
         });
         out["ok"] = true;
         return true;
@@ -773,12 +850,18 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
     // === #1815: 发射器管理(Lua远程添加/删除/查询粒子发射器) ===
+    // === #1873(风主"鱼缸全屏"): FS 双系统路由 — 与 particle_ui.cpp 的
+    // kFsIdBase 高位标记约定一致: emitPositionMode==5 或 args.system=="fs"
+    // → 发射器加入 g_particleSystemFS(全屏独立世界), 返回 id 带高位偏移;
+    // remove/kill_type/info 按同一约定解析路由。FS 未就绪回退主系统。
     if (!strcmp(op, "emitters.add")) {
         if (!g_particleSystem) {
             out["error"] = "emitters.add: particle system not ready";
             return true;
         }
         EmitterConfig cfg = rpcMakeEmitter(args);
+        bool toFs = cfg.emitPositionMode == 5 || args.value("system", "") == "fs";
+        if (toFs && !g_particleSystemFS) toFs = false;   // FS 未就绪回退主系统
         // 贴图槽位预生成(异步; 随机变体域=variantDomainCount)
         if (g_particleTextures) {
             int base = particleTypeTexBase((int)cfg.type);
@@ -786,21 +869,26 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 g_particleTextures->ensureSlots(base,
                     reg.variantDomainCount((int)cfg.type));
         }
-        int id = rpcOnOwnerSync<int>([cfg] {
+        int id = rpcOnOwnerSync<int>([cfg, toFs] {
+            if (toFs) return g_particleSystemFS->addEmitter(cfg) | 0x40000000;
             return g_particleSystem->addEmitter(cfg);
         }, -1);
         out["id"] = id;
+        out["fs"] = toFs;
         if (id < 0) out["error"] = "emitters.add failed";
         return true;
     }
     if (!strcmp(op, "emitters.remove")) {
         int id = args.value("id", -1);
-        if (!g_particleSystem || id < 0) {
+        bool toFs = (id & 0x40000000) != 0;
+        ParticleSystem* sys = toFs ? g_particleSystemFS : g_particleSystem;
+        if (!sys || id < 0) {
             out["error"] = "emitters.remove: invalid id";
             return true;
         }
-        rpcOnOwnerAsync([id] {
-            g_particleSystem->removeEmitter(id);
+        int raw = toFs ? (id & ~0x40000000) : id;
+        rpcOnOwnerAsync([sys, raw] {
+            sys->removeEmitter(raw);
         });
         out["ok"] = true;
         return true;
@@ -810,8 +898,18 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "emitters.clear: particle system not ready";
             return true;
         }
-        rpcOnOwnerAsync([] {
+        bool fs = args.value("system", "") == "fs";
+        if (fs && !g_particleSystemFS) {
+            out["error"] = "emitters.clear: fs system not ready";
+            return true;
+        }
+        rpcOnOwnerAsync([fs] {
+            if (fs) { g_particleSystemFS->clearEmitters(); return; }
             g_particleSystem->clearEmitters();
+            // #1873 鱼缸: 主系统clear同步清面板slot组记录 — 否则
+            // syncAllEmitterTransforms每帧按slot组+面板默认参数重建发射器,
+            // lua RPC管理的发射器体系被面板默认鱼顶替(发射器管理状态复位语义)
+            if (g_particleUI) g_particleUI->clearPanelSlotGroups();
         });
         out["ok"] = true;
         return true;

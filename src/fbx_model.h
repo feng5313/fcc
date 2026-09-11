@@ -137,9 +137,35 @@ struct FbxSceneData {
 // texSearchDirs: #1873 额外贴图搜索目录（内置尝试序=filename原样/fbxDir/rel/
 //   fbxDir/../rel/absolute; 不命中时逐目录尝试 dir/filename 与 dir/rel尾段）。
 //   典型: 模型在 res/models/, 贴图在 res/textures/ → 传 {"res/textures"}。
+// uvSet: #1873(风主) 多 UV 集素材的集索引选择(-1=默认第0套, 同 3DMax
+//   UV channel 1)。通用能力: 按声明选择, 无任何内容启发式。
+// 通用默认: 贴图原样忠实加载(有 alpha 用 alpha, 无 alpha 不透明)。
+// 色度键等素材适配由 applyTextureKeys 按声明显式执行。
 bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                   const std::atomic<bool>* abortFlag = nullptr,
-                  const std::vector<std::string>* texSearchDirs = nullptr);
+                  const std::vector<std::string>* texSearchDirs = nullptr,
+                  int uvSet = -1);
+
+// ----------------------------------------------------------------------------
+// #1873(风主): 通用色度键素材适配 — 标准 chroma key 滤镜语义(同 ffmpeg
+// chromakey/OBS 色度键): 调用方指定 key 颜色列表+容差+柔和度, 像素与最近
+// key 色的颜色距离决定 alpha。无 alpha 通道且背景为纯色幕的素材由调用方
+// (lua 脚本)按素材声明参数显式启用; 通用渲染默认 off(忠实贴图数据)。
+// 另含两个通用配套: 透明区边缘扩张(dilate, 游戏贴图标准工序, 防 mip 采样
+// 拉入垃圾色) 与 UV 集索引选择(多 UV 集素材按声明选择, 同 3DMax UV channel)。
+// ----------------------------------------------------------------------------
+struct FbxChromaKey {
+  float rgb[3];   // key 颜色 (0..1)
+  float tol;      // 颜色距离 >= tol → alpha=0 (0..1, RGB 各分量归一化距离)
+  float soft;     // 过渡带宽: [tol-soft, tol] 线性衰减 (0=硬边)
+};
+struct FbxTextureKeyParams {
+  bool on = false;           // false = 不执行(通用默认)
+  int nkeys = 0;             // 有效 key 数 (<=8)
+  FbxChromaKey keys[8];
+  float dilate = 2.0f;       // 透明区边缘扩张像素数(0=关)
+};
+bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p);
 
 // 运行期姿态评估: 对 clip 在 time 秒处插值出每节点 local TRS → 组合 world。
 // worlds: 输出 nodes.size() 个世界矩阵; 无动画时 = bind pose。

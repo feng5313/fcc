@@ -76,3 +76,28 @@ bool debugServerScreenshotToFile(const std::string& pathUtf8,
                                  const std::string& fmt,
                                  bool explicitRect, int x, int y, int w, int h,
                                  int* outW, int* outH, std::string& errMsg);
+
+// ── #1873(风主): 全屏粒子(FS)层 debug-server API ──────────────────────────
+// FS层=独立全屏RT渲染的第二粒子系统发射器产物(DComp合成呈现), 不进主
+// swapchain后备缓冲 → /screenshot 抓不到; 本组API直读FS渲染回读缓冲。
+// HTTP: GET  /fs_screenshot?x=&y=&w=&h=[&fmt=bmp] → FS层区域抓取(默认PNG)
+// RPC:  domain "fs":
+//         op "list"       → {ok, count, active, rt:[w,h], world:[w,h],
+//                            emitters:[{id,type,rate,max,tex,mode,
+//                                       viewAngle,pos,size,vfx}...]}
+//         op "screenshot" → args {path?, fmt?, x?,y?,w?,h?}
+//                           path=写文件返回{ok,w,h,path};
+//                           无path=返回{ok,w,h,png_b64}(lua侧自存)
+// lua:  fcc.rpc('particle','fs_list') / fcc.rpc('fs','screenshot',{...})
+// 实现: main_dx11.cpp 渲染worker帧产出时经seqlock桥发布最近FS帧,
+//       HTTP/lua线程拷贝(撕裂重试≤4次), PNG/BMP编码在本连接线程。
+bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
+                                int reqX, int reqY, int reqW, int reqH);
+// FS层截图(进程内等价实现, fccRpcDispatch的fs域+lua fcc.rpc共用):
+// pathUtf8非空=编码后写文件; 否则pngB64返回PNG的base64(lua侧自存)。
+// fmt "png"(默认)|"bmp"; reqW/H<=0→满幅。返回false时errMsg填原因。
+bool debugServerFsScreenshot(const std::string& pathUtf8,
+                             const std::string& fmt,
+                             int reqX, int reqY, int reqW, int reqH,
+                             int* outW, int* outH,
+                             std::string& pngB64, std::string& errMsg);

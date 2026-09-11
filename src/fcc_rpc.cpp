@@ -13,6 +13,8 @@
 //             mesh_snapshot (fbx_rpc.cpp)
 //   shader  — #1822 set_inject/info (Lua运行时GLSL注入, @LUA_INJECT:hook标记
 //             行整行替换 + 热重载组 ≤500ms 重编译; 全局通用非粒子专用)
+//   fs      — #1873 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
+//             screenshot(FS层渲染内容截图, path=写文件否则png_b64返回)
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -294,6 +296,44 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     return true;
 }
 
+// ── fs域: 全屏粒子(FS)层 debug-server API (#1873) ───────────────────────────
+// op "list": FS系统发射器清单+活跃数+世界域 (owner线程同步读)
+// op "screenshot": args {path?, fmt?, x?,y?,w?,h?} — path=写文件;
+//                  无path=png_b64返回(lua侧解码自存)。像素源=最近FS渲染帧。
+static bool rpcFs(const char* op, const nlohmann::json& args,
+                  nlohmann::json& out) {
+    using nlohmann::json;
+    if (!strcmp(op, "list")) {
+        // 与 particle/fs_list 同实现(转发) — 两条入口语义一致
+        return fccrpc::rpcParticle("fs_list", args, out);
+    }
+    if (!strcmp(op, "screenshot")) {
+        std::string path = args.value("path", "");
+        std::string fmt = args.value("fmt", "png");
+        int x = args.value("x", 0), y = args.value("y", 0);
+        int w = args.value("w", 0), h = args.value("h", 0);
+        int ow = 0, oh = 0;
+        std::string b64, err;
+        if (!debugServerFsScreenshot(path, fmt, x, y, w, h,
+                                     &ow, &oh, b64, err)) {
+            out["error"] = err;
+            return true;
+        }
+        out["ok"] = true;
+        out["w"] = ow;
+        out["h"] = oh;
+        if (!path.empty()) out["path"] = path;
+        else               out["png_b64"] = std::move(b64);
+        return true;
+    }
+    if (!strcmp(op, "export_atlas")) {
+        // #1873(风主): atlas大纹理导出PNG — 与 particle/export_atlas 同实现
+        return fccrpc::rpcParticle("export_atlas", args, out);
+    }
+    out["error"] = std::string("fs: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -315,6 +355,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (!strcmp(domain, "overlay")) handled = fccrpc::rpcOverlay(op, args, out);
         else if (!strcmp(domain, "media")) handled = fccrpc::rpcMedia(op, args, out); // #1863
         else if (!strcmp(domain, "shader")) handled = rpcShader(op, args, out);
+        else if (!strcmp(domain, "fs")) handled = rpcFs(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;

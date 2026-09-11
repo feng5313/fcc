@@ -175,7 +175,16 @@ struct RastCtx {
   const RenderPbrParams* pbr = nullptr;   // #1873: 粒子对齐 PBR 参数
 };
 
-// ---- 贴图双线性 + mip ----
+// ---- 贴图双线性 + trilinear mip + 预乘 alpha 采样 ----
+// #1873(风主"渲染粗糙"根治, 两项):
+// 1) 旧代码 floor(log2(fp)) 只取单一 mip → 鱼身曲面 footprint 逐像素变化时
+//    mip 级别整数跳变 → 锐度斑块状突变(GPU 标准 trilinear 按小数部分混合
+//    相邻两级)。CPU 光栅的 mip 跳变比 GPU 更显眼(GPU 驱动一律 trilinear)。
+// 2) 旧 lerp8 直混 RGBA: chroma 背景 texel(alpha=0 的蓝/绿底) 以 100% 颜色
+//    权重混入边缘半透明像素 → 鱼体边缘蓝绿渗色斑点(参考图无)。
+//    预乘采样: 权重 = 双线性权重 × alpha, 再除回 alpha 还原 straight 色 —
+//    透明背景对边缘颜色贡献为零 → 抠图边缘干净(离线渲染/合成标准做法)。
+//    mip 链构建(fbx_model.cpp buildMips)本就 alpha 加权, 预乘语义一致。
 struct TexSampler {
   const fbx::FbxTexture* t;
   int mirU = 0, mirV = 0;   // #1873: UV 寻址 0=REPEAT 1=MIRROR (P.uvWrapU/V)
@@ -186,13 +195,8 @@ struct TexSampler {
     float f = a - fl;
     return (((int)fl) & 1) ? 1.0f - f : f;
   }
-  inline uint32_t sample(float u, float v, float footprint) const {
-    if (!t || t->w <= 0) return 0xFFFFFFFFu;
-    int mip = 0;
-    if (footprint > 1.0f && t->mipCount > 1) {
-      float l = std::log2(footprint);
-      mip = l > 0 ? std::min(t->mipCount - 1, (int)l) : 0;
-    }
+  // 单级双线性(预乘色): out = [r*a, g*a, b*a, a] (0..255 域)
+  inline void bilinearPremul(int mip, float u, float v, float out[4]) const {
     int mw = std::max(1, t->w >> mip), mh = std::max(1, t->h >> mip);
     int off = t->mipOffsets[mip];
     if (mirU) u = uvMirror(u);
@@ -211,17 +215,49 @@ struct TexSampler {
     };
     uint32_t c00 = px(x0, y0), c10 = px(x0 + 1, y0);
     uint32_t c01 = px(x0, y0 + 1), c11 = px(x0 + 1, y0 + 1);
-    auto lerp8 = [](uint32_t A, uint32_t B, float t) -> uint32_t {
-      float s = 1.0f - t;
-      uint32_t r = (uint32_t)((A & 0xFF) * s + (B & 0xFF) * t + 0.5f);
-      uint32_t g = (uint32_t)(((A >> 8) & 0xFF) * s + ((B >> 8) & 0xFF) * t + 0.5f);
-      uint32_t b = (uint32_t)(((A >> 16) & 0xFF) * s + ((B >> 16) & 0xFF) * t + 0.5f);
-      uint32_t a = (uint32_t)(((A >> 24) & 0xFF) * s + ((B >> 24) & 0xFF) * t + 0.5f);
-      return r | (g << 8) | (b << 16) | (a << 24);
+    auto ch = [](uint32_t c, int sh) { return (float)((c >> sh) & 0xFF); };
+    float a00 = ch(c00, 24), a10 = ch(c10, 24), a01 = ch(c01, 24), a11 = ch(c11, 24);
+    // 权重 = 双线性 × alpha/255 (预乘): 透明 chroma 底零贡献
+    const float k = 1.0f / 255.0f;
+    float w00 = (1.0f - ax) * (1.0f - ay) * a00 * k;
+    float w10 = ax * (1.0f - ay) * a10 * k;
+    float w01 = (1.0f - ax) * ay * a01 * k;
+    float w11 = ax * ay * a11 * k;
+    out[0] = ch(c00, 0) * w00 + ch(c10, 0) * w10 + ch(c01, 0) * w01 + ch(c11, 0) * w11;
+    out[1] = ch(c00, 8) * w00 + ch(c10, 8) * w10 + ch(c01, 8) * w01 + ch(c11, 8) * w11;
+    out[2] = ch(c00, 16) * w00 + ch(c10, 16) * w10 + ch(c01, 16) * w01 + ch(c11, 16) * w11;
+    out[3] = a00 * (1.0f - ax) * (1.0f - ay) * k + a10 * ax * (1.0f - ay) * k
+           + a01 * (1.0f - ax) * ay * k + a11 * ax * ay * k;
+  }
+  inline uint32_t sample(float u, float v, float footprint) const {
+    if (!t || t->w <= 0) return 0xFFFFFFFFu;
+    // trilinear LOD: 连续小数级混合 (GPU 标准; 旧 floor 单级 = 斑块状跳变)
+    float mipF = footprint > 1.0f ? std::log2(footprint) : 0.0f;
+    if (!(mipF > 0.0f)) mipF = 0.0f;   // NaN/负/0 → mip0
+    int m0 = (int)mipF;
+    float frac = mipF - m0;
+    if (m0 >= t->mipCount - 1) { m0 = t->mipCount - 1; frac = 0.0f; }
+    if (m0 < 0) m0 = 0;
+    float c0[4], c1[4], out[4];
+    bilinearPremul(m0, u, v, c0);
+    if (frac > 1e-4f && m0 + 1 < t->mipCount) {
+      bilinearPremul(m0 + 1, u, v, c1);
+      float s = 1.0f - frac;
+      out[0] = c0[0] * s + c1[0] * frac;
+      out[1] = c0[1] * s + c1[1] * frac;
+      out[2] = c0[2] * s + c1[2] * frac;
+      out[3] = c0[3] * s + c1[3] * frac;
+    } else {
+      out[0] = c0[0]; out[1] = c0[1]; out[2] = c0[2]; out[3] = c0[3];
+    }
+    float A = out[3];
+    if (A <= 0.004f) return 0x00000000u;   // 全透明
+    float inv = 1.0f / A;                   // 预乘 → straight 色
+    auto q = [&](float c) -> uint32_t {
+      return (uint32_t)fbxm::clampf(c * inv, 0.0f, 255.0f);
     };
-    uint32_t top = lerp8(c00, c10, ax);
-    uint32_t bot = lerp8(c01, c11, ax);
-    return lerp8(top, bot, ay);
+    return q(out[0]) | (q(out[1]) << 8) | (q(out[2]) << 16) |
+           ((uint32_t)(fbxm::clampf(A, 0.0f, 1.0f) * 255.0f + 0.5f) << 24);
   }
 };
 

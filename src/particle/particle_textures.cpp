@@ -1315,6 +1315,21 @@ bool saveAtlasCache(const char* path) {
     return g_particleTextures->saveAtlasCache(path);
 }
 
+// #1873(风主): 导出atlas大纹理PNG — CPU侧像素镜像直写(零GL依赖,
+// worker线程可调)。验证各slot贴图内容(鱼皮肤是否正确落位)。
+bool ParticleTextureManager::exportAtlasPNG(const char* path) {
+    if (!layoutReady_) computeLayout();
+    if (!atlas_.texture.valid()) {
+        dbgPrint("[ptex] exportAtlasPNG: atlas未就绪\n");
+        return false;
+    }
+    int w = atlas_.texture.width, h = atlas_.texture.height;
+    bool ok = stbi_write_png(path, w, h, 4, atlas_.texture.data.data(), w * 4);
+    dbgPrint("[ptex] exportAtlasPNG: %s (%dx%d) %s\n",
+             path, w, h, ok ? "OK" : "FAIL");
+    return ok;
+}
+
 // ============================================================================
 // 独立纹理Cache文件写入 — worker线程自愈写盘 (perlin)
 // 文件格式: [magic(4)] [version(4)] [w(4)] [h(4)] [RGBA data]

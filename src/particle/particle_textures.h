@@ -171,6 +171,8 @@ public:
     // Atlas纹理cache
     bool saveAtlasCache(const char* path);
     bool loadAtlasCache(const char* path);
+    // #1873(风主): 导出atlas大纹理为PNG — 贴图内容验证(CPU侧像素镜像直写)
+    bool exportAtlasPNG(const char* path);
     // Perlin法线贴图cache (256x256 RGBA)
     bool savePerlinCache(const char* path);
     bool loadPerlinCache(const char* path);

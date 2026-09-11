@@ -46,6 +46,13 @@ constexpr int kDefaultPort = 8620;
 constexpr size_t kMaxBody = 8 * 1024 * 1024;  // 8MB(大lua脚本)
 constexpr int kMaxConcurrent = 8;
 
+// RGBA内存编码器(定义在文件后部, HTTP连接线程调用) — /screenshot 与
+// /fs_screenshot、fs域RPC共用
+bool encodePngFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
+                       std::vector<uint8_t>* out);
+bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
+                       std::vector<uint8_t>* out);
+
 std::atomic<bool> s_running{false};
 std::atomic<int> s_port{-1};
 std::atomic<int> s_active{0};
@@ -360,6 +367,46 @@ void handleClient(SOCKET client) {
         }
         return;
     }
+    // #1873(风主): 全屏粒子(FS)层区域抓取 — FS渲染在独立全屏RT+DComp合成
+    // 呈现, 不进主swapchain后备缓冲 → /screenshot 抓不到; 本端点直读FS渲染
+    // 回读缓冲(最近一帧, seqlock快照)。参数语义与/screenshot一致(渲染分辨率
+    // 像素; w/h=0→右/下满幅)。默认PNG; ?fmt=bmp 24bpp兼容。
+    if (isGet && path == "/fs_screenshot") {
+        int x = atoi(queryParam("x").c_str());
+        int y = atoi(queryParam("y").c_str());
+        int w = atoi(queryParam("w").c_str());
+        int h = atoi(queryParam("h").c_str());
+        const bool asBmp = _stricmp(queryParam("fmt").c_str(), "bmp") == 0;
+        std::vector<uint8_t> rgba;
+        int fw = 0, fh = 0;
+        if (!debugServerFsFrameSnapshot(rgba, fw, fh, x, y, w, h)) {
+            sendJson(client, 503,
+                     {{"error", "fs capture failed (no fullscreen-particle "
+                                "frame yet)"}});
+            return;
+        }
+        std::vector<uint8_t> img;
+        if (!(asBmp ? encodeBmpFromRgba(rgba, fw, fh, &img)
+                    : encodePngFromRgba(rgba, fw, fh, &img))) {
+            sendJson(client, 500, {{"error", "encode failed"}});
+            return;
+        }
+        char hdr[160];
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "HTTP/1.1 200 OK\r\n"
+                          "Content-Type: image/%s\r\n"
+                          "X-Capture-W: %d\r\n"
+                          "X-Capture-H: %d\r\n"
+                          "Access-Control-Allow-Origin: *\r\n"
+                          "Content-Length: %zu\r\n"
+                          "Connection: close\r\n\r\n",
+                          asBmp ? "bmp" : "png", fw, fh, img.size());
+        if (hn > 0) {
+            sendAll(client, hdr, (size_t)hn);
+            sendAll(client, (const char*)img.data(), img.size());
+        }
+        return;
+    }
     if (isGet && path == "/env") {
         sendJson(client, 200,
                  Env::instance().dumpJson(queryParam("prefix")));
@@ -659,9 +706,67 @@ bool debugServerScreenshotToFile(const std::string& pathUtf8,
 }
 
 
+// ── #1873(风主): 全屏粒子(FS)层截图 — HTTP /fs_screenshot 与 RPC fs域共用 ──
+// 数据源=main_dx11渲染worker的FS回读缓冲(seqlock快照, 预乘RGBA);
+// PNG/BMP编码在本(HTTP连接)线程。pathUtf8非空=写文件; 否则pngB64返回base64。
+bool debugServerFsScreenshot(const std::string& pathUtf8,
+                             const std::string& fmt,
+                             int reqX, int reqY, int reqW, int reqH,
+                             int* outW, int* outH,
+                             std::string& pngB64, std::string& errMsg) {
+    const bool asBmp = _stricmp(fmt.c_str(), "bmp") == 0;
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    if (!debugServerFsFrameSnapshot(rgba, w, h, reqX, reqY, reqW, reqH)) {
+        errMsg = "fs capture failed (no fullscreen-particle frame yet)";
+        return false;
+    }
+    std::vector<uint8_t> img;
+    if (asBmp) {
+        if (!encodeBmpFromRgba(rgba, w, h, &img)) {
+            errMsg = "bmp encode failed";
+            return false;
+        }
+    } else {
+        if (!encodePngFromRgba(rgba, w, h, &img)) {
+            errMsg = "png encode failed";
+            return false;
+        }
+    }
+    if (outW) *outW = w;
+    if (outH) *outH = h;
+    if (!pathUtf8.empty()) {
+        FILE* f = fopen(pathUtf8.c_str(), "wb");
+        if (!f) { errMsg = "cannot open file: " + pathUtf8; return false; }
+        fwrite(img.data(), 1, img.size(), f);
+        fclose(f);
+        return true;
+    }
+    // base64(RFC 4648, 带填充) — lua侧用任意b64解码即可还原PNG字节
+    static const char* TBL =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    pngB64.reserve(((img.size() + 2) / 3) * 4);
+    size_t i = 0;
+    for (; i + 2 < img.size(); i += 3) {
+        uint32_t n = (uint32_t(img[i]) << 16) | (uint32_t(img[i+1]) << 8) |
+                     img[i+2];
+        pngB64 += TBL[(n >> 18) & 63]; pngB64 += TBL[(n >> 12) & 63];
+        pngB64 += TBL[(n >> 6) & 63];  pngB64 += TBL[n & 63];
+    }
+    if (i + 1 == img.size()) {
+        uint32_t n = uint32_t(img[i]) << 16;
+        pngB64 += TBL[(n >> 18) & 63]; pngB64 += TBL[(n >> 12) & 63];
+        pngB64 += "==";
+    } else if (i + 2 == img.size()) {
+        uint32_t n = (uint32_t(img[i]) << 16) | (uint32_t(img[i+1]) << 8);
+        pngB64 += TBL[(n >> 18) & 63]; pngB64 += TBL[(n >> 12) & 63];
+        pngB64 += TBL[(n >> 6) & 63];  pngB64 += "=";
+    }
+    return true;
+}
+
 bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
-                             std::vector<uint8_t>* outImg, int* outW, int* outH) {
-    {
+                             std::vector<uint8_t>* outImg, int* outW, int* outH) {    {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
         if (g_snap.pending) return false;   // 上一请求未消费(并发占用)
         g_snap.x = x; g_snap.y = y; g_snap.w = w; g_snap.h = h;

@@ -378,7 +378,10 @@ void main(){
         case 6: {
             // #1699 Fish: 鱼群 — 水平巡游, yaw状态机管理朝向(同鸟/昆虫); shapeParam=fsv
             // 鱼体姿态pitch/roll由CS航迹+VS heading块处理, 禁随机翻滚
-            shapeParam = float(min(variant, 9u));      // 记录鱼种/编队索引供VS/FS/CS
+            // #1873 鱼缸: 动态变体域10-15(register_variant注册) — shapeParam保留
+            // 原始变体号0-15(cs_physics鱼种表消费仍钳0-9做索引, fsv9洄游判定
+            // 改用原始值), 否则10-15被钳成9=全部误判洄游群(恒向+编队雁阵)
+            shapeParam = float(min(variant, 15u));     // 记录鱼种/编队索引供VS/FS/CS
             irv = 0.0; ipv = 0.0;
             // 出生朝向=发射方向 (与CS状态机/VS heading公式同源: yaw=atan(-vx,-vz))
             // 正式场景spawn已随机水平化; 特写由emitter dir控制(定帧展示固定朝向)
@@ -798,7 +801,9 @@ void main(){
     // shapeParam保留群槽位(cs_physics群行为/mode3洄游), 渲染mesh/皮肤=成员物种:
     // 小鱼群→小鱼(62) / 大鱼群→大鱼(63) / 锦鲤群→红金锦鲤随机混合(64/65)
     // / 鲑鱼群·洄游群→鲑鱼(66); atlas槽67-71=dup皮肤(旧存档兼容)
-    if(pt==6u && variant >= 5u){
+    // #1873 鱼缸: 仅内置群槽5-9重映射 — 动态变体10-15(register_variant)保留
+    // 上方L282的动态域texIdx(167+variant-10), 否则被覆盖成typeBase+4=内置鲑鱼
+    if(pt==6u && variant >= 5u && variant < 10u){
         float rSp = (variant==5u) ? 0.0 : (variant==6u) ? 1.0
                   : (variant==7u) ? ((rnd() < 0.5) ? 2.0 : 3.0) : 4.0;
         texIdx = typeBase + rSp;

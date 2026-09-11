@@ -559,6 +559,10 @@ public:
   // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
   // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
   void setPanelVariant(int texIdx);
+  // #1873 鱼缸: 清面板slot组记录(emitterIds_+slotEmitterGroups_) — RPC
+  // emitters.clear消费。否则syncAllEmitterTransforms每帧按slot组重建面板
+  // 默认参数发射器, 顶替lua RPC管理的发射器(主系统被默认鱼污染)
+  void clearPanelSlotGroups();
 
 private:
 

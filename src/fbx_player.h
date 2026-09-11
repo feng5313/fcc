@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "fbx_model.h"
 #include "fbx_render.h"
 
 class FbxPlayer {
@@ -93,6 +94,17 @@ public:
   /// (自定义颜色/各向异性/法向贴图/光照和环境光/水下波纹开关)。覆盖式设置。
   void setPbrParams(const fbxr::RenderPbrParams& p);
   const fbxr::RenderPbrParams& pbrParams() const;
+
+  /// #1873(风主): 通用色度键素材适配参数 — 无 alpha 通道的纯色幕贴图由脚本
+  /// 按素材声明 key 色列表; 通用默认 off(忠实贴图数据)。
+  /// 已加载场景时立即重处理(key+dilate+mip 重建)并重渲染。
+  void setTextureKeys(const fbx::FbxTextureKeyParams& p);
+  fbx::FbxTextureKeyParams textureKeyParams() const;
+  /// 原子设置 key 参数 + UV 集索引(RPC 单调用)
+  void texKeysSet(const fbx::FbxTextureKeyParams& p, int uvSet);
+  /// #1873(风主): 多 UV 集素材的集索引选择(-1=默认第0套; load 时生效)。
+  void setUvSet(int idx);
+  int uvSet() const;
 
   /// #1873(风主): 清屏色 RPC — ARGB (默认 0xFF000000 黑底; 参考图对齐/鱼缸嵌入用)
   void setClearColor(uint32_t argb);

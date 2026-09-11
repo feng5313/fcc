@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 #ifdef _WIN32
@@ -104,6 +105,20 @@ struct FbxPlayer::Impl {
   fbxr::RenderStats stats;
   fbxr::RenderPbrParams pbr;   // #1873: 粒子对齐 PBR 参数 (rpc 可设置)
   uint32_t clearColor = 0xFF000000u;  // #1873: 清屏色 (rpc 可设置, 默认黑底)
+  // #1873: 通用色度键素材适配参数 + UV 集选择 (默认 off/-1=忠实素材数据;
+  // lua 按素材声明)。load 线程读取 / 主线程写入 → 互斥保护。
+  std::mutex ckMtx;
+  fbx::FbxTextureKeyParams texKeys;
+  int uvSetIdx = -1;
+  fbx::FbxTextureKeyParams texKeysCopy() {
+    std::lock_guard<std::mutex> lk(ckMtx);
+    return texKeys;
+  }
+  void texKeysKeep(fbx::FbxTextureKeyParams p, int uvSet) {
+    std::lock_guard<std::mutex> lk(ckMtx);
+    texKeys = p;
+    uvSetIdx = uvSet;
+  }
 
   void consumeScene() {
     // 加载完成 → 相机自适应 + 首帧
@@ -178,7 +193,16 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   std::string path = pathUtf8;
   std::thread([impl, path, p = std::move(scene)]() mutable {
     std::unique_ptr<fbx::FbxSceneData> sc = std::move(p);
-    bool ok = fbx::loadFbxScene(path, *sc, &impl->abortFlag);
+    fbx::FbxTextureKeyParams tk = impl->texKeysCopy();
+    int uvSet = 0;
+    {
+      std::lock_guard<std::mutex> lk(impl->ckMtx);
+      uvSet = impl->uvSetIdx;
+    }
+    bool ok = fbx::loadFbxScene(path, *sc, &impl->abortFlag, nullptr, uvSet);
+    // #1873: 色度键素材适配 — 参数由 lua/RPC 预先设置, 加载完成后应用
+    // (off 时零成本直通)
+    if (ok && tk.on) fbx::applyTextureKeys(*sc, tk);
     if (impl->abortFlag.load()) {
       impl->loading.store(false);
       impl->done.store(true);
@@ -426,6 +450,58 @@ void FbxPlayer::setClearColor(uint32_t argb) {
   I.firstFrame = true;
 }
 uint32_t FbxPlayer::getClearColor() const { return m_impl->clearColor; }
+
+// #1873(风主): 通用色度键素材适配 — 已加载场景时立即重处理(key+dilate+mip
+// 重建); 加载中则仅存参数(load 线程完成解析后应用)。参数未变不重处理。
+void FbxPlayer::setTextureKeys(const fbx::FbxTextureKeyParams& p) {
+  Impl& I = *m_impl;
+  fbx::FbxTextureKeyParams cur = I.texKeysCopy();
+  bool changed = cur.on != p.on || cur.nkeys != p.nkeys || cur.dilate != p.dilate;
+  if (!changed) {
+    for (int k = 0; k < p.nkeys && k < 8; ++k) {
+      for (int c = 0; c < 3; ++c)
+        if (cur.keys[k].rgb[c] != p.keys[k].rgb[c]) changed = true;
+      if (cur.keys[k].tol != p.keys[k].tol ||
+          cur.keys[k].soft != p.keys[k].soft)
+        changed = true;
+    }
+  }
+  I.texKeysKeep(p, uvSet());
+  if (changed && I.scene && p.on) fbx::applyTextureKeys(*I.scene, p);
+  if (changed) I.firstFrame = true;
+}
+fbx::FbxTextureKeyParams FbxPlayer::textureKeyParams() const {
+  return m_impl->texKeysCopy();
+}
+void FbxPlayer::setUvSet(int idx) {
+  Impl& I = *m_impl;
+  std::lock_guard<std::mutex> lk(I.ckMtx);
+  I.uvSetIdx = idx;
+}
+int FbxPlayer::uvSet() const {
+  Impl& I = *m_impl;
+  std::lock_guard<std::mutex> lk(I.ckMtx);
+  return I.uvSetIdx;
+}
+void FbxPlayer::texKeysSet(const fbx::FbxTextureKeyParams& p, int uvIdx) {
+  Impl& I = *m_impl;
+  fbx::FbxTextureKeyParams cur = I.texKeysCopy();
+  int curUv = uvSet();
+  bool changed = cur.on != p.on || cur.nkeys != p.nkeys || cur.dilate != p.dilate ||
+                 curUv != uvIdx;
+  if (!changed) {
+    for (int k = 0; k < p.nkeys && k < 8; ++k) {
+      for (int c = 0; c < 3; ++c)
+        if (cur.keys[k].rgb[c] != p.keys[k].rgb[c]) changed = true;
+      if (cur.keys[k].tol != p.keys[k].tol ||
+          cur.keys[k].soft != p.keys[k].soft)
+        changed = true;
+    }
+  }
+  I.texKeysKeep(p, uvIdx);
+  if (changed && I.scene && p.on) fbx::applyTextureKeys(*I.scene, p);
+  if (changed) I.firstFrame = true;
+}
 
 // #1815: 网格快照 — bind pose 合并网格 → 归一化8分量顶点流(粒子特效用)
 bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {

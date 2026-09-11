@@ -1868,7 +1868,9 @@ void main(){
         // 恒速钳/软推豁免/位置钳豁免/oob), 不再散布||fsv==9补丁(旧补丁漏掉
         // mode4圆钳/消亡力拦截等=行为parity缺口)。唯一差异=行进方向源:
         // mode3=dirCone.xy(逆水波风向), fsv9=windEnv.xy(自身面板风向, 顺风)
-        int fishModeF = (fsv == 9) ? 3 : emitModeF;
+        // #1873 鱼缸: fsv9洄游判定用原始shapeParam(变体0-15) — 旧fsv钳9会把
+        // 动态变体10-15误判成洄游群(恒向+编队雁阵); 内置表索引仍用钳9的fsv
+        int fishModeF = (int(shapeParam + 0.5) == 9) ? 3 : emitModeF;
 
         // === #1778(风主#8346): 视角俯仰角 camPitchAng — 与VS vs_particle_mesh
         // 同源公式(绕X只旋转mesh姿态, 位置投影恒定: 世界X→屏幕X, Y→屏幕Y, Z→深度)。
@@ -4443,7 +4445,9 @@ void main(){
         int fsvOob6 = (type==6u) ? clamp(int(shapeParam + 0.5), 0, 9) : 0;
         // #1800(风主#8413-1): 洄游群(fsv9)有效模式≡mode3 — oob生命周期同源
         // (mask激活=整鱼出图销毁, 无mask=豁免屏幕bounds回收由wrap接管)
-        int fishModeOob6 = (fsvOob6 == 9) ? 3 : emModeOobI;
+        // #1873 鱼缸: 判定用原始shapeParam(变体0-15), 动态变体10-15不误判
+        // 洄游群(否则被豁免屏幕bounds回收永不回收); fsvOob6仍钳9供spS6索引
+        int fishModeOob6 = (int(shapeParam + 0.5) == 9) ? 3 : emModeOobI;
         if(type==6u && uWaterMaskActive > 0.5 && fishModeOob6==3){
             // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, maskLocal19
             // 同源) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时

@@ -5482,12 +5482,26 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
 // #1855(风主#8589): 是否存在全屏slot的emitter — 帧驱动/区域/叠加门控用。
 // 只读slotEmitterGroups_(owner线程写/主线程读, 标量宽松一致可接受)
 bool ParticleUI::hasFsEmitters() const {
+  // FS系统直接注册的发射器(lua RPC emitters.add路径, 不经面板slot组管理)
+  // 同样触发FS整帧 — 否则RPC发射器存在但renderFsToPixels恒早退(update永不
+  // 跑=粒子永不出生)。墓碑槽(type=Count)不算活跃。
+  if (g_particleSystemFS && g_particleSystemFS->hasActiveEmitters())
+    return true;
   for (const auto &g : slotEmitterGroups_) {
     for (int id : g)
       if (fsIsFsId(id))
         return true;
   }
   return false;
+}
+
+// 清面板slot组记录 (RPC emitters.clear消费, owner线程调用) — 发射器本体由
+// 调用方另行清理; 此处只斩断syncAllEmitterTransforms的每帧重建链(按slot组+
+// 面板默认参数rebuild, 与外部RPC管理的发射器体系冲突)
+void ParticleUI::clearPanelSlotGroups() {
+  for (auto &g : slotEmitterGroups_)
+    g.clear();
+  emitterIds_.clear();
 }
 
 // #1855(风主#8589): 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
@@ -5734,6 +5748,9 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
   // 纹理图集/perlin (GL全局资源, 每帧重绑)
   if (g_particleTextures) {
+    // set_pixels/setSlotPixelsAsync的像素经本泵上GPU(异步队列拾取); 上传泵
+    // 只挂主系统渲染管线 — 仅FS发射器活跃(主系统渲染早退)时像素永不上传
+    g_particleTextures->flushPendingUploads();
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures->getPerlinNormalTex());
   }

@@ -238,6 +238,33 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             p.uvWrapU = geti("uv_wrap_u", p.uvWrapU);
             p.uvWrapV = geti("uv_wrap_v", p.uvWrapV);
             fp.setPbrParams(p);
+            // #1873(风主): 通用色度键素材适配 — key 色列表按素材声明(通用默认
+            // off=忠实贴图数据)。args:
+            //   chroma: 0/1                 — 开关
+            //   chroma_dilate: float        — 透明区边缘扩张像素数(默认2)
+            //   chroma_key: [[r,g,b,tol,soft],...] — key 色列表(0..1 域)
+            //   uv_set: int                 — 多 UV 集素材的集索引(-1=默认)
+            // on 且已加载 → 立即重处理; 变更 load 前设置 → load 线程应用。
+            fbx::FbxTextureKeyParams tk = fp.textureKeyParams();
+            tk.on = geti("chroma", tk.on ? 1 : 0) != 0;
+            tk.dilate = getf("chroma_dilate", tk.dilate);
+            if (args.contains("chroma_key") && args["chroma_key"].is_array()) {
+              int nk = 0;
+              for (const auto& e : args["chroma_key"]) {
+                if (!e.is_array() || e.size() < 4 || nk >= 8) continue;
+                fbx::FbxChromaKey ck;
+                ck.rgb[0] = (float)e[0].get<double>();
+                ck.rgb[1] = (float)e[1].get<double>();
+                ck.rgb[2] = (float)e[2].get<double>();
+                ck.tol = (float)e[3].get<double>();
+                ck.soft = e.size() >= 5 ? (float)e[4].get<double>() : 0.0f;
+                tk.keys[nk++] = ck;
+              }
+              tk.nkeys = nk;
+            }
+            int uvSet = args.contains("uv_set") && args["uv_set"].is_number()
+                            ? args["uv_set"].get<int>() : fp.uvSet();
+            fp.texKeysSet(tk, uvSet);
             return 0;
         }, -1);
         if (r < 0) out["error"] = "pbr: main thread busy (timeout)";

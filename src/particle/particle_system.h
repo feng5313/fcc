@@ -398,6 +398,14 @@ public:
     // 获取发射器配置 (可修改)
     EmitterConfig& getEmitter(int id) { return emitters_[id]; }
     int getEmitterCount() const { return (int)emitters_.size(); }
+    // 活跃发射器检查 — removeEmitter只标记type=Count不清槽, getEmitterCount
+    // 恒含墓碑; 本方法只认有效type+正发射率 (FS整帧渲染门控消费)
+    bool hasActiveEmitters() const {
+        for (const auto& em : emitters_)
+            if (em.type < ParticleType::Count && em.emitRate > 0.0f)
+                return true;
+        return false;
+    }
     // 保存/恢复全部发射器 (用于 renderSingleParticleToPixels 内部状态隔离)
     std::vector<EmitterConfig> getEmitters() const { return emitters_; }
     void setEmitters(const std::vector<EmitterConfig>& ems) { emitters_ = ems; emitterFreeList_.clear(); }
