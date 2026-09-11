@@ -103,6 +103,7 @@ struct FbxPlayer::Impl {
   bool firstFrame = true;
   fbxr::RenderStats stats;
   fbxr::RenderPbrParams pbr;   // #1873: 粒子对齐 PBR 参数 (rpc 可设置)
+  uint32_t clearColor = 0xFF000000u;  // #1873: 清屏色 (rpc 可设置, 默认黑底)
 
   void consumeScene() {
     // 加载完成 → 相机自适应 + 首帧
@@ -148,7 +149,7 @@ struct FbxPlayer::Impl {
     // #1833: 姿态评估+蒙皮+组装 提取到 buildPosedMeshes（与离屏缩略图共用）
     buildPosedMeshes(s, curAnim, time, worlds, vertXf, posedBuf, posedMeshes);
     fbxr::renderScene(posedMeshes, s.materials, s.textures, cam, frame.data(),
-                      W, H, zbuf.data(), &stats, 0xFF000000u, &pbr); // #1813: 黑色背景
+                      W, H, zbuf.data(), &stats, clearColor, &pbr); // #1873: 清屏色 rpc 可设(默认黑底)
   }
 
   void stopWorker() {
@@ -417,6 +418,14 @@ void FbxPlayer::setPbrParams(const fbxr::RenderPbrParams& p) {
 const fbxr::RenderPbrParams& FbxPlayer::pbrParams() const {
   return m_impl->pbr;
 }
+
+// #1873(风主): 清屏色 (默认黑底; 参考图灰底对齐/鱼缸嵌入透明用)
+void FbxPlayer::setClearColor(uint32_t argb) {
+  Impl& I = *m_impl;
+  I.clearColor = argb;
+  I.firstFrame = true;
+}
+uint32_t FbxPlayer::getClearColor() const { return m_impl->clearColor; }
 
 // #1815: 网格快照 — bind pose 合并网格 → 归一化8分量顶点流(粒子特效用)
 bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {

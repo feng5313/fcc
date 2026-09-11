@@ -94,6 +94,10 @@ public:
   void setPbrParams(const fbxr::RenderPbrParams& p);
   const fbxr::RenderPbrParams& pbrParams() const;
 
+  /// #1873(风主): 清屏色 RPC — ARGB (默认 0xFF000000 黑底; 参考图对齐/鱼缸嵌入用)
+  void setClearColor(uint32_t argb);
+  uint32_t getClearColor() const;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> m_impl;

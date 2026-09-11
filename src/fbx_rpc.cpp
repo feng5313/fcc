@@ -282,6 +282,31 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         if (r < 0) out["error"] = "cam: main thread busy (timeout)";
         return true;
     }
+    if (!strcmp(op, "clear_color")) {
+      // #1873(风主): 清屏色 — {color:[r,g,b]} 或 {argb:0xAARRGGBB}; 无参=查询
+      int r = mainThreadSync<int>([&fp, &args, &out] {
+        uint32_t cur = fp.getClearColor();
+        if (args.contains("color") && args["color"].is_array() &&
+            args["color"].size() >= 3) {
+          uint8_t r8 = (uint8_t)args["color"][0].get<int>();
+          uint8_t g8 = (uint8_t)args["color"][1].get<int>();
+          uint8_t b8 = (uint8_t)args["color"][2].get<int>();
+          fp.setClearColor(0xFF000000u | ((uint32_t)r8 << 16) |
+                           ((uint32_t)g8 << 8) | b8);
+        } else if (args.contains("argb") && args["argb"].is_number()) {
+          fp.setClearColor((uint32_t)args["argb"].get<double>());
+        } else if (!args.contains("color") && !args.contains("argb")) {
+          out["r"] = (int)((cur >> 16) & 0xFF);
+          out["g"] = (int)((cur >> 8) & 0xFF);
+          out["b"] = (int)(cur & 0xFF);
+          return -2;   // 查询模式标记(非错误)
+        }
+        return 0;
+      }, -1);
+      if (r < 0 && r != -2) out["error"] = "clear_color: main thread busy";
+      else if (r == 0) out["ok"] = true;
+      return true;
+    }
     if (!strcmp(op, "mesh_snapshot")) {
         int maxTris = args.value("max_tris", 0);
         // 顶点流在主线程生成并打包成json返回(与update/渲染串行化)
