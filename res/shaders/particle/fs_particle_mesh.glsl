@@ -259,7 +259,7 @@ float atmosCoverage(uint pType){
   // #1699R6h9c(风主#8153"鱼群被柔体mask挡住"): obstacle裁切列表移除6u —
   // type6原是Snow天气槽(柔体裁切语义), R6已换鱼群: 鱼的活动域只由水面线框
   // mask(cs_emit/cs_physics uWaterMask)限制, 禁止柔体/障碍mask裁切鱼!
-  // 保留: 7叶/8雪雹陨/9蒲公英/11云雾/13烟花 = 天气型避开柔体
+  // 保留: 7叶/8雪雹/9蒲公英/11云雾/13烟花 = 天气型避开柔体
   if(pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
   return 1.0 - m;
 }
@@ -2703,6 +2703,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             tc = texture(uTextureAtlas, uv);
         }
     }
+    // #1873 鱼缸: Lua注入钩子 — 皮肤直采覆盖入口(非分区UV的fbx原始皮肤
+    // 贴图变体)。注入代码可覆盖tc(含twOff折射偏移重采样)/discard软件背面
+    // 剔除(isBodyU对原始UV恒false=内置身体剔除不生效, 需注入自理)。
+    // 作用域: tc/uv/twOff/slotMinV/slotMaxV/rwGate/rwCaust/uwDark/uwTint/
+    // vUV/vType/vTexIdx/vAtlasColor/vSeed/vNormalTrueVS/uAtlasUVs/uTextureAtlas。
+    // @LUA_INJECT:fs_fish_skin
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
     // R9n87b实验: -0.02→-0.28放宽实锤头端背面扇区透出成尖刺伪影(极点区法线
@@ -2833,7 +2839,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     fragColor=vec4(body*a,a);
     return;
    }
-   // #1699 雪雹陨实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
+   // #1699 雪雹实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
    if(vType==8u){
     int hv=clamp(vTexIdx-82,0,9);
    int boltSlot=82+hv;

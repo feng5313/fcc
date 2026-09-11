@@ -94,6 +94,19 @@ static constexpr int TEX_COUNT   = 167;
 static constexpr int TEX_SLOT_CAPACITY = 256;
 static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 
+// #1873 鱼缸: 变体号→atlas槽映射 — 变体0-9=类型域base+v(内置布局),
+// 变体10-15=动态域TEX_DYN_BASE+v-10(128x128预排槽)。
+// 根因: 类型域base+10..15的atlas槽号与其他类型内置槽冲突(如type6鱼
+// base=62→72=雨滴槽TEX_RAIN_BASE, 73-81未定义0x0) — register_variant
+// 分配的动态变体位根本没有可用的atlas槽, set_pixels必然size mismatch。
+// 修复: 动态变体位统一映射到TEX_DYN_BASE动态域(专属槽, 零冲突)。
+// 消费方: set_pixels/slot_info(rpc) + uploadEmitterData(绝对槽) +
+// cs_emit随机变体 + VS注入端fvidx>15→变体号=fvidx-(TEX_DYN_BASE-base-10)。
+static inline int variantAtlasSlot(int base, int variant) {
+    if (variant < 10) return base + variant;
+    return TEX_DYN_BASE + (variant - 10);
+}
+
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];

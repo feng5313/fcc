@@ -818,8 +818,27 @@ void ParticleSystem::uploadVariantParamsGL() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
+// #1873: GPU SSBO回读诊断 — meshVarOff表[type*18..+17]+本type首顶点(2×vec4)
+// 仅owner线程(GL上下文)可调
+void ParticleSystem::debugMeshReadback(int type, int* varOff18, float* sample8) {
+    for (int i = 0; i < 18; i++) varOff18[i] = -777;
+    for (int i = 0; i < 8; i++) sample8[i] = -777.0f;
+    if (type < 0 || type >= 64) return;
+    if (meshVarOffSSBO_ && myGetBufferSubData) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshVarOffSSBO_);
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)(type * 18 * 4),
+                           (GLsizeiptr)(18 * 4), varOff18);
+    }
+    if (meshVertSSBO_ && myGetBufferSubData && meshOffsets_[type] >= 0) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshVertSSBO_);
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           (GLintptr)(meshOffsets_[type] * 2 * 16),
+                           (GLsizeiptr)(2 * 16), sample8);
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
 void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
-    dbgPrint("[particles] setMeshData called: meshes=%p count=%d\n", (void*)meshes, count);
     if (!meshes || count <= 0) return;
 // 展平所有mesh顶点到一个大SSBO
 // 每顶点 2个vec4 = [xyz, u] [v, nx, ny, nz]
@@ -913,7 +932,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     // R10f: variantOffsets非空时.z=0 (VS走偏移表模式, 下方已置0)
     if (meshVarMaxVerts_[5]  == 0) info[5*4+2]  = meshCounts_[5] / 10;   // 飞鸟: 10种独立mesh
     if (meshVarMaxVerts_[16] == 0) info[16*4+2] = meshCounts_[16] / 10;
-    // #1699: 雪雹陨(t8)/鱼群(t6) 同构十变体合并mesh
+    // #1699: 雪雹(t8)/鱼群(t6) 同构十变体合并mesh
     if (meshVarMaxVerts_[8]  == 0) info[8*4+2]  = meshCounts_[8] / 10;
     if (meshVarMaxVerts_[6]  == 0) info[6*4+2]  = meshCounts_[6] / 10;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
@@ -1272,8 +1291,11 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         g.typeParams[0] = (float)em.type;
 // textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种..)
 // tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)
-// 绝对槽位 = 基地址 + 相对索引
-        g.typeParams[1] = (float)(em.textureIndex >= 0 ? tp.textureIndex + em.textureIndex : tp.textureIndex);
+// 绝对槽位 = 基地址 + 相对索引; #1873: 变体10-15映射动态域(72-77与
+// 其他类型内置槽冲突 — 见particle_textures.h variantAtlasSlot)
+        g.typeParams[1] = (float)(em.textureIndex >= 0
+            ? variantAtlasSlot(tp.textureIndex, em.textureIndex)
+            : tp.textureIndex);
 // 每种类型的默认颜色(hue/sat/lightness) → 树叶/花瓣外走经典色表
         float defHue = 90.0f, defSat = 0.5f, defLit = 0.5f;
         if (em.type == ParticleType::Leaf) {
@@ -1388,7 +1410,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 // 烟花: w仅作「已初始化」哨兵; 寿命系数走typePhysics.w (0合法)
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
-            // #1699R3c: 雪雹陨vfxD=自发光强度 (原sizeBase槽t8无shader消费 → 面板拖动无效;
+            // #1699R3c: 雪雹vfxD=自发光强度 (原sizeBase槽t8无shader消费 → 面板拖动无效;
             // FS hv3/hv5/陨石发光分支按此缩放, 0.6默认≈R3已验收观感)
             if (ti == (int)ParticleType::Hail)
                 typeVfx_[ti][3] = em.vfxD;
@@ -1434,14 +1456,14 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         // windBaseX/Y/Turbulence使用NaN哨兵(NAN=未设置→0)。禁止数值哨兵(-1):
         // #1699R6f(风主#8039): windEnv[0]/[1]=面板风力×风向向量 — 旧版只上传[2]湍流,
         // [0]/[1]从未写入→GPU emWindBase恒0→全部类型粒子面板风力/风向完全无效
-        // (雪雹陨t8只有这条通用风路→完全无风感; 根因=uploadEmitterData漏打包)
+        // (雪雹t8只有这条通用风路→完全无风感; 根因=uploadEmitterData漏打包)
         g.windEnv[0] = std::isnan(em.windBaseX) ? 0.0f : em.windBaseX;
         g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
         g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
-        // #1699R3c: windEnv.w 按类型复用 (鱼群/雪雹陨无星尘语义):
+        // #1699R3c: windEnv.w 按类型复用 (鱼群/雪雹无星尘语义):
         //   鱼群(t6)   = 编队紧凑度vfxD已删除(#1776风主#8343: 群游间距类型物理
         //                标定恒1.0, 强制1.0防旧存档vfxD残留值隐形生效, CS消费同步移除)
-        //   雪雹陨(t8) = vfxF 旋转翻滚倍率 (#1699R6h4: 滑条已删, 恒1.0标定)
+        //   雪雹(t8) = vfxF 旋转翻滚倍率 (#1699R6h4: 滑条已删, 恒1.0标定)
         //   其他类型   = 星尘开关 (#1667 原语义不变)
         if (em.type == ParticleType::Snow)
             g.windEnv[3] = 1.0f; // #1776(风主#8343): 编队紧凑度滑条已删除 — 强制标定1.0
@@ -1463,10 +1485,10 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
         // #1699 鱼群: emitShift.z 复用 = 水波透视强度(vfxE, 上小下大/水下扭曲幅度)
-        // (zw: z=固定位置发射器VS透视; #1699R3c w=雪雹陨vfxE坠速倍率, CS消费)
+        // (zw: z=固定位置发射器VS透视; #1699R3c w=雪雹vfxE坠速倍率, CS消费)
         // #1699R6: 鱼群独立透视vfxE已删除(风主#8039: 复用水波透视参数) — emitShift.z停用
         g.emitShift[2] = 0.0f;
-        // #1699R6h4(风主#8139): 坠落速度滑条已删除 — 雪雹陨vfxE强制标定1.0,
+        // #1699R6h4(风主#8139): 坠落速度滑条已删除 — 雪雹vfxE强制标定1.0,
         // 防旧存档残留值隐形生效(面板已无可调项); flake坠速走质量物理不受此槽影响
         g.emitShift[3] = (em.type == ParticleType::Hail) ? 1.0f : 0.0f;
         // #1699R6 per-emitter 视角 + 水面鱼标志:
@@ -3983,7 +4005,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
         myBindVertexArray(gpu_->dummyVAO);
         const uint32_t mask = drawTypeMask_;
-// Pass 1a0: 雪雹陨(t8)专属通道 — 二分draw (#1699R2 根因修复)
+// Pass 1a0: 雪雹(t8)专属通道 — 二分draw (#1699R2 根因修复)
 //   根因: flake quad(billboard)与深度缓冲互相冲突 — LEQUAL对旧帧深度失败
 //   (粒子漂移后新深度>旧深度) → 片元永久丢失(实测跨测试随机仅3~385px存活)。
 //   flake是平面billboard无立体遮挡语义 → 独立无深度通道;
@@ -4121,7 +4143,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
     // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
     // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
     // #1679: 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存火星/雪花等)
-    // #1699R5(总根因): 雪雹陨(t8)的飞行拖尾/落地爆炸子粒子是type4(由cs_physics动态
+    // #1699R5(总根因): 雪雹(t8)的飞行拖尾/落地爆炸子粒子是type4(由cs_physics动态
     // fwAllocChild spawn, #8090 风主"陨石拖尾/落地爆炸为什么不实现"观感) —
     // 纯陨石场景drawTypeMask只有bit8, 不开bb pass → 拖尾/爆炸火星永不渲染!
     const bool needBoltFx = (drawTypeMask_ & (1u << 8)) != 0;

@@ -275,6 +275,11 @@ void main(){
         texIdx = e.typeParams.y + floor(rnd()*numVariants);
     }
     uint variant = uint(max(0.0, texIdx - typeBase));
+    // #1873 鱼缸: 变体10-15 → atlas动态域槽(167+variant-10) — 类型域
+    // base+10..15与其他类型内置槽冲突(如type6鱼72=雨滴槽), 动态变体位
+    // 统一映射TEX_DYN_BASE动态域(C++ variantAtlasSlot同源, 三路消费:
+    // 锁定e.typeParams.y(CPU已映射)/烟花vPick/随机numVariants)
+    if(variant >= 10u) texIdx = 167.0 + float(variant) - 10.0;
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
             float la[10]=float[10](0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65);
@@ -389,7 +394,7 @@ void main(){
         }
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
         case 8: {
-            // #1699 雪雹陨: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(斜向高速入场)
+            // #1699 雪雹: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(斜向高速入场)
             // #1699R3: 删除emit侧家族缩放(×0.62/×1.7-2.7) — 家族尺寸统一由VS sizeMul标定,
             // 双重缩放+emit钳位160曾把冰雹压到~8px/陨石钳平(特写/实景观感过小)
             int hv=int(min(variant,9u));
@@ -669,7 +674,7 @@ void main(){
         iyv = 0.0;
     }
     if(pt==8u){
-        // #1699 雪雹陨: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
+        // #1699 雪雹: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
         psize = clamp(psize, 5.0, 160.0);
         // #1699R6h(风主): 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
         // 冰雹/陨石(hv4-9)坠落很快出画, 钳2.8s防堆积(与旧家族默认一致)
@@ -696,6 +701,9 @@ void main(){
          else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
         else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
         else if(pt==8u) psize = clamp(psize, 5.0, 30.0);
+        // #1873 鱼缸: fbx鱼按物种编码size(13~58), 可见全长=psize×sizeMul×0.43×sS
+        // (sizeMul=fsv钳档5.26~6.38) — 旧36上限把大鱼压平(巨骨舌58→36=132px→82px)
+        else if(pt==6u) psize = clamp(psize, 6.0, 300.0);
         else psize = clamp(psize, 6.0, 36.0);
         // #1674: 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
         // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);

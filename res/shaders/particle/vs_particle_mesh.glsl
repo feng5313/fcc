@@ -16,7 +16,7 @@ uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
-uniform int uHailPassMode = 0; // #1699: 雪雹陨pass二分 (1=flake quad only无深度 / 2=mesh变体only写深度)
+uniform int uHailPassMode = 0; // #1699: 雪雹pass二分 (1=flake quad only无深度 / 2=mesh变体only写深度)
 // per-type 光照参数 (替代全局uLightDir)
 uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 uniform vec4 uTypeAniso[17];
@@ -168,6 +168,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
  // #1815: 变体号统一寻址 fvidx = texIdx - uTexBase[ti] (0..15; 无域类型=0)
  int tbV = uTexBase[ti];
  int fvidx = (tbV >= 0) ? clamp(int(texIdxF_early) - tbV, 0, 15) : 0;
+ // #1873 鱼缸: texIdx≥167=动态域槽(#1815动态变体10-15映射TEX_DYN_BASE,
+ // 见cs_emit/particle_textures.h variantAtlasSlot) → 真实变体号=10+(texIdx-167)
+ if(texIdxF_early >= 167.0) fvidx = clamp(int(texIdxF_early) - 157, 10, 15);
  // #1784: 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
  //        非均匀缩放, mesh变体表仅1项(集群5-9由cs_emit映射渲染texIdx 62-66)
  bool varTab = (meshInfo[ti].z <= 0) && ((uVarTabMask & (1u << uint(ti))) != 0u);
@@ -195,7 +198,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // #1699R1 风主钦定: 雪flake(hv0-3) billboard化 — mesh薄盘随机翻滚永远侧对镜头
     // (实测呈"扁扁一条斜线"), gl_VertexID<6构造面向相机quad, 忽略mesh顶点d0/d1;
     // vUV四角映射[0,1]² 六芒星贴图直采; vi>=6出屏丢弃。
-    // #1699: 雪雹陨pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
+    // #1699: 雪雹pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
     // flake是平面billboard, 与stale深度互相冲突(随机杀片元) → 独立无深度通道
     bool flakeBB = (ti==8 && clamp(int(texIdxF_early)-uTexBase[8],0,9)<=3);
     if(uHailPassMode==1 && !(flakeBB && vi<6)){
@@ -499,7 +502,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==8u && !flakeBB){
-        // #1699R1 雪雹陨: 冰雹(hv4/5)+陨石(hv6-9) mesh形变 (flake已billboard化不走此路径)
+        // #1699R1 雪雹: 冰雹(hv4/5)+陨石(hv6-9) mesh形变 (flake已billboard化不走此路径)
         // 冰雹: 原版拉伸+bump软面 / 陨石: 粗粝沟壑+随机弹道拉伸+灼热脉动
         int hv=clamp(int(texIdxF)-uTexBase[8],0,9);
         float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
@@ -1501,7 +1504,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
     }
     if(type==8u){
-        // #1699 雪雹陨: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
+        // #1699 雪雹: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
         // param×0.55≈37px@1080p) / #1699R3c 陨石1.15+大石感 (需求语义: 陨石≫冰雹,
         // 旧0.85让陨石视觉比flake六芒星还小 → 风主#8090"形态无本质差异"抱怨之一)
         int hv=clamp(int(texIdxF)-uTexBase[8],0,9);

@@ -177,7 +177,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Hail:
-            // #1699R6g(风主: 参照树叶风力): 雪雹陨家族默认风感度 0.12→0.8 —
+            // #1699R6g(风主: 参照树叶风力): 雪雹家族默认风感度 0.12→0.8 —
             // 雪flake是最轻粒子(mass0.1), 满档风力应横扫全屏; 滑条可再调
             p.windFactor = 0.8f;
             p.sizeBase = 10.0f;   // 缩小80% (原48)

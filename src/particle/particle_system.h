@@ -63,7 +63,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Bird:      return "飞鸟";
         case ParticleType::Snow:      return "鱼群";   // #1699 原雪花槽位=鱼群特效
         case ParticleType::Rain:      return "雨";
-        case ParticleType::Hail:      return "雪雹陨"; // #1699 冰雹槽位=雪雹陨
+        case ParticleType::Hail:      return "雪雹"; // #1699 冰雹槽位=雪雹
         case ParticleType::Lightning: return "闪电";
         case ParticleType::Fire:      return "火焰";
         case ParticleType::Steam:     return "云雾";
@@ -81,7 +81,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
     case ParticleType::Snow:      a=2.0f;  b=0.60f; c=-0.20f; break; // #1699R6h6 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(自vfxC迁入, VS sway消费), c=鼠标吸引(#8346风主钦定默认-0.2轻排斥; 锦鲤fsv2/3/7例外=+0.3, 见getFishMouseAttract; 与昆虫/鸟同源CS力块)
-    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // #1699 雪雹陨: 晶透/切面/沟壑
+    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // #1699 雪雹: 晶透/切面/沟壑
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
@@ -95,7 +95,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     }
 }
 
-/// 四级特效默认值（水波:衰减; 火焰:分离度; #1699R3c 鱼群:编队紧凑度; 雪雹陨:自发光强度）
+/// 四级特效默认值（水波:衰减; 火焰:分离度; #1699R3c 鱼群:编队紧凑度; 雪雹:自发光强度）
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -103,13 +103,13 @@ inline float getDefaultVfxD(ParticleType t) {
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
     case ParticleType::Snow:   return 1.00f; // #1699R3c 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
-    case ParticleType::Hail:   return 0.60f; // #1699R3c 雪雹陨: 自发光强度 (0灭~1.5爆闪, 0.6≈R3观感)
+    case ParticleType::Hail:   return 0.60f; // #1699R3c 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6≈R3观感)
     default:                   return 0.60f;
     }
 }
 
 /// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上 #1686i与面板风向同语义;
-///                  #1699R6h4 雪雹陨: 坠速倍率 — 滑条已删除, 内部恒1.0标定）
+///                  #1699R6h4 雪雹: 坠速倍率 — 滑条已删除, 内部恒1.0标定）
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -117,14 +117,14 @@ inline float getDefaultVfxE(ParticleType t) {
     // #1699R6 (风主#8039): 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
     // 鱼群水下近大远小/折射透视全部跟随水波emitter的vfxE
     case ParticleType::Snow:   return 0.0f; // (废弃: 旧0.55鱼群水波透视)
-    case ParticleType::Hail:   return 1.00f; // #1699R6h4 雪雹陨: 坠速倍率(滑条已删, 恒1.0)
+    case ParticleType::Hail:   return 1.00f; // #1699R6h4 雪雹: 坠速倍率(滑条已删, 恒1.0)
     case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; #1699R6h4 雪雹陨: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; #1699R6h4 雪雹: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -132,7 +132,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
     case ParticleType::Bird:   return 1.0f; // #1679: 飞行速度倍率 1=各鸟种原生速度
     case ParticleType::Snow:   return 1.0f; // #1699 鱼群: 游速倍率 1=原生
-    case ParticleType::Hail:   return 1.0f; // #1699R6h4 雪雹陨: 翻滚倍率(滑条已删, 恒1.0)
+    case ParticleType::Hail:   return 1.0f; // #1699R6h4 雪雹: 翻滚倍率(滑条已删, 恒1.0)
     default:                   return 0.0f;
     }
 }
@@ -408,6 +408,12 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+    // #1873: 世界域查询 (world_info RPC — lua生态位布局动态适配)
+    void getScreenSize(int& w, int& h) const { w = screenW_; h = screenH_; }
+    void getWorldScreenSize(int& w, int& h) const {
+        w = (worldW_ > 0) ? worldW_ : screenW_;
+        h = (worldH_ > 0) ? worldH_ : screenH_;
+    }
     // #1778R7: 设置世界屏幕尺寸(显示空间=粒子世界坐标域, 与RT尺寸分离)
     void setWorldScreenSize(int w, int h) { worldW_ = w; worldH_ = h; }
     // #1778R19/R21: mask矩形鱼域坐标计算与mesh VS绑定(鱼透视v坐标)
@@ -492,6 +498,15 @@ public:
     void killEmitterParticles(const std::vector<int> &ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // #1873: mesh数据链诊断 (mesh_info RPC) — C++侧元数据快照
+    void debugMeshMeta(int type, int& off, int& cnt, int& varMax) const {
+        if (type < 0 || type >= 64) { off = cnt = varMax = -1; return; }
+        off = meshOffsets_[type]; cnt = meshCounts_[type];
+        varMax = meshVarMaxVerts_[type];
+    }
+    // #1873: GPU SSBO回读 — varOff18=meshVarOff[type*18..+17], sample8=本type首顶点2×vec4
+    // 必须在owner线程(GL上下文)调用
+    void debugMeshReadback(int type, int* varOff18, float* sample8);
     // 复用UBO
     void ensureUBO();
 

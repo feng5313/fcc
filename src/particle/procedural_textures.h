@@ -248,7 +248,7 @@ Texture generateDandelionVariant(int variant, uint32_t seed);
 Texture generateBirdWingVariant(int variant, uint32_t seed); // #1679 飞鸟翅膀×10种
 Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);
-// #1699 任务二1: 雪雹陨 — 冰雹槽位10变体贴图 (雪flake×4/冰雹×2/陨石×4, 全覆盖不透明)
+// #1699 任务二1: 雪雹 — 冰雹槽位10变体贴图 (雪flake×4/冰雹×2/陨石×4, 全覆盖不透明)
 Texture generateSnowBoltVariant(int variant, uint32_t seed);
 // #1699 任务二2: 鱼群 — 原雪花槽位改为鱼皮肤贴图 (体色渐变+鳞片+条纹/斑块)
 Texture generateFishSkinVariant(int variant, uint32_t seed);

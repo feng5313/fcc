@@ -34,6 +34,9 @@ struct FbxTexture {
   std::vector<uint32_t> rgba;   // 顶层（含全部 mip 连续存储）
   std::vector<int> mipOffsets;  // mip i 像素偏移（w_i = max(1,w>>i)）
   int mipCount = 0;
+  // #1873: 解码来源短文件名（外部引用=所用路径的文件名部分; 嵌入式=filename）。
+  // 供脚本侧按文件名匹配贴图资源（如 res/textures/BluegillT.bmp → "BluegillT.bmp"）
+  std::string name;
 };
 
 // ----------------------------------------------------------------------------
@@ -123,8 +126,12 @@ struct FbxSceneData {
 
 // 加载 FBX 文件并转换（耗时操作: 解析+烘焙动画+解码贴图, 调用方负责放后台线程）。
 // abortFlag 非空时在烘焙帧间检查（置位则中止返回 false）。
+// texSearchDirs: #1873 额外贴图搜索目录（内置尝试序=filename原样/fbxDir/rel/
+//   fbxDir/../rel/absolute; 不命中时逐目录尝试 dir/filename 与 dir/rel尾段）。
+//   典型: 模型在 res/models/, 贴图在 res/textures/ → 传 {"res/textures"}。
 bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
-                  const std::atomic<bool>* abortFlag = nullptr);
+                  const std::atomic<bool>* abortFlag = nullptr,
+                  const std::vector<std::string>* texSearchDirs = nullptr);
 
 // 运行期姿态评估: 对 clip 在 time 秒处插值出每节点 local TRS → 组合 world。
 // worlds: 输出 nodes.size() 个世界矩阵; 无动画时 = bind pose。

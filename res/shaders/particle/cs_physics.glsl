@@ -465,7 +465,7 @@ void main(){
     int emIdSt = int(p.extra.y);
     bool boltStatic = (type==8u && hvPhys>=4u && emIdSt>=0 && emIdSt<uEmitterWindCount
                        && emitters[emIdSt].viewParams.w > 0.5);
-    float vfxEFall = 1.0;                             // 雪雹陨坠速倍率 (emitShift.w)
+    float vfxEFall = 1.0;                             // 雪雹坠速倍率 (emitShift.w)
     if(type==8u){
         int emIdEf = int(p.extra.y);
         if(emIdEf >= 0 && emIdEf < uEmitterWindCount)
@@ -996,7 +996,7 @@ void main(){
             vel.x = clamp(vel.x, -advCap, advCap);
         }
         // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
-        // #1699 雪雹陨家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向);
+        // #1699 雪雹家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向);
         // #1699R3c 雪flake(hv0-3)不走对齐 — 飘落专属块(下方)负责摇摆+慢速终端
         if((type==7u || boltMeshFamP) && fallTargetPx > 1.0 && !boltStatic){
             float vyT = -fallTargetPx;   // #1699R9: 去per-particle随机域(风主"一个速度")
@@ -1922,6 +1922,11 @@ void main(){
         } else {               // 9洄游群: 鲑鱼洄游 — 单向恒向(方向=粒子风向, mode3行为强制)
             maxSpdF=75.0+activityF*20.0; seekFF=420.0; turnMaxF=0.50; legPerF=3.0+fract(seed*0.371)*2.5; altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
         }
+        // #1873 鱼缸: Lua注入钩子 — 物种表覆盖入口(fvidx 10-15动态变体的
+        // 行为参数重定义: maxSpdF/seekFF/turnMaxF/legPerF/altF/zUseF/bankGF/flockF
+        // 均可直接重新赋值; fishModeF=fsv9洄游映射亦在此后可改)。
+        // 作用域: 上述8参数 + fsv/emitModeF/fishModeF/activityF/pxS + emitters SSBO。
+        // @LUA_INJECT:cs_fish_params
 
         // 游速倍率 vfxF: per-emitter (emitParams.w), 无归属回退 uTypeBuoyancy[4].w
         float flyMulF = 1.0;
@@ -3156,6 +3161,14 @@ void main(){
                 pitch = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
             }
         }
+        // #1873 鱼缸: Lua注入钩子 — 行为扩展入口(打斗/追逐/躲避/觅食等
+        // 群间与个体级行为力)。位置=内置seek/banking/尾摆接口全部完成后、
+        // type==6块收尾前: accel可追加行为力, roll/pitch(beatE)/yawVel可覆盖,
+        // pos/vel只读(积分在下写回块)。作用域: 全部鱼块局部(maxSpdF/targetF/
+        // anchorF/boundsCnF/boundsExtF/fsv/fvidx CS侧=shapeParam/flockSeed/
+        // fishSteerW/fishMouseAttract/pxS/time/dt/seed/emitters SSBO/pos/vel/
+        // accel/roll/pitch/yawVel/yawStepF)。
+        // @LUA_INJECT:cs_fish_behavior
     }
 
 
@@ -3482,7 +3495,7 @@ void main(){
         aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
         aeroTorqueYaw = sin(time * 0.8 + seed*15.0) * 8.0;
-    // #1699R3c 雪雹陨持续翻滚扭矩 — 旧emit随机初速会被0.5强阻尼1秒内衰减殆尽
+    // #1699R3c 雪雹持续翻滚扭矩 — 旧emit随机初速会被0.5强阻尼1秒内衰减殆尽
     // (陨石翻滚中途"冻住"死板); 持续噪声扭矩+面板vfxF旋转倍率(windEnv.w)缩放:
     // hv0-3雪flake轻快摇曳 / hv4-5冰雹钝重滚落 / hv6-9陨石狂暴翻滚
     } else if(type==8u && !grounded) {
@@ -3588,7 +3601,7 @@ void main(){
         }
     } else if(pos.y < groundY) {
         pos.y = groundY;
-        // #1699 雪雹陨家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
+        // #1699 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
         if(type==8u && hvG >= 6u){
             // === 陨石落地爆炸 (#1699R7 四种爆炸方式完全不同, 风主#8039) ===

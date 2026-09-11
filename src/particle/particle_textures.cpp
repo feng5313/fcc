@@ -87,7 +87,7 @@ const VariantName g_smokeNames[10] = {
     {u8"炊烟袅袅","ChimneySmoke"}, {u8"浓密黑烟","ThickBlack"},
     {u8"香炉青烟","IncenseWisp"}, {u8"蜡烛余烟","CandleWisp"}
 };
-// #1699任务二1: 雪雹陨 (原冰雹槽位: 雪flake×4 + 冰雹×2 + 陨石×4)
+// #1699任务二1: 雪雹 (原冰雹槽位: 雪flake×4 + 冰雹×2 + 陨石×4)
 const VariantName g_hailNames[10] = {
     {u8"粉雪","PowderSnow"}, {u8"棱雪","FacetSnow"}, {u8"霜花","FrostBloom"},
     {u8"幻晶雪","DreamCrystal"}, {u8"圆砾雹","RoundHail"}, {u8"辉光雹","GlowHail"},
@@ -522,7 +522,7 @@ static void initSlotDims() {
     for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {256, 256};
     // 雨滴: 各只用1个纹理 (风主指示), 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
-    // 冰雹→雪雹陨 (#1699任务二1): 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
+    // 冰雹→雪雹 (#1699任务二1): 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
     for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {128, 128};
     // 闪电: 实时生成, 从atlas删除 (风主指示)
     // for LIGHT: 0x0 → 从atlas移除
@@ -685,7 +685,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     // === 雨滴: 只用1个纹理 (风主指示) ===
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
     if (slot > TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { return; }
-    // === 雪雹陨 (#1699任务二1): 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
+    // === 雪雹 (#1699任务二1): 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
     if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateSnowBoltVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
     // 闪电: 实时生成, 不放入atlas (风主指示)
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
@@ -1021,7 +1021,7 @@ void ParticleTextureManager::generateAll() {
     // === 雨滴: 只用1个纹理 (风主指示) ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
-    // === 雪雹陨 (#1699任务二1): 冰雹槽位10变体 ===
+    // === 雪雹 (#1699任务二1): 冰雹槽位10变体 ===
     for(int i=0;i<10;i++) textures[TEX_HAIL_BASE+i]=ptex::generateSnowBoltVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: snowbolt done\n"); fflush(stderr);
     // 闪电: 实时生成, 不进atlas (与 computeLayout 0x0 一致, 且单槽≤128)

@@ -1827,7 +1827,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     // Rain(7): 体积盒保留占�? 雨丝+配�?水花/水波走全�?FS
     meshes[7]  = volBoxHi;
-    // Hail(8)→雪雹陨 (#1699任务�?): 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓�?
+    // Hail(8)→雪雹 (#1699任务�?): 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓�?
     {
         ParticleMesh& bolt = meshes[8];
         int boltTrisPer = 0;

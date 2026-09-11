@@ -18,6 +18,12 @@
 #include <cstring>
 #include <unordered_map>
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include "ufbx.h"
 
 namespace fbx {
@@ -115,12 +121,20 @@ static void buildMips(FbxTexture& tex) {
 }
 
 static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxDir,
-                                FbxTexture& out) {
+                                FbxTexture& out,
+                                const std::vector<std::string>* texSearchDirs = nullptr) {
   if (!tex) return false;
+  // #1873: 解码来源短文件名（路径末段, 兼容 / 和 \）
+  auto shortName = [](const std::string& p) -> std::string {
+    size_t s = p.find_last_of("/\\");
+    return s == std::string::npos ? p : p.substr(s + 1);
+  };
   if (tex->content.size > 0 && tex->content.data) {
     if (decodeTexturePixels((const unsigned char*)tex->content.data,
                             (int)tex->content.size, out)) {
       buildMips(out);
+      out.name = shortName(std::string(tex->filename.data ? tex->filename.data : "",
+                                       tex->filename.length));
       return true;
     }
   }
@@ -136,6 +150,7 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
     if (bytes.empty()) return false;
     if (!decodeTexturePixels(bytes.data(), (int)bytes.size(), out)) return false;
     buildMips(out);
+    out.name = shortName(p);
     return true;
   };
   std::string fn(tex->filename.data ? tex->filename.data : "", tex->filename.length);
@@ -145,7 +160,18 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
                   tex->absolute_filename.length);
   if (tryFile(fn)) return true;
   if (tryFile(fbxDir + "/" + rel)) return true;
+  // #1873: 模型目录的兄弟目录(fbxDir/../) — 贴图常与模型目录平级
+  // (实测fish.fbx: 模型在 res/models/, 贴图在 res/textures/)
+  if (tryFile(fbxDir + "/../" + rel)) return true;
   if (tryFile(abs)) return true;
+  // #1873: 额外搜索目录逐个尝试 (dir/filename 与 dir/rel尾段)
+  if (texSearchDirs) {
+    std::string relTail = shortName(rel);
+    for (const auto& d : *texSearchDirs) {
+      if (tryFile(d + "/" + fn)) return true;
+      if (!relTail.empty() && tryFile(d + "/" + relTail)) return true;
+    }
+  }
   return false;
 }
 
@@ -245,7 +271,8 @@ static bool bakeAnimationsImpl(
 // 加载主流程
 // ----------------------------------------------------------------------------
 bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
-                  const std::atomic<bool>* abortFlag) {
+                  const std::atomic<bool>* abortFlag,
+                  const std::vector<std::string>* texSearchDirs) {
   out = FbxSceneData{};
   out.sourcePath = pathUtf8;
   std::string fbxDir = pathUtf8;
@@ -253,6 +280,28 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
     size_t slash = fbxDir.find_last_of("/\\");
     fbxDir = slash == std::string::npos ? "." : fbxDir.substr(0, slash);
   }
+
+  // #1873: 内置默认贴图搜索目录 (风主钦定) — fbx内引用常是原作者工程路径,
+  // 实际贴图随程序分发: ① exe目录res\textures ② fbx目录textures ③ fbx父目录
+  // textures。覆盖"模型 res/models/ + 贴图 res/textures/"标准布局。
+  // 调用方 texSearchDirs 显式目录优先于默认列表。
+  std::vector<std::string> defaultTexDirs;
+  {
+    defaultTexDirs.push_back(fbxDir + "/textures");
+    defaultTexDirs.push_back(fbxDir + "/../textures");
+#ifdef _WIN32
+    char exePath[MAX_PATH] = {0};
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+      std::string ep(exePath);
+      size_t s = ep.find_last_of("/\\");
+      if (s != std::string::npos)
+        defaultTexDirs.push_back(ep.substr(0, s + 1) + "res\\textures");
+    }
+#endif
+  }
+  std::vector<std::string> allTexDirs = defaultTexDirs;
+  if (texSearchDirs)
+    allTexDirs.insert(allTexDirs.end(), texSearchDirs->begin(), texSearchDirs->end());
 
   ufbx_load_opts opts = {};
   opts.generate_missing_normals = true;
@@ -276,7 +325,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
     auto it = texMap.find(t);
     if (it != texMap.end()) return it->second;
     FbxTexture ft;
-    if (!loadTextureFromUfbx(t, fbxDir, ft)) {
+    if (!loadTextureFromUfbx(t, fbxDir, ft, &allTexDirs)) {
       texMap[t] = -1;
       return -1;
     }

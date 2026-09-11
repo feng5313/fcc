@@ -42,6 +42,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <thread>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
@@ -2933,6 +2934,8 @@ void renderContextMenu() {
     }
 
     // ---- 插件菜单项（通用，不含已按位置放置的） ----
+    // #1873: label含'/'的项归组为子菜单（"扩展/鱼缸" → BeginMenu("扩展")
+    // → MenuItem("鱼缸")），支持lua脚本包挂接子菜单而不改插件API签名。
     if (!plugins().menuItems().empty()) {
       bool hasGeneric = false;
       for (auto &mi : plugins().menuItems()) {
@@ -2943,13 +2946,44 @@ void renderContextMenu() {
       }
       if (hasGeneric) {
         ImGui::Separator();
+        // 先渲染无'/'的顶层项, 再按子菜单前缀归组渲染含'/'的项
         for (auto &mi : plugins().menuItems()) {
           if (!mi.afterLabel.empty()) continue;
+          if (mi.label.find('/') != std::string::npos) continue;
           if (mi.visible && !mi.visible()) continue;
           std::string sc = keybinds().shortcutForLabel(mi.label);
           if (ImGui::MenuItem(_(mi.label.c_str()), sc.empty() ? nullptr : sc.c_str())) {
             mi.callback();
             ImGui::CloseCurrentPopup();
+          }
+        }
+        // 子菜单归组（保持注册顺序, 同前缀聚合为一个BeginMenu）
+        {
+          std::vector<std::string> subOrder;
+          std::map<std::string, std::vector<const PluginHost::MenuItem *>> subs;
+          for (auto &mi : plugins().menuItems()) {
+            if (!mi.afterLabel.empty()) continue;
+            auto slash = mi.label.find('/');
+            if (slash == std::string::npos) continue;
+            if (mi.visible && !mi.visible()) continue;
+            std::string head = mi.label.substr(0, slash);
+            std::string tail = mi.label.substr(slash + 1);
+            if (!subs.count(head)) subOrder.push_back(head);
+            subs[head].push_back(&mi);
+            // tail存入映射键避免重复: 用静态map (label→tail)
+            (void)tail;
+          }
+          for (auto &head : subOrder) {
+            if (!ImGui::BeginMenu(_(head.c_str()))) continue;
+            for (auto *mi : subs[head]) {
+              std::string tail = mi->label.substr(mi->label.find('/') + 1);
+              std::string sc = keybinds().shortcutForLabel(mi->label);
+              if (ImGui::MenuItem(_(tail.c_str()), sc.empty() ? nullptr : sc.c_str())) {
+                mi->callback();
+                ImGui::CloseCurrentPopup();
+              }
+            }
+            ImGui::EndMenu();
           }
         }
       }

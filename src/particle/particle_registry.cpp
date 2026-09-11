@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <cstdio>
 #include <future>
 #include <vector>
 #include "i18n.h"
@@ -495,6 +496,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "set_pixels: texture manager not ready";
             return true;
         }
+        // #1873: 同set_mesh — GL上传必须owner路由激活(防rpc线程裸跑SEH)
+        if (!particles::particleRouteActive()) {
+            out["error"] = "set_pixels: owner route not active yet (retry)";
+            return true;
+        }
         int w = args.value("w", 0), h = args.value("h", 0);
         std::string b64 = args.value("pixels_b64", "");
         std::vector<uint8_t> px;
@@ -503,7 +509,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "set_pixels: invalid pixels_b64/w/h";
             return true;
         }
-        int slot = base + variant;
+        int slot = variantAtlasSlot(base, variant);
         int sw = 0, sh = 0;
         g_particleTextures->getSlotDim(slot, sw, sh);
         if (w != sw || h != sh) {
@@ -526,7 +532,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "slot_info: invalid type/variant";
             return true;
         }
-        int slot = base + variant;
+        int slot = variantAtlasSlot(base, variant);   // #1873 动态槽映射
         out["slot"] = slot;
         if (g_particleTextures) {
             int w = 0, h = 0;
@@ -547,6 +553,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         if (!g_particleMeshes || !g_particleSystem) {
             out["error"] = "set_mesh: mesh library not ready";
+            return true;
+        }
+        // #1873: owner路由未激活时rpcOnOwnerAsync会直跑在rpc线程 — setMeshData
+        // 的GL调用离开owner上下文=SEH"unknown exception"(启动时序race, 07:57实测
+        // 同二进制时好时坏)。路由未就绪报错, lua侧0.6s重试自愈。
+        if (!particles::particleRouteActive()) {
+            out["error"] = "set_mesh: owner route not active yet (retry)";
             return true;
         }
         if (!args.contains("variants") || !args["variants"].is_array() ||
@@ -623,9 +636,52 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             dst->textureIndex = particleTypeTexBase(type);
             g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                           g_particleMeshes->getMeshCount());
+            // #1873 鱼缸: mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
+            // 其mesh SSBO在init时拷贝内置数据(L281 particle_ui.cpp) —
+            // set_mesh必须同步重传, 否则FS系统的鱼读旧mesh+错配nv=渲染碎片
+            if (g_particleSystemFS)
+                g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
+                                                g_particleMeshes->getMeshCount());
         });
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
+        return true;
+    }
+    // === #1873: 世界域查询 — lua生态位布局动态适配(全屏FS系统世界=窗口物理域) ===
+    if (!strcmp(op, "world_info")) {
+        auto dumpSys = [](ParticleSystem* ps) -> nlohmann::json {
+            nlohmann::json j;
+            if (!ps) { j = nullptr; return j; }
+            int rw, rh, ww, wh;
+            ps->getScreenSize(rw, rh);
+            ps->getWorldScreenSize(ww, wh);
+            j["rtW"] = rw; j["rtH"] = rh;
+            j["worldW"] = ww; j["worldH"] = wh;
+            return j;
+        };
+        out["ok"] = true;
+        out["main"] = dumpSys(g_particleSystem);
+        out["fs"] = dumpSys(g_particleSystemFS);
+        return true;
+    }
+    // === #1873: mesh数据链诊断 — 主/FS两系统的type元数据快照 ===
+    if (!strcmp(op, "mesh_info")) {
+        int type = args.value("type", -1);
+        if (type < 0 || type >= (int)ParticleType::Count) {
+            out["error"] = "mesh_info: invalid type";
+            return true;
+        }
+        auto dumpSys = [type](ParticleSystem* ps) -> nlohmann::json {
+            nlohmann::json j;
+            if (!ps) { j = nullptr; return j; }
+            int off, cnt, varMax;
+            ps->debugMeshMeta(type, off, cnt, varMax);
+            j["offset"] = off; j["count"] = cnt; j["varMax"] = varMax;
+            return j;
+        };
+        out["ok"] = true;
+        out["main"] = dumpSys(g_particleSystem);
+        out["fs"] = dumpSys(g_particleSystemFS);
         return true;
     }
     if (!strcmp(op, "ensure_slots")) {

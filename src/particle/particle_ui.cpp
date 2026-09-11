@@ -650,7 +650,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, domCnt(typeIdx, 10)); // #1699 雪雹陨10变体
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, domCnt(typeIdx, 10)); // #1699 雪雹10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, domCnt(typeIdx, 10));
@@ -1687,7 +1687,7 @@ void ParticleUI::renderUI() {
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
-        _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹陨"), _(u8"闪电"),
+        _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
         _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
         _(u8"昆虫")  // 16
@@ -1706,7 +1706,7 @@ void ParticleUI::renderUI() {
       case ParticleType::Snow: tbl = g_fishNames; cnt = 10; break; // #1699 雪花槽位=鱼群
       case ParticleType::Steam: tbl = g_steamNames; cnt = 10; break;
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
-      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // #1699 冰雹槽位=雪雹陨
+      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // #1699 冰雹槽位=雪雹
       case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
       case ParticleType::Fire: tbl = g_fireNames; cnt = 10; break;
       case ParticleType::Firework: tbl = g_fireworkNames; cnt = 10; break;
@@ -1940,7 +1940,7 @@ void ParticleUI::renderUI() {
     const char *typeNames2[] = {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"蒲公英"), _(u8"纸片"),
         _(u8"火星"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
-        _(u8"雪雹陨"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
+        _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
         _(u8"昆虫")}; // 16 (#1693: 补齐第17项, 修复昆虫选中时OOB读)
     const char *tName =
@@ -2035,7 +2035,7 @@ void ParticleUI::renderUI() {
   }
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
-      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹陨"), _(u8"闪电"),
+      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
       _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波
       _(u8"昆虫")  // 16
@@ -2237,7 +2237,7 @@ void ParticleUI::renderUI() {
         auto switchVariant = [this, keepType, keepTex]() {
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex; // 重置后恢复用户所选变体 (applyTypeDefaults清0)
-        // #1699R6h(风主): 雪雹陨陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
+        // #1699R6h(风主): 雪雹陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
         // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
         // #1699R6h2(风主): 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
         // applyTypeDefaults的getDefaultMass=0.1); 陨石发射率默认1
@@ -2574,7 +2574,7 @@ void ParticleUI::renderUI() {
               u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
       // #1699R6h3/h4(风主): "下落速度(px/s)"/"坠落速度"/"旋转翻滚"滑条已全部删除 —
-      // 雪雹陨坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
+      // 雪雹坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
       // flake坠速=质量物理(默认mass0.1→450px/s), 用户经"质量"滑条调节
     }
     // #1675: 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
@@ -2842,13 +2842,13 @@ void ParticleUI::renderUI() {
               ImGui::SetTooltip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
             vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
           }
-          // #1699R3c: 雪雹陨 vfxD 自发光 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
+          // #1699R3c: 雪雹 vfxD 自发光 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
           if (pt == ParticleType::Hail) {
             if (pSliderFloat(TI(u8"自发光", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"幻晶雪呼吸辉光/辉光雹内芯/陨石熔流脉动强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
             // #1699R6h4(风主#8139): "坠落速度"(vfxE)/"旋转翻滚"(vfxF)滑条已删除 —
-            // 雪雹陨坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
+            // 雪雹坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
           }
           // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
           // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
@@ -4246,7 +4246,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // #1699 雪雹陨10变体
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // #1699 雪雹10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -4437,7 +4437,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.lifeOverride = std::min(e.lifeOverride, 4.0f);
       }
     } else if (t == 8) {
-      // #1699 雪雹陨(原冰雹): 质量默认8, 速度滑条驱动终端下落;
+      // #1699 雪雹(原冰雹): 质量默认8, 速度滑条驱动终端下落;
       // 陨石变体(hv6-9)发射侧×2.7放大 + VS侧baseMul(雪1.15/冰0.29/陨0.50)二次缩放
       // → 上限放宽到120 保证大陨石/特写场景的体积感
       e.maxParticles = std::clamp(e.maxParticles, 1, 140);

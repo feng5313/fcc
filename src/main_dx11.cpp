@@ -6016,18 +6016,28 @@ int main(int argc, char **argv) {
           if (const char* e = getenv("FCC_FISHSIZE"))
             if (*e) s_fszMode = (atoi(e) > 0) ? 1 : 0;
         }
-        if (s_fszMode > 0 && s_fsFrame < 2400 && contentReady &&
+        if (s_fszMode > 0 && s_fsFrame < 30000 && contentReady &&
             s_particleInitDone && s_partFinishStage >= 4 &&
             particles::g_particleSystem && glParticleCtx &&
-            (s_fsFrame % 15) == 0 && s_fsFrame > 0) {
+            (s_fsFrame % 30) == 0 && s_fsFrame > 0) {
           glfwMakeContextCurrent(glParticleCtx);
           std::vector<float> ds;
           int nFish = particles::g_particleSystem->dumpFishDiagnostics(ds);
-          glfwMakeContextCurrent(nullptr);
+          // #1873: FS第二系统(mode5全屏鱼缸)同dump — 鱼缸粒子诊断
+          std::vector<float> dsF;
+          int nFishF = 0;
+          if (particles::g_particleSystemFS) {
+            nFishF = particles::g_particleSystemFS->dumpFishDiagnostics(dsF);
+            glfwMakeContextCurrent(nullptr);
+          } else {
+            glfwMakeContextCurrent(nullptr);
+          }
           FILE* df = fopen("fishsize_diag.txt", "a");
           if (df) {
             fprintf(df, "F %d %d", s_fsFrame, nFish);
             for (float v : ds) fprintf(df, " %.6g", v);
+            fprintf(df, "\nFf %d %d", s_fsFrame, nFishF);
+            for (float v : dsF) fprintf(df, " %.6g", v);
             fprintf(df, "\n");
             fclose(df);
           }

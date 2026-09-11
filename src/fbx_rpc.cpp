@@ -16,6 +16,9 @@
 //   info{}                模型/动画/播放状态全量
 //   pause{on} speed{v} loop{on} seek{t} anim{idx} orbit{dx,dy} auto_rotate{on}
 //   mesh_snapshot{max_tris} → {verts:[8N]} (bind pose归一化[-0.5,0.5]域)
+//   mesh_groups{path}     #1873 独立场景分组网格清单(worker线程, 不碰viewer)
+//   mesh_verts{path,idx,max_tris} #1873 单成员b64顶点流(8float/顶点)
+//   mesh_release{path}    #1873 释放独立场景缓存
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #include "particle_registry.h"     // rpcFbx声明
@@ -24,10 +27,13 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "fbx_player.h"
+#include "fbx_model.h"             // #1873: loadFbxScene独立解析(mesh_groups域)
 #include "main_dispatch.h"
 #include "viewer.h"
 #include "image_ops.h"
@@ -38,6 +44,20 @@ namespace fs = std::filesystem;
 namespace fccrpc {
 using nlohmann::json;
 using fcc::mainThreadSync;
+
+// ---- #1873: 分组网格快照 — 独立场景解析(不碰FbxPlayer/viewer/主线程) ----
+// mesh_groups{path}          解析+缓存(worker线程直跑, ufbx解析~1s) → 成员清单
+// mesh_verts{path, idx, max_tris}  单成员b64顶点流(geometryToWorld后原始坐标)
+// mesh_release{path}         释放缓存
+// 供脚本侧把 fbx 模型喂进粒子 mesh 变体(set_mesh), 与 fbx 查看器完全解耦。
+static std::mutex g_fbxSceneCacheMtx;
+static std::map<std::string, std::shared_ptr<fbx::FbxSceneData>> g_fbxSceneCache;
+
+static std::shared_ptr<fbx::FbxSceneData> cachedFbxScene(const std::string& path) {
+    std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
+    auto it = g_fbxSceneCache.find(path);
+    return it == g_fbxSceneCache.end() ? nullptr : it->second;
+}
 
 bool rpcFbx(const char* op, const json& args, json& out) {
     FbxPlayer& fp = g_viewer.fbxPlayer;
@@ -195,6 +215,115 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             out["error"] = "mesh_snapshot: no loaded scene (or main busy)";
         else
             out = std::move(j);
+        return true;
+    }
+    // ---- #1873: 分组网格快照 — 独立场景, worker线程直跑(ufbx解析~1s不碰渲染) ----
+    if (!strcmp(op, "mesh_groups")) {
+        std::string path = args.value("path", "");
+        if (path.empty() || !fs::exists(fcc::utf8ToPath(path))) {
+            out["error"] = "mesh_groups: bad path: " + path;
+            return true;
+        }
+        // 额外贴图搜索目录 (args.tex_dirs: ["res/textures", ...])
+        std::vector<std::string> texDirs;
+        if (args.contains("tex_dirs") && args["tex_dirs"].is_array()) {
+            for (const auto& d : args["tex_dirs"])
+                if (d.is_string()) texDirs.push_back(d.get<std::string>());
+        }
+        auto scene = std::make_shared<fbx::FbxSceneData>();
+        if (!fbx::loadFbxScene(path, *scene, nullptr,
+                               texDirs.empty() ? nullptr : &texDirs)) {
+            out["error"] = "mesh_groups: " + scene->loadError;
+            return true;
+        }
+        json arr = json::array();
+        for (size_t i = 0; i < scene->meshes.size(); ++i) {
+            const auto& m = scene->meshes[i];
+            json g;
+            g["idx"] = (int)i;
+            g["name"] = (m.node >= 0 && m.node < (int)scene->nodes.size())
+                            ? scene->nodes[m.node].name
+                            : std::string();
+            g["node"] = m.node;   // #1873: 实例节点(多材质槽拆分成员共享, 供脚本聚合)
+            g["nverts"] = (int)m.vertexCount;
+            g["tris"] = (int)(m.vertexCount / 3);
+            g["tex"] = (m.material >= 0 && m.material < (int)scene->materials.size())
+                           ? scene->materials[m.material].texture
+                           : -1;
+            arr.push_back(std::move(g));
+        }
+        json tx = json::array();
+        for (const auto& t : scene->textures)
+            tx.push_back({{"name", t.name}, {"w", t.w}, {"h", t.h}});
+        {
+            std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
+            g_fbxSceneCache[path] = std::move(scene);
+        }
+        out["ok"] = true;
+        out["groups"] = std::move(arr);
+        out["textures"] = std::move(tx);
+        return true;
+    }
+    if (!strcmp(op, "mesh_verts")) {
+        std::string path = args.value("path", "");
+        int idx = args.value("idx", -1);
+        int maxTris = args.value("max_tris", 0);
+        auto scene = cachedFbxScene(path);
+        if (!scene || idx < 0 || idx >= (int)scene->meshes.size()) {
+            out["error"] = "mesh_verts: no cached scene (mesh_groups first) or bad idx";
+            return true;
+        }
+        const auto& m = scene->meshes[idx];
+        size_t nTris = m.vertexCount / 3;
+        size_t stride = 1;   // max_tris=0 全量; >0 均匀抽样
+        if (maxTris > 0 && nTris > (size_t)maxTris)
+            stride = (nTris + maxTris - 1) / maxTris;
+        std::vector<float> v8;
+        v8.reserve((nTris / stride + 1) * 3 * 8);
+        for (size_t t = 0; t < nTris; ++t) {
+            if (stride > 1 && (t % stride) != 0) continue;
+            for (int k = 0; k < 3; ++k) {
+                size_t i = t * 3 + k;
+                fbxm::Vec3 p = fbxm::mat4TransformPoint(m.geometryToWorld,
+                                                        {m.px[i], m.py[i], m.pz[i]});
+                v8.push_back(p.x);
+                v8.push_back(p.y);
+                v8.push_back(p.z);
+                v8.push_back(m.u.empty() ? 0.f : m.u[i]);
+                v8.push_back(m.v.empty() ? 0.f : m.v[i]);
+                v8.push_back(m.nx.empty() ? 0.f : m.nx[i]);
+                v8.push_back(m.ny.empty() ? 0.f : m.ny[i]);
+                v8.push_back(m.nz.empty() ? 1.f : m.nz[i]);
+            }
+        }
+        // float流 → base64 (二进制通道; json浮点数组体积/解析开销均爆炸)
+        static const char* B64T =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const unsigned char* by = reinterpret_cast<const unsigned char*>(v8.data());
+        size_t nb = v8.size() * 4;
+        std::string b64;
+        b64.reserve((nb + 2) / 3 * 4);
+        for (size_t i = 0; i < nb; i += 3) {
+            uint32_t v = (uint32_t)by[i] << 16;
+            if (i + 1 < nb) v |= (uint32_t)by[i + 1] << 8;
+            if (i + 2 < nb) v |= (uint32_t)by[i + 2];
+            b64 += B64T[(v >> 18) & 63];
+            b64 += B64T[(v >> 12) & 63];
+            b64 += (i + 1 < nb) ? B64T[(v >> 6) & 63] : '=';
+            b64 += (i + 2 < nb) ? B64T[v & 63] : '=';
+        }
+        out["ok"] = true;
+        out["nverts"] = (int)v8.size() / 8;
+        out["b64"] = std::move(b64);
+        return true;
+    }
+    if (!strcmp(op, "mesh_release")) {
+        std::string path = args.value("path", "");
+        {
+            std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
+            g_fbxSceneCache.erase(path);
+        }
+        out["ok"] = true;
         return true;
     }
     out["error"] = std::string("fbx: unknown op '") + op + "'";
