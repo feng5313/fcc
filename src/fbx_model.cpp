@@ -108,6 +108,18 @@ static uint32_t chromaAlphaKey(uint32_t c) {
   float d = std::max(dBlue, dGreen);
   if (d < 18.0f) return c;                                   // 非chroma/体纹
   float a = (d >= 30.0f) ? 0.0f : 1.0f - (d - 18.0f) / 12.0f;
+  // #1873(风主): despill 去污 — 过渡带像素保留部分 alpha, 但 RGB 溢出通道
+  // 钳回 max(另两通道) (影视绿幕 despill 同理): 否则鳍/体边缘以 chroma 色相
+  // (蓝/绿) 渗入半透明混合 → 参考图无此蓝紫边。
+  if (a > 0.0f) {
+    if (dBlue >= dGreen) {
+      float bmax = std::max(r, g);
+      if (b > bmax) b = bmax;
+    } else {
+      float gmax = std::max(r, b);
+      if (g > gmax) g = gmax;
+    }
+  }
   return (c & 0x00FFFFFFu) | ((uint32_t)(a * 255.0f + 0.5f) << 24);
 }
 
@@ -251,6 +263,7 @@ static void buildMips(FbxTexture& tex) {
   int w = tex.w, h = tex.h;
   tex.mipOffsets.clear();
   tex.mipOffsets.push_back(0);
+  size_t srcBase = 0;   // #1873(风主): 源级基址 — rgba是全链拼接存储!
   while (w > 1 || h > 1) {
     int nw = std::max(1, w / 2), nh = std::max(1, h / 2);
     size_t base = tex.rgba.size();
@@ -260,10 +273,14 @@ static void buildMips(FbxTexture& tex) {
       for (int x = 0; x < nw; ++x) {
         int x0 = x * 2, y0 = y * 2;
         int x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
-        const uint32_t* p00 = &tex.rgba[(size_t)y0 * w + x0];
-        const uint32_t* p01 = &tex.rgba[(size_t)y0 * w + x1];
-        const uint32_t* p10 = &tex.rgba[(size_t)y1 * w + x0];
-        const uint32_t* p11 = &tex.rgba[(size_t)y1 * w + x1];
+        // #1873(风主): 必须从"上一级的srcBase"读! 旧代码裸读 rgba[y0*w+x0]
+        // → mip1碰巧正确(源=mip0), mip≥2 把 mip0 左上角区域当上一级采样
+        // → mip链内容错位 → 渲染随 footprint 切到 mip≥2 时出现色块/横纹
+        // (斑纹随旋转/距离变化、贴图内容互相污染的根因)
+        const uint32_t* p00 = &tex.rgba[srcBase + (size_t)y0 * w + x0];
+        const uint32_t* p01 = &tex.rgba[srcBase + (size_t)y0 * w + x1];
+        const uint32_t* p10 = &tex.rgba[srcBase + (size_t)y1 * w + x0];
+        const uint32_t* p11 = &tex.rgba[srcBase + (size_t)y1 * w + x1];
         auto ch = [](uint32_t c, int sh) { return (int)((c >> sh) & 0xFF); };
         int a00 = ch(*p00, 24), a01 = ch(*p01, 24), a10 = ch(*p10, 24), a11 = ch(*p11, 24);
         int64_t sa = a00 + a01 + a10 + a11;
@@ -280,6 +297,7 @@ static void buildMips(FbxTexture& tex) {
         }
         tex.rgba[base + (size_t)y * nw + x] = r | (g << 8) | (b << 16) | (a << 24);
       }
+    srcBase = base;   // 下一级源 = 本级
     w = nw; h = nh;
   }
   tex.mipCount = (int)tex.mipOffsets.size();
