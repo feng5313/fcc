@@ -234,6 +234,13 @@ struct FbxPlayer::Impl {
   std::atomic<bool> delivered{false}; // 有新帧待主线程上传
   std::atomic<bool> fencePending{false};
   std::atomic<bool> collectPosted{false}; // mode2收集job在途去重(防队列洪泛)
+  // #1884: mode0强制重渲job在途去重 — 拖拽/seek时orbitDrag每轮主循环置
+  // firstFrame, 旧实现每轮无条件servicePost一个mode0 job(含fence同步等待+
+  // PBO回读, 实测单job~50ms), 主循环入队速度(60~数千/s) >> GL线程消费速度
+  // (~19/s) → 无界FIFO队列持续积压 → 画面滞后鼠标数秒且双缓冲交替交付来回
+  // 跳变、松手后模型继续转(#1876异步化回归)。置位后job在途期间不再投递,
+  // 保持firstFrame=true下轮用最新相机重投 → 队列至多1个强制帧, 延迟≤1帧。
+  std::atomic<bool> syncJobPending{false};
 
   int W = 768, H = 432;
   fbxr::Camera cam;
@@ -278,6 +285,12 @@ struct FbxPlayer::Impl {
     int mc = matrixCount;
     gpuscene::servicePost([self, g, skin = std::move(skin), camC, pbrC, cc,
                            w, h, mode, mc]() mutable {
+      // #1884: mode0在途标志守卫 — 本job结束(含gen失效return/异常传播)必清,
+      // 保证拖拽更新链永不卡死(update靠它判断能否投下一帧)
+      struct SyncFlagGuard {
+        std::atomic<bool>* f;
+        ~SyncFlagGuard() { if (f) f->store(false); }
+      } guard{mode == 0 ? &self->syncJobPending : nullptr};
       if (g != self->gen || !self->gpu) {
         self->fencePending.store(false);
         self->collectPosted.store(false);
@@ -341,6 +354,7 @@ struct FbxPlayer::Impl {
     nextBuf = 1;
     fencePending.store(false);
     collectPosted.store(false);
+    syncJobPending.store(false); // #1884: ++gen已使旧job自弃(其guard也会清)
     delivered.store(false);
     stats = gpuscene::RenderStats{};
     gpu = nullptr; // unload 已销毁旧实例
@@ -507,6 +521,7 @@ void FbxPlayer::unload() {
   m_impl->nextBuf = 1;
   m_impl->fencePending.store(false);
   m_impl->collectPosted.store(false);
+  m_impl->syncJobPending.store(false); // #1884: ++gen已使旧job自弃
   m_impl->delivered.store(false);
   m_impl->stats = gpuscene::RenderStats{};
   m_impl->time = 0;
@@ -570,12 +585,24 @@ bool FbxPlayer::update(double dtSeconds) {
   bool needRender = I.firstFrame || animFrame != I.lastAnimFrame ||
                     rotStep != I.lastRotStep;
   if (needRender && I.gpu) {
-    // 强制重渲(拖拽/seek/PBR/相机变更 firstFrame=true) → 同步mode 0 即时
-    // 反馈; steady态(动画/自动旋转) → 异步mode 1 (收集上一帧+渲染新帧)
-    I.renderFrame(I.firstFrame);
-    I.lastAnimFrame = animFrame;
-    I.lastRotStep = rotStep;
-    I.firstFrame = false;
+    if (I.firstFrame) {
+      // 强制重渲(拖拽/seek/PBR/相机变更 firstFrame=true) → 同步mode 0 即时
+      // 反馈; steady态(动画/自动旋转) → 异步mode 1 (收集上一帧+渲染新帧)
+      // #1884: mode0在途去重 — 上一个强制job未完成时本轮不投递(保持
+      // firstFrame/lastAnimFrame/lastRotStep 原值), job完成后下一轮用最新
+      // cam/skin重投 → GL队列至多1个强制帧, 拖拽延迟≤1帧GPU耗时(~50ms),
+      // 根治高频投递洪泛队列导致的"画面滞后鼠标数秒/松手后继续转/迟钝"
+      if (!I.syncJobPending.exchange(true)) {
+        I.renderFrame(true);
+        I.lastAnimFrame = animFrame;
+        I.lastRotStep = rotStep;
+        I.firstFrame = false;
+      }
+    } else {
+      I.renderFrame(false);
+      I.lastAnimFrame = animFrame;
+      I.lastRotStep = rotStep;
+    }
   } else if (!needRender && I.gpu && I.fencePending.load() &&
              !I.collectPosted.load()) {
     // 渲染停止(暂停/静态)且有挂起fence → 投收集job交付最后一帧

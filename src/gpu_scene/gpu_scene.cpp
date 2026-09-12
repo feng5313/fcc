@@ -336,7 +336,12 @@ struct Service {
 
   void workerMain() {
 #ifdef _WIN32
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    // #1884: NORMAL — 本服务只承载 FBX 查看器/缩略图 GL 任务(粒子系统不依赖
+    // 本服务, 见 gpu_scene.h)。BELOW_NORMAL 时被全速主循环(空闲也可 1400fps,
+    // 每轮 Present)抢占 → 拖拽交互 mode0 job(渲染+fence等待+PBO回读)单程
+    // 实测膨胀到 ~290ms(拖拽仅~3fps 更新, "鼠标迟钝"根因之二)。NORMAL 与
+    // 主线程同级按时间片轮转, 单 job 回到 ~10ms 级。
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
 #endif
     // ---- 隐藏 1×1 Win32 窗口 + WGL 4.3 core (raw WGL, 零GLFW依赖) ----
     bool ok = false;
