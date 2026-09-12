@@ -34,6 +34,7 @@
 
 #include "fbx_player.h"
 #include "fbx_model.h"             // #1873: loadFbxScene独立解析(mesh_groups域)
+#include "fbx_scene_cache.h"       // #1877: 场景缓存共享(model域共用)
 #include "main_dispatch.h"
 #include "viewer.h"
 #include "image_ops.h"
@@ -50,13 +51,56 @@ using fcc::mainThreadSync;
 // mesh_verts{path, idx, max_tris}  单成员b64顶点流(geometryToWorld后原始坐标)
 // mesh_release{path}         释放缓存
 // 供脚本侧把 fbx 模型喂进粒子 mesh 变体(set_mesh), 与 fbx 查看器完全解耦。
+// #1877: 缓存本体抽出为共享接口(fbx_scene_cache.h) — model域(模型浏览/渲染
+// API)与 fbx 域共用同一份缓存实例。
 static std::mutex g_fbxSceneCacheMtx;
 static std::map<std::string, std::shared_ptr<fbx::FbxSceneData>> g_fbxSceneCache;
 
-static std::shared_ptr<fbx::FbxSceneData> cachedFbxScene(const std::string& path) {
+// #1877修复: 缓存键归一 — 相对路径按进程cwd展开成绝对路径并lexical规范
+// (weakly_canonical); 否则 "fish.fbx" 与 "D:/x/fish.fbx" 各存一份/查不到
+// (model.render 自动加载走绝对键, fbx_model 相对路径查原始键 → no cached scene)
+static std::string fbxCacheKey(const std::string& path) {
+    try {
+        std::error_code ec;
+        fs::path canon = fs::weakly_canonical(fcc::utf8ToPath(path), ec);
+        if (!ec && !canon.empty()) return fcc::pathToUtf8(canon);
+    } catch (...) {
+    }
+    return path;
+}
+
+std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheGet(const std::string& path) {
     std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
-    auto it = g_fbxSceneCache.find(path);
+    auto it = g_fbxSceneCache.find(fbxCacheKey(path));
     return it == g_fbxSceneCache.end() ? nullptr : it->second;
+}
+
+void fbxSceneCachePut(const std::string& path,
+                      std::shared_ptr<fbx::FbxSceneData> scene) {
+    std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
+    g_fbxSceneCache[fbxCacheKey(path)] = std::move(scene);
+}
+
+bool fbxSceneCacheErase(const std::string& path) {
+    std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
+    return g_fbxSceneCache.erase(fbxCacheKey(path)) > 0;
+}
+
+std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
+    const std::string& path, std::string& err,
+    const std::vector<std::string>* texSearchDirs) {
+    if (path.empty() || !fs::exists(fcc::utf8ToPath(path))) {
+        err = "file not found: " + path;
+        return nullptr;
+    }
+    if (auto hit = fbxSceneCacheGet(path)) return hit;
+    auto scene = std::make_shared<fbx::FbxSceneData>();
+    if (!fbx::loadFbxScene(path, *scene, nullptr, texSearchDirs)) {
+        err = scene->loadError.empty() ? "loadFbxScene failed" : scene->loadError;
+        return nullptr;
+    }
+    fbxSceneCachePut(path, scene);
+    return scene;
 }
 
 bool rpcFbx(const char* op, const json& args, json& out) {
@@ -426,10 +470,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         json tx = json::array();
         for (const auto& t : scene->textures)
             tx.push_back({{"name", t.name}, {"w", t.w}, {"h", t.h}});
-        {
-            std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
-            g_fbxSceneCache[path] = std::move(scene);
-        }
+        fbxSceneCachePut(path, std::move(scene));   // #1877 共享缓存
         out["ok"] = true;
         out["groups"] = std::move(arr);
         out["textures"] = std::move(tx);
@@ -439,7 +480,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         std::string path = args.value("path", "");
         int idx = args.value("idx", -1);
         int maxTris = args.value("max_tris", 0);
-        auto scene = cachedFbxScene(path);
+        auto scene = fbxSceneCacheGet(path);
         if (!scene || idx < 0 || idx >= (int)scene->meshes.size()) {
             out["error"] = "mesh_verts: no cached scene (mesh_groups first) or bad idx";
             return true;
@@ -490,10 +531,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
     }
     if (!strcmp(op, "mesh_release")) {
         std::string path = args.value("path", "");
-        {
-            std::lock_guard<std::mutex> lk(g_fbxSceneCacheMtx);
-            g_fbxSceneCache.erase(path);
-        }
+        fbxSceneCacheErase(path);
         out["ok"] = true;
         return true;
     }

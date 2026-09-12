@@ -137,3 +137,26 @@ private:
 bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
                         std::vector<uint8_t>& outRgba, int& outW, int& outH,
                         const std::atomic<bool>* abortFlag = nullptr);
+
+// ============================================================================
+// #1877(风主): 单模型/全场景离屏渲染 — 模型浏览API(model.render)核心。
+// 独立于 FbxPlayer 实例, 直接消费 FbxSceneData(来自场景缓存), 走与查看器/
+// 缩略图同一 gpuscene GPU管线(纯GPU, 同步mode0一帧出图)。
+//   s            场景(调用线程只读共享安全)
+//   meshIdx      -1=全部网格; >=0=单网格(蒙皮矩阵表保持全场景索引有效)
+//   clipIdx/time 姿态: -1=bind pose; >=0=动画剪辑+时间(秒)蒙皮评估
+//   cam          相机(调用方可预置 yaw/pitch/fovY); camAuto=true 时按
+//                (过滤后)网格世界包围自动取景(target/dist, 宽高双拟合+1.18
+//                余量, 与查看器consumeScene同参)
+//   camOut       非null=回填实际使用相机(含自动取景结果)
+//   outPixels    RGBA8(预乘alpha, 顶行在前) w*h
+// 线程: 任意线程(GL工作经servicePostWait路由gpuscene专用GL线程, SceneGpu
+// 建/毁均在GL线程内)。
+// ============================================================================
+bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
+                           int clipIdx, double time,
+                           gpuscene::OrbitCamera cam, bool camAuto,
+                           const gpuscene::PbrParams& pbr,
+                           uint32_t clearColorArgb, int outW, int outH,
+                           std::vector<uint32_t>& outPixels,
+                           gpuscene::OrbitCamera* camOut = nullptr);

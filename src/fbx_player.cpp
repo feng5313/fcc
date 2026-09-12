@@ -49,11 +49,18 @@ struct GpuSceneData {
 //           (与 CPU skinMesh 两分支逐项同构)
 // 子网格: 不透明在前([0..opaqueCount)), 透明在后; 质心=geometryToWorld×
 //         顶点均值 (透明批次视深排序键)
-void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out) {
+// meshIdx: #1877 -1=全部; >=0=只装配该网格(蒙皮索引保持全场景语义 —
+//          weighted顶点boneIdx=节点表索引不变, 非weighted槽位=N+原meshIdx,
+//          buildSkinTable仍按全场景生成矩阵表 → 单模型渲染零重映射)
+void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
+                  int meshIdx = -1) {
   const int N = (int)s.nodes.size();
   const int M = (int)s.meshes.size();
   size_t totalV = 0;
-  for (const auto& m : s.meshes) totalV += m.vertexCount;
+  for (int i = 0; i < M; ++i) {
+    if (meshIdx >= 0 && i != meshIdx) continue;
+    totalV += s.meshes[i].vertexCount;
+  }
   out.verts8.clear();
   out.skin8.clear();
   out.verts8.reserve(totalV * 8);
@@ -69,6 +76,7 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out) {
 
   int off = 0;
   for (int i = 0; i < M; ++i) {
+    if (meshIdx >= 0 && i != meshIdx) continue;   // #1877 单模型过滤
     const fbx::FbxMesh& m = s.meshes[i];
     const size_t n = m.vertexCount;
     const bool weighted = m.skinned && !m.boneIdx.empty();
@@ -925,4 +933,118 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   outW = oW;
   outH = oH;
   return true;
+}
+
+// ----------------------------------------------------------------------------
+// #1877(风主): 单模型/全场景离屏渲染 — model.render 核心实现
+// (头注释见 fbx_player.h; 场景来自共享缓存, 与查看器/缩略图同一GPU管线)
+// ----------------------------------------------------------------------------
+bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
+                           int clipIdx, double time,
+                           gpuscene::OrbitCamera cam, bool camAuto,
+                           const gpuscene::PbrParams& pbr,
+                           uint32_t clearColorArgb, int outW, int outH,
+                           std::vector<uint32_t>& outPixels,
+                           gpuscene::OrbitCamera* camOut) {
+  outPixels.clear();
+  if (outW < 8 || outH < 8 || outW > 4096 || outH > 4096) return false;
+  if (s.meshes.empty() || s.totalTriangles == 0) return false;
+  if (meshIdx < -1 || meshIdx >= (int)s.meshes.size()) return false;
+  if (clipIdx >= (int)s.animations.size()) return false;
+  if (!gpuscene::ensureService()) {
+    dbgPrint("[model.render] GPU渲染服务不可用\n");
+    return false;
+  }
+
+  // 姿态评估(全场景矩阵表 — 单模型蒙皮索引直通)
+  std::vector<fbxm::Mat4> worlds, vertXf;
+  std::vector<float> table;
+  int mc = buildSkinTable(s, clipIdx, time, worlds, vertXf, table);
+
+  // 自动取景: 过滤后网格的**真实渲染包围** — 与VS蒙皮逐项同构的CPU精确
+  // 计算(矩阵表已含骨骼蒙皮/节点姿态×geometryToWorld全语义):
+  //   weighted顶点 → Σw·M[boneIdx]·p (同vs_scene_mesh 4权重展开)
+  //   非weighted顶点 → M[N+meshIdx]·p (槽位矩阵)
+  // (#1877修复: 旧实现 worlds[node]×bindWorldCenter — bindWorldCenter已是
+  //  世界空间(fbx_model.cpp绑定段), 静态场景worlds非identity → 双重变换
+  //  → 取景瞄空 → 单mesh渲染全clear色)
+  if (camAuto) {
+    const int N = (int)s.nodes.size();
+    auto slotMat = [&](int slot) -> fbxm::Mat4 {
+      if (slot >= 0 && slot < mc) {
+        fbxm::Mat4 r;
+        memcpy(r.m, &table[(size_t)slot * 16], 16 * sizeof(float));
+        return r;
+      }
+      return fbxm::mat4Identity();
+    };
+    float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
+    float bxx = -1e30f, byx = -1e30f, bzx = -1e30f;
+    bool any = false;
+    size_t totalV = 0;
+    for (int i = 0; i < (int)s.meshes.size(); ++i) {
+      if (meshIdx >= 0 && i != meshIdx) continue;
+      totalV += s.meshes[i].vertexCount;
+    }
+    const size_t stride = std::max<size_t>(totalV / 65536, 1); // 大场景采样
+    size_t seen = 0;
+    for (int i = 0; i < (int)s.meshes.size(); ++i) {
+      if (meshIdx >= 0 && i != meshIdx) continue;
+      const fbx::FbxMesh& m = s.meshes[i];
+      const bool weighted = m.skinned && !m.boneIdx.empty();
+      const fbxm::Mat4 slot = slotMat(N + i);
+      for (size_t v = 0; v < m.vertexCount; ++v, ++seen) {
+        if (stride > 1 && seen % stride) continue;
+        fbxm::Vec3 p{m.px[v], m.py[v], m.pz[v]};
+        fbxm::Vec3 w;
+        if (weighted) {
+          fbxm::Vec3 acc{0, 0, 0};
+          float tw = 0;
+          for (int k = 0; k < 4; ++k) {
+            float wgt = m.boneW[v * 4 + k];
+            if (wgt <= 0) continue;
+            int bi = m.boneIdx[v * 4 + k];
+            acc += fbxm::mat4TransformPoint(slotMat(bi), p) * wgt;
+            tw += wgt;
+          }
+          if (tw <= 0) continue;   // 零权重退化顶点(VS处P=0)不参与取景
+          w = acc;
+        } else {
+          w = fbxm::mat4TransformPoint(slot, p);
+        }
+        bxn = std::min(bxn, w.x); bxx = std::max(bxx, w.x);
+        byn = std::min(byn, w.y); byx = std::max(byx, w.y);
+        bzn = std::min(bzn, w.z); bzx = std::max(bzx, w.z);
+        any = true;
+      }
+    }
+    if (any) {
+      // 宽高双拟合 + 1.18 余量(与查看器consumeScene/renderFbxThumbnail同参)
+      cam.target[0] = 0.5f * (bxn + bxx);
+      cam.target[1] = 0.5f * (byn + byx);
+      cam.target[2] = 0.5f * (bzn + bzx);
+      const float halfH = 0.5f * std::max(byx - byn, 0.02f);
+      const float halfW = 0.5f * std::max(std::max(bxx - bxn, bzx - bzn), 0.02f);
+      const float aspect = (float)outW / (float)outH;
+      const float tanY = std::tan(cam.fovY * 0.5f);
+      const float tanX = tanY * aspect;
+      cam.dist = std::max(halfH / tanY, halfW / tanX) * 1.18f;
+    }
+  }
+
+  GpuSceneData data;
+  buildGpuDesc(s, data, meshIdx);
+
+  // GPU渲染一帧(同步mode0; SceneGpu建/毁均在GL线程内 — 资源生命周期正确)
+  outPixels.assign((size_t)outW * outH, 0);
+  auto gpu = std::make_unique<gpuscene::SceneGpu>();
+  gpuscene::RenderStats st;
+  bool ok = gpuscene::servicePostWait([&]() {
+    if (!gpu->build(data.desc)) { gpu->destroy(); return; }
+    gpu->drawFrame(table.data(), mc, cam, pbr, clearColorArgb, outW, outH,
+                   outPixels.data(), 0, &st);
+    gpu->destroy();
+  }, 15000);
+  if (ok && camOut) *camOut = cam;
+  return ok;
 }

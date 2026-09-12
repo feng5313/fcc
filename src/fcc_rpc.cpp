@@ -11,6 +11,9 @@
 //              variant, set_pixels/set_mesh, set_params, info, ensure_slots...)
 //   fbx     — load/unload/info/pause/speed/loop/seek/anim/orbit/auto_rotate/
 //             mesh_snapshot (fbx_rpc.cpp)
+//   model   — #1877 模型浏览/渲染域 (model_rpc.cpp): fbx_load/fbx_list/
+//             fbx_model(材质+贴图)/fbx_anim(含受影响模型)/render(fbx+粒子
+//             模型, 指针/png) — 插件/lua返回指针, debug-server返回json或png
 //   shader  — #1822 set_inject/info (Lua运行时GLSL注入, @LUA_INJECT:hook标记
 //             行整行替换 + 热重载组 ≤500ms 重编译; 全局通用非粒子专用)
 //   fs      — #1873 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
@@ -51,6 +54,7 @@ bool rpcParticle(const char* op, const nlohmann::json& args, nlohmann::json& out
 bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out); // #1863
+bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // #1877 模型浏览/渲染域
 } // namespace fccrpc
 
 // ---- #1822: shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
@@ -350,12 +354,13 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         if (!strcmp(domain, "app"))  handled = rpcApp(op, args, out);
         else if (!strcmp(domain, "env"))  handled = rpcEnv(op, args, out);
         else if (!strcmp(domain, "ui")) handled = rpcUi(op, args, out);
-        else if (!strcmp(domain, "particle")) handled = fccrpc::rpcParticle(op, args, out);
-        else if (!strcmp(domain, "fbx")) handled = fccrpc::rpcFbx(op, args, out);
-        else if (!strcmp(domain, "overlay")) handled = fccrpc::rpcOverlay(op, args, out);
-        else if (!strcmp(domain, "media")) handled = fccrpc::rpcMedia(op, args, out); // #1863
-        else if (!strcmp(domain, "shader")) handled = rpcShader(op, args, out);
-        else if (!strcmp(domain, "fs")) handled = rpcFs(op, args, out);
+        else if (strcmp(domain, "particle") == 0) handled = fccrpc::rpcParticle(op, args, out);
+        else if (strcmp(domain, "fbx") == 0) handled = fccrpc::rpcFbx(op, args, out);
+        else if (strcmp(domain, "overlay") == 0) handled = fccrpc::rpcOverlay(op, args, out);
+        else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out); // #1863
+        else if (strcmp(domain, "shader") == 0) handled = rpcShader(op, args, out);
+        else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
+        else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out); // #1877
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;
@@ -370,6 +375,16 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         handled = true;
     }
     (void)handled;
-    s_buf = out.dump();
+    try {
+        // #1877修复: replace错误处理器 — 结果含非法UTF-8(如坏fbx内 mesh/贴图
+        // 名)时 strict dump 抛316且此处已脱离上方try, 异常会杀死HTTP/插件线程
+        s_buf = out.dump(-1, ' ', false,
+                         nlohmann::json::error_handler_t::replace);
+    } catch (const std::exception& e) {
+        s_buf = std::string("{\"error\":\"result encode failed: ") +
+                e.what() + "\"}";
+    } catch (...) {
+        s_buf = "{\"error\":\"result encode failed\"}";
+    }
     return s_buf.c_str();
 }

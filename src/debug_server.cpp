@@ -40,6 +40,15 @@
 #include "plugins/plugin_host.h"
 #include "viewer.h"
 
+// #1877(风主): model域渲染核心(实现在 model_rpc.cpp; /model_render与
+// rpc model.render 同一数据通路, 本端点直出PNG字节)
+namespace fccrpc {
+bool modelRenderRgba(const nlohmann::json& args, std::vector<uint8_t>& outRgba,
+                     int& outW, int& outH, bool& outAlpha, std::string& err);
+bool modelEncodePng(const uint8_t* rgbaPremul, int w, int h, bool withAlpha,
+                    std::vector<uint8_t>& out);
+} // namespace fccrpc
+
 namespace {
 
 constexpr int kDefaultPort = 8620;
@@ -102,7 +111,19 @@ bool sendAll(SOCKET s, const char* data, size_t len) {
 }
 
 void sendJson(SOCKET s, int httpStatus, const nlohmann::json& j) {
-    std::string body = j.dump();
+    // #1877修复: dump全程异常装甲 — json含非法UTF-8(如LuaJIT错误消息截断
+    // 多字节字符)时 strict dump 抛 type_error 316, 之前直穿HTTP线程导致
+    // terminate→abort 杀死整个进程; 现降级为 replace 错误处理器重试。
+    std::string body;
+    try {
+        body = j.dump(-1, ' ', false,
+                      nlohmann::json::error_handler_t::replace);
+    } catch (const std::exception& e) {
+        body = std::string("{\"error\":\"response encode failed: ") +
+               e.what() + "\"}";
+    } catch (...) {
+        body = "{\"error\":\"response encode failed\"}";
+    }
     const char* statusText = (httpStatus == 200) ? "OK"
                              : (httpStatus == 404) ? "Not Found"
                              : (httpStatus == 400) ? "Bad Request"
@@ -251,14 +272,21 @@ void handleClient(SOCKET client) {
         query = target.substr(qpos + 1);
     }
     auto queryParam = [&query](const char* key) -> std::string {
+        // #1877修复: 旧实现裸find("h=")会被"path="等键的子串劫持(导致带path
+        // 的GET里 h/t 等参数永远失效); 现要求键必须位于开头或'&'之后
         std::string k = std::string(key) + "=";
-        size_t p = query.find(k);
-        if (p == std::string::npos) return {};
-        size_t s = p + k.size();
-        size_t e = query.find('&', s);
-        return urlDecode(query.substr(s, e == std::string::npos
-                                                ? std::string::npos
-                                                : e - s));
+        size_t p = 0;
+        while ((p = query.find(k, p)) != std::string::npos) {
+            if (p == 0 || query[p - 1] == '&') {
+                size_t s = p + k.size();
+                size_t e = query.find('&', s);
+                return urlDecode(query.substr(s, e == std::string::npos
+                                                        ? std::string::npos
+                                                        : e - s));
+            }
+            ++p;
+        }
+        return {};
     };
     bool isGet = !strcmp(method, "GET");
     bool isPost = !strcmp(method, "POST");
@@ -279,7 +307,9 @@ void handleClient(SOCKET client) {
             "GET /actions",
             "POST /action/<name>",
             "GET|POST /restart[?args=|body={\"args\":...}] (#1873 重启进程)",
-            "GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png]"});
+            "GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
+            "GET|POST /fs_screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
+            "GET|POST /model_render?src=fbx|particle&... (#1877 单模型渲染PNG)"});
         info["endpoints"] = std::move(eps);
         sendJson(client, 200, info);
         return;
@@ -410,6 +440,79 @@ void handleClient(SOCKET client) {
     if (isGet && path == "/env") {
         sendJson(client, 200,
                  Env::instance().dumpJson(queryParam("prefix")));
+        return;
+    }
+    // #1877(风主): 单模型渲染 → PNG图片直出 — 与 rpc model.render 同一
+    // 渲染核心(fbx单模型/全场景 或 粒子系统模型), 指定视角/光照。
+    // GET /model_render?src=fbx&path=...&mesh=0&yaw=..&pitch=..&fov=..&w=..&h=..
+    //     /model_render?src=particle&type=6&variant=2&light_roll=30
+    // POST body=JSON(同rpc render args, 字段更全: target/clear/light等)。
+    // 响应 image/png (clear alpha<255 → RGBA PNG可透明合成, 否则RGB24)。
+    if ((isGet || isPost) && path == "/model_render") {
+        nlohmann::json args = nlohmann::json::object();
+        if (isPost && !body.empty()) {
+            nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+            if (!j.is_discarded() && j.is_object()) args = std::move(j);
+        } else {
+            // GET query参数并集(数值型/字符串型均收; 未出现的键不覆盖)
+            static const char* kKeys[] = {
+                "src", "source", "path", "tex_dirs", "mesh", "anim", "t",
+                "type", "variant", "yaw", "pitch", "dist", "fov", "target",
+                "light", "light_roll", "light_pitch", "light_str",
+                "env_ambient", "env_ambient_coef", "aniso_color",
+                "clear", "clear_argb",
+                "w", "h", "metallic", "spec_scale", "aniso_strength",
+                "normal_map", "alpha_cutoff", "uv_wrap_u", "uv_wrap_v"};
+            for (const char* k : kKeys) {
+                std::string v = queryParam(k);
+                if (v.empty()) continue;
+                char* endp = nullptr;
+                double d = strtod(v.c_str(), &endp);
+                if (endp && *endp == '\0' && v.find_first_not_of(
+                        "0123456789.+-eE") == std::string::npos)
+                    args[k] = d;
+                else
+                    args[k] = v;
+            }
+        }
+        // #1877修复: 渲染/编码全程异常装甲(客户端参数形态不可控, 任何未捕获
+        // 异常都会terminate整个进程 — fccRpcDispatch有try/catch而HTTP端点没有)
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        bool hasAlpha = false;
+        std::string err;
+        int status = 400;
+        bool ok = false;
+        std::vector<uint8_t> png;
+        try {
+            ok = fccrpc::modelRenderRgba(args, rgba, w, h, hasAlpha, err);
+            if (ok && !fccrpc::modelEncodePng(rgba.data(), w, h, hasAlpha, png))
+                { ok = false; err = "png encode failed"; status = 500; }
+        } catch (const std::exception& e) {
+            ok = false;
+            err = std::string("model_render: ") + e.what();
+        } catch (...) {
+            ok = false;
+            err = "model_render: unknown exception";
+        }
+        if (!ok) {
+            sendJson(client, status, {{"error", err}});
+            return;
+        }
+        char hdr[192];
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "HTTP/1.1 200 OK\r\n"
+                          "Content-Type: image/png\r\n"
+                          "X-Model-Render-W: %d\r\n"
+                          "X-Model-Render-H: %d\r\n"
+                          "Access-Control-Allow-Origin: *\r\n"
+                          "Content-Length: %zu\r\n"
+                          "Connection: close\r\n\r\n",
+                          w, h, png.size());
+        if (hn > 0) {
+            sendAll(client, hdr, (size_t)hn);
+            sendAll(client, (const char*)png.data(), png.size());
+        }
         return;
     }
     // #1873(风主): /restart — 重启本进程。默认按原命令行参数重启;

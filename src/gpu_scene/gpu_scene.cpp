@@ -639,11 +639,13 @@ struct SceneGpu::Impl {
     PFN_glGenTextures(1, &tex);
     PFN_glBindTexture(GL_TEXTURE_2D, tex);
     // 逐 mip 上传 (行翻转: CPU顶行在前 → GL v=0在底; 各mip独立翻转)
+    // mipOffsets为空=mip0单层连续存储(#1877粒子槽像素路径), 偏移取0
     std::vector<uint32_t> flipped;
     for (int m = 0; m < bt.mipCount; ++m) {
       int mw = bt.w >> m; if (mw < 1) mw = 1;
       int mh = bt.h >> m; if (mh < 1) mh = 1;
-      const uint32_t* src = bt.rgba + bt.mipOffsets[m];
+      const uint32_t* src =
+          bt.rgba + (bt.mipOffsets ? bt.mipOffsets[m] : 0);
       flipped.resize((size_t)mw * mh);
       for (int y = 0; y < mh; ++y) {
         memcpy(&flipped[(size_t)y * mw], &src[(size_t)(mh - 1 - y) * mw],
@@ -652,8 +654,10 @@ struct SceneGpu::Impl {
       PFN_glTexImage2D(GL_TEXTURE_2D, m, GL_RGBA8, mw, mh, 0, GL_RGBA,
                        GL_UNSIGNED_BYTE, flipped.data());
     }
+    // 单层mip禁用mipmap过滤(链不完整→严格驱动采样为黑)
     PFN_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                        GL_LINEAR_MIPMAP_LINEAR);
+                        bt.mipCount > 1 ? GL_LINEAR_MIPMAP_LINEAR
+                                        : GL_LINEAR);
     PFN_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     PFN_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     PFN_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
