@@ -339,6 +339,15 @@ public:
     collisionFBOH_ = h;
   }
 
+  // === #1873: 鼠标吸引/驱离强度 (通用API — 供RPC/脚本创建发射器时设置) ===
+  // 语义: -1~1, 负=驱离 正=吸引 0=关闭 (与面板"鼠标吸引"滑条vfxC_同源)。
+  // 背景: env.attractStrength/mouseAttractBase 每帧读的是本成员(面板滑条影子),
+  // 而 emitters.add(RPC) 直连 ParticleSystem::addEmitter 不经过面板 →
+  // 脚本创建的发射器鼠标交互恒为面板残留值(默认-0.2轻排斥), 无法吸引。
+  // 本setter=脚本侧唯一入口(owner线程语义: 仅赋值, 无GL调用, 任意线程安全)。
+  void setMouseAttract(float v) { mouseAttract_ = v; }
+  float getMouseAttract() const { return mouseAttract_; }
+
   // === 碰撞+风力测试控制 (由test_runner调用) ===
   // 上传碰撞背景数据 (RGBA或BGRA, 左上角原点), 会在renderToPixels时延迟上传到GL
   // bgra=true时数据为BGRA格式, GPU端使用GL_BGRA直接上传(避免CPU逐像素转换)

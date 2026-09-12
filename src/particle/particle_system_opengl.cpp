@@ -852,7 +852,9 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         const auto& mesh = meshes[i];
         if (!mesh.indices.empty()) {
             meshCounts_[i] = (int)mesh.indices.size();
-            for (uint16_t idx : mesh.indices) {
+            // #1873: type内全局索引(uint32域, 97K+顶点fbx鱼缸) —
+            // 展开流=按索引顺序重排的顶点(直通索引时=顶点原序)
+            for (uint32_t idx : mesh.indices) {
                 if (idx < mesh.vertices.size()) {
                     auto& v = mesh.vertices[idx];
                     flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
@@ -927,6 +929,9 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     for (int i = 0; i < (int)ParticleType::Count; i++) {
         info[i*4]   = meshOffsets_[i];
         info[i*4+1] = meshCounts_[i];
+        // #1873 鱼缸: .w = uvRaw标志(1=来源原生UV, VS/FS跳过内置UV分区动画/
+        // 皮肤路径, 由注入代码按原生UV自绘) — 上传端单源写, 渲染端只读。
+        if (i < count) info[i*4+3] = meshes[i].uvRaw ? 1 : 0;
     }
     // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
     // R10f: variantOffsets非空时.z=0 (VS走偏移表模式, 下方已置0)

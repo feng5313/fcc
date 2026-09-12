@@ -117,6 +117,83 @@ static void rescanAlphaSemantics(FbxTexture& tex) {
 // 配套 dilate: 全透像素的 RGB 用邻域不透明色逐轮扩张改写(alpha 恒 0) —
 // 游戏贴图标准工序(压缩前 dilate), 消除 mip/双线性把幕布垃圾色拉入边缘。
 // ----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// #1873: 像素级通用算子(applyTextureKeys 的独立形态, 声明见 fbx_model.h)
+// ----------------------------------------------------------------------------
+void chromaKeyPixels(std::vector<uint32_t>& px, int w, int h,
+                     const FbxChromaKey* keys, int nkeys) {
+  if (w <= 0 || h <= 0 || nkeys <= 0 || px.empty()) return;
+  const int nk = std::min(8, nkeys);
+  const size_t N = (size_t)w * (size_t)h;
+  if (px.size() < N) return;
+  uint32_t* px0 = px.data();
+  for (size_t i = 0; i < N; ++i) {
+    const uint32_t c = px0[i];
+    const float r = (float)(c & 255) * (1.0f / 255.0f);
+    const float g = (float)((c >> 8) & 255) * (1.0f / 255.0f);
+    const float b = (float)((c >> 16) & 255) * (1.0f / 255.0f);
+    float aMin = 1.0f;
+    for (int k = 0; k < nk && aMin > 0.0f; ++k) {
+      const FbxChromaKey& ck = keys[k];
+      float d = std::max(std::fabs(r - ck.rgb[0]),
+                std::max(std::fabs(g - ck.rgb[1]), std::fabs(b - ck.rgb[2])));
+      float soft = std::max(ck.soft, 1e-4f);
+      float a;
+      if (d >= ck.tol) a = 1.0f;
+      else if (d <= ck.tol - soft) a = 0.0f;
+      else a = (d - (ck.tol - soft)) / soft;
+      if (a < aMin) aMin = a;
+    }
+    px0[i] = (c & 0x00FFFFFFu) | ((uint32_t)(aMin * 255.0f + 0.5f) << 24);
+  }
+}
+
+void dilateTransparentPixels(std::vector<uint32_t>& px, int w, int h, int iters) {
+  if (w <= 1 || h <= 1 || iters <= 0 || px.empty()) return;
+  const size_t N = (size_t)w * (size_t)h;
+  if (px.size() < N) return;
+  uint32_t* px0 = px.data();
+  std::vector<uint8_t> src(N, 0);        // 1=可作色源(原不透明)
+  for (size_t i = 0; i < N; ++i)
+    src[i] = ((px0[i] >> 24) & 0xFF) >= 250 ? 1 : 0;
+  std::vector<uint8_t> pending;          // 本轮新填充索引(轮末并入 src)
+  std::vector<uint32_t> nxt(N);
+  for (int it = 0; it < iters; ++it) {
+    bool any = false;
+    pending.clear();
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        size_t i = (size_t)y * w + x;
+        if (src[i]) { nxt[i] = px0[i]; continue; }
+        uint32_t accR = 0, accG = 0, accB = 0, accW = 0;
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            if (!dx && !dy) continue;
+            int yy = y + dy, xx = x + dx;
+            if (yy < 0 || yy >= h || xx < 0 || xx >= w) continue;
+            size_t j = (size_t)yy * w + xx;
+            if (!src[j]) continue;
+            uint32_t cj = px0[j];
+            accR += cj & 0xFF; accG += (cj >> 8) & 0xFF; accB += (cj >> 16) & 0xFF;
+            accW++;
+          }
+        if (accW) {
+          uint32_t r = (accR + accW / 2) / accW, g = (accG + accW / 2) / accW,
+                   b = (accB + accW / 2) / accW;
+          nxt[i] = r | (g << 8) | (b << 16);   // alpha 保持 0
+          pending.push_back(i);
+          any = true;
+        } else {
+          nxt[i] = px0[i];
+        }
+      }
+    }
+    std::memcpy(px0, nxt.data(), N * 4);
+    for (size_t i : pending) src[i] = 1;   // 新填充像素下轮作为色源
+    if (!any) break;
+  }
+}
+
 bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p) {
   if (!p.on || p.nkeys <= 0) return false;
   const int nk = std::min(8, p.nkeys);
@@ -124,72 +201,9 @@ bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p) {
     const int W = tex.w, H = tex.h;
     if (W <= 1 || H <= 1 || tex.rgba.empty()) continue;
     tex.rgba.resize((size_t)W * (size_t)H);   // 截断旧 mip 链
-    uint32_t* px0 = tex.rgba.data();
-    const size_t N = (size_t)W * (size_t)H;
-    // 1) 色度键
-    for (size_t i = 0; i < N; ++i) {
-      const uint32_t c = px0[i];
-      const float r = (float)(c & 255) * (1.0f / 255.0f);
-      const float g = (float)((c >> 8) & 255) * (1.0f / 255.0f);
-      const float b = (float)((c >> 16) & 255) * (1.0f / 255.0f);
-      float aMin = 1.0f;
-      for (int k = 0; k < nk && aMin > 0.0f; ++k) {
-        const FbxChromaKey& ck = p.keys[k];
-        float d = std::max(std::fabs(r - ck.rgb[0]),
-                  std::max(std::fabs(g - ck.rgb[1]), std::fabs(b - ck.rgb[2])));
-        float soft = std::max(ck.soft, 1e-4f);
-        float a;
-        if (d >= ck.tol) a = 1.0f;
-        else if (d <= ck.tol - soft) a = 0.0f;
-        else a = (d - (ck.tol - soft)) / soft;
-        if (a < aMin) aMin = a;
-      }
-      px0[i] = (c & 0x00FFFFFFu) | ((uint32_t)(aMin * 255.0f + 0.5f) << 24);
-    }
-    // 2) dilate: 全透像素 RGB ← 邻域"色源"均值 (alpha 恒 0; 双缓冲防链式串染)
-    //    色源集每轮外扩一圈: 首轮=原不透明像素, 之后被填充像素也纳入色源。
-    int iters = (int)std::ceil(p.dilate);
-    if (iters > 0) {
-      std::vector<uint8_t> src(N, 0);        // 1=可作色源(原不透明)
-      for (size_t i = 0; i < N; ++i)
-        src[i] = ((px0[i] >> 24) & 0xFF) >= 250 ? 1 : 0;
-      std::vector<uint8_t> pending;          // 本轮新填充索引(轮末并入 src)
-      std::vector<uint32_t> nxt(N);
-      for (int it = 0; it < iters; ++it) {
-        bool any = false;
-        pending.clear();
-        for (int y = 0; y < H; ++y) {
-          for (int x = 0; x < W; ++x) {
-            size_t i = (size_t)y * W + x;
-            if (src[i]) { nxt[i] = px0[i]; continue; }
-            uint32_t accR = 0, accG = 0, accB = 0, accW = 0;
-            for (int dy = -1; dy <= 1; ++dy)
-              for (int dx = -1; dx <= 1; ++dx) {
-                if (!dx && !dy) continue;
-                int yy = y + dy, xx = x + dx;
-                if (yy < 0 || yy >= H || xx < 0 || xx >= W) continue;
-                size_t j = (size_t)yy * W + xx;
-                if (!src[j]) continue;
-                uint32_t cj = px0[j];
-                accR += cj & 0xFF; accG += (cj >> 8) & 0xFF; accB += (cj >> 16) & 0xFF;
-                accW++;
-              }
-            if (accW) {
-              uint32_t r = (accR + accW / 2) / accW, g = (accG + accW / 2) / accW,
-                       b = (accB + accW / 2) / accW;
-              nxt[i] = r | (g << 8) | (b << 16);   // alpha 保持 0
-              pending.push_back(i);
-              any = true;
-            } else {
-              nxt[i] = px0[i];
-            }
-          }
-        }
-        std::memcpy(px0, nxt.data(), N * 4);
-        for (size_t i : pending) src[i] = 1;   // 新填充像素下轮作为色源
-        if (!any) break;
-      }
-    }
+    // 1) 色度键 + 2) dilate (通用算子复用, 语义与原内联实现一致)
+    chromaKeyPixels(tex.rgba, W, H, p.keys, nk);
+    dilateTransparentPixels(tex.rgba, W, H, (int)std::ceil(p.dilate));
     // 3) mip 重建 + alpha 语义复扫
     buildMips(tex);
     rescanAlphaSemantics(tex);

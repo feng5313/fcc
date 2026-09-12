@@ -2423,6 +2423,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 剔除(isBodyU对原始UV恒false=内置身体剔除不生效, 需注入自理)。
     // 作用域: tc/uv/twOff/slotMinV/slotMaxV/rwGate/rwCaust/uwDark/uwTint/
     // vUV/vType/vTexIdx/vAtlasColor/vSeed/vNormalTrueVS/uAtlasUVs/uTextureAtlas。
+    // #1873注: uwDark/uwTint 原声明在下方(body染色处), 钩子作用域声明与实现
+    // 脱节 → 注入代码引用 uwDark 编译失败(C1503)=mesh程序整体编译失败=鱼缸
+    // 渲染为零。故将两者声明前移到钩子之前(纯读取, 无语义变化)。
+    float uwDark = clamp(vWindDrv, 0.0, 1.0);
+    vec3 uwTint = mix(vec3(1.0), vec3(0.22,0.34,0.46), uwDark);
     // @LUA_INJECT:fs_fish_skin
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
@@ -2507,8 +2512,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 旧 mix(body, body·tint, uwDark) 把光照结果一并压缩, 光照强度滑条响应
     // 被压到 (1-uwDark·0.78)≈减半; 新路径基底先染色, NdotL/specular在染色
     // 基底上全额响应 → 滑条灵敏度恢复, 观感仍是水下青蓝暗。
-    float uwDark=clamp(vWindDrv,0.0,1.0);
-    vec3 uwTint = mix(vec3(1.0), vec3(0.22,0.34,0.46), uwDark);
+    // (#1873: uwDark/uwTint 声明已前移到上方 fs_fish_skin 注入钩子之前)
     body *= uwTint;
     // PBR光照: 物种统一湿皮肤(rough0.30/spec0.18 — #1784重构全鱼类同量级湿亮)
     if(vAtlasColor != 0){

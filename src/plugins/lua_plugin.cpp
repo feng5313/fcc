@@ -2476,6 +2476,39 @@ static void loadAutoScripts() {
     std::sort(scriptsToLoad.begin(), scriptsToLoad.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
 
+    // ===== #1873(风主): 扩展包目录 — <exe>/extensions/<pkg>/*.lua =====
+    // 每个一级子目录=独立扩展包(目录名=包名), 包内 *.lua 按文件名排序加载。
+    // 始终扫描(与 scripts.txt 调试覆盖机制正交); 排在内置脚本之后 — 扩展可
+    // 依赖内置脚本注册的设施。仅 exe 同级 extensions(扩展=部署单元, 不做
+    // dev-tree 向上探测; 开发期克隆到 build\Release\extensions 即热生效)。
+    {
+        fs::path extDir = exeDirPath / "extensions";
+        std::error_code ec;
+        if (fs::exists(extDir) && fs::is_directory(extDir)) {
+            std::vector<std::pair<std::string, std::string>> extScripts;
+            for (auto& pkg : fs::directory_iterator(extDir, ec)) {
+                if (!pkg.is_directory()) continue;   // 杂散文件不当作包
+                for (auto& f : fs::directory_iterator(pkg.path(), ec)) {
+                    if (f.is_regular_file(ec) &&
+                        f.path().extension() == ".lua") {
+                        extScripts.push_back({pathToUtf8(f.path()),
+                                              pathToUtf8(pkg.path().filename()) +
+                                                  "/" +
+                                                  pathToUtf8(f.path().filename())});
+                    }
+                }
+            }
+            std::sort(extScripts.begin(), extScripts.end(),
+                      [](const auto& a, const auto& b) {
+                          return a.first < b.first;
+                      });
+            for (auto& s : extScripts) scriptsToLoad.push_back(std::move(s));
+            if (!extScripts.empty())
+                luaLog("[Lua] extensions: %d script(s) from %s",
+                       (int)extScripts.size(), pathToUtf8(extDir).c_str());
+        }
+    }
+
     for (auto& [path, name] : scriptsToLoad) {
         luaLog("[Lua] Loading script: %s", name.c_str());
         // luaL_dofile uses fopen() which is ACP-only on MSVC;

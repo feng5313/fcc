@@ -562,11 +562,11 @@ static bool acquireParticleOnOwner(int type, int variant,
     const particles::ParticleMesh& pm = particles::g_particleMeshes->getMesh(type);
     if (!pm.valid()) return false;
 
-    // 展开索引流(与setMeshData上传展开完全同构)
+    // 展开索引流(与setMeshData上传展开完全同构; #1873: type内全局uint32索引)
     std::vector<const particles::MeshVertex*> flat;
     flat.reserve(pm.indices.size());
     if (!pm.indices.empty()) {
-        for (uint16_t idx : pm.indices)
+        for (uint32_t idx : pm.indices)
             if (idx < pm.vertices.size()) flat.push_back(&pm.vertices[idx]);
     } else {
         for (const auto& v : pm.vertices) flat.push_back(&v);
@@ -585,7 +585,18 @@ static bool acquireParticleOnOwner(int type, int variant,
     }
     if (v1 <= v0 || v1 > flat.size()) return false;
 
-    const float* fs = (type == 6) ? kFishScale[variant % 10] : nullptr;
+    // 鱼(type6)物种morph索引 — 必须与 vs_particle_mesh.glsl 的 fsv 语义一致:
+    // VS: fsv = clamp(渲染texIdx - 62, 0, 9) → 动态变体10-15(texIdx167-172) 恒9。
+    // 旧 variant%10 对变体≥10取错项(模型体型与GPU渲染不一致 — 验证链失真根因)。
+    int fsv = 0;
+    if (type == 6) {
+        int base = particles::particleTypeTexBase(6);
+        int slot = particles::variantAtlasSlot(base, variant);
+        fsv = slot - base;
+        if (fsv < 0) fsv = 0;
+        if (fsv > 9) fsv = 9;
+    }
+    const float* fs = (type == 6) ? kFishScale[fsv] : nullptr;
     out.verts8.clear();
     out.verts8.reserve((v1 - v0) * 8);
     for (size_t i = v0; i < v1; ++i) {

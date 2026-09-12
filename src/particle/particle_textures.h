@@ -193,6 +193,13 @@ public:
     bool slotUploaded(int slot) const;
     void getSlotDim(int slot, int& w, int& h) const;
 
+    // === #1873(风主): 外部来源贴图直传槽位 — atlas原生支持任意RGBA来源 ===
+    // fbx贴图/文件/网络等外部RGBA进入atlas的统一入口: 自动 box-filter 缩放
+    // (image_transform resizeRGBA, 预乘alpha加权缩小)至槽位尺寸后走
+    // setSlotPixelsAsync 异步上传。尺寸已一致时零拷贝缩放直通。
+    // 返回false=槽无效/管理器未就绪/缩放失败。
+    bool setSlotFromRGBA(int slot, const uint8_t* rgba, int w, int h);
+
 private:
     ptex::TextureAtlas atlas_;
     std::vector<float> atlasUVData_;

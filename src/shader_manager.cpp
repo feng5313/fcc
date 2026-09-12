@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 #include <mutex>
 #include <atomic>
 #include <algorithm>
@@ -87,8 +88,47 @@ unsigned g_inflightInjectGen = 0;               // #1822: 已投递待编译的�
                                                 // clearInjectDirtyIfUnchanged对账后清)
 std::string g_injectsJson;                      // 诊断快照 (代数变化时懒重建)
 unsigned g_injectsJsonGen = 0xFFFFFFFFu;
+unsigned g_injectsJsonContentGen = 0xFFFFFFFFu; // #1873R4: 快照含内容代数(接线诊断)
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
 static const char kInjectTag[] = "@LUA_INJECT:";
+// #1873R4: 形如标记但尾部有其它内容(如注释散文)的行 → 拒绝注入 + 报警去重。
+// key=relPath, value=上次报警的行内容 (同行不重复刷日志)
+std::map<std::string, std::string> g_markerWarned;
+// #1873R4: 诊断 — 已被真标记行接线的 hook 名 (供 getLuaInjectsJson 报告"未接线")
+std::set<std::string> g_markerMatched;
+
+// ---------------------------------------------------------------- #1822 注入标记判定
+// shader_manager.h 的契约: 标记行=**整行**, 形如 `// @LUA_INJECT:hookName`。
+// #1873R4 加固: 旧实现用 `line.find(kInjectTag)` 行内查找, 于是**注释里提到的
+// 标记字面**(如 `// @LUA_INJECT:vs_type_deform 置位(可选...)` 这类说明文字)
+// 会被当成真标记优先命中 → 注入代码被插到该行位置(main() 之外/声明区) →
+// 局部变量全 undefined → **整个 mesh program 编译失败**(而"编译失败保留旧
+// program"机制让画面只静默不变, 极难排查 — #1873 鱼缸已踩坑)。
+// 新判定(严格化, 与文档契约一致):
+//   ① 行首(跳过空白)必须是 "//"; ② 其后(跳过空白)紧跟 kInjectTag;
+//   ③ hook 名之后**只允许空白**(整行就是标记, 不得有散文尾巴);
+//   ④ hook 名非空。
+// ③不满足时记 malformed=true (调用方保留原行并报警, 不静默)。
+static bool matchInjectMarker(const std::string& line, std::string* hookOut,
+                              bool* malformed) {
+    *malformed = false;
+    const size_t tagLen = sizeof(kInjectTag) - 1;
+    size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (i + 1 >= line.size() || line[i] != '/' || line[i + 1] != '/') return false;
+    i += 2;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (line.compare(i, tagLen, kInjectTag) != 0) return false;
+    size_t b = i + tagLen;
+    size_t en = b;
+    while (en < line.size() && (unsigned char)line[en] > ' ') ++en;
+    if (en == b) return false;                    // 无 hook 名
+    size_t k = en;
+    while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) ++k;
+    if (k != line.size()) *malformed = true;      // 尾部有散文 → 不是真标记
+    hookOut->assign(line, b, en - b);
+    return true;
+}
 
 // ---------------------------------------------------------------- #1822 注入拼接
 // 扫描 entry.content 中的 "@LUA_INJECT:hook" 标记行, 整行替换为注册代码,
@@ -117,13 +157,23 @@ static void applyInjectsLocked(ShaderEntry& e) {
         if (eol == std::string::npos) eol = e.content.size();
         std::string line = e.content.substr(pos, eol - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        size_t tag = line.find(kInjectTag);
-        if (tag != std::string::npos) {
-            size_t b = tag + sizeof(kInjectTag) - 1;
-            size_t en = b;
-            while (en < line.size() &&
-                   (unsigned char)line[en] > ' ') en++;
-            std::string hook = line.substr(b, en - b);
+        // #1873R4: 严格标记判定(见 matchInjectMarker) — 拒绝"注释里的标记字面"
+        std::string hook;
+        bool malformed = false;
+        bool isMarker = matchInjectMarker(line, &hook, &malformed);
+        if (isMarker && malformed) {
+            // 形如标记但有尾随内容: 拒绝注入(否则注入代码会插到错误作用域 →
+            // 整 program 编译失败且画面静默不变); 报警不静默(同文件同行去重)。
+            auto& last = g_markerWarned[e.relPath];
+            if (last != line) {
+                last = line;
+                LOGW("[shader] 忽略疑似注入标记行(尾随内容非空, 应为整行 "
+                     "// @LUA_INJECT:hook): %s : %s",
+                     e.relPath.c_str(), line.c_str());
+            }
+            isMarker = false;
+        }
+        if (isMarker) {
             auto it = g_injects.find(hook);
             if (it != g_injects.end() && !it->second.empty()) {
                 if (!lastNl) out += '\n';
@@ -134,6 +184,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
                 out += line;                // hook 未注册: 保留原标记行(注释)
                 lastNl = false;
             }
+            g_markerMatched.insert(hook);   // #1873R4: 诊断 — 该 hook 已接线
             e.injectScanned = true;
         } else {
             if (!lastNl) out += '\n';
@@ -618,6 +669,7 @@ unsigned setLuaInject(const char* hook, const char* code) {
     if (val.empty()) {
         changed = (it != g_injects.end());
         if (changed) g_injects.erase(it);
+        g_markerMatched.erase(key);   // #1873R4: 诊断集同步(清注入=撤销接线记录)
     } else {
         changed = (it == g_injects.end()) || (it->second != val);
         if (changed) g_injects[key] = val;
@@ -639,7 +691,8 @@ unsigned setLuaInject(const char* hook, const char* code) {
 
 const char* getLuaInjectsJson() {
     std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_injectsJsonGen != g_injectGen) {
+    // #1873R4: 缓存签名含内容代数(标记接线集合随内容重扫变化)
+    if (g_injectsJsonGen != g_injectGen || g_injectsJsonContentGen != g_contentGen) {
         std::string out = "{";
         bool first = true;
         for (const auto& kv : g_injects) {
@@ -652,9 +705,25 @@ const char* getLuaInjectsJson() {
             if (!safe) continue;
             out += "\"" + kv.first + "\":" + std::to_string(kv.second.size());
         }
-        out += ",\"gen\":" + std::to_string(g_injectGen) + "}";
+        out += ",\"gen\":" + std::to_string(g_injectGen);
+        // #1873R4: 诊断 — 已由真标记行接线的 hook 列表(空=标记行缺失/写错名 →
+        // 注入代码永远不会被执行! 这是"注册成功但无任何效果"的静默失败唯一线索)
+        out += ",\"matched\":[";
+        bool mf = true;
+        for (const auto& h : g_markerMatched) {
+            if (g_injects.find(h) == g_injects.end()) continue;
+            bool safe = !h.empty();
+            for (char c : h)
+                if (!(isalnum((unsigned char)c) || c == '_')) safe = false;
+            if (!safe) continue;
+            if (!mf) out += ",";
+            mf = false;
+            out += "\"" + h + "\"";
+        }
+        out += "]}";
         g_injectsJson = std::move(out);
         g_injectsJsonGen = g_injectGen;
+        g_injectsJsonContentGen = g_contentGen;
     }
     return g_injectsJson.c_str();   // 有效期: 到下次代数变化 (调用方应立即拷贝)
 }

@@ -22,6 +22,8 @@
 #include "particle_system.h"
 #include "particle_ui.h"       // particleRunOnOwner (#1778-R6 owner线程路由)
 #include "insect_config.h"     // #1880(风主#8681): 昆虫RPC默认发光=ic.glow
+#include "../fbx_model.h"        // #1873: chromaKeyPixels/dilateTransparentPixels
+#include "../fbx_scene_cache.h"  // #1873: set_texture_fbx/set_mesh_fbx 场景缓存
 
 namespace particles {
 
@@ -338,8 +340,24 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("airwaveScale", cfg.airwaveScale);
     rdF("viewAngle", cfg.viewAngle);
     rdF("lightDirStr", cfg.lightDirStr); // #1846c: 调试注入光照强度(彩虹清晰度系数验证)
+    rdF("envAmbientCoef", cfg.envAmbientCoef); // #1873: per-emitter 环境光系数(0~2, 默认1; 光照完备性)
     rdI("emitPositionMode", cfg.emitPositionMode);
     return cfg;
+}
+
+
+// #1873: atlas槽rect变更后推送atlasUVs到主+FS系统(set_pixels/set_texture_fbx
+// 共用) — 旧态: atlasUVs_仅在init时快照一次, 后续槽rect变更对渲染不可见。
+static void pushAtlasUVsToSystems() {
+    using particles::g_particleSystem;
+    using particles::g_particleSystemFS;
+    using particles::g_particleTextures;
+    if (g_particleSystem)
+        g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                      g_particleTextures->getAtlasCount());
+    if (g_particleSystemFS)
+        g_particleSystemFS->setAtlasUVs(g_particleTextures->getAtlasUVs(),
+                                        g_particleTextures->getAtlasCount());
 }
 
 bool rpcParticle(const char* op, const json& args, json& out) {
@@ -555,15 +573,113 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 主+FS系统。旧态: atlasUVs_仅在init时setAtlasUVs一次快照, 后续
         // set_pixels的rect变更对渲染不可见 → FS侧faK=旧rect采样错区域
         // (多鱼同图案/白块, slot_info gen/up=true仍绿灯的"半同步"悬案根因)。
-        if (ok) {
-            if (g_particleSystem)
-                g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
-                                              g_particleTextures->getAtlasCount());
-            if (g_particleSystemFS)
-                g_particleSystemFS->setAtlasUVs(
-                    g_particleTextures->getAtlasUVs(),
-                    g_particleTextures->getAtlasCount());
+        if (ok) pushAtlasUVsToSystems();
+        return true;
+    }
+    // === #1873(风主): fbx 贴图直传槽位 — lua 零像素折腾的一步式通用API ===
+    // args: {type, variant, path, texture=名 | mesh=idx,
+    //        keys?: [{rgb:[r,g,b 0..1], tol, soft}] (<=8, 标准chroma key),
+    //        dilate?: float 透明区边缘扩张轮数}
+    // 流程: 场景缓存取 FbxTexture(mip0) → 按声明 chroma key → dilate →
+    //       resizeRGBA(box-filter 缩至槽尺寸) → setSlotPixelsAsync 异步上传
+    //       → setAtlasUVs 推送主+FS(同 set_pixels 语义)。
+    // 素材幕色语义完全由调用方声明; 不声明 key 时忠实直传(通用默认)。
+    if (!strcmp(op, "set_texture_fbx")) {
+        int type = args.value("type", -1);
+        int variant = args.value("variant", -1);
+        int base = particleTypeTexBase(type);
+        if (base < 0 || variant < 0 || variant >= 16) {
+            out["error"] = "set_texture_fbx: invalid type/variant";
+            return true;
         }
+        if (!g_particleTextures) {
+            out["error"] = "set_texture_fbx: texture manager not ready";
+            return true;
+        }
+        // 同 set_pixels/set_mesh — GL 上传必须 owner 路由激活
+        if (!particles::particleRouteActive()) {
+            out["error"] = "set_texture_fbx: owner route not active yet (retry)";
+            return true;
+        }
+        std::string path = args.value("path", "");
+        auto scene = fccrpc::fbxSceneCacheGet(path);
+        if (!scene) {
+            out["error"] =
+                "set_texture_fbx: no cached scene (fbx.mesh_groups first)";
+            return true;
+        }
+        // 定位贴图: 按名 或 按部件材质
+        const fbx::FbxTexture* tex = nullptr;
+        if (args.contains("texture") && args["texture"].is_string()) {
+            std::string want = args["texture"].get<std::string>();
+            for (const auto& t : scene->textures)
+                if (t.name == want) { tex = &t; break; }
+            if (!tex) {
+                out["error"] = "set_texture_fbx: texture not found: " + want;
+                return true;
+            }
+        } else if (args.contains("mesh")) {
+            int mi = args["mesh"].get<int>();
+            if (mi < 0 || mi >= (int)scene->meshes.size()) {
+                out["error"] = "set_texture_fbx: bad mesh idx";
+                return true;
+            }
+            const auto& m = scene->meshes[mi];
+            int ti = (m.material >= 0 &&
+                      m.material < (int)scene->materials.size())
+                         ? scene->materials[m.material].texture : -1;
+            if (ti < 0 || ti >= (int)scene->textures.size()) {
+                out["error"] = "set_texture_fbx: mesh has no texture";
+                return true;
+            }
+            tex = &scene->textures[ti];
+        } else {
+            out["error"] = "set_texture_fbx: need texture=name or mesh=idx";
+            return true;
+        }
+        if (tex->w <= 0 || tex->h <= 0 || tex->rgba.empty()) {
+            out["error"] = "set_texture_fbx: empty texture";
+            return true;
+        }
+        // mip0 副本(不动场景缓存; tex.rgba 含全 mip 连续存储)
+        std::vector<uint32_t> px(tex->rgba.begin(),
+                                 tex->rgba.begin() +
+                                     (size_t)tex->w * (size_t)tex->h);
+        // 按声明执行 chroma key (素材幕色语义)
+        if (args.contains("keys") && args["keys"].is_array() &&
+            !args["keys"].empty()) {
+            fbx::FbxChromaKey keys[8];
+            int nk = 0;
+            for (const auto& k : args["keys"]) {
+                if (nk >= 8) break;
+                if (!k.contains("rgb") || !k["rgb"].is_array() ||
+                    k["rgb"].size() < 3) continue;
+                for (int c = 0; c < 3; ++c)
+                    keys[nk].rgb[c] = k["rgb"][c].get<float>();
+                keys[nk].tol = k.value("tol", 0.22f);
+                keys[nk].soft = k.value("soft", 0.10f);
+                ++nk;
+            }
+            if (nk > 0)
+                fbx::chromaKeyPixels(px, tex->w, tex->h, keys, nk);
+        }
+        // 透明区边缘扩张(防 mip/双线性拉入幕色残边)
+        if (args.contains("dilate")) {
+            float d = args["dilate"].get<float>();
+            if (d > 0.5f)
+                fbx::dilateTransparentPixels(px, tex->w, tex->h,
+                                             (int)std::ceil(d));
+        }
+        // 槽直传(atlas层自动缩放至槽尺寸+异步上传)
+        int slot = variantAtlasSlot(base, variant);
+        bool ok = g_particleTextures->setSlotFromRGBA(
+            slot, (const uint8_t*)px.data(), tex->w, tex->h);
+        out["ok"] = ok;
+        out["slot"] = slot;
+        out["srcW"] = tex->w;
+        out["srcH"] = tex->h;
+        if (!ok) out["error"] = "set_texture_fbx: setSlotFromRGBA failed";
+        if (ok) pushAtlasUVsToSystems();
         return true;
     }
     if (!strcmp(op, "slot_info")) {
@@ -616,7 +732,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         // 预解析+校验(rpc线程; 避免owner线程抛异常)
         struct MeshIn { std::vector<MeshVertex> verts;
-                        std::vector<uint16_t> idx; };
+                        std::vector<uint32_t> idx; };
         std::vector<MeshIn> parsed;
         for (const auto& v : vars) {
             MeshIn m;
@@ -647,12 +763,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         out["error"] = "set_mesh: index out of range";
                         return true;
                     }
-                    m.idx.push_back((uint16_t)iv);
+                    m.idx.push_back((uint32_t)iv);
                 }
             } else {
                 // 无索引: 顶点直通
                 m.idx.resize(nv);
-                for (int i = 0; i < nv; i++) m.idx[i] = (uint16_t)i;
+                for (int i = 0; i < nv; i++) m.idx[i] = (uint32_t)i;
             }
             if (m.idx.empty() || m.idx.size() % 3 != 0) {
                 out["error"] = "set_mesh: indices must be triangles";
@@ -670,7 +786,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             int off = 0;
             for (const auto& m : parsed) {
                 dst->variantOffsets.push_back(off);
-                for (uint16_t i : m.idx) dst->indices.push_back(i);
+                // #1873: type内全局索引(setMeshData按 vertices[全局idx] 展开;
+                // 局部索引会令变体v1+全部读到v0顶点=渲染碎片根因)
+                for (uint32_t i : m.idx) dst->indices.push_back((uint32_t)(off + i));
                 for (const auto& mv : m.verts) dst->vertices.push_back(mv);
                 off += (int)m.idx.size();
             }
@@ -687,6 +805,132 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
+        return true;
+    }
+    // === #1873(风主): fbx 几何直写 mesh 库 — 薄封装(json↔库层API) ===
+    // 几何归一化/UV编码/部件聚合全部在 ParticleMeshLibrary 层
+    // (buildFbxVariants/commitFbxVariants, particle_mesh.h), 此处仅参数转换。
+    if (!strcmp(op, "set_mesh_fbx")) {
+        int type = args.value("type", -1);
+        if (type < 0 || type >= (int)ParticleType::Count) {
+            out["error"] = "set_mesh_fbx: invalid type";
+            return true;
+        }
+        if (!g_particleMeshes || !g_particleSystem) {
+            out["error"] = "set_mesh_fbx: mesh library not ready";
+            return true;
+        }
+        if (!particles::particleRouteActive()) {
+            out["error"] = "set_mesh_fbx: owner route not active yet (retry)";
+            return true;
+        }
+        std::string path = args.value("path", "");
+        auto scene = fccrpc::fbxSceneCacheGet(path);
+        if (!scene) {
+            out["error"] =
+                "set_mesh_fbx: no cached scene (fbx.mesh_groups first)";
+            return true;
+        }
+        FbxMeshBuildParams bp;
+        bp.yawQuarters = args.value("yawQuarters", 0);
+        bp.fitLength = args.value("fitLength", 0.0f);
+        bp.uvBodyU = args.value("uvBodyU", 0.0f);
+        bp.uvWrap = args.value("uvWrap", false);
+        // #1873 鱼缸(风主): uvRaw=保留来源原生UV — 内置粒子类型的UV是"分区编码"
+        // (tag=floor(u): 尾/背鳍/胸鳍/腹鳍/身体, ufrac=沿体长), fbx素材UV是该素材
+        // 自己的tile域皮肤图坐标, 二者语义无关。uvRaw=true时本体不做分区平移,
+        // 由注入端(VS/FS钩子)按原生UV直采本槽位贴图 + 自绘动画/皮肤。
+        bp.uvRaw = args.value("uvRaw", false);
+        bp.maxTris = args.value("max_tris", 0);
+        bp.wantAnim = args.value("anim", false);
+        // 每fsv体型morph预补偿表 [[x,y,z]×10] (可选; VS端mpos*=fs3还原)
+        if (args.contains("fsScale") && args["fsScale"].is_array()) {
+            for (const auto& fs : args["fsScale"]) {
+                if (!fs.is_array() || fs.size() < 3) continue;
+                bp.fsScale.push_back({fs[0].get<float>(),
+                                      fs[1].get<float>(),
+                                      fs[2].get<float>()});
+            }
+        }
+        if (!args.contains("variants") || !args["variants"].is_array() ||
+            args["variants"].empty() || (int)args["variants"].size() > 16) {
+            out["error"] = "set_mesh_fbx: variants must be 1..16 array";
+            return true;
+        }
+        std::vector<FbxMeshVarSpec> specs;
+        for (const auto& v : args["variants"]) {
+            FbxMeshVarSpec s;
+            s.variant = v.value("variant", -1);
+            s.placeholder = v.value("placeholder", false);
+            s.meshIdx = v.value("mesh", -1);
+            if (v.contains("texture") && v["texture"].is_string())
+                s.texture = v["texture"].get<std::string>();
+            specs.push_back(std::move(s));
+        }
+        std::vector<FbxMeshVarResult> builds;
+        if (!buildFbxVariants(*scene, bp, specs, builds)) {
+            out["error"] =
+                "set_mesh_fbx: build failed (bad variant/parts/size)";
+            return true;
+        }
+        // owner线程: 写库 + 重传主+FS系统(builds值拷贝进lambda)
+        rpcOnOwnerAsync([type, builds] {
+            commitFbxVariants(type, builds);
+        });
+        out["ok"] = true;
+        json vj = json::array();
+        for (const auto& b : builds) {
+            json e;
+            e["variant"] = b.variant;
+            e["nverts"] = b.verts.size();
+            e["uvRaw"] = b.uvRaw;
+            if (bp.wantAnim)
+                e["anim"] = {{"tailZ", b.tailZ}, {"pectZ0", b.pectZ0},
+                             {"pectZ1", b.pectZ1}, {"pectX", b.pectX},
+                             {"bodyHalfW", b.bodyHalfW}};
+            // #1873 鱼缸: 部件分段(名+归一化域bounds+最终UV矩形) — lua按几何/
+            // UV定位鳍/尾/眼动画域(注入GLSL按部件自绘形变用)
+            json pj = json::array();
+            for (const auto& ps : b.parts) {
+                pj.push_back({{"name", ps.name}, {"start", ps.start},
+                              {"count", ps.count},
+                              {"bb", {ps.bmin[0], ps.bmin[1], ps.bmin[2],
+                                      ps.bmax[0], ps.bmax[1], ps.bmax[2]}},
+                              {"uv", {ps.uvmin[0], ps.uvmin[1],
+                                      ps.uvmax[0], ps.uvmax[1]}}});
+            }
+            e["parts"] = std::move(pj);
+            vj.push_back(std::move(e));
+        }
+        out["variants"] = std::move(vj);
+        return true;
+    }
+    // === #1873 鱼缸: restore_mesh — 恢复指定type的内置程序mesh(撤销set_mesh) ===
+    // 关闭扩展时还原内置粒子特效观感; 贴图恢复走 ensure_slots(重新程序生成)。
+    if (!strcmp(op, "restore_mesh")) {
+        int type = args.value("type", -1);
+        if (type < 0 || type >= (int)ParticleType::Count) {
+            out["error"] = "restore_mesh: invalid type";
+            return true;
+        }
+        if (!g_particleMeshes || !g_particleSystem) {
+            out["error"] = "restore_mesh: mesh library not ready";
+            return true;
+        }
+        if (!particles::particleRouteActive()) {
+            out["error"] = "restore_mesh: owner route not active yet (retry)";
+            return true;
+        }
+        rpcOnOwnerAsync([type] {
+            if (!g_particleMeshes->restoreBuiltin(type)) return;
+            g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
+                                          g_particleMeshes->getMeshCount());
+            if (g_particleSystemFS)
+                g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
+                                                g_particleMeshes->getMeshCount());
+        });
+        out["ok"] = true;
+        out["type"] = type;
         return true;
     }
     // === #1873: 世界域查询 — lua生态位布局动态适配(全屏FS系统世界=窗口物理域) ===
@@ -765,6 +1009,72 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["fs"] = dumpSys(g_particleSystemFS);
         return true;
     }
+    // === #1873: mesh库变体顶点流导出(离线核验几何/归一化/部件摆位) ===
+    // args: {type, variant, path} — 与 setMeshData 同构展开索引后写出二进制:
+    //   int32 count, int32 variant, int32 mvidx, int32 nvar, 之后 count×8 float。
+    // 只读诊断(op 不改变任何状态); 走 owner 同步路由避免与 commit 并发撕裂。
+    if (!strcmp(op, "dump_mesh")) {
+        int type = args.value("type", -1);
+        int variant = args.value("variant", 0);
+        std::string path = args.value("path", "temp/mesh_dump.bin");
+        if (type < 0 || type >= (int)ParticleType::Count || !g_particleMeshes) {
+            out["error"] = "dump_mesh: invalid type / mesh library not ready";
+            return true;
+        }
+        int count = 0, mvidx = -1, nvar = 0;
+        std::vector<float> v;
+        bool ok = rpcOnOwnerSync<bool>([&]() -> bool {
+            const ParticleMesh& pm = g_particleMeshes->getMesh(type);
+            if (!pm.valid()) return false;
+            std::vector<const MeshVertex*> flat;   // 展开流(与setMeshData同构)
+            flat.reserve(pm.indices.size());
+            if (!pm.indices.empty()) {
+                for (uint32_t idx : pm.indices)
+                    if (idx < pm.vertices.size()) flat.push_back(&pm.vertices[idx]);
+            } else {
+                for (const auto& mv : pm.vertices) flat.push_back(&mv);
+            }
+            size_t v0 = 0, v1 = flat.size();
+            if (pm.variantOffsets.size() >= 2) {
+                nvar = (int)pm.variantOffsets.size() - 1;
+                mvidx = variant < nvar ? variant : nvar - 1;
+                if (mvidx < 0) mvidx = 0;
+                v0 = (size_t)pm.variantOffsets[mvidx];
+                v1 = (size_t)pm.variantOffsets[mvidx + 1];
+            }
+            if (v1 > flat.size() || v1 <= v0) return false;
+            count = (int)(v1 - v0);
+            v.resize((size_t)count * 8);
+            for (size_t i = v0; i < v1; ++i) {
+                const MeshVertex& mv = *flat[i];
+                float* d = &v[(i - v0) * 8];
+                d[0] = mv.x; d[1] = mv.y; d[2] = mv.z;
+                d[3] = mv.u; d[4] = mv.v;
+                d[5] = mv.nx; d[6] = mv.ny; d[7] = mv.nz;
+            }
+            return true;
+        }, false);
+        if (!ok) {
+            out["error"] = "dump_mesh: variant out of range / empty mesh";
+            return true;
+        }
+        FILE* fp = fopen(path.c_str(), "wb");
+        if (!fp) {
+            out["error"] = "dump_mesh: cannot open " + path;
+            return true;
+        }
+        int hdr[4] = {count, variant, mvidx, nvar};
+        fwrite(hdr, sizeof(int), 4, fp);
+        if (count > 0) fwrite(v.data(), sizeof(float), (size_t)count * 8, fp);
+        fclose(fp);
+        out["ok"] = true;
+        out["count"] = count;
+        out["mvidx"] = mvidx;
+        out["nvar"] = nvar;
+        out["path"] = path;
+        return true;
+    }
+
     if (!strcmp(op, "ensure_slots")) {
         // args: {type, count?} — 内置槽程序化异步生成; 动态槽由set_pixels提供
         int type = args.value("type", -1);
@@ -882,6 +1192,41 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["id"] = id;
         out["fs"] = toFs;
         if (id < 0) out["error"] = "emitters.add failed";
+        // === #1873: 鼠标吸引/驱离强度 (通用API) ===
+        // 背景: env.attractStrength/mouseAttractBase 每帧取自 ParticleUI 的
+        // mouseAttract_(面板滑条vfxC_的影子), 而本RPC直连 ParticleSystem::addEmitter
+        // 不经过面板 → 脚本创建的发射器鼠标交互恒为面板残留值(默认-0.2轻排斥) =
+        // "鼠标交互无效/只能驱离不能吸引"根因。此处按声明写入(缺省不动=零回归)。
+        // 多发射器共享同一 uMouse.z 全局通道: 同批脚本应声明同一极性强度
+        // (鱼缸=整体一套交互极性), 需要 per-emitter 差异化时由注入代码按
+        // extra.y(发射器索引)自行取 emitters[] 的 velParams.z 做幅度缩放。
+        if (args.contains("mouseAttract") && g_particleUI) {
+            float ma = args["mouseAttract"].get<float>();
+            if (ma < -1.0f) ma = -1.0f;
+            if (ma > 1.0f) ma = 1.0f;
+            g_particleUI->setMouseAttract(ma);
+            out["mouseAttract"] = ma;
+        }
+        return true;
+    }
+    // === #1873: 鼠标吸引/驱离强度独立设置 (通用API) ===
+    // 与 emitters.add 的 mouseAttract 同源语义, 但独立成 op — 供脚本在
+    // 发射器已存在时调整交互极性(如菜单切换"吸引/驱离"模式), 或发射器由
+    // 面板创建时补齐交互强度。value: 正=吸引(左键点击=惊散), 负=驱离。
+    // 说明: uMouse.z 是全局通道(所有发射器共享极性), 幅度由各发射器
+    // |vfxC| 缩放 → 本 op 只设极性/基准强度, 不动 per-emitter 幅度。
+    if (!strcmp(op, "set_mouse_attract")) {
+        if (!g_particleUI) {
+            out["error"] = "set_mouse_attract: particle UI not ready";
+            return true;
+        }
+        float v = args.value("value", 0.0f);
+        if (v < -1.0f) v = -1.0f;
+        if (v > 1.0f) v = 1.0f;
+        g_particleUI->setMouseAttract(v);
+        out["ok"] = true;
+        out["value"] = v;
+        out["mode"] = (v > 0.0f) ? "attract" : (v < 0.0f ? "repel" : "off");
         return true;
     }
     if (!strcmp(op, "emitters.remove")) {

@@ -167,6 +167,16 @@ struct FbxTextureKeyParams {
 };
 bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p);
 
+// #1873: 像素级通用色度键/透明区边缘扩张 — applyTextureKeys 的独立算子形态。
+// 对单张 RGBA8 像素缓冲(uint32 打包, 顶行在前)按声明参数执行, 无场景依赖,
+// 供粒子贴图直传(set_texture_fbx)等外部管线复用:
+//   chromaKeyPixels: 标准 chroma key 滤镜(语义同 applyTextureKeys ①)。
+//   dilateTransparentPixels: 全透像素 RGB ← 邻域不透明色均值扩张
+//     (alpha 恒 0; 色源每轮外扩一圈, 双缓冲防链式串染); iters=扩张轮数。
+void chromaKeyPixels(std::vector<uint32_t>& px, int w, int h,
+                     const FbxChromaKey* keys, int nkeys);
+void dilateTransparentPixels(std::vector<uint32_t>& px, int w, int h, int iters);
+
 // 运行期姿态评估: 对 clip 在 time 秒处插值出每节点 local TRS → 组合 world。
 // worlds: 输出 nodes.size() 个世界矩阵; 无动画时 = bind pose。
 void evaluatePose(const FbxSceneData& s, int clipIdx, double time,

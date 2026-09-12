@@ -274,12 +274,19 @@ void main(){
         // 随机选择变体
         texIdx = e.typeParams.y + floor(rnd()*numVariants);
     }
-    uint variant = uint(max(0.0, texIdx - typeBase));
-    // #1873 鱼缸: 变体10-15 → atlas动态域槽(167+variant-10) — 类型域
-    // base+10..15与其他类型内置槽冲突(如type6鱼72=雨滴槽), 动态变体位
-    // 统一映射TEX_DYN_BASE动态域(C++ variantAtlasSlot同源, 三路消费:
-    // 锁定e.typeParams.y(CPU已映射)/烟花vPick/随机numVariants)
-    if(variant >= 10u) texIdx = 167.0 + float(variant) - 10.0;
+    // #1873 变体号解析: texIdx 有两个合法域——
+    //   ①类型域 base+variant (v0..15): 随机变体路径 / 旧数据
+    //   ②动态域 TEX_DYN_BASE+variant-10 = 167+ (variant>=10 的 atlas槽,
+    //     与 particle_textures.h variantAtlasSlot/TEX_DYN_BASE 严格同源):
+    //     CPU锁定变体(emitter.textureIndex>=0)时 g.typeParams[1] 已是该值
+    //     (particle_system_opengl uploadEmitterData) — 旧代码对该值再算
+    //     texIdx-typeBase(167-62=105)并二次映射成262+ → 越界槽+variant恒被
+    //     钳15 = 动态变体(10-15)贴图/变体号全错根因。
+    // 修复: 167域反推变体号; 且仅当 texIdx 仍在类型域时才做167映射。
+    uint variant;
+    if(texIdx >= 167.0) variant = uint(texIdx - 167.0) + 10u;
+    else                variant = uint(max(0.0, texIdx - typeBase));
+    if(variant >= 10u && texIdx < 167.0) texIdx = 167.0 + float(variant) - 10.0;
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
             float la[10]=float[10](0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65);

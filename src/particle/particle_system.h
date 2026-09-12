@@ -49,6 +49,11 @@ enum class ParticleType : uint32_t {
     Splash      = 14,  // [已删除] 旧独立水花 — 加载时重映射为 Ripple
     Ripple      = 15,  // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
     Insect      = 16,  // 昆虫 (3D模型+活动翅膀+鼠标交互)
+    // #1873(风主#8694): 鱼缸 — 独立粒子特效类别(≠内置"鱼群"): 用 fbx 鱼类模型
+    // (res/fish.fbx 全部素材) + 侧视视角 + 不受水面mask限制; 行为/动画由扩展
+    // (extensions/fishtank/fish.lua) 经 shader 注入钩子自绘(摆尾/鱼鳍/生态行为)。
+    // 与 Snow(鱼群) 完全分离: 独立 mesh 库槽位/独立贴图槽(动态域)/独立渲染分支。
+    FishTank    = 17,
     Count
 };
 
@@ -72,6 +77,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Splash:    return "水波"; // 旧槽位名 → 全图水波
         case ParticleType::Ripple:    return "水波";
         case ParticleType::Insect:    return "昆虫";
+        case ParticleType::FishTank:  return "鱼缸"; // #1873: 独立鱼类类别(fbx素材+侧视)
         default: return "未知";
     }
 }

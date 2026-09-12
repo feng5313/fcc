@@ -6,6 +6,7 @@
 #include "insect_config.h"
 #include "log.h"
 #include "platform_time.h" // platformGetTime (#1599 worker计时)
+#include "image_transform.h" // #1873: setSlotFromRGBA box-filter缩放
 
 #include <cstdlib>
 #include <string>
@@ -1153,6 +1154,22 @@ bool ParticleTextureManager::setSlotPixelsAsync(int slot, const uint8_t* rgba,
 
 bool ParticleTextureManager::slotGenerated(int slot) const {
     return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotGenerated_[slot] : false;
+}
+
+// === #1873(风主): 外部RGBA来源直传槽位 — 自动缩放至槽尺寸后走异步上传 ===
+bool ParticleTextureManager::setSlotFromRGBA(int slot, const uint8_t* rgba,
+                                             int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return false;
+    if (!layoutReady_) computeLayout();  // 无GL调用, 任意线程安全
+    if (slot < 0 || slot >= TEX_SLOT_CAPACITY) return false;
+    int sw = 0, sh = 0;
+    getSlotDim(slot, sw, sh);
+    if (sw <= 0 || sh <= 0) return false;
+    if (w == sw && h == sh) return setSlotPixelsAsync(slot, rgba, w, h);
+    // box-filter 缩放至槽尺寸 (缩小保真防摩尔纹/放大预乘alpha双线性)
+    std::vector<uint8_t> resized = resizeRGBA(rgba, w, h, sw, sh);
+    if (resized.empty()) return false;
+    return setSlotPixelsAsync(slot, resized.data(), sw, sh);
 }
 bool ParticleTextureManager::slotUploaded(int slot) const {
     return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotUploaded_[slot] : false;

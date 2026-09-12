@@ -618,14 +618,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // #1869(风主): 小鱼(fsv5)摆尾幅度×0.5 — 小鱼体型小(swimHz 3.2最快
         // +beatE机动满档), 同幅度观感摆动过猛; 频率保持(灵动节律不变, 只压幅)
         if(fsv == 5) sway *= 0.5;
-        // --- R16尾鳍俯视水平化 已废弃(#1776风主#?视角0俯视尾90度扭曲根治) ---
-        //     旧设计: 程序化竖直平面尾(x≈0)俯视侧边对相机=细缝 → 绕原点roll 90°
-        //     放倒成水平扇。#1776 FBX素材鱼尾鳍=真实三维几何(竖直月牙尾/叉尾),
-        //     roll把尾鳍背腹方向硬转到左右方向=整尾放倒扭曲+尾根与身体撕裂。
-        //     真实素材俯视显示竖直薄边=物理正确, 不再做程序化作弊。
-        // (R10c: 旧bodyWavePh/wag驻波相位已废 — 尾鳍摆动相位统一为
-        //  身体行波尾端ωt+φ-2.33, 见下方wagW)
-        if(!glideFish){
+        // #1873 鱼缸(风主): uvRaw来源(扩展用外部素材原生UV, 如fbx鱼缸)无内置
+        // UV分区语义(u∈[0,1)=尾/u∈[4,5)=身体...) — 内置分区驱动的变体(尾鳍
+        // 分支muv.x<1 / 身体行波tAlong=muv.x-4)对原生UV**语义全错**(尾摆会把
+        // 整鱼当尾鳍刚体旋转, 行波相位沿贴图u轴乱跳=摆尾动画与体长无关)。
+        // 故 uvRaw 网格跳过内置分区变形, 由 vs_type_deform 注入端按**几何**
+        // (mpos.z 体长轴) 自绘摆尾/鱼鳍动画(材质声明 uvRaw 见 ParticleMesh::uvRaw)。
+        if(!glideFish && meshInfo[ti].w == 0){
             // --- 尾鳍整体摆动: 绕Y轴左右侧摆 (#1784: 删鳐翼拍/鲸豚俯仰分支, 全物种统一竖尾侧摆) ---
             // #R9n69: rootZ按物种体长计算(新mesh尾根锚定t=0.965, y居中后渲染系z≈0.465len)
             //         鳍根增益归零(根部=体表锚定点静止贴体, 摆幅沿弦向渐增)
@@ -916,6 +915,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // type(uint) / mpos,mnor,mnorTrue,muv / fvidx(变体号) / seed,seedN /
     // pitch,roll(可修改, 下方通用旋转消费) / size / pVel / splashW /
     // varParams SSBO(type*64+variant*4: shape/fallA/fallB/user) / uTime。
+    // ⚠ 本文件内注入标记字面(kInjectTag, 见 shader_manager.h)必须**唯一**且仅
+    // 出现在本标记行 — 任何注释里出现该字面都会被优先命中 → 注入代码插到
+    // main() 之外 → 局部变量全 undefined(C1503) → mesh program 编译失败
+    // (静默保留旧 shader, 画面不变)。#1873R4 已在 shader_manager.cpp 加固为
+    // "行首//+整行"严格判定并对形如标记的行告警, 但注释仍应避免出现该字面。
     // 编译失败由 reloadPrograms 兜底保留旧 program(画面不崩)。
     // @LUA_INJECT:vs_type_deform
     // #1686b: 云雾/烟雾 per-emitter 风致平流drive/风向 —
@@ -1282,6 +1286,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // z/y消费(俯视yawRaw=atan(-vx,vy)=头≡屏幕运动方向)承载严格对齐语义;
     // VS直接用CS持久化yaw(25%EMA微调混合保持废除 — 该混合使mesh朝向偏离
     // CS yaw=渲染与物理朝向不一致), pitch按全3D速度精确计算
+    // 正确性(平视 camPitchAng=0): yaw=atan(-vx,-vz)+pitch=atan(vy,|vxz|)
+    //   ⇒ 头(-Z)经Rx(pitch)Ry(yaw) = normalize(vel) 三维精确对齐 —— **侧视鱼缸
+    //   同样成立**(鱼缸发射器 viewAngle=0.5 → camPitchAng=0 → CS camPitchAngF
+    //   =0 → yawRaw=atan(-vx,-vz) 平视原语义)。故侧视朝向**无需任何扩展专用
+    //   shader 分支**: 扩展只需在 cs_fish_behavior 注入里把 yawVel 钉到屏幕速度
+    //   方向(侧视语义)即可, VS 内置本块自动给出三维精确姿态。
+    //   (#1873R4: 曾在此加过 tankFishFlag>0.5 的"鱼缸heading"专用块 + 本块
+    //     tankFishFlag<0.5 门控 — 该块只做Ry(yaw)不做Rx(pitch), 头恒无Y分量
+    //     =鱼上浮时头仍水平指屏侧(侧身平移观感), 且与CS侧yaw语义重复。已撤销。)
     if(type==6u){
         float spdHf = length(pVel.xz);
         // #8314-5: pitch门控改全3D速度(6,16)px/s — 旧水平速度门控(40,75)在

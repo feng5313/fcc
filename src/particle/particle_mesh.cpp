@@ -4,9 +4,11 @@
 #include "particle_mesh.h"
 #include "noise_engine.h"
 #include "particle_system.h"
+#include "particle_registry.h"  // #1873: particleTypeTexBase(commitFbxVariants)
 #include "insect_config.h"
 #include "fish_mesh_data.h"
 #include "log.h"
+#include "../fbx_model.h"   // #1873: fbx来源变体构建
 #include <cmath>
 #include <cstring>
 #include <algorithm>
@@ -28,7 +30,7 @@ static inline float clampf(float v, float lo, float hi){ return v<lo?lo:(v>hi?hi
 static inline float smoothstepT(float t) { t = clampf(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
 
 // 辅助函数
-static void pushTri(std::vector<uint16_t>& idx, uint16_t a, uint16_t b, uint16_t c) {
+static void pushTri(std::vector<uint32_t>& idx, uint32_t a, uint32_t b, uint32_t c) {
     idx.push_back(a); idx.push_back(b); idx.push_back(c);
 }
 
@@ -1680,7 +1682,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
 // 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
 // ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
-static const uint32_t MESH_CACHE_VERSION = 308; // #1784: 鱼群mesh重构=头文件内嵌基础mesh(fish_mesh_data.h)+VS物种scale表 — 老cache强制重建
+static const uint32_t MESH_CACHE_VERSION = 309; // #1873: indices升uint32(type内全局索引域; 97K顶点fbx鱼缸超uint16) — 老cache强制重建
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -1698,7 +1700,7 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
         fwrite(&ic, 4, 1, fp);
         fwrite(&m.textureIndex, 4, 1, fp);
         if (vc > 0) fwrite(m.vertices.data(), sizeof(MeshVertex), vc, fp);
-        if (ic > 0) fwrite(m.indices.data(), sizeof(uint16_t), ic, fp);
+        if (ic > 0) fwrite(m.indices.data(), sizeof(uint32_t), ic, fp);
         // #1762: variantOffsets入cache — 不存则加载后空→均匀步长错位(见上)
         int nvo = (int)m.variantOffsets.size();
         fwrite(&nvo, 4, 1, fp);
@@ -1733,7 +1735,7 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
         }
         if (ic > 0) {
             meshes[i].indices.resize(ic);
-            if (fread(meshes[i].indices.data(), sizeof(uint16_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
+            if (fread(meshes[i].indices.data(), sizeof(uint32_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
         }
         // #1762: 读回variantOffsets (v304格式; 非均匀变体mesh缺它=均匀步长错位)
         int nvo = 0;
@@ -1878,6 +1880,79 @@ bool initParticleMeshes() {
     return g_particleMeshes->init();
 }
 
+// #1873 鱼缸: 恢复指定type的内置程序mesh — 与 initFromScratch 同源逐type重建
+// (撤销 Lua set_mesh 的整type替换; restore_mesh rpc op 后端)。volBox 系每帧
+// 重新生成一次成本可忽略(仅restore时调用)。
+bool ParticleMeshLibrary::restoreBuiltin(int type) {
+    if (type < 0 || type >= (int)ParticleType::Count) return false;
+    if ((int)meshes.size() != (int)ParticleType::Count) meshes.resize((int)ParticleType::Count);
+    switch (type) {
+        case 0: meshes[0] = generateLeafMesh(24, 20, 0.45f, 1.0f); return true;
+        case 1: meshes[1] = generatePetalMesh(24, 20, 0.55f); return true;
+        case 2: meshes[2] = generateDandelionMesh(7); return true;
+        case 3: meshes[3] = generatePaperMesh(0.15f); return true;
+        case 5: {   // Bird: 10变体合并(与initFromScratch同构)
+            ParticleMesh& bird = meshes[5];
+            bird = ParticleMesh{};
+            for (int v = 0; v < 10; v++) {
+                ParticleMesh bm = generateBirdMesh(v);
+                bird.variantOffsets.push_back((int)bird.indices.size());
+                uint16_t offset = (uint16_t)bird.vertices.size();
+                for (auto& vtx : bm.vertices) bird.vertices.push_back(vtx);
+                for (auto idx : bm.indices)
+                    bird.indices.push_back((uint16_t)(idx + offset));
+            }
+            bird.variantOffsets.push_back((int)bird.indices.size());
+            bird.textureIndex = 0;
+            return true;
+        }
+        case 6: {   // 鱼群: 单chunk基础mesh(fish_mesh_data.h)
+            ParticleMesh& fish = meshes[6];
+            fish = generateFishBaseMesh();
+            fish.variantOffsets.push_back(0);
+            fish.variantOffsets.push_back((int)fish.indices.size());
+            fish.textureIndex = 0;
+            return true;
+        }
+        case 7: case 9: case 10:
+            meshes[type] = generateVolumeBoxMeshSubdiv(6); return true;
+        case 8: {   // 雪雹: 10变体合并
+            ParticleMesh& bolt = meshes[8];
+            bolt = ParticleMesh{};
+            for (int v = 0; v < 10; v++) {
+                ParticleMesh bm = generateSnowBoltBodyMesh(v, 1 + v * 7u);
+                bolt.variantOffsets.push_back((int)bolt.indices.size());
+                uint16_t offset = (uint16_t)bolt.vertices.size();
+                for (auto& vtx : bm.vertices) bolt.vertices.push_back(vtx);
+                for (auto idx : bm.indices)
+                    bolt.indices.push_back((uint16_t)(idx + offset));
+            }
+            bolt.textureIndex = 0;
+            bolt.variantOffsets.push_back((int)bolt.indices.size());
+            return true;
+        }
+        case 11: case 12:
+            meshes[type] = generateVolumeBoxMesh(); return true;
+        case 16: {  // 昆虫: 10变体合并
+            ParticleMesh& insect = meshes[16];
+            insect = ParticleMesh{};
+            g_insectVertsPerVariant = 0;
+            for (int v = 0; v < 10; v++) {
+                ParticleMesh im = generateInsectMesh(v);
+                if (v == 0) g_insectVertsPerVariant = (int)im.vertices.size();
+                uint16_t offset = (uint16_t)insect.vertices.size();
+                for (auto& vtx : im.vertices) insect.vertices.push_back(vtx);
+                insect.variantOffsets.push_back((int)insect.indices.size());
+                for (auto idx : im.indices) insect.indices.push_back(idx + offset);
+            }
+            insect.textureIndex = 0;
+            insect.variantOffsets.push_back((int)insect.indices.size());
+            return true;
+        }
+        default: return false;   // 4/13/14/15 无实体mesh
+    }
+}
+
 void shutdownParticleMeshes() {
     delete g_particleMeshes;
     g_particleMeshes = nullptr;
@@ -1886,6 +1961,257 @@ void shutdownParticleMeshes() {
 bool saveParticleMeshCache(const char* path) {
     if (!g_particleMeshes) return false;
     return g_particleMeshes->saveCache(path);
+}
+
+// ============================================================================
+// #1873(风主): fbx 来源变体构建 — mesh库原生支持外部fbx模型(声明见头文件)
+// ============================================================================
+bool buildFbxVariants(const fbx::FbxSceneData& scene,
+                      const FbxMeshBuildParams& p,
+                      const std::vector<FbxMeshVarSpec>& specs,
+                      std::vector<FbxMeshVarResult>& out) {
+    out.clear();
+    if (specs.empty() || specs.size() > 16) return false;
+    // 绕Y轴 yawQ×90°: q=-1 → (x,y,z)→(-z,y,x) (det=+1, 法线同变换)
+    const int q = ((p.yawQuarters % 4) + 4) % 4;   // 归一到 0..3
+    const float ca = (q & 1) ? 0.0f : 1.0f;
+    const float sa = (q == 1) ? 1.0f : (q == 3) ? -1.0f : 0.0f;
+    auto rotP = [&](float x, float y, float z, float& ox, float& oy, float& oz) {
+        ox = ca * x + sa * z;
+        oy = y;
+        oz = -sa * x + ca * z;
+    };
+    for (const FbxMeshVarSpec& spec : specs) {
+        out.push_back({});
+        FbxMeshVarResult& vo = out.back();
+        vo.variant = spec.variant;
+        vo.uvRaw = p.uvRaw;   // #1873: 来源原生UV(渲染端跳过内置分区路径)
+        if (spec.variant < 0 || spec.variant >= 16) return false;
+        // 占位变体: 3顶点微三角(渲染路径不采样的群槽占位)
+        if (spec.placeholder) {
+            const float ph[3 * 8] = {
+                0, 0, -0.1f, 4.5f, 0.5f, 0, 0, 1,
+                0.005f, 0, -0.1f, 4.5f, 0.5f, 0, 0, 1,
+                0, 0.005f, -0.1f, 4.5f, 0.5f, 0, 0, 1};
+            for (int k = 0; k < 3; ++k) {
+                MeshVertex mv;
+                mv.x = ph[k*8]; mv.y = ph[k*8+1]; mv.z = ph[k*8+2];
+                mv.u = ph[k*8+3]; mv.v = ph[k*8+4];
+                mv.nx = ph[k*8+5]; mv.ny = ph[k*8+6]; mv.nz = ph[k*8+7];
+                vo.verts.push_back(mv);
+            }
+            continue;
+        }
+        // 定位部件集: 按材质贴图名聚合 或 指定单部件
+        std::vector<const fbx::FbxMesh*> parts;
+        if (!spec.texture.empty()) {
+            for (const auto& m : scene.meshes) {
+                int ti = (m.material >= 0 && m.material < (int)scene.materials.size())
+                             ? scene.materials[m.material].texture : -1;
+                if (ti >= 0 && ti < (int)scene.textures.size() &&
+                    scene.textures[ti].name == spec.texture)
+                    parts.push_back(&m);
+            }
+            if (parts.empty()) return false;
+        } else if (spec.meshIdx >= 0 &&
+                   spec.meshIdx < (int)scene.meshes.size()) {
+            parts.push_back(&scene.meshes[spec.meshIdx]);
+        } else {
+            return false;
+        }
+        // 展开顶点(geometryToWorld后; maxTris均匀抽样) + 全件bounds
+        struct Part { std::vector<float> p, n, uv; };
+        std::vector<Part> pv;
+        float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
+        float bxx = -1e30f, byx = -1e30f, bzz = -1e30f;
+        for (const fbx::FbxMesh* m : parts) {
+            pv.push_back({});
+            Part& dst = pv.back();
+            size_t nTris = m->vertexCount / 3;
+            size_t stride = 1;
+            if (p.maxTris > 0 && nTris > (size_t)p.maxTris)
+                stride = (nTris + p.maxTris - 1) / p.maxTris;
+            for (size_t t = 0; t < nTris; t += stride) {
+                for (int k = 0; k < 3; ++k) {
+                    size_t i = t * 3 + k;
+                    fbxm::Vec3 pos = fbxm::mat4TransformPoint(
+                        m->geometryToWorld, {m->px[i], m->py[i], m->pz[i]});
+                    fbxm::Vec3 nn = fbxm::mat4TransformDir(
+                        m->geometryToWorld,
+                        {m->nx.empty() ? 0.f : m->nx[i],
+                         m->ny.empty() ? 0.f : m->ny[i],
+                         m->nz.empty() ? 1.f : m->nz[i]});
+                    float nl = std::sqrt(nn.x*nn.x + nn.y*nn.y + nn.z*nn.z);
+                    if (nl > 1e-9f) { nn.x /= nl; nn.y /= nl; nn.z /= nl; }
+                    dst.p.push_back(pos.x); dst.p.push_back(pos.y);
+                    dst.p.push_back(pos.z);
+                    dst.uv.push_back(m->u.empty() ? 0.f : m->u[i]);
+                    dst.uv.push_back(m->v.empty() ? 0.f : m->v[i]);
+                    dst.n.push_back(nn.x); dst.n.push_back(nn.y);
+                    dst.n.push_back(nn.z);
+                    bxn = std::min(bxn, pos.x); bxx = std::max(bxx, pos.x);
+                    byn = std::min(byn, pos.y); byx = std::max(byx, pos.y);
+                    bzn = std::min(bzn, pos.z); bzz = std::max(bzz, pos.z);
+                }
+            }
+        }
+        // 归一化基准: 旋转前X跨度=全长; 中心=全件bounds中心
+        const float span = std::max(bxx - bxn, 1e-6f);
+        const float s = p.fitLength > 0 ? p.fitLength / span : 1.0f;
+        const float cx = (bxn + bxx) * 0.5f, cy = (byn + byx) * 0.5f,
+                    cz = (bzn + bzz) * 0.5f;
+        // 该变体的体型morph预补偿(VS端 mpos*=fs3 还原, 保持FBX原生体型)
+        float fs[3] = {1.0f, 1.0f, 1.0f};
+        if (!p.fsScale.empty()) {
+            int fi = std::min(spec.variant, (int)p.fsScale.size() - 1);
+            fs[0] = p.fsScale[fi][0];
+            fs[1] = p.fsScale[fi][1];
+            fs[2] = p.fsScale[fi][2];
+        }
+        // 逐部件变换 → 顶点流 + 归一化域per-part bounds(动画分类)
+        std::vector<std::array<float, 6>> partBb(pv.size());
+        for (size_t pi = 0; pi < pv.size(); ++pi) {
+            Part& src = pv[pi];
+            const size_t nv = src.p.size() / 3;
+            float pmn[3] = {1e30f, 1e30f, 1e30f};
+            float pmx[3] = {-1e30f, -1e30f, -1e30f};
+            float uvmn[2] = {1e30f, 1e30f};      // 最终UV域(含wrap/平移) AABB
+            float uvMx[2] = {-1e30f, -1e30f};
+            for (size_t i = 0; i < nv; ++i) {
+                float ox, oy, oz, nx, ny, nz;
+                rotP(src.p[i*3] - cx, src.p[i*3+1] - cy,
+                     src.p[i*3+2] - cz, ox, oy, oz);
+                ox *= s; oy *= s; oz *= s;
+                rotP(src.n[i*3], src.n[i*3+1], src.n[i*3+2], nx, ny, nz);
+                // bounds用补偿前归一化域(与动画阈值语义一致)
+                float* vals[3] = {&ox, &oy, &oz};
+                for (int c = 0; c < 3; ++c) {
+                    pmn[c] = std::min(pmn[c], *vals[c]);
+                    pmx[c] = std::max(pmx[c], *vals[c]);
+                }
+                float uu = src.uv[i*2], vv = src.uv[i*2+1];
+                if (p.uvWrap) {
+                    uu -= std::floor(uu);
+                    vv -= std::floor(vv);
+                }
+                // #1873 鱼缸: uvRaw=保持来源原生UV(不平移到内置分区tag区);
+                // 渲染端注入代码按原生UV直接采样本槽位贴图(fbx 2×2 tile皮肤图)。
+                if (!p.uvRaw)
+                    uu += p.uvBodyU;
+                uvmn[0] = std::min(uvmn[0], uu); uvMx[0] = std::max(uvMx[0], uu);
+                uvmn[1] = std::min(uvmn[1], vv); uvMx[1] = std::max(uvMx[1], vv);
+                // 体型morph预补偿(除法) + 法线*fs归一
+                MeshVertex mv;
+                mv.x = ox / fs[0]; mv.y = oy / fs[1]; mv.z = oz / fs[2];
+                mv.u = uu; mv.v = vv;
+                float fx = nx * fs[0], fy = ny * fs[1], fz = nz * fs[2];
+                float fl = std::sqrt(fx*fx + fy*fy + fz*fz);
+                if (fl > 1e-9f) { fx /= fl; fy /= fl; fz /= fl; }
+                mv.nx = fx; mv.ny = fy; mv.nz = fz;
+                vo.verts.push_back(mv);
+            }
+            partBb[pi] = {pmn[0], pmn[1], pmn[2], pmx[0], pmx[1], pmx[2]};
+            // #1873 鱼缸: 部件分段清单(名+顶点区间+归一化域bounds) — 供注入端
+            // 按部件名(眼/鳃/背鳍/胸鳍/尾鳍)定位自绘动画域, 而非bounds启发式。
+            {
+                FbxMeshVarResult::PartSpan ps;
+                // 部件名=实例节点名(ufbx mesh 节点名, 同 fbx.mesh_groups 输出;
+                // FbxMesh 本身无序名 — 名称在节点表上)。越界/无名=空串。
+                if (parts[pi] && parts[pi]->node >= 0 &&
+                    parts[pi]->node < (int)scene.nodes.size())
+                    ps.name = scene.nodes[parts[pi]->node].name;
+                ps.start = (int)(vo.verts.size()) - (int)nv;
+                ps.count = (int)nv;
+                for (int c = 0; c < 3; ++c) {
+                    ps.bmin[c] = pmn[c];
+                    ps.bmax[c] = pmx[c];
+                }
+                ps.uvmin[0] = uvmn[0]; ps.uvmin[1] = uvmn[1];
+                ps.uvmax[0] = uvMx[0]; ps.uvmax[1] = uvMx[1];
+                vo.parts.push_back(std::move(ps));
+            }
+        }
+        // 动画阈值分类(归一化域): 身体=最大包围盒体积部件;
+        // 尾鳍=尾部35%区非身体部件(枢轴取其z下界); 胸鳍=中段横向宽部件
+        if (p.wantAnim && !pv.empty()) {
+            float fmn[3] = {1e30f, 1e30f, 1e30f};
+            float fmx[3] = {-1e30f, -1e30f, -1e30f};
+            for (auto& b : partBb)
+                for (int c = 0; c < 3; ++c) {
+                    fmn[c] = std::min(fmn[c], b[c]);
+                    fmx[c] = std::max(fmx[c], b[c + 3]);
+                }
+            const float zSpan = fmx[2] - fmn[2];
+            size_t bodyIdx = 0;
+            float bestVol = -1;
+            for (size_t pi = 0; pi < partBb.size(); ++pi) {
+                auto& b = partBb[pi];
+                float vol = (b[3]-b[0]) * (b[4]-b[1]) * (b[5]-b[2]);
+                if (vol > bestVol) { bestVol = vol; bodyIdx = pi; }
+            }
+            float tailZ = fmx[2] - zSpan * 0.30f;
+            float pz0 = 1e30f, pz1 = -1e30f, pX = 0;
+            for (size_t pi = 0; pi < partBb.size(); ++pi) {
+                if (pi == bodyIdx) continue;
+                auto& b = partBb[pi];
+                if (b[5] > fmx[2] - zSpan * 0.35f)
+                    tailZ = std::min(tailZ, b[2]);
+                float zc = (b[2] + b[5]) * 0.5f;
+                if (std::fabs(zc) < zSpan * 0.3f &&
+                    (b[3] - b[0]) > zSpan * 0.06f) {
+                    pz0 = std::min(pz0, b[2]);
+                    pz1 = std::max(pz1, b[5]);
+                    pX = std::max(pX, std::max(std::fabs(b[0]),
+                                               std::fabs(b[3])));
+                }
+            }
+            float bodyHalfW = std::max(std::fabs(partBb[bodyIdx][0]),
+                                       std::fabs(partBb[bodyIdx][3]));
+            if (pX < bodyHalfW * 1.05f) pX = bodyHalfW * 1.05f;
+            if (pz0 > pz1) { pz0 = -0.05f; pz1 = 0.05f; }
+            vo.tailZ = std::max(tailZ, fmn[2] + zSpan * 0.55f);
+            vo.pectZ0 = pz0; vo.pectZ1 = pz1; vo.pectX = pX;
+            vo.bodyHalfW = bodyHalfW;
+        }
+        if (vo.verts.size() >= 1u << 20) return false;   // uint32域防御(单变体上限1M)
+    }
+    return true;
+}
+
+bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
+    ParticleMesh* dst = g_particleMeshes ? g_particleMeshes->mutableMesh(type)
+                                         : nullptr;
+    if (!dst || builds.empty()) return false;
+    dst->vertices.clear();
+    dst->indices.clear();
+    dst->variantOffsets.clear();
+    // #1873 鱼缸: 全变体同源 → uvRaw 由首个变体决定(上传端写meshInfo.w,
+    // VS/FS据此跳过内置UV分区动画/皮肤路径)
+    dst->uvRaw = builds.front().uvRaw;
+    int off = 0;
+    // 变体号升序写入(与 set_mesh 槽序同构, VS按variantOffsets寻址)
+    std::vector<const FbxMeshVarResult*> seq;
+    for (const auto& b : builds) seq.push_back(&b);
+    std::sort(seq.begin(), seq.end(),
+              [](const FbxMeshVarResult* a, const FbxMeshVarResult* b2) {
+                  return a->variant < b2->variant;
+              });
+    for (const FbxMeshVarResult* vo : seq) {
+        dst->variantOffsets.push_back(off);
+        for (size_t i = 0; i < vo->verts.size(); ++i) {
+            dst->indices.push_back((uint32_t)(off + (uint32_t)i));  // type内全局索引
+            dst->vertices.push_back(vo->verts[i]);
+        }
+        off += (int)vo->verts.size();
+    }
+    dst->variantOffsets.push_back(off);
+    dst->textureIndex = particleTypeTexBase(type);
+    g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
+                                  g_particleMeshes->getMeshCount());
+    if (g_particleSystemFS)
+        g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
+                                        g_particleMeshes->getMeshCount());
+    return true;
 }
 
 } // namespace particles

@@ -2454,8 +2454,18 @@ int main(int argc, char **argv) {
           wp.turbAmp, wp.windPhase, wp.turbPhase, wp.gustAmp);
     }
 
-    if (particles::g_particleUI->isActive() && !g_viewer.isVideo &&
-        !g_viewer.isAnimatedGif) {
+    // #1873: FS全屏粒子pass 解耦于粒子面板开关(isActive) — 脚本/RPC 注册的
+    // FS 发射器(extensions 全屏鱼缸)必须自行上屏: 面板未开时 isActive()=false,
+    // 旧单一门控令 renderFsToPixels 恒早退 = RPC 发射器存在但粒子永不出生
+    // (风主需求"右键菜单开关鱼缸"必须不依赖粒子面板)。主系统pass 仍严格由
+    // isActive 门控(零回归); FS pass 由 hasFsEmitters() 门控(含"FS系统有
+    // 活跃发射器"与"面板slot组含FS id"两种来源)。
+    const bool partVideoBlocked = (g_viewer.isVideo || g_viewer.isAnimatedGif);
+    const bool mainPassOn =
+        !partVideoBlocked && particles::g_particleUI->isActive();
+    const bool fsPassOn =
+        !partVideoBlocked && particles::g_particleUI->hasFsEmitters();
+    if (fsPassOn || mainPassOn) {
       // ===== #1855R2→R3: 全屏粒子pass — 先于图片RT渲染(不同FBO, 顺序无关) =====
       // 发射位置=全屏(5)的slot的粒子在独立全屏RT渲染(物理域=RT px, 独立FS粒子
       // 系统), PBO回读(预乘RGBA)后由主线程consume上传流式纹理+DComp合成交换链
@@ -2477,6 +2487,10 @@ int main(int argc, char **argv) {
         if (r.fsRendered)
             fsFramePublish(s_fsPwPx, fsw, fsh);  // #1873: FS层快照发布
       }
+
+      // #1873: 仅FS pass (面板未开) → 主系统pass整段跳过, 与整块早退同语义
+      // (r.rendered=false 原样返回; 主系统粒子/水面波等零影响)
+      if (!mainPassOn) return r;
 
       // ---- 零拷贝路径 (仅legacy; interop的NV mutex/GL lock与主线程DXGI
       // Present并发会驱动级死锁——#1778-R6实测1/8复现t=10s冻结于present段,
@@ -6161,13 +6175,18 @@ int main(int argc, char **argv) {
       // ★早期post: pwMode下dimsLoaded即可入(无需contentReady) — 帧参数只
       // 需图像尺寸算ImageArea RT, 不需图像内容; worker哑帧等精确RT尺寸,
       // 早post避免哑帧退回4K屏幕尺寸(33MB回读+宽高比错位)
+      // #1873(扩展全屏鱼缸): 门控须含 hasFsEmitters() — 脚本/RPC 注册的 FS 发射器
+      // 面板未开时 isActive()=false, 旧门控令主循环根本不投递粒子帧 → FS pass 永不
+      // 执行("右键菜单开关鱼缸"必须不依赖粒子面板)。FS 发射器存在即视为需要粒子帧。
+      const bool fsOnlyGate = particles::g_particleUI &&
+                              particles::g_particleUI->hasFsEmitters();
       if ((contentReady || (s_pwMode && g_viewer.dimsLoaded)) &&
           s_particleInitDone &&
           (particlesReadyFlag() ||
            (s_pwMode && particles::g_particleUI &&
-            particles::g_particleUI->isActive())) &&
+            (particles::g_particleUI->isActive() || fsOnlyGate))) &&
           particles::g_particleUI && glParticleCtx &&
-          particles::g_particleUI->isActive() &&
+          (particles::g_particleUI->isActive() || fsOnlyGate) &&
           !aq::effectsDisabled() &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         int particleW = g_dx11.width;
@@ -6374,7 +6393,9 @@ int main(int argc, char **argv) {
 
       // 粒子未激活时清理残留纹理
       // #1855R3: FS纹理清理+overlay隐藏
-      if (particles::g_particleUI && !particles::g_particleUI->isActive()) {
+      // #1873: 面板未开但有 FS 发射器(脚本鱼缸)时禁止清理/隐藏 — 否则鱼缸不可见
+      if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
+          !particles::g_particleUI->hasFsEmitters()) {
         if (s_fsParticleTex) {
           dx11DestroyTexture(s_fsParticleTex);
           s_fsParticleTex = 0;
@@ -6383,7 +6404,8 @@ int main(int argc, char **argv) {
         dx11FsOverlayClearPresent(); // #1870: 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();
       }
-      if (particles::g_particleUI && !particles::g_particleUI->isActive() && s_particleTex) {
+      if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
+          !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
         if (s_particleTex != s_particleInterop.dxTexId)
           dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;

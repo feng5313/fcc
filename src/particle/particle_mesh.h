@@ -17,7 +17,13 @@
 // ============================================================================
 #include <cmath>
 #include <cstdint>
+#include <array>
+#include <string>
 #include <vector>
+
+namespace fbx {
+struct FbxSceneData;   // 前置声明(fbx来源构建; 实现见 particle_mesh.cpp)
+}
 
 namespace particles {
 
@@ -32,7 +38,9 @@ struct MeshVertex {
 
 struct ParticleMesh {
     std::vector<MeshVertex> vertices;
-    std::vector<uint16_t> indices;
+    // #1873: uint32 — 多变体合并mesh的type内全局索引域(97K+顶点的fbx鱼缸
+    // 超 uint16)。indices仅CPU展开flat流消费(setMeshData), 不上GPU零影响。
+    std::vector<uint32_t> indices;
     int textureIndex = 0;
     // R10f(风主#8292指示废除"10变体tri数一致"狗屁限制): 多变体合并mesh的
     // 每变体起始展开顶点偏移表(indices展开后顶点流中的绝对偏移, 共N+1项,
@@ -40,6 +48,11 @@ struct ParticleMesh {
     // 空 → 兼容旧"均匀步长"模式(meshInfo.z=展开顶点数/变体数)。
     // 允许各变体顶点数/tri数完全不同 (鳐鞭尾2880 vs 鲨双叶2976 vs 鲸豚3000...)
     std::vector<int> variantOffsets;
+    // #1873 鱼缸: 原始UV标志 — true=顶点UV是该来源(如fbx)的原生UV, 未经
+    // 内置粒子类型的UV分区编码(内置鱼/鸟/昆虫的 [tag, tag+1) 分区语义)。
+    // 渲染端(VS/FS)据此跳过内置分区动画/皮肤路径, 由注入端自行消费原生UV
+    // (采样槽位rect + 自绘动画)。上传端写入 meshInfo[type].w 供VS读取。
+    bool uvRaw = false;
 
     bool valid() const { return !vertices.empty() && !indices.empty(); }
 };
@@ -109,6 +122,64 @@ int getInsectVertsPerVariant();
 // 翅膀贴图: TEX_FLY_BASE(52)+variant(0..9)
 ParticleMesh generateBirdMesh(int variant);
 
+// ============================================================================
+// #1873(风主): fbx 来源变体构建 — mesh库原生支持外部fbx模型作为变体来源
+// ============================================================================
+// lua/脚本只声明语义(轴向/归一化/UV身体区/部件清单), 全部几何处理在库层完成:
+//   部件收集(geometryToWorld后) → 全件bounds → 绕Y旋转/中心化/全长归一化
+//   → UV tile域解码+身体区平移 → MeshVertex直通流(无索引)。
+// 动画阈值(可选): 身体=最大包围盒体积部件; 尾鳍枢轴=尾部35%区部件z下界;
+//   胸鳍域=中段横向宽部件。输出均归一化域, 供 set_params user 通道消费。
+struct FbxMeshVarSpec {
+    int variant = -1;             // 0..15
+    bool placeholder = false;     // true=3顶点占位(渲染不采样的群槽)
+    int meshIdx = -1;             // 指定单部件; -1=按texture名聚合
+    std::string texture;          // 材质贴图名(短文件名, 同 fbx mesh_groups)
+};
+struct FbxMeshVarResult {
+    int variant = -1;
+    std::vector<MeshVertex> verts;  // 直通顶点流(无索引)
+    // 动画阈值(wantAnim=true时有效)
+    float tailZ = 0, pectZ0 = 0, pectZ1 = 0, pectX = 0, bodyHalfW = 0;
+    // 部件名清单(与verts同序的部件分段: [start,len]顶点区间), 供lua侧按部件
+    // 名(眼/鳃/背鳍/胸鳍/尾鳍)定位自绘动画域 — 内置语义(bounds启发式)不够用时用。
+    // bmin/bmax=归一化几何域AABB; uvmin/uvmax=**最终顶点UV域**(uvWrap已fract,
+    // 含uvBodyU平移) — 注入端可用 uvmin/uvmax 精确圈出某部件(如胸鳍成对共享
+    // UV矩形 → 单矩形即覆盖左右两侧), 与几何AABB互为补充。
+    struct PartSpan { std::string name; int start; int count;
+                      float bmin[3]; float bmax[3];
+                      float uvmin[2]; float uvmax[2]; };
+    std::vector<PartSpan> parts;
+    bool uvRaw = false;             // 本变体UV=来源原生UV(见 FbxMeshBuildParams::uvRaw)
+};
+struct FbxMeshBuildParams {
+    int yawQuarters = 0;      // 绕Y轴 90°×k 旋转 (-1 = (x,y,z)→(-z,y,x): 头-X→-Z)
+    float fitLength = 0;      // 全长(旋转前X跨度)归一化到该值 (0=不缩放)
+    float uvBodyU = 0;        // UV u 平移到 [uvBodyU, uvBodyU+1) 身体区
+    bool uvWrap = false;      // tile域UV fract解码 (v∈[1,2)→[0,1))
+    // #1873 鱼缸: 保留来源原生UV(不平移/不分区) — 渲染端由注入代码自绘皮肤。
+    // true 时 uvBodyU 忽略; uvWrap 仍生效(tile域fract解码=原生皮肤图域)。
+    bool uvRaw = false;
+    int maxTris = 0;          // 每部件三角形均匀抽样上限 (0=全量)
+    bool wantAnim = false;    // 计算并输出动画阈值
+    // 每fsv体型morph预补偿表(除法; VS端 mpos*=fs3 还原 — 抵消渲染管线对
+    // 该type的内置体型缩放, 保持FBX原生体型)。空=不补偿。
+    // 变体v取表项 min(v, 表长-1)。法线*fs后归一化。
+    std::vector<std::array<float, 3>> fsScale;
+    // #1873 鱼缸: 内置体型morph是否为单位(1,1,1) — 非单位时渲染端mpos*=fs3。
+    // uvRaw来源(fbx)无内置体型语义, 由调用方直接置1(表语义不同: 该表是
+    // "内置kFishScale对FBX体型的污染"补偿, uvRaw下应传全1)。
+};
+// 构建变体顶点流(rpc线程纯CPU; 不触碰库/GPU)。
+// 返回false=参数/部件定位失败。单变体须 <65536 顶点(uint16 索引域)。
+bool buildFbxVariants(const fbx::FbxSceneData& scene,
+                      const FbxMeshBuildParams& p,
+                      const std::vector<FbxMeshVarSpec>& specs,
+                      std::vector<FbxMeshVarResult>& out);
+// 将已构建变体序列替换写入type的mesh库 + setMeshData 重传主+FS系统。
+// 必须在 owner 路由上下文调用(GL操作)。
+bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds);
+
 
 // ============================================================================
 // 模型库: 所有粒子类型的3D模型
@@ -129,6 +200,11 @@ public:
     // === Mesh Cache (预生成, 避免每次运行时生成82728顶点) ===
     bool saveCache(const char* path);
     bool loadCache(const char* path);
+
+    // #1873 鱼缸: 恢复指定type的内置程序mesh — 撤销 set_mesh 的整type替换
+    // (restore_mesh rpc op 后端; 关闭扩展时还原内置粒子特效观感)。
+    // 返回false=该type无内置生成器。调用方负责随后 setMeshData 重传GPU。
+    bool restoreBuiltin(int type);
 
 private:
     std::vector<ParticleMesh> meshes;
