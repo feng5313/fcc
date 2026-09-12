@@ -17,7 +17,7 @@ build\Release\fcc.exe <图片或目录>   :: 运行
 - **改 Shader（res/shaders/）和 Lua（lua/）无需编译**，运行期热加载
 - 首次构建自动初始化 submodule + 预构建第三方库，耗时几分钟正常
 
-## 2. 目录（只记重点）
+## 2. 关键代码
 
 ```
 src/main_dx11.cpp        ★ 主入口（DX11+DComp；main.cpp 是 GL 参考实现）

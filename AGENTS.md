@@ -6,3 +6,4 @@
 主分支运行install.bat编译安装，非主分支运行build.bat编译，禁止直接调用cmake！ 修改Shader和lua脚本不需要编译！
 不要乱杀fcc.exe进程！ 只能杀和目标fcc.exe路径完全一样的进程！
 禁止在桌面区域显示测试窗口，以免打扰机主工作！
+阅读 docs/dev-begin.md 开发新手指引！
