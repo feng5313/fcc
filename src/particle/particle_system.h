@@ -653,6 +653,11 @@ public:
     /// 预编译全屏雨 shader (供 --gen-gl-shader-cache 等离线场景调用)
     void ensureRainShader();
 
+    /// #1878: 预编译 billboard pass 渲染程序 (particle_render) — 离线gen场景
+    /// 无 bb 类型发射器(4/9/10/13/16/8), render() 内懒加载不会触发 → 首跑
+    /// 现场编译。与 ensureRainShader 同模式, 供 --gen-shader-cache 调用。
+    void ensureRenderProgram();
+
     /// #1632: 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();

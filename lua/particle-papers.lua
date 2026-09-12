@@ -306,8 +306,13 @@ local function b64(s)
 end
 
 -- ============================================================================
--- ★ #8445 报纸 V形折叠 — vertex shader 代码(本脚本持有, 注入运行)
+-- ★ #8445 报纸 V形折叠 — vertex shader 注入代码 (snippet 文件持有, 注入运行)
 -- ============================================================================
+-- #1878: 注入 GLSL 外置为 shader 目录 snippet 文件 — <本文件所在>/../res/
+-- shaders/particle/inject (开发树) 或 /../shaders/particle/inject (安装版),
+-- 文件名(去.glsl)=hook名。与 --gen-shader-cache 预热共享同一份源码:
+-- 预热按注入版编译缓存 + 本脚本运行时提交相同代码串 → 缓存键一致 →
+-- 安装后首跑即命中 (根治"首次运行粒子特效延迟数秒现场编译")。
 -- 经 fcc.rpc("shader","set_inject",{hook="vs_type_deform"}) 注入
 -- vs_particle_mesh 的 @LUA_INJECT:vs_type_deform 标记行, 每帧GPU执行。
 -- 作用域(vs_particle_mesh 钩子处可见变量):
@@ -317,215 +322,78 @@ end
 -- GPU每帧读 → 折叠连续平滑, lua零每帧几何计算)。
 -- 几何: 两翼绕脊线(muv.y=0.5)旋转 — y投影收窄(cos)+翼z深度(sin) = 真3D
 -- 折叠任意视角可辨(旧bendV²纯z平移透视差1.2%不可见的根治)。
-local NEWSPAPER_VS_DEFORM = [[
-// === #1822 lua注入: 报纸(fvidx==0) 气动V形折叠 — 纯GPU每帧, lua零每帧 ===
-// 折角=uTime多频呼吸(泊松感)+per-particle相位差+发射器面板风增强
-// (风主#8496禁止每帧lua: 状态机全部移入本GLSL, lua仅启动时提交一次)
-if(type==3u && fvidx==0){
-    float phN = fract(seed * 0.013) * 6.2832;
-    // 阵风脉冲化(#8499风现实): 尖峰=快速折起, 谷底=完全展开驻留。
-    // ★v13占比修复(风主#8505"全是折叠态毫无随机性"): v9/v10的pow6/5/6+
-    //   门槛smoothstep(0.15,0.62)+基线0.18 → sin正半周50%时间foldAng>25°
-    //   = 空中纸多数时间半折。v13: pow8/6/7压窄峰(sin>0.87才峰)+门槛抬高
-    //   (0.35,0.80)+基线0.12 → 可感知折叠(>29°)占比~19%/频, 三频并集~30%
-    //   — 空中2/3展开1/3折叠; 频率个体系数+相位差 → 谁在折完全随机
-    // v12个体节奏: 频率×(0.78+0.5*rndF) 每片折-展周期各异(CS同款同步)
-    float rndF = fract(sin(seed * 0.0617) * 43758.5453);
-    float fqN = 0.78 + 0.50 * rndF;
-    float p1N = pow(max(0.0, sin(uTime * 0.45 * fqN + phN)), 8.0);
-    float p2N = pow(max(0.0, sin(uTime * 0.23 * fqN + phN * 2.1)), 6.0) * 0.85;
-    float p3N = pow(max(0.0, sin(uTime * 0.71 * fqN + phN * 3.3)), 7.0) * 0.7;
-    float pulseN = max(p1N, max(p2N, p3N));
-    // 发射器面板风增强(VS直读emitters SSBO): 大风→折态驻留加深
-    float wStrN = 0.0;
-    int emIdN = int(particleData[base + 21]);
-    if(emIdN >= 0 && emIdN < uEmitterWindCount)
-        wStrN = clamp(length(emitters[emIdN].windEnv.xy) / 14.0, 0.0, 1.0);
-    // ★v10解锁展开(风主#8501"只会折叠不会展开"根因): 旧driveN含动压加法项
-    //   (+0.45*|pVel|/700) = 折态→快坠→动压恒≥0.3 → drive永不回落 → 永不展开
-    //   的正反馈锁死! v10: driveN=pulse+基线+面板风(风驱动折起, 无坠速锁死);
-    //   动压改乘法深度调制: 坠越快折痕越深(气动→折叠), 但pulse谷底foldAng≈0
-    //   强制完全展开(重力项锁不死展开) — 真双向: 风折/坠深/风停展开
-    float dynN = clamp(length(pVel) / 700.0, 0.0, 1.0);
-    // v13: 基线0.18→0.12(谷底更彻底展开); 面板风0.5→0.55(风=折叠主因)
-    float driveN = clamp(pulseN + 0.12 + 0.55 * wStrN, 0.0, 1.0);
-    // v13门槛(0.15,0.62)→(0.35,0.80): 只有真脉冲峰才折(起折0.25s仍凌厉),
-    // 峰平台drive>0.8=全折角; 深折1.62→1.50rad(86°, 细条不至于过分)
-    float foldAng = min(mix(0.05, 1.50, smoothstep(0.35, 0.80, driveN))
-                  * (0.90 + 0.20 * seedN)
-                  * (0.80 + 0.45 * dynN), 1.75);
-    if(foldAng > 0.002){
-        // ★v9对折几何修复(风主#8492"重叠报纸不是V形折叠"根因):
-        // 旧公式右翼z+=mx*fs/左翼z-=-mx*fs → 两翼一前一后=S形扭麻花,
-        // 且与法线旋转(下sgn逻辑=右翼Ry(+φ)左翼Ry(-φ)=∧形对折)不一致!
-        // 真对折=两翼绕竖直折痕相向合拢 → 位置z同向(两翼同侧向后窝,
-        // ∧形折痕朝相机突出), 与法线旋转严格一致, 折痕光影几何统一;
-        // x投影收窄+翼z深度=真3D折叠任意视角可辨
-        float fs = sin(foldAng), fc = cos(foldAng);
-        float mx = mpos.x;
-        mpos.x = mx * fc;
-        mpos.z -= abs(mx) * fs;
-        float sgn = (mx >= 0.0) ? 1.0 : -1.0;
-        mnor = normalize(vec3(mnor.x * fc + sgn * mnor.z * fs,
-                              mnor.y,
-                              mnor.z * fc - sgn * mnor.x * fs));
-        mnorTrue = normalize(vec3(mnorTrue.x * fc + sgn * mnorTrue.z * fs,
-                                  mnorTrue.y,
-                                  mnorTrue.z * fc - sgn * mnorTrue.x * fs));
-    }
-    // v9: 删除旧 mnor.z+0.3 伪倾斜覆盖 — type3基础块(L495, 全变体)已有同款,
-    // 此处重复叠加会压缩两翼法线差 → 折痕明暗对比减弱(#8498时代遗产);
-    // 不锁姿态: 对折形变叠加自然翻滚, per-particle相位差群体永不整齐划一
-}
-// === #1822 lua注入: type3纸片 出生/消失淡入淡出0.6s(风主#8503) ===
-// 同type16昆虫birthScale/deathScale语义(vs_particle_mesh L1505-1516):
-// mesh整体均匀缩放(mpos×k ≡ size×k, mesh粒子worldPos=pos+rp*size) —
-// 出生0.6s从0.3倍平滑长到全尺寸, 消亡最后0.6s缩回0.3倍, 告别瞬发闪现。
-// 全type3变体生效(报纸/纸巾/信纸/废纸×3/彩屑×4); vLifeRatio/initLife
-// 均在本钩子前声明(vs_particle_mesh L288/L148), 均匀缩放不改法线。
-// ★必须if(type==3u)包裹: 注入点在main顶层(L911), 裸语句会波及全部粒子类型
-if(type==3u){
-    float ageSecF = (1.0 - vLifeRatio) * initLife;
-    float remainSecF = vLifeRatio * initLife;
-    float birthSF = smoothstep(0.0, 0.60, ageSecF);
-    float deathSF = smoothstep(0.0, 0.60, remainSecF);
-    mpos *= mix(0.3, 1.0, birthSF * deathSF);
-}
-]]
+local srcInfo = debug.getinfo(1, "S").source
+local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
+
+-- #1878: snippet 目录定位 + 读取 (fcc.read_file 走宽字符路径, Unicode安全)
+local SNIPPET_NAMES = { "vs_type_deform", "cs_paper_aero", "fs_paper_color" }
+local function injectDir()
+  local d = THIS_PATH:match("^(.*)[\\/]") or "."
+  local cands = {
+    d .. "/../res/shaders/particle/inject",   -- 开发树: <repo>/lua -> res/
+    d .. "/../shaders/particle/inject",       -- 安装版: <安装>/lua -> shaders/
+  }
+  for _, c in ipairs(cands) do
+    if fcc.file_exists(c .. "/" .. SNIPPET_NAMES[1] .. ".glsl") then return c end
+  end
+  return nil
+end
+local function loadSnippet(name)
+  local dir = injectDir()
+  if not dir then return nil end
+  return fcc.read_file(dir .. "/" .. name .. ".glsl")
+end
+
+local NEWSPAPER_VS_DEFORM = loadSnippet("vs_type_deform")
 
 -- ★ 报纸折态 compute shader 气动(纯GPU): foldC(折叠状态真值)直接驱动 —
 --   v10: 气动不再用坠速间接推断(spdN在速度未起时气动修正不生效),
 --   改为与VS完全同源的foldC直接缩放气动参数 = 真"折叠/展开→气动变化":
 --   折起→翻滚骤停+低阻疾坠+滑翔关闭; 展开→全量恢复自然乱舞缓降。
 --   CS每帧本就执行注入代码 = 气动联动在GPU, lua零参与。
-local PAPER_CS_AERO = [[
-// === #1822 lua注入: 报纸(pv3==0) 折态气动+姿态收敛 — CS每帧GPU执行 ===
-// ★v10双向闭环(风主#8501气动↔折叠):
-//   ①气动→折叠(VS): 阵风脉冲+面板风→折起; 动压乘法加深折痕(不锁死展开)
-//   ②折叠→气动(CS): foldC直接缩放 — 折态: 翻滚停/低阻疾坠/滑翔关;
-//     展开: 气动全量恢复乱舞缓降。foldC=与VS同源重算(同pow6/5/6同smoothstep)
-// ★折态姿态收敛(#8501"折叠后下落姿态毫无变化"): foldC驱动翻滚扭矩/角速度
-//   强衰减+pitch朝个体对齐角收敛+roll回正 = 折叠前后姿态剧变(挺括定向
-//   滑落), 展开恢复自然乱舞; 目标角带seed偏移±0.28rad → 挺括但不整齐
-//   划一(非#8498全锁)。写回链: 钩子改pitch/roll/pitchVel局部量→L3366
-//   积分块→L4390写p.rotation/p.angVel
-if(pv3==0u){
-    // ── foldC: 与VS折叠驱动v12完全同源(pulse三频max+基线+面板风; 无坠速项;
-    //    rndF频率个体系数与VS同公式同seed → 折叠与姿态收敛严格同步) ──
-    float phC = fract(seed * 0.013) * 6.2832;
-    float fqC = 0.78 + 0.50 * fract(sin(seed * 0.0617) * 43758.5453);
-    // v13同步VS: pow8/6/7窄峰+门槛(0.35,0.80)+基线0.12+风0.55 — foldC只在
-    // 真脉冲峰激活(占比~30%), 姿态收敛/气动切换与折叠严格同相
-    float q1C = pow(max(0.0, sin(time * 0.45 * fqC + phC)), 8.0);
-    float q2C = pow(max(0.0, sin(time * 0.23 * fqC + phC * 2.1)), 6.0) * 0.85;
-    float q3C = pow(max(0.0, sin(time * 0.71 * fqC + phC * 3.3)), 7.0) * 0.7;
-    float wStrC = 0.0;
-    int emIdC = int(p.extra.y);
-    if(emIdC >= 0 && emIdC < uEmitterWindCount)
-        wStrC = clamp(length(emitters[emIdC].windEnv.xy) / 14.0, 0.0, 1.0);
-    float driveC = clamp(max(q1C, max(q2C, q3C)) + 0.12 + 0.55 * wStrC, 0.0, 1.0);
-    float foldC = smoothstep(0.35, 0.80, driveC);
-    // ── v12个体随机化(风主#8502"下落行为太统一缺少翻滚随机性"):
-    // 每片永续的翻滚/自旋/阻力个体系数(seed派生, 与折态无关) —
-    // 群体翻滚幅度/快慢/沉浮节奏各异, 同变体也无两只相同
-    float rndT = fract(sin(seed * 0.0521) * 43758.5453);
-    float rndD = fract(sin(seed * 0.0291) * 16384.0 + 0.5);
-    paperFA.y *= 0.55 + 1.00 * rndT;        // 翻滚扭矩个体0.55~1.55
-    paperFA.z *= 0.50 + 1.20 * rndD;        // yaw自旋个体0.50~1.70
-    paperFB.z *= 0.85 + 0.30 * rndT;        // 阻力个体0.85~1.15(沉浮快慢差异)
-    // ── ②折叠→气动: foldC直接驱动(折态果→气动变, 展开即恢复; v12折态保留翻滚余量) ──
-    paperFA.y *= mix(1.0, 0.35, foldC);     // 折态→翻滚骤减但保留35%(半折纸风中仍晃翻)
-    paperFA.x *= mix(1.0, 0.55, foldC);     // flutterMul: 折态→颤振减弱
-    paperFB.z *= mix(1.0, 0.50, foldC);     // dragMul: 折态→阻力降→疾坠
-    paperFB.y *= mix(1.0, 0.0, foldC);      // glide: 折态滑翔关闭(纯落体), 展开缓降
-    // ── v12风力/湍流响应修复(风主#8502"湍流参数毫无效果"):
-    // 根因①: cs_physics L3316纸片扭矩块无turbFactor项 → 湍流滑条对纸片
-    //   翻滚零接入(叶子L3294/L3312有pitchNoise*turbFactor, 纸片分支漏配);
-    // 根因②: windFactor=0.32落叶级 → 面板风力推纸片弱。
-    // 注入修复: 风感×2.2(0.32→0.70大而轻纸片, 滑条仍线性) + 湍流感×1.8
-    //   (drift漂移L656同步) + 补齐湍流翻滚扭矩(perlin噪声×turbFactor,
-    //   个体系数0.4~1.6×seed→群体翻滚各不相同; 折态×(1-0.7foldC)气动稳)
-    windFactor *= 2.2;
-    turbFactor *= 1.8;
-    float turbPk = max(turbFactor, 0.6) * 20.0;
-    float turbGate = 1.0 - 0.7 * foldC;
-    pitchVel += perlin3D(vec3(seed * 0.1, time * 0.8, pos.y * 0.008))
-              * turbPk * (0.4 + 1.2 * rndT) * dt * turbGate;
-    yawVel   += perlin3D(vec3(seed * 0.05, time * 0.5, seed * 0.3))
-              * turbPk * 0.45 * dt * turbGate;
-    // ── 折态姿态收敛(v12调柔保留翻滚余量): 目标角=对齐角+大范围个体偏移
-    // (pitch±46°/roll±26°)+折痕气动钟摆微摆 — 折叠前后姿态剧变且折态彼此
-    // 不同, 收敛率放慢(pitch 1.2/roll 1.6)留自然残摆
-    if(foldC > 0.003){
-        paperFA.z *= mix(1.0, 0.45, foldC);   // yawSpin: 折态自旋减半保留
-        pitchVel *= mix(1.0, 0.88, foldC);
-        float tpC = floor(pitch / 3.14159 + 0.5) * 3.14159
-                  + (seedA - 0.5) * 1.6
-                  + sin(time * 1.3 + seedC * 6.2832) * 0.10;
-        pitch += (tpC - pitch) * min(0.5, 1.2 * foldC * dt);
-        float trC = (seedB - 0.5) * 0.9
-                  + sin(time * 1.1 + seedA * 6.2832) * 0.08;
-        roll += (trC - roll) * min(0.5, 1.6 * foldC * dt);
-    }
-}
-]]
+-- #1878: 内容外置 inject/cs_paper_aero.glsl (与预热共享源码)。
+local PAPER_CS_AERO = loadSnippet("cs_paper_aero")
 
 -- ★ 彩纸屑随机色 FS 注入(纯lua, 风主#8505"未指定自定义颜色时每片出生随机"):
 --   fs_particle_mesh 通用分支 @LUA_INJECT:fs_paper_color 标记行(本体仅标记)。
 --   hue=-1哨兵(未指定色)→vAtlasColor=1直通贴图色路径; 红38/金39/蓝40按
 --   vSeed每片固定随机色相旋转(出生即定, 一生不变, HSL转HSV域); 彩虹41
 --   保持渐变语义; vAtlasColor=0(用户指定色)不进本分支(自定义色优先)
-local PAPER_FS_COLOR = [[
-// === #1822 lua注入: 彩纸屑每片随机色相+金属光泽(未指定自定义颜色时) ===
-// 随机色相: 红槽38/金39/蓝40; 彩虹41保持渐变; 报纸等其他变体不旋转
-if(vType==3u && vTexIdx>=38 && vTexIdx<=40){
-    float hpR = fract(vSeed * 0.0457) * 360.0;
-    vec3 hsvC = rgb2hsv(col);
-    hsvC.x = fract(hsvC.x + hpR / 360.0);
-    col = hsv2rgb(hsvC);
-}
-// ★金属光泽(风主#8506): 全彩纸屑变体38-41 — 铝箔/金属彩带质感。
-// 方向高光(per-emitter光方向fsLightDir+视图空间法线) + 广域反光 +
-// 掠射角闪光(翻滚时不同朝向闪烁=金属片特征)
-if(vType==3u && vTexIdx>=38 && vTexIdx<=41){
-    vec3 Lm = fsLightDir();
-    vec3 Nm = normalize(vNormalVS);
-    if(Nm.z < 0.0) Nm = -Nm;                          // 纸片双面
-    vec3 Hm = normalize(Lm + vec3(0.0, 0.0, 1.0));    // V=(0,0,1)视图空间
-    float specM  = pow(max(dot(Nm, Hm), 0.0), 28.0);  // 尖锐镜面高光
-    float sheenM = pow(max(dot(Nm, Lm), 0.0), 3.0);   // 广域金属反光
-    float glintM = pow(1.0 - abs(Nm.z), 6.0);         // 掠射角边缘闪光
-    col += vec3(1.0, 0.98, 0.92) * specM * 0.9;
-    col += col * sheenM * 0.45;
-    col += vec3(1.0, 0.99, 0.95) * glintM * 0.35;
-}
-]]
+-- #1878: 内容外置 inject/fs_paper_color.glsl (与预热共享源码)。
+local PAPER_FS_COLOR = loadSnippet("fs_paper_color")
 
 -- 提交全部 shader 注入(幂等: 内容相同注入代数不变不重编)
+-- #1878: snippet文件缺失时code=nil → rpc端code缺省=清除该hook(恢复标记行)
+-- + 本侧打印缺失警告(部署错误必须暴露, 不静默吞)。
 local function submitShaders()
-  local r1 = fcc.rpc("shader", "set_inject",
-                     { hook = "vs_type_deform", code = NEWSPAPER_VS_DEFORM })
-  local r2 = fcc.rpc("shader", "set_inject",
-                     { hook = "cs_paper_aero", code = PAPER_CS_AERO })
-  local r3 = fcc.rpc("shader", "set_inject",
-                     { hook = "fs_paper_color", code = PAPER_FS_COLOR })
-  local ok1 = type(r1) == "table" and r1.ok == true
-  local ok2 = type(r2) == "table" and r2.ok == true
-  local ok3 = type(r3) == "table" and r3.ok == true
-  print("[papers] shader注入: vs_type_deform=" .. tostring(ok1) ..
-        " cs_paper_aero=" .. tostring(ok2) ..
-        " fs_paper_color=" .. tostring(ok3) ..
-        " (gen=" .. tostring(r1 and r1.gen or "?") .. "/" ..
-        tostring(r2 and r2.gen or "?") .. "/" ..
-        tostring(r3 and r3.gen or "?") .. ")")
-  return ok1 and ok2 and ok3
+  local items = {
+    { hook = "vs_type_deform", code = NEWSPAPER_VS_DEFORM },
+    { hook = "cs_paper_aero",  code = PAPER_CS_AERO },
+    { hook = "fs_paper_color", code = PAPER_FS_COLOR },
+  }
+  local oks, gens = {}, {}
+  for k, it in ipairs(items) do
+    if it.code == nil then
+      print("[papers] 警告: snippet缺失 " .. it.hook ..
+            ".glsl (inject目录定位失败) — 该注入跳过")
+      oks[k] = false
+      gens[k] = "?"
+    else
+      local r = fcc.rpc("shader", "set_inject", { hook = it.hook, code = it.code })
+      oks[k] = type(r) == "table" and r.ok == true
+      gens[k] = (r and r.gen) and r.gen or "?"
+    end
+  end
+  print("[papers] shader注入: vs_type_deform=" .. tostring(oks[1]) ..
+        " cs_paper_aero=" .. tostring(oks[2]) ..
+        " fs_paper_color=" .. tostring(oks[3]) ..
+        " (gen=" .. tostring(gens[1]) .. "/" ..
+        tostring(gens[2]) .. "/" .. tostring(gens[3]) .. ")")
+  return oks[1] and oks[2] and oks[3]
 end
 
 -- ── #8445 报纸气动状态机(低频参数驱动; 折叠形变在VS) ─────────────────────
--- THIS_PATH: source 惯用取文件路径 — 兼容宿主 chunkname 无"@"前缀的
--- 情形(旧版 lua_plugin loadbuffer 无@ → sub(2)砍首字符 → fileSig 永败)
-local srcInfo = debug.getinfo(1, "S").source
-local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
+-- THIS_PATH 已在 snippet 加载段定义(#1878 前移: injectDir 依赖它)
 local function fileSig(path)
   local f = io.open(path, "rb")
   if not f then return nil end
@@ -536,22 +404,41 @@ local function fileSig(path)
   return h
 end
 
+-- #1878: snippet文件hash(fcc.read_file宽字符路径, Unicode安全) — watchdog
+-- 并入监视: 编辑inject/*.glsl → 重载本脚本 → 重新读取+提交注入+热编译
+local function snippetsSig()
+  local dir = injectDir()
+  if not dir then return "" end
+  local parts = {}
+  for _, n in ipairs(SNIPPET_NAMES) do
+    local d = fcc.read_file(dir .. "/" .. n .. ".glsl")
+    if d then
+      local h = 5381
+      for i = 1, #d do h = (h * 33 + d:byte(i)) % 4294967296 end
+      parts[#parts + 1] = tostring(h)
+    else
+      parts[#parts + 1] = "?"
+    end
+  end
+  return table.concat(parts, "|")
+end
+
 
 -- ── 热重载watchdog(#8448/#8476): 文件热更新必需 — 唯一常驻回调, 0.5Hz
 -- 双稳确认仅读文件hash(#8496禁止的是每帧做实际工作的lua — 折叠/气动已
 -- 全部GPU化, watchdog仅服务热更新能力)
 if not _G.__PAPERS_WD then
   _G.__PAPERS_WD = true
-  local wdSig = fileSig(THIS_PATH)
+  local wdSig = tostring(fileSig(THIS_PATH)) .. "|" .. snippetsSig()
   fcc.on_update(function(t)
     if not _G.__PAPERS_WD then return end
     if math.floor(t * 2) % 2 ~= 0 then return end    -- 0.5Hz
-    local sig = fileSig(THIS_PATH)
-    if sig and wdSig and sig ~= wdSig then
-      local sig2 = fileSig(THIS_PATH)                 -- 双稳确认(消copy中间态)
+    local sig = tostring(fileSig(THIS_PATH)) .. "|" .. snippetsSig()
+    if sig ~= wdSig then
+      local sig2 = tostring(fileSig(THIS_PATH)) .. "|" .. snippetsSig()  -- 双稳确认(消copy中间态)
       if sig2 == sig then
         wdSig = sig
-        print("[papers] watchdog: 检测到脚本修改, 热重载...")
+        print("[papers] watchdog: 检测到脚本/snippet修改, 热重载...")
         if not pcall(dofile, THIS_PATH) then
           print("[papers] watchdog: 热重载失败(下周期自愈重试)")
         end

@@ -86,4 +86,13 @@ unsigned injectGen();
 /// 静默吞掉(先清 dirty 后回调)且内容相同提交不再置 dirty = 永久死局"。
 void clearInjectDirtyIfUnchanged(unsigned gen);
 
+/// #1878: 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
+/// (去扩展名=hook名) 逐个 setLuaInject(内容原样字节, 不做任何变换)。
+/// 供 --gen-shader-cache / --gen-gl-shader-cache 预热: 运行时 papers.lua
+/// 从同批文件读取并经 rpc set_inject 提交完全相同的代码串 → getSource 拼接
+/// 结果字节一致 → GL 缓存 SHA-1 键一致 → 安装后首跑命中预编译缓存
+/// (根治"安装后首次运行粒子特效延迟数秒现场编译")。
+/// 返回成功注册的注入条数 (root 缺失返回 -1; 空文件跳过不注册)。
+int loadInjectSnippets();
+
 } // namespace shaderMgr

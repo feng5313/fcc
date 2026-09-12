@@ -2607,6 +2607,15 @@ void ParticleSystem::reloadPrograms() {
 
 void ParticleSystem::ensureRainShader() { ensureRainProgram(); }
 
+// #1878: billboard pass 渲染程序预编译 — 离线gen场景无bb类型发射器,
+// render() 内懒加载(needBillboard)不会触发 → 安装后首跑现场编译。
+// 与 ensureRainShader 同模式(幂等: 已有程序直接跳过)。
+void ParticleSystem::ensureRenderProgram() {
+    if (!gpu_ || gpu_->renderProgram) return;
+    gpu_->renderProgram = glShaderCache::buildProgramVSFS(
+        "particle_render", kVS_Particle(), kFS_Particle());
+}
+
 float ParticleSystem::queryRainIntensity() const {
     float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f, splash = 0.0f;
     queryRainDrawParams(inten, fall, opac, wf, dens, streak, splash);

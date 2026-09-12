@@ -42,6 +42,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "texture_cache.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
+#include "particle/particle_registry.h"  // #1878: gen期lua登记数据完成度判定
 #include "particle/insect_config.h"
 #include "particle/particle_mesh.h"
 #include "stb_image_write.h"
@@ -1106,6 +1107,212 @@ static void fccLuaPumpDrainOnExit() {
   dbgPrint("[fcc] --lua 排水2s仍无结果(脚本可能仍在执行/挂起)\n");
 }
 
+// ============================================================================
+// #1878: GL粒子cache生成核心 — 供 --gen-shader-cache / --gen-gl-shader-cache
+// 共用 (风主#8678: 安装期生成cache必须运行lua脚本)。
+//
+// lua脚本会登记: Shader注入(shader.set_inject → cs_physics/vs/fs_particle_mesh
+// 注入版源码) + atlas纹理/程序化贴图(particle.set_pixels) + 程序化模型
+// (particle.set_mesh)。不跑lua的预热只覆盖非注入版程序与内置贴图 → 安装后
+// 首跑现场编译550KB级注入版shader+现场生成贴图 = 粒子特效延迟数秒
+// (实证: 旧安装目录gl缓存 physics×2/mesh×2 双hash条目)。
+//
+// 流程:
+//   1. 注入snippet兜底预应用(<root>/particle/inject/*.glsl, 与运行时lua读同
+//      批文件提交同内容 → setLuaInject幂等; lua插件缺席环境仍预热注入版)
+//   2. 粒子owner路由=job队列: GL调用全部留在本线程(持GL ctx), lua worker
+//      线程的粒子rpc(rpcOnOwnerSync/set_mesh)投递至此由pump消费
+//   3. 加载插件(mpv显式关闭): lua auto-scripts在扫描线程同步执行 —
+//      papers.lua set_inject 先于粒子首编译; applyOnce因粒子未就绪转
+//      on_update重试
+//   4. initParticleUI+4帧+ensureRainShader: 注入版程序编译写gl缓存
+//   5. pump(≤20s): 每轮 drainJobs+plugins().update+flushPendingUploads,
+//      等lua登记落地(ParticleRegistry出现custom variants即papers已
+//      register_variant+set_pixels) → atlas CPU缓冲含lua像素
+//   6. 落盘 atlas/perlin/mesh cache(此时覆盖lua登记数据) + prune孤儿
+//
+// 返回: 0=成功 | 3=GLSL编译/链接错误(调用方应阻断) | 2=GL/粒子初始化失败
+// (#1708容错语义, 运行期按需现编) | 1=glfwInit失败。
+// ============================================================================
+static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
+  cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
+  double tg0 = platformGetTime();
+  if (!glfwInit()) { cliPrint("Error: glfwInit failed\n"); return 1; }
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
+  if (!gw) {
+    cliPrint("Error: cannot create GL 4.3 context\n");
+    glfwTerminate();
+    return 2;
+  }
+  glfwMakeContextCurrent(gw);
+  if (imgl3wInit() != 0) {
+    cliPrint("Error: imgl3wInit failed\n");
+    glfwMakeContextCurrent(nullptr);
+    glfwDestroyWindow(gw);
+    glfwTerminate();
+    return 2;
+  }
+  int rv = 2;   // 兜底: 粒子初始化失败(#1708容错, 运行期按需现编)
+  std::string glDir = std::string(outDir) + "\\gl";
+  glShaderCache::setCacheDir(glDir.c_str());
+  glShaderCache::init();
+  do {
+    // ---- 1. 注入snippet兜底预应用 ----
+    int nInj = shaderMgr::loadInjectSnippets();
+    if (nInj > 0)
+      cliPrint("Inject snippets pre-applied: %d\n", nInj);
+    else
+      cliPrint("Inject snippets: none found\n");
+
+    // ---- 2. owner路由=job队列(GL留本线程, pump消费) ----
+    static std::mutex s_genJobMtx;
+    static std::vector<std::function<void()>> s_genJobs;
+    auto drainJobs = []() {
+      std::vector<std::function<void()>> take;
+      {
+        std::lock_guard<std::mutex> lk(s_genJobMtx);
+        take.swap(s_genJobs);
+      }
+      for (auto& j : take) j();
+    };
+    particles::setParticleOwnerRoute([&](std::function<void()> j) {
+      std::lock_guard<std::mutex> lk(s_genJobMtx);
+      s_genJobs.push_back(std::move(j));
+    });
+    particles::enterParticleOwnerThread();   // 本线程=owner: 直调零路由
+
+    // ---- 3. 加载插件(lua): auto-scripts同步跑完(set_inject先于首编译) ----
+    g_config.mpvPluginEnabled = false;       // gen无需视频后端(免libmpv开销)
+    plugins().setCommandLine(argc, argv);
+    plugins().load(false);
+    {
+      int wMs = 0;
+      while (!plugins().pluginsScanned() && wMs < 30000) {
+        Sleep(10);
+        wMs += 10;
+        drainJobs();
+      }
+      cliPrint(plugins().pluginsScanned()
+                   ? "Plugins loaded (lua auto-scripts ran)\n"
+                   : "WARNING: plugin scan timeout, lua data may be missing\n");
+    }
+
+    // ---- 4. 粒子初始化+帧跑(注入版程序编译写缓存) ----
+    bool ok = particles::initParticleUI(1280, 720);
+    if (!ok || !particles::g_particleSystem) {
+      cliPrint("GL shader cache WARNING: particle system init failed\n");
+      break;
+    }
+    // 触发所有 lazy shader (mesh/rain 等): 跑若干帧 update/render
+    particles::g_particleSystem->setScreenSize(1280, 720);
+    for (int f = 0; f < 4; f++) {
+      particles::g_particleSystem->update(1.0f / 60.0f);
+      particles::g_particleSystem->render(
+          particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
+    }
+    // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
+    particles::g_particleSystem->ensureRainShader();
+    // #1878: billboard渲染/水波sim程序 — gen场景无对应发射器, render()内
+    // 懒加载不会触发(旧版首跑现场编译render+ripple×3 = 粒子首现延迟残余),
+    // 显式预编译与#1776水波sim预创建。
+    particles::g_particleSystem->ensureRenderProgram();
+    particles::g_particleSystem->ensureRippleSim();
+
+    // ---- 5. pump: 等lua登记落地(atlas贴图/mesh; 400×25ms≈10s) ----
+    bool luaApplied = false;
+    for (int iP = 0; iP < 400 && !luaApplied; iP++) {
+      drainJobs();
+      plugins().update((double)iP * 0.05);
+      if (particles::g_particleTextures)
+        particles::g_particleTextures->flushPendingUploads();
+      bool anyCustom = false;
+      for (int t = 0; t <= 16; t++) {
+        if (particles::ParticleRegistry::instance().hasCustomVariants(t)) {
+          anyCustom = true;
+          break;
+        }
+      }
+      if (anyCustom) {
+        // 已登记: 再泵数轮(余量帧+flush)确保像素全部并入atlas CPU缓冲
+        for (int j = 0; j < 10; j++) {
+          drainJobs();
+          plugins().update(100.0 + (double)j * 0.05);
+          if (particles::g_particleTextures)
+            particles::g_particleTextures->flushPendingUploads();
+          Sleep(20);
+        }
+        luaApplied = true;
+        break;
+      }
+      Sleep(25);
+    }
+    cliPrint(luaApplied
+                 ? "Lua particle data registered (atlas/mesh caches cover lua data)\n"
+                 : "WARNING: lua scripts did not register particle data in time\n");
+
+    cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
+             glShaderCache::hitCount(), glShaderCache::missCount(),
+             (platformGetTime() - tg0) * 1000.0);
+    // #1631 B4: 增量模式下清理旧hash孤儿缓存（源码变更遗留）
+    int pruned = glShaderCache::pruneOrphans();
+    if (pruned > 0)
+      cliPrint("GL shader cache pruned %d orphan(s)\n", pruned);
+
+    // ---- 6. 落盘全部cache(此时atlas/mesh已含lua登记数据) ----
+    if (particles::g_particleTextures) {
+      // cache目录: exe\.cache (运行时从exe\.cache加载)
+      char exePath[MAX_PATH];
+      std::string cacheDir;
+      if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+        char* slash = strrchr(exePath, '\\');
+        if (slash) { *slash = '\0'; cacheDir = std::string(exePath) + "\\.cache"; }
+      }
+      if (!cacheDir.empty()) {
+        CreateDirectoryA(cacheDir.c_str(), nullptr);
+        // Atlas cache
+        std::string atlasPath = cacheDir + "\\particle_atlas.cache";
+        if (particles::saveAtlasCache(atlasPath.c_str()))
+          cliPrint("Atlas cache saved -> %s\n", atlasPath.c_str());
+        // Perlin cache (#7658删除worley后不再生成)
+        std::string perlinPath = cacheDir + "\\particle_perlin.cache";
+        if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
+          cliPrint("Perlin cache saved -> %s\n", perlinPath.c_str());
+        // Mesh cache
+        std::string meshPath = cacheDir + "\\particle_mesh.cache";
+        if (particles::saveParticleMeshCache(meshPath.c_str()))
+          cliPrint("Mesh cache saved -> %s\n", meshPath.c_str());
+      }
+    }
+    rv = 0;
+  } while (false);
+
+  // ---- 卸载插件(停lua worker线程; 之后粒子UI关闭无rpc进来) ----
+  plugins().unload();
+
+  // #1869(风主"静默安装不需要手动操作, 不是让你不打印错误"): GLSL编译/链接
+  // 失败必须暴露 — 退出码3供构建/安装阻断(2=容错, 3=真实GLSL错误)。
+  int glErr = glShaderCache::errorCount();
+  if (glErr > 0) {
+    cliPrint("GL shader cache FAILED: %d program compile/link error(s)\n"
+             "last error: %s\n",
+             glErr, glShaderCache::lastBuildError());
+    rv = 3;
+  }
+  if (particles::g_particleUI) {
+    particles::g_particleUI->shutdown();
+    delete particles::g_particleUI;
+    particles::g_particleUI = nullptr;
+  }
+  glfwMakeContextCurrent(nullptr);
+  glfwDestroyWindow(gw);
+  glfwTerminate();
+  return rv;
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
   // #1835: 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
@@ -1441,112 +1648,29 @@ int main(int argc, char **argv) {
     int nSway = dx11sway::precompileShaders();
     int nOrn = dx11orn::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 7 + 6 + 4 + 32 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(32: vs+ps+A19CS+B11CS #1694r27d) + ornament(2)
+    // #1878: expect 修正 — sway 预编译清单 vs+ps+csSwaySolver 共 3 个
+    // (dx11_sway.cpp precompileShadersImpl; 旧值 32 是 #1694r27d 时代
+    // A19CS+B11CS 变体清单的过时残留, 现实 3/32 → got!=expect → 恒 exit 2
+    // 被误当 #1708 容错吞掉)。当前全量 = 7+6+4+3+2 = 22。
+    const int expect = 7 + 6 + 4 + 3 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(3: vs+ps+cs) + ornament(2)
     int got = nRender + nSoft + nRipple + nSway + nOrn;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d  (total %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, nSway, nOrn, got, expect, ms);
 
-    // GL 端 shader cache (粒子系统): 建隐藏 GL context + 跑一次 init/render,
-    // 所有粒子 shader 走 glShaderCache::buildProgram* 写盘到 <outDir>/gl/
+    // GL 端 shader cache (粒子系统) — #1878: 统一helper(含运行lua: 注入版
+    // 程序 + atlas/mesh登记数据一并预热落盘, 见 fccGenGLParticleCache 注释)
     if (outDir && outDir[0]) {
-      cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
-      double tg0 = platformGetTime();
-      if (glfwInit()) {
-        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
-        if (gw) {
-          glfwMakeContextCurrent(gw);
-          if (imgl3wInit() == 0) {
-            // 缓存目录设到 --gen-shader-cache 指定目录下的 gl/ 子目录
-            std::string glDir = std::string(outDir) + "\\gl";
-            glShaderCache::setCacheDir(glDir.c_str());
-            glShaderCache::init();
-            bool ok = particles::initParticleUI(1280, 720);
-            if (ok && particles::g_particleSystem) {
-              // 触发所有 lazy shader (mesh/rain 等): 跑若干帧 update/render
-              particles::g_particleSystem->setScreenSize(1280, 720);
-              for (int f = 0; f < 4; f++) {
-                particles::g_particleSystem->update(1.0f / 60.0f);
-                particles::g_particleSystem->render(
-                    particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
-              }
-              // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
-              particles::g_particleSystem->ensureRainShader();
-              cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
-                       glShaderCache::hitCount(), glShaderCache::missCount(),
-                       (platformGetTime() - tg0) * 1000.0);
-              // #1631 B4: 增量模式下清理旧hash孤儿缓存（源码变更遗留）
-              int pruned = glShaderCache::pruneOrphans();
-              if (pruned > 0)
-                cliPrint("GL shader cache pruned %d orphan(s)\n", pruned);
-              // 生成所有纹理+mesh cache (预生成, 避免运行时逐个生成)
-              if (particles::g_particleTextures) {
-                // 确定cache目录: exe\.cache (运行时从exe\.cache加载)
-                char exePath[MAX_PATH];
-                std::string cacheDir;
-                if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-                  char* slash = strrchr(exePath, '\\');
-                  if (slash) { *slash = '\0'; cacheDir = std::string(exePath) + "\\.cache"; }
-                }
-                if (!cacheDir.empty()) {
-                  CreateDirectoryA(cacheDir.c_str(), nullptr);
-                  // Atlas cache
-                  std::string atlasPath = cacheDir + "\\particle_atlas.cache";
-                  if (particles::saveAtlasCache(atlasPath.c_str()))
-                    cliPrint("Atlas cache saved -> %s\n", atlasPath.c_str());
-                  // Perlin cache (#7658删除worley后不再生成)
-                  std::string perlinPath = cacheDir + "\\particle_perlin.cache";
-                  if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
-                    cliPrint("Perlin cache saved -> %s\n", perlinPath.c_str());
-                  // Mesh cache
-                  std::string meshPath = cacheDir + "\\particle_mesh.cache";
-                  if (particles::saveParticleMeshCache(meshPath.c_str()))
-                    cliPrint("Mesh cache saved -> %s\n", meshPath.c_str());
-                }
-              }
-            } else {
-              cliPrint("GL shader cache WARNING: particle system init failed\n");
-            }
-            // #1869(风主"静默安装不需要手动操作, 不是让你不打印错误"):
-            // GLSL编译/链接失败此前只走dbgPrint调试器通道+退出码恒0 —
-            // 坏shader被安装器/build静默发布(粒子全灭只剩雨), 控制台零
-            // 报错。现累计失败数>0 → 打印摘要+exit 3 (构建/安装可阻断);
-            // 与#1708容错区分: 2=GPU上下文竞争崩溃(不阻塞), 3=真实GLSL错误。
-            int glErr = glShaderCache::errorCount();
-            if (glErr > 0) {
-              cliPrint("GL shader cache FAILED: %d program compile/link error(s)\n"
-                       "last error: %s\n",
-                       glErr, glShaderCache::lastBuildError());
-              glfwMakeContextCurrent(nullptr);
-              glfwDestroyWindow(gw);
-              glfwTerminate();
-              fccForceExitNow(3);
-            }
-            if (particles::g_particleUI) {
-              particles::g_particleUI->shutdown();
-              delete particles::g_particleUI;
-              particles::g_particleUI = nullptr;
-            }
-          } else {
-            cliPrint("GL shader cache WARNING: imgl3wInit failed\n");
-          }
-          glfwMakeContextCurrent(nullptr);
-          glfwDestroyWindow(gw);
-        } else {
-          cliPrint("GL shader cache WARNING: cannot create GL 4.3 context\n");
-        }
-        glfwTerminate();
-      }
+      int glRv = fccGenGLParticleCache(outDir, argc, argv);
+      if (glRv == 3)
+        fccForceExitNow(3);   // #1869: 真实GLSL错误 → 阻断构建/安装
     }
     fccForceExitNow((got == expect) ? 0 : 2);
   }
 #endif
 
   // --gen-gl-shader-cache [目录]: 仅预编译 GL 端粒子 shader
-  // (与 --gen-shader-cache 中的 GL 段等价, 但跳过 HLSL, 用于单独刷新 GL cache)
+  // (与 --gen-shader-cache 中的 GL 段等价, 但跳过 HLSL, 用于单独刷新 GL cache;
+  //  #1878: 同样经统一helper运行lua, 保证注入版程序与atlas/mesh登记数据完整)
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--gen-gl-shader-cache") != 0)
       continue;
@@ -1560,73 +1684,11 @@ int main(int argc, char **argv) {
       cliPrint("Error: no output dir specified and default shader_cache dir unavailable\n");
       fccForceExitNow(1);
     }
-    cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
-    if (!glfwInit()) {
-      cliPrint("Error: glfwInit failed\n");
-      fccForceExitNow(1);
-    }
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
-    if (!gw) { cliPrint("Error: cannot create GL 4.3 context\n"); glfwTerminate(); fccForceExitNow(2); }
-    glfwMakeContextCurrent(gw);
-    if (imgl3wInit() != 0) {
-      cliPrint("Error: imgl3wInit failed\n");
-      glfwDestroyWindow(gw); glfwTerminate(); fccForceExitNow(3);
-    }
-    std::string glDir = std::string(outDir) + "\\gl";
-    glShaderCache::setCacheDir(glDir.c_str());
-    glShaderCache::init();
-    bool ok = particles::initParticleUI(1280, 720);
-    if (ok && particles::g_particleSystem) {
-      particles::g_particleSystem->setScreenSize(1280, 720);
-      for (int f = 0; f < 4; f++) {
-        particles::g_particleSystem->update(1.0f / 60.0f);
-        particles::g_particleSystem->render(
-            particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
-      }
-      particles::g_particleSystem->ensureRainShader();
-      cliPrint("GL shader cache done: hits=%d misses=%d\n",
-               glShaderCache::hitCount(), glShaderCache::missCount());
-      // #1631 B4: 清理旧hash孤儿缓存（源码变更遗留）
-      int pruned = glShaderCache::pruneOrphans();
-      if (pruned > 0)
-        cliPrint("GL shader cache pruned %d orphan(s)\n", pruned);
-      // 生成所有纹理+mesh cache
-      if (particles::g_particleTextures) {
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-          char* slash = strrchr(exePath, '\\');
-          if (slash) { *slash = '\0'; }
-          std::string cacheDir = std::string(exePath) + "\\.cache";
-          CreateDirectoryA(cacheDir.c_str(), nullptr);
-          // Atlas
-          std::string p = cacheDir + "\\particle_atlas.cache";
-          if (particles::saveAtlasCache(p.c_str()))
-            cliPrint("Atlas cache saved -> %s\n", p.c_str());
-          // Perlin (#7658删除worley后不再生成)
-          p = cacheDir + "\\particle_perlin.cache";
-          if (particles::g_particleTextures->savePerlinCache(p.c_str()))
-            cliPrint("Perlin cache saved -> %s\n", p.c_str());
-          // Mesh
-          p = cacheDir + "\\particle_mesh.cache";
-          if (particles::saveParticleMeshCache(p.c_str()))
-            cliPrint("Mesh cache saved -> %s\n", p.c_str());
-        }
-      }
-    }
-    if (particles::g_particleUI) {
-      particles::g_particleUI->shutdown();
-      delete particles::g_particleUI;
-      particles::g_particleUI = nullptr;
-    }
-    glfwMakeContextCurrent(nullptr);
-    glfwDestroyWindow(gw);
-    glfwTerminate();
-    fccForceExitNow(ok ? 0 : 10);
+    int glRv = fccGenGLParticleCache(outDir, argc, argv);
+    // 旧退出码语义保留: 3=GLSL错误(阻断) | 0=成功 | 10=其它失败(容错)
+    fccForceExitNow(glRv == 3 ? 3 : (glRv == 0 ? 0 : 10));
   }
+
 
   // 安装时使用: 注册媒体文件类型关联，然后退出
   // 支持 --associate_file_types（全部）或 --associate_file_types=jpg,png,...（指定）

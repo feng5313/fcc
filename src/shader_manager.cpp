@@ -659,4 +659,71 @@ const char* getLuaInjectsJson() {
     return g_injectsJson.c_str();   // 有效期: 到下次代数变化 (调用方应立即拷贝)
 }
 
+int loadInjectSnippets() {
+#ifdef _WIN32
+    // 根目录 + inject 子目录 (持锁仅取 root, 避免与 setLuaInject 内部锁死锁)
+    std::string root;
+    {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        initLocked();
+        root = g_root;
+    }
+    if (root.empty()) return -1;
+    std::string dirUtf8 = root + "/particle/inject";
+    // UTF-8 → UTF-16 (root 可能含非 ASCII 路径)
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return 0;
+    std::wstring dirW(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, dirW.data(), wlen);
+    if (!dirW.empty() && dirW.back() == L'\0') dirW.pop_back();
+
+    // 收集 (stem, 内容) — 文件名(去.glsl)=hook名, 内容原样字节
+    struct Snip { std::string hook, code; };
+    std::vector<Snip> snips;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dirW + L"\\*.glsl").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            // 文件名 → UTF-8 hook 名 (去扩展名)
+            int n = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1,
+                                        nullptr, 0, nullptr, nullptr);
+            if (n <= 0) continue;
+            std::string nameUtf8(n - 1, 0);
+            WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nameUtf8.data(),
+                                n, nullptr, nullptr);
+            size_t dot = nameUtf8.rfind('.');
+            if (dot == std::string::npos || dot == 0) continue;
+            std::string hook = nameUtf8.substr(0, dot);
+            // hook 名合法性同 getLuaInjectsJson: [A-Za-z0-9_] (源标记行同规则)
+            bool safe = !hook.empty();
+            for (char c : hook)
+                if (!(isalnum((unsigned char)c) || c == '_')) { safe = false; break; }
+            if (!safe) {
+                dbgPrint("[shaderMgr] loadInjectSnippets: skip non-hook filename '%s'\n",
+                         nameUtf8.c_str());
+                continue;
+            }
+            std::string content;
+            if (!readFileUtf8(dirUtf8 + "/" + nameUtf8, content) || content.empty()) {
+                dbgPrint("[shaderMgr] loadInjectSnippets: cannot read/empty '%s'\n",
+                         nameUtf8.c_str());
+                continue;
+            }
+            snips.push_back({std::move(hook), std::move(content)});
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    // 锁外逐个注册 (setLuaInject 自带互斥)
+    int n = 0;
+    for (auto& s : snips) {
+        setLuaInject(s.hook.c_str(), s.code.c_str());
+        n++;
+    }
+    return n;
+#else
+    return 0;
+#endif
+}
+
 } // namespace shaderMgr
