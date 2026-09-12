@@ -488,8 +488,12 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                 }
             }
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: shader 预编译失败(GLSL 语法错误), 安装中止 — "
-                         "详见 gen_install.txt: ") + summary;
+            // #8705(风主"报错改成完整路径"): 相对名gen_install.txt用户在
+            // 任意工作目录下无法定位, 直接给出绝对路径
+            st.error = _("错误: shader 预编译失败(GLSL 语法错误), 安装中止 — 详见: ") +
+                       fcc::pathToUtf8(fs::path(dir) / ".cache" / "shader_cache" /
+                                       "gen_install.txt") +
+                       ":\n" + summary;
             st.done = true; st.ok = false;
             return;
         }

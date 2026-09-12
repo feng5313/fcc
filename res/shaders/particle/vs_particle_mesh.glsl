@@ -5,7 +5,7 @@
 layout(std430,binding=0) buffer ParticleBuffer{ float particleData[]; };
 layout(std430,binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430,binding=4) buffer MeshData{vec4 meshVerts[];};
-layout(std430,binding=5) buffer MeshInfo{ivec4 meshInfo[17];};
+layout(std430,binding=5) buffer MeshInfo{ivec4 meshInfo[64];};
 // R10f: 非均匀变体偏移表 [type*12+variant]=展开顶点流内相对偏移
 layout(std430,binding=11) buffer MeshVarOff{int meshVarOff[];};
 uniform vec2 uScreenSize;
@@ -15,12 +15,12 @@ uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
-uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
+uniform vec4 uTypeVfx[64]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
 uniform int uHailPassMode = 0; // #1699: 雪雹pass二分 (1=flake quad only无深度 / 2=mesh变体only写深度)
 // per-type 光照参数 (替代全局uLightDir)
-uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-uniform vec4 uTypeAniso[17];
-uniform vec4 uTypeNormalWind[17];
+uniform vec4 uTypeLight[64]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeAniso[64];
+uniform vec4 uTypeNormalWind[64];
 // #1667 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B)
@@ -29,13 +29,18 @@ layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
 // #1686b: 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (X右 Y上, 世界坐标)
-uniform float uTypeWindFactor[17]; // per-type 风感度(回退: emitter无override时)
+uniform float uTypeWindFactor[64]; // per-type 风感度(回退: emitter无override时)
 // === #1815: 动态变体系统 ===
 // uTexBase[ti]=每类型贴图基址(variantIdx = texIdx - base; -1=无变体域)
-uniform int uTexBase[17];
-// uVarTabMask bit t: type t 有非均匀变体偏移表(meshVarOff表模式)
-uniform uint uVarTabMask;
-// varParams[type*64+variant*4+i]: i=0 shape(mode,aspect,scale,bend)
+uniform int uTexBase[64];
+// #1873R3: 行为域别名表 — 动态注册类型(register_type behavior=X)映射到
+// 内置类型X的行为/渲染管线分支(数据驱动, 零硬编码; 默认=identity)
+uniform uint uBehaviorAlias[64];
+// uTypeVariantCount[ti]=类型变体域总数(own-domain判定用; 与cs_emit同源)
+uniform int uTypeVariantCount[64];
+// #1873R3: 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
+uniform int uDynTexBase;
+// varParams[type*1024+variant*4+i]: i=0 shape(mode,aspect,scale,bend)
 //                                  / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //                                  / 2 fallB(swayHz,glide,dragMul,massMul)
 //                                  / 3 user(#1822 lua自由通道, 注入代码消费)
@@ -151,29 +156,44 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
- if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
+ // #1873R3: 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
+ // uCurrentType=-2), 合并pass(-1)剔除防双绘; 内置t6维持既有行为零回归
+ bool dynFishX = (uint(ft) >= 17u) && (uBehaviorAlias[min(uint(ft), 63u)] == 6u)
+              && (uCurrentType != -2);
+ if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX))){
  // life耗尽/类型不匹配 → 离屏丢弃
  // #1822: t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
  // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
- int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
+ // #1873R3 动态类型: ti 保持**原始类型**(meshInfo[ti] 每类型自有mesh命名空间;
+ // 行为域 type 经 uBehaviorAlias 重映射, mesh寻址不受重映射影响)
+ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,63);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
  // R10f(风主#8292指示废除"变体tri数一致"限制): 非均匀变体偏移表 —
- // #1815: 表布局[type*18+v](v=0..15)=本type展开顶点流内相对偏移, [16]=末项总数,
- // [17]=max变体展开数; 变体域扩至16(Lua动态注册)
- // meshInfo[ti].z==0(且uVarTabMask置位) → 表模式: sv加表值, nv=相邻偏移差,
+ // #1815: 表布局[type*258+v](v=0..255)=本type展开顶点流内相对偏移, [256]=末项总数,
+ // [257]=max变体展开数; #1873R3: 变体域扩至256(动态注册类型大变体域)
+ // meshInfo[ti].z<0(=表模式) → 表模式: sv加表值, nv=相邻偏移差,
  // 各变体顶点数/tri数完全自由; z>0时保持旧均匀步长模式(零破坏兼容)
  float texIdxF_early = particleData[base+17];   // 提前: 变体表寻址需要
- // #1815: 变体号统一寻址 fvidx = texIdx - uTexBase[ti] (0..15; 无域类型=0)
+ // #1815: 变体号统一寻址 fvidx = texIdx - uTexBase[ti] (无域类型=0)
  int tbV = uTexBase[ti];
- int fvidx = (tbV >= 0) ? clamp(int(texIdxF_early) - tbV, 0, 15) : 0;
- // #1873 鱼缸: texIdx≥167=动态域槽(#1815动态变体10-15映射TEX_DYN_BASE,
- // 见cs_emit/particle_textures.h variantAtlasSlot) → 真实变体号=10+(texIdx-167)
- if(texIdxF_early >= 167.0) fvidx = clamp(int(texIdxF_early) - 157, 10, 15);
+ int fvidx = (tbV >= 0) ? clamp(int(texIdxF_early) - tbV, 0, 255) : 0;
+ // #1873R3 own-domain优先 — 动态域类型(registry register_type分配的连续槽段
+ // base≥uDynTexBase)的 texIdx∈[tbV, tbV+varDom)时直接 texIdx-tbV 即变体号;
+ // 仅内置类型域(base<uDynTexBase)的 texIdx 落动态域才走旧#1815共享池10-15映射
+ {
+     int varDom = uTypeVariantCount[ti];
+     float dynB = float(uDynTexBase);
+     if(texIdxF_early >= dynB && float(tbV) >= 0.0 &&
+        (varDom <= 0 || texIdxF_early >= float(tbV) + float(varDom)))
+         fvidx = clamp(int(texIdxF_early) - (uDynTexBase - 10), 10, 15);
+ }
  // #1784: 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
  //        非均匀缩放, mesh变体表仅1项(集群5-9由cs_emit映射渲染texIdx 62-66)
- bool varTab = (meshInfo[ti].z <= 0) && ((uVarTabMask & (1u << uint(ti))) != 0u);
+ // #1873R3: z<0 ⟺ 表模式(variantOffsets存在) — 与旧uVarTabMask位掩码语义
+ // 完全等价(opengl上传端同源置位), 删位掩码解除32类型容量限制
+ bool varTab = (meshInfo[ti].z < 0);
  if(varTab){
      // #1821修复: mesh变体数(meshInfo.z=-N)小于贴图变体域时钳到有效mesh变体 —
      // 鱼群=单chunk基础mesh(1变体, 物种差异=VS kFishScale缩放+程序化皮肤)而粒子
@@ -184,8 +204,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
      // (mvidx独立副本: fvidx另有纸片pvariant等后续消费, 禁污染)
      int meshVarCnt = -meshInfo[ti].z;
      int mvidx = (meshVarCnt > 0 && fvidx >= meshVarCnt) ? meshVarCnt - 1 : fvidx;
-     int v0 = meshVarOff[ti*18+mvidx];
-     int v1 = (mvidx < 15) ? meshVarOff[ti*18+mvidx+1] : meshVarOff[ti*18+16];
+     int v0 = meshVarOff[ti*258+mvidx];
+     int v1 = (mvidx < 255) ? meshVarOff[ti*258+mvidx+1] : meshVarOff[ti*258+256];
      sv += v0;
      nv = v1 - v0;
  } else {
@@ -256,7 +276,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         //  默认值语义非强制; 覆盖哨兵=旧默认0.5, 新CPU默认0天然满足)
         // R17修正: 旧type门控笔误>6.5&&<7.5=type7从未生效 → 改为鱼6
         float typeHere = particleData[base+16];
-        bool fishVa = (typeHere > 5.5 && typeHere < 6.5);
+        // #1873R3 动态类型: 鱼类视角门控按行为域查表(alias==6) — 内置6与
+        // 动态注册的鱼类别(behavior=6)统一生效; 非鱼动态类别不受影响
+        uint thDomVa = uBehaviorAlias[min(uint(typeHere + 0.5), 63u)];
+        bool fishVa = (thDomVa == 6u);
         float t=clamp(vaT,0.0,1.0);
         if(fishVa){
             // showcase特写(viewParams.w>0.5): t=0.5侧视保旧特写观感
@@ -272,7 +295,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下
         //       平视时sin(ang)=0 → 仅靠透视投影自然缩放
         // R9n82: 鱼群深度透视衰减至25% — R17鱼纵深带小(±120px), 轻微视差
-        float fishZGate = (typeHere > 5.5 && typeHere < 7.5) ? 0.25 : 1.0;
+        // #1873R3: 6/7原域 ∪ 行为域6(动态鱼类别)
+        float fishZGate = (typeHere > 5.5 && typeHere < 7.5 || thDomVa == 6u) ? 0.25 : 1.0;
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         float depthShift = pos.z * sa * 0.3 * fishZGate;
         pos.y += depthShift;
@@ -297,6 +321,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     vVel=vec3(particleData[base+4],particleData[base+5],particleData[base+6]);
     // === Per-particle shape deformation ===
     uint type=uint(typeF);
+    // #1873R3 动态类型: 行为域重映射(查表) — 动态注册类型(register_type
+    // behavior=X)的全部 type==Xu 行为/渲染分支(kFishScale morph/摆尾/皮肤
+    // 光照)自动生效; vType=type ⇒ FS同样收到行为域(FS零改动);
+    // uTypeVfx[type]与CPU端per-type数组按重映射后索引对齐。
+    // mesh寻址ti用**原始typeF**(上文, meshInfo[ti]自有命名空间)不受此影响。
+    type = uBehaviorAlias[min(type, 63u)];
     // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
     if(type==11u || type==12u){
         if(type==12u){
@@ -441,8 +471,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // === Paper: 10内置+6动态变体, 报纸→纸屑; #1815: 外形参数改读variantParams
         //    SSBO(Lua可实时改); CPU端已上传registry内置默认(=旧硬编码表, 零回归)
         int pvariant = fvidx;              // = clamp(texIdxF-32, 0, 15)
-        vec4 psh = varParams[3*64 + pvariant*4 + 0];   // (mode, aspect, scale, bend)
-        vec4 pUser = varParams[3*64 + pvariant*4 + 3]; // #1822 user通道(lua注入代码消费)
+        vec4 psh = varParams[3*1024 + pvariant*4 + 0];   // (mode, aspect, scale, bend)
+        vec4 pUser = varParams[3*1024 + pvariant*4 + 3]; // #1822 user通道(lua注入代码消费)
         float asp = psh.y;
         float scl = psh.z;
         int mode = int(psh.x + 0.5);

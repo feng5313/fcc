@@ -3,6 +3,7 @@
 // ============================================================================
 #include "particle_system.h"
 #include "particle_textures.h"
+#include "particle_registry.h"   // #1873R3: 动态类型默认参数(registry快照)
 #include "firework_sfx.h"
 
 namespace particles {
@@ -63,6 +64,11 @@ void shutdownParticleSystem() {
 // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) (shader中计算)
 // ============================================================================
 TypeParams getDefaultParams(ParticleType type) {
+    // #1873R3: 动态类型(id≥Count) → registry注册快照(register_type克隆源)
+    if ((int)type >= (int)ParticleType::Count) {
+        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta((int)type);
+        return m ? m->defaults.params : TypeParams{};
+    }
     TypeParams p;  // gravity默认9.8, 无需设置
     switch (type) {
         case ParticleType::Leaf:
@@ -302,6 +308,11 @@ TypeParams getDefaultParams(ParticleType type) {
 // 负值 = 上升浮力 (火焰/蒸汽/烟雾, |mass|越大上升越快)
 // 零   = 漂浮 (蒲公英/萤火虫, 无重力)
 float getDefaultMass(ParticleType type) {
+    // #1873R3: 动态类型 → registry注册快照
+    if ((int)type >= (int)ParticleType::Count) {
+        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta((int)type);
+        return m ? m->defaults.mass : 1.0f;
+    }
     switch (type) {
         case ParticleType::Leaf:      return 1.6f;   // #7847: 落叶柳叶实测
         case ParticleType::Petal:     return 1.6f;   // #7847: 同落叶

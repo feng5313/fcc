@@ -49,13 +49,16 @@ enum class ParticleType : uint32_t {
     Splash      = 14,  // [已删除] 旧独立水花 — 加载时重映射为 Ripple
     Ripple      = 15,  // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
     Insect      = 16,  // 昆虫 (3D模型+活动翅膀+鼠标交互)
-    // #1873(风主#8694): 鱼缸 — 独立粒子特效类别(≠内置"鱼群"): 用 fbx 鱼类模型
-    // (res/fish.fbx 全部素材) + 侧视视角 + 不受水面mask限制; 行为/动画由扩展
-    // (extensions/fishtank/fish.lua) 经 shader 注入钩子自绘(摆尾/鱼鳍/生态行为)。
-    // 与 Snow(鱼群) 完全分离: 独立 mesh 库槽位/独立贴图槽(动态域)/独立渲染分支。
-    FishTank    = 17,
+    // #1873R3(风主#8699/#8700): 动态类型注册 — 新粒子类别经 registry
+    // register_type API 运行时注册(id≥Count起动态分配, 贴图槽段/变体数/
+    // 行为域别名/默认参数全部数据驱动, 零硬编码; 上限=kMaxParticleTypes
+    // 系统容量, 超限API报错)。枚举仅保留内置类型。
     Count
 };
+
+// #1873R3: 系统容量常量(架构参数, 非业务限制; shader uniform定长约束)
+static constexpr int kMaxParticleTypes = 64;    // 类型槽容量(内置17+动态47)
+static constexpr int kMaxVariantsPerType = 256; // 每类型变体表容量(mesh变体寻址域)
 
 // 获取类型名称
 inline const char* typeName(ParticleType t) {
@@ -77,7 +80,6 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Splash:    return "水波"; // 旧槽位名 → 全图水波
         case ParticleType::Ripple:    return "水波";
         case ParticleType::Insect:    return "昆虫";
-        case ParticleType::FishTank:  return "鱼缸"; // #1873: 独立鱼类类别(fbx素材+侧视)
         default: return "未知";
     }
 }
@@ -221,7 +223,9 @@ enum class EmitterShape : uint32_t {
 };
 
 struct EmitterConfig {
-    ParticleType type = ParticleType::Leaf;
+    // #1873R3: int 存储 — 支持动态注册类型(id≥ParticleType::Count, registry
+    // register_type 分配); 内置枚举值隐式转换零破坏
+    int type = (int)ParticleType::Leaf;
     EmitterShape shape = EmitterShape::Box;
     // 发射区域参数
     float posX = 0.0f, posY = 0.0f, posZ = 0.0f;  // 中心位置
@@ -238,6 +242,9 @@ struct EmitterConfig {
     float gravityOverride = -1.0f;
     float windFactorOverride = -1.0f;
     float sizeOverride = -1.0f;
+    // #8704: 同类体型方差覆盖(与sizeOverride同单位的绝对值; 负=类型默认) —
+    // 类型默认是绝对值(如3.0), 对小体型物种=±50%失真; 按物种实际体长派生
+    float sizeVariance = -1.0f;
     float lifeOverride = -1.0f;
     float speedOverride = -1.0f;   // 初速度/下落速度覆盖 (px/s, 负=类型默认)
     float massOverride = -999.0f;  // 惯性质量 (正=下落, 负=上升浮力, 0=漂浮, -999=使用类型默认)
@@ -408,7 +415,7 @@ public:
     // 恒含墓碑; 本方法只认有效type+正发射率 (FS整帧渲染门控消费)
     bool hasActiveEmitters() const {
         for (const auto& em : emitters_)
-            if (em.type < ParticleType::Count && em.emitRate > 0.0f)
+            if (em.type >= 0 && em.type < kMaxParticleTypes && em.emitRate > 0.0f)
                 return true;
         return false;
     }
@@ -694,20 +701,21 @@ private:
     SystemStats stats_;
 
     // 每类型特效参数 (由发射器上传, 渲染/物理着色器读取)
-    float typeVfx_[17][4] = {};
+    // #1873R3: [kMaxParticleTypes] — 含动态注册类型; 上传索引=行为域(别名查表)
+    float typeVfx_[kMaxParticleTypes][4] = {};
     // per-type 光照参数 (由发射器上传, 渲染着色器读取)
     // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-    float typeLight_[17][4] = {};
+    float typeLight_[kMaxParticleTypes][4] = {};
     // per-type 各向异性/法线参数 (由发射器上传, 渲染着色器读取)
     // [anisoR, anisoG, anisoB, anisoStrength]
-    float typeAniso_[17][4] = {};
+    float typeAniso_[kMaxParticleTypes][4] = {};
     // per-type 法线贴图参数: [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
-    float typeNormalWind_[17][4] = {};
+    float typeNormalWind_[kMaxParticleTypes][4] = {};
     // per-type 像素碰撞标志 (由发射器上传, CS物理着色器读取)
     // 任一该类型emitter启用像素碰撞 → 该类型粒子执行像素碰撞
-    float typePixelCollision_[17] = {};
+    float typePixelCollision_[kMaxParticleTypes] = {};
     // per-type 星尘开关 (由发射器上传, CS物理着色器读取)
-    float typeStardust_[17] = {};
+    float typeStardust_[kMaxParticleTypes] = {};
     // #1655: 本帧上传到 emitterSSBO 的发射器条目数 (per-emitter风场有效上界)
     int emitterWindCount_ = 0;
 
@@ -808,11 +816,11 @@ private:
     // 限制出生和活动范围") — emit/physics dispatch前调用; texUnit建议7(4已被collision占用)
     void bindWaterMaskUniforms(uint32_t program, int texUnit);
     // 纹理图集UV数据
-    float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
+    float atlasUVs_[512 * 4] = {}; // #1873R3: 512槽位(TEX_SLOT_CAPACITY), 每个(u0,v0,u1,v1)
     int atlasCount_ = 0;
     // === #1815: per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
     std::mutex variantMtx_;
-    float variantParams_[17 * 16 * 4 * 4] = {};  // #1822: 4×vec4/变体(+user通道)
+    float variantParams_[kMaxParticleTypes * kMaxVariantsPerType * 4 * 4] = {};  // #1822: 4×vec4/变体(+user通道); #1873R3: 64类型×256变体
     std::atomic<bool> variantDirty_{false};
     std::atomic<bool> lastReloadOk_{true};   // #1822: shader热重载(含Lua注入)编译状态
     mutable std::mutex reloadErrMu_;         // #1822: 编译错误串互斥(GL线程写/HTTP线程读)
@@ -829,7 +837,7 @@ private:
     // =展开顶点流起始偏移, [+10]=末变体结束, [+11]=max变体展开数(draw count)。
     // 网格无此表时meshInfo.z>0走旧均匀步长模式, 零破坏兼容。
     uint32_t meshVarOffSSBO_ = 0;
-    int meshVarMaxVerts_[17] = {};   // 每type最大变体展开顶点数 (0=旧均匀模式)
+    int meshVarMaxVerts_[kMaxParticleTypes] = {};   // 每type最大变体展开顶点数 (0=旧均匀模式)
     uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
     // 全图水波 (jquery.ripples 高度场)
     uint32_t rippleDropProgram_ = 0;
@@ -859,7 +867,7 @@ private:
     float lightDirPitch_ = 0.0f;  // 光照俯仰角 (度)
     float lightDirStr_ = 1.0f;    // 0=无方向光照, 1=默认, 2=强
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
-    uint32_t drawTypeMask_ = 0xFFFFFFFFu;
+    uint64_t drawTypeMask_ = 0xFFFFFFFFFFFFFFFFull;  // #1873R3: 64类型位掩码(动态类型)
 
     // v50: 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;

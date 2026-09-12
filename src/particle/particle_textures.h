@@ -88,10 +88,9 @@ static constexpr int TEX_COUNT   = 167;
 
 // ============================================================================
 // #1815: 动态变体槽位 — 把固定槽数扩成可动态添加的容量
-// atlas UV 表(ParticleSystem::atlasUVs_[256*4])原生上限 256;
-// [TEX_COUNT, TEX_SLOT_CAPACITY) 为动态槽(Lua 注册新变体用, 固定 128x128)
+// #1873R3: 容量512(动态域167-511, 槽段分配器按需分配; 零硬编码槽位/数量)
 // ============================================================================
-static constexpr int TEX_SLOT_CAPACITY = 256;
+static constexpr int TEX_SLOT_CAPACITY = 512;
 static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 
 // #1873 鱼缸: 变体号→atlas槽映射 — 变体0-9=类型域base+v(内置布局),
@@ -100,9 +99,12 @@ static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 // base=62→72=雨滴槽TEX_RAIN_BASE, 73-81未定义0x0) — register_variant
 // 分配的动态变体位根本没有可用的atlas槽, set_pixels必然size mismatch。
 // 修复: 动态变体位统一映射到TEX_DYN_BASE动态域(专属槽, 零冲突)。
-// 消费方: set_pixels/slot_info(rpc) + uploadEmitterData(绝对槽) +
-// cs_emit随机变体 + VS注入端fvidx>15→变体号=fvidx-(TEX_DYN_BASE-base-10)。
+// #1873R3: 动态域类型(base≥TEX_DYN_BASE, 如registry register_type
+// 分配的连续槽段)的槽=base+variant — 类型槽段完全由分配器数据驱动,
+// 零硬编码。消费方: set_pixels/slot_info/uploadEmitterData/cs_emit/
+// VS own-domain fvidx。
 static inline int variantAtlasSlot(int base, int variant) {
+    if (base >= TEX_DYN_BASE) return base + variant;
     if (variant < 10) return base + variant;
     return TEX_DYN_BASE + (variant - 10);
 }

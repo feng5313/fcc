@@ -967,8 +967,8 @@ void warmUpForFirstFrame() {
         for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
             const auto& e = particles::g_particleSystem->getEmitter(i);
             if (e.emitRate <= 0.0f) continue;
-            if (e.type != particles::ParticleType::Ripple &&
-                e.type != particles::ParticleType::Splash)
+            if (e.type != (int)particles::ParticleType::Ripple &&
+                e.type != (int)particles::ParticleType::Splash)
                 continue;
             float r = 6.8f * e.vfxA;
             if (!gotR || r < radiusPx) {
@@ -1015,12 +1015,12 @@ bool shouldRun() {
     for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
         const auto& e = particles::g_particleSystem->getEmitter(i);
         if (e.emitRate <= 0.0f) continue;
-        if (e.type == particles::ParticleType::Ripple ||
-            e.type == particles::ParticleType::Splash)
+        if (e.type == (int)particles::ParticleType::Ripple ||
+            e.type == (int)particles::ParticleType::Splash)
             return true;
         // 雨丝/冰雹冲击: 水面或地面 mask 任一即可驱动高度场
-        if (e.type == particles::ParticleType::Rain ||
-            e.type == particles::ParticleType::Hail)
+        if (e.type == (int)particles::ParticleType::Rain ||
+            e.type == (int)particles::ParticleType::Hail)
             hasWeather = true;
     }
     return hasWeather &&

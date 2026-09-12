@@ -13,6 +13,8 @@ layout(std430, binding=7) buffer AliveCounter {
     uint fishAlive;   // [3] #1699 鱼群专属pass实例数 (t6, 同时计入meshAlive)
 };
 uniform int uScanRange;
+// #1873R3: 行为域别名表(动态注册类型→内置行为管线; 默认identity)
+uniform uint uBehaviorAlias[64];
 void main() {
     uint idx = gl_GlobalInvocationID.x;
     if (idx >= uint(uScanRange)) return;
@@ -21,18 +23,21 @@ void main() {
     uint t = uint(particles[idx].typeColor.x);
     // #1679: t5飞鸟改走mesh pass (原萤火虫billboard已并入火星t4)
     // #1699: t6鱼群改走mesh pass (vs_particle.glsl已把t6从billboard剔除, 留bb会两头落空→鱼不可见!)
-    if (t==0u||t==1u||t==2u||t==3u||t==5u||t==6u||t==8u||t==11u||t==12u||t==16u) {
+    // #1873R3 动态类型: 按行为域查表分类 — 动态注册类型(register_type
+    // behavior=X)自动进入X的pass列表(mesh/billboard/hail/fish), 零硬编码
+    uint tDom = uBehaviorAlias[min(t, 63u)];
+    if (tDom==0u||tDom==1u||tDom==2u||tDom==3u||tDom==5u||tDom==6u||tDom==8u||tDom==11u||tDom==12u||tDom==16u) {
         uint slot = atomicAdd(meshAlive, 1u);
         meshIdx[slot] = idx;
-        if (t == 8u) {              // v58: 冰雹写深度pass专属列表
+        if (tDom == 8u) {          // v58: 冰雹写深度pass专属列表
             uint hslot = atomicAdd(hailAlive, 1u);
             hailIdx[hslot] = idx;
         }
-        if (t == 6u) {              // #1699: 鱼群专属pass列表
+        if (tDom == 6u) {          // #1699: 鱼类专属pass列表(内置鱼群+动态鱼类别)
             uint fslot = atomicAdd(fishAlive, 1u);
             fishIdx[fslot] = idx;
         }
-    } else if (t==4u||t==9u||t==10u||t==13u) {
+    } else if (tDom==4u||tDom==9u||tDom==10u||tDom==13u) {
         uint slot = atomicAdd(bbAlive, 1u);
         bbIdx[slot] = idx;
     }

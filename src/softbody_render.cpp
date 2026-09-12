@@ -2540,11 +2540,11 @@ void drawPerfPanel() {
       int shown = 0;
       for (int i = 0; i < emN && shown < kMaxEmRows; i++) {
         const auto &em = ps.getEmitter(i);
-        if (em.type >= particles::ParticleType::Count)
+        if (em.type >= (int)particles::ParticleType::Count)
           continue;
         ImGui::Text("  em%-2d %-10s rate=%.1f max=%d size=%.0f life=%.1f "
                     "windF=%.2f wind=(%.1f,%.1f)t%.2f tex=%d",
-                    i, particleTypeEn(em.type), em.emitRate, em.maxParticles,
+                    i, particleTypeEn((particles::ParticleType)em.type), em.emitRate, em.maxParticles,
                     em.sizeOverride, em.lifeOverride, em.windFactorOverride,
                     em.windBaseX, em.windBaseY, em.windTurbulence,
                     em.textureIndex);

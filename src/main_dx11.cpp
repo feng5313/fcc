@@ -1230,20 +1230,33 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       if (particles::g_particleTextures)
         particles::g_particleTextures->flushPendingUploads();
       bool anyCustom = false;
-      for (int t = 0; t <= 16; t++) {
+      // #8703(风主): 动态注册类型(id≥17, register_type/register_variant)一并
+      // 判定 — 旧 t<=16 漏检动态类型 → 恒超时10s+cache缺lua数据
+      for (int t = 0; t < particles::kMaxParticleTypes; t++) {
         if (particles::ParticleRegistry::instance().hasCustomVariants(t)) {
           anyCustom = true;
           break;
         }
       }
       if (anyCustom) {
-        // 已登记: 再泵数轮(余量帧+flush)确保像素全部并入atlas CPU缓冲
-        for (int j = 0; j < 10; j++) {
+        // 已登记: 余量泵确保像素全部并入atlas CPU缓冲 + 注入版shader编译写
+        // gl cache(#8703: lua set_inject置injectDirty后需pollHotReload收组
+        // → particles组rebuild → 注入版程序编译 → 缓存落盘; 500ms节流下
+        // 600ms窗口至少一次有效轮询, j≥10后跑帧驱动懒加载程序)
+        for (int j = 0; j < 24; j++) {
           drainJobs();
           plugins().update(100.0 + (double)j * 0.05);
+          shaderMgr::pollHotReload();
           if (particles::g_particleTextures)
             particles::g_particleTextures->flushPendingUploads();
-          Sleep(20);
+          if (j >= 10 && particles::g_particleSystem) {
+            particles::g_particleSystem->update(1.0f / 60.0f);
+            particles::g_particleSystem->render(
+                particles::g_particleTextures
+                    ? particles::g_particleTextures->getTextureHandle()
+                    : 0);
+          }
+          Sleep(25);
         }
         luaApplied = true;
         break;
@@ -5193,7 +5206,7 @@ int main(int argc, char **argv) {
         if (particles::g_particleSystem) {
           for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
             const auto& e = particles::g_particleSystem->getEmitter(i);
-            if (e.type != particles::ParticleType::Ripple || e.emitRate <= 0.0f)
+            if (e.type != (int)particles::ParticleType::Ripple || e.emitRate <= 0.0f)
               continue;
             hasRippleEmitter = true;
             // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance), vfxC=涟漪强度(strengthScale)
@@ -5527,7 +5540,7 @@ int main(int argc, char **argv) {
             for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
               const auto& e = particles::g_particleSystem->getEmitter(i);
               if (e.emitRate <= 0.0f) continue;
-              if (e.type == particles::ParticleType::Rain) {
+              if (e.type == (int)particles::ParticleType::Rain) {
                 float dens = e.vfxA;
                 if (dens < 0.0f) dens = 0.0f;
                 if (dens > 1.5f) dens = 1.5f;
@@ -5538,7 +5551,7 @@ int main(int argc, char **argv) {
                 rainRate += e.emitRate * densN * kOldFull * 5.0f;
                 rainVfxCSum += e.vfxC;
                 rainN++;
-              } else if (e.type == particles::ParticleType::Hail) {
+              } else if (e.type == (int)particles::ParticleType::Hail) {
                 // #1699R6h5(风主#8139): 雪花(hv0-3)不触发水波 —
                 // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
                 // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波
@@ -6022,7 +6035,7 @@ int main(int argc, char **argv) {
           if (s_fsMode == 1 || s_fsMode == 2 || s_fsMode == 4 || s_fsMode == 5) {
             // 水波emitter: 驱动 dx11ripples::frame(DX高度场+ps_render) + GL同源sim
             particles::EmitterConfig rc{};
-            rc.type = particles::ParticleType::Ripple;
+            rc.type = (int)particles::ParticleType::Ripple;
             rc.shape = particles::EmitterShape::Box;
             rc.emitRate = 12.0f;
             rc.maxParticles = 64;
@@ -6035,7 +6048,7 @@ int main(int argc, char **argv) {
           // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
           auto addFishSchool = [&](int fsv, int count) {
             particles::EmitterConfig ec{};
-            ec.type = particles::ParticleType::Snow;
+            ec.type = (int)particles::ParticleType::Snow;
             ec.shape = particles::EmitterShape::Box;
             ec.textureIndex = fsv;      // 相对变体索引 (upload加TEX_SNOW基)
             ec.maxParticles = count;
@@ -6061,7 +6074,7 @@ int main(int argc, char **argv) {
           auto addFishAt = [&](int fsv, int count, int mode,
                                float px, float py, float sx, float sy) {
             particles::EmitterConfig ec{};
-            ec.type = particles::ParticleType::Snow;
+            ec.type = (int)particles::ParticleType::Snow;
             ec.shape = particles::EmitterShape::Box;
             ec.textureIndex = fsv;
             ec.maxParticles = count;

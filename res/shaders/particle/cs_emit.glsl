@@ -30,10 +30,15 @@ uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
 // === #1815: 动态变体系统 ===
 // uTypeVariantCount[type]=随机发射变体域总数(=max(内置数, registry注册数))
 // — Lua注册的动态变体(槽位base+10..15)可被随机发射到
-uniform int uTypeVariantCount[17];
-// varParams[type*48+variant*3+i](binding=13, 与vs/cs_physics同布局):
+// #1873R3: [64]=kMaxParticleTypes — 动态注册类型按原始id寻址
+uniform int uTypeVariantCount[64];
+// varParams[type*1024+variant*3+i](binding=13, 与vs/cs_physics同布局):
 // i=0 shape(mode,aspect,scale,bend) — 纸片出生aspect从SSBO读(默认=旧表)
-uniform int uTexBase[17];
+uniform int uTexBase[64];
+// #1873R3: 行为域别名表(动态注册类型→内置行为管线; 默认identity)
+uniform uint uBehaviorAlias[64];
+// #1873R3: 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
+uniform int uDynTexBase;
 layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 uint rngState;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
@@ -145,7 +150,10 @@ void main(){
     // #1778(风主#8346"鱼横着向下平移"): mode3初速与cs_physics cruiseDir3严格同源 —
     // 屏幕纵向按视角拆分世界Y/Z(cosθ/sinθ, vy保底0.35), 纯vy初速在俯视下
     // yaw无从表达=出生即侧身平移一帧起步
-    if(uint(e.typeParams.x)==6u){
+    // #1873R3 动态类型: 同鱼初速块(flyMul/3D出生/mode3) — 行为域查表
+    uint tpE = uint(e.typeParams.x);
+    bool aliasE = (uBehaviorAlias[min(tpE, 63u)] != tpE);
+    if(tpE == 6u || aliasE){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMulF;
         int emitModeF = int(e.extraParams.x + 0.5);
@@ -153,8 +161,10 @@ void main(){
         // 初速与mode3同门(fishModeE), 方向源=自身风向: windEnv.xy(顺风; 风力=0
         // 时xy=(0,0)缺失)→dirCone.xy(CPU #1800已携带自身风向单位向量)兜底;
         // mode3方向源=dirCone.xy(逆水波风向)不变。出生即沿洄游向(零转向瞬态)
+        // #1873R3: 仅内置type6洄游 — 动态类型own-domain(v9=真实物种)不得当洄游群
         bool mig9E = (e.extraParams.z > 0.5)
-                  && (uint(max(0.0, e.typeParams.y - e.extraParams.w)) == 9u);
+                  && (uint(max(0.0, e.typeParams.y - e.extraParams.w)) == 9u)
+                  && !aliasE;
         int fishModeE = mig9E ? 3 : emitModeF;
         if(fishModeE==3){
             vec2 dwF3 = (mig9E && dot(e.windEnv.xy, e.windEnv.xy) > 0.01)
@@ -193,6 +203,11 @@ void main(){
     // 烟花(13)/火星(4)五大类外, lifeParams.y方差不再消费(旧±随机寿命不守参数值,
     // 且跨29.9无限寿命边界造成同批粒子生死混合)
     uint pt=uint(e.typeParams.x);
+    // #1873R3 动态类型: 行为域重映射(查表) — 全部 pt==6u 分支(尺寸钳/出生模式/
+    // roll白名单/群槽)对alias类型自动生效; 变体域寻址(uTypeVariantCount/
+    // own-domain texIdx)用 ptOrig(原始id, registry动态分配)
+    const uint ptOrig = pt;
+    if (aliasE) pt = uBehaviorAlias[min(ptOrig, 63u)];
     // #1840(风主#8499): 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z充分随机错开防重叠 —
     // 根因: ①DiskXY(sh==6, UI固定位置+半径)出生z偏移恒0(sizeZ被忽略) → 全部粒子
     //   出生在同一深度平面, 屏幕重叠=零层次互相穿插; ②小z域(rpc默认sizeZ=60半幅30)
@@ -235,9 +250,10 @@ void main(){
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
                    : (pt==7u) ? 1.0 : 10.0;
     // #1815: 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
-    // Lua注册的新变体(base+10..15)随机发射可选中
+    // Lua注册的新变体可被随机发射选中
+    // #1873R3: 按原始类型id取域(动态类型=注册变体数)
     {
-        int dvc = uTypeVariantCount[min(int(pt), 16)];
+        int dvc = uTypeVariantCount[min(int(ptOrig), 63)];
         if (dvc > int(numVariants)) numVariants = float(dvc);
     }
     // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
@@ -282,11 +298,17 @@ void main(){
     //     (particle_system_opengl uploadEmitterData) — 旧代码对该值再算
     //     texIdx-typeBase(167-62=105)并二次映射成262+ → 越界槽+variant恒被
     //     钳15 = 动态变体(10-15)贴图/变体号全错根因。
-    // 修复: 167域反推变体号; 且仅当 texIdx 仍在类型域时才做167映射。
+    // 修复: 动态域反推变体号; 且仅当 texIdx 仍在类型域时才做共享池映射。
+    // #1873R3 own-domain优先 — 动态域类型(base≥uDynTexBase, registry分配槽段)的
+    // texIdx∈[typeBase, typeBase+varDom) ⇒ variant=texIdx-typeBase 直接有效。
+    // 仅内置类型域(base<uDynTexBase)的texIdx落动态域才走旧共享池10-15映射。
     uint variant;
-    if(texIdx >= 167.0) variant = uint(texIdx - 167.0) + 10u;
-    else                variant = uint(max(0.0, texIdx - typeBase));
-    if(variant >= 10u && texIdx < 167.0) texIdx = 167.0 + float(variant) - 10.0;
+    float dynBE = float(uDynTexBase);
+    bool ownDom = (typeBase >= dynBE && texIdx >= typeBase &&
+                   texIdx < typeBase + float(uTypeVariantCount[min(int(ptOrig), 63)]));
+    if(texIdx >= dynBE && !ownDom) variant = uint(texIdx - dynBE) + 10u;
+    else                           variant = uint(max(0.0, texIdx - typeBase));
+    if(variant >= 10u && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
             float la[10]=float[10](0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65);
@@ -385,10 +407,9 @@ void main(){
         case 6: {
             // #1699 Fish: 鱼群 — 水平巡游, yaw状态机管理朝向(同鸟/昆虫); shapeParam=fsv
             // 鱼体姿态pitch/roll由CS航迹+VS heading块处理, 禁随机翻滚
-            // #1873 鱼缸: 动态变体域10-15(register_variant注册) — shapeParam保留
-            // 原始变体号0-15(cs_physics鱼种表消费仍钳0-9做索引, fsv9洄游判定
-            // 改用原始值), 否则10-15被钳成9=全部误判洄游群(恒向+编队雁阵)
-            shapeParam = float(min(variant, 15u));     // 记录鱼种/编队索引供VS/FS/CS
+            // #1873R3 动态类型: shapeParam保留原始变体号0-255(注入表按变体号
+            // 索引物种参数; 内置鱼种表fsv钳0-9索引, 洄游判定=原始值9+非alias)
+            shapeParam = float(min(variant, 255u));    // 记录鱼种/编队索引供VS/FS/CS
             irv = 0.0; ipv = 0.0;
             // 出生朝向=发射方向 (与CS状态机/VS heading公式同源: yaw=atan(-vx,-vz))
             // 正式场景spawn已随机水平化; 特写由emitter dir控制(定帧展示固定朝向)
@@ -572,7 +593,8 @@ void main(){
         // #1800(风主#8413-1): 洄游群(variant9)出生与mode3全parity — 有效模式
         // 恒mode3(全水域均匀采样铺满各自洄游线), 真实emitter mode不再分流出生
         // (旧mode4圆盘/mode2底部盒出生=种群捆在发射域小团, 与洄游语义冲突)
-        int fishModeS = (variant == 9u) ? 3 : emModeS;
+        // #1873R3: 动态类型own-domain(v9=真实物种槽)豁免洄游重映射
+        int fishModeS = (variant == 9u && !aliasE) ? 3 : emModeS;
         if(fishModeS == 4){
             float rxS = emitters[em].sizeDir.x;
             float ryS = emitters[em].sizeDir.y;
@@ -808,9 +830,8 @@ void main(){
     // shapeParam保留群槽位(cs_physics群行为/mode3洄游), 渲染mesh/皮肤=成员物种:
     // 小鱼群→小鱼(62) / 大鱼群→大鱼(63) / 锦鲤群→红金锦鲤随机混合(64/65)
     // / 鲑鱼群·洄游群→鲑鱼(66); atlas槽67-71=dup皮肤(旧存档兼容)
-    // #1873 鱼缸: 仅内置群槽5-9重映射 — 动态变体10-15(register_variant)保留
-    // 上方L282的动态域texIdx(167+variant-10), 否则被覆盖成typeBase+4=内置鲑鱼
-    if(pt==6u && variant >= 5u && variant < 10u){
+    // #1873R3: 仅内置群槽5-9重映射 — 动态类型own-domain槽段=真实物种
+    if(pt==6u && !aliasE && variant >= 5u && variant < 10u){
         float rSp = (variant==5u) ? 0.0 : (variant==6u) ? 1.0
                   : (variant==7u) ? ((rnd() < 0.5) ? 2.0 : 3.0) : 4.0;
         texIdx = typeBase + rSp;

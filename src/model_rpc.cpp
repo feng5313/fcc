@@ -677,12 +677,15 @@ static bool renderParticleModel(const json& args, int outW, int outH,
     outPixels.clear();
     int type = (int)jInt(args, "type", -1);
     int variant = (int)jInt(args, "variant", 0);
-    if (type < 0 || type >= (int)particles::ParticleType::Count) {
-        err = "render: invalid particle type (0..16)";
+    // #8700: 上限数据驱动 — 动态注册类型(register_type, id≥Count)合法,
+    // 变体域=registry容量(内置16/动态register_type容量)
+    if (type < 0 || type >= particles::kMaxParticleTypes) {
+        err = "render: invalid particle type (0..kMaxParticleTypes-1)";
         return false;
     }
-    if (variant < 0 || variant > 15) {
-        err = "render: invalid variant (0..15)";
+    int varCap = particles::ParticleRegistry::instance().variantCapacityOf(type);
+    if (variant < 0 || variant >= varCap) {
+        err = "render: invalid variant (0.." + std::to_string(varCap - 1) + ")";
         return false;
     }
     if (!particles::particleRouteActive()) {

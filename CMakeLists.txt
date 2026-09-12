@@ -1020,6 +1020,9 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua")
     # #1784(鱼群重构): 鱼群FBX素材staging复制块删除 — 全程序化无外部数据,
     # 安装包不再携带res/{models,animations,textures}鱼素材。
+    # #1873R4(风主#8716): 扩展包不打包进安装器 — extensions/是开发期部署树,
+    # 未来作为可下载扩展包独立分发; 安装期gen不依赖扩展(扩展首次运行时
+    # 自行登记+现编注入shader, gl cache内容寻址自动覆盖)。
     add_custom_command(
         OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"

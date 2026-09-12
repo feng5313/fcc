@@ -8,13 +8,15 @@ flat in uint vType;
 flat in int vAtlasColor;
 flat in float vBillRs;
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
 uniform float uTime;
-uniform vec4 uTypeVfx[17]; // per-type A/B/C (含type16昆虫)
+uniform vec4 uTypeVfx[64]; // per-type A/B/C (含type16昆虫; #1873R3: [64]动态类型)
 // per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
-uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-uniform vec4 uTypeAniso[17];    // [anisoR, anisoG, anisoB, anisoStrength]
-uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
+uniform vec4 uTypeLight[64];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeAniso[64];    // [anisoR, anisoG, anisoB, anisoStrength]
+uniform vec4 uTypeNormalWind[64]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
+// #1873R3: 每类型贴图基址(变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
+uniform int uTexBase[64];
 uniform vec2 uEnvWind; // 环境风向量 (风力滑条×风向), 火焰顺风歪斜
 uniform vec3 uLtGlow;  // 闪电光晕色 (fl.html glowColor)
 uniform vec2 uScreenSize;
@@ -252,7 +254,7 @@ void renderSnowFlake(inout vec3 rgb, inout float alpha){
     float r = length(p);
     if(r > 1.05){ alpha=0.0; return; }
     float ang = atan(p.y, p.x) + uTime*(0.15+2.8*vc);
-    int sv = clamp(vTexIdx - 62, 0, 9);
+    int sv = clamp(vTexIdx - uTexBase[6], 0, 9);   // #1873R3: 槽位查表(旧硬编码62)
     float dens = 0.0;
     vec3 col = vec3(0.97,0.98,0.99);
     float a6 = snowFold60(ang);
@@ -522,7 +524,7 @@ void renderLightning(inout vec3 rgb, inout float alpha){
 void renderFire(inout vec3 rgb, inout float alpha){
     vec2 q = vUV * 2.0 - 1.0;
     if(vFlipScale<0.0) q.x = -q.x;
-    int sv = clamp(vTexIdx - 102, 0, 9);
+    int sv = clamp(vTexIdx - uTexBase[10], 0, 9);  // #1873R3: 槽位查表(旧硬编码102)
     float vfxA = clamp(uTypeVfx[10].x, 0.0, 1.5);
     float fA = clamp(vfxA / 0.9, 0.0, 1.67);          // 1=默认(0.9)
     // 强度→火体存在度: 0=几乎无火(残余0.10), 0.3=约六成, 默认=满

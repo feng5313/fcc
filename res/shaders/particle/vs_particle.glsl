@@ -22,7 +22,7 @@ struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, e
 layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount;
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)
-uniform vec4 uTypeVfx[17]; // 雪花蓬松→尺寸等 (含type16昆虫)
+uniform vec4 uTypeVfx[64]; // 雪花蓬松→尺寸等 (含type16昆虫; #1873R3: [64]动态类型)
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;

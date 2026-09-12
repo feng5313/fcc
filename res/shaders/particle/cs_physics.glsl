@@ -49,11 +49,14 @@ uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
 // === #1815: 动态变体系统 ===
 // uTexBase[type]=每类型贴图基址(variantIdx = typeColor.y - base; -1=无变体域)
-uniform int uTexBase[17];
-// varParams[type*64+variant*4+i] (binding=13; 与 vs_particle_mesh 同布局):
+// #1873R3: [64]=kMaxParticleTypes — 动态注册类型按原始id寻址
+uniform int uTexBase[64];
+// #1873R3: 行为域别名表(动态注册类型→内置行为管线; 默认identity)
+uniform uint uBehaviorAlias[64];
+// varParams[type*1024+variant*4+i] (binding=13; 与 vs_particle_mesh 同布局):
 //   i=0 shape(mode,aspect,scale,bend) / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //   / 2 fallB(swayHz,glide,dragMul,massMul) / 3 user(#1822 lua自由通道)
-//   — 默认=旧硬编码观感(零回归)
+//   — 默认=旧硬编码观感(零回归); 256变体×4vec4/类型
 layout(std430, binding = 13) buffer VariantParams { vec4 varParams[]; };
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
@@ -138,7 +141,7 @@ uniform sampler2D uCollisionTex;
 uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
 // per-type 像素碰撞标志: 17 types packed in 5 vec4 (4 types each)
 // uTypePixelCollision[type/4][type%4]: 1.0=启用像素碰撞, 0.0=禁用
-uniform vec4 uTypePixelCollision[5];
+uniform vec4 uTypePixelCollision[16];  // #1873R3: 64类型
 // #1699R6: 水面线框mask (鱼群活动域限制, 风主#8039"水面mask限制出生和活动范围";
 // 出生rejection在cs_emit同源实现) — CPU bindWaterMaskUniforms每帧写入, TEXTURE7
 uniform float uWaterMaskActive;   // 1=水面线框mask激活
@@ -296,6 +299,13 @@ void main(){
     float dt=uFrameParams.x;
     float time=uWindParams.z;
     uint type=uint(p.typeColor.x);
+    // #1873R3 动态类型: 行为域重映射(查表) — 动态注册类型(register_type
+    // behavior=X)的全部 type==Xu 物理分支(巡游/鼠标吸引/主鱼块/群游/oob回收)
+    // 自动生效; 洄游shapeParam==9与群游邻居过滤见 aliasP 旁路。
+    // uTypePhysics/UBO压缩表按重映射后行为域索引(≤16, 零扩容)与CPU端
+    // per-type数组写槽对齐(uploadEmitterData tiEff=registry behavior查表)。
+    const bool aliasP = (uBehaviorAlias[min(type, 63u)] != type);
+    if (aliasP) type = uBehaviorAlias[min(type, 63u)];
     float seed=p.angVel.y;
     float shapeParam=p.angVel.z;
     vec3 pos=p.posSize.xyz; vec3 vel=p.velLife.xyz;
@@ -420,9 +430,9 @@ void main(){
     vec4 paperUser = vec4(0.0);                // #1822 user通道(lua注入代码消费)
     if(type==3u){
         uint pv3 = uint(clamp(p.typeColor.y - float(uTexBase[3]), 0.0, 15.0));
-        paperFA   = varParams[3*64 + pv3*4 + 1];
-        paperFB   = varParams[3*64 + pv3*4 + 2];
-        paperUser = varParams[3*64 + pv3*4 + 3];
+        paperFA   = varParams[3*1024 + pv3*4 + 1];
+        paperFB   = varParams[3*1024 + pv3*4 + 2];
+        paperUser = varParams[3*1024 + pv3*4 + 3];
         // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
         massInv /= max(paperFB.w, 0.05);
         // ===== #1822: Lua 注入钩子 — 纸片气动特性扩展入口 =====
@@ -1852,6 +1862,12 @@ void main(){
     if(type==6u){
         vec3 basicAccelF = accel;
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
+        // #1873R3 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —
+        // 统一fsv=9 与VS端(动态槽段→clamp(texIdx-62,0,9)=9)及前轮type6动态槽
+        // 实测观感完全一致: spScF2=2.40==SPSCALE[10]渲染体长/slopeMax0.50/
+        // 纺锤群形; 物种差异由@LUA_INJECT:cs_fish_params注入(tankBeh表按
+        // shapeParam原始变体号索引)+cs_fish_behavior角色行为承担。
+        if(aliasP) fsv = 9;
         float activityF = 0.5 + seedC * 1.0;
         int emitModeF = 0;
         float crossDirXF = 1.0;
@@ -1870,7 +1886,8 @@ void main(){
         // mode3=dirCone.xy(逆水波风向), fsv9=windEnv.xy(自身面板风向, 顺风)
         // #1873 鱼缸: fsv9洄游判定用原始shapeParam(变体0-15) — 旧fsv钳9会把
         // 动态变体10-15误判成洄游群(恒向+编队雁阵); 内置表索引仍用钳9的fsv
-        int fishModeF = (int(shapeParam + 0.5) == 9) ? 3 : emitModeF;
+        // #1873R3: 动态类型own-domain v9=真实物种槽豁免洄游模式
+        int fishModeF = (int(shapeParam + 0.5) == 9 && !aliasP) ? 3 : emitModeF;
 
         // === #1778(风主#8346): 视角俯仰角 camPitchAng — 与VS vs_particle_mesh
         // 同源公式(绕X只旋转mesh姿态, 位置投影恒定: 世界X→屏幕X, Y→屏幕Y, Z→深度)。
@@ -2376,10 +2393,12 @@ void main(){
                     if(k == int(idx)) continue;
                     Particle q = particles[k];
                     if(q.velLife.w <= 0.0) continue;
-                    if(uint(q.typeColor.x) != 6u) continue;
+                    // #1873R3 动态类型: 邻居含行为域6的动态类型(查表, 零硬编码)
+                    if(uBehaviorAlias[min(uint(q.typeColor.x), 63u)] != 6u) continue;
                     // #1784: typeColor.y=渲染texIdx(62-66, cs_emit映射)而非shapeParam
                     // — 锦鲤群成员红(64)/金(65)随机混合必须互不分离: 判定放宽为
                     // 渲染物种域62-66内(|diff|<5.5)+同发射器(群归属由发射器区分)
+                    // #1873R3: 动态类型own-domain槽段=同类型鱼互相分离(混养合理)
                     if(abs(q.typeColor.y - p.typeColor.y) > 5.5) continue;  // 同群渲染域
                     if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
                     vec3 dqF = q.posSize.xyz - pos;
@@ -3724,7 +3743,7 @@ void main(){
             // uTypeBuoyancy[3].x=「升腾速度」vfxC(0~10), .y=「扩散速度」vfxB(0~3) (CPU ensureUBO传入)
             float riseCtrl = clamp(uTypeBuoyancy[3].x, 0.0, 10.0);
             float growCtrl = clamp(uTypeBuoyancy[3].y, 0.0, 3.0);
-            float svS = clamp(p.typeColor.y - 122.0, 0.0, 9.0); // 烟模型variant(TEX_SMOKE_BASE=122)
+            float svS = clamp(p.typeColor.y - float(uTexBase[12]), 0.0, 9.0); // 烟模型variant(#1873R3槽位查表, 旧硬编码122)
             // per-variant 基准升速(px/s): 水蒸气快升, 热雾缓涌, 烟居中
             float vBase = 62.0;
             if(svS < 0.5)       vBase = 88.0; // 沸腾水汽
@@ -4447,7 +4466,9 @@ void main(){
         // (mask激活=整鱼出图销毁, 无mask=豁免屏幕bounds回收由wrap接管)
         // #1873 鱼缸: 判定用原始shapeParam(变体0-15), 动态变体10-15不误判
         // 洄游群(否则被豁免屏幕bounds回收永不回收); fsvOob6仍钳9供spS6索引
-        int fishModeOob6 = (int(shapeParam + 0.5) == 9) ? 3 : emModeOobI;
+        // #1873R3: 动态类型own-domain v9=真实物种豁免洄游映射 — 否则
+        // 水面mask激活时动态鱼被mask oob销毁(违反"鱼缸不受水面mask限制")
+        int fishModeOob6 = (int(shapeParam + 0.5) == 9 && !aliasP) ? 3 : emModeOobI;
         if(type==6u && uWaterMaskActive > 0.5 && fishModeOob6==3){
             // #1778R19: 判框=mask矩形鱼域坐标(uFishMaskRect单源, maskLocal19
             // 同源) — 旧世界域fx=pos+W/2换算仅"图居中+RT==AABB"时

@@ -27,13 +27,15 @@ flat in float vWindDrv;   // 本粒子emitter的drive(0~1)
 flat in vec2  vWindDir;   // 合成风向单位向量(X右 Y上)
 // (v41: vNormal已移除, 各向异性用屏幕空间面法线)
 uniform sampler2D uTextureAtlas;
-uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
+uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
 uniform float uTime;
-uniform vec4 uTypeVfx[17]; // 含type16昆虫
+uniform vec4 uTypeVfx[64]; // 含type16昆虫; #1873R3: [64]动态类型
 // per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
-uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-uniform vec4 uTypeAniso[17];    // [anisoR, anisoG, anisoB, anisoStrength]
-uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
+uniform vec4 uTypeLight[64];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeAniso[64];    // [anisoR, anisoG, anisoB, anisoStrength]
+uniform vec4 uTypeNormalWind[64]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
+// #1873R3: 每类型贴图基址(变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
+uniform int uTexBase[64];
 uniform vec2 uScreenSize;
 uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
@@ -1713,7 +1715,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    // 飞鸟(type5)完全复用凤蝶(isv==1)的 pixel shader (同一套贴图处理 + pbrShadeMesh + 发射器光照)
    if(vType==16u || vType==5u){
     float utag = vUV.x;
-    int isv = (vType==5u) ? 1 : clamp(vTexIdx - 148, 0, 9);
+    int isv = (vType==5u) ? 1 : clamp(vTexIdx - uTexBase[16], 0, 9);  // #1873R3: 槽位查表(旧硬编码148)
 
     // === 光晕溢出pass: isv>=8 输出halo色 (放大mesh已在VS处理) ===
     if(uHaloPass == 1){

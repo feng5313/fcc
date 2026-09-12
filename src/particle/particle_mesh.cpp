@@ -1719,8 +1719,10 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
     if (fread(&version,4,1,fp)!=1 || version!=MESH_CACHE_VERSION) { fclose(fp); return false; }
     int mc=0;
     if (fread(&mc,4,1,fp)!=1) { fclose(fp); return false; }
-    // 期望17种mesh type (0-16)
-    if (mc != 17) { fclose(fp); return false; }
+    // #8700: mesh数=写入时的库容量(旧cache=17, 新cache=kMaxParticleTypes=64;
+    // 动态类型mesh在17+)。范围校验替代旧 mc!=17 硬校验(64条cache会被拒=动态
+    // mesh每次启动失效)。加载后统一扩至当前容量。
+    if (mc < 1 || mc > kMaxParticleTypes) { fclose(fp); return false; }
     // v3: 内�?哈希占位 (不再校验 ini 哈希)
     uint64_t placeholderHash=0;
     if (fread(&placeholderHash,8,1,fp)!=1) { fclose(fp); return false; }
@@ -1746,6 +1748,9 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
         }
     }
     fclose(fp);
+    // #8700: 旧条数(17)cache加载后扩至当前容量(动态类型mesh槽位可用)
+    if ((int)meshes.size() < kMaxParticleTypes)
+        meshes.resize(kMaxParticleTypes);
     // 计算insectVertsPerVariant
     g_insectVertsPerVariant = 0;
     if (meshes[16].vertices.size() > 0) {
@@ -1785,7 +1790,10 @@ bool ParticleMeshLibrary::init() {
 }
 
 bool ParticleMeshLibrary::initFromScratch() {
-    meshes.resize((int)ParticleType::Count);
+    // #8700: 容量=kMaxParticleTypes(64) — 动态注册类型(register_type id≥Count)
+    // 的 set_mesh/set_mesh_fbx 需要自有mesh槽位(旧17项上限使 mutableMesh(17)
+    // 返回nullptr → commitFbxVariants静默失败 = 动态鱼缸鱼不显示根因)
+    meshes.resize(kMaxParticleTypes);
     // �?�?�? 实体 mesh; 天气/体积: 仅体�?��围盒代理 (raymarch, 非实�?
     meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);
     meshes[1]  = generatePetalMesh(24, 20, 0.55f);
@@ -1885,7 +1893,7 @@ bool initParticleMeshes() {
 // 重新生成一次成本可忽略(仅restore时调用)。
 bool ParticleMeshLibrary::restoreBuiltin(int type) {
     if (type < 0 || type >= (int)ParticleType::Count) return false;
-    if ((int)meshes.size() != (int)ParticleType::Count) meshes.resize((int)ParticleType::Count);
+    if ((int)meshes.size() != kMaxParticleTypes) meshes.resize(kMaxParticleTypes);
     switch (type) {
         case 0: meshes[0] = generateLeafMesh(24, 20, 0.45f, 1.0f); return true;
         case 1: meshes[1] = generatePetalMesh(24, 20, 0.55f); return true;
@@ -1971,7 +1979,9 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                       const std::vector<FbxMeshVarSpec>& specs,
                       std::vector<FbxMeshVarResult>& out) {
     out.clear();
-    if (specs.empty() || specs.size() > 16) return false;
+    // #1873R3: 变体数上限=kMaxVariantsPerType(256, 数据驱动 — 动态类型
+    // register_type容量内的多变体集合; rpc层已按registry容量预校验)
+    if (specs.empty() || specs.size() > (size_t)kMaxVariantsPerType) return false;
     // 绕Y轴 yawQ×90°: q=-1 → (x,y,z)→(-z,y,x) (det=+1, 法线同变换)
     const int q = ((p.yawQuarters % 4) + 4) % 4;   // 归一到 0..3
     const float ca = (q & 1) ? 0.0f : 1.0f;
@@ -1986,7 +1996,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
         FbxMeshVarResult& vo = out.back();
         vo.variant = spec.variant;
         vo.uvRaw = p.uvRaw;   // #1873: 来源原生UV(渲染端跳过内置分区路径)
-        if (spec.variant < 0 || spec.variant >= 16) return false;
+        if (spec.variant < 0 || spec.variant >= kMaxVariantsPerType) return false;
         // 占位变体: 3顶点微三角(渲染路径不采样的群槽占位)
         if (spec.placeholder) {
             const float ph[3 * 8] = {
@@ -2181,7 +2191,13 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
 bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
     ParticleMesh* dst = g_particleMeshes ? g_particleMeshes->mutableMesh(type)
                                          : nullptr;
-    if (!dst || builds.empty()) return false;
+    if (!dst || builds.empty()) {
+        // #8700: 静默失败=悬案(登记ok但渲染无物) — 明确落日志
+        dbgPrint("[pmesh] commitFbxVariants type=%d FAIL: %s\n", type,
+                 !g_particleMeshes ? "mesh library not ready"
+                                   : "type out of mesh capacity or empty builds");
+        return false;
+    }
     dst->vertices.clear();
     dst->indices.clear();
     dst->variantOffsets.clear();

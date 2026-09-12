@@ -131,7 +131,7 @@ ParticleMesh generateBirdMesh(int variant);
 // 动画阈值(可选): 身体=最大包围盒体积部件; 尾鳍枢轴=尾部35%区部件z下界;
 //   胸鳍域=中段横向宽部件。输出均归一化域, 供 set_params user 通道消费。
 struct FbxMeshVarSpec {
-    int variant = -1;             // 0..15
+    int variant = -1;             // 变体号(0..kMaxVariantsPerType-1; 动态类型容量内)
     bool placeholder = false;     // true=3顶点占位(渲染不采样的群槽)
     int meshIdx = -1;             // 指定单部件; -1=按texture名聚合
     std::string texture;          // 材质贴图名(短文件名, 同 fbx mesh_groups)

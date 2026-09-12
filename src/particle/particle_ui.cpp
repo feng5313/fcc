@@ -222,6 +222,47 @@ static bool pSliderInt(const char *label, int *v, int mn, int mx,
   return changed;
 }
 
+// #8716(风主): 带微调按钮的整型下拉框 — "模型分类"从滑条改下拉框
+// (36变体级动态域如鱼缸, 滑条拖不准也看不全名)。布局与pSliderInt一致
+// (<微调按钮> <下拉框> <微调按钮> + 右侧标签), 数据源/语义完全同构:
+// items[i-mn] = 值i的显示名。
+static bool pComboInt(const char *label, int *v, int mn, int mx,
+                      const char *const *items) {
+  bool changed = false;
+  float btnW = ImGui::GetFrameHeight() * 0.7f;
+  float comboW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
+                            40.0f);
+  ImGui::PushID(label);
+  if (pRepeatButton("<", {btnW, 0})) {
+    *v = std::clamp(*v - 1, mn, mx);
+    changed = true;
+  }
+  ImGui::SameLine(0, 2);
+  ImGui::SetNextItemWidth(comboW);
+  const char *cur = (*v >= mn && *v <= mx && items[*v - mn]) ? items[*v - mn] : "";
+  if (ImGui::BeginCombo("##c", cur)) {
+    for (int i = mn; i <= mx; i++) {
+      const char *nm = items[i - mn] ? items[i - mn] : "";
+      bool sel = (*v == i);
+      if (ImGui::Selectable(nm, sel)) {
+        *v = i;
+        changed = true;
+      }
+      if (sel) ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+  }
+  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+  ImGui::SameLine(0, 2);
+  if (pRepeatButton(">", {btnW, 0})) {
+    *v = std::clamp(*v + 1, mn, mx);
+    changed = true;
+  }
+  ImGui::PopID();
+  pLabelRight(label);
+  return changed;
+}
+
 ParticleUI *g_particleUI = nullptr;
 
 ParticleUI::~ParticleUI() { shutdown(); }
@@ -593,7 +634,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
 //  复刻 — 调试用途以纸片类为准)
 void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
-  if (texIdx > 16) texIdx = 16;
+  if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // #1873R3: 16→256
   paramTexIdx_ = texIdx;
   pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
   rebuildCurrentSlotEmitter();
@@ -678,6 +719,12 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
       g_particleTextures->requestPerlinNormalTexAsync();
       break;
     default:
+      // #1873R3: 动态注册类型 — 槽段ensureSlots(registry数据驱动)
+      if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
+        const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+        if (tm && tm->texBase >= 0)
+          g_particleTextures->ensureSlots(tm->texBase, tm->varCapacity);
+      }
       break;
     }
   }
@@ -1943,10 +1990,16 @@ void ParticleUI::renderUI() {
         _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
         _(u8"昆虫")}; // 16 (#1693: 补齐第17项, 修复昆虫选中时OOB读)
+    // #1873R3: 动态注册类型名(registry); 未注册动态id回退"自定义"
+    std::string dynName;
     const char *tName =
         (selectedType_ >= 0 && selectedType_ < (int)ParticleType::Count)
             ? typeNames2[selectedType_]
             : _(u8"自定义");
+    if (selectedType_ >= (int)ParticleType::Count && selectedType_ < kMaxParticleTypes) {
+        const auto* tm = ParticleRegistry::instance().getTypeMeta(selectedType_);
+        if (tm) { dynName = tm->name; tName = dynName.c_str(); }
+    }
     int sameTypeCount = 0;
     for (auto &cp : customPresets_) {
       if (cp.settings.selectedType == selectedType_)
@@ -2054,22 +2107,38 @@ void ParticleUI::renderUI() {
       (int)ParticleType::Spark   // #1693 与昆虫交换位置 (原Insect)
   };
   int typeBtnCol = 0;
-  for (int i : kTypeBtnOrder) {
+  auto drawTypeBtn = [&](int tid, const char* tname) {
     if (typeBtnCol > 0 && typeBtnCol % 4 != 0)
       ImGui::SameLine();
     typeBtnCol++;
-    bool sel =
-        (selectedType_ == i || (selectedType_ == (int)ParticleType::Splash &&
-                                i == (int)ParticleType::Ripple));
+    bool sel = (selectedType_ == tid);
     if (sel)
       ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.6f, 1.0f, 1.0f));
-    char btnId[128];
-    snprintf(btnId, sizeof(btnId), "%s###type%d", typeNames[i], i);
+    char btnId[160];
+    snprintf(btnId, sizeof(btnId), "%s###type%d", tname, tid);
     if (ImGui::Button(btnId, ImVec2(contentW * 0.22f, 0))) {
-      applyTypeDefaults(i);
+      applyTypeDefaults(tid);
     }
     if (sel)
       ImGui::PopStyleColor();
+  };
+  for (int i : kTypeBtnOrder) {
+    bool sel =
+        (selectedType_ == i || (selectedType_ == (int)ParticleType::Splash &&
+                                i == (int)ParticleType::Ripple));
+    drawTypeBtn(i, typeNames[i]);
+    (void)sel;
+  }
+  // #1873R3: 动态注册类型按钮(registry数据驱动 — 零硬编码)
+  {
+    static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
+    s_dynTypeBtns.clear();
+    for (int tid : ParticleRegistry::instance().dynamicTypes()) {
+        const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
+        if (tm) s_dynTypeBtns.push_back({tid, tm->name});
+    }
+    for (auto& [tid, tname] : s_dynTypeBtns)
+        drawTypeBtn(tid, tname.c_str());
   }
 
   const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
@@ -2084,7 +2153,7 @@ void ParticleUI::renderUI() {
     int prevTexIdx = paramTexIdx_;
     // 贴图选择 — 按selectedType_显示对应类型变体名称
     {
-      const char *variantNames[16];   // #1815: 12→16(动态注册变体域上限)
+      const char *variantNames[kMaxVariantsPerType];   // #1873R3: 16→256(动态注册变体域上限)
       int variantCount = 0;
       const char *baseLabel = _(u8"默认");
       switch ((ParticleType)selectedType_) {
@@ -2198,9 +2267,9 @@ void ParticleUI::renderUI() {
         std::vector<std::string> regNames;
         int regN = ParticleRegistry::instance().getVariantNames(
             selectedType_, regNames);
-        if (regN > 16) regN = 16;
+        if (regN > kMaxVariantsPerType) regN = kMaxVariantsPerType;
         if (regN > variantCount) variantCount = regN;
-        static char s_dynName[16][24];
+        static char s_dynName[kMaxVariantsPerType][24];
         for (int i = 0; i < variantCount; i++) {
           bool reg = (i < (int)regNames.size() && !regNames[i].empty());
           if (reg) {
@@ -2218,12 +2287,19 @@ void ParticleUI::renderUI() {
         paramTexIdx_ = 0;
       if (paramTexIdx_ > maxIdx)
         paramTexIdx_ = maxIdx;
-      const char *curName =
-          (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
-      // 仅1种变体(maxIdx==0): 禁用滑动条
+      // 仅1种变体(maxIdx==0): 禁用
       ImGui::BeginDisabled(maxIdx == 0);
-      pSliderInt(TI(u8"模型分类", "##tex").c_str(), &paramTexIdx_, 0,
-                 maxIdx, curName);
+      // #8716(风主): 滑条→下拉框 — 36变体级动态域(鱼缸)滑条拖不准也看
+      // 不全名; 数据源/切换路径与原滑条完全一致(paramTexIdx_变更→下方
+      // prevTexIdx比较走applyTypeDefaults全路径)
+      {
+        std::vector<const char *> items;
+        items.reserve((size_t)maxIdx + 1);
+        items.push_back(baseLabel);
+        for (int i = 0; i < maxIdx; i++) items.push_back(variantNames[i]);
+        pComboInt(TI(u8"模型分类", "##tex").c_str(), &paramTexIdx_, 0,
+                  maxIdx, items.data());
+      }
       ImGui::EndDisabled();
       // 切换模型分类: 与"恢复默认"按钮走完全相同的代码路径
       if (paramTexIdx_ != prevTexIdx) {
@@ -2881,7 +2957,7 @@ void ParticleUI::renderUI() {
                   if (!emp)
                     continue;
                   EmitterConfig &em = *emp;
-                  if (em.type != ParticleType::Fire) continue;
+                  if (em.type != (int)ParticleType::Fire) continue;
                   em.dirX = sinf(jetRad);
                   em.dirY = cosf(jetRad);
                 }
@@ -2939,8 +3015,8 @@ void ParticleUI::renderUI() {
           if (pt == ParticleType::Ripple && g_particleSystem) {
             for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
               EmitterConfig &em = g_particleSystem->getEmitter(i);
-              if (em.type == ParticleType::Ripple ||
-                  em.type == ParticleType::Splash) {
+              if (em.type == (int)ParticleType::Ripple ||
+                  em.type == (int)ParticleType::Splash) {
                 em.vfxA = vfxA_;
                 em.vfxB = vfxB_;
                 em.vfxC = vfxC_;
@@ -4101,7 +4177,7 @@ void ParticleUI::syncAllEmitterTransforms() {
         if (id < 0 || id >= g_particleSystem->getEmitterCount())
           continue;
         EmitterConfig &em = g_particleSystem->getEmitter(id);
-        if (em.type >= ParticleType::Count)
+        if (em.type < 0)
           continue;
         applyEmitterPose(s, em);
       }
@@ -4114,7 +4190,7 @@ void ParticleUI::syncAllEmitterTransforms() {
       if (id < 0 || id >= g_particleSystem->getEmitterCount())
         continue;
       EmitterConfig &em = g_particleSystem->getEmitter(id);
-      if (em.type >= ParticleType::Count)
+      if (em.type < 0)
         continue;
       applyEmitterPose(s, em);
     }
@@ -4205,7 +4281,7 @@ void ParticleUI::syncFsEmitterTransforms() {
       if (raw < 0 || raw >= g_particleSystemFS->getEmitterCount())
         continue;
       EmitterConfig &em = g_particleSystemFS->getEmitter(raw);
-      if (em.type >= ParticleType::Count)
+      if (em.type < 0)
         continue;
       applyEmitterPoseFS(s, em);
     }
@@ -4277,7 +4353,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     }
   }
   EmitterConfig e;
-  e.type = (ParticleType)selType;
+  e.type = (int)(ParticleType)selType;  // #1873R3: int存储(动态类型)
   e.shape = EmitterShape::Box;
   applyEmitterPose(s, e);
   e.emitRate = std::max(s.paramEmitRate, 1.0f);
@@ -4685,7 +4761,7 @@ void ParticleUI::ensureWaterRippleParticle() {
     const auto &e = g_particleSystem->getEmitter(i);
     if (e.emitRate <= 0.0f)
       continue;
-    if (e.type == ParticleType::Ripple || e.type == ParticleType::Splash)
+    if (e.type == (int)ParticleType::Ripple || e.type == (int)ParticleType::Splash)
       return;
   }
 
@@ -4787,7 +4863,7 @@ void ParticleUI::clearWaterRippleParticles() {
     bool anyRippleEm = false;
     for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
       const auto &e = g_particleSystem->getEmitter(i);
-      if (e.type == ParticleType::Ripple || e.type == ParticleType::Splash) {
+      if (e.type == (int)ParticleType::Ripple || e.type == (int)ParticleType::Splash) {
         anyRippleEm = true;
         break;
       }

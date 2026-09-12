@@ -824,6 +824,13 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
         for (int slot = std::max(0, baseSlot); slot < end; slot++) {
+            // #1873R3(风主#8696贴图错误根因): 动态域槽(≥TEX_DYN_BASE)内容的
+            // 唯一来源=外部上传(set_pixels/set_texture_fbx)。程序化生成会与
+            // 异步上传形成"后到者胜"覆盖竞争(register_type/emitters.add/
+            // applyTypeDefaults都会调ensureSlots) — worker慢一拍就把lua刚传的
+            // 鱼贴图覆盖成程序生成图。动态域跳过生成, 槽rect由computeLayout
+            // 预排(上传前即有效)。
+            if (slot >= TEX_DYN_BASE) continue;
             if (slotGenerated_[slot] || slotQueued_[slot]) continue;
             pendingSlots_.push(slot);
             slotQueued_[slot] = true;
@@ -1232,7 +1239,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 79; // v79: #1815 动态变体槽位(atlas布局167→256槽) — 老cache强制重建
+static const uint32_t CACHE_VERSION = 80; // v80: #1873R3 动态槽域扩容256→512 — 老cache强制重建
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
