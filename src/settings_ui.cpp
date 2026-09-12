@@ -4897,9 +4897,15 @@ void renderPhysicsParamsWindow() {
     params.adoptPhysicsFrom(systemPhysics());
     params.active = true;
     params.airwaveIdleMult = autoIdleMult; // 保持当前自动逻辑值
-    // #8523: 无设置覆盖时阴影开关基线=当前有效值(本图覆盖或全局)
-    if (!params.settingsActive)
-      params.shadow = imageShadowEnabled();
+  }
+  // #8523: 无设置覆盖时阴影开关基线=当前有效值(本图覆盖或全局)
+  // #1881: 隐藏/顶置同基线原则 — 首次使用“设置”以当前有效/运行态为初值
+  // (移出 !params.active 块: 物理覆盖已激活但从未用过“设置”的图也取基线;
+  //  adoptPhysicsFrom 保留设置字段不重置, 已有覆盖不进此分支)
+  if (!params.settingsActive) {
+    params.shadow = imageShadowEnabled();
+    params.hidden = v.imageHidden;
+    params.topmost = imageAlwaysOnTop();
   }
 
   float initW = 520.0f;
@@ -4980,6 +4986,29 @@ void renderPhysicsParamsWindow() {
       params.settingsActive = true;
       g_overlay.save(imgPath);
       v.needsUpdate = true; // 阴影边距变化 → 重建渲染
+    }
+
+    // #1881: 隐藏/顶置开关 (阴影右侧, per-image持久化 — 本图“设置”覆盖)
+    ImGui::SameLine();
+    if (ImGui::Checkbox(_("隐藏"), &params.hidden)) {
+      params.settingsActive = true;
+      g_overlay.save(imgPath);
+      v.imageHidden = params.hidden; // 立即生效
+      v.needsUpdate = true;
+      if (params.hidden) {
+        v.showInfoBar(); // 信息栏保持可见，提供恢复入口
+        v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+        // #1857: 隐藏期间设置类窗口不渲染, 且 updateViewerFrameLogic 会对
+        // isPhysicsParamsOpen 自动恢复图片 → 随隐藏关闭本窗口(勾选已持久化,
+        // 恢复显示后可再打开取消勾选)
+        closeSettingsClassWindowsOnHide();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox(_("顶置"), &params.topmost)) {
+      params.settingsActive = true;
+      g_overlay.save(imgPath);
+      applyAlwaysOnTop(); // 立即生效(经 imageAlwaysOnTop 读本图覆盖)
     }
 
     // 背景音乐: 路径输入框 + 浏览按钮
@@ -5478,6 +5507,16 @@ static bool s_assocPromptValid = false;
 
 bool isAssocPromptOpen() { return s_assocPromptOpen; }
 void closeAssocPrompt() { s_assocPromptOpen = false; s_assocPromptValid = false; }
+
+// #1881: 图片进入隐藏态前统一关闭设置类窗口（声明见 settings_ui.h）
+// — 隐藏期间此类窗口不渲染(#1857), 且 updateViewerFrameLogic 会对仍打开的
+// 设置窗口自动恢复图片 → 主动关闭避免"隐藏被自动恢复抵消"。
+void closeSettingsClassWindowsOnHide() {
+  closeSettings();
+  closePhysicsParams();
+  closeCurvePhysicsParams();
+  closeAssocPrompt();
+}
 
 bool isPointInAssocPrompt(float x, float y) {
   if (!s_assocPromptValid)

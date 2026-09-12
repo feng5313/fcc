@@ -252,6 +252,17 @@ bool imageShadowEnabled() {
   return g_config.shadowEnabled;
 }
 
+// #1881: 当前图片有效顶置开关 — 本图“设置”覆盖(settingsActive)优先,
+// 否则用全局 g_config.alwaysOnTop。窗口z-order(applyAlwaysOnTop)与信息栏
+// 顶置显示/切换统一走此入口。
+// (不改写 g_config.alwaysOnTop, 避免per-image值污染全局持久化)
+bool imageAlwaysOnTop() {
+  auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+  if (pit != g_overlay.imagePhysics.end() && pit->second.settingsActive)
+    return pit->second.topmost;
+  return g_config.alwaysOnTop;
+}
+
 // #8523: 按图片路径应用背景音乐播放(循环, 独立通道不显示音乐面板)。
 // 调用点: showImage 媒体类型确定后(图片类内容才调用; 音乐模式封面切换
 // 不触发)。路径归一化后查imagePhysics“设置”覆盖。
@@ -383,11 +394,13 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
         awIdleMult = airwaveIdleMult, awDirection = airwaveDirection,
         awAeroDirection = airwaveAeroDirection;
   bool awSoundField = airwaveSoundField;
-  // #8523: 设置覆盖(阴影/背景音乐)是独立数据, 不随物理字段重置
+  // #8523: 设置覆盖(阴影/背景音乐/隐藏/顶置)是独立数据, 不随物理字段重置
   bool setAct = settingsActive;
   bool setShadow = shadow;
   std::string setBgmPath = bgmPath;
   int setBgmVol = bgmVolume;
+  bool setHidden = hidden;   // #1881
+  bool setTopmost = topmost; // #1881
   *this = src;
   airwaveActive = awActive;
   airwaveVolume = awVolume;
@@ -404,6 +417,8 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
   shadow = setShadow;
   bgmPath = std::move(setBgmPath);
   bgmVolume = setBgmVol;
+  hidden = setHidden;       // #1881
+  topmost = setTopmost;     // #1881
 }
 
 std::string PhysicsParams::toJsonString() const {
@@ -450,11 +465,13 @@ std::string PhysicsParams::toJsonString() const {
   j["airwaveDirection"] = round6(airwaveDirection);
   j["airwaveAeroDirection"] = round6(airwaveAeroDirection);
   j["airwaveSoundField"] = airwaveSoundField;
-  // #8523: 设置(阴影/背景音乐)
+  // #8523: 设置(阴影/背景音乐) + #1881(隐藏/顶置)
   j["settingsActive"] = settingsActive;
   j["shadow"] = shadow;
   j["bgmPath"] = bgmPath;
   j["bgmVolume"] = bgmVolume;
+  j["hidden"] = hidden;
+  j["topmost"] = topmost;
   return j.dump();
 }
 
@@ -516,11 +533,13 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   airwaveDirection = getF("airwaveDirection", airwaveDirection);
   airwaveAeroDirection = getF("airwaveAeroDirection", airwaveAeroDirection);
   airwaveSoundField = j.value("airwaveSoundField", airwaveSoundField);
-  // #8523: 设置(阴影/背景音乐)
+  // #8523: 设置(阴影/背景音乐) + #1881(隐藏/顶置)
   settingsActive = j.value("settingsActive", settingsActive);
   shadow = j.value("shadow", shadow);
   bgmPath = j.value("bgmPath", bgmPath);
   bgmVolume = j.value("bgmVolume", bgmVolume);
+  hidden = j.value("hidden", hidden);
+  topmost = j.value("topmost", topmost);
   return true;
 }
 
@@ -1470,6 +1489,7 @@ static json buildImageJsonObj(
   }
 
   // #8523: 设置 (阴影/背景音乐, 独立于physics, 即使physics.active=false也可有)
+  // #1881: 增加隐藏/顶置
   if (pit != imagePhysics.end() && pit->second.settingsActive) {
     const auto &ph = pit->second;
     json st;
@@ -1477,6 +1497,8 @@ static json buildImageJsonObj(
     st["shadow"] = ph.shadow;
     st["bgmPath"] = ph.bgmPath;
     st["bgmVolume"] = ph.bgmVolume;
+    st["hidden"] = ph.hidden;
+    st["topmost"] = ph.topmost;
     imgObj["settings"] = st;
   }
 
@@ -1696,6 +1718,8 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       pp.shadow = st.value("shadow", true);
       pp.bgmPath = st.value("bgmPath", std::string());
       pp.bgmVolume = st.value("bgmVolume", 60);
+      pp.hidden = st.value("hidden", false);   // #1881
+      pp.topmost = st.value("topmost", false); // #1881
     }
   }
 
@@ -1850,12 +1874,15 @@ static std::string serializeSingleImage(
     obj["physics"] = p;
   }
   // #8523: 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
+  // #1881: 增加隐藏/顶置
   if (physics && physics->settingsActive) {
     json st;
     st["active"] = true;
     st["shadow"] = physics->shadow;
     st["bgmPath"] = physics->bgmPath;
     st["bgmVolume"] = physics->bgmVolume;
+    st["hidden"] = physics->hidden;
+    st["topmost"] = physics->topmost;
     obj["settings"] = st;
   }
   // 绮掑瓙璁剧疆: 淇濆瓨鎵€鏈塻lots鍒板厓鏁版嵁 (闄ndo/redo澶栫殑瀹屾暣鏁版嵁)
@@ -2064,6 +2091,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
   }
 
   // #8523: 独立settings节 (阴影/背景音乐, 即使physics.active=false也可有)
+  // #1881: 增加隐藏/顶置
   if (root.contains("settings") && outPhysics) {
     const auto &st = root["settings"];
     if (st.is_object()) {
@@ -2071,6 +2099,8 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->shadow = st.value("shadow", true);
       outPhysics->bgmPath = st.value("bgmPath", std::string());
       outPhysics->bgmVolume = st.value("bgmVolume", 60);
+      outPhysics->hidden = st.value("hidden", false);   // #1881
+      outPhysics->topmost = st.value("topmost", false); // #1881
     }
   }
 

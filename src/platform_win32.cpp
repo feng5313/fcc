@@ -740,11 +740,14 @@ void applyAlwaysOnTop() {
     // 层级由壁纸模块管理；置顶操作此时无意义且会破坏桌面层叠。
     if (desktopWallpaperIsActive())
         return;
-    HWND insertAfter = g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
+    // #1881: 有效顶置 = 本图“设置”覆盖(settingsActive)优先, 否则全局配置
+    // (同 imageShadowEnabled 原则: 不改写 g_config, 避免per-image值污染全局)
+    bool topmost = imageAlwaysOnTop();
+    HWND insertAfter = topmost ? HWND_TOPMOST : HWND_NOTOPMOST;
     if (!SetWindowPos(g_hwnd, insertAfter, 0, 0, 0, 0,
                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
         dbgPrint("[fcc] applyAlwaysOnTop(%d) SetWindowPos 失败: %lu\n",
-                 (int)g_config.alwaysOnTop, GetLastError());
+                 (int)topmost, GetLastError());
     }
 }
 

@@ -648,6 +648,26 @@ void showImage(int idx) {
     else
         bgm::stop();
 
+    // #1881: per-image 隐藏/顶置 — 切图时应用本图“设置”覆盖：
+    //   隐藏: settingsActive&&hidden → 隐藏图片与阴影(#1857语义);
+    //         无覆盖 → 恢复显示(隐藏态不跨图残留, 隐藏归属每张图)
+    //   顶置: applyAlwaysOnTop 内经 imageAlwaysOnTop() 读取本图覆盖,
+    //         无覆盖回落全局 g_config.alwaysOnTop(不污染全局持久化)
+    {
+        auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+        bool perHidden = (pit != g_overlay.imagePhysics.end() &&
+                          pit->second.settingsActive && pit->second.hidden);
+        v.imageHidden = perHidden;
+        v.needsUpdate = true;
+        if (perHidden) {
+            v.showInfoBar(); // 信息栏保持可见，提供恢复入口
+            // #1881: 隐藏期间设置类窗口不渲染(#1857) → 随隐藏关闭, 防自动恢复抵消
+            closeSettingsClassWindowsOnHide();
+            v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+        }
+        applyAlwaysOnTop();
+    }
+
     // ── #1550: 离开视频时释放视频显示纹理 ──
     // 旧内容是视频(isVideo)且新目标非视频/音乐 → renderVideoFrame 不再运行，
     // s_videoTex 若不释放: 1)被动画纹理覆盖后泄漏 2)切回视频时

@@ -2546,22 +2546,31 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // #1857: 图片隐藏模式 — 点击信息栏(kInfoBarH=32px条)恢复显示图片与阴影。
   // 按下→释放均在信息栏内判定（与按钮一致的防误触模式）；
   // 不 return：信息栏各按钮(关闭/最小化/导航/开关)仍按原逻辑处理。
+  // #1881: "隐藏"开关矩形内的点击由开关自身处理(切换而非单向恢复)，
+  // 排除整体恢复 — 防止恢复与开关toggle在同一帧互相抵消。
   if (v.imageHidden && cursorPos.y >= 0 &&
       cursorPos.y <= (long)kInfoBarH && cursorPos.x >= 0 &&
       cursorPos.x <= (long)v.screenW) {
-    static bool s_lmbPressedOnBar = false;
-    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    if (lmbDownNow && !v.lmbWasDown)
-      s_lmbPressedOnBar = true;
-    if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnBar) {
-      s_lmbPressedOnBar = false;
-      v.imageHidden = false;
-      v.needsUpdate = true;
-      v.showInfoBar();
-      dbgPrint("[#1857] 点击信息栏，恢复图片显示\n");
+    bool onHideSwitch = g_infoBarHideBtn.valid &&
+                        cursorPos.x >= (long)g_infoBarHideBtn.x1 &&
+                        cursorPos.x <= (long)g_infoBarHideBtn.x2 &&
+                        cursorPos.y >= (long)g_infoBarHideBtn.y1 &&
+                        cursorPos.y <= (long)g_infoBarHideBtn.y2;
+    if (!onHideSwitch) {
+      static bool s_lmbPressedOnBar = false;
+      bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      if (lmbDownNow && !v.lmbWasDown)
+        s_lmbPressedOnBar = true;
+      if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnBar) {
+        s_lmbPressedOnBar = false;
+        v.imageHidden = false;
+        v.needsUpdate = true;
+        v.showInfoBar();
+        dbgPrint("[#1857] 点击信息栏，恢复图片显示\n");
+      }
+      if (!lmbDownNow)
+        s_lmbPressedOnBar = false;
     }
-    if (!lmbDownNow)
-      s_lmbPressedOnBar = false;
   }
 
   // 信息栏右上角"退出"按钮：左键点击退出程序
@@ -2674,6 +2683,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     };
 
     bool onWheelMode = checkClickRect(g_infoBarWheelModeBtn);
+    bool onHide = checkClickRect(g_infoBarHideBtn); // #1881 隐藏开关
     bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
@@ -2683,10 +2693,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onNavPlay = checkClickRect(g_infoBarPlayBtn);
     bool onNavNext = checkClickRect(g_infoBarNextBtn);
 
-    if (onWheelMode || onTopMost || onResident || onFps || onFx ||
+    if (onWheelMode || onHide || onTopMost || onResident || onFps || onFx ||
         onNavPrev || onNavPlay || onNavNext) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
+      static bool s_pressedOnHide = false;   // #1881 隐藏开关
       static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
       static bool s_pressedOnFps = false;
@@ -2698,6 +2709,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (lmbDownNow && !v.lmbWasDown) {
         s_lmbPressedOnText = true;
         s_pressedOnWheel = onWheelMode;
+        s_pressedOnHide = onHide;
         s_pressedOnTopMost = onTopMost;
         s_pressedOnResident = onResident;
         s_pressedOnFps = onFps;
@@ -2717,12 +2729,41 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           }
           v.showInfoBar();
         }
+        if (s_pressedOnHide && onHide) {
+          // #1881: 隐藏开关 — 切换图片隐藏状态(#1857语义: 图片与阴影隐藏,
+          // 信息栏保持可见作恢复入口)。本图“设置”覆盖(settingsActive)存在时
+          // 同步写回覆盖并持久化(与图片参数窗口勾选框同源); 否则仅切换运行态。
+          bool to = !v.imageHidden;
+          auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+          if (pit != g_overlay.imagePhysics.end() && pit->second.settingsActive) {
+            pit->second.hidden = to;
+            g_overlay.save(g_overlay.currentImage);
+          }
+          v.imageHidden = to;
+          v.needsUpdate = true;
+          v.showInfoBar();
+          if (to) {
+            // #1881: 隐藏期间设置类窗口不渲染(#1857) → 随隐藏关闭, 防自动恢复抵消
+            closeSettingsClassWindowsOnHide();
+            v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+          }
+        }
         if (s_pressedOnTopMost && onTopMost) {
           // 顶置开关：切换并立即应用到窗口 + 持久化 (#1623)
-          g_config.alwaysOnTop = !g_config.alwaysOnTop;
+          // #1881: 本图“设置”覆盖(settingsActive)存在时改写per-image覆盖,
+          // 否则切换全局 — 开关显示与控制的都是当前有效状态(见renderer)。
+          {
+            auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+            if (pit != g_overlay.imagePhysics.end() && pit->second.settingsActive) {
+              pit->second.topmost = !pit->second.topmost;
+              g_overlay.save(g_overlay.currentImage);
+            } else {
+              g_config.alwaysOnTop = !g_config.alwaysOnTop;
+              settingsSave();
+            }
+          }
           applyAlwaysOnTop();
-          settingsSave();
-          v.showToast(g_config.alwaysOnTop ? _("顶置: 开") : _("顶置: 关"));
+          v.showToast(imageAlwaysOnTop() ? _("顶置: 开") : _("顶置: 关"));
           v.showInfoBar();
           v.needsUpdate = true;
         }
@@ -2804,6 +2845,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
+        s_pressedOnHide = false;
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
@@ -2815,6 +2857,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!lmbDownNow) {
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
+        s_pressedOnHide = false;
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;

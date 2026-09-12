@@ -107,6 +107,7 @@ InfoBarCloseBtnRect g_infoBarCloseBtn;
 InfoBarMinBtnRect g_infoBarMinBtn;
 // 信息栏可点击文字区域（滚轮模式、速退模式）
 InfoBarClickRect g_infoBarWheelModeBtn;
+InfoBarClickRect g_infoBarHideBtn; // #1881 隐藏开关（顶置左侧）
 InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
@@ -1632,14 +1633,18 @@ void renderFrame() {
         // 版本号（蓝色，字体12）
         const char* ver = FCC_VERSION_STR;
 
-        // 信息提示：分为 info + 滚轮模式 + 顶置开关 + 速退模式 四段
-        // #1797 B1: 三段提示栈缓冲(原每帧 3 个 std::string 拼接堆分配)
-        char wheelHint[128], topmostHint[128], residentHint[128];
+        // 信息提示：分为 info + 滚轮模式 + 隐藏开关 + 顶置开关 + 速退模式 五段
+        // #1797 B1: 提示栈缓冲(原每帧 3 个 std::string 拼接堆分配)
+        char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128];
         snprintf(wheelHint, sizeof(wheelHint), "  %s",
                  _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
-        // 顶置开关文字（可点击切换，#1623）
+        // #1881: 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
+        snprintf(hideHint, sizeof(hideHint), "  %s",
+                 _(v.imageHidden ? "隐藏: 开" : "隐藏: 关"));
+        // 顶置开关文字（可点击切换，#1623；#1881: 显示有效值 — 本图“设置”
+        // 覆盖(settingsActive)优先，否则全局，与窗口实际z-order一致）
         snprintf(topmostHint, sizeof(topmostHint), "  %s",
-                 _(g_config.alwaysOnTop ? "顶置: 开" : "顶置: 关"));
+                 _(imageAlwaysOnTop() ? "顶置: 开" : "顶置: 关"));
         // 速退模式文字（可点击切换）
         snprintf(residentHint, sizeof(residentHint), "  %s",
                  _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
@@ -1657,6 +1662,7 @@ void renderFrame() {
         float fpsW = ImGui::CalcTextSize(fpsStr).x;
         float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
         float wheelW = ImGui::CalcTextSize(wheelHint).x;
+        float hideW = ImGui::CalcTextSize(hideHint).x; // #1881 隐藏开关
         float topmostW = ImGui::CalcTextSize(topmostHint).x;
         float residentW = ImGui::CalcTextSize(residentHint).x;
         // #7822: 特效级别开关(FPS左侧, 左右各20px间隔)
@@ -1677,7 +1683,7 @@ void renderFrame() {
         constexpr float kNavBtnGap = 2.0f;
         constexpr float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
         constexpr float kNavInfoGap = 10.0f;
-        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + topmostW + residentW;
+        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -2015,14 +2021,41 @@ void renderFrame() {
         }
         curX += wheelW;
 
+        // #1881: 隐藏开关部分（可点击，hover 变色；隐藏中=橙色，显示中=白色，
+        // 同顶置配色 #1623。点击切换图片隐藏状态，处理在 input_handler.cpp）
+        {
+            float hx1 = curX, hy1 = 4.0f, hx2 = curX + hideW, hy2 = 4.0f + centerFontH;
+            bool hideHov = (mousePos.x >= hx1 && mousePos.x <= hx2 && mousePos.y >= hy1 && mousePos.y <= hy2);
+            ImU32 hideCol = hideHov
+                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+                : (v.imageHidden
+                       ? IM_COL32(255, 165, 30, (int)(255 * alpha))
+                       : IM_COL32(255, 255, 255, (int)(255 * alpha)));
+            if (hideHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(hx1, hy1), ImVec2(hx2, hy2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+                ImGui::SetTooltip("%s", _("隐藏/显示图片"));
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, hideCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(hideHint);
+            ImGui::PopStyleColor();
+            // 记录点击区域
+            g_infoBarHideBtn.x1 = hx1; g_infoBarHideBtn.y1 = hy1;
+            g_infoBarHideBtn.x2 = hx2; g_infoBarHideBtn.y2 = hy2;
+            g_infoBarHideBtn.valid = true;
+        }
+        curX += hideW;
+
         // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色 #1623）
         {
             float tx1 = curX, ty1 = 4.0f, tx2 = curX + topmostW, ty2 = 4.0f + centerFontH;
             bool topHov = (mousePos.x >= tx1 && mousePos.x <= tx2 && mousePos.y >= ty1 && mousePos.y <= ty2);
-            // hover 时黄色；开启时橙色，关闭时白色
+            // hover 时黄色；开启时橙色，关闭时白色（#1881: 有效值=本图覆盖优先）
             ImU32 topCol = topHov
                 ? IM_COL32(255, 210, 60, (int)(255 * alpha))
-                : (g_config.alwaysOnTop
+                : (imageAlwaysOnTop()
                        ? IM_COL32(255, 165, 30, (int)(255 * alpha))
                        : IM_COL32(255, 255, 255, (int)(255 * alpha)));
             if (topHov) {

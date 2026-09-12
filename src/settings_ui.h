@@ -130,6 +130,12 @@ void closeAssocPrompt();
 bool isPointInAssocPrompt(float x, float y);
 bool getAssocPromptRect(float& left, float& top, float& right, float& bottom);
 
+// #1881: 图片进入隐藏态前统一关闭设置类窗口 — 隐藏期间此类窗口不渲染(#1857),
+/// 且 updateViewerFrameLogic 会对仍打开的设置窗口自动恢复图片 → 主动关闭避免
+/// "隐藏被自动恢复抵消"(信息栏隐藏开关/图片参数勾选框/切图应用per-image隐藏
+/// 共用)。各close为纯标志复位, 未打开时调用安全无副作用; 恢复显示后可重开。
+void closeSettingsClassWindowsOnHide();
+
 // ---- 文件关联设置区块（#1637 公共复用：设置窗口/安装向导共用）----
 // 在当前 ImGui 窗口内绘制文件关联区块（自动/图片/视频/音乐 分组复选，
 // 直接读写注册表，7-Zip SystemPage 方式）。

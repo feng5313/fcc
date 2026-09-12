@@ -234,10 +234,14 @@ struct PhysicsParams {
 
   // 设置 (#8523 图片参数面板“设置”类别) — 独立于物理/声浪覆盖,
   // 可单独存在(settingsActive)而不激活物理覆盖(active)
-  bool settingsActive = false; // true = 此图有“设置”覆盖(阴影/背景音乐)
+  bool settingsActive = false; // true = 此图有“设置”覆盖(阴影/背景音乐/隐藏/顶置)
   bool shadow = true;          // 阴影开关(settingsActive时覆盖全局shadowEnabled)
   std::string bgmPath;         // 背景音乐文件路径(空=无)
   int bgmVolume = 60;          // 背景音乐音量 0~100
+  bool hidden = false;         // #1881: 本图显示时隐藏图片与阴影(持久化,
+                               // #1857语义; settingsActive时切图后生效)
+  bool topmost = false;        // #1881: 本图显示时窗口顶置(持久化,
+                               // settingsActive时覆盖全局alwaysOnTop)
 
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
@@ -290,6 +294,12 @@ void updateGlobalPhysicsDefaults();
 /// 当前图片有效阴影开关 (#8523): 本图“设置”覆盖(settingsActive)优先,
 /// 否则用全局 g_config.shadowEnabled。渲染/命中区域/插件查询统一走此入口。
 bool imageShadowEnabled();
+
+/// #1881: 当前图片有效顶置开关 — 本图“设置”覆盖(settingsActive)优先,
+/// 否则用全局 g_config.alwaysOnTop。窗口z-order(applyAlwaysOnTop)与
+/// 信息栏顶置显示/切换统一走此入口。(不改写 g_config.alwaysOnTop,
+/// 避免per-image值污染全局持久化 — 同 imageShadowEnabled 原则)
+bool imageAlwaysOnTop();
 
 /// #8523: 按图片路径应用背景音乐播放 — 本图“设置”有bgm路径且文件存在则
 /// 以设定音量循环播放(独立XAudio2通道, 不显示音乐面板), 否则停止。
