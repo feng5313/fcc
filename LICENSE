@@ -18,44 +18,61 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
 理解并同意受本协议全部条款的约束。若您不同意本协议，请勿获取、编译、
 安装或使用本软件，并应立即删除其全部拷贝。
 
-第一条 源码开放与非免费软件
+第一条 源码开放与双轨授权
   1.1 本软件源码开放（source-available），任何人均可获取本软件源代码
       用于阅读、学习、验证与自行编译。
-  1.2 本软件并非免费软件。源码开放不等于免费授权，使用本软件须遵守
-      本协议约定的付费义务。
+  1.2 本软件采用双轨授权：个人非商业使用免费（第二条）；商业使用须
+      事先取得作者书面商业授权（第三条）。
 
-第二条 编译与运行
-  2.1 任何人均可获取本软件源代码，自行编译并运行编译产物，仅供本人
-      使用。
-  2.2 未经作者事先书面许可，您不得以任何形式、通过任何渠道再分发
+第二条 个人非商业使用（免费）
+  2.1 自然人以个人、非商业目的使用本软件（包括自行获取源码编译并
+      运行编译产物），免费获得授权。
+  2.2 个人非商业使用包括在本人拥有或控制的设备上查看、编辑个人
+      图片及媒体文件等日常用途。
+  2.3 个人非商业使用无期限限制；如愿意支持作者，可自愿捐赠或赞助
+      （第七条），是否捐赠不影响本条授权。
+
+第三条 商业使用（须授权）
+  3.1 商业使用指：(a) 任何公司、组织、机关或其他法人、非法人实体的
+      使用；(b) 以营利为目的或直接服务于经营活动的使用，包括但不
+      限于：商业展示与演示、收费服务、生产或办公环境部署、随商品、
+      设备或付费服务一同提供；(c) 对外提供基于本软件的技术服务。
+  3.2 商业使用须事先取得作者书面商业授权；授权费用与条款由作者与
+      被授权方另行书面约定。
+  3.3 未取得商业授权而进行商业使用的，作者有权要求停止使用，并
+      依法追究相应责任。
+
+第四条 再分发限制
+  4.1 您不得修改、删除或掩盖本软件中的版权声明与许可信息。
+  4.2 未经作者事先书面许可，您不得以任何形式、通过任何渠道再分发
       本软件的源代码或其编译产物，包括但不限于：上传至其他代码托管
       或下载站点、打包再发布、随其他软件或设备一同分发。
+  4.3 本条不限制源码托管平台（如 GitHub）依其服务条款正常运行所
+      必需的复制行为（如 fork、clone）。
 
-第三条 风险自担与免责声明
-  3.1 本软件按"现状"（AS IS）提供，不附带任何明示或默示的担保，
+第五条 风险自担与免责声明
+  5.1 本软件按"现状"（AS IS）提供，不附带任何明示或默示的担保，
       包括但不限于对适销性、特定用途适用性及不侵权的担保。
-  3.2 使用者须自行承担运行本软件的一切风险与后果。对于因使用或
+  5.2 使用者须自行承担运行本软件的一切风险与后果。对于因使用或
       无法使用本软件而产生的任何直接、间接、附带、特殊或惩罚性
       损失（包括数据丢失、利润损失等），作者不承担任何责任，
       在法律允许的最大范围内除外。
 
-第四条 沟通方式
-  4.1 作者仅通过本软件内部提供的沟通方式接收反馈（如适用）。
-  4.2 您不得使用软件内未提供的沟通方式联系或打扰作者。
+第六条 沟通方式
+  6.1 作者仅通过本软件内部提供的沟通方式接收反馈（如适用）。
+  6.2 您不得使用软件内未提供的沟通方式联系或打扰作者。
 
-第五条 后付费原则
-  5.1 自您开始使用本软件之日起使用满一年，且对使用体验感到
-      满意的，即应为该使用年度向作者支付费用（金额及支付方式由
-      作者另行公布）。
-  5.2 若您不满意，可不支付该年度费用，但不应继续使用本软件，
-      并应停止使用且删除其全部拷贝。
-  5.3 本条之付费义务基于诚信原则（honor system）履行。
+第七条 自愿支持
+  7.1 若您在长期使用中感到满意，欢迎自愿向作者提供支持（捐赠或
+      赞助；金额与方式以软件内或仓库公布的信息为准）。
+  7.2 自愿支持不构成本协议项下的付款义务；是否支持不影响个人
+      非商业使用授权的效力。
 
-第六条 其他
-  6.1 本协议未尽事宜，适用作者所在地法律。
-  6.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；
+第八条 其他
+  8.1 本协议未尽事宜，适用中华人民共和国法律。
+  8.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；
       继续使用即视为接受修改后的协议。
-  6.3 若本协议任何条款被认定无效，不影响其余条款的效力。
+  8.3 若本协议任何条款被认定无效，不影响其余条款的效力。
 
 ---------------------------------------------------------------------
 User Agreement (Legally Binding Full Terms)
@@ -70,57 +87,85 @@ by all of the terms of this Agreement. If you do not agree, do not
 obtain, compile, install, or use the Software, and delete all copies
 immediately.
 
-1. Source Availability; Not Free Software
+1. Source Availability; Dual-Track Licensing
    1.1 The Software is source-available: anyone may obtain its source
        code for reading, studying, verification, and self-compilation.
-   1.2 The Software is not free of charge. Source availability does
-       not imply free licensing; use of the Software is subject to the
-       payment obligations set forth in this Agreement.
+   1.2 The Software is dual-track licensed: personal non-commercial
+       use is free of charge (Section 2); commercial use requires the
+       Author's prior written commercial license (Section 3).
 
-2. Compilation and Running
-   2.1 Anyone may obtain the source code, compile it, and run the
-       resulting build, solely for personal use.
-   2.2 Without the Author's prior written permission, you may not
+2. Personal Non-Commercial Use (Free)
+   2.1 Individuals may use the Software (including building from
+       source and running the resulting build) for personal,
+       non-commercial purposes, free of charge.
+   2.2 Personal non-commercial use includes everyday uses such as
+       viewing and editing personal images and media on devices you
+       own or control.
+   2.3 There is no time limit on personal non-commercial use; you
+       may voluntarily support the Author (Section 7), which does
+       not affect the license under this Section.
+
+3. Commercial Use (License Required)
+   3.1 "Commercial use" means: (a) any use by a company, organization,
+       agency, or other legal entity; (b) any use for profit-seeking
+       purposes or directly serving business activities, including
+       but not limited to: commercial display and demonstration, paid
+       services, deployment in production or office environments, or
+       bundling with products, devices, or paid services; (c) offering
+       technical services based on the Software to third parties.
+   3.2 Commercial use requires the Author's prior written commercial
+       license; fees and terms are to be agreed in writing between
+       the Author and the licensee.
+   3.3 If commercial use occurs without a commercial license, the
+       Author may demand cessation and pursue remedies in accordance
+       with law.
+
+4. Redistribution Restrictions
+   4.1 You may not alter, remove, or conceal any copyright notice or
+       license information in the Software.
+   4.2 Without the Author's prior written permission, you may not
        redistribute the source code or compiled artifacts of the
-       Software in any form or through any channel, including but not
-       limited to uploading to other code-hosting or download sites,
-       repackaging and republishing, or distributing with other
-       software or devices.
+       Software in any form or through any channel, including but
+       not limited to uploading to other code-hosting or download
+       sites, repackaging and republishing, or distributing with
+       other software or devices.
+   4.3 This Section does not restrict copying operations (such as
+       fork or clone) ordinarily performed by source-hosting
+       platforms (e.g., GitHub) under their terms of service.
 
-3. Assumption of Risk; Disclaimer of Warranty
-   3.1 The Software is provided "AS IS", without warranty of any
+5. Assumption of Risk; Disclaimer of Warranty
+   5.1 The Software is provided "AS IS", without warranty of any
        kind, express or implied, including but not limited to the
        warranties of merchantability, fitness for a particular
        purpose, and non-infringement.
-   3.2 Users assume all risks and consequences of running the
+   5.2 Users assume all risks and consequences of running the
        Software. To the maximum extent permitted by law, the Author
        shall not be liable for any direct, indirect, incidental,
        special, or punitive damages (including loss of data or
        profits) arising from the use of or inability to use the
        Software.
 
-4. Communication Channels
-   4.1 The Author receives feedback only through the communication
+6. Communication Channels
+   6.1 The Author receives feedback only through the communication
        channels provided within the Software (where applicable).
-   4.2 You shall not contact or disturb the Author through channels
+   6.2 You shall not contact or disturb the Author through channels
        not provided within the Software.
 
-5. Post-Payment Principle
-   5.1 If, after one full year of use since you began
-       using the Software, you are satisfied with it, you shall pay
-       the Author for that year of use (amount and payment method to
-       be announced by the Author).
-   5.2 If you are not satisfied, you may decline payment for that
-       year, but you should not continue using the Software; you
-       shall stop using it and delete all copies.
-   5.3 The payment obligation under this Section is honored on the
-       honor system.
+7. Voluntary Support
+   7.1 If you are satisfied after long-term use, you are welcome to
+       voluntarily support the Author (donation or sponsorship;
+       amount and method as announced in the Software or the
+       repository).
+   7.2 Voluntary support does not constitute a payment obligation
+       under this Agreement; whether or not you support the Author
+       does not affect the license for personal non-commercial use.
 
-6. Miscellaneous
-   6.1 Matters not covered herein are governed by the laws of the
-       Author's jurisdiction.
-   6.2 The Author reserves the right to amend this Agreement at any
+8. Miscellaneous
+   8.1 Matters not covered herein are governed by the laws of the
+       People's Republic of China.
+   8.2 The Author reserves the right to amend this Agreement at any
        time; amended terms are released with subsequent versions of
-       the Software, and continued use constitutes acceptance.
-   6.3 If any provision is held invalid, the remaining provisions
+       the Software, and continued use constitutes acceptance of the
+       amended Agreement.
+   8.3 If any provision is held invalid, the remaining provisions
        remain in full force.
