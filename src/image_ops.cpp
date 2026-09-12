@@ -1449,6 +1449,27 @@ void applyZoomFactor(float factor) {
     v.needsUpdate = true;
 }
 
+// #1879: 原始尺寸显示(100%缩放) — 右键菜单"图片显示"子菜单与
+// original_size 快捷键(默认O, 键鼠设置可自定义)共用入口
+void showOriginalSize() {
+    auto& v = g_viewer;
+    // 缩放 100%：1 像素 = 1 屏幕像素（超屏不缩小）
+    if (v.displayMode == 0) {
+        v.savedScale = v.scale;
+        v.savedOffsetX = v.offsetX;
+        v.savedOffsetY = v.offsetY;
+    }
+    v.videoFullscreen = false;
+    v.musicFullscreen = false;
+    v.displayMode = 2;
+    v.scale = 1.0f;
+    v.targetScale = 1.0f;
+    float ow, oh;
+    v.computeOriginalSize(ow, oh);
+    if (ow > 0) { v.baseW = ow; v.baseH = oh; }
+    v.needsUpdate = true;
+}
+
 void zoomAtMouse(float factor, double mouseX, double mouseY) {
     auto& v = g_viewer;
     breakDisplayMode();

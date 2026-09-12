@@ -40,6 +40,10 @@ void applyZoomFactor(float factor);
 void zoomAtMouse(float factor, double mouseX, double mouseY);
 void getZoomAnchor(double& outX, double& outY);
 
+/// #1879 原始尺寸显示(100%缩放, 1像素=1屏幕像素, 超屏不缩小; displayMode→2)
+/// 右键菜单"图片显示"子菜单与 original_size 快捷键(默认O)共用入口
+void showOriginalSize();
+
 /// 切换滚轮模式（缩放↔切图）
 void toggleWheelMode();
 

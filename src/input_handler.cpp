@@ -1441,6 +1441,11 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "zoom_out") {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(1.0f / step);
+      } else if (action == "original_size") {
+        // #1879: 原始尺寸显示(100%缩放), 默认O键(键鼠设置可自定义);
+        // 与右键菜单"图片显示"子菜单共用入口; 编辑器模式忽略(displayMode为看图概念)
+        if (editor::isEditorActive()) return;
+        showOriginalSize();
       } else if (action == "nudge_left") {
         breakDisplayMode();
         v.targetOffsetX -= 60.0f;

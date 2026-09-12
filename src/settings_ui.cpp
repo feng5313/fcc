@@ -2397,8 +2397,8 @@ void renderContextMenu() {
 
     ImGui::Separator();
 
-    // ---- 视图变换（子菜单） ----
-    if (ImGui::BeginMenu(_("视图变换"))) {
+    // ---- 图片显示（子菜单, #1879: 原"旋转缩放", 更名并纳入显示开关） ----
+    if (ImGui::BeginMenu(_("图片显示"))) {
       {
         std::string sc = keybinds().shortcutForAction("rotate_right");
         if (sc.empty())
@@ -2474,22 +2474,35 @@ void renderContextMenu() {
         v.needsUpdate = true;
         ImGui::CloseCurrentPopup();
       }
-      if (ImGui::MenuItem(_("原始尺寸"), nullptr)) {
-        // 缩放 100%：1 像素 = 1 屏幕像素（超屏不缩小）
-        if (v.displayMode == 0) {
-          v.savedScale = v.scale;
-          v.savedOffsetX = v.offsetX;
-          v.savedOffsetY = v.offsetY;
+      {
+        // #1879: 原始尺寸(100%缩放) — 默认O键(键鼠设置可自定义), 与快捷键共用入口
+        std::string sc = keybinds().shortcutForAction("original_size");
+        if (sc.empty())
+          sc = "O";
+        if (ImGui::MenuItem(_("原始尺寸"), sc.c_str())) {
+          showOriginalSize();
+          ImGui::CloseCurrentPopup();
         }
-        v.videoFullscreen = false;
-        v.musicFullscreen = false;
-        v.displayMode = 2;
-        v.scale = 1.0f;
-        v.targetScale = 1.0f;
-        float ow, oh;
-        v.computeOriginalSize(ow, oh);
-        if (ow > 0) { v.baseW = ow; v.baseH = oh; }
-        v.needsUpdate = true;
+      }
+      ImGui::Separator();
+      // #1879: 隐藏开关 — 隐藏图片与阴影(#1857语义, 同图片右上角最小化按钮),
+      // 信息栏保持可见作恢复入口(点击任务栏图标/信息栏恢复);
+      // 隐藏期间窗口命中区域仅剩信息栏(右键菜单不可达), 勾选态仅示意当前状态
+      if (ImGui::MenuItem(_("隐藏"), nullptr, v.imageHidden)) {
+        if (!v.imageHidden) {
+          v.imageHidden = true;
+          v.needsUpdate = true;
+          v.showInfoBar(); // 信息栏保持可见，提示恢复入口
+          v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+        }
+        ImGui::CloseCurrentPopup();
+      }
+      // #1879: 顶置开关 — 切换并立即应用到窗口 + 持久化 (#1623, 同信息栏顶置开关)
+      if (ImGui::MenuItem(_("顶置"), nullptr, g_config.alwaysOnTop)) {
+        g_config.alwaysOnTop = !g_config.alwaysOnTop;
+        applyAlwaysOnTop();
+        settingsSave();
+        v.showToast(g_config.alwaysOnTop ? _("顶置: 开") : _("顶置: 关"));
         ImGui::CloseCurrentPopup();
       }
       ImGui::EndMenu();

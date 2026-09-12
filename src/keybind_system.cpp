@@ -143,6 +143,7 @@ void KeyBindSystem::initDefaults() {
       {"rotate_cw_fine", "顺时针微调10度", "视图", false},
       {"rotate_ccw_fine", "逆时针微调10度", "视图", false},
       {"rotate_cw_1", "顺时针旋转1度", "视图", false},
+      {"original_size", "原始尺寸显示(100%缩放)", "视图", false},
 
       // Editing
       {"save_image", "另存为/格式转换", "编辑", false},
@@ -270,6 +271,8 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+→"},
       {BindInputType::Keyboard, GLFW_KEY_LEFT, BIND_MOD_CTRL, "rotate_left",
        "Ctrl+←"},
+      {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_NONE, "original_size",
+       "O"},
 
       // Editing
       {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_CTRL, "save_image",
