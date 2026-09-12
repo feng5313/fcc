@@ -1666,8 +1666,11 @@ void renderFrame() {
         float topmostW = ImGui::CalcTextSize(topmostHint).x;
         float residentW = ImGui::CalcTextSize(residentHint).x;
         // #7822: 特效级别开关(FPS左侧, 左右各20px间隔)
-        static const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
-                                          _("特效:高"), _("特效:自动")};
+        // #1880(风主#8681): 禁止static缓存_()结果 — static数组仅首次执行时初始化,
+        // 之后语言切换/翻译异步加载完成都不再更新(信息栏特效档位恒显启动时语言);
+        // 每帧查表(5次hash查询)开销可忽略, 与信息栏其他文案(snvprintf+_())同模式
+        const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
+                                   _("特效:高"), _("特效:自动")};
         int fxMode = aq::mode();
         // #1718: 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
         // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)

@@ -1749,12 +1749,12 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
  vGlow=0.0;
  if(type==4u)vGlow=1.0;else if(type==9u)vGlow=0.0;
  else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
- // 昆虫: vfxB控制所有种类发光强度. 虚幻种类(isv>=8)默认1.0, 其他种类默认0
+ // 昆虫: #1880(风主#8681) 发光强度绝对控制 — vfxB=0即全熄(含虚幻种类)。
+ // 旧版userGlow=0时虚幻种类(isv>=8)回退默认1.0 → 滑条拖到0熄不灭="参数无效"体感;
+ // 种类默认值改由初始化路径提供: 面板切换变体vfxB_=ic.glow(虚幻1.0/其他0),
+ // RPC emitters.add同源默认(particle_registry rpcMakeEmitter)
  else if(type==16u){
-   int isv=clamp(int(texIdxF)-148,0,9);
-    float userGlow = clamp(emVfx.y, 0.0, 1.5); // #1667: per-emitter发光(多昆虫发射器不再互串)
-   if(userGlow > 0.001) vGlow = userGlow;  // 用户设置了发光强度 → 所有种类都发光
-   else if(isv >= 8) vGlow = 1.0;          // 无设置时, 仅虚幻种类默认发光
+   vGlow = clamp(emVfx.y, 0.0, 1.5); // per-emitter发光(多昆虫发射器不再互串)
  }
  // DEBUG-SIL-FISH: 已禁用(判决完成: draw链可达) — 保留 NAN-GUARD 作精确定位
  vType=type;

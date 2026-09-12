@@ -21,6 +21,7 @@
 #include "particle_mesh.h"
 #include "particle_system.h"
 #include "particle_ui.h"       // particleRunOnOwner (#1778-R6 owner线程路由)
+#include "insect_config.h"     // #1880(风主#8681): 昆虫RPC默认发光=ic.glow
 
 namespace particles {
 
@@ -276,6 +277,11 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     cfg.vfxD = getDefaultVfxD(cfg.type);
     cfg.vfxE = getDefaultVfxE(cfg.type);
     cfg.vfxF = getDefaultVfxF(cfg.type);
+    // #1880(风主#8681): 昆虫锁定变体时发光默认=ic.glow(虚幻种类1.0/其他0) —
+    // VS已改vfxB绝对控制(0=熄灭, 无isv>=8回退), RPC路径需与面板
+    // (applyTypeDefaults: vfxB_=ic.glow)同源给默认, 否则炫彩蝶/小精灵RPC添加不发光
+    if (cfg.type == ParticleType::Insect && cfg.textureIndex >= 0)
+        cfg.vfxB = InsectConfigManager::instance().get(cfg.textureIndex).glow;
     cfg.breezeScale = getDefaultBreeze(cfg.type);
     cfg.airwaveScale = getDefaultAirwave(cfg.type);
     cfg.pixelCollision = getDefaultPixelCollision(cfg.type);

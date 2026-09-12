@@ -2025,7 +2025,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // 自定义颜色模式的闪蝶(isv==0, vAtlasColor==0)走通用路径, 允许发光
         bool isSpecialGlow = (isv==8) || (isv==9) || (isv==0 && vAtlasColor != 0);
         if(vGlow > 0.01 && !isSpecialGlow){
-            col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
+            // #1880(风主#8681): 系数0.5→1.3 — 旧上限1.75x视觉难辨(拖滑条无感知
+            // ="发光强度无效"); 现g=0.2→1.26x起步可感知, g=1.5≈2.95x强发光
+            // (乘法提亮保持色相)
+            col *= (1.0 + vGlow * 1.3);
         }
         // === 炫彩蝶/小精灵光晕 (在shading之后) ===
         // 关键: 用乘法提亮保持色相, 绝不加法推向白色
@@ -2589,6 +2592,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
       col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
      }
+     // #1880(风主#8681): hv0-2(粉雪/棱雪/霜花)补自发光 — 旧版此3变体无emitGain
+     // 消费=面板拖"发光强度"完全无效; 贴图本色呼吸辉光(系数低于hv3彩光, 防
+     // 默认emitGain=0.6时过曝; 0=熄灭→1.5=强辉光全程可感知)
+     if(hv<3){
+      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+      col+=tc.rgb*(0.55+0.45*pulse)*emitGain*0.55;
+     }
      a=clamp(tc.a*vColor.a*endFade*atmosW,0.0,1.0);
      a=min(a*1.04+0.02,1.0);                            // 冰晶存在感微增
      a=clamp(a*flakeA_adj,0.0,1.0);                     // vfxA=冰晶透感(alpha调制)
@@ -2614,6 +2624,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      vec3 fant=vec3(0.72,0.48,0.96);
      float inner=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
      col+=fant*inner*pulse*(0.85+0.5*vGlow)*1.42*emitGain;
+    }
+    // #1880(风主#8681): hv4(圆砾雹)补内芯辉光 — 旧版无emitGain消费(拖滑条无效);
+    // 冰蓝本色呼吸内芯, 系数与hv5同档(冰感冷光, 非玄幻紫)
+    if(hv==4){
+     float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+     float inner4=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
+     col+=vec3(0.80,0.90,1.0)*inner4*pulse*emitGain*0.9;
     }
     a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
   } else {

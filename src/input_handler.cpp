@@ -2809,9 +2809,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             aq::setMode(newFx);
             g_config.fxQuality = newFx;
             settingsSave();
-            static const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                              _("特效:中"), _("特效:高"),
-                                              _("特效:自动")};
+            // #1880(风主#8681): 去掉static缓存 — static数组仅首次初始化, 语言
+            // 切换后toast仍是启动时语言; 每次调用即查表(与上方modeName同模式)
+            const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                       _("特效:中"), _("特效:高"),
+                                       _("特效:自动")};
             v.showToast(fxLabels[newFx]);
             v.showInfoBar();
             v.needsUpdate = true;

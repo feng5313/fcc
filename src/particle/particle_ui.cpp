@@ -2641,8 +2641,8 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_,
                        0.0f, 1.5f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"昆虫自发光强度. 虚幻种类默认1.0, "
-                                      u8"其他种类默认0(设置后生效)"));
+            ImGui::SetTooltip("%s", _(u8"昆虫自发光强度: 0=熄灭(含虚幻种类), "
+                                      u8"1.5=爆闪. 虚幻种类默认1.0, 其他默认0"));
           vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
           pSliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_,
                        -1.0f, 1.0f, "%.3f");
@@ -2842,11 +2842,13 @@ void ParticleUI::renderUI() {
               ImGui::SetTooltip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
             vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
           }
-          // #1699R3c: 雪雹 vfxD 自发光 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
+          // #1699R3c: 雪雹 vfxD 发光强度 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
+          // #1880(风主#8681): "自发光"改"发光强度" — 同昆虫滑条语义;
+          // 全10变体均消费emitGain(hv0-4旧版无消费=拖动无效, 已补shader分支)
           if (pt == ParticleType::Hail) {
-            if (pSliderFloat(TI(u8"自发光", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+            if (pSliderFloat(TI(u8"发光强度", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"幻晶雪呼吸辉光/辉光雹内芯/陨石熔流脉动强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
+              ImGui::SetTooltip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
             // #1699R6h4(风主#8139): "坠落速度"(vfxE)/"旋转翻滚"(vfxF)滑条已删除 —
             // 雪雹坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
           }
