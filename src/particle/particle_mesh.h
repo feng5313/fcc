@@ -157,6 +157,14 @@ struct FbxMeshBuildParams {
     float fitLength = 0;      // 全长(旋转前X跨度)归一化到该值 (0=不缩放)
     float uvBodyU = 0;        // UV u 平移到 [uvBodyU, uvBodyU+1) 身体区
     bool uvWrap = false;      // tile域UV fract解码 (v∈[1,2)→[0,1))
+    // #1873(风主#8752"贴图错误"): 瓦片域UV按**素材瓦片尺寸**解码 — 真实游戏
+    // 素材(fish.fbx鱼类图集)UV是瓦片域(v∈[1,2]=第二个瓦片), 但瓦片≠整张贴图
+    // (256×512素材=上下2个256px瓦片)。uvWrap对整图fract会把v∈[1,2)折到上半
+    // 区 → 非方形素材上下半区互换(身体采鳍/鳍采幕区=「贴图完全错误」真凶;
+    // 方形素材瓦片==整图故无损)。声明uvTile=[瓦片w,h]px后: uv'=fract(uv×tile/
+    // tex)(tex=该变体贴图原生尺寸, 来自scene.textures) — 通用能力: 任何瓦片
+    // 布局素材均可用, 非鱼类专属。{0,0}=off(保持uvWrap整图fract旧行为)。
+    float uvTile[2] = {0, 0};
     // #1873 鱼缸: 保留来源原生UV(不平移/不分区) — 渲染端由注入代码自绘皮肤。
     // true 时 uvBodyU 忽略; uvWrap 仍生效(tile域fract解码=原生皮肤图域)。
     bool uvRaw = false;

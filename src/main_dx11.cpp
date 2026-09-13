@@ -1267,6 +1267,38 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
                  ? "Lua particle data registered (atlas/mesh caches cover lua data)\n"
                  : "WARNING: lua scripts did not register particle data in time\n");
 
+    // ---- 5b. #1873(风主"build.bat卡死在Ensure .cache")宽限排水 ----
+    // 泵(step5)退出后本线程不再drainJobs, 但lua worker可能仍有**在途RPC链**
+    // (扩展applyOnce重试: mesh_groups解析1~2s间隙 + submitMeshes/set_texture_fbx
+    //  多段rpcOnOwnerSync) — job无人消费=lua worker阻塞在fut.get() →
+    // plugins().unload()的g_workThread.join()永久等待 = Ensure .cache卡死根因。
+    // 此处不tick plugins().update(不再派发新on_update, watchdog不触发), 只排水
+    // +冲刷异步贴图上传, 让在途链自然收尾: 队列静默5s退出, 硬上限45s。
+    {
+      double quietT0 = platformGetTime();
+      double graceT0 = quietT0;
+      int drainedTotal = 0;
+      for (int iG = 0; iG < 4500; iG++) {
+        int nJ = 0;
+        {
+          std::lock_guard<std::mutex> lk(s_genJobMtx);
+          nJ = (int)s_genJobs.size();
+        }
+        if (nJ > 0) {
+          drainJobs();
+          drainedTotal += nJ;
+          quietT0 = platformGetTime();
+        }
+        if (particles::g_particleTextures)
+          particles::g_particleTextures->flushPendingUploads();
+        double now = platformGetTime();
+        if (now - quietT0 >= 5.0 || now - graceT0 >= 45.0) break;
+        Sleep(10);
+      }
+      if (drainedTotal > 0)
+        cliPrint("Grace drain: %d late lua job(s) consumed\n", drainedTotal);
+    }
+
     cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
              glShaderCache::hitCount(), glShaderCache::missCount(),
              (platformGetTime() - tg0) * 1000.0);

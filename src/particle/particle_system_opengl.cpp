@@ -591,8 +591,11 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-// 预分配最大32个发射器 (每个224字节: 14×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift+#1699R6视角/水面标志)
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 224, nullptr, GL_DYNAMIC_DRAW);
+// 预分配最大64个发射器 (每个224字节: 14×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift+#1699R6视角/水面标志)
+// #1873: 32→64 — 鱼缸36物种分组发射器+背景特效并发时32顶格, 33+被静默
+// 丢弃(emitters.add成功但GPU不可见=「鱼不出」幽灵配置)。CS端emitters[]
+// 运行时索引无固定上限, 仅预分配容量需同步。
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 64 * 224, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 编译Compute Shaders (走GL program binary cache) ----
@@ -1391,6 +1394,15 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         float emitFrac = emitExpected - (float)emitThisFrame;
         if (emitFrac > 1e-6f && s_emitRand01() < emitFrac)
             emitThisFrame += 1;
+        // #1873(#8703): 未注册动态类型的发射器禁发 — 启动窗口期(sidecar/面板
+        // 先于扩展register_type)getDefaultParams回退TypeParams{}(texIdx=0),
+        // 出生即错槽错模且life顶格=永不消失。保GPU槽位稳定只冻结发射, 注册
+        // 后下帧自动开闸。
+        if (em.type >= (int)ParticleType::Count &&
+            !ParticleRegistry::instance().getTypeMeta(em.type)) {
+            emitThisFrame = 0;
+            emitFrac = 0.0f;
+        }
         em.emitAccumulator = 0.0f; // 泊松薄化不再使用累加器 (字段保留兼容存档)
 // 烟花: 弹体数走会话上限(与UI「大小」无关); 「大小」→爆星寿命系数→typePhysics.w
         if (isFirework) {
@@ -1589,9 +1601,9 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 
     stats_.emitAccumulator = (int)totalEmit;
 
-    // 上传发射器数据 (上限32个, 与预分配缓冲区匹配)
+    // 上传发射器数据 (上限64个, 与预分配缓冲区匹配; #1873 32→64)
     int emitCount = (int)gpuEmitters.size();
-    if (emitCount > 32) emitCount = 32;
+    if (emitCount > 64) emitCount = 64;
     emitterWindCount_ = emitCount; // #1655: physics CS per-emitter 风场有效上界
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
@@ -4407,11 +4419,12 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     if (!ok) return 0;
-    // 鱼槽: velLife.w>0 且 type==6, 上限600条
+    // 活粒子槽: velLife.w>0, 上限600条(#1873: 不再限type==6 — 动态鱼类别
+    // (type≥17)同样需要VS尺寸链离线重放; 类型过滤由分析端按typeColor.x做)
     const int kMaxFish = 600;
     int nFish = 0;
     for (int i = 0; i < cnt && nFish < kMaxFish; i++) {
-        if (buf[(size_t)i * 24 + 7] > 0.0f && buf[(size_t)i * 24 + 16] == 6.0f) {
+        if (buf[(size_t)i * 24 + 7] > 0.0f) {
             for (int k = 0; k < 24; k++) out.push_back(buf[(size_t)i * 24 + k]);
             nFish++;
         }

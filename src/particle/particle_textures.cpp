@@ -1316,7 +1316,8 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
                 if (fr) {
                     char line[128];
                     while (fgets(line, sizeof(line), fr)) {
-                        if (line[0] == '#') { lines.push_back(line); continue; }
+                        // 注释行丢弃不保留 — 旧版逐次声明追加头行=文件无限增长
+                        if (line[0] == '#') continue;
                         int b2, c2, w2, h2;
                         if (sscanf(line, "%d %d %d %d", &b2, &c2, &w2, &h2) == 4 &&
                             (b2 < base || b2 >= base + count))
@@ -1348,6 +1349,45 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
 
 void ParticleTextureManager::relayout() {
     // ★仅owner线程调用(flushPendingUploads开头) — GPU重建路由
+    // #1873B(风主#8709"所有鱼贴图完全错误"根因修复): 幂等守卫 —
+    //   register_type同时声明段级(tex_slot_w/h)与逐槽(tex_slot_dims)尺寸时,
+    //   段级声明先把6个256×512槽翻转成256×256、逐槽声明再翻转回来, 排队一次
+    //   relayout; 此时最终s_slotDims与启动布局(dyn_slots.txt持久化)完全一致。
+    //   旧版无条件wipe slotGenerated_/slotUploaded_ + computeLayout删GPU纹理/
+    //   重建空CPU页 → 已上传的全部贴图(鱼缸36槽+内置程序槽)被毁, 而调用方
+    //   (fish.lua)已收敛(resReady=true)不再补传 = 全部鱼隐形/贴图错误。
+    //   现试算新布局(纯CPU): 与当前entry逐一相同 → 仅清异步队列零破坏退出
+    //   (GPU纹理/CPU像素页/生成上传标志全保留)。
+    initSlotDims();   // 与computeLayout同源: 重读持久化声明(idempotent)
+    {
+        ptex::Texture dummyTex[TEX_SLOT_CAPACITY];
+        for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
+            dummyTex[i].width = s_slotDims[i].w;
+            dummyTex[i].height = s_slotDims[i].h;
+        }
+        ptex::TextureAtlas trial = ptex::TextureAtlas::build(
+            dummyTex, TEX_SLOT_CAPACITY, 2, maxTexDim_);
+        bool same = (trial.pageCount() == atlas_.pageCount()) &&
+                    (trial.entries.size() == atlas_.entries.size());
+        if (same) {
+            for (size_t i = 0; i < trial.entries.size(); i++) {
+                const auto& a = trial.entries[i];
+                const auto& b = atlas_.entries[i];
+                if (a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h ||
+                    a.page != b.page) { same = false; break; }
+            }
+        }
+        if (same) {
+            std::lock_guard<std::mutex> lk(asyncMutex_);
+            completedTextures_.clear();      // 旧尺寸异步纹理仍失效(尺寸语义)
+            std::queue<int> empty;
+            std::swap(pendingSlots_, empty);
+            memset(slotQueued_, 0, sizeof(slotQueued_));
+            relayoutPending_ = false;
+            dbgPrint("[ptex] relayout: 布局无变化, 零破坏跳过重建(保留已上传贴图)\n");
+            return;
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
         completedTextures_.clear();          // 旧尺寸纹理全部失效
@@ -1362,6 +1402,9 @@ void ParticleTextureManager::relayout() {
     layoutReady_ = false;      // computeLayout重跑(initSlotDims读新声明→新布局)
     relayoutPending_ = false;
     computeLayout();           // owner线程: 删旧GPU纹理+新布局+新2D_ARRAY
+    // 真实重建后内置程序槽全裸 → 重排队再生(异步; 动态域跳过, 由外部上传
+    // set_pixels/set_texture_fbx按既有重试语义回填)
+    ensureSlots(0, TEX_DYN_BASE);
     dbgPrint("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
 }
 

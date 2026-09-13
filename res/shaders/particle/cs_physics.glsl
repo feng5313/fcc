@@ -3586,7 +3586,11 @@ void main(){
         life = 0.0;
     }
     // #1675: 指定类型清除脉冲 (参数变更→旧参数粒子即时消亡, 新参数重发)
-    if(uKillType >= 0 && int(type) == uKillType){
+    // #1873修复(#8729"鱼缸关不掉/坏鱼清不掉"): 动态注册类型本帧type已被
+    // uBehaviorAlias重映射(17→行为域6), 与uKillType(原始17)永不相等 =
+    // kill_type 对动态类型完全失效(永生鱼27.7h寿命积压成幽灵群)。
+    // 改按**原始typeColor.x**匹配 — 内置类型两者恒等, 零回归。
+    if(uKillType >= 0 && int(p.typeColor.x) == uKillType){
         life = 0.0;
     }
     // #1818: 指定发射器清除脉冲 (面板删除slot→该slot存量粒子立刻消亡;

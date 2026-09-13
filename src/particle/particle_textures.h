@@ -179,6 +179,8 @@ public:
     // 持久化 .cache/dyn_slots.json → 下次启动initSlotDims读入(布局即含声明, cache命中)。
     // 返回: true=生效(含relayout) false=参数越界
     bool declareDynSlotDims(int base, int count, int w, int h);
+    // #1873: relayout是否排队中(register_type/set_texture_fbx 重试判定用)
+    bool isRelayoutPending() const { return relayoutPending_; }
 
     // === 纹理Cache系统 (预生成, 避免每次运行时生成) ===
     // Atlas纹理cache

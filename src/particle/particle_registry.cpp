@@ -89,6 +89,22 @@ std::vector<int> ParticleRegistry::dynamicTypes() const {
     return out;
 }
 
+// #1873: 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
+void ParticleRegistry::setPanelParams(int type,
+                                      const std::vector<TypePanelParam>& pp) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return;
+    it->second.panel = pp;
+}
+
+const std::vector<TypePanelParam>& ParticleRegistry::panelParamsOf(int type) const {
+    static const std::vector<TypePanelParam> kEmpty;
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? kEmpty : it->second.panel;
+}
+
 int ParticleRegistry::allocSlotSegment(int count) {
     // 调用方持锁。动态域[TEX_DYN_BASE, TEX_SLOT_CAPACITY)内找连续空闲段
     if (count <= 0) return -1;
@@ -402,17 +418,43 @@ static bool b64Decode(const std::string& in, std::vector<uint8_t>& out) {
     return true;
 }
 
+// ---- #1873: base64 编码(dump_particles 二进制float流JSON安全返回) ----
+static std::string b64Encode(const uint8_t* data, size_t len) {
+    static const char* tbl =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((len + 2) / 3 * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = (uint32_t)data[i] << 16;
+        if (i + 1 < len) v |= (uint32_t)data[i + 1] << 8;
+        if (i + 2 < len) v |= (uint32_t)data[i + 2];
+        out += tbl[(v >> 18) & 63];
+        out += tbl[(v >> 12) & 63];
+        out += (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
+        out += (i + 2 < len) ? tbl[v & 63] : '=';
+    }
+    return out;
+}
+
 // ---- #1815: rpc线程同步执行owner线程任务(emitter增删需拿id/读列表) ----
 // owner直跑(路由未激活/已在owner线程)零开销; 否则HTTP线程阻塞等owner消费
 // (主循环每帧消费job队列, 等待≈≤1帧; fcc.rpc禁止在owner线程阻塞调用自身)
+// #1873(风主"build.bat卡死在Ensure .cache"): 有界等待 — owner消费端停止
+// (gen-shader-cache泵退出/宿主关闭)时生产者(lua worker/HTTP线程)不得永久
+// 楔死在fut.get()。10s超时返回failVal(promise经shared_ptr保活, 迟到job
+// set_value安全); 主循环正常消费下完成在ms级, 超时仅出现在异常路径。
 template <typename T>
 static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
     if (onParticleOwnerThread() || !particleRouteActive())
         return f();
-    std::promise<T> pr;
-    auto fut = pr.get_future();
-    particleRunOnOwner([&pr, &f] { pr.set_value(f()); });
-    return fut.get();
+    auto pr = std::make_shared<std::promise<T>>();
+    auto fut = pr->get_future();
+    particleRunOnOwner([pr, &f] { pr->set_value(f()); });
+    if (fut.wait_for(std::chrono::seconds(10)) == std::future_status::ready)
+        return fut.get();
+    dbgPrint("[particle] rpcOnOwnerSync timeout(10s) - owner not pumping, "
+             "returning fail val\n");
+    return failVal;
 }
 static void rpcOnOwnerAsync(std::function<void()> f) {
     particleRunOnOwner(std::move(f));
@@ -541,14 +583,18 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     auto& reg = ParticleRegistry::instance();
     // === #1873R3: 动态类型注册(数据驱动 — 风主#8699/#8700) ===
     // register_type { name, behavior=-1, variants=N, defaultsFrom=-1,
-    //                 tex_slot_w=0, tex_slot_h=0 }
+    //                 tex_slot_w=0, tex_slot_h=0, panel=[{param,label,min,max,fmt,tip}] }
     //   → { type, base, variants }(type id/贴图槽段基址动态分配)
     // #1873(风主#8718"槽尺寸禁硬编码"): tex_slot_w/h>0 = 声明本类型槽位贴图
     //   尺寸(如鱼缸256×256=FBX原生分辨率零缩放); 0=默认128×128。
     //   声明经declareDynSlotDims: 布局前直接生效/布局后owner全量重建;
     //   持久化dyn_slots.txt → 下次启动布局即含声明。
+    // #1873(风主#8696"通用API"): panel数组 = 面板参数声明(自描述滑条:
+    //   param绑定vfxA..F通道/label标签/min/max范围/fmt格式/tip提示),
+    //   参数面板按声明通用渲染 — 核心零类型特判。
     if (!strcmp(op, "register_type")) {
         std::string name = args.value("name", "");
+        std::string nameEn = args.value("name_en", "");
         int behavior = args.value("behavior", -1);
         int variants = args.value("variants", 16);
         int defaultsFrom = args.value("defaultsFrom", -1);
@@ -557,18 +603,67 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::string err;
         int type = reg.registerType(name, behavior, variants, defaultsFrom, err);
         if (type < 0) { out["ok"] = false; out["error"] = err; return true; }
+        // #1873: 英文名i18n(name_en缺省=同name) — 面板类别名按UI语言显示
+        if (!name.empty()) {
+            try {
+                auto& i18n = I18n::instance();
+                i18n.setTranslation("zh_CN", name, name);
+                i18n.setTranslation("en_US", name,
+                                    nameEn.empty() ? name : nameEn);
+            } catch (...) {}
+        }
         const TypeMeta* m = reg.getTypeMeta(type);
         out["ok"] = true;
         out["type"] = type;
         out["base"] = m ? m->texBase : -1;
         out["variants"] = m ? m->varCapacity : variants;
         out["behavior"] = m ? m->behavior : behavior;
+        // panel: 面板参数声明(在类型元信息上, 任何时刻可提交)
+        if (args.contains("panel") && args["panel"].is_array()) {
+            std::vector<TypePanelParam> pp;
+            for (const auto& p : args["panel"]) {
+                TypePanelParam d;
+                d.param = p.value("param", "");
+                d.label = p.value("label", "");
+                d.minV = p.value("min", 0.0f);
+                d.maxV = p.value("max", 1.0f);
+                d.fmt = p.value("fmt", std::string("%.3f"));
+                d.tip = p.value("tip", "");
+                if (d.param.size() < 4 || d.param.compare(0, 3, "vfx") != 0 ||
+                    d.param[3] < 'A' || d.param[3] > 'F' || d.label.empty())
+                    continue;  // 非法声明项忽略(param="vfxA"4字符)
+                pp.push_back(std::move(d));
+            }
+            reg.setPanelParams(type, pp);
+            out["panel"] = (int)pp.size();
+        }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
         if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
             bool dec = g_particleTextures->declareDynSlotDims(
                 m->texBase, m->varCapacity, texSlotW, texSlotH);
             out["tex_slot"] = dec ? json{{"w", texSlotW}, {"h", texSlotH}}
                                   : json{"error", "declare failed (range)"};
+        }
+        // #1873(风主#8703/#8717): 逐槽尺寸声明 — 非均匀素材(如鱼部件图集
+        // 256×512)按槽真实尺寸登记, 布局一次成型零relayout零压扁;
+        // 缺省槽仍用tex_slot_w/h。tex_slot_dims=[[w,h]×variant] 下标=变体号。
+        // (declareDynSlotDims持锁写s_slotDims+持久化dyn_slots.txt, 行序
+        //  晚于统一段声明行 → initSlotDims顺序应用时逐槽行获胜 ✓)
+        if (m && g_particleTextures && args.contains("tex_slot_dims") &&
+            args["tex_slot_dims"].is_array()) {
+            const auto& dims = args["tex_slot_dims"];
+            int n = std::min<int>((int)dims.size(), m->varCapacity);
+            int declared = 0;
+            for (int i = 0; i < n; i++) {
+                const auto& d = dims[i];
+                if (!d.is_array() || d.size() < 2) continue;
+                int dw = d[0].get<int>(), dh = d[1].get<int>();
+                if (dw <= 0 || dh <= 0) continue;
+                if (g_particleTextures->declareDynSlotDims(m->texBase + i, 1,
+                                                           dw, dh))
+                    declared++;
+            }
+            out["tex_slot_dims"] = declared;
         }
         // 动态域槽尺寸预排(ensureSlots 同源) — 注册即可生成, 无需额外调用
         if (m && g_particleTextures)
@@ -580,6 +675,35 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bool ok = reg.unregisterType(type);
         out["ok"] = ok;
         if (!ok) out["error"] = "type not registered";
+        return true;
+    }
+    // === #1873: set_panel_params — 更新已注册类型的面板参数声明(通用API) ===
+    // args: { type, panel=[{param,label,min,max,fmt,tip}] }
+    //   与 register_type panel 字段同构; 单独提交便于扩展分步注册。
+    if (!strcmp(op, "set_panel_params")) {
+        int type = args.value("type", -1);
+        if (!args.contains("panel") || !args["panel"].is_array()) {
+            out["ok"] = false;
+            out["error"] = "panel array required";
+            return true;
+        }
+        std::vector<TypePanelParam> pp;
+        for (const auto& p : args["panel"]) {
+            TypePanelParam d;
+            d.param = p.value("param", "");
+            d.label = p.value("label", "");
+            d.minV = p.value("min", 0.0f);
+            d.maxV = p.value("max", 1.0f);
+            d.fmt = p.value("fmt", std::string("%.3f"));
+            d.tip = p.value("tip", "");
+            if (d.param.size() < 4 || d.param.compare(0, 3, "vfx") != 0 ||
+                d.param[3] < 'A' || d.param[3] > 'F' || d.label.empty())
+                continue;  // 非法声明项忽略(param="vfxA"4字符)
+            pp.push_back(std::move(d));
+        }
+        reg.setPanelParams(type, pp);
+        out["ok"] = true;
+        out["panel"] = (int)pp.size();
         return true;
     }
     if (!strcmp(op, "info")) {
@@ -669,6 +793,23 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["max"] = e.maxParticles;
                         j["tex"] = e.textureIndex;
                         j["fs"] = bias;
+                        // #1873 鱼缸: 扩展自愈读取字段(游速倍率/视角/重力/尺寸覆盖)
+                        j["vfxF"] = e.vfxF;
+                        j["vfxB"] = e.vfxB;   // #8729: 摆尾幅度(自愈旧档倍率迁移)
+                        j["vfxC"] = e.vfxC;   // #8729: 鼠标交互强度(自愈旧默认正吸引)
+                        j["viewAngle"] = e.viewAngle;
+                        j["gravityOverride"] = e.gravityOverride;
+                        j["sizeOverride"] = e.sizeOverride;
+                        j["envAmbientCoef"] = e.envAmbientCoef; // #8729: 环境光(自愈旧档暗值)
+                        // #1873: 几何/模式字段 — watchdog自愈僵尸发射器(sidecar
+                        // 遗留 mode5/size全0=中心点发射堆)需读出才能检测;
+                        // emitters.update已支持同名字段写入, 闭环。
+                        j["mode"] = e.emitPositionMode;
+                        j["dirX"] = e.dirX;
+                        j["posY"] = e.posY;
+                        j["sizeX"] = e.sizeX;
+                        j["sizeY"] = e.sizeY;
+                        j["sizeZ"] = e.sizeZ;
                         arr.push_back(std::move(j));
                     }
                 };
@@ -928,8 +1069,39 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 fbx::dilateTransparentPixels(px, tex->w, tex->h,
                                              (int)std::ceil(d));
         }
-        // 槽直传(atlas层自动缩放至槽尺寸+异步上传)
+        // 槽直传(原生分辨率零缩放, 见下方#8719守卫)
         int slot = variantAtlasSlot(base, variant);
+        // #1873(风主#8719"fbx贴图合并atlas禁止改变分辨率"): 槽尺寸≠素材原生
+        // 尺寸=自动按素材尺寸重声明该槽(动态域), 保证合并零缩放。
+        //   布局未构建(启动早期/#8703登记序) → 声明即生效, 直传零relayout;
+        //   布局已构建 → 排队relayout, 本次直传不再进行, 调用方重试自然成功。
+        // (内置类型固定程序槽段不在此列 — declareDynSlotDims域守卫拒绝)
+        {
+            int sw = 0, sh = 0;
+            g_particleTextures->getSlotDim(slot, sw, sh);
+            if (sw > 0 && sh > 0 && (tex->w != sw || tex->h != sh)) {
+                g_particleTextures->declareDynSlotDims(slot, 1, tex->w, tex->h);
+                if (g_particleTextures->isRelayoutPending()) {
+                    out["ok"] = false;
+                    out["error"] =
+                        "set_texture_fbx: slot dims redeclared (native "
+                        "resolution), retry after atlas relayout";
+                    out["relayout"] = true;
+                    out["slot"] = slot;
+                    out["srcW"] = tex->w;
+                    out["srcH"] = tex->h;
+                    return true;
+                }
+            }
+        }
+        // #1873(#8766裁切对照实证, 翻转方向反向回退): 素材是"v=0=图像顶部"
+        // 的瓦片约定(非FBX标准bottom-up): mesh UV v∈[1,2)=第2瓦片, uvTile解码
+        // fract(v×256/texH)→槽v∈[0.5,1)=槽下半行, 直传时GL row0=stb row0=
+        // 图像顶部, 槽行=v'×H=图像行, 采样与作者素材语义逐行对齐。
+        // 实证: KumanoT(256×512)身体UV v∈[1.295,1.708]→槽行331..437=图像行
+        // 331..437=身体条带(黑底白条纹)✓; 若翻转则采图像行74..180=鳍区✗(裁切
+        // 对照图temp/strip_KumanoT.png)。256×256素材fract(v)=全图, 居中身体
+        // 条带翻转后近似遮掩 — 此前v3离线渲染"看似正确"即此因, 不构成证据。
         bool ok = g_particleTextures->setSlotFromRGBA(
             slot, (const uint8_t*)px.data(), tex->w, tex->h);
         out["ok"] = ok;
@@ -1102,6 +1274,15 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bp.fitLength = args.value("fitLength", 0.0f);
         bp.uvBodyU = args.value("uvBodyU", 0.0f);
         bp.uvWrap = args.value("uvWrap", false);
+        // #1873(风主#8752): 瓦片域UV解码尺寸[瓦片w,h]px — 真实素材瓦片≠整图
+        // (256×512图集=2个256px瓦片), uvTile声明后按 fract(uv×tile/tex) 解码,
+        // 修复非方形素材上下半区互换=「贴图完全错误」。缺省{0,0}=off。
+        if (args.contains("uvTile") && args["uvTile"].is_array() &&
+            args["uvTile"].size() >= 2 && args["uvTile"][0].is_number() &&
+            args["uvTile"][1].is_number()) {
+            bp.uvTile[0] = args["uvTile"][0].get<float>();
+            bp.uvTile[1] = args["uvTile"][1].get<float>();
+        }
         // #1873 鱼缸(风主): uvRaw=保留来源原生UV — 内置粒子类型的UV是"分区编码"
         // (tag=floor(u): 尾/背鳍/胸鳍/腹鳍/身体, ufrac=沿体长), fbx素材UV是该素材
         // 自己的tile域皮肤图坐标, 二者语义无关。uvRaw=true时本体不做分区平移,
@@ -1172,6 +1353,43 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             vj.push_back(std::move(e));
         }
         out["variants"] = std::move(vj);
+        return true;
+    }
+    // === #1873 临时调试: pm_dump_v — dump变体顶点流(验证后删除) ===
+    if (!strcmp(op, "pm_dump_v")) {
+        int type = args.value("type", -1);
+        int variant = args.value("variant", 0);
+        if (!g_particleMeshes || !particles::particleRouteActive()) {
+            out["error"] = "pm_dump_v: not ready";
+            return true;
+        }
+        auto* pm = &g_particleMeshes->getMesh(type);
+        if (!pm->valid()) { out["error"] = "pm_dump_v: invalid mesh"; return true; }
+        out["ok"] = true;
+        out["nverts"] = (int)pm->vertices.size();
+        out["nidx"] = (int)pm->indices.size();
+        out["nvo"] = (int)pm->variantOffsets.size();
+        out["offsets"] = pm->variantOffsets;
+        size_t v0 = 0, v1 = pm->vertices.size();
+        if (pm->variantOffsets.size() >= 2) {
+            int nVar = (int)pm->variantOffsets.size() - 1;
+            int mv = variant < nVar ? variant : nVar - 1;
+            if (mv < 0) mv = 0;
+            v0 = (size_t)pm->variantOffsets[mv];
+            v1 = (size_t)pm->variantOffsets[mv + 1];
+        }
+        out["v0"] = (int)v0; out["v1"] = (int)v1;
+        std::vector<float> xyz;
+        xyz.reserve((v1 - v0) * 3);
+        for (size_t i = v0; i < v1 && i < pm->vertices.size(); ++i) {
+            xyz.push_back(pm->vertices[i].x);
+            xyz.push_back(pm->vertices[i].y);
+            xyz.push_back(pm->vertices[i].z);
+        }
+        const char* b64 = fccrpc::b64Encode(
+            (const uint8_t*)xyz.data(), xyz.size() * sizeof(float));
+        out["xyz_b64"] = b64;
+        delete[] b64;
         return true;
     }
     // === #1873 鱼缸: restore_mesh — 恢复指定type的内置程序mesh(撤销set_mesh) ===
@@ -1343,6 +1561,31 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["path"] = path;
         return true;
     }
+    // === #1873: 活粒子SSBO诊断dump(通用API) — dumpFishDiagnostics暴露:
+    //   每活粒子24f(posSize/velLife/rotation/angVel/typeColor/extra)×≤600
+    //   + env/uniform块 + 雪emitter块。b64返回(main+FS两系统), 离线分析
+    //   朝向/速度/尺寸/贴图槽链路。只读诊断。
+    if (!strcmp(op, "dump_particles")) {
+        auto dumpSys = [](ParticleSystem* ps, nlohmann::json& j) -> bool {
+            if (!ps) { j = nullptr; return false; }
+            std::vector<float> ds;
+            int nCap = 0;
+            bool ok = rpcOnOwnerSync<bool>([&]() -> bool {
+                nCap = ps->dumpFishDiagnostics(ds);
+                return true;
+            }, false);
+            if (!ok) { j = nullptr; return false; }
+            j["nfish"] = nCap;
+            j["stride"] = 24;
+            j["b64"] = b64Encode((const uint8_t*)ds.data(),
+                                 ds.size() * sizeof(float));
+            return true;
+        };
+        out["ok"] = true;
+        dumpSys(g_particleSystem, out["main"]);
+        dumpSys(g_particleSystemFS, out["fs"]);
+        return true;
+    }
 
     if (!strcmp(op, "ensure_slots")) {
         // args: {type, count?} — 内置槽程序化异步生成; 动态槽由set_pixels提供
@@ -1509,8 +1752,65 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         int raw = toFs ? (id & ~0x40000000) : id;
         rpcOnOwnerAsync([sys, raw] {
             sys->removeEmitter(raw);
+            // #1873修复(#8729): 与面板slot删除(particle_ui L1892)同语义 —
+            // 移除发射器时其存量粒子一并定向清除。鱼/鸟等 lifeOverride=30
+            // (cs_emit=1e5≈27.7h)的永生粒子若只停发射不清场, 会积压成
+            // 幽灵群(实测: 移除鱼缸发射器后95条永生鱼滞留)。
+            sys->killEmitterParticles({raw});
         });
         out["ok"] = true;
+        return true;
+    }
+    // === #1873 鱼缸: emitters.update — 已存在发射器的部分字段修补(通用API) ===
+    // args: {id, ...字段} — id语义同emitters.remove(0x40000000位=FS系统)。
+    // 只修补出现的字段(缺省不动), 供扩展对场景sidecar遗留配置做定向自愈
+    // (如 vfxF=0冻结鱼 / gravity>0沉底 / viewAngle俯视), 不必拆除重建发射器。
+    if (!strcmp(op, "emitters.update")) {
+        int id = args.value("id", -1);
+        bool toFs = (id & 0x40000000) != 0;
+        ParticleSystem* sys = toFs ? g_particleSystemFS : g_particleSystem;
+        if (!sys || id < 0) {
+            out["error"] = "emitters.update: invalid id";
+            return true;
+        }
+        int raw = toFs ? (id & ~0x40000000) : id;
+        int patched = rpcOnOwnerSync<int>([sys, raw, &args] {
+            if (raw < 0 || raw >= sys->getEmitterCount()) return -1;
+            EmitterConfig& e = sys->getEmitter(raw);
+            int n = 0;
+            auto rdF = [&](const char* k, float& v) {
+                if (args.contains(k)) { v = args[k].get<float>(); ++n; }
+            };
+            auto rdI = [&](const char* k, int& v) {
+                if (args.contains(k)) { v = args[k].get<int>(); ++n; }
+            };
+            rdF("emitRate", e.emitRate);
+            rdI("maxParticles", e.maxParticles);
+            rdI("textureIndex", e.textureIndex);
+            rdF("posX", e.posX); rdF("posY", e.posY); rdF("posZ", e.posZ);
+            rdF("sizeX", e.sizeX); rdF("sizeY", e.sizeY); rdF("sizeZ", e.sizeZ);
+            rdF("sizeOverride", e.sizeOverride);
+            rdF("sizeVariance", e.sizeVariance);
+            rdF("gravityOverride", e.gravityOverride);
+            rdF("speedOverride", e.speedOverride);
+            rdF("lifeOverride", e.lifeOverride);
+            rdF("viewAngle", e.viewAngle);
+            rdF("vfxA", e.vfxA); rdF("vfxB", e.vfxB); rdF("vfxC", e.vfxC);
+            rdF("vfxD", e.vfxD); rdF("vfxE", e.vfxE); rdF("vfxF", e.vfxF);
+            rdF("envAmbientCoef", e.envAmbientCoef);
+            rdF("lightDirStr", e.lightDirStr);
+            // #1873: 发射朝向/发射模式 — watchdog自愈僵尸发射器(sidecar遗留
+            // mode5点发射)需改mode3盒发射+方向场; 之前缺字段致patch空转。
+            rdI("emitPositionMode", e.emitPositionMode);
+            rdF("dirX", e.dirX); rdF("dirY", e.dirY); rdF("dirZ", e.dirZ);
+            return n;
+        }, -1);
+        if (patched < 0) {
+            out["error"] = "emitters.update: emitter index out of range";
+            return true;
+        }
+        out["ok"] = true;
+        out["patched"] = patched;
         return true;
     }
     if (!strcmp(op, "emitters.clear")) {

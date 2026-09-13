@@ -613,6 +613,11 @@ static bool acquireParticleOnOwner(int type, int variant,
     }
 
     // slot像素(未生成→同步生成; CPU镜像拷贝+垂直翻转)
+    // #1873: 顶点UV在set_mesh_fbx已按uvTile解码(v'∈[0,1], 图像行=v'×H);
+    // atlas槽=素材原始行序直传(row0=图顶)。此处翻转后交gpuscene, 与其
+    // BuildTexture上传翻转相互抵消 → 光栅采样v'=buf行直映射=图像行,
+    // 与粒子GPU链(FS直接采样atlas槽)逐行一致。勿删此翻转(单翻转=上下瓦
+    // 片互换=身体采鳍, #8766实证)。
     if (particles::g_particleTextures) {
         for (int slot : slots) {
             if (slot < 0 || slot >= particles::TEX_SLOT_CAPACITY) continue;

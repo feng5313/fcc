@@ -2014,18 +2014,32 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
         }
         // 定位部件集: 按材质贴图名聚合 或 指定单部件
         std::vector<const fbx::FbxMesh*> parts;
+        // #1873: uvTile解码需该变体贴图原生尺寸(瓦片/tex比值逐贴图不同)
+        int texW = 0, texH = 0;
         if (!spec.texture.empty()) {
             for (const auto& m : scene.meshes) {
                 int ti = (m.material >= 0 && m.material < (int)scene.materials.size())
                              ? scene.materials[m.material].texture : -1;
                 if (ti >= 0 && ti < (int)scene.textures.size() &&
-                    scene.textures[ti].name == spec.texture)
+                    scene.textures[ti].name == spec.texture) {
                     parts.push_back(&m);
+                    if (texW <= 0 || texH <= 0) {
+                        texW = scene.textures[ti].w;
+                        texH = scene.textures[ti].h;
+                    }
+                }
             }
             if (parts.empty()) return false;
         } else if (spec.meshIdx >= 0 &&
                    spec.meshIdx < (int)scene.meshes.size()) {
-            parts.push_back(&scene.meshes[spec.meshIdx]);
+            const fbx::FbxMesh& m = scene.meshes[spec.meshIdx];
+            parts.push_back(&m);
+            int ti = (m.material >= 0 && m.material < (int)scene.materials.size())
+                         ? scene.materials[m.material].texture : -1;
+            if (ti >= 0 && ti < (int)scene.textures.size()) {
+                texW = scene.textures[ti].w;
+                texH = scene.textures[ti].h;
+            }
         } else {
             return false;
         }
@@ -2100,7 +2114,14 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                     pmx[c] = std::max(pmx[c], *vals[c]);
                 }
                 float uu = src.uv[i*2], vv = src.uv[i*2+1];
-                if (p.uvWrap) {
+                if (p.uvTile[0] > 0 && p.uvTile[1] > 0 &&
+                    texW > 0 && texH > 0) {
+                    // #1873: 瓦片域UV按素材瓦片尺寸解码(通用API uvTile) —
+                    // uv'=fract(uv×tile/tex); 256×512素材tile=256px → v×0.5
+                    // (v∈[1,2)=下半瓦片 ✓), 方形素材比值=1退化=uvWrap旧行为
+                    uu *= p.uvTile[0] / (float)texW;  uu -= std::floor(uu);
+                    vv *= p.uvTile[1] / (float)texH;  vv -= std::floor(vv);
+                } else if (p.uvWrap) {
                     uu -= std::floor(uu);
                     vv -= std::floor(vv);
                 }

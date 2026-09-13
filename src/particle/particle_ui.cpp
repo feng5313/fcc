@@ -2681,13 +2681,19 @@ void ParticleUI::renderUI() {
     // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
     {
       ParticleType pt = (ParticleType)selectedType_;
+      // #1873 鱼缸(风主): 动态注册类别可携带"面板参数声明"(register_type
+      // panel字段: 扩展自描述滑条=标签/vfx通道/范围/格式/提示, 数据驱动);
+      // 声明存在时通用渲染之 — 核心零类型特判, 任何扩展类别可自定义参数UI。
+      const auto& regPanel =
+          ParticleRegistry::instance().panelParamsOf(selectedType_);
+      const bool hasCustomPanel = !regPanel.empty();
       bool showVfx =
           (pt == ParticleType::Rain || pt == ParticleType::Snow ||
            pt == ParticleType::Hail || pt == ParticleType::Lightning ||
            pt == ParticleType::Fire || pt == ParticleType::Firework ||
            pt == ParticleType::Steam || pt == ParticleType::Smoke ||
            pt == ParticleType::Ripple || pt == ParticleType::Bird ||
-           pt == ParticleType::Insect);
+           pt == ParticleType::Insect || hasCustomPanel);
       if (showVfx) {
         ImGui::Separator();
         ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
@@ -2843,7 +2849,9 @@ void ParticleUI::renderUI() {
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
           // #1776(风主#8343): 鱼群(Snow槽位)不显示通用vfxA/B/C三滑条 —
           // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
-          bool isFishPanel = (pt == ParticleType::Snow);
+          // #1873 鱼缸: 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
+          // 同样跳过通用三滑条
+          bool isFishPanel = (pt == ParticleType::Snow) || hasCustomPanel;
           bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
           if (!isFishPanel) {
             float vfxAMax = isRipple ? 1.0f : 1.5f;
@@ -2891,6 +2899,34 @@ void ParticleUI::renderUI() {
             if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
+          }
+          // #1873 鱼缸: 面板声明渲染 — 扩展类别(register_type panel)的
+          // 自描述滑条(标签/vfx通道/范围/格式/提示), 与内置滑条同管线
+          // (vfxX_ → applyCustomParamsToEmitters通用同步/存档)
+          if (hasCustomPanel) {
+            for (const auto& pp : regPanel) {
+              float* val = nullptr;
+              const char* id = "##regvfx";
+              // param="vfxA".."vfxF" → 绑定对应面板状态槽
+              char ch = pp.param.size() >= 4 ? pp.param[3] : '?';
+              switch (ch) {
+                case 'A': val = &vfxA_; id = "##regvfxA"; break;
+                case 'B': val = &vfxB_; id = "##regvfxB"; break;
+                case 'C': val = &vfxC_; id = "##regvfxC"; break;
+                case 'D': val = &vfxD_; id = "##regvfxD"; break;
+                case 'E': val = &vfxE_; id = "##regvfxE"; break;
+                case 'F': val = &vfxF_; id = "##regvfxF"; break;
+                default: break;
+              }
+              if (!val) continue;
+              const char* fmt = pp.fmt.empty() ? "%.3f" : pp.fmt.c_str();
+              if (pSliderFloat(TI(pp.label.c_str(), id).c_str(), val,
+                               pp.minV, pp.maxV, fmt))
+                anyVfxChanged = true;
+              if (pSliderWasHovered() && !pp.tip.empty())
+                ImGui::SetTooltip("%s", _(pp.tip.c_str()));
+              *val = std::clamp(*val, pp.minV, pp.maxV);
+            }
           }
           // #1699 鱼群
           if (pt == ParticleType::Snow) {
@@ -4755,6 +4791,50 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
     emitterIds_.clear();
 }
 
+// #1873(风主#8729"鱼槽被水波吃掉"根治): 水波自动补槽settings直构 —
+// 值域与面板 applyTypeDefaults(Ripple,true)+getSettings() 完全等价, 但
+// 零面板成员触碰(ensure每帧路径防槽位竞态专用):
+//   count=1 rate=12 emitMode=0(全图) lightDirStr=0.18(#1799→DX水波高光);
+//   Ripple TypeParams(风0/size95/life1.15/speed0) mass=0; vfx(0.30,0.50,0.30)
+//   vfxD=0.6 vfxE=0.8 vfxF=0.6; 经典色(200,0.20,0.52); aniso关(天蓝,0.4)
+//   normalMap关; 其余字段取 ParticleSettings NSDMI 默认(与applyTypeDefaults
+//   全量重置后的值一致: 风3/向300°/湍流1/视角0.5/光照roll90·pitch0)。
+static ParticleSettings makeRippleAutoSlotSettings() {
+  ParticleSettings s{};
+  constexpr ParticleType T = ParticleType::Ripple;
+  const TypeParams tp = getDefaultParams(T);
+  s.active = true;
+  s.preset = -1;
+  s.particleCount = 1;
+  s.windStrength = 3.0f;
+  s.windDirection = 300.0f;
+  s.turbulence = 1.0f;
+  s.scope = 1; // ImageArea
+  s.selectedType = (int)T;
+  s.paramWindFactor = tp.windFactor;
+  s.paramSize = tp.sizeBase;
+  s.paramLife = tp.lifeBase;
+  s.paramEmitRate = 12.0f;
+  s.paramSpeed = tp.speedBase;
+  s.paramBounce = (tp.bounceFactor > 0.01f) ? tp.bounceFactor : 0.3f;
+  s.paramMass = getDefaultMass(T);
+  s.pixelCollision = getDefaultPixelCollision(T);
+  s.breezeScale = getDefaultBreeze(T);
+  s.airwaveScale = getDefaultAirwave(T);
+  s.emitPositionMode = 0;
+  getParticleClassicColor(T, s.paramHue, s.paramSaturation, s.paramLightness);
+  getDefaultVfx(T, s.vfxA, s.vfxB, s.vfxC);
+  s.vfxD = getDefaultVfxD(T);
+  s.vfxE = getDefaultVfxE(T);
+  s.vfxF = getDefaultVfxF(T);
+  s.viewAngle = 0.5f;
+  s.anisoStrength = 0.4f;
+  s.normalMapEnabled = false; // applyAnisoDefaults: Ripple不在法线贴图开列表
+  s.normalStrength = 0.3f;
+  s.lightDirStr = 0.18f; // #1799: 水波默认光照强度
+  return s;
+}
+
 void ParticleUI::ensureWaterRippleParticle() {
   // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
@@ -4778,8 +4858,16 @@ void ParticleUI::ensureWaterRippleParticle() {
   if (path.empty())
     return;
 
+  // #1873(风主#8729"用户槽被吃"根治): 零面板成员触碰 — 旧版经
+  // applyTypeDefaults(Ripple,true) 改写全部共享面板成员(selectedType_/active_/
+  // vfx*…), 其尾部 rebuildCurrentSlotEmitter() 按水波默认重建用户当前槽
+  // (如鱼缸type17)=场景槽位被吃, 且 pendingKillAll 每帧清屏; 再叠加
+  // setMembersFromSettings/backup恢复 与面板渲染竞态。现改为
+  // makeRippleAutoSlotSettings() 直构 + createCustomEmitter 直调(仅读传入s,
+  // 面板无关); setupEnvironment 保留(实证只写env边界+scope尺寸, 零成员触碰,
+  // 保证启动早期调用时scopeW_/scopeH_有效); 全程面板状态不变。
   auto &vec = g_overlay.imageParticles[path];
-  // 写回当前编辑槽, 避免自动补槽覆盖未保存修改
+  // 写回当前编辑槽, 避免自动补槽覆盖未保存修改 (面板成员未触碰 ⇒ 安全)
   if (!vec.empty() && currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
     vec[currentSlot_] = getSettings();
 
@@ -4794,7 +4882,7 @@ void ParticleUI::ensureWaterRippleParticle() {
     }
   }
 
-  ParticleSettings ripple;
+  ParticleSettings ripple = makeRippleAutoSlotSettings();
   if (rippleIdx >= 0) {
     ripple = vec[rippleIdx];
     ripple.active = true;
@@ -4802,14 +4890,6 @@ void ParticleUI::ensureWaterRippleParticle() {
       ripple.paramEmitRate = 12.0f;
     vec[rippleIdx] = ripple;
   } else {
-    // 新建水波slot: 用 applyTypeDefaults 统一走默认值逻辑, 避免遗漏参数
-    applyTypeDefaults((int)ParticleType::Ripple, true);
-    selectedType_ = (int)ParticleType::Ripple;
-    active_ = true;
-    particleCount_ = 1;
-    paramEmitRate_ = 12.0f;
-    ripple = getSettings();
-    ripple.active = true;
     vec.push_back(ripple);
     rippleIdx = (int)vec.size() - 1;
   }
@@ -4821,29 +4901,13 @@ void ParticleUI::ensureWaterRippleParticle() {
     g_particleSystem->removeEmitter(id);
   slotEmitterGroups_[rippleIdx].clear();
 
-  const bool editingThis = (currentSlot_ == rippleIdx);
-  ParticleSettings panelBackup = getSettings();
-  const int presetBackup = currentPreset_;
-  const bool activeBackup = active_;
-
-  setMembersFromSettings(ripple);
-  currentPreset_ = -1;
   setupEnvironment();
   createCustomEmitter(ripple, slotEmitterGroups_[rippleIdx]);
 
-  if (editingThis) {
-    // 当前槽就是水波: 面板保持水波并激活
+  // 当前槽恰为水波: 仅同步激活态与发射器id (面板成员本就归属该槽, 不改写)
+  if (currentSlot_ == rippleIdx) {
     active_ = true;
     emitterIds_ = slotEmitterGroups_[rippleIdx];
-    vec[rippleIdx] = getSettings();
-  } else {
-    setMembersFromSettings(panelBackup);
-    currentPreset_ = presetBackup;
-    active_ = activeBackup;
-    if (currentSlot_ >= 0 && currentSlot_ < (int)slotEmitterGroups_.size())
-      emitterIds_ = slotEmitterGroups_[currentSlot_];
-    else
-      emitterIds_.clear();
   }
 
   lastAppliedSettings_ = vec;
