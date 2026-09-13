@@ -34,7 +34,9 @@ namespace particles {
 typedef void (*PFN_GENMIPMAP)(void);
 static PFN_GENMIPMAP pglGenerateMipmap = nullptr;
 
+static void ensureTex3D();  // (下方定义, 使用点前置声明)
 static void ensureGenMipmap() {
+    ensureTex3D();   // #1873: 顺带确保3D数组纹理符号已加载
     if (!pglGenerateMipmap)
         pglGenerateMipmap = (PFN_GENMIPMAP)glfwGetProcAddress("glGenerateMipmap");
     if (!pglGenerateMipmap)
@@ -48,6 +50,25 @@ static void ensureGenMipmap() {
 #ifndef GL_LINEAR_MIPMAP_LINEAR
 #define GL_LINEAR_MIPMAP_LINEAR 0x2703
 #endif
+// #1873(风主#8718): 分页atlas — 2D数组纹理(loader精简版未含, 手动定义/加载)
+#ifndef GL_TEXTURE_2D_ARRAY
+#define GL_TEXTURE_2D_ARRAY 0x8C1A
+#endif
+typedef void (*PFN_TEXIMAGE3D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei,
+                               GLint, GLenum, GLenum, const void*);
+typedef void (*PFN_TEXSUBIMAGE3D)(GLenum, GLint, GLint, GLint, GLint,
+                                  GLsizei, GLsizei, GLsizei, GLenum, GLenum,
+                                  const void*);
+static PFN_TEXIMAGE3D pglTexImage3D = nullptr;
+static PFN_TEXSUBIMAGE3D pglTexSubImage3D = nullptr;
+static void ensureTex3D() {
+    if (!pglTexImage3D)
+        pglTexImage3D = (PFN_TEXIMAGE3D)glfwGetProcAddress("glTexImage3D");
+    if (!pglTexSubImage3D)
+        pglTexSubImage3D = (PFN_TEXSUBIMAGE3D)glfwGetProcAddress("glTexSubImage3D");
+    if (!pglTexImage3D || !pglTexSubImage3D)
+        dbgPrint("[particle_textures] glTexImage3D/glTexSubImage3D not available!\n");
+}
 
 
 ParticleTextureManager* g_particleTextures = nullptr;
@@ -468,6 +489,13 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
 
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
+    // #1873(风主#8718"atlas尺寸只受硬件限制"): 查询硬件上限
+    // (init在owner线程GL上下文内; 无上下文时保持8192兜底)
+    {
+        GLint md = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &md);
+        if (md >= 256) maxTexDim_ = md;
+    }
     // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
     // 像素在ensureSlots()中按需生成, 或从cache加载
     computeLayout();
@@ -518,9 +546,9 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {128, 128};
     // 飞鸟翅膀: 10种, 原萤火虫槽位 (atlas 单槽 ≤128)
     for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {128, 128};
-    // 雪花→鱼群皮肤 (#1699): R9n100m4 128→256px(着色工程/atlas自动扩容;
-    // 鸟翅/其余槽位维持≤128 — 仅鱼皮肤升级, 鱼可渲染700px+特写)
-    for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {256, 256};
+    // 雪花→鱼群皮肤 (#1699→#1784重构): 风主指示统一128x128 (与generateFishSkinVariant
+    // 内部sz严格一致 — 异步路径memcpy直拷atlas无缩放保护)
+    for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {128, 128};
     // 雨滴: 各只用1个纹理 (风主指示), 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
     // 冰雹→雪雹 (#1699任务二1): 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
@@ -536,8 +564,9 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
     // 炽热火星: 128x128 (#1699R5b 陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
     s_slotDims[TEX_EMBER] = {128, 128};
-    // #R9n61z: 鱼眼贴图槽位 (方平面片+alpha-test圆眼)
-    s_slotDims[TEX_FISH_EYE] = {64, 64};
+    // #R9n61z: 鱼眼贴图槽位 (方平面片+alpha-test圆眼); 风主统一128x128 (原64,
+    // 与generateFishEye内部sz严格一致)
+    s_slotDims[TEX_FISH_EYE] = {128, 128};
     // 静态效果: 128x128 (风主指示, 所有纹理≤128)
     s_slotDims[TEX_LASER] = {128, 128};
     s_slotDims[TEX_INK] = {128, 128};
@@ -562,10 +591,42 @@ static void initSlotDims() {
     }
     // Worley噪音纹理: 供炫彩蝶流光UV动画采样
     s_slotDims[TEX_WORLEY_FLOW] = {128, 128};
-    // #1815: 动态变体槽位 — 预排 89 个 128x128 槽(Lua 注册新变体即用;
+    // #1815: 动态变体槽位 — 预排 (Lua 注册新变体即用;
     // 布局init时定死 → atlas cache 版本号已同步 bump 防旧cache错位)
     for (int i = 0; i < TEX_SLOT_CAPACITY - TEX_DYN_BASE; i++)
         s_slotDims[TEX_DYN_BASE + i] = {128, 128};
+    // #1873(风主#8718"槽尺寸禁硬编码"): 动态槽尺寸声明覆盖 —
+    // declareDynSlotDims(register_type tex_slot_w/h)持久化 .cache/dyn_slots.txt,
+    // 启动时读入 → 布局即含声明(无需relayout, cache可命中)。
+    // 行格式: base count w h
+    {
+        char exePath[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            char* slash = strrchr(exePath, '\\');
+            if (slash) {
+                *slash = '\0';
+                std::string p = std::string(exePath) + "\\.cache\\dyn_slots.txt";
+                FILE* fp = fopen(p.c_str(), "r");
+                if (fp) {
+                    int b, c, w, h, n = 0;
+                    char line[128];
+                    while (fgets(line, sizeof(line), fp)) {
+                        if (line[0] == '#') continue;
+                        if (sscanf(line, "%d %d %d %d", &b, &c, &w, &h) == 4 &&
+                            b >= TEX_DYN_BASE && c > 0 &&
+                            b + c <= TEX_SLOT_CAPACITY && w > 0 && h > 0) {
+                            for (int i = 0; i < c; i++)
+                                s_slotDims[b + i] = {w, h};
+                            ++n;
+                        }
+                    }
+                    fclose(fp);
+                    if (n > 0)
+                        dbgPrint("[ptex] dyn_slots.txt: %d 声明段已应用(布局含声明)\n", n);
+                }
+            }
+        }
+    }
 }
 
 void ParticleTextureManager::computeLayout() {
@@ -580,35 +641,43 @@ void ParticleTextureManager::computeLayout() {
         dummyTex[i].height = s_slotDims[i].h;
         // data保持为空, TextureAtlas::build会跳过空数据的像素拷贝
     }
-    atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_SLOT_CAPACITY, 2);
+    // #1873(风主#8718): maxDim=硬件限制, 超限内容自动溢出新页
+    atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_SLOT_CAPACITY, 2, maxTexDim_);
 
-    // 构建UV数组
+    // 构建UV数组 + 页号数组(sampler2DArray层号)
     atlasUVData_.resize(atlas_.entries.size() * 4);
+    atlasPageData_.resize(atlas_.entries.size());
     for (size_t i = 0; i < atlas_.entries.size(); i++) {
         const auto& e = atlas_.entries[i];
         atlasUVData_[i*4+0] = e.u0;
         atlasUVData_[i*4+1] = e.v0;
         atlasUVData_[i*4+2] = e.u1;
         atlasUVData_[i*4+3] = e.v1;
+        atlasPageData_[i] = e.page;
     }
 
     // 预分配GPU atlas纹理 (零填充)
+    // #1873(风主#8718): GL_TEXTURE_2D_ARRAY — 层=图集页(单页时行为兼容)
+    const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
+    const int pageH = atlas_.pages.empty() ? 0 : atlas_.pages[0].height;
+    const int pageN = atlas_.pageCount();
+    if (pageW <= 0 || pageH <= 0 || pageN <= 0) return;
+    if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
     ensureGenMipmap();
     glGenTextures(1, &atlasTexture_);
-    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    // 分配atlas纹理内存 (用nullptr避免上传~166MB零数据到GPU)
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
-                 atlas_.texture.width, atlas_.texture.height, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // 分配纹理数组内存 (nullptr避免上传零数据到GPU)
+    pglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8,
+                 pageW, pageH, pageN, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
     layoutReady_ = true;
-    dbgPrint("[ptex] computeLayout: atlas %dx%d, %d slots (pixels lazy)\n",
-             atlas_.texture.width, atlas_.texture.height, (int)atlas_.entries.size());
+    dbgPrint("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
+             pageW, pageH, pageN, maxTexDim_, (int)atlas_.entries.size());
 }
 
 // ============================================================================
@@ -732,15 +801,17 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
 void ParticleTextureManager::uploadSlotToGPU(int slot, const ptex::Texture& tex) {
     if (slot < 0 || slot >= (int)atlas_.entries.size()) return;
     const auto& e = atlas_.entries[slot];
+    if (e.page < 0 || e.page >= atlas_.pageCount()) return;
     // 拷贝像素到atlas CPU缓冲
     for (int y = 0; y < tex.height; y++) {
-        memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+        memcpy(atlas_.pages[e.page].pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
     }
-    // 上传到GPU
-    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, e.x, e.y, tex.width, tex.height,
+    // 上传到GPU (2D_ARRAY分层)
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
+    pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, e.x, e.y, e.page,
+                    tex.width, tex.height, 1,
                     GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 // ============================================================================
@@ -856,10 +927,13 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
             generateSlotPixels(slot, tex);
             if (tex.valid() && slot < (int)atlas_.entries.size()) {
                 const auto& e = atlas_.entries[slot];
-                int copyW = std::min(tex.width, e.w);
-                int copyH = std::min(tex.height, e.h);
-                for (int y = 0; y < copyH; y++) {
-                    memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), copyW * 4);
+                if (e.page >= 0 && e.page < atlas_.pageCount()) {
+                    int copyW = std::min(tex.width, e.w);
+                    int copyH = std::min(tex.height, e.h);
+                    for (int y = 0; y < copyH; y++) {
+                        memcpy(atlas_.pages[e.page].pixel(e.x, e.y + y),
+                               tex.pixel(0, y), copyW * 4);
+                    }
                 }
             }
             slotGenerated_[slot] = true;
@@ -874,6 +948,10 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
 // flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
 void ParticleTextureManager::flushPendingUploads() {
+    // -1. #1873(风主#8718): 槽尺寸声明变化 → owner线程全量重建布局+GPU纹理
+    //     (declareDynSlotDims在rpc线程只排队; 此处GL上下文安全执行)
+    if (relayoutPending_) relayout();
+
     // 0. #1599/#7658: 拾取后台生成的perlin独立纹理并上传GPU (主线程GL上下文)
     uploadPendingIndependents();
 
@@ -888,8 +966,11 @@ void ParticleTextureManager::flushPendingUploads() {
         for (auto& [slot, tex] : completed) {
             if (tex.valid() && slot < (int)atlas_.entries.size()) {
                 const auto& e = atlas_.entries[slot];
-                for (int y = 0; y < tex.height; y++) {
-                    memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+                if (e.page >= 0 && e.page < atlas_.pageCount()) {
+                    for (int y = 0; y < tex.height; y++) {
+                        memcpy(atlas_.pages[e.page].pixel(e.x, e.y + y),
+                               tex.pixel(0, y), tex.width * 4);
+                    }
                 }
             }
             slotGenerated_[slot] = true;
@@ -908,44 +989,48 @@ void ParticleTextureManager::flushPendingUploads() {
     if (pendingUploadStart_ >= pendingUploadEnd_) return;
     if (!atlasTexture_) return;
 
-    // 找出待上传区域的bounding box (atlas像素坐标)
+    // #1873(风主#8718): 按页分组各自bounding box上传(2D_ARRAY分层)。
     // 只上传已生成的槽位, 绝不把空白槽标成 uploaded (否则后续生成无法再上传)
-    int minX = INT_MAX, minY = INT_MAX, maxX = 0, maxY = 0;
+    std::vector<int> dirtySlots;
     for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
-        if (slotUploaded_[slot]) continue;
-        if (!slotGenerated_[slot]) continue;
-        const auto& e = atlas_.entries[slot];
-        minX = std::min(minX, e.x);
-        minY = std::min(minY, e.y);
-        maxX = std::max(maxX, e.x + e.w);
-        maxY = std::max(maxY, e.y + e.h);
+        if (slotUploaded_[slot] || !slotGenerated_[slot]) continue;
         slotUploaded_[slot] = true;
+        dirtySlots.push_back(slot);
     }
-    if (minX >= maxX || minY >= maxY) {
+    if (dirtySlots.empty()) {
         pendingUploadStart_ = TEX_SLOT_CAPACITY;
         pendingUploadEnd_ = 0;
         return;
     }
 
-    // 批量上传整个bounding box区域
-    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-    // 上传atlas中[minX,minY]-[maxX,maxY]的区域
-    // 需要从atlas CPU缓冲中提取该区域的连续行
-    int regionW = maxX - minX;
-    int regionH = maxY - minY;
-    std::vector<uint8_t> regionData(regionW * regionH * 4);
-    for (int y = 0; y < regionH; y++) {
-        memcpy(&regionData[y * regionW * 4],
-               atlas_.texture.pixel(minX, minY + y),
-               regionW * 4);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
+    int uploadedAny = 0;
+    for (int slot : dirtySlots) {
+        const auto& e = atlas_.entries[slot];
+        if (e.page < 0 || e.page >= atlas_.pageCount()) continue;
+        const ptex::Texture& pageTex = atlas_.pages[e.page];
+        // 页内越界钳制(声明变化窗口期防御)
+        const int minX = std::max(0, std::min(e.x, pageTex.width - 1));
+        const int minY = std::max(0, std::min(e.y, pageTex.height - 1));
+        const int maxX = std::min(e.x + e.w, pageTex.width);
+        const int maxY = std::min(e.y + e.h, pageTex.height);
+        int regionW = maxX - minX, regionH = maxY - minY;
+        if (regionW <= 0 || regionH <= 0) continue;
+        std::vector<uint8_t> regionData((size_t)regionW * regionH * 4);
+        for (int y = 0; y < regionH; y++) {
+            memcpy(&regionData[(size_t)y * regionW * 4],
+                   pageTex.pixel(minX, minY + y),
+                   (size_t)regionW * 4);
+        }
+        pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, minX, minY, e.page,
+                        regionW, regionH, 1,
+                        GL_RGBA, GL_UNSIGNED_BYTE, regionData.data());
+        ++uploadedAny;
+        dbgPrint("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
+                 slot, e.page, minX, minY, regionW, regionH);
     }
-    glTexSubImage2D(GL_TEXTURE_2D, 0, minX, minY, regionW, regionH,
-                    GL_RGBA, GL_UNSIGNED_BYTE, regionData.data());
-    if (pglGenerateMipmap) pglGenerateMipmap();
-    glBindTexture(GL_TEXTURE_2D, 0);
-
-    dbgPrint("[ptex] flushPendingUploads: slots %d-%d, region (%d,%d %dx%d)\n",
-             pendingUploadStart_, pendingUploadEnd_ - 1, minX, minY, regionW, regionH);
+    if (uploadedAny > 0 && pglGenerateMipmap) pglGenerateMipmap();
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
     pendingUploadStart_ = TEX_SLOT_CAPACITY;
     pendingUploadEnd_ = 0;
@@ -1060,15 +1145,17 @@ void ParticleTextureManager::generateAll() {
     dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
 
     // 构建2D图集
-    atlas_ = ptex::TextureAtlas::build(textures, TEX_COUNT, 2);
+    atlas_ = ptex::TextureAtlas::build(textures, TEX_COUNT, 2, maxTexDim_);
 
     // 诊断
     for (int i = 0; i < TEX_COUNT && i < (int)atlas_.entries.size(); i++) {
         const auto& e = atlas_.entries[i];
+        if (e.page < 0 || e.page >= atlas_.pageCount()) continue;
+        const ptex::Texture& pg = atlas_.pages[e.page];
         int nonZero = 0, total = 0, maxA = 0;
-        for (int y = 0; y < e.h && (e.y + y) < atlas_.texture.height; y++) {
-            for (int x = 0; x < e.w && (e.x + x) < atlas_.texture.width; x++) {
-                const uint8_t* px = atlas_.texture.pixel(e.x + x, e.y + y);
+        for (int y = 0; y < e.h && (e.y + y) < pg.height; y++) {
+            for (int x = 0; x < e.w && (e.x + x) < pg.width; x++) {
+                const uint8_t* px = pg.pixel(e.x + x, e.y + y);
                 total++;
                 if (px[3] > 0) { nonZero++; if (px[3] > maxA) maxA = px[3]; }
             }
@@ -1078,31 +1165,42 @@ void ParticleTextureManager::generateAll() {
                      i, e.x, e.y, e.w, e.h, nonZero, total, maxA);
     }
 
-    // 构建紧凑UV数组
+    // 构建紧凑UV数组 + 页号数组
     atlasUVData_.resize(atlas_.entries.size() * 4);
+    atlasPageData_.resize(atlas_.entries.size());
     for (size_t i = 0; i < atlas_.entries.size(); i++) {
         const auto& e = atlas_.entries[i];
         atlasUVData_[i*4+0] = e.u0;
         atlasUVData_[i*4+1] = e.v0;
         atlasUVData_[i*4+2] = e.u1;
         atlasUVData_[i*4+3] = e.v1;
+        atlasPageData_[i] = e.page;
     }
 }
 
 void ParticleTextureManager::uploadToGPU() {
-    if (!atlas_.texture.valid()) return;
+    // #1873: 2D_ARRAY全量上传(层=页)
+    if (atlas_.pages.empty()) return;
+    const int pageW = atlas_.pages[0].width;
+    const int pageH = atlas_.pages[0].height;
+    if (pageW <= 0 || pageH <= 0) return;
     ensureGenMipmap();
+    if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
     glGenTextures(1, &atlasTexture_);
-    glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
-                 atlas_.texture.width, atlas_.texture.height, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, atlas_.texture.data.data());
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    pglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8,
+                 pageW, pageH, atlas_.pageCount(), 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    for (size_t p = 0; p < atlas_.pages.size(); p++)
+        pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, (int)p,
+                        pageW, pageH, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                        atlas_.pages[p].data.data());
     if (pglGenerateMipmap) pglGenerateMipmap();
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 void ParticleTextureManager::shutdown() {
@@ -1123,9 +1221,10 @@ void ParticleTextureManager::shutdown() {
 const uint8_t* ParticleTextureManager::getSlotPixels(int slot, int& w, int& h, int& stride) const {
     if (slot < 0 || slot >= (int)atlas_.entries.size()) return nullptr;
     const auto& e = atlas_.entries[slot];
+    if (e.page < 0 || e.page >= atlas_.pageCount()) return nullptr;
     w = e.w; h = e.h;
-    stride = atlas_.texture.width; // atlas行宽, 用于跨行寻址
-    return atlas_.texture.pixel(e.x, e.y);
+    stride = atlas_.pages[e.page].width; // 所在页行宽, 用于跨行寻址
+    return atlas_.pages[e.page].pixel(e.x, e.y);
 }
 
 // ============================================================================
@@ -1187,41 +1286,103 @@ void ParticleTextureManager::getSlotDim(int slot, int& w, int& h) const {
     h = s_slotDims[slot].h;
 }
 
+// ============================================================================
+// #1873(风主#8718"槽尺寸禁硬编码/大量扩展"): 动态槽尺寸声明 + 布局重建
+// ============================================================================
+bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int h) {
+    if (w <= 0 || h <= 0 || count <= 0) return false;
+    if (base < TEX_DYN_BASE || base + count > TEX_SLOT_CAPACITY) return false;
+    bool changed = false;
+    for (int i = 0; i < count; i++) {
+        if (s_slotDims[base + i].w != w || s_slotDims[base + i].h != h) {
+            s_slotDims[base + i] = {w, h};
+            changed = true;
+        }
+    }
+    if (!changed) return true;
+    // 持久化声明(.cache/dyn_slots.txt) — 下次启动initSlotDims读入,
+    // 布局直接含声明(cache命中, 无需运行时重建)。同base旧段替换。
+    {
+        char exePath[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            char* slash = strrchr(exePath, '\\');
+            if (slash) {
+                *slash = '\0';
+                std::string dir = std::string(exePath) + "\\.cache";
+                CreateDirectoryA(dir.c_str(), nullptr);
+                std::string p = dir + "\\dyn_slots.txt";
+                std::vector<std::string> lines;
+                FILE* fr = fopen(p.c_str(), "r");
+                if (fr) {
+                    char line[128];
+                    while (fgets(line, sizeof(line), fr)) {
+                        if (line[0] == '#') { lines.push_back(line); continue; }
+                        int b2, c2, w2, h2;
+                        if (sscanf(line, "%d %d %d %d", &b2, &c2, &w2, &h2) == 4 &&
+                            (b2 < base || b2 >= base + count))
+                            lines.push_back(line);   // 非本段保留
+                    }
+                    fclose(fr);
+                }
+                FILE* fw = fopen(p.c_str(), "w");
+                if (fw) {
+                    fprintf(fw, "# dyn slot dims v1 (base count w h)\n");
+                    for (auto& s : lines) fprintf(fw, "%s", s.c_str());
+                    fprintf(fw, "%d %d %d %d\n", base, count, w, h);
+                    fclose(fw);
+                }
+            }
+        }
+    }
+    if (layoutReady_) {
+        // 布局已锁且尺寸变化 → 请求owner线程全量重建。
+        // (rpc线程不得碰GL — computeLayout的glGen/Delete必须owner上下文;
+        //  声明方set_texture_fbx按新尺寸直传会在窗口期"尺寸不匹配"失败,
+        //  调用方(fish.lua on_update重试)下周期重建完成后自然成功)
+        relayoutPending_ = true;
+        dbgPrint("[ptex] declareDynSlotDims(%d,%d,%dx%d): 布局重建已排队(owner)\n",
+                 base, count, w, h);
+    }
+    return true;
+}
 
+void ParticleTextureManager::relayout() {
+    // ★仅owner线程调用(flushPendingUploads开头) — GPU重建路由
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        completedTextures_.clear();          // 旧尺寸纹理全部失效
+        std::queue<int> empty;
+        std::swap(pendingSlots_, empty);
+    }
+    memset(slotQueued_, 0, sizeof(slotQueued_));
+    memset(slotGenerated_, 0, sizeof(slotGenerated_));
+    memset(slotUploaded_, 0, sizeof(slotUploaded_));
+    pendingUploadStart_ = TEX_SLOT_CAPACITY;
+    pendingUploadEnd_ = 0;
+    layoutReady_ = false;      // computeLayout重跑(initSlotDims读新声明→新布局)
+    relayoutPending_ = false;
+    computeLayout();           // owner线程: 删旧GPU纹理+新布局+新2D_ARRAY
+    dbgPrint("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
+}
+
+
+// #1873: 程序化再生(测试用) — generateAll重建后2D_ARRAY全量重传
 void ParticleTextureManager::regenerateSlot(int slot) {
     // 简化版: 重新生成并更新图集
     // 完整实现需要重新构建整个图集
     generateAll();
-    if (atlasTexture_) {
-        glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-                        atlas_.texture.width, atlas_.texture.height,
-                        GL_RGBA, GL_UNSIGNED_BYTE, atlas_.texture.data.data());
-        if (pglGenerateMipmap) pglGenerateMipmap();
-    }
+    uploadToGPU();
 }
 
 void ParticleTextureManager::regenerateLeaf(float hue) {
     // 可以在生成All时传入hue参数
     generateAll();
-    if (atlasTexture_) {
-        glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-                        atlas_.texture.width, atlas_.texture.height,
-                        GL_RGBA, GL_UNSIGNED_BYTE, atlas_.texture.data.data());
-        if (pglGenerateMipmap) pglGenerateMipmap();
-    }
+    uploadToGPU();
 }
 
 void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
     generateAll();
-    if (atlasTexture_) {
-        glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-                        atlas_.texture.width, atlas_.texture.height,
-                        GL_RGBA, GL_UNSIGNED_BYTE, atlas_.texture.data.data());
-        if (pglGenerateMipmap) pglGenerateMipmap();
-    }
+    uploadToGPU();
 }
 
 // 全局实例管理
@@ -1239,22 +1400,55 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 80; // v80: #1873R3 动态槽域扩容256→512 — 老cache强制重建
+// v82: #1873(风主#8718) 分页atlas — 头加pageCount, entry加page字段;
+//      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
+static const uint32_t CACHE_VERSION = 82;
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
+    // #1873(#8703深化): 落盘前拾取异步上传队列到CPU镜像 —
+    // set_texture_fbx的像素在completedTextures_瞬时停留, 不拾取则动态槽落盘黑。
+    // (纯CPU拷贝无GL调用; rpc线程saveAtlasCache安全)
+    {
+        std::vector<std::pair<int, ptex::Texture>> completed;
+        {
+            std::lock_guard<std::mutex> lk(asyncMutex_);
+            if (!completedTextures_.empty()) completed.swap(completedTextures_);
+        }
+        for (auto& [slot, tex] : completed) {
+            if (tex.valid() && slot < (int)atlas_.entries.size()) {
+                const auto& e = atlas_.entries[slot];
+                if (e.page >= 0 && e.page < atlas_.pageCount()) {
+                    int copyW = std::min(tex.width, e.w);
+                    int copyH = std::min(tex.height, e.h);
+                    for (int y = 0; y < copyH; y++)
+                        memcpy(atlas_.pages[e.page].pixel(e.x, e.y + y),
+                               tex.pixel(0, y), (size_t)copyW * 4);
+                }
+            }
+            slotGenerated_[slot] = true;
+            slotQueued_[slot] = false;
+            slotUploaded_[slot] = false;   // 新像素待上传
+        }
+        if (!completed.empty())
+            dbgPrint("[ptex] saveAtlasCache: 拾取 %d 个动态槽像素到CPU镜像\n",
+                     (int)completed.size());
+    }
     // 确保所有slot已生成
     ensureSlotsSync(0, TEX_COUNT);
-    if (!atlas_.texture.valid()) return false;
+    if (atlas_.pages.empty()) return false;
 
     FILE* fp = fopen(path, "wb");
     if (!fp) { dbgPrint("[ptex] saveAtlasCache: 无法创建 %s\n", path); return false; }
 
     fwrite(&CACHE_MAGIC, 4, 1, fp);
     fwrite(&CACHE_VERSION, 4, 1, fp);
-    int w = atlas_.texture.width, h = atlas_.texture.height;
+    // #1873(风主#8718): v82分页头 — pageW/pageH/pageCount + entries(x,y,w,h,page)
+    int w = atlas_.pages[0].width, h = atlas_.pages[0].height;
+    int pageCount = atlas_.pageCount();
     fwrite(&w, 4, 1, fp);
     fwrite(&h, 4, 1, fp);
+    fwrite(&pageCount, 4, 1, fp);
     int entryCount = (int)atlas_.entries.size();
     fwrite(&entryCount, 4, 1, fp);
     for (auto& e : atlas_.entries) {
@@ -1262,13 +1456,15 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
         fwrite(&e.y, 4, 1, fp);
         fwrite(&e.w, 4, 1, fp);
         fwrite(&e.h, 4, 1, fp);
+        fwrite(&e.page, 4, 1, fp);
     }
-    // RGBA像素数据
-    size_t dataSize = (size_t)w * h * 4;
-    fwrite(atlas_.texture.data.data(), 1, dataSize, fp);
+    // RGBA像素数据(按页顺序拼接)
+    size_t dataSize = (size_t)w * h * pageCount * 4;
+    for (const auto& pg : atlas_.pages)
+        fwrite(pg.data.data(), 1, (size_t)w * h * 4, fp);
     fclose(fp);
-    dbgPrint("[ptex] Atlas cache已保存: %s (%dx%d, %d entries, %.1fMB)\n",
-             path, w, h, entryCount, dataSize / 1048576.0);
+    dbgPrint("[ptex] Atlas cache已保存: %s (%dx%dx%d页, %d entries, %.1fMB)\n",
+             path, w, h, pageCount, entryCount, dataSize / 1048576.0);
     return true;
 }
 
@@ -1280,45 +1476,50 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     if (fread(&magic, 4, 1, fp) != 1 || magic != CACHE_MAGIC) { fclose(fp); return false; }
     if (fread(&version, 4, 1, fp) != 1 || version != CACHE_VERSION) { fclose(fp); return false; }
 
-    int w = 0, h = 0, entryCount = 0;
+    int w = 0, h = 0, pageCount = 0, entryCount = 0;
     if (fread(&w, 4, 1, fp) != 1 || fread(&h, 4, 1, fp) != 1 ||
+        fread(&pageCount, 4, 1, fp) != 1 ||
         fread(&entryCount, 4, 1, fp) != 1) { fclose(fp); return false; }
 
     // 确保layout已计算(用于校验cache匹配)
     if (!layoutReady_) computeLayout();
-    if (w != atlas_.texture.width || h != atlas_.texture.height ||
+    if (pageCount <= 0 || (pageCount != atlas_.pageCount()) ||
+        w != atlas_.pages[0].width || h != atlas_.pages[0].height ||
         entryCount != (int)atlas_.entries.size()) {
-        dbgPrint("[ptex] Atlas cache尺寸不匹配 (cache=%dx%d/%d, layout=%dx%d/%d), 跳过\n",
-                 w, h, entryCount, atlas_.texture.width, atlas_.texture.height,
-                 (int)atlas_.entries.size());
+        dbgPrint("[ptex] Atlas cache尺寸不匹配 (cache=%dx%dx%d页/%d, layout=%dx%dx%d页/%d), 跳过\n",
+                 w, h, pageCount, entryCount,
+                 atlas_.pages.empty() ? 0 : atlas_.pages[0].width,
+                 atlas_.pages.empty() ? 0 : atlas_.pages[0].height,
+                 atlas_.pageCount(), (int)atlas_.entries.size());
         fclose(fp);
         return false;
     }
 
-    // 校验entry布局
+    // 校验entry布局(含页号)
     for (int i = 0; i < entryCount; i++) {
-        int ex, ey, ew, eh;
+        int ex, ey, ew, eh, epg;
         if (fread(&ex, 4, 1, fp) != 1 || fread(&ey, 4, 1, fp) != 1 ||
-            fread(&ew, 4, 1, fp) != 1 || fread(&eh, 4, 1, fp) != 1) { fclose(fp); return false; }
+            fread(&ew, 4, 1, fp) != 1 || fread(&eh, 4, 1, fp) != 1 ||
+            fread(&epg, 4, 1, fp) != 1) { fclose(fp); return false; }
         if (ex != atlas_.entries[i].x || ey != atlas_.entries[i].y ||
-            ew != atlas_.entries[i].w || eh != atlas_.entries[i].h) {
+            ew != atlas_.entries[i].w || eh != atlas_.entries[i].h ||
+            epg != atlas_.entries[i].page) {
             dbgPrint("[ptex] Atlas cache entry %d 布局不匹配, 跳过\n", i);
             fclose(fp);
             return false;
         }
     }
 
-    // 读取像素数据
-    size_t dataSize = (size_t)w * h * 4;
-    if (atlas_.texture.data.size() < dataSize)
-        atlas_.texture.data.resize(dataSize);
-    if (fread(atlas_.texture.data.data(), 1, dataSize, fp) != dataSize) {
-        fclose(fp);
-        return false;
+    // 读取像素数据(逐页)
+    for (auto& pg : atlas_.pages) {
+        if (fread(pg.data.data(), 1, (size_t)w * h * 4, fp) != (size_t)w * h * 4) {
+            fclose(fp);
+            return false;
+        }
     }
     fclose(fp);
 
-    // 所有slot标记为已生成+已上传(下次flushPendingUploads会上传到GPU)
+    // 所有slot标记为已生成+待上传(下次flushPendingUploads会上传到GPU)
     // #1815: 含动态槽(cache像素全量落盘/回读, 动态槽未注册时为空白无害)
     for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
         slotGenerated_[i] = true;
@@ -1327,8 +1528,9 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     pendingUploadStart_ = 0;
     pendingUploadEnd_ = TEX_SLOT_CAPACITY;
 
-    dbgPrint("[ptex] Atlas cache已加载: %s (%dx%d, %.1fMB), 所有slot就绪\n",
-             path, w, h, dataSize / 1048576.0);
+    size_t dataSize = (size_t)w * h * pageCount * 4;
+    dbgPrint("[ptex] Atlas cache已加载: %s (%dx%dx%d页, %.1fMB), 所有slot就绪\n",
+             path, w, h, pageCount, dataSize / 1048576.0);
     return true;
 }
 
@@ -1341,17 +1543,31 @@ bool saveAtlasCache(const char* path) {
 
 // #1873(风主): 导出atlas大纹理PNG — CPU侧像素镜像直写(零GL依赖,
 // worker线程可调)。验证各slot贴图内容(鱼皮肤是否正确落位)。
+// #1873(风主#8718): 多页时导出 path / path去掉扩展名+_pN.png
 bool ParticleTextureManager::exportAtlasPNG(const char* path) {
     if (!layoutReady_) computeLayout();
-    if (!atlas_.texture.valid()) {
+    if (atlas_.pages.empty() || !atlas_.pages[0].valid()) {
         dbgPrint("[ptex] exportAtlasPNG: atlas未就绪\n");
         return false;
     }
-    int w = atlas_.texture.width, h = atlas_.texture.height;
-    bool ok = stbi_write_png(path, w, h, 4, atlas_.texture.data.data(), w * 4);
-    dbgPrint("[ptex] exportAtlasPNG: %s (%dx%d) %s\n",
-             path, w, h, ok ? "OK" : "FAIL");
-    return ok;
+    bool okAll = true;
+    for (size_t p = 0; p < atlas_.pages.size(); p++) {
+        const auto& pg = atlas_.pages[p];
+        std::string out = path;
+        if (p > 0) {
+            std::string s(path);
+            size_t dot = s.find_last_of('.');
+            out = (dot == std::string::npos)
+                      ? s + "_p" + std::to_string(p) + ".png"
+                      : s.substr(0, dot) + "_p" + std::to_string(p) + ".png";
+        }
+        bool ok = stbi_write_png(out.c_str(), pg.width, pg.height, 4,
+                                 pg.data.data(), pg.width * 4);
+        dbgPrint("[ptex] exportAtlasPNG: %s (%dx%d) %s\n",
+                 out.c_str(), pg.width, pg.height, ok ? "OK" : "FAIL");
+        okAll = okAll && ok;
+    }
+    return okAll;
 }
 
 // ============================================================================

@@ -1029,6 +1029,10 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/shaders"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
+        # #8716补完: 清staging历史残留extensions(撤复制块前的旧扩展包) —
+        # 残留会被payload整目录打包→安装覆盖目标extensions→安装期gen被
+        # 旧扩展lua注入污染(shader编译失败→silent install失败死循环)
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${INSTALLER_STAGING_DIR}/extensions"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"

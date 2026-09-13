@@ -1499,7 +1499,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateFishSkinVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 256;
+    const int sz = 128; // 风主: 鱼群程序化贴图统一128x128 (原256)
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 37);
     PerlinNoise2D perlin2(seed + variant * 37 + 71);
@@ -1651,12 +1651,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
 
 
 // ============================================================================
-// 鱼眼贴图 (#R9n61z 风主钦定) — 64² RGBA, 方平面片+alpha-test圆形眼睛:
+// 鱼眼贴图 (#R9n61z 风主钦定) — 128² RGBA, 方平面片+alpha-test圆形眼睛:
 // 外圈alpha=0 (alpha-test丢弃) / 琥珀虹膜带放射纹理 / 纯黑瞳孔 / 左上高光点
 // ============================================================================
 Texture generateFishEye(uint32_t seed) {
     (void)seed;
-    const int sz = 64;
+    const int sz = 128; // 风主: 鱼群程序化贴图统一128x128 (原64)
     Texture t = makeTex(sz, sz);
     float cx = (sz - 1) * 0.5f, cy = (sz - 1) * 0.5f;
     for (int y = 0; y < sz; y++) {

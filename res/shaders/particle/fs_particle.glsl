@@ -7,8 +7,10 @@ in float vSplash;
 flat in uint vType;
 flat in int vAtlasColor;
 flat in float vBillRs;
-uniform sampler2D uTextureAtlas;
+uniform sampler2DArray uTextureAtlas;  // #1873(风主#8718): 分页atlas(层=页)
 uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
+// #1873(风主#8718): 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
+layout(std430, binding = 14) readonly buffer AtlasPagesSSBO { int uAtlasPages[]; };
 uniform float uTime;
 uniform vec4 uTypeVfx[64]; // per-type A/B/C (含type16昆虫; #1873R3: [64]动态类型)
 // per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
@@ -65,7 +67,8 @@ vec4 sampleAtlas(vec2 uv){
     if(vTexIdx>=0 && vTexIdx<uAtlasCount){
         vec4 a=uAtlasUVs[vTexIdx];
         uv=mix(a.xy,a.zw,uv);
-        return texture(uTextureAtlas,uv);
+        // #1873(风主#8718): 分页atlas — 层=槽位页号(单页=层0兼容)
+        return texture(uTextureAtlas,vec3(uv,float(uAtlasPages[vTexIdx])));
     }
     return vec4(1.0);
 }

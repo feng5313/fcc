@@ -273,16 +273,21 @@ Texture generatePerlinNormalCPU();
 // 纹理图集 (Atlas) — 将多个贴图打包到一个大贴图中
 // ============================================================================
 struct AtlasEntry {
-    int x, y, w, h;           // 在图集中的位置
-    float u0, v0, u1, v1;     // UV坐标
+    int x, y, w, h;           // 在图集页中的位置
+    float u0, v0, u1, v1;     // UV坐标(按所在页尺寸归一化)
+    int page = 0;             // #1873(风主#8718): 所在图集页(硬件受限分片)
 };
 
 struct TextureAtlas {
-    Texture texture;
+    // #1873(风主#8718"atlas尺寸只受硬件限制, 满则多张"): 分页图集。
+    // 页统一尺寸(pages[i].width/height 相同 — GL_TEXTURE_2D_ARRAY 要求)。
+    std::vector<Texture> pages;       // 每页CPU像素镜像(空pages=空atlas)
     std::vector<AtlasEntry> entries;
-    // 从若干贴图构建图集 (简单水平排列)
+    // 从若干贴图构建图集(shelf行排; 页高/宽超maxDim溢出到新页)。
+    // maxDim<=0 时兜底8192(无GL上下文场景); 正常路径调用方传硬件限制。
     static TextureAtlas build(const Texture* textures, int count,
-                              int padding = 2);
+                              int padding = 2, int maxDim = 0);
+    int pageCount() const { return (int)pages.size(); }
 };
 
 } // namespace ptex

@@ -26,8 +26,10 @@ flat in vec4 vEmNormal;
 flat in float vWindDrv;   // 本粒子emitter的drive(0~1)
 flat in vec2  vWindDir;   // 合成风向单位向量(X右 Y上)
 // (v41: vNormal已移除, 各向异性用屏幕空间面法线)
-uniform sampler2D uTextureAtlas;
+uniform sampler2DArray uTextureAtlas;  // #1873(风主#8718): 分页atlas(层=页)
 uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
+// #1873(风主#8718): 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
+layout(std430, binding = 14) readonly buffer AtlasPagesSSBO { int uAtlasPages[]; };
 uniform float uTime;
 uniform vec4 uTypeVfx[64]; // 含type16昆虫; #1873R3: [64]动态类型
 // per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
@@ -1821,7 +1823,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
          vec4 aa = uAtlasUVs[sampleTexIdx];
          vec2 auv = mix(aa.xy, aa.zw, wingUV);
-         tc = texture(uTextureAtlas, auv);
+         // #1873(风主#8718): 分页atlas层=页号
+         tc = texture(uTextureAtlas, vec3(auv, float(uAtlasPages[sampleTexIdx])));
         }
         // ====================================================================
         // 豆娘(isv==7): 翅膀与身体同色, 默认50%透明度, 支持自定义颜色+透明度
@@ -2384,7 +2387,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         if(uRippleC.z > 1e-4){
             vec3 wr = windRippleVec(vec2(sUV.x, 1.0 - sUV.y),
                                     vec3(uRippleC.xy, uRippleC.z), uRippleD);
-            vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0));
+            vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0).xy);  // #1873: 2D_ARRAY取.xy
             float slotPx = max(faSz.x * atlasSz.x, 8.0);
             float imgPx = max(uImgRect.z, 1.0);
             twOff += vec2(wr.x, -wr.y) * uRippleB.y * (imgPx / slotPx) * rwGate;
@@ -2409,15 +2412,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // (扭动<0.002 atlas uv时不色散省采样; ±12%分离, 18px扭动时≈2px彩边)
     vec4 tc;
     {
+        // #1873(风主#8718): 分页atlas — 鱼槽页号(越界防护fishSlot<0时层0)
+        float fishPg = (fishSlot>=0 && fishSlot<uAtlasCount)
+                       ? float(uAtlasPages[fishSlot]) : 0.0;
         float twLenD = length(twOff);
         if(twLenD > 0.002 && vAtlasColor != 0 && rwGate > 0.001){
             vec2 uvR = clamp(uv - twOff * 0.12, slotMinV, slotMaxV);
             vec2 uvB = clamp(uv + twOff * 0.12, slotMinV, slotMaxV);
-            vec4 tcA = texture(uTextureAtlas, uv);
-            tc = vec4(texture(uTextureAtlas, uvR).r, tcA.g,
-                      texture(uTextureAtlas, uvB).b, tcA.a);
+            vec4 tcA = texture(uTextureAtlas, vec3(uv, fishPg));
+            tc = vec4(texture(uTextureAtlas, vec3(uvR, fishPg)).r, tcA.g,
+                      texture(uTextureAtlas, vec3(uvB, fishPg)).b, tcA.a);
         } else {
-            tc = texture(uTextureAtlas, uv);
+            tc = texture(uTextureAtlas, vec3(uv, fishPg));
         }
     }
     // #1873 鱼缸: Lua注入钩子 — 皮肤直采覆盖入口(非分区UV的fbx原始皮肤
@@ -2460,9 +2466,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec2 tpP = abs(fract(vec2(uB*1.7, vb*1.1) + vSeed*7.3)*2.0 - 1.0);
         vec2 tpQ = abs(fract(vec2(uB*1.7, vb*1.1) + vSeed*7.3 + 0.37)*2.0 - 1.0);
         vec2 tpW = fract(vec2(uB*0.8, vb*0.5) + vSeed*4.7);
-        vec2 warp = vec2(texture(uTextureAtlas, mix(faPe.xy, faPe.zw, tpP)).r,
-                         texture(uTextureAtlas, mix(faPe.xy, faPe.zw, tpQ)).r) - 0.5;
-        float worF1 = texture(uTextureAtlas, mix(faWo.xy, faWo.zw, tpW)).r;
+        vec2 warp = vec2(texture(uTextureAtlas, vec3(mix(faPe.xy, faPe.zw, tpP), float(uAtlasPages[147]))).r,
+                         texture(uTextureAtlas, vec3(mix(faPe.xy, faPe.zw, tpQ), float(uAtlasPages[147]))).r) - 0.5;
+        float worF1 = texture(uTextureAtlas, vec3(mix(faWo.xy, faWo.zw, tpW), float(uAtlasPages[158]))).r;
         for(int k2 = 0; k2 < 3; k2++){
             uint hu = (hBase + uint(k2) * 2654435761u) * 2246822519u;
             hu ^= hu >> 13;
@@ -2569,7 +2575,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     vec2 uvi=clamp(vUV,(hv<=3)?0.0015:0.04,(hv<=3)?0.9985:0.96); // flake贴图满幅采样(六芒星臂贴边)
    uv=mix(ba.xy,ba.zw,uvi);
   }
-  vec4 tc=texture(uTextureAtlas,uv);
+   float boltPg = (boltSlot>=0 && boltSlot<uAtlasCount) ? float(uAtlasPages[boltSlot]) : 0.0;
+  vec4 tc=texture(uTextureAtlas, vec3(uv, boltPg));
   float clarity=clamp(uTypeVfx[8].x,0.0,1.5);
   float facet=clamp(uTypeVfx[8].y,0.0,1.5);
   float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
@@ -2688,7 +2695,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   return;
  }
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
-  vec4 tc=texture(uTextureAtlas,uv);
+  vec4 tc=texture(uTextureAtlas, vec3(uv, (vTexIdx>=0&&vTexIdx<uAtlasCount)?float(uAtlasPages[vTexIdx]):0.0));
   float a=tc.a*vColor.a*endFade*atmosW;
   // #1822: 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
   // 根治深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度

@@ -311,6 +311,9 @@ bool ParticleUI::init(int screenW, int screenH) {
   if (g_particleTextures) {
     g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
                                   g_particleTextures->getAtlasCount());
+    // #1873(风主#8718): 页号表(2D_ARRAY层)同步
+    g_particleSystem->setAtlasPages(g_particleTextures->getAtlasPages(),
+                                    g_particleTextures->getAtlasCount());
   }
   if (g_particleMeshes) {
     g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
@@ -321,9 +324,12 @@ bool ParticleUI::init(int screenW, int screenH) {
   // 各自绑定消费)。失败非致命(mode5 slot回退主系统图域mode0盒)。
   if (initParticleSystemFS()) {
     g_particleSystemFS->setScreenSize(screenW, screenH);
-    if (g_particleTextures)
+    if (g_particleTextures) {
       g_particleSystemFS->setAtlasUVs(g_particleTextures->getAtlasUVs(),
                                       g_particleTextures->getAtlasCount());
+      g_particleSystemFS->setAtlasPages(g_particleTextures->getAtlasPages(),
+                                        g_particleTextures->getAtlasCount());
+    }
     if (g_particleMeshes)
       g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
                                       g_particleMeshes->getMeshCount());

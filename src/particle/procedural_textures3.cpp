@@ -261,11 +261,13 @@ Texture generateCrack(const CrackParams& p) {
 }
 
 // ============================================================================
-// 纹理图集构建 — 2D网格布局 (支持140+贴图)
+// 纹理图集构建 — shelf行排(支持140+贴图) + #1873(风主#8718)硬件受限分页
 // ============================================================================
- TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding) {
+ TextureAtlas TextureAtlas::build(const Texture* textures, int count,
+                                  int padding, int maxDim) {
     TextureAtlas atlas;
     if (count <= 0) return atlas;
+    if (maxDim <= 0) maxDim = 8192;   // 无GL上下文兜底(正常路径传硬件限制)
 
     // === Shelf rect packing — 按高度分行, 每行从左到右放置 ===
     struct Item { int idx; int w; int h; };
@@ -283,26 +285,29 @@ Texture generateCrack(const CrackParams& p) {
                   return a.w > b.w;
               });
 
-
     int64_t totalArea = 0;
     int maxW = 0;
     for (auto& it : items) {
         totalArea += (int64_t)it.w * it.h;
         maxW = std::max(maxW, it.w);
     }
-    int initW = (int)std::sqrt((double)totalArea) + 16;
-    initW = std::max(initW, maxW);
-    initW = (initW + 63) & ~63;
+    int pageW = (int)std::sqrt((double)totalArea) + 16;
+    pageW = std::max(pageW, maxW);
+    pageW = (pageW + 63) & ~63;
+    // #1873(风主#8718): 页宽只受硬件限制钳制 — 超限内容溢出到新页而非截断
+    if (pageW > maxDim) pageW = maxDim;
 
     struct Shelf { int y; int h; int curX; };
     std::vector<Shelf> shelves;
-    int atlasW = initW, atlasH = 0;
-    std::vector<int> posX(count), posY(count);
+    std::vector<int> posX(count), posY(count), pageOf(count, 0);
+    int pageCount = 1;
+    int curH = 0;          // 当前页内容高度
+    int maxPageH = 0;      // 全页最大内容高度(统一页尺寸)
 
     for (auto& it : items) {
         int placed = 0;
         for (auto& sh : shelves) {
-            if (sh.h >= it.h && atlasW - sh.curX >= it.w) {
+            if (sh.h >= it.h && pageW - sh.curX >= it.w) {
                 posX[it.idx] = sh.curX;
                 posY[it.idx] = sh.y;
                 sh.curX += it.w;
@@ -311,20 +316,26 @@ Texture generateCrack(const CrackParams& p) {
             }
         }
         if (!placed) {
-            int newY = atlasH;
-            shelves.push_back({newY, it.h, it.w});
+            // 页高度溢出硬件限制 → 开新页(shelves清空重排)
+            if (curH + it.h > maxDim) {
+                maxPageH = std::max(maxPageH, curH);
+                ++pageCount;
+                shelves.clear();
+                curH = 0;
+            }
+            shelves.push_back({curH, it.h, it.w});
             posX[it.idx] = 0;
-            posY[it.idx] = newY;
-            atlasH += it.h;
+            posY[it.idx] = curH;
+            pageOf[it.idx] = pageCount - 1;
+            curH += it.h;
         }
     }
+    maxPageH = std::max(maxPageH, curH);
+    int pageH = (maxPageH + 63) & ~63;
+    if (pageH > maxDim) pageH = maxDim;   // 单槽≤maxDim时不可达(防病态)
 
-    atlasW = (atlasW + 63) & ~63;
-    atlasH = (atlasH + 63) & ~63;
-    if (atlasW > 8192) atlasW = 8192;
-    if (atlasH > 8192) atlasH = 8192;
-
-    atlas.texture = makeTex(atlasW, atlasH);
+    // 统一页尺寸分配CPU镜像(GL_TEXTURE_2D_ARRAY同层尺寸要求)
+    atlas.pages.assign(pageCount, makeTex(pageW, pageH));
 
     for (int i = 0; i < count; i++) {
         const Texture& src = textures[i];
@@ -337,16 +348,18 @@ Texture generateCrack(const CrackParams& p) {
         int py = posY[i] + padding;
 
         AtlasEntry e;
+        e.page = pageOf[i];
         e.x = px; e.y = py;
         e.w = src.width; e.h = src.height;
-        e.u0 = (float)px / (float)atlasW;
-        e.v0 = (float)py / (float)atlasH;
-        e.u1 = (float)(px + src.width) / (float)atlasW;
-        e.v1 = (float)(py + src.height) / (float)atlasH;
+        e.u0 = (float)px / (float)pageW;
+        e.v0 = (float)py / (float)pageH;
+        e.u1 = (float)(px + src.width) / (float)pageW;
+        e.v1 = (float)(py + src.height) / (float)pageH;
 
         for (int y = 0; y < src.height; y++) {
             if (!src.data.empty())
-                memcpy(atlas.texture.pixel(px, py + y), src.pixel(0, y), src.width * 4);
+                memcpy(atlas.pages[e.page].pixel(px, py + y),
+                       src.pixel(0, y), src.width * 4);
         }
         atlas.entries.push_back(e);
     }

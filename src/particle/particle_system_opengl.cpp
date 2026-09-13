@@ -319,6 +319,10 @@ static PFN_COPYBUFFERSUBDATA myCopyBufferSubData = nullptr;
 #ifndef GL_WAIT_FAILED
 #define GL_WAIT_FAILED 0x911D
 #endif
+// #1873(风主#8718): 分页atlas绑定点(2D数组纹理, 层=页)
+#ifndef GL_TEXTURE_2D_ARRAY
+#define GL_TEXTURE_2D_ARRAY 0x8C1A
+#endif
 typedef void*  (*PFN_FENCESYNC)(GLenum, GLbitfield);
 typedef GLenum (*PFN_CLIENTWAITSYNC)(void*, GLbitfield, unsigned long long);
 typedef void   (*PFN_DELETESYNC)(void*);
@@ -699,6 +703,8 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
 
 void ParticleSystem::shutdown() {
     if (!initialized_) return;
+    // #1873: 页号表SSBO清理
+    if (atlasPagesSSBO_) { glDeleteBuffers(1, &atlasPagesSSBO_); atlasPagesSSBO_ = 0; }
     if (gpu_) {
         if (gpu_->particleSSBO) glDeleteBuffers(1, &gpu_->particleSSBO);
         if (gpu_->freeListSSBO) glDeleteBuffers(1, &gpu_->freeListSSBO);
@@ -757,9 +763,15 @@ void ParticleSystem::ensureUBO() {
 }
 
 void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
-    if (count > 256) count = 256;
+    if (count > 512) count = 512;   // #1873: 512槽(TEX_SLOT_CAPACITY); 旧256钳制残留在203+槽丢UV
     memcpy(atlasUVs_, uvs, count * 4 * sizeof(float));
     atlasCount_ = count;
+}
+
+void ParticleSystem::setAtlasPages(const int* pages, int count) {
+    // #1873(风主#8718): 页号表同步(单页全0无害 — 层0)
+    if (count > 512) count = 512;
+    if (count > 0) memcpy(atlasPages_, pages, count * sizeof(int));
 }
 
 // ============================================================================
@@ -3882,7 +3894,21 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
     GLint loc;
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, textureAtlas);
+    // #1873(风主#8718): atlas为GL_TEXTURE_2D_ARRAY(层=页) — 绑定点同步
+    glBindTexture(GL_TEXTURE_2D_ARRAY, textureAtlas);
+    // #1873: 槽→页号表SSBO(binding14, FS读uAtlasPages[]) — uniform数组
+    // 512int打爆常量寄存器(C6020); 每帧2KB SubData(owner线程, 可忽略开销)
+    {
+        if (!atlasPagesSSBO_) {
+            glGenBuffers(1, &atlasPagesSSBO_);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, atlasPagesSSBO_);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, 512 * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, atlasPagesSSBO_);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 512 * sizeof(int), atlasPages_);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, atlasPagesSSBO_);
+    }
 
 // ===== Pass 0: 全屏程序化雨丝(零mesh, 含配套水花/水波) =====
     if ((drawTypeMask_ & (1ull << 7)) != 0)
@@ -3927,6 +3953,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         loc = myGetUniformLocation(meshProgram_, "uAtlasUVs[0]");
         if (loc >= 0 && atlasCount_ > 0)
             myUniform4fv(loc, atlasCount_, atlasUVs_);
+        // #1873(风主#8718): 页号表=SSBO binding14(render开头统一上传绑定)
         loc = myGetUniformLocation(meshProgram_, "uTime");
         if (loc >= 0) myUniform1f(loc, env_.time);
         loc = myGetUniformLocation(meshProgram_, "uViewAngle");
@@ -4223,6 +4250,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasUVs[0]");
         if (loc >= 0 && atlasCount_ > 0)
             myUniform4fv(loc, atlasCount_, atlasUVs_);
+        // #1873(风主#8718): 页号表=SSBO binding14(render开头统一上传绑定)
         loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
         myUniform1i(loc, meshTotalVerts_ > 0 ? 1 : 0);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTime");

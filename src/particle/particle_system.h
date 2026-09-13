@@ -482,6 +482,8 @@ public:
     bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
+    // #1873(风主#8718): 槽→图集页号(sampler2DArray层; 与setAtlasUVs同索引同步)
+    void setAtlasPages(const int* pages, int count);
     // === #1815: per-variant Shader 参数(Lua动态注册/修改) ===
     // 布局与 GLSL VariantParams SSBO(binding=13)严格一致:
     //   variantParams_[type*64 + variant*4*4 + i*4 + c]
@@ -817,6 +819,8 @@ private:
     void bindWaterMaskUniforms(uint32_t program, int texUnit);
     // 纹理图集UV数据
     float atlasUVs_[512 * 4] = {}; // #1873R3: 512槽位(TEX_SLOT_CAPACITY), 每个(u0,v0,u1,v1)
+    int atlasPages_[512] = {};     // #1873(风主#8718): 槽→页号(2D_ARRAY层)
+    uint32_t atlasPagesSSBO_ = 0;  // #1873: 页号表SSBO(binding14)
     int atlasCount_ = 0;
     // === #1815: per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
     std::mutex variantMtx_;

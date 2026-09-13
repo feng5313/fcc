@@ -515,31 +515,45 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
 }
 
 
-// #1873: atlas槽rect变更后推送atlasUVs到主+FS系统(set_pixels/set_texture_fbx
+// #1873: atlas槽rect变更后推送atlasUVs+页号到主+FS系统(set_pixels/set_texture_fbx
 // 共用) — 旧态: atlasUVs_仅在init时快照一次, 后续槽rect变更对渲染不可见。
 static void pushAtlasUVsToSystems() {
     using particles::g_particleSystem;
     using particles::g_particleSystemFS;
     using particles::g_particleTextures;
-    if (g_particleSystem)
+    if (g_particleSystem) {
         g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
                                       g_particleTextures->getAtlasCount());
-    if (g_particleSystemFS)
+        // #1873(风主#8718): 页号(2D_ARRAY层)同步
+        g_particleSystem->setAtlasPages(g_particleTextures->getAtlasPages(),
+                                        g_particleTextures->getAtlasCount());
+    }
+    if (g_particleSystemFS) {
         g_particleSystemFS->setAtlasUVs(g_particleTextures->getAtlasUVs(),
                                         g_particleTextures->getAtlasCount());
+        g_particleSystemFS->setAtlasPages(g_particleTextures->getAtlasPages(),
+                                          g_particleTextures->getAtlasCount());
+    }
 }
 
 bool rpcParticle(const char* op, const json& args, json& out) {
     using namespace particles;
     auto& reg = ParticleRegistry::instance();
     // === #1873R3: 动态类型注册(数据驱动 — 风主#8699/#8700) ===
-    // register_type { name, behavior=-1, variants=N, defaultsFrom=-1 }
+    // register_type { name, behavior=-1, variants=N, defaultsFrom=-1,
+    //                 tex_slot_w=0, tex_slot_h=0 }
     //   → { type, base, variants }(type id/贴图槽段基址动态分配)
+    // #1873(风主#8718"槽尺寸禁硬编码"): tex_slot_w/h>0 = 声明本类型槽位贴图
+    //   尺寸(如鱼缸256×256=FBX原生分辨率零缩放); 0=默认128×128。
+    //   声明经declareDynSlotDims: 布局前直接生效/布局后owner全量重建;
+    //   持久化dyn_slots.txt → 下次启动布局即含声明。
     if (!strcmp(op, "register_type")) {
         std::string name = args.value("name", "");
         int behavior = args.value("behavior", -1);
         int variants = args.value("variants", 16);
         int defaultsFrom = args.value("defaultsFrom", -1);
+        int texSlotW = args.value("tex_slot_w", 0);
+        int texSlotH = args.value("tex_slot_h", 0);
         std::string err;
         int type = reg.registerType(name, behavior, variants, defaultsFrom, err);
         if (type < 0) { out["ok"] = false; out["error"] = err; return true; }
@@ -549,6 +563,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["base"] = m ? m->texBase : -1;
         out["variants"] = m ? m->varCapacity : variants;
         out["behavior"] = m ? m->behavior : behavior;
+        // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
+        if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
+            bool dec = g_particleTextures->declareDynSlotDims(
+                m->texBase, m->varCapacity, texSlotW, texSlotH);
+            out["tex_slot"] = dec ? json{{"w", texSlotW}, {"h", texSlotH}}
+                                  : json{"error", "declare failed (range)"};
+        }
         // 动态域槽尺寸预排(ensureSlots 同源) — 注册即可生成, 无需额外调用
         if (m && g_particleTextures)
             g_particleTextures->ensureSlots(m->texBase, m->varCapacity);

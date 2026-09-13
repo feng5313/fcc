@@ -167,7 +167,18 @@ public:
     void ensurePerlinNormalTex();
     void requestPerlinNormalTexAsync();
     const float* getAtlasUVs() const { return atlasUVData_.data(); }
+    // #1873(风主#8718): 槽→图集页号表(与getAtlasUVs同索引; sampler2DArray层号)
+    const int* getAtlasPages() const { return atlasPageData_.data(); }
     int getAtlasCount() const { return (int)atlas_.entries.size(); }
+    int getAtlasPageCount() const { return atlas_.pageCount(); }
+
+    // === #1873(风主#8718"槽尺寸禁硬编码"): 动态域槽尺寸声明 ===
+    // register_type(tex_slot_w/h)数据驱动: 声明动态槽段[base,base+count)尺寸。
+    // 布局前(早于首个atlas消费者)=直接生效; 布局后尺寸变化=relayout全量重建
+    // (丢CPU镜像/GPU 2D_ARRAY, 标志清零 — 消费端ensureLayout/生成/上传自动重跑)。
+    // 持久化 .cache/dyn_slots.json → 下次启动initSlotDims读入(布局即含声明, cache命中)。
+    // 返回: true=生效(含relayout) false=参数越界
+    bool declareDynSlotDims(int base, int count, int w, int h);
 
     // === 纹理Cache系统 (预生成, 避免每次运行时生成) ===
     // Atlas纹理cache
@@ -203,10 +214,13 @@ public:
     bool setSlotFromRGBA(int slot, const uint8_t* rgba, int w, int h);
 
 private:
-    ptex::TextureAtlas atlas_;
+    ptex::TextureAtlas atlas_;          // #1873: 分页图集(pages[]统一尺寸)
     std::vector<float> atlasUVData_;
-    uint32_t atlasTexture_ = 0;
+    std::vector<int> atlasPageData_;    // #1873: 槽→页号(与atlasUVData_同索引)
+    uint32_t atlasTexture_ = 0;         // #1873: GL_TEXTURE_2D_ARRAY单纹理(层=页)
     uint32_t perlinNormalTex_ = 0; // Perlin法线贴图纹理 (256x256)
+    int maxTexDim_ = 8192;              // #1873: 硬件GL_MAX_TEXTURE_SIZE(init查询)
+    bool relayoutPending_ = false;      // #1873: 声明变化→owner线程relayout排队
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
     // #1815: 数组容量 167内置+89动态 = TEX_SLOT_CAPACITY(256)
@@ -235,7 +249,8 @@ private:
     void workerLoop();
     void uploadPendingIndependents(); // #1599: 主线程GL上下文拾取/上传perlin
 
-    void computeLayout();            // 只计算atlas布局(UV坐标), 不生成像素
+    void computeLayout();            // 只计算atlas布局(UV/页号), 不生成像素
+    void relayout();                 // #1873: 布局重开(声明变化; CPU侧标志清零, GPU纹理待owner删)
     void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素
     void uploadSlotToGPU(int slot, const ptex::Texture& tex); // 上传单个slot到GPU atlas
     void generateAll();              // 生成全部(仅测试用)
