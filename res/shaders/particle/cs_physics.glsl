@@ -3229,6 +3229,29 @@ void main(){
                 float beatTgtF = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
                 pitch = pitch + (beatTgtF - pitch) * min(1.0, dt * 2.2);
             }
+            // #1873R8(#8806"疯狂点头"+#8807"身体水平不俯仰"双解): **pitch EMA
+            // 状态机**——俯仰与yaw同构获得时间常数(风主"yaw有2s冷却pitch为何
+            // 没有"架构质问的正解): 目标=平滑速度的垂直分量(头≡游向, 行为
+            // 驱动), τ≈0.4s惯性(高频vy噪声±30px/s滤除=点头灭; 行为级上浮
+            // 下潜0.4s渐变跟随=自然抬头/低头)。
+            // 状态槽: base+18(typeColor.z)编码=pitchEMA-4.0 ∈[-5.05,-2.95]
+            // 恒<0 → VS L1806 hue<0本色守卫不受扰(鱼缸colorHue=-1本色语义
+            // 保留); 该槽出生后CS不再写(hue是出生快照), v5起hue消费走
+            // vColor链(VS/FS均不读本槽调制颜色) — 鱼域确认空闲。
+            // 守卫: 仅本色/已编码(<-0.5)的鱼启用(用户自定义色hue≥0的鱼
+            // 不碰槽=色相语义保留, 代价=该类鱼俯仰恒水平)。
+            if(p.typeColor.z < -0.5){
+                float kPitE = sin(camPitchAngF);
+                float upE = (1.0 - abs(kPitE)) * vel.y
+                          + kPitE * abs(kPitE) * vel.z;
+                float plE = (1.0 - abs(kPitE)) * length(vel.xz)
+                          + kPitE * abs(kPitE) * length(vel.xy);
+                float pitchPrevE = p.typeColor.z + 4.0;   // 解码(首帧-4+4=0)
+                float pitchTgtE = atan(upE, max(plE, 1.0));
+                pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * 2.5);
+                pitchPrevE = clamp(pitchPrevE, -1.05, 1.05);
+                p.typeColor.z = pitchPrevE - 4.0;          // 编码回槽
+            }
         }
         // #1873 鱼缸: Lua注入钩子 — 行为扩展入口(打斗/追逐/躲避/觅食等
         // 群间与个体级行为力)。位置=内置seek/banking/尾摆接口全部完成后、

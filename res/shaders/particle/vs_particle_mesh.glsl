@@ -1406,24 +1406,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 源=vy帧间抖动±3~8px/s(行为力平衡残余), atan比对数放大其影响;
         // |vy|<8px/s视为悬停微扰按比例归零(真实上浮vy>20满幅), 连同(40,90)
         // trust双重门控 → 噪声俯仰彻底抑制, 行为级垂直机动(跃水/下潜)保留。
-        float trustF3 = smoothstep(40.0, 90.0, length(pVel));
-        float anchorS = abs(sin(fishAnchorAng));
-        float vUpF71 = mix(pVel.y, pVel.z, anchorS);
-        float vPlaneF71 = mix(spdHf, length(pVel.xy), anchorS);
-        // #1873R7d2(#8806复检"仍有疯狂点头"): 死区提至行为级+实测定参 —
-        // 实测(PCA体轴+像素污染修正): 鱼群密集区vy行为力波动真实达±30px/s
-        // (挤撞/避让/seek目标更新的力平衡残余, 生物真实但朝向1:1跟随=疯狂
-        // 点头)。R7d的8px/s门限被完全穿透。三重门控(实测定参):
-        // ①vy死区(10,80): vy≤30(噪声全域)输出<33%, 叠加③角死区后归零;
-        //   vy≥80(行为级上浮/下潜)满幅;
-        // ②trustF3(40,90)全3D速度门控(FS量纲风险兜底);
-        // ③绝对角死区(0.15,0.35rad=8.6°~20°渐开): 前两级残余<8.6°全灭,
-        //   强机动(atan(80,200)=21.8°)完整表达 — 垂直惯性语义(鱼垂直移动
-        //   时头因惯性不立即抬起, 生物学合理)。
-        float deadF71 = smoothstep(10.0, 80.0, abs(vUpF71));
-        float velPitchF = atan(vUpF71, max(vPlaneF71, 0.001)) * trustF3 * deadF71;
-        float pitchHF = clamp(velPitchF, -1.05, 1.05);
-        pitchHF *= smoothstep(0.15, 0.35, abs(pitchHF));
+        // #1873R8(#8806"疯狂点头"+#8807"垂直移动身体水平"双解): 俯仰读
+        // **CS EMA状态**(base+18编码=pitchEMA-4.0, cs_physics鱼块写入,
+        // τ≈0.4s时间常数) — 与yaw全同构的行为级俯仰: 高频vy噪声(±30px/s
+        // 挤撞波动)被EMA滤除=点头灭; 行为级上浮/下潜0.4s惯性渐变跟随=
+        // 自然抬头低头。编码域守卫[-5.05,-2.95]: 未编码(-1本色首帧前)或
+        // 用户自定义色(hue≥0)的鱼 → 0水平(安全回退)。
+        // R7d3恒零方案经风主否定("垂直移动身体水平")已撤销。
+        float raw18F = particleData[base+18];
+        float pitchHF = (raw18F < -2.9 && raw18F > -6.0)
+                      ? clamp(raw18F + 4.0, -1.05, 1.05) : 0.0;
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
         float rpz_xF = rp.y*psaF + rp.z*pcaF;
