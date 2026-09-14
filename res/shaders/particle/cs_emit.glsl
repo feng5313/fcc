@@ -85,6 +85,18 @@ void main(){
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
     if(em<0)return;
     EmitterGPU e=emitters[em];
+    // #1873R6(#8804风主"先出生一批鱼2秒后全部消失重新生成"根治): 类型未就绪
+    // 禁止出生 — 动态注册类型(扩展register_type)在注册完成前, sidecar/面板
+    // 恢复的发射器照常emit: typeParams.y基址未定(texIdx落内置槽=错槽错模"坏鱼")
+    // → 旧架构只能注册完成后kill_type事后清杀(连带清掉注册窗口后出生的健康鱼
+    // =全屏鱼闪断重生成)。改从源头拒绝: uTypeVariantCount[type]=registry注册
+    // 变体数(内置类型恒≥1; 动态类型register_type后=注册数, 未注册=0) —
+    // =0即拒生(分配配额前return, 零计算零配额占用); 注册完成后CPU上传表
+    // (uploadTypeUniforms TTL≤0.3s)下一帧自动开始出生。注册后mesh上传窗口
+    // (~0.5s)出生的粒子texIdx正确/VS mesh空=顶点塌缩不可见(无视觉伤害,
+    // mesh就位后自然显现=鱼群渐次出现观感) → 坏鱼从架构上不存在,
+    // 事后kill不再需要。
+    if(uTypeVariantCount[min(int(uint(e.typeParams.x)), 63)] <= 0) return;
     // === 每发射器配额 (先于freeList, 避免全局aliveLimit回退破坏空闲栈) ===
     // velParams.x = maxParticles; 无全局和时第一个发射器会占满配额导致后续"停止发射"
     uint emMax=uint(max(e.velParams.x,0.0));
