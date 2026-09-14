@@ -1281,6 +1281,38 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
                  ? "Lua particle data registered (atlas/mesh caches cover lua data)\n"
                  : "WARNING: lua scripts did not register particle data in time\n");
 
+    // ---- 5b. #1873(风主"build.bat卡死在Ensure .cache")宽限排水 ----
+    // 泵(step5)退出后本线程不再drainJobs, 但lua worker可能仍有**在途RPC链**
+    // (扩展applyOnce重试: mesh_groups解析1~2s间隙 + submitMeshes/set_texture_fbx
+    //  多段rpcOnOwnerSync) — job无人消费=lua worker阻塞在fut.get() →
+    // plugins().unload()的g_workThread.join()永久等待 = Ensure .cache卡死根因。
+    // 此处不tick plugins().update(不再派发新on_update, watchdog不触发), 只排水
+    // +冲刷异步贴图上传, 让在途链自然收尾: 队列静默5s退出, 硬上限45s。
+    {
+      double quietT0 = platformGetTime();
+      double graceT0 = quietT0;
+      int drainedTotal = 0;
+      for (int iG = 0; iG < 4500; iG++) {
+        int nJ = 0;
+        {
+          std::lock_guard<std::mutex> lk(s_genJobMtx);
+          nJ = (int)s_genJobs.size();
+        }
+        if (nJ > 0) {
+          drainJobs();
+          drainedTotal += nJ;
+          quietT0 = platformGetTime();
+        }
+        if (particles::g_particleTextures)
+          particles::g_particleTextures->flushPendingUploads();
+        double now = platformGetTime();
+        if (now - quietT0 >= 5.0 || now - graceT0 >= 45.0) break;
+        Sleep(10);
+      }
+      if (drainedTotal > 0)
+        cliPrint("Grace drain: %d late lua job(s) consumed\n", drainedTotal);
+    }
+
     cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
              glShaderCache::hitCount(), glShaderCache::missCount(),
              (platformGetTime() - tg0) * 1000.0);
@@ -2533,9 +2565,9 @@ int main(int argc, char **argv) {
     }
 
     // #1873: FS全屏粒子pass 解耦于粒子面板开关(isActive) — 脚本/RPC 注册的
-    // FS 发射器(extensions 全屏鱼缸)必须自行上屏: 面板未开时 isActive()=false,
+    // FS 发射器(extensions 注册的FS发射器)必须自行上屏: 面板未开时 isActive()=false,
     // 旧单一门控令 renderFsToPixels 恒早退 = RPC 发射器存在但粒子永不出生
-    // (风主需求"右键菜单开关鱼缸"必须不依赖粒子面板)。主系统pass 仍严格由
+    // (风主需求"右键菜单开关扩展FS层"必须不依赖粒子面板)。主系统pass 仍严格由
     // isActive 门控(零回归); FS pass 由 hasFsEmitters() 门控(含"FS系统有
     // 活跃发射器"与"面板slot组含FS id"两种来源)。
     const bool partVideoBlocked = (g_viewer.isVideo || g_viewer.isAnimatedGif);
@@ -6226,7 +6258,7 @@ int main(int argc, char **argv) {
           glfwMakeContextCurrent(glParticleCtx);
           std::vector<float> ds;
           int nFish = particles::g_particleSystem->dumpFishDiagnostics(ds);
-          // #1873: FS第二系统(mode5全屏鱼缸)同dump — 鱼缸粒子诊断
+          // #1873: FS第二系统(mode5扩展FS发射器)同dump — FS粒子诊断
           std::vector<float> dsF;
           int nFishF = 0;
           if (particles::g_particleSystemFS) {
@@ -6253,9 +6285,9 @@ int main(int argc, char **argv) {
       // ★早期post: pwMode下dimsLoaded即可入(无需contentReady) — 帧参数只
       // 需图像尺寸算ImageArea RT, 不需图像内容; worker哑帧等精确RT尺寸,
       // 早post避免哑帧退回4K屏幕尺寸(33MB回读+宽高比错位)
-      // #1873(扩展全屏鱼缸): 门控须含 hasFsEmitters() — 脚本/RPC 注册的 FS 发射器
+      // #1873(扩展FS发射器): 门控须含 hasFsEmitters() — 脚本/RPC 注册的 FS 发射器
       // 面板未开时 isActive()=false, 旧门控令主循环根本不投递粒子帧 → FS pass 永不
-      // 执行("右键菜单开关鱼缸"必须不依赖粒子面板)。FS 发射器存在即视为需要粒子帧。
+      // 执行("右键菜单开关扩展FS层"必须不依赖粒子面板)。FS 发射器存在即视为需要粒子帧。
       const bool fsOnlyGate = particles::g_particleUI &&
                               particles::g_particleUI->hasFsEmitters();
       if ((contentReady || (s_pwMode && g_viewer.dimsLoaded)) &&
@@ -6471,7 +6503,7 @@ int main(int argc, char **argv) {
 
       // 粒子未激活时清理残留纹理
       // #1855R3: FS纹理清理+overlay隐藏
-      // #1873: 面板未开但有 FS 发射器(脚本鱼缸)时禁止清理/隐藏 — 否则鱼缸不可见
+      // #1873: 面板未开但有 FS 发射器(脚本注册的FS发射器)时禁止清理/隐藏 — 否则FS层不可见
       if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
           !particles::g_particleUI->hasFsEmitters()) {
         if (s_fsParticleTex) {

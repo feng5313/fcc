@@ -605,14 +605,24 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // --- 物种体型morph: kFishScale=(sx,sy,sz) per渲染物种 ---
         // 0小鱼(1,1,0.72)压扁缩小 / 1大鱼(1.05,1,1.65)放大 / 2,3锦鲤(1.45,1.15,1.42)放大加宽
         // / 4鲑鱼(0.92,1.05,1.85)放大拉长; 5-9=对应鱼群槽位(dup, 旧存档兼容)
+        // #1873修复: morph仅对**内置单chunk基础mesh**(meshInfo.w==0)生效 —
+        // 该表为#1784内置鱼的体型标定; uvRaw外部mesh(fbx原生几何, fitLength
+        // 归一化自持真实比例, 如鱼缸36物种)再叠内置物种非均匀缩放=语义错误
+        // (fsvS按texIdx钳9恒取鲑鱼(0.92,1.05,1.85)→净×1.85体长拉伸)。
+        // 尺寸链: uvRaw跳过morph后mesh全长=fitLength原值(0.432), 下方
+        // sizeMul=(spScale×1.75)/fullLenF的满长表0.799(=0.432×1.85)与
+        // spScale2.40连乘 ⇒ 有效系数=0.432×5.257=2.271(与外部素材sizeK
+        // 标定分母一致, 分辨率无关厘米比例直达成)
         vec3 kFishScale[10]=vec3[10](
             vec3(1.00,1.00,0.72), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
             vec3(1.45,1.15,1.42), vec3(0.92,1.05,1.85),
             vec3(1.00,1.00,0.72), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
             vec3(0.92,1.05,1.85), vec3(0.92,1.05,1.85));
-        vec3 fs3 = kFishScale[fsv];
-        mpos *= fs3;
-        mnor = normalize(vec3(mnor.x/fs3.x, mnor.y/fs3.y, mnor.z/fs3.z));
+        if(meshInfo[ti].w == 0){
+            vec3 fs3 = kFishScale[fsv];
+            mpos *= fs3;
+            mnor = normalize(vec3(mnor.x/fs3.x, mnor.y/fs3.y, mnor.z/fs3.z));
+        }
         float phaseF = fract(seed * 0.013) * 6.2832;
         float swimHzTab[10]=float[10](3.0,1.8,1.4,1.4,2.0, 3.2,2.2,1.5,2.2,2.0);
         float swimHz = swimHzTab[fsv];

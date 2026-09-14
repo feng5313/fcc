@@ -88,11 +88,6 @@ struct FbxMesh {
   // hasUvXf=false 零开销）。u' = a*u+b*v+c; v' = d*u+e*v+f（FBX UV 空间）
   bool hasUvXf = false;
   float uvXf[6] = {1, 0, 0, 0, 1, 0};
-  // #1873: tile域UV解码诊断 (chroma蓝占比自适应判定结果)
-  //   uvVDec: 0=无需解码(原始[0,1]) 1=v-1(wrap) 2=2-v(镜像)
-  //   uvBlue: 选中方案的贴图采样蓝色背景占比 (0=全对 1=全蓝)
-  int uvVDec = 0;
-  float uvBlue = -1.0f;
 };
 
 // ----------------------------------------------------------------------------

@@ -569,12 +569,14 @@ bool ParticleSystem::init(int maxParticles) {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 创建计数器SSBO ----
-    // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32], [34..37]=fwSfx[4],
-    // [38]=fwRing, [39..48]=fwKindAlive[10], [49]=maxLiveSlot, [50]=liveCount
-    // (历史dbgDust[49..51]调试槽已删, #1797清理) → 正式字段共51个uint
+    // [0]=freeCount, [1]=aliveCount, [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
+    // [70]=fwRing, [71..80]=fwKindAlive[10], [81]=maxLiveSlot, [82]=liveCount
+    // (历史dbgDust调试槽已删, #1797清理) → 正式字段共83个uint
+    // #1873修复: emitterAlive 32→64 — #1873R3发射器SSBO扩64时漏扩本表, 动态类型
+    // 36变体分组发射器 em≥32 越界写踩 fwSfx/fwRing = 每发射器配额门控失效超发。
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cntSnap[56]依赖, 不缩减)
+std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cntSnap[88]依赖, 不缩减)
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -591,8 +593,13 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-// 预分配最大32个发射器 (每个224字节: 14×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift+#1699R6视角/水面标志)
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 224, nullptr, GL_DYNAMIC_DRAW);
+// 预分配最大64个发射器 (每个224字节: 14×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift+#1699R6视角/水面标志)
+// #1873(稳定槽位): 64=槽位数(含死槽占位记录) — GPU下标恒==CPU数组下标, 记录
+// 数=数组大小(增删不移位); 槽只增不减(freelist复用), 上限=会话内并发发射器峰值
+// #1873: 32→64 — 动态类型36变体分组发射器+背景特效并发时32顶格, 33+被静默
+// 丢弃(emitters.add成功但GPU不可见=「鱼不出」幽灵配置)。CS端emitters[]
+// 运行时索引无固定上限, 仅预分配容量需同步。
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 64 * 224, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 编译Compute Shaders (走GL program binary cache) ----
@@ -652,10 +659,10 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(整块快照读取路径cn
     uint32_t initAlive[16] = {}; // 全零
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAlive), initAlive, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    // #1683: 2Hz统计异步读中转buffer (56 uint, 与counterSSBO同构)
+    // #1683: 2Hz统计异步读中转buffer (88 uint, 与counterSSBO同构; #1873同步扩容)
     glGenBuffers(1, &gpu_->counterReadSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterReadSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 56 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 88 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     // R3d(#8090): compact分类计数异步回读中转 [meshAlive,bbAlive,hailAlive,fishAlive]
     glGenBuffers(1, &gpu_->counterAliveReadSSBO);
@@ -812,6 +819,28 @@ static void uploadTypeUniforms(GLuint prog) {
     }
     loc = myGetUniformLocation(prog, "uDynTexBase");
     if (loc >= 0) myUniform1i(loc, TEX_DYN_BASE);
+    // #1873修复(风主#8629 fbx粒子管线): uTypeVariantCount此前仅在cs_emit
+    // dispatch块单独上传 — vs_particle_mesh的fvidx own-domain判定
+    // (L186 varDom)所在mesh程序从未收到该表(恒0) → 动态注册类型(≥17,
+    // 如鱼缸36物种)变体号一律落入共享池回退clamp(texIdx-dynBase+10,10,15)
+    // = 错物种参数(尺寸5×/动画/行为全错, 探针实测fvidx=15≠28)。
+    // 并入本函数单源上传: 声明该uniform的程序(emit CS/mesh VS)逐帧覆盖,
+    // 未声明→location=-1零开销。TTL缓存64次调用(~0.3s@60fps双系统):
+    // registry变更仅启动注册期, 与shader重编译≥500ms延迟同量级; 全部
+    // 调用点在粒子GL owner线程(单线程, static无竞争)。
+    loc = myGetUniformLocation(prog, "uTypeVariantCount[0]");
+    if (loc >= 0 && myUniform1iv) {
+        static int vcCache[kMaxParticleTypes];
+        static unsigned vcAge = 64;   // 首次立即填充
+        if (vcAge >= 64) {
+            vcAge = 0;
+            auto& reg = ParticleRegistry::instance();
+            for (int i = 0; i < kMaxParticleTypes; i++)
+                vcCache[i] = reg.variantDomainCount(i);
+        }
+        vcAge++;
+        myUniform1iv(loc, kMaxParticleTypes, vcCache);
+    }
 }
 
 void ParticleSystem::initVariantParamsFromRegistry() {
@@ -890,7 +919,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         const auto& mesh = meshes[i];
         if (!mesh.indices.empty()) {
             meshCounts_[i] = (int)mesh.indices.size();
-            // #1873: type内全局索引(uint32域, 97K+顶点fbx鱼缸) —
+            // #1873: type内全局索引(uint32域, 97K+顶点fbx来源) —
             // 展开流=按索引顺序重排的顶点(直通索引时=顶点原序)
             for (uint32_t idx : mesh.indices) {
                 if (idx < mesh.vertices.size()) {
@@ -969,7 +998,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     for (int i = 0; i < kMaxParticleTypes; i++) {
         info[i*4]   = meshOffsets_[i];
         info[i*4+1] = meshCounts_[i];
-        // #1873 鱼缸: .w = uvRaw标志(1=来源原生UV, VS/FS跳过内置UV分区动画/
+        // #1873: .w = uvRaw标志(1=来源原生UV, VS/FS跳过内置UV分区动画/
         // 皮肤路径, 由注入代码按原生UV自绘) — 上传端单源写, 渲染端只读。
         if (i < count) info[i*4+3] = meshes[i].uvRaw ? 1 : 0;
     }
@@ -1005,6 +1034,10 @@ int ParticleSystem::addEmitter(const EmitterConfig& config) {
         id = emitterFreeList_.back();
         emitterFreeList_.pop_back();
         emitters_[id] = config;
+        // #1873(稳定槽位): 槽复用 → 残留emitterAlive[id]计数清零登记
+        // (uploadEmitterData消费; GPU侧出生/死亡同槽加减恒配平, 复用时旧计数
+        // 属于已消亡配置, 不清零会让新发射器继承幽灵配额=莫名停发)
+        pendingAliveReset_.push_back(id);
     } else {
         id = (int)emitters_.size();
         emitters_.push_back(config);
@@ -1061,7 +1094,9 @@ void ParticleSystem::killEmitterParticles(const std::vector<int> &ids) {
             if (k == id) { already = true; break; }
             if (k < 0) { k = id; already = true; break; }
         }
-        (void)already; // 槽满(>8个/帧)时丢弃 — 单slot发射器数=1, 实际不可达
+        // #1873: 64槽=emitterAlive槽位上界, 唯一id恒容纳 (旧8槽时批量移除
+        // 36+发射器会丢弃kill脉冲=永生粒子残留; 语义见cs_physics uKillEmitters)
+        (void)already;
     }
 }
 
@@ -1074,6 +1109,9 @@ void ParticleSystem::clearEmitters() {
     }
     emitters_.clear();
     emitterFreeList_.clear();
+    // #1873(稳定槽位): 槽位体系整体复位 — 冻结快照/待清计数随槽一起消亡
+    lastLiveEmitter_.clear();
+    pendingAliveReset_.clear();
 }
 
 void ParticleSystem::killAllParticles() {
@@ -1088,7 +1126,7 @@ void ParticleSystem::killAllParticles() {
 
 // 重置计数器: freeCount=maxParticles, 其余清零
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(56, 0);
+    std::vector<uint32_t> counters(88, 0);
     counters[0] = (uint32_t)maxParticles_;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     counters.size() * sizeof(uint32_t), counters.data());
@@ -1117,7 +1155,7 @@ void ParticleSystem::killAllParticles() {
     fwEmitSoftStart_ = true;
     // 全池清零后无任何活粒子 → 窗口下限同步归零, 恢复按需扩窗
     csRangeFloor_ = 0;
-    fwMaxLiveSlot_ = 0; // #1766-R10: 窗口安全下限同步归零 (counters[52]/[53]已被上方全量重置覆盖)
+    fwMaxLiveSlot_ = 0; // #1766-R10: 窗口安全下限同步归零 (counters[81]/[82]已被上方全量重置覆盖)
     // #1766: 全灭(清空/切图/重开) → 烟花弹体会话上限同步回落 (重开首批不出350巨弹)
     s_fwMaxSize = 160.0f;
     // 渲染实例数同步归零 (否则下帧仍按旧值 draw 死槽)
@@ -1259,6 +1297,12 @@ void ParticleSystem::uploadEmitterData() {
     // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv,
     //       lightParams, anisoParams, normalWind, emitShift, viewParams
     // ⚠ GLSL端 struct EmitterGPU 必须与本文严格一致 (14×vec4; 勿加占位成员!)
+    // #1873(抖动根修): 稳定槽位映射 — 死槽(type<0)上传"冻结占位记录"而非跳过,
+    // GPU数组下标恒==CPU emitters_下标。粒子extra.y(出生槽位)终身有效:
+    // 参数读取(大小/视角/vfx)/配额计数emitterAlive(出生+1死亡-1同槽)/kill脉冲
+    // (CPU id==GPU index)全部键稳定。旧"活列表压缩序"下任何发射器增删都令后续
+    // 发射器GPU序移位 → 永生鱼读错发射器=参数跳变疯狂抖动 + 配额泄漏 + 清场失效。
+    // 占位=死槽最后一次活配置快照(优雅降级: 存量粒子继续读到原参数), emitRate=0。
     struct EmitterGPUData {
         float posShape[4];     // xyz=center, w=shape
         float sizeDir[4];      // xyz=size, w=alpha
@@ -1293,8 +1337,23 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
 
     bool sawFireworkEmitter = false; // #1766: 无烟花发射器→s_fwMaxSize回落重渐进
 
-    for (auto& em : emitters_) {
-        if (em.type < 0) continue;
+    const int emSlotCount = (int)emitters_.size();
+    if ((int)lastLiveEmitter_.size() < emSlotCount)
+        lastLiveEmitter_.resize(emSlotCount);
+    for (int ei = 0; ei < emSlotCount; ++ei) {
+        const bool dead = emitters_[ei].type < 0;
+        EmitterConfig emLocal;
+        if (dead) {
+            emLocal = lastLiveEmitter_[ei];
+            if (emLocal.type < 0) { // 从未活过的槽(防御; freelist只含曾活槽)
+                gpuEmitters.push_back(EmitterGPUData{});
+                continue;
+            }
+            emLocal.emitRate = 0.0f; // 占位不发射 (emitParams.x=0)
+        } else {
+            emLocal = emitters_[ei];
+        }
+        EmitterConfig& em = emLocal;
 
         TypeParams tp = getDefaultParams((ParticleType)em.type);
 
@@ -1391,10 +1450,19 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         float emitFrac = emitExpected - (float)emitThisFrame;
         if (emitFrac > 1e-6f && s_emitRand01() < emitFrac)
             emitThisFrame += 1;
+        // #1873(#8703): 未注册动态类型的发射器禁发 — 启动窗口期(sidecar/面板
+        // 先于扩展register_type)getDefaultParams回退TypeParams{}(texIdx=0),
+        // 出生即错槽错模且life顶格=永不消失。保GPU槽位稳定只冻结发射, 注册
+        // 后下帧自动开闸。
+        if (em.type >= (int)ParticleType::Count &&
+            !ParticleRegistry::instance().getTypeMeta(em.type)) {
+            emitThisFrame = 0;
+            emitFrac = 0.0f;
+        }
         em.emitAccumulator = 0.0f; // 泊松薄化不再使用累加器 (字段保留兼容存档)
 // 烟花: 弹体数走会话上限(与UI「大小」无关); 「大小」→爆星寿命系数→typePhysics.w
         if (isFirework) {
-            sawFireworkEmitter = true;
+            if (!dead) sawFireworkEmitter = true; // #1873: 死槽占位不算活烟花发射器
 // 单帧按发射率×本帧dt封顶(至少1), 禁止用maxParticles当作单帧上限
             int rateCap = (int)std::ceil((double)em.emitRate * (double)emitDt + 1e-9);
             if (rateCap < 1) rateCap = 1;
@@ -1414,7 +1482,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         // 出生采样/水域rejection/初速全部由cs_emit GPU单源执行(旧cpuBurstEmitFish
         // CPU复刻路径已删 — 双源不同步=出生在mask外根因); waitMask场景等
         // 水面mask就绪帧才消费(burst必经水域采样, 杜绝屏外/岸上出生)
-        if (em.type == (int)ParticleType::Snow && gpuBurstPending_ > 0 &&
+        if (!dead && em.type == (int)ParticleType::Snow && gpuBurstPending_ > 0 &&
             (!gpuBurstWaitMask_ || waterMaskActive_)) {
             int burstN = std::min(gpuBurstPending_, std::max(em.maxParticles, 1));
             if (emitThisFrame < burstN) emitThisFrame = burstN;
@@ -1453,8 +1521,9 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 // w = 实时大小 (供烟/雪VS立即响应「大小」滑条, 不等粒子重用)
 // #1873R3: 动态类型(≥Count)写行为域槽(registry behaviorOf查表) —
 // shader消费经uBehaviorAlias重映射到行为域, 与此对齐
+// #1873(稳定槽位): 死槽占位不聚合per-type表 — 冻结值会覆盖同类型活发射器
         int ti = (int)em.type;
-        if (ti >= 0 && ti < kMaxParticleTypes) {
+        if (!dead && ti >= 0 && ti < kMaxParticleTypes) {
             int tiEff = (ti >= (int)ParticleType::Count)
                           ? ParticleRegistry::instance().behaviorOf(ti) : ti;
             ti = tiEff;
@@ -1553,7 +1622,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   x=视角(鱼群水面鱼在VS强制俯视, 其余类型用户滑条per-slot值)
         //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)
         //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
-        const float waterFish = (em.type == (int)ParticleType::Snow)
+        const float waterFish = (!dead && em.type == (int)ParticleType::Snow)
             ? computeEmitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY) : 0.0f;
         if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 本帧存在水面鱼 (诊断/聚合)
         g.viewParams[0] = em.viewAngle;
@@ -1563,8 +1632,17 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         // 旧cs_emit vfxF8钳制读windEnv.w, 而CPU对Hail强制windEnv[3]=1.0(L1156)
         // → 钳制从未生效, 特写mesh陨石全速弹道飞行=拖尾火星与岩体分离残骸拼图
         g.viewParams[3] = em.closeupStatic;
-        em.shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
-        em.shiftY = 0.0f;
+        // #1873(稳定槽位): shift清零作用于**真身**(防下帧重复平移);
+        // 快照在清零后保存(冻结占位不重复施加平移脉冲)。
+        if (!dead) {
+            emitters_[ei].shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
+            emitters_[ei].shiftY = 0.0f;
+            em.shiftX = 0.0f; em.shiftY = 0.0f;
+            lastLiveEmitter_[ei] = emitters_[ei];
+        } else {
+            g.emitShift[0] = 0.0f; // 占位防御: 快照shift恒0, 双保险
+            g.emitShift[1] = 0.0f;
+        }
 
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;
@@ -1589,15 +1667,33 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 
     stats_.emitAccumulator = (int)totalEmit;
 
-    // 上传发射器数据 (上限32个, 与预分配缓冲区匹配)
+    // 上传发射器数据 (上限64个, 与预分配缓冲区匹配; #1873 32→64)
+    // #1873(稳定槽位): 记录数=数组槽位数(含死槽占位), GPU下标==CPU下标
     int emitCount = (int)gpuEmitters.size();
-    if (emitCount > 32) emitCount = 32;
+    if (emitCount > 64) emitCount = 64;
     emitterWindCount_ = emitCount; // #1655: physics CS per-emitter 风场有效上界
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     emitCount * sizeof(EmitterGPUData),
                     gpuEmitters.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    // #1873(稳定槽位): 槽复用 → 残留emitterAlive计数清零 (GPU计数器布局:
+    // [0]=freeCount [1]=aliveCount [2+id]=emitterAlive[id], 与cs_physics一致)。
+    // 在本帧任何dispatch前写, 无竞态; 旧槽存量粒子后续死亡递减有old==0守卫。
+    if (!pendingAliveReset_.empty() && gpu_->counterSSBO) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        for (int id : pendingAliveReset_) {
+            if (id >= 0 && id < 64) {
+                const uint32_t zero = 0;
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                                (2 + id) * sizeof(uint32_t),
+                                sizeof(zero), &zero);
+            }
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        pendingAliveReset_.clear();
+    }
 }
 
 void ParticleSystem::update(float dt) {
@@ -1634,9 +1730,14 @@ void ParticleSystem::update(float dt) {
             uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
             float elapsedTime;
         } emitUBOPre;
-        emitUBOPre.emitterCount = 0;
-        for (auto& em : emitters_)
-            if (em.type >= 0) emitUBOPre.emitterCount++;  // #1873R3: 动态类型计入(哨兵=-1)
+        // #1873(稳定槽位): uEmitterCount=上传记录数(含死槽占位, 与emitterWindCount_
+        // 同源) — cs_emit按GPU下标选槽(==CPU数组下标), 死槽emitParams.x=0自然零发射。
+        // 旧值=活发射器计数, 与SSBO压缩序耦合, 增删后下标错位=参数/配额错乱根源
+        {
+            int recN = (int)emitters_.size();
+            if (recN > 64) recN = 64;
+            emitUBOPre.emitterCount = (uint32_t)recN;
+        }
         emitUBOPre.maxParticles = (uint32_t)maxParticles_;
         uint32_t aliveLimitPre = 0;
         for (auto& em : emitters_) {
@@ -1655,7 +1756,7 @@ void ParticleSystem::update(float dt) {
 
     // ---- Pass 0: #1766-R10 freeList 重建 + 窗口安全下限收集 (详见cs_defrag.glsl) ----
     // 上一帧 emit/physics 已 barrier 完成 = 粒子数据静态快照: CPU清零
-    // freeCount/maxLiveSlot[49]/liveCount[50] → defrag CS 扫描窗口:
+    // freeCount/maxLiveSlot[81]/liveCount[82] → defrag CS 扫描窗口:
     //   ①死槽(预算内低索引)入栈 ②maxLiveSlot=窗口内最大活/待回收索引 ③liveCount=真活数
     // #1766-R10(fwprobe16 STUCK实证): R6的active=max-free伪计数+窗口回落低于最大活索引
     // = 30万槽泄漏+壳弹冻结配额泄漏(停止发射)+冻结群整批隐现(同步频闪) — 本Pass根治:
@@ -1666,7 +1767,7 @@ void ParticleSystem::update(float dt) {
         uint32_t zeros[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 4, zeros);              // freeCount
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t),
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 81 * sizeof(uint32_t),
                         sizeof(zeros), zeros);                               // maxLiveSlot/liveCount
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
@@ -1983,7 +2084,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         if (pendingKillType_ == (int)ParticleType::Firework && gpu_->counterSSBO) {
             uint32_t zeros[4] = {0, 0, 0, 0};
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t),
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 66 * sizeof(uint32_t),
                             sizeof(zeros), zeros);
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
@@ -2042,17 +2143,12 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); // #1766-R3
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
             // #1815: 变体参数(纸片aspect发射) + 变体域动态扩域(注册变体可被随机发射)
-            // #1873R3: uTexBase/uBehaviorAlias/uDynTexBase公共上传 + vc[64]
+            // #1873R3: uTexBase/uBehaviorAlias/uDynTexBase公共上传
+            // #1873修复: uTypeVariantCount并入uploadTypeUniforms单源
+            // (原此处单独上传, VS mesh程序漏收=动态类型fvidx错位根因)
             if (variantSSBO_) {
                 myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
                 uploadTypeUniforms(gpu_->emitProgram);
-                GLint vcLoc = myGetUniformLocation(gpu_->emitProgram, "uTypeVariantCount[0]");
-                if (vcLoc >= 0 && myUniform1iv) {
-                    int vc[kMaxParticleTypes];
-                    auto& reg = ParticleRegistry::instance();
-                    for (int i = 0; i < kMaxParticleTypes; i++) vc[i] = reg.variantDomainCount(i);
-                    myUniform1iv(vcLoc, kMaxParticleTypes, vc);
-                }
             }
 
             // 环抢范围=物理CS窗口: 保证fwAllocChild分配的索引恒<csRange
@@ -2069,15 +2165,15 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     }
 
     // ---- #1766-R10: 帧末回读窗口安全下限/真活数 ----
-    // [49]=maxLiveSlot (defrag帧首: 窗口内全部活/待回收索引max ∪ emit本帧: 新分配
-    // 索引max — 完整覆盖"下帧仍存在的粒子"的索引上界), [50]=liveCount (defrag真活数,
+    // [81]=maxLiveSlot (defrag帧首: 窗口内全部活/待回收索引max ∪ emit本帧: 新分配
+    // 索引max — 完整覆盖"下帧仍存在的粒子"的索引上界), [82]=liveCount (defrag真活数,
     // 替代 max-free 伪active: 旧公式把窗外死槽全当活 → 窗口~700k假平衡永不回落)。
     // 供下帧 uploadEmitterData: floor=max(computed, maxLive+64) — 窗口永不切活粒子。
     {
         uint32_t hb[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         if (myGetBufferSubData)
-            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 49 * sizeof(uint32_t),
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 81 * sizeof(uint32_t),
                                sizeof(hb), hb);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         fwMaxLiveSlot_ = hb[0];
@@ -2117,7 +2213,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0 || needSfx) {
             if (!needSfx) s_counterReadAge = 0;
             else s_counterReadAge = std::min(s_counterReadAge, kReadEvery);
-            uint32_t cntSnap[56] = {};
+            uint32_t cntSnap[88] = {};
             bool snapValid = true; // 首拍异步路径: 快照无效, 跳过消费(保持上次stats)
             if (needSfx || !myCopyBufferSubData) {
                 // 烟花音效: 当帧事件必须同步读(fwSfx消费后清零, 滞后会丢事件)
@@ -2159,7 +2255,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 // stats_.activeParticles 改由 post-emit 回读 defrag liveCount(真活数)。
                 (void)fc;
                 s_stickyTypes = 0;
-                for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
+                for (size_t i = 0; i < emitters_.size() && i < 64; ++i) {
                     uint32_t alive = cntSnap[2 + i];
                     if (alive == 0) continue;
                     const auto& em = emitters_[i];
@@ -2175,7 +2271,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 // 绘制, 壳死光后位自清 → 事件回归上方丢弃路径, 不累积不幽灵响。
                 if (!(s_stickyTypes & (1ull << 13))) {
                     uint32_t kindAlive = 0;
-                    for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[39 + k];
+                    for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[71 + k];
                     if (kindAlive) s_stickyTypes |= (1ull << 13);
                 }
 
@@ -2190,19 +2286,19 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 // counterSSBO[34..37]。残留事件最多延迟~1s(2拍stale)被丢弃, 不再
                 // 跨窗口累积。(needSfx=true恒走同步分支, 与此互斥不吞合法事件)
                 if (!needSfx &&
-                    (cntSnap[34] | cntSnap[35] | cntSnap[36] | cntSnap[37])) {
+                    (cntSnap[66] | cntSnap[67] | cntSnap[68] | cntSnap[69])) {
                     uint32_t zeros[4] = {0, 0, 0, 0};
                     // 显式绑定源counterSSBO (本路径当前绑定counterReadSSBO)
                     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t),
+                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 66 * sizeof(uint32_t),
                                     sizeof(zeros), zeros);
                 }
                 // fwSfx事件只由同步路径消费: 异步快照是~500ms前旧数据,
                 // 消费会重复触发音效
-                unsigned mortar = needSfx ? cntSnap[34] : 0,
-                         lightB = needSfx ? cntSnap[35] : 0,
-                         heavyB = needSfx ? cntSnap[36] : 0,
-                         crackle = needSfx ? cntSnap[37] : 0;
+                unsigned mortar = needSfx ? cntSnap[66] : 0,
+                         lightB = needSfx ? cntSnap[67] : 0,
+                         heavyB = needSfx ? cntSnap[68] : 0,
+                         crackle = needSfx ? cntSnap[69] : 0;
 if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等第一响
                 if (mortar | lightB | heavyB | crackle) {
 // 大slot: 取活跃烟花发射器的最大音量
@@ -2222,7 +2318,7 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
                     uint32_t zeros[4] = {0, 0, 0, 0};
                     // 显式绑定源counterSSBO (异步路径可能改过当前绑定)
                     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t), sizeof(zeros), zeros);
+                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 66 * sizeof(uint32_t), sizeof(zeros), zeros);
                 }
                 if (needSfx) s_counterReadAge = 0;
             }
@@ -4407,11 +4503,12 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     if (!ok) return 0;
-    // 鱼槽: velLife.w>0 且 type==6, 上限600条
+    // 活粒子槽: velLife.w>0, 上限600条(#1873: 不再限type==6 — 动态鱼类别
+    // (type≥17)同样需要VS尺寸链离线重放; 类型过滤由分析端按typeColor.x做)
     const int kMaxFish = 600;
     int nFish = 0;
     for (int i = 0; i < cnt && nFish < kMaxFish; i++) {
-        if (buf[(size_t)i * 24 + 7] > 0.0f && buf[(size_t)i * 24 + 16] == 6.0f) {
+        if (buf[(size_t)i * 24 + 7] > 0.0f) {
             for (int k = 0; k < 24; k++) out.push_back(buf[(size_t)i * 24 + k]);
             nFish++;
         }

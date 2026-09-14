@@ -524,12 +524,11 @@ static bool meshAffected(const fbx::FbxSceneData& s, const fbx::FbxMesh& m,
 }
 
 // ============================================================================
-// 粒子模型获取(owner线程路由) — mesh变体子流 + atlas槽像素(垂直翻转)
+// 粒子模型获取(owner线程路由) — mesh变体子流 + atlas槽像素(原样直传)
 // ============================================================================
-// 返回的verts8: 变体展开顶点子流(8f/顶点, UV band原样保留 — gpuscene
-// REPEAT wrap下fract(u)采样与粒子VS语义一致)。
-// 垂直翻转原因: 粒子atlas上传不翻转(GL t=0=CPU row0=图像顶) 而gpuscene
-// BuildTexture上传翻转(v=1=buffer row0) → 翻转槽像素后两条链采样语义一致。
+// 返回的verts8: 变体展开顶点子流(8f/顶点, UV=fbx原始值原样保留)。
+// 槽像素行序原样直传 — gpuscene BuildTexture上传时垂直翻转(v=1=buffer row0)
+// 产生正确采样语义 row=(1-frac(v))×H, 与fbx查看器逐像素一致(raster2实证)。
 struct ParticleModelOut {
     std::vector<float> verts8;
     std::map<int, std::vector<uint8_t>> slotTex;  // slot → 已翻转rgba
@@ -612,7 +611,12 @@ static bool acquireParticleOnOwner(int type, int variant,
         out.verts8.insert(out.verts8.end(), {x, y, z, v.u, v.v, nx, ny, nz});
     }
 
-    // slot像素(未生成→同步生成; CPU镜像拷贝+垂直翻转)
+    // slot像素(未生成→同步生成; CPU镜像拷贝, 行序原样)
+    // #1873: 顶点UV=fbx原始值唯一事实源(uvRaw, 无任何解码改写)。
+    // 采样语义实证(raster2.png对照实验): 正确公式 row=(1-frac(v))×H —
+    // gpuscene BuildTexture上传时单次垂直翻转(GL t=0=图底)即产生该语义,
+    // 此处槽像素必须原样直传(不再翻转; 旧版二次翻转抵消=noflip=鳍采蓝幕,
+    // v22实证)。FS注入链(atlas槽row0=图顶直传)用同一公式 1-fract(v)。
     if (particles::g_particleTextures) {
         for (int slot : slots) {
             if (slot < 0 || slot >= particles::TEX_SLOT_CAPACITY) continue;
@@ -623,8 +627,8 @@ static bool acquireParticleOnOwner(int type, int variant,
                 particles::g_particleTextures->getSlotPixels(slot, w, h, stride);
             if (!px || w <= 0 || h <= 0) continue;
             std::vector<uint8_t> buf((size_t)w * h * 4);
-            for (int r = 0; r < h; ++r)   // 垂直翻转: 输出row0=源末行
-                memcpy(&buf[(size_t)(h - 1 - r) * w * 4],
+            for (int r = 0; r < h; ++r)
+                memcpy(&buf[(size_t)r * w * 4],
                        px + (size_t)r * stride * 4, (size_t)w * 4);
             out.slotTex[slot] = std::move(buf);
             out.slotDim[slot] = {w, h};

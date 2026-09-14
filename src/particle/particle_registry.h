@@ -18,6 +18,7 @@
 //   - GL 应用(flush/上传): 仅粒子 owner 线程(main_dx11 pwPostJob 路由)。
 // ============================================================================
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -51,6 +52,15 @@ struct VariantMeta {
     std::string id;            // 唯一 id(lua 脚本用)
     std::string cn, en;        // 名字(i18n key = cn, en 为英文翻译)
     VariantParams params;
+    // #1873(风主#8766): 推荐最大粒子数(变体切换时应用为粒数滑条值; -1=未声明) —
+    // 多物种类型按物种设置合适粒数(如掠食鱼1-3/群游小鱼18), register_variant
+    // {count=N} 提交; 随机模式的每变体硬上限由扩展注入shader实现(cs_variant_pick)
+    int count = -1;
+    // #1873(风主13:52): 变体尺寸默认值/滑条上限(-1=未声明) — register_variant
+    // {size=D, sizeMax=M}; 变体切换应用默认值, 面板大小滑条按变体取上限
+    // (巨鱼默认3上限30 / 小鱼上限100)
+    float sizeDefault = -1.0f;
+    float sizeMax = -1.0f;
 };
 
 // #1873R3: 动态类型默认参数快照(注册时从 defaultsFrom 克隆; UI/rpc 查询用)
@@ -58,6 +68,20 @@ struct TypeDefaults {
     TypeParams params;
     float mass = 1.0f;
     float vfx[6] = {0.7f, 0.6f, 0.5f, 0.6f, 0.0f, 0.0f};  // a..f
+};
+
+// #1873: 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
+// 任何 register_type/set_panel_params 注册的类型可声明专属参数控件;
+// 面板按声明通用渲染(标签/绑定通道/范围/格式/提示), 核心零类型特判。
+struct TypePanelParam {
+    std::string param;   // 绑定通道: "vfxA".."vfxF"
+    std::string label;   // 滑条显示名(i18n key)
+    float minV = 0.0f, maxV = 1.0f;
+    std::string fmt = "%.3f";
+    std::string tip;     // 悬停提示(i18n key, 可空)
+    // #1873(风主#8766): 声明默认值 — applyTypeDefaults应用为面板成员初值
+    // (选类型/恢复默认时生效; NAN=未声明, 沿用defaultsFrom克隆值)
+    float defV = std::numeric_limits<float>::quiet_NaN();
 };
 
 // #1873R3: 动态类型元信息 — register_type API 注册(数据驱动, 零硬编码)
@@ -68,6 +92,10 @@ struct TypeMeta {
     int behavior = -1;         // 行为域别名(内置类型id; uBehaviorAlias单源)
     int defaultsFrom = -1;     // 默认参数克隆源(内置类型id)
     TypeDefaults defaults;
+    // #1873(风主14:16): 类别默认发射位置(register_type emit_mode; -1=未声明
+    // →公共默认0) — applyTypeDefaults应用于动态类型(鱼缸=5全屏路由FS)
+    int emitModeDefault = -1;
+    std::vector<TypePanelParam> panel;  // #1873: 面板参数声明(可空=无专属滑条)
 };
 
 class ParticleRegistry {
@@ -96,6 +124,11 @@ public:
     // 全部动态类型id列表(UI 类型按钮/info rpc)
     std::vector<int> dynamicTypes() const;
 
+    // ---- #1873: 面板参数声明(通用API; register_type panel字段或
+    // set_panel_params op 提交; 面板通用渲染, 未声明=空) ----
+    void setPanelParams(int type, const std::vector<TypePanelParam>& pp);
+    const std::vector<TypePanelParam>& panelParamsOf(int type) const;
+
     // ---- 变体注册(线程安全) ----
     // slot<0 → 自动分配动态槽位(TEX_DYN_BASE..255); 返回实际槽位, -1=满/失败
     // translations: 可选 {lang: name} (ja_JP/fr_FR/de_DE/es_ES/en_US...)
@@ -106,6 +139,27 @@ public:
     // 名字查询(UI): type 的全部变体名(内置槽覆盖名优先, 动态槽位追加)
     // 返回变体总数; names[i] 为第 i 个变体(0基)的中文名(i18n key)
     int getVariantNames(int type, std::vector<std::string>& names) const;
+
+    // #1873(风主#8766): 变体推荐最大粒子数(变体切换应用为粒数滑条; -1=未声明)
+    int variantRecommendedCount(int type, int variantIdx) const;
+    void setVariantRecommendedCount(int type, int variantIdx, int count);
+
+    // #1873(风主13:52): 变体尺寸默认/滑条上限(变体切换应用默认; 面板大小
+    // 滑条按变体取上限; -1=未声明)。register_variant {size=D, sizeMax=M}
+    float variantSizeDefault(int type, int variantIdx) const;
+    float variantSizeMax(int type, int variantIdx) const;
+    void setVariantSizeRange(int type, int variantIdx,
+                             float sizeDefault, float sizeMax);
+
+    // #1873(#8767"大小参数调节无效"): 动态类型默认size覆盖 — 覆盖
+    // defaultsFrom克隆的 TypeDefaults.params.sizeBase。三源同源一致:
+    //   面板"大小"滑条初值(applyTypeDefaults paramSize_) +
+    //   rpcMakeEmitter cfg.sizeOverride + 变体切换默认。
+    // 仅动态类型有效(sizeBase>0 才接受); 返回false=类型不存在/非法值。
+    bool setDefaultSizeBase(int type, float sizeBase);
+
+    // #1873(风主14:16): 类别默认发射位置(applyTypeDefaults应用; 鱼缸=5全屏)
+    bool setEmitModeDefault(int type, int emitMode);
 
     // 参数存取
     bool getParams(int type, int variantIdx, VariantParams& out) const;

@@ -105,6 +105,101 @@ std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
 
 bool rpcFbx(const char* op, const json& args, json& out) {
     FbxPlayer& fp = g_viewer.fbxPlayer;
+    // ---- #1873(风主#8759): fbx接口直通粒子系统 — model_to_particle 转发 ----
+    // fbx域提供统一入口(单模型→粒子变体+贴图自动处理), 实现在particle域。
+    if (!strcmp(op, "model_to_particle")) {
+        return fccrpc::rpcParticle(op, args, out);
+    }
+    // ---- #1873(风主#8759): 列举fbx内的所有模型(材质贴图分组) ----
+    // 返回 models:[{model,tex,w,h,nparts,nverts,tris,name,bounds}] —
+    // model 序号即 fbx.model_to_particle 的 model 参数。
+    if (!strcmp(op, "model_list")) {
+        std::string path = args.value("path", "");
+        if (path.empty() || !fs::exists(fcc::utf8ToPath(path))) {
+            out["error"] = "model_list: bad path: " + path;
+            return true;
+        }
+        std::vector<std::string> texDirs;
+        if (args.contains("tex_dirs") && args["tex_dirs"].is_array())
+            for (const auto& d : args["tex_dirs"])
+                if (d.is_string()) texDirs.push_back(d.get<std::string>());
+        auto scene = std::make_shared<fbx::FbxSceneData>();
+        if (!fbx::loadFbxScene(path, *scene, nullptr,
+                               texDirs.empty() ? nullptr : &texDirs)) {
+            out["error"] = "model_list: " + scene->loadError;
+            return true;
+        }
+        fbxSceneCachePut(path, scene);
+        json models = json::array();
+        int mi = -1;
+        for (size_t i = 0; i < scene->meshes.size(); ++i) {
+            const auto& m = scene->meshes[i];
+            std::string tn;
+            if (m.material >= 0 &&
+                m.material < (int)scene->materials.size()) {
+                int ti = scene->materials[m.material].texture;
+                if (ti >= 0 && ti < (int)scene->textures.size())
+                    tn = scene->textures[ti].name;
+            }
+            if (tn.empty()) continue;
+            if (models.empty() ||
+                models.back()["tex"] != tn) {
+                json g;
+                g["model"] = ++mi;
+                g["tex"] = tn;
+                for (const auto& t : scene->textures)
+                    if (t.name == tn) { g["w"] = t.w; g["h"] = t.h; break; }
+                g["name"] = (m.node >= 0 && m.node < (int)scene->nodes.size())
+                                ? scene->nodes[m.node].name
+                                : std::string();
+                g["nparts"] = 0;
+                g["nverts"] = 0;
+                g["tris"] = 0;
+                g["bounds"] = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+                models.push_back(std::move(g));
+            }
+            json& g = models.back();
+            g["nparts"] = g["nparts"].get<int>() + 1;
+            g["nverts"] = g["nverts"].get<int>() + (int)m.vertexCount;
+            g["tris"] = g["tris"].get<int>() + (int)(m.vertexCount / 3);
+            auto& b = g["bounds"];
+            if (!m.px.empty())
+                for (size_t vi = 0; vi + 2 < m.px.size(); vi += 3) {
+                    fbxm::Vec3 p = fbxm::mat4TransformPoint(
+                        m.geometryToWorld, {m.px[vi], m.py[vi], m.pz[vi]});
+                    b[0] = std::min(b[0].get<float>(), p.x);
+                    b[1] = std::min(b[1].get<float>(), p.y);
+                    b[2] = std::min(b[2].get<float>(), p.z);
+                    b[3] = std::max(b[3].get<float>(), p.x);
+                    b[4] = std::max(b[4].get<float>(), p.y);
+                    b[5] = std::max(b[5].get<float>(), p.z);
+                }
+        }
+        out["ok"] = true;
+        out["models"] = std::move(models);
+        return true;
+    }
+    // ---- #1873(风主#8759): 列举fbx内的所有动画 ----
+    if (!strcmp(op, "anim_list")) {
+        std::string path = args.value("path", "");
+        auto scene = fbxSceneCacheGet(path);
+        if (!scene) {
+            out["error"] = "anim_list: no cached scene (fbx.mesh_groups first)";
+            return true;
+        }
+        json an = json::array();
+        for (size_t i = 0; i < scene->animations.size(); ++i) {
+            const auto& c = scene->animations[i];
+            an.push_back({{"idx", (int)i},
+                          {"name", c.name},
+                          {"frames", c.frameCount},
+                          {"fps", c.fps},
+                          {"duration", c.duration}});
+        }
+        out["ok"] = true;
+        out["anims"] = std::move(an);
+        return true;
+    }
     if (!strcmp(op, "load")) {
         std::string path = args.value("path", "");
         if (path.empty()) {
@@ -460,9 +555,6 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             g["u"] = {uMin, uMax};
             g["v"] = {vMin, vMax};
             g["uvXf"] = m.hasUvXf;
-            // #1873: UV tile解码诊断 — uvVDec: 0=原样 1=v-1 2=2-v镜像; uvBlue=蓝占比
-            g["vDec"] = m.uvVDec;
-            g["blue"] = m.uvBlue;
             // #1873: 世界空间 AABB [xmin,ymin,zmin,xmax,ymax,zmax]
             g["bounds"] = {bxn, byn, bzn, bxx, byx, bzx};
             arr.push_back(std::move(g));

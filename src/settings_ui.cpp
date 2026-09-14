@@ -2990,8 +2990,8 @@ void renderContextMenu() {
     }
 
     // ---- 插件菜单项（通用，不含已按位置放置的） ----
-    // #1873: label含'/'的项归组为子菜单（"扩展/鱼缸" → BeginMenu("扩展")
-    // → MenuItem("鱼缸")），支持lua脚本包挂接子菜单而不改插件API签名。
+    // #1873: label含'/'的项归组为子菜单（"扩展/子项" → BeginMenu("扩展")
+    // → MenuItem("子项")），支持lua脚本包挂接子菜单而不改插件API签名。
     if (!plugins().menuItems().empty()) {
       bool hasGeneric = false;
       for (auto &mi : plugins().menuItems()) {

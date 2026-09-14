@@ -759,7 +759,7 @@ const fbxr::RenderPbrParams& FbxPlayer::pbrParams() const {
   return m_impl->pbr;
 }
 
-// #1873(风主): 清屏色 (默认黑底; 参考图灰底对齐/鱼缸嵌入透明用)
+// #1873(风主): 清屏色 (默认黑底; 参考图灰底对齐/嵌入合成透明用)
 void FbxPlayer::setClearColor(uint32_t argb) {
   Impl& I = *m_impl;
   I.clearColor = argb;

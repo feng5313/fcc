@@ -15,13 +15,18 @@ uniform int uKillFire;
 // #1675: 清除指定类型所有粒子 (参数变更→即时重发射); -1=无
 uniform int uKillType;
 // #1818: 清除指定发射器所有存量粒子 (面板删除slot→该slot粒子立刻消亡);
-// 粒子 extra.y=发射器索引; -1=空槽; 单帧脉冲 (CPU端killEmitterParticles置位, update消费)
-uniform int uKillEmitters[8];
+// 粒子 extra.y=发射器槽位(#1873稳定槽位: ==CPU数组下标, 增删不移位);
+// -1=空槽; 单帧脉冲 (CPU端killEmitterParticles置位, update消费)
+// #1873: [8]→[64] — 扩展单帧移除36+发射器(生态让位)时8槽丢弃kill脉冲
+// =永生粒子残留满屏; 64=emitterAlive槽位上界恒不溢出
+uniform int uKillEmitters[64];
 layout(std430, binding = 2) coherent buffer Counters {
-    uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
+    uint freeCount; uint aliveCount; uint emitterAlive[64]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
-    uint maxLiveSlot;  // [49] #1766-R10: 子粒子分配索引atomicMax(窗口回落安全下限,
+    uint maxLiveSlot;  // [81] #1766-R10: 子粒子分配索引atomicMax(窗口回落安全下限,
                        // 与cs_defrag/cs_emit同槽 — defrag帧首记活/待回收, 帧中各方记新分配)
+                       // #1873修复: emitterAlive 32→64 (kMaxParticleTypes) — 36发射器
+                       // (动态类型36变体分组)时em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
 };
 
 layout(std140) uniform Env {
@@ -264,7 +269,7 @@ void main(){
         if(p.rotation.z>0.0){
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
-                if(emId<32u){
+                if(emId<64u){  // #1873: 32→64 (emitterAlive[64]扩容同步, 36发射器时emId32-35泄漏配额)
                     uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
                     if(old==0u)atomicAdd(emitterAlive[emId],1u);
                 }
@@ -2921,7 +2926,11 @@ void main(){
             // (目标收缩+软推接管) — 旧盒钳=图底/左右边速度翻转=隐形墙; z钳保留
             // #1800: 洄游群经fishModeF=3豁免本块(恒向穿越域=全水域wrap, 旧真实
             // mode4时被圆形域钳拦截=洄游被半径边界卡死成贴边滑动)
-            if(fishModeF==1 || fishModeF==2 || fishModeF==4){
+            // #1873(#8709回归): 1/2/4→!3 — mode0/5(全局有界巡游)原无位置钳,
+            // 底栖觅食等任何-y偏置可把鱼推出域外数千px(y沉-5349/z漂-5581实测,
+            // 走廊seek回归需数分钟)。统一"有界巡游=域盒玻璃壁"语义: 域外钳回+
+            // 法向分量清除(沿壁滑行), mode3洄游恒向专属wrap仍豁免(恒向穿越域)
+            if(fishModeF != 3){
                 float zLoF = boundsCnF.z - boundsExtF.z;
                 float zHiF = boundsCnF.z + boundsExtF.z;
                 if(pos.z < zLoF){ pos.z = zLoF; vel.z = abs(vel.z)*0.5; }
@@ -3586,12 +3595,18 @@ void main(){
         life = 0.0;
     }
     // #1675: 指定类型清除脉冲 (参数变更→旧参数粒子即时消亡, 新参数重发)
-    if(uKillType >= 0 && int(type) == uKillType){
+    // #1873修复(#8729"鱼缸关不掉/坏鱼清不掉"): 动态注册类型本帧type已被
+    // uBehaviorAlias重映射(17→行为域6), 与uKillType(原始17)永不相等 =
+    // kill_type 对动态类型完全失效(永生鱼27.7h寿命积压成幽灵群)。
+    // 改按**原始typeColor.x**匹配 — 内置类型两者恒等, 零回归。
+    if(uKillType >= 0 && int(p.typeColor.x) == uKillType){
         life = 0.0;
     }
     // #1818: 指定发射器清除脉冲 (面板删除slot→该slot存量粒子立刻消亡;
     // 走下方统一死亡回收: 写死态+入freeList+counter清账)
-    for(int ke = 0; ke < 8; ke++){
+    // #1873: 8→64 — 批量移除(生态让位36发射器)全量命中; extra.y=稳定槽位
+    // (#1873稳定槽位: ==CPU数组下标, kill脉冲CPU id直接精确命中)
+    for(int ke = 0; ke < 64; ke++){
         if(uKillEmitters[ke] >= 0 && int(p.extra.y) == uKillEmitters[ke]){
             life = 0.0;
         }
@@ -4520,7 +4535,7 @@ void main(){
             // 非烟花: 先写死态再入栈, 与 orphan 同序, 防同帧复用被覆盖丢槽
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
-                if(emId<32u){
+                if(emId<64u){  // #1873: 32→64 (emitterAlive[64]扩容同步, 36发射器时emId32-35泄漏配额)
                     uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
                     if(old==0u)atomicAdd(emitterAlive[emId],1u);
                 }

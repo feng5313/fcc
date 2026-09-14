@@ -38,7 +38,7 @@ struct MeshVertex {
 
 struct ParticleMesh {
     std::vector<MeshVertex> vertices;
-    // #1873: uint32 — 多变体合并mesh的type内全局索引域(97K+顶点的fbx鱼缸
+    // #1873: uint32 — 多变体合并mesh的type内全局索引域(97K+顶点的fbx来源
     // 超 uint16)。indices仅CPU展开flat流消费(setMeshData), 不上GPU零影响。
     std::vector<uint32_t> indices;
     int textureIndex = 0;
@@ -48,7 +48,7 @@ struct ParticleMesh {
     // 空 → 兼容旧"均匀步长"模式(meshInfo.z=展开顶点数/变体数)。
     // 允许各变体顶点数/tri数完全不同 (鳐鞭尾2880 vs 鲨双叶2976 vs 鲸豚3000...)
     std::vector<int> variantOffsets;
-    // #1873 鱼缸: 原始UV标志 — true=顶点UV是该来源(如fbx)的原生UV, 未经
+    // #1873: 原始UV标志 — true=顶点UV是该来源(如fbx)的原生UV, 未经
     // 内置粒子类型的UV分区编码(内置鱼/鸟/昆虫的 [tag, tag+1) 分区语义)。
     // 渲染端(VS/FS)据此跳过内置分区动画/皮肤路径, 由注入端自行消费原生UV
     // (采样槽位rect + 自绘动画)。上传端写入 meshInfo[type].w 供VS读取。
@@ -143,9 +143,9 @@ struct FbxMeshVarResult {
     float tailZ = 0, pectZ0 = 0, pectZ1 = 0, pectX = 0, bodyHalfW = 0;
     // 部件名清单(与verts同序的部件分段: [start,len]顶点区间), 供lua侧按部件
     // 名(眼/鳃/背鳍/胸鳍/尾鳍)定位自绘动画域 — 内置语义(bounds启发式)不够用时用。
-    // bmin/bmax=归一化几何域AABB; uvmin/uvmax=**最终顶点UV域**(uvWrap已fract,
-    // 含uvBodyU平移) — 注入端可用 uvmin/uvmax 精确圈出某部件(如胸鳍成对共享
-    // UV矩形 → 单矩形即覆盖左右两侧), 与几何AABB互为补充。
+    // bmin/bmax=归一化几何域AABB; uvmin/uvmax=**最终顶点UV域AABB**(uvRaw=fbx
+    // 原始域; 否则含wrap解码与uvBodyU平移) — 注入端可用 uvmin/uvmax 精确圈出
+    // 某部件(如胸鳍成对共享UV矩形 → 单矩形即覆盖左右两侧), 与几何AABB互为补充。
     struct PartSpan { std::string name; int start; int count;
                       float bmin[3]; float bmax[3];
                       float uvmin[2]; float uvmax[2]; };
@@ -157,16 +157,31 @@ struct FbxMeshBuildParams {
     float fitLength = 0;      // 全长(旋转前X跨度)归一化到该值 (0=不缩放)
     float uvBodyU = 0;        // UV u 平移到 [uvBodyU, uvBodyU+1) 身体区
     bool uvWrap = false;      // tile域UV fract解码 (v∈[1,2)→[0,1))
-    // #1873 鱼缸: 保留来源原生UV(不平移/不分区) — 渲染端由注入代码自绘皮肤。
-    // true 时 uvBodyU 忽略; uvWrap 仍生效(tile域fract解码=原生皮肤图域)。
+    // #1873(风主#8752"贴图错误"): 瓦片域UV按**素材瓦片尺寸**解码 — 真实游戏
+    // 素材(fish.fbx鱼类图集)UV是瓦片域(v∈[1,2]=第二个瓦片), 但瓦片≠整张贴图
+    // (256×512素材=上下2个256px瓦片)。uvWrap对整图fract会把v∈[1,2)折到上半
+    // 区 → 非方形素材上下半区互换(身体采鳍/鳍采幕区=「贴图完全错误」真凶;
+    // 方形素材瓦片==整图故无损)。声明uvTile=[瓦片w,h]px后: uv'=fract(uv×tile/
+    // tex)(tex=该变体贴图原生尺寸, 来自scene.textures) — 通用能力: 任何瓦片
+    // 布局素材均可用, 非鱼类专属。{0,0}=off(保持uvWrap整图fract旧行为)。
+    float uvTile[2] = {0, 0};
+    // #1873: 保留来源原生UV(不平移/不wrap/不分区) — UV完全按fbx数据原样写入
+    // 顶点流(唯一事实源)。渲染端按自己的贴图上传语义适配采样:
+    //   gpuscene链=翻转上传+REPEAT wrap(与fbx查看器逐像素一致);
+    //   atlas槽FS注入(row0=图顶直传)= row=(1-fract(v))×H 同公式。
     bool uvRaw = false;
+    // #1873(#8767"视角俯仰反了"): 背腹翻转 — fbx来源几何若背部=-Y(与引擎
+    // 顶点约定背部=+Y相反), camPitch俯仰视图/顶光受光全部反转(俯视见腹)。
+    // flipY=true → y=-y(含法线ny), det=-1镜像变换(UV不随动=贴图跟随几何部件)。
+    // 通用能力: 任何来源几何背腹向与引擎约定不符时声明。
+    bool flipY = false;
     int maxTris = 0;          // 每部件三角形均匀抽样上限 (0=全量)
     bool wantAnim = false;    // 计算并输出动画阈值
     // 每fsv体型morph预补偿表(除法; VS端 mpos*=fs3 还原 — 抵消渲染管线对
     // 该type的内置体型缩放, 保持FBX原生体型)。空=不补偿。
     // 变体v取表项 min(v, 表长-1)。法线*fs后归一化。
     std::vector<std::array<float, 3>> fsScale;
-    // #1873 鱼缸: 内置体型morph是否为单位(1,1,1) — 非单位时渲染端mpos*=fs3。
+    // #1873: 内置体型morph是否为单位(1,1,1) — 非单位时渲染端mpos*=fs3。
     // uvRaw来源(fbx)无内置体型语义, 由调用方直接置1(表语义不同: 该表是
     // "内置kFishScale对FBX体型的污染"补偿, uvRaw下应传全1)。
 };
@@ -201,7 +216,7 @@ public:
     bool saveCache(const char* path);
     bool loadCache(const char* path);
 
-    // #1873 鱼缸: 恢复指定type的内置程序mesh — 撤销 set_mesh 的整type替换
+    // #1873: 恢复指定type的内置程序mesh — 撤销 set_mesh 的整type替换
     // (restore_mesh rpc op 后端; 关闭扩展时还原内置粒子特效观感)。
     // 返回false=该type无内置生成器。调用方负责随后 setMeshData 重传GPU。
     bool restoreBuiltin(int type);
