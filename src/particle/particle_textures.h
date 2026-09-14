@@ -93,7 +93,7 @@ static constexpr int TEX_COUNT   = 167;
 static constexpr int TEX_SLOT_CAPACITY = 512;
 static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 
-// #1873 鱼缸: 变体号→atlas槽映射 — 变体0-9=类型域base+v(内置布局),
+// #1873: 变体号→atlas槽映射 — 变体0-9=类型域base+v(内置布局),
 // 变体10-15=动态域TEX_DYN_BASE+v-10(128x128预排槽)。
 // 根因: 类型域base+10..15的atlas槽号与其他类型内置槽冲突(如type6鱼
 // base=62→72=雨滴槽TEX_RAIN_BASE, 73-81未定义0x0) — register_variant

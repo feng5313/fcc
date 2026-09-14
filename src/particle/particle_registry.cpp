@@ -277,6 +277,77 @@ int ParticleRegistry::getVariantNames(int type,
     return count;
 }
 
+// #1873(风主#8766): 变体推荐最大粒子数 — 变体切换时应用为粒数滑条值
+int ParticleRegistry::variantRecommendedCount(int type, int variantIdx) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = variants_.find(type);
+    if (it == variants_.end() || variantIdx < 0 ||
+        variantIdx >= (int)it->second.size())
+        return -1;
+    return it->second[variantIdx].count;
+}
+
+void ParticleRegistry::setVariantRecommendedCount(int type, int variantIdx,
+                                                  int count) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = variants_.find(type);
+    if (it == variants_.end() || variantIdx < 0 ||
+        variantIdx >= (int)it->second.size())
+        return;
+    it->second[variantIdx].count = count;
+}
+
+// #1873(#8767"大小参数调节无效"): 动态类型默认size覆盖 — 三源同源一致
+// (面板滑条初值/rpcMakeEmitter/变体切换; 覆盖defaultsFrom克隆的sizeBase)
+bool ParticleRegistry::setDefaultSizeBase(int type, float sizeBase) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end() || sizeBase <= 0.0f)
+        return false;
+    it->second.defaults.params.sizeBase = sizeBase;
+    return true;
+}
+
+// #1873(风主13:52): 变体尺寸默认/滑条上限 — register_variant {size,sizeMax}
+float ParticleRegistry::variantSizeDefault(int type, int variantIdx) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = variants_.find(type);
+    if (it == variants_.end() || variantIdx < 0 ||
+        variantIdx >= (int)it->second.size())
+        return -1.0f;
+    return it->second[variantIdx].sizeDefault;
+}
+
+float ParticleRegistry::variantSizeMax(int type, int variantIdx) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = variants_.find(type);
+    if (it == variants_.end() || variantIdx < 0 ||
+        variantIdx >= (int)it->second.size())
+        return -1.0f;
+    return it->second[variantIdx].sizeMax;
+}
+
+void ParticleRegistry::setVariantSizeRange(int type, int variantIdx,
+                                           float sizeDefault, float sizeMax) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = variants_.find(type);
+    if (it == variants_.end() || variantIdx < 0 ||
+        variantIdx >= (int)it->second.size())
+        return;
+    if (sizeDefault >= 0.0f) it->second[variantIdx].sizeDefault = sizeDefault;
+    if (sizeMax > 0.0f)      it->second[variantIdx].sizeMax = sizeMax;
+}
+
+// #1873(风主14:16): 类别默认发射位置(动态类型; applyTypeDefaults应用)
+bool ParticleRegistry::setEmitModeDefault(int type, int emitMode) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end() || emitMode < 0 || emitMode > 5)
+        return false;
+    it->second.emitModeDefault = emitMode;
+    return true;
+}
+
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
                                  VariantParams& out) const {
@@ -586,7 +657,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     //                 tex_slot_w=0, tex_slot_h=0, panel=[{param,label,min,max,fmt,tip}] }
     //   → { type, base, variants }(type id/贴图槽段基址动态分配)
     // #1873(风主#8718"槽尺寸禁硬编码"): tex_slot_w/h>0 = 声明本类型槽位贴图
-    //   尺寸(如鱼缸256×256=FBX原生分辨率零缩放); 0=默认128×128。
+    //   尺寸(如扩展256×256=FBX原生分辨率零缩放); 0=默认128×128。
     //   声明经declareDynSlotDims: 布局前直接生效/布局后owner全量重建;
     //   持久化dyn_slots.txt → 下次启动布局即含声明。
     // #1873(风主#8696"通用API"): panel数组 = 面板参数声明(自描述滑条:
@@ -629,6 +700,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 d.maxV = p.value("max", 1.0f);
                 d.fmt = p.value("fmt", std::string("%.3f"));
                 d.tip = p.value("tip", "");
+                // #1873(风主#8766): 声明默认值 — applyTypeDefaults应用为
+                // 面板成员初值(选类型/恢复默认; 缺省NAN=沿用defaultsFrom克隆)
+                if (p.contains("default") && p["default"].is_number())
+                    d.defV = std::clamp(p["default"].get<float>(),
+                                        d.minV, d.maxV);
                 if (d.param.size() < 4 || d.param.compare(0, 3, "vfx") != 0 ||
                     d.param[3] < 'A' || d.param[3] > 'F' || d.label.empty())
                     continue;  // 非法声明项忽略(param="vfxA"4字符)
@@ -636,6 +712,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             }
             reg.setPanelParams(type, pp);
             out["panel"] = (int)pp.size();
+        }
+        // #1873(#8767): 可选 size — 动态类型默认sizeBase覆盖(defaultsFrom
+        // 克隆值之上的显式声明; 面板"大小"滑条初值/rpcMakeEmitter同源一致)
+        if (args.contains("size") && args["size"].is_number()) {
+            float szBase = args["size"].get<float>();
+            out["size"] = reg.setDefaultSizeBase(type, szBase);
+        }
+        // #1873(风主14:16): 可选 emit_mode — 类别默认发射位置(鱼缸=5全屏;
+        // applyTypeDefaults应用于动态类型, 0~5与面板发射位置滑条同语义)
+        if (args.contains("emit_mode") && args["emit_mode"].is_number()) {
+            int em = args["emit_mode"].get<int>();
+            if (em >= 0 && em <= 5) {
+                reg.setEmitModeDefault(type, em);
+                out["emit_mode"] = em;
+            }
         }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
         if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
@@ -696,6 +787,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             d.maxV = p.value("max", 1.0f);
             d.fmt = p.value("fmt", std::string("%.3f"));
             d.tip = p.value("tip", "");
+            // #1873(风主#8766): 声明默认值(同register_type panel字段)
+            if (p.contains("default") && p["default"].is_number())
+                d.defV = std::clamp(p["default"].get<float>(),
+                                    d.minV, d.maxV);
             if (d.param.size() < 4 || d.param.compare(0, 3, "vfx") != 0 ||
                 d.param[3] < 'A' || d.param[3] > 'F' || d.label.empty())
                 continue;  // 非法声明项忽略(param="vfxA"4字符)
@@ -708,7 +803,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     }
     if (!strcmp(op, "info")) {
         json types = json::array();
-        // #1873: 含 FishTank(17) — 遍历全部枚举类型
+        // #1873: 含动态注册类型(17) — 遍历全部枚举类型
         // #8700(风主"粒子类别全部动态"): 动态注册类型(registry.register_type)
         // 并入枚举 — 旧循环 t<Count 漏列动态类型(17+) → info查询永远看不到
         for (int t = 0; t < (int)ParticleType::Count; t++) {
@@ -732,6 +827,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 // type6 v10-15 旧显示错槽(base+10..15 与其他类型内置槽冲突)
                 int slot = variantAtlasSlot(tbase, i);
                 v["slot"] = slot;
+                // #1873(风主13:52): 变体尺寸默认/滑条上限(诊断/验收用)
+                float vSzDef = reg.variantSizeDefault(t, i);
+                float vSzMax = reg.variantSizeMax(t, i);
+                if (vSzDef >= 0.0f) v["size"] = vSzDef;
+                if (vSzMax > 0.0f)  v["sizeMax"] = vSzMax;
                 if (g_particleTextures) {
                     if (slot >= 0) {
                         int w = 0, h = 0;
@@ -763,6 +863,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 v["cn"] = nm.empty() ? nullptr : nm;
                 int slot = variantAtlasSlot(m->texBase, i);   // own-domain: base+i
                 v["slot"] = slot;
+                // #1873(风主13:52): 变体尺寸默认/滑条上限(诊断/验收用)
+                float vSzDef = reg.variantSizeDefault(t, i);
+                float vSzMax = reg.variantSizeMax(t, i);
+                if (vSzDef >= 0.0f) v["size"] = vSzDef;
+                if (vSzMax > 0.0f)  v["sizeMax"] = vSzMax;
                 if (g_particleTextures) {
                     int w = 0, h = 0;
                     g_particleTextures->getSlotDim(slot, w, h);
@@ -793,13 +898,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["max"] = e.maxParticles;
                         j["tex"] = e.textureIndex;
                         j["fs"] = bias;
-                        // #1873 鱼缸: 扩展自愈读取字段(游速倍率/视角/重力/尺寸覆盖)
+                        // #1873: 扩展自愈读取字段(游速倍率/视角/重力/尺寸覆盖)
                         j["vfxF"] = e.vfxF;
                         j["vfxB"] = e.vfxB;   // #8729: 摆尾幅度(自愈旧档倍率迁移)
                         j["vfxC"] = e.vfxC;   // #8729: 鼠标交互强度(自愈旧默认正吸引)
                         j["viewAngle"] = e.viewAngle;
                         j["gravityOverride"] = e.gravityOverride;
                         j["sizeOverride"] = e.sizeOverride;
+                        j["sizeVariance"] = e.sizeVariance; // #8769: info缺此字段→watchdog判"缺失"误补全量发射器=update风暴
                         j["envAmbientCoef"] = e.envAmbientCoef; // #8729: 环境光(自愈旧档暗值)
                         // #1873: 几何/模式字段 — watchdog自愈僵尸发射器(sidecar
                         // 遗留 mode5/size全0=中心点发射堆)需读出才能检测;
@@ -855,7 +961,22 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                            "dynamic slots full";
             return true;
         }
+        // #1873(风主#8766): 推荐最大粒子数 — 变体切换时应用为粒数滑条值
+        // (按物种合适粒数: 掠食鱼1-3/群游小鱼18等; 随机模式硬上限由扩展
+        //  注入cs_variant_pick实现)
+        int cnt = args.value("count", -1);
+        if (cnt > 0)
+            reg.setVariantRecommendedCount(type, got - particleTypeTexBase(type),
+                                           cnt);
+        // #1873(风主13:52): 变体尺寸默认/大小滑条上限 — 巨鱼默认3上限30,
+        // 小鱼上限100; 变体切换应用默认, 面板滑条按变体取上限
+        float szDef = args.value("size", -1.0f);
+        float szMax = args.value("sizeMax", -1.0f);
+        if (szDef >= 0.0f || szMax > 0.0f)
+            reg.setVariantSizeRange(type, got - particleTypeTexBase(type),
+                                    szDef, szMax);
         out["slot"] = got;
+        out["count"] = cnt;
         return true;
     }
     if (!strcmp(op, "set_params")) {
@@ -966,7 +1087,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bool ok = g_particleTextures->setSlotPixelsAsync(slot, px.data(), w, h);
         out["ok"] = ok;
         if (!ok) out["error"] = "set_pixels: setSlotPixelsAsync failed";
-        // #1873 鱼缸: set_pixels可能首登记槽rect(动态槽/新槽) — 推送atlasUVs到
+        // #1873: set_pixels可能首登记槽rect(动态槽/新槽) — 推送atlasUVs到
         // 主+FS系统。旧态: atlasUVs_仅在init时setAtlasUVs一次快照, 后续
         // set_pixels的rect变更对渲染不可见 → FS侧faK=旧rect采样错区域
         // (多鱼同图案/白块, slot_info gen/up=true仍绿灯的"半同步"悬案根因)。
@@ -1044,27 +1165,31 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::vector<uint32_t> px(tex->rgba.begin(),
                                  tex->rgba.begin() +
                                      (size_t)tex->w * (size_t)tex->h);
-        // 按声明执行 chroma key (素材幕色语义)
-        if (args.contains("keys") && args["keys"].is_array() &&
-            !args["keys"].empty()) {
+        // chroma key (素材幕色语义): 仅按调用方**显式声明**的 keys 执行 —
+        // 标准 chroma key 滤镜语义。通用默认=忠实贴图直传(与 fbx 查看器一致,
+        // 不透明 mesh 渲染无需键控; 无任何内容启发式自动推导)。
+        {
             fbx::FbxChromaKey keys[8];
             int nk = 0;
-            for (const auto& k : args["keys"]) {
-                if (nk >= 8) break;
-                if (!k.contains("rgb") || !k["rgb"].is_array() ||
-                    k["rgb"].size() < 3) continue;
-                for (int c = 0; c < 3; ++c)
-                    keys[nk].rgb[c] = k["rgb"][c].get<float>();
-                keys[nk].tol = k.value("tol", 0.22f);
-                keys[nk].soft = k.value("soft", 0.10f);
-                ++nk;
+            if (args.contains("keys") && args["keys"].is_array()) {
+                for (const auto& k : args["keys"]) {
+                    if (nk >= 8) break;
+                    if (!k.contains("rgb") || !k["rgb"].is_array() ||
+                        k["rgb"].size() < 3) continue;
+                    for (int c = 0; c < 3; ++c)
+                        keys[nk].rgb[c] = k["rgb"][c].get<float>();
+                    keys[nk].tol = k.value("tol", 0.22f);
+                    keys[nk].soft = k.value("soft", 0.10f);
+                    ++nk;
+                }
             }
             if (nk > 0)
                 fbx::chromaKeyPixels(px, tex->w, tex->h, keys, nk);
+            out["keysUsed"] = nk;
         }
-        // 透明区边缘扩张(防 mip/双线性拉入幕色残边)
-        if (args.contains("dilate")) {
-            float d = args["dilate"].get<float>();
+        // 透明区边缘扩张(仅显式keys产生alpha后有效果; 缺省2px无键控时零操作)
+        {
+            float d = args.value("dilate", 2.0f);
             if (d > 0.5f)
                 fbx::dilateTransparentPixels(px, tex->w, tex->h,
                                              (int)std::ceil(d));
@@ -1094,14 +1219,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 }
             }
         }
-        // #1873(#8766裁切对照实证, 翻转方向反向回退): 素材是"v=0=图像顶部"
-        // 的瓦片约定(非FBX标准bottom-up): mesh UV v∈[1,2)=第2瓦片, uvTile解码
-        // fract(v×256/texH)→槽v∈[0.5,1)=槽下半行, 直传时GL row0=stb row0=
-        // 图像顶部, 槽行=v'×H=图像行, 采样与作者素材语义逐行对齐。
-        // 实证: KumanoT(256×512)身体UV v∈[1.295,1.708]→槽行331..437=图像行
-        // 331..437=身体条带(黑底白条纹)✓; 若翻转则采图像行74..180=鳍区✗(裁切
-        // 对照图temp/strip_KumanoT.png)。256×256素材fract(v)=全图, 居中身体
-        // 条带翻转后近似遮掩 — 此前v3离线渲染"看似正确"即此因, 不构成证据。
+        // #1873: 槽直传(零变换) — setSlotFromRGBA 原样写入, 槽 row0=素材图像
+        // 顶部行(stb解码行序)。顶点UV=fbx原始值(如v∈[1,1.5] tile域)唯一事实
+        // 源, FS注入端按 row=(1-fract(v))×槽H 采样 = 与 fbx 查看器
+        // (GL翻转上传+REPEAT wrap → row=(1-frac(v))×H) 逐像素同一行序。
         bool ok = g_particleTextures->setSlotFromRGBA(
             slot, (const uint8_t*)px.data(), tex->w, tex->h);
         out["ok"] = ok;
@@ -1234,7 +1355,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             dst->textureIndex = particleTypeTexBase(type);
             g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                           g_particleMeshes->getMeshCount());
-            // #1873 鱼缸: mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
+            // #1873: mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
             // 其mesh SSBO在init时拷贝内置数据(L281 particle_ui.cpp) —
             // set_mesh必须同步重传, 否则FS系统的鱼读旧mesh+错配nv=渲染碎片
             if (g_particleSystemFS)
@@ -1243,6 +1364,116 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
+        return true;
+    }
+    // === #1873(风主#8759): fbx.model_to_particle — 单/多模型直通粒子系统 ===
+    // "列举fbx内的所有模型,获取单个模型,必须可以直接用于粒子系统模型;
+    //  贴图应该由接口自动处理" — 按 fbx.model_list 的 model 序号直通:
+    //   mesh: 各模型的全部部件按变体号一次 build+commit(原生体型, 无morph
+    //         补偿; uvTile 按贴图尺寸自动派生: h==2w 双瓦片素材 tile={w,w})
+    //   贴图: 自动幕色检测 + dilate + 直传各变体 atlas 槽(原生分辨率)
+    // 参数(单模型形态):
+    //   {path, model=序号|texture=贴图名, type, variant,
+    //    fitLength=0.432, yawQuarters=0, anim=true, max_tris=0}
+    // 批量形态(items数组 — 一次mesh commit, 免逐变体SSBO重传):
+    //   {path, type, items=[{model=,variant=}...], 其余同上}
+    if (!strcmp(op, "model_to_particle")) {
+        std::string path = args.value("path", "");
+        auto scene = fbxSceneCacheGet(path);
+        if (!scene) {
+            out["error"] =
+                "model_to_particle: no cached scene (fbx.mesh_groups first)";
+            return true;
+        }
+        int type = args.value("type", -1);
+        // 1) 模型枚举: 按材质贴图名分组(与 fbx.model_list 同构)
+        std::vector<std::pair<std::string, int>> groups;  // (texName, firstMesh)
+        for (size_t i = 0; i < scene->meshes.size(); ++i) {
+            const auto& m = scene->meshes[i];
+            std::string tn;
+            if (m.material >= 0 &&
+                m.material < (int)scene->materials.size()) {
+                int ti = scene->materials[m.material].texture;
+                if (ti >= 0 && ti < (int)scene->textures.size())
+                    tn = scene->textures[ti].name;
+            }
+            if (tn.empty()) continue;
+            if (groups.empty() || groups.back().first != tn)
+                groups.push_back({tn, (int)i});
+        }
+        // 2) 解析 items(单模型形态归一为1项)
+        struct Item { int model; int variant; };
+        std::vector<Item> items;
+        if (args.contains("items") && args["items"].is_array()) {
+            for (const auto& it : args["items"]) {
+                Item it2;
+                it2.model = it.value("model", -1);
+                it2.variant = it.value("variant", 0);
+                items.push_back(it2);
+            }
+        } else {
+            Item it2;
+            it2.model = args.value("model", -1);
+            it2.variant = args.value("variant", 0);
+            items.push_back(it2);
+        }
+        // 3) 逐项解析 texName + uvTile(按各贴图尺寸自动派生) + variants
+        json vars = json::array();
+        json texJobs = json::array();
+        std::map<std::string, std::pair<int, int>> texDimsMap;
+        for (auto& it : items) {
+            std::string texName = args.value("texture", "");
+            if (texName.empty()) {
+                if (it.model < 0 || it.model >= (int)groups.size()) {
+                    out["error"] = "model_to_particle: bad model idx " +
+                                   std::to_string(it.model) + " (0.." +
+                                   std::to_string((int)groups.size() - 1) + ")";
+                    return true;
+                }
+                texName = groups[it.model].first;
+            }
+            if (!texDimsMap.count(texName)) {
+                for (const auto& t : scene->textures)
+                    if (t.name == texName) {
+                        texDimsMap[texName] = {t.w, t.h};
+                        break;
+                    }
+            }
+            vars.push_back({{"variant", it.variant}, {"texture", texName}});
+            texJobs.push_back({{"variant", it.variant},
+                               {"texture", texName}});
+        }
+        json args2 = args;
+        args2["variants"] = std::move(vars);
+        args2["uvRaw"] = true;   // UV=fbx原始值唯一事实源(渲染端按上传语义适配)
+        args2.erase("uvTile");
+        if (!args2.contains("fitLength"))
+            args2["fitLength"] = 0.432;
+        if (!args2.contains("anim"))
+            args2["anim"] = true;
+        json meshOut = json::object();
+        if (!rpcParticle("set_mesh_fbx", args2, meshOut) ||
+            !meshOut.value("ok", false)) {
+            out["mesh"] = std::move(meshOut);
+            out["error"] = "model_to_particle: mesh build failed";
+            return true;
+        }
+        out["mesh"] = std::move(meshOut);
+        // 4) 贴图自动处理(自动幕色+dilate+直传atlas槽), 逐变体
+        json texOuts = json::array();
+        bool texOk = true;
+        for (auto& tj : texJobs) {
+            json args3 = args;
+            args3["texture"] = tj["texture"];
+            args3["variant"] = tj["variant"];
+            args3["type"] = type;
+            json o3 = json::object();
+            rpcParticle("set_texture_fbx", args3, o3);
+            texOk = texOk && o3.value("ok", false);
+            texOuts.push_back(std::move(o3));
+        }
+        out["textures"] = std::move(texOuts);
+        out["ok"] = texOk;
         return true;
     }
     // === #1873(风主): fbx 几何直写 mesh 库 — 薄封装(json↔库层API) ===
@@ -1274,20 +1505,22 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bp.fitLength = args.value("fitLength", 0.0f);
         bp.uvBodyU = args.value("uvBodyU", 0.0f);
         bp.uvWrap = args.value("uvWrap", false);
-        // #1873(风主#8752): 瓦片域UV解码尺寸[瓦片w,h]px — 真实素材瓦片≠整图
-        // (256×512图集=2个256px瓦片), uvTile声明后按 fract(uv×tile/tex) 解码,
-        // 修复非方形素材上下半区互换=「贴图完全错误」。缺省{0,0}=off。
+        // 显式uvTile声明(#8752): 瓦片域UV按声明瓦片尺寸[瓦片w,h]px解码
+        // fract(uv×tile/tex) — "v=0=图顶"瓦片约定素材(内置鱼群皮肤图)用。
+        // 缺省{0,0}=off。uvRaw=true时全部忽略(UV原样)。
         if (args.contains("uvTile") && args["uvTile"].is_array() &&
             args["uvTile"].size() >= 2 && args["uvTile"][0].is_number() &&
             args["uvTile"][1].is_number()) {
             bp.uvTile[0] = args["uvTile"][0].get<float>();
             bp.uvTile[1] = args["uvTile"][1].get<float>();
         }
-        // #1873 鱼缸(风主): uvRaw=保留来源原生UV — 内置粒子类型的UV是"分区编码"
-        // (tag=floor(u): 尾/背鳍/胸鳍/腹鳍/身体, ufrac=沿体长), fbx素材UV是该素材
-        // 自己的tile域皮肤图坐标, 二者语义无关。uvRaw=true时本体不做分区平移,
-        // 由注入端(VS/FS钩子)按原生UV直采本槽位贴图 + 自绘动画/皮肤。
+        // uvRaw=UV完全原样(fbx原始tile域值如v∈[1,1.5]) — 内置粒子类型的UV是
+        // "分区编码"(tag=floor(u)), fbx素材UV语义无关。uvRaw=true时本体不做
+        // 任何UV改写, 渲染端按上传语义适配(gpuscene链/FS注入钩子)。
         bp.uvRaw = args.value("uvRaw", false);
+        // #1873(#8767): flipY背腹翻转 — 来源几何背部与引擎+Y约定相反时声明
+        // (翻转后camPitch俯仰视图/顶光受光语义正确化)
+        bp.flipY = args.value("flipY", false);
         bp.maxTris = args.value("max_tris", 0);
         bp.wantAnim = args.value("anim", false);
         // 每fsv体型morph预补偿表 [[x,y,z]×10] (可选; VS端mpos*=fs3还原)
@@ -1338,7 +1571,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 e["anim"] = {{"tailZ", b.tailZ}, {"pectZ0", b.pectZ0},
                              {"pectZ1", b.pectZ1}, {"pectX", b.pectX},
                              {"bodyHalfW", b.bodyHalfW}};
-            // #1873 鱼缸: 部件分段(名+归一化域bounds+最终UV矩形) — lua按几何/
+            // #1873: 部件分段(名+归一化域bounds+最终UV矩形) — lua按几何/
             // UV定位鳍/尾/眼动画域(注入GLSL按部件自绘形变用)
             json pj = json::array();
             for (const auto& ps : b.parts) {
@@ -1355,44 +1588,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["variants"] = std::move(vj);
         return true;
     }
-    // === #1873 临时调试: pm_dump_v — dump变体顶点流(验证后删除) ===
-    if (!strcmp(op, "pm_dump_v")) {
-        int type = args.value("type", -1);
-        int variant = args.value("variant", 0);
-        if (!g_particleMeshes || !particles::particleRouteActive()) {
-            out["error"] = "pm_dump_v: not ready";
-            return true;
-        }
-        auto* pm = &g_particleMeshes->getMesh(type);
-        if (!pm->valid()) { out["error"] = "pm_dump_v: invalid mesh"; return true; }
-        out["ok"] = true;
-        out["nverts"] = (int)pm->vertices.size();
-        out["nidx"] = (int)pm->indices.size();
-        out["nvo"] = (int)pm->variantOffsets.size();
-        out["offsets"] = pm->variantOffsets;
-        size_t v0 = 0, v1 = pm->vertices.size();
-        if (pm->variantOffsets.size() >= 2) {
-            int nVar = (int)pm->variantOffsets.size() - 1;
-            int mv = variant < nVar ? variant : nVar - 1;
-            if (mv < 0) mv = 0;
-            v0 = (size_t)pm->variantOffsets[mv];
-            v1 = (size_t)pm->variantOffsets[mv + 1];
-        }
-        out["v0"] = (int)v0; out["v1"] = (int)v1;
-        std::vector<float> xyz;
-        xyz.reserve((v1 - v0) * 3);
-        for (size_t i = v0; i < v1 && i < pm->vertices.size(); ++i) {
-            xyz.push_back(pm->vertices[i].x);
-            xyz.push_back(pm->vertices[i].y);
-            xyz.push_back(pm->vertices[i].z);
-        }
-        const char* b64 = fccrpc::b64Encode(
-            (const uint8_t*)xyz.data(), xyz.size() * sizeof(float));
-        out["xyz_b64"] = b64;
-        delete[] b64;
-        return true;
-    }
-    // === #1873 鱼缸: restore_mesh — 恢复指定type的内置程序mesh(撤销set_mesh) ===
+    // === #1873: restore_mesh — 恢复指定type的内置程序mesh(撤销set_mesh) ===
     // 关闭扩展时还原内置粒子特效观感; 贴图恢复走 ensure_slots(重新程序生成)。
     if (!strcmp(op, "restore_mesh")) {
         int type = args.value("type", -1);
@@ -1614,7 +1810,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "kill_type: invalid type";
             return true;
         }
-        // #1873: 双系统一并清 (FS 全屏鱼缸的永生粒子同样需要清场)
+        // #1873: 双系统一并清 (FS 扩展发射器的永生粒子同样需要清场)
         rpcOnOwnerAsync([type] {
             g_particleSystem->killTypeParticles(type);
             if (g_particleSystemFS) g_particleSystemFS->killTypeParticles(type);
@@ -1678,7 +1874,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
     // === #1815: 发射器管理(Lua远程添加/删除/查询粒子发射器) ===
-    // === #1873(风主"鱼缸全屏"): FS 双系统路由 — 与 particle_ui.cpp 的
+    // === #1873: FS 双系统路由 — 与 particle_ui.cpp 的
     // kFsIdBase 高位标记约定一致: emitPositionMode==5 或 args.system=="fs"
     // → 发射器加入 g_particleSystemFS(全屏独立世界), 返回 id 带高位偏移;
     // remove/kill_type/info 按同一约定解析路由。FS 未就绪回退主系统。
@@ -1710,7 +1906,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 不经过面板 → 脚本创建的发射器鼠标交互恒为面板残留值(默认-0.2轻排斥) =
         // "鼠标交互无效/只能驱离不能吸引"根因。此处按声明写入(缺省不动=零回归)。
         // 多发射器共享同一 uMouse.z 全局通道: 同批脚本应声明同一极性强度
-        // (鱼缸=整体一套交互极性), 需要 per-emitter 差异化时由注入代码按
+        // (扩展=整体一套交互极性), 需要 per-emitter 差异化时由注入代码按
         // extra.y(发射器索引)自行取 emitters[] 的 velParams.z 做幅度缩放。
         if (args.contains("mouseAttract") && g_particleUI) {
             float ma = args["mouseAttract"].get<float>();
@@ -1755,13 +1951,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             // #1873修复(#8729): 与面板slot删除(particle_ui L1892)同语义 —
             // 移除发射器时其存量粒子一并定向清除。鱼/鸟等 lifeOverride=30
             // (cs_emit=1e5≈27.7h)的永生粒子若只停发射不清场, 会积压成
-            // 幽灵群(实测: 移除鱼缸发射器后95条永生鱼滞留)。
+            // 幽灵群(实测: 移除扩展发射器后95条永生粒子滞留)。
             sys->killEmitterParticles({raw});
         });
         out["ok"] = true;
         return true;
     }
-    // === #1873 鱼缸: emitters.update — 已存在发射器的部分字段修补(通用API) ===
+    // === #1873: emitters.update — 已存在发射器的部分字段修补(通用API) ===
     // args: {id, ...字段} — id语义同emitters.remove(0x40000000位=FS系统)。
     // 只修补出现的字段(缺省不动), 供扩展对场景sidecar遗留配置做定向自愈
     // (如 vfxF=0冻结鱼 / gravity>0沉底 / viewAngle俯视), 不必拆除重建发射器。
@@ -1826,7 +2022,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         rpcOnOwnerAsync([fs] {
             if (fs) { g_particleSystemFS->clearEmitters(); return; }
             g_particleSystem->clearEmitters();
-            // #1873 鱼缸: 主系统clear同步清面板slot组记录 — 否则
+            // #1873: 主系统clear同步清面板slot组记录 — 否则
             // syncAllEmitterTransforms每帧按slot组+面板默认参数重建发射器,
             // lua RPC管理的发射器体系被面板默认鱼顶替(发射器管理状态复位语义)
             if (g_particleUI) g_particleUI->clearPanelSlotGroups();

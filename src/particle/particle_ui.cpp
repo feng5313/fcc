@@ -223,7 +223,7 @@ static bool pSliderInt(const char *label, int *v, int mn, int mx,
 }
 
 // #8716(风主): 带微调按钮的整型下拉框 — "模型分类"从滑条改下拉框
-// (36变体级动态域如鱼缸, 滑条拖不准也看不全名)。布局与pSliderInt一致
+// (36变体级动态域, 滑条拖不准也看不全名)。布局与pSliderInt一致
 // (<微调按钮> <下拉框> <微调按钮> + 右侧标签), 数据源/语义完全同构:
 // items[i-mn] = 值i的显示名。
 static bool pComboInt(const char *label, int *v, int mn, int mx,
@@ -642,6 +642,18 @@ void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
   if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // #1873R3: 16→256
   paramTexIdx_ = texIdx;
+  // #1873(风主#8766): 动态类型变体推荐粒数 — select_variant与UI下拉同语义
+  if (selectedType_ >= (int)ParticleType::Count && texIdx > 0) {
+    int rc = ParticleRegistry::instance().variantRecommendedCount(
+        selectedType_, texIdx - 1);
+    if (rc > 0)
+      particleCount_ = rc;
+    // #1873(风主13:52): 变体尺寸默认(巨鱼3/小鱼10) — 同count变体切换语义
+    float szDef = ParticleRegistry::instance().variantSizeDefault(
+        selectedType_, texIdx - 1);
+    if (szDef >= 0.0f)
+      paramSize_ = szDef;
+  }
   pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
   rebuildCurrentSlotEmitter();
   currentPreset_ = -1;
@@ -735,6 +747,12 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     }
   }
   TypeParams tp = getDefaultParams((ParticleType)typeIdx);
+  // #1873(风主#8766): 动态注册类型默认参数=registry注册快照(defaultsFrom克隆) —
+  // 与rpcMakeEmitter同源(旧版对动态id取cast垃圾值=面板/RPC/发射器默认三不一致)
+  if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
+    const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+    if (tm) tp = tm->defaults.params;
+  }
 
   // === 全量重置: 禁止上一类型参数串味 ===
   windStrength_ = 3.0f;   // #1654: 风力默认3
@@ -767,6 +785,17 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   vfxD_ = getDefaultVfxD((ParticleType)typeIdx);
   vfxE_ = getDefaultVfxE((ParticleType)typeIdx);
   vfxF_ = getDefaultVfxF((ParticleType)typeIdx);
+  // #1873(风主#8766"修改特效参数默认值"): 动态注册类型 — vfx默认先取registry
+  // 快照(defaultsFrom克隆); 面板声明的default在下方公共默认值之后应用
+  // (声明值获胜; 与rpcMakeEmitter/面板滑条三源一致)。
+  if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
+    const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+    if (tm) {
+      vfxA_ = tm->defaults.vfx[0]; vfxB_ = tm->defaults.vfx[1];
+      vfxC_ = tm->defaults.vfx[2]; vfxD_ = tm->defaults.vfx[3];
+      vfxE_ = tm->defaults.vfx[4]; vfxF_ = tm->defaults.vfx[5];
+    }
+  }
   if ((ParticleType)typeIdx == ParticleType::Lightning) {
     glowR_ = 0.2196f;
     glowG_ = 0.7412f;
@@ -779,6 +808,29 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   lightDirPitch_ = 0.0f; // 默认: 正面全亮 (v52: 所有粒子类型默认0)
   lightDirStr_ = 1.0f;
   mouseAttract_ = -0.2f; // 轻排斥
+  // #1873(风主#8766"修改特效参数默认值"): 动态注册类型 — 面板声明default应用
+  // (声明值获胜于克隆/公共默认; 声明vfxC默认时同步mouseAttract_极性)
+  if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
+    for (const auto& pp :
+         ParticleRegistry::instance().panelParamsOf(typeIdx)) {
+      if (!std::isfinite(pp.defV)) continue;
+      switch (pp.param[3]) {
+      case 'A': vfxA_ = pp.defV; break;
+      case 'B': vfxB_ = pp.defV; break;
+      case 'C': vfxC_ = pp.defV; mouseAttract_ = pp.defV; break;
+      case 'D': vfxD_ = pp.defV; break;
+      case 'E': vfxE_ = pp.defV; break;
+      case 'F': vfxF_ = pp.defV; break;
+      }
+    }
+    // #1873(风主14:16): 类别默认发射位置(register_type emit_mode; 鱼缸=5
+    // 全屏→FS路由) — 覆盖公共默认0; 声明-1=未声明走公共默认
+    {
+      const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+      if (tm && tm->emitModeDefault >= 0)
+        emitPositionMode_ = tm->emitModeDefault;
+    }
+  }
 
   switch ((ParticleType)typeIdx) {
   case ParticleType::Leaf:
@@ -2136,12 +2188,14 @@ void ParticleUI::renderUI() {
     (void)sel;
   }
   // #1873R3: 动态注册类型按钮(registry数据驱动 — 零硬编码)
+  // #8709(风主) i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
+  // 未注册语言回退key原文) — 与内置类型按钮 _(u8"落叶") 同语义
   {
     static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
     s_dynTypeBtns.clear();
     for (int tid : ParticleRegistry::instance().dynamicTypes()) {
         const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
-        if (tm) s_dynTypeBtns.push_back({tid, tm->name});
+        if (tm) s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
     }
     for (auto& [tid, tname] : s_dynTypeBtns)
         drawTypeBtn(tid, tname.c_str());
@@ -2295,7 +2349,7 @@ void ParticleUI::renderUI() {
         paramTexIdx_ = maxIdx;
       // 仅1种变体(maxIdx==0): 禁用
       ImGui::BeginDisabled(maxIdx == 0);
-      // #8716(风主): 滑条→下拉框 — 36变体级动态域(鱼缸)滑条拖不准也看
+      // #8716(风主): 滑条→下拉框 — 36变体级动态域滑条拖不准也看
       // 不全名; 数据源/切换路径与原滑条完全一致(paramTexIdx_变更→下方
       // prevTexIdx比较走applyTypeDefaults全路径)
       {
@@ -2373,6 +2427,20 @@ void ParticleUI::renderUI() {
           vfxC_ = getFishMouseAttract(fsvU2);
           mouseAttract_ = vfxC_;
         }
+        // #1873(风主#8766"根据鱼的种类设置合适的最大粒子数"): 动态注册类型 —
+        // 变体切换应用注册的推荐粒数(register_variant count; 如掠食鱼1-3/
+        // 群游小鱼18), 与内置鱼群变体切换同语义
+        if (selectedType_ >= (int)ParticleType::Count && paramTexIdx_ > 0) {
+          int rc = ParticleRegistry::instance().variantRecommendedCount(
+              selectedType_, paramTexIdx_ - 1);
+          if (rc > 0)
+            particleCount_ = rc;
+          // #1873(风主13:52): 变体尺寸默认(巨鱼3/小鱼10)同步应用
+          float szDef = ParticleRegistry::instance().variantSizeDefault(
+              selectedType_, paramTexIdx_ - 1);
+          if (szDef >= 0.0f)
+            paramSize_ = szDef;
+        }
         // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
           int fsv = paramTexIdx_ - 1;
@@ -2437,7 +2505,7 @@ void ParticleUI::renderUI() {
           ImGui::SetTooltip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
       } else {
         {
-          float szMin = 2.0f;
+          float szMin = 0.0f; // #1873(风主13:48): 大小滑条最小值2→0, 全类型生效
           float szMax = 150.0f;
           if (spt == ParticleType::Lightning)
             szMax = 480.0f;
@@ -2449,6 +2517,18 @@ void ParticleUI::renderUI() {
             // 全屏程序化雨丝粒径由shader物理标定, 该滑条对普通雨无效果
             szMin = 0.0f;
             szMax = 100.0f;
+          } else if (spt >= ParticleType::Count &&
+                     (int)spt < kMaxParticleTypes) {
+            // #1873(风主13:52): 动态注册类型大小滑条上限 — 变体声明
+            // sizeMax(巨鱼30)优先, 未声明=100; 最小值全局0
+            szMax = 100.0f;
+            int svSel = paramTexIdx_ - 1;
+            if (svSel >= 0) {
+              float vm = ParticleRegistry::instance().variantSizeMax(
+                  (int)spt, svSel);
+              if (vm > 0.0f)
+                szMax = vm;
+            }
           } else if (spt == ParticleType::Bird ||
                      spt == ParticleType::Leaf ||
                      spt == ParticleType::Petal ||
@@ -2681,7 +2761,7 @@ void ParticleUI::renderUI() {
     // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
     {
       ParticleType pt = (ParticleType)selectedType_;
-      // #1873 鱼缸(风主): 动态注册类别可携带"面板参数声明"(register_type
+      // #1873: 动态注册类别可携带"面板参数声明"(register_type
       // panel字段: 扩展自描述滑条=标签/vfx通道/范围/格式/提示, 数据驱动);
       // 声明存在时通用渲染之 — 核心零类型特判, 任何扩展类别可自定义参数UI。
       const auto& regPanel =
@@ -2849,7 +2929,7 @@ void ParticleUI::renderUI() {
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
           // #1776(风主#8343): 鱼群(Snow槽位)不显示通用vfxA/B/C三滑条 —
           // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
-          // #1873 鱼缸: 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
+          // #1873: 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
           // 同样跳过通用三滑条
           bool isFishPanel = (pt == ParticleType::Snow) || hasCustomPanel;
           bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
@@ -2900,7 +2980,7 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
           }
-          // #1873 鱼缸: 面板声明渲染 — 扩展类别(register_type panel)的
+          // #1873: 面板声明渲染 — 扩展类别(register_type panel)的
           // 自描述滑条(标签/vfx通道/范围/格式/提示), 与内置滑条同管线
           // (vfxX_ → applyCustomParamsToEmitters通用同步/存档)
           if (hasCustomPanel) {
@@ -3206,6 +3286,42 @@ void ParticleUI::renderUI() {
     // per-emitter 实时写入仍在下方emitter循环中
 
     if (!emitterIds_.empty() && g_particleSystem) {
+      // #1873(风主#8766"面板打开期间爆闪/参数秒回退"根治): 本块把面板
+      // 成员写入当前slot发射器, 必须变更驱动 — 打包全部被写字段与上次推送
+      // 快照比对, 无变化零写入。旧版每帧无条件全量覆写, 后果: 面板打开期间
+      // 外部修改(RPC emitters.update / 扩展watchdog自愈)一帧内被面板陈旧值
+      // 清洗(实测: 补丁vfxF=1/env=1.45落地→下一帧即回退旧值; 与扩展周期自愈
+      // 对撞=参数永不出头+每周期一帧跳变=用户所见"爆闪")。交互变更(滑条/
+      // 开关/选色)才全量推送一次, last-writer-wins语义与anyVfxChanged块一致。
+      float sf[48] = {0};
+      int si2[12] = {0};
+      {
+        const float* fp[] = {
+            &paramWindFactor_, &paramSize_,    &paramLife_,
+            &paramSpeed_,      &paramMass_,    &paramEmitRate_,
+            &paramHue_,        &paramSaturation_, &paramLightness_,
+            &paramAlpha_,      &vfxA_,         &vfxB_,
+            &vfxC_,            &vfxD_,         &vfxE_,
+            &vfxF_,            &glowR_,        &glowG_,
+            &glowB_,           &fwSfxVolume_,  &anisoR_,
+            &anisoG_,          &anisoB_,       &anisoStrength_,
+            &normalStrength_,  &lightDirRoll_, &lightDirPitch_,
+            &lightDirStr_,     &envAmbientCoef_, &breezeScale_,
+            &airwaveScale_,    &viewAngle_};
+        for (int pi = 0; pi < 33; pi++) sf[pi] = *fp[pi];
+        si2[0] = particleCount_;  si2[1] = selectedType_;
+        si2[2] = paramTexIdx_;    si2[3] = anisoMode_;
+        si2[4] = fwMaxRandomKinds_; si2[5] = paramMeshIdx_;
+        si2[6] = (int)useCustomColor_;  si2[7] = (int)normalMapEnabled_;
+        si2[8] = (int)stardustEnabled_;
+      }
+      bool panelChanged = !panelPushShadow_.valid ||
+                          memcmp(sf, panelPushShadow_.f, sizeof(sf)) != 0 ||
+                          memcmp(si2, panelPushShadow_.i, sizeof(si2)) != 0;
+      if (panelChanged) {
+        panelPushShadow_.valid = true;
+        memcpy(panelPushShadow_.f, sf, sizeof(sf));
+        memcpy(panelPushShadow_.i, si2, sizeof(si2));
       int nEm = (int)emitterIds_.size();
       for (int id : emitterIds_) {
         EmitterConfig *emp = emById(id); // #1855: 路由
@@ -3294,6 +3410,7 @@ void ParticleUI::renderUI() {
         else if (paramMeshIdx_ == 3)
           em.shape = EmitterShape::Cone;
       }
+      } // end if (panelChanged)
     }
   }
 
@@ -4540,7 +4657,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         // (旧硬钳[60,400]会改写持久化的小/大值)
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 100.0f;
-        e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 480.0f);
+        e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 480.0f);
         e.lifeOverride =
             std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.50f, 0.85f);
         // 全图发射勿把域压成 6px 点; 仅固定点模式才收窄
@@ -4562,9 +4679,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // → 上限放宽到120 保证大陨石/特写场景的体积感
       e.maxParticles = std::clamp(e.maxParticles, 1, 140);
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
-      if (e.sizeOverride <= 0.0f)
+      if (e.sizeOverride < 0.0f)
         e.sizeOverride = 10.0f;
-      e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 120.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 120.0f);
       if (e.speedOverride <= 0.0f)
         e.speedOverride = 1600.0f;
       e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
@@ -4593,9 +4710,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // 兜底仅在未设置(<=0/-999)时给类型默认, 钳制范围与UI滑条一致
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30支持小数
-      if (e.sizeOverride <= 0.0f)
+      if (e.sizeOverride < 0.0f)
         e.sizeOverride = 18.0f; // 类型默认大小18
-      e.sizeOverride = std::clamp(e.sizeOverride, 4.0f, 30.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;
       e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
@@ -4611,9 +4728,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // 钳制范围与UI滑条一致 (旧硬钳[8,60]/[10,120]/强制mass=0会改写保存值)
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30支持小数
-      if (e.sizeOverride <= 0.0f)
+      if (e.sizeOverride < 0.0f)
         e.sizeOverride = 8.0f; // #1674: 默认大小8 (原20)
-      e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;
       e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
@@ -4627,10 +4744,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // 保持下方专属分支放宽到800 — 不可并入此if否则吃掉鱼群上限)
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4)
-        e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
+        e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
       // #1699 鱼群(t6): 七种鱼跨小杂鱼~鲸鱼大型化(鲨340px/鲸380px), 上限与UI滑条一致放宽到800
+      // #1873(风主): 大小最小值2→0全类型生效 — 0=合法值(不可见), 未设置(<0)→类型默认
       else if (t == 6)
-        e.sizeOverride = std::clamp(e.sizeOverride, 10.0f, 800.0f);
+        e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 800.0f);
     }
   }
   {
@@ -4861,7 +4979,7 @@ void ParticleUI::ensureWaterRippleParticle() {
   // #1873(风主#8729"用户槽被吃"根治): 零面板成员触碰 — 旧版经
   // applyTypeDefaults(Ripple,true) 改写全部共享面板成员(selectedType_/active_/
   // vfx*…), 其尾部 rebuildCurrentSlotEmitter() 按水波默认重建用户当前槽
-  // (如鱼缸type17)=场景槽位被吃, 且 pendingKillAll 每帧清屏; 再叠加
+  // (动态注册类型如type17)=场景槽位被吃, 且 pendingKillAll 每帧清屏; 再叠加
   // setMembersFromSettings/backup恢复 与面板渲染竞态。现改为
   // makeRippleAutoSlotSettings() 直构 + createCustomEmitter 直调(仅读传入s,
   // 面板无关); setupEnvironment 保留(实证只写env边界+scope尺寸, 零成员触碰,

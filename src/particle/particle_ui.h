@@ -449,6 +449,19 @@ private:
   float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
   float envAmbientCoef_ = 1.0f; // 环境光系数: 0~2, 默认1.0
 
+  // #1873(风主#8766"面板打开期间鱼爆闪/参数秒回退"根治): renderUI的
+  // 面板参数→emitter推送必须变更驱动。旧版每帧无条件全量覆写 emitterIds_
+  // 的发射器 — 面板打开期间任何外部修改(RPC emitters.update/扩展watchdog
+  // 自愈)一帧内即被面板陈旧成员值清洗。快照=上次推送时的面板成员打包,
+  // 无变化则零写入(外部修改存活), 变化则全量推送一次(last-writer-wins,
+  // 与anyVfxChanged块语义一致)。
+  struct PanelPushShadow {
+    bool valid = false;
+    float f[48];
+    int i[12];
+  };
+  PanelPushShadow panelPushShadow_;
+
   // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
   bool stardustEnabled_ = false;
 
@@ -568,7 +581,7 @@ public:
   // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
   // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
   void setPanelVariant(int texIdx);
-  // #1873 鱼缸: 清面板slot组记录(emitterIds_+slotEmitterGroups_) — RPC
+  // #1873: 清面板slot组记录(emitterIds_+slotEmitterGroups_) — RPC
   // emitters.clear消费。否则syncAllEmitterTransforms每帧按slot组重建面板
   // 默认参数发射器, 顶替lua RPC管理的发射器(主系统被默认鱼污染)
   void clearPanelSlotGroups();

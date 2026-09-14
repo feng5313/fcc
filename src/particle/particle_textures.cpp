@@ -1354,7 +1354,7 @@ void ParticleTextureManager::relayout() {
     //   段级声明先把6个256×512槽翻转成256×256、逐槽声明再翻转回来, 排队一次
     //   relayout; 此时最终s_slotDims与启动布局(dyn_slots.txt持久化)完全一致。
     //   旧版无条件wipe slotGenerated_/slotUploaded_ + computeLayout删GPU纹理/
-    //   重建空CPU页 → 已上传的全部贴图(鱼缸36槽+内置程序槽)被毁, 而调用方
+    //   重建空CPU页 → 已上传的全部贴图(扩展36槽+内置程序槽)被毁, 而调用方
     //   (fish.lua)已收敛(resReady=true)不再补传 = 全部鱼隐形/贴图错误。
     //   现试算新布局(纯CPU): 与当前entry逐一相同 → 仅清异步队列零破坏退出
     //   (GPU纹理/CPU像素页/生成上传标志全保留)。
