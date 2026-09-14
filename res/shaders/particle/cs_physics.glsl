@@ -2505,28 +2505,41 @@ void main(){
         // targetF(pos+cruiseDir×10000)不受影响; 平视(viewCosF=1)恒等。
 
         // === #1778R3/R6(风主): 鼠标交互转向(非mode3) — 目标方向朝期望行进向
-        // 偏转(驱离=背离鼠标; 吸引=穿掠/回转目标方向), seek把鱼体拉转向=头≡vel;
+        // 偏转(吸引=穿掠/回转目标方向), seek把鱼体拉转向=头≡vel;
         // 驶出影响域steerW归零回原目标。
-        // #1790R3: 混合上限随转身权重连续插值 — 敏捷段(驱离/穿掠冲刺)0.88=
-        // 目标大比例贴期望向=急速掉头/直线冲刺; 回转段0.70=保留30%原向分量=
-        // 弧线急转不甩头(#1871: 0.55→0.70 抢食急转主导)。
+        // #1790R3: 吸引混身上限随转身权重插值 — 敏捷段0.88直线冲刺;
+        // 回转段0.70=保留30%原向分量=弧线急转不甩头。
+        // #1873R9f(#8807风主钦定行为状态机): **检测到驱离=行为切换为逃离**
+        // — 逃离不是"原目标偏转88%"(旧mixCap=0.88留12%原向分量: seek仍
+        // 拉向鼠标=力对撞减速/卡住/原地横跳), 而是**目标整体改写为背离
+        // 鼠标的远点**(行为状态替换: 鱼的全部寻的力都指向逃离方向),
+        // 配合vmin保持(下方)与速度强化×(1+1.2w)=果断加速逃离; 域钳兜底
+        // 保留(逃离点clamp域内, 防指域外被边界拦截振荡)。
         if(fishSteerW > 0.001 && fishModeF != 3 && !schoolShow){
+            if(fishSteerOrbit < 1.5){
+                // — 驱离: 逃离行为状态(目标=背离鼠标600px远点, 整体改写) —
+                vec2 fleeDirF = normalize(fishSteerDir2 + vec2(1e-4, 0.0));
+                targetF.xy = pos.xy + fleeDirF * max(600.0 * pxS, csL + 400.0);
+                targetF.xy = clamp(targetF.xy,
+                                   boundsCnF.xy - boundsExtF.xy * 0.92,
+                                   boundsCnF.xy + boundsExtF.xy * 0.92);
+            } else {
             vec2 curSteer = targetF.xy - pos.xy;
             float csL = length(curSteer);
             if(csL > 1.0){
-                float orbC = fishSteerOrbit > 1.5 ? fishSteerOrbit - 2.0 : fishSteerOrbit;
+                float orbC = fishSteerOrbit - 2.0;
                 float mixCap = mix(0.88, 0.70, orbC);
                 vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
                                           min(fishSteerW * mixCap, mixCap)));
                 targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
                 // #1869(风主#8621"原地快速旋转/抖动")R2d: 偏转后目标clamp回
-                // 域盒±0.92 — 交互期望向(驱散背离/吸引回转)可指域外, 旧无限
-                // 约束=seek持续外拉+域钳位置拦截=边界振荡原地抖动转弯(数值
-                // 模拟: mode1速度硬翻转+mode4反弹1.5叠加seek外拉)。与目标
-                // 软收缩带(0.70eXY)同语义硬兜底; mode4内接方0.7071r恒在圆内。
+                // 域盒±0.92 — 交互期望向可指域外, 旧无限约束=seek持续外拉+
+                // 域钳位置拦截=边界振荡原地抖动转弯。与目标软收缩带同语义
+                // 硬兜底; mode4内接方0.7071r恒在圆内。
                 targetF.xy = clamp(targetF.xy,
                                    boundsCnF.xy - boundsExtF.xy * 0.92,
                                    boundsCnF.xy + boundsExtF.xy * 0.92);
+            }
             }
         }
 
@@ -2918,9 +2931,13 @@ void main(){
                 // 位置两侧抖动根因; 消亡鱼应静止渐隐(⊥)或滑行渐隐(∥)
                 float vminF = maxSpdF * (isSchool ? 0.55 : 0.45);
                 // #1869 R2f: 掉头中(夹角>75°)豁免vmin — 旧恒拉0.55×maxSpd=
-                // 鱼被迫恒速完成小半径掉头=观感原地转(dump: 速度矢量20px半径
-                // 螺旋, vmin钳是帮凶); 减速转身是鱼类掉头本能(非C-start)。
-                if(cosSeekF < 0.25) vminF = 0.0;
+                // 鱼被迫恒速完成小半径掉头=观感原地转; 减速转身是鱼类掉头本能。
+                // #1873R9e(#8807风主"向鱼头驱离→减速/卡住/俯仰抖"根治):
+                // **鼠标交互驱离期不豁免vmin**(风主钦定"检测到驱离=行为切换
+                // 为逃离"+"不减速掉头+大幅摆尾") — 掉头期速度保持≥0.45巡航
+                // 不穿零(C-start甩尾: 头快速转走+速度不塌+beatE满档大幅摆尾),
+                // 非交互掉头仍走R2f减速本能豁免。
+                if(cosSeekF < 0.25 && fishSteerW <= 0.001) vminF = 0.0;
                 if(maxSpdF > 1.0 && spd3F < vminF && spd3F > 0.01
                    && life > 0.7) vel *= vminF / spd3F;
             }
