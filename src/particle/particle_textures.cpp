@@ -1452,6 +1452,44 @@ void ParticleTextureManager::relayout() {
     // 真实重建后内置程序槽全裸 → 重排队再生(异步; 动态域跳过, 由外部上传
     // set_pixels/set_texture_fbx按既有重试语义回填)
     ensureSlots(0, TEX_DYN_BASE);
+    // #1873R8(#8807风主"十几秒才出鱼+非常卡顿"): txt全量重写=仅本次活跃段 —
+    // 旧版追加式持久化让废弃段(扩展注册数量变化后基址漂移的旧段)永远残留:
+    // txt段集≠本次声明段集 → 下次启动布局必含垃圾占位段 → 声明必changed →
+    // 每次启动必真实重建(167内置槽全量重生成=数秒卡顿+鱼延迟出生)。
+    // 重写后: 扩展注册时序稳定的常规启动, 本次txt=本次声明 → changed=false
+    // → 零排队零重建 → cache直接命中(启动快, 零卡顿)。段扩展增删时仍
+    // 一次重建(不可避免, 布局真实变化)。
+    {
+        char exePath2[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exePath2, MAX_PATH) > 0) {
+            char* slash2 = strrchr(exePath2, '\\');
+            if (slash2) {
+                *slash2 = '\0';
+                std::string p2 = std::string(exePath2) + "\\.cache\\dyn_slots.txt";
+                FILE* fw2 = fopen(p2.c_str(), "w");
+                if (fw2) {
+                    fprintf(fw2, "# dyn slot dims v1 (base count w h)\n");
+                    int i = TEX_DYN_BASE;
+                    while (i < TEX_SLOT_CAPACITY) {
+                        if (s_slotDims[i].w > 0 && s_slotDims[i].h > 0) {
+                            int j = i;
+                            while (j < TEX_SLOT_CAPACITY &&
+                                   s_slotDims[j].w == s_slotDims[i].w &&
+                                   s_slotDims[j].h == s_slotDims[i].h)
+                                j++;
+                            fprintf(fw2, "%d %d %d %d\n", i, j - i,
+                                    s_slotDims[i].w, s_slotDims[i].h);
+                            i = j;
+                        } else {
+                            i++;
+                        }
+                    }
+                    fclose(fw2);
+                    dbgPrint("[ptex] relayout: dyn_slots.txt全量重写=仅本次活跃段\n");
+                }
+            }
+        }
+    }
     dbgPrint("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
 }
 
