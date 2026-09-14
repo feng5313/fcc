@@ -3891,6 +3891,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         //   有效区永久丢失→粒子"消失又闪现"): ①fill CS物理填哨兵 ②纯排序
         //   条目只在数组内重排, 最终升序哨兵沉尾, 零丢失。
         //   键=-z升序=z降序=远(z大)先画, over混合正确。
+        //   #1909: 家族A(叶/瓣/蒲/纸/鸟/雹/昆虫/动态非鱼)键=环绕相机(场景中心
+        //   旋转半径cameraDist, 恒朝向中心≈世界绕中心Rx(camPitchAng))旋转后深度
+        //   (与vs_particle_mesh旋转pos同键, 参照烟花bbsort); 鱼/体积类保持-z。
         //   排序范围=nextPow2(max(lastMeshAlive_, 本帧实例数上限…))覆盖VS读取
         //   的全部槽位 [0, lastMeshAlive_), 哨兵槽VS端过滤。
         rMark2(4);   // head+compact+回读完成
@@ -3915,10 +3918,19 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             glUseProgram(gpu_->sortProgram);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+            // #1909: 家族A键=相机旋转后深度(per-emitter视角) — 与bbSort同源:
+            // 绑emitter SSBO + 上传uViewAngle/uEmitterWindCount/uBehaviorAlias
+            // (uploadTypeUniforms含uBehaviorAlias; 未声明uniform自动跳过)
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+            uploadTypeUniforms(gpu_->sortProgram);
             GLint scLoc = myGetUniformLocation(gpu_->sortProgram, "uCount");
             GLint stLoc = myGetUniformLocation(gpu_->sortProgram, "uStage");
             GLint spLoc = myGetUniformLocation(gpu_->sortProgram, "uPass");
+            GLint vaLocM = myGetUniformLocation(gpu_->sortProgram, "uViewAngle");
+            GLint wcLocM = myGetUniformLocation(gpu_->sortProgram, "uEmitterWindCount");
             if (scLoc >= 0) myUniform1i(scLoc, padded);
+            if (vaLocM >= 0) myUniform1f(vaLocM, viewAngle_);
+            if (wcLocM >= 0) myUniform1i(wcLocM, emitterWindCount_);
             int sortGroups = (padded + 255) / 256;
             for (int k = 2; k <= padded; k <<= 1) {
                 for (int j = k >> 1; j > 0; j >>= 1) {
