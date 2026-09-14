@@ -1608,6 +1608,18 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.anisoParams[0] = em.anisoR;
         g.anisoParams[1] = em.anisoG;
         g.anisoParams[2] = em.anisoB;
+        // #8774v3(风主"各向异性完全看不出"根因): anisoParams.w=strength在
+        // 结构注释(#1667 L1317"xyz=颜色 w=strength")中声明但从未打包 —
+        // GPU端strength恒0=per-emitter各向异性全链失效铁证。补齐。
+        g.anisoParams[3] = em.anisoStrength;
+        // #8774v3: normalWind[4]同源遗漏 — 声明(x=normalMapOn, y=normalStrength,
+        // z=breeze, w=airwave)后无任何写入, GPU恒读栈值/0: 法线贴图开关无效 +
+        // 云雾/烟雾(t11/12)per-emitter微风/声浪系数失效(vs_type_deform L975-981
+        // 从SSBO读z/w)。补齐打包。
+        g.normalWind[0] = em.normalMapEnabled ? 1.0f : 0.0f;
+        g.normalWind[1] = em.normalStrength;
+        g.normalWind[2] = em.breezeScale;
+        g.normalWind[3] = em.airwaveScale;
         // #7949: 一次性平移增量 (十字星拖动/位置滑条变化) — GPU应用后CPU清零
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
