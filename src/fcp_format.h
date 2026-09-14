@@ -21,6 +21,12 @@
 //          visibility="hidden" fcc_locked="1" fcc_curves="..." opacity="1.0" x="0" y="0"
 //          fcc_anim_frame="1" fcc_anim_src="data/anim.avif" fcc_anim_idx="0"
 //          fcc_frame_dur="100" fcc_frame_interp="none"/>
+//
+// P7 版本兼容：根元素 <image> 恒写 fcc_version="N"（写路径=当前
+// kFcpFormatVersion，src/compat.h 单一定义点）；metadata.json 恒含
+// format_version。读路径：属性缺失=按 v1 处理（历史文件）；未知更高版本
+// → FcpDocument::formatVersion > kFcpFormatVersion，调用方（编辑器）应
+// 只读打开（写功能禁用，docs/pay.md §4.7）。
 // ============================================================================
 #include <cstdint>
 #include <string>
@@ -144,6 +150,9 @@ struct FcpDocument {
     std::string metadataJson;              // metadata.json 内容（可空, .fcc.json sidecar）
     std::vector<FcpMetadataItem> metadataItems; // #7407: 用户元数据条目(文本/二进制/音频)
     FcpAnimSettings anim;                  // 动画全局设置
+    // P7: stack.xml 根元素 fcc_version（缺失=1 历史文件；> kFcpFormatVersion
+    // = 未知更高版本 → 调用方只读打开，写功能禁用）
+    int formatVersion = 1;
     bool loaded = false;
 
     // #7407: 是否存在音频元数据条目(看图/预览自动播放判定用)

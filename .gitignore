@@ -93,3 +93,6 @@ VERSION
 output9.txt
 /.fcc_cache/
 fcc.json
+secrets/
+*.dec.cpp
+*.pem

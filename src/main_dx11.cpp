@@ -53,6 +53,8 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "fcp_format.h"
 #include "screenshot_tool.h"
 #include "self_installer.h"  // #1637: 自安装单文件(--installer/安装GUI)
+#include "updater.h"         // P5: 自动更新(--update-orchestrate stage 编排 + init)
+#include "crash_report.h"    // P6: 崩溃捕获/报告/issue 提交/加星检测(docs/pay.md §4.6)
 #include "env.h"             // #1815: 全局状态统一单例(远程调试)
 #include "fcc_rpc.h"         // #1815: 通用RPC分发(app/env/particle/fbx域)
 #include "debug_server.h"    // #1815: --debug-server HTTP调试服务 + --host客户端
@@ -77,6 +79,18 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "gif_player.h"
 #include "webp_player.h"
 #include "cursor_player.h"
+
+// 付费体系唯一明文入口（src/pay/pay_stub.h，实现位于 *.cpp.enc 密文模块）。
+// 明文侧禁止 include pay_core.h 等密文模块内部头
+// （金额/资格语义不得泄漏到密文模块之外，docs/pay.md §3.1 / §4.1.3）。
+// P4：通道安装同样以本地声明触发（不 include pay_channel.h——该头引 pay_ui.h，
+// decryptset 降级态下 pay_ui.h 为空头会导致 main_dx11 编译断链）。
+#include "pay/pay_stub.h"
+namespace pay {
+namespace channel {
+void install();
+}
+}
 
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
 extern "C" void *dx11GetTextureSRV(uint32_t handle);
@@ -1332,6 +1346,12 @@ int main(int argc, char **argv) {
   // WM_QUIT/shouldExit检查/错误退出)统一先排干待打印的 --lua 结果
   g_fccPreExitHook = fccLuaPumpDrainOnExit;
 
+  // ---- P6 崩溃捕获（docs/pay.md §4.6）：UEF 后装者生效 → 必须在
+  // backward::SignalHandling 之后安装；filter 内零 CRT/零堆/零锁，写失败放弃。
+  // 覆盖范围：全部线程的未处理异常（含 CLI 子命令/插件阶段）；
+  // 诚实声明：堆损坏 __fastfail 等绕过 SEH 的致命错误无法捕获。----
+  crashrep::installFilter();
+
   s_appArgc = argc;
   s_appArgv = argv;
   g_fccBootT0 = platformGetTime();   // Z6c-v2: 启动计时基准(诊断/measure消费)
@@ -1451,6 +1471,20 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
+  // ---- P5 自动更新: --update-orchestrate <plan> stage 编排进程 ----
+  // 更新发起进程退出前复制自身到 %TEMP% 并以本参数拉起（见 updater.h 文件头）。
+  // 必须极早拦截：stage 以 %TEMP% 副本运行，无插件/shader/i18n 环境，
+  // 仅做「等待安装器→校验版本→重启/回滚」纯 Win32 编排，不进任何 UI。
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--update-orchestrate") != 0) continue;
+    const char* plan = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1] : nullptr;
+    if (!plan) {
+      cliPrint("%s", _("错误: --update-orchestrate 需要计划文件路径\n"));
+      fccForceExitNow(1);
+    }
+    fccForceExitNow(upd::runOrchestrator(plan));
+  }
+
   // ---- #1637 自安装: --installer <target> 生成安装程序版 ----
   // exe 尾部附加全部需安装文件(不压缩) + 文件表 + 标记; 生成后退出。
   // 安装版/已安装版均可执行(安装版会先剥离旧尾部取基础 exe)。
@@ -1563,6 +1597,7 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--installer") ||  // #1637: 生成安装程序(CLI)
           !strcmp(argv[i], "--i18n-dump") ||  // #1797: 导出翻译表(CLI)
+          !strcmp(argv[i], "--update-orchestrate") ||  // P5: 更新stage编排(CLI)
           !_stricmp(argv[i], "/S") ||         // #1869: 静默安装 — 失败详情
           !_stricmp(argv[i], "-S") ||         //   (shader编译错误等)必须打到
                                               //   build.bat 控制台(AttachConsole)
@@ -1737,6 +1772,17 @@ int main(int argc, char **argv) {
         registerOneExtension(exePath, ext);
     }
     cliPrint(_("文件类型关联完成\n"));
+    fccForceExitNow(0);
+  }
+
+  // 付费卸载事件（fcc_uninstaller RunCmd 触发；无 UI 无输出）：由 pay_core
+  // （P2 起 *.cpp.enc 密文入库）写 unl=now、counter++ 并同步三副本后立即退出。
+  // 明文侧仅此触发点，不含任何金额/资格语义（docs/pay.md §4.1.3）。
+  // 注：声明而非 include pay_core.h —— 明文模块禁止触碰密文模块内部头（§3.1）。
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--pay-uninstall-event") != 0)
+      continue;
+    pay::notifyUninstallEvent();
     fccForceExitNow(0);
   }
 
@@ -2116,6 +2162,14 @@ int main(int argc, char **argv) {
     dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
   }
 
+  // ---- 付费体系启动接线（docs/pay.md §8 P2）：参数解析后、UI 前，明文侧仅触发 ----
+  // 三副本仲裁/删除期折算/落账重算由密文内核（src/pay/*.cpp.enc）完成；
+  // 早于全部窗口创建与渲染循环（此处之后才是 I18n/设置/UI 初始化）。
+  pay::init();
+  // P4：注册支付通道传输与取消钩子（alipay 当面付 / PayPal Orders；
+  // 通道网络仅在 worker 线程执行，凭据/签名逻辑全在密文侧）。
+  pay::channel::install();
+
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
@@ -2132,6 +2186,17 @@ int main(int argc, char **argv) {
   // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
   dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
   aq::setMode(g_config.fxQuality);
+
+  // ---- P5 自动更新接线（docs/pay.md §4.5）：settingsInit 之后（读 update
+  // 配置与 last_check）、窗口创建之前；worker 延迟 3 分钟首检（mock 5 秒），
+  // 全部网络在 worker 线程，失败静默。----
+  upd::init();
+
+  // ---- P6 崩溃报告接线（docs/pay.md §4.6）：崩溃标记检测（有则 Toast +
+  // 定位关于页反馈区块）/ MAP 符号化 / Env 注册 / 加星检测 worker（+5min 首检
+  // 此后每 24h，有 token 才做）/ FCC_CRASH_TEST 与 FCC_CRASH_MOCK_ISSUE 演练钩子。
+  // 全部网络在 worker 线程，无网/无 token 全静默。----
+  crashrep::startup();
 
 #ifdef _WIN32
   // ---- 单实例强制（#8462/#8463: 移至 settingsInit 之后） ----

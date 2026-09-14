@@ -12,6 +12,7 @@
 #include "avif_codec.h"
 #include "log.h"
 #include "mmap_file.h"  // #7323: MappedFile 20G大文件零拷贝
+#include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
 #include <nlohmann/json.hpp>  // #7407: 元数据 manifest.json 序列化/解析
 
 // libwebp
@@ -594,6 +595,11 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         std::string imgTag = (imgPos != std::string::npos && imgTagEnd != std::string::npos)
             ? stackXml.substr(imgPos, imgTagEnd - imgPos + 1) : std::string();
         if (!imgTag.empty()) {
+            // P7: 根元素 fcc_version（缺失=1 历史文件；损坏容错=1）
+            outDoc.formatVersion = compat::stackXmlFccVersion(stackXml);
+            if (compat::fcpReadOnly(outDoc.formatVersion))
+                dbgPrint("[fcp] 警告: 文件格式版本较新 fcc_version=%d (本版支持 %d), "
+                         "以只读方式打开\n", outDoc.formatVersion, compat::kFcpFormatVersion);
             if (hasAttr(imgTag, "fcc_anim") && extractAttr(imgTag, "fcc_anim") == "1")
                 outDoc.anim.enabled = true;
             auto fps = extractAttr(imgTag, "fcc_fps");
@@ -1151,8 +1157,11 @@ bool buildFcpEntries(int canvasW, int canvasH,
     }
 
     // 3. 图层编码 + stack.xml
+    // P7: 根元素恒写 fcc_version=当前格式版本（读端缺失按 v1，未知更高
+    // 版本只读降级；单一定义点 src/compat.h kFcpFormatVersion）
     std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     stackXml += "<image w=\"" + std::to_string(canvasW) + "\" h=\"" + std::to_string(canvasH) + "\"";
+    stackXml += " fcc_version=\"" + std::to_string(compat::kFcpFormatVersion) + "\"";
     if (anim && anim->enabled) {
         char abuf[96];
         snprintf(abuf, sizeof(abuf), " fcc_anim=\"1\" fcc_fps=\"%.3f\" fcc_interp=\"%d\"",
@@ -1266,11 +1275,14 @@ bool buildFcpEntries(int canvasW, int canvasH,
     }
     done++;
 
-    // 3. metadata.json（.fcc.json sidecar 内容）
+    // 3. metadata.json（.fcc.json sidecar 内容；P7 恒含 format_version=
+    // 当前 FCP 容器版本，其余键含 meta_version/未知键原样保留）
     if (!metaJson.empty()) {
+        std::string stamped;
+        compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传
         FcpOutEntry e;
         e.name = "metadata.json";
-        e.data.assign(metaJson.begin(), metaJson.end());
+        e.data.assign(stamped.begin(), stamped.end());
         emit(std::move(e));
     }
 
@@ -1491,6 +1503,8 @@ std::string loadFcpMetadata(const std::string& path) {
 
 // #7407: 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留
 // (看图模式"保存到文件元数据": 曲线/物理参数烘焙进fcp; STORED重写全部条目)
+// P7 红线: 文件格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
+// → 拒绝写入(只读保护 — 防止降级写丢未来版本数据), 返回 false。
 bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
     if (metaJson.empty()) return false;
     // 读原文件全部条目(mmap大文件零拷贝)
@@ -1510,6 +1524,25 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
     auto mtb = zipExtractFile(data, size, entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return false;
+    // P7: 只读保护 — 未知更高版本文件禁止任何写路径（本函数是看图模式
+    // 元数据烘焙的唯一写入口；版本判定纯函数由 tests/compat 覆盖）
+    {
+        int sIdx = zipFindFile(entries, "stack.xml");
+        if (sIdx >= 0) {
+            auto xb = zipExtractFile(data, size, entries[sIdx]);
+            std::string stackXml(xb.begin(), xb.end());
+            int fv = compat::stackXmlFccVersion(stackXml);
+            if (compat::fcpReadOnly(fv)) {
+                dbgPrint("[fcp] 拒绝写入元数据: %s 格式版本较新 fcc_version=%d "
+                         "(本版支持 %d, 只读保护)\n", path.c_str(), fv,
+                         compat::kFcpFormatVersion);
+                return false;
+            }
+        }
+    }
+    // P7: metadata.json 恒含 format_version（其余键含 meta_version 原样保留）
+    std::string stamped;
+    compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传
 
     // 收集全部条目(解压后的原始字节), 替换/插入 metadata.json
     FcpSaveCtx ctx;
@@ -1518,7 +1551,7 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
         if (e.name == "metadata.json") {
             FcpOutEntry ne;
             ne.name = e.name;
-            ne.data.assign(metaJson.begin(), metaJson.end());
+            ne.data.assign(stamped.begin(), stamped.end());
             ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
             ctx.entries.push_back(std::move(ne));
             metaWritten = true;
@@ -1535,7 +1568,7 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
     if (!metaWritten) {
         FcpOutEntry ne;
         ne.name = "metadata.json";
-        ne.data.assign(metaJson.begin(), metaJson.end());
+        ne.data.assign(stamped.begin(), stamped.end());
         ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
         ctx.entries.push_back(std::move(ne));
     }

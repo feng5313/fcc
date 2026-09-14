@@ -1,0 +1,146 @@
+# fcc 发布检查单（release checklist）
+
+> 用途：每次 GitHub Release 发布前逐项核对。对应 docs/pay.md §8 P5-3 / §4.5 updater。
+> 仓库：`baowuchen/fcc`　产物：`fcc-setup-<M.m.b>-x64.exe`
+
+---
+
+## 1. 版本与产物
+
+- [ ] 主分支 `install.bat` 全量构建通过，安装到 `%LOCALAPPDATA%\fcc` 冒烟正常
+  （`fcc.exe --exit-sec 5` exit 0）
+- [ ] `VERSION` 文件 = 待发布版本 `M.m.b`（构建自动递增，发布前核对无手误）
+- [ ] 安装包 = `cmake --build . --target installer` 产物，文件名
+  **`fcc-setup-<M.m.b>-x64.exe`**（CMake 自动生成该名——asset 名不含 `v` 前缀，
+  updater 按此规则匹配）
+- [ ] 安装包手工安装一遍：向导 → 装完启动 → 卸载器清单完整
+
+## 2. Release body 模板（`sha256:` 行必填）
+
+body 中**必须**包含以下行（updater 解析 `sha256:` 后的 64 位十六进制，
+大小写不敏感，首处命中；缺此行 = 自动更新视为解析失败而放弃）：
+
+````text
+<变更说明...>
+
+sha256: <fcc-setup-M.m.b-x64.exe 的 SHA-256 小写十六进制>
+
+安装包: fcc-setup-M.m.b-x64.exe
+````
+
+生成哈希（cmd）：
+
+```bat
+certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
+```
+
+> ⚠️ 哈希必须针对**实际上传的那个 exe 文件**计算（重打包后必须重算）。
+> 上传后在另一台机器下载回来复核一次哈希一致。
+
+## 3. Asset 命名与上传
+
+- [ ] asset 文件名与 body 完全一致：`fcc-setup-<M.m.b>-x64.exe`
+- [ ] tag = `v<M.m.b>`（带 v；updater 自动去 v 比较）
+- [ ] release 标记为 Latest（`releases/latest` API 返回它）
+- [ ] 不上传多余同名变体（x86/zip 等）——updater 只认上述精确名，
+      多余 asset 无害但易混淆
+
+## 4. 更新链路验证（旧版本 → 新版本）
+
+在装有**旧版本**的机器上：
+
+- [ ] 关于页「更新」→ [检查更新] → 显示「新版本 vM.m.b 可用」
+      （remind 开启时右上角 Toast 一次）
+- [ ] 勾选「自动下载并安装更新」→ 状态行走完
+      下载中 → 校验中 → 安装中 → **程序自动退出并由新版本重启**
+- [ ] 重启后关于页版本号 = 新版本；`fcc.json` / `language.json` 内容与更新前
+      一致（用户设置零丢失）；自定义 lua/shader 完好
+- [ ] `%TEMP%` 内 `fcc_update_*.exe` / `fcc_upd_stage.exe` / `fcc_upd_plan.json`
+      在新实例启动 ~15s 后被清理
+- [ ] 失败演练（可选，一次性）：篡改 release body 的 sha256 为错误值 →
+      旧版检查后下载即删、状态 FAILED 不安装、无弹窗；或用不可用代理模拟
+      断网 → 检查静默失败
+
+## 5. 回滚路径（安装失败时自动执行）
+
+- [ ] 失败后 `%LOCALAPPDATA%\fcc\backup\<旧ver>\` 内有 fcc.json/language.json
+      备份，且安装目录两文件已恢复
+- [ ] 下次启动 Toast「上次自动更新失败，已恢复原配置」
+
+## 6. 发布后
+
+- [ ] GitHub release 页面核对 body 的 `sha256:` 行格式（64 hex、无空格插入）
+- [ ] 匿名 API 抽查：
+      `curl -H "Accept: application/vnd.github+json" -H "User-Agent: fcc/x"`
+      `https://api.github.com/repos/baowuchen/fcc/releases/latest`
+      → `tag_name` / `body` / `assets[0].browser_download_url` 三字段齐备
+- [ ] 更新 docs/pay.md 实施实况（若有链路变更）
+
+---
+
+## 7. 付费体系发布节（docs/pay.md §4.4 / §8 P9；2026-09-14 P9 核查）
+
+> 适用于任何包含付费体系（src/pay/、tools/paycrypt、seal 流程）的发布。
+
+### 7.1 源码形态（入库态）
+
+- [ ] 开发期形态 = **明文直编**：`src/pay/` 仅 9 个明文
+  （pay_core/pay_crypto/pay_ui/pay_channel 的 .cpp + pay_core.h/pay_crypto.h/
+  pay_state_fmt.h/pay_ui.h + pay_stub.h 薄壳）+ `pay_channel.h` 明文薄壳头，
+  **`*.enc` 零残留**（`FCC_PAY_SEAL=OFF` 默认；构建产物 `pay_integrity.cpp`
+  由 `genint --plain` 生成，不依赖 secrets/）
+- [ ] `secrets/`（pay_master.key / pay_landings.txt / plaintext/）不入库
+  （`.gitignore`），作者离线备份 ≥2 份
+- [ ] 泄漏审计零命中：PEM 私钥块 / PAT 值（ghp_/github_pat_）/ 主密钥值
+  （64-hex 裸串与 0x 逗号形态）/ 分片值越出 4 个合法落点
+  （CMakeLists `_rs_cache_ca`、build.bat `PAY_SHARD_B`、paycrypt 内嵌、
+  pay_stub.h `kResCacheSalt4`）/ 通道凭据真实值（P9 已核查通过，
+  工具 temp/p9_audit.py 可复跑）
+
+### 7.2 上线前 seal 四步（公开 GitHub 前执行，命令走查 2026-09-14）
+
+- [ ] ① `secrets/plaintext/` 与 `src/pay/` 明文同步（逐字节）→
+  `build_pay_tests\seal.bat`（encrypt×8 + verify×8，需 `secrets/pay_master.key`）
+- [ ] ② `src/pay/` 删明文，仅留 `*.enc` + `pay_stub.h` + `pay_channel.h`
+- [ ] ③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练
+  （tests/pay/README.md：①改 .enc 1 字节→无 UI/无 stdout/不退出/CPU<1%
+  ②`--res-check-now` 强制置位→窗口全毁/不退出 ③正常版 --exit-sec 5 exit 0）
+- [ ] ④ 提交 `.enc`
+- 走查记录：P9 已在 temp\seal_check 完成 8 文件 encrypt→verify→decryptset
+  roundtrip（8/8 逐字节 SAME）+ 单字节翻转 verify FAIL（GCM 完整性），
+  命令语法与 tests/pay/README.md 一致；部分集 decryptset 必然整体降级
+  （防篡改设计语义，勿在部分 .enc 目录上期望"成功"）
+
+### 7.3 i18n 六语对齐（发布前必查）
+
+- [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
+  `pay.*` 54、`update.*` 18、`crash.*` 22、`star.*` 8、
+  `editor.fcp_newer_readonly`（P7）各 1
+- [ ] src 内 `_()` 引用的全部 key 六语齐备（核查工具 temp/p9_i18n_check.py）
+
+### 7.4 版本一致性
+
+- [ ] `VERSION` = `g_fcc_version`（build 目录 fcc_version_gen.cpp）：
+  **发布必须在单一 build 目录流程内完成**（主分支 install.bat 天然满足）；
+  多配置工作目录（build + build_RelWithDebInfo 并存）时 configure 才递增
+  版本号，未重配置的目录会滞后一个编译号（P9 实测现象，非缺陷；
+  发布前禁止混用多配置目录后直接打包）
+
+### 7.5 release body / asset（见上方 §2/§3，updater 契约）
+
+- [ ] body `sha256:` 行 + asset `fcc-setup-<M.m.b>-x64.exe` 命名规则与
+  `src/updater.cpp` extractSha256/parseReleaseJson 同步修改（三方一致性）
+
+### 7.6 LICENSE 与文档
+
+- [ ] LICENSE：中文「人民币 36 元/年」「72 元」两年封顶、英文 USD 36/72、
+  1:1 币种、6.1 大陆主体/履约地；旧价（99/118/低至 5 元/月）零残留
+  （核查工具 temp/p9_license_check.py）
+- [ ] AGENTS.md / pay_stub.h / paycrypt --help / docs/pay.md §0 四处
+  AI 协作协议声明一致
+
+---
+
+> 维护：docs/pay.md §4.5（updater 设计）/ §8 P5（实施实况）/ §4.4（seal 流程）。
+> 发布模板与 updater 解析规则必须同步修改（`src/updater.cpp` extractSha256 /
+> parseReleaseJson 与本文件 §2/§3）。

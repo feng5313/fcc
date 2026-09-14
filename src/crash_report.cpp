@@ -1,0 +1,1650 @@
+// ============================================================================
+// crash_report.cpp — 崩溃捕获与奖励上报实现（docs/pay.md §4.6 / §8 P6；R8）
+// ============================================================================
+// 编译形态：
+//   * fcc 主构建：全量（filter/worker/Env/UI）。
+//   * 单测（-DCRASH_TESTS -DCRASH_CORE_ONLY）：纯逻辑核心 + 注入钩子
+//     （http/目录/pay 回调），无 ImGui/Env/线程，绝不触碰真实
+//     %LOCALAPPDATA% 与网络。
+//
+// 红线落实：
+//   * filter 内零 CRT（自写 append 数字/字符串格式化）、零堆分配、零锁、
+//     零网络；__except 兜底「写失败放弃不二次崩溃」。
+//   * token 只经 DPAPI 落 %LOCALAPPDATA%\fcc\gh.token；日志仅记录状态变迁
+//     与文件名（不含 token/报告内容）。
+// ============================================================================
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <wincrypt.h>  // CryptProtectData / CryptUnprotectData (DPAPI)
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "crash_report.h"
+#include "fcc_version.h"
+#include "log.h"
+#include "net/net_http.h"
+
+#include <nlohmann/json.hpp>
+
+#pragma comment(lib, "crypt32.lib")
+
+#ifndef CRASH_CORE_ONLY
+#include "env.h"
+#include "i18n.h"
+#include "imgui.h"
+#include "pay/pay_stub.h"
+#include "platform_win32.h"  // dpi()
+#include "settings_ui.h"     // openSettingsToAbout()
+#include "ui_theme.h"        // getAccentColor()
+#include "viewer.h"          // showToast
+#endif
+
+namespace crashrep {
+
+// ============================================================================
+// 常量与目录
+// ============================================================================
+namespace {
+
+const char* kIssuesUrl = "https://api.github.com/repos/baowuchen/fcc/issues";
+const char* kStarUrl = "https://api.github.com/user/starred/baowuchen/fcc";
+const char* kRepoPage = "https://github.com/baowuchen/fcc";
+const uint32_t kHttpTimeoutMs = 20000;
+const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
+const int kStarFirstDelaySec = 5 * 60;    // 启动后 5 分钟首检（docs §4.6）
+const int kStarFirstDelaySecMock = 5;     // mock：5 秒（便于观测）
+const int kStarPeriodSec = 24 * 3600;     // 每 24h
+
+std::wstring g_crashDirW;   // %LOCALAPPDATA%\fcc\crash
+std::wstring g_tokenPathW;  // %LOCALAPPDATA%\fcc\gh.token
+std::wstring g_exeDirW;
+std::string g_exeBaseName;  // "fcc.exe"（小写，帧归属判定）
+
+#ifdef CRASH_TESTS
+std::wstring g_testCrashDir, g_testExeDir;
+std::string g_testExeBase;
+#endif
+
+const std::wstring& crashDirW() {
+#ifdef CRASH_TESTS
+    if (!g_testCrashDir.empty()) return g_testCrashDir;
+#endif
+    return g_crashDirW;
+}
+const std::wstring& exeDirW() {
+#ifdef CRASH_TESTS
+    if (!g_testExeDir.empty()) return g_testExeDir;
+#endif
+    return g_exeDirW;
+}
+std::wstring tokenPathW() {
+#ifdef CRASH_TESTS
+    if (!g_testCrashDir.empty()) return g_testCrashDir + L"\\gh.token";
+#endif
+    return g_tokenPathW;
+}
+
+bool envFlag(const char* name) {
+    char buf[8] = {};
+    DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    return n > 0 && n < sizeof(buf) && strcmp(buf, "1") == 0;
+}
+
+bool mockIssueEnabled() { return envFlag("FCC_CRASH_MOCK_ISSUE"); }
+// 1=已加星(204) / 2=未加星(404)；其他=关闭
+int mockStarMode() {
+    char buf[8] = {};
+    DWORD n = GetEnvironmentVariableA("FCC_CRASH_MOCK_STAR", buf, sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) return 0;
+    return strcmp(buf, "1") == 0 ? 1 : (strcmp(buf, "2") == 0 ? 2 : 0);
+}
+
+void resolveDirsReal() {
+    if (!g_crashDirW.empty()) return;
+    wchar_t la[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) == 0) return;
+    g_crashDirW = std::wstring(la) + L"\\fcc\\crash";
+    g_tokenPathW = std::wstring(la) + L"\\fcc\\gh.token";
+    wchar_t exe[MAX_PATH * 4] = {};
+    UINT n = GetModuleFileNameW(nullptr, exe, MAX_PATH * 4);
+    if (n > 0 && n < MAX_PATH * 4) {
+        std::wstring e(exe);
+        size_t p = e.find_last_of(L'\\');
+        if (p != std::wstring::npos) {
+            g_exeDirW = e.substr(0, p);
+            g_exeBaseName.clear();
+            for (wchar_t c : e.substr(p + 1))
+                if (c < 128) g_exeBaseName += (char)tolower((int)c);
+        }
+    }
+}
+
+void makeDirsFor(const std::wstring& fileFullPath) {
+    for (size_t i = 0; i < fileFullPath.size(); i++)
+        if (fileFullPath[i] == L'\\') {
+            std::wstring part = fileFullPath.substr(0, i);
+            if (!part.empty()) CreateDirectoryW(part.c_str(), nullptr);
+        }
+}
+
+// ============================================================================
+// 自含 SHA-256（白名单模块不依赖 pay_crypto；与 updater.cpp 同源实现）
+// ============================================================================
+struct Sha256 {
+    uint32_t h[8];
+    uint64_t len = 0;
+    uint8_t buf[64];
+    size_t bufLen = 0;
+
+    Sha256() {
+        static const uint32_t init[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372,
+                                         0xa54ff53a, 0x510e527f, 0x9b05688c,
+                                         0x1f83d9ab, 0x5be0cd19};
+        memcpy(h, init, sizeof(h));
+    }
+    static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+    void block(const uint8_t* p) {
+        static const uint32_t k[64] = {
+            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,
+            0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,
+            0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,
+            0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,
+            0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,
+            0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,
+            0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,
+            0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,
+            0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++)
+            w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
+                   ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            uint32_t ch = (e & f) ^ (~e & g);
+            uint32_t t1 = hh + S1 + ch + k[i] + w[i];
+            uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = S0 + maj;
+            hh = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    void update(const void* data, size_t n) {
+        const uint8_t* p = (const uint8_t*)data;
+        len += n;
+        while (n > 0) {
+            size_t take = 64 - bufLen;
+            if (take > n) take = n;
+            memcpy(buf + bufLen, p, take);
+            bufLen += take;
+            p += take;
+            n -= take;
+            if (bufLen == 64) {
+                block(buf);
+                bufLen = 0;
+            }
+        }
+    }
+    void final(uint8_t out[32]) {
+        uint64_t bits = len * 8;
+        uint8_t pad = 0x80;
+        update(&pad, 1);
+        uint8_t z = 0;
+        while (bufLen != 56) update(&z, 1);
+        uint8_t lenb[8];
+        for (int i = 0; i < 8; i++) lenb[i] = (uint8_t)(bits >> (56 - 8 * i));
+        update(lenb, 8);
+        for (int i = 0; i < 8; i++) {
+            out[i * 4] = (uint8_t)(h[i] >> 24);
+            out[i * 4 + 1] = (uint8_t)(h[i] >> 16);
+            out[i * 4 + 2] = (uint8_t)(h[i] >> 8);
+            out[i * 4 + 3] = (uint8_t)h[i];
+        }
+    }
+};
+
+void hex16Of(const uint8_t digest[32], char out[17]) {
+    static const char* hexd = "0123456789abcdef";
+    for (int i = 0; i < 8; i++) {
+        out[i * 2] = hexd[digest[i] >> 4];
+        out[i * 2 + 1] = hexd[digest[i] & 0xF];
+    }
+    out[16] = 0;
+}
+
+// ============================================================================
+// 崩溃 filter：静态快照 + 零 CRT 写盘
+// ============================================================================
+constexpr size_t kMaxFrames = 64;
+constexpr size_t kReportCap = 32 * 1024;
+
+// install 时缓存（filter 内免环境查询）
+wchar_t g_dirW[MAX_PATH] = {};      // crash 目录
+char g_verBuf[40] = {};
+char g_buildBuf[40] = {};
+char g_osBuf[80] = {};
+volatile LONG g_inFilter = 0;
+typedef WORD(WINAPI* RtlCaptureStackBackTraceFn)(ULONG, ULONG, PVOID*, PULONG);
+RtlCaptureStackBackTraceFn g_captureStack = nullptr;
+
+// 当前文件名快照（双缓冲 + 索引翻转；渲染线程写，filter 免锁读）
+struct FileSnap {
+    char hash[17];
+    char raw[280];
+};
+FileSnap g_fileSnaps[2] = {};
+volatile LONG g_fileIdx = 0;
+
+// 崩溃捕获缓存（filter 单飞互斥，静态即可）
+uint64_t g_frAddr[kMaxFrames] = {};
+char g_frMod[kMaxFrames][40] = {};
+StackFrameInput g_frIn[kMaxFrames] = {};
+char g_reportBuf[kReportCap] = {};
+
+// ---- 零 CRT 追加格式化 ----
+static char* apChr(char* p, char* e, char c) {
+    if (p < e) *p++ = c;
+    return p;
+}
+static char* apStr(char* p, char* e, const char* s) {
+    if (!s) return p;
+    while (*s && p < e) *p++ = *s++;
+    return p;
+}
+static char* apDec(char* p, char* e, uint64_t v) {
+    char t[24];
+    int n = 0;
+    do { t[n++] = (char)('0' + (v % 10)); v /= 10; } while (v);
+    while (n > 0 && p < e) *p++ = t[--n];
+    return p;
+}
+static char* apHex(char* p, char* e, uint64_t v, int digits) {
+    for (int i = digits - 1; i >= 0 && p < e; i--) {
+        int d = (int)((v >> (4 * i)) & 0xF);
+        *p++ = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    }
+    return p;
+}
+// 宽字符 basename → UTF-8（零 CRT；代理对正确编码）
+static size_t wBaseToUtf8(const wchar_t* path, char* out, size_t cap) {
+    if (!path || cap == 0) return 0;
+    const wchar_t* base = path;
+    for (const wchar_t* q = path; *q; q++)
+        if (*q == L'\\' || *q == L'/') base = q + 1;
+    size_t n = 0;
+    for (const wchar_t* s = base; *s; s++) {
+        unsigned cp = (unsigned)*s;
+        if (cp >= 0xD800 && cp < 0xDC00 && s[1] >= 0xDC00 && s[1] < 0xE000) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + ((unsigned)s[1] - 0xDC00);
+            s++;
+        }
+        if (cp < 0x80) { if (n + 1 < cap) out[n] = (char)cp; n += 1; }
+        else if (cp < 0x800) { if (n + 2 < cap) { out[n] = (char)(0xC0 | (cp >> 6)); out[n + 1] = (char)(0x80 | (cp & 0x3F)); } n += 2; }
+        else if (cp < 0x10000) { if (n + 3 < cap) { out[n] = (char)(0xE0 | (cp >> 12)); out[n + 1] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[n + 2] = (char)(0x80 | (cp & 0x3F)); } n += 3; }
+        else { if (n + 4 < cap) { out[n] = (char)(0xF0 | (cp >> 18)); out[n + 1] = (char)(0x80 | ((cp >> 12) & 0x3F)); out[n + 2] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[n + 3] = (char)(0x80 | (cp & 0x3F)); } n += 4; }
+    }
+    if (n >= cap) n = cap - 1;
+    out[n] = 0;
+    return n;
+}
+
+// ---- filter 落盘（内核调用 + 静态缓冲；任何失败静默放弃）----
+static bool filterWriteFile(const wchar_t* path, const void* data, DWORD len) {
+    makeDirsFor(path);
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0;
+    BOOL ok = WriteFile(f, data, len, &wrote, nullptr) && wrote == len;
+    CloseHandle(f);
+    return ok == TRUE;
+}
+
+static void buildTimestamp(SYSTEMTIME& st, char* timeStr, size_t cap,
+                           wchar_t* wname, size_t wcap, uint32_t code) {
+    char* p = timeStr;
+    char* e = timeStr + cap - 1;
+    auto dec2 = [&](DWORD v) {
+        if (v < 10) p = apChr(p, e, '0');
+        p = apDec(p, e, v);
+    };
+    p = apDec(p, e, st.wYear); p = apChr(p, e, '-');
+    dec2(st.wMonth); p = apChr(p, e, '-');
+    dec2(st.wDay);   p = apChr(p, e, ' ');
+    dec2(st.wHour);  p = apChr(p, e, ':');
+    dec2(st.wMinute); p = apChr(p, e, ':');
+    dec2(st.wSecond);
+    *p = 0;
+
+    // 文件名：yyyyMMdd_HHmmss_<EXC8>.txt（秒级碰撞 → 异常码后缀保护）
+    DWORD parts[6] = {st.wYear, st.wMonth, st.wDay,
+                      st.wHour, st.wMinute, st.wSecond};
+    int widths[6] = {4, 2, 2, 2, 2, 2};
+    wchar_t* q = wname;
+    wchar_t* qe = wname + wcap - 1;
+    for (int i = 0; i < 6 && q < qe; i++) {
+        DWORD div = 1;
+        for (int k = 1; k < widths[i]; k++) div *= 10;
+        for (int d = widths[i] - 1; d >= 0 && q < qe; d--) {
+            DWORD m = 1;
+            for (int k = 0; k < d; k++) m *= 10;
+            *q++ = (wchar_t)(L'0' + ((parts[i] / m) % 10));
+        }
+        (void)div;
+        if (i == 2 && q < qe) *q++ = L'_';
+    }
+    if (q < qe) *q++ = L'_';
+    for (int i = 7; i >= 0 && q < qe; i--) {
+        int d = (int)((code >> (4 * i)) & 0xF);
+        *q++ = (wchar_t)(d < 10 ? L'0' + d : L'A' + d - 10);
+    }
+    *q = 0;
+}
+
+static void writeCrashReport(EXCEPTION_POINTERS* ep) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+
+    EXCEPTION_RECORD* er = ep ? ep->ExceptionRecord : nullptr;
+    uint32_t code = er ? er->ExceptionCode : 0;
+    uint64_t addr = er ? (uint64_t)(uintptr_t)er->ExceptionAddress : 0;
+
+    // 异常地址归属模块（VirtualQuery → AllocationBase）
+    char excMod[40] = {};
+    uint64_t excBase = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (addr && VirtualQuery((void*)(uintptr_t)addr, &mbi, sizeof(mbi)) >= sizeof(mbi)
+        && mbi.AllocationBase) {
+        excBase = (uint64_t)(uintptr_t)mbi.AllocationBase;
+        wchar_t wpath[MAX_PATH * 2] = {};
+        if (GetModuleFileNameW((HMODULE)excBase, wpath, MAX_PATH * 2) > 0)
+            wBaseToUtf8(wpath, excMod, sizeof(excMod));
+    }
+
+    // 栈回溯（≤64 帧；每帧归属模块 + rva）
+    ULONG n = 0;
+    void* frames[kMaxFrames] = {};
+    if (g_captureStack)
+        g_captureStack(0, (ULONG)kMaxFrames, frames, &n);
+    uint32_t frCount = 0;
+    for (ULONG i = 0; i < n && i < kMaxFrames; i++) {
+        uint64_t a = (uint64_t)(uintptr_t)frames[i];
+        uint64_t base = 0;
+        char mod[40] = {};
+        if (a && VirtualQuery((void*)(uintptr_t)a, &mbi, sizeof(mbi)) >= sizeof(mbi)
+            && mbi.AllocationBase) {
+            base = (uint64_t)(uintptr_t)mbi.AllocationBase;
+            wchar_t wpath[MAX_PATH * 2] = {};
+            if (GetModuleFileNameW((HMODULE)base, wpath, MAX_PATH * 2) > 0)
+                wBaseToUtf8(wpath, mod, sizeof(mod));
+        }
+        if (a >= base) {
+            g_frAddr[frCount] = a;
+            lstrcpynA(g_frMod[frCount], mod, (int)sizeof(g_frMod[0]));
+            g_frIn[frCount].addr = a;
+            g_frIn[frCount].rva = a - base;
+            g_frIn[frCount].mod = g_frMod[frCount];
+            frCount++;
+        }
+    }
+    // 尾部无效帧修剪：RtlCaptureStackBackTrace 在栈底之外仍会返回地址，
+    // 这些地址 VirtualQuery 无法归属模块 → 从尾部截断连续空模块帧
+    // （中间夹杂的未知模块帧保留，原始地址输出仍有诊断价值）
+    while (frCount > 0 && g_frMod[frCount - 1][0] == 0) frCount--;
+
+    // 内存状态
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatusEx(&ms);
+
+    // 当前文件快照（免锁读双缓冲活跃槽；撕裂读仅在写方并发翻转时出现，
+    // 仅影响诊断展示字段，可接受）
+    LONG idx = g_fileIdx;
+    char hash16[17];
+    char raw[280];
+    for (int i = 0; i < 17; i++) hash16[i] = g_fileSnaps[idx].hash[i];
+    for (int i = 0; i < 280; i++) raw[i] = g_fileSnaps[idx].raw[i];
+
+    char timeStr[24];
+    wchar_t wname[48];
+    buildTimestamp(st, timeStr, sizeof(timeStr), wname, sizeof(wname) / 2, code);
+
+    ReportInput ri;
+    ri.timeStr = timeStr;
+    ri.version = g_verBuf;
+    ri.buildType = g_buildBuf;
+    ri.osVer = g_osBuf;
+    ri.excCode = code;
+    ri.excAddr = addr;
+    ri.excModule = excMod;
+    ri.excRva = excBase ? (addr - excBase) : 0;
+    ri.threadId = GetCurrentThreadId();
+    ri.physAvailMb = ms.ullAvailPhys >> 20;
+    ri.physTotalMb = ms.ullTotalPhys >> 20;
+    ri.virtAvailMb = ms.ullAvailVirtual >> 20;
+    ri.virtTotalMb = ms.ullTotalVirtual >> 20;
+    ri.fileHash16 = hash16;
+    ri.fileRaw = raw;
+    ri.frames = g_frIn;
+    ri.frameCount = frCount;
+    size_t len = buildReportText(g_reportBuf, sizeof(g_reportBuf), ri);
+
+    wchar_t reportPath[MAX_PATH + 64];
+    {
+        wchar_t* p = reportPath;
+        wchar_t* e = reportPath + MAX_PATH + 62;
+        const wchar_t* d = g_dirW;
+        while (*d && p < e) *p++ = *d++;
+        if (p < e) *p++ = L'\\';
+        const wchar_t* q = wname;
+        while (*q && p < e) *p++ = *q++;
+        const wchar_t* txt = L".txt";
+        while (*txt && p < e) *p++ = *txt++;
+        *p = 0;
+    }
+    if (!filterWriteFile(reportPath, g_reportBuf, (DWORD)len)) return;
+
+    // 崩溃标记（下次启动 Toast 引导提交；内容=报告文件名）
+    wchar_t flagPath[MAX_PATH + 32];
+    {
+        wchar_t* p = flagPath;
+        wchar_t* e = flagPath + MAX_PATH + 30;
+        const wchar_t* d = g_dirW;
+        while (*d && p < e) *p++ = *d++;
+        const wchar_t* t = L"\\pending.flag";
+        while (*t && p < e) *p++ = *t++;
+        *p = 0;
+    }
+    char nameA[96];
+    size_t nn = 0;
+    for (; wname[nn] && nn < sizeof(nameA) - 6; nn++)
+        nameA[nn] = (char)wname[nn];
+    // 标记内容 = 报告完整文件名（含 .txt，与落盘文件严格一致）
+    nameA[nn] = '.'; nameA[nn + 1] = 't'; nameA[nn + 2] = 'x';
+    nameA[nn + 3] = 't'; nameA[nn + 4] = '\n';
+    nameA[nn + 5] = 0;
+    filterWriteFile(flagPath, nameA, (DWORD)nn + 5);
+}
+
+static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
+    if (InterlockedExchange(&g_inFilter, 1))
+        return EXCEPTION_CONTINUE_SEARCH;   // 重入（报告自身异常）→ 放弃
+    __try {
+        writeCrashReport(ep);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // 红线：报告生成失败 → 静默放弃，绝不二次崩溃
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // anonymous namespace
+
+// ---- installFilter：main 极早期（backward::SignalHandling 之后调用）----
+void installFilter() {
+    resolveDirsReal();
+    if (!g_crashDirW.empty()) {
+        makeDirsFor(g_crashDirW + L"\\x");
+        lstrcpynW(g_dirW, g_crashDirW.c_str(), MAX_PATH);
+    }
+    lstrcpynA(g_verBuf, FCC_VERSION_STR, sizeof(g_verBuf));
+    lstrcpynA(g_buildBuf, FCC_BUILD_TYPE, sizeof(g_buildBuf));
+
+    // 系统版本 + 栈回溯函数指针（RtlGetVersion 免 manifest 谎报）
+    typedef LONG(WINAPI* RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    if (nt) {
+        RtlGetVersionFn gv = (RtlGetVersionFn)GetProcAddress(nt, "RtlGetVersion");
+        g_captureStack = (RtlCaptureStackBackTraceFn)GetProcAddress(
+            nt, "RtlCaptureStackBackTrace");
+        if (gv) {
+            RTL_OSVERSIONINFOW vi;
+            memset(&vi, 0, sizeof(vi));
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (gv(&vi) == 0) {
+                char* p = g_osBuf;
+                char* e = g_osBuf + sizeof(g_osBuf) - 1;
+                p = apStr(p, e, "Windows ");
+                p = apDec(p, e, vi.dwMajorVersion);
+                p = apChr(p, e, '.');
+                p = apDec(p, e, vi.dwMinorVersion);
+                p = apStr(p, e, " build ");
+                p = apDec(p, e, vi.dwBuildNumber);
+                *p = 0;
+            }
+        }
+    }
+    SetUnhandledExceptionFilter(crashFilter);
+}
+
+// ============================================================================
+// 纯逻辑：报告文本 / 指纹 / MAP 符号化 / JSON / DPAPI
+// ============================================================================
+
+// ---- buildReportText：filter 与测试同源（纯函数、无内核调用）----
+size_t buildReportText(char* buf, size_t cap, const ReportInput& in) {
+    if (!buf || cap == 0) return 0;
+    char* p = buf;
+    char* e = buf + cap - 1;
+    auto modField = [&](const char* mod, uint64_t rva) {
+        if (mod && mod[0]) {
+            p = apStr(p, e, mod);
+            p = apStr(p, e, "+");
+            p = apHex(p, e, rva, 8);
+        } else {
+            p = apStr(p, e, "(unknown)");
+        }
+    };    p = apStr(p, e, "=== fcc crash report ===\n");
+    p = apStr(p, e, "time: ");     p = apStr(p, e, in.timeStr);   p = apChr(p, e, '\n');
+    p = apStr(p, e, "version: ");  p = apStr(p, e, in.version);   p = apChr(p, e, '\n');
+    p = apStr(p, e, "build: ");    p = apStr(p, e, in.buildType); p = apChr(p, e, '\n');
+    p = apStr(p, e, "os: ");       p = apStr(p, e, in.osVer);     p = apChr(p, e, '\n');
+    p = apStr(p, e, "exc_code: "); p = apHex(p, e, in.excCode, 8); p = apChr(p, e, '\n');
+    p = apStr(p, e, "exc_addr: "); p = apHex(p, e, in.excAddr, 16); p = apChr(p, e, '\n');
+    p = apStr(p, e, "exc_module: "); modField(in.excModule, in.excRva); p = apChr(p, e, '\n');
+    p = apStr(p, e, "thread: ");   p = apDec(p, e, in.threadId);  p = apChr(p, e, '\n');
+    p = apStr(p, e, "mem_phys_mb: ");
+    p = apDec(p, e, in.physAvailMb); p = apChr(p, e, '/');
+    p = apDec(p, e, in.physTotalMb); p = apChr(p, e, '\n');
+    p = apStr(p, e, "mem_virt_mb: ");
+    p = apDec(p, e, in.virtAvailMb); p = apChr(p, e, '/');
+    p = apDec(p, e, in.virtTotalMb); p = apChr(p, e, '\n');
+    p = apStr(p, e, "file_hash: "); p = apStr(p, e, in.fileHash16); p = apChr(p, e, '\n');
+    p = apStr(p, e, "file_raw: ");  p = apStr(p, e, in.fileRaw);   p = apChr(p, e, '\n');
+    p = apStr(p, e, "stack:\n");
+    for (uint32_t i = 0; i < in.frameCount && i < kMaxFrames; i++) {
+        const StackFrameInput& f = in.frames[i];
+        p = apChr(p, e, ' ');
+        if (i < 10) p = apChr(p, e, ' ');
+        p = apDec(p, e, i);
+        p = apStr(p, e, ": ");
+        if (f.mod && f.mod[0]) {
+            p = apStr(p, e, f.mod);
+            p = apStr(p, e, "+");
+            p = apHex(p, e, f.rva, 8);
+        } else {
+            p = apHex(p, e, f.addr, 16);   // 模块未识别 → 原始地址（诊断价值优先）
+        }
+        p = apChr(p, e, '\n');
+    }
+    p = apStr(p, e, "=== end ===\n");
+    *p = 0;
+    return (size_t)(p - buf);
+}
+
+void sha256(const void* data, size_t len, uint8_t out[32]) {
+    Sha256 h;
+    h.update(data, len);
+    h.final(out);
+}
+
+void stackFingerprint(const std::string& rawStackText, uint8_t fpOut[16]) {
+    uint8_t d[32];
+    sha256(rawStackText.data(), rawStackText.size(), d);
+    memcpy(fpOut, d, 16);
+}
+
+namespace {
+
+bool isHexDigitChar(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+// "Publics by Value" 符号行：` sect:off  name  Rva+Base [flags] [file]`
+bool parseOneMapLine(const char* line, uint64_t& va, std::string& name) {
+    int i = 0;
+    while (line[i] == ' ' || line[i] == '\t') i++;
+    int h = 0;
+    while (h < 4 && isHexDigitChar(line[i + h])) h++;
+    if (h != 4 || line[i + 4] != ':') return false;
+    i += 5;
+    int o = 0;
+    while (o < 9 && isHexDigitChar(line[i + o])) o++;
+    if (o != 8) return false;
+    i += 8;
+    while (line[i] == ' ' || line[i] == '\t') i++;
+    int ns = i;
+    while (line[i] && line[i] != ' ' && line[i] != '\t') i++;
+    if (i == ns) return false;
+    name.assign(line + ns, (size_t)(i - ns));
+    while (line[i] == ' ' || line[i] == '\t') i++;
+    int vs = i;
+    while (isHexDigitChar(line[i])) i++;
+    if (i - vs < 8 || i - vs > 16) return false;
+    va = 0;
+    for (int k = vs; k < i; k++) {
+        char c = line[k];
+        int d = c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
+        va = (va << 4) | (uint64_t)d;
+    }
+    return true;
+}
+
+}  // anonymous namespace
+
+bool parseMapSymbols(const std::string& mapText, std::vector<MapSym>& out) {
+    out.clear();
+    if (mapText.empty()) return false;
+    uint64_t prefBase = 0;
+    bool havePref = false;
+    bool inPublics = false;
+    size_t pos = 0;
+    while (pos <= mapText.size()) {
+        size_t eol = mapText.find('\n', pos);
+        if (eol == std::string::npos) eol = mapText.size();
+        std::string line = mapText.substr(pos, eol - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!havePref &&
+            line.find("Preferred load address is") != std::string::npos) {
+            size_t h = line.find_last_not_of("0123456789abcdefABCDEF");
+            if (h != std::string::npos && h + 1 < line.size()) {
+                prefBase = strtoull(line.substr(h + 1).c_str(), nullptr, 16);
+                havePref = true;
+            }
+        }
+        if (line.find("Publics by Value") != std::string::npos) inPublics = true;
+        if (inPublics && havePref) {
+            uint64_t va = 0;
+            std::string name;
+            if (parseOneMapLine(line.c_str(), va, name)) {
+                if (va >= prefBase && va - prefBase >= 0x1000) {
+                    MapSym s;
+                    s.rva = va - prefBase;
+                    s.name = std::move(name);
+                    out.push_back(std::move(s));
+                }
+            }
+        }
+        if (eol == mapText.size()) break;
+        pos = eol + 1;
+    }
+    if (out.empty()) return false;
+    std::sort(out.begin(), out.end(),
+              [](const MapSym& a, const MapSym& b) { return a.rva < b.rva; });
+    return true;
+}
+
+bool lookupSymbol(const std::vector<MapSym>& sorted, uint64_t rva,
+                  std::string& out) {
+    if (sorted.empty() || rva < sorted.front().rva) return false;
+    size_t lo = 0, hi = sorted.size();
+    while (lo + 1 < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (sorted[mid].rva <= rva) lo = mid;
+        else hi = mid;
+    }
+    char off[32];
+    snprintf(off, sizeof(off), "+0x%llx",
+             (unsigned long long)(rva - sorted[lo].rva));
+    out = sorted[lo].name + off;
+    return true;
+}
+
+bool parseIssueUrl(const std::string& json, std::string& url) {
+    try {
+        nlohmann::json j = nlohmann::json::parse(json);
+        if (!j.is_object() || !j.contains("html_url") ||
+            !j["html_url"].is_string())
+            return false;
+        url = j["html_url"].get<std::string>();
+        return !url.empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool protectToken(const std::string& pat, std::string& outBlob) {
+    DATA_BLOB in, out;
+    in.pbData = (BYTE*)pat.data();
+    in.cbData = (DWORD)pat.size();
+    out.pbData = nullptr;
+    out.cbData = 0;
+    if (!CryptProtectData(&in, L"fcc-gh-token", nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out))
+        return false;
+    outBlob.assign((const char*)out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return true;
+}
+
+bool unprotectToken(const std::string& blob, std::string& outPat) {
+    DATA_BLOB in, out;
+    in.pbData = (BYTE*)blob.data();
+    in.cbData = (DWORD)blob.size();
+    out.pbData = nullptr;
+    out.cbData = 0;
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &out))
+        return false;
+    outPat.assign((const char*)out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return true;
+}
+
+// ============================================================================
+// 文件与 token 存取（token 绝不写日志）
+// ============================================================================
+namespace {
+
+bool readFileAllW(const std::wstring& path, std::string& out) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    out.clear();
+    char buf[8192];
+    DWORD got = 0;
+    for (;;) {
+        if (!ReadFile(f, buf, sizeof(buf), &got, nullptr)) { CloseHandle(f); return false; }
+        if (got == 0) break;
+        out.append(buf, got);
+        if (out.size() > 1024 * 1024) { CloseHandle(f); return false; }
+    }
+    CloseHandle(f);
+    return true;
+}
+
+bool writeFileAllW(const std::wstring& path, const void* data, size_t len) {
+    makeDirsFor(path);
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0;
+    BOOL ok = WriteFile(f, data, (DWORD)len, &wrote, nullptr) && wrote == len;
+    CloseHandle(f);
+    return ok == TRUE;
+}
+
+bool loadToken(std::string& pat) {
+    std::string blob;
+    if (!readFileAllW(tokenPathW(), blob)) return false;
+    return unprotectToken(blob, pat);
+}
+
+bool saveToken(const std::string& pat) {
+    if (pat.size() < 20 || pat.size() > 4096) return false;
+    std::string blob;
+    if (!protectToken(pat, blob)) return false;
+    return writeFileAllW(tokenPathW(), blob.data(), blob.size());
+}
+
+void clearTokenFile() { DeleteFileW(tokenPathW().c_str()); }
+
+bool tokenConfigured() {
+    return GetFileAttributesW(tokenPathW().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+}  // anonymous namespace
+
+// ============================================================================
+// 待提交报告状态 + 加载/符号化 + 提交 + 加星检测
+// ============================================================================
+enum class SubmitState { Idle, Submitting, Ok, Dup, Failed };
+enum class StarState { Unknown, Checking, Starred, NotStarred, Failed, NeedToken };
+
+const char* submitStateName(SubmitState s) {
+    switch (s) {
+    case SubmitState::Idle: return "IDLE";
+    case SubmitState::Submitting: return "SUBMITTING";
+    case SubmitState::Ok: return "OK";
+    case SubmitState::Dup: return "DUP";
+    case SubmitState::Failed: return "FAILED";
+    }
+    return "IDLE";
+}
+
+const char* starStateName(StarState s) {
+    switch (s) {
+    case StarState::Unknown: return "UNKNOWN";
+    case StarState::Checking: return "CHECKING";
+    case StarState::Starred: return "STARRED";
+    case StarState::NotStarred: return "NOT_STARRED";
+    case StarState::Failed: return "FAILED";
+    case StarState::NeedToken: return "NEED_TOKEN";
+    }
+    return "UNKNOWN";
+}
+
+struct Pending {
+    bool has = false;
+    std::string fileName;     // 报告 .txt 名（Env 展示；不含内容）
+    std::string rawText;      // 原始报告全文（含 file_raw 行）
+    std::string symText;      // 符号化后全文（预览/提交体基础）
+    std::string rawStack;     // "mod+rva\n" 行（指纹源；与符号化无关→稳定）
+    std::string timeStr;
+    std::string excCode;
+    std::string stackFirst;
+};
+
+std::mutex g_stMx;                 // Pending / SubmitState / StarState 守卫
+Pending g_pending;
+SubmitState g_submitState = SubmitState::Idle;
+StarState g_starState = StarState::Unknown;
+std::string g_lastReportName;      // Env：最近加载/提交报告名
+std::string g_lastBody;            // 测试断言用：最近提交体
+std::string g_lastTitle;           // 测试断言用：最近提交标题
+int g_mockIssueSeq = 1;
+
+// pay 回调（生产=pay_stub；CRASH_TESTS 注入）
+bool (*g_issuePay)(const char*, const uint8_t*) = nullptr;
+void (*g_starPay)(bool) = nullptr;
+
+#ifdef CRASH_TESTS
+const char* (*g_testHttp)(const char* url, int& statusOut) = nullptr;
+#endif
+
+namespace {
+
+std::string toLowerAsciiStr(std::string s) {
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+bool parseReportText(const std::string& raw, Pending& p) {
+    p.rawText = raw;
+    p.rawStack.clear();
+    p.timeStr.clear();
+    p.excCode.clear();
+    p.stackFirst.clear();
+    bool haveExc = false;
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        size_t eol = raw.find('\n', pos);
+        if (eol == std::string::npos) eol = raw.size();
+        std::string line = raw.substr(pos, eol - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("exc_code: ", 0) == 0) {
+            p.excCode = line.substr(10);
+            haveExc = true;
+        } else if (line.rfind("time: ", 0) == 0) {
+            p.timeStr = line.substr(6);
+        } else if (line.size() > 4 && line[0] == ' ' &&
+                   isdigit((unsigned char)line[1])) {
+            size_t c = line.find(": ");
+            if (c != std::string::npos && c <= 3) {
+                std::string tok = line.substr(c + 2);
+                if (!tok.empty() && tok.find(' ') == std::string::npos &&
+                    tok.find('+') != std::string::npos) {
+                    p.rawStack += tok;
+                    p.rawStack += '\n';
+                    if (p.stackFirst.empty()) p.stackFirst = tok;
+                }
+            }
+        }
+        if (eol == raw.size()) break;
+        pos = eol + 1;
+    }
+    return haveExc && !p.excCode.empty() && !p.rawStack.empty();
+}
+
+// 符号化：exe 模块帧附 " -> name+0xoff"（map 缺失/未命中保持原样=容错）
+std::string symbolizeText(const std::string& raw) {
+    std::string exeBase =
+#ifdef CRASH_TESTS
+        !g_testExeBase.empty() ? g_testExeBase :
+#endif
+        (!g_exeBaseName.empty() ? g_exeBaseName : std::string("fcc.exe"));
+    std::vector<MapSym> syms;
+    bool haveSyms = false;
+    {
+        std::string mapText;
+        if (readFileAllW(exeDirW() + L"\\fcc.map", mapText) &&
+            mapText.size() < 32u * 1024 * 1024)
+            haveSyms = parseMapSymbols(mapText, syms);
+    }
+    std::string out;
+    out.reserve(raw.size() + 512);
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        size_t eol = raw.find('\n', pos);
+        if (eol == std::string::npos) eol = raw.size();
+        std::string line = raw.substr(pos, eol - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        out += line;
+        if (haveSyms && line.size() > 4 && line[0] == ' ' &&
+            isdigit((unsigned char)line[1])) {
+            size_t c = line.find(": ");
+            if (c != std::string::npos && c <= 3) {
+                std::string tok = line.substr(c + 2);
+                size_t plus = tok.rfind('+');
+                if (plus != std::string::npos) {
+                    std::string mod = toLowerAsciiStr(tok.substr(0, plus));
+                    std::string rvaHex = tok.substr(plus + 1);
+                    if (mod == exeBase &&
+                        !rvaHex.empty() &&
+                        rvaHex.find_first_not_of("0123456789abcdefABCDEF") ==
+                            std::string::npos) {
+                        uint64_t rva = strtoull(rvaHex.c_str(), nullptr, 16);
+                        std::string sym;
+                        if (lookupSymbol(syms, rva, sym)) {
+                            out += " -> ";
+                            out += sym;
+                        }
+                    }
+                }
+            }
+        }
+        out += '\n';
+        if (eol == raw.size()) break;
+        pos = eol + 1;
+    }
+    return out;
+}
+
+void loadPendingAndSymbolize() {
+    std::lock_guard<std::mutex> lk(g_stMx);
+    g_pending = Pending();
+    const std::wstring& dir = crashDirW();
+    if (dir.empty()) return;
+    std::string nameA;
+    if (!readFileAllW(dir + L"\\pending.flag", nameA)) return;
+    while (!nameA.empty() && (nameA.back() == '\n' || nameA.back() == '\r' ||
+                              nameA.back() == ' '))
+        nameA.pop_back();
+    // 名字校验（防目录穿越/垃圾内容）
+    if (nameA.empty() || nameA.size() > 96 ||
+        nameA.find('\\') != std::string::npos ||
+        nameA.find('/') != std::string::npos ||
+        nameA.find("..") != std::string::npos)
+        return;
+    std::string raw;
+    std::wstring pathW;
+    pathW.reserve(dir.size() + nameA.size() + 8);
+    pathW = dir + L"\\";
+    for (char c : nameA)
+        if ((unsigned char)c < 128) pathW += (wchar_t)(unsigned char)c;
+        else return;   // 非 ASCII 文件名（时间戳+hex 不可能）→ 拒绝
+    if (!readFileAllW(pathW, raw)) {
+        // 容错：旧/异构标记缺扩展名 → 补 .txt 重试一次
+        if (nameA.size() < 4 || nameA.compare(nameA.size() - 4, 4, ".txt") != 0) {
+            pathW += L".txt";
+            if (!readFileAllW(pathW, raw)) return;
+        } else {
+            return;
+        }
+    }
+    if (raw.size() > 256 * 1024) return;
+    Pending p;
+    p.fileName = nameA;
+    if (!parseReportText(raw, p)) return;
+    p.symText = symbolizeText(raw);
+    p.has = true;
+    g_pending = p;
+    g_lastReportName = nameA;
+    LOGI("[crash] 检测到待提交崩溃报告: %s\n", nameA.c_str());
+}
+
+void clearPendingMarker() {
+    DeleteFileW((crashDirW() + L"\\pending.flag").c_str());
+}
+
+// 保留最近 kKeepReports 份 .txt（文件名字典序=时间序）
+void pruneOldReports() {
+    const std::wstring& dir = crashDirW();
+    if (dir.empty()) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*.txt").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> names;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            names.push_back(fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (names.size() <= (size_t)kKeepReports) return;
+    std::sort(names.begin(), names.end());
+    size_t del = names.size() - (size_t)kKeepReports;
+    for (size_t i = 0; i < del; i++)
+        DeleteFileW((dir + L"\\" + names[i]).c_str());
+}
+
+// 脱敏：file_raw 行按勾选保留/剔除（预览与提交体同源）
+std::string applyPrivacy(const std::string& text, bool attachRaw) {
+    if (attachRaw) return text;
+    std::string out;
+    out.reserve(text.size());
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        if (line.rfind("file_raw: ", 0) != 0) {
+            out += line;
+            out += '\n';
+        }
+        if (eol == text.size()) break;
+        pos = eol + 1;
+    }
+    return out;
+}
+
+std::string buildSubmitBody(const std::string& symText, bool attachRaw,
+                            const std::string& note) {
+    std::string body = applyPrivacy(symText, attachRaw);
+    body += "\n---- user note ----\n";
+    body += note.empty() ? "(none)" : note;
+    body += "\n";
+    return body;
+}
+
+// ---- http 抽象（生产 net:: / 测试注入）----
+struct SimpleResp {
+    bool transport = false;   // false = 传输层失败
+    int status = 0;
+    std::string body;
+};
+
+SimpleResp httpDo(const std::string& url, const std::string& auth,
+                  const std::string& body) {
+    SimpleResp r;
+#ifdef CRASH_TESTS
+    if (g_testHttp) {
+        const char* b = g_testHttp(url.c_str(), r.status);
+        if (b) {
+            r.transport = true;
+            r.body = b;
+        }
+        return r;
+    }
+#endif
+    net::HttpHeaders hdrs{{"Accept", "application/vnd.github+json"}};
+    if (!auth.empty()) hdrs.push_back({"Authorization", auth});
+    net::HttpResult res = body.empty() ? net::get(url, hdrs, kHttpTimeoutMs)
+                                       : net::post(url, body, hdrs, kHttpTimeoutMs);
+    if (res.err != 0) return r;
+    r.transport = true;
+    r.status = (int)res.status;
+    r.body = std::move(res.body);
+    return r;
+}
+
+void setSubmitState(SubmitState s) {
+    std::lock_guard<std::mutex> lk(g_stMx);
+    g_submitState = s;
+}
+
+void setStarState(StarState s) {
+    std::lock_guard<std::mutex> lk(g_stMx);
+    g_starState = s;
+}
+
+// ---- 提交（worker 线程 / 测试线程共用；网络仅在此处，主线程禁入）----
+void runSubmitLocked(bool attachRaw, const std::string& note) {
+    Pending p;
+    {
+        std::lock_guard<std::mutex> lk(g_stMx);
+        if (!g_pending.has || g_submitState == SubmitState::Submitting) return;
+        p = g_pending;
+        g_submitState = SubmitState::Submitting;
+    }
+    LOGI("[crash] 开始提交崩溃报告 %s\n", p.fileName.c_str());
+
+    std::string title =
+        std::string("[crash] ") + FCC_VERSION_STR + " " + p.excCode;
+    std::string body = buildSubmitBody(p.symText, attachRaw, note);
+    {
+        std::lock_guard<std::mutex> lk(g_stMx);
+        g_lastBody = body;
+        g_lastTitle = title;
+    }
+
+    std::string url;
+    if (mockIssueEnabled()) {
+        // 演练模式：假 201（不联网不校验 token）
+        char n[16];
+        snprintf(n, sizeof(n), "%d", g_mockIssueSeq++);
+        url = std::string(kRepoPage) + "/issues/mock-" + n;
+    } else {
+        std::string pat;
+        if (!loadToken(pat)) {
+            setSubmitState(SubmitState::Failed);
+            LOGW("[crash] 提交失败: 无 token\n");
+            return;
+        }
+        std::string payload;
+        try {
+            nlohmann::json j;
+            j["title"] = title;
+            j["body"] = body;
+            payload = j.dump();
+        } catch (...) {
+            setSubmitState(SubmitState::Failed);
+            return;
+        }
+        SimpleResp r = httpDo(kIssuesUrl, "token " + pat, payload);
+        if (!r.transport || r.status != 201) {
+            setSubmitState(SubmitState::Failed);
+            LOGW("[crash] issue 创建失败: transport=%d status=%d\n",
+                 (int)r.transport, r.status);
+            return;
+        }
+        if (!parseIssueUrl(r.body, url)) {
+            setSubmitState(SubmitState::Failed);
+            LOGW("[crash] 201 响应解析 html_url 失败\n");
+            return;
+        }
+    }
+
+    // 栈指纹 → 密文核账（同 fp 已奖励 → false → DUP 提示）
+    uint8_t fp[16];
+    stackFingerprint(p.rawStack, fp);
+    bool accepted = g_issuePay ? g_issuePay(url.c_str(), fp) : false;
+    if (accepted) {
+        clearPendingMarker();
+        std::lock_guard<std::mutex> lk(g_stMx);
+        g_pending.has = false;
+        g_submitState = SubmitState::Ok;
+        LOGI("[crash] 提交成功并获奖励\n");
+    } else {
+        setSubmitState(SubmitState::Dup);
+        LOGI("[crash] 提交成功但栈指纹已奖励过，拒绝重复\n");
+    }
+}
+
+// ---- 加星检测（worker/测试共用；失败不改变现有状态=24h 离线宽限）----
+void runStarCheckLocked(bool manual) {
+    {
+        std::lock_guard<std::mutex> lk(g_stMx);
+        if (g_starState == StarState::Checking) return;
+        g_starState = StarState::Checking;
+    }
+    int mock = mockStarMode();
+    if (!mock && !tokenConfigured()) {
+        setStarState(manual ? StarState::NeedToken : StarState::Unknown);
+        return;
+    }
+    int status = 0;
+    if (mock == 1) status = 204;
+    else if (mock == 2) status = 404;
+    else {
+        std::string pat;
+        if (!loadToken(pat)) {
+            setStarState(manual ? StarState::NeedToken : StarState::Unknown);
+            return;
+        }
+        SimpleResp r = httpDo(kStarUrl, "token " + pat, std::string());
+        if (!r.transport) {
+            setStarState(StarState::Failed);   // 无网：不动 pay 状态
+            return;
+        }
+        status = r.status;
+    }
+    if (status != 204 && status != 404) {
+        setStarState(StarState::Failed);
+        return;
+    }
+    bool starred = (status == 204);
+    if (g_starPay) g_starPay(starred);
+    setStarState(starred ? StarState::Starred : StarState::NotStarred);
+    LOGI("[crash] 加星检测: %s\n", starred ? "starred" : "not-starred");
+}
+
+}  // anonymous namespace
+
+// ============================================================================
+// 生产接线：Toast 队列 / 文件快照 / Env / worker
+// ============================================================================
+#ifndef CRASH_CORE_ONLY
+
+namespace {
+
+std::mutex g_toastMx;
+std::string g_toastKey;
+bool g_toastPending = false;
+
+void queueCrashToast(const char* key) {
+    std::lock_guard<std::mutex> lk(g_toastMx);
+    g_toastKey = key;
+    g_toastPending = true;
+}
+
+void dispatchCrashToast() {
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lk(g_toastMx);
+        if (!g_toastPending) return;
+        key = g_toastKey;
+        g_toastPending = false;
+    }
+    g_viewer.showToast(_(key.c_str()));
+}
+
+// 当前文件名无锁快照（渲染线程调用；filter 免锁读）
+void updateFileSnapshot(const std::string& pathUtf8) {
+    static std::string lastBase;
+    std::string base;
+    {
+        size_t p = pathUtf8.find_last_of("/\\");
+        base = p == std::string::npos ? pathUtf8 : pathUtf8.substr(p + 1);
+    }
+    if (base == lastBase) return;
+    lastBase = base;
+    uint8_t d[32];
+    sha256(base.data(), base.size(), d);
+    char hex[17];
+    hex16Of(d, hex);
+    LONG inactive = g_fileIdx ^ 1;
+    FileSnap& s = g_fileSnaps[inactive];
+    size_t n = base.size() < sizeof(s.raw) - 1 ? base.size() : sizeof(s.raw) - 1;
+    memcpy(s.raw, base.data(), n);
+    s.raw[n] = 0;
+    memcpy(s.hash, hex, 17);
+    InterlockedExchange(&g_fileIdx, inactive);
+}
+
+void registerCrashEnv() {
+    Env::instance().registerString(
+        "crash.lastReport",
+        [] {
+            std::lock_guard<std::mutex> lk(g_stMx);
+            return g_lastReportName;
+        },
+        nullptr, "最近崩溃报告文件名(空=无)");
+    Env::instance().registerBool(
+        "crash.pending",
+        [] {
+            std::lock_guard<std::mutex> lk(g_stMx);
+            return g_pending.has;
+        },
+        nullptr, "存在待提交崩溃报告");
+    Env::instance().registerString(
+        "crash.submitState",
+        [] {
+            std::lock_guard<std::mutex> lk(g_stMx);
+            return std::string(submitStateName(g_submitState));
+        },
+        nullptr, "崩溃报告提交状态 IDLE/SUBMITTING/OK/DUP/FAILED");
+    Env::instance().registerString(
+        "star.state",
+        [] {
+            std::lock_guard<std::mutex> lk(g_stMx);
+            return std::string(starStateName(g_starState));
+        },
+        nullptr, "加星检测状态 UNKNOWN/CHECKING/STARRED/NOT_STARRED/FAILED");
+}
+
+}  // anonymous namespace
+
+void startup() {
+    static bool s_done = false;
+    if (s_done) return;
+    s_done = true;
+
+    resolveDirsReal();
+    loadPendingAndSymbolize();
+    pruneOldReports();
+
+    bool hasPending = false;
+    {
+        std::lock_guard<std::mutex> lk(g_stMx);
+        hasPending = g_pending.has;
+    }
+
+    // pay 回调接线（明文侧仅触发；奖励/窗口语义全在密文内核）
+    g_issuePay = [](const char* url, const uint8_t fp[16]) {
+        return pay::onIssueSubmitted(url, fp);
+    };
+    g_starPay = [](bool starred) { pay::reportStarCheck(starred); };
+
+    if (hasPending) {
+        // Toast + 定位关于页反馈区块（openSettingsToAbout=纯标志设置）
+        queueCrashToast("crash.ask_submit");
+        openSettingsToAbout();
+    }
+
+    registerCrashEnv();
+
+    // 演练钩子①：FCC_CRASH_TEST=1 → 5s 后主动除零（人为崩溃演练）
+    if (envFlag("FCC_CRASH_TEST")) {
+        std::thread([] {
+            Sleep(5000);
+            volatile int zero = 0;
+            volatile int one = 1;
+            volatile int x = one / zero;   // EXCEPTION_INT_DIVIDE_BY_ZERO → UEF
+            (void)x;
+        }).detach();
+        LOGI("[crash] FCC_CRASH_TEST=1: 5s 后主动崩溃演练\n");
+    }
+    // 演练钩子②：FCC_CRASH_MOCK_ISSUE=1 → 3s 后自动提交待定报告（假 201）
+    if (mockIssueEnabled() && hasPending) {
+        std::thread([] {
+            Sleep(3000);
+            runSubmitLocked(false, "");
+        }).detach();
+        LOGI("[crash] FCC_CRASH_MOCK_ISSUE=1: 3s 后自动提交\n");
+    }
+    // worker：加星自动检测（+5min 首检，此后每 24h；有 token/mock 才做）
+    std::thread([] {
+        const bool fastMock = mockStarMode() != 0;
+        const int first = fastMock ? kStarFirstDelaySecMock : kStarFirstDelaySec;
+        auto t0 = std::chrono::steady_clock::now();
+        auto lastCheck = t0 - std::chrono::seconds(kStarPeriodSec);
+        bool ranFirst = false;
+        for (;;) {
+            Sleep(1000);
+            auto now = std::chrono::steady_clock::now();
+            if (!ranFirst) {
+                if (std::chrono::duration_cast<std::chrono::seconds>(now - t0)
+                        .count() < first)
+                    continue;
+                ranFirst = true;
+            }
+            if (std::chrono::duration_cast<std::chrono::seconds>(now - lastCheck)
+                    .count() >= kStarPeriodSec) {
+                lastCheck = now;
+                if (mockStarMode() || tokenConfigured())
+                    runStarCheckLocked(false);
+            }
+        }
+    }).detach();
+}
+
+void tick(const std::string& currentFileUtf8) {
+    updateFileSnapshot(currentFileUtf8);   // 双缓冲无锁快照
+    dispatchCrashToast();                  // worker 只投递，主线程发
+}
+
+// ============================================================================
+// UI（关于页「反馈与贡献」+「加星支持」；付费区块之后挂载）
+// ============================================================================
+
+void renderAboutCrashSection() {
+    bool hasPending = false;
+    std::string timeStr, excCode, stackFirst, symText;
+    SubmitState ss = SubmitState::Idle;
+    StarState st = StarState::Unknown;
+    {
+        std::lock_guard<std::mutex> lk(g_stMx);
+        hasPending = g_pending.has;
+        timeStr = g_pending.timeStr;
+        excCode = g_pending.excCode;
+        stackFirst = g_pending.stackFirst;
+        symText = g_pending.symText;
+        ss = g_submitState;
+        st = g_starState;
+    }
+
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::TextColored(getAccentColor(), "%s", _("crash.title"));
+
+    // ---- 反馈（上次崩溃）----
+    static char s_note[1024] = {};
+    static bool s_attachRaw = false;
+    static char s_patInput[160] = {};
+
+    if (hasPending) {
+        ImGui::Text(_("crash.last_crash"),
+                    timeStr.empty() ? "-" : timeStr.c_str(),
+                    excCode.empty() ? "-" : excCode.c_str());
+        if (!stackFirst.empty())
+            ImGui::TextDisabled(_("crash.stack_first"), stackFirst.c_str());
+
+        ImGui::TextDisabled("%s", _("crash.preview"));
+        std::string preview = applyPrivacy(symText, s_attachRaw);
+        if (ImGui::BeginChild("crash_preview", ImVec2(0, dpi(170.0f)), true)) {
+            size_t pos = 0;
+            while (pos <= preview.size()) {
+                size_t eol = preview.find('\n', pos);
+                if (eol == std::string::npos) eol = preview.size();
+                ImGui::TextUnformatted(preview.data() + pos, preview.data() + eol);
+                if (eol == preview.size()) break;
+                pos = eol + 1;
+            }
+        }
+        ImGui::EndChild();
+
+        ImGui::InputTextMultiline("crash_note", s_note, sizeof(s_note),
+                                  ImVec2(0, dpi(36.0f)));
+        if (ImGui::IsItemHovered() && !s_note[0])
+            ImGui::SetTooltip("%s", _("crash.note_hint"));
+
+        ImGui::Checkbox(_("crash.attach_raw"), &s_attachRaw);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _("crash.attach_raw_tooltip"));
+
+        bool busy = ss == SubmitState::Submitting;
+        ImGui::BeginDisabled(busy);
+        if (ImGui::Button(_("crash.submit"), ImVec2(dpi(200.0f), 0))) {
+            bool attach = s_attachRaw;
+            std::string note(s_note);
+            std::thread([attach, note] { runSubmitLocked(attach, note); })
+                .detach();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(_("crash.dismiss"), ImVec2(dpi(120.0f), 0))) {
+            clearPendingMarker();
+            std::lock_guard<std::mutex> lk(g_stMx);
+            g_pending.has = false;
+        }
+
+        switch (ss) {
+        case SubmitState::Submitting:
+            ImGui::TextDisabled("%s", _("crash.submitting"));
+            break;
+        case SubmitState::Ok:
+            ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f),
+                               _("crash.submitted_reward"),
+                               (int)pay::rewardRemainDays());
+            break;
+        case SubmitState::Dup:
+            ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
+                               _("crash.submit_dup"));
+            break;
+        case SubmitState::Failed:
+            ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
+                               _("crash.submit_failed"));
+            break;
+        default:
+            break;
+        }
+    } else {
+        ImGui::TextDisabled("%s", _("crash.last_crash_none"));
+    }
+
+    // ---- PAT 管理（引导 + 保存/清除；token 绝不入日志/报告）----
+    ImGui::Dummy(ImVec2(0, 4));
+    if (tokenConfigured()) {
+        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
+                           _("crash.token_configured"));
+        ImGui::SameLine();
+        if (ImGui::Button(_("crash.token_clear"), ImVec2(dpi(90.0f), 0)))
+            clearTokenFile();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _("crash.token_usage"));
+    } else {
+        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+        ImGui::TextDisabled("%s", _("crash.token_usage"));
+        ImGui::TextUnformatted(_("crash.token_guide"));
+        ImGui::PopTextWrapPos();
+        ImGui::InputText("crash_pat", s_patInput, sizeof(s_patInput),
+                         ImGuiInputTextFlags_Password);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _("crash.token_input_hint"));
+        ImGui::SameLine();
+        bool canSave = strlen(s_patInput) >= 20;
+        ImGui::BeginDisabled(!canSave);
+        if (ImGui::Button(_("crash.token_save"), ImVec2(dpi(90.0f), 0))) {
+            if (saveToken(std::string(s_patInput))) {
+                memset(s_patInput, 0, sizeof(s_patInput));
+                g_viewer.showToast(_("crash.token_saved"));
+            } else {
+                g_viewer.showToast(_("crash.token_save_failed"));
+            }
+        }
+        ImGui::EndDisabled();
+    }
+
+    // ---- 加星支持 ----
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::TextColored(getAccentColor(), "%s", _("star.title"));
+    ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+    ImGui::TextUnformatted(_("star.benefit"));
+    ImGui::PopTextWrapPos();
+
+    bool starBusy = st == StarState::Checking;
+    ImGui::BeginDisabled(starBusy);
+    if (ImGui::Button(_("star.check"), ImVec2(dpi(150.0f), 0)))
+        std::thread([] { runStarCheckLocked(true); }).detach();
+    ImGui::EndDisabled();
+
+    switch (st) {
+    case StarState::Checking:
+        ImGui::TextDisabled("%s", _("star.checking"));
+        break;
+    case StarState::Starred:
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
+                           _("star.starred"));
+        break;
+    case StarState::NotStarred:
+        ImGui::TextDisabled("%s", _("star.not_starred"));
+        break;
+    case StarState::Failed:
+        ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
+                           _("star.check_failed"));
+        break;
+    case StarState::NeedToken:
+        ImGui::TextDisabled("%s", _("star.need_token"));
+        break;
+    default:
+        break;
+    }
+}
+
+#else  // CRASH_CORE_ONLY
+
+void startup() {}
+void tick(const std::string&) {}
+
+#endif  // CRASH_CORE_ONLY
+
+// ============================================================================
+// 测试钩子（-DCRASH_TESTS；交付版不含）
+// ============================================================================
+#ifdef CRASH_TESTS
+void setHttpForTest(const char* (*fn)(const char*, int&)) { g_testHttp = fn; }
+
+void setDirsForTest(const char* crashDir, const char* exeDir,
+                    const char* exeBaseName) {
+    g_testCrashDir.clear();
+    g_testExeDir.clear();
+    g_testExeBase.clear();
+    if (crashDir && *crashDir)
+        for (const char* p = crashDir; *p; p++)
+            g_testCrashDir += (wchar_t)(unsigned char)*p;
+    if (exeDir && *exeDir)
+        for (const char* p = exeDir; *p; p++)
+            g_testExeDir += (wchar_t)(unsigned char)*p;
+    if (exeBaseName && *exeBaseName) {
+        for (const char* p = exeBaseName; *p; p++)
+            g_testExeBase += (char)tolower((unsigned char)*p);
+    }
+}
+
+void setPayHooksForTest(bool (*issue)(const char*, const uint8_t*),
+                        void (*star)(bool)) {
+    g_issuePay = issue;
+    g_starPay = star;
+}
+
+void startupCoreForTest() {
+    resolveDirsReal();   // 解析 exeBaseName（map 帧归属判定用）
+    loadPendingAndSymbolize();
+    pruneOldReports();
+}
+
+void runSubmitForTest(bool attachRaw, const char* note) {
+    runSubmitLocked(attachRaw, note ? std::string(note) : std::string());
+}
+
+void runStarCheckForTest() { runStarCheckLocked(true); }
+
+void dismissPendingForTest() {
+    clearPendingMarker();
+    std::lock_guard<std::mutex> lk(g_stMx);
+    g_pending.has = false;
+}
+
+void saveTokenForTest(const char* pat) { saveToken(std::string(pat ? pat : "")); }
+
+bool tokenFileExistsForTest() { return tokenConfigured(); }
+
+void resetForTest() {
+    std::lock_guard<std::mutex> lk(g_stMx);
+    g_pending = Pending();
+    g_submitState = SubmitState::Idle;
+    g_starState = StarState::Unknown;
+    g_lastBody.clear();
+    g_lastTitle.clear();
+    g_lastReportName.clear();
+    g_testHttp = nullptr;
+    g_testCrashDir.clear();
+    g_testExeDir.clear();
+    g_testExeBase.clear();
+    g_issuePay = nullptr;
+    g_starPay = nullptr;
+}
+
+const char* submitStateStrForTest() {
+    static thread_local std::string s;
+    std::lock_guard<std::mutex> lk(g_stMx);
+    s = submitStateName(g_submitState);
+    return s.c_str();
+}
+
+const char* starStateStrForTest() {
+    static thread_local std::string s;
+    std::lock_guard<std::mutex> lk(g_stMx);
+    s = starStateName(g_starState);
+    return s.c_str();
+}
+
+const char* lastBodyForTest() {
+    static thread_local std::string s;
+    std::lock_guard<std::mutex> lk(g_stMx);
+    s = g_lastBody;
+    return s.c_str();
+}
+
+const char* lastTitleForTest() {
+    static thread_local std::string s;
+    std::lock_guard<std::mutex> lk(g_stMx);
+    s = g_lastTitle;
+    return s.c_str();
+}
+
+bool pendingLoadedForTest() {
+    std::lock_guard<std::mutex> lk(g_stMx);
+    return g_pending.has;
+}
+#endif
+
+}  // namespace crashrep

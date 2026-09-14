@@ -1,0 +1,712 @@
+// =====================================================================================
+// crash_tests.cpp — P6 崩溃收集与奖励单测（独立 main，不引 gtest；不接入 CMake 主目标）
+// =====================================================================================
+// 覆盖（docs/pay.md §7 / 事务#1902 任务 7）：
+//   1. MAP 符号化：真实格式 fixture → (rva,name) 表 + 最近符号查找；
+//      容错：垃圾行/无 Publics 头/无 preferred load address/空文本
+//   2. 报告文本生成快照：ReportInput → 确定性文本（同输入逐字节一致）
+//   3. 指纹稳定性：同栈两次一致；异栈不同；空栈有定义值
+//   4. DPAPI 加解密往返；损坏 blob 拒绝（不崩）
+//   5. issue 201 响应 JSON 解析（html_url）；401/422 非 201 由状态机分支覆盖
+//   6. mock http 注入提交流：201→接受→OK；pay 钩子拒绝→DUP；
+//      401/422/传输失败→FAILED；file_raw 脱敏（不勾选剔除/勾选保留）；
+//      title=[crash] ver code；pending.flag 清理
+//   7. 加星检测：204→钩子(true)/STARRED；404→钩子(false)/NOT_STARRED；
+//      500→FAILED 且钩子不调用；无 token→NEED_TOKEN
+//
+// 编译运行：见 tests/crash/README.md（cl 命令行，产物 build_pay_tests/）。
+// 工作目录全部位于 build_pay_tests\crash_work\（build_* 已 gitignore），
+// 绝不触碰真实 %LOCALAPPDATA%\fcc 与网络。
+// =====================================================================================
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "../../src/crash_report.h"
+#include "../../src/fcc_version.h"
+
+const char g_fcc_version[] = "9.9.9-crtests";
+const char g_fcc_build_type[] = "Test";
+
+// log.cpp 桩（测试不编 log.cpp；核心路径 LOGI/LOGW 静默）
+void setDebugEnabled(bool, const std::string &) {}
+bool logDebugEnabled() { return false; }
+std::string getLogDir() { return {}; }
+void dbgPrint(const char *, ...) {}
+void dbgPrintLevel(int, const char *, ...) {}
+
+// ---------------------------------------------------------------- 微型断言框架
+static int g_pass = 0, g_fail = 0;
+static void chk(bool ok, const char *expr, int line) {
+    if (ok) { g_pass++; return; }
+    g_fail++;
+    printf("  [FAIL] line %d: %s\n", line, expr);
+}
+#define CHECK(cond) chk((cond) ? true : false, #cond, __LINE__)
+#define CHECK_EQ_ULL(a, b) do { \
+    unsigned long long _va = (unsigned long long)(a), _vb = (unsigned long long)(b); \
+    chk(_va == _vb, #a " == " #b, __LINE__); \
+    if (_va != _vb) printf("        got=%llu want=%llu\n", _va, _vb); \
+} while (0)
+
+static void banner(const char *name) { printf("[%s]\n", name); }
+
+// ---------------------------------------------------------------- 测试工作目录
+static std::filesystem::path g_work;   // build_pay_tests\crash_work
+static std::filesystem::path g_crashDir;
+static std::filesystem::path g_exeDir;
+
+static void writeFileStr(const std::filesystem::path &p, const std::string &data) {
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << data;
+}
+
+static bool readFileStr(const std::filesystem::path &p, std::string &out) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+// ---------------------------------------------------------------- 注入：http / pay 钩子
+static int g_httpStatus = 0;          // 注入响应状态码
+static std::string g_httpBody;        // 注入响应体
+static bool g_httpTransportFail = false;
+static std::string g_httpLastUrl;     // 捕获请求 URL（断言 Authorization 之外的
+                                      // URL 拼装正确性；header 注入层不可见）
+static const char *injectHttp(const char *url, int &statusOut) {
+    g_httpLastUrl = url ? url : "";
+    if (g_httpTransportFail) return nullptr;
+    statusOut = g_httpStatus;
+    return g_httpBody.c_str();
+}
+
+static int g_issueCalls = 0;
+static std::string g_issueLastUrl;
+static uint8_t g_issueLastFp[16];
+static bool g_issueAccept = true;
+static bool injectIssuePay(const char *url, const uint8_t fp[16]) {
+    g_issueCalls++;
+    g_issueLastUrl = url ? url : "";
+    memcpy(g_issueLastFp, fp, 16);
+    return g_issueAccept;
+}
+
+static int g_starCalls = 0;
+static bool g_starLastArg = false;
+static void injectStarPay(bool starred) {
+    g_starCalls++;
+    g_starLastArg = starred;
+}
+
+// 标准测试开局：注入目录 + http + 钩子 + 清空状态
+static void setupCommon() {
+    crashrep::resetForTest();
+    crashrep::setDirsForTest(g_crashDir.string().c_str(),
+                             g_exeDir.string().c_str(), "fcc.exe");
+    crashrep::setHttpForTest(injectHttp);
+    crashrep::setPayHooksForTest(injectIssuePay, injectStarPay);
+    g_httpStatus = 0;
+    g_httpBody.clear();
+    g_httpTransportFail = false;
+    g_httpLastUrl.clear();
+    g_issueCalls = 0;
+    g_issueLastUrl.clear();
+    memset(g_issueLastFp, 0, 16);
+    g_issueAccept = true;
+    g_starCalls = 0;
+    g_starLastArg = false;
+    std::error_code ec;
+    std::filesystem::remove_all(g_crashDir, ec);
+}
+
+// 制造一份「待提交报告 + 标记」（模拟 filter 落盘产物）
+static const char *kSampleReport =
+    "=== fcc crash report ===\n"
+    "time: 2026-09-14 01:23:45\n"
+    "version: 1.2.13\n"
+    "build: Release\n"
+    "os: Windows 10.0 build 26100\n"
+    "exc_code: c0000094\n"
+    "exc_addr: 00007ff6a81b2340\n"
+    "exc_module: fcc.exe+0009a1b0\n"
+    "thread: 8124\n"
+    "mem_phys_mb: 16384/32768\n"
+    "mem_virt_mb: 8192/134217727\n"
+    "file_hash: 3f2a9c0d1b8e7f45\n"
+    "file_raw: IMG_20260801.jpg\n"
+    "stack:\n"
+    " 0: fcc.exe+0009a1b0\n"
+    " 1: fcc.exe+0009c2f8\n"
+    " 2: ntdll.dll+001a2b3c\n"
+    "=== end ===\n";
+
+static void seedPending(const char *reportName = "20260914_012345_C0000094.txt") {
+    writeFileStr(g_crashDir / reportName, kSampleReport);
+    writeFileStr(g_crashDir / "pending.flag", std::string(reportName) + "\n");
+}
+
+// MSVC /MAP x64 真实格式 fixture（节选；Preferred load address 0x140000000；
+// Rva+Base 列为 16 位十六进制 VA）
+static const char *kMapFixture =
+    " fcc.exe\n"
+    "\n"
+    " Timestamp is 66e4a1b2 (Sat Sep 14 01:00:00 2026)\n"
+    "\n"
+    " Preferred load address is 0000000140000000\n"
+    "\n"
+    " Load address is   0000000140000000\n"
+    "\n"
+    " Section 1: (virtual address 00001000 - 000a1000)\n"
+    " .text\n"
+    "\n"
+    " Address         Publics by Value           Rva+Base            Lib:Object\n"
+    "\n"
+    " 0001:00000100       _main                       0000000140001100 f   main.obj\n"
+    " 0001:00000200       ?renderFrame@@YAXXZ         0000000140001200 f   renderer.obj\n"
+    " garbage line without proper columns\n"
+    " 0001:000004a0       ?loadImage@@YAXXZ          00000001400014a0 f   image.obj\n"
+    " 0001:0000a1b0      ?crashPoint@@YAXXZ         000000014000b1b0 f   test.obj\n"
+    " 0002:00000100       ??_C@_0FI@abc@hello?$AA@   00000001400d1100     strings.obj\n"
+    "\n"
+    " Static symbols\n"
+    "\n"
+    " 0001:00000300       ?staticHelper@@YAXXZ       0000000140001300 f   renderer.obj\n";
+
+// =====================================================================================
+// T1 MAP 符号化
+// =====================================================================================
+static void testMapSymbolize() {
+    banner("map symbolize: parse + nearest lookup + tolerance");
+
+    std::vector<crashrep::MapSym> syms;
+    CHECK(crashrep::parseMapSymbols(kMapFixture, syms));
+    // 6 个合法行（垃圾行被跳过；含 Static symbols 段）
+    CHECK_EQ_ULL(syms.size(), 6u);
+    // 排序后首 = _main @ rva 0x1000（00001100-140000000=0x1100? 不对：
+    // 0x1100 = 4352；验证：va 0x140001100 - pref 0x140000000 = 0x1100）
+    CHECK_EQ_ULL(syms[0].rva, 0x1100u);
+    CHECK(syms[0].name == "_main");
+    CHECK_EQ_ULL(syms[1].rva, 0x1200u);
+    CHECK(syms[1].name == "?renderFrame@@YAXXZ");
+    CHECK_EQ_ULL(syms[2].rva, 0x1300u);   // Static symbols 段
+    CHECK_EQ_ULL(syms[3].rva, 0x14a0u);
+    CHECK_EQ_ULL(syms[4].rva, 0xb1b0u);
+    CHECK_EQ_ULL(syms[5].rva, 0xd1100u);
+
+    // 最近 ≤ 查找：命中 / 区间内 / 低于首符号 / 超出末符号
+    std::string out;
+    CHECK(crashrep::lookupSymbol(syms, 0x1100, out));
+    CHECK(out == "_main+0x0");
+    CHECK(crashrep::lookupSymbol(syms, 0x11ff, out));
+    CHECK(out == "_main+0xff");
+    CHECK(crashrep::lookupSymbol(syms, 0xb1b5, out));
+    CHECK(out == "?crashPoint@@YAXXZ+0x5");
+    CHECK(crashrep::lookupSymbol(syms, 0xffffffffffff, out));
+    CHECK(out.rfind("?crashPoint@@YAXXZ", 0) == 0 || out.rfind("??_C@_0FI", 0) == 0);
+    CHECK(!crashrep::lookupSymbol(syms, 0x10ff, out));   // 低于首符号 rva
+    CHECK(!crashrep::lookupSymbol(syms, 0x1000, out));   // PE 头区（<0x1100）
+
+    // 容错三态
+    std::vector<crashrep::MapSym> bad;
+    CHECK(!crashrep::parseMapSymbols("", bad));                       // 空文本
+    CHECK(!crashrep::parseMapSymbols("no header\nno symbols", bad));  // 无 Publics
+    CHECK(!crashrep::parseMapSymbols(
+        "Preferred load address is 0000000140000000\n"
+        " Address         Publics by Value           Rva+Base            Lib:Object\n"
+        " nothing valid here\n", bad));                                // 头有但无符号行
+    // 无 preferred load address 头 → 拒绝（无法换算 rva）
+    CHECK(!crashrep::parseMapSymbols(
+        " Address         Publics by Value           Rva+Base            Lib:Object\n"
+        " 0001:00000100       _main    00001100 f   main.obj\n", bad));
+}
+
+// =====================================================================================
+// T2 报告文本生成快照
+// =====================================================================================
+static void testReportTextSnapshot() {
+    banner("report text: deterministic snapshot");
+
+    crashrep::StackFrameInput frames[3];
+    frames[0].addr = 0x7ff6a81b2340ull; frames[0].rva = 0x9a1b0; frames[0].mod = "fcc.exe";
+    frames[1].addr = 0x7ff6a81c32f8ull; frames[1].rva = 0x9c2f8; frames[1].mod = "fcc.exe";
+    frames[2].addr = 0x7ffa12345678ull; frames[2].rva = 0x1a2b3c; frames[2].mod = "ntdll.dll";
+
+    crashrep::ReportInput ri;
+    ri.timeStr = "2026-09-14 01:23:45";
+    ri.version = "1.2.13";
+    ri.buildType = "Release";
+    ri.osVer = "Windows 10.0 build 26100";
+    ri.excCode = 0xC0000094u;
+    ri.excAddr = 0x7ff6a81b2340ull;
+    ri.excModule = "fcc.exe";
+    ri.excRva = 0x9a1b0;
+    ri.threadId = 8124;
+    ri.physAvailMb = 16384;
+    ri.physTotalMb = 32768;
+    ri.virtAvailMb = 8192;
+    ri.virtTotalMb = 134217727;
+    ri.fileHash16 = "3f2a9c0d1b8e7f45";
+    ri.fileRaw = "IMG_20260801.jpg";
+    ri.frames = frames;
+    ri.frameCount = 3;
+
+    char buf[8192];
+    size_t n = crashrep::buildReportText(buf, sizeof(buf), ri);
+    CHECK(n > 0 && n < sizeof(buf));
+
+    const char *want =
+        "=== fcc crash report ===\n"
+        "time: 2026-09-14 01:23:45\n"
+        "version: 1.2.13\n"
+        "build: Release\n"
+        "os: Windows 10.0 build 26100\n"
+        "exc_code: c0000094\n"
+        "exc_addr: 00007ff6a81b2340\n"
+        "exc_module: fcc.exe+0009a1b0\n"
+        "thread: 8124\n"
+        "mem_phys_mb: 16384/32768\n"
+        "mem_virt_mb: 8192/134217727\n"
+        "file_hash: 3f2a9c0d1b8e7f45\n"
+        "file_raw: IMG_20260801.jpg\n"
+        "stack:\n"
+        "  0: fcc.exe+0009a1b0\n"
+        "  1: fcc.exe+0009c2f8\n"
+        "  2: ntdll.dll+001a2b3c\n"
+        "=== end ===\n";
+    CHECK(strcmp(buf, want) == 0);
+    if (strcmp(buf, want) != 0)
+        printf("        got:\n%s", buf);
+
+    // 边界：未知模块（excModule=""）→ (unknown)；空文件名；帧>10 的两位序号
+    crashrep::StackFrameInput many[12];
+    for (int i = 0; i < 12; i++) {
+        many[i].addr = 0x1000 + i;
+        many[i].rva = 0x2000 + i;
+        many[i].mod = (i == 11) ? nullptr : "fcc.exe";
+    }
+    ri.frames = many;
+    ri.frameCount = 12;
+    ri.excModule = "";
+    ri.fileHash16 = "";
+    ri.fileRaw = "";
+    n = crashrep::buildReportText(buf, sizeof(buf), ri);
+    CHECK(strstr(buf, "exc_module: (unknown)\n") != nullptr);
+    CHECK(strstr(buf, "file_hash: \n") != nullptr);
+    CHECK(strstr(buf, " 11: 000000000000100b\n") != nullptr);  // 空 mod → 绝对地址
+    CHECK(strstr(buf, " 10: fcc.exe+0000200a\n") != nullptr);
+
+    // 截断安全：极小缓冲不越界
+    char tiny[16];
+    n = crashrep::buildReportText(tiny, sizeof(tiny), ri);
+    CHECK(n <= sizeof(tiny) - 1);
+    CHECK(tiny[sizeof(tiny) - 1] == 0);
+}
+
+// =====================================================================================
+// T3 指纹稳定性
+// =====================================================================================
+static void testFingerprintStability() {
+    banner("fingerprint: stable for same stack, differs across stacks");
+
+    std::string s1 = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
+    std::string s1b = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
+    std::string s2 = "fcc.exe+0009a1b0\nfcc.exe+0009c2f9\nntdll.dll+001a2b3c\n";
+    std::string empty;
+
+    uint8_t f1[16], f1b[16], f2[16], fe[16];
+    crashrep::stackFingerprint(s1, f1);
+    crashrep::stackFingerprint(s1b, f1b);
+    crashrep::stackFingerprint(s2, f2);
+    crashrep::stackFingerprint(empty, fe);
+    CHECK(memcmp(f1, f1b, 16) == 0);   // 同栈两次一致
+    CHECK(memcmp(f1, f2, 16) != 0);    // 一帧之差即不同
+    uint8_t z[16] = {};
+    CHECK(memcmp(fe, z, 16) != 0);     // 空栈也有定义值（SHA256("") 前 16B）
+
+    // 与自含 SHA-256 一致性：fp = sha256(stack)[0..16)
+    uint8_t d[32];
+    crashrep::sha256(s1.data(), s1.size(), d);
+    CHECK(memcmp(f1, d, 16) == 0);
+
+    // SHA-256 KAT（FIPS 180-4 "abc"）
+    crashrep::sha256("abc", 3, d);
+    static const char *kAbcHex =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    char hex[65];
+    for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", d[i]);
+    CHECK(strcmp(hex, kAbcHex) == 0);
+}
+
+// =====================================================================================
+// T4 DPAPI 加解密往返
+// =====================================================================================
+static void testDpapiRoundtrip() {
+    banner("dpapi: protect/unprotect roundtrip + corrupt reject");
+
+    std::string pat = "ghp_0123456789abcdefABCDEF0123456789abcdefAB";
+    std::string blob, back;
+    CHECK(crashrep::protectToken(pat, blob));
+    CHECK(!blob.empty());
+    CHECK(blob.find(pat) == std::string::npos);   // 密文不含明文
+    CHECK(crashrep::unprotectToken(blob, back));
+    CHECK(back == pat);
+
+    // 空 token
+    CHECK(crashrep::protectToken("", blob));
+    CHECK(crashrep::unprotectToken(blob, back));
+    CHECK(back.empty());
+
+    // 损坏 blob → 拒绝（不崩）
+    std::string corrupt = blob;
+    if (corrupt.size() > 10) corrupt[corrupt.size() / 2] ^= 0xff;
+    CHECK(!crashrep::unprotectToken(corrupt, back));
+    CHECK(!crashrep::unprotectToken("garbage", back));
+    CHECK(!crashrep::unprotectToken(std::string(), back));
+}
+
+// =====================================================================================
+// T5 issue 响应 JSON 解析
+// =====================================================================================
+static void testParseIssueUrl() {
+    banner("parse issue url: 201 body variants");
+
+    std::string url;
+    CHECK(crashrep::parseIssueUrl(
+        "{\"id\":1,\"html_url\":\"https://github.com/baowuchen/fcc/issues/42\","
+        "\"title\":\"[crash] 1.2.13 c0000094\"}", url));
+    CHECK(url == "https://github.com/baowuchen/fcc/issues/42");
+
+    CHECK(crashrep::parseIssueUrl("{\"html_url\":\"x\"}", url));
+    CHECK(!crashrep::parseIssueUrl("{\"html_url\":\"\"}", url));       // 空 url
+    CHECK(!crashrep::parseIssueUrl("{\"no_url\":1}", url));            // 缺键
+    CHECK(!crashrep::parseIssueUrl("{\"html_url\":123}", url));        // 非字符串
+    CHECK(!crashrep::parseIssueUrl("not json", url));                  // 非 JSON
+    // 401/422 形态 body（message 文档）也无 html_url → false
+    CHECK(!crashrep::parseIssueUrl(
+        "{\"message\":\"Bad credentials\",\"documentation_url\":\"https://docs.github.com\"}", url));
+}
+
+// =====================================================================================
+// T6 mock 提交流程（http 注入 + pay 钩子）
+// =====================================================================================
+static void testSubmitFlow() {
+    banner("submit flow: 201/dup/401/422/transport + privacy redaction");
+
+    // --- 201 → 接受 → OK；fp 已传给 pay 钩子；pending.flag 已清 ---
+    setupCommon();
+    seedPending();
+    SetEnvironmentVariableA("FCC_CRASH_MOCK_ISSUE", "0");   // 确保走注入 http
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    CHECK(crashrep::tokenFileExistsForTest());
+
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/100\"}";
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+
+    crashrep::runSubmitForTest(false, "happens on close");
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
+    CHECK(g_issueCalls == 1);
+    CHECK(g_issueLastUrl == "https://github.com/baowuchen/fcc/issues/100");
+
+    // fp = sha256(原始栈 mod+rva 文本)[0..16)
+    std::string stackText = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
+    uint8_t want[16];
+    crashrep::stackFingerprint(stackText, want);
+    CHECK(memcmp(g_issueLastFp, want, 16) == 0);
+
+    // 提交体：脱敏（无 file_raw）+ 用户补充 + 无 token 泄漏
+    std::string body = crashrep::lastBodyForTest();
+    CHECK(body.find("file_raw") == std::string::npos);
+    CHECK(body.find("file_hash: 3f2a9c0d1b8e7f45") != std::string::npos);
+    CHECK(body.find("happens on close") != std::string::npos);
+    CHECK(body.find("ghp_testToken") == std::string::npos);
+    // 标题
+    CHECK(strcmp(crashrep::lastTitleForTest(), "[crash] 9.9.9-crtests c0000094") == 0);
+    // pending.flag 清理 + 提交后不再 pending
+    CHECK(!std::filesystem::exists(g_crashDir / "pending.flag"));
+    CHECK(!crashrep::pendingLoadedForTest());
+
+    // --- 勾选 attach raw → 提交体含 file_raw 行 ---
+    setupCommon();
+    seedPending();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/101\"}";
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(true, "");
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
+    body = crashrep::lastBodyForTest();
+    CHECK(body.find("file_raw: IMG_20260801.jpg") != std::string::npos);
+    CHECK(body.find("(none)") != std::string::npos);   // 空补充说明占位
+
+    // --- pay 钩子拒绝（重复指纹）→ DUP ---
+    setupCommon();
+    seedPending();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_issueAccept = false;
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/102\"}";
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "DUP") == 0);
+    CHECK(g_issueCalls == 1);
+
+    // --- 401（token 无效）→ FAILED；URL 已打到 api.github.com ---
+    setupCommon();
+    seedPending();
+    crashrep::saveTokenForTest("ghp_invalidToken_0000000000");
+    g_httpStatus = 401;
+    g_httpBody = "{\"message\":\"Bad credentials\"}";
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
+    CHECK(g_issueCalls == 0);   // 未到 pay 核账
+    CHECK(g_httpLastUrl == "https://api.github.com/repos/baowuchen/fcc/issues");
+    CHECK(std::filesystem::exists(g_crashDir / "pending.flag"));  // 保留可重试
+
+    // --- 422（校验失败/重复 issue）→ FAILED ---
+    setupCommon();
+    seedPending();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpStatus = 422;
+    g_httpBody = "{\"message\":\"Validation Failed\"}";
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
+
+    // --- 传输层失败 → FAILED（静默可重试）---
+    setupCommon();
+    seedPending();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpTransportFail = true;
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
+
+    // --- 无 token → FAILED（不发起网络）---
+    setupCommon();
+    seedPending();
+    crashrep::startupCoreForTest();
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/103\"}";
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
+    CHECK(g_httpLastUrl.empty());   // 未发请求
+    CHECK(g_issueCalls == 0);
+
+    // --- 201 响应缺 html_url → FAILED ---
+    setupCommon();
+    seedPending();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpStatus = 201;
+    g_httpBody = "{\"id\":1}";
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
+
+    // --- pending.flag 指向不存在的报告 / 名字含路径穿越 → 忽略 ---
+    setupCommon();
+    writeFileStr(g_crashDir / "pending.flag", "..\\..\\evil.txt\n");
+    crashrep::startupCoreForTest();
+    CHECK(!crashrep::pendingLoadedForTest());
+    setupCommon();
+    writeFileStr(g_crashDir / "pending.flag", "nonexistent_report.txt\n");
+    crashrep::startupCoreForTest();
+    CHECK(!crashrep::pendingLoadedForTest());
+    // 垃圾报告（缺 exc_code/stack）→ 忽略
+    setupCommon();
+    writeFileStr(g_crashDir / "20260914_010000_C0000005.txt", "garbage content\n");
+    writeFileStr(g_crashDir / "pending.flag", "20260914_010000_C0000005.txt\n");
+    crashrep::startupCoreForTest();
+    CHECK(!crashrep::pendingLoadedForTest());
+
+    // --- dismiss：清标记不清报告文件 ---
+    setupCommon();
+    seedPending();
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::dismissPendingForTest();
+    CHECK(!crashrep::pendingLoadedForTest());
+    CHECK(std::filesystem::exists(
+        g_crashDir / "20260914_012345_C0000094.txt"));
+    CHECK(!std::filesystem::exists(g_crashDir / "pending.flag"));
+}
+
+// =====================================================================================
+// T7 报告保留策略（最近 N 份）
+// =====================================================================================
+static void testPruneOldReports() {
+    banner("retention: keep newest 10 reports");
+
+    setupCommon();
+    for (int i = 0; i < 14; i++) {
+        char name[64];
+        sprintf(name, "202601%02d_000000_C0000094.txt", i + 1);
+        writeFileStr(g_crashDir / name, "x");
+    }
+    crashrep::startupCoreForTest();   // 无 pending.flag → 仅触发 prune
+    int left = 0;
+    for (int i = 0; i < 14; i++) {
+        char name[64];
+        sprintf(name, "202601%02d_000000_C0000094.txt", i + 1);
+        if (std::filesystem::exists(g_crashDir / name)) left++;
+    }
+    CHECK_EQ_ULL(left, 10);
+    // 最旧的 4 个被删、最新的 10 个保留
+    CHECK(!std::filesystem::exists(g_crashDir / "20260101_000000_C0000094.txt"));
+    CHECK(!std::filesystem::exists(g_crashDir / "20260104_000000_C0000094.txt"));
+    CHECK(std::filesystem::exists(g_crashDir / "20260105_000000_C0000094.txt"));
+    CHECK(std::filesystem::exists(g_crashDir / "20260114_000000_C0000094.txt"));
+}
+
+// =====================================================================================
+// T8 加星检测
+// =====================================================================================
+static void testStarCheck() {
+    banner("star check: 204/404/500/no-token + state mapping");
+
+    // --- 无 token → NEED_TOKEN，不发网络不动 pay ---
+    setupCommon();
+    crashrep::runStarCheckForTest();
+    CHECK(strcmp(crashrep::starStateStrForTest(), "NEED_TOKEN") == 0);
+    CHECK(g_starCalls == 0);
+    CHECK(g_httpLastUrl.empty());
+
+    // --- 204 → pay(true) → STARRED ---
+    setupCommon();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpStatus = 204;
+    g_httpBody = "";
+    crashrep::runStarCheckForTest();
+    CHECK(strcmp(crashrep::starStateStrForTest(), "STARRED") == 0);
+    CHECK(g_starCalls == 1);
+    CHECK(g_starLastArg == true);
+    CHECK(g_httpLastUrl == "https://api.github.com/user/starred/baowuchen/fcc");
+
+    // --- 404 → pay(false) → NOT_STARRED ---
+    setupCommon();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpStatus = 404;
+    g_httpBody = "";
+    crashrep::runStarCheckForTest();
+    CHECK(strcmp(crashrep::starStateStrForTest(), "NOT_STARRED") == 0);
+    CHECK(g_starCalls == 1);
+    CHECK(g_starLastArg == false);
+
+    // --- 500 → FAILED，pay 不动（失败不改变现有状态）---
+    setupCommon();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpStatus = 500;
+    g_httpBody = "{\"message\":\"boom\"}";
+    crashrep::runStarCheckForTest();
+    CHECK(strcmp(crashrep::starStateStrForTest(), "FAILED") == 0);
+    CHECK(g_starCalls == 0);
+
+    // --- 传输失败（无网）→ FAILED，pay 不动（24h 宽限语义）---
+    setupCommon();
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    g_httpTransportFail = true;
+    crashrep::runStarCheckForTest();
+    CHECK(strcmp(crashrep::starStateStrForTest(), "FAILED") == 0);
+    CHECK(g_starCalls == 0);
+}
+
+// =====================================================================================
+// T9 MAP 符号化注入端到端（exe 目录 fixture → symText 标注）
+// =====================================================================================
+static void testSymbolizeEndToEnd() {
+    banner("symbolize: exe-dir fcc.map enriches preview body");
+
+    setupCommon();
+    seedPending();
+    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/200\"}";
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
+    std::string body = crashrep::lastBodyForTest();
+    // fcc.exe 帧被标注（rva 0x9a1b0 > 0xb1b0? 0x9a1b0=630960 vs 0xb1b0=45488
+    // → 0x9a1b0 在 ?crashPoint 之后的下一符号 ?renderFrame? 不 — 排序表：
+    // 0x1100,0x1200,0x1300,0x14a0,0xb1b0,0xd1100；0x9a1b0 落在 0xb1b0 区间
+    // → ?crashPoint@@YAXXZ+0x8f100）
+    CHECK(body.find("fcc.exe+0009a1b0 -> ?crashPoint@@YAXXZ+0x8f000") != std::string::npos);
+    // ntdll.dll 帧不标注
+    CHECK(body.find("ntdll.dll+001a2b3c ->") == std::string::npos);
+}
+
+// =====================================================================================
+// T10 token 文件往返（DPAPI 落盘）
+// =====================================================================================
+static void testTokenFileRoundtrip() {
+    banner("token file: save + exists (DPAPI blob on disk)");
+
+    setupCommon();
+    CHECK(!crashrep::tokenFileExistsForTest());
+    crashrep::saveTokenForTest("ghp_t0k3n_ABCDEFGHIJKLMNOPQRST");
+    CHECK(crashrep::tokenFileExistsForTest());
+    // 落盘内容为 DPAPI 密文（不含明文 token）
+    std::string raw;
+    CHECK(readFileStr(g_crashDir / "gh.token", raw));
+    CHECK(raw.find("ghp_t0k3n") == std::string::npos);
+    // 过短 token 拒绝
+    setupCommon();
+    crashrep::saveTokenForTest("short");
+    CHECK(!crashrep::tokenFileExistsForTest());
+}
+
+int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    {
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir(exe);
+        size_t p = dir.find_last_of(L'\\');
+        g_work = std::filesystem::path(dir.substr(0, p)) / L"crash_work";
+        g_crashDir = g_work / L"crash";
+        g_exeDir = g_work / L"exe";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(g_work, ec);
+    SetEnvironmentVariableA("FCC_CRASH_MOCK_ISSUE", "0");
+    SetEnvironmentVariableA("FCC_CRASH_MOCK_STAR", "0");
+
+    testMapSymbolize();
+    testReportTextSnapshot();
+    testFingerprintStability();
+    testDpapiRoundtrip();
+    testParseIssueUrl();
+    testSubmitFlow();
+    testPruneOldReports();
+    testStarCheck();
+    testSymbolizeEndToEnd();
+    testTokenFileRoundtrip();
+
+    // 收尾清理
+    crashrep::resetForTest();
+    std::filesystem::remove_all(g_work, ec);
+
+    printf("\n=====================================================\n");
+    printf("crash tests: %d passed, %d failed\n", g_pass, g_fail);
+    printf("=====================================================\n");
+    return g_fail == 0 ? 0 : 1;
+}

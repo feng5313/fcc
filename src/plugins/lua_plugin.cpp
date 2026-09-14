@@ -48,6 +48,10 @@ namespace fs = std::filesystem;
 #include "str_convert.h"
 using namespace fcc;
 
+// P7 版本兼容：Lua 宿主 API 版本常量与 `-- fcc-api:` 声明解析（纯函数，
+// 实现编入本 DLL：见 plugin_cmake.cmake LUA_PLUGIN_SOURCES）
+#include "../compat.h"
+
 // ============================================================================
 // Global state
 // ============================================================================
@@ -2510,6 +2514,40 @@ static void loadAutoScripts() {
     }
 
     for (auto& [path, name] : scriptsToLoad) {
+        // P7: 脚本头部 `-- fcc-api: >=N [<=M]` 版本声明校验（可选声明；
+        // 不满足 → 跳过加载 + 日志警告，不弹窗）。宿主版本 = compat::kLuaApiVersion
+        // （Env app.luaApiVersion 同源）。声明解析/判定为 compat.cpp 纯函数
+        // （tests/compat 覆盖）；头部区 = 首个非注释非空行之前。
+        {
+            std::string head;
+            fs::path hp = utf8ToPath(path);
+            FILE* hf = nullptr;
+#ifdef _WIN32
+            hf = _wfopen(hp.wstring().c_str(), L"rb");
+#else
+            hf = fopen(path.c_str(), "rb");
+#endif
+            if (hf) {
+                char hb[4096];
+                size_t hn = fread(hb, 1, sizeof(hb), hf);
+                head.assign(hb, hn);
+                fclose(hf);
+            }
+            if (!head.empty()) {
+                compat::LuaApiDecl decl = compat::parseLuaApiDecl(head);
+                if (decl.malformed)
+                    luaLog("[Lua] 警告: %s 头部 fcc-api 声明格式无法解析, 按未声明加载",
+                           name.c_str());
+                else if (!compat::luaApiSatisfied(decl, compat::kLuaApiVersion)) {
+                    luaLog("[Lua] 跳过 %s: 声明 fcc-api: >=%d%s%s 但宿主 API 版本=%d "
+                           "(升级 fcc 后可加载; 文档 docs/lua-api.md)",
+                           name.c_str(), decl.minVer,
+                           decl.maxVer ? " <=" : "", decl.maxVer ? std::to_string(decl.maxVer).c_str() : "",
+                           compat::kLuaApiVersion);
+                    continue;
+                }
+            }
+        }
         luaLog("[Lua] Loading script: %s", name.c_str());
         // luaL_dofile uses fopen() which is ACP-only on MSVC;
         // read the file via wide path and use luaL_loadbuffer for Unicode safety.

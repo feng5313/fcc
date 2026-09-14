@@ -27,10 +27,17 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
   2.1 本软件采用后付费原则：先使用，后自愿付费；使用本身不产生
       计费、欠费或其他付款义务。
   2.2 自您开始使用之日起使用满一年，且对使用体验感到满意的，
-      欢迎自愿为该使用年度支付支持费人民币 99 元；选择短周期
-      （按月等）支付的，可享受折扣，低至人民币 5 元/月。是否
-      支付、支付多少，均出于您的自愿。支付方式以软件内或仓库
-      公布的信息为准。
+      欢迎自愿为该使用年度支付支持费，基准为人民币 36 元/年；
+      选择短周期（按月）支付的，单价随计费年度内已用时长线性
+      过渡，介于人民币 2 元/月至 3 元/月之间（提前支付享受折扣，
+      金额精确到小数点后两位）。应付累计金额以两年为上限（封顶
+      人民币 72 元，即两年基准价之和）；一次支付封顶金额即可
+      结清全部应付并重置使用计时。使用不满一个月的，可按软件内
+      公示的概率规则申请免除当月费用；因付费通道故障导致支付
+      失败的，免除三个月费用且付款提醒相应延后；提交有效缺陷/
+      崩溃报告或为项目加星的，可按软件内公示获得相应期间的
+      费用免除。是否支付、支付多少，均出于您的自愿；具体规则
+      以软件内或仓库公示为准。
   2.3 若您不满意，可不支付，但应当停止使用本软件并删除其全部
       拷贝；不支付而继续使用的，视为您感到满意并自愿按本条
       支付。
@@ -59,7 +66,10 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
   5.2 您不得使用软件内未提供的沟通方式联系或打扰作者。
 
 第六条 其他
-  6.1 本协议未尽事宜，适用中华人民共和国法律。
+  6.1 本协议由位于中华人民共和国大陆地区的作者发布并履行；
+      未尽事宜适用中华人民共和国法律，履约地与争议解决地均为
+      作者所在地。中文版以人民币计价、英文版以美元计价，数值
+      1:1 对应，币种表述差异不构成条款差异。
   6.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；
       继续使用即视为接受修改后的协议。
   6.3 若本协议任何条款被认定无效，不影响其余条款的效力。
@@ -89,11 +99,24 @@ immediately.
        debt, or other payment obligation.
    2.2 After one full year of use since you began using the Software,
        if you are satisfied with it, you are welcome to voluntarily
-       pay a support fee of RMB 99 for that year of use; short-cycle
-       payment (e.g., monthly) enjoys a discount of up to RMB 5 per
-       month. Whether and how much to pay is entirely voluntary.
-       Payment channels are announced in the Software or in the
-       repository.
+       pay a support fee for that year of use at a base rate of USD 36
+       per year; if you choose short-cycle (monthly) payment, the unit
+       price transitions linearly with the time already used within
+       the billing year, ranging from USD 2 to USD 3 per month (early
+       payment enjoys a discount; amounts are accurate to two decimal
+       places). The cumulative amount payable is capped at two years
+       (capped at USD 72, i.e. the sum of two years of the base price);
+       a single payment of the cap amount settles all amounts payable
+       and resets the usage timer. If your usage is less than one
+       month, you may apply, under the probability rules published in
+       the Software, for a waiver of the current month's fee; where a
+       payment fails due to payment-channel failure, three months of
+       fees are waived and the payment reminder is postponed
+       accordingly; by submitting a valid defect/crash report or
+       starring the project, you may receive, as published in the
+       Software, a waiver of fees for the corresponding period.
+       Whether and how much to pay is entirely voluntary; the specific
+       rules are as published in the Software or in the repository.
    2.3 If you are not satisfied, you may decline payment, but you
        shall stop using the Software and delete all copies; continued
        use without payment shall be deemed satisfaction and voluntary
@@ -135,8 +158,15 @@ immediately.
        not provided within the Software.
 
 6. Miscellaneous
-   6.1 Matters not covered herein are governed by the laws of the
-       People's Republic of China.
+   6.1 This Agreement is published and performed by the Author
+       domiciled in mainland China; matters not covered herein are
+       governed by the laws of the People's Republic of China, with
+       the place of performance and dispute resolution being the
+       Author's domicile. The Chinese text is denominated in
+       Renminbi (RMB) and the English text in US Dollars (USD),
+       with the amounts corresponding one-to-one; the difference in
+       currency denomination does not constitute a difference in
+       terms.
    6.2 The Author reserves the right to amend this Agreement at any
        time; amended terms are released with subsequent versions of
        the Software, and continued use constitutes acceptance of the

@@ -19,6 +19,10 @@
 #endif
 #include "keybind_system.h"
 #include "log.h"
+#include "pay/pay_stub.h" // P3: 关于页付费区块挂载点（实现位于密文模块）
+#include "updater.h"      // P5: 关于页更新区块挂载点（明文通用模块）
+#include "crash_report.h"  // P6: 关于页反馈与贡献/加星区块挂载点（明文通用模块）
+#include "compat.h"       // P7: config_version 迁移链（明文纯迁移框架）
 #include "str_convert.h"  // #1851: utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
 #include "media_api.h"
 #include "particle/particle_ui.h"
@@ -623,6 +627,9 @@ void openSettingsToTab(int tab) {
 }
 // Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins, 4=About
 
+// P3: 角标/付费对话框入口 — 打开设置窗口并切到「关于」页（通用机制，无付费语义）
+void openSettingsToAbout() { openSettingsToTab((int)SettingsTab::About); }
+
 void toggleKeybindSettings() {
   if (s_settingsOpen && s_currentTab == SettingsTab::Input) {
     closeSettings();
@@ -649,6 +656,9 @@ static json configToJson() {
   const PhysicsParams &gp = getGlobalPhysicsDefaults();
 
   json j;
+  // P7: 顶层 config_version 恒写当前版本（兼容框架单一定义点；写回路径
+  // settingsSaveNow 经合并循环将此键落入 s_userSettings → fcc.json）
+  j["config_version"] = compat::kConfigVersion;
   // Display
   j["display"]["preload_count"] = g_config.preloadCount;
   j["display"]["fit_margin"] = g_config.fitMargin;
@@ -884,6 +894,10 @@ static json configToJson() {
   j["theme"]["accent_g"] = g_config.themeAccentG;
   j["theme"]["accent_b"] = g_config.themeAccentB;
   j["theme"]["accent_a"] = g_config.themeAccentA;
+  // P5: 自动更新（docs/pay.md §5.2 "update" 节）
+  j["update"]["remind_enabled"] = g_config.updateRemindEnabled;
+  j["update"]["auto_enabled"] = g_config.updateAutoEnabled;
+  j["update"]["last_check"] = g_config.updateLastCheckFt;
   return j;
 }
 
@@ -1285,6 +1299,14 @@ static void jsonToConfig(const json &j) {
   g_config.themeAccentG = get("theme", "accent_g", g_config.themeAccentG);
   g_config.themeAccentB = get("theme", "accent_b", g_config.themeAccentB);
   g_config.themeAccentA = get("theme", "accent_a", g_config.themeAccentA);
+  // P5: 自动更新（docs/pay.md §5.2 "update" 节）
+  g_config.updateRemindEnabled =
+      get("update", "remind_enabled", g_config.updateRemindEnabled);
+  g_config.updateAutoEnabled =
+      get("update", "auto_enabled", g_config.updateAutoEnabled);
+  g_config.updateLastCheckFt =
+      get("update", "last_check", g_config.updateLastCheckFt);
+  if (g_config.updateLastCheckFt < 0) g_config.updateLastCheckFt = 0;
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -1321,6 +1343,25 @@ void settingsInit(const std::string &exeDir) {
       ifs >> s_userSettings;
     } catch (...) {
     }
+  }
+
+  // P7 版本兼容：启动加载路径迁移（jsonToConfig 之前）。
+  // config_version 缺失=0（历史文件）→ 沿 compat::kSteps 链升至当前版本；
+  // 未知键永不丢失（s_userSettings 保留全部字段，saveNow 合并写回时带全量）。
+  // 版本有推进 → 置脏，由 settingsTick(500ms)/退出 flush 把迁移结果+
+  // config_version 落回 fcc.json（自动补 config_version=1）。迁移失败(<0)
+  // → 原样保留交给 jsonToConfig 既有容错，不写回损坏数据。
+  {
+    int before = 0;
+    try {
+      if (s_userSettings.is_object() && s_userSettings.contains("config_version") &&
+          s_userSettings["config_version"].is_number_integer())
+        before = s_userSettings["config_version"].get<int>();
+    } catch (...) {
+    }
+    int after = compat::migrateConfigJson(s_userSettings);
+    if (after >= 0 && after != before)
+      settingsSave(); // 置脏（非立即写盘），让版本落章经正常持久化路径
   }
 
   // Apply config overrides from fcc.json to g_config
@@ -1762,6 +1803,8 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
 FccPreExitFn g_fccPreExitHook = nullptr;
 
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
+  // P5: 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
+  upd::requestCancel();
   // #1835: 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
   // 走钩子 — 排干待打印的 --lua 结果, 保证 fcc_cli 单命令输出不丢。
   if (g_fccPreExitHook) {
@@ -4741,6 +4784,17 @@ const FccPluginApi* fcc_plugin_get_api(void);
       // 构建信息
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           __DATE__, __TIME__);
+
+      // P3: 关于页「付费支持」区块（docs/pay.md §4.2.1；渲染语义全在密文模块）
+      pay::renderAboutPaySection();
+
+      // P6: 关于页「反馈与贡献」区块（docs/pay.md §4.6；含崩溃报告提交/PAT
+      // 管理/加星支持；付费区块之后、更新区块之前；奖励判定全在密文模块）
+      crashrep::renderAboutCrashSection();
+
+      // P5: 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
+      // 挂载于「付费支持」与「安装目录」之间）
+      upd::renderAboutUpdateSection();
 
       // ---- #1851(消息#8532): 安装目录操作 ----
       ImGui::Dummy(ImVec2(0, 6));

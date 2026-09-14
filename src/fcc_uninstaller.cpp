@@ -323,6 +323,39 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
     return false;
 }
 
+// #1894 P2 (docs/pay.md 4.1.3): 清理 HKCU\Software\fcc 但保留付费域数据 —
+// R1 = 值 "pay"(加密 PayState 副本, 卸载只经 fcc.exe --pay-uninstall-event 更新
+// 不删除, 保证重装计时继承/删除期不计费)。付费域子键(pay/pay_upd)同样保留;
+// 其余子键逐个 RegDeleteTreeW, 其余值(热键/关联迁移态等无付费语义)逐个删除。
+static bool IsPayName(const wchar_t* n){
+    return wcscmp(n,L"pay")==0||wcscmp(n,L"pay_upd")==0;
+}
+static void CleanAppKeyKeepPay(){
+    HKEY k=nullptr;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,CFGK,0,KEY_READ|KEY_WRITE,&k)!=ERROR_SUCCESS)return;
+    // 1) 子键: 先收集非付费域名称再删(枚举中直删索引会漂移, 收集后删最稳)
+    std::vector<std::wstring> subs;
+    for(DWORD i=0;;i++){
+        wchar_t name[256];DWORD nlen=256;
+        if(RegEnumKeyExW(k,i,name,&nlen,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)break;
+        name[255]=0;
+        if(IsPayName(name))continue;
+        subs.push_back(name);
+    }
+    for(size_t i=0;i<subs.size();i++)RegDeleteTreeW(k,subs[i].c_str());
+    // 2) 值: 保留 "pay"; 其余(明文无付费语义的配置卫生项)删除
+    std::vector<std::wstring> vals;
+    for(DWORD i=0;;i++){
+        wchar_t name[512];DWORD nlen=512;
+        if(RegEnumValueW(k,i,name,&nlen,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)break;
+        name[511]=0;
+        if(wcscmp(name,L"pay")==0)continue;
+        vals.push_back(name);
+    }
+    for(size_t i=0;i<vals.size();i++)RegDeleteValueW(k,vals[i].c_str());
+    RegCloseKey(k);
+}
+
 // === Cleanup: running from %TEMP%, finish manifest deletion, self-delete on reboot ===
 // #1648: 去除最后的成功提示窗口 — 静默退出。
 // #1786R3: t0=卸载时刻下传 — cleanup 是异步 fire-and-forget, 与紧随其后的
@@ -362,6 +395,9 @@ static bool DoUninstall(){
     //    (#7794: 只杀安装目录内的实例, 不碰其他目录的 fcc.exe)
     bool wallpaperOn=ShouldRestoreDesktopWallpaper(dir);
     KillFccInDir(dir);
+    // 0a. 付费计时卸载事件: fcc.exe 密文内核写 unl/counter 并同步三副本后退出
+    //     (明文卸载器仅触发, 不含付费语义/加密栈; docs/pay.md §4.1.3)
+    RunCmd(exe,L"--pay-uninstall-event");
     // 0b. Desktop-wallpaper mode was active: restore the previous system wallpaper
     //     (headless path inside fcc.exe), then make sure nothing respawned
     bool wallpaperRestored=false;
@@ -389,8 +425,11 @@ static bool DoUninstall(){
     }
     RemoveDirectoryW(sm.c_str());
     // 3. Delete registry entries (uninstall entry + app config: hotkey/assoc-migration state)
+    // #1894 P2 (docs/pay.md 4.1.3): R1 付费状态副本(HKCU\Software\fcc 值 "pay")
+    // 永不删除 — 删除会破坏重装计时继承(删除期不计费)。逐子键删除 +
+    // 逐值删除但跳过 "pay" 值与 "pay"/"pay_upd" 子键(付费域键全部保留)。
     RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
-    RegDeleteTreeW(HKEY_CURRENT_USER,CFGK);
+    CleanAppKeyKeepPay();
     // 4. Delete installed files ONLY (fcc.json 等运行期生成文件不删),
     //    empty dirs handled by cleanup
     DeleteInstallFiles(dir,true,t0);

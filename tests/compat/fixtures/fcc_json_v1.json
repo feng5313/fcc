@@ -1,0 +1,93 @@
+{
+  "airwave": {
+    "aero_direction": 10.0,
+    "base_force": 0.029999999329447746,
+    "bass_mult": 100.0,
+    "beat_mult": 50.0,
+    "cloth_boost": 10.0,
+    "direction": 11.0,
+    "duration": 0.1599999964237213,
+    "enabled": true,
+    "frequency": 2.0,
+    "idle_mult": 1.0,
+    "version": 3,
+    "volume": 1.0,
+    "wavelength": 0.4000000059604645
+  },
+  "config_version": 1,
+  "display": {
+    "fit_margin": 0.019999999552965164,
+    "info_bar_duration_ms": 2500,
+    "jpeg_quality": 92,
+    "media_volume": 0.800000011920929,
+    "mesh_divisions": 48,
+    "music_panel_auto_hide": true,
+    "preload_count": 2,
+    "slideshow_interval": 4.0,
+    "toast_duration": 3.0,
+    "video_panel_auto_hide": true,
+    "video_panel_height": 120
+  },
+  "interaction": {
+    "click_threshold_ms": 260,
+    "drag_threshold": 5.0,
+    "key_hold_delay": 400,
+    "key_repeat_rate": 30,
+    "mouse_update_fps": 125,
+    "small_image_skip_ratio": 1.2000000476837158
+  },
+  "shadow": {
+    "blur": 26.0,
+    "enabled": true,
+    "opacity": 0.5,
+    "spread": 3.0
+  },
+  "sway": {
+    "cap_tree": 0.008000000379979610,
+    "grass_amp_mult": 1.0,
+    "recog_min_depth": 0.10000000149011612,
+    "tree_bend_amp": 1.10,
+    "version": 3
+  },
+  "theme": {
+    "accent_a": 1.0,
+    "accent_b": 64,
+    "accent_g": 156,
+    "accent_r": 87,
+    "bg_a": 0.8899999856948853,
+    "bg_b": 26,
+    "bg_g": 24,
+    "bg_r": 22,
+    "text_a": 0.9300000071525574,
+    "text_b": 233,
+    "text_g": 226,
+    "text_r": 222
+  },
+  "update": {
+    "auto_enabled": false,
+    "last_check": 0,
+    "remind_enabled": true
+  },
+  "window": {
+    "always_on_top": false,
+    "cursor_hide_delay": 1800,
+    "fps_mode": 0,
+    "fx_quality": 0,
+    "settings_height": 660,
+    "settings_width": 520
+  },
+  "zoom": {
+    "anim_duration": 0.18000000715255737,
+    "ctrl_speed": 2.2000000476837158,
+    "keyboard_factor": 1.25,
+    "min_scale": 0.009999999776482582,
+    "speed_factor": 0.10000000149011612,
+    "wheel_factor": 1.10
+  },
+  "user_future_thing": {
+    "nested": {
+      "keep": "me"
+    },
+    "some_future_array": [1, 2, 3]
+  }
+}

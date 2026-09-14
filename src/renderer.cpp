@@ -67,6 +67,10 @@ using namespace fcc;
 
 #include "platform_time.h"
 
+#include "pay/pay_stub.h" // P3: 付费角标/对话框每帧挂载点（实现位于密文模块）
+#include "updater.h"      // P5: 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
+#include "crash_report.h"  // P6: 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
+
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
@@ -2354,12 +2358,30 @@ void renderFrame() {
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
       renderAutoFitContourWindow(); // #1695: 自动匹配轮廓参数调节
+      // P3: 付费角标+付费/礼遇对话框（密文 pay_ui；w/h=图片内容矩形右下角，
+      // 原点=窗口左上；无图片内容时传 0 → 不画角标，对话框照常）
+      {
+        float payCx = v.screenW * 0.5f + v.offsetX;
+        float payCy = v.screenH * 0.5f + v.offsetY;
+        float payHw = v.dimsLoaded ? v.baseW * v.scale * 0.5f : 0.0f;
+        float payHh = v.dimsLoaded ? v.baseH * v.scale * 0.5f : 0.0f;
+        pay::renderBadgeAndDialogs(ImGui::GetForegroundDrawList(),
+                                   payCx + payHw, payCy + payHh);
+      }
     }
 
     // #1631 P4: 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
     // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 已改为纯置脏）。
     // 桌面壁纸模式的 persistConfig 走 settingsSaveNow 立即落盘，不依赖本 tick。
     settingsTick();
+
+    // P5: 自动更新主线程 tick（Toast 派发/一次性 %TEMP% 清理/INSTALLING 完成
+    // 后的优雅退出）。轻量：常态仅两次原子/互斥读。
+    upd::tick();
+
+    // P6: 崩溃报告主线程 tick（Toast 派发 + 当前文件名双缓冲快照供 filter
+    // 免锁读）。轻量：常态一次字符串比较。
+    crashrep::tick(g_viewer.currentSource);
 
     // 粒子系统UI
     // #1857: 粒子控制面板随图隐藏（全屏粒子渲染在独立overlay不受影响）

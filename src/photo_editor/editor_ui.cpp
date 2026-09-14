@@ -29,6 +29,7 @@
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
 #include "../avif_codec.h" // #7291 AV1扩展检测(hwAv1ExtMissing)
 #include "../log.h"        // dbgPrint
+#include "../compat.h"     // P7: kFcpFormatVersion(只读提示 tooltip)
 #include "stb_image.h"
 
 #ifdef FCC_USE_DX11
@@ -2530,6 +2531,14 @@ static void renderLeftPanel(){
     // (#7270 统一保存入口: 所有保存/另存为都经此按钮, 异步带进度动画)
     {
         ImGui::Separator();
+        // P7: 高版本 fcc 只读打开 — 常驻状态提示（写功能禁用）
+        if (ctx.fcpReadOnly) {
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s",
+                               _("editor.fcp_newer_readonly"));
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("fcc_version=%d > %d", ctx.fcpFileVersion,
+                                  compat::kFcpFormatVersion);
+        }
         char pathDisp[256];
         strncpy(pathDisp, s_saveAsPath.c_str(), 255); pathDisp[255]=0;
         float fp=ImGui::GetStyle().FramePadding.x;
@@ -2607,7 +2616,7 @@ static void renderLeftPanel(){
             dl->AddRectFilled(mn,mx,hov?mpBtnHovered(220):eHov(200),4.f);
             // 图标
             ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
-            ImU32 iconCol = saving ? eIcDim(255) : (hov?eIcHi(255):eIc(255));
+            ImU32 iconCol = (saving || ctx.fcpReadOnly) ? eIcDim(255) : (hov?eIcHi(255):eIc(255));
             drawIcon(dl,EDI_SaveAs,center,saveIconW*0.7f,iconCol);
             // 保存进度遮罩
             if(saving){
@@ -2615,10 +2624,11 @@ static void renderLeftPanel(){
                 if(clearX < mx.x) dl->AddRectFilled({clearX,mn.y},mx,IM_COL32(0,0,0,128),0);
             }
             // #7647: 保存中按钮禁用 — 点击无响应, 只显示进度遮罩+百分比
+            // P7: 高版本 fcc 只读 — 同样禁用点击, tooltip 显示升级提示
             if(hov) ImGui::SetTooltip("%s", saving
                 ? (std::string(_("正在保存")) + " " + std::to_string((int)(saveProgress*100.f)) + "%").c_str()
-                : _("保存"));
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving) handleSaveAs();
+                : (ctx.fcpReadOnly ? _("editor.fcp_newer_readonly") : _("保存")));
+            if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving && !ctx.fcpReadOnly) handleSaveAs();
             ImGui::PopID();
         }
     }
@@ -5653,15 +5663,24 @@ void renderEditorPanels(){
                 }
                 ImGui::Spacing();
             } else {
+            // P7: 高版本 fcc 只读 — 对话框内提示 + 禁用"保存"(编辑器写功能禁用;
+            // "不保存"仍可退出, "取消"留在编辑模式 — 无死锁)
+            if (ctx.fcpReadOnly) {
+                ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s",
+                                   _("editor.fcp_newer_readonly"));
+                ImGui::Spacing();
+            }
             // 按钮行 (内容末尾=窗口底部)
             float bw=100, totalW=bw*3+20;
             ImGui::SetCursorPosX((dlgW-totalW)*0.5f);
+            if (ctx.fcpReadOnly) ImGui::BeginDisabled();
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){
                 // #7276 统一走工具面板"保存"异步流程: 填路径+异步保存(带进度动画)
                 // #7407: 保存到工具面板路径(空则原始路径), 与显示的路径一致
                 s_exitSaveState=1; // 进入等待保存完成状态
                 editorUnifiedSave(exitSavePath);
             }
+            if (ctx.fcpReadOnly) ImGui::EndDisabled();
             ImGui::SameLine(0,10);
             if(ImGui::Button(_("不保存"),ImVec2(bw,0))){
                 s_showSaveDialog=false;

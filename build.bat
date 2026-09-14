@@ -6,6 +6,10 @@ rem Localized messages are UTF-8 encoded and render as mojibake under cmd code
 rem page conversion; English (VSLANG=1033) is ASCII-safe in any code page.
 set VSLANG=1033
 
+rem #1894 P2: resource cache seed for pay build steps (docs/pay.md 4.4).
+rem Passed to CMake via -D; must stay ASCII, no spaces, keep quoted on use.
+set "PAY_SHARD_B=0x24,0x0b,0x8a,0xa1,0xd9,0xac,0x6d,0x48,0x3d,0xbe,0xb7,0x45,0x07,0x08,0xe0,0xf8,0x96,0x83,0xe7,0x73,0xdc,0x48,0xe1,0xd2,0xb0,0x87,0xf1,0x2e,0xa7,0x50,0x36,0x17"
+
 rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
 chcp 65001 >nul
 
@@ -189,9 +193,9 @@ if "%NEED_CONFIGURE%"=="1" (
     rem target is always defined (see CMakeLists.txt) and is packed via a
     rem dedicated "cmake --build . --target installer" step below.
     if defined FCC_VS_GENERATOR (
-        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%"
     ) else (
-        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%"
     )
     if errorlevel 1 (
         echo CMAKE CONFIGURE FAILED

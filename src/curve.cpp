@@ -9,6 +9,7 @@
 #include "log.h"
 #include "viewer.h"
 #include "fcp_format.h"   // #7407: loadFcpMetadata(fcp鍐呭祵.fcc.json鍏冩暟鎹鍙?
+#include "compat.h"       // P7: .fcc.json meta_version 迁移/落章
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1388,6 +1389,9 @@ static json buildImageJsonObj(
   json imgObj = json::object();
 
   imgObj["ts"] = ts;
+  // P7: meta_version 恒写当前版本（.fcc.json sidecar / 内嵌元数据同构；
+  // 读取端 loadImageJsonObj/loadFromJson 经 compat::migrateImageMeta 升级）
+  imgObj["meta_version"] = compat::kImageMetaVersion;
 
   // rotation
   if (rotations) {
@@ -1525,8 +1529,13 @@ static json loadImageJsonObj(const std::string &imagePath) {
   try {
     json j;
     jf >> j;
-    if (j.is_object())
+    if (j.is_object()) {
+      // P7: 读取路径迁移（meta_version 缺失=按键集特征推断 v0 → 升级；
+      // 未知键保留；失败原样交由既有容错）。saveToMetadata 嵌入图片/FCP
+      // 的元数据取自本函数 → 内嵌元数据同样经迁移后再写出。
+      compat::migrateImageMeta(j);
       return j;
+    }
   } catch (...) {}
   return json::object();
 }
@@ -1771,6 +1780,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     json imgObj;
     try { jf >> imgObj; } catch (...) { continue; }
     if (!imgObj.is_object()) continue;
+    compat::migrateImageMeta(imgObj); // P7: sidecar 批量加载同样过迁移链
 
     parseImageJsonEntry(dir, imagePath, origFname, imgObj);
   }

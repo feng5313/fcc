@@ -630,6 +630,110 @@ if(EXISTS "${INSECT_WING_DIR}")
     )
 endif()
 
+# ============================================================================
+# 付费体系 P2/P3（docs/pay.md §8 / §4.4）：构建加密 + 防篡改
+#   * paycrypt: host 工具（仅 WIN32，构建期使用，不进安装包 staging）
+#   * 密钥分片还原: A=本文件 _rs_cache_ca / B=build.bat PAY_SHARD_B(经 -D 注入)
+#     / C=paycrypt 内嵌 / D=src/pay/pay_stub.h kResCacheSalt4 / E=.enc 文件头
+#     → 32B 主密钥；decrypt/verify/genint 均从这 5 处装配（防单点改）
+#   * FCC_PAY_SEAL=OFF（默认，开发期）: src/pay 明文直编；genint --plain
+#     对明文算哈希（master 取 pay_core.cpp 内嵌 rcs_k0/k1），pay_integrity
+#     常量表+函数指针抽查照常生成。上线前 seal 后切 ON 走密文链路。
+#   * FCC_PAY_SEAL=ON: 解密产物落 ${CMAKE_CURRENT_BINARY_DIR}/pay/（不入库）;
+#     .enc 校验失败时 decrypt 输出降级产物（构建可过、运行期静默失效形态）
+#   * pay_integrity.cpp 由 genint 生成: 明文/密文 SHA-256 常量表 + pay 函数
+#     指针表（运行期学习基线抽查）+ 表自 HMAC(HKDF(master,"res"))
+# ============================================================================
+if(WIN32)
+    set(_rs_cache_ca "0x24,0x46,0x12,0x07,0x99,0x35,0x4b,0x8a,0xa8,0xac,0x7d,0x34,0x3a,0xe2,0x97,0x71,0x0b,0xdd,0x39,0xa8,0x08,0xe4,0xbe,0x30,0x20,0x9f,0x5c,0x6b,0xa1,0x2c,0x5b,0xa3")
+    set(PAY_SHARD_B "" CACHE STRING "pay build resource cache seed b")
+    # 回退: ZERO_CHECK 增量重配置不经过 build.bat 的 -D, 但继承其进程环境变量
+    if(NOT PAY_SHARD_B AND DEFINED ENV{PAY_SHARD_B})
+        set(PAY_SHARD_B "$ENV{PAY_SHARD_B}" CACHE STRING "pay build resource cache seed b" FORCE)
+    endif()
+    if(NOT PAY_SHARD_B)
+        message(FATAL_ERROR "PAY_SHARD_B is empty - build through build.bat (it injects the resource cache seed via -D)")
+    endif()
+
+    add_executable(paycrypt tools/paycrypt.cpp)
+    if(MSVC)
+        set_target_properties(paycrypt PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(paycrypt PRIVATE /utf-8 /W3)
+    endif()
+    target_link_libraries(paycrypt PRIVATE bcrypt)
+
+    set(PAY_DEC_DIR "${CMAKE_CURRENT_BINARY_DIR}/pay")
+    file(MAKE_DIRECTORY "${PAY_DEC_DIR}")
+    set(PAY_STUB_H "${CMAKE_CURRENT_SOURCE_DIR}/src/pay/pay_stub.h")
+    set(PAY_ENC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/pay")
+
+    # 风主令（2026-09-13）：正式上线 github.com/baowuchen/fcc 前付费源码不加密
+    # ——开发期明文直编入库（src/pay/*.cpp/.h + pay_stub.h）。
+    #   FCC_PAY_SEAL=OFF（默认）: fcc 直编 src/pay 8 明文（P4 增 pay_channel.cpp，
+    #     pay_channel.h 为明文薄壳头不入密文清单）；pay_integrity 常量表
+    #     由 genint --plain 对明文算哈希（master 取 pay_core.cpp 内嵌 rcs_k0/k1，
+    #     不依赖 secrets/ 与 .enc，任意机器可构建）。
+    #   FCC_PAY_SEAL=ON（上线前 seal 流程，docs/pay.md §4.4.1）:
+    #     decryptset 解密编译 + genint 密文哈希表（现链路原样保留）。
+    option(FCC_PAY_SEAL "Seal pay sources via paycrypt decryptset (pre-release)" OFF)
+
+    set(PAY_PLAIN_FILES
+        src/pay/pay_core.cpp src/pay/pay_crypto.cpp src/pay/pay_ui.cpp
+        src/pay/pay_core.h src/pay/pay_crypto.h src/pay/pay_state_fmt.h
+        src/pay/pay_ui.h
+        src/pay/pay_channel.cpp)
+
+    if(FCC_PAY_SEAL)
+        add_custom_command(
+            OUTPUT "${PAY_DEC_DIR}/pay_core.cpp" "${PAY_DEC_DIR}/pay_crypto.cpp"
+                   "${PAY_DEC_DIR}/pay_core.h" "${PAY_DEC_DIR}/pay_crypto.h"
+                   "${PAY_DEC_DIR}/pay_state_fmt.h"
+                   "${PAY_DEC_DIR}/pay_ui.cpp" "${PAY_DEC_DIR}/pay_ui.h"
+                   "${PAY_DEC_DIR}/pay_channel.cpp"
+            COMMAND "$<TARGET_FILE:paycrypt>" decryptset --indir "${PAY_ENC_DIR}" --outdir "${PAY_DEC_DIR}" -a "${_rs_cache_ca}" -b "${PAY_SHARD_B}" --stub "${PAY_STUB_H}"
+            DEPENDS "${PAY_ENC_DIR}/pay_core.cpp.enc" "${PAY_ENC_DIR}/pay_crypto.cpp.enc"
+                    "${PAY_ENC_DIR}/pay_core.h.enc" "${PAY_ENC_DIR}/pay_crypto.h.enc"
+                    "${PAY_ENC_DIR}/pay_state_fmt.h.enc"
+                    "${PAY_ENC_DIR}/pay_ui.cpp.enc" "${PAY_ENC_DIR}/pay_ui.h.enc"
+                    "${PAY_ENC_DIR}/pay_channel.cpp.enc"
+                    tools/paycrypt.cpp "${PAY_STUB_H}" paycrypt
+            COMMENT "ResCache sync (pay sources)"
+            VERBATIM
+        )
+
+        add_custom_command(
+            OUTPUT "${PAY_DEC_DIR}/pay_integrity.cpp"
+            COMMAND "$<TARGET_FILE:paycrypt>" genint --decd "${PAY_DEC_DIR}" --encd "${PAY_ENC_DIR}" -a "${_rs_cache_ca}" -b "${PAY_SHARD_B}" --stub "${PAY_STUB_H}" --out "${PAY_DEC_DIR}/pay_integrity.cpp"
+            DEPENDS "${PAY_DEC_DIR}/pay_core.cpp" "${PAY_DEC_DIR}/pay_crypto.cpp"
+                    "${PAY_DEC_DIR}/pay_core.h" "${PAY_DEC_DIR}/pay_crypto.h"
+                    "${PAY_DEC_DIR}/pay_state_fmt.h"
+                    "${PAY_DEC_DIR}/pay_ui.cpp" "${PAY_DEC_DIR}/pay_ui.h"
+                    "${PAY_DEC_DIR}/pay_channel.cpp"
+                    "${PAY_ENC_DIR}/pay_core.cpp.enc" "${PAY_ENC_DIR}/pay_crypto.cpp.enc"
+                    "${PAY_ENC_DIR}/pay_core.h.enc" "${PAY_ENC_DIR}/pay_crypto.h.enc"
+                    "${PAY_ENC_DIR}/pay_state_fmt.h.enc"
+                    "${PAY_ENC_DIR}/pay_ui.cpp.enc" "${PAY_ENC_DIR}/pay_ui.h.enc"
+                    "${PAY_ENC_DIR}/pay_channel.cpp.enc"
+                    paycrypt
+            COMMENT "ResCache table (pay integrity)"
+            VERBATIM
+        )
+        set(PAY_FCC_SRC ${PAY_DEC_DIR}/pay_core.cpp ${PAY_DEC_DIR}/pay_crypto.cpp
+                        ${PAY_DEC_DIR}/pay_ui.cpp
+                        ${PAY_DEC_DIR}/pay_channel.cpp)
+    else()
+        add_custom_command(
+            OUTPUT "${PAY_DEC_DIR}/pay_integrity.cpp"
+            COMMAND "$<TARGET_FILE:paycrypt>" genint --plain --decd "${PAY_ENC_DIR}" --encd "${PAY_ENC_DIR}" --out "${PAY_DEC_DIR}/pay_integrity.cpp"
+            DEPENDS ${PAY_PLAIN_FILES} tools/paycrypt.cpp "${PAY_STUB_H}" paycrypt
+            COMMENT "ResCache table (pay integrity, plain-dev)"
+            VERBATIM
+        )
+        set(PAY_FCC_SRC src/pay/pay_core.cpp src/pay/pay_crypto.cpp src/pay/pay_ui.cpp
+                        src/pay/pay_channel.cpp)
+    endif()
+endif()
+
 # fcc executable
 # Resource file (icon + version info)
 if(WIN32)
@@ -733,6 +837,9 @@ add_executable(fcc WIN32
     src/system_audio_capture.cpp
     src/i18n.cpp
     src/settings_ui.cpp
+    # P7 版本兼容管理（docs/pay.md §4.7）：fcc.json/.fcc.json/FCP/Lua 版本迁移链
+    # （明文白名单纯迁移框架，无金额语义；纯逻辑仅依赖 nlohmann/json）
+    src/compat.cpp
     src/keybind_system.cpp
     src/file_association.cpp
     src/font_registry.cpp
@@ -746,6 +853,28 @@ add_executable(fcc WIN32
 
 if(WIN32)
     target_sources(fcc PRIVATE src/desktop_wallpaper.cpp src/screenshot_tool.cpp)
+endif()
+
+# ============================================================================
+# 付费体系 P2（docs/pay.md §8 P2 / §4.4）：net_http 明文 + pay 密文解密编译
+#   * net_http: WinHTTP 薄封装 — 纯传输，明文白名单（§3.1）
+#   * pay_core / pay_crypto: ${PAY_DEC_DIR} 下构建期解密产物（上方 P2 块生成）；
+#     pay_integrity.cpp = genint 产物（哈希常量表 + pay 函数指针表 + 表自 HMAC）
+#   * bcrypt(CNG)/winhttp(传输)/advapi32(注册表) 均系统 DLL，零第三方依赖
+#   * updater(P5, §4.5): 自动更新 — 明文白名单（纯下载与静默安装）；
+#     version.dll 动态加载读 exe 版本号，零新增链接依赖
+#   * crash_report(P6, §4.6): 崩溃捕获/报告/issue 提交/加星检测 — 明文白名单
+#     （奖励落账经 pay_stub 由密文内核判定）；crypt32=DPAPI token 加密
+# ============================================================================
+if(WIN32)
+    target_sources(fcc PRIVATE
+        src/net/net_http.cpp
+        src/updater.cpp
+        src/crash_report.cpp
+        ${PAY_FCC_SRC}
+        ${PAY_DEC_DIR}/pay_integrity.cpp)
+    target_include_directories(fcc PRIVATE ${PAY_DEC_DIR} src/pay)
+    target_link_libraries(fcc PRIVATE bcrypt winhttp advapi32 crypt32)
 endif()
 
 # 确保 fcc 编译前 fcc_jpg.h / fcc_metadata.h / firework_mp3.h 已重新生成

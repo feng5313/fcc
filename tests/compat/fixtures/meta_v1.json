@@ -1,0 +1,43 @@
+{
+  "ts": 1757800001,
+  "meta_version": 1,
+  "rotation": 180,
+  "vr_stereo_mode": 1,
+  "curves": [
+    {
+      "anchors": [[0.20, 0.10], [0.60, 0.55]],
+      "isRect": true,
+      "objectKind": 1
+    }
+  ],
+  "physics": {
+    "active": true,
+    "sbDamping": 7.5,
+    "sbIterations": 4,
+    "sbMass": 1.2,
+    "sbScale": 0.9
+  },
+  "airwave": {
+    "airwaveVolume": 1.0,
+    "airwaveDuration": 0.16
+  },
+  "settings": {
+    "active": true,
+    "bgmPath": "bgm/track01.mp3",
+    "bgmVolume": 45,
+    "hidden": false,
+    "shadow": false,
+    "topmost": true
+  },
+  "music_cover_label": "cover-a",
+  "particles": [
+    {
+      "active": true,
+      "preset": 7,
+      "selectedType": 2
+    }
+  ],
+  "user_future_thing": {
+    "keep": "me"
+  }
+}

@@ -1,0 +1,58 @@
+# tests/updater — P5 自动更新单元测试（docs/pay.md §8 P5）
+
+单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay 同款方式）。
+`-DUPDATER_TESTS -DUPDATER_CORE_ONLY` 编入 updater 纯逻辑核心 + 注入钩子
+（http / 目录 / remind-auto 布尔），**不联网、不触碰真实 %LOCALAPPDATA% 与
+`HKCU\Software\fcc`**；工作目录全部位于 `build_pay_tests\upd_work\`。
+
+## 编译运行（MSVC 环境，仓库根目录执行）
+
+```bat
+rem 需要 MSVC 环境（VS 开发人员命令提示符，或先 call vcvarsall.bat x64）
+rem updater.cpp 以 -DUPDATER_CORE_ONLY 编入（纯逻辑；ImGui/Env/worker 线程段
+rem 被编译期裁掉）；str_convert.cpp 提供宽窄转换；net_http.cpp 仅链接不实际
+rem 调用（http 由注入函数替代）
+mkdir build_pay_tests 2>nul
+cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /DUPDATER_TESTS /DUPDATER_CORE_ONLY /D_CRT_SECURE_NO_WARNINGS ^
+   /Isrc /I3rd\json\single_include ^
+   tests\updater\updater_tests.cpp src\updater.cpp src\net\net_http.cpp src\str_convert.cpp ^
+   /Fe:build_pay_tests\updater_tests.exe /Fo:build_pay_tests\upd\ ^
+   /link advapi32.lib winhttp.lib shell32.lib
+
+build_pay_tests\updater_tests.exe
+```
+
+退出码 0=全过，1=有失败；末行打印 `updater tests: N passed, M failed`。
+
+## 覆盖矩阵
+
+| 组 | 内容 |
+|----|------|
+| sha256 KAT | FIPS 180-4 官方向量（空串 / "abc" / 56 字节块边界）+ mock payload sha 自洽性 |
+| semver | 相等 / v·V 前缀 / 短版本补 0 / 前导零 / 四段拒绝 / 尾随点 / 非数字垃圾 / 数值比较（1.9<1.10） / 解析失败=0（不更新） |
+| body sha256 解析 | 正常 / 缺失 / 大写 hex 归一 / 杂文本 / dash 形式 / 63 位拒绝 / 非十六进制拒绝 / 多处取首 |
+| release json | 完整解析（version/sha/assetUrl）/ tag 垃圾 / asset 名不匹配（x86、错版本）/ 无 assets / body 缺 sha / 非 JSON |
+| 状态机 | http 注入三态：AVAILABLE / UP_TO_DATE / FAILED（网络失败、解析失败）；auto 链 DOWNLOADING→VERIFYING→READY（确定性 payload 落注入临时目录）；sha 不匹配→删产物→FAILED |
+| 备份/回滚 | 目录注入：两文件齐全备份→破坏→回滚恢复；仅 fcc.json；空目录；回滚源缺失不崩溃 |
+| 24h 节流 | 0/负数不跳过；<24h 跳过；恰满 24h 检查 |
+
+## 未覆盖（设计取舍，说明）
+
+- `runOrchestrator`（stage 安装编排）与注册表 `pay_upd` 结果标记：涉及真实
+  子进程/注册表，属集成层 — 由 mock env（`FCC_UPD_MOCK=1`）+ debug-server
+  状态流转验证与真实更新演练覆盖（docs/release-checklist.md）。
+- UI 渲染段（`renderAboutUpdateSection`）：交付形态编译，人工/debug-server
+  截屏验证（P3 同款验收方式）。
+
+## mock 端到端（真实 fcc.exe，验收用）
+
+```bat
+set FCC_UPD_MOCK=1
+build\RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --no-exit --exit-sec 60
+:: 另开终端（mock 首检 5 秒后开始流转）：
+curl http://127.0.0.1:8620/env?prefix=update.
+:: auto 链验证（config.* 全字段桥实时可写）：
+curl -X POST http://127.0.0.1:8620/env -d "{\"config.update.auto_enabled\":true}"
+curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('update.state')"
+:: 预期流转：CHECKING → AVAILABLE（remind Toast）→ DOWNLOADING → VERIFYING → READY（mock 停于此，无安装副作用）
+```

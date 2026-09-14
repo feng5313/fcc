@@ -25,6 +25,7 @@
 #include "stb_image_write.h"
 #include "zip_reader.h"
 #include "../fcp_format.h"
+#include "../compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
 #include "../avif_codec.h"
 #include "../platform_time.h"
 #include "../settings_ui.h"
@@ -1236,6 +1237,9 @@ bool ensureEditorInitialized() {
     // #7407: 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
     ctx.metadataItems.clear();
     ctx.metadataDirty = false;
+    // P7: 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
+    ctx.fcpFileVersion = 0;
+    ctx.fcpReadOnly = false;
 
 
     // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
@@ -1274,6 +1278,18 @@ bool ensureEditorInitialized() {
                     ctx.animMode = false;
                     ctx.animFps = 12.0;
                     ctx.animGlobalInterp = 0;
+                    // P7: FCP 格式版本判定（仅 .fcc；.ora 无 fcc_version 语义）。
+                    // 缺失=1 历史文件；高于本版 → 只读打开（写功能禁用+Toast）
+                    if (ext == ".fcc") {
+                        ctx.fcpFileVersion = compat::stackXmlFccVersion(stackXml);
+                        if (compat::fcpReadOnly(ctx.fcpFileVersion)) {
+                            ctx.fcpReadOnly = true;
+                            dbgPrint("[editor] fcc 只读打开: %s fcc_version=%d > 本版 %d\n",
+                                     path.c_str(), ctx.fcpFileVersion,
+                                     compat::kFcpFormatVersion);
+                            g_viewer.showToast(_("editor.fcp_newer_readonly"));
+                        }
+                    }
                     {
                         auto imgPos0 = stackXml.find("<image");
                         if (imgPos0 != std::string::npos) {
@@ -2231,10 +2247,29 @@ static void fcpEntryToZip(fcp::FcpOutEntry entry, void* userData) {
     entries->push_back(std::move(e));
 }
 
+// ============================================================================
+// P7 版本兼容: FCP 只读保护（写功能禁用）— docs/pay.md §4.7
+// 加载的 .fcc 格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
+// 时所有保存入口拒绝（含另存为 — 防止降级转写丢未来版本数据）。
+// ============================================================================
+static bool editorWriteBlockedByFcpVersion() {
+    auto& ctx = g_ctx;
+    if (!ctx.fcpReadOnly) return false;
+    g_viewer.showToast(_("editor.fcp_newer_readonly"));
+    dbgPrint("[editor] P7 只读保护: 拒绝保存 (fcc_version=%d > 本版 %d)\n",
+             ctx.fcpFileVersion, compat::kFcpFormatVersion);
+    return true;
+}
+
 // 保存为FCC格式（同步版本, 与editorSaveOpenRaster对应）
 static bool editorSaveFcp(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
+    if (ctx.fcpReadOnly) { // 深度防御：入口守卫之外的兜底（新调用方不可绕过）
+        dbgPrint("[editor] P7 只读保护: editorSaveFcp 拒绝 %s (fcc_version=%d)\n",
+                 path.c_str(), ctx.fcpFileVersion);
+        return false;
+    }
     std::vector<fcp::FcpLayerInfo> fl;
     fl.reserve(ctx.layers.size());
     int animSeq = 0; // 动画帧序号(图层顺序中动画帧出现序, 与buildFcpEntries打包一致)
@@ -2755,6 +2790,7 @@ static bool editorSaveStaticWebP(const std::string& path,
 bool editorSave(bool saveAs) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
+    if (editorWriteBlockedByFcpVersion()) return false; // P7: 高版本fcc只读保护
 
     // #7425: "保存"(非另存)时源格式不支持编码(tiff/psd/heic等) → 强制弹另存对话框默认fcp
     // (不能覆盖写原格式 — 编码器缺失会损坏源文件)
@@ -2862,6 +2898,7 @@ bool editorSave(bool saveAs) {
 bool editorSaveToPath(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return false;
+    if (editorWriteBlockedByFcpVersion()) return false; // P7: 高版本fcc只读保护
 
     std::string ext;
     auto dot = path.find_last_of('.');
@@ -2899,6 +2936,7 @@ bool editorSaveToPath(const std::string& path) {
 void editorSaveToPathAsync(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return;
+    if (editorWriteBlockedByFcpVersion()) return; // P7: 高版本fcc只读保护
     if (editorIsSaving()) {
         dbgPrint("[editor] #7647 保存进行中, 忽略新保存请求: %s\n", path.c_str());
         return;

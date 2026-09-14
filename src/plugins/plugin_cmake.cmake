@@ -270,10 +270,11 @@ if(EXISTS "${LUAJIT_LIB}")
     set(LUA_PLUGIN_SOURCES
         src/plugins/lua_plugin.cpp
         src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换
+        src/compat.cpp          # P7: -- fcc-api: 版本声明解析（纯迁移框架）
     )
     add_library(fcc_lua_plugin SHARED ${LUA_PLUGIN_SOURCES})
     target_include_directories(fcc_lua_plugin PRIVATE
-        src src/plugins 3rd "${LUAJIT_SRC_DIR}")
+        src src/plugins 3rd "${LUAJIT_SRC_DIR}" 3rd/json/single_include)
     set_target_properties(fcc_lua_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     if(MSVC)

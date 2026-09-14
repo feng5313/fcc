@@ -1,0 +1,45 @@
+{
+  "ts": 1757800000,
+  "rotation": 90,
+  "curves": [
+    {
+      "anchors": [[0.10, 0.20], [0.40, 0.35], [0.75, 0.80]],
+      "isRect": false,
+      "objectKind": 2,
+      "physics": {
+        "active": true,
+        "damping": 160.0,
+        "massMult": 1.0,
+        "springK": 16.0,
+        "stiffness": 0.66
+      }
+    }
+  ],
+  "physics": {
+    "active": true,
+    "sbDamping": 6.0,
+    "sbIterations": 3,
+    "sbMass": 1.0,
+    "sbScale": 1.0,
+    "sbSpringK": 18.0,
+    "sbStiffness": 0.7,
+    "windDuration": 2.5,
+    "windForceMax": 0.3,
+    "windForceMin": 0.1
+  },
+  "settings": {
+    "active": true,
+    "bgmVolume": 60,
+    "shadow": true
+  },
+  "particles": [
+    {
+      "active": true,
+      "preset": 3,
+      "selectedType": 5
+    }
+  ],
+  "user_future_thing": {
+    "keep": "me"
+  }
+}

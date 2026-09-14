@@ -1,0 +1,55 @@
+// =====================================================================================
+// net_http.h — WinHTTP 薄封装（明文通用设施，docs/pay.md §3.1 白名单）
+// =====================================================================================
+//
+// 边界声明（docs/pay.md §3.1 风主严令）：
+//   * 本模块是纯传输设施（updater / crash_report / 未来的 pay_channel 使用），
+//     不解读任何响应内容语义，不含任何金额/资格判定逻辑。
+//   * 全部为【同步阻塞】API：仅允许在 worker 线程调用，主线程（渲染线程）禁用！
+//     （付费/更新场景轮询足够，不实现异步。）
+//   * 零第三方依赖：仅 winhttp.dll（系统 DLL，/MT 静态 CRT 兼容，无 CRT 冲突）。
+//   * UA 固定 fcc/<FCC_VERSION_STR>；支持 http/https；超时可配（默认 15s）。
+// =====================================================================================
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <utility>
+
+namespace net {
+
+// HTTP 请求头键值对（UTF-8；Content-Length 由实现自动设置，无需传入）
+using HttpHeaders = std::vector<std::pair<std::string, std::string>>;
+
+// 请求结果。status=HTTP 状态码；err=失败 WinHTTP/Win32 错误码（0=传输层成功）。
+// body 为响应体（downloadToFile 场景为空）。
+struct HttpResult {
+    uint32_t status = 0;   // 200/404/... ；传输层失败时为 0
+    uint32_t err = 0;      // GetLastError()；0 = 传输层成功
+    std::string body;      // 响应体（原始字节）
+
+    // 传输成功且 HTTP 2xx
+    bool ok() const { return err == 0 && status >= 200 && status < 300; }
+};
+
+// 默认超时：解析 5s / 连接 5s / 发送 10s / 接收 15s（毫秒）
+constexpr uint32_t kDefaultTimeoutMs = 15000;
+
+// GET 请求。url 形如 https://host/path?query（http 也支持）。
+HttpResult get(const std::string& url,
+               const HttpHeaders& headers = {},
+               uint32_t timeoutMs = kDefaultTimeoutMs);
+
+// POST 请求（body 原始字节；Content-Type 等由 headers 传入，缺省 application/json）。
+HttpResult post(const std::string& url,
+                const std::string& body,
+                const HttpHeaders& headers = {},
+                uint32_t timeoutMs = kDefaultTimeoutMs);
+
+// 下载到文件（分块写盘；成功返回 true）。失败时可能留下部分文件，由调用方清理。
+bool downloadToFile(const std::string& url,
+                    const std::wstring& destPath,
+                    uint32_t timeoutMs = kDefaultTimeoutMs);
+
+} // namespace net

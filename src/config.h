@@ -342,6 +342,11 @@ struct FccConfig {
     int screenshotHotkeyVk = 0x58;    // 默认 'X' 键 (Ctrl+Alt+X)
     int screenshotHotkeyMods = 0x03;  // Win32: MOD_ALT(0x01) | MOD_CONTROL(0x02) = 0x03 = Ctrl+Alt
     bool screenshotRegisterGlobal = true;  // 是否注册全局热键（安装时可选）
+
+    // 自动更新（docs/pay.md §4.5 / §5.2 P5；fcc.json "update" 节）
+    bool updateRemindEnabled = true;    // 有新版本时提醒（Toast；默认开）
+    bool updateAutoEnabled = false;     // 自动下载并静默安装（默认关）
+    long long updateLastCheckFt = 0;    // 上次成功检查时刻（FILETIME；<24h 跳过检查）
 };
 
 extern FccConfig g_config;

@@ -16,6 +16,7 @@
 #include "viewer.h"
 #include "settings_ui.h"  // settingsSave(节流持久化)
 #include "fcc_version.h"
+#include "compat.h"       // P7: kLuaApiVersion / lastConfigVersion(只读注册)
 #include "log.h"
 #include "particle/particle_ui.h"  // #1815: g_particleUI(particle.uiVisible)
 #include "main_dispatch.h"         // #1815: mainThreadPost(UI状态写路由主线程)
@@ -217,6 +218,13 @@ void Env::initBuiltins() {
                 "主循环帧号");
     registerInt("app.debugServerPort", [this]() { return (long long)debugServerPort; },
                 nullptr, "--debug-server 监听端口(0=未开启)");
+    // P7 版本兼容：Lua 宿主 API 版本（脚本头 `-- fcc-api: >=N [<=M]` 校验基准）
+    registerInt("app.luaApiVersion", [] { return (long long)compat::kLuaApiVersion; },
+                nullptr, "Lua 宿主 API 版本(脚本头 -- fcc-api: 声明)");
+    // P7: 最近一次 fcc.json config_version 迁移结果（0=尚未执行）
+    registerInt("compat.configVersion",
+                [] { return (long long)compat::lastConfigVersion(); },
+                nullptr, "fcc.json config_version(迁移后)");
 #ifdef _WIN32
     registerString("app.exeDir", [] {
         wchar_t buf[MAX_PATH];

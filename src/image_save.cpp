@@ -32,6 +32,7 @@
 #include "webp/demux.h"
 #include "webp/mux.h"
 #include "fcp_format.h"
+#include "compat.h"     // P7: kFcpFormatVersion(FCP转码降级日志)
 #include "avif_codec.h"
 #include "webm_facade.h"
 // audioc::AudioTrig / mixAudioToOpusTrack 由 webm_facade.h 提供(插件门面) #1567
@@ -400,6 +401,13 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         if ((srcExt == ".ora" || srcExt == ".fcc") && allowLayerTranscode) {
             fcp::FcpDocument doc;
             if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
+                // P7: 源为更高格式版本的 fcc → 转码为当前版本写出（新建文件,
+                // 原文件不动）；日志声明降级事实（未来版本特性可能无法保留）
+                if (doc.formatVersion > compat::kFcpFormatVersion)
+                    dbgPrint("[FCP转码] 注意: 源 fcc_version=%d 高于本版 %d, "
+                             "转码为当前版本(未来版本数据可能丢失): %s\n",
+                             doc.formatVersion, compat::kFcpFormatVersion,
+                             srcPathUtf8.c_str());
                 std::string outUtf8 = pathToUtf8(fs::path(outPathW));
                 // #7407: 元数据条目(文本/二进制/音频)随图层一并保留转码
                 if (fcp::saveFcpFile(outUtf8, doc.canvasW, doc.canvasH, doc.layers,

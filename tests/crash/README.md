@@ -1,0 +1,74 @@
+# tests/crash — P6 崩溃收集与奖励单元测试（docs/pay.md §8 P6）
+
+单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay、tests/updater
+同款方式）。`-DCRASH_TESTS -DCRASH_CORE_ONLY` 编入 crash_report 纯逻辑核心 +
+注入钩子（http / 目录 / exe 基名 / pay 回调），**不联网、不触碰真实
+%LOCALAPPDATA% 与 `HKCU\Software\fcc`**；工作目录全部位于
+`build_pay_tests\crash_work\`。
+
+## 编译运行（MSVC 环境，仓库根目录执行）
+
+```bat
+rem 需要 MSVC 环境（VS 开发人员命令提示符，或先 call vcvarsall.bat x64）
+rem crash_report.cpp 以 -DCRASH_TESTS -DCRASH_CORE_ONLY 编入（filter/纯逻辑；
+rem ImGui/Env/worker 线程段被编译期裁掉）；net_http.cpp 仅链接不实际调用
+rem （http 由注入函数替代）；crypt32 = DPAPI token 往返
+mkdir build_pay_tests 2>nul
+cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /DCRASH_TESTS /DCRASH_CORE_ONLY /D_CRT_SECURE_NO_WARNINGS ^
+   /Isrc /I3rd\json\single_include ^
+   tests\crash\crash_tests.cpp src\crash_report.cpp src\net\net_http.cpp ^
+   /Fe:build_pay_tests\crash_tests.exe /Fo:build_pay_tests\crash\ ^
+   /link crypt32.lib winhttp.lib
+
+build_pay_tests\crash_tests.exe
+```
+
+退出码 0=全过，1=有失败；末行打印 `crash tests: N passed, M failed`。
+
+## 覆盖矩阵
+
+| 组 | 内容 |
+|----|------|
+| map symbolize | x64 真实格式 fixture（16 位 VA/Preferred load address/Publics+Static symbols 双段/垃圾行）→ rva 升序表；最近 ≤ 查找（命中/区间/低于首符号/超界）；容错：空文本/无头/头有但无符号行/无 preferred load address |
+| report text | ReportInput → 确定性快照（逐字节比对）；未知模块 (unknown)/空文件名/两位序号帧；极小缓冲截断安全 |
+| fingerprint | 同栈两次一致/一帧之差即不同/空栈有定义值；与自含 SHA-256 一致；SHA-256 KAT("abc") |
+| dpapi | protect/unprotect 往返；密文不含明文；空 token；损坏 blob/垃圾/空输入拒绝不崩 |
+| parse issue url | 201 body 完整/空 url/缺键/非字符串/非 JSON/401 形态 body |
+| submit flow | 注入 http+pay 钩子：201→OK（fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；pay 拒绝→DUP；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
+| retention | 14 份→保留最新 10 份（字典序=时间序） |
+| star check | 无 token→NEED_TOKEN 不发网不动 pay；204→pay(true)/STARRED+URL 断言；404→pay(false)/NOT_STARRED；500/传输失败→FAILED 且 pay 不动（24h 离线宽限语义） |
+| symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> name+0xoff`；ntdll 帧不标注 |
+| token file | save→exists；落盘为 DPAPI 密文（不含明文）；过短 token 拒绝 |
+
+## 未覆盖（设计取舍，说明）
+
+- `crashFilter` 真实崩溃路径（SEH/filter 内落盘）：涉及真实进程崩溃，属集成层 —
+  由演练覆盖（`FCC_CRASH_TEST=1` 人为除零 → 报告落盘 → 重启 Toast →
+  `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 奖励生效），见 docs/pay.md §8 P6。
+- UI 渲染段（`renderAboutCrashSection`）/worker 线程节奏（5min/24h）：交付形态
+  编译，人工/debug-server 截屏与 Env（crash.*/star.*）验证（P3/P5 同款验收）。
+
+## 演练端到端（真实 fcc.exe，验收用）
+
+```bat
+rem ① 人为崩溃：5s 后除零 → 报告落盘
+set FCC_CRASH_TEST=1
+build_RelWithDebInfo\RelWithDebInfo\fcc.exe --exit-sec 30
+rem 预期：进程异常退出（C0000094）；%LOCALAPPDATA%\fcc\crash\ 出现
+rem       <yyyyMMdd_HHmmss>_C0000094.txt 与 pending.flag
+
+rem ② 下次启动：Toast + 关于页反馈区块；mock 假 201 自动提交（3s）
+set FCC_CRASH_TEST=
+set FCC_CRASH_MOCK_ISSUE=1
+build_RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --exit-sec 30
+curl http://127.0.0.1:8620/env?prefix=crash.
+curl http://127.0.0.1:8620/lua -d "return fcc.env_get('pay.rewardRemainDays')"
+rem 预期：crash.submitState=OK；pay.rewardRemainDays=365
+
+rem ③ 加星 mock（可选）：FCC_CRASH_MOCK_STAR=1(已加星)/2(未加星)，首检 5s
+set FCC_CRASH_MOCK_STAR=1
+build_RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --exit-sec 30
+curl http://127.0.0.1:8620/env?prefix=star.
+curl http://127.0.0.1:8620/lua -d "return fcc.env_get('pay.starActive')"
+rem 预期：star.state=STARRED；pay.starActive=true
+```
