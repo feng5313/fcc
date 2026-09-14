@@ -1410,10 +1410,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float anchorS = abs(sin(fishAnchorAng));
         float vUpF71 = mix(pVel.y, pVel.z, anchorS);
         float vPlaneF71 = mix(spdHf, length(pVel.xy), anchorS);
-        // R7d: vy死区 — |vUp|<8px/s悬停微扰线性归零, >20px/s行为级机动满幅
-        float deadF71 = smoothstep(2.0, 20.0, abs(vUpF71));
+        // #1873R7d2(#8806复检"仍有疯狂点头"): 死区提至行为级+实测定参 —
+        // 实测(PCA体轴+像素污染修正): 鱼群密集区vy行为力波动真实达±30px/s
+        // (挤撞/避让/seek目标更新的力平衡残余, 生物真实但朝向1:1跟随=疯狂
+        // 点头)。R7d的8px/s门限被完全穿透。三重门控(实测定参):
+        // ①vy死区(10,80): vy≤30(噪声全域)输出<33%, 叠加③角死区后归零;
+        //   vy≥80(行为级上浮/下潜)满幅;
+        // ②trustF3(40,90)全3D速度门控(FS量纲风险兜底);
+        // ③绝对角死区(0.15,0.35rad=8.6°~20°渐开): 前两级残余<8.6°全灭,
+        //   强机动(atan(80,200)=21.8°)完整表达 — 垂直惯性语义(鱼垂直移动
+        //   时头因惯性不立即抬起, 生物学合理)。
+        float deadF71 = smoothstep(10.0, 80.0, abs(vUpF71));
         float velPitchF = atan(vUpF71, max(vPlaneF71, 0.001)) * trustF3 * deadF71;
         float pitchHF = clamp(velPitchF, -1.05, 1.05);
+        pitchHF *= smoothstep(0.15, 0.35, abs(pitchHF));
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
         float rpz_xF = rp.y*psaF + rp.z*pcaF;
