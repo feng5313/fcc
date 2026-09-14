@@ -1164,6 +1164,8 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
         # #1873R8(风主#8774): 扩展包镜像进staging — 脚本式(源缺席不报错;
         # 排除.git开发期版本库), 见scripts/mirror_extensions.cmake
+        # (#1873会话21风主指示: 测试用build\Release本体exe+本体extensions,
+        #  禁止复制fish扩展到安装目录 — 引号保持(镜像跳过=安装器不带扩展))
         COMMAND ${CMAKE_COMMAND}
                 -DMIRROR_SRC="${FCC_INSTALLER_EXT_DIR}"
                 -DMIRROR_DST="${INSTALLER_STAGING_DIR}/extensions"

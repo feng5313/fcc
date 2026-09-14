@@ -95,6 +95,15 @@ struct TypeMeta {
     // #1873(风主14:16): 类别默认发射位置(register_type emit_mode; -1=未声明
     // →公共默认0) — applyTypeDefaults应用于动态类型(鱼缸=5全屏路由FS)
     int emitModeDefault = -1;
+    // #1873会话21(#8774): 类别默认最大粒子数(count; -1=未声明→面板公共默认
+    // 100/rpcMakeEmitter 800) — applyTypeDefaults应用于粒数滑条初值,
+    // rpcMakeEmitter应用于maxParticles(json显式maxParticles仍获胜)
+    int countDefault = -1;
+    // #1873会话21(#8774"光照俯仰/水平默认90"): 类别默认光照角(light_roll/
+    // light_pitch, 度0..360; -1=未声明→面板公共默认90/0) — applyTypeDefaults
+    // 应用于光照滑条初值, rpcMakeEmitter应用于EmitterConfig
+    float lightRollDefault = -1.0f;
+    float lightPitchDefault = -1.0f;
     std::vector<TypePanelParam> panel;  // #1873: 面板参数声明(可空=无专属滑条)
 };
 
@@ -163,6 +172,11 @@ public:
 
     // #1873(风主14:16): 类别默认发射位置(applyTypeDefaults应用; 鱼缸=5全屏)
     bool setEmitModeDefault(int type, int emitMode);
+
+    // #1873会话21(#8774): 类别默认最大粒子数/光照角 — register_type count/
+    // light_roll/light_pitch 提交; count<=0或角度域外拒绝(false)
+    bool setCountDefault(int type, int count);
+    bool setLightDefaults(int type, float rollDeg, float pitchDeg);
 
     // 参数存取
     bool getParams(int type, int variantIdx, VariantParams& out) const;

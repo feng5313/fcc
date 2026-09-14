@@ -2497,7 +2497,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
     }
     if(vAtlasColor == 0){
-        body = vColor.rgb * 0.85;
+        // #8774(风主"自定义颜色失效, 参照昆虫Pixel Shader修复"): 旧版平色替换
+        // (body=vColor*0.85)丢全部皮肤纹理=观感"失效"; 昆虫isv<8同款语义=
+        // 自定义色tint×纹理亮度(昆虫col*=customTexLum*2.0), 鳞片纹理经亮度保留
+        float texLumF = dot(tc.rgb, vec3(0.333));
+        body = vColor.rgb * (0.12 + texLumF * 1.88);
         float backF  = 1.0 - smoothstep(0.02, 0.55, vb);
         float bellyF = smoothstep(0.70, 0.97, vb);
         body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
@@ -2523,13 +2527,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // (#1873: uwDark/uwTint 声明已前移到上方 fs_fish_skin 注入钩子之前)
     body *= uwTint;
     // PBR光照: 物种统一湿皮肤(rough0.30/spec0.18 — #1784重构全鱼类同量级湿亮)
+    // #8774(风主"法线贴图失效"): normalFreq旧值0 → tileScale=0 → perlinUV=常数
+    // (全表面同一法线扰动=无空间变化=法线贴图视效为零)。参照昆虫翅脉密度
+    // 35-55, 鱼鳞取30(全uv域30 tile); normalStrength由UI滑条per-emitter覆盖
+    // (pbrShadeMesh L359-360), 调用方传0不影响。
     if(vAtlasColor != 0){
      float fishRough = 0.30f;
      float fishSpec  = 0.18f;
      if(vb < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vb);
-     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 0.0, 0.0, fishRough, 0.0, fishSpec);
+     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 30.0, 1.0, fishRough, 0.0, fishSpec);
     } else {
-     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
+     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 30.0, 1.0, 0.66, 0.0, 0.06);
     }
     // 环境光保底(防暗部箭头马赛克 #R9n61ap) — R9n76: 乘lightGate(风主#1699:
     // 光照和环境光系数都=0必须全黑! 旧硬编码+0.33亮度与光照参数完全无关=

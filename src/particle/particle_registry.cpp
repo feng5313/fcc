@@ -24,9 +24,9 @@
 #include "insect_config.h"     // #1880(风主#8681): 昆虫RPC默认发光=ic.glow
 #include "../fbx_model.h"        // #1873: chromaKeyPixels/dilateTransparentPixels
 #include "../fbx_scene_cache.h"  // #1873: set_texture_fbx/set_mesh_fbx 场景缓存
-#include "../curve.h"            // #1873会话21: register_type按名复活 — 读写
-                                 // g_overlay.imageParticles(按名槽位id校正+
-                                 // 当前媒体restoreFromPersisted重建发射器)
+#include "../curve.h"            // #1873会话21: register_type按名复活 — 全局
+                                 // g_overlay/g_imgPartMtx限定名引用(按名槽位id
+                                 // 校正+当前媒体restoreFromPersisted重建发射器)
 
 namespace particles {
 
@@ -360,6 +360,28 @@ bool ParticleRegistry::setEmitModeDefault(int type, int emitMode) {
     return true;
 }
 
+// #1873会话21(#8774): 类别默认最大粒子数(粒数滑条初值/rpcMakeEmitter同源)
+bool ParticleRegistry::setCountDefault(int type, int count) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end() || count < 1 || count > 100000)
+        return false;
+    it->second.countDefault = count;
+    return true;
+}
+
+// #1873会话21(#8774): 类别默认光照角(度; 面板光照滑条初值/EmitterConfig同源)
+bool ParticleRegistry::setLightDefaults(int type, float rollDeg, float pitchDeg) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end() || rollDeg < 0.0f || rollDeg > 360.0f ||
+        pitchDeg < 0.0f || pitchDeg > 360.0f)
+        return false;
+    it->second.lightRollDefault = rollDeg;
+    it->second.lightPitchDefault = pitchDeg;
+    return true;
+}
+
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
                                  VariantParams& out) const {
@@ -564,6 +586,12 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
             cfg.vfxA = m->defaults.vfx[0]; cfg.vfxB = m->defaults.vfx[1];
             cfg.vfxC = m->defaults.vfx[2]; cfg.vfxD = m->defaults.vfx[3];
             cfg.vfxE = m->defaults.vfx[4]; cfg.vfxF = m->defaults.vfx[5];
+            // #1873会话21(#8774): 类别声明默认光照角(与面板applyTypeDefaults
+            // 同源; json显式lightDirRoll/Pitch在下方rdF覆盖获胜)
+            if (m->lightRollDefault >= 0.0f)
+                cfg.lightDirRoll = m->lightRollDefault;
+            if (m->lightPitchDefault >= 0.0f)
+                cfg.lightDirPitch = m->lightPitchDefault;
         }
     }
     // #1880(风主#8681): 昆虫锁定变体时发光默认=ic.glow(虚幻种类1.0/其他0) —
@@ -602,6 +630,14 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("sizeX", cfg.sizeX); rdF("sizeY", cfg.sizeY); rdF("sizeZ", cfg.sizeZ);
     rdF("emitRate", cfg.emitRate);
     rdI("maxParticles", cfg.maxParticles);
+    // #1873会话21(#8774): 类别默认最大粒子数 — 必须在硬编码默认800(L618)与
+    // json覆盖之后应用(此前放TypeMeta块被L618冲掉=实测max恒800);
+    // json显式maxParticles仍获胜
+    if (cfg.type >= (int)ParticleType::Count && !args.contains("maxParticles")) {
+        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        if (m && m->countDefault > 0)
+            cfg.maxParticles = m->countDefault;
+    }
     rdF("dirX", cfg.dirX); rdF("dirY", cfg.dirY); rdF("dirZ", cfg.dirZ);
     rdF("coneAngle", cfg.coneAngle);
     rdI("textureIndex", cfg.textureIndex);   // 相对变体索引0-15(锁定); -1=随机
@@ -634,6 +670,10 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("airwaveScale", cfg.airwaveScale);
     rdF("viewAngle", cfg.viewAngle);
     rdF("lightDirStr", cfg.lightDirStr); // #1846c: 调试注入光照强度(彩虹清晰度系数验证)
+    // #1873会话21(#8774"光照默认90/90"): 光照角json字段此前无读取通道(静默
+    // 丢弃=API缺口) — 补齐(度0..360; 与面板光照滑条/emitters.update同语义)
+    rdF("lightDirRoll", cfg.lightDirRoll);
+    rdF("lightDirPitch", cfg.lightDirPitch);
     rdF("envAmbientCoef", cfg.envAmbientCoef); // #1873: per-emitter 环境光系数(0~2, 默认1; 光照完备性)
     rdI("emitPositionMode", cfg.emitPositionMode);
     return cfg;
@@ -740,6 +780,23 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 out["emit_mode"] = em;
             }
         }
+        // #1873会话21(#8774): 可选 count/light_roll/light_pitch — 类别默认
+        // 最大粒子数与光照角(面板滑条初值/rpcMakeEmitter/恢复默认三源同源;
+        // 鱼缸: 随机模式60条 + 光照90/90)
+        if (args.contains("count") && args["count"].is_number()) {
+            int cnt = args["count"].get<int>();
+            if (reg.setCountDefault(type, cnt))
+                out["count"] = cnt;
+        }
+        if (args.contains("light_roll") && args["light_roll"].is_number() &&
+            args.contains("light_pitch") && args["light_pitch"].is_number()) {
+            float lr = args["light_roll"].get<float>();
+            float lp = args["light_pitch"].get<float>();
+            if (reg.setLightDefaults(type, lr, lp)) {
+                out["light_roll"] = lr;
+                out["light_pitch"] = lp;
+            }
+        }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
         if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
             bool dec = g_particleTextures->declareDynSlotDims(
@@ -778,18 +835,24 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 当前媒体存在未解析槽(注册前getTypeMeta为空) → restoreFromPersisted
         // 重建发射器(通用机制, 任何扩展的按名槽位; 已解析槽零扰动不重建)。
         {
-            extern ::OverlayState g_overlay;   // curve.cpp 全局命名空间定义
+            // (curve.h已在全局命名空间声明 g_overlay/g_imgPartMtx — 限定名
+            //  直接引用; 块作用域extern重声明在MSVC下被折叠进fccrpc命名空间
+            //  =LNK2019 fccrpc::g_overlay根因, 删除)
+            // v2修正: 旧版"unresolved=getTypeMeta(现id)"在register_type执行
+            // 时本类型刚注册完=恒false → 永不重建(实测冷启动0鱼)。改判据=
+            // 当前媒体存在**激活的**本类型按名槽位 — 冷启动sidecar解析早于
+            // 扩展注册, 之前面板重建(createCustomEmitter守卫)跳过该槽 →
+            // 注册即补全量restoreFromPersisted(killAll+按槽重发, 同图同参数
+            // 无感); 非当前媒体只做id按名归一不触发。
             bool needRestore = false;
             if (!name.empty()) {             // 空名禁扫描(防空名槽位误归一)
-                std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-                for (auto& kv : g_overlay.imageParticles) {
+                std::lock_guard<std::recursive_mutex> lk(::g_imgPartMtx);
+                for (auto& kv : ::g_overlay.imageParticles) {
                     for (auto& ps : kv.second) {
                         if (ps.selectedTypeName != name) continue;
                         if (ps.selectedType < (int)ParticleType::Count) continue;
-                        bool unresolved =
-                            (reg.getTypeMeta(ps.selectedType) == nullptr);
-                        ps.selectedType = type;      // id按名归一(悬空校正)
-                        if (unresolved && kv.first == g_overlay.currentImage)
+                        ps.selectedType = type;      // id按名归一(悬空/旧id校正)
+                        if (ps.active && kv.first == ::g_overlay.currentImage)
                             needRestore = true;
                     }
                 }

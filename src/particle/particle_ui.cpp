@@ -825,10 +825,20 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     }
     // #1873(风主14:16): 类别默认发射位置(register_type emit_mode; 鱼缸=5
     // 全屏→FS路由) — 覆盖公共默认0; 声明-1=未声明走公共默认
+    // #1873会话21(#8774): 类别默认粒数/光照角(register_type count/
+    // light_roll/light_pitch) — 覆盖公共默认(100/90/0); 未声明走公共默认
     {
       const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
-      if (tm && tm->emitModeDefault >= 0)
-        emitPositionMode_ = tm->emitModeDefault;
+      if (tm) {
+        if (tm->emitModeDefault >= 0)
+          emitPositionMode_ = tm->emitModeDefault;
+        if (tm->countDefault > 0)
+          particleCount_ = tm->countDefault;
+        if (tm->lightRollDefault >= 0.0f)
+          lightDirRoll_ = tm->lightRollDefault;
+        if (tm->lightPitchDefault >= 0.0f)
+          lightDirPitch_ = tm->lightPitchDefault;
+      }
     }
   }
 
@@ -1043,10 +1053,18 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalStrength_ = 0.3f;
   } else {
     // #1784(风主): 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)强度0.4
+    // #1873会话21(#8774"鱼缸各向异性失效"): 行为域别名=鱼群的动态注册类型
+    // (behaviorOf==Snow, 如鱼缸)同享鱼鳞aniso默认 — 旧版只认内置Snow=鱼缸
+    // aniso恒关=失效根因
     bool isAnisoType = (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
-    bool isFishAniso = (fpt == ParticleType::Snow);
-    anisoMode_ = (isAnisoType || isFishAniso) ? 1 : 0;
-    if (isFishAniso) {
+    bool isFishBehavior =
+        (fpt == ParticleType::Snow) ||
+        (typeIdx >= (int)ParticleType::Count &&
+         typeIdx < kMaxParticleTypes &&
+         ParticleRegistry::instance().behaviorOf(typeIdx) ==
+             (int)ParticleType::Snow);
+    anisoMode_ = (isAnisoType || isFishBehavior) ? 1 : 0;
+    if (isFishBehavior) {
       anisoR_ = 0.55f;
       anisoG_ = 0.75f;
       anisoB_ = 0.90f;
@@ -1056,11 +1074,13 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
       anisoB_ = 0.922f;
     }
     anisoStrength_ = 0.4f;
-    // 法线贴图默认: 有纹理细节的类型=开; 其他=关
+    // 法线贴图默认: 有纹理细节的类型=开; 鱼鳞湿体(行为域=鱼群)=开(#8774
+    // 法线频率修复后生效); 其他=关
     normalMapEnabled_ =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Fire ||
-         fpt == ParticleType::Steam || fpt == ParticleType::Smoke);
+         fpt == ParticleType::Steam || fpt == ParticleType::Smoke ||
+         isFishBehavior);
     normalStrength_ = 0.3f;
   }
 }
