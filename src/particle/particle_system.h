@@ -742,8 +742,21 @@ private:
     // #1818: 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
-    static constexpr int kMaxKillEmitters = 8;
+    // #1873: 8→64 — 鱼缸等扩展单帧可移除36+发射器(生态让位), 8槽时28个
+    // kill脉冲被丢弃=残留永生粒子满屏; 64=emitterAlive槽位上界, 恒不溢出
+    static constexpr int kMaxKillEmitters = 64;
     int pendingKillEmitters_[kMaxKillEmitters] = {};
+    // #1873(抖动根修): GPU发射器数组稳定槽位映射 — uploadEmitterData对死槽
+    // (type<0)上传"冻结占位记录"(emitParams.x=0), GPU index恒==CPU数组下标。
+    // 粒子extra.y出生槽位终身有效(参数/配额计数emitterAlive/kill脉冲全键稳定),
+    // 根治"发射器增删→压缩序漂移→活鱼读错发射器=参数跳变抖动+配额泄漏"。
+    // lastLiveEmitter_: 死槽的最后一次活配置快照(冻结值供存量粒子优雅降级;
+    // 快照在shiftX/Y清零后保存, 占位不重复施加平移脉冲)
+    std::vector<EmitterConfig> lastLiveEmitter_;
+    // #1873: freelist槽复用时残留emitterAlive计数待清零 (uploadEmitterData
+    // 消费: CPU写0到counterSSBO的emitterAlive[2+id]槽; 旧槽存量粒子的死亡
+    // 递减有old==0下溢守卫, 最多短暂超配额≤旧存活数, 自愈)
+    std::vector<int> pendingAliveReset_;
     // 上一帧 compact 的分类活粒子数 (帧首从 counterSSBO 回读, 紧随 update 的回读同步点):
     // 本帧各 pass instanced draw 的实例数 — 与烟花等无关的分类计数:
     //   mesh pass: 叶/瓣/雪壳外的mesh类+冰雹+烟/雾/昆虫 (烟花爆发不影响)
