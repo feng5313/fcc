@@ -2827,6 +2827,12 @@ void main(){
         // 由目标角差驱动=转身必见大幅快摆。⚠须声明于fishStatic块外
         // (航向块else内赋值, 尾摆块消费 — 跨块同层可见)。
         float turnNavF = 0.0;
+        // #1873R10(风主"掉头/转身必须大幅摆尾"): 行为级掉头激励 — vel与
+        // 期望速度velDes的**真实夹角**(180°掉头cos=-1满档)直通尾摆; 旧激励
+        // turnNavF=|dF|/0.8是EMA目标残差(EMA τ0.13s+trust²双重磨平→峰值
+        // 仅0.4~0.7且滞后半程)=甩尾疲软根因#1。seek块内更新, 尾摆块消费
+        // (跨块同层可见, 同turnNavF声明语义)。
+        float turnSeekF = 0.0;
         if(fishStatic){
             // 特写静态锁定: 位置/速度冻结+头朝屏幕右(侧影展示)
             vel = vec3(0.0);
@@ -2885,6 +2891,13 @@ void main(){
                     }
                     accel += (velDesiredF - vel) * alignKF;
                 }
+                // #1873R10: turnSeekF=行为级掉头甩尾激励 — cosSeekF(vel·velDes
+                // 归一)直通: 掉头107°+开始激励(cos=0.30), 180°满档(cos=-0.55
+                // 饱和); ×速度信任门(0.35~0.55巡航, 低速vel方向噪声翻转隔离,
+                // 与yaw trust同构) — vMin 0.45/0.55×maxSpd恒生效保证掉头全程
+                // trust≥0.5激励不减。
+                turnSeekF = smoothstep(0.30, -0.55, cosSeekF)
+                          * smoothstep(0.35, 0.55, vlBF / max(maxSpdF, 1.0));
             }
 
             // === 有机微扰 (飞鸟同构, 自然感) ===
@@ -3237,22 +3250,32 @@ void main(){
             // 速度跌落; 静止/直线巡游turnNav=0零影响); ②幅度: beatE=
             // kinC+1.1×max(限幅后turnRF/2.2, 机动需求) — 转身全程(即使ω被
             // 物理上限钳慢)满档1.3×增强段大幅摆尾(0.8=满幅, >1=增强)。
-            float hzEffF = max(kinCF, turnNavF * 1.05);
+            // #1873R10: 掉头激励合成turnBstF(残差turnNavF∪行为级turnSeekF)
+            // — 真实C-start: 转身0.3~0.5s全程满档; 频率加成1.05→1.25×物种
+            // 频率(尾鳍全力拍水, 旧1.05视觉不可辨)
+            float turnBstF = max(turnNavF, turnSeekF);
+            float hzEffF = max(kinCF, turnBstF * 1.25);
             p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * hzEffF
                             * mix(0.85, 1.15, fract(seed*0.031)) * dt, 6.2831853);
             if(fishStatic){
                 pitch = 0.30;   // 特写悬停轻摆
             } else {
                 float turnRF = abs(yawStepF) / max(dt, 1e-4);
-                float turnEffF = max(clamp(turnRF / 2.2, 0.0, 1.0), turnNavF);
+                float turnEffF = max(clamp(turnRF / 2.2, 0.0, 1.0), turnBstF);
                 // #1873R7(#8774复检"背鳍/尾鳍摆动跳变"根治): beatE自EMA低通 —
                 // 旧版瞬时值直接写槽: kinCF=速度噪声直接进包络(VS envT/foldT),
                 // 低速带(噪声/速度比大)beatET呼吸→整鱼摆幅帧间忽大忽小=摆动
                 // 跳变观感。beatE是肌肉能量=慢变量(生物 semantics), τ≈0.45s
                 // 指数趋近: 噪声滤除+C-start转身0.4s内63%发力渐强(自然)
                 // +转身结束渐止。rotation.y槽自读自写(pitch初值=本帧旧值)。
+                // #1873R10(风主#8808"掉头必须大幅摆尾"): EMA改**不对称** —
+                // 上升τ≈0.11s(dt×9): 真实C-start stage1仅20~60ms全身发力,
+                // 旧对称τ=0.45s把0.3~0.5s掉头全程的能量爬坡磨成弱摆(甩尾
+                // 疲软根因#2); 下降τ≈0.45s渐止保持(R7防跳变语义不变)。
                 float beatTgtF = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
-                pitch = pitch + (beatTgtF - pitch) * min(1.0, dt * 2.2);
+                float kBeatF = (beatTgtF > pitch) ? min(1.0, dt * 9.0)
+                                                  : min(1.0, dt * 2.2);
+                pitch = pitch + (beatTgtF - pitch) * kBeatF;
             }
             // #1873R8(#8806"疯狂点头"+#8807"身体水平不俯仰"双解): **pitch EMA
             // 状态机**——俯仰与yaw同构获得时间常数(风主"yaw有2s冷却pitch为何
