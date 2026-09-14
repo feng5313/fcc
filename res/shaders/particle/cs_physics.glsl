@@ -3286,9 +3286,15 @@ void main(){
             // 物理上限钳慢)满档1.3×增强段大幅摆尾(0.8=满幅, >1=增强)。
             // #1873R10: 掉头激励合成turnBstF(残差turnNavF∪行为级turnSeekF)
             // — 真实C-start: 转身0.3~0.5s全程满档; 频率加成→满档×2.0×物种
-            // 频率(鲑2→4Hz/小鱼3.2→6.4Hz=尾鳍全力拍水的"大幅**快速**", 风主
-            // #8774二改点名; swimPhase为连续累加器, 频率突增不产生相位跳变)
-            float turnBstF = max(turnNavF, turnSeekF);
+            // 频率(swimPhase为连续累加器, 频率突增不产生相位跳变)。
+            // #1873R13(风主"莫名快速摆尾却不改变速度或方向"): turnSeekF×
+            // **转向执行率** — 甩尾与转向互为因果(推力拍水↔头快速偏转):
+            // 执行率=限幅后实际角速度/1.5(rad/s满档)+0.25启动保底(掉头
+            // 起始帧头未及加速), seek慢/目标远时头慢转→激励低=空摆消失;
+            // 交互逃离/急转(ω满档2.2)→激励满=真甩尾保持。
+            float turnExecF = clamp(abs(yawStepF) / max(dt, 1e-4) / 1.5
+                                    + 0.25, 0.0, 1.0);
+            float turnBstF = max(turnNavF, turnSeekF * turnExecF);
             float hzEffF = max(kinCF, turnBstF * 2.0);
             p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * hzEffF
                             * mix(0.85, 1.15, fract(seed*0.031)) * dt, 6.2831853);
