@@ -656,13 +656,31 @@ void ParticleTextureManager::computeLayout() {
         atlasPageData_[i] = e.page;
     }
 
-    // 预分配GPU atlas纹理 (零填充)
-    // #1873(风主#8718): GL_TEXTURE_2D_ARRAY — 层=图集页(单页时行为兼容)
+    // 预分配GPU atlas纹理 — #1873R8: GL资源创建迁出(本函数必须保持零GL调用:
+    // 文档声称任意线程安全, 但曾在此直接glGenTextures — lua/RPC线程首调时无
+    // GL上下文 → atlasTexture_=0 且layoutReady_=true永不重建 → flushPendingUploads
+    // 上传泵永久跳过(if(!atlasTexture_)return) + FS采样空纹理 = 鱼全黑根因)。
+    // GPU纹理改由 ensureAtlasGPU() 在GL owner线程懒创建(flushPendingUploads/
+    // relayout入口)。
     const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
     const int pageH = atlas_.pages.empty() ? 0 : atlas_.pages[0].height;
     const int pageN = atlas_.pageCount();
     if (pageW <= 0 || pageH <= 0 || pageN <= 0) return;
-    if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
+
+    layoutReady_ = true;
+    dbgPrint("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
+             pageW, pageH, pageN, maxTexDim_, (int)atlas_.entries.size());
+}
+
+// #1873R8: GPU atlas纹理(2D_ARRAY)懒创建 — 仅GL owner线程调用
+// (flushPendingUploads/relayout; 需GL上下文)。已存在=幂等零操作。
+void ParticleTextureManager::ensureAtlasGPU() {
+    if (atlasTexture_) return;
+    if (!layoutReady_) return;
+    const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
+    const int pageH = atlas_.pages.empty() ? 0 : atlas_.pages[0].height;
+    const int pageN = atlas_.pageCount();
+    if (pageW <= 0 || pageH <= 0 || pageN <= 0) return;
     ensureGenMipmap();
     glGenTextures(1, &atlasTexture_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
@@ -674,10 +692,8 @@ void ParticleTextureManager::computeLayout() {
     pglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8,
                  pageW, pageH, pageN, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-
-    layoutReady_ = true;
-    dbgPrint("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
-             pageW, pageH, pageN, maxTexDim_, (int)atlas_.entries.size());
+    dbgPrint("[ptex] ensureAtlasGPU: 2D_ARRAY %dx%dx%d页 created (handle=%u)\n",
+             pageW, pageH, pageN, atlasTexture_);
 }
 
 // ============================================================================
@@ -987,6 +1003,9 @@ void ParticleTextureManager::flushPendingUploads() {
 
     // 2. 上传待上传区域到GPU
     if (pendingUploadStart_ >= pendingUploadEnd_) return;
+    // #1873R8: GPU纹理自愈懒创建 — 修复computeLayout曾在非GL线程首调导致
+    // atlasTexture_=0后上传永久跳过(仅FS发射器场景鱼全黑根因)
+    ensureAtlasGPU();
     if (!atlasTexture_) return;
 
     // #1873(风主#8718): 按页分组各自bounding box上传(2D_ARRAY分层)。
@@ -1280,6 +1299,30 @@ bool ParticleTextureManager::setSlotFromRGBA(int slot, const uint8_t* rgba,
 bool ParticleTextureManager::slotUploaded(int slot) const {
     return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotUploaded_[slot] : false;
 }
+
+// #1873R8: 上传管线诊断快照 — rpc atlas_debug 消费(定位GPU上传断点)
+ParticleTextureManager::AtlasDebugInfo
+ParticleTextureManager::atlasDebugSnapshot() {
+    AtlasDebugInfo d;
+    d.layoutReady = layoutReady_;
+    d.relayoutPending = relayoutPending_;
+    d.atlasTexture = atlasTexture_;
+    d.pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
+    d.pageH = atlas_.pages.empty() ? 0 : atlas_.pages[0].height;
+    d.pageN = atlas_.pageCount();
+    d.pendingUploadStart = pendingUploadStart_;
+    d.pendingUploadEnd = pendingUploadEnd_;
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        d.completedQueued = (int)completedTextures_.size();
+        d.workerPending = (int)pendingSlots_.size();
+    }
+    for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
+        if (slotGenerated_[i]) d.genCount++;
+        if (slotUploaded_[i]) d.uploadedCount++;
+    }
+    return d;
+}
 void ParticleTextureManager::getSlotDim(int slot, int& w, int& h) const {
     if (slot < 0 || slot >= TEX_SLOT_CAPACITY) { w = h = 0; return; }
     w = s_slotDims[slot].w;
@@ -1401,7 +1444,11 @@ void ParticleTextureManager::relayout() {
     pendingUploadEnd_ = 0;
     layoutReady_ = false;      // computeLayout重跑(initSlotDims读新声明→新布局)
     relayoutPending_ = false;
-    computeLayout();           // owner线程: 删旧GPU纹理+新布局+新2D_ARRAY
+    // #1873R8: GPU纹理按旧尺寸创建过 → 显式废弃(新布局尺寸不同),
+    // computeLayout后由ensureAtlasGPU按新尺寸重建(本函数在GL owner线程)
+    if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
+    computeLayout();           // owner线程: 新布局(CPU) + ensureAtlasGPU新GPU纹理
+    ensureAtlasGPU();
     // 真实重建后内置程序槽全裸 → 重排队再生(异步; 动态域跳过, 由外部上传
     // set_pixels/set_texture_fbx按既有重试语义回填)
     ensureSlots(0, TEX_DYN_BASE);

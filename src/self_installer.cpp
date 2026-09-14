@@ -242,11 +242,19 @@ static void collectDirFiles(const fs::path& dir, const std::string& prefix,
                             std::vector<std::pair<std::string, fs::path>>& out) {
     std::error_code ec;
     if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
-    for (auto& entry : fs::recursive_directory_iterator(dir, ec)) {
+    // 经典迭代器循环: .git跳过需调iterator的disable_recursion_pending,
+    // range-for只暴露directory_entry拿不到iterator — 故不用range-for
+    for (fs::recursive_directory_iterator it(dir, ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
-        std::string rel = entry.path().lexically_relative(dir).generic_string();
-        out.push_back({prefix + rel, entry.path()});
+        // #1873R8: 排除.git开发期版本库(扩展包仓克隆部署, 安装包不带仓库元数据)
+        if (it->path().filename().generic_string() == ".git") {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (!it->is_regular_file(ec)) continue;
+        std::string rel = it->path().lexically_relative(dir).generic_string();
+        out.push_back({prefix + rel, it->path()});
     }
 }
 
@@ -318,10 +326,11 @@ std::string makeInstaller(const std::string& targetPath,
                         std::error_code ec2;
                         std::string fname =
                             entry.path().filename().generic_string();
-                        // 目录: 跳过缓存目录; 不跟随符号链接(防循环)
+                        // 目录: 跳过缓存目录与.git开发期版本库(#1873R8扩展包
+                        // 仓克隆部署树, 安装包不带仓库元数据); 不跟随符号链接(防循环)
                         if (entry.is_directory(ec2) && !entry.is_symlink(ec2)) {
                             if (fname == ".cache" || fname == ".wallpaper" ||
-                                fname == ".fcc_cache")
+                                fname == ".fcc_cache" || fname == ".git")
                                 continue;
                             sweep(entry.path(), prefix + fname + "/");
                             continue;
@@ -390,6 +399,9 @@ std::string makeInstaller(const std::string& targetPath,
             collectDirFiles(exeDir / "shaders", "shaders/", disk);
             // #1797 A2: i18n/*.json 翻译表(递归收集, 目录镜像 staging/i18n)
             collectDirFiles(exeDir / "i18n", "i18n/", disk);
+            // #1873R8(风主#8774): 扩展包部署树(递归; 开发树回退场景,
+            // staging打包主路径走上方"已安装布局"全量收集)
+            collectDirFiles(exeDir / "extensions", "extensions/", disk);
         }
         for (auto& [name, path] : disk)
             items.push_back({name, false, path, 0, 0});

@@ -208,6 +208,19 @@ public:
     bool slotUploaded(int slot) const;
     void getSlotDim(int slot, int& w, int& h) const;
 
+    // #1873R8: 上传管线诊断快照(rpc atlas_debug 用)
+    struct AtlasDebugInfo {
+        bool layoutReady = false;
+        bool relayoutPending = false;
+        uint32_t atlasTexture = 0;      // 0=GPU纹理不存在(上传泵跳过根因)
+        int pageW = 0, pageH = 0, pageN = 0;
+        int pendingUploadStart = -1, pendingUploadEnd = -1;
+        int completedQueued = 0;        // completedTextures_ 积压数
+        int workerPending = 0;          // worker待生成队列
+        int genCount = 0, uploadedCount = 0;  // 全容量统计
+    };
+    AtlasDebugInfo atlasDebugSnapshot();
+
     // === #1873(风主): 外部来源贴图直传槽位 — atlas原生支持任意RGBA来源 ===
     // fbx贴图/文件/网络等外部RGBA进入atlas的统一入口: 自动 box-filter 缩放
     // (image_transform resizeRGBA, 预乘alpha加权缩小)至槽位尺寸后走
@@ -220,6 +233,9 @@ private:
     std::vector<float> atlasUVData_;
     std::vector<int> atlasPageData_;    // #1873: 槽→页号(与atlasUVData_同索引)
     uint32_t atlasTexture_ = 0;         // #1873: GL_TEXTURE_2D_ARRAY单纹理(层=页)
+    // #1873R8: GPU atlas纹理懒创建 — 仅GL owner线程(flushPendingUploads/
+    // relayout); computeLayout保持零GL调用(任意线程安全语义)
+    void ensureAtlasGPU();
     uint32_t perlinNormalTex_ = 0; // Perlin法线贴图纹理 (256x256)
     int maxTexDim_ = 8192;              // #1873: 硬件GL_MAX_TEXTURE_SIZE(init查询)
     bool relayoutPending_ = false;      // #1873: 声明变化→owner线程relayout排队
