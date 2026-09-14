@@ -2518,11 +2518,12 @@ void main(){
         if(fishSteerW > 0.001 && fishModeF != 3 && !schoolShow){
             if(fishSteerOrbit < 1.5){
                 // — 驱离: 逃离行为状态(目标=背离鼠标600px远点, 整体改写) —
-                vec2 fleeDirF = normalize(fishSteerDir2 + vec2(1e-4, 0.0));
-                targetF.xy = pos.xy + fleeDirF * max(600.0 * pxS, csL + 400.0);
-                targetF.xy = clamp(targetF.xy,
-                                   boundsCnF.xy - boundsExtF.xy * 0.92,
-                                   boundsCnF.xy + boundsExtF.xy * 0.92);
+                if(fishSteerW > 0.001){
+                    targetF.xy = pos.xy + fishSteerDir2 * max(600.0 * pxS, 400.0);
+                    targetF.xy = clamp(targetF.xy,
+                                       boundsCnF.xy - boundsExtF.xy * 0.92,
+                                       boundsCnF.xy + boundsExtF.xy * 0.92);
+                }
             } else {
             vec2 curSteer = targetF.xy - pos.xy;
             float csL = length(curSteer);
@@ -2930,14 +2931,13 @@ void main(){
                 // 被下限钳唤醒vmin=24px/s, 0.45侧帧再冻结=速度0↔24振荡+
                 // 位置两侧抖动根因; 消亡鱼应静止渐隐(⊥)或滑行渐隐(∥)
                 float vminF = maxSpdF * (isSchool ? 0.55 : 0.45);
-                // #1869 R2f: 掉头中(夹角>75°)豁免vmin — 旧恒拉0.55×maxSpd=
-                // 鱼被迫恒速完成小半径掉头=观感原地转; 减速转身是鱼类掉头本能。
-                // #1873R9e(#8807风主"向鱼头驱离→减速/卡住/俯仰抖"根治):
-                // **鼠标交互驱离期不豁免vmin**(风主钦定"检测到驱离=行为切换
-                // 为逃离"+"不减速掉头+大幅摆尾") — 掉头期速度保持≥0.45巡航
-                // 不穿零(C-start甩尾: 头快速转走+速度不塌+beatE满档大幅摆尾),
-                // 非交互掉头仍走R2f减速本能豁免。
-                if(cosSeekF < 0.25 && fishSteerW <= 0.001) vminF = 0.0;
+                // #1873R9g(风主钦定终版): **掉头一律不减速+大幅摆尾** —
+                // vmin恒生效(旧cosSeekF<0.25急转豁免/"减速转身本能"注释
+                // 已废, 与钦定对抗): 掉头=速度保持+快速转向(yaw ω上限)+
+                // beatE满档大幅摆尾(C-start甩尾), 逃离目标600px远点保证
+                // 大半径弧线(无小半径原地螺旋回归风险——旧#8621原地转圈
+                // 根因是seek小半径对抗, 已由逃离行为状态机根治)。
+                // 豁免仅保留: 消亡鱼(life<0.7)与特写(maxSpdF=0)。
                 if(maxSpdF > 1.0 && spd3F < vminF && spd3F > 0.01
                    && life > 0.7) vel *= vminF / spd3F;
             }
