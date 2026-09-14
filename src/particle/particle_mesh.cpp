@@ -1682,7 +1682,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
 // 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
 // ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
-static const uint32_t MESH_CACHE_VERSION = 309; // #1873: indices升uint32(type内全局索引域; 97K顶点fbx鱼缸超uint16) — 老cache强制重建
+static const uint32_t MESH_CACHE_VERSION = 309; // #1873: indices升uint32(type内全局索引域; 97K顶点fbx来源超uint16) — 老cache强制重建
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -1792,7 +1792,7 @@ bool ParticleMeshLibrary::init() {
 bool ParticleMeshLibrary::initFromScratch() {
     // #8700: 容量=kMaxParticleTypes(64) — 动态注册类型(register_type id≥Count)
     // 的 set_mesh/set_mesh_fbx 需要自有mesh槽位(旧17项上限使 mutableMesh(17)
-    // 返回nullptr → commitFbxVariants静默失败 = 动态鱼缸鱼不显示根因)
+    // 返回nullptr → commitFbxVariants静默失败 = 动态类型mesh不显示根因)
     meshes.resize(kMaxParticleTypes);
     // �?�?�? 实体 mesh; 天气/体积: 仅体�?��围盒代理 (raymarch, 非实�?
     meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);
@@ -1888,7 +1888,7 @@ bool initParticleMeshes() {
     return g_particleMeshes->init();
 }
 
-// #1873 鱼缸: 恢复指定type的内置程序mesh — 与 initFromScratch 同源逐type重建
+// #1873: 恢复指定type的内置程序mesh — 与 initFromScratch 同源逐type重建
 // (撤销 Lua set_mesh 的整type替换; restore_mesh rpc op 后端)。volBox 系每帧
 // 重新生成一次成本可忽略(仅restore时调用)。
 bool ParticleMeshLibrary::restoreBuiltin(int type) {
@@ -2107,6 +2107,12 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                      src.p[i*3+2] - cz, ox, oy, oz);
                 ox *= s; oy *= s; oz *= s;
                 rotP(src.n[i*3], src.n[i*3+1], src.n[i*3+2], nx, ny, nz);
+                // #1873(#8767): flipY背腹翻转 — 背部对齐引擎+Y约定(camPitch
+                // 俯仰/顶光语义正确化), 法线ny同步翻转, UV不随动
+                if (p.flipY) {
+                    oy = -oy;
+                    ny = -ny;
+                }
                 // bounds用补偿前归一化域(与动画阈值语义一致)
                 float* vals[3] = {&ox, &oy, &oz};
                 for (int c = 0; c < 3; ++c) {
@@ -2114,21 +2120,25 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                     pmx[c] = std::max(pmx[c], *vals[c]);
                 }
                 float uu = src.uv[i*2], vv = src.uv[i*2+1];
-                if (p.uvTile[0] > 0 && p.uvTile[1] > 0 &&
-                    texW > 0 && texH > 0) {
-                    // #1873: 瓦片域UV按素材瓦片尺寸解码(通用API uvTile) —
-                    // uv'=fract(uv×tile/tex); 256×512素材tile=256px → v×0.5
-                    // (v∈[1,2)=下半瓦片 ✓), 方形素材比值=1退化=uvWrap旧行为
-                    uu *= p.uvTile[0] / (float)texW;  uu -= std::floor(uu);
-                    vv *= p.uvTile[1] / (float)texH;  vv -= std::floor(vv);
-                } else if (p.uvWrap) {
-                    uu -= std::floor(uu);
-                    vv -= std::floor(vv);
-                }
-                // #1873 鱼缸: uvRaw=保持来源原生UV(不平移到内置分区tag区);
-                // 渲染端注入代码按原生UV直接采样本槽位贴图(fbx 2×2 tile皮肤图)。
-                if (!p.uvRaw)
+                if (!p.uvRaw) {
+                    // 非uvRaw(内置鱼群皮肤图等"v=0=图顶"瓦片约定素材):
+                    // 显式uvTile声明(#8752)按 fract(uv×tile/tex) 解码;
+                    // 否则uvWrap按整图fract。
+                    float tileW = (float)p.uvTile[0];
+                    float tileH = (float)p.uvTile[1];
+                    if (tileW > 0 && tileH > 0 && texW > 0 && texH > 0) {
+                        uu *= tileW / (float)texW;  uu -= std::floor(uu);
+                        vv *= tileH / (float)texH;  vv -= std::floor(vv);
+                    } else if (p.uvWrap) {
+                        uu -= std::floor(uu);
+                        vv -= std::floor(vv);
+                    }
                     uu += p.uvBodyU;
+                }
+                // uvRaw(#1873): UV完全原样保留(fbx原始tile域值, 如v∈[1,1.5])。
+                // 唯一事实源=fbx数据; 采样语义由各渲染端按自己的贴图上传方式
+                // 适配: gpuscene链(翻转上传+REPEAT wrap)天然逐像素对齐查看器;
+                // atlas槽FS注入(row0=图顶直传)用 row=(1-fract(v))×H 同公式。
                 uvmn[0] = std::min(uvmn[0], uu); uvMx[0] = std::max(uvMx[0], uu);
                 uvmn[1] = std::min(uvmn[1], vv); uvMx[1] = std::max(uvMx[1], vv);
                 // 体型morph预补偿(除法) + 法线*fs归一
@@ -2142,7 +2152,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                 vo.verts.push_back(mv);
             }
             partBb[pi] = {pmn[0], pmn[1], pmn[2], pmx[0], pmx[1], pmx[2]};
-            // #1873 鱼缸: 部件分段清单(名+顶点区间+归一化域bounds) — 供注入端
+            // #1873: 部件分段清单(名+顶点区间+归一化域bounds) — 供注入端
             // 按部件名(眼/鳃/背鳍/胸鳍/尾鳍)定位自绘动画域, 而非bounds启发式。
             {
                 FbxMeshVarResult::PartSpan ps;
@@ -2222,7 +2232,7 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
     dst->vertices.clear();
     dst->indices.clear();
     dst->variantOffsets.clear();
-    // #1873 鱼缸: 全变体同源 → uvRaw 由首个变体决定(上传端写meshInfo.w,
+    // #1873: 全变体同源 → uvRaw 由首个变体决定(上传端写meshInfo.w,
     // VS/FS据此跳过内置UV分区动画/皮肤路径)
     dst->uvRaw = builds.front().uvRaw;
     int off = 0;
