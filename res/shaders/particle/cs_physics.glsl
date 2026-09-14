@@ -3258,13 +3258,11 @@ void main(){
                 float pitchTgtE = atan(upE, max(plE, 1.0));
                 pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * 2.5);
                 pitchPrevE = clamp(pitchPrevE, -1.05, 1.05);
-                // R8b(#8774复检"疯狂点头"终解): **低频弧线游动软死区** —
-                // 实测(高清时序0.2s×12帧): 残余点头=巡游vel.y低频波动±40px/s
-                // 的行为弧线(seek更新/分离/边界力), EMA完整跟随=周期1~2s幅度
-                // 15~25°的缓慢俯仰起伏(高频已灭, 低频犹在)。软死区: |pitch|
-                // <3.4°归零, >10.3°满幅 — 巡游水平挺直(点头观感灭绝), 行为级
-                // 大机动(跃水/下潜/洄游斜线)完整表达。
-                pitchPrevE *= smoothstep(0.06, 0.18, abs(pitchPrevE));
+                // R8c: 软死区校准(风主"只会完全水平活动"纠正) — R8b死区(3.4°~
+                // 10.3°)过宽把行为级俯仰也灭了。EMA后残余噪声(±30px/s高频
+                // 经τ0.4s低通)≈0.9° → 死区(1.1°,4.6°)只灭噪声级残余;
+                // vy=30px/s真实垂直机动pitch=8.5°满幅表达(身体跟随俯仰)。
+                pitchPrevE *= smoothstep(0.02, 0.08, abs(pitchPrevE));
                 p.typeColor.z = pitchPrevE - 4.0;          // 编码回槽
             }
         }
