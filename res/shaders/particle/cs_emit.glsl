@@ -6,10 +6,12 @@ layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 // #1766-R3: 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
 layout(std430,binding=12) buffer SlotEpochs{uint slotEpoch[];};
 layout(std430,binding=2) buffer Counters{
-    uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
+    uint freeCount;uint aliveCount;uint emitterAlive[64];uint fwSfx[4];uint fwRing;
     uint fwKindAlive[10];
-    uint maxLiveSlot; // [49] #1766-R10: 本帧新分配槽索引atomicMax — 窗口回落安全下限
+    uint maxLiveSlot; // [81] #1766-R10: 本帧新分配槽索引atomicMax — 窗口回落安全下限
                       // (与cs_defrag同槽; defrag帧首记活/待回收, emit帧末记新分配)
+                      // #1873修复: emitterAlive 32→64 (kMaxParticleTypes) — 36发射器
+                      // (动态类型36变体分组)时em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
 };
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
@@ -289,6 +291,11 @@ void main(){
     } else {
         // 随机选择变体
         texIdx = e.typeParams.y + floor(rnd()*numVariants);
+        // @LUA_INJECT:cs_variant_pick
+        // (#1873 扩展注入槽: 按变体存活计数+每变体上限重采样texIdx — 随机模式下
+        //  每物种数量不超过其默认最大粒子数; 全满员时归还槽位/配额并中止出生。
+        //  注入代码上下文: ptOrig/pt/e/pi/em/emMax/typeBase/numVariants/texIdx/rnd()/
+        //  particles[]/freeCount/freeIndices/emitterAlive/spanE。未注入=本注释零行为)
     }
     // #1873 变体号解析: texIdx 有两个合法域——
     //   ①类型域 base+variant (v0..15): 随机变体路径 / 旧数据
@@ -707,7 +714,8 @@ void main(){
     }
     if(pt==8u){
         // #1699 雪雹: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
-        psize = clamp(psize, 5.0, 160.0);
+        // #1873(风主): 大小滑条最小值2→0全类型 — 下限5→0 (0=不可见合法值)
+        psize = clamp(psize, 0.0, 160.0);
         // #1699R6h(风主): 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
         // 冰雹/陨石(hv4-9)坠落很快出画, 钳2.8s防堆积(与旧家族默认一致)
         if(variant >= 4u) life = min(life, 2.8);
@@ -735,8 +743,9 @@ void main(){
         else if(pt==8u) psize = clamp(psize, 5.0, 30.0);
         // #1873 鱼缸: fbx鱼按物种编码size(13~58), 可见全长=psize×sizeMul×0.43×sS
         // (sizeMul=fsv钳档5.26~6.38) — 旧36上限把大鱼压平(巨骨舌58→36=132px→82px)
-        else if(pt==6u) psize = clamp(psize, 6.0, 300.0);
-        else psize = clamp(psize, 6.0, 36.0);
+        // #1873(风主13:52): 大小滑条下限0全类型 — 6→0 (0=不可见合法值)
+        else if(pt==6u) psize = clamp(psize, 0.0, 300.0);
+        else psize = clamp(psize, 0.0, 36.0);
         // #1674: 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
         // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);
         // 移除旧 min(life,1.8) 硬钳 (0.3~30全范围有效)
