@@ -2496,7 +2496,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // R2f环境光豁免防洗白; 观察色末端再锚定(见下方koiBlobMask重锚行)
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
     }
-    if(vAtlasColor == 0){
+    // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段(167..167+36, 与
+    // registry own-domain协议同源)豁免本内置分支 — 鱼缸扩展在fs_fish_skin
+    // 注入内自理hue旋转贴图采样(昆虫fs_paper_color rgb2hsv同构), 本分支的
+    // vColor.rgb×亮度平色调制会把贴图结构压成单色=顶点色观感根因。
+    if(vAtlasColor == 0 && !(vType == 6u && vTexIdx >= 167 && vTexIdx < 203)){
         // #8774(风主"自定义颜色失效, 参照昆虫Pixel Shader修复"): 旧版平色替换
         // (body=vColor*0.85)丢全部皮肤纹理=观感"失效"; 昆虫isv<8同款语义=
         // 自定义色tint×纹理亮度(昆虫col*=customTexLum*2.0), 鳞片纹理经亮度保留

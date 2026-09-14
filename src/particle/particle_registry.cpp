@@ -676,6 +676,23 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("lightDirPitch", cfg.lightDirPitch);
     rdF("envAmbientCoef", cfg.envAmbientCoef); // #1873: per-emitter 环境光系数(0~2, 默认1; 光照完备性)
     rdI("emitPositionMode", cfg.emitPositionMode);
+    // #8774v3(#1873 API缺口补齐): 各向异性/法线贴图per-emitter字段 — 旧版
+    // rpcMakeEmitter无此通道, lua扩展发射器(鱼缸36发射器)anisoParams恒0=
+    // "各向异性完全看不出"根因之一(applyAnisoDefaults只服务面板路径)。
+    // anisoStrength=0关(与EmitterConfig语义同源); normalMapEnabled缺省保持
+    // 结构默认。emitters.update同款字段见L2109区。
+    rdF("anisoR", cfg.anisoR);
+    rdF("anisoG", cfg.anisoG);
+    rdF("anisoB", cfg.anisoB);
+    rdF("anisoStrength", cfg.anisoStrength);
+    {
+        auto itN = args.find("normalMapEnabled");
+        if (itN != args.end() && itN->is_boolean())
+            cfg.normalMapEnabled = itN->get<bool>();
+        else if (itN != args.end() && itN->is_number())
+            cfg.normalMapEnabled = itN->get<double>() > 0.5;
+    }
+    rdF("normalStrength", cfg.normalStrength);
     return cfg;
 }
 

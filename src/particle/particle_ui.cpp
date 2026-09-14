@@ -1073,14 +1073,14 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
       anisoG_ = 0.808f;
       anisoB_ = 0.922f;
     }
-    anisoStrength_ = 0.4f;
-    // 法线贴图默认: 有纹理细节的类型=开; 鱼鳞湿体(行为域=鱼群)=开(#8774
-    // 法线频率修复后生效); 其他=关
+    anisoStrength_ = (isFishBehavior) ? 1.0f : 0.4f;
+    // 法线贴图默认: 有纹理细节的类型=开; #8774v3(风主"fish.fbx没有法线贴图
+    // 数据, 默认要关闭")=鱼行为域(鱼群/鱼缸)移出默认开列表 — 无法线数据源
+    // 时程序化perlin扰动=伪细节, 默认关由用户显式开启; 其他=关
     normalMapEnabled_ =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Fire ||
-         fpt == ParticleType::Steam || fpt == ParticleType::Smoke ||
-         isFishBehavior);
+         fpt == ParticleType::Steam || fpt == ParticleType::Smoke);
     normalStrength_ = 0.3f;
   }
 }
