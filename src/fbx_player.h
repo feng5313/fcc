@@ -111,7 +111,7 @@ public:
   void setUvSet(int idx);
   int uvSet() const;
 
-  /// #1873(风主): 清屏色 RPC — ARGB (默认 0xFF000000 黑底; 参考图对齐/鱼缸嵌入用)
+  /// #1873(风主): 清屏色 RPC — ARGB (默认 0xFF000000 黑底; 参考图对齐/嵌入合成用)
   void setClearColor(uint32_t argb);
   uint32_t getClearColor() const;
 

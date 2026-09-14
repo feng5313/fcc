@@ -16,6 +16,7 @@
 #include "stb_image.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <map>
