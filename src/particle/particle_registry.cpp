@@ -69,6 +69,15 @@ const TypeMeta* ParticleRegistry::getTypeMeta(int type) const {
     return it == types_.end() ? nullptr : &it->second;
 }
 
+// #1873R8(风主#8774): 名字→动态类型id — 槽位持久化按名解析(注册序无关)
+int ParticleRegistry::typeByName(const std::string& name) const {
+    if (name.empty()) return -1;
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& [t, m] : types_)
+        if (m.name == name) return t;
+    return -1;
+}
+
 int ParticleRegistry::behaviorOf(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
@@ -1252,6 +1261,29 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["generated"] = g_particleTextures->slotGenerated(slot);
             out["uploaded"] = g_particleTextures->slotUploaded(slot);
         }
+        return true;
+    }
+    // #1873R8: atlas上传管线诊断 — 定位GPU上传断点(atlasTexture是否为0/
+    // 队列积压/relayout循环)。诊断专用op, 零副作用。
+    if (!strcmp(op, "atlas_debug")) {
+        if (!g_particleTextures) {
+            out["error"] = "atlas_debug: no textures";
+            return true;
+        }
+        auto d = g_particleTextures->atlasDebugSnapshot();
+        out["layoutReady"] = d.layoutReady;
+        out["relayoutPending"] = d.relayoutPending;
+        out["atlasTexture"] = d.atlasTexture;
+        out["pageW"] = d.pageW;
+        out["pageH"] = d.pageH;
+        out["pageN"] = d.pageN;
+        out["pendingUploadStart"] = d.pendingUploadStart;
+        out["pendingUploadEnd"] = d.pendingUploadEnd;
+        out["completedQueued"] = d.completedQueued;
+        out["workerPending"] = d.workerPending;
+        out["genCount"] = d.genCount;
+        out["uploadedCount"] = d.uploadedCount;
+        out["ok"] = true;
         return true;
     }
     // === #1815: 程序化模型 — Lua提交整type的每变体mesh(verts+indices) ===

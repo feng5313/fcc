@@ -26,6 +26,7 @@
 #include "str_convert.h"  // #1851: utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
 #include "media_api.h"
 #include "particle/particle_ui.h"
+#include "particle/particle_registry.h" // #1873R8: 预设动态类型名持久化(getTypeMeta)
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
@@ -1424,6 +1425,15 @@ static void settingsCollectPresetsAndKeybinds() {
         p["windStrength"] = s.windStrength; p["windDirection"] = s.windDirection;
         p["turbulence"] = s.turbulence; p["scope"] = s.scope;
         p["selectedType"] = s.selectedType;
+        // #1873R8(风主#8774): 动态类型名字持久化(同curve.cpp particlesListToJson)
+        if (s.selectedType >= (int)particles::ParticleType::Count) {
+          const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+              s.selectedType);
+          if (tm)
+            p["selectedTypeName"] = tm->name;
+          else if (!s.selectedTypeName.empty())
+            p["selectedTypeName"] = s.selectedTypeName;
+        }
         p["paramTexIdx"] = s.paramTexIdx; p["paramMeshIdx"] = s.paramMeshIdx;
         p["paramGravity"] = 9.8f; // 固定常量
         p["paramWindFactor"] = s.paramWindFactor; p["paramSize"] = s.paramSize;

@@ -3308,7 +3308,12 @@ void ParticleUI::renderUI() {
             &normalStrength_,  &lightDirRoll_, &lightDirPitch_,
             &lightDirStr_,     &envAmbientCoef_, &breezeScale_,
             &airwaveScale_,    &viewAngle_};
-        for (int pi = 0; pi < 33; pi++) sf[pi] = *fp[pi];
+        // #1873R8: 循环界必须取自数组本身(曾硬编码33而表仅32条目,
+        // fp[32]越界读栈垃圾指针解引用 — 无扩展环境面板SEH风暴根因;
+        // 恰好可读时垃圾float每帧变→panelChanged恒真, 防闪烁静默失效)
+        constexpr int kFpN = (int)(sizeof(fp) / sizeof(fp[0]));
+        static_assert(kFpN <= 48, "fp[] exceeds sf[48] snapshot");
+        for (int pi = 0; pi < kFpN; pi++) sf[pi] = *fp[pi];
         si2[0] = particleCount_;  si2[1] = selectedType_;
         si2[2] = paramTexIdx_;    si2[3] = anisoMode_;
         si2[4] = fwMaxRandomKinds_; si2[5] = paramMeshIdx_;
@@ -3788,6 +3793,19 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.turbulence = p.value("turbulence", 1.0f);
           cp.settings.scope = p.value("scope", 1);
           cp.settings.selectedType = p.value("selectedType", 0);
+          // #1873R8(风主#8774): 动态类型按名解析(注册序无关; 不可解析保留
+          // 备忘, 应用时emission守卫兜底 — 预设非自动发射, 无需休眠)
+          if (p.contains("selectedTypeName")) {
+            cp.settings.selectedTypeName =
+                p.value("selectedTypeName", std::string());
+            if (!cp.settings.selectedTypeName.empty() &&
+                cp.settings.selectedType >= (int)ParticleType::Count) {
+              int byName = ParticleRegistry::instance().typeByName(
+                  cp.settings.selectedTypeName);
+              if (byName >= 0)
+                cp.settings.selectedType = byName;
+            }
+          }
           cp.settings.paramTexIdx = p.value("paramTexIdx", 0);
           cp.settings.paramMeshIdx = p.value("paramMeshIdx", 0);
           cp.settings.paramGravity = 9.8f; // 固定常量
@@ -3846,6 +3864,16 @@ ParticleSettings ParticleUI::getSettings() const {
   s.scope = (int)scope_;
   // 单粒子类型详细参数
   s.selectedType = selectedType_;
+  // #1873R8(风主#8774): 动态类型名字同步(面板→设置的持久化方向;
+  // 休眠槽(扩展缺席meta=null)回填setMembersFromSettings存下的备忘,
+  // 保证面板任何回写/resave不丢名)
+  if (selectedType_ >= (int)ParticleType::Count) {
+    const auto* tm = ParticleRegistry::instance().getTypeMeta(selectedType_);
+    if (tm)
+      s.selectedTypeName = tm->name;
+    else
+      s.selectedTypeName = selectedTypeNameMemo_;
+  }
   s.paramTexIdx = paramTexIdx_;
   s.paramMeshIdx = paramMeshIdx_;
   s.paramGravity = 9.8f; // 固定常量
@@ -3908,6 +3936,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   selectedType_ = (s.selectedType == (int)ParticleType::Splash)
                       ? (int)ParticleType::Ripple
                       : s.selectedType;
+  selectedTypeNameMemo_ = s.selectedTypeName; // #1873R8: 名字备忘透传(休眠槽保名)
   paramTexIdx_ = s.paramTexIdx;
   paramMeshIdx_ = s.paramMeshIdx;
   paramGravity_ = 9.8f; // 固定常量

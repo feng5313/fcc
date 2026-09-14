@@ -113,6 +113,9 @@ public:
     bool unregisterType(int type);
     // 查询: 动态类型元信息(未注册返回nullptr; 内置类型返回nullptr)
     const TypeMeta* getTypeMeta(int type) const;
+    // #1873R8(风主#8774): 按名字查动态类型id — sidecar槽位按名持久化/
+    // 解析(selectedTypeName), 与会话注册序解耦; 未找到返回-1
+    int typeByName(const std::string& name) const;
     // 行为域别名(shader uBehaviorAlias 单源; 未注册=type 自身)
     int behaviorOf(int type) const;
     // #1873R3: 变体域结构上限(数据驱动) — 动态类型=TypeMeta.varCapacity;

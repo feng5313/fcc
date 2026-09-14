@@ -8,6 +8,7 @@
 #include "input_handler.h"
 #include "log.h"
 #include "viewer.h"
+#include "particle/particle_registry.h" // #1873R8: 槽位动态类型按名持久化(typeByName/getTypeMeta)
 #include "fcp_format.h"   // #7407: loadFcpMetadata(fcp鍐呭祵.fcc.json鍏冩暟鎹鍙?
 #include "compat.h"       // P7: .fcc.json meta_version 迁移/落章
 #include <algorithm>
@@ -1036,6 +1037,31 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.turbulence    = pj.value("turbulence", ps.turbulence);
     ps.scope         = pj.value("scope", ps.scope);
     ps.selectedType  = pj.value("selectedType", ps.selectedType);
+    {
+      // #1873R8(风主#8774): 动态类型(扩展注册)按名解析 — 数字id与会话注册
+      // 序耦合(扩展缺席/注册顺序变化即悬空), 名字跨会话稳定:
+      //   名字可解析 → selectedType=当前会话id(注册序无关);
+      //   不可解析(扩展缺席) → 槽休眠(active=false), 全部数据+名字保留,
+      //     扩展重装后重开图按名自动恢复;
+      //   无名/空名旧档+动态id未注册 → 同样休眠(仅存数字id无从解析)。
+      // 休眠槽不建发射器(applySettingsList跳过inactive), 发射守卫
+      // (particle_system_opengl.cpp未注册动态类型禁发)双保险。
+      std::string tn = pj.value("selectedTypeName", std::string());
+      if (!tn.empty()) {
+        ps.selectedTypeName = tn;
+        if (ps.selectedType >= (int)particles::ParticleType::Count) {
+          int byName = particles::ParticleRegistry::instance().typeByName(tn);
+          if (byName >= 0)
+            ps.selectedType = byName;
+          else
+            ps.active = false; // 休眠: 数据保全, 勿崩溃勿悬空发射
+        }
+      } else if (ps.selectedType >= (int)particles::ParticleType::Count &&
+                 !particles::ParticleRegistry::instance().getTypeMeta(
+                     ps.selectedType)) {
+        ps.active = false; // 旧档裸id: 扩展缺席 → 休眠
+      }
+    }
     ps.paramTexIdx   = pj.value("paramTexIdx", ps.paramTexIdx);
     ps.paramMeshIdx  = pj.value("paramMeshIdx", ps.paramMeshIdx);
     ps.paramGravity  = 9.8f;  // 鍥哄畾甯搁噺
@@ -1285,6 +1311,17 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
     p["turbulence"] = round6(ps.turbulence);
     p["scope"] = ps.scope;
     p["selectedType"] = ps.selectedType;
+    // #1873R8(风主#8774): 动态类型追加名字持久化 — 数字id与会话注册序耦合,
+    // 名字跨会话稳定(读取端按名解析, 见parseParticleSettingsFromJson);
+    // 扩展缺席时从备忘透传(resave不丢名, 重装后自动恢复)
+    if (ps.selectedType >= (int)particles::ParticleType::Count) {
+      const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+          ps.selectedType);
+      if (tm)
+        p["selectedTypeName"] = tm->name;
+      else if (!ps.selectedTypeName.empty())
+        p["selectedTypeName"] = ps.selectedTypeName;
+    }
     p["paramTexIdx"] = ps.paramTexIdx;
     p["paramMeshIdx"] = ps.paramMeshIdx;
     p["paramGravity"] = 9.8f;
@@ -1909,6 +1946,15 @@ static std::string serializeSingleImage(
       p["turbulence"] = round6(ps.turbulence);
       p["scope"] = ps.scope;
       p["selectedType"] = ps.selectedType;
+      // #1873R8(风主#8774): 动态类型名字持久化(同particlesListToJson)
+      if (ps.selectedType >= (int)particles::ParticleType::Count) {
+        const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+            ps.selectedType);
+        if (tm)
+          p["selectedTypeName"] = tm->name;
+        else if (!ps.selectedTypeName.empty())
+          p["selectedTypeName"] = ps.selectedTypeName;
+      }
       p["paramTexIdx"] = ps.paramTexIdx;
       p["paramMeshIdx"] = ps.paramMeshIdx;
       p["paramGravity"] = 9.8f;
@@ -1954,6 +2000,15 @@ static std::string serializeSingleImage(
     p["turbulence"] = round6(particle->turbulence);
     p["scope"] = particle->scope;
     p["selectedType"] = particle->selectedType;
+    // #1873R8(风主#8774): 动态类型名字持久化(同particlesListToJson)
+    if (particle->selectedType >= (int)particles::ParticleType::Count) {
+      const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
+          particle->selectedType);
+      if (tm)
+        p["selectedTypeName"] = tm->name;
+      else if (!particle->selectedTypeName.empty())
+        p["selectedTypeName"] = particle->selectedTypeName;
+    }
     p["paramTexIdx"] = particle->paramTexIdx;
     p["paramMeshIdx"] = particle->paramMeshIdx;
     p["paramGravity"] = 9.8f;

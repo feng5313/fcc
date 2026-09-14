@@ -46,6 +46,11 @@ struct ParticleSettings {
 
   // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
   int selectedType = 0;      // 当前选中的粒子类型 (0-13)
+  // #1873R8(风主#8774): 动态类型(扩展注册)名字备忘 — 序列化按名持久化
+  // (selectedTypeName), 数字id与会话注册序耦合, 扩展缺席/顺序漂移即悬空;
+  // 名字跨会话稳定: 扩展在场按名解析回当前会话id, 缺席时槽休眠(保数据)
+  // 且resave透传名字不丢失, 扩展重装后自动恢复。空=内置类型。
+  std::string selectedTypeName;
   int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
   int paramMeshIdx = 0;      // 模型/形状索引
   float paramGravity = 9.8f; // 固定常量 (保留用于序列化兼容)
@@ -117,7 +122,9 @@ inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
          a.windStrength == b.windStrength &&
          a.windDirection == b.windDirection &&
          a.turbulence == b.turbulence && a.scope == b.scope &&
-         a.selectedType == b.selectedType && a.paramTexIdx == b.paramTexIdx &&
+         a.selectedType == b.selectedType &&
+         a.selectedTypeName == b.selectedTypeName &&
+         a.paramTexIdx == b.paramTexIdx &&
          a.paramMeshIdx == b.paramMeshIdx &&
          a.paramGravity == b.paramGravity &&
          a.paramWindFactor == b.paramWindFactor && a.paramSize == b.paramSize &&
@@ -404,6 +411,9 @@ private:
 
   // 单粒子类型实时参数 (用于UI调节)
   int selectedType_ = 0;      // 当前选中的粒子类型 (0-13)
+  // #1873R8(风主#8774): 动态类型名字备忘 — setMembersFromSettings存入/
+  // getSettings回填, 休眠槽(扩展缺席meta=null)resave不丢名
+  std::string selectedTypeNameMemo_;
   float paramGravity_ = 9.8f; // 固定常量, 不再可调
   // paramDrag_已废弃 — 空气阻力从质量推导
   float paramWindFactor_ = 2.0f;
