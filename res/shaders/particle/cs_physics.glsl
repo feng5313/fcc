@@ -3062,10 +3062,24 @@ void main(){
             // 门限随巡航速度缩放 — 慢鱼(鲸15px/s)巡游时trust不全冻结
             {
                 float spdHF = length(vel.xz);
-                float thrLoF = min(15.0 * pxS, maxSpdF * 0.55);
-                float thrHiF = max(min(35.0 * pxS, maxSpdF * 1.15), thrLoF + 6.0 * pxS);
+                // #1873R7(#8806风主"鱼群/鱼缸都有原地朝向疯狂跳变"彻查):
+                // 旧门限min(15pxS,0.55maxSpd)/min(35pxS,1.15maxSpd)=绝对像素值
+                // (4K下30~70px/s)恰落速度噪声带 — 行为力平衡残余使vel方向
+                // 帧间翻转, yawRaw=atan(-vx,az)满程噪声角以trustF²权重进EMA
+                // =朝向疯狂抖动(非行为驱动违规: 瞬时速度噪声≠转向决策)。
+                // 改挂钩物种巡航maxSpdF: <35%巡航=噪声区完全冻结(朝向保持),
+                // 35~70%线性信任, >70%全信任 — 物种自适应(慢鱼鲸15px/s巡航
+                // 时turn门限不冻结的#8314语义保留: 巡航比例制), 巡航本身
+                // (100%)恒满信任转向零迟钝。
+                float thrLoF = maxSpdF * 0.35;
+                float thrHiF = max(maxSpdF * 0.70, thrLoF + 6.0 * pxS);
                 float trustF = smoothstep(thrLoF, thrHiF, spdHF);
                 float yawCurF = yawVel;
+                // #1873R7c(左右晃动回归修正): R7b的emaCF=cos(yawVel)每帧从
+                // 当前yaw重置→EMA丧失历史记忆(EMA状态=历史yawRaw向量和,
+                // 必须跨帧持久)→yawRaw噪声无平均直接进yaw=左右疯狂晃动。
+                // 恢复原版: emaCF/emaSF持久槽=base+12/base+11(yaw EMA专用,
+                // 槽位已被占→pitch EMA无槽可用, 俯仰改VS端vy死区方案R7d)。
                 float emaCF = pitchVel, emaSF = rollVel;
                 yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
                 if(trustF > 0.001){
@@ -3132,8 +3146,12 @@ void main(){
                     emaCF /= nLF; emaSF /= nLF;
                 }
                 yawVel = yawCurF;
-                pitchVel = emaCF;   // angVel.x: yaw方向EMA cos (VS fallback)
-                rollVel  = emaSF;   // rotation.w: yaw方向EMA sin (VS fallback)
+                // #1873R7c: 恢复原版槽位写回 — pitchVel(base+12)=emaCF,
+                // rollVel(base+11)=emaSF(yaw EMA持久状态, 跨帧记忆)。
+                // (R7的pitch EMA槽位复用引发倒游/晃动两连回归, 已撤销;
+                //  俯仰噪声改VS端vy死区方案R7d, 见vs_particle_mesh heading块)
+                pitchVel = emaCF;   // angVel.x: yaw方向EMA cos
+                rollVel  = emaSF;   // rotation.w: yaw方向EMA sin
             }
 
             // === Banking roll: 转弯倾斜 (飞鸟同构; 屏幕XY转向面, 物种增益bankG) ===
@@ -3144,12 +3162,21 @@ void main(){
                     vec2 vDirF = vel.xy / spdXYF;
                     vec2 tDirF = toTgtF.xy / max(distF, 1.0);
                     float crossFF = vDirF.x * tDirF.y - vDirF.y * tDirF.x;
-                    float trustF2 = smoothstep(8.0 * pxS, 20.0 * pxS, spdXYF);
+                    // #1873R7: 与yaw trust同构挂钩巡航 — 旧(8,20)px/s绝对值
+                    // 落噪声带: 低速vel.xy方向帧间翻转→crossFF翻转→roll抖动
+                    // (=身体侧倾来回跳, 朝向跳变观感组成之一, 非行为违规同治)
+                    float trustF2 = smoothstep(maxSpdF * 0.35, maxSpdF * 0.70,
+                                               spdXYF);
                     bankFF = clamp(crossFF * 1.2, -0.35, 0.35) * bankGF * trustF2;
                 }
                 roll = clamp(bankFF, -0.4, 0.4);
             }
-            pitch = 0.0;   // heading pitch由VS从vel计算; rotation.y槽位留给beatE
+            // #1873R7d: 旧"pitch=0.0清零"删除 — 它在尾摆beatE EMA之前执行,
+            // 把EMA基线(上帧beatE)清零 → EMA退化为beatTgt×dt×2.2≈恒0.05,
+            // 摆尾幅度与速度完全脱钩(恒底幅微摆)。rotation.y出生即0
+            // (cs_emit case6无initPitch), 鱼块内heading不再写此槽
+            // (heading pitch由VS从vel计算) → 清零本就无对象, 删除后
+            // EMA从槽值跨帧正确衔接。
         }
 
         // === 尾摆渲染接口 (鱼mesh消费, 飞鸟无此): swimPhase相位 + beatE能量 ===
@@ -3193,7 +3220,14 @@ void main(){
             } else {
                 float turnRF = abs(yawStepF) / max(dt, 1e-4);
                 float turnEffF = max(clamp(turnRF / 2.2, 0.0, 1.0), turnNavF);
-                pitch = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
+                // #1873R7(#8774复检"背鳍/尾鳍摆动跳变"根治): beatE自EMA低通 —
+                // 旧版瞬时值直接写槽: kinCF=速度噪声直接进包络(VS envT/foldT),
+                // 低速带(噪声/速度比大)beatET呼吸→整鱼摆幅帧间忽大忽小=摆动
+                // 跳变观感。beatE是肌肉能量=慢变量(生物 semantics), τ≈0.45s
+                // 指数趋近: 噪声滤除+C-start转身0.4s内63%发力渐强(自然)
+                // +转身结束渐止。rotation.y槽自读自写(pitch初值=本帧旧值)。
+                float beatTgtF = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
+                pitch = pitch + (beatTgtF - pitch) * min(1.0, dt * 2.2);
             }
         }
         // #1873 鱼缸: Lua注入钩子 — 行为扩展入口(打斗/追逐/躲避/觅食等

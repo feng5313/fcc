@@ -1395,24 +1395,24 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // #8314-5: pitch门控全3D速度 — 旧水平速度门控在垂直机动(跃水/俯冲,
         // 水平速度低)时pitch归零=鱼水平姿态垂直移动的朝向失配; 门控保持全3D速度
         // (垂直机动时全3D速度=垂直速度, 门限再高也不失配)。
+        // #8314-5: pitch门控全3D速度 — 旧水平速度门控在垂直机动(跃水/俯冲,
+        // 水平速度低)时pitch归零=鱼水平姿态垂直移动的朝向失配; 门控保持全3D速度
+        // (垂直机动时全3D速度=垂直速度, 门限再高也不失配)。
         // #1873R6(风主#8801"移动/转向必须行为驱动"彻查): 门限(6,16)px/s落在
-        // 4K低速游走噪声带(5~20px/s, GPU帧间差分噪声) — 瞬时速度噪声≠行为决策,
-        // trust过渡带内vy/vxz噪声比→pitch满程跳=身体俯仰疯狂点头(朝向跳变观感,
-        // 侧视鱼缸尤甚)。提门限(40,90): 噪声区(<40px/s)pitch归零=无行为决策
-        // 禁止转向(水平巡游姿态); 垂直机动(跃水vy>90px/s)全3D速度大→trust满档
-        // 不失配(#8314-5语义保留); 过渡带内噪声比<7%→pitch抖动<4°可忽略;
-        // 巡航(200px/s)不受影响。
+        // 4K低速游走噪声带 — 瞬时速度噪声≠行为决策, trust过渡带内vy/vxz噪声
+        // 比→pitch满程跳=疯狂点头。门限(40,90): 噪声区(<40)归零。
+        // #1873R7d(#8806"疯狂点头"根治, 取代R7 CS-EMA方案—其槽位复用引发
+        // 倒游/晃动两连回归已撤销): **vy死区衰减**(无状态数学) — 点头能量
+        // 源=vy帧间抖动±3~8px/s(行为力平衡残余), atan比对数放大其影响;
+        // |vy|<8px/s视为悬停微扰按比例归零(真实上浮vy>20满幅), 连同(40,90)
+        // trust双重门控 → 噪声俯仰彻底抑制, 行为级垂直机动(跃水/下潜)保留。
         float trustF3 = smoothstep(40.0, 90.0, length(pVel));
-        // Pitch: 鱼体随垂直速度俯仰, ±60°完整覆盖跃水/俯冲弧线(俯仰全量程)。
-        // #1909R2 真3D: pitch用【锚点世界系】恒定分量(视角无关!) — 与位置环绕
-        // Rx(camEffAng)+mesh终角Rx(θ)刚体配套: 体轴≡游向在任意视角精确对齐。
-        //   水面鱼(锚90°): up=vz(上浮/下潜深度向), 平面=|vxy|(水面板运动)
-        //   鱼缸/特写(锚0°): up=vy, 平面=|vxz| (标准侧视游)
-        // 锚点视图处与旧θ拆分公式严格相等(θ=锚角) → 默认零回归。
         float anchorS = abs(sin(fishAnchorAng));
         float vUpF71 = mix(pVel.y, pVel.z, anchorS);
         float vPlaneF71 = mix(spdHf, length(pVel.xy), anchorS);
-        float velPitchF = atan(vUpF71, max(vPlaneF71, 0.001)) * trustF3;
+        // R7d: vy死区 — |vUp|<8px/s悬停微扰线性归零, >20px/s行为级机动满幅
+        float deadF71 = smoothstep(2.0, 20.0, abs(vUpF71));
+        float velPitchF = atan(vUpF71, max(vPlaneF71, 0.001)) * trustF3 * deadF71;
         float pitchHF = clamp(velPitchF, -1.05, 1.05);
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
