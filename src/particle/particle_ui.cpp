@@ -1866,6 +1866,20 @@ void ParticleUI::renderUI() {
           return vn;
         return singleTypeNames[st];
       }
+      // #8788(风主"鱼缸slot自动命名=自定义01"根治): 动态注册类型(如鱼缸17)
+      // 与其他粒子一致用 registry 模型分类名(指定变体时)/类型名自动命名 —
+      // 旧版只处理内置类型, 动态id一律落"自定义"回退
+      if (st >= (int)ParticleType::Count && st < kMaxParticleTypes) {
+        auto &reg = ParticleRegistry::instance();
+        std::vector<std::string> names;
+        int n = reg.getVariantNames(st, names);
+        int vi = vec[idx].paramTexIdx - 1; // 1-based(0=随机模型), 与内置同语义
+        if (vi >= 0 && vi < n && !names[vi].empty())
+          return names[vi];
+        const auto *tm = reg.getTypeMeta(st);
+        if (tm && !tm->name.empty())
+          return tm->name;
+      }
       return std::string(_(u8"自定义"));
     };
     // 生成slot名称: #1682 基础名 + 数字0x序号后缀 (同名基础名按出现顺序 01, 02, ...)
