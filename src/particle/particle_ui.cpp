@@ -4484,6 +4484,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   int selType = (s.selectedType == (int)ParticleType::Splash)
                     ? (int)ParticleType::Ripple
                     : s.selectedType;
+  // #1873(会话21): 动态类型未注册(扩展缺席/冷启动sidecar解析滞后) → 跳过
+  // 建发射器 — 创建侧防御(与cs未注册类型发射守卫双保险); 槽位数据与名字
+  // 保留, 扩展注册时register_type按名复活重建(见particle_registry.cpp)
+  if (selType >= (int)ParticleType::Count &&
+      selType < kMaxParticleTypes &&
+      !ParticleRegistry::instance().getTypeMeta(selType))
+    return;
   // 按需生成贴图
   if (g_particleTextures) {
     switch ((ParticleType)selType) {

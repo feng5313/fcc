@@ -24,6 +24,9 @@
 #include "insect_config.h"     // #1880(风主#8681): 昆虫RPC默认发光=ic.glow
 #include "../fbx_model.h"        // #1873: chromaKeyPixels/dilateTransparentPixels
 #include "../fbx_scene_cache.h"  // #1873: set_texture_fbx/set_mesh_fbx 场景缓存
+#include "../curve.h"            // #1873会话21: register_type按名复活 — 读写
+                                 // g_overlay.imageParticles(按名槽位id校正+
+                                 // 当前媒体restoreFromPersisted重建发射器)
 
 namespace particles {
 
@@ -768,6 +771,34 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 动态域槽尺寸预排(ensureSlots 同源) — 注册即可生成, 无需额外调用
         if (m && g_particleTextures)
             g_particleTextures->ensureSlots(m->texBase, m->varCapacity);
+        // === #1873(会话21): 按名槽位注册即复活 ===
+        // 冷启动时序: sidecar解析(主线程, 极早)早于扩展lua注册(粒子就绪后)
+        // → 按名槽位在parse端无从解析(R8)。配合curve.cpp parse保留active,
+        // 此处注册成功后按名扫描全量imageParticles: 悬空id按名校正;
+        // 当前媒体存在未解析槽(注册前getTypeMeta为空) → restoreFromPersisted
+        // 重建发射器(通用机制, 任何扩展的按名槽位; 已解析槽零扰动不重建)。
+        {
+            extern ::OverlayState g_overlay;   // curve.cpp 全局命名空间定义
+            bool needRestore = false;
+            if (!name.empty()) {             // 空名禁扫描(防空名槽位误归一)
+                std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+                for (auto& kv : g_overlay.imageParticles) {
+                    for (auto& ps : kv.second) {
+                        if (ps.selectedTypeName != name) continue;
+                        if (ps.selectedType < (int)ParticleType::Count) continue;
+                        bool unresolved =
+                            (reg.getTypeMeta(ps.selectedType) == nullptr);
+                        ps.selectedType = type;      // id按名归一(悬空校正)
+                        if (unresolved && kv.first == g_overlay.currentImage)
+                            needRestore = true;
+                    }
+                }
+            }
+            if (needRestore)
+                rpcOnOwnerAsync([] {
+                    if (g_particleUI) g_particleUI->restoreFromPersisted();
+                });
+        }
         return true;
     }
     if (!strcmp(op, "unregister_type")) {

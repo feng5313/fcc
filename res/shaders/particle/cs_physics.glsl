@@ -2176,7 +2176,15 @@ void main(){
                                 : (fsv==1) ? 0.30 : 0.50;  // 物种俯仰极限(水动力好)
                 vec2 vXYF = vel.xy;
                 float hLenF = length(vXYF);
-                vec2 hDirF = (hLenF > 12.0*pxS) ? vXYF / hLenF
+                // #1873会话21(#8773/#8774"所有鱼原地疯狂抖动"根治): 航向基换阈
+                // 12px/s → 2px/s。急转弯(每航段18%概率1.2~2.4rad变向)时cosSeekF
+                // <0.25豁免vmin → 速度自由跌落, 穿过12px/s阈的瞬间航向基在
+                // "vel向"与"seed向"间切换 → 目标(pos+hRot×legLen)随基180°级
+                // 瞬移, 高刚度seek加速度反向 = 原地疯狂抖动(实测10s内14/100鱼
+                // 穿越29次; 4K pxS=2时阈值升到24px/s更易触发)。2px/s: 仅近停
+                // 时用seed向, 鱼朝seed目标一加速, vel向即与seed目标同向(切换
+                // 自洽连续) → 急转=减速收紧弧线, 抖动链根除。
+                vec2 hDirF = (hLenF > 2.0*pxS) ? vXYF / hLenF
                             : normalize(vec2(cos(seed*3.1), sin(seed*2.3)*0.4) + vec2(1e-4));
                 float cycF = floor(time / legPerF + seed*0.01);
                 float t1 = fract(sin(cycF * 12.9898 + seed * 78.233) * 43758.5453);

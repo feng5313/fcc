@@ -1041,11 +1041,12 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
       // #1873R8(风主#8774): 动态类型(扩展注册)按名解析 — 数字id与会话注册
       // 序耦合(扩展缺席/注册顺序变化即悬空), 名字跨会话稳定:
       //   名字可解析 → selectedType=当前会话id(注册序无关);
-      //   不可解析(扩展缺席) → 槽休眠(active=false), 全部数据+名字保留,
-      //     扩展重装后重开图按名自动恢复;
+      //   名字未注册(冷启动sidecar解析早于扩展lua注册) → 保留active/名字/
+      //     id原样 — register_type注册成功时按名扫描复活+重建当前媒体发射器
+      //     (旧版此处烘焙active=false: 重存即永久失活, 且冷启动无"重开图"
+      //     动作=扩展在场也永无发射器);
       //   无名/空名旧档+动态id未注册 → 同样休眠(仅存数字id无从解析)。
-      // 休眠槽不建发射器(applySettingsList跳过inactive), 发射守卫
-      // (particle_system_opengl.cpp未注册动态类型禁发)双保险。
+      // 创建侧防御见createCustomEmitter(未注册动态类型跳过建发射器)。
       std::string tn = pj.value("selectedTypeName", std::string());
       if (!tn.empty()) {
         ps.selectedTypeName = tn;
@@ -1053,8 +1054,6 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
           int byName = particles::ParticleRegistry::instance().typeByName(tn);
           if (byName >= 0)
             ps.selectedType = byName;
-          else
-            ps.active = false; // 休眠: 数据保全, 勿崩溃勿悬空发射
         }
       } else if (ps.selectedType >= (int)particles::ParticleType::Count &&
                  !particles::ParticleRegistry::instance().getTypeMeta(
