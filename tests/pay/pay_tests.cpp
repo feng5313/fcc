@@ -1223,7 +1223,7 @@ static int aliGateway(const pay::channel::GatewayRequest& gr, std::string& body)
         g_ali.precreateCount++;
         CHECK(gr.body.find("app_id=2026111122223333") != std::string::npos);
         CHECK(gr.body.find("sign_type=RSA2") != std::string::npos);
-        CHECK(gr.body.find("%2F") != std::string::npos);  // biz_content 已 URL 编码
+        CHECK(gr.body.find("%7B") != std::string::npos);  // biz_content JSON 已 URL 编码（'{'→%7B 恒存在；勿断言 %2F：body 中 '/' 仅来自 sign 的 base64 且是否出现随 timestamp 变化，flaky）
         if (g_ali.mode == "pre500") { body.clear(); return 500; }
         if (g_ali.mode == "preNet0") { body.clear(); return 0; }
         std::string inner = "{\"code\":\"10000\",\"msg\":\"Success\",\"qr_code\":\"" +
