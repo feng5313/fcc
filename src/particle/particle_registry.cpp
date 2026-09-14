@@ -1036,6 +1036,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["sizeX"] = e.sizeX;
                         j["sizeY"] = e.sizeY;
                         j["sizeZ"] = e.sizeZ;
+                        // #8775: aniso/法线字段读回 — emitters.update已支持同名
+                        // 写入, info缺输出=默认值验证盲区(读不回0.5)
+                        j["anisoR"] = e.anisoR;
+                        j["anisoG"] = e.anisoG;
+                        j["anisoB"] = e.anisoB;
+                        j["anisoStrength"] = e.anisoStrength;
+                        j["normalMapEnabled"] = e.normalMapEnabled;
+                        j["normalStrength"] = e.normalStrength;
                         arr.push_back(std::move(j));
                     }
                 };

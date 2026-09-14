@@ -1052,7 +1052,8 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ = ic.normalMapEnabled;
     normalStrength_ = 0.3f;
   } else {
-    // #1784(风主): 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)强度0.4
+    // #1784(风主): 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)
+    // #8775(风主): 鱼行为域(鱼群/鱼缸)aniso强度默认0.5(旧1.0过强)
     // #1873会话21(#8774"鱼缸各向异性失效"): 行为域别名=鱼群的动态注册类型
     // (behaviorOf==Snow, 如鱼缸)同享鱼鳞aniso默认 — 旧版只认内置Snow=鱼缸
     // aniso恒关=失效根因
@@ -1073,7 +1074,7 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
       anisoG_ = 0.808f;
       anisoB_ = 0.922f;
     }
-    anisoStrength_ = (isFishBehavior) ? 1.0f : 0.4f;
+    anisoStrength_ = (isFishBehavior) ? 0.5f : 0.4f;
     // 法线贴图默认: 有纹理细节的类型=开; #8774v3(风主"fish.fbx没有法线贴图
     // 数据, 默认要关闭")=鱼行为域(鱼群/鱼缸)移出默认开列表 — 无法线数据源
     // 时程序化perlin扰动=伪细节, 默认关由用户显式开启; 其他=关
