@@ -1919,6 +1919,14 @@ void main(){
         // legPer: 航段周期(s) | altF: 垂直活动带(-1低~+1高) | zUse: 纵深穿越幅度
         // bankG: 转弯倾斜增益 | flock: 0=单鱼 1=群
         float maxSpdF, seekFF, turnMaxF, legPerF, altF, zUseF, bankGF, flockF;
+        // #1873R11: 鱼缸Lua注入hook扩展参数通道(fish.lua CS_PARAMS_BODY写入)
+        //   fishCruiseF=物种巡航速度(1080域): 摆频摆幅vCr基准/ram ventilation
+        //   判据/交互速度地板共用 — 内置鱼群10类的巡航=vCr表本就同源零变化;
+        //   fishHzF=物种尾摆频率: 内置fsv表只覆盖内置10类(鱼缸alias后恒fsv9
+        //   →恒2.0Hz), 36物种anim.swimHz(1.2~4.6Hz,与体长负相关)经此直达
+        //   CS相位累加器(与VS effHzV/FS sk1.x同源, 旧=频率域三端脱钩)。
+        //   0=未设置 → 内置鱼群全走原逻辑零回归。
+        float fishCruiseF = 0.0, fishHzF = 0.0;
         // #1768R2: legPer缩短~35%(航段频更新=y/z带目标常换, 参照鸟短航段)+
         //          zUse↑(深度穿越幅度增大)
         // #1784(风主)重构物种表: 5单鱼(小鱼/大鱼/红金锦鲤/鲑鱼)+5鱼群
@@ -2031,6 +2039,17 @@ void main(){
             // 鱼自身绕行行为, 减速是绕行物理合理性)。
             maxSpdF *= atrF ? mix(1.0 + 0.4 * fishSteerW, 0.80, orbF)
                             : (1.0 + 1.2 * fishSteerW);
+            // #1873R11(风主"慢速鱼鼠标交互时也要加速"): 交互速度地板 —
+            // 乘法强化对慢鱼(神仙34px/s)只到48px/s仍然慢; 慢速鱼是"不爱
+            // 快游"不是"不会快游": 交互期期望速度下限=max(巡航×2.6,
+            // 110px/s@1080) — 神仙交互冲至88~110(惊觉逃窜/抢食冲刺量级),
+            // 快鱼(蓝枪150×2.2=330)远高于地板不受影响。吸引回转段(orbF
+            // ≥0.5绕行展示)豁免 — 绕行求偶本就慢速优雅。fishCruiseF未
+            // 设置(内置鱼群)=纯乘法零变化。
+            if(fishCruiseF > 1.0 && (!atrF || orbF < 0.5)){
+                float spdFloorF = fishCruiseF * flyMulF * pxS;
+                maxSpdF = max(maxSpdF, max(spdFloorF * 2.6, 110.0 * pxS));
+            }
             // 刚度: 驱散满刚度(1+9w)果断转身逃离(orbF零参与); 吸引回转段
             // 弧线柔化保留(转向形态非速度)。
             if(atrF) alignKF *= 1.0 + mix(9.0 * fishSteerW, 1.5, orbF);
@@ -2944,6 +2963,11 @@ void main(){
                 // 被下限钳唤醒vmin=24px/s, 0.45侧帧再冻结=速度0↔24振荡+
                 // 位置两侧抖动根因; 消亡鱼应静止渐隐(⊥)或滑行渐隐(∥)
                 float vminF = maxSpdF * (isSchool ? 0.55 : 0.45);
+                // #1873R11(风主"快速鱼任何时候都应该快速, 慢下来就会死"):
+                // ram ventilation — 远洋速游鱼(巡航≥115px/s@1080: 蓝枪150/
+                // 黄鳍135/蓝旗140/鲣128/银鲨122)呼吸依赖持续游动, 无悬停
+                // 行为 → 巡游下限0.72×maxSpd; 慢速鱼0.45悬停巡游语义保持。
+                if(fishCruiseF > 115.0) vminF = max(vminF, maxSpdF * 0.72);
                 // #1873R9g(风主钦定终版): **掉头一律不减速+大幅摆尾** —
                 // vmin恒生效(旧cosSeekF<0.25急转豁免/"减速转身本能"注释
                 // 已废, 与钦定对抗): 掉头=速度保持+快速转向(yaw ω上限)+
@@ -3232,6 +3256,10 @@ void main(){
                     if(emitters[emIdPh].extraParams.z > 0.5)
                         swimHzF = emitters[emIdPh].velParams.w;   // vfxA尾摆频率override
             }
+            // #1873R11: 鱼缸物种尾摆频率(hook通道) — 与VS effHzV/FS sk1.x
+            // 同源(旧CS恒fsv9表2.0Hz, 三端脱钩: 金龙标定1.6/蓝枪2.6/柠檬鲨
+            // 1.3全被2.0覆盖)
+            if(fishHzF > 0.01) swimHzF = fishHzF;
             // #1778R6(风主#8346-1"鱼不摆尾"根治): 速度度量length(vel.xz)→
             // length(vel) — 平视(viewCos=1)下mode3逆353°风行进几乎全在vel.y
             // (xz≈0.13×spd), kinC=pow(0.12,0.75)≈0.2 → beatE≈0.2 → 摆幅包络
@@ -3243,6 +3271,12 @@ void main(){
             // 节律不变(摆幅衰减另由VS端sway×0.5承担, 频率保持灵动)
             float vCrF = (fsv==0)?90.0:(fsv==1)?60.0:(fsv==2)?38.0:(fsv==3)?38.0:(fsv==4)?70.0
                        : (fsv==5)?79.0:(fsv==6)?95.0:(fsv==7)?55.0:(fsv==8)?88.0:75.0;
+            // #1873R11(风主"大型鱼摆尾幅度、频率和游动速度完全不匹配"):
+            // 鱼缸鱼vCr=注入巡航速度 — 恒75基准使神仙(26~34)kinC≈0.5摆幅
+            // 频率双欠压、蓝枪(150)kinC顶格1.65包络饱和, 摆动节律与自身
+            // 游速完全脱钩; 巡航基准=自身巡航速度 → 巡航kinC≈1(物种标定
+            // sway满幅+标定频率), 冲刺增强/悬停减弱语义保序。
+            if(fishCruiseF > 1.0) vCrF = fishCruiseF;
             float kinCF = clamp(pow(clamp(spdHsF / max(vCrF * pxS, 1.0), 0.12, 2.0), 0.75), 0.12, 1.65);
             // #1869(风主"转身必须伴随大幅度摆尾")R3: 摆尾频率/幅度与限幅后
             // 角速度解耦 — ①频率: 巡航kinC(慢游慢摆)∪机动满频1.05(掉头减速
@@ -3251,10 +3285,11 @@ void main(){
             // kinC+1.1×max(限幅后turnRF/2.2, 机动需求) — 转身全程(即使ω被
             // 物理上限钳慢)满档1.3×增强段大幅摆尾(0.8=满幅, >1=增强)。
             // #1873R10: 掉头激励合成turnBstF(残差turnNavF∪行为级turnSeekF)
-            // — 真实C-start: 转身0.3~0.5s全程满档; 频率加成1.05→1.25×物种
-            // 频率(尾鳍全力拍水, 旧1.05视觉不可辨)
+            // — 真实C-start: 转身0.3~0.5s全程满档; 频率加成→满档×2.0×物种
+            // 频率(鲑2→4Hz/小鱼3.2→6.4Hz=尾鳍全力拍水的"大幅**快速**", 风主
+            // #8774二改点名; swimPhase为连续累加器, 频率突增不产生相位跳变)
             float turnBstF = max(turnNavF, turnSeekF);
-            float hzEffF = max(kinCF, turnBstF * 1.25);
+            float hzEffF = max(kinCF, turnBstF * 2.0);
             p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * hzEffF
                             * mix(0.85, 1.15, fract(seed*0.031)) * dt, 6.2831853);
             if(fishStatic){
@@ -3272,9 +3307,14 @@ void main(){
                 // 上升τ≈0.11s(dt×9): 真实C-start stage1仅20~60ms全身发力,
                 // 旧对称τ=0.45s把0.3~0.5s掉头全程的能量爬坡磨成弱摆(甩尾
                 // 疲软根因#2); 下降τ≈0.45s渐止保持(R7防跳变语义不变)。
+                // R10b(#8774二改"周期性突兀跳变"防御): 上升率按机动需求
+                // turnBstF插值(2.2→9.0) — 巡航速度噪声带(kinC呼吸)走慢EMA
+                // τ=0.45s(R7语义完整保留), 仅真实机动(turnSeekF>0)才爆发
+                // 快充, 速度噪声永不透传=跳变零回归。
                 float beatTgtF = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
-                float kBeatF = (beatTgtF > pitch) ? min(1.0, dt * 9.0)
-                                                  : min(1.0, dt * 2.2);
+                float kBeatF = (beatTgtF > pitch)
+                             ? min(1.0, dt * mix(2.2, 9.0, turnBstF))
+                             : min(1.0, dt * 2.2);
                 pitch = pitch + (beatTgtF - pitch) * kBeatF;
             }
             // #1873R8(#8806"疯狂点头"+#8807"身体水平不俯仰"双解): **pitch EMA
@@ -3288,7 +3328,11 @@ void main(){
             // vColor链(VS/FS均不读本槽调制颜色) — 鱼域确认空闲。
             // 守卫: 仅本色/已编码(<-0.5)的鱼启用(用户自定义色hue≥0的鱼
             // 不碰槽=色相语义保留, 代价=该类鱼俯仰恒水平)。
-            if(p.typeColor.z < -0.5){
+            // R12(风主"贴图又乱了"): 鱼缸动态鱼(aliasP)**恒编码** — 发射器
+            // paramHue=0.0(sidecar实测)使出生typeColor.z=0, 旧守卫<-0.5
+            // 永拒编码+VS误入hue≥0染色分支=整鱼错色灾难; aliasP域hue槽
+            // 已被R8正式征用(VS端配套恒本色守卫), 首帧编码后自愈。
+            if(p.typeColor.z < -0.5 || aliasP){
                 float kPitE = sin(camPitchAngF);
                 float upE = (1.0 - abs(kPitE)) * vel.y
                           + kPitE * abs(kPitE) * vel.z;

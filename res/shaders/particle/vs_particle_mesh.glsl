@@ -1801,7 +1801,13 @@ vUV=muv; vTexIdx=int(particleData[base+17]);
  float hue=particleData[base+18],lit=particleData[base+19];
 float alpha=particleData[base+20];
 // hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
-if(hue < 0.0){
+// #1873R12(风主"贴图又乱了/反复横跳"根因): 鱼缸动态鱼(type17重映射6u,
+// 槽段167..203)的hue槽=base+18(typeColor.z)被#1873R8征用为pitchEMA编码
+// (恒负), 但发射器paramHue=0.0(sidecar/面板)经应用路径把同槽重写为0
+// → hue≥0 → 误入自定义色分支=整鱼按vColor染色+与CS编码帧间拉锯=贴图
+// 大面积错色/横跳。鱼缸产品语义=36物种贴图本色(hue滑条不适用于鱼缸),
+// 恒走本色分支(与cs_physics pitch EMA守卫 aliasP 恒编码配套)。
+if(hue < 0.0f || (vType == 6u && vTexIdx >= 167 && vTexIdx < 203)){
 vAtlasColor=1;
 // 风主钦定: 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
 // (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)
