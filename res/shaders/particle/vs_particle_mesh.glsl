@@ -262,9 +262,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     //       鱼(物理屏幕面自适应)/体积类(pos锚定屏幕)只转mesh保持原观感
     // 正确性: t=0→ang=+π/2(绕X轴+90°=俯视), t=0.5→ang=0(不旋转=平视), t=1→ang=-π/2(仰视)
     float camPitchAng = 0.0;
-    float camEffAng = 0.0;       // #1909 鱼: 环绕相机附加角(锚点保默认, 见下)
-    float fishAnchorAng = 0.0;   // #1909 鱼: 恒定锚角(鱼体世界姿态, 不随视角旋转)
-    bool  fishVaOut = false;     // #1909: 鱼域标记(mesh块/VCamPitch消费)
+    float camEffAng = 0.0;       // #1909R2 真3D: 鱼位置环绕角 = θ−锚角(见下)
+    float fishAnchorAng = 0.0;   // #1909R2 真3D: 鱼家族【锚点世界系】恒定角
+                                 //   (水面鱼90°/鱼缸·特写0° — heading/CS行为同源)
     float fishWaterF = 0.0;      // #1699R6 水面鱼标志 (折射/俯视/FS变暗共用)
     {
         int emIdVa = int(particleData[base+21]);
@@ -295,26 +295,25 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
-        // === #1909(风主#8778) 鱼: 环绕相机锚点附加角 ===
-        // 鱼云几何=水面板(屏幕面)+小纵深带, 无法用单一物理环绕同时保住两个默认
-        // (鱼群默认0俯视满屏 / 鱼缸默认0.5平视满屏互斥) → 锚点保默认环绕:
-        //   fishAnchorAng = 鱼体【世界姿态】恒定旋转角(不随视角变!) —
-        //     水面鱼(fishWaterF>0.5)=90°(平趴水面背朝上) / 鱼缸=0°(直立侧游) /
-        //     特写展台(viewParams.w>0.5)=0°(保旧特写观感);
-        //   camEffAng = camPitchAng − fishAnchorAng = 相机绕场景中心环绕角,
-        //     仅旋转【位置排布】(下方pos块), 鱼体本身不再叠加任何视角旋转
-        //     (风主: "改变视角, 鱼本身不应该旋转")。
-        // 默认(锚点视图): camEffAng=0 → 位置零变化; mesh角=锚角=旧camPitchAng
-        // → 与旧渲染逐像素一致(严格零回归)。
+        float ca=cos(camPitchAng), sa=sin(camPitchAng);
+        // === #1909R2(风主#8778/#8780): 鱼=真3D环绕相机(刚体一致) ===
+        // 鱼的CS物理/位置排布诞生于本类【锚点视图】(水面鱼俯视水面板/鱼缸平视
+        // 屏面) → 锚点系即鱼的真实世界系。真3D环绕:
+        //   world = Rx(−anchor)·pos_screen;  view = Rx(θ)·world
+        //   ⇒ pos_view = Rx(θ−anchor)·pos_screen (仅位置排布环绕)
+        //   ⇒ body_view = Rx(θ)·[Ry(yawW)·Rx(pitchW)·local] (mesh终角=θ,
+        //      yawW/pitchW=锚系恒定heading → 体轴≡游向, 任意视角刚体一致)
+        // 旧伪3D病灶(#1802/#1871拆分式heading): yaw/pitch按【实时θ】重算 → 滑条
+        // 一动鱼的世界姿态随之扭转=头恒贴屏幕运动(伪3D); 旧#1909R1错版: mesh终角
+        // 用锚角(丢Rx(θ−anchor)相对旋转)→位置转而体轴不转=游向错位乱套(#8780)。
+        // 默认(θ=anchor)恒等 → 全鱼类默认观感逐像素零回归。
         if(fishVa){
-            fishVaOut = true;
             float cvwE = (emIdVa >= 0 && emIdVa < uEmitterWindCount)
                           ? emitters[emIdVa].viewParams.w : 0.0;
             fishAnchorAng = (cvwE > 0.5) ? 0.0
                           : ((fishWaterF > 0.5) ? 1.5708 : 0.0);
             camEffAng = camPitchAng - fishAnchorAng;
         }
-        float ca=cos(camPitchAng), sa=sin(camPitchAng);
         // === #1909(风主#8778): 视角=环绕相机(参照烟花) ===
         // 语义(风主钦定): 以场景中心(世界原点=屏心, z=0)为旋转中心、中心到相机
         // 距离cameraDist(下方投影块, =camH*2)为半径旋转【相机位置】, 镜头恒朝向
@@ -328,10 +327,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // t=0俯视→相机至正上方(0,D,0)朝下看; t=1仰视→正下方朝上看;
         // 旧depthShift(pos.z·sa·0.3)只是视差近似hack, 家族A内被真旋转取代。
         // 排除(保持现状, 防破坏默认效果):
-        //   鱼(域6): 见上方"锚点附加角" — 锚定本类默认视图做刚体附加环绕
-        //     (水面鱼锚俯视/鱼缸锚平视), 默认附加角0严格零回归;
+        //   鱼(域6): 真3D环绕(见上) — depthShift锚系保留+位置Rx(camEffAng)环绕;
         //   体积类(7/9/10/11/12/14/15): pos锚定屏幕(火/烟/云贴发射器), z是
-        //     ±8px分层带(假深度), 旋转pos会脱离锚点/塌缩 → 保留原depthShift。
+        //   ±8px分层带(假深度), 旋转pos会脱离锚点/塌缩 → 保留原depthShift。
         // 默认0.5→camPitchAng=0→恒等 → 全类型默认观感零变化。
         bool volDomVa = (thDomVa==7u||thDomVa==9u||thDomVa==10u||thDomVa==11u
                       ||thDomVa==12u||thDomVa==14u||thDomVa==15u);
@@ -347,8 +345,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float fishZGate = (typeHere > 5.5 && typeHere < 7.5 || thDomVa == 6u) ? 0.25 : 1.0;
             float depthShift = pos.z * sa * 0.3 * fishZGate;
             pos.y += depthShift;
-            // #1909 鱼: 环绕相机位置旋转 Rx(camEffAng) — 仅旋转位置排布;
-            // 鱼体姿态由恒定锚角决定(mesh块), 不随视角旋转; 默认camEffAng=0恒等
+            // #1909R2 真3D: 鱼位置环绕 Rx(camEffAng) — 与体轴旋转Rx(θ)相差
+            // 恒定Rx(anchor)(鱼世界系自带), 刚体一致(游向≡体轴任意视角);
+            // 默认camEffAng=0恒等
             if(fishVa && abs(camEffAng) > 1e-6){
                 float ceE=cos(camEffAng), seE=sin(camEffAng);
                 float fyE = pos.y*ceE - pos.z*seE;
@@ -356,7 +355,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 pos = vec3(pos.x, fyE, fzE);
             }
         }
-        vCamPitch = fishVa ? fishAnchorAng : camPitchAng;   // #1699R9e: FS光源世界固定; #1909: 鱼光源角=恒定锚角(与鱼体姿态旋转一致)
+        vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换(mesh随θ旋转)
         // #1699R9f2: 成对鳍(utag2胸/3腹)远侧镜像 — 镜像到近侧对称位置, 位置集合
         // 与近侧鳍完全重合(行波同相位零撕裂), over-blend叠加无观感差异
         // R9n76: 镜像加camPitch门控(abs(sin)<0.5=±30°平视带) — 俯视(va→0,
@@ -364,9 +363,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // =俯视单鳍不对称根因(海豚top实锤); 侧视带内保持原镜像逻辑
         bool finPairFar = (muv.x > 2.0 && muv.x < 3.0 && mpos.x < 0.0)
                        || (muv.x > 3.0 && muv.x < 4.0 && mpos.x < 0.0);
-        // #1909: 门控角改恒定锚角(姿态恒定) — 水面鱼锚90°(俯视姿态)恒不镜像
-        // (与旧默认一致), 鱼缸锚0°(侧视姿态)恒镜像(与旧默认一致)
-        if(fishVa && finPairFar && abs(sin(fishAnchorAng)) < 0.5)
+        if(fishVa && finPairFar && abs(sin(camPitchAng)) < 0.5)
             mpos.x = -mpos.x;
     }
     float size=particleData[base+3];
@@ -1400,11 +1397,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 朝向失配; 门限降到鱼巡速以下, 任何真实运动都精确俯仰对齐
         float trustF3 = smoothstep(6.0, 16.0, length(pVel));
         // Pitch: 鱼体随垂直速度俯仰, ±60°完整覆盖跃水/俯冲弧线(俯仰全量程)。
-        // #1871: pitch视角拆分 — 与CS端yaw视角拆分(#1802 azYawF)对偶。
-        // #1909: 鱼体姿态恒定(mesh只转恒定锚角) → pitch输入必须用【锚点姿态架】
-        // 的恒定分量(不随视角θ变, 否则鱼体随滑条俯仰=风主"鱼本身不应旋转"):
-        //   水面鱼(锚90°): 姿态架up=vz(上浮/下潜深度向), 平面=|vxy|(水面板运动)
-        //   鱼缸(锚0°):    姿态架up=vy, 平面=|vxz| (标准直立游)
+        // #1909R2 真3D: pitch用【锚点世界系】恒定分量(视角无关!) — 与位置环绕
+        // Rx(camEffAng)+mesh终角Rx(θ)刚体配套: 体轴≡游向在任意视角精确对齐。
+        //   水面鱼(锚90°): up=vz(上浮/下潜深度向), 平面=|vxy|(水面板运动)
+        //   鱼缸/特写(锚0°): up=vy, 平面=|vxz| (标准侧视游)
         // 锚点视图处与旧θ拆分公式严格相等(θ=锚角) → 默认零回归。
         float anchorS = abs(sin(fishAnchorAng));
         float vUpF71 = mix(pVel.y, pVel.z, anchorS);
@@ -1461,15 +1457,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
     // === 相机俯仰旋转(camPitch): 绕X轴旋转Y/Z ===
     // 需求来源: 视角参数(uViewAngle)控制俯视/平视/仰视 — camPitchAng在视角块计算
-    // #1909: 家族A mesh旋转角=camPitchAng(视角); 鱼=恒定锚角fishAnchorAng —
-    //   鱼体世界姿态恒定不随视角旋转(水面鱼90°平趴水面/鱼缸0°直立/特写0°),
-    //   仅位置排布随相机环绕(camEffAng, 视角块) — 风主"改变视角鱼本身不应旋转"
+    // #1909R2 真3D: mesh终角=Rx(θ)对【所有类型】统一 — 家族A: pos+mesh同Rx(θ)
+    //   刚体=环绕相机; 鱼: body=Ry(yawW)Rx(pitchW)local(锚系heading)再Rx(θ)
+    //   = Rx(θ)·body_world, 与pos环绕Rx(θ−anchor)相差恒定Rx(anchor)(鱼世界系
+    //   自带) → 刚体一致, 游向≡体轴任意视角(旧R1版mesh用锚角丢了相对旋转=
+    //   #8780乱套根因, 勿复蹈)。
     // 原理: 绕X轴旋转矩阵 Rx(ang)作用于Y/Z分量:
     //   y' = y*cos - z*sin, z' = y*sin + z*cos
     //   俯视(+90°): +Y(背/翅法线)→+Z(朝相机) → 看到背部; 仰视(-90°)看到腹部
     // 正确性: rp/rn/rtan/rbit全部用同一旋转矩阵, 保持空间一致性
     // #1699R1: flake billboard 跳过camPitch — quad恒面向相机(俯/仰视角下仍正对镜头)
-    float meshViewAng = fishVaOut ? fishAnchorAng : camPitchAng;
+    float meshViewAng = camPitchAng;
     if(!flakeBB){
         float cca=cos(meshViewAng), csa=sin(meshViewAng);
         // 位置

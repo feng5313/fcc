@@ -1894,25 +1894,22 @@ void main(){
         // #1873R3: 动态类型own-domain v9=真实物种槽豁免洄游模式
         int fishModeF = (int(shapeParam + 0.5) == 9 && !aliasP) ? 3 : emitModeF;
 
-        // === #1778(风主#8346): 视角俯仰角 camPitchAng — 与VS vs_particle_mesh
-        // 同源公式(绕X只旋转mesh姿态, 位置投影恒定: 世界X→屏幕X, Y→屏幕Y, Z→深度)。
-        // 用途: mode3行进向按视角拆分世界Y/Z轴 + 垂直带目标按视角衰减 —
-        // 几何事实: 俯视展示下鱼头屏幕指向=(−cosp·sinyaw, cosp·cosyaw)不含
-        // 世界Y贡献 → 世界Y运动无法被鱼头表达=侧身平移; 平视(θ=0)全额Y。
-        float camPitchAngF = 0.0;
-        float viewCosF = 1.0;   // 平视=1, 俯/仰视→0 (Y带衰减系数)
+        // === #1909R2(风主#8778/#8780): 鱼行为/朝向参考系 = 【锚点世界系】(恒定) ===
+        // camPitchAngF 语义变更: 旧=实时视角θ(#1778"绕X只转mesh姿态"+#1802 yaw
+        // 按θ拆分 → 滑条一动鱼世界姿态随θ扭转=头恒贴屏幕运动=伪3D, 旧自注释为证);
+        // 新=锚角(水面鱼90°俯视水面板/鱼缸·特写0°平视屏面), 视角无关 —
+        // 与VS真3D配套(pos环绕Rx(θ−锚), mesh终角Rx(θ), heading锚系) → 鱼体
+        // 刚体随世界转, 游向≡体轴任意视角; 默认(θ=锚)与旧值严格相等零回归。
+        // 消费点: mode3行进向拆分/垂直带衰减viewCosF/yaw目标azYawF — 全部
+        // 钉在鱼自己的世界系(真3D行为语义)。
+        float camPitchAngF = 0.0;   // #1909R2: 语义=锚角(见上), 沿用名兼容消费点
+        float viewCosF = 1.0;       // 锚系Y带衰减: 水面鱼0(俯视锚) / 鱼缸1(平视锚)
         {
             int emIdCp = int(p.extra.y);
             if(emIdCp >= 0 && emIdCp < uEmitterWindCount){
-                float tCp = clamp(emitters[emIdCp].viewParams.x, 0.0, 1.0);
-                // 水面鱼默认0纯俯视 (#1790R5风主06:44: 鱼默认视角=0纯俯视,
-                // 旧0.16斜俯视废除; 覆盖条件=滑条旧默认0.5未动 — 新默认0天然满足)
-                if(emitters[emIdCp].viewParams.y > 0.5 && abs(emitters[emIdCp].viewParams.x - 0.5) < 0.001)
-                    tCp = 0.0;
-                // 特写showcase=0.5侧视 (同VS)
-                if(emitters[emIdCp].viewParams.w > 0.5) tCp = 0.5;
-                camPitchAngF = (tCp < 0.5) ? mix(1.5708, 0.0, tCp * 2.0)
-                                           : mix(0.0, -1.5708, (tCp - 0.5) * 2.0);
+                bool showAnchorF = emitters[emIdCp].viewParams.w > 0.5;   // 特写=平视锚(同VS)
+                bool waterAnchorF = emitters[emIdCp].viewParams.y > 0.5;  // 水面鱼=俯视锚
+                camPitchAngF = (waterAnchorF && !showAnchorF) ? 1.5708 : 0.0;
                 viewCosF = cos(camPitchAngF);
             }
         }
