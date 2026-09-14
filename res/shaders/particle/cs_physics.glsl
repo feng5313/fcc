@@ -2023,10 +2023,18 @@ void main(){
         if(fishSteerW > 0.001){
             bool atrF = fishSteerOrbit > 1.5;                  // 吸引语义
             float orbF = atrF ? fishSteerOrbit - 2.0 : fishSteerOrbit;
-            float spdAgiF = atrF ? 0.4 : 1.2;
             if(fishModeF == 3) orbF = 0.0;             // 洄游恒速豁免
-            maxSpdF *= mix(1.0 + spdAgiF * fishSteerW, 0.80, orbF);
-            alignKF *= 1.0 + mix(9.0 * fishSteerW, 1.5, orbF);
+            // #1873R9b(风主钦定两版合体): ①**驱散绝不降速** — 旧编码把驱散
+            // 的"转身权重"orbF(0~1)喂进0.80降速端点=驱散反降速("接近降速
+            // →落噪声带→俯仰抖"元凶), 驱散=纯加速×(1+1.2w)orbF零参与;
+            // ②**吸引回转段的0.80绕行减速保留**(回转=鱼自身绕行行为,
+            // 减速是绕行物理合理性, 非鼠标交互惩罚), 穿掠段加速×(1+0.4w)。
+            maxSpdF *= atrF ? mix(1.0 + 0.4 * fishSteerW, 0.80, orbF)
+                            : (1.0 + 1.2 * fishSteerW);
+            // 刚度: 驱散=满刚度(1+9w)快速转身逃离(orbF零参与, 旧mix拉向
+            // 弱端1.5同源bug); 吸引回转段柔化(绕行弧线自然)保留。
+            if(atrF) alignKF *= 1.0 + mix(9.0 * fishSteerW, 1.5, orbF);
+            else     alignKF *= 1.0 + 9.0 * fishSteerW;
             float kGuard = alignKF * dt;
             if(kGuard > 0.85) alignKF = 0.85 / max(dt, 1e-4);
         }
