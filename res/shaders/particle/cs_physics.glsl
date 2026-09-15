@@ -27,6 +27,10 @@ layout(std430, binding = 2) coherent buffer Counters {
                        // 与cs_defrag/cs_emit同槽 — defrag帧首记活/待回收, 帧中各方记新分配)
                        // #1873修复: emitterAlive 32→64 (kMaxParticleTypes) — 36发射器
                        // (动态类型36变体分组)时em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
+    uint _padBio82;    // [82] liveCount (cs_defrag产出, 本CS不读写)
+    uint bioGridless;  // [83] #1915: 网格占位失败数(满格新生儿, CPU每帧清零)
+    uint bioBlocked;   // [84] #1915: 满格移动拒绝数(滑动/回退)
+    uint bioEaten;     // [85] #1915: 被捕食消亡数(生态循环指标)
 };
 
 layout(std140) uniform Env {
@@ -182,6 +186,14 @@ uniform vec2  uFishPerspSpan;
 // 依赖的uniform已在上方声明: uWaterMaskActive/uWaterMaskCosSin/uFishMaskRect/uWaterMaskTex)
 #include "common/water_mask.glsl"
 
+// #1915 生物粒子空间管理系统 — 64³格子×4槽位网格(binding=15, 鱼行为域6专用):
+// 满格移动约束 + 槽位增量迁移(claim-then-release) + 邻域行为力数据源(分离/
+// 群游/捕食躲避)。uBioGrid.x=0时全部路径旁路(零回归); 域=env bounds轴向均分。
+uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=捕食体型比(默认1.9) w=捕食半径系数(默认0.55)
+uniform vec3 uBioGridMin;  // 网格域下界(=uBoundsMin.xyz同源)
+uniform vec3 uBioGridMax;  // 网格域上界(=uBoundsMax.xyz同源)
+#include "common/bio_grid.glsl"
+
 
 // #1778R6曾在此定义maskRectIn(图内判定) — #1800后waterAt3图外改贴边最近点
 // 求值(不再需要独立图内判定), 无调用者已删; 图内/图外语义见waterAt3。
@@ -267,6 +279,15 @@ void main(){
         // rotation.z(initLife) > 0 表示待回收。必须先写回清空标记, 再入 freeList —
         // 若先入栈再写回, 同帧 spawn 复用后会被本线程死态覆盖并丢槽。
         if(p.rotation.z>0.0){
+            // #1915 生物网格: 孤儿回收安全网释放槽位 (正常死亡在帧末dead分支已
+            // 释放并清owner; 此处兜底撕裂/异常路径残留。CAS只释放仍属于自己的槽)
+            if(uBioGrid.x > 0.5){
+                uint ownOr = bioOwner[idx];
+                if(ownOr != 0u){
+                    bioRelease((ownOr - 1u) >> 2, int((ownOr - 1u) & 3u), idx + 1u);
+                    bioOwner[idx] = 0u;
+                }
+            }
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
                 if(emId<64u){  // #1873: 32→64 (emitterAlive[64]扩容同步, 36发射器时emId32-35泄漏配额)
@@ -1896,6 +1917,24 @@ void main(){
     //   rotation.y=beatE尾摆能量(速比^0.75×转弯响应) — VS摆幅/行波包络。
     if(type==6u){
         vec3 basicAccelF = accel;
+        // #1915 生物网格: 块首位置快照(含本帧shift/viewDelta/viewScale — 已在
+        // 通用块L1225+应用) — 满格回退基准: 撤销的只是鱼块内游动位移, 平移
+        // 跟随不回退(否则被满格吃掉造成永久滞后)。
+        vec3 posBegF = pos;
+        // #1915 生物网格: 块级共享状态(扫描块产出, 统一力块/迁移块消费)
+        float bioMyLen = 1.0;                           // 本鱼有效体长px(扫描块按物种表+pxS细化)
+        uint  bioSpecies = 0u;                          // speciesQ: 内置fsv / 动态256+variant
+        vec3  bioSepF = vec3(0.0);                      // 分离力累积(全鱼含跨发射器跨物种)
+        vec3  bioCohF = vec3(0.0);                      // 同种cohesion方向累积
+        vec3  bioAliF = vec3(0.0);                      // 同种alignment速度差累积
+        int   bioNSame = 0;                             // 同种邻居数
+        float bioThreatD = 1e9;                         // 最近捕食者距离
+        vec3  bioThreatDir = vec3(0.0);                 // 指向捕食者单位向量
+        float bioThreatLen = 0.0;                       // 捕食者体长px
+        float bioEatD = 0.0;                            // 被捕食判定距离(体长×系数)
+        float bioPreyD = 1e9;                           // 最近猎物距离
+        vec3  bioPreyDir = vec3(0.0);                   // 指向猎物单位向量
+        bool  bioInGrid = false;                        // 本鱼在网格域内(出域=自由态)
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
         // #1873R3 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —
         // 统一fsv=9 与VS端(动态槽段→clamp(texIdx-62,0,9)=9)及前轮type6动态槽
@@ -2223,6 +2262,78 @@ void main(){
         float spacing = 26.0 * pxS;
         float flockSeed = float(int(p.extra.y) >= 0 ? int(p.extra.y) : 0);
 
+        // === #1915 生物网格邻域扫描 — 空间管理系统的行为力数据源 ===
+        // 单次遍历格子邻域(轴向范围按查询半径自适应: 小鱼3³格/大鱼最多9³格内
+        // clamp到4), 同时收集: ①分离力(跨发射器跨物种=防重叠, 替换旧O(N²)扫描)
+        // ②同种cohesion/alignment(群游) ③体型比判定的捕食者/最近猎物(追逐/躲避)。
+        // 网格槽位由迁移块(块尾)增量维护; 死槽(id指向死粒子)按velLife.w跳过。
+        if(uBioGrid.x > 0.5){
+            float spScBg = (fsv == 0 || fsv == 5) ? 1.00
+                         : (fsv == 1 || fsv == 6) ? 2.60
+                         : (fsv == 4 || fsv == 8 || fsv == 9) ? 2.40 : 2.20;
+            bioMyLen = max(size * spScBg * 1.75 * pxS, 1.0);
+            bioSpecies = aliasP ? (256u + uint(clamp(shapeParam, 0.0, 255.0)))
+                                : uint(fsv);
+            uint myCellBg;
+            bioInGrid = bioCellOf(pos, myCellBg);
+            if(bioInGrid){
+                vec3 cellSzBg = max((uBioGridMax - uBioGridMin) / 64.0, vec3(1e-4));
+                float sepRMax = max(bioMyLen * 0.875, 12.0 * pxS);  // 与旧sep同尺度
+                float perR = max(2.2 * bioMyLen, sepRMax);          // 捕食感知半径(体长比例)
+                float rQ = max(sepRMax, perR);
+                ivec3 nAx = clamp(ivec3(vec3(rQ) / cellSzBg) + ivec3(1), ivec3(1), ivec3(4));
+                ivec3 ccBg = ivec3(int(myCellBg & 63u),
+                                   int((myCellBg >> 6u) & 63u),
+                                   int((myCellBg >> 12u) & 63u));
+                for(int dz = -nAx.z; dz <= nAx.z; dz++)
+                for(int dy = -nAx.y; dy <= nAx.y; dy++)
+                for(int dx = -nAx.x; dx <= nAx.x; dx++){
+                    ivec3 ncBg = ccBg + ivec3(dx, dy, dz);
+                    if(any(lessThan(ncBg, ivec3(0))) || any(greaterThanEqual(ncBg, ivec3(BIO_DIM))))
+                        continue;
+                    uint nciBg = uint(ncBg.x) + 64u * (uint(ncBg.y) + 64u * uint(ncBg.z));
+                    uvec4 nidsBg = bioCells[nciBg].ids;
+                    uvec4 ninfBg = bioCells[nciBg].info;
+                    for(int sBg = 0; sBg < 4; sBg++){
+                        uint idBg = nidsBg[sBg];
+                        if(idBg == 0u || idBg == idx + 1u) continue;
+                        Particle qBg = particles[idBg - 1u];
+                        if(qBg.velLife.w <= 0.0) continue;
+                        float nLenBg = bioInfoLen(ninfBg[sBg]);
+                        if(nLenBg < 1.0) nLenBg = max(qBg.posSize.w * 1.75 * pxS, 1.0); // info缺失兜底
+                        vec3 dqBg = qBg.posSize.xyz - pos;
+                        float dBg = length(dqBg);
+                        // ① 分离: 半径=平均体长×0.875 (同尺寸≈旧sepRad; 跨物种按体长比例)
+                        float sepRBg = (bioMyLen + nLenBg) * 0.4375;
+                        if(dBg < sepRBg && dBg > 1e-3)
+                            bioSepF -= dqBg * ((1.0 - dBg / sepRBg) / max(dBg, 0.5));
+                        // ② 同种群游: 质心方向/速度对齐累积 (非编队鱼消费, 编队由锚点+槽位承载)
+                        if(bioInfoSpecies(ninfBg[sBg]) == bioSpecies){
+                            bioCohF += dqBg;
+                            bioAliF += qBg.velLife.xyz - vel;
+                            bioNSame++;
+                        }
+                        // ③ 捕食者/猎物: 体型比阈值(uBioGrid.z, 默认1.9)互判
+                        if(uBioGrid.y > 0.5){
+                            if(nLenBg > bioMyLen * uBioGrid.z){
+                                if(dBg < bioThreatD){
+                                    bioThreatD = dBg;
+                                    bioThreatDir = dqBg / max(dBg, 1e-3);
+                                    bioThreatLen = nLenBg;
+                                    bioEatD = nLenBg * uBioGrid.w;
+                                }
+                            } else if(bioMyLen > nLenBg * uBioGrid.z){
+                                if(dBg < bioPreyD){
+                                    bioPreyD = dBg;
+                                    bioPreyDir = dqBg / max(dBg, 1e-3);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if(!isSchool){
             // === 单鱼 #1749: 前向航路点走廊 (根治原地转向) ===
             // 目标恒在当前航向±turnMax扇区前方 → 永不到点悬停/原地掉头;
@@ -2458,7 +2569,9 @@ void main(){
             // #1790R3(风主#8400"大鱼群过于集中成团, 平均间距应1/2身长"):
             // 分离半径0.6×size(≈0.34身长)→0.875×size(=0.5×全长size·1.75·
             // spScale)=平衡间距≈半身长; 增益300→340压过槽位弹簧聚拢分量。
-            {
+            // #1915: 网格开启时分离力由下方统一网格力块承担(跨发射器/跨物种/
+            // 含非编队单鱼=防重叠强化); 本O(N²)扫描保留为 uBioGrid.x=0 回退路径。
+            if(uBioGrid.x < 0.5){
                 float sepRadF = max(size * 0.875 * spScaleF, 10.0 * pxS) * packMulF;
                 vec3 sepF = vec3(0.0);
                 int nSd = 0;
@@ -2545,6 +2658,47 @@ void main(){
                               cos(time*0.7+seed*9.0),
                               sin(time*0.6+seed*12.0))*10.0*pxS;
                 targetF = anchorF + slot8;
+            }
+        }
+
+        // === #1915 生物网格统一行为力 (分离/同种群游/追逐捕食/躲避) ===
+        // 消费上方扫描块收集的邻域数据; 全部走accel(行为驱动, 无位置/速度硬改)
+        // + maxSpdF期望速度调制(同鼠标交互块L2069先例)。位置硬约束(满格不得
+        // 进入)由块尾迁移块承载 — 此处是软性行为层。
+        if(uBioGrid.x > 0.5 && !fishStatic){
+            // ① 分离(防重叠): 全鱼生效 — 旧版仅编队群有分离; 跨发射器/跨物种
+            //    (鱼群vs鱼缸混养互不穿透), 半径=平均体长×0.875, 增益340同旧标定。
+            accel += bioSepF * 340.0;
+            // ② 同种弱群游(非编队单鱼): 质心吸引+速度对齐 — 游离单鱼自然聚团
+            //    巡游(编队群由锚点+槽位承载, 不叠加防打架)。
+            if(!isSchool && bioNSame >= 2){
+                float invN = 1.0 / float(bioNSame);
+                accel += bioCohF * invN * 3.0;
+                accel += bioAliF * invN * 0.9;
+            }
+            // ③ 捕食/躲避 (体型比阈值互判; 特写展台豁免保构图)
+            if(uBioGrid.y > 0.5 && !schoolShow){
+                if(bioThreatD < 1e8){
+                    // 躲避: 背离捕食者 — 近距(≤4×其体长)全额惊逃力+期望速度
+                    // ×1.5冲刺; 被捕获(≤eatScale×其体长)猎物自灭(deathScale淡出,
+                    // 配额归还→发射器重生=捕食压力下种群动态平衡)。
+                    float urgBg = clamp(1.0 - bioThreatD / max(4.0 * bioThreatLen, 1.0),
+                                        0.0, 1.0);
+                    accel -= bioThreatDir * (420.0 + 780.0 * urgBg);
+                    maxSpdF *= 1.0 + 0.5 * urgBg;
+                    if(bioThreatD < bioEatD && life > 0.5){
+                        // 仅首次命中计数(life>0.5门槛防持续贴邻期间每帧重复累加)
+                        atomicAdd(bioEaten, 1u);
+                        life = 0.45;
+                    }
+                } else if(bioPreyD < 1e8 && fract(seed * 0.7193) < 0.35){
+                    // 追逐: 猎性个体(~35%, 非全员同时追猎=自然)朝最近合法猎物
+                    // 追击 — 力+期望速度×1.25捕食冲刺(优先级低于躲避, else-if)。
+                    float urgHBg = clamp(1.0 - bioPreyD / max(5.0 * bioMyLen, 1.0),
+                                         0.0, 1.0);
+                    accel += bioPreyDir * (260.0 + 480.0 * urgHBg);
+                    maxSpdF *= 1.25;
+                }
             }
         }
 
@@ -3508,6 +3662,74 @@ void main(){
         // fishSteerW/fishMouseAttract/pxS/time/dt/seed/emitters SSBO/pos/vel/
         // accel/roll/pitch/yawVel/yawStepF)。
         // @LUA_INJECT:cs_fish_behavior
+
+        // === #1915 生物网格槽位维护 — 移动约束 + 增量迁移 (claim-then-release) ===
+        // 需求#8831: 粒子移动不得进入槽位已满的立方格; 移动后把自身id+关键信息
+        // (体型/种类=info槽)从旧格子槽位迁移到新格子槽位。
+        // 协议: ①同格=无操作 ②跨格=先CAS占新格(原子仲裁, 失败=满格拒绝),
+        // 成功后CAS释放旧格(只释放仍属于自己的槽) — 恒持有≥1槽位, 双鱼同时
+        // 迁入同格由CAS串行化(一胜一滑行)。③满格=不得进入: 依次尝试撤销单轴
+        // 移动分量(x/y/z, 沿满格面滑行), 全败整体回退到块首位置(速度保留,
+        // 邻域分离力疏散后下帧自解, 无死锁)。④出域=释放槽位转自由态。
+        // 首帧占位失败(出生堆积)的新生儿=gridless(计数bioGridless): 查询/约束
+        // 暂不生效, 出生拒绝(cs_emit满格重投)+分离力疏散后自动补位。
+        if(uBioGrid.x > 0.5 && !fishStatic){
+            uint ownBg = bioOwner[idx];
+            uint cellNewBg;
+            if(!bioCellOf(pos, cellNewBg)){
+                // 出域: 释放槽位 (域外自由态: 不约束不查询, 回域后重新占位)
+                if(ownBg != 0u){
+                    bioRelease((ownBg - 1u) >> 2, int((ownBg - 1u) & 3u), idx + 1u);
+                    bioOwner[idx] = 0u;
+                }
+            } else if(ownBg == 0u){
+                // gridless占位: 新生儿/回域鱼 (移动约束不适用 — 非"迁入"语义)
+                int sBg = bioClaim(cellNewBg, idx + 1u, bioPackInfo(bioMyLen, bioSpecies));
+                if(sBg >= 0){
+                    bioOwner[idx] = cellNewBg * 4u + uint(sBg) + 1u;
+                } else {
+                    atomicAdd(bioGridless, 1u);
+                }
+            } else {
+                uint cellOldBg = (ownBg - 1u) >> 2;
+                if(cellNewBg != cellOldBg){
+                    int sBg = bioClaim(cellNewBg, idx + 1u, bioPackInfo(bioMyLen, bioSpecies));
+                    if(sBg >= 0){
+                        // 迁移成功: id+info已落新格槽位, 释放旧格
+                        bioRelease(cellOldBg, int((ownBg - 1u) & 3u), idx + 1u);
+                        bioOwner[idx] = cellNewBg * 4u + uint(sBg) + 1u;
+                    } else {
+                        // === 满格拒绝: 不得进入 — 轴向滑行/整体回退 ===
+                        atomicAdd(bioBlocked, 1u);
+                        bool slidBg = false;
+                        for(int axBg = 0; axBg < 3 && !slidBg; axBg++){
+                            vec3 candBg = pos;
+                            if(axBg == 0)      candBg.x = posBegF.x;   // 撤x移动保y/z
+                            else if(axBg == 1) candBg.y = posBegF.y;   // 撤y移动保x/z
+                            else               candBg.z = posBegF.z;   // 撤z移动保x/y
+                            uint cTryBg;
+                            if(bioCellOf(candBg, cTryBg) && cTryBg != cellNewBg){
+                                if(cTryBg == cellOldBg){
+                                    pos = candBg;          // 滑回自有格: 保留槽位
+                                    slidBg = true;
+                                } else {
+                                    int sTBg = bioClaim(cTryBg, idx + 1u,
+                                                        bioPackInfo(bioMyLen, bioSpecies));
+                                    if(sTBg >= 0){
+                                        bioRelease(cellOldBg, int((ownBg - 1u) & 3u), idx + 1u);
+                                        bioOwner[idx] = cTryBg * 4u + uint(sTBg) + 1u;
+                                        pos = candBg;
+                                        slidBg = true;
+                                    }
+                                }
+                            }
+                        }
+                        if(!slidBg) pos = posBegF;   // 整体回退(格内自由, 仅跨格被阻)
+                    }
+                }
+                // 同格: 槽位与info不变 (体长/物种静态)
+            }
+        }
     }
 
 
@@ -4842,6 +5064,15 @@ void main(){
             return;
         } else {
             // 非烟花: 先写死态再入栈, 与 orphan 同序, 防同帧复用被覆盖丢槽
+            // #1915 生物网格: 死亡必释放槽位(先于入freeList — 新生儿首帧读到
+            // owner=0, 不会误认旧槽位; 槽位id清零后查询立即不可见)
+            if(uBioGrid.x > 0.5){
+                uint ownDb = bioOwner[idx];
+                if(ownDb != 0u){
+                    bioRelease((ownDb - 1u) >> 2, int((ownDb - 1u) & 3u), idx + 1u);
+                    bioOwner[idx] = 0u;
+                }
+            }
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
                 if(emId<64u){  // #1873: 32→64 (emitterAlive[64]扩容同步, 36发射器时emId32-35泄漏配额)

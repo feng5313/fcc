@@ -499,6 +499,9 @@ struct ParticleSystem::GPUResources {
     int maxParticles = 0;
     // #1766-R3: 每槽epoch SSBO — 安全环抢索取bump + 槽主写回比对(防96B撕裂)
     GLuint slotEpochSSBO = 0;
+    // #1915 生物粒子空间网格 SSBO (binding=15): 64³格×4槽(ids+info各uvec4, 8MB)
+    // + bioOwner[maxParticles]槽位归属表(4MB@1M)。鱼行为域6专用; killAll整块清零。
+    GLuint bioGridSSBO = 0;
     bool initialized = false;
 };
 
@@ -589,6 +592,29 @@ std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cn
     glBufferData(GL_SHADER_STORAGE_BUFFER, zeroEpoch.size() * sizeof(uint32_t),
                  zeroEpoch.data(), GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    // ---- #1915 生物粒子空间网格 SSBO (binding=15) ----
+    // 布局与 common/bio_grid.glsl 严格一致:
+    //   bioCells[64³×32B] = 8388608B (每格 uvec4 ids + uvec4 info)
+    //   bioOwner[maxParticles×4B] 紧随 (std430 16B对齐, 8MB已对齐)
+    // 全零=全部槽位空+全部owner无 — 粒子出生后由物理CS首帧claim。
+    // GPU端清零(12MB CPU memset不上传, 同Z6c-v2模式; R32UI零值字节等价全零)
+    {
+        glGenBuffers(1, &gpu_->bioGridSSBO);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bioGridSSBO);
+        const GLsizeiptr bioCellBytes = 64 * 64 * 64 * 32;
+        const GLsizeiptr bioTotal = bioCellBytes + (GLsizeiptr)maxParticles * 4;
+        glBufferData(GL_SHADER_STORAGE_BUFFER, bioTotal, nullptr, GL_DYNAMIC_COPY);
+        if (myClearBufferSubData) {
+            static const uint32_t zero = 0;
+            myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, bioTotal,
+                                 GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+        } else {
+            std::vector<uint8_t> zeroBio((size_t)bioTotal, 0);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroBio.size(), zeroBio.data());
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
 
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
@@ -717,6 +743,7 @@ void ParticleSystem::shutdown() {
         if (gpu_->freeListSSBO) glDeleteBuffers(1, &gpu_->freeListSSBO);
         if (gpu_->counterSSBO) glDeleteBuffers(1, &gpu_->counterSSBO);
         if (gpu_->slotEpochSSBO) glDeleteBuffers(1, &gpu_->slotEpochSSBO); // #1766-R3
+        if (gpu_->bioGridSSBO) glDeleteBuffers(1, &gpu_->bioGridSSBO);     // #1915
         if (gpu_->emitterSSBO) glDeleteBuffers(1, &gpu_->emitterSSBO);
         if (gpu_->meshIndexSSBO) glDeleteBuffers(1, &gpu_->meshIndexSSBO);
         if (gpu_->bbIndexSSBO) glDeleteBuffers(1, &gpu_->bbIndexSSBO);
@@ -1144,6 +1171,22 @@ void ParticleSystem::killAllParticles() {
         // 回退路径 (GL<4.3 或函数指针缺失)
         std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    }
+
+    // #1915 生物网格整块清零: 全粒子即灭 → 槽位(ids)+归属表(owner)全部归空。
+    // 槽位id是粒子idx+1, 槽位复用时idx会被重新分配 → 不清零=幽灵槽位指向
+    // 新生粒子(其首帧读到非零owner误认旧槽=错格迁移)。GPU端清零12MB。
+    if (gpu_->bioGridSSBO) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bioGridSSBO);
+        const GLsizeiptr bioTotal = 64 * 64 * 64 * 32 + (GLsizeiptr)maxParticles_ * 4;
+        if (myClearBufferSubData) {
+            static const uint32_t zeroB = 0;
+            myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, bioTotal,
+                                 GL_RED_INTEGER, GL_UNSIGNED_INT, &zeroB);
+        } else {
+            std::vector<uint8_t> zeroBio((size_t)bioTotal, 0);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroBio.size(), zeroBio.data());
+        }
     }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
@@ -2035,6 +2078,38 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // #1655: per-emitter 风场 (emitterSSBO binding=3, 与 cs_emit 共用;
         // physics端只读 windEnv 分量, 粒子 extra.y = emitter索引)
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        // #1915 生物粒子空间网格 (binding=15): 域=env bounds; 无鱼发射器时
+        // uBioGrid.x=0全路径旁路(零回归)。计数器[83..85]帧首清零供本帧统计。
+        if (gpu_->bioGridSSBO) {
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, gpu_->bioGridSSBO);
+            bool anyFishBio = false;
+            auto& regBio = ParticleRegistry::instance();
+            for (const auto& em : emitters_) {
+                if (em.type < 0) continue;
+                if (regBio.behaviorOf(em.type) == (int)ParticleType::Snow) {
+                    anyFishBio = true;
+                    break;
+                }
+            }
+            GLint bgLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGrid");
+            if (bgLoc >= 0 && myUniform4fv) {
+                float bgParam[4] = {anyFishBio ? 1.0f : 0.0f, 1.0f, 1.9f, 0.55f};
+                myUniform4fv(bgLoc, 1, bgParam);
+            }
+            GLint bgMinLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGridMin");
+            GLint bgMaxLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGridMax");
+            if (bgMinLoc >= 0 && myUniform3f)
+                myUniform3f(bgMinLoc, env_.boundMinX, env_.boundMinY, env_.boundMinZ);
+            if (bgMaxLoc >= 0 && myUniform3f)
+                myUniform3f(bgMaxLoc, env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ);
+            if (anyFishBio) {
+                uint32_t bioZeros[3] = {0, 0, 0};
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, 83 * sizeof(uint32_t),
+                                sizeof(bioZeros), bioZeros);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            }
+        }
         {
             GLint wcLoc = myGetUniformLocation(gpu_->physicsProgram, "uEmitterWindCount");
             if (wcLoc >= 0) myUniform1i(wcLoc, emitterWindCount_);
@@ -2154,6 +2229,30 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); // #1766-R3
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+            // #1915 生物网格: 出生满格拒绝 (域与physics同源env bounds)
+            if (gpu_->bioGridSSBO) {
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, gpu_->bioGridSSBO);
+                bool anyFishEm = false;
+                auto& regEm = ParticleRegistry::instance();
+                for (const auto& em : emitters_) {
+                    if (em.type < 0) continue;
+                    if (regEm.behaviorOf(em.type) == (int)ParticleType::Snow) {
+                        anyFishEm = true;
+                        break;
+                    }
+                }
+                GLint bgLocE = myGetUniformLocation(gpu_->emitProgram, "uBioGrid");
+                if (bgLocE >= 0 && myUniform4fv) {
+                    float bgParamE[4] = {anyFishEm ? 1.0f : 0.0f, 1.0f, 1.9f, 0.55f};
+                    myUniform4fv(bgLocE, 1, bgParamE);
+                }
+                GLint bgMinE = myGetUniformLocation(gpu_->emitProgram, "uBioGridMin");
+                GLint bgMaxE = myGetUniformLocation(gpu_->emitProgram, "uBioGridMax");
+                if (bgMinE >= 0 && myUniform3f)
+                    myUniform3f(bgMinE, env_.boundMinX, env_.boundMinY, env_.boundMinZ);
+                if (bgMaxE >= 0 && myUniform3f)
+                    myUniform3f(bgMaxE, env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ);
+            }
             // #1815: 变体参数(纸片aspect发射) + 变体域动态扩域(注册变体可被随机发射)
             // #1873R3: uTexBase/uBehaviorAlias/uDynTexBase公共上传
             // #1873修复: uTypeVariantCount并入uploadTypeUniforms单源
@@ -2487,6 +2586,10 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);   wuPTick("bindBase SSBO2 counter");
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO); wuPTick("bindBase SSBO12 epoch");
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);   wuPTick("bindBase SSBO3 emitter");
+        // #1915 生物网格: warmup绑定(binding15引用完整性=驱动完整JIT; uniform
+        // 默认0=disabled, 窗口64全死槽本就early-return)
+        if (gpu_->bioGridSSBO)
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, gpu_->bioGridSSBO);
         // #1815: 变体参数SSBO(warmup期绑定, shader编译期引用binding13)
         if (variantSSBO_)
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
@@ -2573,6 +2676,9 @@ void ParticleSystem::warmupComputeImpl(bool asyncMode, int stage) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, gpu_->slotEpochSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        // #1915 生物网格: warmup绑定(JIT完整性; uniform默认0=disabled)
+        if (gpu_->bioGridSSBO)
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, gpu_->bioGridSSBO);
         GLint prLoc = myGetUniformLocation(gpu_->emitProgram, "uPhysRange");
         if (prLoc >= 0) myUniform1i(prLoc, 64);
         // #1778: TEXTURE7 mask uniform复刻正式激活态 + warmMaskTex有效绑定
@@ -4493,6 +4599,33 @@ int ParticleSystem::readFishStates(std::vector<float>& out, int maxN) const {
         }
     }
     return (int)out.size() / 8;
+}
+
+// #1915 生物网格统计回读: counterSSBO[83..85](CPU帧首清零, 本帧GPU累计)
+int ParticleSystem::readBioStats(uint32_t outStats[3]) const {
+    outStats[0] = outStats[1] = outStats[2] = 0;
+    if (!gpu_ || !initialized_) return 0;
+    uint32_t cnt[3] = {0, 0, 0};
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 83 * sizeof(uint32_t),
+                           sizeof(cnt), cnt);
+        ok = true;
+    } else if (myMapBuffer) {
+        uint32_t* ptr = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(cnt, ptr + 83, sizeof(cnt));
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    outStats[0] = cnt[0];   // gridless: 占位失败(满格新生儿)
+    outStats[1] = cnt[1];   // blocked: 满格移动拒绝(滑动/回退)
+    outStats[2] = cnt[2];   // eaten: 被捕食消亡
+    return 3;
 }
 
 bool ParticleSystem::hasExternalWindConsumers() const {

@@ -46,6 +46,20 @@ uint rngState;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
 // 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
 #include "common/water_mask.glsl"
+// #1915 生物粒子空间管理系统 — 出生满格拒绝(网格槽位由cs_physics首帧claim):
+// 出生点所在格4槽已满 → 重投(与水域rejection同构); 全败不出生(配额归还下帧
+// 重试)。避免新生儿扎堆满格(分离力疏散负担+gridless计数)。
+uniform vec4 uBioGrid;     // x=enable(1=开) y=predation z=sizeRatio w=eatScale
+uniform vec3 uBioGridMin;  // 网格域下界(=cs_physics同源env bounds)
+uniform vec3 uBioGridMax;  // 网格域上界
+#include "common/bio_grid.glsl"
+// 出生点所在格是否满(域外=false不限制 — 网格只管域内)
+bool bioBirthBlocked(vec3 posB){
+    if(uBioGrid.x < 0.5) return false;
+    uint cellB;
+    if(!bioCellOf(posB, cellB)) return false;
+    return bioCellFull(cellB, 0u);
+}
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
 uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 弹出候选边界
@@ -637,13 +651,13 @@ void main(){
             // #8379风主钦定"鱼就不应该在水面mask外出生", 下帧重试; freeList槽
             // 由帧首defrag全量重建自愈, 零泄漏 — 同mode2/3语义)
             if(uWaterMaskActive > 0.5){
-                bool born4 = waterMaskAt(pos.xy) > 0.5;
+                bool born4 = waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos);
                 for(int tR = 0; tR < 8 && !born4; tR++){
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
                     pos.x = e.posShape.x + cos(aR)*rR*rxS;
                     pos.y = e.posShape.y + sin(aR)*rR*ryS;
                     pos.z = (rnd()*2.0 - 1.0) * rzS;
-                    if(waterMaskAt(pos.xy) > 0.5) born4 = true;
+                    if(waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos)) born4 = true;
                 }
                 if(!born4){
                     if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
@@ -667,12 +681,12 @@ void main(){
                 float sx2 = emitters[em].sizeDir.x;
                 float sy2 = emitters[em].sizeDir.y;
                 float sz2 = emitters[em].sizeDir.z;
-                bool born2 = waterMaskAt(pos.xy) > 0.5;
+                bool born2 = waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos);
                 for(int tR = 0; tR < 6 && !born2; tR++){
                     pos.x = e.posShape.x + (rnd() - 0.5) * sx2;
                     pos.y = e.posShape.y + (rnd() - 0.5) * sy2;
                     pos.z = e.posShape.z + (rnd() - 0.5) * sz2;
-                    if(waterMaskAt(pos.xy) > 0.5){ born2 = true; break; }
+                    if(waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos)){ born2 = true; break; }
                 }
                 if(!born2){
                     if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
@@ -706,6 +720,7 @@ void main(){
                     if(waterMaskAt(pTry) > 0.72){
                         pos.xy = pTry;
                         pos.z = (rnd()*2.0 - 1.0) * rz3;
+                        if(bioBirthBlocked(pos)) continue;  // #1915: 满格重投(z已定格子判定有效)
                         bornW = true;
                         break;
                     }
@@ -717,6 +732,7 @@ void main(){
                         if(waterMaskAt(pTry) > 0.5){
                             pos.xy = pTry;
                             pos.z = (rnd()*2.0 - 1.0) * rz3;
+                            if(bioBirthBlocked(pos)) continue;
                             bornW = true;
                             break;
                         }

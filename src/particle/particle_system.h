@@ -645,6 +645,11 @@ public:
     // 8 floats (px,py,pz, vx,vy,vz, yaw, beatE) — 质心/速度场分析用
     int readFishStates(std::vector<float>& out, int maxN = 4096) const;
 
+    // #1915 生物网格统计回读 (counterSSBO[83..85], CPU每帧清零后本帧累计):
+    // outStats[0]=gridless(占位失败) [1]=blocked(满格移动拒绝) [2]=eaten(被捕食)
+    // 必须在owner线程(GL上下文)调用 — RPC bio_stats 已路由
+    int readBioStats(uint32_t outStats[3]) const;
+
     // #1805诊断(临时, 跳变定位用): 回读全部type6鱼原始槽(每粒子24 floats) +
     // uniform快照块 + Snow emitter参数块 — VS鱼尺寸公式全部输入单源快照。
     // 输出布局: [0]=1(版本) [1]=nFish [2]=env块起始 每鱼24f, 之后

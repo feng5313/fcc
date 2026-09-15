@@ -1945,6 +1945,30 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // === #1915 生物网格统计 — 空间管理系统运行指标(main+FS双系统):
+    //   gridless=占位失败数(满格新生儿, 持续高位=出生域过挤)
+    //   blocked=满格移动拒绝数(滑行/回退, 高位=种群密度饱和=硬约束在工作)
+    //   eaten=被捕食消亡数(生态循环速率)  — CPU帧首清零, 值=最近一帧
+    if (!strcmp(op, "bio_stats")) {
+        auto bioSys = [](ParticleSystem* ps, nlohmann::json& j) -> bool {
+            if (!ps) { j = nullptr; return false; }
+            uint32_t st[3] = {0, 0, 0};
+            bool ok = rpcOnOwnerSync<bool>([&]() -> bool {
+                ps->readBioStats(st);
+                return true;
+            }, false);
+            if (!ok) { j = nullptr; return false; }
+            j["gridless"] = st[0];
+            j["blocked"] = st[1];
+            j["eaten"] = st[2];
+            return true;
+        };
+        out["ok"] = true;
+        bioSys(g_particleSystem, out["main"]);
+        bioSys(g_particleSystemFS, out["fs"]);
+        return true;
+    }
+
     if (!strcmp(op, "ensure_slots")) {
         // args: {type, count?} — 内置槽程序化异步生成; 动态槽由set_pixels提供
         int type = args.value("type", -1);
