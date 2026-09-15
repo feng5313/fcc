@@ -1682,7 +1682,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
 // 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
 // ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
-static const uint32_t MESH_CACHE_VERSION = 309; // #1873: indices升uint32(type内全局索引域; 97K顶点fbx来源超uint16) — 老cache强制重建
+static const uint32_t MESH_CACHE_VERSION = 310; // #1912: fish_mesh_data.h整体替换(763面宝莲灯鱼, 2289展开顶点) — 老cache强制重建
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
