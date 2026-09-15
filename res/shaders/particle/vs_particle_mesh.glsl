@@ -297,8 +297,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         // === #1909R2(风主#8778/#8780): 鱼=真3D环绕相机(刚体一致) ===
-        // 鱼的CS物理/位置排布诞生于本类【锚点视图】(水面鱼俯视水面板/鱼缸平视
-        // 屏面) → 锚点系即鱼的真实世界系。真3D环绕:
+        // 鱼的CS物理/位置排布诞生于本类【锚点视图】=鱼的真实世界系。锚角按
+        // 【类型默认视图】推导(R2b, 与waterF无关): 内置鱼群(原始type=6)默认
+        // va=0俯视 → 锚90°(水面板世界系); 动态鱼类别(behavior=6扩展如鱼缸,
+        // 默认va=0.5平视) → 锚0°(屏面世界系); 特写展台 → 0°。真3D环绕:
         //   world = Rx(−anchor)·pos_screen;  view = Rx(θ)·world
         //   ⇒ pos_view = Rx(θ−anchor)·pos_screen (仅位置排布环绕)
         //   ⇒ body_view = Rx(θ)·[Ry(yawW)·Rx(pitchW)·local] (mesh终角=θ,
@@ -310,8 +312,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         if(fishVa){
             float cvwE = (emIdVa >= 0 && emIdVa < uEmitterWindCount)
                           ? emitters[emIdVa].viewParams.w : 0.0;
+            // #1909R2b(#8780回归根因): 锚角按【类型默认视图】推导, 与waterF无关 —
+            // 内置鱼群(原始type=6)默认va=0俯视(θ=90°) → 锚90°(水面板世界系);
+            // 旧R2按waterF>0.5取90°: 非水域图片waterF=0锚0° → 默认视图camEff=+90°
+            // 整校旋转90°(薄z带转竖直+运动只剩左右=#8780"轴向偏向/集中到y平面")。
+            // 动态鱼类别(behavior=6扩展, 默认va=0.5平视) → 锚0°; 特写展台 → 0°。
+            bool builtinFishE = (typeHere > 5.5 && typeHere < 6.5);
             fishAnchorAng = (cvwE > 0.5) ? 0.0
-                          : ((fishWaterF > 0.5) ? 1.5708 : 0.0);
+                          : (builtinFishE ? 1.5708 : 0.0);
             camEffAng = camPitchAng - fishAnchorAng;
         }
         // === #1909(风主#8778): 视角=环绕相机(参照烟花) ===

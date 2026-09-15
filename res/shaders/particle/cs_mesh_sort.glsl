@@ -25,9 +25,10 @@ float meshDepthKey(uint ai) {
     // (VS旋转pos=相机旋转; 鱼/体积类VS不旋转pos → 键保持原-z)
     bool famA = !(dom==6u||dom==7u||dom==9u||dom==10u
                || dom==11u||dom==12u||dom==14u||dom==15u);
-    // #1909 鱼(域6): 环绕相机锚点附加角 — 与vs_particle_mesh同源: 水面鱼
-    // (viewParams.y>0.5)锚定俯视(锚角90°)/鱼缸锚定平视(0°)/特写展台恒0;
-    // 未动滑条水面鱼强制t=0。键=附加旋转Rx(eff)后深度, 默认eff=0≡-z原键
+    // #1909R2b 鱼(域6): 环绕键=Rx(eff)后深度 — eff=θ−锚角, 锚角按类型默认
+    // 视图推导(与VS/CS同源): 内置鱼群(原始type=6)默认va=0俯视→锚90° /
+    // 动态鱼类别(behavior=6扩展)→锚0° / 特写展台→0; 水面鱼未动滑条(=0.5)
+    // 强制t=0。默认eff=0≡-z原键。
     if(dom==6u){
         float t = uViewAngle;
         int emId = int(particles[ai].extra.y);
@@ -42,7 +43,8 @@ float meshDepthKey(uint ai) {
         t = clamp(t, 0.0, 1.0);
         float cpF = (t < 0.5) ? mix(1.5708, 0.0, t*2.0)
                               : mix(0.0, -1.5708, (t-0.5)*2.0);
-        float effF = cpF - ((waterF > 0.5) ? 1.5708 : 0.0);
+        float anchorF = (tp == 6u) ? 1.5708 : 0.0;   // 内置鱼群俯视锚 / 动态鱼平视锚
+        float effF = cpF - anchorF;
         return -(p.y*sin(effF) + p.z*cos(effF));
     }
     if(famA){
