@@ -3320,17 +3320,22 @@ void main(){
             // (seek/分离/软推)只改速率与下帧转向目标, 速度噪声不再旋转路径
             // (被投影吸收=抗噪反而增强); 转弯弧线=头角速度轨迹(车模型运动学)。
             // 水平面按锚系(与yaw公式L3200/L3392同源): 锚90°(内置鱼,俯视水面)
-            // =屏幕xy; 锚0°(动态鱼,平视) =屏幕xz。0.5pxS地板防零向量。
+            // =屏幕xy。0.5pxS地板防零向量。
+            // ★#1873修复(鱼缸侧视鱼"只会上下游动"根治): **xz投影分支删除** —
+            // 平视(|kPj|≤0.5, 动态侧视类型)下投影把速度钉进xz平面: z是隐藏
+            // 轴(屏幕不可见), 鱼一旦朝向偏z, 屏幕水平分量被投影消灭=只剩
+            // 屏幕竖直运动; 更凶的退化锁: 出生yaw≈0(竖直)→投影vel=(0,+s)
+            // 纯竖直→域钳位置不动→yawRaw=atan(-vx≈0,+vy)≡0→yaw永锁0→
+            // seek的水平努力每帧被投影摧毁=永久垂直死锁(实测180鱼58%垂直
+            // 主导, 多物种整群钉死y=cn+0.98·ext.y单线, vx≈0/vy=375px/s)。
+            // 平视鱼恢复#1909R3之前的自由速度语义(v18~v22时代全量正常);
+            // 俯/仰视(|kPj|>0.5, 内置锦鲤鱼群)xy投影分支保留不动(其验证域)。
             {
                 float kPjF = sin(camPitchAngF);
                 if(abs(kPjF) > 0.5){
                     float sPjF = length(vel.xy);
                     if(sPjF > 0.5 * pxS)
                         vel.xy = vec2(-sin(yawVel), cos(yawVel)) * sPjF;
-                } else {
-                    float sPjF = length(vel.xz);
-                    if(sPjF > 0.5 * pxS)
-                        vel.xz = vec2(-sin(yawVel), -cos(yawVel)) * sPjF;
                 }
             }
 
