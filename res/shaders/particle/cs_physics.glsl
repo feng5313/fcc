@@ -3326,12 +3326,19 @@ void main(){
             // 执行率**(实际角速度/1.5+0.25启动保底) — 甩尾与转向互为因果,
             // seek慢/目标远时头慢转→激励低=空摆消失; 交互逃离/急转(ω满档)
             // →激励满=真甩尾保持。
+            // #1873R17(#8774七改"莫名快速摆尾却不改向"): 执行率保底0.25→
+            // 0.05 — ω=0(无转向)时激励=max(nav,seek)×0.25≈0.25×EMA残差
+            // 噪声=直游/静止无端快摆根因; 5%保底仅维持极慢seek缓转的可见
+            // 微摆。需求∪改加权: seek(行为级掉头)直通, nav(EMA目标残差,
+            // 含航向微调噪声)×0.6降权 — 真实掉头seek满档主导不受影响。
             float turnExecF = clamp(abs(yawStepF) / max(dt, 1e-4) / 1.5
-                                    + 0.25, 0.0, 1.0);
-            float turnBstF = max(turnNavF, turnSeekF) * turnExecF;
+                                    + 0.05, 0.0, 1.0);
+            float turnBstF = max(turnSeekF, turnNavF * 0.6) * turnExecF;
             // 总频率钳6Hz(60fps下每帧<36°相位步进, 小鱼4.6Hz物种×2.0机动
             // 加成=9.2Hz闪烁; 钳后全物种视觉连续)
-            float hzEffF = min(max(kinCF, turnBstF * 2.0),
+            // #1873R17(#8774七改"摆尾频率与游动速度必须匹配"): 机动频率
+            // 加成2.0→1.6 — 真实鱼急转频增≤1.6×, 旧2.0×与速度脱钩过强。
+            float hzEffF = min(max(kinCF, turnBstF * 1.6),
                                6.0 / max(swimHzF, 0.5));
             p.extra.w = mod(p.extra.w + 6.2831853 * swimHzF * hzEffF
                             * mix(0.85, 1.15, fract(seed*0.031)) * dt, 6.2831853);
