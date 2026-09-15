@@ -1961,7 +1961,10 @@ void main(){
         //   →恒2.0Hz), 36物种anim.swimHz(1.2~4.6Hz,与体长负相关)经此直达
         //   CS相位累加器(与VS effHzV/FS sk1.x同源, 旧=频率域三端脱钩)。
         //   0=未设置 → 内置鱼群全走原逻辑零回归。
-        float fishCruiseF = 0.0, fishHzF = 0.0;
+        //   fishIdleK=#1873R18 idle状态导出(0=游动/1=悬停): cs_fish_params
+        //   注入体计算, cs_fish_behavior注入体frzY冻结yaw消费(注入体作用域
+        //   隔离, 必须经此main级声明传递); 内置鱼恒0。
+        float fishCruiseF = 0.0, fishHzF = 0.0, fishIdleK = 0.0;
         // #1768R2: legPer缩短~35%(航段频更新=y/z带目标常换, 参照鸟短航段)+
         //          zUse↑(深度穿越幅度增大)
         // #1784(风主)重构物种表: 5单鱼(小鱼/大鱼/红金锦鲤/鲑鱼)+5鱼群
@@ -3395,10 +3398,13 @@ void main(){
                 float pitchTgtE = atan(upE, max(plE, 1.0));
                 // #1873R18(#8774 idle态斜身漂移根治): 低速信任门 — idle/悬停
                 // 鱼plE→0, atan分母地板1px/s使vy残余噪声放大成大俯仰角
-                // (斜身游姿); 按物种巡航12%~35%平滑锁零(内置鱼fishCruiseF=0
-                // 阈值恒0=零回归), 真实垂直机动(plE高)俯仰表达不变。
-                pitchTgtE *= smoothstep(0.12 * fishCruiseF * pxS,
-                                        0.35 * fishCruiseF * pxS, plE);
+                // (斜身游姿); 按物种巡航12%~35%平滑锁零, 真实垂直机动
+                // (plE高)俯仰表达不变。fishCruiseF=0(内置鱼)时smoothstep
+                // (0,0,x)边沿重合=GLSL未定义行为, 必须三元守卫跳过。
+                pitchTgtE *= (fishCruiseF > 1.0)
+                    ? smoothstep(0.12 * fishCruiseF * pxS,
+                                 0.35 * fishCruiseF * pxS, plE)
+                    : 1.0;
                 pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * 2.5);
                 pitchPrevE = clamp(pitchPrevE, -1.05, 1.05);
                 // R8c: 软死区校准(风主"只会完全水平活动"纠正) — R8b死区(3.4°~
