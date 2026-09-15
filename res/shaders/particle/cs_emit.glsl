@@ -429,10 +429,18 @@ void main(){
             // #1873R3 动态类型: shapeParam保留原始变体号0-255(注入表按变体号
             // 索引物种参数; 内置鱼种表fsv钳0-9索引, 洄游判定=原始值9+非alias)
             shapeParam = float(min(variant, 255u));    // 记录鱼种/编队索引供VS/FS/CS
-            irv = 0.0; ipv = 0.0;
-            // 出生朝向=发射方向 (与CS状态机/VS heading公式同源: yaw=atan(-vx,-vz))
-            // 正式场景spawn已随机水平化; 特写由emitter dir控制(定帧展示固定朝向)
-            iyv = atan(-dir.x, -dir.z);
+            // #1909R3(#8824): 出生yaw按【类型锚角】同源公式 — 旧恒atan(-vx,-vz)
+            // 是锚0°(平视)公式, 内置鱼群(type6非alias)锚90°(俯视,水平面=屏幕xy)
+            // → 出生头向错90°; heading-first(R3)后错向出生=全群同向斜冲边缘。
+            // EMA槽(irv/ipv)同步初始化为出生yaw的sin/cos → yaw状态机首帧
+            // yawTgt≡yawCur零瞬态(旧EMA(0,0)起步, atan(0,0)=0伪目标)。
+            if(aliasE){
+                iyv = atan(-dir.x, -dir.z);            // 动态鱼锚0°(平视)
+                irv = sin(iyv); ipv = cos(iyv);
+            } else {
+                iyv = atan(-dir.x, dir.y);             // 内置鱼锚90°(俯视水面)
+                irv = sin(iyv); ipv = cos(iyv);
+            }
             initPitch = 0.0;
             // 单鱼寿命长 (巡游持久); 群鱼略短保持循环流动性
             // #1778R7(风主#8358"无论寿命参数设为多少都是无限寿命"): 旧钳制

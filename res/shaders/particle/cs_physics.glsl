@@ -2499,9 +2499,18 @@ void main(){
             if(fsv==5){
                 // 饵球: 轨道面慢翻转的球状散布 (槽位半径语义; #1768R2 z 0.35→0.50)
                 float rN7 = sqrt(fract(sin(seed*0.017)*43758.5453));
-                float orb7 = time*(1.05+fract(flockSeed*0.11)*0.3)*(0.55+1.1*rN7)
-                           + flockSeed + memberFF*6.28;
                 float rb7 = max((16.0 + 46.0*rN7)*pxS, size*(0.35+0.80*rN7)*spScaleF) * packMulF;
+                // #1909R3(风主#8824"小鱼群群游效果微弱"): 槽位轨道改【恒线速】—
+                // 旧ω=(1.05+0.3f)(0.55+1.1·rN)与半径无关: 外圈槽线速度rb7·ω≈
+                // 124px×1.7rad/s≈210px/s超成员上限(1.12·maxSpd≈88px/s)=永远
+                // 追不上=编队永久糊开(实测45成员xy离散537px≫球半径124px)。
+                // 新ω=vLin/rb7 (vLin=mix(0.18,0.42,rN)·maxSpd≤42%巡航): 全半径
+                // 槽位成员恒可达(留恢复余量), 内圈快外圈慢=差速旋转真饵球观感;
+                // flockSeed异相保持(每群速率多样性)。
+                float omg7 = clamp(mix(0.18, 0.42, rN7) * maxSpdF / max(rb7, 20.0*pxS),
+                                   0.08, 0.75)
+                           * (0.85 + 0.30 * fract(flockSeed * 0.11));
+                float orb7 = time*omg7 + flockSeed + memberFF*6.28;
                 float inc7 = (fract(sin(seed*0.191)*43758.5453)-0.5)*0.9 + time*0.15;
                 targetF = anchorF + vec3(cos(orb7)*rb7*0.55,
                                           sin(orb7)*rb7*cos(inc7)*0.55,
@@ -2918,6 +2927,21 @@ void main(){
                     float capF = maxSpdF * 1.12;
                     float vdLenF = length(velDesF);
                     if(vdLenF > capF) velDesF *= capF / vdLenF;
+                    // #1909R3(风主#8824"小鱼群群游效果微弱"续): 期望速度【垂直
+                    // 分量】限幅35%巡航 — 槽位z恢复1.6·dz无上限(实测vel.z达
+                    // 258px/s≫水平2~10px/s): 全部速度预算吃进纵深(俯视不可见)
+                    // =成员屏面呆立; 且总速高使vmin水平停滞无兜底。限幅后纵深
+                    // 缓慢归位(140px纵深差~5s收拢), 主体速度留在可见水平面;
+                    // 饵球槽z轨道线速22px/s<28px/s上限恒可达。
+                    {
+                        float kPvF = sin(camPitchAngF);
+                        float vdVF = (abs(kPvF) > 0.5) ? velDesF.z : velDesF.y;
+                        float vdVC = maxSpdF * 0.35;
+                        if(abs(vdVF) > vdVC){
+                            if(abs(kPvF) > 0.5) velDesF.z = sign(vdVF) * vdVC;
+                            else                velDesF.y = sign(vdVF) * vdVC;
+                        }
+                    }
                     if(vlBF > 1.0 && vdLenF > 1.0){
                         cosSeekF = dot(velDesF, vel) / (vlBF * vdLenF);
                         if(cosSeekF < 0.3)
@@ -3000,7 +3024,14 @@ void main(){
                 // 消亡中鱼(life<0.7) — ⊥冻结鱼在blur带0.5±翻转, 0.55侧帧
                 // 被下限钳唤醒vmin=24px/s, 0.45侧帧再冻结=速度0↔24振荡+
                 // 位置两侧抖动根因; 消亡鱼应静止渐隐(⊥)或滑行渐隐(∥)
-                float vminF = maxSpdF * (isSchool ? 0.55 : 0.45);
+                // #1909R3(风主#8824"群游效果微弱"): 群成员vmin跟随锚速 —
+                // 旧0.55×巡航恒生效: 慢锚期(锚16px/s)成员被迫43~54px/s不停
+                // 冲过槽位往返=编队松散嗡嗡作响; 新地板=max(28%巡航, 1.15×
+                // 锚速): 群快成员快(移动编队), 群停成员随停(槽位轨道自转维持
+                // 活性, 饵球差速旋转=饵球活着); 单鱼0.45原语义不变。
+                float vminF = isSchool
+                    ? max(maxSpdF * 0.28, length(anchorVelF) * 1.15)
+                    : maxSpdF * 0.45;
                 // #1873R11(风主"快速鱼任何时候都应该快速, 慢下来就会死"):
                 // ram ventilation — 远洋速游鱼(巡航≥115px/s@1080: 蓝枪150/
                 // 黄鳍135/蓝旗140/鲣128/银鲨122)呼吸依赖持续游动, 无悬停
@@ -3013,8 +3044,24 @@ void main(){
                 // 大半径弧线(无小半径原地螺旋回归风险——旧#8621原地转圈
                 // 根因是seek小半径对抗, 已由逃离行为状态机根治)。
                 // 豁免仅保留: 消亡鱼(life<0.7)与特写(maxSpdF=0)。
-                if(maxSpdF > 1.0 && spd3F < vminF && spd3F > 0.01
-                   && life > 0.7) vel *= vminF / spd3F;
+                // #1909R3(风主#8824"小鱼群群游效果微弱"续): 群成员vmin改按
+                // 【锚系水平速度】兜底 — 旧按总速length(vel): z速大时(垂直
+                // 限幅前258px/s)总速恒过阈=水平面停滞无兜底=俯视成员呆立。
+                // 群: 水平分量<地板→只放大水平分量(z保持); 单鱼原总速语义。
+                if(maxSpdF > 1.0 && life > 0.7){
+                    if(isSchool){
+                        float kPv2F = sin(camPitchAngF);
+                        float hSpdF = (abs(kPv2F) > 0.5) ? length(vel.xy)
+                                                         : length(vel.xz);
+                        if(hSpdF < vminF && hSpdF > 0.01){
+                            float sPvF = vminF / hSpdF;
+                            if(abs(kPv2F) > 0.5) vel.xy *= sPvF;
+                            else                vel.xz *= sPvF;
+                        }
+                    } else if(spd3F < vminF && spd3F > 0.01){
+                        vel *= vminF / spd3F;
+                    }
+                }
             }
 
             // #1790R4(风主#8403"行为驱动, 禁止硬改位置/速度"): 旧C-start逃逸块
@@ -3161,18 +3208,26 @@ void main(){
             // 大角差(>45°)立即贴合(头必须跟速度), 小角差快速平滑;
             // 门限随巡航速度缩放 — 慢鱼(鲸15px/s)巡游时trust不全冻结
             {
-                float spdHF = length(vel.xz);
+                // #1909R3(风主#8824/#8825): trust门水平速度按【锚系水平面】取模 —
+                // 旧spdHF=length(vel.xz)是平视锚(0°)的水平面; 锚90°(内置鱼,俯视
+                // 水面)的水平面=屏幕xy! R2b锚角化时漏改 → 垂直/斜向游动鱼
+                // spdHF≈0 → trust=0 → yaw冻结在出生值 = 头-运动方向失配残留+
+                // heading-first后"出生统一方向冲边缘钉死"的直接根因之一。
+                float kPitF = sin(camPitchAngF);
+                float spdHF = (abs(kPitF) > 0.5) ? length(vel.xy)
+                                                 : length(vel.xz);
                 // #1873R7(#8806风主"鱼群/鱼缸都有原地朝向疯狂跳变"彻查):
                 // 旧门限min(15pxS,0.55maxSpd)/min(35pxS,1.15maxSpd)=绝对像素值
                 // (4K下30~70px/s)恰落速度噪声带 — 行为力平衡残余使vel方向
                 // 帧间翻转, yawRaw=atan(-vx,az)满程噪声角以trustF²权重进EMA
                 // =朝向疯狂抖动(非行为驱动违规: 瞬时速度噪声≠转向决策)。
-                // 改挂钩物种巡航maxSpdF: <35%巡航=噪声区完全冻结(朝向保持),
-                // 35~70%线性信任, >70%全信任 — 物种自适应(慢鱼鲸15px/s巡航
-                // 时turn门限不冻结的#8314语义保留: 巡航比例制), 巡航本身
-                // (100%)恒满信任转向零迟钝。
-                float thrLoF = maxSpdF * 0.35;
-                float thrHiF = max(maxSpdF * 0.70, thrLoF + 6.0 * pxS);
+                // #1909R3改写: heading-first(#8824头≡运动方向按构造)后速度噪声
+                // 不再旋转路径(投影钉到heading, 转向只走EMA+ω物理钳) — 门限
+                // 降为噪声地板(6~20pxS)仅滤近停抖动, 巡航全程快速转向(旧35%
+                // 巡航以下trust→0=转向冻结, 是"宁可错过鼠标也不把头转向鼠标"
+                // 的转向瓶颈); trust²降单次(EMA τ0.13s+ω钳已双重滤噪)。
+                float thrLoF = 6.0 * pxS;
+                float thrHiF = 20.0 * pxS;
                 float trustF = smoothstep(thrLoF, thrHiF, spdHF);
                 float yawCurF = yawVel;
                 // #1873R7c(左右晃动回归修正): R7b的emaCF=cos(yawVel)每帧从
@@ -3197,17 +3252,17 @@ void main(){
                     // 纵向移动来自vy而z带钳反弹(R12)后vz≈0 → yaw=atan(-vx,~0)
                     // 水平头+纯vy垂直移动=侧身平移(违反行为驱动准则)。纵深语义
                     // 由pitch(全3D速度)承载; 头≡屏幕运动全部模式统一。
-                    float kPitF = sin(camPitchAngF);
+                    // (kPitF已在本块顶部#1909R3锚系水平面处计算, 此处直接复用)
                     float azYawF = (1.0 - abs(kPitF)) * (-vel.z)
                                  + kPitF * abs(kPitF) * vel.y;
                     float yawRawF = atan(-vel.x, azYawF);
-                    // EMA权重×trust² (近门限速度的yawRaw噪声翻转强抑制)
-                    // #1790R2(风主"转身必须摆尾"): 交互期EMA时间常数/(1+8w)
-                    // (130ms→14ms级) — C-start逃逸速度矢量80~120ms转完时头
-                    // 同速跟随(yawStep大→beatE=kinC×1.9满档=转身必见摆尾);
-                    // 非交互期τ=0.13s原巡游平滑不变。
+                    // EMA权重 (#1790R2 风主"转身必须摆尾": 交互期EMA时间常数
+                    // /(1+8w) 130ms→14ms级 — C-start逃逸速度矢量80~120ms转完
+                    // 时头同速跟随; 非交互期τ=0.13s巡游平滑。
+                    // #1909R3: trust²→trust(heading-first后噪声不旋转路径,
+                    // 单重门+ω钳足够; 旧²使半巡航速转向迟钝3~4倍)
                     float kF = (1.0 - exp(-dt * (1.0 + 8.0 * fishSteerW) / 0.13))
-                             * trustF * trustF;
+                             * trustF;
                     emaCF += (cos(yawRawF) - emaCF) * kF;
                     emaSF += (sin(yawRawF) - emaSF) * kF;
                     float yawTgtF = atan(emaSF, emaCF);
@@ -3252,6 +3307,31 @@ void main(){
                 //  俯仰噪声改VS端vy死区方案R7d, 见vs_particle_mesh heading块)
                 pitchVel = emaCF;   // angVel.x: yaw方向EMA cos
                 rollVel  = emaSF;   // rotation.w: yaw方向EMA sin
+            }
+
+            // === #1909R3(风主#8824/#8825"移动方向必须和头部朝向保持一致"): heading-first ===
+            // 旧架构"速度优先+头EMA追踪速度": EMAτ/trust门(35~70%巡航)/ω钳使头恒滞后
+            // 速度 — 转向期滞后最大=俯视抢食45°斜穿鼠标/点击驱散身体指向屏幕四角
+            // (径向逃散+~45°体偏)/群游转弯持续侧歪的统一根因(实测静态中位偏差
+            // 10°~88°随群转向相位波动, 27%鱼>30°)。
+            // 修: 上块yaw状态机(读【投影前】vel=行为转向意图)更新头朝向后, 此处把
+            // 速度【水平分量】方向精确钉到当前yawVel(速率与垂直分量保持) ⇒
+            // 头≡运动方向按构造恒成立(任意视角/速度/trust状态零例外); 行为力
+            // (seek/分离/软推)只改速率与下帧转向目标, 速度噪声不再旋转路径
+            // (被投影吸收=抗噪反而增强); 转弯弧线=头角速度轨迹(车模型运动学)。
+            // 水平面按锚系(与yaw公式L3200/L3392同源): 锚90°(内置鱼,俯视水面)
+            // =屏幕xy; 锚0°(动态鱼,平视) =屏幕xz。0.5pxS地板防零向量。
+            {
+                float kPjF = sin(camPitchAngF);
+                if(abs(kPjF) > 0.5){
+                    float sPjF = length(vel.xy);
+                    if(sPjF > 0.5 * pxS)
+                        vel.xy = vec2(-sin(yawVel), cos(yawVel)) * sPjF;
+                } else {
+                    float sPjF = length(vel.xz);
+                    if(sPjF > 0.5 * pxS)
+                        vel.xz = vec2(-sin(yawVel), -cos(yawVel)) * sPjF;
+                }
             }
 
             // === Banking roll: 转弯倾斜 (飞鸟同构; 屏幕XY转向面, 物种增益bankG) ===
