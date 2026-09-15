@@ -3,7 +3,8 @@
 // debug_server.h — #1815 --debug-server [port] HTTP 远程调试服务
 //
 // 端点:
-//   GET  /                    → 端点说明 JSON
+//   GET  / | /help[?pretty=1] → #1911 帮助: 全部端点+RPC域+说明
+//                                (HTTP无参数默认返回help; pretty=1 缩进排版)
 //   GET  /health              → {status, version, uptime}
 //   GET  /env[?prefix=x]      → Env 全量值快照(可选前缀过滤)
 //   GET  /env/<name>          → 单字段值

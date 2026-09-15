@@ -52,6 +52,7 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 
 | 端点 | 说明 |
 |---|---|
+| `GET /` \| `GET\|POST /help[?pretty=1]` | **#1911 帮助**: 全部HTTP端点+RPC域(每域全部op)+说明+lua API概览+客户端用法; HTTP无参数默认返回help; `?pretty=1` 2空格缩进(浏览器友好) |
 | `GET /health` | 存活/版本/exeDir/uptime |
 | `GET /actions` | 全部可调用UI动作清单(内置77+插件, 含desc/category) |
 | `POST /action/<name>` | **同步触发**UI动作(主线程执行完才返回, 测试友好) |

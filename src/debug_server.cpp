@@ -110,13 +110,15 @@ bool sendAll(SOCKET s, const char* data, size_t len) {
     return true;
 }
 
-void sendJson(SOCKET s, int httpStatus, const nlohmann::json& j) {
+void sendJson(SOCKET s, int httpStatus, const nlohmann::json& j,
+              bool pretty = false) {
     // #1877修复: dump全程异常装甲 — json含非法UTF-8(如LuaJIT错误消息截断
     // 多字节字符)时 strict dump 抛 type_error 316, 之前直穿HTTP线程导致
     // terminate→abort 杀死整个进程; 现降级为 replace 错误处理器重试。
+    // #1911: pretty=true → 2空格缩进(?pretty=1, 浏览器阅读友好); 缺省紧凑。
     std::string body;
     try {
-        body = j.dump(-1, ' ', false,
+        body = j.dump(pretty ? 2 : -1, ' ', false,
                       nlohmann::json::error_handler_t::replace);
     } catch (const std::exception& e) {
         body = std::string("{\"error\":\"response encode failed: ") +
@@ -198,6 +200,129 @@ nlohmann::json handleLuaExec(const std::string& code, int timeoutMs) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+}
+
+// ----------------------------------------------------------------------------
+// #1911(风主): /help — 所有接口+说明 (GET / 无参数默认返回本帮助)
+// 内容与 handleClient 路由、fccRpcDispatch 域一一对应; 端点/域增删时同步
+// 维护本表(单一事实来源, 防漂移)。
+// ----------------------------------------------------------------------------
+nlohmann::json buildHelpJson() {
+    using nlohmann::json;
+    json h;
+    h["service"] = "fcc debug-server";
+    h["version"] = std::string(FCC_VERSION_STR);
+    h["port"] = s_port.load();
+    h["note"] =
+        "所有响应 JSON 带 CORS 头, Connection: close; 服务仅在显式传 "
+        "--debug-server [port] 时启动(调试模式), 绑定全部网卡";
+
+    // ---- HTTP 端点 ----
+    json eps = json::array();
+    auto ep = [&eps](const char* method, const char* path, const char* desc) {
+        eps.push_back({{"method", method}, {"path", path}, {"desc", desc}});
+    };
+    ep("GET", "/", "帮助: 全部接口+说明 (与 /help 相同; #1911)");
+    ep("GET|POST", "/help[?pretty=1]",
+       "帮助: 全部HTTP端点+RPC域+说明 (pretty=1 → 2空格缩进排版, 浏览器"
+       "阅读友好; #1911)");
+    ep("GET", "/health", "存活检查: {status, version, app.*}");
+    ep("GET", "/actions",
+       "全部可调用UI动作清单(内置keybind+插件, 含desc/category)");
+    ep("POST", "/action/<name>",
+       "同步触发UI动作(主线程执行完才返回; 语义=键盘keybind, 覆盖所有模式"
+       "所有UI功能, 自动化测试友好)");
+    ep("GET", "/screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
+       "渲染帧区域抓取(只截fcc自渲染内容; 无坐标参数默认=图片显示区"
+       "viewer.imgRect; 默认PNG, fmt=bmp=24bpp兼容)");
+    ep("GET", "/fs_screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
+       "全屏粒子(FS)层区域抓取(独立RT+DComp合成层, /screenshot 抓不到)");
+    ep("GET", "/env[?prefix=]",
+       "Env全量快照(可选前缀过滤: config. / viewer. / app.)");
+    ep("GET", "/env/<name>", "读单字段: {name, value}");
+    ep("POST", "/env/<name> (body=JSON值)",
+       "热写字段(同设置面板路径; 只读/不存在/类型不符报错)");
+    ep("POST", "/lua (body=lua代码, ?timeout=ms)",
+       "异步执行lua → {ok, output}(print输出+返回值; timeout缺省15s上限"
+       "120s)");
+    ep("GET|POST", "/rpc/<domain>/<op> (body=JSON参数)",
+       "通用RPC(域清单见rpc_domains; GET适合只读查询)");
+    ep("GET|POST", "/restart[?args=<新参数>|body={\"args\":...}]",
+       "重启进程(默认原命令行重放; 2s延迟后新实例接管, workdir保留)");
+    ep("GET|POST", "/model_render?src=fbx|particle&...",
+       "单模型渲染PNG直出(GET query或POST JSON body; 参数同rpc "
+       "model.render: 视角yaw/pitch/dist/fov/光照/w/h/path_out等)");
+    h["endpoints"] = std::move(eps);
+
+    // ---- RPC 域(/rpc/<domain>/<op> 与 lua fcc.rpc 共用) ----
+    json doms = json::array();
+    auto dom = [&doms](const char* name, const char* desc, json ops) {
+        doms.push_back({{"domain", name},
+                        {"desc", desc},
+                        {"ops", std::move(ops)}});
+    };
+    dom("app", "应用信息/重启/截图/安全退出/多语言",
+        {"info", "restart", "screenshot", "screenshot_file", "exit", "i18n"});
+    dom("env", "Env字段读写(config.* 193字段全热改; viewer.*/app.* 只读)",
+        {"get", "set", "list", "dump"});
+    dom("ui",
+        "UI动作(=键盘keybind同路径): actions清单 / trigger异步(下一帧) / "
+        "trigger_sync同步(默认500ms超时)",
+        {"actions", "trigger", "trigger_sync"});
+    dom("overlay",
+        "属性线框(kind: cloth/water/sky/ground/prop/ornament/face/forest/"
+        "grass; points=归一化坐标[[x,y]...]左上原点, rect=true→4角点矩形; "
+        "修改自动触发布料rebuild)",
+        {"kinds", "list", "add", "remove", "clear", "set_kind", "set_inverted",
+         "set_points", "set_physics"});
+    dom("particle",
+        "粒子系统查询/控制/发射器/贴图/网格(粒子owner线程路由已内置)",
+        json::array({"info", "select_type", "select_variant", "emitters.add",
+                     "emitters.remove", "emitters.update", "emitters.clear",
+                     "set_mouse_attract", "set_params", "get_params",
+                     "set_panel_params", "set_pixels", "set_mesh",
+                     "set_mesh_fbx", "set_texture_fbx", "model_to_particle",
+                     "restore_mesh", "register_type", "unregister_type",
+                     "register_variant", "ensure_slots", "kill_type",
+                     "kill_all", "world_info", "mesh_info", "fs_list",
+                     "dump_mesh", "dump_particles", "slot_info",
+                     "atlas_debug", "export_atlas"}));
+    dom("fbx",
+        "FBX模型加载/动画播放/材质相机/网格解析(viewer类op走主线程; "
+        "mesh组解析=独立场景不碰viewer)",
+        json::array({"load", "unload", "info", "model_list", "anim_list",
+                     "pause", "speed", "loop", "seek", "anim", "orbit",
+                     "auto_rotate", "pbr", "cam", "clear_color",
+                     "mesh_snapshot", "mesh_groups", "mesh_verts",
+                     "mesh_release", "model_to_particle"}));
+    dom("media", "媒体播放/立体声/VR投影(#1863)",
+        {"status", "set_stereo", "set_vr_view", "set_fov", "set_out_proj"});
+    dom("shader",
+        "GLSL运行时注入+热重载(args={hook, code}, code空=清除; 源标记行"
+        "替换, ≤500ms经热重载组重建生效)",
+        {"set_inject", "info"});
+    dom("fs", "全屏粒子(FS)层: 发射器清单/截图(png_b64或写文件)/atlas导出",
+        {"list", "screenshot", "export_atlas"});
+    dom("model",
+        "模型浏览/离屏渲染(#1877; 场景缓存与fbx.mesh_groups共用; 返回ptr/"
+        "b64两形态, /model_render端点同源)",
+        json::array({"fbx_load", "fbx_list", "fbx_model", "fbx_anim", "render",
+                     "buf_release", "fbx_release"}));
+    h["rpc_domains"] = std::move(doms);
+
+    // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----
+    h["lua_api"] = json::array({
+        "fcc.action(name) / fcc.action_sync(name, timeoutMs) — UI动作",
+        "fcc.rpc(domain, op, argsTable) — 通用RPC直通(全部域)",
+        "fcc.env_get(name) / fcc.env_set(name, value) — Env读写",
+        "fcc.actions() / fcc.config_get/set / fcc.show_toast / "
+        "fcc.viewer_*() / fcc.video_*() / fcc.http_get/post",
+        "fcc.exit() — 安全退出(配置落盘/资源回收)",
+    });
+    h["client"] =
+        "fcc_cli.exe --host <ip:port> --lua \"<lua代码>\" — 远程单命令客户端"
+        "(不开窗口, 打印结果即退出)";
+    return h;
 }
 
 // ----------------------------------------------------------------------------
@@ -295,23 +420,11 @@ void handleClient(SOCKET client) {
              body.size());
 
     // ---- 路由 ----
-    if (isGet && path == "/") {
-        nlohmann::json info;
-        info["service"] = "fcc debug-server";
-        info["version"] = (const char*)FCC_VERSION_STR;  // 外部未定界数组需显式指针化
-        nlohmann::json eps = nlohmann::json::array({
-            "GET /health", "GET /env?prefix=", "GET /env/<name>",
-            "POST /env/<name> (body=JSON value)",
-            "POST /lua (body=code, ?timeout=ms)",
-            "POST /rpc/<domain>/<op> (body=JSON args)",
-            "GET /actions",
-            "POST /action/<name>",
-            "GET|POST /restart[?args=|body={\"args\":...}] (#1873 重启进程)",
-            "GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
-            "GET|POST /fs_screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
-            "GET|POST /model_render?src=fbx|particle&... (#1877 单模型渲染PNG)"});
-        info["endpoints"] = std::move(eps);
-        sendJson(client, 200, info);
+    // #1911(风主): /help — 所有接口+说明; GET / 无参数默认返回帮助。
+    // (浏览器/客户端零知识冷启动即可自发现全部能力)
+    if (path == "/help" || (isGet && path == "/")) {
+        sendJson(client, 200, buildHelpJson(),
+                 queryParam("pretty") == "1");
         return;
     }
     // #1826: UI动作编程调用 — GET /actions 列出全部可调用动作(内置keybind +
