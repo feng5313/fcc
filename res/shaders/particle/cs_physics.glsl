@@ -706,6 +706,9 @@ void main(){
     // 切向orbitSign=正值分两团根因, 改emitter派生=整群同向绕行)。
     vec2 fishSteerDir2 = vec2(0.0);
     float fishSteerW = 0.0;
+    // #1909R2b: 视补偿后的鼠标S系坐标(鼠标块写入; 群锚点导向/鱼块消费;
+    // 默认Δ=0时=uMouse.xy恒等)
+    vec2 fishMouseCpS = uMouse.xy;
     // #1790R3: fishSteerOrbit编码 — [0,1]=驱离/穿掠敏捷段转身权重(0=纯直线
     // 冲刺, 1=吸引回转绕弧); +2.0偏移=吸引语义(消费端解码orb=w-2·attr, 省
     // 独立flag寄存器 — 全kernel寄存器压力敏感: 附加局部数组曾致鸟/雹2×回归)
@@ -714,7 +717,32 @@ void main(){
     // 全体成员同值=编队一致; 无状态纯函数, 行为目标级无速度/位置硬改)
     float fishMouseAttract = 0.0;
     if(type==16u || type==5u || type==6u){
+        // === #1909R2b(风主#8780): 真3D鼠标视补偿 ===
+        // 视角θ下光标是视线不是S系点(世界随Rx(Δ)刚体旋转, Δ=θ−锚角: 内置
+        // 鱼群锚90°/动态鱼·鸟·昆虫锚0°) — 光标按本粒子当前视深
+        // zV=[Rx(Δ)·pos].z 反变换回S系(鱼在VS还有depthShift, 量级±9px忽略):
+        // 任意视角鱼群/鸟/昆虫都聚拢到光标的【屏幕】位置(默认Δ=0恒等=原行为)。
         vec2 mousePos = uMouse.xy;
+        {
+            int emIdVc = int(p.extra.y);
+            if(emIdVc >= 0 && emIdVc < uEmitterWindCount){
+                float tVc = clamp(emitters[emIdVc].viewParams.x, 0.0, 1.0);
+                bool wfVc = emitters[emIdVc].viewParams.y > 0.5;
+                bool swVc = emitters[emIdVc].viewParams.w > 0.5;
+                if(wfVc && abs(tVc - 0.5) < 0.001) tVc = 0.0;  // 水面鱼未动滑条=俯视(同VS)
+                if(swVc) tVc = 0.5;                            // 特写展台=平视(同VS)
+                float angVc = (tVc < 0.5) ? mix(1.5708, 0.0, tVc*2.0)
+                                          : mix(0.0, -1.5708, (tVc-0.5)*2.0);
+                float anchorVc = (type==6u && !aliasP && !swVc) ? 1.5708 : 0.0;
+                float dVc = angVc - anchorVc;
+                if(abs(dVc) > 1e-5){
+                    float cdVc = cos(dVc), sdVc = sin(dVc);
+                    float zVv = pos.y*sdVc + pos.z*cdVc;    // 本粒子视深=[Rx(Δ)pos].z
+                    mousePos = vec2(uMouse.x, uMouse.y*cdVc + zVv*sdVc);
+                }
+            }
+        }
+        fishMouseCpS = mousePos;   // #1909R2b: 补偿值供群锚点导向/鱼块消费
         float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
         // #1699R9d(风主#8039): 水面线框内的鱼群 — 鼠标吸引/驱散/点击散开
         // 忽略水面范围外的鼠标事件 (鼠标不在水内→整个交互块跳过):
@@ -1899,19 +1927,24 @@ void main(){
         // === #1909R2(风主#8778/#8780): 鱼行为/朝向参考系 = 【锚点世界系】(恒定) ===
         // camPitchAngF 语义变更: 旧=实时视角θ(#1778"绕X只转mesh姿态"+#1802 yaw
         // 按θ拆分 → 滑条一动鱼世界姿态随θ扭转=头恒贴屏幕运动=伪3D, 旧自注释为证);
-        // 新=锚角(水面鱼90°俯视水面板/鱼缸·特写0°平视屏面), 视角无关 —
-        // 与VS真3D配套(pos环绕Rx(θ−锚), mesh终角Rx(θ), heading锚系) → 鱼体
-        // 刚体随世界转, 游向≡体轴任意视角; 默认(θ=锚)与旧值严格相等零回归。
+        // 新=锚角(视角无关) — 与VS真3D配套(pos环绕Rx(θ−锚), mesh终角Rx(θ),
+        // heading锚系) → 鱼体刚体随世界转, 游向≡体轴任意视角; 默认(θ=锚)与旧值
+        // 严格相等零回归。
+        // R2b(#8780回归): 锚角按【类型默认视图】推导(与waterF无关) — 内置鱼群
+        // (原始type=6, !aliasP)默认va=0俯视 → 锚90°(水面板世界系); 动态鱼类别
+        // (behavior=6扩展, 默认va=0.5平视) → 锚0°; 特写展台 → 0°。旧R2按
+        // waterF取角: 非水域图片锚0°而θ默认90° → camEff=90°整校旋转=#8780
+        // "轴向偏向/鼠标吸引集中到y平面"根因。
         // 消费点: mode3行进向拆分/垂直带衰减viewCosF/yaw目标azYawF — 全部
         // 钉在鱼自己的世界系(真3D行为语义)。
         float camPitchAngF = 0.0;   // #1909R2: 语义=锚角(见上), 沿用名兼容消费点
-        float viewCosF = 1.0;       // 锚系Y带衰减: 水面鱼0(俯视锚) / 鱼缸1(平视锚)
+        float viewCosF = 1.0;       // 锚系Y带衰减: 内置鱼0(俯视锚) / 动态鱼1(平视锚)
         {
             int emIdCp = int(p.extra.y);
             if(emIdCp >= 0 && emIdCp < uEmitterWindCount){
                 bool showAnchorF = emitters[emIdCp].viewParams.w > 0.5;   // 特写=平视锚(同VS)
-                bool waterAnchorF = emitters[emIdCp].viewParams.y > 0.5;  // 水面鱼=俯视锚
-                camPitchAngF = (waterAnchorF && !showAnchorF) ? 1.5708 : 0.0;
+                bool builtinAnchorF = !aliasP;   // 原始type=6内置鱼群(默认va=0俯视)
+                camPitchAngF = (builtinAnchorF && !showAnchorF) ? 1.5708 : 0.0;
                 viewCosF = cos(camPitchAngF);
             }
         }
@@ -2324,7 +2357,7 @@ void main(){
                            * (uBoundsMax.x - uBoundsMin.x) * 0.5
                            * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
                            * uMouseRadiusScale.x;
-                vec2 aDv = uMouse.xy - anchorF.xy;
+                vec2 aDv = fishMouseCpS - anchorF.xy;   // #1909R2b: 视补偿鼠标
                 float aD = length(aDv);
                 if(aD > 1.0){
                     if(fishMouseAttract > 0.0){
