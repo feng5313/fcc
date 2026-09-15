@@ -3393,6 +3393,12 @@ void main(){
                           + kPitE * abs(kPitE) * length(vel.xy);
                 float pitchPrevE = p.typeColor.z + 4.0;   // 解码(首帧-4+4=0)
                 float pitchTgtE = atan(upE, max(plE, 1.0));
+                // #1873R18(#8774 idle态斜身漂移根治): 低速信任门 — idle/悬停
+                // 鱼plE→0, atan分母地板1px/s使vy残余噪声放大成大俯仰角
+                // (斜身游姿); 按物种巡航12%~35%平滑锁零(内置鱼fishCruiseF=0
+                // 阈值恒0=零回归), 真实垂直机动(plE高)俯仰表达不变。
+                pitchTgtE *= smoothstep(0.12 * fishCruiseF * pxS,
+                                        0.35 * fishCruiseF * pxS, plE);
                 pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * 2.5);
                 pitchPrevE = clamp(pitchPrevE, -1.05, 1.05);
                 // R8c: 软死区校准(风主"只会完全水平活动"纠正) — R8b死区(3.4°~
