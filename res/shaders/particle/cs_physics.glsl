@@ -816,7 +816,9 @@ void main(){
             float rOM = mix(h3a, h3b, fI);
             float bodyL71 = size * spScL * 1.75 * max(screenScale, 0.05);
             float imgW71 = uBoundsMax.x - uBoundsMin.x;
-            fishO3 = clamp((1.5 + 1.7 * rOL) * bodyL71, 30.0, imgW71 * 0.28);
+            // #1873R15(风主"游过鼠标3~8个身长后才回转掉头"): O3=3.0+5.0×
+            // rOL(旧1.5+1.7=1.5~3.2身长, 越过鼠标即减速回转观感"减速太早")
+            fishO3 = clamp((3.0 + 5.0 * rOL) * bodyL71, 60.0, imgW71 * 0.34);
             fishOrbSide71 = rOS * 2.0 - 1.0;            // 连续侧向(无符号阶跃)
             fishOrbMag71 = mix(0.785, 1.571, rOM);      // 回转侧偏45°~90°
             fishLead71 = fishOrbSide71 * (0.5 + 0.6 * rOM);  // 前导δ=±28~63°
@@ -3303,8 +3305,11 @@ void main(){
             if(fishStatic){
                 pitch = 0.30;   // 特写悬停轻摆
             } else {
-                float turnRF = abs(yawStepF) / max(dt, 1e-4);
-                float turnEffF = max(clamp(turnRF / 2.2, 0.0, 1.0), turnBstF);
+                // #1873R15: turnEffF=turnBstF(需求∪执行率) — 删除瞬时
+                // turnRF(|yawStep|/dt)项: yaw EMA目标噪声尖峰直接进beatTgt=
+                // 单帧甩尾爆发(空摆残留根因); 执行率(clamp(ω/1.5+0.25))已
+                // 承载ω语义且经需求项门控, 噪声不再直通。
+                float turnEffF = turnBstF;
                 // #1873R7(#8774复检"背鳍/尾鳍摆动跳变"根治): beatE自EMA低通 —
                 // 旧版瞬时值直接写槽: kinCF=速度噪声直接进包络(VS envT/foldT),
                 // 低速带(噪声/速度比大)beatET呼吸→整鱼摆幅帧间忽大忽小=摆动

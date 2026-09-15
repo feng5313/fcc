@@ -3041,6 +3041,12 @@ void ParticleUI::renderUI() {
               if (pSliderWasHovered() && !pp.tip.empty())
                 ImGui::SetTooltip("%s", _(pp.tip.c_str()));
               *val = std::clamp(*val, pp.minV, pp.maxV);
+              // #1873R15(风主"鼠标吸引>0应是吸引, 点击才驱散"): 动态类型
+              // vfxC滑条拖动时同步mouseAttract_(与内置鱼群L3061同语义) —
+              // 旧版只写vfxC_, mouseAttract_停留声明默认值, 用户拉正滑条
+              // CPU仍负值驱散模式=极性失联根因。
+              if (val == &vfxC_)
+                mouseAttract_ = vfxC_;
             }
           }
           // #1699 鱼群
