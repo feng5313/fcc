@@ -980,7 +980,18 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             for (int i = 0; i < m->varCapacity; i++) {
                 json v;
                 std::string nm = (i < n) ? names[i] : "";
-                v["cn"] = nm.empty() ? nullptr : nm;
+                // ★#1873修复(strlen(NULL)崩溃): 三目 `nm.empty() ? nullptr : nm` 的
+                // 共同类型=std::string(nullptr→const char*→string隐式链), 编译器生成
+                // `std::string(nullptr)` → 内联strlen(NULL)→C0000005。动态类型变体
+                // 未注册时(nm空)100%复现(如鱼缸register_type后变体延迟注册窗口)。
+                // 实证: VEH崩溃文件每条=ExceptionAddress fcc.exe+0x596641(strlen
+                // 内部), 调用链rva 0x3BDD3D=rpcParticle动态循环本行。与静态循环
+                // (L941 if/else版, 前人已修同款)对齐。
+                if (nm.empty()) {
+                    v["cn"] = nullptr;
+                } else {
+                    v["cn"] = nm;
+                }
                 int slot = variantAtlasSlot(m->texBase, i);   // own-domain: base+i
                 v["slot"] = slot;
                 // #1873(风主13:52): 变体尺寸默认/滑条上限(诊断/验收用)
