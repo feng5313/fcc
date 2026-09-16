@@ -31,6 +31,7 @@ layout(std430, binding = 2) coherent buffer Counters {
     uint bioGridless;  // [83] #1915: 网格占位失败数(满格新生儿, CPU每帧清零)
     uint bioBlocked;   // [84] #1915: 满格移动拒绝数(滑动/回退)
     uint bioEaten;     // [85] #1915: 被捕食消亡数(生态循环指标)
+    uint bioSlotsPeak; // [86] #8832: 当前帧最大单鱼占用格数(atomicMax, 大鱼分段占用指标)
 };
 
 layout(std140) uniform Env {
@@ -281,12 +282,9 @@ void main(){
         if(p.rotation.z>0.0){
             // #1915 生物网格: 孤儿回收安全网释放槽位 (正常死亡在帧末dead分支已
             // 释放并清owner; 此处兜底撕裂/异常路径残留。CAS只释放仍属于自己的槽)
+            // #8832: 多格占用版本(体轴分段多槽)
             if(uBioGrid.x > 0.5){
-                uint ownOr = bioOwner[idx];
-                if(ownOr != 0u){
-                    bioRelease((ownOr - 1u) >> 2, int((ownOr - 1u) & 3u), idx + 1u);
-                    bioOwner[idx] = 0u;
-                }
+                bioReleaseOwner(idx + 1u, idx);
             }
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
@@ -2554,12 +2552,35 @@ void main(){
                 // 删除注记), 全员一致=编队整体绕岸不打架。
                 if(waterAt3(anchorF.xy) < 0.5){
                     vec2 toA8 = anchorF.xy - boundsCnF.xy;
+                    bool okA8 = false;
                     for(int kA8 = 0; kA8 < 8; kA8++){
                         float tA8 = pow(0.75, float(kA8 + 1));
                         vec2 pA8 = boundsCnF.xy + toA8 * tA8;
                         if(waterAt3(pA8) >= 0.5){
                             anchorF.xy = pA8;
+                            okA8 = true;
                             break;
+                        }
+                    }
+                    // #1915-R2(风主"鱼群角落/边缘聚集"): 收缩全败(域心深陆, 如
+                    // mode0域心=世界域心恰在桥/岛上)→旧版保持让行位置=锚点滞留
+                    // 图外岸区=群目标恒在图外=鱼贴边堆积根源(实测mode0 35%贴边,
+                    // x=-532精确钳位带)。修: 8向找最高水值方向, 沿该向径向步进
+                    // (420px/8步=52.5px)找首个水点拉锚点 — 全向无水(420px内皆
+                    // 陆)保持原位(下游目标收缩兜底, 语义不变)。
+                    if(!okA8){
+                        float bVA = -1.0; vec2 bDA = vec2(0.0);
+                        for(int kA9 = 0; kA9 < 8; kA9++){
+                            float aA9 = float(kA9) * 0.7853982;
+                            vec2 dA9 = vec2(cos(aA9), sin(aA9));
+                            float vA9 = waterAt3(anchorF.xy + dA9 * 420.0);
+                            if(vA9 > bVA){ bVA = vA9; bDA = dA9; }
+                        }
+                        if(bVA > 0.0){
+                            for(int kA2 = 1; kA2 <= 8; kA2++){
+                                vec2 pA2 = anchorF.xy + bDA * (420.0 * float(kA2) / 8.0);
+                                if(waterAt3(pA2) >= 0.5){ anchorF.xy = pA2; break; }
+                            }
                         }
                     }
                 }
@@ -2679,13 +2700,16 @@ void main(){
             // ③ 捕食/躲避 (体型比阈值互判; 特写展台豁免保构图)
             if(uBioGrid.y > 0.5 && !schoolShow){
                 if(bioThreatD < 1e8){
-                    // 躲避: 背离捕食者 — 近距(≤4×其体长)全额惊逃力+期望速度
-                    // ×1.5冲刺; 被捕获(≤eatScale×其体长)猎物自灭(deathScale淡出,
-                    // 配额归还→发射器重生=捕食压力下种群动态平衡)。
+                    // 躲避: 背离捕食者 — 近距(≤4×其体长)全额惊逃力+期望速度冲刺;
+                    // #8832: 小型鱼自动避让大型鱼加速逃离 — 恐慌系数按体型悬殊度
+                    // 加权(threatLen/myLen比越大=天敌越庞大, 逃逸力与冲刺越强,
+                    // 体型相近的普通竞争仅基础强度)。
                     float urgBg = clamp(1.0 - bioThreatD / max(4.0 * bioThreatLen, 1.0),
                                         0.0, 1.0);
-                    accel -= bioThreatDir * (420.0 + 780.0 * urgBg);
-                    maxSpdF *= 1.0 + 0.5 * urgBg;
+                    float panicBg = clamp((bioThreatLen / max(bioMyLen, 1.0) - uBioGrid.z)
+                                          * 0.6, 0.0, 1.8);
+                    accel -= bioThreatDir * (420.0 + 780.0 * urgBg) * (1.0 + 0.6 * panicBg);
+                    maxSpdF *= 1.0 + (0.5 + 0.5 * panicBg) * urgBg;
                     if(bioThreatD < bioEatD && life > 0.5){
                         // 仅首次命中计数(life>0.5门槛防持续贴邻期间每帧重复累加)
                         atomicAdd(bioEaten, 1u);
@@ -2702,6 +2726,49 @@ void main(){
             }
         }
 
+        // === #1915-R2(风主"鱼群角落/边缘聚集"根治): 图边软域+图外自愈 ===
+        // 背景: #8413-5图边放行(waterAt3贴边求值=水面延续, 零梯度)+#8413-7
+        // 废除全模式出图销毁(防洄游外群流血失员) → 图外成为"零梯度零推力
+        // 零销毁"三不管区: ①密集分离力净外推(窄水带80鱼实测48-55%漂出图,
+        // x=-1020→-4842持续左漂) ②mode0/2锚点域大半在图外(收缩失败锚点滞留
+        // 岸区) → 鱼群永久滞留图外+贴图边堆积(x=±532精确钳位带)。
+        // 方案(软域, 不瞬杀不硬钳=零流血零回归): mask激活的非mode3鱼, 图内
+        // 近边带(≤90px)按穿入深度渐强的内向行为力(accel, 过下方游动力二次
+        // 积分→heading-first自然转向, 直接改vel会被航向状态机重定向吞掉);
+        // 图外向图心回拉+一阶速度阻尼(力语义, 鱼减速折返)。图边穿越自由度
+        // 保留(推力温和, 洄游mode3恒向豁免/特写展台豁免)。锚点侧配套: 域心
+        // 收缩全败→8向径向探测回水(上方锚点块)。
+        // 门控=uWaterMaskActive(场景级, 非inWaterF发射盒关联) — mode2发射盒
+        // 整体图外时出生fallback进水域(#1915-R2), 但inWaterF=false → 旧门控
+        // 漏掉这批鱼(实测30/30全部y出界无约束)。
+        if(uWaterMaskActive > 0.5 && fishModeF != 3 && !schoolShow){
+            vec2 rHE2;
+            vec2 lE2 = maskLocal19(pos.xy, rHE2);
+            float dxE = rHE2.x - abs(lE2.x);   // 距图边带符号(图外<0)
+            float dyE = rHE2.y - abs(lE2.y);
+            if(dxE < 90.0 || dyE < 90.0){
+                float wxE = clamp((90.0 - dxE) / 90.0, 0.0, 1.0);
+                float wyE = clamp((90.0 - dyE) / 90.0, 0.0, 1.0);
+                // 内法向(mask局部旋转系): 朝图心=-(sign(lx),sign(ly));
+                // 逆旋转回鱼域系(maskLocal19逆变换同waterAt3):
+                // d=(c*lx−s*ly, s*lx+c*ly), pos.y增=−Δdy
+                vec2 nLocE = vec2(-sign(lE2.x) * wxE, -sign(lE2.y) * wyE);
+                vec2 nAccE = vec2(
+                    uWaterMaskCosSin.x * nLocE.x - uWaterMaskCosSin.y * nLocE.y,
+                    -(uWaterMaskCosSin.y * nLocE.x + uWaterMaskCosSin.x * nLocE.y));
+                // #1915-R3b: 图外推力随出界深度渐强(每200px+100%, 上限×3) —
+                // 恒300时深出界平衡点停在图边外170px(分离力挤出vs回拉均势,
+                // 实测左缘-670集群15条); 深度渐强把平衡点压回带内。
+                float depE = max(-dxE, -dyE);
+                float overE = 1.0 + clamp(depE / 200.0, 0.0, 2.0);
+                accel.xy += nAccE * 300.0 * overE;
+                if(dxE < 0.0 || dyE < 0.0){
+                    // 图外滞留: 水平速度一阶阻尼(力语义0.8/s) — 止漂+折返
+                    accel.xy -= vel.xy * 0.8;
+                }
+            }
+        }
+
         // === #1768R2 水平近边回拉 (与飞鸟同构) ===
         // 边缘带(>0.70域)内目标xy向域心回拉0.35×ext(k²平滑) — 走廊自然弧线折返,
         // 根治小域"目标钳到边缘=直奔墙硬钳反弹vx翻转"的左右来回; mode3恒向豁免
@@ -2713,6 +2780,27 @@ void main(){
             vec2 eXYF = max(vec2(boundsExtF.x, boundsExtF.y), vec2(1e-3));
             vec2 pullF = clamp((abs(relXYF) - 0.70*eXYF) / (0.30*eXYF), vec2(0.0), vec2(1.0));
             targetF.xy -= sign(relXYF) * pullF * pullF * 0.35 * eXYF;
+        }
+
+        // === #1915-R3: 单鱼目标水域收缩 ===
+        // mode0/1/2单鱼目标域=发射盒/世界域 — 盒整体在图外/岸上时目标恒在
+        // 水外(mode2发射盒@(0,-800)图外实测: seek持续拉鱼出图底, 30/30全部
+        // y出界, 图边软域300回拉被seek盖过)。修: 目标落在岸/图外(waterAt3<
+        // 0.5)时从**鱼位置**向目标方向黄金收缩到水内(鱼→目标路径首个水点=
+        // 自然巡游目标; 起点鱼在水内保证收敛, 域心版会因域心深陆全败);
+        // 全败保持原目标(无水场景零回归)。群成员目标=锚点+槽位(锚点已有
+        // 岸界让行+域心收缩+8向回水, 不走本块防双收缩打架)。
+        if(fishModeF != 3 && !schoolShow && !isSchool && uWaterMaskActive > 0.5){
+            if(waterAt3(targetF.xy) < 0.5){
+                vec2 toTE3 = targetF.xy - pos.xy;
+                if(dot(toTE3, toTE3) > 1.0){
+                    for(int kTE3 = 0; kTE3 < 8; kTE3++){
+                        float tTE3 = pow(0.75, float(kTE3 + 1));
+                        vec2 pTE3 = pos.xy + toTE3 * tTE3;
+                        if(waterAt3(pTE3) >= 0.5){ targetF.xy = pTE3; break; }
+                    }
+                }
+            }
         }
 
         // === 单鱼目标=全视角3D (水平转向+y带引导+z深度带) ===
@@ -3287,18 +3375,37 @@ void main(){
                         }
                     }
                 } else if(!(fishModeF==2 && inWaterF)){
-                    float yLoF = boundsCnF.y - boundsExtF.y;
-                    float yHiF = boundsCnF.y + boundsExtF.y;
-                    float xLoF = boundsCnF.x - boundsExtF.x;
-                    float xHiF = boundsCnF.x + boundsExtF.x;
-                    // #1869(风主#8621"原地快速旋转/抖动")R2b: 速度硬翻转(abs=
-                    // 负值变正=完全反弹)→法向分量清除(负值归零=沿边滑行) —
-                    // 旧翻转+seek持续外拉+位置钳=边界处速度每帧正负翻转=
-                    // 原地抖动+急转弯(数值模拟: 事件61→0)
-                    if(pos.y < yLoF){ pos.y = yLoF; vel.y = max(vel.y, 0.0); }
-                    if(pos.y > yHiF){ pos.y = yHiF; vel.y = min(vel.y, 0.0); }
-                    if(pos.x < xLoF){ pos.x = xLoF; vel.x = max(vel.x, 0.0); }
-                    if(pos.x > xHiF){ pos.x = xHiF; vel.x = min(vel.x, 0.0); }
+                    // #1915-R3: mode2盒与水域无交集时豁免盒钳 — fallback出生
+                    // 的鱼(水域, #1915-R2 cs_emit)会被盒钳硬拽回图外盒内(实测
+                    // 盒@(0,-800)图外: 30/30钉在盒上边y=-600 vel.xy=0 z撞带)。
+                    // 判定=盒中心+四角5点waterMaskAt(严格版图外恒0)全<0.5 —
+                    // ⚠禁用waterAt3(图外=贴边延续求值, 河贴图底边时图外盒点
+                    // 返回水值>0.5=误判盒有效); 盒部分在水→保持盒钳(原语义)。
+                    // 豁免后活动域由图边软域+目标水域收缩(#1915-R2/R3)接管。
+                    bool boxValidBg = true;
+                    if(fishModeF == 2 && uWaterMaskActive > 0.5){
+                        vec2 cBg = boundsCnF.xy;
+                        vec2 eBg = boundsExtF.xy;
+                        boxValidBg = (waterMaskAt(cBg) > 0.5
+                                   || waterMaskAt(cBg + vec2( eBg.x,  eBg.y)) > 0.5
+                                   || waterMaskAt(cBg + vec2(-eBg.x,  eBg.y)) > 0.5
+                                   || waterMaskAt(cBg + vec2( eBg.x, -eBg.y)) > 0.5
+                                   || waterMaskAt(cBg + vec2(-eBg.x, -eBg.y)) > 0.5);
+                    }
+                    if(boxValidBg){
+                        float yLoF = boundsCnF.y - boundsExtF.y;
+                        float yHiF = boundsCnF.y + boundsExtF.y;
+                        float xLoF = boundsCnF.x - boundsExtF.x;
+                        float xHiF = boundsCnF.x + boundsExtF.x;
+                        // #1869(风主#8621"原地快速旋转/抖动")R2b: 速度硬翻转(abs=
+                        // 负值变正=完全反弹)→法向分量清除(负值归零=沿边滑行) —
+                        // 旧翻转+seek持续外拉+位置钳=边界处速度每帧正负翻转=
+                        // 原地抖动+急转弯(数值模拟: 事件61→0)
+                        if(pos.y < yLoF){ pos.y = yLoF; vel.y = max(vel.y, 0.0); }
+                        if(pos.y > yHiF){ pos.y = yHiF; vel.y = min(vel.y, 0.0); }
+                        if(pos.x < xLoF){ pos.x = xLoF; vel.x = max(vel.x, 0.0); }
+                        if(pos.x > xHiF){ pos.x = xHiF; vel.x = min(vel.x, 0.0); }
+                    }
                 }
             }
 
@@ -3663,43 +3770,76 @@ void main(){
         // accel/roll/pitch/yawVel/yawStepF)。
         // @LUA_INJECT:cs_fish_behavior
 
-        // === #1915 生物网格槽位维护 — 移动约束 + 增量迁移 (claim-then-release) ===
+        // === #1915+#8832 生物网格槽位维护 — 多格占用 + 移动约束 + 增量迁移 ===
         // 需求#8831: 粒子移动不得进入槽位已满的立方格; 移动后把自身id+关键信息
         // (体型/种类=info槽)从旧格子槽位迁移到新格子槽位。
-        // 协议: ①同格=无操作 ②跨格=先CAS占新格(原子仲裁, 失败=满格拒绝),
-        // 成功后CAS释放旧格(只释放仍属于自己的槽) — 恒持有≥1槽位, 双鱼同时
-        // 迁入同格由CAS串行化(一胜一滑行)。③满格=不得进入: 依次尝试撤销单轴
-        // 移动分量(x/y/z, 沿满格面滑行), 全败整体回退到块首位置(速度保留,
-        // 邻域分离力疏散后下帧自解, 无死锁)。④出域=释放槽位转自由态。
-        // 首帧占位失败(出生堆积)的新生儿=gridless(计数bioGridless): 查询/约束
-        // 暂不生效, 出生拒绝(cs_emit满格重投)+分离力疏散后自动补位。
+        // 需求#8832: 中大型鱼沿体轴分段(体长/格对角线, 上限8段)占用多个立方格
+        // 各1槽; 游动时目标覆盖格集与新格集diff — 新增格全或无CAS占位(复杂寻格
+        // 算法: 失败回滚本次新占+逐轴滑行试探重算覆盖格集+全败整体回退posBegF)。
+        // 协议: ①格集不变=无操作 ②跨格=claimSet全或无(保留重叠旧占, 恒持≥1槽)
+        // 成功后释放不再覆盖的旧格。③满格=不得进入(滑行/回退, 速度保留, 分离力
+        // 疏散后下帧自解)。④整体出域=释放全部槽位转自由态; 段出域=该段不占格。
+        // 首帧占位失败(出生堆积)的新生儿=gridless(计数bioGridless): 出生拒绝
+        // (cs_emit覆盖格满格重投)+分离力疏散后自动补位。
         if(uBioGrid.x > 0.5 && !fishStatic){
-            uint ownBg = bioOwner[idx];
-            uint cellNewBg;
-            if(!bioCellOf(pos, cellNewBg)){
-                // 出域: 释放槽位 (域外自由态: 不约束不查询, 回域后重新占位)
-                if(ownBg != 0u){
-                    bioRelease((ownBg - 1u) >> 2, int((ownBg - 1u) & 3u), idx + 1u);
-                    bioOwner[idx] = 0u;
-                }
-            } else if(ownBg == 0u){
-                // gridless占位: 新生儿/回域鱼 (移动约束不适用 — 非"迁入"语义)
-                int sBg = bioClaim(cellNewBg, idx + 1u, bioPackInfo(bioMyLen, bioSpecies));
-                if(sBg >= 0){
-                    bioOwner[idx] = cellNewBg * 4u + uint(sBg) + 1u;
-                } else {
-                    atomicAdd(bioGridless, 1u);
-                }
+            uint pidBg = idx + 1u;
+            uint packBg = bioPackInfo(bioMyLen, bioSpecies);
+            // 体轴朝向: heading-first后头≡运动方向; 低速fallback +x
+            vec3 fwdBg = (length(vel) > 1.0) ? normalize(vel) : vec3(1.0, 0.0, 0.0);
+            uint cellsBg[BIO_SEGS];
+            int  nBg = 0;
+            if(!bioCoverCells(pos, fwdBg, bioMyLen, cellsBg, nBg)){
+                // 整体出域: 释放全部槽位 (域外自由态: 回域后重新占位)
+                bioReleaseOwner(pidBg, idx);
             } else {
-                uint cellOldBg = (ownBg - 1u) >> 2;
-                if(cellNewBg != cellOldBg){
-                    int sBg = bioClaim(cellNewBg, idx + 1u, bioPackInfo(bioMyLen, bioSpecies));
-                    if(sBg >= 0){
-                        // 迁移成功: id+info已落新格槽位, 释放旧格
-                        bioRelease(cellOldBg, int((ownBg - 1u) & 3u), idx + 1u);
-                        bioOwner[idx] = cellNewBg * 4u + uint(sBg) + 1u;
+                // 读旧owner格集(撕裂自愈: 与ids不一致的槽在release时CAS no-op)
+                uint oldBg[BIO_SEGS];
+                int  nOldBg = 0;
+                for(int k = 0; k < BIO_SEGS; k++){
+                    uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                    if(ow != 0u) oldBg[nOldBg++] = (ow - 1u) >> 2;
+                }
+                // 格集diff(双向): 新集中有旧集没有的格(需claim) 或 旧集中有新集
+                // 没有的格(收缩需释放多余槽 — 漏掉会槽位泄漏) → 需迁移
+                bool needMig = (nOldBg == 0);
+                for(int i = 0; i < nBg && !needMig; i++){
+                    bool inOld = false;
+                    for(int k = 0; k < nOldBg; k++)
+                        if(oldBg[k] == cellsBg[i]){ inOld = true; break; }
+                    if(!inOld) needMig = true;
+                }
+                for(int k = 0; k < nOldBg && !needMig; k++){
+                    bool inNew = false;
+                    for(int i = 0; i < nBg; i++)
+                        if(cellsBg[i] == oldBg[k]){ inNew = true; break; }
+                    if(!inNew) needMig = true;
+                }
+                if(!needMig){
+                    // 格集不变: 槽位与info不动 (体长/物种静态)
+                } else {
+                    int slotsBg[BIO_SEGS];
+                    if(bioClaimSet(cellsBg, nBg, pidBg, packBg, slotsBg)){
+                        // 迁移成功: 释放旧集中不在新集的槽, 写新owner表
+                        for(int k = 0; k < nOldBg; k++){
+                            bool keep = false;
+                            for(int i = 0; i < nBg; i++)
+                                if(cellsBg[i] == oldBg[k]){ keep = true; break; }
+                            if(!keep){
+                                uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                                if(ow != 0u) bioRelease(oldBg[k], int((ow - 1u) & 3u), pidBg);
+                            }
+                        }
+                        for(int i = 0; i < nBg; i++)
+                            bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] =
+                                cellsBg[i] * 4u + uint(slotsBg[i]) + 1u;
+                        for(int i = nBg; i < BIO_SEGS; i++)
+                            bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] = 0u;
+                        atomicMax(bioSlotsPeak, uint(nBg));
+                    } else if(nOldBg == 0){
+                        // gridless占位失败: 新生儿/回域鱼(满格堆积, 出生重投+疏散自愈)
+                        atomicAdd(bioGridless, 1u);
                     } else {
-                        // === 满格拒绝: 不得进入 — 轴向滑行/整体回退 ===
+                        // === 满格拒绝: 不得进入 — 轴向滑行试探(重算覆盖格集) ===
                         atomicAdd(bioBlocked, 1u);
                         bool slidBg = false;
                         for(int axBg = 0; axBg < 3 && !slidBg; axBg++){
@@ -3707,27 +3847,35 @@ void main(){
                             if(axBg == 0)      candBg.x = posBegF.x;   // 撤x移动保y/z
                             else if(axBg == 1) candBg.y = posBegF.y;   // 撤y移动保x/z
                             else               candBg.z = posBegF.z;   // 撤z移动保x/y
-                            uint cTryBg;
-                            if(bioCellOf(candBg, cTryBg) && cTryBg != cellNewBg){
-                                if(cTryBg == cellOldBg){
-                                    pos = candBg;          // 滑回自有格: 保留槽位
-                                    slidBg = true;
-                                } else {
-                                    int sTBg = bioClaim(cTryBg, idx + 1u,
-                                                        bioPackInfo(bioMyLen, bioSpecies));
-                                    if(sTBg >= 0){
-                                        bioRelease(cellOldBg, int((ownBg - 1u) & 3u), idx + 1u);
-                                        bioOwner[idx] = cTryBg * 4u + uint(sTBg) + 1u;
-                                        pos = candBg;
-                                        slidBg = true;
+                            uint cTry[BIO_SEGS];
+                            int  nTry;
+                            if(bioCoverCells(candBg, fwdBg, bioMyLen, cTry, nTry)){
+                                int sTry[BIO_SEGS];
+                                if(bioClaimSet(cTry, nTry, pidBg, packBg, sTry)){
+                                    // 滑行成功: 释放旧集中不在新集的槽, 写owner
+                                    for(int k = 0; k < nOldBg; k++){
+                                        bool keep = false;
+                                        for(int i = 0; i < nTry; i++)
+                                            if(cTry[i] == oldBg[k]){ keep = true; break; }
+                                        if(!keep){
+                                            uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                                            if(ow != 0u) bioRelease(oldBg[k], int((ow - 1u) & 3u), pidBg);
+                                        }
                                     }
+                                    for(int i = 0; i < nTry; i++)
+                                        bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] =
+                                            cTry[i] * 4u + uint(sTry[i]) + 1u;
+                                    for(int i = nTry; i < BIO_SEGS; i++)
+                                        bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] = 0u;
+                                    pos = candBg;
+                                    slidBg = true;
+                                    atomicMax(bioSlotsPeak, uint(nTry));
                                 }
                             }
                         }
                         if(!slidBg) pos = posBegF;   // 整体回退(格内自由, 仅跨格被阻)
                     }
                 }
-                // 同格: 槽位与info不变 (体长/物种静态)
             }
         }
     }
@@ -5066,12 +5214,9 @@ void main(){
             // 非烟花: 先写死态再入栈, 与 orphan 同序, 防同帧复用被覆盖丢槽
             // #1915 生物网格: 死亡必释放槽位(先于入freeList — 新生儿首帧读到
             // owner=0, 不会误认旧槽位; 槽位id清零后查询立即不可见)
+            // #8832: 多格占用版本(体轴分段多槽全释放)
             if(uBioGrid.x > 0.5){
-                uint ownDb = bioOwner[idx];
-                if(ownDb != 0u){
-                    bioRelease((ownDb - 1u) >> 2, int((ownDb - 1u) & 3u), idx + 1u);
-                    bioOwner[idx] = 0u;
-                }
+                bioReleaseOwner(idx + 1u, idx);
             }
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);

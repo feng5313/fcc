@@ -602,8 +602,9 @@ std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cn
     {
         glGenBuffers(1, &gpu_->bioGridSSBO);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bioGridSSBO);
+        // #8832: bioOwnerN每粒子BIO_SEGS(8)段(大鱼体轴分段多格占用) → 32MB@1M池
         const GLsizeiptr bioCellBytes = 64 * 64 * 64 * 32;
-        const GLsizeiptr bioTotal = bioCellBytes + (GLsizeiptr)maxParticles * 4;
+        const GLsizeiptr bioTotal = bioCellBytes + (GLsizeiptr)maxParticles * 4 * 8;
         glBufferData(GL_SHADER_STORAGE_BUFFER, bioTotal, nullptr, GL_DYNAMIC_COPY);
         if (myClearBufferSubData) {
             static const uint32_t zero = 0;
@@ -1175,10 +1176,12 @@ void ParticleSystem::killAllParticles() {
 
     // #1915 生物网格整块清零: 全粒子即灭 → 槽位(ids)+归属表(owner)全部归空。
     // 槽位id是粒子idx+1, 槽位复用时idx会被重新分配 → 不清零=幽灵槽位指向
-    // 新生粒子(其首帧读到非零owner误认旧槽=错格迁移)。GPU端清零12MB。
+    // 新生粒子(其首帧读到非零owner误认旧槽=错格迁移)。GPU端清零(#8832: 含
+    // bioOwnerN 8段表 40MB@1M池)。
     if (gpu_->bioGridSSBO) {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bioGridSSBO);
-        const GLsizeiptr bioTotal = 64 * 64 * 64 * 32 + (GLsizeiptr)maxParticles_ * 4;
+        const GLsizeiptr bioTotal = 64 * 64 * 64 * 32
+                                  + (GLsizeiptr)maxParticles_ * 4 * 8;
         if (myClearBufferSubData) {
             static const uint32_t zeroB = 0;
             myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, bioTotal,
@@ -2103,7 +2106,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             if (bgMaxLoc >= 0 && myUniform3f)
                 myUniform3f(bgMaxLoc, env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ);
             if (anyFishBio) {
-                uint32_t bioZeros[3] = {0, 0, 0};
+                uint32_t bioZeros[4] = {0, 0, 0, 0};   // [83-85]计数+[86]slotsPeak
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
                 glBufferSubData(GL_SHADER_STORAGE_BUFFER, 83 * sizeof(uint32_t),
                                 sizeof(bioZeros), bioZeros);
@@ -4601,11 +4604,11 @@ int ParticleSystem::readFishStates(std::vector<float>& out, int maxN) const {
     return (int)out.size() / 8;
 }
 
-// #1915 生物网格统计回读: counterSSBO[83..85](CPU帧首清零, 本帧GPU累计)
-int ParticleSystem::readBioStats(uint32_t outStats[3]) const {
-    outStats[0] = outStats[1] = outStats[2] = 0;
+// #1915+#8832 生物网格统计回读: counterSSBO[83..86](CPU帧首清零, 本帧GPU累计)
+int ParticleSystem::readBioStats(uint32_t outStats[4]) const {
+    outStats[0] = outStats[1] = outStats[2] = outStats[3] = 0;
     if (!gpu_ || !initialized_) return 0;
-    uint32_t cnt[3] = {0, 0, 0};
+    uint32_t cnt[4] = {0, 0, 0, 0};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
     bool ok = false;
     if (myGetBufferSubData) {
@@ -4625,7 +4628,8 @@ int ParticleSystem::readBioStats(uint32_t outStats[3]) const {
     outStats[0] = cnt[0];   // gridless: 占位失败(满格新生儿)
     outStats[1] = cnt[1];   // blocked: 满格移动拒绝(滑动/回退)
     outStats[2] = cnt[2];   // eaten: 被捕食消亡
-    return 3;
+    outStats[3] = cnt[3];   // slotsPeak: 最大单鱼占用格数(#8832大鱼分段指标)
+    return 4;
 }
 
 bool ParticleSystem::hasExternalWindConsumers() const {
