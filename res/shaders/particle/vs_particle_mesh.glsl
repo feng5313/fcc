@@ -1813,9 +1813,14 @@ float alpha=particleData[base+20];
 // 槽段167..203)的hue槽=base+18(typeColor.z)被#1873R8征用为pitchEMA编码
 // (恒负), 但发射器paramHue=0.0(sidecar/面板)经应用路径把同槽重写为0
 // → hue≥0 → 误入自定义色分支=整鱼按vColor染色+与CS编码帧间拉锯=贴图
-// 大面积错色/横跳。鱼缸产品语义=36物种贴图本色(hue滑条不适用于鱼缸),
-// 恒走本色分支(与cs_physics pitch EMA守卫 aliasP 恒编码配套)。
-if(hue < 0.0f || (vType == 6u && vTexIdx >= 167 && vTexIdx < 203)){
+// 大面积错色/横跳。
+// ★#8774v38b(风主"鱼群继承昆虫, 应该原生支持自定义颜色"): 原[167,203)
+// 硬编码槽段恒本色band-aid废除 — 它把**合法用户色相**一并封死=自定义
+// 颜色失效直接根因。根治在CS端(cs_physics hueHoldB: [0,360)合法色相让位
+// pitchEMA不覆盖), VS端hue<0天然覆盖本色/R12防御域(编码<-0.5)/随机模式:
+// 合法色相(0≤hue<360)按昆虫同源路径 hsl2rgb(hue,lit,sat)→vColor →
+// FS注入(fs_fish_skin)旋转贴图色相(零硬编码ID, 动态域通用)。
+if(hue < 0.0f){
 vAtlasColor=1;
 // 风主钦定: 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
 // (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)

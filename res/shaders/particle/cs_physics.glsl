@@ -3734,7 +3734,14 @@ void main(){
             // paramHue=0.0(sidecar实测)使出生typeColor.z=0, 旧守卫<-0.5
             // 永拒编码+VS误入hue≥0染色分支=整鱼错色灾难; aliasP域hue槽
             // 已被R8正式征用(VS端配套恒本色守卫), 首帧编码后自愈。
-            if(p.typeColor.z < -0.5 || aliasP){
+            // ★#8774v38b(风主"鱼群继承昆虫, 应该原生支持自定义颜色"): R12
+            // 无条件恒编码把**合法用户色相**([0,360))也覆盖 → 昆虫同源自定义
+            // 色(z=hue+sat)1帧后失效(VS端[167,203)硬排除band-aid同步废除)。
+            // 根治: hueHoldB=槽值为合法用户色相域 → 让位(色相语义保留, R8
+            // 原注释已认可俯仰恒水平代价); 其余值(本色-1/已编码<-0.5/R12防御
+            // 域)恒编码自愈 — 域判定取代无条件侵占, 零槽冲突。
+            bool hueHoldB = (p.typeColor.z >= 0.0 && p.typeColor.z < 360.0);
+            if(p.typeColor.z < -0.5 || (aliasP && !hueHoldB)){
                 float kPitE = sin(camPitchAngF);
                 float upE = (1.0 - abs(kPitE)) * vel.y
                           + kPitE * abs(kPitE) * vel.z;

@@ -2187,6 +2187,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             // mode5点发射)需改mode3盒发射+方向场; 之前缺字段致patch空转。
             rdI("emitPositionMode", e.emitPositionMode);
             rdF("dirX", e.dirX); rdF("dirY", e.dirY); rdF("dirZ", e.dirZ);
+            // #8774v38b(风主"自定义颜色原生支持"): 自定义颜色字段通道补齐 —
+            // emitters.add已有colorHue(L663)而update缺失=脚本/扩展无法对
+            // 已存在发射器实时改色相(拖滑条之外的API缺口)。语义与add/面板
+            // 同源: colorHue<0=贴图本色; >=0=自定义色相(度), 配sat/lightness。
+            rdF("colorHue", e.colorHue);
+            rdF("colorSaturation", e.colorSaturation);
+            rdF("colorLightness", e.colorLightness);
+            rdF("colorAlpha", e.colorAlpha);
             return n;
         }, -1);
         if (patched < 0) {
