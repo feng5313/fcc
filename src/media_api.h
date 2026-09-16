@@ -14,10 +14,14 @@
 #include "plugins/fcc_plugin_api.h"
 #include "plugins/mpv_plugin_api.h"
 #include "config.h"
+#include "log.h"
 #include <cctype>
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 namespace media {
 
@@ -31,6 +35,59 @@ inline bool init(bool useDx11) {
     auto* vf = plugins().videoFuncs();
     auto* vh = plugins().videoHandle();
     return vf && vh && vf->init ? vf->init(vh, useDx11) : false;
+}
+
+// ---- #1918 异步 init 基础设施（当前未启用 — GL ctx 跨线程创建在 NVIDIA
+// 驱动失效: 临时线程创建 lite-GL ctx 后退出, 驱动把 ctx 永久绑定死线程,
+// 渲染线程 makeCurrent 永久 ERROR_INVALID_HANDLE(gle=6) → 黑屏/帧错位/
+// 双音频。media::init 目前保持主线程同步（330ms 启动一次性）。正确异步化
+// 需 "mpv 部分(mpv_create+options+mpv_initialize, 线程池) + GL ctx 部分
+// (渲染线程)" 拆分后再启用本设施。joinInitAsync 保留在 PluginHost::unload
+// 调用（幂等，防未来启用时遗漏退出防御）。----
+// 状态机: 0=idle 1=running 2=done 3=failed；inline 函数的函数级 static
+// 跨编译单元唯一（单模块 fcc.exe 内成立）。
+// stereo/volume/eq 等轻量属性由主线程在 done 收尾时统一设置
+// （setStereoMode 只是 vf 属性入队，µs 级；且主线程能拿到最新的
+//  vrStereoModeFor(currentSource)，避免后台 capture 过期值）。
+// ⚠ 线程非 detached：进程退出必须先 joinInitAsync() 再销毁 video handle
+//  （PluginHost::unload 已接入；否则单实例杀旧实例的 330ms 窗口内
+//   delete VideoPlayer / FreeLibrary 会与后台 init 线程竞态崩溃）。
+inline std::atomic<int>& initAsyncState() {
+    static std::atomic<int> s_state{0};
+    return s_state;
+}
+inline std::thread& initAsyncThread() {
+    static std::thread s_thread;
+    return s_thread;
+}
+inline void ensureInitAsync(bool useDx11) {
+    auto& st = initAsyncState();
+    int cur = st.load(std::memory_order_acquire);
+    if (cur == 1 || cur == 2) return;  // 已在跑 / 已成功
+    // idle(0) 或 failed(3) → 尝试启动（并发下 CAS 只有一个赢家）
+    if (!st.compare_exchange_strong(cur, 1)) return;
+    auto& th = initAsyncThread();
+    if (th.joinable()) th.join();  // 上一轮 failed 线程此时必然已结束
+    th = std::thread([useDx11]() {
+        auto t0 = std::chrono::steady_clock::now();
+        bool ok = init(useDx11);
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count();
+        dbgPrint("[视频] #1918 media::init 异步完成: ok=%d 耗时%.0fms\n",
+                 (int)ok, ms);
+        initAsyncState().store(ok ? 2 : 3, std::memory_order_release);
+    });
+}
+inline bool initAsyncDone() {
+    return initAsyncState().load(std::memory_order_acquire) == 2;
+}
+inline bool initAsyncFailed() {
+    return initAsyncState().load(std::memory_order_acquire) == 3;
+}
+/// 退出路径专用：join 异步 init 线程（必须在销毁 video handle / 卸载 DLL 前）。
+inline void joinInitAsync() {
+    if (initAsyncThread().joinable())
+        initAsyncThread().join();
 }
 
 inline void shutdown() {

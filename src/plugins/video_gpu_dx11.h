@@ -24,9 +24,13 @@ public:
     bool create(void* hostD3dDevice, bool lite = false);
     void destroy();
     /// lite → 完整 interop（memory_object 优先，NV 私有设备兜底）。已升级=幂等true。
-    bool upgradeNv();
+    /// keepCurrent=true: 由渲染线程调用（GL 上下文已 current 且须保持），结尾不 unbind；
+    /// false: 主线程/外部线程调用，结尾 unbind 释放上下文。
+    /// #1918: NV 设备打开受进程级时序约束（同一时刻仅一设备，见 .cpp），其它
+    /// 实例未释放时最长等待 3s 后返回 false（保持 lite，SW 管线继续播放）。
+    bool upgradeNv(bool keepCurrent = false);
     /// 完整 → lite：释放共享槽/画目标/NV 设备，保留 GL 上下文与主机设备引用。
-    void downgrade();
+    void downgrade(bool keepCurrent = false);
     bool lite() const { return m_lite; }
 
     bool makeCurrent() const;

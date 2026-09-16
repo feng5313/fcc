@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <mutex>
+#include <condition_variable>
 
 extern void pluginLog(const char* fmt, ...);
 bool fccPluginWaitDx11Copies(int maxMs);
@@ -266,6 +268,40 @@ static void nvDxMutexLeave() {
     if (h) ReleaseMutex(h);
 }
 
+// ── #1918: 进程级 NV-DX 设备时序 ──────────────────────────────────────────
+// 同一时刻只允许一个已打开的 wglDXOpenDeviceNV 设备存在: 双设备并行(旧槽未关
+// +新槽已开)会把驱动 lock 楔死(#1806/#1824 实测, 快速连切必现)。旧架构靠
+// promoteSlot 在主线程「先同步关旧设备再同步开新设备」串行化 — 这是切换卡顿
+// (tryPromote 实测 19-290ms)与主线程 GL 操作的根源。现在升级/降级全部移到
+// 各自渲染线程执行, 由本时序锁保证「先关后开」全局顺序; 带超时防楔死线程
+// 死等(超时则保持 lite, SW 消费管线继续播放, 无黑屏无冻结)。
+static std::mutex g_nvSeqMu;
+static std::condition_variable g_nvSeqCv;
+static int g_nvSeqDevCount = 0; // 进程内当前打开的 NV-DX 设备数(0 或 1)
+
+/// 等待设备数归零并占用「打开权」。超时返回 false(调用方保持 lite)。
+static bool nvSeqAcquireForOpen(int timeoutMs) {
+    std::unique_lock<std::mutex> lk(g_nvSeqMu);
+    if (g_nvSeqDevCount == 0) {
+        g_nvSeqDevCount = 1;
+        return true;
+    }
+    bool ok = g_nvSeqCv.wait_for(lk, std::chrono::milliseconds(timeoutMs),
+                                 [] { return g_nvSeqDevCount == 0; });
+    if (!ok) return false;
+    g_nvSeqDevCount = 1;
+    return true;
+}
+
+/// 设备已关闭(占用者释放), 唤醒等待打开的线程。
+static void nvSeqDeviceClosed() {
+    {
+        std::lock_guard<std::mutex> lk(g_nvSeqMu);
+        if (g_nvSeqDevCount > 0) g_nvSeqDevCount--;
+    }
+    g_nvSeqCv.notify_all();
+}
+
 static ATOM s_wndClass = 0;
 static ATOM ensureClass() {
     if (s_wndClass) return s_wndClass;
@@ -392,6 +428,12 @@ bool VideoGpuDx11::probe() {
         gpuLog("[视频] GPU路径: memory_object 探测失败(64x64 试分配)，回退 NV interop\n");
     }
     if (pOpenDev && pRegister && pLock && pUnlock && ensureVideoDevice()) {
+        // #1918: 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备并行 lock 楔死)
+        if (!nvSeqAcquireForOpen(3000)) {
+            gpuLog("[视频] GPU路径: NV 设备时序等待超时(其它实例未释放), 回退 memory_object 失败即无 interop\n");
+            m_mode = Mode::None;
+            return false;
+        }
         m_nvDxDev = pOpenDev(m_videoDev);
         if (m_nvDxDev && tryMode(Mode::NvHost)) {
             gpuLog("[视频] GPU路径: NV interop 私有 D3D 设备（不与 Present/粒子抢主机 lock）\n");
@@ -399,6 +441,7 @@ bool VideoGpuDx11::probe() {
         }
         gpuLog("[视频] GPU路径: NV 私有设备探测失败 err=%lu\n", GetLastError());
         if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+        nvSeqDeviceClosed();
     }
     m_mode = Mode::None;
     return false;
@@ -509,7 +552,9 @@ void VideoGpuDx11::destroy() {
     for (int i = 0; i < 3; ++i) freeSlot(m_slots[i]);
     for (int i = 0; i < m_retireN; ++i) freeSlot(m_retire[i]);
     m_retireN = 0;
+    const bool hadNvDev = (m_nvDxDev != nullptr);
     if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+    if (hadNvDev) nvSeqDeviceClosed(); // #1918: 释放设备占用
     freeDrawTarget();
     wglMakeCurrent(nullptr, nullptr);
     if (m_hglrc) { wglDeleteContext((HGLRC)m_hglrc); m_hglrc = nullptr; }
@@ -525,11 +570,12 @@ void VideoGpuDx11::destroy() {
     m_mode = Mode::None;
 }
 
-bool VideoGpuDx11::upgradeNv() {
+bool VideoGpuDx11::upgradeNv(bool keepCurrent) {
     if (!m_ok) return false;
     if (!m_lite) return true; // 已是完整 interop
     if (m_mode != Mode::None) return true;
-    makeCurrent();
+    if (!keepCurrent)
+        makeCurrent();
     // #1806 关键: 重置尺寸缓存。lite 期 ensureLatchTarget 曾把 m_w/m_h 设为
     // 锁存尺寸（且只分配了画目标，未分配 3 个 interop 共享槽）。若不重置，
     // 晋升后渲染线程 "m_gpu->width()==w" 判定尺寸已就绪 → 跳过 ensureSize →
@@ -542,24 +588,33 @@ bool VideoGpuDx11::upgradeNv() {
     if (m_knownMode == 1) {
         m_mode = Mode::MemoryObject;
         m_lite = false;
-        unbind();
+        if (!keepCurrent) unbind();
         gpuLog("[视频] GPU路径: 晋升升级 interop 完成（%s, 缓存模式）\n", interopName());
         return true;
     }
     if (m_knownMode == 2) {
+        // #1918: 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备 lock 楔死);
+        // 超时保持 lite(SW 消费管线继续播放, 不卡不黑屏), 下次晋升再试。
+        if (!nvSeqAcquireForOpen(3000)) {
+            gpuLog("[视频] GPU路径: 晋升升级等待 NV 设备释放超时, 本轮保持 lite\n");
+            if (!keepCurrent) unbind();
+            return false;
+        }
         if (ensureVideoDevice() && pOpenDev && (m_nvDxDev = pOpenDev(m_videoDev))) {
             m_mode = Mode::NvHost;
             m_lite = false;
-            unbind();
+            if (!keepCurrent) unbind();
             gpuLog("[视频] GPU路径: 晋升升级 interop 完成（%s, 缓存模式）\n", interopName());
             return true;
         }
         gpuLog("[视频] GPU路径: 缓存模式 NV 设备打开失败，回退完整探测\n");
+        if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+        nvSeqDeviceClosed();
     }
     // probe(): memory_object 优先（主机设备纹理，无 NV 设备竞争）→ NV 私有设备。
     if (!probe()) {
         gpuLog("[视频] GPU路径: 晋升升级 interop 失败，保持 lite（SW 消费管线）\n");
-        unbind(); // 释放上下文（调用方在主线程）
+        if (!keepCurrent) unbind(); // 释放上下文（调用方在主线程）
         return false;
     }
     m_knownMode = (m_mode == Mode::MemoryObject) ? 1 : 2;
@@ -567,30 +622,34 @@ bool VideoGpuDx11::upgradeNv() {
         gpuLog("[视频] GPU路径: 升级后无 glBlitFramebuffer，回退 lite\n");
         for (int i = 0; i < 3; ++i) { freeSlot(m_slots[i]); m_slots[i] = Slot{}; }
         if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+        nvSeqDeviceClosed();
         m_mode = Mode::None;
-        unbind(); // 关键：主线程用完必须释放，渲染线程才能 makeCurrent（WGL 上下文同一时刻只属一个线程）
+        if (!keepCurrent) unbind(); // 关键：主线程用完必须释放，渲染线程才能 makeCurrent（WGL 上下文同一时刻只属一个线程）
         return false;
     }
     m_lite = false;
-    unbind(); // 关键：同上
+    if (!keepCurrent) unbind(); // 关键：同上
     gpuLog("[视频] GPU路径: 晋升升级 interop 完成（%s）\n", interopName());
     return true;
 }
 
-void VideoGpuDx11::downgrade() {
+void VideoGpuDx11::downgrade(bool keepCurrent) {
     if (!m_ok) return;
     if (m_lite) return; // 已是 lite
-    makeCurrent();
+    if (!keepCurrent)
+        makeCurrent();
     for (int i = 0; i < 3; ++i) { freeSlot(m_slots[i]); m_slots[i] = Slot{}; }
     for (int i = 0; i < m_retireN; ++i) freeSlot(m_retire[i]);
     m_retireN = 0;
+    const bool hadNvDev = (m_nvDxDev != nullptr);
     if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
+    if (hadNvDev) nvSeqDeviceClosed(); // #1918: 释放设备占用, 唤醒等待打开的其它实例
     freeDrawTarget();
     m_w = m_h = 0;
     m_skipBlit = 0;
     m_mode = Mode::None;
     m_lite = true; // 保留 GL 上下文/窗口/私有设备引用（下次升级免重建）
-    unbind();      // 关键：主线程用完必须释放，渲染线程才能 makeCurrent
+    if (!keepCurrent) unbind(); // 关键：主线程用完必须释放，渲染线程才能 makeCurrent
     gpuLog("[视频] GPU路径: interop 已降级为 lite（保留 GL ctx，render ctx 不动）\n");
 }
 
