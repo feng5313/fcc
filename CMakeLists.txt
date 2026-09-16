@@ -976,6 +976,7 @@ target_sources(fcc PRIVATE
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp
     src/particle/particle_registry.cpp  # #1815: 动态变体注册表+particle rpc域
+    src/particle/m2p_cache.cpp  # #1873(风主#8774): model_to_particle磁盘缓存
 )
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 
