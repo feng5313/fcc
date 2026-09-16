@@ -2345,7 +2345,9 @@ void main(){
                 // #1784物种表: 锦鲤(2/3)俯仰缓0.35 / 大鱼(1)0.30 / 其余0.50
                 float slopeMaxF = (fsv==2 || fsv==3) ? 0.35
                                 : (fsv==1) ? 0.30 : 0.50;  // 物种俯仰极限(水动力好)
-                vec2 vXYF = vel.xy;
+                // 航路点水平面按锚系: 锚90°=xy, 锚0°=xz(与yaw公式同系)
+                bool lvWF = abs(sin(camPitchAngF)) > 0.5;
+                vec2 vXYF = lvWF ? vel.xy : vel.xz;
                 float hLenF = length(vXYF);
                 // #1873会话21(#8773/#8774"所有鱼原地疯狂抖动"根治): 航向基换阈
                 // 12px/s → 2px/s。急转弯(每航段18%概率1.2~2.4rad变向)时cosSeekF
@@ -2379,14 +2381,26 @@ void main(){
                 float dyNeedF = yAltF - pos.y;
                 float dyLegF = clamp(dyNeedF, -slopeMaxF*legLenF, slopeMaxF*legLenF);
                 // #1768R2: 转向y分量全权重融入+统一slopeMax限幅 (真3D转向防陡峭)
-                float dyTotF = clamp(hRotF.y*legLenF + dyLegF,
-                                     -slopeMaxF*legLenF, slopeMaxF*legLenF);
+                // 垂直带: 锚90°含转向y分量; 锚0°仅带目标(已钳)
+                float dyTotF = lvWF
+                    ? clamp(hRotF.y*legLenF + dyLegF,
+                            -slopeMaxF*legLenF, slopeMaxF*legLenF)
+                    : dyLegF;
                 // #1768R2: 深度带目标(域内回归, 每航段重抽=持续纵深穿越近大远小)
                 // #1778R6: 散布1.7→2.0(纵深多样, dzMax限幅防突变)
                 float zAltF = boundsCnF.z + (t2 - 0.5) * 2.0 * boundsExtF.z;
                 float dzMaxF = max(120.0 * pxS, zUseF * legLenF);
                 float dzLegF = clamp(zAltF - pos.z, -dzMaxF, dzMaxF);
-                targetF = pos + vec3(hRotF.x*legLenF, dyTotF, dzLegF);
+                if(lvWF){
+                    targetF = pos + vec3(hRotF.x*legLenF, dyTotF, dzLegF);
+                } else {
+                    // 锚0°: 3D航段 = 水平偏转hRotF.xz × 俯仰φ(带目标, slopeMax限)
+                    float pitW = clamp(dyTotF / max(legLenF, 1.0), -0.85, 0.85);
+                    float phW = atan(pitW);
+                    float cpW = cos(phW);
+                    vec3 h3W = vec3(hRotF.x*cpW, sin(phW), hRotF.y*cpW);
+                    targetF = pos + h3W*legLenF + vec3(0.0, 0.0, dzLegF);
+                }
                 // 钳回活动域 (+下方近边回拉=近边自然柔和转弯, 不撞墙急折)
                 targetF = clamp(targetF, boundsCnF - boundsExtF*0.92,
                                            boundsCnF + boundsExtF*0.92);
@@ -2824,13 +2838,45 @@ void main(){
         // 配合vmin保持(下方)与速度强化×(1+1.2w)=果断加速逃离; 域钳兜底
         // 保留(逃离点clamp域内, 防指域外被边界拦截振荡)。
         if(fishSteerW > 0.001 && fishModeF != 3 && !schoolShow){
+            // 鼠标航向按锚系映射: 锚90°(内置鱼群)=xy平面原路径; 锚0°(动态鱼)
+            // 水平面=xz, 屏幕纵向dy按当前视角入体系(侧视→y, 俯视→z), 视深补偿
+            // 塌缩时叠加per-fish深度逃离向(鱼向3D体积四散逃离)
+            bool schMA = !aliasP;
+            float aVMA = 0.0;
+            if(!schMA){
+                int emIdMA = int(p.extra.y);
+                if(emIdMA >= 0 && emIdMA < uEmitterWindCount){
+                    float tMA = clamp(emitters[emIdMA].viewParams.x, 0.0, 1.0);
+                    if(emitters[emIdMA].viewParams.w > 0.5) tMA = 0.5;
+                    aVMA = (tMA < 0.5) ? mix(1.5708, 0.0, tMA * 2.0)
+                                       : mix(0.0, -1.5708, (tMA - 0.5) * 2.0);
+                }
+            }
+            vec3 dirMA;
+            if(schMA){
+                dirMA = vec3(fishSteerDir2, 0.0);
+            } else {
+                dirMA = vec3(fishSteerDir2.x,
+                             fishSteerDir2.y * cos(aVMA),
+                             -fishSteerDir2.y * sin(aVMA)
+                             + (1.0 - abs(sin(aVMA)))
+                               * (fract(seed * 9.37) * 2.0 - 1.0));
+                float dLMA = length(dirMA);
+                dirMA = (dLMA > 1e-4) ? dirMA / dLMA : vec3(1.0, 0.0, 0.0);
+            }
             if(fishSteerOrbit < 1.5){
                 // — 驱离: 逃离行为状态(目标=背离鼠标600px远点, 整体改写) —
                 if(fishSteerW > 0.001){
-                    targetF.xy = pos.xy + fishSteerDir2 * max(600.0 * pxS, 400.0);
-                    targetF.xy = clamp(targetF.xy,
-                                       boundsCnF.xy - boundsExtF.xy * 0.92,
-                                       boundsCnF.xy + boundsExtF.xy * 0.92);
+                    if(schMA){
+                        targetF.xy = pos.xy + fishSteerDir2 * max(600.0 * pxS, 400.0);
+                        targetF.xy = clamp(targetF.xy,
+                                           boundsCnF.xy - boundsExtF.xy * 0.92,
+                                           boundsCnF.xy + boundsExtF.xy * 0.92);
+                    } else {
+                        targetF = pos + dirMA * max(600.0 * pxS, 400.0);
+                        targetF = clamp(targetF, boundsCnF - boundsExtF * 0.92,
+                                                  boundsCnF + boundsExtF * 0.92);
+                    }
                 }
             } else {
             vec2 curSteer = targetF.xy - pos.xy;
@@ -2840,14 +2886,18 @@ void main(){
                 float mixCap = mix(0.88, 0.70, orbC);
                 vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
                                           min(fishSteerW * mixCap, mixCap)));
-                targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
-                // #1869(风主#8621"原地快速旋转/抖动")R2d: 偏转后目标clamp回
-                // 域盒±0.92 — 交互期望向可指域外, 旧无限约束=seek持续外拉+
-                // 域钳位置拦截=边界振荡原地抖动转弯。与目标软收缩带同语义
-                // 硬兜底; mode4内接方0.7071r恒在圆内。
-                targetF.xy = clamp(targetF.xy,
-                                   boundsCnF.xy - boundsExtF.xy * 0.92,
-                                   boundsCnF.xy + boundsExtF.xy * 0.92);
+                if(schMA){
+                    targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
+                } else {
+                    vec3 mix3 = vec3(mixD.x, mixD.y * cos(aVMA),
+                                     -mixD.y * sin(aVMA));
+                    float mLMA = length(mix3);
+                    mix3 = (mLMA > 1e-4) ? mix3 / mLMA : vec3(1.0, 0.0, 0.0);
+                    targetF = pos + mix3 * max(csL, 400.0 * pxS);
+                }
+                // 偏转后目标clamp回域盒±0.92(防域外目标seek持续外拉=边界振荡)
+                targetF = clamp(targetF, boundsCnF - boundsExtF * 0.92,
+                                          boundsCnF + boundsExtF * 0.92);
             }
             }
         }

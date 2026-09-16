@@ -2469,6 +2469,16 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
         renderInstanceCount_ = need;
     }
 
+    // #8860 轨迹记录: 分隔采样(owner线程, CS写回后的SSBO状态)
+    if (trackActive_) {
+        trackAccum_ += dt;
+        trackElapsed_ += dt;
+        if (trackAccum_ >= trackInterval_) {
+            trackAccum_ = 0.0f;
+            trackSample();
+        }
+    }
+
     glUseProgram(0);
 }
 
@@ -4716,6 +4726,119 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     out.push_back((float)nEm);
     out.insert(out.end(), emBlock.begin(), emBlock.end());
     return nFish;
+}
+
+// === #8860 粒子轨迹记录器 ===
+// 帧流: [tSec, n] + n×22f (pos3, vel3, yaw, pitch, roll, size, life, seed,
+// variant, type, slot, angVel.x, shapeParam, rollVel, initLife, hue, 0,
+// alignDeg=速度与头部朝向水平夹角(带符号°), spd3=3D速率, 保留)
+bool ParticleSystem::trackStart(float intervalSec, float maxSec,
+                                int typeFilter, int maxFrames) {
+    if (!gpu_ || !initialized_) return false;
+    trackInterval_ = std::max(intervalSec, 0.016f);
+    trackMaxSec_ = maxSec > 0.0f ? maxSec : 60.0f;
+    trackTypeFilter_ = typeFilter;
+    trackMaxFrames_ = maxFrames > 0 ? maxFrames : 600;
+    trackData_.clear();
+    trackFrames_ = 0;
+    trackAccum_ = 0.0f;
+    trackElapsed_ = 0.0;
+    trackActive_ = true;
+    return true;
+}
+
+bool ParticleSystem::trackStop() {
+    trackActive_ = false;
+    return true;
+}
+
+bool ParticleSystem::trackStatus(int& frames, float& elapsedSec, bool& active) const {
+    frames = trackFrames_;
+    elapsedSec = (float)trackElapsed_;
+    active = trackActive_;
+    return true;
+}
+
+bool ParticleSystem::trackExport(std::vector<float>& out, int& frames) const {
+    out = trackData_;
+    frames = trackFrames_;
+    return true;
+}
+
+void ParticleSystem::trackSample() {
+    if (!trackActive_ || !gpu_ || !initialized_) return;
+    const int cnt = maxParticles_;
+    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                           cnt * 24 * (int)sizeof(float), buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(buf.data(), ptr, (size_t)cnt * 24 * sizeof(float));
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return;
+
+    const size_t kStride = 24;
+    std::vector<float> frame;
+    frame.reserve(2 + (size_t)cnt * kStride);
+    frame.push_back((float)trackElapsed_);
+    frame.push_back(0.0f);                              // n占位(frame[1]回填)
+    int n = 0;
+    for (int i = 0; i < cnt; i++) {
+        const float* b = &buf[(size_t)i * 24];
+        if (b[7] <= 0.0f) continue;                       // velLife.w=life
+        int type = (int)b[16];                            // typeColor.x
+        if (trackTypeFilter_ >= 0 && type != trackTypeFilter_) continue;
+        frame.push_back(b[0]);  frame.push_back(b[1]);  frame.push_back(b[2]);
+        frame.push_back(b[4]);  frame.push_back(b[5]);  frame.push_back(b[6]);
+        frame.push_back(b[15]);                          // yaw = angVel.w
+        frame.push_back(b[9]);                           // rotation.y(鱼=beatE尾摆能量)
+        frame.push_back(b[8]);                           // roll = rotation.x
+        frame.push_back(b[3]);                           // size = posSize.w
+        frame.push_back(b[7]);                           // life
+        frame.push_back(b[13]);                          // seed = angVel.y
+        frame.push_back(b[17]);                          // variant = typeColor.y
+        frame.push_back(b[16]);                          // type
+        frame.push_back((float)i);                       // slot
+        frame.push_back(b[12]);                          // angVel.x = yawEMA cos
+        frame.push_back(b[14]);                          // shapeParam = angVel.z
+        frame.push_back(b[11]);                          // rotation.w = yawEMA sin
+        frame.push_back(b[10]);                          // initLife = rotation.z
+        frame.push_back(b[18]);                          // typeColor.z(鱼=pitchEMA-4编码)
+        // 速度与头部朝向水平夹角(带符号°): 头=(−sin yaw,−cos yaw),
+        // cos=点积, sin=叉积符号; 速度水平分量过小时记0°
+        {
+            float vx = b[4], vz = b[6], yaw = b[15];
+            float hx = -std::sin(yaw), hz = -std::cos(yaw);
+            float sxz = std::sqrt(vx * vx + vz * vz);
+            float aDeg = 0.0f;
+            if (sxz > 1e-4f) {
+                float cs = (vx * hx + vz * hz) / sxz;
+                float sn = (vx * hz - vz * hx) / sxz;
+                aDeg = std::atan2(sn, cs) * (180.0f / 3.14159265f);
+            }
+            frame.push_back(aDeg);
+        }
+        float spd3 = std::sqrt(b[4] * b[4] + b[5] * b[5] + b[6] * b[6]);
+        frame.push_back(spd3);
+        // 状态机状态: yawEMA=atan2(sin槽,cos槽)(权威朝向EMA), pitchEMA=typeColor.z+4
+        frame.push_back(std::atan2(b[11], b[12]) * (180.0f / 3.14159265f));
+        frame.push_back(b[18] + 4.0f);
+        n++;
+    }
+    frame[1] = (float)n;
+    trackData_.insert(trackData_.end(), frame.begin(), frame.end());
+    trackFrames_++;
+    if (trackFrames_ >= trackMaxFrames_ || trackElapsed_ >= trackMaxSec_)
+        trackActive_ = false;
 }
 
 } // namespace particles

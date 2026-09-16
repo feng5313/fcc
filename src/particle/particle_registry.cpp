@@ -2244,6 +2244,82 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // === #8860 粒子轨迹记录器(通用调试API) — owner线程update尾部分隔采样
+    //   SSBO, 帧流[tSec, n, n×20f](pos/vel/yaw/pitch/roll/size/life/seed/
+    //   variant/type/slot/…)。track_start{interval,maxSec,type,maxFrames} /
+    //   track_stop / track_status / track_export{path_out?}→b64。
+    //   main+FS双系统同模式; lua: fcc.rpc('particle','track_start',{...})。
+    if (!strcmp(op, "track_start") || !strcmp(op, "track_stop") ||
+        !strcmp(op, "track_status") || !strcmp(op, "track_export")) {
+        float iv = args.value("interval", 0.1f);
+        float mxs = args.value("maxSec", 60.0f);
+        int tf = args.value("type", -1);
+        int mf = args.value("maxFrames", 600);
+        auto doSys = [&](ParticleSystem* ps, nlohmann::json& j) {
+            if (!ps) { j = nullptr; return; }
+            bool ok = rpcOnOwnerSync<bool>([&]() -> bool {
+                if (!strcmp(op, "track_start")) return ps->trackStart(iv, mxs, tf, mf);
+                if (!strcmp(op, "track_stop")) return ps->trackStop();
+                int fr = 0; float el = 0; bool act = false;
+                if (!strcmp(op, "track_status")) {
+                    ps->trackStatus(fr, el, act);
+                    j["frames"] = fr; j["elapsed"] = el; j["active"] = act;
+                    return true;
+                }
+                std::vector<float> data;
+                ps->trackExport(data, fr);
+                j["frames"] = fr; j["stride"] = 24;
+                // #8860 JSON直出(默认): 帧数组[{t,n,parts:[{x,y,z,vx,vy,vz,yaw,
+                // beatE,roll,size,life,seed,variant,type,slot,yawEMAcos,shape,
+                // yawEMAsin,initLife,hueCode,alignDeg,spd3,yawEMAdeg,pitchEMA}]}]
+                nlohmann::json frames = nlohmann::json::array();
+                size_t off = 0;
+                while (off + 2 <= data.size()) {
+                    float ts = data[off];
+                    int n = (int)data[off + 1];
+                    off += 2;
+                    nlohmann::json frj = nlohmann::json::array();
+                    for (int k = 0; k < n && off + 24 <= data.size(); k++) {
+                        frj.push_back(nlohmann::json{
+                            {"x", data[off]}, {"y", data[off + 1]},
+                            {"z", data[off + 2]}, {"vx", data[off + 3]},
+                            {"vy", data[off + 4]}, {"vz", data[off + 5]},
+                            {"yaw", data[off + 6]}, {"beatE", data[off + 7]},
+                            {"roll", data[off + 8]}, {"size", data[off + 9]},
+                            {"life", data[off + 10]}, {"seed", data[off + 11]},
+                            {"variant", data[off + 12]}, {"type", data[off + 13]},
+                            {"slot", data[off + 14]}, {"yawEMAcos", data[off + 15]},
+                            {"shape", data[off + 16]}, {"yawEMAsin", data[off + 17]},
+                            {"initLife", data[off + 18]}, {"hueCode", data[off + 19]},
+                            {"alignDeg", data[off + 20]}, {"spd3", data[off + 21]},
+                            {"yawEMAdeg", data[off + 22]}, {"pitchEMA", data[off + 23]}});
+                        off += 24;
+                    }
+                    frames.push_back({{"t", ts}, {"n", n}, {"parts", frj}});
+                }
+                j["frames_json"] = frames;
+                std::string po = args.value("path_out", std::string());
+                if (!po.empty()) {
+                    FILE* fp = fopen(po.c_str(), "wb");
+                    if (fp) {
+                        int hdr[2] = {fr, 24};
+                        fwrite(hdr, sizeof(int), 2, fp);
+                        if (!data.empty())
+                            fwrite(data.data(), sizeof(float), data.size(), fp);
+                        fclose(fp);
+                        j["path"] = po;
+                    }
+                }
+                return true;
+            }, false);
+            j["ok"] = ok;
+        };
+        out["ok"] = true;
+        doSys(g_particleSystem, out["main"]);
+        doSys(g_particleSystemFS, out["fs"]);
+        return true;
+    }
+
     // === #1915+#8832 生物网格统计 — 空间管理系统运行指标(main+FS双系统):
     //   gridless=占位失败数(满格新生儿, 持续高位=出生域过挤)
     //   blocked=满格移动拒绝数(滑行/回退, 高位=种群密度饱和=硬约束在工作)

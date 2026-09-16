@@ -286,6 +286,7 @@ nlohmann::json buildHelpJson() {
                      "register_variant", "ensure_slots", "kill_type",
                      "kill_all", "world_info", "mesh_info", "fs_list",
                      "dump_mesh", "dump_particles", "slot_info",
+                     "track_start", "track_stop", "track_status", "track_export",
                      "atlas_debug", "export_atlas"}));
     dom("fbx",
         "FBX模型加载/动画播放/材质相机/网格解析(viewer类op走主线程; "
