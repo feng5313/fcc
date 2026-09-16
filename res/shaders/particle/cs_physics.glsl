@@ -3740,7 +3740,11 @@ void main(){
             // 根治: hueHoldB=槽值为合法用户色相域 → 让位(色相语义保留, R8
             // 原注释已认可俯仰恒水平代价); 其余值(本色-1/已编码<-0.5/R12防御
             // 域)恒编码自愈 — 域判定取代无条件侵占, 零槽冲突。
-            bool hueHoldB = (p.typeColor.z >= 0.0 && p.typeColor.z < 360.0);
+            // ★#8774v39: 上界<360→<361 — 编码值floor(hue)+sat(≤0.99)在hue=
+            // 360端点(RPC emitters.add可传360≡0红)时=360.xx, 旧上界误判出域
+            // →pitchEMA覆盖=自定义色失效; pitchEMA编码域[-5.05,-2.95]与[0,361)
+            // 无交集, 放宽零冲突。
+            bool hueHoldB = (p.typeColor.z >= 0.0 && p.typeColor.z < 361.0);
             if(p.typeColor.z < -0.5 || (aliasP && !hueHoldB)){
                 float kPitE = sin(camPitchAngF);
                 float upE = (1.0 - abs(kPitE)) * vel.y
