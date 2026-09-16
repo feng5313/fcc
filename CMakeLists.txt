@@ -1147,29 +1147,14 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua"
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua"
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua")
-    # #1873R8(风主#8774): 扩展包纳入安装器 — <exe>/extensions/<pkg> 是运行期
-    # 扩展部署树(build\Release\extensions), 镜像进staging(同shaders目录镜像
-    # 方式); 镜像脚本源缺席时清staging残留后正常返回(全新检出未部署扩展=
-    # 不打包不报错)。DEPENDS清单configure期GLOB(同shaders政策: 纯新增文件
-    # 依赖reconfigure; 已有文件修改必触发)。
-    file(GLOB_RECURSE FCC_INSTALLER_EXT_FILES
-         "${CMAKE_CURRENT_BINARY_DIR}/Release/extensions/*")
-    list(FILTER FCC_INSTALLER_EXT_FILES EXCLUDE REGEX "/\\.git/")
-    set(FCC_INSTALLER_EXT_DIR "$<TARGET_FILE_DIR:fcc>/extensions")
+    # #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8镜像逻辑已移除,
+    # 安装包不带extensions目录(扩展仅随开发构建build\Release本体部署)。
     add_custom_command(
         OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/shaders"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
-        # #1873R8(风主#8774): 扩展包镜像进staging — 脚本式(源缺席不报错;
-        # 排除.git开发期版本库), 见scripts/mirror_extensions.cmake
-        # (#1873会话21风主指示: 测试用build\Release本体exe+本体extensions,
-        #  禁止复制fish扩展到安装目录 — 引号保持(镜像跳过=安装器不带扩展))
-        COMMAND ${CMAKE_COMMAND}
-                -DMIRROR_SRC="${FCC_INSTALLER_EXT_DIR}"
-                -DMIRROR_DST="${INSTALLER_STAGING_DIR}/extensions"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/mirror_extensions.cmake"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
@@ -1189,7 +1174,6 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         DEPENDS ${FCC_INSTALLER_SHADER_FILES}
         DEPENDS ${FCC_INSTALLER_I18N_FILES}
         DEPENDS ${FCC_INSTALLER_LUA_FILES}
-        DEPENDS ${FCC_INSTALLER_EXT_FILES}
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )

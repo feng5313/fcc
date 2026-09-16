@@ -399,9 +399,8 @@ std::string makeInstaller(const std::string& targetPath,
             collectDirFiles(exeDir / "shaders", "shaders/", disk);
             // #1797 A2: i18n/*.json 翻译表(递归收集, 目录镜像 staging/i18n)
             collectDirFiles(exeDir / "i18n", "i18n/", disk);
-            // #1873R8(风主#8774): 扩展包部署树(递归; 开发树回退场景,
-            // staging打包主路径走上方"已安装布局"全量收集)
-            collectDirFiles(exeDir / "extensions", "extensions/", disk);
+            // #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8开发树回退
+            // 收集逻辑已移除, 安装包不带extensions目录
         }
         for (auto& [name, path] : disk)
             items.push_back({name, false, path, 0, 0});
