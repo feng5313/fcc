@@ -22,9 +22,15 @@
 //   * installFilter()：main() 极早期（backward::SignalHandling 之后 — UEF 后
 //     装者生效；pay 篡改路径 rcCrashQuiet 仍可按 P2 设计覆盖本 filter）。
 //   * startup()：settingsInit 之后（Env/标记检测/符号化/worker/测试钩子）。
-//   * tick(currentFile)：renderer 每帧（upd::tick 之后）— Toast 派发 + 当前
-//     文件名无锁快照（双缓冲，filter 侧免锁读取）。
-//   * renderAboutCrashSection()：settings_ui 关于页「付费支持」区块之后。
+//   * tick(currentFile)：renderer 每帧（upd::tick 之后）— 当前文件名无锁快照
+//     （双缓冲，filter 侧免锁读取）。
+//   * renderCrashReportWindow()：renderer 设置类窗口块内（独立窗口）。
+//   * renderAboutStarSection()：settings_ui 关于页「付费支持」区块之后
+//     （GitHub 访问令牌管理 + 加星支持；无崩溃报告 UI）。
+//
+// 实例归属：pending.flag = "<报告名>.txt\nexe=<崩溃实例 exe 目录 UTF-8>\n"；
+// 启动加载时与当前 exe 目录比对，不匹配 → 跳过（保留 flag 给归属实例）；
+// 无 exe 行 → 视为匹配。
 // ============================================================================
 #pragma once
 
@@ -39,8 +45,26 @@ void installFilter();   // main 极早期：装 UEF + 缓存版本/系统信息 
 void startup();         // settingsInit 后：标记检测/符号化/Env/worker/演练钩子
 void tick(const std::string& currentFileUtf8);  // renderer 每帧（主线程）
 
-// ---- UI（settings_ui.cpp 关于页「付费支持」区块之后挂载）----
-void renderAboutCrashSection();
+// ---- 测试崩溃触发（--test-crash）----
+// 3 个触发点轮流强制崩溃（工作线程/渲染帧/主循环），轮换序号持久化在
+// crash 目录 testcrash.seq。用于端到端测试崩溃报告机制（每次栈不同 →
+// 报告/指纹/奖励去重均可覆盖）。
+void setTestCrashEnabled(bool enabled);  // main 参数解析后调用
+void testCrashFrameTick();  // renderer 渲染帧调用（渲染帧触发点）
+void testCrashMainTick();   // main 主循环调用（主循环触发点）
+
+// ---- UI ----
+// 独立崩溃报告窗口（主线程调用）
+void openCrashReportWindow();
+void closeCrashReportWindow();
+bool isCrashReportWindowOpen();
+bool isPointInCrashReportWindow(float x, float y);
+bool getCrashReportWindowRect(float& left, float& top, float& right,
+                              float& bottom);
+void renderCrashReportWindow();  // renderer 设置类窗口块内每帧调用
+
+// 关于页「反馈与贡献」区块（GitHub 访问令牌管理 + 加星支持）
+void renderAboutStarSection();
 
 // ---- 纯逻辑（核心与单测共用；无副作用）----
 
@@ -80,6 +104,8 @@ struct ReportInput {
     uint64_t physAvailMb, physTotalMb, virtAvailMb, virtTotalMb;
     const char* fileHash16;   // SHA-256(basename) 前 8 字节 hex16（""=无文件）
     const char* fileRaw;      // 原始 basename（""=无文件；提交时按勾选脱敏）
+    const char* mapHash;      // #1923: exe 旁 fcc.map 的 SHA-256 前 8 字节
+                              // hex16（""=无 map）— 符号化端据此确定 MAP 正确
     const StackFrameInput* frames;
     uint32_t frameCount;
 };

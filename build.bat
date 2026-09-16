@@ -242,6 +242,13 @@ if "%BUILD_INSTALLER%"=="1" (
     )
     echo OK: installer EXE generated
     dir /b fcc-setup-*-x64.exe 2>nul
+    rem #8849: keep the Release map reachable after install for offline
+    rem crash symbolization - it is NOT shipped inside the installer.
+    if exist "Release\fcc.map" (
+        echo MAP OK - %CD%\Release\fcc.map
+    ) else (
+        echo WARNING: fcc.map missing - crash reports cannot be symbolized
+    )
     echo.
     echo === Silent install ===
     rem #8288: batch scripts must NOT kill fcc.exe processes. The installer EXE
@@ -282,6 +289,16 @@ rem build (runs only when fcc.exe or res/shaders change, see CMakeLists.txt).
 echo.
 if exist "%BUILD_CONFIG%\fcc.exe" (
     echo BUILD OK - %CD%\%BUILD_CONFIG%\fcc.exe [%BUILD_CONFIG%]
+    rem #8849: Release must emit fcc.map next to fcc.exe - linker /MAP is set
+    rem for Release in CMakeLists.txt (#1637); crash reports (crashrep) and
+    rem scripts/crash_to_callstack.py symbolize stack RVAs through this map.
+    if /I "%BUILD_CONFIG%"=="Release" (
+        if exist "%BUILD_CONFIG%\fcc.map" (
+            echo MAP OK - %CD%\%BUILD_CONFIG%\fcc.map
+        ) else (
+            echo WARNING: fcc.map missing - crash reports cannot be symbolized
+        )
+    )
 ) else (
     echo BUILD FAILED
     popd

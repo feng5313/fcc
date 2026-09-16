@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "crash_report.h"
+#include "config.h"
 #include "fcc_version.h"
 #include "log.h"
 #include "net/net_http.h"
@@ -48,9 +49,9 @@
 #include "imgui.h"
 #include "pay/pay_stub.h"
 #include "platform_win32.h"  // dpi()
-#include "settings_ui.h"     // openSettingsToAbout()
+#include "settings_ui.h"     // settingsSave()
 #include "ui_theme.h"        // getAccentColor()
-#include "viewer.h"          // showToast
+#include "viewer.h"          // showToast / displayQuadAABB
 #endif
 
 namespace crashrep {
@@ -69,7 +70,7 @@ const int kStarFirstDelaySec = 5 * 60;    // 启动后 5 分钟首检（docs §4
 const int kStarFirstDelaySecMock = 5;     // mock：5 秒（便于观测）
 const int kStarPeriodSec = 24 * 3600;     // 每 24h
 
-std::wstring g_crashDirW;   // %LOCALAPPDATA%\fcc\crash
+std::wstring g_crashDirW;   // #1923: exe 目录\crash（开发版/安装版各自独立）
 std::wstring g_tokenPathW;  // %LOCALAPPDATA%\fcc\gh.token
 std::wstring g_exeDirW;
 std::string g_exeBaseName;  // "fcc.exe"（小写，帧归属判定）
@@ -115,10 +116,9 @@ int mockStarMode() {
 
 void resolveDirsReal() {
     if (!g_crashDirW.empty()) return;
-    wchar_t la[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) == 0) return;
-    g_crashDirW = std::wstring(la) + L"\\fcc\\crash";
-    g_tokenPathW = std::wstring(la) + L"\\fcc\\gh.token";
+    // #1923(风主指示): 崩溃报告落 exe 目录的 crash 子目录 — 跟随实际
+    // exe 位置(安装目录可自定义, 不假设 %LOCALAPPDATA%), 开发版/安装版/
+    // 多安装实例各自独立互不混写。
     wchar_t exe[MAX_PATH * 4] = {};
     UINT n = GetModuleFileNameW(nullptr, exe, MAX_PATH * 4);
     if (n > 0 && n < MAX_PATH * 4) {
@@ -129,8 +129,13 @@ void resolveDirsReal() {
             g_exeBaseName.clear();
             for (wchar_t c : e.substr(p + 1))
                 if (c < 128) g_exeBaseName += (char)tolower((int)c);
+            g_crashDirW = g_exeDirW + L"\\crash";
         }
     }
+    // token 凭据仍按用户全局目录（与实例安装位置无关）
+    wchar_t la[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0)
+        g_tokenPathW = std::wstring(la) + L"\\fcc\\gh.token";
 }
 
 void makeDirsFor(const std::wstring& fileFullPath) {
@@ -237,6 +242,40 @@ void hex16Of(const uint8_t digest[32], char out[17]) {
     out[16] = 0;
 }
 
+// #1923: exe 旁 map.hash（构建期 scripts/gen_map_hash.cmake 生成的
+// fcc.map SHA-256 前 8 字节 hex16，随安装包分发；map 本体不进包）。
+// install 时在正常上下文预读到静态快照，filter 免文件 IO；报告 map_hash
+// 行让符号化端（app 内 symbolizeText / scripts/crash_to_callstack.py）
+// 确定所用 fcc.map 与崩溃实例是同一次链接产物。解析容错：只接受
+// hex 字符，取前 16 个；缺失/垃圾内容 → 空串（报告 map_hash 行为空）。
+char g_mapHash[17] = {};
+
+bool readMapHashW(const std::wstring& path, char out[17]) {
+    out[0] = 0;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    char buf[64];
+    DWORD got = 0;
+    BOOL ok = ReadFile(f, buf, sizeof(buf) - 1, &got, nullptr);
+    CloseHandle(f);
+    if (!ok || got == 0) return false;
+    buf[got] = 0;
+    static const char* hexd = "0123456789abcdef";
+    int n = 0;
+    for (const char* p = buf; *p && n < 16; p++) {
+        char c = *p;
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else continue;   // 跳过换行/空白等
+        out[n++] = hexd[d];
+    }
+    out[n] = 0;
+    return n == 16;
+}
+
 // ============================================================================
 // 崩溃 filter：静态快照 + 零 CRT 写盘
 // ============================================================================
@@ -245,6 +284,7 @@ constexpr size_t kReportCap = 32 * 1024;
 
 // install 时缓存（filter 内免环境查询）
 wchar_t g_dirW[MAX_PATH] = {};      // crash 目录
+char g_exeDirA[1024] = {};          // 本实例 exe 目录 UTF-8（flag 归属行）
 char g_verBuf[40] = {};
 char g_buildBuf[40] = {};
 char g_osBuf[80] = {};
@@ -290,12 +330,16 @@ static char* apHex(char* p, char* e, uint64_t v, int digits) {
     }
     return p;
 }
-// 宽字符 basename → UTF-8（零 CRT；代理对正确编码）
-static size_t wBaseToUtf8(const wchar_t* path, char* out, size_t cap) {
+// 宽字符 UTF-16 → UTF-8（零 CRT；代理对正确编码）
+// skipSeparators=false 时保留完整路径，true 时取最后一段（basename）
+static size_t wToUtf8(const wchar_t* path, char* out, size_t cap,
+                      bool basenameOnly) {
     if (!path || cap == 0) return 0;
     const wchar_t* base = path;
-    for (const wchar_t* q = path; *q; q++)
-        if (*q == L'\\' || *q == L'/') base = q + 1;
+    if (basenameOnly) {
+        for (const wchar_t* q = path; *q; q++)
+            if (*q == L'\\' || *q == L'/') base = q + 1;
+    }
     size_t n = 0;
     for (const wchar_t* s = base; *s; s++) {
         unsigned cp = (unsigned)*s;
@@ -311,6 +355,9 @@ static size_t wBaseToUtf8(const wchar_t* path, char* out, size_t cap) {
     if (n >= cap) n = cap - 1;
     out[n] = 0;
     return n;
+}
+static size_t wBaseToUtf8(const wchar_t* path, char* out, size_t cap) {
+    return wToUtf8(path, out, cap, true);
 }
 
 // ---- filter 落盘（内核调用 + 静态缓冲；任何失败静默放弃）----
@@ -450,6 +497,7 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
     ri.virtTotalMb = ms.ullTotalVirtual >> 20;
     ri.fileHash16 = hash16;
     ri.fileRaw = raw;
+    ri.mapHash = g_mapHash;   // #1923: map 指纹（空=崩溃实例无 fcc.map）
     ri.frames = g_frIn;
     ri.frameCount = frCount;
     size_t len = buildReportText(g_reportBuf, sizeof(g_reportBuf), ri);
@@ -469,7 +517,7 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
     }
     if (!filterWriteFile(reportPath, g_reportBuf, (DWORD)len)) return;
 
-    // 崩溃标记（下次启动 Toast 引导提交；内容=报告文件名）
+    // 崩溃标记：首行 = 报告文件名；exe= 行 = 崩溃实例 exe 目录（归属过滤用）
     wchar_t flagPath[MAX_PATH + 32];
     {
         wchar_t* p = flagPath;
@@ -480,15 +528,21 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
         while (*t && p < e) *p++ = *t++;
         *p = 0;
     }
-    char nameA[96];
-    size_t nn = 0;
-    for (; wname[nn] && nn < sizeof(nameA) - 6; nn++)
-        nameA[nn] = (char)wname[nn];
-    // 标记内容 = 报告完整文件名（含 .txt，与落盘文件严格一致）
-    nameA[nn] = '.'; nameA[nn + 1] = 't'; nameA[nn + 2] = 'x';
-    nameA[nn + 3] = 't'; nameA[nn + 4] = '\n';
-    nameA[nn + 5] = 0;
-    filterWriteFile(flagPath, nameA, (DWORD)nn + 5);
+    char flagBuf[1200];
+    {
+        char* p = flagBuf;
+        char* e = flagBuf + sizeof(flagBuf) - 1;
+        for (size_t nn = 0; wname[nn] && nn < 96; nn++)
+            p = apChr(p, e, (char)wname[nn]);
+        p = apStr(p, e, ".txt\n");
+        if (g_exeDirA[0]) {
+            p = apStr(p, e, "exe=");
+            p = apStr(p, e, g_exeDirA);
+            p = apChr(p, e, '\n');
+        }
+        *p = 0;
+        filterWriteFile(flagPath, flagBuf, (DWORD)(p - flagBuf));
+    }
 }
 
 static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
@@ -511,6 +565,12 @@ void installFilter() {
         makeDirsFor(g_crashDirW + L"\\x");
         lstrcpynW(g_dirW, g_crashDirW.c_str(), MAX_PATH);
     }
+    // exe 目录 UTF-8 预编码（filter 内零 CRT）
+    if (!g_exeDirW.empty())
+        wToUtf8(g_exeDirW.c_str(), g_exeDirA, sizeof(g_exeDirA), false);
+    // #1923: exe 旁 map.hash 预读（正常上下文；filter 只读快照）
+    if (!g_exeDirW.empty())
+        readMapHashW(g_exeDirW + L"\\map.hash", g_mapHash);
     lstrcpynA(g_verBuf, FCC_VERSION_STR, sizeof(g_verBuf));
     lstrcpynA(g_buildBuf, FCC_BUILD_TYPE, sizeof(g_buildBuf));
 
@@ -575,6 +635,8 @@ size_t buildReportText(char* buf, size_t cap, const ReportInput& in) {
     p = apDec(p, e, in.virtTotalMb); p = apChr(p, e, '\n');
     p = apStr(p, e, "file_hash: "); p = apStr(p, e, in.fileHash16); p = apChr(p, e, '\n');
     p = apStr(p, e, "file_raw: ");  p = apStr(p, e, in.fileRaw);   p = apChr(p, e, '\n');
+    p = apStr(p, e, "map_hash: ");  p = apStr(p, e, in.mapHash ? in.mapHash : "");
+    p = apChr(p, e, '\n');
     p = apStr(p, e, "stack:\n");
     for (uint32_t i = 0; i < in.frameCount && i < kMaxFrames; i++) {
         const StackFrameInput& f = in.frames[i];
@@ -835,6 +897,7 @@ struct Pending {
     std::string rawText;      // 原始报告全文（含 file_raw 行）
     std::string symText;      // 符号化后全文（预览/提交体基础）
     std::string rawStack;     // "mod+rva\n" 行（指纹源；与符号化无关→稳定）
+    std::string mapHash;      // #1923: 报告 map_hash 行（空=崩溃实例无 map）
     std::string timeStr;
     std::string excCode;
     std::string stackFirst;
@@ -864,6 +927,41 @@ std::string toLowerAsciiStr(std::string s) {
     return s;
 }
 
+// 当前实例 exe 目录 UTF-8
+std::string exeDirUtf8() {
+    std::wstring w = exeDirW();
+    if (w.empty()) return std::string();
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(),
+                                nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &out[0], n,
+                        nullptr, nullptr);
+    return out;
+}
+
+// 归属行比对：空行 = 无归属信息 → 匹配；否则与当前 exe 目录比对
+// （大小写不敏感；非 ASCII 字节精确比对）
+bool exeDirLineMatches(const std::string& exeLine) {
+    if (exeLine.empty()) return true;
+    std::string cur = toLowerAsciiStr(exeDirUtf8());
+    if (cur.empty()) return true;
+    return cur == toLowerAsciiStr(exeLine);
+}
+
+// 栈行解析：[空格*]帧号(1-3位数字)": "token。
+// 兼容 buildReportText 的对齐输出（帧<10 双空格 / >=10 单空格）与
+// 任意前导空格变体；其余格式（无帧号/无": "/空 token）一律拒绝。
+static bool parseStackLineToken(const std::string& line, std::string& tok) {
+    size_t i = 0;
+    while (i < line.size() && line[i] == ' ') i++;
+    size_t d = i;
+    while (d < line.size() && d - i < 3 && isdigit((unsigned char)line[d])) d++;
+    if (d == i || line.compare(d, 2, ": ") != 0) return false;
+    tok = line.substr(d + 2);
+    return !tok.empty();
+}
+
 bool parseReportText(const std::string& raw, Pending& p) {
     p.rawText = raw;
     p.rawStack.clear();
@@ -882,17 +980,16 @@ bool parseReportText(const std::string& raw, Pending& p) {
             haveExc = true;
         } else if (line.rfind("time: ", 0) == 0) {
             p.timeStr = line.substr(6);
-        } else if (line.size() > 4 && line[0] == ' ' &&
-                   isdigit((unsigned char)line[1])) {
-            size_t c = line.find(": ");
-            if (c != std::string::npos && c <= 3) {
-                std::string tok = line.substr(c + 2);
-                if (!tok.empty() && tok.find(' ') == std::string::npos &&
-                    tok.find('+') != std::string::npos) {
-                    p.rawStack += tok;
-                    p.rawStack += '\n';
-                    if (p.stackFirst.empty()) p.stackFirst = tok;
-                }
+        } else if (line.rfind("map_hash: ", 0) == 0) {
+            p.mapHash = line.substr(10);   // #1923: 空=崩溃实例无 map.hash
+        } else {
+            std::string tok;
+            if (parseStackLineToken(line, tok) &&
+                tok.find(' ') == std::string::npos &&
+                tok.find('+') != std::string::npos) {
+                p.rawStack += tok;
+                p.rawStack += '\n';
+                if (p.stackFirst.empty()) p.stackFirst = tok;
             }
         }
         if (eol == raw.size()) break;
@@ -901,8 +998,10 @@ bool parseReportText(const std::string& raw, Pending& p) {
     return haveExc && !p.excCode.empty() && !p.rawStack.empty();
 }
 
-// 符号化：exe 模块帧附 " -> name+0xoff"（map 缺失/未命中保持原样=容错）
-std::string symbolizeText(const std::string& raw) {
+// 符号化：exe 模块帧附 " -> name+0xoff"（map 缺失/未命中保持原样=容错）。
+// #1923: 报告携带 map_hash(exe 旁 map.hash 的指纹)时校验当前 fcc.map —
+// 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
+std::string symbolizeText(const std::string& raw, const std::string& expectMapHash) {
     std::string exeBase =
 #ifdef CRASH_TESTS
         !g_testExeBase.empty() ? g_testExeBase :
@@ -913,8 +1012,21 @@ std::string symbolizeText(const std::string& raw) {
     {
         std::string mapText;
         if (readFileAllW(exeDirW() + L"\\fcc.map", mapText) &&
-            mapText.size() < 32u * 1024 * 1024)
-            haveSyms = parseMapSymbols(mapText, syms);
+            mapText.size() < 32u * 1024 * 1024) {
+            bool hashOk = true;
+            if (!expectMapHash.empty()) {
+                uint8_t d[32];
+                sha256(mapText.data(), mapText.size(), d);
+                char hex[17];
+                hex16Of(d, hex);
+                hashOk = expectMapHash == hex;
+                if (!hashOk)
+                    LOGW("[crash] fcc.map 指纹与报告不符(%s != %.16s)，"
+                         "跳过符号化\n", hex, expectMapHash.c_str());
+            }
+            if (hashOk)
+                haveSyms = parseMapSymbols(mapText, syms);
+        }
     }
     std::string out;
     out.reserve(raw.size() + 512);
@@ -925,11 +1037,9 @@ std::string symbolizeText(const std::string& raw) {
         std::string line = raw.substr(pos, eol - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
         out += line;
-        if (haveSyms && line.size() > 4 && line[0] == ' ' &&
-            isdigit((unsigned char)line[1])) {
-            size_t c = line.find(": ");
-            if (c != std::string::npos && c <= 3) {
-                std::string tok = line.substr(c + 2);
+        if (haveSyms) {
+            std::string tok;
+            if (parseStackLineToken(line, tok)) {
                 size_t plus = tok.rfind('+');
                 if (plus != std::string::npos) {
                     std::string mod = toLowerAsciiStr(tok.substr(0, plus));
@@ -960,17 +1070,50 @@ void loadPendingAndSymbolize() {
     g_pending = Pending();
     const std::wstring& dir = crashDirW();
     if (dir.empty()) return;
-    std::string nameA;
-    if (!readFileAllW(dir + L"\\pending.flag", nameA)) return;
-    while (!nameA.empty() && (nameA.back() == '\n' || nameA.back() == '\r' ||
-                              nameA.back() == ' '))
-        nameA.pop_back();
+    std::string flagText;
+    if (!readFileAllW(dir + L"\\pending.flag", flagText)) return;
+    // 首行 = 报告文件名；后续 "exe=<目录>" = 崩溃实例归属
+    std::string nameA, exeLine;
+    {
+        size_t pos = 0;
+        bool gotName = false;
+        while (pos <= flagText.size()) {
+            size_t eol = flagText.find('\n', pos);
+            if (eol == std::string::npos) eol = flagText.size();
+            std::string line = flagText.substr(pos, eol - pos);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty()) {
+                if (!gotName) {
+                    // 首行 = 报告文件名（容错尾随空白）
+                    while (!line.empty() &&
+                           (line.back() == '\r' || line.back() == ' '))
+                        line.pop_back();
+                    nameA = line;
+                    gotName = true;
+                } else if (line.rfind("exe=", 0) == 0 &&
+                           exeLine.empty()) {
+                    exeLine = line.substr(4);
+                    if (exeLine.size() > 1024) exeLine.resize(1024);
+                }
+            }
+            if (eol == flagText.size()) break;
+            pos = eol + 1;
+        }
+    }
     // 名字校验（防目录穿越/垃圾内容）
     if (nameA.empty() || nameA.size() > 96 ||
         nameA.find('\\') != std::string::npos ||
         nameA.find('/') != std::string::npos ||
-        nameA.find("..") != std::string::npos)
+        nameA.find("..") != std::string::npos) {
+        LOGW("[crash] 待提交标记损坏(名字非法)，忽略: %.60s\n",
+             nameA.c_str());
         return;
+    }
+    // 非本实例的崩溃不加载，保留标记给归属实例
+    if (!exeDirLineMatches(exeLine)) {
+        LOGI("[crash] 待提交报告归属其他实例，跳过\n");
+        return;
+    }
     std::string raw;
     std::wstring pathW;
     pathW.reserve(dir.size() + nameA.size() + 8);
@@ -982,16 +1125,27 @@ void loadPendingAndSymbolize() {
         // 容错：旧/异构标记缺扩展名 → 补 .txt 重试一次
         if (nameA.size() < 4 || nameA.compare(nameA.size() - 4, 4, ".txt") != 0) {
             pathW += L".txt";
-            if (!readFileAllW(pathW, raw)) return;
+            if (!readFileAllW(pathW, raw)) {
+                LOGW("[crash] 待提交报告文件缺失: %s\n", nameA.c_str());
+                return;
+            }
         } else {
+            LOGW("[crash] 待提交报告文件缺失: %s\n", nameA.c_str());
             return;
         }
     }
-    if (raw.size() > 256 * 1024) return;
+    if (raw.size() > 256 * 1024) {
+        LOGW("[crash] 待提交报告过大(%zu bytes)，忽略\n", raw.size());
+        return;
+    }
     Pending p;
     p.fileName = nameA;
-    if (!parseReportText(raw, p)) return;
-    p.symText = symbolizeText(raw);
+    if (!parseReportText(raw, p)) {
+        LOGW("[crash] 待提交报告解析失败(缺 exc_code/栈行): %s\n",
+             nameA.c_str());
+        return;
+    }
+    p.symText = symbolizeText(raw, p.mapHash);
     p.has = true;
     g_pending = p;
     g_lastReportName = nameA;
@@ -1203,35 +1357,106 @@ void runStarCheckLocked(bool manual) {
     LOGI("[crash] 加星检测: %s\n", starred ? "starred" : "not-starred");
 }
 
+// ---- --test-crash 状态（3 触发点轮换）----
+bool g_testCrashEnabled = false;
+uint32_t g_testCrashPoint = 0;      // 0=工作线程 1=渲染帧 2=主循环
+uint32_t g_testCrashTick = 0;       // tick 计数（渲染帧/主循环触发点用）
+bool g_testCrashFired = false;      // 只触发一次
+
+// 强制崩溃（--test-crash）。
+// 主循环整体包在 catch(...) 中（/EHa 下可接住硬件异常）且主线程注册了
+// SEH→C++ 转换器 → SEH 异常到不了 UEF。故直接走 filter 同源报告落盘
+// （栈回溯=当前真实调用栈，三点各不相同），再 fastfail 绕过所有
+// handler 终止进程（__fastfail 不经过 UEF/catch，报告已手动落盘）。
+// 强制崩溃（--test-crash）。
+// 主循环整体包在 catch(...) 中（/EHa 下可接住硬件异常）且主线程注册了
+// SEH→C++ 转换器 → SEH 异常到不了 UEF。故直接走 filter 同源报告落盘
+// （栈回溯=当前真实调用栈，三点各不相同），再 fastfail 绕过所有
+// handler 终止进程（__fastfail 不经过 UEF/catch，报告已手动落盘）。
+// 落盘后重启一个不带 --test-crash 的新实例：它检测到待提交报告自动
+// 弹出独立崩溃报告窗口，形成 崩溃→重启→弹窗 的完整演示链。
+void testCrashNow(const char* pointName) {
+    LOGI("[crash] --test-crash 触发点%s\n", pointName);
+    EXCEPTION_RECORD rec = {};
+    rec.ExceptionCode = EXCEPTION_INT_DIVIDE_BY_ZERO;
+    rec.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    // 异常地址取本函数（模块内）→ 报告 exc_module 解析为 fcc.exe+RVA
+    rec.ExceptionAddress = (PVOID)(uintptr_t)&testCrashNow;
+    EXCEPTION_POINTERS ep = { &rec, nullptr };
+    writeCrashReport(&ep);
+    wchar_t exe[MAX_PATH * 4] = {};
+    if (g_dirW[0] && GetModuleFileNameW(nullptr, exe, MAX_PATH * 4) > 0) {
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {};
+        // 重启演示实例（不带 --test-crash）。先尝试脱离 job（防父 job
+        // 结束时连带终止子进程）；job 不允许 breakaway → 降级普通重启。
+        BOOL ok = CreateProcessW(nullptr, exe, nullptr, nullptr, FALSE,
+                                 CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr,
+                                 &si, &pi);
+        if (!ok)
+            ok = CreateProcessW(nullptr, exe, nullptr, nullptr, FALSE, 0,
+                                nullptr, nullptr, &si, &pi);
+        if (ok) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        } else {
+            LOGW("[crash] --test-crash 重启实例失败 gle=%lu\n",
+                 GetLastError());
+        }
+    }
+    __fastfail(FAST_FAIL_FATAL_APP_EXIT);
+}
+
+// 轮换序号：crash 目录 testcrash.seq 读旧值 → (旧值+1)%3 写回
+uint32_t testCrashRotateSeq() {
+    const std::wstring& dir = crashDirW();
+    if (dir.empty()) return 0;
+    uint32_t prev = 0;
+    HANDLE rf = CreateFileW((dir + L"\\testcrash.seq").c_str(), GENERIC_READ,
+                            FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0,
+                            nullptr);
+    if (rf != INVALID_HANDLE_VALUE) {
+        char buf[16] = {};
+        DWORD got = 0;
+        if (ReadFile(rf, buf, sizeof(buf) - 1, &got, nullptr) && got > 0)
+            prev = (uint32_t)strtoul(buf, nullptr, 10);
+        CloseHandle(rf);
+    }
+    uint32_t next = (prev + 1) % 3;
+    HANDLE wf = CreateFileW((dir + L"\\testcrash.seq").c_str(), GENERIC_WRITE,
+                            0, nullptr, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (wf != INVALID_HANDLE_VALUE) {
+        char buf[16];
+        int n = snprintf(buf, sizeof(buf), "%u", next);
+        DWORD wrote = 0;
+        WriteFile(wf, buf, (DWORD)n, &wrote, nullptr);
+        CloseHandle(wf);
+    }
+    return next;
+}
+
+
 }  // anonymous namespace
 
 // ============================================================================
-// 生产接线：Toast 队列 / 文件快照 / Env / worker
+// 生产接线：独立报告窗口 / 文件快照 / Env / worker / --test-crash
 // ============================================================================
 #ifndef CRASH_CORE_ONLY
 
 namespace {
 
-std::mutex g_toastMx;
-std::string g_toastKey;
-bool g_toastPending = false;
+// ---- 崩溃报告窗口状态（仅主线程读写）----
+bool g_winOpen = false;
+ImVec2 g_winPos(0, 0);
+ImVec2 g_winSize(0, 0);
+bool g_winValid = false;
 
-void queueCrashToast(const char* key) {
-    std::lock_guard<std::mutex> lk(g_toastMx);
-    g_toastKey = key;
-    g_toastPending = true;
-}
-
-void dispatchCrashToast() {
-    std::string key;
-    {
-        std::lock_guard<std::mutex> lk(g_toastMx);
-        if (!g_toastPending) return;
-        key = g_toastKey;
-        g_toastPending = false;
-    }
-    g_viewer.showToast(_(key.c_str()));
-}
+// 窗口持久输入缓冲（备注/附原始文件名/PAT 输入）
+char s_note[1024] = {};
+bool s_attachRaw = false;
+char s_patInput[160] = {};
 
 // 当前文件名无锁快照（渲染线程调用；filter 免锁读）
 void updateFileSnapshot(const std::string& pathUtf8) {
@@ -1278,6 +1503,10 @@ void registerCrashEnv() {
             return std::string(submitStateName(g_submitState));
         },
         nullptr, "崩溃报告提交状态 IDLE/SUBMITTING/OK/DUP/FAILED");
+    Env::instance().registerBool(
+        "crash.winOpen",
+        [] { return g_winOpen; },
+        nullptr, "崩溃报告独立窗口打开");
     Env::instance().registerString(
         "star.state",
         [] {
@@ -1310,13 +1539,22 @@ void startup() {
     };
     g_starPay = [](bool starred) { pay::reportStarCheck(starred); };
 
-    if (hasPending) {
-        // Toast + 定位关于页反馈区块（openSettingsToAbout=纯标志设置）
-        queueCrashToast("crash.ask_submit");
-        openSettingsToAbout();
-    }
+    if (hasPending && !g_config.crashSilent) g_winOpen = true;
 
     registerCrashEnv();
+
+    // --test-crash：3 触发点轮换（0=本处起线程延迟崩；1=渲染帧/2=主循环
+    // 由各自 tick 计数触发）
+    if (g_testCrashEnabled) {
+        g_testCrashPoint = testCrashRotateSeq();
+        LOGI("[crash] --test-crash 启用: 本轮触发点%u\n", g_testCrashPoint);
+        if (g_testCrashPoint == 0) {
+            std::thread([] {
+                Sleep(3000);
+                testCrashNow("0-工作线程");
+            }).detach();
+        }
+    }
 
     // 演练钩子①：FCC_CRASH_TEST=1 → 5s 后主动除零（人为崩溃演练）
     if (envFlag("FCC_CRASH_TEST")) {
@@ -1365,18 +1603,135 @@ void startup() {
 
 void tick(const std::string& currentFileUtf8) {
     updateFileSnapshot(currentFileUtf8);   // 双缓冲无锁快照
-    dispatchCrashToast();                  // worker 只投递，主线程发
+}
+
+// ---- --test-crash（3 触发点轮换；main 传参 + 两个 tick 挂载点）----
+
+void setTestCrashEnabled(bool enabled) { g_testCrashEnabled = enabled; }
+
+void testCrashFrameTick() {
+    if (!g_testCrashEnabled || g_testCrashPoint != 1 || g_testCrashFired)
+        return;
+    if (++g_testCrashTick >= 180) {
+        g_testCrashFired = true;
+        testCrashNow("1-渲染帧");
+    }
+}
+
+void testCrashMainTick() {
+    if (!g_testCrashEnabled || g_testCrashPoint != 2 || g_testCrashFired)
+        return;
+    if (++g_testCrashTick >= 180) {
+        g_testCrashFired = true;
+        testCrashNow("2-主循环");
+    }
 }
 
 // ============================================================================
-// UI（关于页「反馈与贡献」+「加星支持」；付费区块之后挂载）
+// UI：独立崩溃报告窗口 + 关于页「反馈与贡献/加星支持」区块
 // ============================================================================
 
-void renderAboutCrashSection() {
+// ---- 窗口状态 API（主线程调用）----
+
+void openCrashReportWindow() { g_winOpen = true; }
+void closeCrashReportWindow() {
+    g_winOpen = false;
+    g_winValid = false;
+}
+bool isCrashReportWindowOpen() { return g_winOpen; }
+
+bool isPointInCrashReportWindow(float x, float y) {
+    if (!g_winValid) return false;
+    return x >= g_winPos.x && x <= g_winPos.x + g_winSize.x &&
+           y >= g_winPos.y && y <= g_winPos.y + g_winSize.y;
+}
+
+bool getCrashReportWindowRect(float& left, float& top, float& right,
+                              float& bottom) {
+    if (!g_winValid) return false;
+    left = g_winPos.x;
+    top = g_winPos.y;
+    right = g_winPos.x + g_winSize.x;
+    bottom = g_winPos.y + g_winSize.y;
+    return true;
+}
+
+namespace {
+
+// 报告预览逐行渲染
+void renderPreviewLines(const std::string& preview, const char* childId) {
+    if (ImGui::BeginChild(childId, ImVec2(0, dpi(170.0f)), true)) {
+        size_t pos = 0;
+        while (pos <= preview.size()) {
+            size_t eol = preview.find('\n', pos);
+            if (eol == std::string::npos) eol = preview.size();
+            ImGui::TextUnformatted(preview.data() + pos, preview.data() + eol);
+            if (eol == preview.size()) break;
+            pos = eol + 1;
+        }
+    }
+    ImGui::EndChild();
+}
+
+// 提交状态行（Idle 时占一行空白，保持窗口高度稳定）
+void renderSubmitStateLine(SubmitState ss) {
+    switch (ss) {
+    case SubmitState::Submitting:
+        ImGui::TextDisabled("%s", _("crash.submitting"));
+        break;
+    case SubmitState::Ok:
+        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f),
+                           _("crash.submitted_reward"),
+                           (int)pay::rewardRemainDays());
+        break;
+    case SubmitState::Dup:
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
+                           _("crash.submit_dup"));
+        break;
+    case SubmitState::Failed:
+        ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
+                           _("crash.submit_failed"));
+        break;
+    default:
+        ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeightWithSpacing()));
+        break;
+    }
+}
+
+// PAT 输入行（密码框 + 保存）
+void renderPatInputRow() {
+    ImGui::InputText("crash_pat", s_patInput, sizeof(s_patInput),
+                     ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("crash.token_input_hint"));
+    ImGui::SameLine();
+    bool canSave = strlen(s_patInput) >= 20;
+    ImGui::BeginDisabled(!canSave);
+    if (ImGui::Button(_("crash.token_save"), ImVec2(dpi(90.0f), 0))) {
+        if (saveToken(std::string(s_patInput))) {
+            memset(s_patInput, 0, sizeof(s_patInput));
+            g_viewer.showToast(_("crash.token_saved"));
+        } else {
+            g_viewer.showToast(_("crash.token_save_failed"));
+        }
+    }
+    ImGui::EndDisabled();
+}
+
+}  // anonymous namespace
+
+// ---- 独立崩溃报告窗口 ----
+
+void renderCrashReportWindow() {
+    if (!g_winOpen) return;
+
+    g_winValid = false;
+    auto& v = g_viewer;
+
+    // 状态快照（worker 线程改状态 → 主线程锁内取）
     bool hasPending = false;
     std::string timeStr, excCode, stackFirst, symText;
     SubmitState ss = SubmitState::Idle;
-    StarState st = StarState::Unknown;
     {
         std::lock_guard<std::mutex> lk(g_stMx);
         hasPending = g_pending.has;
@@ -1385,18 +1740,35 @@ void renderAboutCrashSection() {
         stackFirst = g_pending.stackFirst;
         symText = g_pending.symText;
         ss = g_submitState;
-        st = g_starState;
     }
 
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextColored(getAccentColor(), "%s", _("crash.title"));
+    // 几何：宽 dpi(560) 夹屏，高度自适应；首现居中图片中心（无图回退屏幕中心）
+    ImGuiIO& io = ImGui::GetIO();
+    float w = dpi(560.0f);
+    if (w > io.DisplaySize.x * 0.92f) w = io.DisplaySize.x * 0.92f;
+    float imgX, imgY, imgW, imgH;
+    v.displayQuadAABB(imgX, imgY, imgW, imgH);
+    float cx = (imgW > 0 && imgH > 0) ? imgX + imgW * 0.5f
+                                      : io.DisplaySize.x * 0.5f;
+    float cy = (imgW > 0 && imgH > 0) ? imgY + imgH * 0.5f
+                                      : io.DisplaySize.y * 0.5f;
+    ImGui::SetNextWindowPos(ImVec2(cx, cy), ImGuiCond_Appearing,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Appearing);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoSavedSettings;
+    bool open = true;
+    char title[128];
+    snprintf(title, sizeof(title), "%s###CrashReportWin", _("crash.win_title"));
+    ImGui::Begin(title, &open, flags);
+    if (!open) g_winOpen = false;
 
-    // ---- 反馈（上次崩溃）----
-    static char s_note[1024] = {};
-    static bool s_attachRaw = false;
-    static char s_patInput[160] = {};
+    // 记录矩形（供 isPointInCrashReportWindow / 命中区使用）
+    g_winPos = ImGui::GetWindowPos();
+    g_winSize = ImGui::GetWindowSize();
+    g_winValid = true;
 
     if (hasPending) {
         ImGui::Text(_("crash.last_crash"),
@@ -1406,19 +1778,10 @@ void renderAboutCrashSection() {
             ImGui::TextDisabled(_("crash.stack_first"), stackFirst.c_str());
 
         ImGui::TextDisabled("%s", _("crash.preview"));
-        std::string preview = applyPrivacy(symText, s_attachRaw);
-        if (ImGui::BeginChild("crash_preview", ImVec2(0, dpi(170.0f)), true)) {
-            size_t pos = 0;
-            while (pos <= preview.size()) {
-                size_t eol = preview.find('\n', pos);
-                if (eol == std::string::npos) eol = preview.size();
-                ImGui::TextUnformatted(preview.data() + pos, preview.data() + eol);
-                if (eol == preview.size()) break;
-                pos = eol + 1;
-            }
-        }
-        ImGui::EndChild();
+        renderPreviewLines(applyPrivacy(symText, s_attachRaw),
+                           "crash_preview_win");
 
+        // 补充说明（可选）
         ImGui::InputTextMultiline("crash_note", s_note, sizeof(s_note),
                                   ImVec2(0, dpi(36.0f)));
         if (ImGui::IsItemHovered() && !s_note[0])
@@ -1428,48 +1791,85 @@ void renderAboutCrashSection() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", _("crash.attach_raw_tooltip"));
 
+        // token 缺失时内嵌配置（mock 演练免 token）
+        if (!tokenConfigured() && !mockIssueEnabled()) {
+            ImGui::Dummy(ImVec2(0, 4));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0, 4));
+            ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+            ImGui::TextDisabled("%s", _("crash.token_usage"));
+            ImGui::TextUnformatted(_("crash.token_guide"));
+            ImGui::PopTextWrapPos();
+            renderPatInputRow();
+            ImGui::Dummy(ImVec2(0, 4));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0, 4));
+        }
+
+        // 不再提示（持久化到 fcc.json）
+        ImGui::Checkbox(_("crash.dont_remind"), &g_config.crashSilent);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _("crash.dont_remind_tooltip"));
+        if (ImGui::IsItemEdited()) settingsSave();
+
+        // 提交 / 忽略（底部按钮组居中）
         bool busy = ss == SubmitState::Submitting;
         ImGui::BeginDisabled(busy);
-        if (ImGui::Button(_("crash.submit"), ImVec2(dpi(200.0f), 0))) {
-            bool attach = s_attachRaw;
-            std::string note(s_note);
-            std::thread([attach, note] { runSubmitLocked(attach, note); })
-                .detach();
+        {
+            const float bw1 = dpi(200.0f), bw2 = dpi(120.0f);
+            const float avail = ImGui::GetContentRegionAvail().x;
+            const float total = bw1 + ImGui::GetStyle().ItemSpacing.x + bw2;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                                 (avail - total) * 0.5f);
+            if (ImGui::Button(_("crash.submit"), ImVec2(bw1, 0))) {
+                bool attach = s_attachRaw;
+                std::string note(s_note);
+                std::thread([attach, note] { runSubmitLocked(attach, note); })
+                    .detach();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("crash.dismiss"), ImVec2(bw2, 0))) {
+                // 忽略 = 丢弃待提交报告并直接关闭窗口（不留空状态窗口）
+                clearPendingMarker();
+                {
+                    std::lock_guard<std::mutex> lk(g_stMx);
+                    g_pending.has = false;
+                }
+                g_winOpen = false;
+            }
         }
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button(_("crash.dismiss"), ImVec2(dpi(120.0f), 0))) {
-            clearPendingMarker();
-            std::lock_guard<std::mutex> lk(g_stMx);
-            g_pending.has = false;
-        }
 
-        switch (ss) {
-        case SubmitState::Submitting:
-            ImGui::TextDisabled("%s", _("crash.submitting"));
-            break;
-        case SubmitState::Ok:
-            ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f),
-                               _("crash.submitted_reward"),
-                               (int)pay::rewardRemainDays());
-            break;
-        case SubmitState::Dup:
-            ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
-                               _("crash.submit_dup"));
-            break;
-        case SubmitState::Failed:
-            ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
-                               _("crash.submit_failed"));
-            break;
-        default:
-            break;
-        }
+        renderSubmitStateLine(ss);
     } else {
-        ImGui::TextDisabled("%s", _("crash.last_crash_none"));
+        // 无待提交报告 = 提交流程已结束：只显示提交结果行，关闭收尾
+        // （不再显示"暂无待提交"空状态文本 — 2026-09-17 风主反馈）
+        const float bw = dpi(120.0f);
+        const float avail = ImGui::GetContentRegionAvail().x;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - bw) * 0.5f);
+        if (ImGui::Button(_("crash.close"), ImVec2(bw, 0)))
+            g_winOpen = false;
+        renderSubmitStateLine(ss);
     }
 
-    // ---- PAT 管理（引导 + 保存/清除；token 绝不入日志/报告）----
+    ImGui::End();
+}
+
+// ---- 关于页「反馈与贡献」区块：GitHub 访问令牌管理 + 加星支持 ----
+
+void renderAboutStarSection() {
+    StarState st = StarState::Unknown;
+    {
+        std::lock_guard<std::mutex> lk(g_stMx);
+        st = g_starState;
+    }
+
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 4));
+    ImGui::TextColored(getAccentColor(), "%s", _("crash.title"));
+
+    // ---- GitHub 访问令牌（引导 + 保存/清除；token 绝不入日志/报告）----
     if (tokenConfigured()) {
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
                            _("crash.token_configured"));
@@ -1483,22 +1883,7 @@ void renderAboutCrashSection() {
         ImGui::TextDisabled("%s", _("crash.token_usage"));
         ImGui::TextUnformatted(_("crash.token_guide"));
         ImGui::PopTextWrapPos();
-        ImGui::InputText("crash_pat", s_patInput, sizeof(s_patInput),
-                         ImGuiInputTextFlags_Password);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("crash.token_input_hint"));
-        ImGui::SameLine();
-        bool canSave = strlen(s_patInput) >= 20;
-        ImGui::BeginDisabled(!canSave);
-        if (ImGui::Button(_("crash.token_save"), ImVec2(dpi(90.0f), 0))) {
-            if (saveToken(std::string(s_patInput))) {
-                memset(s_patInput, 0, sizeof(s_patInput));
-                g_viewer.showToast(_("crash.token_saved"));
-            } else {
-                g_viewer.showToast(_("crash.token_save_failed"));
-            }
-        }
-        ImGui::EndDisabled();
+        renderPatInputRow();
     }
 
     // ---- 加星支持 ----
@@ -1543,6 +1928,18 @@ void renderAboutCrashSection() {
 
 void startup() {}
 void tick(const std::string&) {}
+void openCrashReportWindow() {}
+void closeCrashReportWindow() {}
+bool isCrashReportWindowOpen() { return false; }
+bool isPointInCrashReportWindow(float, float) { return false; }
+bool getCrashReportWindowRect(float&, float&, float&, float&) {
+    return false;
+}
+void renderCrashReportWindow() {}
+void renderAboutStarSection() {}
+void setTestCrashEnabled(bool) {}
+void testCrashFrameTick() {}
+void testCrashMainTick() {}
 
 #endif  // CRASH_CORE_ONLY
 
