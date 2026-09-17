@@ -279,8 +279,9 @@ float atmosCoverage(uint pType){
 // ============================================================================
 // 需求来源: 用户通过UI"光照方向"滑条实时调整光照角度, 验证normal map高光和各向异性效果
 // 数据来源: uLightDir(vec3 uniform): x=roll°, y=pitch°, z=强度(0~2). CPU从lightDirRoll_/Pitch_/Str_传入
-// 原理: L0=(0.3,0.4,0.8)默认光 → 绕Z旋转(roll)改水平方位 → 绕X旋转(pitch)改俯仰 → 归一化
-// 合理性: 双轴旋转覆盖完整球面方向; 与VS中vLight的光照计算保持一致
+// 原理(#8865): L=cos(p)·[Rz(roll)·L0]+sin(p)·(−cos r,sin r,0) — pitch从正面光
+//   (0°)向roll屏幕方位俯仰插值到该方位直射(90°); 与VS中vLight的计算保持一致
+// 合理性: 覆盖完整球面方向, roll方位/pitch俯仰与UI滑条语义一致; 全域无零向量
 // ============================================================================
 vec3 fsLightDir(){
     // #1699R6 per-emitter 光照(全类型): VS按粒子归属emitter填充vEmLight —
@@ -288,15 +289,18 @@ vec3 fsLightDir(){
     vec4 lightParams = vEmLight;
     float rr=radians(lightParams.x);            // roll角度→弧度
     float pr=radians(lightParams.y);            // pitch角度→弧度
-    vec3 L0=vec3(0.3,0.4,0.8);                // 默认光向: 右上前方(朝相机略偏)
+    // ★#8865修复(风主钦定: 默认(90,90)=直射照亮背部): 旧式Rz(roll)Rx(pitch)·L0
+    // 在(90,90)得L=(−0.42,−0.85,+0.32)仰角−58°=照腹, 与UI文档(roll90=上亮/
+    // pitch90=roll控制方向, 云块方向光注释)及鱼缸注册(90,90)"顶光"意图相悖。
+    // 新式=pitch向roll屏幕方位d=(−cos,sin,0)俯仰插值:
+    //   L = cos(p)·[Rz(roll)·L0] + sin(p)·d(roll), 归一化
+    // pitch=0→Rz(roll)·L0(默认look逐roll零回归); pitch=90°→纯屏幕方位
+    // (90,90)→(0,1,0)精确天顶直射背部; (270,90)→(0,−1,0)底光; 180°→逆光;
+    // 全域(roll,pitch)无零向量(数值验证)。L0=vec3(0.3,0.4,0.8)内联。
     float cr=cos(rr),sr=sin(rr);
-    vec3 Lr=vec3(cr*L0.x-sr*L0.y,             // 绕Z旋转: X'=X cos - Y sin
-                 sr*L0.x+cr*L0.y,             // Y'=X sin + Y cos
-                 L0.z);
-    float cp=cos(pr),sp=sin(pr);
-    vec3 L = normalize(vec3(Lr.x,
-                          Lr.y*cp-Lr.z*sp,     // 绕X旋转: Y'=Y cos - Z sin
-                          Lr.y*sp+Lr.z*cp));   // Z'=Y sin + Z cos
+    vec3 A=vec3(cr*0.3-sr*0.4, sr*0.3+cr*0.4, 0.8);
+    vec3 B=vec3(-cr, sr, 0.0);
+    vec3 L = normalize(cos(pr)*A + sin(pr)*B);
     // #1699R9e(DEBUG28实锤): 俯视(camPitch)把法线RotX转向视图下方, 而L固定
     // 视图空间朝上 → 鱼背NdotL≈0整体背光全黑(俯视海豚黑棍根因)。修: L随
     // vCamPitch同变换(光源世界固定, 太阳不随相机转) → 俯仰视角光照物理一致

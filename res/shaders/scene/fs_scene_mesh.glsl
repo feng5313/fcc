@@ -123,14 +123,14 @@ void main(){
         Nspec = N + (T * dhdx + B * dhdy) * (nStr * 0.8);
     }
 
-    // ---- 光源方向重建 (fsLightDir同构: L0=(0.3,0.4,0.8) 绕Z(roll)绕X(pitch)) ----
+    // ---- 光源方向重建 (fsLightDir同构: #8865 pitch向roll屏幕方位俯仰插值) ----
+    // (90,90)→(0,1,0)天顶直射; pitch=0→Rz(roll)·L0零回归; (270,90)底光; 180逆光
     float rr = radians(uLight.x);
     float pr = radians(uLight.y);
-    vec3 L0 = vec3(0.3, 0.4, 0.8);
     float cr = cos(rr), sr = sin(rr);
-    vec3 Lr = vec3(cr * L0.x - sr * L0.y, sr * L0.x + cr * L0.y, L0.z);
-    float cp = cos(pr), sp = sin(pr);
-    vec3 L = normalize(vec3(Lr.x, Lr.y * cp - Lr.z * sp, Lr.y * sp + Lr.z * cp));
+    vec3 A = vec3(cr * 0.3 - sr * 0.4, sr * 0.3 + cr * 0.4, 0.8);
+    vec3 B = vec3(-cr, sr, 0.0);
+    vec3 L = normalize(cos(pr) * A + sin(pr) * B);
 
     // ---- 共享PBR核心 (与粒子系统单一事实源) ----
     PbrCoreCtx C;

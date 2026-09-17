@@ -1859,11 +1859,13 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     float rollRad  = radians(lightParams.x);
     float pitchRad = radians(lightParams.y);
     float lStr     = clamp(lightParams.z, 0.0, 2.0);
-    vec3 Lbase = vec3(0.3, 0.4, 0.8);
+    // ★#8865(与FS fsLightDir同构修复, 语义单一): pitch向roll屏幕方位俯仰插值
+    //   L = cos(p)·[Rz(roll)·L0] + sin(p)·(−cos,sin,0) — pitch=0零回归,
+    //   (90,90)→(0,1,0)天顶直射背部(旧Rz·Rx链照腹), (270,90)底光, 180逆光
     float cr = cos(rollRad), sr = sin(rollRad);
-    vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
-    float cp = cos(pitchRad), sp = sin(pitchRad);
-    vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
+    vec3 A = vec3(cr*0.3 - sr*0.4, sr*0.3 + cr*0.4, 0.8);
+    vec3 B = vec3(-cr, sr, 0.0);
+    vec3 L = normalize(cos(pitchRad)*A + sin(pitchRad)*B);
     // 光照强度: 0=几乎纯黑(0.08环境光), 1=默认(0.30环境+0.70方向), 2=强光
     // #1822(风主#8503"光照强度环境光都为0还是很亮"根因): ambient无视
     // lightParams.w(环境光系数滑条) → 系数=0时环境光仍8%地板残亮;
