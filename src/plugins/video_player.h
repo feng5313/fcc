@@ -90,6 +90,26 @@ public:
     /// playing the previous file's audio in the background. This directly issues
     /// the pause/mute on the mpv handle to stop audio immediately.
     void applyDemotePauseMute();
+    // ── #1918: 主线程零阻塞 promote/demote ──
+    /// 请求渲染线程在本线程升级 GPU interop（lite→full；GL 上下文属于渲染线程）。
+    /// 主线程只置原子请求，零 GL/mpv 操作。升级期间 lite 锁存帧继续经 SW 管线
+    /// 显示（无缝），完成后 GPU 帧自动接管。含 vd-lavc-threads 恢复 auto(#1862)
+    /// 与秒切看门狗武装（从 enableHardwareDecode 迁移）。
+    void requestGpuUpgrade();
+    /// 请求渲染线程在本线程降级 GPU interop（full→lite，关 NV 设备）并自停靠。
+    /// 全局 NV 设备时序（video_gpu_dx11）保证「先关后开」。
+    void requestGpuDemote();
+    /// Ready 预读槽自停靠请求：首帧锁存完成后渲染线程自行退出循环（保留已
+    /// 发布帧），主线程后续 parkRenderThreadKeepFrames/promote 的 join≈0。
+    void requestRenderPark();
+    /// 清除自停靠请求（promote/loadFile 重新拉起线程前由 startRenderThread 自动做）。
+    void clearRenderPark() { m_parkReq.store(false, std::memory_order_release); }
+    /// #1918: 停渲染线程（若仍在跑）但**不作废已发布 SW 帧** — promote 秒切时
+    /// 主线程立即显示锁存首帧，GPU 升级在渲染线程后台完成后无缝接管。
+    /// Ready 槽通常已自停靠（join≈0）。
+    void parkRenderThreadKeepFrames();
+    /// 渲染线程当前是否在跑（自停靠后为 false）。
+    bool renderThreadRunning() const { return m_renderThreadRunning.load(std::memory_order_acquire); }
     /// Playback vs prefetch demuxer budget (applies to the next opened file).
     void setDemuxerProfile(bool playback);
     /// Promote/demote between playback and prefetch slot (priority + demuxer).
@@ -401,6 +421,11 @@ private:
     std::string buildVfFilterString();
     /// 停渲染线程期间独占 mpv（防主线程/预读/插件线程并发 join）
     std::mutex m_mpvGate;
+    /// #1918 init 互斥：异步 media::init（后台线程）与罕见同步路径
+    /// （imageOpsPlayFrameAudio / tryAutoPlayFcpAudio）并发调用 init() 时，
+    /// 串行化 mpv_create + option 批设置 + mpv_initialize（无此锁则双 mpv 实例
+    /// 泄漏 + h->inited 状态错乱）。锁内初始化耗时 ~330ms，罕见路径阻塞可接受。
+    std::mutex m_initMu;
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;
@@ -448,6 +473,9 @@ private:
     int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
+    // #1918: GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
+    std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
+    std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠
 
     // ── #1825 GPU interop 按需 SW 回读 ──
     // 完整 interop 模式渲染线程清空 fb.pixels（零拷贝语义），截帧/设为封面/
@@ -466,6 +494,12 @@ private:
     void startRenderThread();
     void stopRenderThread();
     void renderThreadFunc();
+    // ── #1918: 渲染线程内执行的 GPU interop 升/降级（GL 上下文与 mpv 均由
+    // 渲染线程独占，主线程只发原子请求不碰 GL/mpv — 旧架构 promote 在主线程
+    // 同步执行 upgradeNv/downgrade（首次 probe 含 D3D 设备创建+OpenDevice，
+    // 实测 tryPromote 19-290ms）是切换卡顿与 NV 设备抖动楔死的根因）。
+    void handleGpuUpgradeInThread();
+    void handleGpuDemoteInThread();
     /// #1825 渲染线程侧：处理 m_swLatchReq（读画目标 FBO → m_latch*）。
     /// glBound=渲染线程当前是否持有 GL 上下文（完整 interop 模式才有意义）。
     void tryGpuSwLatch(bool glBound);

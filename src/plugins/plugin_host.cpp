@@ -3623,6 +3623,11 @@ void PluginHost::unload() {
     {int _waitMs=0; while(m_pluginsScanning.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
     {int _waitMs=0; while(m_mpvLoading.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
 
+    // #1918: 先 join 异步 media::init 后台线程（若仍在 330ms 初始化窗口内，
+    // 单实例杀旧实例路径正中此窗口）— 必须在销毁 video handle / FreeLibrary
+    // 之前，否则线程还在 DLL 代码里执行 mpv_initialize → use-after-free。
+    media::joinInitAsync();
+
     // 必须在 FreeLibrary 前销毁 video handle（其内含预读线程 / VideoPlayer）
     if (m_videoFuncs && m_videoHandle && m_videoFuncs->destroy) {
         m_videoFuncs->destroy(m_videoHandle);

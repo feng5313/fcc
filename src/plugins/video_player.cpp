@@ -176,6 +176,8 @@ void VideoPlayer::startRenderThread() {
     if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
     if (m_renderThread.joinable())
         m_renderThread.join();
+    // #1918: (重新)拉起线程 = 活跃执勤, 清除预读槽自停靠请求
+    m_parkReq.store(false, std::memory_order_release);
     m_renderThreadRunning.store(true, std::memory_order_release);
     m_renderIdx.store(0);
     m_latestReady.store(-1);
@@ -230,6 +232,34 @@ void VideoPlayer::resumeRenderThread() {
     std::lock_guard<std::mutex> gate(m_mpvGate);
     if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
     startRenderThread();
+}
+
+// ── #1918: 主线程零阻塞 promote/demote 支持 ──────────────────────────────
+// GPU interop 升/降级全部移到渲染线程执行（GL 上下文与 mpv 由它独占）；
+// 主线程只置原子请求。升级期间 lite 锁存帧继续经 SW 管线显示（无缝接管），
+// 降级后自停靠（省 CPU + promote 时 join≈0）。
+void VideoPlayer::requestGpuUpgrade() {
+    m_gpuModeReq.store(1, std::memory_order_release);
+    m_needRender.store(true, std::memory_order_release);
+}
+
+void VideoPlayer::requestGpuDemote() {
+    m_gpuModeReq.store(2, std::memory_order_release);
+}
+
+void VideoPlayer::requestRenderPark() {
+    m_parkReq.store(true, std::memory_order_release);
+}
+
+void VideoPlayer::parkRenderThreadKeepFrames() {
+    // 停渲染线程（若仍在跑）但保留已发布 SW 帧：promote 秒切时主线程立即
+    // 经 SW 管线显示锁存首帧，GPU 升级在渲染线程后台完成后无缝接管。
+    // Ready 槽通常已自停靠（渲染线程见 m_parkReq 退出循环）→ 本函数零等待。
+    // 与 pauseRenderThread 的区别: 不 invalidatePublishedSW（保帧 = 保秒切画面）。
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    if (m_renderThreadRunning.load(std::memory_order_relaxed))
+        stopRenderThread();
+    m_parkReq.store(false, std::memory_order_release);
 }
 
 void VideoPlayer::invalidatePublishedSW() {
@@ -310,6 +340,30 @@ void VideoPlayer::renderThreadFunc() {
         if (!m_mpvGl || !m_mpv) {
             Sleep(1);
             continue;
+        }
+
+        // ── #1918: GPU interop 升/降级请求 — 在本线程执行 ──
+        // GL 上下文与 mpv 都由渲染线程独占; 主线程只置原子请求零 GL 操作。
+        // 旧架构 promote 在主线程同步执行(首次 probe 含 D3D 设备创建+
+        // OpenDevice 实测 19-290ms), 是切换卡顿与 NV 设备抖动楔死(#1824
+        // 连切复现)的根因。
+        int gpuReq = m_gpuModeReq.exchange(0, std::memory_order_acq_rel);
+        if (gpuReq == 1)
+            handleGpuUpgradeInThread();
+        else if (gpuReq == 2)
+            handleGpuDemoteInThread();
+
+        // ── #1918: Ready 预读槽自停靠 ──
+        // 首帧已锁存(prefetchDoSync 标记 Ready 后置位)且无 GPU 模式请求时
+        // 退出循环: 消除 promote 时 join 的不确定等待, 保留已发布帧供秒切。
+        // 退出前 flush pending(本线程=mpv 独占线程): demote 排队的 pause/mute
+        // 必须真正下发到 mpv, 否则停靠槽的 AO 继续播上一文件的声音。
+        if (m_parkReq.load(std::memory_order_acquire) &&
+            m_gpuModeReq.load(std::memory_order_acquire) == 0) {
+            flushPendingControls();
+            flushPendingDemuxer();
+            m_renderThreadRunning.store(false, std::memory_order_release);
+            break;
         }
 
         // #1825: GPU interop 按需 SW 回读 — 放在 UPDATE_FRAME 检查之前：
@@ -645,6 +699,11 @@ void VideoPlayer::renderThreadFunc() {
             // 回读到 SW 三缓冲 → firstFrameReady 锁存 + 主线程 SW 消费管线兼容。
             // GL render context 与晋升后同一实例（upgradeNv 只补 interop）—
             // 晋升时无 ctx 重建、无 replace、解码器/vo 状态原样延续 → 秒切。
+            // #1918: 播放槽过渡期（promote 后 GPU 升级完成前）也走本分支逐帧
+            // latch — 封顶到 SW 管线上限，防 4K 显示矩形下 glReadPixels 每帧
+            // 33MB 的带宽尖峰拖慢主线程纹理上传（与 capSwDims 同源策略）。
+            if (!m_standby)
+                capSwDims(w, h);
             if (!m_gpu->ensureLatchTarget(w, h)) {
                 Sleep(16);
                 continue;
@@ -945,6 +1004,77 @@ static bool mpvSelectedVideoIsAlbumArt(mpv_handle* mpv) {
     return isArt;
 }
 
+// ── #1918: 渲染线程内执行的 GPU interop 升/降级 ──────────────────────────
+// GL 上下文与 mpv 均由渲染线程独占，此处可直接安全操作。主线程 promote 只发
+// 原子请求（requestGpuUpgrade/requestGpuDemote），零 GL/mpv 调用 —— 旧架构
+// 在主线程同步执行 upgradeNv/downgrade（首次 probe 含 D3D11CreateDevice +
+// OpenDevice + 64x64 试分配），tryPromote 实测 19-290ms，是切换卡顿根因；
+// 且连切时设备开关抖动与并发 GL 竞争触发 #1824 GL 队列楔死。
+void VideoPlayer::handleGpuUpgradeInThread() {
+    // ① 软解线程数恢复 auto（预读槽 init 用 2 省电；播放需全核自适应 #1862）。
+    //    本线程即 mpv 独占线程，直接写安全（与 enableHardwareDecode 旧路径同值）。
+    if (m_mpv)
+        mpv_set_property_string(m_mpv, "vd-lavc-threads", "0");
+#ifdef _WIN32
+    if (!m_useDx11 || !m_gpuInterop || !m_gpu)
+        return; // GL 后端 init 已配好 / 纯 SW 槽（auto-copy 已在 init 设置）
+    if (!m_gpu->lite())
+        return; // 已是完整 interop（重复升级幂等）
+    if (g_nvDxPoisoned.load(std::memory_order_relaxed))
+        return; // 本会话 NV-DX 已毒化，保持 lite/SW 消费管线
+    // #1918: 文件尚未加载完成（冷加载早路径: loadfile 刚提交）— 升级
+    // （D3D11CreateDevice + wglDXOpenDeviceNV + 64x64 试分配）与 mpv 文件
+    // 装载/解码器初始化三方重叠会放大驱动级争用（4K 双 GPU 实测主线程被
+    // 卡 2.9s）。promote 语义: 升级总发生在文件就绪后。把请求放回队列，
+    // FILE_LOADED（本线程 processMpvEvents 置位 m_fileLoaded）后下一轮
+    // 循环再执行；渲染线程空转等待期由 lite SW 锁存管线兜底显示。
+    if (!m_fileLoaded) {
+        m_gpuModeReq.store(1, std::memory_order_release);
+        return;
+    }
+    const uint64_t t0 = GetTickCount64();
+    // keepCurrent=true: 本线程已 current 且须保持（升级后继续渲染），结尾不 unbind
+    if (!m_gpu->upgradeNv(/*keepCurrent=*/true)) {
+        videoGpuLog("[视频] #1918 渲染线程 interop 升级未完成(设备忙/探测失败), "
+                    "保持lite继续SW播放: %s\n", m_currentPath.c_str());
+        return; // lite 锁存管线继续发布 SW 帧 — 无黑屏无冻结，下次晋升再试
+    }
+    applyGpuHwdec();          // 幂等: init 已设同值 → 无解码器重 init
+    applyRotateForPlayback(); // 幂等守卫: lite 出生已 0 → no-op
+    // 秒切看门狗武装（从 enableHardwareDecode 迁移至此）：升级后 mpv 若不推
+    // UPDATE_FRAME（#1806 旧观察），350ms frame-step / 1000ms replace 兜底。
+    // #1832: 内嵌封面轨(单帧 albumart)永不产生新帧，武装必误触发 replace。
+    if (m_fileLoaded && m_mpv && !m_currentPath.empty()) {
+        int64_t vwq = 0;
+        bool vpOk = mpv_get_property(m_mpv, "video-params/w", MPV_FORMAT_INT64, &vwq) >= 0;
+        if (((vpOk && vwq > 0) || m_hasVideo) && !mpvSelectedVideoIsAlbumArt(m_mpv)) {
+            m_hasVideo = true;
+            m_glPubAtSwitch.store(m_gpuPubCount.load(std::memory_order_relaxed),
+                                  std::memory_order_relaxed);
+            m_glKickStage.store(0, std::memory_order_relaxed);
+            m_glSwitchT0Ms.store((uint32_t)GetTickCount(), std::memory_order_relaxed);
+            videoGpuLog("[视频] #1918 渲染线程 interop 升级完成 %lums, GPU帧接管: %s\n",
+                        (unsigned long)(GetTickCount64() - t0), m_currentPath.c_str());
+        }
+    }
+#endif
+}
+
+void VideoPlayer::handleGpuDemoteInThread() {
+#ifdef _WIN32
+    if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
+        const uint64_t t0 = GetTickCount64();
+        // keepCurrent=true: 本线程持有上下文且降级后仍需渲染（lite 锁存）
+        m_gpu->downgrade(/*keepCurrent=*/true);
+        videoGpuLog("[视频] #1918 渲染线程 interop 降级 %lums (NV设备已关, 全局时序释放)\n",
+                    (unsigned long)(GetTickCount64() - t0));
+    }
+#endif
+    // 降级后该槽为待命态 → 自停靠（省 CPU；下次 promote 的 join≈0）。
+    // pending pause/mute 由停靠分支的 flushPendingControls 真正下发到 mpv。
+    m_parkReq.store(true, std::memory_order_release);
+}
+
 bool VideoPlayer::tryEnableGpuInterop() {
     if (m_gpuInterop || !m_useDx11 || !m_mpv) return false;
     if (getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC")) return false;
@@ -1237,6 +1367,9 @@ void VideoPlayer::applyRotateForPlayback() {
 }
 
 bool VideoPlayer::init(bool useDx11, bool standby) {
+    // #1918: init 全程持锁 — 异步 media::init 后台线程与罕见同步调用
+    // （fcp 帧音频等）并发时串行化，防双 mpv_create 竞态。
+    std::lock_guard<std::mutex> initLk(m_initMu);
     if (m_mpv) return true;
     m_useDx11 = useDx11;
     m_standby = standby;

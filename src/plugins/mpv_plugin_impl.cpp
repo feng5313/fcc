@@ -222,6 +222,12 @@ struct VideoPluginHandle {
     /// 切目录/快速导航时递增：作废进行中的预读 load
     std::atomic<uint64_t> prefetchEpoch{0};
 
+    // #1918: 延迟销毁队列 — 驱逐的预读实例(mpv_terminate_destroy 实测
+    // 50-150ms)移交 prefetch worker 后台销毁, 主线程(每次切换的
+    // evictLruUntilMemoryOk 调用点)只摘链入队, 零阻塞。
+    std::mutex disposeMu;
+    std::vector<VideoPlayer*> disposeQ;
+
     // 异步预读队列（仅非活跃槽；主线程只 enqueue）
     std::mutex qMu;
     std::condition_variable qCv;
@@ -262,6 +268,31 @@ static bool pathInFocus(VideoPluginHandle* h, const std::string& path) {
         if (p == path) return true;
     }
     return false;
+}
+
+// ── #1918: 延迟销毁队列 ──────────────────────────────────────────────────
+// mpv_terminate_destroy 需要 join mpv 内部全部线程(实测 50-150ms), 在主线程
+// 执行即切换卡顿; 移交 prefetch worker 后台销毁(退出路径同步排空)。
+static void queueDisposePlayer(VideoPluginHandle* h, VideoPlayer* vp) {
+    if (!h || !vp) return;
+    std::lock_guard<std::mutex> lk(h->disposeMu);
+    h->disposeQ.push_back(vp);
+}
+
+static void drainDisposeQueue(VideoPluginHandle* h) {
+    if (!h) return;
+    std::vector<VideoPlayer*> batch;
+    {
+        std::lock_guard<std::mutex> lk(h->disposeMu);
+        if (h->disposeQ.empty()) return;
+        batch.swap(h->disposeQ);
+    }
+    for (VideoPlayer* vp : batch) {
+        if (!vp) continue;
+        try { vp->shutdown(); } catch (...) {}
+        delete vp;
+    }
+    dbgPrint("[视频] #1918 后台销毁预读槽 x%zu (离主线程)\n", batch.size());
 }
 
 static size_t poolTrackedBytes(const VideoPluginHandle* h) {
@@ -313,7 +344,8 @@ static bool poolNeedsEvict(const VideoPluginHandle* h) {
     return !systemMemoryOk(h);
 }
 
-/// 驱逐最久未用的非活跃槽。持锁进入；shutdown/delete 必须在锁外，避免与退出 join 死锁。
+/// 驱逐最久未用的非活跃槽。持锁进入；#1918 起实例销毁移交 worker 后台队列
+/// （mpv_terminate_destroy 50-150ms 不再阻塞主线程），无需再解锁/加锁。
 static void evictLruUntilMemoryOk(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk) {
     if (!h) return;
     while (!h->workerStop.load(std::memory_order_acquire) &&
@@ -343,12 +375,11 @@ static void evictLruUntilMemoryOk(VideoPluginHandle* h, std::unique_lock<std::mu
         if (victim < h->activeIdx)
             h->activeIdx--;
         h->syncPlayerPtr();
-        lk.unlock();
-        if (doomed) {
-            try { doomed->shutdown(); } catch (...) {}
-            delete doomed;
-        }
-        lk.lock();
+        // #1918: mpv_terminate_destroy(join 内部线程 50-150ms)移交 worker
+        // 后台销毁 — 主线程(切换路径)只摘链, 不再被阻塞。持锁进入亦安全
+        // (disposeMu 独立于 poolMu, 批量销毁在锁外由 worker 执行)。
+        queueDisposePlayer(h, doomed);
+        // 槽已从池中移除, tracked 内存账目立减; 实际释放由 worker 异步完成
     }
 }
 
@@ -523,40 +554,52 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     h->touch(toIdx);
 
     lk.unlock();
-    from->setPaused(true);
-    from->setOutputMuted(true);
-    // 关键：彻底停掉降级槽的渲染线程。仅 setStandbyMode 只降优先级、不 join，
-    // 旧线程会继续 processMpvEvents + publish 帧——快速切视频时这些帧可能在后续
-    // 切换之间闪现。pauseRenderThread join 线程并作废已发布帧，确保该槽静止。
-    from->pauseRenderThread();
-    // 关键修复：setPaused(true) 只是把 pause 命令塞进 pending 队列，而该队列由
-    // 渲染线程 flush；pauseRenderThread 已经 join 了渲染线程 → 排队的 pause 永远
-    // 不会下发到 mpv，降级槽的 AO 继续播上一视频的声音。这里在 gate 内直接对
-    // mpv 下达 pause + volume=0，音频立刻停。
-    from->applyDemotePauseMute();
-    from->setStandbyMode(true, true);
 
-    to->setStandbyMode(false, true);
-    to->setDemuxerProfile(true);
-    // 串帧防御：promote 秒切回曾降级的槽时，该实例在待命期间其 mpv 内部状态
-    // 可能已被别的文件污染（keep-on 继续解码、迟到的 loadfile 事件、teardown
-    // reconfig 等）。先停掉它的渲染线程（幂等：已停则空操作），持 mpvGate 主动
-    // 校验 mpv 当前 filename 是否真的等于 m_currentPath 的 basename。
-    // 不一致 → 拒绝本次 promote（返回 false），让上层改走 cold loadFile 重新加载，
-    // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
-    to->pauseRenderThread();
-    from->destroyGpuInterop();
-    // 晋升为播放槽：从 standby 的 SW 切到 GPU 硬解。
-    // 必须先关掉降级槽的 NV OpenDevice，再开新槽，否则双设备把 lock 楔死。
-    to->enableHardwareDecode();
+    // ── #1918: 主线程零阻塞降级/晋升 ─────────────────────────────────────
+    // 旧架构在此同步执行: join 播放槽渲染线程(最坏 ~90ms 卡在 end() fence 等待)
+    // + applyDemotePauseMute(主线程写 mpv) + destroyGpuInterop→downgrade(主线程
+    // GL + CloseDevice) + enableHardwareDecode→upgradeNv(首次 probe 含
+    // D3D11CreateDevice+OpenDevice+64x64 试配) — 全部串行在主线程, 即 tryPromote
+    // 实测 19-290ms 切换卡顿的根因; 连切时 NV 设备开关抖动还会触发 #1824 GL
+    // 队列楔死(本机 NV-DX 路径实测复现: 楔死→主线程 recover 390ms→看门狗
+    // replace 冻结 >1s→全会话降级 SW)。
+    // 新时序: ①降级动作全部异步 — pause/mute 走 pending 队列(from 渲染线程
+    // ~1ms 内 flush), GL 降级由 from 自己的渲染线程 in-thread 执行后自停靠;
+    // ②晋升槽 Ready 时已自停靠(join≈0)且保留锁存首帧 → 主线程立即经 SW 管线
+    // 显示, GPU interop 升级在 to 的渲染线程后台完成(全局 NV 设备时序保证
+    // 「先关后开」, 详见 video_gpu_dx11)后由 GPU 帧无缝接管。
+    from->setPaused(true);       // pending: from 渲染线程消费(停靠前 flush)
+    from->setOutputMuted(true);  // pending(勿 setVolume(0) 抹掉用户音量记忆)
+#ifdef _WIN32
+    if (from->gpuWedgeTripped()) {
+        // 楔死槽的渲染线程停靠在 wedge 循环无法消费降级请求: 同步 join
+        // (≤50ms — 循环检查 running) + recoverFromGpuWedge 完整拆除楔死上下文
+        // 并重建 SW 管线(该槽后续可正常复用, 不依赖主线程 acquire hook)。
+        from->pauseRenderThread();
+        from->recoverFromGpuWedge();
+    }
+#endif
+    from->requestGpuDemote();    // 渲染线程: in-thread downgrade(关NV设备) + 自停靠
+    from->setStandbyMode(true, true); // 优先级 BELOW_NORMAL + demux 减档(pending)
+
+    // 晋升槽: Ready 预读槽渲染线程已自停靠 → join≈0; 保留锁存帧(不 invalidate)
+    // → 主线程立即显示锁存首帧, GPU 升级期间 lite latch 帧无缝续供。
+    to->parkRenderThreadKeepFrames();
     if (to->isMidiMode())
         pluginLog("[视频] promote MIDI槽: path=%s paused=%d\n",
                   to->currentPath().c_str(), (int)to->m_midiPaused);
-    if (!to->mpvFileMatchesCurrent()) {
-        dbgPrint("[视频] promote 拒绝：槽内 mpv 文件与目标不一致，改走 cold load: %s\n",
+#ifdef _WIN32
+    const bool toUsable = to->mpvFileMatchesCurrent() && !to->gpuWedgeTripped();
+#else
+    const bool toUsable = to->mpvFileMatchesCurrent();
+#endif
+    if (!toUsable) {
+        dbgPrint("[视频] promote 拒绝：槽内 mpv 文件与目标不一致/槽已楔死，改走 cold load: %s\n",
                  to->currentPath().c_str());
         to->clearPathState();
-        // 回滚：to 保持 Idle（path 已不可信），from 复位为原 active
+        // 回滚：to 保持 Idle（path 已不可信），from 复位为原 active。
+        // from 未被 join、未同步降 GL — 恢复播放态即可; 异步 demote 若已落地,
+        // requestGpuUpgrade 让其渲染线程 in-thread 升回(全局时序保证安全)。
         h->activeIdx = demotedIdx;
         h->syncPlayerPtr();
         s_activeHandle = h;
@@ -565,18 +608,19 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         h->slots[demotedIdx].state = from->currentPath().empty() ? SlotState::Idle : SlotState::Ready;
         if (!from->currentPath().empty())
             h->slots[demotedIdx].path = from->currentPath();
-        // from 的渲染线程在 437 行已被 pause；若它仍是有画面的当前文件，拉回来
+        // from 的渲染线程可能已消费 demote(自停靠) — 拉回播放态并恢复
         if (!from->currentPath().empty()) {
-            to->destroyGpuInterop();
             from->setStandbyMode(false, true);
-            from->enableHardwareDecode();
             from->setOutputMuted(false);
+            from->requestGpuUpgrade();
             from->resumeRenderThread();
+            from->setPaused(false); // 覆盖 demote 排队的 pause(pending 后写胜出)
         }
         return false;
     }
-    // 降级过的槽渲染线程可能已 pause；晋升时确保拉起（已是 Ready 但曾被 demote 过）。
-    to->resumeRenderThread();
+    to->setStandbyMode(false, true); // 含 demux 播放档(pending) + HIGHEST 优先级
+    to->requestGpuUpgrade();         // 渲染线程: vd-lavc-threads=0 + upgradeNv + 看门狗
+    to->resumeRenderThread();        // 拉起线程(启动即消费 Upgrade 请求)
     to->setOutputMuted(false);
     to->applyVolumeNow(vol);
     to->setLoop(loop);
@@ -607,11 +651,12 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
             h->activeIdx = fromIdx;
             h->syncPlayerPtr();
             s_activeHandle = h;
-            to->destroyGpuInterop();
+            // #1918: 主线程零 GL — 异步升回 + 恢复播放（demote 可能已/未落地均安全）
             from->setStandbyMode(false, true);
-            from->enableHardwareDecode();
             from->setOutputMuted(false);
+            from->requestGpuUpgrade();
             from->resumeRenderThread();
+            from->setPaused(false);
         }
         return false;
     }
@@ -774,10 +819,23 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         return;
     }
     // 尽量等首帧锁存后再标 Ready（有画面秒切）；音频-only 等不到也照样 Ready
+    // #1918: 等待上限 1s→300ms — Ready 标记本就不依赖首帧(锁存由渲染线程
+    // 异步完成, promote 后 GPU 帧接管)；1s 等待是 worker 串行吞吐瓶颈
+    // (1.5s/文件 × 每次切换 focus 清队列重来 → Ready 槽稳态为空 →
+    // 每次切换都 pending 兜底)。300ms 平衡锁存率与吞吐。
     if (!vp->firstFrameReady()) {
         lk.unlock();
-        for (int i = 0; i < 200 && !vp->firstFrameReady(); ++i) {
+        for (int i = 0; i < 60 && !vp->firstFrameReady(); ++i) {
             if (h->workerStop.load(std::memory_order_acquire)) break;
+            // #1918: 等待期发现本 load 已过时(焦点移走/epoch 变化) → 立即中止。
+            // 旧逻辑无论目标在哪都傻等满 1s: 胶片条远跳时, 过时邻居的加载+等待
+            // 串行挡在目标前面, 远跳实测 2-4s 才出画(比新开还慢)的主因。
+            if ((i % 5) == 4) { // 每 25ms 检查一次(轻锁: focusMu/原子, 无嵌套)
+                if (epochAtStart != h->prefetchEpoch.load(std::memory_order_acquire))
+                    break;
+                if (!pathInFocus(h, path))
+                    break;
+            }
 #ifdef _WIN32
             Sleep(5);
 #else
@@ -820,6 +878,10 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     h->slots[readyIdx].state = SlotState::Ready;
     h->slots[readyIdx].path = path;
     h->touch(readyIdx);
+    // #1918: Ready 后自停靠渲染线程(首帧已锁存) — 空闲槽不再空转轮询
+    // mpv 事件(省 CPU), 且 promote 时 parkRenderThreadKeepFrames join≈0。
+    // 已发布帧保留, 供秒切 SW 显示。
+    vp->requestRenderPark();
     if (!systemMemoryOk(h)) {
         h->slots[readyIdx].lastUsedMs = UINT64_MAX / 2;
         evictLruUntilMemoryOk(h, lk);
@@ -835,15 +897,36 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
     while (!h->workerStop.load(std::memory_order_acquire)) {
+        // #1918: 先排空延迟销毁队列（evict 移交的实例, mpv_terminate_destroy
+        // 50-150ms 在此后台执行; 200ms 空闲轮询保证销毁延迟上界）。
+        drainDisposeQueue(h);
         PrefetchReq req;
+        bool have = false;
         {
             std::unique_lock<std::mutex> lk(h->qMu);
-            h->qCv.wait(lk, [&] {
-                return h->workerStop.load(std::memory_order_acquire) || !h->q.empty();
-            });
+            h->qCv.wait_for(lk, std::chrono::milliseconds(200),
+                [&] {
+                    return h->workerStop.load(std::memory_order_acquire) || !h->q.empty();
+                });
             if (h->workerStop.load(std::memory_order_acquire)) break;
-            req = std::move(h->q.front());
-            h->q.pop_front();
+            if (!h->q.empty()) {
+                req = std::move(h->q.front());
+                h->q.pop_front();
+                have = true;
+            }
+        }
+        if (!have) continue;
+        // #1918: 出队 focus 预检 — 过时请求（focus 已移走的远邻）直接丢弃，
+        // 省去完整 loadFile(~500ms)+等首帧。此前 8 个排队请求逐个加载完才
+        // 能丢弃，worker 串行吞吐被过时请求吞光（1.5s/个），Ready 槽稳态
+        // 为空，每次切换都落到 pending 兜底。
+        {
+            std::lock_guard<std::mutex> flk(h->focusMu);
+            bool inFocus = false;
+            for (const auto& p : h->focusPaths) {
+                if (p == req.path) { inFocus = true; break; }
+            }
+            if (!inFocus) continue;
         }
         try {
             prefetchDoSync(h, req.path, req.startTime);
@@ -916,6 +999,7 @@ void vp_destroy(VideoPluginHandle* h) {
     try {
         h->inited = false;
         stopPrefetchWorker(h);
+        drainDisposeQueue(h); // #1918: 排空延迟销毁队列(退出路径, 防泄漏)
         std::vector<VideoPlayer*> players;
         {
             std::lock_guard<std::mutex> lk(h->poolMu);
@@ -972,6 +1056,7 @@ void vp_shutdown(VideoPluginHandle* h) {
     try {
         h->inited = false;
         stopPrefetchWorker(h);
+        drainDisposeQueue(h); // #1918: 排空延迟销毁队列(防泄漏)
         // 只保留活跃槽对象，其余预读实例在锁外销毁，避免持锁 join 渲染线程
         std::vector<VideoPlayer*> extras;
         VideoPlayer* keep = nullptr;
@@ -1044,7 +1129,10 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
             }
         }
         h->player->setDemuxerProfile(true);
-        h->player->enableHardwareDecode();
+        // #1918: 主线程零 GL — 旧路径在此同步 enableHardwareDecode(首次含
+        // D3D 设备创建+OpenDevice 探测); 现在只发原子请求, loadFile 拉起渲染
+        // 线程后由它 in-thread 执行(vd-lavc-threads=0 + interop 升级 + 看门狗)。
+        h->player->requestGpuUpgrade();
         bool ok = h->player->loadFile(path, startTime, startPaused);
         if (ok) {
             std::unique_lock<std::mutex> lk(h->poolMu);

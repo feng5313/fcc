@@ -1005,7 +1005,11 @@ void showImage(int idx) {
         }
 
         if (!v.mediaInitialized) {
-            // Initialize plugin video handle (DX11 or OpenGL)
+            // #1918: media::init 保持主线程同步 — 异步线程创建 lite-GL ctx 后
+            // 线程退出, NVIDIA 驱动把 ctx 永久绑定死线程(渲染线程 makeCurrent
+            // 永久 ERROR_INVALID_HANDLE gle=6, 实测黑屏/帧错位/双音频), GL ctx
+            // 必须由存活线程(主线程/渲染线程)创建。330ms 启动一次可接受,
+            // 后续异步化需 "mpv 部分(线程池) + GL ctx 部分(渲染线程)" 拆分。
 #ifdef FCC_USE_DX11
             if (!media::init(true)) {
 #else
@@ -1022,9 +1026,9 @@ void showImage(int idx) {
             for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
             if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
             // #1863 VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
-            media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
+            media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
             v.mediaInitialized = true;
-            dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
+            dbgPrint("[显示图片] 媒体播放器已初始化（主线程同步）\n");
         }
 
         // UI 线程禁止 cold loadFile：Ready 则秒切，否则只排队异步预读
@@ -1622,6 +1626,14 @@ void toggleWheelMode() {
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
     if (!v.pendingVideoInit) return;
+    // #1918 B项: pending 超时计时 — pendingVideoPath 变化时重置。
+    // 仅主线程访问（主循环串行），无需原子。
+    static std::string s_pendingPath;
+    static double s_pendingT0 = 0.0;
+    if (v.pendingVideoPath != s_pendingPath) {
+        s_pendingPath = v.pendingVideoPath;
+        s_pendingT0 = platformGetTime();
+    }
     // 已切到别的文件：丢弃过期 pending，避免死等旧预读
     if (!v.pendingVideoPath.empty() && v.pendingVideoPath != v.currentSource) {
         v.pendingVideoInit = false;
@@ -1646,6 +1658,8 @@ void tryCompletePendingVideo() {
     if (!plugins().videoReady()) return;  // MPV仍在加载中(或handle未就绪)
 
     if (!v.mediaInitialized) {
+        // #1918: 保持主线程同步（GL ctx 跨线程创建在 NVIDIA 驱动失效,
+        // 见 showImage 注释）— 启动后首帧 330ms 一次性代价。
 #ifdef FCC_USE_DX11
         if (!media::init(true)) {
 #else
@@ -1668,7 +1682,9 @@ void tryCompletePendingVideo() {
         // #1863 VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
         media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
         v.mediaInitialized = true;
-        dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
+        dbgPrint("[视频] 媒体播放器已初始化（主线程同步）\n");
+        // #1918: B项计时公平窗口 — init 完成后重新起算, 预读获得完整窗口
+        s_pendingT0 = platformGetTime();
     }
 
     // #1774 诊断: FCC_NO_VPREFETCH=1 跳过预读槽，直接 cold load 到播放实例
@@ -1701,8 +1717,46 @@ void tryCompletePendingVideo() {
     }
 
     // 切换视频恒自动播放：promote 成功后立即恢复播放（不继承旧暂停态）
-    if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false))
+    if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false)) {
+        // #1918 B项: pending 兜底 — 预读未及时 Ready（worker 串行吞吐限制，
+        // 首 1-2 次切换必然落此路径）→ 主线程冷加载兜底。新架构 vp_load_file
+        // 主线程零 GL（GPU 升级走渲染线程异步请求），实测 10-30ms 提交；
+        // 出画 = 0.3s 等待 + mpv 加载 300-500ms ≈ 0.6-0.8s 上界。
+        // loadFile 内部先试 Ready 晋升，与预读完成无缝衔接（超时瞬间恰好
+        // Ready 也走 promote 快路径）。
+        if (platformGetTime() - s_pendingT0 > 0.3) {
+            dbgPrint("[视频] #1918 pending超时(%.0fms)→冷加载: %s\n",
+                     (platformGetTime() - s_pendingT0) * 1000.0,
+                     v.pendingVideoPath.c_str());
+            if (media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime,
+                                /*startPaused=*/false)) {
+                // 镜像 promote 成功路径收尾（flags/stereo/封面尺寸）
+                media::setStereoMode(g_overlay.vrStereoModeFor(v.pendingVideoPath));
+                v.isVideo = v.pendingVideoIsVideo;
+                v.isAnimatedGif = v.pendingVideoIsGif;
+                v.videoFullscreen = false;
+                v.displayMode = 0;
+                v.needsUpdate = true;
+                v.pendingVideoInit = false;
+                v.pendingVideoPath.clear();
+                dbgPrint("[视频] #1918 pending超时冷加载完成: %s\n",
+                         v.currentSource.c_str());
+                if (v.isMusic && v.baseH < 1.0f) {
+                    float maxW = v.musicFullscreen ? (float)v.screenW
+                                                   : (float)v.screenW * 0.95f;
+                    int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+                    if (maxW < 1.0f) maxW = (float)coverW;
+                    if (v.baseW < 1.0f)
+                        v.baseW = std::min((float)coverW, maxW);
+                    v.baseH = v.baseW * 9.0f / 16.0f;
+                }
+            } else {
+                // 冷加载失败（文件坏/实例忙）：重置计时，0.3s 后再试或等预读接管
+                s_pendingT0 = platformGetTime();
+            }
+        }
         return;
+    }
 
     dbgPrint("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());
     // #1863: promote 的预读槽是独立 VideoPlayer 实例, 重新同步该视频 overlay 模式
