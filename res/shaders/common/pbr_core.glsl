@@ -151,7 +151,14 @@ vec3 pbrShadeCore(vec3 baseColor, vec3 NspecOverride, const PbrCoreCtx C){
     vec3 kd = (1.0 - F) * (1.0 - metallic);
     vec3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * C.lStr * 0.70);
 
-    // 各向异性结构色: 掠射角色相偏移 (baseColor提取HSV — 不用光照后diffuse)
+    // 各向异性结构色: 特定角度(掠射带)下向设定颜色偏色 — #8855风主钦定语义。
+    // 旧版HSV色相旋转最短路径可达±180°(互补色族): 橙色贴图遇青蓝aniso横穿
+    // 绿/青整段色轮=鱼身彩虹分层带(实测红斑32%像素跳到品红区); 且mix目标是
+    // 未受光纯albedo=掠射带亮度结构跳变; clamp(w,0,1)把强度2截成1=调强无感。
+    // 修: ①亮度保持直接偏色 — aniso色按当前diffuse亮度缩放后mix, 色相/饱和
+    // 偏移而明度结构不变(无跨色族行进, 无明度台阶) ②强度全量程0..2直乘+
+    // anisoFactor^0.7γ提升: 鱼体正对相机时anisoFactor仅0.1~0.2(实测三档无差),
+    // γ展开后w=0.5细微/1明显/2角度带中心饱和全偏, 响应单调柔和无阈值。
     vec3 finalDiffuse = diffuse;
     if(C.aniso.w > 0.001){
         float signedNdotV = dot(geoN, V);
@@ -159,15 +166,11 @@ vec3 pbrShadeCore(vec3 baseColor, vec3 NspecOverride, const PbrCoreCtx C){
         float anisoFactor = 1.0 - geoNdotL * geoNdotL;
         anisoFactor *= 0.4 + 0.6 * (1.0 - abs(signedNdotV));
         if(anisoFactor > 0.001){
-            vec3 baseHSV = rgb2hsv(baseColor);
-            vec3 anisoHSV = rgb2hsv(C.aniso.xyz);
-            float hueDiff = anisoHSV.x - baseHSV.x;
-            if(hueDiff > 0.5) hueDiff -= 1.0;
-            if(hueDiff < -0.5) hueDiff += 1.0;
-            float blend = anisoFactor * clamp(C.aniso.w, 0.0, 1.0);
-            float shiftedHue = fract(baseHSV.x + hueDiff * blend + 1.0);
-            vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
-            finalDiffuse = mix(diffuse, shiftedColor, blend);
+            float lumD = max(dot(diffuse, vec3(0.333)), 1e-4);
+            float lumA = max(dot(C.aniso.xyz, vec3(0.333)), 1e-4);
+            vec3 target = C.aniso.xyz * (lumD / lumA);
+            float blend = min(pow(anisoFactor, 0.7) * clamp(C.aniso.w, 0.0, 2.0), 1.0);
+            finalDiffuse = mix(diffuse, target, blend);
         }
     }
 
