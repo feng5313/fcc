@@ -999,6 +999,27 @@ void main(){
                         float tL3 = length(toT3);
                         if(tL3 > 2.0){
                             vec3 dT3 = toT3 / tL3;
+                            // #8854R13(风主#8857"吸引有旋转/抖动, 俯视更严重
+                            // 且异常范围变大"): **抢食涡流切向场** — R10删兴趣
+                            // 门后鼠标周围鱼密度倍增(track实测24条), 全部径向
+                            // 直冲=中心拥挤, 分离力vs seek拉锯=抖动(分离拉锯
+                            // 俯视全屏显形=范围变大)。加切向分量形成涡流秩序:
+                            // 近场(1.2~1.5·O3环带)绕行错峰, 穿越区(<0.5·O3,
+                            // 保钦定"直线加速穿越")与远场直行; 切向=绕鼠标
+                            // 几何场(无状态零摆动), 整群同向(#1790R5教训:
+                            // per-fish方向=分两团)。
+                            vec3 radM = pos - fishMouseW3;
+                            float radL = max(length(radM), 1.0);
+                            vec3 tangentM = cross(vec3(0.0, 1.0, 0.0), radM);
+                            float tmL = length(tangentM);
+                            if(tmL > 0.05){
+                                tangentM /= tmL;
+                                float bandM = smoothstep(fishO3 * 0.5, fishO3 * 1.2, radL)
+                                            * (1.0 - smoothstep(fishO3 * 1.5,
+                                                max(influenceR * 0.8, fishO3 * 2.0), radL));
+                                float swirlS = (fishAz71 > 3.14159) ? 1.0 : -1.0;
+                                dT3 = normalize(dT3 + tangentM * (swirlS * 0.55 * bandM));
+                            }
                             float alignH3 = dot(h3W, dT3);
                             // #8854R12(风主#8857"原地疯狂旋转/抖动, 俯视更严重"):
                             // **biasT3偏转废除** — 旧回转偏置=side·orbA·(45~90°)
