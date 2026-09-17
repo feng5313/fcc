@@ -4786,7 +4786,7 @@ void ParticleSystem::trackSample() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     if (!ok) return;
 
-    const size_t kStride = 24;
+    const size_t kStride = 25;
     std::vector<float> frame;
     frame.reserve(2 + (size_t)cnt * kStride);
     frame.push_back((float)trackElapsed_);
@@ -4832,6 +4832,25 @@ void ParticleSystem::trackSample() {
         // 状态机状态: yawEMA=atan2(sin槽,cos槽)(权威朝向EMA), pitchEMA=typeColor.z+4
         frame.push_back(std::atan2(b[11], b[12]) * (180.0f / 3.14159265f));
         frame.push_back(b[18] + 4.0f);
+        // 真实渲染朝向与速度的3D夹角: 渲染头=Ry(yaw)Rx(pEMA)(0,0,-1)
+        //   =(−cosP·sinYaw, sinP, −cosP·cosYaw), pEMA编码域守卫与VS一致
+        {
+            float rawH = b[18];
+            float pE = (rawH > -6.0f && rawH < -2.6f)
+                     ? std::max(-1.30f, std::min(1.30f, rawH + 4.0f)) : 0.0f;
+            float spE = std::sin(pE), cpE = std::cos(pE);
+            float yawH = b[15];
+            float nx = -cpE * std::sin(yawH);
+            float ny = spE;
+            float nz = -cpE * std::cos(yawH);
+            float rDeg = 0.0f;
+            if (spd3 > 1e-4f) {
+                float dot = (b[4] * nx + b[5] * ny + b[6] * nz) / spd3;
+                dot = std::max(-1.0f, std::min(1.0f, dot));
+                rDeg = std::acos(dot) * (180.0f / 3.14159265f);
+            }
+            frame.push_back(rDeg);
+        }
         n++;
     }
     frame[1] = (float)n;

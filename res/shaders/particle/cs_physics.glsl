@@ -2372,12 +2372,25 @@ void main(){
                     aTF = ((fract(t1 * 5.13 + seed) > 0.5) ? 1.0 : -1.0)
                         * mix(1.2, 2.4, t3);
                 }
+                // 慢变绝对航向锚(6~12航段周期全向hash): 打破出生方向航向记忆,
+                // 水平面全向巡游; 转向幅仍受aTF合成钳约束(平滑弧线)。
+                {
+                    float perGF = legPerF * (6.0 + fract(seed * 0.771) * 6.0);
+                    float cycGF = floor(time / perGF + seed);
+                    float hGF = fract(sin(cycGF * 71.13 + seed * 29.7) * 43758.5453);
+                    float dGF = mod(hGF * 6.2831853 - atan(hDirF.y, hDirF.x)
+                                    + 3.14159265, 6.2831853) - 3.14159265;
+                    aTF = clamp(aTF + dGF * 0.55, -2.9, 2.9);
+                }
                 float cTF = cos(aTF), sTF = sin(aTF);
                 vec2 hRotF = vec2(hDirF.x*cTF - hDirF.y*sTF, hDirF.x*sTF + hDirF.y*cTF);
                 float legLenF = (0.30 + 0.45*t3) * min(boundsExtF.x*1.6, boundsExtF.y*2.2);
-                // 垂直带: 物种偏好带+航段散布 (带引导+转向y分量, 统一限幅)
+                // 垂直带: 物种偏好带+低频散布(4~8航段重抽) — 垂直迁移=偶发
+                // 行为(真鱼特性); 旧每航段重抽=持续垂直寻致垂直机动过频。
+                float cycVF = floor(time / (legPerF * (4.0 + fract(seed*0.413)*4.0)) + seed);
+                float t3V = fract(sin(cycVF * 47.91 + seed * 61.7) * 43758.5453);
                 float yAltF = boundsCnF.y + altF*boundsExtF.y*0.8
-                            + (t3 - 0.5)*boundsExtF.y*1.1;
+                            + (t3V - 0.5)*boundsExtF.y*1.1;
                 float dyNeedF = yAltF - pos.y;
                 float dyLegF = clamp(dyNeedF, -slopeMaxF*legLenF, slopeMaxF*legLenF);
                 // #1768R2: 转向y分量全权重融入+统一slopeMax限幅 (真3D转向防陡峭)
@@ -3803,17 +3816,20 @@ void main(){
                           + kPitE * abs(kPitE) * length(vel.xy);
                 float pitchPrevE = p.typeColor.z + 4.0;   // 解码(首帧-4+4=0)
                 float pitchTgtE = atan(upE, max(plE, 1.0));
-                // #1873R18(#8774 idle态斜身漂移根治): 低速信任门 — idle/悬停
-                // 鱼plE→0, atan分母地板1px/s使vy残余噪声放大成大俯仰角
-                // (斜身游姿); 按物种巡航12%~35%平滑锁零, 真实垂直机动
-                // (plE高)俯仰表达不变。fishCruiseF=0(内置鱼)时smoothstep
-                // (0,0,x)边沿重合=GLSL未定义行为, 必须三元守卫跳过。
+                // 低速信任门(总速): 悬停噪声俯仰锁零; 机动(总速高)满信任。
+                // 门限锚当前期望速度maxSpdF(此处已含pxS/idle缩放/activityF/
+                // 交互地板, 与L3677 banking trust同构)而非裸巡航 — idle缓游
+                // (25%巡航)的垂直机动同样满信任, 真悬停(v→0)仍锁零。
+                // fishCruiseF=0(内置鱼)时maxSpdF域不走本门。
                 pitchTgtE *= (fishCruiseF > 1.0)
-                    ? smoothstep(0.12 * fishCruiseF * pxS,
-                                 0.35 * fishCruiseF * pxS, plE)
+                    ? smoothstep(0.12 * maxSpdF,
+                                 0.35 * maxSpdF, length(vel))
                     : 1.0;
-                pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * 2.5);
-                pitchPrevE = clamp(pitchPrevE, -1.05, 1.05);
+                // 俯仰EMA不对称: 大变化(垂直机动启停)快充τ≈0.15s, 小变化
+                // (悬停噪声)慢充τ≈0.4s — 机动瞬态不滞后, 噪声照滤。
+                float kPitE2 = (abs(pitchTgtE - pitchPrevE) > 0.15) ? 6.7 : 2.5;
+                pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * kPitE2);
+                pitchPrevE = clamp(pitchPrevE, -1.30, 1.30);
                 // R8c: 软死区校准(风主"只会完全水平活动"纠正) — R8b死区(3.4°~
                 // 10.3°)过宽把行为级俯仰也灭了。EMA后残余噪声(±30px/s高频
                 // 经τ0.4s低通)≈0.9° → 死区(1.1°,4.6°)只灭噪声级残余;

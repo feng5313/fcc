@@ -346,16 +346,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float z2 = pos.y*sa + pos.z*ca;
             pos = vec3(pos.x, y2, z2);
         } else {
-            // 深度透视偏移(鱼/体积类保留): Z方向运动→屏幕Y偏移
-            // 俯视sin=+1→pos.z>0者偏上; 仰视偏下; 平视无偏移
-            // R9n82: 鱼群深度透视衰减至25% — R17鱼纵深带小(±120px), 轻微视差
-            // #1873R3: 6/7原域 ∪ 行为域6(动态鱼类别)
-            float fishZGate = (typeHere > 5.5 && typeHere < 7.5 || thDomVa == 6u) ? 0.25 : 1.0;
-            float depthShift = pos.z * sa * 0.3 * fishZGate;
-            pos.y += depthShift;
-            // #1909R2 真3D: 鱼位置环绕 Rx(camEffAng) — 与体轴旋转Rx(θ)相差
-            // 恒定Rx(anchor)(鱼世界系自带), 刚体一致(游向≡体轴任意视角);
-            // 默认camEffAng=0恒等
+            // 视角=纯相机: 鱼world姿态恒定, 仅环绕view变换(下)
             if(fishVa && abs(camEffAng) > 1e-6){
                 float ceE=cos(camEffAng), seE=sin(camEffAng);
                 float fyE = pos.y*ceE - pos.z*seE;
@@ -1422,8 +1413,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 用户自定义色(hue≥0)的鱼 → 0水平(安全回退)。
         // R7d3恒零方案经风主否定("垂直移动身体水平")已撤销。
         float raw18F = particleData[base+18];
-        float pitchHF = (raw18F < -2.9 && raw18F > -6.0)
-                      ? clamp(raw18F + 4.0, -1.05, 1.05) : 0.0;
+        float pitchHF = (raw18F < -2.6 && raw18F > -6.0)
+                      ? clamp(raw18F + 4.0, -1.30, 1.30) : 0.0;
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
         float rpz_xF = rp.y*psaF + rp.z*pcaF;

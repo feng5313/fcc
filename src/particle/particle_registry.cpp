@@ -2268,10 +2268,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 }
                 std::vector<float> data;
                 ps->trackExport(data, fr);
-                j["frames"] = fr; j["stride"] = 24;
+                j["frames"] = fr; j["stride"] = 25;
                 // #8860 JSON直出(默认): 帧数组[{t,n,parts:[{x,y,z,vx,vy,vz,yaw,
                 // beatE,roll,size,life,seed,variant,type,slot,yawEMAcos,shape,
-                // yawEMAsin,initLife,hueCode,alignDeg,spd3,yawEMAdeg,pitchEMA}]}]
+                // yawEMAsin,initLife,hueCode,alignDeg,spd3,yawEMAdeg,pitchEMA,
+                // renderAlignDeg}]}] — renderAlignDeg=真实渲染朝向
+                // (Ry(yaw)Rx(pitchEMA)(-Z))与速度的3D夹角(°)
                 nlohmann::json frames = nlohmann::json::array();
                 size_t off = 0;
                 while (off + 2 <= data.size()) {
@@ -2279,7 +2281,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                     int n = (int)data[off + 1];
                     off += 2;
                     nlohmann::json frj = nlohmann::json::array();
-                    for (int k = 0; k < n && off + 24 <= data.size(); k++) {
+                    for (int k = 0; k < n && off + 25 <= data.size(); k++) {
                         frj.push_back(nlohmann::json{
                             {"x", data[off]}, {"y", data[off + 1]},
                             {"z", data[off + 2]}, {"vx", data[off + 3]},
@@ -2292,24 +2294,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                             {"shape", data[off + 16]}, {"yawEMAsin", data[off + 17]},
                             {"initLife", data[off + 18]}, {"hueCode", data[off + 19]},
                             {"alignDeg", data[off + 20]}, {"spd3", data[off + 21]},
-                            {"yawEMAdeg", data[off + 22]}, {"pitchEMA", data[off + 23]}});
-                        off += 24;
+                            {"yawEMAdeg", data[off + 22]}, {"pitchEMA", data[off + 23]},
+                            {"renderAlignDeg", data[off + 24]}});
+                        off += 25;
                     }
                     frames.push_back({{"t", ts}, {"n", n}, {"parts", frj}});
                 }
                 j["frames_json"] = frames;
-                std::string po = args.value("path_out", std::string());
-                if (!po.empty()) {
-                    FILE* fp = fopen(po.c_str(), "wb");
-                    if (fp) {
-                        int hdr[2] = {fr, 24};
-                        fwrite(hdr, sizeof(int), 2, fp);
-                        if (!data.empty())
-                            fwrite(data.data(), sizeof(float), data.size(), fp);
-                        fclose(fp);
-                        j["path"] = po;
-                    }
-                }
                 return true;
             }, false);
             j["ok"] = ok;
@@ -2317,6 +2308,18 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         doSys(g_particleSystem, out["main"]);
         doSys(g_particleSystemFS, out["fs"]);
+        // path_out=写JSON文本文件(完整main+fs帧数据结构)
+        std::string po = args.value("path_out", std::string());
+        if (!po.empty()) {
+            std::string txt = out.dump();
+            FILE* fp = fopen(po.c_str(), "wb");
+            if (fp) {
+                fwrite(txt.data(), 1, txt.size(), fp);
+                fclose(fp);
+            } else out["write_error"] = po;
+            out["path"] = po;
+            out["bytes"] = txt.size();
+        }
         return true;
     }
 
