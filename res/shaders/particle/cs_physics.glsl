@@ -1000,15 +1000,19 @@ void main(){
                         if(tL3 > 2.0){
                             vec3 dT3 = toT3 / tL3;
                             float alignH3 = dot(h3W, dT3);
-                            // #8854R12(风主#8857"部分鱼原地疯狂旋转或抖动,
-                            // 俯视更严重"): ①对齐门限(-0.15,0.35)→(-0.35,
-                            // 0.55)带宽加倍 — 窄门限在鱼头机动时orbA高频
-                            // 翻转=冲刺/回转模式跳变=目标方向抖动源。
+                            // #8854R12(风主#8857"原地疯狂旋转/抖动, 俯视更严重"):
+                            // **biasT3偏转废除** — 旧回转偏置=side·orbA·(45~90°)
+                            // 叠加旋转目标方向, orbA中间态(0.3~0.7宽门限)波动
+                            // =目标方向±45~90°摆动=seek持续拉扯=鱼头抖动/俯视
+                            // 原地旋转(风主R12复测无改善实锤此路径)。
+                            // R12b重构: 方向场=dT3纯净连续(掠过点方位), 掠过点
+                            // 恒在航向侧前方(δ固定) — 对准时直线冲刺; 越过掠过点
+                            // toT3自然翻转朝后=鱼直行离场(无需人为偏转), seek
+                            // 把头拉向"鼠标前方O3入口"=掉头大弧自然完成;
+                            // orbA3只调制速度(减速掉头)与目标距离(离场外推),
+                            // 不再旋转方向=零摆动源。
                             float orbA3 = 1.0 - smoothstep(-0.35, 0.55, alignH3);
-                            float biasT3 = fishOrbSide71 * orbA3 * fishOrbMag71;
-                            float c3 = cos(biasT3), s3 = sin(biasT3);
-                            fishSteerDirW3 = vec3(dT3.x*c3 + dT3.z*s3, dT3.y,
-                                                 -dT3.x*s3 + dT3.z*c3);
+                            fishSteerDirW3 = dT3;
                             fishSteerW = falloff * fishInterest;
                             fishSteerOrbit = orbA3 + 2.0;   // +2=吸引语义编码
                         } else {
@@ -2268,10 +2272,9 @@ void main(){
                 maxSpdF = max(maxSpdF, max(spdFloorF * 2.6, 110.0 * pxS));
             }
             // 刚度: 驱散满刚度(1+9w)果断转身逃离(orbF零参与); 吸引回转段
-            // #8854R12(风主#8857"原地疯狂旋转, 俯视更严重"): 1.5→5.0 —
-            // 回转=180°级掉头, 低刚度=慢弧追踪(俯视水平面转向全显形=绕圈
-            // 观感); 高刚度转身果断(弧线短掉头利落)。
-            if(atrF) alignKF *= 1.0 + mix(9.0 * fishSteerW, 5.0, orbF);
+            // #8854R12b(风主#8857 R12复测"无改善+范围变大"): 5.0→3.0 —
+            // 高刚度对摆动目标过冲震荡(方向场已重构连续, 3.0果断不过冲)。
+            if(atrF) alignKF *= 1.0 + mix(9.0 * fishSteerW, 3.0, orbF);
             else     alignKF *= 1.0 + 9.0 * fishSteerW;
             float kGuard = alignKF * dt;
             if(kGuard > 0.85) alignKF = 0.85 / max(dt, 1e-4);
@@ -3036,13 +3039,15 @@ void main(){
                         float mixCap = mix(0.88, 0.70, orbC);
                         vec3 mix3W = normalize(mix(cur3W / cs3W, fishSteerDirW3,
                                                    min(fishSteerW * mixCap, mixCap)));
-                        // #8854R5: 回转段目标距离≥2.2×O3 — 风主#8857钦定夺食
-                        // 循环时序: 加速穿越鼠标→不减速→超越3~8身长(=掠过点)
-                        // →减速转向掉头→继续追逐鼠标。掉头段目标距离外推
-                        // 保证掉头弧线在远离鼠标侧完成, 对准后orbA→0冲回。
-                        float dstW = (orbC > 0.5)
-                                   ? max(cs3W, fishO3 * 2.2)
-                                   : max(cs3W, 400.0 * pxS);
+                        // #8854R5: 目标距离外推 — 风主#8857钦定夺食循环时序:
+                        // 加速穿越鼠标→不减速→超越3~9身长(=掠过点)→减速转向
+                        // 掉头→继续追逐鼠标。
+                        // #8854R12b: 距离切换连续化 — 旧三目(400pxS↔2.2·O3)
+                        // 在orbC跨0.5瞬间跳变(308~672px级)=seek响应突变=抖动
+                        // 源之二; mix+smoothstep(0.3,0.7)平滑过渡零跳变。
+                        float dstW = mix(max(cs3W, 400.0 * pxS),
+                                         max(cs3W, fishO3 * 2.2),
+                                         smoothstep(0.3, 0.7, orbC));
                         targetF = pos + mix3W * dstW;
                     }
                 }
@@ -3575,11 +3580,15 @@ void main(){
                         }
                     } else if(spd3F < vminF && spd3F > 0.01){
                         // #8854R11(风主#8857钦定"超越3~8身长后减速转向掉头"):
-                        // 吸引回转掉头段vmin×0.45 — 旧地板恒顶回高速=高速小
-                        // 半径绕掠过点=原地疯狂旋转; 减速段地板放行, 对准后
-                        // (orbA→0)seek加速自然拉回巡航。
+                        // 吸引回转掉头段vmin放行(掉头减速) — 旧地板恒顶回
+                        // 高速=高速小半径绕掠过点=原地疯狂旋转。
+                        // #8854R12b: 减速下限抬出噪声带 — 0.45×vmin≈0.2×
+                        // maxSpd在1080/2K落到yaw trust过渡带(6~20pxS)内:
+                        // 低速vel方向噪声→yawRaw噪声→EMA乱转→seek追噪声
+                        // =原地旋转/抖动死循环(俯视全显形)。地板35pxS保持
+                        // yaw可信+掉头不停滞。
                         float vminEffF = (fishSteerW > 0.001 && fishSteerOrbit > 2.5)
-                                       ? vminF * 0.45 : vminF;
+                                       ? max(vminF * 0.55, 35.0 * pxS) : vminF;
                         if(spd3F < vminEffF) vel *= vminEffF / spd3F;
                     }
                 }
