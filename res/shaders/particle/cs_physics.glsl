@@ -746,7 +746,9 @@ void main(){
     vec3 fishMouseW3 = vec3(0.0, 0.0, -1e9);
     vec3 fishSteerDirW3 = vec3(0.0);   // 世界系3D期望行进向(与fishSteerDir2平行)
     float fishCamEff = 0.0;            // 鱼缸相机环绕角θ−锚(=0侧视恒等)
-    float fishO3 = 0.0;                // 穿掠过点距离(main级: 鱼块R5离场外推消费)
+    float fishO3 = 0.0;                // 游离距离=3~8身长(R14夺食状态机)
+    float fishDm3 = 0.0;               // R14: 鱼-鼠标3D实距(消费块目标距离)
+    float fishOrbC13 = 0.0;            // R14: 游离权重0接近/1游离(连续场)
     if(type==16u || type==5u || type==6u){
         // === #1909R2b(风主#8780): 真3D鼠标视补偿 ===
         // 视角θ下光标是视线不是S系点(世界随Rx(Δ)刚体旋转, Δ=θ−锚角: 内置
@@ -902,11 +904,11 @@ void main(){
             float rOA = mix(h4a, h4b, fI);
             float bodyL71 = size * spScL * 1.75 * max(screenScale, 0.05);
             float imgW71 = uBoundsMax.x - uBoundsMin.x;
-            // #1873R15(风主"游过鼠标3~8个身长后才回转掉头"): O3=3.0+5.0×
-            // rOL — #8854R11按#8857钦定改3~9身长(rOL系数5→6)。O3下限
-            // 140pxS(R11): 小鱼穿掠圈过小=原地绕圈疯转; 放大=绕行变冲掠。
-            fishO3 = clamp((3.0 + 6.0 * rOL) * bodyL71,
-                           max(140.0 * max(screenScale, 0.05), 60.0),
+            // #8854R14(风主#8857钦定): 游离距离=3~8身长(O3F=3+5·rOL身长,
+            // hash per-fish per循环) — 30pxS纯数值下限(防零距离), 风主
+            // 语义3~8身长无额外放大。
+            fishO3 = clamp((3.0 + 5.0 * rOL) * bodyL71,
+                           30.0 * max(screenScale, 0.05),
                            imgW71 * 0.34);
             fishOrbSide71 = rOS * 2.0 - 1.0;            // 连续侧向(无符号阶跃)
             fishOrbMag71 = mix(0.785, 1.571, rOM);      // 回转侧偏45°~90°
@@ -955,20 +957,21 @@ void main(){
                     // #1871: h2=(-sin,cos)=速度单位向量(yaw=atan2(-vx,vy)恒等
                     // 映射) — 任意来向的鱼 alignH 都能对准穿掠方向。
                     if(aliasP && fishMouseW3.z > -1e8){
-                        // === #8854 真相机: 世界系3D穿掠场(2D算法的3D化) ===
-                        // h3=头朝向(heading-first下头≡速度; 低速/idle退yaw
-                        // 水平向防速度噪声, 同2D版"航向源=持久EMA状态"语义)。
-                        // 掠过点=mW+rotY(水平航向,δ)·O3(δ=前导侧偏, 穿掠线
-                        // 随机漂移); 对齐门限/回转偏置同2D; 回转绕世界Y轴
-                        // (水平面划弧=自然游姿), 垂直分量dT3.y承载俯仰滑向。
-                        // #8854R4(风主"鱼在鼠标附近疯狂绕自身中心旋转"):
-                        // 航向源改持久EMA重建 — R3的normalize(vel)瞬时速度在
-                        // 交互力下每帧摆动, 掠过点挂其上同步追转=鱼追自己尾
-                        // 巴自旋(#1869同根因同修法)。yawEMA(pitchVel/rollVel
-                        // 槽=cos/sin持久, τ0.13s+ω钳平滑)+pEMA(p.typeColor.z
-                        // 编码−4, τ0.4s)重建3D头向; EMA未建立退yawVel水平。
-                        // 头3D=Ry(yawEMA)Rx(pEMA)·(0,0,−1)∝(−emaS·cosP,
-                        // n·sinP, −emaC·cosP)。低速EMA冻结稳定=原2D h2语义。
+                        // === #8854R14(风主钦定终版): 夺食触碰状态机 ===
+                        // 掠过点预判机制整体废除(风主#8857"加个屁的门控范围":
+                        // 门控=是否到达鼠标附近的判断距离 — 鱼必须真正到达
+                        // 鼠标(bbox触碰鼠标射线)才切游离, 不允许任何提前
+                        // 偏转/预判转向; 吸引半径保留不受影响)。
+                        // 无状态几何状态机(连续场零跳变):
+                        //   d=鱼-鼠标3D距离, O3F=fishO3=3~8身长游离距离(hash)
+                        //   接近态(d≥O3F): 直线冲鼠标(加速冲刺, 无任何偏转)
+                        //   游离态(d<O3F): 沿当前航向直线加速游离 — 鱼朝鼠标
+                        //     游时=继续直行自然穿过鼠标(触碰)→冲出3~8身长,
+                        //     触碰瞬间行为连续无切换感
+                        //   掉头: 游离达标(d跨O3F)时目标经freeW连续翻转朝
+                        //     鼠标=seek大弧自然掉头(cosSeekF<0.3减速转向自动
+                        //     承载), 无滞回零抖动。
+                        // 航向源h3W=EMA重建(持久状态, R4防追尾自旋, 保留)。
                         float emaC3 = pitchVel;
                         float emaS3 = rollVel;
                         float nE3 = length(vec2(emaC3, emaS3));
@@ -980,68 +983,19 @@ void main(){
                                              nE3 * sin(pE3),
                                              -emaC3 * cos(pE3)))
                             : vec3(-sin(yawVel), 0.0, -cos(yawVel));
-                        // #8854R3(风主"穿越后应冲过3~8身长才减速掉头"): 掠过
-                        // 点恒在【航向侧前方】(δ=fishLead71=±28~63°<90°) —
-                        // 鱼冲过鼠标后toT3仍朝前(掠过点在前方O3处)=继续冲刺,
-                        // 越过掠过点才翻转orbA→1回转减速(原2D时序的3D化)。
-                        // R2的锥面方位±82~180°使掠过点常在侧后=alignH3提前
-                        // 翻转=立刻减速根因, 废。侧偏平面绕航向轴hash全圆
-                        // (s1/s2正交基)=穿越线3D散布保留(深度穿越同权)。
-                        vec3 upH = (abs(h3W.y) < 0.9) ? vec3(0.0, 1.0, 0.0)
-                                                      : vec3(1.0, 0.0, 0.0);
-                        vec3 s1H = normalize(cross(h3W, upH));
-                        vec3 s2H = cross(h3W, s1H);
-                        float azH = fishAz71;             // 侧偏平面全圆hash(R10)
-                        float dH = abs(fishLead71);       // 锥角=±28~63°
-                        vec3 lead3 = normalize(h3W * cos(dH)
-                                    + (s1H * cos(azH) + s2H * sin(azH)) * sin(dH));
-                        vec3 toT3 = fishMouseW3 - pos + lead3 * fishO3;
-                        float tL3 = length(toT3);
-                        if(tL3 > 2.0){
-                            vec3 dT3 = toT3 / tL3;
-                            // #8854R13(风主#8857"吸引有旋转/抖动, 俯视更严重
-                            // 且异常范围变大"): **抢食涡流切向场** — R10删兴趣
-                            // 门后鼠标周围鱼密度倍增(track实测24条), 全部径向
-                            // 直冲=中心拥挤, 分离力vs seek拉锯=抖动(分离拉锯
-                            // 俯视全屏显形=范围变大)。加切向分量形成涡流秩序:
-                            // 近场(1.2~1.5·O3环带)绕行错峰, 穿越区(<0.5·O3,
-                            // 保钦定"直线加速穿越")与远场直行; 切向=绕鼠标
-                            // 几何场(无状态零摆动), 整群同向(#1790R5教训:
-                            // per-fish方向=分两团)。
-                            vec3 radM = pos - fishMouseW3;
-                            float radL = max(length(radM), 1.0);
-                            vec3 tangentM = cross(vec3(0.0, 1.0, 0.0), radM);
-                            float tmL = length(tangentM);
-                            if(tmL > 0.05){
-                                tangentM /= tmL;
-                                float bandM = smoothstep(fishO3 * 0.5, fishO3 * 1.2, radL)
-                                            * (1.0 - smoothstep(fishO3 * 1.5,
-                                                max(influenceR * 0.8, fishO3 * 2.0), radL));
-                                float swirlS = (fishAz71 > 3.14159) ? 1.0 : -1.0;
-                                dT3 = normalize(dT3 + tangentM * (swirlS * 0.55 * bandM));
-                            }
-                            float alignH3 = dot(h3W, dT3);
-                            // #8854R12(风主#8857"原地疯狂旋转/抖动, 俯视更严重"):
-                            // **biasT3偏转废除** — 旧回转偏置=side·orbA·(45~90°)
-                            // 叠加旋转目标方向, orbA中间态(0.3~0.7宽门限)波动
-                            // =目标方向±45~90°摆动=seek持续拉扯=鱼头抖动/俯视
-                            // 原地旋转(风主R12复测无改善实锤此路径)。
-                            // R12b重构: 方向场=dT3纯净连续(掠过点方位), 掠过点
-                            // 恒在航向侧前方(δ固定) — 对准时直线冲刺; 越过掠过点
-                            // toT3自然翻转朝后=鱼直行离场(无需人为偏转), seek
-                            // 把头拉向"鼠标前方O3入口"=掉头大弧自然完成;
-                            // orbA3只调制速度(减速掉头)与目标距离(离场外推),
-                            // 不再旋转方向=零摆动源。
-                            float orbA3 = 1.0 - smoothstep(-0.35, 0.55, alignH3);
-                            fishSteerDirW3 = dT3;
-                            fishSteerW = falloff * fishInterest;
-                            fishSteerOrbit = orbA3 + 2.0;   // +2=吸引语义编码
-                        } else {
-                            // 恰在回转翻转点(瞬间): 保持航向直行冲出翻转
-                            fishSteerDirW3 = h3W;
-                            fishSteerW = falloff * fishInterest;
-                            fishSteerOrbit = 2.5;
-                        }
+                        float dM3 = length(fishMouseW3 - pos);
+                        fishDm3 = dM3;   // main级导出(消费块目标距离用)
+                        // 游离权重: d<O3F·0.85全游离(沿航向冲出) / d>O3F·1.1
+                        // 全接近(直冲鼠标) / 之间连续过渡=掉头弧线
+                        float freeW = 1.0 - smoothstep(fishO3 * 0.85,
+                                                       fishO3 * 1.10, dM3);
+                        vec3 dirNear = (dM3 > 1.0)
+                                     ? ((fishMouseW3 - pos) / dM3) : h3W;
+                        vec3 dirT3 = normalize(mix(dirNear, h3W, freeW));
+                        fishSteerDirW3 = dirT3;
+                        fishSteerW = falloff * fishInterest;
+                        fishSteerOrbit = 2.0;   // 统一冲刺语义(1.4×速度+满刚度)
+                        fishOrbC13 = freeW;     // R14导出: 游离权重(消费块)
                     } else {
                     // ...(内置鱼群锚90°: 锚系xy=水面全向, 2D管道语义本正确)...
                     vec2 h2 = vec2(-sin(yawVel), cos(yawVel));
@@ -3047,28 +3001,20 @@ void main(){
             // 同系写入(unproject射线), 零视角映射零坐标系转换; 无归属
             // (fishMouseW3哨兵)回退旧dirMA路径
             if(aliasP && fishMouseW3.z > -1e8){
+                // 驱离: 逃离行为状态(目标=背离光标600px远点, 整体改写)
                 if(fishSteerOrbit < 1.5){
-                    // 驱离: 逃离行为状态(目标=背离光标600px远点, 整体改写)
                     targetF = pos + fishSteerDirW3 * max(600.0 * pxS, 400.0);
                 } else {
-                    // 吸引: 目标方向朝穿掠场方向偏转(mixCap同2D: 敏捷0.88直
-                    // 线冲刺/回转0.70弧线急转不甩头)
+                    // 吸引(R14触碰状态机): 方向=状态机导出(接近=直冲鼠标/
+                    // 游离=沿航向冲出), 目标距离=max(原目标距, 到鼠标实距)
+                    // — 接近段冲抵鼠标, 游离段冲出3~8身长游离圈。
                     vec3 cur3W = targetF - pos;
                     float cs3W = length(cur3W);
+                    float mixCap = 0.88;   // 统一冲刺偏转(游离=沿航向已对准)
                     if(cs3W > 1.0){
-                        float orbC = fishSteerOrbit - 2.0;
-                        float mixCap = mix(0.88, 0.70, orbC);
                         vec3 mix3W = normalize(mix(cur3W / cs3W, fishSteerDirW3,
                                                    min(fishSteerW * mixCap, mixCap)));
-                        // #8854R5: 目标距离外推 — 风主#8857钦定夺食循环时序:
-                        // 加速穿越鼠标→不减速→超越3~9身长(=掠过点)→减速转向
-                        // 掉头→继续追逐鼠标。
-                        // #8854R12b: 距离切换连续化 — 旧三目(400pxS↔2.2·O3)
-                        // 在orbC跨0.5瞬间跳变(308~672px级)=seek响应突变=抖动
-                        // 源之二; mix+smoothstep(0.3,0.7)平滑过渡零跳变。
-                        float dstW = mix(max(cs3W, 400.0 * pxS),
-                                         max(cs3W, fishO3 * 2.2),
-                                         smoothstep(0.3, 0.7, orbC));
+                        float dstW = max(cs3W, fishDm3);
                         targetF = pos + mix3W * dstW;
                     }
                 }
@@ -3600,15 +3546,12 @@ void main(){
                             else                vel.xz *= sPvF;
                         }
                     } else if(spd3F < vminF && spd3F > 0.01){
-                        // #8854R11(风主#8857钦定"超越3~8身长后减速转向掉头"):
-                        // 吸引回转掉头段vmin放行(掉头减速) — 旧地板恒顶回
-                        // 高速=高速小半径绕掠过点=原地疯狂旋转。
-                        // #8854R12b: 减速下限抬出噪声带 — 0.45×vmin≈0.2×
-                        // maxSpd在1080/2K落到yaw trust过渡带(6~20pxS)内:
-                        // 低速vel方向噪声→yawRaw噪声→EMA乱转→seek追噪声
-                        // =原地旋转/抖动死循环(俯视全显形)。地板35pxS保持
-                        // yaw可信+掉头不停滞。
-                        float vminEffF = (fishSteerW > 0.001 && fishSteerOrbit > 2.5)
+                        // #8854R14: 掉头减速地板放行绑cosSeekF(vel与期望速
+                        // 度夹角>72°=转向中) — 游离达标切接近瞬间目标背向
+                        // →减速大弧掉头(钦定"游离3~8身长后减速转向掉头");
+                        // 地板max(0.55vmin, 35pxS)抬出yaw噪声带(6~20pxS,
+                        // 低速vel噪声→yawRaw噪声→EMA乱转→原地旋转死循环)。
+                        float vminEffF = (fishSteerW > 0.001 && cosSeekF < 0.3)
                                        ? max(vminF * 0.55, 35.0 * pxS) : vminF;
                         if(spd3F < vminEffF) vel *= vminEffF / spd3F;
                     }
