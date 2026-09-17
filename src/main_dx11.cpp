@@ -67,6 +67,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "sway_recog_gpu.h"   // #1694 v12: kMaskRes (sway 槽识别分辨率)
 #include "dx11_ornament.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "hot_reload.h"      // #8857: 资源热重载中心(watcher+后台编译+扩展监视)
 #include "fx_curve_mask.h"
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
@@ -169,6 +170,11 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
 #define GLFW_INCLUDE_NONE
 #endif
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#define GLFW_EXPOSE_NATIVE_WGL
+#include <GLFW/glfw3native.h>   // #8857: glfwGetWin32Window/WGLContext(热重载后台GL窗口交付)
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -2494,36 +2500,40 @@ int main(int argc, char **argv) {
     GLFWwindow** ctx; bool* initDone; int* finishStage;
   };
   static ParticleHotReloadAccess s_partAccess{&glParticleCtx, &s_particleInitDone, &s_partFinishStage};
-  static auto fccParticlesHotReloadImpl = []() {
+  static auto fccParticlesHotReloadImpl = []() -> int {
     // #1778-R6(Z6a): worker模式 → reloadPrograms(GL)投递到owner线程;
     // legacy → 主线程MakeCurrent直跑 (guarded by callers)
     // #1822(随机色死局根治): 早退路径不再消费 injectDirty(pollHotReload
     // 已改为延迟清除) — 未就绪窗口期提交的注入保留 dirty 下轮重试;
     // 实际执行 reloadPrograms 后 clearInjectDirtyIfUnchanged 对账清除。
+    // #8857: 返回1=已投递/执行, 0=未就绪早退(热重载中心不发假"已重载"toast)
     if (s_pwMode) {
       if (!glParticleCtx || !s_particleInitDone || !s_pwReady.load())
-        return;
-      if (!particles::g_particleSystem) return;
+        return 0;
+      if (!particles::g_particleSystem) return 0;
       unsigned gen = shaderMgr::injectGen();
+      dbgPrint("[particles] 热重载投递owner (via=legacy-pw)\n");
       pwPostJob([gen] {                    // #1822: 按值捕获 — [&]引用捕获在
         particles::g_particleSystem->reloadPrograms();  // 异步job执行时已悬垂
         if (particles::g_particleSystemFS)              // #1855: FS系统同源热重载
           particles::g_particleSystemFS->reloadPrograms();
         shaderMgr::clearInjectDirtyIfUnchanged(gen);
       });
-      return;
+      return 1;
     }
     if (!*s_partAccess.ctx || !*s_partAccess.initDone ||
         *s_partAccess.finishStage < 4)
-      return;
-    if (!particles::g_particleSystem) return;
+      return 0;
+    if (!particles::g_particleSystem) return 0;
     unsigned gen = shaderMgr::injectGen();
+    dbgPrint("[particles] 热重载主线程直跑 (via=legacy-sync)\n");
     glfwMakeContextCurrent(*s_partAccess.ctx);
     particles::g_particleSystem->reloadPrograms();
     if (particles::g_particleSystemFS)          // #1855: FS系统同源热重载
       particles::g_particleSystemFS->reloadPrograms();
     glfwMakeContextCurrent(nullptr);
     shaderMgr::clearInjectDirtyIfUnchanged(gen);
+    return 1;
   };
 
   // ---- #1778-R6(Z6a): 粒子帧GL核心 — worker线程与legacy主线程共用 ----
@@ -2890,6 +2900,24 @@ int main(int argc, char **argv) {
         dbgPrint("[Z6c t=%6.0fms] worker窗口就绪(自建)\n", zms());
         glfwMakeContextCurrent(win);   // 常驻ctx: 不释放(release/重绑会冲刷
                                        // pending队列收驱动账, Z3/Z4/Z5实证)
+        // #8857: 后台编译专用共享GL窗口 — worker线程内glfwCreateWindow
+        // (share=win)创建(GLFW标准共享链; 自建ctx+ShareLists在常驻ctx
+        // 占用下ERROR_BUSY不可行), 交付HWND+HGLRC给热重载中心后台线程
+        // MakeCurrent(program跨ctx共享, 编译期间本线程旧program持续渲染)。
+        {
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            GLFWwindow* hrBgWin =
+                glfwCreateWindow(16, 16, "fcc_hr_bggl", nullptr, win);
+            glfwDefaultWindowHints();
+            if (hrBgWin) {
+                hotreload::setParticleShareGfx(
+                    (void*)glfwGetWin32Window(hrBgWin),
+                    (void*)glfwGetWGLContext(hrBgWin));
+                dbgPrint("[Z6c] 热重载后台GL窗口就绪(共享)\n");
+            } else {
+                dbgPrint("[Z6c] 热重载后台GL窗口创建失败(particles组走兜底)\n");
+            }
+        }
         bool ok = (imgl3wInit() == 0 &&
                    particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
         if (!ok) {
@@ -3614,6 +3642,7 @@ int main(int argc, char **argv) {
       // 寻址缓存 — 源码无变化 HIT 零成本, 有新注入自动重编译, 幂等安全
       {
           glfwMakeContextCurrent(glParticleCtx);
+          dbgPrint("[particles] stage36注入补跑 (via=stage36泵)\n");
           if (particles::g_particleSystem)
               particles::g_particleSystem->reloadPrograms();
           glfwMakeContextCurrent(nullptr);
@@ -3670,6 +3699,13 @@ int main(int argc, char **argv) {
   double tPluginStart = platformGetTime();
   plugins().setCommandLine(argc, argv);
   plugins().load(g_config.mpvPluginEnabled);
+  // #8857(风主): 资源热重载中心 — watcher线程(shader事件+extensions目录
+  // 监视→按包重跑lua)+后台组执行(DX11 bg编译/GL共享ctx编译)+完成toast+
+  // 10s冷却。legacy(diag无owner路由)时particles组走fccParticlesHotReloadImpl
+  // 主线程同步兜底。
+  hotreload::setParticlesLegacyFallback(
+      [] { return fccParticlesHotReloadImpl(); });
+  hotreload::init();
   // #1626: 声浪系统主体内置 — 注册J键(面板开关), 不依赖mpv插件
   airwave::registerAirwaveKeybinds();
   double tPluginEnd = platformGetTime();
@@ -4030,8 +4066,10 @@ int main(int argc, char **argv) {
     // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
     fcc::mainThreadPump();
 
-    // #1632: shader 热重载检测 (内部节流500ms; 变化时主线程回调各组重建)
-    shaderMgr::pollHotReload();
+    // #8857(风主)资源热重载: 检测/编译/换装已全部移至hotreload中心(watcher
+    // 线程pollEvents去抖冷却→后台编译→fcc::mainThreadPost主线程换装);
+    // 主循环不再调用pollHotReload(同步路径会与中心双重重建)。
+    // 启动早期余量泵(#8703)中的同步pollHotReload保持(此时中心尚未init)。
 
     // Win32 消息泵
     double _tPumpStart = platformGetTime();
@@ -6869,6 +6907,7 @@ int main(int argc, char **argv) {
   }
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
+  hotreload::shutdown();   // #8857: 停watcher/GL后台线程(先于粒子GL worker销毁)
   platformFsOverlayShutdown(); // #1855R3: 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)
   debugServerStop();  // #1815: 关闭调试服务socket+线程(优雅退出)
   fccForceExitNow(0, 200);

@@ -2625,6 +2625,12 @@ static int l_print_override(lua_State* L) {
 // Processes: exec tasks, update callbacks, image-loaded callbacks
 // ============================================================================
 static void workerThreadFunc() {
+    // #8857(风主): 启动脚本在worker起点执行(原pluginInit主线程同步路径) —
+    // 持g_luaRenderMutex防renderDrawCallback并发访问Lua state。
+    {
+        std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
+        loadAutoScripts();
+    }
     while (g_workThreadRunning.load()) {
         // --- Drain task queue ---
         std::vector<LuaTask> tasks;
@@ -2839,7 +2845,10 @@ static bool pluginInit(const FccHostApi* host) {
     g_luaReady = true;
     host->log("[Lua] LuaJIT %s ready", LUAJIT_VERSION);
 
-    loadAutoScripts();
+    // #8857(风主): 启动脚本(lua/+scripts.txt+extensions)移至worker线程起点
+    // 执行(原此处的同步调用阻塞主线程启动 — fish.lua等重脚本fbx解析/变体
+    // 构建秒级, 修改后启动fcc卡死几十秒的根因)。worker独占Lua state语义
+    // 保持: 脚本先于任务队列执行(/lua RPC见到的必是加载后状态)。
 
     // Register render-thread draw callback (runs on main/render thread inside ImGui frame)
     if (host->ui_register_draw && !g_drawRegistered) {

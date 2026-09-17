@@ -54,6 +54,8 @@ struct ShaderEntry {
     unsigned contentGenApplied = 0;
     bool injectScanned = false;   // 已确认无标记行 (避免每 getSource 全文扫描)
     bool injectDirty = false;     // 注入变化待重建 (#1822: 独立于文件 mtime)
+    // #8857: 本轮待报事件的内容变化文件 (pollEvents收集后清除)
+    bool contentChanged = false;
     // #include 依赖 (#1797 common库): 展开时引用的文件 (含递归), 热重载需检测
     struct Dep {
         std::string relPath;
@@ -78,6 +80,11 @@ bool g_inited = false;
 std::atomic<unsigned> g_version{0};
 int g_reloadCount = 0;
 double g_lastPollTime = 0.0;
+// #8857: pollEvents 去抖/冷却状态 (g_mutex 保护)
+double g_evtQuietUntil = 0.0;      // 变化静默窗口截止 (每次新变化顺延)
+double g_evtCooldownUntil = 0.0;   // 触发后冷却截止 (10s, 期间新变化保持dirty)
+double g_evtLastPoll = 0.0;        // pollEvents 独立节流 (250ms)
+unsigned g_evtLastInjectGen = 0;   // 上轮观察到的注入代数 (前进=新活动顺延静默窗)
 
 // #1822 Lua 注入表: hook名 → GLSL/HLSL 代码 (整行替换源文件中的
 // "@LUA_INJECT:hook" 标记行; 未注册 hook 保留标记行=无害注释)
@@ -546,6 +553,130 @@ void registerGroup(const char* name, RebuildFn fn, void* userdata) {
     g_groups[name] = g;
 }
 
+// #8857: 线程安全源码拷贝 — 与 getSource 同逻辑但锁内复制内容串。
+// 后台编译线程用: getSource 返回的指针在并发热重载(std::move 重载 entry
+// 内容)时悬挂, 拷贝后编译期间无生命周期问题。
+bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
+    if (!relPath || !*relPath || !group || !*group) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    if (g_root.empty()) {
+        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        return false;
+    }
+    std::string key(relPath);
+    normalizeSlashes(key);
+    auto it = g_entries.find(key);
+    if (it == g_entries.end()) {
+        ShaderEntry e;
+        e.relPath = key;
+        e.fsPath = g_root + "/" + key;
+        e.group = group;
+        it = g_entries.emplace(key, std::move(e)).first;
+    }
+    ShaderEntry& e = it->second;
+    if (!e.loaded) {
+        if (!reloadEntryLocked(e)) return false;
+    }
+    applyInjectsLocked(e);
+    out = e.injected.empty() ? e.content : e.injected;
+    return true;
+}
+
+// ---- #8857: 共享检测 (g_mutex 持有) — stat比对/重读/标记dirty ----------
+// pendingActivity: 存在待处理变化(本轮新检出 dirty 或遗留 dirty/injectDirty);
+// fileActivity: 本轮检出了实际内容变化(新活动, 用于事件侧静默窗顺延)。
+static bool detectLocked(bool* fileActivity) {
+    if (fileActivity) *fileActivity = false;
+    bool anyDirty = false;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        uint64_t mt;
+        int64_t sz;
+        if (!statFile(e.fsPath, mt, sz)) continue;   // 暂时不可读: 不处理
+        bool changed = (mt != e.mtime || sz != e.size);
+        // #include 依赖检测: 任一 common 文件变化 → 重新展开 (#1797)
+        if (!changed) {
+            for (auto& d : e.deps) {
+                uint64_t dmt; int64_t dsz;
+                if (statFile(d.fsPath, dmt, dsz) && (dmt != d.mtime || dsz != d.size)) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed) {
+            std::string old = std::move(e.content);
+            e.content.clear();
+            if (!reloadEntryLocked(e)) {
+                e.content = std::move(old);   // 重载失败: 保留旧内容(重建用旧shader)
+                e.loaded = true;
+                continue;
+            }
+            if (e.content != old) {
+                e.dirty = true;
+                e.contentChanged = true;      // #8857: 事件侧文件名收集
+                anyDirty = true;
+                if (fileActivity) *fileActivity = true;
+                dbgPrint("[shaderMgr] RELOAD %s (group=%s)\n",
+                         e.relPath.c_str(), e.group.c_str());
+            }
+            // 内容相同(touch-only/include无实质变化): mtime/size 已在 reload 更新
+        }
+    }
+    if (!anyDirty) {
+        // #1822: Lua 注入变化 (独立于文件 mtime) — 含变更 hook 标记行的
+        // entries 视为 dirty, 与文件热重载同管线收组重建
+        for (auto& kv : g_entries) {
+            if (kv.second.dirty || kv.second.injectDirty) { anyDirty = true; break; }
+        }
+    }
+    return anyDirty;
+}
+
+// ---- #8857: 共享收集 (g_mutex 持有) — dirty/injectDirty→组去重+变化文件名 ----
+static void collectLocked(std::vector<GroupEntry>& toRebuild,
+                          std::vector<std::string>* changedFiles) {
+    bool anyInjectDirty = false;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        if (!e.dirty && !e.injectDirty && !e.contentChanged) continue;
+        if (e.dirty) {
+            e.dirty = false;
+            auto git = g_groups.find(e.group);
+            if (git != g_groups.end()) {
+                bool dup = false;
+                for (auto& t : toRebuild)
+                    if (t.name == git->second.name) { dup = true; break; }
+                if (!dup) toRebuild.push_back(git->second);
+            }
+        }
+        // #8857: 内容变化文件名 (contentChanged 在此消费清除; legacy调用传
+        // nullptr 不收集但同样清除 — 单一驱动方, 不残留)
+        if (e.contentChanged) {
+            e.contentChanged = false;
+            if (changedFiles) changedFiles->push_back(e.relPath);
+        }
+        if (e.injectDirty) anyInjectDirty = true;
+    }
+    // #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 此处不再清除,
+    // 由组重建回调在 reloadPrograms 实际执行后 clearInjectDirtyIfUnchanged()
+    // 清除。旧逻辑"先清 dirty 再回调"在回调早退(pwMode !s_pwReady 等未就绪
+    // 窗口)时静默吞掉注入, 且内容相同的重复提交不置 dirty → 无自愈 = 死局
+    // (彩纸屑随机色/金属光泽回归根因)。保留 dirty → 未就绪时下轮重试直到
+    // 回调真正执行。
+    if (anyInjectDirty) {
+        bool hasParticles = false;
+        for (auto& t : toRebuild)
+            if (t.name == "particles") { hasParticles = true; break; }
+        if (!hasParticles) {
+            auto git = g_groups.find("particles");
+            if (git != g_groups.end()) toRebuild.push_back(git->second);
+        }
+        g_inflightInjectGen = g_injectGen;   // 对账基准(投递时的代数)
+    }
+}
+
 void pollHotReload() {
     // 节流: 500ms 检测一次
     double now = nowSec();
@@ -555,80 +686,8 @@ void pollHotReload() {
     std::vector<GroupEntry> toRebuild;
     {
         std::lock_guard<std::mutex> lk(g_mutex);
-        bool anyDirty = false;
-        for (auto& kv : g_entries) {
-            ShaderEntry& e = kv.second;
-            uint64_t mt;
-            int64_t sz;
-            if (!statFile(e.fsPath, mt, sz)) continue;   // 暂时不可读: 不处理
-            bool changed = (mt != e.mtime || sz != e.size);
-            // #include 依赖检测: 任一 common 文件变化 → 重新展开 (#1797)
-            if (!changed) {
-                for (auto& d : e.deps) {
-                    uint64_t dmt; int64_t dsz;
-                    if (statFile(d.fsPath, dmt, dsz) && (dmt != d.mtime || dsz != d.size)) {
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            if (changed) {
-                std::string old = std::move(e.content);
-                e.content.clear();
-                if (!reloadEntryLocked(e)) {
-                    e.content = std::move(old);   // 重载失败: 保留旧内容(重建用旧shader)
-                    e.loaded = true;
-                    continue;
-                }
-                if (e.content != old) {
-                    e.dirty = true;
-                    anyDirty = true;
-                    dbgPrint("[shaderMgr] RELOAD %s (group=%s)\n",
-                             e.relPath.c_str(), e.group.c_str());
-                }
-                // 内容相同(touch-only/include无实质变化): mtime/size 已在 reload 更新
-            }
-        }
-        if (!anyDirty) {
-            // #1822: Lua 注入变化 (独立于文件 mtime) — 含变更 hook 标记行的
-            // entries 视为 dirty, 与文件热重载同管线收组重建
-            for (auto& kv : g_entries) {
-                if (kv.second.injectDirty) { anyDirty = true; break; }
-            }
-        }
-        if (!anyDirty) return;
-        // 收集 dirty 文件涉及的组 (去重) — injectDirty 并入同集合
-        bool anyInjectDirty = false;
-        for (auto& kv : g_entries) {
-            if (!kv.second.dirty && !kv.second.injectDirty) continue;
-            if (kv.second.dirty) {
-                kv.second.dirty = false;
-                auto git = g_groups.find(kv.second.group);
-                if (git != g_groups.end()) {
-                    bool dup = false;
-                    for (auto& t : toRebuild)
-                        if (t.name == git->second.name) { dup = true; break; }
-                    if (!dup) toRebuild.push_back(git->second);
-                }
-            }
-            if (kv.second.injectDirty) anyInjectDirty = true;
-        }
-        // #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 此处不再清除,
-        // 由组重建回调在 reloadPrograms 实际执行后 clearInjectDirtyIfUnchanged()
-        // 清除。旧逻辑"先清 dirty 再回调"在回调早退(pwMode !s_pwReady 等未就绪
-        // 窗口)时静默吞掉注入, 且内容相同的重复提交不置 dirty → 无自愈 = 死局
-        // (彩纸屑随机色/金属光泽回归根因)。保留 dirty → 未就绪时下轮重试直到
-        // 回调真正执行。
-        if (anyInjectDirty) {
-            bool hasParticles = false;
-            for (auto& t : toRebuild)
-                if (t.name == "particles") { hasParticles = true; break; }
-            if (!hasParticles) {
-                auto git = g_groups.find("particles");
-                if (git != g_groups.end()) toRebuild.push_back(git->second);
-            }
-            g_inflightInjectGen = g_injectGen;   // 对账基准(投递时的代数)
-        }
+        if (!detectLocked(nullptr)) return;
+        collectLocked(toRebuild, nullptr);
         if (toRebuild.empty()) return;
         g_version.fetch_add(1);
         g_reloadCount++;
@@ -638,6 +697,39 @@ void pollHotReload() {
         dbgPrint("[shaderMgr] rebuild group '%s'\n", g.name.c_str());
         g.fn(g.userdata);
     }
+}
+
+// #8857(风主)资源热重载中心事件轮询 — 去抖(0.5s静默)+冷却(10s)。
+// watcher线程调用; 组重建由调用方后台执行(本函数不执行任何 rebuild)。
+int pollEvents(std::vector<std::string>& changedRelPaths,
+               std::vector<std::string>& outGroups) {
+    double now = nowSec();
+    if (now - g_evtLastPoll < 0.25) return 0;   // 独立节流 250ms
+    g_evtLastPoll = now;
+    std::vector<GroupEntry> toRebuild;
+    {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        unsigned genBefore = g_injectGen;
+        bool fileActivity = false;
+        bool pending = detectLocked(&fileActivity);
+        if (!pending) return 0;
+        // 新活动(文件内容变化或注入代数前进) → 静默窗顺延 (编辑器多次写盘/
+        // 逐hook提交合并为一次重建)
+        bool newActivity = fileActivity || (g_injectGen != g_evtLastInjectGen);
+        if (newActivity) {
+            g_evtQuietUntil = now + 0.5;
+            g_evtLastInjectGen = g_injectGen;
+        }
+        if (now < g_evtQuietUntil) return 0;    // 静默期内: 等写盘稳定
+        if (now < g_evtCooldownUntil) return 0; // 冷却期: dirty保留, 到期补跑
+        collectLocked(toRebuild, &changedRelPaths);
+        if (toRebuild.empty()) return 0;
+        for (auto& t : toRebuild) outGroups.push_back(t.name);
+        g_version.fetch_add(1);
+        g_reloadCount++;
+        g_evtCooldownUntil = now + 10.0;        // #8857: 10s冷却防微小变化反复重载
+    }
+    return 1;
 }
 
 // #1822: 注入延迟消费的对账清除 — 仅当自投递以来无新注入提交(代数未前进)时

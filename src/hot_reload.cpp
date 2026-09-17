@@ -1,0 +1,592 @@
+// ============================================================================
+// hot_reload.cpp — #8857(风主)资源热重载中心 实现
+// ============================================================================
+#include "hot_reload.h"
+
+#include "shader_manager.h"
+#include "viewer.h"               // g_viewer.showToast
+#include "log.h"
+#include "main_dispatch.h"        // fcc::mainThreadPost (主线程marshal)
+#include "dx11_context.h"         // Dx11RenderShaderBuild / dx11HoldPipelineReload
+#include "softbody_gpu.h"         // SbShaderBuild
+#include "gl_shader_cache.h"      // lastBuildError (#8874失败toast)
+#include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
+#include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
+#include "plugins/plugin_host.h"  // plugins().luaExec
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace hotreload {
+namespace fs = std::filesystem;
+
+namespace {
+
+double nowSec() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// ---------------------------------------------------------------- 全局状态
+std::atomic<bool> s_run{false};
+std::thread s_watchThr;
+int (*s_legacyFallback)() = nullptr;
+
+#ifdef _WIN32
+// #8857: 后台编译专用GL窗口(worker线程经glfwCreateWindow(share=worker窗口)
+// 创建后交付) — 自建ctx+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行,
+// GLFW共享链是唯一可行路径(worker自身L2876已有同线程建窗先例)。
+std::atomic<void*> s_bgHwnd{nullptr};
+std::atomic<void*> s_bgHglrc{nullptr};
+
+// ---- GL后台编译线程 (借用ctx, 常驻current; 首job时MakeCurrent) ----
+std::thread s_glThr;
+std::mutex s_glMtx;
+std::condition_variable s_glCv;
+std::deque<std::function<void()>> s_glJobs;
+bool s_glStop = false;
+std::atomic<bool> s_glCtxFailed{false};
+HDC s_bgHdc = nullptr;
+
+// ---- #8857: wgl核心函数动态解析 (项目惯例: 零opengl32.lib链接依赖,
+// 与gpu_scene.cpp loadWglCore同模式) ----
+static BOOL(WINAPI* s_wglMakeCurrent)(HDC, HGLRC);
+
+static bool loadWglCore() {
+    static HMODULE ogl = LoadLibraryW(L"opengl32.dll");
+    if (!ogl) return false;
+    if (!s_wglMakeCurrent)
+        s_wglMakeCurrent =
+            (BOOL(WINAPI*)(HDC, HGLRC))GetProcAddress(ogl, "wglMakeCurrent");
+    return s_wglMakeCurrent != nullptr;
+}
+
+// 在GL后台线程调用: 对worker交付的共享GL窗口ctx做MakeCurrent(常驻)。
+// ctx/window由worker线程glfwCreateWindow(share=worker窗口)创建(GLFW共享
+// 链; 自建+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行, 实测两级
+// 均失败后定案本方案)。
+bool ensureBgCtxCurrent() {
+    if (s_glCtxFailed.load()) return false;
+    if (!loadWglCore()) {
+        dbgPrint("[hot-reload] bgctx失败@loadWglCore\n");
+        return false;
+    }
+    HWND hwnd = (HWND)s_bgHwnd.load();
+    HGLRC hglrc = (HGLRC)s_bgHglrc.load();
+    if (!hwnd || !hglrc) {
+        dbgPrint("[hot-reload] bgctx失败@共享GL窗口未交付(worker未就绪)\n");
+        return false;
+    }
+    s_bgHdc = GetDC(hwnd);
+    if (!s_bgHdc) {
+        dbgPrint("[hot-reload] bgctx失败@GetDC err=%lu\n", GetLastError());
+        return false;
+    }
+    if (s_wglMakeCurrent(s_bgHdc, hglrc) != TRUE) {
+        dbgPrint("[hot-reload] bgctx失败@MakeCurrent err=%lu\n", GetLastError());
+        return false;
+    }
+    return true;
+}
+
+void glThreadLoop() {
+    bool ctxTried = false;
+    for (;;) {
+        std::function<void()> j;
+        {
+            std::unique_lock<std::mutex> lk(s_glMtx);
+            s_glCv.wait_for(lk, std::chrono::milliseconds(400),
+                            [] { return s_glStop || !s_glJobs.empty(); });
+            if (s_glStop) break;
+            if (s_glJobs.empty()) continue;
+            j = std::move(s_glJobs.front());
+            s_glJobs.pop_front();
+        }
+        if (!ctxTried) {
+            ctxTried = true;
+            if (!ensureBgCtxCurrent()) {
+                dbgPrint("[hot-reload] GL后台ctx失败, particles组改走主线程兜底\n");
+                s_glCtxFailed.store(true);
+            } else {
+                dbgPrint("[hot-reload] GL后台共享ctx就绪(GLFW借用)\n");
+            }
+        }
+        j();   // ctx常驻current; s_glCtxFailed时job内自查兜底
+    }
+    // 借用ctx仅解绑不销毁(所有权=worker的GLFW窗口, 进程生命周期)
+    if (s_bgHdc) {
+        s_wglMakeCurrent(nullptr, nullptr);
+    }
+}
+
+void postGlJob(std::function<void()> f) {
+    {
+        std::lock_guard<std::mutex> lk(s_glMtx);
+        s_glJobs.push_back(std::move(f));
+    }
+    s_glCv.notify_all();
+}
+#endif  // _WIN32
+
+// ---------------------------------------------------------------- 周期完成跟踪
+// 一个热重载周期 = pollEvents一次触发; 全部后台组完成 → toast。
+// #8874(风主"重载失败需弹toast报告具体错误"): 任一组失败 → toast报
+// 首个具体错误(编译器infoLog/D3D错误文本, 截断单行化)。
+// 世代安全: 连续派发(冷却期间上轮组未完成)时, 旧全局计数实现被新
+// cycleBegin覆盖 → 后续周期toast丢失(实测启动期3派发只发1条)。改为
+// 按seq独立跟踪, 各周期完成即报, 互不吞并。
+struct CycleState {
+    std::string label;
+    int total = 0, done = 0, failN = 0;
+    std::string firstErr;
+};
+std::mutex s_cycMtx;
+std::map<unsigned long long, CycleState> s_cycles;
+unsigned long long s_cycleSeq = 0;
+
+std::string firstLineClamped(std::string s, size_t maxLen) {
+    // 取首行(编译器错误关键行)+截断; 去尾空白
+    size_t nl = s.find('\n');
+    if (nl != std::string::npos) s.resize(nl);
+    if (s.size() > maxLen) s.resize(maxLen);
+    while (!s.empty() && (s.back() == '\r' || s.back() == ' '))
+        s.pop_back();
+    return s;
+}
+
+unsigned long long cycleBegin(const std::string& label, int n) {
+    std::lock_guard<std::mutex> lk(s_cycMtx);
+    unsigned long long seq = ++s_cycleSeq;
+    CycleState& c = s_cycles[seq];
+    c.label = label;
+    c.total = n;
+    if (s_cycles.size() > 8)   // 防御: 异常滞留的老周期不无限累积
+        s_cycles.erase(s_cycles.begin());
+    return seq;
+}
+
+// 组完成上报: ok=false时err=具体错误(编译infoLog等)
+void cycleReport(unsigned long long seq, bool ok, const std::string& err) {
+    std::lock_guard<std::mutex> lk(s_cycMtx);
+    auto it = s_cycles.find(seq);
+    if (it == s_cycles.end()) return;
+    if (!ok) {
+        if (it->second.failN == 0)
+            it->second.firstErr =
+                firstLineClamped(err.empty() ? "(无错误详情)" : err, 140);
+        it->second.failN++;
+    }
+}
+
+void cycleDone(unsigned long long seq) {
+    std::string text;
+    double dur = 3.0;
+    {
+        std::lock_guard<std::mutex> lk(s_cycMtx);
+        auto it = s_cycles.find(seq);
+        if (it == s_cycles.end()) return;
+        if (++it->second.done < it->second.total) return;
+        CycleState c = std::move(it->second);
+        s_cycles.erase(it);
+        if (c.failN > 0) {
+            text = "重载失败(" + std::to_string(c.failN) +
+                   "组, 保留旧): " + c.firstErr;
+            dur = 6.0;
+        } else {
+            text = "已重载: " + c.label;
+        }
+    }
+    g_viewer.showToast(text, dur);
+    dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
+}
+
+void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线程可接受
+    std::thread(std::move(f)).detach();
+}
+
+// #8857: toast标签清洗 — 生成lua单引号字符串语法安全(文件名含'/"/\时
+// 会破坏重跑代码语法导致整个重载失败)
+std::string sanitizeLabel(std::string s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '\'' || c == '"' || c == '\\') continue;
+        if ((unsigned char)c < 0x20) continue;
+        out += c;
+    }
+    return out;
+}
+
+// 周期静默放弃(未就绪/在飞跳过等非失败场景): 不发toast, dirty由调用方
+// 语义保留, 冷却后下轮重试。
+void cycleAbandon(unsigned long long seq) {
+    std::lock_guard<std::mutex> lk(s_cycMtx);
+    s_cycles.erase(seq);
+}
+
+// ---------------------------------------------------------------- particles组
+// #8857: 派发合并 — 上轮派发的adopt/clearInjectDirty尚在owner队列时
+// (启动期RPC风暴占用worker), injectDirty未清会按冷却节奏反复触发重复
+// 全HIT重建; 在飞期间跳过本轮(dirty保留, 冷却后重试), owner落地即恢复。
+std::atomic<bool> s_partInflight{false};
+
+void dispatchParticles(unsigned long long seq) {
+#ifdef _WIN32
+    bool idle = false;
+    if (!s_partInflight.compare_exchange_strong(idle, true)) {
+        dbgPrint("[hot-reload] particles组在飞, 跳过本轮派发(冷却后重试)\n");
+        cycleAbandon(seq);
+        return;
+    }
+    unsigned gen = shaderMgr::injectGen();
+    if (s_bgHglrc.load() && s_bgHwnd.load() && !s_glCtxFailed.load() &&
+        particles::particleRouteActive()) {
+        dbgPrint("[hot-reload] particles组后台编译开始 (via=hr-bg)\n");
+        postGlJob([gen, seq] {
+            if (s_glCtxFailed.load()) {   // 首建失败的兜底(job投递窗口期)
+                fcc::mainThreadPost([] {
+                    if (s_legacyFallback) s_legacyFallback();
+                });
+                s_partInflight.store(false);
+                cycleDone(seq);
+                return;
+            }
+            particles::ParticleSystem* sysArr[2] = {particles::g_particleSystem,
+                                                    particles::g_particleSystemFS};
+            bool anyBuilt = false, anyFail = false;
+            std::string firstErr;   // #8874: 首个失败系统具体错误(粘性cache)
+            for (particles::ParticleSystem* sys : sysArr) {
+                if (!sys || !sys->isReady()) continue;
+                auto n =
+                    std::make_shared<particles::ParticleSystem::ReloadProgs>();
+                anyBuilt = true;
+                if (!sys->buildReloadProgs(*n)) {
+                    // 编译失败: owner线程走adopt失败分支(保留旧+错误上报)
+                    dbgPrint("[hot-reload] particles后台编译失败, 保留旧shader\n");
+                    if (!anyFail) firstErr = glShaderCache::lastBuildError();
+                    anyFail = true;
+                    particles::particleRunOnOwner([sys] {
+                        particles::ParticleSystem::ReloadProgs z;
+                        sys->adoptReloadProgs(z);
+                    });
+                } else {
+                    particles::particleRunOnOwner([sys, n] {
+                        sys->adoptReloadProgs(*n);
+                    });
+                }
+            }
+            // #8857: 失败按**组**上报一次(主/FS两系统同源编译, 逐系统上报
+            // 会把"1组"虚报成"2组")
+            if (anyFail) cycleReport(seq, false, firstErr);
+            if (!anyBuilt)   // 两系统都未就绪: 静默放弃(dirty保留重试)
+                cycleAbandon(seq);
+            if (anyBuilt) {
+                // #1822 injectDirty延迟清除: FIFO保证在两个adopt job之后;
+                // 同时落地"在飞"标记(此后新派发不再被合并)。
+                particles::particleRunOnOwner([gen] {
+                    shaderMgr::clearInjectDirtyIfUnchanged(gen);
+                    s_partInflight.store(false);
+                });
+            } else {
+                s_partInflight.store(false);   // 未就绪: 释放标记, dirty保留重试
+            }
+            cycleDone(seq);
+        });
+        return;
+    }
+#endif
+    // legacy(diag)模式/worker路由未就绪: 主线程同步兜底(旧pollHotReload语义)
+    // #8857: 未就绪早退(返回0)静默放弃 — 不发假"已重载"也不发失败toast
+    // (非编译错误, 冷却后自动重试); dirty保留。
+    fcc::mainThreadPost([seq] {
+        bool ran = s_legacyFallback && s_legacyFallback() == 1;
+        if (ran) cycleDone(seq);   // 完成计数(主线程执行后)
+        else cycleAbandon(seq);
+        s_partInflight.store(false);
+    });
+}
+
+// ---------------------------------------------------------------- shader组分发
+void dispatchGroups(const std::vector<std::string>& files,
+                    const std::vector<std::string>& groups) {
+    // toast标签: 单文件=文件名; 多文件=N个shader; 纯注入=shader注入
+    std::string label;
+    if (files.empty()) {
+        label = "shader注入";
+    } else if (files.size() == 1) {
+        label = sanitizeLabel(files[0]);
+    } else {
+        std::string names;
+        for (size_t i = 0; i < files.size() && i < 3; i++) {
+            if (i) names += ", ";
+            size_t p = files[i].find_last_of('/');
+            names += p == std::string::npos ? files[i] : files[i].substr(p + 1);
+        }
+        if (files.size() > 3) names += " ...";
+        label = std::to_string(files.size()) + "个shader(" +
+                sanitizeLabel(names) + ")";
+    }
+    // 计数需异步执行的组 (ripples/sway/ornament=ensureShaders每帧自动, 不计)
+    // #8857: 派发时间戳(steady_clock) — 冷却(≥10s)与去抖验证的诊断锚点
+    dbgPrint("[hot-reload] dispatch @%.1fs label=%s groups=%zu\n",
+             nowSec(), label.c_str(), groups.size());
+    int n = 0;
+    for (auto& g : groups) {
+        if (g == "render" || g == "dx11-hold" || g == "softbody" ||
+            g == "particles")
+            n++;
+    }
+    unsigned long long seq = cycleBegin(label, n);
+    if (n == 0) {   // 仅自动重建组: version已bump, 下帧ensureShaders生效
+        g_viewer.showToast("已重载: " + label, 3.0);
+        dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
+        return;
+    }
+    for (auto& g : groups) {
+        if (g == "render") {
+            runBg([seq] {
+                auto b = std::make_shared<render::Dx11RenderShaderBuild>();
+                bool ok = render::dx11CompileRenderShadersBg(*b);
+                cycleReport(seq, ok, ok ? "" : dx11LastShaderError());
+                if (ok)
+                    fcc::mainThreadPost(
+                        [b] { render::dx11AdoptRenderShaders(*b); });
+                cycleDone(seq);
+            });
+        } else if (g == "dx11-hold") {
+            fcc::mainThreadPost([] { dx11HoldPipelineReload(); });  // 释放+lazy
+            cycleDone(seq);
+        } else if (g == "softbody") {
+            runBg([seq] {
+                auto b = std::make_shared<sbgpu::SbShaderBuild>();
+                bool ok = sbgpu::compileShadersGPUBg(*b);
+                cycleReport(seq, ok, ok ? "" : dx11LastShaderError());
+                if (ok) fcc::mainThreadPost([b] { sbgpu::adoptShadersGPU(*b); });
+                cycleDone(seq);
+            });
+        } else if (g == "particles") {
+            dispatchParticles(seq);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- extensions监视
+struct FileSig {
+    uint64_t mtime = 0;
+    int64_t size = -1;
+    bool operator!=(const FileSig& o) const {
+        return mtime != o.mtime || size != o.size;
+    }
+};
+std::map<std::string, FileSig> s_extSnap;   // key=extensions下相对路径('/')
+bool s_extInit = false;
+std::set<std::string> s_extPend;            // 冷却/静默期累积的变化文件
+double s_extQuietUntil = 0.0;
+double s_extCooldownUntil = 0.0;
+
+std::string exeDirUtf8() {
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, buf, MAX_PATH) > 0) {
+        std::wstring ws(buf);
+        size_t p = ws.find_last_of(L'\\');
+        if (p != std::wstring::npos) {
+            std::wstring dir = ws.substr(0, p);
+            int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1,
+                                          nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                std::string out(len - 1, '\0');
+                WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, out.data(),
+                                    len, nullptr, nullptr);
+                return out;
+            }
+        }
+    }
+#endif
+    return ".";
+}
+
+void extScan(double now) {
+    std::error_code ec;
+    fs::path extDir = fs::path(exeDirUtf8()) / "extensions";
+    if (!fs::exists(extDir, ec) || !fs::is_directory(extDir, ec)) {
+        if (!s_extInit) s_extInit = true;
+        return;
+    }
+    std::map<std::string, FileSig> cur;
+    bool newChange = false;   // #8857修复: 静默窗只在**新增**变化时顺延 —
+                              // 旧实现每次扫描都对非空pend顺延0.5s → 窗口
+                              // 永不 expire → 扩展重跑永不触发(实测0次)
+    for (fs::recursive_directory_iterator it(extDir, ec), end; it != end;
+         it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec)) continue;
+        std::string rel = it->path().lexically_relative(extDir).u8string();
+        if (rel.empty()) continue;
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        FileSig sig;
+        auto lwt = fs::last_write_time(it->path(), ec);
+        if (!ec)
+            sig.mtime = (uint64_t)lwt.time_since_epoch().count();
+        sig.size = (int64_t)it->file_size(ec);
+        if (ec) sig.size = -1;
+        cur[rel] = sig;
+        if (s_extInit) {
+            auto pit = s_extSnap.find(rel);
+            if (pit == s_extSnap.end() || pit->second != sig) {
+                s_extPend.insert(rel);
+                newChange = true;
+            }
+        }
+    }
+    if (!s_extInit) {
+        s_extSnap = std::move(cur);
+        s_extInit = true;
+        dbgPrint("[hot-reload] extensions快照就绪 (%zu文件)\n", s_extSnap.size());
+        return;
+    }
+    // 增量快照同步: 变化/新增/删除的指纹立即并入(否则触发后pend虽清但
+    // 快照仍旧 → 冷却期满重复检测重复触发=无限重跑循环; 删除也是变化)。
+    // pend保留待消费变化集合, 触发时clear — 期间新变化并入同轮。
+    for (auto it = s_extSnap.begin(); it != s_extSnap.end();) {
+        auto cit = cur.find(it->first);
+        if (cit == cur.end()) {
+            s_extPend.insert(it->first);
+            newChange = true;
+            it = s_extSnap.erase(it);
+        } else {
+            it->second = cit->second;
+            ++it;
+        }
+    }
+    for (auto& kv : cur)
+        if (!s_extSnap.count(kv.first)) s_extSnap[kv.first] = kv.second;
+    if (newChange) s_extQuietUntil = now + 0.5;   // 仅新变化顺延静默窗
+    if (s_extPend.empty() || now < s_extQuietUntil ||
+        now < s_extCooldownUntil)
+        return;
+    // ---- 触发: 按包(一级子目录)重跑lua ----
+    std::set<std::string> pkgs;   // 有文件变化的包(有序)
+    for (auto& rel : s_extPend) {
+        size_t p = rel.find('/');
+        pkgs.insert(p == std::string::npos ? rel : rel.substr(0, p));
+    }
+    std::string label;
+    if (s_extPend.size() == 1)
+        label = sanitizeLabel(*s_extPend.begin());   // 单文件: "xx文件已重载"
+    else
+        label = "扩展" + std::to_string(s_extPend.size()) + "个文件";
+    for (auto& pkg : pkgs) {
+        if (pkg.find('.') != std::string::npos && pkgs.size() == 1 &&
+            s_extPend.count(pkg)) {
+            // 变化的是extensions下的散文件(非包目录): 无lua可跑, 跳过
+            dbgPrint("[hot-reload] 非包文件变化跳过: %s\n", pkg.c_str());
+            continue;
+        }
+        // 收集包内*.lua(按文件名排序=启动加载序)
+        fs::path pkgDir = extDir / fs::u8path(pkg);
+        std::vector<std::string> scripts;
+        for (fs::directory_iterator it(pkgDir, ec), end; it != end;
+             it.increment(ec)) {
+            if (ec) break;
+            if (it->is_regular_file(ec) && it->path().extension() == ".lua")
+                scripts.push_back(it->path().u8string());
+        }
+        if (scripts.empty()) continue;
+        std::sort(scripts.begin(), scripts.end());
+        // 生成重跑代码: 逐个loadfile+pcall; 全部成功→完成时刻toast;
+        // 任一失败→print错误(保留现场由用户修复, 下次变化再试)
+        std::string code = "do local bad={}\n";
+        for (auto& p : scripts) {
+            code += "do local f,e=loadfile([[" + p + "]]) ";
+            code += "if f then local ok,err=pcall(f) if not ok then bad[#bad+1]=err end ";
+            code += "else bad[#bad+1]=tostring(e) end end\n";
+        }
+        code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
+        // #8874(风主): 重载失败toast报具体错误(首条截断; 单行化防toast错位)
+        code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
+        code += "else fcc.show_toast('已重载: " + label + "') end end";
+        int64_t id = plugins().luaExec(code.c_str());
+        dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s scripts=%zu task=%lld\n",
+                 pkg.c_str(), scripts.size(), (long long)id);
+    }
+    s_extPend.clear();
+    s_extCooldownUntil = now + 10.0;   // #8857: 10s冷却
+}
+
+// ---------------------------------------------------------------- watcher
+void watchLoop() {
+    while (s_run.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        if (!s_run.load()) break;
+        double now = nowSec();
+        std::vector<std::string> files, groups;
+        if (shaderMgr::pollEvents(files, groups) == 1)
+            dispatchGroups(files, groups);
+        extScan(now);
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- public
+void init() {
+    if (s_run.exchange(true)) return;   // 幂等
+    s_watchThr = std::thread(watchLoop);
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lk(s_glMtx);
+        s_glStop = false;
+    }
+    s_glThr = std::thread(glThreadLoop);
+#endif
+    dbgPrint("[hot-reload] 资源热重载中心已启动 (watcher+GL后台线程)\n");
+}
+
+void shutdown() {
+    if (!s_run.exchange(false)) return;
+    if (s_watchThr.joinable()) s_watchThr.join();
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lk(s_glMtx);
+        s_glStop = true;
+    }
+    s_glCv.notify_all();
+    if (s_glThr.joinable()) s_glThr.join();
+#endif
+    dbgPrint("[hot-reload] 资源热重载中心已停止\n");
+}
+
+#ifdef _WIN32
+void setParticleShareGfx(void* hwnd, void* hglrc) {
+    s_bgHwnd.store(hwnd);
+    s_bgHglrc.store(hglrc);
+}
+#endif
+
+void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
+
+}  // namespace hotreload

@@ -23,6 +23,9 @@
 // ============================================================================
 #pragma once
 
+#include <string>
+#include <vector>
+
 namespace shaderMgr {
 
 /// 定位 shader 根目录 (幂等)。进程内首次 getSource/poll 时自动调用。
@@ -41,6 +44,20 @@ void registerGroup(const char* name, RebuildFn fn, void* userdata);
 
 /// 主线程每帧调用 (内部节流)。检测到内容变化后逐组回调 rebuild。
 void pollHotReload();
+
+/// #8857(风主)资源热重载中心: 事件式轮询 — 去抖(变化后0.5s静默窗口, 编辑器
+/// 多次写盘合并)+冷却(触发后10s内不重复触发, 期间新变化保持dirty到期补跑)。
+/// 由热重载watcher线程调用(不执行组回调 — 由调用方后台重建)。
+/// 返回1=事件就绪: changedRelPaths=本轮内容实际变化的文件(relPath);
+/// groups=需重建的组名(注入变化=仅"particles", relPaths为空)。
+/// 与pollHotReload共用检测状态, 二者不可同时驱动(迁移后仅watcher调用)。
+int pollEvents(std::vector<std::string>& changedRelPaths,
+               std::vector<std::string>& groups);
+
+/// #8857: 线程安全源码拷贝 — 后台编译线程用。getSource 返回的指针在并发
+/// 热重载(std::move重载entry内容)时可能悬挂; 本接口在锁内复制, 编译期间
+/// 无生命周期问题。失败(文件缺失)返回 false。
+bool getSourceCopy(const char* relPath, const char* group, std::string& out);
 
 /// 全局内容版本: 每次任一文件内容实际变化 +1。子系统可用它做代数比对
 /// (如 dx11_ripples 的 shaderGen)。
