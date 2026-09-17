@@ -746,6 +746,7 @@ void main(){
     vec3 fishMouseW3 = vec3(0.0, 0.0, -1e9);
     vec3 fishSteerDirW3 = vec3(0.0);   // 世界系3D期望行进向(与fishSteerDir2平行)
     float fishCamEff = 0.0;            // 鱼缸相机环绕角θ−锚(=0侧视恒等)
+    float fishO3 = 0.0;                // 穿掠过点距离(main级: 鱼块R5离场外推消费)
     if(type==16u || type==5u || type==6u){
         // === #1909R2b(风主#8780): 真3D鼠标视补偿 ===
         // 视角θ下光标是视线不是S系点(世界随Rx(Δ)刚体旋转, Δ=θ−锚角: 内置
@@ -867,7 +868,7 @@ void main(){
         //   ⑦交互期转向率上限ω=k·v/L的速度垫底0.6×巡航(全程机动)。
         //   数值模拟(90s×8鱼): 快速穿梭占比~58%, 入射方向圆均值R≈0.2
         //   (路径随机不重复), 轨迹范围483~749px。
-        float fishO3 = 0.0;
+        // (fishO3已在main级声明 — 鱼块回转段离场外推消费)
         float fishOrbSide71 = 0.0;    // 回转侧向系数(-1~+1连续, 侧偏/前导δ共用)
         float fishOrbMag71 = 1.309;   // 回转侧偏幅度rad(45°~90°每循环hash)
         float fishLead71 = 0.0;       // 前导侧偏角δ(rad): 穿掠线方向随机漂移
