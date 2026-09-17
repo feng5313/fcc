@@ -588,6 +588,9 @@ public:
   // #1815: 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
   // (rpc select_type / 面板类型按钮共用; 内部自动路由owner线程)
   void applyTypeDefaults(int typeIdx, bool force = false);
+  // #8865: 类别通用默认值(register_type defaults={字段=值})→面板滑条成员
+  // — applyTypeDefaults动态类型分支调用(面板初值/恢复默认同源); 未知字段忽略
+  bool applyDefDefault(const std::string &k, float v);
   // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
   // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
   void setPanelVariant(int texIdx);

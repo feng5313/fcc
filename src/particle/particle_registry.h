@@ -104,6 +104,11 @@ struct TypeMeta {
     // 应用于光照滑条初值, rpcMakeEmitter应用于EmitterConfig
     float lightRollDefault = -1.0f;
     float lightPitchDefault = -1.0f;
+    // #8865(风主"所有参数默认值都应可API修改"): 类别通用参数默认值
+    // (register_type defaults={字段=值}, 任意子集) — applyTypeDefaults应用于
+    // 面板滑条初值+恢复默认, rpcMakeEmitter应用于EmitterConfig(json显式
+    // 字段仍获胜)。字段表见 applyDefDefault/applyDefDefaultCfg 两端同名映射。
+    std::map<std::string, float> defDefaults;
     std::vector<TypePanelParam> panel;  // #1873: 面板参数声明(可空=无专属滑条)
 };
 
@@ -177,6 +182,8 @@ public:
     // light_roll/light_pitch 提交; count<=0或角度域外拒绝(false)
     bool setCountDefault(int type, int count);
     bool setLightDefaults(int type, float rollDeg, float pitchDeg);
+    // #8865: 类别通用参数默认值合并(register_type defaults={字段=值})
+    bool setDefDefaults(int type, const std::map<std::string, float>& kv);
 
     // 参数存取
     bool getParams(int type, int variantIdx, VariantParams& out) const;

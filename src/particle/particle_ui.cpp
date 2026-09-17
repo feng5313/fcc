@@ -659,6 +659,46 @@ void ParticleUI::setPanelVariant(int texIdx) {
   currentPreset_ = -1;
 }
 
+// #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → 面板滑条成员
+// (register_type defaults={字段=值}; 字段名与applyDefDefaultCfg同名映射;
+//  applyTypeDefaults动态类型分支调用 — 面板初值/恢复默认同源; 未知字段忽略)
+bool ParticleUI::applyDefDefault(const std::string& k, float v) {
+  if (k == "count") particleCount_ = (int)v;
+  else if (k == "emit_rate") paramEmitRate_ = v;
+  else if (k == "life") paramLife_ = v;
+  else if (k == "size") paramSize_ = v;
+  else if (k == "speed") paramSpeed_ = v;
+  else if (k == "gravity") paramGravity_ = v;
+  else if (k == "wind_factor") paramWindFactor_ = v;
+  else if (k == "alpha") paramAlpha_ = v;
+  else if (k == "hue") paramHue_ = v;
+  else if (k == "saturation") paramSaturation_ = v;
+  else if (k == "lightness") paramLightness_ = v;
+  else if (k == "mass") paramMass_ = v;
+  else if (k == "bounce") paramBounce_ = v;
+  else if (k == "view_angle") viewAngle_ = v;
+  else if (k == "light_roll") lightDirRoll_ = v;
+  else if (k == "light_pitch") lightDirPitch_ = v;
+  else if (k == "light_str") lightDirStr_ = v;
+  else if (k == "env_ambient") envAmbientCoef_ = v;
+  else if (k == "mouse_attract") mouseAttract_ = v;
+  else if (k == "breeze") breezeScale_ = v;
+  else if (k == "airwave") airwaveScale_ = v;
+  else if (k == "pixel_collision") pixelCollision_ = (v != 0.0f);
+  else if (k == "emit_mode") emitPositionMode_ = (int)v;
+  else if (k == "wind_direction") windDirection_ = v;
+  else if (k == "wind_strength") windStrength_ = v;
+  else if (k == "turbulence") turbulence_ = v;
+  else if (k == "vfxA") vfxA_ = v;
+  else if (k == "vfxB") vfxB_ = v;
+  else if (k == "vfxC") { vfxC_ = v; mouseAttract_ = v; } // 同面板声明default L860: vfxC默认同步鼠标吸引
+  else if (k == "vfxD") vfxD_ = v;
+  else if (k == "vfxE") vfxE_ = v;
+  else if (k == "vfxF") vfxF_ = v;
+  else return false;
+  return true;
+}
+
 void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, typeIdx, force] { applyTypeDefaults(typeIdx, force); });
@@ -838,6 +878,10 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
           lightDirRoll_ = tm->lightRollDefault;
         if (tm->lightPitchDefault >= 0.0f)
           lightDirPitch_ = tm->lightPitchDefault;
+        // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值
+        // (register_type defaults={字段=值}) — 面板滑条初值/恢复默认同源
+        for (const auto& kv : tm->defDefaults)
+          applyDefDefault(kv.first, kv.second);
       }
     }
   }

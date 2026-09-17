@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <cmath>   // #8865: 风场默认合成 sinf/cosf
 #include <cstdio>
 #include <future>
 #include <map>
@@ -385,6 +386,17 @@ bool ParticleRegistry::setLightDefaults(int type, float rollDeg, float pitchDeg)
     return true;
 }
 
+// #8865(风主"所有参数默认值都应可API修改"): 类别通用参数默认值合并 —
+// register_type defaults={字段=值}(任意子集); 同名后写获胜
+bool ParticleRegistry::setDefDefaults(
+    int type, const std::map<std::string, float>& kv) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    for (const auto& e : kv) it->second.defDefaults[e.first] = e.second;
+    return true;
+}
+
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
                                  VariantParams& out) const {
@@ -568,6 +580,43 @@ static void rpcOnOwnerAsync(std::function<void()> f) {
     particleRunOnOwner(std::move(f));
 }
 
+// ---- #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → EmitterConfig
+// 字段名与面板端 ParticleUI::applyDefDefault 同名映射; 未知字段忽略。
+// (rpcMakeEmitter: 硬编码默认之后/json覆盖之前调用)
+static void applyDefDefaultCfg(particles::EmitterConfig& c,
+                               const std::string& k, float v) {
+    if (k == "count") c.maxParticles = (int)v;
+    else if (k == "emit_rate") c.emitRate = v;
+    else if (k == "life") c.lifeOverride = v;
+    else if (k == "size") c.sizeOverride = v;
+    else if (k == "speed") c.speedOverride = v;
+    else if (k == "gravity") c.gravityOverride = v;
+    else if (k == "wind_factor") c.windFactorOverride = v;
+    else if (k == "alpha") c.colorAlpha = v;
+    else if (k == "hue") c.colorHue = v;
+    else if (k == "saturation") c.colorSaturation = v;
+    else if (k == "lightness") c.colorLightness = v;
+    else if (k == "mass") c.massOverride = v;
+    else if (k == "view_angle") c.viewAngle = v;
+    else if (k == "light_roll") c.lightDirRoll = v;
+    else if (k == "light_pitch") c.lightDirPitch = v;
+    else if (k == "light_str") c.lightDirStr = v;
+    else if (k == "env_ambient") c.envAmbientCoef = v;
+    // mouse_attract 不在emitter侧: EmitterConfig无此概念 — 鼠标吸引是面板
+    // 成员(ParticleUI::mouseAttract_)每帧经Environment.attractStrength注入,
+    // CS另按粒子归属emitter的vfxC重建强度; defaults={mouse_attract}仅面板侧生效
+    else if (k == "breeze") c.breezeScale = v;
+    else if (k == "airwave") c.airwaveScale = v;
+    else if (k == "pixel_collision") c.pixelCollision = (v != 0.0f);
+    else if (k == "emit_mode") c.emitPositionMode = (int)v;
+    else if (k == "vfxA") c.vfxA = v;
+    else if (k == "vfxB") c.vfxB = v;
+    else if (k == "vfxC") c.vfxC = v;
+    else if (k == "vfxD") c.vfxD = v;
+    else if (k == "vfxE") c.vfxE = v;
+    else if (k == "vfxF") c.vfxF = v;
+}
+
 // ---- #1815: rpc构造EmitterConfig(类型物理/特效默认 + json字段覆盖) ----
 static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     using namespace particles;
@@ -619,6 +668,31 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     cfg.dirY = -1;
     cfg.emitRate = 30.0f;
     cfg.maxParticles = 800;
+    // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
+    // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)
+    if (cfg.type >= (int)ParticleType::Count) {
+        const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
+        if (m) {
+            for (const auto& kv : m->defDefaults)
+                applyDefDefaultCfg(cfg, kv.first, kv.second);
+            // 风场默认(#8865): 方向°+强度→per-emitter风向量, 与面板
+            // applyEmitterPose同式(rad=dir·π/180, base=(sin,cos)·强度;
+            // 0°=↑顺时针); 单键给出时另一键取面板公共默认(方向300°/强度0)。
+            // 湍流独立标量直传。cross-key合成放循环后(applyDefDefaultCfg单键)
+            auto itD = m->defDefaults.find("wind_direction");
+            auto itS = m->defDefaults.find("wind_strength");
+            if (itD != m->defDefaults.end() || itS != m->defDefaults.end()) {
+                float dir = itD != m->defDefaults.end() ? itD->second : 300.0f;
+                float str = itS != m->defDefaults.end() ? itS->second : 0.0f;
+                float rad = dir * 3.14159265f / 180.0f;
+                cfg.windBaseX = sinf(rad) * str;
+                cfg.windBaseY = cosf(rad) * str;
+            }
+            auto itT = m->defDefaults.find("turbulence");
+            if (itT != m->defDefaults.end())
+                cfg.windTurbulence = itT->second;
+        }
+    }
     // json 覆盖(常见字段; 未提供保持默认)
     auto rdF = [&](const char* k, float& v) {
         if (args.contains(k)) v = args[k].get<float>();
@@ -816,6 +890,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 out["light_roll"] = lr;
                 out["light_pitch"] = lp;
             }
+        }
+        // #8865(风主"所有参数默认值都应可API修改"): defaults={字段=值} —
+        // 类别通用参数默认值(任意子集; 面板滑条初值/恢复默认/rpcMakeEmitter
+        // 新建发射器三源同源; 字段表=applyDefDefault/applyDefDefaultCfg映射;
+        // 例外: mouse_attract仅面板侧(Environment注入), wind_direction/
+        // wind_strength/turbulence在rpcMakeEmitter内cross-key合成风向量)
+        if (args.contains("defaults") && args["defaults"].is_object()) {
+            std::map<std::string, float> kv;
+            for (auto dIt = args["defaults"].begin();
+                 dIt != args["defaults"].end(); ++dIt) {
+                if (dIt.value().is_number())
+                    kv[dIt.key()] = dIt.value().get<float>();
+            }
+            if (!kv.empty() && reg.setDefDefaults(type, kv))
+                out["defaults"] = args["defaults"];
         }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
         if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
