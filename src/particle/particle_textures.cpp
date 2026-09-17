@@ -629,6 +629,24 @@ static void initSlotDims() {
     }
 }
 
+// #8855: 布局表推送单点 — atlasUVData_/atlasPageData_是UV矩形唯一事实源,
+// 双粒子系统(主+FS)各持副本, 布局重算后必须同步否则渲染采错槽。
+// 仅在layoutReady_后调用(computeLayout末尾); 系统未初始化时安全跳过。
+void ParticleTextureManager::pushAtlasTablesToSystems() {
+    if (!layoutReady_ || atlas_.entries.empty()) return;
+    const int n = (int)atlas_.entries.size();
+    const float* uvs = atlasUVData_.data();
+    const int* pages = atlasPageData_.data();
+    if (g_particleSystem) {
+        g_particleSystem->setAtlasUVs(uvs, n);
+        g_particleSystem->setAtlasPages(pages, n);
+    }
+    if (g_particleSystemFS) {
+        g_particleSystemFS->setAtlasUVs(uvs, n);
+        g_particleSystemFS->setAtlasPages(pages, n);
+    }
+}
+
 void ParticleTextureManager::computeLayout() {
     if (layoutReady_) return;
     initSlotDims();
@@ -670,6 +688,12 @@ void ParticleTextureManager::computeLayout() {
     layoutReady_ = true;
     dbgPrint("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
              pageW, pageH, pageN, maxTexDim_, (int)atlas_.entries.size());
+    // #8855(风主"鱼缸贴图像256色"根因): UV/页号表重算后主动推送双粒子系统 —
+    // 原推送只挂在set_pixels/set_texture_fbx/model_to_particle的"上传成功"路径,
+    // 稳态上传幂等跳过后不再推送; FS系统(全屏鱼缸等)晚于上传收敛消费时
+    // 永远持有陈旧矩形表 → 采错槽(实测=程序化皮肤槽噪声, 一次手动重传36鱼
+    // 全恢复)。布局表变更必经本函数, 此处单点兜底(主+FS同一份表)。
+    pushAtlasTablesToSystems();
 }
 
 // #1873R8: GPU atlas纹理(2D_ARRAY)懒创建 — 仅GL owner线程调用

@@ -10,6 +10,7 @@
 #include "viewer.h"
 #include "config.h"
 #include "adaptive_quality.h" // #7817 阴影降级查询(命中区域同步)
+#include "crash_report.h" // 崩溃报告窗口命中区域
 #include "curve.h" // #8523 imageShadowEnabled(本图"设置"阴影覆盖, 命中区域同步)
 #include "settings_ui.h"
 #include "font_registry.h"
@@ -472,6 +473,20 @@ void updateWindowHitRegion() {
         float apL, apT, apR, apB;
         if (getAssocPromptRect(apL, apT, apR, apB)) {
             HRGN sr = CreateRectRgn((int)apL, (int)apT, (int)apR, (int)apB);
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
+        } else {
+            HRGN sr = CreateRectRgn(
+                (int)(g_viewer.screenW * 0.25f), (int)(g_viewer.screenH * 0.25f),
+                (int)(g_viewer.screenW * 0.75f), (int)(g_viewer.screenH * 0.75f));
+            CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
+        }
+    }
+
+    // 崩溃报告窗口
+    if (crashrep::isCrashReportWindowOpen() && !g_viewer.imageHidden) {
+        float cl, ct, cr, cb;
+        if (crashrep::getCrashReportWindowRect(cl, ct, cr, cb)) {
+            HRGN sr = CreateRectRgn((int)cl, (int)ct, (int)cr, (int)cb);
             CombineRgn(hitRgn, hitRgn, sr, RGN_OR); DeleteObject(sr);
         } else {
             HRGN sr = CreateRectRgn(

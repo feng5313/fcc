@@ -268,6 +268,9 @@ private:
     void uploadPendingIndependents(); // #1599: 主线程GL上下文拾取/上传perlin
 
     void computeLayout();            // 只计算atlas布局(UV/页号), 不生成像素
+    // #8855: 布局UV/页号表推送主+FS粒子系统(computeLayout末尾单点调用;
+    // 防上传幂等跳过后FS系统持有陈旧表=全屏鱼缸采错槽根因)
+    void pushAtlasTablesToSystems();
     void relayout();                 // #1873: 布局重开(声明变化; CPU侧标志清零, GPU纹理待owner删)
     void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素
     void uploadSlotToGPU(int slot, const ptex::Texture& tex); // 上传单个slot到GPU atlas

@@ -2132,6 +2132,9 @@ int main(int argc, char **argv) {
       .help("N秒后自动退出（调试用）")
       .scan<'i', int>()
       .default_value(0);
+  ap.add_argument("--test-crash")
+      .flag()
+      .help("崩溃演练: 3个触发点(工作线程/渲染帧/主循环)轮流强制崩溃");
 
   try {
     ap.parse_args(argc, argv);
@@ -2151,6 +2154,7 @@ int main(int argc, char **argv) {
   g_noExit = noExit;
   int exitSec = ap.get<int>("--exit-sec");
   g_debugExitSec = exitSec; // 调试/自动测试模式: input_handler驻留门旁路(允许后台键盘注入)
+  crashrep::setTestCrashEnabled(ap.get<bool>("--test-crash"));
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
@@ -3994,6 +3998,8 @@ int main(int argc, char **argv) {
   while (running) {
     double frameStart = platformGetTime();
     g_frameNo++;   // (#1778-R3诊断, 文件级定义见上方)
+    // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
+    crashrep::testCrashMainTick();
     if (exitSec > 0) {
       if (s_exitSecStart == 0) s_exitSecStart = frameStart;
       if (frameStart - s_exitSecStart >= (double)exitSec) {
@@ -4898,6 +4904,7 @@ int main(int argc, char **argv) {
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
+                        crashrep::isCrashReportWindowOpen() ||
                         editor::isEditorActive() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||

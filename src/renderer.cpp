@@ -1094,7 +1094,8 @@ void updateViewerFrameLogic() {
     // 设置类窗口被键盘误开（渲染已被跳过）→ 恢复图片避免"隐形窗口挡输入"。
     if (v.imageHidden && (editor::isEditorActive() || desktopWallpaperIsActive() ||
                           isSettingsOpen() || isPhysicsParamsOpen() ||
-                          isCurvePhysicsOpen() || isAssocPromptOpen())) {
+                          isCurvePhysicsOpen() || isAssocPromptOpen() ||
+                          crashrep::isCrashReportWindowOpen())) {
         v.imageHidden = false;
         v.needsUpdate = true;
         dbgPrint("[#1857] 编辑器/壁纸/设置窗口激活，自动取消图片隐藏\n");
@@ -2355,6 +2356,7 @@ void renderFrame() {
     if (!desktopWallpaperIsActive() && !v.imageHidden) {
       renderSettingsWindow();
       renderAssocPrompt();
+      crashrep::renderCrashReportWindow();
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
       renderAutoFitContourWindow(); // #1695: 自动匹配轮廓参数调节
@@ -2379,9 +2381,11 @@ void renderFrame() {
     // 后的优雅退出）。轻量：常态仅两次原子/互斥读。
     upd::tick();
 
-    // P6: 崩溃报告主线程 tick（Toast 派发 + 当前文件名双缓冲快照供 filter
-    // 免锁读）。轻量：常态一次字符串比较。
+    // P6: 崩溃报告主线程 tick（当前文件名双缓冲快照供 filter 免锁读）。
+    // 轻量：常态一次字符串比较。
     crashrep::tick(g_viewer.currentSource);
+    // --test-crash: 渲染帧触发点（每帧计数, 180帧≈3秒后强制崩溃）
+    crashrep::testCrashFrameTick();
 
     // 粒子系统UI
     // #1857: 粒子控制面板随图隐藏（全屏粒子渲染在独立overlay不受影响）

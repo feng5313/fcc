@@ -347,6 +347,9 @@ struct FccConfig {
     bool updateRemindEnabled = true;    // 有新版本时提醒（Toast；默认开）
     bool updateAutoEnabled = false;     // 自动下载并静默安装（默认关）
     long long updateLastCheckFt = 0;    // 上次成功检查时刻（FILETIME；<24h 跳过检查）
+
+    // 崩溃报告（docs/pay.md §4.6；fcc.json "crash" 节）
+    bool crashSilent = false;  // 不再提示：崩溃后不自动弹报告窗口
 };
 
 extern FccConfig g_config;

@@ -283,7 +283,8 @@ CMake:
 ### 4.6 crash_report 报错/崩溃收集（R8）
 
 - 捕获：`SetUnhandledExceptionFilter` + `RtlCaptureStackBackTrace`，Release 用 /MAP 符号化；记录异常码/地址/栈/版本/系统信息/当前文件（文件名默认脱敏为哈希前 8 位，用户可勾选原样附上）；写 `%LOCALAPPDATA%\fcc\crash\<ts>.txt`。
-- UI：崩溃后下次启动 Toast「上次异常退出，是否提交报告？」→ 设置窗口关于页新增「反馈与贡献」区块：报告预览/编辑 +「使用我的 GitHub 账号提交」。
+- 实例归属：`pending.flag` 含 `exe=<崩溃实例 exe 目录>` 行；下次启动仅当与当前 exe 目录一致才提示（多份安装互不打扰）；无归属行的旧标记视为匹配。
+- UI：崩溃后下次启动自动弹出**独立崩溃报告窗口**（报告预览/编辑 +「使用我的 GitHub 账号提交」+「忽略」+「不再提示」；GitHub 访问令牌缺失时窗口内嵌配置）；关于页「反馈与贡献」区块仅含 GitHub 访问令牌管理与加星支持（无崩溃报告 UI）。「不再提示」持久化 `fcc.json "crash"."silent"`，勾选后崩溃不再自动弹窗。
 - GitHub 认证：V1 = 用户自建 classic PAT（`public_repo`），`CryptProtectData`(DPAPI) 加密存 `%LOCALAPPDATA%\fcc\gh.token`；V1.5 备选 OAuth Device Flow（决策点 D4）。UI 明示用途仅限提交 issue 与查询 star。
 - 提交：`POST /repos/baowuchen/fcc/issues`，标题 `[crash] <ver> <异常码>`；**201 → 奖励一年**（`reward.issueUntil=now+365d`，同栈指纹去重，重复崩溃不重复奖励）。
 - 加星检测：`GET /user/starred/baowuchen/fcc`（带 token）→ 204=已加星；计费时检测，加星期间欠费冻结；结果缓存 24h（离线宽限）。

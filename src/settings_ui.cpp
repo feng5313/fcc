@@ -899,6 +899,8 @@ static json configToJson() {
   j["update"]["remind_enabled"] = g_config.updateRemindEnabled;
   j["update"]["auto_enabled"] = g_config.updateAutoEnabled;
   j["update"]["last_check"] = g_config.updateLastCheckFt;
+  // P6: 崩溃报告（docs/pay.md §4.6 "crash" 节）
+  j["crash"]["silent"] = g_config.crashSilent;
   return j;
 }
 
@@ -1308,6 +1310,8 @@ static void jsonToConfig(const json &j) {
   g_config.updateLastCheckFt =
       get("update", "last_check", g_config.updateLastCheckFt);
   if (g_config.updateLastCheckFt < 0) g_config.updateLastCheckFt = 0;
+  // P6: 崩溃报告（docs/pay.md §4.6 "crash" 节）
+  g_config.crashSilent = get("crash", "silent", g_config.crashSilent);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -1862,7 +1866,8 @@ void settingsTryOpenContextMenu() {
 
 // Check if any settings UI wants to capture mouse input
 bool settingsConsumesInput() {
-  return s_settingsOpen || s_physicsParamsOpen || s_assocPromptOpen;
+  return s_settingsOpen || s_physicsParamsOpen || s_assocPromptOpen ||
+         crashrep::isCrashReportWindowOpen();
 }
 
 // Returns true if context menu popup is currently open
@@ -4798,9 +4803,9 @@ const FccPluginApi* fcc_plugin_get_api(void);
       // P3: 关于页「付费支持」区块（docs/pay.md §4.2.1；渲染语义全在密文模块）
       pay::renderAboutPaySection();
 
-      // P6: 关于页「反馈与贡献」区块（docs/pay.md §4.6；含崩溃报告提交/PAT
-      // 管理/加星支持；付费区块之后、更新区块之前；奖励判定全在密文模块）
-      crashrep::renderAboutCrashSection();
+      // P6: 关于页「反馈与贡献」区块（docs/pay.md §4.6）：
+      // GitHub 访问令牌管理 + 加星支持；崩溃报告 UI 在独立窗口
+      crashrep::renderAboutStarSection();
 
       // P5: 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
       // 挂载于「付费支持」与「安装目录」之间）
@@ -5580,6 +5585,7 @@ void closeSettingsClassWindowsOnHide() {
   closePhysicsParams();
   closeCurvePhysicsParams();
   closeAssocPrompt();
+  crashrep::closeCrashReportWindow();
 }
 
 bool isPointInAssocPrompt(float x, float y) {
