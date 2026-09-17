@@ -984,15 +984,28 @@ void main(){
                                              -emaC3 * cos(pE3)))
                             : vec3(-sin(yawVel), 0.0, -cos(yawVel));
                         float dM3 = length(fishMouseW3 - pos);
-                        fishDm3 = dM3;   // main级导出(消费块目标距离用)
-                        // 游离权重: d<O3F·0.85全游离(沿航向冲出) / d>O3F·1.1
-                        // 全接近(直冲鼠标) / 之间连续过渡=掉头弧线
+                        // 游离权重: d<O3F·0.85全游离 / d>O3F·1.1全接近
                         float freeW = 1.0 - smoothstep(fishO3 * 0.85,
                                                        fishO3 * 1.10, dM3);
-                        vec3 dirNear = (dM3 > 1.0)
-                                     ? ((fishMouseW3 - pos) / dM3) : h3W;
-                        vec3 dirT3 = normalize(mix(dirNear, h3W, freeW));
-                        fishSteerDirW3 = dirT3;
+                        // #8854R14b(风主#8857"追逐目标错乱"): **目标点连续
+                        // 滑动法** — 旧方向场mix(dirNear, h3W, freeW)在掉头
+                        // 过渡带(朝外航向vs朝内鼠标反向)产生近零向量,
+                        // normalize放大数值噪声=目标方向随机跳乱(追逐目标
+                        // 错乱+y分量丢失=y=0平面集中)。改: 目标点=
+                        // 鼠标+航向·(freeW·O3F) — freeW=1(圈内侧)=航向前方
+                        // O3F点(直线游离, 鱼朝鼠标游时行为连续穿过鼠标);
+                        // freeW=0(圈外)=鼠标本身(直冲)。目标点沿直线滑动,
+                        // 方向normalize(target−pos)恒良定义零退化。
+                        vec3 tgtM3 = fishMouseW3 + h3W * (freeW * fishO3);
+                        vec3 toT3b = tgtM3 - pos;
+                        float tL3b = length(toT3b);
+                        if(tL3b > 2.0){
+                            fishSteerDirW3 = toT3b / tL3b;
+                            fishDm3 = tL3b;   // 目标距离=到目标点实距
+                        } else {
+                            fishSteerDirW3 = h3W;
+                            fishDm3 = fishO3;
+                        }
                         fishSteerW = falloff * fishInterest;
                         fishSteerOrbit = 2.0;   // 统一冲刺语义(1.4×速度+满刚度)
                         fishOrbC13 = freeW;     // R14导出: 游离权重(消费块)
