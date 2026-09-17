@@ -1,33 +1,41 @@
 // ============================================================================
-// common/bio_grid.glsl — 生物粒子空间管理系统公共库 v2 (#1915 + #8832)
+// common/bio_grid.glsl — 生物粒子空间管理系统公共库 v3 (#1915 + #8832 + #1929)
 //
 // 纯GPU空间网格: 3D场景分割为 64×64×64 立方格(轴向均分场景包围盒), 每格
 // 4个粒子槽位。管理粒子(鱼, 行为域6)以中心位置为准:
-//   - 小鱼(体长≤格对角线): 占1格1槽(=#8831语义);
-//   - 中大型鱼(#8832): 沿体轴分段(体长/格对角线取整, 上限BIO_SEGS=8段),
-//     每段中心所在格各占1槽(同格去重) — 大鱼占据其身体覆盖的多个立方格;
-//   - 迁移(游动): 目标覆盖格集与旧格集diff — 新增格全或无CAS占位(失败回滚
-//     本次新占=满格拒绝, 不得进入), 成功后释放不再覆盖的旧格(claim-then-
-//     release恒持≥1槽), 消费方cs_physics鱼块负责滑行试探/整体回退;
-//   - 出生: 覆盖格集任一满格 → 拒绝重投(cs_emit bioBirthBlocked);
+//   - 槽位映射(#1929 按实际渲染大小): 体长lenPx → 体积当量
+//     ratio=lenPx/格对角线, total=round(ratio)钳1..8:
+//       total≤1 → 占1格×1槽(小鱼);
+//       total≥2 → 占最多2格(头尾两点 pos±fwd×0.30len, 同格去重后1~2格)
+//                 ×每格nSlot槽(1~4, =ceil(total/2)) — 大鱼以多槽表达体积,
+//                 单鱼总槽位=nSlot×实际格数(≤8);
+//   - 迁移(游动): 目标覆盖格集与旧格集diff — 每格占满nSlot个槽(含保留己方
+//     旧占补差额), 全或无CAS(失败回滚本次新占=满格拒绝, 不得进入), 成功后
+//     释放不再覆盖的旧格槽位, 消费方cs_physics鱼块负责滑行试探/整体回退;
+//   - 出生: 覆盖格集任一空槽数<nSlot → 拒绝重投(cs_emit bioBirthBlocked);
 //   - 死亡(帧首orphan/帧末dead)释放全部槽位; killAll时CPU整块清零。
 //
-// info槽位打包: 高16位=有效体长px(round=VS实际渲染全长 size×spScale×1.75
-// ×pxS, 跨物种交互统一尺度 #8832"按实际渲染大小"), 低16位=speciesQ
+// 体型互判(#1929 悬殊=≥2倍槽位): threat=邻居总槽位≥2×自身总槽位(小鱼逃离
+// 大鱼); prey=反向(大鱼追猎物)。槽位量化由lenPx经bioShapeOf派生, scan端
+// 无需邻居实际格数(理论槽位, 不受头尾偶然同格影响)。
+//
+// info槽位打包: 高16位=有效体长px(round=实际渲染全长 #1929动态类型由
+// cs_fish_params注入fishBioLenF精确传递), 低16位=speciesQ
 // (内置鱼群=fsv 0-9; 动态behavior=6类型=256+variant)。
 //
 // ⚠ 使用者必须在 #include 之前声明以下 uniform (GLSL禁止重复声明):
-//    uniform vec4 uBioGrid;     // x=enable(1开/0关零回归) y=predation z=sizeRatio w=eatScale
+//    uniform vec4 uBioGrid;     // x=enable(1开/0关零回归) y=predation z=悬殊槽位倍率(默认2.0) w=eatScale
 //    uniform vec3 uBioGridMin;  // 网格域下界(=env bounds min)
 //    uniform vec3 uBioGridMax;  // 网格域上界(=env bounds max)
-// ⚠ bioOwnerN 索引上界=粒子池容量×BIO_SEGS: buffer按 maxParticles*4*8 分配。
+// ⚠ bioOwnerN 索引上界=粒子池容量×BIO_SEGS: buffer按 maxParticles*4*8 分配
+//   (#1929: 每粒子最多2格×4槽=8槽, 正好填满8项owner段)。
 // ============================================================================
 #ifndef BIO_GRID_GLSL_
 #define BIO_GRID_GLSL_
 
 const int   BIO_DIM   = 64;              // 每轴格子数 (默认64×64×64)
 const uint  BIO_CELLS = 64u * 64u * 64u; // 262144 格
-const int   BIO_SEGS  = 8;               // #8832: 每鱼最大占用格数(体轴分段上限)
+const int   BIO_SEGS  = 8;               // #1929: 每鱼最大占用槽位数(2格×4槽)
 
 // binding=15: 格子槽数组(8MB) + 每粒子槽位归属表(32MB@1M池×8段) — 单SSBO单绑定
 struct BioCell { uvec4 ids; uvec4 info; };   // ids[i]=0空槽 / 粒子idx+1; info[i]=打包(lengthQ<<16|speciesQ)
@@ -49,16 +57,16 @@ bool bioCellOf(vec3 pos, out uint cellIdx){
     return true;
 }
 
-// 格子4槽是否全满 (excludePid=排除自身idx+1的槽, 0=不排除)
-bool bioCellFull(uint cellIdx, uint excludePid){
+// 格子空槽数 (excludePid=排除自身idx+1的槽, 0=不排除) — #1929: 满格判定改
+// 空槽数比较(每鱼每格占nSlot槽, 4-nUsed不一定够)
+int bioCellFree(uint cellIdx, uint excludePid){
     uvec4 ids = bioCells[cellIdx].ids;
-    int nUsed = 0;
+    int nFree = 0;
     for(int s = 0; s < 4; s++){
         uint id = ids[s];
-        if(id == 0u || id == excludePid) continue;
-        nUsed++;
+        if(id == 0u || id == excludePid) nFree++;
     }
-    return nUsed >= 4;
+    return nFree;
 }
 
 // claim: 在cellIdx找一个空槽原子占位(0→pid), 成功写info并返回slot(0-3), 失败-1
@@ -88,25 +96,48 @@ uint bioPackInfo(float lenPx, uint speciesQ){
 float bioInfoLen(uint info)  { return float(info >> 16); }
 uint  bioInfoSpecies(uint info){ return info & 0xFFFFu; }
 
-// ==== #8832: 多格占用(体轴分段) ====
+// ==== #1929: 槽位化体型管理(每鱼最多2格, 每格1~4槽) ====
 
-// 格对角线长度(段数换算基准: 体长跨多少格)
+// 格对角线长度(槽位当量换算基准: 体长跨多少格)
 float bioCellDiag(){
     return length((uBioGridMax - uBioGridMin) / float(BIO_DIM));
 }
 
-// 体轴分段覆盖格收集: 沿fwd把鱼身分nSeg段(≤BIO_SEGS), 每段中心所在格各占1槽
-// (同格去重; 段中心出域跳过该段 — 域外无格子; 中心域内即参与)。
-// 返回false=完全出域(0段在域内=整体域外)。
+// 体长px → (理论占用格数nCellT 1~2, 每格槽位nSlot 1~4)。
+// ratio=体长/格对角线(体积当量); total=round(ratio)钳1..8=总槽位当量:
+//   total≤1 → 1格×1槽; 否则2格×ceil(total/2)槽(同格去重后实际1~2格)。
+// 序列: ratio<1.5→1槽 | <2.5→2×1 | <4.5→2×2 | <6.5→2×3 | 其余2×4。
+void bioShapeOf(float lenPx, out int nCellT, out int nSlot){
+    float ratio = lenPx / bioCellDiag();
+    int total = int(clamp(round(ratio), 1.0, 8.0));
+    if(total <= 1){ nCellT = 1; nSlot = 1; }
+    else { nCellT = 2; nSlot = clamp((total + 1) / 2, 1, 4); }
+}
+// 理论总槽位(体型互判尺度 — 与实际去重格数无关, 恒按理论格数)
+int bioTotalOf(float lenPx){
+    int nc, ns;
+    bioShapeOf(lenPx, nc, ns);
+    return nc * ns;
+}
+
+// 覆盖格收集: 头尾两点采样(pos±fwd×0.30len, 头前/尾后30%中心 — 鱼身两段
+// 代表格), 同格去重; 点出域跳过(域外无格子)。
+// 返回false=完全出域(0格在域内=整体域外)。
 bool bioCoverCells(vec3 pos, vec3 fwd, float lenPx, out uint cells[BIO_SEGS], out int n){
+    int nCellT, nSlotC;
+    bioShapeOf(lenPx, nCellT, nSlotC);
     n = 0;
-    float segLen = lenPx * 0.9;                       // 采样体长90%(头尾鳍让出)
-    int nSeg = clamp(int(round(lenPx / bioCellDiag())), 1, BIO_SEGS);
-    for(int i = 0; i < nSeg; i++){
-        float t = (float(i) + 0.5) / float(nSeg) - 0.5;
-        vec3 sp = pos + fwd * (t * segLen);
+    if(nCellT == 1){
+        uint c1;
+        if(!bioCellOf(pos, c1)) return false;
+        cells[0] = c1; n = 1;
+        return true;
+    }
+    vec3 off = fwd * (lenPx * 0.30);
+    for(int e = 0; e < 2; e++){
+        vec3 sp = pos + ((e == 0) ? off : -off);
         uint c;
-        if(!bioCellOf(sp, c)) continue;               // 段出域: 跳过
+        if(!bioCellOf(sp, c)) continue;               // 点出域: 跳过
         bool dup = false;
         for(int k = 0; k < n; k++) if(cells[k] == c){ dup = true; break; }
         if(!dup) cells[n++] = c;
@@ -114,29 +145,32 @@ bool bioCoverCells(vec3 pos, vec3 fwd, float lenPx, out uint cells[BIO_SEGS], ou
     return n > 0;
 }
 
-// 格集claim(全或无): 对cells[0..n)逐格占位 — 该格ids已含pid则跳过(保留旧占,
-// 兼容格集重叠迁移), 否则CAS空槽。全部成功返回true并输出每格槽位号; 任一
-// 失败回滚本次新占的槽(旧占不动)返回false — 调用方保持旧格集不动即安全。
-bool bioClaimSet(uint cells[BIO_SEGS], int n, uint pid, uint packedInfo, out int slots[BIO_SEGS]){
-    uint newCells[BIO_SEGS];
-    int  newSlots[BIO_SEGS];
+// 格集claim(全或无, 多槽版): 对cells[0..n)每格占nSlot个槽 — 该格已有自己的
+// 槽则保留(记入own)并只补差额; 全部成功返回true并输出own[0..nOwn)=全部占有
+// 槽(cellIdx*4+slot+1, 含保留+新占); 任一失败回滚本次新占的槽(保留槽不动)
+// 返回false — 调用方保持旧格集不动即安全。
+bool bioClaimSet(uint cells[BIO_SEGS], int n, int nSlot, uint pid, uint packedInfo,
+                 out uint own[BIO_SEGS], out int nOwn){
+    uint newOwn[BIO_SEGS];
     int  nNew = 0;
+    nOwn = 0;
     for(int i = 0; i < n; i++){
-        // 旧占检查: 该格已有自己的槽(撕裂自愈: owner与ids不一致时按ids为准)
+        // 己方旧槽(保留; 撕裂自愈: owner与ids不一致时按ids为准)
         uvec4 ids = bioCells[cells[i]].ids;
-        int own = -1;
-        for(int s = 0; s < 4; s++) if(ids[s] == pid){ own = s; break; }
-        if(own < 0){
-            own = bioClaim(cells[i], pid, packedInfo);
-            if(own < 0){
+        int ownC = 0;
+        for(int s = 0; s < 4; s++)
+            if(ids[s] == pid){ own[nOwn++] = cells[i] * 4u + uint(s) + 1u; ownC++; }
+        for(int k = ownC; k < nSlot; k++){
+            int s = bioClaim(cells[i], pid, packedInfo);
+            if(s < 0){
                 for(int r = 0; r < nNew; r++)          // 回滚本次新占
-                    bioRelease(newCells[r], newSlots[r], pid);
+                    bioRelease((newOwn[r] - 1u) >> 2, int((newOwn[r] - 1u) & 3u), pid);
                 return false;
             }
-            newCells[nNew] = cells[i]; newSlots[nNew] = own; nNew++;
+            newOwn[nNew] = cells[i] * 4u + uint(s) + 1u; nNew++;
         }
-        slots[i] = own;
     }
+    for(int r = 0; r < nNew; r++) own[nOwn++] = newOwn[r];
     return true;
 }
 

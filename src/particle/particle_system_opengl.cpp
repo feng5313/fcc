@@ -2110,7 +2110,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             }
             GLint bgLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGrid");
             if (bgLoc >= 0 && myUniform4fv) {
-                float bgParam[4] = {anyFishBio ? 1.0f : 0.0f, 1.0f, 1.9f, 0.55f};
+                // #1929: z=悬殊槽位倍率(邻居总槽位≥2×自身=小鱼逃离/大鱼可捕食,
+                // 旧1.9为体长连续比 — 槽位量化后语义切换); w=eatScale捕食判定
+                // 距离=威胁体长×w, 0.35保证<威胁感知半径(4格clamp)无死亡盲区
+                float bgParam[4] = {anyFishBio ? 1.0f : 0.0f, 1.0f, 2.0f, 0.35f};
                 myUniform4fv(bgLoc, 1, bgParam);
             }
             GLint bgMinLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGridMin");
@@ -2260,7 +2263,8 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 }
                 GLint bgLocE = myGetUniformLocation(gpu_->emitProgram, "uBioGrid");
                 if (bgLocE >= 0 && myUniform4fv) {
-                    float bgParamE[4] = {anyFishEm ? 1.0f : 0.0f, 1.0f, 1.9f, 0.55f};
+                    // #1929: z=悬殊槽位倍率(与physics端同源; emit端仅消费x门控)
+                    float bgParamE[4] = {anyFishEm ? 1.0f : 0.0f, 1.0f, 2.0f, 0.35f};
                     myUniform4fv(bgLocE, 1, bgParamE);
                 }
                 GLint bgMinE = myGetUniformLocation(gpu_->emitProgram, "uBioGridMin");
@@ -4849,6 +4853,66 @@ int ParticleSystem::readBioStats(uint32_t outStats[4]) const {
     outStats[2] = cnt[2];   // eaten: 被捕食消亡
     outStats[3] = cnt[3];   // slotsPeak: 最大单鱼占用格数(#8832大鱼分段指标)
     return 4;
+}
+
+// #1929 行为域6粒子状态dump: 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸),
+// 回读pos/vel/size/type/texIdx — 邻近感知/逃离/群游行为诊断(RPC fish_dump)。
+// 布局24f/粒子: [0..3]=posSize [4..7]=velLife [16]=typeColor.x [17]=typeColor.y
+// maxScan=回读窗口上限(粒子数) — 活鱼集中在池前段(defrag有序), 8192窗口
+// =768KB回读<1ms; 全池1M=96MB既慢又易撞rpcOnOwnerSync 10s超时。
+int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
+                                 int maxScan) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    int cnt = maxParticles_;
+    if (maxScan > 0 && maxScan < cnt) {
+        // 窗口精确化: 回读counter[81]=maxLiveSlot(活/待回收粒子索引上界,
+        // defrag帧首收集) — 活鱼集中在[0,maxLive], 回读窗口=maxLive+1与
+        // maxScan取大; 池1M全量=96MB回读既慢又易撞rpcOnOwnerSync 10s超时
+        uint32_t ml = 0;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+        if (myGetBufferSubData)
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 81 * sizeof(uint32_t),
+                               sizeof(uint32_t), &ml);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        int win = (int)ml + 1 + 1024;   // +1024: defrag帧首与本帧emit出生的余量
+        cnt = win < maxScan ? win : maxScan;
+        if (cnt < 8192) cnt = 8192;
+        if (cnt > maxParticles_) cnt = maxParticles_;
+    }
+    int bytes = cnt * 24 * (int)sizeof(float);
+    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    bool ok = false;
+    if (myGetBufferSubData) {
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, buf.data());
+        ok = true;
+    } else if (myMapBuffer) {
+        float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+        if (ptr) {
+            memcpy(buf.data(), ptr, bytes);
+            if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            ok = true;
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!ok) return 0;
+    auto& reg = ParticleRegistry::instance();
+    for (int i = 0; i < cnt && (int)out.size() < maxN; i++) {
+        float* pf = &buf[(size_t)i * 24];
+        if (pf[7] <= 0.0f) continue;                       // velLife.w=死亡
+        if (pf[16] < 0.0f || pf[16] >= (float)kMaxParticleTypes) continue;
+        int t = (int)pf[16];
+        if (reg.behaviorOf(t) != (int)ParticleType::Snow) continue;   // 行为域6
+        FishDumpRow r;
+        r.x = pf[0]; r.y = pf[1]; r.z = pf[2];
+        r.vx = pf[4]; r.vy = pf[5]; r.vz = pf[6];
+        r.sz = pf[3];
+        r.type = t;
+        r.tex = pf[17];
+        out.push_back(r);
+    }
+    return (int)out.size();
 }
 
 bool ParticleSystem::hasExternalWindConsumers() const {

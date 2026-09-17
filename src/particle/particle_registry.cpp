@@ -569,7 +569,12 @@ static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
         return f();
     auto pr = std::make_shared<std::promise<T>>();
     auto fut = pr->get_future();
-    particleRunOnOwner([pr, &f] { pr->set_value(f()); });
+    // #1929修复: f必须**值捕获** — 旧[&f]引用捕获在10s超时返回后, HTTP线程
+    // 栈上的调用方lambda销毁 → owner线程迟到执行job=悬垂std::function调用
+    // =UAF崩溃(实测粒子刷新线程c0000005, fish_dump大回读放大超时概率)。
+    // (注: f内部对调用方栈变量的引用捕获仍由各调用点自行保证安全 — 见
+    //  fish_dump的rows走shared_ptr)
+    particleRunOnOwner([pr, f] { pr->set_value(f()); });
     if (fut.wait_for(std::chrono::seconds(10)) == std::future_status::ready)
         return fut.get();
     dbgPrint("[particle] rpcOnOwnerSync timeout(10s) - owner not pumping, "
@@ -2435,6 +2440,40 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         bioSys(g_particleSystem, out["main"]);
         bioSys(g_particleSystemFS, out["fs"]);
+        return true;
+    }
+
+    // === #1929 行为域6粒子状态dump — 邻近感知/逃离/群游行为诊断:
+    //   args: {fs?=false, max?=512} → fish=[{type,tex,x,y,z,vx,vy,vz,size}]
+    //   过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), main/FS按fs参数选择。
+    if (!strcmp(op, "fish_dump")) {
+        bool useFs = args.value("fs", false);
+        int maxN = args.value("max", 512);
+        if (maxN < 1 || maxN > 4096) maxN = 512;
+        ParticleSystem* ps = useFs ? g_particleSystemFS : g_particleSystem;
+        if (!ps) { out["error"] = "no particle system"; return true; }
+        // #1929: rows走shared_ptr值捕获 — 10s超时路径下HTTP线程栈变量不得被
+        // 迟到的owner job引用(悬垂=UAF); maxScan限制回读窗口(活鱼池前段,
+        // 96MB全池回读既慢又放大rpcOnOwnerSync超时概率)
+        auto rowsPtr = std::make_shared<std::vector<ParticleSystem::FishDumpRow>>();
+        bool ok = rpcOnOwnerSync<bool>([ps, maxN, rowsPtr]() -> bool {
+            ps->readFishDump(*rowsPtr, maxN, 8192);
+            return true;
+        }, false);
+        if (!ok) { out["error"] = "owner sync fail"; return true; }
+        json jf = json::array();
+        for (const auto& r : *rowsPtr) {
+            json j = json::object();
+            j["type"] = r.type;
+            j["tex"] = r.tex;
+            j["x"] = r.x; j["y"] = r.y; j["z"] = r.z;
+            j["vx"] = r.vx; j["vy"] = r.vy; j["vz"] = r.vz;
+            j["size"] = r.sz;
+            jf.push_back(std::move(j));
+        }
+        out["ok"] = true;
+        out["n"] = rowsPtr->size();
+        out["fish"] = std::move(jf);
         return true;
     }
 

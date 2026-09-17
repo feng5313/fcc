@@ -2136,6 +2136,12 @@ void main(){
         //   注入体计算, cs_fish_behavior注入体frzY冻结yaw消费(注入体作用域
         //   隔离, 必须经此main级声明传递); 内置鱼恒0。
         float fishCruiseF = 0.0, fishHzF = 0.0, fishIdleK = 0.0;
+        // #1929(槽位化空间管理): fishBioLenF=精确渲染全长px(cs_fish_params注入
+        // 按VS同源链计算: 2.271×sizeK×cm×scaleOf×个体方差×szLive/10×pxS —
+        // 旧近似size×spScale×1.75对动态鱼低估~3倍, 槽位/分离/体型判定全失准);
+        // fishFlockF=群游权重(0普通种/1flock种) — bio网格邻域群游力增强消费
+        // (替代lua端O(N²)boids)。0=未设置 → 内置鱼群走旧近似链零回归。
+        float fishBioLenF = 0.0, fishFlockF = 0.0;
         // #1768R2: legPer缩短~35%(航段频更新=y/z带目标常换, 参照鸟短航段)+
         //          zUse↑(深度穿越幅度增大)
         // #1784(风主)重构物种表: 5单鱼(小鱼/大鱼/红金锦鲤/鲑鱼)+5鱼群
@@ -2406,13 +2412,19 @@ void main(){
         // === #1915 生物网格邻域扫描 — 空间管理系统的行为力数据源 ===
         // 单次遍历格子邻域(轴向范围按查询半径自适应: 小鱼3³格/大鱼最多9³格内
         // clamp到4), 同时收集: ①分离力(跨发射器跨物种=防重叠, 替换旧O(N²)扫描)
-        // ②同种cohesion/alignment(群游) ③体型比判定的捕食者/最近猎物(追逐/躲避)。
+        // ②同种cohesion/alignment(群游) ③槽位悬殊判定的捕食者/最近猎物(追逐/躲避)。
         // 网格槽位由迁移块(块尾)增量维护; 死槽(id指向死粒子)按velLife.w跳过。
+        // #1929: 体型互判改槽位比(≥uBioGrid.z倍, 默认2.0) — bioShapeOf(lenPx)
+        // 派生理论槽位, 与len连续比值语义等价但与占用格数解耦(量化稳定)。
+        int bioMySlots = 1;                              // #1929: 自身理论总槽位
+        int bioThreatSlots = 0;                          // #1929: 最近捕食者槽位
         if(uBioGrid.x > 0.5){
             float spScBg = (fsv == 0 || fsv == 5) ? 1.00
                          : (fsv == 1 || fsv == 6) ? 2.60
                          : (fsv == 4 || fsv == 8 || fsv == 9) ? 2.40 : 2.20;
-            bioMyLen = max(size * spScBg * 1.75 * pxS, 1.0);
+            bioMyLen = (fishBioLenF > 0.0) ? fishBioLenF
+                     : max(size * spScBg * 1.75 * pxS, 1.0);
+            bioMySlots = bioTotalOf(bioMyLen);
             bioSpecies = aliasP ? (256u + uint(clamp(shapeParam, 0.0, 255.0)))
                                 : uint(fsv);
             uint myCellBg;
@@ -2421,8 +2433,13 @@ void main(){
                 vec3 cellSzBg = max((uBioGridMax - uBioGridMin) / 64.0, vec3(1e-4));
                 float sepRMax = max(bioMyLen * 0.875, 12.0 * pxS);  // 与旧sep同尺度
                 float perR = max(2.2 * bioMyLen, sepRMax);          // 捕食感知半径(体长比例)
-                float rQ = max(sepRMax, perR);
-                ivec3 nAx = clamp(ivec3(vec3(rQ) / cellSzBg) + ivec3(1), ivec3(1), ivec3(4));
+                // #1929: 威胁感知半径独立放大 — 精确len链后小鱼bioMyLen≈0.5格,
+                // 旧2.2×len感知过窄(x向≤2格), 槽位悬殊大鱼常在邻域外=小鱼
+                // 逃离失效实测根因(背离率44%≈随机/速度零分化)。侧线预警语义:
+                // ≥4×身长且≥240px(4格x向下限), 使threat/prey互判有效覆盖。
+                float threatR = max(4.0 * bioMyLen, 240.0 * pxS);
+                float rQ = max(sepRMax, max(perR, threatR));
+                ivec3 nAx = clamp(ivec3(vec3(rQ) / cellSzBg) + ivec3(1), ivec3(1), ivec3(5));
                 ivec3 ccBg = ivec3(int(myCellBg & 63u),
                                    int((myCellBg >> 6u) & 63u),
                                    int((myCellBg >> 12u) & 63u));
@@ -2454,16 +2471,19 @@ void main(){
                             bioAliF += qBg.velLife.xyz - vel;
                             bioNSame++;
                         }
-                        // ③ 捕食者/猎物: 体型比阈值(uBioGrid.z, 默认1.9)互判
+                        // ③ 捕食者/猎物: #1929 槽位悬殊互判(邻居总槽位≥z倍自身
+                        //    =捕食者威胁; 反向=合法猎物)
                         if(uBioGrid.y > 0.5){
-                            if(nLenBg > bioMyLen * uBioGrid.z){
+                            int nTotBg = bioTotalOf(nLenBg);
+                            if(float(nTotBg) >= uBioGrid.z * float(bioMySlots)){
                                 if(dBg < bioThreatD){
                                     bioThreatD = dBg;
                                     bioThreatDir = dqBg / max(dBg, 1e-3);
                                     bioThreatLen = nLenBg;
+                                    bioThreatSlots = nTotBg;
                                     bioEatD = nLenBg * uBioGrid.w;
                                 }
-                            } else if(bioMyLen > nLenBg * uBioGrid.z){
+                            } else if(float(bioMySlots) >= uBioGrid.z * float(nTotBg)){
                                 if(dBg < bioPreyD){
                                     bioPreyD = dBg;
                                     bioPreyDir = dqBg / max(dBg, 1e-3);
@@ -2473,6 +2493,10 @@ void main(){
                     }
                 }
             }
+            // #1929: 威胁激活→压制航路点seek(惊逃最高优先级) — 旧seek力与
+            // 逃离力方向相反=「逃-回」循环, 小鱼净位移≈0被大鱼持续逼近
+            // (15s轨迹实测距离增大22条vs减小21条=零净逃离)。
+            if(bioThreatD < 1e8) seekFF *= 0.25;
         }
 
         if(!isSchool){
@@ -2876,24 +2900,36 @@ void main(){
             // ① 分离(防重叠): 全鱼生效 — 旧版仅编队群有分离; 跨发射器/跨物种
             //    (鱼群vs鱼缸混养互不穿透), 半径=平均体长×0.875, 增益340同旧标定。
             accel += bioSepF * 340.0;
-            // ② 同种弱群游(非编队单鱼): 质心吸引+速度对齐 — 游离单鱼自然聚团
+            // ② 同种群游(非编队单鱼): 质心吸引+速度对齐 — 游离单鱼自然聚团
             //    巡游(编队群由锚点+槽位承载, 不叠加防打架)。
+            //    #1929: flock种(fishFlockF=1, cs_fish_params按tankRole注入)加强
+            //    凝聚/对齐 — 纺锤群持续巡游, 替代lua端O(N²)boids(≤256截断+
+            //    全池扫描), 邻域数据来自空间网格(物理邻近精确)。
+            //    #1929(分布修复): 凝聚/对齐的**重力轴分量衰减0.3** — 真实鱼群
+            //    =水平纺锤+垂直薄饼, y向(平视锚=鱼缸生态分层轴)强凝聚把底栖/
+            //    中层/顶层物种全拉向中部=y向分布塌缩实测根因; 俯视锚(内置水面
+            //    鱼群, 重力=z深度)对称衰减z分量。分离力y/z分量保留(3D防重叠)。
             if(!isSchool && bioNSame >= 2){
                 float invN = 1.0 / float(bioNSame);
-                accel += bioCohF * invN * 3.0;
-                accel += bioAliF * invN * 0.9;
+                float gyW = (viewCosF > 0.5) ? 0.3 : 1.0;
+                float gzW = (viewCosF > 0.5) ? 1.0 : 0.3;
+                vec3 cohF2 = bioCohF * vec3(1.0, gyW, gzW);
+                vec3 aliF2 = bioAliF * vec3(1.0, gyW, gzW);
+                accel += cohF2 * invN * (3.0 + 5.0 * fishFlockF);
+                accel += aliF2 * invN * (0.9 + 2.3 * fishFlockF);
             }
-            // ③ 捕食/躲避 (体型比阈值互判; 特写展台豁免保构图)
+            // ③ 捕食/躲避 (槽位悬殊互判≥uBioGrid.z倍; 特写展台豁免保构图)
             if(uBioGrid.y > 0.5 && !schoolShow){
                 if(bioThreatD < 1e8){
                     // 躲避: 背离捕食者 — 近距(≤4×其体长)全额惊逃力+期望速度冲刺;
-                    // #8832: 小型鱼自动避让大型鱼加速逃离 — 恐慌系数按体型悬殊度
-                    // 加权(threatLen/myLen比越大=天敌越庞大, 逃逸力与冲刺越强,
-                    // 体型相近的普通竞争仅基础强度)。
+                    // #8832/#1929: 小型鱼自动避让大型鱼加速逃离 — 恐慌系数按
+                    // 槽位悬殊度加权(威胁槽位/自身槽位比越大=天敌越庞大, 逃逸力
+                    // 与冲刺越强, 体型相近的普通竞争仅基础强度)。
                     float urgBg = clamp(1.0 - bioThreatD / max(4.0 * bioThreatLen, 1.0),
                                         0.0, 1.0);
-                    float panicBg = clamp((bioThreatLen / max(bioMyLen, 1.0) - uBioGrid.z)
-                                          * 0.6, 0.0, 1.8);
+                    float panicBg = clamp((float(bioThreatSlots)
+                                           / max(float(bioMySlots), 1.0) - uBioGrid.z)
+                                          * 0.5, 0.0, 2.0);
                     accel -= bioThreatDir * (420.0 + 780.0 * urgBg) * (1.0 + 0.6 * panicBg);
                     maxSpdF *= 1.0 + (0.5 + 0.5 * panicBg) * urgBg;
                     if(bioThreatD < bioEatD && life > 0.5){
@@ -4061,25 +4097,32 @@ void main(){
         // accel/roll/pitch/yawVel/yawStepF)。
         // @LUA_INJECT:cs_fish_behavior
 
-        // === #1915+#8832 生物网格槽位维护 — 多格占用 + 移动约束 + 增量迁移 ===
+        // === #1915+#8832+#1929 生物网格槽位维护 — 槽位化占用 + 移动约束 + 增量迁移 ===
         // 需求#8831: 粒子移动不得进入槽位已满的立方格; 移动后把自身id+关键信息
         // (体型/种类=info槽)从旧格子槽位迁移到新格子槽位。
-        // 需求#8832: 中大型鱼沿体轴分段(体长/格对角线, 上限8段)占用多个立方格
-        // 各1槽; 游动时目标覆盖格集与新格集diff — 新增格全或无CAS占位(复杂寻格
-        // 算法: 失败回滚本次新占+逐轴滑行试探重算覆盖格集+全败整体回退posBegF)。
-        // 协议: ①格集不变=无操作 ②跨格=claimSet全或无(保留重叠旧占, 恒持≥1槽)
-        // 成功后释放不再覆盖的旧格。③满格=不得进入(滑行/回退, 速度保留, 分离力
-        // 疏散后下帧自解)。④整体出域=释放全部槽位转自由态; 段出域=该段不占格。
+        // 需求#1929: 每鱼最多2格(头尾两点pos±fwd×0.30len, 同格去重), 每格占
+        // nSlot槽(1~4, 按实际渲染全长bioShapeOf映射 — total=round(len/格对角线)
+        // 钳1..8, ≤1为1格1槽否则2格×ceil(total/2)); 体长用fishBioLenF精确渲染
+        // 全长(动态类型注入), 大鱼多槽表达体积=同格余量骤减形成空间威慑。
+        // 协议: ①格集不变=无操作 ②跨格=claimSet全或无(每格占满nSlot槽, 保留
+        // 重叠旧格己方槽)成功后释放不再覆盖的旧格槽。③空槽不足=不得进入(滑行
+        // /回退, 速度保留, 分离力疏散后下帧自解)。④整体出域=释放全部槽位转
+        // 自由态; 单点出域=该点不占格。
         // 首帧占位失败(出生堆积)的新生儿=gridless(计数bioGridless): 出生拒绝
-        // (cs_emit覆盖格满格重投)+分离力疏散后自动补位。
+        // (cs_emit覆盖格空槽不足重投)+分离力疏散后自动补位。
         if(uBioGrid.x > 0.5 && !fishStatic){
             uint pidBg = idx + 1u;
-            uint packBg = bioPackInfo(bioMyLen, bioSpecies);
+            // #1929: 精确渲染全长优先(动态类型注入通道); 内置鱼回退扫描块的
+            // 近似链(spScale×1.75)
+            float lenBg = (fishBioLenF > 0.0) ? fishBioLenF : bioMyLen;
+            uint packBg = bioPackInfo(lenBg, bioSpecies);
+            int nSlotBg, nCellT;
+            bioShapeOf(lenBg, nCellT, nSlotBg);
             // 体轴朝向: heading-first后头≡运动方向; 低速fallback +x
             vec3 fwdBg = (length(vel) > 1.0) ? normalize(vel) : vec3(1.0, 0.0, 0.0);
             uint cellsBg[BIO_SEGS];
             int  nBg = 0;
-            if(!bioCoverCells(pos, fwdBg, bioMyLen, cellsBg, nBg)){
+            if(!bioCoverCells(pos, fwdBg, lenBg, cellsBg, nBg)){
                 // 整体出域: 释放全部槽位 (域外自由态: 回域后重新占位)
                 bioReleaseOwner(pidBg, idx);
             } else {
@@ -4088,11 +4131,24 @@ void main(){
                 int  nOldBg = 0;
                 for(int k = 0; k < BIO_SEGS; k++){
                     uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
-                    if(ow != 0u) oldBg[nOldBg++] = (ow - 1u) >> 2;
+                    if(ow != 0u && nOldBg < BIO_SEGS){
+                        // 同格多槽去重(旧表逐槽记录, 格集比对只需格号)
+                        uint cO = (ow - 1u) >> 2;
+                        bool dupO = false;
+                        for(int q = 0; q < nOldBg; q++)
+                            if(oldBg[q] == cO){ dupO = true; break; }
+                        if(!dupO) oldBg[nOldBg++] = cO;
+                    }
                 }
-                // 格集diff(双向): 新集中有旧集没有的格(需claim) 或 旧集中有新集
-                // 没有的格(收缩需释放多余槽 — 漏掉会槽位泄漏) → 需迁移
-                bool needMig = (nOldBg == 0);
+                // 格集diff(双向)+槽数匹配(#1929: 大小滑条实时变化→nSlot动态,
+                // 格集不变但槽数≠期望也需迁移): 新集中有旧集没有的格(需claim)
+                // 或 旧集中有新集没有的格(收缩需释放多余槽 — 漏掉会槽位泄漏)
+                // → 需迁移
+                int wantBg = nSlotBg * nBg;
+                int haveBg = 0;
+                for(int k = 0; k < BIO_SEGS; k++)
+                    if(bioOwnerN[idx * uint(BIO_SEGS) + uint(k)] != 0u) haveBg++;
+                bool needMig = (nOldBg == 0) || (haveBg != wantBg);
                 for(int i = 0; i < nBg && !needMig; i++){
                     bool inOld = false;
                     for(int k = 0; k < nOldBg; k++)
@@ -4106,31 +4162,31 @@ void main(){
                     if(!inNew) needMig = true;
                 }
                 if(!needMig){
-                    // 格集不变: 槽位与info不动 (体长/物种静态)
+                    // 格集与槽数均不变: 槽位与info不动 (体长/物种静态)
                 } else {
-                    int slotsBg[BIO_SEGS];
-                    if(bioClaimSet(cellsBg, nBg, pidBg, packBg, slotsBg)){
-                        // 迁移成功: 释放旧集中不在新集的槽, 写新owner表
-                        for(int k = 0; k < nOldBg; k++){
+                    uint ownBg[BIO_SEGS];
+                    int  nOwnBg = 0;
+                    if(bioClaimSet(cellsBg, nBg, nSlotBg, pidBg, packBg, ownBg, nOwnBg)){
+                        // 迁移成功: 释放旧owner中所有不在own集的槽(弃格槽+同格
+                        // 多余槽), 写新owner表
+                        for(int k = 0; k < BIO_SEGS; k++){
+                            uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                            if(ow == 0u) continue;
                             bool keep = false;
-                            for(int i = 0; i < nBg; i++)
-                                if(cellsBg[i] == oldBg[k]){ keep = true; break; }
-                            if(!keep){
-                                uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
-                                if(ow != 0u) bioRelease(oldBg[k], int((ow - 1u) & 3u), pidBg);
-                            }
+                            for(int i = 0; i < nOwnBg; i++)
+                                if(ownBg[i] == ow){ keep = true; break; }
+                            if(!keep) bioRelease((ow - 1u) >> 2, int((ow - 1u) & 3u), pidBg);
                         }
-                        for(int i = 0; i < nBg; i++)
-                            bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] =
-                                cellsBg[i] * 4u + uint(slotsBg[i]) + 1u;
-                        for(int i = nBg; i < BIO_SEGS; i++)
+                        for(int i = 0; i < nOwnBg; i++)
+                            bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] = ownBg[i];
+                        for(int i = nOwnBg; i < BIO_SEGS; i++)
                             bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] = 0u;
-                        atomicMax(bioSlotsPeak, uint(nBg));
+                        atomicMax(bioSlotsPeak, uint(nSlotBg * nBg));
                     } else if(nOldBg == 0){
                         // gridless占位失败: 新生儿/回域鱼(满格堆积, 出生重投+疏散自愈)
                         atomicAdd(bioGridless, 1u);
                     } else {
-                        // === 满格拒绝: 不得进入 — 轴向滑行试探(重算覆盖格集) ===
+                        // === 空槽不足拒绝: 不得进入 — 轴向滑行试探(重算覆盖格集) ===
                         atomicAdd(bioBlocked, 1u);
                         bool slidBg = false;
                         for(int axBg = 0; axBg < 3 && !slidBg; axBg++){
@@ -4140,27 +4196,27 @@ void main(){
                             else               candBg.z = posBegF.z;   // 撤z移动保x/y
                             uint cTry[BIO_SEGS];
                             int  nTry;
-                            if(bioCoverCells(candBg, fwdBg, bioMyLen, cTry, nTry)){
-                                int sTry[BIO_SEGS];
-                                if(bioClaimSet(cTry, nTry, pidBg, packBg, sTry)){
-                                    // 滑行成功: 释放旧集中不在新集的槽, 写owner
-                                    for(int k = 0; k < nOldBg; k++){
+                            if(bioCoverCells(candBg, fwdBg, lenBg, cTry, nTry)){
+                                uint ownTry[BIO_SEGS];
+                                int  nOwnTry = 0;
+                                if(bioClaimSet(cTry, nTry, nSlotBg, pidBg, packBg,
+                                               ownTry, nOwnTry)){
+                                    // 滑行成功: 释放旧owner中不在own集的槽, 写owner
+                                    for(int k = 0; k < BIO_SEGS; k++){
+                                        uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                                        if(ow == 0u) continue;
                                         bool keep = false;
-                                        for(int i = 0; i < nTry; i++)
-                                            if(cTry[i] == oldBg[k]){ keep = true; break; }
-                                        if(!keep){
-                                            uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
-                                            if(ow != 0u) bioRelease(oldBg[k], int((ow - 1u) & 3u), pidBg);
-                                        }
+                                        for(int i = 0; i < nOwnTry; i++)
+                                            if(ownTry[i] == ow){ keep = true; break; }
+                                        if(!keep) bioRelease((ow - 1u) >> 2, int((ow - 1u) & 3u), pidBg);
                                     }
-                                    for(int i = 0; i < nTry; i++)
-                                        bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] =
-                                            cTry[i] * 4u + uint(sTry[i]) + 1u;
-                                    for(int i = nTry; i < BIO_SEGS; i++)
+                                    for(int i = 0; i < nOwnTry; i++)
+                                        bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] = ownTry[i];
+                                    for(int i = nOwnTry; i < BIO_SEGS; i++)
                                         bioOwnerN[idx * uint(BIO_SEGS) + uint(i)] = 0u;
                                     pos = candBg;
                                     slidBg = true;
-                                    atomicMax(bioSlotsPeak, uint(nTry));
+                                    atomicMax(bioSlotsPeak, uint(nSlotBg * nTry));
                                 }
                             }
                         }
