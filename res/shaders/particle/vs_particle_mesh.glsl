@@ -1782,9 +1782,21 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 }
             }
         }
-        // NDC深度: 映射viewZ到[0,1], 用于深度排序
-        float depthNDC = clamp(1.0 - viewZ / (cameraDist * 2.0), 0.0, 0.99);
-        gl_Position = vec4(screenPos / (uScreenSize * 0.5), depthNDC * 2.0 - 1.0, 1.0);
+        // NDC深度: #1873修#8857/#8858(风主"zbuff深度值计算错误"实锤) —
+        // 旧depthNDC=1−viewZ/(2·cameraDist)把【近】映射到大z, 与GL约定
+        // (z_ndc=−1=near, 深度值小=近)相反 → 鱼pass真z-test(LEQUAL)+写深度下
+        // 远者覆盖近者=俯视鱼缸大面积穿模; 且线性映射+gl_Position.w=1使三角形
+        // 内深度=屏幕空间仿射插值≠真实1/z双曲(鱼体深跨度ΔZ~200px@ΣZ~8000时
+        // 中点误差≈(ΔZ)²/(2ΣZ)≈2.5px, 两鱼深度差小于此=遮挡翻转闪烁)。
+        // 修: 标准透视深度 near=0.08·cameraDist(与viewZ钳同源)/far=2·cameraDist
+        // (原域端点不变), z_ndc∈[−1(near),+1(far)]正序+GPU透视校正插值。
+        // 影响面: 雹/纸/鱼三个真深度pass统一正序; 透明合并pass不测深度零影响;
+        // cs_mesh_sort排序键独立(鱼pass用fishIdx直绘不排序)。
+        float znM = cameraDist * 0.08;
+        float zfM = cameraDist * 2.0;
+        float zNdcM = (zfM + znM) / (zfM - znM)
+                    - (2.0 * zfM * znM) / ((zfM - znM) * viewZ);
+        gl_Position = vec4(screenPos / (uScreenSize * 0.5), zNdcM, 1.0);
     } else {
     // === 体积粒子: raymarch投影 (保持旧逻辑) ===
     vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
