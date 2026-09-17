@@ -108,6 +108,10 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h);
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob);
 
+/// #8874(风主): 最近一次 dx11CompileShader 失败原因(线程安全; 成功清空) —
+/// 热重载中心toast报告具体编译错误用。空串=无错/未编译。
+const char* dx11LastShaderError();
+
 /// 确保已加载 d3dcompiler（无需创建 D3D 设备即可预编译缓存）
 bool dx11EnsureShaderCompiler();
 
@@ -126,6 +130,25 @@ void dx11HoldFrameInvalidate();
 
 /// #1632: hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
 void dx11HoldPipelineReload();
+
+// #8857(风主)资源热重载: render组(主管线 image VS/PS)拆分 —
+// 后台编译(D3DCompile+设备Create; 设备无SINGLETHREADED标志=线程安全)
+// + 主线程换装(lazy组释放+指针替换, 与渲染线程无竞争)。
+// (实现于 render_backend_dx11.cpp 的 namespace render 内, 与声明同域)
+namespace render {
+struct Dx11RenderShaderBuild {
+    ID3DBlob* vsBlob = nullptr;          // 保留供 mesh deform 路径复用
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11InputLayout* il5 = nullptr;    // 5f布局(pos3+uv2)
+    ID3D11InputLayout* il4 = nullptr;    // 4f布局(pos2+uv2)
+    void release();                      // 释放全部对象并归零(失败/放弃路径)
+};
+/// 任意线程: 编译+创建 (源码经 getSourceCopy 锁内拷贝); 失败返回false保留旧。
+bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b);
+/// 主线程: 换装 (lazy组释放+主管线原子替换); b 失效对象自清。
+void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b);
+}  // namespace render
 
 // === #1855R3: 全屏粒子全穿透overlay (DComp合成交换链, GPU呈现零CPU拉伸) ===
 // hwnd=全穿透overlay窗口(platform_win32创建); 幂等; 主窗尺寸变化由调用方

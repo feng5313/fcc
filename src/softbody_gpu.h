@@ -12,6 +12,10 @@
 #include <cstdint>
 #include <vector>
 
+// #8857(风主)资源热重载: COM指针前向声明 — 必须在namespace sbgpu之外的
+// 全局域(d3d11.h同名的完整定义兼容; 放namespace内会遮蔽全局COM类型)。
+struct ID3D11ComputeShader;
+
 namespace sbgpu {
 
 // ---- GPU粒子数据 (上传到GPU的初始化数据) ----
@@ -105,6 +109,18 @@ int precompileShaders();
 
 /// #1632: 热重载 — 重编全部CS(缓冲保留); 失败保留旧shader。主线程调用。
 bool reloadShadersGPU();
+
+// #8857(风主)资源热重载: 后台编译/主线程换装拆分 (热重载中心异步执行)。
+struct SbShaderBuild {
+  ID3D11ComputeShader *verlet = nullptr, *pbd = nullptr, *render = nullptr,
+                      *renderBilinear = nullptr, *bindRigidAccum = nullptr,
+                      *bindRigidApply = nullptr;
+  void release();
+};
+/// 任意线程: 编译+创建全部CS (源码锁内拷贝); 失败返回false(产物自清)。
+bool compileShadersGPUBg(SbShaderBuild &b);
+/// 主线程: 换装 (失败/不完整产物自清, 保留旧shader)。
+void adoptShadersGPU(SbShaderBuild &b);
 
 /// 上传粒子数据到GPU（rebuild时调用）
 void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,

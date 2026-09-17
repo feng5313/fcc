@@ -10,7 +10,9 @@
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include "adaptive_quality.h" // #1687: 特效全禁时 MSAA 旁路(msaaOff)
 #include <cstdio>
+#include <cstdarg>   // #8874: setLastShaderError va_list
 #include <cstring>
+#include <mutex>     // #8874: s_lastErrMtx
 #include <string>
 #include <vector>
 
@@ -1071,6 +1073,23 @@ static bool tryLoadCachedBlob(const char* cachePath, uint64_t h, ID3DBlob** outB
     return true;
 }
 
+// #8874(风主): 最近一次编译失败原因(线程安全) — 热重载toast报错用
+static std::mutex s_lastErrMtx;
+static std::string s_lastShaderError;
+static void setLastShaderError(const char* fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    std::lock_guard<std::mutex> lk(s_lastErrMtx);
+    s_lastShaderError = buf;
+}
+const char* dx11LastShaderError() {
+    std::lock_guard<std::mutex> lk(s_lastErrMtx);
+    return s_lastShaderError.c_str();
+}
+
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
@@ -1083,6 +1102,8 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
     if (!src || !src[0] || !entry || !entry[0] || !target || !target[0]) {
         dbgPrint("[DX11] ERROR shader source/entry/target is NULL (shader "
                  "file missing — deployment error, shaders/ incomplete?)\n");
+        setLastShaderError("shader source/entry/target is NULL (%s/%s — 文件缺失?)",
+                           entry ? entry : "?", target ? target : "?");
         return false;
     }
     *outBlob = nullptr;
@@ -1115,11 +1136,20 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
             if (error) {
                 dbgPrint("[DX11] 着色器编译失败(%s/%s): %.*s\n", entry, target,
                          (int)error->GetBufferSize(), (char*)error->GetBufferPointer());
+                setLastShaderError("%s/%s: %.*s", entry, target,
+                                   (int)error->GetBufferSize(),
+                                   (char*)error->GetBufferPointer());
                 error->Release();
+            } else {
+                setLastShaderError("%s/%s: D3DCompile hr=0x%08lX",
+                                   entry, target, (unsigned long)hr);
             }
             return false;
         }
         if (error) error->Release();
+    } else {
+        std::lock_guard<std::mutex> lk(s_lastErrMtx);
+        s_lastShaderError.clear();   // 成功(缓存命中)清空
     }
 
     // 写入磁盘:

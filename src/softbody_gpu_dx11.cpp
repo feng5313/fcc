@@ -221,22 +221,59 @@ static void initGPUImpl() {
 // 先编好新的再释放旧的: 任一失败时保留旧对象继续渲染。
 bool reloadShadersGPU() {
   if (!g_dx11.device) return false;
-  ID3D11ComputeShader* csVerlet = compileCS(kCS_Verlet(), "Verlet");
-  ID3D11ComputeShader* csPBD = compileCS(kCS_PBD(), "PBD");
-  ID3D11ComputeShader* csRender = compileCS(kCS_Render(), "Render");
-  ID3D11ComputeShader* csRenderBilinear = compileCS(kCS_RenderBilinear(), "RenderBilinear");
-  ID3D11ComputeShader* csBindRigidAccum = compileCS(kCS_BindRigidAccum(), "BindRigidAccum");
-  ID3D11ComputeShader* csBindRigidApply = compileCS(kCS_BindRigidApply(), "BindRigidApply");
-  if (!csVerlet || !csPBD || !csRender || !csRenderBilinear ||
-      !csBindRigidAccum || !csBindRigidApply) {
-    dbgPrint("[GPU布料] 热重载: 新CS编译失败, 保留旧shader\n");
-    if (csVerlet) csVerlet->Release();
-    if (csPBD) csPBD->Release();
-    if (csRender) csRender->Release();
-    if (csRenderBilinear) csRenderBilinear->Release();
-    if (csBindRigidAccum) csBindRigidAccum->Release();
-    if (csBindRigidApply) csBindRigidApply->Release();
-    return false;
+  SbShaderBuild b;
+  if (!compileShadersGPUBg(b)) return false;
+  adoptShadersGPU(b);
+  return true;
+}
+
+// ---- #8857(风主)资源热重载: softbody组 后台编译/主线程换装 ----
+void SbShaderBuild::release() {
+  if (verlet) verlet->Release();
+  if (pbd) pbd->Release();
+  if (render) render->Release();
+  if (renderBilinear) renderBilinear->Release();
+  if (bindRigidAccum) bindRigidAccum->Release();
+  if (bindRigidApply) bindRigidApply->Release();
+  *this = SbShaderBuild{};
+}
+
+// 任意线程: D3DCompile+设备Create(无线程标志=安全); 源码锁内拷贝防悬挂。
+bool compileShadersGPUBg(SbShaderBuild &b) {
+  if (!g_dx11.device) return false;
+  struct Item { const char *rel; ID3D11ComputeShader **out; const char *name; };
+  std::string s[6];
+  Item items[6] = {
+      {"softbody/cs_verlet.hlsl", &b.verlet, "Verlet"},
+      {"softbody/cs_pbd.hlsl", &b.pbd, "PBD"},
+      {"softbody/cs_render.hlsl", &b.render, "Render"},
+      {"softbody/cs_render_bilinear.hlsl", &b.renderBilinear, "RenderBilinear"},
+      {"softbody/cs_bind_rigid_accum.hlsl", &b.bindRigidAccum, "BindRigidAccum"},
+      {"softbody/cs_bind_rigid_apply.hlsl", &b.bindRigidApply, "BindRigidApply"},
+  };
+  for (int i = 0; i < 6; i++)
+    if (!shaderMgr::getSourceCopy(items[i].rel, "softbody", s[i])) {
+      dbgPrint("[GPU布料] 热重载bg: CS 源文件缺失 %s\n", items[i].rel);
+      b.release();
+      return false;
+    }
+  for (int i = 0; i < 6; i++) {
+    *items[i].out = compileCS(s[i].c_str(), items[i].name);
+    if (!*items[i].out) {
+      dbgPrint("[GPU布料] 热重载bg: CS编译失败 %s, 保留旧shader\n", items[i].name);
+      b.release();
+      return false;
+    }
+  }
+  return true;
+}
+
+// 主线程: 换装 — 释放旧CS, 采纳新 (失败/不完整产物自清保留旧)。
+void adoptShadersGPU(SbShaderBuild &b) {
+  if (!b.verlet || !b.pbd || !b.render || !b.renderBilinear ||
+      !b.bindRigidAccum || !b.bindRigidApply) {
+    b.release();
+    return;
   }
   if (s_csVerlet) s_csVerlet->Release();
   if (s_csPBD) s_csPBD->Release();
@@ -244,14 +281,14 @@ bool reloadShadersGPU() {
   if (s_csRenderBilinear) s_csRenderBilinear->Release();
   if (s_csBindRigidAccum) s_csBindRigidAccum->Release();
   if (s_csBindRigidApply) s_csBindRigidApply->Release();
-  s_csVerlet = csVerlet;
-  s_csPBD = csPBD;
-  s_csRender = csRender;
-  s_csRenderBilinear = csRenderBilinear;
-  s_csBindRigidAccum = csBindRigidAccum;
-  s_csBindRigidApply = csBindRigidApply;
+  s_csVerlet = b.verlet;
+  s_csPBD = b.pbd;
+  s_csRender = b.render;
+  s_csRenderBilinear = b.renderBilinear;
+  s_csBindRigidAccum = b.bindRigidAccum;
+  s_csBindRigidApply = b.bindRigidApply;
+  b = SbShaderBuild{};   // 所有权转移
   dbgPrint("[GPU布料] 热重载成功\n");
-  return true;
 }
 
 bool initGPU() {

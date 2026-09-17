@@ -1381,45 +1381,23 @@ public:
 public:
     // #1632: 热重载 — 全部 render 组 shader 先用新源码编译验证, 全部成功后
     // 原子替换; 任一失败保留旧对象继续渲染 (改错shader不会黑屏)。
+    // #8857(风主)资源热重载: 热重载拆分 — bg编译(dx11CompileRenderShadersBg)
+    // + 本换装; legacy同步路径 = 两者串联(pollHotReload旧链路/GL-backend diag)。
     void reloadShadersForHotReload() {
-        if (!g_dx11.device) return;
-        // ---- 1. 主管线 (image VS/PS + 两个InputLayout) ----
-        ID3DBlob* vsBlob = nullptr;
-        ID3DBlob* psBlob = nullptr;
-        bool mainOk = dx11CompileShader(kVS(), "main", "vs_5_0", &vsBlob) && vsBlob &&
-                      dx11CompileShader(kPS(), "main", "ps_5_0", &psBlob) && psBlob;
-        if (!mainOk) {
-            dbgPrint("[DX11] 热重载: image shader 编译失败, 保留旧shader\n");
-            if (vsBlob) vsBlob->Release();
-            if (psBlob) psBlob->Release();
+        Dx11RenderShaderBuild b;
+        if (!dx11CompileRenderShadersBg(b)) return;
+        adoptRenderShaderBuild(b);
+    }
+
+    // #8857: 主线程换装 — lazy组释放+主管线替换 (bg编译产物所有权吸收;
+    // 失败/不完整产物自清, 旧对象未动=保留旧shader)。
+    void adoptRenderShaderBuild(Dx11RenderShaderBuild& b) {
+        if (!g_dx11.device || !b.vsBlob || !b.vs || !b.ps || !b.il5 || !b.il4) {
+            dbgPrint("[DX11] 热重载: 换装产物不完整, 保留旧shader\n");
+            b.release();
             return;
         }
-        ID3D11VertexShader* newVS = nullptr;
-        ID3D11PixelShader* newPS = nullptr;
-        ID3D11InputLayout* newIL5 = nullptr;
-        ID3D11InputLayout* newIL4 = nullptr;
-        bool vsCreated = SUCCEEDED(g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &newVS));
-        bool psCreated = vsCreated && SUCCEEDED(g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &newPS));
-        D3D11_INPUT_ELEMENT_DESC lay5f[] = {
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-        };
-        bool il5 = psCreated && SUCCEEDED(g_dx11.device->CreateInputLayout(lay5f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL5));
-        D3D11_INPUT_ELEMENT_DESC lay4f[] = {
-            {"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
-        };
-        bool il4 = il5 && SUCCEEDED(g_dx11.device->CreateInputLayout(lay4f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL4));
-        if (!il4) {
-            dbgPrint("[DX11] 热重载: image shader 对象创建失败, 保留旧shader\n");
-            if (newVS) newVS->Release();
-            if (newPS) newPS->Release();
-            if (newIL5) newIL5->Release();
-            if (newIL4) newIL4->Release();
-            vsBlob->Release(); psBlob->Release();
-            return;
-        }
-        // ---- 2. lazy 组: 先释放旧对象, 由各 draw 路径用新源码 lazy 重建 ----
+        // ---- 1. lazy 组: 先释放旧对象, 由各 draw 路径用新源码 lazy 重建 ----
         // (brush/adjust/beauty/cursor/overlay 均有 if(!x) compileXxx() 守卫;
         //  新源码语法错误时对象为nullptr, draw路径安全跳过 — 源码修复后自动恢复)
         SAFE_RELEASE(m_brushVS); SAFE_RELEASE(m_brushPS); SAFE_RELEASE(m_brushIL);
@@ -1428,15 +1406,14 @@ public:
         SAFE_RELEASE(m_beautySmoothPS); SAFE_RELEASE(m_beautyAdjustPS);
         SAFE_RELEASE(m_cursorVS); SAFE_RELEASE(m_cursorPS); SAFE_RELEASE(m_cursorIL);
         SAFE_RELEASE(s_overlayVS); SAFE_RELEASE(s_overlayVSFlip); SAFE_RELEASE(s_overlayPS);
-        // ---- 3. 主管线原子替换 (保留 m_vsBlob 供 mesh deform 路径复用) ----
+        // ---- 2. 主管线原子替换 (保留 m_vsBlob 供 mesh deform 路径复用) ----
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
-        m_vs = newVS; m_ps = newPS;
-        m_inputLayout = newIL5; m_inputLayoutDyn = newIL4;
-        // m_vsBlob 复用 vsBlob (dx11CompileShader 出参引用计数1)
-        m_vsBlob = vsBlob;
-        psBlob->Release();
+        m_vs = b.vs; m_ps = b.ps;
+        m_inputLayout = b.il5; m_inputLayoutDyn = b.il4;
+        m_vsBlob = b.vsBlob;   // blob所有权转移(dx11CompileShader出参引用计数1)
+        b = Dx11RenderShaderBuild{};   // 其余所有权转移, 防重复释放
         dbgPrint("[DX11] 热重载: image shader 重建成功\n");
     }
 
@@ -1572,6 +1549,87 @@ void dx11ReloadRenderShaders() {
     DX11Backend* b = dynamic_cast<DX11Backend*>(g_backend);
     if (!b) return;
     b->reloadShadersForHotReload();
+}
+
+// ---- #8857(风主)资源热重载: render组 后台编译/主线程换装 ----
+void Dx11RenderShaderBuild::release() {
+    if (vsBlob) vsBlob->Release();
+    if (vs) vs->Release();
+    if (ps) ps->Release();
+    if (il5) il5->Release();
+    if (il4) il4->Release();
+    *this = Dx11RenderShaderBuild{};
+}
+
+// 任意线程: D3DCompile(CPU编译)+设备Create(无SINGLETHREADED标志=线程安全);
+// 源码经 getSourceCopy 锁内拷贝(并发热重载无指针悬挂)。失败保留旧shader。
+bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
+    if (!g_dx11.device) return false;
+    std::string vsSrc, psSrc;
+    if (!shaderMgr::getSourceCopy("render/vs.hlsl", "render", vsSrc) ||
+        !shaderMgr::getSourceCopy("render/ps.hlsl", "render", psSrc)) {
+        dbgPrint("[DX11] 热重载bg: image shader 源文件缺失\n");
+        return false;
+    }
+    ID3DBlob* vsBlob = nullptr;
+    ID3DBlob* psBlob = nullptr;
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob ||
+        !dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &psBlob) || !psBlob) {
+        dbgPrint("[DX11] 热重载bg: image shader 编译失败, 保留旧shader\n");
+        if (vsBlob) vsBlob->Release();
+        if (psBlob) psBlob->Release();
+        return false;
+    }
+    ID3D11VertexShader* newVS = nullptr;
+    ID3D11PixelShader* newPS = nullptr;
+    ID3D11InputLayout* newIL5 = nullptr;
+    ID3D11InputLayout* newIL4 = nullptr;
+    bool ok = SUCCEEDED(g_dx11.device->CreateVertexShader(
+                            vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &newVS)) &&
+              newVS &&
+              SUCCEEDED(g_dx11.device->CreatePixelShader(
+                            psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &newPS)) &&
+              newPS;
+    D3D11_INPUT_ELEMENT_DESC lay5f[] = {
+        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+    };
+    if (ok)
+        ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
+                lay5f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL5)) && newIL5;
+    D3D11_INPUT_ELEMENT_DESC lay4f[] = {
+        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
+    };
+    if (ok)
+        ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
+                lay4f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL4)) && newIL4;
+    psBlob->Release();
+    if (!ok) {
+        dbgPrint("[DX11] 热重载bg: image shader 对象创建失败, 保留旧shader\n");
+        if (newVS) newVS->Release();
+        if (newPS) newPS->Release();
+        if (newIL5) newIL5->Release();
+        if (newIL4) newIL4->Release();
+        vsBlob->Release();
+        return false;
+    }
+    b.release();
+    b.vsBlob = vsBlob;
+    b.vs = newVS;
+    b.ps = newPS;
+    b.il5 = newIL5;
+    b.il4 = newIL4;
+    return true;
+}
+
+// 主线程: 换装 (DX11Backend成员; 无backend时产物自清)
+void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b) {
+    DX11Backend* be = dynamic_cast<DX11Backend*>(g_backend);
+    if (be)
+        be->adoptRenderShaderBuild(b);
+    else
+        b.release();
 }
 
 int precompileBuiltinShaders() {
