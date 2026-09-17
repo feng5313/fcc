@@ -4,6 +4,7 @@
 #include "input_handler.h"
 #include "input_events.h"
 #include "config.h"
+#include "crash_report.h" // 崩溃报告窗口键鼠拦截
 #include "curve.h"
 #include "file_write_guard.h"
 #include "i18n.h"
@@ -503,6 +504,10 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         } else if (isAssocPromptOpen()) {
           // ESC 关闭关联提示（等同"下次再说"）
           closeAssocPrompt();
+          popupClosed = true;
+        } else if (crashrep::isCrashReportWindowOpen()) {
+          // ESC 关闭崩溃报告窗口（待提交标记保留）
+          crashrep::closeCrashReportWindow();
           popupClosed = true;
         } else if (particles::g_particleUI &&
                    particles::g_particleUI->isPanelOpen()) {
@@ -1663,7 +1668,8 @@ static void processKeyboard(double curTime) {
   // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
   bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
-  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() || isAssocPromptOpen()) {
+  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
+      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
     // 如果按键绑定系统正在捕获：所有按键（含Esc）都被捕获为绑定
     if (keybinds().isCapturing()) {
       g_f1WasDownGlobal = f1Now;
@@ -1715,6 +1721,8 @@ static void processKeyboard(double curTime) {
             closeSettings();
           else if (isAssocPromptOpen())
             closeAssocPrompt();
+          else if (crashrep::isCrashReportWindowOpen())
+            crashrep::closeCrashReportWindow();
           break;
         }
         // 设置 / 键鼠设置：只开关设置窗，不误关物理参数窗
@@ -2286,6 +2294,7 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
   s.settingsActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                      isCurvePhysicsOpen() || isAssocPromptOpen() ||
+                     crashrep::isCrashReportWindowOpen() ||
                      wasSettingsOpen || particlePanelOpen;
 
   if (!GetCursorPos(&s.cursorPos))
@@ -2401,7 +2410,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-      isAssocPromptOpen()) {
+      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
     v.isDragging = false;
     // 局部物体参数窗开启时仍更新控制点悬停，以便手柄显示放大版本
     if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
@@ -3728,7 +3737,7 @@ void processWin32Input(double curTime, Win32InputBreakdown *out) {
   // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
   bool wasSettingsOpen =
       isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-      isAssocPromptOpen();
+      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen();
 
   double t0 = platformGetTime();
   processKeyboard(curTime);

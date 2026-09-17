@@ -28,6 +28,9 @@ flat in vec2  vWindDir;   // 合成风向单位向量(X右 Y上)
 // (v41: vNormal已移除, 各向异性用屏幕空间面法线)
 uniform sampler2DArray uTextureAtlas;  // #1873(风主#8718): 分页atlas(层=页)
 uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
+// #8774v38b: 动态域槽基址(registry分配, 与VS own-domain协议同源) —
+// 鱼缸own-domain判定用(替代原L2503硬编码[167,203)槽段范围)
+uniform int uDynTexBase;
 // #1873(风主#8718): 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
 layout(std430, binding = 14) readonly buffer AtlasPagesSSBO { int uAtlasPages[]; };
 uniform float uTime;
@@ -2318,11 +2321,21 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     //       FS只做物理光照(pbrShadeMesh物种表) + fresnel湿滑 + 自定义色 + 水下变暗
     // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) — #8315: 鳍/尾按解剖站
     //           采样同一身体带(旧鳍带A/B[0.875,1]废弃), 鳍与身体同一pixel shader同一贴图
+    // ★#8774v38b(风主"为什么原生支持不了/硬编码ID狗屎代码"根治): 动态域槽
+    // (vTexIdx≥uDynTexBase, 如鱼缸36物种fbx)的**原生贴图UV不适用**内置锦鲤
+    // 分区语义(utag 0尾/1背/2胸/4身体/koi体带v∈[0,0.85]) — 旧版
+    // clamp(vTexIdx-62,0,9)把全部动态槽钉死71槽(内置锦鲤)+按koi分区映射
+    // 原生UV = 错槽错模错色(注入缺位时"黑鱼/种类错乱"根因, 扩展注入
+    // fs_fish_skin在同域覆盖采样掩盖了它)。own-domain判定后: 槽=自身,
+    // UV=原生直采(u=fract, v=1-fract行序, 与扩展注入严格同源); utag/isBodyU
+    // 强制关闭(防原生U误落koi身体区触发L2453背面剔除=随机剔面破损)。
     int fsv=clamp(vTexIdx-62,0,9);
     int fishSlot=62+fsv;
+    bool dynFishF = (vTexIdx >= uDynTexBase);
+    if(dynFishF){ fsv = 0; fishSlot = clamp(vTexIdx, 0, 511); }
     float ufrac=fract(vUV.x);
     float utag=floor(vUV.x+1e-3);       // 0尾 1背 2胸 3二背/臀/腹 4身体
-    bool isBodyU = (utag>3.5&&utag<4.5);
+    bool isBodyU = (!dynFishF && utag>3.5&&utag<4.5);
     // #8315/#8317: 鳍/尾与身体同一贴图带同一采样 — 旧"鳍带A/B独立带+鳍特判
     // 光照/鳍条/透光/渐隐全套旁路"=鳍尾与身体颜色亮度域割裂("渲染效果狗屎和
     // 身体脱节"根因)。新架构: 鳍=身体皮肤延伸膜, u=tag+解剖站t(finMembrane
@@ -2333,7 +2346,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
      float vy=clamp(vUV.y,0.0,1.0);
-     if(isBodyU){                        // 身体: 体高展开v∈[0,0.85](0背→0.85腹)
+     if(dynFishF){                       // ★v38b动态槽(fbx原生UV): 直采(注入缺位回退)
+         uB=clamp(fract(vUV.x),0.004,0.996);
+         vB=clamp(1.0-fract(vUV.y),0.004,0.996);
+     } else if(isBodyU){                 // 身体: 体高展开v∈[0,0.85](0背→0.85腹)
          uB=ufrac; vB=vy*0.85;
      } else if(utag<0.5){                // 尾: uB=弦向(尾柄0.87→尾端0.995), vB=轮廓站
          float ufracK=clamp(ufrac/0.98,0.0,1.0);       // 轮廓0顶叶→1底叶
@@ -2496,11 +2512,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // R2f环境光豁免防洗白; 观察色末端再锚定(见下方koiBlobMask重锚行)
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
     }
-    // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段(167..167+36, 与
-    // registry own-domain协议同源)豁免本内置分支 — 鱼缸扩展在fs_fish_skin
-    // 注入内自理hue旋转贴图采样(昆虫fs_paper_color rgb2hsv同构), 本分支的
-    // vColor.rgb×亮度平色调制会把贴图结构压成单色=顶点色观感根因。
-    if(vAtlasColor == 0 && !(vType == 6u && vTexIdx >= 167 && vTexIdx < 203)){
+    // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段豁免本内置分支 —
+    // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(昆虫fs_paper_color
+    // rgb2hsv同构), 本分支的vColor.rgb×亮度平色调制会把贴图结构压成单色=
+    // 顶点色观感根因。
+    // ★#8774v38b(风主"鱼群继承昆虫, 应该原生支持自定义颜色"): 硬编码槽段
+    // 范围[167,203)废除 — 改通用own-domain判定(vType==6u行为域 && vTexIdx≥
+    // uDynTexBase动态域, 与registry/VS own-domain协议严格同源): 扩展自有
+    // 槽段接管着色(零硬编码ID, 任意数量动态鱼类型通用); 内置鱼群62-71槽
+    // 不受影响(>=uDynTexBase恒假)保持绯盘/内置自定义色原生路径。
+    bool extFishDom = (vType == 6u && vTexIdx >= uDynTexBase);
+    if(vAtlasColor == 0 && !extFishDom){
         // #8774(风主"自定义颜色失效, 参照昆虫Pixel Shader修复"): 旧版平色替换
         // (body=vColor*0.85)丢全部皮肤纹理=观感"失效"; 昆虫isv<8同款语义=
         // 自定义色tint×纹理亮度(昆虫col*=customTexLum*2.0), 鳞片纹理经亮度保留
@@ -2535,7 +2557,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // (全表面同一法线扰动=无空间变化=法线贴图视效为零)。参照昆虫翅脉密度
     // 35-55, 鱼鳞取30(全uv域30 tile); normalStrength由UI滑条per-emitter覆盖
     // (pbrShadeMesh L359-360), 调用方传0不影响。
-    if(vAtlasColor != 0){
+    // ★#8774v38b: extFishDom(鱼缸动态槽段)在自定义色模式(vAtlasColor==0,
+    // 合法用户色相经VS商品同源hsl2rgb路径)同样保持湿鱼鳞PBR —
+    // 否则自定义色下落入通用(rough0.66/spec0.06)=干塑料鱼观感回归。
+    if(vAtlasColor != 0 || extFishDom){
      float fishRough = 0.30f;
      float fishSpec  = 0.18f;
      if(vb < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vb);

@@ -13,6 +13,8 @@
 //      title=[crash] ver code；pending.flag 清理
 //   7. 加星检测：204→钩子(true)/STARRED；404→钩子(false)/NOT_STARRED；
 //      500→FAILED 且钩子不调用；无 token→NEED_TOKEN
+//   8. 实例归属：pending.flag exe= 行匹配当前 exe 目录才加载；不匹配跳过且
+//      保留标记；无归属行（v1）兼容加载
 //
 // 编译运行：见 tests/crash/README.md（cl 命令行，产物 build_pay_tests/）。
 // 工作目录全部位于 build_pay_tests\crash_work\（build_* 已 gitignore），
@@ -26,6 +28,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -135,7 +138,10 @@ static void setupCommon() {
     std::filesystem::remove_all(g_crashDir, ec);
 }
 
-// 制造一份「待提交报告 + 标记」（模拟 filter 落盘产物）
+// 制造一份「待提交报告 + 标记」（模拟 filter 落盘产物）。
+// 栈行与 buildReportText 真实对齐格式一致：帧<10 双空格 / >=10 单空格。
+// （2026-09-17 事故：fixture 曾手写单空格，掩盖 parseReportText 只认
+//  单空格帧号导致生产报告帧 0-9 全部漏解析、崩溃报告永不弹窗。）
 static const char *kSampleReport =
     "=== fcc crash report ===\n"
     "time: 2026-09-14 01:23:45\n"
@@ -151,14 +157,23 @@ static const char *kSampleReport =
     "file_hash: 3f2a9c0d1b8e7f45\n"
     "file_raw: IMG_20260801.jpg\n"
     "stack:\n"
-    " 0: fcc.exe+0009a1b0\n"
-    " 1: fcc.exe+0009c2f8\n"
-    " 2: ntdll.dll+001a2b3c\n"
+    "  0: fcc.exe+0009a1b0\n"
+    "  1: fcc.exe+0009c2f8\n"
+    "  2: ntdll.dll+001a2b3c\n"
+    " 10: fcc.exe+0000200a\n"
     "=== end ===\n";
 
 static void seedPending(const char *reportName = "20260914_012345_C0000094.txt") {
     writeFileStr(g_crashDir / reportName, kSampleReport);
     writeFileStr(g_crashDir / "pending.flag", std::string(reportName) + "\n");
+}
+
+// v2 标记：首行报告名 + exe= 归属行（崩溃实例 exe 目录）
+static void seedPendingV2(const char *exeDir,
+                          const char *reportName = "20260914_012345_C0000094.txt") {
+    writeFileStr(g_crashDir / reportName, kSampleReport);
+    writeFileStr(g_crashDir / "pending.flag",
+                 std::string(reportName) + "\nexe=" + exeDir + "\n");
 }
 
 // MSVC /MAP x64 真实格式 fixture（节选；Preferred load address 0x140000000；
@@ -263,6 +278,7 @@ static void testReportTextSnapshot() {
     ri.virtTotalMb = 134217727;
     ri.fileHash16 = "3f2a9c0d1b8e7f45";
     ri.fileRaw = "IMG_20260801.jpg";
+    ri.mapHash = "0123456789abcdef";   // #1923: exe 旁 map.hash 指纹
     ri.frames = frames;
     ri.frameCount = 3;
 
@@ -284,6 +300,7 @@ static void testReportTextSnapshot() {
         "mem_virt_mb: 8192/134217727\n"
         "file_hash: 3f2a9c0d1b8e7f45\n"
         "file_raw: IMG_20260801.jpg\n"
+        "map_hash: 0123456789abcdef\n"
         "stack:\n"
         "  0: fcc.exe+0009a1b0\n"
         "  1: fcc.exe+0009c2f8\n"
@@ -305,9 +322,11 @@ static void testReportTextSnapshot() {
     ri.excModule = "";
     ri.fileHash16 = "";
     ri.fileRaw = "";
+    ri.mapHash = "";   // #1923: 无 map.hash → 空 map_hash 行
     n = crashrep::buildReportText(buf, sizeof(buf), ri);
     CHECK(strstr(buf, "exc_module: (unknown)\n") != nullptr);
     CHECK(strstr(buf, "file_hash: \n") != nullptr);
+    CHECK(strstr(buf, "map_hash: \n") != nullptr);
     CHECK(strstr(buf, " 11: 000000000000100b\n") != nullptr);  // 空 mod → 绝对地址
     CHECK(strstr(buf, " 10: fcc.exe+0000200a\n") != nullptr);
 
@@ -425,8 +444,10 @@ static void testSubmitFlow() {
     CHECK(g_issueCalls == 1);
     CHECK(g_issueLastUrl == "https://github.com/baowuchen/fcc/issues/100");
 
-    // fp = sha256(原始栈 mod+rva 文本)[0..16)
-    std::string stackText = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
+    // fp = sha256(原始栈 mod+rva 文本)[0..16)（帧集与 kSampleReport 一致）
+    std::string stackText =
+        "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n"
+        "fcc.exe+0000200a\n";
     uint8_t want[16];
     crashrep::stackFingerprint(stackText, want);
     CHECK(memcmp(g_issueLastFp, want, 16) == 0);
@@ -652,6 +673,43 @@ static void testSymbolizeEndToEnd() {
     CHECK(body.find("fcc.exe+0009a1b0 -> ?crashPoint@@YAXXZ+0x8f000") != std::string::npos);
     // ntdll.dll 帧不标注
     CHECK(body.find("ntdll.dll+001a2b3c ->") == std::string::npos);
+
+    // --- #1923: 报告 map_hash 与 exe 旁 fcc.map 指纹比对 ---
+    // 上方 seedPending 的旧格式报告无 map_hash 行 → 跳过校验照常符号化
+    // （向后兼容已隐式覆盖）。下面覆盖 正确指纹→符号化 / 错误指纹→跳过。
+    uint8_t digest[32];
+    crashrep::sha256(kMapFixture, strlen(kMapFixture), digest);
+    char hex[17];
+    for (int i = 0; i < 8; i++)
+        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    auto seedWithMapHash = [&](const char *mh, const char *name) {
+        setupCommon();
+        std::string rep = kSampleReport;
+        std::string ins = mh ? std::string("map_hash: ") + mh + "\n" : "";
+        rep.insert(rep.find("stack:\n"), ins);
+        writeFileStr(g_crashDir / name, rep);
+        writeFileStr(g_crashDir / "pending.flag", std::string(name) + "\n");
+        writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    };
+    // 正确指纹 → 符号化生效
+    seedWithMapHash(hex, "20260914_020000_C0000094.txt");
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/201\"}";
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::runSubmitForTest(false, nullptr);
+    body = crashrep::lastBodyForTest();
+    CHECK(body.find("fcc.exe+0009a1b0 -> ?crashPoint@@YAXXZ+0x8f000") != std::string::npos);
+    // 错误指纹（本地 map 与崩溃实例非同次链接）→ 宁缺毋错，跳过符号化
+    seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/202\"}";
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::runSubmitForTest(false, nullptr);
+    body = crashrep::lastBodyForTest();
+    CHECK(body.find("fcc.exe+0009a1b0 -> ") == std::string::npos);   // 原样无标注
+    CHECK(body.find("fcc.exe+0009a1b0") != std::string::npos);       // 帧行仍在
 }
 
 // =====================================================================================
@@ -672,6 +730,90 @@ static void testTokenFileRoundtrip() {
     setupCommon();
     crashrep::saveTokenForTest("short");
     CHECK(!crashrep::tokenFileExistsForTest());
+}
+
+// =====================================================================================
+// T11 实例归属（pending.flag exe= 行过滤）
+// =====================================================================================
+static void testInstanceAttribution() {
+    banner("attribution: pending.flag exe= line gates loading");
+
+    // v2 归属行 = 注入 exe 目录 → 加载
+    setupCommon();
+    seedPendingV2(g_exeDir.string().c_str());
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    CHECK(std::filesystem::exists(g_crashDir / "pending.flag"));
+
+    // v2 大小写不敏感匹配 → 加载
+    setupCommon();
+    std::string upper = g_exeDir.string();
+    for (auto &c : upper) c = (char)toupper((unsigned char)c);
+    seedPendingV2(upper.c_str());
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+
+    // v2 归属其他实例 → 不加载；标记与报告文件保留
+    setupCommon();
+    seedPendingV2("C:\\SomeOther\\fcc");
+    crashrep::startupCoreForTest();
+    CHECK(!crashrep::pendingLoadedForTest());
+    CHECK(std::filesystem::exists(g_crashDir / "pending.flag"));
+    CHECK(std::filesystem::exists(g_crashDir / "20260914_012345_C0000094.txt"));
+
+    // v1 标记（无归属行）→ 兼容加载
+    setupCommon();
+    seedPending();
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+}
+
+// =====================================================================================
+// T12 真实格式往返（buildReportText 落盘 → loadPending 必须可加载）
+// =====================================================================================
+// 回归防线：2026-09-17 事故中 parseReportText 栈行只认「单空格+1位帧号」，
+// 而 buildReportText 帧<10 输出双空格 → 生产报告全部解析失败 → 崩溃报告
+// 永不弹窗（单测 fixture 手写单空格掩盖了漂移）。本测试用生产构建器真实
+// 输出走完整落盘/加载链路，帧 0 与帧 10+ 都必须解析成功。
+static void testRealFormatRoundtrip() {
+    banner("roundtrip: buildReportText output loads as pending");
+
+    setupCommon();
+    crashrep::StackFrameInput frames[12];
+    for (int i = 0; i < 12; i++) {
+        frames[i].addr = 0x7ff600000000ull + i * 0x100ull;
+        frames[i].rva = 0x9a1b0 + i * 0x10ull;
+        frames[i].mod = "fcc.exe";
+    }
+    crashrep::ReportInput ri;
+    ri.timeStr = "2026-09-17 02:00:00";
+    ri.version = "1.32.19";
+    ri.buildType = "Release";
+    ri.osVer = "Windows 10.0 build 26100";
+    ri.excCode = 0xC0000094u;
+    ri.excAddr = 0x7ff600009a1b0ull;
+    ri.excModule = "fcc.exe";
+    ri.excRva = 0x9a1b0;
+    ri.threadId = 4321;
+    ri.physAvailMb = 16384;
+    ri.physTotalMb = 32768;
+    ri.virtAvailMb = 8192;
+    ri.virtTotalMb = 134217727;
+    ri.fileHash16 = "b96e0a012eaa6fca";
+    ri.fileRaw = "fcc.jpg";
+    ri.mapHash = "";   // #1923: 该实例无 map.hash（exe 目录未放 map.hash）
+    ri.frames = frames;
+    ri.frameCount = 12;
+    char buf[8192];
+    size_t n = crashrep::buildReportText(buf, sizeof(buf), ri);
+    CHECK(n > 0 && n < sizeof(buf));
+    writeFileStr(g_crashDir / "20260917_020000_C0000094.txt",
+                 std::string(buf, n));
+    writeFileStr(g_crashDir / "pending.flag",
+                 "20260917_020000_C0000094.txt\nexe=" +
+                     g_exeDir.string() + "\n");
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
 }
 
 int main() {
@@ -700,6 +842,8 @@ int main() {
     testStarCheck();
     testSymbolizeEndToEnd();
     testTokenFileRoundtrip();
+    testInstanceAttribution();
+    testRealFormatRoundtrip();
 
     // 收尾清理
     crashrep::resetForTest();

@@ -37,33 +37,37 @@ build_pay_tests\crash_tests.exe
 | submit flow | 注入 http+pay 钩子：201→OK（fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；pay 拒绝→DUP；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
 | retention | 14 份→保留最新 10 份（字典序=时间序） |
 | star check | 无 token→NEED_TOKEN 不发网不动 pay；204→pay(true)/STARRED+URL 断言；404→pay(false)/NOT_STARRED；500/传输失败→FAILED 且 pay 不动（24h 离线宽限语义） |
-| symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> name+0xoff`；ntdll 帧不标注 |
+| symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> name+0xoff`；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹→跳过符号化（宁缺毋错）/ 无 map_hash 行→兼容照常 |
 | token file | save→exists；落盘为 DPAPI 密文（不含明文）；过短 token 拒绝 |
+| attribution | pending.flag exe= 行=当前 exe 目录→加载；大小写不敏感；归属其他实例→不加载且标记/报告保留；无归属行（v1）→兼容加载 |
 
 ## 未覆盖（设计取舍，说明）
 
 - `crashFilter` 真实崩溃路径（SEH/filter 内落盘）：涉及真实进程崩溃，属集成层 —
-  由演练覆盖（`FCC_CRASH_TEST=1` 人为除零 → 报告落盘 → 重启 Toast →
+  由演练覆盖（`FCC_CRASH_TEST=1` 人为除零 → 报告落盘 → 重启独立报告窗口 →
   `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 奖励生效），见 docs/pay.md §8 P6。
-- UI 渲染段（`renderAboutCrashSection`）/worker 线程节奏（5min/24h）：交付形态
-  编译，人工/debug-server 截屏与 Env（crash.*/star.*）验证（P3/P5 同款验收）。
+- UI 渲染段（`renderCrashReportWindow` / 关于页令牌+加星区块）/worker 线程节奏
+  （5min/24h）：交付形态编译，人工/debug-server 截屏与 Env（crash.*/star.*）验证
+  （P3/P5 同款验收）。
 
 ## 演练端到端（真实 fcc.exe，验收用）
 
 ```bat
-rem ① 人为崩溃：5s 后除零 → 报告落盘
+rem ① 人为崩溃：5s 后除零 → 报告落盘（pending.flag 首行报告名+exe=归属行）
 set FCC_CRASH_TEST=1
 build_RelWithDebInfo\RelWithDebInfo\fcc.exe --exit-sec 30
-rem 预期：进程异常退出（C0000094）；%LOCALAPPDATA%\fcc\crash\ 出现
+rem 预期：进程异常退出（C0000094）；exe 目录 crash 子目录出现
 rem       <yyyyMMdd_HHmmss>_C0000094.txt 与 pending.flag
+rem       （#1923 起报告落 exe\crash，开发版/安装版各自独立）
 
-rem ② 下次启动：Toast + 关于页反馈区块；mock 假 201 自动提交（3s）
+rem ② 下次启动（同一路径的 exe）：独立崩溃报告窗口自动弹出；mock 假 201
+rem   自动提交（3s）。归属其他实例（flag 内 exe= 指向别的目录）时不弹窗。
 set FCC_CRASH_TEST=
 set FCC_CRASH_MOCK_ISSUE=1
 build_RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --exit-sec 30
 curl http://127.0.0.1:8620/env?prefix=crash.
 curl http://127.0.0.1:8620/lua -d "return fcc.env_get('pay.rewardRemainDays')"
-rem 预期：crash.submitState=OK；pay.rewardRemainDays=365
+rem 预期：crash.winOpen=true；crash.submitState=OK；pay.rewardRemainDays=365
 
 rem ③ 加星 mock（可选）：FCC_CRASH_MOCK_STAR=1(已加星)/2(未加星)，首检 5s
 set FCC_CRASH_MOCK_STAR=1

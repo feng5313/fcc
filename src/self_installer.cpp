@@ -350,7 +350,10 @@ std::string makeInstaller(const std::string& targetPath,
             // 开发树白名单(原 #1637 逻辑, 保持不变)
             // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收;
             // 用户协议页数据源 #7768/#7773)
-            for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe", "LICENSE"}) {
+            // map.hash(#1923): fcc.map 指纹 — 打包进安装包, 崩溃报告
+            // 读取它记录 map_hash 行供符号化端校验(map 本体不进包)
+            for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe",
+                                  "LICENSE", "map.hash"}) {
                 fs::path p = exeDir / f;
                 if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
                     disk.push_back({f, p});

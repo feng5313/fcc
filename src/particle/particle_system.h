@@ -687,7 +687,30 @@ public:
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
     void ensureRippleSim();
 
+    // #8860 粒子轨迹记录器(通用调试API): update()尾部分隔采样SSBO, 帧流=
+    // [tSec, n, n×25f](pos3/vel3/yaw/beatE/roll/size/life/seed/variant/type/
+    // slot/yawEMAcos/shape/yawEMAsin/initLife/hueCode/alignDeg水平夹角/spd3/
+    // yawEMAdeg/pitchEMA/renderAlignDeg=真实渲染朝向(Ry·Rx(-Z))与速度3D夹角)。
+    // lua/HTTP: particle.track_start/track_stop/track_status/track_export。
+    // typeFilter=-1=全部类型; 记录在owner线程(GL上下文)执行。
+    bool trackStart(float intervalSec, float maxSec, int typeFilter, int maxFrames);
+    bool trackStop();
+    bool trackStatus(int& frames, float& elapsedSec, bool& active) const;
+    bool trackExport(std::vector<float>& out, int& frames) const;
+    void trackSample();   // update()尾调用(owner线程)
+
 private:
+    // #8860 轨迹记录器状态
+    bool trackActive_ = false;
+    float trackInterval_ = 0.1f;
+    float trackAccum_ = 0.0f;
+    double trackElapsed_ = 0.0;
+    float trackMaxSec_ = 60.0f;
+    int trackTypeFilter_ = -1;
+    int trackMaxFrames_ = 600;
+    int trackFrames_ = 0;
+    std::vector<float> trackData_;
+
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
     // #1778R7: 世界屏幕尺寸(显示空间, 粒子世界坐标域) — 与RT尺寸分离:

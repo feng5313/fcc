@@ -1,0 +1,26 @@
+# ============================================================================
+# gen_map_hash.cmake — #1923: 计算 fcc.map 的 SHA-256 前 8 字节 hex16，
+# 写入 exe 旁 map.hash（约 17 字节，随安装包分发；19MB 的 map 本体留构建机）。
+#
+# 用法: cmake -DFCC_EXE=<fcc.exe 完整路径> -P gen_map_hash.cmake
+#
+# 数据流: 链接器 /MAP 产出 fcc.map → 本脚本算指纹 → map.hash 进安装包 →
+# 安装后崩溃报告(crashrep)读取它记录 map_hash 行 → 符号化端
+# (scripts/crash_to_callstack.py / app 内 symbolizeText) 据此确定所用
+# fcc.map 与崩溃实例是同一次链接产物。
+# ============================================================================
+get_filename_component(_dir "${FCC_EXE}" DIRECTORY)
+get_filename_component(_name "${FCC_EXE}" NAME_WE)
+set(_map "${_dir}/${_name}.map")
+set(_out "${_dir}/map.hash")
+if(EXISTS "${_map}")
+    file(SHA256 "${_map}" _h)
+    string(SUBSTRING "${_h}" 0 16 _h16)
+    string(TOLOWER "${_h16}" _h16)
+    file(WRITE "${_out}" "${_h16}\n")
+    message(STATUS "map.hash: ${_h16} -> ${_out}")
+else()
+    # 无 map 的构建配置(如 RelWithDebInfo 走 PDB) → 空指纹 = 报告无 map_hash
+    file(WRITE "${_out}" "")
+    message(STATUS "map.hash: (no .map, empty) -> ${_out}")
+endif()

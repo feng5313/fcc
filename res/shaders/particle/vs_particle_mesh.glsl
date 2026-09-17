@@ -346,16 +346,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float z2 = pos.y*sa + pos.z*ca;
             pos = vec3(pos.x, y2, z2);
         } else {
-            // 深度透视偏移(鱼/体积类保留): Z方向运动→屏幕Y偏移
-            // 俯视sin=+1→pos.z>0者偏上; 仰视偏下; 平视无偏移
-            // R9n82: 鱼群深度透视衰减至25% — R17鱼纵深带小(±120px), 轻微视差
-            // #1873R3: 6/7原域 ∪ 行为域6(动态鱼类别)
-            float fishZGate = (typeHere > 5.5 && typeHere < 7.5 || thDomVa == 6u) ? 0.25 : 1.0;
-            float depthShift = pos.z * sa * 0.3 * fishZGate;
-            pos.y += depthShift;
-            // #1909R2 真3D: 鱼位置环绕 Rx(camEffAng) — 与体轴旋转Rx(θ)相差
-            // 恒定Rx(anchor)(鱼世界系自带), 刚体一致(游向≡体轴任意视角);
-            // 默认camEffAng=0恒等
+            // 视角=纯相机: 鱼world姿态恒定, 仅环绕view变换(下)
             if(fishVa && abs(camEffAng) > 1e-6){
                 float ceE=cos(camEffAng), seE=sin(camEffAng);
                 float fyE = pos.y*ceE - pos.z*seE;
@@ -1422,8 +1413,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 用户自定义色(hue≥0)的鱼 → 0水平(安全回退)。
         // R7d3恒零方案经风主否定("垂直移动身体水平")已撤销。
         float raw18F = particleData[base+18];
-        float pitchHF = (raw18F < -2.9 && raw18F > -6.0)
-                      ? clamp(raw18F + 4.0, -1.05, 1.05) : 0.0;
+        float pitchHF = (raw18F < -2.6 && raw18F > -6.0)
+                      ? clamp(raw18F + 4.0, -1.30, 1.30) : 0.0;
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
         float rpz_xF = rp.y*psaF + rp.z*pcaF;
@@ -1791,9 +1782,21 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 }
             }
         }
-        // NDC深度: 映射viewZ到[0,1], 用于深度排序
-        float depthNDC = clamp(1.0 - viewZ / (cameraDist * 2.0), 0.0, 0.99);
-        gl_Position = vec4(screenPos / (uScreenSize * 0.5), depthNDC * 2.0 - 1.0, 1.0);
+        // NDC深度: #1873修#8857/#8858(风主"zbuff深度值计算错误"实锤) —
+        // 旧depthNDC=1−viewZ/(2·cameraDist)把【近】映射到大z, 与GL约定
+        // (z_ndc=−1=near, 深度值小=近)相反 → 鱼pass真z-test(LEQUAL)+写深度下
+        // 远者覆盖近者=俯视鱼缸大面积穿模; 且线性映射+gl_Position.w=1使三角形
+        // 内深度=屏幕空间仿射插值≠真实1/z双曲(鱼体深跨度ΔZ~200px@ΣZ~8000时
+        // 中点误差≈(ΔZ)²/(2ΣZ)≈2.5px, 两鱼深度差小于此=遮挡翻转闪烁)。
+        // 修: 标准透视深度 near=0.08·cameraDist(与viewZ钳同源)/far=2·cameraDist
+        // (原域端点不变), z_ndc∈[−1(near),+1(far)]正序+GPU透视校正插值。
+        // 影响面: 雹/纸/鱼三个真深度pass统一正序; 透明合并pass不测深度零影响;
+        // cs_mesh_sort排序键独立(鱼pass用fishIdx直绘不排序)。
+        float znM = cameraDist * 0.08;
+        float zfM = cameraDist * 2.0;
+        float zNdcM = (zfM + znM) / (zfM - znM)
+                    - (2.0 * zfM * znM) / ((zfM - znM) * viewZ);
+        gl_Position = vec4(screenPos / (uScreenSize * 0.5), zNdcM, 1.0);
     } else {
     // === 体积粒子: raymarch投影 (保持旧逻辑) ===
     vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
@@ -1813,9 +1816,14 @@ float alpha=particleData[base+20];
 // 槽段167..203)的hue槽=base+18(typeColor.z)被#1873R8征用为pitchEMA编码
 // (恒负), 但发射器paramHue=0.0(sidecar/面板)经应用路径把同槽重写为0
 // → hue≥0 → 误入自定义色分支=整鱼按vColor染色+与CS编码帧间拉锯=贴图
-// 大面积错色/横跳。鱼缸产品语义=36物种贴图本色(hue滑条不适用于鱼缸),
-// 恒走本色分支(与cs_physics pitch EMA守卫 aliasP 恒编码配套)。
-if(hue < 0.0f || (vType == 6u && vTexIdx >= 167 && vTexIdx < 203)){
+// 大面积错色/横跳。
+// ★#8774v38b(风主"鱼群继承昆虫, 应该原生支持自定义颜色"): 原[167,203)
+// 硬编码槽段恒本色band-aid废除 — 它把**合法用户色相**一并封死=自定义
+// 颜色失效直接根因。根治在CS端(cs_physics hueHoldB: [0,360)合法色相让位
+// pitchEMA不覆盖), VS端hue<0天然覆盖本色/R12防御域(编码<-0.5)/随机模式:
+// 合法色相(0≤hue<360)按昆虫同源路径 hsl2rgb(hue,lit,sat)→vColor →
+// FS注入(fs_fish_skin)旋转贴图色相(零硬编码ID, 动态域通用)。
+if(hue < 0.0f){
 vAtlasColor=1;
 // 风主钦定: 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
 // (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)

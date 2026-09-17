@@ -898,6 +898,27 @@ if(MSVC)
 endif()
 
 # ============================================================================
+# #1923: map.hash — fcc.map 的 SHA-256 前 8 字节 hex16 指纹文件
+# (scripts/gen_map_hash.cmake 生成)。链接后产出于 exe 旁；installer 打包
+# 安装它(map 本体留构建机)；崩溃报告(crashrep)读它记录 map_hash 行 →
+# 符号化端据此确定所用 fcc.map 与崩溃实例是同一次链接产物。
+# stamp 模式(#1764): DEPENDS fcc → 重链接才重算, 增量构建零开销。
+# MinGW 无 /MAP(无 fcc.map) → 脚本写空指纹文件, 语义=无 map 可校验。
+# ============================================================================
+add_custom_command(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp"
+    COMMAND ${CMAKE_COMMAND} -DFCC_EXE=$<TARGET_FILE:fcc>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_map_hash.cmake
+    COMMAND ${CMAKE_COMMAND} -E touch
+            "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp"
+    DEPENDS fcc
+    COMMENT "Generating map.hash (fcc.map fingerprint for crash symbolization)"
+    VERBATIM
+)
+add_custom_target(fcc_map_hash ALL
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp")
+
+# ============================================================================
 # 运行期资产: 生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
 # #1631 B4: 增量重建 — HLSL(FNV-1a内容寻址)/GL(SHA-1源码+驱动指纹)/
 # atlas(MAGIC+VERSION+布局)/perlin(FCPL v1)/mesh(FCMS v3) 全部自带失效校验，
@@ -976,6 +997,7 @@ target_sources(fcc PRIVATE
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp
     src/particle/particle_registry.cpp  # #1815: 动态变体注册表+particle rpc域
+    src/particle/m2p_cache.cpp  # #1873(风主#8774): model_to_particle磁盘缓存
 )
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 
@@ -1157,6 +1179,10 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
+        # #1923: map.hash(fcc.map 指纹)随安装包分发 — 崩溃报告读取它记录
+        # map_hash 行, 符号化端据此确定 MAP 正确(map 本体不进包)。
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE_DIR:fcc>/map.hash" "${INSTALLER_STAGING_DIR}/map.hash"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${INSTALLER_STAGING_DIR}/LICENSE"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
@@ -1171,6 +1197,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         ${INSTALLER_I18N_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
+        DEPENDS fcc_map_hash
         DEPENDS ${FCC_INSTALLER_SHADER_FILES}
         DEPENDS ${FCC_INSTALLER_I18N_FILES}
         DEPENDS ${FCC_INSTALLER_LUA_FILES}

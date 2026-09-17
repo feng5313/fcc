@@ -4853,9 +4853,16 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   bool toFs = (s.emitPositionMode == 5 && g_particleSystemFS &&
                selType != (int)ParticleType::Ripple &&
                selType != (int)ParticleType::Splash);
-  if (toFs)
+  if (toFs) {
+    // #1873(风主#8774"直接运行不显示粒子"根治): FS路由发射器必须携带
+    // emitPositionMode=5 — 面板路径applyEmitterPoseFS按em.emitPositionMode
+    // 重算sizeX/Y/Z(全屏盒), 而本函数applyEmitterPose(case5)只写posX/Y/Z
+    // 不写size → FS发射器sizeX/Y/Z=0 → 出生盒零尺寸 → 粒子出生即被
+    // 边界回收 = 直接运行不显示粒子根因(切类型再切回走面板路径
+    // applyEmitterPoseFS才正常)。
+    e.emitPositionMode = 5;
     outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(e)));
-  else
+  } else
     outIds.push_back(g_particleSystem->addEmitter(e));
 }
 
