@@ -3742,7 +3742,11 @@ void main(){
                     // 时头同速跟随; 非交互期τ=0.13s巡游平滑。
                     // #1909R3: trust²→trust(heading-first后噪声不旋转路径,
                     // 单重门+ω钳足够; 旧²使半巡航速转向迟钝3~4倍)
-                    float kF = (1.0 - exp(-dt * (1.0 + 8.0 * fishSteerW) / 0.13))
+                    // #8854R6(风主"俯视各种位置莫名疯狂打转"): 巡游τ0.13→0.30s
+                    // — yaw震荡投影几何下俯视=屏幕转圈/侧视=摇头(同一噪声),
+                    // 俯视显形; 巡游慢变平滑(速度噪声滤除), 交互保持0.13快跟。
+                    float tauF = (fishSteerW > 0.001) ? 0.13 : 0.30;
+                    float kF = (1.0 - exp(-dt * (1.0 + 8.0 * fishSteerW) / tauF))
                              * trustF;
                     emaCF += (cos(yawRawF) - emaCF) * kF;
                     emaSF += (sin(yawRawF) - emaSF) * kF;
@@ -3774,6 +3778,13 @@ void main(){
                                       ? max(length(vel), maxSpdF * 0.6)
                                       : length(vel);
                         float rateCapF = (spdCapF / bodyLenF) * 2.5 * dt;
+                        // #8854R6(风主"各种位置莫名疯狂打转"): ω绝对生物钳 —
+                        // k·v/L对小体长鱼上限虚高(size1-2小鱼≈37rad/s=5.9转/s
+                        // 物理不可能, track实测>400°/s占8.1%峰值1129°/s且远离
+                        // 鼠标也发生); 真实鱼类持续机动<8rad/s(458°/s), C-start
+                        // 爆发瞬态~12rad/s。巡游钳8/交互12=敏捷掉头保留+疯转杜绝。
+                        float wAbsF = (fishSteerW > 0.001) ? 12.0 : 8.0;
+                        rateCapF = min(rateCapF, wAbsF * dt);
                         yawStepF = clamp(yawStepF, -rateCapF, rateCapF);
                     }
                     yawCurF += yawStepF;
