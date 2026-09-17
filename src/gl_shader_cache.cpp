@@ -138,7 +138,9 @@ std::vector<unsigned int> g_binaryFormats;
 std::atomic<int> g_hits{0};
 std::atomic<int> g_misses{0};
 // #1631 B4: 本次进程 touch 过的缓存 key（完整stem），pruneOrphans 判活用
+// #8857: 后台GL编译线程与粒子worker可能并发 buildProgram — 加锁保护
 std::set<std::string> g_touchedKeys;
+std::mutex g_touchMtx;
 
 // 在缓存目录里预先放好的 vendor/renderer/GL_VERSION 字符串, 用于哈希避免跨驱动/跨设备复用
 std::string g_driverSig;
@@ -376,11 +378,15 @@ unsigned int buildProgram(const char* name,
     // cache key + 文件路径
     std::string key = cacheKey(name, stageCount, shaderTypes, shaderSources);
     std::string path = g_cacheDir + "\\" + key + ".bin";
-    g_touchedKeys.insert(key);  // #1631 B4: 记录在案（pruneOrphans 判活）
-    {   // #1822: 每次构建前清空上次错误 (构建结束时: 成功=空, 失败=infoLog)
-        std::lock_guard<std::mutex> lk(g_errMu);
-        g_lastBuildError.clear();
+    {   // #8857: 多线程(粒子worker/GL后台编译线程)并发保护
+        std::lock_guard<std::mutex> lk(g_touchMtx);
+        g_touchedKeys.insert(key);  // #1631 B4: 记录在案（pruneOrphans 判活）
     }
+    // #8857(风主#8874"失败toast报具体错误"): lastBuildError 改粘性 — 仅在
+    // 失败时覆写, 成功不清空。旧"每次构建前清空"在批量构建(13程序)中把
+    // 先失败程序的infoLog擦掉, 调用方(hot_reload失败上报/系统级setReloadError)
+    // 读到空串=toast"(无错误详情)"。调用方以 buildProgram 返回值判定成败,
+    // 粘性串仅在失败路径被读取。
 
     // 1) 尝试命中
     if (g_supported) {
@@ -420,6 +426,28 @@ unsigned int buildProgramCS(const char* name, const char* csSrc) {
     return buildProgram(name, 1, &type, &csSrc);
 }
 
+std::string keyFor(const char* name,
+                   int stageCount,
+                   const unsigned int* shaderTypes,
+                   const char* const* shaderSources) {
+    if (!g_inited) init();
+    for (int i = 0; i < stageCount; i++) {
+        if (!shaderSources || !shaderSources[i]) return std::string();
+    }
+    return cacheKey(name, stageCount, shaderTypes, shaderSources);
+}
+
+std::string keyForVSFS(const char* name, const char* vsSrc, const char* fsSrc) {
+    unsigned int types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+    const char* srcs[2] = { vsSrc, fsSrc };
+    return keyFor(name, 2, types, srcs);
+}
+
+std::string keyForCS(const char* name, const char* csSrc) {
+    unsigned int type = GL_COMPUTE_SHADER;
+    return keyFor(name, 1, &type, &csSrc);
+}
+
 int hitCount()  { return g_hits.load(); }
 int missCount() { return g_misses.load(); }
 
@@ -444,6 +472,11 @@ int pruneOrphans() {
     if (g_cacheDir.empty()) return 0;
     int removed = 0;
     namespace fs = std::filesystem;
+    std::set<std::string> touched;   // #8857: 锁内快照(与并发build不竞争)
+    {
+        std::lock_guard<std::mutex> lk(g_touchMtx);
+        touched = g_touchedKeys;
+    }
     std::error_code ec;
     for (auto it = fs::directory_iterator(g_cacheDir, ec);
          it != fs::directory_iterator(); it.increment(ec)) {
@@ -453,7 +486,7 @@ int pruneOrphans() {
         if (p.extension() != ".bin") continue;
         std::string stem = p.stem().string();
         // 文件名格式: <safeName>_<sha1>.bin — 本次会话 touched 集合按完整 stem 匹配
-        if (g_touchedKeys.count(stem)) continue;
+        if (touched.count(stem)) continue;
         if (fs::remove(p, ec)) {
             removed++;
             dbgPrint("[gl_shader_cache] prune orphan %s\n", stem.c_str());

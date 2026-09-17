@@ -683,6 +683,30 @@ public:
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();
 
+    // #8857(风主)资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
+    /// 编译期间粒子继续用旧 program 渲染(画面不冻结), 编毕换装毫秒级。
+    struct ReloadProgs {
+        unsigned int physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0,
+                     bbSort = 0, render = 0;
+        unsigned int mesh = 0, rain = 0;
+        unsigned int fillSentinel = 0;
+        unsigned int rippleDrop = 0, rippleUpdate = 0, rippleRender = 0;
+        /// #8857: 程序集内容签名(与 glShaderCache keyFor 同源)。非空且与
+        /// progsSig_ 一致 + 全 handle=0 ⇒ buildReloadProgs 判定"内容未变"
+        /// 的跳过产物(adopt 直接确认, 不换装)。
+        std::string sig;
+    };
+    /// 编译全部程序 (任意持有共享 GL context 的线程; 源码经 getSourceCopy
+    /// 锁内拷贝, 与主流程热重载无指针竞争)。失败返回 false (产物内部自清)。
+    /// mesh/rain/ripple 可选程序按当前系统状态决定是否构建(标志读取良性)。
+    /// #8857: 入口先比对内容签名, 与已采纳集一致时零成本跳过(免13×磁盘
+    /// bin读+glProgramBinary+换装) — 启动期 init泵/stage泵/热重载派发对
+    /// 同一注入的多重触发在此收敛为一次真实构建。
+    bool buildReloadProgs(ReloadProgs& n);
+    /// 换装 (仅粒子owner线程): 全部有效→采纳新/删旧; 任一无效→保留旧并
+    /// 置 lastReloadOk_=false + 编译错误。n 内对象所有权转移(成功)或自清(失败)。
+    void adoptReloadProgs(ReloadProgs& n);
+
     /// #1776: 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
     void ensureRippleSim();
@@ -871,6 +895,11 @@ private:
     std::atomic<bool> lastReloadOk_{true};   // #1822: shader热重载(含Lua注入)编译状态
     mutable std::mutex reloadErrMu_;         // #1822: 编译错误串互斥(GL线程写/HTTP线程读)
     std::string lastReloadError_;            // #1822: 最近编译失败infoLog(空=无错)
+    // #8857: 当前已采纳程序集内容签名 — buildReloadProgs(任意GL线程)与
+    // adoptReloadProgs/init收尾(owner线程)跨线程读写, 互斥保护(string拷贝,
+    // 亚微秒级)。空=未知(首次/init失败), 永不触发跳过。
+    std::string progsSig_;
+    std::mutex progsSigMtx_;
     uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
     void ensureVariantSSBO();        // GL线程: 懒创建+首上传
     void uploadVariantParamsGL();    // GL线程: dirty时整表上传(52KB, 低频)

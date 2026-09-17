@@ -522,6 +522,10 @@ ParticleSystem::~ParticleSystem() {
     shutdown();
 }
 
+// 前置声明(定义于文件后部 #8857 热重载段): init 收尾签名基准需先使用
+static bool psrcCopy(const char* relPath, std::string& out);
+static std::string progsSigFor(bool mesh, bool rain, bool ripple);
+
 bool ParticleSystem::init(int maxParticles) {
     if (initialized_) return true;
     if (!loadGLFuncs()) return false;
@@ -717,6 +721,16 @@ std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cn
     gpu_->initialized = true;
     initialized_ = true;
     stats_.maxParticles = maxParticles;
+    // #8857: init程序集签名基准 — 此后任何 reloadPrograms(init泵/stage36泵/
+    // 热重载派发/legacy兜底多重触发)先比对签名, 内容未变零成本跳过。
+    {
+        std::string sig = progsSigFor(meshProgram_ != 0, rainProgram_ != 0,
+                                      rippleSimReady_);
+        if (!sig.empty()) {
+            std::lock_guard<std::mutex> lk(progsSigMtx_);
+            progsSig_ = std::move(sig);
+        }
+    }
     // #1822: init 完成后比对注入代数 — lua 提交晚于本 init 各 getSource 首调
     // (或中途提交, 此前 rebuild 被 !initialized_ 吞掉)时, 主动补一次全组重建,
     // 此时 initialized_=true, reloadPrograms 真正执行(含最新注入的重编译)。
@@ -2778,70 +2792,246 @@ void ParticleSystem::ensureRainProgram() {
 // #1632: 热重载 — 全部 GL program 用新源码重建; SSBO/纹理/UBO 保留。
 // 先建新再删旧: 任一失败保留旧 program 继续渲染。
 // 必须在持有 GL context 的线程调用 (主循环 pollHotReload 回调内)。
-void ParticleSystem::reloadPrograms() {
-    if (!gpu_ || !initialized_) return;
-    struct NewProgs {
-        GLuint physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0, bbSort = 0, render = 0;
-        GLuint mesh = 0, rain = 0;
-        GLuint fillSentinel = 0; // #1837: 排序前置哨兵填充CS (热重载路径同步重建)
-        GLuint rippleDrop = 0, rippleUpdate = 0, rippleRender = 0; // #1699R6h9
-        ~NewProgs() {
-            // 失败路径兜底: 未采纳的新对象直接删除
-            if (physics) glDeleteProgram(physics);
-            if (emit) glDeleteProgram(emit);
-            if (compact) glDeleteProgram(compact);
-            if (sort) glDeleteProgram(sort);
-            if (bbSort) glDeleteProgram(bbSort);
-            if (fillSentinel) glDeleteProgram(fillSentinel);
-            if (render) glDeleteProgram(render);
-            if (mesh) glDeleteProgram(mesh);
-            if (rain) glDeleteProgram(rain);
-            if (rippleDrop) glDeleteProgram(rippleDrop);
-            if (rippleUpdate) glDeleteProgram(rippleUpdate);
-            if (rippleRender) glDeleteProgram(rippleRender);
-        }
-    } n;
-    n.physics = glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
-    n.emit = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
-    n.defrag = glShaderCache::buildProgramCS("particle_defrag", kCS_Defrag()); // #1766-R6
-    n.compact = glShaderCache::buildProgramCS("particle_compact", kCS_Compact());
-    n.sort = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort());
-    n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort());
-    n.fillSentinel = glShaderCache::buildProgramCS("particle_fill_sentinel", kCS_FillSentinel()); // #1837
-    n.render = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
-    if (meshProgram_ || meshTotalVerts_ > 0)
-        n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh(), kFS_ParticleMesh());
-    if (rainProgram_)
-        n.rain = glShaderCache::buildProgramVSFS("particle_rain", kVS_FullscreenRain(), kFS_FullscreenRain());
-    // #1699R6h9: GL水波sim program (仅sim已就绪时重建)
-    if (rippleSimReady_) {
-        n.rippleDrop = glShaderCache::buildProgramVSFS("particle_ripple_drop", kVS_FullscreenRain(), kFS_RippleDrop());
-        n.rippleUpdate = glShaderCache::buildProgramVSFS("particle_ripple_update", kVS_FullscreenRain(), kFS_RippleUpdate());
-        n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", kVS_FullscreenRain(), kFS_RippleRender());
-    }
+// #8857: 后台线程安全源码获取 — 与 particle_shaders.h kCS_* 同源(relPath/
+// group 一致)但锁内拷贝串; 编译期间并发热重载不会使源码指针悬挂。
+static bool psrcCopy(const char* relPath, std::string& out) {
+    return shaderMgr::getSourceCopy(relPath, "particles", out);
+}
 
-    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort || !n.bbSort || !n.fillSentinel || !n.render) {
+// #8857: 当前程序集内容签名 — 与 buildReloadProgs 同源选取(核心8+可选按
+// 状态标志), 经 glShaderCache::keyFor* 与 buildProgram 的 cache key 同构。
+// 空串=源缺失/不可比对(调用方不跳过)。持 GL context 线程可调(纯CPU)。
+static std::string progsSigFor(bool mesh, bool rain, bool ripple) {
+    std::string acc, s, s2;
+    auto addCS = [&](const char* name, const char* rel) -> bool {
+        if (!psrcCopy(rel, s)) return false;
+        acc += glShaderCache::keyForCS(name, s.c_str());
+        acc += ';';
+        return true;
+    };
+    auto addVSFS = [&](const char* name, const char* vsRel,
+                       const char* fsRel) -> bool {
+        if (!psrcCopy(vsRel, s) || !psrcCopy(fsRel, s2)) return false;
+        acc += glShaderCache::keyForVSFS(name, s.c_str(), s2.c_str());
+        acc += ';';
+        return true;
+    };
+    if (!addCS("particle_physics", "particle/cs_physics.glsl") ||
+        !addCS("particle_emit", "particle/cs_emit.glsl") ||
+        !addCS("particle_defrag", "particle/cs_defrag.glsl") ||
+        !addCS("particle_compact", "particle/cs_compact.glsl") ||
+        !addCS("particle_meshsort", "particle/cs_mesh_sort.glsl") ||
+        !addCS("particle_bbsort", "particle/cs_bb_sort.glsl") ||
+        !addCS("particle_fill_sentinel", "particle/cs_fill_sentinel.glsl"))
+        return std::string();
+    if (!addVSFS("particle_render", "particle/vs_particle.glsl",
+                 "particle/fs_particle.glsl"))
+        return std::string();
+    if (mesh && !addVSFS("particle_mesh", "particle/vs_particle_mesh.glsl",
+                         "particle/fs_particle_mesh.glsl"))
+        return std::string();
+    if (rain && !addVSFS("particle_rain", "particle/vs_fullscreen_rain.glsl",
+                         "particle/fs_fullscreen_rain.glsl"))
+        return std::string();
+    if (ripple) {
+        // VS 复用全屏雨 VS (kVS_FullscreenRain 同源; rain=false时独立获取)
+        if (!psrcCopy("particle/vs_fullscreen_rain.glsl", s))
+            return std::string();
+        if (!psrcCopy("particle/fs_ripple_drop.glsl", s2))
+            return std::string();
+        acc += glShaderCache::keyForVSFS("particle_ripple_drop", s.c_str(),
+                                         s2.c_str());
+        acc += ';';
+        if (!psrcCopy("particle/fs_ripple_update.glsl", s2))
+            return std::string();
+        acc += glShaderCache::keyForVSFS("particle_ripple_update", s.c_str(),
+                                         s2.c_str());
+        acc += ';';
+        if (!psrcCopy("particle/fs_ripple_render.glsl", s2))
+            return std::string();
+        acc += glShaderCache::keyForVSFS("particle_ripple_render", s.c_str(),
+                                         s2.c_str());
+        acc += ';';
+    }
+    return acc;
+}
+
+// #8857: 编译全部程序 — 任意持有共享 GL context 的线程可调 (后台热重载线程)。
+// 失败返回 false; n 内已建对象由调用方(adopt 或丢弃路径)清理 — 本函数失败时
+// 自行删除已建部分, n 归零。
+bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
+    // #8857: 内容签名先行比对 — 与已采纳集一致(源码+可选程序状态均未变)
+    // 时跳过全部构建(13×磁盘bin读+glProgramBinary+换装), 启动期init泵/
+    // stage泵/热重载派发等冗余触发收敛为亚毫秒no-op; handles全0+sig=skip标记。
+    const bool wantMesh = meshProgram_ || meshTotalVerts_ > 0;
+    const bool wantRain = rainProgram_ != 0;
+    const bool wantRipple = rippleSimReady_;
+    std::string sig = progsSigFor(wantMesh, wantRain, wantRipple);
+    if (!sig.empty()) {
+        std::lock_guard<std::mutex> lk(progsSigMtx_);
+        if (sig == progsSig_) {
+            n.sig = std::move(sig);
+            dbgPrint("[particles] 热重载: 程序内容未变, 跳过重建\n");
+            return true;
+        }
+    }
+    auto cleanup = [&n]() {
+        if (n.physics) glDeleteProgram(n.physics);
+        if (n.emit) glDeleteProgram(n.emit);
+        if (n.defrag) glDeleteProgram(n.defrag);
+        if (n.compact) glDeleteProgram(n.compact);
+        if (n.sort) glDeleteProgram(n.sort);
+        if (n.bbSort) glDeleteProgram(n.bbSort);
+        if (n.fillSentinel) glDeleteProgram(n.fillSentinel);
+        if (n.render) glDeleteProgram(n.render);
+        if (n.mesh) glDeleteProgram(n.mesh);
+        if (n.rain) glDeleteProgram(n.rain);
+        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
+        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
+        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        n = ReloadProgs{};
+    };
+    std::string sPhys, sEmit, sDefrag, sCompact, sSort, sBbSort, sFill,
+        sVS, sFS, sMeshVS, sMeshFS, sRainVS, sRainFS,
+        sRDrop, sRUpd, sRRender;
+    if (!psrcCopy("particle/cs_physics.glsl", sPhys) ||
+        !psrcCopy("particle/cs_emit.glsl", sEmit) ||
+        !psrcCopy("particle/cs_defrag.glsl", sDefrag) ||
+        !psrcCopy("particle/cs_compact.glsl", sCompact) ||
+        !psrcCopy("particle/cs_mesh_sort.glsl", sSort) ||
+        !psrcCopy("particle/cs_bb_sort.glsl", sBbSort) ||
+        !psrcCopy("particle/cs_fill_sentinel.glsl", sFill) ||
+        !psrcCopy("particle/vs_particle.glsl", sVS) ||
+        !psrcCopy("particle/fs_particle.glsl", sFS)) {
+        dbgPrint("[particles] buildReloadProgs: shader 源文件缺失\n");
+        cleanup();
+        return false;
+    }
+    n.physics = glShaderCache::buildProgramCS("particle_physics", sPhys.c_str());
+    n.emit = glShaderCache::buildProgramCS("particle_emit", sEmit.c_str());
+    n.defrag = glShaderCache::buildProgramCS("particle_defrag", sDefrag.c_str()); // #1766-R6
+    n.compact = glShaderCache::buildProgramCS("particle_compact", sCompact.c_str());
+    n.sort = glShaderCache::buildProgramCS("particle_meshsort", sSort.c_str());
+    n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", sBbSort.c_str());
+    n.fillSentinel = glShaderCache::buildProgramCS("particle_fill_sentinel", sFill.c_str()); // #1837
+    n.render = glShaderCache::buildProgramVSFS("particle_render", sVS.c_str(), sFS.c_str());
+    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
+        !n.bbSort || !n.fillSentinel || !n.render) {
+        cleanup();
+        return false;
+    }
+    // 可选程序: 按系统当前状态决定 (标志一次读取=与签名选择一致)
+    if (wantMesh) {
+        if (!psrcCopy("particle/vs_particle_mesh.glsl", sMeshVS) ||
+            !psrcCopy("particle/fs_particle_mesh.glsl", sMeshFS)) {
+            cleanup();
+            return false;
+        }
+        n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", sMeshVS.c_str(), sMeshFS.c_str());
+        if (!n.mesh) { cleanup(); return false; }
+    }
+    if (wantRain) {
+        if (!psrcCopy("particle/vs_fullscreen_rain.glsl", sRainVS) ||
+            !psrcCopy("particle/fs_fullscreen_rain.glsl", sRainFS)) {
+            cleanup();
+            return false;
+        }
+        n.rain = glShaderCache::buildProgramVSFS("particle_rain", sRainVS.c_str(), sRainFS.c_str());
+        if (!n.rain) { cleanup(); return false; }
+    }
+    // #1699R6h9: GL水波sim program (仅sim已就绪时重建)
+    if (wantRipple) {
+        if (!psrcCopy("particle/fs_ripple_drop.glsl", sRDrop) ||
+            !psrcCopy("particle/fs_ripple_update.glsl", sRUpd) ||
+            !psrcCopy("particle/fs_ripple_render.glsl", sRRender)) {
+            cleanup();
+            return false;
+        }
+        // VS 复用全屏雨 VS (kVS_FullscreenRain 同源)
+        if (sRainVS.empty() &&
+            !psrcCopy("particle/vs_fullscreen_rain.glsl", sRainVS)) {
+            cleanup();
+            return false;
+        }
+        n.rippleDrop = glShaderCache::buildProgramVSFS("particle_ripple_drop", sRainVS.c_str(), sRDrop.c_str());
+        n.rippleUpdate = glShaderCache::buildProgramVSFS("particle_ripple_update", sRainVS.c_str(), sRUpd.c_str());
+        n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", sRainVS.c_str(), sRRender.c_str());
+        if (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender) {
+            cleanup();
+            return false;
+        }
+    }
+    n.sig = std::move(sig);   // #8857: 构建产物签名(adopt成功时采纳为基准)
+    return true;
+}
+
+// #8857: 换装 — 仅粒子owner线程调用 (pw job); 校验→采纳新→删除旧, 失败保留旧。
+void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
+    // #8857: buildReloadProgs"内容未变"跳过产物(handles全0)且签名与当前
+    // 已采纳集一致 — 无对象可换装, 直接确认(内容即生效版本); 其余全0产物
+    // (编译失败占位/legacy清场)仍走下方失败分支。
+    if (!n.sig.empty() && !n.physics && !n.emit && !n.defrag && !n.compact &&
+        !n.sort && !n.bbSort && !n.fillSentinel && !n.render && !n.mesh &&
+        !n.rain && !n.rippleDrop && !n.rippleUpdate && !n.rippleRender) {
+        std::lock_guard<std::mutex> lk(progsSigMtx_);
+        if (n.sig == progsSig_) {
+            lastReloadOk_.store(true);   // #1822: 编译状态回报(lua注入验证)
+            setReloadError("");          // #1822: 成功清空编译错误
+            return;
+        }
+    }
+    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
+        !n.bbSort || !n.fillSentinel || !n.render) {
         lastReloadOk_.store(false);   // #1822: 编译状态回报(lua注入验证)
-        setReloadError(glShaderCache::lastBuildError());   // #1822: 编译失败原因(RPC可查)
+        setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
-        return;  // 析构兜底删除新对象
+        if (n.physics) glDeleteProgram(n.physics);
+        if (n.emit) glDeleteProgram(n.emit);
+        if (n.defrag) glDeleteProgram(n.defrag);
+        if (n.compact) glDeleteProgram(n.compact);
+        if (n.sort) glDeleteProgram(n.sort);
+        if (n.bbSort) glDeleteProgram(n.bbSort);
+        if (n.fillSentinel) glDeleteProgram(n.fillSentinel);
+        if (n.render) glDeleteProgram(n.render);
+        if (n.mesh) glDeleteProgram(n.mesh);
+        if (n.rain) glDeleteProgram(n.rain);
+        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
+        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
+        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        n = ReloadProgs{};
+        return;
     }
     if ((meshProgram_ || meshTotalVerts_ > 0) && !n.mesh) {
         lastReloadOk_.store(false);   // #1822
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
+        if (n.mesh) glDeleteProgram(n.mesh);
+        if (n.rain) glDeleteProgram(n.rain);
+        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
+        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
+        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        n = ReloadProgs{};
         return;
     }
     if (rainProgram_ && !n.rain) {
         lastReloadOk_.store(false);   // #1822
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
+        if (n.rain) glDeleteProgram(n.rain);
+        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
+        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
+        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        n = ReloadProgs{};
         return;
     }
     if (rippleSimReady_ && (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender)) {
         lastReloadOk_.store(false);   // #1822
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
+        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
+        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
+        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        n = ReloadProgs{};
         return;
     }
     // 全部成功 → 采纳新, 删除旧
@@ -2873,14 +3063,33 @@ void ParticleSystem::reloadPrograms() {
         rippleDropProgram_ = n.rippleDrop;
         rippleUpdateProgram_ = n.rippleUpdate;
         rippleRenderProgram_ = n.rippleRender;
+    } else if (n.rippleDrop || n.rippleUpdate || n.rippleRender) {
+        // 系统未启用 ripple 但编了: 丢弃防泄漏
+        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
+        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
+        if (n.rippleRender) glDeleteProgram(n.rippleRender);
     }
-    // 置零防析构兜底误删已采纳对象
-    n.physics = n.emit = n.defrag = n.compact = n.sort = n.bbSort = n.fillSentinel = n.render = 0;
-    n.mesh = n.rain = 0;
-    n.rippleDrop = n.rippleUpdate = n.rippleRender = 0;
+    std::string sigAdopt;               // #8857: 采纳签名(先取, 下方n所有权重置)
+    if (!n.sig.empty()) sigAdopt = std::move(n.sig);
+    n = ReloadProgs{};   // 所有权已转移, 防调用方重复删除
     lastReloadOk_.store(true);   // #1822: 编译状态回报(lua注入验证)
     setReloadError("");          // #1822: 成功清空编译错误
+    if (!sigAdopt.empty()) {     // #8857: 采纳签名(此后冗余触发零成本跳过)
+        std::lock_guard<std::mutex> lk(progsSigMtx_);
+        progsSig_ = std::move(sigAdopt);
+    }
     dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
+}
+
+void ParticleSystem::reloadPrograms() {
+    if (!gpu_ || !initialized_) return;
+    ReloadProgs n;
+    if (!buildReloadProgs(n)) {
+        lastReloadOk_.store(false);   // #1822: 编译状态回报(lua注入验证)
+        setReloadError(glShaderCache::lastBuildError());   // #1822: 失败原因(RPC可查)
+        return;
+    }
+    adoptReloadProgs(n);
 }
 
 void ParticleSystem::ensureRainShader() { ensureRainProgram(); }

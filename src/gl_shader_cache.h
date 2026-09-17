@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace glShaderCache {
 
@@ -43,6 +44,19 @@ unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* f
 /// 单 compute shader 便利接口。
 unsigned int buildProgramCS(const char* name, const char* csSrc);
 
+/// #8857: 程序签名 — 与 buildProgram 的 cache key 完全一致(name 仅作可读
+/// 前缀, 不参与哈希; 须传相同 name 才能比对)。纯函数(不触碰缓存/touch集),
+/// 供调用方在构建前比对"内容是否变化", 零成本跳过冗余重建(如粒子系统启动
+/// 期 init泵/stage泵/热重载派发的多重触发收敛)。须持 GL context(driver
+/// 签名在 init 时经 glGetString 采集)。任一源码为 NULL 返回空串(不可比对)。
+/// 与 buildProgram 同一 cacheKey(线程安全: init 后 driverSig 只读)。
+std::string keyFor(const char* name,
+                   int stageCount,
+                   const unsigned int* shaderTypes,
+                   const char* const* shaderSources);
+std::string keyForVSFS(const char* name, const char* vsSrc, const char* fsSrc);
+std::string keyForCS(const char* name, const char* csSrc);
+
 /// 命中 cache 的次数 (本次进程), 用于日志诊断。
 int hitCount();
 /// 未命中而走完整编译的次数。
@@ -54,8 +68,8 @@ int missCount();
 int pruneOrphans();
 
 /// #1822: 最近一次 buildProgram 编译/链接失败的驱动 infoLog（跨线程安全）。
-/// 成功/缓存命中时清空。供 RPC/诊断查询编译失败原因（此前只走 dbgPrint
-/// 调试器通道, 无 debugger 时无法获知失败原因）。
+/// #8857: 粘性 — 仅失败时覆写, 成功/命中不清空(批量构建13程序时先失败者
+/// 的infoLog不被后续成功清除)。调用方以返回值判成败, 仅失败路径读取。
 const char* lastBuildError();
 
 /// #1869: 本次进程累计编译/链接失败次数（不因成功清零）。gen-shader-cache
