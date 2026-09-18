@@ -2564,6 +2564,16 @@ int main(int argc, char **argv) {
     PwResult r;
     r.w = particleW;
     r.h = particleH;
+    // #8894诊断: 首次调用分段计时(一次性) — A哑帧2.6s构成定位
+    // (update/render均<50ms实证, 慢点必在FS pass/主pass/收尾其中之一)
+    static bool s_coreTimed = false;
+    const bool coreTimed = !s_coreTimed;
+    auto coreT0 = platformGetTime();
+    auto coreTag = [&](const char* tag) {
+      if (coreTimed)
+        dbgPrint("[coreT] %s %.0fms (%dx%d)\n", tag,
+                 (platformGetTime() - coreT0) * 1000.0, particleW, particleH);
+    };
     if (glfwGetCurrentContext() != glParticleCtx)
       glfwMakeContextCurrent(glParticleCtx);
     // #1778R7: 世界屏幕尺寸=显示空间(粒子世界坐标域) — uCollision/mask采样
@@ -2626,6 +2636,7 @@ int main(int argc, char **argv) {
         }
         r.fsRendered = particles::g_particleUI->renderFsToPixels(
             s_fsPwPx, fsw, fsh, particleDt, g_dx11.width, g_dx11.height);
+        coreTag("fs-pass");
         if (r.fsRendered)
             fsFramePublish(s_fsPwPx, fsw, fsh);  // #1873: FS层快照发布
       }
@@ -2699,8 +2710,10 @@ int main(int argc, char **argv) {
           s_pwPx = new uint8_t[need];
           s_pwPxSize = need;
         }
+        coreTag("pre-mainpass");
         r.rendered = particles::g_particleUI->renderToPixels(
             s_pwPx, particleW, particleH, particleDt);
+        coreTag("main-pass");
         // 像素写入完成后由主线程consume消费(互斥由doneSeq先后序保证:
         // 主线程consume严格先于下一次post, worker此点空闲)
         if (r.rendered) {
@@ -2708,10 +2721,14 @@ int main(int argc, char **argv) {
           static PFN_GLFLUSH pFlush =
               (PFN_GLFLUSH)glfwGetProcAddress("glFlush");
           if (pFlush) pFlush();
+          coreTag("glFlush");
+          s_coreTimed = true;
           return r;
         }
       }
     }
+    coreTag("core-end");
+    s_coreTimed = true;
     return r;   // rendered=false
   };
 
@@ -3021,6 +3038,33 @@ int main(int argc, char **argv) {
         }
         if (particles::g_particleTextures)
           particles::g_particleTextures->flushPendingUploads(); // 鱼纹理先行上GPU
+        // ---- #8894(m2p提交串行化): A哑帧前排空GL任务队列 — 启动期lua扩展
+        // 的model_to_particle把commitFbxVariants(36模型mesh SSBO上传)投递为
+        // owner job, 与A/B帧并发=驱动级互踩(实测A帧fsT分段3.1s黑洞)。
+        // 此处顺序执行(同worker线程, 上传~百ms级) → A/B零竞争。
+        {
+          double tD0 = platformGetTime();
+          int drained = 0;
+          for (int iG = 0; iG < 4000 && !s_pwStop; iG++) {   // 硬上限~20s
+            std::vector<std::function<void()>> jobs;
+            {
+              std::lock_guard<std::mutex> lk(s_pwMtx);
+              jobs.swap(s_pwJobs);
+            }
+            if (jobs.empty()) break;
+            for (auto& j : jobs) {
+              try {
+                j();
+              } catch (...) {
+                dbgPrint("[fcc] part1 pre-drain job异常(忽略)\n");
+              }
+              drained++;
+            }
+          }
+          if (drained > 0)
+            dbgPrint("[Z6c t=%6.0fms] part1前置排水: %d个GL job 耗%.0fms\n",
+                     zms(), drained, (platformGetTime() - tD0) * 1000.0);
+        }
         // ---- A哑帧: 16x16隐藏RT, dt=0(零发射/零物理), 仅付JIT账; 结果丢弃
         //      (空粒子帧无消费价值; 16x16→后续大RT同程序specialization通用,
         //      与窗口resize不重新JIT同机制) ----

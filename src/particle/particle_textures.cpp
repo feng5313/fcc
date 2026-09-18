@@ -1446,7 +1446,23 @@ void ParticleTextureManager::relayout() {
         }
         if (same) {
             std::lock_guard<std::mutex> lk(asyncMutex_);
-            completedTextures_.clear();      // 旧尺寸异步纹理仍失效(尺寸语义)
+            // ★#8884(1秒出鱼): 布局无变化时队列纹理按当前s_slotDims过滤 —
+            // 尺寸相符=合法(m2p已提交贴图, 清掉=无人重传=12s兜底才恢复的
+            // 直接根因); 仅中间态尺寸(声明翻转窗口期提交的压扁纹理)清掉,
+            // 由调用方重试语义回填。旧版无条件clear=每次启动丢36张鱼贴图。
+            completedTextures_.erase(
+                std::remove_if(completedTextures_.begin(),
+                               completedTextures_.end(),
+                               [&](const std::pair<int, ptex::Texture>& p) {
+                                   int slot = p.first;
+                                   return slot < 0 ||
+                                          slot >= TEX_SLOT_CAPACITY ||
+                                          p.second.width !=
+                                              s_slotDims[slot].w ||
+                                          p.second.height !=
+                                              s_slotDims[slot].h;
+                               }),
+                completedTextures_.end());
             std::queue<int> empty;
             std::swap(pendingSlots_, empty);
             memset(slotQueued_, 0, sizeof(slotQueued_));

@@ -162,6 +162,9 @@ struct CycleState {
     std::string label;
     int total = 0, done = 0, failN = 0;
     std::string firstErr;
+    bool silent = false;   // #8894(风主"没改lua弹已重载toast"): 纯注入派发
+                           // (files空=lua启动/守护重提交, 非用户文件改动)
+                           // 成功不toast; 失败仍toast(#8874报错语义保留)
 };
 std::mutex s_cycMtx;
 std::map<unsigned long long, CycleState> s_cycles;
@@ -177,12 +180,13 @@ std::string firstLineClamped(std::string s, size_t maxLen) {
     return s;
 }
 
-unsigned long long cycleBegin(const std::string& label, int n) {
+unsigned long long cycleBegin(const std::string& label, int n, bool silent) {
     std::lock_guard<std::mutex> lk(s_cycMtx);
     unsigned long long seq = ++s_cycleSeq;
     CycleState& c = s_cycles[seq];
     c.label = label;
     c.total = n;
+    c.silent = silent;
     if (s_cycles.size() > 8)   // 防御: 异常滞留的老周期不无限累积
         s_cycles.erase(s_cycles.begin());
     return seq;
@@ -204,6 +208,7 @@ void cycleReport(unsigned long long seq, bool ok, const std::string& err) {
 void cycleDone(unsigned long long seq) {
     std::string text;
     double dur = 3.0;
+    bool silent = false;
     {
         std::lock_guard<std::mutex> lk(s_cycMtx);
         auto it = s_cycles.find(seq);
@@ -211,6 +216,7 @@ void cycleDone(unsigned long long seq) {
         if (++it->second.done < it->second.total) return;
         CycleState c = std::move(it->second);
         s_cycles.erase(it);
+        silent = c.silent;
         if (c.failN > 0) {
             text = "重载失败(" + std::to_string(c.failN) +
                    "组, 保留旧): " + c.firstErr;
@@ -218,6 +224,13 @@ void cycleDone(unsigned long long seq) {
         } else {
             text = "已重载: " + c.label;
         }
+    }
+    // #8894: 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
+    // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
+    if (silent && text.rfind("已重载", 0) == 0) {
+        dbgPrint("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
+                 text.c_str());
+        return;
     }
     g_viewer.showToast(text, dur);
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
@@ -366,18 +379,24 @@ void dispatchGroups(const std::vector<std::string>& files,
     }
     // 计数需异步执行的组 (ripples/sway/ornament=ensureShaders每帧自动, 不计)
     // #8857: 派发时间戳(steady_clock) — 冷却(≥10s)与去抖验证的诊断锚点
-    dbgPrint("[hot-reload] dispatch @%.1fs label=%s groups=%zu\n",
-             nowSec(), label.c_str(), groups.size());
+    // #8894: files空=纯注入派发(lua启动登记/守护重提交), 非用户文件改动
+    // → 成功不toast(旧版每次启动弹"已重载: shader注入"骚扰)
+    const bool injectOnly = files.empty();
+    dbgPrint("[hot-reload] dispatch @%.1fs label=%s groups=%zu%s\n",
+             nowSec(), label.c_str(), groups.size(),
+             injectOnly ? " (inject-only)" : "");
     int n = 0;
     for (auto& g : groups) {
         if (g == "render" || g == "dx11-hold" || g == "softbody" ||
             g == "particles")
             n++;
     }
-    unsigned long long seq = cycleBegin(label, n);
+    unsigned long long seq = cycleBegin(label, n, injectOnly);
     if (n == 0) {   // 仅自动重建组: version已bump, 下帧ensureShaders生效
-        g_viewer.showToast("已重载: " + label, 3.0);
-        dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
+        if (!injectOnly) {
+            g_viewer.showToast("已重载: " + label, 3.0);
+            dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
+        }
         return;
     }
     for (auto& g : groups) {

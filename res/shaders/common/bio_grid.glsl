@@ -87,14 +87,16 @@ void bioRelease(uint cellIdx, int slot, uint pid){
     atomicCompSwap(bioCells[cellIdx].ids[slot], pid, 0u);
 }
 
-// info打包: 体长px(高16位, 1px精度) + speciesQ(低16位)
-uint bioPackInfo(float lenPx, uint speciesQ){
+// info打包: 体长px(高16位, 1px精度) + speciesQ(低15位) + bit15=捕食状态位
+// (#8875: 大鱼hunt标记 — 小鱼scan零成本读取判定"被动碰上不算捕食")
+uint bioPackInfo(float lenPx, uint speciesQ, bool hunt){
     uint lq = uint(clamp(round(lenPx), 0.0, 65535.0));
-    return (lq << 16) | (speciesQ & 0xFFFFu);
+    return (lq << 16) | (hunt ? 0x8000u : 0u) | (speciesQ & 0x7FFFu);
 }
 // 解包
 float bioInfoLen(uint info)  { return float(info >> 16); }
-uint  bioInfoSpecies(uint info){ return info & 0xFFFFu; }
+uint  bioInfoSpecies(uint info){ return info & 0x7FFFu; }
+bool  bioInfoHunt(uint info) { return (info & 0x8000u) != 0u; }
 
 // ==== #1929: 槽位化体型管理(每鱼最多2格, 每格1~4槽) ====
 

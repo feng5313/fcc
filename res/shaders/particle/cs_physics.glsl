@@ -2066,6 +2066,14 @@ void main(){
         float bioEatD = 0.0;                            // 被捕食判定距离(体长×系数)
         float bioPreyD = 1e9;                           // 最近猎物距离
         vec3  bioPreyDir = vec3(0.0);                   // 指向猎物单位向量
+        float bioPreyFarD = 1e9;                        // #1929R3: hunt远场锁定猎物距离
+        vec3  bioPreyFarDir = vec3(0.0);                // #1929R3: hunt追击方向
+        float bioPreyFarSpd = 0.0;                      // #1929R3: 远场猎物速度模(追击期望速度挂钩)
+        bool  bioThreatHunt = false;                    // #1929R3: 最近威胁info位15=捕食中
+        float bioThreatChase = 0.0;                     // #1929R3: 威胁速度朝向自己程度[-1,1]
+        float condT = p.typeColor.w;                    // #1929R3: 捕食状态机计时槽
+                                                          // (0=未计 | >0=正前锥猎物连续
+                                                          // 起点time | <0=hunt触发时刻-|v|)
         bool  bioInGrid = false;                        // 本鱼在网格域内(出域=自由态)
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
         // #1873R3 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —
@@ -2431,6 +2439,9 @@ void main(){
             bioInGrid = bioCellOf(pos, myCellBg);
             if(bioInGrid){
                 vec3 cellSzBg = max((uBioGridMax - uBioGridMin) / 64.0, vec3(1e-4));
+                // #1929R3: 本鱼体轴朝向(与迁移块fwdBg同源: heading-first头≡运动方向,
+                // 低速fallback +x) — prey前锥判定基准
+                vec3 fwdMeBg = (length(vel) > 1.0) ? normalize(vel) : vec3(1.0, 0.0, 0.0);
                 float sepRMax = max(bioMyLen * 0.875, 12.0 * pxS);  // 与旧sep同尺度
                 float perR = max(2.2 * bioMyLen, sepRMax);          // 捕食感知半径(体长比例)
                 // #1929: 威胁感知半径独立放大 — 精确len链后小鱼bioMyLen≈0.5格,
@@ -2473,20 +2484,46 @@ void main(){
                         }
                         // ③ 捕食者/猎物: #1929 槽位悬殊互判(邻居总槽位≥z倍自身
                         //    =捕食者威胁; 反向=合法猎物)
+                        //    #1929R3主动捕食: threat记录邻居hunt位+追向程度
+                        //    (eat三重判定数据源); prey收集改正前锥语义 —
+                        //    计时触发=正前方近距(dot>0.55, 半径=max(2格,
+                        //    自身体长) — 纯2格对大鱼(<嘴长)永不触发=永不hunt
+                        //    实测根因), hunt期远场锁定=同锥5×自身体长
                         if(uBioGrid.y > 0.5){
                             int nTotBg = bioTotalOf(nLenBg);
                             if(float(nTotBg) >= uBioGrid.z * float(bioMySlots)){
                                 if(dBg < bioThreatD){
+                                    vec3 dirToMeBg = dqBg / max(dBg, 1e-3);
                                     bioThreatD = dBg;
-                                    bioThreatDir = dqBg / max(dBg, 1e-3);
+                                    bioThreatDir = dirToMeBg;
                                     bioThreatLen = nLenBg;
                                     bioThreatSlots = nTotBg;
                                     bioEatD = nLenBg * uBioGrid.w;
+                                    // 邻居info零成本读取: 大鱼是否hunt中 +
+                                    // 其速度朝向自己的程度(<0=背离/横穿=非追击)
+                                    bioThreatHunt = bioInfoHunt(ninfBg[sBg]);
+                                    vec3 qVelBg = qBg.velLife.xyz;
+                                    bioThreatChase = (length(qVelBg) > 1e-3)
+                                                   ? dot(normalize(qVelBg), -dirToMeBg)
+                                                   : 0.0;
                                 }
                             } else if(float(bioMySlots) >= uBioGrid.z * float(nTotBg)){
-                                if(dBg < bioPreyD){
+                                vec3 dirToBg = dqBg / max(dBg, 1e-3);
+                                float coneBg = dot(dirToBg, fwdMeBg);
+                                // 近场触发半径: max(2格, 自身体长) — 小鱼≈2格贴
+                                // 脸语义, 大鱼按体长(嘴前1倍体长内有猎物=看到)
+                                float trigRBg = max(2.0 * bioCellDiag(), bioMyLen);
+                                // 近场: 正前方锥(dot>0.55≈±57°) → 触发计时可见
+                                if(coneBg > 0.55 && dBg < trigRBg && dBg < bioPreyD){
                                     bioPreyD = dBg;
-                                    bioPreyDir = dqBg / max(dBg, 1e-3);
+                                    bioPreyDir = dirToBg;
+                                }
+                                // 远场: hunt期锁定同锥5×体长(追击目标视野保持)
+                                if(coneBg > 0.55 && dBg < 5.0 * bioMyLen
+                                   && dBg < bioPreyFarD){
+                                    bioPreyFarD = dBg;
+                                    bioPreyFarDir = dirToBg;
+                                    bioPreyFarSpd = length(qBg.velLife.xyz);
                                 }
                             }
                         }
@@ -2497,6 +2534,33 @@ void main(){
             // 逃离力方向相反=「逃-回」循环, 小鱼净位移≈0被大鱼持续逼近
             // (15s轨迹实测距离增大22条vs减小21条=零净逃离)。
             if(bioThreatD < 1e8) seekFF *= 0.25;
+        }
+
+        // === #1929R3 捕食状态机 (风主14:13钦定语义) ===
+        // "连续1秒正前方2个格子有猎物时, 计算一次5%概率触发, 无论是否触发,
+        //  计时清零！(中断也清零)" — hunt期改远场锁定(5×体长前锥)保持追击,
+        //  超时3s未捕获回计时态重新累计。
+        // condT: 0=未计时(出生哨兵/被吃重生) | >0=前锥猎物连续起点time |
+        //        <0=hunt触发时刻(-|condT|); uBioGrid.y=0时preyVis恒false→
+        //        condT=time无害旁路(零回归)。
+        {
+            bool huntBg = condT < 0.0;
+            bool preyVis = huntBg ? (bioPreyFarD < 1e8) : (bioPreyD < 1e8);
+            if(preyVis){
+                if(condT == 0.0){
+                    condT = time;                       // 首次看到猎物: 开始计时
+                } else if(huntBg){
+                    if(time + condT > 3.0) condT = time; // hunt超时3s→重置回计时态
+                } else if(time - condT >= 1.0){
+                    // 连续满1秒: 掷一次骰(seed+time混合 — 纯seed骰子是常数,
+                    // 每鱼要么恒触发要么永不触发, 违背"每次判定5%"独立语义)
+                    float hH = fract(sin(seed * 173.7 + time * 91.7) * 43758.5453);
+                    condT = (hH < 0.05) ? -time : time;  // 5%触发hunt; 未触发计时清零
+                }
+                // else: 继续累计(condT保持)
+            } else {
+                condT = time;                           // 中断清零(终止hunt, 重新累计)
+            }
         }
 
         if(!isSchool){
@@ -2908,10 +2972,15 @@ void main(){
             //    #8875(风主"不要只做2D平面效果"): 群游力3D全向 — 前版重力轴
             //    衰减0.3把鱼群压成水平薄片(侧视=2D平面带), 恢复全强度;
             //    物种垂直分层由本体航路点alt带回归承载(不靠砍群游力)。
-            if(!isSchool && bioNSame >= 2){
+            //    #1929R3(风主"兰寿flock=0不该群游却挤团"): 凝聚/对齐按群游
+            //    权重门控 = max(内置fsv表flockF, 注入fishFlockF) — 旧基础权重
+            //    3.0/0.9无门控把单鱼种也聚成团; 单鱼种零凝聚(仅保留分离防
+            //    重叠), 群游语义回归"群游种专属"。
+            float flockWBg = max(flockF, fishFlockF);
+            if(!isSchool && bioNSame >= 2 && flockWBg > 0.01){
                 float invN = 1.0 / float(bioNSame);
-                accel += bioCohF * invN * (3.0 + 5.0 * fishFlockF);
-                accel += bioAliF * invN * (0.9 + 2.3 * fishFlockF);
+                accel += bioCohF * invN * (3.0 + 5.0 * flockWBg);
+                accel += bioAliF * invN * (0.9 + 2.3 * flockWBg);
             }
             // ③ 捕食/躲避 (槽位悬殊互判≥uBioGrid.z倍; 特写展台豁免保构图)
             if(uBioGrid.y > 0.5 && !schoolShow){
@@ -2927,7 +2996,12 @@ void main(){
                                           * 0.5, 0.0, 2.0);
                     accel -= bioThreatDir * (420.0 + 780.0 * urgBg) * (1.0 + 0.6 * panicBg);
                     maxSpdF *= 1.0 + (0.5 + 0.5 * panicBg) * urgBg;
-                    if(bioThreatD < bioEatD && life > 0.5){
+                    // #1929R3(风主"捕食必须主动: 加速游向目标且追上才算,
+                    // 被动碰上不算"): eat三重主动确认 — 距离达标 && 威胁hunt中
+                    // (info位15) && 威胁速度朝向自己(>0.55=正冲我来, 横穿/背离
+                    // 不吃)。被动重叠=分离力推开, 生态数量恒定不受影响。
+                    if(bioThreatD < bioEatD && life > 0.5
+                       && bioThreatHunt && bioThreatChase > 0.55){
                         // #8875(风主"就算是被捕食消失, 也应该换个地方重生"):
                         // 捕食≠死亡 — 受创传送重生: 以捕食者为心2.5~4×其体长的
                         // 3D球面随机点(64³网格充分空间), 速度=逃离方向冲刺; 数量
@@ -2936,6 +3010,7 @@ void main(){
                         // 保水内; 网格域clamp防出域。块尾迁移块自动完成旧格
                         // 释放/新格claim(远处空格); life>0.5计数门保留。
                         atomicAdd(bioEaten, 1u);
+                        condT = 0.0;                     // 重生重置状态机(重新计时)
                         vec3 thrPos = pos + bioThreatDir * bioThreatD;
                         float aR = fract(sin(seed * 91.7) * 43758.5453) * 6.2831853;
                         float czR = fract(sin(seed * 17.31) * 24634.63) * 2.0 - 1.0;
@@ -2952,13 +3027,17 @@ void main(){
                         pos = tgt;
                         vel = dirR * max(maxSpdF, 60.0);   // 冲刺(heading-first下帧转向)
                     }
-                } else if(bioPreyD < 1e8 && fract(seed * 0.7193) < 0.35){
-                    // 追逐: 猎性个体(~35%, 非全员同时追猎=自然)朝最近合法猎物
-                    // 追击 — 力+期望速度×1.25捕食冲刺(优先级低于躲避, else-if)。
-                    float urgHBg = clamp(1.0 - bioPreyD / max(5.0 * bioMyLen, 1.0),
+                } else if(condT < 0.0 && bioPreyFarD < 1e8){
+                    // #1929R3 hunt追击: 状态机5%触发后(condT<0)朝远场锁定猎物
+                    // 加速冲刺 — 主动捕食语义(游向+追上才算吃, 由小鱼侧三重
+                    // 判定闭环); 旧"猎性个体35%"常驻判定删除(全员可见即追,
+                    // 触发门槛由状态机1s+5%承担)。
+                    // 期望速度挂钩猎物: max(自身×1.25, 猎物×1.15) — 慢速大鱼
+                    // 追快鱼(鲨鱼vs小鱼群)也能压过猎物速度, "追上"物理可行。
+                    float urgHBg = clamp(1.0 - bioPreyFarD / max(5.0 * bioMyLen, 1.0),
                                          0.0, 1.0);
-                    accel += bioPreyDir * (260.0 + 480.0 * urgHBg);
-                    maxSpdF *= 1.25;
+                    accel += bioPreyFarDir * (260.0 + 480.0 * urgHBg);
+                    maxSpdF = max(maxSpdF * 1.25, bioPreyFarSpd * 1.15);
                 }
             }
         }
@@ -4130,7 +4209,9 @@ void main(){
             // #1929: 精确渲染全长优先(动态类型注入通道); 内置鱼回退扫描块的
             // 近似链(spScale×1.75)
             float lenBg = (fishBioLenF > 0.0) ? fishBioLenF : bioMyLen;
-            uint packBg = bioPackInfo(lenBg, bioSpecies);
+            // #1929R3: info带hunt位(bit15) — scan端邻居零成本读取"大鱼是否
+            // 捕食中"(小鱼eat三重判定数据源); condT<0=hunt触发态
+            uint packBg = bioPackInfo(lenBg, bioSpecies, condT < 0.0);
             int nSlotBg, nCellT;
             bioShapeOf(lenBg, nCellT, nSlotBg);
             // 体轴朝向: heading-first后头≡运动方向; 低速fallback +x
@@ -4239,7 +4320,19 @@ void main(){
                     }
                 }
             }
+            // #1929R3: 统一info刷新 — hunt位(bit15)是动态状态(状态机每帧可
+            // 翻转), 格集不变/迁移成功/滑行/回退时info都可能陈旧(claim只写
+            // 新占槽)。遍历owner表对己方每槽直接重写(单写者=槽主, 无CAS需求;
+            // 出域释放后owner已空=无操作)。
+            for(int k = 0; k < BIO_SEGS; k++){
+                uint owF = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                if(owF == 0u) continue;
+                bioCells[(owF - 1u) >> 2].info[int((owF - 1u) & 3u)] = packBg;
+            }
         }
+        // #1929R3: 状态机计时槽写回(typeColor.w经L5654整结构落盘; bio网格
+        // 关闭时preyVis恒false→condT=time自回idle态, 亦需写回保持一致)
+        p.typeColor.w = condT;
     }
 
 

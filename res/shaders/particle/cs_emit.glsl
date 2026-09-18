@@ -953,6 +953,9 @@ void main(){
     // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
     // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
     if(pt==6u) phaseW = 6.2831853 * rnd();
+    // #1929R3: 鱼typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
+    // 分量; 出生lightness无读者) — 0=哨兵未计时, >0=计时起点, <0=hunt触发时刻
+    if(pt==6u) p.typeColor.w = 0.0;
     // #1778(风主#8346问题1/2): 鱼(t6) extra.z=出生墙钟时间戳 — VS用
     // smoothstep(0,0.9,uTime+0.6-stamp)做纯尺寸渐变(1px→全尺寸)。
     // +0.6偏移编码: 保配额语义(全代码extra.z仅布尔">0.5=已计额"; 物理CS

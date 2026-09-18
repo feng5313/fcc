@@ -5918,6 +5918,15 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 #ifdef FCC_USE_DX11
   if (!g_particleSystemFS || !pixelBuffer || w <= 0 || h <= 0)
     return false;
+  // #8894诊断: 首次调用分段计时(一次性) — A哑帧fs-pass 2.6s构成定位
+  static bool s_fsTimed = false;
+  const bool fsTimed = !s_fsTimed;
+  auto fsT0 = platformGetTime();
+  auto fsTag = [&](const char* tag) {
+    if (fsTimed)
+      dbgPrint("[fsT] %s %.0fms (%dx%d win %dx%d)\n", tag,
+               (platformGetTime() - fsT0) * 1000.0, w, h, winW, winH);
+  };
 
   // ==== #1870(风主#8622-2): FS回读PBO双缓冲流水线状态 (函数级static,
   // 早退路径与时间间隔检测都需重置) ====
@@ -6151,6 +6160,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     // set_pixels/setSlotPixelsAsync的像素经本泵上GPU(异步队列拾取); 上传泵
     // 只挂主系统渲染管线 — 仅FS发射器活跃(主系统渲染早退)时像素永不上传
     g_particleTextures->flushPendingUploads();
+    fsTag("flush-uploads");
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures->getPerlinNormalTex());
   }
@@ -6161,8 +6171,10 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   g_particleSystemFS->setHasSceneBg(false);
 
   g_particleSystemFS->update(dt);
+  fsTag("fs-update");
   if (g_particleTextures)
     g_particleSystemFS->render(g_particleTextures->getTextureHandle());
+  fsTag("fs-render");
 
   // 无emitter内容时跳过回读 (省整屏GPU→CPU传输)
   if (g_particleSystemFS->getEmitterCount() <= 0) {
@@ -6170,6 +6182,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     s_fsPboReady = 0; // #1870: 无内容帧, PBO流水线重置(防下次激活闪现旧帧)
     return false;
   }
+  fsTag("emitter-count");
 
   // PBO双缓冲回读 (与renderToPixels同款: 1帧延迟换零stall)
 #ifndef GL_PIXEL_PACK_BUFFER
@@ -6190,13 +6203,18 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                                            unsigned int);
   static PFN_MAPBUFFER_PBO2 pMapBuf2 =
       (PFN_MAPBUFFER_PBO2)glfwGetProcAddress("glMapBuffer");
+  fsTag("proc-glMapBuffer");
   static PFN_UNMAPBUFFER_PBO2 pUnmapBuf2 =
       (PFN_UNMAPBUFFER_PBO2)glfwGetProcAddress("glUnmapBuffer");
+  fsTag("proc-glUnmapBuffer");
   static PFN_MAPBUFFERRANGE_PBO2 pMapRange2 =
       (PFN_MAPBUFFERRANGE_PBO2)glfwGetProcAddress("glMapBufferRange");
+  fsTag("proc-glMapBufferRange");
 
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  fsTag("pixelstore");
   size_t frameSize = (size_t)w * h * 4;
+  fsTag("pbo-alloc");
   // #1855R3: 回读GL_RGBA (dx11UpdateTexture流式纹理输入; RT内已是预乘值
   // — GL混合GL_ONE/INV_SRC_ALPHA, overlay像素着色器按预乘语义采样输出)
   if (pMapRange2 && pUnmapBuf2) {
@@ -6243,6 +6261,8 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   }
 
   pBindFBO(GL_FRAMEBUFFER, 0);
+  fsTag("readback");
+  s_fsTimed = true;
   return true;
 #else
   (void)pixelBuffer; (void)w; (void)h; (void)dt; (void)winW; (void)winH;
