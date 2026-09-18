@@ -899,6 +899,12 @@ const char* getLuaInjectsJson() {
             out += "}}";
         }
         out += ",\"gen\":" + std::to_string(g_injectGen);
+        // #1940R7(风主#8934"前10秒鱼大小统一"根治): 暴露注入重建在飞状态 —
+        // 非0=已投递待编译换装(reloadPrograms执行后clearInjectDirtyIfUnchanged
+        // 对账清0); 扩展出生门据此延到注入版编译+adopt完成后才放行出生
+        // (v40后体型分化全在lua注入GLSL, base版渲染=同尺寸原始模型小鱼)。
+        // 只读诊断追加字段, 无消费者时零影响。
+        out += ",\"inflightGen\":" + std::to_string(g_inflightInjectGen);
         // #1873R4: 诊断 — 已由真标记行接线的 hook 列表(空=标记行缺失/写错名 →
         // 注入代码永远不会被执行! 这是"注册成功但无任何效果"的静默失败唯一线索)
         out += ",\"matched\":[";
