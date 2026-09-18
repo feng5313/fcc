@@ -66,14 +66,17 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); 
 namespace {
 bool rpcShader(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "set_inject")) {
-        // args: {hook, code?} — code 缺省/null/空串 = 清除该 hook 注入
+        // args: {hook, code?, id?} — code 缺省/null/空串 = 清除该hook该属主;
+        // id (#8884) = 属主槽位(同hook多脚本并存, 缺省""=legacy单槽)
         std::string hook = args.value("hook", "");
         if (hook.empty()) {
             out["error"] = "set_inject: missing hook";
             return true;
         }
         std::string code = args.value("code", "");
-        unsigned gen = shaderMgr::setLuaInject(hook.c_str(), code.c_str());
+        std::string owner = args.value("id", "");
+        unsigned gen = shaderMgr::setLuaInject(hook.c_str(), code.c_str(),
+                                               owner.c_str());
         out["ok"] = true;
         out["gen"] = gen;
         out["cleared"] = code.empty();

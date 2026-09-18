@@ -806,6 +806,46 @@ static int l_file_exists(lua_State* L) {
     return 1;
 }
 
+// file_stat(path) → {mtime=unix秒, size=字节} or nil (#8884: 扩展资源指纹缓存,
+// 素材变更检测无需再读全文件; write_time精度=秒, 与资源热重载FileSig同语义)
+static int l_file_stat(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wlen <= 0) { lua_pushnil(L); return 1; }
+    std::wstring wpath(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fa) ||
+        (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    // FILETIME(100ns, 1601纪元) → unix秒
+    ULARGE_INTEGER ft;
+    ft.HighPart = fa.ftLastWriteTime.dwHighDateTime;
+    ft.LowPart = fa.ftLastWriteTime.dwLowDateTime;
+    long long mtime = (long long)((ft.QuadPart / 10000000ULL) - 11644473600ULL);
+    ULARGE_INTEGER sz;
+    sz.HighPart = fa.nFileSizeHigh;
+    sz.LowPart = fa.nFileSizeLow;
+    lua_createtable(L, 0, 2);
+    lua_pushinteger(L, (lua_Integer)mtime);
+    lua_setfield(L, -2, "mtime");
+    lua_pushinteger(L, (lua_Integer)sz.QuadPart);
+    lua_setfield(L, -2, "size");
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 2);
+    lua_pushinteger(L, (lua_Integer)st.st_mtime);
+    lua_setfield(L, -2, "mtime");
+    lua_pushinteger(L, (lua_Integer)st.st_size);
+    lua_setfield(L, -2, "size");
+#endif
+    return 1;
+}
+
 // ============================================================================
 // Music tag reader: extract TITLE and ARTIST from file tags
 // Supports: FLAC (Vorbis comment), MP3 (ID3v2), M4A/MP4 (atoms), OGG
@@ -2330,6 +2370,7 @@ static const luaL_Reg fcc_funcs[] = {
     // v30: async HTTP (pure-Lua coroutines + dedicated HTTP thread)
     {"http_async_start",l_http_async_start},
     {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
+    {"file_stat",l_file_stat},
     {"read_music_tags",l_read_music_tags},
     {"url_encode",l_url_encode},{"base64_decode",l_base64_decode},
     {"json_decode",l_json_decode},{"json_encode",l_json_encode},

@@ -600,6 +600,12 @@ public:
     // fence非阻塞探测上一拍GPU copy, 完成才回读刷新last*Alive_; 否则零阻塞沿用旧值。
     bool tryConsumeCompactCounters();
 
+    // #8884: 本系统是否正持有该program对象(MEM去重后主/FS共享同一对象,
+    // 热重载adopt方删除前互查 — 防删掉对方仍在用的共享program)
+    bool holdsProgram(unsigned int prog) const;
+    // #8884: 首帧update/render分段计时一次性开关(出鱼关键路径诊断)
+    bool firstFrameTimed_ = false;
+
     // 渲染粒子 (使用当前绑定的渲染后端)
     // textureAtlas: 纹理图集的GPU纹理句柄
     void render(uint32_t textureAtlas);
@@ -650,6 +656,15 @@ public:
     // [3]=slotsPeak(最大单鱼占用格数, 大鱼体轴分段指标) — 必须在owner线程
     // (GL上下文)调用 — RPC bio_stats 已路由
     int readBioStats(uint32_t outStats[4]) const;
+
+    // #1929 行为域6粒子状态dump (main+FS双系统诊断; RPC fish_dump 已路由):
+    // 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), 每鱼7 floats:
+    // x,y,z, vx,vy,vz, size(posSize.w) — 邻近感知/逃离/群游行为分析用
+    // maxScan=回读窗口上限(粒子数, 缺省8192 — 全池1M回读96MB既慢又易撞
+    // rpcOnOwnerSync 10s超时)
+    struct FishDumpRow { float x, y, z, vx, vy, vz, sz; int type; float tex; };
+    int readFishDump(std::vector<FishDumpRow>& out, int maxN = 512,
+                     int maxScan = 8192) const;
 
     // #1805诊断(临时, 跳变定位用): 回读全部type6鱼原始槽(每粒子24 floats) +
     // uniform快照块 + Snow emitter参数块 — VS鱼尺寸公式全部输入单源快照。

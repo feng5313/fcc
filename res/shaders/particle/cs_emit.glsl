@@ -46,16 +46,18 @@ uint rngState;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
 // 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
 #include "common/water_mask.glsl"
-// #1915+#8832 生物粒子空间管理系统 — 出生满格拒绝(网格槽位由cs_physics首帧claim):
-// 大鱼体轴分段覆盖格集任一4槽已满 → 重投(与水域rejection同构); 全败不出生
-// (配额归还下帧重试)。避免新生儿扎堆满格(分离力疏散负担+gridless计数)。
-uniform vec4 uBioGrid;     // x=enable(1=开) y=predation z=sizeRatio w=eatScale
+// #1915+#8832+#1929 生物粒子空间管理系统 — 出生空槽不足拒绝(网格槽位由
+// cs_physics首帧claim): 覆盖格集(≤2格)任一空槽数<该鱼每格槽位nSlot → 重投
+// (与水域rejection同构); 全败不出生(配额归还下帧重试)。避免新生儿扎堆满格
+// (分离力疏散负担+gridless计数)。
+uniform vec4 uBioGrid;     // x=enable(1=开) y=predation z=悬殊槽位倍率 w=eatScale
 uniform vec3 uBioGridMin;  // 网格域下界(=cs_physics同源env bounds)
 uniform vec3 uBioGridMax;  // 网格域上界
 #include "common/bio_grid.glsl"
-// 出生覆盖格集是否含满格(域外=false不限制 — 网格只管域内)。
-// lenB=渲染全长近似(psize×spScale×1.75×pxS, 物理帧按精确值重算claim — 预检
-// 只需保守近似); fwdB=体轴(出生速度方向)。
+// 出生覆盖格集是否空槽不足(域外=false不限制 — 网格只管域内)。
+// lenB=渲染全长近似(psize×spScale×1.75×pxS, 物理帧按fishBioLenF精确值重算
+// claim — 预检只需保守近似; 动态类型近似偏低=乐观预检, 首帧claim失败走
+// gridless疏散自愈); fwdB=体轴(出生速度方向)。
 float bioSpScaleE(uint fsvE){
     return (fsvE == 0u || fsvE == 5u) ? 1.00
          : (fsvE == 1u || fsvE == 6u) ? 2.60
@@ -66,8 +68,10 @@ bool bioBirthBlocked(vec3 posB, vec3 fwdB, float lenB){
     uint cellsB[BIO_SEGS];
     int  nB;
     if(!bioCoverCells(posB, fwdB, lenB, cellsB, nB)) return false;
+    int nCellB, nSlotB;
+    bioShapeOf(lenB, nCellB, nSlotB);
     for(int i = 0; i < nB; i++)
-        if(bioCellFull(cellsB[i], 0u)) return true;
+        if(bioCellFree(cellsB[i], 0u) < nSlotB) return true;
     return false;
 }
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
@@ -949,6 +953,9 @@ void main(){
     // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
     // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
     if(pt==6u) phaseW = 6.2831853 * rnd();
+    // #1929R3: 鱼typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
+    // 分量; 出生lightness无读者) — 0=哨兵未计时, >0=计时起点, <0=hunt触发时刻
+    if(pt==6u) p.typeColor.w = 0.0;
     // #1778(风主#8346问题1/2): 鱼(t6) extra.z=出生墙钟时间戳 — VS用
     // smoothstep(0,0.9,uTime+0.6-stamp)做纯尺寸渐变(1px→全尺寸)。
     // +0.6偏移编码: 保配额语义(全代码extra.z仅布尔">0.5=已计额"; 物理CS

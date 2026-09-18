@@ -510,6 +510,7 @@ using nlohmann::json;
 using particles::particleRunOnOwner;      // #1778-R6 owner线程路由
 using particles::onParticleOwnerThread;
 using particles::particleRouteActive;
+using particles::ownerFirstFrameDone;     // #8884: 首帧就绪(快失败判据)
 
 // ---- #1815: base64 解码(set_pixels 像素传输; JSON 路径对二进制不安全) ----
 static bool b64Decode(const std::string& in, std::vector<uint8_t>& out) {
@@ -567,9 +568,24 @@ template <typename T>
 static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
     if (onParticleOwnerThread() || !particleRouteActive())
         return f();
+    // #8884(风主"1秒出鱼"): worker part1(JIT哑帧)完成前不泵job队列 — 旧版
+    // 在此阻塞等10s超时(实测papers/fish启动探针各撞1次=GL就绪12s黑洞的
+    // 组成部分; 测试脚本高频轮询info甚至饿死lua worker=0鱼)。快失败返回
+    // 缺省值, 调用方(papers/fish均有重试)按既有节奏重试。
+    if (!ownerFirstFrameDone()) {
+        static std::atomic<int> s_skipLogged{0};
+        if (s_skipLogged.fetch_add(1) < 3)
+            dbgPrint("[particle] rpcOnOwnerSync: owner首帧未就绪, 快失败重试\n");
+        return failVal;
+    }
     auto pr = std::make_shared<std::promise<T>>();
     auto fut = pr->get_future();
-    particleRunOnOwner([pr, &f] { pr->set_value(f()); });
+    // #1929修复: f必须**值捕获** — 旧[&f]引用捕获在10s超时返回后, HTTP线程
+    // 栈上的调用方lambda销毁 → owner线程迟到执行job=悬垂std::function调用
+    // =UAF崩溃(实测粒子刷新线程c0000005, fish_dump大回读放大超时概率)。
+    // (注: f内部对调用方栈变量的引用捕获仍由各调用点自行保证安全 — 见
+    //  fish_dump的rows走shared_ptr)
+    particleRunOnOwner([pr, f] { pr->set_value(f()); });
     if (fut.wait_for(std::chrono::seconds(10)) == std::future_status::ready)
         return fut.get();
     dbgPrint("[particle] rpcOnOwnerSync timeout(10s) - owner not pumping, "
@@ -910,9 +926,35 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 out["defaults"] = args["defaults"];
         }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
+        // ★#8884(1秒出鱼): 段级整段声明+逐槽声明互踩=中间态翻转(整段先把
+        // 非均匀槽[256x512素材]翻成默认256x256, 逐槽再翻回) → 两次changed
+        // 排队relayout → A帧relayout虽"布局无变化"但窗口期排队+防御开销。
+        // 改: 有tex_slot_dims逐槽表时, 段级默认只声明**表未覆盖的槽**(逐槽
+        // 最终值原子落地, 稳态启动零changed零排队)。
+        bool hasSlotDims = args.contains("tex_slot_dims") &&
+                           args["tex_slot_dims"].is_array();
         if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
-            bool dec = g_particleTextures->declareDynSlotDims(
-                m->texBase, m->varCapacity, texSlotW, texSlotH);
+            bool dec = true;
+            if (hasSlotDims) {
+                const auto& dimsA = args["tex_slot_dims"];
+                int nA = std::min<int>((int)dimsA.size(), m->varCapacity);
+                for (int i = 0; i < m->varCapacity; i++) {
+                    bool covered = false;
+                    if (i < nA) {
+                        const auto& d = dimsA[i];
+                        if (d.is_array() && d.size() >= 2 &&
+                            d[0].get<int>() > 0 && d[1].get<int>() > 0)
+                            covered = true;
+                    }
+                    if (!covered)
+                        dec = g_particleTextures->declareDynSlotDims(
+                                  m->texBase + i, 1, texSlotW, texSlotH)
+                              && dec;
+                }
+            } else {
+                dec = g_particleTextures->declareDynSlotDims(
+                    m->texBase, m->varCapacity, texSlotW, texSlotH);
+            }
             out["tex_slot"] = dec ? json{{"w", texSlotW}, {"h", texSlotH}}
                                   : json{"error", "declare failed (range)"};
         }
@@ -981,6 +1023,41 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bool ok = reg.unregisterType(type);
         out["ok"] = ok;
         if (!ok) out["error"] = "type not registered";
+        return true;
+    }
+    // === #1873(#1929槽位尺寸错位自愈): declare_slot_dims — 已注册类型的
+    // 逐槽尺寸重声明(通用API) ===
+    // args: { type, dims=[[w,h]×variant] } — 与register_type的tex_slot_dims
+    // 同构; declareDynSlotDims幂等(尺寸变化自动排队relayout)。供扩展在
+    // 缓存重建/解析缺项自愈后修正槽声明, 无需unregister重注册(会清变体域)。
+    if (!strcmp(op, "declare_slot_dims")) {
+        int type = args.value("type", -1);
+        const TypeMeta* m = reg.getTypeMeta(type);
+        if (!m) {
+            out["ok"] = false;
+            out["error"] = "declare_slot_dims: type not registered";
+            return true;
+        }
+        if (!g_particleTextures || !args.contains("dims") ||
+            !args["dims"].is_array()) {
+            out["ok"] = false;
+            out["error"] = "declare_slot_dims: dims array required";
+            return true;
+        }
+        const auto& dims = args["dims"];
+        int n = std::min<int>((int)dims.size(), m->varCapacity);
+        int declared = 0;
+        for (int i = 0; i < n; i++) {
+            const auto& d = dims[i];
+            if (!d.is_array() || d.size() < 2) continue;
+            int dw = d[0].get<int>(), dh = d[1].get<int>();
+            if (dw <= 0 || dh <= 0) continue;
+            if (g_particleTextures->declareDynSlotDims(m->texBase + i, 1,
+                                                       dw, dh))
+                declared++;
+        }
+        out["ok"] = true;
+        out["declared"] = declared;
         return true;
     }
     // === #1873: set_panel_params — 更新已注册类型的面板参数声明(通用API) ===
@@ -2438,6 +2515,40 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         bioSys(g_particleSystem, out["main"]);
         bioSys(g_particleSystemFS, out["fs"]);
+        return true;
+    }
+
+    // === #1929 行为域6粒子状态dump — 邻近感知/逃离/群游行为诊断:
+    //   args: {fs?=false, max?=512} → fish=[{type,tex,x,y,z,vx,vy,vz,size}]
+    //   过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), main/FS按fs参数选择。
+    if (!strcmp(op, "fish_dump")) {
+        bool useFs = args.value("fs", false);
+        int maxN = args.value("max", 512);
+        if (maxN < 1 || maxN > 4096) maxN = 512;
+        ParticleSystem* ps = useFs ? g_particleSystemFS : g_particleSystem;
+        if (!ps) { out["error"] = "no particle system"; return true; }
+        // #1929: rows走shared_ptr值捕获 — 10s超时路径下HTTP线程栈变量不得被
+        // 迟到的owner job引用(悬垂=UAF); maxScan限制回读窗口(活鱼池前段,
+        // 96MB全池回读既慢又放大rpcOnOwnerSync超时概率)
+        auto rowsPtr = std::make_shared<std::vector<ParticleSystem::FishDumpRow>>();
+        bool ok = rpcOnOwnerSync<bool>([ps, maxN, rowsPtr]() -> bool {
+            ps->readFishDump(*rowsPtr, maxN, 8192);
+            return true;
+        }, false);
+        if (!ok) { out["error"] = "owner sync fail"; return true; }
+        json jf = json::array();
+        for (const auto& r : *rowsPtr) {
+            json j = json::object();
+            j["type"] = r.type;
+            j["tex"] = r.tex;
+            j["x"] = r.x; j["y"] = r.y; j["z"] = r.z;
+            j["vx"] = r.vx; j["vy"] = r.vy; j["vz"] = r.vz;
+            j["size"] = r.sz;
+            jf.push_back(std::move(j));
+        }
+        out["ok"] = true;
+        out["n"] = rowsPtr->size();
+        out["fish"] = std::move(jf);
         return true;
     }
 

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 #include <atomic>
@@ -145,6 +146,14 @@ std::mutex g_touchMtx;
 // 在缓存目录里预先放好的 vendor/renderer/GL_VERSION 字符串, 用于哈希避免跨驱动/跨设备复用
 std::string g_driverSig;
 
+// #8884: 进程内程序复用 — 同key(内容寻址)程序对象仅构建一次(主+FS两粒子
+// 系统同源源码各buildProgram一次, 旧版第二次重复磁盘读+glProgramBinary;
+// 共享ctx上程序对象跨系统安全: 每系统每帧dispatch前自设uniform)。
+// 失效: forgetProgram吊销(adopt换装删旧程序时调用) + 命中时glIsProgram
+// 兜底校验(shutdown等外部直接glDeleteProgram的悬垂防御)。
+std::map<std::string, unsigned int> g_memProgs;
+std::mutex g_memMtx;
+
 GLSC_GetProgramBinaryProc   pGetProgramBinary     = nullptr;
 GLSC_ProgramBinaryProc      pProgramBinary        = nullptr;
 
@@ -233,17 +242,28 @@ unsigned int tryLoadFromCache(const std::string& path) {
     uint32_t format = 0, length = 0;
     memcpy(&format, data.data(), 4);
     memcpy(&length, data.data() + 4, 4);
-    if ((size_t)length + 8 > data.size()) return 0;
+    if ((size_t)length + 8 > data.size()) {
+        // #8884诊断: 文件在但损坏 — 与"文件不存在"区分(跨ctx版本不匹配/
+        // 写入中断都会走到这, 历史上被当作MISS掩盖)
+        dbgPrint("[gl_shader_cache] LOADFAIL corrupt %s\n", path.c_str());
+        return 0;
+    }
 
     const void* payload = data.data() + 8;
     GLuint prog = glCreateProgram();
-    if (!prog) return 0;
+    if (!prog) {
+        dbgPrint("[gl_shader_cache] LOADFAIL noctx %s\n", path.c_str());
+        return 0;
+    }
     pProgramBinary(prog, format, payload, length);
 
     // glProgramBinary 后必须查询 LINK_STATUS 确认真正可用
     GLint ok = GL_FALSE;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (ok != GL_TRUE) {
+        // #8884诊断: blob被当前ctx拒绝(典型=保存方ctx与本ctx GL版本/格式
+        // 不一致) — 打印以便区分"MISS(无文件)"与"有文件加载失败"
+        dbgPrint("[gl_shader_cache] LOADFAIL rejected %s\n", path.c_str());
         glDeleteProgram(prog);
         return 0;
     }
@@ -382,6 +402,19 @@ unsigned int buildProgram(const char* name,
         std::lock_guard<std::mutex> lk(g_touchMtx);
         g_touchedKeys.insert(key);  // #1631 B4: 记录在案（pruneOrphans 判活）
     }
+    // 0) #8884: 进程内复用 — 同key程序已存在且仍有效 → 直接返回同一对象
+    {
+        std::lock_guard<std::mutex> lk(g_memMtx);
+        auto it = g_memProgs.find(key);
+        if (it != g_memProgs.end()) {
+            if (it->second != 0 && glIsProgram(it->second)) {
+                dbgPrint("[gl_shader_cache] MEM %s (%s)\n",
+                         name ? name : "?", key.c_str());
+                return it->second;
+            }
+            g_memProgs.erase(it);   // 悬垂(外部已删): 吊销后走正常构建
+        }
+    }
     // #8857(风主#8874"失败toast报具体错误"): lastBuildError 改粘性 — 仅在
     // 失败时覆写, 成功不清空。旧"每次构建前清空"在批量构建(13程序)中把
     // 先失败程序的infoLog擦掉, 调用方(hot_reload失败上报/系统级setReloadError)
@@ -392,6 +425,10 @@ unsigned int buildProgram(const char* name,
     if (g_supported) {
         if (unsigned int prog = tryLoadFromCache(path)) {
             g_hits.fetch_add(1);
+            {   // #8884: 记入进程内复用表
+                std::lock_guard<std::mutex> lk(g_memMtx);
+                g_memProgs[key] = prog;
+            }
             dbgPrint("[gl_shader_cache] HIT %s (%s)\n", name ? name : "?", key.c_str());
             return prog;
         }
@@ -401,6 +438,10 @@ unsigned int buildProgram(const char* name,
     g_misses.fetch_add(1);
     unsigned int prog = buildByCompile(stageCount, shaderTypes, shaderSources);
     if (!prog) return 0;
+    {   // #8884: 记入进程内复用表
+        std::lock_guard<std::mutex> lk(g_memMtx);
+        g_memProgs[key] = prog;
+    }
 
     // 3) 写 cache (失败不影响返回)
     if (g_supported) {
@@ -419,6 +460,16 @@ unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* f
     unsigned int types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
     const char* srcs[2] = { vsSrc, fsSrc };
     return buildProgram(name, 2, types, srcs);
+}
+
+// #8884: 吊销进程内复用条目(调用方删除program对象时同步调用, 防悬垂)
+void forgetProgram(unsigned int prog) {
+    if (!prog) return;
+    std::lock_guard<std::mutex> lk(g_memMtx);
+    for (auto it = g_memProgs.begin(); it != g_memProgs.end();) {
+        if (it->second == prog) it = g_memProgs.erase(it);
+        else ++it;
+    }
 }
 
 unsigned int buildProgramCS(const char* name, const char* csSrc) {
@@ -464,19 +515,24 @@ int errorCount() {
     return g_errorCount;
 }
 
-// #1631 B4: 清理孤儿缓存 — 删除 g_cacheDir 下本次进程未使用过的 .bin。
-// 内容寻址缓存（key=源码+驱动指纹SHA1）在源码变更后会产生旧hash孤儿文件，
-// 增量重建模式下无人清理会无限累积；gen-shader-cache 流程结束时调用。
+// #1631 B4→#8884(语义重构): 清理陈旧缓存。
+// 旧实现"删除本次进程未touch过的.bin"在多场景/多扩展现实下是错的:
+// gen只跑默认场景, 运行期会按sidecar/扩展注入生成**同族不同key**的变体
+// (emit/physics每场景不同注入=不同SHA1)与懒加载程序 — gen碰不到≠孤儿,
+// 误删后每次安装/构建首跑必冷编译(#8884"每次几十秒才出鱼"结构性根因)。
+// 新语义: 按文件年龄淘汰(>7天未改动才删)。源码变更产生的旧hash孤儿
+// 仍会老化出局, 增长有界; 运行期写入的有效bin永不被构建流程误删。
 // 返回删除的文件数。
 int pruneOrphans() {
     if (g_cacheDir.empty()) return 0;
     int removed = 0;
     namespace fs = std::filesystem;
-    std::set<std::string> touched;   // #8857: 锁内快照(与并发build不竞争)
-    {
-        std::lock_guard<std::mutex> lk(g_touchMtx);
-        touched = g_touchedKeys;
-    }
+    namespace chrono = std::chrono;
+    // 7天阈值: 覆盖"源码高频迭代期旧hash堆积"清理需求, 同时保证
+    // 同一台机器近一周内任何场景/分辨率组合写入的bin全部保留。
+    using FTime = fs::file_time_type;
+    const FTime::duration kMaxAge = std::chrono::hours(24 * 7);
+    FTime now = FTime::clock::now();
     std::error_code ec;
     for (auto it = fs::directory_iterator(g_cacheDir, ec);
          it != fs::directory_iterator(); it.increment(ec)) {
@@ -484,12 +540,15 @@ int pruneOrphans() {
         if (!it->is_regular_file(ec)) continue;
         auto p = it->path();
         if (p.extension() != ".bin") continue;
-        std::string stem = p.stem().string();
-        // 文件名格式: <safeName>_<sha1>.bin — 本次会话 touched 集合按完整 stem 匹配
-        if (touched.count(stem)) continue;
+        auto lwt = fs::last_write_time(p, ec);
+        if (ec) continue;
+        if (now - lwt < kMaxAge) continue;   // 未过期: 保留(可能被其他场景使用)
         if (fs::remove(p, ec)) {
             removed++;
-            dbgPrint("[gl_shader_cache] prune orphan %s\n", stem.c_str());
+            dbgPrint("[gl_shader_cache] prune aged %s\n",
+                     p.stem().string().c_str());
+        } else {
+            ec.clear();
         }
     }
     return removed;

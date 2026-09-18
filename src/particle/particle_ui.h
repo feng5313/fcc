@@ -29,6 +29,14 @@ bool onParticleOwnerThread();      // 当前是否owner线程(未设置=true, le
 bool particleRouteActive();        // 是否已启用路由(worker模式)
 void particleRunOnOwner(std::function<void()> f);   // owner直跑/否则投递
 
+// #8884(风主"1秒出鱼"): owner首帧就绪信号 — worker part1(JIT哑帧)+首帧
+// 完成前false; legacy模式init完成即置位。消费方:
+// ①hot_reload particles组派发: false时跳过(改期重试, 脏标记保留) —
+//   启动期bg共享ctx编译与JIT哑帧驱动级互踩=part1-A 9s黑洞根因;
+// ②rpcOnOwnerSync: false时快失败返回缺省值(免owner不泵期10s阻塞黑洞)。
+bool ownerFirstFrameDone();
+void setOwnerFirstFrameDone();
+
 
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {
