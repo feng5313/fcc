@@ -730,7 +730,7 @@ void pollHotReload() {
 int pollEvents(std::vector<std::string>& changedRelPaths,
                std::vector<std::string>& outGroups) {
     double now = nowSec();
-    if (now - g_evtLastPoll < 0.25) return 0;   // 独立节流 250ms
+    if (now - g_evtLastPoll < 0.15) return 0;   // 独立节流 #1939: 250→150ms
     g_evtLastPoll = now;
     std::vector<GroupEntry> toRebuild;
     {
@@ -743,7 +743,7 @@ int pollEvents(std::vector<std::string>& changedRelPaths,
         // 逐hook提交合并为一次重建)
         bool newActivity = fileActivity || (g_injectGen != g_evtLastInjectGen);
         if (newActivity) {
-            g_evtQuietUntil = now + 0.5;
+            g_evtQuietUntil = now + 0.25;   // #1939: 0.5→0.25s(2s热重载链路)
             g_evtLastInjectGen = g_injectGen;
         }
         if (now < g_evtQuietUntil) return 0;    // 静默期内: 等写盘稳定
@@ -753,7 +753,7 @@ int pollEvents(std::vector<std::string>& changedRelPaths,
         for (auto& t : toRebuild) outGroups.push_back(t.name);
         g_version.fetch_add(1);
         g_reloadCount++;
-        g_evtCooldownUntil = now + 10.0;        // #8857: 10s冷却防微小变化反复重载
+        g_evtCooldownUntil = now + 1.2;        // #1939: 10→1.2s冷却(2s链路; #8857原10s防抖过当)
     }
     return 1;
 }

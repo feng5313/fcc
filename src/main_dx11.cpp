@@ -1337,6 +1337,32 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
         cliPrint("Grace drain: %d late lua job(s) consumed\n", drainedTotal);
     }
 
+    // ---- 5c. #1939(RC5): 法线槽驻场管线驱动 — lua侧buildNormalSlot按
+    // on_update的t节流0.15s/变体逐个计算+set_pixels异步上传(36×~40ms);
+    // 旧版j-loop只泵~1.2s模拟t(~8槽)即收 → atlas cache恒缺法线槽数据,
+    // 安装后首跑每进程重算36次Sobel+上传。此处泵模拟t前进(0.25/步×120步
+    // =30s模拟域, 覆盖36×0.15s节流+重试余量), 排水+冲刷+周期render推进
+    // pending贴图并入atlas CPU缓冲; 步骤6的cache落盘在其后=法线槽一并入cache。
+    {
+      double nP0 = platformGetTime();
+      for (int iN = 0; iN < 120; iN++) {
+        drainJobs();
+        plugins().update(300.0 + (double)iN * 0.25);
+        if (particles::g_particleTextures)
+          particles::g_particleTextures->flushPendingUploads();
+        if ((iN % 10) == 9 && particles::g_particleSystem) {
+          particles::g_particleSystem->update(1.0f / 60.0f);
+          particles::g_particleSystem->render(
+              particles::g_particleTextures
+                  ? particles::g_particleTextures->getTextureHandle()
+                  : 0);
+        }
+        Sleep(25);
+      }
+      cliPrint("Normal-slot pump done (%.0f ms)\n",
+               (platformGetTime() - nP0) * 1000.0);
+    }
+
     cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
              glShaderCache::hitCount(), glShaderCache::missCount(),
              (platformGetTime() - tg0) * 1000.0);
@@ -2962,6 +2988,34 @@ int main(int argc, char **argv) {
                 dbgPrint("[Z6c] 热重载后台GL窗口创建失败(particles组走兜底)\n");
             }
         }
+        // #1939(RC2b 根治emit双key): initParticleUI前有界等待lua插件扫描完成
+        // — plugins().load(主线程L3804)的扫描线程同步执行auto-scripts(fish/papers
+        // 的load期set_inject直落shaderMgr, 不经owner队列), 未等就init会先建
+        // "无注入版"程序, 注入落地后按injectGen对账重建=双key双编译+首用JIT。
+        // 等待期间顺带排水job队列(gen同款模式; rpcOnOwnerSync在ownerFirstFrame
+        // Done前本就快失败, 无死锁); 超时(插件目录损坏/扫描极慢)则照旧走对账兜底。
+        {
+          int wMs = 0;
+          while (!plugins().pluginsScanned() && wMs < 2500 && !s_pwStop) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            wMs += 10;
+            std::vector<std::function<void()>> jobs;
+            {
+              std::lock_guard<std::mutex> lk(s_pwMtx);
+              jobs.swap(s_pwJobs);
+            }
+            for (auto& j : jobs) {
+              try {
+                j();
+              } catch (...) {
+                dbgPrint("[fcc] #1939 scan-wait job异常(忽略)\n");
+              }
+            }
+          }
+          if (wMs >= 10)
+            dbgPrint("[Z6c t=%6.0fms] #1939 lua扫描等待完成(%dms, scanned=%d)\n",
+                     zms(), wMs, (int)plugins().pluginsScanned());
+        }
         bool ok = (imgl3wInit() == 0 &&
                    particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
         if (!ok) {
@@ -3149,6 +3203,13 @@ int main(int argc, char **argv) {
         // #8884: 首帧就绪 — 热重载派发恢复(此后bg编译不再与JIT哑帧互踩),
         // 同步RPC恢复正常阻塞语义
         particles::setOwnerFirstFrameDone();
+        // #1939(RC4): hit-rgn gate提前到B帧后解除 — 旧版持续到part2 phys
+        // warmup完成(JIT期~4.5s→拖图显示缺失9.3s); source-first+驱动缓存热后
+        // part2虽快(~百ms), 但gate语义应只覆盖"GPU可能被锁"的A/B哑帧窗口,
+        // 鱼可见即恢复交互(拖图/区域更新); part2剩余warmup在worker线程,
+        // DX合成不受影响。
+        setHitRgnDeferred(false);
+        invalidateHitRegionCache();     // gate期间漏设区域→下一帧补设
         // ---- 帧循环: 一次性jobs优先, 帧参数次之; 进程退出由TerminateProcess ----
         // 主循环contentReady即post(松弛gate), 首帧post通常早于part1完成 →
         // part1结束即渲染正确RT尺寸首帧(render JIT ~320ms在此付), 鱼与出图同屏
@@ -3238,9 +3299,8 @@ int main(int argc, char **argv) {
             if (wantWaterW && particles::g_particleUI)
               particles::g_particleUI->ensureWaterRippleParticle();
             s_pwReady.store(true);
-            setHitRgnDeferred(false);
-            invalidateHitRegionCache();   // gate期间漏设区域→下一帧补设
-            dbgPrint("[Z6c t=%6.0fms] part2完成(phys JIT %.0fms+就绪) → 鱼群开游\n",
+            // #1939: gate已提前至part1-B帧后解除(RC4), 此处无需再动
+            dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游\n",
                      zms(), (platformGetTime() - p2t0) * 1000.0);
           }
         }
@@ -3278,6 +3338,14 @@ int main(int argc, char **argv) {
 #endif
       double t0 = platformGetTime();
       glfwMakeContextCurrent(win);
+      // #1939(RC2b): 与worker路径同款 — init前等lua扫描(auto-scripts注入
+      // 先落地, 免"无注入版先建再重建"双key); legacy无owner路由, lua的粒子
+      // RPC内联执行无死锁, 纯等待即可。
+      {
+        int wMs = 0;
+        while (!plugins().pluginsScanned() && wMs < 2500)
+          std::this_thread::sleep_for(std::chrono::milliseconds(10)), wMs += 10;
+      }
       bool ok = (imgl3wInit() == 0 &&
                  particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
       glfwMakeContextCurrent(nullptr);

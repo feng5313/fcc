@@ -518,7 +518,7 @@ void extScan(double now) {
     }
     for (auto& kv : cur)
         if (!s_extSnap.count(kv.first)) s_extSnap[kv.first] = kv.second;
-    if (newChange) s_extQuietUntil = now + 0.5;   // 仅新变化顺延静默窗
+    if (newChange) s_extQuietUntil = now + 0.25;   // #1939: 静默窗0.5→0.25s(2s内完成链路)
     if (s_extPend.empty() || now < s_extQuietUntil ||
         now < s_extCooldownUntil)
         return;
@@ -568,13 +568,13 @@ void extScan(double now) {
                  pkg.c_str(), scripts.size(), (long long)id);
     }
     s_extPend.clear();
-    s_extCooldownUntil = now + 10.0;   // #8857: 10s冷却
+    s_extCooldownUntil = now + 1.2;   // #1939: 冷却10→1.2s(#8857原值防抖; 2s链路要求)
 }
 
 // ---------------------------------------------------------------- watcher
 void watchLoop() {
     while (s_run.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // #1939: 250→150ms(2s检测链)
         if (!s_run.load()) break;
         double now = nowSec();
         std::vector<std::string> files, groups;

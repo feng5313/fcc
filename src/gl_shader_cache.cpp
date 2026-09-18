@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -156,6 +158,14 @@ std::mutex g_memMtx;
 
 GLSC_GetProgramBinaryProc   pGetProgramBinary     = nullptr;
 GLSC_ProgramBinaryProc      pProgramBinary        = nullptr;
+
+// #1939(风主"1秒出鱼"): 源码编译优先模式 — 默认开。
+// 实证: glProgramBinary直载虽快(~35ms)但程序首次dispatch必付驱动IL→SASS
+// JIT(每进程每specialization 3~4.5s, 主+FS双系统~10s串行=启动黑洞/卡顿根因);
+// 源码编译的程序SASS由NV驱动盘缓存(GLCache)承载, 命中时编译快且首次
+// dispatch零JIT。gen期(build/install)全量源码编译即暖驱动缓存(机器级共享)。
+// FCC_GLBIN=1 恢复旧binary直载路径(其它厂商驱动/GLCache不可用环境兜底)。
+static bool g_sourceFirst = true;
 
 void detectSupport() {
     g_supported = false;
@@ -357,6 +367,10 @@ void init() {
     if (g_inited) return;
     g_inited = true;
 
+    // #1939: 源码优先模式环境开关(FCC_GLBIN=1 → 旧binary直载行为)
+    if (const char* v = getenv("FCC_GLBIN"))
+        if (*v && atoi(v) == 1) g_sourceFirst = false;
+
     // 通过 imgl3w 拿 program binary 扩展入口 (loader 没内置, 手动 getProcAddress)
     pGetProgramBinary = (GLSC_GetProgramBinaryProc)imgl3wGetProcAddress("glGetProgramBinary");
     pProgramBinary    = (GLSC_ProgramBinaryProc)imgl3wGetProcAddress("glProgramBinary");
@@ -365,9 +379,9 @@ void init() {
     g_driverSig = driverSignature();
     detectSupport();
 
-    dbgPrint("[gl_shader_cache] dir=%s supported=%d formats=%zu driver=%s\n",
+    dbgPrint("[gl_shader_cache] dir=%s supported=%d formats=%zu driver=%s mode=%s\n",
              g_cacheDir.c_str(), (int)g_supported, g_binaryFormats.size(),
-             g_driverSig.c_str());
+             g_driverSig.c_str(), g_sourceFirst ? "source-first" : "binary-load");
 }
 
 void setCacheDir(const char* dir) {
@@ -422,38 +436,53 @@ unsigned int buildProgram(const char* name,
     // 粘性串仅在失败路径被读取。
 
     // 1) 尝试命中
-    if (g_supported) {
+    // #1939: source-first模式跳过binary直载 — blob加载快但首次dispatch必付
+    // 驱动IL→SASS JIT(每进程~10s串行); 源码编译在驱动GLCache热时同样快且
+    // 零JIT。blob读写仅在FCC_GLBIN=1(legacy)模式下进行。
+    if (g_supported && !g_sourceFirst) {
         if (unsigned int prog = tryLoadFromCache(path)) {
             g_hits.fetch_add(1);
             {   // #8884: 记入进程内复用表
                 std::lock_guard<std::mutex> lk(g_memMtx);
                 g_memProgs[key] = prog;
             }
-            dbgPrint("[gl_shader_cache] HIT %s (%s)\n", name ? name : "?", key.c_str());
+            dbgPrint("[gl_shader_cache] HIT %s (%s)\n", name ? name : "?" , key.c_str());
             return prog;
         }
     }
 
     // 2) 未命中 → 编译 + 链接
-    g_misses.fetch_add(1);
-    unsigned int prog = buildByCompile(stageCount, shaderTypes, shaderSources);
-    if (!prog) return 0;
-    {   // #8884: 记入进程内复用表
-        std::lock_guard<std::mutex> lk(g_memMtx);
-        g_memProgs[key] = prog;
-    }
-
-    // 3) 写 cache (失败不影响返回)
-    if (g_supported) {
-        if (saveToCache(path, prog)) {
-            dbgPrint("[gl_shader_cache] MISS→WRITE %s (%s)\n", name ? name : "?", key.c_str());
-        } else {
-            dbgPrint("[gl_shader_cache] MISS→NOWRITE %s (%s)\n", name ? name : "?", key.c_str());
+    {
+        // #1939: 源码编译计时(诊断驱动GLCache健康度 — 冷缓存时physics级
+        // 大程序可达数十秒, 热时应<300ms; 超阈值打印提示重跑gen暖缓存)
+        auto tC0 = std::chrono::steady_clock::now();
+        g_misses.fetch_add(1);
+        unsigned int prog = buildByCompile(stageCount, shaderTypes, shaderSources);
+        double cMs = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - tC0).count();
+        if (!prog) return 0;
+        if (g_sourceFirst && cMs > 500.0)
+            dbgPrint("[gl_shader_cache] SRC slow %s %.0fms (driver cache cold? "
+                     "run --gen-shader-cache to warm)\n",
+                     name ? name : "?", cMs);
+        else
+            dbgPrint("[gl_shader_cache] SRC %s %.1fms\n", name ? name : "?", cMs);
+        {   // #8884: 记入进程内复用表
+            std::lock_guard<std::mutex> lk(g_memMtx);
+            g_memProgs[key] = prog;
         }
-    } else {
-        dbgPrint("[gl_shader_cache] MISS→NOCACHE_DRV %s\n", name ? name : "?");
+
+        // 3) 写 cache (失败不影响返回; 仅legacy binary模式 — source-first下
+        //    blob无消费者, 免除每次启动的getProgramBinary序列化+盘写开销)
+        if (g_supported && !g_sourceFirst) {
+            if (saveToCache(path, prog)) {
+                dbgPrint("[gl_shader_cache] MISS→WRITE %s (%s)\n", name ? name : "?", key.c_str());
+            } else {
+                dbgPrint("[gl_shader_cache] MISS→NOWRITE %s (%s)\n", name ? name : "?", key.c_str());
+            }
+        }
+        return prog;
     }
-    return prog;
 }
 
 unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* fsSrc) {

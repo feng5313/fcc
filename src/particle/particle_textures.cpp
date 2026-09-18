@@ -1637,7 +1637,17 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
 }
 
 bool ParticleTextureManager::loadAtlasCache(const char* path) {
+    // #1939: fopen/fread瞬态失败重试(实测一次"无Atlas cache"但文件完好 —
+    // Defender/搜索索引器对新写大文件(53MB)的句柄竞争可致短暂打不开);
+    // 重试1次(100ms间隔), 仍失败才走按需重生成(原有降级语义不变)。
     FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        Sleep(100);
+        fp = fopen(path, "rb");
+        if (!fp)
+            dbgPrint("[ptex] atlas cache fopen失败 err=%lu (重试后)\n",
+                     GetLastError());
+    }
     if (!fp) return false;
 
     uint32_t magic = 0, version = 0;
