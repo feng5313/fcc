@@ -379,7 +379,9 @@ local function submitShaders()
       oks[k] = false
       gens[k] = "?"
     else
-      local r = fcc.rpc("shader", "set_inject", { hook = it.hook, code = it.code })
+      local r = fcc.rpc("shader", "set_inject", { hook = it.hook, code = it.code,
+        -- #8884: 属主槽位 — 与鱼缸扩展(同hook)互不覆盖, 各自独立拼接
+        id = "papers" })
       oks[k] = type(r) == "table" and r.ok == true
       gens[k] = (r and r.gen) and r.gen or "?"
     end

@@ -1542,7 +1542,14 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         // 出生采样/水域rejection/初速全部由cs_emit GPU单源执行(旧cpuBurstEmitFish
         // CPU复刻路径已删 — 双源不同步=出生在mask外根因); waitMask场景等
         // 水面mask就绪帧才消费(burst必经水域采样, 杜绝屏外/岸上出生)
-        if (!dead && em.type == (int)ParticleType::Snow && gpuBurstPending_ > 0 &&
+        // #8884: 扩展到动态鱼类行为域6(鱼缸) + variantDomainCount>0出生门开
+        // 才消费(门未开时cs_emit拒生=burst白吞, 保留pending下帧重试)
+        bool fishLikeBurst =
+            em.type == (int)ParticleType::Snow ||
+            ((int)em.type >= (int)ParticleType::Count &&
+             ParticleRegistry::instance().behaviorOf((int)em.type) == 6);
+        if (!dead && fishLikeBurst && gpuBurstPending_ > 0 &&
+            ParticleRegistry::instance().variantDomainCount((int)em.type) > 0 &&
             (!gpuBurstWaitMask_ || waterMaskActive_)) {
             int burstN = std::min(gpuBurstPending_, std::max(em.maxParticles, 1));
             if (emitThisFrame < burstN) emitThisFrame = burstN;
@@ -1773,6 +1780,17 @@ void ParticleSystem::update(float dt) {
     // #1778 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —
     // 出图后卡死监控 (warmup缺位时驱动SASS JIT会在这里爆~2s冻结)
     auto updClock0 = std::chrono::steady_clock::now();
+    // #8884: 首帧分段计时(一次性, 每系统一次) — 出鱼关键路径构成定位
+    // (part1-A哑帧3.3s之谜: 区分defrag/phys懒载/emit/compact/回读各占多少)
+    const bool tFirst = !firstFrameTimed_;
+    auto tMs = [&]() {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - updClock0)
+            .count();
+    };
+    auto tTag = [&](const char* tag) {
+        if (tFirst) dbgPrint("[updT] %s %.0fms\n", tag, tMs());
+    };
 
 // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
     // ensureCapacity(recommendedCapacity());
@@ -1834,6 +1852,7 @@ void ParticleSystem::update(float dt) {
     // = 30万槽泄漏+壳弹冻结配额泄漏(停止发射)+冻结群整批隐现(同步频闪) — 本Pass根治:
     //   liveCount替代伪active(窗口反馈假平衡消灭), maxLiveSlot作窗口回落硬下限,
     //   uDefragBudget低索引聚集(分配不再散布全窗, 窗口随粒子消亡自然回落)。
+    tTag("pre-defrag");
     if (gpu_->defragProgram && csRangeFloor_ > 0) {
         glUseProgram(gpu_->defragProgram);
         uint32_t zeros[2] = {0, 0};
@@ -1865,11 +1884,13 @@ void ParticleSystem::update(float dt) {
     // 在主循环前退出, 两条warmup调用均未执行)physicsProgram恒0 → glUseProgram(0)
     // + dispatch 静默no-op = e2e全部物理测试在"无物理"下运行(鱼静止/鼠标交互
     // 失效假FAIL)。update()首帧自愈懒加载; 失败则跳过本帧物理(发射/渲染不受累)。
+    tTag("post-defrag");
     if (!gpu_->physicsProgram) {
         gpu_->physicsProgram =
             glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
         dbgPrint("[particles] physics程序update懒加载: prog=%d\n",
                  (int)gpu_->physicsProgram);
+        tTag("phys-load");
     }
     if (!gpu_->physicsProgram) return;
     glUseProgram(gpu_->physicsProgram);
@@ -2224,8 +2245,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // UBO/绑定/uniform照常(零成本); 仅启动收尾几秒内使用, 期间kill脉冲
         // 恒零(applySettingsList的killAll走renderToPixels直清, 非本处flag)
         if (!physDeferred_) {
+            tTag("pre-phys-dispatch");
             myDispatchCompute(numGroups, 1, 1);
             myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+            tTag("post-phys-dispatch");
         }
     }
 
@@ -2301,6 +2324,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     // 索引max — 完整覆盖"下帧仍存在的粒子"的索引上界), [82]=liveCount (defrag真活数,
     // 替代 max-free 伪active: 旧公式把窗外死槽全当活 → 窗口~700k假平衡永不回落)。
     // 供下帧 uploadEmitterData: floor=max(computed, maxLive+64) — 窗口永不切活粒子。
+    tTag("post-emit");
     {
         uint32_t hb[2] = {0, 0};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
@@ -2497,6 +2521,10 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
         }
     }
 
+    if (tFirst) {
+        tTag("update-end");
+        firstFrameTimed_ = true;
+    }
     glUseProgram(0);
 }
 
@@ -2879,20 +2907,31 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
             return true;
         }
     }
+    // #8884(根因修复): MEM去重后 buildProgram 产物可能是本系统或另一系统
+    // **正在使用的同一对象** — 丢弃前互查, 在用则交还持有方(不删);
+    // 无人持有才 forget+delete。
     auto cleanup = [&n]() {
-        if (n.physics) glDeleteProgram(n.physics);
-        if (n.emit) glDeleteProgram(n.emit);
-        if (n.defrag) glDeleteProgram(n.defrag);
-        if (n.compact) glDeleteProgram(n.compact);
-        if (n.sort) glDeleteProgram(n.sort);
-        if (n.bbSort) glDeleteProgram(n.bbSort);
-        if (n.fillSentinel) glDeleteProgram(n.fillSentinel);
-        if (n.render) glDeleteProgram(n.render);
-        if (n.mesh) glDeleteProgram(n.mesh);
-        if (n.rain) glDeleteProgram(n.rain);
-        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
-        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
-        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        ParticleSystem* sys[2] = {g_particleSystem, g_particleSystemFS};
+        auto discard = [&](unsigned int prog) {
+            if (!prog) return;
+            for (ParticleSystem* s : sys)
+                if (s && s->holdsProgram(prog)) return;   // 在用: 不删
+            glShaderCache::forgetProgram(prog);
+            glDeleteProgram(prog);
+        };
+        discard(n.physics);
+        discard(n.emit);
+        discard(n.defrag);
+        discard(n.compact);
+        discard(n.sort);
+        discard(n.bbSort);
+        discard(n.fillSentinel);
+        discard(n.render);
+        discard(n.mesh);
+        discard(n.rain);
+        discard(n.rippleDrop);
+        discard(n.rippleUpdate);
+        discard(n.rippleRender);
         n = ReloadProgs{};
     };
     std::string sPhys, sEmit, sDefrag, sCompact, sSort, sBbSort, sFill,
@@ -2969,6 +3008,22 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
     return true;
 }
 
+// #8884: 本系统是否正持有该program对象(供热重载adopt/cleanup互查 —
+// glShaderCache MEM去重后主/FS两系统可能共享同一program对象)
+bool ParticleSystem::holdsProgram(unsigned int prog) const {
+    if (!prog) return false;
+    if (gpu_) {
+        if (gpu_->physicsProgram == prog || gpu_->emitProgram == prog ||
+            gpu_->defragProgram == prog || gpu_->compactProgram == prog ||
+            gpu_->sortProgram == prog || gpu_->bbSortProgram == prog ||
+            gpu_->fillSentinelProgram == prog || gpu_->renderProgram == prog)
+            return true;
+    }
+    return meshProgram_ == prog || rainProgram_ == prog ||
+           rippleDropProgram_ == prog || rippleUpdateProgram_ == prog ||
+           rippleRenderProgram_ == prog;
+}
+
 // #8857: 换装 — 仅粒子owner线程调用 (pw job); 校验→采纳新→删除旧, 失败保留旧。
 void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     // #8857: buildReloadProgs"内容未变"跳过产物(handles全0)且签名与当前
@@ -2984,94 +3039,102 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
             return;
         }
     }
+    // #8884: 失败丢弃与adopt同规则 — MEM产物可能是任一系统在用对象, 互查防误删
+    auto discardN = [&n]() {
+        ParticleSystem* sys[2] = {g_particleSystem, g_particleSystemFS};
+        auto one = [&](unsigned int prog) {
+            if (!prog) return;
+            for (ParticleSystem* s : sys)
+                if (s && s->holdsProgram(prog)) return;
+            glShaderCache::forgetProgram(prog);
+            glDeleteProgram(prog);
+        };
+        one(n.physics); one(n.emit); one(n.defrag); one(n.compact);
+        one(n.sort); one(n.bbSort); one(n.fillSentinel); one(n.render);
+        one(n.mesh); one(n.rain);
+        one(n.rippleDrop); one(n.rippleUpdate); one(n.rippleRender);
+        n = ReloadProgs{};
+    };
     if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
         !n.bbSort || !n.fillSentinel || !n.render) {
         lastReloadOk_.store(false);   // #1822: 编译状态回报(lua注入验证)
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
-        if (n.physics) glDeleteProgram(n.physics);
-        if (n.emit) glDeleteProgram(n.emit);
-        if (n.defrag) glDeleteProgram(n.defrag);
-        if (n.compact) glDeleteProgram(n.compact);
-        if (n.sort) glDeleteProgram(n.sort);
-        if (n.bbSort) glDeleteProgram(n.bbSort);
-        if (n.fillSentinel) glDeleteProgram(n.fillSentinel);
-        if (n.render) glDeleteProgram(n.render);
-        if (n.mesh) glDeleteProgram(n.mesh);
-        if (n.rain) glDeleteProgram(n.rain);
-        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
-        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
-        if (n.rippleRender) glDeleteProgram(n.rippleRender);
-        n = ReloadProgs{};
+        discardN();
         return;
     }
     if ((meshProgram_ || meshTotalVerts_ > 0) && !n.mesh) {
         lastReloadOk_.store(false);   // #1822
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
-        if (n.mesh) glDeleteProgram(n.mesh);
-        if (n.rain) glDeleteProgram(n.rain);
-        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
-        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
-        if (n.rippleRender) glDeleteProgram(n.rippleRender);
-        n = ReloadProgs{};
+        discardN();
         return;
     }
     if (rainProgram_ && !n.rain) {
         lastReloadOk_.store(false);   // #1822
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
-        if (n.rain) glDeleteProgram(n.rain);
-        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
-        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
-        if (n.rippleRender) glDeleteProgram(n.rippleRender);
-        n = ReloadProgs{};
+        discardN();
         return;
     }
-    if (rippleSimReady_ && (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender)) {
+    // #8884(竞争修复): wantRipple在bg构建期读取, rippleSimReady_在owner
+    // adopt期读取 — part2 ensureRippleSim恰好落在两时点之间时(实测启动
+    // ~1.7s), n.ripple*=0但sim已就绪=假"编译失败"(误报toast#8874+错误
+    // 状态)。未构建≠失败: 静默保留旧program(内容若真变了, 稍后inject
+    // 重派发会带上ripple重建)。
+    if (rippleSimReady_ && n.rippleDrop && n.rippleUpdate && n.rippleRender) {
+        // 全部已建且成功 → 正常采纳(上方swapProg)
+    } else if (n.rippleDrop || n.rippleUpdate || n.rippleRender) {
+        // 部分构建=真编译失败(buildReloadProgs已拦截, 防御性兜底)
         lastReloadOk_.store(false);   // #1822
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
-        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
-        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
-        if (n.rippleRender) glDeleteProgram(n.rippleRender);
-        n = ReloadProgs{};
+        discardN();
         return;
-    }
+    } // else: 未构建(wantRipple=false) → 保留旧, 静默跳过
     // 全部成功 → 采纳新, 删除旧
-    if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
-    if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
-    if (gpu_->defragProgram) glDeleteProgram(gpu_->defragProgram); // #1766-R6
-    if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
-    if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
-    if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
-    if (gpu_->fillSentinelProgram) glDeleteProgram(gpu_->fillSentinelProgram);
-    if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
-    if (meshProgram_) glDeleteProgram(meshProgram_);
-    if (rainProgram_) glDeleteProgram(rainProgram_);
-    gpu_->physicsProgram = n.physics;
-    gpu_->emitProgram = n.emit;
-    gpu_->defragProgram = n.defrag; // #1766-R6
-    gpu_->compactProgram = n.compact;
-    gpu_->sortProgram = n.sort;
-    gpu_->bbSortProgram = n.bbSort;
-    gpu_->fillSentinelProgram = n.fillSentinel; // #1837
-    gpu_->renderProgram = n.render;
-    meshProgram_ = n.mesh;
-    rainProgram_ = n.rain;
-    // #1699R6h9: ripple sim program 采纳
-    if (rippleSimReady_) {
-        if (rippleDropProgram_) glDeleteProgram(rippleDropProgram_);
-        if (rippleUpdateProgram_) glDeleteProgram(rippleUpdateProgram_);
-        if (rippleRenderProgram_) glDeleteProgram(rippleRenderProgram_);
-        rippleDropProgram_ = n.rippleDrop;
-        rippleUpdateProgram_ = n.rippleUpdate;
-        rippleRenderProgram_ = n.rippleRender;
+    // #8884(根因修复): glShaderCache MEM去重后 buildProgram 可能返回本系统
+    // (或另一系统)正在使用的**同一对象** — 旧"无条件glDeleteProgram(gpu_->X)
+    // 再赋值"= 删除在用程序再安装已删除id(悬垂dispatch)。规则:
+    //   ① n.X == gpu_->X: MEM复用同对象, 已安装, 零操作;
+    //   ② 旧程序仍被另一系统持有(holdsProgram互查): 只forget不delete
+    //      (对方adopt时安全删除, 双方都换装后自然释放, 不泄漏)。
+    ParticleSystem* other = (this == g_particleSystem) ? g_particleSystemFS
+                                                       : g_particleSystem;
+    auto swapProg = [&](unsigned int& cur, unsigned int nu) {
+        if (nu && nu == cur) return;   // ①同对象: 已生效
+        if (cur) {
+            glShaderCache::forgetProgram(cur);
+            if (!(other && other != this && other->holdsProgram(cur)))
+                glDeleteProgram(cur);
+        }
+        cur = nu;
+    };
+    swapProg(gpu_->physicsProgram, n.physics);
+    swapProg(gpu_->emitProgram, n.emit);
+    swapProg(gpu_->defragProgram, n.defrag); // #1766-R6
+    swapProg(gpu_->compactProgram, n.compact);
+    swapProg(gpu_->sortProgram, n.sort);
+    swapProg(gpu_->bbSortProgram, n.bbSort);
+    swapProg(gpu_->fillSentinelProgram, n.fillSentinel);
+    swapProg(gpu_->renderProgram, n.render);
+    swapProg(meshProgram_, n.mesh);
+    swapProg(rainProgram_, n.rain);
+    // #1699R6h9: ripple sim program 采纳 — sim就绪且三个都构建了才换装
+    // (未构建=wantRipple竞争窗口, 保留旧; 见上方#8884竞争修复注释)
+    if (rippleSimReady_ && n.rippleDrop && n.rippleUpdate && n.rippleRender) {
+        swapProg(rippleDropProgram_, n.rippleDrop);
+        swapProg(rippleUpdateProgram_, n.rippleUpdate);
+        swapProg(rippleRenderProgram_, n.rippleRender);
     } else if (n.rippleDrop || n.rippleUpdate || n.rippleRender) {
-        // 系统未启用 ripple 但编了: 丢弃防泄漏
-        if (n.rippleDrop) glDeleteProgram(n.rippleDrop);
-        if (n.rippleUpdate) glDeleteProgram(n.rippleUpdate);
-        if (n.rippleRender) glDeleteProgram(n.rippleRender);
+        // 系统未启用 ripple 但编了: 丢弃防泄漏(可能是MEM共享对象, 互查)
+        unsigned int rip[3] = {n.rippleDrop, n.rippleUpdate, n.rippleRender};
+        for (unsigned int rp : rip) {
+            if (!rp) continue;
+            if (other && other->holdsProgram(rp)) continue;
+            glShaderCache::forgetProgram(rp);
+            glDeleteProgram(rp);
+        }
     }
     std::string sigAdopt;               // #8857: 采纳签名(先取, 下方n所有权重置)
     if (!n.sig.empty()) sigAdopt = std::move(n.sig);

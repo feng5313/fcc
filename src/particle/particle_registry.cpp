@@ -510,6 +510,7 @@ using nlohmann::json;
 using particles::particleRunOnOwner;      // #1778-R6 owner线程路由
 using particles::onParticleOwnerThread;
 using particles::particleRouteActive;
+using particles::ownerFirstFrameDone;     // #8884: 首帧就绪(快失败判据)
 
 // ---- #1815: base64 解码(set_pixels 像素传输; JSON 路径对二进制不安全) ----
 static bool b64Decode(const std::string& in, std::vector<uint8_t>& out) {
@@ -567,6 +568,16 @@ template <typename T>
 static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
     if (onParticleOwnerThread() || !particleRouteActive())
         return f();
+    // #8884(风主"1秒出鱼"): worker part1(JIT哑帧)完成前不泵job队列 — 旧版
+    // 在此阻塞等10s超时(实测papers/fish启动探针各撞1次=GL就绪12s黑洞的
+    // 组成部分; 测试脚本高频轮询info甚至饿死lua worker=0鱼)。快失败返回
+    // 缺省值, 调用方(papers/fish均有重试)按既有节奏重试。
+    if (!ownerFirstFrameDone()) {
+        static std::atomic<int> s_skipLogged{0};
+        if (s_skipLogged.fetch_add(1) < 3)
+            dbgPrint("[particle] rpcOnOwnerSync: owner首帧未就绪, 快失败重试\n");
+        return failVal;
+    }
     auto pr = std::make_shared<std::promise<T>>();
     auto fut = pr->get_future();
     // #1929修复: f必须**值捕获** — 旧[&f]引用捕获在10s超时返回后, HTTP线程

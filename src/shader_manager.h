@@ -82,8 +82,11 @@ int reloadCount();
 // 线程: setLuaInject 任意线程 (内部互斥); 重建仍走主线程 pollHotReload。
 ///
 /// 注册/更新注入代码。code=nullptr 或空串 = 清除该 hook (恢复标记行)。
+/// owner (#8884): 属主id — 同一hook多脚本并存(papers/鱼缸各自槽位, 按
+/// owner名字典序拼接; 各注入体自身按type守卫作用域); 缺省""=legacy单槽。
 /// 返回注入代数 (每次实际变化 +1)。
-unsigned setLuaInject(const char* hook, const char* code);
+unsigned setLuaInject(const char* hook, const char* code,
+                      const char* owner = "");
 
 /// 查询已注册 hook 列表 (含代码长度)。out 形如 {"hook": {"len": N}, ...}。
 /// 供诊断/RPC 状态回报。
@@ -102,6 +105,11 @@ unsigned injectGen();
 /// dirty 保留 → pollHotReload 下轮重试, 根治"启动窗口期注入被回调早退
 /// 静默吞掉(先清 dirty 后回调)且内容相同提交不再置 dirty = 永久死局"。
 void clearInjectDirtyIfUnchanged(unsigned gen);
+
+/// #8884: 组重标脏 — 派发被放弃路径(启动静默期/在飞跳过)的文件dirty补偿
+/// (collectLocked消费dirty后才放弃会丢失重载; 重标后下轮重新收集派发,
+/// 内容寻址签名保证未变时重建零成本)。返回标记entry数。
+int markGroupDirty(const char* group);
 
 /// #1878: 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
 /// (去扩展名=hook名) 逐个 setLuaInject(内容原样字节, 不做任何变换)。

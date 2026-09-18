@@ -1287,6 +1287,24 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
                  ? "Lua particle data registered (atlas/mesh caches cover lua data)\n"
                  : "WARNING: lua scripts did not register particle data in time\n");
 
+    // ---- 5a. #8884(风主"生成cache不得绑定分辨率"): 双系统全量warmup ----
+    // physics/emit为懒加载(update首dispatch才建); gen期仅跑主系统帧(无发射器
+    // 场景FS pass不触发) → 扩展注入版physics/emit(FS同源内容)不在gen cache,
+    // pruneOrphans按"本次进程touched"判活把运行期生成的注入版bin当孤儿清掉
+    // = 安装后首跑必冷编译(实测31s)。双系统warmup把全部注入版程序(含FS同源)
+    // 在gen期构建+落cache并touch判活 → 运行期glProgramBinary直载(零编译)。
+    // 注: 注入内容已分辨率无关(ZD2发射器运行时读/sizeK常数), gen期编译的
+    // 字节码与运行期内容寻址键一致 → 跨分辨率命中。(此处init必已成功,
+    // 失败路径已break)
+    if (particles::g_particleSystem) {
+      particles::g_particleSystem->warmupCompute();
+      cliPrint("Main system full warmup done\n");
+    }
+    if (particles::g_particleSystemFS) {
+      particles::g_particleSystemFS->warmupCompute();
+      cliPrint("FS system full warmup done (mem-dedup: same-key programs shared)\n");
+    }
+
     // ---- 5b. #1873(风主"build.bat卡死在Ensure .cache")宽限排水 ----
     // 泵(step5)退出后本线程不再drainJobs, 但lua worker可能仍有**在途RPC链**
     // (扩展applyOnce重试: mesh_groups解析1~2s间隙 + submitMeshes/set_texture_fbx
@@ -2904,8 +2922,17 @@ int main(int argc, char **argv) {
         // (share=win)创建(GLFW标准共享链; 自建ctx+ShareLists在常驻ctx
         // 占用下ERROR_BUSY不可行), 交付HWND+HGLRC给热重载中心后台线程
         // MakeCurrent(program跨ctx共享, 编译期间本线程旧program持续渲染)。
+        // #8884(根因修复): 版本/Profile提示必须与worker窗口(4.3 core)完全
+        // 一致 — 上一版在glfwDefaultWindowHints()后只设VISIBLE, bg ctx版本
+        // 由驱动任选 → 与worker不同版本时 glProgramBinary 的blob跨ctx加载
+        // 失败(LINK_STATUS≠TRUE) → 同key先HIT后MISS→bg重编译覆写blob →
+        // 下次启动worker ctx又加载失败 = 跨运行ping-pong冷编译("每次启动
+        // 几十秒才出鱼"根因)。
         {
             glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
             GLFWwindow* hrBgWin =
                 glfwCreateWindow(16, 16, "fcc_hr_bggl", nullptr, win);
             glfwDefaultWindowHints();
@@ -2952,14 +2979,21 @@ int main(int argc, char **argv) {
         }
         // 水面曲线sidecar后可知(早kick时主线程尚未解析)
         if (!wantWaterW && hasWaterSurfaceCurves()) wantWaterW = true;
-        // 鱼群场景判定(Snow槽位=鱼#1699): 决定emit defer+CPU爆发路径;
-        // 非鱼场景保持z6r6行为(dt=1.0 GPU爆发发射, 无回归)
+        // 鱼群场景判定(Snow槽位=鱼#1699 + 动态鱼类行为域6=鱼缸#8884):
+        // 决定emit defer+CPU爆发路径; 非鱼场景保持z6r6行为(dt=1.0 GPU爆发
+        // 发射, 无回归)。鱼缸扩展注册的动态类型(behavior=6)同样启用
+        // rippleSimDeferred+gpuBurst(64) — 1秒出鱼的关键路径。
         bool hasFishSlot = false;
-        for (const auto& s : list)
-          if (s.active && s.selectedType == (int)particles::ParticleType::Snow) {
+        for (const auto& s : list) {
+          if (!s.active) continue;
+          if (s.selectedType == (int)particles::ParticleType::Snow ||
+              (s.selectedType >= (int)particles::ParticleType::Count &&
+               particles::ParticleRegistry::instance().behaviorOf(
+                   s.selectedType) == 6)) {
             hasFishSlot = true;
             break;
           }
+        }
         dbgPrint("[Z6c t=%6.0fms] part1-apply完成 slots=%zu water=%d fish=%d\n",
                  zms(), list.size(), (int)wantWaterW, (int)hasFishSlot);
         // ===== Z6c-v2 part1核心: JIT前置 + A/B哑帧 =====
@@ -2976,6 +3010,14 @@ int main(int argc, char **argv) {
           if (hasFishSlot) {
             particles::g_particleSystem->setRippleSimDeferred(true);
           }
+        }
+        // #8884(风主"1秒出鱼"): FS系统(鱼缸发射器所在)phys同样延后 — 旧版
+        // 仅主系统deferred, FS首update即付鱼注入版physics首dispatch JIT
+        // (实测5.5s=A哑帧主体) → 出鱼被推到11s。FS defer后A哑帧只付
+        // emit/compact/sort JIT(ms级), B哑帧burst出生+渲染 → 鱼可见提前到
+        // ~2s; physics JIT由part2支付(鱼出生点静态展示后开游)
+        if (particles::g_particleSystemFS) {
+          particles::g_particleSystemFS->setPhysDeferred(true);
         }
         if (particles::g_particleTextures)
           particles::g_particleTextures->flushPendingUploads(); // 鱼纹理先行上GPU
@@ -3042,6 +3084,10 @@ int main(int argc, char **argv) {
           // min(emMax配额)截断。非鱼场景dt=1.0(z6r6 GPU爆发发射路径)
           if (particles::g_particleSystem && hasFishSlot)
             particles::g_particleSystem->setGpuBurstPending(64, wantWaterW);
+          // #8884: 鱼缸FS发射器在FS系统(mode=5路由) — burst需双系统同设
+          // (主系统burst条件仍按Snow/行为域6判定, FS系统发射器存在才消费)
+          if (particles::g_particleSystemFS && hasFishSlot)
+            particles::g_particleSystemFS->setGpuBurstPending(64, wantWaterW);
           double tf0 = platformGetTime();
           PwResult r0 = runParticleGLCore(dw, dh,
                                           hasFishSlot ? (1.0f / 60.0f) : 1.0f);
@@ -3056,6 +3102,9 @@ int main(int argc, char **argv) {
         }
         dbgPrint("[Z6c t=%6.0fms] part1完成 → 鱼可显示(等主循环consume)\n", zms());
         s_pwFinishPosted.store(true);   // v2: 收尾自执行, pump投递路径已删(防护)
+        // #8884: 首帧就绪 — 热重载派发恢复(此后bg编译不再与JIT哑帧互踩),
+        // 同步RPC恢复正常阻塞语义
+        particles::setOwnerFirstFrameDone();
         // ---- 帧循环: 一次性jobs优先, 帧参数次之; 进程退出由TerminateProcess ----
         // 主循环contentReady即post(松弛gate), 首帧post通常早于part1完成 →
         // part1结束即渲染正确RT尺寸首帧(render JIT ~320ms在此付), 鱼与出图同屏
@@ -3130,6 +3179,13 @@ int main(int argc, char **argv) {
               particles::g_particleSystem->setRippleSimDeferred(false);
               particles::g_particleSystem->warmupComputePhysOnly();
               particles::g_particleSystem->setPhysDeferred(false);   // 鱼群开游
+            }
+            // #8884: FS系统(鱼缸)phys JIT同收 — warmup含懒建+首dispatch
+            // (鱼注入版physics 5.5s); 此时鱼已可见(B哑帧出生+首帧consume),
+            // 开游前账单在worker线程支付(主线程持续合成无冻结)
+            if (particles::g_particleSystemFS) {
+              particles::g_particleSystemFS->warmupComputePhysOnly();
+              particles::g_particleSystemFS->setPhysDeferred(false);
             }
             if (particles::g_particleTextures)
               particles::g_particleTextures->flushPendingUploads();
@@ -3511,6 +3567,9 @@ int main(int argc, char **argv) {
       glParticleCtx = s_partAsyncCtx;
       s_partAsyncCtx = nullptr;
       s_particleInitDone = true;
+      // #8884: legacy模式无专用worker — init完成即视为首帧就绪
+      // (main线程pump天然逐帧驱动, 无JIT哑帧互踩窗口)
+      particles::setOwnerFirstFrameDone();
       s_partFinishStage = 1;
       s_partAsync.store(0);
       dbgPrint("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");

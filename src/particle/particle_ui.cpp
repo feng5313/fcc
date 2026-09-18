@@ -43,6 +43,12 @@ bool onParticleOwnerThread() {
          std::this_thread::get_id() == s_ownerTid.load();
 }
 bool particleRouteActive() { return s_ownerRoute != nullptr; }
+// #8884: owner首帧就绪信号 — worker part1(JIT哑帧)+首帧完成前=false。
+// 消费: ①热重载派发跳过(bg共享ctx编译与JIT哑帧驱动级互踩=启动9s黑洞)
+// ②rpcOnOwnerSync快失败(免owner不泵期10s阻塞黑洞)。legacy模式init即置位。
+static std::atomic<bool> s_ownerFirstFrame{false};
+bool ownerFirstFrameDone() { return s_ownerFirstFrame.load(); }
+void setOwnerFirstFrameDone() { s_ownerFirstFrame.store(true); }
 void particleRunOnOwner(std::function<void()> f) {
   if (s_ownerRoute && !onParticleOwnerThread())
     s_ownerRoute(std::move(f));

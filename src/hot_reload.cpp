@@ -255,10 +255,25 @@ std::atomic<bool> s_partInflight{false};
 
 void dispatchParticles(unsigned long long seq) {
 #ifdef _WIN32
+    // #8884(风主"1秒出鱼"): 启动静默期 — worker part1(JIT哑帧)完成前跳过
+    // 派发(bg共享ctx编译与JIT哑帧驱动级互踩=启动9s黑洞根因)。collectLocked
+    // 已消费文件dirty → markGroupDirty重标补偿, 首帧后下轮重新派发。
+    if (!particles::ownerFirstFrameDone()) {
+        static double s_lastSkipLog = -10.0;
+        if (nowSec() - s_lastSkipLog > 2.0) {
+            dbgPrint("[hot-reload] particles组启动静默期, 跳过派发(首帧后重试)\n");
+            s_lastSkipLog = nowSec();
+        }
+        cycleAbandon(seq);
+        shaderMgr::markGroupDirty("particles");
+        return;
+    }
     bool idle = false;
     if (!s_partInflight.compare_exchange_strong(idle, true)) {
         dbgPrint("[hot-reload] particles组在飞, 跳过本轮派发(冷却后重试)\n");
         cycleAbandon(seq);
+        // #8884: 同静默期 — 在飞期文件dirty已被collect消费, 重标防丢失
+        shaderMgr::markGroupDirty("particles");
         return;
     }
     unsigned gen = shaderMgr::injectGen();

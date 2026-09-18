@@ -44,6 +44,11 @@ unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* f
 /// 单 compute shader 便利接口。
 unsigned int buildProgramCS(const char* name, const char* csSrc);
 
+/// #8884: 吊销进程内复用条目 — 调用方删除 program 对象(热重载adopt换装/
+/// shutdown清场)时同步调用, 防 buildProgram 内存命中返回已删除的悬垂id。
+/// 未注册的id静默忽略; 可任意线程调用。
+void forgetProgram(unsigned int prog);
+
 /// #8857: 程序签名 — 与 buildProgram 的 cache key 完全一致(name 仅作可读
 /// 前缀, 不参与哈希; 须传相同 name 才能比对)。纯函数(不触碰缓存/touch集),
 /// 供调用方在构建前比对"内容是否变化", 零成本跳过冗余重建(如粒子系统启动

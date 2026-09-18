@@ -88,7 +88,10 @@ unsigned g_evtLastInjectGen = 0;   // 上轮观察到的注入代数 (前进=新
 
 // #1822 Lua 注入表: hook名 → GLSL/HLSL 代码 (整行替换源文件中的
 // "@LUA_INJECT:hook" 标记行; 未注册 hook 保留标记行=无害注释)
-std::map<std::string, std::string> g_injects;
+// #8884: 多属主注入 — hook → (owner id → 代码)。各扩展/脚本独立槽位,
+// 拼接按 owner 名字典序(确定性; 各注入体自身按 type/变体守卫作用域,
+// papers(type3)与鱼缸(动态type)同hook并存语义安全)。空id ""=legacy单槽。
+std::map<std::string, std::map<std::string, std::string>> g_injects;
 unsigned g_injectGen = 0;                       // 注入代数 (每次实际变化 +1)
 unsigned g_inflightInjectGen = 0;               // #1822: 已投递待编译的注入代数
                                                 // (pollHotReload投递回调前置位;
@@ -182,13 +185,19 @@ static void applyInjectsLocked(ShaderEntry& e) {
         }
         if (isMarker) {
             auto it = g_injects.find(hook);
-            if (it != g_injects.end() && !it->second.empty()) {
-                if (!lastNl) out += '\n';
-                out += it->second;          // 标记行 → 注入代码
-                lastNl = !it->second.empty() && it->second.back() == '\n';
-                if (!lastNl) { out += '\n'; lastNl = true; }
-            } else {
-                out += line;                // hook 未注册: 保留原标记行(注释)
+            if (it != g_injects.end()) {
+                // #8884: 多属主按 owner 名字典序拼接 (确定性; 单属主与旧版
+                // 字节一致)。空串槽跳过。
+                for (const auto& ov : it->second) {
+                    if (ov.second.empty()) continue;
+                    if (!lastNl) out += '\n';
+                    out += ov.second;           // 标记行 → 注入代码
+                    lastNl = ov.second.back() == '\n';
+                    if (!lastNl) { out += '\n'; lastNl = true; }
+                }
+            }
+            if (it == g_injects.end() || it->second.empty()) {
+                out += line;            // hook 未注册: 保留原标记行(注释)
                 lastNl = false;
             }
             g_markerMatched.insert(hook);   // #1873R4: 诊断 — 该 hook 已接线
@@ -677,6 +686,23 @@ static void collectLocked(std::vector<GroupEntry>& toRebuild,
     }
 }
 
+// #8884: 重标脏 — 组内全部已加载entry置dirty。派发被放弃路径(启动静默期
+// 跳过/在飞跳过)的补偿: collectLocked已清dirty, 直接放弃会丢失本次文件
+// 重载; 重标后下轮pollEvents重新收集派发, 签名比对保证内容未变时重建
+// 零成本。返回标记的entry数(0=组不存在/无已加载entry)。
+int markGroupDirty(const char* group) {
+    if (!group || !*group) return 0;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    int n = 0;
+    for (auto& kv : g_entries) {
+        if (kv.second.group == group && kv.second.loaded) {
+            kv.second.dirty = true;
+            n++;
+        }
+    }
+    return n;
+}
+
 void pollHotReload() {
     // 节流: 500ms 检测一次
     double now = nowSec();
@@ -750,21 +776,39 @@ unsigned version() { return g_version.load(); }
 int reloadCount() { return g_reloadCount; }
 
 // ---------------------------------------------------------------- #1822 注入 API
-unsigned setLuaInject(const char* hook, const char* code) {
+// #8884: owner参数 — 同一hook多脚本并存(papers/鱼缸各自独立槽位按id序拼接;
+// 各注入体自身按type守卫作用域)。缺省""=legacy单槽(与旧版行为一致)。
+unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     if (!hook || !*hook) return g_injectGen;
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
     std::string key(hook);
     std::string val(code ? code : "");
+    std::string own(owner ? owner : "");
     bool changed;
     auto it = g_injects.find(key);
     if (val.empty()) {
-        changed = (it != g_injects.end());
-        if (changed) g_injects.erase(it);
-        g_markerMatched.erase(key);   // #1873R4: 诊断集同步(清注入=撤销接线记录)
+        // 清除该 owner 槽位; 全空则整 hook 撤销
+        if (it != g_injects.end()) {
+            auto oit = it->second.find(own);
+            changed = (oit != it->second.end());
+            if (changed) it->second.erase(oit);
+            if (it->second.empty()) {
+                g_injects.erase(it);
+                g_markerMatched.erase(key);  // #1873R4: 诊断集同步(撤销接线)
+            }
+        } else {
+            changed = false;
+        }
     } else {
-        changed = (it == g_injects.end()) || (it->second != val);
-        if (changed) g_injects[key] = val;
+        if (it == g_injects.end()) {
+            changed = true;
+            g_injects[key][own] = val;
+        } else {
+            auto oit = it->second.find(own);
+            changed = (oit == it->second.end()) || (oit->second != val);
+            if (changed) it->second[own] = val;
+        }
     }
     if (!changed) return g_injectGen;
     g_injectGen++;
@@ -776,8 +820,8 @@ unsigned setLuaInject(const char* hook, const char* code) {
         if (!e.loaded) continue;
         if (e.content.find(tag) != std::string::npos) e.injectDirty = true;
     }
-    dbgPrint("[shaderMgr] LUA_INJECT '%s' %s (gen=%u)\n", key.c_str(),
-             val.empty() ? "cleared" : "updated", g_injectGen);
+    dbgPrint("[shaderMgr] LUA_INJECT '%s'[%s] %s (gen=%u)\n", key.c_str(),
+             own.c_str(), val.empty() ? "cleared" : "updated", g_injectGen);
     return g_injectGen;
 }
 
@@ -795,7 +839,22 @@ const char* getLuaInjectsJson() {
             for (char c : kv.first)
                 if (!(isalnum((unsigned char)c) || c == '_')) safe = false;
             if (!safe) continue;
-            out += "\"" + kv.first + "\":" + std::to_string(kv.second.size());
+            // #8884: {"hook": {"size": 总长, "owners": {"id": 长度}}}
+            size_t total = 0;
+            for (const auto& ov : kv.second) total += ov.second.size();
+            out += "\"" + kv.first + "\":{\"size\":" + std::to_string(total)
+                 + ",\"owners\":{";
+            bool of = true;
+            for (const auto& ov : kv.second) {
+                bool osafe = true;
+                for (char c : ov.first)
+                    if (!(isalnum((unsigned char)c) || c == '_')) { osafe = false; break; }
+                if (!osafe) continue;
+                if (!of) out += ",";
+                of = false;
+                out += "\"" + ov.first + "\":" + std::to_string(ov.second.size());
+            }
+            out += "}}";
         }
         out += ",\"gen\":" + std::to_string(g_injectGen);
         // #1873R4: 诊断 — 已由真标记行接线的 hook 列表(空=标记行缺失/写错名 →
@@ -876,9 +935,11 @@ int loadInjectSnippets() {
         FindClose(h);
     }
     // 锁外逐个注册 (setLuaInject 自带互斥)
+    // #8884: owner="papers" — snippet内容=报纸扩展注入(papers.lua运行时以
+    // 同id提交同内容→幂等零churn; 多属主拼接不会出现snippet+lua重复)。
     int n = 0;
     for (auto& s : snips) {
-        setLuaInject(s.hook.c_str(), s.code.c_str());
+        setLuaInject(s.hook.c_str(), s.code.c_str(), "papers");
         n++;
     }
     return n;

@@ -600,6 +600,12 @@ public:
     // fence非阻塞探测上一拍GPU copy, 完成才回读刷新last*Alive_; 否则零阻塞沿用旧值。
     bool tryConsumeCompactCounters();
 
+    // #8884: 本系统是否正持有该program对象(MEM去重后主/FS共享同一对象,
+    // 热重载adopt方删除前互查 — 防删掉对方仍在用的共享program)
+    bool holdsProgram(unsigned int prog) const;
+    // #8884: 首帧update/render分段计时一次性开关(出鱼关键路径诊断)
+    bool firstFrameTimed_ = false;
+
     // 渲染粒子 (使用当前绑定的渲染后端)
     // textureAtlas: 纹理图集的GPU纹理句柄
     void render(uint32_t textureAtlas);
