@@ -2662,6 +2662,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             rdF("colorSaturation", e.colorSaturation);
             rdF("colorLightness", e.colorLightness);
             rdF("colorAlpha", e.colorAlpha);
+            // #1931: aniso/法线字段通道补齐 — info L1142注释声称"update已支持
+            // 同名写入"但rdF列表实际缺失=读回闭环断裂(信息层声明与写入层实现
+            // 不一致=API接口错误; #8775原意即闭环)。与emitters.add同语义:
+            // normalMapEnabled接受bool/数值(参照L766-770 add的双分支)。
+            rdF("anisoR", e.anisoR);
+            rdF("anisoG", e.anisoG);
+            rdF("anisoB", e.anisoB);
+            rdF("anisoStrength", e.anisoStrength);
+            if (args.contains("normalMapEnabled")) {
+                const auto& vNM = args["normalMapEnabled"];
+                e.normalMapEnabled = vNM.is_boolean()
+                    ? vNM.get<bool>() : (vNM.get<double>() > 0.5);
+                ++n;
+            }
+            rdF("normalStrength", e.normalStrength);
             return n;
         }, -1);
         if (patched < 0) {
