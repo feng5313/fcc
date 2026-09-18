@@ -26,9 +26,13 @@ public:
     /// lite → 完整 interop（memory_object 优先，NV 私有设备兜底）。已升级=幂等true。
     /// keepCurrent=true: 由渲染线程调用（GL 上下文已 current 且须保持），结尾不 unbind；
     /// false: 主线程/外部线程调用，结尾 unbind 释放上下文。
-    /// #1918: NV 设备打开受进程级时序约束（同一时刻仅一设备，见 .cpp），其它
-    /// 实例未释放时最长等待 3s 后返回 false（保持 lite，SW 管线继续播放）。
+    /// #1918: NV 设备打开受进程级时序约束（同一时刻仅一设备，见 .cpp）。
+    /// #1944: 等待仅 60ms（跑在渲染线程，长等=画面冻结）；被占时返回 false 并
+    /// 置 lastAcquireBusy，由渲染线程升级重试机制短间隔重试（lite 帧续播）。
     bool upgradeNv(bool keepCurrent = false);
+    /// #1944: 上次 upgradeNv 是否因 NV 设备被其它实例占用而失败（区别于探测失败）。
+    /// 调用方（渲染线程升级重试）据此决定短间隔重试而非放弃。
+    bool lastAcquireBusy() const { return m_lastAcquireBusy; }
     /// 完整 → lite：释放共享槽/画目标/NV 设备，保留 GL 上下文与主机设备引用。
     void downgrade(bool keepCurrent = false);
     bool lite() const { return m_lite; }
@@ -108,6 +112,7 @@ private:
     int m_w = 0, m_h = 0;
     int m_skipBlit = 0;
     int m_wedgeStreak = 0; // #1824: 连续"双fence超时"计数（成功end()归零）
+    bool m_lastAcquireBusy = false; // #1944: 上次upgradeNv因设备被占失败
     bool m_ok = false;
     bool m_lite = false;   // true=仅 GL 上下文（无 interop 设备/槽）
     int m_knownMode = 0;   // #1806 历史探测成功模式：0=未知 1=MemoryObject 2=NvHost（downgrade 保留）

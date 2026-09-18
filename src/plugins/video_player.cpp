@@ -259,6 +259,12 @@ void VideoPlayer::parkRenderThreadKeepFrames() {
     std::lock_guard<std::mutex> gate(m_mpvGate);
     if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
+#ifdef _WIN32
+    // #1944 防御: 停线程后不得残留完整 interop（NV 设备开着而线程已停，会让
+    // 下一个晋升槽的升级等设备）。正常时序本函数只停 lite 的 Ready 槽（no-op）。
+    if (m_gpu && !m_gpu->lite())
+        m_gpu->downgrade();
+#endif
     m_parkReq.store(false, std::memory_order_release);
 }
 
@@ -713,7 +719,14 @@ void VideoPlayer::renderThreadFunc() {
             mpvFbo.w = w;
             mpvFbo.h = h;
             mpvFbo.internal_format = 0;
-            int flipY = 1; // glReadPixels 自下而上回读 → FLIP_Y=1 输出顶朝下(与SW API语义一致)
+            // #1944 修复: flipY 必须=0。mpv FLIP_Y=0 画进 FBO 时内存 row0=画面顶部
+            // （与 GPU interop 分支同约定：该内容经共享纹理 CopyResource 后显示
+            // 正确，本分支基线截图红顶蓝底实证）；glReadPixels 从 row0 起按内存
+            // 行序回读 → 缓冲即顶朝下，与 SW_POINTER/更新纹理语义一致，消费端
+            // updateTextureData 直传即正确。旧值 1 让 mpv 多翻一次 → 锁存帧整体
+            // 上下颠倒 —— promote 秒切显示锁存首帧、GPU 升级失败保持 lite 期间
+            // 全部走本分支，即快速切换时"视频上下颠倒"的根因。
+            int flipY = 0;
             int blockFlag = 0;
             mpv_render_param renderParams[] = {
                 {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
@@ -1035,10 +1048,29 @@ void VideoPlayer::handleGpuUpgradeInThread() {
     const uint64_t t0 = GetTickCount64();
     // keepCurrent=true: 本线程已 current 且须保持（升级后继续渲染），结尾不 unbind
     if (!m_gpu->upgradeNv(/*keepCurrent=*/true)) {
+        // #1944 冻结根修: 设备忙不再长阻塞。旧实现 upgradeNv 内部
+        // nvSeqAcquireForOpen 卡满 3 秒 —— 该等待发生在本渲染线程，等待期间
+        // 事件/锁存渲染全部停摆 = 切换后画面冻结 3 秒；快速连切时旧槽反复
+        // 占设备，逐次叠加即"卡顿 5 秒以上"。现改为短超时（60ms）失败即回
+        // 渲染循环，1.2s 期限内每轮重试一次（期间 lite 锁存帧持续发布，
+        // 画面连续）；超期才放弃本轮，等下次晋升再试。
+        if (m_gpu->lastAcquireBusy()) {
+            const uint64_t now = GetTickCount64();
+            if (m_gpuUpgradeDeadlineMs == 0)
+                m_gpuUpgradeDeadlineMs = now + 1200;
+            if (now < m_gpuUpgradeDeadlineMs) {
+                m_gpuModeReq.store(1, std::memory_order_release);
+                return;
+            }
+            videoGpuLog("[视频] #1944 升级重试超期(设备持续被占), 本轮保持lite: %s\n",
+                        m_currentPath.c_str());
+        }
+        m_gpuUpgradeDeadlineMs = 0;
         videoGpuLog("[视频] #1918 渲染线程 interop 升级未完成(设备忙/探测失败), "
                     "保持lite继续SW播放: %s\n", m_currentPath.c_str());
         return; // lite 锁存管线继续发布 SW 帧 — 无黑屏无冻结，下次晋升再试
     }
+    m_gpuUpgradeDeadlineMs = 0;
     applyGpuHwdec();          // 幂等: init 已设同值 → 无解码器重 init
     applyRotateForPlayback(); // 幂等守卫: lite 出生已 0 → no-op
     // 秒切看门狗武装（从 enableHardwareDecode 迁移至此）：升级后 mpv 若不推
@@ -1069,6 +1101,7 @@ void VideoPlayer::handleGpuDemoteInThread() {
         videoGpuLog("[视频] #1918 渲染线程 interop 降级 %lums (NV设备已关, 全局时序释放)\n",
                     (unsigned long)(GetTickCount64() - t0));
     }
+    m_gpuUpgradeDeadlineMs = 0; // #1944: 作废上次升级重试的陈旧期限
 #endif
     // 降级后该槽为待命态 → 自停靠（省 CPU；下次 promote 的 join≈0）。
     // pending pause/mute 由停靠分支的 flushPendingControls 真正下发到 mpv。
@@ -1988,6 +2021,15 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     std::lock_guard<std::mutex> gate(m_mpvGate);
     if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
+#ifdef _WIN32
+    // #1944 冻结根修: 线程已停时绝不能残留完整 interop。快速连切时本槽（旧
+    // 活跃槽）常在持有 NV-DX 设备状态下被冷加载复用；线程停了设备却无人关，
+    // 新晋升槽的 upgradeNv 就会等设备 3 秒（渲染线程阻塞 = 画面冻结），连续
+    // 切换逐次叠加成"卡顿 5 秒以上"。此处（gate 已持有 + 线程已停，GL 上下文
+    // 归本线程独占）同步降级，设备即刻释放；lite 状态时为无开销 no-op。
+    if (m_gpu && !m_gpu->lite())
+        m_gpu->downgrade();
+#endif
 
     // 排空 mpv 事件队列：loadfile 是异步命令，上一文件的 FILE_LOADED / PROPERTY_CHANGE
     // 可能仍滞留在队列里。若不排空，新启动的渲染线程会把它们当成新文件的事件，
@@ -2999,6 +3041,13 @@ void VideoPlayer::stop() {
     stopAudioDeviceWatch();
     std::lock_guard<std::mutex> gate(m_mpvGate);
     stopRenderThread();
+#ifdef _WIN32
+    // #1944 冻结根修: 同 loadFile —— 线程已停不得残留完整 interop（NV 设备
+    // 悬挂会让其它槽的 upgradeNv 长等）。stop 多发主线程/工作线程（evict/
+    // release_path），此处同步降级即刻释放设备；lite 时 no-op。
+    if (m_gpu && !m_gpu->lite())
+        m_gpu->downgrade();
+#endif
     m_aoReloadPending = false;
     m_aoReloadAllowHealthy = false;
     m_aoNeedsRecovery = false;

@@ -476,6 +476,10 @@ private:
     // #1918: GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
     std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
     std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠
+    // #1944: 升级时 NV 设备被占的短超时重试期限(仅渲染线程访问, 0=无重试)。
+    // 设备忙期间渲染线程回渲染循环继续发布 lite 锁存帧(画面不冻结),
+    // 期限到达仍拿不到设备才放弃本轮(等下次晋升再试)。
+    uint64_t m_gpuUpgradeDeadlineMs = 0;
 
     // ── #1825 GPU interop 按需 SW 回读 ──
     // 完整 interop 模式渲染线程清空 fb.pixels（零拷贝语义），截帧/设为封面/

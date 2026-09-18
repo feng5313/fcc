@@ -2697,18 +2697,36 @@ void renderVideoFrame() {
             renderW = gw;
             renderH = gh;
             if (!render::g_backend) { media::releaseGpuFrame(); return; }
-            if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
-                dbgPrint("[视频] GPU展示纹理 %dx%d -> %dx%d\n", s_swW, s_swH, renderW, renderH);
-                if (s_videoTex != render::INVALID_TEX)
-                    render::g_backend->destroyTexture(s_videoTex);
-                s_videoTex = (render::TexHandle)dx11CreateColorTexture(renderW, renderH);
-                s_swW = renderW;
-                s_swH = renderH;
+            // #1944: 尺寸变化时"先建新纹理、拷贝成功后再换"——绝不在拷贝前销毁
+            // 旧纹理: 旧实现先 destroy 再建再拷, 拷贝一旦失败(尺寸过渡期 src<dst)
+            // v.textureId 仍指已销毁句柄 / 或把空纹理当成功帧 → 黑帧直接上屏
+            // ("切换黑屏闪"来源之一)。失败时 frameRendered=false, 本帧保持显示
+            // 旧纹理(上一画面), 无缝等待下一帧。
+            const bool needNew = (s_videoTex == render::INVALID_TEX ||
+                                  s_swW != renderW || s_swH != renderH);
+            render::TexHandle dstTex = s_videoTex;
+            if (needNew && frameRendered) {
+                dstTex = (render::TexHandle)dx11CreateColorTexture(renderW, renderH);
+                if (dstTex == render::INVALID_TEX)
+                    frameRendered = false;
             }
-            if (s_videoTex != render::INVALID_TEX)
-                dx11CopyFromRawTexture((uint32_t)s_videoTex, gpuD3d);
+            bool copyOk = false;
+            if (frameRendered)
+                copyOk = dx11CopyFromRawTexture((uint32_t)dstTex, gpuD3d);
             media::releaseGpuFrame();
-            gpuPresented = s_videoTex != render::INVALID_TEX;
+            if (frameRendered && copyOk) {
+                if (needNew) {
+                    dbgPrint("[视频] GPU展示纹理 %dx%d -> %dx%d\n", s_swW, s_swH, renderW, renderH);
+                    if (s_videoTex != render::INVALID_TEX && s_videoTex != dstTex)
+                        render::g_backend->destroyTexture(s_videoTex);
+                    s_videoTex = dstTex;
+                    s_swW = renderW;
+                    s_swH = renderH;
+                }
+                gpuPresented = true;
+            } else if (needNew && dstTex != render::INVALID_TEX && dstTex != s_videoTex) {
+                render::g_backend->destroyTexture(dstTex); // 失败弃新, 旧纹理保留续显
+            }
             frameRendered = gpuPresented;
         }
     } else

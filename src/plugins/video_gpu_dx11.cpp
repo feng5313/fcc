@@ -429,7 +429,9 @@ bool VideoGpuDx11::probe() {
     }
     if (pOpenDev && pRegister && pLock && pUnlock && ensureVideoDevice()) {
         // #1918: 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备并行 lock 楔死)
-        if (!nvSeqAcquireForOpen(3000)) {
+        // #1944: 120ms 短等（probe 多在升级重试路径上跑，长等会冻结渲染线程；
+        // 拿不到即回 lite，由升级重试机制再试）。
+        if (!nvSeqAcquireForOpen(120)) {
             gpuLog("[视频] GPU路径: NV 设备时序等待超时(其它实例未释放), 回退 memory_object 失败即无 interop\n");
             m_mode = Mode::None;
             return false;
@@ -572,6 +574,7 @@ void VideoGpuDx11::destroy() {
 
 bool VideoGpuDx11::upgradeNv(bool keepCurrent) {
     if (!m_ok) return false;
+    m_lastAcquireBusy = false;
     if (!m_lite) return true; // 已是完整 interop
     if (m_mode != Mode::None) return true;
     if (!keepCurrent)
@@ -594,9 +597,11 @@ bool VideoGpuDx11::upgradeNv(bool keepCurrent) {
     }
     if (m_knownMode == 2) {
         // #1918: 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备 lock 楔死);
-        // 超时保持 lite(SW 消费管线继续播放, 不卡不黑屏), 下次晋升再试。
-        if (!nvSeqAcquireForOpen(3000)) {
-            gpuLog("[视频] GPU路径: 晋升升级等待 NV 设备释放超时, 本轮保持 lite\n");
+        // #1944: 等待只给 60ms（本函数跑在渲染线程，长等=画面冻结；忙时由
+        // handleGpuUpgradeInThread 短间隔重试，期间 lite 锁存帧持续发布）。
+        if (!nvSeqAcquireForOpen(60)) {
+            m_lastAcquireBusy = true;
+            gpuLog("[视频] GPU路径: 晋升升级 NV 设备忙(60ms), 重试期间保持lite\n");
             if (!keepCurrent) unbind();
             return false;
         }
