@@ -150,7 +150,7 @@ if(pi==int(0xffffffff)){
 // v58: 哨兵槽 → 离屏丢弃 (bitonic排序填充的无效槽位)
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
-int base=pi*24;
+int base=pi*32; // #1940: 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
 float typeF=particleData[base+16];
 float life=particleData[base+7];
 float initLife=particleData[base+10];

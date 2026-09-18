@@ -26,7 +26,7 @@ bool initParticleSystem(int maxParticles) {
 }
 
 // #1855: 全屏粒子系统 — 主系统init成功后调用(GL上下文内)。
-// 容量131072: 全屏slot(鱼群≤300/天气数千)远小于主池, 控制显存(~13MB vs 96MB)。
+// 容量131072: 全屏slot(鱼群≤300/天气数千)远小于主池, 控制显存(~16MB vs 128MB, #1940扩容后)。
 // 程序编译复用驱动盘缓存; 首帧phys JIT账在首个FS帧一次付清(约2s, 与
 // shader变更后重启同款既有行为)。
 bool initParticleSystemFS() {

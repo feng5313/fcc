@@ -2388,7 +2388,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
     // === #1873: 活粒子SSBO诊断dump(通用API) — dumpFishDiagnostics暴露:
-    //   每活粒子24f(posSize/velLife/rotation/angVel/typeColor/extra)×≤600
+    //   每活粒子32f(#1940扩容: 24f→32f, [0..23]语义不变+尾部extra2/extra3
+    //   自定义状态槽)(posSize/velLife/rotation/angVel/typeColor/extra/extra2/extra3)×≤600
     //   + env/uniform块 + 雪emitter块。b64返回(main+FS两系统), 离线分析
     //   朝向/速度/尺寸/贴图槽链路。只读诊断。
     if (!strcmp(op, "dump_particles")) {
@@ -2402,7 +2403,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             }, false);
             if (!ok) { j = nullptr; return false; }
             j["nfish"] = nCap;
-            j["stride"] = 24;
+            j["stride"] = kParticleSlotFloats;   // #1940: 24→32 (每粒子float数, 与GPU槽布局同步)
             j["b64"] = b64Encode((const uint8_t*)ds.data(),
                                  ds.size() * sizeof(float));
             return true;
@@ -2529,7 +2530,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         if (!ps) { out["error"] = "no particle system"; return true; }
         // #1929: rows走shared_ptr值捕获 — 10s超时路径下HTTP线程栈变量不得被
         // 迟到的owner job引用(悬垂=UAF); maxScan限制回读窗口(活鱼池前段,
-        // 96MB全池回读既慢又放大rpcOnOwnerSync超时概率)
+        // 128MB全池回读既慢又放大rpcOnOwnerSync超时概率)
         auto rowsPtr = std::make_shared<std::vector<ParticleSystem::FishDumpRow>>();
         bool ok = rpcOnOwnerSync<bool>([ps, maxN, rowsPtr]() -> bool {
             ps->readFishDump(*rowsPtr, maxN, 8192);
@@ -2549,6 +2550,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["n"] = rowsPtr->size();
         out["fish"] = std::move(jf);
+        out["stride"] = kParticleSlotFloats; // #1940: GPU槽32f/粒子(8*vec4=128B; 消费方可探测扩容布局)
         return true;
     }
 

@@ -4,7 +4,7 @@
 //
 // 所有GLSL源码已移至 res/shaders/particle/*.glsl, 经 shaderMgr 从
 // <exe>\shaders 或 <repo>\res\shaders 加载, 支持运行期热重载。
-// 数据布局见原文件注释 (每粒子6*vec4=96字节等)。
+// 数据布局见原文件注释 (每粒子8*vec4=128字节, #1940扩展; 常量单源=particle_system.h)。
 // ============================================================================
 #include "shader_manager.h"
 

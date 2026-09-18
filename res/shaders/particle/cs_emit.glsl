@@ -1,6 +1,6 @@
 #version 430 core
 layout(local_size_x=64) in;
-struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra,extra2,extra3;}; // #1940: extra2/extra3=扩展自定义状态槽(96B→128B)
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 // #1766-R3: 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
@@ -964,6 +964,7 @@ void main(){
     // physDeferred生命冻结期间恒0 → 出图后鱼隐形数秒(part2开游才闪现)。
     float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
     p.extra=vec4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
+    p.extra2=vec4(0.0); p.extra3=vec4(0.0); // #1940扩展自定义状态槽: 出生清零(自定义状态默认无效)
     // #1768(风主#8324): 出生水域限制收紧为"发射位置=固定位置(mode4)且发射点在
     // 水面mask内" — mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)
@@ -992,6 +993,7 @@ void main(){
             mp.angVel=vec4(20.0+rnd()*20.0, rnd()*1000.0, psize, iyv);
             mp.typeColor=vec4(13.0, texIdx, 30.05, 0.35);
             mp.extra=vec4(e.sizeDir.w,float(em),0.0,2.0);
+            mp.extra2=vec4(0.0); mp.extra3=vec4(0.0); // #1940新槽清零
             particles[mi]=mp;
         }
     }

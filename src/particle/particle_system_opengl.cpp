@@ -497,7 +497,7 @@ struct ParticleSystem::GPUResources {
     GLuint dummyVAO = 0;
 
     int maxParticles = 0;
-    // #1766-R3: 每槽epoch SSBO — 安全环抢索取bump + 槽主写回比对(防96B撕裂)
+    // #1766-R3: 每槽epoch SSBO — 安全环抢索取bump + 槽主写回比对(防128B撕裂)
     GLuint slotEpochSSBO = 0;
     // #1915 生物粒子空间网格 SSBO (binding=15): 64³格×4槽(ids+info各uvec4, 8MB)
     // + bioOwner[maxParticles]槽位归属表(4MB@1M)。鱼行为域6专用; killAll整块清零。
@@ -509,8 +509,12 @@ struct ParticleSystem::GPUResources {
 // 绮掑瓙绯荤粺瀹炵幇
 // ============================================================================
 
-// 每粒子 96字节 (6*vec4)
-static constexpr int PARTICLE_SIZE = 96; // 6 * vec4 = 96 bytes (v3: +extra.alpha)
+// 每粒子 128字节 (8*vec4; #1940扩展: 6*vec4=96B → +extra2/extra3 自定义状态槽)
+// 现有24 float语义/顺序零改变, extra2/extra3仅尾部追加 — 与GLSL Particle结构
+// (cs_physics/cs_emit等6处struct声明)及vs_particle*/base=pi*32严格一致
+// (常量单一来源=particle_system.h kParticleSlotBytes/kParticleSlotFloats)
+static constexpr int PARTICLE_SIZE = kParticleSlotBytes;     // 8 * vec4 = 128 bytes
+static constexpr int PARTICLE_FLOATS = kParticleSlotFloats;  // 32f/粒子
 
 // #1766(风主#8321"第一/二批烟花巨量爆发crackle"): 弹体数会话上限 —
 // 成长改按活跃发射时间 +20/s (对齐原版~1发/s的maxSize+=20节奏; 旧+20/发在
@@ -546,7 +550,7 @@ bool ParticleSystem::init(int maxParticles) {
     glGenBuffers(1, &gpu_->particleSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     // 初始化所有粒子为"死亡"状态(life=0)
-    // #1778 Z6c-v2: GPU端清零(96MB CPU memset+上传约50ms在启动关键路径,
+    // #1778 Z6c-v2: GPU端清零(128MB CPU memset+上传在启动关键路径,
     // 拖慢worker GL就绪; GL_R32UI清零值=0对任意字节布局等价全零)
     glBufferData(GL_SHADER_STORAGE_BUFFER,
                  (GLsizeiptr)maxParticles * PARTICLE_SIZE, nullptr,
@@ -1176,7 +1180,7 @@ void ParticleSystem::killAllParticles() {
 // 清零粒子数据 (life=0 → 死亡状态)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     if (myClearBufferSubData) {
-        // GPU端清零: 避免 CPU 分配+memset+上传 96MB (切换类型/种类卡顿的根因)
+        // GPU端清零: 避免 CPU 分配+memset+上传 128MB (切换类型/种类卡顿的根因)
         // GL_R32UI(4字节) 清零值=0, 对所有浮点/整数字节布局等价于全零
         static const uint32_t zero = 0;
         myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0,
@@ -4858,8 +4862,8 @@ int ParticleSystem::readFishStates(std::vector<float>& out, int maxN) const {
     out.clear();
     if (!gpu_ || !initialized_) return 0;
     int cnt = maxParticles_;
-    int bytes = cnt * 24 * (int)sizeof(float);
-    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    int bytes = cnt * PARTICLE_FLOATS * (int)sizeof(float);
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     bool ok = false;
     if (myGetBufferSubData) {
@@ -4876,15 +4880,16 @@ int ParticleSystem::readFishStates(std::vector<float>& out, int maxN) const {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     if (!ok) return 0;
     for (int i = 0; i < cnt && (int)out.size() / 8 < maxN; i++) {
-        if (buf[(size_t)i * 24 + 7] > 0.0f && buf[(size_t)i * 24 + 16] == 6.0f) {
-            out.push_back(buf[(size_t)i * 24 + 0]);
-            out.push_back(buf[(size_t)i * 24 + 1]);
-            out.push_back(buf[(size_t)i * 24 + 2]);
-            out.push_back(buf[(size_t)i * 24 + 4]);
-            out.push_back(buf[(size_t)i * 24 + 5]);
-            out.push_back(buf[(size_t)i * 24 + 6]);
-            out.push_back(buf[(size_t)i * 24 + 15]);
-            out.push_back(buf[(size_t)i * 24 + 9]);   // beatE(rotation.y)
+        const float* pf = &buf[(size_t)i * PARTICLE_FLOATS];   // #1940: 32f/粒子
+        if (pf[7] > 0.0f && pf[16] == 6.0f) {
+            out.push_back(pf[0]);
+            out.push_back(pf[1]);
+            out.push_back(pf[2]);
+            out.push_back(pf[4]);
+            out.push_back(pf[5]);
+            out.push_back(pf[6]);
+            out.push_back(pf[15]);
+            out.push_back(pf[9]);   // beatE(rotation.y)
         }
     }
     return (int)out.size() / 8;
@@ -4920,9 +4925,10 @@ int ParticleSystem::readBioStats(uint32_t outStats[4]) const {
 
 // #1929 行为域6粒子状态dump: 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸),
 // 回读pos/vel/size/type/texIdx — 邻近感知/逃离/群游行为诊断(RPC fish_dump)。
-// 布局24f/粒子: [0..3]=posSize [4..7]=velLife [16]=typeColor.x [17]=typeColor.y
+// 布局32f/粒子(#1940扩容: 24f→32f, [0..23]语义不变+[24..27]extra2+[28..31]extra3):
+// [0..3]=posSize [4..7]=velLife [16]=typeColor.x [17]=typeColor.y
 // maxScan=回读窗口上限(粒子数) — 活鱼集中在池前段(defrag有序), 8192窗口
-// =768KB回读<1ms; 全池1M=96MB既慢又易撞rpcOnOwnerSync 10s超时。
+// =1MB回读<1ms; 全池1M=128MB既慢又易撞rpcOnOwnerSync 10s超时。
 int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
                                  int maxScan) const {
     out.clear();
@@ -4931,7 +4937,7 @@ int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
     if (maxScan > 0 && maxScan < cnt) {
         // 窗口精确化: 回读counter[81]=maxLiveSlot(活/待回收粒子索引上界,
         // defrag帧首收集) — 活鱼集中在[0,maxLive], 回读窗口=maxLive+1与
-        // maxScan取大; 池1M全量=96MB回读既慢又易撞rpcOnOwnerSync 10s超时
+        // maxScan取大; 池1M全量=128MB回读既慢又易撞rpcOnOwnerSync 10s超时
         uint32_t ml = 0;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
         if (myGetBufferSubData)
@@ -4943,8 +4949,8 @@ int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
         if (cnt < 8192) cnt = 8192;
         if (cnt > maxParticles_) cnt = maxParticles_;
     }
-    int bytes = cnt * 24 * (int)sizeof(float);
-    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    int bytes = cnt * PARTICLE_FLOATS * (int)sizeof(float);
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     bool ok = false;
     if (myGetBufferSubData) {
@@ -4962,7 +4968,7 @@ int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
     if (!ok) return 0;
     auto& reg = ParticleRegistry::instance();
     for (int i = 0; i < cnt && (int)out.size() < maxN; i++) {
-        float* pf = &buf[(size_t)i * 24];
+        float* pf = &buf[(size_t)i * PARTICLE_FLOATS];   // #1940: 32f/粒子
         if (pf[7] <= 0.0f) continue;                       // velLife.w=死亡
         if (pf[16] < 0.0f || pf[16] >= (float)kMaxParticleTypes) continue;
         int t = (int)pf[16];
@@ -4994,16 +5000,16 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     out.clear();
     if (!gpu_ || !initialized_) return 0;
     const int cnt = maxParticles_;
-    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     bool ok = false;
     if (myGetBufferSubData) {
-        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, cnt * 24 * (int)sizeof(float), buf.data());
+        myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, cnt * PARTICLE_FLOATS * (int)sizeof(float), buf.data());
         ok = true;
     } else if (myMapBuffer) {
         float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
         if (ptr) {
-            memcpy(buf.data(), ptr, (size_t)cnt * 24 * sizeof(float));
+            memcpy(buf.data(), ptr, (size_t)cnt * PARTICLE_FLOATS * sizeof(float));
             if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
             ok = true;
         }
@@ -5012,11 +5018,12 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     if (!ok) return 0;
     // 活粒子槽: velLife.w>0, 上限600条(#1873: 不再限type==6 — 动态鱼类别
     // (type≥17)同样需要VS尺寸链离线重放; 类型过滤由分析端按typeColor.x做)
+    // #1940: 每鱼原样拷32f(含尾部extra2/extra3自定义状态槽, RPC报stride=32)
     const int kMaxFish = 600;
     int nFish = 0;
     for (int i = 0; i < cnt && nFish < kMaxFish; i++) {
-        if (buf[(size_t)i * 24 + 7] > 0.0f) {
-            for (int k = 0; k < 24; k++) out.push_back(buf[(size_t)i * 24 + k]);
+        if (buf[(size_t)i * PARTICLE_FLOATS + 7] > 0.0f) {
+            for (int k = 0; k < PARTICLE_FLOATS; k++) out.push_back(buf[(size_t)i * PARTICLE_FLOATS + k]);
             nFish++;
         }
     }
@@ -5104,17 +5111,17 @@ bool ParticleSystem::trackExport(std::vector<float>& out, int& frames) const {
 void ParticleSystem::trackSample() {
     if (!trackActive_ || !gpu_ || !initialized_) return;
     const int cnt = maxParticles_;
-    std::vector<float> buf((size_t)cnt * 24, 0.0f);
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     bool ok = false;
     if (myGetBufferSubData) {
         myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                           cnt * 24 * (int)sizeof(float), buf.data());
+                           cnt * PARTICLE_FLOATS * (int)sizeof(float), buf.data());
         ok = true;
     } else if (myMapBuffer) {
         float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
         if (ptr) {
-            memcpy(buf.data(), ptr, (size_t)cnt * 24 * sizeof(float));
+            memcpy(buf.data(), ptr, (size_t)cnt * PARTICLE_FLOATS * sizeof(float));
             if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
             ok = true;
         }
@@ -5129,7 +5136,7 @@ void ParticleSystem::trackSample() {
     frame.push_back(0.0f);                              // n占位(frame[1]回填)
     int n = 0;
     for (int i = 0; i < cnt; i++) {
-        const float* b = &buf[(size_t)i * 24];
+        const float* b = &buf[(size_t)i * PARTICLE_FLOATS];  // #1940: 32f/粒子
         if (b[7] <= 0.0f) continue;                       // velLife.w=life
         int type = (int)b[16];                            // typeColor.x
         if (trackTypeFilter_ >= 0 && type != trackTypeFilter_) continue;

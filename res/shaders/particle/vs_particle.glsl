@@ -57,7 +57,7 @@ void main(){
     if(pi==int(0xffffffff)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;return;
     }
-    int base=pi*24;
+    int base=pi*32; // #1940: 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
     // #1699R6: per-emitter 视角 — 每个发射器独立(粒子面板视角滑条per-slot),

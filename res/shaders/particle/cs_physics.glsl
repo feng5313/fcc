@@ -3,11 +3,12 @@ layout(local_size_x = 64) in;
 
 struct Particle {
     vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra;
+    vec4 extra2; vec4 extra3; // #1940扩展自定义状态槽 (96B→128B; 现有24f语义/顺序不变, 尾部追加)
 };
 layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
 // #1766-R3: 每槽epoch(单调递增uint) — 安全环抢索取时bump; 槽主帧首快照ep0,
-// 写回前比对≠即被索取→放弃写回(防96B撕裂)。GLSL核心原子仅标量uint,
+// 写回前比对≠即被索取→放弃写回(防128B撕裂)。GLSL核心原子仅标量uint,
 // Particle无标量成员 → 独立epoch数组(binding=12)
 layout(std430, binding = 12) coherent buffer SlotEpochs { uint slotEpoch[]; };
 // #1674: 清除火焰粒子 (CPU端发射器销毁/隐藏置1, 单帧脉冲; type=10 → life=0)
@@ -82,7 +83,7 @@ layout(std430, binding = 13) buffer VariantParams { vec4 varParams[]; };
 // 撕裂防护(epoch协议): 偷取者 atomicCompSwap(slotEpoch[cand]→+1) 原子索取; 槽主
 // (死亡/orphan/主写回)帧首快照ep0, 写回前比对≠即被索取→放弃写回→偷取者独占写。
 // 壳/爆星/配额永不被偷(仅偷拖尾), 撕裂仅存"死拖尾×新子粒子"交错=有界无雪崩链。
-// 旧版无索取协议, 偷取与死亡写回无序交错96B撕裂→幽灵壳(phase=0语义)→乘数雪崩
+// 旧版无索取协议, 偷取与死亡写回无序交错128B撕裂→幽灵壳(phase=0语义)→乘数雪崩
 // (12s alive 100万/crackle 31万)。
 // 索取后复核+水位门 版本见下; critical=爆星环专用(无条件), 其余乘数型走水位门
 bool fwAllocChildSteal(out uint ti, bool critical){
@@ -1307,6 +1308,7 @@ void main(){
                             mt.angVel = vec4(0.0);
                             mt.typeColor = vec4(4.0, 165.0, floor(clamp(dHueT, 0.0, 360.0)) + 0.96, alT);
                             mt.extra = vec4(0.9, 0.0, 0.0, 0.0);        // extra.z=0 不占配额
+                            mt.extra2 = vec4(0.0); mt.extra3 = vec4(0.0); // #1940新槽清零
                             particles[ciT] = mt;
                         }
                     }
@@ -1340,6 +1342,7 @@ void main(){
                         mw.angVel = vec4(0.0);
                         mw.typeColor = vec4(4.0, 165.0, floor(clamp(dHueW, 0.0, 360.0)) + 0.96, wrapAl);
                         mw.extra = vec4(0.9, 0.0, 0.0, 0.0);
+                        mw.extra2 = vec4(0.0); mw.extra3 = vec4(0.0); // #1940新槽清零
                         particles[ciW] = mw;
                     }
                 }
@@ -1367,6 +1370,7 @@ void main(){
                             mo.rotation = vec4(0.0); mo.angVel = vec4(0.0);
                             mo.typeColor = vec4(4.0, 165.0, floor(clamp(dHueO, 0.0, 360.0)) + 0.96, oAl);
                             mo.extra = vec4(0.9, 0.0, 0.0, 0.0);
+                            mo.extra2 = vec4(0.0); mo.extra3 = vec4(0.0); // #1940新槽清零
                             particles[ciO] = mo;
                         }
                     }
@@ -4835,6 +4839,7 @@ void main(){
                 mg.angVel   = vec4(0.0, seed + raG*100.0, 0.0, 0.0);
                 mg.typeColor = vec4(4.0, 165.0, floor(clamp(dHueU,0.0,360.0)) + 0.96, alG);
                 mg.extra = vec4(0.95, 0.0, 0.0, 0.0);           // extra.z=0 不占发射器配额
+                mg.extra2 = vec4(0.0); mg.extra3 = vec4(0.0);   // #1940新槽清零
                 particles[ciG] = mg;
             }
             life = 0.0;          // 走统一死亡回收
@@ -5075,6 +5080,7 @@ void main(){
                     bd.angVel = vec4(18.0 + hs * 28.0, seed + float(i)*13.0, bombSize, 5.0);
                     bd.typeColor = p.typeColor;
                     bd.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
+                    bd.extra2 = vec4(0.0); bd.extra3 = vec4(0.0); // #1940新槽清零
                     particles[ti] = bd;
                 }
                 // 盘龙升空 crackle (定制效果): 落在路径后方的密集火星。
@@ -5109,6 +5115,7 @@ void main(){
                     cr.typeColor = (hs3 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
                                                 : p.typeColor;
                     cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
+                    cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // #1940新槽清零
                     particles[ti] = cr;
                     spawnedCrackle++;
                 }
@@ -5156,6 +5163,7 @@ void main(){
                         tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 80.0, bombSize, float(seedT));
                         tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                         tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
+                        tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // #1940新槽清零
                         particles[ti] = tr;
                     }
                     // 大椰树升空: 大量跟随主体色的普通拖尾 (非 crackle)
@@ -5177,6 +5185,7 @@ void main(){
                             tr.angVel = vec4(8.0 + hs * 12.0, seed + float(i)*29.0, bombSize, 6.0);
                             tr.typeColor = p.typeColor;
                             tr.extra = vec4(max(p.extra.x, 0.90), p.extra.y, 0.0, 2.0);
+                            tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // #1940新槽清零
                             particles[ti] = tr;
                         }
                     }
@@ -5278,6 +5287,7 @@ void main(){
                         fl.angVel = vec4(max(hl * 100.0, 1.0), seed + fi * 17.0, bombSize, float(seedT));
                         fl.typeColor = p.typeColor;
                         fl.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
+                        fl.extra2 = vec4(0.0); fl.extra3 = vec4(0.0); // #1940新槽清零
                         particles[ti] = fl;
                         spawned++;
                     }
@@ -5327,6 +5337,7 @@ void main(){
                         cr.typeColor = (hs2 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
                                                     : p.typeColor;
                         cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
+                        cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // #1940新槽清零
                         particles[ti] = cr;
                     }
                 }
@@ -5401,6 +5412,7 @@ void main(){
                         cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                     }
                     cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
+                    cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // #1940新槽清零
                     particles[ti] = cr;
                     spawnedCr++;
                 }
@@ -5432,6 +5444,7 @@ void main(){
                     if(seedT == 6 || (seedT == 3 && hs > 0.5)) tr.typeColor = p.typeColor;
                     else tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                     tr.extra = vec4(max(p.extra.x, 0.85), p.extra.y, 0.0, 2.0);
+                    tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // #1940新槽清零
                     particles[ti] = tr;
                 }
             }
@@ -5734,6 +5747,7 @@ void main(){
                     dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
                     dust.typeColor = vec4(4.0, 42.0, dHue, 0.50); // type=4 Spark, texIdx=42, hue完全=昆虫
                     dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
+                    dust.extra2 = vec4(0.0); dust.extra3 = vec4(0.0); // #1940新槽清零
                     particles[dustSlot] = dust;
                 }
             }

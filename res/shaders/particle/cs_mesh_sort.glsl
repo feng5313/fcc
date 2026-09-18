@@ -1,6 +1,6 @@
 #version 430 core
 layout(local_size_x = 256) in;
-struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
+struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; vec4 extra2; vec4 extra3; }; // #1940: extra2/extra3=扩展自定义状态槽(96B→128B)
 layout(std430, binding=0) buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 // #1909: 家族A(叶/瓣/蒲/纸/鸟/雹/昆虫/动态非鱼)排序键=环绕相机旋转后渲染深度

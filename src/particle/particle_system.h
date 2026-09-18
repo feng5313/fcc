@@ -29,6 +29,15 @@ namespace particles {
 struct ParticleMesh; // 前向声明
 
 // ============================================================================
+// #1940: GPU粒子槽布局常量(单一来源) — 每粒子8*vec4=128B(32f)。
+// 与GLSL Particle结构(cs_physics/cs_emit/cs_defrag/cs_compact/cs_bb_sort/
+// cs_mesh_sort 6处struct声明)及vs_particle*/base=pi*32严格一致;
+// 现有24 float语义/顺序零改变, 尾部追加extra2/extra3=扩展自定义状态槽。
+// ============================================================================
+constexpr int kParticleSlotBytes = 128;
+constexpr int kParticleSlotFloats = kParticleSlotBytes / (int)sizeof(float); // 32f/粒子
+
+// ============================================================================
 // 粒子类型枚举
 // ============================================================================
 enum class ParticleType : uint32_t {
@@ -660,15 +669,16 @@ public:
     // #1929 行为域6粒子状态dump (main+FS双系统诊断; RPC fish_dump 已路由):
     // 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), 每鱼7 floats:
     // x,y,z, vx,vy,vz, size(posSize.w) — 邻近感知/逃离/群游行为分析用
-    // maxScan=回读窗口上限(粒子数, 缺省8192 — 全池1M回读96MB既慢又易撞
+    // maxScan=回读窗口上限(粒子数, 缺省8192 — 全池1M回读128MB既慢又易撞
     // rpcOnOwnerSync 10s超时)
     struct FishDumpRow { float x, y, z, vx, vy, vz, sz; int type; float tex; };
     int readFishDump(std::vector<FishDumpRow>& out, int maxN = 512,
                      int maxScan = 8192) const;
 
-    // #1805诊断(临时, 跳变定位用): 回读全部type6鱼原始槽(每粒子24 floats) +
+    // #1805诊断(临时, 跳变定位用): 回读全部type6鱼原始槽(每粒子32 floats,
+    // #1940扩容24f→32f: [0..23]语义不变+尾部extra2/extra3自定义状态槽) +
     // uniform快照块 + Snow emitter参数块 — VS鱼尺寸公式全部输入单源快照。
-    // 输出布局: [0]=1(版本) [1]=nFish [2]=env块起始 每鱼24f, 之后
+    // 输出布局: [0]=1(版本) [1]=nFish [2]=env块起始 每鱼32f, 之后
     // env块20f(time,dt,ripplePersp,perturb,rAct,maskActive,cx,cy,dw,dh,
     // cosR,sinR,rtW,rtH,worldW,worldH,uvLocal,imgRect0..3) + [nEm] + 每
     // Snow emitter 11f(mode,px,py,pz,sx,sy,sz,viewAngle,rate,vfxE,waterFish)
