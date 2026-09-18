@@ -262,12 +262,17 @@ if "%BUILD_INSTALLER%"=="1" (
     )
     echo OK: installed to %LOCALAPPDATA%\fcc
     rem #1939: install阶段预热安装目录cache(验收"安装后首跑1秒出鱼") —
-    rem DX shader bin + atlas/mesh/perlin + NV驱动GL缓存机器级共享。#1708容错:
-    rem 失败不阻塞安装(运行期按需现编); 退出码3(GLSL错误)仅警告——编译期gen
-    rem 已按FATAL_ERROR把关过同一份shader。
+    rem DX shader bin + atlas/mesh/perlin。★FCC_GEN_NOGL=1: 跳过GL程序预热 —
+    rem NV驱动GLCache机器级共享(~1GB上限), 安装目录(无扩展布局)编译no-inject
+    rem 变体集会驱逐build树gen已暖的扩展注入变体(实测efbbb0 emit被驱逐→dev树
+    rem 下次运行10s冷编译); 机器级暖缓存由build树gen提供, 安装期零GL编译。
+    rem #1708容错: 失败不阻塞安装(运行期按需现编); 退出码3(GLSL错误)仅警告
+    rem ——编译期gen已按FATAL_ERROR把关过同一份shader。
     if exist "%LOCALAPPDATA%\fcc\fcc.exe" (
         echo === Install-phase cache prewarm ===
+        set "FCC_GEN_NOGL=1"
         "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+        set "FCC_GEN_NOGL="
         if errorlevel 1 (
             echo WARNING: install-phase gen exited %errorlevel% - tolerated, runtime compiles on demand
         ) else (

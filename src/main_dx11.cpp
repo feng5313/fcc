@@ -1181,6 +1181,16 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
   glShaderCache::setCacheDir(glDir.c_str());
   glShaderCache::init();
   do {
+    // ---- 0. #1939: FCC_GEN_NOGL=1 → 跳过GL程序预热(仅生成atlas/mesh/perlin
+    //      本地cache + lua数据) — NV驱动GLCache为机器级共享盘缓存(~1GB上限),
+    //      安装期gen(无扩展布局)编译no-inject变体集会驱逐build树gen已暖的
+    //      扩展注入变体(实测efbbb0 emit被驱逐→下次dev树运行10s冷编译);
+    //      安装期由build树gen的机器级暖缓存兜底, 本地GL预热纯属容量污染源。
+    bool noGL = false;
+    if (const char* v = getenv("FCC_GEN_NOGL"))
+      if (*v && atoi(v) == 1) noGL = true;
+    if (noGL) cliPrint("GL warmup SKIPPED (FCC_GEN_NOGL=1: machine-wide driver cache already warm from build-tree gen)\n");
+
     // ---- 1. 注入snippet兜底预应用 ----
     int nInj = shaderMgr::loadInjectSnippets();
     if (nInj > 0)
@@ -1228,19 +1238,22 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       break;
     }
     // 触发所有 lazy shader (mesh/rain 等): 跑若干帧 update/render
+    // (#1939: noGL模式跳过 — 帧驱动/ensure都会编译GL程序=驱动缓存污染源)
     particles::g_particleSystem->setScreenSize(1280, 720);
-    for (int f = 0; f < 4; f++) {
-      particles::g_particleSystem->update(1.0f / 60.0f);
-      particles::g_particleSystem->render(
-          particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
+    if (!noGL) {
+      for (int f = 0; f < 4; f++) {
+        particles::g_particleSystem->update(1.0f / 60.0f);
+        particles::g_particleSystem->render(
+            particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
+      }
+      // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
+      particles::g_particleSystem->ensureRainShader();
+      // #1878: billboard渲染/水波sim程序 — gen场景无对应发射器, render()内
+      // 懒加载不会触发(旧版首跑现场编译render+ripple×3 = 粒子首现延迟残余),
+      // 显式预编译与#1776水波sim预创建。
+      particles::g_particleSystem->ensureRenderProgram();
+      particles::g_particleSystem->ensureRippleSim();
     }
-    // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
-    particles::g_particleSystem->ensureRainShader();
-    // #1878: billboard渲染/水波sim程序 — gen场景无对应发射器, render()内
-    // 懒加载不会触发(旧版首跑现场编译render+ripple×3 = 粒子首现延迟残余),
-    // 显式预编译与#1776水波sim预创建。
-    particles::g_particleSystem->ensureRenderProgram();
-    particles::g_particleSystem->ensureRippleSim();
 
     // ---- 5. pump: 等lua登记落地(atlas贴图/mesh; 400×25ms≈10s) ----
     bool luaApplied = false;
@@ -1269,7 +1282,7 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
           shaderMgr::pollHotReload();
           if (particles::g_particleTextures)
             particles::g_particleTextures->flushPendingUploads();
-          if (j >= 10 && particles::g_particleSystem) {
+          if (j >= 10 && !noGL && particles::g_particleSystem) {
             particles::g_particleSystem->update(1.0f / 60.0f);
             particles::g_particleSystem->render(
                 particles::g_particleTextures
@@ -1296,11 +1309,11 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
     // 注: 注入内容已分辨率无关(ZD2发射器运行时读/sizeK常数), gen期编译的
     // 字节码与运行期内容寻址键一致 → 跨分辨率命中。(此处init必已成功,
     // 失败路径已break)
-    if (particles::g_particleSystem) {
+    if (!noGL && particles::g_particleSystem) {
       particles::g_particleSystem->warmupCompute();
       cliPrint("Main system full warmup done\n");
     }
-    if (particles::g_particleSystemFS) {
+    if (!noGL && particles::g_particleSystemFS) {
       particles::g_particleSystemFS->warmupCompute();
       cliPrint("FS system full warmup done (mem-dedup: same-key programs shared)\n");
     }
@@ -1350,7 +1363,7 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
         plugins().update(300.0 + (double)iN * 0.25);
         if (particles::g_particleTextures)
           particles::g_particleTextures->flushPendingUploads();
-        if ((iN % 10) == 9 && particles::g_particleSystem) {
+        if ((iN % 10) == 9 && !noGL && particles::g_particleSystem) {
           particles::g_particleSystem->update(1.0f / 60.0f);
           particles::g_particleSystem->render(
               particles::g_particleTextures
