@@ -2905,18 +2905,13 @@ void main(){
             //    #1929: flock种(fishFlockF=1, cs_fish_params按tankRole注入)加强
             //    凝聚/对齐 — 纺锤群持续巡游, 替代lua端O(N²)boids(≤256截断+
             //    全池扫描), 邻域数据来自空间网格(物理邻近精确)。
-            //    #1929(分布修复): 凝聚/对齐的**重力轴分量衰减0.3** — 真实鱼群
-            //    =水平纺锤+垂直薄饼, y向(平视锚=鱼缸生态分层轴)强凝聚把底栖/
-            //    中层/顶层物种全拉向中部=y向分布塌缩实测根因; 俯视锚(内置水面
-            //    鱼群, 重力=z深度)对称衰减z分量。分离力y/z分量保留(3D防重叠)。
+            //    #8875(风主"不要只做2D平面效果"): 群游力3D全向 — 前版重力轴
+            //    衰减0.3把鱼群压成水平薄片(侧视=2D平面带), 恢复全强度;
+            //    物种垂直分层由本体航路点alt带回归承载(不靠砍群游力)。
             if(!isSchool && bioNSame >= 2){
                 float invN = 1.0 / float(bioNSame);
-                float gyW = (viewCosF > 0.5) ? 0.3 : 1.0;
-                float gzW = (viewCosF > 0.5) ? 1.0 : 0.3;
-                vec3 cohF2 = bioCohF * vec3(1.0, gyW, gzW);
-                vec3 aliF2 = bioAliF * vec3(1.0, gyW, gzW);
-                accel += cohF2 * invN * (3.0 + 5.0 * fishFlockF);
-                accel += aliF2 * invN * (0.9 + 2.3 * fishFlockF);
+                accel += bioCohF * invN * (3.0 + 5.0 * fishFlockF);
+                accel += bioAliF * invN * (0.9 + 2.3 * fishFlockF);
             }
             // ③ 捕食/躲避 (槽位悬殊互判≥uBioGrid.z倍; 特写展台豁免保构图)
             if(uBioGrid.y > 0.5 && !schoolShow){
@@ -2933,9 +2928,29 @@ void main(){
                     accel -= bioThreatDir * (420.0 + 780.0 * urgBg) * (1.0 + 0.6 * panicBg);
                     maxSpdF *= 1.0 + (0.5 + 0.5 * panicBg) * urgBg;
                     if(bioThreatD < bioEatD && life > 0.5){
-                        // 仅首次命中计数(life>0.5门槛防持续贴邻期间每帧重复累加)
+                        // #8875(风主"就算是被捕食消失, 也应该换个地方重生"):
+                        // 捕食≠死亡 — 受创传送重生: 以捕食者为心2.5~4×其体长的
+                        // 3D球面随机点(64³网格充分空间), 速度=逃离方向冲刺; 数量
+                        // 恒定(生态循环观感: 大鱼冲群→炸散四逃, "被吃"个体瞬移
+                        // 远处重新聚群)。水域mask场景从当前水内位置向目标收缩
+                        // 保水内; 网格域clamp防出域。块尾迁移块自动完成旧格
+                        // 释放/新格claim(远处空格); life>0.5计数门保留。
                         atomicAdd(bioEaten, 1u);
-                        life = 0.45;
+                        vec3 thrPos = pos + bioThreatDir * bioThreatD;
+                        float aR = fract(sin(seed * 91.7) * 43758.5453) * 6.2831853;
+                        float czR = fract(sin(seed * 17.31) * 24634.63) * 2.0 - 1.0;
+                        float srR = sqrt(max(1.0 - czR * czR, 0.0));
+                        vec3 dirR = vec3(cos(aR) * srR, sin(aR) * srR, czR); // 均匀球面
+                        float distR = bioThreatLen * (2.5 + fract(seed * 7.77) * 1.5);
+                        vec3 tgt = thrPos + dirR * distR;
+                        if(uWaterMaskActive > 0.5){
+                            // 收缩到水内: 从当前位置(水内)向tgt按0.55^k收敛(≤6次)
+                            for(int k = 0; k < 6 && waterAt3(tgt.xy) < 0.5; k++)
+                                tgt = pos + (tgt - pos) * 0.55;
+                        }
+                        tgt = clamp(tgt, uBioGridMin + bioMyLen, uBioGridMax - bioMyLen);
+                        pos = tgt;
+                        vel = dirR * max(maxSpdF, 60.0);   // 冲刺(heading-first下帧转向)
                     }
                 } else if(bioPreyD < 1e8 && fract(seed * 0.7193) < 0.35){
                     // 追逐: 猎性个体(~35%, 非全员同时追猎=自然)朝最近合法猎物
