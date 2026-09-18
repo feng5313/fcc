@@ -261,24 +261,10 @@ if "%BUILD_INSTALLER%"=="1" (
         exit /b 1
     )
     echo OK: installed to %LOCALAPPDATA%\fcc
-    rem #1939: install阶段预热安装目录cache(验收"安装后首跑1秒出鱼") —
-    rem DX shader bin + atlas/mesh/perlin。★FCC_GEN_NOGL=1: 跳过GL程序预热 —
-    rem NV驱动GLCache机器级共享(~1GB上限), 安装目录(无扩展布局)编译no-inject
-    rem 变体集会驱逐build树gen已暖的扩展注入变体(实测efbbb0 emit被驱逐→dev树
-    rem 下次运行10s冷编译); 机器级暖缓存由build树gen提供, 安装期零GL编译。
-    rem #1708容错: 失败不阻塞安装(运行期按需现编); 退出码3(GLSL错误)仅警告
-    rem ——编译期gen已按FATAL_ERROR把关过同一份shader。
-    if exist "%LOCALAPPDATA%\fcc\fcc.exe" (
-        echo === Install-phase cache prewarm ===
-        set "FCC_GEN_NOGL=1"
-        "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
-        set "FCC_GEN_NOGL="
-        if errorlevel 1 (
-            echo WARNING: install-phase gen exited %errorlevel% - tolerated, runtime compiles on demand
-        ) else (
-            echo OK: install cache prewarmed
-        )
-    )
+    rem #1939: install-phase cache prewarm - see :install_prewarm below.
+    rem NOTE: keep this block ASCII-only without parens - multibyte UTF-8
+    rem comments with parens break cmd block parsing under chcp 6501, see #1656.
+    call :install_prewarm
     popd
     exit /b 0
 )
@@ -298,6 +284,28 @@ if errorlevel 1 (
     echo ERROR: silent install failed
     exit /b 1
 )
+exit /b 0
+:install_prewarm
+rem #1939: install-phase cache prewarm for the install dir - DX shader bin
+rem plus atlas/mesh/perlin caches. FCC_GEN_NOGL=1 skips GL program warming:
+rem the NV driver GLCache is machine-wide with a ~1GB cap; compiling the
+rem no-extension variant set here would evict the extension-inject variants
+rem warmed by the build-tree gen - measured as a 10s cold recompile on the
+rem next dev-tree run. The machine-wide warm cache comes from the build-tree
+rem gen only, install phase does zero GL compiles.
+rem Failure is tolerated per #1708 - runtime compiles on demand. Exit code 3
+rem GLSL errors are already gated FATAL by the build-tree gen.
+if not exist "%LOCALAPPDATA%\fcc\fcc.exe" goto :install_prewarm_done
+echo === Install-phase cache prewarm ===
+set "FCC_GEN_NOGL=1"
+"%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+set "FCC_GEN_NOGL="
+if errorlevel 1 (
+    echo WARNING: install-phase gen failed - tolerated, runtime compiles on demand
+    goto :install_prewarm_done
+)
+echo OK: install cache prewarmed
+:install_prewarm_done
 exit /b 0
 :after_silent_install
 
