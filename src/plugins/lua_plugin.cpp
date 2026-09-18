@@ -1463,6 +1463,8 @@ static std::unordered_map<std::string, int> g_menuHandlers;
 static std::mutex g_menuHandlerMutex;
 // Extended menu metadata: visible ref (conditional visibility callback)
 static std::unordered_map<std::string, int> g_menuVisibleRef;
+// #1942: 可见回调上次成功求值结果(粘滞缓存) — worker持锁期间fail-open会闪现
+static std::unordered_map<std::string, bool> g_menuVisibleCache;
 
 static void menuCallbackBridge(void* userdata) {
     const char* actionId = (const char*)userdata;
@@ -1478,25 +1480,33 @@ static void menuCallbackBridge(void* userdata) {
 // from concurrent access by the worker thread.
 static bool menuVisibleBridge(void* userdata) {
     const char* actionId = (const char*)userdata;
-    if (!actionId || !g_L) return true;
+    if (!actionId) return true;
+    if (!g_L) return false;
     int visRef = 0;
+    bool haveCached = false, cached = false;
     {
         std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
         auto it = g_menuVisibleRef.find(actionId);
         if (it != g_menuVisibleRef.end()) visRef = it->second;
+        auto cit = g_menuVisibleCache.find(actionId);
+        if (cit != g_menuVisibleCache.end()) { haveCached = true; cached = cit->second; }
     }
     if (visRef == 0) return true;
-    // #1815: 限时获取(防worker持锁rpc同步期间主线程阻塞死锁, 同renderDrawCallback);
-    // 拿不到锁时按"可见"处理(菜单少过滤一项, 无功能损坏)
+    // #1942: 限时获取(防worker持锁rpc同步期间主线程阻塞死锁, 同renderDrawCallback)。
+    // 超时不再fail-open(true) — 菜单打开期间逐帧求值, worker持锁做同步rpc的帧
+    // 闪现本应隐藏的项(右键菜单"设为封面"闪烁根因); 改返回上次成功求值的
+    // 粘滞结果, 无缓存时隐藏(条件可见项未经求值不应显示)。
     std::unique_lock<std::timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
-    if (!lk.try_lock_for(std::chrono::milliseconds(2))) return true;
+    if (!lk.try_lock_for(std::chrono::milliseconds(2))) return haveCached ? cached : false;
     lua_rawgeti(g_L, LUA_REGISTRYINDEX, visRef);
     if (lua_pcall(g_L, 0, 1, 0) != LUA_OK) {
         lua_pop(g_L, 1);
-        return true;
+        return haveCached ? cached : false;
     }
     bool vis = lua_toboolean(g_L, -1);
     lua_pop(g_L, 1);
+    {std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+     g_menuVisibleCache[actionId] = vis;}
     return vis;
 }
 

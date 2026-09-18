@@ -1503,16 +1503,17 @@ fcc.register_keybind("explorer_zoom_in",  "放大预览条缩略图",    "插件
 fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
 
 -- "Set as Cover" — placed after "视频截帧" in the context menu.
--- Visible only when current file is a video and filmstrip is open.
+-- #1942: visible only when current file is a video (same guard as the click
+-- handler / Shift+F11 hotkey below; no filmstrip-open requirement).
 fcc.register_menu_item("设为封面", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     if src == "" then return end
     if not isVideoPath(src) then return end
     M.pendingSetCover = src
 end, "视频截帧", function()
-    -- visible callback: only show for video files AND when filmstrip is open
+    -- visible callback: only show for video files
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
-    return src ~= "" and isVideoPath(src) and M.visible
+    return src ~= "" and isVideoPath(src)
 end)
 
 -- "Set as Cover" hotkey — Shift+F11 (rebindable in the 键鼠设置 UI).
