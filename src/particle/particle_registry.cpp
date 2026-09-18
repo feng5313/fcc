@@ -615,6 +615,9 @@ static void applyDefDefaultCfg(particles::EmitterConfig& c,
     else if (k == "vfxD") c.vfxD = v;
     else if (k == "vfxE") c.vfxE = v;
     else if (k == "vfxF") c.vfxF = v;
+    // #1931(风主"法线贴图按参数开关启用, 鱼缸鱼默认关闭"): defaults API补
+    // normal_map字段 — 类别级覆盖面板公共默认normalMapEnabled_=true(0=关)
+    else if (k == "normal_map") c.normalMapEnabled = (v != 0.0f);
 }
 
 // ---- #1815: rpc构造EmitterConfig(类型物理/特效默认 + json字段覆盖) ----

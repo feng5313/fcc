@@ -695,6 +695,9 @@ bool ParticleUI::applyDefDefault(const std::string& k, float v) {
   else if (k == "vfxD") vfxD_ = v;
   else if (k == "vfxE") vfxE_ = v;
   else if (k == "vfxF") vfxF_ = v;
+  // #1931(风主"法线贴图按参数开关启用, 鱼缸鱼默认关闭"): 面板侧normal_map
+  // 默认(与applyDefDefaultCfg同名映射; 0=关, 覆盖公共默认normalMapEnabled_=true)
+  else if (k == "normal_map") normalMapEnabled_ = (v != 0.0f);
   else return false;
   return true;
 }
