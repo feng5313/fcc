@@ -96,9 +96,7 @@ unsigned g_injectGen = 0;                       // 注入代数 (每次实际变
 unsigned g_inflightInjectGen = 0;               // #1822: 已投递待编译的注入代数
                                                 // (pollHotReload投递回调前置位;
                                                 // clearInjectDirtyIfUnchanged对账后清)
-std::string g_injectsJson;                      // 诊断快照 (代数变化时懒重建)
-unsigned g_injectsJsonGen = 0xFFFFFFFFu;
-unsigned g_injectsJsonContentGen = 0xFFFFFFFFu; // #1873R4: 快照含内容代数(接线诊断)
+std::string g_injectsJson;                      // 诊断快照 (#1940R7b起每次调用重建: inflightGen须实时)
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
 // #1939(R4) base-first: 抑制期注入拼接按"无注入"处理 — initParticleUI
 // 编出的基础版程序源指纹恒定(不随lua注入内容漂移), NV驱动GLCache恒热
@@ -870,7 +868,12 @@ void forceInjectRebuild() {
 const char* getLuaInjectsJson() {
     std::lock_guard<std::mutex> lk(g_mutex);
     // #1873R4: 缓存签名含内容代数(标记接线集合随内容重扫变化)
-    if (g_injectsJsonGen != g_injectGen || g_injectsJsonContentGen != g_contentGen) {
+    // #1940R7b(风主#8934复测抓到): **废除缓存** — inflightGen字段必须实时:
+    // 派发置位g_inflightInjectGen发生在最后一次gen推进之后, 旧缓存把该
+    // 字段冻在0 → 扩展出生门永远看不到"编译在飞"→4s兜底放行→冷编译
+    // 窗口出生base版同尺寸小鱼(实测复现)。JSON仅~5 hook条目, 调用频率
+    // ≤数Hz(诊断RPC+扩展出生门轮询), 重建成本可忽略。
+    {
         std::string out = "{";
         bool first = true;
         for (const auto& kv : g_injects) {
@@ -921,10 +924,8 @@ const char* getLuaInjectsJson() {
         }
         out += "]}";
         g_injectsJson = std::move(out);
-        g_injectsJsonGen = g_injectGen;
-        g_injectsJsonContentGen = g_contentGen;
     }
-    return g_injectsJson.c_str();   // 有效期: 到下次代数变化 (调用方应立即拷贝)
+    return g_injectsJson.c_str();   // 有效期: 到下次调用 (调用方应立即拷贝)
 }
 
 int loadInjectSnippets() {
