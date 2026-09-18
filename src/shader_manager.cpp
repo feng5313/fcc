@@ -100,6 +100,10 @@ std::string g_injectsJson;                      // 诊断快照 (代数变化时
 unsigned g_injectsJsonGen = 0xFFFFFFFFu;
 unsigned g_injectsJsonContentGen = 0xFFFFFFFFu; // #1873R4: 快照含内容代数(接线诊断)
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
+// #1939(R4) base-first: 抑制期注入拼接按"无注入"处理 — initParticleUI
+// 编出的基础版程序源指纹恒定(不随lua注入内容漂移), NV驱动GLCache恒热
+// (~35ms/程序), lua注入冷编译(5~10s/程序)移到热重载后台线程adopt换装。
+static std::atomic<bool> g_injectSuppressed{false};
 static const char kInjectTag[] = "@LUA_INJECT:";
 // #1873R4: 形如标记但尾部有其它内容(如注释散文)的行 → 拒绝注入 + 报警去重。
 // key=relPath, value=上次报警的行内容 (同行不重复刷日志)
@@ -153,7 +157,10 @@ static void applyInjectsLocked(ShaderEntry& e) {
     e.contentGenApplied = g_contentGen;
     e.injected.clear();
     e.injectScanned = false;
-    if (g_injects.empty()) return;
+    // #1939(R4) base-first: 抑制期按无注入拼接(基础版指纹恒定, 驱动缓存恒热)
+    if (g_injects.empty() ||
+        g_injectSuppressed.load(std::memory_order_relaxed))
+        return;
     if (e.content.find(kInjectTag) == std::string::npos) {
         e.injectScanned = true;   // 该文件无任何标记行
         return;
@@ -823,6 +830,41 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     dbgPrint("[shaderMgr] LUA_INJECT '%s'[%s] %s (gen=%u)\n", key.c_str(),
              own.c_str(), val.empty() ? "cleared" : "updated", g_injectGen);
     return g_injectGen;
+}
+
+// #1939(R4) base-first: 抑制期注入按无注入拼接 — 基础版程序源指纹恒定
+// (不随lua注入内容漂移), 驱动GLCache恒热, 启动期initParticleUI免付
+// lua改动后的注入冷编译(5~10s/程序); init完成后解除+forceInjectRebuild
+// 由热重载后台线程补编译注入版adopt换装。状态切换自增注入代数
+// (applyInjectsLocked签名失效 → 下次getSource重新拼接)。
+void setInjectSuppressed(bool suppressed) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_injectSuppressed.load(std::memory_order_relaxed) == suppressed)
+        return;
+    g_injectSuppressed.store(suppressed, std::memory_order_relaxed);
+    g_injectGen++;
+    dbgPrint("[shaderMgr] inject %s (gen=%u)\n",
+             suppressed ? "SUPPRESSED(base-first)" : "restored", g_injectGen);
+}
+
+// #1939(R4): 强制注入版重建 — 含注入标记行的entry全部标injectDirty+代数+1,
+// 下一轮watcher pollEvents收集派发particles组后台编译(suppressed→false
+// 切换后调用; 未注册任何hook时零动作=基础版即当前版)。
+void forceInjectRebuild() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_injects.empty()) return;
+    g_injectGen++;
+    int n = 0;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        if (!e.loaded) continue;
+        if (e.content.find(kInjectTag) != std::string::npos) {
+            e.injectDirty = true;
+            n++;
+        }
+    }
+    dbgPrint("[shaderMgr] forceInjectRebuild: %d entries injectDirty (gen=%u)\n",
+             n, g_injectGen);
 }
 
 const char* getLuaInjectsJson() {

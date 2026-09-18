@@ -99,6 +99,17 @@ const char* getLuaInjectsJson();
 /// 的安装版彩纸屑随机色失效问题。
 unsigned injectGen();
 
+/// #1939(R4) base-first: 抑制期 getSource 按无注入拼接 — 基础版程序指纹
+/// 恒定(不随 lua 注入内容变), 驱动 GLCache 恒热, initParticleUI 秒建;
+/// init 完成后 setInjectSuppressed(false) + forceInjectRebuild() 由热重载
+/// 后台线程补编译注入版并 adopt 无缝换装(lua 注入冷编译 5~10s/程序
+/// 不再挡出鱼关键路径)。内部状态切换自增注入代数(拼接缓存签名失效)。
+void setInjectSuppressed(bool suppressed);
+
+/// #1939(R4): 标记所有含注入标记行的 entry injectDirty + 注入代数+1 —
+/// 下一轮 watcher 派发 particles 组后台重建(未注册任何 hook 时零动作)。
+void forceInjectRebuild();
+
 /// #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 组重建回调在
 /// reloadPrograms 实际执行后调用; 仅当自投递(快照 gen)以来无新注入提交时
 /// 才清除各 entry 的 injectDirty。早退(pwMode 未就绪窗口等)不调用 →

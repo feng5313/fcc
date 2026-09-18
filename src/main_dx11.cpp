@@ -1232,6 +1232,13 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
     }
 
     // ---- 4. 粒子初始化+帧跑(注入版程序编译写缓存) ----
+    // ★#1939(R4): gen同款base-first — 抑制注入init编基础版: 基础版=运行期
+    // worker启动路径(initParticleUI/A-B哑帧/part2 warmup)实际使用的程序集,
+    // gen期暖它(本地gl盘缓存+机器级驱动缓存)保证任意冷缓存机器1秒出鱼;
+    // !noGL时帧驱动后解除抑制+强制重建, pump(step5)收组编译注入版(运行期
+    // bg换装同款内容寻址键)。noGL保持抑制到底(安装期gen不编注入变体集,
+    // 防驱逐build树机器级暖缓存, 见FCC_GEN_NOGL注释)。
+    shaderMgr::setInjectSuppressed(true);
     bool ok = particles::initParticleUI(1280, 720);
     if (!ok || !particles::g_particleSystem) {
       cliPrint("GL shader cache WARNING: particle system init failed\n");
@@ -1253,6 +1260,11 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       // 显式预编译与#1776水波sim预创建。
       particles::g_particleSystem->ensureRenderProgram();
       particles::g_particleSystem->ensureRippleSim();
+      // ★#1939(R4): 注入版补编译 — 解除抑制+标记injectDirty, pump(step5)的
+      // pollHotReload收组重建注入版, 5a双系统warmup覆盖FS同源注入集
+      // (基础版帧驱动已在上面暖完)。
+      shaderMgr::setInjectSuppressed(false);
+      shaderMgr::forceInjectRebuild();
     }
 
     // ---- 5. pump: 等lua登记落地(atlas贴图/mesh; 400×25ms≈10s) ----
@@ -1260,6 +1272,9 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
     for (int iP = 0; iP < 400 && !luaApplied; iP++) {
       drainJobs();
       plugins().update((double)iP * 0.05);
+      // #1939(R4): 外层也收组重建 — lua未及时注册时j-loop不进, 注入版
+      // rebuild(injectDirty)需在此消费(noGL无dirty零动作); 500ms节流。
+      shaderMgr::pollHotReload();
       if (particles::g_particleTextures)
         particles::g_particleTextures->flushPendingUploads();
       bool anyCustom = false;
@@ -2883,6 +2898,25 @@ int main(int argc, char **argv) {
     }
   };
 
+  // #1939(R4) base-first注入抑制RAII — 粒子init线程专用: engage后getSource
+  // 按无注入拼接(基础版程序指纹恒定, 驱动GLCache恒热); release解除+强制
+  // 注入版重建(由热重载后台线程补编译adopt)。析构兜底所有失败早退路径
+  // (抑制残留=本进程注入永久失效)。
+  struct InjectSuppressGuard {
+    bool active = false;
+    void engage() {
+      shaderMgr::setInjectSuppressed(true);
+      active = true;
+    }
+    void release() {
+      if (!active) return;
+      active = false;
+      shaderMgr::setInjectSuppressed(false);
+      shaderMgr::forceInjectRebuild();
+    }
+    ~InjectSuppressGuard() { release(); }
+  };
+
   auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
     // #1650: GL上下文创建失败(如Hyper-V VM无OpenGL ICD)后进程内缓存,
     // 不再无限重试 — 否则带出厂水面曲线的图(fcc.jpg内嵌元数据)每帧
@@ -2945,6 +2979,11 @@ int main(int argc, char **argv) {
           return (platformGetTime() - g_fccBootT0) * 1000.0;   // 绝对启动时刻
         };
         particles::enterParticleOwnerThread();
+        // #1939(R4) base-first: init期抑制注入 — initParticleUI编基础版
+        // (指纹恒定不随lua注入内容漂移, 驱动GLCache恒热), lua注入冷编译
+        // (5~10s/程序, 改注入后全key失效)移到part2完成后的热重载后台线程。
+        InjectSuppressGuard isup;
+        isup.engage();
         double wg0 = platformGetTime();
         if (!glfwInit()) {
           dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
@@ -3001,34 +3040,9 @@ int main(int argc, char **argv) {
                 dbgPrint("[Z6c] 热重载后台GL窗口创建失败(particles组走兜底)\n");
             }
         }
-        // #1939(RC2b 根治emit双key): initParticleUI前有界等待lua插件扫描完成
-        // — plugins().load(主线程L3804)的扫描线程同步执行auto-scripts(fish/papers
-        // 的load期set_inject直落shaderMgr, 不经owner队列), 未等就init会先建
-        // "无注入版"程序, 注入落地后按injectGen对账重建=双key双编译+首用JIT。
-        // 等待期间顺带排水job队列(gen同款模式; rpcOnOwnerSync在ownerFirstFrame
-        // Done前本就快失败, 无死锁); 超时(插件目录损坏/扫描极慢)则照旧走对账兜底。
-        {
-          int wMs = 0;
-          while (!plugins().pluginsScanned() && wMs < 2500 && !s_pwStop) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            wMs += 10;
-            std::vector<std::function<void()>> jobs;
-            {
-              std::lock_guard<std::mutex> lk(s_pwMtx);
-              jobs.swap(s_pwJobs);
-            }
-            for (auto& j : jobs) {
-              try {
-                j();
-              } catch (...) {
-                dbgPrint("[fcc] #1939 scan-wait job异常(忽略)\n");
-              }
-            }
-          }
-          if (wMs >= 10)
-            dbgPrint("[Z6c t=%6.0fms] #1939 lua扫描等待完成(%dms, scanned=%d)\n",
-                     zms(), wMs, (int)plugins().pluginsScanned());
-        }
+        // #1939(R4): RC2b"init前等lua扫描"块已删 — base-first下init建基础版
+        // 不依赖注入落地(注入版由part2后后台线程补编译adopt), 等待只会
+        // 白白拖慢启动(实测扫描~190ms, 慢机2.5s上限)。
         bool ok = (imgl3wInit() == 0 &&
                    particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
         if (!ok) {
@@ -3313,7 +3327,13 @@ int main(int argc, char **argv) {
               particles::g_particleUI->ensureWaterRippleParticle();
             s_pwReady.store(true);
             // #1939: gate已提前至part1-B帧后解除(RC4), 此处无需再动
-            dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游\n",
+            // #1939(R4): 注入版后台换装 — part2(phys warmup)完成即解除抑制,
+            // injectDirty经watcher(≤150ms+0.25s静默)派发particles组后台编译:
+            // 注入key未变(稳态)=缓存HIT秒级adopt; lua已改=冷编译10~30s全在
+            // bg线程(鱼以基础版先游, 主线程/显示/交互零影响), 编完adopt无缝
+            // 换装正确行为。
+            isup.release();
+            dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游 + 注入版后台换装启动\n",
                      zms(), (platformGetTime() - p2t0) * 1000.0);
           }
         }
@@ -3351,14 +3371,11 @@ int main(int argc, char **argv) {
 #endif
       double t0 = platformGetTime();
       glfwMakeContextCurrent(win);
-      // #1939(RC2b): 与worker路径同款 — init前等lua扫描(auto-scripts注入
-      // 先落地, 免"无注入版先建再重建"双key); legacy无owner路由, lua的粒子
-      // RPC内联执行无死锁, 纯等待即可。
-      {
-        int wMs = 0;
-        while (!plugins().pluginsScanned() && wMs < 2500)
-          std::this_thread::sleep_for(std::chrono::milliseconds(10)), wMs += 10;
-      }
+      // #1939(R4): 与worker路径同款base-first — init期抑制注入(基础版指纹
+      // 恒定驱动缓存恒热), init成功后解除+强制注入版重建(legacy主线程
+      // pollHotReload ≤500ms收组回调重建)。
+      InjectSuppressGuard isup;
+      isup.engage();
       bool ok = (imgl3wInit() == 0 &&
                  particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
       glfwMakeContextCurrent(nullptr);

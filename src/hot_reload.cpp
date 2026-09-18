@@ -477,6 +477,17 @@ void extScan(double now) {
     for (fs::recursive_directory_iterator it(extDir, ec), end; it != end;
          it.increment(ec)) {
         if (ec) break;
+        // #1939: 跳过VCS/工具内部目录 — fish扩展是git仓库, .git/index被任何
+        // git命令刷新mtime(连只读status都刷新stat缓存)=未改文件也弹
+        // "已重载: 扩展x个文件"+重跑lua(误触发根因); .peng/.fcc_cache同理,
+        // temp=扩展自留临时目录。点开头文件(.gitignore等)一并跳过。
+        {
+            std::string nm = it->path().filename().u8string();
+            if (!nm.empty() && (nm[0] == '.' || nm == "temp")) {
+                if (it->is_directory(ec)) it.disable_recursion_pending();
+                continue;
+            }
+        }
         if (!it->is_regular_file(ec)) continue;
         std::string rel = it->path().lexically_relative(extDir).u8string();
         if (rel.empty()) continue;
