@@ -8,9 +8,9 @@
 // 类型自动识别 (#8025): 按线框包围盒形状/大小 + ★#8082/#8264 控制点拓扑
 //   Chain 链条    顶2控制点+底2 / aspect(bbH/bbW)>1.6非水滴 /
 //                 ★#8264 上平下平(顶/底1/4带均近全宽, 珠帘横帘)
-//   Pendant 吊坠  上尖(顶1控制点)且矮(bbH≤0.15) / 水滴细长 / 其余小型
-//   Pendulum 摆锤 ★#8264 仅上尖(顶1控制点)且 bbH>0.15 — 惯量主导慢摆
+//   Pendant 吊坠  上尖(顶1控制点)/水滴细长/其余小型 — 刚体绕悬点小摆
 //   Tassel 吊穗   顶2~3控制点+底1 / 倒三角(botW < topW×0.6)
+//   (#1956 摆锤 Pendulum 模式已删除 — 摆动效果诡异, 原判摆锤线框归吊坠)
 //
 // 风源: 与 #1694 dx11_sway 同一合成 (微风 + 声浪), 由 main_dx11 传入。
 //
@@ -84,7 +84,7 @@ struct CBOrn {
     float r1[4];   // xy=cosSin, z=useMask, w=time
     float r2[4];   // xy=screenSize, zw=windDir
     float r3[4];   // x=windAmp, y=turbAmp, z=gustAmp, w=挂饰数
-    float r4[4];   // x=chainBend, y=pendantBend, z=pendulumBend, w=保留
+    float r4[4];   // x=chainBend, y=pendantBend, z=tasselBend, w=保留
     float r5[4];
     float r6[4];
     float r7[4];   // x=waveLen(1/UV), y=waveSpd
@@ -94,7 +94,9 @@ static_assert(sizeof(CBOrn) == 128, "CBOrn must be 128 bytes for DX11 cbuffer");
 // ============================================================================
 // 挂饰线框数据 (CPU, 一次性 — 线框签名或图片变化时重算)
 // ============================================================================
-enum class OrnType : int { Chain = 0, Pendant = 1, Pendulum = 2, Tassel = 3 };
+// ★#1956 摆锤(Pendulum=2)已删除: Tassel 保持=3, 与 GPU typeAndSeed 编码
+//   (type*1024+seed) 及 shader 分支保持兼容, 槽位2永久废弃.
+enum class OrnType : int { Chain = 0, Pendant = 1, Tassel = 3 };
 
 // 每挂饰参数 (上传 ornBuf0/ornBuf1, 与 HLSL 布局一致)
 struct OrnFrame {
@@ -159,23 +161,19 @@ size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
 //     水滴颈肚特征) = 吊坠(刚体整体摆). v9.7纯aspect 1.6~4全判坠
 //     =风主"链条也不会弯了"(#1 botW/topW=1.08链, #2 2.44水滴细坠);
 //     v9.4之前纯1.6全判链 = 水滴细坠被S弯(#8074-1).
-//   Pendulum 摆锤 aspect≤1.6 且 bbH>0.15 — 大型
 //   Tassel 吊穗   倒三角: botW < topW×0.6
-//   Pendant 吊坠  其余(含水滴细长/矮胖水滴)
-// ★#8264(风主二轮指令, p260605.png实测僵硬钟摆):
-//   (a) 上平下平(顶/底1/4带均接近全宽)线框 = 珠链/横帘 → 一律按链条
-//       处理(S弯柔性甩尾), 严禁落入摆锤(钟摆式刚性摆动太僵硬);
-//   (b) 摆锤仅限"上尖"线框(顶部只有1个控制点) — 锥形悬挂惯量主导
-//       才成立; 多控制点平顶线框不得判摆锤.
+//   Pendant 吊坠  其余(含水滴细长/矮胖水滴/上尖大型 — #1956原摆锤归此,
+//                 摆锤模式摆动效果诡异已整体删除)
+// ★#8264(a) 上平下平(顶/底1/4带均接近全宽)线框 = 珠链/横帘 → 一律按
+//   链条处理(S弯柔性甩尾).
 // topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
 OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW,
                          int nTop, int nBot) {
     // ★#8082 控制点拓扑规则(风主明示, 优先于形状启发):
-    //   顶2控制点+底2 = 链条/绳; 顶1+底2~3 = 吊坠/摆锤(bbH>0.15为摆锤);
-    //   顶2~3+底1 = 吊穗/垂柳枝. 不匹配任何拓扑 → fallback 形状规则.
+    //   顶2控制点+底2 = 链条/绳; 顶1+底2~3 = 吊坠; 顶2~3+底1 = 吊穗/
+    //   垂柳枝. 不匹配任何拓扑 → fallback 形状规则.
     if (nTop == 2 && nBot == 2) return OrnType::Chain;
-    if (nTop == 1 && (nBot == 2 || nBot == 3))
-        return (bbH > 0.15f) ? OrnType::Pendulum : OrnType::Pendant;
+    if (nTop == 1 && (nBot == 2 || nBot == 3)) return OrnType::Pendant;
     if ((nTop == 2 || nTop == 3) && nBot == 1) return OrnType::Tassel;
     float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
     // ★#8264(a) 上平下平: 顶/底 1/4 高度带内多边形横向跨度均接近全宽
@@ -189,9 +187,6 @@ OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW,
         return dropShape ? OrnType::Pendant : OrnType::Chain;
     }
     if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
-    // ★#8264(b) 摆锤收紧: 仅"上尖"(顶1控制点)线框可判摆锤;
-    //   其余矮胖/平顶一律吊坠(刚性小摆幅, 不似钟摆).
-    if (nTop == 1 && bbH > 0.15f) return OrnType::Pendulum;
     return OrnType::Pendant;
 }
 
@@ -494,8 +489,7 @@ void runDetection() {
                  "bb=[%.3f,%.3f~%.3f,%.3f] res=%d topW=%.3f botW=%.3f\n",
                  s_detect.frames.size(),
                  f.type == OrnType::Chain ? "链条" :
-                 (f.type == OrnType::Pendulum ? "摆锤" :
-                  (f.type == OrnType::Tassel ? "吊穗" : "吊坠")),
+                 (f.type == OrnType::Tassel ? "吊穗" : "吊坠"),
                  nTops[pi], nBots[pi], sigImpl,
                  f.anchorU, f.anchorV, f.lenV,
                  f.bbMinU, f.bbMinV, f.bbMaxU, f.bbMaxV, s_layerRes,
@@ -649,7 +643,7 @@ static inline float ornHash01(float a, float b) {
 
 // ★#8102 每帧多段链积分: 段s动力学
 //   m_s·θ_s'' = -m_s·ω0²·sinθ_s + kC·(θ_{s-1}-2θ_s+θ_{s+1}) + F_s - c_s·m_s·θ_s'
-//   · kC 离散曲率张力 = 段间柔性 (坠/锤 kC 大≈刚体; 链中; 穗低=大甩尾)
+//   · kC 离散曲率张力 = 段间柔性 (坠 kC 大≈刚体; 链中; 穗低=大甩尾)
 //   · m_s 质量分布: 链均匀1.0; 穗上重下轻 lerp(2.2,0.30)
 //   · F_s 微风/声浪驱动力 (沿段行波相位滞后 0.55rad/段)
 //   · kick = 事件帧 Δω 注入顶端段 (经耦合传播到底端 = 鞭甩)
@@ -666,8 +660,7 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
         const auto& f = s_detect.frames[(size_t)i];
         float sd = f.typeAndSeed - (int)f.type * 1024.0f;
         int ty = (int)f.type;
-        float tOm = (ty == 2) ? 0.60f : (ty == 3) ? 1.50f
-                  : (ty == 1) ? 1.18f : 1.0f;
+        float tOm = (ty == 3) ? 1.50f : (ty == 1) ? 1.18f : 1.0f;
         tOm *= 0.85f + ornHash01(sd * 0.73f, 5.19f) * 0.30f;
         float om0 = sqrtf(gRef / (std::max)(f.lenV, 0.006f)) * tOm;
         // 类型参数: 段间耦合kC / 质量分布 / 阻尼c
@@ -676,8 +669,6 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
             kC = 40.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.45f;
         } else if (ty == 1) {  // 坠: 刚体整体摆 (强耦合, 单摆)
             kC = 400.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.35f;
-        } else if (ty == 2) {  // 锤: 刚体
-            kC = 400.0f; mTop = 1.0f; mBot = 0.85f; cDamp = 0.40f;
         } else {               // 穗: 上重下轻 + 高柔性 (底端大甩尾)
             kC = 14.0f; mTop = 2.2f; mBot = 0.30f; cDamp = 0.32f;
         }
@@ -1147,7 +1138,7 @@ void frame(const Params& p) {
     }
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
     {
-        // ★#8097→#8099 冲量事件: 松手峰值速度记录→pendulumStep转Δω注入
+        // ★#8097→#8099 冲量事件: 松手峰值速度记录→chainStep转Δω注入
         //   (位移二阶积分连续 = 无论如何不瞬移; 不再走windAmp包络阶跃)
         float vNow = p.impulseX;              // [-1,1] 已含反向归一速度
         if (fabsf(vNow) > 0.30f) {
@@ -1192,8 +1183,7 @@ void frame(const Params& p) {
     //   弱风幅度只剩36% = "摆动微弱几乎看不出来"主因之一)
     cb.r4[0] = p.chainBend;
     cb.r4[1] = p.pendantBend;
-    cb.r4[2] = p.pendulumBend;
-    cb.r5[0] = p.tasselBend;              // 吊穗 (#8025)
+    cb.r4[2] = p.tasselBend;              // 吊穗 (#8025; #1956原pendulumBend槽位复用)
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
 
@@ -1207,19 +1197,18 @@ void frame(const Params& p) {
             (s_kickAmp != 0.0f && (float)s_phase - s_kickT0 < 10.0f) ? 0.25 : 1.0;
         if (nowT - s_lastProbe >= probeGap) {
             s_lastProbe = nowT;
-            int nChain = 0, nPend = 0, nPendu = 0, nTassel = 0;
+            int nChain = 0, nPend = 0, nTassel = 0;
             for (const auto& f : s_detect.frames) {
                 if (f.type == OrnType::Chain) nChain++;
-                else if (f.type == OrnType::Pendulum) nPendu++;
                 else if (f.type == OrnType::Tassel) nTassel++;
                 else nPend++;
             }
-            dbgPrint("[挂饰#1697] orns=%d (链%d坠%d锤%d穗%d) amp=%.3f "
-                     "dir=(%.2f,%.2f) bends=%.4f/%.4f/%.4f/%.4f gust=%.2f ph=%.1f "
+            dbgPrint("[挂饰#1697] orns=%d (链%d坠%d穗%d) amp=%.3f "
+                     "dir=(%.2f,%.2f) bends=%.4f/%.4f/%.4f gust=%.2f ph=%.1f "
                      "px=(%.0f,%.0f)\n",
-                     (int)s_detect.frames.size(), nChain, nPend, nPendu, nTassel,
+                     (int)s_detect.frames.size(), nChain, nPend, nTassel,
                      cb.r3[0], cb.r2[2], cb.r2[3],
-                     cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0], cb.r3[2], cb.r1[3],
+                     cb.r4[0], cb.r4[1], cb.r4[2], cb.r3[2], cb.r1[3],
                      cb.r4[0] * (float)xf.dw,        // 链满摆像素(v9.5: 图片显示宽口径, 旧全屏3840虚高3.5x)
                      cb.r4[2] * (float)xf.dh);
             // ★#8040 逐挂饰末端位移仿真 (与 ps_ornament.hlsl 公式严格同源):
@@ -1235,12 +1224,12 @@ void frame(const Params& p) {
                 const auto& f = s_detect.frames[i];
                 int ty = (int)f.type;
                 float sd = f.typeAndSeed - (float)ty * 1024.0f;
-                float tOm = (ty == 2) ? 0.60f : (ty == 3) ? 1.50f
-                          : (ty == 1) ? 1.18f : 1.0f;
+                float tOm = (ty == 3) ? 1.50f : (ty == 1) ? 1.18f : 1.0f;
                 tOm *= 0.85f + oHashL(sd * 0.73f, 5.19f) * 0.30f;
                 float om = sqrtf(gRefC / (std::max)(f.lenV, 0.006f)) * tOm;
+                // [链, 坠, 废弃(#1956摆锤已删, 归坠), 穗]
                 float bendArr[4] = { p.chainBend, p.pendantBend,
-                                     p.pendulumBend, p.tasselBend };
+                                     p.pendantBend, p.tasselBend };
                 // ★#8102 探针直读底段摆角(与shader θ(h=1)同源)
                 int ci = (int)i;
                 float combP = (ci < kMaxOrnaments)
@@ -1261,7 +1250,7 @@ void frame(const Params& p) {
                 dbgPrint("[挂饰#1697] #%zu %s seed=%.1f w=%.2frad T=%.2fs "
                          "drv=%+.2f tip=%+.4fUV(%+.0fpx@dispW%.0f)\n",
                          i + 1,
-                         ty == 0 ? "链" : ty == 1 ? "坠" : ty == 2 ? "锤" : "穗",
+                         ty == 0 ? "链" : ty == 1 ? "坠" : "穗",
                          sd, om, 6.2831853f / (std::max)(om, 0.01f),
                          combP, duvTip, duvTip * xf.dw, xf.dw);
             }

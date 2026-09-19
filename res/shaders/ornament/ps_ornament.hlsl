@@ -4,7 +4,8 @@
 // 需求 (#8006/#8025/#8038/#8052): 每线框单独mask; 类型自动识别; 摆动=单摆物理;
 //   ★线框外像素要被"拉伸/压缩"(弹性介质排挤)而不是刚性搬移!
 //
-// 类型: Chain 链 / Pendant 坠 / Pendulum 锤 / Tassel 穗 (#8049/#8050 长度定频)
+// 类型: Chain 链 / Pendant 坠 / Tassel 穗 (#8049/#8050 长度定频;
+//   #1956 Pendulum 锤已删除, 原判锤线框归坠)
 //
 // v5.2 关键设计:
 //   [场] 位移是位置的光滑函数(C¹): 本体区全额, 外部按椭圆距离 flat-top
@@ -17,8 +18,8 @@ cbuffer CB : register(b0) {
     float4 r1;   // xy=cosSin(旋转), z=useMask, w=time(相位秒)
     float4 r2;   // xy=screenSize(DX), zw=windDir(图片UV单位向量)
     float4 r3;   // x=windAmp(0~1), y=turbAmp, z=gustAmp, w=ornCount
-    float4 r4;   // x=chainBend, y=pendantBend, z=pendulumBend, w=tasselBend
-    float4 r5;   // x=吊穗备用(#8025), y=kickAmp(★#8097停用恒0), z=kickT0(保留), w=保留
+    float4 r4;   // x=chainBend, y=pendantBend, z=tasselBend, w=保留
+    float4 r5;   // x=保留(#1956摆锤删除后tasselBend移r4.z), y=kickAmp(★#8097停用恒0), z=kickT0(保留), w=保留
     float4 r6;   // x=dbgView, y=ornLayerIdx, z=ornAmax挖孔边界幅(UV), w=保留
     float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=pendTheta摆角(#8099), w=保留
 };
@@ -34,8 +35,7 @@ cbuffer CB : register(b0) {
 #define ornCount      r3.w
 #define chainBend     r4.x
 #define pendantBend   r4.y
-#define pendulumBend  r4.z
-#define tasselBend    r4.w
+#define tasselBend    r4.z   // #1956: 原pendulumBend槽位复用(旧r4.w从未被CPU写入=断链恒0)
 #define waveLen       r7.x
 #define waveSpd       r7.y
 #define kickAmp       r5.y   // #8061: 松手冲量幅(±1, 单次事件)
@@ -145,7 +145,6 @@ float ornDispScalarX(float2 iuv, float4 o0, int kN) {
 
     float bendAmp = chainBend;
     if (type == 1) bendAmp = pendantBend;
-    else if (type == 2) bendAmp = pendulumBend;
     else if (type == 3) bendAmp = tasselBend;
 
     float dxs = 0.0;
@@ -164,12 +163,9 @@ float ornDispScalarX(float2 iuv, float4 o0, int kN) {
         flut = (flut - 0.5) * 2.0;
         dxs += (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4)
                * pow(h, 1.7) * bendAmp * 0.8 * (1.0 + gustAmp);
-    } else {
-        // 锤: 刚体 + 保留低频过冲项
-        float lever = h * h * (0.7 + 0.3 * h);
-        dxs = axX * driveComb * lever * bendAmp;
-        dxs += axX * sin(time * 0.9 + seed * 2.0) * 0.12 * lever * bendAmp;
     }
+    // (#1956摆锤type==2分支已删除; type不可能为2, 即便残留旧buffer数据
+    //  dxs=0 → main中零位移discard, 安全静止)
     return dxs;
 }
 
