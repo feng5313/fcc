@@ -2135,10 +2135,11 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             }
             GLint bgLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGrid");
             if (bgLoc >= 0 && myUniform4fv) {
-                // #1929: z=悬殊槽位倍率(邻居总槽位≥2×自身=小鱼逃离/大鱼可捕食,
-                // 旧1.9为体长连续比 — 槽位量化后语义切换); w=eatScale捕食判定
+                // #1929: z=悬殊槽位倍率(邻居总槽位≥1.5×自身=小鱼逃离/大鱼
+                // 可捕食; #1939: 2→1.5, 大1.5倍即触发; 旧1.9为体长连续比 —
+                // 槽位量化后语义切换); w=eatScale捕食判定
                 // 距离=威胁体长×w, 0.35保证<威胁感知半径(4格clamp)无死亡盲区
-                float bgParam[4] = {anyFishBio ? 1.0f : 0.0f, 1.0f, 2.0f, 0.35f};
+                float bgParam[4] = {anyFishBio ? 1.0f : 0.0f, 1.0f, 1.5f, 0.35f};
                 myUniform4fv(bgLoc, 1, bgParam);
             }
             GLint bgMinLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGridMin");

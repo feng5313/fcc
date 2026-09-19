@@ -191,7 +191,7 @@ uniform vec2  uFishPerspSpan;
 // #1915 生物粒子空间管理系统 — 64³格子×4槽位网格(binding=15, 鱼行为域6专用):
 // 满格移动约束 + 槽位增量迁移(claim-then-release) + 邻域行为力数据源(分离/
 // 群游/捕食躲避)。uBioGrid.x=0时全部路径旁路(零回归); 域=env bounds轴向均分。
-uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=捕食体型比(默认1.9) w=捕食半径系数(默认0.55)
+uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=悬殊槽位倍率(默认1.5, #1939 2→1.5) w=eatScale捕食半径系数(默认0.35)
 uniform vec3 uBioGridMin;  // 网格域下界(=uBoundsMin.xyz同源)
 uniform vec3 uBioGridMax;  // 网格域上界(=uBoundsMax.xyz同源)
 #include "common/bio_grid.glsl"
@@ -2426,7 +2426,7 @@ void main(){
         // clamp到4), 同时收集: ①分离力(跨发射器跨物种=防重叠, 替换旧O(N²)扫描)
         // ②同种cohesion/alignment(群游) ③槽位悬殊判定的捕食者/最近猎物(追逐/躲避)。
         // 网格槽位由迁移块(块尾)增量维护; 死槽(id指向死粒子)按velLife.w跳过。
-        // #1929: 体型互判改槽位比(≥uBioGrid.z倍, 默认2.0) — bioShapeOf(lenPx)
+        // #1929: 体型互判改槽位比(≥uBioGrid.z倍, 默认1.5 #1939) — bioShapeOf(lenPx)
         // 派生理论槽位, 与len连续比值语义等价但与占用格数解耦(量化稳定)。
         int bioMySlots = 1;                              // #1929: 自身理论总槽位
         int bioThreatSlots = 0;                          // #1929: 最近捕食者槽位

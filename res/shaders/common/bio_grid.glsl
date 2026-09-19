@@ -15,8 +15,9 @@
 //   - 出生: 覆盖格集任一空槽数<nSlot → 拒绝重投(cs_emit bioBirthBlocked);
 //   - 死亡(帧首orphan/帧末dead)释放全部槽位; killAll时CPU整块清零。
 //
-// 体型互判(#1929 悬殊=≥2倍槽位): threat=邻居总槽位≥2×自身总槽位(小鱼逃离
-// 大鱼); prey=反向(大鱼追猎物)。槽位量化由lenPx经bioShapeOf派生, scan端
+// 体型互判(#1929 悬殊=≥1.5倍槽位, #1939 2→1.5大1.5倍即触发): threat=邻居
+// 总槽位≥1.5×自身总槽位(小鱼逃离大鱼); prey=反向(大鱼追猎物)。槽位量化由
+// lenPx经bioShapeOf派生, scan端
 // 无需邻居实际格数(理论槽位, 不受头尾偶然同格影响)。
 //
 // info槽位打包: 高16位=有效体长px(round=实际渲染全长 #1929动态类型由
@@ -24,7 +25,7 @@
 // (内置鱼群=fsv 0-9; 动态behavior=6类型=256+variant)。
 //
 // ⚠ 使用者必须在 #include 之前声明以下 uniform (GLSL禁止重复声明):
-//    uniform vec4 uBioGrid;     // x=enable(1开/0关零回归) y=predation z=悬殊槽位倍率(默认2.0) w=eatScale
+//    uniform vec4 uBioGrid;     // x=enable(1开/0关零回归) y=predation z=悬殊槽位倍率(默认1.5) w=eatScale
 //    uniform vec3 uBioGridMin;  // 网格域下界(=env bounds min)
 //    uniform vec3 uBioGridMax;  // 网格域上界(=env bounds max)
 // ⚠ bioOwnerN 索引上界=粒子池容量×BIO_SEGS: buffer按 maxParticles*4*8 分配
