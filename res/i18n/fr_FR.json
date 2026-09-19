@@ -945,6 +945,8 @@
   "搜索字体...": "Rechercher police...",
   "撤销 (Ctrl+Z)": "Annuler (Ctrl+Z)",
   "擦除原图像素": "Effacer pixels d'origine",
+  "颜色通道": "Canaux de couleur",
+  "勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道": "Seuls les canaux cochés sont modifiés par les opérations de dessin\n(pinceau/gomme/remplissage/dégradé/texte)\nA seul : la luminance de la couleur est écrite dans le canal alpha\nA décoché : traits forcés opaques, tous les canaux écrits",
   "放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并": "Texte placé devient calque masque\nIdentique au masque cadre, inversion possible\nMasques de même type fusionnent auto",
   "文字": "Texte",
   "文字蒙版合并": "Fusion masque texte",

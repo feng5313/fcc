@@ -3,7 +3,7 @@
         float4 brushParams;   // radius, hardness, opacity, blendMode
         float4 brushColor;    // r, g, b, unused
         float4 brushDim;      // texW, texH, invTexW, invTexH
-        float4 brushPad;      // hasSelection, shape, frameSeed, pad3
+        float4 brushPad;      // hasSelection, shape, frameSeed, aMode(0正常 1仅勾A亮度转A 2强制不透明)
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
@@ -86,12 +86,21 @@
         }
 
         alpha *= opacity;
+        // 通道模式 brushPad.w: 0=正常 1=仅勾A(亮度转A) 2=A不勾(强制不透明,写所有通道)
+        float shapeAlpha = alpha; // dab形状+强度 (discard裁剪用, 保持笔刷形状)
+        if (brushPad.w > 1.5) {
+            alpha = 1.0; // 强制不透明: 输出A=1 (形状裁剪由shapeAlpha负责, 避免dab变方块)
+        } else if (brushPad.w > 0.5) {
+            // 仅勾A: 颜色亮度转换为A通道绘制值 (RGB不写, 只有alpha携带亮度)
+            alpha *= dot(brushColor.rgb, float3(0.299, 0.587, 0.114));
+        }
         // selection mask
         if (brushPad.x > 0.5) {
             float2 uv = i.pos.xy * float2(brushDim.z, brushDim.w);
             float selStrength = selTex.Sample(selSamp, uv).a;
             alpha *= selStrength;
+            shapeAlpha *= selStrength;
         }
-        if (alpha < 0.003) discard;
+        if (shapeAlpha < 0.003) discard;
         return float4(brushColor.rgb, alpha);
     }

@@ -980,6 +980,8 @@
   "换画笔": "Change Brush",
   "搜索字体...": "Search fonts...",
   "擦除原图像素": "Erase Original Pixels",
+  "颜色通道": "Color Channels",
+  "勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道": "Only checked channels are modified by painting operations\n(brush/eraser/fill/gradient/text)\nA only: color luminance is written to the alpha channel\nA unchecked: strokes forced opaque, all channels written",
   "放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并": "Placed text becomes mask layer\nSame as wireframe mask, supports invert\nSame-type masks auto-merge",
   "文字蒙版合并": "Text Mask Merge",
   "文字蒙版合并(反选)": "Text Mask Merge (Invert)",

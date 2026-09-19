@@ -942,6 +942,8 @@
   "搜索字体...": "Schriftart suchen...",
   "撤销 (Ctrl+Z)": "Rückgängig (Ctrl+Z)",
   "擦除原图像素": "Original-Pixel löschen",
+  "颜色通道": "Farbkanäle",
+  "勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道": "Nur aktivierte Kanäle werden von Zeichenoperationen geändert\n(Pinsel/Radierer/Füllen/Verlauf/Text)\nNur A: Farb-/Helligkeitswert wird in den Alphakanal geschrieben\nOhne A: Striche erzwungen deckend, alle Kanäle geschrieben",
   "放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并": "Platzierter Text wird Maskenebene\nWie Drahtgitter-Maske, Invertieren möglich\nGleichartige Masken werden auto-zusammengeführt",
   "文字": "Text",
   "文字蒙版合并": "Textmaske zusammenführen",

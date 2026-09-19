@@ -137,7 +137,8 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
 // 填充 — scanline flood fill
 // ============================================================================
 void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
-               float tol, bool contig, const Selection* sel) {
+               float tol, bool contig, const Selection* sel,
+               int channelMask) {
     if (!l||sx<0||sx>=l->w||sy<0||sy>=l->h) return;
     uint8_t seed[4]; getPixel(l,sx,sy,seed);
     int w=l->w,h=l->h,tol2=(int)(tol*tol*4);
@@ -151,7 +152,7 @@ void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
     auto match=[&](int x,int y){uint8_t p[4];getPixel(l,x,y,p);int dr=p[0]-seed[0],dg=p[1]-seed[1],db=p[2]-seed[2],da=p[3]-seed[3];return(dr*dr+dg*dg+db*db+da*da)<=tol2;};
     auto doFill=[&](int x,int y){
         float st=1.f; if(hasSel){st=sel->strengthAt(x,y);if(st<0.01f)return;}
-        blendOver(l->rowPtr(y)+x*4, fill, st);
+        blendOver(l->rowPtr(y)+x*4, fill, st, channelMask);
         markBBox(x,y);
     };
     if (contig) {
@@ -182,7 +183,8 @@ void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
 // 渐变
 // ============================================================================
 void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
-                  const uint8_t c1[4],const uint8_t c2[4],int type,const Selection* sel) {
+                  const uint8_t c1[4],const uint8_t c2[4],int type,const Selection* sel,
+                  int channelMask) {
     if (!l) return;
     float dx=x1-x0,dy=y1-y0,len=std::sqrt(dx*dx+dy*dy);
     if (len<0.001f) return;
@@ -199,7 +201,7 @@ void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
             t=std::clamp(t,0.f,1.f);
             uint8_t col[4]; for(int c=0;c<4;c++)col[c]=(uint8_t)(c1[c]*(1-t)+c2[c]*t);
             float st=1.f; if(hasSel&&selRow){st=selRow[x]/255.f;if(st<0.01f)continue;}
-            blendOver(row+x*4,col,st);
+            blendOver(row+x*4,col,st,channelMask);
         }
     }
     l->markFullChange(); // 渐变: 保守全图
@@ -213,7 +215,8 @@ void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
 
 void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
                        float fontSize, const std::string& fontFamily,
-                       const uint8_t color[4], const Selection* sel) {
+                       const uint8_t color[4], const Selection* sel,
+                       int channelMask) {
     if (!l||text.empty()) return;
 #ifdef _WIN32
     HDC hdc=GetDC(nullptr);
@@ -259,7 +262,7 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
             float a=(mask/255.f)*(color[3]/255.f);
             if(hasSel&&selRow&&lx<sel->w) a*=selRow[lx]/255.f;
             if(a<0.004f) continue;
-            blendOver(lr+lx*4,color,a);
+            blendOver(lr+lx*4,color,a,channelMask);
         }
     }
     SelectObject(memDC,oldBmp); SelectObject(memDC,oldFont);
@@ -270,7 +273,7 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
     for(int py=0;py<th;py++)for(int px=0;px<tw;px++){
         int lx=(int)x+px,ly=(int)y+py;
         if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
-        blendOver(l->rowPtr(ly)+lx*4,color,1.f);
+        blendOver(l->rowPtr(ly)+lx*4,color,1.f,channelMask);
     }
     int dstX=(int)x,dstY=(int)y;
 #endif

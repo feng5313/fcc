@@ -19,20 +19,23 @@ void hslToRGB(float h, float s, float l, int& r, int& g, int& b);
 // shape: 0=Round,1=Calligraphy,2=Airbrush,3=Flat
 float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape);
 
-// 填充
+// 填充 (channelMask: 通道过滤位掩码, 见EditorContext::channelMask)
 void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
-               float tol, bool contig, const Selection* sel = nullptr);
+               float tol, bool contig, const Selection* sel = nullptr,
+               int channelMask = 0xF);
 
-// 渐变
+// 渐变 (channelMask: 通道过滤位掩码)
 void drawGradient(Layer* l, float x0, float y0, float x1, float y1,
                   const uint8_t c1[4], const uint8_t c2[4],
-                  int type, const Selection* sel = nullptr);
+                  int type, const Selection* sel = nullptr,
+                  int channelMask = 0xF);
 
-// 文字 — 渲染到普通图层像素(用前景色着色)
+// 文字 — 渲染到普通图层像素(用前景色着色) (channelMask: 通道过滤位掩码)
 void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
                        float fontSize, const std::string& fontFamily,
                        const uint8_t color[4],
-                       const Selection* sel = nullptr);
+                       const Selection* sel = nullptr,
+                       int channelMask = 0xF);
 // 文字 — 渲染到mask图层的eraseMask (文字mask图层用)
 void renderTextToMask(Layer* l, float x, float y, const std::string& text,
                       float fontSize, const std::string& fontFamily);

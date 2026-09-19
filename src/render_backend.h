@@ -211,12 +211,14 @@ public:
   // blendMode = 0=绘画(alpha blend), 1=擦除(erase blend)
   // texW/texH = 纹理尺寸
   // selTex = 选区纹理句柄 (INVALID_TEX=无选区限制)
+  // channelMask = 通道写入过滤位掩码 bit0=R bit1=G bit2=B bit3=A (0xF=全通道)
   virtual void paintDabs(const float* dabX, const float* dabY, int dabCount,
                          float radius, float hardness, float opacity,
                          float r, float g, float b,
                          int blendMode, int texW, int texH,
                          TexHandle selTex = INVALID_TEX,
-                         int shape = 0) = 0;
+                         int shape = 0,
+                         int channelMask = 0xF) = 0;
   // 从GPU纹理回读到CPU缓冲
   virtual void readbackTexture(TexHandle tex, uint8_t *out,
                                int offsetX, int offsetY,

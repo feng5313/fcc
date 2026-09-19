@@ -170,7 +170,11 @@ public:
         SAFE_RELEASE(m_brushCB);
         SAFE_RELEASE(m_brushVB);
         SAFE_RELEASE(m_brushIL);
-        SAFE_RELEASE(m_brushPaintBlend); SAFE_RELEASE(m_brushAirbrushBlend); SAFE_RELEASE(m_brushEraseBlend);
+        for (int i = 0; i < 16; i++) {
+            SAFE_RELEASE(m_brushPaintBlend[i]);
+            SAFE_RELEASE(m_brushAirbrushBlend[i]);
+            SAFE_RELEASE(m_brushEraseBlend[i]);
+        }
         SAFE_RELEASE(m_brushRS); SAFE_RELEASE(m_brushRSNoScissor);
         for (auto& [id, rtv] : g_brushRTVs) { SAFE_RELEASE(rtv); }
         g_brushRTVs.clear();
@@ -615,8 +619,10 @@ public:
                    float r, float g, float b,
                    int blendMode, int texW, int texH,
                    TexHandle selTex = INVALID_TEX,
-                   int shape = 0) override {
+                   int shape = 0,
+                   int channelMask = 0xF) override {
         if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
+        if ((channelMask & 0xF) == 0) return; // 通道过滤: 无可写通道, 跳过绘制
         if (!m_brushPS) compileBrushShaders();
         if (!m_brushPS || !m_brushVS) return;
         // DEBUG: airbrush trace
@@ -627,6 +633,13 @@ public:
         }
 
         auto* ctx = g_dx11.context;
+
+        // 通道模式: 0=正常 1=仅勾A(亮度转A) 2=A不勾(强制不透明,写所有通道) — 仅paint模式
+        float aMode = 0.f;
+        if (blendMode == 0) {
+            if (channelMask == 0x8) aMode = 1.f;
+            else if ((channelMask & 0x8) == 0) aMode = 2.f;
+        }
 
         // 更新constant buffer — 必须与HLSL cbuffer布局完全一致
         // HLSL: float4 brushParams, float4 brushColor, float4 brushDim, float4 brushPad
@@ -644,6 +657,7 @@ public:
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
         cbData.shape = (float)shape;
+        cbData.pad3 = aMode;
         // 喷枪需要每帧变化的随机种子 — 用静态计数器
         static uint32_t s_frameSeed = 0;
         if (shape == 2 || shape == 3) s_frameSeed++;
@@ -748,10 +762,18 @@ public:
             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         }
 
-        // 混合模式
+        // 混合模式 + 通道写入过滤 (RenderTargetWriteMask 只写勾选通道)
+        // aMode已在上方计算: 0=正常 1=仅勾A(shader内亮度转A) 2=A不勾(强制不透明,写所有通道)
+        int mi = channelMask & 0xF;
+        UINT wm = 0;
+        if (mi & 1) wm |= D3D11_COLOR_WRITE_ENABLE_RED;
+        if (mi & 2) wm |= D3D11_COLOR_WRITE_ENABLE_GREEN;
+        if (mi & 4) wm |= D3D11_COLOR_WRITE_ENABLE_BLUE;
+        if (mi & 8) wm |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        if (aMode > 1.5f) wm |= D3D11_COLOR_WRITE_ENABLE_ALPHA; // 强制不透明: A必须写入
         if (blendMode == 1) {
             // 擦除: dst *= (1 - srcAlpha)
-            if (!m_brushEraseBlend) {
+            if (!m_brushEraseBlend[mi]) {
                 D3D11_BLEND_DESC ebd = {};
                 ebd.RenderTarget[0].BlendEnable = TRUE;
                 ebd.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
@@ -760,14 +782,14 @@ public:
                 ebd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
                 ebd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
                 ebd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-                ebd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-                g_dx11.device->CreateBlendState(&ebd, &m_brushEraseBlend);
+                ebd.RenderTarget[0].RenderTargetWriteMask = wm;
+                g_dx11.device->CreateBlendState(&ebd, &m_brushEraseBlend[mi]);
             }
-            ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
+            ctx->OMSetBlendState(m_brushEraseBlend[mi], nullptr, 0xFFFFFFFF);
         } else if (shape == 2) {
             // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
             // 重叠dab通过ADD累积填补颗粒间隙 → 连续笔迹
-            if (!m_brushAirbrushBlend) {
+            if (!m_brushAirbrushBlend[mi]) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;
                 abd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;          // src.rgb 直接写入(非预乘)
@@ -776,16 +798,17 @@ public:
                 abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;     // src.a
                 abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;    // dst.a
                 abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;   // result.a = min(1, src.a + dst.a)
-                abd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-                g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
+                abd.RenderTarget[0].RenderTargetWriteMask = wm;
+                g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend[mi]);
             }
-            ctx->OMSetBlendState(m_brushAirbrushBlend, nullptr, 0xFFFFFFFF);
+            ctx->OMSetBlendState(m_brushAirbrushBlend[mi], nullptr, 0xFFFFFFFF);
         } else {
             // 绘画 (Krita-style): RGB=REPLACE, Alpha=MAX
             // 每个dab写入笔刷颜色和dab mask alpha
             // 重叠dab取alpha最大值 → 同一笔画不会累积超过opacity → 真正的半透明笔迹
             // 柔软边缘: alpha从center(=opacity) smoothstep falloff到edge(=0)
-            if (!m_brushPaintBlend) {
+            // aMode==2(强制不透明): shader输出alpha=1 → RGB=笔刷色, dst.a=MAX(1,dst)=不透明
+            if (!m_brushPaintBlend[mi]) {
                 D3D11_BLEND_DESC bd = {};
                 bd.RenderTarget[0].BlendEnable = TRUE;
                 bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;      // src.rgb直接写入
@@ -794,10 +817,10 @@ public:
                 bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
                 bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
                 bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX; // result.a = max(src.a, dst.a)
-                bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-                g_dx11.device->CreateBlendState(&bd, &m_brushPaintBlend);
+                bd.RenderTarget[0].RenderTargetWriteMask = wm;
+                g_dx11.device->CreateBlendState(&bd, &m_brushPaintBlend[mi]);
             }
-            ctx->OMSetBlendState(m_brushPaintBlend, nullptr, 0xFFFFFFFF);
+            ctx->OMSetBlendState(m_brushPaintBlend[mi], nullptr, 0xFFFFFFFF);
         }
 
         ctx->RSSetState(m_brushRSNoScissor);
@@ -1303,9 +1326,10 @@ private:
     ID3D11Buffer* m_brushVB = nullptr;
     size_t m_brushVBCap = 0;
     ID3D11InputLayout* m_brushIL = nullptr;
-    ID3D11BlendState* m_brushPaintBlend = nullptr;   // MAX alpha (圆形/斜条/扁平)
-    ID3D11BlendState* m_brushAirbrushBlend = nullptr; // ADD alpha (喷枪: 累积)
-    ID3D11BlendState* m_brushEraseBlend = nullptr;
+    // [channelMask]索引惰性缓存(位掩码bit0=R bit1=G bit2=B bit3=A), 通道写入过滤
+    ID3D11BlendState* m_brushPaintBlend[16] = {};   // MAX alpha (圆形/斜条/扁平)
+    ID3D11BlendState* m_brushAirbrushBlend[16] = {}; // ADD alpha (喷枪: 累积)
+    ID3D11BlendState* m_brushEraseBlend[16] = {};
     ID3D11RasterizerState* m_brushRS = nullptr;
     ID3D11RasterizerState* m_brushRSNoScissor = nullptr;
     ID3D11RenderTargetView* m_savedRTV = nullptr;

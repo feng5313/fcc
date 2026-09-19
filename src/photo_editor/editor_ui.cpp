@@ -317,9 +317,14 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // 对mask图层: 用paint模式(0)在mask上画擦除强度
     // 对普通图层: 画笔用paint(0), Ctrl擦除用erase(1)
     int blendMode = isMask ? 0 : (eraser ? 1 : 0);
+    // 颜色通道过滤: 只写勾选通道(RenderTargetWriteMask)
+    // mask图层是纯A操作(擦除强度): 只响应A通道勾选, 不做亮度转换(RGB勾选对mask无意义)
+    int cmask = editorCtx().channelMask();
+    if (isMask) cmask = (cmask & 8) ? 0xF : 0;
     render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
                                  radius, hardness, dabOpacity,
-                                 r, g, b, blendMode, l->w, l->h, selTex, shape);
+                                 r, g, b, blendMode, l->w, l->h, selTex, shape,
+                                 cmask);
     render::g_backend->endPaintTarget();
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
@@ -2757,6 +2762,20 @@ static void renderLeftPanel(){
             }
         }
     }
+
+    // ── 颜色通道过滤: R G B A 勾选框, 绘制操作只影响勾选通道 ──
+    {
+        ImGui::TextUnformatted(_("颜色通道"));
+        ImGui::SameLine();
+        struct ChBox{const char* label; bool* v;};
+        ChBox boxes[] = {{"R",&ctx.chR},{"G",&ctx.chG},{"B",&ctx.chB},{"A",&ctx.chA}};
+        for(int i=0;i<4;i++){
+            if(i>0) ImGui::SameLine();
+            ImGui::Checkbox(boxes[i].label, boxes[i].v);
+            if(ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s",_("勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道"));
+        }
+    }
     // 当前工具属性
     auto colorEdit=[&](const char*id,uint8_t c[4]){ImVec4 col(c[0]/255.f,c[1]/255.f,c[2]/255.f,c[3]/255.f);ImGui::ColorEdit4(id,(float*)&col);c[0]=(uint8_t)(col.x*255);c[1]=(uint8_t)(col.y*255);c[2]=(uint8_t)(col.z*255);c[3]=(uint8_t)(col.w*255);};
     switch(ctx.currentTool){
@@ -4762,7 +4781,7 @@ static void handleCanvasInteraction(){
     case Tool::Fill:
         if(lClick&&inCanvas){
             Layer*el=ensureEditLayer();
-            floodFill(el,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,sp);
+            floodFill(el,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,sp,ctx.channelMask());
             el->texDirty=true;ctx.markDirty();pushHistorySnapshot();s_autoMergeDirty=true;
         }
         break;
@@ -4771,7 +4790,7 @@ static void handleCanvasInteraction(){
         if(lRel&&s_grad.drag){
             s_grad.drag=false;Layer*el=ensureEditLayer();
             float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
-            drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,sp);
+            drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,sp,ctx.channelMask());
             el->texDirty=true;ctx.markDirty();pushHistorySnapshot();s_autoMergeDirty=true;
         }
         break;
@@ -4928,7 +4947,7 @@ static void handleCanvasInteraction(){
             } else {
                 // 普通文字模式: 渲染到编辑图层, 用前景色(brush.color)
                 Layer*el=ensureEditLayer();
-                renderTextToLayer(el,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily,ctx.brush.color,sp);
+                renderTextToLayer(el,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily,ctx.brush.color,sp,ctx.channelMask());
                 pushHistorySnapshot();s_autoMergeDirty=true;
             }
         }

@@ -943,6 +943,8 @@
   "搜索字体...": "Buscar fuente...",
   "撤销 (Ctrl+Z)": "Deshacer (Ctrl+Z)",
   "擦除原图像素": "Borrar píxeles originales",
+  "颜色通道": "Canales de color",
+  "勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道": "Solo los canales marcados se modifican con operaciones de dibujo\n(pincel/borrador/relleno/degradado/texto)\nSolo A: la luminancia del color se escribe en el canal alfa\nA sin marcar: trazos forzados opacos, se escriben todos los canales",
   "放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并": "Texto colocado se vuelve capa máscara\nIgual que máscara marco, soporta inversión\nMáscaras del mismo tipo se combinan auto",
   "文字": "Texto",
   "文字蒙版合并": "Combinar máscara texto",

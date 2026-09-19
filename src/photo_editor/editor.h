@@ -219,18 +219,34 @@ struct Layer {
 
 // ============================================================================
 // 公共alpha混合 — 所有工具共用
+// channelMask: 通道过滤位掩码 (bit0=R bit1=G bit2=B bit3=A)
+// 仅勾A: 颜色亮度转A绘制值, RGB保持原值
+// A不勾: 笔画强制不透明(写所有通道, dst.a=255)
 // ============================================================================
-inline void blendOver(uint8_t* dst, const uint8_t* src, float strength) {
+inline void restoreChannels(uint8_t* dst, const uint8_t* orig, int channelMask) {
+    if (channelMask & 1) {} else dst[0] = orig[0];
+    if (channelMask & 2) {} else dst[1] = orig[1];
+    if (channelMask & 4) {} else dst[2] = orig[2];
+    if (channelMask & 8) {} else dst[3] = 255; // A不勾: 强制不透明
+}
+inline void blendOver(uint8_t* dst, const uint8_t* src, float strength, int channelMask = 0xF) {
     float a = (src[3] / 255.f) * strength;
     if (a <= 0.f) return;
+    bool forceOpaque = ((channelMask & 0x8) == 0); // A不勾: 强制不透明
+    if (forceOpaque) a = 1.f;
+    // 仅勾A通道: 颜色亮度(luminance)转换为A通道绘制值, RGB不动
+    else if (channelMask == 0x8)
+        a *= (0.299f * src[0] + 0.587f * src[1] + 0.114f * src[2]) / 255.f;
+    uint8_t orig[4] = {dst[0], dst[1], dst[2], dst[3]}; // 通道过滤: 备份混合前原值
     float invA = 1.f - a;
     float dstA = dst[3] / 255.f;
     float outA = a + dstA * invA;
-    if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; return; }
+    if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; restoreChannels(dst, orig, channelMask); return; }
     float invOutA = 1.f / outA;
     for (int c = 0; c < 3; c++)
         dst[c] = (uint8_t)std::clamp((src[c]*a + dst[c]*dstA*invA) * invOutA, 0.f, 255.f);
     dst[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+    restoreChannels(dst, orig, channelMask); // 未勾选RGB通道保持原值; A不勾时强制255
 }
 
 // ============================================================================
@@ -318,6 +334,10 @@ struct EditorContext {
              float precision=2.0f;     // 曲线精度: 同魔术棒精度, 值越小→控制点越多(细节丰富), 值越大→控制点越少(更平滑)
     } curve;
     float selectionFeather = 0.f;
+
+    // 颜色通道过滤: 绘制操作(画笔/橡皮/填充/渐变/文字)只影响勾选通道
+    bool chR = true, chG = true, chB = true, chA = true; // 默认全勾选
+    int channelMask() const { return (chR?1:0) | (chG?2:0) | (chB?4:0) | (chA?8:0); }
 
     // 调光调色/滤镜参数 (持久化)
     EditorAdjustData adjustData;
