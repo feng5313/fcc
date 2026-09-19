@@ -59,6 +59,19 @@ float vnoise2(vec2 p, float s){
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// ---- 光源方向重建 (与粒子fsLightDir同构: #8865 pitch向roll屏幕方位俯仰插值) ----
+// (90,90)→(0,1,0)天顶直射; pitch=0→Rz(roll)·L0零回归; (270,90)底光; 180逆光;
+// 全域无零向量。独立函数作用域: A/B 局部命名与 main() 切线基 B 隔离
+// (#8865内联进main致B同作用域重声明, FS编译失败=FBX查看黑屏根因)
+vec3 sceneLightDir(){
+    float rr = radians(uLight.x);
+    float pr = radians(uLight.y);
+    float cr = cos(rr), sr = sin(rr);
+    vec3 A = vec3(cr * 0.3 - sr * 0.4, sr * 0.3 + cr * 0.4, 0.8);
+    vec3 B = vec3(-cr, sr, 0.0);
+    return normalize(cos(pr) * A + sin(pr) * B);
+}
+
 void main(){
     // ---- 材质参数 (SSBO直取; 索引越界兜底draw端uniform) ----
     // SSBO布局: matParams[mi*2+0]=baseColor, matParams[mi*2+1]=[roughness,texIdx,-,-]
@@ -123,14 +136,8 @@ void main(){
         Nspec = N + (T * dhdx + B * dhdy) * (nStr * 0.8);
     }
 
-    // ---- 光源方向重建 (fsLightDir同构: #8865 pitch向roll屏幕方位俯仰插值) ----
-    // (90,90)→(0,1,0)天顶直射; pitch=0→Rz(roll)·L0零回归; (270,90)底光; 180逆光
-    float rr = radians(uLight.x);
-    float pr = radians(uLight.y);
-    float cr = cos(rr), sr = sin(rr);
-    vec3 A = vec3(cr * 0.3 - sr * 0.4, sr * 0.3 + cr * 0.4, 0.8);
-    vec3 B = vec3(-cr, sr, 0.0);
-    vec3 L = normalize(cos(pr) * A + sin(pr) * B);
+    // ---- 光源方向重建 (#8865 同构公式见 sceneLightDir) ----
+    vec3 L = sceneLightDir();
 
     // ---- 共享PBR核心 (与粒子系统单一事实源) ----
     PbrCoreCtx C;
