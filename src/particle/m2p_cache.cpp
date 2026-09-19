@@ -13,6 +13,7 @@
 #include "m2p_cache.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -161,10 +162,60 @@ bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime) {
 }
 
 // ── 指纹 ───────────────────────────────────────────────────────────────────
+// tex_dirs贴图文件清单digest(#1939): mesh缓存条目bake解析贴图名, 而贴图名
+// 由目录内实际文件决定(#1873主干匹配, 扩展名任意) — 贴图改名/换格式必须
+// 失效mesh缓存。仅统计图像扩展名文件(排除dims.json等数据文件触碰目录mtime
+// 造成无谓失效), 小写名排序后(名,size,mtime)逐项FNV, 目录序=调用方序。
+uint64_t m2pTexDirsDigest(const std::vector<std::string>& texDirs) {
+    static const char* kImgExt[] = {
+        ".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".tga", ".webp",
+        ".gif", ".tif", ".tiff", ".hdr", ".pic", ".pnm", ".psd",
+        ".avif", nullptr };
+    struct Ent { std::string n; uint64_t sz; int64_t mt; };
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (const auto& d : texDirs) {
+        std::vector<Ent> ents;
+        std::error_code ec;
+        for (auto it = fs::directory_iterator(fcc::utf8ToPath(d), ec);
+             it != fs::directory_iterator(); it.increment(ec)) {
+            if (ec) break;
+            if (!it->is_regular_file(ec) || ec) continue;
+            std::string n = fcc::pathToUtf8(it->path().filename());
+            for (auto& c : n) c = (char)tolower((unsigned char)c);
+            bool img = false;
+            for (int i = 0; kImgExt[i]; ++i) {
+                size_t sn = strlen(kImgExt[i]);
+                if (n.size() >= sn &&
+                    n.compare(n.size() - sn, sn, kImgExt[i]) == 0) {
+                    img = true;
+                    break;
+                }
+            }
+            if (!img) continue;
+            auto sz = it->file_size(ec);
+            if (ec) continue;
+            auto t = it->last_write_time(ec);
+            if (ec) continue;
+            ents.push_back({n, (uint64_t)sz,
+                            (int64_t)t.time_since_epoch().count()});
+        }
+        std::sort(ents.begin(), ents.end(),
+                  [](const Ent& a, const Ent& b) { return a.n < b.n; });
+        fnvStr(h, d);
+        fnvI(h, (int64_t)ents.size());
+        for (const auto& e : ents) {
+            fnvStr(h, e.n);
+            fnvI(h, (int64_t)e.sz);
+            fnvI(h, e.mt);
+        }
+    }
+    return h;
+}
+
 std::string m2pMeshFp(const std::string& path, uint64_t fSize, int64_t fMtime,
                       int model, const std::string& texOverride,
                       const FbxMeshBuildParams& bp, int meshIdx,
-                      bool placeholder) {
+                      bool placeholder, uint64_t texDirDigest) {
     uint64_t h = 0xCBF29CE484222325ULL;
     fnvI(h, M2P_VER);
     fnvStr(h, path);
@@ -185,6 +236,7 @@ std::string m2pMeshFp(const std::string& path, uint64_t fSize, int64_t fMtime,
     fnvI(h, bp.maxTris);
     fnvI(h, bp.wantAnim ? 1 : 0);
     fnvI(h, (int64_t)bp.fsScale.size());   // 非空时调用方应禁用缓存(防御记录)
+    fnvI(h, (int64_t)texDirDigest);        // #1939: 贴图清单digest
     return hex16(h);
 }
 

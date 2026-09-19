@@ -814,6 +814,30 @@ static void pushAtlasUVsToSystems() {
     }
 }
 
+// #1939: 场景贴图按名解析 — 精确名优先; miss时同主干(去扩展名)唯一命中
+// 回退。与#1873目录搜索同哲学("贴图不要依赖指定的扩展名"): fbx/m2p缓存内
+// 记录的扩展名只是历史值, 素材换容器格式(png→jpg)后主干一致即视为同一贴图;
+// 主干多命中=歧义仍按未找到处理(不猜)。
+static const fbx::FbxTexture* resolveSceneTexture(
+        const fbx::FbxSceneData& scene, const std::string& name) {
+    for (const auto& t : scene.textures)
+        if (t.name == name) return &t;
+    size_t dot = name.find_last_of('.');
+    std::string stem = (dot == std::string::npos) ? name : name.substr(0, dot);
+    if (stem.empty()) return nullptr;
+    const fbx::FbxTexture* hit = nullptr;
+    int n = 0;
+    for (const auto& t : scene.textures) {
+        size_t d = t.name.find_last_of('.');
+        std::string ts = (d == std::string::npos) ? t.name : t.name.substr(0, d);
+        if (ts == stem) {
+            hit = &t;
+            if (++n > 1) return nullptr;
+        }
+    }
+    return n == 1 ? hit : nullptr;
+}
+
 bool rpcParticle(const char* op, const json& args, json& out) {
     using namespace particles;
     auto& reg = ParticleRegistry::instance();
@@ -1439,12 +1463,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 "set_texture_fbx: no cached scene (fbx.mesh_groups first)";
             return true;
         }
-        // 定位贴图: 按名 或 按部件材质
+        // 定位贴图: 按名 或 按部件材质(按名=主干回退解析, #1939容器格式无关)
         const fbx::FbxTexture* tex = nullptr;
         if (args.contains("texture") && args["texture"].is_string()) {
             std::string want = args["texture"].get<std::string>();
-            for (const auto& t : scene->textures)
-                if (t.name == want) { tex = &t; break; }
+            tex = resolveSceneTexture(*scene, want);
             if (!tex) {
                 out["error"] = "set_texture_fbx: texture not found: " + want;
                 return true;
@@ -1744,6 +1767,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         if (args.contains("tex_dirs") && args["tex_dirs"].is_array())
             for (const auto& d : args["tex_dirs"])
                 if (d.is_string()) texDirs.push_back(d.get<std::string>());
+        // #1939: tex_dirs贴图清单digest — mesh缓存条目bake解析贴图名, 贴图
+        // 改名/换格式(png→jpg)时指纹随之变化正确失效(旧指纹不含目录状态,
+        // fbx未变仍命中陈旧条目供应已不存在的.png名=鱼不显示根因)
+        const uint64_t texDirDigest = m2pTexDirsDigest(texDirs);
 
         // 1) 解析items(单模型形态归一为1项)
         struct Item { int model; int variant; };
@@ -1848,7 +1875,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (!cacheOn) continue;
             std::string fp = m2pMeshFp(path, fSize, fMtime,
                                        s.texOverride.empty() ? s.model : -1,
-                                       s.texOverride, bp, -1, false);
+                                       s.texOverride, bp, -1, false,
+                                       texDirDigest);
             MeshCacheEntry& e = meshCache[fp];
             if (!e.loaded) {
                 e.loaded = true;
@@ -1945,8 +1973,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         m2pSaveMesh(m2pMeshFp(path, fSize, fMtime,
                                               s.texOverride.empty()
                                                   ? s.model : -1,
-                                              s.texOverride, bp, -1, false),
-                                   one, s.texName);
+                                              s.texOverride, bp, -1, false,
+                                              texDirDigest),
+                                    one, s.texName);
                     }
                 }
             }
@@ -1959,12 +1988,17 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         json texOuts = json::array();
         bool texOk = true;
         bool relayoutPending = false;
+        // #1939: 每项硬错误首例(顶层error) — 旧版只进textures[]数组, 顶层
+        // error为空, 扩展侧判'wait'无限重试(贴图名失效=陈旧缓存鱼不显示根因
+        // 的死等现象); relayout挂起不算硬错误(合法等待路径)。
+        std::string hardErr;
         for (size_t i = 0; i < served.size(); ++i) {
             Served& s = served[i];
             json o3 = json::object();
             o3["variant"] = s.variant;
             if (s.texName.empty()) {
                 o3["error"] = "model_to_particle: texture unresolved";
+                if (hardErr.empty()) hardErr = "model_to_particle: texture unresolved";
                 texOk = false;
                 texOuts.push_back(std::move(o3));
                 continue;
@@ -1979,12 +2013,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                                      td);
                 if (!hit) {
                     if (!ensureScene()) return true;
-                    const fbx::FbxTexture* tex = nullptr;
-                    for (const auto& t : scene->textures)
-                        if (t.name == s.texName) { tex = &t; break; }
+                    // 主干回退解析(#1939): m2p缓存bake的贴图名扩展名可能与
+                    // 现目录实际文件不同(png→jpg改名), 主干一致即同一贴图
+                    const fbx::FbxTexture* tex =
+                        resolveSceneTexture(*scene, s.texName);
                     if (!tex || tex->w <= 0 || tex->h <= 0 ||
                         tex->rgba.empty()) {
                         o3["error"] = "model_to_particle: texture not found: " +
+                                      s.texName;
+                        if (hardErr.empty())
+                            hardErr = "model_to_particle: texture not found: " +
                                       s.texName;
                         texOk = false;
                         texCacheByName[s.texName] = M2pTexData{};
@@ -2010,6 +2048,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             std::string upKey = texFp + "|" + std::to_string(slot);
             if (td.w <= 0 || td.rgba.empty()) {
                 o3["error"] = "model_to_particle: empty texture: " + s.texName;
+                if (hardErr.empty())
+                    hardErr = "model_to_particle: empty texture: " + s.texName;
                 texOk = false;
             } else if (s_m2pUploaded.count(upKey) &&
                        g_particleTextures->slotUploaded(slot)) {
@@ -2050,6 +2090,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 o3["srcH"] = td.h;
                 if (!ok) {
                     o3["error"] = "model_to_particle: setSlotFromRGBA failed";
+                    if (hardErr.empty())
+                        hardErr = "model_to_particle: setSlotFromRGBA failed";
                     texOk = false;
                 } else {
                     s_m2pUploaded.insert(upKey);
@@ -2103,6 +2145,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["cache"] = {{"enabled", cacheOn}, {"meshServed", mh},
                             {"texLoaded", tm}};
         }
+        if (!hardErr.empty()) out["error"] = hardErr;   // #1939硬错误顶层化
         out["ok"] = texOk;
         return true;
     }
