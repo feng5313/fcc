@@ -2029,7 +2029,7 @@ int main(int argc, char **argv) {
           if (num) { s_dbgSrvPort = atoi(nx.c_str()); i++; }
         }
       } else if (a.rfind("--debug-server=", 0) == 0) {
-        s_dbgSrvPort = atoi(a.c_str() + 16);
+        s_dbgSrvPort = atoi(a.c_str() + 15);   // "--debug-server=" 恰 15 字符
         if (s_dbgSrvPort <= 0) s_dbgSrvPort = 8620;
       } else if (a == "--lua" && i + 1 < argc) {
         s_luaCode = argv[++i] ? argv[i] : "";
@@ -3422,6 +3422,7 @@ int main(int argc, char **argv) {
     bool skipEarly = ImageList::isVideoFile(e0p) ||
                      ImageList::isMusicFile(e0p) || e0ext == ".gif" ||
                      e0ext == ".webp" || e0ext == ".fcp" || e0ext == ".fbx" ||
+                     e0ext == ".glb" || e0ext == ".gltf" || // #1951: 3D 模型同 FBX 排除
                      e0ext == ".cursor";
     if (!skipEarly) {
       // sidecar快探测: {dir}/.fcc_cache/{filename}.fcc.json 前64KB含"particles"或"curves"

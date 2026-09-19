@@ -325,6 +325,13 @@ static const VKMapEntry g_vkToGlfw[] = {
 static constexpr int g_vkToGlfwCount =
     sizeof(g_vkToGlfw) / sizeof(g_vkToGlfw[0]);
 
+// GLFW 键码 → Win32 VK（g_vkToGlfw 表反查; 字母数字键两者本就相同, 兜底直返）
+static int glfwToVkKey(int glfwKey) {
+  for (int i = 0; i < g_vkToGlfwCount; ++i)
+    if (g_vkToGlfw[i].glfw == glfwKey) return g_vkToGlfw[i].vk;
+  return glfwKey;
+}
+
 // Get current modifier flags (event-driven state)
 static int getCurrentMods() {
   int mods = 0;
@@ -997,6 +1004,10 @@ static void toggleFullscreen(ViewerState &v) {
 static std::mutex s_uiActionMtx;
 static std::deque<std::string> s_uiActionQueue;   // 待主线程执行的动作名
 
+// #1951: 3D查看器 WASD 游戏式移动 — 按键vk → 移动方向(0前1后2右3左)。
+// dispatch 按下时置位, processKeyboard 每帧检测 keyup 后清除并停移动。
+static std::map<int, int> s_fbxMoveKeys;
+
 // 单个动作分发 — processKeyboard原分发循环体(continue→return语义等价)。
 // glfwKey: 源按键(0=编程调用, 仅exit的Esc特判用); particlePanelOpen:
 // 粒子面板状态(close_popup用); popupClosedThisKey/deferredNav: 同批动作间
@@ -1126,6 +1137,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "toggle_overlay") {
         toggleOverlayWithResident();
       } else if (action == "toggle_wind") {
+        // 3D查看器: W键默认绑定fbx_zoom_in, 禁用微风切换(风主#1951)
+        if (v.fbxPlayer.isLoaded()) return;
         bool enabled = toggleWind();
         g_config.windEnabled = enabled; // 同步到config以持久化
         v.showToast(enabled ? _("微风开") : _("微风关"));
@@ -1300,6 +1313,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           }
         }
       } else if (action == "resident_mode") {
+        // 3D查看器: S键默认绑定fbx_zoom_out, 禁用速退切换(风主#1951)
+        if (v.fbxPlayer.isLoaded()) return;
         toggleResidentMode();
       } else if (action == "copy_curve") {
         // 编辑器模式: Ctrl+C由编辑器处理选区复制
@@ -1446,6 +1461,19 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "zoom_out") {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(1.0f / step);
+      } else if (action == "fbx_zoom_in" || action == "fbx_zoom_out" ||
+                 action == "fbx_pan_left" || action == "fbx_pan_right") {
+        // 3D查看器 WASD 游戏式移动(#1951): 按下置持续移动标志(update每帧按dt
+        // 推进), 抬起由下方 keyup 清理循环检测 inputKeyDown 归零后停止。
+        if (v.fbxPlayer.isLoaded()) {
+          const int dir = action == "fbx_zoom_in"   ? 0
+                          : action == "fbx_zoom_out" ? 1
+                          : action == "fbx_pan_right" ? 2
+                                                      : 3;
+          s_fbxMoveKeys[glfwToVkKey(glfwKey)] = dir;
+          v.fbxPlayer.setKeyMove(dir, true);
+          v.needsUpdate = true;
+        }
       } else if (action == "original_size") {
         // #1879: 原始尺寸显示(100%缩放), 默认O键(键鼠设置可自定义);
         // 与右键菜单"图片显示"子菜单共用入口; 编辑器模式忽略(displayMode为看图概念)
@@ -1869,6 +1897,23 @@ static void processKeyboard(double curTime) {
   }
 
   // ========================================================================
+  // #1951: 3D查看器 WASD 持续移动的 keyup 检测（游戏模式: 抬起停止移动）。
+  // 按下由上方 edge dispatch 置 s_fbxMoveKeys, 此处每帧扫描已按住的键,
+  // 松开(也可在窗口失焦等丢事件场景兜底)即停 FbxPlayer 持续移动。
+  // ========================================================================
+  if (!s_fbxMoveKeys.empty()) {
+    for (auto it = s_fbxMoveKeys.begin(); it != s_fbxMoveKeys.end();) {
+      if (!inputKeyDown(it->first)) {
+        if (v.fbxPlayer.isLoaded())
+          v.fbxPlayer.setKeyMove(it->second, false);
+        it = s_fbxMoveKeys.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  // ========================================================================
   // 带长按重复的keybind驱动操作（方向键等需要连续触发的操作）
   // 扫描需要repeat的按键，用findAction查找action，用config的repeat参数控制频率
   // ========================================================================
@@ -1887,6 +1932,8 @@ static void processKeyboard(double curTime) {
              action == "rotate_cw_1";
       // 注意: 插件动作(toggle类)默认不可repeat — 避免Enter键疯狂抖动
       // first/last 到端即止，不参与长按重复
+      // (#1951: fbx_* 游戏式移动不走离散步进repeat — dispatch置标志后由
+      //  FbxPlayer::update 每帧按dt连续推进, 下方 keyup 清理循环负责停止)
     };
 
     // 用于长按repeat的状态

@@ -79,6 +79,7 @@ struct BuildMaterial {
   float baseColor[4] = {0.8f, 0.8f, 0.8f, 1.0f}; // 直通alpha(opacity并入a)
   float roughness = 0.75f;
   int texture = -1;             // 纹理表索引; -1=无(白)
+  bool doubleSided = false;     // 双面材质: 渲染禁背面剔除(glTF doubleSided)
 };
 
 struct BuildSubMesh {

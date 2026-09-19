@@ -25,3 +25,6 @@
 [submodule "3rd/libwebm"]
 	path = 3rd/libwebm
 	url = https://chromium.googlesource.com/webm/libwebm
+[submodule "3rd/fastgltf"]
+	path = 3rd/fastgltf
+	url = https://github.com/spnda/fastgltf.git

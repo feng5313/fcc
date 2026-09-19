@@ -65,7 +65,7 @@ call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" x64
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 2>nul
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 2>nul
 if errorlevel 1 (
     echo WARNING: git submodule update failed, checking if submodules exist...
     set "SUBMODULE_OK=1"
@@ -112,6 +112,29 @@ if not exist "3rd\opus\CMakeLists.txt" (
     )
 ) else (
     echo OK: libopus already present
+)
+
+rem === #1951: simdjson singleheader for fastgltf (glb/glTF support) ===
+rem Clone failure is NOT fatal: CMake degrades without FCC_HAS_FASTGLTF
+rem (loadGltfScene returns error; FBX viewing unaffected). raw.githubusercontent
+rem is blocked on some networks, so fetch via shallow git clone (temp dir).
+if exist "3rd\fastgltf\src\fastgltf.cpp" (
+    if not exist "3rd\fastgltf\deps\simdjson\simdjson.cpp" (
+        echo === Fetching simdjson v4.6.2 singleheader for fastgltf ===
+        rmdir /s /q temp\simdjson_fetch 2>nul
+        git clone -q --depth 1 -b v4.6.2 https://github.com/simdjson/simdjson.git temp\simdjson_fetch
+        if exist "temp\simdjson_fetch\singleheader\simdjson.cpp" (
+            mkdir 3rd\fastgltf\deps\simdjson 2>nul
+            copy /y temp\simdjson_fetch\singleheader\simdjson.h 3rd\fastgltf\deps\simdjson\ >nul
+            copy /y temp\simdjson_fetch\singleheader\simdjson.cpp 3rd\fastgltf\deps\simdjson\ >nul
+            echo OK: simdjson fetched
+        ) else (
+            echo WARNING: simdjson fetch failed, glb/glTF support disabled
+        )
+        rmdir /s /q temp\simdjson_fetch 2>nul
+    ) else (
+        echo OK: simdjson already present
+    )
 )
 
 rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===

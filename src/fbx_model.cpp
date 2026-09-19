@@ -52,8 +52,9 @@ static fbxm::Mat4 toMat4(const ufbx_matrix& m) {
 
 // ----------------------------------------------------------------------------
 // 贴图解码（内嵌 blob 或外部文件）+ mip 金字塔
+// #1951: 导出为共享算子(fbx/gltf 加载器公用, 声明见 fbx_model.h)
 // ----------------------------------------------------------------------------
-static bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& out) {
+bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& out) {
   int w = 0, h = 0, comp = 0;
   unsigned char* px = stbi_load_from_memory(data, len, &w, &h, &comp, 4);
   if (!px || w <= 0 || h <= 0) { stbi_image_free(px); return false; }
@@ -93,12 +94,13 @@ static bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& 
 // 未被引用像素=背景 → 用 4 向最近引用像素的距离反比加权色填充。填充后
 // mip 链在引用区边界两侧颜色连续 → 一切背景污染物理消失。
 
-static void buildMips(FbxTexture& tex);
+void buildMips(FbxTexture& tex);   // #1951: 前向声明(下方共享定义, 见 fbx_model.h)
 
-// #1873: 通用贴图 alpha 语义扫描 — 忠实按贴图数据渲染: 解码自带的 alpha 通道
-// (PNG/TGA/32bpp BMP/DDS 等)决定半透明。存在 alpha<250 像素=true → 光栅化
-// 半透明批次参与深度排序。色度键适配(applyTextureKeys)产生新 alpha 后亦复扫。
-static void rescanAlphaSemantics(FbxTexture& tex) {
+// #1951: alpha 语义复扫 — 共享算子(声明见 fbx_model.h), fbx/gltf 加载器公用。
+// 忠实按贴图数据渲染: 解码自带 alpha 通道(PNG/TGA/32bpp BMP/DDS 等)决定
+// 半透明。存在 alpha<250 像素=true → 光栅化半透明批次参与深度排序。
+// 色度键适配(applyTextureKeys)产生新 alpha 后亦复扫。
+void rescanAlphaSemantics(FbxTexture& tex) {
   tex.hasAlpha = false;
   if (tex.rgba.empty()) return;
   const size_t n = (size_t)tex.w * (size_t)tex.h;
@@ -212,7 +214,8 @@ bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p) {
   return true;
 }
 
-static void buildMips(FbxTexture& tex) {
+// #1951: mip 金字塔构建 — 共享算子(声明见 fbx_model.h)
+void buildMips(FbxTexture& tex) {
   int w = tex.w, h = tex.h;
   tex.mipOffsets.clear();
   tex.mipOffsets.push_back(0);
@@ -363,6 +366,7 @@ static void convertMaterial(const ufbx_material* mat, FbxMaterial& out, int texI
   fbxm::Vec4 base{0.8f, 0.8f, 0.8f, 1.0f};
   float roughness = 0.75f, opacity = 1.0f;
   if (mat) {
+    out.doubleSided = mat->features.double_sided.enabled;  // 双面材质→禁背面剔除
     if (mat->pbr.base_color.has_value) {
       const ufbx_vec4& c = mat->pbr.base_color.value_vec4;
       base = {(float)c.x, (float)c.y, (float)c.z, (float)c.w};
@@ -463,6 +467,9 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                   int uvSet) {
   out = FbxSceneData{};
   out.sourcePath = pathUtf8;
+  // #1951: glb/glTF → fastgltf 加载器(产出同结构, 下游管线零改动)
+  if (isGltfPath(pathUtf8))
+    return loadGltfScene(pathUtf8, out, abortFlag, texSearchDirs, uvSet);
   std::string fbxDir = pathUtf8;
   {
     size_t slash = fbxDir.find_last_of("/\\");

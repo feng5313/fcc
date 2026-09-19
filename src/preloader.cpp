@@ -50,7 +50,8 @@ static void preloaderWorker() {
             if (ext == ".fcc" && FcpAnimPlayer::isAnimatedFile(path)) continue;
             // #1813: FBX 3D 模型由 FbxPlayer 异步加载软渲染, 图片解码必失败
             // (白耗线程 + 每次浏览 fbx 目录刷"解码失败"日志噪音)
-            if (ext == ".fbx") continue;
+            // #1951: glb/glTF 同理(fastgltf 加载器)
+            if (ext == ".fbx" || ext == ".glb" || ext == ".gltf") continue;
         }
 
         // 如果已缓存则跳过

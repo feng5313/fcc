@@ -145,6 +145,12 @@ void KeyBindSystem::initDefaults() {
       {"rotate_cw_1", "顺时针旋转1度", "视图", false},
       {"original_size", "原始尺寸显示(100%缩放)", "视图", false},
 
+      // 3D查看器 (模型查看: W/S缩放 A/D平移; 3D模式禁用其默认占用的微风W/速退S)
+      {"fbx_zoom_in", "3D模型拉近(W)", "3D查看器", false},
+      {"fbx_zoom_out", "3D模型拉远(S)", "3D查看器", false},
+      {"fbx_pan_left", "3D视角左移(A)", "3D查看器", false},
+      {"fbx_pan_right", "3D视角右移(D)", "3D查看器", false},
+
       // Editing
       {"save_image", "另存为/格式转换", "编辑", false},
       {"save_to_metadata", "保存到文件元数据", "编辑", false},
@@ -382,6 +388,15 @@ void KeyBindSystem::initDefaults() {
        "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "exit", "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_Q, BIND_MOD_NONE, "exit", "Q"},
+
+      // 3D查看器
+      {BindInputType::Keyboard, GLFW_KEY_W, BIND_MOD_NONE, "fbx_zoom_in", "W"},
+      {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_NONE, "fbx_zoom_out",
+       "S"},
+      {BindInputType::Keyboard, GLFW_KEY_A, BIND_MOD_NONE, "fbx_pan_left",
+       "A"},
+      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_NONE, "fbx_pan_right",
+       "D"},
 
       // Settings — FIXED
       {BindInputType::Keyboard, GLFW_KEY_F10, BIND_MOD_NONE, "toggle_settings",

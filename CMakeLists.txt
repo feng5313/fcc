@@ -392,6 +392,32 @@ if(MSVC)
     set_target_properties(ufbx PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- fastgltf (#1951: glb/glTF 解析, MIT, C++17) ----
+# submodule 3rd/fastgltf (pin f89e438 = v0.9.0+patch); simdjson v4.6.2 单头由
+# build.bat 下载到 3rd/fastgltf/deps/simdjson (缺失时降级: 不定义
+# FCC_HAS_FASTGLTF, loadGltfScene 返回错误, fbx 查看不受影响)。
+# 直接编库源码(与其上游 CMakeLists 等价), 零全局副作用(同 ufbx 策略)。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/fastgltf/src/fastgltf.cpp"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/fastgltf/deps/simdjson/simdjson.cpp")
+    add_library(fastgltf STATIC
+        3rd/fastgltf/src/fastgltf.cpp
+        3rd/fastgltf/src/base64.cpp
+        3rd/fastgltf/src/io.cpp
+        3rd/fastgltf/deps/simdjson/simdjson.cpp
+    )
+    target_include_directories(fastgltf PUBLIC
+        3rd/fastgltf/include
+        3rd/fastgltf/deps/simdjson
+    )
+    if(MSVC)
+        target_compile_options(fastgltf PRIVATE /utf-8 /W1)
+        set_target_properties(fastgltf PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    endif()
+    message(STATUS "fastgltf: glb/glTF 模型支持已启用")
+else()
+    message(WARNING "3rd/fastgltf 或 deps/simdjson 缺失 — glb/glTF 支持降级(运行 build.bat 自动获取)")
+endif()
+
 # ---- libopus (#1567: WebM A_OPUS 音轨编码) ----
 # 由 build.bat 克隆到 3rd/opus (v1.5.2); 缺失时降级: 不定义 FCC_HAS_OPUS,
 # webm 音轨编码接口返回失败(编译照常通过)。
@@ -800,6 +826,7 @@ add_executable(fcc WIN32
     src/cursor_player.cpp
     src/webm_player.cpp
     src/fbx_model.cpp      # #1773: FBX 解析/蒙皮/动画烘焙（ufbx）
+    src/gltf_model.cpp     # #1951: glb/glTF 解析(fastgltf) → FbxSceneData
     src/gpu_scene/gpu_scene.cpp  # #1876: 通用GPU场景渲染架构 (粒子+FBX统一, 纯GPU)
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
     src/preloader.cpp
@@ -1027,6 +1054,11 @@ target_link_libraries(fcc PRIVATE clipper2)
 target_link_libraries(fcc PRIVATE animated_gif)
 # ufbx: FBX 解析（网格/蒙皮/骨骼动画, #1773）
 target_link_libraries(fcc PRIVATE ufbx)
+# fastgltf: glb/glTF 解析（#1951）; 缺失时降级（gltf_model.cpp 编译 stub）
+if(TARGET fastgltf)
+    target_link_libraries(fcc PRIVATE fastgltf)
+    target_compile_definitions(fcc PRIVATE FCC_HAS_FASTGLTF=1)
+endif()
 # libwebp: WebP 解码/编码
 target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux libwebpmux)
 # libavif: AVIF 解码/编码 — #1624 已整体剥离进 fcc_webm_plugin.dll

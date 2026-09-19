@@ -537,6 +537,7 @@ struct SceneGpu::Impl {
     float baseColor[4];
     float roughness;
     int texture;
+    bool doubleSided;
   };
   std::vector<CpuMaterial> cpuMaterials;
   struct SubmeshDraw {
@@ -961,6 +962,11 @@ struct SceneGpu::Impl {
         memcpy(baseColor, m.baseColor, sizeof(baseColor));
         roughness = m.roughness;
         texIdx = m.texture;
+        // 双面材质(glTF doubleSided)禁背面剔除; 单面恢复(材质间状态切换)
+        if (m.doubleSided)
+          PFN_glDisable(GL_CULL_FACE);
+        else
+          PFN_glEnable(GL_CULL_FACE);
       }
       unsigned tex = whiteTex;
       bool hasTex = false;
@@ -1066,6 +1072,7 @@ bool SceneGpu::build(const BuildDesc& desc) {
     memcpy(cm.baseColor, m.baseColor, sizeof(cm.baseColor));
     cm.roughness = m.roughness;
     cm.texture = m.texture;
+    cm.doubleSided = m.doubleSided;
     impl_->cpuMaterials.push_back(cm);
   }
   return impl_->build(desc);

@@ -23,6 +23,8 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 | [libwebm](https://chromium.googlesource.com/webm/libwebm) | `3rd/libwebm` | BSD-3-Clause | WebM container |
 | [libopus](https://github.com/xiph/opus) | `3rd/opus` | BSD-3-Clause + royalty-free patent grant | Opus audio codec: WebM A_OPUS track encoding, linked by the webm plugin (#1567) |
 | [ufbx](https://github.com/ufbx/ufbx) | `3rd/ufbx` | MIT / Public Domain (dual) | FBX format parsing: mesh/skin/skeleton/animation (#1773) |
+| [fastgltf](https://github.com/spnda/fastgltf) | `3rd/fastgltf` | MIT | glTF/GLB format parsing: mesh/skin/skeleton/animation (#1951) |
+| [simdjson](https://github.com/simdjson/simdjson) | `3rd/fastgltf/deps/simdjson` | Apache-2.0 | JSON parsing backend required by fastgltf (#1951) |
 | [Clipper2](https://github.com/AngusJohnson/Clipper2) | `3rd/clipper2` | zlib/libpng | Polygon boolean ops (wireframe merge/dedup, #1702) |
 | [fireworks](https://github.com/Lallassu/fireworks) | `src/particle` (ported, not vendored) | MIT | GPU firework particle system reference, ported from the WebGL/ThreeJS original (`fireworks.js`); firework sound clips in `res/sounds/firework/` come from the repo's `sounds/` directory |
 | [mpv / libmpv](https://mpv.io) | `3rd/mpv` (binary) | LGPL-2.1-or-later (GPL-2.0-or-later build options) | Video/audio playback engine. Distributed as a separate `libmpv-2.dll`, loaded at runtime by the mpv plugin (`plugins/fcc_mpv_plugin.dll`); the main application does not link against it. |

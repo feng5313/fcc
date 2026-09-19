@@ -147,6 +147,7 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
     memcpy(bm.baseColor, fm.baseColor, sizeof(bm.baseColor));
     bm.roughness = fm.roughness;
     bm.texture = fm.texture;
+    bm.doubleSided = fm.doubleSided;
     out.desc.materials.push_back(bm);
   }
   out.desc.textures.clear();
@@ -244,6 +245,8 @@ struct FbxPlayer::Impl {
 
   int W = 768, H = 432;
   fbxr::Camera cam;
+  float sceneRadius = 1.0f;     // 场景包围球半径 (键盘移动限幅参考)
+  bool keyMove[4] = {false, false, false, false}; // WASD 持续移动状态(前后右左)
   bool autoRotate = true;
   int lastAnimFrame = -1;
   int lastRotStep = -1;
@@ -383,6 +386,7 @@ struct FbxPlayer::Impl {
     cam.dist = std::max(distV, distH) * 1.18f;
     cam.yaw = 0.7f;
     cam.pitch = 0.32f;
+    sceneRadius = scene->boundsRadius > 1e-6f ? scene->boundsRadius : 1.0f;
     frame[0].assign((size_t)W * H, 0);
     frame[1].assign((size_t)W * H, 0);
 
@@ -577,6 +581,29 @@ bool FbxPlayer::update(double dtSeconds) {
     I.cam.yaw += (float)(dtSeconds * 0.9);
     if (I.cam.yaw > fbxm::kPi * 2) I.cam.yaw -= fbxm::kPi * 2;
   }
+  // WASD 游戏式持续移动(#1951): 按住每帧按 dt 推进(与帧率无关), 抬起停止。
+  // 前后=视距指数缩放(W拉近/S拉远), 左右=视点沿屏幕水平轴平移(A左/D右)。
+  if (I.keyMove[0] || I.keyMove[1] || I.keyMove[2] || I.keyMove[3]) {
+    const float dt = (float)dtSeconds;
+    const float lo = I.sceneRadius * 0.05f, hi = I.sceneRadius * 200.0f;
+    if (I.keyMove[0] || I.keyMove[1]) {
+      // 0.6/s → 按住1秒视距 ×e^0.6≈1.82 (拉近/拉远对称)
+      const float dz = (I.keyMove[0] ? -0.6f : 0.0f) + (I.keyMove[1] ? 0.6f : 0.0f);
+      I.cam.dist = fbxm::clampf(I.cam.dist * std::exp(dz * dt), lo, hi);
+    }
+    if (I.keyMove[2] || I.keyMove[3]) {
+      const float cp = std::cos(I.cam.pitch), sp = std::sin(I.cam.pitch);
+      const float cy = std::cos(I.cam.yaw), sy = std::sin(I.cam.yaw);
+      const fbxm::Vec3 fwd = fbxm::normalize(fbxm::Vec3{-cp * sy, -sp, -cp * cy});
+      const fbxm::Vec3 right = fbxm::normalize(fbxm::cross(fwd, {0, 1, 0}));
+      const float k = (I.keyMove[2] ? 1.0f : 0.0f) - (I.keyMove[3] ? 1.0f : 0.0f);
+      const float step = k * 0.8f * I.cam.dist * dt; // 每秒平移 0.8 视距
+      I.cam.target[0] += right.x * step;
+      I.cam.target[1] += right.y * step;
+      I.cam.target[2] += right.z * step;
+    }
+    I.firstFrame = true; // needRender 每帧成立 → 按住期间持续重渲
+  }
   // 帧内容变化检测（30fps 等效节流: 动画帧号 / 旋转步进任一变化才渲染;
   // #1813: 旋转步进 6°→2° — 自转提速后 6° 步进仅 8.5fps 会明显卡顿）
   int animFrame = animated && I.curAnim >= 0
@@ -740,6 +767,12 @@ void FbxPlayer::setCamTarget(float x, float y, float z) {
   I.cam.target[2] = z;
   I.firstFrame = true;
 }
+void FbxPlayer::setKeyMove(int dir, bool down) {
+  Impl& I = *m_impl;
+  if (!I.scene || dir < 0 || dir > 3) return;
+  I.keyMove[dir] = down;
+}
+
 void FbxPlayer::getCamTarget(float out[3]) const {
   const Impl& I = *m_impl;
   out[0] = I.cam.target[0];

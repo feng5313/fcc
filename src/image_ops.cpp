@@ -528,7 +528,8 @@ void showImage(int idx) {
                 v.pendingWebmLoad = true;
                 v.pendingWebmPath = v.currentSource;
                 v.webmPlayer.loadAsync(v.currentSource);
-            } else if (ext == ".fbx" && !v.pendingFbxLoad) {
+            } else if ((ext == ".fbx" || ext == ".glb" || ext == ".gltf") &&
+                       !v.pendingFbxLoad) {
                 v.pendingFbxLoad = true;
                 v.pendingFbxPath = v.currentSource;
                 v.fbxPlayer.loadAsync(v.currentSource);
@@ -611,7 +612,8 @@ void showImage(int idx) {
         isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
         isFcp = (ext == ".fcc");
         isWebm = (ext == ".webm");
-        isFbx = (ext == ".fbx"); // #1773: FBX 3D 模型/骨骼动画
+        // #1773: FBX 3D 模型/骨骼动画; #1951: glb/glTF 走同一 3D 播放器
+        isFbx = (ext == ".fbx" || ext == ".glb" || ext == ".gltf");
     }
 
     // ── #1550 统一作废过期 pending + 释放动画独占纹理 ──

@@ -97,7 +97,8 @@ static const char* imageExtensions[] = {
     ".ico", ".svg", ".pcx",
     ".cur", ".ani", ".xcur",
     ".ora", ".fcc",
-    ".fbx" // #1773: FBX 3D 模型（内置软渲染播放器）
+    ".fbx", // #1773: FBX 3D 模型（内置软渲染播放器）
+    ".glb", ".gltf" // #1951: glb/glTF 3D 模型（fastgltf, 走 FBX 查看管线）
 };
 
 static const char* videoExtensions[] = {
@@ -129,7 +130,8 @@ bool ImageList::isClothEligible(const fs::path& p) {
     // 动图走视频管线，无全图布料
     if (ext == ".gif") return false;
     // #1773: FBX 3D 模型纹理是软渲染产物, 不参与全图布料物理
-    if (ext == ".fbx") return false;
+    // #1951: glb/glTF 同理
+    if (ext == ".fbx" || ext == ".glb" || ext == ".gltf") return false;
     // 内嵌图 / 静止图扩展名
     for (int i = 0; i < numImageExtensions; ++i) {
         if (ext == imageExtensions[i]) return true;
@@ -196,11 +198,12 @@ bool ImageList::isVideoFile(const fs::path& p) {
 
 // #1833: FBX 3D 模型 — 已列于 imageExtensions（列表收录）, 但缩略图管线
 // 需单独识别（thumbWorker 走 renderFbxThumbnail 软渲染而非图像解码）
+// #1951: 含 glb/glTF（loadFbxScene 按扩展名分发 fastgltf 加载器）
 bool ImageList::isFbxFile(const fs::path& p) {
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return ext == ".fbx";
+    return ext == ".fbx" || ext == ".glb" || ext == ".gltf";
 }
 
 void ImageList::buildSingle(const fs::path& inputPath) {

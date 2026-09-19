@@ -26,6 +26,7 @@ struct FbxMaterial {
   float baseColor[4] = {0.8f, 0.8f, 0.8f, 1.0f}; // 直通 alpha（opacity 并入 a）
   float roughness = 0.75f;                       // Blinn-Phong shininess = f(roughness)
   int texture = -1;                              // 纹理表索引; -1 = 无
+  bool doubleSided = false;                      // 双面渲染（禁背面剔除）
 };
 
 // 纹理 + mip 金字塔（2x2 box 逐层降采样）
@@ -128,6 +129,7 @@ struct FbxSceneData {
 };
 
 // 加载 FBX 文件并转换（耗时操作: 解析+烘焙动画+解码贴图, 调用方负责放后台线程）。
+// #1951: 扩展名 .glb/.gltf 自动分发到 loadGltfScene(fastgltf) — 产出同结构。
 // abortFlag 非空时在烘焙帧间检查（置位则中止返回 false）。
 // texSearchDirs: #1873 额外贴图搜索目录（内置尝试序=filename原样/fbxDir/rel/
 //   fbxDir/../rel/absolute; 不命中时逐目录尝试 dir/filename 与 dir/rel尾段）。
@@ -140,6 +142,28 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                   const std::atomic<bool>* abortFlag = nullptr,
                   const std::vector<std::string>* texSearchDirs = nullptr,
                   int uvSet = -1);
+
+// ----------------------------------------------------------------------------
+// #1951: glb/glTF 加载(fastgltf) — loadFbxScene 按扩展名自动分发, 一般无需直调。
+// 参数语义与 loadFbxScene 一致; uvSet 映射 glTF TEXCOORD_n 集(-1=TEXCOORD_0)。
+// 实现在 gltf_model.cpp; 未编入 fastgltf 时返回 false 且 loadError 说明原因。
+// ----------------------------------------------------------------------------
+bool loadGltfScene(const std::string& pathUtf8, FbxSceneData& out,
+                   const std::atomic<bool>* abortFlag = nullptr,
+                   const std::vector<std::string>* texSearchDirs = nullptr,
+                   int uvSet = -1);
+// 扩展名判定: .glb/.gltf (大小写不敏感)
+bool isGltfPath(const std::string& pathUtf8);
+
+// ----------------------------------------------------------------------------
+// 共享贴图算子(fbx/gltf 加载器公用; 实现在 fbx_model.cpp)
+// ----------------------------------------------------------------------------
+// 解码像素容器(png/jpg/bmp/tga/..., stb) → FbxTexture 顶层(超大图box降采样)
+bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& out);
+// 2x2 box 逐层降采样建 mip 金字塔(rgba 就地追加)
+void buildMips(FbxTexture& tex);
+// alpha 语义复扫: mip0 存在 alpha<250 像素 → hasAlpha=true(半透明批次)
+void rescanAlphaSemantics(FbxTexture& tex);
 
 // ----------------------------------------------------------------------------
 // #1873(风主): 通用色度键素材适配 — 标准 chroma key 滤镜语义(同 ffmpeg

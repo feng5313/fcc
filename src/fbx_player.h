@@ -85,6 +85,11 @@ public:
   /// #1873: 视点目标绝对定位 (世界坐标; 解算视角用)
   void setCamTarget(float x, float y, float z);
   void getCamTarget(float out[3]) const;
+  /// 游戏式按键移动(#1951, WASD 参照游戏惯例):
+  /// dir 0=前(W,拉近) 1=后(S,拉远) 2=右(D) 3=左(A);
+  /// down=true 按下开始持续移动(update 每帧按 dt 推进), false 抬起停止。
+  /// 无模型 no-op。
+  void setKeyMove(int dir, bool down);
 
   /// 软渲染统计（调试/自测; GPU提交+回读耗时）
   double lastRenderMs() const;
