@@ -5,12 +5,10 @@
 //   每个挂饰线框单独栅格化 R8 mask → Texture2DArray 独立层 → 单 SRV;
 //   每帧截屏(sceneTex) → PS 按悬点+类型位移采样 → 不透明写回 RTV。
 //
-// 类型自动识别 (#8025): 按线框包围盒形状/大小 + ★#8082/#8264 控制点拓扑
-//   Chain 链条    顶2控制点+底2 / aspect(bbH/bbW)>1.6非水滴 /
-//                 ★#8264 上平下平(顶/底1/4带均近全宽, 珠帘横帘)
-//   Pendant 吊坠  上尖(顶1控制点)/水滴细长/其余小型 — 刚体绕悬点小摆
+// 类型自动识别 (#8025): 按线框包围盒形状/大小 + ★#8082 控制点拓扑
+//   Chain 链条    其余全部(含原吊坠/摆锤线框 — #1956两轮删除: 吊坠刚体
+//                 模式"1秒周期拉锯往复"摆动诡异已废, 水滴等柔性S弯甩尾)
 //   Tassel 吊穗   顶2~3控制点+底1 / 倒三角(botW < topW×0.6)
-//   (#1956 摆锤 Pendulum 模式已删除 — 摆动效果诡异, 原判摆锤线框归吊坠)
 //
 // 风源: 与 #1694 dx11_sway 同一合成 (微风 + 声浪), 由 main_dx11 传入。
 //
@@ -28,7 +26,6 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"     // #1632: shader 外部化+热重载
-#include "stb_image_write.h"    // ★#8088 FCC_ORN_DUMP=2 全分辨率PNG取证(实现见image_save.cpp)
 
 #include <algorithm>
 #include <cmath>
@@ -84,7 +81,7 @@ struct CBOrn {
     float r1[4];   // xy=cosSin, z=useMask, w=time
     float r2[4];   // xy=screenSize, zw=windDir
     float r3[4];   // x=windAmp, y=turbAmp, z=gustAmp, w=挂饰数
-    float r4[4];   // x=chainBend, y=pendantBend, z=tasselBend, w=保留
+    float r4[4];   // x=chainBend, z=tasselBend, y/w=保留(#1956坠/锤bend已删)
     float r5[4];
     float r6[4];
     float r7[4];   // x=waveLen(1/UV), y=waveSpd
@@ -94,9 +91,9 @@ static_assert(sizeof(CBOrn) == 128, "CBOrn must be 128 bytes for DX11 cbuffer");
 // ============================================================================
 // 挂饰线框数据 (CPU, 一次性 — 线框签名或图片变化时重算)
 // ============================================================================
-// ★#1956 摆锤(Pendulum=2)已删除: Tassel 保持=3, 与 GPU typeAndSeed 编码
-//   (type*1024+seed) 及 shader 分支保持兼容, 槽位2永久废弃.
-enum class OrnType : int { Chain = 0, Pendant = 1, Tassel = 3 };
+// ★#1956 摆锤(Pendulum=2)/吊坠(Pendant=1)均已删除: Tassel 保持=3, 与 GPU
+//   typeAndSeed 编码(type*1024+seed) 及 shader 分支保持兼容, 槽位1/2永久废弃.
+enum class OrnType : int { Chain = 0, Tassel = 3 };
 
 // 每挂饰参数 (上传 ornBuf0/ornBuf1, 与 HLSL 布局一致)
 struct OrnFrame {
@@ -107,7 +104,7 @@ struct OrnFrame {
     // ornBuf1
     float bbMinU = 0, bbMinV = 0, bbMaxU = 1, bbMaxV = 1;
     // CPU侧
-    OrnType type = OrnType::Pendant;
+    OrnType type = OrnType::Chain;
 };
 
 struct OrnDetectState {
@@ -155,39 +152,22 @@ size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
     return h;
 }
 
-// 类型识别 (#8025): 按线框形状/大小
-//   ★v9.9(#8098三轮反馈终版): 细长档(aspect>1.6)按形状二分 —
-//     上下均匀宽(botW≈topW) = 链条(S弯甩尾); 上窄下宽(botW>topW·1.15,
-//     水滴颈肚特征) = 吊坠(刚体整体摆). v9.7纯aspect 1.6~4全判坠
-//     =风主"链条也不会弯了"(#1 botW/topW=1.08链, #2 2.44水滴细坠);
-//     v9.4之前纯1.6全判链 = 水滴细坠被S弯(#8074-1).
-//   Tassel 吊穗   倒三角: botW < topW×0.6
-//   Pendant 吊坠  其余(含水滴细长/矮胖水滴/上尖大型 — #1956原摆锤归此,
-//                 摆锤模式摆动效果诡异已整体删除)
-// ★#8264(a) 上平下平(顶/底1/4带均接近全宽)线框 = 珠链/横帘 → 一律按
-//   链条处理(S弯柔性甩尾).
+// 类型识别 (#8025): 按线框形状/大小 — #1956两轮删除后仅剩两类:
+//   Tassel 吊穗  倒三角(botW < topW×0.6)或顶2~3控制点+底1拓扑
+//   Chain 链条   其余全部(含原吊坠/摆锤线框 — 柔性S弯甩尾; 吊坠刚体
+//                模式"1秒周期拉锯往复"已废, 水滴等一律按链条柔性摆)
 // topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
 OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW,
                          int nTop, int nBot) {
-    // ★#8082 控制点拓扑规则(风主明示, 优先于形状启发):
-    //   顶2控制点+底2 = 链条/绳; 顶1+底2~3 = 吊坠; 顶2~3+底1 = 吊穗/
-    //   垂柳枝. 不匹配任何拓扑 → fallback 形状规则.
-    if (nTop == 2 && nBot == 2) return OrnType::Chain;
-    if (nTop == 1 && (nBot == 2 || nBot == 3)) return OrnType::Pendant;
+    // ★#8082 拓扑规则: 顶2~3控制点+底1 = 吊穗/垂柳枝; 其余拓扑→形状规则.
     if ((nTop == 2 || nTop == 3) && nBot == 1) return OrnType::Tassel;
     float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
-    // ★#8264(a) 上平下平: 顶/底 1/4 高度带内多边形横向跨度均接近全宽
-    //   (顶带宽≥0.70·bbW 且 底带宽≥0.55·bbW) → 珠链/横帘, 按链条处理.
-    //   阈值留裕量: 平顶线框侧壁在上带内展开, 0.70 已可区分"尖顶"
-    //   (尖顶上带跨度通常 <0.4·bbW).
-    if (bbW > 1e-5f && topBandW >= bbW * 0.70f && botBandW >= bbW * 0.55f)
-        return OrnType::Chain;
-    if (aspect > 1.6f) {
-        bool dropShape = (topBandW > 1e-4f) && (botBandW > topBandW * 1.15f);
-        return dropShape ? OrnType::Pendant : OrnType::Chain;
-    }
+    // 细长非倒三角(aspect>1.6) = 链条/绳
+    if (aspect > 1.6f) return OrnType::Chain;
+    // 倒三角(上宽下窄) = 吊穗
     if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
-    return OrnType::Pendant;
+    // 其余(含原吊坠/摆锤 #1956两轮删除归此) = 链条
+    return OrnType::Chain;
 }
 
 // 单线框栅格化 → R8 (res×res, 0~255)。poly 已 densify。
@@ -478,7 +458,6 @@ void runDetection() {
             if (clash) seed += 8.0f;
         }
         f.typeAndSeed = (float)(int)f.type * 1024.0f + seed;
-        f.typeAndSeed = (float)(int)f.type * 1024.0f + seed;
 
         // 层数据 → 拼接数组 (层索引 = frames.size())
         s_layers.insert(s_layers.end(), px.begin(), px.end());
@@ -488,8 +467,7 @@ void runDetection() {
         dbgPrint("[挂饰#1697] #%zu: type=%s nT=%d nB=%d sig=%.2f anchor=(%.3f,%.3f) len=%.3f "
                  "bb=[%.3f,%.3f~%.3f,%.3f] res=%d topW=%.3f botW=%.3f\n",
                  s_detect.frames.size(),
-                 f.type == OrnType::Chain ? "链条" :
-                 (f.type == OrnType::Tassel ? "吊穗" : "吊坠"),
+                 f.type == OrnType::Tassel ? "吊穗" : "链条",
                  nTops[pi], nBots[pi], sigImpl,
                  f.anchorU, f.anchorV, f.lenV,
                  f.bbMinU, f.bbMinV, f.bbMaxU, f.bbMaxV, s_layerRes,
@@ -517,7 +495,6 @@ void runDetection() {
             const size_t layerSz = (size_t)s_layerRes * (size_t)s_layerRes;
             for (size_t k = 1; k < nL; ++k) {
                 uint8_t* mk = s_layers.data() + k * layerSz;
-                size_t cleared = 0;   // ★#8088 互斥清零统计(取证)
                 for (size_t j = 0; j < k; ++j) {
                     // binary_j 一次3x3盒模糊 → 羽化环(本体+轮廓外~1texel)
                     std::vector<uint8_t> bi(binaries[j]);
@@ -540,11 +517,8 @@ void runDetection() {
                             }
                     }
                     for (size_t i = 0; i < layerSz; ++i)
-                        if (bi[i] > 8) { mk[i] = 0; cleared++; }
+                        if (bi[i] > 8) mk[i] = 0;
                 }
-                if (cleared)
-                    dbgPrint("[挂饰#1697] 互斥: 层%zu mask被前层本体/羽化环清零 %zu texel\n",
-                             k, cleared);
             }
         }
     }
@@ -552,37 +526,6 @@ void runDetection() {
     s_detect.lastMs = (int64_t)((platformGetTime() - t0) * 1000.0);
     dbgPrint("[挂饰#1697] 线框识别: %zu 个 (res=%d) %lldms\n",
              s_detect.frames.size(), s_layerRes, (long long)s_detect.lastMs);
-    // ★#8040 掩膜实证: 各层非零纹素占比 (>0 证明每层mask真实有内容;
-    //   全部正常但视觉仍单摆 → 问题锁定 GPU 索引/归属侧)
-    for (size_t i = 0; i < s_detect.frames.size(); ++i) {
-        const uint8_t* ly = s_layers.data() + i * (size_t)s_layerRes * (size_t)s_layerRes;
-        int nz = 0, total = s_layerRes * s_layerRes;
-        for (int p = 0; p < total; ++p) nz += (ly[p] > 0);
-        dbgPrint("[挂饰#1697] mask层#%zu: 非零 %d/%d (%.1f%%)\n",
-                 i, nz, total, 100.0 * nz / (double)total);
-        // ★#8069 TEMP: 层形状 ASCII dump (64x64 下采样, '#'≥128 '+'>0)
-        {
-            const int step = s_layerRes / 64;
-            for (int yy = 0; yy < 64; yy += 2) {
-                char row[67];
-                for (int xx = 0; xx < 64; ++xx) {
-                    uint8_t mxv = 0;
-                    for (int dy = 0; dy < step; ++dy)
-                        for (int dx = 0; dx < step; ++dx) {
-                            int sx = xx * step + dx, sy = yy * step + dy;
-                            if (sx < s_layerRes && sy < s_layerRes) {
-                                uint8_t v = ly[(size_t)sy * s_layerRes + sx];
-                                if (v > mxv) mxv = v;
-                            }
-                        }
-                    row[xx] = mxv >= 128 ? '#' : (mxv > 0 ? '+' : '.');
-                }
-                row[64] = '\n';
-                row[65] = 0;
-                dbgPrint("[挂饰#1697] L%zu|%02d %s", i, yy, row);
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -643,7 +586,7 @@ static inline float ornHash01(float a, float b) {
 
 // ★#8102 每帧多段链积分: 段s动力学
 //   m_s·θ_s'' = -m_s·ω0²·sinθ_s + kC·(θ_{s-1}-2θ_s+θ_{s+1}) + F_s - c_s·m_s·θ_s'
-//   · kC 离散曲率张力 = 段间柔性 (坠 kC 大≈刚体; 链中; 穗低=大甩尾)
+//   · kC 离散曲率张力 = 段间柔性 (链中 kC=40; 穗低=大甩尾)
 //   · m_s 质量分布: 链均匀1.0; 穗上重下轻 lerp(2.2,0.30)
 //   · F_s 微风/声浪驱动力 (沿段行波相位滞后 0.55rad/段)
 //   · kick = 事件帧 Δω 注入顶端段 (经耦合传播到底端 = 鞭甩)
@@ -660,17 +603,15 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
         const auto& f = s_detect.frames[(size_t)i];
         float sd = f.typeAndSeed - (int)f.type * 1024.0f;
         int ty = (int)f.type;
-        float tOm = (ty == 3) ? 1.50f : (ty == 1) ? 1.18f : 1.0f;
+        float tOm = (ty == 3) ? 1.50f : 1.0f;
         tOm *= 0.85f + ornHash01(sd * 0.73f, 5.19f) * 0.30f;
         float om0 = sqrtf(gRef / (std::max)(f.lenV, 0.006f)) * tOm;
         // 类型参数: 段间耦合kC / 质量分布 / 阻尼c
         float kC, mTop, mBot, cDamp;
-        if (ty == 0) {         // 链: 质量均匀, 中等柔性 (可见S形行波弯曲)
-            kC = 40.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.45f;
-        } else if (ty == 1) {  // 坠: 刚体整体摆 (强耦合, 单摆)
-            kC = 400.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.35f;
-        } else {               // 穗: 上重下轻 + 高柔性 (底端大甩尾)
+        if (ty == 3) {          // 穗: 上重下轻 + 高柔性 (底端大甩尾)
             kC = 14.0f; mTop = 2.2f; mBot = 0.30f; cDamp = 0.32f;
+        } else {                // 链(含原坠/锤线框): 质量均匀, 中等柔性
+            kC = 40.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.45f;
         }
         float waveMod = 0.72f + 0.28f *
             sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
@@ -991,22 +932,6 @@ int precompileShaders() {
 }
 
 bool shouldRun() {
-    // ★#8101 TEMP诊断(节流3次): 各gate条件值 — 定位p260605挂饰无效果断点
-    static int s_dbgGate = 0;
-    if (s_dbgGate++ < 3) {
-        bool dis = aq::effectsDisabled();
-        bool noDev = !g_dx11.device;
-        const auto &cv = g_overlay.currentCurves();
-        std::string kinds;
-        for (const auto &c : cv)
-            kinds += std::to_string((int)c.objectKind) + "/" +
-                     std::to_string(c.anchors.size()) + " ";
-        dbgPrint("[挂饰#1697] shouldRun: fxDis=%d noDev=%d currentCurves=%zu "
-                 "[kind/anchors]=%s img='%s'\n",
-                 (int)dis, (int)noDev, cv.size(), kinds.c_str(),
-                 g_overlay.currentImage.c_str());
-    }
-    // #7822: 特效级别=无 — 挂饰摆动全禁
     if (aq::effectsDisabled()) return false;
     if (!g_dx11.device) return false;
     return hasOrnamentCurves();
@@ -1019,23 +944,7 @@ void frame(const Params& p) {
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
 
-    if (!hasOrnamentCurves()) {
-        // ★#8101 TEMP诊断: 风主报告挂饰线框"毫无效果" — 打印当前曲线集
-        //   数量与objectKind分布, 定位加载/归属断点 (节流3次)
-        static int s_dbgNoOrn = 0;
-        if (s_dbgNoOrn++ < 3) {
-            const auto &cv = g_overlay.currentCurves();
-            std::string kinds;
-            for (const auto &c : cv)
-                kinds += std::to_string((int)c.objectKind) + "/" +
-                         std::to_string(c.anchors.size()) + " ";
-            dbgPrint("[挂饰#1697] 无挂饰线框gate: currentCurves=%zu "
-                     "[kind/anchors]=%s img='%s'\n",
-                     cv.size(), kinds.c_str(),
-                     g_overlay.currentImage.c_str());
-        }
-        return;
-    }
+    if (!hasOrnamentCurves()) return;
 
     // ── 线框识别: 签名/图片变化时重算 (一次性, 非每帧) ──
     // ★#8103 拖动交互期间跳过重检测(风主指令): 拖点/拖线框/绘制中锚点
@@ -1113,29 +1022,11 @@ void frame(const Params& p) {
     cb.r1[1] = xf.sinR;
     cb.r1[2] = 1.0f;                      // useMask
     cb.r1[3] = s_phase;                   // time
-    // ★#8096取证: 坐标基准打印(一次性) — 验证cb坐标系与实际显示矩形
-    {
-        static bool s_coordOnce = false;
-        if (!s_coordOnce && s_detect.frames.size() > 0) {
-            s_coordOnce = true;
-            dbgPrint("[挂饰#1697] 取证: screen=%dx%d imageCenter=(%.0f,%.0f) "
-                     "imageDisp=(%.0f,%.0f) nOrn=%zu\n",
-                     g_dx11.width, g_dx11.height, xf.cx, xf.cy, xf.dw, xf.dh,
-                     s_detect.frames.size());
-        }
-    }
     cb.r2[0] = (float)g_dx11.width;
     cb.r2[1] = (float)g_dx11.height;
     cb.r2[2] = s_dirX;
     cb.r2[3] = s_dirY;
     float ampSafe = s_ampSmooth;
-    // ★#8096 取证开关: FCC_ORN_MAXAMP=1 强制满风+满阵风+水平风向(摆幅最大
-    //   情况渲染分析; 不影响正常路径 — 环境变量仅取证用)
-    if (getenv("FCC_ORN_MAXAMP")) {
-        ampSafe = 1.0f;
-        cb.r2[2] = -1.0f; cb.r2[3] = 0.0f;   // 风向直接写cb(覆盖已填值)
-        cb.r3[2] = 1.0f;                     // gust
-    }
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
     {
         // ★#8097→#8099 冲量事件: 松手峰值速度记录→chainStep转Δω注入
@@ -1182,80 +1073,10 @@ void frame(const Params& p) {
     //   否则θ∝ampSafe再乘windAmp=ampSafe²双衰减(v9.5旧疾物理版复现,
     //   弱风幅度只剩36% = "摆动微弱几乎看不出来"主因之一)
     cb.r4[0] = p.chainBend;
-    cb.r4[1] = p.pendantBend;
     cb.r4[2] = p.tasselBend;              // 吊穗 (#8025; #1956原pendulumBend槽位复用)
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
 
-    // #1697 诊断探针(--debug, #1669节流模式)
-    {
-        static double s_lastProbe = -1.0;
-        double nowT = platformGetTime();
-        // #8061: kick 振荡活跃期(激发后10s内)探针加密到0.25s —
-        // 否则 1Hz 采样看不见 T<1s 的来回摆曲线
-        double probeGap =
-            (s_kickAmp != 0.0f && (float)s_phase - s_kickT0 < 10.0f) ? 0.25 : 1.0;
-        if (nowT - s_lastProbe >= probeGap) {
-            s_lastProbe = nowT;
-            int nChain = 0, nPend = 0, nTassel = 0;
-            for (const auto& f : s_detect.frames) {
-                if (f.type == OrnType::Chain) nChain++;
-                else if (f.type == OrnType::Tassel) nTassel++;
-                else nPend++;
-            }
-            dbgPrint("[挂饰#1697] orns=%d (链%d坠%d穗%d) amp=%.3f "
-                     "dir=(%.2f,%.2f) bends=%.4f/%.4f/%.4f gust=%.2f ph=%.1f "
-                     "px=(%.0f,%.0f)\n",
-                     (int)s_detect.frames.size(), nChain, nPend, nTassel,
-                     cb.r3[0], cb.r2[2], cb.r2[3],
-                     cb.r4[0], cb.r4[1], cb.r4[2], cb.r3[2], cb.r1[3],
-                     cb.r4[0] * (float)xf.dw,        // 链满摆像素(v9.5: 图片显示宽口径, 旧全屏3840虚高3.5x)
-                     cb.r4[2] * (float)xf.dh);
-            // ★#8040 逐挂饰末端位移仿真 (与 ps_ornament.hlsl 公式严格同源):
-            // 每秒打印各挂饰 tip 的有符号水平位移(屏幕像素) — 若三者数值都
-            // 在几十px量级且正负交替 → 数学层证明"三个都在摆", 问题只能出在
-            // 渲染呈现层; 若某挂饰恒≈0 则公式退化直接暴露。
-            auto oHashL = [](float a, float b) -> float {
-                float v = sinf(a * 127.1f + b * 311.7f) * 43758.5453123f;
-                return v - floorf(v);
-            };
-            const float gRefC = 3.2f;
-            for (size_t i = 0; i < s_detect.frames.size(); ++i) {
-                const auto& f = s_detect.frames[i];
-                int ty = (int)f.type;
-                float sd = f.typeAndSeed - (float)ty * 1024.0f;
-                float tOm = (ty == 3) ? 1.50f : (ty == 1) ? 1.18f : 1.0f;
-                tOm *= 0.85f + oHashL(sd * 0.73f, 5.19f) * 0.30f;
-                float om = sqrtf(gRefC / (std::max)(f.lenV, 0.006f)) * tOm;
-                // [链, 坠, 废弃(#1956摆锤已删, 归坠), 穗]
-                float bendArr[4] = { p.chainBend, p.pendantBend,
-                                     p.pendantBend, p.tasselBend };
-                // ★#8102 探针直读底段摆角(与shader θ(h=1)同源)
-                int ci = (int)i;
-                float combP = (ci < kMaxOrnaments)
-                                  ? s_segTh[ci * kOrnSeg + (kOrnSeg - 1)]
-                                  : 0.0f;
-                float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
-                // shader底端位移=θ·bendAmp(裸bend, θ已含风强 #8100)
-                float duvTip = axX * combP * bendArr[ty];
-                // ★#8090 镜像shader软限幅(挖孔边界): y=x/(1+|x|/L),
-                //   L=0.9·3.33σ_layer/res — 探针与PS位移同口径
-                {
-                    float sigK = (i < s_layerSigmas.size())
-                                     ? s_layerSigmas[i] : 3.653f;
-                    float amax = 0.9f * 3.33f * sigK / (float)s_layerRes;
-                    duvTip = duvTip / (1.0f + fabsf(duvTip) / amax);
-                }
-                // tip 屏幕像素用图片显示宽 xf.dw 校准(旧版误用全屏宽虚高~3.5x!)
-                dbgPrint("[挂饰#1697] #%zu %s seed=%.1f w=%.2frad T=%.2fs "
-                         "drv=%+.2f tip=%+.4fUV(%+.0fpx@dispW%.0f)\n",
-                         i + 1,
-                         ty == 0 ? "链" : ty == 1 ? "坠" : "穗",
-                         sd, om, 6.2831853f / (std::max)(om, 0.01f),
-                         combP, duvTip, duvTip * xf.dw, xf.dw);
-            }
-        }
-    }
 
     // ── 绘制: ★#8069 每挂饰独立 draw call (风主: 不许混在一起!) ──
     //   每层: viewport=该线框bb(外扩8px)投影的屏幕小矩形 + cb.r6.y=层号;
@@ -1263,16 +1084,6 @@ void frame(const Params& p) {
     //   小viewport与pixelToImageUV全兼容; 线框间空间分离互不覆写。
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     {
-        static int s_dbgEnv = -1;
-        if (s_dbgEnv < 0) {
-            char buf[8] = {};
-            size_t sz = 0;
-            getenv_s(&sz, buf, sizeof(buf), "FCC_ORN_DEBUG");
-            // '0'=关 '1'/'2'/'3'=debug视图并只画对应层(取证模式)
-            s_dbgEnv = (sz > 0 && buf[0] >= '1' && buf[0] <= '3')
-                           ? buf[0] - '0'
-                           : 0;
-        }
         const float cx = cb.r0[0], cyT = cb.r0[1];   // imageCenter(屏幕px)
         const float dxI = cb.r0[2], dyI = cb.r0[3];  // imageDisp
         const float csR = cb.r1[0], snR = cb.r1[1];  // cos/sin(旋转)
@@ -1304,53 +1115,35 @@ void frame(const Params& p) {
 
         const int nDraw = (int)((std::min))(s_detect.frames.size(),
                                             (size_t)kMaxOrnaments);
-        {
-            static bool s_once = false;
-            if (!s_once && nDraw > 0) {
-                s_once = true;
-                dbgPrint("[挂饰#1697] ★draw调试: nDraw=%d dbgEnv=%d "
-                         "vpW=%.0fx%.0f\n",
-                         nDraw, s_dbgEnv, (float)g_dx11.width,
-                         (float)g_dx11.height);
-            }
-        }
         for (int k = 0; k < nDraw; ++k) {
-            // 取证模式(1/2/3): 只画指定层
-            if (s_dbgEnv >= 1 && k != s_dbgEnv - 1) continue;
+            const auto& f = s_detect.frames[(size_t)k];
             D3D11_VIEWPORT vpw = {};
             vpw.MaxDepth = 1.0f;
-            if (s_dbgEnv >= 1) {   // debug视图铺全屏看mask形状
-                vpw.Width = (float)g_dx11.width;
-                vpw.Height = (float)g_dx11.height;
-            } else {
-                const auto& f = s_detect.frames[(size_t)k];
-                // ★v9.7(#8074裁切感终根因): 旧外扩10/14px << 摆幅(链24~50px
-                //   +裙边23px) → 摆动前缘被viewport物理裁断 = "像素裁切感"
-                //   +满风实测位移只剩5px(v9.3~v9.5修复全部被卡死无效)!
-                //   v9.8复核: 链满摆+kick≈43px + 柔边V向23mask-px≈86屏幕px
-                //   (512res下V向1texel=1920/512=3.75px) → 64px临界不足, 96px.
-                const float mU = 96.0f / (std::max)(dxI, 96.0f);
-                const float mV = 96.0f / (std::max)(dyI, 96.0f);
-                float px_[4], py_[4];
-                uvToPx(f.bbMinU - mU, f.bbMinV - mV, px_[0], py_[0]);
-                uvToPx(f.bbMaxU + mU, f.bbMinV - mV, px_[1], py_[1]);
-                uvToPx(f.bbMaxU + mU, f.bbMaxV + mV, px_[2], py_[2]);
-                uvToPx(f.bbMinU - mU, f.bbMaxV + mV, px_[3], py_[3]);
-                float mnX = px_[0], mxX = px_[0], mnY = py_[0], mxY = py_[0];
-                for (int j = 1; j < 4; ++j) {
-                    mnX = (std::min)(mnX, px_[j]); mxX = (std::max)(mxX, px_[j]);
-                    mnY = (std::min)(mnY, py_[j]); mxY = (std::max)(mxY, py_[j]);
-                }
-                // 四角外扩2px 容纳mask柔边光栅半像素误差
-                vpw.TopLeftX = floorf(mnX) - 2.0f;
-                vpw.TopLeftY = floorf(mnY) - 2.0f;
-                vpw.Width = ceilf(mxX - mnX) + 6.0f;
-                vpw.Height = ceilf(mxY - mnY) + 6.0f;
+            // ★v9.7(#8074裁切感终根因): 旧外扩10/14px << 摆幅(链24~50px
+            //   +裙边23px) → 摆动前缘被viewport物理裁断 = "像素裁切感"
+            //   +满风实测位移只剩5px(v9.3~v9.5修复全部被卡死无效)!
+            //   v9.8复核: 链满摆+kick≈43px + 柔边V向23mask-px≈86屏幕px
+            //   (512res下V向1texel=1920/512=3.75px) → 64px临界不足, 96px.
+            const float mU = 96.0f / (std::max)(dxI, 96.0f);
+            const float mV = 96.0f / (std::max)(dyI, 96.0f);
+            float px_[4], py_[4];
+            uvToPx(f.bbMinU - mU, f.bbMinV - mV, px_[0], py_[0]);
+            uvToPx(f.bbMaxU + mU, f.bbMinV - mV, px_[1], py_[1]);
+            uvToPx(f.bbMaxU + mU, f.bbMaxV + mV, px_[2], py_[2]);
+            uvToPx(f.bbMinU - mU, f.bbMaxV + mV, px_[3], py_[3]);
+            float mnX = px_[0], mxX = px_[0], mnY = py_[0], mxY = py_[0];
+            for (int j = 1; j < 4; ++j) {
+                mnX = (std::min)(mnX, px_[j]); mxX = (std::max)(mxX, px_[j]);
+                mnY = (std::min)(mnY, py_[j]); mxY = (std::max)(mxY, py_[j]);
             }
+            // 四角外扩2px 容纳mask柔边光栅半像素误差
+            vpw.TopLeftX = floorf(mnX) - 2.0f;
+            vpw.TopLeftY = floorf(mnY) - 2.0f;
+            vpw.Width = ceilf(mxX - mnX) + 6.0f;
+            vpw.Height = ceilf(mxY - mnY) + 6.0f;
             g_dx11.context->RSSetViewports(1, &vpw);
 
-            // ★#8067/#8069: r6.x=debug开关 r6.y=本draw挂饰层号(Map前!)
-            cb.r6[0] = (s_dbgEnv >= 1) ? 1.0f : 0.0f;
+            // ★#8069: r6.y=本draw挂饰层号(Map前!)
             cb.r6[1] = (float)k;
             // ★#8090 挖孔边界幅(UV): 0.9安全系数 × 权重窗有效带宽
             //   (mK0.9→0.02 = 3.33σ跨) — σ为该层自适应值(#8091),
@@ -1370,146 +1163,6 @@ void frame(const Params& p) {
         ID3D11ShaderResourceView* nullSrv[5] = {};
         g_dx11.context->PSSetShaderResources(0, 5, nullSrv);
 
-        // ★#8076 TEMP程序内取证: FCC_ORN_DUMP=1 → 4/7/10s时把呈现面内容
-        //   resolve+staging 回读, 灰度降采样 PGM 落盘 D:/work/fcc/temp/
-        //   fcc_dump_N.pgm (绕开桌面截屏不可靠: 最小化/DWM/植被色混淆)
-        {
-            static int s_dumpOn = -1;
-            static int s_dumpMode = 1;   // ★#8088 1=旧480x270灰PGM 2=全分辨率PNG
-            static int s_saved = 0;
-            static double s_t0 = -1.0;
-            static double s_nextAt = 4.0;
-            static ID3D11Texture2D* s_stg = nullptr;
-            static UINT s_stgW = 0, s_stgH = 0;
-            if (s_dumpOn < 0) {
-                char b[16] = {};
-                size_t sz2 = 0;
-                getenv_s(&sz2, b, sizeof(b), "FCC_ORN_DUMP");
-                if (sz2 > 0 && b[0] == '1' && sz2 == 2) {
-                    s_dumpOn = 1;          // 兼容旧档: '1'=4/7/10s PGM
-                    s_nextAt = 4.0;
-                } else if (sz2 > 0 && b[0] == '2' && sz2 == 2) {
-                    // ★#8088 '2'=4/7/10s 全分辨率PNG (风主"多模态"指示:
-                    //   裙边40px带宽在1/8降采样PGM下仅5px, 无法目检平滑度)
-                    s_dumpOn = 1;
-                    s_dumpMode = 2;
-                    s_nextAt = 4.0;
-                } else if (sz2 > 0) {
-                    s_dumpOn = 1;          // 'N'=从第N秒起每3s一张(稳态取证)
-                    s_nextAt = (double)atoi(b);
-                }
-            }
-            if (s_dumpOn && s_saved < 3) {
-                double nowT = platformGetTime();
-                if (s_t0 < 0.0) s_t0 = nowT;
-                if (nowT - s_t0 >= s_nextAt && g_dx11.width > 1) {
-                    if (!s_stg || s_stgW != (UINT)g_dx11.width ||
-                        s_stgH != (UINT)g_dx11.height) {
-                        if (s_stg) {
-                            s_stg->Release();
-                            s_stg = nullptr;
-                        }
-                        D3D11_TEXTURE2D_DESC sd2 = {};
-                        sd2.Width = (UINT)g_dx11.width;
-                        sd2.Height = (UINT)g_dx11.height;
-                        sd2.MipLevels = 1;
-                        sd2.ArraySize = 1;
-                        sd2.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                        sd2.SampleDesc.Count = 1;
-                        sd2.Usage = D3D11_USAGE_STAGING;
-                        sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                        if (SUCCEEDED(g_dx11.device->CreateTexture2D(
-                                &sd2, nullptr, &s_stg))) {
-                            s_stgW = sd2.Width;
-                            s_stgH = sd2.Height;
-                        }
-                    }
-                    bool okdump = false;
-                    if (s_stg) {
-                        if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
-                            g_dx11.context->ResolveSubresource(
-                                s_stg, 0, g_dx11.msaaTex, 0,
-                                DXGI_FORMAT_B8G8R8A8_UNORM);
-                            okdump = true;
-                        } else {
-                            ID3D11Texture2D* bb = nullptr;
-                            if (SUCCEEDED(g_dx11.swapChain->GetBuffer(
-                                    0, __uuidof(ID3D11Texture2D),
-                                    (void**)&bb)) && bb) {
-                                g_dx11.context->CopyResource(s_stg, bb);
-                                okdump = true;
-                                bb->Release();
-                            }
-                        }
-                    }
-                    if (okdump) {
-                        D3D11_MAPPED_SUBRESOURCE mp2 = {};
-                        if (SUCCEEDED(g_dx11.context->Map(
-                                s_stg, 0, D3D11_MAP_READ, 0, &mp2))) {
-                            // ★#8088 mode=2: 全分辨率 BGRA→RGBA PNG 落盘
-                            if (s_dumpMode == 2) {
-                                std::vector<uint8_t> rgba(
-                                    (size_t)s_stgW * s_stgH * 4);
-                                for (UINT y = 0; y < s_stgH; ++y) {
-                                    const uint8_t* row =
-                                        (const uint8_t*)mp2.pData +
-                                        (size_t)y * mp2.RowPitch;
-                                    uint8_t* o = rgba.data() +
-                                                 (size_t)y * s_stgW * 4;
-                                    for (UINT x = 0; x < s_stgW; ++x) {
-                                        o[x * 4 + 0] = row[x * 4 + 2];
-                                        o[x * 4 + 1] = row[x * 4 + 1];
-                                        o[x * 4 + 2] = row[x * 4 + 0];
-                                        o[x * 4 + 3] = row[x * 4 + 3];
-                                    }
-                                }
-                                char pth[MAX_PATH] = {};
-                                sprintf_s(pth, sizeof(pth),
-                                          "D:/work/fcc/temp/fcc_dump_%d.png",
-                                          s_saved);
-                                if (stbi_write_png(pth, (int)s_stgW,
-                                                   (int)s_stgH, 4,
-                                                   rgba.data(),
-                                                   (int)s_stgW * 4))
-                                    dbgPrint("[挂饰#1697] dump#%d t=%.1fs -> %s (%ux%u PNG)\n",
-                                             s_saved, nowT - s_t0, pth,
-                                             s_stgW, s_stgH);
-                            } else {
-                            const int ow = 480, oh = 270;
-                            std::vector<uint8_t> gray((size_t)ow * oh);
-                            for (int oy = 0; oy < oh; ++oy) {
-                                const uint8_t* row =
-                                    (const uint8_t*)mp2.pData +
-                                    (size_t)(oy * 8) * mp2.RowPitch;
-                                for (int ox = 0; ox < ow; ++ox) {
-                                    const uint8_t* px =
-                                        row + (size_t)(ox * 8) * 4;
-                                    gray[(size_t)oy * ow + ox] =
-                                        (uint8_t)(((int)px[0] + px[1] +
-                                                   px[2]) / 3);
-                                }
-                            }
-                            char pth[MAX_PATH] = {};
-                            sprintf_s(pth, sizeof(pth),
-                                      "D:/work/fcc/temp/fcc_dump_%d.pgm",
-                                      s_saved);
-                            FILE* fp = nullptr;
-                            if (!fopen_s(&fp, pth, "wb") && fp) {
-                                fprintf(fp, "P5\n%d %d\n255\n", ow, oh);
-                                fwrite(gray.data(), 1, gray.size(), fp);
-                                fclose(fp);
-                                dbgPrint("[挂饰#1697] dump#%d t=%.1fs -> %s\n",
-                                         s_saved, nowT - s_t0, pth);
-                            }
-                            }
-                            g_dx11.context->Unmap(s_stg, 0);
-                            ++s_saved;
-                        }
-                    }
-                    s_nextAt += 3.0;
-                }
-            }
-        }
     }
     // 恢复渲染目标状态
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);

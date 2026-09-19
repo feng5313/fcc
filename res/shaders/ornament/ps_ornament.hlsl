@@ -4,8 +4,8 @@
 // 需求 (#8006/#8025/#8038/#8052): 每线框单独mask; 类型自动识别; 摆动=单摆物理;
 //   ★线框外像素要被"拉伸/压缩"(弹性介质排挤)而不是刚性搬移!
 //
-// 类型: Chain 链 / Pendant 坠 / Tassel 穗 (#8049/#8050 长度定频;
-//   #1956 Pendulum 锤已删除, 原判锤线框归坠)
+// 类型: Chain 链 / Tassel 穗 (#8049/#8050 长度定频;
+//   #1956 摆锤/吊坠已删除 — 原判锤/坠线框一律归链柔性摆)
 //
 // v5.2 关键设计:
 //   [场] 位移是位置的光滑函数(C¹): 本体区全额, 外部按椭圆距离 flat-top
@@ -18,9 +18,9 @@ cbuffer CB : register(b0) {
     float4 r1;   // xy=cosSin(旋转), z=useMask, w=time(相位秒)
     float4 r2;   // xy=screenSize(DX), zw=windDir(图片UV单位向量)
     float4 r3;   // x=windAmp(0~1), y=turbAmp, z=gustAmp, w=ornCount
-    float4 r4;   // x=chainBend, y=pendantBend, z=tasselBend, w=保留
+    float4 r4;   // x=chainBend, z=tasselBend, y/w=保留(#1956坠/锤bend已删)
     float4 r5;   // x=保留(#1956摆锤删除后tasselBend移r4.z), y=kickAmp(★#8097停用恒0), z=kickT0(保留), w=保留
-    float4 r6;   // x=dbgView, y=ornLayerIdx, z=ornAmax挖孔边界幅(UV), w=保留
+    float4 r6;   // x=保留(#1956清理dbgView取证), y=ornLayerIdx, z=ornAmax挖孔边界幅(UV), w=保留
     float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=pendTheta摆角(#8099), w=保留
 };
 #define imageCenter   r0.xy
@@ -34,13 +34,11 @@ cbuffer CB : register(b0) {
 #define gustAmp       r3.z
 #define ornCount      r3.w
 #define chainBend     r4.x
-#define pendantBend   r4.y
 #define tasselBend    r4.z   // #1956: 原pendulumBend槽位复用(旧r4.w从未被CPU写入=断链恒0)
 #define waveLen       r7.x
 #define waveSpd       r7.y
 #define kickAmp       r5.y   // #8061: 松手冲量幅(±1, 单次事件)
 #define kickT0        r5.z   // #8061: 冲量激发时刻(s_phase口径)
-#define dbgView       r6.x   // #8067 TEMP诊断开关(FCC_ORN_DEBUG=1)
 #define ornLayerIdx   r6.y   // ★#8069 本draw挂饰层号(每线框独立draw)
 #define ornAmax       r6.z   // ★#8090 挖孔边界幅(UV): 位移软限幅渐近值
 #define pendTheta     r7.z   // ★#8099 CPU单摆物理积分态(摆角θ)
@@ -129,7 +127,7 @@ float ornDispScalarX(float2 iuv, float4 o0, int kN) {
     float h = saturate((iuv.y - anchorV) / lenV);
 
     // ★#8102 摆角θ(h)由CPU多段链积分提供(t4) — 链/穗沿长度θ变化=柔性弯曲
-    //   (坠/锤 CPU端kC=400强耦合≈刚体, 全段同角). 旧行波/相位滞后全废.
+    //   (#1956坠/锤模式已删, 全部线框非穗即链). 旧行波/相位滞后全废.
     float driveComb = ornThetaAt(iuv, o0, kN);
     // ★#8097 惯性摆动复用微风实现(风主指令): 旧独立冲量振荡器
     //   (kickAmp·e^(-Δt/τ)·cosΔtω, #8061~#8096)已废 — cos初相满幅瞬跳
@@ -144,18 +142,10 @@ float ornDispScalarX(float2 iuv, float4 o0, int kN) {
     float axX = (windDir.x >= 0.0f) ? 1.0f : -1.0f;
 
     float bendAmp = chainBend;
-    if (type == 1) bendAmp = pendantBend;
-    else if (type == 3) bendAmp = tasselBend;
+    if (type == 3) bendAmp = tasselBend;
 
     float dxs = 0.0;
-    if (type == 0) {
-        // ★#8102 链: 柔性链式摆 — θ(h)沿段变化(行波滞后)=真实S形弯曲,
-        //   杠杆h线性(质量均匀, 各段等长等重). 旧shader端wob2行波已废.
-        dxs = axX * driveComb * h * bendAmp;
-    } else if (type == 1) {
-        // 坠: 刚体绕悬点旋转 (kC=400全段同角, θ(h)≈常数) lever=h
-        dxs = axX * driveComb * h * bendAmp;
-    } else if (type == 3) {
+    if (type == 3) {
         // ★#8102 穗: 上重下轻 — CPU端m_s=lerp(2.2,0.30)底段响应快,
         //   θ(h)沿段大幅增长=底端大甩尾; 保留末梢高频颤(噪声)
         dxs = axX * driveComb * pow(h, 1.25) * bendAmp;
@@ -163,9 +153,12 @@ float ornDispScalarX(float2 iuv, float4 o0, int kN) {
         flut = (flut - 0.5) * 2.0;
         dxs += (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4)
                * pow(h, 1.7) * bendAmp * 0.8 * (1.0 + gustAmp);
+    } else {
+        // ★#8102 链(含原坠/锤线框 #1956两轮删除归此): 柔性链式摆 —
+        //   θ(h)沿段变化(行波滞后)=S形弯曲, 杠杆h线性(质量均匀).
+        //   非穗type(含残留旧buffer数据1/2)统一走本公式, 天然安全.
+        dxs = axX * driveComb * h * bendAmp;
     }
-    // (#1956摆锤type==2分支已删除; type不可能为2, 即便残留旧buffer数据
-    //  dxs=0 → main中零位移discard, 安全静止)
     return dxs;
 }
 
@@ -179,28 +172,9 @@ float2 ornDispJelly(float2 iuv, float4 o0, float4 o1, int kN) {
     float dxRow = ornDispScalarX(iuv, o0, kN);
     if (abs(dxRow) < 1e-6) return float2(0, 0);
 
-    // ★★v9.5 屏幕空间严格刚体旋转(#8074-1终修): 吊坠 = 绕悬挂点旋转(小角度)
-    //   v9.3旧实现两处数学硬伤(#8076逐行自查抓获):
-    //   ① dx=theta·pyv 中 theta=dxRow/max(h,0.08)=A, dx=A·h·lenV — 比标量场
-    //     dxRow=A·h 缩水 lenV 倍(0.054~0.09) → 坠底端仅~1px, 形同静止!
-    //   ② dy=-theta·pxu 缺宽高比校正: UV域旋转在屏幕上是各向异性剪切,
-    //     9:16竖图竖直分量超 (Hd/Wd)²=3.16倍 → 水滴被竖向剪切=“还是弯曲”。
-    //   修正推导: 标量场 dxRow(h)=A·h (h线性+lagK=0全同相) 本身就是刚体
-    //   旋转的水平位移场; 旋转角 phi=A/lenV(UV径), 刚体要求:
-    //     dx_uv = phi·pyv = A·h = dxRow (恢复满幅, 悬点0底端A)
-    //     dy_uv = -phi·pxu·(Wd/Hd)² (非正方形图各向异性补偿)
-    //   形状零变形: 应变仅来自旋转角φ≈0.012rad, 天然无撕裂无挖孔。
-    if ((int)floor(o0.w / 1024.0) == 1) {
-        float lenV = max(o0.z, 1e-4f);
-        float h = saturate((iuv.y - o0.y) / lenV);
-        float asp = imageDisp.x / max(imageDisp.y, 1.0f);
-        float phi = dxRow / max(h, 0.08f) / lenV;   // = A/lenV 常数角
-        // dx直接用标量场(其h已saturate, 线框下方恒A不发散 — 用未饱和pyv
-        // 会使裙边区位移超本体1.5倍, 违背"裙边≤本体"的渐衰原则)
-        float dx = dxRow;                           // 刚体水平位移(h≥0.08)
-        float dy = -phi * (iuv.x - o0.x) * asp * asp;
-        return float2(dx, dy);
-    }
+    // (#1956 v9.5坠type==1屏幕空间刚体旋转分支已删除 — 吊坠模式整体废弃:
+    //   1秒周期拉锯往复+竖图各向异性剪切"还是弯曲"; 非穗一律走下方
+    //   jelly拖尾路径, 与链条同一柔性呈现)
     float bbW = max(o1.z - o1.x, 1e-4);
     // 拖尾侧归一位置: 向右甩→左缘是拖尾(tN≈0), 反之右缘
     float tN = saturate((iuv.x - o1.x) / bbW);
@@ -216,34 +190,16 @@ float2 ornDispJelly(float2 iuv, float4 o0, float4 o1, int kN) {
     return float2(dx, dy);
 }
 
-// quintic smootherstep C² (输入已饱和)
-float ornQuintic(float t) {
-    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
-}
-
 float4 main(PS_IN i) : SV_Target {
     // ★#8069 小viewport修正: i.uv是quad参数域(0~1), 缩放绘制到局部矩形后
     //   与屏幕位置脱钩 → 原样输出(plane)必须按SV_Position换算真实屏幕UV,
     //   否则写回的是错位拷贝(风主看到的"图片变黑/花纹"由此来!)
-    float2 sUvFix = saturate(i.pos.xy / max(screenSize, float2(1, 1)));
-    float4 plain = sceneTex.Sample(samp, sUvFix);
     float2 iuv = pixelToImageUV(i.pos.xy);
     // ★v9.8 viewport重叠保护: v9.7外扩64px后相邻挂饰viewport必然重叠
-    //   (实测风主图#1/#2 bb间隙仅29px), 后draw若返回plain(本帧截图=静止)
+    //   (实测风主图#1/#2 bb间隙仅29px), 后draw若返回原样(本帧截图=静止)
     //   会把前draw的摆动结果抹平=新的裁切感! 全部早退改discard:
     //   跳过写入保留RT现状(前draw结果或原始场景), 不透明写无alpha问题.
     if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
-    // ★#8067 TEMP诊断(FCC_ORN_DEBUG=1→r6.x): 每draw只画本层(r6.y),
-    //   绿色按权重叠加在原图上(q=0处必须还原plain,否则整屏近黑=#8075!)
-    if (dbgView > 0.5f) {
-        float md = ornMaskArr.SampleLevel(
-            sampMask, float3(saturate(iuv), ornLayerIdx), 0);
-        // 与主路径不对称窗同口径(#8086): 本体满幅/裙边衰减
-        float q = (md >= 0.5f) ? 1.0f : ornQuintic(saturate(md * 2.0f));
-        if (q < 0.02f) return plain;
-        float3 dcol = float3(0.10f, 0.90f, 0.05f);
-        return float4(lerp(plain.rgb, dcol, saturate(q * 1.8f)), 1);
-    }
     if (windAmp <= 1e-4) discard;   // v9.8: 保留RT现状(同帧=原图, 免覆盖)
 
     // ── ★#8069 v6.9 每挂饰独立shader计算 (一线框一draw, r6.y=层号) ──
