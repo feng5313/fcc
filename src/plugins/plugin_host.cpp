@@ -28,6 +28,7 @@
 #include "../cpu_idle.h"
 #include "../self_installer.h"  // #1637: 安装程序版插件目录钩子
 #include "../str_convert.h"
+#include "../thumb_gen_cli.h"  // #1954: recordPathIndexUtf8 路径索引
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -1121,28 +1122,10 @@ static bool cb_create_dir(const char* path) {
 // Uses its own thread + cache.
 #include "../image_decoder.h"  // decodeFileDownsampled
 
-// ---- 磁盘缩略图缓存编码/查找 (AVIF 优先, JPEG 兼容回退) ----
-// 音乐封面/视频预览条缓存统一走 AVIF: 同等质量体积更小, 且不依赖 stbi ANSI fopen
-// 失败时回退 JPEG 保证可用性
+// ---- 磁盘缩略图缓存编码/查找 (#1954 风主: 统一 JPEG, 不再用 AVIF) ----
+// 缩略图缓存统一 JPEG q90: 兼容性最好(WIC/Shell 扩展直读), 不依赖 avif 编码
 static bool thumbCacheEncodeWrite(const std::string& cachePath, const uint8_t* rgba,
                                   int w, int h) {
-    // 1) AVIF (q85, speed 8 高速)
-    auto bytes = avifc::encodeRGBA(rgba, w, h, 85, false, 8);
-    if (!bytes.empty()) {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
-        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-        if (wlen > 1)
-            MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wPath.data(), wlen);
-        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
-                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            DWORD wr = 0;
-            WriteFile(h, bytes.data(), (DWORD)bytes.size(), &wr, nullptr);
-            CloseHandle(h);
-            return true;
-        }
-    }
-    // 2) JPEG 回退
     std::vector<uint8_t> jpgBuf;
     auto captureFn = [](void* ctx, void* data, int size) {
         auto* p = (std::vector<uint8_t>*)ctx;
@@ -1150,30 +1133,26 @@ static bool thumbCacheEncodeWrite(const std::string& cachePath, const uint8_t* r
     };
     stbi_write_jpg_to_func(captureFn, &jpgBuf, w, h, 4, rgba, 90);
     if (jpgBuf.empty()) return false;
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
-        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-        if (wlen > 1)
-            MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wPath.data(), wlen);
-        HANDLE hJ = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
-                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (hJ == INVALID_HANDLE_VALUE) return false;
-        DWORD wr = 0;
-        WriteFile(hJ, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
-        CloseHandle(hJ);
-    }
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
+    std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+    if (wlen > 1)
+        MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wPath.data(), wlen);
+    HANDLE hJ = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hJ == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    WriteFile(hJ, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
+    CloseHandle(hJ);
     return true;
 }
 
-// 查找磁盘缓存: <dir>\<fn>.avif 优先, 旧 <dir>\<fn>.jpg 兼容
+// 查找磁盘缓存: #1954 统一 JPEG — 只查 <dir>\<fn>.jpg
 // 返回空串 = 无缓存
 static std::string thumbCacheFind(const std::string& cacheDir, const std::string& fn) {
     namespace fsf = std::filesystem;
-    for (const char* ext : { ".avif", ".jpg" }) {
-        std::string p = cacheDir + "\\" + fn + ext;
-        std::error_code ec;
-        if (fsf::exists(utf8ToPath(p), ec)) return p;
-    }
+    std::string p = cacheDir + "\\" + fn + ".jpg";
+    std::error_code ec;
+    if (fsf::exists(utf8ToPath(p), ec)) return p;
     return "";
 }
 
@@ -1449,6 +1428,10 @@ static void thumbWorker() {
         }
         struct SlotGuard { ~SlotGuard() { releaseThumbSlot(); } } slotGuard;
 
+        // #1954: 路径索引记录 — 应用侧处理过该文件 → ShellExt 可由裸文件名
+        // (+尺寸+mtime) 还原完整路径 → explorer 与预览条共用源目录 .fcc_cache
+        thumbgen::recordPathIndexUtf8(item.path);
+
         // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）
         if (ImageList::isMusicFile(utf8ToPath(item.path))) {
             // ---- Disk cache: check .fcc_cache/<filename>.jpg first ----
@@ -1461,7 +1444,7 @@ static void thumbWorker() {
             for (auto& c : mFn)
                 if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
             std::string mCacheDir = mParentDir + "\\.fcc_cache";
-            std::string mCachePath = mCacheDir + "\\" + mFn + ".avif";
+            std::string mCachePath = mCacheDir + "\\" + mFn + ".jpg";
 
             bool cacheHit = false;
             {
@@ -1532,10 +1515,10 @@ static void thumbWorker() {
                 for (auto& c : fn)
                     if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                 std::string cacheDir = parentDir + "\\.fcc_cache";
-                std::string cachePath = cacheDir + "\\" + fn + ".avif";
+                std::string cachePath = cacheDir + "\\" + fn + ".jpg";
 
                 // Check if cache file exists and is recent enough (newer than video file)
-                // .avif 优先, 旧 .jpg 缓存兼容
+                // #1954: 统一 JPEG 缩略图缓存
                 namespace fsf = std::filesystem;
                 auto videoPath = utf8ToPath(item.path);
                 std::string found = thumbCacheFind(cacheDir, fn);
@@ -1580,6 +1563,9 @@ static void thumbWorker() {
             auto* mpv = PluginHost::instance().mpv();
             // 视频条用较小 maxDim 加速 SW 缩放（显示端可双线性放大）
             const int vdim = item.maxDim > 0 ? std::min(item.maxDim, 192) : 192;
+            dbgPrint("[thumbWorker] video: mpv=%p video_thumbnail=%p vdim=%d %s\n",
+                     (void*)mpv, mpv ? (void*)mpv->video_thumbnail : nullptr,
+                     vdim, item.path.c_str());
             if (mpv && mpv->video_thumbnail) {
                 ok = mpv->video_thumbnail(item.path.c_str(), vdim,
                                           &px, &tw, &th, &ow, &oh);
@@ -1601,7 +1587,7 @@ static void thumbWorker() {
                     for (auto& c : vfn)
                         if (c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
                     std::string cDir = pDir + "\\.fcc_cache";
-                    std::string cPath = cDir + "\\" + vfn + ".avif";
+                    std::string cPath = cDir + "\\" + vfn + ".jpg";
                     std::error_code ec;
                     std::filesystem::create_directories(utf8ToPath(cDir), ec);
                     thumbCacheEncodeWrite(cPath, buf.data(), tw, th);
@@ -1618,7 +1604,7 @@ static void thumbWorker() {
         // 大模型 ufbx 解析可达秒级 → 磁盘缓存（mtime 校验同视频/音乐）避免
         // 每次打开预览条都重新解析+渲染。
         if (ImageList::isFbxFile(utf8ToPath(item.path))) {
-            // ---- Disk cache: .fcc_cache/<stem>.avif 优先, 旧 .jpg 兼容 ----
+            // ---- Disk cache: #1954 统一 JPEG .fcc_cache/<stem>.jpg ----
             {
                 std::string dir = item.path;
                 size_t slash = dir.find_last_of("/\\");
@@ -1629,7 +1615,7 @@ static void thumbWorker() {
                 for (auto& c : fn)
                     if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                 std::string cacheDir = parentDir + "\\.fcc_cache";
-                std::string cachePath = cacheDir + "\\" + fn + ".avif";
+                std::string cachePath = cacheDir + "\\" + fn + ".jpg";
                 namespace fsf = std::filesystem;
                 auto fbxPath = utf8ToPath(item.path);
                 std::string found = thumbCacheFind(cacheDir, fn);
@@ -1688,7 +1674,7 @@ static void thumbWorker() {
                     for (auto& c : fn)
                         if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                     std::string cDir = parentDir + "\\.fcc_cache";
-                    std::string cPath = cDir + "\\" + fn + ".avif";
+                    std::string cPath = cDir + "\\" + fn + ".jpg";
                     std::error_code ec;
                     std::filesystem::create_directories(utf8ToPath(cDir), ec);
                     thumbCacheEncodeWrite(cPath, rgba.data(), tw, th);

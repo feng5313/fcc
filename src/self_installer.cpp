@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shellapi.h>  // ShellExecuteExW (#1954 FccThumb.dll 提升 regsvr32 注册)
 #include <shlobj.h>
 
 #include <algorithm>
@@ -352,8 +353,9 @@ std::string makeInstaller(const std::string& targetPath,
             // 用户协议页数据源 #7768/#7773)
             // map.hash(#1923): fcc.map 指纹 — 打包进安装包, 崩溃报告
             // 读取它记录 map_hash 行供符号化端校验(map 本体不进包)
+            // FccThumb.dll(#1954): 资源管理器缩略图 Shell 扩展
             for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe",
-                                  "LICENSE", "map.hash"}) {
+                                  "LICENSE", "map.hash", "FccThumb.dll"}) {
                 fs::path p = exeDir / f;
                 if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
                     disk.push_back({f, p});

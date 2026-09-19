@@ -3355,6 +3355,30 @@ void renderSettingsWindow() {
       ImGui::TextColored(getAccentColor(), _("文件关联"));
       renderFileAssociationSection(&s_configDirty);
 
+      // ---- #1954: 资源管理器缩略图总开关（风主: 单开关, 不做按格式选择）----
+      // 状态=注册表现势(CLSID+.glb shellex); 开关走共享注册(提升 regsvr32,
+      // 拒绝 UAC 回退 HKCU), 后台执行避免 UAC 等待冻结 UI, 完成后按注册表
+      // 实际状态回弹显示。
+      {
+        static std::atomic<bool> s_thumbExtBusy{false};
+        bool on = isShellThumbExtRegistered();
+        if (s_thumbExtBusy) ImGui::BeginDisabled();
+        if (ImGui::Checkbox(_("资源管理器缩略图"), &on)) {
+          s_thumbExtBusy = true;
+          bool want = on;
+          std::thread([want]() {
+            if (want) registerShellThumbExt();
+            else unregisterShellThumbExt();
+            s_thumbExtBusy = false;
+          }).detach();
+        }
+        if (s_thumbExtBusy) ImGui::EndDisabled();
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(
+              "%s",
+              _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"));
+      }
+
       // ---- 显示 ----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("显示"));

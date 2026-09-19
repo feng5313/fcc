@@ -23,6 +23,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>  // ShellExecuteExW (#1954 FccThumb.dll 提升 regsvr32)
+#include <shlobj.h>    // SHChangeNotify
 #include <aclapi.h>
 #include <sddl.h>
 #include <string>
@@ -1132,6 +1134,110 @@ void registerContextMenu(const std::string&) {}
 void unregisterContextMenu() {}
 bool isContextMenuRegistered() { return false; }
 
+// ============================================================================
+// #1954: 资源管理器缩略图 Shell 扩展 (FccThumb.dll)
+// 状态查询/注册/注销 — 安装向导(self_installer_gui.inc)与设置窗口共用。
+// Win11 24H2 实测: HKCU per-user COM 激活无效 → 优先提升 regsvr32(HKLM,
+// 已提升进程无 UAC 弹窗), 拒绝 UAC/失败回退进程内 LoadLibrary(HKCU)。
+// ============================================================================
+static const wchar_t* kThumbExtClsid =
+    L"{4E8A2C71-6B3F-4D9E-9A45-2F7C81D0E5B3}";
+static const wchar_t* kThumbProviderKey =
+    L"{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}";  // IExtractImage 契约键(收完整路径)
+
+// FccThumb.dll 路径: 指定目录(安装器场景)或当前 exe 目录
+static std::wstring shellThumbDllW(const std::string& dirUtf8) {
+    std::wstring dir;
+    if (!dirUtf8.empty()) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, nullptr, 0);
+        if (n > 0) {
+            dir.resize(n - 1);
+            MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, dir.data(), n);
+        }
+    } else {
+        wchar_t buf[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, buf, MAX_PATH);
+        std::wstring exe(buf);
+        size_t p = exe.find_last_of(L'\\');
+        dir = (p != std::wstring::npos) ? exe.substr(0, p) : L".";
+    }
+    while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
+        dir.pop_back();
+    return dir + L"\\FccThumb.dll";
+}
+
+// CLSID 注册 + .glb shellex 关联同时存在才视为开启（部分残留=关）
+bool isShellThumbExtRegistered() {
+    for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
+        std::wstring k1 = std::wstring(L"Software\\Classes\\CLSID\\") +
+                          kThumbExtClsid + L"\\InprocServer32";
+        HKEY h1 = nullptr;
+        bool hasClsid =
+            RegOpenKeyExW(root, k1.c_str(), 0, KEY_QUERY_VALUE, &h1) == ERROR_SUCCESS;
+        if (h1) RegCloseKey(h1);
+        if (!hasClsid) continue;
+        std::wstring k2 = std::wstring(L"Software\\Classes\\.glb\\shellex\\") +
+                          kThumbProviderKey;
+        HKEY h2 = nullptr;
+        bool hasExt =
+            RegOpenKeyExW(root, k2.c_str(), 0, KEY_QUERY_VALUE, &h2) == ERROR_SUCCESS;
+        if (h2) RegCloseKey(h2);
+        if (hasExt) return true;
+    }
+    return false;
+}
+
+// 提升 regsvr32(/s 或 /s /u) + 进程内回退
+static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
+    std::wstring dll = shellThumbDllW(dirUtf8);
+    DWORD attr = GetFileAttributesW(dll.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        dbgPrint("[thumbext] FccThumb.dll not found: %ls\n", dll.c_str());
+        return false;
+    }
+    std::wstring args = register_ ? L"/s \"" : L"/s /u \"";
+    args += dll;
+    args += L"\"";
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = L"regsvr32.exe";
+    sei.lpParameters = args.c_str();
+    sei.nShow = SW_HIDE;
+    if (ShellExecuteExW(&sei) && sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, 30000);
+        DWORD code = STILL_ACTIVE;
+        GetExitCodeProcess(sei.hProcess, &code);
+        CloseHandle(sei.hProcess);
+        if (code == 0) {
+            dbgPrint("[thumbext] %s: regsvr32(elevated/HKLM) ok\n",
+                     register_ ? "register" : "unregister");
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+            return true;
+        }
+    }
+    // 回退: 进程内注册（无提升 → DLL 内部写 HKCU, 旧 Windows 兼容）
+    HMODULE h = LoadLibraryW(dll.c_str());
+    if (!h) return false;
+    typedef HRESULT(STDAPICALLTYPE * RegFn)();
+    RegFn fn = (RegFn)GetProcAddress(
+        h, register_ ? "DllRegisterServer" : "DllUnregisterServer");
+    bool ok = fn && SUCCEEDED(fn());
+    FreeLibrary(h);
+    dbgPrint("[thumbext] %s: inproc(HKCU fallback) %s\n",
+             register_ ? "register" : "unregister", ok ? "ok" : "failed");
+    if (ok) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    return ok;
+}
+
+bool registerShellThumbExt(const std::string& dirUtf8) {
+    return shellThumbExtRegUnreg(dirUtf8, true);
+}
+bool unregisterShellThumbExt(const std::string& dirUtf8) {
+    return shellThumbExtRegUnreg(dirUtf8, false);
+}
+
 #else // 非 Windows
 
 std::string getFccExePath() { return {}; }
@@ -1155,5 +1261,8 @@ void registerMusicFileAssociationsAsync(const std::string&) {}
 void unregisterImageFileAssociationsAsync() {}
 void unregisterVideoFileAssociationsAsync() {}
 void unregisterMusicFileAssociationsAsync() {}
+bool isShellThumbExtRegistered() { return false; }
+bool registerShellThumbExt(const std::string&) { return false; }
+bool unregisterShellThumbExt(const std::string&) { return false; }
 
 #endif

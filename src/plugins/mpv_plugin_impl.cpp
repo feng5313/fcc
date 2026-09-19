@@ -1693,6 +1693,8 @@ double vp_probe_duration(const char* path) {
 bool vp_video_thumbnail(const char* path, int maxDim,
                         uint8_t** outPx, int* outW, int* outH,
                         int* outOrigW, int* outOrigH) {
+    pluginLog("[thumbx] vp_video_thumbnail entry path=%s maxDim=%d\n",
+              path ? path : "(null)", maxDim);
     return vp_video_thumbnail_at(path, maxDim, -1.0, outPx, outW, outH, outOrigW, outOrigH);
 }
 

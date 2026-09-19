@@ -1390,6 +1390,8 @@
   "star.starred": "Con estrella ★ ¡Gracias por su apoyo!",
   "star.not_starred": "Aun sin estrella",
   "star.check_failed": "Error al comprobar (intente mas tarde)",
-  "star.need_token": "Configure primero un token de GitHub"
+  "star.need_token": "Configure primero un token de GitHub",
+  "资源管理器缩略图": "Miniaturas del Explorador",
+  "在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图": "Mostrar en el Explorador de Windows miniaturas de los formatos compatibles con fcc (imagenes/videos/musica/modelos 3D)"
  }
 }

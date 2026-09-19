@@ -28,6 +28,8 @@ struct GuiL10n {
     const char* optCacheTip;
     const char* optAssoc;       // 关联文件类型
     const char* optDesktop;     // 桌面快捷方式
+    const char* optThumbExt;    // #1954 资源管理器缩略图总开关
+    const char* optThumbExtTip;
     const char* optDir;         // 安装目录
     const char* browse;         // 浏览...
     const char* catImage;
@@ -53,6 +55,8 @@ static GuiL10n guiL10n() {
         _("预生成缓存（加速首次启动）"),
         _("安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"),
         _("关联媒体文件类型"), _("创建桌面快捷方式"),
+        _("资源管理器缩略图"),
+        _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"),
         _("安装目录"), _("浏览..."),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
@@ -169,6 +173,7 @@ struct InstallOpts {
     bool cache = true;
     bool assoc = true;
     bool desktop = true;
+    bool thumbExt = true;  // #1954: 资源管理器缩略图总开关(风主: 不做按格式选择)
     // (#7795) 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
     std::string customDir;
     // (#7771) 关联选择由 renderFileAssociationSection 即时写注册表,
@@ -350,6 +355,16 @@ static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
     return f.good();
 }
 
+// #1954: 注册/反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
+//   共享实现在 file_association.cpp (设置窗口走同一入口):
+//   提升 regsvr32(HKLM 优先) → 拒绝 UAC/失败回退进程内(HKCU)。
+static bool registerShellExt(const fs::path& dir, bool register_) {
+    std::string dirU8 = fcc::pathToUtf8(dir);
+    return register_ ? registerShellThumbExt(dirU8)
+                     : unregisterShellThumbExt(dirU8);
+}
+
+
 // 后台安装线程
 static void installThread(InstallOpts o, InstallState* stPtr) {
     InstallState& st = *stPtr;
@@ -515,6 +530,11 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     } else {
         runFccExe(dirW, L"--unassociate_file_types");
     }
+
+    // 4b. #1954: 资源管理器缩略图 Shell 扩展（总开关, 风主: 不做按格式选择;
+    //     独立于"关联文件类型" — 缩略图显示非侵入, 无打开方式语义。
+    //     取消勾选 → 主动注销(#1648 语义: 不残留)）
+    registerShellExt(dir, o.thumbExt);
 
 
     // 5. 快捷方式 + 卸载注册表(#1648: 截屏热键选项已删除, 不再写
@@ -787,7 +807,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                              st.ItemSpacing.y /*"文件关联"标题*/ + dpii(16) /*余量*/
                        : 0;
     float phOpts = titleH + st.WindowPadding.y * 2.0f +
-                   3 * (cbH + st.ItemSpacing.y) /*3个checkbox*/ +
+                   4 * (cbH + st.ItemSpacing.y) /*4个checkbox(#1954+缩略图开关)*/ +
                    (st.ItemSpacing.y + st.FramePadding.y * 2.0f /*Separator*/ +
                     fontH + st.ItemSpacing.y /*安装目录标题*/ +
                     cbH + st.ItemSpacing.y /*输入行*/ +
@@ -915,6 +935,9 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optCacheTip);
         ImGui::Checkbox(L.optAssoc, &g_opts.assoc);
         ImGui::Checkbox(L.optDesktop, &g_opts.desktop);
+        // #1954: 缩略图总开关(风主: 单开关, 不做按格式选择)
+        ImGui::Checkbox(L.optThumbExt, &g_opts.thumbExt);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optThumbExtTip);
 
         // ---- 安装目录(#7795): 输入框 + 浏览按钮 ----
         ImGui::Separator();

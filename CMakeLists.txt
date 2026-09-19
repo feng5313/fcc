@@ -876,6 +876,8 @@ add_executable(fcc WIN32
     src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp
     src/color_popup.cpp
+    # #1954: --gen-thumb 无头缩略图生成（资源管理器 Shell 扩展后端）
+    src/thumb_gen_cli.cpp
 )
 
 if(WIN32)
@@ -1119,6 +1121,24 @@ if(MSVC)
 endif()
 
 # ============================================================================
+# FccThumb.dll: Windows 资源管理器缩略图 Shell 扩展 (#1954)
+#   IThumbnailProvider COM 组件 — 读 <dir>\.fcc_cache 缩略图缓存, miss 时
+#   派生同目录 fcc.exe --gen-thumb 无头生成。仅依赖系统库（WIC/COM）,
+#   静态 CRT, 保持 explorer 进程内零第三方依赖。
+# ============================================================================
+if(WIN32)
+    add_library(FccThumb SHARED
+        src/shellext/fcc_thumb_ext.cpp
+        src/shellext/fcc_thumb_ext.def)
+    if(MSVC)
+        set_target_properties(FccThumb PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(FccThumb PRIVATE /utf-8 /W3 /O2)
+    endif()
+    target_link_libraries(FccThumb PRIVATE
+        ole32 oleaut32 user32 gdi32 advapi32 shell32 shlwapi)
+endif()
+
+# ============================================================================
 # Plugin DLLs (fcc_mpv_plugin.dll)
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
@@ -1211,6 +1231,8 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
+        # #1954: 资源管理器缩略图 Shell 扩展（随安装分发, installThread 注册）
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:FccThumb>" "${INSTALLER_STAGING_DIR}/FccThumb.dll"
         # #1923: map.hash(fcc.map 指纹)随安装包分发 — 崩溃报告读取它记录
         # map_hash 行, 符号化端据此确定 MAP 正确(map 本体不进包)。
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -1228,7 +1250,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         ${INSTALLER_SHADER_COMMANDS}
         ${INSTALLER_I18N_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
-        DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
+        DEPENDS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
         DEPENDS fcc_map_hash
         DEPENDS ${FCC_INSTALLER_SHADER_FILES}
         DEPENDS ${FCC_INSTALLER_I18N_FILES}

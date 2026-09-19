@@ -59,6 +59,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "fcc_rpc.h"         // #1815: 通用RPC分发(app/env/particle/fbx域)
 #include "debug_server.h"    // #1815: --debug-server HTTP调试服务 + --host客户端
 #include "main_dispatch.h"   // #1815: 主线程任务分发(fbx等rpc域的主线程路由)
+#include "thumb_gen_cli.h"   // #1954: --gen-thumb 无头缩略图生成(资源管理器Shell扩展后端)
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -1944,6 +1945,16 @@ int main(int argc, char **argv) {
       }
     }
     fccForceExitNow(0);
+  }
+#endif
+
+#ifdef _WIN32
+  // #1954: --gen-thumb 无头缩略图生成（资源管理器 FccThumb.dll Shell 扩展
+  // 的缓存 miss 后端）。位于单实例检查之前 — 生成进程绝不参与实例互杀；
+  // settingsInit 由 thumb_gen_cli 内部自行完成。
+  {
+    int rc = 0;
+    if (thumbgen::tryGenThumbCli(argc, argv, &rc)) fccForceExitNow(rc);
   }
 #endif
 

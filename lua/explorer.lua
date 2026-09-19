@@ -14,8 +14,8 @@
 --   • Touch-style drag scroll: hold LMB on strip and slide — finger-follow while
 --     held (with rubber-band overscroll resistance), inertial fling on release
 --     (sampled velocity, exponential decay, hard stop at bounds), like mobile apps
---   • Video cover = .fcc_cache/<stem>.avif (host thumbnail disk cache file,
---     AVIF preferred — host thumbCacheFind picks .avif over legacy .jpg);
+--   • Video cover = .fcc_cache/<stem>.jpg (host thumbnail disk cache file,
+--     #1954 统一 JPEG — host thumbCacheFind 只认 .jpg);
 --     "Set as Cover" overwrites it in place (jpeg fallback + stale-file cleanup)
 -- ===========================================================================
 
@@ -302,10 +302,10 @@ local function resetDragScroll()
 end
 
 -- ── Video cover management ───────────────────────────────────────────────────
--- A video's cover IS its .fcc_cache/<video-stem>.avif — the very same file
+-- A video's cover IS its .fcc_cache/<video-stem>.jpg — the very same file
 -- the C++ host (plugin_host.cpp) uses as the video thumbnail disk cache
--- (thumbCacheFind prefers .avif; legacy .jpg is a compat fallback only).
--- "Set as Cover" overwrites that avif in place; the host's mtime check
+-- (#1954 统一 JPEG: thumbCacheFind 只认 .jpg).
+-- "Set as Cover" overwrites that jpg in place; the host's mtime check
 -- (cacheTime >= videoTime) picks the new image up on the next thumbnail
 -- request. No JSON mapping needed — the mapping is implicit.
 M.pendingSetCover = nil  -- deferred: set video cover after ui_end
@@ -386,25 +386,23 @@ end
 -- Logging helper
 local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
 
--- Cover cache path for a video: {videoDir}/.fcc_cache/{stem}.avif
+-- Cover cache path for a video: {videoDir}/.fcc_cache/{stem}.jpg
 -- Same naming scheme as the C++ host thumbnail disk cache (plugin_host.cpp
--- thumbCacheFind: .avif 优先, 旧 .jpg 仅兼容回退) — "Set as Cover" MUST write
--- the .avif, otherwise a stale .avif from earlier thumbnailing shadows the
--- new cover forever (host prefers .avif unconditionally).
+-- thumbCacheFind: #1954 统一 JPEG, 只认 .jpg) — "Set as Cover" MUST write
+-- the .jpg, so the host's mtime check (cacheTime >= videoTime) picks the new
+-- cover up on the next thumbnail request.
 local function coverCachePath(videoPath, ext)
     local dir = getDir(videoPath)
     local stem = getStem(videoPath)
     if stem == "" then return nil end
     local sep = dir:match("\\") and "\\" or "/"
-    local e = ext or ".avif"
+    local e = ext or ".jpg"
     if dir == "" then return ".fcc_cache" .. sep .. stem .. e end
     return dir .. sep .. ".fcc_cache" .. sep .. stem .. e
 end
 
--- Check if a video has a custom cover (.avif preferred, legacy .jpg counts)
+-- Check if a video has a custom cover (.jpg only — #1954 统一 JPEG)
 local function hasCover(videoPath)
-    local avif = coverCachePath(videoPath, ".avif")
-    if avif and fcc.file_exists(avif) == true then return true end
     local jpg = coverCachePath(videoPath, ".jpg")
     return jpg ~= nil and fcc.file_exists(jpg) == true
 end
@@ -1243,8 +1241,8 @@ local function renderUI()
     end
 
     -- Deferred set-cover: grab video frame → downscale → overwrite the video's
-    -- .fcc_cache/<stem>.avif (same file as the host's thumbnail disk cache,
-    -- .avif 优先; jpeg 回退时同步清掉旧 .avif 防遮蔽).
+    -- .fcc_cache/<stem>.jpg (same file as the host's thumbnail disk cache;
+    -- #1954 统一 JPEG, 旧 .avif 历史缓存同步清理).
     -- MUST run before M.visible check — user may trigger "设为封面" while filmstrip is closed.
     -- grab_video_frame runs on render thread (we're inside on_render callback).
     if M.pendingSetCover then
@@ -1286,32 +1284,28 @@ local function renderUI()
             end
             local coverData = table.concat(rows)
 
-            -- Overwrite the cover in .fcc_cache — AVIF 优先（宿主缩略图磁盘缓存
-            -- thumbCacheFind 无条件首选 .avif；写 .jpg 会被旧 .avif 永久遮蔽，
-            -- #1825 根治）。avif 失败回退 jpeg 并删除旧 .avif 防遮蔽。
-            local coverPath = coverCachePath(videoPath, ".avif")
-            if not coverPath then
+            -- Overwrite the cover in .fcc_cache — #1954 统一 JPEG（宿主缩略图
+            -- 磁盘缓存 thumbCacheFind 只认 .jpg）。写 .jpg 成功后删除旧 .avif
+            -- (历史缓存) 防残留遮蔽。
+            local jpgPath = coverCachePath(videoPath, ".jpg")
+            if not jpgPath then
                 log("setCover: cannot derive cover path for " .. videoPath)
                 fcc.show_toast(tr("设为封面失败"))
                 return
             end
-            if not fcc.create_dir(getDir(coverPath)) then
-                log("setCover: create_dir failed for " .. getDir(coverPath))
+            if not fcc.create_dir(getDir(jpgPath)) then
+                log("setCover: create_dir failed for " .. getDir(jpgPath))
                 fcc.show_toast(tr("设为封面失败"))
                 return
             end
-            local jpgPath = coverCachePath(videoPath, ".jpg")
             local savedPath
-            if fcc.save_image(coverPath, coverData, targetW, targetH, "avif", 85) then
-                savedPath = coverPath
-                -- 清理旧 jpg（已失效，避免目录里留双份封面）
-                if jpgPath and fcc.file_exists(jpgPath) then fcc.delete_file(jpgPath) end
-            elseif jpgPath and fcc.save_image(jpgPath, coverData, targetW, targetH, "jpeg", 90) then
+            if fcc.save_image(jpgPath, coverData, targetW, targetH, "jpeg", 90) then
                 savedPath = jpgPath
-                -- jpeg 回退时必须删除旧 .avif，否则旧 avif 遮蔽新封面
-                if fcc.file_exists(coverPath) then fcc.delete_file(coverPath) end
+                -- 清理历史 .avif 封面（#1954 统一 jpg 前的旧缓存）
+                local oldAvif = coverCachePath(videoPath, ".avif")
+                if oldAvif and fcc.file_exists(oldAvif) then fcc.delete_file(oldAvif) end
             else
-                log("setCover: save_image failed (avif & jpeg)")
+                log("setCover: save_image failed (jpeg)")
                 fcc.show_toast(tr("设为封面失败"))
                 return
             end
@@ -1547,13 +1541,9 @@ M._debug = function()
     end
     local coverInfo = "none"
     if src ~= "" then
-        local avif = coverCachePath(src, ".avif")
         local jpg = coverCachePath(src, ".jpg")
-        if avif then
-            coverInfo = (fcc.file_exists(avif) and "avif" or "no-avif") .. "|" .. avif
-            if jpg then
-                coverInfo = coverInfo .. "," .. (fcc.file_exists(jpg) and "jpg" or "no-jpg")
-            end
+        if jpg then
+            coverInfo = (fcc.file_exists(jpg) and "jpg" or "no-jpg") .. "|" .. jpg
         end
     end
     return string.format(

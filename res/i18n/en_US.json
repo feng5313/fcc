@@ -1421,6 +1421,8 @@
   "star.starred": "Starred ★ Thank you for your support!",
   "star.not_starred": "Not starred yet",
   "star.check_failed": "Check failed (retry later)",
-  "star.need_token": "Configure a GitHub token first"
+  "star.need_token": "Configure a GitHub token first",
+  "资源管理器缩略图": "Explorer thumbnails",
+  "在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图": "Show thumbnails for fcc-supported formats (images/videos/music/3D models) in Windows File Explorer"
  }
 }

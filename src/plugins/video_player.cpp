@@ -3514,11 +3514,17 @@ public:
         outW = outH = outOrigW = outOrigH = 0;
         outRgba.clear();
         if (path.empty() || maxDim <= 0) return false;
-        if (!init()) return false;
+        if (!init()) {
+            pluginLog("[thumbx] init失败 (mpv_create/initialize/render_ctx)\n");
+            return false;
+        }
 
         // Load file (always reload — different path each time)
         const char* cmd[] = {"loadfile", path.c_str(), "replace", nullptr};
-        if (mpv_command(m_mpv, cmd) < 0) return false;
+        if (mpv_command(m_mpv, cmd) < 0) {
+            pluginLog("[thumbx] loadfile命令失败: %s\n", path.c_str());
+            return false;
+        }
         m_loadedPath = path;
 
         // Wait for FILE_LOADED + dimensions (aggressive 2s timeout)
@@ -3548,9 +3554,15 @@ public:
                 if (fileLoaded && fw > 0 && fh > 0) break;
             }
         }
-        if (!fileLoaded || fw <= 0 || fh <= 0) return false;
+        if (!fileLoaded || fw <= 0 || fh <= 0) {
+            pluginLog("[thumbx] load失败: loaded=%d %dx%d (%s)\n",
+                      (int)fileLoaded, (int)fw, (int)fh, path.c_str());
+            return false;
+        }
         outOrigW = (int)fw;
         outOrigH = (int)fh;
+        pluginLog("[thumbx] loaded %dx%d dur=%.3f (%s)\n", (int)fw, (int)fh,
+                  duration, path.c_str());
 
         // Thumbnail render size
         int tw = (int)fw, th = (int)fh;
@@ -3561,7 +3573,10 @@ public:
         }
 
         // Phase 1: Try first frame (fast — no seek needed, mpv loads paused at frame 0)
-        if (renderFrame(tw, th, outRgba, 500) && !isMostlyBlank(outRgba)) {
+        bool p1r = renderFrame(tw, th, outRgba, 500);
+        bool p1blank = p1r ? isMostlyBlank(outRgba) : false;
+        pluginLog("[thumbx] phase1 render=%d blank=%d\n", (int)p1r, (int)p1blank);
+        if (p1r && !p1blank) {
             outW = tw; outH = th;
             return true;
         }
@@ -3579,6 +3594,7 @@ public:
         mpv_command(m_mpv, seekArgs);
 
         // Wait for seek (1.5s timeout — keyframes seek is faster than exact)
+        bool seekOk = false;
         {
             const auto deadline = std::chrono::steady_clock::now() +
                                   std::chrono::milliseconds(1500);
@@ -3586,15 +3602,21 @@ public:
                 mpv_render_context_update(m_ctx);
                 double tp = -1.0;
                 if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
-                    fabs(tp - seekTarget) < 2.0)
+                    fabs(tp - seekTarget) < 2.0) {
+                    seekOk = true;
                     break;
+                }
                 mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
                 if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
             }
         }
+        pluginLog("[thumbx] seek %.3f ok=%d\n", seekTarget, (int)seekOk);
 
         // Render the seeked frame (1.5s timeout)
-        if (renderFrame(tw, th, outRgba, 1500) && !isMostlyBlank(outRgba)) {
+        bool p2r = renderFrame(tw, th, outRgba, 1500);
+        bool p2blank = p2r ? isMostlyBlank(outRgba) : false;
+        pluginLog("[thumbx] phase2 render=%d blank=%d\n", (int)p2r, (int)p2blank);
+        if (p2r && !p2blank) {
             outW = tw; outH = th;
             return true;
         }

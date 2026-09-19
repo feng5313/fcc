@@ -48,7 +48,7 @@ static const wchar_t* CFGK=L"Software\\fcc";
 static const wchar_t* kInstallFiles[]={
     // 仅安装程序提取的文件。fcc.json/language.json 等运行期自动生成文件
     // (含用户配置)一律不删 — #1648: 禁止乱删非安装文件。
-    L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",
+    L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",L"FccThumb.dll",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
     L"plugins\\fcc_webm_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc_download.lua",
@@ -409,6 +409,39 @@ static bool DoUninstall(){
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
     KillFccInDir(dir); // unassociate may briefly spawn fcc.exe
+    // 1b. #1954: 反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
+    //     Win11 24H2 注册在 HKLM(需提升) → 优先提升 regsvr32 /u; 拒绝 UAC 或
+    //     失败 → 进程内 DllUnregisterServer(DLL 双清 HKLM+HKCU, 无权限的
+    //     hive 清不掉但失败容错继续; 注册表残键无碍)
+    {
+        std::wstring thumbDll=dir+L"\\FccThumb.dll";
+        wchar_t* paramBuf=_wcsdup((L"/s /u \""+thumbDll+L"\"").c_str());
+        SHELLEXECUTEINFOW sei={};
+        sei.cbSize=sizeof(sei);
+        sei.fMask=SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb=L"runas";
+        sei.lpFile=L"regsvr32.exe";
+        sei.lpParameters=paramBuf;
+        sei.nShow=SW_HIDE;
+        bool elevated=false;
+        if(ShellExecuteExW(&sei)&&sei.hProcess){
+            WaitForSingleObject(sei.hProcess,30000);
+            DWORD code=STILL_ACTIVE;
+            GetExitCodeProcess(sei.hProcess,&code);
+            CloseHandle(sei.hProcess);
+            elevated=(code==0);
+        }
+        free(paramBuf);
+        if(!elevated){
+            HMODULE h=LoadLibraryW(thumbDll.c_str());
+            if(h){
+                typedef HRESULT(STDAPICALLTYPE *RegFn)();
+                RegFn fn=(RegFn)GetProcAddress(h,"DllUnregisterServer");
+                if(fn)fn();
+                FreeLibrary(h);
+            }
+        }
+    }
     // 2. Delete shortcuts (current name + legacy names incl. initial-version "fcc",
     //    both locales, plus legacy versioned "Name 1.2.3.lnk")
     static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Fan See See",L"fcc"};

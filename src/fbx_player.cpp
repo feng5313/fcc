@@ -953,15 +953,22 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
 
   // GPU渲染一帧（同步; 与查看器一致的黑底不透明）
   std::vector<uint32_t> frame((size_t)W * H);
-  gpuscene::SceneGpu gpu;
+  // #1954: 建毁均在GL线程内 — 原栈对象在调用线程(无GL上下文)析构时
+  // destroyGl 调 glDelete*, NVIDIA驱动入口解引用空上下文 → nvoglv64崩溃
+  // (读0xEE0, 每次--gen-thumb确定性复现); 同 renderSceneOffscreen 模式
+  auto gpu = std::make_unique<gpuscene::SceneGpu>();
   gpuscene::PbrParams pbrDft; // 出厂默认 (原 renderScene pbr=nullptr 同义)
   bool ok = gpuscene::servicePostWait([&]() {
-    if (!gpu.build(data.desc)) return;
+    if (!gpu->build(data.desc)) { gpu->destroy(); return; }
     gpuscene::RenderStats st;
-    gpu.drawFrame(table.data(), mc, cam, pbrDft, 0xFF000000u, W, H,
-                  frame.data(), 0, &st);
+    gpu->drawFrame(table.data(), mc, cam, pbrDft, 0xFF000000u, W, H,
+                   frame.data(), 0, &st);
+    gpu->destroy();
   }, 8000);
   if (!ok) {
+    // 超时时迟到job可能仍在GL线程使用impl_ — 此处析构会与之竞态,
+    // release放行(迟到job结束时自行gpu->destroy(), 壳对象泄漏无害)
+    gpu.release();
     dbgPrint("[fbx缩略图] GPU渲染失败/超时: %s\n", pathUtf8.c_str());
     return false;
   }

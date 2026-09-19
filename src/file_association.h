@@ -59,3 +59,11 @@ void registerMusicFileAssociationsAsync(const std::string& exePath);
 void unregisterImageFileAssociationsAsync();
 void unregisterVideoFileAssociationsAsync();
 void unregisterMusicFileAssociationsAsync();
+
+// ---- #1954: 资源管理器缩略图 Shell 扩展 (FccThumb.dll) ----
+// 状态: HKLM/HKCU CLSID InprocServer32 + .glb shellex 关联同时存在
+bool isShellThumbExtRegistered();
+// 注册/注销（提升 regsvr32 → HKLM 优先; 拒绝 UAC 回退进程内 HKCU）。
+// dirUtf8 空 = 当前 exe 目录; 安装向导传安装目录。
+bool registerShellThumbExt(const std::string& dirUtf8 = "");
+bool unregisterShellThumbExt(const std::string& dirUtf8 = "");
