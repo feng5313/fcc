@@ -1708,6 +1708,21 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float camH = max(uWorldScreen.y, uScreenSize.y); // 世界域高度(回退RT)
         float cameraDist = camH * 2.0;
         float focalLen   = camH * 2.0;
+        // ★#1940出屏根治(风主"调节相机"+"半条出屏可以接受"): 全屏鱼缸
+        // (动态类型texIdxF>=160)取景重调 — 旧C=f=2H时persp(z)=1/(1−z/2H)
+        // ∈[0.8,1.333]: 近半域的域边缘鱼中心投影×persp直接推到屏外(世界
+        // x=1805@z=+1080 → 屏幕1805×1.333=2407, 中心出屏487px=大半条
+        // 出屏, 盒钳/域内缩治不了=投影层问题)。
+        // v3(风主钦定"半条出屏可接受"): C=f=8.5H —
+        //   persp(0)=1.0 z=0平面满屏1:1(域缘贴屏缘, 无中央缩水);
+        //   persp∈[0.941,1.0625] 近大远小温和保留;
+        //   域缘鱼中心最大渲染1805×1.0625=1918≤1920 = **中心恒在屏内**;
+        //   最坏=域缘朝外大鱼的鱼头/尾出屏≈半条(风主钦定可接受)。
+        // 仅动态鱼缸(texIdxF>=160), 内置鱼群/桌面模式零回归。
+        if(type == 6u && texIdxF >= 160.0){
+            cameraDist = camH * 8.5;
+            focalLen   = camH * 8.5;
+        }
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失

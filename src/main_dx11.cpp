@@ -2176,6 +2176,10 @@ int main(int argc, char **argv) {
       .default_value(std::string{});
 
   ap.add_argument("--no-exit").flag().help("不自动退出");
+  // ★#1940(风主钦定): 强制允许多开 — 单实例检查整体跳过(不杀已有实例)。
+  //   调试/多实例测试场景: fcc_cli透传本参数 → fcc.exe跳过killExistingInstance,
+  //   新旧实例并存(端口须显式区分, --debug-server默认8620会撞端口)。
+  ap.add_argument("--allow-multi").flag().help("强制允许多开(跳过单实例检查, 不杀已有实例)");
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
   ap.add_argument("--cpu").flag().help(
       "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
@@ -2230,6 +2234,8 @@ int main(int argc, char **argv) {
            pathArg.c_str());
   bool noExit = ap.get<bool>("--no-exit");
   g_noExit = noExit;
+  // ★#1940: 强制多开标志(单实例检查前消费, 见下方单实例块)
+  bool allowMultiCli = ap.get<bool>("--allow-multi");
   int exitSec = ap.get<int>("--exit-sec");
   g_debugExitSec = exitSec; // 调试/自动测试模式: input_handler驻留门旁路(允许后台键盘注入)
   crashrep::setTestCrashEnabled(ap.get<bool>("--test-crash"));
@@ -2325,6 +2331,10 @@ int main(int argc, char **argv) {
   // 无参数启动(embeddedDisplay)固定驻留、否则由 defaultResidentMode 决定。
   if (diagMode) {
     dbgPrint("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
+  } else if (allowMultiCli) {
+    // ★#1940(风主钦定): --allow-multi 强制多开 — fcc_cli代理恒附加本参数,
+    //   调试/多实例场景并存(不杀已有实例, 端口须显式区分防8620撞车)
+    dbgPrint("[fcc] --allow-multi: 强制跳过单实例检查(多开并存)\n");
   } else {
     bool startupResident = g_viewer.embeddedDisplay ||
                            ImageList::isMusicFile(utf8ToPath(pathArg)) ||

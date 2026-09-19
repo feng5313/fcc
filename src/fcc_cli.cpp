@@ -171,14 +171,20 @@ int main(int argc, char* argv[]) {
     while (*p == L' ') p++; // skip whitespace between exe and args
 
     // lpCommandLine: "fccPath" [args...]（引号后必须有空格分隔）
-    int cmdLen = (int)(wcslen(L"\"") + wcslen(fccPath) + wcslen(L"\"") + 1 + wcslen(p) + 1);
+    // ★#1940(风主钦定): 代理调用强制允许多开 — 无条件附加 --allow-multi,
+    //   fcc.exe 跳过单实例检查(killExistingInstance)不杀已有实例。调试/多
+    //   实例场景经 fcc_cli 启动的查看器并存; 端口须显式区分(--debug-server
+    //   默认8620撞端口会启动失败, 不影响多开语义)。--host远程客户端模式
+    //   本就不做单实例检查, 附加参数零副作用。
+    int cmdLen = (int)(wcslen(L"\"") + wcslen(fccPath) + wcslen(L"\"") + 1
+                       + wcslen(L"--allow-multi") + 1 + wcslen(p) + 1);
     wchar_t* cmdLine = (wchar_t*)malloc(cmdLen * sizeof(wchar_t));
     if (!cmdLine) { fwprintf(stderr, L"%s\n", s_isZh ? L"错误: 内存不足" : L"Error: out of memory"); return 1; }
 
     if (*p) {
-        swprintf_s(cmdLine, cmdLen, L"\"%s\" %s", fccPath, p);
+        swprintf_s(cmdLine, cmdLen, L"\"%s\" --allow-multi %s", fccPath, p);
     } else {
-        swprintf_s(cmdLine, cmdLen, L"\"%s\"", fccPath);
+        swprintf_s(cmdLine, cmdLen, L"\"%s\" --allow-multi", fccPath);
     }
 
     // ---- 3. 创建管道 ----
