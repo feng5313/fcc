@@ -259,6 +259,51 @@ static void killOldInDir(const std::wstring& dir) {
     }
 }
 
+// #1954: 定向终止持有 FccThumb.dll 的 dllhost.exe(资源管理器缩略图 COM
+// 代理)。DLL 被其加载时安装器无法覆盖/卸载器无法删除。按完整模块路径
+// 匹配, 不误伤其他 shell 扩展的 dllhost。
+static void killDllhostHolding(const std::wstring& dllPath) {
+    std::wstring want = dllPath;
+    for (auto& c : want)
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"dllhost.exe") != 0) continue;
+            HANDLE msnap =
+                CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pe.th32ProcessID);
+            if (msnap == INVALID_HANDLE_VALUE) continue;
+            MODULEENTRY32W me{};
+            me.dwSize = sizeof(me);
+            bool hit = false;
+            if (Module32FirstW(msnap, &me)) {
+                do {
+                    std::wstring m = me.szExePath;
+                    for (auto& c : m)
+                        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+                    if (m == want) {
+                        hit = true;
+                        break;
+                    }
+                } while (Module32NextW(msnap, &me));
+            }
+            CloseHandle(msnap);
+            if (hit) {
+                if (HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
+                                           pe.th32ProcessID)) {
+                    TerminateProcess(h, 0);
+                    WaitForSingleObject(h, 3000);
+                    CloseHandle(h);
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+}
+
 // #1869 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                            const wchar_t* logPath);
@@ -426,6 +471,20 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     int idx = 0;
     for (const auto& e : s.entries) {
         if (!extractOne(s, e, dir, ec)) {
+            // #1954: FccThumb.dll 可能正被 dllhost(缩略图 COM 代理)持有
+            // (安装时资源管理器刷新缩略图即触发) → 定向终止后重试一次;
+            // 仍失败才报错(实测"提取失败"现场即此锁)。
+            fs::path ep = dir / fcc::utf8ToPath(e.name);
+            if (_wcsicmp(ep.filename().c_str(), L"FccThumb.dll") == 0) {
+                killDllhostHolding(ep.wstring());
+                Sleep(200);
+                if (extractOne(s, e, dir, ec)) {
+                    ++idx;
+                    setProg(st, 0.05f + 0.60f * (float)idx / (float)s.entries.size(),
+                            kStepExtract);
+                    continue;
+                }
+            }
             std::lock_guard<std::mutex> lk(st.mtx);
             st.error = _("错误: 提取失败: ") + e.name;
             st.done = true; st.ok = false; return;

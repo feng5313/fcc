@@ -1959,6 +1959,17 @@ int main(int argc, char **argv) {
 #endif
 
 #ifdef _WIN32
+  // #1954: --thumb-ext-register/--thumb-ext-unregister — UAC 提升副本分发。
+  // 注册/注销触发方(安装向导/设置窗口)经 shellThumbExtRegUnreg 以 runas
+  // 启动自身副本(UAC 显示本应用), 副本内已提升在此分发后调 regsvr32
+  // (无二次 UAC)。位于单实例检查之前(同 --gen-thumb)。
+  {
+    int rc = 0;
+    if (tryThumbExtCli(argc, argv, &rc)) fccForceExitNow(rc);
+  }
+#endif
+
+#ifdef _WIN32
   // 卸载时使用: 恢复原系统壁纸并关闭桌面背景模式（卸载器调用，无 UI）
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--desktop-wallpaper-off") != 0)

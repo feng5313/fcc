@@ -67,3 +67,6 @@ bool isShellThumbExtRegistered();
 // dirUtf8 空 = 当前 exe 目录; 安装向导传安装目录。
 bool registerShellThumbExt(const std::string& dirUtf8 = "");
 bool unregisterShellThumbExt(const std::string& dirUtf8 = "");
+// CLI 分发: fcc.exe --thumb-ext-register/--thumb-ext-unregister "<dll>"
+// (UAC 提升副本内执行)。命中返回 true 并写 *rc; main 早期调用后应立即退出。
+bool tryThumbExtCli(int argc, char** argv, int* rc);

@@ -1187,7 +1187,41 @@ bool isShellThumbExtRegistered() {
     return false;
 }
 
-// 提升 regsvr32(/s 或 /s /u) + 进程内回退
+// 已提升进程内调 regsvr32(继承令牌, 无二次 UAC); 返回是否成功
+static bool runRegsvr32Wait(const std::wstring& params) {
+    std::wstring cmd = L"regsvr32.exe " + params;
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return false;
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = STILL_ACTIVE;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return code == 0;
+}
+
+static bool isProcessElevated() {
+    BOOL e = FALSE;
+    HANDLE tok = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        TOKEN_ELEVATION te = {};
+        DWORD r = 0;
+        e = GetTokenInformation(tok, TokenElevation, &te, sizeof(te), &r) &&
+            te.TokenIsElevated;
+        CloseHandle(tok);
+    }
+    return e != FALSE;
+}
+
+// UAC 以本应用名义发起(而非 regsvr32): 提升自身副本执行
+// --thumb-ext-register/--thumb-ext-unregister, 副本内已提升再调 regsvr32。
+// 已提升进程直接调 regsvr32。均失败才回退进程内注册(无提升 → HKCU)。
 static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
     std::wstring dll = shellThumbDllW(dirUtf8);
     DWORD attr = GetFileAttributesW(dll.c_str());
@@ -1195,29 +1229,46 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
         dbgPrint("[thumbext] FccThumb.dll not found: %ls\n", dll.c_str());
         return false;
     }
-    std::wstring args = register_ ? L"/s \"" : L"/s /u \"";
-    args += dll;
-    args += L"\"";
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = L"regsvr32.exe";
-    sei.lpParameters = args.c_str();
-    sei.nShow = SW_HIDE;
-    if (ShellExecuteExW(&sei) && sei.hProcess) {
-        WaitForSingleObject(sei.hProcess, 30000);
-        DWORD code = STILL_ACTIVE;
-        GetExitCodeProcess(sei.hProcess, &code);
-        CloseHandle(sei.hProcess);
-        if (code == 0) {
-            dbgPrint("[thumbext] %s: regsvr32(elevated/HKLM) ok\n",
-                     register_ ? "register" : "unregister");
-            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-            return true;
+    std::wstring regArgs = register_ ? L"/s \"" : L"/s /u \"";
+    regArgs += dll;
+    regArgs += L"\"";
+
+    if (isProcessElevated()) {
+        bool ok = runRegsvr32Wait(regArgs);
+        dbgPrint("[thumbext] %s: regsvr32(elevated in-proc) %s\n",
+                 register_ ? "register" : "unregister", ok ? "ok" : "failed");
+        if (ok) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+        return ok;
+    }
+    // 提升自身副本(副本内已提升, 调 regsvr32 无二次 UAC) — UAC 显示本应用
+    {
+        wchar_t self[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, self, MAX_PATH) > 0) {
+            std::wstring myArgs =
+                (register_ ? L"--thumb-ext-register \"" : L"--thumb-ext-unregister \"") +
+                dll + L"\"";
+            SHELLEXECUTEINFOW sei = {};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+            sei.lpVerb = L"runas";
+            sei.lpFile = self;
+            sei.lpParameters = myArgs.c_str();
+            sei.nShow = SW_HIDE;
+            if (ShellExecuteExW(&sei) && sei.hProcess) {
+                WaitForSingleObject(sei.hProcess, 30000);
+                DWORD code = STILL_ACTIVE;
+                GetExitCodeProcess(sei.hProcess, &code);
+                CloseHandle(sei.hProcess);
+                if (code == 0) {
+                    dbgPrint("[thumbext] %s: self-elevated regsvr32 ok\n",
+                             register_ ? "register" : "unregister");
+                    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+                    return true;
+                }
+            }
         }
     }
-    // 回退: 进程内注册（无提升 → DLL 内部写 HKCU, 旧 Windows 兼容）
+    // 回退: 进程内注册（UAC 拒绝/提升失败 → DLL 内部写 HKCU, 旧 Windows 兼容）
     HMODULE h = LoadLibraryW(dll.c_str());
     if (!h) return false;
     typedef HRESULT(STDAPICALLTYPE * RegFn)();
@@ -1229,6 +1280,56 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
              register_ ? "register" : "unregister", ok ? "ok" : "failed");
     if (ok) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return ok;
+}
+
+// fcc.exe --thumb-ext-register/--thumb-ext-unregister "<dll>": 提升副本内执行
+// (调 regsvr32, 继承提升令牌)。main 早期分发, 无 UI/无窗口。
+bool tryThumbExtCli(int argc, char** argv, int* rc) {
+    (void)argc;
+    (void)argv;
+    std::wstring dll;
+    int mode = 0;  // 0=无 1=注册 2=注销
+    {
+        // LoadLibraryW: main 早期 shell32 未必已加载, GetModuleHandleW 可能
+        // 返回 null → flag 解析失败 → 提升副本当正常程序跑(绝不允许)
+        int nW = 0;
+        LPWSTR* argvW = nullptr;
+        if (HMODULE sh32 = LoadLibraryW(L"shell32.dll")) {
+            auto pC2A = (LPWSTR* (WINAPI*)(LPCWSTR, int*))GetProcAddress(
+                sh32, "CommandLineToArgvW");
+            if (pC2A) argvW = pC2A(GetCommandLineW(), &nW);
+            FreeLibrary(sh32);
+        }
+        for (int i = 1; argvW && i < nW; ++i) {
+            if (!argvW[i]) continue;
+            if (wcscmp(argvW[i], L"--thumb-ext-register") == 0 && i + 1 < nW) {
+                dll = argvW[++i];
+                mode = 1;
+            } else if (wcscmp(argvW[i], L"--thumb-ext-unregister") == 0 &&
+                       i + 1 < nW) {
+                dll = argvW[++i];
+                mode = 2;
+            }
+        }
+        if (argvW) LocalFree(argvW);
+    }
+    if (!mode || dll.empty()) return false;
+    // 参数校验: 目标必须是 FccThumb.dll（防误执行任意 DLL 注册）
+    std::wstring base;
+    {
+        size_t p = dll.find_last_of(L"/\\");
+        base = (p != std::wstring::npos) ? dll.substr(p + 1) : dll;
+        for (auto& c : base)
+            if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    }
+    if (base != L"fccthumb.dll") return false;
+    std::wstring regArgs = (mode == 2) ? L"/s /u \"" : L"/s \"";
+    regArgs += dll + L"\"";
+    bool ok = runRegsvr32Wait(regArgs);
+    dbgPrint("[thumbext] cli %s: %s\n", mode == 2 ? "unregister" : "register",
+             ok ? "ok" : "failed");
+    if (rc) *rc = ok ? 0 : 1;
+    return true;
 }
 
 bool registerShellThumbExt(const std::string& dirUtf8) {
@@ -1264,5 +1365,6 @@ void unregisterMusicFileAssociationsAsync() {}
 bool isShellThumbExtRegistered() { return false; }
 bool registerShellThumbExt(const std::string&) { return false; }
 bool unregisterShellThumbExt(const std::string&) { return false; }
+bool tryThumbExtCli(int, char**, int*) { return false; }
 
 #endif

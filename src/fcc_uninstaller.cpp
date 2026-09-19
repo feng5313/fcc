@@ -101,6 +101,40 @@ static bool RunCmd(const std::wstring&exe,const std::wstring&params){
     WaitForSingleObject(pi.hProcess,120000);
     CloseHandle(pi.hProcess);CloseHandle(pi.hThread);return true;}
 
+// #1954: 定向终止持有 FccThumb.dll 的 dllhost.exe(缩略图 COM 代理; 注销
+// 后不立即卸载模块) → 否则步骤4删除失败残留。完整模块路径匹配, 不误伤
+// 其他 shell 扩展的 dllhost。
+static void KillDllhostHolding(const std::wstring&dllPath){
+    std::wstring want=dllPath;
+    for(auto&c:want)if(c>=L'A'&&c<=L'Z')c=(wchar_t)(c-L'A'+L'a');
+    HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(snap==INVALID_HANDLE_VALUE)return;
+    PROCESSENTRY32W pe{};pe.dwSize=sizeof(pe);
+    if(Process32FirstW(snap,&pe)){
+        do{
+            if(_wcsicmp(pe.szExeFile,L"dllhost.exe")!=0)continue;
+            HANDLE ms=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,pe.th32ProcessID);
+            if(ms==INVALID_HANDLE_VALUE)continue;
+            MODULEENTRY32W me{};me.dwSize=sizeof(me);
+            bool hit=false;
+            if(Module32FirstW(ms,&me)){
+                do{
+                    std::wstring m=me.szExePath;
+                    for(auto&c:m)if(c>=L'A'&&c<=L'Z')c=(wchar_t)(c-L'A'+L'a');
+                    if(m==want){hit=true;break;}
+                }while(Module32NextW(ms,&me));
+            }
+            CloseHandle(ms);
+            if(hit){
+                if(HANDLE h=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID)){
+                    TerminateProcess(h,0);WaitForSingleObject(h,3000);CloseHandle(h);
+                }
+            }
+        }while(Process32NextW(snap,&pe));
+    }
+    CloseHandle(snap);
+}
+
 // #1648/#7794: 定向杀【安装目录内】的 fcc.exe(完整路径匹配) —
 // 禁止乱杀其他目录的 fcc.exe(可能是用户正在使用的另一份)。
 static void KillFccInDir(const std::wstring&dir){
@@ -410,28 +444,33 @@ static bool DoUninstall(){
     RunCmd(exe,L"--unassociate_file_types");
     KillFccInDir(dir); // unassociate may briefly spawn fcc.exe
     // 1b. #1954: 反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
-    //     Win11 24H2 注册在 HKLM(需提升) → 优先提升 regsvr32 /u; 拒绝 UAC 或
-    //     失败 → 进程内 DllUnregisterServer(DLL 双清 HKLM+HKCU, 无权限的
-    //     hive 清不掉但失败容错继续; 注册表残键无碍)
+    //     Win11 24H2 注册在 HKLM(需提升) → 以 runas 启动自身副本执行
+    //     --thumb-ext-unregister(UAC 显示"风吹吹卸载程序", 副本内已提升
+    //     调 regsvr32 /u, 无二次 UAC); 拒绝 UAC/失败 → 进程内
+    //     DllUnregisterServer(DLL 双清 HKLM+HKCU, 无权限的 hive 清不掉
+    //     但失败容错继续; 注册表残键无碍)
     {
         std::wstring thumbDll=dir+L"\\FccThumb.dll";
-        wchar_t* paramBuf=_wcsdup((L"/s /u \""+thumbDll+L"\"").c_str());
-        SHELLEXECUTEINFOW sei={};
-        sei.cbSize=sizeof(sei);
-        sei.fMask=SEE_MASK_NOCLOSEPROCESS;
-        sei.lpVerb=L"runas";
-        sei.lpFile=L"regsvr32.exe";
-        sei.lpParameters=paramBuf;
-        sei.nShow=SW_HIDE;
         bool elevated=false;
-        if(ShellExecuteExW(&sei)&&sei.hProcess){
-            WaitForSingleObject(sei.hProcess,30000);
-            DWORD code=STILL_ACTIVE;
-            GetExitCodeProcess(sei.hProcess,&code);
-            CloseHandle(sei.hProcess);
-            elevated=(code==0);
+        wchar_t selfP[MAX_PATH];
+        if(GetModuleFileNameW(0,selfP,MAX_PATH)){
+            wchar_t*paramBuf=_wcsdup((L"--thumb-ext-unregister \""+thumbDll+L"\"").c_str());
+            SHELLEXECUTEINFOW sei={};
+            sei.cbSize=sizeof(sei);
+            sei.fMask=SEE_MASK_NOCLOSEPROCESS;
+            sei.lpVerb=L"runas";
+            sei.lpFile=selfP;
+            sei.lpParameters=paramBuf;
+            sei.nShow=SW_HIDE;
+            if(ShellExecuteExW(&sei)&&sei.hProcess){
+                WaitForSingleObject(sei.hProcess,30000);
+                DWORD code=STILL_ACTIVE;
+                GetExitCodeProcess(sei.hProcess,&code);
+                CloseHandle(sei.hProcess);
+                elevated=(code==0);
+            }
+            free(paramBuf);
         }
-        free(paramBuf);
         if(!elevated){
             HMODULE h=LoadLibraryW(thumbDll.c_str());
             if(h){
@@ -441,6 +480,9 @@ static bool DoUninstall(){
                 FreeLibrary(h);
             }
         }
+        // dllhost 可能仍持有 FccThumb.dll(注销不卸载已加载模块) →
+        // 定向终止, 否则步骤4 DeleteInstallFiles 删不掉而残留
+        KillDllhostHolding(thumbDll);
     }
     // 2. Delete shortcuts (current name + legacy names incl. initial-version "fcc",
     //    both locales, plus legacy versioned "Name 1.2.3.lnk")
@@ -487,6 +529,34 @@ static bool DoUninstall(){
 
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // #1954: --thumb-ext-unregister "<dll>" — 提升副本模式(DoUninstall 内
+    // 以 runas 启动自身, UAC 显示"风吹吹卸载程序"而非 regsvr32)。
+    // 已提升, 直接调 regsvr32 /u(继承令牌, 无二次 UAC), 退出码=结果。
+    if(wcsstr(cmd,L"--thumb-ext-unregister")){
+        const wchar_t*p=wcsstr(cmd,L"--thumb-ext-unregister");
+        p+=22;while(*p==L' ')p++;
+        std::wstring dll;
+        if(*p==L'"'){p++;while(*p&&*p!=L'"')dll+=*p++;}
+        else while(*p&&*p!=L' ')dll+=*p++;
+        // 仅接受 FccThumb.dll(防误注销任意 DLL)
+        size_t s=dll.find_last_of(L"/\\");
+        std::wstring base=(s!=std::wstring::npos)?dll.substr(s+1):dll;
+        int code=1;
+        if(_wcsicmp(base.c_str(),L"FccThumb.dll")==0&&!dll.empty()){
+            std::wstring full=L"regsvr32.exe /s /u \""+dll+L"\"";
+            STARTUPINFOW si{};si.cb=sizeof(si);
+            si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;
+            PROCESS_INFORMATION pi={};
+            if(CreateProcessW(nullptr,&full[0],nullptr,nullptr,FALSE,
+                CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){
+                WaitForSingleObject(pi.hProcess,30000);
+                DWORD ec=1;GetExitCodeProcess(pi.hProcess,&ec);
+                CloseHandle(pi.hProcess);CloseHandle(pi.hThread);
+                code=(ec==STILL_ACTIVE)?1:(int)ec;
+            }
+        }
+        return code;
+    }
     // --cleanup mode: finish manifest deletion from temp, self-delete
     if(wcsstr(cmd,L"--cleanup")){
         const wchar_t*p=wcsstr(cmd,L"--cleanup");
