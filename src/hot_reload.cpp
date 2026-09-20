@@ -172,6 +172,10 @@ struct CycleState {
 std::mutex s_cycMtx;
 std::map<unsigned long long, CycleState> s_cycles;
 unsigned long long s_cycleSeq = 0;
+// #1958(风主"成功且窗口开着要报告成功"): 自上次失败以来已报过成功 —
+// silent纯注入成功仅失败后首次报(修复闭环), 守护(fishtank 1.2s持续注入)
+// 不刷屏; 初始true=启动期注入成功不报。failed时重置。
+bool s_successReported = true;
 
 std::string firstLineClamped(std::string s, size_t maxLen) {
     // 取首行(编译器错误关键行)+截断; 去尾空白
@@ -240,7 +244,8 @@ void cycleDone(unsigned long long seq) {
     }
     // #8894: 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
     // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
-    if (silent && text.rfind("已重载", 0) == 0) {
+    // #1958: silent成功仍走成功报告判定(失败后首次成功=修复闭环, 下方)。
+    if (silent && text.rfind("已重载", 0) == 0 && s_successReported) {
         dbgPrint("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
                  text.c_str());
         return;
@@ -249,9 +254,21 @@ void cycleDone(unsigned long long seq) {
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
     // #8986(风主): 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
     // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
-    if (failed)
+    // #1958(风主"成功且窗口开着要报告成功"): 成功经 reportInfo 追加(仅窗口
+    // 已打开时)。silent纯注入成功仅"失败后首次"报(用户清除/修好注入=修复
+    // 闭环; 守护fishtank等1.2s持续注入成功不刷屏), 非silent(用户文件改动)
+    // 每次报; 任何成功报告置位, 失败重置。
+    if (failed) {
+        s_successReported = false;
         reportError(std::string(_("重载失败")) + ": " + label,
                     fullErr.empty() ? text : fullErr);
+    } else {
+        if (reportInfo(std::string(_("重载成功")) + ": " + label,
+                       _("已恢复, 当前使用最新版本")))
+            s_successReported = true;
+        else if (!silent)
+            s_successReported = true;   // 窗口未开丢弃也算已报(不回静默toast)
+    }
 }
 
 void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线程可接受
@@ -599,7 +616,9 @@ int extScan(double now, bool force = false) {
         code += "{label='" + label + "',text=table.concat(bad,'\\n')}) end ";
         // #8874(风主): 重载失败toast报具体错误(首条截断; 单行化防toast错位)
         code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
-        code += "else fcc.show_toast('已重载: " + label + "') end end";
+        // #1958: 成功也报告(报错窗口开着时追加, 关着静默丢弃) — 修复闭环
+        code += "else fcc.show_toast('已重载: " + label + "') ";
+        code += "if fcc.rpc then fcc.rpc('ui','reload_info',{label='" + label + "'}) end end end";
         int64_t id = plugins().luaExec(code.c_str());
         fired++;
         dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s scripts=%zu task=%lld\n",
@@ -723,7 +742,9 @@ static bool luaScanForce() {
     code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
     code += "{label='lua',text=table.concat(bad,'\\n')}) end ";
     code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
-    code += "else fcc.show_toast('已重载: " + label + "') end end";
+    // #1958: 成功也报告(报错窗口开着时追加, 关着静默丢弃) — 修复闭环
+    code += "else fcc.show_toast('已重载: " + label + "') ";
+    code += "if fcc.rpc then fcc.rpc('ui','reload_info',{label='" + label + "'}) end end end";
     int64_t id = plugins().luaExec(code.c_str());
     dbgPrint("[hot-reload] lua强制重跑已投递 scripts=%zu task=%lld\n",
              changed.size(), (long long)id);

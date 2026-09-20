@@ -315,6 +315,20 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["ok"] = true;
         return true;
     }
+    // #1958(风主"热重载成功且报错窗口开着要报告成功"): 成功状态报告 —
+    // 仅报错窗口已打开时追加(修复闭环), 关闭状态静默丢弃不弹窗。
+    // args {label?, text?}; 标题/默认正文宿主侧i18n。
+    if (!strcmp(op, "reload_info")) {
+        std::string label = args.value("label", "");
+        std::string title = std::string(_("重载成功")) +
+                            (label.empty() ? "" : ": " + label);
+        std::string text = args.value("text", "");
+        if (text.empty()) text = _("已恢复, 当前使用最新版本");
+        bool appended = hotreload::reportInfo(title, text);
+        out["ok"] = true;
+        out["appended"] = appended;
+        return true;
+    }
     out["error"] = std::string("ui: unknown op '") + op + "'";
     return true;
 }

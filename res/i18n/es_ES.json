@@ -1365,6 +1365,8 @@
   "重载失败": "Fallo al recargar",
   "强制扫描热重载(Shader/Lua/扩展)": "Recarga en caliente por escaneo forzado (Shader/Lua/Extensiones)",
   "强制扫描: 无变更": "Escaneo forzado: sin cambios",
+  "重载成功": "Recarga correcta",
+  "已恢复, 当前使用最新版本": "Recuperado, usando la version mas reciente",
   "crash.close": "Cerrar",
   "crash.dont_remind": "No recordar más",
   "crash.dont_remind_tooltip": "Si está marcado, el informe de fallo no se abrirá automáticamente",

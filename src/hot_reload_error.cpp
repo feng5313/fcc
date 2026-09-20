@@ -73,33 +73,62 @@ std::string localTimeStr() {
 
 }  // namespace
 
-void reportError(const std::string& title, const std::string& text) {
-    {
-        std::lock_guard<std::mutex> lk(s_mtx);
-        std::string entry = "── " + localTimeStr() + " " + title + " ──\n" +
-                            (text.empty() ? "(无错误详情)" : text);
-        if (entry.size() > kEntryMax) entry.resize(kEntryMax);
-        if (!s_buf.empty()) s_buf += "\n\n";
-        s_buf += entry;
-        // 超总量: 从头裁到空行边界(保整条, 去最旧)
-        if (s_buf.size() > kTotalMax) {
-            size_t keep = kTotalMax - kEntryMax;
-            size_t cut = s_buf.find("\n\n", keep);
-            if (cut != std::string::npos) cut += 2;
-            else cut = keep;
-            s_buf.erase(0, cut);
-        }
-        if (!s_open) s_snapNext = true;   // 关闭状态→重新弹出并定位
-        s_open = true;
-        s_scrollBottom = true;
-        s_version++;
+// (锁内)追加一条entry+裁剪+滚动标记。popup=是否在窗口关闭时重新弹出定位。
+static void appendEntryLocked(const std::string& title, const std::string& text,
+                              bool popup) {
+    std::string entry = "── " + localTimeStr() + " " + title + " ──\n" +
+                        (text.empty() ? "(无错误详情)" : text);
+    if (entry.size() > kEntryMax) entry.resize(kEntryMax);
+    if (!s_buf.empty()) s_buf += "\n\n";
+    s_buf += entry;
+    // 超总量: 从头裁到空行边界(保整条, 去最旧)
+    if (s_buf.size() > kTotalMax) {
+        size_t keep = kTotalMax - kEntryMax;
+        size_t cut = s_buf.find("\n\n", keep);
+        if (cut != std::string::npos) cut += 2;
+        else cut = keep;
+        s_buf.erase(0, cut);
     }
-    dbgPrint("[hot-reload] 报错窗口追加: %s (%zu字节)\n",
-             title.c_str(), text.size());
-    // 唤醒渲染帧(needsUpdate仅主线程写; 复制到主线程置位)
+    if (popup && !s_open) s_snapNext = true;   // 关闭状态→重新弹出并定位
+    if (popup) s_open = true;
+    s_scrollBottom = true;
+    s_version++;
+}
+
+// (锁外公共尾部)唤醒渲染帧
+static void wakeRender() {
     auto wake = [] { g_viewer.needsUpdate = true; };
     if (fcc::onMainThread()) wake();
     else fcc::mainThreadPost(wake);
+}
+
+void reportError(const std::string& title, const std::string& text) {
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        appendEntryLocked(title, text, true);
+    }
+    dbgPrint("[hot-reload] 报错窗口追加: %s (%zu字节)\n",
+             title.c_str(), text.size());
+    wakeRender();
+}
+
+// #1958: 成功状态报告 — 仅窗口已打开时追加(修复闭环: 失败→修复→成功可见),
+// 关闭状态静默丢弃(成功不主动弹窗)。
+bool reportInfo(const std::string& title, const std::string& text) {
+    bool appended;
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        appended = s_open;
+        if (appended) appendEntryLocked(title, text, false);
+    }
+    if (appended) {
+        dbgPrint("[hot-reload] 报错窗口追加(状态): %s (%zu字节)\n",
+                 title.c_str(), text.size());
+        wakeRender();
+    } else {
+        dbgPrint("[hot-reload] 状态报告丢弃(窗口未开): %s\n", title.c_str());
+    }
+    return appended;
 }
 
 bool isErrorWindowOpen() {

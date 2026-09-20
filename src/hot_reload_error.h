@@ -25,6 +25,11 @@ namespace hotreload {
 /// mainThreadPost)。
 void reportError(const std::string& title, const std::string& text);
 
+/// #1958(风主"热重载成功且报错窗口开着要报告成功"): 状态报告追加 — 仅
+/// 窗口**已打开**时追加(成功不主动弹窗: 无失败历史时弹出=打扰), 关闭状态
+/// 静默丢弃。返回是否实际追加(测试/诊断用)。线程安全。
+bool reportInfo(const std::string& title, const std::string& text);
+
 /// 主线程每帧调用(renderer.cpp 设置类窗口块): 渲染报错窗口。
 void renderErrorWindow();
 
