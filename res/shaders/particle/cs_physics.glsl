@@ -2357,15 +2357,18 @@ void main(){
         {
             int emIdWm = int(p.extra.y);
             if(uWaterMaskActive > 0.5 && emIdWm >= 0 && emIdWm < uEmitterWindCount){
-                if(fishModeF == 4 || fishModeF == 0 || fishModeF == 1 || fishModeF == 2){
+                if(fishModeF == 4 || fishModeF == 0 || fishModeF == 1 ||
+                   fishModeF == 2 || fishModeF == 5){
                     // #1955(风主"水面mask对鱼群出生/活动范围限制失效"): 全盒域类
-                    // 发射器(0全图/1顶/2底/4固定圆盘)mask激活即水域约束(inWaterF=true)
-                    // — 出生端已保证水内出生(盒/盘内rejection+全败不出生), 存量鱼
-                    // 必为水内鱼。点采样(旧mode4中心+0.7半径5点/mode0/1无探针)
-                    // 无法覆盖任意发射域∩水几何 — w.jpg实测: 窄水带(水洼21px高/
-                    // 河48px宽)与圆盘交叠恰好避开5采样点→inWaterF=false→软推/锚点
-                    // 水内化/目标钳制全部旁路=96%鱼水外自由游。语义统一"mask存在
-                    // =约束"(风主#8413-4语义升级); mode3保留行进线9点探针(横穿语义)。
+                    // 发射器(0全图/1顶/2底/4固定圆盘/5全屏FS)mask激活即水域约束
+                    // (inWaterF=true) — 出生端已保证水内出生(盒/盘内rejection+
+                    // 全败不出生), 存量鱼必为水内鱼。点采样(旧mode4中心+0.7半径
+                    // 5点/mode0/1无探针)无法覆盖任意发射域∩水几何 — w.jpg实测:
+                    // 窄水带(水洼21px高/河48px宽)与圆盘交叠恰好避开5采样点→
+                    // inWaterF=false→软推/锚点水内化/目标钳制全部旁路=96%鱼水外
+                    // 自由游。语义统一"mask存在=约束"(风主#8413-4语义升级);
+                    // mode3保留行进线9点探针(横穿语义)。mode5(全屏FS)由
+                    // #1955"出生点必须先检测mask"并入(FS侧mask同步后同链生效)。
                     inWaterF = true;
                 } else if(fishModeF == 3){
                     // 逆风侧/洄游群: 沿行进向穿水面矩形中心线的9点采样 —
@@ -3543,7 +3546,10 @@ void main(){
         // v19i: 目标侧水内判定收紧到**深水0.85**(位置侧仍0.5) — 基础航路点落
         // 在软边带(0.5~0.85)是合法目标但鱼贴岸磨蹭徘徊(实测北岸尖滩9%滞留);
         // 目标恒深水河心, 位置自然随行入深。
-        if(uWaterMaskActive > 0.5 && !schoolShow && waterAt3(targetF.xy) < 0.85){
+        // #1955(风主17:09"水面外部附近"稳态根治): 0.85→0.95 — probe17实测
+        // y上限-85=椭圆上缘外19px软边带(0.85~0.95)稳态滞留; 目标收紧到
+        // 0.95+与位置侧outWF21 0.95/出生实心0.99三级对齐(软边不留鱼)。
+        if(uWaterMaskActive > 0.5 && !schoolShow && waterAt3(targetF.xy) < 0.95){
             // v19h(风主#8985"出水立刻切目标回水"): **鱼已出水**→直接切目标=
             // 最近深水场点+80pxS延伸(跳过收缩链 — pos→岸上目标的路径收缩只会
             // 给出岸线贴边点0.89=磨蹭徘徊); 深水场点在河心=一次到位。
@@ -3646,14 +3652,62 @@ void main(){
             yawVel = -1.5707963; pitchVel = 0.0; rollVel = 1.0;
             roll = 0.0; pitch = 0.30;
         } else {
+            // #1955(风主17:15钦定最终语义): 鱼每帧检测自身是否在水面内,
+            // **不在水面(裸mask<0.5, 图外=0自动含)→立刻自杀淡出**(life快速
+            // 衰减~0.4s, 走统一死亡回收) — 终极兜底, 任何漏网(出生异常/游出/
+            // 瞬态)都活不过一帧检测; 软边带0.5~0.95不算"水面外"(保留v22b拉回
+            // 深水的活动自由度)。特写(fishStatic)/展台(schoolShow)语义豁免。
+            // ⚠改本地life变量(L343声明, L6062写回p.velLife=vec4(vel,life)) —
+            // 直改p.velLife.w被写回覆盖=死码(v22b阀块同款教训)。
+            // #1955(风主17:33 probe23: 贴图底y-350~352各年龄鱼持续自杀): 水面
+            // 线框下部画出图外→栅格化图底blur尾<0.5→追到线框下部意图水域的鱼
+            // 被误杀。图边带14px内(waterAt3同款dE语义)豁免自杀 — 贴边由v22b
+            // 0.95判定拉回深水(不滞留), 线框画入图内的意图水域不误杀。
+            {
+                vec2 rHSu; vec2 lSu = maskLocal19(pos.xy, rHSu);
+                float dESu = min(rHSu.x - abs(lSu.x), rHSu.y - abs(lSu.y));
+                bool edgeSu = dESu < 14.0 && waterAt3(pos.xy) > 0.25; // 贴边+非深陆
+                // #1955(风主18:19"鱼游出水面过1秒才自杀"): 首试阈值0.8过杀
+                // (23→320), 二试v22b 12×力过冲甩对岸(→381)均已回退 — 1秒
+                // 视觉延迟的真身=淡出动画时长(8×dt≈0.4s衰减+感知) — 淡出
+                // 速率8→20×dt(0.15s衰完), 视觉"游出即消失"。
+                if(uWaterMaskActive > 0.5 && !schoolShow && !edgeSu
+                   && waterMaskAt(pos.xy) < 0.5){
+                    life *= max(0.0, 1.0 - 20.0 * dt);
+                    vel *= 0.85;   // 淡出期快速减速
+                }
+            }
             // #1955 v19g(风主#8985"出水立刻回水"): 出水鱼**全速返水** — arrive
             // 减速使岸上鱼7~30px/s磨蹭(实测), mask场景出水鱼巡航×1.6直到入水
             // (行为级赶回; 配合v19h深水场点目标=一次直线冲刺回河)
             // v21: outWF21布尔下放seek块消费(v21b群游全速回归/单鱼arrive豁免)
-            bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow && fishModeF != 3
-                           && waterAt3(pos.xy) < 0.5 && waterFieldOk();
+            // #1955(风主#8989实拍153807"图底边一排鱼"): waterAt3图外=贴边最近点
+            // 求值(#1800图边放行语义, 贴水边=水) → 图外鱼恒判"在水"=outWF21
+            // 永false → 游出图的鱼不回水, 滞留图边徘徊。修复: 图外(局部坐标超
+            // mask矩形)显式视为水外触发回水 — waterFieldAt的clamp贴边cell场点
+            // =图内最近水, 拉回方向正确; 图内判定改裸mask值(waterMaskAt<0.5,
+            // 去掉waterAt3的图边14px软边赦免 — 赦免带内鱼被视为"在水"不回水
+            // =贴图边徘徊根因之一)。
+            // #1955(风主16:41精确定位"2~4s贴水面外+5~10s游到天空, 13s才收敛"):
+            // 新生鱼恒向巡游直线四散(实测y上限2s=-29→13s=409图外), 回水收敛
+            // 慢5倍于理论 — 出生后即拉回+下限提速。
+            vec2 rHW21o; vec2 lW21o = maskLocal19(pos.xy, rHW21o);
+            bool outsideImg21 = abs(lW21o.x) > rHW21o.x || abs(lW21o.y) > rHW21o.y;
+            // #1955(风主16:52终审probe12: 30%鱼游出椭圆19s不收敛, y到图外162px):
+            // ①去掉fishModeF!=3排除 — 洄游鱼(mode3)出水同样回水(风主#8985钦定
+            // "每帧检测是否在水里, 出水立刻切换目标回水"适用于全部鱼; 洄游的
+            // 顺流穿越由入水后行为恢复, 水域约束优先于物种语义);
+            // ②判定阈值0.5→0.95 — blur软带(0.5~0.99)的贴岸/贴缘徘徊鱼
+            // (probe17实测y上限-85=椭圆上缘外19px稳态滞留=风主"水面外部
+            // 附近"根源)全部纳入回水, 回水目标=场深水点(实心内) — 与出生
+            // 实心0.99钦定对齐(出生禁软边, 活动同样不留软边)。
+            bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow
+                           && (outsideImg21 || waterMaskAt(pos.xy) < 0.95)
+                           && waterFieldOk();
             if(outWF21){
-                maxSpdF = max(maxSpdF * 1.6, 120.0 * pxS);
+                // 回水下限=绝对180px/s(不随pxS缩水, RT≈0.65×时旧78px/s拖13s;
+                // 180实测≈1.5s回200px, 视觉"立即回水")
+                maxSpdF = max(maxSpdF * 1.6, 180.0);
                 // v22b(风主#8989实测3~15px/s滞留根治): 出水期**力级全替换**(必须
                 // 在积分前 — 阀块位置的accel修改已过积分点=死码, v22原版教训) —
                 // 鱼仓注入(觅食/驻留锚点可在岸上)与回水seek力战=低速滞留(清fish
@@ -3667,6 +3721,8 @@ void main(){
                 if(twV > 1.0){
                     vec2 dirWV = toWV / twV;
                     vec2 aTanV = accel.xy - dirWV * dot(accel.xy, dirWV);
+                    // #1955: 6×(12×实验过冲甩对岸软带已回退) — 反转0.25s
+                    // 外冲35px≈软带宽, 冲破即被0.5自杀线接住快速淡出。
                     accel.xy = dirWV * (maxSpdF * 6.0) + aTanV * 0.3;
                 }
             }

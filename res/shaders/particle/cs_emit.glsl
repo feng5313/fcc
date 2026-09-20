@@ -13,7 +13,9 @@ layout(std430,binding=2) buffer Counters{
                       // #1873修复: emitterAlive 32→64 (kMaxParticleTypes) — 36发射器
                       // (动态类型36变体分组)时em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
 };
-struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;};
+struct EmitterGPU {
+vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;
+};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
 layout(std430,binding=3) buffer EmitterBuffer{EmitterGPU emitters[];};
 // #1699R6: 水面线框mask (鱼群出生rejection, 风主#8039"水面mask限制出生和活动范围";
@@ -89,25 +91,28 @@ float rnd(){return float(xs())/4294967296.0;}
 // 返回点=水cell中心, 出生水内**数学保证**)。旧两级阈值随机重投(16试)命中率
 // ≈水域占比, 窄水带(线框宽<图宽1%)近似全败→不出生; 亦无硬编码像素。
 // 场不可用(mask无水)退回旧随机循环。
+// #1955(风主15:0x钦定"水面软边缘也不要出生鱼"): 采样点必须**实心水内**
+// (waterMaskAt>0.99) — 场deep点(raw≥217=0.85)与旧两级阈值(0.72/0.5)都
+// 落在软边blur带=视觉岸线, 全部废弃; 场路径=多探针取场点+实心复检(场点
+// cell中心≠实心时换探针重试, Voronoi自然分布保留); 全域无实心水=不出生。
 bool fishBirthWaterSample(out vec2 xyOut){
     if(waterFieldOk()){
         float wWs = 2.0 * uFishMaskRect.z;
         float wHs = 2.0 * uFishMaskRect.w;
-        vec2 pTry = vec2(uFishMaskRect.x + (rnd() - 0.5) * wWs,
-                         uFishMaskRect.y + (rnd() - 0.5) * wHs);
-        xyOut = waterFieldAt(pTry, true);
-        return true;
+        for(int tF = 0; tF < 8; tF++){
+            vec2 pTry = vec2(uFishMaskRect.x + (rnd() - 0.5) * wWs,
+                             uFishMaskRect.y + (rnd() - 0.5) * wHs);
+            vec2 pFld = waterFieldAt(pTry, true);
+            if(waterMaskAt(pFld) > 0.99){ xyOut = pFld; return true; }
+        }
+        return false;
     }
     float wWs = 2.0 * uFishMaskRect.z;
     float wHs = 2.0 * uFishMaskRect.w;
     float cxS = uFishMaskRect.x, cyS = uFishMaskRect.y;
-    for(int tR = 0; tR < 8; tR++){
+    for(int tR = 0; tR < 16; tR++){
         vec2 pTry = vec2(cxS + (rnd() - 0.5) * wWs, cyS + (rnd() - 0.5) * wHs);
-        if(waterMaskAt(pTry) > 0.72){ xyOut = pTry; return true; }
-    }
-    for(int tR = 0; tR < 8; tR++){
-        vec2 pTry = vec2(cxS + (rnd() - 0.5) * wWs, cyS + (rnd() - 0.5) * wHs);
-        if(waterMaskAt(pTry) > 0.5){ xyOut = pTry; return true; }
+        if(waterMaskAt(pTry) > 0.99){ xyOut = pTry; return true; }
     }
     return false;
 }
@@ -271,6 +276,23 @@ void main(){
         } else if(sp > 0.5){
             float hAngF = rnd() * 6.28318;
             dir = normalize(vec3(cos(hAngF), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
+            // #1955(风主16:41"前几秒鱼游向水面外/天空"瞬态根治): 出生初速
+            // 朝场最近深水点±25°(窄扇保留个体差异; 旧版首试±60°宽扇含朝上
+            // 分量=出生瞬间y冲到椭圆上方169px, 实测t=0即y65=水面外)。
+            // #1955(风主17:33 probe23定案"出生水内→0.3s高速冲出软带→自杀"):
+            // 初速大小减半(180→90px/s, 0.3s位移45px<软带35px内可被v22b
+            // 拦停; 成年后seek快速恢复巡航, 视觉先缓后快=自然)。
+            // mask未激活/场不可用时保持随机(无水语义不变)。
+            if(uWaterMaskActive > 0.5 && waterFieldOk()){
+                vec2 dwE = waterFieldAt(pos.xy, true) - pos.xy;
+                float dwL = length(dwE);
+                if(dwL > 1.0){
+                    vec2 dwN = dwE / dwL;
+                    float aW = atan(dwN.y, dwN.x) + (rnd() - 0.5) * 0.8727;
+                    dir = normalize(vec3(cos(aW), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
+                    sp *= 0.5;
+                }
+            }
         } else if(dot(dir, dir) < 0.01){
             dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: 头朝+X侧影
         }
@@ -703,19 +725,51 @@ void main(){
             // 零rejection=整盘出生在岸上), 且重投全败保留末次出生点(仍在岸上)。
             // 新: mask激活即rejection(≤8次圆盘重投); 全败不出生(归还配额,
             // #8379风主钦定"鱼就不应该在水面mask外出生", 下帧重试; freeList槽
-            // 由帧首defrag全量重建自愈, 零泄漏 — 同mode2/3语义)
+            // 由帧首defrag全量重建自愈(#1766-R6), 零泄漏 — 同mode2/3语义)
+            // #1955(风主14:59亲测+15:0x钦定"水面软边缘也不要出生鱼"): 出生
+            // 阈值0.5→**实心1.0(>0.99)** — mask软边blur带(0~1渐变≈35px)整体
+            // =视觉岸线区, 任何<1.0处出生=画面上在岸上/贴岸; 深水0.85也不够
+            // (仍是软边内15%渗透)。只准实心内域出生; 深水无源(窄浅溪/小水洼
+            // 全soft)由fishBirthWaterSample场fallback(场点+实心复检)兜底,
+            // 全域无实心水=不出生(风主钦定: 软边无鱼优于岸上鱼)。
             if(uWaterMaskActive > 0.5){
-                bool born4 = waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos, bioFwdE, bioLenE);
+                bool born4 = waterMaskAt(pos.xy) > 0.99 && !bioBirthBlocked(pos, bioFwdE, bioLenE);
+                // #1955(风主#8989"改游速/尾摆→销毁刷新→大量出生盘外"): 重投窗口
+                // 记录"水命中但格满" — killType重生期上一批鱼格未释放, 盘∩水重投
+                // 8次全因格满失败 → 旧版无差别fallback全域水域采样=出生点偏移到
+                // 盘外(机主"超出发射半径"实拍153548/153807圆盘外河面+图底一排)。
+                // 修复: 水命中过=发射域有水, 格满是瞬态(死亡格子随kill释放) →
+                // 不出生下帧重试(格释放后自然恢复盘内出生); 只有发射域全旱
+                // (零水命中)才fallback水域保活(窄浅溪语义不变)。
+                bool waterHit4 = waterMaskAt(pos.xy) > 0.99;
                 for(int tR = 0; tR < 8 && !born4; tR++){
                     float aR = rnd()*6.2831853, rR = sqrt(rnd());
                     pos.x = e.posShape.x + cos(aR)*rR*rxS;
                     pos.y = e.posShape.y + sin(aR)*rR*ryS;
                     pos.z = (rnd()*2.0 - 1.0) * rzS;
-                    if(waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos, bioFwdE, bioLenE)) born4 = true;
+                    if(waterMaskAt(pos.xy) > 0.99){
+                        waterHit4 = true;
+                        if(!bioBirthBlocked(pos, bioFwdE, bioLenE)) born4 = true;
+                    }
                 }
-                if(!born4){
+                if(!born4 && waterHit4){
+                    // 水内但格满: 不出生(归还配额, 下帧重试 — 格子随kill释放)
                     if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
                     return;
+                }
+                if(!born4){
+                    vec2 xyF4;
+                    if(fishBirthWaterSample(xyF4)){
+                        pos.xy = xyF4;
+                        pos.z = (rnd()*2.0 - 1.0) * rzS;
+                        if(bioBirthBlocked(pos, bioFwdE, bioLenE)){
+                            if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
+                            return;
+                        }
+                    } else {
+                        if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
+                        return;
+                    }
                 }
             }
         }
@@ -737,23 +791,39 @@ void main(){
         // ≤6→盒内无水时fishBirthWaterSample两级水域采样fallback(与mode3
         // 同源)→bio复检→全败不出生归还配额) — 出生分布优先尊重发射盒,
         // 盒整体旱区时fallback水域保活, 活动域由cs_physics水域约束接管。
-        else if(fishModeS == 0 || fishModeS == 1 || fishModeS == 2){
+        // #1955(风主"出生点必须先检测水面mask"): mode5(全屏/FS系统)并入 —
+        // 旧FS永不设mask=mode5出生分支缺失, 全屏鱼在岸上任意出生; FS侧
+        // mask同步后(uvLocal=false世界系)本分支语义一致(全屏盒=发射盒)。
+        else if(fishModeS == 0 || fishModeS == 1 || fishModeS == 2 || fishModeS == 5){
             if(uWaterMaskActive > 0.5){
                 float sx2 = emitters[em].sizeDir.x;
                 float sy2 = emitters[em].sizeDir.y;
                 float sz2 = emitters[em].sizeDir.z;
-                bool born2 = waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos, bioFwdE, bioLenE);
+                // #1955(风主15:0x钦定): 出生阈值0.5→**实心0.99** — 软边
+                // blur带整体禁出生(同mode4分支), 全败走场fallback
+                bool born2 = waterMaskAt(pos.xy) > 0.99 && !bioBirthBlocked(pos, bioFwdE, bioLenE);
+                // #1955(风主#8989, 同mode4水命中语义): 盒内水命中过但格满=
+                // 重生期瞬态 → 不出生下帧重试, 杜绝fallback偏移到盒外水域
+                bool waterHit2 = waterMaskAt(pos.xy) > 0.99;
                 for(int tR = 0; tR < 6 && !born2; tR++){
                     pos.x = e.posShape.x + (rnd() - 0.5) * sx2;
                     pos.y = e.posShape.y + (rnd() - 0.5) * sy2;
                     pos.z = e.posShape.z + (rnd() - 0.5) * sz2;
-                    if(waterMaskAt(pos.xy) > 0.5 && !bioBirthBlocked(pos, bioFwdE, bioLenE)){ born2 = true; break; }
+                    if(waterMaskAt(pos.xy) > 0.99){
+                        waterHit2 = true;
+                        if(!bioBirthBlocked(pos, bioFwdE, bioLenE)){ born2 = true; break; }
+                    }
                 }
                 // #1915-R2(风主"鱼群角落/边缘聚集"调查实测): 发射盒整体在图外/
                 // 岸上(图域世界±图矩形)时盒内7试全败(waterMaskAt图外恒0) → 旧版
                 // 静默零出生无反馈(80s 0条, 用户挪盒到图外鱼全消失)。兜底: 图内
                 // 水域两级采样(与mode3同源) — 出生点可能偏移盒, 但鱼活着且被
                 // 图边软域(cs_physics #1915-R2)约束回水域, 远好于零出生。
+                if(!born2 && waterHit2){
+                    // 水内但格满: 不出生(下帧重试, 格子随kill释放)
+                    if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
+                    return;
+                }
                 if(!born2){
                     vec2 xyF2;
                     if(fishBirthWaterSample(xyF2)){

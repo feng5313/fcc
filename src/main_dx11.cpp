@@ -3199,6 +3199,11 @@ int main(int argc, char **argv) {
           // 出生至mask激活帧(sidecar发射器恢复早于mask同步, 详见
           // setWaterMaskExpected注释)
           particles::g_particleSystem->setWaterMaskExpected(true);
+          // #1955(风主"出生点必须先检测水面mask"): FS全屏系统(mode5鱼)同源
+          // 冻结 — 旧"FS永不设mask=全域洄游"违反"mask存在=约束"准则, mode5
+          // 鱼出生无检测+物理无约束=出生水外且不回归根因。
+          if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->setWaterMaskExpected(true);
           for (int i = 0; i < 200 && !s_pwStop; i++) {
             if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(2)); // ≤400ms
@@ -3212,6 +3217,14 @@ int main(int argc, char **argv) {
                 fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
                 map.centerX, map.centerY, map.dispW, map.dispH,
                 map.cosR, map.sinR, uvL);
+            // #1955: FS同步(uvLocal=false=世界坐标系; computeFishMaskRect
+            // FullScreen分支center/disp→鱼域换算现成) — 同一mask数据双系统
+            if (particles::g_particleSystemFS)
+              particles::g_particleSystemFS->setWaterMask(
+                  fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                  fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
+                  map.centerX, map.centerY, map.dispW, map.dispH,
+                  map.cosR, map.sinR, false);
             dbgPrint("[Z6c t=%6.0fms] 水面mask已提前同步 res=%d\n", zms(),
                      fxcurvemask::resolution(fxcurvemask::Slot::Ripple));
           } else {
@@ -5512,6 +5525,8 @@ int main(int argc, char **argv) {
         if (anyWater) {
           if (particles::g_particleSystem)
             particles::g_particleSystem->setWaterMaskExpected(true); // #1955: 冻结鱼出生至mask激活
+          if (particles::g_particleSystemFS)   // #1955: FS(mode5鱼)同源冻结
+            particles::g_particleSystemFS->setWaterMaskExpected(true);
           if (particles::g_particleUI && particlesReadyFlag())
             particles::g_particleUI->ensureWaterRippleParticle();  // R6:自动路由
           else {
@@ -5542,13 +5557,27 @@ int main(int argc, char **argv) {
                 fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
                 map.centerX, map.centerY, map.dispW, map.dispH,
                 map.cosR, map.sinR, uvLocal);
+            // #1955(风主"出生点必须先检测水面mask"): FS全屏系统同源mask
+            // (uvLocal=false=世界系) — mode5鱼出生rejection+物理水域约束
+            // 全链生效(旧FS永不设mask=出生水外且不回归根因)
+            if (particles::g_particleSystemFS)
+              particles::g_particleSystemFS->setWaterMask(
+                  fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+                  fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
+                  map.centerX, map.centerY, map.dispW, map.dispH,
+                  map.cosR, map.sinR, false);
           } else {
             particles::g_particleSystem->clearWaterMask();
             // #1955: 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
             // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
             // anyWater块已置true, 此处清false会让鱼在栅格化窗口乱生。
-            if (!anyWater)
+            if (!anyWater) {
               particles::g_particleSystem->setWaterMaskExpected(false);
+              if (particles::g_particleSystemFS) {
+                particles::g_particleSystemFS->clearWaterMask();
+                particles::g_particleSystemFS->setWaterMaskExpected(false);
+              }
+            }
           }
           // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
           if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {
