@@ -22,6 +22,7 @@
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
 #include <algorithm>
+#include <array>    // #1962: applyVariantCounts闭包按值捕获固定数组
 #include <atomic>   // #1778-R6(Z6a): owner线程路由
 #include <climits>  // #1855: INT_MIN (fsIsFsId防护)
 
@@ -267,6 +268,147 @@ static bool pComboInt(const char *label, int *v, int mn, int mx,
   ImGui::PopID();
   pLabelRight(label);
   return changed;
+}
+
+// #1962: 填充类型变体名表 — 内置switch名 + lua注册变体(registry动态域)
+// 合并。renderUI"模型分类"下拉框与"自选"窗口共用(单一数据源)。返回变体
+// 总数(0=无变体域, 仅Rain); variantNames[i]=第i个变体名(已i18n翻译)。
+static int
+fillVariantNames(int typeIdx,
+                 const char *variantNames[kMaxVariantsPerType]) {
+  int variantCount = 0;
+  switch ((ParticleType)typeIdx) {
+  case ParticleType::Leaf: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_leafNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Petal: {
+    for (int i = 0; i < 12; i++)
+      variantNames[i] = _(g_petalNames[i].cn);
+    variantCount = 12;
+    break;
+  }
+  case ParticleType::Snow: { // #1784 鱼群: 5单鱼+5鱼群 (原雪花槽位, 全程序化)
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_fishNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Steam: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_steamNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Smoke: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_smokeNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Hail: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_hailNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Bird: {  // #1679 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/雁阵/海鸥/火烈鸟)
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_birdNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Spark: { // #7913 火星: 10种发光模型(萤火虫并入)
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_sparkNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Rain: {  // 雨: 仅1种纹理, 无模型变体
+    variantCount = 0;
+    break;
+  }
+  case ParticleType::Lightning: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_lightningNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Fire: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_fireNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Firework: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_fireworkNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  case ParticleType::Insect: {
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_insectNames[i].cn);
+    variantCount = 10;
+    break;
+  }
+  default: {
+    const char *defaultNames[] = {_(u8"变体1"), _(u8"变体2"), _(u8"变体3"),
+                                  _(u8"变体4"), _(u8"变体5"), _(u8"变体6"),
+                                  _(u8"变体7"), _(u8"变体8"), _(u8"变体9"),
+                                  _(u8"变体10")};
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = defaultNames[i];
+    variantCount = 10;
+    break;
+  }
+  }
+  // ★#1815(风主#8437) 面板联动: lua注册变体覆盖/追加 —
+  // register_variant 注册的名字(i18n六语言已注入)替换内置名显示;
+  // 动态槽位(vIdx≥内置数, 域上限16)追加; 注册间隙位用通用名兜底。
+  // 每帧读取 → lua运行期注册/改名后面板即时刷新。
+  {
+    const int builtinCount = variantCount; // switch填的内置数(各类型不同)
+    std::vector<std::string> regNames;
+    int regN = ParticleRegistry::instance().getVariantNames(typeIdx, regNames);
+    if (regN > kMaxVariantsPerType) regN = kMaxVariantsPerType;
+    if (regN > variantCount) variantCount = regN;
+    static char s_dynName[kMaxVariantsPerType][24];
+    for (int i = 0; i < variantCount; i++) {
+      bool reg = (i < (int)regNames.size() && !regNames[i].empty());
+      if (reg) {
+        variantNames[i] = _(regNames[i].c_str()); // i18n翻译名
+      } else if (i >= builtinCount) {
+        // 动态区间未注册的间隙位: 通用名(未注册i18n键→_()回显原文)
+        snprintf(s_dynName[i], sizeof(s_dynName[i]), u8"变体%d", i + 1);
+        variantNames[i] = _(s_dynName[i]);
+      }
+      // else: 保留switch内置名(纸片未注册时=default通用名, 零回归)
+    }
+  }
+  return variantCount;
+}
+
+// #1962: 类型最大粒子数上限 — 面板"最大粒子数"滑条/自选窗口数量滑条/
+// createCustomEmitter自选多emitter钳制三源一致(原renderUI内联表提取,
+// 零行为变化; 体积天气上限=性能防护, 注释见createCustomEmitter)
+static int particleCountCapOf(int typeIdx) {
+  if (typeIdx == (int)ParticleType::Firework)
+    return 120;
+  if (typeIdx == (int)ParticleType::Rain)
+    return 80;
+  if (typeIdx == (int)ParticleType::Steam ||
+      typeIdx == (int)ParticleType::Smoke)
+    return 24;
+  if (typeIdx == (int)ParticleType::Lightning)
+    return 6;
+  if (typeIdx == (int)ParticleType::Hail)
+    return 140;
+  if (typeIdx == (int)ParticleType::Fire)
+    return 5;
+  return 300;
 }
 
 ParticleUI *g_particleUI = nullptr;
@@ -815,6 +957,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   paramBounce_ = (tp.bounceFactor > 0.01f) ? tp.bounceFactor : 0.3f;
   paramTexIdx_ = 0;
   paramMeshIdx_ = 0;
+  variantCountN_ = 0; // #1962: 切换类型清自选列表(变体域随类型变化)
   paramAlpha_ = 1.0f;
   useCustomColor_ = false; // #1674: 全量重置禁止上一类型串味 (单模型类型在case内再开)
   paramMass_ = getDefaultMass((ParticleType)typeIdx);
@@ -1717,6 +1860,7 @@ void ParticleUI::renderUI() {
     snapX_ = 0;
     snapY_ = 0;
     emitIconDragging_ = false; // #1682: 面板关闭时复位图标拖拽
+    variantPickOpen_ = false;  // #1962: 面板关闭时关自选窗口
     return;
   }
 
@@ -2302,134 +2446,11 @@ void ParticleUI::renderUI() {
     // 贴图选择 — 按selectedType_显示对应类型变体名称
     {
       const char *variantNames[kMaxVariantsPerType];   // #1873R3: 16→256(动态注册变体域上限)
-      int variantCount = 0;
-      const char *baseLabel = _(u8"默认");
-      switch ((ParticleType)selectedType_) {
-      case ParticleType::Leaf: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_leafNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Petal: {
-        for (int i = 0; i < 12; i++)
-          variantNames[i] = _(g_petalNames[i].cn);
-        variantCount = 12;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Snow: { // #1784 鱼群: 5单鱼+5鱼群 (原雪花槽位, 全程序化)
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_fishNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Steam: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_steamNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Smoke: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_smokeNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Hail: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_hailNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Bird: {  // #1679 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/雁阵/海鸥/火烈鸟)
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_birdNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Spark: { // #7913 火星: 10种发光模型(萤火虫并入)
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_sparkNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Rain: {  // 雨: 仅1种纹理, 无模型变体
-        variantCount = 0;
-        baseLabel = _(u8"标准");
-        break;
-      }
-      case ParticleType::Lightning: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_lightningNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Fire: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_fireNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Firework: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_fireworkNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      case ParticleType::Insect: {
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_insectNames[i].cn);
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      default: {
-        const char *defaultNames[] = {_(u8"变体1"), _(u8"变体2"), _(u8"变体3"),
-                                      _(u8"变体4"), _(u8"变体5"), _(u8"变体6"),
-                                      _(u8"变体7"), _(u8"变体8"), _(u8"变体9"),
-                                      _(u8"变体10")};
-        for (int i = 0; i < 10; i++)
-          variantNames[i] = defaultNames[i];
-        variantCount = 10;
-        baseLabel = _(u8"随机");
-        break;
-      }
-      }
-      // ★#1815(风主#8437) 面板联动: lua注册变体覆盖/追加 —
-      // register_variant 注册的名字(i18n六语言已注入)替换内置名显示;
-      // 动态槽位(vIdx≥内置数, 域上限16)追加到滑条; 注册间隙位用通用名兜底。
-      // 每帧读取 → lua运行期注册/改名后面板即时刷新。
-      {
-        const int builtinCount = variantCount; // switch填的内置数(各类型不同)
-        std::vector<std::string> regNames;
-        int regN = ParticleRegistry::instance().getVariantNames(
-            selectedType_, regNames);
-        if (regN > kMaxVariantsPerType) regN = kMaxVariantsPerType;
-        if (regN > variantCount) variantCount = regN;
-        static char s_dynName[kMaxVariantsPerType][24];
-        for (int i = 0; i < variantCount; i++) {
-          bool reg = (i < (int)regNames.size() && !regNames[i].empty());
-          if (reg) {
-            variantNames[i] = _(regNames[i].c_str()); // i18n翻译名
-          } else if (i >= builtinCount) {
-            // 动态区间未注册的间隙位: 通用名(未注册i18n键→_()回显原文)
-            snprintf(s_dynName[i], sizeof(s_dynName[i]), u8"变体%d", i + 1);
-            variantNames[i] = _(s_dynName[i]);
-          }
-          // else: 保留switch内置名(纸片未注册时=default通用名, 零回归)
-        }
-      }
+      // #1962: 内置switch+registry动态域合并提取到fillVariantNames
+      // (与"自选"窗口共用单一数据源, 零行为变化)
+      int variantCount = fillVariantNames(selectedType_, variantNames);
+      // 随机模式第0项标签: 无变体域(雨)=标准, 其余=随机 (原switch内联语义)
+      const char *baseLabel = (variantCount == 0) ? _(u8"标准") : _(u8"随机");
       int maxIdx = variantCount;
       if (paramTexIdx_ < 0)
         paramTexIdx_ = 0;
@@ -2445,10 +2466,36 @@ void ParticleUI::renderUI() {
         items.reserve((size_t)maxIdx + 1);
         items.push_back(baseLabel);
         for (int i = 0; i < maxIdx; i++) items.push_back(variantNames[i]);
-        pComboInt(TI(u8"模型分类", "##tex").c_str(), &paramTexIdx_, 0,
+        pComboInt(TI(u8"分类", "##tex").c_str(), &paramTexIdx_, 0,
                   maxIdx, items.data());
       }
       ImGui::EndDisabled();
+      // #1962: 模型自选按钮 — 分类=随机且变体数>1时显示于下拉框右侧;
+      // 点击打开自选窗口(每变体数量滑条, 全0=随机模式)
+      if (paramTexIdx_ == 0 && maxIdx > 1) {
+        // 自选列表长度对齐当前变体域(lua运行期注册可变, 多截少补0)
+        if (variantCountN_ > maxIdx)
+          variantCountN_ = maxIdx;
+        if (variantCountN_ < maxIdx) {
+          for (int i = variantCountN_; i < maxIdx; i++)
+            variantCounts_[i] = 0;
+          variantCountN_ = maxIdx;
+        }
+        ImGui::SameLine(0, uiPx(6));
+        if (ImGui::Button(TI(u8"自选", "##vpick").c_str())) {
+          // 窗口初值=持久化自选数据(无则全0)
+          variantPickBufN_ = maxIdx;
+          for (int i = 0; i < maxIdx; i++)
+            variantPickBuf_[i] =
+                (i < variantCountN_) ? (std::max)(variantCounts_[i], 0) : 0;
+          variantPickOpen_ = true;
+          variantPickPlaced_ = false; // 重新定位(主面板可能已移动)
+        }
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s",
+                            _(u8"自选各分类的粒子数量; 全部为0时随机"));
+      }
+      // 自选窗口(主面板内容渲染完后于独立小窗口绘制, 见renderUI末尾)
       // 切换模型分类: 与"恢复默认"按钮走完全相同的代码路径
       if (paramTexIdx_ != prevTexIdx) {
         const int keepType = selectedType_;
@@ -2774,24 +2821,13 @@ void ParticleUI::renderUI() {
       const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
       // #1670: UI上限与 createCustomEmitter 加载上限逐类型一致 —
       // 面板所见=持久化所存=重启所见 (体积天气上限=性能防护, 注释见 createCustomEmitter)
-      int countMax = 300;
-      {
-        ParticleType cpt = (ParticleType)selectedType_;
-        if (isFw)
-          countMax = 120;
-        else if (cpt == ParticleType::Rain)
-          countMax = 80;
-        else if (cpt == ParticleType::Steam || cpt == ParticleType::Smoke)
-          countMax = 24;
-        else if (cpt == ParticleType::Lightning)
-          countMax = 6;
-        else if (cpt == ParticleType::Hail)
-          countMax = 140;
-        else if (cpt == ParticleType::Fire)
-          countMax = 5;
-      }
+      // #1962: 上限表提取到particleCountCapOf(与自选窗口/多emitter钳制同源)
+      int countMax = particleCountCapOf(selectedType_);
+      // #1962: 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
+      const bool vpickActive = variantPickActiveNow();
       if (particleCount_ > countMax)
         particleCount_ = countMax;
+      ImGui::BeginDisabled(vpickActive);
       if (pSliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1,
                      countMax)) {
         // 原地更新已有emitter的maxParticles, 不重建emitter
@@ -2806,6 +2842,10 @@ void ParticleUI::renderUI() {
           }
         }
       }
+      ImGui::EndDisabled();
+      if (vpickActive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s",
+                          _(u8"自选模式下数量由「自选」窗口逐分类管理"));
       if (isFw && pSliderWasHovered())
         ImGui::SetTooltip(
             "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
@@ -3422,6 +3462,17 @@ void ParticleUI::renderUI() {
         memcpy(panelPushShadow_.f, sf, sizeof(sf));
         memcpy(panelPushShadow_.i, si2, sizeof(si2));
       int nEm = (int)emitterIds_.size();
+      // #1962: 自选模式 — maxParticles/emitRate按各emitter变体的自选数量
+      // 分配(按em.textureIndex查variantCounts_表), 禁止均分覆写创建时分配
+      bool vpick = variantPickActiveNow();
+      int vpickTotal = 0;
+      if (vpick) {
+        for (int i = 0; i < variantCountN_; i++)
+          vpickTotal += (std::max)(variantCounts_[i], 0);
+        if (vpickTotal <= 0)
+          vpick = false; // 防御(ActiveNow已保证非全0)
+      }
+      const int vpickCap = particleCountCapOf(selectedType_);
       for (int id : emitterIds_) {
         EmitterConfig *emp = emById(id); // #1855: 路由
         if (!emp)
@@ -3432,8 +3483,17 @@ void ParticleUI::renderUI() {
         em.lifeOverride = paramLife_;
         em.speedOverride = paramSpeed_;
         em.massOverride = paramMass_;
-        em.emitRate = paramEmitRate_;
-        em.maxParticles = std::max(particleCount_ / nEm, 1);
+        if (vpick && em.textureIndex >= 0 &&
+            em.textureIndex < variantCountN_ &&
+            variantCounts_[em.textureIndex] > 0) {
+          // 自选emitter: 数量/发射率=该变体占比(与createCustomEmitter同式)
+          int qty = variantCounts_[em.textureIndex];
+          em.maxParticles = std::clamp(qty, 1, vpickCap);
+          em.emitRate = paramEmitRate_ * (float)qty / (float)vpickTotal;
+        } else {
+          em.emitRate = paramEmitRate_;
+          em.maxParticles = std::max(particleCount_ / nEm, 1);
+        }
         // v38: useCustomColor_关闭 或随机模型 → hue=-1 哨兵 → GPU用默认色
         // 昆虫锁定变体 + INI colorEnabled=true: 强制自定义色;
         // 此时若用户从未改色(useCustomColor_关闭, paramHue_为其它类型/旧档残留的stale值),
@@ -3800,6 +3860,9 @@ void ParticleUI::renderUI() {
 
   ImGui::End();
 
+  // #1962: 模型自选窗口(独立小窗口, 主面板之后渲染; 面板矩形已就绪供定位)
+  renderVariantPicker();
+
   // ── #1682/#7949: 固定发射位置十字星图标 — 全部固定位置slot同时显示 ──
   // (面板关闭时renderUI早退, 不走这里)
   if (isEmitIconVisible()) {
@@ -4017,6 +4080,11 @@ ParticleSettings ParticleUI::getSettings() const {
   s.lightDirStr = lightDirStr_;
   s.envAmbientCoef = envAmbientCoef_;
   s.stardustEnabled = stardustEnabled_;
+  // #1962: 模型自选列表
+  s.variantCountN = variantCountN_;
+  if (variantCountN_ > 0)
+    memcpy(s.variantCounts, variantCounts_,
+           sizeof(int) * (size_t)variantCountN_);
   return s;
 }
 
@@ -4086,6 +4154,11 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   lightDirStr_ = s.lightDirStr;
   envAmbientCoef_ = s.envAmbientCoef;
   stardustEnabled_ = s.stardustEnabled;
+  // #1962: 模型自选列表(长度钳到容量; 面板打开时=持久化数据)
+  variantCountN_ = std::clamp(s.variantCountN, 0, (int)kMaxVariantsPerType);
+  if (variantCountN_ > 0)
+    memcpy(variantCounts_, s.variantCounts,
+           sizeof(int) * (size_t)variantCountN_);
   if (s.selectedType == (int)ParticleType::Lightning && s.glowR == 0.2196f &&
       s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
     float gh = std::fmod(s.vfxE, 360.0f);
@@ -4120,6 +4193,128 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
       glowB_ = X + M;
     }
   }
+}
+
+// #1962: 应用自选列表 — 写面板镜像+清场+重建当前slot发射器。整包闭包
+// 路由owner原子执行(同switchVariant #8354竞态防护: 写→清场→重建无窗口)。
+// n<=0或全0=清空(回随机模式); 持久化由renderUI auto-save下一帧自动写盘
+// (getSettings携带列表, operator!=触发saveToJson)。
+void ParticleUI::applyVariantCounts(const int *counts, int n) {
+  std::array<int, kMaxVariantsPerType> buf{};
+  int nn = std::clamp(n, 0, (int)kMaxVariantsPerType);
+  bool any = false;
+  for (int i = 0; i < nn; i++) {
+    buf[(size_t)i] = (std::max)(counts[i], 0);
+    if (buf[(size_t)i] > 0)
+      any = true;
+  }
+  if (!any)
+    nn = 0; // 全0归一化为空列表(=随机模式, 存储干净)
+  auto apply = [this, buf, nn]() {
+    variantCountN_ = nn;
+    if (nn > 0)
+      memcpy(variantCounts_, buf.data(), sizeof(int) * (size_t)nn);
+    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+    rebuildCurrentSlotEmitter();
+    currentPreset_ = -1;
+  };
+  if (!onParticleOwnerThread() && particleRouteActive())
+    particleRunOnOwner(apply);
+  else
+    apply();
+}
+
+// #1962: 模型自选窗口 — "分类"=随机时"自选"按钮弹出的独立小窗口。
+// 每分类一行数量滑条(0~类型上限, 带左右微调按钮); ≤12行窗口自适应高度,
+// >12行列表区固定12行高+滚动条; 底部居中"取消"(恢复全0=回随机模式)与
+// "确定"(应用列表; 持久化经auto-save自动写图片json)。
+// 列表数据源=fillVariantNames(内置名+lua register_variant动态域合并,
+// 运行期注册/改名/注销每帧即时刷新 — 零硬编码, 支持扩展)。
+void ParticleUI::renderVariantPicker() {
+  if (!variantPickOpen_)
+    return;
+  // 数据源: 与"分类"下拉框同款(内置+registry动态域, 每帧刷新支持lua扩展)
+  const char *variantNames[kMaxVariantsPerType];
+  int variantCount = fillVariantNames(selectedType_, variantNames);
+  int countMax = (std::max)(particleCountCapOf(selectedType_), 1);
+  // 列表为空/单分类: 按钮本不该可见(防御直接关闭)
+  if (variantCount <= 1) {
+    variantPickOpen_ = false;
+    return;
+  }
+  // lua运行期注册/注销变体 → 编辑缓冲对齐当前列表长度(多补0/少截断)
+  if (variantPickBufN_ != variantCount) {
+    if (variantCount > variantPickBufN_)
+      for (int i = variantPickBufN_; i < variantCount; i++)
+        variantPickBuf_[i] = 0;
+    variantPickBufN_ = variantCount;
+  }
+  const float pickW = uiPx(320.0f);
+  // 打开时定位: 主面板右侧(超屏则左侧), 顶对齐面板
+  if (!variantPickPlaced_) {
+    variantPickPlaced_ = true;
+    float px = panelRight_ + uiPx(8.0f);
+    float sw = g_viewer.screenW > 0 ? (float)g_viewer.screenW : 1920.0f;
+    if (px + pickW > sw - 8.0f)
+      px = (std::max)(8.0f, panelLeft_ - pickW - uiPx(8.0f));
+    variantPickX_ = px;
+    variantPickY_ = panelTop_;
+    ImGui::SetNextWindowPos(ImVec2(variantPickX_, variantPickY_),
+                            ImGuiCond_Always);
+  }
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
+                           ImGuiWindowFlags_AlwaysAutoResize |
+                           ImGuiWindowFlags_NoSavedSettings;
+  if (!ImGui::Begin(_(u8"模型自选"), nullptr, flags)) {
+    ImGui::End();
+    return;
+  }
+  // 列表区: ≤12行窗口自适应; >12行固定12行高+滚动条
+  const int listMaxRows = 12;
+  const bool scrolled = variantPickBufN_ > listMaxRows;
+  if (scrolled) {
+    float rowH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+    // 12行净高(末行间距不算) + 上下FramePadding
+    float listH = rowH * (float)listMaxRows - ImGui::GetStyle().ItemSpacing.y
+                  + ImGui::GetStyle().FramePadding.y * 2.0f;
+    ImGui::BeginChild("##vpicklist", ImVec2(0.0f, listH), true);
+  }
+  char rowLabel[128];
+  for (int i = 0; i < variantPickBufN_; i++) {
+    snprintf(rowLabel, sizeof(rowLabel), "%s##vc%d",
+             variantNames[i] ? variantNames[i] : "", i);
+    pSliderInt(rowLabel, &variantPickBuf_[i], 0, countMax, "%d");
+  }
+  if (scrolled)
+    ImGui::EndChild();
+  // 底部居中: "取消"(恢复全0) / "确定"(应用+持久化)
+  ImGui::Separator();
+  {
+    const char *cancelTxt = _(u8"取消");
+    const char *okTxt = _(u8"确定");
+    float btnPad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    float wCancel = ImGui::CalcTextSize(cancelTxt).x + btnPad + uiPx(16.0f);
+    float wOk = ImGui::CalcTextSize(okTxt).x + btnPad + uiPx(16.0f);
+    float bw = (std::max)(wCancel, wOk);
+    float spacing = ImGui::GetStyle().ItemSpacing.x;
+    float avail = ImGui::GetWindowSize().x;
+    float cx = (avail - (bw * 2.0f + spacing)) * 0.5f;
+    if (cx < 0.0f)
+      cx = 0.0f;
+    ImGui::SetCursorPosX(cx);
+    if (ImGui::Button(cancelTxt, ImVec2(bw, 0))) {
+      for (int i = 0; i < variantPickBufN_; i++)
+        variantPickBuf_[i] = 0;
+      applyVariantCounts(variantPickBuf_, variantPickBufN_); // 恢复全0=随机
+      variantPickOpen_ = false;
+    }
+    ImGui::SameLine(0.0f, spacing);
+    if (ImGui::Button(okTxt, ImVec2(bw, 0))) {
+      applyVariantCounts(variantPickBuf_, variantPickBufN_);
+      variantPickOpen_ = false;
+    }
+  }
+  ImGui::End();
 }
 
 void ParticleUI::applyEmitterPose(const ParticleSettings &s,
@@ -4906,6 +5101,54 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   bool toFs = (s.emitPositionMode == 5 && g_particleSystemFS &&
                selType != (int)ParticleType::Ripple &&
                selType != (int)ParticleType::Splash);
+  // #1962: 模型自选 — 模型分类=随机(paramTexIdx==0)+自选列表非全0:
+  // 每非0变体独立emitter(textureIndex=变体, maxParticles=自选数量按类型
+  // cap钳制, emitRate按数量占比分配 — 短寿命粒子稳态分布∝数量, 常驻型
+  // 由maxParticles精确控量)。昆虫按变体INI经典色(per-variant, 与指定该
+  // 变体的颜色语义一致)。变体域口径=registry variantDomainCount(与面板
+  // 下拉框同源)。全0/无数据 → 落到下方原单emitter随机模式(零回归)。
+  if (s.paramTexIdx == 0 && s.variantCountN > 0) {
+    int dom = ParticleRegistry::instance().variantDomainCount(selType);
+    int vcEff = (std::min)(s.variantCountN, dom);
+    int total = 0;
+    for (int i = 0; i < vcEff; i++)
+      total += (std::max)(s.variantCounts[i], 0);
+    if (total > 0) {
+      const int cap = particleCountCapOf(selType);
+      for (int v = 0; v < vcEff; v++) {
+        int qty = (std::max)(s.variantCounts[v], 0);
+        if (qty <= 0)
+          continue;
+        EmitterConfig ev = e; // 拷贝完整基础配置(pose/物理/vfx/类型硬钳定后)
+        ev.textureIndex = v;
+        ev.maxParticles = std::clamp(qty, 1, cap);
+        ev.emitRate = e.emitRate * (float)qty / (float)total;
+        // 昆虫per-variant强制色: INI colorEnabled=true → 变体经典色(未开
+        // 自定义色时)/面板自定义色; 未启用 → 贴图色(hue=-1哨兵)
+        if (selType == (int)ParticleType::Insect) {
+          const auto &ic = InsectConfigManager::instance().get(v);
+          if (ic.colorEnabled) {
+            if (!s.useCustomColor) {
+              ev.colorHue = ic.colorHue;
+              ev.colorSaturation = ic.colorSat;
+              ev.colorLightness = ic.colorLit;
+            } // else: 保持e的面板自定义色(paramHue/Sat/Lit)
+          } else {
+            ev.colorHue = -1.0f;
+            ev.colorSaturation = -1.0f;
+            ev.colorLightness = -1.0f;
+          }
+        }
+        if (toFs) {
+          ev.emitPositionMode = 5; // #1873: FS路由发射器必须携带mode=5
+          outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(ev)));
+        } else {
+          outIds.push_back(g_particleSystem->addEmitter(ev));
+        }
+      }
+      return;
+    }
+  }
   if (toFs) {
     // #1873(风主#8774"直接运行不显示粒子"根治): FS路由发射器必须携带
     // emitPositionMode=5 — 面板路径applyEmitterPoseFS按em.emitPositionMode

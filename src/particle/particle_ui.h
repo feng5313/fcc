@@ -9,6 +9,7 @@
 #include "particle_system.h"
 #include "particle_textures.h"
 #include <cstdint>
+#include <cstring>   // #1962: operator== memcmp(variantCounts)
 #include <functional>   // #1778-R6(Z6a): owner线程路由
 #include <map>
 #include <memory>       // #1778-R6(Z6a): SceneSnap shared_ptr
@@ -119,6 +120,13 @@ struct ParticleSettings {
   float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
   // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
   bool stardustEnabled = false;
+  // #1962: 模型自选数量列表 — 模型分类=随机(paramTexIdx==0)时"自选"窗口
+  // 编辑的每变体粒子数量(0~类型上限)。variantCountN=有效长度(≤变体域);
+  // 空/全0=随机模式(零回归)。固定数组而非vector: 主线程(面板写/序列化读)
+  // 与owner线程(rebuild读)并发访问无堆重分配UB, 元素级原子读写与本项目
+  // 标量成员宽松一致语义相同(见renderUI auto-save/owner路由注释)
+  int variantCounts[kMaxVariantsPerType] = {};
+  int variantCountN = 0;
 };
 
 // #1762R20: 字段级相等比较 — memcmp比较含bool后padding垃圾字节(实测byte1-3/
@@ -163,7 +171,11 @@ inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
          a.lightDirPitch == b.lightDirPitch &&
          a.lightDirStr == b.lightDirStr &&
          a.envAmbientCoef == b.envAmbientCoef &&
-         a.stardustEnabled == b.stardustEnabled;
+         a.stardustEnabled == b.stardustEnabled &&
+         a.variantCountN == b.variantCountN &&
+         (a.variantCountN <= 0 ||
+          memcmp(a.variantCounts, b.variantCounts,
+                 sizeof(int) * (size_t)a.variantCountN) == 0);
 }
 inline bool operator!=(const ParticleSettings &a, const ParticleSettings &b) {
   return !(a == b);
@@ -483,6 +495,18 @@ private:
   // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
   bool stardustEnabled_ = false;
 
+  // #1962: 模型自选 — 随机模式下每变体粒子数量的面板镜像
+  // (variantCountN_=0=无自选数据=随机模式; 与ParticleSettings.variantCounts
+  // 经getSettings/setMembersFromSettings同步; 主线程写/owner读宽松一致)
+  int variantCounts_[kMaxVariantsPerType] = {};
+  int variantCountN_ = 0;
+  // 自选窗口状态 (renderUI主线程独占)
+  bool variantPickOpen_ = false;  // 窗口打开
+  bool variantPickPlaced_ = false; // 窗口首次定位完成(ImGuiCond_Once手动控制)
+  int variantPickBuf_[kMaxVariantsPerType] = {}; // 编辑缓冲(打开时=持久化数据)
+  int variantPickBufN_ = 0;       // 缓冲有效长度(=当前类型变体数)
+  float variantPickX_ = 0, variantPickY_ = 0; // 首次定位坐标(主面板右侧)
+
   // 昆虫鼠标交互
   float mouseAttract_ =
       -0.2f; // 吸引强度 -1~1 (负=驱散, 正=吸引; 默认-0.2=轻排斥)
@@ -591,6 +615,22 @@ private:
   void applyCustomParamsToEmitters(
       const std::vector<int> &ids);    // 将自定义参数应用到指定emitter列表
   void applyAnisoDefaults(int typeIdx, int texIdx); // 各向异性/法线贴图默认值恢复 (切换模型/恢复默认共用)
+  // #1962: 模型自选窗口渲染 (renderUI主面板之后调用, 主线程) —
+  // 列表数据源=fillVariantNames(内置+registry动态域合并, 支持扩展),
+  // 数量上限=particleCountCapOf(与面板"最大粒子数"滑条一致)
+  void renderVariantPicker();
+  // #1962: 应用自选列表到当前slot — 写面板镜像+清场+重建发射器
+  // (整包闭包路由owner原子执行, 同switchVariant竞态防护; n<=0或全0=清空回随机)
+  void applyVariantCounts(const int *counts, int n);
+  // #1962: 自选模式激活(分类=随机且自选列表有非0项) — UI禁用/防覆写判定
+  bool variantPickActiveNow() const {
+    if (paramTexIdx_ != 0 || variantCountN_ <= 0)
+      return false;
+    for (int i = 0; i < variantCountN_; i++)
+      if (variantCounts_[i] > 0)
+        return true;
+    return false;
+  }
 
 public:
   // #1815: 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回

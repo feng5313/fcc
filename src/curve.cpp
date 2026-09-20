@@ -1116,6 +1116,19 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.lightDirStr   = pj.value("lightDirStr", ps.lightDirStr);
     ps.envAmbientCoef = pj.value("envAmbientCoef", ps.envAmbientCoef);
     ps.stardustEnabled = pj.value("stardustEnabled", ps.stardustEnabled);
+    // #1962: 模型自选数量列表(旧档无字段=随机模式; 负值钳0/长度截断到容量)
+    if (pj.contains("variantCounts") && pj["variantCounts"].is_array()) {
+      const auto &vcArr = pj["variantCounts"];
+      int n = (int)vcArr.size();
+      if (n > (int)particles::kMaxVariantsPerType)
+        n = (int)particles::kMaxVariantsPerType;
+      for (int i = 0; i < n; i++) {
+        const auto &e = vcArr[(size_t)i];
+        ps.variantCounts[i] =
+            (e.is_number_integer() && e.get<int>() > 0) ? e.get<int>() : 0;
+      }
+      ps.variantCountN = n;
+    }
     return ps;
 }
 
@@ -1356,6 +1369,14 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
     p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
     p["envAmbientCoef"] = round6(ps.envAmbientCoef);
     p["stardustEnabled"] = ps.stardustEnabled;
+    // #1962: 模型自选数量列表(仅非空时写; 全0=随机模式不写字段省空间)
+    if (ps.variantCountN > 0) {
+      json vcArr = json::array();
+      for (int i = 0; i < ps.variantCountN &&
+                      i < (int)particles::kMaxVariantsPerType; i++)
+        vcArr.push_back(ps.variantCounts[i]);
+      p["variantCounts"] = std::move(vcArr);
+    }
     pArr.push_back(std::move(p));
   }
   return pArr;

@@ -1400,6 +1400,11 @@
   "star.check_failed": "Prüfung fehlgeschlagen (später erneut versuchen)",
   "star.need_token": "Zuerst ein GitHub-Token konfigurieren",
   "资源管理器缩略图": "Explorer-Miniaturansichten",
-  "在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图": "Miniaturansichten der von fcc unterstützten Formate (Bilder/Videos/Musik/3D-Modelle) im Windows-Explorer anzeigen"
+  "在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图": "Miniaturansichten der von fcc unterstützten Formate (Bilder/Videos/Musik/3D-Modelle) im Windows-Explorer anzeigen",
+  "分类": "Klasse",
+  "自选": "Auswahl",
+  "模型自选": "Modellauswahl",
+  "自选各分类的粒子数量; 全部为0时随机": "Partikelanzahl pro Klasse; alle 0 = zufällig",
+  "自选模式下数量由「自选」窗口逐分类管理": "Die Anzahl wird pro Klasse im Auswahl-Fenster verwaltet"
  }
 }

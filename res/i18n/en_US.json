@@ -1432,6 +1432,11 @@
   "star.check_failed": "Check failed (retry later)",
   "star.need_token": "Configure a GitHub token first",
   "资源管理器缩略图": "Explorer thumbnails",
-  "在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图": "Show thumbnails for fcc-supported formats (images/videos/music/3D models) in Windows File Explorer"
+  "在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图": "Show thumbnails for fcc-supported formats (images/videos/music/3D models) in Windows File Explorer",
+  "分类": "Class",
+  "自选": "Pick",
+  "模型自选": "Model Picks",
+  "自选各分类的粒子数量; 全部为0时随机": "Set particle count per class; all zero = random",
+  "自选模式下数量由「自选」窗口逐分类管理": "Count is managed per class in the Pick window"
  }
 }
