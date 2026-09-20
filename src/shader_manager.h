@@ -138,4 +138,47 @@ int markGroupDirty(const char* group);
 /// 返回成功注册的注入条数 (root 缺失返回 -1; 空文件跳过不注册)。
 int loadInjectSnippets();
 
+// ----------------------------------------------------------------------------
+// #1960(风主"改一个粒子shader后启动显示必须≤2秒"): last-good 源码快照。
+//
+// 背景: source-first 模式下改粒子 shader → 新源码在驱动 GLCache 无命中 →
+// 冷编译(实测 66KB cs_emit ~12s, 397KB cs_physics 更久)卡在 initParticleUI
+// 关键路径 = 启动显示被推到十几~几十秒。稳态(缓存热)显示仅 ~1.1s。
+//
+// 机制(与 #1939 base-first 同哲学, 推广到文件级):
+//   1. 不变式: **快照内容 = 最后一次成功完成 base init 的源码集**(启动
+//      init以抑制注入的base形态编译) → serve 快照时 init 的 base 编译在
+//      驱动 GLCache 必然命中 → 秒级显示。因此快照唯一推进点 =
+//      ParticleSystem::init 成功(此刻构建所用源码); adoptReloadProgs 成功
+//      **不**推进(adopt构建注入版变体, 该源码的base变体可能从未编译,
+//      推进=下次启动base冷编译, 实测12s卡启动)。整集原子换目录写盘
+//      (防半新半旧混合集的 SSBO 布局错配)。
+//   2. 启动期 initParticleUI 前 serveLastGood(true): particle/ 下源码与快照
+//      不一致时, getSource/getSourceCopy 返回**快照内容**; entry 记
+//      servedStale。无快照/无差异=正常路径零动作。
+//   3. init 成功后 serveLastGood(false): 恢复真实源码并标 dirty(静默语义:
+//      成功不toast — 该重建在内容收敛前每次启动都会发生) → 既有热重载
+//      管线(watcher→bg GL线程→buildReloadProgs→adoptReloadProgs)后台冷编
+//      新版 + 无缝换装(失败保留旧程序+报错)。新版内容直到经历一次 base
+//      init(如 --gen-shader-cache 或 快照文件缺失自愈) 才并入快照。
+//   4. init 失败分支同样 disengage → pump 重试用真实源码重init(自愈)。
+// ----------------------------------------------------------------------------
+
+/// 落盘/推进 last-good 快照: 把当前已加载的 particle/ 源码(entry.content,
+/// 含#include展开结果)整集原子写入快照目录。内容与现存快照一致时零写入
+/// (常规启动不产生IO)。servedStale 的 entry 跳过(快照服役中=即快照内容)。
+/// 仅应在 ParticleSystem::init 成功后调用(见上方不变式)。
+/// 返回快照覆盖的文件数(0=无可快照内容/无变化)。
+int snapshotLastGood();
+
+/// 启动期快照服役开关。
+///   on=true : 之后加载(及已加载)的 particle/ 源码改用快照内容(仅当快照
+///             存在且**展开后内容**不同 — 与编译所见同构, #include不误报)。
+///             返回已加载且被覆盖的文件数(启动首调通常0; 实际变更数看off)。
+///   on=false: 恢复真实源码(重读盘), 内容确有差异的 entry 标 dirty(静默
+///             派发语义) → 下一轮 pollEvents 收组派发热重载; 返回内容确
+///             有差异的文件数(精确, 供日志/诊断)。
+/// 任意线程可调(内部互斥; 粒子 worker 线程典型)。
+int serveLastGood(bool on);
+
 } // namespace shaderMgr

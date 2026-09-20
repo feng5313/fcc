@@ -3076,10 +3076,17 @@ int main(int argc, char **argv) {
         // #1939(R4): RC2b"init前等lua扫描"块已删 — base-first下init建基础版
         // 不依赖注入落地(注入版由part2后后台线程补编译adopt), 等待只会
         // 白白拖慢启动(实测扫描~190ms, 慢机2.5s上限)。
+        // #1960(风主"改一个粒子shader后启动显示必须≤2秒"): last-good先行 —
+        // 盘上粒子源码与上次成功构建快照不一致时, init期间getSource返回
+        // 快照源码(驱动GLCache必热, 免12s+冷编译卡关键路径), 显示秒级达成;
+        // init成功后disengage切回真实源码(日志报精确变更数), 由热重载管线
+        // (watcher→bg GL线程→adopt)后台冷编新版无缝换装(失败保留旧+报错)。
+        shaderMgr::serveLastGood(true);
         bool ok = (imgl3wInit() == 0 &&
                    particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
         if (!ok) {
           dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+          shaderMgr::serveLastGood(false);   // #1960: 恢复真实源码(pump重试不再走快照)
           glfwMakeContextCurrent(nullptr);
           glfwDestroyWindow(win);   // worker自毁(创建线程=本线程)
           s_partAsync.store(3);     // pump见3重置(s_partAsyncCtx恒null, 不重复销毁)
@@ -3089,6 +3096,16 @@ int main(int argc, char **argv) {
         s_particleInitDone = true;
         s_partAsync.store(2);
         dbgPrint("[Z6c t=%6.0fms] GL就绪(initParticleUI完成)\n", zms());
+        // #1960: init成功 → 切回真实源码并标dirty, watcher收组派发热重载
+        // 后台编译新版(启动静默期/在飞保护已有); 首帧A/B哑帧用已建快照程序
+        // 照常渲染, 显示不受影响。返回值=内容确有变化的文件数(展开后精确
+        // 比对; 0=稳态无变化, 无任何额外动作)。
+        {
+          int nReal = shaderMgr::serveLastGood(false);
+          if (nReal > 0)
+            dbgPrint("[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
+                     zms(), nReal);
+        }
         // ===== Z6c-v2 part1: 出鱼前置链(worker自执行, 不经pump投递) =====
         // Z6b gate: JIT锁GPU期间延迟SetWindowRgn(DWM同步卡1.7s, #8350实测)
         setHitRgnDeferred(true);

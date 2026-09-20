@@ -56,6 +56,11 @@ struct ShaderEntry {
     bool injectDirty = false;     // 注入变化待重建 (#1822: 独立于文件 mtime)
     // #8857: 本轮待报事件的内容变化文件 (pollEvents收集后清除)
     bool contentChanged = false;
+    // #1960: last-good 服役标记 — serveLastGood(true) 期间本 entry 的
+    // content 被快照内容覆盖(驱动GLCache必热的旧版); disengage 时重读
+    // 真实源码并标 dirty 走热重载后台换装。mtime/size 始终记录真实文件
+    // → 服役期 detectLocked 不会误派发。
+    bool servedStale = false;
     // #include 依赖 (#1797 common库): 展开时引用的文件 (含递归), 热重载需检测
     struct Dep {
         std::string relPath;
@@ -77,6 +82,9 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
+// #1960: last-good 快照服役开关 (g_mutex 保护) — true 期间 particle/ 源码
+// 加载后用快照内容覆盖(见 reloadEntryLocked)。
+bool g_serveLastGood = false;
 std::atomic<unsigned> g_version{0};
 int g_reloadCount = 0;
 double g_lastPollTime = 0.0;
@@ -395,6 +403,100 @@ static double nowSec() {
 #endif
 }
 
+// ------------------------------------------------ #1960: last-good 快照 IO
+// 快照目录: <exe>\.cache\shader_lkg\<relPath 同构镜像> (与 GL shader cache
+// 同级 .cache 下, 随构建产物生命周期, 不污染仓库)。
+// 写入采用 整集→tmp目录→换名 原子替换(防半新半旧混合集被下次启动服役 —
+// cs_physics/cs_emit 的 SSBO struct 布局要求跨文件严格一致, 混合集=运行期
+// 数据错配)。
+static std::string utf8ToWide(const std::string& utf8, std::wstring& out) {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return "MultiByteToWideChar failed";
+    out.assign(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), wlen);
+    if (!out.empty() && out.back() == L'\0') out.pop_back();
+    return std::string();
+}
+
+static bool ensureDirRecursive(const std::string& utf8Dir) {
+#ifdef _WIN32
+    std::wstring w;
+    if (!utf8ToWide(utf8Dir, w).empty()) return false;
+    if (CreateDirectoryW(w.c_str(), nullptr)) return true;
+    return GetLastError() == ERROR_ALREADY_EXISTS;
+#else
+    return mkdir(utf8Dir.c_str(), 0755) == 0 || errno == EEXIST;
+#endif
+}
+
+static bool removeDirRecursive(const std::string& utf8Dir) {
+#ifdef _WIN32
+    std::wstring w;
+    if (!utf8ToWide(utf8Dir, w).empty()) return false;
+    // 递归删除: shlwapi PathIsDirectoryW + RemoveDirectoryW 只对空目录,
+    // 深目录先枚举清空 (快照仅两级: <lkg>/particle/*.glsl, 手动枚举足够)
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((w + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.cFileName == std::wstring(L".") || fd.cFileName == std::wstring(L".."))
+                continue;
+            std::wstring child = w + L"\\" + fd.cFileName;
+            DWORD attrs = fd.dwFileAttributes;
+            if (attrs & FILE_ATTRIBUTE_READONLY)
+                SetFileAttributesW(child.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+                std::string childU;
+                int n = WideCharToMultiByte(CP_UTF8, 0, child.c_str(), -1,
+                                            nullptr, 0, nullptr, nullptr);
+                if (n > 0) {
+                    childU.resize(n - 1);
+                    WideCharToMultiByte(CP_UTF8, 0, child.c_str(), -1,
+                                        childU.data(), n, nullptr, nullptr);
+                    removeDirRecursive(childU);
+                }
+            } else {
+                DeleteFileW(child.c_str());
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return RemoveDirectoryW(w.c_str()) != 0 || GetLastError() == ERROR_FILE_NOT_FOUND;
+#else
+    std::string cmd = "rm -rf '" + utf8Dir + "'";
+    return system(cmd.c_str()) == 0;
+#endif
+}
+
+static bool writeFileUtf8(const std::string& utf8Path, const std::string& content) {
+#ifdef _WIN32
+    std::wstring w;
+    if (!utf8ToWide(utf8Path, w).empty()) return false;
+    HANDLE h = CreateFileW(w.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    bool ok = content.empty() ||
+              WriteFile(h, content.data(), (DWORD)content.size(), &wr, nullptr);
+    CloseHandle(h);
+    return ok && (content.empty() || wr == (DWORD)content.size());
+#else
+    FILE* fp = fopen(utf8Path.c_str(), "wb");
+    if (!fp) return false;
+    size_t wr = content.empty() ? 0 : fwrite(content.data(), 1, content.size(), fp);
+    fclose(fp);
+    return wr == content.size();
+#endif
+}
+
+// 快照基目录 (<exe>/.cache/shader_lkg)。exe 目录不可用时返回空=功能关闭。
+static std::string snapshotBaseDir() {
+    std::string exe = exeDirUtf8();
+    if (exe.empty()) return std::string();
+    normalizeSlashes(exe);
+    return exe + "/.cache/shader_lkg";
+}
+
 // init 的加锁版本 (调用方已持有 g_mutex)
 static void initLocked() {
     if (g_inited) return;
@@ -554,6 +656,22 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     e.size = sz;
     e.loaded = true;
     g_contentGen++;   // #1822: 内容代数++ → 各 entry 注入拼接缓存失效重拼
+    // #1960: last-good 服役 — engage 期间粒子源码以快照内容覆盖(mtime/size
+    // 保持真实文件值 → 服役期 detectLocked 不误派发); disengage 时由
+    // serveLastGood(false) 重读真实源码。仅 particle/ 前缀(其余组走正常
+    // 路径, DX11侧D3DCompile毫秒级无此需求)。快照存的是展开#include后的
+    // e.content 同构内容, 直接服役语义一致。
+    if (g_serveLastGood && e.relPath.rfind("particle/", 0) == 0) {
+        std::string base = snapshotBaseDir();
+        if (!base.empty()) {
+            std::string snap;
+            if (readFileUtf8(base + "/" + e.relPath, snap) && !snap.empty() &&
+                snap != e.content) {
+                e.content = std::move(snap);
+                e.servedStale = true;
+            }
+        }
+    }
     return true;
 }
 
@@ -1051,6 +1169,142 @@ int loadInjectSnippets() {
 #else
     return 0;
 #endif
+}
+
+// ---------------------------------------------------------------- #1960 last-good
+int snapshotLastGood() {
+    std::string base = snapshotBaseDir();
+    if (base.empty()) return 0;
+    // 锁内拷贝候选集: 已加载的 particle/ entry 原始内容(含include展开)。
+    // servedStale 跳过 — 快照服役中说明快照已是该内容, 写入=无效推进;
+    // 真正的推进点 = disengage 后的真实内容经历一次成功 base init。
+    std::vector<std::pair<std::string, std::string>> files;
+    {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        initLocked();
+        for (auto& kv : g_entries) {
+            ShaderEntry& e = kv.second;
+            if (!e.loaded || e.servedStale) continue;
+            if (e.relPath.rfind("particle/", 0) != 0) continue;
+            files.emplace_back(e.relPath, e.content);
+        }
+    }
+    if (files.empty()) return 0;
+    // 零写入快速路径: 现存快照与候选集完全一致(文件数+逐文件内容) → 直接
+    // 返回, 常规启动/无变化adopt不产生任何IO(主+FS双系统各调一次也只有
+    // 首次真正写盘)。
+    {
+        bool identical = true;
+        for (auto& f : files) {
+            std::string cur;
+            if (!readFileUtf8(base + "/" + f.first, cur) || cur != f.second) {
+                identical = false;
+                break;
+            }
+        }
+        if (identical) return 0;
+    }
+    // 整集原子写: tmp目录写全量 → 删旧 → 换名(防混合集被下次启动服役)。
+    std::string tmp = base + "_tmp";
+    std::string parent = base.substr(0, base.find_last_of('/'));
+    removeDirRecursive(tmp);
+    if (!ensureDirRecursive(parent) || !ensureDirRecursive(tmp)) {
+        dbgPrint("[shaderMgr] #1960 snapshotLastGood: cannot create tmp dir\n");
+        removeDirRecursive(tmp);
+        return 0;
+    }
+    int written = 0;
+    for (auto& f : files) {
+        size_t slash = f.first.find_last_of('/');
+        if (slash != std::string::npos) {
+            std::string sub = tmp + "/" + f.first.substr(0, slash);
+            if (!ensureDirRecursive(sub)) continue;
+        }
+        if (writeFileUtf8(tmp + "/" + f.first, f.second)) written++;
+    }
+    if (written != (int)files.size()) {
+        dbgPrint("[shaderMgr] #1960 snapshotLastGood: wrote %d/%zu, keep old snapshot\n",
+                 written, files.size());
+        removeDirRecursive(tmp);
+        return 0;
+    }
+    removeDirRecursive(base);
+#ifdef _WIN32
+    {
+        std::wstring wBase, wTmp;
+        if (utf8ToWide(base, wBase).empty() && utf8ToWide(tmp, wTmp).empty()) {
+            if (!MoveFileW(wTmp.c_str(), wBase.c_str())) {
+                dbgPrint("[shaderMgr] #1960 snapshotLastGood: rename failed err=%lu\n",
+                         GetLastError());
+                removeDirRecursive(tmp);
+                return 0;
+            }
+        } else {
+            removeDirRecursive(tmp);
+            return 0;
+        }
+    }
+#else
+    if (rename(tmp.c_str(), base.c_str()) != 0) {
+        removeDirRecursive(tmp);
+        return 0;
+    }
+#endif
+    dbgPrint("[shaderMgr] #1960 last-good快照已推进 (%zu文件)\n", files.size());
+    return (int)files.size();
+}
+
+int serveLastGood(bool on) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    std::string base = snapshotBaseDir();
+    if (on) {
+        // engage: 标记开关 + 已加载的 particle/ entry 立即覆盖(此后新加载的
+        // entry 在 reloadEntryLocked 内覆盖 — 那里做**展开后内容**的精确
+        // 比对: 快照存的是#include展开结果, 与原始文件直接比对会误报)。
+        // 返回已加载且被覆盖的文件数(启动首调通常0=尚无entry加载, 真实
+        // 变更数由 disengage 返回 — 语义: 精确、零额外IO)。
+        g_serveLastGood = true;
+        if (base.empty()) return 0;
+        int n = 0;
+        for (auto& kv : g_entries) {
+            ShaderEntry& e = kv.second;
+            if (!e.loaded || e.relPath.rfind("particle/", 0) != 0) continue;
+            std::string snap;
+            if (readFileUtf8(base + "/" + e.relPath, snap) && !snap.empty() &&
+                snap != e.content) {
+                e.content = std::move(snap);
+                e.servedStale = true;
+                n++;
+            }
+        }
+        return n;
+    }
+    // disengage: 关开关(后续 reload 不再覆盖) → servedStale 的 entry 重读
+    // 真实源码; 内容确有差异的标 dirty (**不标 contentChanged** → 派发按
+    // inject-only语义=成功静默不toast: 该重建每次启动都会发生直到内容经
+    // base init收敛, 逐次弹"已重载"是骚扰; 失败仍照常报错), 由 watcher
+    // pollEvents(≤150ms+0.25s静默窗) 收组派发既有热重载管线(bg编译+adopt
+    // 无缝换装)。返回内容确有差异的文件数。
+    g_serveLastGood = false;
+    int n = 0;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        if (!e.servedStale) continue;
+        e.servedStale = false;
+        std::string old = std::move(e.content);
+        e.content.clear();
+        if (!reloadEntryLocked(e)) {
+            e.content = std::move(old);   // 重读失败: 保留快照内容(显示继续)
+            e.loaded = true;
+            continue;
+        }
+        if (e.content != old) {
+            e.dirty = true;
+            n++;
+        }
+    }
+    return n;
 }
 
 } // namespace shaderMgr

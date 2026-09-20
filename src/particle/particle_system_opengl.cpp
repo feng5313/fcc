@@ -735,6 +735,12 @@ std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cn
             progsSig_ = std::move(sig);
         }
     }
+    // #1960(风主"改一个粒子shader后启动显示必须≤2秒"): base init 成功 →
+    // last-good快照推进(记录本次init实际所用的base源码 — 保证"快照内容
+    // 必有过成功base init"不变式, serve它驱动GLCache必热秒显; servedStale
+    // 服役中零推进=快照即该内容)。下次启动盘上源码若有改动, serveLastGood
+    // 先用本快照init秒显, 新源码走热重载后台编译静默换装。
+    shaderMgr::snapshotLastGood();
     // #1822: init 完成后比对注入代数 — lua 提交晚于本 init 各 getSource 首调
     // (或中途提交, 此前 rebuild 被 !initialized_ 吞掉)时, 主动补一次全组重建,
     // 此时 initialized_=true, reloadPrograms 真正执行(含最新注入的重编译)。
@@ -3181,6 +3187,12 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
         std::lock_guard<std::mutex> lk(progsSigMtx_);
         progsSig_ = std::move(sigAdopt);
     }
+    // #1960注意: 此处**不**推进 last-good快照 — adopt构建的是注入版变体,
+    // 其源码的base变体(启动init所编形态)可能从未编译 → 快照若推进到该
+    // 内容, 下次启动serve它时init的base编译=12s级冷编译卡关键路径(实测
+    // 复现)。快照唯一推进点=init成功(保证"快照内容必有过成功base init"
+    // 不变式 → serve恒热)。新版源码经disengage静默派发, 每次启动由热重载
+    // 后台重建(注入版, 首次12s/后续缓存热)adopt换装。
     dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
 }
 
