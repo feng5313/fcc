@@ -5,6 +5,7 @@
 #include "input_events.h"
 #include "config.h"
 #include "crash_report.h" // 崩溃报告窗口键鼠拦截
+#include "hot_reload_error.h" // #8986: 热重载报错窗口键鼠拦截(isErrorWindowOpen)
 #include "curve.h"
 #include "file_write_guard.h"
 #include "i18n.h"
@@ -2456,8 +2457,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   s_particlePanelWasOpen = particlePanelOpen;
 
   // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
+  // #8986: 热重载报错窗口打开期间同抑制(右键在窗口内不得触发图片右键菜单)
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
+      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen() ||
+      hotreload::isErrorWindowOpen()) {
     v.isDragging = false;
     // 局部物体参数窗开启时仍更新控制点悬停，以便手柄显示放大版本
     if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&

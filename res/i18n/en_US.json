@@ -1392,6 +1392,8 @@
   "pay.poll_status": "Confirming payment... (%d/%d)",
   "crash.title": "Feedback & Contribution",
   "crash.win_title": "Crash Report",
+  "热重载报错": "Hot Reload Error",
+  "重载失败": "Reload failed",
   "crash.close": "Close",
   "crash.dont_remind": "Don't remind again",
   "crash.dont_remind_tooltip": "When checked, the crash report window will no longer open automatically",

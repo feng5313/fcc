@@ -43,8 +43,11 @@ uniform uint uBehaviorAlias[64];
 uniform int uDynTexBase;
 layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 uint rngState;
-// 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_physics同源统一;
-// 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
+// 水面mask采样公共库: maskLocal19/waterMaskAt/waterFieldAt (#1797 与cs_physics
+// 同源统一; 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
+// #1955 v17: 最近水点场(TEXTURE8, CPU BFS预计算) — 出生水域采样单源化
+uniform sampler2D uWaterFieldTex;
+uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0)
 #include "common/water_mask.glsl"
 // #1915+#8832+#1929 生物粒子空间管理系统 — 出生空槽不足拒绝(网格槽位由
 // cs_physics首帧claim): 覆盖格集(≤2格)任一空槽数<该鱼每格槽位nSlot → 重投
@@ -81,7 +84,20 @@ float rnd(){return float(xs())/4294967296.0;}
 // 新消费者)。采样域=mask矩形鱼域全域(uFishMaskRect单源), 首级>0.72深水
 // (避开岸带出生即死循环), 降级>0.5; 命中返回xy(调用方自定z+bio预检)。
 // ⚠ 必须定义在rnd()之后(消费rnd)。
+// #1955 v17(风主#8983/#8984): 首选**最近水点场**采样 — 矩形内均匀随机探针→
+// 场查询返回其最近深水点(分布=深水Voronoi权重: 大水域多生小水洼少生=自然;
+// 返回点=水cell中心, 出生水内**数学保证**)。旧两级阈值随机重投(16试)命中率
+// ≈水域占比, 窄水带(线框宽<图宽1%)近似全败→不出生; 亦无硬编码像素。
+// 场不可用(mask无水)退回旧随机循环。
 bool fishBirthWaterSample(out vec2 xyOut){
+    if(waterFieldOk()){
+        float wWs = 2.0 * uFishMaskRect.z;
+        float wHs = 2.0 * uFishMaskRect.w;
+        vec2 pTry = vec2(uFishMaskRect.x + (rnd() - 0.5) * wWs,
+                         uFishMaskRect.y + (rnd() - 0.5) * wHs);
+        xyOut = waterFieldAt(pTry, true);
+        return true;
+    }
     float wWs = 2.0 * uFishMaskRect.z;
     float wHs = 2.0 * uFishMaskRect.w;
     float cxS = uFishMaskRect.x, cyS = uFishMaskRect.y;
@@ -714,7 +730,14 @@ void main(){
         // 重投全败→**不出生**(归还配额return, 下帧重试) — 旧mode3 fallback
         // 图内随机点仍可能落在岸上=出生在mask外漏洞; 弹出的freeList槽由
         // 帧首defrag全量重建自愈(#1766-R6), 零泄漏。
-        else if(fishModeS == 2){
+        // #1955(风主"水面mask对鱼群出生/活动范围限制失效"): mode0全图/mode1
+        // 顶部出生rejection缺失 — 历史根因: #1699R6h9e曾全模式统一出生校验,
+        // #1768参照飞鸟重写时删除(当时需求收紧仅mode4), #1776只恢复2/3 →
+        // mode0/1的鱼出生在岸上/带内任意处。修: 0/1/2共用本分支(出生盒重投
+        // ≤6→盒内无水时fishBirthWaterSample两级水域采样fallback(与mode3
+        // 同源)→bio复检→全败不出生归还配额) — 出生分布优先尊重发射盒,
+        // 盒整体旱区时fallback水域保活, 活动域由cs_physics水域约束接管。
+        else if(fishModeS == 0 || fishModeS == 1 || fishModeS == 2){
             if(uWaterMaskActive > 0.5){
                 float sx2 = emitters[em].sizeDir.x;
                 float sy2 = emitters[em].sizeDir.y;

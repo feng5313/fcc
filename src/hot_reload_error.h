@@ -1,0 +1,34 @@
+#pragma once
+// ============================================================================
+// hot_reload_error.h — #8986(风主) 热重载报错独立窗口
+//
+// 需求: 热重载报错弹独立imgui**只读文本框**窗口(鼠标可框选复制) — 贴图片
+// 左侧显示(参考性能面板布局: 独立可拖拽/可缩放窗口, 弹出时定位), 带清除/
+// 关闭按钮。多次报错**追加到文本框尾部不覆盖**(仅"清除"按钮清空), 内容
+// 超出自动滚动条, 追加时自动滚到底部, 全UI支持i18n。
+//
+// 放置独立共享TU(区别于hot_reload.cpp仅DX11编译): renderer.cpp/main_dx11.cpp/
+// fcc_rpc.cpp 在GL/DX11两套构建均链接本模块。
+//
+// 报错来源:
+//   - shader组后台编译失败 (hot_reload.cpp cycleDone)
+//   - extensions lua重跑pcall错误 (extScan生成代码 → fcc.rpc('ui','reload_error'))
+//   - RPC/debug-server 直接触发(自动化测试)
+// ============================================================================
+#include <string>
+
+namespace hotreload {
+
+/// 任意线程: 报错追加到窗口文本框尾部(不覆盖)。title=来源标签(文件名等,
+/// 调用方负责i18n), text=完整错误多行文本。窗口关闭时重新弹出并定位图片
+/// 左侧; 已打开时仅追加+滚动到底部。线程安全(mutex保护状态; 唤醒渲染经
+/// mainThreadPost)。
+void reportError(const std::string& title, const std::string& text);
+
+/// 主线程每帧调用(renderer.cpp 设置类窗口块): 渲染报错窗口。
+void renderErrorWindow();
+
+/// 窗口是否打开(主循环休眠门控 uiActive 判定用)。
+bool isErrorWindowOpen();
+
+} // namespace hotreload

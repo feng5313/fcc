@@ -69,6 +69,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "dx11_ornament.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include "hot_reload.h"      // #8857: 资源热重载中心(watcher+后台编译+扩展监视)
+#include "hot_reload_error.h" // #8986: 热重载报错窗口休眠门控(isErrorWindowOpen)
 #include "fx_curve_mask.h"
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
@@ -3194,6 +3195,10 @@ int main(int argc, char **argv) {
         // (worker=GL线程, setWaterMask纯CPU+脏标记零GL调用; 启动期无曲线
         // 编辑, cpuData读侧无竞争; A哑帧期间prebake通常已完成)
         if (wantWaterW && particles::g_particleSystem) {
+          // #1955(风主#8989"启动时大量出生在水外"): 水面在路上 → 冻结鱼类
+          // 出生至mask激活帧(sidecar发射器恢复早于mask同步, 详见
+          // setWaterMaskExpected注释)
+          particles::g_particleSystem->setWaterMaskExpected(true);
           for (int i = 0; i < 200 && !s_pwStop; i++) {
             if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(2)); // ≤400ms
@@ -5177,6 +5182,7 @@ int main(int argc, char **argv) {
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
                         crashrep::isCrashReportWindowOpen() ||
+                        hotreload::isErrorWindowOpen() ||  // #8986: 报错窗口打开期间不休眠
                         editor::isEditorActive() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||
@@ -5504,6 +5510,8 @@ int main(int argc, char **argv) {
         }
         // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
         if (anyWater) {
+          if (particles::g_particleSystem)
+            particles::g_particleSystem->setWaterMaskExpected(true); // #1955: 冻结鱼出生至mask激活
           if (particles::g_particleUI && particlesReadyFlag())
             particles::g_particleUI->ensureWaterRippleParticle();  // R6:自动路由
           else {
@@ -5536,6 +5544,11 @@ int main(int argc, char **argv) {
                 map.cosR, map.sinR, uvLocal);
           } else {
             particles::g_particleSystem->clearWaterMask();
+            // #1955: 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
+            // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
+            // anyWater块已置true, 此处清false会让鱼在栅格化窗口乱生。
+            if (!anyWater)
+              particles::g_particleSystem->setWaterMaskExpected(false);
           }
           // 天空优先: 云雾仅在天空内; 无天空则障碍 mask 裁切天气效果
           if (fxcurvemask::active(fxcurvemask::Slot::Sky)) {

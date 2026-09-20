@@ -593,6 +593,14 @@ public:
         gpuBurstWaitMask_ = waitMask;
     }
 
+    // #1955(风主#8989"启动时大量出生在水外"): 场景水面mask在路上(稍后
+    // setWaterMask)时置true — 鱼类出生(常规发射+burst)冻结至waterMaskActive_
+    // 激活帧, 杜绝启动窗口sidecar发射器恢复(~0.5s)早于mask同步(~3.2s part2)
+    // 的发射域全域乱生; mask激活/无水域(主线程clear侧置false)自动开闸。
+    void setWaterMaskExpected(bool v) {
+        waterMaskExpected_.store(v, std::memory_order_relaxed);
+    }
+
 private:
     // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
     // sync=true: defrag+phys提交后立即return — 见上方Z3注释)
@@ -602,6 +610,7 @@ private:
     bool rippleSimDeferred_ = false; // #1778 Z6c-v2: 首帧跳过水面sim init
     int gpuBurstPending_ = 0;     // #1778 R11: GPU burst待发数(鱼群发射器)
     bool gpuBurstWaitMask_ = false; // R11: 等水面mask就绪再消费burst
+    std::atomic<bool> waterMaskExpected_{false}; // #1955: 水面mask在路上, 冻结鱼出生
 
 public:
 
@@ -879,6 +888,16 @@ private:
     // 衰减的参考域 — 全图水域[0,1]≡旧图片高度语义; 底部条带水域满量程缩放。
     // setWaterMask按mask含水行扫描更新; 无mask体系恒[0,1]。
     float waterSpanTop_ = 0.0f, waterSpanBot_ = 1.0f;
+    // #1955 v17: 最近水点场 — 水面mask派生(RGBA32F res×res, 每cell存该cell的
+    // 最近水点uv: xy=raw>127任意水, zw=raw≥217深水, 无深水=xy别名)。setWaterMask
+    // 像素变更时CPU多源BFS重建(waterFieldCpu_), flushMaskTextures上传; shader
+    // 一次texelFetch精确取水点=100%水内约束+零硬编码像素(尺度无关, 见
+    // rebuildWaterFieldLocked_/common/water_mask.glsl waterFieldAt)。
+    uint32_t waterFieldTex_ = 0;
+    bool waterFieldDirty_ = false;
+    bool waterFieldHasWater_ = false;
+    std::vector<float> waterFieldCpu_;
+    void rebuildWaterFieldLocked_();
 
     // 天空/障碍 atmos mask (与地面 mask 独立)
     uint32_t atmosMaskTex_ = 0;

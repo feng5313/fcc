@@ -1361,6 +1361,8 @@
   "pay.poll_status": "Confirmando el pago... (%d/%d)",
   "crash.title": "Comentarios y contribución",
   "crash.win_title": "Informe de fallo",
+  "热重载报错": "Error de recarga en caliente",
+  "重载失败": "Fallo al recargar",
   "crash.close": "Cerrar",
   "crash.dont_remind": "No recordar más",
   "crash.dont_remind_tooltip": "Si está marcado, el informe de fallo no se abrirá automáticamente",

@@ -162,6 +162,12 @@ uniform vec2  uWaterMaskCenter;   // mask中心(屏幕px, y向下)
 uniform vec2  uWaterMaskDisp;     // mask显示尺寸px
 uniform vec2  uWaterMaskCosSin;   // 旋转cos/sin
 uniform sampler2D uWaterMaskTex;
+// #1955 v17: 最近水点场(TEXTURE8, CPU setWaterMask像素变更时BFS预计算) —
+// 每mask cell存最近水点uv(xy=任意水/zw=深水), 查询=一次texelFetch精确取水点。
+// 根治8向45°径向步进(窄水带射线整体漏检+52px步长/步数硬编码=图缩放失效)的
+// 结构性缺陷, 水域钳制全链(域心/锚点/目标/软推)单源切换。
+uniform sampler2D uWaterFieldTex; // RGBA32F res×res
+uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0) bindWaterMaskUniforms
 // #1778R7: 世界屏幕尺寸(显示空间=粒子世界坐标域) — mode3出屏wrap等几何
 // 语义专用; uCollision保持RT语义(巡航速度=FBO尺度校准, 风主钦定, 勿动!)
 uniform vec2  uWorldScreen;
@@ -2351,25 +2357,16 @@ void main(){
         {
             int emIdWm = int(p.extra.y);
             if(uWaterMaskActive > 0.5 && emIdWm >= 0 && emIdWm < uEmitterWindCount){
-                if(fishModeF == 4){
-                    // #1800(风主#8413-4): mode4水域探测=中心+半径0.7×四向采样 —
-                    // 旧仅判中心, 中心在岸上/半径跨界时inWaterF恒false=水域约束
-                    // (锚点岸界让行/黄金收缩/软推/出生rejection)整体失效
-                    vec2 ps4w = emitters[emIdWm].posShape.xy;
-                    vec2 sz4w = emitters[emIdWm].sizeDir.xy * 0.7;
-                    inWaterF = waterMaskAt(ps4w) > 0.5
-                            || waterMaskAt(ps4w + vec2( sz4w.x, 0.0)) > 0.5
-                            || waterMaskAt(ps4w + vec2(-sz4w.x, 0.0)) > 0.5
-                            || waterMaskAt(ps4w + vec2(0.0,  sz4w.y)) > 0.5
-                            || waterMaskAt(ps4w + vec2(0.0, -sz4w.y)) > 0.5;
-                } else if(fishModeF == 2){
-                    // 底部: 发射点/发射盒内采样任一水内即启用 (盒=图内下1/3)
-                    vec2 ps2 = emitters[emIdWm].posShape.xy;
-                    vec2 sz2 = emitters[emIdWm].sizeDir.xy * 0.5;
-                    inWaterF = waterMaskAt(ps2) > 0.5
-                            || waterMaskAt(ps2 + vec2( sz2.x*0.7, 0.0)) > 0.5
-                            || waterMaskAt(ps2 + vec2(-sz2.x*0.7, 0.0)) > 0.5
-                            || waterMaskAt(ps2 + vec2(0.0, -sz2.y*0.7)) > 0.5;
+                if(fishModeF == 4 || fishModeF == 0 || fishModeF == 1 || fishModeF == 2){
+                    // #1955(风主"水面mask对鱼群出生/活动范围限制失效"): 全盒域类
+                    // 发射器(0全图/1顶/2底/4固定圆盘)mask激活即水域约束(inWaterF=true)
+                    // — 出生端已保证水内出生(盒/盘内rejection+全败不出生), 存量鱼
+                    // 必为水内鱼。点采样(旧mode4中心+0.7半径5点/mode0/1无探针)
+                    // 无法覆盖任意发射域∩水几何 — w.jpg实测: 窄水带(水洼21px高/
+                    // 河48px宽)与圆盘交叠恰好避开5采样点→inWaterF=false→软推/锚点
+                    // 水内化/目标钳制全部旁路=96%鱼水外自由游。语义统一"mask存在
+                    // =约束"(风主#8413-4语义升级); mode3保留行进线9点探针(横穿语义)。
+                    inWaterF = true;
                 } else if(fishModeF == 3){
                     // 逆风侧/洄游群: 沿行进向穿水面矩形中心线的9点采样 —
                     // #1778R7(风主#8358"风170°穿mask/出生mask外"根治): 旧3点
@@ -2709,8 +2706,20 @@ void main(){
             // 改xy双频Lissajous游走(x主频+黄金比0.618非公度副频y, 路径永不重复,
             // 每群按flockSeed异相) + z独立慢波(深度穿越近大远小保留);
             // ω自适应=锚速峰值≈0.55×巡航 ≤ 成员cap(1.12×) → 永不掉队。
-            float RxF = max(boundsExtF.x * 0.55, 40.0*pxS);
-            float RyF = max(boundsExtF.y * 0.55, 40.0*pxS);
+            // #1955 v11: mask激活且域心在岸上(如mode0发射盒心在水面外)时,
+            // Lissajous中心从域心钳到最近水点 — v17改**最近水点场查询**(CPU
+            // BFS预计算, 一次texelFetch精确取深水点; 旧8向径向步进曾增到
+            // 28步硬编码1456px, 窄水带45°射线整体漏检+图尺寸/缩放即失效,
+            // 风主#8983/#8984)。钳制结果逐帧恒定(场静态)=锚点域零跳变,
+            // 并把椭圆xy半径对折(域被拉向水域后收缩游走范围, 减少越岸概率)。
+            vec2 ancC11 = boundsCnF.xy;
+            float rShr11 = 1.0;
+            if(inWaterF && waterAt3(ancC11) < 0.5 && waterFieldOk()){
+                ancC11 = waterFieldAt(ancC11, true);   // 深水点(无深水域=任意水点)
+                rShr11 = 0.5;
+            }
+            float RxF = max(boundsExtF.x * 0.55 * rShr11, 40.0*pxS);
+            float RyF = max(boundsExtF.y * 0.55 * rShr11, 40.0*pxS);
             float RzF = max(boundsExtF.z * 0.60, 40.0*pxS);
             float wAncF = clamp(0.55 * maxSpdF / max(max(RxF, RyF), 1.0), 0.03, 0.30);
             float thF = time * wAncF + flockSeed * 1.7;
@@ -2722,8 +2731,8 @@ void main(){
             float zWobF = sin(time * wAncF * 0.37 + flockSeed * 3.7) * boundsExtF.z * 0.12;
             anchorF = schoolShow
                 ? vec3(boundsCnF.x, boundsCnF.y, boundsCnF.z)
-                : vec3(boundsCnF.x + cos(thF)*RxF,
-                       boundsCnF.y + ayF,
+                : vec3(ancC11.x + cos(thF)*RxF,
+                       ancC11.y + ayF,
                        boundsCnF.z + sin(thF)*RzF + zWobF);
             anchorVelF = schoolShow ? vec3(0.0)
                 : vec3(-sin(thF)*RxF*wAncF,
@@ -2784,8 +2793,18 @@ void main(){
             // 顺带衰减(×(1-0.6·margin))抑制"冲向岸"的解析速度偏置。
             // 平滑性: margin=smoothstep(0.85,0.55,w)在blur mask上是连续场,
             // 偏移随锚点移动连续变化=无逐帧跳变(转向弧线自然)。
+            // #1955 v6: 判定从锚点自身mask值→锚点±群半径4向最小值 — 旧版只
+            // 保证锚点贴缘(0.85带), 槽位圈(60条约4.4×spacing≈176px)半侧伸出
+            // 水界→外围成员seek岸上槽位出界→目标收缩贴边排竖线(实测11/60钉
+            // x≈-1195缘线)。Rg=5×spacing≥群散布半径, 4向最小值<0.85=任一侧
+            // 岸线进入群圈=提前让行, 为槽位圈留出水内余量; 梯度方向仍用锚点
+            // 自身梯度(水内法向)。
             if(inWaterF && !schoolShow){
-                float wA4 = waterAt3(anchorF.xy);
+                float RgA4 = spacing * 5.0;
+                float wA4 = min(min(waterAt3(anchorF.xy + vec2(RgA4, 0.0)),
+                                    waterAt3(anchorF.xy - vec2(RgA4, 0.0))),
+                                min(waterAt3(anchorF.xy + vec2(0.0, RgA4)),
+                                    waterAt3(anchorF.xy - vec2(0.0, RgA4))));
                 float mgn4 = smoothstep(0.85, 0.55, wA4);   // 0=深水, →1=近岸/上岸
                 if(mgn4 > 0.001){
                     float dS4 = max(size * 0.875 * spScaleF, 24.0 * pxS);
@@ -2798,20 +2817,38 @@ void main(){
                     if(dot(g4, g4) > 1e-6){
                         n4 = normalize(g4);                  // 指向水深增大=离岸向
                     } else {
-                        // 梯度退化(深陆全0/开阔水域全1不进本分支): 8向探测
-                        // 最近水方向(同软推块), 全无水=不偏移(下游黄金收缩兜底)
-                        float bV4 = -1.0;
-                        for(int kH4 = 0; kH4 < 8; kH4++){
-                            float aH4 = float(kH4) * 0.7853982;
-                            vec2 dH4 = vec2(cos(aH4), sin(aH4));
-                            float vH4 = waterAt3(anchorF.xy + dH4 * 420.0);
-                            if(vH4 > bV4){ bV4 = vH4; n4 = dH4; }
-                        }
-                        if(bV4 <= 0.0) n4 = vec2(0.0);
+                        // 梯度退化(深陆全0/开阔水域全1不进本分支): 指向最近
+                        // 水点(#1955 v17 场查询替代8向径向步进 — 窄水带45°
+                        // 射线漏检+52px步长硬编码已根除); 无水场=不偏移
+                        // (下游域心收缩+回水兜底)
+                        if(waterFieldOk())
+                            n4 = normalize(waterFieldAt(anchorF.xy, false)
+                                           - anchorF.xy + vec2(1e-4));
                     }
                     if(dot(n4, n4) > 1e-6){
-                        float pushK4 = max(200.0 * pxS, 6.0 * spacing);
-                        anchorF.xy += n4 * (mgn4 * pushK4);
+                        // #1955 v10/v11(软边趋势): 偏移=沿离岸向**连续投影**到
+                        // 0.85等值线内侧 — 步进24px(≈mask软边半宽: blur软边=
+                        // 7/256图宽, RT2560≈70px全宽/35px半宽)×8步=192px近岸带;
+                        // 等值点随锚点连续变化=零跳变。步进全<0.85(岸深>192px)
+                        // =取最大偏移, 域心级错位由上方v11域心水内化根除, 深陆
+                        // 残余由回水块兜底(罕见)。
+                        float wRef4 = 0.85;
+                        float stp4 = 24.0;
+                        float wPr4 = wA4;
+                        bool prOk4 = false;
+                        for(int kP4 = 1; kP4 <= 8; kP4++){
+                            vec2 pT4 = anchorF.xy + n4 * (stp4 * float(kP4));
+                            float wT4 = waterAt3(pT4);
+                            if(wT4 >= wRef4){
+                                float tI4 = (wRef4 - wPr4) / max(wT4 - wPr4, 1e-4);
+                                float dI4 = stp4 * (float(kP4 - 1) + clamp(tI4, 0.0, 1.0));
+                                anchorF.xy += n4 * dI4;
+                                prOk4 = true;
+                                break;
+                            }
+                            wPr4 = wT4;
+                        }
+                        if(!prOk4) anchorF.xy += n4 * (stp4 * 8.0);
                         // 偏移钳在活动域内 (mode4=位置圆盘内接方, mode1/2=发射盒)
                         anchorF.xy = clamp(anchorF.xy,
                                            boundsCnF.xy - boundsExtF.xy * 0.98,
@@ -2831,35 +2868,28 @@ void main(){
                 if(waterAt3(anchorF.xy) < 0.5){
                     vec2 toA8 = anchorF.xy - boundsCnF.xy;
                     bool okA8 = false;
+                    // #1955 v8: 收缩取路径上水值最大点(非首个≥0.5点) — 首个
+                    // 0.5点=水面边界, 锚点恒贴边→群槽位圈半侧出界=成员全方位
+                    // 贴边徘徊(RT2560实测82~90%不收敛)。最大值点=路径最深处,
+                    // 锚点沉入水内为槽位圈(Rg=5×spacing)留出余量。
+                    float bWA8 = -1.0; vec2 bestA8 = anchorF.xy;
                     for(int kA8 = 0; kA8 < 8; kA8++){
                         float tA8 = pow(0.75, float(kA8 + 1));
                         vec2 pA8 = boundsCnF.xy + toA8 * tA8;
-                        if(waterAt3(pA8) >= 0.5){
-                            anchorF.xy = pA8;
-                            okA8 = true;
-                            break;
-                        }
+                        float wA8 = waterAt3(pA8);
+                        if(wA8 > bWA8){ bWA8 = wA8; bestA8 = pA8; }
+                    }
+                    if(bWA8 >= 0.5){
+                        anchorF.xy = bestA8;
+                        okA8 = true;
                     }
                     // #1915-R2(风主"鱼群角落/边缘聚集"): 收缩全败(域心深陆, 如
                     // mode0域心=世界域心恰在桥/岛上)→旧版保持让行位置=锚点滞留
                     // 图外岸区=群目标恒在图外=鱼贴边堆积根源(实测mode0 35%贴边,
-                    // x=-532精确钳位带)。修: 8向找最高水值方向, 沿该向径向步进
-                    // (420px/8步=52.5px)找首个水点拉锚点 — 全向无水(420px内皆
-                    // 陆)保持原位(下游目标收缩兜底, 语义不变)。
-                    if(!okA8){
-                        float bVA = -1.0; vec2 bDA = vec2(0.0);
-                        for(int kA9 = 0; kA9 < 8; kA9++){
-                            float aA9 = float(kA9) * 0.7853982;
-                            vec2 dA9 = vec2(cos(aA9), sin(aA9));
-                            float vA9 = waterAt3(anchorF.xy + dA9 * 420.0);
-                            if(vA9 > bVA){ bVA = vA9; bDA = dA9; }
-                        }
-                        if(bVA > 0.0){
-                            for(int kA2 = 1; kA2 <= 8; kA2++){
-                                vec2 pA2 = anchorF.xy + bDA * (420.0 * float(kA2) / 8.0);
-                                if(waterAt3(pA2) >= 0.5){ anchorF.xy = pA2; break; }
-                            }
-                        }
+                    // x=-532精确钳位带)。修: 拉回最近深水点(#1955 v17 场查询
+                    // 替代8向径向步进深水优先重走 — 同深水化理由且无漏检)。
+                    if(!okA8 && waterFieldOk()){
+                        anchorF.xy = waterFieldAt(anchorF.xy, true);
                     }
                 }
             }
@@ -3120,6 +3150,10 @@ void main(){
                         if(waterAt3(pTE3) >= 0.5){ targetF.xy = pTE3; break; }
                     }
                 }
+                // #1955 v17: 收缩全败(pos已水外/路径全岸)→最近深水点场兜底 —
+                // 旧版保持岸上目标=单鱼seek岸上点滞留水外(w.jpg单鱼模式漏网)
+                if(waterAt3(targetF.xy) < 0.5 && waterFieldOk())
+                    targetF.xy = waterFieldAt(pos.xy, true);
             }
         }
 
@@ -3483,7 +3517,7 @@ void main(){
 
         // === #1768 巡游目标水域钳制 — 黄金收缩 (与飞鸟唯一差异) ===
         // 出生rejection(cs_emit)保证出生在水内; 游出界根因=目标可落在岸上;
-        // 沿→当前位置方向黄金收缩(0.6^k×8步), 全失败→=当前位置(软推/反弹兜底)
+        // 沿→当前位置方向黄金收缩(0.6^k×8步)
         // #1778R14f: 谓词统一waterAt3(R14f钳制版) — 图外目标/锚点按"贴边
         // 最近点"求值: 水贴边处=水(放行穿出, 鱼不被拽停✓旧mode3图外豁免
         // 语义保留且精确化); 贴陆处=陆(收缩拉回=图外贴陆目标不再是逃逸
@@ -3494,15 +3528,99 @@ void main(){
         // seek消费targetF/anchorVelF, anchorF再无读取=死代码(逐鱼参考pos
         // 收缩还使成员锚点各不相同=编队内聚力来源混乱)。锚点水域感知已由
         // 上方岸界让行块+域心黄金收缩(参考域心, 全员一致)接管。
-        if(inWaterF && waterAt3(targetF.xy) < 0.5){
+        // #1955 v9/v12/v13(风主钦定架构): 位置变化=行为/目标驱动, **目标点必须水内**
+        // — 每个targetF消费前做水面mask检测(waterAt3一次采样), 不在水内则钳制。
+        // 四级链: ①pos→target黄金收缩(路径首个水点) ②全败→pos→锚点收缩(锚点
+        // 已由v11域心水内化保证水内, 路径末段=锚点周围必水内=**窄水带必成**)
+        // ③仍败(锚点异常水外)→pos 8向420px+径向步进8×52px密集找水点(窄水带
+        // 单点采样会跳过水域, 步进覆盖) ④全无水=流浪者→软推块v7消散兜底。
+        // **绝不用几何中心类保底** — 图心/域心可能在岸上, 出水鱼seek岸上点=
+        // 永远在水外游动(w.jpg窄水带实测88%水外根因)。
+        // v19(风主#8985"每帧都检测, 出水立刻切目标回水"): 门控从inWaterF升级
+        // **场景级**(mask激活+非展台即约束) — inWaterF=false的鱼(emitter关联
+        // 异常/首帧等)旧门控全链旁路=水外游荡漏网; 每帧对**所有鱼**的targetF
+        // 做水面检测, 不在水内立即切换为水内目标。
+        // v19i: 目标侧水内判定收紧到**深水0.85**(位置侧仍0.5) — 基础航路点落
+        // 在软边带(0.5~0.85)是合法目标但鱼贴岸磨蹭徘徊(实测北岸尖滩9%滞留);
+        // 目标恒深水河心, 位置自然随行入深。
+        if(uWaterMaskActive > 0.5 && !schoolShow && waterAt3(targetF.xy) < 0.85){
+            // v19h(风主#8985"出水立刻切目标回水"): **鱼已出水**→直接切目标=
+            // 最近深水场点+80pxS延伸(跳过收缩链 — pos→岸上目标的路径收缩只会
+            // 给出岸线贴边点0.89=磨蹭徘徊); 深水场点在河心=一次到位。
+            if(waterAt3(pos.xy) < 0.5){
+                if(waterFieldOk()){
+                    vec2 dwP = waterFieldAt(pos.xy, true);
+                    float ddP = length(dwP - pos.xy);
+                    if(ddP < 80.0 * pxS && ddP > 1e-3){
+                        vec2 uP = (dwP - pos.xy) / ddP;
+                        vec2 lastP = dwP;
+                        for(int kP = 1; kP <= 4; kP++){
+                            vec2 qP = pos.xy + uP * (20.0 * pxS * float(kP));
+                            if(waterAt3(qP) >= 0.85) lastP = qP;
+                        }
+                        dwP = lastP;
+                    }
+                    targetF.xy = dwP;
+                }
+                // 场不可用: 保持targetF, 软推块消散兜底
+            } else {
             vec3 toTgtW = targetF - pos;
             bool clampedF = false;
+            // #1955 v15: 目标钳制点须距pos≥80pxS — 收缩点贴pos时arrive减速
+            // 盘旋=鱼在边界带低速徘徊不进水(实测19条spd<40滞留); 最小距离
+            // 保住巡航推力, 鱼保持游速穿越边界入水。
+            float minDstF = 80.0 * pxS;
+            // v19c: 深水优先 — 取路径上(距pos>minDst)水值**最大**点。旧"首个≥0.5点"
+            // =岸线贴边目标(tgt≈0.89软边带), seek到岸缘又被行为力拉扯=岸边徘徊;
+            // v8锚点同lesson(最大值点=路径最深处, 为槽位/游走留余量)。
+            float bestWF = -1.0;
+            vec3 bestTF = targetF;
             for(int kC = 0; kC < 8; kC++){
                 float tShF = pow(0.6, float(kC + 1));
                 vec3 tTryF = pos + toTgtW * tShF;
-                if(waterAt3(tTryF.xy) >= 0.5){ targetF = tTryF; clampedF = true; break; }
+                float wTF = waterAt3(tTryF.xy);
+                if(wTF >= 0.85 && length(tTryF.xy - pos.xy) > minDstF
+                   && wTF > bestWF){
+                    bestWF = wTF;
+                    bestTF = tTryF;
+                }
             }
-            if(!clampedF) targetF = pos;
+            if(bestWF >= 0.85){
+                targetF = bestTF; clampedF = true;
+            }
+            // ② 向锚点(v11保证水内)收缩 — 窄水带(线框宽<采样间距)时
+            // pos→target连线可能无水, 但pos→锚点路径末段必在水内
+            if(!clampedF){
+                vec3 toAnc9 = anchorF - pos;
+                for(int kA9 = 0; kA9 < 8; kA9++){
+                    float tA9 = pow(0.75, float(kA9 + 1));
+                    vec3 pA9 = pos + toAnc9 * tA9;
+                    if(waterAt3(pA9.xy) >= 0.5){ targetF = pA9; clampedF = true; break; }
+                }
+            }
+            if(!clampedF && waterFieldOk()){
+                // ③ 目标=最近水点场深水点(#1955 v17 场查询替代8向径向步进;
+                // 深水点离岸有余量=无v15的arrive贴边徘徊问题; 场静态无逐帧
+                // 跳变)。绝不用"方向×距离"外推点(未检测, 窄水带外推即穿出)。
+                // v18: 深水点距pos<80pxS时沿(pos→深水点)向延伸到80pxS —
+                // 取延伸线上**最后水内采样点**(20pxS×4步, 采样点必检waterAt3)
+                // — 深水点贴岸时arrive减速盘旋=岸边低速徘徊根因; 延伸穿过窄
+                // 水带时截取最后水内点=目标恒水内且保巡航推力。
+                vec2 dwP = waterFieldAt(pos.xy, true);
+                float ddP = length(dwP - pos.xy);
+                if(ddP < 80.0 * pxS && ddP > 1e-3){
+                    vec2 uP = (dwP - pos.xy) / ddP;
+                    vec2 lastP = dwP;
+                    for(int kP = 1; kP <= 4; kP++){
+                        vec2 qP = pos.xy + uP * (20.0 * pxS * float(kP));
+                        if(waterAt3(qP) >= 0.85) lastP = qP;
+                    }
+                    dwP = lastP;
+                }
+                targetF.xy = dwP;
+            }
+            // 场不可用(mask整域无水): 保持targetF, 软推块v7消散回收(原④语义)
+            }   // v19h 水内鱼收缩链else闭合
         }
 
         // === Reynolds速度匹配转向 (飞鸟核心同构) ===
@@ -3528,6 +3646,30 @@ void main(){
             yawVel = -1.5707963; pitchVel = 0.0; rollVel = 1.0;
             roll = 0.0; pitch = 0.30;
         } else {
+            // #1955 v19g(风主#8985"出水立刻回水"): 出水鱼**全速返水** — arrive
+            // 减速使岸上鱼7~30px/s磨蹭(实测), mask场景出水鱼巡航×1.6直到入水
+            // (行为级赶回; 配合v19h深水场点目标=一次直线冲刺回河)
+            // v21: outWF21布尔下放seek块消费(v21b群游全速回归/单鱼arrive豁免)
+            bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow && fishModeF != 3
+                           && waterAt3(pos.xy) < 0.5 && waterFieldOk();
+            if(outWF21){
+                maxSpdF = max(maxSpdF * 1.6, 120.0 * pxS);
+                // v22b(风主#8989实测3~15px/s滞留根治): 出水期**力级全替换**(必须
+                // 在积分前 — 阀块位置的accel修改已过积分点=死码, v22原版教训) —
+                // 鱼仓注入(觅食/驻留锚点可在岸上)与回水seek力战=低速滞留(清fish
+                // 注入后0.0%实证); 出水鱼所有行为力让位回水: accel=6×maxSpd满档
+                // 向水(场最近深水点)+切向30%保留(沿岸平滑, 零切向=贴边抖动),
+                // 对抗分量丢弃(对任意注入力封闭 — 注入力在积分后追加, 下帧本
+                // 替换先行=永不被积分); vel不动(行为驱动禁硬改速度), 积分收敛
+                // 至maxSpdF上限; 入水(≥0.5)恢复正常行为+阀门防再出。
+                vec2 toWV = waterFieldAt(pos.xy, true) - pos.xy;
+                float twV = length(toWV);
+                if(twV > 1.0){
+                    vec2 dirWV = toWV / twV;
+                    vec2 aTanV = accel.xy - dirWV * dot(accel.xy, dirWV);
+                    accel.xy = dirWV * (maxSpdF * 6.0) + aTanV * 0.3;
+                }
+            }
             vec3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
             // #1869(风主#8621"原地快速旋转/抖动")R2e/f: velDes与vel夹角余弦
@@ -3540,13 +3682,26 @@ void main(){
                 // →30%地板): 方向引导保留, 速度期望↓=自然减速入弯转身
                 float vlBF = length(vel);
                 if(isSchool){
-                    // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s);
-                    // 成员速度匹配锚点=随群整体游动, 限幅1.12×巡航(短暂超速追槽)
-                    // #1790R4(风主#8402"驱散不分群/单鱼"): 群/单鱼统一目标偏转
-                    // (mixCap块对所有鱼同构); 群的整体鼠标响应由锚点导向块
-                    // 承载(吸引=锚滑向鼠标=以鼠标为中心的团; 驱散=锚保持
-                    // 1.5R外=整群让位), 成员不再有交互期特殊分支。
-                    vec3 velDesF = anchorVelF + toTgtF * 1.6;
+                    // #1955 v21b(风主#8989"出水鱼没有立刻回归"根治): 群游成员
+                    // 出水→期望速度=**全速直指场最近深水点**(z=0) — 旧"锚速+
+                    // 1.6×槽位恢复"=比例控制器, 近距槽位/慢锚期velDes仅6~22px/s
+                    // =水外磨蹭(实测spd 6~8px/s, dTgt=14px也爬行); 水域约束优先
+                    // 于编队, 全速直线回归(maxSpdF已由v19g抬到≥120pxS), 入水后
+                    // 槽位恢复自动归队。场查询=水cell中心, 方向恒有效。
+                    vec3 velDesF;
+                    if(outWF21){
+                        vec2 dwR21 = waterFieldAt(pos.xy, true);
+                        float dwL21 = max(length(dwR21 - pos.xy), 1.0);
+                        velDesF = vec3((dwR21 - pos.xy) / dwL21, 0.0) * maxSpdF;
+                    } else {
+                        // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s);
+                        // 成员速度匹配锚点=随群整体游动, 限幅1.12×巡航(短暂超速追槽)
+                        // #1790R4(风主#8402"驱散不分群/单鱼"): 群/单鱼统一目标偏转
+                        // (mixCap块对所有鱼同构); 群的整体鼠标响应由锚点导向块
+                        // 承载(吸引=锚滑向鼠标=以鼠标为中心的团; 驱散=锚保持
+                        // 1.5R外=整群让位), 成员不再有交互期特殊分支。
+                        velDesF = anchorVelF + toTgtF * 1.6;
+                    }
                     float capF = maxSpdF * 1.12;
                     float vdLenF = length(velDesF);
                     if(vdLenF > capF) velDesF *= capF / vdLenF;
@@ -3581,7 +3736,10 @@ void main(){
                     float arrRF = (aliasP && fishO3 > 1.0)
                                 ? (0.35 * fishO3 + 40.0 * pxS) : (120.0 * pxS);
                     vec3 seekDirF = toTgtF / distF;
-                    float arriveF = smoothstep(0.0, arrRF, distF);
+                    // #1955 v21b: 出水鱼arrive减速豁免 — 近距目标0.35×减速=
+                    // 岸边低速徘徊; 出水期期望速度恒满档(maxSpdF≥120pxS),
+                    // 入水后恢复正常arrive语义。
+                    float arriveF = outWF21 ? 1.0 : smoothstep(0.0, arrRF, distF);
                     vec3 velDesiredF = seekDirF * maxSpdF * (0.35 + 0.65 * arriveF);
                     float vdLenBF = length(velDesiredF);
                     if(vlBF > 1.0 && vdLenBF > 1.0){
@@ -3622,6 +3780,35 @@ void main(){
                            fbm3(npF + vec3(0, tFF*0.15, 0)),
                            fbm3(npF + vec3(0, 0, tFF*0.15))) - vec3(0.5))
                      * 30.0 * activityF * pxS;
+
+            // === #1955 水面mask提前转弯软推 (恢复#1699R6前段, 风主"边界抖动+
+            // 还是出mask"根治) ===
+            // R6原版(#8151修复)为两段式: 积分前mIn<0.75渐入软推(提前转弯)+
+            // 积分后硬反射兜底; 后者经R8m(风主#8621"原地抖动")移除, 仅剩积分后
+            // 400pxS²推力=鱼越线后才响应(高速对冲下出mask+边界拉锯抖动)。
+            // 本块恢复积分前段: 软边界(blur渐变带)的**梯度趋势**=水面方向,
+            // 鱼进带即按穿入深度渐强转向水内(1400×pxS满档), 与寻的力同通道
+            // (accel)不打架=零极限环; mode3豁免(洄游状态机全权)。
+            // 采样用waterAt3(图外贴边延续) — 图边不产生隐形墙(#8413-5语义)。
+            // #1955 v5(风主): 渐入门限0.75→0.9 — mask软边带(blur≈40~80px
+            // 鱼域)比测试容差宽, 门限0.75时带内推力渐入不足, 群seek外拉与
+            // 梯度内推的平衡点停在0.5等值线外侧(实测11/60钉在水缘外~43px);
+            // 0.9全带渐入把平衡点压进水内侧。梯度退化(深陆平台0区)不加盲
+            // 推 — 软边带趋势守住后鱼不会进深陆, 深陆个例由锚点回水块兜底。
+            if(inWaterF && fishModeF != 3 && !schoolShow){
+                float mInE = waterAt3(pos.xy);
+                if(mInE < 0.9){
+                    vec2 eSE = vec2(10.0, 0.0);
+                    vec2 gSE = vec2(
+                        waterAt3(pos.xy + eSE) - waterAt3(pos.xy - eSE),
+                        waterAt3(pos.xy + eSE.yx) - waterAt3(pos.xy - eSE.yx));
+                    if(dot(gSE, gSE) > 1e-10){
+                        accel.xy += normalize(gSE)
+                                 * clamp((0.9 - mInE) / 0.9, 0.0, 1.0)
+                                 * 1400.0 * pxS;
+                    }
+                }
+            }
 
             // === 游动力二次积分 (飞鸟/昆虫同构) ===
             // #1778R8x(风主#8366"抖动没修好"): mode3消亡鱼(life<0.66)
@@ -3782,7 +3969,11 @@ void main(){
                     // 返回水值>0.5=误判盒有效); 盒部分在水→保持盒钳(原语义)。
                     // 豁免后活动域由图边软域+目标水域收缩(#1915-R2/R3)接管。
                     bool boxValidBg = true;
-                    if(fishModeF == 2 && uWaterMaskActive > 0.5){
+                    // #1955: 盒有效性豁免从mode2扩展到mode1 — 干顶带(带内无水)
+                    // 时盒钳把鱼钉死在带底边(实测60/60永到不了水)且与目标水域
+                    // 收缩打架; 豁免后水域约束(软推/目标收缩)接管。判定=盒心+四角
+                    // 5点waterMaskAt严格版全<0.5 (⚠禁用waterAt3贴边延续语义会误判)
+                    if((fishModeF == 1 || fishModeF == 2) && uWaterMaskActive > 0.5){
                         vec2 cBg = boundsCnF.xy;
                         vec2 eBg = boundsExtF.xy;
                         boxValidBg = (waterMaskAt(cBg) > 0.5
@@ -3821,29 +4012,32 @@ void main(){
             // 鱼不改速度方向顺畅穿出, 整体出图由oob块销毁
             float landChkH = (fishModeF==3 && !schoolShow)
                            ? 1.0 : waterAt3(pos.xy);
-            if(inWaterF && landChkH < 0.5){
+            // v19(风主#8985): 门控场景级 — inWaterF=false的出水鱼同样获得
+            // 软推回水(旧inWaterF门控漏网=水外游荡)
+            if(uWaterMaskActive > 0.5 && !schoolShow && landChkH < 0.5){
                 vec2 eH = vec2(2.0, 0.0);
                 float gxH = waterAt3(pos.xy + eH) - waterAt3(pos.xy - eH);
                 float gyH = waterAt3(pos.xy + eH.yx) - waterAt3(pos.xy - eH.yx);
                 vec2 nInH = vec2(gxH, gyH);
                 if(dot(nInH, nInH) < 1e-10){
-                    // 梯度退化: 8方向探测最近水内方向; #1778: 全无水(420px内
-                    // 皆岸, 如mode3图外出生远离水域)→不加盲推力 — 旧bDH=(1,0)
-                    // 默认向右推会扰乱行进向(鱼群逆风穿越被推向右拐弯)
-                    float bVH = -1.0; vec2 bDH = vec2(0.0);
-                    for(int kH = 0; kH < 8; kH++){
-                        float aH = float(kH) * 0.7853982;
-                        vec2 dH = vec2(cos(aH), sin(aH));
-                        float vH = waterAt3(pos.xy + dH * 420.0);
-                        if(vH > bVH){ bVH = vH; bDH = dH; }
+                    // 梯度退化(深陆平台0区): 指向最近水点(#1955 v17 场查询
+                    // 替代8向径向步进 — 窄水带射线漏检/52px硬编码已根除);
+                    // 无水场→流浪者消散(v7)。软边带趋势由积分前软推(0.9门限)承担。
+                    if(waterFieldOk()){
+                        nInH = waterFieldAt(pos.xy, false) - pos.xy;
+                    } else {
+                        nInH = vec2(0.0);
+                        life = min(life, 0.66);   // 流浪者消散(oob同源, 0.66s渐隐)
                     }
-                    if(bVH <= 0.0) nInH = vec2(0.0);
-                    else nInH = bDH;
                 }
                 if(dot(nInH, nInH) > 1e-12){
                     nInH = normalize(nInH);
                     float vnH = dot(vel.xy, nInH);
-                    // #1778R8m: 反弹1.6→1.0纯清除+深岸位置校正删(行为驱动)
+                    // #1778R8m: 反弹1.6→1.0纯清除(行为驱动) — 速度超调反转+seek
+                    // 持续外拉=岸边振荡原地抖动根因, 法向分量清除即反弹语义;
+                    // #1955复测: 位置级硬弹回(±8~14px/帧)与寻的力打架=mask边界
+                    // 极限环抖动(风主"鱼在mask边界抖动"), 维持R8m速度级语义 —
+                    // 严格性由目标水域钳制(上方#1955)+提前转弯软推承担。
                     if(vnH < 0.0) vel.xy -= nInH * vnH;
                     vel.xy += nInH * 400.0 * dt;                   // 持续向水内推
                 }
@@ -4288,6 +4482,21 @@ void main(){
                     } else {
                         // === 空槽不足拒绝: 不得进入 — 轴向滑行试探(重算覆盖格集) ===
                         atomicAdd(bioBlocked, 1u);
+                        // #1955 v19e(风主#8983/#8985): mask场景**满格拒绝整体放行** —
+                        // 155条鱼>>窄水带容量, 水边密集鱼环使每步移动被拒绝/回退
+                        // (spd66px/s鱼实测仅4.8px/s爬行=网格锁死), 任何目标/推力修复
+                        // 都被锁死吞掉。防重叠网格整体让位水域约束: mask场景满格
+                        // 不再拒绝, 释放旧槽转gridless自由移动(重叠由分离力+v19d
+                        // 离水分量清除协调, 100%水内优先)。
+                        if(uWaterMaskActive > 0.5){
+                            for(int k = 0; k < BIO_SEGS; k++){
+                                uint ow = bioOwnerN[idx * uint(BIO_SEGS) + uint(k)];
+                                if(ow == 0u) continue;
+                                bioRelease((ow - 1u) >> 2, int((ow - 1u) & 3u), pidBg);
+                            }
+                            for(int k = 0; k < BIO_SEGS; k++)
+                                bioOwnerN[idx * uint(BIO_SEGS) + uint(k)] = 0u;
+                        } else {
                         bool slidBg = false;
                         for(int axBg = 0; axBg < 3 && !slidBg; axBg++){
                             vec3 candBg = pos;
@@ -4321,6 +4530,7 @@ void main(){
                             }
                         }
                         if(!slidBg) pos = posBegF;   // 整体回退(格内自由, 仅跨格被阻)
+                        }   // v19b 入水豁免else闭合
                     }
                 }
             }
@@ -4337,6 +4547,64 @@ void main(){
         // #1929R3: 状态机计时槽写回(typeColor.w经L5654整结构落盘; bio网格
         // 关闭时preyVis恒false→condT=time自回idle态, 亦需写回保持一致)
         p.typeColor.w = condT;
+        // #1955 v19d/f(风主#8983 100%水内): 水域单向阀 — ①水内鱼: 清除accel与
+        // vel的**离水分量**(mask梯度反方向; 分离力/噪声把边界鱼推越岸线=出水
+        // 主因; 速度级清除使水边界可入难出); ②水外鱼: 清除accel的**离水远去
+        // 分量**(场最近深水点反方向; 出水鱼不再被分离力拖离, seek/软推必胜)。
+        // 深水鱼梯度≈0不约束; 切向/向水全保留=沿岸滑行自然。
+        if(uWaterMaskActive > 0.5 && !schoolShow && fishModeF != 3){
+            if(waterAt3(pos.xy) >= 0.5){
+                // v19j: 双尺度梯度 — 尖滩宽软边平台(0.5~0.8宽30px+)6px梯度≈0
+                // =剪裁失效分离力照推(实测北岸滞留); 28px大尺度跨平台检出趋势
+                vec2 eSD = vec2(6.0, 0.0);
+                vec2 gInD = vec2(waterAt3(pos.xy + eSD) - waterAt3(pos.xy - eSD),
+                                 waterAt3(pos.xy + eSD.yx) - waterAt3(pos.xy - eSD.yx));
+                if(dot(gInD, gInD) <= 1e-6){
+                    vec2 eS2 = vec2(28.0, 0.0);
+                    gInD = vec2(waterAt3(pos.xy + eS2) - waterAt3(pos.xy - eS2),
+                                waterAt3(pos.xy + eS2.yx) - waterAt3(pos.xy - eS2.yx));
+                }
+                if(dot(gInD, gInD) > 1e-6){
+                    vec2 nOutD = -normalize(gInD);   // 指向岸(离水向)
+                    float vOutD = dot(accel.xy, nOutD);
+                    if(vOutD > 0.0) accel.xy -= nOutD * vOutD;
+                    float vVoD = dot(vel.xy, nOutD);
+                    if(vVoD > 0.0) vel.xy -= nOutD * vVoD;
+                }
+                // #1955 v21a(风主#8983/#8989 100%水内): 预测式越界拦截 — 下一帧
+                // 预测位移(vel+accel·dt)·dt将出水时, 当帧剪除vel与accel的离水
+                // 分量(**速度/加速度级=行为驱动**, 越界发生前拦截; 保留切向分量
+                // =沿岸平滑滑行, 零位置回退零抖动)。上方梯度阀门在软边带平滑
+                // 有效, 本拦截覆盖其梯度平带(6px/28px双尺度全0)漏剪与离散采样
+                // gap — 逐帧检测, 数学上出水不可能(实测R1反弹5.8%根除)。
+                if(waterFieldOk()){
+                    vec2 dN21 = (vel.xy + accel.xy * dt) * dt;
+                    if(dot(dN21, dN21) > 1e-6 && waterAt3(pos.xy + dN21) < 0.5){
+                        vec2 pX21 = pos.xy + dN21;
+                        vec2 wU21 = waterFieldAt(pX21, false) - pX21;
+                        float wL21 = length(wU21);
+                        if(wL21 > 1e-3){
+                            wU21 /= wL21;    // 越界点→场最近水点(向水向)
+                            float vX21 = dot(vel.xy, wU21);
+                            if(vX21 < 0.0) vel.xy -= wU21 * vX21;
+                            float aX21 = dot(accel.xy, wU21);
+                            if(aX21 < 0.0) accel.xy -= wU21 * aX21;
+                        }
+                    }
+                }
+            } else if(waterFieldOk()){
+                vec2 toWD = waterFieldAt(pos.xy, true) - pos.xy;
+                float twD = length(toWD);
+                if(twD > 1.0){
+                    vec2 dirWD = toWD / twD;         // 向水(场最近深水点方向)
+                    // v21a: 速度级"不再远离" — 清除vel离水远去分量, 出水鱼距水
+                    // 单调不增(vel修改经存储落盘生效; accel回驱已由积分前
+                    // v22b力级全替换承载 — 此处不再动accel, 避免覆盖v22b存力)。
+                    float vVwD = dot(vel.xy, dirWD);
+                    if(vVwD < 0.0) vel.xy -= dirWD * vVwD;
+                }
+            }
+        }
     }
 
 

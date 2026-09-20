@@ -250,6 +250,8 @@
   "pay.poll_status": "支付确认中...（%d/%d）",
   "crash.title": "反馈与贡献",
   "crash.win_title": "崩溃报告",
+  "热重载报错": "热重载报错",
+  "重载失败": "重载失败",
   "crash.close": "关闭",
   "crash.dont_remind": "不再提示",
   "crash.dont_remind_tooltip": "勾选后崩溃不再自动弹出报告窗口",

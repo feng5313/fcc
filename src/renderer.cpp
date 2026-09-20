@@ -70,6 +70,7 @@ using namespace fcc;
 #include "pay/pay_stub.h" // P3: 付费角标/对话框每帧挂载点（实现位于密文模块）
 #include "updater.h"      // P5: 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
 #include "crash_report.h"  // P6: 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
+#include "hot_reload_error.h"  // #8986: 热重载报错独立窗口渲染
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -2357,6 +2358,7 @@ void renderFrame() {
       renderSettingsWindow();
       renderAssocPrompt();
       crashrep::renderCrashReportWindow();
+      hotreload::renderErrorWindow();   // #8986: 热重载报错独立窗口(贴图片左侧)
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
       renderAutoFitContourWindow(); // #1695: 自动匹配轮廓参数调节

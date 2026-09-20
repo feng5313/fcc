@@ -3,6 +3,8 @@
 // ============================================================================
 #include "hot_reload.h"
 
+#include "hot_reload_error.h"     // reportError (#8986报错独立窗口)
+#include "i18n.h"                 // _() (#8986报错标题i18n)
 #include "shader_manager.h"
 #include "viewer.h"               // g_viewer.showToast
 #include "log.h"
@@ -162,6 +164,7 @@ struct CycleState {
     std::string label;
     int total = 0, done = 0, failN = 0;
     std::string firstErr;
+    std::string fullErr;    // #8986: 全部失败组完整错误(多行, 报错窗口用)
     bool silent = false;   // #8894(风主"没改lua弹已重载toast"): 纯注入派发
                            // (files空=lua启动/守护重提交, 非用户文件改动)
                            // 成功不toast; 失败仍toast(#8874报错语义保留)
@@ -192,8 +195,9 @@ unsigned long long cycleBegin(const std::string& label, int n, bool silent) {
     return seq;
 }
 
-// 组完成上报: ok=false时err=具体错误(编译infoLog等)
-void cycleReport(unsigned long long seq, bool ok, const std::string& err) {
+// 组完成上报: ok=false时err=具体错误(编译infoLog等, 完整多行文本)
+void cycleReport(unsigned long long seq, const char* group, bool ok,
+                 const std::string& err) {
     std::lock_guard<std::mutex> lk(s_cycMtx);
     auto it = s_cycles.find(seq);
     if (it == s_cycles.end()) return;
@@ -202,13 +206,19 @@ void cycleReport(unsigned long long seq, bool ok, const std::string& err) {
             it->second.firstErr =
                 firstLineClamped(err.empty() ? "(无错误详情)" : err, 140);
         it->second.failN++;
+        // #8986: 完整错误按组累积(组名标题行+完整文本, 报错窗口显示)
+        if (it->second.fullErr.size() < 12288) {   // 防御上限
+            if (!it->second.fullErr.empty()) it->second.fullErr += "\n";
+            it->second.fullErr += std::string("── ") + group + " ──\n" +
+                                  (err.empty() ? "(无错误详情)" : err);
+        }
     }
 }
 
 void cycleDone(unsigned long long seq) {
-    std::string text;
+    std::string text, fullErr, label;
     double dur = 3.0;
-    bool silent = false;
+    bool silent = false, failed = false;
     {
         std::lock_guard<std::mutex> lk(s_cycMtx);
         auto it = s_cycles.find(seq);
@@ -217,7 +227,10 @@ void cycleDone(unsigned long long seq) {
         CycleState c = std::move(it->second);
         s_cycles.erase(it);
         silent = c.silent;
+        label = c.label;
         if (c.failN > 0) {
+            failed = true;
+            fullErr = std::move(c.fullErr);
             text = "重载失败(" + std::to_string(c.failN) +
                    "组, 保留旧): " + c.firstErr;
             dur = 6.0;
@@ -234,6 +247,11 @@ void cycleDone(unsigned long long seq) {
     }
     g_viewer.showToast(text, dur);
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
+    // #8986(风主): 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
+    // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
+    if (failed)
+        reportError(std::string(_("重载失败")) + ": " + label,
+                    fullErr.empty() ? text : fullErr);
 }
 
 void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线程可接受
@@ -328,7 +346,7 @@ void dispatchParticles(unsigned long long seq) {
             }
             // #8857: 失败按**组**上报一次(主/FS两系统同源编译, 逐系统上报
             // 会把"1组"虚报成"2组")
-            if (anyFail) cycleReport(seq, false, firstErr);
+            if (anyFail) cycleReport(seq, "particles", false, firstErr);
             if (!anyBuilt)   // 两系统都未就绪: 静默放弃(dirty保留重试)
                 cycleAbandon(seq);
             if (anyBuilt) {
@@ -404,7 +422,7 @@ void dispatchGroups(const std::vector<std::string>& files,
             runBg([seq] {
                 auto b = std::make_shared<render::Dx11RenderShaderBuild>();
                 bool ok = render::dx11CompileRenderShadersBg(*b);
-                cycleReport(seq, ok, ok ? "" : dx11LastShaderError());
+                cycleReport(seq, "render", ok, ok ? "" : dx11LastShaderError());
                 if (ok)
                     fcc::mainThreadPost(
                         [b] { render::dx11AdoptRenderShaders(*b); });
@@ -417,7 +435,7 @@ void dispatchGroups(const std::vector<std::string>& files,
             runBg([seq] {
                 auto b = std::make_shared<sbgpu::SbShaderBuild>();
                 bool ok = sbgpu::compileShadersGPUBg(*b);
-                cycleReport(seq, ok, ok ? "" : dx11LastShaderError());
+                cycleReport(seq, "softbody", ok, ok ? "" : dx11LastShaderError());
                 if (ok) fcc::mainThreadPost([b] { sbgpu::adoptShadersGPU(*b); });
                 cycleDone(seq);
             });
@@ -571,6 +589,10 @@ void extScan(double now) {
             code += "else bad[#bad+1]=tostring(e) end end\n";
         }
         code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
+        // #8986(风主): 重载失败弹独立报错窗口(完整错误多行文本, 追加不覆盖,
+        // 只读文本框); 传label由宿主i18n拼标题; fcc.rpc缺失(旧host)静默跳过
+        code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
+        code += "{label='" + label + "',text=table.concat(bad,'\\n')}) end ";
         // #8874(风主): 重载失败toast报具体错误(首条截断; 单行化防toast错位)
         code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
         code += "else fcc.show_toast('已重载: " + label + "') end end";

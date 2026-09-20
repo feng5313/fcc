@@ -35,6 +35,7 @@
                            // executeUIActionNow(所有模式所有UI功能调用)
 #include "main_dispatch.h" // #1826: mainThreadSync(ui.trigger_sync主线程执行)
 #include "keybind_system.h" // #1826: keybinds().actions() 动作清单
+#include "hot_reload_error.h" // #8986: ui.reload_error → 报错窗口(reportError)
 #include "shader_manager.h" // #1822: shader域 — Lua运行时注入/热更新
 #include "debug_server.h"   // #1873(风主): app.restart/screenshot_file —
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
@@ -297,6 +298,21 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             false, timeoutMs);
         if (ok) { out["ok"] = true; out["executed"] = true; }
         else    { out["error"] = "ui.trigger_sync: main thread busy (timeout)"; }
+        return true;
+    }
+    // #8986(风主): 热重载报错独立窗口 — lua扩展重跑失败/hot_reload中心/
+    // debug-server测试入口。args {label?, title?, text}; 标题宿主侧i18n拼接
+    // (lua侧无翻译能力); reportError线程安全。
+    if (!strcmp(op, "reload_error")) {
+        std::string text = args.value("text", "");
+        if (text.empty()) { out["error"] = "ui.reload_error: missing 'text'"; return true; }
+        std::string title = args.value("title", "");
+        if (title.empty()) {
+            std::string label = args.value("label", "");
+            title = std::string(_("重载失败")) + (label.empty() ? "" : ": " + label);
+        }
+        hotreload::reportError(title, text);
+        out["ok"] = true;
         return true;
     }
     out["error"] = std::string("ui: unknown op '") + op + "'";

@@ -1552,7 +1552,17 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
             em.type == (int)ParticleType::Snow ||
             ((int)em.type >= (int)ParticleType::Count &&
              ParticleRegistry::instance().behaviorOf((int)em.type) == 6);
-        if (!dead && fishLikeBurst && gpuBurstPending_ > 0 &&
+        // #1955(风主#8989"启动时大量出生在水外"): 场景水面mask在路上
+        // (waterMaskExpected_)但未激活 → 冻结鱼类出生(常规发射+burst): GPU侧
+        // 出生水域rejection仅mask激活后生效, 启动窗口sidecar发射器恢复
+        // (~0.5s)早于mask同步(~3.2s part2), 鱼在发射域全域乱生。mask激活帧
+        // 自动开闸(#1873未注册冻结同构, 存档零影响); 无水域场景主线程不置
+        // expected=无mask语义立即消费(R11原语义)。
+        const bool maskWaitBirth =
+            fishLikeBurst &&
+            waterMaskExpected_.load(std::memory_order_relaxed) && !waterMaskActive_;
+        if (maskWaitBirth) emitThisFrame = 0;
+        if (!dead && fishLikeBurst && gpuBurstPending_ > 0 && !maskWaitBirth &&
             ParticleRegistry::instance().variantDomainCount((int)em.type) > 0 &&
             (!gpuBurstWaitMask_ || waterMaskActive_)) {
             int burstN = std::min(gpuBurstPending_, std::max(em.maxParticles, 1));
@@ -3245,6 +3255,10 @@ void ParticleSystem::clearWaterMask() {
     waterMaskCpu_.clear();
     waterMaskRes_ = 0;
     waterMaskDirty_ = true;
+    // #1955 v17: 水点场随mask一起失效
+    waterFieldHasWater_ = false;
+    waterFieldCpu_.clear();
+    waterFieldDirty_ = true;
 }
 
 void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
@@ -3272,6 +3286,74 @@ void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
         groundMaskDirty_ = true;
     }
     groundMaskActive_ = true;
+}
+
+// #1955 v17: 最近水点场重建 — 多源BFS(8连通)对mask全域求"每cell最近水点"。
+// 两源集: any=raw>127(水内判定与全代码一致), deep=raw≥217(0.85深水, 统一旧
+// 锚点0.85/回水0.75双阈值为场查询参数); 无深水源时deep别名any。BFS FIFO队列
+// 次序=Chebyshev距离环递增 → 首达源即最近水点。输出RGBA32F(每cell:
+// xy=any水点uv, zw=deep水点uv, uv=cell中心/res) — uv存储使场与显示缩放/平移/
+// 旋转解耦(shader查询时经maskLocal19正逆变换), 任意图尺寸/缩放零失效。
+// 纯CPU(仅像素变更时调用, O(N)≈65k cell亚毫秒), 无GL调用(线程协议: GL worker)。
+// 无任何水cell → waterFieldHasWater_=false(shader侧waterFieldOk()禁用, 消费
+// 路径退回各自兜底/流浪者消散)。
+void ParticleSystem::rebuildWaterFieldLocked_() {
+    const int res = waterMaskRes_;
+    waterFieldHasWater_ = false;
+    waterFieldDirty_ = true;
+    if (res < 8 || waterMaskCpu_.size() != (size_t)res * (size_t)res) {
+        waterFieldCpu_.clear();
+        return;
+    }
+    const int n = res * res;
+    const uint8_t* m = waterMaskCpu_.data();
+    std::vector<int> srcAny, srcDeep;
+    srcAny.reserve(n / 4);
+    srcDeep.reserve(n / 8);
+    for (int i = 0; i < n; i++) {
+        if (m[i] > 127) srcAny.push_back(i);
+        if (m[i] >= 217) srcDeep.push_back(i);
+    }
+    if (srcAny.empty()) {          // mask激活但无水: 场禁用(shader退回旧兜底)
+        waterFieldCpu_.clear();
+        return;
+    }
+    if (srcDeep.empty()) srcDeep = srcAny;
+    waterFieldHasWater_ = true;
+    waterFieldCpu_.assign((size_t)n * 4, 0.0f);
+    float* out = waterFieldCpu_.data();
+    // bfs: from[cell]=首达源cell(-1=未访问); 8连通FIFO=Chebyshev环序
+    auto bfs = [&](const std::vector<int>& src, float* xy) {
+        std::vector<int> q;
+        q.reserve(n);
+        std::vector<int> from(n, -1);
+        for (int s : src) {
+            from[s] = s;
+            q.push_back(s);
+        }
+        for (size_t h = 0; h < q.size(); h++) {
+            const int c = q[h];
+            const int cx = c % res, cy = c / res;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const int nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || ny < 0 || nx >= res || ny >= res) continue;
+                    const int nc = ny * res + nx;
+                    if (from[nc] >= 0) continue;
+                    from[nc] = from[c];
+                    q.push_back(nc);
+                }
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            const int s2 = from[i];
+            xy[(size_t)4 * i] = ((float)(s2 % res) + 0.5f) / (float)res;
+            xy[(size_t)4 * i + 1] = ((float)(s2 / res) + 0.5f) / (float)res;
+        }
+    };
+    bfs(srcAny, out);
+    bfs(srcDeep, out + 2);
 }
 
 void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
@@ -3313,6 +3395,8 @@ void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
             waterSpanTop_ = 0.0f;
             waterSpanBot_ = 1.0f;
         }
+        // #1955 v17: 像素变更(线框编辑/重栅格化) → 重建最近水点场
+        rebuildWaterFieldLocked_();
     }
     waterMaskActive_ = true;
 }
@@ -3408,6 +3492,37 @@ void ParticleSystem::flushMaskTextures() {
         }
         glBindTexture(GL_TEXTURE_2D, 0);
         waterMaskDirty_ = false;
+    }
+
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
+    // #1955 v17: 最近水点场上传(与mask同dirty协议; texelFetch精确取cell,
+    // NEAREST+CLAMP足够)。消费=cs_physics/cs_emit水域钳制/出生域(见
+    // water_mask.glsl waterFieldAt)。
+    if (!waterFieldHasWater_ || waterFieldCpu_.empty() || waterMaskRes_ < 1) {
+        if (waterFieldTex_) {
+            glDeleteTextures(1, &waterFieldTex_);
+            waterFieldTex_ = 0;
+        }
+        waterFieldDirty_ = false;
+    } else if (waterFieldDirty_) {
+        if (!waterFieldTex_) {
+            glGenTextures(1, &waterFieldTex_);
+            glBindTexture(GL_TEXTURE_2D, waterFieldTex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, waterMaskRes_, waterMaskRes_,
+                         0, GL_RGBA, GL_FLOAT, waterFieldCpu_.data());
+        } else {
+            glBindTexture(GL_TEXTURE_2D, waterFieldTex_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, waterMaskRes_, waterMaskRes_,
+                         0, GL_RGBA, GL_FLOAT, waterFieldCpu_.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        waterFieldDirty_ = false;
     }
 
     if (atmosMaskMode_ <= 0 || atmosMaskCpu_.empty() || atmosMaskCpuRes_ < 1) {
@@ -3580,6 +3695,19 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
     if (loc >= 0) myUniform1i(loc, texUnit);
     glActiveTexture(GL_TEXTURE0 + texUnit);
     glBindTexture(GL_TEXTURE_2D, wmActive ? waterMaskTex_ : 0);
+    // #1955 v17: 最近水点场绑定(mask紧邻unit) — uWaterFieldInfo=(分辨率,有水);
+    // 无场/无水绑0(shader侧uWaterFieldInfo.y门控禁用, 不读空纹理)
+    loc = myGetUniformLocation(program, "uWaterFieldTex");
+    if (loc >= 0) myUniform1i(loc, texUnit + 1);
+    glActiveTexture(GL_TEXTURE0 + texUnit + 1);
+    glBindTexture(GL_TEXTURE_2D,
+                  (wmActive && waterFieldHasWater_ && waterFieldTex_)
+                      ? waterFieldTex_ : 0);
+    loc = myGetUniformLocation(program, "uWaterFieldInfo");
+    if (loc >= 0)
+        myUniform2f(loc, (float)((wmActive && waterFieldHasWater_)
+                                     ? waterMaskRes_ : 0),
+                    (wmActive && waterFieldHasWater_) ? 1.0f : 0.0f);
     // sampler无绑定状态时采样返回黑=0 → 上游must以uWaterMaskActive门控, 双保险
     // #1778R12d/R14诊断: mask坐标系真实值 — 前4次bind各打一行(含旋转,
     // 判框/oob/边界几何全依赖; R14定位"骑边鱼"的关键观测量)。

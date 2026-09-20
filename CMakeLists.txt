@@ -835,6 +835,9 @@ add_executable(fcc WIN32
     # #7817: 弱GPU自适应画质(帧率驱动特效降级)
     src/adaptive_quality.cpp
     src/renderer.cpp
+    # #8986: 热重载报错独立窗口(共享TU — renderer/fcc_rpc/main_dx11两套后端构建均链接;
+    # 报错源hot_reload.cpp仅DX11编译)
+    src/hot_reload_error.cpp
     src/input_handler.cpp
     src/input_events.cpp
     src/mouse_sampler.cpp

@@ -1360,6 +1360,8 @@
   "pay.poll_status": "Zahlungsbestätigung... (%d/%d)",
   "crash.title": "Feedback & Unterstützung",
   "crash.win_title": "Absturzbericht",
+  "热重载报错": "Hot-Reload-Fehler",
+  "重载失败": "Neuladen fehlgeschlagen",
   "crash.close": "Schließen",
   "crash.dont_remind": "Nicht mehr erinnern",
   "crash.dont_remind_tooltip": "Wenn aktiviert, öffnet sich das Absturzberichtfenster nicht mehr automatisch",

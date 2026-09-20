@@ -1361,6 +1361,8 @@
   "pay.poll_status": "支払い確認中...（%d/%d）",
   "crash.title": "フィードバックと貢献",
   "crash.win_title": "クラッシュレポート",
+  "热重载报错": "ホットリロードエラー",
+  "重载失败": "リロード失敗",
   "crash.close": "閉じる",
   "crash.dont_remind": "今後表示しない",
   "crash.dont_remind_tooltip": "チェックするとクラッシュ時にレポートを自動で開かなくなります",
