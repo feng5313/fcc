@@ -167,11 +167,41 @@ static void applyInjectsLocked(ShaderEntry& e) {
     out.reserve(e.content.size() + 1024);
     size_t pos = 0;
     bool lastNl = true;
+    // #1958(风主"报错要报真实行号"): 跟踪 GLSL 预处理器行号状态(#line 指令
+    // 改写驱动行号), 注入体替换标记行后插 "#line <标记行+1>" 恢复主文件行号
+    // → 驱动 infoLog 报回源文件真实行号(注入体自身错误报注入体行号, 由
+    // 前置 "#line 1" 起算)。curLine=当前源行的呈现行号(驱动视角)。
+    int curLine = 1;
     while (pos < e.content.size()) {
         size_t eol = e.content.find('\n', pos);
         if (eol == std::string::npos) eol = e.content.size();
         std::string line = e.content.substr(pos, eol - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        // #1958: 解析本行是否为 "#line N" 指令(允许前导/#后空白), 是则
+        // 本行输出后驱动行号状态改为 N, 否则 +1。
+        bool isLineDir = false;
+        int directiveLine = 0;
+        {
+            size_t i = 0;
+            while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) i++;
+            if (i < line.size() && line[i] == '#') {
+                size_t j = i + 1;
+                while (j < line.size() && (line[j] == ' ' || line[j] == '\t')) j++;
+                if (line.compare(j, 4, "line") == 0) {
+                    size_t k = j + 4;
+                    while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) k++;
+                    if (k < line.size() && line[k] >= '0' && line[k] <= '9') {
+                        isLineDir = true;
+                        int v = 0;
+                        while (k < line.size() && line[k] >= '0' && line[k] <= '9') {
+                            v = v * 10 + (line[k] - '0');
+                            k++;
+                        }
+                        directiveLine = v;
+                    }
+                }
+            }
+        }
         // #1873R4: 严格标记判定(见 matchInjectMarker) — 拒绝"注释里的标记字面"
         std::string hook;
         bool malformed = false;
@@ -196,9 +226,13 @@ static void applyInjectsLocked(ShaderEntry& e) {
                 for (const auto& ov : it->second) {
                     if (ov.second.empty()) continue;
                     if (!lastNl) out += '\n';
+                    out += "#line 1\n";   // 注入体行号从1起算
                     out += ov.second;           // 标记行 → 注入代码
                     lastNl = ov.second.back() == '\n';
                     if (!lastNl) { out += '\n'; lastNl = true; }
+                    // #1958: 标记行(呈现行号curLine)被注入体替换, 其后主文件
+                    // 行恢复为 curLine+1 — 无此指令则后续报错行号全部偏移。
+                    out += "#line " + std::to_string(curLine + 1) + "\n";
                 }
             }
             if (it == g_injects.end() || it->second.empty()) {
@@ -207,10 +241,12 @@ static void applyInjectsLocked(ShaderEntry& e) {
             }
             g_markerMatched.insert(hook);   // #1873R4: 诊断 — 该 hook 已接线
             e.injectScanned = true;
+            curLine += 1;   // 标记行占一行
         } else {
             if (!lastNl) out += '\n';
             out += line;
             lastNl = false;
+            curLine = isLineDir ? directiveLine : curLine + 1;
         }
         pos = (eol < e.content.size()) ? eol + 1 : eol;
     }
@@ -759,6 +795,26 @@ int pollEvents(std::vector<std::string>& changedRelPaths,
         g_version.fetch_add(1);
         g_reloadCount++;
         g_evtCooldownUntil = now + 1.2;        // #1939: 10→1.2s冷却(2s链路; #8857原10s防抖过当)
+    }
+    return 1;
+}
+
+// #1958(风主"Ctrl+L强制扫描"): 强制版 pollEvents — 立即检出+绕过静默窗/
+// 冷却收集派发。触发后同样进入冷却(防自动轮询紧跟重复重建)。
+int forcePoll(std::vector<std::string>& changedRelPaths,
+              std::vector<std::string>& outGroups) {
+    double now = nowSec();
+    std::vector<GroupEntry> toRebuild;
+    {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        bool fileActivity = false;
+        detectLocked(&fileActivity);   // 立即检出最新盘上变化(含include依赖)
+        collectLocked(toRebuild, &changedRelPaths);
+        if (toRebuild.empty()) return 0;
+        for (auto& t : toRebuild) outGroups.push_back(t.name);
+        g_version.fetch_add(1);
+        g_reloadCount++;
+        g_evtCooldownUntil = now + 1.2;   // 与pollEvents同冷却语义
     }
     return 1;
 }

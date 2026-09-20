@@ -1394,6 +1394,8 @@
   "crash.win_title": "Crash Report",
   "热重载报错": "Hot Reload Error",
   "重载失败": "Reload failed",
+  "强制扫描热重载(Shader/Lua/扩展)": "Force scan hot reload (Shader/Lua/Extensions)",
+  "强制扫描: 无变更": "Force scan: no changes",
   "crash.close": "Close",
   "crash.dont_remind": "Don't remind again",
   "crash.dont_remind_tooltip": "When checked, the crash report window will no longer open automatically",

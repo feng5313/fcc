@@ -1362,6 +1362,8 @@
   "crash.win_title": "Absturzbericht",
   "热重载报错": "Hot-Reload-Fehler",
   "重载失败": "Neuladen fehlgeschlagen",
+  "强制扫描热重载(Shader/Lua/扩展)": "Hot-Reload per erzwungenem Scan (Shader/Lua/Erweiterungen)",
+  "强制扫描: 无变更": "Erzwungener Scan: keine Aenderungen",
   "crash.close": "Schließen",
   "crash.dont_remind": "Nicht mehr erinnern",
   "crash.dont_remind_tooltip": "Wenn aktiviert, öffnet sich das Absturzberichtfenster nicht mehr automatisch",

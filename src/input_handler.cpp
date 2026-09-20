@@ -6,6 +6,7 @@
 #include "config.h"
 #include "crash_report.h" // 崩溃报告窗口键鼠拦截
 #include "hot_reload_error.h" // #8986: 热重载报错窗口键鼠拦截(isErrorWindowOpen)
+#include "hot_reload.h"      // #1958: requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
 #include "file_write_guard.h"
 #include "i18n.h"
@@ -1164,6 +1165,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "toggle_perf_panel") {
         bool on = togglePerfPanel();
         // 面板开关不弹toast
+      } else if (action == "force_hot_reload") {
+        // #1958(风主): Ctrl+L 强制扫描 shader/lua/extensions 目录, 变更+
+        // 新增文件立即热重载(watcher线程≤150ms拾取, 绕过常规节流/静默窗)
+        hotreload::requestForceScan();
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")

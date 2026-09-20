@@ -315,16 +315,24 @@ static std::string g_lastBuildError;
 // 被静默安装, 用户重启后粒子全灭只剩雨特效, 控制台全程零报错)。
 static int g_errorCount = 0;
 
-static void setBuildError(const char* who, const char* log) {
+// label: 程序名或源文件路径(调用方传入), 失败文本报 "who [label]: log"
+// (#1958 风主: 报错必须带出错文件路径; 旧格式裸 "compile error: <log>"
+// 无任何定位信息)。
+static void setBuildError(const char* label, const char* who, const char* log) {
     std::lock_guard<std::mutex> lk(g_errMu);
-    g_lastBuildError = std::string(who) + ": " + log;
+    g_lastBuildError = std::string(who) +
+                       ((label && *label) ? (" [" + std::string(label) + "]") : "") +
+                       ": " + log;
     ++g_errorCount;
 }
 
 // 后备: 运行时编译 + 链接 (与原 compileShader/linkProgram 等价)
+// srcLabels: 各 stage 源文件路径(可null, 对应stage退回name) — 失败定位用
 unsigned int buildByCompile(int stageCount,
                             const unsigned int* types,
-                            const char* const* sources) {
+                            const char* const* sources,
+                            const char* name,
+                            const char* const* srcLabels) {
     std::vector<GLuint> shaders;
     shaders.reserve(stageCount);
     for (int i = 0; i < stageCount; i++) {
@@ -336,8 +344,12 @@ unsigned int buildByCompile(int stageCount,
         if (!ok) {
             char log[4096];
             glGetShaderInfoLog(s, sizeof(log), nullptr, log);
-            dbgPrint("[gl_shader_cache] compile error:\n%s\n", log);
-            setBuildError("compile error", log);
+            dbgPrint("[gl_shader_cache] compile error(%s):\n%s\n",
+                     (srcLabels && srcLabels[i]) ? srcLabels[i]
+                                                 : (name ? name : "?"),
+                     log);
+            setBuildError((srcLabels && srcLabels[i]) ? srcLabels[i] : name,
+                          "compile error", log);
             glDeleteShader(s);
             for (GLuint sh : shaders) glDeleteShader(sh);
             return 0;
@@ -352,8 +364,9 @@ unsigned int buildByCompile(int stageCount,
     if (!ok) {
         char log[4096];
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-        dbgPrint("[gl_shader_cache] link error:\n%s\n", log);
-        setBuildError("link error", log);
+        dbgPrint("[gl_shader_cache] link error(%s):\n%s\n",
+                 name ? name : "?", log);
+        setBuildError(name, "link error", log);
         glDeleteProgram(prog);
         prog = 0;
     }
@@ -391,7 +404,8 @@ void setCacheDir(const char* dir) {
 unsigned int buildProgram(const char* name,
                           int stageCount,
                           const unsigned int* shaderTypes,
-                          const char* const* shaderSources) {
+                          const char* const* shaderSources,
+                          const char* const* srcLabels) {
     if (!g_inited) init();
 
     // #1771: 源码指针判空 — shaderMgr::getSource 对缺失文件返回 nullptr
@@ -457,7 +471,8 @@ unsigned int buildProgram(const char* name,
         // 大程序可达数十秒, 热时应<300ms; 超阈值打印提示重跑gen暖缓存)
         auto tC0 = std::chrono::steady_clock::now();
         g_misses.fetch_add(1);
-        unsigned int prog = buildByCompile(stageCount, shaderTypes, shaderSources);
+        unsigned int prog = buildByCompile(stageCount, shaderTypes, shaderSources,
+                                           name, srcLabels);
         double cMs = std::chrono::duration<double, std::milli>(
                          std::chrono::steady_clock::now() - tC0).count();
         if (!prog) return 0;
@@ -485,10 +500,13 @@ unsigned int buildProgram(const char* name,
     }
 }
 
-unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* fsSrc) {
+unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* fsSrc,
+                              const char* vsLabel, const char* fsLabel) {
     unsigned int types[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
     const char* srcs[2] = { vsSrc, fsSrc };
-    return buildProgram(name, 2, types, srcs);
+    const char* labels[2] = { vsLabel, fsLabel };
+    return buildProgram(name, 2, types, srcs,
+                        (vsLabel || fsLabel) ? labels : nullptr);
 }
 
 // #8884: 吊销进程内复用条目(调用方删除program对象时同步调用, 防悬垂)
@@ -501,9 +519,10 @@ void forgetProgram(unsigned int prog) {
     }
 }
 
-unsigned int buildProgramCS(const char* name, const char* csSrc) {
+unsigned int buildProgramCS(const char* name, const char* csSrc,
+                            const char* srcLabel) {
     unsigned int type = GL_COMPUTE_SHADER;
-    return buildProgram(name, 1, &type, &csSrc);
+    return buildProgram(name, 1, &type, &csSrc, srcLabel ? &srcLabel : nullptr);
 }
 
 std::string keyFor(const char* name,

@@ -1364,6 +1364,8 @@
   "crash.win_title": "Rapport de plantage",
   "热重载报错": "Erreur de rechargement à chaud",
   "重载失败": "Échec du rechargement",
+  "强制扫描热重载(Shader/Lua/扩展)": "Rechargement a chaud par scan force (Shader/Lua/Extensions)",
+  "强制扫描: 无变更": "Scan force : aucun changement",
   "crash.close": "Fermer",
   "crash.dont_remind": "Ne plus demander",
   "crash.dont_remind_tooltip": "Si coché, le rapport de plantage ne s'ouvrira plus automatiquement",

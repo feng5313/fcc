@@ -2965,14 +2965,25 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         cleanup();
         return false;
     }
-    n.physics = glShaderCache::buildProgramCS("particle_physics", sPhys.c_str());
-    n.emit = glShaderCache::buildProgramCS("particle_emit", sEmit.c_str());
-    n.defrag = glShaderCache::buildProgramCS("particle_defrag", sDefrag.c_str()); // #1766-R6
-    n.compact = glShaderCache::buildProgramCS("particle_compact", sCompact.c_str());
-    n.sort = glShaderCache::buildProgramCS("particle_meshsort", sSort.c_str());
-    n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", sBbSort.c_str());
-    n.fillSentinel = glShaderCache::buildProgramCS("particle_fill_sentinel", sFill.c_str()); // #1837
-    n.render = glShaderCache::buildProgramVSFS("particle_render", sVS.c_str(), sFS.c_str());
+    // #1958(风主"报错必须报出错文件路径"): 各程序传源文件路径作失败定位
+    // 标签 → glShaderCache 失败文本 "compile error [particle/xx.glsl]: ..."
+    n.physics = glShaderCache::buildProgramCS("particle_physics", sPhys.c_str(),
+                                              "particle/cs_physics.glsl");
+    n.emit = glShaderCache::buildProgramCS("particle_emit", sEmit.c_str(),
+                                           "particle/cs_emit.glsl");
+    n.defrag = glShaderCache::buildProgramCS("particle_defrag", sDefrag.c_str(),
+                                             "particle/cs_defrag.glsl"); // #1766-R6
+    n.compact = glShaderCache::buildProgramCS("particle_compact", sCompact.c_str(),
+                                              "particle/cs_compact.glsl");
+    n.sort = glShaderCache::buildProgramCS("particle_meshsort", sSort.c_str(),
+                                           "particle/cs_mesh_sort.glsl");
+    n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", sBbSort.c_str(),
+                                             "particle/cs_bb_sort.glsl");
+    n.fillSentinel = glShaderCache::buildProgramCS("particle_fill_sentinel", sFill.c_str(),
+                                                   "particle/cs_fill_sentinel.glsl"); // #1837
+    n.render = glShaderCache::buildProgramVSFS("particle_render", sVS.c_str(), sFS.c_str(),
+                                               "particle/vs_particle.glsl",
+                                               "particle/fs_particle.glsl");
     if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
         !n.bbSort || !n.fillSentinel || !n.render) {
         cleanup();
@@ -2985,7 +2996,9 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
             cleanup();
             return false;
         }
-        n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", sMeshVS.c_str(), sMeshFS.c_str());
+        n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", sMeshVS.c_str(), sMeshFS.c_str(),
+                                                 "particle/vs_particle_mesh.glsl",
+                                                 "particle/fs_particle_mesh.glsl");
         if (!n.mesh) { cleanup(); return false; }
     }
     if (wantRain) {
@@ -2994,7 +3007,9 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
             cleanup();
             return false;
         }
-        n.rain = glShaderCache::buildProgramVSFS("particle_rain", sRainVS.c_str(), sRainFS.c_str());
+        n.rain = glShaderCache::buildProgramVSFS("particle_rain", sRainVS.c_str(), sRainFS.c_str(),
+                                                 "particle/vs_fullscreen_rain.glsl",
+                                                 "particle/fs_fullscreen_rain.glsl");
         if (!n.rain) { cleanup(); return false; }
     }
     // #1699R6h9: GL水波sim program (仅sim已就绪时重建)
@@ -3011,9 +3026,15 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
             cleanup();
             return false;
         }
-        n.rippleDrop = glShaderCache::buildProgramVSFS("particle_ripple_drop", sRainVS.c_str(), sRDrop.c_str());
-        n.rippleUpdate = glShaderCache::buildProgramVSFS("particle_ripple_update", sRainVS.c_str(), sRUpd.c_str());
-        n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", sRainVS.c_str(), sRRender.c_str());
+        n.rippleDrop = glShaderCache::buildProgramVSFS("particle_ripple_drop", sRainVS.c_str(), sRDrop.c_str(),
+                                                       "particle/vs_fullscreen_rain.glsl",
+                                                       "particle/fs_ripple_drop.glsl");
+        n.rippleUpdate = glShaderCache::buildProgramVSFS("particle_ripple_update", sRainVS.c_str(), sRUpd.c_str(),
+                                                         "particle/vs_fullscreen_rain.glsl",
+                                                         "particle/fs_ripple_update.glsl");
+        n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", sRainVS.c_str(), sRRender.c_str(),
+                                                         "particle/vs_fullscreen_rain.glsl",
+                                                         "particle/fs_ripple_render.glsl");
         if (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender) {
             cleanup();
             return false;

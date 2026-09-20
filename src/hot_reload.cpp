@@ -481,12 +481,14 @@ std::string exeDirUtf8() {
     return ".";
 }
 
-void extScan(double now) {
+// #1958: force=true 绕过静默窗/冷却立即触发(Ctrl+L 强制扫描)。
+// 返回: 实际投递重跑的扩展包数。
+int extScan(double now, bool force = false) {
     std::error_code ec;
     fs::path extDir = fs::path(exeDirUtf8()) / "extensions";
     if (!fs::exists(extDir, ec) || !fs::is_directory(extDir, ec)) {
         if (!s_extInit) s_extInit = true;
-        return;
+        return 0;
     }
     std::map<std::string, FileSig> cur;
     bool newChange = false;   // #8857修复: 静默窗只在**新增**变化时顺延 —
@@ -529,7 +531,7 @@ void extScan(double now) {
         s_extSnap = std::move(cur);
         s_extInit = true;
         dbgPrint("[hot-reload] extensions快照就绪 (%zu文件)\n", s_extSnap.size());
-        return;
+        return 0;
     }
     // 增量快照同步: 变化/新增/删除的指纹立即并入(否则触发后pend虽清但
     // 快照仍旧 → 冷却期满重复检测重复触发=无限重跑循环; 删除也是变化)。
@@ -548,10 +550,12 @@ void extScan(double now) {
     for (auto& kv : cur)
         if (!s_extSnap.count(kv.first)) s_extSnap[kv.first] = kv.second;
     if (newChange) s_extQuietUntil = now + 0.25;   // #1939: 静默窗0.5→0.25s(2s内完成链路)
-    if (s_extPend.empty() || now < s_extQuietUntil ||
-        now < s_extCooldownUntil)
-        return;
+    if (s_extPend.empty()) return 0;
+    // #1958: 强制扫描绕过静默窗/冷却(用户显式动作, 无需防抖)
+    if (!force && (now < s_extQuietUntil || now < s_extCooldownUntil))
+        return 0;
     // ---- 触发: 按包(一级子目录)重跑lua ----
+    int fired = 0;   // #1958: 实际投递重跑的包数(forceScanAll反馈用)
     std::set<std::string> pkgs;   // 有文件变化的包(有序)
     for (auto& rel : s_extPend) {
         size_t p = rel.find('/');
@@ -597,11 +601,163 @@ void extScan(double now) {
         code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
         code += "else fcc.show_toast('已重载: " + label + "') end end";
         int64_t id = plugins().luaExec(code.c_str());
+        fired++;
         dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s scripts=%zu task=%lld\n",
                  pkg.c_str(), scripts.size(), (long long)id);
     }
     s_extPend.clear();
     s_extCooldownUntil = now + 1.2;   // #1939: 冷却10→1.2s(#8857原值防抖; 2s链路要求)
+    return fired;
+}
+
+// ------------------------------------------------ #1958(风主"Ctrl+L"): lua/ 扫描
+// lua/ 内置脚本目录(启动时 loadAutoScripts 一次性加载, 常规监视不覆盖) —
+// Ctrl+L 强制扫描对比快照, 变更/新增的 *.lua 逐个 loadfile+pcall 重跑
+// (与 extensions 包重跑同模式, 失败进报错窗口)。
+// 目录定位与 lua_plugin loadAutoScripts 一致: dev-tree 向上≤4级探测含
+// particle-papers.lua 的 lua/ → <exe>/lua → 安装版自解包目录(主exe导出
+// fccSelfInstLuaDir, #1637)。
+std::map<std::string, FileSig> s_luaSnap;
+bool s_luaInit = false;
+
+static fs::path locateLuaDir() {
+    fs::path exeDir = fs::path(exeDirUtf8());
+    {
+        fs::path dir = exeDir;
+        for (int up = 0; up < 4; up++) {
+            std::error_code ec;
+            if (!dir.has_parent_path()) break;
+            dir = dir.parent_path();
+            if (dir.empty() || dir == dir.root_path()) break;
+            fs::path cand = dir / "lua";
+            if (fs::exists(cand, ec) && fs::is_directory(cand, ec) &&
+                fs::exists(cand / "particle-papers.lua", ec))
+                return cand;
+        }
+    }
+    {
+        std::error_code ec;
+        fs::path d = exeDir / "lua";
+        if (fs::exists(d, ec) && fs::is_directory(d, ec)) return d;
+    }
+#ifdef _WIN32
+    typedef const char* (*FccSelfInstLuaDirFn)();
+    auto fn = (FccSelfInstLuaDirFn)(void*)GetProcAddress(
+        GetModuleHandleW(nullptr), "fccSelfInstLuaDir");
+    if (fn) {
+        const char* dir = fn();
+        if (dir && *dir) {
+            fs::path d = fs::u8path(dir);
+            std::error_code ec;
+            if (fs::exists(d, ec) && fs::is_directory(d, ec)) return d;
+        }
+    }
+#endif
+    return fs::path();
+}
+
+// 收集当前快照到cur; s_luaInit后对比s_luaSnap填changed(变更+新增)。
+static void luaCollect(std::map<std::string, FileSig>& cur,
+                       std::vector<std::string>& changed) {
+    cur.clear();
+    changed.clear();
+    fs::path dir = locateLuaDir();
+    std::error_code ec;
+    if (dir.empty() || !fs::exists(dir, ec) || !fs::is_directory(dir, ec))
+        return;
+    for (fs::directory_iterator it(dir, ec), end; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec)) continue;
+        if (it->path().extension() != ".lua") continue;
+        std::string name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;   // .gitignore等跳过
+        FileSig sig;
+        auto lwt = fs::last_write_time(it->path(), ec);
+        if (!ec) sig.mtime = (uint64_t)lwt.time_since_epoch().count();
+        sig.size = (int64_t)it->file_size(ec);
+        if (ec) sig.size = -1;
+        cur[name] = sig;
+        if (s_luaInit) {
+            auto pit = s_luaSnap.find(name);
+            if (pit == s_luaSnap.end() || pit->second != sig)
+                changed.push_back(name);
+        }
+    }
+}
+
+// init时建快照(只读不触发)。
+static void luaScanInit() {
+    std::map<std::string, FileSig> cur;
+    std::vector<std::string> changed;
+    luaCollect(cur, changed);
+    s_luaSnap = std::move(cur);
+    s_luaInit = true;
+    dbgPrint("[hot-reload] lua目录快照就绪 (%zu文件)\n", s_luaSnap.size());
+}
+
+// 强制扫描: 变更/新增脚本重跑(快照同步含删除)。返回true=有重跑投递。
+static bool luaScanForce() {
+    std::map<std::string, FileSig> cur;
+    std::vector<std::string> changed;
+    luaCollect(cur, changed);
+    bool any = s_luaInit && !changed.empty();
+    s_luaSnap = std::move(cur);   // 快照同步(删除文件移出, 下次不再报)
+    if (!s_luaInit) { s_luaInit = true; return false; }
+    if (!any) return false;
+    std::sort(changed.begin(), changed.end());
+    fs::path dir = locateLuaDir();
+    if (dir.empty()) return false;
+    // 重跑: 与 extScan 同模式 — loadfile+pcall逐个执行, bad收集→报错窗口
+    // (#8986)+失败toast(#8874); 成功toast按文件名label。
+    std::string code = "do local bad={}\n";
+    for (auto& name : changed) {
+        std::string p = (dir / fs::u8path(name)).u8string();
+        code += "do local f,e=loadfile([[" + p + "]]) ";
+        code += "if f then local ok,err=pcall(f) if not ok then bad[#bad+1]=err end ";
+        code += "else bad[#bad+1]=tostring(e) end end\n";
+    }
+    std::string label = changed.size() == 1
+                            ? sanitizeLabel(changed[0])
+                            : "lua " + std::to_string(changed.size()) + "个脚本";
+    code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
+    code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
+    code += "{label='lua',text=table.concat(bad,'\\n')}) end ";
+    code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
+    code += "else fcc.show_toast('已重载: " + label + "') end end";
+    int64_t id = plugins().luaExec(code.c_str());
+    dbgPrint("[hot-reload] lua强制重跑已投递 scripts=%zu task=%lld\n",
+             changed.size(), (long long)id);
+    return true;
+}
+
+// ------------------------------------------------ #1958(风主): Ctrl+L 强制扫描
+std::atomic<bool> s_forceReq{false};
+
+// watcher线程: 拾取强制请求执行 — 三域(shader/lua/extensions)绕过常规
+// 节流/静默窗/冷却立即检测变更+新增并派发热重载; 全域无变化toast确认
+// (用户动作反馈闭环)。
+static void forceScanAll(double now) {
+    dbgPrint("[hot-reload] 强制扫描开始 (Ctrl+L)\n");
+    bool any = false;
+    // ① 注入snippet新文件(particle/inject/*.glsl)先重扫注册(幂等),
+    //    让②把 injectDirty 收进 particles 组一起重建
+    shaderMgr::loadInjectSnippets();
+    // ② shader文件: 绕过静默窗/冷却立即检测派发
+    {
+        std::vector<std::string> files, groups;
+        if (shaderMgr::forcePoll(files, groups) == 1) {
+            dispatchGroups(files, groups);
+            any = true;
+        }
+    }
+    // ③ extensions: 绕过静默窗/冷却立即扫描触发重跑
+    if (extScan(now, true) > 0) any = true;
+    // ④ lua/ 内置脚本: 快照对比重跑
+    if (luaScanForce()) any = true;
+    if (!any) {
+        g_viewer.showToast(_("强制扫描: 无变更"), 2.5);
+        dbgPrint("[hot-reload] 强制扫描: 无变更\n");
+    }
 }
 
 // ---------------------------------------------------------------- watcher
@@ -610,6 +766,11 @@ void watchLoop() {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));   // #1939: 250→150ms(2s检测链)
         if (!s_run.load()) break;
         double now = nowSec();
+        // #1958(风主): Ctrl+L 强制扫描请求优先(绕过各域节流/静默窗/冷却)
+        if (s_forceReq.exchange(false)) {
+            forceScanAll(now);
+            continue;
+        }
         std::vector<std::string> files, groups;
         if (shaderMgr::pollEvents(files, groups) == 1)
             dispatchGroups(files, groups);
@@ -622,6 +783,7 @@ void watchLoop() {
 // ---------------------------------------------------------------- public
 void init() {
     if (s_run.exchange(true)) return;   // 幂等
+    luaScanInit();   // #1958: lua/ 快照就绪(Ctrl+L 对比基准)
     s_watchThr = std::thread(watchLoop);
 #ifdef _WIN32
     {
@@ -655,5 +817,7 @@ void setParticleShareGfx(void* hwnd, void* hglrc) {
 #endif
 
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
+
+void requestForceScan() { s_forceReq.store(true); }   // #1958: Ctrl+L
 
 }  // namespace hotreload

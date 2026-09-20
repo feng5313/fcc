@@ -54,6 +54,13 @@ void pollHotReload();
 int pollEvents(std::vector<std::string>& changedRelPaths,
                std::vector<std::string>& groups);
 
+/// #1958(风主"Ctrl+L强制扫描"): 强制版 pollEvents — 先 detectLocked 立即
+/// 检出最新盘上状态(mtime/size), 再绕过静默窗/冷却直接收集派发。供用户
+/// 显式触发(Ctrl+L), watcher 线程调用; 常规 pollEvents 状态(节流戳等)
+/// 不受影响。返回1=有组需重建。
+int forcePoll(std::vector<std::string>& changedRelPaths,
+              std::vector<std::string>& groups);
+
 /// #8857: 线程安全源码拷贝 — 后台编译线程用。getSource 返回的指针在并发
 /// 热重载(std::move重载entry内容)时可能悬挂; 本接口在锁内复制, 编译期间
 /// 无生命周期问题。失败(文件缺失)返回 false。

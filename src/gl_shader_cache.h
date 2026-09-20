@@ -31,18 +31,24 @@ void setCacheDir(const char* dir);
 /// name:      逻辑名 (用于日志/调试, 不参与 cache key)
 /// stageCount/shaderTypes/shaderSources: 多 stage 描述
 ///   shaderTypes[i] ∈ GL_VERTEX_SHADER / GL_FRAGMENT_SHADER / GL_COMPUTE_SHADER ...
+/// srcLabels:  (可选) 各 stage 源文件路径标签, 编译失败时错误文本报
+///   "compile error [srcLabels[i]]: ..." (#1958 风主: 热重载报错必须报
+///   出错文件路径); 对应 stage 传 nullptr 时退回 name。
 ///
 /// 返回 program id (>0) 或 0 (失败)。
 unsigned int buildProgram(const char* name,
                           int stageCount,
                           const unsigned int* shaderTypes,
-                          const char* const* shaderSources);
+                          const char* const* shaderSources,
+                          const char* const* srcLabels = nullptr);
 
-/// 单 shader 源码便利接口 (VS+FS)。
-unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* fsSrc);
+/// 单 shader 源码便利接口 (VS+FS)。vsLabel/fsLabel 为各自源文件路径。
+unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* fsSrc,
+                              const char* vsLabel = nullptr, const char* fsLabel = nullptr);
 
 /// 单 compute shader 便利接口。
-unsigned int buildProgramCS(const char* name, const char* csSrc);
+unsigned int buildProgramCS(const char* name, const char* csSrc,
+                            const char* srcLabel = nullptr);
 
 /// #8884: 吊销进程内复用条目 — 调用方删除 program 对象(热重载adopt换装/
 /// shutdown清场)时同步调用, 防 buildProgram 内存命中返回已删除的悬垂id。
