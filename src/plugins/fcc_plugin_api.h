@@ -790,6 +790,17 @@ typedef struct FccHostApi {
     const char* (*fcc_rpc)(const char* domain, const char* op,
                            const char* jsonArgs);
 
+    // ---- v31: #1954 Shell thumbnail refresh (append-only) ----
+    // 侧车封面(.fcc_cache/<stem>.jpg)更新后资源管理器不刷新 — Windows
+    // thumbcache 按源文件 mtime/size 签名缓存(实测 SHCNE_UPDATEITEM 打不穿),
+    // 唯一有效手段 = 源文件 mtime 前进 2s 改签名。本回调:
+    //   1) sourcePath mtime +2s(仅前进, 不动内容)
+    //   2) coverPath mtime := 源新 mtime — 保持 cache>=src 命中规则, 防
+    //      shell 扩展判 miss 用默认帧重新生成覆盖刚设的封面
+    //   3) SHChangeNotify(SHCNE_UPDATEITEM) 刷新视图
+    // 返回 true=签名已变更(封面将在 explorer 下次取图时生效)。
+    bool (*shell_refresh_thumbnail)(const char* sourcePath, const char* coverPath);
+
 } FccHostApi;
 
 // ============================================================================

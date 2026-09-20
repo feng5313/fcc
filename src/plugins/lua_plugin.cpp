@@ -1868,6 +1868,19 @@ static int l_drop_thumbnail(lua_State* L) {
     return 0;
 }
 
+// shell_refresh_thumbnail(sourcePath, coverPath) → bool
+// #1954: 设为封面后刷新资源管理器缩略图(源 mtime 签名推进+封面对齐+通知)
+static int l_shell_refresh_thumbnail(lua_State* L) {
+    if (!g_host || !g_host->shell_refresh_thumbnail) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    bool ok = g_host->shell_refresh_thumbnail(luaL_checkstring(L, 1),
+                                              luaL_checkstring(L, 2));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
 // grab_video_frame() → rgba_string, w, h (or nil on error)
 // Copies current video frame pixels. Caller gets a fresh Lua string each call.
 static int l_grab_video_frame(lua_State* L) {
@@ -2397,6 +2410,7 @@ static const luaL_Reg fcc_funcs[] = {
     // v10: async thumbnail pipeline
     {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
     {"free_thumbnail",l_free_thumbnail},{"drop_thumbnail",l_drop_thumbnail},
+    {"shell_refresh_thumbnail",l_shell_refresh_thumbnail},
     {"grab_video_frame",l_grab_video_frame},
     // v11: ImGui layout API
     {"ui_begin_child",l_ui_begin_child},{"ui_end_child",l_ui_end_child},

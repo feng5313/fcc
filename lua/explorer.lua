@@ -1312,6 +1312,14 @@ local function renderUI()
 
             log("setCover: " .. targetW .. "x" .. targetH .. " -> " .. savedPath)
 
+            -- #1954: 刷新资源管理器缩略图 — Windows thumbcache 按源文件
+            -- mtime/size 签名缓存, 侧车封面更新打不穿(实测 UPDATEITEM 无效,
+            -- 源 mtime 前进 2s 才有效); 宿主同步对齐封面 mtime 防重生成覆盖。
+            if fcc.shell_refresh_thumbnail then
+                local r = fcc.shell_refresh_thumbnail(videoPath, savedPath)
+                if not r then log("setCover: shell_refresh_thumbnail failed") end
+            end
+
             -- Invalidate old thumbnail so the next request re-reads the new cover
             -- (host disk cache: jpg mtime >= video mtime → cache hit with new image)
             local oldEntry = M.thumbs[videoPath]

@@ -43,6 +43,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>  // SHChangeNotify (#1954 shell_refresh_thumbnail)
 #include "../platform_win32.h"
 #else
 #include "../platform_win32.h"
@@ -977,12 +978,51 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     return ok;
 }
 
+// v31 #1954: 侧车封面更新后刷新资源管理器缩略图 — thumbcache 按源文件
+// mtime/size 签名缓存(实测 SHCNE_UPDATEITEM 打不穿), 源 mtime 前进 2s 改
+// 签名后封面 mtime 对齐(保持 cache>=src 命中, 防 shell 扩展用默认帧重生成
+// 覆盖新封面), 再通知视图。
+static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* coverPath) {
+    if (!sourcePath || !coverPath) return false;
+#ifdef _WIN32
+    std::wstring src = utf8ToPath(std::string(sourcePath)).wstring();
+    std::wstring cov = utf8ToPath(std::string(coverPath)).wstring();
+    HANDLE h = CreateFileW(src.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME ft{};
+    bool changed = false;
+    if (GetFileTime(h, nullptr, nullptr, &ft)) {
+        ULARGE_INTEGER u{};
+        u.LowPart = ft.dwLowDateTime;
+        u.HighPart = ft.dwHighDateTime;
+        u.QuadPart += 2ULL * 10000000ULL;  // +2s, 仅前进(未来 mtime 同样有效)
+        ft.dwLowDateTime = u.LowPart;
+        ft.dwHighDateTime = u.HighPart;
+        changed = SetFileTime(h, nullptr, nullptr, &ft) != FALSE;
+    }
+    CloseHandle(h);
+    if (!changed) return false;
+    // 封面 mtime := 源新 mtime(cache>=src 等号可过; 失败容错 — 封面略旧仅
+    // 意味着下一次 explorer 取图时 shell 扩展可能重生成)
+    HANDLE hc = CreateFileW(cov.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                            OPEN_EXISTING, 0, nullptr);
+    if (hc != INVALID_HANDLE_VALUE) {
+        SetFileTime(hc, nullptr, nullptr, &ft);
+        CloseHandle(hc);
+    }
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, src.c_str(), nullptr);
+    return true;
+#else
+    return false;
+#endif
+}
+
 static int cb_list_files(const char* dir, const char* pattern,
                          char* outBuf, int outBufSize) {
     if (!dir || !outBuf || outBufSize <= 0) return -1;
     fs::path dirPath = utf8ToPath(std::string(dir));
     if (!fs::exists(dirPath) || !fs::is_directory(dirPath)) return -1;
-
     // Parse pattern into extensions set (e.g. "*.jpg;*.png" → {".jpg", ".png"})
     std::vector<std::string> exts;
     if (pattern && *pattern && strcmp(pattern, "*") != 0) {
@@ -3069,6 +3109,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->env_set_json = cb_env_set_json;
     m_hostApi->env_list_json = cb_env_list_json;
     m_hostApi->fcc_rpc = cb_fcc_rpc;
+    // v31 — #1954 shell thumbnail refresh (设为封面后刷新资源管理器)
+    m_hostApi->shell_refresh_thumbnail = cb_shell_refresh_thumbnail;
 }
 
 // ============================================================================
