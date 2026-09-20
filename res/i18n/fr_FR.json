@@ -1367,6 +1367,7 @@
   "强制扫描热重载(Shader/Lua/扩展)": "Rechargement a chaud par scan force (Shader/Lua/Extensions)",
   "强制扫描: 无变更": "Scan force : aucun changement",
   "重载成功": "Rechargement reussi",
+  "已重载": "Recharge",
   "已恢复, 当前使用最新版本": "Recupere, version la plus recente en cours dutilisation",
   "crash.close": "Fermer",
   "crash.dont_remind": "Ne plus demander",

@@ -614,11 +614,14 @@ int extScan(double now, bool force = false) {
         // 只读文本框); 传label由宿主i18n拼标题; fcc.rpc缺失(旧host)静默跳过
         code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
         code += "{label='" + label + "',text=table.concat(bad,'\\n')}) end ";
-        // #8874(风主): 重载失败toast报具体错误(首条截断; 单行化防toast错位)
-        code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
-        // #1958: 成功也报告(报错窗口开着时追加, 关着静默丢弃) — 修复闭环
-        code += "else fcc.show_toast('已重载: " + label + "') ";
-        code += "if fcc.rpc then fcc.rpc('ui','reload_info',{label='" + label + "'}) end end end";
+        // #1958 i18n: toast与窗口统一走宿主(fcc.rpc) — lua侧无翻译能力,
+        // 宿主 _("重载失败"/"已重载") 拼label; 失败toast=首错单行化截断(#8874)
+        code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
+        code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
+        code += "{label='" + label + "',text=table.concat(bad,'\\n'),";
+        code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
+        code += "else if fcc.rpc then fcc.rpc('ui','reload_info',";
+        code += "{label='" + label + "',toast=true}) end end end";
         int64_t id = plugins().luaExec(code.c_str());
         fired++;
         dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s scripts=%zu task=%lld\n",
@@ -738,13 +741,14 @@ static bool luaScanForce() {
     std::string label = changed.size() == 1
                             ? sanitizeLabel(changed[0])
                             : "lua " + std::to_string(changed.size()) + "个脚本";
+    // #1958 i18n: toast与窗口统一走宿主(fcc.rpc) — lua侧无翻译能力,
+    // 宿主 _("重载失败"/"已重载") 拼label; 失败toast=首错单行化截断(#8874)
     code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
     code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
-    code += "{label='lua',text=table.concat(bad,'\\n')}) end ";
-    code += "fcc.show_toast('重载失败: '..tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)) ";
-    // #1958: 成功也报告(报错窗口开着时追加, 关着静默丢弃) — 修复闭环
-    code += "else fcc.show_toast('已重载: " + label + "') ";
-    code += "if fcc.rpc then fcc.rpc('ui','reload_info',{label='" + label + "'}) end end end";
+    code += "{label='lua',text=table.concat(bad,'\\n'),";
+    code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
+    code += "else if fcc.rpc then fcc.rpc('ui','reload_info',";
+    code += "{label='" + label + "',toast=true}) end end end";
     int64_t id = plugins().luaExec(code.c_str());
     dbgPrint("[hot-reload] lua强制重跑已投递 scripts=%zu task=%lld\n",
              changed.size(), (long long)id);

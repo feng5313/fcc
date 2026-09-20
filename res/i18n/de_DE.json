@@ -1365,6 +1365,7 @@
   "强制扫描热重载(Shader/Lua/扩展)": "Hot-Reload per erzwungenem Scan (Shader/Lua/Erweiterungen)",
   "强制扫描: 无变更": "Erzwungener Scan: keine Aenderungen",
   "重载成功": "Neuladen erfolgreich",
+  "已重载": "Neugeladen",
   "已恢复, 当前使用最新版本": "Wiederhergestellt, neueste Version aktiv",
   "crash.close": "Schließen",
   "crash.dont_remind": "Nicht mehr erinnern",

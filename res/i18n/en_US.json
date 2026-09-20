@@ -1397,6 +1397,7 @@
   "强制扫描热重载(Shader/Lua/扩展)": "Force scan hot reload (Shader/Lua/Extensions)",
   "强制扫描: 无变更": "Force scan: no changes",
   "重载成功": "Reload succeeded",
+  "已重载": "Reloaded",
   "已恢复, 当前使用最新版本": "Recovered, now using the latest version",
   "crash.close": "Close",
   "crash.dont_remind": "Don't remind again",

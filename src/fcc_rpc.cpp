@@ -312,12 +312,18 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             title = std::string(_("重载失败")) + (label.empty() ? "" : ": " + label);
         }
         hotreload::reportError(title, text);
+        // #1958 i18n: 失败toast宿主化(lua侧无翻译能力; #8874首条截断单行化
+        // — ext/lua重跑生成代码经'toast'字段传入, 编程调用不传则不弹)
+        std::string toast = args.value("toast", "");
+        if (!toast.empty())
+            g_viewer.showToast(std::string(_("重载失败")) + ": " + toast, 6.0);
         out["ok"] = true;
         return true;
     }
     // #1958(风主"热重载成功且报错窗口开着要报告成功"): 成功状态报告 —
     // 仅报错窗口已打开时追加(修复闭环), 关闭状态静默丢弃不弹窗。
-    // args {label?, text?}; 标题/默认正文宿主侧i18n。
+    // args {label?, text?, toast?}; 标题/默认正文宿主侧i18n; toast=true时
+    // 弹"已重载: label"(ext/lua重跑完成语义, 替代原lua侧硬编码中文toast)。
     if (!strcmp(op, "reload_info")) {
         std::string label = args.value("label", "");
         std::string title = std::string(_("重载成功")) +
@@ -325,6 +331,9 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         std::string text = args.value("text", "");
         if (text.empty()) text = _("已恢复, 当前使用最新版本");
         bool appended = hotreload::reportInfo(title, text);
+        if (args.value("toast", false))
+            g_viewer.showToast(std::string(_("已重载")) +
+                               (label.empty() ? "" : ": " + label), 3.0);
         out["ok"] = true;
         out["appended"] = appended;
         return true;
