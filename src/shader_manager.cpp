@@ -890,6 +890,44 @@ int markGroupDirty(const char* group) {
     return n;
 }
 
+std::string rootDir() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    return g_root;
+}
+
+// #9079(Ctrl+L强制扫描): relPath列表标脏 — 匹配entry本体或include依赖
+// (依赖文件通常非entry本体, 单匹配entry会漏掉"改common头文件"场景)。
+int markPathsDirty(const std::vector<std::string>& relPaths) {
+    if (relPaths.empty()) return 0;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    if (g_root.empty()) return 0;
+    // relPath → fsPath 集合 (与 entry/deps 存储形态一致: g_root前缀正斜杠)
+    std::set<std::string> want;
+    for (auto& rel : relPaths) {
+        std::string key(rel);
+        normalizeSlashes(key);
+        want.insert(g_root + "/" + key);
+    }
+    int n = 0;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        if (!e.loaded) continue;
+        bool hit = want.count(e.fsPath) > 0;
+        if (!hit) {
+            for (auto& d : e.deps) {
+                if (want.count(d.fsPath)) { hit = true; break; }
+            }
+        }
+        if (hit) {
+            e.dirty = true;
+            n++;
+        }
+    }
+    return n;
+}
+
 void pollHotReload() {
     // 节流: 500ms 检测一次
     double now = nowSec();

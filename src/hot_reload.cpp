@@ -759,6 +759,77 @@ static bool luaScanForce() {
 // ------------------------------------------------ #1958(风主): Ctrl+L 强制扫描
 std::atomic<bool> s_forceReq{false};
 
+// #9079(风主"Ctrl+L永远无变更"): 扫描级快照 — 记录**上次强制扫描**时的盘态。
+// 自动watcher(150ms)持续消费shader/extensions变更(detectLocked重读后
+// entry的mtime已同步/pending已清), forceScanAll只看各域pending脏标志时
+// 用户按下Ctrl+L几乎恒空=恒报"无变更"。快照独立于自动重载管道, diff出
+// 变更/新增/删除驱动重载+汇总报告。lua域s_luaSnap本就快照式(仅Ctrl+L
+// 推进)、fpk域scan(true)为世代对比, 均无需此处理。
+struct TreeDiff {
+    int changed = 0, added = 0, deleted = 0;
+    std::vector<std::string> changedAndAdded;   // 驱动重载的文件(删除仅报告)
+};
+std::map<std::string, FileSig> s_scanShSnap;    // shader根目录树
+bool s_scanShInit = false;
+std::map<std::string, FileSig> s_scanExtSnap;   // extensions树
+bool s_scanExtInit = false;
+
+// 递归扫描root真目录(不存在/VFS路径返回false), 更新snap为当前盘态;
+// init后对比旧snap填diff。跳过规则与extScan一致(点开头/temp防.git等误报)。
+static bool scanTree(const fs::path& root, bool& init,
+                     std::map<std::string, FileSig>& snap, TreeDiff& d) {
+    std::error_code ec;
+    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) return false;
+    std::map<std::string, FileSig> cur;
+    for (fs::recursive_directory_iterator it(root, ec), end; it != end;
+         it.increment(ec)) {
+        if (ec) break;
+        std::string nm = it->path().filename().u8string();
+        if (!nm.empty() && (nm[0] == '.' || nm == "temp")) {
+            if (it->is_directory(ec)) it.disable_recursion_pending();
+            continue;
+        }
+        if (!it->is_regular_file(ec)) continue;
+        std::string rel = it->path().lexically_relative(root).u8string();
+        if (rel.empty()) continue;
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        FileSig sig;
+        auto lwt = fs::last_write_time(it->path(), ec);
+        if (!ec) sig.mtime = (uint64_t)lwt.time_since_epoch().count();
+        sig.size = (int64_t)it->file_size(ec);
+        if (ec) sig.size = -1;
+        cur[rel] = sig;
+        if (init) {
+            auto pit = snap.find(rel);
+            if (pit == snap.end()) {
+                d.added++;
+                d.changedAndAdded.push_back(rel);
+            } else if (pit->second != sig) {
+                d.changed++;
+                d.changedAndAdded.push_back(rel);
+            }
+        }
+    }
+    if (init) {
+        for (auto& kv : snap)
+            if (!cur.count(kv.first)) d.deleted++;
+    }
+    snap = std::move(cur);
+    init = true;
+    return true;
+}
+
+// #9079: 基线初始化(hotreload::init时调用) — 首次Ctrl+L报告的是自启动
+// 以来的变化而非把启动态当"变化"。
+static void forceScanSnapInit() {
+    TreeDiff d0;
+    std::string shRoot = shaderMgr::rootDir();
+    if (!shRoot.empty())
+        scanTree(fs::u8path(shRoot), s_scanShInit, s_scanShSnap, d0);
+    scanTree(fs::path(exeDirUtf8()) / "extensions", s_scanExtInit,
+             s_scanExtSnap, d0);
+}
+
 // watcher线程: 拾取强制请求执行 — 三域(shader/lua/extensions)绕过常规
 // 节流/静默窗/冷却立即检测变更+新增并派发热重载; 全域无变化toast确认
 // (用户动作反馈闭环)。
@@ -773,30 +844,79 @@ static void onFpkMapChanged() {
 static void forceScanAll(double now) {
     dbgPrint("[hot-reload] 强制扫描开始 (Ctrl+L)\n");
     bool any = false;
+    std::string report;   // #9079: 扫描级变更汇总(变更/新增/删除明细进dbgPrint)
+
     bool fpkCh = fpk::scan(true);
     (void)fpk::takeMapChanged();
     if (fpkCh) {
-        onFpkMapChanged();
+        onFpkMapChanged();   // 自带"已重载: 资源包"toast
         any = true;
     }
     // ① 注入snippet新文件(particle/inject/*.glsl)先重扫注册(幂等),
     //    让②把 injectDirty 收进 particles 组一起重建
     shaderMgr::loadInjectSnippets();
-    // ② shader文件: 绕过静默窗/冷却立即检测派发
+    // ② #9079: shader树扫描级diff — 独立快照对比, 变更/新增标脏驱动重载
+    //    (含自动watcher已消费的变更=幂等重派, 与失败残留重试; 删除仅报告)
+    {
+        TreeDiff d;
+        std::string shRoot = shaderMgr::rootDir();
+        if (!shRoot.empty() &&
+            scanTree(fs::u8path(shRoot), s_scanShInit, s_scanShSnap, d) &&
+            (d.changed || d.added || d.deleted)) {
+            any = true;
+            report += "shader " + std::to_string(d.changed) + "变更 " +
+                      std::to_string(d.added) + "新增 " +
+                      std::to_string(d.deleted) + "删除; ";
+            for (auto& f : d.changedAndAdded)
+                dbgPrint("[hot-reload] Ctrl+L shader变更/新增: %s\n",
+                         f.c_str());
+            shaderMgr::markPathsDirty(d.changedAndAdded);
+        }
+    }
+    // ③ shader文件: 绕过静默窗/冷却立即检测派发(含②标脏+自动遗留)。
+    // inject-only派发(files空=lua守护注入pending, 非盘上变化)不置any —
+    // 否则无变化时被吞掉"无变更"toast
     {
         std::vector<std::string> files, groups;
         if (shaderMgr::forcePoll(files, groups) == 1) {
             dispatchGroups(files, groups);
-            any = true;
+            if (!files.empty()) any = true;
         }
     }
-    // ③ extensions: 绕过静默窗/冷却立即扫描触发重跑
+    // ④ #9079: extensions树扫描级diff — 变化文件并入s_extPend, 由⑤统一
+    //    重跑(与自动遗留合并一次触发, 不双跑)
+    {
+        TreeDiff d;
+        if (scanTree(fs::path(exeDirUtf8()) / "extensions", s_scanExtInit,
+                     s_scanExtSnap, d) &&
+            (d.changed || d.added || d.deleted)) {
+            any = true;
+            report += "扩展 " + std::to_string(d.changed) + "变更 " +
+                      std::to_string(d.added) + "新增 " +
+                      std::to_string(d.deleted) + "删除; ";
+            for (auto& f : d.changedAndAdded) {
+                dbgPrint("[hot-reload] Ctrl+L 扩展变更/新增: %s\n", f.c_str());
+                s_extPend.insert(f);
+            }
+        }
+    }
+    // ⑤ extensions: 绕过静默窗/冷却立即扫描触发重跑(含④注入的变化集)
     if (extScan(now, true) > 0) any = true;
-    // ④ lua/ 内置脚本: 快照对比重跑
+    // ⑥ lua/ 内置脚本: 快照对比重跑(本就是扫描级语义)
     if (luaScanForce()) any = true;
+
     if (!any) {
         g_viewer.showToast(_("强制扫描: 无变更"), 2.5);
         dbgPrint("[hot-reload] 强制扫描: 无变更\n");
+    } else if (!report.empty()) {
+        // 尾部"; "清理; 重载各域自带"已重载/失败"toast, 此处只报扫描事实
+        size_t end = report.size();
+        while (end > 0 && (report[end - 1] == ' ' || report[end - 1] == ';'))
+            end--;
+        report.resize(end);
+        std::string t = "强制扫描: " + report;
+        g_viewer.showToast(t, 4.0);
+        dbgPrint("[hot-reload] toast: %s\n", t.c_str());
     }
 }
 
@@ -830,6 +950,7 @@ void watchLoop() {
 void init() {
     if (s_run.exchange(true)) return;   // 幂等
     luaScanInit();   // #1958: lua/ 快照就绪(Ctrl+L 对比基准)
+    forceScanSnapInit();   // #9079: shader/extensions 扫描级快照基线
     s_watchThr = std::thread(watchLoop);
 #ifdef _WIN32
     {

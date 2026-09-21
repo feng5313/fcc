@@ -129,6 +129,16 @@ void clearInjectDirtyIfUnchanged(unsigned gen);
 /// 内容寻址签名保证未变时重建零成本)。返回标记entry数。
 int markGroupDirty(const char* group);
 
+/// #9079(Ctrl+L强制扫描): shader根目录(正斜杠UTF-8; 未定位返回空串)。
+/// 供热重载中心做扫描级目录树快照。线程安全。
+std::string rootDir();
+
+/// #9079(Ctrl+L强制扫描): 指定relPath列表标脏(变更+新增重试入口) —
+/// 匹配entry本体或任一entry的include依赖(依赖文件非entry本体也能触发
+/// 其组重建)。未加载/未匹配路径忽略(无重载语义)。watcher线程可调。
+/// 返回标记的entry数。
+int markPathsDirty(const std::vector<std::string>& relPaths);
+
 /// #1878: 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
 /// (去扩展名=hook名) 逐个 setLuaInject(内容原样字节, 不做任何变换)。
 /// 供 --gen-shader-cache / --gen-gl-shader-cache 预热: 运行时 papers.lua
