@@ -22,7 +22,8 @@
 #include <vector>
 
 #include "log.h"
-#include "../str_convert.h"   // fcc::utf8ToPath / pathToUtf8
+#include "../str_convert.h"
+#include "cache_paths.h"
 
 #ifdef _WIN32
 #include <windows.h>          // GetModuleFileNameA(缓存目录定位)
@@ -63,27 +64,14 @@ std::string hex16(uint64_t v) {
 // ── 缓存目录(exe目录\.cache\m2p, 惰性创建) ─────────────────────────────────
 std::string cacheDir(bool create) {
     static std::string dir;
-    if (!dir.empty()) {
-        if (create) {
-            std::error_code ec;
-            fs::create_directories(fcc::utf8ToPath(dir), ec);
-        }
-        return dir;
+    if (dir.empty())
+        dir = fccCacheDir() + "/m2p";
+    if (create) {
+        fccEnsureCacheDir();
+        std::error_code ec;
+        fs::create_directories(fcc::utf8ToPath(dir), ec);
     }
-    char exePath[1024];
-    if (GetModuleFileNameA(nullptr, exePath, sizeof exePath) > 0) {
-        char* slash = strrchr(exePath, '\\');
-        if (slash) {
-            *slash = '\0';
-            dir = std::string(exePath) + "\\.cache\\m2p";
-            if (create) {
-                std::error_code ec;
-                fs::create_directories(fcc::utf8ToPath(dir), ec);
-            }
-            return dir;
-        }
-    }
-    return std::string();
+    return dir;
 }
 
 // 超量淘汰: 文件数>上限时按last_write_time删最旧(惰性, 仅save时执行)

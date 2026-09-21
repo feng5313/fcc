@@ -519,6 +519,9 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         }
     }
 
+    if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
+        dbgPrint("[selfinst] fpk 映射表生成失败\n");
+
     // 3. 预生成缓存
     if (o.cache) {
         setProg(st, 0.70f, kStepCache);

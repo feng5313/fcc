@@ -17,7 +17,7 @@
 //     36..39 u32 trailerSize(=40)
 //
 // - fcc.exe 启动时读自身末尾 40 字节判断安装版/已安装版 (selfInstDetect)
-// - 安装版全功能运行: 相关 dll/shader/lua 从尾部提取到临时目录加载(钩子API)
+// - 安装版: plugins/lua 提取到临时目录; *.fpk 由 fpk 直接读 payload
 // - 安装版无参数运行: 进入 imgui 安装界面, 提取全部文件到安装目录,
 //   写出的 fcc.exe = 基础 exe(无尾部) → 安装后仍是已安装版
 // - 已安装版可再次 `fcc.exe --installer <target>` 生成新的安装程序
@@ -56,6 +56,10 @@ uint64_t baseExeSize();
 // #7781: 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
 bool hasTailFile(const std::string& name);
 
+// 安装版: 返回尾部某文件在 payload 中的指针(零拷贝, 生命周期=进程)。
+// 找不到返回 false。供 fpk 解析/读取附加的 .fpk。
+bool fileBlob(const std::string& name, const uint8_t** data, uint64_t* size);
+
 // ── 安装程序生成: --installer <target> ────────────────────────────────────
 
 // 以"exe 目录"为安装源目录收集文件并生成安装程序到 target。
@@ -69,8 +73,10 @@ bool hasTailFile(const std::string& name);
 //     不打包以免装到新机覆盖他人配置)、uninstall_manifest.txt(安装时重新
 //     生成)、.fcc.json/.icc.json(图片缓存)、自身 exe、目标输出文件自身
 //   - 开发树(无卸载器): 保持白名单收集(fcc_cli.exe/fcc.ico/LICENSE/
-//     plugins/*.dll/lua/*.lua/shaders/**/i18n/**), 避免把 build 产物目录
-//     的测试图/.lib/.map 等垃圾打进安装包; LICENSE 向上最多3级查找
+//     plugins/*.dll/lua/*.lua/*.fpk), 避免把 build 产物目录
+//     的测试图/.lib/.map 等垃圾打进安装包; LICENSE 向上最多3级查找;
+//     无 fpk/res.fpk 时从项目 res/ 打包(排除 fcc.ora/fcc.png 等源文件)
+//     *.fpk 递归收集但跳过 extensions/(扩展包不进安装器, 与 #1916 一致)
 // 基础 exe = 自身剥离旧尾部(若自身已是安装版)。
 // progress(可选): 打包进度回调(0..1, 工作线程调用; UI 进度条用)。
 // 返回空串=成功; 否则 UTF-8 错误消息。
@@ -90,6 +96,15 @@ std::string hookShaderRoot();
 // 安装版: 提取 lua/*.lua 到临时目录并返回该目录。
 // 已安装版返回空串。
 std::string hookLuaDir();
+
+// 安装版运行期 .cache 根: 已安装 %LOCALAPPDATA%\fcc\.cache (若已预热)。
+// 非安装版空串。安装包不打 .cache。
+std::string hookCacheDir();
+
+// 安装 GUI 以 fcc.exe 映像名重启动, 命中 NV 驱动 GLCache (按进程映像名分区)。
+// 已是 fcc.exe, 或 /S --installer --gen-shader-cache 等 CLI, 返回 false。
+// 拉起子进程并等到退出后返回 true, *childExit 为子进程退出码。
+bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit);
 
 // ── 安装 GUI(安装版叠加入口 + 主窗口内向导覆盖层) ────────────────────────
 

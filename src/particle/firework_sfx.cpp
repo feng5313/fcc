@@ -17,8 +17,8 @@
 #include <thread>
 #include <vector>
 
-#include "firework_mp3.h"
 #include "log.h"
+#include "fpk.h"
 
 #pragma comment(lib, "xaudio2.lib")
 #pragma comment(lib, "ole32.lib")
@@ -152,15 +152,35 @@ bool decodeMp3ToPcm(const unsigned char* mp3, size_t mp3Size, WavBuf& out) {
 }
 
 void loadBanksFromEmbeddedMp3() {
+    static const struct {
+        const char* virt;
+        const char* bank;
+    } kClips[] = {
+        {"res/sounds/firework/up1.mp3", "up"},
+        {"res/sounds/firework/up2.mp3", "up"},
+        {"res/sounds/firework/up3.mp3", "up"},
+        {"res/sounds/firework/light_boom1.mp3", "light_boom"},
+        {"res/sounds/firework/light_boom2.mp3", "light_boom"},
+        {"res/sounds/firework/light_boom3.mp3", "light_boom"},
+        {"res/sounds/firework/heavy_boom1.mp3", "heavy_boom"},
+        {"res/sounds/firework/heavy_boom2.mp3", "heavy_boom"},
+        {"res/sounds/firework/crackle1.mp3", "crackle"},
+        {"res/sounds/firework/crackle2.mp3", "crackle"},
+    };
     Bank mortar, light, heavy, crackle;
     int okN = 0, failN = 0;
-    for (size_t i = 0; i < g_firework_mp3_count; i++) {
+    for (auto& e : kClips) {
         if (g_shutdown.load(std::memory_order_relaxed)) return;
-        const FireworkEmbeddedMp3& e = g_firework_mp3_table[i];
-        WavBuf w;
-        if (!decodeMp3ToPcm(e.mp3, e.mp3Size, w)) {
+        std::vector<uint8_t> mp3;
+        if (!fpk::vfsRead(e.virt, mp3) || mp3.size() < 64) {
             failN++;
-            dbgPrint("[fw_sfx] decode FAIL %s\n", e.name);
+            dbgPrint("[fw_sfx] read FAIL %s\n", e.virt);
+            continue;
+        }
+        WavBuf w;
+        if (!decodeMp3ToPcm(mp3.data(), mp3.size(), w)) {
+            failN++;
+            dbgPrint("[fw_sfx] decode FAIL %s\n", e.virt);
             continue;
         }
         okN++;

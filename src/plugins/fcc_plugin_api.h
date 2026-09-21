@@ -1,5 +1,5 @@
 // ============================================================================
-// fcc Plugin API v29 - Standard Third-Party Plugin Interface
+// fcc Plugin API v32 - Standard Third-Party Plugin Interface
 //
 // Design principles:
 // 1. Pure DLL - no headers needed by plugin developers
@@ -123,7 +123,7 @@ extern "C" {
 // #1797 D1: = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
 // 设计天然兼容(仅读其编译时可见的前段字段)。
-#define FCC_PLUGIN_API_VERSION 30
+#define FCC_PLUGIN_API_VERSION 32
 // host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
 #define FCC_PLUGIN_API_VERSION_MIN 4
 
@@ -800,6 +800,15 @@ typedef struct FccHostApi {
     //   3) SHChangeNotify(SHCNE_UPDATEITEM) 刷新视图
     // 返回 true=签名已变更(封面将在 explorer 下次取图时生效)。
     bool (*shell_refresh_thumbnail)(const char* sourcePath, const char* coverPath);
+
+    // ---- v32: FPK/VFS (disk first, then .fpk resource pack) ----
+    // vfs_read: buf==NULL 时只写 *outSize; 缓冲不足返回 2 且 *outSize=所需字节。
+    // 返回 1=已拷贝, 2=需更大缓冲, 0=不存在, -1=错误。
+    int (*vfs_read)(const char* path, void* buf, int bufCap, int* outSize);
+    int (*vfs_exists)(const char* path);  // 1=文件存在
+    int (*vfs_stat)(const char* path, int64_t* mtimeUnix, int64_t* size);
+    // 列目录(含 fpk 虚拟项), JSON 同 list_files; 虚拟目录亦可列。
+    int (*vfs_list)(const char* dir, char* outBuf, int outBufSize);
 
 } FccHostApi;
 

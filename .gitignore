@@ -65,8 +65,7 @@ ehthumbs.db
 CMakeCache.txt
 CMakeFiles/
 
-# Auto-generated headers (now generated in build/)
-src/fcc_jpg.h
+# Legacy generated headers (no longer produced)
 src/icc_jpg.h
 
 # Runtime config & temp scripts

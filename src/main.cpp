@@ -42,12 +42,11 @@
 // 粒子系统
 #include "particle/particle_ui.h"
 
-// 内嵌图片数据 (res/fcc.jpg)
-#include "fcc_jpg.h"
-
 #ifdef _WIN32
 #include "platform_win32.h"
 #endif
+
+#include "fpk.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -134,6 +133,8 @@ int main(int argc, char **argv) {
   argc = realArgc;
 #endif
 
+  fpk::init();
+
   // ---- 解析命令行 ----
   std::string pathArg;
   bool debugMode = false;
@@ -141,9 +142,7 @@ int main(int argc, char **argv) {
   bool desktopWallpaperCli = false;
 
   if (argc < 2) {
-    // 无参数运行: 使用内嵌fcc.jpg
-    dbgPrint("[fcc] 无参数运行，加载内嵌图片\n");
-    pathArg = "__embedded__";
+    dbgPrint("[fcc] 无参数运行，加载 res/fcc.jpg\n");
   }
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--debug") == 0 || strcmp(argv[i], "--log") == 0)
@@ -158,9 +157,7 @@ int main(int argc, char **argv) {
       pathArg = argv[i];
   }
   if (pathArg.empty()) {
-    // 无路径参数(如仅--debug): 使用内嵌fcc.jpg
-    dbgPrint("[fcc] 未指定路径，加载内嵌图片\n");
-    pathArg = "__embedded__";
+    dbgPrint("[fcc] 未指定路径，加载 res/fcc.jpg\n");
   }
   g_noExit = noExit;
 
@@ -211,22 +208,8 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  // ---- 内嵌图片: 无参数运行时加载 fcc.jpg ----
-  if (pathArg == "__embedded__") {
-    // 写入临时文件
-    char tmpDir[MAX_PATH];
-    GetTempPathA(MAX_PATH, tmpDir);
-    std::string embeddedPath = std::string(tmpDir) + "fcc_embedded.jpg";
-    FILE* f = fopen(embeddedPath.c_str(), "wb");
-    if (f) {
-      fwrite(fcc_jpg_data, 1, fcc_jpg_size, f);
-      fclose(f);
-      pathArg = embeddedPath;
-      dbgPrint("[fcc] 内嵌图片写入: %s (%zu bytes)\n", embeddedPath.c_str(), fcc_jpg_size);
-    } else {
-      dbgPrint("[fcc] 无法写入临时文件\n");
-      return 1;
-    }
+  if (pathArg.empty() || pathArg == "embedded://fcc.jpg" || pathArg == "__embedded__") {
+    pathArg = fpk::factoryImagePath();
   }
 
   // 音乐文件：设置独占模式（不添加图片/视频到列表）

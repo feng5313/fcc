@@ -3,10 +3,12 @@
 // ============================================================================
 #include "i18n.h"
 #include "log.h"
+#include "fpk.h"
 
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -48,10 +50,14 @@ static bool i18nDirExists(const std::string &utf8Path) {
   std::wstring w(wlen, 0);
   MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
   DWORD attr = GetFileAttributesW(w.c_str());
-  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+  if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+    return true;
+  return fpk::vfsDirExists(utf8Path);
 #else
   std::error_code ec;
-  return std::filesystem::is_directory(std::filesystem::path(utf8Path), ec);
+  if (std::filesystem::is_directory(std::filesystem::path(utf8Path), ec))
+    return true;
+  return fpk::vfsDirExists(utf8Path);
 #endif
 }
 
@@ -145,6 +151,15 @@ void I18n::initDefaults() {
         if (i18nDirExists(c1))
           i18nDir = c1;
       }
+      if (i18nDir.empty()) {
+        std::string cRes = exe + "/res/i18n";
+        for (auto &c : cRes)
+          if (c == '\\')
+            c = '/';
+        if (i18nDirExists(cRes) || fpk::vfsDirExists(cRes) ||
+            fpk::dirExists("res/i18n"))
+          i18nDir = cRes;
+      }
     }
     if (i18nDir.empty() && i18nDirExists("res/i18n"))
       i18nDir = "res/i18n";
@@ -167,15 +182,28 @@ void I18n::initDefaults() {
     }
     std::string path = i18nDir + "/" + olf.code + ".json";
     try {
-      std::ifstream ifs = i18nOpenIn(path);
-      if (!ifs.is_open()) {
+      json j;
+      bool got = false;
+      {
+        std::ifstream ifs = i18nOpenIn(path);
+        if (ifs.is_open()) {
+          ifs >> j;
+          ifs.close();
+          got = true;
+        }
+      }
+      if (!got) {
+        std::vector<uint8_t> bytes;
+        if (fpk::vfsRead(path, bytes) && !bytes.empty()) {
+          j = json::parse(bytes.begin(), bytes.end());
+          got = true;
+        }
+      }
+      if (!got) {
         failed++;
         dbgPrint("[i18n] 打开失败: %s\n", path.c_str());
         continue;
       }
-      json j;
-      ifs >> j;
-      ifs.close();
       if (j.contains("name") && j["name"].is_string())
         ld.name = j["name"].get<std::string>();
       if (j.contains("translations") && j["translations"].is_object()) {

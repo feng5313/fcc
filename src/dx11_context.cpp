@@ -8,6 +8,7 @@
 #include "config.h"
 #include "log.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "cache_paths.h"
 #include "adaptive_quality.h" // #1687: 特效全禁时 MSAA 旁路(msaaOff)
 #include <cstdio>
 #include <cstdarg>   // #8874: setLastShaderError va_list
@@ -984,27 +985,12 @@ static bool ensureDirExists(const std::string& dir) {
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static bool getExeDir(std::string& outDir) {
-    wchar_t wpath[MAX_PATH];
-    DWORD n = GetModuleFileNameW(nullptr, wpath, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return false;
-    std::wstring ws(wpath);
-    std::wstring dir;
-    size_t pos = ws.find_last_of(L'\\');
-    if (pos == std::wstring::npos) return false;
-    dir = ws.substr(0, pos);
-    // Convert wide to UTF-8
-    int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return false;
-    outDir.resize(len - 1);
-    WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, outDir.data(), len, nullptr, nullptr);
-    return true;
-}
-
 static bool getBundledCacheDir(std::string& outDir) {
-    std::string exe;
-    if (!getExeDir(exe)) return false;
-    outDir = exe + "\\.cache\\shader_cache";
+    std::string d = fccCacheDir();
+    if (d.empty()) return false;
+    for (char& c : d)
+        if (c == '/') c = '\\';
+    outDir = d + "\\shader_cache";
     return true;
 }
 

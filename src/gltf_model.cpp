@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "log.h"
+#include "fpk.h"
 #include "stb_image.h"
 #include "str_convert.h"
 
@@ -123,13 +124,18 @@ fg::span<const std::byte> viewData(const fg::Asset& a, const fg::BufferView& v) 
 bool tryLoadFileBytes(const std::string& p, std::vector<unsigned char>& bytes) {
     if (p.empty()) return false;
     FILE* f = nullptr;
-    if (fopen_s(&f, p.c_str(), "rb") != 0 || !f) return false;
-    char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
-        bytes.insert(bytes.end(), buf, buf + n);
-    fclose(f);
-    return !bytes.empty();
+    if (fopen_s(&f, p.c_str(), "rb") == 0 && f) {
+        char buf[65536];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+            bytes.insert(bytes.end(), buf, buf + n);
+        fclose(f);
+        return !bytes.empty();
+    }
+    std::vector<uint8_t> packed;
+    if (!fpk::vfsRead(p, packed) || packed.empty()) return false;
+    bytes.insert(bytes.end(), packed.begin(), packed.end());
+    return true;
 }
 #ifdef _WIN32
 bool tryStemInDir(const std::string& dir, const std::string& stem,
@@ -549,8 +555,17 @@ bool loadGltfScene(const std::string& pathUtf8, FbxSceneData& out,
                           fg::Extensions::KHR_materials_pbrSpecularGlossiness);
         auto data = fg::GltfDataBuffer::FromPath(fcc::utf8ToPath(pathUtf8));
         if (auto e = data.error(); e != fg::Error::None) {
-            out.loadError = std::string("glTF: 读取失败: ") + std::string(fg::getErrorName(e));
-            return false;
+            std::vector<uint8_t> packed;
+            if (!fpk::vfsRead(pathUtf8, packed) || packed.empty()) {
+                out.loadError = std::string("glTF: 读取失败: ") + std::string(fg::getErrorName(e));
+                return false;
+            }
+            data = fg::GltfDataBuffer::FromBytes(
+                reinterpret_cast<const std::byte*>(packed.data()), packed.size());
+            if (auto e2 = data.error(); e2 != fg::Error::None) {
+                out.loadError = std::string("glTF: 读取失败: ") + std::string(fg::getErrorName(e2));
+                return false;
+            }
         }
         auto gltf = parser.loadGltf(
             data.get(), fcc::utf8ToPath(dir),

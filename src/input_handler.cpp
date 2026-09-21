@@ -1166,7 +1166,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         bool on = togglePerfPanel();
         // 面板开关不弹toast
       } else if (action == "force_hot_reload") {
-        // #1958(风主): Ctrl+L 强制扫描 shader/lua/extensions 目录, 变更+
+        // #1958(风主): Ctrl+L 强制扫描 shader/lua/extensions/fpk, 变更+
         // 新增文件立即热重载(watcher线程≤150ms拾取, 绕过常规节流/静默窗)
         hotreload::requestForceScan();
       } else if (action == "toggle_cloth") {

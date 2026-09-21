@@ -21,7 +21,6 @@ extern "C" void selfInstWizardHook();  // #1637: 安装向导窗口(独立顶层
 #include "settings_ui.h"
 #include "i18n.h"
 #include "ui_theme.h"
-#include "fcc_jpg.h"
 #include "fcc_version.h"
 #include "image_decoder.h"
 #include "image_ops.h"    // imageOpsStopFcpAudio (#7418 进编辑模式停止fcp音频)

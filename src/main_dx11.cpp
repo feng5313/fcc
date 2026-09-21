@@ -18,7 +18,6 @@
 #include "avif_codec.h"
 #include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
 #include "i18n.h"
-#include "fcc_jpg.h"
 #include "fcc_version.h"
 
 // #1694 sway-fb-test: stb_image_write 实现体在 image_save.cpp (FB 1/4 导出)
@@ -40,6 +39,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "settings_ui.h"
 #include "file_write_guard.h"
 #include "texture_cache.h"
+#include "fpk.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
 #include "particle/particle_registry.h"  // #1878: gen期lua登记数据完成度判定
@@ -53,6 +53,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "fcp_format.h"
 #include "screenshot_tool.h"
 #include "self_installer.h"  // #1637: 自安装单文件(--installer/安装GUI)
+#include "cache_paths.h"
 #include "updater.h"         // P5: 自动更新(--update-orchestrate stage 编排 + init)
 #include "crash_report.h"    // P6: 崩溃捕获/报告/issue 提交/加星检测(docs/pay.md §4.6)
 #include "env.h"             // #1815: 全局状态统一单例(远程调试)
@@ -1403,24 +1404,17 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
 
     // ---- 6. 落盘全部cache(此时atlas/mesh已含lua登记数据) ----
     if (particles::g_particleTextures) {
-      // cache目录: exe\.cache (运行时从exe\.cache加载)
-      char exePath[MAX_PATH];
-      std::string cacheDir;
-      if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        char* slash = strrchr(exePath, '\\');
-        if (slash) { *slash = '\0'; cacheDir = std::string(exePath) + "\\.cache"; }
-      }
+      std::string cacheDir = fccCacheDir();
+      fccEnsureCacheDir();
       if (!cacheDir.empty()) {
-        CreateDirectoryA(cacheDir.c_str(), nullptr);
-        // Atlas cache
+        for (char& c : cacheDir)
+          if (c == '/') c = '\\';
         std::string atlasPath = cacheDir + "\\particle_atlas.cache";
         if (particles::saveAtlasCache(atlasPath.c_str()))
           cliPrint("Atlas cache saved -> %s\n", atlasPath.c_str());
-        // Perlin cache (#7658删除worley后不再生成)
         std::string perlinPath = cacheDir + "\\particle_perlin.cache";
         if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
           cliPrint("Perlin cache saved -> %s\n", perlinPath.c_str());
-        // Mesh cache
         std::string meshPath = cacheDir + "\\particle_mesh.cache";
         if (particles::saveParticleMeshCache(meshPath.c_str()))
           cliPrint("Mesh cache saved -> %s\n", meshPath.c_str());
@@ -1565,9 +1559,30 @@ int main(int argc, char **argv) {
   };
   AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)s_vehHandler);
 
+  // 安装 GUI: 以 fcc.exe 映像名拉起, 命中已有 NV GLCache(按进程名分区)。
+#ifdef _WIN32
+  {
+    int child = 0;
+    if (selfinst::relaunchGuiAsFccExe(argc, argv, &child))
+      fccForceExitNow(child);
+  }
+#endif
+
   // CLI i18n: 尽早初始化I18n(系统UI语言检测+自定义翻译加载),
   // 随后若 fcc.json 中保存了用户语言则覆盖 → 所有CLI输出遵循用户选择。
   // GUI模式稍后 settingsInit/I18n::init 会再次设置, 互不影响。
+  // FPK 必须先于 I18n 单例构造(initDefaults 读 res/i18n)。
+  // --update-orchestrate 在 %TEMP% 副本运行, 禁止扫盘/等缓存。
+  {
+    bool skipFpk = false;
+    for (int i = 1; i < argc; i++) {
+      if (!strcmp(argv[i], "--update-orchestrate")) {
+        skipFpk = true;
+        break;
+      }
+    }
+    if (!skipFpk) fpk::init();
+  }
   I18n::instance().init();
 
   // ---- #1797 A2: --i18n-dump <path> 导出运行期完整翻译表后退出 ----
@@ -2298,11 +2313,9 @@ int main(int argc, char **argv) {
   }
 
   if (pathArg.empty()) {
-    // No arguments: display embedded fcc.jpg directly from memory
     g_viewer.embeddedDisplay = true;
-    g_viewer.residentMode = true; // 无参数启动：速退模式默认关闭（驻留）
-    pathArg = "embedded://fcc.jpg";
-    dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
+    g_viewer.residentMode = true;
+    dbgPrint("[fcc] 无参数启动，显示 res/fcc.jpg\n");
   }
 
   // ---- 付费体系启动接线（docs/pay.md §8 P2）：参数解析后、UI 前，明文侧仅触发 ----
@@ -2397,6 +2410,13 @@ int main(int argc, char **argv) {
     dbgPrint("[fcc] 桌面背景模式启动\n");
   }
 #endif
+
+  if (pathArg.empty() || pathArg == "embedded://fcc.jpg" || pathArg == "__embedded__") {
+    g_viewer.embeddedDisplay = true;
+    g_viewer.residentMode = true;
+    pathArg = fpk::factoryImagePath();
+    dbgPrint("[fcc] 显示 %s\n", pathArg.c_str());
+  }
 
   // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
   bool mpvPluginAvailable = false;
@@ -2508,7 +2528,7 @@ int main(int argc, char **argv) {
       cliPrint(_("[fcc] 未找到图片: %s — 回退内嵌图继续执行 --lua\n"),
                pathArg.c_str());
       g_viewer.embeddedDisplay = true;
-      pathArg = "embedded://fcc.jpg";
+      pathArg = fpk::factoryImagePath();
       g_viewer.images.buildSingle(utf8ToPath(pathArg));
     } else {
       dbgPrint("未找到图片\n");
@@ -2947,6 +2967,7 @@ int main(int argc, char **argv) {
       shaderMgr::setInjectSuppressed(false);
       shaderMgr::forceInjectRebuild();
     }
+    void disarm() { active = false; }
     ~InjectSuppressGuard() { release(); }
   };
 
@@ -3399,7 +3420,12 @@ int main(int argc, char **argv) {
             // 注入key未变(稳态)=缓存HIT秒级adopt; lua已改=冷编译10~30s全在
             // bg线程(鱼以基础版先游, 主线程/显示/交互零影响), 编完adopt无缝
             // 换装正确行为。
-            isup.release();
+            // 安装 GUI 预览只需基础版程序(落叶/昆虫/水波); 注入换装会冷编译
+            // 数十秒占满 GPU, 向导交互卡顿。保持抑制到进程结束。
+            if (selfinst::g_installerMode)
+              isup.disarm();
+            else
+              isup.release();
             dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游 + 注入版后台换装启动\n",
                      zms(), (platformGetTime() - p2t0) * 1000.0);
           }
@@ -3482,19 +3508,24 @@ int main(int argc, char **argv) {
                      e0ext == ".glb" || e0ext == ".gltf" || // #1951: 3D 模型同 FBX 排除
                      e0ext == ".cursor";
     if (!skipEarly) {
-      // sidecar快探测: {dir}/.fcc_cache/{filename}.fcc.json 前64KB含"particles"或"curves"
+      // sidecar快探测: vfs 读 {dir}/.fcc_cache/{filename}.fcc.json
+      // (出厂 fcc.jpg 在项目 res/ 或 fpk 内, {exe}/res 旁通常无磁盘文件)
       bool hasFx = false;
       try {
         std::string fname = pathToUtf8(e0p.filename());
         std::string dir = pathToUtf8(e0p.parent_path());
+        for (char& c : dir)
+          if (c == '\\') c = '/';
         std::string scPath = (dir.empty() ? ".fcc_cache" : dir + "/.fcc_cache") +
                              "/" + fname + ".fcc.json";
-        FILE* sf = fopen(scPath.c_str(), "rb");
-        if (sf) {
-          std::string buf(65536, '\0');
-          size_t n = fread(&buf[0], 1, buf.size(), sf);
-          fclose(sf);
-          buf.resize(n);
+        std::vector<uint8_t> bytes;
+        if (!fpk::vfsRead(scPath, bytes) || bytes.empty()) {
+          if (fname == "fcc.jpg")
+            fpk::vfsRead("res/.fcc_cache/fcc.jpg.fcc.json", bytes);
+        }
+        if (!bytes.empty()) {
+          size_t n = bytes.size() < 65536 ? bytes.size() : 65536;
+          std::string buf((const char*)bytes.data(), n);
           hasFx = buf.find("particles") != std::string::npos ||
                   buf.find("curves") != std::string::npos;
         }
@@ -7201,6 +7232,7 @@ int main(int argc, char **argv) {
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
   hotreload::shutdown();   // #8857: 停watcher/GL后台线程(先于粒子GL worker销毁)
+  fpk::shutdown();
   platformFsOverlayShutdown(); // #1855R3: 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)
   debugServerStop();  // #1815: 关闭调试服务socket+线程(优雅退出)
   fccForceExitNow(0, 200);

@@ -18,6 +18,7 @@
 //             行整行替换 + 热重载组 ≤500ms 重编译; 全局通用非粒子专用)
 //   fs      — #1873 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
 //             screenshot(FS层渲染内容截图, path=写文件否则png_b64返回)
+//   fpk     — 资源包: info / scan / exists
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -26,6 +27,7 @@
 #include "env.h"
 
 #include <nlohmann/json.hpp>
+#include <cstring>
 #include <string>
 
 #include "viewer.h"   // g_viewer.shouldExit (app.exit 安全异步退出)
@@ -37,6 +39,7 @@
 #include "keybind_system.h" // #1826: keybinds().actions() 动作清单
 #include "hot_reload_error.h" // #8986: ui.reload_error → 报错窗口(reportError)
 #include "shader_manager.h" // #1822: shader域 — Lua运行时注入/热更新
+#include "fpk.h"
 #include "debug_server.h"   // #1873(风主): app.restart/screenshot_file —
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
 #include "fcc_version.h"    // #1873: app.info 对齐 /health 需 version 字段
@@ -380,6 +383,38 @@ static bool rpcFs(const char* op, const nlohmann::json& args,
     return true;
 }
 
+static bool rpcFpk(const char* op, const nlohmann::json& args,
+                   nlohmann::json& out) {
+    if (!strcmp(op, "info")) {
+        out["packs"] = fpk::packCount();
+        out["files"] = fpk::fileCount();
+        out["ready"] = fpk::ready();
+        out["generation"] = fpk::generation();
+        out["cache"] = fpk::cachePath();
+        return true;
+    }
+    if (!strcmp(op, "scan")) {
+        bool force = args.value("force", false);
+        out["changed"] = fpk::scan(force);
+        out["packs"] = fpk::packCount();
+        out["files"] = fpk::fileCount();
+        out["generation"] = fpk::generation();
+        return true;
+    }
+    if (!strcmp(op, "exists")) {
+        std::string path = args.value("path", "");
+        if (path.empty()) {
+            out["error"] = "exists: missing path";
+            return true;
+        }
+        out["ok"] = fpk::vfsExists(path);
+        out["dir"] = fpk::vfsDirExists(path);
+        return true;
+    }
+    out["error"] = std::string("fpk: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -403,6 +438,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "shader") == 0) handled = rpcShader(op, args, out);
         else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
         else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out); // #1877
+        else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;

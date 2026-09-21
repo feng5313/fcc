@@ -29,6 +29,7 @@
 #include "../self_installer.h"  // #1637: 安装程序版插件目录钩子
 #include "../str_convert.h"
 #include "../thumb_gen_cli.h"  // #1954: recordPathIndexUtf8 路径索引
+#include "../fpk.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -61,6 +62,7 @@
 #include <chrono>
 #include <mutex>
 #include <deque>
+#include <map>
 #include <condition_variable>
 
 namespace fs = std::filesystem;
@@ -1021,9 +1023,9 @@ static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* cover
 static int cb_list_files(const char* dir, const char* pattern,
                          char* outBuf, int outBufSize) {
     if (!dir || !outBuf || outBufSize <= 0) return -1;
-    fs::path dirPath = utf8ToPath(std::string(dir));
-    if (!fs::exists(dirPath) || !fs::is_directory(dirPath)) return -1;
-    // Parse pattern into extensions set (e.g. "*.jpg;*.png" → {".jpg", ".png"})
+    std::vector<fpk::DirEnt> ents;
+    fpk::vfsListDir(dir, ents);
+    if (ents.empty() && !fpk::vfsDirExists(dir)) return -1;
     std::vector<std::string> exts;
     if (pattern && *pattern && strcmp(pattern, "*") != 0) {
         std::string p(pattern);
@@ -1031,7 +1033,6 @@ static int cb_list_files(const char* dir, const char* pattern,
         while (pos < p.size()) {
             size_t sep = p.find(';', pos);
             std::string token = (sep == std::string::npos) ? p.substr(pos) : p.substr(pos, sep - pos);
-            // Extract extension from pattern like "*.jpg"
             size_t dot = token.find('.');
             if (dot != std::string::npos) {
                 std::string ext = token.substr(dot);
@@ -1045,42 +1046,37 @@ static int cb_list_files(const char* dir, const char* pattern,
 
     std::string json = "[";
     int count = 0;
-    std::error_code ec;
-    for (auto& entry : fs::directory_iterator(dirPath, ec)) {
-        if (ec) break;
-        std::string name = pathToUtf8(entry.path().filename());
-
-        // Filter by extension
-        if (!exts.empty()) {
-            std::string ext = pathToUtf8(entry.path().extension());
-            for (auto& c : ext) c = (char)tolower((unsigned char)c);
+    for (auto& entry : ents) {
+        std::string name = entry.name;
+        if (!exts.empty() && !entry.isDir) {
+            std::string ext;
+            size_t dot = name.rfind('.');
+            if (dot != std::string::npos) {
+                ext = name.substr(dot);
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+            }
             bool match = false;
             for (auto& e : exts) {
                 if (ext == e) { match = true; break; }
             }
             if (!match) continue;
         }
-
         if (count > 0) json += ",";
         json += "{\"name\":\"";
-        // Escape JSON string
         for (char c : name) {
             if (c == '"' || c == '\\') json += '\\';
             json += c;
         }
         json += "\",\"size\":";
-        uintmax_t sz = 0;
-        bool isDir = entry.is_directory(ec);
-        if (!isDir) sz = entry.file_size(ec);
-        json += std::to_string(sz);
+        json += std::to_string(entry.isDir ? 0 : entry.size);
         json += ",\"isDir\":";
-        json += isDir ? "true" : "false";
+        json += entry.isDir ? "true" : "false";
         json += "}";
         count++;
     }
     json += "]";
 
-    if ((int)json.size() >= outBufSize) return -1; // buffer too small
+    if ((int)json.size() >= outBufSize) return -1;
     memcpy(outBuf, json.c_str(), json.size() + 1);
     return count;
 }
@@ -1096,18 +1092,37 @@ static const char* cb_get_file_path_at(int index) {
 // ---- File system operations ----
 static int64_t cb_get_file_size(const char* path) {
     if (!path) return -1;
-    std::error_code ec;
-    auto sz = fs::file_size(utf8ToPath(std::string(path)), ec);
-    if (ec) return -1;
-    return (int64_t)sz;
+    int64_t mt = 0, sz = 0;
+    if (fpk::vfsStat(path, mt, sz)) return sz;
+    return -1;
 }
 static int64_t cb_get_file_modified(const char* path) {
     if (!path) return -1;
-    std::error_code ec;
-    auto t = fs::last_write_time(utf8ToPath(std::string(path)), ec);
-    if (ec) return -1;
-    auto sctp = std::chrono::time_point_cast<std::chrono::seconds>(t);
-    return (int64_t)sctp.time_since_epoch().count();
+    int64_t mt = 0, sz = 0;
+    if (fpk::vfsStat(path, mt, sz)) return mt;
+    return -1;
+}
+
+static int cb_vfs_read(const char* path, void* buf, int bufCap, int* outSize) {
+    if (!path || !outSize) return -1;
+    std::vector<uint8_t> data;
+    if (!fpk::vfsRead(path, data)) return 0;
+    if (data.size() > (size_t)0x7FFFFFFF) return -1;
+    *outSize = (int)data.size();
+    if (!buf || bufCap < *outSize) return 2;
+    if (*outSize > 0) memcpy(buf, data.data(), (size_t)*outSize);
+    return 1;
+}
+static int cb_vfs_exists(const char* path) {
+    if (!path) return 0;
+    return fpk::vfsExists(path) ? 1 : 0;
+}
+static int cb_vfs_stat(const char* path, int64_t* mtimeUnix, int64_t* size) {
+    if (!path || !mtimeUnix || !size) return 0;
+    return fpk::vfsStat(path, *mtimeUnix, *size) ? 1 : 0;
+}
+static int cb_vfs_list(const char* dir, char* outBuf, int outBufSize) {
+    return cb_list_files(dir, "*", outBuf, outBufSize);
 }
 static bool cb_copy_file(const char* src, const char* dst) {
     if (!src || !dst) return false;
@@ -2661,37 +2676,61 @@ static const char* cb_get_config_dir() {
     return cb_get_exe_dir();  // Same as exe dir for now
 }
 
-// Embedded resources
-#include "fcc_jpg.h"
-#include "fcc_metadata.h"
-#include "firework_mp3.h"
+// Factory resources: vfs (开发直读 res/ 或安装包 fpk/res.fpk)
+static std::mutex g_embMu;
+static std::map<std::string, std::vector<uint8_t>> g_embBuf;
+
+static const uint8_t* embLoad(const std::string& key, const std::string& virt, int* out_size) {
+    std::lock_guard<std::mutex> lk(g_embMu);
+    auto it = g_embBuf.find(key);
+    if (it == g_embBuf.end()) {
+        std::vector<uint8_t> bytes;
+        fpk::vfsRead(virt, bytes);
+        it = g_embBuf.emplace(key, std::move(bytes)).first;
+    }
+    if (out_size) *out_size = (int)it->second.size();
+    return it->second.empty() ? nullptr : it->second.data();
+}
+
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
-    if (strcmp(name, "fcc.jpg") == 0) {
-        if (out_size) *out_size = (int)fcc_jpg_size;
-        return fcc_jpg_data;
-    }
-    // 烟花音效: "firework/up1.mp3" 或短名 "up1.mp3"
-    for (size_t i = 0; i < g_firework_mp3_count; i++) {
-        const FireworkEmbeddedMp3& e = g_firework_mp3_table[i];
-        char longName[96];
-        snprintf(longName, sizeof(longName), "firework/%s", e.name);
-        if (strcmp(name, e.name) == 0 || strcmp(name, longName) == 0) {
-            if (out_size) *out_size = (int)e.mp3Size;
-            return e.mp3;
-        }
+    if (strcmp(name, "fcc.jpg") == 0)
+        return embLoad("fcc.jpg", "res/fcc.jpg", out_size);
+    size_t nlen = strlen(name);
+    bool fw = nlen > 4 && strcmp(name + nlen - 4, ".mp3") == 0;
+    if (fw) {
+        std::string n = name;
+        std::string virt;
+        if (n.rfind("firework/", 0) == 0)
+            virt = "res/sounds/" + n;
+        else
+            virt = "res/sounds/firework/" + n;
+        return embLoad(std::string("fw:") + n, virt, out_size);
     }
     if (out_size) *out_size = 0;
     return nullptr;
 }
 
-// 全局访问器: 供 curve.cpp 读取内嵌 fcc.jpg 的线框元数据
 namespace fcc_embedded {
-    const unsigned char* jpgData() { return fcc_jpg_data; }
-    size_t jpgSize() { return fcc_jpg_size; }
-    // 内嵌 fcc.jpg 的 .fcc.json 元数据 (出厂默认线框/物理参数)
-    const char* metaData() { return fcc_metadata_json; }
-    size_t metaSize() { return fcc_metadata_json_size; }
+    const unsigned char* jpgData() {
+        int n = 0;
+        return embLoad("fcc.jpg", "res/fcc.jpg", &n);
+    }
+    size_t jpgSize() {
+        int n = 0;
+        embLoad("fcc.jpg", "res/fcc.jpg", &n);
+        return (size_t)n;
+    }
+    const char* metaData() {
+        int n = 0;
+        const uint8_t* p = embLoad("fcc.meta", "res/.fcc_cache/fcc.jpg.fcc.json", &n);
+        return (const char*)p;
+    }
+    size_t metaSize() {
+        int n = 0;
+        embLoad("fcc.meta", "res/.fcc_cache/fcc.jpg.fcc.json", &n);
+        return (size_t)n;
+    }
 }
 
 // ---- v5: Keybind registration callbacks ----
@@ -3111,6 +3150,11 @@ void PluginHost::buildHostApi() {
     m_hostApi->fcc_rpc = cb_fcc_rpc;
     // v31 — #1954 shell thumbnail refresh (设为封面后刷新资源管理器)
     m_hostApi->shell_refresh_thumbnail = cb_shell_refresh_thumbnail;
+    // v32 — FPK/VFS
+    m_hostApi->vfs_read = cb_vfs_read;
+    m_hostApi->vfs_exists = cb_vfs_exists;
+    m_hostApi->vfs_stat = cb_vfs_stat;
+    m_hostApi->vfs_list = cb_vfs_list;
 }
 
 // ============================================================================

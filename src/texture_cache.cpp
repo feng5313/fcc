@@ -8,7 +8,6 @@
 #include "config.h"
 #include "gl_helpers.h"  // g_maxTextureSize
 #include "stb_image.h"
-#include "fcc_jpg.h"
 #include "softbody_render.h"  // suppressTextureRebuildFrames
 #include "photo_editor/editor.h"
 
@@ -415,24 +414,6 @@ GLTexture loadTexture(const std::string& path) {
     return uploadPixelData(path, pd);
 }
 
-// 从内存解码内嵌图片
-static PixelData decodeEmbedded() {
-    int w, h, ch;
-    stbi_uc* px = stbi_load_from_memory(fcc_jpg_data, (int)::fcc_jpg_size, &w, &h, &ch, 4);
-    if (!px) return {};
-    auto buf = std::make_shared<std::vector<uint8_t>>(
-        px, px + (size_t)w * h * 4);
-    stbi_image_free(px);
-    PixelData pd;
-    pd.pixels = buf;
-    pd.w = w;
-    pd.h = h;
-    pd.origW = w;
-    pd.origH = h;
-    pd.downsampled = false;
-    return pd;
-}
-
 // ============================================================================
 // loadTextureSync — cache miss时直接解码（用于首图快速显示）
 // ============================================================================
@@ -440,19 +421,6 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
     // 先查缓存
     GLTexture cached = loadTexture(path);
     if (cached.id) return cached;
-
-    // 内嵌图片：直接从内存解码
-    if (path == "embedded://fcc.jpg") {
-        PixelData pd = decodeEmbedded();
-        if (!pd.pixels || pd.w <= 0 || pd.h <= 0)
-            return {0, 0, 0, 0, 0, false, 0};
-        // 先写入像素缓存（短暂加锁），不能持有锁调用 uploadPixelData（其内部 evictTextures/evictPixelCache 会重入 g_pixelMutex → 死锁）
-        {
-            std::lock_guard<std::mutex> lock(g_pixelMutex);
-            g_pixelCache[path] = pd;
-        }
-        return uploadPixelData(path, pd);
-    }
 
     // quickMaxDim>0: 走快速缩略图路径（渐进式加载首屏）
     // quickMaxDim=0: 走原有全分辨率降采样路径（向后兼容）

@@ -10,6 +10,7 @@
 #include "fcp_anim_player.h"  // #7287: fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
 #include "webm_facade.h"    // #1624: WebM(AV1) 首帧解码(插件门面)
+#include "fpk.h"
 
 // libwebp — WebP 解码
 #include "webp/decode.h"
@@ -56,26 +57,8 @@ namespace fs = std::filesystem;
 // 辅助：读取文件字节（Windows 下 Unicode 安全）
 // ============================================================================
 std::vector<unsigned char> readFileBytes(const std::string& path) {
-    FILE* f = nullptr;
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    if (wlen > 0) {
-        std::wstring wpath(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-        f = _wfopen(wpath.c_str(), L"rb");
-    }
-#else
-    f = fopen(path.c_str(), "rb");
-#endif
-    if (!f) return {};
-    fseek(f, 0, SEEK_END);
-    long fsize = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (fsize <= 0) { fclose(f); return {}; }
-    std::vector<unsigned char> data(fsize);
-    size_t rd = fread(data.data(), 1, fsize, f);
-    fclose(f);
-    if (rd != (size_t)fsize) return {};
+    std::vector<uint8_t> data;
+    if (!fpk::vfsRead(path, data)) return {};
     return data;
 }
 
@@ -97,6 +80,16 @@ bool isAnimatedGif(const std::string& path) {
 PixelData decodeSVG(const std::string& path) {
     PixelData result;
     NSVGimage* image = nsvgParseFromFile(path.c_str(), "px", 96.0f);
+    std::vector<char> svgMem;
+    if (!image) {
+        std::vector<uint8_t> bytes;
+        if (fpk::vfsRead(path, bytes) && !bytes.empty()) {
+            svgMem.resize(bytes.size() + 1);
+            memcpy(svgMem.data(), bytes.data(), bytes.size());
+            svgMem.back() = 0;
+            image = nsvgParse(svgMem.data(), "px", 96.0f);
+        }
+    }
     if (!image) {
         dbgPrint("[解码] SVG 解析失败: %s\n", path.c_str());
         return result;

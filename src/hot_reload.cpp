@@ -15,6 +15,7 @@
 #include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
 #include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
 #include "plugins/plugin_host.h"  // plugins().luaExec
+#include "fpk.h"
 
 #include <algorithm>
 #include <atomic>
@@ -761,9 +762,23 @@ std::atomic<bool> s_forceReq{false};
 // watcher线程: 拾取强制请求执行 — 三域(shader/lua/extensions)绕过常规
 // 节流/静默窗/冷却立即检测变更+新增并派发热重载; 全域无变化toast确认
 // (用户动作反馈闭环)。
+static void onFpkMapChanged() {
+    shaderMgr::loadInjectSnippets();
+    std::vector<std::string> files, groups;
+    if (shaderMgr::forcePoll(files, groups) == 1)
+        dispatchGroups(files, groups);
+    g_viewer.showToast(_("已重载: 资源包"), 3.0);
+}
+
 static void forceScanAll(double now) {
     dbgPrint("[hot-reload] 强制扫描开始 (Ctrl+L)\n");
     bool any = false;
+    bool fpkCh = fpk::scan(true);
+    (void)fpk::takeMapChanged();
+    if (fpkCh) {
+        onFpkMapChanged();
+        any = true;
+    }
     // ① 注入snippet新文件(particle/inject/*.glsl)先重扫注册(幂等),
     //    让②把 injectDirty 收进 particles 组一起重建
     shaderMgr::loadInjectSnippets();
@@ -787,6 +802,7 @@ static void forceScanAll(double now) {
 
 // ---------------------------------------------------------------- watcher
 void watchLoop() {
+    double lastFpk = 0;
     while (s_run.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));   // #1939: 250→150ms(2s检测链)
         if (!s_run.load()) break;
@@ -796,6 +812,11 @@ void watchLoop() {
             forceScanAll(now);
             continue;
         }
+        if (now - lastFpk > 2.0) {
+            lastFpk = now;
+            fpk::scan(false);
+        }
+        if (fpk::takeMapChanged()) onFpkMapChanged();
         std::vector<std::string> files, groups;
         if (shaderMgr::pollEvents(files, groups) == 1)
             dispatchGroups(files, groups);
