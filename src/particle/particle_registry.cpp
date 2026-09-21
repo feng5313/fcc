@@ -622,41 +622,13 @@ static void rpcOnOwnerAsync(std::function<void()> f) {
 // ---- #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → EmitterConfig
 // 字段名与面板端 ParticleUI::applyDefDefault 同名映射; 未知字段忽略。
 // (rpcMakeEmitter: 硬编码默认之后/json覆盖之前调用)
+// #1970R2(风主20:35"单一权威字段映射表"): 收敛进ParticleUI::declFieldTable
+// (蛇形键=表内alias, 与fsExit/fsEnter defaults同表单一映射源); 无
+// EmitterConfig映射的字段(mouse_attract/bounce/wind_direction等面板专属)
+// 由写入器返回false静默忽略(原语义)。
 static void applyDefDefaultCfg(particles::EmitterConfig& c,
                                const std::string& k, float v) {
-    if (k == "count") c.maxParticles = (int)v;
-    else if (k == "emit_rate") c.emitRate = v;
-    else if (k == "life") c.lifeOverride = v;
-    else if (k == "size") c.sizeOverride = v;
-    else if (k == "speed") c.speedOverride = v;
-    else if (k == "gravity") c.gravityOverride = v;
-    else if (k == "wind_factor") c.windFactorOverride = v;
-    else if (k == "alpha") c.colorAlpha = v;
-    else if (k == "hue") c.colorHue = v;
-    else if (k == "saturation") c.colorSaturation = v;
-    else if (k == "lightness") c.colorLightness = v;
-    else if (k == "mass") c.massOverride = v;
-    else if (k == "view_angle") c.viewAngle = v;
-    else if (k == "light_roll") c.lightDirRoll = v;
-    else if (k == "light_pitch") c.lightDirPitch = v;
-    else if (k == "light_str") c.lightDirStr = v;
-    else if (k == "env_ambient") c.envAmbientCoef = v;
-    // mouse_attract 不在emitter侧: EmitterConfig无此概念 — 鼠标吸引是面板
-    // 成员(ParticleUI::mouseAttract_)每帧经Environment.attractStrength注入,
-    // CS另按粒子归属emitter的vfxC重建强度; defaults={mouse_attract}仅面板侧生效
-    else if (k == "breeze") c.breezeScale = v;
-    else if (k == "airwave") c.airwaveScale = v;
-    else if (k == "pixel_collision") c.pixelCollision = (v != 0.0f);
-    else if (k == "emit_mode") c.emitPositionMode = (int)v;
-    else if (k == "vfxA") c.vfxA = v;
-    else if (k == "vfxB") c.vfxB = v;
-    else if (k == "vfxC") c.vfxC = v;
-    else if (k == "vfxD") c.vfxD = v;
-    else if (k == "vfxE") c.vfxE = v;
-    else if (k == "vfxF") c.vfxF = v;
-    // #1931(风主"法线贴图按参数开关启用, 鱼缸鱼默认关闭"): defaults API补
-    // normal_map字段 — 类别级覆盖面板公共默认normalMapEnabled_=true(0=关)
-    else if (k == "normal_map") c.normalMapEnabled = (v != 0.0f);
+    particles::ParticleUI::writeDeclFieldToEmitter(c, k, v);
 }
 
 // ---- #1815: rpc构造EmitterConfig(类型物理/特效默认 + json字段覆盖) ----

@@ -808,47 +808,108 @@ void ParticleUI::setPanelVariant(int texIdx) {
   currentPreset_ = -1;
 }
 
+// #1970R2(风主20:35"为什么引擎针对每个参数硬编码?你管这狗屎叫通用API?"):
+// 声明字段单一权威映射表 — register_type defaults(蛇形alias)/fsExitDefaults/
+// fsEnterDefaults(驼峰)三类参数声明共用; 键名与emitters.update同源, 面板/
+// emitter双侧成员偏移一次声明。覆盖面=6处旧if-else链并集(applyDefDefault
+// /applyDefDefaultCfg/fsExit·fsEnter Panel·Emitters)。
+const DeclFieldMap *ParticleUI::declFieldTable(int &nOut) {
+  static const DeclFieldMap tbl[] = {
+      // key              alias             面板成员                                    EmitterConfig成员
+      {"emitRate", "emit_rate", &ParticleUI::paramEmitRate_, nullptr, nullptr, &EmitterConfig::emitRate, nullptr, nullptr, false},
+      {"maxParticles", "count", nullptr, &ParticleUI::particleCount_, nullptr, nullptr, &EmitterConfig::maxParticles, nullptr, false},
+      {"sizeOverride", "size", &ParticleUI::paramSize_, nullptr, nullptr, &EmitterConfig::sizeOverride, nullptr, nullptr, false},
+      {"sizeVariance", nullptr, nullptr, nullptr, nullptr, &EmitterConfig::sizeVariance, nullptr, nullptr, false},
+      {"lifeOverride", "life", &ParticleUI::paramLife_, nullptr, nullptr, &EmitterConfig::lifeOverride, nullptr, nullptr, false},
+      {"speedOverride", "speed", &ParticleUI::paramSpeed_, nullptr, nullptr, &EmitterConfig::speedOverride, nullptr, nullptr, false},
+      {"massOverride", "mass", &ParticleUI::paramMass_, nullptr, nullptr, &EmitterConfig::massOverride, nullptr, nullptr, false},
+      {"gravityOverride", "gravity", &ParticleUI::paramGravity_, nullptr, nullptr, &EmitterConfig::gravityOverride, nullptr, nullptr, false},
+      {"windFactorOverride", "wind_factor", &ParticleUI::paramWindFactor_, nullptr, nullptr, &EmitterConfig::windFactorOverride, nullptr, nullptr, false},
+      {"colorAlpha", "alpha", &ParticleUI::paramAlpha_, nullptr, nullptr, &EmitterConfig::colorAlpha, nullptr, nullptr, false},
+      {"colorHue", "hue", &ParticleUI::paramHue_, nullptr, nullptr, &EmitterConfig::colorHue, nullptr, nullptr, false},
+      {"colorSaturation", "saturation", &ParticleUI::paramSaturation_, nullptr, nullptr, &EmitterConfig::colorSaturation, nullptr, nullptr, false},
+      {"colorLightness", "lightness", &ParticleUI::paramLightness_, nullptr, nullptr, &EmitterConfig::colorLightness, nullptr, nullptr, false},
+      {"vfxA", "vfxA", &ParticleUI::vfxA_, nullptr, nullptr, &EmitterConfig::vfxA, nullptr, nullptr, false},
+      {"vfxB", "vfxB", &ParticleUI::vfxB_, nullptr, nullptr, &EmitterConfig::vfxB, nullptr, nullptr, false},
+      {"vfxC", "vfxC", &ParticleUI::vfxC_, nullptr, nullptr, &EmitterConfig::vfxC, nullptr, nullptr, true},
+      {"vfxD", "vfxD", &ParticleUI::vfxD_, nullptr, nullptr, &EmitterConfig::vfxD, nullptr, nullptr, false},
+      {"vfxE", "vfxE", &ParticleUI::vfxE_, nullptr, nullptr, &EmitterConfig::vfxE, nullptr, nullptr, false},
+      {"vfxF", "vfxF", &ParticleUI::vfxF_, nullptr, nullptr, &EmitterConfig::vfxF, nullptr, nullptr, false},
+      {"viewAngle", "view_angle", &ParticleUI::viewAngle_, nullptr, nullptr, &EmitterConfig::viewAngle, nullptr, nullptr, false},
+      {"lightDirRoll", "light_roll", &ParticleUI::lightDirRoll_, nullptr, nullptr, &EmitterConfig::lightDirRoll, nullptr, nullptr, false},
+      {"lightDirPitch", "light_pitch", &ParticleUI::lightDirPitch_, nullptr, nullptr, &EmitterConfig::lightDirPitch, nullptr, nullptr, false},
+      {"lightDirStr", "light_str", &ParticleUI::lightDirStr_, nullptr, nullptr, &EmitterConfig::lightDirStr, nullptr, nullptr, false},
+      {"envAmbientCoef", "env_ambient", &ParticleUI::envAmbientCoef_, nullptr, nullptr, &EmitterConfig::envAmbientCoef, nullptr, nullptr, false},
+      {"anisoR", nullptr, &ParticleUI::anisoR_, nullptr, nullptr, &EmitterConfig::anisoR, nullptr, nullptr, false},
+      {"anisoG", nullptr, &ParticleUI::anisoG_, nullptr, nullptr, &EmitterConfig::anisoG, nullptr, nullptr, false},
+      {"anisoB", nullptr, &ParticleUI::anisoB_, nullptr, nullptr, &EmitterConfig::anisoB, nullptr, nullptr, false},
+      {"anisoStrength", nullptr, &ParticleUI::anisoStrength_, nullptr, nullptr, &EmitterConfig::anisoStrength, nullptr, nullptr, false},
+      {"normalStrength", nullptr, &ParticleUI::normalStrength_, nullptr, nullptr, &EmitterConfig::normalStrength, nullptr, nullptr, false},
+      {"normalMapEnabled", "normal_map", nullptr, nullptr, &ParticleUI::normalMapEnabled_, nullptr, nullptr, &EmitterConfig::normalMapEnabled, false},
+      {"breezeScale", "breeze", &ParticleUI::breezeScale_, nullptr, nullptr, &EmitterConfig::breezeScale, nullptr, nullptr, false},
+      {"airwaveScale", "airwave", &ParticleUI::airwaveScale_, nullptr, nullptr, &EmitterConfig::airwaveScale, nullptr, nullptr, false},
+      {"pixelCollision", "pixel_collision", nullptr, nullptr, &ParticleUI::pixelCollision_, nullptr, nullptr, &EmitterConfig::pixelCollision, false},
+      {"emitPositionMode", "emit_mode", nullptr, &ParticleUI::emitPositionMode_, nullptr, nullptr, &EmitterConfig::emitPositionMode, false},
+      // 仅面板侧字段(emitter无成员, defaults/fs声明写入时静默忽略emitter侧)
+      {"mouseAttract", "mouse_attract", &ParticleUI::mouseAttract_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
+      {"bounce", "bounce", &ParticleUI::paramBounce_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
+      {"windDirection", "wind_direction", &ParticleUI::windDirection_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
+      {"windStrength", "wind_strength", &ParticleUI::windStrength_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
+      {"turbulence", "turbulence", &ParticleUI::turbulence_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
+  };
+  nOut = (int)(sizeof(tbl) / sizeof(tbl[0]));
+  return tbl;
+}
+
+// #1970R2: 键→面板成员通用写入(驼峰主键/蛇形alias皆可) — 返回false=无面板
+// 映射(字段仅emitter侧生效)。vfxC按表syncAttract同步mouseAttract_。
+bool ParticleUI::writeDeclFieldToPanel(const std::string &k, float v) {
+  int n = 0;
+  for (const DeclFieldMap *t = declFieldTable(n); n > 0; n--, t++) {
+    if (k != t->key && (!t->alias || k != t->alias))
+      continue;
+    if (t->pF)
+      this->*t->pF = v;
+    else if (t->pI)
+      this->*t->pI = (int)v;
+    else if (t->pB)
+      this->*t->pB = (v != 0.0f);
+    else
+      return false;
+    if (t->syncAttract)
+      mouseAttract_ = v;
+    return true;
+  }
+  return false;
+}
+
+// #1970R2: 键→EmitterConfig成员通用写入 — registry侧applyDefDefaultCfg
+// 同表收敛(蛇形alias兼容存量defaults声明); 返回false=无emitter映射。
+bool ParticleUI::writeDeclFieldToEmitter(EmitterConfig &e,
+                                         const std::string &k, float v) {
+  int n = 0;
+  for (const DeclFieldMap *t = declFieldTable(n); n > 0; n--, t++) {
+    if (k != t->key && (!t->alias || k != t->alias))
+      continue;
+    if (t->eF)
+      e.*t->eF = v;
+    else if (t->eI)
+      e.*t->eI = (int)v;
+    else if (t->eB)
+      e.*t->eB = (v != 0.0f);
+    else
+      return false;
+    return true;
+  }
+  return false;
+}
+
 // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → 面板滑条成员
 // (register_type defaults={字段=值}; 字段名与applyDefDefaultCfg同名映射;
 //  applyTypeDefaults动态类型分支调用 — 面板初值/恢复默认同源; 未知字段忽略)
-bool ParticleUI::applyDefDefault(const std::string& k, float v) {
-  if (k == "count") particleCount_ = (int)v;
-  else if (k == "emit_rate") paramEmitRate_ = v;
-  else if (k == "life") paramLife_ = v;
-  else if (k == "size") paramSize_ = v;
-  else if (k == "speed") paramSpeed_ = v;
-  else if (k == "gravity") paramGravity_ = v;
-  else if (k == "wind_factor") paramWindFactor_ = v;
-  else if (k == "alpha") paramAlpha_ = v;
-  else if (k == "hue") paramHue_ = v;
-  else if (k == "saturation") paramSaturation_ = v;
-  else if (k == "lightness") paramLightness_ = v;
-  else if (k == "mass") paramMass_ = v;
-  else if (k == "bounce") paramBounce_ = v;
-  else if (k == "view_angle") viewAngle_ = v;
-  else if (k == "light_roll") lightDirRoll_ = v;
-  else if (k == "light_pitch") lightDirPitch_ = v;
-  else if (k == "light_str") lightDirStr_ = v;
-  else if (k == "env_ambient") envAmbientCoef_ = v;
-  else if (k == "mouse_attract") mouseAttract_ = v;
-  else if (k == "breeze") breezeScale_ = v;
-  else if (k == "airwave") airwaveScale_ = v;
-  else if (k == "pixel_collision") pixelCollision_ = (v != 0.0f);
-  else if (k == "emit_mode") emitPositionMode_ = (int)v;
-  else if (k == "wind_direction") windDirection_ = v;
-  else if (k == "wind_strength") windStrength_ = v;
-  else if (k == "turbulence") turbulence_ = v;
-  else if (k == "vfxA") vfxA_ = v;
-  else if (k == "vfxB") vfxB_ = v;
-  else if (k == "vfxC") { vfxC_ = v; mouseAttract_ = v; } // 同面板声明default L860: vfxC默认同步鼠标吸引
-  else if (k == "vfxD") vfxD_ = v;
-  else if (k == "vfxE") vfxE_ = v;
-  else if (k == "vfxF") vfxF_ = v;
-  // #1931(风主"法线贴图按参数开关启用, 鱼缸鱼默认关闭"): 面板侧normal_map
-  // 默认(与applyDefDefaultCfg同名映射; 0=关, 覆盖公共默认normalMapEnabled_=true)
-  else if (k == "normal_map") normalMapEnabled_ = (v != 0.0f);
-  else return false;
-  return true;
+// #1970R2: 收敛为declFieldTable查表写入(蛇形键=表内alias)。
+bool ParticleUI::applyDefDefault(const std::string &k, float v) {
+  return writeDeclFieldToPanel(k, v);
 }
 
 // #1964: fsExitDefaults当前类型的声明表快照(空=未声明/非动态注册类型)
@@ -874,172 +935,44 @@ void ParticleUI::requestEmitMode(int mode) {
 }
 
 // #1964: 切出全屏(5→非5)时fsExitDefaults声明字段 → 面板状态变量 —
-// 字段名与emitters.update的EmitterConfig命名同源(lightDirStr/envAmbientCoef/
-// sizeOverride/...); 仅写有面板成员映射的字段(sizeVariance/gravityOverride等
-// 无面板成员的由applyFsExitDefaultsToEmitters进emitter)。未声明零操作。
+// 字段名与emitters.update的EmitterConfig命名同源; 仅写有面板成员映射的字段
+// (sizeVariance/gravityOverride等无面板成员的由applyFsExitDefaultsToEmitters
+// 进emitter)。未声明零操作。
+// #1970R2(风主20:35"单一权威字段映射表"): 收敛为declFieldTable查表写入,
+// 与fsEnter版/applyDefDefault共用一张表, 零逐参数硬编码分支。
 void ParticleUI::applyFsExitDefaultsToPanel() {
-  for (const auto& kv : fsExitDefaultsOf(selectedType_)) {
-    const std::string& k = kv.first;
-    float v = kv.second;
-    if (k == "emitRate") paramEmitRate_ = v;
-    else if (k == "maxParticles") particleCount_ = (int)v;
-    else if (k == "sizeOverride") paramSize_ = v;
-    else if (k == "lifeOverride") paramLife_ = v;
-    else if (k == "speedOverride") paramSpeed_ = v;
-    else if (k == "massOverride") paramMass_ = v;
-    else if (k == "colorAlpha") paramAlpha_ = v;
-    else if (k == "colorHue") paramHue_ = v;
-    else if (k == "colorSaturation") paramSaturation_ = v;
-    else if (k == "colorLightness") paramLightness_ = v;
-    else if (k == "vfxA") vfxA_ = v;
-    else if (k == "vfxB") vfxB_ = v;
-    else if (k == "vfxC") { vfxC_ = v; mouseAttract_ = v; } // vfxC同步鼠标吸引(同applyDefDefault)
-    else if (k == "vfxD") vfxD_ = v;
-    else if (k == "vfxE") vfxE_ = v;
-    else if (k == "vfxF") vfxF_ = v;
-    else if (k == "viewAngle") viewAngle_ = v;
-    else if (k == "lightDirRoll") lightDirRoll_ = v;
-    else if (k == "lightDirPitch") lightDirPitch_ = v;
-    else if (k == "lightDirStr") lightDirStr_ = v;
-    else if (k == "envAmbientCoef") envAmbientCoef_ = v;
-    else if (k == "anisoR") anisoR_ = v;
-    else if (k == "anisoG") anisoG_ = v;
-    else if (k == "anisoB") anisoB_ = v;
-    else if (k == "anisoStrength") anisoStrength_ = v;
-    else if (k == "normalStrength") normalStrength_ = v;
-    else if (k == "normalMapEnabled") normalMapEnabled_ = (v != 0.0f);
-    // 其余声明字段无面板成员映射 — 仅emitter侧生效
-  }
+  for (const auto &kv : fsExitDefaultsOf(selectedType_))
+    writeDeclFieldToPanel(kv.first, kv.second);
 }
 
 // #1970: 切入全屏(非5→5)时fsEnterDefaults声明字段 → 面板状态变量 —
-// 与applyFsExitDefaultsToPanel(#1964)完全镜像; 在#8597光照置1之后调用,
-// 后写获胜(声明值可覆盖钦定, 用户可再调)。
+// 与applyFsExitDefaultsToPanel(#1964)完全对称; 在#8597光照置1之后调用,
+// 后写获胜(声明值可覆盖钦定, 用户可再调)。#1970R2: 查declFieldTable写入。
 void ParticleUI::applyFsEnterDefaultsToPanel() {
-  for (const auto& kv : fsEnterDefaultsOf(selectedType_)) {
-    const std::string& k = kv.first;
-    float v = kv.second;
-    if (k == "emitRate") paramEmitRate_ = v;
-    else if (k == "maxParticles") particleCount_ = (int)v;
-    else if (k == "sizeOverride") paramSize_ = v;
-    else if (k == "lifeOverride") paramLife_ = v;
-    else if (k == "speedOverride") paramSpeed_ = v;
-    else if (k == "massOverride") paramMass_ = v;
-    else if (k == "colorAlpha") paramAlpha_ = v;
-    else if (k == "colorHue") paramHue_ = v;
-    else if (k == "colorSaturation") paramSaturation_ = v;
-    else if (k == "colorLightness") paramLightness_ = v;
-    else if (k == "vfxA") vfxA_ = v;
-    else if (k == "vfxB") vfxB_ = v;
-    else if (k == "vfxC") { vfxC_ = v; mouseAttract_ = v; } // vfxC同步鼠标吸引(同applyDefDefault)
-    else if (k == "vfxD") vfxD_ = v;
-    else if (k == "vfxE") vfxE_ = v;
-    else if (k == "vfxF") vfxF_ = v;
-    else if (k == "viewAngle") viewAngle_ = v;
-    else if (k == "lightDirRoll") lightDirRoll_ = v;
-    else if (k == "lightDirPitch") lightDirPitch_ = v;
-    else if (k == "lightDirStr") lightDirStr_ = v;
-    else if (k == "envAmbientCoef") envAmbientCoef_ = v;
-    else if (k == "anisoR") anisoR_ = v;
-    else if (k == "anisoG") anisoG_ = v;
-    else if (k == "anisoB") anisoB_ = v;
-    else if (k == "anisoStrength") anisoStrength_ = v;
-    else if (k == "normalStrength") normalStrength_ = v;
-    else if (k == "normalMapEnabled") normalMapEnabled_ = (v != 0.0f);
-    // 其余声明字段无面板成员映射 — 仅emitter侧生效
-  }
+  for (const auto &kv : fsEnterDefaultsOf(selectedType_))
+    writeDeclFieldToPanel(kv.first, kv.second);
 }
 
 // #1964: fsExitDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
 // 内直调(rebuildCurrentSlotEmitter完成后 — emitterIds_已为新id); 调用点
 // 在同一owner job内先rebuild后本函数, 保证「重建后emitter参数=声明值」
-// 不依赖面板推送链。未声明零操作。
+// 不依赖面板推送链。未声明零操作。#1970R2: 查declFieldTable写入。
 void ParticleUI::applyFsExitDefaultsToEmitters() {
-  for (const auto& f : fsExitDefaultsOf(selectedType_)) {
-    const std::string& k = f.first;
-    float v = f.second;
-    for (int id : emitterIds_) {
-      EmitterConfig* emp = emById(id); // #1855: FS偏移ID路由
-      if (!emp)
-        continue;
-      EmitterConfig& e = *emp;
-      if (k == "emitRate") e.emitRate = v;
-      else if (k == "maxParticles") e.maxParticles = (int)v;
-      else if (k == "sizeOverride") e.sizeOverride = v;
-      else if (k == "sizeVariance") e.sizeVariance = v;
-      else if (k == "lifeOverride") e.lifeOverride = v;
-      else if (k == "speedOverride") e.speedOverride = v;
-      else if (k == "massOverride") e.massOverride = v;
-      else if (k == "gravityOverride") e.gravityOverride = v;
-      else if (k == "colorAlpha") e.colorAlpha = v;
-      else if (k == "colorHue") e.colorHue = v;
-      else if (k == "colorSaturation") e.colorSaturation = v;
-      else if (k == "colorLightness") e.colorLightness = v;
-      else if (k == "vfxA") e.vfxA = v;
-      else if (k == "vfxB") e.vfxB = v;
-      else if (k == "vfxC") e.vfxC = v;
-      else if (k == "vfxD") e.vfxD = v;
-      else if (k == "vfxE") e.vfxE = v;
-      else if (k == "vfxF") e.vfxF = v;
-      else if (k == "viewAngle") e.viewAngle = v;
-      else if (k == "lightDirRoll") e.lightDirRoll = v;
-      else if (k == "lightDirPitch") e.lightDirPitch = v;
-      else if (k == "lightDirStr") e.lightDirStr = v;
-      else if (k == "envAmbientCoef") e.envAmbientCoef = v;
-      else if (k == "anisoR") e.anisoR = v;
-      else if (k == "anisoG") e.anisoG = v;
-      else if (k == "anisoB") e.anisoB = v;
-      else if (k == "anisoStrength") e.anisoStrength = v;
-      else if (k == "normalStrength") e.normalStrength = v;
-      else if (k == "normalMapEnabled") e.normalMapEnabled = (v != 0.0f);
-    }
-  }
+  for (const auto &f : fsExitDefaultsOf(selectedType_))
+    for (int id : emitterIds_)
+      if (EmitterConfig *emp = emById(id)) // #1855: FS偏移ID路由
+        writeDeclFieldToEmitter(*emp, f.first, f.second);
 }
 
 // #1970: fsEnterDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
-// 内直调(rebuildCurrentSlotEmitter完成后 — emitterIds_已为新id); 与
-// applyFsExitDefaultsToEmitters(#1964)完全镜像, 保证「重建后emitter参数=
-// 声明值」不依赖面板推送链。未声明零操作。
+// 内直调(rebuildCurrentSlotEmitter完成后); 与applyFsExitDefaultsToEmitters
+// (#1964)完全对称镜像, 保证「重建后emitter参数=声明值」。未声明零操作。
+// #1970R2: 查declFieldTable写入。
 void ParticleUI::applyFsEnterDefaultsToEmitters() {
-  for (const auto& f : fsEnterDefaultsOf(selectedType_)) {
-    const std::string& k = f.first;
-    float v = f.second;
-    for (int id : emitterIds_) {
-      EmitterConfig* emp = emById(id); // #1855: FS偏移ID路由
-      if (!emp)
-        continue;
-      EmitterConfig& e = *emp;
-      if (k == "emitRate") e.emitRate = v;
-      else if (k == "maxParticles") e.maxParticles = (int)v;
-      else if (k == "sizeOverride") e.sizeOverride = v;
-      else if (k == "sizeVariance") e.sizeVariance = v;
-      else if (k == "lifeOverride") e.lifeOverride = v;
-      else if (k == "speedOverride") e.speedOverride = v;
-      else if (k == "massOverride") e.massOverride = v;
-      else if (k == "gravityOverride") e.gravityOverride = v;
-      else if (k == "colorAlpha") e.colorAlpha = v;
-      else if (k == "colorHue") e.colorHue = v;
-      else if (k == "colorSaturation") e.colorSaturation = v;
-      else if (k == "colorLightness") e.colorLightness = v;
-      else if (k == "vfxA") e.vfxA = v;
-      else if (k == "vfxB") e.vfxB = v;
-      else if (k == "vfxC") e.vfxC = v;
-      else if (k == "vfxD") e.vfxD = v;
-      else if (k == "vfxE") e.vfxE = v;
-      else if (k == "vfxF") e.vfxF = v;
-      else if (k == "viewAngle") e.viewAngle = v;
-      else if (k == "lightDirRoll") e.lightDirRoll = v;
-      else if (k == "lightDirPitch") e.lightDirPitch = v;
-      else if (k == "lightDirStr") e.lightDirStr = v;
-      else if (k == "envAmbientCoef") e.envAmbientCoef = v;
-      else if (k == "anisoR") e.anisoR = v;
-      else if (k == "anisoG") e.anisoG = v;
-      else if (k == "anisoB") e.anisoB = v;
-      else if (k == "anisoStrength") e.anisoStrength = v;
-      else if (k == "normalStrength") e.normalStrength = v;
-      else if (k == "normalMapEnabled") e.normalMapEnabled = (v != 0.0f);
-    }
-  }
+  for (const auto &f : fsEnterDefaultsOf(selectedType_))
+    for (int id : emitterIds_)
+      if (EmitterConfig *emp = emById(id)) // #1855: FS偏移ID路由
+        writeDeclFieldToEmitter(*emp, f.first, f.second);
 }
 
 void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)

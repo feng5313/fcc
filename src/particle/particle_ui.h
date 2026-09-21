@@ -197,6 +197,28 @@ struct CustomPreset {
   ParticleSettings settings; // 完整参数
 };
 
+class ParticleUI; // #1970R2: DeclFieldMap成员指针需要(不完整类可声明成员指针)
+
+// #1970R2(风主20:35"为什么引擎针对每个参数硬编码?你管这狗屎叫通用API?"):
+// 声明字段单一权威映射表条目 — register_type defaults(蛇形alias)/fsExitDefaults/
+// fsEnterDefaults(驼峰)三类参数声明共用一张表驱动, 消灭6处逐字段if-else硬编码链
+// (applyDefDefault/applyDefDefaultCfg/fsExit·fsEnter的Panel·Emitters四份)。
+// 键名统一EmitterConfig驼峰(与emitters.update同源); alias=applyDefDefault旧
+// defaults蛇形键(存量声明兼容); pF/pI/pB=面板成员(null=无面板映射,仅emitter侧
+// 生效), eF/eI/eB=EmitterConfig成员(null=仅面板侧)。表体见particle_ui.cpp
+// declFieldTable(类内static初始化取private成员偏移)。
+struct DeclFieldMap {
+  const char* key;
+  const char* alias;    // nullptr=无蛇形alias
+  float ParticleUI::*pF;
+  int ParticleUI::*pI;
+  bool ParticleUI::*pB;
+  float EmitterConfig::*eF;
+  int EmitterConfig::*eI;
+  bool EmitterConfig::*eB;
+  bool syncAttract;     // vfxC: 面板侧同步mouseAttract_(面板default声明同语义)
+};
+
 class ParticleUI {
 public:
   ParticleUI() = default;
@@ -661,6 +683,13 @@ public:
   // #8865: 类别通用默认值(register_type defaults={字段=值})→面板滑条成员
   // — applyTypeDefaults动态类型分支调用(面板初值/恢复默认同源); 未知字段忽略
   bool applyDefDefault(const std::string &k, float v);
+  // #1970R2: 声明字段通用写入器(查declFieldTable单一映射表) — applyDefDefault
+  // /applyFsExit(Enter)DefaultsToPanel(Emitters)全部经此写入, 零逐参数分支;
+  // 面板版处理面板成员(private访问), emitter版static供registry侧
+  // applyDefDefaultCfg同表收敛。无对应成员映射返回false(字段仅另一侧生效)。
+  bool writeDeclFieldToPanel(const std::string &k, float v);
+  static bool writeDeclFieldToEmitter(EmitterConfig &e, const std::string &k,
+                                      float v);
   // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
   // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
   void setPanelVariant(int texIdx);
@@ -670,6 +699,10 @@ public:
   void clearPanelSlotGroups();
 
 private:
+
+  // #1970R2: 声明字段表体(单一权威映射, 见DeclFieldMap注释) — 类内static
+  // 初始化以取private面板成员偏移; 面板/emitter两个通用写入器共用
+  static const DeclFieldMap *declFieldTable(int &nOut);
 
   // #1855: 全屏(5)slot专用 — FS系统发射器位姿(世界=整屏, 原点=屏心)
   void applyEmitterPoseFS(const ParticleSettings &s, EmitterConfig &e) const;
