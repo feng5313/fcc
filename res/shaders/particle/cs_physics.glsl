@@ -2653,7 +2653,19 @@ void main(){
                     : dyLegF;
                 // #1768R2: 深度带目标(域内回归, 每航段重抽=持续纵深穿越近大远小)
                 // #1778R6: 散布1.7→2.0(纵深多样, dzMax限幅防突变)
-                float zAltF = boundsCnF.z + (t2 - 0.5) * 2.0 * boundsExtF.z;
+                // #1967 R24(根因1主修复, 8620实测19/60卡住主因): aliasP(鱼缸)
+                // 每航段全带重抽zAltF(±extF.z≈±259px)→dzLegF每航段±188~259px
+                // →鱼z轴全速往返=seek 3D方向被z分量主导+单鱼vmin按总速兜底
+                // (z速大恒过阈, xy停滞无兜底)→xy屏上原地抖动变焦=呆滞
+                // (alignDeg 77~103°=yaw⊥3D速度方向实锤)。改低频正弦潜浮:
+                // 周期40~80s, 幅度=带内55%×物种zUseF, 深度=缓慢潜浮层次游
+                // 非全带冲刺; dzMaxF限幅保留=回归速率上限。内置鱼群(!aliasP)
+                // 保持原每航段重抽零回归。
+                float zAltF = aliasP
+                    ? boundsCnF.z + sin(time * (0.10 + 0.06 * fract(seed * 0.71))
+                                        + seed * 2.3)
+                                    * boundsExtF.z * 0.55 * zUseF
+                    : boundsCnF.z + (t2 - 0.5) * 2.0 * boundsExtF.z;
                 // 深度带回归限幅(#8854俯视鱼缸"只会上下(z)游"根治): 旧zUseF×
                 // legLenF(zUse1.2×legLen2471≈±2965px@4K)=z独立项≫航段分量→
                 // z单轴主导(平视时代z=纵深近大远小提示显温和; 3D鱼缸语义z与x
@@ -3560,6 +3572,16 @@ void main(){
         // #1955(风主17:09"水面外部附近"稳态根治): 0.85→0.95 — probe17实测
         // y上限-85=椭圆上缘外19px软边带(0.85~0.95)稳态滞留; 目标收紧到
         // 0.95+与位置侧outWF21 0.95/出生实心0.99三级对齐(软边不留鱼)。
+        // #1967 R23(风主实测三症状统一根因: 钳制收缩目标×arrive减速结构性
+        // 冲突): ①鼠标驱离移到鱼前方卡住 ②金枪(noIdle恒游种)减速到不动
+        // ③边缘仍卡 — 引擎钳制链把指岸远目标收缩成80~300px近妥协点
+        // (minDstF=80pxS太小), 而seek块arrive减速带arrRF=0.35·O3+40pxS(金枪
+        // 90~108px体长→O3=270~864→arrRF=135~342pxS)恰罩住妥协点; arrive语义
+        // 是"接近目的地减速盘旋"但妥协点不是目的地(到达后走廊换新目标又
+        // 指岸又收缩→循环)。修: 钳制前记录原始目标距+R22块尾目标延伸(保
+        // 巡航推力)+seek块arrive豁免(见下方R23延伸块与arriveF行)。
+        float tgtDist0F = length(targetF.xy - pos.xy);   // 钳制前原始目标距
+        bool nearTgtF = false;    // 钳制后目标仍贴身(<240pxS)=妥协点, arrive豁免
         if(uWaterMaskActive > 0.5 && !schoolShow && waterAt3(targetF.xy) < 0.95){
             // v19h(风主#8985"出水立刻切目标回水"): **鱼已出水**→直接切目标=
             // 最近深水场点+80pxS延伸(跳过收缩链 — pos→岸上目标的路径收缩只会
@@ -3638,6 +3660,174 @@ void main(){
             }
             // 场不可用(mask整域无水): 保持targetF, 软推块v7消散回收(原④语义)
             }   // v19h 水内鱼收缩链else闭合
+        }
+
+        // === #1967(风主#8961准则): 目标连线水内校验+切向绕岸/贴边滑行 ===
+        // 准则(风主质询): 目标须在水面mask内且**pos→target连线全程水内**;
+        // 贴边鱼目标恒为**沿岸切向远点(arrive减速带外)**→seek∥岸线与软推
+        // 不冲突→沿岸巡航不停驻。
+        // 病理两段(8620实例60鱼实测): 【段1 连线穿岸】河湾场景target水内但
+        // pos→target连线中途穿岸 — 上方钳制链①~④只保证**目标点**水内(≥0.85/
+        // 0.95), ②/③场点可落在连线穿岸侧。【段2 贴边停驻(主病理, R22引擎
+        // 实测)】贴边鱼速度4~17px/s且xy力≈0(非高速振荡)=目标链收缩退化
+        // (钳制①收缩点贴身/深水候选全败)→seek≈0停驻(8620实测贴边带22/60条,
+        // 多条4~17px/s) — seek(朝岸/零)与软推(L3851+离岸法向)力平衡/目标失效。
+        // 本块(独立于钳制块; 门含targetF水内 — target落岸已由上方钳制块处理):
+        // 分支A(穿岸, 优先): 10步mix扫描连线记录最后深水点lastDeep(≥0.85,
+        // 无则pos), 中途水值<0.5→在lastDeep取mask梯度n(中心差分, 指水内)+
+        // 岸线切向t(⊥n, 与连线方向夹角小侧), target=lastDeep+normalize(t+
+        // n·0.35)·extD(切向主导绕岸+法向回水分量防再贴岸, extD=clamp(连线
+        // 长,80pxS,240pxS)), 候选须深水≥0.85否则试反侧(-t+n·0.35)。两侧全败/
+        // 梯度退化退lastDeep(至少连线水内), 但lastDeep距pos<40pxS(贴身目标=
+        // seek≈0停驻)时改用分支B'同款切向目标(120pxS档, 同样水内校验+反侧
+        // 回退)防停驻。
+        // 分支B'(贴边滑行, 连线水内): pos水值<0.88(软边带)+无鼠标交互
+        // (fishSteerW≤0.001 — 交互目标600pxS不可偏折=治鼠标迟钝)+目标非明确
+        // 离岸(dot(dir,n)<0.25)或目标贴身(len<240pxS)才偏折(明确离岸的合法
+        // 巡游不碰)→n=pos梯度, t=⊥n取与当前水平航向同侧(低速fallback=目标
+        // 方向, 与航向连续零掉头), extD=max(len,240pxS)(arrive带外防呆滞),
+        // 候选=pos+normalize(t·0.92+n·0.40)·extD, ≥0.85则改写; 失败同方向
+        // ×0.6距离重试(窄河适配); 再失败试反侧(-t·0.92+n·0.40)·extD; 全败
+        // 保持原target。无违反零改动。每鱼≤10+4+4次waterAt3采样, 与锚点
+        // 让行块/钳制链同量级。
+        float wPosL67 = waterAt3(pos.xy);
+        if(uWaterMaskActive > 0.5 && !schoolShow && waterFieldOk()
+           && wPosL67 >= 0.5 && waterAt3(targetF.xy) >= 0.5){
+            vec2 dL67 = targetF.xy - pos.xy;
+            float lenL67 = length(dL67);
+            float eL67 = max(20.0 * pxS, 24.0);
+            vec2 lastDL67 = pos.xy;
+            bool crossL67 = false;
+            for(int kL67 = 1; kL67 <= 10; kL67++){
+                vec2 pL67 = mix(pos.xy, targetF.xy, float(kL67) * 0.1);
+                float wL67 = waterAt3(pL67);
+                if(wL67 < 0.5){ crossL67 = true; break; }
+                if(wL67 >= 0.85) lastDL67 = pL67;
+            }
+            if(crossL67){
+                // 分支A: 穿岸绕岸重定向
+                vec2 gL67 = vec2(
+                    waterAt3(lastDL67 + vec2(eL67, 0.0))
+                        - waterAt3(lastDL67 - vec2(eL67, 0.0)),
+                    waterAt3(lastDL67 + vec2(0.0, eL67))
+                        - waterAt3(lastDL67 - vec2(0.0, eL67)));
+                float gl67 = dot(gL67, gL67);
+                bool okAL67 = false;
+                if(gl67 > 1e-10){
+                    vec2 nL67 = gL67 / sqrt(gl67);       // 梯度=指向水内法向
+                    vec2 tL67 = vec2(-nL67.y, nL67.x);   // 岸线切向(⊥n)
+                    if(dot(tL67, dL67) < 0.0) tL67 = -tL67;  // 与连线夹角小侧
+                    float extL67 = clamp(lenL67, 80.0 * pxS, 240.0 * pxS);
+                    vec2 c1L67 = lastDL67 + normalize(tL67 + nL67 * 0.35) * extL67;
+                    if(waterAt3(c1L67) >= 0.85){
+                        targetF.xy = c1L67; okAL67 = true;
+                    } else {
+                        vec2 c2L67 = lastDL67 + normalize(-tL67 + nL67 * 0.35) * extL67;
+                        if(waterAt3(c2L67) >= 0.85){ targetF.xy = c2L67; okAL67 = true; }
+                    }
+                }
+                if(!okAL67){
+                    // 全败/梯度退化兜底: lastDeep距pos<40pxS(贴身=seek≈0
+                    // 停驻)→B'同款航向同侧切向目标(120pxS档+反侧); 否则保
+                    // lastDeep(至少连线水内)
+                    if(length(lastDL67 - pos.xy) < 40.0 * pxS){
+                        vec2 gPL67 = vec2(
+                            waterAt3(pos.xy + vec2(eL67, 0.0))
+                                - waterAt3(pos.xy - vec2(eL67, 0.0)),
+                            waterAt3(pos.xy + vec2(0.0, eL67))
+                                - waterAt3(pos.xy - vec2(0.0, eL67)));
+                        float gpl67 = dot(gPL67, gPL67);
+                        if(gpl67 > 1e-10){
+                            vec2 nPL67 = gPL67 / sqrt(gpl67);
+                            vec2 hdL67 = (length(vel.xy) > 1.0)
+                                       ? normalize(vel.xy)
+                                       : dL67 / max(lenL67, 1e-3);
+                            vec2 tPL67 = vec2(-nPL67.y, nPL67.x);
+                            if(dot(tPL67, hdL67) < 0.0) tPL67 = -tPL67;
+                            vec2 cTL67 = pos.xy
+                                       + normalize(tPL67 * 0.92 + nPL67 * 0.40)
+                                         * 120.0 * pxS;
+                            if(waterAt3(cTL67) < 0.85){
+                                cTL67 = pos.xy
+                                      + normalize(-tPL67 * 0.92 + nPL67 * 0.40)
+                                        * 120.0 * pxS;
+                            }
+                            if(waterAt3(cTL67) >= 0.85) targetF.xy = cTL67;
+                            else targetF.xy = lastDL67;
+                        } else {
+                            targetF.xy = lastDL67;
+                        }
+                    } else {
+                        targetF.xy = lastDL67;
+                    }
+                }
+            } else if(lenL67 > 1e-3 && wPosL67 < 0.88
+                      && fishSteerW <= 0.001){
+                // 分支B': 贴边滑行(连线水内但目标链退化=主病理)
+                vec2 gPL67 = vec2(
+                    waterAt3(pos.xy + vec2(eL67, 0.0))
+                        - waterAt3(pos.xy - vec2(eL67, 0.0)),
+                    waterAt3(pos.xy + vec2(0.0, eL67))
+                        - waterAt3(pos.xy - vec2(0.0, eL67)));
+                float gpl67 = dot(gPL67, gPL67);
+                if(gpl67 > 1e-10){
+                    vec2 nPL67 = gPL67 / sqrt(gpl67);    // pos处指向水内法向
+                    vec2 dirL67 = dL67 / lenL67;
+                    // 目标非明确离岸(dot<0.25)或目标贴身(<240pxS)才偏折
+                    if(dot(dirL67, nPL67) < 0.25 || lenL67 < 240.0 * pxS){
+                        vec2 hdL67 = (length(vel.xy) > 1.0)
+                                   ? normalize(vel.xy)
+                                   : dirL67;
+                        vec2 tPL67 = vec2(-nPL67.y, nPL67.x);
+                        if(dot(tPL67, hdL67) < 0.0) tPL67 = -tPL67;  // 航向同侧
+                        float extL67 = max(lenL67, 240.0 * pxS);   // arrive带外
+                        vec2 uTL67 = normalize(tPL67 * 0.92 + nPL67 * 0.40);
+                        vec2 c1L67 = pos.xy + uTL67 * extL67;
+                        if(waterAt3(c1L67) >= 0.85){
+                            targetF.xy = c1L67;
+                        } else {
+                            vec2 c1rL67 = pos.xy + uTL67 * (extL67 * 0.6);  // 窄河
+                            if(waterAt3(c1rL67) >= 0.85){
+                                targetF.xy = c1rL67;
+                            } else {
+                                vec2 c2L67 = pos.xy
+                                           + normalize(-tPL67 * 0.92 + nPL67 * 0.40)
+                                             * extL67;
+                                if(waterAt3(c2L67) >= 0.85) targetF.xy = c2L67;
+                                // 全败: 保持原targetF
+                            }
+                        }
+                    }
+                }
+            }
+            // 无穿岸且贴边条件不满足: targetF零改动
+            // ── R23 目标延伸(钳制收缩×arrive减速冲突根治, 顺序: 钳制链→
+            // R22连线校验(分支A/B')→本延伸→seek) ──
+            // 妥协点距离显著缩水(<原始距0.6且<400pxS)→沿目标方向步进延伸
+            // (40pxS×10步至400pxS), 记录最后waterAt3≥0.75点(阈值介于水内0.5
+            // 与深水0.85之间: 浅水河全域0.5~0.85可用, 又不过度贴岸); 延伸点
+            // 距>当前距1.3×才替换(保巡航推力, 到达后走廊自然换新目标, 鱼恒速
+            // 巡游/逃离); 延伸后仍<240pxS→nearTgtF=true(seek块arrive豁免)。
+            // 对驱离目标(600pxS被钳收缩后)同样生效=无条件快速逃离(风主
+            // 钦定), 快速摆尾由turnSeekF(cosSeekF)自动跟随新目标方向。
+            {
+                float curE23 = length(targetF.xy - pos.xy);
+                if(curE23 > 1e-3
+                   && curE23 < min(tgtDist0F * 0.6, 400.0 * pxS)){
+                    vec2 uE23 = (targetF.xy - pos.xy) / curE23;
+                    vec2 extP23 = targetF.xy;
+                    float extD23 = curE23;
+                    for(int kE23 = 1; kE23 <= 10; kE23++){
+                        vec2 qE23 = pos.xy + uE23 * (40.0 * pxS * float(kE23));
+                        if(waterAt3(qE23) >= 0.75){
+                            extP23 = qE23;
+                            extD23 = 40.0 * pxS * float(kE23);
+                        }
+                    }
+                    if(extD23 > curE23 * 1.3) targetF.xy = extP23;
+                    if(length(targetF.xy - pos.xy) < 240.0 * pxS) nearTgtF = true;
+                }
+            }
         }
 
         // === Reynolds速度匹配转向 (飞鸟核心同构) ===
@@ -3806,7 +3996,12 @@ void main(){
                     // #1955 v21b: 出水鱼arrive减速豁免 — 近距目标0.35×减速=
                     // 岸边低速徘徊; 出水期期望速度恒满档(maxSpdF≥120pxS),
                     // 入水后恢复正常arrive语义。
-                    float arriveF = outWF21 ? 1.0 : smoothstep(0.0, arrRF, distF);
+                    // #1967 R23: nearTgtF(钳制妥协点/延伸后仍贴身<240pxS)
+                    // 同豁免 — 妥协点不是目的地(到达后走廊换新目标), arrive
+                    // 减速盘旋=金枪减速到0.35×不动/贴边徘徊/驱离卡住三症状
+                    // 根因; 豁免后恒速巡游/逃离, 快速摆尾由turnSeekF跟随。
+                    float arriveF = (outWF21 || nearTgtF) ? 1.0
+                                       : smoothstep(0.0, arrRF, distF);
                     vec3 velDesiredF = seekDirF * maxSpdF * (0.35 + 0.65 * arriveF);
                     float vdLenBF = length(velDesiredF);
                     if(vlBF > 1.0 && vdLenBF > 1.0){
@@ -3935,7 +4130,11 @@ void main(){
                 // #1909R3(风主#8824"小鱼群群游效果微弱"续): 群成员vmin改按
                 // 【锚系水平速度】兜底 — 旧按总速length(vel): z速大时(垂直
                 // 限幅前258px/s)总速恒过阈=水平面停滞无兜底=俯视成员呆立。
-                // 群: 水平分量<地板→只放大水平分量(z保持); 单鱼原总速语义。
+                // 群: 水平分量<地板→只放大水平分量(z保持)。
+                // #1967 R24(根因1修复): 单鱼同构改水平分量兜底 — z深度带
+                // 重抽→z速大→总速恒过阈=xy停滞无兜底(8620实测19/60卡住,
+                // alignDeg 77~103°=yaw⊥3D速度实锤); 水平分量<地板→只放大
+                // 水平分量(z保持), z振荡不再掩盖xy停滞。
                 if(maxSpdF > 1.0 && life > 0.7){
                     if(isSchool){
                         float kPv2F = sin(camPitchAngF);
@@ -3946,15 +4145,24 @@ void main(){
                             if(abs(kPv2F) > 0.5) vel.xy *= sPvF;
                             else                vel.xz *= sPvF;
                         }
-                    } else if(spd3F < vminF && spd3F > 0.01){
-                        // #8854R14: 掉头减速地板放行绑cosSeekF(vel与期望速
-                        // 度夹角>72°=转向中) — 游离达标切接近瞬间目标背向
-                        // →减速大弧掉头(钦定"游离3~8身长后减速转向掉头");
-                        // 地板max(0.55vmin, 35pxS)抬出yaw噪声带(6~20pxS,
-                        // 低速vel噪声→yawRaw噪声→EMA乱转→原地旋转死循环)。
-                        float vminEffF = (fishSteerW > 0.001 && cosSeekF < 0.3)
-                                       ? max(vminF * 0.55, 35.0 * pxS) : vminF;
-                        if(spd3F < vminEffF) vel *= vminEffF / spd3F;
+                    } else {
+                        float kPv2F = sin(camPitchAngF);
+                        float hSpdF = (abs(kPv2F) > 0.5) ? length(vel.xy)
+                                                         : length(vel.xz);
+                        if(hSpdF < vminF && hSpdF > 0.01){
+                            // #8854R14: 掉头减速地板放行绑cosSeekF(vel与期望速
+                            // 度夹角>72°=转向中) — 游离达标切接近瞬间目标背向
+                            // →减速大弧掉头(钦定"游离3~8身长后减速转向掉头");
+                            // 地板max(0.55vmin, 35pxS)抬出yaw噪声带(6~20pxS,
+                            // 低速vel噪声→yawRaw噪声→EMA乱转→原地旋转死循环)。
+                            float vminEffF = (fishSteerW > 0.001 && cosSeekF < 0.3)
+                                           ? max(vminF * 0.55, 35.0 * pxS) : vminF;
+                            if(hSpdF < vminEffF){
+                                float sPvF = vminEffF / hSpdF;
+                                if(abs(kPv2F) > 0.5) vel.xy *= sPvF;
+                                else                vel.xz *= sPvF;
+                            }
+                        }
                     }
                 }
             }
