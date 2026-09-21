@@ -3096,16 +3096,14 @@ int main(int argc, char **argv) {
         s_particleInitDone = true;
         s_partAsync.store(2);
         dbgPrint("[Z6c t=%6.0fms] GL就绪(initParticleUI完成)\n", zms());
-        // #1960: init成功 → 切回真实源码并标dirty, watcher收组派发热重载
-        // 后台编译新版(启动静默期/在飞保护已有); 首帧A/B哑帧用已建快照程序
-        // 照常渲染, 显示不受影响。返回值=内容确有变化的文件数(展开后精确
-        // 比对; 0=稳态无变化, 无任何额外动作)。
-        {
-          int nReal = shaderMgr::serveLastGood(false);
-          if (nReal > 0)
-            dbgPrint("[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
-                     zms(), nReal);
-        }
+        // #1960R2: 快照服役窗口必须覆盖**全部懒加载程序** — physics(part1-A
+        // 首update懒加载, 397KB级冷编译=几十秒)、render(part1-B needBillboard
+        // 懒加载)、ripple×3(part2 ensureRippleSim)、FS physics(part2 warmup)。
+        // 旧版disengage在initParticleUI返回处即切回真实源码 → 改cs_physics/
+        // vs/fs_particle.glsl时这些懒加载全部命中新源码冷编译, 卡显示关键
+        // 路径(实测几十秒, 用户复现)。此处不切换; disengage推迟到part2末尾
+        // (isup.release前, 见下方) — part1/part2所有懒加载均用快照暖内容,
+        // 显示秒级达成后再后台冷编新版换装。
         // ===== Z6c-v2 part1: 出鱼前置链(worker自执行, 不经pump投递) =====
         // Z6b gate: JIT锁GPU期间延迟SetWindowRgn(DWM同步卡1.7s, #8350实测)
         setHitRgnDeferred(true);
@@ -3399,6 +3397,16 @@ int main(int argc, char **argv) {
             // 注入key未变(稳态)=缓存HIT秒级adopt; lua已改=冷编译10~30s全在
             // bg线程(鱼以基础版先游, 主线程/显示/交互零影响), 编完adopt无缝
             // 换装正确行为。
+            // #1960R2: 快照退役点=此处(part2末尾) — 上方part1/part2全链(init
+            // +A/B哑帧physics/render懒加载+ripple+FS warmup)已全部用快照暖
+            // 内容完成, 显示早已上屏; 现在切回真实源码并标dirty(静默派发),
+            // watcher收组后台冷编新版adopt换装(与注入版重建合并为同一周期)。
+            {
+              int nReal = shaderMgr::serveLastGood(false);
+              if (nReal > 0)
+                dbgPrint("[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
+                         zms(), nReal);
+            }
             isup.release();
             dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游 + 注入版后台换装启动\n",
                      zms(), (platformGetTime() - p2t0) * 1000.0);
