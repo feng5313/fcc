@@ -79,7 +79,7 @@ curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
 - **热重载**：Shader 保存即生效（~500ms 轮询）；Lua 重启生效
 - **单实例**：默认新实例杀旧实例；壁纸/截屏/忙碌实例受保护
 - **持久化**：全局 `<exe>/fcc.json`；每图元数据 `{目录}/.fcc_cache/{文件名}.fcc.json`
-- **内嵌资源头**（fcc_jpg.h 等）由 CMake 生成，勿手改
+- **资源**：开发直读项目 `res/`；安装包为 `fpk/res.fpk`（虚拟路径仍为 `res/...`）
 - **i18n**：res/i18n/*.json 六语言，代码用 `_()` 宏
 
 ## 8. 参考

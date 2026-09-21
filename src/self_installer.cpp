@@ -28,6 +28,7 @@
 #include "i18n.h"
 #include "image_save.h"  // cliPrint (#1637 消息#7757: --installer 静默输出)
 #include "viewer.h"      // g_viewer (#1637: 图片右下角"安装"入口定位)
+#include "fpk.h"
 // 安装 GUI 依赖(必须在命名空间外 include: imgui.h 声明全局 operator new)
 #include "imgui.h"
 #include "imgui_internal.h"  // ImGuiWindow/GImGui (#7769 向导尺寸诊断探针)
@@ -217,6 +218,19 @@ bool hasTailFile(const std::string& name) {
     return false;
 }
 
+bool fileBlob(const std::string& name, const uint8_t** data, uint64_t* size) {
+    const State& s = ensureDetected();
+    if (!s.installerMode) return false;
+    for (const auto& e : s.entries) {
+        if (e.name != name) continue;
+        if (e.offset + e.size > s.payload.size()) return false;
+        if (data) *data = s.payload.data() + (size_t)e.offset;
+        if (size) *size = e.size;
+        return true;
+    }
+    return false;
+}
+
 bool readFile(const std::string& name, std::vector<uint8_t>& out) {
     const State& s = ensureDetected();
     for (const auto& e : s.entries)
@@ -235,29 +249,10 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out) {
 //     - 已安装布局(有 uninstall.exe/uninstall_manifest.txt): 全量收集
 //       (程序+所有数据, 含用户新增额外脚本/Shader/数据; 仅排除缓存
 //       .cache/.wallpaper/.fcc_cache 与运行期生成物 fcc.json 等)
-//     - 开发树: 白名单(plugins/*.dll、lua/*.lua、shaders/**、i18n/**、
-//       fcc_cli.exe/fcc.ico/uninstall.exe/LICENSE)
+//     - 开发树: 白名单(plugins/*.dll、lua/*.lua、
+//       *.fpk、fcc_cli.exe/fcc.ico/uninstall.exe/LICENSE; 无 res.fpk 时打包项目 res/)
 // 同名文件: 尾部优先(自身内容自洽), 磁盘版本仅在尾部缺失时补充。
 // ============================================================================
-static void collectDirFiles(const fs::path& dir, const std::string& prefix,
-                            std::vector<std::pair<std::string, fs::path>>& out) {
-    std::error_code ec;
-    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
-    // 经典迭代器循环: .git跳过需调iterator的disable_recursion_pending,
-    // range-for只暴露directory_entry拿不到iterator — 故不用range-for
-    for (fs::recursive_directory_iterator it(dir, ec);
-         it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (ec) break;
-        // #1873R8: 排除.git开发期版本库(扩展包仓克隆部署, 安装包不带仓库元数据)
-        if (it->path().filename().generic_string() == ".git") {
-            it.disable_recursion_pending();
-            continue;
-        }
-        if (!it->is_regular_file(ec)) continue;
-        std::string rel = it->path().lexically_relative(dir).generic_string();
-        out.push_back({prefix + rel, it->path()});
-    }
-}
 
 // 单个数据源条目: 名字 + 取内容函数
 struct PackItem {
@@ -327,8 +322,6 @@ std::string makeInstaller(const std::string& targetPath,
                         std::error_code ec2;
                         std::string fname =
                             entry.path().filename().generic_string();
-                        // 目录: 跳过缓存目录与.git开发期版本库(#1873R8扩展包
-                        // 仓克隆部署树, 安装包不带仓库元数据); 不跟随符号链接(防循环)
                         if (entry.is_directory(ec2) && !entry.is_symlink(ec2)) {
                             if (fname == ".cache" || fname == ".wallpaper" ||
                                 fname == ".fcc_cache" || fname == ".git")
@@ -340,9 +333,9 @@ std::string makeInstaller(const std::string& targetPath,
                         if (isExcludedName(fname)) continue;
                         std::error_code eqec;
                         if (fs::equivalent(entry.path(), selfExe, eqec))
-                            continue;  // 自身 exe
+                            continue;
                         if (entry.path() == targetP)
-                            continue;  // 目标输出文件自身
+                            continue;
                         disk.push_back({prefix + fname, entry.path()});
                     }
                 };
@@ -400,10 +393,60 @@ std::string makeInstaller(const std::string& targetPath,
                                     entry.path()});
                 }
             }
-            // shaders/** (递归)
-            collectDirFiles(exeDir / "shaders", "shaders/", disk);
-            // #1797 A2: i18n/*.json 翻译表(递归收集, 目录镜像 staging/i18n)
-            collectDirFiles(exeDir / "i18n", "i18n/", disk);
+            // 项目 res/ → fpk/res.fpk (排除 ora/png/脚本等源文件, 含 .fcc_cache)
+            {
+                std::string resSrc = fpk::projectResDir();
+                if (resSrc.empty()) {
+                    std::error_code fec;
+                    fs::path q = exeDir;
+                    for (int up = 0; up < 6; up++) {
+                        fs::path cand = q / "res";
+                        if (fs::exists(cand / "shaders", fec) ||
+                            fs::exists(cand / "fcc.jpg", fec) ||
+                            fs::exists(cand / "i18n", fec)) {
+                            resSrc = fcc::pathToUtf8(cand);
+                            break;
+                        }
+                        fs::path parent = q.parent_path();
+                        if (parent == q) break;
+                        q = parent;
+                    }
+                }
+                if (resSrc.empty())
+                    return _("错误: 未找到 res 目录, 无法打包 res.fpk\n");
+                fs::path fpkOut = exeDir / "fpk" / "res.fpk";
+                fs::create_directories(fpkOut.parent_path(), ec);
+                if (!fpk::packResFpk(resSrc, fcc::pathToUtf8(fpkOut)))
+                    return _("错误: 打包 res.fpk 失败\n");
+                disk.push_back({"fpk/res.fpk", fpkOut});
+            }
+            // *.fpk 覆盖包(相对 exe; 跳过缓存/扩展包目录 — 扩展不进安装器)
+            {
+                std::function<void(const fs::path&, const std::string&)> sweepFpk =
+                    [&](const fs::path& dir, const std::string& prefix) {
+                        std::error_code ec2;
+                        for (auto& entry : fs::directory_iterator(dir, ec2)) {
+                            if (ec2) break;
+                            std::string fname =
+                                entry.path().filename().generic_string();
+                            if (entry.is_directory(ec2) && !entry.is_symlink(ec2)) {
+                                if (fname == ".cache" || fname == ".wallpaper" ||
+                                    fname == ".fcc_cache" || fname == ".git" ||
+                                    fname == "extensions")
+                                    continue;
+                                sweepFpk(entry.path(), prefix + fname + "/");
+                                continue;
+                            }
+                            if (!entry.is_regular_file(ec2)) continue;
+                            std::string ext = entry.path().extension().string();
+                            for (auto& c : ext)
+                                c = (char)tolower((unsigned char)c);
+                            if (ext == ".fpk")
+                                disk.push_back({prefix + fname, entry.path()});
+                        }
+                    };
+                sweepFpk(exeDir, "");
+            }
             // #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8开发树回退
             // 收集逻辑已移除, 安装包不带extensions目录
         }
@@ -528,6 +571,12 @@ static std::string extractToTemp(const std::string& dirPrefix) {
             (e.name.size() <= prefix.size() ||
              e.name.compare(0, prefix.size(), prefix) != 0))
             continue;
+        // *.fpk 由 fpk 从 payload 零拷贝读取, 不落到临时目录
+        if (e.name.size() >= 4) {
+            std::string ext = e.name.substr(e.name.size() - 4);
+            for (auto& c : ext) c = (char)tolower((unsigned char)c);
+            if (ext == ".fpk") continue;
+        }
         fs::path dst = root / fcc::utf8ToPath(e.name);
         if (fs::exists(dst, ec) &&
             (uint64_t)fs::file_size(dst, ec) == e.size)
@@ -544,15 +593,153 @@ static std::string extractToTemp(const std::string& dirPrefix) {
 
 std::string hookPluginsDir() { return extractToTemp("plugins"); }
 std::string hookShaderRoot() {
+    // shaders 已打进 fpk/res.fpk (virt=res/shaders); 仅旧包尾部仍有
+    // shaders/** 时才提取到临时目录, 避免空目录挡住 vfs 回退。
+    bool any = false;
+    for (const auto& e : files()) {
+        if (e.name.size() >= 8 && e.name.compare(0, 8, "shaders/") == 0) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return "";
     std::string root = extractToTemp("shaders");
     if (root.empty()) return "";
-    // shader 管理器需要指向 shaders/ 本身
     return root + "/shaders";
 }
 std::string hookLuaDir() {
     std::string root = extractToTemp("lua");
     if (root.empty()) return "";
     return root + "/lua";
+}
+
+static bool cacheLooksWarm(const fs::path& p) {
+    std::error_code ec;
+    return fs::exists(p / "shader_lkg", ec) ||
+           fs::exists(p / "particle_atlas.cache", ec) ||
+           fs::exists(p / "shader_cache", ec);
+}
+
+std::string hookCacheDir() {
+    if (!isInstallerMode()) return "";
+    bool any = false;
+    for (const auto& e : files()) {
+        if (e.name.size() >= 7 && e.name.compare(0, 7, ".cache/") == 0) {
+            any = true;
+            break;
+        }
+    }
+    if (any) {
+        std::string root = extractToTemp(".cache");
+        if (!root.empty()) {
+            fs::path p = fcc::utf8ToPath(root + "/.cache");
+            if (cacheLooksWarm(p)) return fcc::pathToUtf8(p);
+        }
+    }
+    wchar_t appdata[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
+    if (n && n < MAX_PATH) {
+        fs::path p = fs::path(appdata) / L"fcc" / L".cache";
+        if (cacheLooksWarm(p)) return fcc::pathToUtf8(p);
+    }
+    return "";
+}
+
+static bool selfHasInstallerTrailer() {
+    wchar_t wpath[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, wpath, MAX_PATH * 4);
+    if (n == 0 || n >= MAX_PATH * 4) return false;
+    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < (LONGLONG)kTrailerSize) {
+        CloseHandle(h);
+        return false;
+    }
+    LARGE_INTEGER off;
+    off.QuadPart = sz.QuadPart - (LONGLONG)kTrailerSize;
+    if (!SetFilePointerEx(h, off, nullptr, FILE_BEGIN)) {
+        CloseHandle(h);
+        return false;
+    }
+    uint8_t tr[kTrailerSize];
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, tr, kTrailerSize, &rd, nullptr);
+    CloseHandle(h);
+    return ok && rd == kTrailerSize && memcmp(tr, kMagic, 8) == 0;
+}
+
+bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit) {
+    if (childExit) *childExit = 1;
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        if (!a) continue;
+        if (_stricmp(a, "/S") == 0 || _stricmp(a, "-S") == 0) return false;
+        if (!strcmp(a, "--installer") || !strcmp(a, "--gen-shader-cache") ||
+            !strcmp(a, "--gen-gl-shader-cache") || !strcmp(a, "--shader_cache") ||
+            !strcmp(a, "--screenshot") || !strcmp(a, "--update-orchestrate") ||
+            !strncmp(a, "--convert", 9))
+            return false;
+    }
+    wchar_t wself[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, wself, MAX_PATH * 4);
+    if (n == 0 || n >= MAX_PATH * 4) return false;
+    const wchar_t* base = wself;
+    for (const wchar_t* p = wself; *p; p++)
+        if (*p == L'\\' || *p == L'/') base = p + 1;
+    if (_wcsicmp(base, L"fcc.exe") == 0) return false;
+    if (!selfHasInstallerTrailer()) return false;
+
+    wchar_t wtmp[MAX_PATH];
+    DWORD tn = GetTempPathW(MAX_PATH, wtmp);
+    if (tn == 0 || tn >= MAX_PATH) return false;
+    fs::path dstDir = fs::path(wtmp) / L"fcc_setup_run";
+    fs::path dst = dstDir / L"fcc.exe";
+    std::error_code ec;
+    fs::create_directories(dstDir, ec);
+    uint64_t srcSz = 0;
+    {
+        HANDLE h = CreateFileW(wself, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz;
+        BOOL ok = GetFileSizeEx(h, &sz);
+        CloseHandle(h);
+        if (!ok) return false;
+        srcSz = (uint64_t)sz.QuadPart;
+    }
+    bool reuse = false;
+    if (fs::exists(dst, ec)) {
+        std::error_code tec1, tec2;
+        uint64_t dstSz = (uint64_t)fs::file_size(dst, ec);
+        auto dstT = fs::last_write_time(dst, tec1);
+        auto srcT = fs::last_write_time(fs::path(wself), tec2);
+        if (!ec && !tec1 && !tec2 && dstSz == srcSz && dstT >= srcT) reuse = true;
+        else fs::remove(dst, ec);
+    }
+    if (!reuse) {
+        if (!CreateHardLinkW(dst.c_str(), wself, nullptr) &&
+            !CopyFileW(wself, dst.c_str(), FALSE))
+            return false;
+    }
+
+    std::wstring cmdBuf = GetCommandLineW();
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    std::wstring dstW = dst.wstring();
+    if (!CreateProcessW(dstW.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE, 0,
+                        nullptr, nullptr, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    if (childExit) *childExit = (int)code;
+    return true;
 }
 
 // C 导出: 供 fcc_lua_plugin.dll 等插件 DLL 动态查询(它们不链接主 exe 符号)

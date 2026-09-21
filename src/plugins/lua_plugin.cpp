@@ -29,6 +29,7 @@
 #include <vector>
 #include <filesystem>
 #include <cstring>
+#include <cstdint>
 #include <cstdio>
 #include <algorithm>
 #include <fstream>
@@ -741,6 +742,30 @@ static void installAsyncBootstrap(lua_State* L) {
 // File IO functions for Lua
 // ============================================================================
 
+static bool hostVfsRead(const char* path, std::string& out) {
+    if (!path || !g_host || g_host->version < 32 || !g_host->vfs_read) return false;
+    int sz = 0;
+    int r = g_host->vfs_read(path, nullptr, 0, &sz);
+    if (r == 0 || r < 0) return false;
+    if (sz <= 0) { out.clear(); return true; }
+    out.assign((size_t)sz, '\0');
+    int got = 0;
+    r = g_host->vfs_read(path, &out[0], sz, &got);
+    if (r != 1) { out.clear(); return false; }
+    if (got >= 0 && got < sz) out.resize((size_t)got);
+    return true;
+}
+
+static bool hostVfsExists(const char* path) {
+    if (!path || !g_host || g_host->version < 32 || !g_host->vfs_exists) return false;
+    return g_host->vfs_exists(path) == 1;
+}
+
+static bool hostVfsStat(const char* path, int64_t& mtime, int64_t& size) {
+    if (!path || !g_host || g_host->version < 32 || !g_host->vfs_stat) return false;
+    return g_host->vfs_stat(path, &mtime, &size) == 1;
+}
+
 // read_file(path) → string or nil
 static int l_read_file(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
@@ -754,7 +779,15 @@ static int l_read_file(lua_State* L) {
 #else
     FILE* f = fopen(path, "rb");
 #endif
-    if (!f) { lua_pushnil(L); return 1; }
+    if (!f) {
+        std::string buf;
+        if (hostVfsRead(path, buf)) {
+            lua_pushlstring(L, buf.data(), buf.size());
+            return 1;
+        }
+        lua_pushnil(L);
+        return 1;
+    }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -797,11 +830,13 @@ static int l_file_exists(lua_State* L) {
     std::wstring wpath(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
     DWORD attr = GetFileAttributesW(wpath.c_str());
-    lua_pushboolean(L, attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+    bool ok = attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    if (!ok) ok = hostVfsExists(path);
+    lua_pushboolean(L, ok);
 #else
     FILE* f = fopen(path, "rb");
     if (f) { fclose(f); lua_pushboolean(L, 1); }
-    else lua_pushboolean(L, 0);
+    else lua_pushboolean(L, hostVfsExists(path) ? 1 : 0);
 #endif
     return 1;
 }
@@ -818,7 +853,13 @@ static int l_file_stat(lua_State* L) {
     WIN32_FILE_ATTRIBUTE_DATA fa{};
     if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fa) ||
         (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        lua_pushnil(L);
+        int64_t mt = 0, sz = 0;
+        if (!hostVfsStat(path, mt, sz)) { lua_pushnil(L); return 1; }
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, (lua_Integer)mt);
+        lua_setfield(L, -2, "mtime");
+        lua_pushinteger(L, (lua_Integer)sz);
+        lua_setfield(L, -2, "size");
         return 1;
     }
     // FILETIME(100ns, 1601纪元) → unix秒
@@ -836,7 +877,16 @@ static int l_file_stat(lua_State* L) {
     lua_setfield(L, -2, "size");
 #else
     struct stat st;
-    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) { lua_pushnil(L); return 1; }
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) {
+        int64_t mt = 0, sz = 0;
+        if (!hostVfsStat(path, mt, sz)) { lua_pushnil(L); return 1; }
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, (lua_Integer)mt);
+        lua_setfield(L, -2, "mtime");
+        lua_pushinteger(L, (lua_Integer)sz);
+        lua_setfield(L, -2, "size");
+        return 1;
+    }
     lua_createtable(L, 0, 2);
     lua_pushinteger(L, (lua_Integer)st.st_mtime);
     lua_setfield(L, -2, "mtime");
@@ -2578,6 +2628,64 @@ static void loadAutoScripts() {
         }
     }
 
+    // fpk 内 lua/ 与 extensions/<pkg>/*.lua(磁盘已有的不再重复)
+    if (g_host->list_files) {
+        auto alreadyHas = [&](const std::string& label) {
+            for (auto& s : scriptsToLoad)
+                if (s.second == label) return true;
+            return false;
+        };
+        auto parseList = [](const char* json, std::vector<std::pair<std::string, bool>>& out) {
+            if (!json) return;
+            const char* p = json;
+            while ((p = strstr(p, "\"name\":\""))) {
+                p += 8;
+                std::string name;
+                while (*p && *p != '"') {
+                    if (*p == '\\' && p[1]) { name.push_back(p[1]); p += 2; continue; }
+                    name.push_back(*p++);
+                }
+                bool isDir = false;
+                const char* q = strstr(p, "\"isDir\":");
+                const char* next = strstr(p, "\"name\":\"");
+                if (q && (!next || q < next))
+                    isDir = strncmp(q + 8, "true", 4) == 0;
+                if (!name.empty()) out.push_back({std::move(name), isDir});
+                if (*p) p++;
+            }
+        };
+        char buf[65536];
+        std::vector<std::pair<std::string, bool>> ents;
+        int n = g_host->list_files("lua", "*.lua", buf, sizeof(buf));
+        if (n >= 0) {
+            parseList(buf, ents);
+            for (auto& e : ents) {
+                if (e.second || alreadyHas(e.first)) continue;
+                scriptsToLoad.push_back({"lua/" + e.first, e.first});
+            }
+        }
+        ents.clear();
+        n = g_host->list_files("extensions", "*", buf, sizeof(buf));
+        if (n >= 0) {
+            parseList(buf, ents);
+            for (auto& pkg : ents) {
+                if (!pkg.second) continue;
+                char b2[65536];
+                std::string dir = "extensions/" + pkg.first;
+                std::vector<std::pair<std::string, bool>> files;
+                int n2 = g_host->list_files(dir.c_str(), "*.lua", b2, sizeof(b2));
+                if (n2 < 0) continue;
+                parseList(b2, files);
+                for (auto& f : files) {
+                    if (f.second) continue;
+                    std::string label = pkg.first + "/" + f.first;
+                    if (alreadyHas(label)) continue;
+                    scriptsToLoad.push_back({dir + "/" + f.first, label});
+                }
+            }
+        }
+    }
+
     for (auto& [path, name] : scriptsToLoad) {
         // P7: 脚本头部 `-- fcc-api: >=N [<=M]` 版本声明校验（可选声明；
         // 不满足 → 跳过加载 + 日志警告，不弹窗）。宿主版本 = compat::kLuaApiVersion
@@ -2597,6 +2705,10 @@ static void loadAutoScripts() {
                 size_t hn = fread(hb, 1, sizeof(hb), hf);
                 head.assign(hb, hn);
                 fclose(hf);
+            } else {
+                std::string all;
+                if (hostVfsRead(path.c_str(), all) && !all.empty())
+                    head = all.substr(0, all.size() > 4096 ? 4096 : all.size());
             }
             if (!head.empty()) {
                 compat::LuaApiDecl decl = compat::parseLuaApiDecl(head);
@@ -2646,6 +2758,20 @@ static void loadAutoScripts() {
             }
         }
 #endif
+        if (!loaded) {
+            std::string buf;
+            if (hostVfsRead(path.c_str(), buf) && !buf.empty()) {
+                std::string chunk = "@" + path;
+                int r = luaL_loadbuffer(g_L, buf.data(), buf.size(), chunk.c_str());
+                if (r == LUA_OK) r = lua_pcall(g_L, 0, LUA_MULTRET, 0);
+                if (r != LUA_OK) {
+                    const char* err = lua_tostring(g_L, -1);
+                    luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+                } else {
+                    loaded = true;
+                }
+            }
+        }
         if (!loaded) {
             int r = luaL_dofile(g_L, path.c_str());
             if (r != LUA_OK) {
@@ -2902,6 +3028,20 @@ static bool pluginInit(const FccHostApi* host) {
     // Register fcc module as global (Lua 5.1 / LuaJIT compatible)
     luaopen_fcc(g_L);
     lua_setglobal(g_L, "fcc");
+    // loadfile 回落到 fcc.read_file(含 fpk)
+    luaL_dostring(g_L,
+        "do local orig=loadfile\n"
+        "function loadfile(filename, mode, env)\n"
+        "  local fn,err=orig(filename, mode, env)\n"
+        "  if fn then return fn end\n"
+        "  if type(filename)~='string' or not fcc or not fcc.read_file then return fn,err end\n"
+        "  local data=fcc.read_file(filename)\n"
+        "  if not data then return fn,err end\n"
+        "  local chunk,e=loadstring(data,'@'..filename)\n"
+        "  if not chunk then return nil,e end\n"
+        "  if env then setfenv(chunk, env) end\n"
+        "  return chunk\n"
+        "end end\n");
     // #1815: print 捕获(GUI进程无stdout — 任务结果携带print输出)
     lua_pushcfunction(g_L, l_print_override);
     lua_setglobal(g_L, "print");

@@ -49,7 +49,7 @@
 
 namespace fs = std::filesystem;
 
-// 内嵌 fcc.jpg 数据（定义在 fcc_jpg.h，由 plugin_host.cpp 提供全局访问器）
+// 出厂 fcc.jpg 数据（plugin_host.cpp vfs 读 res/fcc.jpg / 包内同路径）
 namespace fcc_embedded {
     const unsigned char* jpgData();
     size_t jpgSize();

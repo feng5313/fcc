@@ -7,6 +7,7 @@
 #include "log.h"
 #include "platform_time.h" // platformGetTime (#1599 worker计时)
 #include "image_transform.h" // #1873: setSlotFromRGBA box-filter缩放
+#include "cache_paths.h"
 
 #include <cstdlib>
 #include <string>
@@ -29,6 +30,8 @@ using ptex::packRGBA;
 #include <cstdio>
 
 namespace particles {
+
+static std::string texCacheDirOf();
 
 // 手动加载glGenerateMipmap
 typedef void (*PFN_GENMIPMAP)(void);
@@ -506,19 +509,13 @@ bool ParticleTextureManager::init() {
     // 版本/布局不匹配时 loadAtlasCache 直接返回 false 走按需重生成，
     // 不再需要构建模式强制删除旧文件（rm -rf .cache 全量重建已一并移除）。
     {
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            char* slash = strrchr(exePath, '\\');
-            if (slash) {
-                *slash = '\0';
-                std::string cacheDir = std::string(exePath) + "\\.cache";
-                CreateDirectoryA(cacheDir.c_str(), nullptr);
-                std::string cachePath = cacheDir + "\\particle_atlas.cache";
-                if (loadAtlasCache(cachePath.c_str())) {
-                    dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
-                } else {
-                    dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
-                }
+        std::string cacheDir = texCacheDirOf();
+        if (!cacheDir.empty()) {
+            std::string cachePath = cacheDir + "\\particle_atlas.cache";
+            if (loadAtlasCache(cachePath.c_str())) {
+                dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
+            } else {
+                dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
             }
         }
     }
@@ -600,12 +597,9 @@ static void initSlotDims() {
     // 启动时读入 → 布局即含声明(无需relayout, cache可命中)。
     // 行格式: base count w h
     {
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            char* slash = strrchr(exePath, '\\');
-            if (slash) {
-                *slash = '\0';
-                std::string p = std::string(exePath) + "\\.cache\\dyn_slots.txt";
+        std::string cacheDir = texCacheDirOf();
+        if (!cacheDir.empty()) {
+                std::string p = cacheDir + "\\dyn_slots.txt";
                 FILE* fp = fopen(p.c_str(), "r");
                 if (fp) {
                     int b, c, w, h, n = 0;
@@ -624,7 +618,6 @@ static void initSlotDims() {
                     if (n > 0)
                         dbgPrint("[ptex] dyn_slots.txt: %d 声明段已应用(布局含声明)\n", n);
                 }
-            }
         }
     }
 }
@@ -888,19 +881,13 @@ void ParticleTextureManager::workerLoop() {
             bool selfHeal = false;
             if (tex.valid()) {
                 // 自愈: cache缺失才写盘 (与--gen-shader-cache产物同格式)
-                char exePath[MAX_PATH];
-                if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-                    char* slash = strrchr(exePath, '\\');
-                    if (slash) {
-                        *slash = '\0';
-                        std::string cacheDir = std::string(exePath) + "\\.cache";
-                        CreateDirectoryA(cacheDir.c_str(), nullptr);
+                std::string cacheDir = texCacheDirOf();
+                if (!cacheDir.empty()) {
                         std::string p = cacheDir + "\\particle_perlin.cache";
                         DWORD attr = GetFileAttributesA(p.c_str());
                         if (attr == INVALID_FILE_ATTRIBUTES) {
                             selfHeal = saveTextureCacheFile(p.c_str(), tex);
                         }
-                    }
                 }
             }
             {
@@ -1370,13 +1357,8 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
     // 持久化声明(.cache/dyn_slots.txt) — 下次启动initSlotDims读入,
     // 布局直接含声明(cache命中, 无需运行时重建)。同base旧段替换。
     {
-        char exePath[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-            char* slash = strrchr(exePath, '\\');
-            if (slash) {
-                *slash = '\0';
-                std::string dir = std::string(exePath) + "\\.cache";
-                CreateDirectoryA(dir.c_str(), nullptr);
+        std::string dir = texCacheDirOf();
+        if (!dir.empty()) {
                 std::string p = dir + "\\dyn_slots.txt";
                 std::vector<std::string> lines;
                 FILE* fr = fopen(p.c_str(), "r");
@@ -1399,7 +1381,6 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
                     fprintf(fw, "%d %d %d %d\n", base, count, w, h);
                     fclose(fw);
                 }
-            }
         }
     }
     if (layoutReady_) {
@@ -1500,12 +1481,9 @@ void ParticleTextureManager::relayout() {
     // → 零排队零重建 → cache直接命中(启动快, 零卡顿)。段扩展增删时仍
     // 一次重建(不可避免, 布局真实变化)。
     {
-        char exePath2[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, exePath2, MAX_PATH) > 0) {
-            char* slash2 = strrchr(exePath2, '\\');
-            if (slash2) {
-                *slash2 = '\0';
-                std::string p2 = std::string(exePath2) + "\\.cache\\dyn_slots.txt";
+        std::string cacheDir2 = texCacheDirOf();
+        if (!cacheDir2.empty()) {
+                std::string p2 = cacheDir2 + "\\dyn_slots.txt";
                 FILE* fw2 = fopen(p2.c_str(), "w");
                 if (fw2) {
                     fprintf(fw2, "# dyn slot dims v1 (base count w h)\n");
@@ -1527,7 +1505,6 @@ void ParticleTextureManager::relayout() {
                     fclose(fw2);
                     dbgPrint("[ptex] relayout: dyn_slots.txt全量重写=仅本次活跃段\n");
                 }
-            }
         }
     }
     dbgPrint("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
@@ -1848,17 +1825,10 @@ bool saveAllTextureCaches(const char* dir) {
 
 void ParticleTextureManager::ensurePerlinNormalTex() {
     if (perlinNormalTex_) return;
-    // 尝试从 exe\.cache 目录加载cache
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        char* slash = strrchr(exePath, '\\');
-        if (slash) {
-            *slash = '\0';
-            std::string cacheDir = std::string(exePath) + "\\.cache";
-            CreateDirectoryA(cacheDir.c_str(), nullptr);
+    std::string cacheDir = texCacheDirOf();
+    if (!cacheDir.empty()) {
             std::string cachePath = cacheDir + "\\particle_perlin.cache";
             if (loadPerlinCache(cachePath.c_str())) return;
-        }
     }
     // cache不存在, 实时生成 (同步路径: auto-test/CLI cache生成使用)
     ptex::Texture tex = ptex::generatePerlinNormalCPU();
@@ -1879,15 +1849,11 @@ void ParticleTextureManager::ensurePerlinNormalTex() {
 // 状态机: 0未请求 → 1后台生成中 → 2 CPU数据就绪(待GL上传) → 3 GPU就绪
 // ============================================================================
 static std::string texCacheDirOf() {
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        char* slash = strrchr(exePath, '\\');
-        if (slash) {
-            *slash = '\0';
-            return std::string(exePath) + "\\.cache";
-        }
-    }
-    return std::string();
+    fccEnsureCacheDir();
+    std::string d = fccCacheDir();
+    for (char& c : d)
+        if (c == '/') c = '\\';
+    return d;
 }
 
 void ParticleTextureManager::requestPerlinNormalTexAsync() {

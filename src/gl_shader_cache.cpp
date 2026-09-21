@@ -3,6 +3,7 @@
 // ============================================================================
 #include "gl_shader_cache.h"
 #include "log.h"
+#include "cache_paths.h"
 
 #include <cstdio>
 #include <cstdint>
@@ -181,25 +182,11 @@ void detectSupport() {
 }
 
 std::string defaultCacheDir() {
-#ifdef _WIN32
-    wchar_t wexe[MAX_PATH];
-    if (GetModuleFileNameW(nullptr, wexe, MAX_PATH) > 0) {
-        // Extract parent dir via wide string (Unicode-safe)
-        std::wstring ws(wexe);
-        size_t pos = ws.find_last_of(L'\\');
-        if (pos != std::wstring::npos) {
-            std::wstring dir = ws.substr(0, pos);
-            dir += L"\\.cache\\shader_cache\\gl";
-            int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr);
-            if (len > 0) {
-                std::string result(len - 1, 0);
-                WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, result.data(), len, nullptr, nullptr);
-                return result;
-            }
-        }
-    }
-#endif
-    return ".cache/shader_cache/gl";
+    std::string d = fccCacheDir();
+    if (d.empty()) return ".cache/shader_cache/gl";
+    for (char& c : d)
+        if (c == '/') c = '\\';
+    return d + "\\shader_cache\\gl";
 }
 
 std::string driverSignature() {

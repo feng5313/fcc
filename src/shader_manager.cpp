@@ -4,6 +4,8 @@
 #include "shader_manager.h"
 #include "log.h"
 #include "self_installer.h"  // #1637: 安装程序版 shader 根目录钩子
+#include "fpk.h"
+#include "cache_paths.h"
 
 #include <cstdio>
 #include <cctype>
@@ -106,6 +108,7 @@ unsigned g_inflightInjectGen = 0;               // #1822: 已投递待编译的�
                                                 // clearInjectDirtyIfUnchanged对账后清)
 std::string g_injectsJson;                      // 诊断快照 (#1940R7b起每次调用重建: inflightGen须实时)
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
+unsigned g_fpkGenSeen = 0;                      // 上次 detect 见到的 fpk 映射代数
 // #1939(R4) base-first: 抑制期注入拼接按"无注入"处理 — initParticleUI
 // 编出的基础版程序源指纹恒定(不随lua注入内容漂移), NV驱动GLCache恒热
 // (~35ms/程序), lua注入冷编译(5~10s/程序)移到热重载后台线程adopt换装。
@@ -270,9 +273,11 @@ static bool dirExists(const std::string& utf8Dir) {
     std::wstring w(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, utf8Dir.c_str(), -1, w.data(), wlen);
     DWORD a = GetFileAttributesW(w.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return true;
+    return fpk::vfsDirExists(utf8Dir);
 #else
-    return access(utf8Dir.c_str(), 0) == 0;
+    if (access(utf8Dir.c_str(), 0) == 0) return true;
+    return fpk::vfsDirExists(utf8Dir);
 #endif
 }
 
@@ -331,10 +336,13 @@ static std::string locateRoot() {
                 if (dirExists(cand)) return cand;
             }
         }
+        std::string cRes = exe + "/res/shaders";
+        if (dirExists(cRes)) return cRes;
         std::string c1 = exe + "/shaders";
         if (dirExists(c1)) return c1;
     }
     if (dirExists("res/shaders")) return "res/shaders";
+    if (fpk::vfsDirExists("res/shaders")) return "res/shaders";
     return std::string();
 }
 
@@ -342,53 +350,68 @@ static std::string locateRoot() {
 static bool statFile(const std::string& utf8Path, uint64_t& mtime, int64_t& size) {
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    std::wstring w(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fa)) return false;
-    if (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
-    ULARGE_INTEGER ul;
-    ul.HighPart = fa.ftLastWriteTime.dwHighDateTime;
-    ul.LowPart = fa.ftLastWriteTime.dwLowDateTime;
-    mtime = ul.QuadPart;
-    size = ((int64_t)fa.nFileSizeHigh << 32) | (int64_t)fa.nFileSizeLow;
-    return true;
+    if (wlen > 0) {
+        std::wstring w(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fa) &&
+            !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            ULARGE_INTEGER ul;
+            ul.HighPart = fa.ftLastWriteTime.dwHighDateTime;
+            ul.LowPart = fa.ftLastWriteTime.dwLowDateTime;
+            mtime = ul.QuadPart;
+            size = ((int64_t)fa.nFileSizeHigh << 32) | (int64_t)fa.nFileSizeLow;
+            return true;
+        }
+    }
 #else
     struct stat st;
-    if (stat(utf8Path.c_str(), &st) != 0) return false;
-    mtime = (uint64_t)st.st_mtime * 10000000ULL;
-    size = st.st_size;
-    return true;
+    if (stat(utf8Path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) {
+        mtime = (uint64_t)st.st_mtime * 10000000ULL;
+        size = st.st_size;
+        return true;
+    }
 #endif
+    int64_t mt = 0, sz = 0;
+    if (!fpk::vfsStat(utf8Path, mt, sz)) return false;
+    mtime = (uint64_t)(mt + 11644473600LL) * 10000000ULL;
+    size = sz;
+    return true;
 }
 
 static bool readFileUtf8(const std::string& utf8Path, std::string& out) {
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    std::wstring w(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
-    HANDLE h = CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    out.clear();
-    char buf[65536];
-    DWORD rd = 0;
-    while (ReadFile(h, buf, sizeof(buf), &rd, nullptr) && rd > 0)
-        out.append(buf, rd);
-    CloseHandle(h);
-    return true;
+    if (wlen > 0) {
+        std::wstring w(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
+        HANDLE h = CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            out.clear();
+            char buf[65536];
+            DWORD rd = 0;
+            while (ReadFile(h, buf, sizeof(buf), &rd, nullptr) && rd > 0)
+                out.append(buf, rd);
+            CloseHandle(h);
+            return true;
+        }
+    }
 #else
     FILE* fp = fopen(utf8Path.c_str(), "rb");
-    if (!fp) return false;
-    out.clear();
-    char buf[65536];
-    size_t rd;
-    while ((rd = fread(buf, 1, sizeof(buf), fp)) > 0) out.append(buf, rd);
-    fclose(fp);
-    return true;
+    if (fp) {
+        out.clear();
+        char buf[65536];
+        size_t rd;
+        while ((rd = fread(buf, 1, sizeof(buf), fp)) > 0) out.append(buf, rd);
+        fclose(fp);
+        return true;
+    }
 #endif
+    std::vector<uint8_t> bytes;
+    if (!fpk::vfsRead(utf8Path, bytes)) return false;
+    out.assign((const char*)bytes.data(), bytes.size());
+    return true;
 }
 
 static double nowSec() {
@@ -404,7 +427,7 @@ static double nowSec() {
 }
 
 // ------------------------------------------------ #1960: last-good 快照 IO
-// 快照目录: <exe>\.cache\shader_lkg\<relPath 同构镜像> (与 GL shader cache
+// 快照目录: <cache>/shader_lkg/<relPath 同构镜像> (与 GL shader cache
 // 同级 .cache 下, 随构建产物生命周期, 不污染仓库)。
 // 写入采用 整集→tmp目录→换名 原子替换(防半新半旧混合集被下次启动服役 —
 // cs_physics/cs_emit 的 SSBO struct 布局要求跨文件严格一致, 混合集=运行期
@@ -489,12 +512,12 @@ static bool writeFileUtf8(const std::string& utf8Path, const std::string& conten
 #endif
 }
 
-// 快照基目录 (<exe>/.cache/shader_lkg)。exe 目录不可用时返回空=功能关闭。
+// 快照基目录 (fccCacheDir()/shader_lkg)。不可用时返回空=功能关闭。
 static std::string snapshotBaseDir() {
-    std::string exe = exeDirUtf8();
-    if (exe.empty()) return std::string();
-    normalizeSlashes(exe);
-    return exe + "/.cache/shader_lkg";
+    std::string dir = fccCacheDir();
+    if (dir.empty()) return std::string();
+    normalizeSlashes(dir);
+    return dir + "/shader_lkg";
 }
 
 // init 的加锁版本 (调用方已持有 g_mutex)
@@ -756,6 +779,11 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
 // fileActivity: 本轮检出了实际内容变化(新活动, 用于事件侧静默窗顺延)。
 static bool detectLocked(bool* fileActivity) {
     if (fileActivity) *fileActivity = false;
+    unsigned fpkGen = fpk::generation();
+    if (fpkGen != g_fpkGenSeen) {
+        g_fpkGenSeen = fpkGen;
+        for (auto& kv : g_entries) kv.second.mtime = 0;
+    }
     bool anyDirty = false;
     for (auto& kv : g_entries) {
         ShaderEntry& e = kv.second;
@@ -1156,6 +1184,31 @@ int loadInjectSnippets() {
             snips.push_back({std::move(hook), std::move(content)});
         } while (FindNextFileW(h, &fd));
         FindClose(h);
+    }
+    {
+        std::vector<fpk::DirEnt> extra;
+        fpk::listDir(dirUtf8, extra);
+        for (auto& d : extra) {
+            if (d.isDir) continue;
+            size_t dot = d.name.rfind('.');
+            if (dot == std::string::npos || dot == 0) continue;
+            std::string ext = d.name.substr(dot);
+            for (char& c : ext)
+                c = (char)tolower((unsigned char)c);
+            if (ext != ".glsl") continue;
+            std::string hook = d.name.substr(0, dot);
+            bool dup = false;
+            for (auto& s : snips)
+                if (s.hook == hook) { dup = true; break; }
+            if (dup) continue;
+            bool safe = !hook.empty();
+            for (char c : hook)
+                if (!(isalnum((unsigned char)c) || c == '_')) { safe = false; break; }
+            if (!safe) continue;
+            std::string content;
+            if (!readFileUtf8(dirUtf8 + "/" + d.name, content) || content.empty()) continue;
+            snips.push_back({std::move(hook), std::move(content)});
+        }
     }
     // 锁外逐个注册 (setLuaInject 自带互斥)
     // #8884: owner="papers" — snippet内容=报纸扩展注入(papers.lua运行时以

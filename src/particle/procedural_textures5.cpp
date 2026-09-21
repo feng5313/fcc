@@ -9,17 +9,11 @@
 #include "procedural_textures.h"
 #include "noise_engine.h"
 #include "log.h"
+#include "fpk.h"
 #include <cmath>
 #include <algorithm>
 #include <cstring>
-
-// 内嵌翅膀PNG数据 (由CMake从res/textures/*.png自动生成到build/insect_wing_data.h)
-#if __has_include("insect_wing_data.h")
-#include "insect_wing_data.h"
-#define HAS_INSECT_WING_PNG 1
-#else
-#define HAS_INSECT_WING_PNG 0
-#endif
+#include <vector>
 
 // stb_image 声明 (实现在image_decoder.cpp)
 extern "C" {
@@ -416,11 +410,10 @@ static void colorJitter(float& r, float& g, float& b, const NP& np, int variant,
 }
 
 // ============================================================================
-// 内嵌蝴蝶PNG: 解码后按比例缩到单边≤128, 由atlas打包 (不预拼mega-texture)
+// 蝴蝶PNG: 解码后按比例缩到单边≤128, 由atlas打包 (不预拼mega-texture)
 // 水平翻转: 翅根PNG右 → 贴图左 (u=0=翅根)
 // 垂直翻转: PNG顶 y=0 → Texture 顶; Texture y=0 = PNG底 (与旧mega blit一致)
 // ============================================================================
-#if HAS_INSECT_WING_PNG
 static constexpr int kAtlasMaxDim = 128;
 
 static void atlasFitWH(int pw, int ph, int* ow, int* oh) {
@@ -477,26 +470,24 @@ static Texture resizeTexBilinear(const Texture& src, int nw, int nh) {
     return dst;
 }
 
-struct EmbeddedWing {
-    const unsigned char* data;
-    size_t size;
-};
-
-static const EmbeddedWing kEmbeddedWings[6] = {
-    {insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size},
-    {insect_wing_swallow_fore_data,  insect_wing_swallow_fore_size},
-    {insect_wing_pierid_hind_data,   insect_wing_pierid_hind_size},
-    {insect_wing_pierid_fore_data,   insect_wing_pierid_fore_size},
-    {insect_wing_monarch_hind_data,  insect_wing_monarch_hind_size},
-    {insect_wing_monarch_fore_data,  insect_wing_monarch_fore_size},
-};
+static bool loadWingPng(int wingId, std::vector<uint8_t>& out) {
+    static const char* kVirt[] = {
+        u8"res/textures/凤蝶下翅.png",
+        u8"res/textures/凤蝶上翅.png",
+        u8"res/textures/粉蝶下翅.png",
+        u8"res/textures/粉蝶上翅.png",
+        u8"res/textures/斑蝶下翅.png",
+        u8"res/textures/斑蝶上翅.png",
+    };
+    if (wingId < 0 || wingId > 5) return false;
+    return fpk::vfsRead(kVirt[wingId], out) && out.size() >= 8;
+}
 
 bool getEmbeddedInsectWingSize(int wingId, int* w, int* h) {
-    if (wingId < 0 || wingId > 5) return false;
-    const EmbeddedWing& e = kEmbeddedWings[wingId];
-    if (!e.data || e.size < 8) return false;
+    std::vector<uint8_t> png;
+    if (!loadWingPng(wingId, png)) return false;
     int pw = 0, ph = 0, pc = 0;
-    if (!stbi_info_from_memory(e.data, (int)e.size, &pw, &ph, &pc)) return false;
+    if (!stbi_info_from_memory(png.data(), (int)png.size(), &pw, &ph, &pc)) return false;
     if (pw <= 0 || ph <= 0) return false;
     int aw = 0, ah = 0;
     atlasFitWH(pw, ph, &aw, &ah);
@@ -507,11 +498,10 @@ bool getEmbeddedInsectWingSize(int wingId, int* w, int* h) {
 
 Texture loadEmbeddedInsectWing(int wingId) {
     Texture empty;
-    if (wingId < 0 || wingId > 5) return empty;
-    const EmbeddedWing& e = kEmbeddedWings[wingId];
-    if (!e.data || e.size < 8) return empty;
+    std::vector<uint8_t> png;
+    if (!loadWingPng(wingId, png)) return empty;
     int pw = 0, ph = 0, pc = 0;
-    unsigned char* px = stbi_load_from_memory(e.data, (int)e.size, &pw, &ph, &pc, 4);
+    unsigned char* px = stbi_load_from_memory(png.data(), (int)png.size(), &pw, &ph, &pc, 4);
     if (!px || pw <= 0 || ph <= 0) return empty;
     Texture t = makeTex(pw, ph);
     for (int y = 0; y < ph; y++) {
@@ -532,18 +522,6 @@ Texture loadEmbeddedInsectWing(int wingId) {
              wingId, pw, ph, t.width, t.height);
     return t;
 }
-#else
-bool getEmbeddedInsectWingSize(int wingId, int* w, int* h) {
-    (void)wingId;
-    if (w) *w = 0;
-    if (h) *h = 0;
-    return false;
-}
-Texture loadEmbeddedInsectWing(int wingId) {
-    (void)wingId;
-    return Texture{};
-}
-#endif // HAS_INSECT_WING_PNG
 
 // 主生成函数 (程序化昆虫; 蝴蝶PNG走 loadEmbeddedInsectWing)
 // ============================================================================

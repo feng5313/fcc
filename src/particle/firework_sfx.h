@@ -1,6 +1,5 @@
 #pragma once
-// 烟花音效: 内嵌 MP3 (res/sounds/firework/*.mp3 → build/firework_mp3.h)
-// 首次播放前异步解码为 PCM + XAudio2; 禁启动同步/禁内嵌 PCM
+// 烟花音效: vfs 读 res/sounds/firework/*.mp3, 首次播放前异步解码 PCM
 namespace particles {
 
 // 兼容旧调用: 仅触发异步初始化, 立即返回

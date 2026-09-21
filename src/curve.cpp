@@ -11,7 +11,9 @@
 #include "particle/particle_registry.h" // #1873R8: 槽位动态类型按名持久化(typeByName/getTypeMeta)
 #include "fcp_format.h"   // #7407: loadFcpMetadata(fcp鍐呭祵.fcc.json鍏冩暟鎹鍙?
 #include "compat.h"       // P7: .fcc.json meta_version 迁移/落章
+#include "fpk.h"
 #include <algorithm>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -35,7 +37,7 @@
 #include <windows.h>
 #endif
 
-// 璁块棶绋嬪簭鍐呭祵 fcc.jpg 鐨勬暟鎹?(瀹氫箟鍦?fcc_jpg.h, 鐢?plugin_host.cpp 鎻愪緵)
+// 出厂 fcc.jpg 数据 (plugin_host.cpp vfs: res/fcc.jpg 与 sidecar)
 // 鐢ㄤ簬闊充箰妯″紡涓嬩粠鍐呭祵榛樿灏侀潰璇诲彇绾挎鍏冩暟鎹?
 namespace fcc_embedded {
     const unsigned char* jpgData();
@@ -1203,6 +1205,8 @@ static void setFileHidden(const std::string &path) {
 }
 
 // 鑾峰彇褰撳墠 Unix 鏃堕棿鎴?(绉?
+static json loadImageJsonObj(const std::string &imagePath);
+
 static int64_t getCurrentTimestamp() {
   return std::chrono::duration_cast<std::chrono::seconds>(
              std::chrono::system_clock::now().time_since_epoch())
@@ -1212,12 +1216,7 @@ static int64_t getCurrentTimestamp() {
 // 浠庢媶鍒嗘枃浠惰鍙栨寚瀹氬浘鐗囩殑鏃堕棿鎴?
 // 鏃犳椂闂存埑瑙嗕负鑰佹暟鎹?(ts=0)
 static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
-  std::string cachePath = getFccCacheJsonPath(imagePath);
-  std::ifstream jf = openUtf8Ifstream(cachePath);
-  if (!jf)
-    return 0;
-  json jroot;
-  try { jf >> jroot; } catch (...) { return 0; }
+  json jroot = loadImageJsonObj(imagePath);
   if (jroot.is_object() && jroot.contains("ts") && jroot["ts"].is_number())
     return jroot["ts"].get<int64_t>();
   return 0;
@@ -1227,17 +1226,13 @@ static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
 // save() 鍙啓 json銆佷笉鏀瑰浘鐗囨枃浠?鈫?鑻?json 鏈?curves/physics, 蹇呴』浼樺厛浜?
 // 鍙兘杩囨湡鐨勬枃浠跺唴宓屽厓鏁版嵁 (鍚﹀垯姘撮潰 objectKind 绛夋敼鍔ㄥ姞杞藉悗涓㈠け)銆?
 static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
-  std::string cachePath = getFccCacheJsonPath(imagePath);
-  std::ifstream jf = openUtf8Ifstream(cachePath);
-  if (!jf)
-    return false;
-  json jroot;
-  try { jf >> jroot; } catch (...) { return false; }
+  json jroot = loadImageJsonObj(imagePath);
   if (!jroot.is_object())
     return false;
   return jroot.contains("curves") || jroot.contains("physics") ||
          jroot.contains("undo") || jroot.contains("redo") ||
-         jroot.contains("settings"); // #8523: 设置(阴影/背景音乐)也是用户编辑
+         jroot.contains("settings") || // #8523: 设置(阴影/背景音乐)也是用户编辑
+         jroot.contains("particles") || jroot.contains("particle");
 }
 
 // 搴忓垪鍖栨洸绾挎暟缁?
@@ -1578,22 +1573,31 @@ static json buildImageJsonObj(
 
 // 杈呭姪: 浠?.fcc_cache 鎷嗗垎鏂囦欢璇诲彇鍗曞紶鍥剧墖鐨?JSON 瀵硅薄
 // 杩斿洖鐨?json 鏄浘鐗囩骇鍒殑瀵硅薄 (涓嶅惈 images 鍖呰９灞?
-static json loadImageJsonObj(const std::string &imagePath) {
-  std::string cachePath = getFccCacheJsonPath(imagePath);
-  std::ifstream jf = openUtf8Ifstream(cachePath);
-  if (!jf)
+static json loadJsonBytes(const std::vector<uint8_t> &bytes, bool migrate) {
+  if (bytes.empty())
     return json::object();
   try {
-    json j;
-    jf >> j;
+    json j = json::parse(bytes.begin(), bytes.end());
     if (j.is_object()) {
-      // P7: 读取路径迁移（meta_version 缺失=按键集特征推断 v0 → 升级；
-      // 未知键保留；失败原样交由既有容错）。saveToMetadata 嵌入图片/FCP
-      // 的元数据取自本函数 → 内嵌元数据同样经迁移后再写出。
-      compat::migrateImageMeta(j);
+      if (migrate)
+        compat::migrateImageMeta(j);
       return j;
     }
-  } catch (...) {}
+  } catch (...) {
+  }
+  return json::object();
+}
+
+static json loadImageJsonObj(const std::string &imagePath) {
+  std::string cachePath = getFccCacheJsonPath(imagePath);
+  std::vector<uint8_t> bytes;
+  if (fpk::vfsRead(cachePath, bytes) && !bytes.empty())
+    return loadJsonBytes(bytes, true);
+  if (getFilename(imagePath) == "fcc.jpg") {
+    bytes.clear();
+    if (fpk::vfsRead("res/.fcc_cache/fcc.jpg.fcc.json", bytes) && !bytes.empty())
+      return loadJsonBytes(bytes, true);
+  }
   return json::object();
 }
 
@@ -1815,8 +1819,17 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     return;
   std::string dir = getDir(imagePath);
   std::string cacheDir = getFccCacheDir(imagePath);
+  std::string curFname = getFilename(imagePath);
 
-  // 璇诲彇鏂版牸寮忔媶鍒嗘枃浠?(.fcc_cache/*.fcc.json)
+  // 当前图走 vfs: 出厂 fcc.jpg 的 sidecar 在项目 res/ 或 fpk 内,
+  // {exe}/res/.fcc_cache 磁盘目录通常不存在。
+  bool loadedCur = false;
+  json curObj = loadImageJsonObj(imagePath);
+  if (curObj.is_object() && !curObj.empty()) {
+    parseImageJsonEntry(dir, imagePath, curFname, curObj);
+    loadedCur = true;
+  }
+
   std::error_code ec;
   fs::path cachePath = fs::u8path(cacheDir);
   if (!fs::exists(cachePath, ec) || !fs::is_directory(cachePath, ec))
@@ -1831,13 +1844,15 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     if (fname.compare(fname.size() - SUFFIX.size(), SUFFIX.size(), SUFFIX) != 0)
       continue;
     std::string origFname = fname.substr(0, fname.size() - SUFFIX.size());
+    if (loadedCur && origFname == curFname)
+      continue;
 
     std::ifstream jf = openUtf8Ifstream(pathToUtf8(entry.path()));
     if (!jf) continue;
     json imgObj;
     try { jf >> imgObj; } catch (...) { continue; }
     if (!imgObj.is_object()) continue;
-    compat::migrateImageMeta(imgObj); // P7: sidecar 批量加载同样过迁移链
+    compat::migrateImageMeta(imgObj);
 
     parseImageJsonEntry(dir, imagePath, origFname, imgObj);
   }
@@ -2332,7 +2347,6 @@ void OverlayState::load(const std::string &imagePath) {
     std::string embeddedMeta;
     {
       if (embeddedLabel == "fcc.jpg") {
-        // 浣跨敤鍐呯疆 .fcc.json 鍏冩暟鎹紙鐢?build/fcc_metadata.h 缂栬瘧杩涚▼搴忥級
         size_t metaSize = fcc_embedded::metaSize();
         if (metaSize > 0) {
           embeddedMeta.assign(fcc_embedded::metaData(), metaSize);

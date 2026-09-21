@@ -13,6 +13,7 @@
 #include <cstdlib>
 
 #include "log.h"
+#include "fpk.h"
 #include "stb_image.h"
 
 #include <algorithm>
@@ -319,14 +320,19 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
     }
     auto tryFile = [&](const std::string& p) {
         if (p.empty()) return false;
-        FILE* f = nullptr;
-        if (fopen_s(&f, p.c_str(), "rb") != 0 || !f) return false;
         std::vector<unsigned char> bytes;
-        char buf[65536];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
-            bytes.insert(bytes.end(), buf, buf + n);
-        fclose(f);
+        FILE* f = nullptr;
+        if (fopen_s(&f, p.c_str(), "rb") == 0 && f) {
+            char buf[65536];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+                bytes.insert(bytes.end(), buf, buf + n);
+            fclose(f);
+        } else {
+            std::vector<uint8_t> packed;
+            if (!fpk::vfsRead(p, packed) || packed.empty()) return false;
+            bytes.assign(packed.begin(), packed.end());
+        }
         if (bytes.empty()) return false;
         if (!decodeTexturePixels(bytes.data(), (int)bytes.size(), out)) return false;
         buildMips(out);
@@ -554,6 +560,14 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
     opts.target_axes = ufbx_axes_right_handed_y_up;  // 统一右手 Y-up（Max Z-up 自动换算）
     ufbx_error err;
     ufbx_scene* scene = ufbx_load_file(pathUtf8.c_str(), &opts, &err);
+    if (!scene) {
+        std::vector<uint8_t> packed;
+        if (fpk::vfsRead(pathUtf8, packed) && !packed.empty()) {
+            opts.filename.data = pathUtf8.c_str();
+            opts.filename.length = pathUtf8.size();
+            scene = ufbx_load_memory(packed.data(), packed.size(), &opts, &err);
+        }
+    }
     if (!scene) {
         char buf[256];
         ufbx_format_error(buf, sizeof(buf), &err);

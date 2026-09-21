@@ -42,7 +42,7 @@ void setParticleShareGfx(void* hwnd, void* hglrc);
 /// "已重载"toast, injectDirty保留由下轮冷却后重试)。
 void setParticlesLegacyFallback(int (*fn)());
 
-/// #1958(风主"Ctrl+L 强制扫描"): 请求强制扫描 shader/lua/extensions 目录,
+/// #1958(风主"Ctrl+L 强制扫描"): 请求强制扫描 shader/lua/extensions/fpk,
 /// 变更+新增文件立即热重载(绕过常规轮询的节流/静默窗/冷却)。任意线程
 /// 可调(内部原子标志); watcher线程≤150ms内拾取执行。
 void requestForceScan();

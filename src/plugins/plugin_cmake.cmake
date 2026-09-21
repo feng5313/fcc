@@ -229,7 +229,7 @@ if(PYTHON_FOUND)
     set(PY_ZIP "${PY_PLUGIN_DIR}/python312.zip")
     set(PY_STDLIB_SOURCE "${PYTHON_HOME}/Lib")
     # Use a Python script to create the zip (filters out unnecessary modules)
-    set(PY_ZIP_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_pystdlib_zip.py")
+    set(PY_ZIP_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_pystdlib_zip.py")
     add_custom_command(TARGET fcc_python_plugin POST_BUILD
         COMMAND python "${PY_ZIP_SCRIPT}" "${PY_STDLIB_SOURCE}" "${PY_PLUGIN_DIR}/python312.zip"
         COMMENT "Bundling Python stdlib → python312.zip")

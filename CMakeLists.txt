@@ -504,157 +504,7 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR}/misc/freetype)
 target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE)
 target_link_libraries(imgui PUBLIC freetype)
 
-# ---- Auto-generate build/fcc_jpg.h from res/fcc.jpg (不进 git) ----
-# 嵌入式 fcc.jpg: 每次 res/fcc.jpg 更新时自动重新生成 C 数组头文件
-set(FCC_JPG_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg")
-set(FCC_JPG_HDR "${CMAKE_CURRENT_BINARY_DIR}/fcc_jpg.h")
-if(EXISTS "${FCC_JPG_SRC}")
-    add_custom_command(
-        OUTPUT "${FCC_JPG_HDR}"
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py" --output "${FCC_JPG_HDR}"
-        DEPENDS "${FCC_JPG_SRC}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Regenerating fcc_jpg.h in build dir from res/fcc.jpg"
-        VERBATIM
-    )
-    # configure阶段首次运行，确保 fcc_jpg.h 存在
-    execute_process(
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_jpg.py" --output "${FCC_JPG_HDR}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE FCC_JPG_GEN_RESULT
-    )
-    if(NOT FCC_JPG_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate build/fcc_jpg.h")
-    endif()
-    # build阶段：res/fcc.jpg 变化时自动重新生成
-    add_custom_target(fcc_jpg_header ALL
-        DEPENDS "${FCC_JPG_HDR}"
-        SOURCES "${FCC_JPG_SRC}"
-    )
-endif()
-
-# ---- Auto-generate build/fcc_metadata.h from res/.fcc_cache/fcc.jpg.fcc.json ----
-# 内嵌 fcc.jpg 元数据: 每次 .fcc.json 更新时自动重新生成 C 字符串头文件
-set(FCC_META_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/.fcc_cache/fcc.jpg.fcc.json")
-set(FCC_META_HDR "${CMAKE_CURRENT_BINARY_DIR}/fcc_metadata.h")
-if(EXISTS "${FCC_META_SRC}")
-    add_custom_command(
-        OUTPUT "${FCC_META_HDR}"
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_metadata.py" --output "${FCC_META_HDR}"
-        DEPENDS "${FCC_META_SRC}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Regenerating fcc_metadata.h from res/.fcc_cache/fcc.jpg.fcc.json"
-        VERBATIM
-    )
-    # configure阶段首次运行，确保 fcc_metadata.h 存在
-    execute_process(
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_metadata.py" --output "${FCC_META_HDR}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE FCC_META_GEN_RESULT
-    )
-    if(NOT FCC_META_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate build/fcc_metadata.h")
-    endif()
-    # build阶段：.fcc.json 变化时自动重新生成
-    add_custom_target(fcc_metadata_header ALL
-        DEPENDS "${FCC_META_HDR}"
-        SOURCES "${FCC_META_SRC}"
-    )
-endif()
-
-# ---- Auto-generate build/firework_mp3.h from res/sounds/firework/*.mp3 ----
-# 源文件必须在仓库中 (与 fcc.jpg 同理); 缺失则占位编译但烟花无声
-set(FW_MP3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/sounds/firework")
-set(FW_MP3_HDR "${CMAKE_CURRENT_BINARY_DIR}/firework_mp3.h")
-set(FW_MP3_SRCS
-    "${FW_MP3_DIR}/up1.mp3" "${FW_MP3_DIR}/up2.mp3" "${FW_MP3_DIR}/up3.mp3"
-    "${FW_MP3_DIR}/light_boom1.mp3" "${FW_MP3_DIR}/light_boom2.mp3" "${FW_MP3_DIR}/light_boom3.mp3"
-    "${FW_MP3_DIR}/heavy_boom1.mp3" "${FW_MP3_DIR}/heavy_boom2.mp3"
-    "${FW_MP3_DIR}/crackle1.mp3" "${FW_MP3_DIR}/crackle2.mp3"
-)
-if(EXISTS "${FW_MP3_DIR}/up1.mp3")
-    # configure 阶段始终重新生成, 避免旧 placeholder 残留导致内嵌 count=0
-    execute_process(
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE FW_MP3_GEN_RESULT
-        ERROR_VARIABLE FW_MP3_GEN_ERR
-    )
-    if(NOT FW_MP3_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate build/firework_mp3.h: ${FW_MP3_GEN_ERR}")
-    else()
-        message(STATUS "firework_mp3.h: embedded from res/sounds/firework/*.mp3")
-    endif()
-    add_custom_command(
-        OUTPUT "${FW_MP3_HDR}"
-        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py" --output "${FW_MP3_HDR}"
-        DEPENDS ${FW_MP3_SRCS} "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_firework_mp3.py"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Regenerating firework_mp3.h from res/sounds/firework/*.mp3"
-        VERBATIM
-    )
-    add_custom_target(firework_mp3_header ALL
-        DEPENDS "${FW_MP3_HDR}"
-        SOURCES ${FW_MP3_SRCS}
-    )
-else()
-    # mp3 源文件不存在: 占位头文件保证能编过，运行时无烟花音效
-    file(WRITE "${FW_MP3_HDR}"
-"// Auto-generated placeholder: firework mp3 sources not available\n"
-"// Place .mp3 files in res/sounds/firework/ and reconfigure to enable sounds\n"
-"#pragma once\n"
-"#include <cstddef>\n"
-"\n"
-"struct FireworkEmbeddedMp3 {\n"
-"    const char* name;\n"
-"    const char* bank;\n"
-"    int index;\n"
-"    const unsigned char* mp3;\n"
-"    size_t mp3Size;\n"
-"};\n"
-"\n"
-"static const FireworkEmbeddedMp3* g_firework_mp3_table = nullptr;\n"
-"static constexpr size_t g_firework_mp3_count = 0;\n"
-    )
-    message(WARNING "firework_mp3.h: PLACEHOLDER (no res/sounds/firework/*.mp3) — firework SFX silent")
-endif()
-
-# ---- Auto-generate build/insect_wing_data.h from res/textures/翅膀PNG ----
-set(INSECT_WING_HDR "${CMAKE_CURRENT_BINARY_DIR}/insect_wing_data.h")
-set(INSECT_WING_GEN "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_insect_wings.py")
-set(INSECT_WING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/textures")
-# 依赖整个目录(脚本自动扫描中文名PNG)
-if(EXISTS "${INSECT_WING_DIR}")
-    execute_process(
-        COMMAND python "${INSECT_WING_GEN}" --output "${INSECT_WING_HDR}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE INSECT_WING_GEN_RESULT
-    )
-    if(NOT INSECT_WING_GEN_RESULT EQUAL 0)
-        message(WARNING "Failed to generate build/insect_wing_data.h")
-    else()
-        message(STATUS "insect_wing_data.h: embedded from res/textures/*.png")
-    endif()
-    # 与 fcc.jpg/firework_mp3 同理: DEPENDS 显式列出每个PNG源文件
-    # 中文文件名在CMake/MSBuild中可能编码异常 → 用相对路径+WORKING_DIRECTORY
-    set(INSECT_WING_PNGS
-        "${INSECT_WING_DIR}/凤蝶上翅.png" "${INSECT_WING_DIR}/凤蝶下翅.png"
-        "${INSECT_WING_DIR}/粉蝶上翅.png" "${INSECT_WING_DIR}/粉蝶下翅.png"
-        "${INSECT_WING_DIR}/斑蝶上翅.png" "${INSECT_WING_DIR}/斑蝶下翅.png"
-    )
-    add_custom_command(
-        OUTPUT "${INSECT_WING_HDR}"
-        COMMAND python "${INSECT_WING_GEN}" --output "${INSECT_WING_HDR}"
-        DEPENDS "${INSECT_WING_GEN}" ${INSECT_WING_PNGS}
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Regenerating insect_wing_data.h from res/textures/翅膀PNG"
-        VERBATIM
-    )
-    add_custom_target(insect_wing_header ALL
-        DEPENDS "${INSECT_WING_HDR}"
-        SOURCES "${INSECT_WING_GEN}"
-    )
-endif()
+# res/ 运行期直读(开发树向上探测)或经 fpk/res.fpk(安装包), 不再生成嵌入头文件
 
 # ============================================================================
 # 付费体系 P2/P3（docs/pay.md §8 / §4.4）：构建加密 + 防篡改
@@ -763,20 +613,23 @@ endif()
 # fcc executable
 # Resource file (icon + version info)
 if(WIN32)
-    # Convert res/images.png → fcc.ico (NEVER modifies images.png)
-    set(ICO_PNG "${CMAKE_CURRENT_SOURCE_DIR}/res/images.png")
+    # Convert res/fcc.png or res/images.png → res/fcc.ico
+    set(ICO_PNG "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.png")
+    if(NOT EXISTS "${ICO_PNG}")
+        set(ICO_PNG "${CMAKE_CURRENT_SOURCE_DIR}/res/images.png")
+    endif()
     set(ICO_DST "${CMAKE_CURRENT_BINARY_DIR}/fcc.ico")
     if(EXISTS "${ICO_PNG}")
         execute_process(
-            COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_icon.py"
+            COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_icon.py"
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             RESULT_VARIABLE ICO_RESULT
         )
         if(NOT ICO_RESULT EQUAL 0)
-            message(WARNING "Failed to convert images.png to fcc.ico")
+            message(WARNING "Failed to convert png to fcc.ico")
         endif()
     else()
-        message(STATUS "res/images.png not found, using existing fcc.ico if available")
+        message(STATUS "res/fcc.png and res/images.png not found, using existing fcc.ico if available")
     endif()
     # 始终将 fcc.ico 复制到 build 目录，并设置 RC 模板变量
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico")
@@ -851,6 +704,7 @@ add_executable(fcc WIN32
     src/music_control_panel.cpp
     src/text_encoding.cpp       # #1603: 文本编码自动检测（CUE/LRC）
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
+    src/fpk.cpp                 # 非压缩 zip 资源包(.fpk) 扫描/映射/读取
     src/plugins/plugin_host.cpp
     # #1815: 远程调试 — Env全局状态单例 + 通用RPC分发 + HTTP debug-server
     src/env.cpp
@@ -909,20 +763,6 @@ if(WIN32)
     target_link_libraries(fcc PRIVATE bcrypt winhttp advapi32 crypt32)
 endif()
 
-# 确保 fcc 编译前 fcc_jpg.h / fcc_metadata.h / firework_mp3.h 已重新生成
-if(TARGET fcc_jpg_header)
-    add_dependencies(fcc fcc_jpg_header)
-endif()
-if(TARGET fcc_metadata_header)
-    add_dependencies(fcc fcc_metadata_header)
-endif()
-if(TARGET firework_mp3_header)
-    add_dependencies(fcc firework_mp3_header)
-endif()
-if(TARGET insect_wing_header)
-    add_dependencies(fcc insect_wing_header)
-endif()
-
 # MSVC: WIN32子系统需要WinMain入口，但代码用main()
 # 设置入口点为mainCRTStartup
 if(MSVC)
@@ -955,11 +795,8 @@ add_custom_target(fcc_map_hash ALL
 # #1631 B4: 增量重建 — HLSL(FNV-1a内容寻址)/GL(SHA-1源码+驱动指纹)/
 # atlas(MAGIC+VERSION+布局)/perlin(FCPL v1)/mesh(FCMS v3) 全部自带失效校验，
 # 命中即跳过重编，源码变更按内容精确失效。不再 rm -rf .cache 全量重建。
-# #1632: shader 源码外部化 — 仅安装 staging 复制 res/shaders → 安装布局
-# shaders/ (运行期加载+热重载)。
-# #1778(风主指示"只有安装文件才复制"): 开发树**零复制** — exe 旁不再复制
-# shaders/res, 运行期直读项目根 res/: shader_manager locateRoot 项目
-# res/shaders 优先候选(#1784: 鱼群已全程序化, 无外部素材回退候选)。
+# #1632: shader 源码外部化 — 安装包打进 fpk/res.fpk (虚拟路径 res/shaders/)。
+# 开发树零复制, 运行期直读项目根 res/shaders。
 # cache 预热步骤保留(源码同样直读项目res)。
 # #1764: 由 TARGET POST_BUILD 改为 OUTPUT stamp + DEPENDS(fcc + shader源) 的
 # custom_target — MSBuild 命令行构建中 PostBuildEvent/POST_BUILD 每次必跑
@@ -997,7 +834,7 @@ if(FCC_USE_DX11 AND WIN32)
         VERBATIM
     )
     # ALL: 默认构建流程(build.bat)包含; install 模式单遍只建 installer 依赖
-    # 闭包, staging 自带 shader 收集, 安装后运行期按需生成 cache, 无需此步。
+    # 闭包; 安装后运行期按需生成 cache, 无需此步。
     add_custom_target(fcc_runtime_cache ALL
         DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp")
 endif()
@@ -1015,6 +852,7 @@ endif()
 
 # ---- 粒子系统 + 程序化贴图系统 ----
 target_sources(fcc PRIVATE
+    src/cache_paths.cpp
     src/particle/procedural_textures.cpp
     src/particle/procedural_textures2.cpp
     src/particle/procedural_textures3.cpp
@@ -1046,7 +884,7 @@ if(WIN32)
 endif()
 
 target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
-# build 目录: fcc_jpg.h (自动生成) 及其他 configure_file 产物
+# build 目录: configure_file 产物 (version / rc)
 target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
@@ -1180,46 +1018,33 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     set(INSTALLER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
     # 1. Collect all files into staging directory (= 已安装布局)
-    # #1797(+#1771教训根治): shader staging 复制从"configure期GLOB逐文件清单"改为
-    # build期目录镜像(remove+copy_directory)。旧法GLOB在configure期展开固化,
-    # 新增文件/子目录(如common/)未触发reconfigure时清单冻结 → staging漏拷 →
-    # 安装版缺shader运行期崩溃(CONFIGURE_DEPENDS在VS generator上实测检测不可靠)。
-    # GLOB仍保留 → 仅用于 DEPENDS 增量触发(修改现有shader必重收集; 纯新增文件
-    # 且不改任何现有文件的场景依赖reconfigure, 实践中同批变更必涉旧文件)。
-    # remove+copy_directory = 精确镜像: 漏拷与staging残留(已删shader)一并根治。
-    file(GLOB_RECURSE FCC_INSTALLER_SHADERS
-         RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
-         "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
-    list(SORT FCC_INSTALLER_SHADERS)
-    set(INSTALLER_SHADER_COMMANDS
-        COMMAND ${CMAKE_COMMAND} -E remove_directory "${INSTALLER_STAGING_DIR}/shaders"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
-                "${INSTALLER_STAGING_DIR}/shaders")
-    set(FCC_INSTALLER_SHADER_FILES "")   # 绝对路径列表 → staging DEPENDS
-    foreach(_sh IN LISTS FCC_INSTALLER_SHADERS)
-        list(APPEND FCC_INSTALLER_SHADER_FILES
-             "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}")
+    # shaders/i18n/sounds/textures/fcc.jpg/.fcc_cache 打成 fpk/res.fpk,
+    # 不再散落复制. GLOB 仅作 DEPENDS 增量触发.
+    file(GLOB_RECURSE FCC_INSTALLER_RES_FILES
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/*")
+    set(FCC_INSTALLER_RES_DEPS "")
+    foreach(_rf IN LISTS FCC_INSTALLER_RES_FILES)
+        get_filename_component(_rn "${_rf}" NAME)
+        get_filename_component(_re "${_rf}" EXT)
+        string(TOLOWER "${_rn}" _rn_l)
+        string(TOLOWER "${_re}" _re_l)
+        if(_rn_l STREQUAL "fcc.ora" OR _rn_l STREQUAL "fcc.png" OR
+           _rn_l STREQUAL "images.png" OR _rn_l STREQUAL "fcc.ico" OR
+           _rn_l STREQUAL "resource_msvc.rc" OR _rn_l STREQUAL "resource.rc.in")
+            continue()
+        endif()
+        if(_re_l STREQUAL ".py" OR _re_l STREQUAL ".ora" OR _re_l STREQUAL ".rc")
+            continue()
+        endif()
+        list(APPEND FCC_INSTALLER_RES_DEPS "${_rf}")
     endforeach()
-    # #1797 A2: i18n 翻译外置 res/i18n/*.json — staging 目录镜像(同 shaders
-    # remove+copy_directory 方式, 根治漏拷与残留); 运行期 exe 定位 <exe>\i18n
-    file(GLOB_RECURSE FCC_INSTALLER_I18N
-         RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n"
-         "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n/*")
-    list(SORT FCC_INSTALLER_I18N)
-    set(INSTALLER_I18N_COMMANDS
-        COMMAND ${CMAKE_COMMAND} -E remove_directory "${INSTALLER_STAGING_DIR}/i18n"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n"
-                "${INSTALLER_STAGING_DIR}/i18n")
-    set(FCC_INSTALLER_I18N_FILES "")     # 绝对路径列表 → staging DEPENDS
-    foreach(_ij IN LISTS FCC_INSTALLER_I18N)
-        list(APPEND FCC_INSTALLER_I18N_FILES
-             "${CMAKE_CURRENT_SOURCE_DIR}/res/i18n/${_ij}")
-    endforeach()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/.fcc_cache/fcc.jpg.fcc.json")
+        list(APPEND FCC_INSTALLER_RES_DEPS
+             "${CMAKE_CURRENT_SOURCE_DIR}/res/.fcc_cache/fcc.jpg.fcc.json")
+    endif()
     # #1822: lua脚本staging依赖跟踪 — 旧DEPENDS只列目标+shader+i18n, lua修改
     # 不触发staging重收集(风主#8445实测"安装后报纸毫无变化": staging陈旧12:21
-    # 的旧lua被打包安装); 与shader/i18n同构补文件级DEPENDS
+    # 的旧lua被打包安装); 与 res.fpk 同构补文件级DEPENDS
     set(FCC_INSTALLER_LUA_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua"
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua"
@@ -1230,8 +1055,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/shaders"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/i18n"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/fpk"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         # #1954: 资源管理器缩略图 Shell 扩展（随安装分发, installThread 注册）
@@ -1250,13 +1074,14 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
         # #1815: 纸片粒子类别重构(10变体, 面板联动+程序化贴图+每变体Shader参数)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua" "${INSTALLER_STAGING_DIR}/lua/particle-papers.lua"
-        ${INSTALLER_SHADER_COMMANDS}
-        ${INSTALLER_I18N_COMMANDS}
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/res"
+                "${INSTALLER_STAGING_DIR}/fpk/res.fpk"
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
         DEPENDS fcc_map_hash
-        DEPENDS ${FCC_INSTALLER_SHADER_FILES}
-        DEPENDS ${FCC_INSTALLER_I18N_FILES}
+        DEPENDS ${FCC_INSTALLER_RES_DEPS}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
         DEPENDS ${FCC_INSTALLER_LUA_FILES}
         COMMENT "Collecting files for installer staging"
         VERBATIM
