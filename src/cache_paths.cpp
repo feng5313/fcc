@@ -69,3 +69,15 @@ void fccEnsureCacheDir() {
     std::error_code ec;
     fs::create_directories(fcc::utf8ToPath(d), ec);
 }
+
+void fccEnsureHiddenDir(const fs::path& dir) {
+    if (dir.empty()) return;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+#ifdef _WIN32
+    DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+        !(attrs & FILE_ATTRIBUTE_HIDDEN))
+        SetFileAttributesW(dir.c_str(), attrs | FILE_ATTRIBUTE_HIDDEN);
+#endif
+}

@@ -12,6 +12,7 @@
 #include "fcp_format.h"   // #7407: loadFcpMetadata(fcp鍐呭祵.fcc.json鍏冩暟鎹鍙?
 #include "compat.h"       // P7: .fcc.json meta_version 迁移/落章
 #include "fpk.h"
+#include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include <algorithm>
 #include <vector>
 #include <atomic>
@@ -1609,9 +1610,8 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   std::string cachePath = getFccCacheJsonPath(imagePath);
   std::string cacheDir = getFccCacheDir(imagePath);
 
-  // 纭繚 .fcc_cache 鐩綍瀛樺湪
-  std::error_code ec;
-  fs::create_directories(fs::u8path(cacheDir), ec);
+  // 确保 .fcc_cache 目录存在(隐藏)
+  fccEnsureHiddenDir(fs::u8path(cacheDir));
 
   // 鏋勫缓褰撳墠鍥剧墖鐨?JSON 瀵硅薄 (鍙啓褰撳墠鍥剧墖)
   int64_t nowTs = getCurrentTimestamp();

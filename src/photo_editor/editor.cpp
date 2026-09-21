@@ -34,6 +34,7 @@
 #include "../video_control_panel.h"
 #include "../music_control_panel.h"
 #include "../curve.h"
+#include "../cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../keybind_system.h"
 #include "../particle/particle_ui.h"
 #include <deque>
@@ -1019,7 +1020,7 @@ void editorAutoBackup() {
         if (!parent.empty()) {
             std::error_code ec;
             fs::path cacheDir = utf8ToPath(parent) / ".fcc_cache";
-            std::filesystem::create_directories(cacheDir, ec);
+            fccEnsureHiddenDir(cacheDir);
             if (!ec && fs::is_directory(cacheDir, ec))
                 backupDir = editorPathToUtf8(cacheDir);
         }
@@ -2849,7 +2850,7 @@ bool editorSave(bool saveAs) {
         std::string fname = (slashPos != std::string::npos) ? outPath.substr(slashPos+1) : outPath;
         if (!parent.empty()) {
             fs::path bakDir = utf8ToPath(parent) / ".fcc_cache";
-            std::filesystem::create_directories(bakDir, ec);
+            fccEnsureHiddenDir(bakDir);
             if (!ec && fs::is_directory(bakDir, ec)) {
                 fs::copy_file(utf8ToPath(outPath), bakDir / utf8ToPath(fname + ".fcc_bak"),
                               fs::copy_options::overwrite_existing, ec);
@@ -3816,9 +3817,8 @@ void editorSaveAdjustData() {
     std::string cachePath = getFccCacheJsonPath(ctx.sourceImagePath);
     std::string cacheDir = getFccCacheDir(ctx.sourceImagePath);
 
-    // 确保 .fcc_cache 目录存在
-    std::error_code ec;
-    fs::create_directories(fs::u8path(cacheDir), ec);
+    // 确保 .fcc_cache 目录存在(隐藏)
+    fccEnsureHiddenDir(fs::u8path(cacheDir));
 
     // 读取现有拆分文件 (可能含其他字段如 curves/physics)
     json imgObj;

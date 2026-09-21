@@ -29,6 +29,7 @@
 #include "../self_installer.h"  // #1637: 安装程序版插件目录钩子
 #include "../str_convert.h"
 #include "../thumb_gen_cli.h"  // #1954: recordPathIndexUtf8 路径索引
+#include "../cache_paths.h"    // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../fpk.h"
 
 #ifdef FCC_USE_DX11
@@ -1202,12 +1203,16 @@ static bool thumbCacheEncodeWrite(const std::string& cachePath, const uint8_t* r
 }
 
 // 查找磁盘缓存: #1954 统一 JPEG — 只查 <dir>\<fn>.jpg
-// 返回空串 = 无缓存
+// 返回空串 = 无缓存。目录存在时幂等补隐藏属性(老目录修复)。
 static std::string thumbCacheFind(const std::string& cacheDir, const std::string& fn) {
     namespace fsf = std::filesystem;
     std::string p = cacheDir + "\\" + fn + ".jpg";
     std::error_code ec;
-    if (fsf::exists(utf8ToPath(p), ec)) return p;
+    fs::path dirP = utf8ToPath(cacheDir);
+    if (fsf::exists(dirP, ec)) {
+        fccEnsureHiddenDir(dirP);
+        if (fsf::exists(utf8ToPath(p), ec)) return p;
+    }
     return "";
 }
 
@@ -1544,8 +1549,7 @@ static void thumbWorker() {
                 free(px);
                 // Save to disk cache (.fcc_cache/<filename>.avif; AVIF优先, JPEG回退)
                 {
-                    std::error_code ec;
-                    std::filesystem::create_directories(utf8ToPath(mCacheDir), ec);
+                    fccEnsureHiddenDir(utf8ToPath(mCacheDir));
                     thumbCacheEncodeWrite(mCachePath, buf.data(), tw, th);
                 }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
@@ -1643,8 +1647,7 @@ static void thumbWorker() {
                         if (c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
                     std::string cDir = pDir + "\\.fcc_cache";
                     std::string cPath = cDir + "\\" + vfn + ".jpg";
-                    std::error_code ec;
-                    std::filesystem::create_directories(utf8ToPath(cDir), ec);
+                    fccEnsureHiddenDir(utf8ToPath(cDir));
                     thumbCacheEncodeWrite(cPath, buf.data(), tw, th);
                 }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
@@ -1730,8 +1733,7 @@ static void thumbWorker() {
                         if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                     std::string cDir = parentDir + "\\.fcc_cache";
                     std::string cPath = cDir + "\\" + fn + ".jpg";
-                    std::error_code ec;
-                    std::filesystem::create_directories(utf8ToPath(cDir), ec);
+                    fccEnsureHiddenDir(utf8ToPath(cDir));
                     thumbCacheEncodeWrite(cPath, rgba.data(), tw, th);
                 }
                 publishThumbReady(item.path, std::move(rgba), tw, th, 0, 0, -1.0);

@@ -33,6 +33,7 @@
 #include <windows.h>
 #endif
 
+#include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "config.h"
 #include "fbx_player.h"  // renderFbxThumbnail
 #include "image_decoder.h"
@@ -95,7 +96,7 @@ static void recordPathIndex(const fs::path& src) {
     wchar_t td[MAX_PATH] = {};
     if (!GetTempPathW(MAX_PATH, td)) return;
     fs::path idx = fs::path(td) / L".fcc_cache" / L"paths.idx";
-    fs::create_directories(idx.parent_path(), ec);
+    fccEnsureHiddenDir(idx.parent_path());
     std::string key = std::to_string((unsigned long long)sz) + "\t" +
                       fcc::pathToUtf8(src.filename());
     std::string newline = key + "\t" + fcc::pathToUtf8(src) + "\n";
@@ -224,6 +225,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
 
     // ---- 快路径: .jpg 缓存已有效 → 退出 0 (资源管理器直接读) ----
     if (cacheFileValid(jpgPath, pathUtf8)) {
+        fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));  // 老目录幂等补隐藏
         dbgPrint("[gen-thumb] cache hit (jpg): %s\n", jpgPath.c_str());
         if (rc) *rc = 0;
         return true;
@@ -277,8 +279,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     // ---- 写缓存: #1954 统一 JPEG (.jpg WIC/Shell 扩展/应用内均可直读) ----
     // 源目录 .fcc_cache 优先; 无写权限(网络共享/只读卷) → 回退 %TEMP%\.fcc_cache
     // (Shell 扩展读取侧同规则: 先源目录后 %TEMP%)
-    std::error_code ec;
-    fs::create_directories(fcc::utf8ToPath(cacheDir), ec);
+    fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));
     if (!writeJpgCache(jpgPath, rgba.data(), w, h)) {
         wchar_t td[MAX_PATH] = {};
         std::string fallback = GetTempPathW(MAX_PATH, td)
@@ -290,7 +291,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
                                    : std::string();
         if (!fallback.empty()) {
             fs::path fbP = fcc::utf8ToPath(fallback);
-            fs::create_directories(fbP.parent_path(), ec);
+            fccEnsureHiddenDir(fbP.parent_path());
             if (writeJpgCache(fallback, rgba.data(), w, h)) {
                 dbgPrint("[gen-thumb] src dir unwritable → wrote %s (%dx%d)\n",
                          fallback.c_str(), w, h);
