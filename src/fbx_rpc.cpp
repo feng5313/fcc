@@ -35,6 +35,7 @@
 #include "fbx_player.h"
 #include "fbx_model.h"             // #1873: loadFbxScene独立解析(mesh_groups域)
 #include "fbx_scene_cache.h"       // #1877: 场景缓存共享(model域共用)
+#include "fpk.h"                   // #1977: vfsExists 磁盘优先+fpk包回退(res.fpk)
 #include "main_dispatch.h"
 #include "viewer.h"
 #include "image_ops.h"
@@ -89,7 +90,9 @@ bool fbxSceneCacheErase(const std::string& path) {
 std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
     const std::string& path, std::string& err,
     const std::vector<std::string>* texSearchDirs) {
-    if (path.empty() || !fs::exists(fcc::utf8ToPath(path))) {
+    // #1977: 存在性预检走 vfs(磁盘优先+fpk包回退) — loadFbxScene 自带
+    // vfsRead 回退, 纯磁盘预检会把包内 fbx 挡成 "file not found"。
+    if (path.empty() || !fpk::vfsExists(path)) {
         err = "file not found: " + path;
         return nullptr;
     }
@@ -115,7 +118,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
     // model 序号即 fbx.model_to_particle 的 model 参数。
     if (!strcmp(op, "model_list")) {
         std::string path = args.value("path", "");
-        if (path.empty() || !fs::exists(fcc::utf8ToPath(path))) {
+        if (path.empty() || !fpk::vfsExists(path)) {  // #1977: 磁盘+fpk包
             out["error"] = "model_list: bad path: " + path;
             return true;
         }
@@ -206,7 +209,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             out["error"] = "load: missing path";
             return true;
         }
-        if (!fs::exists(fcc::utf8ToPath(path))) {
+        if (!fpk::vfsExists(path)) {  // #1977: 磁盘+fpk包(存在性语义统一)
             out["error"] = "load: file not found: " + path;
             return true;
         }
@@ -498,7 +501,9 @@ bool rpcFbx(const char* op, const json& args, json& out) {
     // ---- #1873: 分组网格快照 — 独立场景, worker线程直跑(ufbx解析~1s不碰渲染) ----
     if (!strcmp(op, "mesh_groups")) {
         std::string path = args.value("path", "");
-        if (path.empty() || !fs::exists(fcc::utf8ToPath(path))) {
+        // #1977: 存在性预检走 vfs — 扩展 res 目录打包成 res.fpk 后,
+        // 纯磁盘 fs::exists 把包内 fbx 挡成 "bad path"(鱼缸不显示根因)。
+        if (path.empty() || !fpk::vfsExists(path)) {
             out["error"] = "mesh_groups: bad path: " + path;
             return true;
         }

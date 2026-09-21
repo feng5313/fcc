@@ -24,6 +24,7 @@
 #include "log.h"
 #include "../str_convert.h"
 #include "cache_paths.h"
+#include "../fpk.h"              // #1977: vfsStat/listDir 磁盘miss后fpk包回退
 
 #ifdef _WIN32
 #include <windows.h>          // GetModuleFileNameA(缓存目录定位)
@@ -134,12 +135,31 @@ bool rHead(FILE* f, uint32_t magic, const std::string& fp) {
 } // namespace
 
 // ── 文件身份 ───────────────────────────────────────────────────────────────
+// #1977: 磁盘 miss(如扩展 res 目录打包成 res.fpk)时回退 fpk 包内条目
+// (size+unix mtime) — 恢复 m2p 磁盘缓存指纹链; 磁盘路径保持原 file_time
+// ticks, 已有缓存零失效。
 bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime) {
     std::error_code ec;
     fs::path p = fcc::utf8ToPath(path);
-    if (!fs::exists(p, ec) || ec) return false;
+    if (!fs::exists(p, ec) || ec) {
+        int64_t mt = 0, sz = 0;
+        if (fpk::vfsStat(path, mt, sz)) {
+            size = (uint64_t)sz;
+            mtime = mt;
+            return true;
+        }
+        return false;
+    }
     auto st = fs::status(p, ec);
-    if (ec || st.type() != fs::file_type::regular) return false;
+    if (ec || st.type() != fs::file_type::regular) {
+        int64_t mt = 0, sz = 0;
+        if (fpk::vfsStat(path, mt, sz)) {
+            size = (uint64_t)sz;
+            mtime = mt;
+            return true;
+        }
+        return false;
+    }
     auto sz = fs::file_size(p, ec);
     if (ec) return false;
     auto t = fs::last_write_time(p, ec);
@@ -154,6 +174,8 @@ bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime) {
 // 由目录内实际文件决定(#1873主干匹配, 扩展名任意) — 贴图改名/换格式必须
 // 失效mesh缓存。仅统计图像扩展名文件(排除dims.json等数据文件触碰目录mtime
 // 造成无谓失效), 小写名排序后(名,size,mtime)逐项FNV, 目录序=调用方序。
+// #1977: 磁盘目录不存在(res打包成fpk)时回退枚举包内条目 — 否则恒空digest
+// 会让"贴图换包"错误命中旧mesh缓存。
 uint64_t m2pTexDirsDigest(const std::vector<std::string>& texDirs) {
     static const char* kImgExt[] = {
         ".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".tga", ".webp",
@@ -164,28 +186,50 @@ uint64_t m2pTexDirsDigest(const std::vector<std::string>& texDirs) {
     for (const auto& d : texDirs) {
         std::vector<Ent> ents;
         std::error_code ec;
-        for (auto it = fs::directory_iterator(fcc::utf8ToPath(d), ec);
-             it != fs::directory_iterator(); it.increment(ec)) {
-            if (ec) break;
-            if (!it->is_regular_file(ec) || ec) continue;
-            std::string n = fcc::pathToUtf8(it->path().filename());
-            for (auto& c : n) c = (char)tolower((unsigned char)c);
-            bool img = false;
-            for (int i = 0; kImgExt[i]; ++i) {
-                size_t sn = strlen(kImgExt[i]);
-                if (n.size() >= sn &&
-                    n.compare(n.size() - sn, sn, kImgExt[i]) == 0) {
-                    img = true;
-                    break;
+        bool onDisk = fs::is_directory(fcc::utf8ToPath(d), ec) && !ec;
+        if (onDisk) {
+            for (auto it = fs::directory_iterator(fcc::utf8ToPath(d), ec);
+                 it != fs::directory_iterator(); it.increment(ec)) {
+                if (ec) break;
+                if (!it->is_regular_file(ec) || ec) continue;
+                std::string n = fcc::pathToUtf8(it->path().filename());
+                for (auto& c : n) c = (char)tolower((unsigned char)c);
+                bool img = false;
+                for (int i = 0; kImgExt[i]; ++i) {
+                    size_t sn = strlen(kImgExt[i]);
+                    if (n.size() >= sn &&
+                        n.compare(n.size() - sn, sn, kImgExt[i]) == 0) {
+                        img = true;
+                        break;
+                    }
                 }
+                if (!img) continue;
+                auto sz = it->file_size(ec);
+                if (ec) continue;
+                auto t = it->last_write_time(ec);
+                if (ec) continue;
+                ents.push_back({n, (uint64_t)sz,
+                                (int64_t)t.time_since_epoch().count()});
             }
-            if (!img) continue;
-            auto sz = it->file_size(ec);
-            if (ec) continue;
-            auto t = it->last_write_time(ec);
-            if (ec) continue;
-            ents.push_back({n, (uint64_t)sz,
-                            (int64_t)t.time_since_epoch().count()});
+        } else {
+            std::vector<fpk::DirEnt> pk;
+            fpk::listDir(d, pk);
+            for (const auto& e : pk) {
+                if (e.isDir) continue;
+                std::string n = e.name;
+                for (auto& c : n) c = (char)tolower((unsigned char)c);
+                bool img = false;
+                for (int i = 0; kImgExt[i]; ++i) {
+                    size_t sn = strlen(kImgExt[i]);
+                    if (n.size() >= sn &&
+                        n.compare(n.size() - sn, sn, kImgExt[i]) == 0) {
+                        img = true;
+                        break;
+                    }
+                }
+                if (!img) continue;
+                ents.push_back({n, (uint64_t)e.size, e.mtimeUnix});
+            }
         }
         std::sort(ents.begin(), ents.end(),
                   [](const Ent& a, const Ent& b) { return a.n < b.n; });

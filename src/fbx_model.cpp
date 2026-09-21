@@ -356,11 +356,28 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
                             (s == std::string::npos ? 0 : s + 1));
     };
 #ifdef _WIN32
+    // #1977: 目录在磁盘不存在(res目录打包成res.fpk)时回退枚举fpk包内条目
+    // — tryFile 自带 vfsRead, stem 匹配语义与磁盘分支一致; 磁盘目录存在但
+    // 未命中同 stem 文件时同样补试包内(磁盘优先, 包为补充源)。
+    auto tryStemInPack = [&](const std::string& dir,
+                             const std::string& stem) -> bool {
+        std::vector<fpk::DirEnt> ents;
+        fpk::listDir(dir, ents);
+        for (const auto& e : ents) {
+            if (e.isDir) continue;
+            const std::string& nm = e.name;
+            size_t dot = nm.find_last_of('.');
+            std::string stemN = dot != std::string::npos ? nm.substr(0, dot) : nm;
+            if (stemN != stem) continue;
+            if (tryFile(dir + "/" + nm)) return true;
+        }
+        return false;
+    };
     auto tryStemInDir = [&](const std::string& dir, const std::string& stem) -> bool {
         if (dir.empty() || stem.empty()) return false;
         WIN32_FIND_DATAA fd;
         HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) return false;
+        if (h == INVALID_HANDLE_VALUE) return tryStemInPack(dir, stem);
         bool hit = false;
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -374,7 +391,7 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
             }
         } while (FindNextFileA(h, &fd));
         FindClose(h);
-        return hit;
+        return hit ? true : tryStemInPack(dir, stem);
     };
 #else
     auto tryStemInDir = [&](const std::string&, const std::string&) { return false; };
