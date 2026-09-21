@@ -57,6 +57,9 @@ unsigned s_version = 0;    // 变更版本(渲染端同步文本框缓冲)
 bool s_snapNext = false;   // (重新)弹出: 定位图片左侧+尺寸自适应
 bool s_scrollBottom = false;   // 追加: 文本框滚动到底部
 
+// #9078: 主线程记录最近一帧窗口rect(渲染写/processMouse读, 无需mutex)
+float s_rectL = 0, s_rectT = 0, s_rectR = -1, s_rectB = -1;
+
 std::string localTimeStr() {
     char t[32] = "??:??:??";
     std::time_t now = std::time(nullptr);
@@ -136,6 +139,11 @@ bool isErrorWindowOpen() {
     return s_open;
 }
 
+bool isPointOnWindow(float x, float y) {
+    return s_rectR >= s_rectL && x >= s_rectL && x <= s_rectR && y >= s_rectT &&
+           y <= s_rectB;
+}
+
 void renderErrorWindow() {
     bool open, snap, scrollBottom;
     unsigned version;
@@ -150,7 +158,10 @@ void renderErrorWindow() {
         version = s_version;
         text = s_buf;
     }
-    if (!open) return;
+    if (!open) {
+        s_rectR = -1;   // #9078: 窗口关闭, rect失效
+        return;
+    }
 
     auto& v = g_viewer;
     ImGuiIO& io = ImGui::GetIO();
@@ -216,9 +227,18 @@ void renderErrorWindow() {
              _("热重载报错"));
     bool pOpen = true;
     ImGui::Begin(titleBuf, &pOpen, flags);
+    {   // #9078: 记录窗口rect(供processMouse矩形级图片交互抑制)
+        ImVec2 wp = ImGui::GetWindowPos();
+        ImVec2 ws = ImGui::GetWindowSize();
+        s_rectL = wp.x;
+        s_rectT = wp.y;
+        s_rectR = wp.x + ws.x;
+        s_rectB = wp.y + ws.y;
+    }
     if (!pOpen) {
         std::lock_guard<std::mutex> lk(s_mtx);
         s_open = false;
+        s_rectR = -1;
     }
 
     // ---- 只读文本框: 鼠标框选复制/Ctrl+C, 不折行, 自动滚动条 ----
@@ -284,13 +304,13 @@ void renderErrorWindow() {
         ImGui::EndPopup();
     }
 
-    // ---- 按钮行(右对齐): 清除(清空文本) / 关闭(关窗保留内容) ----
+    // ---- 按钮行(#9078居中): 清除(清空文本) / 关闭(关窗保留内容) ----
     {
         const float bw = dpi(90.0f);
         float avail = ImGui::GetContentRegionAvail().x;
         float total = bw * 2.0f + st.ItemSpacing.x;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                             std::max(0.0f, avail - total));
+                             std::max(0.0f, (avail - total) * 0.5f));
         if (ImGui::Button(_("清除"), ImVec2(bw, 0))) {
             std::lock_guard<std::mutex> lk(s_mtx);
             s_buf.clear();
@@ -300,6 +320,7 @@ void renderErrorWindow() {
         if (ImGui::Button(_("关闭"), ImVec2(bw, 0))) {
             std::lock_guard<std::mutex> lk(s_mtx);
             s_open = false;
+            s_rectR = -1;
         }
     }
 

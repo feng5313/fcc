@@ -36,4 +36,9 @@ void renderErrorWindow();
 /// 窗口是否打开(主循环休眠门控 uiActive 判定用)。
 bool isErrorWindowOpen();
 
+/// #9078(风主): 屏幕坐标是否在报错窗口矩形内。主线程调用(processMouse
+/// 在渲染前执行, 读上一帧渲染记录的rect, 与popup/插件窗口rect检查同时效);
+/// 窗口未开/未渲染过返回false。用于"仅鼠标在窗口内抑制图片交互"。
+bool isPointOnWindow(float x, float y);
+
 } // namespace hotreload

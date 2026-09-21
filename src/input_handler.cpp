@@ -5,7 +5,7 @@
 #include "input_events.h"
 #include "config.h"
 #include "crash_report.h" // 崩溃报告窗口键鼠拦截
-#include "hot_reload_error.h" // #8986: 热重载报错窗口键鼠拦截(isErrorWindowOpen)
+#include "hot_reload_error.h" // #8986/#9078: 热重载报错窗口键鼠拦截(isPointOnWindow)
 #include "hot_reload.h"      // #1958: requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
 #include "file_write_guard.h"
@@ -2462,10 +2462,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   s_particlePanelWasOpen = particlePanelOpen;
 
   // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
-  // #8986: 热重载报错窗口打开期间同抑制(右键在窗口内不得触发图片右键菜单)
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen() ||
-      hotreload::isErrorWindowOpen()) {
+      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
     v.isDragging = false;
     // 局部物体参数窗开启时仍更新控制点悬停，以便手柄显示放大版本
     if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
@@ -2545,6 +2543,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.mouseOnImage = false;
       return;
     }
+  }
+  // #9078(风主): 热重载报错窗口 — 仅鼠标在窗口矩形内时抑制图片交互
+  // (文本框选/按钮/标题栏拖拽, 右键不触发图片右键菜单=#8986原诉求保留),
+  // 窗口打开不再整体拦截: 窗口外的图片仍可正常拖拽/缩放/切图。
+  if (hotreload::isPointOnWindow((float)cursorPos.x, (float)cursorPos.y)) {
+    bool lmbDownErr = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (!lmbDownErr)
+      v.isDragging = false;      // 松开时终止拖拽(按住期间冻结)
+    v.lmbWasDown = lmbDownErr;   // 同步边沿: 窗口内按下→移出不得启动图片拖拽
+    if (!onImg)
+      v.mouseWasOnImage = false; // 图片→报错窗口移动不触发速退
+    v.mouseOnImage = false;
+    return;
   }
   // 粒子面板打开时不阻止鼠标操作！
   // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
