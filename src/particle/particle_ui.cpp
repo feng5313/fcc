@@ -4250,7 +4250,8 @@ void ParticleUI::renderVariantPicker() {
         variantPickBuf_[i] = 0;
     variantPickBufN_ = variantCount;
   }
-  const float pickW = uiPx(320.0f);
+  // 滑条区基准宽(风主#9023指示: 滑条宽度减1/3 → 320×2/3); 长分类名仍自动加宽
+  const float pickW = uiPx(320.0f * 2.0f / 3.0f);
   // ★#1963: 窗口宽度自适应 — 最长分类名决定行宽(基准pickW, 长名自动加宽)。
   // 旧实现: child宽0=fill父窗口+child内无PushItemWidth(=child宽×0.65),
   // 父窗口AlwaysAutoResize测不到child内部行的真实宽度 → 窗口宽死锁,
