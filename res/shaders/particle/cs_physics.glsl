@@ -774,6 +774,17 @@ void main(){
                 float angVc = (tVc < 0.5) ? mix(1.5708, 0.0, tVc*2.0)
                                           : mix(0.0, -1.5708, (tVc-0.5)*2.0);
                 float anchorVc = (type==6u && !aliasP && !swVc) ? 1.5708 : 0.0;
+                // #1940R21-k(风主#9030鼠标交互无效根治): 动态鱼缸(aliasP)锚角
+                // 与扩展R15同步 — cs_fish_params注入点(引擎内@LUA_INJECT标记)
+                // 在本鼠标块之后才把camPitchAngF翻90°(俯视锚), 此处anchorVc
+                // 恒0° → 俯视dVc=+90°, fishMouseW3=(mx,zv,-my)仍是显示竖直=-z
+                // 旧约定, 与R15显示竖直=+y冲突 → fishSteerDirW3方向全错=鼠标
+                // 交互无效。门: mask激活(与扩展R15块门一致)+tVc<0.02俯视(tVc
+                // 来自发射器CPU持久viewParams.x, FS全屏缸0.499侧视天然排除
+                // 零回归); 内置鱼群type==6u且!aliasP走上行原分支零回归。
+                // 效果: 俯视dVc=0 → fishMouseW3=(mx,my,zv=pos.z)与扩展约定一致,
+                // fishCamEff=0(syW3=pos.y), 吸引/驱散/散开/鱼块消费全链修正。
+                if(aliasP && uWaterMaskActive > 0.5 && tVc < 0.02){ anchorVc = 1.5708; }
                 float dVc = angVc - anchorVc;
                 if(aliasP){
                     // #8854 真相机3D unproject(鱼缸): 光标世界点=与鱼同视深
