@@ -6798,7 +6798,13 @@ int main(int argc, char **argv) {
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 60.0;
-        bool runParticleFrame = (s_particleBudget >= kParticleInterval) || !s_particleTex;
+        // #1980: 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
+        // (直接开鱼缸图)主系统纹理s_particleTex恒0, 旧条件令高帧率下每渲染帧
+        // 都post → worker单槽s_pwFrame被覆盖, 已扣预算的dt丢失 → 模拟时间
+        // ∝worker吞吐/主循环帧率(实测222fps下env.time比率仅0.228, 鱼速帧率
+        // 强相关)。FS纹理存在后同样回落60Hz节流。
+        bool runParticleFrame = (s_particleBudget >= kParticleInterval) ||
+                                (!s_particleTex && !s_fsParticleTex);
 
         // 编辑器激活时: 暂停粒子效果
         if (editor::isEditorActive()) {
@@ -6857,7 +6863,14 @@ int main(int argc, char **argv) {
           }
           {
             std::lock_guard<std::mutex> lk(s_pwMtx);
-            s_pwFrame.dt = particleDt;
+            // #1980: dt合并守恒 — worker未消费上一帧(单槽仍valid)时新dt累加
+            // 进待处理帧而非覆盖: 覆盖=已扣预算(s_particleBudget清零)的dt凭空
+            // 蒸发 → 模拟时间变慢且∝worker吞吐/post率。上限0.25s与上方stall
+            // 恢复语义一致(极慢worker下一次大步进, 有界不爆)。
+            if (s_pwFrameValid)
+              s_pwFrame.dt = (std::min)(s_pwFrame.dt + particleDt, 0.25f);
+            else
+              s_pwFrame.dt = particleDt;
             s_pwFrame.w = particleW;
             s_pwFrame.h = particleH;
             s_pwFrameValid = true;
