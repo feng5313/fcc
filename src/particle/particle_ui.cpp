@@ -4228,6 +4228,7 @@ void ParticleUI::applyVariantCounts(const int *counts, int n) {
 // 每分类一行数量滑条(0~类型上限, 带左右微调按钮); ≤12行窗口自适应高度,
 // >12行列表区固定12行高+滚动条; 底部居中"取消"(恢复全0=回随机模式)与
 // "确定"(应用列表; 持久化经auto-save自动写图片json)。
+// #1963: 窗口宽度自适应最长分类名(滑条区基准宽+标签宽, 长名自动加宽)。
 // 列表数据源=fillVariantNames(内置名+lua register_variant动态域合并,
 // 运行期注册/改名/注销每帧即时刷新 — 零硬编码, 支持扩展)。
 void ParticleUI::renderVariantPicker() {
@@ -4250,13 +4251,38 @@ void ParticleUI::renderVariantPicker() {
     variantPickBufN_ = variantCount;
   }
   const float pickW = uiPx(320.0f);
+  // ★#1963: 窗口宽度自适应 — 最长分类名决定行宽(基准pickW, 长名自动加宽)。
+  // 旧实现: child宽0=fill父窗口+child内无PushItemWidth(=child宽×0.65),
+  // 父窗口AlwaysAutoResize测不到child内部行的真实宽度 → 窗口宽死锁,
+  // 行尾分类名标签被child裁剪(fish 36分类名不可见)。
+  const ImGuiStyle &st = ImGui::GetStyle();
+  const int listMaxRows = 12;
+  const bool scrolled = variantPickBufN_ > listMaxRows;
+  float labelMaxW = 0.0f; // 最长分类名宽(pLabelRight标签在滑条区右侧)
+  for (int i = 0; i < variantCount; i++)
+    labelMaxW = (std::max)(
+        labelMaxW,
+        ImGui::CalcTextSize(variantNames[i] ? variantNames[i] : "").x);
+  labelMaxW = (std::min)(labelMaxW, uiPx(220.0f)); // 防超长名爆屏
+  // pSliderInt行宽 = ItemWidth + ItemSpacing.x + 标签宽(按钮与2px间距相消)
+  float chromeW = st.ItemSpacing.x + labelMaxW + st.WindowPadding.x * 2.0f;
+  // 滚动列表区(child): 垂直滚动条占位 + child边框与其内WindowPadding
+  // (bordered child padding生效, 见imgui.cpp Begin: 仅无边框child才归零)
+  const float scrollChromeW =
+      st.ScrollbarSize + st.ChildBorderSize * 2.0f
+      + st.WindowPadding.x * 2.0f;
+  if (scrolled)
+    chromeW += scrollChromeW;
+  float itemW = (std::max)(uiPx(140.0f), pickW - chromeW); // 滑条区固定宽
+  float rowW = itemW + st.ItemSpacing.x + labelMaxW;       // 最长行总宽
+  const float estW = itemW + chromeW;                      // 窗口预计宽(定位用)
   // 打开时定位: 主面板右侧(超屏则左侧), 顶对齐面板
   if (!variantPickPlaced_) {
     variantPickPlaced_ = true;
     float px = panelRight_ + uiPx(8.0f);
     float sw = g_viewer.screenW > 0 ? (float)g_viewer.screenW : 1920.0f;
-    if (px + pickW > sw - 8.0f)
-      px = (std::max)(8.0f, panelLeft_ - pickW - uiPx(8.0f));
+    if (px + estW > sw - 8.0f)
+      px = (std::max)(8.0f, panelLeft_ - estW - uiPx(8.0f));
     variantPickX_ = px;
     variantPickY_ = panelTop_;
     ImGui::SetNextWindowPos(ImVec2(variantPickX_, variantPickY_),
@@ -4269,15 +4295,21 @@ void ParticleUI::renderVariantPicker() {
     ImGui::End();
     return;
   }
+  // 固定ItemWidth → 行宽恒定, AlwaysAutoResize稳定收敛(消除窗口宽↔
+  // 滑条宽循环依赖; PushItemWidth按窗口生效, scrolled时在child内单独设)
+  if (!scrolled)
+    ImGui::PushItemWidth(itemW);
   // 列表区: ≤12行窗口自适应; >12行固定12行高+滚动条
-  const int listMaxRows = 12;
-  const bool scrolled = variantPickBufN_ > listMaxRows;
   if (scrolled) {
     float rowH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
     // 12行净高(末行间距不算) + 上下FramePadding
     float listH = rowH * (float)listMaxRows - ImGui::GetStyle().ItemSpacing.y
                   + ImGui::GetStyle().FramePadding.y * 2.0f;
-    ImGui::BeginChild("##vpicklist", ImVec2(0.0f, listH), true);
+    // child宽显式=最长行(+滚动条+边框+child内边距), 替换旧0(fill父窗口
+    // → 窗口宽死锁+标签被child裁剪)
+    ImGui::BeginChild("##vpicklist",
+                      ImVec2(rowW + scrollChromeW, listH), true);
+    ImGui::PushItemWidth(itemW);
   }
   char rowLabel[128];
   for (int i = 0; i < variantPickBufN_; i++) {
@@ -4285,8 +4317,12 @@ void ParticleUI::renderVariantPicker() {
              variantNames[i] ? variantNames[i] : "", i);
     pSliderInt(rowLabel, &variantPickBuf_[i], 0, countMax, "%d");
   }
-  if (scrolled)
+  if (scrolled) {
+    ImGui::PopItemWidth();
     ImGui::EndChild();
+  } else {
+    ImGui::PopItemWidth();
+  }
   // 底部居中: "取消"(恢复全0) / "确定"(应用+持久化)
   ImGui::Separator();
   {
