@@ -2630,6 +2630,46 @@ void main(){
                 }
                 float cTF = cos(aTF), sTF = sin(aTF);
                 vec2 hRotF = vec2(hDirF.x*cTF - hDirF.y*sTF, hDirF.x*sTF + hDirF.y*cTF);
+                // ★#1940R29b(风主#8961侧视全屏缸"大多数鱼只会莫名左右横游毫无
+                // 随机性"根治): 坐标系根因 — 动态鱼缸(behavior=6,aliasP)锚角恒
+                // 0°(上方camPitchAngF块) → lvWF恒false → 单鱼航路点巡游面恒
+                // (x,z)=俯视语义(俯视显示面(x,-z)巡游全可见=正确); 侧视(va≈0.5)
+                // 正交显示面=(x,y), 航段z分量=不可见纵深: 航向在x-z均匀圆抽取时
+                // 实测w3.jpg 60鱼z主导41.7~51.7%(屏上停滞)+可见x分量随航段
+                // (~3s)翻转=机械左右横游; y轴已由扩展R10/R28/R29a注入侧漫游
+                // 全域(锚0°语义标定, |vy|med 52~71px/s=慢波特征)。
+                // 修复: 侧视带va∈(1/3,2/3)(与lvWF阈值|sin锚角|>0.5同源: va=
+                // 1/3↔θ=30°; 亦与fish.lua R28 sideFs5门同带)内, 锚0°系hRotF.y
+                // ≡航段z分量(下方lvWF分支h3W消费), 按缸深宽比收缩(kZ∈[0.22,1])
+                // 再归一 — 薄缸鱼沿长度向巡游, z退化为适度纵深摆动。
+                // 深宽比基准=发射器盒sizeDir.z/x(视觉缸真实尺寸; boundsExtF.z
+                // 被上方#1873修#8857抬高max(ext.y*0.95)=俯视屏幕竖直巡游域,
+                // 侧视用它失真~10倍=实测z主导仅降到38%), sizeDir.x<1哨兵(非盒
+                // 域模式)回退boundsExtF。dzLegF(下方深度带回归)同源×kZ: 4K
+                // 饱和±480~576px≫压缩后航段z, 不缩则targetF偏移仍被z主导
+                // (实测z主导47%), ×kZ后与航段统一(实测z主导21.7~33.3%,
+                // vx主导66.7~78.3%)。
+                // 零回归: 俯仰视(va带外kZ=1)/内置鱼群(lvWF=true: hRotF.y=y
+                // 垂直航向分量语义不同不触碰)/特写/非鱼。锚系其余消费
+                // (vXYF/yaw/vmin/鼠标anchorVc)零改动。
+                float kZR29 = 1.0;   // R29b侧视带z收缩系数(下方dzLegF同源消费)
+                if(!lvWF){
+                    int emIdR29 = int(p.extra.y);
+                    if(emIdR29 >= 0 && emIdR29 < uEmitterWindCount){
+                        float vaR29 = clamp(emitters[emIdR29].viewParams.x,
+                                            0.0, 1.0);
+                        if(vaR29 > 0.3333 && vaR29 < 0.6667){
+                            vec3 szR29 = emitters[emIdR29].sizeDir.xyz;
+                            kZR29 = clamp((szR29.x > 1.0)
+                                    ? szR29.z / max(szR29.x, 1.0)
+                                    : boundsExtF.z / max(boundsExtF.x, 1.0),
+                                          0.22, 1.0);
+                        }
+                    }
+                    if(kZR29 < 1.0)
+                        hRotF = normalize(vec2(hRotF.x, hRotF.y*kZR29)
+                                          + vec2(1e-4, 0.0));
+                }
                 float legLenF = (0.30 + 0.45*t3) * min(boundsExtF.x*1.6, boundsExtF.y*2.2);
                 // 垂直带: 物种偏好带+低频散布(4~8航段重抽) — 垂直迁移=偶发
                 // 行为(真鱼特性); 旧每航段重抽=持续垂直寻致垂直机动过频。
@@ -2638,6 +2678,11 @@ void main(){
                 // 神仙见屁股/垂直层叠投影重叠/打转观感的共同根源)。收窄到
                 // ±0.35·extY+低偏置: 俯仰常态≤~20°(slopeMax继续限角), 水平面
                 // xz承载主巡游(俯仰=偶发机动)。
+                // #1940R29b注意: aliasP压缩系数保持不动 — 扩展R10/R28/R29a在
+                // 注入侧放大altF(±2.4)+侧视带漫游达成y全域(fish仓注释"本块纯
+                // 注入侧等效达成"), 引擎侧放宽=双重放大→yAltF目标±2.4×0.8·extY
+                // ≈±1659px远超域→dyLegF恒饱和=贴边狂冲(实测56/60贴边), 此处
+                // 引擎压缩是注入链的标定基准不可单独动。
                 float cycVF = floor(time / (legPerF * (4.0 + fract(seed*0.413)*4.0)) + seed);
                 float t3V = fract(sin(cycVF * 47.91 + seed * 61.7) * 43758.5453);
                 float ySprF = aliasP ? 0.35 : 1.10;
@@ -2675,6 +2720,9 @@ void main(){
                 float dzMaxF = aliasP ? max(120.0 * pxS, zUseF * 240.0 * pxS)
                                       : max(120.0 * pxS, zUseF * legLenF);
                 float dzLegF = clamp(zAltF - pos.z, -dzMaxF, dzMaxF);
+                // #1940R29b: 深度带回归z偏移同源收缩(与上方hRotF航段z同一kZ,
+                // 语义见该块注释) — 侧视带内z=不可见纵深, 航段与回归统一温和化。
+                dzLegF *= kZR29;
                 if(lvWF){
                     targetF = pos + vec3(hRotF.x*legLenF, dyTotF, dzLegF);
                 } else {
