@@ -5,6 +5,7 @@
 #include "particle_textures.h"
 #include "particle_registry.h"   // #1873R3: 动态类型默认参数(registry快照)
 #include "firework_sfx.h"
+#include <algorithm>
 
 namespace particles {
 
@@ -354,6 +355,35 @@ int envParticleEmitterCount() {
 }
 int envParticleAtlasCount() {
     return g_particleTextures ? g_particleTextures->getAtlasCount() : 0;
+}
+
+// ============================================================================
+// #1964: uMouse鼠标状态调试覆盖 — 状态定义(见particle_system.h注释)
+// ============================================================================
+static std::mutex s_mouseDbgMtx;
+static MouseDebugOverride s_mouseDbg;
+
+void particleSetMouseDebug(float x, float y, float attract, float scatter,
+                           int frames) {
+    std::lock_guard<std::mutex> lk(s_mouseDbgMtx);
+    s_mouseDbg.x = x;
+    s_mouseDbg.y = y;
+    s_mouseDbg.attract = std::clamp(attract, -1.0f, 1.0f);
+    s_mouseDbg.scatter = std::max(scatter, 0.0f);
+    s_mouseDbg.frames = std::max(frames, 0);
+}
+
+MouseDebugOverride particleGetMouseDebug() {
+    std::lock_guard<std::mutex> lk(s_mouseDbgMtx);
+    return s_mouseDbg;
+}
+
+bool particleConsumeMouseDebug(MouseDebugOverride& out) {
+    std::lock_guard<std::mutex> lk(s_mouseDbgMtx);
+    if (s_mouseDbg.frames <= 0) return false;
+    out = s_mouseDbg;
+    s_mouseDbg.frames--;
+    return true;
 }
 
 } // namespace particles

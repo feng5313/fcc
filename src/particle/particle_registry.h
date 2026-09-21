@@ -109,6 +109,10 @@ struct TypeMeta {
     // 面板滑条初值+恢复默认, rpcMakeEmitter应用于EmitterConfig(json显式
     // 字段仍获胜)。字段表见 applyDefDefault/applyDefDefaultCfg 两端同名映射。
     std::map<std::string, float> defDefaults;
+    // #1964: 切出全屏(发射位置5→非5)时的参数声明表 — 字段名与emitters.update
+    // 的EmitterConfig命名同源(lightDirStr/envAmbientCoef/sizeOverride/...);
+    // 面板切换处理将声明值写入面板状态变量与重建后emitter。空表=未声明零变化。
+    std::map<std::string, float> fsExitDefaults;
     std::vector<TypePanelParam> panel;  // #1873: 面板参数声明(可空=无专属滑条)
 };
 
@@ -184,6 +188,8 @@ public:
     bool setLightDefaults(int type, float rollDeg, float pitchDeg);
     // #8865: 类别通用参数默认值合并(register_type defaults={字段=值})
     bool setDefDefaults(int type, const std::map<std::string, float>& kv);
+    // #1964: 切出全屏参数声明表合并(register_type fsExitDefaults={字段=值})
+    bool setFsExitDefaults(int type, const std::map<std::string, float>& kv);
 
     // 参数存取
     bool getParams(int type, int variantIdx, VariantParams& out) const;

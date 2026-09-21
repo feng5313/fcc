@@ -2110,6 +2110,17 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     // yzw未用补零 — envUBO为栈变量无整体memset, 防垃圾值
     envUBO.mouseRadiusScale[0] = env_.mouseRadiusScale;
     envUBO.mouseRadiusScale[1] = envUBO.mouseRadiusScale[2] = envUBO.mouseRadiusScale[3] = 0.0f;
+    // #1964: uMouse调试覆盖 — 激活时四分量取覆盖值(z绕过mouseInside门控,
+    // w与真实散开冲量取大), 每次update消耗1帧, 耗尽恢复真实鼠标。
+    {
+        MouseDebugOverride md;
+        if (particleConsumeMouseDebug(md)) {
+            envUBO.mouseInteract[0] = md.x;
+            envUBO.mouseInteract[1] = md.y;
+            envUBO.mouseInteract[2] = md.attract;
+            envUBO.mouseInteract[3] = std::max(envUBO.mouseInteract[3], md.scatter);
+        }
+    }
 // 散开冲量衰减 (CPU端每帧×0.85)
     env_.scatterImpulse *= 0.92f;
     if (env_.scatterImpulse < 0.01f) env_.scatterImpulse = 0.0f;

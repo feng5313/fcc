@@ -11,6 +11,7 @@
 #include "particle_registry.h"
 
 #include <nlohmann/json.hpp>
+#include <algorithm>  // #1964: set_mouse_debug clamp/max
 #include <cstring>
 #include <cmath>   // #8865: 风场默认合成 sinf/cosf
 #include <cstdio>
@@ -394,6 +395,17 @@ bool ParticleRegistry::setDefDefaults(
     auto it = types_.find(type);
     if (it == types_.end()) return false;
     for (const auto& e : kv) it->second.defDefaults[e.first] = e.second;
+    return true;
+}
+
+// #1964: 切出全屏(发射位置5→非5)参数声明表合并 — register_type
+// fsExitDefaults={字段=值}(任意子集); 同名后写获胜; 空表=未声明
+bool ParticleRegistry::setFsExitDefaults(
+    int type, const std::map<std::string, float>& kv) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    it->second.fsExitDefaults = kv;
     return true;
 }
 
@@ -949,6 +961,22 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (!kv.empty() && reg.setDefDefaults(type, kv))
                 out["defaults"] = args["defaults"];
         }
+        // #1964: fsExitDefaults={字段=值} — 切出全屏(发射位置5→非5)时的
+        // 参数声明表(字段名与emitters.update的EmitterConfig命名同源)。
+        // 空表/缺省=未声明。
+        if (args.contains("fsExitDefaults") &&
+            args["fsExitDefaults"].is_object()) {
+            std::map<std::string, float> kv;
+            for (auto dIt = args["fsExitDefaults"].begin();
+                 dIt != args["fsExitDefaults"].end(); ++dIt) {
+                if (dIt.value().is_number())
+                    kv[dIt.key()] = dIt.value().get<float>();
+            }
+            if (reg.setFsExitDefaults(type, kv)) {
+                out["fsExitDefaults"] = args["fsExitDefaults"];
+                out["fsExitDefaultsCount"] = (int)kv.size();
+            }
+        }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)
         // ★#8884(1秒出鱼): 段级整段声明+逐槽声明互踩=中间态翻转(整段先把
         // 非均匀槽[256x512素材]翻成默认256x256, 逐槽再翻回) → 两次changed
@@ -1234,6 +1262,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["sizeOverride"] = e.sizeOverride;
                         j["sizeVariance"] = e.sizeVariance; // #8769: info缺此字段→watchdog判"缺失"误补全量发射器=update风暴
                         j["envAmbientCoef"] = e.envAmbientCoef; // #8729: 环境光(自愈旧档暗值)
+                        // #1964: 光照三参数读回 — fsExitDefaults声明值验证
+                        // (emitters.update已支持同名写入, info缺输出=验证盲区)
+                        j["lightDirStr"] = e.lightDirStr;
+                        j["lightDirRoll"] = e.lightDirRoll;
+                        j["lightDirPitch"] = e.lightDirPitch;
                         // #1873: 几何/模式字段 — watchdog自愈僵尸发射器(sidecar
                         // 遗留 mode5/size全0=中心点发射堆)需读出才能检测;
                         // emitters.update已支持同名字段写入, 闭环。
@@ -2749,6 +2782,68 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["value"] = v;
         out["mode"] = (v > 0.0f) ? "attract" : (v < 0.0f ? "repel" : "off");
+        return true;
+    }
+    // === #1964: uMouse鼠标状态调试覆盖 (通用API, E2E自动化) ===
+    // set_mouse_debug {x, y, attract, scatter, frames}: frames>0期间粒子物理
+    // uMouse四分量取覆盖值。x/y=粒子世界坐标(原点=画面中心, Y向上; FS域=
+    // 窗口×RT比例, 参world_info); attract=归一化激活度(-1~1, CS端×各emitter
+    // |vfxC|); scatter=径向散开冲量; frames=持续update次数(主/FS双系统各1),
+    // 耗尽恢复真实鼠标。owner线程路由(emitters.update同款)。
+    if (!strcmp(op, "set_mouse_debug")) {
+        float x = args.value("x", 0.0f);
+        float y = args.value("y", 0.0f);
+        float attract = std::clamp(args.value("attract", 0.0f), -1.0f, 1.0f);
+        float scatter = std::max(args.value("scatter", 0.0f), 0.0f);
+        int frames = args.value("frames", 0);
+        if (frames < 0) frames = 0;
+        bool ok = rpcOnOwnerSync<bool>(
+            [x, y, attract, scatter, frames] {
+                particleSetMouseDebug(x, y, attract, scatter, frames);
+                return true;
+            }, false);
+        if (!ok) { out["error"] = "set_mouse_debug: owner sync fail"; return true; }
+        out["ok"] = true;
+        out["x"] = x;
+        out["y"] = y;
+        out["attract"] = attract;
+        out["scatter"] = scatter;
+        out["frames"] = frames;
+        out["note"] = "frames consumed per particle update (main+FS each 1)";
+        return true;
+    }
+    if (!strcmp(op, "get_mouse_debug")) {
+        MouseDebugOverride md = rpcOnOwnerSync<MouseDebugOverride>(
+            [] { return particleGetMouseDebug(); },
+            MouseDebugOverride{});
+        out["ok"] = true;
+        out["x"] = md.x;
+        out["y"] = md.y;
+        out["attract"] = md.attract;
+        out["scatter"] = md.scatter;
+        out["frames"] = md.frames;
+        out["active"] = md.frames > 0;
+        return true;
+    }
+    // === #1964: 发射位置程序化切换 (通用API, E2E自动化) ===
+    // set_emit_mode {mode 0~5}: 面板「发射位置」滑条的程序化等价 — 面板帧
+    // 应用后走与用户拖滑条完全相同的切换处理链。需粒子面板打开(关闭时挂起
+    // 待开)。
+    if (!strcmp(op, "set_emit_mode")) {
+        if (!g_particleUI) {
+            out["error"] = "set_emit_mode: particle UI not ready";
+            return true;
+        }
+        int mode = args.value("mode", -1);
+        if (mode < 0 || mode > 5) {
+            out["error"] = "set_emit_mode: mode must be 0..5";
+            return true;
+        }
+        g_particleUI->requestEmitMode(mode);
+        out["ok"] = true;
+        out["mode"] = mode;
+        out["panelOpen"] = g_particleUI->isUIVisible();
+        out["note"] = "applied on next panel frame (requires panel open)";
         return true;
     }
     if (!strcmp(op, "emitters.remove")) {

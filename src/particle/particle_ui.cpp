@@ -25,6 +25,7 @@
 #include <array>    // #1962: applyVariantCounts闭包按值捕获固定数组
 #include <atomic>   // #1778-R6(Z6a): owner线程路由
 #include <climits>  // #1855: INT_MIN (fsIsFsId防护)
+#include <map>      // #1964: fsExitDefaults声明表快照
 
 // ==== #1778-R6(Z6a): 粒子owner线程路由实现 ====
 namespace particles {
@@ -848,6 +849,105 @@ bool ParticleUI::applyDefDefault(const std::string& k, float v) {
   else if (k == "normal_map") normalMapEnabled_ = (v != 0.0f);
   else return false;
   return true;
+}
+
+// #1964: fsExitDefaults当前类型的声明表快照(空=未声明/非动态注册类型)
+static std::map<std::string, float> fsExitDefaultsOf(int type) {
+  if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
+    return {};
+  const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(type);
+  return tm ? tm->fsExitDefaults : std::map<std::string, float>();
+}
+
+void ParticleUI::requestEmitMode(int mode) {
+  if (mode < 0 || mode > 5)
+    return;
+  pendingEmitMode_.store(mode);
+}
+
+// #1964: 切出全屏(5→非5)时fsExitDefaults声明字段 → 面板状态变量 —
+// 字段名与emitters.update的EmitterConfig命名同源(lightDirStr/envAmbientCoef/
+// sizeOverride/...); 仅写有面板成员映射的字段(sizeVariance/gravityOverride等
+// 无面板成员的由applyFsExitDefaultsToEmitters进emitter)。未声明零操作。
+void ParticleUI::applyFsExitDefaultsToPanel() {
+  for (const auto& kv : fsExitDefaultsOf(selectedType_)) {
+    const std::string& k = kv.first;
+    float v = kv.second;
+    if (k == "emitRate") paramEmitRate_ = v;
+    else if (k == "maxParticles") particleCount_ = (int)v;
+    else if (k == "sizeOverride") paramSize_ = v;
+    else if (k == "lifeOverride") paramLife_ = v;
+    else if (k == "speedOverride") paramSpeed_ = v;
+    else if (k == "massOverride") paramMass_ = v;
+    else if (k == "colorAlpha") paramAlpha_ = v;
+    else if (k == "colorHue") paramHue_ = v;
+    else if (k == "colorSaturation") paramSaturation_ = v;
+    else if (k == "colorLightness") paramLightness_ = v;
+    else if (k == "vfxA") vfxA_ = v;
+    else if (k == "vfxB") vfxB_ = v;
+    else if (k == "vfxC") { vfxC_ = v; mouseAttract_ = v; } // vfxC同步鼠标吸引(同applyDefDefault)
+    else if (k == "vfxD") vfxD_ = v;
+    else if (k == "vfxE") vfxE_ = v;
+    else if (k == "vfxF") vfxF_ = v;
+    else if (k == "viewAngle") viewAngle_ = v;
+    else if (k == "lightDirRoll") lightDirRoll_ = v;
+    else if (k == "lightDirPitch") lightDirPitch_ = v;
+    else if (k == "lightDirStr") lightDirStr_ = v;
+    else if (k == "envAmbientCoef") envAmbientCoef_ = v;
+    else if (k == "anisoR") anisoR_ = v;
+    else if (k == "anisoG") anisoG_ = v;
+    else if (k == "anisoB") anisoB_ = v;
+    else if (k == "anisoStrength") anisoStrength_ = v;
+    else if (k == "normalStrength") normalStrength_ = v;
+    else if (k == "normalMapEnabled") normalMapEnabled_ = (v != 0.0f);
+    // 其余声明字段无面板成员映射 — 仅emitter侧生效
+  }
+}
+
+// #1964: fsExitDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
+// 内直调(rebuildCurrentSlotEmitter完成后 — emitterIds_已为新id); 调用点
+// 在同一owner job内先rebuild后本函数, 保证「重建后emitter参数=声明值」
+// 不依赖面板推送链。未声明零操作。
+void ParticleUI::applyFsExitDefaultsToEmitters() {
+  for (const auto& f : fsExitDefaultsOf(selectedType_)) {
+    const std::string& k = f.first;
+    float v = f.second;
+    for (int id : emitterIds_) {
+      EmitterConfig* emp = emById(id); // #1855: FS偏移ID路由
+      if (!emp)
+        continue;
+      EmitterConfig& e = *emp;
+      if (k == "emitRate") e.emitRate = v;
+      else if (k == "maxParticles") e.maxParticles = (int)v;
+      else if (k == "sizeOverride") e.sizeOverride = v;
+      else if (k == "sizeVariance") e.sizeVariance = v;
+      else if (k == "lifeOverride") e.lifeOverride = v;
+      else if (k == "speedOverride") e.speedOverride = v;
+      else if (k == "massOverride") e.massOverride = v;
+      else if (k == "gravityOverride") e.gravityOverride = v;
+      else if (k == "colorAlpha") e.colorAlpha = v;
+      else if (k == "colorHue") e.colorHue = v;
+      else if (k == "colorSaturation") e.colorSaturation = v;
+      else if (k == "colorLightness") e.colorLightness = v;
+      else if (k == "vfxA") e.vfxA = v;
+      else if (k == "vfxB") e.vfxB = v;
+      else if (k == "vfxC") e.vfxC = v;
+      else if (k == "vfxD") e.vfxD = v;
+      else if (k == "vfxE") e.vfxE = v;
+      else if (k == "vfxF") e.vfxF = v;
+      else if (k == "viewAngle") e.viewAngle = v;
+      else if (k == "lightDirRoll") e.lightDirRoll = v;
+      else if (k == "lightDirPitch") e.lightDirPitch = v;
+      else if (k == "lightDirStr") e.lightDirStr = v;
+      else if (k == "envAmbientCoef") e.envAmbientCoef = v;
+      else if (k == "anisoR") e.anisoR = v;
+      else if (k == "anisoG") e.anisoG = v;
+      else if (k == "anisoB") e.anisoB = v;
+      else if (k == "anisoStrength") e.anisoStrength = v;
+      else if (k == "normalStrength") e.normalStrength = v;
+      else if (k == "normalMapEnabled") e.normalMapEnabled = (v != 0.0f);
+    }
+  }
 }
 
 void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
@@ -2716,6 +2816,18 @@ void ParticleUI::renderUI() {
       if (emitPositionMode_ > modeMax)
         emitPositionMode_ = modeMax; // 水波旧档mode5回退
       int prevMode = emitPositionMode_;
+      // #1964: 程序化切换请求消费(requestEmitMode写入; 物理鼠标禁用场景的
+      // E2E入口) — 在prevMode快照后应用, 下方 prevMode != emitPositionMode_
+      // 判定走与用户拖滑条完全相同的切换处理链。面板关闭时挂起待开(同物理
+      // 滑条语义)。
+      {
+        int want = pendingEmitMode_.exchange(-1);
+        if (want >= 0) {
+          if (want > modeMax)
+            want = modeMax; // 水波无全屏, 与上方旧档回退同钳
+          emitPositionMode_ = want;
+        }
+      }
       pSliderInt(
           TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, modeMax,
           posModeNames[emitPositionMode_ > modeMax ? 0 : emitPositionMode_]);
@@ -2796,8 +2908,21 @@ void ParticleUI::renderUI() {
         // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
         if (emitPositionMode_ == 5 && prevMode != 5)
           lightDirStr_ = 1.0f;
+        // #1964: 切出全屏(5→非5)对称分支 — 当前类型注册了fsExitDefaults时
+        // 面板状态变量先设为声明值, 随后在同一owner job内rebuild(按声明值建
+        // 发射器)+emitter参数整体写声明值(含sizeVariance等无面板成员映射的
+        // 字段)。未声明/非动态注册类型零变化(与原路径等价单job rebuild)。
+        const bool fsExit = (prevMode == 5 && emitPositionMode_ != 5);
+        if (fsExit)
+          applyFsExitDefaultsToPanel();
         pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
-        rebuildCurrentSlotEmitter();
+        if (fsExit)
+          particleRunOnOwner([this] {
+            rebuildCurrentSlotEmitter();        // owner线程内直跑
+            applyFsExitDefaultsToEmitters();    // rebuild后新id补声明值
+          });
+        else
+          rebuildCurrentSlotEmitter();
       }
     }
     {

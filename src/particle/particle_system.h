@@ -38,6 +38,24 @@ constexpr int kParticleSlotBytes = 128;
 constexpr int kParticleSlotFloats = kParticleSlotBytes / (int)sizeof(float); // 32f/粒子
 
 // ============================================================================
+// #1964: uMouse鼠标状态调试覆盖(E2E自动化注入) — frames>0期间粒子物理
+// uMouse四分量取覆盖值, 每次ParticleSystem::update消耗1帧(主/FS双系统各1),
+// 耗尽恢复真实鼠标。未设置/已耗尽零作用。访问器内部mutex(任意线程安全)。
+// ============================================================================
+struct MouseDebugOverride {
+    float x = 0.0f;        // uMouse.xy — 粒子世界坐标(原点=画面中心, Y向上)
+    float y = 0.0f;
+    float attract = 0.0f;  // uMouse.z — 归一化激活度(-1~1; CS端×各emitter|vfxC|)
+    float scatter = 0.0f;  // uMouse.w — 径向散开冲量(上传时与真实值取大)
+    int   frames = 0;      // 剩余覆盖update次数; 0=未激活
+};
+void particleSetMouseDebug(float x, float y, float attract, float scatter,
+                           int frames);
+MouseDebugOverride particleGetMouseDebug();
+// update()消费端: 激活时拷出当前值并消耗1帧, 返回true
+bool particleConsumeMouseDebug(MouseDebugOverride& out);
+
+// ============================================================================
 // 粒子类型枚举
 // ============================================================================
 enum class ParticleType : uint32_t {

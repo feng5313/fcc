@@ -8,6 +8,7 @@
 #include "i18n.h"
 #include "particle_system.h"
 #include "particle_textures.h"
+#include <atomic>       // #1964: pendingEmitMode_程序化切换请求
 #include <cstdint>
 #include <cstring>   // #1962: operator== memcmp(variantCounts)
 #include <functional>   // #1778-R6(Z6a): owner线程路由
@@ -375,6 +376,18 @@ public:
   void setMouseAttract(float v) { mouseAttract_ = v; }
   float getMouseAttract() const { return mouseAttract_; }
 
+  // === #1964: 发射位置程序化切换 + 切出全屏参数声明应用 ===
+  // 程序化切换请求(任意线程): 面板帧在「发射位置」滑条prevMode快照后应用,
+  // 走与用户拖滑条完全相同的切换处理链(含#8597光照置1/fsExitDefaults/
+  // 清场重建)。面板关闭时挂起待开(与物理滑条同语义)。mode 0~5。
+  void requestEmitMode(int mode);
+  // 切出全屏(5→非5)时应用类型注册的fsExitDefaults: 前者写面板状态变量
+  // (有面板成员映射的字段, 主线程调用); 后者写当前slot发射器全部声明字段
+  // (owner线程内直调 — 与rebuildCurrentSlotEmitter同一owner job, 时序=
+  // rebuild填新id后补值)。未声明/非动态注册类型零操作。
+  void applyFsExitDefaultsToPanel();
+  void applyFsExitDefaultsToEmitters();
+
   // === 碰撞+风力测试控制 (由test_runner调用) ===
   // 上传碰撞背景数据 (RGBA或BGRA, 左上角原点), 会在renderToPixels时延迟上传到GL
   // bgra=true时数据为BGRA格式, GPU端使用GL_BGRA直接上传(避免CPU逐像素转换)
@@ -458,6 +471,9 @@ private:
   float airwaveScale_ = 0.0f;
   // 粒子发射位置设置 (5=全屏见struct注释)
   int emitPositionMode_ = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置, 5=全屏
+  // #1964: 程序化切换请求(requestEmitMode写入; 面板帧prevMode快照后消费,
+  // -1=无请求) — 物理鼠标禁用场景的E2E切换入口
+  std::atomic<int> pendingEmitMode_{-1};
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
   float emitRadius_ = 0.0f; // #1696: 固定位置发射半径 0~1 (0=旧点行为)
