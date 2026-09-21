@@ -387,6 +387,12 @@ public:
   // rebuild填新id后补值)。未声明/非动态注册类型零操作。
   void applyFsExitDefaultsToPanel();
   void applyFsExitDefaultsToEmitters();
+  // #1970: 切入全屏(非5→5)时应用类型注册的fsEnterDefaults — 与fsExitDefaults
+  // (#1964)完全对称: 前者写面板状态变量(主线程, 后写获胜可覆盖#8597光照置1);
+  // 后者写当前slot发射器全部声明字段(owner线程内直调, rebuild后补值)。
+  // 未声明/非动态注册类型零操作。
+  void applyFsEnterDefaultsToPanel();
+  void applyFsEnterDefaultsToEmitters();
 
   // === 碰撞+风力测试控制 (由test_runner调用) ===
   // 上传碰撞背景数据 (RGBA或BGRA, 左上角原点), 会在renderToPixels时延迟上传到GL

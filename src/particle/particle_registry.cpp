@@ -409,6 +409,17 @@ bool ParticleRegistry::setFsExitDefaults(
     return true;
 }
 
+// #1970: 切入全屏(发射位置非5→5)参数声明表合并 — register_type
+// fsEnterDefaults={字段=值}(任意子集); 与setFsExitDefaults完全对称。
+bool ParticleRegistry::setFsEnterDefaults(
+    int type, const std::map<std::string, float>& kv) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    it->second.fsEnterDefaults = kv;
+    return true;
+}
+
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
                                  VariantParams& out) const {
@@ -975,6 +986,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (reg.setFsExitDefaults(type, kv)) {
                 out["fsExitDefaults"] = args["fsExitDefaults"];
                 out["fsExitDefaultsCount"] = (int)kv.size();
+            }
+        }
+        // #1970: fsEnterDefaults={字段=值} — 切入全屏(发射位置非5→5)时的
+        // 参数声明表(与fsExitDefaults#1964完全对称)。空表/缺省=未声明。
+        if (args.contains("fsEnterDefaults") &&
+            args["fsEnterDefaults"].is_object()) {
+            std::map<std::string, float> kv;
+            for (auto dIt = args["fsEnterDefaults"].begin();
+                 dIt != args["fsEnterDefaults"].end(); ++dIt) {
+                if (dIt.value().is_number())
+                    kv[dIt.key()] = dIt.value().get<float>();
+            }
+            if (reg.setFsEnterDefaults(type, kv)) {
+                out["fsEnterDefaults"] = args["fsEnterDefaults"];
+                out["fsEnterDefaultsCount"] = (int)kv.size();
             }
         }
         // 槽尺寸声明(先于ensureSlots — 布局消费前生效)

@@ -113,6 +113,10 @@ struct TypeMeta {
     // 的EmitterConfig命名同源(lightDirStr/envAmbientCoef/sizeOverride/...);
     // 面板切换处理将声明值写入面板状态变量与重建后emitter。空表=未声明零变化。
     std::map<std::string, float> fsExitDefaults;
+    // #1970: 切入全屏(发射位置非5→5)时的参数声明表 — 与fsExitDefaults完全
+    // 对称(字段命名同源); 面板切换处理将声明值写入面板状态变量与重建后
+    // emitter(后写获胜, 可覆盖#8597光照置1钦定)。空表=未声明零变化。
+    std::map<std::string, float> fsEnterDefaults;
     std::vector<TypePanelParam> panel;  // #1873: 面板参数声明(可空=无专属滑条)
 };
 
@@ -190,6 +194,8 @@ public:
     bool setDefDefaults(int type, const std::map<std::string, float>& kv);
     // #1964: 切出全屏参数声明表合并(register_type fsExitDefaults={字段=值})
     bool setFsExitDefaults(int type, const std::map<std::string, float>& kv);
+    // #1970: 切入全屏参数声明表合并(register_type fsEnterDefaults={字段=值})
+    bool setFsEnterDefaults(int type, const std::map<std::string, float>& kv);
 
     // 参数存取
     bool getParams(int type, int variantIdx, VariantParams& out) const;

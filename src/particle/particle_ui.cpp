@@ -859,6 +859,14 @@ static std::map<std::string, float> fsExitDefaultsOf(int type) {
   return tm ? tm->fsExitDefaults : std::map<std::string, float>();
 }
 
+// #1970: 切入全屏(非5→5)声明表查询 — 镜像fsExitDefaultsOf(#1964)
+static std::map<std::string, float> fsEnterDefaultsOf(int type) {
+  if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
+    return {};
+  const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(type);
+  return tm ? tm->fsEnterDefaults : std::map<std::string, float>();
+}
+
 void ParticleUI::requestEmitMode(int mode) {
   if (mode < 0 || mode > 5)
     return;
@@ -904,12 +912,96 @@ void ParticleUI::applyFsExitDefaultsToPanel() {
   }
 }
 
+// #1970: 切入全屏(非5→5)时fsEnterDefaults声明字段 → 面板状态变量 —
+// 与applyFsExitDefaultsToPanel(#1964)完全镜像; 在#8597光照置1之后调用,
+// 后写获胜(声明值可覆盖钦定, 用户可再调)。
+void ParticleUI::applyFsEnterDefaultsToPanel() {
+  for (const auto& kv : fsEnterDefaultsOf(selectedType_)) {
+    const std::string& k = kv.first;
+    float v = kv.second;
+    if (k == "emitRate") paramEmitRate_ = v;
+    else if (k == "maxParticles") particleCount_ = (int)v;
+    else if (k == "sizeOverride") paramSize_ = v;
+    else if (k == "lifeOverride") paramLife_ = v;
+    else if (k == "speedOverride") paramSpeed_ = v;
+    else if (k == "massOverride") paramMass_ = v;
+    else if (k == "colorAlpha") paramAlpha_ = v;
+    else if (k == "colorHue") paramHue_ = v;
+    else if (k == "colorSaturation") paramSaturation_ = v;
+    else if (k == "colorLightness") paramLightness_ = v;
+    else if (k == "vfxA") vfxA_ = v;
+    else if (k == "vfxB") vfxB_ = v;
+    else if (k == "vfxC") { vfxC_ = v; mouseAttract_ = v; } // vfxC同步鼠标吸引(同applyDefDefault)
+    else if (k == "vfxD") vfxD_ = v;
+    else if (k == "vfxE") vfxE_ = v;
+    else if (k == "vfxF") vfxF_ = v;
+    else if (k == "viewAngle") viewAngle_ = v;
+    else if (k == "lightDirRoll") lightDirRoll_ = v;
+    else if (k == "lightDirPitch") lightDirPitch_ = v;
+    else if (k == "lightDirStr") lightDirStr_ = v;
+    else if (k == "envAmbientCoef") envAmbientCoef_ = v;
+    else if (k == "anisoR") anisoR_ = v;
+    else if (k == "anisoG") anisoG_ = v;
+    else if (k == "anisoB") anisoB_ = v;
+    else if (k == "anisoStrength") anisoStrength_ = v;
+    else if (k == "normalStrength") normalStrength_ = v;
+    else if (k == "normalMapEnabled") normalMapEnabled_ = (v != 0.0f);
+    // 其余声明字段无面板成员映射 — 仅emitter侧生效
+  }
+}
+
 // #1964: fsExitDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
 // 内直调(rebuildCurrentSlotEmitter完成后 — emitterIds_已为新id); 调用点
 // 在同一owner job内先rebuild后本函数, 保证「重建后emitter参数=声明值」
 // 不依赖面板推送链。未声明零操作。
 void ParticleUI::applyFsExitDefaultsToEmitters() {
   for (const auto& f : fsExitDefaultsOf(selectedType_)) {
+    const std::string& k = f.first;
+    float v = f.second;
+    for (int id : emitterIds_) {
+      EmitterConfig* emp = emById(id); // #1855: FS偏移ID路由
+      if (!emp)
+        continue;
+      EmitterConfig& e = *emp;
+      if (k == "emitRate") e.emitRate = v;
+      else if (k == "maxParticles") e.maxParticles = (int)v;
+      else if (k == "sizeOverride") e.sizeOverride = v;
+      else if (k == "sizeVariance") e.sizeVariance = v;
+      else if (k == "lifeOverride") e.lifeOverride = v;
+      else if (k == "speedOverride") e.speedOverride = v;
+      else if (k == "massOverride") e.massOverride = v;
+      else if (k == "gravityOverride") e.gravityOverride = v;
+      else if (k == "colorAlpha") e.colorAlpha = v;
+      else if (k == "colorHue") e.colorHue = v;
+      else if (k == "colorSaturation") e.colorSaturation = v;
+      else if (k == "colorLightness") e.colorLightness = v;
+      else if (k == "vfxA") e.vfxA = v;
+      else if (k == "vfxB") e.vfxB = v;
+      else if (k == "vfxC") e.vfxC = v;
+      else if (k == "vfxD") e.vfxD = v;
+      else if (k == "vfxE") e.vfxE = v;
+      else if (k == "vfxF") e.vfxF = v;
+      else if (k == "viewAngle") e.viewAngle = v;
+      else if (k == "lightDirRoll") e.lightDirRoll = v;
+      else if (k == "lightDirPitch") e.lightDirPitch = v;
+      else if (k == "lightDirStr") e.lightDirStr = v;
+      else if (k == "envAmbientCoef") e.envAmbientCoef = v;
+      else if (k == "anisoR") e.anisoR = v;
+      else if (k == "anisoG") e.anisoG = v;
+      else if (k == "anisoB") e.anisoB = v;
+      else if (k == "anisoStrength") e.anisoStrength = v;
+      else if (k == "normalStrength") e.normalStrength = v;
+      else if (k == "normalMapEnabled") e.normalMapEnabled = (v != 0.0f);
+    }
+  }
+}
+
+// #1970: fsEnterDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
+// 内直调(rebuildCurrentSlotEmitter完成后 — emitterIds_已为新id); 与
+// applyFsExitDefaultsToEmitters(#1964)完全镜像, 保证「重建后emitter参数=
+// 声明值」不依赖面板推送链。未声明零操作。
+void ParticleUI::applyFsEnterDefaultsToEmitters() {
+  for (const auto& f : fsEnterDefaultsOf(selectedType_)) {
     const std::string& k = f.first;
     float v = f.second;
     for (int id : emitterIds_) {
@@ -2908,6 +3000,12 @@ void ParticleUI::renderUI() {
         // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
         if (emitPositionMode_ == 5 && prevMode != 5)
           lightDirStr_ = 1.0f;
+        // #1970: 切入全屏(非5→5)对称钩子 — 当前类型注册了fsEnterDefaults时
+        // 面板状态变量设为声明值(在#8597之后调用, 后写获胜可覆盖钦定), 使
+        // 滑条显示与随后的重建初值一致; 与fsExitDefaults(#1964)完全对称。
+        const bool fsEnter = (emitPositionMode_ == 5 && prevMode != 5);
+        if (fsEnter)
+          applyFsEnterDefaultsToPanel();
         // #1964: 切出全屏(5→非5)对称分支 — 当前类型注册了fsExitDefaults时
         // 面板状态变量先设为声明值, 随后在同一owner job内rebuild(按声明值建
         // 发射器)+emitter参数整体写声明值(含sizeVariance等无面板成员映射的
@@ -2920,6 +3018,13 @@ void ParticleUI::renderUI() {
           particleRunOnOwner([this] {
             rebuildCurrentSlotEmitter();        // owner线程内直跑
             applyFsExitDefaultsToEmitters();    // rebuild后新id补声明值
+          });
+        else if (fsEnter)
+          // #1970: 与fsExit同款owner job — 重建后emitter=声明值(不依赖面板
+          // 推送链; FS切入=跨系统重建新id, 面板旧值/守护自愈语义同fsExit侧)
+          particleRunOnOwner([this] {
+            rebuildCurrentSlotEmitter();
+            applyFsEnterDefaultsToEmitters();   // rebuild后新id补声明值
           });
         else
           rebuildCurrentSlotEmitter();
@@ -4500,9 +4605,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // 顶部/底部发射域与飞鸟同款(图内上/下1/3, 旧图外出生+游动域=图外=鱼不显示)
   const bool isFish = (t == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode;
-  // #1699R6: 视角 per-emitter (风主#8039"调一个粒子视角所有粒子都变"修复) —
-  // 每个slot的视角滑条只写本slot发射器, VS/排序CS按粒子归属emitter读取
-  e.viewAngle = s.viewAngle;
+  // #1970: viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(RPC emitters.update
+  // 的视角写入曾被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
+  // createCustomEmitter/emitters.update。本函数每帧只刷位姿pos/size+风力。
   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
   // #7843: 无随机风向 → 所有方向(0≡12=上)都参与逆风扩展。
@@ -4853,7 +4958,7 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   const int t = s.selectedType;
   const bool isFish = (t == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode; // =5
-  e.viewAngle = s.viewAngle;               // per-emitter视角(#1699R6)
+  // #1970: viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
   // per-emitter 面板风 (#1655, 与applyEmitterPose同款); 风力=加速度×k同域
   {
     float windRad = s.windDirection * 3.14159265f / 180.0f;
@@ -5002,6 +5107,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.type = (int)(ParticleType)selType;  // #1873R3: int存储(动态类型)
   e.shape = EmitterShape::Box;
   applyEmitterPose(s, e);
+  // #1970: 创建路径显式带视角(applyEmitterPose已不写viewAngle) — rebuild/
+  // 恢复默认/撤销重做的初值来源(鱼群默认0≠EmitterConfig默认0.5); 变体ev拷贝继承
+  e.viewAngle = s.viewAngle;
   e.emitRate = std::max(s.paramEmitRate, 1.0f);
   e.maxParticles = std::max(s.particleCount, 1);
   // 方向: Fire/Steam/Smoke向上, Firework升空窄锥, 其余向下
