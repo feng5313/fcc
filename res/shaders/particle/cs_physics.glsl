@@ -2813,8 +2813,35 @@ void main(){
                     targetF = pos + h3W*legLenF + vec3(0.0, 0.0, dzLegF);
                 }
                 // 钳回活动域 (+下方近边回拉=近边自然柔和转弯, 不撞墙急折)
-                targetF = clamp(targetF, boundsCnF - boundsExtF*0.92,
-                                           boundsCnF + boundsExtF*0.92);
+                {
+                    vec3 loEF = boundsCnF - boundsExtF*0.92;
+                    vec3 hiEF = boundsCnF + boundsExtF*0.92;
+                    // ★#1984(风主#9090"垂直游向边缘的鱼会卡死"根治): 航段目标
+                    // 被域钳显著压缩(>25%航段长)时, 航向向心偏转45°重定向目标 —
+                    // 旧版目标钉在0.92域边: 垂直/水平冲边的鱼arrive减速+航段
+                    // 边向分量归零(vz/vx≈0实测)+慢变航向锚20~60s才转向 = 贴边
+                    // 低速徘徊(68~120px/s vs 巡航200+, 观感卡死)。向心Rodrigues
+                    // 旋转每帧无状态, 目标距离恢复legLen→arrive带外→巡航速度
+                    // 回归, 自然画弧离边; 未贴边航段cut=0零回归; 全轴统一
+                    // (侧视z=显示竖直/俯视y/x同语义), aliasP鱼缸域钳同受益。
+                    vec3 tRawEF = targetF;
+                    targetF = clamp(tRawEF, loEF, hiEF);
+                    vec3 cutEF = targetF - tRawEF;
+                    float cutNEF = length(cutEF);
+                    if(cutNEF > legLenF * 0.25 && legLenF > 1.0){
+                        vec3 dirEF = normalize(tRawEF - pos + vec3(1e-4));
+                        vec3 inEF = cutEF / cutNEF;
+                        vec3 axEF = cross(dirEF, inEF);
+                        float axNEF = length(axEF);
+                        if(axNEF > 1e-5){
+                            axEF /= axNEF;
+                            float c45 = 0.70710678, s45 = 0.70710678;
+                            vec3 rotEF = dirEF*c45 + cross(axEF, dirEF)*s45
+                                       + axEF*dot(axEF, dirEF)*(1.0 - c45);
+                            targetF = clamp(pos + rotEF * legLenF, loEF, hiEF);
+                        }
+                    }
+                }
             }
             // 物种轨迹节律修饰 (#1768R2: 全物种y/z正弦节律, 参照鸟燕子/麻雀持续
             // 驱动 — 旧仅2物种且低频=y收敛后0速平板; 目标级偏移由seek平滑=无抖动)
@@ -2897,6 +2924,38 @@ void main(){
             float zWobVF = sideBltF ? 0.0
                 : cos(time * wAncF * 0.37 + flockSeed * 3.7)
                   * boundsExtF.z * 0.12 * (wAncF * 0.37);
+            if(sideBltF && !schoolShow){
+                // ★#1984R2(风主#9090"匀速游动并顺时针绕屏幕转圈, 完全没有
+                // 随机性"根治): 黄金比Lissajous相位恒推进=锚点速度世界方向
+                // 持续同向旋转(2π/ω≈2分钟一圈), 全员随锚=整群定向环流。
+                // 改无状态分段随机巡游: 每legAF秒hash抽段端点(相邻段共享
+                // 端点=位置连续), 锚点直线插值+段内匀速(解析导数恒定),
+                // 段长/方向/时长全hash(每群flockSeed异相)=巡游路径真随机;
+                // 段边界方向瞬变由成员seek转弯率平滑=自然大弧转向; 短段
+                // =自然停歇/长段=洄游冲刺(锚速多样性=行为随机性)。锚速均值
+                // ≈1.0R/legAF(≈37px/s)低于Lissajous峰速0.55×巡航=成员更
+                // 跟得上(群内聚改善)。y纵深保留E8慢正弦+yWobF微幅波。
+                float legAF = 26.0 + fract(flockSeed*0.613)*22.0;
+                float phAF = time/legAF + flockSeed*0.0173;
+                float cAF = floor(phAF);
+                float prAF = phAF - cAF;
+                vec2 radAF = vec2(RxF, RzF) * 0.85;
+                vec2 cnAF = vec2(ancC11.x, boundsCnF.z);   // 巡游面(x,z)域心
+                vec2 pAAF = cnAF + (vec2(
+                    fract(sin(cAF*12.9898 + flockSeed*78.233)*43758.5453),
+                    fract(sin(cAF*93.989 + flockSeed*15.781)*16384.0)) - 0.5)
+                    * 2.0 * radAF;
+                vec2 pBAF = cnAF + (vec2(
+                    fract(sin((cAF+1.0)*12.9898 + flockSeed*78.233)*43758.5453),
+                    fract(sin((cAF+1.0)*93.989 + flockSeed*15.781)*16384.0)) - 0.5)
+                    * 2.0 * radAF;
+                anchorF = vec3(mix(pAAF.x, pBAF.x, prAF),
+                               ancC11.y + ySecF + yWobF,
+                               mix(pAAF.y, pBAF.y, prAF));
+                anchorVelF = vec3((pBAF.x - pAAF.x)/legAF,
+                                  ySecVF + yWobVF,
+                                  (pBAF.y - pAAF.y)/legAF);
+            } else {
             anchorF = schoolShow
                 ? vec3(boundsCnF.x, boundsCnF.y, boundsCnF.z)
                 : vec3(ancC11.x + cos(thF)*RxF,
@@ -2906,6 +2965,7 @@ void main(){
                 : vec3(-sin(thF)*RxF*wAncF,
                        ySecVF + yWobVF,
                        zSecVF + zWobVF);
+            }
 
             // === #1790R4(风主#8400/#8402): 群锚点鼠标统一导向(行为目标级) ===
             // 锚点=群的家基地: 旧版锚点无视鼠标 — 驱散时槽位弹簧把躲开的
@@ -3521,8 +3581,13 @@ void main(){
             // #1778R6b(风主"边界减速"): vy保底0.35→0.70 — 俯视(cosθ→0)下深度
             // 分量被z带钳死后屏幕移动只剩vy, 0.35=穿越速度只剩1/3="减速";
             // 0.70+触边速度重定向(见z钳块)保持全速穿越, 头朝向由yaw(z)+pitch(vy)双通道表达
+            // ★#1984(风主#9090"巨大鱼斜45°穿屏"根因a): 保底×viewCosF — 侧视
+            // (viewCosF≈0)下世界y=不可见纵深, 旧恒定保底=洄游鱼纵深恒漂
+            // (实测95px/s, 76s至y=-7218 → vs透视viewZ=max(·,8%cd)钳位放大
+            // 12.5×=巨鱼); 屏幕纵向由z分量(-diry×sinθ≈全额)承载, 保底仅在
+            // y=屏幕纵向(俯视viewCosF≈1)时全额生效。
             vy3F = (abs(dirW3.y) > 0.01)
-                 ? sign(dirW3.y) * max(abs(vy3F), 0.70 * abs(dirW3.y)) : 0.0;
+                 ? sign(dirW3.y) * max(abs(vy3F), 0.70 * abs(dirW3.y) * viewCosF) : 0.0;
             vec3 cruiseDir3F = normalize(vec3(dirW3.x, vy3F,
                                               -dirW3.y * sin(camPitchAngF)));
             // #1778R3/R6(风主): 鼠标交互转向 — cruiseDir朝期望行进向偏转
@@ -3697,7 +3762,16 @@ void main(){
                 // 沿行进向出屏(对角半长)后回卷到上游屏外40px, 穿图连续无瞬移
                 // (z同回卷 — 俯视时行进含纵深分量, 只卷xy会让z单调漂出透视带)
                 float projW3 = dot(pos, cruiseDir3F);
-                if(projW3 > halfDiag3) pos -= cruiseDir3F * (halfDiag3 * 2.0 + 40.0*pxS);
+                if(projW3 > halfDiag3) {
+                    pos -= cruiseDir3F * (halfDiag3 * 2.0 + 40.0*pxS);
+                    // ★#1984(风主#9090"巨大鱼斜45°穿屏"根因b): wrap回卷纵深轴
+                    // 钳域带 — 行进向含纵深分量时回卷把该轴也平移(实测侧视
+                    // 洄游每次wrap y单侧-1200px, 6次累计y=-7218域外远征 →
+                    // 侧视y=纵深, vs透视viewZ=max(·,8%cd)钳位=persp放大12.5×
+                    // =巨鱼斜穿屏); 回卷后纵深轴拉回域带内(自愈存量漂移鱼)。
+                    pos.y = clamp(pos.y, boundsCnF.y - boundsExtF.y * 0.9,
+                                          boundsCnF.y + boundsExtF.y * 0.9);
+                }
             }
             // #1778R14e: R7c 80px缓冲带淡出**整块删除** — 与R13 oob"整鱼
             // 出图销毁"(#8366钦定)冲突: 大鱼渲染半长rF6>80px时R7c先触发=
