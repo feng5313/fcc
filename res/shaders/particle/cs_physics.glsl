@@ -6820,3 +6820,4 @@ void main(){
     // 壳/爆星永不被偷, 撕裂仅存"死拖尾×新子粒子"交错=有界无雪崩链)
     if(slotEpoch[idx]==ep0) particles[idx]=p;
 }
+// hotreload repro marker 1990 
