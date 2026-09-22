@@ -2516,7 +2516,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             blobK = bestK * (1.0 - smoothstep(0.52, 0.70, vb));
         }
         if(isBodyU && !finFrag){
-            float eyeD = length(vec2((uB - 0.095) / 0.022, (vb - 0.432) / 0.052));
+            float eyeD = length(vec2((uB - 0.099) / 0.022, (vb - 0.500) / 0.052));
             blobK *= smoothstep(0.72, 1.05, eyeD);
         }
         koiBlobMask = blobK;
