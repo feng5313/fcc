@@ -11,6 +11,9 @@
 // 多次报错追加尾部不覆盖; "清除"清空文本(窗口保持), "关闭"仅关窗(内容保留,
 // 再报错时重新弹出继续追加)。
 // 命中区无需注册: updateWindowHitRegion 自动并入所有顶层 ImGui 窗口。
+// #9097(风主): 窗口激活态(焦点=本窗/子窗/右键菜单)下 Ctrl+C/Ctrl+A 不透传
+// 全局keybind — input_handler键盘路径拦截后调用 isErrorWindowFocused/
+// copyShortcut/selectAllShortcut 实际执行复制/全选报错文本。
 // ============================================================================
 #include "hot_reload_error.h"
 
@@ -59,6 +62,20 @@ bool s_scrollBottom = false;   // 追加: 文本框滚动到底部
 
 // #9078: 主线程记录最近一帧窗口rect(渲染写/processMouse读, 无需mutex)
 float s_rectL = 0, s_rectT = 0, s_rectR = -1, s_rectB = -1;
+
+// #9097: 最近一帧窗口激活态(ImGui焦点窗口=本窗或其子窗, 或本窗右键菜单打开)。
+// 渲染帧写(input_handler键盘路径读, 均主线程, 无需mutex)。
+bool s_focused = false;
+// #9097: Ctrl+A 延迟全选: 文本框未激活时先经 ActivateItemByID 排队激活
+// (下一帧生效), 激活当帧在 renderErrorWindow 内补 SelectAll(multiline激活
+// 不自动全选)。
+bool s_selectAllPending = false;
+// 文本框渲染缓冲与选区快照(原renderErrorWindow内static提升: copyShortcut共用;
+// 仅主线程读写 — renderErrorWindow/render与processKeyboard同为主线程)
+std::string s_widget;
+unsigned s_widgetVer = 0;
+std::string s_selText;
+bool s_hasSel = false;
 
 std::string localTimeStr() {
     char t[32] = "??:??:??";
@@ -160,6 +177,8 @@ void renderErrorWindow() {
     }
     if (!open) {
         s_rectR = -1;   // #9078: 窗口关闭, rect失效
+        s_focused = false;   // #9097: 焦点态失效
+        s_selectAllPending = false;   // #9097: 丢弃未消费的全选请求
         return;
     }
 
@@ -167,8 +186,6 @@ void renderErrorWindow() {
     ImGuiIO& io = ImGui::GetIO();
 
     // 文本框渲染缓冲(ReadOnly不回写, 每版本变更同步; 同settings_ui ##apiRef)
-    static std::string s_widget;
-    static unsigned s_widgetVer = 0;
     if (s_widgetVer != version) {
         s_widget = text;
         s_widgetVer = version;
@@ -235,10 +252,27 @@ void renderErrorWindow() {
         s_rectR = wp.x + ws.x;
         s_rectB = wp.y + ws.y;
     }
+    // #9097: 记录激活态 — 焦点窗口为本窗或其子窗(点击文本框/按钮/标题栏、
+    // 滚轮滚动都会 FocusWindow); 右键菜单popup打开期间焦点移至popup, 按PopupId
+    // 判定菜单归属本窗, 视同激活(菜单内Ctrl+C/Ctrl+A同样不应透传)。
+    {
+        s_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if (!s_focused) {
+            ImGuiWindow* win = ImGui::GetCurrentWindow();
+            const ImGuiID ctxMenuId = win->GetID("##hot_reload_err_ctx");
+            for (const ImGuiPopupData& p : GImGui->OpenPopupStack)
+                if (p.PopupId == ctxMenuId) {
+                    s_focused = true;
+                    break;
+                }
+        }
+    }
     if (!pOpen) {
         std::lock_guard<std::mutex> lk(s_mtx);
         s_open = false;
         s_rectR = -1;
+        s_focused = false;
+        s_selectAllPending = false;
     }
 
     // ---- 只读文本框: 鼠标框选复制/Ctrl+C, 不折行, 自动滚动条 ----
@@ -259,10 +293,22 @@ void renderErrorWindow() {
         ImGuiInputTextFlags_ReadOnly);
     const ImGuiID textId = ImGui::GetItemID();   // multiline item id
 
+    // ---- #9097: Ctrl+A 延迟全选状态机 — 文本框未激活时先 ActivateItemByID
+    // 排队激活(下一帧生效, imgui multiline激活不自动全选); 已激活/激活当帧直接
+    // SelectAll(镜像 imgui is_select_all 分支: SelectAll+CursorFollow) ----
+    if (s_selectAllPending && !ImGui::GetCurrentWindow()->SkipItems) {
+        ImGuiInputTextState* ist = ImGui::GetInputTextState(textId);
+        if (ist && ImGui::GetActiveID() == textId) {
+            ist->SelectAll();
+            ist->CursorFollow = true;
+            s_selectAllPending = false;
+        } else {
+            ImGui::ActivateItemByID(textId);
+        }
+    }
+
     // ---- 选区快照(#8987): widget激活时逐帧记下框选文本(字节偏移对s_widget
     // 有效, TextLen==size校验防追加竞态), 供右键菜单"复制"与追加语义解耦 ----
-    static std::string s_selText;
-    static bool s_hasSel = false;
     {
         ImGuiInputTextState* ist = ImGui::GetInputTextState(textId);
         if (ist && ist->TextLen == (int)s_widget.size() &&
@@ -295,11 +341,15 @@ void renderErrorWindow() {
             s_widgetVer = version;
             s_hasSel = false;
         }
-        // 全选需widget处于激活态(左键点过文本框; 纯右键不激活InputText);
-        // 菜单内重查state(popup可能已改变ActiveId)
-        ImGuiInputTextState* istNow = ImGui::GetInputTextState(textId);
-        if (ImGui::MenuItem(_("全选"), "Ctrl+A", false, istNow != nullptr)) {
-            istNow->SelectAll();
+        // 全选(#9097统一路径): 激活态直接全选; 未激活(纯右键不激活InputText,
+        // 或popup已改变ActiveId)排队下一帧激活后全选 — 菜单全选不再要求先点过文本框
+        if (ImGui::MenuItem(_("全选"), "Ctrl+A", false, true)) {
+            ImGuiInputTextState* istNow = ImGui::GetInputTextState(textId);
+            if (istNow && ImGui::GetActiveID() == textId) {
+                istNow->SelectAll();
+            } else {
+                s_selectAllPending = true;   // renderErrorWindow状态机消费
+            }
         }
         ImGui::EndPopup();
     }
@@ -321,10 +371,37 @@ void renderErrorWindow() {
             std::lock_guard<std::mutex> lk(s_mtx);
             s_open = false;
             s_rectR = -1;
+            s_focused = false;
+            s_selectAllPending = false;
         }
     }
 
     ImGui::End();
+}
+
+// ---- #9097(风主): 报错窗口激活态快捷键 — Ctrl+C/Ctrl+A不透传全局keybind ----
+
+bool isErrorWindowFocused() {
+    return s_open && s_focused;
+}
+
+// Ctrl+C: 实际复制报错文本(与右键菜单"复制"同语义 — 有选区复制选区, 无选区
+// 复制全部)。选区快照来自上一渲染帧(processKeyboard在渲染前执行, 最多滞后
+// 一帧; 文本框激活且有选区时imgui渲染期还会以实时选区再复制一次, 结果一致)。
+void copyShortcut() {
+    std::string cp = s_hasSel ? s_selText : s_widget;
+    if (cp.empty())
+        return;
+    ImGui::SetClipboardText(cp.c_str());
+    dbgPrint("[hot-reload] 报错窗口Ctrl+C: 复制%zu字节(%s)\n", cp.size(),
+             s_hasSel ? "选区" : "全部文本");
+}
+
+// Ctrl+A: 实际全选报错文本 — 文本框未激活时下一帧先激活再全选(s_selectAllPending
+// 状态机); 唤醒渲染帧以处理排队激活与选区可视化。
+void selectAllShortcut() {
+    s_selectAllPending = true;
+    wakeRender();
 }
 
 }  // namespace hotreload

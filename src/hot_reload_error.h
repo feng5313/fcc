@@ -41,4 +41,17 @@ bool isErrorWindowOpen();
 /// 窗口未开/未渲染过返回false。用于"仅鼠标在窗口内抑制图片交互"。
 bool isPointOnWindow(float x, float y);
 
+/// #9097(风主): 报错窗口是否处于激活态 — ImGui焦点窗口为本窗或其子窗
+/// (点击文本框/按钮/标题栏、滚轮滚动产生), 或本窗右键菜单popup打开中。
+/// 主线程调用(渲染帧记录, input_handler键盘路径读, 同主线程无锁)。
+bool isErrorWindowFocused();
+
+/// #9097(风主): Ctrl+C 实际复制报错文本 — 有选区复制选区, 无选区复制全部
+/// (与右键菜单"复制"同语义)。主线程调用(input_handler键盘路径)。
+void copyShortcut();
+
+/// #9097(风主): Ctrl+A 实际全选报错文本 — 文本框未激活时下一帧先激活再
+/// 全选。主线程调用(input_handler键盘路径)。
+void selectAllShortcut();
+
 } // namespace hotreload

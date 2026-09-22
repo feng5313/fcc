@@ -5,7 +5,7 @@
 #include "input_events.h"
 #include "config.h"
 #include "crash_report.h" // 崩溃报告窗口键鼠拦截
-#include "hot_reload_error.h" // #8986/#9078: 热重载报错窗口键鼠拦截(isPointOnWindow)
+#include "hot_reload_error.h" // #8986/#9078: 热重载报错窗口键鼠拦截(isPointOnWindow); #9097: Ctrl+C/Ctrl+A实际复制/全选
 #include "hot_reload.h"      // #1958: requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
 #include "file_write_guard.h"
@@ -1860,6 +1860,20 @@ static void processKeyboard(double curTime) {
 
     if (!pressed)
       continue; // 只处理边缘触发
+
+    // #9097(风主): 热重载报错窗口激活时(焦点=本窗/子窗/右键菜单), Ctrl+C/
+    // Ctrl+A 不透传到全局keybind(copy_curve复制文件/曲线、editor_select_all
+    // 等泄漏且覆盖剪贴板), 由报错窗口实际执行复制/全选报错文本。
+    // WantTextInput守卫不覆盖ReadOnly文本框(仅IME置位), 故须在此显式拦截。
+    if (hotreload::isErrorWindowFocused() && ctrl && !shift && !alt &&
+        (glfwKey == GLFW_KEY_C || glfwKey == GLFW_KEY_A)) {
+      if (glfwKey == GLFW_KEY_C)
+        hotreload::copyShortcut();
+      else
+        hotreload::selectAllShortcut();
+      continue;
+    }
+
     dbgPrint("[kbd-probe] edge glfw=%d vk=%X mods=%d wantText=%d\n", glfwKey,
              vk, mods, (int)ImGui::GetIO().WantTextInput); // #1818临时探针
 
