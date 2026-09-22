@@ -302,6 +302,65 @@ void cycleAbandon(unsigned long long seq) {
 // 全HIT重建; 在飞期间跳过本轮(dirty保留, 冷却后重试), owner落地即恢复。
 std::atomic<bool> s_partInflight{false};
 
+// #1990(风主"改shader热重载卡顿3次几十秒"): base形态程序集补编 + last-good
+// 快照推进(#1984)从换装周期移出, 延迟到空闲窗口执行。原inline实现使一次
+// 保存 = 注入版冷编(433KB cs_physics 实测~42s) + base版再冷编(~41s)两段
+// 背靠背驱动编译, 粒子模拟被驱动级互踩卡死多轮; base集只服务"下次启动
+// 秒显"(优化项, 非本轮换装所需) → 周期内只剩一次必要编译。快照推进不变式
+// 不变: 仍只在 base 成功后推进(见 runBaseSnapshotJob 的 version 守护)。
+constexpr double kBaseSnapIdleSec = 20.0;   // 最后一次换装完成→空闲阈值
+std::mutex s_baseMtx;
+double s_baseSnapAt = 0.0;                  // 0=未arm; >0=可执行时刻
+
+void armBaseSnapshot(double at) {
+    std::lock_guard<std::mutex> lk(s_baseMtx);
+    if (at > s_baseSnapAt || s_baseSnapAt <= 0.0) s_baseSnapAt = at;
+}
+
+// GL后台线程执行: base集补编 + 快照推进(带并发内容变化守护)
+void runBaseSnapshotJob() {
+    if (s_partInflight.load()) {
+        // 换装周期到达: 不抢驱动编译(避免重回两段背靠背互踩); 重arm稍后
+        // 重试 — 周期若为sig-skip(内容未变)不会自行arm, 不重arm则丢失收敛。
+        armBaseSnapshot(nowSec() + 5.0);
+        return;
+    }
+    unsigned v0 = shaderMgr::version();
+    if (particles::ParticleSystem::buildBaseProgramSet()) {
+        if (shaderMgr::version() != v0) {
+            // 编译期间有新派发(源码可能变了): 不推进快照防混合集, 稍后重试
+            armBaseSnapshot(nowSec() + 5.0);
+            return;
+        }
+        int snap = shaderMgr::snapshotLastGood();
+        if (snap > 0)
+            dbgPrint("[hot-reload] #1990 last-good快照已空闲收敛到最新源码(%d文件)\n",
+                     snap);
+    } else {
+        dbgPrint("[hot-reload] #1990 base程序集构建失败, 快照保持旧版(下次周期重试)\n");
+    }
+}
+
+// watcher线程(150ms)调用: 空闲窗口(无在飞换装+到期)派发base补编job
+void maybeRunBaseSnapshot(double now) {
+    {
+        std::lock_guard<std::mutex> lk(s_baseMtx);
+        if (s_baseSnapAt <= 0.0 || now < s_baseSnapAt) return;
+    }
+    if (s_partInflight.load()) return;   // 换装中: 不摘arm(完成时会顺延)
+#ifdef _WIN32
+    if (!(s_bgHglrc.load() && s_bgHwnd.load() && !s_glCtxFailed.load() &&
+          particles::particleRouteActive()))
+        return;   // 后台GL路由未就绪(legacy模式): 与旧inline路径同语义, 不补编
+#endif
+    {
+        std::lock_guard<std::mutex> lk(s_baseMtx);
+        s_baseSnapAt = 0.0;
+    }
+    dbgPrint("[hot-reload] #1990 空闲窗口: 后台补编base程序集+推进last-good快照\n");
+    postGlJob(runBaseSnapshotJob);
+}
+
 void dispatchParticles(unsigned long long seq) {
 #ifdef _WIN32
     // #8884(风主"1秒出鱼"): 启动静默期 — worker part1(JIT哑帧)完成前跳过
@@ -340,7 +399,7 @@ void dispatchParticles(unsigned long long seq) {
             }
             particles::ParticleSystem* sysArr[2] = {particles::g_particleSystem,
                                                     particles::g_particleSystemFS};
-            bool anyBuilt = false, anyFail = false;
+            bool anyBuilt = false, anyFail = false, anyRealProg = false;
             std::string firstErr;   // #8874: 首个失败系统具体错误(粘性cache)
             for (particles::ParticleSystem* sys : sysArr) {
                 if (!sys || !sys->isReady()) continue;
@@ -357,6 +416,8 @@ void dispatchParticles(unsigned long long seq) {
                         sys->adoptReloadProgs(z);
                     });
                 } else {
+                    if (n->physics)
+                        anyRealProg = true;   // #1990: 真实编译(sig-skip全handle=0)
                     particles::particleRunOnOwner([sys, n] {
                         sys->adoptReloadProgs(*n);
                     });
@@ -365,23 +426,14 @@ void dispatchParticles(unsigned long long seq) {
             // #8857: 失败按**组**上报一次(主/FS两系统同源编译, 逐系统上报
             // 会把"1组"虚报成"2组")
             if (anyFail) cycleReport(seq, "particles", false, firstErr);
-            // #1984(LKG收敛): 全部构建成功且源码可编译 → 后台补编 base 形态
-            // 程序集(内容寻址缓存落盘, 无注入时与上面构建同源全 HIT 零成本),
-            // 成功后把 last-good 快照推进到当前真实源码。根治"改shader后快照
-            // 永远停在旧版 → 每次启动先旧秒显再等12s后台换装, 用户中途观察/
-            // 退出=永远看到旧代码"的覆盖真实源码/热重载不可靠问题: 收敛后
-            // 下次启动 serve 即最新版直接秒显, 无换装等待窗口。失败不推进
-            // (下次启动自动重试, 不阻塞本轮换装)。
-            if (anyBuilt && !anyFail) {
-                if (particles::ParticleSystem::buildBaseProgramSet()) {
-                    int snap = shaderMgr::snapshotLastGood();
-                    if (snap > 0)
-                        dbgPrint("[hot-reload] #1984 last-good快照已收敛到最新源码(%d文件)\n",
-                                 snap);
-                } else {
-                    dbgPrint("[hot-reload] #1984 base程序集构建失败, 快照保持旧版(下次重试)\n");
-                }
-            }
+            // #1984→#1990(LKG收敛移出周期): 全部构建成功且**有真实编译**
+            // (sig-skip的注入守护重派发不算) → arm空闲base补编+快照推进
+            // (kBaseSnapIdleSec后, 见 maybeRunBaseSnapshot)。根治"改shader后
+            // 快照永远停在旧版 → 每次启动先旧秒显再等后台换装"的收敛问题,
+            // 同时把保存周期从两次背靠背大编译(注入版+base版, 实测各~42s)
+            // 缩减为一次必要编译。失败不arm(下次周期重试)。
+            if (anyBuilt && !anyFail && anyRealProg)
+                armBaseSnapshot(nowSec() + kBaseSnapIdleSec);
             if (!anyBuilt)   // 两系统都未就绪: 静默放弃(dirty保留重试)
                 cycleAbandon(seq);
             if (anyBuilt) {
@@ -958,6 +1010,7 @@ void watchLoop() {
         if (shaderMgr::pollEvents(files, groups) == 1)
             dispatchGroups(files, groups);
         extScan(now);
+        maybeRunBaseSnapshot(now);   // #1990: 空闲窗口补编base集+推进LKG快照
     }
 }
 
