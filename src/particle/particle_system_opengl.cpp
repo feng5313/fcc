@@ -582,12 +582,13 @@ bool ParticleSystem::init(int maxParticles) {
     // ---- 创建计数器SSBO ----
     // [0]=freeCount, [1]=aliveCount, [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
     // [70]=fwRing, [71..80]=fwKindAlive[10], [81]=maxLiveSlot, [82]=liveCount
-    // (历史dbgDust调试槽已删, #1797清理) → 正式字段共83个uint
+    // [83..86]=bio统计, [87]=废弃旧全局头鱼槽, [88..133]=每物种头鱼槽x46
+    // (内置0..9→[88..97], 动态speciesQ256..291→[98..133]), [134..135]留余量.
     // #1873修复: emitterAlive 32→64 — #1873R3发射器SSBO扩64时漏扩本表, 动态类型
-    // 36变体分组发射器 em≥32 越界写踩 fwSfx/fwRing = 每发射器配额门控失效超发。
+    // 36变体分组发射器 em≥32 越界写踩 fwSfx/fwRing = 配额门控失效超发。
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cntSnap[88]依赖, 不缩减)
+std::vector<uint32_t> counters(136, 0); // 136=头鱼槽46+余量(快照cntSnap[88]路径不动, 不缩减)
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -694,10 +695,11 @@ std::vector<uint32_t> counters(88, 0); // 88留余量(整块快照读取路径cn
     uint32_t initAlive[16] = {}; // 全零
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAlive), initAlive, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    // #1683: 2Hz统计异步读中转buffer (88 uint, 与counterSSBO同构; #1873同步扩容)
+    // #1683: 2Hz统计异步读中转buffer (136 uint, 与counterSSBO同构; #1873扩88→
+    // #学校头鱼槽[88..133]每物种一槽+余量2 → 136)
     glGenBuffers(1, &gpu_->counterReadSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterReadSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 88 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 136 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     // R3d(#8090): compact分类计数异步回读中转 [meshAlive,bbAlive,hailAlive,fishAlive]
     glGenBuffers(1, &gpu_->counterAliveReadSSBO);
@@ -1176,9 +1178,9 @@ void ParticleSystem::killAllParticles() {
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     maxParticles_ * sizeof(uint32_t), freeIndices.data());
 
-// 重置计数器: freeCount=maxParticles, 其余清零
+// 重置计数器: freeCount=maxParticles, 其余清零(含每物种头鱼槽[88..133])
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(88, 0);
+    std::vector<uint32_t> counters(136, 0);
     counters[0] = (uint32_t)maxParticles_;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     counters.size() * sizeof(uint32_t), counters.data());

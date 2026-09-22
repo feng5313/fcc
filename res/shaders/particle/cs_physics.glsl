@@ -33,7 +33,10 @@ layout(std430, binding = 2) coherent buffer Counters {
     uint bioBlocked;   // [84] #1915: 满格移动拒绝数(滑动/回退)
     uint bioEaten;     // [85] #1915: 被捕食消亡数(生态循环指标)
     uint bioSlotsPeak; // [86] #8832: 当前帧最大单鱼占用格数(atomicMax, 大鱼分段占用指标)
-    uint schoolHead;   // [87] 群游头鱼: 高11位=换届序号, 低21位=粒子idx+1. 0=无.
+    uint schoolHead;   // [87] (废弃, 保留兼容)旧全局头鱼槽. 现用[88..]每物种槽.
+    // [88..133] 每物种头鱼槽x46: 高11位=换届序号, 低21位=粒子idx+1. 0=无.
+    // 槽号=物种: 内置0..9, 动态10..45(=speciesQ-246). 全0=该物种无头鱼.
+    uint schoolHeads[46];
 };
 
 layout(std140) uniform Env {
@@ -334,19 +337,66 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         else
             st.z = (nd.z >= 0.0) ? steps : -steps;
     }
+    // 航点不得在正上/正下方30°锥内(逃离不经此函数): 竖直步长≤水平步长×√3.
+    if(st.z != 0){
+        float hxW = sqrt(float(st.x * st.x + st.y * st.y));
+        if(hxW < 0.75){
+            // 水平被取整抹零: 沿nd水平分量(无则随机)补一条水平步.
+            vec2 hW = nd.xy;
+            float hlW = length(hW);
+            if(hlW < 1e-4){
+                hW = vec2(cos(salt * 7.31), sin(salt * 7.31));
+                hlW = 1.0;
+            }
+            hW /= hlW;
+            if(abs(hW.x) >= abs(hW.y)) st.x = (hW.x >= 0.0) ? steps : -steps;
+            else                        st.y = (hW.y >= 0.0) ? steps : -steps;
+        }
+        hxW = sqrt(float(st.x * st.x + st.y * st.y));
+        float capW = 1.7320508 * hxW;
+        if(abs(float(st.z)) > capW)
+            st.z = (st.z > 0 ? 1 : -1) * max(int(capW), 1);
+    }
     ivec3 fwd = cc + st;
     bool crossed = fwd.x <= 0 || fwd.x >= 63 || fwd.y <= 0 || fwd.y >= 63
                 || fwd.z <= 0 || fwd.z >= 63;
     if(!crossed){
         int ciF = fwd.x + 64 * (fwd.y + 64 * fwd.z);
         vec3 ctrF = bioCellCenter(ciF);
-        if(!bioWpInside(ctrF, domCn, domExt, diskR)
-           || bioCellRim(fwd, domCn, domExt, diskR)
-           || (uWaterMaskActive > 0.5 && waterAt3(ctrF.xy) < 0.5))
+        // 按目标格中心实际仰角复核30°锥(鱼在格内偏心时步长裁剪仍可能进锥):
+        // 补水平步并去竖直步(同层目标水平距离≥2格, 必在锥外).
+        float dzF = ctrF.z - fromPos.z;
+        vec2 dhF = ctrF.xy - fromPos.xy;
+        if(abs(dzF) > 0.0 && dot(dhF, dhF) < dzF * dzF * 3.0){
+            vec2 hW2 = nd.xy;
+            float hlW2 = length(hW2);
+            if(hlW2 < 1e-4) hW2 = vec2(cos(salt * 7.31), sin(salt * 7.31));
+            else            hW2 /= hlW2;
+            if(abs(hW2.x) >= abs(hW2.y)) st.x = (hW2.x >= 0.0) ? steps : -steps;
+            else                          st.y = (hW2.y >= 0.0) ? steps : -steps;
+            st.z = 0;
+            fwd = cc + st;
+            crossed = fwd.x <= 0 || fwd.x >= 63 || fwd.y <= 0 || fwd.y >= 63
+                   || fwd.z <= 0 || fwd.z >= 63;
+            ciF = fwd.x + 64 * (fwd.y + 64 * fwd.z);
+            ctrF = bioCellCenter(ciF);
+        }
+        if(!crossed
+           && (!bioWpInside(ctrF, domCn, domExt, diskR)
+               || bioCellRim(fwd, domCn, domExt, diskR)
+               || (uWaterMaskActive > 0.5 && waterAt3(ctrF.xy) < 0.5)))
             crossed = true;
     }
     ivec3 use = crossed ? (cc - st) : fwd;
     use = ivec3(bioMirrorAxis(use.x), bioMirrorAxis(use.y), bioMirrorAxis(use.z));
+    // 镜像会折叠水平距离而保留竖直分量, 结果可能进30°锥: 拉回自身z层.
+    {
+        vec3 ctrU = bioCellCenter(use.x + 64 * (use.y + 64 * use.z));
+        float dzU = ctrU.z - fromPos.z;
+        vec2 dhU = ctrU.xy - fromPos.xy;
+        if(abs(dzU) > 0.0 && dot(dhU, dhU) < dzU * dzU * 3.0)
+            use.z = clamp(cc.z, 1, 62);
+    }
     for(int k = 0; k < 4; ++k){
         if(!bioCellRim(use, domCn, domExt, diskR)) break;
         int ciU = use.x + 64 * (use.y + 64 * use.z);
@@ -358,6 +408,15 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         else
             use.z += (inward.z >= 0.0) ? 1 : -1;
         use = ivec3(clamp(use.x, 1, 62), clamp(use.y, 1, 62), clamp(use.z, 1, 62));
+    }
+    // 终审: 边界内推可能又步回竖直, 仍进30°锥则拉回自身z层(dz=0必在锥外).
+    {
+        int ciE = use.x + 64 * (use.y + 64 * use.z);
+        vec3 ctrE = bioCellCenter(ciE);
+        float dzE = ctrE.z - fromPos.z;
+        vec2 dhE = ctrE.xy - fromPos.xy;
+        if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 3.0)
+            use.z = clamp(cc.z, 1, 62);
     }
     return use.x + 64 * (use.y + 64 * use.z);
 }
@@ -2909,14 +2968,22 @@ void main(){
                 anchorVelF = vec3(0.0);
             } else {
                 // 头鱼: 同种且本届. 死了换. 活着也按物种固定的 3~10 秒换一条.
+                // 每物种独立槽[88+slot]: 多种类同时各有头鱼, 互不干扰.
                 float termLen = mix(3.0, 10.0, fract(sin(float(bioSpecies) * 12.9898) * 43758.5453));
                 uint termNow = uint(floor(time / termLen)) & 2047u;
-                uint curH = schoolHead;
-                uint hid = curH & 0x1FFFFFu;
+                int shSlot = (bioSpecies <= 9)
+                           ? int(bioSpecies)
+                           : (bioSpecies >= 256 && bioSpecies <= 291
+                              ? int(bioSpecies - 246) : -1);
+                bool headOk = false;
+                bool amHead = false;
+                uint hid = 0u;
+                if(shSlot >= 0){
+                uint curH = schoolHeads[shSlot];
+                hid = curH & 0x1FFFFFu;
                 uint termBits = curH >> 21;
                 bool slotAlive = false;
                 bool speciesOk = false;
-                bool headOk = false;
                 if(hid > 0u && hid <= uint(uMaxParticlesPhys)){
                     Particle hq = particles[hid - 1u];
                     if(hq.velLife.w > 0.0){
@@ -2935,14 +3002,15 @@ void main(){
                     }
                 }
                 bool expired = slotAlive && speciesOk && (termBits != termNow);
-                if(!headOk && (!slotAlive || expired)){
+                bool stale = slotAlive && !speciesOk;   // 槽被异种占据: 无条件夺回
+                if(!headOk && (!slotAlive || expired || stale)){
                     // 有同伴时旧头鱼不连任. 只剩自己才续任.
                     bool outgoing = (hid == idx + 1u);
                     if(!outgoing || bioNSame < 1){
                         uint mine = (termNow << 21) | (idx + 1u);
-                        atomicCompSwap(schoolHead, curH, mine);
+                        atomicCompSwap(schoolHeads[shSlot], curH, mine);
                     }
-                    curH = schoolHead;
+                    curH = schoolHeads[shSlot];
                     hid = curH & 0x1FFFFFu;
                     if(hid > 0u && hid <= uint(uMaxParticlesPhys)){
                         if(hid == idx + 1u){
@@ -2967,7 +3035,8 @@ void main(){
                         }
                     }
                 }
-                bool amHead = headOk && (hid == idx + 1u);
+                } // shSlot >= 0
+                amHead = headOk && (hid == idx + 1u);
                 if(amHead) schoolAmHead = true;
                 // 邻格同种已入群: 入群, 目标=对方的目标. 不抄速度.
                 int nJ = 0;
@@ -3129,6 +3198,32 @@ void main(){
                     schoolToHead = true;
                     goalP = schoolHeadPos;
                     haveGoal = true;
+                } else if(uBioGrid.x > 0.5 && bioInGrid){
+                    // 本物种暂无头鱼(换届竞争帧): 自选航点巡游, 不站桩.
+                    float turnLenL = mix(3.0, 6.0, fract(sin(float(idx + 1u) * 17.13) * 43758.5453));
+                    uint turnIdL = uint(floor(time / max(turnLenL, 0.5)));
+                    bool haveWpL = p.extra3.x < -1.5;
+                    int ipL = haveWpL ? int(-p.extra3.x - 1.0 + 0.5) : 0;
+                    int turnL = haveWpL ? (ipL / 262144) : -1;
+                    int cellL = ipL - (ipL / 262144) * 262144;
+                    bool cellWpL = haveWpL && turnL >= 0 && turnL <= 15
+                                && cellL >= 0 && cellL < 262144;
+                    bool newTurnL = !cellWpL || (turnL != int(turnIdL & 15u));
+                    if(newTurnL){
+                        ivec3 ccL = ivec3(int(myCellBg & 63u),
+                                          int((myCellBg >> 6u) & 63u),
+                                          int((myCellBg >> 12u) & 63u));
+                        float saltL = float(turnIdL) * 12.9898 + seed * 78.233;
+                        int pickL = bioStepWp(ccL, vel, saltL, pos, boundsCnF, boundsExtF, diskWp);
+                        int packL = pickL + int(turnIdL & 15u) * 262144;
+                        p.extra3.x = -(float(packL) + 1.0);
+                        cellWpL = true;
+                        vec3 wpL = bioCellCenter(pickL);
+                        vec3 toNL = wpL - pos;
+                        if(length(toNL.xy) > 1.0)
+                            cruiseYaw = atan(-toNL.x, toNL.y);
+                    }
+                    if(cellWpL) cruiseLock = true;
                 }
                 if(schoolToHead && haveGoal){
                     vec3 toG = goalP - pos;
@@ -4452,7 +4547,7 @@ void main(){
             // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.
             if(velDirOkF && length(vel.xy) > 1.0){
                 float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
-                float wMax = 3.14159265 * length(vel) / (slowRef * 2.0);
+                float wMax = 3.14159265 * length(vel) / slowRef;
                 vec2 vxy = vel.xy;
                 float vl = length(vxy);
                 vec2 vn = vxy / vl;
@@ -4992,17 +5087,17 @@ void main(){
             }
             float ageK = smoothstep(0.25, 0.70, ageB);
             float bendTgtB = 0.0;
-            if(turnPhase >= 0.0 && abs(turnSignB) > 0.0){
-                // 弯曲跟实际执行的角速度: 没在转不弯, 转得慢弯得小.
-                // 总角随转角缩放, 小角度小弯.
-                float actB = clamp(turnOmegaF / 1.5708, 0.0, 1.0);
-                float totB = clamp(p.extra3.z / 1.8, 0.0, 1.0);
-                float ampB = 0.95 * totB * actB;
+            if(turnPhase >= 0.0 && abs(turnSignB) > 0.0 && turnOmegaF > 1e-3){
+                // 弯曲=转向弧度: 体轴弧角=曲率×体长=ω×L/v. 同弧度转弯, 头恒指速度.
+                float vlB = max(length(vel), 1.0);
+                float lenB = (fishBioLenF > 1.0) ? fishBioLenF : bioMyLen;
+                float bendEqB = turnOmegaF * lenB / vlB;
+                float ampB = min(bendEqB, 0.95);
                 if(turnPhase >= 0.5)
                     ampB *= 1.0 - smoothstep(0.50, 0.85, turnPhase);
                 bendTgtB = -turnSignB * ampB * swimB * ageK;
                 if(turnPhase >= 0.5)
-                    pitch = max(pitch, 1.25 + 0.6 * totB);
+                    pitch = max(pitch, 1.25 + 0.4 * min(bendEqB, 1.5));
             }
             float tauB = (turnPhase >= 0.5) ? 0.05 : 0.06;
             roll = roll + (bendTgtB - roll) * (1.0 - exp(-dtB / tauB));
@@ -5011,7 +5106,7 @@ void main(){
         if(uBioGrid.x > 0.5 && !fishStatic && length(vel) > 1.0){
             vec3 vDirN = normalize(vel);
             float slowRefN = max(baseNow * 1.5 * wobSp, 1.0);
-            float angMaxN = 3.14159265 * length(vel) / (slowRefN * 2.0) * max(dt, 1e-3);
+            float angMaxN = 3.14159265 * length(vel) / slowRefN * max(dt, 1e-3);
             float kTurnN = 1.0;
             if(bioThreatD < 1e8){
                 float urgN = clamp(1.0 - bioThreatD / max(2.0 * bioThreatLen, 1.0),
