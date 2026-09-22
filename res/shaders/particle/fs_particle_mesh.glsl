@@ -13,6 +13,7 @@ in vec3 vBitangentVS;  // 副切线(视图空间)
 in float vSplash;
 in vec3 vVel;
 in float vSeed;
+in float vFishFin;     // VS静止位姿鳍标, 插值>0.45视为鳍
 in float vAge;
 in float vInitLife;
 in vec2 vImpact;
@@ -2470,50 +2471,55 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 解剖站归一: 背鳍≈0.07-0.19=背色, 胸鳍≈0.65-0.86=腹色, 尾上叶0/下叶0.85,
     // 身体/鳍/尾同一back/belly公式(旧鳍走法线ny分支=割裂感根因)
     float vb=vB*1.17647;                 // vB/0.85
-    float koiBlobMask = 0.0;             // #1784R2f: 绯盘掩码(环境光保底提升豁免用)
-    // #1784R5(风主钦定): 红锦鲤(fsv2)绯盘=**预生成atlas噪音纹理塑形** —
-    // TEX_PERLIN(147,128²fBm灰度)双偏移采样做域扭曲(有机不规则斑形) +
-    // TEX_WORLEY_FLOW(158,128² 8×8 tileable Voronoi: r=F1/g=细胞壁强度)
-    // 细胞壁阈值侵蚀=真锦鲤绯盘块状缘; 斑位/大小/相位=vSeed hash出生完全随机;
-    // 3斑分层布点(u三层0.20/0.49/0.78±0.05)防全合并保白底, 纯红#ff0000(1,0,0)
+    float koiBlobMask = 0.0;             // 绯盘掩码: 环境光保底对红斑豁免
+    // 红锦鲤: 非全红时鳍/尾纯白(vFishFin, 不能用utag—背胸臀都在utag4).
+    // 红斑只铺鱼背, 块数/前后重心/沿体滑动随种子变; 约10%全身红(鳍也红).
     if(fsv==2 && vAtlasColor != 0){
-        uint hBase = uint(vSeed * 1048576.0);
-        float bestK = 0.0;
-        vec4 faPe = uAtlasUVs[147];
-        vec4 faWo = uAtlasUVs[158];
-        // mirror tile(Perlin 147非tileable): fract×2-1镜像循环槽内无缝;
-        // Worley(158)本身tileable → 直接fract无缝循环(槽padding 2px防跨缝)
-        vec2 tpP = abs(fract(vec2(uB*1.7, vb*1.1) + vSeed*7.3)*2.0 - 1.0);
-        vec2 tpQ = abs(fract(vec2(uB*1.7, vb*1.1) + vSeed*7.3 + 0.37)*2.0 - 1.0);
-        vec2 tpW = fract(vec2(uB*0.8, vb*0.5) + vSeed*4.7);
-        vec2 warp = vec2(texture(uTextureAtlas, vec3(mix(faPe.xy, faPe.zw, tpP), float(uAtlasPages[147]))).r,
-                         texture(uTextureAtlas, vec3(mix(faPe.xy, faPe.zw, tpQ), float(uAtlasPages[147]))).r) - 0.5;
-        float worF1 = texture(uTextureAtlas, vec3(mix(faWo.xy, faWo.zw, tpW), float(uAtlasPages[158]))).r;
-        for(int k2 = 0; k2 < 3; k2++){
-            uint hu = (hBase + uint(k2) * 2654435761u) * 2246822519u;
-            hu ^= hu >> 13;
-            float r1 = float((hu >> 8) & 0xFFu) / 255.0;
-            float r2 = float((hu >> 16) & 0xFFu) / 255.0;
-            float r3 = float((hu >> 24) & 0xFFu) / 255.0;
-            float pcu = 0.20 + 0.29 * float(k2) + 0.10 * (r1 - 0.5);
-            float pcv = 0.10 + 0.35 * r2;
-            float pr  = 0.13 + 0.06 * r3;
-            // Perlin域扭曲坐标warp(每鱼独立vSeed相位=斑形各异)
-            float dxK = uB - pcu + warp.x * 0.22;
-            float dyK = (vb - pcv + warp.y * 0.22) * 0.60;
-            // Worley F1细胞核场交集切割: F1>0.55(细胞外缘/壁区)处dK抬升 —
-            // 椭圆斑∩细胞核区=大块壁缘斑(细胞≈15%体长, kohaku块级; 旧g壁高频
-            // 全幅侵蚀=条码状实锤废弃)
-            float dK = sqrt(dxK*dxK + dyK*dyK) / pr;
-            dK += max(0.0, worF1 - 0.55) * 1.6;
-            // 实心核重映射: 62%半径内全红+外侧线性衰减=清晰缘大块绯
-            float dKc = (dK > 0.62) ? (dK - 0.62) * 2.6 : 0.0;
-            bestK = max(bestK, clamp(1.0 - dKc, 0.0, 1.0));
+        uint h = uint(vSeed * 1048576.0);
+        h ^= h >> 16; h *= 2246822519u; h ^= h >> 13;
+        h *= 3266489917u; h ^= h >> 16;
+        float blobK = 0.0;
+        bool koiFull = (h & 255u) < 26u;
+        bool finFrag = (vFishFin > 0.45) || (utag < 3.5);
+        if(koiFull){
+            blobK = 1.0;
+        } else if(isBodyU && !finFrag){
+            uint h2 = h * 2246822519u; h2 ^= h2 >> 13;
+            float slide = (float((h >> 8) & 255u) / 255.0 - 0.5) * 0.30;
+            float heavy = float((h >> 16) & 255u) / 255.0;
+            int nblob = (float((h >> 24) & 255u) / 255.0 < 0.55) ? 2 : 3;
+            float wob = sin(uB * (1.3 + float((h2 >> 8) & 255u) / 255.0 * 2.2)
+                          + float((h2 >> 16) & 255u) / 255.0 * 6.28318)
+                      * (0.06 + float((h2 >> 24) & 255u) / 255.0 * 0.10);
+            float bestK = 0.0;
+            for(int k2 = 0; k2 < 3; k2++){
+                if(k2 >= nblob) break;
+                uint bk = (h + uint(k2 + 1) * 2654435761u) * 2246822519u;
+                bk ^= bk >> 13;
+                float r1 = float((bk >> 8) & 255u) / 255.0;
+                float r2 = float((bk >> 16) & 255u) / 255.0;
+                float r3 = float((bk >> 24) & 255u) / 255.0;
+                float r4 = float(((bk * 3266489917u) >> 8) & 255u) / 255.0;
+                float s = (nblob == 3)
+                    ? ((k2 == 0) ? 0.24 : ((k2 == 1) ? 0.52 : 0.80))
+                    : ((k2 == 0) ? 0.30 : 0.70);
+                float endW = (s < 0.5) ? heavy : (1.0 - heavy);
+                float pcu = s + slide + (r1 - 0.5) * 0.10;
+                float pcv = r2 * 0.08;
+                float rx = 0.18 + r3 * 0.12 + endW * 0.06;
+                float ry = 0.38 + r4 * 0.14;
+                float dx = (uB - pcu) / rx + wob;
+                float dy = (vb - pcv) / ry;
+                float dK = sqrt(dx * dx + dy * dy);
+                bestK = max(bestK, 1.0 - smoothstep(0.70, 1.00, dK));
+            }
+            blobK = bestK * (1.0 - smoothstep(0.52, 0.70, vb));
         }
-        float blobK = pow(bestK, 1.15);   // 缘锐化配合实心核
+        if(isBodyU && !finFrag){
+            float eyeD = length(vec2((uB - 0.095) / 0.022, (vb - 0.432) / 0.052));
+            blobK *= smoothstep(0.72, 1.05, eyeD);
+        }
         koiBlobMask = blobK;
-        // #1800(风主#8413-6): albedo=纯红#ff0000(旧(0.78,0.05,0.025)正红偏暗);
-        // R2f环境光豁免防洗白; 观察色末端再锚定(见下方koiBlobMask重锚行)
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
     }
     // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段豁免本内置分支 —

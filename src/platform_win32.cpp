@@ -26,6 +26,8 @@
 #include <cstring>
 #include <cmath>
 #include <atomic>
+#include <mutex>
+#include <thread>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <windowsx.h>
@@ -322,13 +324,43 @@ static HRGN s_interactiveRgn = nullptr;  // 精确交互区域（不含阴影）
 static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
 
-// #1778-R3: 粒子warmup gate期间置true — SetWindowRgn的DWM合成会同步等GPU,
-// phys绑定工作(~2s)占用GPU时首次调用实测阻塞1.9s; gate解除后置false,
-// 区域变化帧自然补设(见updateWindowHitRegion尾部)
-// #1778-R6b(Z6b): v5前此gate为死代码(无调用者)=1.7s hit段卡死仍在; 改atomic
-// (Z6a收尾job在worker线程开关)并由调用方配合invalidateHitRegionCache强制补设
-static std::atomic<bool> s_hitRgnDeferred{false};
-void setHitRgnDeferred(bool deferred) { s_hitRgnDeferred.store(deferred); }
+// SetWindowRgn 的 DWM 同步会等 GPU. 着色器编译/phys 占着驱动时, 在主线程
+// 调用会把消息泵卡住(拖图、点其他程序都停). 区域本身始终是当前图片矩形
+// (含阴影/面板), 图片外穿透; 不扩成全屏.
+// 侧线程只负责这次调用: 主线程把最新区域交过来就返回, 拖动中的新位置覆盖
+// 尚未提交的那份, 避免排队一串过期矩形.
+static std::mutex s_rgnApplyMtx;
+static HRGN s_rgnPending = nullptr;
+static bool s_rgnApplying = false;
+
+static void hitRgnApplyLoop() {
+    for (;;) {
+        HRGN rgn = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(s_rgnApplyMtx);
+            rgn = s_rgnPending;
+            s_rgnPending = nullptr;
+            if (!rgn) { s_rgnApplying = false; return; }
+        }
+        if (!g_hwnd || !SetWindowRgn(g_hwnd, rgn, FALSE))
+            DeleteObject(rgn);
+    }
+}
+
+static void queueWindowRgn(HRGN targetRgn) {
+    bool start = false;
+    {
+        std::lock_guard<std::mutex> lk(s_rgnApplyMtx);
+        if (s_rgnPending) DeleteObject(s_rgnPending);
+        s_rgnPending = targetRgn;
+        if (!s_rgnApplying) { s_rgnApplying = true; start = true; }
+    }
+    if (start)
+        std::thread(hitRgnApplyLoop).detach();
+}
+
+// 旧路径用该标记跳过 SetWindowRgn, 拖图时裁剪停在旧矩形. 区域现已照常提交.
+void setHitRgnDeferred(bool) {}
 
 // #1778 Z6b: 使EqualRgn缓存失效 — gate期间跳过的SetWindowRgn在gate解除后
 // 若区域恰不再变化将被永久漏设(区域陈旧=鼠标穿透错位), 强制下一帧补设一次
@@ -617,16 +649,9 @@ void updateWindowHitRegion() {
         if (s_lastSetRgn) DeleteObject(s_lastSetRgn);
         s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
         CombineRgn(s_lastSetRgn, targetRgn, nullptr, RGN_COPY);
-        // #1778-R3: 粒子warmup锁期间延迟SetWindowRgn — phys dispatch提交后
-        // 驱动锁ctx做~2s绑定工作, SetWindowRgn的DWM合成同步等GPU → 首次调用
-        // 实测阻塞1.9s(帧时序hit段); gate期间跳过, s_lastSetRgn保持旧值,
-        // gate解除后首个变化帧自然补设(区域计算照常, 鼠标穿透判定用s_interactiveRgn不受影响)
-        if (!s_hitRgnDeferred) {
-            SetWindowRgn(g_hwnd, targetRgn, FALSE);
-        } else {
-            DeleteObject(targetRgn);
-            dbgPrint("[fcc] updateWindowHitRegion: SetWindowRgn延迟(粒子warmup锁期间)\n");
-        }
+        // 图片矩形(当前 offset/scale)交给侧线程. DWM 等 GPU 时主线程继续
+        // 收拖拽; 图片外区域不变, 仍可点到其他程序.
+        queueWindowRgn(targetRgn);
     }
 }
 
