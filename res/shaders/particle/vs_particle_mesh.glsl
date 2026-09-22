@@ -322,6 +322,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             fishAnchorAng = (cvwE > 0.5) ? 0.0
                           : (builtinFishE ? 1.5708 : 0.0);
             camEffAng = camPitchAng - fishAnchorAng;
+            // 水深: 俯视=Z(屏幕是XY, Z进屏). 侧视=Y(屏幕竖直, Z进屏).
+            // 侧视不绕X, 否则Y会旋进屏幕里, Z会变成屏幕竖直.
+            if(builtinFishE && abs(camPitchAng) < 0.55)
+                camEffAng = 0.0;
         }
         // === #1909(风主#8778): 视角=环绕相机(参照烟花) ===
         // 语义(风主钦定): 以场景中心(世界原点=屏心, z=0)为旋转中心、中心到相机
@@ -706,16 +710,21 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float swimPhase = particleData[base+23];
         float beatE = clamp(particleData[base+9], 0.0, 1.9);
         pitch = 0.0;   // base+9已是beatE, 通用pitch必须清零
-        // 内置霓虹脂鲤mesh按体轴几何变形(与鱼缸vs_type_deform同式).
-        // uvRaw外部mesh走注入, 不进这里.
-        if(meshInfo[ti].w == 0){
-            vec3 fsA = kFishScale[fsv];
+        // 体轴动画: 内置霓虹脂鲤与鱼缸uvRaw共用. uvRaw已归一化到全长0.432, 不叠kFishScale.
+        {
+            bool rawFish = (meshInfo[ti].w != 0);
+            vec3 fsA = rawFish ? vec3(1.0) : kFishScale[fsv];
             float sx = fsA.x, sy = fsA.y, sz = fsA.z;
-            // 霓虹脂鲤: soft 0.90, 标定sway 0.85, 胸鳍5.0Hz / 体波4.2Hz
-            // 面板vfxB默认0.60 → 标定幅度
+            // soft 0.90, 标定sway 0.85. 内置面板vfxB默认0.60; 鱼缸用发射器vfxB(1=标定).
             float softV = 0.90;
             float pectAmpV = mix(0.26, 0.55, softV) * 1.2;
             float effSwayV = min(clamp(uTypeVfx[6].y, 0.0, 1.5) * (0.85 / 0.60), 1.50);
+            if(rawFish){
+                effSwayV = 0.85;
+                int emSw = int(particleData[base+21]);
+                if(emSw >= 0 && emSw < uEmitterWindCount)
+                    effSwayV = clamp(emitters[emSw].velParams.y, 0.0, 1.5) * 0.85;
+            }
             // 悬停微摆 / 巡航 / 冲刺急转(beatE→1.9)满档
             float envT = mix(0.16, 0.81, smoothstep(0.12, 1.25, beatE))
                        * (1.0 + smoothstep(1.05, 1.90, beatE));
@@ -784,7 +793,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 }
             }
             mnorTrue = mnor;
-            // 转弯弯曲: roll=CS写入的体轴弧角, 吻端不动尾端满幅. 用完清零, 不再侧倾
+            // 转弯弯曲: roll=CS写入的体轴弧角, 头端不动尾端扫出弧线. 用完清零.
             float bendA = clamp(roll, -2.0944, 2.0944);
             roll = 0.0;
             if(abs(bendA) > 0.005){
@@ -1369,48 +1378,29 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rbit = vec3(rbx5, rbit.y, rbz5y);
     }
 
-    // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===
-    // CS写: rotation.w=EMA sin / angVel.x=EMA cos / angVel.w=当前yaw; 门限40/75
-    // #1762(#8314-5)旧"vel水平分量重投影"机制已在#1768重写时丢失(本注释曾
-    // 与实现脱节); #1802(风主#8416"出生后平移")改由CS侧yaw目标按视角混合
-    // z/y消费(俯视yawRaw=atan(-vx,vy)=头≡屏幕运动方向)承载严格对齐语义;
-    // VS直接用CS持久化yaw(25%EMA微调混合保持废除 — 该混合使mesh朝向偏离
-    // CS yaw=渲染与物理朝向不一致), pitch按全3D速度精确计算
-    // 正确性(平视 camPitchAng=0): yaw=atan(-vx,-vz)+pitch=atan(vy,|vxz|)
-    //   ⇒ 头(-Z)经Rx(pitch)Ry(yaw) = normalize(vel) 三维精确对齐 —— **侧视鱼缸
-    //   同样成立**(鱼缸发射器 viewAngle=0.5 → camPitchAng=0 → CS camPitchAngF
-    //   =0 → yawRaw=atan(-vx,-vz) 平视原语义)。故侧视朝向**无需任何扩展专用
-    //   shader 分支**: 扩展只需在 cs_fish_behavior 注入里把 yawVel 钉到屏幕速度
-    //   方向(侧视语义)即可, VS 内置本块自动给出三维精确姿态。
-    //   (#1873R4: 曾在此加过 tankFishFlag>0.5 的"鱼缸heading"专用块 + 本块
-    //     tankFishFlag<0.5 门控 — 该块只做Ry(yaw)不做Rx(pitch), 头恒无Y分量
-    //     =鱼上浮时头仍水平指屏侧(侧身平移观感), 且与CS侧yaw语义重复。已撤销。)
+    // 鱼头对齐速度. 相机俯仰在后面乘, 这里先把目标旋回去, 乘完仍等于速度.
     if(type==6u){
-        float spdHf = length(pVel.xz);
-        // #8314-5: pitch门控全3D速度 — 旧水平速度门控在垂直机动(跃水/俯冲,
-        // 水平速度低)时pitch归零=鱼水平姿态垂直移动的朝向失配; 门控保持全3D速度
-        // (垂直机动时全3D速度=垂直速度, 门限再高也不失配)。
-        // #8314-5: pitch门控全3D速度 — 旧水平速度门控在垂直机动(跃水/俯冲,
-        // 水平速度低)时pitch归零=鱼水平姿态垂直移动的朝向失配; 门控保持全3D速度
-        // (垂直机动时全3D速度=垂直速度, 门限再高也不失配)。
-        // #1873R6(风主#8801"移动/转向必须行为驱动"彻查): 门限(6,16)px/s落在
-        // 4K低速游走噪声带 — 瞬时速度噪声≠行为决策, trust过渡带内vy/vxz噪声
-        // 比→pitch满程跳=疯狂点头。门限(40,90): 噪声区(<40)归零。
-        // #1873R7d(#8806"疯狂点头"根治, 取代R7 CS-EMA方案—其槽位复用引发
-        // 倒游/晃动两连回归已撤销): **vy死区衰减**(无状态数学) — 点头能量
-        // 源=vy帧间抖动±3~8px/s(行为力平衡残余), atan比对数放大其影响;
-        // |vy|<8px/s视为悬停微扰按比例归零(真实上浮vy>20满幅), 连同(40,90)
-        // trust双重门控 → 噪声俯仰彻底抑制, 行为级垂直机动(跃水/下潜)保留。
-        // #1873R8(#8806"疯狂点头"+#8807"垂直移动身体水平"双解): 俯仰读
-        // **CS EMA状态**(base+18编码=pitchEMA-4.0, cs_physics鱼块写入,
-        // τ≈0.4s时间常数) — 与yaw全同构的行为级俯仰: 高频vy噪声(±30px/s
-        // 挤撞波动)被EMA滤除=点头灭; 行为级上浮/下潜0.4s惯性渐变跟随=
-        // 自然抬头低头。编码域守卫[-5.05,-2.95]: 未编码(-1本色首帧前)或
-        // 用户自定义色(hue≥0)的鱼 → 0水平(安全回退)。
-        // R7d3恒零方案经风主否定("垂直移动身体水平")已撤销。
-        float raw18F = particleData[base+18];
-        float pitchHF = (raw18F < -2.6 && raw18F > -6.0)
-                      ? clamp(raw18F + 4.0, -1.30, 1.30) : 0.0;
+        // 头(-Z)在乘完后面的相机俯仰后等于速度. 游动不读视角.
+        vec3 aimF = (length(pVel) > 1.0) ? normalize(pVel) : vec3(0.0, 0.0, -1.0);
+        float cCamF = cos(camPitchAng), sCamF = sin(camPitchAng);
+        aimF = vec3(aimF.x,
+                    aimF.y * cCamF + aimF.z * sCamF,
+                    -aimF.y * sCamF + aimF.z * cCamF);
+        float pitchHF = atan(aimF.y, max(length(aimF.xz), 1e-4));
+        float hxzF = length(aimF.xz);
+        float yawRaw = atan(-aimF.x, -aimF.z);
+        float yawHF = yawRaw;
+        // 侧视且几乎竖直: 水平分量是噪声, 沿用上次可靠的左右朝向.
+        if(abs(camPitchAng) < 0.55 && hxzF < 0.35){
+            float latS = particleData[base+11];
+            float latC = particleData[base+12];
+            vec2 lat = vec2(latS, latC);
+            if(dot(lat, lat) < 0.25) lat = vec2(0.0, 1.0);
+            else lat = normalize(lat);
+            float conf = smoothstep(0.06, 0.28, hxzF);
+            vec2 yv = mix(lat, vec2(sin(yawRaw), cos(yawRaw)), conf);
+            yawHF = atan(yv.x, yv.y);
+        }
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
         float rpz_xF = rp.y*psaF + rp.z*pcaF;
@@ -1423,11 +1413,6 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rnzT_xF = rnr.y*psaF + rnr.z*pcaF;
         rnr = vec3(rnr.x, rnyT_xF, rnzT_xF);
 
-        // Banking roll: CS已算roll=转弯倾角; 此处仅应用(Rz在通用块已乘mz,mx)
-        // Yaw: CS持久化朝向 — CS端#1802 yaw目标已按视角适配屏幕运动(严格对齐)
-        float yawCurF = particleData[base+15];
-        yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
-        float yawHF = yawCurF;
         float ycaF = cos(yawHF), ysaF = sin(yawHF);
         // #R9n63: 远侧眼剔除v2 — 眼quad法线局部(±1,0,0), 经yaw(ycaF,ysaF)+camPitch
         // (cca=cos(camPitchAng)≥0)旋转后z分量=∓ysaF*cca。相机在+Z侧(viewZ=cameraDist

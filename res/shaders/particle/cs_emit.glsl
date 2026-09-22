@@ -252,21 +252,8 @@ void main(){
             vec2 dwF3 = (mig9E && dot(e.windEnv.xy, e.windEnv.xy) > 0.01)
                       ? e.windEnv.xy : e.dirCone.xy;
             if(dot(dwF3, dwF3) > 0.01){
-                // 视角俯仰角 (与vs_particle_mesh/cs_physics同源公式)
-                // #1790R5(风主06:44): 水面鱼默认0纯俯视 (旧0.16废除, 三处同源统一)
-                float tCpF = clamp(e.viewParams.x, 0.0, 1.0);
-                if(e.viewParams.y > 0.5 && abs(e.viewParams.x - 0.5) < 0.001) tCpF = 0.0;
-                if(e.viewParams.w > 0.5) tCpF = 0.5;
-                float cpAF = (tCpF < 0.5) ? mix(1.5708, 0.0, tCpF * 2.0)
-                                          : mix(0.0, -1.5708, (tCpF - 0.5) * 2.0);
                 vec2 d2F3 = normalize(dwF3);
-                float vy3F = d2F3.y * cos(cpAF);
-                // #1778R6b: vy保底0.35→0.70 与cs_physics同步 (俯视穿越全速)
-                vy3F = (abs(d2F3.y) > 0.01)
-                     ? sign(d2F3.y) * max(abs(vy3F), 0.70 * abs(d2F3.y)) : 0.0;
-                // 逆水波风向穿越: 初速=cruiseDir3 + z深度扰动
-                dir = normalize(vec3(d2F3.x, vy3F,
-                                     -d2F3.y * sin(cpAF) + (rnd()-0.5)*0.35));
+                dir = normalize(vec3(d2F3, (rnd()-0.5)*0.35));
             } else {
                 // 回退: 旧水平横穿 (dirCone.xy未写入的兼容路径)
                 float dirXF = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
@@ -275,7 +262,7 @@ void main(){
             sp = max(sp, 40.0);
         } else if(sp > 0.5){
             float hAngF = rnd() * 6.28318;
-            dir = normalize(vec3(cos(hAngF), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
+            dir = normalize(vec3(cos(hAngF), sin(hAngF), (rnd()-0.5)*0.25));
             // #1955(风主16:41"前几秒鱼游向水面外/天空"瞬态根治): 出生初速
             // 朝场最近深水点±25°(窄扇保留个体差异; 旧版首试±60°宽扇含朝上
             // 分量=出生瞬间y冲到椭圆上方169px, 实测t=0即y65=水面外)。
@@ -289,12 +276,34 @@ void main(){
                 if(dwL > 1.0){
                     vec2 dwN = dwE / dwL;
                     float aW = atan(dwN.y, dwN.x) + (rnd() - 0.5) * 0.8727;
-                    dir = normalize(vec3(cos(aW), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
+                    dir = normalize(vec3(cos(aW), sin(aW), (rnd()-0.5)*0.25));
                     sp *= 0.5;
                 }
             }
         } else if(dot(dir, dir) < 0.01){
             dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: 头朝+X侧影
+        }
+        // 俯视屏面=xy. 出生点或初速朝屏幕外时, 收到屏内并转向内侧.
+        if(!aliasE && fishModeE != 3){
+            vec2 hhE = max(uWaterMaskScreen, vec2(64.0)) * 0.41;
+            if(any(greaterThan(abs(pos.xy), hhE)))
+                pos.xy = clamp(pos.xy, -hhE * 0.72, hhE * 0.72);
+            vec2 dxy = dir.xy;
+            float dl = length(dxy);
+            if(dl > 1e-4){
+                vec2 dn = dxy / dl;
+                float rxE = 1e5, ryE = 1e5;
+                if(dn.x > 1e-4) rxE = (hhE.x - pos.x) / dn.x;
+                else if(dn.x < -1e-4) rxE = (-hhE.x - pos.x) / dn.x;
+                if(dn.y > 1e-4) ryE = (hhE.y - pos.y) / dn.y;
+                else if(dn.y < -1e-4) ryE = (-hhE.y - pos.y) / dn.y;
+                if(min(rxE, ryE) < 160.0){
+                    vec2 inw = -pos.xy;
+                    float il = length(inw);
+                    dxy = (il > 8.0) ? normalize(mix(dn, inw / il, 0.85)) : -dn;
+                    dir = normalize(vec3(dxy, dir.z));
+                }
+            }
         }
     }
     vec3 vel=dir*sp;
@@ -519,13 +528,8 @@ void main(){
             // → 出生头向错90°; heading-first(R3)后错向出生=全群同向斜冲边缘。
             // EMA槽(irv/ipv)同步初始化为出生yaw的sin/cos → yaw状态机首帧
             // yawTgt≡yawCur零瞬态(旧EMA(0,0)起步, atan(0,0)=0伪目标)。
-            if(aliasE){
-                iyv = atan(-dir.x, -dir.z);            // 动态鱼锚0°(平视)
-                irv = sin(iyv); ipv = cos(iyv);
-            } else {
-                iyv = atan(-dir.x, dir.y);             // 内置鱼锚90°(俯视水面)
-                irv = sin(iyv); ipv = cos(iyv);
-            }
+            iyv = atan(-dir.x, dir.y);
+            irv = sin(iyv); ipv = cos(iyv);
             initPitch = 0.0;
             // 单鱼寿命长 (巡游持久); 群鱼略短保持循环流动性
             // #1778R7(风主#8358"无论寿命参数设为多少都是无限寿命"): 旧钳制
@@ -707,24 +711,6 @@ void main(){
         // (旧mode4圆盘/mode2底部盒出生=种群捆在发射域小团, 与洄游语义冲突)
         // #1873R3: 动态类型own-domain(v9=真实物种槽)豁免洄游重映射
         int fishModeS = (variant == 9u && !aliasE) ? 3 : emModeS;
-        // ★#1984(风主#9085): 内置鱼群侧视带出生z全域 — 侧视显示竖直=z(水深),
-        // 旧出生z仅±sz.z/2(全屏sizeZ=200→±100窄条=出生无深度随机, 实测dump
-        // 91/100集中中带)。z幅=max(sz.z, sz.y×0.7)→半幅0.35×sz.y与引擎侧
-        // z带(0.95×ext.y×0.92≈0.35×sz.y)精确匹配。有效va与cs_physics
-        // sideBltF/初速块L257同源(特写→0.5/水面鱼va≈0.5→俯视0); mode1/2/4
-        // 发射盒域=用户域不动; 洄游mode3恒向穿越不动; 动态鱼aliasE走注入链不动。
-        bool sideSpE = false;
-        float zBandE = 0.0;
-        {
-            float vaSe = clamp(e.viewParams.x, 0.0, 1.0);
-            if(e.viewParams.w > 0.5) vaSe = 0.5;
-            else if(e.viewParams.y > 0.5 && abs(vaSe - 0.5) < 0.001) vaSe = 0.0;
-            sideSpE = !aliasE && (fishModeS == 0 || fishModeS == 5)
-                   && vaSe > 0.3333 && vaSe < 0.6667;
-            zBandE = max(e.sizeDir.z, e.sizeDir.y * 0.7);
-        }
-        if(sideSpE)
-            pos.z = e.posShape.z + (rnd() - 0.5) * zBandE;
         // #8832: 出生预检参数 — 渲染全长近似(psize×spScale×1.75×pxS, 动态
         // alias类型spScale=9槽2.40同物理端clamp(shapeParam,0,9)) + 体轴(出生速度方向)
         float bioLenE = psize * bioSpScaleE(aliasE ? 9u : variant) * 1.75
@@ -826,9 +812,7 @@ void main(){
                 for(int tR = 0; tR < 6 && !born2; tR++){
                     pos.x = e.posShape.x + (rnd() - 0.5) * sx2;
                     pos.y = e.posShape.y + (rnd() - 0.5) * sy2;
-                    // #1984: 侧视带mode0/5重投z同源全域(sideSpE与首采样块同源)
-                    pos.z = e.posShape.z
-                          + (rnd() - 0.5) * (sideSpE ? zBandE : sz2);
+                    pos.z = e.posShape.z + (rnd() - 0.5) * sz2;
                     if(waterMaskAt(pos.xy) > 0.99){
                         waterHit2 = true;
                         if(!bioBirthBlocked(pos, bioFwdE, bioLenE)){ born2 = true; break; }
