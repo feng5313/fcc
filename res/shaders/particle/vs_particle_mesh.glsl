@@ -60,6 +60,7 @@ out vec3 vBitangentVS;  // 副切线(视图空间) — mesh Y方向经旋转
 out float vSplash;
 out vec3 vVel;          // 物理速度 → 体积平流
 out float vSeed;
+out float vFishFin;     // 内置鱼静止位姿鳍标(1=鳍/尾). 本mesh背/胸/臀与身体同utag, 不能靠UV分
 out float vAge;         // 1-lifeRatio
 out float vInitLife;    // initLife(秒) — 供FS计算固定时间淡入淡出
 out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
@@ -142,7 +143,7 @@ if(type==14u)return vec3(0.22,0.42,0.58);
 #include "common/noise.glsl"
 void main(){
 // #1667: per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
-vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0);
+vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0); vFishFin=0.0;
 // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
 int pi=int(meshIdx[gl_InstanceID]);
 // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
@@ -649,6 +650,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==6u){
+        // 静止位姿分鳍(缩放/行波之前). 现行fish2只剩utag0尾与utag4其余,
+        // 背鳍=脊柱上方薄片, 胸鳍=体侧外伸, 臀鳍=腹下薄片.
+        if(meshInfo[ti].w == 0){
+            if(muv.x < 1.0)
+                vFishFin = 1.0;
+            else if(abs(mpos.x) > 0.040 && mpos.z > -0.16 && mpos.z < -0.05)
+                vFishFin = 1.0;
+            else if(mpos.y > 0.050 && mpos.z > -0.06 && mpos.z < 0.08)
+                vFishFin = 1.0;
+            else if(mpos.y < -0.072 && mpos.z > -0.12 && mpos.z < 0.10)
+                vFishFin = 1.0;
+        }
         // === #1784 鱼群重构: 尾摆游动 + 身体波动 (变体=渲染物种texIdxF-62; 单chunk基础mesh) ===
         // UV分区: [0,1)尾鳍(上0-0.5/下0.5-1) [1,2)背鳍 [2,3)胸鳍 [3,4)腹鳍+二背+臀
         //         [4,5)身体(u内含沿体长t)

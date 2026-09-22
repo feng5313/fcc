@@ -77,7 +77,7 @@ void setResidentMode(bool enabled);
 /// 更新窗口交互区域 + 动态WS_EX_TRANSPARENT鼠标穿透
 void updateWindowHitRegion();
 
-/// #1778-R3: 粒子warmup gate期间延迟SetWindowRgn(DWM合成同步等GPU会阻塞~2s)
+/// 兼容旧调用. SetWindowRgn 已改到侧线程, 不再因该标记丢掉区域更新.
 void setHitRgnDeferred(bool deferred);
 
 /// #1778 Z6b: gate解除后强制下一帧补设SetWindowRgn(清EqualRgn缓存防漏设)
