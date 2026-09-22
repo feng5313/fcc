@@ -662,10 +662,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             else if(mpos.y < -0.072 && mpos.z > -0.12 && mpos.z < 0.10)
                 vFishFin = 1.0;
         }
-        // === #1784 鱼群重构: 尾摆游动 + 身体波动 (变体=渲染物种texIdxF-62; 单chunk基础mesh) ===
-        // UV分区: [0,1)尾鳍(上0-0.5/下0.5-1) [1,2)背鳍 [2,3)胸鳍 [3,4)腹鳍+二背+臀
-        //         [4,5)身体(u内含沿体长t)
-        // 渲染系: 头=-Z方向前进, X=左右侧扁, Y=背腹 → 游动波沿-Z传播
+        // 内置鱼群: 单chunk霓虹脂鲤mesh. 摆尾/胸鳍/弯曲按体轴几何做, 不按UV分区.
+        // 渲染系: 头=-Z, X=左右, Y=背腹
         // #1784: 全物种共享单chunk基础mesh(fish_mesh_data.h, 原小鱼群素材提取),
         //        物种体型差异=程序化皮肤+kFishScale非均匀缩放(缩放/拉长/加宽/压扁)
         int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(L372数组下标必须整型)
@@ -704,124 +702,107 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             }
         }
         bool glideFish = (swimHz < 0.02);       // 0=定帧展示外形(auto-test用)
-        float sway = clamp(uTypeVfx[6].y, 0.0, 1.5); // #1699R6h6: 尾摆幅度迁vfxB —
-                                                     // vfxC让位鼠标吸引(与昆虫/鸟同源, CS鼠标力块velParams.z)
-                                                     // (旧vfxC尾摆+无吸引滑条=风主#8039"鼠标吸引要显示在面板")
-        // #1762(#8314-2根治"莫名疯狂摆动"): 相位源换CS swimPhase累加器(base+23) —
-        // 旧 uTime*wFreq 中 wFreq随速度实时变化, 真实相位=∫wFreq·dt≠uTime*wFreq,
-        // 速度波动时相位误差∝运行时长(10分钟后微小频率漂移=整周期跳变=疯狂
-        // 摆尾实锤)。CS每帧swimPhase+=wFreq·dt严格积分连续, VS只读不再自积
+        // 相位=CS swimPhase积分; beatE=速比×转弯/逃离/掉头(rotation.y)
         float swimPhase = particleData[base+23];
-        // #1762(#8314-2彻底): 摆幅=尾摆能量beatE(CS计算经rotation.y/base+9槽位
-        // 传递; 鱼heading pitch由下方heading块从vel计算, 该槽位对鱼空闲恒0,
-        // CPU回读不涉及) — beatE=beat-glide驱动×速比^0.75×(1+转弯1.1+冲刺0.5):
-        // 加速/急转弯大幅摆尾, 滑翔段/近零速近乎收鳍(真鱼burst-and-glide;
-        // 风主钦定"摆动和游动行为关联, 只有加速、转弯才大幅摆动")。旧VS端
-        // kinF速度耦合+dYaw转弯差值两项废除 — 速度耦合不能表达glide收鳍
-        // (glide仍28%摆动=静鱼打水), dYaw项在#8314-5严格对齐后恒≡0失效
         float beatE = clamp(particleData[base+9], 0.0, 1.9);
-        pitch = 0.0;   // base+9槽位已复用为beatE — 通用pitch旋转必须清零
-        float swayEnvB = mix(0.05, 1.0, smoothstep(0.05, 0.80, beatE))
-                       * mix(1.0, 1.30, clamp(beatE - 1.0, 0.0, 0.9));
-        sway *= swayEnvB;
-        // #1869(风主): 小鱼(fsv5)摆尾幅度×0.5 — 小鱼体型小(swimHz 3.2最快
-        // +beatE机动满档), 同幅度观感摆动过猛; 频率保持(灵动节律不变, 只压幅)
-        if(fsv == 5) sway *= 0.5;
-        // #1873 鱼缸(风主): uvRaw来源(扩展用外部素材原生UV, 如fbx鱼缸)无内置
-        // UV分区语义(u∈[0,1)=尾/u∈[4,5)=身体...) — 内置分区驱动的变体(尾鳍
-        // 分支muv.x<1 / 身体行波tAlong=muv.x-4)对原生UV**语义全错**(尾摆会把
-        // 整鱼当尾鳍刚体旋转, 行波相位沿贴图u轴乱跳=摆尾动画与体长无关)。
-        // 故 uvRaw 网格跳过内置分区变形, 由 vs_type_deform 注入端按**几何**
-        // (mpos.z 体长轴) 自绘摆尾/鱼鳍动画(材质声明 uvRaw 见 ParticleMesh::uvRaw)。
-        if(!glideFish && meshInfo[ti].w == 0){
-            // --- 尾鳍整体摆动: 绕Y轴左右侧摆 (#1784: 删鳐翼拍/鲸豚俯仰分支, 全物种统一竖尾侧摆) ---
-            // #R9n69: rootZ按物种体长计算(新mesh尾根锚定t=0.965, y居中后渲染系z≈0.465len)
-            //         鳍根增益归零(根部=体表锚定点静止贴体, 摆幅沿弦向渐增)
-            // #1784: rootZTab=单chunk基础mesh尾根枢轴0.1747×kFishScale.z(体长缩放后)
-            if(muv.x < 1.0){
-                float rootZTab[10]=float[10](0.2883,0.2883,0.2481,0.2481,0.3232,0.2883,0.2883,0.2481,0.3232,0.3232);
-                float rootZ = rootZTab[fsv];
-                // R10c(#8234动画脱节续): 尾鳍摆动相位=身体行波尾端(tAlong≈0.97)
-                // 相位ωt+φ-2.33 — 旧驻波-1.2/-4.4残留全废; 尾鳍=尾柄行波的刚体
-                // 延伸(真鱼尾鳍近刚体+叶面微柔), 整叶同相位整体摆✓
-                // R10c: pitchDamp(俯视×0.25)删除 — 俯视=主验收视角, 尾鳍拍动
-                // 必须俯视全幅可见
-                // R12(A2根治): 尾摆幅度回归真鱼生物力学 — 旧0.55rad旋转+0.17刚体位移
-                // 双重叠加=尾尖横摆≈50%体长=风主"横向大幅晃动"实锤; 真鱼尾尖摆幅
-                // 10-20%BL。新: 旋转0.22rad(尖摆≈0.22×尾长)+刚体位移(与身体行波
-                // 尾端严格连续) → 总尖摆≈22-25%BL; #1784删群鱼×1.25加成(摆幅由
-                // per-species swimHz/sway区分, 加成导致集群摆幅失真)
-                float wagW = sin(swimPhase + phaseF - 2.33);
-                float angT = wagW * 0.22 * sway * mix(0.0, 1.0, pow(clamp(muv.y,0.0,1.0), 1.2));
-                float dz = mpos.z - rootZ;
-                // 位移幅度=身体行波tAlong=1端点(0.020+0.105=0.125×sway)严格一致
-                // (R12c: 旧0.17与新env 0.125失配=扇尾-尾柄11px错位间隙实锤)
-                float tailShift = wagW * 0.125 * sway;
-                // 鱼类: 尾鳍侧摆 (绕Y轴)
-                float ca2 = cos(angT), sa2 = sin(angT);
-                float nxA = ca2 * mpos.x + sa2 * dz;
-                float nzA = -sa2 * mpos.x + ca2 * dz;
-                mpos.x = nxA + tailShift;
-                mpos.z = rootZ + nzA;
-                mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
-                                      mnor.y,
-                                      mnor.x*sa2*0.4 + mnor.z*ca2));
-            } else {
-                // --- 身体行波: 侧向 (幅度头0→尾柄大) ---
-                // #1709 v26: u≥6为眼球网格顶点 — 钳回头部区(眼球随头不随尾摆)
-                float tBodyF = clamp(max(min(muv.x, 4.999), 4.001) - 4.0, 0.0, 1.0);
-                // #1762(风主#12:52钦定"把鱼尾鱼鳍和身体合并成一个mesh"): 鳍区
-                // (u∈[1,4))按解剖站ufrac取行波相位/幅度 — 鳍根与体表严格同步
-                // 运动。旧钳tAlong=0(头部刚体站)使体表行波时鳍根零位移→鳍-体
-                // 接缝持续撕裂错位+鳍面相对身体扭动="抹布"观感真根因。新u编码
-                // u=tag+tRoot(#8317), ufrac=鳍根解剖站=体表同站; 膜缘(v→1)沿
-                // 弦向×0.07小滞后=柔性膜随波弯曲(真鱼鳍膜)
-                float uvFrac = muv.x - floor(muv.x);
-                float tAlong = (muv.x >= 5.5) ? 0.10
-                             : (muv.x >= 1.0 && muv.x < 4.0)
-                               ? clamp(uvFrac - muv.y * 0.07, 0.0, 1.0)
-                               : tBodyF;
-                // #1699R9e(DEBUG28 sway=0对照实锤): 行波位移在俯视(无粒子内深度
-                // 测试)下每环台阶墙面光照=背脊梯形板锯齿。两重治理:
-                // 1) 幅度全局降标0.16→0.075(真鱼体波5-10%len, 旧16%过量)
-                // 2) 俯视时蛇形再衰减40%(尾鳍拍动保留动感, 侧视全幅)
-                // #1699R9l(风主连日指出的"贯穿全身等距竖条纹/模型破裂感"根治):
-                // 旧行波 sin(ωt-tAlong×4.4) 的空间频率项使相邻环位移差=台阶墙面,
-                // 41环等距明暗竖条纹(sw ay0对照实锤), 着色掩盖(ridgeD)治标不治本。
-                // R10c(A3风主#8039"大部分鱼游动完全没有身体摆动像个木棍"根治):
-                // Lighthill BCF行波 — ①真行波恢复空间频率项kSpatial=2.4rad(整身
-                // ≈0.75波长, 真鱼0.7-1.0波长); 旧"驻波"(全后段同相位)=整段刚体
-                // 平移零波动感=木棍观感直接根因。②幅度包络Carangiform: 头0.025→
-                // 尾0.17(真鱼体波5-17%len)。③删除俯视×0.25衰减 — 风主"以俯视图
-                // 为基准", 俯视是主验收视角, 衰减=俯视木棍直接根因。
-                // (旧竖条纹根因=4.4rad高空间频率×0.16幅度的环间位移台阶光照;
-                //  新2.4rad波长4.5环+法线解析倾斜=平滑波动光影无台阶)
-                // R12(A2): 幅度包络 0.025/0.145→0.020/0.105 — 尾端0.169=21%BL过大
-                // (真鱼尾柄侧摆10-20%BL上限; 与尾摆0.22rad叠加后总摆动回归真鱼量级)
-                // #1784物种表: 小型群游鱼(fsv0, 兼容槽5/6/8)全身参与波动(轻快灵动,
-                // envPow1.5头0.025); 其余(大鱼/锦鲤/鲑鱼)中间1.6头0.020
-                float envPowF = (fsv==0 || (fsv>=5 && fsv!=7 && fsv!=9)) ? 1.5 : 1.6;
-                float headEnvF = (fsv==0) ? 0.025 : 0.020;
-                float swayEnv = (headEnvF + 0.105 * pow(tAlong, envPowF)) * sway;
-                float wavePhase = swimPhase + phaseF - tAlong * 2.4;
-                mpos.x += sin(wavePhase) * swayEnv;
-                // #1762(#8314-2续): 转弯C形侧偏项废除 — dYawT/turnF在严格对齐
-                // (#8314-5 vel重投影)后恒≡0失效; 转弯大幅摆尾观感由beatE转弯
-                // 加成承担(CS端turnRate直接进beatE), banking roll给转弯方向感
-                // 行波法线解析倾斜 — 表面x=A(t)sin(ωt-k·t): ∂x/∂t=-A·k·cos(phase)
-                // 波峰波谷表面倾角±~20°(尾端) → 光影随波流动=活鱼感
-                // (旧驻波斜率恒0=法线不变=刚体平移光影=木棍)
-                float slopeW = -swayEnv * 2.4 * cos(wavePhase);
-                float cnW = cos(slopeW), snW = sin(slopeW);
-                mnor = normalize(vec3(mnor.x*cnW - mnor.z*snW,
-                                       mnor.y,
-                                       mnor.x*snW + mnor.z*cnW));
-                // #1762: 旧"鳍被动随流抖动"(弦向相位差波浪=抹布)与C形侧偏
-                // 均已废除 — 鳍区现走完整行波(上方tAlong=解剖站),
-                // 鳍=身体mesh一部分, 无任何独立鳍动画路径
+        pitch = 0.0;   // base+9已是beatE, 通用pitch必须清零
+        // 内置霓虹脂鲤mesh按体轴几何变形(与鱼缸vs_type_deform同式).
+        // uvRaw外部mesh走注入, 不进这里.
+        if(meshInfo[ti].w == 0){
+            vec3 fsA = kFishScale[fsv];
+            float sx = fsA.x, sy = fsA.y, sz = fsA.z;
+            // 霓虹脂鲤: soft 0.90, 标定sway 0.85, 胸鳍5.0Hz / 体波4.2Hz
+            // 面板vfxB默认0.60 → 标定幅度
+            float softV = 0.90;
+            float pectAmpV = mix(0.26, 0.55, softV) * 1.2;
+            float effSwayV = min(clamp(uTypeVfx[6].y, 0.0, 1.5) * (0.85 / 0.60), 1.50);
+            // 悬停微摆 / 巡航 / 冲刺急转(beatE→1.9)满档
+            float envT = mix(0.16, 0.81, smoothstep(0.12, 1.25, beatE))
+                       * (1.0 + smoothstep(1.05, 1.90, beatE));
+            float ph0T = swimPhase + phaseF;
+            // 体轴: 吻端zLo → 尾尖zHi. 系数是未缩放mesh, 乘物种缩放
+            float zLo = -0.216 * sz;
+            float zHi =  0.216 * sz;
+            float zSp = max(zHi - zLo, 0.01);
+            float pedZ = 0.118358 * sz;   // 尾鳍前缘, 与身体同一条行波
+            if(!glideFish){
+                float tT = clamp((mpos.z - zLo) / zSp, 0.0, 1.0);
+                vec3 opos = mpos;
+                float pedT = clamp((pedZ - zLo) / zSp, 0.0, 1.0);
+                float tGn = max(0.0, (tT - pedT) / max(1.0 - pedT, 1e-3));
+                // 屏上体长 Lpx=size*spScale*1.75*screenScale (size=10@1080:
+                // 小鱼≈18px 大鱼≈53px 鲑≈70px 锦鲤≈88px).
+                // 摆动集中在尾段: 巡航尾尖半幅0.18L, 体中约0.04L
+                float burstW = smoothstep(1.05, 1.70, beatE);
+                float ampPowV = mix(2.40, 1.90, burstW);
+                float effort = mix(0.35, 1.0, smoothstep(0.15, 0.85, beatE));
+                float aHead = 0.008;
+                float aTail = mix(0.18, 0.26, burstW);
+                float ampFrac = (aHead + (aTail - aHead) * pow(max(tT, 1e-4), ampPowV))
+                              * effort * (effSwayV / 0.85);
+                float ampT = ampFrac * zSp;
+                float kWaveV = mix(3.20, 3.80, burstW);
+                float phT = ph0T - tT * kWaveV - softV * tGn * 0.65;
+                mpos.x += sin(phT) * ampT;
+                mpos.z -= (0.025 / (sz * sz)) * (ampT * kWaveV) * (ampT * kWaveV)
+                        * max(mpos.z - zLo, 0.0);
+                // 胸鳍: 体侧外伸的低位鳍, 绕鳍根拍. 窗用变形前坐标
+                float pectZ0 = -0.130 * sz;
+                float pectZ1 = -0.078 * sz;
+                float bodyHW = 0.036 * sx;
+                float pectX = 0.0973 * sx;
+                float rootT = min(bodyHW * 1.05 + 0.004 * sx, 0.80 * pectX);
+                float zwT = smoothstep(pectZ0 - 0.009 * sz, pectZ0 + 0.009 * sz, opos.z)
+                          * (1.0 - smoothstep(pectZ1 - 0.009 * sz, pectZ1 + 0.009 * sz, opos.z));
+                float xwT = smoothstep(rootT, rootT + 0.06 * pectX, abs(opos.x));
+                float ywT = 1.0 - smoothstep(-0.030 * sy, -0.018 * sy, opos.y);
+                float finW = zwT * xwT * ywT;
+                if(finW > 0.001){
+                    float sideT = (opos.x >= 0.0) ? 1.0 : -1.0;
+                    float foldT = smoothstep(0.55, 1.45, beatE);   // 加速贴身
+                    float flT = sin(ph0T * (5.0 / 4.2) + (sideT > 0.0 ? 0.0 : 3.14159));
+                    float ampPT = pectAmpV * (0.34 + 0.46 * envT) * mix(1.0, 0.22, foldT);
+                    float aR = flT * ampPT;
+                    float cxC = sideT * rootT;
+                    float cyC = -0.050 * sy;
+                    float czC = (pectZ0 + pectZ1) * 0.5;
+                    // 绕Y前后划(俯视可见) + 绕Z上下拍(侧视可见)
+                    float cY = cos(aR), sY = sin(aR);
+                    float dx = mpos.x - cxC;
+                    float dz = mpos.z - czC;
+                    float x1 = cY * dx + sY * dz;
+                    float z1 = -sY * dx + cY * dz;
+                    float aZ = aR * 0.55;
+                    float cZ = cos(aZ), sZ = sin(aZ);
+                    float py2 = mpos.y - cyC;
+                    float x2 = cZ * x1 - sZ * py2;
+                    float y2 = sZ * x1 + cZ * py2;
+                    float foldK = 1.0 - 0.55 * foldT;
+                    mpos.x = mix(mpos.x, cxC + x2 * foldK, finW);
+                    mpos.y = mix(mpos.y, y2 + cyC, finW);
+                    mpos.z = mix(mpos.z, z1 + czC, finW);
+                }
             }
-            // #R9n45: 真实几何法线快照 — 遮挡判定(FS软件背面剔除)必须用真实法线
             mnorTrue = mnor;
+            // 转弯弯曲: roll=CS写入的体轴弧角, 吻端不动尾端满幅. 用完清零, 不再侧倾
+            float bendA = clamp(roll, -2.0944, 2.0944);
+            roll = 0.0;
+            if(abs(bendA) > 0.005){
+                float tBn = clamp((mpos.z - zLo) / zSp, 0.0, 1.0);
+                float thB = bendA * pow(max(tBn, 0.0), 1.35);
+                float cB = cos(thB), sB = sin(thB);
+                float dzB = mpos.z - zLo;
+                float nxB = cB * mpos.x + sB * dzB;
+                float nzB = -sB * mpos.x + cB * dzB;
+                mpos.x = nxB;
+                mpos.z = nzB + zLo;
+                float nNx = cB * mnor.x + sB * mnor.z;
+                float nNz = -sB * mnor.x + cB * mnor.z;
+                mnor = vec3(nNx, mnor.y, nNz);
+                float nTx = cB * mnorTrue.x + sB * mnorTrue.z;
+                float nTz = -sB * mnorTrue.x + cB * mnorTrue.z;
+                mnorTrue = vec3(nTx, mnorTrue.y, nTz);
+            }
         }
     }
 

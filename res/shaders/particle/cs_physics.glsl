@@ -4761,17 +4761,33 @@ void main(){
                 }
             }
 
-            // === Banking roll: 转弯倾斜 (飞鸟同构; 屏幕XY转向面, 物种增益bankG) ===
-            {
+            // 内置鱼群: roll=转弯时尾尖偏角. 直线航向修正不弯.
+            // ω*L/v 在大鱼上会把微小修正顶满, 身体定成死弯. 这里只认明显转向.
+            if(!aliasP){
+                float dtB = max(dt, 1e-3);
+                float omega = yawStepF / dtB;
+                float swimB = smoothstep(0.10, 0.25, length(vel) / max(maxSpdF, 1.0));
+                float turn01 = smoothstep(0.35, 1.40, abs(omega));
+                // 负号: 头沿当前航向指向转弯目标, 尾留在弯外侧. 尾尖最多约55°.
+                float bendTgtB = -sign(omega) * turn01 * 0.95 * swimB;
+                float ageB = p.extra3.x;
+                p.extra3.x = min(ageB + dtB, 3.0);
+                bendTgtB *= smoothstep(0.25, 0.70, ageB);
+                float bendPrevB = (p.extra2.z > 0.5) ? roll : bendTgtB;
+                p.extra2.z = 1.0;
+                float dBend = bendTgtB - bendPrevB;
+                bool growB = (bendTgtB * bendPrevB < 0.0)
+                          || (abs(bendTgtB) > abs(bendPrevB));
+                float kBend = growB ? (1.0 - exp(-dtB / 0.10))
+                                    : (1.0 - exp(-dtB / 0.16));
+                roll = bendPrevB + dBend * kBend;
+            } else {
                 float bankFF = 0.0;
                 float spdXYF = length(vel.xy);
                 if(spdXYF > 3.0 * pxS && distF > 10.0 * pxS){
                     vec2 vDirF = vel.xy / spdXYF;
                     vec2 tDirF = toTgtF.xy / max(distF, 1.0);
                     float crossFF = vDirF.x * tDirF.y - vDirF.y * tDirF.x;
-                    // #1873R7: 与yaw trust同构挂钩巡航 — 旧(8,20)px/s绝对值
-                    // 落噪声带: 低速vel.xy方向帧间翻转→crossFF翻转→roll抖动
-                    // (=身体侧倾来回跳, 朝向跳变观感组成之一, 非行为违规同治)
                     float trustF2 = smoothstep(maxSpdF * 0.35, maxSpdF * 0.70,
                                                spdXYF);
                     bankFF = clamp(crossFF * 1.2, -0.35, 0.35) * bankGF * trustF2;
