@@ -707,6 +707,24 @@ void main(){
         // (旧mode4圆盘/mode2底部盒出生=种群捆在发射域小团, 与洄游语义冲突)
         // #1873R3: 动态类型own-domain(v9=真实物种槽)豁免洄游重映射
         int fishModeS = (variant == 9u && !aliasE) ? 3 : emModeS;
+        // ★#1984(风主#9085): 内置鱼群侧视带出生z全域 — 侧视显示竖直=z(水深),
+        // 旧出生z仅±sz.z/2(全屏sizeZ=200→±100窄条=出生无深度随机, 实测dump
+        // 91/100集中中带)。z幅=max(sz.z, sz.y×0.7)→半幅0.35×sz.y与引擎侧
+        // z带(0.95×ext.y×0.92≈0.35×sz.y)精确匹配。有效va与cs_physics
+        // sideBltF/初速块L257同源(特写→0.5/水面鱼va≈0.5→俯视0); mode1/2/4
+        // 发射盒域=用户域不动; 洄游mode3恒向穿越不动; 动态鱼aliasE走注入链不动。
+        bool sideSpE = false;
+        float zBandE = 0.0;
+        {
+            float vaSe = clamp(e.viewParams.x, 0.0, 1.0);
+            if(e.viewParams.w > 0.5) vaSe = 0.5;
+            else if(e.viewParams.y > 0.5 && abs(vaSe - 0.5) < 0.001) vaSe = 0.0;
+            sideSpE = !aliasE && (fishModeS == 0 || fishModeS == 5)
+                   && vaSe > 0.3333 && vaSe < 0.6667;
+            zBandE = max(e.sizeDir.z, e.sizeDir.y * 0.7);
+        }
+        if(sideSpE)
+            pos.z = e.posShape.z + (rnd() - 0.5) * zBandE;
         // #8832: 出生预检参数 — 渲染全长近似(psize×spScale×1.75×pxS, 动态
         // alias类型spScale=9槽2.40同物理端clamp(shapeParam,0,9)) + 体轴(出生速度方向)
         float bioLenE = psize * bioSpScaleE(aliasE ? 9u : variant) * 1.75
@@ -808,7 +826,9 @@ void main(){
                 for(int tR = 0; tR < 6 && !born2; tR++){
                     pos.x = e.posShape.x + (rnd() - 0.5) * sx2;
                     pos.y = e.posShape.y + (rnd() - 0.5) * sy2;
-                    pos.z = e.posShape.z + (rnd() - 0.5) * sz2;
+                    // #1984: 侧视带mode0/5重投z同源全域(sideSpE与首采样块同源)
+                    pos.z = e.posShape.z
+                          + (rnd() - 0.5) * (sideSpE ? zBandE : sz2);
                     if(waterMaskAt(pos.xy) > 0.99){
                         waterHit2 = true;
                         if(!bioBirthBlocked(pos, bioFwdE, bioLenE)){ born2 = true; break; }

@@ -66,6 +66,13 @@ int forcePoll(std::vector<std::string>& changedRelPaths,
 /// 无生命周期问题。失败(文件缺失)返回 false。
 bool getSourceCopy(const char* relPath, const char* group, std::string& out);
 
+/// #1984(LKG收敛): base 形态源码拷贝 — 复制 entry 原文(展开#include, 不做
+/// Lua注入拼接)。快照 serve 时 init 所编即 base 形态; 热重载(注入版)构建
+/// 成功后用它预编 base 程序集(内容寻址缓存落盘), 快照才可安全推进到当前
+/// 真实源码 — 维持"快照内容必有过成功 base init ⇒ serve 必缓存热"不变式。
+/// 与 getSourceCopy 同线程语义; 失败(文件缺失)返回 false。
+bool getSourceCopyBase(const char* relPath, std::string& out);
+
 /// 全局内容版本: 每次任一文件内容实际变化 +1。子系统可用它做代数比对
 /// (如 dx11_ripples 的 shaderGen)。
 unsigned version();

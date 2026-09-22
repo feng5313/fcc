@@ -759,6 +759,15 @@ public:
     /// 置 lastReloadOk_=false + 编译错误。n 内对象所有权转移(成功)或自清(失败)。
     void adoptReloadProgs(ReloadProgs& n);
 
+    /// #1984(LKG收敛): base 形态程序集构建(静态, 不依赖系统实例状态) — 用
+    /// getSourceCopyBase 的源码(无注入拼接)构建全量粒子程序(核心8+render+
+    /// mesh+rain+ripple, 覆盖 serve 窗口内全部可能懒加载形态)。已编内容
+    /// 寻址缓存全 HIT 零成本。成功 ⇒ 快照可安全推进到当前真实源码(下次
+    /// 启动 serve 即最新版秒显直达, 免"旧秒显→后台12s冷编→换装"窗口)。
+    /// 须持共享 GL context 线程调用(热重载 bg GL 线程)。失败返回 false
+    /// (快照不推进, 下次启动自动重试)。
+    static bool buildBaseProgramSet();
+
     /// #1776: 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
     void ensureRippleSim();

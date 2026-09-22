@@ -753,6 +753,11 @@ void main(){
     vec3 fishMouseW3 = vec3(0.0, 0.0, -1e9);
     vec3 fishSteerDirW3 = vec3(0.0);   // 世界系3D期望行进向(与fishSteerDir2平行)
     float fishCamEff = 0.0;            // 鱼缸相机环绕角θ−锚(=0侧视恒等)
+    // ★#1984: 内置鱼群(type6,!aliasP)显示面旋转角Δ'=θ−锚90°(俯视≈0恒等,
+    // 侧视va0.5→−90°: 显示面=(x,z), 世界y=不可见纵深) — 鼠标检测/穿掠航向/
+    // 驱离散开目标/群锚点导向经此映射到显示面(显示面T_Δ'与#8854鱼缸链同构;
+    // 旧锚面2D管道把鼠标投影到鱼自身视深→方向y分量≡0=侧视只沿x交互的根源)
+    float fishViewD6 = 0.0;
     float fishO3 = 0.0;                // 游离距离=3~8身长(R14夺食状态机)
     float fishDm3 = 0.0;               // R14: 鱼-鼠标3D实距(消费块目标距离)
     float fishOrbC13 = 0.0;            // R14: 游离权重0接近/1游离(连续场)
@@ -797,6 +802,12 @@ void main(){
                     fishMouseW3 = vec3(uMouse.x,
                                        uMouse.y*cdW3 + zvW3*sdW3,
                                       -uMouse.y*sdW3 + zvW3*cdW3);
+                } else if(type == 6u){
+                    // ★#1984: 内置鱼=显示面2D管道 — 检测/方向直接在屏幕面
+                    // (任意视角正确); 俯视Δ'≈0时mousePos=uMouse.xy与旧锚面
+                    // 补偿恒等(零回归), 鸟/昆虫(锚0°)保持原补偿路径。
+                    fishViewD6 = dVc;
+                    mousePos = uMouse.xy;
                 } else if(abs(dVc) > 1e-5){
                     float cdVc = cos(dVc), sdVc = sin(dVc);
                     float zVv = pos.y*sdVc + pos.z*cdVc;    // 本粒子视深=[Rx(Δ)pos].z
@@ -855,6 +866,14 @@ void main(){
             toMouse = vec2(uMouse.x - pos.x, uMouse.y - syW3);
             dist = length(toMouse);
         }
+        // ★#1984: 内置鱼(type6)检测域=屏幕投影(与#8854鱼缸同式) — 鱼显示
+        // 竖直=[Rx(Δ')pos].y, 侧视=z分量直达(旧锚面管道视深塌缩=侧视dist
+        // 只剩水平差, 光标正上下方鱼dist≈0误交互/远处同高鱼误进圈)
+        else if(type == 6u && abs(fishViewD6) > 1e-5){
+            float syD6 = pos.y*cos(fishViewD6) - pos.z*sin(fishViewD6);
+            toMouse = vec2(uMouse.x - pos.x, uMouse.y - syD6);
+            dist = length(toMouse);
+        }
 
         // 影响半径: |attract| × 图片宽度/2
         // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
@@ -896,8 +915,8 @@ void main(){
         if(type == 6u && attract > 0.0){
             int fsvM = clamp(int(shapeParam + 0.5), 0, 9);
             float spScL = (fsvM == 0 || fsvM == 5) ? 1.00
-                        : (fsvM == 1 || fsvM == 6) ? 2.60
-                        : (fsvM == 4 || fsvM == 8 || fsvM == 9) ? 2.40 : 2.20;
+                         : (fsvM == 1 || fsvM == 6) ? 3.00
+                         : (fsvM == 4 || fsvM == 8 || fsvM == 9) ? 4.00 : 5.00;
             // 每循环hash: floor(time·0.16+seed)为循环号, 末15%淡入下一循环
             // (无状态纯函数; 鱼类航段hash同法)
             float tcI = time * 0.16 + seed * 7.13;
@@ -1030,6 +1049,26 @@ void main(){
                     } else {
                     // ...(内置鱼群锚90°: 锚系xy=水面全向, 2D管道语义本正确)...
                     vec2 h2 = vec2(-sin(yawVel), cos(yawVel));
+                    // ★#1984: type6非俯视(Δ'≠0)航向源转显示面 — 锚系az(x,y)
+                    // +pitchEMA(z仰角, typeColor.z槽R14同式解码)重建3D航向后
+                    // 投影屏幕面; 俯视Δ'≈0归一化后≡原h2(cosP约去)零回归。
+                    // 侧视Δ'=−90°: 显示航向=(vx,vz)/|·| — 竖直穿掠可达(旧锚面
+                    // h2的y=不可见纵深=穿掠平面恒水平=侧视只在鼠标水平线上梭)。
+                    if(abs(fishViewD6) > 1e-4){
+                        float rawH2 = p.typeColor.z;
+                        float pH2 = (rawH2 < -2.6 && rawH2 > -6.0)
+                                  ? clamp(rawH2 + 4.0, -1.30, 1.30) : 0.0;
+                        float cPH2 = cos(pH2);
+                        vec3 h3H2 = vec3(-sin(yawVel) * cPH2,
+                                         cos(yawVel) * cPH2,
+                                         sin(pH2));
+                        h2 = vec2(h3H2.x,
+                                  h3H2.y * cos(fishViewD6)
+                                - h3H2.z * sin(fishViewD6));
+                        float h2L6 = length(h2);
+                        h2 = (h2L6 > 1e-3) ? h2 / h2L6
+                                           : vec2(-sin(yawVel), cos(yawVel));
+                    }
                     // #1871: 掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ)·O3 —
                     // 目标恒在航向侧前方(冲刺为主体), δ每循环hash(±28~63°)
                     // 使穿掠线方向随机漂移。
@@ -2099,7 +2138,7 @@ void main(){
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
         // #1873R3 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —
         // 统一fsv=9 与VS端(动态槽段→clamp(texIdx-62,0,9)=9)及前轮type6动态槽
-        // 实测观感完全一致: spScF2=2.40==SPSCALE[10]渲染体长/slopeMax0.50/
+        // 实测观感完全一致: spScF2==SPSCALE[10]渲染体长(#9092前=2.40)/slopeMax0.50/
         // 纺锤群形; 物种差异由@LUA_INJECT:cs_fish_params注入(tankBeh表按
         // shapeParam原始变体号索引)+cs_fish_behavior角色行为承担。
         if(aliasP) fsv = 9;
@@ -2146,6 +2185,25 @@ void main(){
                 bool builtinAnchorF = !aliasP;   // 原始type=6内置鱼群(默认va=0俯视)
                 camPitchAngF = (builtinAnchorF && !showAnchorF) ? 1.5708 : 0.0;
                 viewCosF = cos(camPitchAngF);
+            }
+        }
+        // ★#1984(风主#9085内置鱼群侧视"中带聚集+左右横游"根治): 内置鱼群(锚90°
+        // 水世界系)侧视带标志 — 有效va与VS显示决策同源(cs_emit L257同式: 特写→
+        // 0.5平视/水面鱼va≈0.5→俯视0覆盖/其余原值), 侧视带=(1/3,2/3)(与R29b kZ
+        // 带同源: va=1/3↔θ=30°)。带内显示面=(x,z): Rx(θ−锚)=Rx(−90°) ⇒ 屏幕
+        // 竖直=世界z(水深), 世界y=不可见纵深 — 而行为系统为俯视标定(巡游面
+        // (x,y)/z窄深带640px/出生z±100), 侧视时可见竖直被压成中带窄条+航向
+        // y分量不可见=纯横游。下游: z域扩展(L2328块)/zAltF带同构(L2709块)。
+        // 俯仰视(带外)/水面鱼覆盖/动态鱼缸aliasP恒false(走R29b链)零改动。
+        bool sideBltF = false;
+        {
+            int emIdSb = int(p.extra.y);
+            if(emIdSb >= 0 && emIdSb < uEmitterWindCount){
+                float vaSb = clamp(emitters[emIdSb].viewParams.x, 0.0, 1.0);
+                if(emitters[emIdSb].viewParams.w > 0.5) vaSb = 0.5;
+                else if(emitters[emIdSb].viewParams.y > 0.5
+                        && abs(vaSb - 0.5) < 0.001) vaSb = 0.0;
+                sideBltF = !aliasP && (vaSb > 0.3333 && vaSb < 0.6667);
             }
         }
 
@@ -2328,6 +2386,13 @@ void main(){
         if(aliasP && fishModeF != 1 && fishModeF != 2 && fishModeF != 4){
             boundsExtF.z = max(boundsExtF.z, boundsExtF.y * 0.95);
         }
+        // ★#1984: 内置鱼群侧视带同构扩z — 侧视显示竖直=z(水深), 旧FS默认
+        // ext.z=640(54%屏高)把全屏鱼压成中带横游(实测dump z∈[-640,443]);
+        // 扩到ext.y同级(≈74%屏高竖直巡游域, 与#8857 aliasP同标定)。俯仰视
+        // (sideBltF=false零改动)/mode1/2/4(发射盒域=用户域)/aliasP(R29b链)不动。
+        else if(sideBltF && fishModeF != 1 && fishModeF != 2 && fishModeF != 4){
+            boundsExtF.z = max(boundsExtF.z, boundsExtF.y * 0.95);
+        }
         // 顶部/底部: 游动范围=发射盒
         if(fishModeF==1 || fishModeF==2){
             int emIdB = int(p.extra.y);
@@ -2443,8 +2508,8 @@ void main(){
         int bioThreatSlots = 0;                          // #1929: 最近捕食者槽位
         if(uBioGrid.x > 0.5){
             float spScBg = (fsv == 0 || fsv == 5) ? 1.00
-                         : (fsv == 1 || fsv == 6) ? 2.60
-                         : (fsv == 4 || fsv == 8 || fsv == 9) ? 2.40 : 2.20;
+                          : (fsv == 1 || fsv == 6) ? 3.00
+                          : (fsv == 4 || fsv == 8 || fsv == 9) ? 4.00 : 5.00;
             bioMyLen = (fishBioLenF > 0.0) ? fishBioLenF
                      : max(size * spScBg * 1.75 * pxS, 1.0);
             bioMySlots = bioTotalOf(bioMyLen);
@@ -2592,7 +2657,14 @@ void main(){
                 float slopeMaxF = (fsv==2 || fsv==3) ? 0.35
                                 : (fsv==1) ? 0.30 : 0.50;  // 物种俯仰极限(水动力好)
                 // 航路点水平面按锚系: 锚90°=xy, 锚0°=xz(与yaw公式同系)
-                bool lvWF = abs(sin(camPitchAngF)) > 0.5;
+                // ★#1984: type6侧视带(lvWF6)巡游面切显示面(x,z) — 侧视显示
+                // 竖直=世界z(水深), 巡游航向(x,z)全向自由(±turnMax+18%大转向
+                // +慢变绝对航向锚)承载屏幕竖直游动; yAltF带→dyLegF→俯仰phW=
+                // 不可见纵深潜泳(近大远小层次); dzLegF=0(z由航向承载无双重
+                // 驱动)。俯视(lvWF6=false)原xy面零回归。yaw/pitch锚系状态机
+                // 不变: z运动→pitch俯仰(kPitE up=vz), 任意视角刚体一致。
+                bool lvWF6 = sideBltF;
+                bool lvWF = (abs(sin(camPitchAngF)) > 0.5) && !lvWF6;
                 vec2 vXYF = lvWF ? vel.xy : vel.xz;
                 float hLenF = length(vXYF);
                 // #1873会话21(#8773/#8774"所有鱼原地疯狂抖动"根治): 航向基换阈
@@ -2653,7 +2725,7 @@ void main(){
                 // 垂直航向分量语义不同不触碰)/特写/非鱼。锚系其余消费
                 // (vXYF/yaw/vmin/鼠标anchorVc)零改动。
                 float kZR29 = 1.0;   // R29b侧视带z收缩系数(下方dzLegF同源消费)
-                if(!lvWF){
+                if(!lvWF && !lvWF6){
                     int emIdR29 = int(p.extra.y);
                     if(emIdR29 >= 0 && emIdR29 < uEmitterWindCount){
                         float vaR29 = clamp(emitters[emIdR29].viewParams.x,
@@ -2723,6 +2795,10 @@ void main(){
                 // #1940R29b: 深度带回归z偏移同源收缩(与上方hRotF航段z同一kZ,
                 // 语义见该块注释) — 侧视带内z=不可见纵深, 航段与回归统一温和化。
                 dzLegF *= kZR29;
+                // ★#1984: type6侧视带(lvWF6) — z=显示竖直已由巡游航向(hRotF.y
+                // 在(x,z)面全向自由)承载, 深度带回归置零: 无双重驱动=航向自由
+                // 不被带目标拉偏(所有方向无压制), 俯仰phW只承载y纵深潜泳。
+                if(lvWF6) dzLegF = 0.0;
                 if(lvWF){
                     targetF = pos + vec3(hRotF.x*legLenF, dyTotF, dzLegF);
                 } else {
@@ -2800,20 +2876,36 @@ void main(){
             float ratio2F = 0.618034;                 // 黄金比: 路径非重复游走
             float wY2F = wAncF * ratio2F;
             float thYF = time * wY2F + flockSeed * 2.9;
-            float ayF = sin(thYF) * RyF;
-            float avyF = cos(thYF) * RyF * wY2F;      // y解析导数(恒速锚架构)
-            float zWobF = sin(time * wAncF * 0.37 + flockSeed * 3.7) * boundsExtF.z * 0.12;
+            // ★#1984: type6侧视带(sideBltF)锚点显示面镜像 — 显示面=(x,z):
+            // z(屏幕竖直/水深)升格黄金比副频Lissajous(与x构成显示平面永不
+            // 重复游走), y(不可见纵深)降级慢正弦+微幅波(原z角色); 幅度保持
+            // 各自轴(RzF已含#1984 z域扩展)。俯视(sideBltF=false)原语义零回归。
+            float ySecF = sideBltF ? sin(thF) * RyF : sin(thYF) * RyF;
+            float ySecVF = sideBltF ? cos(thF) * RyF * wAncF
+                                    : cos(thYF) * RyF * wY2F;
+            float zSecF = sideBltF ? sin(thYF) * RzF : sin(thF) * RzF;
+            float zSecVF = sideBltF ? cos(thYF) * RzF * wY2F
+                                    : cos(thF) * RzF * wAncF;
+            float yWobF = sideBltF
+                ? sin(time * wAncF * 0.37 + flockSeed * 3.7) * boundsExtF.y * 0.12
+                : 0.0;
+            float yWobVF = sideBltF
+                ? cos(time * wAncF * 0.37 + flockSeed * 3.7)
+                  * boundsExtF.y * 0.12 * (wAncF * 0.37) : 0.0;
+            float zWobF = sideBltF ? 0.0
+                : sin(time * wAncF * 0.37 + flockSeed * 3.7) * boundsExtF.z * 0.12;
+            float zWobVF = sideBltF ? 0.0
+                : cos(time * wAncF * 0.37 + flockSeed * 3.7)
+                  * boundsExtF.z * 0.12 * (wAncF * 0.37);
             anchorF = schoolShow
                 ? vec3(boundsCnF.x, boundsCnF.y, boundsCnF.z)
                 : vec3(ancC11.x + cos(thF)*RxF,
-                       ancC11.y + ayF,
-                       boundsCnF.z + sin(thF)*RzF + zWobF);
+                       ancC11.y + ySecF + yWobF,
+                       boundsCnF.z + zSecF + zWobF);
             anchorVelF = schoolShow ? vec3(0.0)
                 : vec3(-sin(thF)*RxF*wAncF,
-                       avyF,
-                       cos(thF)*RzF*wAncF
-                     + cos(time * wAncF * 0.37 + flockSeed * 3.7)
-                       * boundsExtF.z * 0.12 * (wAncF * 0.37));
+                       ySecVF + yWobVF,
+                       zSecVF + zWobVF);
 
             // === #1790R4(风主#8400/#8402): 群锚点鼠标统一导向(行为目标级) ===
             // 锚点=群的家基地: 旧版锚点无视鼠标 — 驱散时槽位弹簧把躲开的
@@ -2830,16 +2922,30 @@ void main(){
                            * (uBoundsMax.x - uBoundsMin.x) * 0.5
                            * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
                            * uMouseRadiusScale.x;
-                vec2 aDv = fishMouseCpS - anchorF.xy;   // #1909R2b: 视补偿鼠标
+                // ★#1984: type6显示面锚点导向 — 锚点屏幕投影(x,[RxΔ']y)与
+                // 光标比较, 推力经T_Δ'映射回世界(侧视竖直分量→z=屏幕竖直,
+                // 整群上下让位可达); 俯视Δ'≈0与原anchorF.xy路径恒等。
+                bool disp6A = !aliasP && abs(fishViewD6) > 1e-4;
+                float cD6A = cos(fishViewD6), sD6A = sin(fishViewD6);
+                vec2 anchP6 = disp6A
+                    ? vec2(anchorF.x, anchorF.y * cD6A - anchorF.z * sD6A)
+                    : anchorF.xy;
+                vec2 aDv = fishMouseCpS - anchP6;   // #1909R2b: 视补偿鼠标
                 float aD = length(aDv);
                 if(aD > 1.0){
                     if(fishMouseAttract > 0.0){
                         float pullA = clamp(1.0 - aD / max(RAnc * 1.6, 1.0),
                                             0.0, 1.0);
-                        anchorF.xy += aDv * (0.6 * pullA);
+                        vec3 push6 = disp6A
+                            ? vec3(aDv.x, aDv.y * cD6A, -aDv.y * sD6A)
+                            : vec3(aDv, 0.0);
+                        anchorF += push6 * (0.6 * pullA);
                     } else {
                         float pushA = max(0.0, RAnc * 1.5 - aD);
-                        anchorF.xy -= (aDv / aD) * pushA;
+                        vec3 push6 = disp6A
+                            ? vec3(aDv.x, aDv.y * cD6A, -aDv.y * sD6A)
+                            : vec3(aDv, 0.0);
+                        anchorF -= push6 / aD * pushA;
                     }
                 }
             }
@@ -2851,7 +2957,7 @@ void main(){
             // #1784新表: 群槽=成员物种dup(5小鱼/6大鱼/7锦鲤/8鲑鱼/9洄游鲑)
             float spScaleF;
             {
-                float spSF[10] = float[10](1.00,2.60,2.20,2.20,2.40,1.00,2.60,2.20,2.40,2.40);
+                float spSF[10] = float[10](1.00,3.00,5.00,5.00,4.00,1.00,3.00,5.00,4.00,4.00);
                 spScaleF = spSF[fsv];
             }
             spacing = max(26.0 * pxS, size * 0.5) * packMulF;
@@ -3008,7 +3114,10 @@ void main(){
             // 行进向=锚速方向(编队长轴恒与群行进一致, 真洄游语义)
             // #1784: 小鱼群(5)=饵球; 大鱼群/锦鲤群/鲑鱼群(6/7/8)=松散纺锤;
             //        洄游群(9)flock0永不入isSchool — 旧海豚侧展分支删除
-            vec2 fwdF2 = anchorVelF.xy;
+            // ★#1984: type6侧视带槽位显示面 — 编队前向/横向取锚速显示面
+            // 分量(fwd=(vx,vz), lat⊥), 纵深偏移轴换y(原z=显示竖直会撕裂
+            // 阵形); 俯视原(x,y)面零回归。
+            vec2 fwdF2 = sideBltF ? anchorVelF.xz : anchorVelF.xy;
             float fwdLenF = length(fwdF2);
             fwdF2 = (fwdLenF > 0.5) ? fwdF2 / fwdLenF : vec2(1.0, 0.0);
             vec2 latF2 = vec2(-fwdF2.y, fwdF2.x);
@@ -3053,9 +3162,18 @@ void main(){
                 float wid8 = max(2.0*size*spScaleF, 55.0*pxS);
                 float dep8 = max(2.6*size*spScaleF, 45.0*pxS);
                 float taper8 = sin(u8*3.14159);
-                vec3 slot8 = vec3(fwdF2.x, fwdF2.y, 0.0) * (-(u8-0.35)*len8)
-                           + vec3(latF2.x, latF2.y, 0.0) * (v8 * wid8 * (0.45+0.75*taper8))
-                           + vec3(0.0, 0.0, w8 * dep8 * (0.5+0.6*taper8));
+                // ★#1984: sideBltF时fwd/lat已是显示面(x,z)向量, 铺进世界需
+                // (v.x,0,v.y); 纵深dep轴换y(原z=显示竖直)。俯视原(x,y,0)+z-dep。
+                vec3 fwdV8 = sideBltF ? vec3(fwdF2.x, 0.0, fwdF2.y)
+                                      : vec3(fwdF2.x, fwdF2.y, 0.0);
+                vec3 latV8 = sideBltF ? vec3(latF2.x, 0.0, latF2.y)
+                                      : vec3(latF2.x, latF2.y, 0.0);
+                vec3 depV8 = sideBltF
+                    ? vec3(0.0, w8 * dep8 * (0.5+0.6*taper8), 0.0)
+                    : vec3(0.0, 0.0, w8 * dep8 * (0.5+0.6*taper8));
+                vec3 slot8 = fwdV8 * (-(u8-0.35)*len8)
+                           + latV8 * (v8 * wid8 * (0.45+0.75*taper8))
+                           + depV8;
                 // #1802: 微扰相位同改seed派生(旧flockSeed=全员同相同步晃)
                 slot8 += vec3(sin(time*0.8+seed*6.0),
                               cos(time*0.7+seed*9.0),
@@ -3305,11 +3423,22 @@ void main(){
             if(fishSteerOrbit < 1.5){
                 // — 驱离: 逃离行为状态(目标=背离鼠标600px远点, 整体改写) —
                 if(fishSteerW > 0.001){
-                    if(schMA){
+                    if(schMA && abs(fishViewD6) < 1e-4){
                         targetF.xy = pos.xy + fishSteerDir2 * max(600.0 * pxS, 400.0);
                         targetF.xy = clamp(targetF.xy,
                                            boundsCnF.xy - boundsExtF.xy * 0.92,
                                            boundsCnF.xy + boundsExtF.xy * 0.92);
+                    } else if(schMA){
+                        // ★#1984: type6非俯视 — 显示面方向T_Δ'映射世界3D
+                        // (侧视y分量→世界z=屏幕竖直, 驱离上下可达); 全轴钳
+                        // (目标已越出锚面xy, 旧xy钳会漏掉z分量被y带覆盖)。
+                        float cD6F = cos(fishViewD6), sD6F = sin(fishViewD6);
+                        vec3 dW6F = vec3(fishSteerDir2.x,
+                                         fishSteerDir2.y * cD6F,
+                                        -fishSteerDir2.y * sD6F);
+                        targetF = pos + dW6F * max(600.0 * pxS, 400.0);
+                        targetF = clamp(targetF, boundsCnF - boundsExtF * 0.92,
+                                                  boundsCnF + boundsExtF * 0.92);
                     } else {
                         targetF = pos + dirMA * max(600.0 * pxS, 400.0);
                         targetF = clamp(targetF, boundsCnF - boundsExtF * 0.92,
@@ -3317,14 +3446,29 @@ void main(){
                     }
                 }
             } else {
-            vec2 curSteer = targetF.xy - pos.xy;
+            // ★#1984: type6非俯视 — 当前目标/混合方向经显示面(投影→mix→
+            // T_Δ'映射回世界), 回转弧线在屏幕面展开; 俯视Δ'≈0与原xy路径恒等。
+            bool disp6O = schMA && abs(fishViewD6) > 1e-4;
+            float cD6O = cos(fishViewD6), sD6O = sin(fishViewD6);
+            vec3 posO = pos, tgtO = targetF;
+            if(disp6O){
+                posO = vec3(pos.x, pos.y * cD6O - pos.z * sD6O, 0.0);
+                vec3 dT6 = targetF - pos;
+                tgtO = vec3(posO.x + dT6.x, posO.y + dT6.y * cD6O - dT6.z * sD6O, 0.0);
+            }
+            vec2 curSteer = tgtO.xy - posO.xy;
             float csL = length(curSteer);
             if(csL > 1.0){
                 float orbC = fishSteerOrbit - 2.0;
                 float mixCap = mix(0.88, 0.70, orbC);
                 vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
                                           min(fishSteerW * mixCap, mixCap)));
-                if(schMA){
+                if(disp6O){
+                    vec3 dW6 = vec3(mixD.x, mixD.y * cD6O, -mixD.y * sD6O);
+                    float mLMA = length(dW6);
+                    dW6 = (mLMA > 1e-4) ? dW6 / mLMA : vec3(1.0, 0.0, 0.0);
+                    targetF = pos + dW6 * max(csL, 400.0 * pxS);
+                } else if(schMA){
                     targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
                 } else {
                     vec3 mix3 = vec3(mixD.x, mixD.y * cos(aVMA),
@@ -3418,8 +3562,8 @@ void main(){
             //         透明消散(无反弹无掉头无瞬移; 消亡鱼积分拦截见下游)
             // 图边14px带=水面延续放行(waterAt3), 整体出图销毁(oob块)。
             // 删除: wrap位置传送(瞬移源, 见下)/R8v轴向修正/多层离岸补丁。
-            float spScaleP3[10] = float[10](1.00,2.60,2.20,2.20,2.40,
-                                            1.00,2.60,2.20,2.40,2.40);
+            float spScaleP3[10] = float[10](1.00,3.00,5.00,5.00,4.00,
+                                            1.00,3.00,5.00,4.00,4.00);
             float fishLenPx3 = size * spScaleP3[fsv] * 1.75 * pxS;
             if(inWaterF && life > 0.66){
                 // #1778R20(风主#8383"底部横着游/斜边体垂直平移/回头向下游"
@@ -4017,12 +4161,17 @@ void main(){
                     // 缓慢归位(140px纵深差~5s收拢), 主体速度留在可见水平面;
                     // 饵球槽z轨道线速22px/s<28px/s上限恒可达。
                     {
+                        // ★#1984: 群期望速度"纵深"限幅轴按显示语义 — 原按锚系
+                        // 俯视钳z(不可见纵深, 防速度预算吃进纵深); type6侧视带
+                        // 显示竖直=z: 钳z=竖直追槽被压35%巡航=群被竖直拉散
+                        // (实测med 1300px)。sideBltF时限幅轴改y(侧视不可见纵深)。
                         float kPvF = sin(camPitchAngF);
-                        float vdVF = (abs(kPvF) > 0.5) ? velDesF.z : velDesF.y;
+                        bool zaxF = (abs(kPvF) > 0.5) && !sideBltF;
+                        float vdVF = zaxF ? velDesF.z : velDesF.y;
                         float vdVC = maxSpdF * 0.35;
                         if(abs(vdVF) > vdVC){
-                            if(abs(kPvF) > 0.5) velDesF.z = sign(vdVF) * vdVC;
-                            else                velDesF.y = sign(vdVF) * vdVC;
+                            if(zaxF) velDesF.z = sign(vdVF) * vdVC;
+                            else     velDesF.y = sign(vdVF) * vdVC;
                         }
                     }
                     if(vlBF > 1.0 && vdLenF > 1.0){
@@ -4184,19 +4333,24 @@ void main(){
                 // alignDeg 77~103°=yaw⊥3D速度实锤); 水平分量<地板→只放大
                 // 水平分量(z保持), z振荡不再掩盖xy停滞。
                 if(maxSpdF > 1.0 && life > 0.7){
+                    // ★#1984: vmin地板的"水平面"按巡游面 — type6侧视带巡游面
+                    // =(x,z)(lvWF6同源): ①竖直游动鱼|vel.xy|≈0被误判停滞, 强制
+                    // 放大x+不可见y=压制竖直游动(所有方向无压制准则)+注入废速度;
+                    // ②地板放大只作用显示面分量。俯视(锚系xy)原语义零回归。
+                    bool hzP6 = (abs(sin(camPitchAngF)) > 0.5) && !sideBltF;
                     if(isSchool){
                         float kPv2F = sin(camPitchAngF);
-                        float hSpdF = (abs(kPv2F) > 0.5) ? length(vel.xy)
-                                                         : length(vel.xz);
+                        float hSpdF = hzP6 ? length(vel.xy)
+                                           : length(vel.xz);
                         if(hSpdF < vminF && hSpdF > 0.01){
                             float sPvF = vminF / hSpdF;
-                            if(abs(kPv2F) > 0.5) vel.xy *= sPvF;
-                            else                vel.xz *= sPvF;
+                            if(hzP6) vel.xy *= sPvF;
+                            else    vel.xz *= sPvF;
                         }
                     } else {
                         float kPv2F = sin(camPitchAngF);
-                        float hSpdF = (abs(kPv2F) > 0.5) ? length(vel.xy)
-                                                         : length(vel.xz);
+                        float hSpdF = hzP6 ? length(vel.xy)
+                                           : length(vel.xz);
                         if(hSpdF < vminF && hSpdF > 0.01){
                             // #8854R14: 掉头减速地板放行绑cosSeekF(vel与期望速
                             // 度夹角>72°=转向中) — 游离达标切接近瞬间目标背向
@@ -4207,8 +4361,8 @@ void main(){
                                            ? max(vminF * 0.55, 35.0 * pxS) : vminF;
                             if(hSpdF < vminEffF){
                                 float sPvF = vminEffF / hSpdF;
-                                if(abs(kPv2F) > 0.5) vel.xy *= sPvF;
-                                else                vel.xz *= sPvF;
+                                if(hzP6) vel.xy *= sPvF;
+                                else    vel.xz *= sPvF;
                             }
                         }
                     }
@@ -4464,8 +4618,8 @@ void main(){
                     // 摆尾(R3)。⚠spScale禁局部数组(性能回归), 三元链内联。
                     {
                         float spScF2 = (fsv == 0 || fsv == 5) ? 1.00
-                                     : (fsv == 1 || fsv == 6) ? 2.60
-                                     : (fsv == 4 || fsv == 8 || fsv == 9) ? 2.40 : 2.20;
+                                     : (fsv == 1 || fsv == 6) ? 3.00
+                                     : (fsv == 4 || fsv == 8 || fsv == 9) ? 4.00 : 5.00;
                         float bodyLenF = max(size * spScF2 * 1.75 * pxS, 1.0);
                         // #1871: 交互期ω上限的速度垫底0.6×巡航 — 鼠标交互
                         // 回转(抢食C-start急转)全程保持机动转弯率; 非交互巡游
@@ -4521,7 +4675,12 @@ void main(){
             // 俯/仰视(|kPj|>0.5, 内置锦鲤鱼群)xy投影分支保留不动(其验证域)。
             {
                 float kPjF = sin(camPitchAngF);
-                if(abs(kPjF) > 0.5){
+                // ★#1984: type6侧视带豁免速度锁 — 锁把vel.xy方向钉到yaw
+                // (锚系水平=x+不可见y): 侧视时x速度被改道不可见y(#1873鱼缸
+                // "xz投影锁"同款病灶镜像), 显示面巡游(x,z)被破坏。恢复自由
+                // 速度语义(同#1873平视豁免), 头≡运动由yaw/pitch EMA承载
+                // (z运动→pitch, 锚系刚体一致)。
+                if(abs(kPjF) > 0.5 && !sideBltF){
                     float sPjF = length(vel.xy);
                     if(sPjF > 0.5 * pxS)
                         vel.xy = vec2(-sin(yawVel), cos(yawVel)) * sPjF;
@@ -6229,8 +6388,8 @@ void main(){
             // 缩放即错位(图心偏移+RT封顶/量化)。
             vec2 rH19;
             vec2 l19 = maskLocal19(pos.xy, rH19);
-            float spS6[10] = float[10](1.00,2.60,2.20,2.20,2.40,1.00,
-                                       2.60,2.20,2.40,2.40);
+            float spS6[10] = float[10](1.00,3.00,5.00,5.00,4.00,1.00,
+                                       3.00,5.00,4.00,4.00);
             float pxS6 = max(screenScale, 0.05);
             float rF6 = size * spS6[fsvOob6] * 1.75 * pxS6 * 0.5; // 渲染半长
             // #1778R18居中式判框保留: 整鱼出图(中心超出半宽+渲染半长);

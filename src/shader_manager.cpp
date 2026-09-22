@@ -774,6 +774,34 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
     return true;
 }
 
+// #1984(LKG收敛): base 形态拷贝 — e.content 原样(不拼接注入), 供 base 程序
+// 集预编译。文件属粒子组(调用点已知), group 参数省去。
+bool getSourceCopyBase(const char* relPath, std::string& out) {
+    if (!relPath || !*relPath) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    if (g_root.empty()) {
+        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        return false;
+    }
+    std::string key(relPath);
+    normalizeSlashes(key);
+    auto it = g_entries.find(key);
+    if (it == g_entries.end()) {
+        ShaderEntry e;
+        e.relPath = key;
+        e.fsPath = g_root + "/" + key;
+        e.group = "particles";
+        it = g_entries.emplace(key, std::move(e)).first;
+    }
+    ShaderEntry& e = it->second;
+    if (!e.loaded) {
+        if (!reloadEntryLocked(e)) return false;
+    }
+    out = e.content;
+    return true;
+}
+
 // ---- #8857: 共享检测 (g_mutex 持有) — stat比对/重读/标记dirty ----------
 // pendingActivity: 存在待处理变化(本轮新检出 dirty 或遗留 dirty/injectDirty);
 // fileActivity: 本轮检出了实际内容变化(新活动, 用于事件侧静默窗顺延)。

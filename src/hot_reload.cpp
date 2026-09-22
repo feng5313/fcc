@@ -365,6 +365,23 @@ void dispatchParticles(unsigned long long seq) {
             // #8857: 失败按**组**上报一次(主/FS两系统同源编译, 逐系统上报
             // 会把"1组"虚报成"2组")
             if (anyFail) cycleReport(seq, "particles", false, firstErr);
+            // #1984(LKG收敛): 全部构建成功且源码可编译 → 后台补编 base 形态
+            // 程序集(内容寻址缓存落盘, 无注入时与上面构建同源全 HIT 零成本),
+            // 成功后把 last-good 快照推进到当前真实源码。根治"改shader后快照
+            // 永远停在旧版 → 每次启动先旧秒显再等12s后台换装, 用户中途观察/
+            // 退出=永远看到旧代码"的覆盖真实源码/热重载不可靠问题: 收敛后
+            // 下次启动 serve 即最新版直接秒显, 无换装等待窗口。失败不推进
+            // (下次启动自动重试, 不阻塞本轮换装)。
+            if (anyBuilt && !anyFail) {
+                if (particles::ParticleSystem::buildBaseProgramSet()) {
+                    int snap = shaderMgr::snapshotLastGood();
+                    if (snap > 0)
+                        dbgPrint("[hot-reload] #1984 last-good快照已收敛到最新源码(%d文件)\n",
+                                 snap);
+                } else {
+                    dbgPrint("[hot-reload] #1984 base程序集构建失败, 快照保持旧版(下次重试)\n");
+                }
+            }
             if (!anyBuilt)   // 两系统都未就绪: 静默放弃(dirty保留重试)
                 cycleAbandon(seq);
             if (anyBuilt) {

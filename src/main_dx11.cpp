@@ -151,10 +151,13 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
         int ch = (reqH <= 0 || y + reqH > h) ? (h - y) : reqH;
         if (cw <= 0 || ch <= 0) return false;
         out.resize((size_t)cw * ch * 4);
-        // 行拷贝(顶部行优先, 预乘RGBA原样保留)
+        // 行拷贝+垂直翻转: 源缓冲=glReadPixels回读(行0=画面底; 屏幕呈现由
+        // overlay_vs.hlsl按V翻转采样), 输出需屏幕序顶行优先 — 与/screenshot
+        // 及PNG/BMP编码器(encodePng/BmpFromRgba均按顶行优先输入)约定一致。
+        // 预乘RGBA原样保留
         for (int r = 0; r < ch; r++)
             memcpy(&out[(size_t)r * cw * 4],
-                   px + ((size_t)(y + r) * w + x) * 4,
+                   px + ((size_t)(h - 1 - (y + r)) * w + x) * 4,
                    (size_t)cw * 4);
         uint32_t s2 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
         if (s1 == s2 || attempt == 3) {  // 撕裂重试(末次容忍)
@@ -3430,9 +3433,15 @@ int main(int argc, char **argv) {
               // 内容完成, 显示早已上屏; 现在切回真实源码并标dirty(静默派发),
               // watcher收组后台冷编新版adopt换装(与注入版重建合并为同一周期)。
               int nReal = shaderMgr::serveLastGood(false);
-              if (nReal > 0)
+              if (nReal > 0) {
                 dbgPrint("[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
                          zms(), nReal);
+                // #1984(风主#9091"热重载不可靠无感知"): 显式告知当前是旧版、
+                // 新版后台编译换装中(快照收敛后 nReal=0 不再弹, 仅真改后首次启动一次)
+                g_viewer.showToast(std::to_string(nReal) +
+                                       _("个粒子shader已更新, 新版后台编译换装中"),
+                                   4.0);
+              }
               isup.release();
             }
             dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游 + 注入版后台换装启动\n",

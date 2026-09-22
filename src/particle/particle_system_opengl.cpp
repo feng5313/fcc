@@ -3061,6 +3061,116 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
     return true;
 }
 
+// #1984(LKG收敛): base 形态程序集构建 — 全量13程序(getSourceCopyBase 源码,
+// 无注入拼接), 覆盖 serve 窗口内可能发生的全部编译形态(init核心8 + render/
+// mesh/rain/ripple 各懒加载点)。产物仅入 glShaderCache(内容寻址, 磁盘缓存
+// 落盘)后即丢弃, 不换装不持有 — 供快照推进前确认"该源码 base 形态可编译且
+// 已入缓存"。已编内容全 HIT(无注入场景与注入版构建同源=纯零成本)。
+bool ParticleSystem::buildBaseProgramSet() {
+    auto srcB = [](const char* rel, std::string& out) {
+        return shaderMgr::getSourceCopyBase(rel, out);
+    };
+    std::string sPhys, sEmit, sDefrag, sCompact, sSort, sBbSort, sFill,
+        sVS, sFS, sMeshVS, sMeshFS, sRainVS, sRainFS,
+        sRDrop, sRUpd, sRRender;
+    if (!srcB("particle/cs_physics.glsl", sPhys) ||
+        !srcB("particle/cs_emit.glsl", sEmit) ||
+        !srcB("particle/cs_defrag.glsl", sDefrag) ||
+        !srcB("particle/cs_compact.glsl", sCompact) ||
+        !srcB("particle/cs_mesh_sort.glsl", sSort) ||
+        !srcB("particle/cs_bb_sort.glsl", sBbSort) ||
+        !srcB("particle/cs_fill_sentinel.glsl", sFill) ||
+        !srcB("particle/vs_particle.glsl", sVS) ||
+        !srcB("particle/fs_particle.glsl", sFS) ||
+        !srcB("particle/vs_particle_mesh.glsl", sMeshVS) ||
+        !srcB("particle/fs_particle_mesh.glsl", sMeshFS) ||
+        !srcB("particle/vs_fullscreen_rain.glsl", sRainVS) ||
+        !srcB("particle/fs_fullscreen_rain.glsl", sRainFS) ||
+        !srcB("particle/fs_ripple_drop.glsl", sRDrop) ||
+        !srcB("particle/fs_ripple_update.glsl", sRUpd) ||
+        !srcB("particle/fs_ripple_render.glsl", sRRender)) {
+        dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失\n");
+        return false;
+    }
+    struct Prog { unsigned int id; const char* name; };
+    Prog progs[13];
+    int n = 0;
+    progs[n++] = {glShaderCache::buildProgramCS("particle_physics", sPhys.c_str(),
+                                                "particle/cs_physics.glsl"),
+                  "cs_physics"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_emit", sEmit.c_str(),
+                                                "particle/cs_emit.glsl"),
+                  "cs_emit"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_defrag", sDefrag.c_str(),
+                                                "particle/cs_defrag.glsl"),
+                  "cs_defrag"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_compact", sCompact.c_str(),
+                                                "particle/cs_compact.glsl"),
+                  "cs_compact"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_meshsort", sSort.c_str(),
+                                                "particle/cs_mesh_sort.glsl"),
+                  "cs_mesh_sort"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_bbsort", sBbSort.c_str(),
+                                                "particle/cs_bb_sort.glsl"),
+                  "cs_bb_sort"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_fill_sentinel",
+                                                sFill.c_str(),
+                                                "particle/cs_fill_sentinel.glsl"),
+                  "cs_fill_sentinel"};
+    progs[n++] = {glShaderCache::buildProgramVSFS("particle_render", sVS.c_str(),
+                                                  sFS.c_str(),
+                                                  "particle/vs_particle.glsl",
+                                                  "particle/fs_particle.glsl"),
+                  "vs/fs_particle"};
+    progs[n++] = {glShaderCache::buildProgramVSFS("particle_mesh", sMeshVS.c_str(),
+                                                  sMeshFS.c_str(),
+                                                  "particle/vs_particle_mesh.glsl",
+                                                  "particle/fs_particle_mesh.glsl"),
+                  "vs/fs_particle_mesh"};
+    progs[n++] = {glShaderCache::buildProgramVSFS("particle_rain", sRainVS.c_str(),
+                                                  sRainFS.c_str(),
+                                                  "particle/vs_fullscreen_rain.glsl",
+                                                  "particle/fs_fullscreen_rain.glsl"),
+                  "vs/fs_fullscreen_rain"};
+    progs[n++] = {glShaderCache::buildProgramVSFS("particle_ripple_drop",
+                                                  sRainVS.c_str(), sRDrop.c_str(),
+                                                  "particle/vs_fullscreen_rain.glsl",
+                                                  "particle/fs_ripple_drop.glsl"),
+                  "fs_ripple_drop"};
+    progs[n++] = {glShaderCache::buildProgramVSFS("particle_ripple_update",
+                                                  sRainVS.c_str(), sRUpd.c_str(),
+                                                  "particle/vs_fullscreen_rain.glsl",
+                                                  "particle/fs_ripple_update.glsl"),
+                  "fs_ripple_update"};
+    progs[n++] = {glShaderCache::buildProgramVSFS("particle_ripple_render",
+                                                  sRainVS.c_str(), sRRender.c_str(),
+                                                  "particle/vs_fullscreen_rain.glsl",
+                                                  "particle/fs_ripple_render.glsl"),
+                  "fs_ripple_render"};
+    bool ok = true;
+    for (int i = 0; i < n; i++) {
+        if (!progs[i].id) {
+            dbgPrint("[particles] buildBaseProgramSet: %s 失败: %s\n",
+                     progs[i].name, glShaderCache::lastBuildError());
+            ok = false;
+        }
+    }
+    // 产物不持有: 全部交还缓存簿记后删除(build仅为了编译+缓存落盘;
+    // MEM去重下对象可能正被某系统使用 → forget+delete 走互查规则)
+    ParticleSystem* sys[2] = {g_particleSystem, g_particleSystemFS};
+    for (int i = 0; i < n; i++) {
+        unsigned int p = progs[i].id;
+        if (!p) continue;
+        bool inUse = false;
+        for (ParticleSystem* s : sys)
+            if (s && s->holdsProgram(p)) { inUse = true; break; }
+        if (inUse) continue;
+        glShaderCache::forgetProgram(p);
+        glDeleteProgram(p);
+    }
+    return ok;
+}
+
 // #8884: 本系统是否正持有该program对象(供热重载adopt/cleanup互查 —
 // glShaderCache MEM去重后主/FS两系统可能共享同一program对象)
 bool ParticleSystem::holdsProgram(unsigned int prog) const {

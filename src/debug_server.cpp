@@ -723,10 +723,22 @@ void acceptLoop(int port) {
     // #1815 需求: 远程lua调试和控制(--host <addr>跨机访问) → 绑定全部接口。
     // 安全边界: 本服务仅在显式传 --debug-server 时启动, 属调试模式。
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons((u_short)port);
-    if (bind(s_listenSock, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        dbgPrint("[debug-server] bind 127.0.0.1:%d 失败 (WSAGetLastError=%d)\n",
-                 port, WSAGetLastError());
+    // #1984: 端口fallback — bind失败(被其它进程出站连接/占用)自动+1重试
+    // 共10个候选端口, 服务必须起来(调试会话不可因端口冲突而失去控制通道)。
+    bool bound = false;
+    for (int p = port; p < port + 10; ++p) {
+        addr.sin_port = htons((u_short)p);
+        if (bind(s_listenSock, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
+            dbgPrint("[debug-server] bind %d 失败 (WSAGetLastError=%d), 尝试下一端口\n",
+                     p, WSAGetLastError());
+            continue;
+        }
+        port = p;
+        bound = true;
+        break;
+    }
+    if (!bound) {
+        dbgPrint("[debug-server] bind %d~%d 全部失败, 服务放弃\n", port, port + 9);
         closesocket(s_listenSock);
         s_listenSock = INVALID_SOCKET;
         s_running.store(false);
