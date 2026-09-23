@@ -302,7 +302,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     if(length(d) < 0.2)
         d = vec3(cos(salt), sin(salt * 1.3), 0.0);
     d = normalize(d);
-    float ang = (fract(salt * 1.7) < 0.5 ? -1.0 : 1.0) * mix(0.5, 2.2, fract(salt * 3.11));
+    // 航段偏转角: ±20°~±72°(单段不掉头, 掉头由边界折返/逃离承载)
+    float ang = (fract(salt * 1.7) < 0.5 ? -1.0 : 1.0) * mix(0.35, 1.25, fract(salt * 3.11));
     vec3 up = (abs(d.z) < 0.85) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 side = normalize(cross(d, up));
     vec3 nd = normalize(d * cos(ang) + side * sin(ang));
@@ -2954,7 +2955,10 @@ void main(){
         float bankC = pitchVel;
 
         if(!isSchool){
-            // 单鱼: 沿当前方向 2~10 格. 只在 3~6 秒转向时换点.
+            // 单鱼: 3~6秒换航点. 航段内航向锁定(水平角cruiseYaw+俯仰extra2.w)
+            // 直线巡航 — 航点只是换点时刻的方向锚, 不逐帧追格心(追格心=经过
+            // 航点掉头绕圈根因). 前视点将出域盒/上岸则提前换点(生物网格域+
+            // 水mask行为驱动, 与视角无关); pack turn字段bit4=本窗口已提前换向.
             targetF = pos;
             if(uBioGrid.x > 0.5 && bioInGrid){
                 float turnLenS = mix(3.0, 6.0, fract(sin(float(idx + 1u) * 17.13) * 43758.5453));
@@ -2963,40 +2967,98 @@ void main(){
                 int ipS = haveWpS ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                 int turnS = haveWpS ? (ipS / 262144) : -1;
                 int cellS = ipS - (ipS / 262144) * 262144;
-                bool cellWpS = haveWpS && turnS >= 0 && turnS <= 15
+                bool cellWpS = haveWpS && turnS >= 0 && turnS <= 31
                             && cellS >= 0 && cellS < 262144;
-                vec3 wpS = cellWpS ? bioCellCenter(cellS) : pos;
-                bool newTurnS = !cellWpS || (turnS != int(turnIdS & 15u));
+                // 锁定航向重建: 水平角=cruiseYaw(经yawVel持久), 俯仰=extra2.w
+                vec2 hd2S = vec2(-sin(cruiseYaw), cos(cruiseYaw));
+                float pchS = clamp(p.extra2.w, -1.55, 1.55);
+                vec3 hdNowS = vec3(hd2S * cos(pchS), sin(pchS));
+                // 前视检测(速×0.8s+2格): 出域盒→nOutS轴向法向; 将上岸→水前视
+                bool earlyNeedS = false;
+                vec3 nOutS = vec3(0.0);
+                bool waterEarlyS = false;
+                {
+                    vec3 gszS = (uBioGridMax - uBioGridMin) / 64.0;
+                    float lookS = length(vel) * 0.8
+                                + 2.0 * max(gszS.x, max(gszS.y, gszS.z));
+                    vec3 ahS = pos + hdNowS * lookS;
+                    if(diskWp > 0.5){
+                        vec2 rvS = ahS.xy - boundsCnF.xy;
+                        if(length(rvS) > diskWp * 0.90){
+                            earlyNeedS = true;
+                            nOutS = vec3(rvS / max(length(rvS), 1e-3), 0.0);
+                        }
+                    } else {
+                        vec3 relS = ahS - boundsCnF;
+                        if(abs(relS.x) > boundsExtF.x * 0.92){ earlyNeedS = true; nOutS.x = sign(relS.x); }
+                        if(abs(relS.y) > boundsExtF.y * 0.92){ earlyNeedS = true; nOutS.y = sign(relS.y); }
+                        if(abs(relS.z) > boundsExtF.z * 0.92){ earlyNeedS = true; nOutS.z = sign(relS.z); }
+                        if(earlyNeedS && dot(nOutS, nOutS) > 0.5) nOutS = normalize(nOutS);
+                    }
+                    // 水前视: 自身在水且前视点将上岸 → 提前换向(平滑入弯, 不等
+                    // 回水力渐入; 贴岸平行游由bioStepWp水内选点承接)
+                    if(!earlyNeedS && uWaterMaskActive > 0.5 && waterFieldOk()
+                       && waterMaskAt(pos.xy) >= 0.55
+                       && waterMaskAt(ahS.xy) < 0.5){
+                        earlyNeedS = true;
+                        waterEarlyS = true;
+                    }
+                }
+                bool winOkS = cellWpS && ((turnS & 15) == int(turnIdS & 15u));
+                bool earlyDoneS = cellWpS && (turnS >= 16);
+                bool earlyS = winOkS && !earlyDoneS && earlyNeedS;
+                bool newTurnS = !winOkS || earlyS;
                 if(newTurnS){
                     ivec3 ccS = ivec3(int(myCellBg & 63u),
                                       int((myCellBg >> 6u) & 63u),
                                       int((myCellBg >> 12u) & 63u));
-                    float saltS = float(turnIdS) * 12.9898 + seed * 78.233;
-                    int pickS = bioStepWp(ccS, vel, saltS, pos, boundsCnF, boundsExtF, diskWp);
+                    float saltS = float(turnIdS) * 12.9898 + seed * 78.233
+                                + (earlyNeedS ? 41.0 : 0.0);
+                    // 换向基准: 域盒=去外向分量+向内偏0.45; 水=偏向深水场点
+                    // 0.65 — 新航点必朝可行区收敛(前视随新航向即时自验)
+                    vec3 pickDirS = vel;
+                    if(earlyNeedS){
+                        if(waterEarlyS){
+                            vec2 toDWS = waterFieldAt(pos.xy, true) - pos.xy;
+                            float dDWS = length(toDWS);
+                            vec3 dwN3 = (dDWS > 1.0)
+                                      ? normalize(vec3(toDWS / dDWS, 0.0))
+                                      : vec3(-hdNowS.xy, 0.0);
+                            if(dot(dwN3, dwN3) < 0.5) dwN3 = vec3(1.0, 0.0, 0.0);
+                            vec3 velN3 = (length(vel) > 0.5) ? normalize(vel) : dwN3;
+                            pickDirS = normalize(mix(velN3, dwN3, 0.65));
+                        } else if(dot(nOutS, nOutS) > 0.5){
+                            pickDirS = vel - nOutS * (dot(vel, nOutS) + 0.45);
+                            if(dot(pickDirS, pickDirS) > 0.04)
+                                pickDirS = normalize(pickDirS);
+                            else
+                                pickDirS = -nOutS;
+                        }
+                    }
+                    int pickS = bioStepWp(ccS, pickDirS, saltS, pos, boundsCnF, boundsExtF, diskWp);
                     if(!aliasP)   // #1991: 航点z层=单鱼习性带重抽(鱼缸豁免)
                         pickS = wpZhabit(pickS, altF, zUseF, true, boundsCnF,
                                          boundsExtF, uBioGridMin, uBioGridMax, saltS);
-                    int packS = pickS + int(turnIdS & 15u) * 262144;
+                    int packS = pickS + (int(turnIdS & 15u)
+                              + (earlyNeedS ? 16 : 0)) * 262144;
                     p.extra3.x = -(float(packS) + 1.0);
                     wpS = bioCellCenter(pickS);
                     cellWpS = true;
                     vec3 toNS = wpS - pos;
                     if(length(toNS.xy) > 1.0)
                         cruiseYaw = atan(-toNS.x, toNS.y);
+                    // 航段航向锁定: 水平角存cruiseYaw(经yawVel持久), 俯仰存
+                    // extra2.w(30°锥内退水平; extra2.x/y/z=panic状态不得动)
+                    vec3 hdNS = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
+                    if(!aliasP && dot(toNS.xy, toNS.xy) >= toNS.z * toNS.z * 3.0)
+                        hdNS = normalize(toNS);
+                    p.extra2.w = asin(clamp(hdNS.z, -1.0, 1.0));
                 }
                 if(cellWpS){
                     cruiseLock = true;
-                    vec2 hdS = vec2(-sin(cruiseYaw), cos(cruiseYaw));
-                    // #1991(风主#9104/#9105): 巡航航向全3D(!aliasP) — 航点格
-                    // 3D方位承载z自由(在3D网格内按习性自由活动, 无轴向钳制);
-                    // 鱼缸aliasP保持水平巡游(lua锚0°标定生态)。竖直退化保护
-                    // 同bioStepWp锥语义(近正上/下方沿水平航向行进)。
-                    vec3 dir3S = vec3(hdS, 0.0);
-                    if(!aliasP){
-                        vec3 toWS = wpS - pos;
-                        if(dot(toWS.xy, toWS.xy) >= toWS.z * toWS.z * 3.0)
-                            dir3S = normalize(toWS);
-                    }
+                    vec2 hdFS2 = vec2(-sin(cruiseYaw), cos(cruiseYaw));
+                    float pchFS = clamp(p.extra2.w, -1.55, 1.55);
+                    vec3 dir3S = vec3(hdFS2 * cos(pchFS), sin(pchFS));
                     targetF = pos + dir3S * 4000.0;
                 }
             }
@@ -3137,7 +3199,7 @@ void main(){
                             int ipF = int(-qJ.extra3.x - 1.0 + 0.5);
                             int turnF = ipF / 262144;
                             int cellF = ipF - turnF * 262144;
-                            if(turnF < 0 || turnF > 15 || cellF < 0 || cellF >= 262144) continue;
+                            if(turnF < 0 || turnF > 31 || cellF < 0 || cellF >= 262144) continue;
                             vec3 wpCand = bioCellCenter(cellF);
                             if(uWaterMaskActive > 0.5 && waterAt3(wpCand.xy) < 0.5) continue;
                             float dF = length(qJ.posSize.xyz - pos);
@@ -3164,7 +3226,7 @@ void main(){
                     int turnSt = haveWp ? (ipH / 262144) : -1;
                     int cellH = ipH - (ipH / 262144) * 262144;
                     vec3 headWp = pos;
-                    bool cellWp = haveWp && turnSt >= 0 && turnSt <= 15
+                    bool cellWp = haveWp && turnSt >= 0 && turnSt <= 31
                                && cellH >= 0 && cellH < 262144;
                     if(cellWp)
                         headWp = bioCellCenter(cellH);
@@ -3186,12 +3248,28 @@ void main(){
                         if(hitEdge && dot(nEdge, nEdge) > 0.5) nEdge = normalize(nEdge);
                     }
                     vec2 headHd = vec2(-sin(yawVel), cos(yawVel));
-                    bool timerTurn = !cellWp || (turnSt != int(turnId & 15u));
+                    bool winOkH = cellWp && ((turnSt & 15) == int(turnId & 15u));
+                    bool earlyDoneH = cellWp && (turnSt >= 16);
+                    bool timerTurn = !winOkH;
                     bool headingOut = false;
+                    bool waterOutH = false;
                     if(hitEdge)
                         headingOut = dot(vec3(headHd, 0.0), nEdge) > 0.2;
-                    // 定时到了, 或头正顶着边界, 才换向. 不因格子在边上而每帧重选.
-                    bool newTurn = timerTurn || headingOut;
+                    // 水前视: 自身在水且前视点将上岸 → 提前换向(平滑入弯,
+                    // 不等回水力渐入; 目标驱动)
+                    if(uWaterMaskActive > 0.5 && bioInGrid && waterFieldOk()
+                       && waterMaskAt(pos.xy) >= 0.55){
+                        vec3 gszE = (uBioGridMax - uBioGridMin) / 64.0;
+                        float lookE = length(vel) * 0.8
+                                    + 2.0 * max(gszE.x, max(gszE.y, gszE.z));
+                        if(waterMaskAt(pos.xy + headHd * lookE) < 0.5){
+                            headingOut = true;
+                            waterOutH = true;
+                        }
+                    }
+                    // 定时到了, 或头正顶着边界/前方上岸(每窗口至多一次, bit4标记),
+                    // 才换向. 不因格子在边上而每帧重选.
+                    bool newTurn = timerTurn || (winOkH && !earlyDoneH && headingOut);
                     if(newTurn && bioInGrid){
                         ivec3 ccH = ivec3(int(myCellBg & 63u),
                                           int((myCellBg >> 6u) & 63u),
@@ -3202,18 +3280,35 @@ void main(){
                         // (!aliasP) — 动量z经航点链在网格内延续(3D自由活动,
                         // 无轴向钳制); 鱼缸aliasP保持水平航向(锚0°标定生态)。
                         vec3 dirH3 = aliasP ? vec3(headHd, 0.0) : vel;
+                        if(waterOutH && !hitEdge){
+                            // 水前视基准偏向深水场点(一次收敛回深水)
+                            vec2 toDWH = waterFieldAt(pos.xy, true) - pos.xy;
+                            float dDWH = length(toDWH);
+                            if(dDWH > 1.0){
+                                vec3 dwNH = normalize(vec3(toDWH / dDWH, 0.0));
+                                vec3 vNH = (length(vel) > 0.5) ? normalize(vel) : dwNH;
+                                dirH3 = normalize(mix(vNH, dwNH, 0.65));
+                            }
+                        }
                         int bestCell = bioStepWp(ccH, dirH3, saltH, pos, boundsCnF, boundsExtF, diskWp);
                         if(!aliasP)   // #1991: 航点z层=群习性带重抽(成员随pack, 群z交叠)
                             bestCell = wpZhabit(bestCell, altF, zUseF, false, boundsCnF,
                                                 boundsExtF, uBioGridMin, uBioGridMax, saltH);
                         cellH = bestCell;
-                        int pack = cellH + int(turnId & 15u) * 262144;
+                        int pack = cellH + (int(turnId & 15u)
+                                  + (headingOut ? 16 : 0)) * 262144;
                         p.extra3.x = -(float(pack) + 1.0);
                         headWp = bioCellCenter(cellH);
                         cellWp = true;
                         vec3 toNH = headWp - pos;
                         if(length(toNH.xy) > 1.0)
                             cruiseYaw = atan(-toNH.x, toNH.y);
+                        // 航段航向锁定: 俯仰存extra2.w(30°锥内退水平;
+                        // extra2.x/y/z=panic状态不得动), 水平角走cruiseYaw
+                        vec3 hdNH = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
+                        if(!aliasP && dot(toNH.xy, toNH.xy) >= toNH.z * toNH.z * 3.0)
+                            hdNH = normalize(toNH);
+                        p.extra2.w = asin(clamp(hdNH.z, -1.0, 1.0));
                     }
                     cruiseLock = true;
                     if(cellWp){
@@ -3236,7 +3331,7 @@ void main(){
                         int ipF = int(-hqF.extra3.x - 1.0 + 0.5);
                         int turnF = ipF / 262144;
                         int cellF = ipF - turnF * 262144;
-                        if(turnF >= 0 && turnF <= 15 && cellF >= 0 && cellF < 262144){
+                        if(turnF >= 0 && turnF <= 31 && cellF >= 0 && cellF < 262144){
                             vec3 wpH = bioCellCenter(cellF);
                             if(bioWpInside(wpH, boundsCnF, boundsExtF, diskWp)
                                && !(uWaterMaskActive > 0.5 && waterAt3(wpH.xy) < 0.5)){
@@ -3244,6 +3339,12 @@ void main(){
                                     vec3 toNF = wpH - pos;
                                     if(length(toNF.xy) > 1.0)
                                         cruiseYaw = atan(-toNF.x, toNF.y);
+                                    // 成员航向随头鱼换点重锁(自位置指向新航点,
+                                    // 之后直线走; 俯仰存extra2.w, 水平角走cruiseYaw)
+                                    vec3 hdNF = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
+                                    if(!aliasP && dot(toNF.xy, toNF.xy) >= toNF.z * toNF.z * 3.0)
+                                        hdNF = normalize(toNF);
+                                    p.extra2.w = asin(clamp(hdNF.z, -1.0, 1.0));
                                 }
                                 p.extra3.x = hqF.extra3.x;
                                 goalP = wpH;
@@ -3258,6 +3359,11 @@ void main(){
                             vec3 toNF = folWp - pos;
                             if(length(toNF.xy) > 1.0)
                                 cruiseYaw = atan(-toNF.x, toNF.y);
+                            // 落单跟随同源重锁(俯仰存extra2.w, 锥内退水平)
+                            vec3 hdNF = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
+                            if(!aliasP && dot(toNF.xy, toNF.xy) >= toNF.z * toNF.z * 3.0)
+                                hdNF = normalize(toNF);
+                            p.extra2.w = asin(clamp(hdNF.z, -1.0, 1.0));
                         }
                         p.extra3.x = folPack;
                         goalP = folWp;
@@ -3278,9 +3384,10 @@ void main(){
                     int ipL = haveWpL ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                     int turnL = haveWpL ? (ipL / 262144) : -1;
                     int cellL = ipL - (ipL / 262144) * 262144;
-                    bool cellWpL = haveWpL && turnL >= 0 && turnL <= 15
+                    bool cellWpL = haveWpL && turnL >= 0 && turnL <= 31
                                 && cellL >= 0 && cellL < 262144;
-                    bool newTurnL = !cellWpL || (turnL != int(turnIdL & 15u));
+                    bool newTurnL = !cellWpL
+                                 || ((turnL & 15) != int(turnIdL & 15u));
                     if(newTurnL){
                         ivec3 ccL = ivec3(int(myCellBg & 63u),
                                           int((myCellBg >> 6u) & 63u),
@@ -3297,6 +3404,11 @@ void main(){
                         vec3 toNL = wpL - pos;
                         if(length(toNL.xy) > 1.0)
                             cruiseYaw = atan(-toNL.x, toNL.y);
+                        // 换届兜底同源: 航向锁定(俯仰存extra2.w)
+                        vec3 hdNL = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
+                        if(!aliasP && dot(toNL.xy, toNL.xy) >= toNL.z * toNL.z * 3.0)
+                            hdNL = normalize(toNL);
+                        p.extra2.w = asin(clamp(hdNL.z, -1.0, 1.0));
                     }
                     if(cellWpL) cruiseLock = true;
                 }
@@ -3310,21 +3422,14 @@ void main(){
                     anchorF = goalP;
                     cruiseLock = false;
                 } else if(cruiseLock){
-                    // 航向在转向时定下, 中间帧直线走.
-                    // #1991(风主#9104/#9105): 巡航航向全3D(!aliasP) — 航点格
-                    // 3D方位承载z自由(在3D网格内按习性自由活动, 无轴向钳制);
-                    // 鱼缸aliasP保持水平巡游(lua锚0°标定生态)。竖直退化保护
-                    // 同bioStepWp锥语义(近正上/下方沿水平航向行进)。
-                    vec2 hdG = vec2(-sin(cruiseYaw), cos(cruiseYaw));
-                    vec3 dir3G = vec3(hdG, 0.0);
-                    if(!aliasP && p.extra3.x < -1.5){
-                        int ipG = int(-p.extra3.x - 1.0 + 0.5);
-                        int cellG = ipG - (ipG / 262144) * 262144;
-                        if(ipG >= 0 && cellG >= 0 && cellG < 262144){
-                            vec3 toWG = bioCellCenter(cellG) - pos;
-                            if(dot(toWG.xy, toWG.xy) >= toWG.z * toWG.z * 3.0)
-                                dir3G = normalize(toWG);
-                        }
+                    // 航向在换点时锁定(水平角cruiseYaw+俯仰extra2.w), 中间帧
+                    // 直线走 — 不逐帧追格心(#1992: 追格心=经过航点掉头绕圈
+                    // >180°根因)。z自由由锁定俯仰承载(#1991), 鱼缸aliasP水平
+                    // 巡游(lua锚0°标定生态)。
+                    vec3 dir3G = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
+                    if(!aliasP){
+                        float pchG = clamp(p.extra2.w, -1.55, 1.55);
+                        dir3G = vec3(dir3G.xy * cos(pchG), sin(pchG));
                     }
                     anchorVelF = dir3G * schoolPace;
                     anchorF = pos + dir3G * 4000.0;
@@ -3904,7 +4009,11 @@ void main(){
                 // g≈0(开阔水域全1/深陆全0)→自由/深岸, 与旧语义一致。
                 float dMin4 = 2.0;
                 vec2 dAway4 = vec2(0.0);
-                bool touched4 = (waterAt3(pos.xy) < 0.5);
+                float mC4 = waterAt3(pos.xy);
+                bool touched4 = (mC4 < 0.5);
+                // wT4=触岸推力权重(mask<0.5渐强); gW20=岸法向可信度软门
+                float wT4 = smoothstep(0.50, 0.32, mC4);
+                float gW20 = 0.0;
                 {
                     float dS20 = 0.30 * max(fishLenPx3, 8.0);
                     vec2 g20 = vec2(
@@ -3914,6 +4023,7 @@ void main(){
                       - waterAt3(pos.xy + vec2(0.0, -dS20)));
                     float gL20 = length(g20);
                     if(gL20 > 0.02){
+                        gW20 = smoothstep(0.02, 0.10, gL20);
                         dAway4 = g20 / gL20;    // 指向水深增大=离岸向(真法向)
                         for(int kD4 = 0; kD4 <= 4; kD4++){
                             if(waterAt3(pos.xy - dAway4
@@ -3972,10 +4082,14 @@ void main(){
                         if(dot(tanW15, tanW15) > 0.04){
                             vec2 dV4 = normalize(normalize(tanW15)
                                                  + dAway4 * hugW);
-                            cruiseDir3F = normalize(vec3(dV4, 0.0));
-                            if(touched4){
-                                float vn3 = dot(vel.xy, dAway4);
-                                if(vn3 < 0.0) vel.xy -= dAway4 * vn3;
+                            // 沿岸切向化按法向可信度软门渐入
+                            cruiseDir3F = normalize(mix(cruiseDir3F,
+                                                        vec3(dV4, 0.0), gW20));
+                            // 触岸离岸力: 恒推+向岸动量阻尼, 按wT4连续加权
+                            float vn3 = dot(vel.xy, dAway4);
+                            if(vn3 < 0.0 && wT4 > 0.001){
+                                accel.xy += dAway4 * (1400.0 + (-vn3) * 6.0)
+                                          * pxS * wT4;
                             }
                         }
                     }
@@ -3998,18 +4112,17 @@ void main(){
                 // 废除 — 3D cruise已按视角正确承载纵向, y钳会与行进向打架)
                 targetF = pos + cruiseDir3F * 10000.0;
             }
-            // 最低前游速度: 沿行进向投影钳制 (#1778: 旧vel.x=crossDirX×max(|vx|,min)
-            // 是水平横穿残留 — 斜向风时y主导而x被强钳, 速度方向(斜下)与yaw(水平)
-            // 脱节=侧身平移直接推手; 现改为沿cruiseDir3标量投影, 方向语义统一)
+            // 最低前游速度: 前向投影不足→沿行进向比例加速度(经转弯限幅平滑)
             {
-                // R10: 消亡鱼(life≤0.66)豁免 — ⊥阻挡vel=0后本钳立即注入
-                // ≥20px/s朝岸速度(cruiseDir含向岸分量), R8x衰减(-vel×4)
-                // 追不上每帧硬补齐=冻结鱼持续爬岸→再触碰再冻结的振荡源
-                // (抖动+出界); 消亡鱼速度由状态机语义独占(⊥冻结/∥滑行)
+                // 消亡鱼豁免(速度由消散状态机独占)
                 float minFwdF = max(maxSpdF * 0.35, 20.0 * pxS);
                 if(life > 0.66){
                     float fwdProjF = dot(vel, cruiseDir3F);
-                    if(fwdProjF < minFwdF) vel += cruiseDir3F * (minFwdF - fwdProjF);
+                    if(fwdProjF < minFwdF){
+                        float pushF = min((minFwdF - fwdProjF) * 3.0,
+                                          maxSpdF * 4.0);
+                        accel += cruiseDir3F * pushF;
+                    }
                 }
             }
             // #1778R9: wrap传送块整体删除 — 岸上跳入水点(L2328)/全域随机
@@ -4373,10 +4486,10 @@ void main(){
         // 仅0.4~0.7且滞后半程)=甩尾疲软根因#1。seek块内更新, 尾摆块消费
         // (跨块同层可见, 同turnNavF声明语义)。
         float turnSeekF = 0.0;
-        vec2 turnAimXY = vec2(0.0);
+        // 期望航向(3D)与转弯激励(带符号: 3D转向角速度的行为平面法线z投影)
+        vec3 turnAim3D = vec3(0.0);
         bool turnAimOn = false;
         float turnPhase = -1.0;
-        float turnSignB = 0.0;
         float turnOmegaF = 0.0;
         if(fishStatic){
             // 特写静态锁定: 位置/速度冻结+头朝屏幕右(侧影展示)
@@ -4434,28 +4547,54 @@ void main(){
             // 附近"根源)全部纳入回水, 回水目标=场深水点(实心内) — 与出生
             // 实心0.99钦定对齐(出生禁软边, 活动同样不留软边)。
             bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow
-                           && (outsideImg21 || waterMaskAt(pos.xy) < 0.95)
+                           && (outsideImg21 || waterMaskAt(pos.xy) < 0.75)
                            && waterFieldOk();
             if(outWF21){
                 // 回水下限=绝对180px/s(不随pxS缩水, RT≈0.65×时旧78px/s拖13s;
                 // 180实测≈1.5s回200px, 视觉"立即回水")
                 maxSpdF = max(maxSpdF * 1.6, 180.0);
-                // v22b(风主#8989实测3~15px/s滞留根治): 出水期**力级全替换**(必须
-                // 在积分前 — 阀块位置的accel修改已过积分点=死码, v22原版教训) —
-                // 鱼仓注入(觅食/驻留锚点可在岸上)与回水seek力战=低速滞留(清fish
-                // 注入后0.0%实证); 出水鱼所有行为力让位回水: accel=6×maxSpd满档
-                // 向水(场最近深水点)+切向30%保留(沿岸平滑, 零切向=贴边抖动),
-                // 对抗分量丢弃(对任意注入力封闭 — 注入力在积分后追加, 下帧本
-                // 替换先行=永不被积分); vel不动(行为驱动禁硬改速度), 积分收敛
-                // 至maxSpdF上限; 入水(≥0.5)恢复正常行为+阀门防再出。
+                // v22b(风主#8989实测3~15px/s滞留根治): 出水期力级替换 — accel=
+                // 6×maxSpd向水(场最近深水点)+切向30%保留, 对抗分量丢弃。
+                // #1992(风主#9109"边缘方向/弯曲跳变"): 0.95全软带硬替换=力
+                // 阶跃根因 → 阈值降至水线0.75且力按水深渐入(0.75→0.35满档,
+                // 出图恒满档); 软带(0.75~0.95)由航点水前视提前换向平滑承载。
+                float mW21 = waterMaskAt(pos.xy);
                 vec2 toWV = waterFieldAt(pos.xy, true) - pos.xy;
                 float twV = length(toWV);
                 if(twV > 1.0){
                     vec2 dirWV = toWV / twV;
                     vec2 aTanV = accel.xy - dirWV * dot(accel.xy, dirWV);
-                    // #1955: 6×(12×实验过冲甩对岸软带已回退) — 反转0.25s
-                    // 外冲35px≈软带宽, 冲破即被0.5自杀线接住快速淡出。
-                    accel.xy = dirWV * (maxSpdF * 6.0) + aTanV * 0.3;
+                    float kW21 = outsideImg21 ? 1.0 : smoothstep(0.75, 0.35, mW21);
+                    accel.xy = mix(accel.xy,
+                                   dirWV * (maxSpdF * 6.0) + aTanV * 0.3,
+                                   kW21);
+                }
+            }
+            // === #1992(风主#9109) 越域目标回返: 目标驱动, 替代硬位钳 ===
+            // 出域鱼的目标=域内最近点(0.9×余量), seek行为转向回域; 回域后
+            // 航点系统自然接管。mode3洄游恒向穿越/展台豁免; mask场景mode2
+            // 的xy由水面域承载(只回z), 同旧位钳豁免语义。
+            if(fishModeF != 3 && !schoolShow){
+                if(diskWp > 0.5){
+                    vec2 relDR = pos.xy - boundsCnF.xy;
+                    float rlDR = length(relDR);
+                    if(rlDR > diskWp * 0.98){
+                        vec2 inDR = (rlDR > 1.0) ? relDR / rlDR : vec2(1.0, 0.0);
+                        targetF = vec3(boundsCnF.xy + inDR * diskWp * 0.90,
+                                       boundsCnF.z);
+                    }
+                } else {
+                    vec3 relBR = pos - boundsCnF;
+                    vec3 limBR = boundsExtF * 0.98;
+                    bool maskXYR = (fishModeF == 2 && inWaterF);
+                    bool outBR = (!maskXYR && (abs(relBR.x) > limBR.x
+                                              || abs(relBR.y) > limBR.y))
+                              || abs(relBR.z) > limBR.z;
+                    if(outBR){
+                        vec3 tgtTR = clamp(relBR, -limBR * 0.90, limBR * 0.90);
+                        if(maskXYR) tgtTR.xy = relBR.xy;
+                        targetF = boundsCnF + tgtTR;
+                    }
                 }
             }
             vec3 toTgtF = targetF - pos;
@@ -4513,8 +4652,8 @@ void main(){
                         if(abs(velDesF.z) > vdVC)
                             velDesF.z = sign(velDesF.z) * vdVC;
                     }
-                    if(length(velDesF.xy) > 1.0){
-                        turnAimXY = normalize(velDesF.xy);
+                    if(length(velDesF) > 1.0){
+                        turnAim3D = normalize(velDesF);
                         turnAimOn = true;
                     }
                     if(vlBF > 1.0 && vdLenF > 1.0){
@@ -4568,8 +4707,8 @@ void main(){
                         }
                     }
                     accel += (velDesiredF - vel) * alignKF;
-                    if(length(velDesiredF.xy) > 1.0){
-                        turnAimXY = normalize(velDesiredF.xy);
+                    if(length(velDesiredF) > 1.0){
+                        turnAim3D = normalize(velDesiredF);
                         turnAimOn = true;
                     }
                 }
@@ -4583,13 +4722,17 @@ void main(){
             }
 
             // 单鱼微扰. 群游不另加每鱼扰动力, 否则个体方向各自漂.
+            // #1992: 速度门(0.15~0.35巡航比) — 慢鱼v小同噪声=方向大扰动,
+            // 视觉未转弯身体却弯曲/抖动跳变(#9106), 门后慢鱼零噪声游动.
             if(!isSchool){
                 float tFF = time * (0.5 + seedA * 0.5);
                 vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
+                float swimN = smoothstep(0.15, 0.35,
+                                         length(vel) / max(maxSpdF, 1.0));
                 accel += (vec3(fbm3(npF + vec3(tFF*0.15, 0, 0)),
                                fbm3(npF + vec3(0, tFF*0.15, 0)),
                                fbm3(npF + vec3(0, 0, tFF*0.15))) - vec3(0.5))
-                         * 30.0 * activityF * pxS;
+                         * 30.0 * activityF * pxS * swimN;
             }
 
             // === #1955 水面mask提前转弯软推 (恢复#1699R6前段, 风主"边界抖动+
@@ -4621,6 +4764,86 @@ void main(){
                 }
             }
 
+            // === 软推回水(积分前力语义): 岸上鱼向水内推+向岸动量阻尼 ===
+            // 门控场景级(inWaterF=false的出水鱼同样回推); mode3豁免
+            {
+                float landChkH = (fishModeF==3 && !schoolShow)
+                               ? 1.0 : waterAt3(pos.xy);
+                if(uWaterMaskActive > 0.5 && !schoolShow && landChkH < 0.5){
+                    vec2 eH = vec2(2.0, 0.0);
+                    float gxH = waterAt3(pos.xy + eH) - waterAt3(pos.xy - eH);
+                    float gyH = waterAt3(pos.xy + eH.yx) - waterAt3(pos.xy - eH.yx);
+                    vec2 nInH = vec2(gxH, gyH);
+                    if(dot(nInH, nInH) < 1e-10){
+                        // 梯度退化(深陆0区): 指向最近水点; 无水场→流浪者消散
+                        if(waterFieldOk()){
+                            nInH = waterFieldAt(pos.xy, false) - pos.xy;
+                        } else {
+                            nInH = vec2(0.0);
+                            life = min(life, 0.66);
+                        }
+                    }
+                    if(dot(nInH, nInH) > 1e-12){
+                        nInH = normalize(nInH);
+                        float vnH = dot(vel.xy, nInH);
+                        accel.xy += nInH * 400.0;
+                        if(vnH < 0.0) accel.xy += nInH * (-vnH) * 5.0;
+                    }
+                }
+            }
+            // === 生物网格行为力(积分前): 逃离/追击/群游追赶, 全力驱动 ===
+            if(uBioGrid.x > 0.5 && !fishStatic && length(vel) > 1.0){
+                if(bioThreatD < 1e8){
+                    float urgN = clamp(1.0 - bioThreatD / max(2.0 * bioThreatLen, 1.0),
+                                       0.0, 1.0);
+                    if(urgN > 0.001){
+                        vec3 dirN = -bioThreatDir;
+                        dirN.z *= 0.6;
+                        dirN = normalize(dirN);
+                        accel += dirN * urgN * max(maxSpdF, 60.0) * 4.0;
+                        p.extra2.y = clamp(max(p.extra2.y, urgN), 0.0, 0.98);
+                        if(urgN > 0.5) p.extra2.x = time + 30.0;
+                    }
+                } else if(bioMySlots >= 4 && bioPreyD < 2.0 * bioMyLen){
+                    float r8PrevN = p.extra3.w;
+                    bool coolN = (r8PrevN < -1.0) && (time + r8PrevN < 6.0);
+                    if(!coolN && r8PrevN > 0.0 && time - r8PrevN > 2.0){
+                        p.extra3.w = -time;
+                        coolN = true;
+                    }
+                    if(!coolN){
+                        p.extra3.w = time;
+                        accel += normalize(bioPreyDir) * max(maxSpdF, 60.0) * 2.5;
+                    }
+                }
+            }
+            // 群游追赶力(方向部分; 模带匹配在积分后)
+            if(isSchool && life > 0.7 && schoolPace > 1.0){
+                if(schoolAmHead){
+                    float sHdL = length(vel);
+                    if(sHdL <= 1.0 && length(anchorVelF) > 1.0)
+                        accel += normalize(anchorVelF) * schoolPace * 2.0;
+                } else {
+                    float sNowF = length(vel);
+                    if(sNowF < schoolFloor && bioThreatD >= 1e8){
+                        vec2 dirL = schoolHeadPos.xy - pos.xy;
+                        if(!schoolHaveHead || length(dirL) < 8.0 * pxS){
+                            if(length(schoolHeadVel.xy) > 1.0) dirL = schoolHeadVel.xy;
+                            else if(length(vel.xy) > 0.5) dirL = vel.xy;
+                            else dirL = anchorVelF.xy;
+                        }
+                        if(length(dirL) > 0.5)
+                            accel += vec3(normalize(dirL), 0.0) * schoolPace * 2.0;
+                    } else if(sNowF <= 0.5 && length(anchorVelF) > 1.0){
+                        accel += normalize(anchorVelF) * schoolPace * 2.0;
+                    }
+                }
+            }
+
+            // idle悬停阻尼(渐停, 方向保持)
+            if(fishSteerW <= 0.001 && !isSchool && paceSp < 1.0 && !fishStatic)
+                accel -= vel * 8.0;
+
             // === 游动力二次积分 (飞鸟/昆虫同构) ===
             // #1778R8x(风主#8366"抖动没修好"): mode3消亡鱼(life<0.66)
             // **力拦截** — flightAccelF替换为速度指数衰减(4/s, 0.3s冻结),
@@ -4631,43 +4854,61 @@ void main(){
             if(fishModeF==3 && !schoolShow && life < 0.66){
                 flightAccelF = -vel * 4.0;
             }
+            // === 转弯检测(3D): 速度方向变化=转弯, 与视角/轴向无关 ===
             // 积分前的速度方向: 本帧全部力造成的净转向共用一个角速度上限.
-            vec2 velDir0F = vec2(0.0);
-            bool velDirOkF = length(vel.xy) > 1.0;
-            float spd0XYF = velDirOkF ? length(vel.xy) : 0.0;
-            if(velDirOkF) velDir0F = normalize(vel.xy);
+            vec3 velDir0F = vec3(0.0);
+            bool velDirOkF = length(vel) > 1.0;
+            float spd0F = velDirOkF ? length(vel) : 0.0;
+            if(velDirOkF) velDir0F = normalize(vel);
             vel += flightAccelF * dt;
             pos += flightAccelF * dt * dt * 0.5;
-            // 角速度与实际游速成正比. 慢游速度下约 2 秒完成掉头.
-            // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.
-            if(velDirOkF && length(vel.xy) > 1.0){
-                float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
-                float wMax = 3.14159265 * length(vel) / slowRef;
-                vec2 vxy = vel.xy;
-                float vl = length(vxy);
-                vec2 vn = vxy / vl;
-                float crs0 = velDir0F.x * vn.y - velDir0F.y * vn.x;
-                float dAng = atan(crs0, dot(velDir0F, vn));
-                float lim = wMax * dt;
+             // 角速度与实际游速成正比: 3×(v/慢游基准) — 巡航速π掉头约1s,
+             // 慢鱼更慢(弧度建立时间与游速匹配; 原2π=0.2s急转变嫌太快).
+             // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.
+             if(velDirOkF && length(vel) > 1.0){
+                 float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
+                 float vl = length(vel);
+                 float wMax = 3.0 * vl / slowRef;
+                vec3 vn = vel / vl;
+                // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
+                vec3 axisW = cross(velDir0F, vn);
+                float dAng = atan(length(axisW),
+                                  clamp(dot(velDir0F, vn), -1.0, 1.0));
+                // 反向奇异兜底: v0≈-v1时axisW→0, 取与锚系天顶垂直方向兜底
+                if(dot(axisW, axisW) < 1e-10 && dAng > 1.0){
+                    axisW = cross(velDir0F, aliasP ? vec3(0,1,0) : vec3(0,0,1));
+                    if(dot(axisW, axisW) < 1e-10) axisW = vec3(1,0,0);
+                }
                 float ang = 0.0;
                 if(turnAimOn){
-                    float crsA = vn.x * turnAimXY.y - vn.y * turnAimXY.x;
-                    ang = atan(crsA, dot(vn, turnAimXY));
-                    if(abs(ang) > 0.35 && vl < slowRef
-                       && (paceSp > 1.0 || fishSteerW > 0.001))
-                        vl = slowRef;
+                    // 与期望航向的3D夹角(turnPhase判定): 符号取与axisW同侧
+                    vec3 crsA = cross(vn, turnAim3D);
+                    float angA = atan(length(crsA),
+                                      clamp(dot(vn, turnAim3D), -1.0, 1.0));
+                    ang = (dot(crsA, axisW) >= 0.0) ? angA : -angA;
                 }
+                // 转向率随剩余角差衰减(接近对准减速, 防过冲回摆S形)
+                wMax *= mix(0.35, 1.0, smoothstep(0.05, 0.50, abs(ang)));
+                float lim = wMax * dt;
+                // 弯曲激励: 实际执行角位移在行为平面法线(z)的投影/dt(带符号)。
+                // 纯俯仰(上浮/下潜)投影恒0=不弯; 水面转弯全额; 直线穿越恒0。
+                float execK = min(1.0, lim / max(dAng, 1e-4));
+                turnOmegaF = axisW.z * execK / max(dt, 1e-4);
+                // 掉头提速仅水平转弯生效(非水平=纯俯仰/深度往返不提速)
+                if(turnAimOn && abs(ang) > 0.35 && vl < slowRef
+                   && (paceSp > 1.0 || fishSteerW > 0.001)
+                   && abs(turnOmegaF) > 0.25)
+                    vl = slowRef;
                 // 转弯中不减速: 对向分力先抵掉的速度补回来, 走等速弧线.
-                if(abs(ang) > 0.20) vl = max(vl, spd0XYF);
-                float applied = clamp(dAng, -lim, lim);
-                turnOmegaF = abs(applied) / max(dt, 1e-4);
-                if(abs(applied) > 1e-4) turnSignB = sign(applied);
-                if(abs(dAng) > lim){
-                    float ca = cos(applied), sa = sin(applied);
-                    vn = vec2(velDir0F.x * ca - velDir0F.y * sa,
-                              velDir0F.x * sa + velDir0F.y * ca);
+                if(abs(ang) > 0.20) vl = max(vl, spd0F);
+                // 限幅: 超出ω上限时把速度方向绕axisW旋转回lim (Rodrigues)
+                if(dAng > lim && dot(axisW, axisW) > 1e-12){
+                    vec3 axN = normalize(axisW);
+                    float ca = cos(lim), sa = sin(lim);
+                    vn = velDir0F * ca + cross(axN, velDir0F) * sa
+                       + axN * dot(axN, velDir0F) * (1.0 - ca);
                 }
-                vel.xy = vn * vl;
+                vel = vn * vl;
                 float absAng = abs(ang);
                 float startA = p.extra3.z;
                 if(startA < 0.0 || startA > 3.2) startA = 0.0;
@@ -4753,7 +4994,11 @@ void main(){
                 }
                 // 非鼠标: 速度停在当前档. 分离不能再往上抬.
                 if(fishSteerW <= 0.001 && !isSchool){
-                    if(paceSp < 1.0) vel = vec3(0.0);
+                    if(paceSp < 1.0){
+                        // idle残余模钳(渐停阻尼在积分前; 方向保留)
+                        float sCr = length(vel);
+                        if(sCr > 2.0 * pxS) vel *= (2.0 * pxS) / sCr;
+                    }
                     else {
                         float sCr = length(vel);
                         if(sCr > paceSp) vel *= paceSp / sCr;
@@ -4779,151 +5024,16 @@ void main(){
             // ×(1+1.2w)(seek比例控制器=力, 合法行为驱动); 转身中途惯性减速≈
             // ln2/τ≈25~35ms=真实鱼类C-start急停急转节律。
 
-            // 顶部/底部/固定位置: 钳在发射盒/位置圆盘内 (碰边折返, 不出域)
-            // #1768R2: z同钳(0.5衰减反弹) — z带目标+软回中为主控, 位置钳兜底
-            // 防大dt/极端扰动下深度漂移出域(轨迹实测zR 774px>2×220域)
-            // #1778(风主#8346需求4"图片边界不得阻挡鱼游动"): 底部(mode2)且
-            // 水面mask限制激活(inWaterF) → xy硬钳废除, 活动域=水面mask全权
-            // (目标收缩+软推接管) — 旧盒钳=图底/左右边速度翻转=隐形墙; z钳保留
-            // #1800: 洄游群经fishModeF=3豁免本块(恒向穿越域=全水域wrap, 旧真实
-            // mode4时被圆形域钳拦截=洄游被半径边界卡死成贴边滑动)
-            // #1873(#8709回归): 1/2/4→!3 — mode0/5(全局有界巡游)原无位置钳,
-            // 底栖觅食等任何-y偏置可把鱼推出域外数千px(y沉-5349/z漂-5581实测,
-            // 走廊seek回归需数分钟)。统一"有界巡游=域盒玻璃壁"语义: 域外钳回+
-            // 法向分量清除(沿壁滑行), mode3洄游恒向专属wrap仍豁免(恒向穿越域)
-            if(fishModeF != 3){
-                float zLoF = boundsCnF.z - boundsExtF.z;
-                float zHiF = boundsCnF.z + boundsExtF.z;
-                if(pos.z < zLoF){ pos.z = zLoF; vel.z = abs(vel.z)*0.5; }
-                if(pos.z > zHiF){ pos.z = zHiF; vel.z = -abs(vel.z)*0.5; }
-                // #1778R5(风主#8346-3): mode4 xy=圆形域钳 — 距中心>半径r →
-                // 钳回圆周+径向速度分量反弹(切向保留=沿圆弧滑走不卡壁);
-                // r取sizeDir.x/y全量(半径语义, 与UI圈/cs_emit出生盘一致);
-                // r==0(size哨兵0)不钳=全图活动域。mode1/2保持方形钳。
-                // #1778R6(风主#8346-4"会出mask+卡边界"根治): 水面mask激活时
-                // 圆钳∩mask — 钳点(圆周)落在岸上→沿半径黄金收缩找圆内水点;
-                // 全败→放弃本帧硬钳(mask软推优先接管拉回水内) — 旧钳把鱼
-                // 钳到岸上与软推来回打架=出mask+边界卡死根因。
-                // #1800(风主#8413-5): waterMaskAt→waterAt3 — 圆周钳点在图外
-                // 水贴边处=水面延续(非岸), 不收缩=鱼可占圆盘伸出图边的水延伸段
-                if(fishModeF==4){
-                    int emIdC4 = int(p.extra.y);
-                    if(emIdC4 >= 0 && emIdC4 < uEmitterWindCount){
-                        vec2 rC4 = emitters[emIdC4].sizeDir.xy;
-                        float rad4 = max(rC4.x, rC4.y);
-                        if(rad4 > 0.5){
-                            vec2 rel4 = pos.xy - boundsCnF.xy;
-                            float d4 = length(rel4);
-                            if(d4 > rad4){
-                                vec2 pCl4 = boundsCnF.xy + rel4 * (rad4 / d4);
-                                bool clOk4 = true;
-                                if(inWaterF && waterAt3(pCl4) < 0.5){
-                                    clOk4 = false;
-                                    for(int kC4 = 0; kC4 < 6; kC4++){
-                                        float tS4 = pow(0.75, float(kC4 + 1));
-                                        vec2 pT4 = boundsCnF.xy + rel4 * (rad4 / d4) * tS4;
-                                        if(waterAt3(pT4) >= 0.5){
-                                            pCl4 = pT4;
-                                            clOk4 = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if(clOk4){
-                                    pos.xy = pCl4;
-                                    vec2 n4 = rel4 / d4;
-                                    float vn4 = dot(vel.xy, n4);
-                                    // #1869 R2c: 反弹1.5→1.0纯清除(与R8m岸线
-                                    // 软推语义统一) — 旧1.5反弹+seek持续外拉+
-                                    // 位置钳=圆边振荡原地抖动转弯
-                                    if(vn4 > 0.0) vel.xy -= n4 * vn4;
-                                }
-                            }
-                        }
-                    }
-                } else if(!(fishModeF==2 && inWaterF)){
-                    // #1915-R3: mode2盒与水域无交集时豁免盒钳 — fallback出生
-                    // 的鱼(水域, #1915-R2 cs_emit)会被盒钳硬拽回图外盒内(实测
-                    // 盒@(0,-800)图外: 30/30钉在盒上边y=-600 vel.xy=0 z撞带)。
-                    // 判定=盒中心+四角5点waterMaskAt(严格版图外恒0)全<0.5 —
-                    // ⚠禁用waterAt3(图外=贴边延续求值, 河贴图底边时图外盒点
-                    // 返回水值>0.5=误判盒有效); 盒部分在水→保持盒钳(原语义)。
-                    // 豁免后活动域由图边软域+目标水域收缩(#1915-R2/R3)接管。
-                    bool boxValidBg = true;
-                    // #1955: 盒有效性豁免从mode2扩展到mode1 — 干顶带(带内无水)
-                    // 时盒钳把鱼钉死在带底边(实测60/60永到不了水)且与目标水域
-                    // 收缩打架; 豁免后水域约束(软推/目标收缩)接管。判定=盒心+四角
-                    // 5点waterMaskAt严格版全<0.5 (⚠禁用waterAt3贴边延续语义会误判)
-                    if((fishModeF == 1 || fishModeF == 2) && uWaterMaskActive > 0.5){
-                        vec2 cBg = boundsCnF.xy;
-                        vec2 eBg = boundsExtF.xy;
-                        boxValidBg = (waterMaskAt(cBg) > 0.5
-                                   || waterMaskAt(cBg + vec2( eBg.x,  eBg.y)) > 0.5
-                                   || waterMaskAt(cBg + vec2(-eBg.x,  eBg.y)) > 0.5
-                                   || waterMaskAt(cBg + vec2( eBg.x, -eBg.y)) > 0.5
-                                   || waterMaskAt(cBg + vec2(-eBg.x, -eBg.y)) > 0.5);
-                    }
-                    if(boxValidBg){
-                        float yLoF = boundsCnF.y - boundsExtF.y;
-                        float yHiF = boundsCnF.y + boundsExtF.y;
-                        float xLoF = boundsCnF.x - boundsExtF.x;
-                        float xHiF = boundsCnF.x + boundsExtF.x;
-                        // #1869(风主#8621"原地快速旋转/抖动")R2b: 速度硬翻转(abs=
-                        // 负值变正=完全反弹)→法向分量清除(负值归零=沿边滑行) —
-                        // 旧翻转+seek持续外拉+位置钳=边界处速度每帧正负翻转=
-                        // 原地抖动+急转弯(数值模拟: 事件61→0)
-                        if(pos.y < yLoF){ pos.y = yLoF; vel.y = max(vel.y, 0.0); }
-                        if(pos.y > yHiF){ pos.y = yHiF; vel.y = min(vel.y, 0.0); }
-                        if(pos.x < xLoF){ pos.x = xLoF; vel.x = max(vel.x, 0.0); }
-                        if(pos.x > xHiF){ pos.x = xHiF; vel.x = min(vel.x, 0.0); }
-                    }
-                }
-            }
-            // 未入群的加速在期望速度里(paceSp). 不在这里改速度方向.
+            // #1992(风主#9109"禁止硬编码改写位置"): 域盒保险位钳(1.15×硬钳
+            // pos)已删除 — 越域由上游"越域目标回返"(目标驱动)+航点前视提前
+            // 转向承载, 位置变化全部走速度积分。
 
             // #1778R9: 硬投影块删除 — 触碰∥/⊥分流功能已并入上游统一
             // 状态机(R9三态); 本块位置在cap/积分之后属架构倒挂(速度修改
             // 绕过cap=多层补丁相互覆盖的结构性根因)。
 
 
-            // #1778R9: 软推块mode3豁免 — 水域约束由上游统一状态机全权
-            // (触碰/滑行/自由三态); 本块仅服务非mode3水面鱼(1/2/4模式)。
-            // #1800(风主#8413-5): 判定/梯度/探针 waterMaskAt→waterAt3 — 严格版
-            // 图外恒0, 鱼穿出图边(水贴边=水面延续)瞬间被推回=图边隐形墙;
-            // waterAt3图外=贴边最近点(水贴边=水) → 图外水延伸处零梯度零推力,
-            // 鱼不改速度方向顺畅穿出, 整体出图由oob块销毁
-            float landChkH = (fishModeF==3 && !schoolShow)
-                           ? 1.0 : waterAt3(pos.xy);
-            // v19(风主#8985): 门控场景级 — inWaterF=false的出水鱼同样获得
-            // 软推回水(旧inWaterF门控漏网=水外游荡)
-            if(uWaterMaskActive > 0.5 && !schoolShow && landChkH < 0.5){
-                vec2 eH = vec2(2.0, 0.0);
-                float gxH = waterAt3(pos.xy + eH) - waterAt3(pos.xy - eH);
-                float gyH = waterAt3(pos.xy + eH.yx) - waterAt3(pos.xy - eH.yx);
-                vec2 nInH = vec2(gxH, gyH);
-                if(dot(nInH, nInH) < 1e-10){
-                    // 梯度退化(深陆平台0区): 指向最近水点(#1955 v17 场查询
-                    // 替代8向径向步进 — 窄水带射线漏检/52px硬编码已根除);
-                    // 无水场→流浪者消散(v7)。软边带趋势由积分前软推(0.9门限)承担。
-                    if(waterFieldOk()){
-                        nInH = waterFieldAt(pos.xy, false) - pos.xy;
-                    } else {
-                        nInH = vec2(0.0);
-                        life = min(life, 0.66);   // 流浪者消散(oob同源, 0.66s渐隐)
-                    }
-                }
-                if(dot(nInH, nInH) > 1e-12){
-                    nInH = normalize(nInH);
-                    float vnH = dot(vel.xy, nInH);
-                    // #1778R8m: 反弹1.6→1.0纯清除(行为驱动) — 速度超调反转+seek
-                    // 持续外拉=岸边振荡原地抖动根因, 法向分量清除即反弹语义;
-                    // #1955复测: 位置级硬弹回(±8~14px/帧)与寻的力打架=mask边界
-                    // 极限环抖动(风主"鱼在mask边界抖动"), 维持R8m速度级语义 —
-                    // 严格性由目标水域钳制(上方#1955)+提前转弯软推承担。
-                    if(vnH < 0.0) vel.xy -= nInH * vnH;
-                    vel.xy += nInH * 400.0 * dt;                   // 持续向水内推
-                }
-            }
+            // 软推回水/威胁/捕食方向修正已移积分前(力语义)
 
             // === 3D航向状态机 (飞鸟同构: yaw=atan(-vx,-vz)) ===
             // #1778R8n(风主#8366"逆风侧游动速度越来越快"根治): mode3恒速
@@ -5169,10 +5279,12 @@ void main(){
         // accel/roll/pitch/yawVel/yawStepF)。
         // @LUA_INJECT:cs_fish_behavior
 
-        // 转弯前半程身体弯曲, 后半程强力摆尾并回正. 弯向使头朝转弯方向.
+        // === 转弯弯曲: 体轴弧角=κ×体长(κ=角速度/游速), EMA时间常数∝体长
+        // 通过时间(与游速匹配); turnPhase角度门+软死区滤慢速方向噪声 ===
         {
             float dtB = max(dt, 1e-3);
-            float swimB = smoothstep(0.10, 0.25, length(vel) / max(maxSpdF, 1.0));
+            float vB = length(vel);
+            float swimB = smoothstep(0.15, 0.35, vB / max(maxSpdF, 1.0));
             float ageB = p.extra3.x;
             if(ageB >= 0.0){
                 ageB = min(ageB + dtB, 3.0);
@@ -5181,61 +5293,25 @@ void main(){
                 ageB = 1.0;
             }
             float ageK = smoothstep(0.25, 0.70, ageB);
+            float lenB = (fishBioLenF > 1.0) ? fishBioLenF : bioMyLen;
             float bendTgtB = 0.0;
-            if(turnPhase >= 0.0 && abs(turnSignB) > 0.0 && turnOmegaF > 1e-3){
-                // 弯曲=转向弧度: 体轴弧角=曲率×体长=ω×L/v. 同弧度转弯, 头恒指速度.
-                float vlB = max(length(vel), 1.0);
-                float lenB = (fishBioLenF > 1.0) ? fishBioLenF : bioMyLen;
-                float bendEqB = turnOmegaF * lenB / vlB;
-                float ampB = min(bendEqB, 0.95);
+            if(turnPhase >= 0.0 && abs(turnOmegaF) > 1e-3 && vB > 1.0){
+                // 体轴弧角=κ×体长(带符号), 尾滞后方向由连续κ符号承载
+                float bendEqB = turnOmegaF * lenB / vB;
+                float ampB = clamp(-bendEqB, -0.95, 0.95);
+                float deadB = smoothstep(0.05, 0.18, abs(ampB));   // 软死区滤残噪
+                bendTgtB = ampB * deadB * swimB * ageK;
+                // 掉头后半程大幅摆尾激励(beatE地板)
                 if(turnPhase >= 0.5)
-                    ampB *= 1.0 - smoothstep(0.50, 0.85, turnPhase);
-                bendTgtB = -turnSignB * ampB * swimB * ageK;
-                if(turnPhase >= 0.5)
-                    pitch = max(pitch, 1.25 + 0.4 * min(bendEqB, 1.5));
+                    pitch = max(pitch, 1.25 + 0.4 * min(abs(bendEqB), 1.5));
             }
-            float tauB = (turnPhase >= 0.5) ? 0.05 : 0.06;
+            // 建立时间τ=0.35×体长通过时间; 回正略快(肌肉回弹)。下限0.18s:
+            // #9106"到达最大弯曲弧度时间太短"— 慢速小鱼τ不劣化到帧级
+            float tauB = clamp(0.35 * lenB / max(vB, 1.0), 0.18, 0.55);
+            if(abs(bendTgtB) < abs(roll)) tauB *= 0.8;
             roll = roll + (bendTgtB - roll) * (1.0 - exp(-dtB / tauB));
         }
-        // 生物网格: 小鱼逃离大鱼, 大鱼驱离正前方更小的鱼. 头转向跟得上速度.
-        if(uBioGrid.x > 0.5 && !fishStatic && length(vel) > 1.0){
-            vec3 vDirN = normalize(vel);
-            float slowRefN = max(baseNow * 1.5 * wobSp, 1.0);
-            float angMaxN = 3.14159265 * length(vel) / slowRefN * max(dt, 1e-3);
-            float kTurnN = 1.0;
-            if(bioThreatD < 1e8){
-                float urgN = clamp(1.0 - bioThreatD / max(2.0 * bioThreatLen, 1.0),
-                                   0.0, 1.0);
-                if(urgN > 0.001){
-                    vec3 dirN = -bioThreatDir;
-                    dirN.z *= 0.6;
-                    dirN = normalize(dirN);
-                    float angN = acos(clamp(dot(vDirN, dirN), -1.0, 1.0));
-                    vec3 dirA = (angN > angMaxN)
-                        ? normalize(mix(vDirN, dirN, angMaxN / max(angN, 1e-4)))
-                        : dirN;
-                    vel = mix(vel, dirA * length(vel), urgN * kTurnN);
-                    p.extra2.y = clamp(max(p.extra2.y, urgN), 0.0, 0.98);
-                    if(urgN > 0.5) p.extra2.x = time + 30.0;
-                }
-            } else if(bioMySlots >= 4 && bioPreyD < 2.0 * bioMyLen){
-                float r8PrevN = p.extra3.w;
-                bool coolN = (r8PrevN < -1.0) && (time + r8PrevN < 6.0);
-                if(!coolN && r8PrevN > 0.0 && time - r8PrevN > 2.0){
-                    p.extra3.w = -time;
-                    coolN = true;
-                }
-                if(!coolN){
-                    p.extra3.w = time;
-                    vec3 dirB = bioPreyDir;
-                    float angB = acos(clamp(dot(vDirN, dirB), -1.0, 1.0));
-                    if(angB > angMaxN)
-                        dirB = normalize(mix(vDirN, dirB, angMaxN / max(angB, 1e-4)));
-                    float kDvN = 1.0 - exp(-25.0 * max(dt, 1e-3));
-                    vel = mix(vel, dirB * length(vel), kDvN * 0.85);
-                }
-            }
-        }
+        // 方向修正已移积分前; 此处为槽位维护与模带匹配
 
         // === #1915+#8832+#1929 生物网格槽位维护 — 槽位化占用 + 移动约束 + 增量迁移 ===
         // 需求#8831: 粒子移动不得进入槽位已满的立方格; 移动后把自身id+关键信息
@@ -5262,27 +5338,15 @@ void main(){
                     schoolJoin = true;
                     float sHd2 = length(vel);
                     if(sHd2 > 1.0)
-                        vel *= schoolPace / sHd2;
-                    else if(length(anchorVelF) > 1.0)
-                        vel = normalize(anchorVelF) * schoolPace;
+                        vel *= schoolPace / sHd2;   // 模锁(方向保留)
                 } else {
                     float sNow = length(vel);
                     float fleeSp = (bioThreatD < 1e8) ? max(paceSp, schoolPace) : schoolPace;
                     if(sNow < schoolFloor && bioThreatD >= 1e8){
-                        // 低于下限: 落群, 这一帧就加速到 1.5 倍巡游, 方向=头鱼位置.
+                        // 落群标记(追赶力在积分前)
                         schoolJoin = false;
-                        vec2 dirL = schoolHeadPos.xy - pos.xy;
-                        if(!schoolHaveHead || length(dirL) < 8.0 * pxS){
-                            if(length(schoolHeadVel.xy) > 1.0) dirL = schoolHeadVel.xy;
-                            else if(length(vel.xy) > 0.5) dirL = vel.xy;
-                            else dirL = anchorVelF.xy;
-                        }
-                        if(length(dirL) > 0.5)
-                            vel = vec3(normalize(dirL) * (schoolPace * 1.5), 0.0);
                     } else if(sNow > 0.5 && sNow < fleeSp){
-                        vel *= fleeSp / sNow;
-                    } else if(sNow <= 0.5 && length(anchorVelF) > 1.0){
-                        vel = normalize(anchorVelF) * fleeSp;
+                        vel *= fleeSp / sNow;       // 模带匹配(方向保留)
                     }
                 }
             }

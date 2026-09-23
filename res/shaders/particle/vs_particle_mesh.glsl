@@ -793,8 +793,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 }
             }
             mnorTrue = mnor;
-            // 转弯弯曲: roll=CS写入的体轴弧角, 头端不动尾端扫出弧线. 用完清零.
-            float bendA = clamp(roll, -2.0944, 2.0944);
+            // 转弯弯曲: roll=CS写入的体轴弧角(κ×体长, 钳±0.95), 头端不动
+            // 尾端扫出弧线; 消费后清零(下方通用Rz不再叠加)
+            float bendA = clamp(roll, -1.0, 1.0);
             roll = 0.0;
             if(abs(bendA) > 0.005){
                 float tBn = clamp((mpos.z - zLo) / zSp, 0.0, 1.0);
