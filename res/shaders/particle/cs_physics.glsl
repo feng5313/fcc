@@ -421,6 +421,26 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     return use.x + 64 * (use.y + 64 * use.z);
 }
 
+// #1991: 航点z层抽取 — 物种垂直习性(altF带心/zUseF带幅)在网格z层上的承载。
+// 恢复重构(afee8c9a2)丢失的原始z语义(旧系统: 群锚z=域心+慢正弦±0.12×ext.z,
+// 单鱼每航段域带重抽+zUseF限速): 群带半幅=(0.06+0.12×zUse)×ext.z(内置群
+// ≈±73px, 各群z持续交叠=跨种交互半径全覆盖), 单鱼带半幅=(0.25+0.50×zUse)
+// ×ext.z(宽域漫游)。目标层随习性抽取=目标选择(x/y同为随机抽取), 非力/速度/
+// 位置钳制, 与视角无关; x/y仍由bioStepWp沿动量方向步进。aliasP(鱼缸lua
+// 锚0°标定生态)不调用。
+int wpZhabit(int cell, float altW, float zUseW, bool singleW,
+            vec3 domCn, vec3 domExt, vec3 gMin, vec3 gMax, float salt){
+    float bandW = singleW ? (0.25 + 0.50 * zUseW) : (0.06 + 0.12 * zUseW);
+    float zTgt = domCn.z + altW * domExt.z * 0.4
+               + (fract(sin(salt * 43.17 + 11.5) * 43758.5453) - 0.5) * 2.0
+                 * bandW * domExt.z;
+    float gzW = max((gMax.z - gMin.z) / 64.0, 1e-3);
+    int zc = clamp(int(floor((zTgt - gMin.z) / gzW)), 1, 62);
+    ivec3 pc = ivec3(cell & 63, (cell >> 6) & 63, (cell >> 12) & 63);
+    if(pc.z != zc) return pc.x + 64 * (pc.y + 64 * zc);
+    return cell;
+}
+
 // 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与vs/fs粒子shader同源统一)
 #include "common/noise.glsl"
 // 闪电路径点: t∈[0,1] 沿电弧延伸; 随 time 抖动 (CS 链式粒子)
@@ -2757,10 +2777,20 @@ void main(){
                 // #1929: 威胁感知半径独立放大 — 精确len链后小鱼bioMyLen≈0.5格,
                 // 旧2.2×len感知过窄(x向≤2格), 槽位悬殊大鱼常在邻域外=小鱼
                 // 逃离失效实测根因(背离率44%≈随机/速度零分化)。侧线预警语义:
-                // ≥4×身长且≥240px(4格x向下限), 使threat/prey互判有效覆盖。
-                float threatR = max(4.0 * bioMyLen, 240.0 * pxS);
+                // ≥3×身长且≥90pxS下限。
+                // #1991: 240pxS→90pxS — 生态不变式"猎物警觉半径<捕食者突击圈"
+                // (trigR=max(2格,2.2×len), 大鱼len52.5: 115px): 否则小鱼永远先
+                // 于进锥散开=大鱼前锥真空→hunt"连续1s"永不满足→捕食行为灭绝。
+                // 跨尺度: 90pxS<115✓ / 4K 180pxS<231✓。
+                float threatR = max(3.0 * bioMyLen, 90.0 * pxS);
                 float rQ = max(sepRMax, max(perR, threatR));
-                ivec3 nAx = clamp(ivec3(vec3(rQ) / cellSzBg) + ivec3(1), ivec3(1), ivec3(5));
+                // #1991: nAx上限按轴分离 — 旧三轴同钳1..5在z轴格子薄时
+                // (域厚/64实测23.75px) z向覆盖仅±5格=±118px<threat感知半径
+                // (90~180pxS): 两群z分离后大鱼在感知圈内却在格子遍历盲区
+                // =跨种互判数据饥饿(三症状直接根因)。z放宽到17(±404px),
+                // xy保持5。
+                ivec3 nAx = clamp(ivec3(vec3(rQ) / cellSzBg) + ivec3(1),
+                                  ivec3(1), ivec3(5, 5, 17));
                 ivec3 ccBg = ivec3(int(myCellBg & 63u),
                                    int((myCellBg >> 6u) & 63u),
                                    int((myCellBg >> 12u) & 63u));
@@ -2783,11 +2813,16 @@ void main(){
                         vec3 dqBg = qBg.posSize.xyz - pos;
                         float dBg = length(dqBg);
                         // ① 分离: 半径=平均体长×0.875 (同尺寸≈旧sepRad; 跨物种按体长比例)
+                        // #1991(风主#9103): 全3D各向同性 — 生物网格交互完全由
+                        // 网格数据驱动, 与视角无关, 禁止z分量特判。
                         float sepRBg = (bioMyLen + nLenBg) * 0.4375;
-                        if(dBg < sepRBg && dBg > 1e-3)
+                        if(dBg < sepRBg && dBg > 1e-3){
                             bioSepF -= dqBg * ((1.0 - dBg / sepRBg) / max(dBg, 0.5));
+                        }
                         // ② 同种群游: 质心方向/速度对齐累积 (非编队鱼消费, 编队由锚点+槽位承载)
-                        if(bioInfoSpecies(ninfBg[sBg]) == bioSpecies){
+                        // #1991: 加距离门perR — nAx.z扩到17后远z层同种会被计入
+                        // (旧版靠格子邻域隐式限距), 防跨层拉群回归
+                        if(bioInfoSpecies(ninfBg[sBg]) == bioSpecies && dBg < perR){
                             bioCohF += dqBg;
                             bioAliF += qBg.velLife.xyz - vel;
                             bioNSame++;
@@ -2799,10 +2834,18 @@ void main(){
                         //    计时触发=正前方近距(dot>0.55, 半径=max(2格,
                         //    自身体长) — 纯2格对大鱼(<嘴长)永不触发=永不hunt
                         //    实测根因), hunt期远场锁定=同锥5×自身体长
+                        //    #1991: 互判改回连续体长比 — 槽位量化(len/格对角线
+                        //    取整)在"鱼体≪格子"尺度(实测pxS=1: 小鱼17.5/大鱼
+                        //    52.5px, 格对角线≈39px)把3×物种体长比压成1:1槽位
+                        //    =悬殊门(≥1.5×)永不通过, 跨种三行为全灭; 且取整
+                        //    阈值沿格对角线漂移(L≥54边缘鱼偶发翻转=prey不定
+                        //    时触发)。bio_grid.glsl注释明言槽位比"与len连续比值
+                        //    语义等价" — 量化只为阈值附近稳定, 3×物种比远离阈值,
+                        //    连续比值恢复语义且任意尺度正确。
                         if(uBioGrid.y > 0.5
                            && bioInfoSpecies(ninfBg[sBg]) != bioSpecies){
                             int nTotBg = bioTotalOf(nLenBg);
-                            if(float(nTotBg) >= uBioGrid.z * float(bioMySlots)){
+                            if(nLenBg >= uBioGrid.z * bioMyLen){
                                 if(dBg < bioThreatD){
                                     vec3 dirToMeBg = dqBg / max(dBg, 1e-3);
                                     bioThreatD = dBg;
@@ -2818,12 +2861,18 @@ void main(){
                                                    ? dot(normalize(qVelBg), -dirToMeBg)
                                                    : 0.0;
                                 }
-                            } else if(float(bioMySlots) >= uBioGrid.z * float(nTotBg)){
+                            } else if(bioMyLen >= uBioGrid.z * nLenBg){
                                 vec3 dirToBg = dqBg / max(dBg, 1e-3);
                                 float coneBg = dot(dirToBg, fwdMeBg);
-                                // 近场触发半径: max(2格, 自身体长) — 小鱼≈2格贴
-                                // 脸语义, 大鱼按体长(嘴前1倍体长内有猎物=看到)
-                                float trigRBg = max(2.0 * bioCellDiag(), bioMyLen);
+                                // 近场触发半径: max(2格, 2.2×自身体长) — 小鱼≈2格贴
+                                // 脸语义; 大鱼视觉捕食视野~2倍体长。#1991实测:
+                                // 旧max(2格,1×len)锥内小鱼密度恒0(小鱼高速机动
+                                // 极少驻留)→preyVis恒false→hunt永不触发→eaten
+                                // 恒0; 1.8×len(94px@pxS1)实测遭遇窗口计时恒断在
+                                // 0.88s<1s钦定阈值(锥占用间隙), 2.2×len(115px)
+                                // 延长有效遭遇段>1s可桥接, 且恒>threatR(90px)
+                                // 保住"警觉<突击圈"生态不变式。
+                                float trigRBg = max(2.0 * bioCellDiag(), 2.2 * bioMyLen);
                                 // 近场: 正前方锥(dot>0.55≈±57°) → 触发计时可见
                                 if(coneBg > 0.55 && dBg < trigRBg && dBg < bioPreyD){
                                     bioPreyD = dBg;
@@ -2861,6 +2910,9 @@ void main(){
                 if(condT == 0.0){
                     condT = time;                       // 首次看到猎物: 开始计时
                 } else if(huntBg){
+                    // #1991(风主#9102钦定): 超时3s未捕获回计时态 — 捕食不落
+                    // 地(小鱼逃离/大鱼驱离即设计闭环)是原始机制, 超时仅控制
+                    // 单次追击时长, 严禁为"吃到"放宽。
                     if(time + condT > 3.0) condT = time; // hunt超时3s→重置回计时态
                 } else if(time - condT >= 1.0){
                     // 连续满1秒: 掷一次骰(seed+time混合 — 纯seed骰子是常数,
@@ -2921,6 +2973,9 @@ void main(){
                                       int((myCellBg >> 12u) & 63u));
                     float saltS = float(turnIdS) * 12.9898 + seed * 78.233;
                     int pickS = bioStepWp(ccS, vel, saltS, pos, boundsCnF, boundsExtF, diskWp);
+                    if(!aliasP)   // #1991: 航点z层=单鱼习性带重抽(鱼缸豁免)
+                        pickS = wpZhabit(pickS, altF, zUseF, true, boundsCnF,
+                                         boundsExtF, uBioGridMin, uBioGridMax, saltS);
                     int packS = pickS + int(turnIdS & 15u) * 262144;
                     p.extra3.x = -(float(packS) + 1.0);
                     wpS = bioCellCenter(pickS);
@@ -2932,7 +2987,17 @@ void main(){
                 if(cellWpS){
                     cruiseLock = true;
                     vec2 hdS = vec2(-sin(cruiseYaw), cos(cruiseYaw));
-                    targetF = pos + vec3(hdS, 0.0) * 4000.0;
+                    // #1991(风主#9104/#9105): 巡航航向全3D(!aliasP) — 航点格
+                    // 3D方位承载z自由(在3D网格内按习性自由活动, 无轴向钳制);
+                    // 鱼缸aliasP保持水平巡游(lua锚0°标定生态)。竖直退化保护
+                    // 同bioStepWp锥语义(近正上/下方沿水平航向行进)。
+                    vec3 dir3S = vec3(hdS, 0.0);
+                    if(!aliasP){
+                        vec3 toWS = wpS - pos;
+                        if(dot(toWS.xy, toWS.xy) >= toWS.z * toWS.z * 3.0)
+                            dir3S = normalize(toWS);
+                    }
+                    targetF = pos + dir3S * 4000.0;
                 }
             }
         } else {
@@ -3133,7 +3198,14 @@ void main(){
                                           int((myCellBg >> 12u) & 63u));
                         float saltH = float(turnId) * 12.9898 + seed * 78.233
                                     + ((headingOut && !timerTurn) ? 41.0 : 0.0);
-                        int bestCell = bioStepWp(ccH, vec3(headHd, 0.0), saltH, pos, boundsCnF, boundsExtF, diskWp);
+                        // #1991(风主#9104/#9105): 头鱼步进方向=自身3D速度
+                        // (!aliasP) — 动量z经航点链在网格内延续(3D自由活动,
+                        // 无轴向钳制); 鱼缸aliasP保持水平航向(锚0°标定生态)。
+                        vec3 dirH3 = aliasP ? vec3(headHd, 0.0) : vel;
+                        int bestCell = bioStepWp(ccH, dirH3, saltH, pos, boundsCnF, boundsExtF, diskWp);
+                        if(!aliasP)   // #1991: 航点z层=群习性带重抽(成员随pack, 群z交叠)
+                            bestCell = wpZhabit(bestCell, altF, zUseF, false, boundsCnF,
+                                                boundsExtF, uBioGridMin, uBioGridMax, saltH);
                         cellH = bestCell;
                         int pack = cellH + int(turnId & 15u) * 262144;
                         p.extra3.x = -(float(pack) + 1.0);
@@ -3215,6 +3287,9 @@ void main(){
                                           int((myCellBg >> 12u) & 63u));
                         float saltL = float(turnIdL) * 12.9898 + seed * 78.233;
                         int pickL = bioStepWp(ccL, vel, saltL, pos, boundsCnF, boundsExtF, diskWp);
+                        if(!aliasP)   // #1991: 航点z层=群习性带重抽(换届兜底同源)
+                            pickL = wpZhabit(pickL, altF, zUseF, false, boundsCnF,
+                                             boundsExtF, uBioGridMin, uBioGridMax, saltL);
                         int packL = pickL + int(turnIdL & 15u) * 262144;
                         p.extra3.x = -(float(packL) + 1.0);
                         cellWpL = true;
@@ -3236,9 +3311,23 @@ void main(){
                     cruiseLock = false;
                 } else if(cruiseLock){
                     // 航向在转向时定下, 中间帧直线走.
+                    // #1991(风主#9104/#9105): 巡航航向全3D(!aliasP) — 航点格
+                    // 3D方位承载z自由(在3D网格内按习性自由活动, 无轴向钳制);
+                    // 鱼缸aliasP保持水平巡游(lua锚0°标定生态)。竖直退化保护
+                    // 同bioStepWp锥语义(近正上/下方沿水平航向行进)。
                     vec2 hdG = vec2(-sin(cruiseYaw), cos(cruiseYaw));
-                    anchorVelF = vec3(hdG, 0.0) * schoolPace;
-                    anchorF = pos + vec3(hdG, 0.0) * 4000.0;
+                    vec3 dir3G = vec3(hdG, 0.0);
+                    if(!aliasP && p.extra3.x < -1.5){
+                        int ipG = int(-p.extra3.x - 1.0 + 0.5);
+                        int cellG = ipG - (ipG / 262144) * 262144;
+                        if(ipG >= 0 && cellG >= 0 && cellG < 262144){
+                            vec3 toWG = bioCellCenter(cellG) - pos;
+                            if(dot(toWG.xy, toWG.xy) >= toWG.z * toWG.z * 3.0)
+                                dir3G = normalize(toWG);
+                        }
+                    }
+                    anchorVelF = dir3G * schoolPace;
+                    anchorF = pos + dir3G * 4000.0;
                     yawVel = cruiseYaw;
                 } else if(haveGoal){
                     vec3 toG = goalP - pos;
@@ -3509,10 +3598,16 @@ void main(){
                     // 与冲刺越强, 体型相近的普通竞争仅基础强度)。
                     float urgBg = clamp(1.0 - bioThreatD / max(4.0 * bioThreatLen, 1.0),
                                         0.0, 1.0);
-                    float panicBg = clamp((float(bioThreatSlots)
-                                           / max(float(bioMySlots), 1.0) - uBioGrid.z)
+                    // #1991: panic从槽位比改体长比(与F11互判门同源) — 全鱼1槽
+                    // 尺度下槽位比恒1=panic恒0; 体长比跨尺度连续(3×物种=0.75)
+                    float panicBg = clamp((bioThreatLen / max(bioMyLen, 1.0) - uBioGrid.z)
                                           * 0.5, 0.0, 2.0);
-                    accel -= bioThreatDir * (420.0 + 780.0 * urgBg) * (1.0 + 0.6 * panicBg);
+                    // #1991: 恒力420→urg门控 — 恒力在感知圈内(≈480px)持续推离
+                    // =逃逸不衰减; urg门控后远距衰减零力, 逃离=近距脉冲+距离
+                    // 拉开自然停。方向=网格视线方向全3D(风主#9103: 交互与视角
+                    // 无关, 禁止z分量特判)。
+                    accel -= bioThreatDir * (260.0 * urgBg + 780.0 * urgBg * urgBg)
+                           * (1.0 + 0.6 * panicBg);
                     maxSpdF *= 1.0 + 0.35 * urgBg;
                     // #1929R3(风主"捕食必须主动: 加速游向目标且追上才算,
                     // 被动碰上不算"): eat三重主动确认 — 距离达标 && 威胁hunt中
@@ -6821,3 +6916,4 @@ void main(){
     if(slotEpoch[idx]==ep0) particles[idx]=p;
 }
 // hotreload repro marker 1990 
+// hotreload repro marker 1990b
