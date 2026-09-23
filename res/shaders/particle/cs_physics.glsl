@@ -2299,7 +2299,8 @@ void main(){
         } else if(fsv==1){     // 大鱼: 稳重巡航, 大回环慢转
             maxSpdF=60.0+activityF*18.0; seekFF=380.0; turnMaxF=0.42; legPerF=4.0+fract(seed*0.371)*4.0;  altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
         } else if(fsv==2 || fsv==3){ // 红锦鲤/金锦鲤: 悠缓漫游, 偶发上浮
-            maxSpdF=38.0+activityF*10.0; seekFF=300.0; turnMaxF=0.40; legPerF=5.0+fract(seed*0.371)*4.0;  altF=-0.2; zUseF=0.45; bankGF=0.9; flockF=0.0;
+            // #2019(风主#9150): 锦鲤游速加倍 38+10a→76+20a (vfxF游速倍率默认1不动)
+            maxSpdF=76.0+activityF*20.0; seekFF=300.0; turnMaxF=0.40; legPerF=5.0+fract(seed*0.371)*4.0;  altF=-0.2; zUseF=0.45; bankGF=0.9; flockF=0.0;
         } else if(fsv==4){     // 鲑鱼: 巡航+周期冲刺
             maxSpdF=70.0+activityF*20.0; seekFF=420.0; turnMaxF=0.50; legPerF=3.0+fract(seed*0.371)*2.5;  altF=0.0;  zUseF=0.50; bankGF=1.0; flockF=0.0;
         } else if(fsv==5){     // 小鱼群: 密集饵球急转
@@ -2308,7 +2309,8 @@ void main(){
         } else if(fsv==6){     // 大鱼群: 松散纺锤洄游
             maxSpdF=95.0+activityF*20.0; seekFF=450.0; turnMaxF=0.60; legPerF=2.5+fract(seed*0.371)*1.5; altF=0.0;  zUseF=0.45; bankGF=1.1; flockF=1.0;
         } else if(fsv==7){     // 锦鲤群: 缓游聚团, 悠然巡游
-            maxSpdF=45.0+activityF*12.0; seekFF=320.0; turnMaxF=0.40; legPerF=4.5+fract(seed*0.371)*3.0; altF=-0.1; zUseF=0.45; bankGF=0.9; flockF=1.0;
+            // #2019(风主#9150): 锦鲤游速加倍 45+12a→90+24a
+            maxSpdF=90.0+activityF*24.0; seekFF=320.0; turnMaxF=0.40; legPerF=4.5+fract(seed*0.371)*3.0; altF=-0.1; zUseF=0.45; bankGF=0.9; flockF=1.0;
         } else if(fsv==8){     // 鲑鱼群: 纺锤编队巡航冲刺
             maxSpdF=88.0+activityF*22.0; seekFF=430.0; turnMaxF=0.55; legPerF=2.8+fract(seed*0.371)*2.0; altF=0.0;  zUseF=0.50; bankGF=1.1; flockF=1.0;
         } else {               // 9洄游群: 鲑鱼洄游 — 单向恒向(方向=粒子风向, mode3行为强制)
@@ -4966,11 +4968,12 @@ void main(){
             // ≈0.08=肉眼不摆尾。尾摆频率∝全速度(生物正确), 改全速度量:
             // 平视垂直行进/俯视纵深行进全速计入, 摆尾恒正常。
             float spdHsF = length(vel);
-            // #1784物种巡航速度: 与maxSpd基线同源 {90,60,38,38,70,120,95,55,88,75}
+            // #1784物种巡航速度: 与maxSpd基线同源 {90,60,76,76,70,79,95,110,88,75}
             // #1869(风主): fsv5小鱼速度×0.66 → vCr同步缩放, kinC速度比/摆频
-            // 节律不变(摆幅衰减另由VS端sway×0.5承担, 频率保持灵动)
-            float vCrF = (fsv==0)?90.0:(fsv==1)?60.0:(fsv==2)?38.0:(fsv==3)?38.0:(fsv==4)?70.0
-                       : (fsv==5)?79.0:(fsv==6)?95.0:(fsv==7)?55.0:(fsv==8)?88.0:75.0;
+            // 节律不变(摆幅衰减另由VS端sway承担, 频率保持灵动)
+            // #2019(风主#9150): 锦鲤(fsv2/3/7)游速加倍 → vCr同步×2(38→76, 55→110)
+            float vCrF = (fsv==0)?90.0:(fsv==1)?60.0:(fsv==2)?76.0:(fsv==3)?76.0:(fsv==4)?70.0
+                       : (fsv==5)?79.0:(fsv==6)?95.0:(fsv==7)?110.0:(fsv==8)?88.0:75.0;
             // #1873R11(风主"大型鱼摆尾幅度、频率和游动速度完全不匹配"):
             // 鱼缸鱼vCr=注入巡航速度 — 恒75基准使神仙(26~34)kinC≈0.5摆幅
             // 频率双欠压、蓝枪(150)kinC顶格1.65包络饱和, 摆动节律与自身

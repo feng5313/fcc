@@ -711,6 +711,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 if(emSw >= 0 && emSw < uEmitterWindCount)
                     effSwayV = clamp(emitters[emSw].velParams.y, 0.0, 1.5) * 0.85;
             }
+            // #2019(风主#9150): 所有鱼摆尾幅度减半 — 标定层×0.5(内置/鱼缸全鱼;
+            // 不动vfxB「尾摆幅度」参数默认值与滑条语义, ampFrac/dAmpT同步=法线一致)
+            effSwayV *= 0.5;
             // 悬停微摆 / 巡航 / 冲刺急转(beatE→1.9)满档
             float envT = mix(0.16, 0.81, smoothstep(0.12, 1.25, beatE))
                        * (1.0 + smoothstep(1.05, 1.90, beatE));
