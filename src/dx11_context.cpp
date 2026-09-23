@@ -558,7 +558,7 @@ static ID3D11DepthStencilState* s_holdDSS = nullptr;
 static int s_holdW = 0, s_holdH = 0;
 static bool s_holdValid = false;
 
-// #1632: shader 源码外部化到 res/shaders/dx11/*.hlsl (经 shaderMgr 加载+热重载)
+// #1632: shader 源码外部化到 res/shaders/hlsl/backend/*.hlsl (经 shaderMgr 加载+热重载)
 
 static void releaseHoldResources() {
     SAFE_RELEASE(s_holdSrv);
@@ -614,8 +614,8 @@ static bool ensureHoldPipeline() {
     if (s_holdVS && s_holdPS && s_holdSamp && s_holdBlend) return true;
     if (!g_dx11.device) return false;
     // #1632: 每次编译前重新 getSource (热重载后源码指针会更新)
-    const char* vsSrc = shaderMgr::getSource("dx11/hold_vs.hlsl", "dx11-hold");
-    const char* psSrc = shaderMgr::getSource("dx11/hold_ps.hlsl", "dx11-hold");
+    const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold");
+    const char* psSrc = shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold");
     if (!vsSrc || !psSrc) return false;
     ID3DBlob* vsBlob = nullptr;
     ID3DBlob* psBlob = nullptr;

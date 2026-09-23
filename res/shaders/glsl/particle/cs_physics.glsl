@@ -196,7 +196,7 @@ uniform float uFishPerspT;
 uniform vec2  uFishPerspSpan;
 // 水面mask采样公共库: maskLocal19/waterMaskAt (#1797 与cs_emit同源统一;
 // 依赖的uniform已在上方声明: uWaterMaskActive/uWaterMaskCosSin/uFishMaskRect/uWaterMaskTex)
-#include "common/water_mask.glsl"
+#include "glsl/common/water_mask.glsl"
 
 // #1915 生物粒子空间管理系统 — 64³格子×4槽位网格(binding=15, 鱼行为域6专用):
 // 满格移动约束 + 槽位增量迁移(claim-then-release) + 邻域行为力数据源(分离/
@@ -204,7 +204,7 @@ uniform vec2  uFishPerspSpan;
 uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=悬殊槽位倍率(默认1.5, #1939 2→1.5) w=eatScale捕食半径系数(默认0.35)
 uniform vec3 uBioGridMin;  // 网格域下界(=uBoundsMin.xyz同源)
 uniform vec3 uBioGridMax;  // 网格域上界(=uBoundsMax.xyz同源)
-#include "common/bio_grid.glsl"
+#include "glsl/common/bio_grid.glsl"
 
 
 // #1778R6曾在此定义maskRectIn(图内判定) — #1800后waterAt3图外改贴边最近点
@@ -443,7 +443,7 @@ int wpZhabit(int cell, float altW, float zUseW, bool singleW,
 }
 
 // 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与vs/fs粒子shader同源统一)
-#include "common/noise.glsl"
+#include "glsl/common/noise.glsl"
 // 闪电路径点: t∈[0,1] 沿电弧延伸; 随 time 抖动 (CS 链式粒子)
 vec3 boltPathPoint(vec3 root, float t, float seed, float time, int sv, float jag, float lenPx){
     vec3 p;

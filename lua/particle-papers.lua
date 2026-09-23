@@ -309,8 +309,8 @@ end
 -- ★ #8445 报纸 V形折叠 — vertex shader 注入代码 (snippet 文件持有, 注入运行)
 -- ============================================================================
 -- #1878: 注入 GLSL 外置为 shader 目录 snippet 文件 — <本文件所在>/../res/
--- shaders/particle/inject (开发树) 或 /../shaders/particle/inject (安装版),
--- 文件名(去.glsl)=hook名。与 --gen-shader-cache 预热共享同一份源码:
+-- shaders/glsl/particle/inject (开发树) 或 /../shaders/glsl/particle/inject
+-- (安装版), 文件名(去.glsl)=hook名。与 --gen-shader-cache 预热共享同一份源码:
 -- 预热按注入版编译缓存 + 本脚本运行时提交相同代码串 → 缓存键一致 →
 -- 安装后首跑即命中 (根治"首次运行粒子特效延迟数秒现场编译")。
 -- 经 fcc.rpc("shader","set_inject",{hook="vs_type_deform"}) 注入
@@ -330,8 +330,8 @@ local SNIPPET_NAMES = { "vs_type_deform", "cs_paper_aero", "fs_paper_color" }
 local function injectDir()
   local d = THIS_PATH:match("^(.*)[\\/]") or "."
   local cands = {
-    d .. "/../res/shaders/particle/inject",   -- 开发树: <repo>/lua -> res/
-    d .. "/../shaders/particle/inject",       -- 安装版: <安装>/lua -> shaders/
+    d .. "/../res/shaders/glsl/particle/inject",   -- 开发树: <repo>/lua -> res/ (#2020 AAA架构)
+    d .. "/../shaders/glsl/particle/inject",       -- 安装版: <安装>/lua -> shaders/
   }
   for _, c in ipairs(cands) do
     if fcc.file_exists(c .. "/" .. SNIPPET_NAMES[1] .. ".glsl") then return c end

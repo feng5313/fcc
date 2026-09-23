@@ -84,7 +84,10 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
-// #1960: last-good 快照服役开关 (g_mutex 保护) — true 期间 particle/ 源码
+// #2020(AAA架构): GL粒子域前缀(res/shaders 下) — LKG快照过滤/注入snippet
+// 目录的单一事实源(顶层 glsl/ RHI 分层后原 "particle/" 硬编码统一于此)。
+static const char kParticleDirPrefix[] = "glsl/particle/";
+// #1960: last-good 快照服役开关 (g_mutex 保护) — true 期间 GL粒子域源码
 // 加载后用快照内容覆盖(见 reloadEntryLocked)。
 bool g_serveLastGood = false;
 std::atomic<unsigned> g_version{0};
@@ -457,7 +460,7 @@ static bool removeDirRecursive(const std::string& utf8Dir) {
     std::wstring w;
     if (!utf8ToWide(utf8Dir, w).empty()) return false;
     // 递归删除: shlwapi PathIsDirectoryW + RemoveDirectoryW 只对空目录,
-    // 深目录先枚举清空 (快照仅两级: <lkg>/particle/*.glsl, 手动枚举足够)
+    // 深目录先枚举清空 (快照镜像源结构 <lkg>/glsl/particle/*.glsl, 手动枚举足够)
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((w + L"\\*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -681,10 +684,11 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     g_contentGen++;   // #1822: 内容代数++ → 各 entry 注入拼接缓存失效重拼
     // #1960: last-good 服役 — engage 期间粒子源码以快照内容覆盖(mtime/size
     // 保持真实文件值 → 服役期 detectLocked 不误派发); disengage 时由
-    // serveLastGood(false) 重读真实源码。仅 particle/ 前缀(其余组走正常
+    // serveLastGood(false) 重读真实源码。仅 GL粒子域前缀(其余组走正常
     // 路径, DX11侧D3DCompile毫秒级无此需求)。快照存的是展开#include后的
     // e.content 同构内容, 直接服役语义一致。
-    if (g_serveLastGood && e.relPath.rfind("particle/", 0) == 0) {
+    if (g_serveLastGood &&
+        e.relPath.rfind(kParticleDirPrefix, 0) == 0) {
         std::string base = snapshotBaseDir();
         if (!base.empty()) {
             std::string snap;
@@ -1206,7 +1210,7 @@ int loadInjectSnippets() {
         root = g_root;
     }
     if (root.empty()) return -1;
-    std::string dirUtf8 = root + "/particle/inject";
+    std::string dirUtf8 = root + "/" + kParticleDirPrefix + "inject";
     // UTF-8 → UTF-16 (root 可能含非 ASCII 路径)
     int wlen = MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return 0;
@@ -1294,7 +1298,7 @@ int loadInjectSnippets() {
 int snapshotLastGood() {
     std::string base = snapshotBaseDir();
     if (base.empty()) return 0;
-    // 锁内拷贝候选集: 已加载的 particle/ entry 原始内容(含include展开)。
+    // 锁内拷贝候选集: 已加载的 GL粒子域 entry 原始内容(含include展开)。
     // servedStale 跳过 — 快照服役中说明快照已是该内容, 写入=无效推进;
     // 真正的推进点 = disengage 后的真实内容经历一次成功 base init。
     std::vector<std::pair<std::string, std::string>> files;
@@ -1304,7 +1308,7 @@ int snapshotLastGood() {
         for (auto& kv : g_entries) {
             ShaderEntry& e = kv.second;
             if (!e.loaded || e.servedStale) continue;
-            if (e.relPath.rfind("particle/", 0) != 0) continue;
+            if (e.relPath.rfind(kParticleDirPrefix, 0) != 0) continue;
             files.emplace_back(e.relPath, e.content);
         }
     }
@@ -1378,7 +1382,7 @@ int serveLastGood(bool on) {
     initLocked();
     std::string base = snapshotBaseDir();
     if (on) {
-        // engage: 标记开关 + 已加载的 particle/ entry 立即覆盖(此后新加载的
+        // engage: 标记开关 + 已加载的 GL粒子域 entry 立即覆盖(此后新加载的
         // entry 在 reloadEntryLocked 内覆盖 — 那里做**展开后内容**的精确
         // 比对: 快照存的是#include展开结果, 与原始文件直接比对会误报)。
         // 返回已加载且被覆盖的文件数(启动首调通常0=尚无entry加载, 真实
@@ -1388,7 +1392,8 @@ int serveLastGood(bool on) {
         int n = 0;
         for (auto& kv : g_entries) {
             ShaderEntry& e = kv.second;
-            if (!e.loaded || e.relPath.rfind("particle/", 0) != 0) continue;
+            if (!e.loaded ||
+                e.relPath.rfind(kParticleDirPrefix, 0) != 0) continue;
             std::string snap;
             if (readFileUtf8(base + "/" + e.relPath, snap) && !snap.empty() &&
                 snap != e.content) {

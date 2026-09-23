@@ -42,9 +42,12 @@ static const wchar_t* CFGK=L"Software\\fcc";
 // === Install manifest: exactly what the installer extracts (keep in sync with installer staging) ===
 // #1786R3: 内置清单仅为【旧版安装(无 manifest 文件)】的回退; 新版安装会
 // 在安装目录生成 uninstall_manifest.txt(与安装包尾部 100% 同步), 卸载
-// 优先按它删除 — 根治本清单漂移(曾漏 ornament/sway/新 particle shader
-// 共 8 个文件: 漏删残留 + 陈旧异步 cleanup 与后续重装竞争误删新装文件
-// → 安装版 shaders/softbody 缺失 → 运行期 strlen(nullptr) 崩溃)。
+// 优先按它删除。
+// #2020(风主"回退清单硬编码?"+钦定): shaders 段整体移除 — 安装版 shaders
+// 已打包进 fpk\res.fpk(vfs 虚拟路径, 清单含该文件), 逐文件清单随目录结构
+// 演进必漂移(曾漏 8 文件致崩溃); 安装目录 shaders/ 子目录若存在必为用户
+// 自定义文件, 卸载器一律不碰(DeleteInstallFiles/RemoveEmptyDirs 均无任何
+// shaders 条目)。
 static const wchar_t* kInstallFiles[]={
     // 仅安装程序提取的文件。fcc.json/language.json 等运行期自动生成文件
     // (含用户配置)一律不删 — #1648: 禁止乱删非安装文件。
@@ -53,34 +56,6 @@ static const wchar_t* kInstallFiles[]={
     L"plugins\\fcc_webm_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc_download.lua",
     L"fpk\\res.fpk",
-    // #1632: shaders (安装器 G_SH[] 全量 — 48个文件)
-    L"shaders\\dx11\\hold_ps.hlsl",L"shaders\\dx11\\hold_vs.hlsl",
-    L"shaders\\gl\\backend_fs.glsl",L"shaders\\gl\\backend_vs.glsl",
-    L"shaders\\particle\\cs_bb_sort.glsl",L"shaders\\particle\\cs_compact.glsl",
-    L"shaders\\particle\\cs_emit.glsl",L"shaders\\particle\\cs_fill_sentinel.glsl",
-    L"shaders\\particle\\cs_mesh_sort.glsl",L"shaders\\particle\\cs_physics.glsl",
-    L"shaders\\particle\\fs_fullscreen_rain.glsl",L"shaders\\particle\\fs_particle.glsl",
-    L"shaders\\particle\\fs_particle_mesh.glsl",L"shaders\\particle\\vs_fullscreen_rain.glsl",
-    L"shaders\\particle\\vs_particle.glsl",L"shaders\\particle\\vs_particle_mesh.glsl",
-    // #1786R3 补齐: particle 新增(#1771 cs_defrag + ripple 三件套)
-    L"shaders\\particle\\cs_defrag.glsl",L"shaders\\particle\\fs_ripple_drop.glsl",
-    L"shaders\\particle\\fs_ripple_render.glsl",L"shaders\\particle\\fs_ripple_update.glsl",
-    L"shaders\\render\\adjust_ps.hlsl",L"shaders\\render\\adjust_vs.hlsl",
-    L"shaders\\render\\beauty_adjust_ps.hlsl",L"shaders\\render\\beauty_smooth_ps.hlsl",
-    L"shaders\\render\\blur_ps.hlsl",L"shaders\\render\\brush_ps.hlsl",
-    L"shaders\\render\\brush_vs.hlsl",L"shaders\\render\\cursor_ps.hlsl",
-    L"shaders\\render\\cursor_vs.hlsl",L"shaders\\render\\overlay_ps.hlsl",
-    L"shaders\\render\\overlay_vs.hlsl",L"shaders\\render\\overlay_vs_flip.hlsl",
-    L"shaders\\render\\ps.hlsl",L"shaders\\render\\vs.hlsl",
-    L"shaders\\ripples\\ps_drop.hlsl",L"shaders\\ripples\\ps_render.hlsl",
-    L"shaders\\ripples\\ps_update.hlsl",L"shaders\\ripples\\vs_top_left.hlsl",
-    L"shaders\\softbody\\cs_bind_rigid_accum.hlsl",L"shaders\\softbody\\cs_bind_rigid_apply.hlsl",
-    L"shaders\\softbody\\cs_pbd.hlsl",L"shaders\\softbody\\cs_render.hlsl",
-    L"shaders\\softbody\\cs_render_bilinear.hlsl",L"shaders\\softbody\\cs_verlet.hlsl",
-    // #1786R3 补齐: ornament/sway(此前整个缺失)
-    L"shaders\\ornament\\ps_ornament.hlsl",
-    L"shaders\\sway\\cs_recog_a.hlsl",L"shaders\\sway\\cs_recog_b.hlsl",
-    L"shaders\\sway\\ps_sway.hlsl",
     // #1797 A2: i18n 翻译外置(官方 6 语言 JSON)
     L"i18n\\zh_CN.json",L"i18n\\en_US.json",L"i18n\\ja_JP.json",
     L"i18n\\fr_FR.json",L"i18n\\de_DE.json",L"i18n\\es_ES.json",
@@ -257,6 +232,9 @@ static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out){
 // skipUninstaller: uninstall.exe is locked while the uninstaller is still running
 // from it — skip it on the first pass; the --cleanup pass deletes it after exit.
 // #1786R3: manifest 优先; t0 时间戳防并发新装误删(见 ForceDeleteFile)。
+// #2020(风主): 安装版 shaders 已打包进 fpk/res.fpk(vfs 虚拟路径) — 卸载只
+// 删清单文件(含 fpk\res.fpk), **不碰安装目录 shaders/ 子目录**(可能存放
+// 用户自定义文件); 旧物理 shaders 时代条目已全部移除。
 static void DeleteInstallFiles(const std::wstring&dir,bool skipUninstaller=false,ULONGLONG t0=0){
     std::vector<std::wstring> files;
     if(!LoadManifest(dir,files)){
@@ -283,19 +261,14 @@ static bool IsDirEmpty(const std::wstring&d){
     return empty;
 }
 
-// Remove leftover install subdirectories (plugins/lua/shaders) only when empty,
+// Remove leftover install subdirectories (plugins/lua) only when empty,
 // then the install root itself only when empty.
-// #1648: 顺序必须【先深层后浅层】(shaders\dx11 先于 shaders) — 若先判
-// shaders 空, 其子目录尚未删, 非空跳过; 子目录删完后不再复查 → 空壳残留。
+// #2020(风主): shaders 子目录条目全部移除 — 安装版 shaders 已打包进
+// fpk/res.fpk, 安装目录 shaders/ 若存在必为用户自定义文件, 卸载器不碰。
 // (.cache 由 RmDirR 在 DoUninstall 递归删除)
 static void RemoveEmptyDirs(const std::wstring&dir){
     static const wchar_t* subdirs[]={
-        // #1632: shader 子目录 (MkDirR 创建的嵌套) — 深层在前
-        // #1786R3: 补 ornament/sway(此前缺失, 卸载后空壳残留)
-        L"shaders\\dx11",L"shaders\\gl",L"shaders\\particle",
-        L"shaders\\render",L"shaders\\ripples",L"shaders\\softbody",
-        L"shaders\\ornament",L"shaders\\sway",
-        L"plugins",L"lua",L"i18n",L"shaders"};
+        L"plugins",L"lua",L"i18n"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
         if(GetFileAttributesW(d.c_str())!=INVALID_FILE_ATTRIBUTES&&(GetFileAttributesW(d.c_str())&FILE_ATTRIBUTE_DIRECTORY)

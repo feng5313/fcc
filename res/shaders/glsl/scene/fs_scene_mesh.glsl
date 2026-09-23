@@ -2,7 +2,7 @@
 // ============================================================================
 // fs_scene_mesh.glsl — 通用GPU场景渲染 FS (#1876 纯GPU渲染架构)
 //
-// PBR着色核心 = common/pbr_core.glsl (与粒子系统鱼群/昆虫 fs_particle_mesh
+// PBR着色核心 = glsl/common/pbr_core.glsl (与粒子系统鱼群/昆虫 fs_particle_mesh
 // 单一事实源共享) — 观感与 #1873 CPU光栅 pbrShadeFbx 逐项同构 (fish.png验收):
 //   wrap双面漫反射 + 环境光黑图兜底0.30 + GGX双叶高光(窄roughness+宽0.75)
 //   + Schlick/Smith + 各向异性HSV结构色掠射角色相偏移 + 解析值噪声法线贴图
@@ -10,7 +10,7 @@
 // 输出: 预乘alpha (pass0/1=(rgb,1)不透明; pass2=(rgb·a, a)软alpha over)
 // pass: 0=不透明 1=透明批不透明texel(cutoff discard, a<1丢弃) 2=透明软alpha
 // ============================================================================
-#include "common/pbr_core.glsl"
+#include "glsl/common/pbr_core.glsl"
 
 in vec3 vWorld;
 in vec3 vNrm;

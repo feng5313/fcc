@@ -61,10 +61,10 @@ Backend *g_backend = nullptr;
 // 顶点着色器：2D网格渲染
 // 所有变形来自CPU物理计算的顶点XY位置
 // 着色器仅做MVP变换，禁止额外光影/透视效果
-// #1632: shader 外部化 — 源码见 res/shaders/gl/backend_vs.glsl (shaderMgr 加载+热重载)
-static const char* kVS() { return shaderMgr::getSource("gl/backend_vs.glsl", "gl-backend"); }
-// #1632: shader 外部化 — 源码见 res/shaders/gl/backend_fs.glsl (shaderMgr 加载+热重载)
-static const char* kFS() { return shaderMgr::getSource("gl/backend_fs.glsl", "gl-backend"); }
+// #1632: shader 外部化 — 源码见 res/shaders/glsl/backend/backend_vs.glsl (shaderMgr 加载+热重载)
+static const char* kVS() { return shaderMgr::getSource("glsl/backend/backend_vs.glsl", "gl-backend"); }
+// #1632: shader 外部化 — 源码见 res/shaders/glsl/backend/backend_fs.glsl (shaderMgr 加载+热重载)
+static const char* kFS() { return shaderMgr::getSource("glsl/backend/backend_fs.glsl", "gl-backend"); }
 // ============================================================================
 // OpenGLBackend
 // ============================================================================

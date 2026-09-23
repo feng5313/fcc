@@ -31,8 +31,10 @@ namespace shaderMgr {
 /// 定位 shader 根目录 (幂等)。进程内首次 getSource/poll 时自动调用。
 void init();
 
-/// 获取 shader 源码。relPath 形如 "particle/cs_physics.glsl" (res/shaders 下相对路径,
-/// 统一使用 '/')。group = 逻辑组名 (热重载粒度, 如 "render"/"particles")。
+/// 获取 shader 源码。relPath 形如 "glsl/particle/cs_physics.glsl"
+/// (#2020 AAA架构: 顶层按 RHI 分层 glsl/|hlsl/, 二级按功能域, 相对
+/// res/shaders 且统一使用 '/')。group = 逻辑组名 (热重载粒度, 如
+/// "render"/"particles")。
 /// 返回 NUL 结尾内容指针 (缓存生命周期=进程; 内容变更后旧指针失效, 调用方
 /// 每次编译前重新调用), 失败返回 nullptr。
 const char* getSource(const char* relPath, const char* group);

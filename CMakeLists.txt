@@ -1053,6 +1053,12 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     # 安装包不带extensions目录(扩展仅随开发构建build\Release本体部署)。
     add_custom_command(
         OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
+        # #2020(风主"res整个目录不应额外打包, res.fpk已包含全部"): 清理旧
+        # 逐文件复制时代(#1632前)残留的 staging 目录 — shaders/i18n 死文件
+        # 会被 --installer 全量收集与 fpk/res.fpk 双重打包(且为已失效旧
+        # 结构路径)。staging 增量收集从不自清, 此处每次打包自愈。
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${INSTALLER_STAGING_DIR}/shaders"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${INSTALLER_STAGING_DIR}/i18n"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/fpk"

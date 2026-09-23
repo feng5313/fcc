@@ -93,7 +93,7 @@ vec3 applyUserColor(vec3 baseCol){
 
 // 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (#1797 与cs/vs/fs_mesh同源统一;
 // 本文件fbm3历史版=旋转偏移变体 → 调用点已改用fbm3Rot, 语义不变)
-#include "common/noise.glsl"
+#include "glsl/common/noise.glsl"
 // 近似 curl / 域扭曲 (Niagara Fluids 风格涡度扰动)
 vec3 domainWarp(vec3 p, float str){
     float n1=fbm3Rot(p);
@@ -248,8 +248,8 @@ void renderRain(inout vec3 rgb, inout float alpha){
 
 // ---- 雪晶: 10种程序化风格 (真实4/卡通3/玄幻3) 纯SDF ----
 // (#1797 snowFold60/snowHexR/snowSoft/snowSeg/snowDendriteArms 与fs_particle_mesh
-//  两处完整重复 → 统一 common/snow.glsl)
-#include "common/snow.glsl"
+//  两处完整重复 → 统一 glsl/common/snow.glsl)
+#include "glsl/common/snow.glsl"
 
 void renderSnowFlake(inout vec3 rgb, inout float alpha){
     vec2 p = vUV * 2.0 - 1.0;

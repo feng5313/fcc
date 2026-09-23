@@ -560,8 +560,8 @@ struct SceneGpu::Impl {
   bool buildProgram() {
     unsigned gen = shaderMgr::version();
     if (prog && gen == progGen) return true;
-    const char* vsSrc = shaderMgr::getSource("scene/vs_scene_mesh.glsl", "scene");
-    const char* fsSrc = shaderMgr::getSource("scene/fs_scene_mesh.glsl", "scene");
+    const char* vsSrc = shaderMgr::getSource("glsl/scene/vs_scene_mesh.glsl", "scene");
+    const char* fsSrc = shaderMgr::getSource("glsl/scene/fs_scene_mesh.glsl", "scene");
     if (!vsSrc || !fsSrc) {
       dbgPrint("[gpu_scene] scene shader源缺失\n");
       return prog != 0; // 失败保留旧程序

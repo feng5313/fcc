@@ -1,5 +1,5 @@
 // ============================================================================
-// common/water_mask.glsl — 水面线框mask采样公共库 (#1797 shader去重)
+// glsl/common/water_mask.glsl — 水面线框mask采样公共库 (#1797 shader去重)
 // 同源: cs_physics(maskLocal19+waterMaskAt) / cs_emit(waterMaskAt内联版) 统一。
 // ⚠ 使用者必须在 #include 之前声明以下 uniform (GLSL禁止重复声明):
 //    uniform float uWaterMaskActive;

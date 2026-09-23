@@ -1,5 +1,5 @@
 // ============================================================================
-// common/wind_ripple.glsl — 风生微波折射公共库 (#1797 shader去重)
+// glsl/common/wind_ripple.glsl — 风生微波折射公共库 (#1797 shader去重)
 // 同源: vs_particle_mesh(rippleHash/Noise/Fbm/DPhase + windRippleOffset)
 //       / fs_particle_mesh(r14Hash/Noise/Fbm/Phase + r14WindRipple) 统一
 // (数学等价性已逐字符验证; HLSL同源版 ripples/ps_render.hlsl 因语言不同未合并)。

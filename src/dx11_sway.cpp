@@ -78,8 +78,8 @@ ImageXform makeImageXform() {
     return m;
 }
 
-// #1632: shader 外部化 — 源码见 res/shaders/sway/ps_sway.hlsl
-static const char* kPSSway() { return shaderMgr::getSource("sway/ps_sway.hlsl", "sway"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/sway/ps_sway.hlsl
+static const char* kPSSway() { return shaderMgr::getSource("hlsl/sway/ps_sway.hlsl", "sway"); }
 
 // cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (11×float4 = 176 字节)
 struct CBSway {
@@ -679,7 +679,7 @@ bool ensureShaders() {
     releaseShaders();
     s_shaderGen = (int)shaderMgr::version();
 
-    const char* vsSrc = shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples");
+    const char* vsSrc = shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples");
     if (!vsSrc) return false;
     ID3DBlob* vsBlob = nullptr;
     if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
@@ -1016,7 +1016,7 @@ bool captureScene(int cpX, int cpY, int cpW, int cpH) {
 int precompileShadersImpl() {
     struct Item { const char* src; const char* target; const char* entry; };
     const Item items[] = {
-        {shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "main"},
+        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "main"},
         {kPSSway(), "ps_5_0", "main"},
         {kPSSway(), "cs_5_0", "csSwaySolver"},   // v12: 弹簧积分器预热
     };

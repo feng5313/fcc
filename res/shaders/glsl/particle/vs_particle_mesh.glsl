@@ -87,7 +87,7 @@ uniform vec4 uRippleE;         // [0, 0, active, 0]
 // #1652/#1699R14 风生微波公共库: rippleHash/Noise/Fbm/DPhase + windRippleVec
 // (#1797 与fs_particle_mesh统一; vs消费=windSwellOffset低通涌浪版;
 //  全频windRippleOffset死代码已删 — R12(A3)删per-vertex风噪调用后遗留)
-#include "common/wind_ripple.glsl"
+#include "glsl/common/wind_ripple.glsl"
 vec3 windSwellOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
     // #1699R14 风浪涌浪VS专用版 (ps_render.hlsl windRippleOffset低通移植):
     // 只保留主波列w1+偏转列w1b (k1×1.15) — k2细波(×2.2)/w5鱼鳞纹(×3.6/4.7)
@@ -140,7 +140,7 @@ if(type==14u)return vec3(0.22,0.42,0.58);
  return vec3(1.0);
 }
 // 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与cs/fs粒子shader同源统一)
-#include "common/noise.glsl"
+#include "glsl/common/noise.glsl"
 void main(){
 // #1667: per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
 vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0); vFishFin=0.0;

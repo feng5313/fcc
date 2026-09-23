@@ -46,11 +46,11 @@ uniform int uDynTexBase;
 layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 uint rngState;
 // 水面mask采样公共库: maskLocal19/waterMaskAt/waterFieldAt (#1797 与cs_physics
-// 同源统一; 依赖的uniform已在上方声明, y取反语义等价性见common/water_mask.glsl头注)
+// 同源统一; 依赖的uniform已在上方声明, y取反语义等价性见glsl/common/water_mask.glsl头注)
 // #1955 v17: 最近水点场(TEXTURE8, CPU BFS预计算) — 出生水域采样单源化
 uniform sampler2D uWaterFieldTex;
 uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0)
-#include "common/water_mask.glsl"
+#include "glsl/common/water_mask.glsl"
 // #1915+#8832+#1929 生物粒子空间管理系统 — 出生空槽不足拒绝(网格槽位由
 // cs_physics首帧claim): 覆盖格集(≤2格)任一空槽数<该鱼每格槽位nSlot → 重投
 // (与水域rejection同构); 全败不出生(配额归还下帧重试)。避免新生儿扎堆满格
@@ -58,7 +58,7 @@ uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0)
 uniform vec4 uBioGrid;     // x=enable(1=开) y=predation z=悬殊槽位倍率 w=eatScale
 uniform vec3 uBioGridMin;  // 网格域下界(=cs_physics同源env bounds)
 uniform vec3 uBioGridMax;  // 网格域上界
-#include "common/bio_grid.glsl"
+#include "glsl/common/bio_grid.glsl"
 // 出生覆盖格集是否空槽不足(域外=false不限制 — 网格只管域内)。
 // lenB=渲染全长近似(psize×spScale×1.75×pxS, 物理帧按fishBioLenF精确值重算
 // claim — 预检只需保守近似; 动态类型近似偏低=乐观预检, 首帧claim失败走

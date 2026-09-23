@@ -77,9 +77,9 @@ uniform vec4 uRippleE;         // [0, 0, active, 0]
 // 背景: 背景折射=sim梯度+windRippleVec; 旧鱼FS只采sim梯度 → 平静sim(无雨滴/
 // 鼠标扰动)时≡0, 背景风浪却明显 = 风主"完全看不出扭曲变形"实锤根因之一。
 // FS per-pixel采样无欠采样问题 → 全频(含k2细波/w5鱼鳞纹)与背景完全同源。
-// (旧r14Hash/r14Noise/r14Fbm/r14Phase/r14WindRipple → common/wind_ripple.glsl,
+// (旧r14Hash/r14Noise/r14Fbm/r14Phase/r14WindRipple → glsl/common/wind_ripple.glsl,
 //  调用点 r14WindRipple → windRippleVec 语义不变)
-#include "common/wind_ripple.glsl"
+#include "glsl/common/wind_ripple.glsl"
 // #1686b: 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
 // vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
 // vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
@@ -274,7 +274,7 @@ float atmosCoverage(uint pType){
 
 // 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (#1797 与cs/vs/fs粒子shader同源统一;
 // 原"教学注释版"hash33/perlin3D与各处压缩版数学逐字符一致 — 已验证)
-#include "common/noise.glsl"
+#include "glsl/common/noise.glsl"
 // ============================================================================
 // fsLightDir: 从UI参数(roll°,pitch°,强度)重建归一化光源方向L
 // ============================================================================
@@ -314,10 +314,10 @@ vec3 fsLightDir(){
 
 // ============================================================================
 // #1876 通用渲染架构: PBR BRDF 数学核心共享 — 粒子管线与 FBX 场景查看器
-// (scene/fs_scene_mesh.glsl) 统一 include common/pbr_core.glsl 单一事实源
+// (glsl/scene/fs_scene_mesh.glsl) 统一 include glsl/common/pbr_core.glsl 单一事实源
 // (ggxNDF/smithVis/schlickF/rgb2hsv/hsv2rgb/pbrShadeCore), 两大管线观感严格一致。
 // ============================================================================
-#include "common/pbr_core.glsl"
+#include "glsl/common/pbr_core.glsl"
 
 // ============================================================================
 // ============================================================================
@@ -353,8 +353,8 @@ vec3 fsLightDir(){
 // ============================================================================
 // ============================================================================
 // pbrShadeMesh: 完整的逐像素物理正确PBR着色 (Normal Map + GGX Specular + Aniso)
-// (#1876 通用渲染架构: BRDF数学主体已迁 common/pbr_core.glsl pbrShadeCore —
-//  粒子管线与FBX场景查看器(scene/fs_scene_mesh.glsl)统一单一事实源。
+// (#1876 通用渲染架构: BRDF数学主体已迁 glsl/common/pbr_core.glsl pbrShadeCore —
+//  粒子管线与FBX场景查看器(glsl/scene/fs_scene_mesh.glsl)统一单一事实源。
 //  本函数=粒子管线条目: 视图空间V=(0,0,1) + perlin贴图法线扰动 + per-emitter
 //  参数装配。核心原则不变: 法线贴图只影响光照, 绝不修改baseColor!)
 // ============================================================================
@@ -625,7 +625,7 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   return env*body*densAmt;
  }
 // 雪花SDF公共库 (10种风格共用) — #1797 与fs_particle两处完整重复统一
-#include "common/snow.glsl"
+#include "glsl/common/snow.glsl"
 // 火焰黑体: 深红→橙→黄, 严禁冲白
 vec3 fireBody(float t){
  t=clamp(t,0.0,1.0);

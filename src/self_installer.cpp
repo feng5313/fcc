@@ -326,11 +326,20 @@ std::string makeInstaller(const std::string& targetPath,
                             if (fname == ".cache" || fname == ".wallpaper" ||
                                 fname == ".fcc_cache" || fname == ".git")
                                 continue;
+                            // #2020(风主"res整个目录不应额外打包"): shaders/
+                            // i18n/ 全部由 fpk/res.fpk 承载 — staging 残留
+                            // (旧逐文件复制时代死文件, 增量收集不自清)与
+                            // crash/(运行产物)一律排除, 防双重打包。
+                            if (fname == "shaders" || fname == "i18n" ||
+                                fname == "crash" || fname == "extensions")
+                                continue;
                             sweep(entry.path(), prefix + fname + "/");
                             continue;
                         }
                         if (!entry.is_regular_file(ec2)) continue;
                         if (isExcludedName(fname)) continue;
+                        // 构建期 stamp(增量标记, 非安装产物)
+                        if (fname == "fcc.exe.stamp") continue;
                         std::error_code eqec;
                         if (fs::equivalent(entry.path(), selfExe, eqec))
                             continue;

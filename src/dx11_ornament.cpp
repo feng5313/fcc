@@ -72,8 +72,8 @@ ImageXform makeImageXform() {
     return m;
 }
 
-// #1632: shader 外部化 — 源码见 res/shaders/ornament/ps_ornament.hlsl
-static const char* kPSOrn() { return shaderMgr::getSource("ornament/ps_ornament.hlsl", "ornament"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ornament/ps_ornament.hlsl
+static const char* kPSOrn() { return shaderMgr::getSource("hlsl/ornament/ps_ornament.hlsl", "ornament"); }
 
 // cbuffer 布局 — 必须与 ps_ornament.hlsl 严格一致 (8×float4 = 128 字节)
 struct CBOrn {
@@ -680,7 +680,7 @@ bool ensureShaders() {
     releaseShaders();
     s_shaderGen = (int)shaderMgr::version();
 
-    const char* vsSrc = shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples");
+    const char* vsSrc = shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples");
     if (!vsSrc) return false;
     ID3DBlob* vsBlob = nullptr;
     if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
@@ -902,7 +902,7 @@ bool captureScene() {
 int precompileShadersImpl() {
     struct Item { const char* src; const char* target; };
     const Item items[] = {
-        {shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples"), "vs_5_0"},
+        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0"},
         {kPSOrn(), "ps_5_0"},
     };
     int ok = 0;

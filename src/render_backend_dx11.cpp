@@ -33,10 +33,10 @@ Backend* g_backend = nullptr;
 // HLSL 着色器源码
 // 顶点着色器: 支持从compute shader输出缓冲读取变形位置
 // 当g_DeformEnabled=1时, 使用StructuredBuffer中的位置替换原始位置
-// #1632: shader 外部化 — 源码见 res/shaders/render/vs.hlsl (shaderMgr 加载+热重载)
-static const char* kVS() { return shaderMgr::getSource("render/vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/render/ps.hlsl (shaderMgr 加载+热重载)
-static const char* kPS() { return shaderMgr::getSource("render/ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/vs.hlsl (shaderMgr 加载+热重载)
+static const char* kVS() { return shaderMgr::getSource("hlsl/render/vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/ps.hlsl (shaderMgr 加载+热重载)
+static const char* kPS() { return shaderMgr::getSource("hlsl/render/ps.hlsl", "render"); }
 // DX11 纹理池
 struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false; };
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
@@ -57,25 +57,25 @@ void dx11FlushRetiredTextures() {
 }
 
 // Krita-style dab brush shaders
-// #1632: shader 外部化 — 源码见 res/shaders/render/brush_vs.hlsl (shaderMgr 加载+热重载)
-static const char* kBrushVSSrc() { return shaderMgr::getSource("render/brush_vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/render/brush_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kBrushPSSrc() { return shaderMgr::getSource("render/brush_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/brush_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kBrushVSSrc() { return shaderMgr::getSource("hlsl/render/brush_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/brush_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBrushPSSrc() { return shaderMgr::getSource("hlsl/render/brush_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 调光调色/滤镜 Shaders
 // ============================================================================
 
 // 全屏quad顶点着色器: 4顶点覆盖整个NDC空间
-// #1632: shader 外部化 — 源码见 res/shaders/render/adjust_vs.hlsl (shaderMgr 加载+热重载)
-static const char* kAdjustVSSrc() { return shaderMgr::getSource("render/adjust_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/adjust_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kAdjustVSSrc() { return shaderMgr::getSource("hlsl/render/adjust_vs.hlsl", "render"); }
 // 调光调色像素着色器: HDR/亮度对比度/HSL/色阶/色彩平衡/锐化/噪点/暗角
 // 所有操作按顺序应用，单pass完成 (模糊除外)
-// #1632: shader 外部化 — 源码见 res/shaders/render/adjust_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kAdjustPSSrc() { return shaderMgr::getSource("render/adjust_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/adjust_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kAdjustPSSrc() { return shaderMgr::getSource("hlsl/render/adjust_ps.hlsl", "render"); }
 // Separable高斯模糊像素着色器
 // direction: 0=水平, 1=垂直; radius通过cbuffer传入
-// #1632: shader 外部化 — 源码见 res/shaders/render/blur_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kBlurPSSrc() { return shaderMgr::getSource("render/blur_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/blur_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBlurPSSrc() { return shaderMgr::getSource("hlsl/render/blur_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 美颜 Shaders
 // ============================================================================
@@ -83,16 +83,16 @@ static const char* kBlurPSSrc() { return shaderMgr::getSource("render/blur_ps.hl
 // 美颜 bilateral 磨皮: 边缘保持平滑 (单pass, 5x5邻域)
 // 不同于高斯模糊, bilateral考虑颜色差异: 颜色相近的像素权重高, 颜色差异大的权重低
 // 这样可以平滑皮肤纹理而保留五官边缘
-// #1632: shader 外部化 — 源码见 res/shaders/render/beauty_smooth_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kBeautySmoothPSSrc() { return shaderMgr::getSource("render/beauty_smooth_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/beauty_smooth_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBeautySmoothPSSrc() { return shaderMgr::getSource("hlsl/render/beauty_smooth_ps.hlsl", "render"); }
 // 美颜调色: 美白/红润/锐化/亮眼 (在磨皮后应用)
-// #1632: shader 外部化 — 源码见 res/shaders/render/beauty_adjust_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kBeautyAdjustPSSrc() { return shaderMgr::getSource("render/beauty_adjust_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/beauty_adjust_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBeautyAdjustPSSrc() { return shaderMgr::getSource("hlsl/render/beauty_adjust_ps.hlsl", "render"); }
 // GPU反色光标 shader源码 (在namespace render内, 供DX11Backend和precompile使用)
-// #1632: shader 外部化 — 源码见 res/shaders/render/cursor_vs.hlsl (shaderMgr 加载+热重载)
-static const char* kCursorVSSrc() { return shaderMgr::getSource("render/cursor_vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/render/cursor_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kCursorPSSrc() { return shaderMgr::getSource("render/cursor_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kCursorVSSrc() { return shaderMgr::getSource("hlsl/render/cursor_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kCursorPSSrc() { return shaderMgr::getSource("hlsl/render/cursor_ps.hlsl", "render"); }
 
 // 全屏 alpha-blend 叠加渲染 shader 对象 (#1632: 声明提前, 热重载释放用;
 // 实际创建/绘制在文件后部 dx11DrawTexturedRectMasked)
@@ -1590,8 +1590,8 @@ void Dx11RenderShaderBuild::release() {
 bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, psSrc;
-    if (!shaderMgr::getSourceCopy("render/vs.hlsl", "render", vsSrc) ||
-        !shaderMgr::getSourceCopy("render/ps.hlsl", "render", psSrc)) {
+    if (!shaderMgr::getSourceCopy("hlsl/render/vs.hlsl", "render", vsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/render/ps.hlsl", "render", psSrc)) {
         dbgPrint("[DX11] 热重载bg: image shader 源文件缺失\n");
         return false;
     }
@@ -1914,12 +1914,12 @@ extern "C" uint32_t dx11CreateStreamingTexture(int w, int h) {
 // 统一释放; 本区域在 namespace render 外 → 经 render:: 前缀访问)
 static ID3D11InputLayout* s_overlayIL = nullptr;
 
-// #1632: shader 外部化 — 源码见 res/shaders/render/overlay_vs.hlsl (shaderMgr 加载+热重载)
-static const char* kOverlayVS() { return shaderMgr::getSource("render/overlay_vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/render/overlay_vs_flip.hlsl (shaderMgr 加载+热重载)
-static const char* kOverlayVSFlip() { return shaderMgr::getSource("render/overlay_vs_flip.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/render/overlay_ps.hlsl (shaderMgr 加载+热重载)
-static const char* kOverlayPS() { return shaderMgr::getSource("render/overlay_ps.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kOverlayVS() { return shaderMgr::getSource("hlsl/render/overlay_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_vs_flip.hlsl (shaderMgr 加载+热重载)
+static const char* kOverlayVSFlip() { return shaderMgr::getSource("hlsl/render/overlay_vs_flip.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kOverlayPS() { return shaderMgr::getSource("hlsl/render/overlay_ps.hlsl", "render"); }
 // 本区域在 namespace render 外 — overlay shader 对象经 render:: 前缀访问
 // (#1632: 声明前移至 DX11Backend 之前统一热重载释放)
 #define s_overlayVS      render::s_overlayVS

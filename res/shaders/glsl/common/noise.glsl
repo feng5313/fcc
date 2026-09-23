@@ -1,9 +1,9 @@
 // ============================================================================
-// common/noise.glsl — 3D噪声公共库 (#1797 shader去重)
+// glsl/common/noise.glsl — 3D噪声公共库 (#1797 shader去重)
 // 同源: cs_physics/vs_particle_mesh/fs_particle/fs_particle_mesh 四处复制统一。
 // 数学等价性已逐字符验证(去空白对比 IDENTICAL) — 修改本文件将同时影响所有
 // include 方的渲染结果, 变更需走视觉回归验收!
-// 使用: #include "common/noise.glsl" (shader_manager 加载时文本展开)
+// 使用: #include "glsl/common/noise.glsl" (shader_manager 加载时文本展开)
 // ============================================================================
 // hash33: 3D哈希函数 — 将整数坐标映射到 [-1,1]³ 的伪随机梯度向量
 // 需求来源: Perlin噪声(1985, Ken Perlin)的核心组件 — 每个整数网格角点需要一个

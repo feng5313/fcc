@@ -40,26 +40,26 @@ struct f4 {
 // ============================================================================
 
 // CS1: Verlet积分 — 1线程/活跃粒子 + GPU端交互(poke/drag)
-// #1632: shader 外部化 — 源码见 res/shaders/softbody/cs_verlet.hlsl (shaderMgr 加载+热重载)
-static const char* kCS_Verlet() { return shaderMgr::getSource("softbody/cs_verlet.hlsl", "softbody"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_verlet.hlsl (shaderMgr 加载+热重载)
+static const char* kCS_Verlet() { return shaderMgr::getSource("hlsl/softbody/cs_verlet.hlsl", "softbody"); }
 // CS2: PBD距离约束 — 1线程/约束
 // 调用者保证同一次dispatch内的约束无共享粒子
-// #1632: shader 外部化 — 源码见 res/shaders/softbody/cs_pbd.hlsl (shaderMgr 加载+热重载)
-static const char* kCS_PBD() { return shaderMgr::getSource("softbody/cs_pbd.hlsl", "softbody"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_pbd.hlsl (shaderMgr 加载+热重载)
+static const char* kCS_PBD() { return shaderMgr::getSource("hlsl/softbody/cs_pbd.hlsl", "softbody"); }
 // CS3: 渲染输出 — 物理坐标→NDC, z=预计算domeZ(从bufDomeZ直接读取)
 // 重力补偿: 自由质点的稳态下垂 offsetY=g*mass/k 在渲染时减去
-// #1632: shader 外部化 — 源码见 res/shaders/softbody/cs_render.hlsl (shaderMgr 加载+热重载)
-static const char* kCS_Render() { return shaderMgr::getSource("softbody/cs_render.hlsl", "softbody"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_render.hlsl (shaderMgr 加载+热重载)
+static const char* kCS_Render() { return shaderMgr::getSource("hlsl/softbody/cs_render.hlsl", "softbody"); }
 // CS3b: 全图布料双线性插值输出 (混合模式: physDiv < meshDiv)
-// #1632: shader 外部化 — 源码见 res/shaders/softbody/cs_render_bilinear.hlsl (shaderMgr 加载+热重载)
-static const char* kCS_RenderBilinear() { return shaderMgr::getSource("softbody/cs_render_bilinear.hlsl", "softbody"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_render_bilinear.hlsl (shaderMgr 加载+热重载)
+static const char* kCS_RenderBilinear() { return shaderMgr::getSource("hlsl/softbody/cs_render_bilinear.hlsl", "softbody"); }
 // CS4a/4b: 人脸/静物绑定区刚性投影 — 全区精确平均位移+保留平均速度(惯性)
 // physActive>=10 标记绑定粒子 (10+regionId); 固定点缩放 1e6 原子累加
 // bufAccum 布局: 每区 5 个 int → [sumDx, sumDy, sumVx, sumVy, count]
-// #1632: shader 外部化 — 源码见 res/shaders/softbody/cs_bind_rigid_accum.hlsl (shaderMgr 加载+热重载)
-static const char* kCS_BindRigidAccum() { return shaderMgr::getSource("softbody/cs_bind_rigid_accum.hlsl", "softbody"); }
-// #1632: shader 外部化 — 源码见 res/shaders/softbody/cs_bind_rigid_apply.hlsl (shaderMgr 加载+热重载)
-static const char* kCS_BindRigidApply() { return shaderMgr::getSource("softbody/cs_bind_rigid_apply.hlsl", "softbody"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_bind_rigid_accum.hlsl (shaderMgr 加载+热重载)
+static const char* kCS_BindRigidAccum() { return shaderMgr::getSource("hlsl/softbody/cs_bind_rigid_accum.hlsl", "softbody"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_bind_rigid_apply.hlsl (shaderMgr 加载+热重载)
+static const char* kCS_BindRigidApply() { return shaderMgr::getSource("hlsl/softbody/cs_bind_rigid_apply.hlsl", "softbody"); }
 // ============================================================================
 // DX11 资源
 // ============================================================================
@@ -244,12 +244,12 @@ bool compileShadersGPUBg(SbShaderBuild &b) {
   struct Item { const char *rel; ID3D11ComputeShader **out; const char *name; };
   std::string s[6];
   Item items[6] = {
-      {"softbody/cs_verlet.hlsl", &b.verlet, "Verlet"},
-      {"softbody/cs_pbd.hlsl", &b.pbd, "PBD"},
-      {"softbody/cs_render.hlsl", &b.render, "Render"},
-      {"softbody/cs_render_bilinear.hlsl", &b.renderBilinear, "RenderBilinear"},
-      {"softbody/cs_bind_rigid_accum.hlsl", &b.bindRigidAccum, "BindRigidAccum"},
-      {"softbody/cs_bind_rigid_apply.hlsl", &b.bindRigidApply, "BindRigidApply"},
+      {"hlsl/softbody/cs_verlet.hlsl", &b.verlet, "Verlet"},
+      {"hlsl/softbody/cs_pbd.hlsl", &b.pbd, "PBD"},
+      {"hlsl/softbody/cs_render.hlsl", &b.render, "Render"},
+      {"hlsl/softbody/cs_render_bilinear.hlsl", &b.renderBilinear, "RenderBilinear"},
+      {"hlsl/softbody/cs_bind_rigid_accum.hlsl", &b.bindRigidAccum, "BindRigidAccum"},
+      {"hlsl/softbody/cs_bind_rigid_apply.hlsl", &b.bindRigidApply, "BindRigidApply"},
   };
   for (int i = 0; i < 6; i++)
     if (!shaderMgr::getSourceCopy(items[i].rel, "softbody", s[i])) {

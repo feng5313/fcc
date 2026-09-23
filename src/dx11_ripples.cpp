@@ -133,18 +133,18 @@ void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
 }
 
 // 高度场/全屏 quad: UV(0,0)=左上 (= D3D 纹理 V=0)
-// #1632: shader 外部化 — 源码见 res/shaders/ripples/vs_top_left.hlsl (shaderMgr 加载+热重载)
-static const char* kVSTopLeft() { return shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/vs_top_left.hlsl (shaderMgr 加载+热重载)
+static const char* kVSTopLeft() { return shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"); }
 // dropUV/radiusXY 已是高度场 UV; 椭圆半径实现透视扁波 (禁止再 center*0.5+0.5)
-// #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_drop.hlsl (shaderMgr 加载+热重载)
-static const char* kPSDrop() { return shaderMgr::getSource("ripples/ps_drop.hlsl", "ripples"); }
-// #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_update.hlsl (shaderMgr 加载+热重载)
-static const char* kPSUpdate() { return shaderMgr::getSource("ripples/ps_update.hlsl", "ripples"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_drop.hlsl (shaderMgr 加载+热重载)
+static const char* kPSDrop() { return shaderMgr::getSource("hlsl/ripples/ps_drop.hlsl", "ripples"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_update.hlsl (shaderMgr 加载+热重载)
+static const char* kPSUpdate() { return shaderMgr::getSource("hlsl/ripples/ps_update.hlsl", "ripples"); }
 // 高度场 = 图片 UV; 屏幕像素 → 图片 UV 后采样/折射
-// #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
-static const char* kPSRender() { return shaderMgr::getSource("ripples/ps_render.hlsl", "ripples"); }
-// #1844: 扭曲结果缓存 blit 纯拷贝 — 源码见 res/shaders/ripples/ps_copy.hlsl
-static const char* kPSCopy() { return shaderMgr::getSource("ripples/ps_copy.hlsl", "ripples"); }
+// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
+static const char* kPSRender() { return shaderMgr::getSource("hlsl/ripples/ps_render.hlsl", "ripples"); }
+// #1844: 扭曲结果缓存 blit 纯拷贝 — 源码见 res/shaders/hlsl/ripples/ps_copy.hlsl
+static const char* kPSCopy() { return shaderMgr::getSource("hlsl/ripples/ps_copy.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
