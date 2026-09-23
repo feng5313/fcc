@@ -3042,7 +3042,7 @@ void main(){
                     int packS = pickS + (int(turnIdS & 15u)
                               + (earlyNeedS ? 16 : 0)) * 262144;
                     p.extra3.x = -(float(packS) + 1.0);
-                    wpS = bioCellCenter(pickS);
+                    vec3 wpS = bioCellCenter(pickS);
                     cellWpS = true;
                     vec3 toNS = wpS - pos;
                     if(length(toNS.xy) > 1.0)
