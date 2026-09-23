@@ -1377,6 +1377,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 世界系(水面xy, z=水深+背朝上) → mesh水平系: Rx(−fishAnchorAng)常量
         // (锚90°: (x,y,z)→(x,z,−y); 特写展台锚0°恒等)
         float cCamF = cos(fishAnchorAng), sCamF = sin(fishAnchorAng);
+        // #1993: 基准是常量锚角(世界姿态与视角无关), 禁回退实时camPitchAng
+        // (旧式Rx(−θ)预旋转=heading随视角重算=伪3D"旋转模型", 已废除)
         aimF = vec3(aimF.x,
                     aimF.y * cCamF + aimF.z * sCamF,
                     -aimF.y * sCamF + aimF.z * cCamF);
