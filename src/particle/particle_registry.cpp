@@ -12,6 +12,8 @@
 
 #include <nlohmann/json.hpp>
 #include <algorithm>  // #1964: set_mouse_debug clamp/max
+#include <atomic>    // #2012: 变体补复活去抖原子标志
+#include <chrono>    // #2012: 去抖时间戳
 #include <cstring>
 #include <cmath>   // #8865: 风场默认合成 sinf/cosf
 #include <cstdio>
@@ -617,6 +619,44 @@ static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
 }
 static void rpcOnOwnerAsync(std::function<void()> f) {
     particleRunOnOwner(std::move(f));
+}
+
+// ---- #2012(风主#9127): 变体注册补复活 — 模型自选数据生效链 ----
+// 时序缺陷: register_type"注册即复活"发生在变体注册之前(扩展脚本惯例
+// 先register_type再逐个register_variant) → 复活时variantDomainCount=0,
+// createCustomEmitter自选分支total=0落回随机单emitter, 且此后无任何重建
+// 触发 → 自选持久化数据"在场不生效"(用户观察=自选没保存)。修复:
+// register_variant使变体域就绪后, 若当前媒体存在本类型的自选激活槽
+// (paramTexIdx==0且variantCountN>0), 尾随去抖300ms(扩展批量注册N变体
+// 只合并重建一次)后restoreFromPersisted按自选数据重建多emitter结构
+// (与register_type即复活同机制, 同图同参数重发)。
+static std::atomic<int64_t> s_varReviveLastMs{0}; // 最后一次变体注册时刻
+static std::atomic<bool> s_varReviveFly{false};   // 去抖任务在飞(防重复排队)
+static void varRevivePollStep();
+
+static void queueVariantReviveRestore() {
+    s_varReviveLastMs.store(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    if (s_varReviveFly.exchange(true))
+        return; // 已有去抖任务在飞: 仅推后deadline
+    rpcOnOwnerAsync(varRevivePollStep);
+}
+
+// owner线程执行: 距最后注册<300ms(仍在批量注册)→重投递自身回队列尾
+// (下一帧再查, owner不阻塞); 安静300ms后执行一次restore并放行标志。
+static void varRevivePollStep() {
+    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now().time_since_epoch())
+                     .count();
+    if (nowMs - s_varReviveLastMs.load() < 300) {
+        rpcOnOwnerAsync(varRevivePollStep);
+        return;
+    }
+    s_varReviveFly.store(false);
+    if (particles::g_particleUI)
+        particles::g_particleUI->restoreFromPersisted();
 }
 
 // ---- #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → EmitterConfig
@@ -1341,6 +1381,23 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         if (szDef >= 0.0f || szMax > 0.0f)
             reg.setVariantSizeRange(type, got - particleTypeTexBase(type),
                                     szDef, szMax);
+        // #2012(风主#9127): 自选槽位补复活 — 当前媒体存在本类型自选激活槽
+        // (随机模式+variantCountN>0)时, 变体域就绪后去抖重建(register_type
+        // 即复活早于变体注册, 自选多emitter结构曾在域=0时退化为随机单)。
+        {
+            std::lock_guard<std::recursive_mutex> lk(::g_imgPartMtx);
+            const auto& cur = ::g_overlay.currentImage;
+            if (!cur.empty()) {
+                auto it = ::g_overlay.imageParticles.find(cur);
+                if (it != ::g_overlay.imageParticles.end())
+                    for (const auto& ps : it->second)
+                        if (ps.selectedType == type && ps.active &&
+                            ps.paramTexIdx == 0 && ps.variantCountN > 0) {
+                            queueVariantReviveRestore();
+                            break;
+                        }
+            }
+        }
         out["slot"] = got;
         out["count"] = cnt;
         return true;

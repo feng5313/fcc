@@ -745,6 +745,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 mpos.x += sin(phT) * ampT;
                 mpos.z -= (0.025 / (sz * sz)) * (ampT * kWaveV) * (ampT * kWaveV)
                         * max(mpos.z - zLo, 0.0);
+                // 行波弯曲法线同步(小变形线性): 位移场u=(dx(z),0,·) →
+                // n'=(nx,ny,nz−nx·dx/dz)。弯曲使真实表面法线随波斜率偏转
+                // (尾段±35°), 直体法线令FS背面剔除误判=弯曲侧身体三角形
+                // 穿模消失(弯曲越大越明显)。mnorTrue快照与转弯弯曲/heading/
+                // camPitch旋转链自动继承 — 内置鱼+鱼缸(uvRaw)同路径全覆盖
+                float dPhT = -(kWaveV + softV * 0.65
+                              * ((tT > pedT) ? 1.0 / max(1.0 - pedT, 1e-3) : 0.0)) / zSp;
+                float dAmpT = (aTail - aHead) * ampPowV
+                            * pow(max(tT, 1e-4), max(ampPowV - 1.0, 0.0))
+                            * effort * (effSwayV / 0.85);
+                float dxdzT = cos(phT) * dPhT * ampT + sin(phT) * dAmpT;
+                mnor = normalize(vec3(mnor.x, mnor.y, mnor.z - mnor.x * dxdzT));
                 // 胸鳍: 体侧外伸的低位鳍, 绕鳍根拍. 窗用变形前坐标
                 float pectZ0 = -0.130 * sz;
                 float pectZ1 = -0.078 * sz;

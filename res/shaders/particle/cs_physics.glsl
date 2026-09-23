@@ -2171,9 +2171,7 @@ void main(){
         float bioMyLen = 1.0;                           // 本鱼有效体长px(扫描块按物种表+pxS细化)
         uint  bioSpecies = 0u;                          // speciesQ: 内置fsv / 动态256+variant
         vec3  bioSepF = vec3(0.0);                      // 分离力累积(全鱼含跨发射器跨物种)
-        vec3  bioCohF = vec3(0.0);                      // 同种cohesion方向累积
-        vec3  bioAliF = vec3(0.0);                      // 同种alignment速度差累积
-        int   bioNSame = 0;                             // 同种邻居数
+        int   bioNSame = 0;                             // 同种邻居数(头鱼选举连任门)
         float bioThreatD = 1e9;                         // 最近捕食者距离
         vec3  bioThreatDir = vec3(0.0);                 // 指向捕食者单位向量
         float bioThreatLen = 0.0;                       // 捕食者体长px
@@ -2244,10 +2242,11 @@ void main(){
         float fishCruiseF = 0.0, fishHzF = 0.0, fishIdleK = 0.0;
         // #1929(槽位化空间管理): fishBioLenF=精确渲染全长px(cs_fish_params注入
         // 按VS同源链计算: 2.271×sizeK×cm×scaleOf×个体方差×szLive/10×pxS —
-        // 旧近似size×spScale×1.75对动态鱼低估~3倍, 槽位/分离/体型判定全失准);
-        // fishFlockF=群游权重(0普通种/1flock种) — bio网格邻域群游力增强消费
-        // (替代lua端O(N²)boids)。0=未设置 → 内置鱼群走旧近似链零回归。
-        float fishBioLenF = 0.0, fishFlockF = 0.0;
+        // 旧近似size×spScale×1.75对动态鱼低估~3倍, 槽位/分离/体型判定全失准)。
+        // 0=未设置 → 内置鱼群走旧近似链零回归。
+        // #2011: fishFlockF群游权重通道废除 — 动态flock种直接flockF=1走
+        // isSchool默认群游(头鱼领航+槽位), boids邻域力消费块已删。
+        float fishBioLenF = 0.0;
         // 逃离系数: 内置鱼按fsv给默认, 鱼缸注入按物种表覆盖.
         // fishEscStyle: 1疾游 2减速回游 3急转. fishLen1080>0走体长爆发公式.
         float fishEscK = 1.8, fishEscStyle = 2.0, fishEscT = 2.2;
@@ -2294,7 +2293,7 @@ void main(){
         {
             float cruiseRef = (fishCruiseF > 1.0) ? fishCruiseF : maxSpdF;
             bool repelS = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
-            float flockS = max(fishFlockF, flockF);
+            float flockS = flockF;   // #2011: fishFlockF通道废除, 群游种flockF=1
             // 驱离转向刚度保持引擎原值(×(1+9w)). 胆怯只进惊慌和冲刺, 不把转弯磨慢.
             float fearS = 1.0;
             if(repelS){
@@ -2588,7 +2587,7 @@ void main(){
         // === #1915 生物网格邻域扫描 — 空间管理系统的行为力数据源 ===
         // 单次遍历格子邻域(轴向范围按查询半径自适应: 小鱼3³格/大鱼最多9³格内
         // clamp到4), 同时收集: ①分离力(跨发射器跨物种=防重叠, 替换旧O(N²)扫描)
-        // ②同种cohesion/alignment(群游) ③槽位悬殊判定的捕食者/最近猎物(追逐/躲避)。
+        // ②同种邻居计数(头鱼选举) ③槽位悬殊判定的捕食者/最近猎物(追逐/躲避)。
         // 网格槽位由迁移块(块尾)增量维护; 死槽(id指向死粒子)按velLife.w跳过。
         // #1929: 体型互判改槽位比(≥uBioGrid.z倍, 默认1.5 #1939) — bioShapeOf(lenPx)
         // 派生理论槽位, 与len连续比值语义等价但与占用格数解耦(量化稳定)。
@@ -2656,12 +2655,10 @@ void main(){
                         if(dBg < sepRBg && dBg > 1e-3){
                             bioSepF -= dqBg * ((1.0 - dBg / sepRBg) / max(dBg, 0.5));
                         }
-                        // ② 同种群游: 质心方向/速度对齐累积 (非编队鱼消费, 编队由锚点+槽位承载)
-                        // #1991: 加距离门perR — nAx.z扩到17后远z层同种会被计入
-                        // (旧版靠格子邻域隐式限距), 防跨层拉群回归
+                        // ② 同种邻居计数(头鱼选举连任门; #2011 boids凝聚/对齐
+                        // 力已废 — 群游统一走isSchool默认路径)
+                        // #1991: 距离门perR保留 — nAx.z扩到17后远z层同种会被计入
                         if(bioInfoSpecies(ninfBg[sBg]) == bioSpecies && dBg < perR){
-                            bioCohF += dqBg;
-                            bioAliF += qBg.velLife.xyz - vel;
                             bioNSame++;
                         }
                         // ③ 捕食者/猎物: #1929 槽位悬殊互判(邻居总槽位≥z倍自身
@@ -3499,33 +3496,17 @@ void main(){
             targetF = anchorF;
         }
 
-        // === #1915 生物网格统一行为力 (分离/同种群游/追逐捕食/躲避) ===
+        // === #1915 生物网格统一行为力 (分离/追逐捕食/躲避) ===
         // 消费上方扫描块收集的邻域数据; 全部走accel(行为驱动, 无位置/速度硬改)
         // + maxSpdF期望速度调制(同鼠标交互块L2069先例)。位置硬约束(满格不得
         // 进入)由块尾迁移块承载 — 此处是软性行为层。
+        // #2011: ②同种boids凝聚/对齐力废除 — 动态flock种与内置鱼群统一走
+        // isSchool默认群游(头鱼领航+成员跟随+编队槽位), 此处仅保留分离。
         if(uBioGrid.x > 0.5 && !fishStatic){
             // ① 分离(防重叠): 全鱼生效 — 旧版仅编队群有分离; 跨发射器/跨物种
             //    (鱼群vs鱼缸混养互不穿透), 半径=平均体长×0.875, 增益340同旧标定。
             accel += bioSepF * 340.0;
-            // ② 同种群游(非编队单鱼): 质心吸引+速度对齐 — 游离单鱼自然聚团
-            //    巡游(编队群由锚点+槽位承载, 不叠加防打架)。
-            //    #1929: flock种(fishFlockF=1, cs_fish_params按tankRole注入)加强
-            //    凝聚/对齐 — 纺锤群持续巡游, 替代lua端O(N²)boids(≤256截断+
-            //    全池扫描), 邻域数据来自空间网格(物理邻近精确)。
-            //    #8875(风主"不要只做2D平面效果"): 群游力3D全向 — 前版重力轴
-            //    衰减0.3把鱼群压成水平薄片(侧视=2D平面带), 恢复全强度;
-            //    物种垂直分层由本体航路点alt带回归承载(不靠砍群游力)。
-            //    #1929R3(风主"兰寿flock=0不该群游却挤团"): 凝聚/对齐按群游
-            //    权重门控 = max(内置fsv表flockF, 注入fishFlockF) — 旧基础权重
-            //    3.0/0.9无门控把单鱼种也聚成团; 单鱼种零凝聚(仅保留分离防
-            //    重叠), 群游语义回归"群游种专属"。
-            float flockWBg = max(flockF, fishFlockF);
-            if(!isSchool && bioNSame >= 2 && flockWBg > 0.01){
-                float invN = 1.0 / float(bioNSame);
-                accel += bioCohF * invN * (3.0 + 5.0 * flockWBg);
-                accel += bioAliF * invN * (0.9 + 2.3 * flockWBg);
-            }
-            // ③ 捕食/躲避 (槽位悬殊互判≥uBioGrid.z倍; 特写展台豁免保构图)
+            // ② 捕食/躲避 (槽位悬殊互判≥uBioGrid.z倍; 特写展台豁免保构图)
             if(uBioGrid.y > 0.5 && !schoolShow){
                 if(bioThreatD < 1e8){
                     // 躲避: 背离捕食者 — 近距(≤4×其体长)全额惊逃力+期望速度冲刺;

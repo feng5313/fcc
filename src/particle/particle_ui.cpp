@@ -356,6 +356,15 @@ fillVariantNames(int typeIdx,
     break;
   }
   default: {
+    // #2012: 动态类型不兜底10个通用名 — 变体域=registry实注册数(与
+    // variantDomainCount/createCustomEmitter同口径, 下方registry段追加)。
+    // 旧版兜底10→面板出现未注册变体的假行(可设数量但永不发射), 且冷启动
+    // 悬空id窗口期把自选列表对齐到假域10(截断/膨胀+auto-save破坏写盘)。
+    if (typeIdx >= (int)ParticleType::Count &&
+        typeIdx < kMaxParticleTypes) {
+      variantCount = 0; // 未注册任何变体=无域(下拉只剩"标准", 禁用)
+      break;
+    }
     const char *defaultNames[] = {_(u8"变体1"), _(u8"变体2"), _(u8"变体3"),
                                   _(u8"变体4"), _(u8"变体5"), _(u8"变体6"),
                                   _(u8"变体7"), _(u8"变体8"), _(u8"变体9"),
@@ -2577,10 +2586,20 @@ void ParticleUI::renderUI() {
       // 随机模式第0项标签: 无变体域(雨)=标准, 其余=随机 (原switch内联语义)
       const char *baseLabel = (variantCount == 0) ? _(u8"标准") : _(u8"随机");
       int maxIdx = variantCount;
-      if (paramTexIdx_ < 0)
-        paramTexIdx_ = 0;
-      if (paramTexIdx_ > maxIdx)
-        paramTexIdx_ = maxIdx;
+      // #2012: 未注册动态类型(扩展缺席/冷启动注册前窗口期) — 禁止假域
+      // 钳制改写paramTexIdx_(旧版悬空id被钳到10兜底域, 指定变体选择被
+      // 改写为随机+auto-save破坏性落盘)。域与自选列表原样保留, 扩展
+      // register_type/variant按名复活后恢复真实域(maxIdx=0下拉已禁用)。
+      const bool dynUnreg =
+          selectedType_ >= (int)ParticleType::Count &&
+          selectedType_ < kMaxParticleTypes &&
+          !ParticleRegistry::instance().getTypeMeta(selectedType_);
+      if (!dynUnreg) {
+        if (paramTexIdx_ < 0)
+          paramTexIdx_ = 0;
+        if (paramTexIdx_ > maxIdx)
+          paramTexIdx_ = maxIdx;
+      }
       // 仅1种变体(maxIdx==0): 禁用
       ImGui::BeginDisabled(maxIdx == 0);
       // #8716(风主): 滑条→下拉框 — 36变体级动态域滑条拖不准也看
@@ -5329,6 +5348,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   // 下拉框同源)。全0/无数据 → 落到下方原单emitter随机模式(零回归)。
   if (s.paramTexIdx == 0 && s.variantCountN > 0) {
     int dom = ParticleRegistry::instance().variantDomainCount(selType);
+    // #2012: 自选槽但变体域未就绪(动态类型register_type即复活早于
+    // register_variant) — 不建随机单emitter(旧版退化路径=自选数据在场
+    // 却按随机分布发射); 变体注册完成后补复活重建按自选多emitter。
+    if (dom <= 0)
+      return;
     int vcEff = (std::min)(s.variantCountN, dom);
     int total = 0;
     for (int i = 0; i < vcEff; i++)

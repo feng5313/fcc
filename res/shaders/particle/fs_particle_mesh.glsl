@@ -2462,10 +2462,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     vec3 uwTint = mix(vec3(1.0), vec3(0.22,0.34,0.46), uwDark);
     // @LUA_INJECT:fs_fish_skin
     // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
-    // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
     // R9n87b实验: -0.02→-0.28放宽实锤头端背面扇区透出成尖刺伪影(极点区法线
     // 混杂必须严剔除); 尾根白点=极点扇背景透出, 待极点几何错位方案另修
-    if(isBodyU && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
+    // ★本修复(鱼群侧视朝向垂直屏幕平面一侧身体穿模): 按片元真实视线向量判定,
+    // 与鱼缸#1931(fish.lua)同构 — 鱼偏离屏心(内置相机C=2H广角)时真实视线含显著
+    // xy分量, 恒定视轴(0,0,1)把正对相机的flank(法线z=−sinε<−0.02)误判背面整片
+    // 剔除。T=片元→相机=(−wx,−wy,viewZ)(相机位于(0,0,cameraDist)); 屏心处
+    // T≡(0,0,1)与旧语义严格一致(零回归)
+    vec3 toCamFish = normalize(vec3(-vLocalPos.xy, vLocalPos.z));
+    if(isBodyU && dot(normalize(vNormalTrueVS), toCamFish) < -0.02) discard;
     // #8315: 删鳍膜双面受光旁路补偿 — 该块写入的NdL从未被后续使用(死代码,
     // 光照全部在pbrShadeMesh内vNormalVS双面翻转完成); 鳍特判分支=鳍尾与
     // 身体"显示效果不一致"的结构性根因, 统一走身体同一光照路径
