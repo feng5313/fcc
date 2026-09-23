@@ -1394,7 +1394,24 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         aimF = vec3(aimF.x,
                     aimF.y * cCamF + aimF.z * sCamF,
                     -aimF.y * sCamF + aimF.z * cCamF);
-        float pitchHF = atan(aimF.y, max(length(aimF.xz), 1e-4));
+        // #2014(风主#9129"头鱼/非群游慢速鱼俯仰小幅抖动跳变"根治): 俯仰直接
+        // 消费CS pitchEMA状态机(cs_physics L5004-5031: 目标=atan(vz,|vx,vy|),
+        // τ≈0.4s EMA+不对称快充+低速信任门+软死区, 编码存typeColor.z=base+18
+        // =pitchEMA-4.0) — 旧版VS直接用原始pVel算atan, vz含行为力平衡高频噪声
+        // (实测slot61 vz在+7↔-10px/s振荡, rawPitch 2.2°↔-4.2°逐帧翻转, 抖动
+        // 2~5°/0.1s; 同期pitchEMA抖动仅0.01~0.06°), 慢速鱼|vx,vy|小atan对vz
+        // 噪声放大=俯仰抖动跳变。pitchEMA与pitchRaw同域同符号(锚90°: aimF.y
+        // ≡vz), 直接替换零约定差异; 解码守卫rawH∈(-6.0,-2.6)与诊断端
+        // (particle_system_opengl L5482)同源, 用户自定义色相[0,361)/本色-1
+        // 出域→回退原始atan(零回归)。行为驱动: pitchEMA由CS行为状态机平滑,
+        // 非硬编码改写位置/方向。
+        float rawHF = particleData[base+18];
+        // 锚90°(世界系)门控: pitchEMA目标=atan(vz,|vx,vy|)与锚90°旋转后
+        // pitchRaw=atan(aimF.y=vz,|aimF.xz|=|vx,vy|)同域同符号; 特写展台锚0°
+        // 时mesh局部俯仰基准=世界y≠pitchEMA的z基准 → 回退原始atan零回归。
+        float pitchHF = (fishAnchorAng > 0.5 && rawHF > -6.0 && rawHF < -2.6)
+                      ? clamp(rawHF + 4.0, -1.30, 1.30)
+                      : atan(aimF.y, max(length(aimF.xz), 1e-4));
         float hxzF = length(aimF.xz);
         float yawRaw = atan(-aimF.x, -aimF.z);
         float yawHF = yawRaw;
