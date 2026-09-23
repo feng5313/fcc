@@ -283,8 +283,9 @@ void main(){
         } else if(dot(dir, dir) < 0.01){
             dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: 头朝+X侧影
         }
-        // 俯视屏面=xy. 出生点或初速朝屏幕外时, 收到屏内并转向内侧.
-        if(!aliasE && fishModeE != 3){
+        // #1993(统一世界系): 出生域=世界系水面xy(俯视锚90°面) — 出生点或初速
+        // 朝域外时收到域内并转向内侧, 全鱼统一(原aliasE鱼缸豁免已删)。
+        if(fishModeE != 3){
             vec2 hhE = max(uWaterMaskScreen, vec2(64.0)) * 0.41;
             if(any(greaterThan(abs(pos.xy), hhE)))
                 pos.xy = clamp(pos.xy, -hhE * 0.72, hhE * 0.72);
