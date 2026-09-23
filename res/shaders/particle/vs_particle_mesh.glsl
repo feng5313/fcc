@@ -788,6 +788,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                     mpos.x = mix(mpos.x, cxC + x2 * foldK, finW);
                     mpos.y = mix(mpos.y, y2 + cyC, finW);
                     mpos.z = mix(mpos.z, z1 + czC, finW);
+                    // 胸鳍拍动法线同步(绕Y aR后绕Z aZ, 按finW混合) — 旋转±25°
+                    // 不改法线=特定角度(垂直屏幕)剔除误判=鳍面缺色穿模
+                    float pnx1 = cY * mnor.x + sY * mnor.z;
+                    float pnz1 = -sY * mnor.x + cY * mnor.z;
+                    float pnx2 = cZ * pnx1 - sZ * mnor.y;
+                    float pny2 = sZ * pnx1 + cZ * mnor.y;
+                    vec3 pnP = mix(mnor, vec3(pnx2, pny2, pnz1), finW);
+                    mnor = normalize(pnP);
                 }
             }
             mnorTrue = mnor;
@@ -800,16 +808,27 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 float thB = bendA * pow(max(tBn, 0.0), 1.35);
                 float cB = cos(thB), sB = sin(thB);
                 float dzB = mpos.z - zLo;
+                float xB0 = mpos.x;              // 弯曲前局部x(精确法线项用)
                 float nxB = cB * mpos.x + sB * dzB;
                 float nzB = -sB * mpos.x + cB * dzB;
                 mpos.x = nxB;
                 mpos.z = nzB + zLo;
-                float nNx = cB * mnor.x + sB * mnor.z;
-                float nNz = -sB * mnor.x + cB * mnor.z;
-                mnor = vec3(nNx, mnor.y, nNz);
-                float nTx = cB * mnorTrue.x + sB * mnorTrue.z;
-                float nTz = -sB * mnorTrue.x + cB * mnorTrue.z;
-                mnorTrue = vec3(nTx, mnorTrue.y, nTz);
+                // 圆弧弯曲精确法线: n' = Ry(thB)·n + thB'(z)·G, G=(−sB·x−cB·dz,
+                // 0, sB·x−cB·dz)(x,dz=弯曲前局部坐标) — ∂P/∂z切向含旋转角梯度
+                // thB'项, 纯Ry(thB)旋转漏掉它: 大弯曲(0.95)垂直屏幕时flank法线
+                // z偏差达±0.6主导剔除判定=误剔穿模(头朝屏幕外大弯曲实锤);
+                // 模拟验证: 穿模905px→2px
+                float dBdz = bendA * 1.35 * pow(max(tBn, 1e-4), 0.35) / zSp;
+                float gxB = -sB * xB0 - cB * dzB;
+                float gzB =  sB * xB0 - cB * dzB;
+                float nNx = cB * mnor.x + sB * mnor.z + dBdz * gxB;
+                float nNz = -sB * mnor.x + cB * mnor.z + dBdz * gzB;
+                float nNL = inversesqrt(nNx*nNx + mnor.y*mnor.y + nNz*nNz);
+                mnor = vec3(nNx*nNL, mnor.y*nNL, nNz*nNL);
+                float nTx = cB * mnorTrue.x + sB * mnorTrue.z + dBdz * gxB;
+                float nTz = -sB * mnorTrue.x + cB * mnorTrue.z + dBdz * gzB;
+                float nTL = inversesqrt(nTx*nTx + mnorTrue.y*mnorTrue.y + nTz*nTz);
+                mnorTrue = vec3(nTx*nTL, mnorTrue.y*nTL, nTz*nTL);
             }
         }
     }

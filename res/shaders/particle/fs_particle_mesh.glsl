@@ -2470,7 +2470,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 剔除。T=片元→相机=(−wx,−wy,viewZ)(相机位于(0,0,cameraDist)); 屏心处
     // T≡(0,0,1)与旧语义严格一致(零回归)
     vec3 toCamFish = normalize(vec3(-vLocalPos.xy, vLocalPos.z));
-    if(isBodyU && dot(normalize(vNormalTrueVS), toCamFish) < -0.02) discard;
+    // ★深背面剔除=零颜色+保留深度写入, 阈值-0.75(与鱼缸#1931统一):
+    // ①discard连深度丢→深度洞→垂直屏幕+弯曲时对面段内面暴露(穿模), 改
+    // 零色写深(premultiplied src=0不变色)自遮挡完整; ②浅背面(-0.75~0)不剔
+    // —法线残差(插值/变形修正二阶项)在-0.02临界带的误剔面写深反挡可见面
+    // =特定角度穿模(实锤), 深度测试(#8202)兜底浅背面, 薄片/弯曲flank/胸鳍
+    // 摆动面(±0.6~0.7)永不误剔, 仅深背面(端面/远侧壁<-0.75)保留过度绘制优化
+    if(isBodyU && dot(normalize(vNormalTrueVS), toCamFish) < -0.75){
+        fragColor = vec4(0.0);
+        return;
+    }
     // #8315: 删鳍膜双面受光旁路补偿 — 该块写入的NdL从未被后续使用(死代码,
     // 光照全部在pbrShadeMesh内vNormalVS双面翻转完成); 鳍特判分支=鳍尾与
     // 身体"显示效果不一致"的结构性根因, 统一走身体同一光照路径
