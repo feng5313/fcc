@@ -673,25 +673,34 @@ int extScan(double now, bool force = false) {
         std::sort(scripts.begin(), scripts.end());
         // 生成重跑代码: 逐个loadfile+pcall; 全部成功→完成时刻toast;
         // 任一失败→print错误(保留现场由用户修复, 下次变化再试)
+        // #1990(风主"改fish.lua没触发热重载")根治: 旧生成代码在#1958改造时报告块
+        // 被重复追加且尾部少1个end — luaExec包装"return (function() <code> end)()"
+        // 下函数体未闭合遇')' = Lua语法错误, **扩展重跑自#1958起从未执行过**(静默
+        // 失败,错误只进luaLog)。重写为单块平衡结构: bad>0→报错窗口+首错toast;
+        // 成功→reload_info toast(宿主i18n拼label); fcc.rpc缺失(旧host)静默跳过。
+        // #1990感知增强: **脚本执行前**采样注入代数g0(脚本内提交新注入会bump gen),
+        // 尾部再采样g1比对 — 变化(shader需后台重编译~数十秒)时toast告知管线在跑,
+        // 治"改了没反应"错觉; 注释级/纯lua级改动(gen不变)不提示零打扰。
         std::string code = "do local bad={}\n";
+        code += "local gi0=fcc.rpc and fcc.rpc('shader','info') or {} ";
+        code += "local g0=(gi0.injects and gi0.injects.gen) or -1 ";
         for (auto& p : scripts) {
             code += "do local f,e=loadfile([[" + p + "]]) ";
             code += "if f then local ok,err=pcall(f) if not ok then bad[#bad+1]=err end ";
             code += "else bad[#bad+1]=tostring(e) end end\n";
         }
-        code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
-        // #8986(风主): 重载失败弹独立报错窗口(完整错误多行文本, 追加不覆盖,
-        // 只读文本框); 传label由宿主i18n拼标题; fcc.rpc缺失(旧host)静默跳过
-        code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
-        code += "{label='" + label + "',text=table.concat(bad,'\\n')}) end ";
-        // #1958 i18n: toast与窗口统一走宿主(fcc.rpc) — lua侧无翻译能力,
-        // 宿主 _("重载失败"/"已重载") 拼label; 失败toast=首错单行化截断(#8874)
-        code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
+        code += "if #bad>0 then ";
+        code += "print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
         code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
         code += "{label='" + label + "',text=table.concat(bad,'\\n'),";
         code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
         code += "else if fcc.rpc then fcc.rpc('ui','reload_info',";
-        code += "{label='" + label + "',toast=true}) end end end";
+        code += "{label='" + label + "',toast=true}) end ";
+        code += "local gi1=fcc.rpc and fcc.rpc('shader','info') or {} ";
+        code += "local g1=(gi1.injects and gi1.injects.gen) or -1 ";
+        code += "if g1~=g0 and fcc.show_toast then ";
+        code += "fcc.show_toast('shader注入已变更, 后台重建中(完成自动生效)', 5) end ";
+        code += "end end";
         int64_t id = plugins().luaExec(code.c_str());
         fired++;
         dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s scripts=%zu task=%lld\n",
