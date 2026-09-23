@@ -1015,6 +1015,10 @@ void main(){
                 }
                 if(emModeAt == 4){
                     // R17: 鱼原生坐标(与其他类型一致) — posShape.xy/sizeDir.xy即屏幕域
+                    // #2007评估(风主#9113③): 盘检查语义对鱼合理, 维持 — mode4鱼活动域
+                    // 被域钳块(目标回返diskWp·0.98)恒钳盘内=鱼永不离开圆盘, 盘外鼠标
+                    // 无鱼可交互; 检查按emitter mode判定(类型无关, 动态鱼类自动同权),
+                    // 放开反致盘外鼠标把贴盘边缘鱼持续拽向盘边堆积。
                     float radAt = max(abs(emitters[emIdAt].sizeDir.x),
                                       abs(emitters[emIdAt].sizeDir.y));
                     if(radAt > 0.5 && distance(mousePos, emitters[emIdAt].posShape.xy) > radAt)
@@ -2369,17 +2373,22 @@ void main(){
         float pxS = max(screenScale, 0.05);
         maxSpdF *= flyMulF * pxS;
 
-        // #1784R6(风主): 水波透视游速衰减 — mode3逆风侧/fsv9洄游/mode4固定位置:
-        // 图片底部正常速度, 图片顶部×(1-T)线性过渡(T=水波slot「透视效果」vfxE,
-        // 鱼无独立透视滑条复用水波)。maxSpdF是全部速度统一源(mode3锚速/前速/
-        // seek/钳制/vminF(L2475从maxSpdF派生)全消费它) → 一处乘全链生效。
+        // #1784R6(风主): 水波透视游速衰减(上慢下快) — 图片底部正常速度,
+        // 图片顶部×(1-T)线性过渡(T=水波slot「透视效果」vfxE, 鱼无独立透视滑条
+        // 复用水波)。maxSpdF是全部速度统一源(mode3锚速/前速/seek/钳制/
+        // vminF(L2475从maxSpdF派生)全消费它) → 一处乘全链生效。
+        // #2007(风主#9113③承接): 全mode通用化 — 删mode3/4门, 全图(0)/顶部(1)/
+        // 底部(2)/逆风侧(3)/固定位置(4)/全屏(5)一律同式同门; 语义只适用水面mask
+        // 情况(uFishPerspT>0需水波激活, 域=mask矩形优先), 延用#1784R6鱼群已实现
+        // 机制零新逻辑, 与VS渲染透视(#1805 fishWaterF单一门 sizeMul上小下大)
+        // 观感同向协调。
         // #1786(风主#8390"鱼群鼠标交互失效, 参照飞鸟修复"): 鼠标交互激活期
         // (fishSteerW>0)豁免T衰减 — maxSpdF同时是转向seek的动力源(velDes=
         // seekDir×maxSpdF, 差值控制加速度∝它), 鱼群默认位置图上部(t01≈0.8)
         // ×T后速度仅剩44%~20% → 鼠标驱散/吸引的转向动力同步衰减=几乎无响应
         // 观感; 飞鸟交互力直推accel独立于巡航速度恒生效。交互期恢复全速,
         // 驶出影响域(fishSteerW归零)自然回落透视减速 — 透视观感与交互灵敏兼得。
-        if((fishModeF == 3 || fishModeF == 4) && fishSteerW <= 0.001){
+        if(fishSteerW <= 0.001){
             if(uFishPerspT > 0.001){
                 // 域=活动区y范围: mask激活用mask矩形(hw>0.5双保险防默认值0.5误判),
                 // 否则emitter盒(posShape.y±sizeDir.y*0.5), 越界兜底全速

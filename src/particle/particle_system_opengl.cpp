@@ -1723,7 +1723,17 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   x=视角(鱼群水面鱼在VS强制俯视, 其余类型用户滑条per-slot值)
         //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)
         //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
-        const float waterFish = (!dead && em.type == (int)ParticleType::Snow)
+        // #2007(风主#9113③承接): 水面鱼判定通用化到鱼行为域(behaviorOf==6,
+        // 覆盖所有注册为behavior=6的动态类型, 禁特化具体类型id) — 动态鱼
+        // viewParams.y=1后折射/俯视/暗度/FS扭曲链自动生效(shader端type经
+        // uBehaviorAlias已重映射域6, 渲染链零改动); 旧版只认内置Snow, 动态鱼
+        // 依赖fish.lua诱饵镜像补(#1993已删)。VS渲染透视(#1805 fishWaterF单一
+        // 门)与本判定同源。
+        const bool fishWaterType =
+            (em.type == (int)ParticleType::Snow ||
+             ((int)em.type >= (int)ParticleType::Count &&
+              ParticleRegistry::instance().behaviorOf((int)em.type) == 6));
+        const float waterFish = (!dead && fishWaterType)
             ? computeEmitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY) : 0.0f;
         if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 本帧存在水面鱼 (诊断/聚合)
         g.viewParams[0] = em.viewAngle;
@@ -5336,11 +5346,16 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     out.push_back(waterSpanTop_);   // #1805 env块19..20: 水域v区间
     out.push_back(waterSpanBot_);
     // Snow emitter块: [nEm] + 每emitter 11f(idx,mode,px,py,pz,sx,sy,sz,view,rate,vfxE,waterFish→12f)
+    // #2007: 过滤门与uploadEmitterData waterFish判定同源(behaviorOf==6含动态
+    // 鱼类型) — 动态鱼发射器位姿/水面鱼标志可dump验证。
     int nEm = 0;
     std::vector<float> emBlock;
     for (size_t ei = 0; ei < emitters_.size(); ei++) {
         const auto& em = emitters_[ei];
-        if (em.type != (int)ParticleType::Snow) continue;
+        if (em.type != (int)ParticleType::Snow &&
+            !((int)em.type >= (int)ParticleType::Count &&
+              ParticleRegistry::instance().behaviorOf((int)em.type) == 6))
+            continue;
         emBlock.push_back((float)ei);
         emBlock.push_back((float)em.emitPositionMode);
         emBlock.push_back(em.posX); emBlock.push_back(em.posY); emBlock.push_back(em.posZ);

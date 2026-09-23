@@ -2903,7 +2903,13 @@ void ParticleUI::renderUI() {
               em.sizeX = er;
               em.sizeY = er;
               em.sizeZ = 40.0f;
-            } else if (selectedType_ == (int)ParticleType::Snow) {
+            } else if (selectedType_ == (int)ParticleType::Snow ||
+                       (selectedType_ >= (int)ParticleType::Count &&
+                        selectedType_ < kMaxParticleTypes &&
+                        ParticleRegistry::instance().behaviorOf(selectedType_) ==
+                            (int)ParticleType::Snow)) {
+              // #2007: isFish行为域判定(behaviorOf==Snow, 含动态鱼类型) —
+              // 旧st==Snow特判只认内置鱼群。
               em.shape = EmitterShape::Box;
               em.sizeX = 0.0f;
               em.sizeY = 0.0f;
@@ -4536,7 +4542,13 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       (t == (int)ParticleType::Spark && s.paramTexIdx == 9);
   // #1776(风主#8343): Snow槽位=鱼群专属(#1699雪花槽位已全面鱼群化) —
   // 顶部/底部发射域与飞鸟同款(图内上/下1/3, 旧图外出生+游动域=图外=鱼不显示)
-  const bool isFish = (t == (int)ParticleType::Snow);
+  // #2007(风主#9113③承接): isFish判定通用化到鱼行为域 — behaviorOf(t)==Snow
+  // 覆盖所有注册为behavior=6的动态类型(禁特化具体类型id); 面板非全屏发射器
+  // 位姿(顶/底1/3带/逆风侧/固定位置半径/风向dirCone)与内置鱼群同款, 旧版
+  // 动态鱼走generic分支(雨带图外/小盒屏心)。
+  const bool isFish = (t == (int)ParticleType::Snow) ||
+      (t >= (int)ParticleType::Count && t < kMaxParticleTypes &&
+       ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode;
   // #1970: viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(RPC emitters.update
   // 的视角写入曾被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
@@ -4735,10 +4747,11 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeX = emitR;
       e.sizeY = emitR;
       e.sizeZ = 40.0f;
-    } else if (st == (int)ParticleType::Snow) {
+    } else if (isFish) {
       // #1778R5(风主#8346-3): 鱼固定位置半径0 → 出生点=(x,y)单点 + 活动范围
       // 全图。size哨兵0: cs_emit圆盘公式退化单点; cs_physics域钳
       // (max(esz)>0.5门控)不覆盖bounds=全局域, 圆形钳r>0.5不生效=全图。
+      // #2007: isFish行为域判定(含动态鱼类型) — 旧st==Snow特判只认内置鱼群。
       e.shape = EmitterShape::Box;
       e.sizeX = 0.0f;
       e.sizeY = 0.0f;
@@ -4889,7 +4902,11 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
             : (g_viewer.screenH > 0 ? (float)g_viewer.screenH : (float)screenH_);
   const float k = fsWorldK_; // 显示→RT比例 (renderFsToPixels每帧刷新)
   const int t = s.selectedType;
-  const bool isFish = (t == (int)ParticleType::Snow);
+  // #2007(风主#9113③承接): isFish行为域判定(behaviorOf==Snow)通用化 —
+  // 动态鱼类型全屏slot同享dirCone风向洄游语义。
+  const bool isFish = (t == (int)ParticleType::Snow) ||
+      (t >= (int)ParticleType::Count && t < kMaxParticleTypes &&
+       ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode; // =5
   // #1970: viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
   // per-emitter 面板风 (#1655, 与applyEmitterPose同款); 风力=加速度×k同域
