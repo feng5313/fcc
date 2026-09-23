@@ -938,10 +938,19 @@ void main(){
     // (与槽位恢复打架=负值挤一小团根因), 吸引直推accel已废(per-fish随机
     // 切向orbitSign=正值分两团根因, 改emitter派生=整群同向绕行)。
     vec2 fishSteerDir2 = vec2(0.0);
+    // #2018(风主#9142): 期望行进向的世界z分量(纵深通道) — (fishSteerDir2,
+    // fishSteerDirZ)=单位3D方向; 俯视锚Δ=0时恒0=旧2D零回归
+    float fishSteerDirZ = 0.0;
     float fishSteerW = 0.0;
     // #1909R2b: 视补偿后的鼠标S系坐标(鼠标块写入; 群锚点导向/鱼块消费;
     // 默认Δ=0时=uMouse.xy恒等)
     vec2 fishMouseCpS = uMouse.xy;
+    // #2018(风主#9142): 鱼光标【视线】补偿角 Δ=camEffAng(检测端写入;
+    // 默认1/0=Δ0俯视锚恒等) — 光标是过屏幕点的视线非S系点:
+    //   垂距=|(mx−px, my−viewY)|, viewY=[Rx(Δ)pos].y=鱼视投影y;
+    //   屏向(u1,u2)→世界方向=(u1, u2·ce, −u2·se) (Rx(−Δ)逆映射)
+    float fishViewCe = 1.0;
+    float fishViewSe = 0.0;
     // #1790R3: fishSteerOrbit编码 — [0,1]=驱离/穿掠敏捷段转身权重(0=纯直线
     // 冲刺, 1=吸引回转绕弧); +2.0偏移=吸引语义(消费端解码orb=w-2·attr, 省
     // 独立flag寄存器 — 全kernel寄存器压力敏感: 附加局部数组曾致鸟/雹2×回归)
@@ -977,7 +986,14 @@ void main(){
                 float anchorVc = (type==6u && !swVc) ? 1.5708 : 0.0;
                 float dVc = angVc - anchorVc;
                 if(type == 6u){
+                    // #2018(风主#9142): 鱼=环绕相机(world随Rx(Δ)投影, Δ=dVc=
+                    // camEffAng, tVc修正链与VS同源) — 光标必须是视线非S系点。
+                    // 旧#1993零补偿把屏点当水面xy点: 侧视(Δ=−90°)下屏纵=世界z
+                    // 而检测比pos.y(纵深轴)=域错位=交互近乎失效根因。
+                    fishViewCe = cos(dVc);
+                    fishViewSe = sin(dVc);
                     // 鱼: 光标与pos.xy同系(世界系水面xy), 游动不读视角(#1993)。
+                    // (mask/显示域判定仍用屏点uMouse.xy; 垂距补偿在toMouse处)
                     mousePos = uMouse.xy;
                 } else if(abs(dVc) > 1e-5){
                     float cdVc = cos(dVc), sdVc = sin(dVc);
@@ -1033,7 +1049,12 @@ void main(){
         float scatter = uMouse.w;       // 瞬时散开冲量 (全局, 点击散开对所有昆虫生效)
         // R17: 鱼原生屏幕坐标 pos.xy — accel积分式物理下鼠标力直接生效
         // #1993: 检测域=世界系水面xy(mousePos与pos.xy同系), 全鱼统一
+        // #2018(风主#9142): 鱼=光标视线垂距(屏域) — viewY=[Rx(Δ)pos].y为鱼
+        // 视投影y, 垂距=|(mx−px, my−viewY)|=屏上点到光标屏距(正交相机下
+        // =点到视线垂距精确值); Δ=0(俯视锚)时viewY≡pos.y恒等旧2D零回归。
         vec2 toMouse = mousePos - pos.xy;
+        if(type == 6u)
+            toMouse.y = uMouse.y - (pos.y*fishViewCe - pos.z*fishViewSe);
         float dist = length(toMouse);
         // 影响半径: |attract| × 图片宽度/2
         // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
@@ -1140,8 +1161,16 @@ void main(){
                     // #1871: h2=(-sin,cos)=速度单位向量(yaw=atan2(-vx,vy)恒等
                     // 映射) — 任意来向的鱼 alignH 都能对准穿掠方向。
                     // #1993: 全鱼统一2D穿掠-回转(世界系水面xy, 内置鱼群原路径)
-
-                    vec2 h2 = vec2(-sin(yawVel), cos(yawVel));
+                    // #2018: 航向屏面化 — 全3D heading(yaw=世界xy + pitch=
+                    // extra2.w=z俯仰)经Rx(−Δ)投影到屏面, 与检测垂距同域;
+                    // Δ=0时cos(p)因子归一化后恒等旧(-sin,cos)零回归。
+                    float pw18 = clamp(p.extra2.w, -1.55, 1.55);
+                    vec2 h2P18 = vec2(-sin(yawVel) * cos(pw18),
+                                      cos(yawVel) * cos(pw18) * fishViewCe
+                                      - sin(pw18) * fishViewSe);
+                    float h2L18 = length(h2P18);
+                    vec2 h2 = (h2L18 > 1e-3) ? h2P18 / h2L18
+                             : vec2(-sin(yawVel), cos(yawVel));
                     // #1871: 掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ)·O3 —
                     // 目标恒在航向侧前方(冲刺为主体), δ每循环hash(±28~63°)
                     // 使穿掠线方向随机漂移。
@@ -1160,13 +1189,18 @@ void main(){
                         // 侧向/幅度每循环hash(连续侧向×45°~90°随机幅度)。
                         float biasT = fishOrbSide71 * orbA * fishOrbMag71;
                         float caT = cos(biasT), saT = sin(biasT);
-                        fishSteerDir2 = vec2(caT * dT.x - saT * dT.y,
-                                            saT * dT.x + caT * dT.y);
+                        // #2018: dT=屏面穿掠向 → 世界3D=(u1, u2·ce, −u2·se);
+                        // Δ=0时Z≡0且xy恒等旧赋值零回归
+                        vec2 dR18 = vec2(caT * dT.x - saT * dT.y,
+                                         saT * dT.x + caT * dT.y);
+                        fishSteerDir2 = vec2(dR18.x, dR18.y * fishViewCe);
+                        fishSteerDirZ = -dR18.y * fishViewSe;
                         fishSteerW = falloff;
                         fishSteerOrbit = orbA + 2.0;   // +2=吸引语义编码
                     } else {
                         // 恰在回转翻转点(瞬间): 保持航向直行冲出翻转
-                        fishSteerDir2 = h2;
+                        fishSteerDir2 = vec2(h2.x, h2.y * fishViewCe);
+                        fishSteerDirZ = -h2.y * fishViewSe;
                         fishSteerW = falloff;
                         fishSteerOrbit = 2.5;
                     }
@@ -1191,7 +1225,10 @@ void main(){
                     // 行为目标级: 无斥力直推/无速度硬改/无群单之分;
                     // 群的整体让位由锚点鼠标导向块承载(见锚点计算处)。
                     // #1993: 全鱼统一2D背离(世界系水面xy)。
-                    fishSteerDir2 = -dir;
+                    // #2018: dir=屏面背离向 → 世界3D=(u1, u2·ce, −u2·se);
+                    // Δ=0时恒等旧-dir零回归。
+                    fishSteerDir2 = vec2(-dir.x, -dir.y * fishViewCe);
+                    fishSteerDirZ = dir.y * fishViewSe;
                     fishSteerW = falloff;
                     fishSteerOrbit = 0.0;
                 } else {
@@ -1215,7 +1252,9 @@ void main(){
                 // #1786R2b(风主#8390): 禁冲量直推(硬改速度+冲出水面mask);
                 // 炸群爆发由行为强化承载(fishSteerW=0.9·falloff2 → 期望速度
                 // ×1.7+转向刚度×1.9, 见maxSpdF行为强化块)。
-                fishSteerDir2 = -normalize(dir2);
+                // #2018: dir2=屏面径向 → 世界3D=(u1, u2·ce, −u2·se), Δ=0恒等
+                fishSteerDir2 = vec2(-dir2.x, -dir2.y * fishViewCe);
+                fishSteerDirZ = dir2.y * fishViewSe;
                 fishSteerW = max(fishSteerW, 0.9 * falloff2);
                 fishSteerOrbit = 0.0;
             } else {
@@ -3299,7 +3338,12 @@ void main(){
                            * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
                            * uMouseRadiusScale.x;
                 vec2 anchP6 = anchorF.xy;
-                vec2 aDv = fishMouseCpS - anchP6;   // #1909R2b: 视补偿鼠标
+                // #2018(风主#9142): 锚点视补偿 — aDv.y=光标屏y−锚点视投影y
+                // (锚点自身y/z经Rx(Δ); 旧fishMouseCpS.y为per-particle补偿值,
+                // 混入本粒子z=锚点域错位)。Δ=0时≡旧fishMouseCpS-anchP6零回归。
+                vec2 aDv = vec2(fishMouseCpS.x - anchP6.x,
+                                uMouse.y - (anchP6.y * fishViewCe
+                                            - anchorF.z * fishViewSe));
                 float aD = length(aDv);
                 if(aD > 1.0){
                     if(fishMouseAttract > 0.0){
@@ -3668,6 +3712,13 @@ void main(){
                     targetF.xy = clamp(targetF.xy,
                                        boundsCnF.xy - boundsExtF.xy * 0.92,
                                        boundsCnF.xy + boundsExtF.xy * 0.92);
+                    // #2018(风主#9142): 纵深逃离通道 — 世界z目标=同向背离远点
+                    // (fishSteerDir2/Z=单位3D行进向, 侧视下鼠标上方鱼向屏内/下
+                    // 方鱼向屏外正确逃离); Δ=0(俯视锚)时Z≡0不触z目标零回归。
+                    if(abs(fishSteerDirZ) > 1e-4)
+                        targetF.z = clamp(pos.z + fishSteerDirZ * max(600.0 * pxS, 400.0),
+                                          boundsCnF.z - boundsExtF.z * 0.92,
+                                          boundsCnF.z + boundsExtF.z * 0.92);
                 }
             } else {
                 vec2 curSteer = targetF.xy - pos.xy;
@@ -3678,6 +3729,13 @@ void main(){
                     vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
                                               min(fishSteerW * mixCap, mixCap)));
                     targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
+                    // #2018(风主#9142): z目标同权重偏转向光标射线的世界z分量
+                    // (穿掠/回转纵深感知 — Δ≠0时光标射线斜穿水深); Δ=0时Z≡0
+                    // 不触z目标零回归。
+                    if(abs(fishSteerDirZ) > 1e-4)
+                        targetF.z = mix(targetF.z,
+                                        pos.z + fishSteerDirZ * max(csL, 400.0 * pxS),
+                                        min(fishSteerW * mixCap, mixCap));
                     // 偏转后目标clamp回域盒±0.92(防域外目标seek持续外拉=边界振荡)
                     targetF = clamp(targetF, boundsCnF - boundsExtF * 0.92,
                                               boundsCnF + boundsExtF * 0.92);
@@ -3731,7 +3789,9 @@ void main(){
             // ②驱离转向率8→2.5rad/s(8×steerW0.9=7.2rad/s≈412°/s=自旋级
             // 疯狂回头抖动; 2.5rad/s=143°/s仍是敏捷掉头)
             if(fishSteerW > 0.001 && life > 0.66){
-                vec3 flee3 = vec3(fishSteerDir2, 0.0);
+                // #2018(风主#9142): flee含世界z纵深分量((fishSteerDir2,Z)=
+                // 单位3D行进向; Δ=0俯视锚时Z≡0恒等旧vec3(dir2,0)零回归)
+                vec3 flee3 = vec3(fishSteerDir2, fishSteerDirZ);
                 float flL = length(flee3);
                 if(flL > 1e-4){
                     flee3 /= flL;
