@@ -158,10 +158,12 @@ float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
  // #1873R3: 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
- // uCurrentType=-2), 合并pass(-1)剔除防双绘; 内置t6维持既有行为零回归
+ // uCurrentType=-2), 合并pass(-1)剔除防双绘
  bool dynFishX = (uint(ft) >= 17u) && (uBehaviorAlias[min(uint(ft), 63u)] == 6u)
               && (uCurrentType != -2);
- if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX))){
+ // #2015: 内置t6同理 — 鱼类专属pass(-2)豁免, 合并pass(-1)剔除防双绘
+ // (双绘=鱼pass真z-test正确遮挡被合并pass无深度重画覆盖 → 远侧鳍/尾盖回体表)
+ if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX)&&(uCurrentType==-1))){
  // life耗尽/类型不匹配 → 离屏丢弃
  // #1822: t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
  // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)
@@ -350,15 +352,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             }
         }
         vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换(mesh随θ旋转)
-        // #1699R9f2: 成对鳍(utag2胸/3腹)远侧镜像 — 镜像到近侧对称位置, 位置集合
-        // 与近侧鳍完全重合(行波同相位零撕裂), over-blend叠加无观感差异
-        // R9n76: 镜像加camPitch门控(abs(sin)<0.5=±30°平视带) — 俯视(va→0,
-        // sin→1)时左右鳍一上一下对称展开是俯视特征, 镜像会吃掉上侧鳍
-        // =俯视单鳍不对称根因(海豚top实锤); 侧视带内保持原镜像逻辑
-        bool finPairFar = (muv.x > 2.0 && muv.x < 3.0 && mpos.x < 0.0)
-                       || (muv.x > 3.0 && muv.x < 4.0 && mpos.x < 0.0);
-        if(fishVa && finPairFar && abs(sin(camPitchAng)) < 0.5)
-            mpos.x = -mpos.x;
+        // #2015: finPairFar远侧成对鳍镜像hack废除 — 旧版无深度时把远侧胸/腹鳍
+        // 镜像到近侧叠加(两侧鳍恒可见假象); 鱼pass真z-test(#8202)+合并pass防双绘
+        // (#2015)生效后, 远侧鳍被身体按深度正确硬遮挡, 镜像反成"双侧鳍恒可见"元凶
     }
     float size=particleData[base+3];
     float roll=particleData[base+8],pitch=particleData[base+9];

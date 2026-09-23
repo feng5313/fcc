@@ -4976,8 +4976,9 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                 // #1699: t6鱼群改走mesh pass, 从排他列表移除 (t8仍由深度pass专属绘制)
                 // #1822: t3纸片移出合并pass → 下方Pass 1a01真深度通道(排序翻转闪烁根治)
                 if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
-                // #1873R3: 动态鱼类别(行为域6)由鱼类专属pass绘制, 合并pass排除
-                if (t != 6 && regMerge.behaviorOf(t) == 6) continue;
+                // #2015: 行为域6(内置t6+动态鱼类别)全由鱼类专属pass(真z-test)绘制,
+                // 合并pass(无深度)再画一遍=远侧胸鳍/尾盖回身体上方(深度错乱主根因) → 统一排除
+                if (regMerge.behaviorOf(t) == 6) continue;
                 if ((mask & (1ull << t)) == 0) continue;
                 int dc = meshCounts_[t];
         if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
