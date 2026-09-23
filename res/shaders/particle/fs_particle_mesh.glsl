@@ -305,6 +305,9 @@ vec3 fsLightDir(){
     // #1699R9e(DEBUG28实锤): 俯视(camPitch)把法线RotX转向视图下方, 而L固定
     // 视图空间朝上 → 鱼背NdotL≈0整体背光全黑(俯视海豚黑棍根因)。修: L随
     // vCamPitch同变换(光源世界固定, 太阳不随相机转) → 俯仰视角光照物理一致
+    // #1993(统一世界系): vCamPitch=VS本粒子mesh的view转角(家族A=θ; 鱼=
+    // camEffAng+锚=θ — #1993恒等式), 与顶点法线用同一Rx旋转 → "灯光与顶点
+    // 法线同转"的view刚体语义在此定义侧成立(光源世界固定), 零代码变更。
     float ca2=cos(vCamPitch), sa2=sin(vCamPitch);
     return normalize(vec3(L.x, L.y*ca2 - L.z*sa2, L.y*sa2 + L.z*ca2));
 }
