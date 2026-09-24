@@ -2555,9 +2555,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             // (轴2.0格/体长=细胞50%体长, 带1.1格), thQ只控覆盖率(0.42,
             // 直径0.84格<1格=恒离散): 块径42%体长/横向76%带宽, 每鱼2.2
             // 细胞=2-3块, 覆盖~50-60%; perlin扰动0.12→0.08防边缘桥接。
+            // ★#2024v30(风主#9253"worley细胞大小加倍, 细胞壁厚度减小30%"):
+            // 网格密度÷2(轴2.0→1.0格/体长, 带1.1→0.55格)=块径加倍(42%→
+            // 84%体长); edge 0.0245→0.0172, 0.014→0.0098(-30%)。thQ0.42
+            // <0.5恒离散约束保持。
             float sect = (thK - 3.14159 + 1.13) / 2.26;
             float backW = 1.0 - smoothstep(0.82, 1.02, abs(sect - 0.5) * 2.0);
-            vec3 P = vec3(uB * 2.0, sect * 1.1, 0.37) + sOff;
+            vec3 P = vec3(uB * 1.0, sect * 0.55, 0.37) + sOff;
             float F1 = koiWorleyF1(P);
             float pb = perlin3D(P*2.0 + sOff.yzx*1.37);        // 边界有机扰动
             float dW = F1 + pb * 0.08;
@@ -2567,7 +2571,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             float thQ = (0.42 + 0.05*(1.0 - smoothstep(0.06, 0.50, uB))
                                - 0.03*smoothstep(0.70, 0.96, uB))
                         * (0.45 + 0.55*smoothstep(-0.10, 0.75, elB)) * backW;
-            float edge = 0.0245 + 0.014*abs(pb);               // ★壁窄30%(风主#9247): 0.035→0.0245
+            float edge = 0.0172 + 0.0098*abs(pb);              // ★壁厚-30%(风主#9253): 0.0245→0.0172               // ★壁窄30%(风主#9247): 0.035→0.0245
             blobK = 1.0 - smoothstep(thQ - edge, thQ + edge, dW);
             // 头前恒红(禁全白): 吻部块(缩窄#9242: 0.045-0.125→0.030-0.085), 背侧加权
             blobK = max(blobK, (1.0 - smoothstep(0.030, 0.085, uB))
@@ -2580,8 +2584,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         if(isBodyU && !finFrag){
             float bOff = float((h >> 5) & 31u) / 31.0 - 0.5;
             float bOff2 = float((h >> 11) & 31u) / 31.0 - 0.5;
-            float duP = (uB - (0.30 + bOff*0.20)) / 0.095;   // 缩窄(0.17→0.095)
-            float dvP = (vB - (0.40 + bOff2*0.06)) / 0.075;  // 缩窄(0.13→0.075)
+            // ★v30: 保底斑随细胞加倍同步放大(0.095/0.075→0.16/0.12) —
+            // 兜底斑块径与v30大红斑协调, 防相对过小失去兜底观感
+            float duP = (uB - (0.30 + bOff*0.20)) / 0.16;
+            float dvP = (vB - (0.40 + bOff2*0.06)) / 0.12;
             float midP = 1.0 - smoothstep(0.80, 1.02, length(vec2(duP, dvP)));
             blobK = max(blobK, midP * 0.95);
         }
