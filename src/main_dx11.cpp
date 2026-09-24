@@ -1481,6 +1481,31 @@ int main(int argc, char **argv) {
   timeBeginPeriod(1);
 #endif
 
+#ifdef _WIN32
+  // ★#2030(风主#9242"没做好GLCache管理"): fcc专属NVIDIA GLCache目录。
+  // source-first架构(#1939)的粒子GL程序SASS持久化全托付驱动盘缓存, 但
+  // GLCache按exe分区~1GB上限且机器级共享(其他GL程序+fcc海量program变体
+  // [多program×注入hash×pass模式]互相挤占): 分区写满后新源码hash永远
+  // 写不进 → 每次启动对同样源码全量冷编译(cs_physics注入版30s+)=金龙鱼
+  // base版窗口(启动小+自定义色无效30~47s)根因。专属目录独享1GB配额
+  // (驱动自LRU管理), 与机器共享池隔离 → 改shader/lua只冷编译一次。
+  // ⚠必须在任何GL上下文创建(glfwInit)前设置 — 驱动在首个ctx创建时读取。
+  {
+    fccEnsureCacheDir();
+    std::string glc = fccCacheDir();
+    if (!glc.empty()) {
+      for (char& c : glc)
+        if (c == '/') c = '\\';
+      glc += "\\glcache";
+      std::error_code ecGlc;
+      std::filesystem::create_directories(std::filesystem::path(glc), ecGlc);
+      _putenv(("__GL_SHADER_DISK_CACHE_PATH=" + glc).c_str());
+      _putenv("__GL_SHADER_DISK_CACHE_SIZE=1073741824");
+      dbgPrint("[fcc] GLCache专属目录: %s\n", glc.c_str());
+    }
+  }
+#endif
+
   // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
 #ifdef _WIN32
   enableDpiAwareness();
