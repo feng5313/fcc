@@ -14,6 +14,7 @@ in float vSplash;
 in vec3 vVel;
 in float vSeed;
 in float vFishFin;     // VS静止位姿鳍标, 插值>0.45视为鳍
+in vec3 vMeshPos;      // #2024: 模型绑定空间位置(roll/pitch前) — 红锦鲤3D眼绘制用
 in float vAge;
 in float vInitLife;
 in vec2 vImpact;
@@ -2509,6 +2510,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 身体/鳍/尾带采样统一, 腹缝两侧连续, 左右flank各占vB半幅=贴图异纹
     float vb=(1.0+cos(vB/0.875*6.28318))*0.5;
     float koiBlobMask = 0.0;             // 绯盘掩码: 环境光保底对红斑豁免(贴图+自定义色两模式共用)
+    float koiEyeMask = 1.0;              // #2024: 眼盘掩码 — 环境光保底豁免(防纯黑眼被提亮成灰团)
+    // ★#2024 3D眼盘(全鱼种共用mesh眼凸点): 模型绑定空间(未缩放)球面距离场 —
+    // 眼点=mesh眼凸点实测(±0.02654,-0.01281,-0.17511), 半径0.0055(风主#9233 -25%)
+    // 免疫头部UV极点畸变("眼碎片")且各物种kFishScale缩放零影响(未缩放空间)
+    float bestEye = 9.0;
+    bool finFragF = (vFishFin > 0.45) || (utag < 3.5);   // 鳍/尾段(眼绘制排除, 块外全局)
+    if(isBodyU && !finFragF){
+        vec3 eC0 = vec3((vMeshPos.x >= 0.0 ? 1.0 : -1.0)*0.02654, -0.01281, -0.17511);
+        bestEye = distance(vMeshPos, eC0) / 0.0055;   // ★眼半径-25%(风主#9233)
+        koiEyeMask = smoothstep(0.90, 1.50, bestEye);
+    }
     // 红锦鲤(#2024 风主#9192钦定: shader内worley+perlin整张贴图域白底红斑):
     // 噪声域=圆柱面3D (cosθ,sinθ,uB·kz) — 跨背/腹缝连续, 左右flank采样点
     // 不同=天然不对称, 每条鱼seed偏移域各不相同; F1距离场+perlin边界扰动=
@@ -2534,8 +2546,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             float pb = perlin3D(P*2.0 + sOff.yzx*1.37);        // 边界有机扰动
             float dW = F1 + pb * 0.12;
             float elB = -cos(thK);             // ★背中线布局翻转: vB0.4375=背→cos=-1, 取负后+1=背
-            // 阈值v5: 斑向体侧扩展(参考图大面积斑): 背0.60/腹0.38, 侧腰过渡放宽
-            float thQ = 0.38 + 0.22*smoothstep(-0.60, 0.50, elB)
+            // 阈值v6(风主#9231覆盖-15%): 背0.52/腹0.30 ≈ 覆盖32%(原46.7%)
+            float thQ = 0.30 + 0.22*smoothstep(-0.60, 0.50, elB)
                           + 0.10*(1.0 - smoothstep(0.06, 0.50, uB))   // 头区加密(#9199头优先)
                           - 0.10*smoothstep(0.70, 0.96, uB);
             float edge = 0.035 + 0.02*abs(pb);                 // ★边缘清晰(风主#9219): 过渡带0.07窄
@@ -2544,22 +2556,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             blobK = max(blobK, (1.0 - smoothstep(0.045, 0.125, uB))
                                * (0.30 + 0.70*smoothstep(-0.55, 0.30, elB)));
         }
-        // 眼豁免+眼盘矢量绘制(#2024v5: 贴图128px下眼盘仅2-3px放大成马赛克
-        // "眼部UV混乱/不是圆眼"根治) — 距离场画圆=任意分辨率清晰;
-        // 半径0.020u≈4%体长(vmed实测眼位), w域÷1.9=鱼身圆; 结构=暗眶+亮白环
-        // +暗金虹膜+纯黑瞳+高光(参考图锦鲤醒目眼)
-        float bestEye = 9.0;
-        if(isBodyU && !finFrag){
-            for(int e2 = 0; e2 < 2; e2++){
-                float wE = (e2 == 0) ? 0.224 : 0.651;
-                float dwc = vB - wE;
-                if(dwc > 0.4375) dwc -= 0.875;
-                if(dwc < -0.4375) dwc += 0.875;
-                float dE = length(vec2((uB - 0.099)/0.026, dwc/0.0137));  // 1.9比例(v向物理=u/1.9)
-                bestEye = min(bestEye, dE);
-            }
-            blobK *= smoothstep(1.00, 1.20, bestEye);   // 红斑豁免(眼盘区)
-        }
+        // 眼豁免(3D球): 红斑不盖眼盘
+        blobK *= smoothstep(1.05, 1.28, bestEye);
         // ★背中段保底斑(禁全白, 风主#9199): 每鱼背侧固定一块红斑(位置随seed偏移)
         // — worley随机下偶发全白鱼的兜底; 并入blobK后与红斑同链
         if(isBodyU && !finFrag){
@@ -2574,20 +2572,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // 绯盘无条件画纯红: 贴图模式=红锦鲤; 自定义色模式经下方hue旋转=
         // 斑精确变用户色相(风主#9202"只改变红斑的红色部分"), 白底低饱和免疫
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
-        // ★眼盘矢量绘制(最后=永不被红斑覆盖): 暗眶→亮白环→暗金虹膜→纯黑瞳→高光
-        if(bestEye < 1.45){
-            float sockM = (1.0 - smoothstep(1.15, 1.45, bestEye)) * smoothstep(1.02, 1.15, bestEye);
-            body *= 1.0 - sockM * 0.35;
-            float ringW = smoothstep(0.97, 1.02, bestEye) * (1.0 - smoothstep(1.06, 1.12, bestEye));
-            body = mix(body, vec3(0.52, 0.50, 0.46), ringW * 0.70);   // 灰环(避免翻白眼)
-            float irM = smoothstep(0.62, 0.70, bestEye) * (1.0 - smoothstep(0.92, 0.99, bestEye));
-            body = mix(body, vec3(0.34, 0.22, 0.07), irM * 0.95);     // 暗金虹膜
-            float puM = 1.0 - smoothstep(0.50, 0.64, bestEye);
-            body = mix(body, vec3(0.012, 0.012, 0.014), puM);         // 纯黑瞳
-            float hlM = 1.0 - smoothstep(0.05, 0.18,
-                length(vec2((uB - 0.099)/0.026 + 0.30, (vB - 0.224)/0.0137 + 0.28)));
-            body = mix(body, vec3(0.95), hlM * 0.95);                 // 高光
-        }
     }
     // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段豁免本内置分支 —
     // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(昆虫fs_paper_color
@@ -2645,10 +2629,25 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 合法用户色相经VS商品同源hsl2rgb路径)同样保持湿鱼鳞PBR —
     // 否则自定义色下落入通用(rough0.66/spec0.06)=干塑料鱼观感回归。
     if(vAtlasColor != 0 || extFishDom){
-     float fishRough = 0.30f;
-     float fishSpec  = 0.18f;
+     float fishRough = 0.22f;                 // ★#2024(风主#9234"平淡无光泽"): 全鱼珠光鳞片增强
+     float fishSpec  = 0.32f;
+     float fishMetal = 0.0f;
+     if(fsv == 3){
+      // ★金锦鲤(fsv3)黄金金属质感(风主#9165/#9234): metallic 0.75→0.30(黑背景
+      // 高金属=漫反射被吃光只剩暗金; 0.30保留金色漫反射)+rough0.16宽叶高光面
+      // +spec1.30强金光 — 金光增艳/提亮在PBR后加(见下方fsv3块)
+      fishRough = 0.16f;
+      fishSpec  = 1.30f;
+      fishMetal = 0.30f;
+     }
      if(vb < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vb);
-     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 30.0, 1.0, fishRough, 0.0, fishSpec);
+     body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 30.0, 1.0, fishRough, fishMetal, fishSpec);
+     if(fsv == 3){
+      // 金光增艳(乘性, 不破坏光照系数0全黑): 金黄饱和提升 — 背部(金)更浓,
+      // 腹部(白)受抑制避免污染(腹白加权)
+      float goldW = 1.0 - 0.55*smoothstep(0.62, 0.92, vb);
+      body *= mix(vec3(1.0), vec3(1.26, 1.10, 0.80), goldW);
+     }
     } else {
      body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 30.0, 1.0, 0.66, 0.0, 0.06);
     }
@@ -2663,7 +2662,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 深绯盘PBR后lum0.12<0.38被+0.35白光洗成粉(实测179,120,125)实锤;
     // 绯盘掩码豁免85%提升(保阴影带轮廓提升语义, 斑块保深绯饱和度)
     body += tc.rgb * uwTint * max(0.0f, 0.38f - lumF) * 1.4f * lightGate
-          * (1.0f - 0.85f * koiBlobMask);
+          * (1.0f - 0.85f * koiBlobMask) * koiEyeMask;
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
     // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
@@ -2677,6 +2676,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       body *= 1.0 + rwCaust * 1.1;
       body += vec3(0.10,0.14,0.18) * rwCaust * 0.6;
      }
+    }
+    // ★#2024 3D眼盘矢量绘制(全鱼种; PBR/水下暗化之后=最终色层): 暗眶+纯黑眼球
+    // +左上前方高光(风主#9230"魔鬼眼"→必须有高光) — 免疫头部UV畸变与光照压暗
+    if(isBodyU && !finFragF && bestEye < 1.32){
+        vec3 eC = vec3((vMeshPos.x >= 0.0 ? 1.0 : -1.0)*0.02654, -0.01281, -0.17511);
+        float sockM = (1.0 - smoothstep(0.94, 1.32, bestEye)) * smoothstep(0.80, 0.94, bestEye);
+        body *= 1.0 - sockM * 0.22;                               // 暗眶
+        float eyeBall = 1.0 - smoothstep(0.86, 0.96, bestEye);
+        body = mix(body, vec3(0.020, 0.020, 0.025), eyeBall);     // 纯黑眼球
+        vec3 hlP = eC + vec3((vMeshPos.x >= 0.0 ? 1.0 : -1.0)*(-0.0016), 0.0020, -0.0016);
+        float hlM = 1.0 - smoothstep(0.18, 0.58, distance(vMeshPos, hlP)/0.0055);
+        body = mix(body, vec3(0.95, 0.95, 0.96), hlM);            // 高亮高光(不可压暗)
     }
     // #8315: 删鳍尖渐隐/鳍区alpha旁路 — 身体/鳍/尾统一alpha路径(同一pixel shader)
     float a=tc.a*vColor.a*endFade*atmosW;

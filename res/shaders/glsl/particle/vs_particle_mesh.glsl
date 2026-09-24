@@ -73,6 +73,8 @@ flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwav
 // #1686b: 云雾/烟雾 per-emitter 风致平流 (FS密度场滚动)
 flat out float vWindDrv;    // 本粒子emitter的drive(0~1): |面板风|×风感度/12 与 外部风 取大
 flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
+// #2024: 模型绑定空间位置(roll/pitch/世界朝向前) — FS红锦鲤3D球矢量眼绘制用
+out vec3 vMeshPos;
 
 // ── #1699R6h9 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
 uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
@@ -676,6 +678,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             vec3(1.05,1.00,1.65), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
             vec3(0.92,1.05,1.85), vec3(0.92,1.05,1.85));
         if(meshInfo[ti].w == 0){
+            // #2024: 在此快照未缩放绑定空间位置(kFishScale/变形/roll/世界朝向前)
+            // — FS 3D眼绘制用(眼点实测坐标=本空间)
+            vMeshPos = mpos;
             vec3 fs3 = kFishScale[fsv];
             mpos *= fs3;
             mnor = normalize(vec3(mnor.x/fs3.x, mnor.y/fs3.y, mnor.z/fs3.z));
@@ -1868,6 +1873,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 vUV=muv; vTexIdx=int(particleData[base+17]);
  float hue=particleData[base+18],lit=particleData[base+19];
 float alpha=particleData[base+20];
+// ★#2024(风主#9158"修改自定义颜色要像各向异性一样实时对已发射粒子生效"
+// 根治): hue/lit旧=出生快照(CS端hueHoldB"该槽出生后CS不再写"), 改色只影响
+// 新发射粒子。emitter表typeParams.zw=(hue+sat小数, lightness)每帧随
+// uploadEmitterData上传(与vEmLight/vEmAniso实时同源) — 出生快照仅作无
+// 归属emitter(extra.y=emId无效)时的回退; 关闭自定义色(z=-1)→回本色。
+int emIdC = int(particleData[base+21]);   // 块作用域外重读(上文emId不可见)
+if(emIdC >= 0 && emIdC < uEmitterWindCount){
+    float hueEm = emitters[emIdC].typeParams.z;
+    hue = hueEm;
+    if(hueEm >= 0.0) lit = emitters[emIdC].typeParams.w;
+}
 // hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
 // #1873R12(风主"贴图又乱了/反复横跳"根因): 鱼缸动态鱼(type17重映射6u,
 // 槽段167..203)的hue槽=base+18(typeColor.z)被#1873R8征用为pitchEMA编码
@@ -1895,7 +1911,7 @@ vAtlasColor=0;
 float satOverride = fract(hue);
 hue = floor(hue);
 float sat=0.8;
-if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.22;
+ if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.85; // #2024: 鱼0.22淡色纯白根因→浓艳
 else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
 else if(type==6u)sat=0.80;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
 else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
