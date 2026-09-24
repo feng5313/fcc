@@ -1546,9 +1546,15 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             float w = (float)y / (float)(sz - 1);
             float n1 = perlin.noise(u * 6.0f, w * 4.0f) * 0.5f + 0.5f;
             float R,G,B;
-            if (w < 0.875f) {
-                // ── 身体: 三段色 back→mid→belly (v 0背→0.875腹, 波状分界) ──
-                float vb = w / 0.875f;
+            if (w < 0.8795f) {
+                // ── 身体: 整圈绕轴布局(#2024 mesh v=绕轴角背中线居中:
+                // 背w0.4375/右腰0.21875/腹w0与0.875/左腰0.65625, 接缝在腹缝)
+                // vbEq=(1+cos)/2: 0背中线↔0.5侧腰↔1腹↔0.5侧腰↔0背中线 — 与旧
+                // 仰角vb(0背1腹)同语义, split波状分界/鳃盖/嘴线公式原样沿用,
+                // 侧腰特征在左右半幅各出现一次=左右异纹贴图
+                // ★边界0.8795(=112.4行): vB=0.875双线性采样y111-112两行均身体
+                //   =腹缝白线双保险根治
+                float vb = (1.0f + cosf(w / 0.875f * 6.28318f)) * 0.5f;
                 float split = sp.split + 0.030f * sinf(u * 7.0f + n1 * 2.5f) + 0.012f * sinf(u * 2.3f + 1.0f);
                 float s1 = sstep(split - sp.soft * 0.30f, split + sp.soft * 0.30f, vb);
                 float s2 = sstep(split + 0.18f, 1.0f - sp.soft * 0.15f, vb);
@@ -1561,10 +1567,15 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float dent = (dn - 0.5f) * 2.0f * sp.noiseK;
                     R += dent * 0.06f; G += dent * 0.06f; B += dent * 0.05f;
                 }
-                // ── 鳃盖线(单弧暗线, 全物种通用) ──
+                // ── 鳃盖线(单弧暗线; ★#2024v5: u0.125→0.150避开眼盘(u0.099±0.019),
+                //    眼区内零强度 — 根除鳃弧/眼盘重叠"眼部UV混乱") ──
                 {
-                    float gArc = fabsf(u - 0.125f - 0.012f * (vb - 0.5f));
+                    float gArc = fabsf(u - 0.150f - 0.012f * (vb - 0.5f));
                     float gillM = (1.0f - sstep(0.005f, 0.014f, gArc)) * sstep(0.24f, 0.34f, vb) * (1.0f - sstep(0.60f, 0.70f, vb));
+                    // 眼盘区屏蔽(u差<0.032 且 vb近侧腰)
+                    float eyeGate = sstep(0.030f, 0.045f, fabsf(u - sp.eyeU))
+                                  + sstep(0.055f, 0.075f, fabsf(vb - 0.5f));
+                    gillM *= xclamp(eyeGate);
                     R *= (1.0f - gillM * 0.40f); G *= (1.0f - gillM * 0.40f); B *= (1.0f - gillM * 0.40f);
                 }
                 // ── 嘴线(下颌中位短划, u≥0.03避开吻极点UV径向拉伸区) ──
@@ -1574,41 +1585,9 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float m = mU * (1.0f - sstep(0.005f, 0.020f, fabsf(vb - mArc)));
                     R *= (1.0f - m * 0.18f); G *= (1.0f - m * 0.18f); B *= (1.0f - m * 0.18f);
                 }
-                // ── 眼(背花纹色盘+细暗环+高光点; #1784R2风主: 缩小+色=背部花纹色) ──
-                {
-                    float dpx = (u - sp.eyeU) * (float)sz;
-                    float dpy = (vb - sp.eyeV) * (float)sz * sp.eyeF;   // #1784R2: eyeF=0.5×sy/sz补偿kFishScale非均匀缩放(拉长物种眼盘保正圆)
-                    float rPx = sp.eyeR * 0.75f * (float)sz;            // #1784R2风主"眼睛过大": 1.6→0.75, 眼径~4%体长(真鱼2-4%)
-                    float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
-                    if (ddE < 1.4f) {
-                        // #1784R2c: 晕圈收紧到盘缘1.3内(旧1.85=眼周大灰晕+邻位鳃盖线
-                        // 合并成"竖条纹"观感) — 暗背衬底0.35仅1.0-1.2窄环
-                        float backLum = sp.bR * 0.3f + sp.bG * 0.5f + sp.bB * 0.2f;
-                        float haloK = (backLum < 0.35f) ? 0.35f : 0.10f;
-                        float haloM = (1.0f - sstep(1.00f, 1.20f, ddE)) * sstep(0.88f, 1.00f, ddE);
-                        R = R * (1.0f - haloM * haloK) + 0.62f * haloM * haloK;
-                        G = G * (1.0f - haloM * haloK) + 0.64f * haloM * haloK;
-                        B = B * (1.0f - haloM * haloK) + 0.66f * haloM * haloK;
-                        float eyeM = 1.0f - sstep(0.60f, 1.05f, ddE);
-                        float ringM = sstep(0.98f, 1.08f, ddE) * (1.0f - sstep(1.15f, 1.30f, ddE));
-                        float hdx = dpx - rPx * 0.30f, hdy = dpy - rPx * 0.30f;
-                        float hlM = 1.0f - sstep(0.05f, 0.22f, sqrtf(hdx * hdx + hdy * hdy) / rPx);
-                        // #1784R2风主"眼睛颜色要和背部(花纹)颜色一致":
-                        // 盘面色=物种背色(红锦鲤=绯盘红表值) — 旧纯黑眼盘废除;
-                        // 盘缘×(1-0.18ddE²)微暗保留球面深, 外细暗环+高光点保眼可读
-                        float ecR = (sp.eR + sp.eG + sp.eB > 0.001f) ? sp.eR : sp.bR;
-                        float ecG = (sp.eR + sp.eG + sp.eB > 0.001f) ? sp.eG : sp.bG;
-                        float ecB = (sp.eR + sp.eG + sp.eB > 0.001f) ? sp.eB : sp.bB;
-                        float rimE = 1.0f - 0.18f * ddE * ddE;
-                        R = R * (1.0f - eyeM * 0.97f) + ecR * rimE * eyeM * 0.97f;
-                        G = G * (1.0f - eyeM * 0.97f) + ecG * rimE * eyeM * 0.97f;
-                        B = B * (1.0f - eyeM * 0.97f) + ecB * rimE * eyeM * 0.97f;
-                        R *= (1.0f - ringM * 0.38f); G *= (1.0f - ringM * 0.38f); B *= (1.0f - ringM * 0.38f);
-                        R = R * (1.0f - hlM) + 0.90f * hlM;
-                        G = G * (1.0f - hlM) + 0.90f * hlM;
-                        B = B * (1.0f - hlM) + 0.92f * hlM;
-                    }
-                }
+                // ── 眼: #2024v5 已移FS端矢量绘制(fs_particle_mesh koiBlobMask块
+                //    bestEye距离场) — 128px贴图眼盘仅2-3px放大成马赛克, 是
+                //    "眼部UV混乱/不是圆眼"根因; 贴图此处留空白(FS眼盘覆盖)
                 // 尾柄微暗
                 float tailDark = xclamp((u - 0.84f) / 0.16f) * 0.12f;
                 R *= (1.0f - tailDark); G *= (1.0f - tailDark); B *= (1.0f - tailDark);

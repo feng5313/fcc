@@ -1683,7 +1683,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
 // 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
 // ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
-static const uint32_t MESH_CACHE_VERSION = 312; // 鱼身体v按平滑法线仰角重算, 老cache的uv对不上皮肤贴图
+static const uint32_t MESH_CACHE_VERSION = 314; // #2024 身体v=绕轴角整圈且背中线居中fract(0.5-atan2(nx,ny)/2π)×0.875(接缝在腹缝,贴图中线=背中线)
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;

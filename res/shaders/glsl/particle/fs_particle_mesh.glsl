@@ -177,6 +177,26 @@ vec2 worley3D(vec3 P, float jitter){
   return sqrt(d11.xy);
 }
 
+// === #2024 红锦鲤红斑场: 自写确定性F1 worley (sin-hash细胞点, 27邻域) ===
+// 旧worley3D在此调用域返回恒0(弃用) — 本函数自包含无依赖,
+// 细胞点=格中心±0.35hash偏移, 返回最近距离(细胞单位)
+float koiWorleyF1(vec3 P){
+    vec3 base = floor(P);
+    float best = 1e4;
+    for(int dz = -1; dz <= 1; dz++)
+    for(int dy = -1; dy <= 1; dy++)
+    for(int dx = -1; dx <= 1; dx++){
+        vec3 g = base + vec3(float(dx), float(dy), float(dz));
+        vec3 h = fract(sin(vec3(dot(g, vec3(127.1, 311.7, 74.7)),
+                                dot(g, vec3(269.5, 183.3, 246.1)),
+                                dot(g, vec3(419.2, 371.9, 88.6)))) * 43758.5453);
+        vec3 cp = g + 0.5 + (h - 0.5)*0.7;
+        vec3 d3 = P - cp;
+        best = min(best, dot(d3, d3));
+    }
+    return sqrt(best);
+}
+
 // === 参数化循环Worley: 用于炫彩发光蝶等动态效果 ===
 // density: 细胞密度(越大越密)
 // time: 时间(秒)
@@ -2357,20 +2377,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      if(dynFishF){                       // ★v38b动态槽(fbx原生UV): 直采(注入缺位回退)
          uB=clamp(fract(vUV.x),0.004,0.996);
          vB=clamp(1.0-fract(vUV.y),0.004,0.996);
-     } else if(isBodyU){                 // 身体: 体高展开v∈[0,0.85](0背→0.85腹)
-         uB=ufrac; vB=vy*0.85;
-     } else if(utag<0.5){                // 尾: uB=弦向(尾柄0.87→尾端0.995), vB=轮廓站
-         float ufracK=clamp(ufrac/0.98,0.0,1.0);       // 轮廓0顶叶→1底叶
-         uB=mix(0.87,0.995,vy);
-          vB=(fsv==5||fsv==6||fsv==9) ? mix(0.30,0.60,ufracK)    // 水平月牙尾=体侧中带延伸(旧存档兼容)
-                                       : 0.85*ufracK;  // 竖尾背0→腹0.85(#1784: fsv4鲑鱼=标准竖尾采样)
-     } else if(utag<1.5){                // 背鳍+二背: 背侧带(皮色=背部连续)
-         uB=ufrac; vB=0.06+0.10*vy;
-     } else if(utag<2.5){                // 胸鳍: 体侧中带
-         uB=ufrac; vB=0.55+0.18*vy;
-     } else {                            // 臀/腹: 腹侧带
-         uB=ufrac; vB=0.70+0.12*vy;
-     }
+      } else if(isBodyU){                 // 身体: #2024整圈绕轴v∈[0,0.875](背0/右腰0.219/腹0.4375/左腰0.656/背0.875)
+          uB=ufrac; vB=vy*(0.874/0.875);  // ★白线根治: vB=0.875会双线性混入贴图鳍带白行(y112起w≥0.875), 收缩到末身体行0.874
+      } else if(utag<0.5){                // 尾: uB=弦向(尾柄0.87→尾端0.995), vB=轮廓站
+          float ufracK=clamp(ufrac/0.98,0.0,1.0);       // 轮廓0顶叶→1底叶
+          uB=mix(0.87,0.995,vy);
+           vB=(fsv==5||fsv==6||fsv==9) ? mix(0.58,0.24,ufracK)    // 水平月牙尾=体侧延伸(左腰→右腰)
+                                        : mix(0.41,0.04,ufracK);  // 竖尾背缘0.41(近背中线)→腹缘0.04(腹带)
+      } else if(utag<1.5){                // 背鳍+二背: 背中线带(背色连续)
+          uB=ufrac; vB=0.40+0.08*vy;
+      } else if(utag<2.5){                // 胸鳍: 体侧中带(右腰域0.17-0.33)
+          uB=ufrac; vB=0.17+0.16*vy;
+      } else {                            // 臀/腹: 腹侧带(腹缝域)
+          uB=ufrac; vB=0.05+0.10*vy;
+      }
      vec2 uvi=vec2(clamp(uB,0.004,0.996), clamp(vB,0.004,0.996));
      faSz = fa.zw - fa.xy;
      slotMinV = fa.xy + faSz*0.002;
@@ -2484,60 +2504,90 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 光照全部在pbrShadeMesh内vNormalVS双面翻转完成); 鳍特判分支=鳍尾与
     // 身体"显示效果不一致"的结构性根因, 统一走身体同一光照路径
     vec3 body=tc.rgb;
-    // 自定义颜色模式(#8170风主: 复用昆虫pixel shader语义) — #8315: vb=vB/0.85
-    // 解剖站归一: 背鳍≈0.07-0.19=背色, 胸鳍≈0.65-0.86=腹色, 尾上叶0/下叶0.85,
-    // 身体/鳍/尾同一back/belly公式(旧鳍走法线ny分支=割裂感根因)
-    float vb=vB*1.17647;                 // vB/0.85
-    float koiBlobMask = 0.0;             // 绯盘掩码: 环境光保底对红斑豁免
-    // 红锦鲤: 非全红时鳍/尾纯白(vFishFin, 不能用utag—背胸臀都在utag4).
-    // 红斑只铺鱼背, 块数/前后重心/沿体滑动随种子变; 约10%全身红(鳍也红).
-    if(fsv==2 && vAtlasColor != 0){
+    // 解剖站(#2024背中线居中布局): el=cos(2π·vB/0.875) ∈[-1背中线,+1腹缝],
+    // vb=(1+el)/2 与旧仰角vb(0背0.5侧1腹)同语义(vB0.4375背中线→vb0) —
+    // 身体/鳍/尾带采样统一, 腹缝两侧连续, 左右flank各占vB半幅=贴图异纹
+    float vb=(1.0+cos(vB/0.875*6.28318))*0.5;
+    float koiBlobMask = 0.0;             // 绯盘掩码: 环境光保底对红斑豁免(贴图+自定义色两模式共用)
+    // 红锦鲤(#2024 风主#9192钦定: shader内worley+perlin整张贴图域白底红斑):
+    // 噪声域=圆柱面3D (cosθ,sinθ,uB·kz) — 跨背/腹缝连续, 左右flank采样点
+    // 不同=天然不对称, 每条鱼seed偏移域各不相同; F1距离场+perlin边界扰动=
+    // 边缘圆润有机大斑块; 背侧权重(el)/头区加密/头前恒红(禁头白)/尾段稀疏
+    // (禁头白尾红)/鳍尾纯白; 约10%全身红(鳍也红). 自定义色模式下斑染用户色.
+    if(fsv==2){
         uint h = uint(vSeed * 1048576.0);
         h ^= h >> 16; h *= 2246822519u; h ^= h >> 13;
         h *= 3266489917u; h ^= h >> 16;
         float blobK = 0.0;
-        bool koiFull = (h & 255u) < 26u;
+        bool koiFull = (h & 255u) < 26u;   // 10%全身红
         bool finFrag = (vFishFin > 0.45) || (utag < 3.5);
         if(koiFull){
             blobK = 1.0;
         } else if(isBodyU && !finFrag){
-            uint h2 = h * 2246822519u; h2 ^= h2 >> 13;
-            float slide = (float((h >> 8) & 255u) / 255.0 - 0.5) * 0.30;
-            float heavy = float((h >> 16) & 255u) / 255.0;
-            int nblob = (float((h >> 24) & 255u) / 255.0 < 0.55) ? 2 : 3;
-            float wob = sin(uB * (1.3 + float((h2 >> 8) & 255u) / 255.0 * 2.2)
-                          + float((h2 >> 16) & 255u) / 255.0 * 6.28318)
-                      * (0.06 + float((h2 >> 24) & 255u) / 255.0 * 0.10);
-            float bestK = 0.0;
-            for(int k2 = 0; k2 < 3; k2++){
-                if(k2 >= nblob) break;
-                uint bk = (h + uint(k2 + 1) * 2654435761u) * 2246822519u;
-                bk ^= bk >> 13;
-                float r1 = float((bk >> 8) & 255u) / 255.0;
-                float r2 = float((bk >> 16) & 255u) / 255.0;
-                float r3 = float((bk >> 24) & 255u) / 255.0;
-                float r4 = float(((bk * 3266489917u) >> 8) & 255u) / 255.0;
-                float s = (nblob == 3)
-                    ? ((k2 == 0) ? 0.24 : ((k2 == 1) ? 0.52 : 0.80))
-                    : ((k2 == 0) ? 0.30 : 0.70);
-                float endW = (s < 0.5) ? heavy : (1.0 - heavy);
-                float pcu = s + slide + (r1 - 0.5) * 0.10;
-                float pcv = r2 * 0.08;
-                float rx = 0.18 + r3 * 0.12 + endW * 0.06;
-                float ry = 0.38 + r4 * 0.14;
-                float dx = (uB - pcu) / rx + wob;
-                float dy = (vb - pcv) / ry;
-                float dK = sqrt(dx * dx + dy * dy);
-                bestK = max(bestK, 1.0 - smoothstep(0.70, 1.00, dK));
-            }
-            blobK = bestK * (1.0 - smoothstep(0.52, 0.70, vb));
+            float thK = vB / 0.875 * 6.28318;
+            vec3 sOff = vec3(float(h & 255u), float((h>>8) & 255u),
+                             float((h>>16) & 255u)) / 255.0 * 9.73;
+            // ★#2024终版: 细圆柱域(周2.4细胞/圈, 轴0.38体长/细胞)自写
+            // koiWorleyF1距离场(无warp, pb边界扰动), 阈值切圆盘=离散大红斑
+            vec3 P = vec3(cos(thK)*0.38, sin(thK)*0.38, uB*2.6) + sOff;
+            float F1 = koiWorleyF1(P);
+            float pb = perlin3D(P*2.0 + sOff.yzx*1.37);        // 边界有机扰动
+            float dW = F1 + pb * 0.12;
+            float elB = -cos(thK);             // ★背中线布局翻转: vB0.4375=背→cos=-1, 取负后+1=背
+            // 阈值v5: 斑向体侧扩展(参考图大面积斑): 背0.60/腹0.38, 侧腰过渡放宽
+            float thQ = 0.38 + 0.22*smoothstep(-0.60, 0.50, elB)
+                          + 0.10*(1.0 - smoothstep(0.06, 0.50, uB))   // 头区加密(#9199头优先)
+                          - 0.10*smoothstep(0.70, 0.96, uB);
+            float edge = 0.035 + 0.02*abs(pb);                 // ★边缘清晰(风主#9219): 过渡带0.07窄
+            blobK = 1.0 - smoothstep(thQ - edge, thQ + edge, dW);
+            // 头前恒红(禁全白): 吻部块, 背侧加权(腹仅0.30, 参考图腹白)
+            blobK = max(blobK, (1.0 - smoothstep(0.045, 0.125, uB))
+                               * (0.30 + 0.70*smoothstep(-0.55, 0.30, elB)));
         }
+        // 眼豁免+眼盘矢量绘制(#2024v5: 贴图128px下眼盘仅2-3px放大成马赛克
+        // "眼部UV混乱/不是圆眼"根治) — 距离场画圆=任意分辨率清晰;
+        // 半径0.020u≈4%体长(vmed实测眼位), w域÷1.9=鱼身圆; 结构=暗眶+亮白环
+        // +暗金虹膜+纯黑瞳+高光(参考图锦鲤醒目眼)
+        float bestEye = 9.0;
         if(isBodyU && !finFrag){
-            float eyeD = length(vec2((uB - 0.099) / 0.022, (vb - 0.500) / 0.052));
-            blobK *= smoothstep(0.72, 1.05, eyeD);
+            for(int e2 = 0; e2 < 2; e2++){
+                float wE = (e2 == 0) ? 0.224 : 0.651;
+                float dwc = vB - wE;
+                if(dwc > 0.4375) dwc -= 0.875;
+                if(dwc < -0.4375) dwc += 0.875;
+                float dE = length(vec2((uB - 0.099)/0.026, dwc/0.0137));  // 1.9比例(v向物理=u/1.9)
+                bestEye = min(bestEye, dE);
+            }
+            blobK *= smoothstep(1.00, 1.20, bestEye);   // 红斑豁免(眼盘区)
+        }
+        // ★背中段保底斑(禁全白, 风主#9199): 每鱼背侧固定一块红斑(位置随seed偏移)
+        // — worley随机下偶发全白鱼的兜底; 并入blobK后与红斑同链
+        if(isBodyU && !finFrag){
+            float bOff = float((h >> 5) & 31u) / 31.0 - 0.5;
+            float bOff2 = float((h >> 11) & 31u) / 31.0 - 0.5;
+            float duP = (uB - (0.34 + bOff*0.22)) / 0.17;
+            float dvP = (vB - (0.42 + bOff2*0.08)) / 0.13;
+            float midP = 1.0 - smoothstep(0.80, 1.02, length(vec2(duP, dvP)));
+            blobK = max(blobK, midP * 0.95);
         }
         koiBlobMask = blobK;
+        // 绯盘无条件画纯红: 贴图模式=红锦鲤; 自定义色模式经下方hue旋转=
+        // 斑精确变用户色相(风主#9202"只改变红斑的红色部分"), 白底低饱和免疫
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
+        // ★眼盘矢量绘制(最后=永不被红斑覆盖): 暗眶→亮白环→暗金虹膜→纯黑瞳→高光
+        if(bestEye < 1.45){
+            float sockM = (1.0 - smoothstep(1.15, 1.45, bestEye)) * smoothstep(1.02, 1.15, bestEye);
+            body *= 1.0 - sockM * 0.35;
+            float ringW = smoothstep(0.97, 1.02, bestEye) * (1.0 - smoothstep(1.06, 1.12, bestEye));
+            body = mix(body, vec3(0.52, 0.50, 0.46), ringW * 0.70);   // 灰环(避免翻白眼)
+            float irM = smoothstep(0.62, 0.70, bestEye) * (1.0 - smoothstep(0.92, 0.99, bestEye));
+            body = mix(body, vec3(0.34, 0.22, 0.07), irM * 0.95);     // 暗金虹膜
+            float puM = 1.0 - smoothstep(0.50, 0.64, bestEye);
+            body = mix(body, vec3(0.012, 0.012, 0.014), puM);         // 纯黑瞳
+            float hlM = 1.0 - smoothstep(0.05, 0.18,
+                length(vec2((uB - 0.099)/0.026 + 0.30, (vB - 0.224)/0.0137 + 0.28)));
+            body = mix(body, vec3(0.95), hlM * 0.95);                 // 高光
+        }
     }
     // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段豁免本内置分支 —
     // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(昆虫fs_paper_color
@@ -2550,15 +2600,22 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 不受影响(>=uDynTexBase恒假)保持绯盘/内置自定义色原生路径。
     bool extFishDom = (vType == 6u && vTexIdx >= uDynTexBase);
     if(vAtlasColor == 0 && !extFishDom){
-        // #8774(风主"自定义颜色失效, 参照昆虫Pixel Shader修复"): 旧版平色替换
-        // (body=vColor*0.85)丢全部皮肤纹理=观感"失效"; 昆虫isv<8同款语义=
-        // 自定义色tint×纹理亮度(昆虫col*=customTexLum*2.0), 鳞片纹理经亮度保留
-        float texLumF = dot(tc.rgb, vec3(0.333));
-        body = vColor.rgb * (0.12 + texLumF * 1.88);
-        float backF  = 1.0 - smoothstep(0.02, 0.55, vb);
-        float bellyF = smoothstep(0.70, 0.97, vb);
-        body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
-        body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
+        // ★#2024(风主#9158"莫名变纯白/失效"根治): 旧vColor×亮度tint对白底
+        // 贴图(红锦鲤texLum≈0.94)×1.88过曝+type2低sat淡色=纯白/失效观感。
+        // 改fs_fish_skin注入同构hue旋转(风主#8774v3钦定"只改贴图色相"语义):
+        // 饱和度/明度全保留(皮肤纹理/暗线结构不丢), 白底低饱和像素hsv语义
+        // 自动免疫(白肚保白); 红锦鲤绯盘(纯红高饱和)旋转=精确用户色。
+        vec3 cU = max(vColor.rgb, vec3(0.0));
+        float mxU = max(cU.r, max(cU.g, cU.b));
+        float mnU = min(cU.r, min(cU.g, cU.b));
+        if(mxU - mnU > 1e-4 && mxU > 1e-4){
+            // ★风主#9202钦定: 只改变色相 — 红锦鲤仅红斑红色部分变色, 白底
+            // 低饱和像素hsv语义自动免疫(白肚保白), 饱和度/明度全保留
+            vec3 hsvU = rgb2hsv(body);
+            hsvU.x = rgb2hsv(cU).x;                        // 用户色相精确替换
+            hsvU.y = clamp(hsvU.y * 1.12, 0.0, 1.0);       // 微增饱和补偿旋转损耗
+            body = hsv2rgb(hsvU);
+        }
     }
     // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
     // #8315: 删鳍条放射纹/鳍膜透光地板 — 程序化旁路与身体纹理叠加=割裂感
