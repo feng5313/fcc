@@ -2454,6 +2454,10 @@ void main(){
                 maxSpdF *= 1.0 - uFishPerspT * sT01;
             }
         }
+        // #9161: 交互强化(下方L2473块×2.2)前的巡航基准 — turnSeekF信任门
+        // 消费(交互期速度比被强化稀释=激励磨平); 含flyMul/pxS/透视衰减,
+        // 非交互期≡maxSpdF零变化。
+        float cruiseBaseF = max(maxSpdF, 1.0);
 
         // #1786R2b(风主#8390"参照飞鸟, 效果要明显" + "行为驱动, 禁硬推"):
         // 鼠标交互**行为强化** — 期望速度+转向刚度随交互激活度(fishSteerW
@@ -2821,18 +2825,22 @@ void main(){
             if(emWp >= 0 && emWp < uEmitterWindCount)
                 diskWp = max(emitters[emWp].sizeDir.x, emitters[emWp].sizeDir.y);
         }
-        // 选定的航向. 不到转向时间不改. 存在 yawVel, 帧末写回.
-        // 侧视竖直游时的左右朝向. 水平分量可靠才更新.
+        // 选定的航向. 不到转向时间不改. 存在 cruiseYaw(行为目标航向;
+        // #9163/#9167: 不再直写yawVel钉头 — 渲染头≡vel由heading-first唯一维护,
+        // 换点时vel经seek+ω钳自然转向).
         bool cruiseLock = false;
         float cruiseYaw = yawVel;
-        float bankS = rollVel;
-        float bankC = pitchVel;
 
         if(!isSchool){
             // 单鱼: 3~6秒换航点. 航段内航向锁定(水平角cruiseYaw+俯仰extra2.w)
             // 直线巡航 — 航点只是换点时刻的方向锚, 不逐帧追格心(追格心=经过
-            // 航点掉头绕圈根因). 前视点将出域盒/上岸则提前换点(生物网格域+
-            // 水mask行为驱动, 与视角无关); pack turn字段bit4=本窗口已提前换向.
+            // 航点掉头绕圈根因).
+            // ★#9201(风主钦定): 换向唯一源=3~6s定时决策, **未到时间禁止换向**
+            // — 旧前视提前换点(出域盒/将上岸→earlyNeedS每窗口可提前换+方向
+            // 反射掉头)删除: 提前换向=跳变源之一, 且绕过决策节律。边界/水域
+            // 引导由执行层连续约束承载(水域单向阀v19d剪离水分量/软推/图边
+            // 内向力/越域目标回返 — 全部连续力经ω钳平滑, 不改航向决策);
+            // 下个窗口bioStepWp自贴边位置反射向内选点(自动回域)。
             targetF = pos;
             if(uBioGrid.x > 0.5 && bioInGrid){
                 float turnLenS = mix(3.0, 6.0, fract(sin(float(idx + 1u) * 17.13) * 43758.5453));
@@ -2843,77 +2851,16 @@ void main(){
                 int cellS = ipS - (ipS / 262144) * 262144;
                 bool cellWpS = haveWpS && turnS >= 0 && turnS <= 31
                             && cellS >= 0 && cellS < 262144;
-                // 锁定航向重建: 水平角=cruiseYaw(经yawVel持久), 俯仰=extra2.w
-                vec2 hd2S = vec2(-sin(cruiseYaw), cos(cruiseYaw));
-                float pchS = clamp(p.extra2.w, -1.55, 1.55);
-                vec3 hdNowS = vec3(hd2S * cos(pchS), sin(pchS));
-                // 前视检测(速×0.8s+2格): 出域盒→nOutS轴向法向; 将上岸→水前视
-                bool earlyNeedS = false;
-                vec3 nOutS = vec3(0.0);
-                bool waterEarlyS = false;
-                {
-                    vec3 gszS = (uBioGridMax - uBioGridMin) / 64.0;
-                    float lookS = length(vel) * 0.8
-                                + 2.0 * max(gszS.x, max(gszS.y, gszS.z));
-                    vec3 ahS = pos + hdNowS * lookS;
-                    if(diskWp > 0.5){
-                        vec2 rvS = ahS.xy - boundsCnF.xy;
-                        if(length(rvS) > diskWp * 0.90){
-                            earlyNeedS = true;
-                            nOutS = vec3(rvS / max(length(rvS), 1e-3), 0.0);
-                        }
-                    } else {
-                        vec3 relS = ahS - boundsCnF;
-                        if(abs(relS.x) > boundsExtF.x * 0.92){ earlyNeedS = true; nOutS.x = sign(relS.x); }
-                        if(abs(relS.y) > boundsExtF.y * 0.92){ earlyNeedS = true; nOutS.y = sign(relS.y); }
-                        if(abs(relS.z) > boundsExtF.z * 0.92){ earlyNeedS = true; nOutS.z = sign(relS.z); }
-                        if(earlyNeedS && dot(nOutS, nOutS) > 0.5) nOutS = normalize(nOutS);
-                    }
-                    // 水前视: 自身在水且前视点将上岸 → 提前换向(平滑入弯, 不等
-                    // 回水力渐入; 贴岸平行游由bioStepWp水内选点承接)
-                    if(!earlyNeedS && uWaterMaskActive > 0.5 && waterFieldOk()
-                       && waterMaskAt(pos.xy) >= 0.55
-                       && waterMaskAt(ahS.xy) < 0.5){
-                        earlyNeedS = true;
-                        waterEarlyS = true;
-                    }
-                }
                 bool winOkS = cellWpS && ((turnS & 15) == int(turnIdS & 15u));
-                bool earlyDoneS = cellWpS && (turnS >= 16);
-                bool earlyS = winOkS && !earlyDoneS && earlyNeedS;
-                bool newTurnS = !winOkS || earlyS;
-                if(newTurnS){
+                if(!winOkS){
                     ivec3 ccS = ivec3(int(myCellBg & 63u),
                                       int((myCellBg >> 6u) & 63u),
                                       int((myCellBg >> 12u) & 63u));
-                    float saltS = float(turnIdS) * 12.9898 + seed * 78.233
-                                + (earlyNeedS ? 41.0 : 0.0);
-                    // 换向基准: 域盒=去外向分量+向内偏0.45; 水=偏向深水场点
-                    // 0.65 — 新航点必朝可行区收敛(前视随新航向即时自验)
-                    vec3 pickDirS = vel;
-                    if(earlyNeedS){
-                        if(waterEarlyS){
-                            vec2 toDWS = waterFieldAt(pos.xy, true) - pos.xy;
-                            float dDWS = length(toDWS);
-                            vec3 dwN3 = (dDWS > 1.0)
-                                      ? normalize(vec3(toDWS / dDWS, 0.0))
-                                      : vec3(-hdNowS.xy, 0.0);
-                            if(dot(dwN3, dwN3) < 0.5) dwN3 = vec3(1.0, 0.0, 0.0);
-                            vec3 velN3 = (length(vel) > 0.5) ? normalize(vel) : dwN3;
-                            pickDirS = normalize(mix(velN3, dwN3, 0.65));
-                        } else if(dot(nOutS, nOutS) > 0.5){
-                            pickDirS = vel - nOutS * (dot(vel, nOutS) + 0.45);
-                            if(dot(pickDirS, pickDirS) > 0.04)
-                                pickDirS = normalize(pickDirS);
-                            else
-                                pickDirS = -nOutS;
-                        }
-                    }
-                    int pickS = bioStepWp(ccS, pickDirS, saltS, pos, boundsCnF, boundsExtF, diskWp);
+                    float saltS = float(turnIdS) * 12.9898 + seed * 78.233;
+                    int pickS = bioStepWp(ccS, vel, saltS, pos, boundsCnF, boundsExtF, diskWp);
                     pickS = wpZhabit(pickS, altF, zUseF, true, boundsCnF,
                                      boundsExtF, uBioGridMin, uBioGridMax, saltS);
-                    int packS = pickS + (int(turnIdS & 15u)
-                              + (earlyNeedS ? 16 : 0)) * 262144;
+                    int packS = pickS + int(turnIdS & 15u) * 262144;
                     p.extra3.x = -(float(packS) + 1.0);
                     vec3 wpS = bioCellCenter(pickS);
                     cellWpS = true;
@@ -3090,7 +3037,9 @@ void main(){
                 vec3 goalP = pos;
                 bool haveGoal = false;
                 if(amHead){
-                    // 头鱼不跟随. 3~6 秒才换向. 贴到边界则立刻转向, 避免卡在边上.
+                    // 头鱼不跟随. 3~6 秒才换向(决策节律唯一换向源, #9201风主
+                    // 钦定: 未到时间禁止换向 — 旧贴边/水前视提前换向已删,
+                    // 贴边由执行层连续约束承载, 下窗口bioStepWp反射回域内).
                     schoolJoin = true;
                     float turnLen = mix(3.0, 6.0, fract(sin(float(idx + 1u) * 17.13) * 43758.5453));
                     uint turnId = uint(floor(time / max(turnLen, 0.5)));
@@ -3103,72 +3052,21 @@ void main(){
                                && cellH >= 0 && cellH < 262144;
                     if(cellWp)
                         headWp = bioCellCenter(cellH);
-                    vec3 nEdge = vec3(0.0);
-                    bool hitEdge = false;
-                    if(diskWp > 0.5){
-                        vec2 rvE = pos.xy - boundsCnF.xy;
-                        float rlE = length(rvE);
-                        if(rlE > diskWp * 0.96 && rlE > 1.0){
-                            hitEdge = true;
-                            nEdge = vec3(rvE / rlE, 0.0);
-                        }
-                    } else {
-                        vec3 relE = pos - boundsCnF;
-                        vec3 limE = max(boundsExtF, vec3(1.0));
-                        if(abs(relE.x) > limE.x * 0.96){ hitEdge = true; nEdge.x = sign(relE.x); }
-                        if(abs(relE.y) > limE.y * 0.96){ hitEdge = true; nEdge.y = sign(relE.y); }
-                        if(abs(relE.z) > limE.z * 0.96){ hitEdge = true; nEdge.z = sign(relE.z); }
-                        if(hitEdge && dot(nEdge, nEdge) > 0.5) nEdge = normalize(nEdge);
-                    }
-                    vec2 headHd = vec2(-sin(yawVel), cos(yawVel));
                     bool winOkH = cellWp && ((turnSt & 15) == int(turnId & 15u));
-                    bool earlyDoneH = cellWp && (turnSt >= 16);
                     bool timerTurn = !winOkH;
-                    bool headingOut = false;
-                    bool waterOutH = false;
-                    if(hitEdge)
-                        headingOut = dot(vec3(headHd, 0.0), nEdge) > 0.2;
-                    // 水前视: 自身在水且前视点将上岸 → 提前换向(平滑入弯,
-                    // 不等回水力渐入; 目标驱动)
-                    if(uWaterMaskActive > 0.5 && bioInGrid && waterFieldOk()
-                       && waterMaskAt(pos.xy) >= 0.55){
-                        vec3 gszE = (uBioGridMax - uBioGridMin) / 64.0;
-                        float lookE = length(vel) * 0.8
-                                    + 2.0 * max(gszE.x, max(gszE.y, gszE.z));
-                        if(waterMaskAt(pos.xy + headHd * lookE) < 0.5){
-                            headingOut = true;
-                            waterOutH = true;
-                        }
-                    }
-                    // 定时到了, 或头正顶着边界/前方上岸(每窗口至多一次, bit4标记),
-                    // 才换向. 不因格子在边上而每帧重选.
-                    bool newTurn = timerTurn || (winOkH && !earlyDoneH && headingOut);
-                    if(newTurn && bioInGrid){
+                    if(timerTurn && bioInGrid){
                         ivec3 ccH = ivec3(int(myCellBg & 63u),
                                           int((myCellBg >> 6u) & 63u),
                                           int((myCellBg >> 12u) & 63u));
-                        float saltH = float(turnId) * 12.9898 + seed * 78.233
-                                    + ((headingOut && !timerTurn) ? 41.0 : 0.0);
+                        float saltH = float(turnId) * 12.9898 + seed * 78.233;
                         // #1991/#1993: 头鱼步进方向=自身3D速度 — 动量z经航点链
                         // 在网格内延续(3D自由活动, 无轴向钳制), 全鱼统一。
-                        vec3 dirH3 = vel;
-                        if(waterOutH && !hitEdge){
-                            // 水前视基准偏向深水场点(一次收敛回深水)
-                            vec2 toDWH = waterFieldAt(pos.xy, true) - pos.xy;
-                            float dDWH = length(toDWH);
-                            if(dDWH > 1.0){
-                                vec3 dwNH = normalize(vec3(toDWH / dDWH, 0.0));
-                                vec3 vNH = (length(vel) > 0.5) ? normalize(vel) : dwNH;
-                                dirH3 = normalize(mix(vNH, dwNH, 0.65));
-                            }
-                        }
-                        int bestCell = bioStepWp(ccH, dirH3, saltH, pos, boundsCnF, boundsExtF, diskWp);
+                        int bestCell = bioStepWp(ccH, vel, saltH, pos, boundsCnF, boundsExtF, diskWp);
                         // #1991/#1993: 航点z层=群习性带重抽(成员随pack, 群z交叠)
                         bestCell = wpZhabit(bestCell, altF, zUseF, false, boundsCnF,
                                             boundsExtF, uBioGridMin, uBioGridMax, saltH);
                         cellH = bestCell;
-                        int pack = cellH + (int(turnId & 15u)
-                                  + (headingOut ? 16 : 0)) * 262144;
+                        int pack = cellH + int(turnId & 15u) * 262144;
                         p.extra3.x = -(float(pack) + 1.0);
                         headWp = bioCellCenter(cellH);
                         cellWp = true;
@@ -3297,12 +3195,13 @@ void main(){
                     // 航向在换点时锁定(水平角cruiseYaw+俯仰extra2.w), 中间帧
                     // 直线走 — 不逐帧追格心(#1992: 追格心=经过航点掉头绕圈
                     // >180°根因)。z自由由锁定俯仰承载(#1991/#1993, 全鱼统一)。
+                    // #9163/#9167: 删yawVel=cruiseYaw直写(换点朝向瞬跳源,
+                    // 与单鱼L5181同款) — 头≡vel由heading-first唯一维护。
                     vec3 dir3G = vec3(-sin(cruiseYaw), cos(cruiseYaw), 0.0);
                     float pchG = clamp(p.extra2.w, -1.55, 1.55);
                     dir3G = vec3(dir3G.xy * cos(pchG), sin(pchG));
                     anchorVelF = dir3G * schoolPace;
                     anchorF = pos + dir3G * 4000.0;
-                    yawVel = cruiseYaw;
                 } else if(haveGoal){
                     vec3 toG = goalP - pos;
                     float dG = length(toG);
@@ -4535,26 +4434,20 @@ void main(){
                 }
                 // #1873R10: turnSeekF=行为级掉头甩尾激励 — cosSeekF(vel·velDes
                 // 归一)直通: 掉头107°+开始激励(cos=0.30), 180°满档(cos=-0.55
-                // 饱和); ×速度信任门(0.35~0.55巡航, 低速vel方向噪声翻转隔离,
-                // 与yaw trust同构) — vMin 0.45/0.55×maxSpd恒生效保证掉头全程
-                // trust≥0.5激励不减。
+                // 饱和); ×速度信任门(0.35~0.55巡航)。
+                // ★#9161: 信任基准cruiseBaseF(强化前巡航, L2458定义) — 旧门
+                // 比vl/maxSpdF在交互期被maxSpdF×(1+1.2w)≈2.2稀释(vl≈0.9×
+                // 巡航→比值0.41→信任仅30%), C-start初期爆发被磨平; 非交互期
+                // cruiseBaseF≡maxSpdF零变化。
                 turnSeekF = smoothstep(0.30, -0.55, cosSeekF)
-                          * smoothstep(0.35, 0.55, vlBF / max(maxSpdF, 1.0));
+                          * smoothstep(0.35, 0.55, vlBF / cruiseBaseF);
             }
 
-            // 单鱼微扰. 群游不另加每鱼扰动力, 否则个体方向各自漂.
-            // #1992: 速度门(0.15~0.35巡航比) — 慢鱼v小同噪声=方向大扰动,
-            // 视觉未转弯身体却弯曲/抖动跳变(#9106), 门后慢鱼零噪声游动.
-            if(!isSchool){
-                float tFF = time * (0.5 + seedA * 0.5);
-                vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
-                float swimN = smoothstep(0.15, 0.35,
-                                         length(vel) / max(maxSpdF, 1.0));
-                accel += (vec3(fbm3(npF + vec3(tFF*0.15, 0, 0)),
-                               fbm3(npF + vec3(0, tFF*0.15, 0)),
-                               fbm3(npF + vec3(0, 0, tFF*0.15))) - vec3(0.5))
-                         * 30.0 * activityF * pxS * swimN;
-            }
+            // 单鱼微扰fbm3每帧噪声力已删除(#9167风主: 方向变化必须行为/目标
+            // 驱动, 禁止每帧噪声) — 旧块以30×activity×pxS噪声力持续注入accel,
+            // 巡航鱼方向≈43°/s持续摆动源; #9106速度门/#1992只是治标。游动
+            // 有机感由航点系统承载(bioStepWp随机偏转±20~72°+2~10格步进+
+            // wpZhabit带重抽+3~6s窗口), 群游本就零扰动力。
 
             // === #1955 水面mask提前转弯软推 (恢复#1699R6前段, 风主"边界抖动+
             // 还是出mask"根治) ===
@@ -4686,10 +4579,19 @@ void main(){
              // 角速度与实际游速成正比: 3×(v/慢游基准) — 巡航速π掉头约1s,
              // 慢鱼更慢(弧度建立时间与游速匹配; 原2π=0.2s急转变嫌太快).
              // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.
+             // ★#9161 C-start爆发转向: 行为急转需求(turnSeekF=velDes与vel
+             // 大夹角, 行为目标级)时ω上限摆脱"∝当前速度"耦合 — w.jpg实测
+             // 大掉头120°需0.78~0.92s(=3×vl/slowRef=155°/s钳制精确吻合),
+             // 风主钦定0.2s强力摆尾急转; 真实鱼C-start stage1(20~60ms)全身
+             // S形发力ω可达2000°/s+, 不依赖前进速度。满档3+13=16rad/s
+             // (0.2s转180°); 掉头完成cosSeekF>0.30→激励归零→ω自然回落。
+             // 摆尾/身体弯曲自动跟随: turnSeekF→beatE快充τ0.11s+turnOmega→
+             // bendTgtB(强力摆尾), 均既有链路零新增。
              if(velDirOkF && length(vel) > 1.0){
                  float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
                  float vl = length(vel);
                  float wMax = 3.0 * vl / slowRef;
+                 wMax = max(wMax, 3.0 + 13.0 * turnSeekF);
                 vec3 vn = vel / vl;
                 // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
                 vec3 axisW = cross(velDir0F, vn);
@@ -4926,8 +4828,21 @@ void main(){
                     yawStepF = dF;
                     turnNavF = clamp(abs(dF) / 0.8, 0.0, 1.0);
                     yawCurF = yawRawF;
-                    emaCF = cos(yawRawF);
-                    emaSF = sin(yawRawF);
+                    // ★#9163: emaCF/emaSF(yawEMA槽)=真角度EMA(τ≈0.18s, 最短弧)
+                    // — 旧逐帧直写cos/sin(yawRaw)使槽≡当帧vel方向, vel水平方向
+                    // 瞬变(数值噪声/阀门剪分量/水平过零投影放大)同帧透传=
+                    // VS低速头保持门(F5)锚点失效(混合门跟着跳)。EMA滤高频瞬变,
+                    // 真实转向(C-start 0.2s级)以τ跟随不滞后观感; 高速渲染头
+                    // 仍≡vel(VS conf=1纯yawRaw), EMA仅低速/深潜带生效。
+                    // 步进率×trustF: 低速带(6~20pxS渐变)EMA同步冻结 — 实测
+                    // hspd≈12pxS鱼trust=0.5时EMA满速5.5/s转动, VS头=EMA主导
+                    // (confA≈0.1)=头以280°/s跳变的漏网通道。
+                    float emaYawF = atan(emaSF, emaCF);
+                    float dYawEF = mod(yawRawF - emaYawF + 3.14159265,
+                                       6.2831853) - 3.14159265;
+                    emaYawF += dYawEF * min(1.0, dt * 5.5) * trustF;
+                    emaCF = cos(emaYawF);
+                    emaSF = sin(emaYawF);
                 }
                 yawVel = yawCurF;
                 pitchVel = emaCF;
@@ -5069,15 +4984,16 @@ void main(){
                 float plE = length(vel.xy);
                 float pitchPrevE = p.typeColor.z + 4.0;   // 解码(首帧-4+4=0)
                 float pitchTgtE = atan(upE, max(plE, 1.0));
-                // 低速信任门(总速): 悬停噪声俯仰锁零; 机动(总速高)满信任。
+                // 低速信任门(总速): 悬停期俯仰目标锁零; 机动(总速高)满信任。
                 // 门限锚当前期望速度maxSpdF(此处已含pxS/idle缩放/activityF/
                 // 交互地板, 与L3677 banking trust同构)而非裸巡航 — idle缓游
                 // (25%巡航)的垂直机动同样满信任, 真悬停(v→0)仍锁零。
-                // fishCruiseF=0(内置鱼)时maxSpdF域不走本门。
-                pitchTgtE *= (fishCruiseF > 1.0)
-                    ? smoothstep(0.12 * maxSpdF,
-                                 0.35 * maxSpdF, length(vel))
-                    : 1.0;
+                // ★#9163: 信任门全鱼生效 — 旧(fishCruiseF>1.0)?:1.0使内置鱼
+                // 门恒旁路, 低速vz残值直进俯仰(w.jpg底部带实测82次/12s俯仰
+                // 跳变, spd=1.7px/s鱼dp=0.6rad); max(maxSpdF,1)防vfxF=0特写
+                // 平滑带退化。交互期maxSpdF抬高门限=鱼速高无感, idle锁零。
+                pitchTgtE *= smoothstep(0.12 * max(maxSpdF, 1.0),
+                                        0.35 * max(maxSpdF, 1.0), length(vel));
                 // 俯仰EMA不对称: 大变化(垂直机动启停)快充τ≈0.15s, 小变化
                 // (悬停噪声)慢充τ≈0.4s — 机动瞬态不滞后, 噪声照滤。
                 float kPitE2 = (abs(pitchTgtE - pitchPrevE) > 0.15) ? 6.7 : 2.5;
@@ -5173,33 +5089,17 @@ void main(){
                     }
                 }
             }
-            // 本帧速度已定稿. 渲染头跟速度. 巡航航向单独保住, 不到时间不改.
-            if(cruiseLock){
-                yawVel = cruiseYaw;
-                pitchVel = cos(cruiseYaw);
-                rollVel = sin(cruiseYaw);
-            } else if(length(vel.xy) > 1.0){
-                float yawFin = atan(-vel.x, vel.y);
-                yawVel = yawFin;
-                pitchVel = cos(yawFin);
-                rollVel = sin(yawFin);
-                bool hueHoldFin = (p.typeColor.z >= 0.0 && p.typeColor.z < 361.0);
-                if(p.typeColor.z < -0.5 || (aliasP && !hueHoldFin)){
-                    float pitFin = atan(vel.z, max(length(vel.xy), 1.0));
-                    pitFin *= smoothstep(0.02, 0.08, abs(pitFin));
-                    p.typeColor.z = clamp(pitFin, -1.30, 1.30) - 4.0;
-                }
-            }
-            {
-                float hxzB = length(vel.xz);
-                if(hxzB > 0.25 * max(length(vel), 1.0)){
-                    float yb = atan(-vel.x, -vel.z);
-                    bankS = sin(yb);
-                    bankC = cos(yb);
-                }
-                pitchVel = bankC;
-                rollVel = bankS;
-            }
+            // ★#9163/#9167: 旧"cruiseLock钉头+yawEMA无门直写+pitchEMA直写+
+            // xz平面bank覆盖"块整体删除 — 四处直写绕过heading-first状态机
+            // (trust门6~20pxS低速冻结)与pitchEMA状态机(τEMA+信任门):
+            // ①cruiseLock直写yawVel=cruiseYaw: 换航点(3~6s窗口, 实测跳变
+            //   与窗口精确吻合)朝向瞬跳100~176°, 朝向硬改违反#9167行为驱动;
+            // ②else支vel.xy>1.0pxS即直写: 低速噪声方向进EMA(lat槽污染);
+            // ③pitchEMA直写atan(vz): 绕过τ0.4s EMA=俯仰跳变源;
+            // ④atan(-vx,-vz)是平视时代(xz水平面)残留, 世界系水平面=xy。
+            // 删除后heading-first(L4878块)唯一权威: yawVel/lat槽EMA=xy平面
+            // 速度方向, 低速冻结保持; 渲染头≡vel(VS直取)随ω钳平滑转向,
+            // 换点=行为目标变化→seek+ω(含C-start爆发)自然急转, 零瞬跳。
             uint packBg = bioPackInfo(lenBg, bioSpecies, condT < 0.0, schoolJoin);
             int nSlotBg, nCellT;
             bioShapeOf(lenBg, nCellT, nSlotBg);
