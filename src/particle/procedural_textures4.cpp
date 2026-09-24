@@ -1567,17 +1567,9 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float dent = (dn - 0.5f) * 2.0f * sp.noiseK;
                     R += dent * 0.06f; G += dent * 0.06f; B += dent * 0.05f;
                 }
-                // ── 鳃盖线(单弧暗线; ★#2024v5: u0.125→0.150避开眼盘(u0.099±0.019),
-                //    眼区内零强度 — 根除鳃弧/眼盘重叠"眼部UV混乱") ──
-                {
-                    float gArc = fabsf(u - 0.150f - 0.012f * (vb - 0.5f));
-                    float gillM = (1.0f - sstep(0.005f, 0.014f, gArc)) * sstep(0.24f, 0.34f, vb) * (1.0f - sstep(0.60f, 0.70f, vb));
-                    // 眼盘区屏蔽(u差<0.032 且 vb近侧腰)
-                    float eyeGate = sstep(0.030f, 0.045f, fabsf(u - sp.eyeU))
-                                  + sstep(0.055f, 0.075f, fabsf(vb - 0.5f));
-                    gillM *= xclamp(eyeGate);
-                    R *= (1.0f - gillM * 0.40f); G *= (1.0f - gillM * 0.40f); B *= (1.0f - gillM * 0.40f);
-                }
+                // ── 鳃盖线已删除(风主#9267"眼后鳃盖部位灰色粗条是什么"):
+                //    旧0.40暗化弧线在白底上=深灰粗条异物感, 参考图锦鲤
+                //    鳃盖处干净无灰线。眼盘屏蔽逻辑随鳃弧一并移除。
                 // ── 嘴线(下颌中位短划, u≥0.03避开吻极点UV径向拉伸区) ──
                 {
                     float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(0.08f, 0.10f, u));
