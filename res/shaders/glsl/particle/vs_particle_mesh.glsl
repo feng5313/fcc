@@ -1435,36 +1435,22 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float pitchHF = (fishAnchorAng > 0.5 && rawHF > -6.0 && rawHF < -2.6)
                       ? clamp(rawHF + 4.0, -1.30, 1.30)
                       : atan(aimF.y, max(length(aimF.xz), 1e-4));
-        float hxzF = length(aimF.xz);
-        float yawRaw = atan(-aimF.x, -aimF.z);
-        float yawHF = yawRaw;
-        // ★#9163 低水平速度头保持 — 水平角在水平速度低时混向yawEMA槽
-        // (base+11/12, CS heading-first维护的xy平面速度方向EMA, 低速冻结
-        // 保持=最近可信游向, 行为驱动)。旧门仅比值hxzF<0.35漏两类实测瞬跳
-        // (w.jpg底部带12s/20鱼: 9次105~161°): ①陡俯深潜(俯仰≈72°)hspd仅
-        // 13~46pxS但比值0.33在门外 — 3D转向(ω钳内)经水平投影放大(hspd/
-        // spd≈3倍)成>90°/0.1s瞬跳; ②比值门带(0.06,0.28)对深潜边缘带过窄。
-        // 新双门: 比值门加宽(0.06,0.45) + 绝对水平速度门(10~30pxS, 与CS
-        // trust门6~20pxS同源衔接, uWorldScreen.y/1080=CS pxS同域)。水平
-        // 速度充分时conf=1纯yawRaw≡旧零回归; 深潜/低速时头水平角锚定EMA
-        // (俯冲中鱼体投影缩短, 水平甩头本就无意义), 恢复水平后自然接管。
+        // ★#9201: 渲染头朝向唯一权威=CS heading EMA槽(base+11/12, 真角度
+        // EMA+单帧角步钳+trust低速冻结) — 旧F5双门conf混合保留高速带raw
+        // 直取(yawRaw=pVel帧值): 低帧率(GPU竞争双4K实例实测4fps)下物理
+        // ω×dt单帧转130~178°, track_base20基线(50帧/12s)实测73尖峰且
+        // conf=0.85高速带也有5条+renderAlign>60°失配段最长4.85s(冻结积累
+        // +门开一步追)。全带消费EMA: 60fps钳步1200°/s(C-start 0.2s×180°
+        // 不受损, 转弯跟随τ0.125s), 4fps单帧≤72°连续大步零瞬跳;
+        // trust=0冻结保持(#9163语义), 行为驱动(CS状态机平滑, 非硬编码)。
+        float yawHF;
         {
             float latS = particleData[base+11];
             float latC = particleData[base+12];
             vec2 lat = vec2(latS, latC);
-            if(dot(lat, lat) < 0.25) lat = vec2(0.0, 1.0);
+            if(dot(lat, lat) < 0.25) lat = vec2(0.0, 1.0);   // 出生退化+x
             else lat = normalize(lat);
-            float hspdAbsF = hxzF * length(pVel);
-            // pxS与CS同源: max(RT长边)/1080(uCollision.w/uCollision2.x同值,
-            // screenScale=RT基准风主钦定) — 旧用uWorldScreen.y(世界短边)基准
-            // 错位3.75倍使门限漂移(实测hspd=22.5世界px/s鱼: CS trust=1满速
-            // EMA而VS confA=0.06纯EMA=头以315°/s跳)。
-            float pxSVs = max(max(uScreenSize.x, uScreenSize.y), 1.0) / 1080.0;
-            float confR = smoothstep(0.06, 0.45, hxzF);
-            float confA = smoothstep(10.0, 30.0, hspdAbsF / pxSVs);
-            float conf = min(confR, confA);
-            vec2 yv = mix(lat, vec2(sin(yawRaw), cos(yawRaw)), conf);
-            yawHF = atan(yv.x, yv.y);
+            yawHF = atan(lat.x, lat.y);
         }
         float pcaF = cos(pitchHF), psaF = sin(pitchHF);
         float rpy_xF = rp.y*pcaF - rp.z*psaF;
