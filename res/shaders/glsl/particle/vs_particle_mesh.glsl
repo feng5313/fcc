@@ -1440,8 +1440,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 直取(yawRaw=pVel帧值): 低帧率(GPU竞争双4K实例实测4fps)下物理
         // ω×dt单帧转130~178°, track_base20基线(50帧/12s)实测73尖峰且
         // conf=0.85高速带也有5条+renderAlign>60°失配段最长4.85s(冻结积累
-        // +门开一步追)。全带消费EMA: 60fps钳步1200°/s(C-start 0.2s×180°
-        // 不受损, 转弯跟随τ0.125s), 4fps单帧≤72°连续大步零瞬跳;
+        // +门开一步追)。全带消费EMA: 60fps钳步2400°/s(#2029转弯速度×2后
+        // C-start 0.1s×180°=1800°/s不受损, 转弯跟随τ0.0625s), 4fps单帧≤72°
+        // 连续大步零瞬跳;
         // trust=0冻结保持(#9163语义), 行为驱动(CS状态机平滑, 非硬编码)。
         float yawHF;
         {
@@ -1864,11 +1865,17 @@ float alpha=particleData[base+20];
 // 新发射粒子。emitter表typeParams.zw=(hue+sat小数, lightness)每帧随
 // uploadEmitterData上传(与vEmLight/vEmAniso实时同源) — 出生快照仅作无
 // 归属emitter(extra.y=emId无效)时的回退; 关闭自定义色(z=-1)→回本色。
+// ★#2030(风主#9237"透明通道要和颜色一起实时生效"): alpha同源实时 —
+// emitter表sizeDir.w=面板不透明度(uploadEmitterData同帧上传), 旧出生
+// 快照(extra.x)只对新粒子生效=拖透明度存量粒子无响应。alpha无关闭哨兵
+// (雨/未开自定义色时始终可调, CPU端无条件写paramAlpha_), 故归属有效即
+// 覆盖; 死槽占位(lastLiveEmitter_)保留末值, 与hue/lit降级一致。
 int emIdC = int(particleData[base+21]);   // 块作用域外重读(上文emId不可见)
 if(emIdC >= 0 && emIdC < uEmitterWindCount){
     float hueEm = emitters[emIdC].typeParams.z;
     hue = hueEm;
     if(hueEm >= 0.0) lit = emitters[emIdC].typeParams.w;
+    alpha = emitters[emIdC].sizeDir.w;
 }
 // hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
 // #1873R12(风主"贴图又乱了/反复横跳"根因): 鱼缸动态鱼(type17重映射6u,

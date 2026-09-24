@@ -114,6 +114,21 @@ void main(){
     if(uSkipMeshTypes!=3 && type==10u){ // [对照2] mode3禁用时mode1仍画火焰
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
+    // ★#2030(风主#9237"透明通道要和颜色一起实时生效"+"取消勾选自定义颜色恢复
+    // 默认"): 火焰(10)/闪电(9)的hue/lit/alpha实时读emitter表(与vs_particle_mesh
+    // #2024/#2030同源, uploadEmitterData每帧上传) — 出生快照仅作无归属emitter
+    // 回退; 取消勾选自定义色(colorHue=-1)时存量粒子同帧回本色/默认透明。
+    // 火星(4)/烟花(13)禁用: 子粒子派生色(cs_physics流星尾迹/陨石碎片按父hue
+    // 派生, 烟花每发烘焙色+crackle)语义, 实时覆盖会破坏; 且寿命短自然恢复。
+    if(type==9u||type==10u){
+        int emIdC=int(particleData[base+21]);
+        if(emIdC>=0 && emIdC<uEmitterWindCount){
+            float hueEm=emitters[emIdC].typeParams.z;
+            hue=hueEm;
+            if(hueEm>=0.0) lit=emitters[emIdC].typeParams.w;
+            alpha=emitters[emIdC].sizeDir.w;
+        }
+    }
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;

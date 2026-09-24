@@ -690,6 +690,11 @@ public:
   bool writeDeclFieldToPanel(const std::string &k, float v);
   static bool writeDeclFieldToEmitter(EmitterConfig &e, const std::string &k,
                                       float v);
+  // #2030(风主#9237续): 查询类型+变体的默认不透明度 — 取消勾选"自定义颜色"
+  // 时恢复默认透明通道用(颜色由colorHue=-1哨兵实时回本色, alpha无哨兵必须
+  // 重置参数值)。默认值与applyTypeDefaults(基准1.0/Rain 0.3/Fire 0.97)+
+  // 变体切换(Fire烛火/喷枪0.60)+动态类型defDefaults严格同源, 改默认值须同步。
+  float defaultAlphaOf(int typeIdx, int texIdx) const;
   // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
   // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
   void setPanelVariant(int texIdx);

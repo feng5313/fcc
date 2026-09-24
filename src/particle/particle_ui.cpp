@@ -921,6 +921,34 @@ bool ParticleUI::applyDefDefault(const std::string &k, float v) {
   return writeDeclFieldToPanel(k, v);
 }
 
+// #2030(风主#9237"取消勾选自定义颜色时恢复默认颜色和透明通道"): 查询
+// 类型+变体的默认不透明度 — alpha无关闭哨兵(emitter无条件消费面板值),
+// 取消勾选时必须重置paramAlpha_才能恢复默认(颜色由colorHue=-1哨兵实时
+// 回本色无需重置)。与applyTypeDefaults(基准1.0/雨0.3/火焰0.97)+变体切换
+// (火焰烛火sv4/喷枪sv5=0.60)+动态类型defDefaults严格同源, 改默认值须同步。
+float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
+  float a = 1.0f;
+  if (typeIdx == (int)ParticleType::Rain) {
+    a = 0.3f; // #1643: 雨默认不透明度
+  } else if (typeIdx == (int)ParticleType::Fire) {
+    a = 0.97f;
+    int fsv = texIdx - 1;
+    if (texIdx > 0 && (fsv == 4 || fsv == 5)) a = 0.60f; // #7934 烛火/喷枪
+  } else if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
+    // 动态注册类型声明默认(register_type defaults={alpha=值}; 驼峰/蛇形同键)
+    const TypeMeta *tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
+    if (tm) {
+      for (const auto &kv : tm->defDefaults) {
+        if (kv.first == "alpha" || kv.first == "colorAlpha") {
+          a = kv.second;
+          break;
+        }
+      }
+    }
+  }
+  return a;
+}
+
 // #1964: fsExitDefaults当前类型的声明表快照(空=未声明/非动态注册类型)
 static std::map<std::string, float> fsExitDefaultsOf(int type) {
   if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
@@ -3481,13 +3509,23 @@ void ParticleUI::renderUI() {
     if (!randomModel && (ParticleType)selectedType_ == ParticleType::Insect) {
       forceInsectColor = InsectConfigManager::instance().get(paramTexIdx_ - 1).colorEnabled;
     }
-    const bool colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
+    bool colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
     ImGui::BeginDisabled(isRipple);
     // v45: 随机模型时禁用颜色开关
     if (randomModel)
       ImGui::BeginDisabled();
-    ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(),
-                    &useCustomColor_);
+    if (ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(),
+                        &useCustomColor_)) {
+      // #2030(风主#9237"取消勾选自定义颜色时恢复默认颜色和透明通道"):
+      // 颜色由colorEnabled=false→em.colorHue=-1哨兵→GPU实时回本色;
+      // alpha无哨兵(emitter无条件消费), 必须重置面板默认值→panelChanged
+      // (快照含paramAlpha_)同帧推送em.colorAlpha→GPU实时覆盖存量粒子。
+      if (!useCustomColor_)
+        paramAlpha_ = defaultAlphaOf(selectedType_, paramTexIdx_);
+      // #2030: 开关当帧重算 — 推送块/色块UI即时反映新状态(否则取消勾选帧
+      // 仍按旧值写用户色/alpha, 勾选帧仍写-1哨兵, 各滞后一帧)
+      colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
+    }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s",
                         _(u8"关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"));

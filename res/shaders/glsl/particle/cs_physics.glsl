@@ -2441,7 +2441,11 @@ void main(){
         // #1778R6: 废R5驱离期alignKF×8 — 高刚度把成员瞬间拽向velDes(锚点+
         // 槽位), 与转向偏转打架=驱离期全群挤向锚点一小团根因; 转向全部由
         // 目标/cruiseDir偏转承担(偏转已含在velDes里, 常规刚度自然跟随)。
-        float alignKF = seekFF * 0.005;
+        // ★#2029(风主#9236): 0.005→0.010 转弯刚度×2(耗时减半) — 常规巡游
+        // 转向ω≈alignKF(rad/s)是瓶颈(低于ω物理上限), 内置10种+鱼缸注入
+        // (seekFF=b0.y)全鱼同源生效; 交互期×(1+9w)同基放大, kGuard 0.85
+        // 守卫保发散安全。
+        float alignKF = seekFF * 0.010;
         // 巡航按图片/FBO尺度 (1080 为 1): ImageArea缩小时不相对图面游太快
         float pxS = max(screenScale, 0.05);
         maxSpdF *= flyMulF * pxS;
@@ -4535,22 +4539,25 @@ void main(){
             if(velDirOkF) velDir0F = normalize(vel);
             vel += flightAccelF * dt;
             pos += flightAccelF * dt * dt * 0.5;
-             // 角速度与实际游速成正比: 3×(v/慢游基准) — 巡航速π掉头约1s,
+             // 角速度与实际游速成正比: 6×(v/慢游基准) — 巡航速π掉头约0.5s,
              // 慢鱼更慢(弧度建立时间与游速匹配; 原2π=0.2s急转变嫌太快).
              // 转弯本身要求至少慢游速度, idle 鱼先提速再转, 不原地转.
              // ★#9161 C-start爆发转向: 行为急转需求(turnSeekF=velDes与vel
              // 大夹角, 行为目标级)时ω上限摆脱"∝当前速度"耦合 — w.jpg实测
-             // 大掉头120°需0.78~0.92s(=3×vl/slowRef=155°/s钳制精确吻合),
-             // 风主钦定0.2s强力摆尾急转; 真实鱼C-start stage1(20~60ms)全身
-             // S形发力ω可达2000°/s+, 不依赖前进速度。满档3+13=16rad/s
-             // (0.2s转180°); 掉头完成cosSeekF>0.30→激励归零→ω自然回落。
-             // 摆尾/身体弯曲自动跟随: turnSeekF→beatE快充τ0.11s+turnOmega→
-             // bendTgtB(强力摆尾), 均既有链路零新增。
+             // 大掉头120°需0.78~0.92s(旧3×vl/slowRef=155°/s钳制精确吻合),
+             // 钦定0.2s强力摆尾急转; 真实鱼C-start stage1(20~60ms)全身
+             // S形发力ω可达2000°/s+, 不依赖前进速度。
+             // ★#2029(风主#9236): 全鱼转弯速度×2(耗时减半) — ①常规上限
+             // 3→6×(v/slowRef); ②C-start地板3+13=16rad/s(0.2s转180°)→
+             // 6+26=32rad/s(0.1s转180°); 掉头完成cosSeekF>0.30→激励归零
+             // →ω自然回落。摆尾/身体弯曲自动跟随: turnSeekF→beatE快充
+             // τ0.055s+turnOmega→bendTgtB(κ=ω/v随ω×2自动加倍), 既有链路
+             // 零新增。
              if(velDirOkF && length(vel) > 1.0){
                  float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
                  float vl = length(vel);
-                 float wMax = 3.0 * vl / slowRef;
-                 wMax = max(wMax, 3.0 + 13.0 * turnSeekF);
+                 float wMax = 6.0 * vl / slowRef;             // #2029: 3→6 转弯速度×2
+                 wMax = max(wMax, 6.0 + 26.0 * turnSeekF);   // #2029: 16→32rad/s(180°掉头0.2s→0.1s)
                 vec3 vn = vel / vl;
                 // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
                 vec3 axisW = cross(velDir0F, vn);
@@ -4810,11 +4817,13 @@ void main(){
                     // 实测4fps)下dt×5.5≥1=EMA一步透传, 换向/trust门开恢复时
                     // 头朝向单帧跳130~178°(track_base20基线: 50帧/12s实测
                     // 73尖峰, conf=0.85高速带也有5条); 钳步=鱼体转速生物惯性:
-                    // 60fps: 20°/帧(1200°/s≥C-start 0.2s×180°=900°/s不受损);
+                    // 60fps: 40°/帧(2400°/s≥C-start 0.1s×180°=1800°/s不受损);
                     // 4fps: 72°/帧连续大步(178°分3帧=连续转身观感, 零瞬跳);
-                    // 小步τ=dt×8(0.125s)转弯跟随, 大角差钳步限内快速追平
-                    float maxStepF = clamp(20.944 * dt, 0.10, 1.25);
-                    float stepYawF = clamp(dYawEF * min(1.0, dt * 8.0) * trustF,
+                    // 小步τ=dt×16(0.0625s)转弯跟随, 大角差钳步限内快速追平
+                    // ★#2029(风主#9236): 20.944→41.888(2400°/s)+dt×8→dt×16 —
+                    // 转弯速度×2(耗时减半)配套: 头部EMA钳步/跟随率同步×2
+                    float maxStepF = clamp(41.888 * dt, 0.10, 1.25);
+                    float stepYawF = clamp(dYawEF * min(1.0, dt * 16.0) * trustF,
                                            -maxStepF, maxStepF);
                     emaYawF += stepYawF;
                     emaCF = cos(emaYawF);
@@ -4916,16 +4925,19 @@ void main(){
                 // 指数趋近: 噪声滤除+C-start转身0.4s内63%发力渐强(自然)
                 // +转身结束渐止。rotation.y槽自读自写(pitch初值=本帧旧值)。
                 // #1873R10(风主#8808"掉头必须大幅摆尾"): EMA改**不对称** —
-                // 上升τ≈0.11s(dt×9): 真实C-start stage1仅20~60ms全身发力,
+                // 上升τ≈0.055s(dt×18): 真实C-start stage1仅20~60ms全身发力,
                 // 旧对称τ=0.45s把0.3~0.5s掉头全程的能量爬坡磨成弱摆(甩尾
                 // 疲软根因#2); 下降τ≈0.45s渐止保持(R7防跳变语义不变)。
                 // R10b(#8774二改"周期性突兀跳变"防御): 上升率按机动需求
-                // turnBstF插值(2.2→9.0) — 巡航速度噪声带(kinC呼吸)走慢EMA
+                // turnBstF插值(2.2→18.0) — 巡航速度噪声带(kinC呼吸)走慢EMA
                 // τ=0.45s(R7语义完整保留), 仅真实机动(turnSeekF>0)才爆发
                 // 快充, 速度噪声永不透传=跳变零回归。
+                // ★#2029(风主#9236): 9.0→18.0 — 转弯速度×2(180°掉头0.2s→
+                // 0.1s)配套: 摆尾能量爬坡τ0.11→0.055s同步减半, 急转全程
+                // 满能量大幅摆尾; 慢道2.2/噪声防御语义不变。
                 float beatTgtF = clamp(kinCF + 1.1 * turnEffF, 0.0, 1.9);
                 float kBeatF = (beatTgtF > pitch)
-                             ? min(1.0, dt * mix(2.2, 9.0, turnBstF))
+                             ? min(1.0, dt * mix(2.2, 18.0, turnBstF))
                              : min(1.0, dt * 2.2);
                 pitch = pitch + (beatTgtF - pitch) * kBeatF;
             }
