@@ -2574,17 +2574,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
                         * (0.45 + 0.55*smoothstep(-0.10, 0.75, elB)) * backW;
             float edge = 0.0086 + 0.0049*abs(pb);              // ★壁厚减半(风主#9258): 0.0172→0.0086
             blobK = 1.0 - smoothstep(thQ - edge, thQ + edge, dW);
-            // 头红斑(风主#9258): 去头部固定红→50%概率(h位8), 范围×4
-            // (0.030-0.085→0.120-0.340), 背侧加权保留; 全白兜底由保底斑
-            // (恒有)承担。
-            if(((h >> 8) & 1u) == 0u){
-                blobK = max(blobK, (1.0 - smoothstep(0.120, 0.340, uB))
-                                   * (0.30 + 0.70*smoothstep(-0.55, 0.30, elB)));
-            }
-            // ★头斑边缘锐化(风主#9259"边缘太模糊"): 上行smoothstep过渡带
-            // 0.22 uB宽(渐变模糊源)。叠加锐化掩码: uB<0.30全强, 0.30-0.34
-            // 快速截止 → 红斑范围不变(0-0.30)但边缘清晰(与worley edge同锐度)。
-            blobK *= 1.0 - 0.85*smoothstep(0.300, 0.345, uB);
+            // ★头斑已删除(风主#9261"不会做就删掉"): 历版边缘观感不达标,
+            // 移除; 红斑全由worley场+保底斑(禁全白)承担。
         }
         // 眼豁免(3D球): 红斑不盖眼盘
         blobK *= smoothstep(1.05, 1.28, bestEye);
