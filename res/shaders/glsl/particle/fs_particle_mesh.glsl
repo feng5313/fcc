@@ -2539,21 +2539,32 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             float thK = vB / 0.875 * 6.28318;
             vec3 sOff = vec3(float(h & 255u), float((h>>8) & 255u),
                              float((h>>16) & 255u)) / 255.0 * 9.73;
-            // ★#2024终版: 细圆柱域(周2.4细胞/圈, 轴0.38体长/细胞)自写
-            // koiWorleyF1距离场(无warp, pb边界扰动), 阈值切圆盘=离散大红斑
-            vec3 P = vec3(cos(thK)*0.38, sin(thK)*0.38, uB*2.6) + sOff;
+            // ★#2024v15(风主#9246"红斑在两侧不在正背"): 3D圆柱域worley细胞
+            // 全周随机 → 红斑中心可落在侧腰。改**背扇区局部展开2D域**:
+            // thK∈[π±1.82](elB>-0.25背带)线性展开成0..3细胞带, worley细胞
+            // 只在背带内随机 → 红斑中心恒在正背; 带外(腹/侧下)backW=0必白。
+            // 带内周3细胞×轴2.4细胞, 红盘r~0.46相邻融合=3-5大斑(参考图);
+            // 缝在腹带外不跨缝; 左右flank带内坐标异值=天然不对称。
+            // ★#2024v16(风主#9247): 细胞个体加大50%(轴2.4→1.6, 周3.0→2.0
+            // 细胞), 细胞壁变窄30%(edge 0.035→0.0245); 每鱼背~3.2细胞×
+            // 覆盖66%=2-3个绝对大红斑(直径≈55%体长)。
+            // ★#2024v28: 轴3.0→2.4格 — 每鱼背3.4细胞=2-4块(参考图3-6块),
+            // 红盘直径1.24格 vs 轴距2.4格=52%块径+白隙。
+            float sect = (thK - 3.14159 + 1.13) / 2.26;
+            float backW = 1.0 - smoothstep(0.82, 1.02, abs(sect - 0.5) * 2.0);
+            vec3 P = vec3(uB * 2.4, sect * 1.4, 0.37) + sOff;
             float F1 = koiWorleyF1(P);
             float pb = perlin3D(P*2.0 + sOff.yzx*1.37);        // 边界有机扰动
             float dW = F1 + pb * 0.12;
             float elB = -cos(thK);             // ★背中线布局翻转: vB0.4375=背→cos=-1, 取负后+1=背
-            // 阈值v6(风主#9231覆盖-15%): 背0.52/腹0.30 ≈ 覆盖32%(原46.7%)
-            float thQ = 0.30 + 0.22*smoothstep(-0.60, 0.50, elB)
-                          + 0.10*(1.0 - smoothstep(0.06, 0.50, uB))   // 头区加密(#9199头优先)
-                          - 0.10*smoothstep(0.70, 0.96, uB);
-            float edge = 0.035 + 0.02*abs(pb);                 // ★边缘清晰(风主#9219): 过渡带0.07窄
+            // 阈值v27: thQ0.62×背中加权(0.45+0.55*ss(-0.1,0.75,elB))。
+            float thQ = (0.62 + 0.06*(1.0 - smoothstep(0.06, 0.50, uB))
+                               - 0.05*smoothstep(0.70, 0.96, uB))
+                        * (0.45 + 0.55*smoothstep(-0.10, 0.75, elB)) * backW;
+            float edge = 0.0245 + 0.014*abs(pb);               // ★壁窄30%(风主#9247): 0.035→0.0245
             blobK = 1.0 - smoothstep(thQ - edge, thQ + edge, dW);
-            // 头前恒红(禁全白): 吻部块, 背侧加权(腹仅0.30, 参考图腹白)
-            blobK = max(blobK, (1.0 - smoothstep(0.045, 0.125, uB))
+            // 头前恒红(禁全白): 吻部块(缩窄#9242: 0.045-0.125→0.030-0.085), 背侧加权
+            blobK = max(blobK, (1.0 - smoothstep(0.030, 0.085, uB))
                                * (0.30 + 0.70*smoothstep(-0.55, 0.30, elB)));
         }
         // 眼豁免(3D球): 红斑不盖眼盘
@@ -2563,8 +2574,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         if(isBodyU && !finFrag){
             float bOff = float((h >> 5) & 31u) / 31.0 - 0.5;
             float bOff2 = float((h >> 11) & 31u) / 31.0 - 0.5;
-            float duP = (uB - (0.34 + bOff*0.22)) / 0.17;
-            float dvP = (vB - (0.42 + bOff2*0.08)) / 0.13;
+            float duP = (uB - (0.30 + bOff*0.20)) / 0.095;   // 缩窄(0.17→0.095)
+            float dvP = (vB - (0.40 + bOff2*0.06)) / 0.075;  // 缩窄(0.13→0.075)
             float midP = 1.0 - smoothstep(0.80, 1.02, length(vec2(duP, dvP)));
             blobK = max(blobK, midP * 0.95);
         }
