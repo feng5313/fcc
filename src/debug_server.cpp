@@ -247,6 +247,11 @@ nlohmann::json buildHelpJson() {
        "120s)");
     ep("GET|POST", "/rpc/<domain>/<op> (body=JSON参数)",
        "通用RPC(域清单见rpc_domains; GET适合只读查询)");
+    ep("POST", "/reload_error[?title=&label=&toast=] (body=错误文本或JSON)",
+       "#2027: 直发热重载报错 — 追加到报错窗口(自动弹出并滚动到最新条目); "
+       "body=原始多行错误文本, 或JSON {text,title,label,toast}");
+    ep("POST", "/reload_info[?label=&toast=1] (body=JSON)",
+       "#2027: 直发热重载成功报告 — 仅报错窗口已打开时追加(关闭时静默丢弃)");
     ep("GET|POST", "/restart[?args=<新参数>|body={\"args\":...}]",
        "重启进程(默认原命令行重放; 2s延迟后新实例接管, workdir保留)");
     ep("GET|POST", "/model_render?src=fbx|particle&...",
@@ -267,8 +272,9 @@ nlohmann::json buildHelpJson() {
         {"get", "set", "list", "dump"});
     dom("ui",
         "UI动作(=键盘keybind同路径): actions清单 / trigger异步(下一帧) / "
-        "trigger_sync同步(默认500ms超时)",
-        {"actions", "trigger", "trigger_sync"});
+        "trigger_sync同步(默认500ms超时); #2027: reload_error/reload_info="
+        "直发热重载报错/成功报告到报错窗口(同HTTP /reload_error)",
+        {"actions", "trigger", "trigger_sync", "reload_error", "reload_info"});
     dom("overlay",
         "属性线框(kind: cloth/water/sky/ground/prop/ornament/face/forest/"
         "grass; points=归一化坐标[[x,y]...]左上原点, rect=true→4角点矩形; "
@@ -690,6 +696,48 @@ void handleClient(SOCKET client) {
         int timeout = atoi(queryParam("timeout").c_str());
         if (timeout <= 0 || timeout > 120000) timeout = 15000;
         sendJson(client, 200, handleLuaExec(body, timeout));
+        return;
+    }
+    // #2027(风主): 报错信息直发端点 — 转发 ui.reload_error/reload_info。
+    // body=原始错误文本(多行原样) 或 JSON{text,title,label,toast}; title/label/
+    // toast 亦可走query参数。reportError线程安全(HTTP线程直接调用)。
+    if (isPost && (path == "/reload_error" || path == "/reload_info")) {
+        const bool isErr = (path == "/reload_error");
+        std::string text = body;
+        std::string title = queryParam("title");
+        std::string label = queryParam("label");
+        std::string toastStr = queryParam("toast");
+        bool toastFlag = (toastStr == "1" || toastStr == "true");
+        nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+        if (!j.is_discarded() && j.is_object()) {
+            if (j.contains("text") && j["text"].is_string())
+                text = j["text"].get<std::string>();
+            if (j.contains("title") && j["title"].is_string())
+                title = j["title"].get<std::string>();
+            if (j.contains("label") && j["label"].is_string())
+                label = j["label"].get<std::string>();
+            if (j.contains("toast")) {
+                if (j["toast"].is_boolean()) toastFlag = j["toast"].get<bool>();
+                else if (j["toast"].is_string()) {
+                    toastStr = j["toast"].get<std::string>();
+                    toastFlag = true;
+                }
+            }
+        }
+        nlohmann::json args = {{"text", text}};
+        if (!title.empty()) args["title"] = title;
+        if (!label.empty()) args["label"] = label;
+        if (isErr) {
+            if (!toastStr.empty()) args["toast"] = toastStr;   // 失败toast文本
+        } else if (toastFlag) {
+            args["toast"] = true;                              // 成功toast开关
+        }
+        const char* result = fccRpcDispatch(
+            "ui", isErr ? "reload_error" : "reload_info", args.dump().c_str());
+        nlohmann::json out = nlohmann::json::parse(result ? result : "{}",
+                                                   nullptr, false);
+        if (out.is_discarded()) out = {{"error", "invalid rpc result"}};
+        sendJson(client, 200, out);
         return;
     }
     if ((isGet || isPost) && path.rfind("/rpc/", 0) == 0) {

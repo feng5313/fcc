@@ -6,8 +6,8 @@
 // 钳制≥4px), 尺寸自适应内容(上限参考图片高度); SetNextWindowSizeConstraints
 // 限定用户缩放范围。
 // 文本框: InputTextMultiline+ReadOnly(鼠标框选复制/Ctrl+C), 不折行(保持编译器
-// 错误行结构), 内容超出自动滚动条; 追加报错经SetNextWindowScroll滚到底部
-// (作用于multiline内部子窗口)。
+// 错误行结构), 内容超出自动滚动条; 追加报错自动滚到最新尾部(#2027, 机制见
+// renderErrorWindow滚动时序注释)。
 // 多次报错追加尾部不覆盖; "清除"清空文本(窗口保持), "关闭"仅关窗(内容保留,
 // 再报错时重新弹出继续追加)。
 // 命中区无需注册: updateWindowHitRegion 自动并入所有顶层 ImGui 窗口。
@@ -58,7 +58,9 @@ bool s_open = false;
 std::string s_buf;         // 累计报错文本(多条以空行分隔)
 unsigned s_version = 0;    // 变更版本(渲染端同步文本框缓冲)
 bool s_snapNext = false;   // (重新)弹出: 定位图片左侧+尺寸自适应
-bool s_scrollBottom = false;   // 追加: 文本框滚动到底部
+bool s_scrollBottom = false;   // #2027 追加: 待滚动到底部(追加帧置位, 当帧武装)
+bool s_scrollArmNext = false;  // #2027 已武装: 下一渲染帧对multiline子窗口应用
+                               // SetNextWindowScroll(时序见renderErrorWindow注释)
 
 // #9078: 主线程记录最近一帧窗口rect(渲染写/processMouse读, 无需mutex)
 float s_rectL = 0, s_rectT = 0, s_rectR = -1, s_rectB = -1;
@@ -181,6 +183,14 @@ void renderErrorWindow() {
         s_selectAllPending = false;   // #9097: 丢弃未消费的全选请求
         return;
     }
+    // #2027: 追加当帧只武装不滚动 — multiline子窗口Begin期ScrollMax按上一帧
+    // ContentSize钳制, 当帧应用会被钳到旧内容底(最新报错在视口外)。滚动推迟
+    // 到下一渲染帧应用(此时ContentSize已含新文本); 按需渲染模式补一次唤醒
+    // 保证武装帧之后还有一个渲染帧让滚动真正生效。
+    if (scrollBottom) {
+        s_scrollArmNext = true;
+        wakeRender();
+    }
 
     auto& v = g_viewer;
     ImGuiIO& io = ImGui::GetIO();
@@ -273,25 +283,54 @@ void renderErrorWindow() {
         s_rectR = -1;
         s_focused = false;
         s_selectAllPending = false;
+        s_scrollArmNext = false;   // #2027: 丢弃未消费的滚动请求(再报错会重新武装)
     }
 
     // ---- 只读文本框: 鼠标框选复制/Ctrl+C, 不折行, 自动滚动条 ----
-    // 追加时滚到底部: SetNextWindowScroll作用于multiline内部子窗口
-    // (InputTextEx BeginChildEx的下一次Begin)。窗口被裁剪(SkipItems)时
-    // 内部子窗口不会创建, flag残留会误滚下一帧窗口 → 加守卫跳过。
-    if (scrollBottom && !ImGui::GetCurrentWindow()->SkipItems) {
+    // #2027 滚动应用帧(追加的下一渲染帧): SetNextWindowScroll作用于multiline
+    // 内部子窗口(InputTextEx BeginChildEx的下一次Begin)。此时子窗口ContentSize
+    // 已是上一渲染帧EndChild提交的新文本 → Begin期钳制命中真实底部。父窗口
+    // 被裁剪(SkipItems)时不消费武装标记, 标记保留待可见帧重试(multiline自身
+    // 高度≥80 < 窗口最小高500, 父窗口渲染时子窗口恒不被裁剪)。
+    bool scrollApply = false;
+    // !scrollBottom: 追加当帧本函数上方刚置位武装标记, 同帧应用会退回旧内容
+    // 钳制问题 — 追加帧跳过应用, 留给下一帧(届时scrollBottom已消费)
+    if (s_scrollArmNext && !scrollBottom &&
+        !ImGui::GetCurrentWindow()->SkipItems) {
+        scrollApply = true;
         float textH = ImGui::GetContentRegionAvail().y - btnRowH;
         float target = std::max(0.0f, nLines * lineH + st.FramePadding.y * 2.0f -
                                           textH);
         ImGui::SetNextWindowScroll(ImVec2(-1.0f, target));
     }
     float boxH = ImGui::GetContentRegionAvail().y - btnRowH;
+    // buf_size传size()+1(c_str()保证\0容量位): ReadOnly不回写, 但#2027激活态
+    // 追加刷新走ReloadUserBuf路径, imgui断言要求buf_size≥len+1
     ImGui::InputTextMultiline(
         "##hot_reload_err_text",
         const_cast<char*>(s_widget.empty() ? "" : s_widget.c_str()),
-        s_widget.size(), ImVec2(-FLT_MIN, std::max(boxH, dpi(80.0f))),
+        s_widget.size() + 1, ImVec2(-FLT_MIN, std::max(boxH, dpi(80.0f))),
         ImGuiInputTextFlags_ReadOnly);
     const ImGuiID textId = ImGui::GetItemID();   // multiline item id
+
+    // #2027: 消费武装标记 — 本帧子窗口已按新内容Begin+End(下一帧ContentSize
+    // 即本帧内容, 上面的scroll目标在下一Begin钳制后=真实底部); 按需渲染补
+    // 一次唤醒保证该生效帧被绘制。
+    if (scrollApply) {
+        s_scrollArmNext = false;
+        wakeRender();
+    }
+    // #2027: 激活态追加刷新 — 文本框激活中imgui渲染state->TextA激活快照,
+    // 外部s_widget变更不自动同步(ReadOnly不回写也无重载触发)。追加时主动
+    // 重载用户缓冲+光标移尾+CursorFollow(下一帧视图钉住新文本底), 与上面
+    // SetNextWindowScroll双路径互为冗余。
+    if (scrollBottom && ImGui::GetActiveID() == textId) {
+        ImGuiInputTextState* ist = ImGui::GetInputTextState(textId);
+        if (ist) {
+            ist->ReloadUserBufAndMoveToEnd();
+            ist->CursorFollow = true;
+        }
+    }
 
     // ---- #9097: Ctrl+A 延迟全选状态机 — 文本框未激活时先 ActivateItemByID
     // 排队激活(下一帧生效, imgui multiline激活不自动全选); 已激活/激活当帧直接
@@ -373,6 +412,7 @@ void renderErrorWindow() {
             s_rectR = -1;
             s_focused = false;
             s_selectAllPending = false;
+            s_scrollArmNext = false;   // #2027: 丢弃未消费的滚动请求(再报错会重新武装)
         }
     }
 

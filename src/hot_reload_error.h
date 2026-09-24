@@ -13,7 +13,8 @@
 // 报错来源:
 //   - shader组后台编译失败 (hot_reload.cpp cycleDone)
 //   - extensions lua重跑pcall错误 (extScan生成代码 → fcc.rpc('ui','reload_error'))
-//   - RPC/debug-server 直接触发(自动化测试)
+//   - debug-server 直发: HTTP POST /reload_error (body=错误文本或JSON) /
+//     POST /rpc/ui/reload_error (自动化测试/人工触发, #2027)
 // ============================================================================
 #include <string>
 
