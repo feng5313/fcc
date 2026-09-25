@@ -2511,7 +2511,7 @@ void ParticleUI::renderUI() {
       vfxA_ = getFishSwimHz(fsvU);
       paramEmitRate_ = getFishEmitRate(fsvU);
       vfxE_ = 0.55f;   // 水波透视(上小下大)默认强度
-      // #1784(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤(红金/群)=+0.3
+      // #2033(风主): 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
@@ -2730,7 +2730,7 @@ void ParticleUI::renderUI() {
           vfxA_ = getFishSwimHz(fsvU2);
           paramEmitRate_ = getFishEmitRate(fsvU2);
           vfxE_ = 0.55f;
-          // #1784(风主): 鼠标吸引按物种默认 — 鱼/鱼群=-0.2, 锦鲤(红金/群)=+0.3
+          // #2033(风主): 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
           vfxC_ = getFishMouseAttract(fsvU2);
           mouseAttract_ = vfxC_;
         }

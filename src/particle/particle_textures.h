@@ -135,7 +135,7 @@ float getBirdEmitRate(int variantIndex);    // 0..9, 飞鸟变体默认发射率
 float getFishSizeBase(int variantIndex);   // 0..9, 鱼变体默认大小(像素)
 int getFishParticleCount(int variantIndex); // 0..9, 鱼变体默认最大粒子数
 float getFishSwimHz(int variantIndex);      // 0..9, 鱼变体默认尾摆频率(Hz)
-float getFishMouseAttract(int variantIndex); // 0..9, 鱼变体默认鼠标吸引(#8346: 锦鲤+0.36, 其余-0.2)
+float getFishMouseAttract(int variantIndex); // 0..9, 鱼变体默认鼠标吸引(#2033: 全类别统一-0.3)
 float getFishEmitRate(int variantIndex);    // 0..9, 鱼变体默认发射率(/秒); 类型级默认16见applyTypeDefaults(#1799)
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);

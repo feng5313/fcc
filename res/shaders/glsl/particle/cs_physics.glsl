@@ -201,7 +201,7 @@ uniform vec2  uFishPerspSpan;
 // #1915 生物粒子空间管理系统 — 64³格子×4槽位网格(binding=15, 鱼行为域6专用):
 // 满格移动约束 + 槽位增量迁移(claim-then-release) + 邻域行为力数据源(分离/
 // 群游/捕食躲避)。uBioGrid.x=0时全部路径旁路(零回归); 域=env bounds轴向均分。
-uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=悬殊槽位倍率(默认1.5, #1939 2→1.5) w=eatScale捕食半径系数(默认0.35)
+uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=悬殊体长倍率(#2033风主钦定2.0) w=eatScale捕食半径系数(默认0.35)
 uniform vec3 uBioGridMin;  // 网格域下界(=uBoundsMin.xyz同源)
 uniform vec3 uBioGridMax;  // 网格域上界(=uBoundsMax.xyz同源)
 #include "glsl/common/bio_grid.glsl"
@@ -479,6 +479,81 @@ int wpZhabit(int cell, float altW, vec3 gMin, vec3 gMax, float salt){
     ivec3 pc = ivec3(cell & 63, (cell >> 6) & 63, (cell >> 12) & 63);
     if(pc.z != zc) return pc.x + 64 * (pc.y + 64 * zc);
     return cell;
+}
+
+// === #2033(风主#9267钦定): 夺食四阶段航点状态机 ===
+// ①快速转身加速冲向鼠标(航点=鼠标投影点, 逐帧跟随) ②到达后不减速继续前冲
+// 3~6身长(航点=前方位置, 进入②时快照) ③减速转弯绕鼠标慢速游2~3秒(航点=
+// 鼠标侧方切向点=绕鼠标圆周游) ④循环回①。
+// 位置/方向变化唯一源=航点变化 — 废除一切连续场/每帧直改方向(旧穿掠-回转
+// 场的航向相对方向正反馈 + #2032事件航点每帧重抽随机方向 = 原地自旋根源)。
+// 状态槽: extra3.y=相位(0=未激活/1/2/3), extra2.w=相位起始time(出生清零)。
+// 返回航点格(1..62); -1=保持当前航点(②前冲快照段); phOut/t0Out=新状态
+// (调用方写回槽; 吸引失活时由调用方清extra3.y=0)。
+int attractWpCell(vec3 posW, vec3 velW, vec3 wpCur, bool wpValid,
+                  vec2 toM, float vCe, float vSe, float o3,
+                  float seedF, float timeF, float reachR,
+                  float phIn, float t0In,
+                  out float phOut, out float t0Out){
+    // 鼠标→世界投影(#2018映射: 屏面(u1,u2)→世界(u1, u2·ce, −u2·se); 俯视
+    // Δ=0时恒等鼠标xy — 目标点世界锚定, 与鱼自身航向零耦合=无自旋反馈)
+    float tmL = length(toM);
+    vec3 dirM = (tmL > 1e-3)
+              ? normalize(vec3(toM.x, toM.y * vCe, -toM.y * vSe))
+              : vec3(1.0, 0.0, 0.0);
+    vec3 mW = posW + dirM * tmL;
+    // 绕行侧: 慢变hash(~6s换侧, 与检测端fishO3同周期)
+    float tcA = timeF * 0.16 + seedF * 7.13;
+    float cycA = floor(tcA);
+    float fA = smoothstep(0.85, 1.0, fract(tcA));
+    float hA2 = mix(fract(sin(cycA * 93.989 + seedF * 15.781) * 16384.0),
+                    fract(sin((cycA + 1.0) * 93.989 + seedF * 15.781) * 16384.0),
+                    fA);
+    float sideA = (hA2 > 0.5) ? 1.0 : -1.0;
+    float orbR = o3 * mix(0.6, 0.9, fract(sin(seedF * 43.7) * 43758.5453));
+    // 鼠标侧方切向点(水平面内垂直于鱼→鼠标连线, 同侧保持=绕圆周)
+    vec3 rv = posW - mW;
+    rv.z = 0.0;
+    float rl = length(rv);
+    vec3 perp = (rl > 1e-3) ? vec3(-rv.y, rv.x, 0.0) / rl : vec3(0.0, 1.0, 0.0);
+    vec3 sideW = mW + perp * sideA * orbR;
+    sideW.z = mW.z;
+    float ph = (phIn < 0.5) ? 1.0 : phIn;
+    float t0 = (phIn < 0.5) ? timeF : t0In;
+    vec3 wp = mW;
+    bool keep = false;
+    if(ph < 1.5){
+        // ① 冲向鼠标(逐帧跟随); 到达/超时 → ②
+        if(tmL < reachR || timeF - t0 > 4.0){
+            vec3 hd = (length(velW) > 1.0) ? normalize(velW) : dirM;
+            wp = posW + hd * o3;                  // 前方3~6身长快照
+            ph = 2.0; t0 = timeF;
+        }
+    } else if(ph < 2.5){
+        // ② 前冲(航点=快照); 航点丢失重建; 到达/超时 → ③
+        if(!wpValid){
+            vec3 hd = (length(velW) > 1.0) ? normalize(velW) : dirM;
+            wp = posW + hd * o3;
+        } else if(length(wpCur - posW) < reachR || timeF - t0 > 2.5){
+            wp = sideW;
+            ph = 3.0; t0 = timeF;
+        } else keep = true;
+    } else {
+        // ③ 绕行: 航点=鼠标侧方切向点(随位置绕圆); 时长(2~3s)到 → ①
+        wp = sideW;
+        float dur3 = mix(2.0, 3.0, fract(sin(seedF * 91.13) * 43758.5453));
+        if(timeF - t0 > dur3){
+            ph = 1.0; t0 = timeF;
+            wp = mW;                              // ④ 回①
+        }
+    }
+    phOut = ph; t0Out = t0;
+    if(keep) return -1;
+    // 世界点→网格格(1..62避rim, 与捕食重生块同法)
+    vec3 relA = (wp - uBioGridMin) * float(BIO_DIM)
+              / max(uBioGridMax - uBioGridMin, vec3(1e-4));
+    ivec3 cA = clamp(ivec3(floor(relA)), ivec3(1), ivec3(62));
+    return cA.x + 64 * (cA.y + 64 * cA.z);
 }
 
 // 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与vs/fs粒子shader同源统一)
@@ -1106,28 +1181,13 @@ void main(){
                          * ((attract < 0.0) ? 0.33 : 1.0)
                          * uMouseRadiusScale.x;
 
-        // #1790R3(风主#8396/#8400): 鱼吸引=穿掠-回转循环(抢食行为) — 影响半径
-        // 容纳完整穿掠-回转活动域(1.9×O3+60)。⚠禁局部数组(动态索引→编译器
-        // 提升出分支=全类型粒子局部内存代价, 鸟/雹实测2×帧率回归): 物种身长
-        // 比例用三元链内联(与鱼块spSF表同值)。
-        // #1871(风主#8623/#8624) 抢食终版 — 快速穿梭为主体, 全链行为驱动
-        // (目标生成/期望速度调制/转向刚度, 无速度/位置硬改):
-        //   ①航向源 h2=(-sin(yawVel),cos(yawVel))=速度单位向量(yaw=atan2
-        //     (-vx,vy)下恒等), 任意来向的鱼都能进入穿掠模式;
-        //   ②掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ=±28~63°, ~6s慢变hash+
-        //     末15%交叉淡入)·O3 — 目标恒在航向侧前方(冲刺主体), 穿掠线方向
-        //     每循环随机漂移;
-        //   ③O3=1.5~3.2身长每循环hash重抽, 封顶0.28×图宽(30px保底) —
-        //     穿掠距离随机;
-        //   ④对齐门限(-0.15,0.35): 对准即冲刺, 转身段最短;
-        //   ⑤回转段速度×0.80+刚度×2.5+mixCap 0.70 = C-start爆发急转
-        //     (0.3~0.5s完成掉头), 快速大幅度摆尾由尾摆链承载(turnNavF
-        //     角差→beatE增强段, #1869 R3);
-        //   ⑥掉头减速下限交互回转段0.85(转身不失速);
-        //   ⑦交互期转向率上限ω=k·v/L的速度垫底0.6×巡航(全程机动)。
-        //   数值模拟(90s×8鱼): 快速穿梭占比~58%, 入射方向圆均值R≈0.2
-        //   (路径随机不重复), 轨迹范围483~749px。
-        // (fishO3已在main级声明 — 鱼块回转段离场外推消费)
+        // #2033(风主#9267钦定): 鱼吸引=四阶段航点状态机(见attractWpCell)
+        // — 本块仅产出**激活信号**(fishSteerW=falloff / fishSteerOrbit>1.5
+        // 吸引标记 / fishO3游离距离供状态机航点步长), 旧穿掠-回转连续场的
+        // 目标偏转消费已废除(航向相对方向正反馈=原地自旋根源)。
+        // 影响半径容纳完整夺食活动域(1.9×O3+60)。⚠禁局部数组(动态索引→
+        // 编译器提升出分支=全类型粒子局部内存代价, 鸟/雹实测2×帧率回归):
+        // 物种身长比例用三元链内联(与鱼块spSF表同值)。
         float fishOrbSide71 = 0.0;    // 回转侧向系数(-1~+1连续, 侧偏/前导δ共用)
         float fishOrbMag71 = 1.309;   // 回转侧偏幅度rad(45°~90°每循环hash)
         float fishLead71 = 0.0;       // 前导侧偏角δ(rad): 穿掠线方向随机漂移
@@ -1152,10 +1212,9 @@ void main(){
             float rOM = mix(h3a, h3b, fI);
             float bodyL71 = size * spScL * 1.75 * max(screenScale, 0.05);
             float imgW71 = uBoundsMax.x - uBoundsMin.x;
-            // #8854R14(风主#8857钦定): 游离距离=3~8身长(O3F=3+5·rOL身长,
-            // hash per-fish per循环) — 30pxS纯数值下限(防零距离), 风主
-            // 语义3~8身长无额外放大。
-            fishO3 = clamp((3.0 + 5.0 * rOL) * bodyL71,
+            // #8854R14→#2033(风主#9267钦定): 游离距离=3~6身长(O3=3+3·rOL,
+            // hash per-fish per循环) — 30pxS纯数值下限(防零距离)。
+            fishO3 = clamp((3.0 + 3.0 * rOL) * bodyL71,
                            30.0 * max(screenScale, 0.05),
                            imgW71 * 0.34);
             fishOrbSide71 = rOS * 2.0 - 1.0;            // 连续侧向(无符号阶跃)
@@ -2243,7 +2302,8 @@ void main(){
     // 鱼mesh渲染接口(VS消费, 飞鸟无此): extra.w=swimPhase尾摆相位累加器,
     //   rotation.y=beatE尾摆能量(速比^0.75×转弯响应) — VS摆幅/行波包络。
     if(type==6u){
-        // 逃离大鱼后30秒内不被鼠标吸引拉回
+        // 逃离大鱼后10秒内不被鼠标吸引拉回(#2033风主#9267: 30→10s; 威胁在场
+        // 的实时优先级门在扫描后L2882 — 本门覆盖扫描前速度强化等早期消费者)
         if(p.extra2.x > time && p.extra2.x < time + 60.0
            && fishSteerOrbit > 1.5)
             fishSteerW = 0.0;
@@ -2524,7 +2584,10 @@ void main(){
         // 一帧急刹)。④dt守卫: 显式欧拉K·dt≤0.85(warmup dt=1/8发散防护)。
         if(fishSteerW > 0.001){
             bool atrF = fishSteerOrbit > 1.5;                  // 吸引语义
-            float orbF = atrF ? fishSteerOrbit - 2.0 : fishSteerOrbit;
+            // #2033: 吸引"回转段"=航点状态机③绕行相(extra3.y>2.5) — 旧orbA
+            // 连续场转身权重已随目标偏转废除
+            float orbF = atrF ? ((p.extra3.y > 2.5) ? 1.0 : 0.0)
+                              : fishSteerOrbit;
             if(fishModeF == 3) orbF = 0.0;             // 洄游恒速豁免
             // #1873R9d(风主钦定终版): ①**驱散绝不降速** — 纯加速×(1+1.2w),
             // orbF(转身权重)零参与(旧版喂进0.80端点=驱散反降速, "接近降速
@@ -2682,7 +2745,7 @@ void main(){
         // clamp到4), 同时收集: ①分离力(跨发射器跨物种=防重叠, 替换旧O(N²)扫描)
         // ②同种邻居计数(头鱼选举) ③槽位悬殊判定的捕食者/最近猎物(追逐/躲避)。
         // 网格槽位由迁移块(块尾)增量维护; 死槽(id指向死粒子)按velLife.w跳过。
-        // #1929: 体型互判改槽位比(≥uBioGrid.z倍, 默认1.5 #1939) — bioShapeOf(lenPx)
+        // #1929: 体型互判体长连续比(≥uBioGrid.z倍, #2033风主钦定2.0) — bioShapeOf(lenPx)
         // 派生理论槽位, 与len连续比值语义等价但与占用格数解耦(量化稳定)。
         int bioMySlots = 1;                              // #1929: 自身理论总槽位
         int bioThreatSlots = 0;                          // #1929: 最近捕食者槽位
@@ -2873,15 +2936,30 @@ void main(){
             if(emWp >= 0 && emWp < uEmitterWindCount)
                 diskWp = max(emitters[emWp].sizeDir.x, emitters[emWp].sizeDir.y);
         }
+        // === #2033(风主#9267): 行为优先级 逃离 > 夺食 > 捕食 > 群游 ===
+        // 威胁在场(bioThreatD有效, 躲避/逃离/驱离激活)时吸引语义让位 —
+        // fishSteerW清零(仅orbit>1.5吸引分支; 鼠标驱离/点击散开不受影响,
+        // 逃命方向不折中)。冷却期(逃离后10s不夺食, 下方extra2.x=time+10)
+        // 的前置门在type6块首L2246(扫描前, 覆盖速度强化等早期消费者);
+        // 本门覆盖扫描后全部消费者(航点决策/目标偏转/seek/模锁)。
+        if(fishSteerW > 0.001 && fishSteerOrbit > 1.5 && bioThreatD < 1e8)
+            fishSteerW = 0.0;
+        // #2033: 夺食激活(优先级门后) — 方向变化唯一源=下方航点状态机
+        bool attOn = (fishSteerW > 0.001 && fishSteerOrbit > 1.5
+                      && fishModeF != 3);
         // #9226/#9231(风主): 航点决策=目标驱动(目标=航点, 到达后重决策) — 3~6s
         // 时间窗口/航向锁定(cruiseLock/cruiseYaw/extra2.w俯仰槽)全部删除;
         // 转向由seek朝航点自然产生, 无窗口换向跳变。
-        // 事件(鼠标交互/逃离/躲避/捕食/驱离) → 事件驱动的**新航点决策**
-        // (最高速度挡位×固定2秒, 方向=远离鼠标/威胁) — 转向唯一源=航点变化。
-        // #2032: 吸引(orbit>1.5)同样触发事件航点(与驱离对等) — 旧吸引仅
-        // 目标偏转(mix权重), 航点z被wpZhabit全域随机覆盖→targetF.z被随机
-        // 航点z稀释=鼠标在水面/水底时鱼永不冲向鼠标深度根因。
-        bool evtW = (fishSteerW > 0.001) || (bioThreatD < 1e8);
+        // 事件(驱离/逃离/躲避/捕食) → 事件驱动的**新航点决策**
+        // (最高速度挡位×固定2秒, 方向=远离鼠标/威胁)。
+        // #2033(风主#9267钦定): 吸引不走事件航点/不走连续场偏转 — 夺食转向
+        // 由四阶段航点状态机(attractWpCell)唯一承载: 旧连续场(穿掠-回转)的
+        // 期望方向为**航向相对**(dT=鼠标+航向ĥ旋转偏转), 转向→航向旋转→目标
+        // 跟随旋转=正反馈闭环, ×交互刚度10/C-start 32rad/s = 原地自旋根源
+        // (俯视Δ=0全在可视平面最明显); 状态机航点全部世界锚定(鼠标投影点/
+        // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
+        bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
+                    || (bioThreatD < 1e8);
         vec3 dirWpW = vel;
         if(fishSteerW > 0.001 && fishSteerOrbit < 1.5){
             // #2032: 事件航点方向=3D背离向(#2018视补偿链fishSteerDir2/Z,
@@ -2889,12 +2967,6 @@ void main(){
             vec3 away3W = vec3(fishSteerDir2, fishSteerDirZ);
             float aL3W = length(away3W);
             if(aL3W > 1e-3) dirWpW = away3W / aL3W;
-        } else if(fishSteerW > 0.001){
-            // #2032: 吸引事件航点=朝鼠标3D向(穿掠方向dT含前导偏转, 与检测/
-            // 目标偏转同源)
-            vec3 to3W = vec3(fishSteerDir2, fishSteerDirZ);
-            float tL3W = length(to3W);
-            if(tL3W > 1e-3) dirWpW = to3W / tL3W;
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + vec3(1e-5));
         }
@@ -2911,23 +2983,46 @@ void main(){
                 vec3 wpS = cellWpS ? bioCellCenter(cellS) : pos;
                 // 到达判定: 距航点 < max(速度×0.6s, 30pxS) → 重新决策
                 float reachRS = max(length(vel) * 0.6, 30.0 * pxS);
-                if(!cellWpS || length(wpS - pos) < reachRS || evtW){
-                    ivec3 ccS = ivec3(int(myCellBg & 63u),
-                                      int((myCellBg >> 6u) & 63u),
-                                      int((myCellBg >> 12u) & 63u));
-                    float saltS = fract(sin((float(idx + 1u) * 17.13
-                                             + time * 1.7321) * 43758.5453))
-                                  * 977.0 + seed * 78.233;
-                    int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
-                                          diskWp, evtW ? maxSpdF : 0.0, evtW ? 2.0 : 0.0);
-                    // #2032: 事件航点z=方向步进承载(朝鼠标/背离深度不被随机
-                    // 稀释); 常规航点z=习性全域抽取
-                    if(!evtW)
-                        pickS = wpZhabit(pickS, altF, uBioGridMin, uBioGridMax, saltS);
-                    p.extra3.x = -(float(pickS) + 1.0);
-                    cellS = pickS;
-                    cellWpS = true;
-                    wpS = bioCellCenter(pickS);
+                if(attOn){
+                    // ★#2033: 夺食四阶段航点状态机(冲鼠标→越过头→绕行→循环)
+                    // — 目标/转向完全由航点决策承载, 零连续场直改方向
+                    vec2 toMA = vec2(uMouse.x - pos.x,
+                                     uMouse.y - (pos.y * fishViewCe
+                                                 - pos.z * fishViewSe));
+                    float phA = clamp(p.extra3.y, 0.0, 3.0);
+                    float t0A = (p.extra2.w > 0.0 && p.extra2.w <= time + 1.0)
+                              ? p.extra2.w : 0.0;
+                    float phN, t0N;
+                    int cellA = attractWpCell(pos, vel, wpS, cellWpS, toMA,
+                                              fishViewCe, fishViewSe, fishO3,
+                                              seed, time, reachRS, phA, t0A,
+                                              phN, t0N);
+                    p.extra3.y = phN; p.extra2.w = t0N;
+                    if(cellA >= 0){
+                        p.extra3.x = -(float(cellA) + 1.0);
+                        wpS = bioCellCenter(cellA);
+                        cellWpS = true;
+                    }
+                } else {
+                    if(p.extra3.y > 0.5) p.extra3.y = 0.0;   // 失活清态
+                    if(!cellWpS || length(wpS - pos) < reachRS || evtW){
+                        ivec3 ccS = ivec3(int(myCellBg & 63u),
+                                          int((myCellBg >> 6u) & 63u),
+                                          int((myCellBg >> 12u) & 63u));
+                        float saltS = fract(sin((float(idx + 1u) * 17.13
+                                                 + time * 1.7321) * 43758.5453))
+                                      * 977.0 + seed * 78.233;
+                        int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
+                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? 2.0 : 0.0);
+                        // #2032: 事件航点z=方向步进承载(朝鼠标/背离深度不被随机
+                        // 稀释); 常规航点z=习性全域抽取
+                        if(!evtW)
+                            pickS = wpZhabit(pickS, altF, uBioGridMin, uBioGridMax, saltS);
+                        p.extra3.x = -(float(pickS) + 1.0);
+                        cellS = pickS;
+                        cellWpS = true;
+                        wpS = bioCellCenter(pickS);
+                    }
                 }
                 if(cellWpS)
                     targetF = wpS;   // 目标=航点 → seek朝航点自然转向
@@ -3088,24 +3183,19 @@ void main(){
                 bool haveGoal = false;
                 if(amHead){
                     // #9226/#9231(风主): 头鱼航点决策 — 目标=航点, 到达后重新
-                    // 决策; 事件(鼠标交互/逃离) → 事件航点(最高速度挡位×2秒)
-                    // #2032: 吸引同样触发(与驱离对等, 同单鱼evtW rationale)
+                    // 决策; 事件(驱离/逃离) → 事件航点(最高速度挡位×2秒)
+                    // #2033: 吸引=四阶段航点状态机(同单鱼, 方向唯一源=航点)
                     schoolJoin = true;
-                    bool mouseEvtH = (fishSteerW > 0.001);
+                    bool mouseEvtH = (fishSteerW > 0.001 && fishSteerOrbit < 1.5);
                     bool fleeEvtH = (bioThreatD < 1e8);
                     bool evtH = mouseEvtH || fleeEvtH;
                     vec3 dirWpH = vel;
-                    if(mouseEvtH && fishSteerOrbit < 1.5){
+                    if(mouseEvtH){
                         // #2032: 事件航点方向=3D背离向(同单鱼dirWpW, #2018
                         // 视补偿链fishSteerDir2/Z; 旧xy平面z=0同款纵深盲区)
                         vec3 away3H = vec3(fishSteerDir2, fishSteerDirZ);
                         float aL3H = length(away3H);
                         if(aL3H > 1e-3) dirWpH = away3H / aL3H;
-                    } else if(mouseEvtH){
-                        // #2032: 吸引事件航点=朝鼠标3D向(穿掠方向)
-                        vec3 to3H = vec3(fishSteerDir2, fishSteerDirZ);
-                        float tL3H = length(to3H);
-                        if(tL3H > 1e-3) dirWpH = to3H / tL3H;
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + vec3(1e-5));
                     }
@@ -3117,24 +3207,46 @@ void main(){
                     if(cellWp)
                         headWp = bioCellCenter(cellH);
                     float reachRH = max(length(vel) * 0.6, 30.0 * pxS);
-                    if(!cellWp || length(headWp - pos) < reachRH || evtH){
-                        if(bioInGrid){
-                            ivec3 ccH = ivec3(int(myCellBg & 63u),
-                                              int((myCellBg >> 6u) & 63u),
-                                              int((myCellBg >> 12u) & 63u));
-                            float saltH = fract(sin((float(idx + 1u) * 17.13
-                                                     + time * 1.7321) * 43758.5453))
-                                          * 977.0 + seed * 78.233;
-                            // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向/鼠标向)
-                            int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
-                                                     diskWp, evtH ? maxSpdF : 0.0, evtH ? 2.0 : 0.0);
-                            // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
-                            if(!evtH)
-                                bestCell = wpZhabit(bestCell, altF, uBioGridMin, uBioGridMax, saltH);
-                            cellH = bestCell;
-                            p.extra3.x = -(float(bestCell) + 1.0);
-                            headWp = bioCellCenter(bestCell);
+                    if(attOn){
+                        // ★#2033: 夺食四阶段航点状态机(头鱼决策, 成员跟随)
+                        vec2 toMH = vec2(uMouse.x - pos.x,
+                                         uMouse.y - (pos.y * fishViewCe
+                                                     - pos.z * fishViewSe));
+                        float phH = clamp(p.extra3.y, 0.0, 3.0);
+                        float t0H = (p.extra2.w > 0.0 && p.extra2.w <= time + 1.0)
+                                  ? p.extra2.w : 0.0;
+                        float phN, t0N;
+                        int cellAh = attractWpCell(pos, vel, headWp, cellWp, toMH,
+                                                   fishViewCe, fishViewSe, fishO3,
+                                                   seed, time, reachRH, phH, t0H,
+                                                   phN, t0N);
+                        p.extra3.y = phN; p.extra2.w = t0N;
+                        if(cellAh >= 0){
+                            p.extra3.x = -(float(cellAh) + 1.0);
+                            headWp = bioCellCenter(cellAh);
                             cellWp = true;
+                        }
+                    } else {
+                        if(p.extra3.y > 0.5) p.extra3.y = 0.0;   // 失活清态
+                        if(!cellWp || length(headWp - pos) < reachRH || evtH){
+                            if(bioInGrid){
+                                ivec3 ccH = ivec3(int(myCellBg & 63u),
+                                                  int((myCellBg >> 6u) & 63u),
+                                                  int((myCellBg >> 12u) & 63u));
+                                float saltH = fract(sin((float(idx + 1u) * 17.13
+                                                         + time * 1.7321) * 43758.5453))
+                                              * 977.0 + seed * 78.233;
+                                // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
+                                int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
+                                                         diskWp, evtH ? maxSpdF : 0.0, evtH ? 2.0 : 0.0);
+                                // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
+                                if(!evtH)
+                                    bestCell = wpZhabit(bestCell, altF, uBioGridMin, uBioGridMax, saltH);
+                                cellH = bestCell;
+                                p.extra3.x = -(float(bestCell) + 1.0);
+                                headWp = bioCellCenter(bestCell);
+                                cellWp = true;
+                            }
                         }
                     }
                     if(cellWp){
@@ -3644,29 +3756,11 @@ void main(){
                                           uBioGridMin.z, uBioGridMax.z);
                 }
             } else {
-                vec2 curSteer = targetF.xy - pos.xy;
-                float csL = length(curSteer);
-                if(csL > 1.0){
-                    float orbC = fishSteerOrbit - 2.0;
-                    float mixCap = mix(0.88, 0.70, orbC);
-                    vec2 mixD = normalize(mix(curSteer / csL, fishSteerDir2,
-                                              min(fishSteerW * mixCap, mixCap)));
-                    targetF.xy = pos.xy + mixD * max(csL, 400.0 * pxS);
-                    // #2018(风主#9142): z目标同权重偏转向光标射线的世界z分量
-                    // (穿掠/回转纵深感知 — Δ≠0时光标射线斜穿水深); Δ=0时Z≡0
-                    // 不触z目标零回归。
-                    if(abs(fishSteerDirZ) > 1e-4)
-                        targetF.z = mix(targetF.z,
-                                        pos.z + fishSteerDirZ * max(csL, 400.0 * pxS),
-                                        min(fishSteerW * mixCap, mixCap));
-                    // 偏转后目标clamp回域盒±0.92(防域外目标seek持续外拉=边界振荡)
-                    // #2032: z(水深)钳=生物网格全域(鼠标在水面/水底时目标可达,
-                    // 旧boundsExtF×0.92钳中部=鱼冲不到鼠标深度根源)。
-                    targetF.xy = clamp(targetF.xy,
-                                       boundsCnF.xy - boundsExtF.xy * 0.92,
-                                       boundsCnF.xy + boundsExtF.xy * 0.92);
-                    targetF.z = clamp(targetF.z, uBioGridMin.z, uBioGridMax.z);
-                }
+                // #2033(风主#9267钦定"方向变化必须完全由航点决策决定"): 吸引
+                // 连续场目标偏转**废除** — 旧mix把目标方向每帧朝fishSteerDir2
+                // (航向相对场方向)弯折0.70~0.88权重, 转向→航向旋转→场方向
+                // 跟随旋转=正反馈闭环(原地自旋根源)。吸引期目标=航点状态机
+                // 航点(冲鼠标/前方/侧方切向, 世界锚定), 不经本块。
             }
 
         }
@@ -3708,14 +3802,17 @@ void main(){
                 dCruise.y = sign(dCruise.y) * max(abs(dCruise.y), 0.70 * abs(dirW3.y));
             vec3 cruiseDir3F = normalize(vec3(dCruise, 0.0));
             // #1778R3/R6(风主): 鼠标交互转向 — cruiseDir朝期望行进向偏转
-            // (驱离=背离鼠标快速摆尾掉头; 吸引=轨道切向柔和弧线绕行);
+            // (驱离=背离鼠标快速摆尾掉头);
             // 下游targetF/锚速/min前速/wrap全部消费转后的行进向 → 头≡移动
             // 方向恒成立, 驶出影响域后steerW归零自然回正(逆风穿越语义保持)。
             // #1778R9a(风主#8366"垂直阻挡头部逆转疯狂抖动"): ①消亡鱼
             // (life≤0.66)不转向(阻挡消散中cruiseDir仍在转=头部逆转观感)
             // ②驱离转向率8→2.5rad/s(8×steerW0.9=7.2rad/s≈412°/s=自旋级
             // 疯狂回头抖动; 2.5rad/s=143°/s仍是敏捷掉头)
-            if(fishSteerW > 0.001 && life > 0.66){
+            // #2033(风主#9267钦定"方向变化必须完全由航点决策决定"): 吸引
+            // 不再弯折洄游恒向 — 连续场方向为航向相对(自旋反馈风险), 且
+            // 洄游mission语义不为夺食停留; 仅驱离(逃命)保留弯折。
+            if(fishSteerW > 0.001 && fishSteerOrbit < 1.5 && life > 0.66){
                 // #2018(风主#9142): flee含世界z纵深分量((fishSteerDir2,Z)=
                 // 单位3D行进向; Δ=0俯视锚时Z≡0恒等旧vec3(dir2,0)零回归)
                 vec3 flee3 = vec3(fishSteerDir2, fishSteerDirZ);
@@ -3724,9 +3821,7 @@ void main(){
                     flee3 /= flL;
                     float dA = acos(clamp(dot(cruiseDir3F, flee3), -1.0, 1.0));
                     if(dA > 1e-4){
-                        float rateA = mix(2.5 + 2.5 * fishSteerW,
-                                          3.0,
-                                          fishSteerOrbit > 1.5 ? fishSteerOrbit - 2.0 : fishSteerOrbit);
+                        float rateA = 2.5 + 2.5 * fishSteerW;   // #2033: 仅驱离
                         float tA = min(1.0, rateA * fishSteerW * dt / dA);
                         vec3 mixedD = mix(cruiseDir3F, flee3, tA);
                         float mL = length(mixedD);
@@ -4437,6 +4532,10 @@ void main(){
                                        : smoothstep(0.0, arrRF, distF);
                     float paceF = (fishSteerW > 0.001)
                                 ? (0.35 + 0.65 * arriveF) : 1.0;
+                    // #2033: 状态机③绕行相=慢速游(extra3.y>2.5, 期望速度钳
+                    // 0.45× — 减速转弯绕鼠标慢速游2~3秒)
+                    if(fishSteerW > 0.001 && p.extra3.y > 2.5)
+                        paceF = min(paceF, 0.45);
                     vec3 velDesiredF = seekDirF * ((fishSteerW > 0.001)
                                       ? maxSpdF * paceF : paceSp);
                     float vdLenBF = length(velDesiredF);
@@ -4527,7 +4626,9 @@ void main(){
                         // 挡位×固定2秒, 方向=远离威胁, 见航点决策块) — 力级转向
                         // 删除; 仅保留panic状态标记(渲染摆尾/姿态/强化消费)。
                         p.extra2.y = clamp(max(p.extra2.y, urgN), 0.0, 0.98);
-                        if(urgN > 0.5) p.extra2.x = time + 30.0;
+                        // #2033(风主#9267): 小鱼加速逃离后10秒内不再夺食
+                        // (块首L2246门消费 — 吸引fishSteerW清零)
+                        if(urgN > 0.5) p.extra2.x = time + 10.0;
                     }
                 } else if(bioMySlots >= 4 && bioPreyD < 2.0 * bioMyLen){
                     float r8PrevN = p.extra3.w;

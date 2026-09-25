@@ -346,11 +346,11 @@ float getFishSwimHz(int variantIndex) {
 }
 
 float getFishMouseAttract(int variantIndex) {
-    // #1784(风主): 锦鲤=观赏鱼亲人, 绕鼠标游聚+0.3; 其余鱼/鱼群默认-0.2(轻排斥)
-    // — 与getDefaultVfx(Snow).c=-0.2基线配套, 变体切换/恢复默认时按物种表覆盖
-    // (滑条仍可自由调 -1..1)
-    if (variantIndex == 2 || variantIndex == 3 || variantIndex == 7) return 0.30f;
-    return -0.20f;
+    // #2033(风主#9267钦定): 鱼群所有类别鼠标吸引默认=-0.3(轻排斥) —
+    // 统一值, 不再区分锦鲤例外(旧#1784锦鲤fsv2/3/7=+0.3/其余-0.2);
+    // 变体切换/恢复默认时按本表覆盖(滑条仍可自由调-1..1)
+    (void)variantIndex;
+    return -0.30f;
 }
 
 float getFishEmitRate(int variantIndex) {
