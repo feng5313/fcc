@@ -3006,6 +3006,32 @@ void main(){
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
         bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
                     || (bioThreatD < 1e8);
+        // ★#9273(风主): 事件航点时长=逃出影响域所需距离(驱离半径围圈根治)
+        // — 旧固定2s(maxSpdF×2≈180~240px)常小于影响半径, 鱼逃到半径
+        // 边缘即脱靶回归=在驱离半径处围圈。改: 航点距离=当前鱼位到
+        // "影响域外+缓冲"的差额 — 鼠标驱离逃出influenceR+30%; 威胁逃出
+        // 感知圈(max(3×体长,90pxS))+50%; 下限2s保底冲刺段(距离=maxSpdF
+        // ×dur, bioStepWp内换算格数, 60格上限天然钳)。
+        float evtDurW = 2.0;
+        if(evtW){
+            float needPx = 60.0 * pxS;
+            if(bioThreatD < 1e8){
+                needPx += max(3.0 * bioMyLen, 90.0 * pxS) * 1.5
+                        - min(bioThreatD, 1e6);
+            } else {
+                // 鼠标驱离: influenceR与检测端同式(|attract|×imgW/2×0.33
+                // ×uMouseRadiusScale), 鱼距=屏面视线垂距(#2018同式)
+                float imgW_E = uBoundsMax.x - uBoundsMin.x;
+                float inflR_E = abs(fishMouseAttract) * imgW_E * 0.5
+                              * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
+                              * uMouseRadiusScale.x;
+                vec2 toM_E = vec2(uMouse.x - pos.x,
+                                  uMouse.y - (pos.y * fishViewCe
+                                              - pos.z * fishViewSe));
+                needPx += inflR_E * 1.3 - length(toM_E);
+            }
+            evtDurW = max(needPx / max(maxSpdF, 1.0), 2.0);
+        }
         vec3 dirWpW = vel;
         if(fishSteerW > 0.001 && fishSteerOrbit < 1.5){
             // #2032: 事件航点方向=3D背离向(#2018视补偿链fishSteerDir2/Z,
@@ -3020,7 +3046,10 @@ void main(){
         // 每鱼独立四阶段夺食航点状态机(冲鼠标→越过头→绕行→循环)+单鱼
         // arrive-seek速度节奏, 不跟头鱼/不占群档/无编队锚点; 吸引结束后
         // 自动恢复群游(头鱼槽不释放, 成员靠近头鱼即重新入群)。
-        if(!isSchool || attOn){
+        // ★#9272(风主): 逃离(evtW=鼠标驱离/捕食者威胁)同样脱群直到逃离
+        // 结束 — 走单鱼事件航点决策(最高速度档, 方向=背离鼠标/威胁,
+        // 逐帧重决策), 不跟头鱼不占群档; 逃离结束自动恢复群游(同上)。
+        if(!isSchool || attOn || evtW){
             // #9226(风主): 航点决策 — 目标=航点本身(逐帧seek朝航点), 到达后
             // 重新决策; 无3~6s时间窗口、无航向锁定。转向由seek朝航点自然
             // 产生(航点=速度×3~6s距离的长航段, 换点即长程自然转向)。
@@ -3063,7 +3092,7 @@ void main(){
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
                         int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
-                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? 2.0 : 0.0);
+                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0);
                         // #2032: 事件航点z=方向步进承载(朝鼠标/背离深度不被随机
                         // 稀释); 常规航点z=习性全域抽取
                         if(!evtW)
@@ -3272,13 +3301,13 @@ void main(){
                                               * 977.0 + seed * 78.233;
                                 // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
                                 int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
-                                                         diskWp, evtH ? maxSpdF : 0.0, evtH ? 2.0 : 0.0);
+                                                         diskWp, evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0);
                                 // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
                                 if(!evtH)
                                     bestCell = wpZhabit(bestCell, altF, uBioGridMin, uBioGridMax, saltH);
                                 // ★#9269(风主): 航点6邻格有同类 → 向前延伸重决策
                                 bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                              evtH ? maxSpdF : 0.0, evtH ? 2.0 : 0.0,
+                                                              evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
                                                               bioSpecies, idx + 1u, pos, boundsCnF,
                                                               boundsExtF, diskWp, altF);
                                 cellH = bestCell;
@@ -3331,11 +3360,11 @@ void main(){
                                                      * 977.0 + seed * 78.233;
                                         int pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
                                                                boundsExtF, diskWp,
-                                                               evtW ? maxSpdF : 0.0, evtW ? 2.0 : 0.0);
+                                                               evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0);
                                         if(!evtW)
                                             pickJ2 = wpZhabit(pickJ2, altF, uBioGridMin, uBioGridMax, saltJ2);
                                         pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
-                                                                    evtW ? maxSpdF : 0.0, evtW ? 2.0 : 0.0,
+                                                                    evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                     bioSpecies, idx + 1u, pos, boundsCnF,
                                                                     boundsExtF, diskWp, altF);
                                         p.extra3.x = -(float(pickJ2) + 1.0);
@@ -3385,7 +3414,7 @@ void main(){
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
                         int pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? 2.0 : 0.0);
+                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0);
                         // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
                         if(!evtW)
                             pickL = wpZhabit(pickL, altF, uBioGridMin, uBioGridMax, saltL);
@@ -4545,7 +4574,9 @@ void main(){
                 float vlBF = length(vel);
                 // #9270(风主): 夺食全过程脱离群游 — attOn走单鱼arrive-seek
                 // (夺食四阶段速度节奏: 冲刺/前冲/绕行0.45×慢速游/掉头减速)
-                if(isSchool && !attOn){
+                // #9272(风主): 逃离(evtW)同走单鱼arrive-seek — 逃离速度节奏
+                // (威胁升档tierSp=6.0+maxSpdF×1.35urg强化)不被群档压制
+                if(isSchool && !attOn && !evtW){
                     // #1955 v21b(风主#8989"出水鱼没有立刻回归"根治): 群游成员
                     // 出水→期望速度=**全速直指场最近深水点**(z=0) — 旧"锚速+
                     // 1.6×槽位恢复"=比例控制器, 近距槽位/慢锚期velDes仅6~22px/s
@@ -4728,7 +4759,8 @@ void main(){
             // 群游追赶力(方向部分; 模带匹配在积分后)
             // #9270: attOn夺食期跳过 — schoolHeadPos/anchorVelF未维护(群游
             // 决策链已旁路), 朝其加速=朝原点假目标拉扯
-            if(isSchool && !attOn && life > 0.7 && schoolPace > 1.0){
+            // #9272: 逃离(evtW)同跳过(脱群直到逃离结束)
+            if(isSchool && !attOn && !evtW && life > 0.7 && schoolPace > 1.0){
                 if(schoolAmHead){
                     float sHdL = length(vel);
                     if(sHdL <= 1.0 && length(anchorVelF) > 1.0)
