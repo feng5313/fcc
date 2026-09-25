@@ -104,6 +104,10 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
     float swayE4 = 0.85;
     if(emIdV >= 0 && emIdV < uEmitterWindCount)
         swayE4 = clamp(emitters[emIdV].velParams.y, 0.0, 1.5) * 0.85;
+    // #2034: 补引擎#2019(风主#9150)摆尾幅度减半×0.5 — 统一化外置时未同步,
+    // 逆还原体波2×过减=窗判定坐标残留±半幅呼吸(违背#8774二改"窗口判定与
+    // 形变分离"); 同步后xWin4=zWin4=弯前原位精确。
+    swayE4 *= 0.5;
     float pedT4 = clamp((0.118358 - zLo) / zSp, 0.0, 1.0);
     float tT4 = clamp((opos.z - zLo) / zSp, 0.0, 1.0);
     float tGn4 = max(0.0, (tT4 - pedT4) / max(1.0 - pedT4, 1e-3));
@@ -125,6 +129,61 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
     float cbW4 = cos(thW4), sbW4 = sin(thW4);
     float zWin4 = zLo + sbW4 * xRaw4 + cbW4 * dzW4;
     float xWin4 = cbW4 * xRaw4 - sbW4 * dzW4;
+    // --- ③ 胸鳍拍动(#2034回归修复, 风主#9268"胸鳍摆动失效"): 统一化(eddfdb5)
+    //     把本扩展per物种胸鳍块移交引擎硬编码窗 — 窗系数=内置霓虹脂鲤标定
+    //     (pectZ[-0.130,-0.078]/rootT0.0418/低位y窗y<-0.018), 对36物种fbx实际
+    //     鳍几何大量脱靶(dims实测: pectZ跨[-0.151,+0.002]/pectX0.043~0.144/
+    //     鳍y中心-0.05~0 → 窄体型种x窗全灭/高位鳍种y窗全灭)。引擎侧已门控为
+    //     仅内置mesh生效, 本块恢复per物种窗口拍动: 窗/频率/幅度全取物种标定
+    //     (aP1=computeAnim活体AABB, aP0.z=pectHz, aP2.w=soft柔软度), 旋转结构
+    //     与引擎内置鱼同构(绕Y前后划+绕Z×0.55上下拍+fold加速贴身+法线同步);
+    //     窗判定用逆还原弯前原位xWin4/zWin4(#8774二改铁律)。 ---
+    if(aP1.x < 500.0){
+        float pxT = max(aP1.z, 1e-4);
+        float rootT = min(aP2.y * 1.05 + 0.004, 0.80 * pxT);
+        float zwT = smoothstep(aP1.x - 0.009, aP1.x + 0.009, zWin4)
+                  * (1.0 - smoothstep(aP1.y - 0.009, aP1.y + 0.009, zWin4));
+        float xwT = smoothstep(rootT, rootT + 0.06 * pxT, abs(xWin4));
+        float finW = zwT * xwT;
+        if(finW > 0.001){
+            float sideT = (xWin4 >= 0.0) ? 1.0 : -1.0;
+            float foldT = smoothstep(0.55, 1.45, beatET);   // 加速贴身
+            // 物种胸鳍Hz(pectHz/swimHz钳≥1)+左右反相(交替划水)
+            float flT = sin(ph0T * max(aP0.z / max(effHzV, 0.1), 1.0)
+                            + (sideT > 0.0 ? 0.0 : 3.14159));
+            // 幅度: soft插值(0=刚鳍小摆1=柔鳍大摆)×速度包络×冲刺贴身衰减
+            // ×2(#2034风主钦定: 胸鳍摆动幅度×2, 与引擎内置鱼群2.4同源)
+            float pectAmpV = mix(0.26, 0.55, clamp(aP2.w, 0.0, 1.0)) * 2.4;
+            float ampPT = pectAmpV * (0.34 + 0.46 * envT)
+                        * mix(1.0, 0.22, foldT);
+            float aR = flT * ampPT;
+            float cxC = sideT * rootT;          // 鳍根关节=体侧外缘
+            float czC = (aP1.x + aP1.y) * 0.5;  // 鳍窗z中心
+            // 绕Y前后划(俯视可见) + 绕Z上下拍(侧视可见); 根关节y=体轴
+            float cY = cos(aR), sY = sin(aR);
+            float dx = mpos.x - cxC;
+            float dz = mpos.z - czC;
+            float x1 = cY * dx + sY * dz;
+            float z1 = -sY * dx + cY * dz;
+            float aZ = aR * 0.55;
+            float cZ = cos(aZ), sZ = sin(aZ);
+            float py2 = mpos.y;
+            float x2 = cZ * x1 - sZ * py2;
+            float y2 = sZ * x1 + cZ * py2;
+            float foldK = 1.0 - 0.55 * foldT;   // 加速贴身: x向体轴压缩
+            mpos.x = mix(mpos.x, cxC + x2 * foldK, finW);
+            mpos.y = mix(mpos.y, y2, finW);
+            mpos.z = mix(mpos.z, z1 + czC, finW);
+            // 法线同步(绕Y aR后绕Z aZ按finW混合): 旋转不改法线=垂直屏幕时
+            // 剔除误判=鳍面缺色穿模(引擎内置鱼同款)
+            float pnx1 = cY * mnor.x + sY * mnor.z;
+            float pnz1 = -sY * mnor.x + cY * mnor.z;
+            float pnx2 = cZ * pnx1 - sZ * mnor.y;
+            float pny2 = sZ * pnx1 + cZ * mnor.y;
+            mnor = normalize(mix(mnor, vec3(pnx2, pny2, pnz1), finW));
+            mnorTrue = normalize(mix(mnorTrue, vec3(pnx2, pny2, pnz1), finW));
+        }
+    }
     // --- ④ 膜窗(#8774五/六/八改): 判定一律zWin4/xWin4/opos.y(弯前原位)。
     //     wTop=背鳍窗(z前段0.34→0.62渐入=神仙前部硬鳍条区不摆, 尾柄前止);
     //     wBot=腹[0.28,0.46]+臀[0.56,尾]双窗; wCau=尾柄以远全y带尾膜窗
@@ -265,6 +324,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         int emW = int(particleData[base+21]);
         if(emW >= 0 && emW < uEmitterWindCount)
             swayW = clamp(emitters[emW].velParams.y, 0.0, 1.5) * 0.85;
+        swayW *= 0.5;   // #2034: 引擎#2019摆尾幅度减半同步(眼窗逆还原同源)
         float kW = mix(3.20, 3.80, burstW);
         float tVx = clamp((opos.z - zLoW) / zSpW, 0.0, 1.0);
         float ampVx = (0.008 + (aTailW - 0.008) * pow(max(tVx, 1e-4), ampPowW))

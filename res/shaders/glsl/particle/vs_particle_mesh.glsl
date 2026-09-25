@@ -708,7 +708,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float sx = fsA.x, sy = fsA.y, sz = fsA.z;
             // soft 0.90, 标定sway 0.85. 内置面板vfxB默认0.60; 鱼缸用发射器vfxB(1=标定).
             float softV = 0.90;
-            float pectAmpV = mix(0.26, 0.55, softV) * 1.2;
+            // #2034(风主钦定): 胸鳍摆动幅度×2 — 1.2→2.4
+            float pectAmpV = mix(0.26, 0.55, softV) * 2.4;
             float effSwayV = min(clamp(uTypeVfx[6].y, 0.0, 1.5) * (0.85 / 0.60), 1.50);
             if(rawFish){
                 effSwayV = 0.85;
@@ -761,7 +762,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                             * effort * (effSwayV / 0.85);
                 float dxdzT = cos(phT) * dPhT * ampT + sin(phT) * dAmpT;
                 mnor = normalize(vec3(mnor.x, mnor.y, mnor.z - mnor.x * dxdzT));
-                // 胸鳍: 体侧外伸的低位鳍, 绕鳍根拍. 窗用变形前坐标
+                // 胸鳍: 体侧外伸的低位鳍, 绕鳍根拍. 窗用变形前坐标.
+                // #2034(风主#9268): 窗口系数=内置霓虹脂鲤单chunk mesh标定, 仅对
+                // meshInfo.w==0生效 — 鱼缸uvRaw(36物种fbx)鳍几何千差万别
+                // (pectZ跨[-0.151,+0.002]/pectX0.043~0.144/鳍y中心-0.05~0),
+                // 硬编码窗大量脱靶=胸鳍摆动失效; uvRaw的per物种窗口拍动由
+                // fish.lua注入vs_type_deform承载(tankAnim aP1=活体AABB标定)。
+                if(meshInfo[ti].w == 0){
                 float pectZ0 = -0.130 * sz;
                 float pectZ1 = -0.078 * sz;
                 float bodyHW = 0.036 * sx;
@@ -805,6 +812,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                     vec3 pnP = mix(mnor, vec3(pnx2, pny2, pnz1), finW);
                     mnor = normalize(pnP);
                 }
+                }   // #2034: pect gate end (built-in mesh only)
             }
             mnorTrue = mnor;
             // 转弯弯曲: roll=CS写入的体轴弧角(κ×体长, 钳±0.95), 头端不动
