@@ -3384,12 +3384,10 @@ void main(){
                                 // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
                                 if(!evtH)
                                     bestCell = wpZhabit(bestCell, altF, uBioGridMin, uBioGridMax, saltH);
-                                // ★#9269(风主): 航点6邻格有同类 → 向前延伸重决策
-                                bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                              evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                              bioSpecies, idx + 1u, pos, boundsCnF,
-                                                              boundsExtF, diskWp, altF);
-                                // ★#9275: 常规航点避驱离圈(避让同类延伸后兜底)
+                                // #9279(风主): 去除头鱼6邻格同类避让前伸(wpAvoidSameSpecies)
+                                // — 群游常态航点周边有鱼, 每次决策前伸2格×4次=头鱼
+                                // 航点被持续推远=头鱼恒冲群前("总是有一条鱼冲到前面"根因)。
+                                // ★#9275: 常规航点避驱离圈(2R外)保留。
                                 if(!evtH)
                                     bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
                                                             fishViewCe, fishViewSe, pxS);
@@ -3407,12 +3405,15 @@ void main(){
                 } else if(headOk && length(vel) < schoolFloor){
                     // 低于群游下限=落群: 不跟邻居, 加速追赶群去向。
                     // #9277(风主): 目标=头鱼航点(旧=头鱼当前位置, 追移动
-                    // 靶永远追不上; 航点=汇合点); evtW逃离时schoolHeadWp
-                    // 未填(读取门!evtW)→回退头鱼当前位置(追赶群体)。
+                    // 靶永远追不上; 航点=汇合点)。
+                    // #9278(风主): 自己被驱离 → 背离远点(驱离必须对
+                    // 所有鱼生效, 头鱼位置可能在圈边=无效)。
                     schoolJoin = false;
                     schoolToHead = true;
                     goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
                           ? schoolHeadWp : schoolHeadPos;
+                    if(fishSteerW > 0.001 && fishSteerOrbit < 1.5)
+                        goalP = pos + dirWpW * max(maxSpdF * evtDurW, 200.0);
                     haveGoal = true;
                 } else if(headOk && nJ > 0){
                     // 入群: 目标=头鱼航点(逐帧跟随, seek自然转向; 无航向锁定)
@@ -3450,10 +3451,7 @@ void main(){
                                                                evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0);
                                         if(!evtW)
                                             pickJ2 = wpZhabit(pickJ2, altF, uBioGridMin, uBioGridMax, saltJ2);
-                                        pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
-                                                                    evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                                                    bioSpecies, idx + 1u, pos, boundsCnF,
-                                                                    boundsExtF, diskWp, altF);
+                                        // #9279: 同类避让前伸已去除(头鱼恒冲群前根因)
                                         // ★#9275: 常规航点避驱离圈
                                         if(!evtW)
                                             pickJ2 = wpAvoidMouse(pickJ2, fishMouseAttract,
@@ -3470,8 +3468,19 @@ void main(){
                                     }
                                 }
                                 if(!takeOver){
+                                    // ★#9278(风主): 成员自己被驱离(圈内
+                                    // fishSteerW>0) → 目标=自己的背离远点
+                                    // (evtDurW同款2R距离) — 头鱼在圈外时
+                                    // evtH=false其航点不在逃逸向, 傻跟=
+                                    // 驱离对成员无效; 各自背离向≈同向
+                                    // (背离同一鼠标)=群方向一致不散。
+                                    if(fishSteerW > 0.001 && fishSteerOrbit < 1.5){
+                                        float needPx8 = max(maxSpdF * evtDurW, 200.0);
+                                        goalP = pos + dirWpW * needPx8;
+                                    } else {
+                                        goalP = wpH;
+                                    }
                                     p.extra3.x = hqF.extra3.x;
-                                    goalP = wpH;
                                     haveGoal = true;
                                     gotH = true;
                                 }
@@ -3485,12 +3494,14 @@ void main(){
                     }
                 } else if(headOk){
                     // 未入群: 目标=头鱼航点(每帧更新)。
-                    // #9277(风主): 旧=头鱼当前位置(追移动靶); evtW逃离时
-                    // 回退头鱼当前位置。
+                    // #9277(风主): 旧=头鱼当前位置(追移动靶)。
+                    // #9278(风主): 自己被驱离 → 背离远点。
                     schoolJoin = false;
                     schoolToHead = true;
                     goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
                           ? schoolHeadWp : schoolHeadPos;
+                    if(fishSteerW > 0.001 && fishSteerOrbit < 1.5)
+                        goalP = pos + dirWpW * max(maxSpdF * evtDurW, 200.0);
                     haveGoal = true;
                 } else if(uBioGrid.x > 0.5 && bioInGrid){
                     // 本物种暂无头鱼(换届竞争帧): 自选航点巡游, 不站桩.
