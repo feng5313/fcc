@@ -33,7 +33,10 @@ layout(std430, binding = 2) coherent buffer Counters {
     uint bioBlocked;   // [84] #1915: 满格移动拒绝数(滑动/回退)
     uint bioEaten;     // [85] #1915: 被捕食消亡数(生态循环指标)
     uint bioSlotsPeak; // [86] #8832: 当前帧最大单鱼占用格数(atomicMax, 大鱼分段占用指标)
-    uint schoolHead;   // [87] (废弃, 保留兼容)旧全局头鱼槽. 现用[88..]每物种槽.
+    uint schoolDisband;  // [87] #9274(风主): 解散截止(uint秒, 0/过期=无) —
+                         // 复用废弃旧全局头鱼槽. 头鱼速度低于脱群阈值时
+                         // 解散全群(槽清零), 冷却期内禁止头鱼选举(不组群),
+                         // 各鱼自巡游; 到期自动重建. 多物种共用(全局冷却).
     // [88..133] 每物种头鱼槽x46: 高11位=换届序号, 低21位=粒子idx+1. 0=无.
     // 槽号=物种: 内置0..9, 动态10..45(=speciesQ-246). 全0=该物种无头鱼.
     uint schoolHeads[46];
@@ -3180,8 +3183,12 @@ void main(){
                 bool stale = slotAlive && !speciesOk;   // 槽被异种占据: 无条件夺回
                 if(!headOk && (!slotAlive || expired || stale)){
                     // 有同伴时旧头鱼不连任. 只剩自己才续任.
+                    // #9274: 解散冷却期内禁止选举(3秒不组群); 到期槽仍空
+                    // → 本门放行, 自然重建头鱼.
+                    bool disbandCool = (schoolDisband > 0u)
+                                       && (uint(time) < schoolDisband);
                     bool outgoing = (hid == idx + 1u);
-                    if(!outgoing || bioNSame < 1){
+                    if(!disbandCool && (!outgoing || bioNSame < 1)){
                         uint mine = (termNow << 21) | (idx + 1u);
                         atomicCompSwap(schoolHeads[shSlot], curH, mine);
                     }
@@ -3209,6 +3216,18 @@ void main(){
                             }
                         }
                     }
+                }
+                // ★#9274(风主): 头鱼速度低于脱群阈值(schoolFloor) → 解散鱼群
+                // — 清头鱼槽(全员当帧转无头鱼分支: 自选航点+群游速度巡游)
+                // +3秒组群冷却(schoolDisband=截止秒, 冷却期内选举禁止).
+                // 全员同读槽头鱼速度→一致检测; CAS清槽多鱼并发仅首者胜
+                // (余no-op无害). 头鱼受阻减速(满格/岸线)即失领航能力,
+                // 解散各自疏散后3秒再重组.
+                if(headOk && length(schoolHeadVel) < schoolFloor){
+                    atomicMax(schoolDisband, uint(time + 3.0));
+                    atomicCompSwap(schoolHeads[shSlot], curH, 0u);
+                    headOk = false;
+                    schoolHaveHead = false;
                 }
                 } // shSlot >= 0
                 amHead = headOk && (hid == idx + 1u);
