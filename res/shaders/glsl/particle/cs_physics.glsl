@@ -4813,19 +4813,7 @@ void main(){
                     float emaYawF = atan(emaSF, emaCF);
                     float dYawEF = mod(yawRawF - emaYawF + 3.14159265,
                                        6.2831853) - 3.14159265;
-                    // ★#9201: 显示朝向单帧角步钳 — 低帧率(GPU竞争双4K实例
-                    // 实测4fps)下dt×5.5≥1=EMA一步透传, 换向/trust门开恢复时
-                    // 头朝向单帧跳130~178°(track_base20基线: 50帧/12s实测
-                    // 73尖峰, conf=0.85高速带也有5条); 钳步=鱼体转速生物惯性:
-                    // 60fps: 40°/帧(2400°/s≥C-start 0.1s×180°=1800°/s不受损);
-                    // 4fps: 72°/帧连续大步(178°分3帧=连续转身观感, 零瞬跳);
-                    // 小步τ=dt×16(0.0625s)转弯跟随, 大角差钳步限内快速追平
-                    // ★#2029(风主#9236): 20.944→41.888(2400°/s)+dt×8→dt×16 —
-                    // 转弯速度×2(耗时减半)配套: 头部EMA钳步/跟随率同步×2
-                    float maxStepF = clamp(41.888 * dt, 0.10, 1.25);
-                    float stepYawF = clamp(dYawEF * min(1.0, dt * 16.0) * trustF,
-                                           -maxStepF, maxStepF);
-                    emaYawF += stepYawF;
+                    emaYawF += dYawEF * min(1.0, dt * 5.5) * trustF;
                     emaCF = cos(emaYawF);
                     emaSF = sin(emaYawF);
                 }
@@ -4987,13 +4975,7 @@ void main(){
                 float kPitE2 = (abs(pitchTgtE - pitchPrevE) > 0.15) ? 6.7 : 2.5;
                 if(fishSteerW > 0.001 && fishSteerOrbit < 1.5)
                     kPitE2 = max(kPitE2, 16.0);
-                // #9201: 俯仰单帧角步钳(同heading EMA V1) — 低帧率dt×kPitE2≥1
-                // 一步透传, 换向窗口全群俯仰单帧8~20°跳(基线t=8.96实测8鱼同步);
-                // 60fps: 10°/帧(600°/s生物俯仰上限, 驱离快充τ0.06s不受损);
-                // 4fps: 40°/帧连续
-                float dPitF = (pitchTgtE - pitchPrevE) * min(1.0, dt * kPitE2);
-                float maxPitF = clamp(10.472 * dt, 0.05, 0.70);
-                pitchPrevE += clamp(dPitF, -maxPitF, maxPitF);
+                pitchPrevE += (pitchTgtE - pitchPrevE) * min(1.0, dt * kPitE2);
                 pitchPrevE = clamp(pitchPrevE, -1.30, 1.30);
                 // R8c: 软死区校准(风主"只会完全水平活动"纠正) — R8b死区(3.4°~
                 // 10.3°)过宽把行为级俯仰也灭了。EMA后残余噪声(±30px/s高频
