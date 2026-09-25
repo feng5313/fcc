@@ -2270,7 +2270,9 @@ void renderFrame() {
             ImVec2(tp.x + boxW, tp.y + boxH),
             IM_COL32(0, 0, 0, (int)(128 * alpha)), 8.0f);
         fgdl->AddText(ImVec2(tp.x + padX, tp.y + padY),
-            IM_COL32(79, 195, 247, (int)(255 * alpha)), v.toastText.c_str());
+            (v.toastColor & ~IM_COL32_A_MASK) |   // #2036: 字体色(成功绿/失败橙)
+                IM_COL32(0, 0, 0, (int)(255 * alpha)),
+            v.toastText.c_str());
     }
 
     // Toast 过期后清空文本，触发 updateWindowHitRegion 移除 Toast 区域

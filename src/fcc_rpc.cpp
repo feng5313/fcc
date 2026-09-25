@@ -319,7 +319,8 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         // — ext/lua重跑生成代码经'toast'字段传入, 编程调用不传则不弹)
         std::string toast = args.value("toast", "");
         if (!toast.empty())
-            g_viewer.showToast(std::string(_("重载失败")) + ": " + toast, 6.0);
+            g_viewer.showToast(std::string(_("重载失败")) + ": " + toast,
+                               6.0, kToastColReloadFail);   // #2036: 失败橙
         out["ok"] = true;
         return true;
     }
@@ -336,7 +337,8 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         bool appended = hotreload::reportInfo(title, text);
         if (args.value("toast", false))
             g_viewer.showToast(std::string(_("已重载")) +
-                               (label.empty() ? "" : ": " + label), 3.0);
+                               (label.empty() ? "" : ": " + label),
+                               3.0, kToastColReloadOk);   // #2036: 成功绿
         out["ok"] = true;
         out["appended"] = appended;
         return true;

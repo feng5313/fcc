@@ -251,7 +251,8 @@ void cycleDone(unsigned long long seq) {
                  text.c_str());
         return;
     }
-    g_viewer.showToast(text, dur);
+    g_viewer.showToast(text, dur,
+                       failed ? kToastColReloadFail : kToastColReloadOk);  // #2036
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
     // #8986(风主): 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
     // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
@@ -499,7 +500,7 @@ void dispatchGroups(const std::vector<std::string>& files,
     unsigned long long seq = cycleBegin(label, n, injectOnly);
     if (n == 0) {   // 仅自动重建组: version已bump, 下帧ensureShaders生效
         if (!injectOnly) {
-            g_viewer.showToast("已重载: " + label, 3.0);
+            g_viewer.showToast("已重载: " + label, 3.0, kToastColReloadOk);  // #2036
             dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
         }
         return;
@@ -916,7 +917,7 @@ static void onFpkMapChanged() {
     std::vector<std::string> files, groups;
     if (shaderMgr::forcePoll(files, groups) == 1)
         dispatchGroups(files, groups);
-    g_viewer.showToast(_("已重载: 资源包"), 3.0);
+    g_viewer.showToast(_("已重载: 资源包"), 3.0, kToastColReloadOk);  // #2036
 }
 
 static void forceScanAll(double now) {

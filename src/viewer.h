@@ -23,6 +23,12 @@ constexpr float kInfoBarTopEdgeH = 8.0f;
 // 信息栏本体高度(像素)：信息栏已显示时鼠标悬停其上保持显示的判定高度。
 constexpr float kInfoBarH = 32.0f;
 
+// #2036(风主): toast字体色 — 默认蓝(信息); 热重载成功绿/失败橙
+// (Material 300系列, 与原蓝LightBlue300同系, 黑底可读)。RGBA打包同IM_COL32。
+constexpr ImU32 kToastColDefault    = IM_COL32(79, 195, 247, 255);   // 蓝
+constexpr ImU32 kToastColReloadOk   = IM_COL32(129, 199, 132, 255);  // 绿
+constexpr ImU32 kToastColReloadFail = IM_COL32(255, 183, 77, 255);   // 橙
+
 struct ViewerState {
     // 图像列表
     ImageList images;
@@ -93,6 +99,7 @@ struct ViewerState {
     std::string toastText;
     double toastHideTime = 0;
     float toastX = 0, toastY = 0;  // toast弹出时的鼠标位置快照
+    ImU32 toastColor = kToastColDefault;   // #2036: 字体色(成功绿/失败橙)
 
     // 退出标志
     bool shouldExit = false;
@@ -375,13 +382,16 @@ struct ViewerState {
         toastHideTime = currentTime + g_config.toastDuration;
         toastX = lastMouseX;
         toastY = lastMouseY;
+        toastColor = kToastColDefault;   // #2036: 每次重置, 防上次带色残留
         needsUpdate = true;
     }
-    void showToast(const std::string& text, double duration) {
+    void showToast(const std::string& text, double duration,
+                   ImU32 color = kToastColDefault) {   // #2036: 颜色参数
         toastText = text;
         toastHideTime = currentTime + duration;
         toastX = lastMouseX;
         toastY = lastMouseY;
+        toastColor = color;
         needsUpdate = true;
     }
 
