@@ -42,6 +42,13 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         szLive = emitters[emIdV].lifeParams.z;
     size = aP2.z * (0.86 + 0.28 * fract(seedN * 7.31))
          * clamp(szLive / 10.0, 0.0, 15.0);
+    // ★#2034鳍掩码通道(尾鳍穿模根治): vMeshPos对uvRaw(w==1)本未初始化(引擎
+    // 仅内置w==0赋值; FS消费端isBodyU/fsv==2门控=零冲突) — 挪用为鱼缸鱼的
+    // 鳍域哨兵: 鳍域顶点(③胸/③b腹/④背腹尾膜/⑥须/⑥b丝)vMeshPos.z+10;
+    // FS深背面剔除对鳍域豁免(内置鱼isBodyU"鳍尾永不剔"同语义) — 转弯bend
+    // 0.95rad(54°)+摆尾波斜率叠加后鳍面法线n·toCam可达-0.81~-0.99, -0.75
+    // 阈值误剔弯曲鳍朝相机的凹面(法线背向)=零色+写深挡住后方凸面=穿模洞。
+    vMeshPos = mpos;
     // 摆尾/胸鳍/转弯弯曲(①③)在鱼群VS(引擎统一承载); 本注入点保留④鳍膜
     // 流波(#2017恢复, 消费引擎同源体波量)/⑤眼/⑥须/⑥b丝用的相位和包络.
     // ⓪c per-emitter vfxB摆尾幅度(乘法语义, 1.0=物种标定)/vfxA锁定Hz
@@ -147,6 +154,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         float xwT = smoothstep(rootT, rootT + 0.06 * pxT, abs(xWin4));
         float finW = zwT * xwT;
         if(finW > 0.001){
+            vMeshPos.z += 10.0;   // #2034鳍哨兵(FS剔除豁免)
             float sideT = (xWin4 >= 0.0) ? 1.0 : -1.0;
             float foldT = smoothstep(0.55, 1.45, beatET);   // 加速贴身
             // 物种胸鳍Hz(pectHz/swimHz钳≥1)+左右反相(交替划水)
@@ -207,6 +215,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         float outP3 = smoothstep(aP4.y + 0.004, aP4.y - 0.012, opos.y);
         float finP3 = zwP3 * xwP3 * outP3;
         if(finP3 > 0.001){
+            vMeshPos.z += 10.0;   // #2034鳍哨兵(FS剔除豁免)
             float sideP3 = (xWin4 >= 0.0) ? 1.0 : -1.0;
             float foldP3 = smoothstep(0.55, 1.45, beatET);   // 加速贴身
             float flP3 = sin(ph0T * max(aP0.z / max(effHzV, 0.1), 1.0)
@@ -270,6 +279,8 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
     float cauD4 = smoothstep(aP0.w - 0.03 * zSp, aP0.w + 0.02 * zSp, zWin4);
     float wCau = cauD4;
     wBot *= 1.0 - cauD4;
+    if(wTop > 0.05 || wBot > 0.05 || wCau > 0.05)
+        vMeshPos.z += 10.0;   // #2034鳍哨兵: 背/腹/尾膜域(FS剔除豁免)
     // 展向坐标sFin: 背/腹离体轮廓距离与尾区z超出距max融合(鳍条方向两语
     // 义); 体内sFin=0=鳍根段固着零摆(rootCone²)。
     float sFin = max(max(max(opos.y - topY4, 0.0),
@@ -441,6 +452,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
                          0.0, 1.0);              // 须根0→须尖1
         float wB = zwB * ywB * (0.15 + 0.85 * tB * tB);
         if(wB > 0.001){
+            vMeshPos.z += 10.0;   // #2034鳍哨兵: 须域(FS剔除豁免)
             float sideB = (opos.x >= 0.0) ? 1.0 : -1.0;
             float phB = phSlowT * 0.45 * (1.0 + 0.06 * sideB)
                       - tB * 1.4 + sideB * 1.6;
@@ -482,6 +494,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
         float outF2 = smoothstep(aP4.y + 0.004, aP4.y - 0.012, opos.y);
         float wF2 = zwF2 * ywF2 * xwF2 * outF2;
         if(wF2 > 0.001){
+            vMeshPos.z += 10.0;   // #2034鳍哨兵: 长腹丝域(FS剔除豁免)
             float sideF2 = (xWin4 >= 0.0) ? 1.0 : -1.0;
             float tF2 = clamp((zWin4 - aP5.z) / max(aP5.w - aP5.z, 1e-3),
                               0.0, 1.0);          // 根0→尖1(丝斜置≈z分数)

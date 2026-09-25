@@ -92,7 +92,13 @@ if(vType == 6u && vTexIdx >= __TB__ && vTexIdx < __TB__ + __NV__){
     // ★深背面剔除=零颜色+保留深度写入(非discard): 鱼pass真z-test写深度下
     // discard连深度一起丢→深度洞→垂直屏幕+弯曲时对面段内面暴露=穿模;
     // premultiplied(src=0)零色不污染颜色, 深度照写, 自遮挡语义完整
-    if(dot(normalize(vNormalTrueVS), toCamF) < -0.75){
+    // ★#2034鳍域豁免(风主"垂直屏幕摆尾时尾鳍穿模"): 转弯bend 0.95rad(54°)+
+    // 摆尾波斜率叠加后鳍面法线n·toCam可达-0.81~-0.99, -0.75阈值误剔弯曲鳍
+    // 朝相机的凹面(法线背向相机)=零色+写深挡住后方凸面=尾鳍穿模洞 —
+    // VS注入对鳍域顶点vMeshPos.z+10哨兵(该通道uvRaw本未初始化, 挪用零冲突),
+    // 鳍域永不剔(内置鱼isBodyU"鳍尾永不剔"同语义), 身体深背面剔除保留。
+    if(vMeshPos.z < 5.0 &&
+       dot(normalize(vNormalTrueVS), toCamF) < -0.75){
         fragColor = vec4(0.0);
         return;
     }
