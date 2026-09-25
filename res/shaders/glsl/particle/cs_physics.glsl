@@ -3016,6 +3016,11 @@ void main(){
         // 群均值快=领跑越甩越远; 全群(头鱼/成员/落群判定/模带匹配)同
         // 速基准, wobSp 个体差只留给非群游场景(单鱼/事件期行为力)。
         float schoolPace = baseNow * 3.0;
+        // ★#9280(风主): 入群即更新速度 — isSchool巡游档(tierSp=3.0)期望
+        // 速度paceSp(seek velDes/模钳上限消费)也统一到schoolPace; 威胁
+        // 6.0档保留(逃命加速)。
+        if(isSchool && tierSp < 5.0)
+            paceSp = schoolPace;
         float schoolFloor = schoolPace * 0.30;
         float diskWp = 0.0;
         if(fishModeF == 4){
@@ -5460,6 +5465,10 @@ void main(){
                         schoolJoin = false;
                     } else if(sNow > 0.5 && sNow < fleeSp){
                         vel *= fleeSp / sNow;       // 模带匹配(方向保留)
+                    } else if(sNow > fleeSp * 1.05 && !fleeOn){
+                        // #9280(风主): 过快余速压回群速(事件冲刺残留
+                        // 2.2×maxSpdF在回归群游后立即归位; 5%死带防抖)
+                        vel *= fleeSp / sNow;
                     }
                 }
             }
