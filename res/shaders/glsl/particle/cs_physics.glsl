@@ -2419,6 +2419,7 @@ void main(){
         vec3  schoolHeadPos = vec3(0.0);
         vec3  schoolHeadVel = vec3(0.0);
         bool  schoolHaveHead = false;
+        vec3  schoolHeadWp = vec3(0.0);                 // #9277: 头鱼航点世界坐标(落群/追赶目标源; 0=无效)
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
         // #1873R3 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —
         // 统一fsv=9 与VS端(动态槽段→clamp(texIdx-62,0,9)=9)及前轮type6动态槽
@@ -3276,6 +3277,21 @@ void main(){
                 } // shSlot >= 0
                 amHead = headOk && (hid == idx + 1u);
                 if(amHead) schoolAmHead = true;
+                // ★#9277(风主): 头鱼航点统一读取 — 任何原因脱群的鱼(落群/
+                // 未入群)目标=头鱼航点而非头鱼当前位置(追移动靶永远追
+                // 不上; 航点=群去向汇合点)。逃离/夺食/解散期除外:
+                // attOn单鱼路径/evtW回归追头鱼位置(追赶群体语义)/
+                // 解散冷却槽空headOk=false自然旁路。
+                if(headOk && !amHead && !evtW && hid > 0u
+                   && hid <= uint(uMaxParticlesPhys)){
+                    Particle hqW = particles[hid - 1u];
+                    if(hqW.extra3.x < -1.5){
+                        int ipW = int(-hqW.extra3.x - 1.0 + 0.5);
+                        int cellW = ipW - (ipW / 262144) * 262144;
+                        if(cellW >= 0 && cellW < 262144)
+                            schoolHeadWp = bioCellCenter(cellW);
+                    }
+                }
                 // 邻格同种已入群: 入群判定(仅计数; #9269成员航点统一=头鱼
                 // 航点, 旧临近鱼航点/航点拷贝收集已废).
                 int nJ = 0;
@@ -3389,10 +3405,14 @@ void main(){
                         haveGoal = true;
                     }
                 } else if(headOk && length(vel) < schoolFloor){
-                    // 低于群游下限=落群: 不跟邻居, 加速追头鱼当前位置.
+                    // 低于群游下限=落群: 不跟邻居, 加速追赶群去向。
+                    // #9277(风主): 目标=头鱼航点(旧=头鱼当前位置, 追移动
+                    // 靶永远追不上; 航点=汇合点); evtW逃离时schoolHeadWp
+                    // 未填(读取门!evtW)→回退头鱼当前位置(追赶群体)。
                     schoolJoin = false;
                     schoolToHead = true;
-                    goalP = schoolHeadPos;
+                    goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
+                          ? schoolHeadWp : schoolHeadPos;
                     haveGoal = true;
                 } else if(headOk && nJ > 0){
                     // 入群: 目标=头鱼航点(逐帧跟随, seek自然转向; 无航向锁定)
@@ -3464,10 +3484,13 @@ void main(){
                         haveGoal = true;
                     }
                 } else if(headOk){
-                    // 未入群: 航点=头鱼当前位置, 每帧更新.
+                    // 未入群: 目标=头鱼航点(每帧更新)。
+                    // #9277(风主): 旧=头鱼当前位置(追移动靶); evtW逃离时
+                    // 回退头鱼当前位置。
                     schoolJoin = false;
                     schoolToHead = true;
-                    goalP = schoolHeadPos;
+                    goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
+                          ? schoolHeadWp : schoolHeadPos;
                     haveGoal = true;
                 } else if(uBioGrid.x > 0.5 && bioInGrid){
                     // 本物种暂无头鱼(换届竞争帧): 自选航点巡游, 不站桩.
@@ -4845,7 +4868,12 @@ void main(){
                 } else {
                     float sNowF = length(vel);
                     if(sNowF < schoolFloor && bioThreatD >= 1e8){
-                        vec2 dirL = schoolHeadPos.xy - pos.xy;
+                        // #9277(风主): 追赶方向=头鱼航点(群去向汇合点;
+                        // 旧=头鱼当前位置追移动靶); evtW/schoolHeadWp
+                        // 无效时回退头鱼当前位置
+                        vec2 dirL = (dot(schoolHeadWp.xy, schoolHeadWp.xy) > 1.0)
+                                  ? schoolHeadWp.xy - pos.xy
+                                  : schoolHeadPos.xy - pos.xy;
                         if(!schoolHaveHead || length(dirL) < 8.0 * pxS){
                             if(length(schoolHeadVel.xy) > 1.0) dirL = schoolHeadVel.xy;
                             else if(length(vel.xy) > 0.5) dirL = vel.xy;
