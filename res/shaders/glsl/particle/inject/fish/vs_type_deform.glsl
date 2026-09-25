@@ -10,13 +10,14 @@
 if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
     // 物种动画参数(索引=own-domain变体号; 与发射器索引解耦)
     int spV = fvidx;
-    vec4 aP0 = tankAnim[spV*7+0];   // swimHz, sway, pectHz, tailZ
-    vec4 aP1 = tankAnim[spV*7+1];   // pectZ0, pectZ1, pectX, zMin(吻端)
-    vec4 aP2 = tankAnim[spV*7+2];   // zMax(尾端), bodyHalfW, sizeK, soft(柔软度)
-    vec4 aP3 = tankAnim[spV*7+3];   // #8774眼: eyeZ, eyeY, eyeAbsX, eyeR(0=无)
-    vec4 aP4 = tankAnim[spV*7+4];   // #8774: 背轮廓y, 腹轮廓y, 须窗口z, 须开关
-    vec4 aP5 = tankAnim[spV*7+5];   // #8774六改: bodyStiff, filOn, filZ0, filZ1
-    vec4 aP6 = tankAnim[spV*7+6];   // #8774六改: filY0, filY1, filX, 0
+    vec4 aP0 = tankAnim[spV*8+0];   // swimHz, sway, pectHz, tailZ
+    vec4 aP1 = tankAnim[spV*8+1];   // pectZ0, pectZ1, pectX, zMin(吻端)
+    vec4 aP2 = tankAnim[spV*8+2];   // zMax(尾端), bodyHalfW, sizeK, soft(柔软度)
+    vec4 aP3 = tankAnim[spV*8+3];   // #8774眼: eyeZ, eyeY, eyeAbsX, eyeR(0=无)
+    vec4 aP4 = tankAnim[spV*8+4];   // #8774: 背轮廓y, 腹轮廓y, 须窗口z, 须开关
+    vec4 aP5 = tankAnim[spV*8+5];   // #8774六改: bodyStiff, filOn, filZ0, filZ1
+    vec4 aP6 = tankAnim[spV*8+6];   // #8774六改: filY0, filY1, filX, 0
+    vec4 aP7 = tankAnim[spV*8+7];   // #2034腹鳍: pelvZ0, pelvZ1, pelvX, pelvY1
     // ⓪ 资产背向(#8854实证): fbx鱼背=+Y与引擎约定一致(头-Z尾+Z背腹Y, 全模
     //   型渲染+侧视肚皮朝上反推双实证) — 零翻转直用。俯视见背由VS mesh终角
     //   Rx(+θ)承载(背+Y→+Z朝相机); #8769"俯视见肚"根因=旧版mesh终角Rx(-θ)
@@ -159,10 +160,17 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
             float aR = flT * ampPT;
             float cxC = sideT * rootT;          // 鳍根关节=体侧外缘
             float czC = (aP1.x + aP1.y) * 0.5;  // 鳍窗z中心
+            // ★弯后pivot(#2034转弯扭曲根治): 引擎弯在注入前已施加, 直接绕弯前
+            // pivot旋转弯后mpos=鳍内剪切扭曲(转弯thB≈0.37rad, 剪切0.01+可见);
+            // pivot按其z处弯角(thW4)变换到弯后空间 — 鳍内Δth≈0.04, 刚体近似
+            // 误差~0.002不可见, 鳍随体弯刚体拍动零剪切。
+            float dzCq = czC - zLo;
+            float cxCq = cbW4 * cxC + sbW4 * dzCq;
+            float czCq = -sbW4 * cxC + cbW4 * dzCq + zLo;
             // 绕Y前后划(俯视可见) + 绕Z上下拍(侧视可见); 根关节y=体轴
             float cY = cos(aR), sY = sin(aR);
-            float dx = mpos.x - cxC;
-            float dz = mpos.z - czC;
+            float dx = mpos.x - cxCq;
+            float dz = mpos.z - czCq;
             float x1 = cY * dx + sY * dz;
             float z1 = -sY * dx + cY * dz;
             float aZ = aR * 0.55;
@@ -171,9 +179,9 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
             float x2 = cZ * x1 - sZ * py2;
             float y2 = sZ * x1 + cZ * py2;
             float foldK = 1.0 - 0.55 * foldT;   // 加速贴身: x向体轴压缩
-            mpos.x = mix(mpos.x, cxC + x2 * foldK, finW);
+            mpos.x = mix(mpos.x, cxCq + x2 * foldK, finW);
             mpos.y = mix(mpos.y, y2, finW);
-            mpos.z = mix(mpos.z, z1 + czC, finW);
+            mpos.z = mix(mpos.z, z1 + czCq, finW);
             // 法线同步(绕Y aR后绕Z aZ按finW混合): 旋转不改法线=垂直屏幕时
             // 剔除误判=鳍面缺色穿模(引擎内置鱼同款)
             float pnx1 = cY * mnor.x + sY * mnor.z;
@@ -182,6 +190,63 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
             float pny2 = sZ * pnx1 + cZ * mnor.y;
             mnor = normalize(mix(mnor, vec3(pnx2, pny2, pnz1), finW));
             mnorTrue = normalize(mix(mnorTrue, vec3(pnx2, pny2, pnz1), finW));
+        }
+    }
+    // --- ③b 腹鳍摆动(#2034风主钦定"参考胸鳍实现"): 腹下成对鳍(窗=row7
+    //     per物种检测对AABB并集)。窗=⑥b长腹丝同款四重窗(同为腹下内侧位
+    //     成对鳍, 体顶点恒静止); 旋转结构与③胸鳍完全一致(绕Y前后划+绕Z×0.55
+    //     上下拍+fold加速贴身+法线双轴同步), 鳍根关节C=(side×0.4×pelvX,
+    //     腹缘y, 鳍窗z中心), 频率=物种pectHz(同③), 幅度0.5×胸鳍(从属层次),
+    //     左右反相交替。窗判定用逆还原弯前原位xWin4/zWin4/opos.y。 ---
+    if(aP7.x < 500.0){
+        float zwP3 = smoothstep(aP7.x - 0.006, aP7.x + 0.003, zWin4)
+                   * (1.0 - smoothstep(aP7.y - 0.003, aP7.y + 0.006, zWin4));
+        float xwP3 = smoothstep(aP7.z * 0.25, aP7.z * 0.55, abs(xWin4))
+                   * (1.0 - smoothstep(aP7.z * 1.02, aP7.z * 1.02 + 0.005,
+                                       abs(xWin4)));
+        float outP3 = smoothstep(aP4.y + 0.004, aP4.y - 0.012, opos.y);
+        float finP3 = zwP3 * xwP3 * outP3;
+        if(finP3 > 0.001){
+            float sideP3 = (xWin4 >= 0.0) ? 1.0 : -1.0;
+            float foldP3 = smoothstep(0.55, 1.45, beatET);   // 加速贴身
+            float flP3 = sin(ph0T * max(aP0.z / max(effHzV, 0.1), 1.0)
+                             + (sideP3 > 0.0 ? 0.0 : 3.14159));
+            float pelvAmpP3 = mix(0.26, 0.55, clamp(aP2.w, 0.0, 1.0))
+                            * 2.4 * 0.5;   // 0.5×胸鳍(风主×2钦定同源基)
+            float ampP3 = pelvAmpP3 * (0.34 + 0.46 * envT)
+                        * mix(1.0, 0.22, foldP3);
+            float aR3 = flP3 * ampP3;
+            float cxC3 = sideP3 * aP7.z * 0.4;   // 鳍根关节=腹面中外缘
+            float cyC3 = aP4.y;                    // 鳍根高度=体腹缘
+            float czC3 = (aP7.x + aP7.y) * 0.5;    // 鳍窗z中心
+            // ★弯后pivot(#2034转弯扭曲根治, ③同款): pivot按其z处弯角变换到
+            // 弯后空间 — 鳍随体弯刚体拍动零剪切(直接绕弯前pivot=鳍内剪切扭曲)
+            float dzC3q = czC3 - zLo;
+            float cxC3q = cbW4 * cxC3 + sbW4 * dzC3q;
+            float czC3q = -sbW4 * cxC3 + cbW4 * dzC3q + zLo;
+            // 绕Y前后划(俯视可见) + 绕Z上下拍(侧视可见), 与③胸鳍同构
+            float cY3 = cos(aR3), sY3 = sin(aR3);
+            float dx3 = mpos.x - cxC3q;
+            float dz3 = mpos.z - czC3q;
+            float x1_3 = cY3 * dx3 + sY3 * dz3;
+            float z1_3 = -sY3 * dx3 + cY3 * dz3;
+            float aZ3 = aR3 * 0.55;
+            float cZ3 = cos(aZ3), sZ3 = sin(aZ3);
+            float py3 = mpos.y - cyC3;
+            float x2_3 = cZ3 * x1_3 - sZ3 * py3;
+            float y2_3 = sZ3 * x1_3 + cZ3 * py3;
+            float foldK3 = 1.0 - 0.55 * foldP3;    // 加速贴身: x向体轴压缩
+            mpos.x = mix(mpos.x, cxC3q + x2_3 * foldK3, finP3);
+            mpos.y = mix(mpos.y, y2_3 + cyC3, finP3);
+            mpos.z = mix(mpos.z, z1_3 + czC3q, finP3);
+            // 法线同步(绕Y aR3后绕Z aZ3按finP3混合, ③同款)
+            float pnx1_3 = cY3 * mnor.x + sY3 * mnor.z;
+            float pnz1_3 = -sY3 * mnor.x + cY3 * mnor.z;
+            float pnx2_3 = cZ3 * pnx1_3 - sZ3 * mnor.y;
+            float pny2_3 = sZ3 * pnx1_3 + cZ3 * mnor.y;
+            mnor = normalize(mix(mnor, vec3(pnx2_3, pny2_3, pnz1_3), finP3));
+            mnorTrue = normalize(mix(mnorTrue,
+                                     vec3(pnx2_3, pny2_3, pnz1_3), finP3));
         }
     }
     // --- ④ 膜窗(#8774五/六/八改): 判定一律zWin4/xWin4/opos.y(弯前原位)。

@@ -812,6 +812,56 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                     vec3 pnP = mix(mnor, vec3(pnx2, pny2, pnz1), finW);
                     mnor = normalize(pnP);
                 }
+                // #2034(风主钦定"腹鳍也要摆动, 参考胸鳍实现"): 霓虹脂鲤腹鳍=
+                // 腹下成对突起(mesh实测 z∈[-0.048,-0.006], 悬垂y<-0.088低于
+                // 腹底≈-0.080, |x|≤0.021, 前于臀鳍z≈+0.036)。窗=⑥b长腹丝同款
+                // 四重窗(z窗×x窗内缘渐入×腹线门=体顶点恒静止); 旋转与上方胸鳍
+                // 同构(绕Y前后划+绕Z×0.55上下拍+fold+法线同步), 0.5×幅度。
+                {
+                    float zwP3 = smoothstep(-0.054 * sz, -0.045 * sz, opos.z)
+                               * (1.0 - smoothstep(-0.009 * sz, -0.003 * sz,
+                                                   opos.z));
+                    float xwP3 = smoothstep(0.021 * sx * 0.25,
+                                            0.021 * sx * 0.55, abs(opos.x))
+                               * (1.0 - smoothstep(0.021 * sx * 1.02,
+                                                   0.021 * sx * 1.02 + 0.005,
+                                                   abs(opos.x)));
+                    float outP3 = smoothstep(-0.076 * sy, -0.092 * sy, opos.y);
+                    float finP3 = zwP3 * xwP3 * outP3;
+                    if(finP3 > 0.001){
+                        float sideP3 = (opos.x >= 0.0) ? 1.0 : -1.0;
+                        float foldP3 = smoothstep(0.55, 1.45, beatE);
+                        float flP3 = sin(ph0T * (5.0 / 4.2)
+                                         + (sideP3 > 0.0 ? 0.0 : 3.14159));
+                        float ampP3 = pectAmpV * 0.5 * (0.34 + 0.46 * envT)
+                                    * mix(1.0, 0.22, foldP3);
+                        float aR3 = flP3 * ampP3;
+                        float cxC3 = sideP3 * 0.021 * sx * 0.4;  // 鳍根中外缘
+                        float cyC3 = -0.080 * sy;                // 鳍根高度=腹缘
+                        float czC3 = -0.026 * sz;                // 鳍z中心
+                        float cY3 = cos(aR3), sY3 = sin(aR3);
+                        float dx3 = mpos.x - cxC3;
+                        float dz3 = mpos.z - czC3;
+                        float x1_3 = cY3 * dx3 + sY3 * dz3;
+                        float z1_3 = -sY3 * dx3 + cY3 * dz3;
+                        float aZ3 = aR3 * 0.55;
+                        float cZ3 = cos(aZ3), sZ3 = sin(aZ3);
+                        float py3 = mpos.y - cyC3;
+                        float x2_3 = cZ3 * x1_3 - sZ3 * py3;
+                        float y2_3 = sZ3 * x1_3 + cZ3 * py3;
+                        float foldK3 = 1.0 - 0.55 * foldP3;
+                        mpos.x = mix(mpos.x, cxC3 + x2_3 * foldK3, finP3);
+                        mpos.y = mix(mpos.y, y2_3 + cyC3, finP3);
+                        mpos.z = mix(mpos.z, z1_3 + czC3, finP3);
+                        // 法线同步(绕Y后绕Z按finP3混合; mnorTrue下方整体继承)
+                        float pnx1_3 = cY3 * mnor.x + sY3 * mnor.z;
+                        float pnz1_3 = -sY3 * mnor.x + cY3 * mnor.z;
+                        float pnx2_3 = cZ3 * pnx1_3 - sZ3 * mnor.y;
+                        float pny2_3 = sZ3 * pnx1_3 + cZ3 * mnor.y;
+                        mnor = normalize(mix(mnor, vec3(pnx2_3, pny2_3, pnz1_3),
+                                             finP3));
+                    }
+                }
                 }   // #2034: pect gate end (built-in mesh only)
             }
             mnorTrue = mnor;
