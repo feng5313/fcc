@@ -3012,6 +3012,11 @@ void main(){
         float paceSp = baseNow * tierSp * wobSp;
         // 群游速度=巡游档. 下限=它的30%, 任何情况不许再低.
         float schoolPace = baseNow * 3.0 * wobSp;
+        // ★#9279(风主): 群统一速(无per-fish wobSp±30%) — 头鱼paceSp/模锁
+        // 用此值: 旧头鱼锁自己schoolPace(含wobSp), wobSp高的头鱼持续比群
+        // 均值快30%=领跑越甩越远; 成员保持各自schoolPace(快成员1.3×自然
+        // 追上头鱼→到达航点夺槽换头=轮流领航, 慢成员0.7×由落群追赶兜底)。
+        float schoolPaceG = baseNow * 3.0;
         float schoolFloor = schoolPace * 0.30;
         float diskWp = 0.0;
         if(fishModeF == 4){
@@ -3384,10 +3389,12 @@ void main(){
                                 // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
                                 if(!evtH)
                                     bestCell = wpZhabit(bestCell, altF, uBioGridMin, uBioGridMax, saltH);
-                                // #9279(风主): 去除头鱼6邻格同类避让前伸(wpAvoidSameSpecies)
-                                // — 群游常态航点周边有鱼, 每次决策前伸2格×4次=头鱼
-                                // 航点被持续推远=头鱼恒冲群前("总是有一条鱼冲到前面"根因)。
-                                // ★#9275: 常规航点避驱离圈(2R外)保留。
+                                // ★#9269(风主): 航点6邻格有同类 → 向前延伸重决策
+                                bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
+                                                              evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                              bioSpecies, idx + 1u, pos, boundsCnF,
+                                                              boundsExtF, diskWp, altF);
+                                // ★#9275: 常规航点避驱离圈(避让同类延伸后兜底)
                                 if(!evtH)
                                     bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
                                                             fishViewCe, fishViewSe, pxS);
@@ -3451,7 +3458,10 @@ void main(){
                                                                evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0);
                                         if(!evtW)
                                             pickJ2 = wpZhabit(pickJ2, altF, uBioGridMin, uBioGridMax, saltJ2);
-                                        // #9279: 同类避让前伸已去除(头鱼恒冲群前根因)
+                                        pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
+                                                                    evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                    bioSpecies, idx + 1u, pos, boundsCnF,
+                                                                    boundsExtF, diskWp, altF);
                                         // ★#9275: 常规航点避驱离圈
                                         if(!evtW)
                                             pickJ2 = wpAvoidMouse(pickJ2, fishMouseAttract,
@@ -3559,10 +3569,12 @@ void main(){
                 if(schoolToHead)
                     paceSp = max(paceSp, schoolPace * 1.5);
                 // 头鱼: 已入群, 不落群, 速度锁在巡游档.
+                // #9279: 锁群统一速(无wobSp个体差)=头鱼不比群均值快,
+                // 不再领跑越甩越远
                 if(amHead){
                     schoolJoin = true;
                     schoolToHead = false;
-                    paceSp = schoolPace;
+                    paceSp = schoolPaceG;
                 }
             }
 
@@ -5080,13 +5092,14 @@ void main(){
                 // schoolPace≈0.9maxSpdF, 头鱼被恒压回巡航速=逃离0.3s达速
                 // 不达标头号根因; 逃离期头鱼速度由行为力承载(E1驱离velDes
                 // 全额+seek刚度, dt守卫钳0.85仍一步85%)
+                // #9279: 锁群统一速(无wobSp)=头鱼不比群均值快(领跑脱群根治)
                 if(schoolAmHead && life > 0.7 && schoolPace > 1.0
                    && fishSteerW <= 0.001 && bioThreatD >= 1e8){
                     float sHd = length(vel);
                     if(sHd > 1.0)
-                        vel *= schoolPace / sHd;
+                        vel *= schoolPaceG / sHd;
                     else if(length(anchorVelF) > 1.0)
-                        vel = normalize(anchorVelF) * schoolPace;
+                        vel = normalize(anchorVelF) * schoolPaceG;
                 }
             }
 
@@ -5439,7 +5452,7 @@ void main(){
                     if(!fleeOn){
                         float sHd2 = length(vel);
                         if(sHd2 > 1.0)
-                            vel *= schoolPace / sHd2;   // 模锁(方向保留)
+                            vel *= schoolPaceG / sHd2;  // 模锁(方向保留; #9279群统一速)
                     }
                 } else {
                     float sNow = length(vel);
