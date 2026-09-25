@@ -530,6 +530,36 @@ int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
     return cell;
 }
 
+// === #9275(风主): 常规航点避驱离圈 ===
+// 驱离激活(attract<0)时常规航点落在影响圈附近会把鱼群引回圈边反复
+// 进出(进圈逃→出圈被群游目标拉回=对冲拥堵/满格方格堆积根源);
+// #9276(风主钦定): 航点推到**2倍影响半径外**(与事件航点同标准);
+// 航点xy沿背离鼠标向推出(世界格clamp 1..62, z层保持)。
+// 事件航点不经此(evtDurW已保证出圈距离); 吸引(>0)/无交互原样返回。
+int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
+    if(attractM >= -0.001) return cell;
+    float imgW_M = uBoundsMax.x - uBoundsMin.x;
+    float inflR_M = -attractM * imgW_M * 0.5 * 0.165 * uMouseRadiusScale.x;
+    vec3 ctr = bioCellCenter(cell);
+    vec2 toM_M = vec2(uMouse.x - ctr.x,
+                      uMouse.y - (ctr.y * vCeM - ctr.z * vSeM));
+    float dM_M = length(toM_M);
+    float limM = inflR_M * 2.0;
+    if(dM_M >= limM) return cell;                     // 已在2倍圈外
+    // 屏面背离向 → 世界xy(#2018逆映射, z小量并入x向近似)
+    vec2 awayS = (dM_M > 1.0) ? -toM_M / dM_M : vec2(1.0, 0.0);
+    vec2 pushW = vec2(awayS.x, awayS.y * vCeM);
+    float pW = length(pushW);
+    if(pW < 1e-4) pushW = vec2(1.0, 0.0);
+    else          pushW /= pW;
+    float needM = limM - dM_M + 60.0 * pxsM;
+    vec3 tgtM = vec3(ctr.xy + pushW * needM, ctr.z);
+    vec3 relM = (tgtM - uBioGridMin) * float(BIO_DIM)
+              / max(uBioGridMax - uBioGridMin, vec3(1e-4));
+    ivec3 cM = clamp(ivec3(floor(relM)), ivec3(1), ivec3(62));
+    return cM.x + 64 * (cM.y + 64 * cM.z);
+}
+
 // === #2033(风主#9267钦定): 夺食四阶段航点状态机 ===
 // ①快速转身加速冲向鼠标(航点=鼠标投影点, 逐帧跟随) ②到达后不减速继续前冲
 // 3~6身长(航点=前方位置, 进入②时快照) ③减速转弯绕鼠标慢速游2~3秒(航点=
@@ -1223,11 +1253,12 @@ void main(){
         // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
         // #1790R5(风主06:44): 鱼恢复×0.33 — R4废除后负值半径过大; 鱼和昆虫/
         // 飞鸟统一原样; 滑条|attract|→0时半径→0(公式天然满足)。
+        // #9276(风主): 驱散半径再减半 0.33→0.165 (实测过大)。
         // #1867(风主#8619): ×uMouseRadiusScale.x — FS全屏粒子世界=窗口(常远
         // 小于用户放大图片的AABB), 半径体感太小 → FS设2.0(主系统1.0不变)。
         float imgW = uBoundsMax.x - uBoundsMin.x;
         float influenceR = abs(attract) * imgW * 0.5
-                         * ((attract < 0.0) ? 0.33 : 1.0)
+                         * ((attract < 0.0) ? 0.165 : 1.0)
                          * uMouseRadiusScale.x;
 
         // #2033(风主#9267钦定): 鱼吸引=四阶段航点状态机(见attractWpCell)
@@ -2383,6 +2414,8 @@ void main(){
         bool  schoolJoin = false;                       // 已入群
         bool  schoolAmHead = false;                     // 本帧自己是头鱼
         bool  schoolToHead = false;                     // 未入群, 目标=头鱼
+        int   disbandSlot = -1;                         // #9275: 头鱼槽号块级镜像(迁移块受阻解散CAS消费; -1=无效)
+        uint  disbandCurH = 0u;                         // #9275: 头鱼槽值块级镜像
         vec3  schoolHeadPos = vec3(0.0);
         vec3  schoolHeadVel = vec3(0.0);
         bool  schoolHaveHead = false;
@@ -3019,19 +3052,24 @@ void main(){
         if(evtW){
             float needPx = 60.0 * pxS;
             if(bioThreatD < 1e8){
-                needPx += max(3.0 * bioMyLen, 90.0 * pxS) * 1.5
-                        - min(bioThreatD, 1e6);
+                // 威胁: 逃出感知圈2倍(出圈后航点仍保持远距, 不贴边徘徊)
+                needPx += max(max(3.0 * bioMyLen, 90.0 * pxS) * 2.0
+                              - min(bioThreatD, 1e6),
+                              max(3.0 * bioMyLen, 90.0 * pxS));
             } else {
-                // 鼠标驱离: influenceR与检测端同式(|attract|×imgW/2×0.33
-                // ×uMouseRadiusScale), 鱼距=屏面视线垂距(#2018同式)
+                // 鼠标驱离: influenceR与检测端同式(|attract|×imgW/2×0.165
+                // ×uMouseRadiusScale), 鱼距=屏面视线垂距(#2018同式)。
+                // #9276(风主): 逃出**2倍影响半径**且出圈后保持恒定远距
+                // (旧1.3×随鱼移动动态收缩=出圈即停=贴圈边徘徊根因)
                 float imgW_E = uBoundsMax.x - uBoundsMin.x;
                 float inflR_E = abs(fishMouseAttract) * imgW_E * 0.5
-                              * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
+                              * ((fishMouseAttract < 0.0) ? 0.165 : 1.0)
                               * uMouseRadiusScale.x;
                 vec2 toM_E = vec2(uMouse.x - pos.x,
                                   uMouse.y - (pos.y * fishViewCe
                                               - pos.z * fishViewSe));
-                needPx += inflR_E * 1.3 - length(toM_E);
+                needPx += max(inflR_E * 1.7,
+                              inflR_E * 2.0 - length(toM_E));
             }
             evtDurW = max(needPx / max(maxSpdF, 1.0), 2.0);
         }
@@ -3049,10 +3087,10 @@ void main(){
         // 每鱼独立四阶段夺食航点状态机(冲鼠标→越过头→绕行→循环)+单鱼
         // arrive-seek速度节奏, 不跟头鱼/不占群档/无编队锚点; 吸引结束后
         // 自动恢复群游(头鱼槽不释放, 成员靠近头鱼即重新入群)。
-        // ★#9272(风主): 逃离(evtW=鼠标驱离/捕食者威胁)同样脱群直到逃离
-        // 结束 — 走单鱼事件航点决策(最高速度档, 方向=背离鼠标/威胁,
-        // 逐帧重决策), 不跟头鱼不占群档; 逃离结束自动恢复群游(同上)。
-        if(!isSchool || attOn || evtW){
+        // ★#9272R2(风主#9276钦定): 逃离**不解散群** — evtW时保持群游结构
+        // (头鱼领航带整群逃, 成员跟随头鱼航点); 头鱼事件航点足够远
+        // (evtDurW=逃出影响域+缓冲, 见evtW定义处)。
+        if(!isSchool || attOn){
             // #9226(风主): 航点决策 — 目标=航点本身(逐帧seek朝航点), 到达后
             // 重新决策; 无3~6s时间窗口、无航向锁定。转向由seek朝航点自然
             // 产生(航点=速度×3~6s距离的长航段, 换点即长程自然转向)。
@@ -3100,6 +3138,9 @@ void main(){
                         // 稀释); 常规航点z=习性全域抽取
                         if(!evtW)
                             pickS = wpZhabit(pickS, altF, uBioGridMin, uBioGridMax, saltS);
+                        // ★#9275: 常规航点避驱离圈(航点引群回圈边对冲根治)
+                        pickS = wpAvoidMouse(pickS, fishMouseAttract,
+                                             fishViewCe, fishViewSe, pxS);
                         p.extra3.x = -(float(pickS) + 1.0);
                         cellS = pickS;
                         cellWpS = true;
@@ -3229,6 +3270,9 @@ void main(){
                     headOk = false;
                     schoolHaveHead = false;
                 }
+                // #9275: 镜像到块级(迁移块头鱼受阻解散CAS消费)
+                disbandSlot = shSlot;
+                disbandCurH = curH;
                 } // shSlot >= 0
                 amHead = headOk && (hid == idx + 1u);
                 if(amHead) schoolAmHead = true;
@@ -3329,6 +3373,10 @@ void main(){
                                                               evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
                                                               bioSpecies, idx + 1u, pos, boundsCnF,
                                                               boundsExtF, diskWp, altF);
+                                // ★#9275: 常规航点避驱离圈(避让同类延伸后兜底)
+                                if(!evtH)
+                                    bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
+                                                            fishViewCe, fishViewSe, pxS);
                                 cellH = bestCell;
                                 p.extra3.x = -(float(bestCell) + 1.0);
                                 headWp = bioCellCenter(bestCell);
@@ -3386,6 +3434,10 @@ void main(){
                                                                     evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                     bioSpecies, idx + 1u, pos, boundsCnF,
                                                                     boundsExtF, diskWp, altF);
+                                        // ★#9275: 常规航点避驱离圈
+                                        if(!evtW)
+                                            pickJ2 = wpAvoidMouse(pickJ2, fishMouseAttract,
+                                                                  fishViewCe, fishViewSe, pxS);
                                         p.extra3.x = -(float(pickJ2) + 1.0);
                                         goalP = bioCellCenter(pickJ2);
                                         haveGoal = true;
@@ -3437,6 +3489,9 @@ void main(){
                         // #2032: 事件航点z=方向步进承载; 常规航点z=习性全域抽取
                         if(!evtW)
                             pickL = wpZhabit(pickL, altF, uBioGridMin, uBioGridMax, saltL);
+                        // ★#9275: 常规航点避驱离圈(无头鱼自巡游同避)
+                        pickL = wpAvoidMouse(pickL, fishMouseAttract,
+                                             fishViewCe, fishViewSe, pxS);
                         p.extra3.x = -(float(pickL) + 1.0);
                         cellL = pickL;
                         cellWpL = true;
@@ -3485,12 +3540,12 @@ void main(){
             //   吸引: 锚点向鼠标60%滑移(鼠标进入1.6R范围线性渐入)
             //         → 群团以鼠标位置为中心;
             //   驱散: 锚点被推离至1.5R外(线性连续) → 整群让位被驱离。
-            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 负值×0.33同缩,
+            // R=|发射器attract|×图宽/2(与per-fish影响半径同式, 负值×0.165同缩#9276,
             // #1867: ×uMouseRadiusScale.x与per-fish影响半径同步缩放)。
             if(isSchool && !schoolShow && abs(fishMouseAttract) > 0.001){
                 float RAnc = abs(fishMouseAttract)
                            * (uBoundsMax.x - uBoundsMin.x) * 0.5
-                           * ((fishMouseAttract < 0.0) ? 0.33 : 1.0)
+                           * ((fishMouseAttract < 0.0) ? 0.165 : 1.0)
                            * uMouseRadiusScale.x;
                 vec2 anchP6 = anchorF.xy;
                 // #2018(风主#9142): 锚点视补偿 — aDv.y=光标屏y−锚点视投影y
@@ -3864,7 +3919,11 @@ void main(){
         // 鼠标的远点**(行为状态替换: 鱼的全部寻的力都指向逃离方向),
         // 配合vmin保持(下方)与速度强化×(1+1.2w)=果断加速逃离; 域钳兜底
         // 保留(逃离点clamp域内, 防指域外被边界拦截振荡)。
-        if(fishSteerW > 0.001 && fishModeF != 3 && !schoolShow){
+        // #9276(风主钦定): 群游鱼(isSchool)跳过目标改写 — 群逃离时全员
+        // 游向**头鱼的远航点**(evtDurW=2倍影响半径外, 同一点=方向一致
+        // 不对冲不拥堵); 旧版各自改写背离点=目标分裂=圈边对冲卡住根源。
+        // attOn期isSchool鱼走单鱼路径(夺食航点)不经本改写。
+        if(fishSteerW > 0.001 && fishModeF != 3 && !schoolShow && !isSchool){
             // #1993: 鼠标转向全鱼统一(世界系水面xy, 内置鱼群原路径) —
             // fishSteerDir2=检测端同系2D期望行进向
             if(fishSteerOrbit < 1.5){
@@ -4593,9 +4652,8 @@ void main(){
                 float vlBF = length(vel);
                 // #9270(风主): 夺食全过程脱离群游 — attOn走单鱼arrive-seek
                 // (夺食四阶段速度节奏: 冲刺/前冲/绕行0.45×慢速游/掉头减速)
-                // #9272(风主): 逃离(evtW)同走单鱼arrive-seek — 逃离速度节奏
-                // (威胁升档tierSp=6.0+maxSpdF×1.35urg强化)不被群档压制
-                if(isSchool && !attOn && !evtW){
+                // #9272R2: 逃离(evtW)保持群游seek(头鱼带群, 成员跟随)
+                if(isSchool && !attOn){
                     // #1955 v21b(风主#8989"出水鱼没有立刻回归"根治): 群游成员
                     // 出水→期望速度=**全速直指场最近深水点**(z=0) — 旧"锚速+
                     // 1.6×槽位恢复"=比例控制器, 近距槽位/慢锚期velDes仅6~22px/s
@@ -4778,8 +4836,8 @@ void main(){
             // 群游追赶力(方向部分; 模带匹配在积分后)
             // #9270: attOn夺食期跳过 — schoolHeadPos/anchorVelF未维护(群游
             // 决策链已旁路), 朝其加速=朝原点假目标拉扯
-            // #9272: 逃离(evtW)同跳过(脱群直到逃离结束)
-            if(isSchool && !attOn && !evtW && life > 0.7 && schoolPace > 1.0){
+            // #9272R2: 逃离(evtW)保持群游(成员追头鱼, 群不散)
+            if(isSchool && !attOn && life > 0.7 && schoolPace > 1.0){
                 if(schoolAmHead){
                     float sHdL = length(vel);
                     if(sHdL <= 1.0 && length(anchorVelF) > 1.0)
@@ -5470,7 +5528,58 @@ void main(){
                                 }
                             }
                         }
-                        if(!slidBg) pos = posSafeF;
+                        if(!slidBg){
+                            pos = posSafeF;
+                            // ★#9275(风主): 头鱼位移完全被拒(三轴滑行全败
+                            // =满格死锁; 此时速度向量仍被模锁/模带匹配拉高,
+                            // 速度模长解散检测恒失效=圈边对冲方格堆积
+                            // "卡住且不解散"根因) → 当场解散鱼群:
+                            // 清头鱼槽+3秒组群冷却, 各自巡游疏散后重组。
+                            if(schoolAmHead && disbandSlot >= 0){
+                                atomicMax(schoolDisband, uint(time + 3.0));
+                                atomicCompSwap(schoolHeads[disbandSlot], disbandCurH, 0u);
+                                schoolAmHead = false;
+                                schoolJoin = false;
+                            }
+                            // ★#9275b: 满格死锁自救 — 全回退=三轴滑行全败,
+                            // 沿原方向继续撞墙无意义(解散后自巡游也一样撞)。
+                            // 6轴向邻格扫描取空槽最多的方向, 航点改到该向
+                            // 3格处(行为驱动: 只改航点不硬改速度/方向),
+                            // 下帧朝空旷向迁移成功=逐步疏散; 全堵死(6邻全
+                            // 满)时不动, 等外围腾格后本门自解。
+                            if(bioInGrid){
+                                ivec3 ccB9 = ivec3(int(myCellBg & 63u),
+                                                   int((myCellBg >> 6u) & 63u),
+                                                   int((myCellBg >> 12u) & 63u));
+                                int bestFree9 = 0;
+                                ivec3 bestDir9 = ivec3(0);
+                                for(int a9 = 0; a9 < 6; a9++){
+                                    ivec3 n9 = ccB9 + ((a9 == 0) ? ivec3( 1, 0, 0)
+                                                     : (a9 == 1) ? ivec3(-1, 0, 0)
+                                                     : (a9 == 2) ? ivec3( 0, 1, 0)
+                                                     : (a9 == 3) ? ivec3( 0,-1, 0)
+                                                     : (a9 == 4) ? ivec3( 0, 0, 1)
+                                                                 : ivec3( 0, 0,-1));
+                                    if(any(lessThan(n9, ivec3(0)))
+                                       || any(greaterThanEqual(n9, ivec3(BIO_DIM))))
+                                        continue;
+                                    uint ci9 = uint(n9.x) + 64u * (uint(n9.y) + 64u * uint(n9.z));
+                                    uvec4 ids9 = bioCells[ci9].ids;
+                                    int free9 = 0;
+                                    for(int s9 = 0; s9 < 4; s9++)
+                                        if(ids9[s9] == 0u) free9++;
+                                    if(free9 > bestFree9){
+                                        bestFree9 = free9;
+                                        bestDir9 = n9 - ccB9;
+                                    }
+                                }
+                                if(bestDir9 != ivec3(0)){
+                                    ivec3 wp9 = clamp(ccB9 + bestDir9 * 3,
+                                                      ivec3(1), ivec3(62));
+                                    p.extra3.x = -(float(wp9.x + 64 * (wp9.y + 64 * wp9.z)) + 1.0);
+                                }
+                            }
+                        }
                     }
                 }
             }
