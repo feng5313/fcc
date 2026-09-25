@@ -3011,12 +3011,11 @@ void main(){
         else if(fishIdleK > 0.20) tierSp = 1.5;
         float paceSp = baseNow * tierSp * wobSp;
         // 群游速度=巡游档. 下限=它的30%, 任何情况不许再低.
-        float schoolPace = baseNow * 3.0 * wobSp;
-        // ★#9279(风主): 群统一速(无per-fish wobSp±30%) — 头鱼paceSp/模锁
-        // 用此值: 旧头鱼锁自己schoolPace(含wobSp), wobSp高的头鱼持续比群
-        // 均值快30%=领跑越甩越远; 成员保持各自schoolPace(快成员1.3×自然
-        // 追上头鱼→到达航点夺槽换头=轮流领航, 慢成员0.7×由落群追赶兜底)。
-        float schoolPaceG = baseNow * 3.0;
+        // ★#9279(风主钦定"头鱼速度固定在群游速度, 不得更快"): 群速统一
+        // 去 wobSp 个体差 — 旧含 per-fish ±30% 使头鱼(或快成员)持续比
+        // 群均值快=领跑越甩越远; 全群(头鱼/成员/落群判定/模带匹配)同
+        // 速基准, wobSp 个体差只留给非群游场景(单鱼/事件期行为力)。
+        float schoolPace = baseNow * 3.0;
         float schoolFloor = schoolPace * 0.30;
         float diskWp = 0.0;
         if(fishModeF == 4){
@@ -3569,12 +3568,11 @@ void main(){
                 if(schoolToHead)
                     paceSp = max(paceSp, schoolPace * 1.5);
                 // 头鱼: 已入群, 不落群, 速度锁在巡游档.
-                // #9279: 锁群统一速(无wobSp个体差)=头鱼不比群均值快,
-                // 不再领跑越甩越远
+                // #9279: schoolPace已统一(去wobSp)=头鱼恒群速, 不再领跑脱群
                 if(amHead){
                     schoolJoin = true;
                     schoolToHead = false;
-                    paceSp = schoolPaceG;
+                    paceSp = schoolPace;
                 }
             }
 
@@ -5092,14 +5090,14 @@ void main(){
                 // schoolPace≈0.9maxSpdF, 头鱼被恒压回巡航速=逃离0.3s达速
                 // 不达标头号根因; 逃离期头鱼速度由行为力承载(E1驱离velDes
                 // 全额+seek刚度, dt守卫钳0.85仍一步85%)
-                // #9279: 锁群统一速(无wobSp)=头鱼不比群均值快(领跑脱群根治)
+                // #9279: schoolPace已统一(去wobSp)=头鱼恒群速
                 if(schoolAmHead && life > 0.7 && schoolPace > 1.0
                    && fishSteerW <= 0.001 && bioThreatD >= 1e8){
                     float sHd = length(vel);
                     if(sHd > 1.0)
-                        vel *= schoolPaceG / sHd;
+                        vel *= schoolPace / sHd;
                     else if(length(anchorVelF) > 1.0)
-                        vel = normalize(anchorVelF) * schoolPaceG;
+                        vel = normalize(anchorVelF) * schoolPace;
                 }
             }
 
@@ -5452,7 +5450,7 @@ void main(){
                     if(!fleeOn){
                         float sHd2 = length(vel);
                         if(sHd2 > 1.0)
-                            vel *= schoolPaceG / sHd2;  // 模锁(方向保留; #9279群统一速)
+                            vel *= schoolPace / sHd2;   // 模锁(方向保留; #9279已统一)
                     }
                 } else {
                     float sNow = length(vel);
