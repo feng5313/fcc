@@ -537,6 +537,7 @@ void showImage(int idx) {
         }
         if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
         else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
+        v.flipH = g_overlay.flipHFor(v.images.source(idx));   // #2038
         v.rotAnimating = false;
         return;
     }
@@ -566,6 +567,7 @@ void showImage(int idx) {
         if (it != v.imageRotations.end()) v.rotation = it->second;
         else v.rotation = 0;
     }
+    v.flipH = g_overlay.flipHFor(newSource);   // #2038
     v.rotAnimating = false;
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
@@ -1582,6 +1584,22 @@ void rotateBy(float delta) {
     v.rotAnimStartTime = getTimeNow();
     v.rotAnimating = true;
     v.needsUpdate = true;
+}
+
+// #2038: 左右翻转切换 — 显示级镜像(图片/动画/视频), 每图持久化到 .fcc.json
+void toggleFlipH() {
+    auto& v = g_viewer;
+    if (editor::isEditorActive()) return;  // 编辑模式暂停翻转(同旋转)
+    v.flipH = !v.flipH;
+    // 音乐模式下翻转存储在 overlay key(含封面标签)，普通模式存储在图片路径(同rotation)
+    std::string flipKey = v.isMusic
+                              ? g_overlay.currentImage
+                              : v.images.source(v.images.currentIndex());
+    g_overlay.setFlipHFor(flipKey, v.flipH);
+    g_overlay.save(g_overlay.currentImage);
+    v.needsUpdate = true;
+    v.showInfoBar();
+    v.showToast(v.flipH ? _("左右翻转: 开") : _("左右翻转: 关"));
 }
 
 // ============================================================================

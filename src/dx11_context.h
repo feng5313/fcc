@@ -131,6 +131,11 @@ void dx11HoldFrameInvalidate();
 /// #1632: hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
 void dx11HoldPipelineReload();
 
+/// #2038(风主指令): 左右翻转 — 水平镜像翻转渲染完成的FB(而非图片本身)。
+/// mirrorUC = 镜像轴归一化u(图像显示中心像素x / 窗口像素宽)。
+/// 在图片+柔体渲染完成后、水波/摆动/粒子等后处理之前调用。
+void dx11FlipFrameH(float mirrorUC);
+
 // #8857(风主)资源热重载: render组(主管线 image VS/PS)拆分 —
 // 后台编译(D3DCompile+设备Create; 设备无SINGLETHREADED标志=线程安全)
 // + 主线程换装(lazy组释放+指针替换, 与渲染线程无竞争)。

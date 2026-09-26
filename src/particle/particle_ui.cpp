@@ -21,6 +21,19 @@
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
+
+// #2038(风主): 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
+// 需按"视觉位置"换算: 屏幕鼠标X绕图像显示中心(=渲染镜像轴, 与
+// dx11FlipFrameH/dx11FsOverlayPresent同轴: screenW/2+offsetX)取镜像;
+// 编辑器模式不镜像(同渲染门禁)。editor.h此处不引入, 仅前置声明链接。
+namespace editor { bool isEditorActive(); }
+static bool mouseFlipActive() {
+  return g_viewer.flipHRendered() && !editor::isEditorActive();
+}
+static float mouseFlipAxisX() {
+  return g_viewer.screenW * 0.5f + g_viewer.offsetX;
+}
+
 #include <algorithm>
 #include <array>    // #1962: applyVariantCounts闭包按值捕获固定数组
 #include <atomic>   // #1778-R6(Z6a): owner线程路由
@@ -1626,6 +1639,10 @@ bool ParticleUI::emitIconScreenPosRad(int slot, float &x, float &y,
 int ParticleUI::emitIconHitAll(float mx, float my) const {
   if (!isEmitIconVisible())
     return -1;
+  // #2038(风主): 翻转下图标画在镜像位置(见renderUI绘制处) — 命中用同轴镜像
+  // 的光标X, 与视觉图标位置对齐
+  if (mouseFlipActive())
+    mx = 2.0f * mouseFlipAxisX() - mx;
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
   int slotCount = (it == vec.end()) ? 0 : (int)it->second.size();
@@ -1687,6 +1704,9 @@ void ParticleUI::emitIconDragTo(float mx, float my) {
   getScopeRect(l, t, r, b);
   if (r <= l || b <= t)
     return;
+  // #2038(风主): 翻转下光标X先镜像回未翻转域 — 拖放落点=视觉位置(与绘制/命中共用一轴)
+  if (mouseFlipActive())
+    mx = 2.0f * mouseFlipAxisX() - mx;
   // 屏幕 → 归一化 (0~1, 钳制), 与emitIconScreenPos互逆
   emitPosX_ = std::clamp((mx - l) / (r - l), 0.0f, 1.0f);
   emitPosY_ = std::clamp(1.0f - (my - t) / (b - t), 0.0f, 1.0f);
@@ -1912,6 +1932,12 @@ void ParticleUI::updateAndRender(float dt) {
     getScopeRect(sLeft, sTop, sRight, sBottom);
     float scopeCx = (sLeft + sRight) * 0.5f;
     float scopeCy = (sTop + sBottom) * 0.5f;
+    // #2038(风主): 翻转显示下鼠标X绕scope中心(=图像显示中心=渲染镜像轴)镜像 —
+    // 吸引/驱散/点击散开发生在光标所见位置(FB镜像的逆映射);
+    // mouseInside判定的scope矩形在该轴下自映射, 语义不变
+    const bool flipMouse = mouseFlipActive();
+    if (flipMouse)
+      mx = 2.0f * scopeCx - mx;
     // 鼠标相对scope中心的偏移 (Y轴翻转为上正)
     float mxRel = mx - scopeCx;
     float myRel = scopeCy - my;
@@ -1929,6 +1955,9 @@ void ParticleUI::updateAndRender(float dt) {
     // 视角旋转仅影响VS渲染投影)
     env.mouseWorldX = mxRel;
     env.mouseWorldY = myRel;
+    // #2038: 调试覆盖(#1964)的世界域镜像轴 — 主系统world原点=图像中心→轴0
+    env.mouseFlipH = flipMouse;
+    env.mouseFlipAxisWorldX = 0.0f;
     // 鼠标在scope内检查
     env.mouseInside = (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
     // 吸引强度 — 鼠标必须在图片范围内才生效
@@ -4105,6 +4134,10 @@ void ParticleUI::renderUI() {
       float ix, iy, irad;
       if (!emitIconScreenPosRad(si, ix, iy, irad))
         continue;
+      // #2038(风主): 翻转下图标画在镜像位置(ImGui前景层不受FB镜像,
+      // 手动与渲染内容同轴对齐; 发射源本身不动 — 视觉=镜像位置)
+      if (mouseFlipActive())
+        ix = 2.0f * mouseFlipAxisX() - ix;
       const bool isCur = (si == currentSlot_);
       const float arm = 12.0f;  // 线段外端距中心
       const float gap = 3.0f;   // 内端距中心 (四条短线互不相接)
@@ -6643,10 +6676,20 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     const auto &msmp = mousesample::get();
     float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
     float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
+    // #2038(风主): FS层翻转轴=图像显示中心(dx11FsOverlayPresent同轴, 非窗口
+    // 中心) — 鼠标X同轴镜像后交互贴合光标; 镜像后越出[0,winW]即视觉死区
+    // (该侧FS层本就无镜像内容), inside=false语义正确
+    const bool flipMouse = mouseFlipActive();
+    float axisScreenX = mouseFlipAxisX();
+    if (flipMouse)
+      mx = 2.0f * axisScreenX - mx;
     env.mouseWorldX = (mx - (float)winW * 0.5f) * k;
     env.mouseWorldY = ((float)winH * 0.5f - my) * k;
     env.mouseInside =
         (mx >= 0.0f && mx <= (float)winW && my >= 0.0f && my <= (float)winH);
+    // #2038: 调试覆盖(#1964)的世界域镜像轴 = (图像中心−窗口中心)×k
+    env.mouseFlipH = flipMouse;
+    env.mouseFlipAxisWorldX = (axisScreenX - (float)winW * 0.5f) * k;
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
     bool lmbDown =
         env.mouseInside &&

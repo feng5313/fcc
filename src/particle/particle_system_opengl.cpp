@@ -2127,6 +2127,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     {
         MouseDebugOverride md;
         if (particleConsumeMouseDebug(md)) {
+            // #2038(风主): 翻转显示下调试覆盖同轴镜像 — 注入值按"视觉位置"
+            // 语义换算到未镜像世界域(真实鼠标同款处理, 见particle_ui env构建)
+            if (env_.mouseFlipH)
+                md.x = 2.0f * env_.mouseFlipAxisWorldX - md.x;
             envUBO.mouseInteract[0] = md.x;
             envUBO.mouseInteract[1] = md.y;
             envUBO.mouseInteract[2] = md.attract;

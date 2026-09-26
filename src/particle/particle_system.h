@@ -387,6 +387,12 @@ struct Environment {
     // scatterImpulse: >0 时施加径向散开冲量 (鼠标左键点击/声浪低音触发), 每帧CPU端衰减
     float mouseWorldX = 0.0f;
     float mouseWorldY = 0.0f;
+    // #2038(风主): 翻转显示下内容层鼠标镜像 — 本系统世界域的镜像轴X
+    // (主系统world原点=图像中心→轴0; FS系统原点=窗口中心→轴=图像中心偏移×k)。
+    // 真实鼠标已在env构建侧(particle_ui)按屏幕坐标镜像; 此字段仅供#1964
+    // uMouse调试覆盖在upload消费时做同一镜像(保持"注入=视觉位置"语义)。
+    bool  mouseFlipH = false;
+    float mouseFlipAxisWorldX = 0.0f;
     float attractStrength = 0.5f; // 默认0.5吸引
     float mouseAttractBase = 0.2f; // 默认昆虫面板|vfxC|=0.2
     float scatterImpulse = 0.0f;  // 瞬时散开冲量 (CPU端每帧×0.85衰减)

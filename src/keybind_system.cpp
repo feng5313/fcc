@@ -188,6 +188,7 @@ void KeyBindSystem::initDefaults() {
 
       // Display
       {"toggle_overlay", "切换曲线覆盖层显示", "显示", false},
+      {"toggle_flip_h", "切换左右翻转(图片/动画/视频)", "显示", false},
       {"toggle_wind", "切换微风效果", "显示", false},
       {"toggle_softbody", "切换布料物理开关", "显示", false},
       {"toggle_cloth", "切换全图布料物理开关", "显示", false},
@@ -349,7 +350,7 @@ void KeyBindSystem::initDefaults() {
       // Display
       {BindInputType::Keyboard, GLFW_KEY_B, BIND_MOD_NONE, "toggle_overlay",
        "B"},
-      {BindInputType::Keyboard, GLFW_KEY_W, BIND_MOD_NONE, "toggle_wind", "W"},
+      // (风主#9282: W→微风 默认键移除, 微风可经键鼠设置自定义或右键菜单)
       {BindInputType::Keyboard, GLFW_KEY_F, BIND_MOD_NONE, "toggle_fullscreen",
        "F"},
       {BindInputType::Keyboard, GLFW_KEY_P, BIND_MOD_NONE,
@@ -385,8 +386,9 @@ void KeyBindSystem::initDefaults() {
        "volume_mute", "VolMute"},
 
       // Window
-      {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_NONE, "resident_mode",
-       "S"},
+      // (风主#9282: 速退模式默认键 S→X; 与线框去重X共用时悬停控制点让位去重)
+      {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_NONE, "resident_mode",
+       "X"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "close_popup",
        "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "exit", "Esc"},

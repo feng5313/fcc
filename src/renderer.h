@@ -13,6 +13,7 @@
 #endif
 
 /// 构建用于 FBO 空间的图像渲染正交 MVP 矩阵
+/// (#2038 左右翻转不经此函数 — 翻转渲染完成的FB, 见 dx11FlipFrameH)
 void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
                        float scale, float rotDeg, float offX, float offY,
                        float fboW, float fboH, float shadowPx);

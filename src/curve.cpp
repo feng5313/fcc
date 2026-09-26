@@ -1453,6 +1453,10 @@ static json buildImageJsonObj(
       imgObj["rotation"] = rit->second;
   }
 
+  // #2038 左右翻转 (仅true时写, 保持JSON干净; 路径规范化同vr_stereo_mode)
+  if (overlay->flipHFor(imagePath))
+    imgObj["flipH"] = true;
+
   // #1863 VR立体模式 (仅非0时写, 保持JSON干净)。
   // 规范化路径后查询 — imageVrModes 的 key 恒为正斜杠(统一在 setVrStereoModeFor
   // 写入侧规范化), 而 imagePath 参数可能是调用方传入的原始反斜杠格式。
@@ -1644,6 +1648,12 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
   // rotation
   if (imgObj.contains("rotation") && rotations) {
     (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
+  }
+
+  // #2038 左右翻转 (false/缺失=擦除条目; fullImgPath已是正斜杠)
+  if (imgObj.contains("flipH")) {
+    bool flip = imgObj["flipH"].get<bool>();
+    setFlipHFor(fullImgPath, flip);
   }
 
   // #1863 VR立体模式 (0或缺失=关闭, 不建条目)
@@ -2086,7 +2096,8 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
                      std::vector<std::vector<BezierCurve>> *outUndo = nullptr,
                      std::vector<std::vector<BezierCurve>> *outRedo = nullptr,
                      PhysicsParams *outPhysics = nullptr,
-                     particles::ParticleSettings *outParticle = nullptr) {
+                     particles::ParticleSettings *outParticle = nullptr,
+                     bool *outFlipH = nullptr) {
   json root;
   try {
     root = json::parse(content);
@@ -2100,6 +2111,10 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
     outRotation = root["rotation"].get<int>();
     outHasRotation = true;
   }
+
+  // #2038 左右翻转 (内嵌元数据与sidecar同构)
+  if (outFlipH && root.contains("flipH"))
+    *outFlipH = root["flipH"].get<bool>();
 
   if (root.contains("curves")) {
     outCurves = curvesFromJsonObj(root["curves"]);
@@ -2384,6 +2399,7 @@ void OverlayState::load(const std::string &imagePath) {
     if (!embeddedMeta.empty() && embeddedMeta != "{}") {
       int rotation = 0;
       bool hasRotation = false;
+      bool loadedFlipH = false;
       std::vector<BezierCurve> curves;
       PhysicsParams loadedPhysics;
       ensurePhysicsDefaults();
@@ -2391,7 +2407,8 @@ void OverlayState::load(const std::string &imagePath) {
       particles::ParticleSettings loadedParticle;
       std::vector<particles::ParticleSettings> loadedParticlesList;
       if (parseSingleImageMeta(embeddedMeta, rotation, hasRotation, curves, nullptr,
-                               nullptr, &loadedPhysics, &loadedParticle)) {
+                               nullptr, &loadedPhysics, &loadedParticle,
+                               &loadedFlipH)) {
         // 棰濆瑙ｆ瀽 particles 鏁扮粍
         {
           json metaRoot;
@@ -2418,6 +2435,7 @@ void OverlayState::load(const std::string &imagePath) {
                 c = '\\';
             (*rotations)[rawKey] = rotation;
           }
+          setFlipHFor(imagePath, loadedFlipH);   // #2038
           if (!curves.empty()) {
             imageCurves[imagePath] = std::move(curves);
           }
@@ -2487,16 +2505,18 @@ void OverlayState::load(const std::string &imagePath) {
   if (!meta.empty()) {
       int rotation = 0;
       bool hasRotation = false;
+      bool loadedFlipH = false;
       std::vector<BezierCurve> curves;
-      std::vector<std::vector<BezierCurve>> undoHist, redoHist; // 浠呯敤浜庤縼绉绘娴?
+      std::vector<std::vector<BezierCurve>> undoHist, redoHist; // 仅用于迁移检测
       PhysicsParams loadedPhysics;
-      // 棰濆: 浠庡厓鏁版嵁瑙ｆ瀽 particles 鏁扮粍
+      // 额外: 从元数据解析 particles 数组
       std::vector<particles::ParticleSettings> loadedParticlesList;
       ensurePhysicsDefaults();
       loadedPhysics = s_physicsDefaults;
       particles::ParticleSettings loadedParticle;
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
-                               &redoHist, &loadedPhysics, &loadedParticle)) {
+                               &redoHist, &loadedPhysics, &loadedParticle,
+                               &loadedFlipH)) {
         // 棰濆: 瑙ｆ瀽鍏冩暟鎹腑鐨?"particles" 鏁扮粍 (澶歴lot瀹屾暣绮掑瓙鍒楄〃)
         {
           json metaRoot;
@@ -2522,6 +2542,7 @@ void OverlayState::load(const std::string &imagePath) {
                 c = '\\';
             (*rotations)[rawKey] = rotation;
           }
+          setFlipHFor(imagePath, loadedFlipH);   // #2038
           if (!curves.empty() || loadedPhysics.active || loadedPhysics.airwaveActive) {
             // 鍏冩暟鎹湁 curves/physics/airwave 鈫?浣跨敤鍏冩暟鎹紝浠?.fcc.json 琛ュ厖 undo/redo
             if (!curves.empty())
@@ -2600,19 +2621,28 @@ void OverlayState::load(const std::string &imagePath) {
 // ============================================================================
 
 ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
-                          float dispW, float dispH, float rotationDeg) {
+                          float dispW, float dispH, float rotationDeg,
+                          bool flipH) {
   float lx = (npos.x - 0.5f) * dispW;
   float ly = (npos.y - 0.5f) * dispH;
   float rad = rotationDeg * 3.14159265358979f / 180.0f;
   float rc = cosf(rad), rs = sinf(rad);
   float rx = rc * lx - rs * ly;
   float ry = rs * lx + rc * ly;
-  return ImVec2(centerX + rx, centerY + ry);
+  float outX = centerX + rx;
+  // #2038: 翻转渲染完成的FB(镜像轴=图像中心, 同旋转绕中心语义) —
+  // 曲线在ImGui层(翻转后)绘制, 需对最终屏幕坐标做同一镜像以贴合内容
+  if (flipH)
+    outX = 2.0f * centerX - outX;
+  return ImVec2(outX, centerY + ry);
 }
 
 ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
-                          float dispW, float dispH, float rotationDeg) {
-  float dx = spos.x - centerX;
+                          float dispW, float dispH, float rotationDeg,
+                          bool flipH) {
+  // #2038: FB镜像的逆 — 先把屏幕坐标按图像中心镜像回未翻转渲染空间
+  float sx = flipH ? (2.0f * centerX - spos.x) : spos.x;
+  float dx = sx - centerX;
   float dy = spos.y - centerY;
   float rad = rotationDeg * 3.14159265358979f / 180.0f;
   float rc = cosf(rad), rs = sinf(rad);
@@ -5618,7 +5648,7 @@ static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
 
 void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                  float dispH, float rotationDeg, float mouseX, float mouseY,
-                 float grabRadius) {
+                 float grabRadius, bool flipH) {
   if (!g_overlay.visible)
     return;
   const auto &curves = g_overlay.currentCurves();
@@ -5651,7 +5681,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
         2, 2048 / (int)std::max<size_t>(curve.anchors.size(), 1)));
     sampleClosedCurveInto(curve.anchors, spa, s_samples, curve.isRect);
     for (auto &p : s_samples)
-      p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg);
+      p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg,
+                             flipH);
 
     if (s_samples.size() >= 2)
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
@@ -5666,7 +5697,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     // Fill all screen coords first (static reuse buffer — no read-while-write).
     for (size_t ai = 0; ai < nAnch; ai++) {
       s_anchorsScr[ai] = normalizedToScreen(curve.anchors[ai], centerX, centerY,
-                                            dispW, dispH, rotationDeg);
+                                            dispW, dispH, rotationDeg, flipH);
     }
     for (size_t ai = 0; ai < nAnch; ai++) {
       bool isActive = ((int)ci == g_overlay.dragCurveIdx &&
@@ -5709,7 +5740,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
 
 bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
                        float dispW, float dispH, float rotationDeg,
-                       float grabRadius, int &outCurveIdx, int &outAnchorIdx) {
+                       float grabRadius, int &outCurveIdx, int &outAnchorIdx,
+                       bool flipH) {
   const auto &curves = g_overlay.currentCurves();
   float bestDist2 = grabRadius * grabRadius;
   bool found = false;
@@ -5717,7 +5749,7 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
   for (size_t ci = 0; ci < curves.size(); ci++) {
     for (size_t ai = 0; ai < curves[ci].anchors.size(); ai++) {
       ImVec2 sp = normalizedToScreen(curves[ci].anchors[ai], centerX, centerY,
-                                     dispW, dispH, rotationDeg);
+                                     dispW, dispH, rotationDeg, flipH);
       float dx = sp.x - mouseX;
       float dy = sp.y - mouseY;
       float dist2 = dx * dx + dy * dy;

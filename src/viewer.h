@@ -44,6 +44,7 @@ struct ViewerState {
     float targetOffsetY = 0; // 平滑移动目标偏移 Y
     bool offsetAnimating = false; // Alt+方向键平滑移动中
     int rotation = 0;      // 0, 90, 180, 270
+    bool flipH = false;    // 左右翻转(显示级镜像, 每图持久化到.fcc.json; 编辑器模式忽略)
 
     // 每张图的旋转角度（键 = 绝对文件路径）
     std::unordered_map<std::string, int> imageRotations;
@@ -247,6 +248,7 @@ struct ViewerState {
         targetOffsetY = 0;
         offsetAnimating = false;
         rotation = 0;
+        flipH = false;
         isDragging = false;
         hasDragged = false;
         wheelMode = WheelMode::Zoom;
@@ -292,6 +294,13 @@ struct ViewerState {
 
     // 归一化旋转角度到 [0, 360)
     int normRotation() const { return ((rotation % 360) + 360) % 360; }
+    // #2038: 翻转是否实际生效 — DX11走"翻转渲染完成的FB"(dx11FlipFrameH);
+    // GL回退模式(非产品路径)无FB翻转管线, 恒false避免曲线单独镜像错乱
+#ifdef FCC_USE_DX11
+    bool flipHRendered() const { return flipH; }
+#else
+    bool flipHRendered() const { return false; }
+#endif
     // 是否旋转了90°或270°（宽高互换）
     bool isRotated90() const { return (normRotation() % 180) == 90; }
 

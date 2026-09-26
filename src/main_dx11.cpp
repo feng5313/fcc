@@ -5783,6 +5783,16 @@ int main(int argc, char **argv) {
             my = ms.smY * (float)g_dx11.height / sy;
           }
         }
+        // #2038(风主): 翻转下鼠标X绕图像显示中心(RT像素, 与dx11FlipFrameH
+        // 同轴)镜像 — 水波落点/轨迹贴合光标所见位置; 编辑器模式不镜像(同渲染
+        // 门禁)。inside的RT矩形判定在居中图下自映射; mouseOnImage为图像AABB
+        // 中心对称判定, 镜像不改变语义; fx mask检查用镜像值=视觉mask一致
+        if (g_viewer.flipHRendered() && !editor::isEditorActive() &&
+            g_viewer.screenW > 0.0f) {
+          float sxScale = (float)g_dx11.width / g_viewer.screenW;
+          float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
+          mx = 2.0f * cxPx - mx;
+        }
         // 鼠标轨迹水波: 只要有水波粒子在跑就启用 (与面板当前选中类型无关)
         bool inside = false;
         bool down = false;
@@ -6991,6 +7001,20 @@ int main(int argc, char **argv) {
             s_pdStamp = curTime;
           }
         }
+      }
+
+      // #2038(风主指令): 左右翻转 = 翻转渲染完成的FB(而非图片本身) —
+      // 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
+      // 之前镜像主RT: 水面/特效区域随内容一起镜像, 整链一致。镜像轴=图像
+      // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
+      // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
+      if (contentReady && !g_viewer.imageHidden && g_viewer.flipH &&
+          !editor::isEditorActive()) {
+        float sxScale = (g_viewer.screenW > 0.0f)
+                            ? (float)g_dx11.width / g_viewer.screenW
+                            : 1.0f;
+        float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
+        dx11FlipFrameH(cxPx / (float)g_dx11.width);
       }
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)

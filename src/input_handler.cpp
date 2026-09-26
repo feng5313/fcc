@@ -418,7 +418,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         float cy = v.screenH * 0.5f + v.offsetY;
         ImVec2 mouseNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                               cx, cy, dispW, dispH, (float)v.rotation);
+                               cx, cy, dispW, dispH, (float)v.rotation,
+                               v.flipHRendered() && !editor::isEditorActive());  // #2038
         if (g_overlay.pasteCurves(mouseNorm)) {
           v.showToast(_("已粘贴曲线"));
           v.needsUpdate = true;
@@ -1138,6 +1139,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         v.showInfoBar();
       } else if (action == "toggle_overlay") {
         toggleOverlayWithResident();
+      } else if (action == "toggle_flip_h") {
+        // #2038: 左右翻转 — 键鼠可绑定/远程action可触发(菜单共用入口)
+        toggleFlipH();
       } else if (action == "toggle_wind") {
         // 3D查看器: W键默认绑定fbx_zoom_in, 禁用微风切换(风主#1951)
         if (v.fbxPlayer.isLoaded()) return;
@@ -1319,8 +1323,13 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           }
         }
       } else if (action == "resident_mode") {
-        // 3D查看器: S键默认绑定fbx_zoom_out, 禁用速退切换(风主#1951)
+        // 3D查看器: W/S键默认绑定fbx缩放移动, 禁用速退切换(风主#1951)
         if (v.fbxPlayer.isLoaded()) return;
+        // #9282: X键与线框去重共用 — 悬停控制点时(去重/合并热键上下文)让位,
+        // 避免同键双动作(去重+误切速退)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0)
+          return;
         toggleResidentMode();
       } else if (action == "copy_curve") {
         // 编辑器模式: Ctrl+C由编辑器处理选区复制
@@ -1354,7 +1363,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           float cy = v.screenH * 0.5f + v.offsetY;
           ImVec2 mouseNorm = screenToNormalized(
               ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx, cy, dispW,
-              dispH, (float)v.rotation);
+              dispH, (float)v.rotation,
+              v.flipHRendered() && !editor::isEditorActive());  // #2038
           if (g_overlay.pasteCurves(mouseNorm)) {
             int n = (int)g_overlay.clipboard.size();
             char msg[64];
@@ -2236,6 +2246,8 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
     float dispH = v.baseH * v.scale;
     float cx = v.screenW * 0.5f + v.offsetX;
     float cy = v.screenH * 0.5f + v.offsetY;
+    // #2038: 看图模式线框随图像镜像; 编辑器画布不镜像 → 不翻转
+    const bool flipH = v.flipHRendered() && !editor::isEditorActive();
 
     float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
     if (maxDim >= g_config.sbRmbDrawMinDiameter) {
@@ -2248,13 +2260,17 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
         std::vector<ImVec2> rectAnchors;
         rectAnchors.reserve(4);
         rectAnchors.push_back(screenToNormalized(ImVec2(minX, minY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation));
+                                                 dispW, dispH, (float)v.rotation,
+                                                 flipH));
         rectAnchors.push_back(screenToNormalized(ImVec2(maxX, minY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation));
+                                                 dispW, dispH, (float)v.rotation,
+                                                 flipH));
         rectAnchors.push_back(screenToNormalized(ImVec2(maxX, maxY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation));
+                                                 dispW, dispH, (float)v.rotation,
+                                                 flipH));
         rectAnchors.push_back(screenToNormalized(ImVec2(minX, maxY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation));
+                                                 dispW, dispH, (float)v.rotation,
+                                                 flipH));
         g_overlay.currentCurves().push_back(makeRectCurve(std::move(rectAnchors)));
         g_overlay.save(g_overlay.currentImage);
         v.showToast(_("已添加矩形线框"));
@@ -2263,7 +2279,8 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
       normPoints.reserve(g_overlay.drawPoints.size());
       for (const auto& sp : g_overlay.drawPoints) {
         normPoints.push_back(
-            screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+            screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation,
+                               flipH));
       }
 
       // 曲线精度: 编辑器Curve工具的曲线精度滑动条控制控制点数量
@@ -2305,7 +2322,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
             normAnchors.reserve(circle.size());
             for (const auto& sp : circle) {
               normAnchors.push_back(screenToNormalized(
-                  sp, cx, cy, dispW, dispH, (float)v.rotation));
+                  sp, cx, cy, dispW, dispH, (float)v.rotation, flipH));
             }
             g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
             g_overlay.save(g_overlay.currentImage);
@@ -2320,7 +2337,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
             normAnchors.reserve(ellipse.size());
             for (const auto& sp : ellipse) {
               normAnchors.push_back(screenToNormalized(
-                  sp, cx, cy, dispW, dispH, (float)v.rotation));
+                  sp, cx, cy, dispW, dispH, (float)v.rotation, flipH));
             }
             g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
             g_overlay.save(g_overlay.currentImage);
@@ -2499,7 +2516,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         float cy = v.screenH * 0.5f + v.offsetY;
         int ci = -1, ai = -1;
         if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
-                              g_config.bezierHandleRadius, ci, ai)) {
+                              g_config.bezierHandleRadius, ci, ai,
+                              v.flipHRendered() && !editor::isEditorActive())) {  // #2038
           g_overlay.hoverCurveIdx = ci;
           g_overlay.hoverAnchorIdx = ai;
         } else {
@@ -3145,7 +3163,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cx = v.screenW * 0.5f + v.offsetX;
     float cy = v.screenH * 0.5f + v.offsetY;
     return screenToNormalized(ImVec2((float)cp.x, (float)cp.y), cx, cy, dispW,
-                              dispH, (float)v.rotation);
+                              dispH, (float)v.rotation,
+                              v.flipHRendered() && !editor::isEditorActive());  // #2038
   };
 
   if (rmbDown && !s_rmbWasDown) {
@@ -3168,7 +3187,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       int ci_cp, ai_cp;
       if (findNearestAnchor((float)cursorPos.x, (float)cursorPos.y, cx_cp,
                             cy_cp, dispW_cp, dispH_cp, (float)v.rotation,
-                            g_config.bezierHandleRadius, ci_cp, ai_cp)) {
+                            g_config.bezierHandleRadius, ci_cp, ai_cp,
+                            v.flipHRendered() && !editor::isEditorActive())) {  // #2038
         s_rmbOnControlPoint = true;
         s_rmbControlPointCurveIdx = ci_cp;
         s_rmbControlPointAnchorIdx = ai_cp;
@@ -3528,7 +3548,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       // 优先：控制点拖拽
       if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
                             dispW, dispH, (float)v.rotation,
-                            g_config.bezierHandleRadius, ci, ai)) {
+                            g_config.bezierHandleRadius, ci, ai,
+                            v.flipHRendered() && !editor::isEditorActive())) {  // #2038
         // 编辑器模式: 仅选中图层的曲线可直接拖拽, 未选中需Ctrl
         bool canDrag = true;
         if (editor::isEditorActive()) {
@@ -3560,7 +3581,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_dragAnchorIdx = ai;
         g_overlay.dragCurveLastNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                               cx, cy, dispW, dispH, (float)v.rotation);
+                               cx, cy, dispW, dispH, (float)v.rotation,
+                               v.flipHRendered() && !editor::isEditorActive());  // #2038
         v.needsUpdate = true;
         startedAnchorDrag = true;
         } // end if(canDrag)
@@ -3585,24 +3607,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  // 左键长按状态跟踪（在释放时判定）
-  // 有效区间 [residentHoldDuration, longPressMaxDuration]，超过上限取消
-  static bool s_lmbLongPressed = false;
-  if (lmbDown && v.lmbWasDown && !s_lmbLongPressed && v.isDragging &&
-      !v.hasDragged && !g_overlay.isDraggingPoint &&
-      !g_overlay.isDraggingCurve) {
-    double holdDur = curTime - v.mouseDownTime;
-    float moveDist = std::sqrt((float)std::pow(v.lastMouseX - v.dragStartX, 2) +
-                               (float)std::pow(v.lastMouseY - v.dragStartY, 2));
-    if (holdDur >= g_config.residentHoldDuration &&
-        holdDur <= g_config.longPressMaxDuration &&
-        moveDist < g_config.dragThreshold * 3) {
-      s_lmbLongPressed = true;
-    }
-  } else if (lmbDown && v.lmbWasDown && s_lmbLongPressed) {
-    if (curTime - v.mouseDownTime > g_config.longPressMaxDuration)
-      s_lmbLongPressed = false;
-  }
+  // (已移除) 左键长按切换速退模式 — 风主#9281指令禁用(误触发频繁);
+  // 速退切换保留快捷键(resident_mode, 默认X)与信息栏"速退"按钮两个入口。
 
   // 拖拽时更新控制点位置
   if ((g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) && lmbDown &&
@@ -3613,7 +3619,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cy = v.screenH * 0.5f + v.offsetY;
     ImVec2 npos =
         screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
-                           cy, dispW, dispH, (float)v.rotation);
+                           cy, dispW, dispH, (float)v.rotation,
+                           v.flipHRendered() && !editor::isEditorActive());  // #2038
     auto &curves = g_overlay.currentCurves();
     if (s_dragCurveIdx < (int)curves.size()) {
       if (g_overlay.isDraggingCurve) {
@@ -3681,7 +3688,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       int prevCi = g_overlay.hoverCurveIdx;
       int prevAi = g_overlay.hoverAnchorIdx;
       if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
-                            g_config.bezierHandleRadius, ci, ai)) {
+                            g_config.bezierHandleRadius, ci, ai,
+                            v.flipHRendered() && !editor::isEditorActive())) {  // #2038
         g_overlay.hoverCurveIdx = ci;
         g_overlay.hoverAnchorIdx = ai;
       } else {
@@ -3731,12 +3739,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       g_overlay.save(g_overlay.currentImage);
       v.needsUpdate = true;
     }
-    // 左键长按切换速退模式（鼠标抬起时判定）
-    if (s_lmbLongPressed) {
-      s_lmbLongPressed = false;
-      v.isDragging = false;
-      toggleResidentMode();
-    } else if (v.isDragging) {
+    if (v.isDragging) {
       v.isDragging = false;
       if (!v.hasDragged &&
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {

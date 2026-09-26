@@ -423,7 +423,8 @@ void renderAutoFitContourWindow() {
             float dispH = v.baseH * v.scale;
             for (auto& a : s_afOrigCurve.anchors) {
                 ImVec2 sp = normalizedToScreen(a, imgCX, imgCY, dispW, dispH,
-                                               (float)v.rotation);
+                                               (float)v.rotation,
+                                               v.flipHRendered() && !editor::isEditorActive());  // #2038
                 curveBox.x = std::min(curveBox.x, sp.x);
                 curveBox.y = std::min(curveBox.y, sp.y);
                 curveBox.z = std::max(curveBox.z, sp.x);
@@ -848,7 +849,6 @@ static json configToJson() {
   j["rmb_draw"]["arc_turnback_deg"] = g_config.sbRmbDrawArcTurnbackDeg;
   j["rmb_draw"]["arc_sagitta_ratio"] = g_config.sbRmbDrawArcSagittaRatio;
   // Resident mode
-  j["interaction"]["resident_hold_duration"] = g_config.residentHoldDuration;
   j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
   j["interaction"]["default_resident_mode"] = g_config.defaultResidentMode;
   // #8462: 允许多开（新实例驻留启动不杀已有实例；速退模式仍单实例）
@@ -1229,8 +1229,6 @@ static void jsonToConfig(const json &j) {
   g_config.sbRmbDrawArcSagittaRatio =
       get("rmb_draw", "arc_sagitta_ratio", g_config.sbRmbDrawArcSagittaRatio);
   // Resident mode
-  g_config.residentHoldDuration = get("interaction", "resident_hold_duration",
-                                      g_config.residentHoldDuration);
   g_config.longPressMaxDuration = get("interaction", "long_press_max_duration",
                                       g_config.longPressMaxDuration);
   g_config.defaultResidentMode =
@@ -1857,7 +1855,8 @@ void settingsTryOpenContextMenu() {
       float cy = v.screenH * 0.5f + v.offsetY;
       s_menuMouseNorm =
           screenToNormalized(ImVec2(g_contextMenuX, g_contextMenuY), cx, cy,
-                             dispW, dispH, (float)v.rotation);
+                             dispW, dispH, (float)v.rotation,
+                             v.flipHRendered() && !editor::isEditorActive());  // #2038
     }
     ImGui::OpenPopup("##ContextMenu");
     g_contextMenuTriggered = false;
@@ -2486,6 +2485,11 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
+      // #2038: 左右翻转开关 — 图片/动画/视频水平镜像显示, 持久化到图片.fcc.json
+      if (ImGui::MenuItem(_("左右翻转"), nullptr, v.flipH)) {
+        toggleFlipH();
+        ImGui::CloseCurrentPopup();
+      }
       ImGui::Separator();
       {
         std::string sc = keybinds().shortcutForAction("zoom_in");
@@ -2555,7 +2559,7 @@ void renderContextMenu() {
         }
         ImGui::CloseCurrentPopup();
       }
-      // #1879: 顶置开关 — 切换并立即应用到窗口 + 持久化 (#1623, 同信息栏顶置开关)
+      // #2038: 顶置开关 — 切换并立即应用到窗口 + 持久化 (#1623, 同信息栏顶置开关)
       if (ImGui::MenuItem(_("顶置"), nullptr, g_config.alwaysOnTop)) {
         g_config.alwaysOnTop = !g_config.alwaysOnTop;
         applyAlwaysOnTop();
@@ -3764,7 +3768,6 @@ void renderSettingsWindow() {
           g_config.keyRepeatRate = d.keyRepeatRate;
           g_config.smallImageSkipRatio = d.smallImageSkipRatio;
           g_config.rmbHoldDuration = d.rmbHoldDuration;
-          g_config.residentHoldDuration = d.residentHoldDuration;
           g_config.longPressMaxDuration = d.longPressMaxDuration;
           // 缩放（合并到交互）
           g_config.minScale = d.minScale;
@@ -3786,8 +3789,6 @@ void renderSettingsWindow() {
       configSliderFloat(_("小图跳过阈值"), &g_config.smallImageSkipRatio, 0.0f,
                         1.0f, "%.2f");
       configSliderFloat(_("右键长按判定(秒)"), &g_config.rmbHoldDuration, 0.1f,
-                        2.0f, "%.1f");
-      configSliderFloat(_("速退长按(秒)"), &g_config.residentHoldDuration, 0.1f,
                         2.0f, "%.1f");
       configSliderFloat(_("长按上限(秒)"), &g_config.longPressMaxDuration, 0.5f,
                         5.0f, "%.1f");
@@ -5390,7 +5391,8 @@ void renderCurvePhysicsWindow() {
             float cy = v.screenH * 0.5f + v.offsetY;
             onAnchor = findNearestAnchor(mx, my, cx, cy, dispW, dispH,
                                          (float)v.rotation,
-                                         g_config.bezierHandleRadius, ci, ai);
+                                         g_config.bezierHandleRadius, ci, ai,
+                                         v.flipHRendered() && !editor::isEditorActive());  // #2038
           }
           if (onAnchor) {
             // 切到该控制点所属线框（同线框则保持当前编辑）

@@ -185,7 +185,7 @@ struct FccConfig {
     float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
     // 速退模式
-    float residentHoldDuration = 0.5f;  // 速退模式左键长按触发时长(秒)
+    // (左键长按切换已禁用 — 风主#9281; 切换入口: X键/信息栏"速退"按钮)
     float longPressMaxDuration = 2.0f;  // 长按判定上限(秒): 超过此值不判定为长按
     bool defaultResidentMode =
         false;  // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
@@ -207,7 +207,7 @@ struct FccConfig {
     int srScaleFactor = 4;                                // EDSR放大倍数（4=EDSR_x4）
 
     // 微风 (Wind) — 随机向所有布料施加持续力, 模拟微风拂面效果
-    bool windEnabled = true;       // 微风开关(默认开), 运行时按W键切换
+    bool windEnabled = true;       // 微风开关(默认开), 运行时键鼠设置可绑定切换(默认无键)
     float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
     float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
     float windForceMin = 0.0f;     // 微风随机力最小值(牛顿)

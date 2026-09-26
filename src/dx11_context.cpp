@@ -29,6 +29,9 @@ bool g_fastRenderMode = false;
 namespace render { extern bool s_cursorAlreadyResolved; }
 // #7702: 延迟纹理销毁flush(定义在render_backend_dx11.cpp)
 namespace render { void dx11FlushRetiredTextures(); }
+// #2038: 左右翻转 — viewer状态 + FS层镜像翻转(定义在本文件后部)
+#include "viewer.h"
+void dx11FsOverlayFlipH(float mirrorUC);
 
 // 动态加载函数指针
 typedef HRESULT (WINAPI *PFN_D3D11CreateDevice)(
@@ -332,6 +335,9 @@ bool dx11Init(HWND hwnd, int w, int h) {
     return true;
 }
 
+// #2038(左右翻转FB管线资源, 定义见 dx11HoldFrameBlit 之后)
+static void releaseFlipPipeline();
+
 void dx11Resize(int w, int h) {
     if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;    SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.msaaRtv);
@@ -371,6 +377,7 @@ void dx11Resize(int w, int h) {
 void dx11Shutdown() {
     dx11FsOverlayRelease(); // #1855R3: overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
+    releaseFlipPipeline();  // #2038
     SAFE_RELEASE(g_dx11.msaaRtv);
     SAFE_RELEASE(g_dx11.msaaTex);
     SAFE_RELEASE(g_dx11.rtv);
@@ -475,6 +482,14 @@ void dx11FsOverlayPresent(uint32_t texId, int w, int h) {
     FLOAT clr[4] = {0, 0, 0, 0}; // 预乘透明
     g_dx11.context->ClearRenderTargetView(g_dx11.fsRtv, clr);
     dx11DrawTexturedRectMaskedOnRTV(g_dx11.fsRtv, texId, 0, 0, w, h, true, false);
+    // #2038: 左右翻转 — FS层与主RT同轴镜像(鱼群等FS内容对齐镜像水面)
+    if (g_viewer.flipHRendered()) {
+        float sxScale = (g_viewer.screenW > 0.0f)
+                            ? (float)g_dx11.width / g_viewer.screenW
+                            : 1.0f;
+        float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
+        dx11FsOverlayFlipH(cxPx / (float)g_dx11.width);
+    }
     g_dx11.fsSwapChain->Present(0, 0);
     s_fsOvlContentEmpty = false; // 已呈现内容帧
 }
@@ -584,6 +599,7 @@ void dx11HoldPipelineReload() {
     SAFE_RELEASE(s_holdBlend);
     SAFE_RELEASE(s_holdRS);
     SAFE_RELEASE(s_holdDSS);
+    releaseFlipPipeline();   // #2038: 翻转FB管线同组热重载
 }
 
 static bool ensureHoldTex(int w, int h) {
@@ -707,6 +723,110 @@ void dx11HoldFrameBlit() {
     g_dx11.context->Draw(3, 0);
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
+}
+
+// ============================================================================
+// #2038(风主指令): 左右翻转 — 翻转渲染完成的FB(而非图片本身)。
+// 主RT: 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
+// 之前镜像(见 main_dx11 调用点); FS粒子层: dx11FsOverlayPresent 内镜像。
+// 镜像轴 = 图像显示中心(同旋转"绕中心变换"语义: isPointOnImage 等中心
+// 对称命中测试不受影响; 曲线交互经 normalizedToScreen/screenToNormalized
+// 的同轴镜像保持贴合)。水波/特效区域随内容一起镜像 → 整链一致。
+// mirrorUC = 镜像轴归一化u(图像中心像素x / 窗口像素宽)。
+// ============================================================================
+static ID3D11VertexShader* s_flipVS = nullptr;
+static ID3D11Buffer* s_flipCB = nullptr;
+
+static void releaseFlipPipeline() {
+    SAFE_RELEASE(s_flipVS);
+    SAFE_RELEASE(s_flipCB);
+}
+
+static bool ensureFlipPipeline() {
+    if (s_flipVS && s_flipCB) return true;
+    if (!g_dx11.device) return false;
+    // #1632: 每次编译前重新 getSource (热重载后源码指针会更新)
+    const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold");
+    if (!vsSrc) return false;
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob)
+        return false;
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                      nullptr, &s_flipVS);
+    vsBlob->Release();
+    if (!s_flipVS) return false;
+    if (!s_flipCB) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 16;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_flipCB))) {
+            SAFE_RELEASE(s_flipVS);
+            return false;
+        }
+    }
+    return true;
+}
+
+// 共用: 把 s_holdSrv 内容按镜像轴 blit 回 rtv (不透明替换, 状态同 dx11HoldFrameBlit)
+static void mirroredBlitToRtv(ID3D11RenderTargetView* rtv, float mirrorUC) {
+    if (!g_dx11.context || !rtv || !s_holdSrv) return;
+    if (s_flipCB) {
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(g_dx11.context->Map(s_flipCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            float v[4] = { mirrorUC, 0.0f, 0.0f, 0.0f };
+            memcpy(mapped.pData, v, sizeof(v));
+            g_dx11.context->Unmap(s_flipCB, 0);
+        }
+    }
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    g_dx11.context->OMSetBlendState(s_holdBlend, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_holdDSS, 0);
+    g_dx11.context->RSSetState(s_holdRS);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_dx11.context->VSSetShader(s_flipVS, nullptr, 0);
+    if (s_flipCB)
+        g_dx11.context->VSSetConstantBuffers(0, 1, &s_flipCB);
+    g_dx11.context->PSSetShader(s_holdPS, nullptr, 0);
+    g_dx11.context->PSSetShaderResources(0, 1, &s_holdSrv);
+    g_dx11.context->PSSetSamplers(0, 1, &s_holdSamp);
+    g_dx11.context->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
+}
+
+void dx11FlipFrameH(float mirrorUC) {
+    if (!g_dx11.context || !g_dx11.swapChain) return;
+    // 借用hold纹理抓取当前RT内容 (含MSAA resolve/bypass/backbuffer全部路径;
+    // 主循环稍后会按同门禁重新capture最终帧, 此处仅作镜像源, 无副作用)
+    dx11HoldFrameCapture();
+    if (!dx11HoldFrameValid()) return;
+    if (!ensureHoldPipeline() || !ensureFlipPipeline()) return;
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
+    mirroredBlitToRtv(rtv, mirrorUC);
+}
+
+// #2038: FS粒子层(独立交换链)镜像 — 与主RT同轴, 鱼群等FS内容对齐镜像水面
+void dx11FsOverlayFlipH(float mirrorUC) {
+    if (!g_dx11.context || !g_dx11.fsSwapChain || !g_dx11.fsRtv) return;
+    if (!ensureHoldTex(g_dx11.width, g_dx11.height)) return;
+    if (!ensureHoldPipeline() || !ensureFlipPipeline()) return;
+    ID3D11Texture2D* fsBuf = nullptr;
+    if (FAILED(g_dx11.fsSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                              (void**)&fsBuf)) || !fsBuf)
+        return;
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    g_dx11.context->CopyResource(s_holdTex, fsBuf);
+    fsBuf->Release();
+    mirroredBlitToRtv(g_dx11.fsRtv, mirrorUC);
 }
 
 void dx11Present(int syncInterval) {

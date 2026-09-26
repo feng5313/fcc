@@ -933,7 +933,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         // 仅g_fastRenderMode(WARP软光栅,#7806)保持禁用: 软光栅逐像素exp()开销大。
         if (g_fastRenderMode) shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                          v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
+                          v.offsetX, v.offsetY, (float)fboW, (float)fboH,
+                          shadowPx);
         shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
         shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
@@ -1229,8 +1230,11 @@ void renderFrame() {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             float ocx = v.screenW * 0.5f + v.offsetX;
             float ocy = v.screenH * 0.5f + v.offsetY;
+            // #2038: 线框随图像镜像(编辑器画布不镜像 → 编辑器模式不翻转)
             drawOverlay(dl, ocx, ocy, dispW, dispH, (float)v.rotation,
-                        (float)v.lastMouseX, (float)v.lastMouseY, g_config.bezierHandleRadius);
+                        (float)v.lastMouseX, (float)v.lastMouseY,
+                        g_config.bezierHandleRadius,
+                        v.flipHRendered() && !editor::isEditorActive());
         }
     }
 

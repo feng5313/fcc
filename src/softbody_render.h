@@ -98,7 +98,7 @@ void setGPUInteraction(int type, float u, float v, float strength, float radius,
 /// 清除GPU端交互 (每帧物理步进后自动调用)
 void clearGPUInteraction();
 
-/// 微风开关切换 (W键调用, 返回切换后状态)
+/// 微风开关切换 (键鼠可绑定调用, 返回切换后状态; 风主#9282后默认无键)
 bool toggleWind();
 
 /// #1691: 直接设置微风运行时开关 (调用方已写 g_config.windEnabled 的场景,

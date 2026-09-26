@@ -327,6 +327,10 @@ struct OverlayState {
   // 持久化到 .fcc_cache/<文件名>.fcc.json 的 "vr_stereo_mode" 字段(每视频独立)
   std::unordered_map<std::string, int> imageVrModes;
 
+  // #2038 媒体文件路径 → 左右翻转（图片/动画/视频显示级镜像, 持久化到
+  // .fcc_cache/<文件名>.fcc.json 的 "flipH" 字段; false 时无条目保持JSON干净）
+  std::unordered_map<std::string, bool> imageFlipH;
+
   // 媒体文件路径 → 粒子设置列表（支持同时显示多种粒子效果）
   // #1778-R6(Z6a): 粒子GL专用线程会读本表(updateAndRender→rebuildAll/
   // syncAllEmitterTransforms等), 主线程load/clear/面板会写 → 全局递归互斥
@@ -496,6 +500,30 @@ struct OverlayState {
       imageVrModes[p] = mode;
   }
 
+  // #2038 左右翻转 per-image 存取（持久化 .fcc_cache/<名>.fcc.json "flipH"）。
+  // 路径统一规范化(\→/) — imageFlipH 的 key 来自 loadFromJson 的
+  // fullImgPath(正斜杠), 调用方传入的路径可能是原始反斜杠格式。
+  bool flipHFor(const std::string &path) const {
+    std::string p = path;
+    for (auto &c : p)
+      if (c == '\\')
+        c = '/';
+    auto it = imageFlipH.find(p);
+    return it != imageFlipH.end() && it->second;
+  }
+  // setFlipHFor: 写内存映射; flip=false 时擦除条目(保持JSON干净)。
+  // 调用方负责随后 save(path) 落盘。
+  void setFlipHFor(const std::string &path, bool flip) {
+    std::string p = path;
+    for (auto &c : p)
+      if (c == '\\')
+        c = '/';
+    if (flip)
+      imageFlipH[p] = true;
+    else
+      imageFlipH.erase(p);
+  }
+
   void resetInteraction() {
     isDrawing = false;
     drawPoints.clear();
@@ -518,11 +546,15 @@ extern std::recursive_mutex g_imgPartMtx;
 // 坐标转换
 // ============================================================================
 
+// flipH(#2038): true=最终屏幕坐标绕图像中心水平镜像(与渲染完成的FB翻转
+// dx11FlipFrameH 同轴同序 — 曲线/交互贴合翻转显示的内容)。
 ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
-                          float dispW, float dispH, float rotationDeg);
+                          float dispW, float dispH, float rotationDeg,
+                          bool flipH = false);
 
 ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
-                          float dispW, float dispH, float rotationDeg);
+                          float dispW, float dispH, float rotationDeg,
+                          bool flipH = false);
 
 // ============================================================================
 // 曲线拟合/生成
@@ -703,8 +735,9 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
 
 void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                  float dispH, float rotationDeg, float mouseX, float mouseY,
-                 float grabRadius);
+                 float grabRadius, bool flipH = false);
 
 bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
                        float dispW, float dispH, float rotationDeg,
-                       float grabRadius, int &outCurveIdx, int &outAnchorIdx);
+                       float grabRadius, int &outCurveIdx, int &outAnchorIdx,
+                       bool flipH = false);
