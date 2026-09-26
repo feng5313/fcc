@@ -2338,6 +2338,9 @@ void renderFrame() {
       }
       else
           renderVideoControlPanel();  // 内部isMedia含fcp音频分支(fcpAudioCtx)
+      // #2055: FBX/glb 3D查看模式左上角渲染调节面板(背景亮度/光照强度/AA)
+      if (g_viewer.fbxPlayer.isLoaded() && !editor::isEditorActive())
+          renderFbx3DPanel();
       // fcp动画帧歌词 — 看图模式(fcpPlayer)或编辑器预览模式(查询editor)
       {
           std::string lyrics;

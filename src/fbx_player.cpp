@@ -198,6 +198,33 @@ int buildSkinTable(const fbx::FbxSceneData& s, int clipIdx, double time,
   return N + M;
 }
 
+// SSAA box 下采样 (ss倍尺寸 → 原尺寸; 逐通道 ss×ss 块平均; GL线程调用)
+static void downsampleBox(const std::vector<uint32_t>& src, int sw, int sh,
+                          uint32_t* dst, int dw, int dh, int ss) {
+  for (int y = 0; y < dh; ++y) {
+    const uint32_t* rows[4];
+    for (int k = 0; k < ss; ++k) rows[k] = src.data() + (size_t)(y * ss + k) * sw;
+    uint32_t* out = dst + (size_t)y * dw;
+    for (int x = 0; x < dw; ++x) {
+      uint32_t acc[4] = {0, 0, 0, 0};
+      for (int k = 0; k < ss; ++k) {
+        const uint32_t* r = rows[k] + (size_t)x * ss;
+        for (int j = 0; j < ss; ++j) {
+          acc[0] += (r[j]) & 0xFF; acc[1] += (r[j] >> 8) & 0xFF;
+          acc[2] += (r[j] >> 16) & 0xFF; acc[3] += (r[j] >> 24) & 0xFF;
+        }
+      }
+      const int n = ss * ss;
+      out[x] = (acc[0] / n) | ((acc[1] / n) << 8) | ((acc[2] / n) << 16) |
+               ((acc[3] / n) << 24);
+    }
+  }
+}
+
+// AA 包装绘制 (#2055) — Impl成员实现(需要持久scratch, 见 Impl::drawAa)。
+// 语义与 drawFrame 对齐: mode0=同步渲染+回读出帧, mode1=渲染+收集上一帧,
+// mode2=仅收集。ss>1 时渲染 ss 倍尺寸到持久buffer aaHi, box 下采样到 out。
+
 } // namespace
 
 struct FbxPlayer::Impl {
@@ -238,6 +265,11 @@ struct FbxPlayer::Impl {
   // mode0强制重渲job在途去重 — job在途期间不再投递, 保持 firstFrame=true
   // 下轮用最新相机重投 → 队列至多1个强制帧, 防高频投递洪泛GL队列。
   std::atomic<bool> syncJobPending{false};
+  // #2055 R5: mode1异步job在途去重 — AA(4K)下单帧耗时x4, 无界投递会积压
+  // GL队列 → 交互延迟雪崩(转角/WASD"失效"感)。在途1帧, 完成后用最新状态重投。
+  std::atomic<bool> asyncJobPending{false};
+  // #2055 R5: 交互帧(mode0)降档1x后, 稳态补一帧AA(mode1)恢复画质
+  std::atomic<bool> aaRefreshPending{false};
 
   int W = 768, H = 432;
   fbxr::Camera cam;
@@ -250,6 +282,11 @@ struct FbxPlayer::Impl {
   gpuscene::RenderStats stats;  // GL线程写/主线程读 (诊断量, 撕裂无害)
   fbxr::RenderPbrParams pbr;   // 粒子对齐 PBR 参数 (rpc 可设置)
   uint32_t clearColor = 0xFF000000u;  // 清屏色 (rpc 可设置, 默认黑底)
+  int aaScale = 1;              // #2055: AA 超采样倍率 1=关 2=SSAA(渲染ss倍后box下采样)
+  // GL线程专用: SSAA 超采样渲染scratch(持久buffer — drawFrame mode1 的
+  // prevOut 异步回读目标跨job存活, 局部vector会悬空→堆损坏)
+  std::vector<uint32_t> aaHi;
+  int aaHiSs = 1;               // aaHi 建立时的ss档(仅GL线程读写)
   // 通用色度键素材适配参数 + UV 集选择 (默认 off/-1=忠实素材数据;
   // lua 按素材声明)。load 线程读取 / 主线程写入 → 互斥保护。
   std::mutex ckMtx;
@@ -274,36 +311,75 @@ struct FbxPlayer::Impl {
     pendingPath.clear();
   }
 
+  // #2055: AA感知绘制(仅GL线程)。ss>1 时渲染 ss 倍尺寸到持久 scratch aaHi,
+  // 收集/回读成功后 box 下采样到 out(尺寸恒 w×h)。
+  // 关键: drawFrame mode1 把 prevOut=aaHi.data() 挂起供下一次调用收集 —
+  // aaHi 必须持久且指针稳定; ss 档切换/扩容时 invalidatePendingReadback()
+  // 丢弃挂起回读(防旧尺寸数据写入新buffer越界/悬空写)。
+  bool drawAa(gpuscene::SceneGpu* gpu, const float* skin, int mc,
+              const gpuscene::OrbitCamera& cam,
+              const gpuscene::PbrParams& pbrC, uint32_t cc, int w, int h,
+              int ss, uint32_t* out, int mode, gpuscene::RenderStats* st) {
+    if (aaHiSs != ss) {
+      aaHiSs = ss;
+      aaHi.clear();
+      aaHi.shrink_to_fit();          // 释放旧档大buffer
+      gpu->invalidatePendingReadback();
+    }
+    if (ss <= 1)
+      return gpu->drawFrame(skin, mc, cam, pbrC, cc, w, h, out, mode, st);
+    const int hw = w * ss, hh = h * ss;
+    const size_t need = (size_t)hw * hh;
+    if (aaHi.size() < need) {
+      aaHi.resize(need);             // 扩容使旧 prevOut 失效 → 弃挂起回读
+      gpu->invalidatePendingReadback();
+    }
+    bool got = gpu->drawFrame(skin, mc, cam, pbrC, cc, hw, hh, aaHi.data(),
+                              mode, st);
+    if (got && out) downsampleBox(aaHi, hw, hh, out, w, h, ss);
+    return got;
+  }
+
   // GL线程job公共段: 代数校验 + drawFrame + 双缓冲交付
   // skin/cam/pbr/cc/WH 按值捕获(异步安全); mode 0=同步 1=异步 2=仅收集
+  // ssParam: 本job超采样档(<0=取aaScale; #2055 R5交互帧传1降档防4K同步卡顿)
   void postDraw(std::vector<float> skin, gpuscene::OrbitCamera camC,
                 gpuscene::PbrParams pbrC, uint32_t cc, int w, int h,
-                int mode) {
+                int mode, int ssParam = -1) {
     Impl* self = this;
     uint64_t g = gen;
     int mc = matrixCount;
+    int ss = ssParam > 0 ? ssParam : aaScale; // 按值捕获(异步安全)
     gpuscene::servicePost([self, g, skin = std::move(skin), camC, pbrC, cc,
-                           w, h, mode, mc]() mutable {
-      // mode0在途标志守卫 — 本job结束(含gen失效return/异常传播)必清,
-      // 保证拖拽更新链永不卡死(update靠它判断能否投下一帧)
-      struct SyncFlagGuard {
+                           w, h, mode, mc, ss]() mutable {
+      // mode0/mode1在途标志守卫 — 本job结束(含gen失效return/异常传播)必清,
+      // 保证拖拽更新链永不卡死(update靠它们判断能否投下一帧)
+      struct JobFlagGuard {
         std::atomic<bool>* f;
-        ~SyncFlagGuard() { if (f) f->store(false); }
-      } guard{mode == 0 ? &self->syncJobPending : nullptr};
+        ~JobFlagGuard() { if (f) f->store(false); }
+      } guard{mode == 0   ? &self->syncJobPending
+              : mode == 1 ? &self->asyncJobPending
+                          : nullptr};
       if (g != self->gen || !self->gpu) {
         self->fencePending.store(false);
         self->collectPosted.store(false);
         return;
       }
       gpuscene::RenderStats st;
-      // deliverFrom = 本次drawFrame内部收集写入的buffer(上次mode1渲染目标)
+      // deliverFrom = 待交付buffer(上次mode1渲染目标; AA档时收集帧下采样到它)
       int deliverFrom = self->pendBuf;
-      int buf = self->nextBuf;      // 本次渲染写入buffer(mode2不渲染)
+      int buf = self->nextBuf;      // 本次渲染目标buffer(mode2不渲染)
       if (mode != 2) self->nextBuf = buf ^ 1;
-      uint32_t* dst = mode == 2 ? nullptr : self->frame[buf].data();
-      bool got = self->gpu->drawFrame(
-          mode == 2 || skin.empty() || mc <= 0 ? nullptr : skin.data(), mc,
-          camC, pbrC, cc, w, h, dst, mode, &st);
+      const float* skinPtr =
+          mode == 2 || skin.empty() || mc <= 0 ? nullptr : skin.data();
+      // ss>1: 收集的上一帧在 aaHi, 下采样目标=deliverFrom(非本次渲染buf);
+      // ss<=1: drawFrame 直接把收集帧写入 prevOut(=frame[deliverFrom]),
+      //        out 传本次渲染buf(作为下次回读目标注册)。
+      uint32_t* dst = ss > 1
+          ? (deliverFrom >= 0 ? self->frame[deliverFrom].data() : nullptr)
+          : (mode == 2 ? nullptr : self->frame[buf].data());
+      bool got = self->drawAa(self->gpu, skinPtr, mc, camC, pbrC, cc, w, h,
+                              ss, dst, mode, &st);
       self->stats = st;
       if (mode == 0) {
         self->pendBuf = -1;
@@ -314,6 +390,8 @@ struct FbxPlayer::Impl {
           self->frameIdx = buf;
           self->delivered.store(true);
         }
+        // #2055 R5: 交互帧降档1x时, 完成后排队补一帧AA恢复画质
+        if (ss < self->aaScale) self->aaRefreshPending.store(true);
       } else if (mode == 1) {
         self->pendBuf = buf;
         self->fencePending.store(true);
@@ -354,6 +432,8 @@ struct FbxPlayer::Impl {
     fencePending.store(false);
     collectPosted.store(false);
     syncJobPending.store(false); // ++gen已使旧job自弃(其guard也会清)
+    asyncJobPending.store(false);
+    aaRefreshPending.store(false);
     delivered.store(false);
     stats = gpuscene::RenderStats{};
     gpu = nullptr; // unload 已销毁旧实例
@@ -418,11 +498,11 @@ struct FbxPlayer::Impl {
     std::vector<float> skin = skinTable;
     ok = gpuscene::servicePostWait([self, g, skin = std::move(skin),
                                     camC = cam, pbrC = pbr, cc = clearColor,
-                                    w = W, h = H, mc]() mutable {
+                                    w = W, h = H, mc, ss = aaScale]() mutable {
       if (g != self->gen || !self->gpu) return;
       gpuscene::RenderStats st;
-      bool got = self->gpu->drawFrame(skin.data(), mc, camC, pbrC, cc, w, h,
-                                      self->frame[0].data(), 0, &st);
+      bool got = self->drawAa(self->gpu, skin.data(), mc, camC, pbrC, cc,
+                              w, h, ss, self->frame[0].data(), 0, &st);
       self->stats = st;
       if (got) self->delivered.store(true);
     }, 8000);
@@ -521,6 +601,8 @@ void FbxPlayer::unload() {
   m_impl->fencePending.store(false);
   m_impl->collectPosted.store(false);
   m_impl->syncJobPending.store(false); // ++gen已使旧job自弃
+  m_impl->asyncJobPending.store(false);
+  m_impl->aaRefreshPending.store(false);
   m_impl->delivered.store(false);
   m_impl->stats = gpuscene::RenderStats{};
   m_impl->time = 0;
@@ -612,23 +694,35 @@ bool FbxPlayer::update(double dtSeconds) {
       // mode0在途去重 — 上一个强制job未完成时本轮不投递(保持
       // firstFrame/lastAnimFrame/lastRotStep 原值), job完成后下一轮用最新
       // cam/skin重投 → GL队列至多1个强制帧, 拖拽延迟≤1帧GPU耗时。
+      // #2055 R5: 交互帧降档1x — AA档下4K同步渲染+回读在重模型上单帧秒级,
+      // 拖拽/WASD等交互会"失效"; 1x即时反馈, AA画质由完成后的
+      // aaRefreshPending 稳态帧补齐。
       if (!I.syncJobPending.exchange(true)) {
-        I.renderFrame(true);
+        I.postDraw(I.skinTable, I.cam, I.pbr, I.clearColor, I.W, I.H, 0, 1);
         I.lastAnimFrame = animFrame;
         I.lastRotStep = rotStep;
         I.firstFrame = false;
       }
     } else {
-      I.renderFrame(false);
-      I.lastAnimFrame = animFrame;
-      I.lastRotStep = rotStep;
+      // mode1在途去重(#2055 R5): 单帧未完成不追加 → 队列至多1个异步帧,
+      // 完成后下轮以最新姿态重投(丢帧无害, 观感为稳定帧率)。
+      if (!I.asyncJobPending.exchange(true)) {
+        I.renderFrame(false);
+        I.lastAnimFrame = animFrame;
+        I.lastRotStep = rotStep;
+      }
     }
-  } else if (!needRender && I.gpu && I.fencePending.load() &&
-             !I.collectPosted.load()) {
-    // 渲染停止(暂停/静态)且有挂起fence → 投收集job交付最后一帧
-    // (在途去重: 主循环空转数千轮/秒时防GL队列洪泛)
-    I.collectPosted.store(true);
-    I.postDraw(std::vector<float>(), I.cam, I.pbr, I.clearColor, I.W, I.H, 2);
+  } else if (!needRender && I.gpu) {
+    if (I.aaRefreshPending.load() && !I.asyncJobPending.exchange(true)) {
+      // 交互结束后补一帧AA(静态/暂停场景恢复画质; 动画场景由mode1天然覆盖)
+      I.aaRefreshPending.store(false);
+      I.renderFrame(false);
+    } else if (I.fencePending.load() && !I.collectPosted.load()) {
+      // 渲染停止(暂停/静态)且有挂起fence → 投收集job交付最后一帧
+      // (在途去重: 主循环空转数千轮/秒时防GL队列洪泛)
+      I.collectPosted.store(true);
+      I.postDraw(std::vector<float>(), I.cam, I.pbr, I.clearColor, I.W, I.H, 2);
+    }
   }
   // 无新帧恒返回 false — 避免主循环把重复帧当新帧全速空转
   // (白耗CPU且使动画时间基碎片化)
@@ -791,6 +885,37 @@ void FbxPlayer::setClearColor(uint32_t argb) {
   I.firstFrame = true;
 }
 uint32_t FbxPlayer::getClearColor() const { return m_impl->clearColor; }
+
+// #2055: 3D查看器渲染调节 — 背景亮度(灰度清屏色)/光照强度/AA超采样
+void FbxPlayer::setBgBrightness(float b) {
+  Impl& I = *m_impl;
+  b = fbxm::clampf(b, 0.0f, 1.0f);
+  uint32_t g = (uint32_t)(b * 255.0f + 0.5f);
+  I.clearColor = 0xFF000000u | (g << 16) | (g << 8) | g;
+  I.firstFrame = true;
+}
+float FbxPlayer::getBgBrightness() const {
+  // 从清屏色反解灰度 (灰度清屏时 R=G=B; 非灰底取G通道近似)
+  return (float)((m_impl->clearColor >> 8) & 0xFF) / 255.0f;
+}
+void FbxPlayer::setLightIntensity(float s) {
+  Impl& I = *m_impl;
+  I.pbr.lightStr = fbxm::clampf(s, 0.0f, 2.0f);
+  I.firstFrame = true;
+}
+float FbxPlayer::getLightIntensity() const {
+  return m_impl->pbr.lightStr;
+}
+void FbxPlayer::setAaScale(int ss) {
+  Impl& I = *m_impl;
+  if (ss < 1) ss = 1;
+  if (ss > 4) ss = 4; // 1x/2x/4x (#9297 风主: 加4x档)
+  if (ss != I.aaScale) {
+    I.aaScale = ss;
+    I.firstFrame = true;
+  }
+}
+int FbxPlayer::getAaScale() const { return m_impl->aaScale; }
 
 // 通用色度键素材适配 — 已加载场景时立即重处理(key+dilate+mip
 // 重建); 加载中则仅存参数(load 线程完成解析后应用)。参数未变不重处理。

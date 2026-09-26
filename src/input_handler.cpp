@@ -3039,10 +3039,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // FBX 查看模式: 右键拖拽=旋转模型（按住右键移动鼠标）, 快速单击仍弹菜单。
   // 优先于柔体/曲线绘制（FBX 无布料物理; 曲线覆盖层极罕见, 旋转优先）
+  // #2055: 仅当右键**按下瞬间**在3D调节面板上才不启动orbit(滑条交互);
+  // 拖拽中途经过面板区域不中断旋转。
+  static bool s_rmbOrbitPanelStart = false;
   const bool fbxViewActive = v.fbxPlayer.isLoaded() && !rmbOnEditorPanel;
   if (fbxViewActive) {
     if (rmbDown && !s_rmbWasDown) {
-      s_rmbOrbitFbx = true;
+      s_rmbOrbitPanelStart = isMouseOnFbx3DPanel((float)cursorPos.x, (float)cursorPos.y);
+      s_rmbOrbitFbx = !s_rmbOrbitPanelStart;
       s_rmbOrbitFbxMoved = false;
       s_rmbOrbitLastX = (float)cursorPos.x;
       s_rmbOrbitLastY = (float)cursorPos.y;

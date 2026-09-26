@@ -19,3 +19,9 @@ bool isMouseOnVideoPopup(float mx, float my);
 
 /// 强制隐藏视频控制面板（关闭所有弹出框、alpha 归零）
 void forceHideVideoControlPanel();
+
+/// #2055: FBX/glb 3D查看模式左上角渲染调节面板（背景亮度/光照强度/AA）
+/// 在 ImGui::NewFrame 之后调用; 仅 fbxPlayer.isLoaded() 时由 renderer 调用
+void renderFbx3DPanel();
+/// 鼠标是否在3D查看面板上（orbit拖拽/右键菜单避让）
+bool isMouseOnFbx3DPanel(float mx, float my);

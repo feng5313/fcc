@@ -1466,3 +1466,116 @@ bool renderVideoControlPanel() {
 
     return true;
 }
+
+// ============================================================================
+// #2055: FBX/glb 3D查看模式左上角渲染调节面板
+// 背景亮度(灰度清屏) / 光照强度(pbr.lightStr) / AA(SSAA 2x 开关)
+// ============================================================================
+static float s_fbx3dX = 0, s_fbx3dY = 0, s_fbx3dW = 0, s_fbx3dH = 0;
+static bool s_fbx3dRectValid = false;
+static int s_fbx3dDrawFrame = -1; // 面板最近绘制的ImGui帧号(失效检测)
+
+bool isMouseOnFbx3DPanel(float mx, float my){
+    // 本帧面板未绘制(图片隐藏/壁纸模式等) → 矩形失效, 不拦截输入
+    if(ImGui::GetFrameCount()!=s_fbx3dDrawFrame) s_fbx3dRectValid=false;
+    if(!s_fbx3dRectValid) return false;
+    return mx>=s_fbx3dX && mx<=s_fbx3dX+s_fbx3dW &&
+           my>=s_fbx3dY && my<=s_fbx3dY+s_fbx3dH;
+}
+
+void renderFbx3DPanel(){
+    auto& v=g_viewer;
+    FbxPlayer& fp=v.fbxPlayer;
+    if(!fp.isLoaded()){s_fbx3dRectValid=false;return;}
+
+    const float pad=10.0f;
+    const float panelW=230.0f;
+    const float panelH=118.0f;
+    // #2055修正(风主): 锚定**图片显示区域**左上角(与视频面板同源AABB),
+    // 非屏幕左上角 — 图片居中/缩放后面板始终贴图随动
+    float aabbX, aabbY, aabbW, aabbH;
+    v.displayQuadAABB(aabbX, aabbY, aabbW, aabbH);
+    float px=aabbX+pad, py=aabbY+pad;
+    if(px+panelW>v.screenW) px=v.screenW-panelW;   // 屏幕右缘保护
+    if(px<0) px=0;
+    if(py+panelH>v.screenH) py=v.screenH-panelH;   // 屏幕下缘保护
+    if(py<0) py=0;
+
+    ImGui::SetNextWindowPos({px,py});
+    ImGui::SetNextWindowSize({panelW,panelH});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,1);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,6);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,4);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{10,8});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,mpPanelBg(215));
+    ImGui::PushStyleColor(ImGuiCol_Border,mpBorder(110));
+    ImGui::PushStyleColor(ImGuiCol_Text,mpText(235));
+    ImGui::PushStyleColor(ImGuiCol_SliderGrab,mpGrab(230));
+    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive,mpGrabActive(255));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,mpFrameBg(200));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,mpFrameBgHovered(220));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive,mpFrameBgActive(240));
+    ImGui::PushStyleColor(ImGuiCol_Button,mpBtn(200));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,mpBtnHovered(230));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,mpBtnActive(255));
+    ImGui::PushStyleColor(ImGuiCol_Text,mpTextBtn(220));
+    ImGuiWindowFlags fl=ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+        ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar|
+        ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoCollapse|
+        ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing;
+    ImGui::Begin("##fbx3dpanel",nullptr,fl);
+    {ImRect pr=ImGui::GetCurrentWindow()->Rect();
+     s_fbx3dX=pr.Min.x;s_fbx3dY=pr.Min.y;
+     s_fbx3dW=pr.Max.x-pr.Min.x;s_fbx3dH=pr.Max.y-pr.Min.y;
+     s_fbx3dRectValid=true;
+     s_fbx3dDrawFrame=ImGui::GetFrameCount();}
+
+    float bg=fp.getBgBrightness();
+    float li=fp.getLightIntensity();
+    int aa=fp.getAaScale();
+    bool changed=false;
+
+    // 背景亮度
+    ImGui::TextUnformatted(_("背景亮度"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if(ImGui::SliderFloat("##fbxbg",&bg,0.0f,1.0f,_("%.2f"))){
+        fp.setBgBrightness(bg);changed=true;
+    }
+
+    // 光照强度
+    ImGui::TextUnformatted(_("光照强度"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if(ImGui::SliderFloat("##fbxli",&li,0.0f,2.0f,_("%.2f"))){
+        fp.setLightIntensity(li);changed=true;
+    }
+
+    // AA 选项: 关 / 2x
+    ImGui::Spacing();
+    ImGui::TextUnformatted(_("抗锯齿"));
+    ImGui::SameLine();
+    ImGui::PushID("##fbxaa");
+    struct AaOpt{int ss;const char*lbl;};
+    const AaOpt opts[]={{1,_("关")},{2,"2x"},{4,"4x"}};
+    for(const AaOpt& o:opts){
+        ImGui::SameLine();
+        bool on=(aa==o.ss);
+        if(on){ImGui::PushStyleColor(ImGuiCol_Button,cAct(255));
+               ImGui::PushStyleColor(ImGuiCol_Text,mpTextHi(255));}
+        if(ImGui::Button(o.lbl,{44,0})){fp.setAaScale(o.ss);aa=o.ss;changed=true;}
+        if(on)ImGui::PopStyleColor(2);
+    }
+    ImGui::PopID();
+
+    ImGui::End();
+    ImGui::PopStyleColor(12);
+    ImGui::PopStyleVar(4);
+
+    // 面板交互期间保持渲染循环活跃(脏标志优化下避免拖动卡顿)
+    // ⚠禁用setPanelResident: 它会置residentMode=true, 后台窗口时键盘输入
+    // 全灭(input_handler #1813 前台守卫) → WASD失效(#2055 R4根因)
+    if(changed||isMouseOnFbx3DPanel((float)v.lastMouseX,(float)v.lastMouseY)){
+        v.needsUpdate=true;
+    }
+}

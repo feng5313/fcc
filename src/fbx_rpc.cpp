@@ -473,6 +473,26 @@ bool rpcFbx(const char* op, const json& args, json& out) {
       else if (r == 0) out["ok"] = true;
       return true;
     }
+    // ---- view (#2055) — 查看器渲染调节: {bg?,light?,aa?}; 无参=查询
+    //   bg   背景亮度 0..1 (灰度清屏色)
+    //   light 光照强度 0..2 (pbr.lightStr)
+    //   aa   AA超采样 1=关 2/4=SSAA (#9297: 4x档)
+    if (!strcmp(op, "view")) {
+      int r = mainThreadSync<int>([&fp, &args, &out] {
+        if (args.contains("bg") && args["bg"].is_number())
+          fp.setBgBrightness((float)args["bg"].get<double>());
+        if (args.contains("light") && args["light"].is_number())
+          fp.setLightIntensity((float)args["light"].get<double>());
+        if (args.contains("aa") && args["aa"].is_number())
+          fp.setAaScale(args["aa"].get<int>());
+        out["bg"] = fp.getBgBrightness();
+        out["light"] = fp.getLightIntensity();
+        out["aa"] = fp.getAaScale();
+        return 0;
+      }, -1);
+      if (r < 0) out["error"] = "view: main thread busy (timeout)";
+      return true;
+    }
     if (!strcmp(op, "mesh_snapshot")) {
         int maxTris = args.value("max_tris", 0);
         // 顶点流在主线程生成并打包成json返回(与update/渲染串行化)

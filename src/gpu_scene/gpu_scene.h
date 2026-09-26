@@ -125,6 +125,10 @@ public:
                  uint32_t clearColorArgb, int outW, int outH,
                  uint32_t* outPixels, int mode, RenderStats* stats);
 
+  // #2055: 丢弃挂起的异步回读(prevOut将失效/输出尺寸将变时调用, 防悬空写
+  // 与越界; 代价=丢一帧)。仅GL线程调用。
+  void invalidatePendingReadback();
+
   void destroy();
 
 private:

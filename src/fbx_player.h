@@ -120,6 +120,16 @@ public:
   void setClearColor(uint32_t argb);
   uint32_t getClearColor() const;
 
+  /// #2055(风主): 3D查看器渲染调节 —
+  /// 背景亮度(0~1 灰度清屏色) / 光照强度(0~2, pbr.lightStr) /
+  /// AA 超采样(1=关 2/4=SSAA 渲染后box下采样)。已加载时立即重渲。
+  void setBgBrightness(float b);
+  float getBgBrightness() const;
+  void setLightIntensity(float s);
+  float getLightIntensity() const;
+  void setAaScale(int ss);
+  int getAaScale() const;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> m_impl;

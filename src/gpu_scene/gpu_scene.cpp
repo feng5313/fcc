@@ -709,6 +709,15 @@ struct SceneGpu::Impl {
       memcpy(dst + (size_t)y * w, s + (size_t)(h - 1 - y) * w,
              (size_t)w * 4);
   }
+  // #2055: 丢弃挂起的异步回读 (prevOut指向的buffer即将失效/尺寸将变 —
+  // 防悬空写入与尺寸不匹配越界)。仅GL线程调用。
+  void invalidatePendingReadback() {
+    if (prevFence) {
+      PFN_glDeleteSync(prevFence);
+      prevFence = nullptr;
+    }
+    prevOut = nullptr;
+  }
   // 返回是否收集到了新帧(围栏已signal → PBO→outPixels)
   bool collectPrevFrame() {
     if (!prevFence) return false;
@@ -1085,6 +1094,10 @@ bool SceneGpu::drawFrame(const float* skinTable, int matrixCount,
   if (!impl_) return false;
   return impl_->drawFrame(skinTable, matrixCount, cam, pbr, clearColorArgb,
                           outW, outH, outPixels, mode, stats);
+}
+
+void SceneGpu::invalidatePendingReadback() {
+  if (impl_) impl_->invalidatePendingReadback();
 }
 
 void SceneGpu::destroy() {
