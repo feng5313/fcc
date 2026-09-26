@@ -33,7 +33,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 /// CLI 输出函数（-mwindows 下绕过 printf 直接 WriteFile 到控制台）
 void cliPrint(const char* fmt, ...);
 
-// #7772: stdout 是否真实控制台(非管道/重定向) — 管道消费者按 ACP 解码,
+// stdout 是否真实控制台(非管道/重定向) — 管道消费者按 ACP 解码,
 // UTF-8 中文会乱码, 调用方(如 --installer)据此切换英文文案。
 bool cliIsRealConsole();
 

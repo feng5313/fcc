@@ -1,12 +1,12 @@
 #pragma once
 // ============================================================================
-// hot_reload.h — #8857(风主)资源热重载中心
+// hot_reload.h — 资源热重载中心
 //
 // 需求: 修改shader/lua/fbx/贴图后 ①不卡死(全部后台执行) ②单文件变化2秒内
 // 更新完毕 ③10秒冷却防微小变化反复重载 ④完成重载后toast"xx文件已重载"。
 //
 // 架构:
-//   - watcher线程(250ms): shaderMgr::pollEvents(静默0.5s去抖+10s冷却)→
+//   - watcher线程(150ms): shaderMgr::pollEvents(静默0.5s去抖+10s冷却)→
 //     按组后台重建; extensions/<pkg>/** 目录监视→按包重跑lua(fcc.lua_exec
 //     →lua worker线程, 尾部fcc.show_toast=完成时刻准确)。
 //   - 后台执行: DX11组(D3DCompile+设备Create线程安全)后台编译→fcc::
@@ -14,7 +14,7 @@
 //     program对象跨ctx共享)编译→粒子owner线程毫秒级换装(旧program持续
 //     渲染=画面不冻结)。
 //   - 主线程兜底: diag legacy模式(无owner路由)经setParticlesLegacyFallback
-//     走旧同步路径(mainThreadPost)。
+//     走主线程同步路径(mainThreadPost)。
 //
 // 线程: init/shutdown主线程; 其余API见注释。 Marshal统一走
 // fcc::mainThreadPost(主循环已有mainThreadPump, 无需独立泵)。
@@ -42,7 +42,7 @@ void setParticleShareGfx(void* hwnd, void* hglrc);
 /// "已重载"toast, injectDirty保留由下轮冷却后重试)。
 void setParticlesLegacyFallback(int (*fn)());
 
-/// #1958(风主"Ctrl+L 强制扫描"): 请求强制扫描 shader/lua/extensions/fpk,
+/// 请求强制扫描(Ctrl+L): 强制扫描 shader/lua/extensions/fpk,
 /// 变更+新增文件立即热重载(绕过常规轮询的节流/静默窗/冷却)。任意线程
 /// 可调(内部原子标志); watcher线程≤150ms内拾取执行。
 void requestForceScan();

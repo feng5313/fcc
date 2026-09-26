@@ -1,12 +1,12 @@
 
-// #7819: 轨迹落点支持线段 — 点到线段 SDF 距离的负高斯 (连续线状波源)。
+// 轨迹落点支持线段 — 点到线段 SDF 距离的负高斯 (连续线状波源)。
 // segEnd == dropUV 时退化为单点: click/雨滴/声场/微风等所有点注入路径行为不变。
 cbuffer CB : register(b0) {
     float2 dropUV;   // 线段起点 (高度场 UV); 单点模式即圆心
     float radiusX;
     float radiusY;
     float strength;
-    float2 segEnd;   // #7819 线段终点 (高度场 UV); == dropUV 时为单点
+    float2 segEnd;   // 线段终点 (高度场 UV); == dropUV 时为单点
     float _pad;
 };
 Texture2D tex : register(t0);
@@ -24,7 +24,7 @@ float4 main(PS_IN i) : SV_Target {
     // 消除驻波振荡: cos_dome振荡36次→多环; gauss(sigma=1.0)振荡=1→单环
     // 消除模糊: sigma=0.5在nd=3处仍有1.1%残留→全图微折射→模糊; sigma=1.0在nd=3处仅0.01%→自然衰减→不模糊
     // sigma必须=1.0: sigma≥2在R_texel=2时avg/h<0.56→过冲→驻波振荡回归; sigma<1远处残留→模糊
-    // 数值仿真: avg/h>0.72时不产生过冲振荡 (sigma=1.0→avg/h=0.744)
+    // 约束: avg/h>0.72时不产生过冲振荡 (sigma=1.0→avg/h=0.744)
     float nd = length((pa - ba * h) / r);       // 归一化距离 (0=线上/圆心, 1=名义半径)
     float drop = -exp(-1.0 * nd * nd);          // 负高斯(sigma=1.0): 中心=-1, nd=3处≈0
     info.r += drop * strength;

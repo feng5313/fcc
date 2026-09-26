@@ -23,12 +23,12 @@
 #include "../image_save.h"
 #include "../image_list.h"
 #include "../image_ops.h"  // showImage() — needed by navigation callbacks
-#include "../fbx_player.h" // #1833: renderFbxThumbnail — FBX 缩略图软渲染
+#include "../fbx_player.h" // renderFbxThumbnail — FBX 缩略图软渲染
 #include "../font_registry.h"  // getUIFont() — for plugin font control
 #include "../cpu_idle.h"
-#include "../self_installer.h"  // #1637: 安装程序版插件目录钩子
+#include "../self_installer.h"  // 安装程序版插件目录钩子
 #include "../str_convert.h"
-#include "../thumb_gen_cli.h"  // #1954: recordPathIndexUtf8 路径索引
+#include "../thumb_gen_cli.h"  // recordPathIndexUtf8 路径索引
 #include "../cache_paths.h"    // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../fpk.h"
 
@@ -45,7 +45,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
-#include <shlobj.h>  // SHChangeNotify (#1954 shell_refresh_thumbnail)
+#include <shlobj.h>  // SHChangeNotify (shell_refresh_thumbnail)
 #include "../platform_win32.h"
 #else
 #include "../platform_win32.h"
@@ -68,8 +68,8 @@
 
 namespace fs = std::filesystem;
 
-// fs::path → UTF-8 string：由 str_convert.h 提供（事务#1631 Q2 收敛，
-// MSVC: .string() returns system codepage, not UTF-8）
+// fs::path → UTF-8 string：由 str_convert.h 提供
+// (MSVC: .string() returns system codepage, not UTF-8)
 #include "str_convert.h"
 using namespace fcc;
 
@@ -197,7 +197,7 @@ static int cb_config_get_int(const char* key) {
 bool isEditorActive_forPlugin() { return editor::isEditorActive(); }
 
 static bool cb_config_get_bool(const char* key) {
-    // #8523: shadowEnabled 走 imageShadowEnabled() — 本图"设置"覆盖优先
+    // shadowEnabled 走 imageShadowEnabled() — 本图"设置"覆盖优先
     if (strcmp(key, "shadowEnabled") == 0) return imageShadowEnabled();
     if (strcmp(key, "alwaysOnTop") == 0) return g_config.alwaysOnTop;
     if (strcmp(key, "vsync") == 0) return g_config.vsync;
@@ -480,7 +480,7 @@ static void cb_python_register_event(const char* event_name) {}
 // Window
 static void cb_window_set_always_on_top(bool on_top) {
     g_config.alwaysOnTop = on_top;
-    applyAlwaysOnTop(); // #1623: 立即应用到窗口（原先只改配置不生效）
+    applyAlwaysOnTop(); // 立即应用到窗口
 }
 static void cb_window_set_opacity(float alpha) {
     // Use layered window alpha if available
@@ -614,8 +614,8 @@ static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
 static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(_(label), v); }
 
-// #8530: 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
-// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton #1654)
+// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
+// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton)
 static bool cb_ui_repeat_button(const char* label, const ImVec2& size) {
     ImGui::PushButtonRepeat(true);
     bool clicked = ImGui::Button(label, size);
@@ -623,7 +623,7 @@ static bool cb_ui_repeat_button(const char* label, const ImVec2& size) {
     return clicked;
 }
 
-// #8530: 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
+// 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
 //   < 按钮 + 滑条 + > 按钮 + 右侧标签(label中##前部分); 步进=(max-min)/1000, 长按重复
 // 滑条宽=CalcItemWidth()扣除两侧按钮 (尊重插件通过cb_ui_set_next_item_width设置的宽度)
 // API签名不变, 插件无需重新编译
@@ -871,7 +871,7 @@ static bool cb_decode_image_file(const char* path, int maxDim,
                                  uint8_t** outBuf, int* outW, int* outH) {
     if (!path || !outBuf || !outW || !outH) return false;
     std::string spath(path);
-    // #7433: 文件大小保护 — 防止异常大文件耗尽内存导致UI卡死
+    // 文件大小保护 — 防止异常大文件耗尽内存导致UI卡死
     {
         fs::path fp = utf8ToPath(spath);
         if (fs::is_regular_file(fp)) {
@@ -950,9 +950,9 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     int comp = 4;
     bool ok = false;
 
-    // #1825: AVIF 优先 — 与缩略图磁盘缓存(thumbCacheEncodeWrite)同款编码器，
-    // "设为封面"直写 .fcc_cache/<stem>.avif 才能命中宿主首选缓存(旧 .avif 遮蔽
-    // 新 .jpg 的问题由此根治)；Lua 侧失败时回退 jpeg。
+    // AVIF 优先 — 与缩略图磁盘缓存(thumbCacheEncodeWrite)同款编码器，
+    // "设为封面"直写 .fcc_cache/<stem>.avif 才能命中宿主首选缓存(避免旧
+    // .avif 遮蔽新 .jpg)；Lua 侧失败时回退 jpeg。
     if (fmt == "avif") {
         int q = (quality > 0) ? quality : 85;
         auto bytes = avifc::encodeRGBA(rgba, w, h, q, false, 8);
@@ -981,8 +981,8 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     return ok;
 }
 
-// v31 #1954: 侧车封面更新后刷新资源管理器缩略图 — thumbcache 按源文件
-// mtime/size 签名缓存(实测 SHCNE_UPDATEITEM 打不穿), 源 mtime 前进 2s 改
+// v31: 侧车封面更新后刷新资源管理器缩略图 — thumbcache 按源文件
+// mtime/size 签名缓存(SHCNE_UPDATEITEM 打不穿), 源 mtime 前进 2s 改
 // 签名后封面 mtime 对齐(保持 cache>=src 命中, 防 shell 扩展用默认帧重生成
 // 覆盖新封面), 再通知视图。
 static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* coverPath) {
@@ -1178,7 +1178,7 @@ static bool cb_create_dir(const char* path) {
 // Uses its own thread + cache.
 #include "../image_decoder.h"  // decodeFileDownsampled
 
-// ---- 磁盘缩略图缓存编码/查找 (#1954 风主: 统一 JPEG, 不再用 AVIF) ----
+// ---- 磁盘缩略图缓存编码/查找 (统一 JPEG) ----
 // 缩略图缓存统一 JPEG q90: 兼容性最好(WIC/Shell 扩展直读), 不依赖 avif 编码
 static bool thumbCacheEncodeWrite(const std::string& cachePath, const uint8_t* rgba,
                                   int w, int h) {
@@ -1202,7 +1202,7 @@ static bool thumbCacheEncodeWrite(const std::string& cachePath, const uint8_t* r
     return true;
 }
 
-// 查找磁盘缓存: #1954 统一 JPEG — 只查 <dir>\<fn>.jpg
+// 查找磁盘缓存: 统一 JPEG — 只查 <dir>\<fn>.jpg
 // 返回空串 = 无缓存。目录存在时幂等补隐藏属性(老目录修复)。
 static std::string thumbCacheFind(const std::string& cacheDir, const std::string& fn) {
     namespace fsf = std::filesystem;
@@ -1261,7 +1261,7 @@ static int effectiveVideoThumbMaxConcurrent() {
         return VIDEO_THUMB_MAX_CONCURRENT_PLAYING;
     return VIDEO_THUMB_MAX_CONCURRENT;
 }
-// #1833: FBX 软渲染缩略图并发限制 — ufbx 解析+CPU 光栅化 CPU/内存密集
+// FBX 软渲染缩略图并发限制 — ufbx 解析+CPU 光栅化 CPU/内存密集
 // （渲染段另有 fbx_render.cpp 进程级互斥; 此处限"同时解析"的峰值开销,
 //  与查看器正在播放 fbx/视频时互不阻塞但让出 CPU）
 static const int FBX_THUMB_MAX_CONCURRENT = 2;
@@ -1488,7 +1488,7 @@ static void thumbWorker() {
         }
         struct SlotGuard { ~SlotGuard() { releaseThumbSlot(); } } slotGuard;
 
-        // #1954: 路径索引记录 — 应用侧处理过该文件 → ShellExt 可由裸文件名
+        // 路径索引记录 — 应用侧处理过该文件 → ShellExt 可由裸文件名
         // (+尺寸+mtime) 还原完整路径 → explorer 与预览条共用源目录 .fcc_cache
         thumbgen::recordPathIndexUtf8(item.path);
 
@@ -1577,7 +1577,7 @@ static void thumbWorker() {
                 std::string cachePath = cacheDir + "\\" + fn + ".jpg";
 
                 // Check if cache file exists and is recent enough (newer than video file)
-                // #1954: 统一 JPEG 缩略图缓存
+                // 统一 JPEG 缩略图缓存
                 namespace fsf = std::filesystem;
                 auto videoPath = utf8ToPath(item.path);
                 std::string found = thumbCacheFind(cacheDir, fn);
@@ -1657,12 +1657,12 @@ static void thumbWorker() {
             }
             continue;
         }
-        // #1833: FBX 3D 模型缩略图 — CPU 软渲染首帧（16:9 黑底, 相机取景与
+        // FBX 3D 模型缩略图 — CPU 软渲染首帧（16:9 黑底, 相机取景与
         // 查看器同参）+ .fcc_cache 磁盘缓存。fbx 非图像格式, 走通用解码必失败;
         // 大模型 ufbx 解析可达秒级 → 磁盘缓存（mtime 校验同视频/音乐）避免
         // 每次打开预览条都重新解析+渲染。
         if (ImageList::isFbxFile(utf8ToPath(item.path))) {
-            // ---- Disk cache: #1954 统一 JPEG .fcc_cache/<stem>.jpg ----
+            // ---- Disk cache: 统一 JPEG .fcc_cache/<stem>.jpg ----
             {
                 std::string dir = item.path;
                 size_t slash = dir.find_last_of("/\\");
@@ -1757,7 +1757,7 @@ static void thumbWorker() {
 static void ensureThumbThread() {
     if (!s_thumbThreadRunning.load()) {
         s_thumbThreadRunning.store(true);
-        s_fbxThumbAbort.store(false);  // #1833: 复位 FBX 加载中止标志
+        s_fbxThumbAbort.store(false);  // 复位 FBX 加载中止标志
         s_thumbThreads.clear();
         for (int i = 0; i < THUMB_THREAD_COUNT; i++) {
             s_thumbThreads.emplace_back(thumbWorker);
@@ -2387,7 +2387,7 @@ static void cb_physics_reset() {
 }
 static void cb_physics_set_wind(bool enabled, float force, float direction, float duration) {
     g_config.windEnabled = enabled;
-    // #1691: 同步运行时开关 — 修复只写config导致插件设置微风开关无效
+    // 同步运行时开关 — 只写config不生效
     setWindEnabled(enabled);
     if (force > 0) { g_config.windForceMin = force; g_config.windForceMax = force; }
     if (direction >= 0) g_config.windDirection = direction;
@@ -2456,8 +2456,7 @@ static std::wstring utf8MultiToWide(const char* utf8Multi) {
     return result;
 }
 
-// UTF-8 ↔ UTF-16 单串转换（原 static utf8ToWide/wideToUtf8(char*/wchar_t*)，
-// 事务#1631 Q2 收敛到 str_convert.h；c_str() 后语义与原 -1 长度版本等价）
+// UTF-8 ↔ UTF-16 单串转换由 str_convert.h 提供
 #endif  // _WIN32
 
 static const char* cb_file_save_dialog(const char* filter, const char* defaultName) {
@@ -2465,7 +2464,7 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
     // Use Wide (Unicode) API to correctly handle non-ASCII file names
     std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
     std::wstring defaultNameW = utf8ToWide(defaultName);
-    // #7649: 初始目录=当前查看/编辑图片目录
+    // 初始目录=当前查看/编辑图片目录
     std::wstring initDirW = utf8ToWide(fileDialogInitialDir().c_str());
 
     wchar_t szFile[MAX_PATH] = L"";
@@ -2492,7 +2491,7 @@ static const char* cb_file_open_dialog(const char* filter) {
 #ifdef _WIN32
     // Use Wide (Unicode) API to correctly handle non-ASCII file names
     std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
-    // #7649: 初始目录=当前查看/编辑图片目录
+    // 初始目录=当前查看/编辑图片目录
     std::wstring initDirW = utf8ToWide(fileDialogInitialDir().c_str());
 
     wchar_t szFile[MAX_PATH] = L"";
@@ -2756,7 +2755,7 @@ static void cb_sync_music_overlay() {
     g_viewer.needsUpdate = true;
 }
 
-// ---- v29: Lyrics rebuild request (#1634) ----
+// ---- v29: Lyrics rebuild request ----
 // Thread-safe enqueue; main thread consumes via PluginHost::consumeRebuildLyrics().
 // MusicLyrics state is NOT thread-safe → never call musicLyricsBuild here directly.
 static std::mutex s_rebuildLyricsMutex;
@@ -2767,7 +2766,7 @@ static void cb_rebuild_lyrics(const char* musicPath) {
      s_rebuildLyricsQueue.push_back(musicPath);}
 }
 
-// ---- v30: #1815 Env 单例 + 通用 RPC (线程安全, 静态缓冲立即拷贝语义) ----
+// ---- v30: Env 单例 + 通用 RPC (线程安全, 静态缓冲立即拷贝语义) ----
 #include "../env.h"
 #include "../fcc_rpc.h"
 #include <nlohmann/json.hpp>
@@ -3143,14 +3142,14 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_set_next_item_width = cb_ui_set_next_item_width;
     // v28 — mouse button state (filmstrip touch-style drag scrolling)
     m_hostApi->ui_mouse_down = cb_ui_mouse_down;
-    // v29 — lyrics rebuild request (#1634, thread-safe enqueue)
+    // v29 — lyrics rebuild request (thread-safe enqueue)
     m_hostApi->rebuild_lyrics = cb_rebuild_lyrics;
-    // v30 — #1815 Env 单例 + 通用 RPC
+    // v30 — Env 单例 + 通用 RPC
     m_hostApi->env_get_json = cb_env_get_json;
     m_hostApi->env_set_json = cb_env_set_json;
     m_hostApi->env_list_json = cb_env_list_json;
     m_hostApi->fcc_rpc = cb_fcc_rpc;
-    // v31 — #1954 shell thumbnail refresh (设为封面后刷新资源管理器)
+    // v31 — shell thumbnail refresh (设为封面后刷新资源管理器)
     m_hostApi->shell_refresh_thumbnail = cb_shell_refresh_thumbnail;
     // v32 — FPK/VFS
     m_hostApi->vfs_read = cb_vfs_read;
@@ -3278,11 +3277,10 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     }
 
     const FccPluginApi* api = getApi();
-    // #1797 D1: 严格相等改为向后兼容语义 —
+    // 版本检查采用向后兼容语义 —
     //  插件 version > host(其 FccHostApi 视图可能含 host 没有的尾部字段,
     //  init 时读越界) → 拒绝; 插件旧于 host(FccHostApi 尾部追加设计, 旧
-    //  插件仅读其编译时可见的前段字段) → 接受。原实现 version 曾冻结在 5
-    //  而结构体已追加至 v29, 严格 == 检查使版本语义失效。
+    //  插件仅读其编译时可见的前段字段) → 接受。
     if (!api || api->version > FCC_PLUGIN_API_VERSION ||
         api->version < FCC_PLUGIN_API_VERSION_MIN) {
         dbgPrint("[Plugin] %s: API version incompatible (plugin %u, host %d, min %d)\n",
@@ -3378,7 +3376,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.set_audio_balance = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_audio_balance), "vp_set_audio_balance");
         m_mpvFuncs.get_audio_balance = RESOLVE_FN(dll, decltype(m_mpvFuncs.get_audio_balance), "vp_get_audio_balance");
         m_mpvFuncs.set_equalizer = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_equalizer), "vp_set_equalizer");
-        // #1863 VR stereo mode (可选: 旧插件DLL无此导出 → 空指针, 调用侧判空)
+        // VR stereo mode (可选: 旧插件DLL无此导出 → 空指针, 调用侧判空)
         m_mpvFuncs.set_stereo_mode = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_stereo_mode), "vp_set_stereo_mode");
         #undef BRIDGE_FN
         // Music cover browsing functions — loaded via GetProcAddress (not in standard API struct)
@@ -3527,7 +3525,7 @@ void PluginHost::update(double curTime) {
 
     for (auto& p : m_plugins) {
         if (p.initialized && p.api && p.api->update) {
-            // #7433: 逐插件 try/catch 定位每帧编码异常源（支持各种编码的系统）
+            // 逐插件 try/catch 定位每帧编码异常源（支持各种编码的系统）
             try {
                 p.api->update(curTime);
             } catch (const std::exception& e) {
@@ -3634,7 +3632,7 @@ bool PluginHost::load(bool mpvEnabled) {
         scanPlugins(exeDir);
 
         // 2. Scan plugins/ subdirectory recursively (2 levels: plugins/ + plugins/*/)
-        // #1637: 安装程序版从 exe 尾部文件表提取 plugins/ 到临时目录加载
+        // 安装程序版从 exe 尾部文件表提取 plugins/ 到临时目录加载
         std::string pluginsDir = exeDir + "\\plugins";
         {
             std::string hooked = selfinst::hookPluginsDir();
@@ -3686,7 +3684,7 @@ void PluginHost::unload() {
 #ifdef _WIN32
     // Stop thumbnail thread pool
     s_thumbThreadRunning.store(false);
-    s_fbxThumbAbort.store(true);  // #1833: 中止进行中的 FBX 缩略图加载（烘焙帧间检查点）
+    s_fbxThumbAbort.store(true);  // 中止进行中的 FBX 缩略图加载（烘焙帧间检查点）
     s_thumbCV.notify_all();
     for (auto& t : s_thumbThreads) {
         if (t.joinable()) t.join();
@@ -3697,7 +3695,7 @@ void PluginHost::unload() {
     {int _waitMs=0; while(m_pluginsScanning.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
     {int _waitMs=0; while(m_mpvLoading.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
 
-    // #1918: 先 join 异步 media::init 后台线程（若仍在 330ms 初始化窗口内，
+    // 先 join 异步 media::init 后台线程（若仍在 330ms 初始化窗口内，
     // 单实例杀旧实例路径正中此窗口）— 必须在销毁 video handle / FreeLibrary
     // 之前，否则线程还在 DLL 代码里执行 mpv_initialize → use-after-free。
     media::joinInitAsync();
@@ -3737,7 +3735,7 @@ void PluginHost::toggleMpv(bool enabled) {
         // Re-scan all plugin locations
         scanPlugins(exeDir);
         std::string pluginsDir = exeDir + "\\plugins";
-        // #1637: 安装程序版 → 尾部提取的临时 plugins 目录
+        // 安装程序版 → 尾部提取的临时 plugins 目录
         {
             std::string hooked = selfinst::hookPluginsDir();
             if (!hooked.empty()) pluginsDir = hooked + "\\plugins";
@@ -3983,7 +3981,7 @@ void PluginHost::addSoundFieldImpact(float x, float y, float force) {
     m_soundFieldImpacts.emplace_back(x, y, force);
 }
 
-// ---- v29: Lyrics rebuild requests (#1634) ----
+// ---- v29: Lyrics rebuild requests ----
 std::vector<std::string> PluginHost::consumeRebuildLyrics() {
     std::lock_guard<std::mutex> lk(s_rebuildLyricsMutex);
     std::vector<std::string> out;
@@ -4040,7 +4038,7 @@ bool PluginHost::tryCommand(int argc, char** argv) {
     std::string exeDir = getExeDir();
     scanPlugins(exeDir);
     std::string pluginsDir = exeDir + "\\plugins";
-    // #1637: 安装程序版 → 尾部提取的临时 plugins 目录
+    // 安装程序版 → 尾部提取的临时 plugins 目录
     {
         std::string hooked = selfinst::hookPluginsDir();
         if (!hooked.empty()) pluginsDir = hooked + "\\plugins";

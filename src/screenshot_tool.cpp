@@ -10,7 +10,7 @@
 #include "screenshot_tool.h"
 #include "color_popup.h"   // ColorPopupButton4WithPresets
 #include "config.h"
-#include "viewer.h"        // #7649: fileDialogInitialDir
+#include "viewer.h"        // fileDialogInitialDir
 #include "log.h"
 #include "dx11_context.h"
 #include "render_backend.h"
@@ -63,7 +63,7 @@
 // 热键 ID
 #define FCC_SCREENSHOT_HOTKEY_ID 0xFCC1
 
-// main_dx11.cpp 提供（#1591: 截屏模式查询命令行日志开关 --debug/--log 等）
+// main_dx11.cpp 提供（截屏模式查询命令行日志开关 --debug/--log 等）
 void getAppArgs(int* outArgc, char*** outArgv);
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -242,7 +242,7 @@ static ScreenshotCtx g_ctx;
 // 矩形线框: 4角anchor直接作为多边形顶点
 // 曲线线框: 用catmullRom采样为平滑闭合曲线
 static std::vector<ImVec2> sampleShotCurve(const ShotCurve& c, int segmentsPerArc = 24) {
-    // #1708: 统一走 sampleClosedCurve — isRect 4角输入自动升级为每直角
+    // 统一走 sampleClosedCurve — isRect 4角输入自动升级为每直角
     // 4控制点的贝塞尔结构后 CR 采样(直边/直角精确, 禁折线)
     return sampleClosedCurve(c.anchors, segmentsPerArc, c.isRect);
 }
@@ -1523,7 +1523,7 @@ static void renderScreenshotUI(double dt) {
                 struct tm lt; localtime_s(&lt, &t2);
                 swprintf_s(filename, L"fcc_screenshot_%04d%02d%02d_%02d%02d%02d.png",
                            lt.tm_year+1900, lt.tm_mon+1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec);
-                // #7649: 初始目录=当前查看/编辑图片目录
+                // 初始目录=当前查看/编辑图片目录
                 std::string initDir = fileDialogInitialDir();
                 std::wstring initDirW;
                 if (!initDir.empty()) {
@@ -1616,7 +1616,7 @@ static void renderScreenshotUI(double dt) {
         ImGui::SameLine();
         ImGui::TextUnformatted(_("大小"));
         ImGui::SameLine();
-        // #8530: 带左右微调按钮 (参考图片编辑器面板布局, 长按按KeyRepeatRate重复)
+        // 带左右微调按钮 (参考图片编辑器面板布局, 长按按KeyRepeatRate重复)
         float fsBtnW = ImGui::GetFrameHeight() * 0.7f;
         float fsSliderW = 80 * g_ctx.dpiScale - 2 * fsBtnW - 4;
         ImGui::PushID("##fontsize");
@@ -2172,7 +2172,7 @@ static void handleScreenshotInput() {
                 g_ctx.isDrawingCurve = false;
                 if (g_ctx.curveDrawPoints.size() >= 8) {
                     int numAnchors = g_config.bezierControlPoints;
-                    // #8262 (风主指令): 复杂曲线(曲率拐点>3)精确拟合 —
+                    // 复杂曲线(曲率拐点>3)精确拟合 —
                     // 不限控制点数(≤256), 精确匹配+最少控制点; 截图屏幕
                     // 空间即像素空间(无旋转/无归一化), 直接复用共享拟合
                     std::vector<ImVec2> anchors;
@@ -2250,7 +2250,7 @@ static void handleScreenshotInput() {
         // Update anchor drag
         if (lmbDown && g_ctx.dragCurveIdx >= 0 && g_ctx.dragAnchorIdx >= 0) {
             auto& anchors = g_ctx.curves[g_ctx.dragCurveIdx].anchors;
-            // #1708: 仅旧式4角矩形走对角约束; 16点直角贝塞尔矩形逐点自由编辑
+            // 仅4角矩形走对角约束; 16点直角贝塞尔矩形逐点自由编辑
             if (g_ctx.curves[g_ctx.dragCurveIdx].isRect && anchors.size() == 4) {
                 // For rect: maintain rectangle shape when dragging a corner
                 int di = g_ctx.dragAnchorIdx;
@@ -2536,7 +2536,7 @@ bool handleScreenshotHotkey(WPARAM wParam, LPARAM lParam) {
 int runScreenshotMode() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    // 截屏模式独立日志（#1591: 仅命令行带日志开关时启用）
+    // 截屏模式独立日志（仅命令行带日志开关时启用）
     {
         int argc = 0; char** argv = nullptr;
         getAppArgs(&argc, &argv);

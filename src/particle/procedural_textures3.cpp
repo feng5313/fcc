@@ -261,7 +261,7 @@ Texture generateCrack(const CrackParams& p) {
 }
 
 // ============================================================================
-// 纹理图集构建 — shelf行排(支持140+贴图) + #1873(风主#8718)硬件受限分页
+// 纹理图集构建 — shelf行排(支持140+贴图) + 硬件受限分页
 // ============================================================================
  TextureAtlas TextureAtlas::build(const Texture* textures, int count,
                                   int padding, int maxDim) {
@@ -294,7 +294,7 @@ Texture generateCrack(const CrackParams& p) {
     int pageW = (int)std::sqrt((double)totalArea) + 16;
     pageW = std::max(pageW, maxW);
     pageW = (pageW + 63) & ~63;
-    // #1873(风主#8718): 页宽只受硬件限制钳制 — 超限内容溢出到新页而非截断
+    // 页宽只受硬件限制钳制 — 超限内容溢出到新页而非截断
     if (pageW > maxDim) pageW = maxDim;
 
     struct Shelf { int y; int h; int curX; };

@@ -34,7 +34,7 @@ bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH,
 bool hasAudioTrack(const uint8_t* data, size_t size);
 
 // ============================================================================
-// #1567: WebM 音轨 (A_OPUS)
+// WebM 音轨 (A_OPUS)
 // packets: Opus 包序列(20ms/包, 48kHz stereo); opusHead: CodecPrivate(19B OpusHead)
 // ============================================================================
 struct WebMAudioPackets {
@@ -44,7 +44,7 @@ struct WebMAudioPackets {
 };
 
 // ============================================================================
-// #7490: 循环展开 — 编码器只编码基础帧序列(1个周期), muxer按周期复用已编码
+// 循环展开 — 编码器只编码基础帧序列(1个周期), muxer按周期复用已编码
 // TU展开时间轴到 totalDurationSec (尾帧截齐); 437周期只编码28帧(26分钟→秒级)
 // ============================================================================
 struct WebMEncodeLoop {
@@ -55,8 +55,8 @@ struct WebMEncodeLoop {
 // 动画编码: 多帧 RGBA → WebM(AV1)
 // frames/durations 帧数必须一致; durations 单位秒 (>0)
 // quality: 1-100 (映射到码率; 与 avifc::encodeAnimFrames 同启发式)
-// audio: 可选 Opus 音轨 (#1567); 非 null 时编码失败返回 false(不静默丢音轨)
-// loop: 可选循环展开 (#7490); 非 null 且 totalDurationSec>基础时长时生效:
+// audio: 可选 Opus 音轨; 非 null 时编码失败返回 false(不静默丢音轨)
+// loop: 可选循环展开; 非 null 且 totalDurationSec>基础时长时生效:
 //       只编码基础帧序列, muxer复用TU周期展开(视觉等价, 编码量N倍降)
 // progress: 可选进度回调(0~1, 编码阶段映射到[0,0.9], mux由本函数补0.95)
 // 返回 false = 编码失败 (err 填充诊断)

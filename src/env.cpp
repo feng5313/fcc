@@ -1,5 +1,5 @@
 // ============================================================================
-// env.cpp — #1815 全局变量统一单例 Env 实现
+// env.cpp — 全局变量统一单例 Env 实现
 //
 // 字段注册范围:
 //   config.*   — g_config 全字段(经 settings 的 JSON 序列化桥, 热改同面板路径)
@@ -18,8 +18,8 @@
 #include "fcc_version.h"
 #include "compat.h"       // P7: kLuaApiVersion / lastConfigVersion(只读注册)
 #include "log.h"
-#include "particle/particle_ui.h"  // #1815: g_particleUI(particle.uiVisible)
-#include "main_dispatch.h"         // #1815: mainThreadPost(UI状态写路由主线程)
+#include "particle/particle_ui.h"  // g_particleUI(particle.uiVisible)
+#include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
 #include <vector>
 
 #ifdef _WIN32
@@ -273,7 +273,7 @@ void Env::initBuiltins() {
                    "当前图来源路径");
     registerBool("viewer.residentMode", [] { return g_viewer.residentMode; },
                  [](bool v) { g_viewer.residentMode = v; }, "驻留模式(false=速退)");
-    // #1822(风主): 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取
+    // 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取
     // 与 platform_win32.cpp 命中区域同源公式(旋转包围盒, 无阴影), clamp 屏内
     registerField("viewer.imgRect", "json", true, [](JsonRef& out) {
         if (!g_viewer.dimsLoaded) { out = nullptr; return true; }
@@ -329,7 +329,7 @@ void Env::initBuiltins() {
         registerInt("particle.atlasCount",
                     [] { return (long long)particles::envParticleAtlasCount(); },
                     nullptr, "纹理图集槽数");
-        // #1815: 粒子面板可见性(远程调试可开合; showUI_属主线程UI状态→写经
+        // 粒子面板可见性(远程调试可开合; showUI_属主线程UI状态→写经
         // mainThreadPost路由; 读为对齐bool良性)
         registerBool("particle.uiVisible",
                      [] { return particles::g_particleUI &&

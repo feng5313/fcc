@@ -7,20 +7,20 @@
 #include "config.h"
 #include "settings_ui.h"
 #include "curve.h"
-#include "image_bgm.h" // #8523: 背景音乐播放/停止(切图触发)
+#include "image_bgm.h" // 背景音乐播放/停止(切图触发)
 #include "texture_cache.h"
 #include "preloader.h"
 #include "media_api.h"
 #include "image_list.h"
 #include "cursor_player.h"
-#include "renderer.h"   // releaseVideoDisplayTexture (#1550)
+#include "renderer.h"   // releaseVideoDisplayTexture
 #include "log.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "i18n.h"
 #include "photo_editor/editor.h"
-#include "fcp_format.h"   // #7407: loadFcpMetadataItems 音频元数据自动播放
-#include "fcp_anim_player.h"  // #7420: fcp动画播放控制(空格同步暂停动画+音频)
+#include "fcp_format.h"   // loadFcpMetadataItems 音频元数据自动播放
+#include "fcp_anim_player.h"  // fcp动画播放控制(空格同步暂停动画+音频)
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -43,7 +43,7 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
-#include <fstream>    // #7407: fcp音频临时文件写入
+#include <fstream>    // fcp音频临时文件写入
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -62,7 +62,7 @@ static bool isMediaPath(const fs::path& p) {
 }
 
 // ============================================================================
-// #7407: fcp音频元数据自动播放 — 看图模式/编辑器预览模式共用
+// fcp音频元数据自动播放 — 看图模式/编辑器预览模式共用
 // 流程: loadFcpMetadataItems(零像素解码) → 首个audio条目字节 →
 //       提取到临时文件(扩展名按条目名推断, mpv按内容识别亦可) → media播放
 // ============================================================================
@@ -104,7 +104,7 @@ static void stopFcpAudioPlayback() {
 // 公共导出: image_ops.h
 void imageOpsStopFcpAudio() { stopFcpAudioPlayback(); }
 
-// #7422: 空格键暂停/恢复内置动画(GIF/WebP/ANI看图模式; 无媒体管线)
+// 空格键暂停/恢复内置动画(GIF/WebP/ANI看图模式; 无媒体管线)
 // 返回true=已处理(调用方不再触发视频togglePause)
 bool imageOpsToggleAnimPause() {
     auto& v = g_viewer;
@@ -124,7 +124,7 @@ bool imageOpsToggleAnimPause() {
         v.needsUpdate = true;
         return true;
     }
-    // #1773: FBX 骨骼动画（自动旋转不受影响, 仅暂停动画时间）
+    // FBX 骨骼动画（自动旋转不受影响, 仅暂停动画时间）
     if (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated()) {
         v.fbxPlayer.setPaused(!v.fbxPlayer.isPaused());
         v.needsUpdate = true;
@@ -134,10 +134,10 @@ bool imageOpsToggleAnimPause() {
 }
 
 // 公共导出: 空格键暂停/恢复fcp音频(返回true=已处理, 调用方不再触发视频togglePause)
-// #7420: 动画fcp — 空格同时暂停/恢复动画(fcpPlayer看图模式或编辑器预览播放器)
+// 动画fcp — 空格同时暂停/恢复动画(fcpPlayer看图模式或编辑器预览播放器)
 bool imageOpsToggleFcpAudioPause() {
     if (!g_viewer.fcpAudioActive || !media::available()) {
-        // 无音频但有动画: 空格仍可暂停/恢复动画(#7420动画优先于视频语义)
+        // 无音频但有动画: 空格仍可暂停/恢复动画(动画优先于视频语义)
         if (g_viewer.fcpAudioAnimMode) {
             FcpAnimPlayer* anim = editor::isEditorActive()
                 ? editor::editorPreviewPlayer()
@@ -170,7 +170,7 @@ bool imageOpsToggleFcpAudioPause() {
 // 尝试自动播放fcp内嵌音频元数据(看图模式/预览模式显示fcp后调用)
 // mpv插件异步加载中 → 挂到fcpAudioPendingPath由主循环每帧重试(imageOpsPollFcpAudio)
 // 返回true=已触发播放或已挂起待重试
-// #7416: 按fcp动画状态置fcpAudioAnimMode — 动画→视频面板控制, 非动画→音乐面板控制
+// 按fcp动画状态置fcpAudioAnimMode — 动画→视频面板控制, 非动画→音乐面板控制
 static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     if (fcpPath.empty()) return false;
     std::string ext = fcpPath;
@@ -179,12 +179,12 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     ext = ext.substr(dot);
     for (auto& c : ext) c = (char)tolower((unsigned char)c);
     if (ext != ".fcc") return false;
-    // #7416: 判定fcp动画模式 — 必须与isAnimatedFile一致(检查<image fcc_anim="1">)
+    // 判定fcp动画模式 — 必须与isAnimatedFile一致(检查<image fcc_anim="1">)
     // 仅检查layer级fcc_anim_frame不够: 单帧静态图也可能带该属性(如bf.fcc),
     // 导致fcpAudioAnimMode误置true→文件级audio被跳过且帧音频永不触发(播放器未启动)
     g_viewer.fcpAudioAnimMode = FcpAnimPlayer::isAnimatedFile(fcpPath);
     // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
-    // #7418: 动画fcp不自动播文件级audio — 帧级audio由播放器帧切换触发
+    // 动画fcp不自动播文件级audio — 帧级audio由播放器帧切换触发
     // (imageOpsPlayFrameAudio), 文件级也播会和帧音频双轨冲突; 但fcpAudioAnimMode
     // 已置位(面板分发依赖), 视频面板对帧音频管线照常可控
     std::vector<fcp::FcpMetadataItem> items;
@@ -193,7 +193,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     for (auto& it : items) if (it.isAudio()) { audio = &it; break; }
     if (!audio || audio->data.empty()) return false;
     if (g_viewer.fcpAudioAnimMode) {
-        // #fix7477: 仅当存在帧级audio时才跳过文件级audio(避免双轨冲突);
+        // 仅当存在帧级audio时才跳过文件级audio(避免双轨冲突);
         // 纯文件级音频的动画fcp(无帧级audio)仍需播放背景音轨
         bool hasFrameAudio = false;
         for (auto& it : items) {
@@ -202,7 +202,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
         if (hasFrameAudio) return false;   // 有帧级音频 → 帧切换路径接管,跳过文件级
     }
 
-    // #1687: videoReady(funcs+handle均已发布) — mpvAvailable 在加载竞态窗口内
+    // videoReady(funcs+handle均已发布) — mpvAvailable 在加载竞态窗口内
     // (funcs已设/handle未设)为true, 此时 media::init 静默失败且音频丢失
     if (!plugins().videoReady()) {
         // mpv仍在异步加载(首图秒开时常见) → 挂起待重试(不阻塞不放弃)
@@ -262,7 +262,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
 // 主循环每帧调用: mpv就绪后重试挂起的fcp音频自动播放
 void imageOpsPollFcpAudio() {
     if (g_viewer.fcpAudioPendingPath.empty()) return;
-    // #1687: 用 videoReady(funcs+handle均已发布) 判断, 避免加载竞态窗口内
+    // 用 videoReady(funcs+handle均已发布) 判断, 避免加载竞态窗口内
     // media::init 静默失败(pending已清空则音频丢失)
     if (!plugins().videoReady()) return;   // 还没就绪
     std::string path = g_viewer.fcpAudioPendingPath;
@@ -277,12 +277,12 @@ bool imageOpsTryAutoPlayFcpAudio(const std::string& fcpPath) {
     return tryAutoPlayFcpAudio(fcpPath);
 }
 
-// #7412: 播放帧级音频条目(动画帧切换时的换曲) — 字节→临时文件→media播放
+// 播放帧级音频条目(动画帧切换时的换曲) — 字节→临时文件→media播放
 // 与文件级tryAutoPlayFcpAudio的差异: 不再读fcp(条目已由播放器从时间轴取出),
 // 循环关闭(帧音频按帧时长播, 下一帧再触发新曲)
 bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     if (!audio.isAudio() || audio.data.empty()) return false;
-    // #1687: videoReady 替代 mpvAvailable — 避免加载竞态窗口内 media::init 静默失败
+    // videoReady 替代 mpvAvailable — 避免加载竞态窗口内 media::init 静默失败
     if (!plugins().videoReady()) return false;
     if (!g_viewer.mediaInitialized) {
 #ifdef FCC_USE_DX11
@@ -321,7 +321,7 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     media::setLoop(false);   // 帧音频不循环: 帧时长结束由下一帧条目接替
     g_viewer.fcpAudioActive = true;
     g_viewer.fcpAudioPausedByUser = false;
-    g_viewer.fcpAudioAnimMode = true;   // #7418: 帧音频=动画fcp → 视频面板控制
+    g_viewer.fcpAudioAnimMode = true;   // 帧音频=动画fcp → 视频面板控制
     dbgPrint("[fcp音频] 帧音频播放: %s (%zu字节)\n",
              audio.name.c_str(), audio.data.size());
     return true;
@@ -495,7 +495,7 @@ void showImage(int idx) {
     // 删除后 removeAt 常使「下标不变、路径已变」；必须比路径，否则会跳过加载 → 仍握已删文件崩溃
     if (idx == v.images.currentIndex() && v.textureId && v.dimsLoaded &&
         v.currentSource == v.images.source(idx)) {
-        // #1550: 同一动画文件切回但播放器已 unload（如切走时被卸载）→
+        // 同一动画文件切回但播放器已 unload（如切走时被卸载）→
         // 纹理虽在但动画已死（update循环 isLoaded==false 不再推进）→ 冻结帧。
         // 重置 pending 让主循环 handler 重建纹理+重新激活播放。
         if (v.textureIsAnimOwned &&
@@ -537,7 +537,7 @@ void showImage(int idx) {
         }
         if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
         else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
-        v.flipH = g_overlay.flipHFor(v.images.source(idx));   // #2038
+        v.flipH = g_overlay.flipHFor(v.images.source(idx));
         v.rotAnimating = false;
         return;
     }
@@ -567,7 +567,7 @@ void showImage(int idx) {
         if (it != v.imageRotations.end()) v.rotation = it->second;
         else v.rotation = 0;
     }
-    v.flipH = g_overlay.flipHFor(newSource);   // #2038
+    v.flipH = g_overlay.flipHFor(newSource);
     v.rotAnimating = false;
     dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
@@ -614,11 +614,11 @@ void showImage(int idx) {
         isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
         isFcp = (ext == ".fcc");
         isWebm = (ext == ".webm");
-        // #1773: FBX 3D 模型/骨骼动画; #1951: glb/glTF 走同一 3D 播放器
+        // FBX 3D 模型/骨骼动画; glb/glTF 走同一 3D 播放器
         isFbx = (ext == ".fbx" || ext == ".glb" || ext == ".gltf");
     }
 
-    // ── #1550 统一作废过期 pending + 释放动画独占纹理 ──
+    // ── 统一作废过期 pending + 释放动画独占纹理 ──
     // 任何离开旧内容的切换都必须：
     //   1) 清掉所有 pendingXxxLoad（异步加载结果只属于旧文件；迟到的结果
     //      会建动画纹理覆盖新内容 / 误标 loadFailed 让 nextIndex 跳过新图）
@@ -636,14 +636,14 @@ void showImage(int idx) {
         std::transform(ext2.begin(), ext2.end(), ext2.begin(), ::tolower);
         newIsCursorAnim = (ext2 == ".ani") && CursorPlayer::isAnimatedFile(newSource);
     }
-    // WebM智能路由(方案B): AV1且无音轨→内置看图播放器(保留布料/粒子);
+    // WebM智能路由: AV1且无音轨→内置看图播放器(保留布料/粒子);
     // AV1有音轨 或 非AV1(VP8/VP9) → 回退MPV视频路径(完整音视频)
     bool newIsWebmAnim = isWebm && WebmPlayer::isAv1WebMNoAudio(newSource);
-    bool newIsFbxAnim = isFbx; // #1773: FBX 恒走内置 3D 播放器
+    bool newIsFbxAnim = isFbx; // FBX 恒走内置 3D 播放器
     bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim ||
                     newIsWebmAnim || newIsFbxAnim;
 
-    // #8523: 背景音乐(循环, 独立通道, 不显示音乐面板) — 切到图片类内容
+    // 背景音乐(循环, 独立通道, 不显示音乐面板) — 切到图片类内容
     // (静止图/gif/webp/光标/fbx/fcp)时按本图“设置”播放; 切到视频/音乐时停止
     // (媒体自带音频)。此处新媒体类型已确定(避免setCurrentImage时isMusic
     // 仍为旧媒体状态的时序问题)。
@@ -652,8 +652,8 @@ void showImage(int idx) {
     else
         bgm::stop();
 
-    // #1881: per-image 隐藏/顶置 — 切图时应用本图“设置”覆盖：
-    //   隐藏: settingsActive&&hidden → 隐藏图片与阴影(#1857语义);
+    // per-image 隐藏/顶置 — 切图时应用本图“设置”覆盖：
+    //   隐藏: settingsActive&&hidden → 隐藏图片与阴影;
     //         无覆盖 → 恢复显示(隐藏态不跨图残留, 隐藏归属每张图)
     //   顶置: applyAlwaysOnTop 内经 imageAlwaysOnTop() 读取本图覆盖,
     //         无覆盖回落全局 g_config.alwaysOnTop(不污染全局持久化)
@@ -665,17 +665,17 @@ void showImage(int idx) {
         v.needsUpdate = true;
         if (perHidden) {
             v.showInfoBar(); // 信息栏保持可见，提供恢复入口
-            // #1881: 隐藏期间设置类窗口不渲染(#1857) → 随隐藏关闭, 防自动恢复抵消
+            // 隐藏期间设置类窗口不渲染 → 随隐藏关闭, 防自动恢复抵消
             closeSettingsClassWindowsOnHide();
             v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
         }
         applyAlwaysOnTop();
     }
 
-    // ── #1550: 离开视频时释放视频显示纹理 ──
+    // ── 离开视频时释放视频显示纹理 ──
     // 旧内容是视频(isVideo)且新目标非视频/音乐 → renderVideoFrame 不再运行，
     // s_videoTex 若不释放: 1)被动画纹理覆盖后泄漏 2)切回视频时
-    // s_videoTexSource 未变走"同源"路径复用死纹理 → 无画面(主bug)。
+    // s_videoTexSource 未变走"同源"路径复用死纹理 → 无画面。
     // 同时视频帧缓存的纹理句柄已在 renderVideoFrame 内部管理，此处接管前释放。
     {
         bool leavingVideo = (v.isVideo || v.isMusic) && !(isVideo || isMusic);
@@ -724,7 +724,7 @@ void showImage(int idx) {
             v.pendingWebmPath.clear();
         }
     }
-    // #1773: 离开 FBX → 中止加载/卸载播放器
+    // 离开 FBX → 中止加载/卸载播放器
     if (!newIsFbxAnim) {
         if (v.fbxPlayer.isLoaded() || v.pendingFbxLoad) {
             v.fbxPlayer.abortLoad();
@@ -743,12 +743,12 @@ void showImage(int idx) {
     // (静态fcp由 image_decoder 的 compositeFcp 路径合成显示)
     if (newIsFcpAnim) {
         if (media::available()) media::stop();
-        // #7407: 停止上一个fcp音频(动画加载完成后若本文件有音频条目会重新触发)
+        // 停止上一个fcp音频(动画加载完成后若本文件有音频条目会重新触发)
         stopFcpAudioPlayback();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
-        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
             v.textureId = (ImTextureID)0;
@@ -756,7 +756,7 @@ void showImage(int idx) {
         }
 
         v.pendingFcpLoad = true;
-        // #7272秒开验收: fcp动画首帧显示耗时计时起点
+        // fcp动画首帧显示耗时计时起点
         extern double g_fcpAnimOpenT0;
         g_fcpAnimOpenT0 = platformGetTime();
         v.pendingFcpPath = newSource;
@@ -780,11 +780,11 @@ void showImage(int idx) {
     // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器（异步加载）
     if (isGif) {
         if (media::available()) media::stop();
-        stopFcpAudioPlayback(); // #7407: 清理fcp音频临时文件
+        stopFcpAudioPlayback(); // 清理fcp音频临时文件
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
-        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
             v.textureId = (ImTextureID)0;
@@ -814,11 +814,11 @@ void showImage(int idx) {
     if (isWebp) {
         if (newIsWebpAnim) {
             if (media::available()) media::stop();
-            stopFcpAudioPlayback(); // #7407: 清理fcp音频临时文件
+            stopFcpAudioPlayback(); // 清理fcp音频临时文件
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
             if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
-            // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+            // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
             if (v.textureId && v.textureIsAnimOwned) {
                 destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
                 v.textureId = (ImTextureID)0;
@@ -852,11 +852,11 @@ void showImage(int idx) {
         // .ani 也可能是单帧（非动画），newIsCursorAnim 已检测
         if (newIsCursorAnim) {
             if (media::available()) media::stop();
-            stopFcpAudioPlayback(); // #7407: 清理fcp音频临时文件
+            stopFcpAudioPlayback(); // 清理fcp音频临时文件
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
             if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
-            // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+            // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
             if (v.textureId && v.textureIsAnimOwned) {
                 destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
                 v.textureId = (ImTextureID)0;
@@ -885,7 +885,7 @@ void showImage(int idx) {
         dbgPrint("[显示图片] 静态 Cursor: %s（走静态图片路径）\n", newSource.c_str());
     }
 
-    // WebM智能路由(方案B): AV1且无音轨 → 内置解码器异步加载(看图模式,保留布料/粒子);
+    // WebM智能路由: AV1且无音轨 → 内置解码器异步加载(看图模式,保留布料/粒子);
     // AV1有音轨 或 非AV1(VP8/VP9) → newIsWebmAnim=false, 落入下方 isVideo 走 MPV(完整音视频)
     if (isWebm && newIsWebmAnim) {
         if (media::available()) media::stop();
@@ -893,7 +893,7 @@ void showImage(int idx) {
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
-        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
             v.textureId = (ImTextureID)0;
@@ -919,14 +919,14 @@ void showImage(int idx) {
         goto skipVideoInit;
     }
 
-    // FBX 3D 模型 (#1773) — 异步加载播放; 软渲染帧走动画独占纹理管线
+    // FBX 3D 模型 — 异步加载播放; 软渲染帧走动画独占纹理管线
     if (isFbx) {
         if (media::available()) media::stop();
         stopFcpAudioPlayback();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
-        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
             v.textureId = (ImTextureID)0;
@@ -953,7 +953,7 @@ void showImage(int idx) {
     }
 
     if (isVideo || isMusic) {
-        // #7407: 停止fcp音频+清理临时文件(媒体管线即将被视频/音乐接管)
+        // 停止fcp音频+清理临时文件(媒体管线即将被视频/音乐接管)
         stopFcpAudioPlayback();
         // 切换前卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
@@ -971,9 +971,9 @@ void showImage(int idx) {
         }
 
         // 检查MPV插件是否已加载完成
-        // #1687: 必须用 videoReady(funcs+handle均已发布) — mpvAvailable 在加载
+        // 必须用 videoReady(funcs+handle均已发布) — mpvAvailable 在加载
         // 竞态窗口内(funcs已设/handle未设)为true, 此时 media::init 静默失败且
-        // 误标 loadFailed, 视频永久无法播放(实测xin复现)
+        // 误标 loadFailed, 视频永久无法播放
         if (!plugins().videoReady()) {
             // MPV插件已确认加载失败（DLL缺失/配置关闭）— 标记失败，不设置pending
             if (plugins().mpvFailed()) {
@@ -998,7 +998,7 @@ void showImage(int idx) {
             if (isMusic && v.baseH < 1.0f) {
                 float maxW = v.musicFullscreen ? (float)v.screenW
                                                : (float)v.screenW * 0.95f;
-                int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+                int coverW = media::musicCoverDisplayWidth(); // fcc.jpg→embeddedDisplayWidth
                 if (maxW < 1.0f) maxW = (float)coverW;
                 if (v.baseW < 1.0f)
                     v.baseW = std::min((float)coverW, maxW);
@@ -1009,9 +1009,9 @@ void showImage(int idx) {
         }
 
         if (!v.mediaInitialized) {
-            // #1918: media::init 保持主线程同步 — 异步线程创建 lite-GL ctx 后
+            // media::init 保持主线程同步 — 异步线程创建 lite-GL ctx 后
             // 线程退出, NVIDIA 驱动把 ctx 永久绑定死线程(渲染线程 makeCurrent
-            // 永久 ERROR_INVALID_HANDLE gle=6, 实测黑屏/帧错位/双音频), GL ctx
+            // 永久 ERROR_INVALID_HANDLE gle=6 → 黑屏/帧错位/双音频), GL ctx
             // 必须由存活线程(主线程/渲染线程)创建。330ms 启动一次可接受,
             // 后续异步化需 "mpv 部分(线程池) + GL ctx 部分(渲染线程)" 拆分。
 #ifdef FCC_USE_DX11
@@ -1029,7 +1029,7 @@ void showImage(int idx) {
             bool hasEqGain = false;
             for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
             if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
-            // #1863 VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
+            // VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
             media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（主线程同步）\n");
@@ -1054,7 +1054,7 @@ void showImage(int idx) {
             v.pendingVideoInit = false;
             v.pendingVideoPath.clear();
             dbgPrint("[显示图片] 媒体秒切(promote): %s\n", newSource.c_str());
-            // #1863: promote 的预读槽是独立 VideoPlayer 实例（其立体模式为默认0）,
+            // promote 的预读槽是独立 VideoPlayer 实例（其立体模式为默认0）,
             // 必须重新同步该视频的 overlay 模式（pending vf → FILE_LOADED reapply 或即时 set vf）
             media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
         }
@@ -1086,7 +1086,7 @@ void showImage(int idx) {
         if (isMusic && v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW
                                            : (float)v.screenW * 0.95f;
-            int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+            int coverW = media::musicCoverDisplayWidth(); // fcc.jpg→embeddedDisplayWidth
             if (maxW < 1.0f) maxW = (float)coverW;
             if (v.baseW < 1.0f)
                 v.baseW = std::min((float)coverW, maxW);
@@ -1095,14 +1095,14 @@ void showImage(int idx) {
     } else {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
-        // #1687 诊断: 切图慢定位 — stop()同步阻塞(join渲染线程+mpv stop+
-        // invalidatePublishedSW重分配)是主要嫌疑, 计时确认
+        // 切图耗时观测 — stop()同步阻塞(join渲染线程+mpv stop+
+        // invalidatePublishedSW重分配), 计时输出
         double _tStopStart = platformGetTime();
         if (media::available()) media::stop();
         double _tStopMs = (platformGetTime() - _tStopStart) * 1000.0;
         if (_tStopMs > 5.0)
             dbgPrint("[显示图片] media::stop 耗时 %.1fms (切图阻塞点)\n", _tStopMs);
-        // #7407: 停止上一个fcp音频(含临时文件清理)
+        // 停止上一个fcp音频(含临时文件清理)
         stopFcpAudioPlayback();
         // 卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
@@ -1117,7 +1117,7 @@ void showImage(int idx) {
         if (quickDim < 256) quickDim = 256;
 
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
-        // #1687 诊断: 切图慢定位 — 缓存查询+同步解码耗时
+        // 缓存查询+同步解码耗时观测
         double _tDecStart = platformGetTime();
         GLTexture tex = loadTexture(newSource);
         // 内嵌图片：缓存 miss 时从内存同步解码（瞬时无 IO）
@@ -1146,7 +1146,7 @@ void showImage(int idx) {
             v.images.entry(idx).loadFailed = false;
             v.calcBaseSize(tex.origW, tex.origH);
             v.dimsLoaded = true;
-            // #1550: 静态纹理接管 — 旧动画独占纹理销毁(统一块已处理离开动画场景,
+            // 静态纹理接管 — 旧动画独占纹理销毁(离开动画场景已在统一块处理,
             // 此处为到达此路径的防御), 新纹理归 textureCache
             if (v.textureId && v.textureIsAnimOwned) {
                 destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
@@ -1162,10 +1162,10 @@ void showImage(int idx) {
             if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
                 enqueueHiResUpgrade(newSource);
             }
-            // #7407: fcp静态图有音频元数据 → 自动播放(缓存命中路径)
+            // fcp静态图有音频元数据 → 自动播放(缓存命中路径)
             // (fcp动画走上方FcpAnimPlayer路径, 音频在异步加载完成处触发)
             if (isFcp) tryAutoPlayFcpAudio(newSource);
-            // #7293: 死小图检测(同步路径) — 合法解码但≤8x8 ≈不可见;
+            // 死小图检测(同步路径) — 合法解码但≤8x8 ≈不可见;
             // 标记loadFailed+沿导航方向自动前进(与主循环pending路径同策略)
             if (tex.origW > 0 && tex.origH > 0 &&
                 tex.origW <= 8 && tex.origH <= 8) {
@@ -1187,7 +1187,7 @@ void showImage(int idx) {
         } else {
             // cache miss: 异步入队 quick 解码, 期间保留旧画面（不卡主线程）
             // 物理引擎继续基于旧图 step, 出图瞬间 accumulator 不会累积大 dt → 冲击完整
-            // #1550: 立即清媒体标志 — currentSource 已切但纹理未就绪期间，
+            // 立即清媒体标志 — currentSource 已切但纹理未就绪期间，
             // 残留的 isVideo/isMusic 会让 renderVideoFrame 继续跑旧视频管线
             // （把旧视频纹理/尺寸覆盖到新图片上）；pendingImagePath 冻结物理。
             v.isVideo = false;
@@ -1269,7 +1269,7 @@ void showImage(int idx) {
     // 音乐文件不显示信息栏
     if (!v.isMusic) v.showInfoBar();
 
-    // #1782: 幻灯片运行中切图（自动tick或用户手动导航）→ 统一重新计时。
+    // 幻灯片运行中切图（自动tick或用户手动导航）→ 统一重新计时。
     // 切到视频/音乐时的停止判定由 updateViewerFrameLogic 的 tick 处理。
     if (v.slideshowActive)
         v.slideshowNextTime = platformGetTime() + g_config.slideshowInterval;
@@ -1283,7 +1283,7 @@ void showImageSkipSmall(int direction) {
     showImage(nextIdx);
 }
 
-// #7293: 主循环死小图自动前进用 — 读取最近一次导航方向
+// 主循环死小图自动前进用 — 读取最近一次导航方向
 int imageOpsLastNavDir() { return s_lastNavDir; }
 
 void showImageFirst() {
@@ -1477,7 +1477,7 @@ void applyZoomFactor(float factor) {
     v.needsUpdate = true;
 }
 
-// #1879: 原始尺寸显示(100%缩放) — 右键菜单"图片显示"子菜单与
+// 原始尺寸显示(100%缩放) — 右键菜单"图片显示"子菜单与
 // original_size 快捷键(默认O, 键鼠设置可自定义)共用入口
 void showOriginalSize() {
     auto& v = g_viewer;
@@ -1586,7 +1586,7 @@ void rotateBy(float delta) {
     v.needsUpdate = true;
 }
 
-// #2038: 左右翻转切换 — 显示级镜像(图片/动画/视频), 每图持久化到 .fcc.json
+// 左右翻转切换 — 显示级镜像(图片/动画/视频), 每图持久化到 .fcc.json
 void toggleFlipH() {
     auto& v = g_viewer;
     if (editor::isEditorActive()) return;  // 编辑模式暂停翻转(同旋转)
@@ -1646,7 +1646,7 @@ void toggleWheelMode() {
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
     if (!v.pendingVideoInit) return;
-    // #1918 B项: pending 超时计时 — pendingVideoPath 变化时重置。
+    // pending 超时计时 — pendingVideoPath 变化时重置。
     // 仅主线程访问（主循环串行），无需原子。
     static std::string s_pendingPath;
     static double s_pendingT0 = 0.0;
@@ -1671,14 +1671,14 @@ void tryCompletePendingVideo() {
         v.shouldExit = true;
         return;
     }
-    // #1687: 必须等 funcs+handle 都发布完成(videoReady), 而非仅 mpvAvailable。
+    // 必须等 funcs+handle 都发布完成(videoReady), 而非仅 mpvAvailable。
     // mpvAvailable 在加载线程设置 funcs 后立即为 true, 但 handle 稍后才设置;
     // 窗口期内 media::init 因 vh==nullptr 静默失败且永久放弃 pending →
-    // 视频管线起不来(实测xin: fps空转500+, mediaReady=0)。
+    // 视频管线起不来。
     if (!plugins().videoReady()) return;  // MPV仍在加载中(或handle未就绪)
 
     if (!v.mediaInitialized) {
-        // #1918: 保持主线程同步（GL ctx 跨线程创建在 NVIDIA 驱动失效,
+        // 保持主线程同步（GL ctx 跨线程创建在 NVIDIA 驱动失效,
         // 见 showImage 注释）— 启动后首帧 330ms 一次性代价。
 #ifdef FCC_USE_DX11
         if (!media::init(true)) {
@@ -1686,7 +1686,7 @@ void tryCompletePendingVideo() {
         if (!media::init(false)) {
 #endif
             v.pendingVideoInit = false;
-            // #1687 诊断: 打印函数表/句柄状态, 定位静默失败点
+            // 打印函数表/句柄状态, 定位静默失败点
             dbgPrint("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
                      (const void*)plugins().videoFuncs(), (const void*)plugins().videoHandle(),
                      plugins().videoFuncs() ? (const void*)plugins().videoFuncs()->init : nullptr,
@@ -1699,15 +1699,15 @@ void tryCompletePendingVideo() {
         bool hasEqGain = false;
         for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
         if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
-        // #1863 VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
+        // VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
         media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（主线程同步）\n");
-        // #1918: B项计时公平窗口 — init 完成后重新起算, 预读获得完整窗口
+        // 计时公平窗口 — init 完成后重新起算, 预读获得完整窗口
         s_pendingT0 = platformGetTime();
     }
 
-    // #1774 诊断: FCC_NO_VPREFETCH=1 跳过预读槽，直接 cold load 到播放实例
+    // 诊断: FCC_NO_VPREFETCH=1 跳过预读槽，直接 cold load 到播放实例
     // （播放实例 loadFile 会 enableHardwareDecode → GL 互操作渲染路径）。
     if (getenv("FCC_NO_VPREFETCH")) {
         if (media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false)) {
@@ -1738,9 +1738,9 @@ void tryCompletePendingVideo() {
 
     // 切换视频恒自动播放：promote 成功后立即恢复播放（不继承旧暂停态）
     if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false)) {
-        // #1918 B项: pending 兜底 — 预读未及时 Ready（worker 串行吞吐限制，
+        // pending 兜底 — 预读未及时 Ready（worker 串行吞吐限制，
         // 首 1-2 次切换必然落此路径）→ 主线程冷加载兜底。新架构 vp_load_file
-        // 主线程零 GL（GPU 升级走渲染线程异步请求），实测 10-30ms 提交；
+        // 主线程零 GL（GPU 升级走渲染线程异步请求），提交约 10-30ms；
         // 出画 = 0.3s 等待 + mpv 加载 300-500ms ≈ 0.6-0.8s 上界。
         // loadFile 内部先试 Ready 晋升，与预读完成无缝衔接（超时瞬间恰好
         // Ready 也走 promote 快路径）。
@@ -1764,7 +1764,7 @@ void tryCompletePendingVideo() {
                 if (v.isMusic && v.baseH < 1.0f) {
                     float maxW = v.musicFullscreen ? (float)v.screenW
                                                    : (float)v.screenW * 0.95f;
-                    int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+                    int coverW = media::musicCoverDisplayWidth(); // fcc.jpg→embeddedDisplayWidth
                     if (maxW < 1.0f) maxW = (float)coverW;
                     if (v.baseW < 1.0f)
                         v.baseW = std::min((float)coverW, maxW);
@@ -1779,7 +1779,7 @@ void tryCompletePendingVideo() {
     }
 
     dbgPrint("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());
-    // #1863: promote 的预读槽是独立 VideoPlayer 实例, 重新同步该视频 overlay 模式
+    // promote 的预读槽是独立 VideoPlayer 实例, 重新同步该视频 overlay 模式
     media::setStereoMode(g_overlay.vrStereoModeFor(v.pendingVideoPath));
     v.isVideo = v.pendingVideoIsVideo;
     v.isAnimatedGif = v.pendingVideoIsGif;
@@ -1793,7 +1793,7 @@ void tryCompletePendingVideo() {
         if (v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW
                                            : (float)v.screenW * 0.95f;
-            int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+            int coverW = media::musicCoverDisplayWidth(); // fcc.jpg→embeddedDisplayWidth
             if (maxW < 1.0f) maxW = (float)coverW;
             if (v.baseW < 1.0f)
                 v.baseW = std::min((float)coverW, maxW);

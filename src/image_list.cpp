@@ -14,13 +14,13 @@
 #pragma comment(lib, "shlwapi.lib")
 #endif
 
-// 宽窄/路径编码转换：全局唯一定义（事务#1631 Q2 收敛，原 12 处 static 重复实现）
+// 宽窄/路径编码转换：全局唯一定义
 #include "str_convert.h"
-using namespace fcc;  // pathToUtf8 / utf8ToPath（原文件级 static 定义已删）
+using namespace fcc;  // pathToUtf8 / utf8ToPath
 
-// ★#1706: entry()/source() 越界访问诊断 — 全进程限流(仅前8次), 定位越界调用方。
+// entry()/source() 越界访问诊断 — 全进程限流(仅前8次), 定位越界调用方。
 // 出现即说明有调用方在列表空/重排瞬态使用了残留索引(典型: currentIndex()==0 但
-// entries 已被 pollAsyncSort 清空) — 已回退安全空条目, 不再触发 fs::path AV。
+// entries 已被 pollAsyncSort 清空) — 越界时回退安全空条目。
 void ImageList::entryOobDiag(int idx) const {
     static std::atomic<int> s_oobCount{0};
     if (s_oobCount.fetch_add(1, std::memory_order_relaxed) < 8)
@@ -97,8 +97,8 @@ static const char* imageExtensions[] = {
     ".ico", ".svg", ".pcx",
     ".cur", ".ani", ".xcur",
     ".ora", ".fcc",
-    ".fbx", // #1773: FBX 3D 模型（内置软渲染播放器）
-    ".glb", ".gltf" // #1951: glb/glTF 3D 模型（fastgltf, 走 FBX 查看管线）
+    ".fbx", // FBX 3D 模型（内置软渲染播放器）
+    ".glb", ".gltf" // glb/glTF 3D 模型（fastgltf, 走 FBX 查看管线）
 };
 
 static const char* videoExtensions[] = {
@@ -129,8 +129,8 @@ bool ImageList::isClothEligible(const fs::path& p) {
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     // 动图走视频管线，无全图布料
     if (ext == ".gif") return false;
-    // #1773: FBX 3D 模型纹理是软渲染产物, 不参与全图布料物理
-    // #1951: glb/glTF 同理
+    // FBX 3D 模型纹理是软渲染产物, 不参与全图布料物理
+    // glb/glTF 同理
     if (ext == ".fbx" || ext == ".glb" || ext == ".gltf") return false;
     // 内嵌图 / 静止图扩展名
     for (int i = 0; i < numImageExtensions; ++i) {
@@ -196,9 +196,9 @@ bool ImageList::isVideoFile(const fs::path& p) {
     return false;
 }
 
-// #1833: FBX 3D 模型 — 已列于 imageExtensions（列表收录）, 但缩略图管线
+// FBX 3D 模型 — 已列于 imageExtensions（列表收录）, 但缩略图管线
 // 需单独识别（thumbWorker 走 renderFbxThumbnail 软渲染而非图像解码）
-// #1951: 含 glb/glTF（loadFbxScene 按扩展名分发 fastgltf 加载器）
+// 含 glb/glTF（loadFbxScene 按扩展名分发 fastgltf 加载器）
 bool ImageList::isFbxFile(const fs::path& p) {
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
@@ -646,7 +646,7 @@ bool ImageList::addFile(const fs::path& p) {
     return true;
 }
 
-// ★#1815: 按路径定位索引 — normPathKey归一化匹配(与contains/applyPaths同一
+// 按路径定位索引 — normPathKey归一化匹配(与contains/applyPaths同一
 // 语义)。addFile存入sources的是fs::absolute(经GetFullPathNameW把'/'规范为'\'),
 // 调用方若持正斜杠原串直比source(i)必然失配 → 必须走本归一化路径。
 int ImageList::indexOfPath(const fs::path& p) const {

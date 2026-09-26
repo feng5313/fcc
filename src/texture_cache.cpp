@@ -11,8 +11,8 @@
 #include "softbody_render.h"  // suppressTextureRebuildFrames
 #include "photo_editor/editor.h"
 
-#include <atomic>   // #1797 B3: getMemoryBudget 节流缓存
-#include <chrono>   // #1797 B3
+#include <atomic>   // getMemoryBudget 节流缓存
+#include <chrono>
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
@@ -61,8 +61,8 @@ std::string g_prevSource;
 // ============================================================================
 size_t getMemoryBudget() {
 #ifdef _WIN32
-    // #1797 B3: 2秒节流缓存 — 预算是慢变量(系统空闲内存/2), 原每次调用
-    // GlobalMemoryStatusEx 系统调用, enqueuePreload 滚动连发时重复开销大。
+    // 2秒节流缓存 — 预算是慢变量(系统空闲内存/2), 避免 enqueuePreload
+    // 滚动连发时反复 GlobalMemoryStatusEx 系统调用开销。
     // 无锁快路径: 原子读缓存; 过期时单线程刷新(CAS 失败者直接复用旧值)。
     static std::atomic<int64_t> s_lastMs{0};
     static std::atomic<size_t> s_cached{0};
@@ -182,7 +182,7 @@ static void gpuDestroyTexture(unsigned int id) {
 #endif
 }
 
-// #1550: 销毁动画播放器创建的 viewer 独占纹理（双后端安全）
+// 销毁动画播放器创建的 viewer 独占纹理（双后端安全）
 void destroyAnimOwnedTexture(unsigned int texId) {
     gpuDestroyTexture(texId);
 }
@@ -510,7 +510,7 @@ bool pollQuickDecode() {
     return false;
 }
 
-// #7293: 查询quick解码是否在飞(主循环超时判定用: 在飞=正常等待, 不在飞=已失败)
+// 查询quick解码是否在飞(主循环超时判定用: 在飞=正常等待, 不在飞=已失败)
 bool quickDecodeInFlight(const std::string& path) {
     std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
     return g_quickInFlight.count(path) > 0;
@@ -581,7 +581,7 @@ void pollHiResUpgrade() {
     // 同尺寸/更小：无需替换（可能是并发导致的旧数据）
     if (pd.w <= g_viewer.currentTexW && pd.h <= g_viewer.currentTexH) return;
 
-    // #1550: 动画独占纹理不参与 hi-res 升级（动画不走 pixelCache；
+    // 动画独占纹理不参与 hi-res 升级（动画不走 pixelCache；
     // 若此时刻恰为动画纹理，销毁会令播放器纹理悬空 — 跳过）
     if (g_viewer.textureIsAnimOwned) return;
 
@@ -605,19 +605,11 @@ void pollHiResUpgrade() {
     g_viewer.images.setDimensions(idx, newTex.origW, newTex.origH);
 
     // ============================================================
-    // 条件性抑制 rebuild：
-    // - 若 quick 出图到 hi-res 升级间隔 < 0.5s，说明物理还没机会展开，
-    //   不抑制——让 textureChanged 正常触发 rebuild + applyImpulse，
-    //   物理效果基于正确的全分辨率像素重新启动冲量。
-    // - 若间隔 ≥ 0.5s，说明布料已经在动，按原逻辑抑制 4 帧防止拍平。
-    // ============================================================
-    // ============================================================
     // hi-res 升级 = 同一张图分辨率变化. mesh UV 是归一化的, 分辨率变化无需 rebuild.
     // 统一标记为"仅内容替换":
     //   - 同步 s_lastTextureId (允许直接渲染新纹理, 不 hold frame)
     //   - 跳过 rebuild (mesh 不变)
-    //   - 跳过 applyImpulse (避免对同一张图二次冲击, 用户已反馈过"抖2次")
-    // 旧的"间隔<0.5s 触发 rebuild+impulse"逻辑是错误的, 已移除.
+    //   - 跳过 applyImpulse (避免对同一张图二次冲击)
     // ============================================================
     noteTextureContentOnlySwap();
     dbgPrint("[渐进加载] 纹理升级完成 (仅内容替换, 跳过rebuild+impulse): %s %dx%d -> %dx%d\n",

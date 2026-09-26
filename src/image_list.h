@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
-// 宽窄/路径编码转换（含 utf8ToPath）— 全局唯一定义（事务#1631 Q2 收敛）。
+// 宽窄/路径编码转换（含 utf8ToPath）— 全局唯一定义。
 // 原「fs::path utf8ToPath(const std::string&)」声明删除，调用点经此 using 无感迁移。
 #include "str_convert.h"
 using fcc::utf8ToPath;
@@ -48,7 +48,7 @@ public:
     static bool isImageFile(const fs::path& p);
     static bool isVideoFile(const fs::path& p);
     static bool isMusicFile(const fs::path& p);
-    /// #1833: FBX 3D 模型（缩略图管线走 renderFbxThumbnail 软渲染, 非图像解码）
+    /// FBX 3D 模型（缩略图管线走 renderFbxThumbnail 软渲染, 非图像解码）
     static bool isFbxFile(const fs::path& p);
 
     /// 控制视频文件是否视为"图片"加入列表
@@ -79,13 +79,10 @@ public:
     // 获取上一张/下一张索引（循环环绕），跳过小图
     int nextIndex(int direction) const;
 
-    // ★#1706 越界安全访问 — 根治 renderFrame 间歇性 ACCESS_VIOLATION(READ 0x18):
-    //   空列表/后台重排切图瞬态 + currentIdx 残留旧值 → entries[idx] 无检查越界 →
-    //   伪造 ImageEntry.path (fs::path 内部 rep 指针为堆垃圾) →
-    //   std::filesystem::path::filename() 解引用 [null+0x18] → SEH AV →
-    //   renderFrame 整帧中止(ImGui帧丢弃不Present) → 画面停留在旧帧 →
-    //   线框编辑时控制点/悬停/拖拽反馈"不显示"(信息栏 renderer.cpp:1073 为高发点)。
-    //   无效 idx 返回空条目不崩溃, 并经 entryOobDiag 限流打印定位调用方。
+    // 越界安全访问 — 空列表/后台重排切图瞬态 + currentIdx 残留旧值时
+    //   entries[idx] 无检查越界会解引用垃圾 rep 指针(→SEH AV, 帧中止
+    //   画面停留旧帧)。无效 idx 返回空条目不崩溃,
+    //   并经 entryOobDiag 限流打印定位调用方。
     const ImageEntry& entry(int idx) const {
         if (idx >= 0 && idx < (int)entries.size())
             return entries[idx];
@@ -141,14 +138,14 @@ public:
     /// @return true 表示新条目已加入
     bool addFile(const fs::path& p);
 
-    /// ★#1815: 按路径定位列表索引(与contains/applyPaths同一normPathKey归一化:
+    /// 按路径定位列表索引(与contains/applyPaths同一normPathKey归一化:
     /// weakly_canonical+小写+分隔符统一), 正/反斜杠/相对路径均可匹配。
     /// 找不到返回-1。主线程调用(列表可能被异步排序重排)。
     int indexOfPath(const fs::path& p) const;
 
 private:
     void cancelAsyncList();
-    /// ★#1706: entry()/source() 越界访问诊断 — 限流打印(仅前8次), 定位越界调用方
+    /// entry()/source() 越界访问诊断 — 限流打印(仅前8次), 定位越界调用方
     void entryOobDiag(int idx) const;
     /// 后台：枚举 dir 内媒体 + Explorer/逻辑排序
     void startAsyncScanAndSort(fs::path dir);

@@ -1,25 +1,25 @@
 #version 430 core
 layout(local_size_x=64) in;
-struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra,extra2,extra3;}; // #1940: extra2/extra3=扩展自定义状态槽(96B→128B)
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra,extra2,extra3;}; // extra2/extra3=扩展自定义状态槽(96B→128B)
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
 layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
-// #1766-R3: 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
+// 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
 layout(std430,binding=12) buffer SlotEpochs{uint slotEpoch[];};
 layout(std430,binding=2) buffer Counters{
     uint freeCount;uint aliveCount;uint emitterAlive[64];uint fwSfx[4];uint fwRing;
     uint fwKindAlive[10];
-    uint maxLiveSlot; // [81] #1766-R10: 本帧新分配槽索引atomicMax — 窗口回落安全下限
+    uint maxLiveSlot; // [81] 本帧新分配槽索引atomicMax — 窗口回落安全下限
                       // (与cs_defrag同槽; defrag帧首记活/待回收, emit帧末记新分配)
-                      // #1873修复: emitterAlive 32→64 (kMaxParticleTypes) — 36发射器
-                      // (动态类型36变体分组)时em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
+                      // emitterAlive为64(kMaxParticleTypes) — 少于64时发射器
+                      // em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
 };
 struct EmitterGPU {
 vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;
 };
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
 layout(std430,binding=3) buffer EmitterBuffer{EmitterGPU emitters[];};
-// #1699R6: 水面线框mask (鱼群出生rejection, 风主#8039"水面mask限制出生和活动范围";
-// 活动域限制在cs_physics同源实现) — CPU bindWaterMaskUniforms每帧写入, TEXTURE7
+// 水面线框mask (鱼群出生rejection; 活动域限制在cs_physics同源实现)
+// — CPU bindWaterMaskUniforms每帧写入, TEXTURE7
 uniform float uWaterMaskActive;   // 1=水面线框mask激活
 uniform int   uWaterMaskUvLocal;  // ImageArea模式: FBO即图片矩形
 uniform vec2  uWaterMaskScreen;   // (W,H) px
@@ -27,31 +27,30 @@ uniform vec2  uWaterMaskCenter;   // mask中心(屏幕px, y向下)
 uniform vec2  uWaterMaskDisp;     // mask显示尺寸px
 uniform vec2  uWaterMaskCosSin;   // 旋转cos/sin
 uniform sampler2D uWaterMaskTex;
-// #1778R19: mask矩形鱼域坐标单源 — 同cs_physics.glsl头注。旧fx=pos+W/2
-// 世界域换算仅"图居中+RT==AABB"时成立, 缩放(图心偏移+RT封顶/量化)即错位
-// =出生采样错域根因。
+// mask矩形鱼域坐标单源 — 同cs_physics.glsl头注。
+// (鱼域px↔世界域换算仅"图居中+RT==AABB"时成立, 缩放(图心偏移+RT封顶/量化)即错位)
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
-// === #1815: 动态变体系统 ===
+// === 动态变体系统 ===
 // uTypeVariantCount[type]=随机发射变体域总数(=max(内置数, registry注册数))
 // — Lua注册的动态变体(槽位base+10..15)可被随机发射到
-// #1873R3: [64]=kMaxParticleTypes — 动态注册类型按原始id寻址
+// [64]=kMaxParticleTypes — 动态注册类型按原始id寻址
 uniform int uTypeVariantCount[64];
 // varParams[type*1024+variant*3+i](binding=13, 与vs/cs_physics同布局):
 // i=0 shape(mode,aspect,scale,bend) — 纸片出生aspect从SSBO读(默认=旧表)
 uniform int uTexBase[64];
-// #1873R3: 行为域别名表(动态注册类型→内置行为管线; 默认identity)
+// 行为域别名表(动态注册类型→内置行为管线; 默认identity)
 uniform uint uBehaviorAlias[64];
-// #1873R3: 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
+// 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
 uniform int uDynTexBase;
 layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 uint rngState;
-// 水面mask采样公共库: maskLocal19/waterMaskAt/waterFieldAt (#1797 与cs_physics
+// 水面mask采样公共库: maskLocal19/waterMaskAt/waterFieldAt (与cs_physics
 // 同源统一; 依赖的uniform已在上方声明, y取反语义等价性见glsl/common/water_mask.glsl头注)
-// #1955 v17: 最近水点场(TEXTURE8, CPU BFS预计算) — 出生水域采样单源化
+// 最近水点场(TEXTURE8, CPU BFS预计算) — 出生水域采样单源化
 uniform sampler2D uWaterFieldTex;
 uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0)
 #include "glsl/common/water_mask.glsl"
-// #1915+#8832+#1929 生物粒子空间管理系统 — 出生空槽不足拒绝(网格槽位由
+// 生物粒子空间管理系统 — 出生空槽不足拒绝(网格槽位由
 // cs_physics首帧claim): 覆盖格集(≤2格)任一空槽数<该鱼每格槽位nSlot → 重投
 // (与水域rejection同构); 全败不出生(配额归还下帧重试)。避免新生儿扎堆满格
 // (分离力疏散负担+gridless计数)。
@@ -81,20 +80,15 @@ bool bioBirthBlocked(vec3 posB, vec3 fwdB, float lenB){
 }
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
-// #1915-R2(风主"鱼群角落/边缘聚集"调查): 图内水域两级采样出生兜底 — 从
-// #1778R6c mode3 两级阈值循环提取共用(mode3原语义不变; mode2全败fallback
-// 新消费者)。采样域=mask矩形鱼域全域(uFishMaskRect单源), 首级>0.72深水
-// (避开岸带出生即死循环), 降级>0.5; 命中返回xy(调用方自定z+bio预检)。
+// 图内水域出生采样 — 采样域=mask矩形鱼域全域(uFishMaskRect单源)。
 // ⚠ 必须定义在rnd()之后(消费rnd)。
-// #1955 v17(风主#8983/#8984): 首选**最近水点场**采样 — 矩形内均匀随机探针→
-// 场查询返回其最近深水点(分布=深水Voronoi权重: 大水域多生小水洼少生=自然;
-// 返回点=水cell中心, 出生水内**数学保证**)。旧两级阈值随机重投(16试)命中率
-// ≈水域占比, 窄水带(线框宽<图宽1%)近似全败→不出生; 亦无硬编码像素。
-// 场不可用(mask无水)退回旧随机循环。
-// #1955(风主15:0x钦定"水面软边缘也不要出生鱼"): 采样点必须**实心水内**
-// (waterMaskAt>0.99) — 场deep点(raw≥217=0.85)与旧两级阈值(0.72/0.5)都
-// 落在软边blur带=视觉岸线, 全部废弃; 场路径=多探针取场点+实心复检(场点
-// cell中心≠实心时换探针重试, Voronoi自然分布保留); 全域无实心水=不出生。
+// 首选**最近水点场**采样 — 矩形内均匀随机探针→场查询返回其最近深水点
+// (分布=深水Voronoi权重: 大水域多生小水洼少生=自然; 返回点=水cell中心,
+// 出生水内**数学保证**; 两级阈值随机重投命中率≈水域占比, 窄水带近似全败)。
+// 场不可用(mask无水)退回两级阈值随机循环(首级>0.72深水避开岸带, 降级>0.5)。
+// 采样点必须**实心水内**(waterMaskAt>0.99, 软边blur带=视觉岸线不出生):
+// 场路径=多探针取场点+实心复检(场点cell中心≠实心时换探针重试,
+// Voronoi自然分布保留); 全域无实心水=不出生。
 bool fishBirthWaterSample(out vec2 xyOut){
     if(waterFieldOk()){
         float wWs = 2.0 * uFishMaskRect.z;
@@ -116,7 +110,7 @@ bool fishBirthWaterSample(out vec2 xyOut){
     }
     return false;
 }
-// === #2009(风主#9119/#9122/#9126): 鱼出生点=生物网格64×64×64随机格子 ===
+// === 鱼出生点=生物网格64×64×64随机格子 ===
 // 从网格随机取一格→格内均匀随机点(纯世界系, 与视角参数零相关), 调用方随后
 // 检测水面mask。domLo/domHi=出生域盒: xy=模式水面域(mode0/5=全网格, mode1/2=
 // 发射盒), z=全网格64层(3D分布)。域盒∩网格域空=本试失败。
@@ -131,14 +125,14 @@ bool fishGridSpawn(vec3 domLo, vec3 domHi, out vec3 pOut){
     pOut = clamp(uBioGridMin + (k4 + vec3(rnd(), rnd(), rnd())) * csz4, lo4, hi4);
     return true;
 }
-// mode4固定位置xyr圆柱(风主#9130钦定按视角计算): 圆柱=屏幕系椭圆盘(中心=
+// mode4固定位置xyr圆柱(按视角计算): 圆柱=屏幕系椭圆盘(中心=
 // 发射器屏幕投影, 半径r)沿视轴拉伸。ceF=鱼camEff角(camPitch−锚90°, 与VS
 // Rx同式): 俯视ceF=0→盘在水面xy(z=视轴全自由), 侧视ceF=−90°→盘在(x,z)
 // 竖直面(y=视轴全自由), 斜视=斜盘(屏幕投影判定统一承载)。随机格=圆柱世界
 // bbox∩网格(x∈px±r, y/z按|cos|/|sin|分摊盘半径+轴向全幅), 格内点投影盘内
 // 验收(盘外换新格重投)。半径<1.5格(格量化无意义+验收率塌缩)退化柱坐标精确
 // 采样(盘内(a,b)+轴向d均匀, 半径0单点线由此覆盖)。特写展台(closeup4, 锚0
-// 静态展示)豁免: 平面盘+窄z带zSlab4(旧语义, 构图确定性)。
+// 静态展示)豁免: 平面盘+窄z带zSlab4(构图确定性)。
 bool fishDiskSpawn4(vec3 cn4, float rx4, float ry4, float viewA4,
                     bool closeup4, float zSlab4, out vec3 pOut){
     if(closeup4){
@@ -214,7 +208,7 @@ float fishCellZ(float zC4, float zHalf4){
     return clamp(uBioGridMin.z + (k4 + rnd()) * csz4, lo4, hi4);
 }
 uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 弹出候选边界
-// #1766-R3(风主"椰树转圈喷发/满天星空爆"): 安全环抢 — freeList弹尽(窗口饥饿)时
+// 安全环抢 — freeList弹尽(窗口饥饿)时
 // 回收普通拖尾(严格1.5<phase<2.4, 绝不抢crackle 2.5/2.6让其活到终结, 不抢配额2.9)。
 // epoch协议防撕裂: atomicCompSwap(slotEpoch→+1)索取, cs_physics槽主帧首快照
 // 比对≠即放弃写回 (emit与physics顺序dispatch, 无同帧并发写)。
@@ -225,7 +219,7 @@ bool fwAllocChild(out uint ti){
         if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);break;}
         uint cand=freeIndices[pf-1u];
         if(cand<span&&particles[cand].velLife.w<=0.0){
-            atomicMax(maxLiveSlot,cand); // #1766-R10: 记录分配索引(窗口回落下限)
+            atomicMax(maxLiveSlot,cand); // 记录分配索引(窗口回落下限)
             ti=cand;return true;
         }
         // 陈旧条目丢弃, 不 restore
@@ -239,7 +233,7 @@ bool fwAllocChild(out uint ti){
         if(pw<=1.5||pw>=2.4)continue;
         uint ep=slotEpoch[cand];
         if(atomicCompSwap(slotEpoch[cand],ep,ep+1u)!=ep)continue; // 他人已索取
-        atomicMax(maxLiveSlot,cand); // #1766-R10
+        atomicMax(maxLiveSlot,cand); // 记录分配索引(窗口回落下限)
         ti=cand;return true;
     }
     return false;
@@ -250,17 +244,14 @@ void main(){
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
     if(em<0)return;
     EmitterGPU e=emitters[em];
-    // #1873R6(#8804风主"先出生一批鱼2秒后全部消失重新生成"根治): 类型未就绪
-    // 禁止出生 — 动态注册类型(扩展register_type)在注册完成前, sidecar/面板
-    // 恢复的发射器照常emit: typeParams.y基址未定(texIdx落内置槽=错槽错模"坏鱼")
-    // → 旧架构只能注册完成后kill_type事后清杀(连带清掉注册窗口后出生的健康鱼
-    // =全屏鱼闪断重生成)。改从源头拒绝: uTypeVariantCount[type]=registry注册
+    // 类型未就绪禁止出生 — 动态注册类型(扩展register_type)在注册完成前,
+    // sidecar/面板恢复的发射器照常emit: typeParams.y基址未定(texIdx落内置槽
+    // =错槽错模"坏鱼")。从源头拒绝: uTypeVariantCount[type]=registry注册
     // 变体数(内置类型恒≥1; 动态类型register_type后=注册数, 未注册=0) —
     // =0即拒生(分配配额前return, 零计算零配额占用); 注册完成后CPU上传表
     // (uploadTypeUniforms TTL≤0.3s)下一帧自动开始出生。注册后mesh上传窗口
     // (~0.5s)出生的粒子texIdx正确/VS mesh空=顶点塌缩不可见(无视觉伤害,
-    // mesh就位后自然显现=鱼群渐次出现观感) → 坏鱼从架构上不存在,
-    // 事后kill不再需要。
+    // mesh就位后自然显现=鱼群渐次出现观感)。
     if(uTypeVariantCount[min(int(uint(e.typeParams.x)), 63)] <= 0) return;
     // === 每发射器配额 (先于freeList, 避免全局aliveLimit回退破坏空闲栈) ===
     // velParams.x = maxParticles; 无全局和时第一个发射器会占满配额导致后续"停止发射"
@@ -287,20 +278,20 @@ void main(){
         if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
         return;
     }
-    atomicMax(maxLiveSlot,pi); // #1766-R10: 主粒子分配索引 (窗口回落安全下限)
+    atomicMax(maxLiveSlot,pi); // 主粒子分配索引 (窗口回落安全下限)
     rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
     vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;
     if(sh==1)pos+=vec3((rnd()-0.5)*sz.x,(rnd()-0.5)*sz.y,(rnd()-0.5)*sz.z);
     else if(sh==2){float t=rnd()*6.2832,ph=acos(2.0*rnd()-1.0),r=pow(rnd(),1.0/3.0);pos+=vec3(r*sin(ph)*cos(t)*sz.x,r*sin(ph)*sin(t)*sz.y,r*cos(ph)*sz.z);}
     else if(sh==3){float a=rnd()*6.2832,r=sqrt(rnd());pos+=vec3(cos(a)*r*sz.x,0,sin(a)*r*sz.z);}
     else if(sh==5){float a=rnd()*e.dirCone.w,az=rnd()*6.2832,r=tan(a)*sz.y;pos+=vec3(cos(az)*r,0,sin(az)*r);}
-    // #1696: DiskXY — XY平面圆盘(均匀面积采样 r=sqrt(u)*R): 固定位置+半径的出生点
+    // DiskXY — XY平面圆盘(均匀面积采样 r=sqrt(u)*R): 固定位置+半径的出生点
     else if(sh==6){float a=rnd()*6.2832,r=sqrt(rnd());pos+=vec3(cos(a)*r*sz.x,sin(a)*r*sz.y,0);}
     vec3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
-    // #1674: 昆虫飞行速度倍率 — 发射初速×flyMul (1=原生)
-    // #1679: 飞鸟(type5)同乘flyMul; 且初速方向取水平随机 (dir.y=0)
+    // 昆虫飞行速度倍率 — 发射初速×flyMul (1=原生)
+    // 飞鸟(type5)同乘flyMul; 且初速方向取水平随机 (dir.y=0)
     if(uint(e.typeParams.x)==16u){
         float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMul;
@@ -311,36 +302,36 @@ void main(){
         int emitMode = int(e.extraParams.x + 0.5);
         if(emitMode==3){
             // 逆风侧: 横向穿越, 初速沿 dirCone.x (CPU按风向水平分量写入)
-            // #1749: 出生即3D — y/z适度扰动 (真实飞行微起伏+纵深)
+            // 出生即3D — y/z适度扰动 (真实飞行微起伏+纵深)
             float dirX = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
             dir = normalize(vec3(dirX, (rnd()-0.5)*0.18, (rnd()-0.5)*0.35));
             sp = max(sp, 40.0);
         } else if(sp > 0.5){
-            // #1749 真3D出生: 水平主导+适度垂直/纵深扰动 (旧XY平面钉死=2D飞行根因之一)
+            // 真3D出生: 水平主导+适度垂直/纵深扰动 (非纯XY平面=避免2D飞行观感)
             float hAng = rnd() * 6.28318;
             dir = normalize(vec3(cos(hAng), (rnd()-0.5)*0.3, (rnd()-0.5)*0.7));
         } else if(dot(dir, dir) < 0.01){
             dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: iyv=atan(-1,0)=-π/2 头朝+X
         }
     }
-    // #1768 鱼群(type6) — 初速参照飞鸟(#1749): 真3D出生=水平主导+适度垂直/纵深扰动;
-    // #1776(风主#8343): mode3逆风侧=初速沿dirCone.xy(逆水波风向2D单位向量,CPU写入)
+    // 鱼群(type6) — 初速参照飞鸟: 真3D出生=水平主导+适度垂直/纵深扰动;
+    // mode3逆风侧=初速沿dirCone.xy(逆水波风向2D单位向量,CPU写入)
     // + z扰动; 特写sp=0保留发射方向(侧影展示, CS特写块锁定朝向)
-    // #1778(风主#8346"鱼横着向下平移"): mode3初速与cs_physics cruiseDir3严格同源 —
+    // mode3初速与cs_physics cruiseDir3严格同源 —
     // 屏幕纵向按视角拆分世界Y/Z(cosθ/sinθ, vy保底0.35), 纯vy初速在俯视下
     // yaw无从表达=出生即侧身平移一帧起步
-    // #1873R3 动态类型: 同鱼初速块(flyMul/3D出生/mode3) — 行为域查表
+    // 动态类型: 同鱼初速块(flyMul/3D出生/mode3) — 行为域查表
     uint tpE = uint(e.typeParams.x);
     bool aliasE = (uBehaviorAlias[min(tpE, 63u)] != tpE);
     if(tpE == 6u || aliasE){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMulF;
         int emitModeF = int(e.extraParams.x + 0.5);
-        // #1800(风主#8413-1): 洄游群(锁定variant9=textureIndex-typeBase==9)
+        // 洄游群(锁定variant9=textureIndex-typeBase==9)
         // 初速与mode3同门(fishModeE), 方向源=自身风向: windEnv.xy(顺风; 风力=0
-        // 时xy=(0,0)缺失)→dirCone.xy(CPU #1800已携带自身风向单位向量)兜底;
+        // 时xy=(0,0)缺失)→dirCone.xy(CPU已携带自身风向单位向量)兜底;
         // mode3方向源=dirCone.xy(逆水波风向)不变。出生即沿洄游向(零转向瞬态)
-        // #1873R3: 仅内置type6洄游 — 动态类型own-domain(v9=真实物种)不得当洄游群
+        // 仅内置type6洄游 — 动态类型own-domain(v9=真实物种)不得当洄游群
         bool mig9E = (e.extraParams.z > 0.5)
                   && (uint(max(0.0, e.typeParams.y - e.extraParams.w)) == 9u)
                   && !aliasE;
@@ -352,7 +343,7 @@ void main(){
                 vec2 d2F3 = normalize(dwF3);
                 dir = normalize(vec3(d2F3, (rnd()-0.5)*0.35));
             } else {
-                // 回退: 旧水平横穿 (dirCone.xy未写入的兼容路径)
+                // 回退: 水平横穿 (dirCone.xy未写入的兼容路径)
                 float dirXF = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
                 dir = normalize(vec3(dirXF, (rnd()-0.5)*0.18, (rnd()-0.5)*0.35));
             }
@@ -360,11 +351,9 @@ void main(){
         } else if(sp > 0.5){
             float hAngF = rnd() * 6.28318;
             dir = normalize(vec3(cos(hAngF), sin(hAngF), (rnd()-0.5)*0.25));
-            // #1955(风主16:41"前几秒鱼游向水面外/天空"瞬态根治): 出生初速
-            // 朝场最近深水点±25°(窄扇保留个体差异; 旧版首试±60°宽扇含朝上
-            // 分量=出生瞬间y冲到椭圆上方169px, 实测t=0即y65=水面外)。
-            // #1955(风主17:33 probe23定案"出生水内→0.3s高速冲出软带→自杀"):
-            // 初速大小减半(180→90px/s, 0.3s位移45px<软带35px内可被v22b
+            // 出生初速朝场最近深水点±25°(窄扇保留个体差异; 宽扇含朝上
+            // 分量会让出生瞬间y冲出水面)。
+            // 初速大小减半(180→90px/s, 0.3s位移45px在软带35px内可被v22b
             // 拦停; 成年后seek快速恢复巡航, 视觉先缓后快=自然)。
             // mask未激活/场不可用时保持随机(无水语义不变)。
             if(uWaterMaskActive > 0.5 && waterFieldOk()){
@@ -380,8 +369,8 @@ void main(){
         } else if(dot(dir, dir) < 0.01){
             dir = vec3(1.0, 0.0, 0.0);   // 特写零方向兜底: 头朝+X侧影
         }
-        // #1993(统一世界系): 出生域=世界系水面xy(俯视锚90°面) — 出生点或初速
-        // 朝域外时收到域内并转向内侧, 全鱼统一(原aliasE鱼缸豁免已删)。
+        // 出生域=世界系水面xy(俯视锚90°面) — 出生点或初速
+        // 朝域外时收到域内并转向内侧, 全鱼统一。
         if(fishModeE != 3){
             vec2 hhE = max(uWaterMaskScreen, vec2(64.0)) * 0.41;
             if(any(greaterThan(abs(pos.xy), hhE)))
@@ -405,30 +394,30 @@ void main(){
         }
     }
     vec3 vel=dir*sp;
-    // #1752(风主#8295): 寿命禁止随机,严格=参数 — 除雨(7)/水波(14,15)/闪电(9)/
-    // 烟花(13)/火星(4)五大类外, lifeParams.y方差不再消费(旧±随机寿命不守参数值,
+    // 寿命禁止随机,严格=参数 — 除雨(7)/水波(14,15)/闪电(9)/
+    // 烟花(13)/火星(4)五大类外, lifeParams.y方差不再消费(随机寿命不守参数值,
     // 且跨29.9无限寿命边界造成同批粒子生死混合)
     uint pt=uint(e.typeParams.x);
-    // #1873R3 动态类型: 行为域重映射(查表) — 全部 pt==6u 分支(尺寸钳/出生模式/
+    // 动态类型: 行为域重映射(查表) — 全部 pt==6u 分支(尺寸钳/出生模式/
     // roll白名单/群槽)对alias类型自动生效; 变体域寻址(uTypeVariantCount/
     // own-domain texIdx)用 ptOrig(原始id, registry动态分配)
     const uint ptOrig = pt;
     if (aliasE) pt = uBehaviorAlias[min(ptOrig, 63u)];
-    // #1840(风主#8499): 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z充分随机错开防重叠 —
-    // 根因: ①DiskXY(sh==6, UI固定位置+半径)出生z偏移恒0(sizeZ被忽略) → 全部粒子
-    //   出生在同一深度平面, 屏幕重叠=零层次互相穿插; ②小z域(rpc默认sizeZ=60半幅30)
-    //   + 同帧批量出生独立均匀随机, 挤同一#1837排序band(16px)概率高(birthday)。
-    // 方案(替换式分层错开): pos.z = posShape.z ± 分层深度域。
+    // 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z分层错开防重叠:
+    //   DiskXY(sh==6, UI固定位置+半径)出生z偏移恒0(sizeZ被忽略) → 不分层则
+    //   全部粒子出生在同一深度平面, 屏幕重叠=零层次互相穿插; 小z域+同帧批量
+    //   出生独立均匀随机挤同一排序band(16px)概率高(birthday)。
+    // 分层(替换式): pos.z = posShape.z ± 分层深度域。
     //   帧内序li走黄金比例低差异序列(additive recurrence 0.6180339887=1/φ):
     //   同帧同发射器N个粒子的层位fract(li*φ+phase)铺满[0,1), 最小z间距≈带宽/N,
     //   远优于独立随机的撞车概率; 帧间相位=rnd()(rngState含uTimeSeed每帧变)
-    //   → 跨帧不扎堆, 长期分布仍均匀。z是#1837深度排序键/近大远小
+    //   → 跨帧不扎堆, 长期分布仍均匀。z是深度排序键/近大远小
     //   depthF=1+z*0.001/俯视投影y2=y·ca-z·sa的单源 → 错开后重叠粒子获得
     //   真实前后遮挡层次(排序band内id决胜保证层序稳定不闪)。
     //   zHalf=max(|sizeZ|*0.5, 60px保底): 尊重发射器形状z域(全图Box 200→±100),
-    //   DiskXY(sz.z=40被旧路径忽略)/点/小域由60px保底兜住充分错开。
+    //   DiskXY(sz.z=40此路径本忽略)/点/小域由60px保底兜住充分错开。
     //   特写静态展台(viewParams.w, 同case4陨石vFall=0判据)跳过: 特写构图确定性
-    //   + auto-test对照零漂移(不消耗rnd(), 后续属性随机序列与旧版逐位一致)。
+    //   + auto-test对照零漂移(不消耗rnd(), 后续属性随机序列逐位一致)。
     if(pt==0u||pt==1u||pt==3u||pt==4u){
         bool zCloseup = (em >= 0 && em < int(uEmitterCount) && emitters[em].viewParams.w > 0.5);
         if(!zCloseup){
@@ -442,22 +431,22 @@ void main(){
     float life = lifeExact ? max(e.lifeParams.x, 0.1)
                            : max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
     float initLife=life;
-    // (原initialFill首批寿命截断已移除: 它让前80%配额的粒子寿命被随机缩短,
+    // (initialFill首批不做寿命截断: 截断会让前80%配额的粒子寿命被随机缩短,
     //  与后继粒子参数不一致; 死亡时间随机化已由 lifeVariance 提供)
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
     float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
     float initPitch=0.0;
-    float meteRoll = -100.0; // #1726 流星: 首帧roll(速度方向对齐), <-99=非流星用随机roll
+    float meteRoll = -100.0; // 流星: 首帧roll(速度方向对齐), <-99=非流星用随机roll
     // shapeParam编码: angVel.z
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // texIdx先计算(需要用于形状参数)
     // 每种类型的实际变体数 (与纹理生成一致)
-    // Leaf 10种, Petal 12种, Rain 1种, 火星10种(#7913), 飞鸟10种(#1679), 其余10种
+    // Leaf 10种, Petal 12种, Rain 1种, 火星10种, 飞鸟10种, 其余10种
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
                    : (pt==7u) ? 1.0 : 10.0;
-    // #1815: 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
+    // 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
     // Lua注册的新变体可被随机发射选中
-    // #1873R3: 按原始类型id取域(动态类型=注册变体数)
+    // 按原始类型id取域(动态类型=注册变体数)
     {
         int dvc = uTypeVariantCount[min(int(ptOrig), 63)];
         if (dvc > int(numVariants)) numVariants = float(dvc);
@@ -496,23 +485,21 @@ void main(){
         // 随机选择变体
         texIdx = e.typeParams.y + floor(rnd()*numVariants);
         // @LUA_INJECT:cs_variant_pick
-        // (#1873 扩展注入槽: 按变体存活计数+每变体上限重采样texIdx — 随机模式下
+        // (扩展注入槽: 按变体存活计数+每变体上限重采样texIdx — 随机模式下
         //  每物种数量不超过其默认最大粒子数; 全满员时归还槽位/配额并中止出生。
         //  注入代码上下文: ptOrig/pt/e/pi/em/emMax/typeBase/numVariants/texIdx/rnd()/
         //  particles[]/freeCount/freeIndices/emitterAlive/spanE。未注入=本注释零行为)
     }
-    // #1873 变体号解析: texIdx 有两个合法域——
-    //   ①类型域 base+variant (v0..15): 随机变体路径 / 旧数据
+    // 变体号解析: texIdx 有两个合法域——
+    //   ①类型域 base+variant (v0..15): 随机变体路径
     //   ②动态域 TEX_DYN_BASE+variant-10 = 167+ (variant>=10 的 atlas槽,
     //     与 particle_textures.h variantAtlasSlot/TEX_DYN_BASE 严格同源):
     //     CPU锁定变体(emitter.textureIndex>=0)时 g.typeParams[1] 已是该值
-    //     (particle_system_opengl uploadEmitterData) — 旧代码对该值再算
-    //     texIdx-typeBase(167-62=105)并二次映射成262+ → 越界槽+variant恒被
-    //     钳15 = 动态变体(10-15)贴图/变体号全错根因。
-    // 修复: 动态域反推变体号; 且仅当 texIdx 仍在类型域时才做共享池映射。
-    // #1873R3 own-domain优先 — 动态域类型(base≥uDynTexBase, registry分配槽段)的
+    //     (particle_system_opengl uploadEmitterData), 不得再算
+    //     texIdx-typeBase二次映射(越界槽+variant被钳15=贴图/变体号全错)。
+    // own-domain优先 — 动态域类型(base≥uDynTexBase, registry分配槽段)的
     // texIdx∈[typeBase, typeBase+varDom) ⇒ variant=texIdx-typeBase 直接有效。
-    // 仅内置类型域(base<uDynTexBase)的texIdx落动态域才走旧共享池10-15映射。
+    // 仅内置类型域(base<uDynTexBase)的texIdx落动态域才走共享池10-15映射。
     uint variant;
     float dynBE = float(uDynTexBase);
     bool ownDom = (typeBase >= dynBE && texIdx >= typeBase &&
@@ -544,10 +531,10 @@ void main(){
         }
         case 2: shapeParam=0.3; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
         case 3: { // Paper: shapeParam varies by variant for mesh VS deformation
-            // #1815: aspect读variantParams SSBO(默认=旧硬编码表; Lua改aspect即时生效于新粒子)
+            // aspect读variantParams SSBO(默认=硬编码表; Lua改aspect即时生效于新粒子)
             vec4 psh = varParams[3*48 + min(variant,15u)*3 + 0];
             shapeParam = max(psh.y, 0.05);
-            // #1822(风主#8442): 废纸片/彩纸屑(v3揉皱..v9彩虹)出生每片大小随机
+            // 废纸片/彩纸屑(v3揉皱..v9彩虹)出生每片大小随机
             // (0.55~1.5×, 叠加于全局size滑条; 报纸/纸巾/信纸v0-2不受影响;
             //  psize不进cs_physics → 纯视觉随机, 飘落行为仍由fallA/fallB掌控)
             if(variant >= 3u) psize *= 0.55 + rnd() * 0.95;
@@ -555,29 +542,29 @@ void main(){
             irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
             break;
         }
-        case 4: { // Spark: 10种发光模型, 行为按变体分化 (#7926/#7931)
+        case 4: { // Spark: 10种发光模型, 行为按变体分化
             // 0光点 1星芒 2十字 3螺旋 4六角 5萤火虫(漂浮) 6熔滴 7电弧 8流星 9光斑(同光点)
             shapeParam = float(min(variant, 9u)); // 记录变体供CS物理variant分支
             if (variant == 5u) {
-                // 萤火虫 (#7926: 旧Firefly行为并入火星):
+                // 萤火虫:
                 // 水平慢飞 + 长寿命30±10 (火星默认3s) + size14±4 + speed90±50水平随机
-                iyv = (rnd() - 0.5) * 1.0;                 // 近水平发射 (旧case5语义)
-                psize = 14.0 + (rnd() - 0.5) * 8.0;        // 旧size 14±4
-                life = 30.0 + (rnd() - 0.5) * 20.0;        // 旧life 30±10
+                iyv = (rnd() - 0.5) * 1.0;                 // 近水平发射
+                psize = 14.0 + (rnd() - 0.5) * 8.0;        // size 14±4
+                life = 30.0 + (rnd() - 0.5) * 20.0;        // life 30±10
                 initLife = life;
-                float spd = 90.0 + (rnd() - 0.5) * 100.0;  // 旧speed 90±50
+                float spd = 90.0 + (rnd() - 0.5) * 100.0;  // speed 90±50
                 float angE = rnd() * 6.2831853;            // 水平面随机方向
                 vel = vec3(cos(angE) * spd, (rnd() - 0.5) * 40.0, (rnd() - 0.5) * 60.0);
             }
-            // #7931: v9光斑行为=光点(默认发射), 无特殊分支
-            // #1726 真实流星(sv8): 陨石高速斜向划落 — 绝非普通火星的慢速漂移!
+            // v9光斑行为=光点(默认发射), 无特殊分支
+            // 真实流星(sv8): 陨石高速斜向划落 — 绝非普通火星的慢速漂移!
             //  - 初速 900~1600 px/s 斜向下 (倾角10°~35°)
             //  - 寿命 1.0~2.2s: 短暂划过画面即烧蚀殆尽
             //  - 头部 11~17px (VS按速度再拉伸成火球+长尾)
             //  - 水平方向: 发射域在图片内(UI锚定), dirCone.x≠0时沿进场方向
             //    (逆风侧UI设dirX=进场向), 否则随机左/右划入
             if (variant == 8u) {
-                // #1726b: 尊重面板「寿命」/「大小」滑条 — 面板值=均值(±20%/±15%随机)
+                // 尊重面板「寿命」/「大小」滑条 — 面板值=均值(±20%/±15%随机)
                 // (默认1.8s/12px; 用户拉大寿命/大小流星必须实时响应)
                 life = max(e.lifeParams.x * (0.8 + rnd() * 0.4), 0.3);
                 initLife = life;
@@ -595,60 +582,57 @@ void main(){
             break;
         }
         case 5: {
-            // Bird(#1679): 飞鸟 — 3D飞行(真纵深/俯仰) + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
+            // Bird: 飞鸟 — 3D飞行(真纵深/俯仰) + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
             shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
-            irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼#1699)
+            irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼)
             ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
-            // #1749: 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
+            // 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
             // yaw=atan(-vx,-vz) (头(0,0,-1)经Ry(yaw)指向水平速度方向)
             iyv = atan(-dir.x, -dir.z);
-            // #1749R3(风主#8287续): 鸟寿命完全遵守设置 — 顶格30=无限寿命(同火焰#1674
-            // 先例, 写1e5≈27.7h; FS生消=固定0.66s绝对时间, 无限寿命不破坏fade)。
-            // R4(风主): 有限寿命=精确等于设置值, 禁±15%错峰(错峰由发射率控制)。
+            // 鸟寿命完全遵守设置 — 顶格30=无限寿命(写1e5≈27.7h; FS生消=固定
+            // 0.66s绝对时间, 无限寿命不破坏fade)。
+            // 有限寿命=精确等于设置值, 禁±15%错峰(错峰由发射率控制)。
             life = clamp(life, 0.3, 30.0);
             if (life >= 29.9) life = 100000.0;
             initLife = life;
-            // #1749R8(风主): 发射率保真 — 无条件从边缘带发射, 不做集结门槛丢弃
-            // (R7门槛=批处理化: 集结窗口仅~2.4s, 之后发射全丢弃等清场~17s,
-            // 低发射率下表观出生率暴跌"几十秒一个")。中途出生的鸟由CS侧
-            // 1.6×巡航追赶: 追上则入队; 追不上=队尾散兵快速横穿不停留;
-            // 老队伍出图(oob逐个杀)时新鸟自动成为新前沿 → 新队伍无缝衔接。
+            // 发射率保真 — 无条件从边缘带发射, 不做集结门槛丢弃
+            // (集结窗口仅~2.4s的门槛会让低发射率下表观出生率暴跌)。
+            // 中途出生的鸟由CS侧1.6×巡航追赶: 追上则入队; 追不上=队尾散兵
+            // 快速横穿不停留; 老队伍出图(oob逐个杀)时新鸟自动成为新前沿
+            // → 新队伍无缝衔接。
             break;
         }
         case 6: {
-            // #1699 Fish: 鱼群 — 水平巡游, yaw状态机管理朝向(同鸟/昆虫); shapeParam=fsv
+            // Fish: 鱼群 — 水平巡游, yaw状态机管理朝向(同鸟/昆虫); shapeParam=fsv
             // 鱼体姿态pitch/roll由CS航迹+VS heading块处理, 禁随机翻滚
-            // #1873R3 动态类型: shapeParam保留原始变体号0-255(注入表按变体号
+            // 动态类型: shapeParam保留原始变体号0-255(注入表按变体号
             // 索引物种参数; 内置鱼种表fsv钳0-9索引, 洄游判定=原始值9+非alias)
             shapeParam = float(min(variant, 255u));    // 记录鱼种/编队索引供VS/FS/CS
-            // #1909R3(#8824): 出生yaw按【类型锚角】同源公式 — 旧恒atan(-vx,-vz)
-            // 是锚0°(平视)公式, 内置鱼群(type6非alias)锚90°(俯视,水平面=屏幕xy)
-            // → 出生头向错90°; heading-first(R3)后错向出生=全群同向斜冲边缘。
+            // 出生yaw按【类型锚角】同源公式 — atan(-vx,-vz)是锚0°(平视)公式,
+            // 内置鱼群(type6非alias)锚90°(俯视,水平面=屏幕xy), 须用
+            // atan(-vx,dir.y); 错向出生=全群同向斜冲边缘。
             // EMA槽(irv/ipv)同步初始化为出生yaw的sin/cos → yaw状态机首帧
-            // yawTgt≡yawCur零瞬态(旧EMA(0,0)起步, atan(0,0)=0伪目标)。
+            // yawTgt≡yawCur零瞬态(EMA(0,0)起步atan(0,0)=0是伪目标)。
             iyv = atan(-dir.x, dir.y);
             irv = sin(iyv); ipv = cos(iyv);
             initPitch = 0.0;
             // 单鱼寿命长 (巡游持久); 群鱼略短保持循环流动性
-            // #1778R7(风主#8358"无论寿命参数设为多少都是无限寿命"): 旧钳制
-            // [25,60]=任何设置都≥25s观感无限; 改同鸟L325语义: [0.3,30]精确
-            // 遵守设置, 顶格30=无限(1e5, #1752钦定规则在L683统一处理)。
+            // 寿命钳[0.3,30]精确遵守设置(顶格30=无限1e5, 无限寿命规则在
+            // 下方lifeExact外统一处理), 不做[25,60]大寿命钳制(观感无限)。
             life = clamp(life, 0.3, 30.0);
             initLife = life;
             break;
         }
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
         case 8: {
-            // #1699 雪雹: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(斜向高速入场)
-            // #1699R3: 删除emit侧家族缩放(×0.62/×1.7-2.7) — 家族尺寸统一由VS sizeMul标定,
-            // 双重缩放+emit钳位160曾把冰雹压到~8px/陨石钳平(特写/实景观感过小)
+            // 雪雹: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(斜向高速入场)
+            // 家族尺寸统一由VS sizeMul标定, emit侧不做家族缩放(避免双重缩放
+            // 把冰雹/陨石压得过小)
             int hv=int(min(variant,9u));
-            // #1699R9(风主: 雪花/冰雹/陨石 初速=终端坠速, 没落地前一个速度!):
+            // 雪花/冰雹/陨石 初速=终端坠速(恒速落地, 无收敛段):
             // famK家族坠速表 — 与cs_physics fallTargetPx家族表严格同值(单源双写):
             //   flake0.28(448@1600) / 冰雹1.2(1920) / 陨铁1.75(2800) / 熔岩1.30(2080)
-            //   / 星尘0.95(1520) / 焰星2.05(3280)。旧初速=dir×speedBase(1600)与
-            //   termV(450)双源脱节→出生2.5s收敛段=整个下落"和陨石一样快"且改坠速
-            //   "毫无变化"。现在出生vel=dir×sp×famK=终端坠速, 无收敛段恒速落地;
+            //   / 星尘0.95(1520) / 焰星2.05(3280)。出生vel=dir×sp×famK=终端坠速;
             //   cs_physics approach仅回弹风扰(起点=终点, 分级approach=坠感保留)
             float famK = (hv<=3) ? 0.14 : (hv<=5) ? 1.2
                        : (hv==6) ? 1.75 : (hv==7) ? 1.30 : (hv==8) ? 0.95 : 2.05;
@@ -668,7 +652,7 @@ void main(){
                 irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0;
             } else {
                 // 陨石: 斜向下高速弹道 (落地触发爆裂→见cs_physics t8块)
-                // #1699R7(风主#8039: 4种陨石姿态必须完全不同):
+                // 4种陨石姿态互不相同:
                 //   6陨铁=狂暴翻滚(铁块乱滚) / 7熔岩核=缓慢沉稳滚落(巨岩 inertia)
                 //   8幽蓝星尘=轻微漂摆(光尘悬浮) / 9金焰焰星=弹道稳定头朝前(彗星不翻滚!
                 //   mesh沿-Z拉长→yaw/pitch对齐速度方向, 微进动)
@@ -714,12 +698,11 @@ void main(){
         case 10: {
             float fsz[10]=float[10](1.35,0.55,0.95,1.55,0.70,0.85,0.80,1.10,0.42,1.70);
             psize *= fsz[min(variant,9u)];
-            // #1675: 火焰强度 vfxA(velParams.w, 默认0.9) — 强度0→几乎无火:
+            // 火焰强度 vfxA(velParams.w, 默认0.9) — 强度0→几乎无火:
             // 发射尺寸随强度坍缩 (0.9=1.0×, 0=0.15×; FS 再乘密度存在度)
             float fA = clamp(e.velParams.w / 0.9, 0.0, 1.67);
             psize *= 0.15 + 0.85 * pow(fA, 1.2);
-            // #1686i: 喷射方向 emitParams.w = vfxE 角度0~360°(0=上,90=右,顺时针);
-            // 开发阶段不兼容旧时钟0~12档, 直接按角度消费
+            // 喷射方向 emitParams.w = vfxE 角度0~360°(0=上,90=右,顺时针);
             // θ持久存 angVel.w — VS 按变体旋转画布朝向(喷枪恒定/其他回正),
             // 物理CS 按变体维持喷射速度 (不再只是出射瞬间剪切)
             float jetAng = clamp(e.emitParams.w, 0.0, 360.0);
@@ -727,17 +710,16 @@ void main(){
             iyv = radians(jetAng);
             uint svF = min(variant, 9u);
             if (svF == 4u) {
-                // #1675 烛火: 火苗大小约半 (相对原蓝焰气0.70→0.85基准再收敛),
-                // 根固定原地 (焰体形态/升腾全在FS/VS)
+                // 烛火: 火苗大小约半, 根固定原地 (焰体形态/升腾全在FS/VS)
                 psize *= 0.85;
                 vel = vec3(0.0);
             } else if (svF == 5u) {
-                // #1675 喷枪火焰: 大小减半 (风主指示; 相对原0.70×), 根固定;
+                // 喷枪火焰: 大小减半, 根固定;
                 // 喷射长度由VS画布拉伸(∝强度), 焰层(心/内/外)在FS
                 psize *= 0.35;
                 vel = vec3(0.0);
             } else if (svF == 8u) {
-                // #1675 喷射火舌: 根固定, 长度=力度
+                // 喷射火舌: 根固定, 长度=力度
                 vel = vec3(0.0);
             }
             shapeParam=float(svF); irv=(rnd()-0.5)*0.3; break;
@@ -751,14 +733,12 @@ void main(){
             // maxSize 从 20 起每发烟花 +20 (原版 this.maxSize += 20)
             // 用 elapsedTime × emitRate 近似发射次数; 5 发后 maxSize 才到 120, 后期才偶有大烟花
             float launchCount = uElapsedTime * 3.0;  // emitRate≈3/s
-            // #1870(风主#8622-1): 斜坡下限对齐160 — uElapsedTime是系统全局时间,
-            // 首次选烟花时≈0 → 旧斜坡从20起步, 首批弹bsz仅40px(nFlair=40颗×8px
-            // 精灵)=稀疏粗颗粒"分辨率非常低"; CPU侧s_fwMaxSize已160起步(注释
-            // "勿从过低起步爬出劣质头几发"), GPU侧launchCount斜坡对齐同一下限
+            // 斜坡下限对齐160 — uElapsedTime是系统全局时间, 首次选烟花时≈0;
+            // CPU侧s_fwMaxSize已160起步("勿从过低起步爬出劣质头几发"),
+            // GPU侧launchCount斜坡对齐同一下限(20起步的首批弹bsz仅40px=稀疏粗颗粒)
             float maxSizeCur = min(maxS, max(160.0, 20.0 + floor(launchCount) * 20.0));
-            // #1870(风主#8622-1): 按上方注释既定意图实现 [≥75%上限, 上限] 采样 —
-            // 旧代码漏改仍为 20+rnd*max: maxS=160时bsz中位仅100、25%概率<60px
-            // = 暗淡稀疏劣质弹("分辨率非常低"的弹体侧成因)
+            // 按既定意图 [≥75%上限, 上限] 采样 —
+            // 20+rnd*max会让maxS=160时bsz中位仅100、25%概率<60px=暗淡稀疏劣质弹
             float bsz = maxSizeCur * (0.75 + rnd() * 0.25);
             bsz = clamp(bsz, 40.0, 350.0);
             psize = bsz;
@@ -786,10 +766,10 @@ void main(){
         case 16: {
             // 昆虫: 飞行模式 — 漂浮 + 随机方向 + 翅膀扇动
             shapeParam = float(variant); // 记录变体索引供VS/FS使用
-            irv = 0.0;  // #1668: rotation.w复用为朝向EMA sin分量状态, 初始0(无置信)
+            irv = 0.0;  // rotation.w复用为朝向EMA sin分量状态, 初始0(无置信)
             ipv = 0.0;  // 不翻滚 (angVel.x复用为EMA cos分量, 初始0)
             iyv = 0.0;  // 初始朝向=0(头朝-Z正前方)。yaw持久化在angVel.w由CS状态机管理,
-                        // 高速时平滑追踪速度方向, 悬停时冻结 — 禁随机初值(悬停自旋根因之一)
+                        // 高速时平滑追踪速度方向, 悬停时冻结 — 禁随机初值(会悬停自旋)
             break;
         }
     }
@@ -799,17 +779,16 @@ void main(){
         // 鱼群: 七种鱼大型化(鲨340/鲸380px), 上限与UI滑条一致800; 群鱼由VS二次缩小
         psize = clamp(psize, 10.0, 800.0);
         // 固定位置发射器(mode4): 出生=发射器屏幕XY圆盘(半径=sizeDir全量,
-        // #1778R5统一半径语义=sizeX=UI圈半径, 原各自×0.5=半半径错位;
-        // r==0→sizeDir全0→圆盘退化=出生点(x,y)单点, 活动域全图)
-        // + 对称深度带(#1768R2: 与CS z独立深度带max(esz.z,220px)匹配,
-        // 旧-(8+0.45rz)全负=出生全在远侧深度恒定)
+        // 统一半径语义=sizeX=UI圈半径; r==0→sizeDir全0→圆盘退化=出生点
+        // (x,y)单点, 活动域全图)
+        // + 对称深度带(与CS z独立深度带max(esz.z,220px)匹配)
         int emModeS = int(emitters[em].extraParams.x + 0.5);
-        // #1800(风主#8413-1): 洄游群(variant9)出生与mode3全parity — 有效模式
+        // 洄游群(variant9)出生与mode3全parity — 有效模式
         // 恒mode3(全水域均匀采样铺满各自洄游线), 真实emitter mode不再分流出生
-        // (旧mode4圆盘/mode2底部盒出生=种群捆在发射域小团, 与洄游语义冲突)
-        // #1873R3: 动态类型own-domain(v9=真实物种槽)豁免洄游重映射
+        // (mode4圆盘/mode2底部盒出生会把种群捆在发射域小团, 与洄游语义冲突)
+        // 动态类型own-domain(v9=真实物种槽)豁免洄游重映射
         int fishModeS = (variant == 9u && !aliasE) ? 3 : emModeS;
-        // #8832: 出生预检参数 — 渲染全长近似(psize×spScale×1.75×pxS, 动态
+        // 出生预检参数 — 渲染全长近似(psize×spScale×1.75×pxS, 动态
         // alias类型spScale=9槽2.40同物理端clamp(shapeParam,0,9)) + 体轴(出生速度方向)
         float bioLenE = psize * bioSpScaleE(aliasE ? 9u : variant) * 1.75
                       * (max(uWaterMaskScreen.x, uWaterMaskScreen.y) / 1080.0);
@@ -817,21 +796,20 @@ void main(){
         if(fishModeS == 4){
             float rxS = emitters[em].sizeDir.x;
             float ryS = emitters[em].sizeDir.y;
-            // #2009(风主#9119/#9122/#9126/#9130): 出生点=生物网格随机格 —
+            // 出生点=生物网格随机格 —
             // 固定位置=视角计算xyr圆柱内随机格(fishDiskSpawn4: 屏幕椭圆盘沿
             // 视轴=圆柱, 俯视盘在水面xy/侧视盘在(x,z)竖直面/斜视投影判定;
             // 特写展台豁免平面盘)。
-            // #1800(风主#8413-3)根治"固定位置+半径超出水面mask时出生在mask外":
-            // mask激活即rejection; 全败不出生(归还配额, #8379风主钦定"鱼就不应该
-            // 在水面mask外出生", 下帧重试; freeList槽由帧首defrag全量重建自愈)。
-            // #1955(风主15:0x钦定"水面软边缘也不要出生鱼"): 出生阈值=实心1.0
-            // (>0.99), 软边blur带整体禁出生; 深水无源(窄浅溪全soft)由
-            // fishBirthWaterSample场fallback兜底, 全域无实心水=不出生。
-            // #1955(风主#8989"改游速/尾摆→销毁刷新→大量出生盘外"): 水命中过=
-            // 发射域有水, 格满是瞬态(死亡格子随kill释放)→不出生下帧重试,
-            // 杜绝fallback偏移到盘外水域; 只有发射域全旱(零水命中)才fallback
-            // 水域保活(窄浅溪语义不变)。
-            // #2009: 9试统一承载圆柱格点+水域+出生格空槽rejection; 无mask时
+            // 固定位置+半径超出水面mask时防出生在mask外:
+            // mask激活即rejection; 全败不出生(归还配额, 下帧重试;
+            // freeList槽由帧首defrag全量重建自愈)。
+            // 出生阈值=实心1.0(>0.99), 软边blur带整体禁出生;
+            // 深水无源(窄浅溪全soft)由fishBirthWaterSample场fallback兜底,
+            // 全域无实心水=不出生。
+            // 水命中过=发射域有水, 格满是瞬态(死亡格子随kill释放)→不出生
+            // 下帧重试, 杜绝fallback偏移到盘外水域; 只有发射域全旱(零水命中)
+            // 才fallback水域保活(窄浅溪语义不变)。
+            // 9试统一承载圆柱格点+水域+出生格空槽rejection; 无mask时
             // 仅查格(bioBirthBlocked自门控uBioGrid.x)。
             bool born4 = false, waterHit4 = false;
             for(int t4 = 0; t4 < 9 && !born4; t4++){
@@ -877,33 +855,29 @@ void main(){
                 }
             }
         }
-        // #1778(风主#8346需求3): 底部(mode2)/逆风侧(mode3)出生同样限制在水面mask内
+        // 底部(mode2)/逆风侧(mode3)出生同样限制在水面mask内:
         // mode2: 出生盒(图内下1/3)内重投≤6次到水内 (mask激活即启用 — 盒内
         //        无水时重投全败→不出生)
         // mode3: 出生盒在图外(水面mask=0, 盒内rejection必败) → 出生域改为
         //        图内水域随机采样≤8次 (水mask激活图内必有水域)
-        // #1784: 洄游群(variant9)与mode3同门 — 单向洄游的鱼必须出生在图内
+        // 洄游群(variant9)与mode3同门 — 单向洄游的鱼必须出生在图内
         //        水域(图外出生=顺流穿越整图前半无水区=岸上行军观感)
-        // #1778R11(风主#8379钦定"鱼就不应该在水面mask外出生"): mode2/mode3
-        // 重投全败→**不出生**(归还配额return, 下帧重试) — 旧mode3 fallback
-        // 图内随机点仍可能落在岸上=出生在mask外漏洞; 弹出的freeList槽由
-        // 帧首defrag全量重建自愈(#1766-R6), 零泄漏。
-        // #1955(风主"水面mask对鱼群出生/活动范围限制失效"): mode0全图/mode1
-        // 顶部出生rejection缺失 — 历史根因: #1699R6h9e曾全模式统一出生校验,
-        // #1768参照飞鸟重写时删除(当时需求收紧仅mode4), #1776只恢复2/3 →
-        // mode0/1的鱼出生在岸上/带内任意处。修: 0/1/2共用本分支(出生盒重投
-        // ≤6→盒内无水时fishBirthWaterSample两级水域采样fallback(与mode3
-        // 同源)→bio复检→全败不出生归还配额) — 出生分布优先尊重发射盒,
-        // 盒整体旱区时fallback水域保活, 活动域由cs_physics水域约束接管。
-        // #1955(风主"出生点必须先检测水面mask"): mode5(全屏/FS系统)并入 —
-        // 旧FS永不设mask=mode5出生分支缺失, 全屏鱼在岸上任意出生; FS侧
-        // mask同步后(uvLocal=false世界系)本分支语义一致(全屏盒=发射盒)。
+        // mode2/mode3重投全败→**不出生**(归还配额return, 下帧重试) —
+        // 图内随机点仍可能落在岸上; 弹出的freeList槽由
+        // 帧首defrag全量重建自愈, 零泄漏。
+        // mode0全图/mode1顶部出生同样受rejection约束: 0/1/2共用本分支
+        // (出生盒重投≤6→盒内无水时fishBirthWaterSample两级水域采样
+        // fallback(与mode3同源)→bio复检→全败不出生归还配额) — 出生分布
+        // 优先尊重发射盒, 盒整体旱区时fallback水域保活, 活动域由
+        // cs_physics水域约束接管。
+        // mode5(全屏/FS系统)并入 — FS侧mask同步后(uvLocal=false世界系)
+        // 本分支语义一致(全屏盒=发射盒), 全屏鱼不在岸上任意出生。
         else if(fishModeS == 0 || fishModeS == 1 || fishModeS == 2 || fishModeS == 5){
-            // #2009(风主#9119/#9122/#9126钦定): 出生点=生物网格64×64×64随机格
-            // (纯世界系, 与视角参数零相关 — 侧视下水深z轴贴屏幕竖直, 旧固定
-            // 平面带=横线出生根因)。域盒: mode0/5=全网格64³, mode1/2=发射盒
+            // 出生点=生物网格64×64×64随机格
+            // (纯世界系, 与视角参数零相关 — 侧视下水深z轴贴屏幕竖直, 固定
+            // 平面带会横线出生)。域盒: mode0/5=全网格64³, mode1/2=发射盒
             // xy域×全z层(顶/底带语义保留)。
-            // #1955(风主15:0x钦定): mask激活=实心0.99水域rejection; 全败走场
+            // mask激活=实心0.99水域rejection; 全败走场
             // fallback。水命中过但格满=重生期瞬态→不出生下帧重试(杜绝fallback
             // 偏移到域外水域); 域内全旱(零水命中)才fallback水域保活。
             vec3 domLo2 = uBioGridMin, domHi2 = uBioGridMax;
@@ -930,7 +904,7 @@ void main(){
                     return;
                 }
                 if(uWaterMaskActive > 0.5){
-                    // #1915-R2: 域内9试零水命中(域整体旱区/图外) → 图内水域
+                    // 域内9试零水命中(域整体旱区/图外) → 图内水域
                     // 采样保活(出生点偏移域, 鱼被图边软域约束回水域)
                     vec2 xyF2;
                     if(fishBirthWaterSample(xyF2)){
@@ -953,25 +927,24 @@ void main(){
             }
         }
         else if(fishModeS == 3){
-            // #2009: 洄游流出生z同走生物网格随机格 — 带域=物理z钳单源
+            // 洄游流出生z同走生物网格随机格 — 带域=物理z钳单源
             // (±max(|sz.z|,176), cs_physics R12同式), 世界系与视角无关。
             pos.z = fishCellZ(e.posShape.z, max(abs(emitters[em].sizeDir.z), 176.0));
             if(uWaterMaskActive > 0.5){
-                // #1778R6c(风主"没严格遵照风向/满屏乱线"根治): 采样域=水面
-                // 线框矩形(图片显示区) — 旧全屏均匀采样在图片占屏比例小时(4K屏
-                // 1000x667图≈8%)8试全败率≈77% → fallback图中心±随机 = 大量
-                // 鱼出生在岸上/图外, 沿风向乱穿=不遵水道根因! 矩形域内采样
+                // 采样域=水面线框矩形(图片显示区) — 全屏均匀采样在图片
+                // 占屏比例小时8试全败率高, fallback图中心±随机会让大量
+                // 鱼出生在岸上/图外, 沿风向乱穿=不遵水道; 矩形域内采样
                 // 命中率≈水域占比(~40%), 8试全败率≈1%。
-                // #1778R19: 采样域=mask矩形鱼域坐标(uFishMaskRect单源) —
-                // 旧世界域center换算在缩放/图心偏移下错位(出生错域)。两模式
+                // 采样域=mask矩形鱼域坐标(uFishMaskRect单源) —
+                // 世界域center换算在缩放/图心偏移下会错位。两模式
                 // 统一: 矩形心=鱼域坐标, 全宽高=2×半宽高。
-                // #1915-R2: 两级阈值循环提取为fishBirthWaterSample共用
+                // 两级阈值循环提取为fishBirthWaterSample共用
                 // (mode2全败fallback同源; 行为等价: 0.72首级+0.5降级+z独立采样)
                 vec2 xyW3;
                 if(fishBirthWaterSample(xyW3)){
                     pos.xy = xyW3;
                     pos.z = fishCellZ(e.posShape.z, max(abs(emitters[em].sizeDir.z), 176.0));
-                    // #1915: 满格重投 — 域全域两级采样后bio仍满(极端拥挤)→归还
+                    // 满格重投 — 域全域两级采样后bio仍满(极端拥挤)→归还
                     // 配额下帧重试(出生点水内已保证, 仅让位网格)
                     if(bioBirthBlocked(pos, bioFwdE, bioLenE)){
                         if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
@@ -988,17 +961,17 @@ void main(){
         iyv = 0.0;
     }
     if(pt==8u){
-        // #1699 雪雹: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
-        // #1873(风主): 大小滑条最小值2→0全类型 — 下限5→0 (0=不可见合法值)
+        // 雪雹: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
+        // 大小滑条最小值0全类型 — 下限0 (0=不可见合法值)
         psize = clamp(psize, 0.0, 160.0);
-        // #1699R6h(风主): 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
-        // 冰雹/陨石(hv4-9)坠落很快出画, 钳2.8s防堆积(与旧家族默认一致)
+        // 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
+        // 冰雹/陨石(hv4-9)坠落很快出画, 钳2.8s防堆积(与家族默认一致)
         if(variant >= 4u) life = min(life, 2.8);
     }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
         if(pt==7u) psize = clamp(psize, 4.0, 16.0);
-        else if(pt==10u) psize = clamp(psize, 0.0, 220.0); // #1666: 大小滑条0~160, 下限0 (大小0=极小火舌)
+        else if(pt==10u) psize = clamp(psize, 0.0, 220.0); // 大小滑条0~160, 下限0 (大小0=极小火舌)
         else if(pt==11u || pt==12u){
             // 语义: paramSize = 云絮团块半宽(像素)
             // v58烟雾: 发射时随机30%~100%体量(此后CS按年龄扩散生长, VS不重算)
@@ -1016,14 +989,14 @@ void main(){
          else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
         else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
         else if(pt==8u) psize = clamp(psize, 5.0, 30.0);
-        // #1873 鱼缸: fbx鱼按物种编码size(13~58), 可见全长=psize×sizeMul×0.43×sS
-        // (sizeMul=fsv钳档5.26~6.38) — 旧36上限把大鱼压平(巨骨舌58→36=132px→82px)
-        // #1873(风主13:52): 大小滑条下限0全类型 — 6→0 (0=不可见合法值)
+        // 鱼缸: fbx鱼按物种编码size(13~58), 可见全长=psize×sizeMul×0.43×sS
+        // (sizeMul=fsv钳档5.26~6.38); 上限300容纳大鱼种
+        // 大小滑条下限0全类型 (0=不可见合法值)
         else if(pt==6u) psize = clamp(psize, 0.0, 300.0);
         else psize = clamp(psize, 0.0, 36.0);
-        // #1674: 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
+        // 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
         // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);
-        // 移除旧 min(life,1.8) 硬钳 (0.3~30全范围有效)
+        // 寿命0.3~30全范围有效(无1.8硬钳)
         if(pt==10u){
             if(life >= 29.9) life = 100000.0;
             else life = clamp(life, 0.3, 30.0);
@@ -1046,8 +1019,8 @@ void main(){
                 // 后续每帧由物理CS按「升腾速度」滑条目标趋近, 这里只管起步
                 vel.y = abs(vel.y);
                 uint sv=min(variant, 9u);
-                // #1752: 删各变体寿命系数(0.95/1.15/0.90/1.20) — 寿命严格=参数;
-                // 旧系数让参数30时部分变体27s, 跨29.9无限寿命边界生死混合。psize乘数保留
+                // 寿命严格=参数(无各变体系数0.95/1.15/0.90/1.20;
+                // 系数会让参数30时部分变体27s, 跨29.9无限寿命边界生死混合)。psize乘数保留
                 if(sv<=2u){                // 水蒸气(0-2): 大团蓬松
                     psize *= mix(0.85, 1.20, rnd());
                 } else if(sv<=5u){         // 热雾(3-5): 宽展薄纱
@@ -1082,12 +1055,11 @@ void main(){
         if(pt!=9u) vel.z += (rnd()-0.5)*sp*0.3;
         if(pt==9u){ vel=vec3(0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
     }
-    // #1752(风主#8295): 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
-    // ≈27.7h(同火焰#1674/飞鸟#1749先例), 不因寿命到期销毁; 出图(oob出界回收)/
+    // 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
+    // ≈27.7h, 不因寿命到期销毁; 出图(oob出界回收)/
     // killType等显式清除不受影响。置于所有类型钳制之后(先钳后判, 冰雹陨石2.8s/
     // 闪电0.9s等短寿命钳制不被顶格值覆盖); 与鸟case5/火焰isVolType既有1e5幂等。
-    // #1778R5(风主#8346-4): 去除lifeExact门控 — 寿命>29.9对**全部类型**必须
-    // 无限寿命处理 (旧: 火星/雨/烟花/水花/水波随机寿命路径不顶格=30s到期消失)
+    // 寿命>29.9对**全部类型**无限寿命处理(含火星/雨/烟花/水花/水波随机寿命路径)。
     if(life >= 29.9){
         life = 100000.0;
         initLife = life;
@@ -1095,26 +1067,26 @@ void main(){
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     // 闪电/烟花/火焰: 禁止随机 roll (否则带状/电弧绕心拧转、方边外露)
-    // 昆虫(#1668)/飞鸟(#1679): roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
-    // #1699R6: 鱼群(t6)补入白名单 — 旧随机roll让鱼出生随机翻转(背鳍忽上忽下/
-    //          countershading背腹色颠倒, 侧视对称无法察觉的致命视觉bug)
-    // #1726 流星(sv8): 首帧roll即对齐速度方向 (尾迹拖后, 等不到下一帧物理CS)
+    // 昆虫/飞鸟: roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
+    // 鱼群(t6)同样禁随机roll(否则鱼出生随机翻转: 背鳍忽上忽下/
+    //          countershading背腹色颠倒, 侧视对称无法察觉)
+    // 流星(sv8): 首帧roll即对齐速度方向 (尾迹拖后, 等不到下一帧物理CS)
     float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u || pt==6u) ? 0.0
                    : (meteRoll > -99.0) ? meteRoll : rnd()*6.2832;
     if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
-    // #1679: 飞鸟初始水平平飞, pitch=0
+    // 飞鸟初始水平平飞, pitch=0
     if(pt==5u){ initPitch=0.0; }
-    // #1671: t12烟雾 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
+    // t12烟雾 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
     //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
     if(pt==12u){ irv=0.0; initRoll=psize; }
     if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
     p.rotation=vec4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
-    // #1784鱼群重构: 鱼群槽位(variant5-9)出生时映射渲染物种texIdx=62-66 —
+    // 鱼群槽位(variant5-9)出生时映射渲染物种texIdx=62-66 —
     // shapeParam保留群槽位(cs_physics群行为/mode3洄游), 渲染mesh/皮肤=成员物种:
     // 小鱼群→小鱼(62) / 大鱼群→大鱼(63) / 锦鲤群→红金锦鲤随机混合(64/65)
-    // / 鲑鱼群·洄游群→鲑鱼(66); atlas槽67-71=dup皮肤(旧存档兼容)
-    // #1873R3: 仅内置群槽5-9重映射 — 动态类型own-domain槽段=真实物种
+    // / 鲑鱼群·洄游群→鲑鱼(66); atlas槽67-71=dup皮肤(存档兼容)
+    // 仅内置群槽5-9重映射 — 动态类型own-domain槽段=真实物种
     if(pt==6u && !aliasE && variant >= 5u && variant < 10u){
         float rSp = (variant==5u) ? 0.0 : (variant==6u) ? 1.0
                   : (variant==7u) ? ((rnd() < 0.5) ? 2.0 : 3.0) : 4.0;
@@ -1160,20 +1132,20 @@ void main(){
     // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
     // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
     if(pt==6u) phaseW = 6.2831853 * rnd();
-    // #1929R3: 鱼typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
+    // 鱼 typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
     // 分量; 出生lightness无读者) — 0=哨兵未计时, >0=计时起点, <0=hunt触发时刻
     if(pt==6u) p.typeColor.w = 0.0;
-    // #1778(风主#8346问题1/2): 鱼(t6) extra.z=出生墙钟时间戳 — VS用
+    // 鱼(t6) extra.z=出生墙钟时间戳 — VS用
     // smoothstep(0,0.9,uTime+0.6-stamp)做纯尺寸渐变(1px→全尺寸)。
     // +0.6偏移编码: 保配额语义(全代码extra.z仅布尔">0.5=已计额"; 物理CS
     // 活鱼期间从不写extra.z, 死亡归还按>0.5判定与时间戳恒≥0.6兼容);
-    // 旧ageSec=(1-lifeRatio)*initLife在无限寿命(initLife=1e5,#1752)+
-    // physDeferred生命冻结期间恒0 → 出图后鱼隐形数秒(part2开游才闪现)。
+    // 不用ageSec=(1-lifeRatio)*initLife(无限寿命initLife=1e5+
+    // physDeferred生命冻结期间恒0, 出图后鱼会隐形数秒)。
     float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
     p.extra=vec4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
-    p.extra2=vec4(0.0); p.extra3=vec4(0.0); // #1940扩展自定义状态槽: 出生清零(自定义状态默认无效)
-    // #1768(风主#8324): 出生水域限制收紧为"发射位置=固定位置(mode4)且发射点在
-    // 水面mask内" — mode4出生圆盘rejection已在上方案6块内同源实现;
+    p.extra2=vec4(0.0); p.extra3=vec4(0.0); // 扩展自定义状态槽: 出生清零(自定义状态默认无效)
+    // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
+    // mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)
     particles[pi]=p;
     // 烟花壳占配额: 计入随机种类存活数 (与 orphan 归还成对)
@@ -1200,7 +1172,7 @@ void main(){
             mp.angVel=vec4(20.0+rnd()*20.0, rnd()*1000.0, psize, iyv);
             mp.typeColor=vec4(13.0, texIdx, 30.05, 0.35);
             mp.extra=vec4(e.sizeDir.w,float(em),0.0,2.0);
-            mp.extra2=vec4(0.0); mp.extra3=vec4(0.0); // #1940新槽清零
+            mp.extra2=vec4(0.0); mp.extra3=vec4(0.0); // 扩展槽清零
             particles[mi]=mp;
         }
     }

@@ -1246,7 +1246,7 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           return true;
         return particles[nj * pdiv + ni].curveIdx < 0;
       };
-      // 曲线边缘检测 (挂饰 #1697 已移出软体, 不再有挂坠特例)
+      // 曲线边缘检测 (挂饰不属软体, 无挂坠特例)
       bool isCurveEdge = (curveHitCount > 0 &&
                           (checkNbEdge(pi - 1, pj) || checkNbEdge(pi + 1, pj) ||
                            checkNbEdge(pi, pj - 1) || checkNbEdge(pi, pj + 1)));

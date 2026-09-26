@@ -1,9 +1,9 @@
 // ============================================================================
 // [cs_physics·noise_bolt.glsl] 3D噪声公共库展开(perlin3D/fbm3) + 闪电路径点boltPathPoint
-// 管线位置: 翻译单元声明区 | 源: 原cs_physics.glsl L637-L676 (#2037物种分离重构, 内容逐字搬迁)
+// 管线位置: 翻译单元声明区
 // ============================================================================
 
-// 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与vs/fs粒子shader同源统一)
+// 3D噪声公共库: hash33/perlin3D/fbm3 (与vs/fs粒子shader同源统一)
 #include "glsl/common/noise.glsl"
 // 闪电路径点: t∈[0,1] 沿电弧延伸; 随 time 抖动 (CS 链式粒子)
 vec3 boltPathPoint(vec3 root, float t, float seed, float time, int sv, float jag, float lenPx){

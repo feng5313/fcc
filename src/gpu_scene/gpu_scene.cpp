@@ -1,5 +1,5 @@
 // ============================================================================
-// gpu_scene.cpp — 通用GPU场景渲染架构实现 (#1876)
+// gpu_scene.cpp — 通用GPU场景渲染架构实现
 //
 // 纯GPU渲染管线 (禁止CPU软光栅):
 //   build:  顶点/蒙皮/材质/子网格 → SSBO; 贴图mip链 → GL纹理(行翻转+trilinear)
@@ -8,7 +8,7 @@
 //   宿主:   专用WGL GL4.3 core线程 (raw WGL, 零GLFW依赖 — 避免glfwInit
 //           多线程竞争粒子worker; 懒启动, 闲置零开销)
 //
-// 绘制语义与 #1873 CPU光栅逐项同构 (fish.png 验收口径):
+// 绘制语义与 CPU光栅逐项同构:
 //   - 背面剔除 CCW(等价CPU屏幕面积<0正面), 双面着色NdotV翻转
 //   - 不透明 pass0 深度写入; 透明批次视深远→近排序,
 //     pass1(不透明texel写深, blend关) + pass2(软alpha预乘over, 深度只测不写)
@@ -336,10 +336,10 @@ struct Service {
 
   void workerMain() {
 #ifdef _WIN32
-    // #1884: NORMAL — 本服务只承载 FBX 查看器/缩略图 GL 任务(粒子系统不依赖
+    // NORMAL — 本服务只承载 FBX 查看器/缩略图 GL 任务(粒子系统不依赖
     // 本服务, 见 gpu_scene.h)。BELOW_NORMAL 时被全速主循环(空闲也可 1400fps,
     // 每轮 Present)抢占 → 拖拽交互 mode0 job(渲染+fence等待+PBO回读)单程
-    // 实测膨胀到 ~290ms(拖拽仅~3fps 更新, "鼠标迟钝"根因之二)。NORMAL 与
+    // 膨胀到 ~290ms(拖拽仅~3fps 更新)。NORMAL 与
     // 主线程同级按时间片轮转, 单 job 回到 ~10ms 级。
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
 #endif
@@ -645,7 +645,7 @@ struct SceneGpu::Impl {
     PFN_glGenTextures(1, &tex);
     PFN_glBindTexture(GL_TEXTURE_2D, tex);
     // 逐 mip 上传 (行翻转: CPU顶行在前 → GL v=0在底; 各mip独立翻转)
-    // mipOffsets为空=mip0单层连续存储(#1877粒子槽像素路径), 偏移取0
+    // mipOffsets为空=mip0单层连续存储(粒子槽像素路径), 偏移取0
     std::vector<uint32_t> flipped;
     for (int m = 0; m < bt.mipCount; ++m) {
       int mw = bt.w >> m; if (mw < 1) mw = 1;

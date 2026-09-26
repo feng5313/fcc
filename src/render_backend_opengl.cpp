@@ -8,8 +8,8 @@
 
 #include "render_backend.h"
 #include "log.h"
-#include "shader_manager.h"  // #1632: shader 外部化+热重载
-#include "particle/particle_system.h"  // #1632: g_particleSystem (热重载桥接)
+#include "shader_manager.h"  // shader 外部化+热重载
+#include "particle/particle_system.h"  // g_particleSystem (热重载桥接)
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -61,9 +61,9 @@ Backend *g_backend = nullptr;
 // 顶点着色器：2D网格渲染
 // 所有变形来自CPU物理计算的顶点XY位置
 // 着色器仅做MVP变换，禁止额外光影/透视效果
-// #1632: shader 外部化 — 源码见 res/shaders/glsl/backend/backend_vs.glsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/glsl/backend/backend_vs.glsl (shaderMgr 加载+热重载)
 static const char* kVS() { return shaderMgr::getSource("glsl/backend/backend_vs.glsl", "gl-backend"); }
-// #1632: shader 外部化 — 源码见 res/shaders/glsl/backend/backend_fs.glsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/glsl/backend/backend_fs.glsl (shaderMgr 加载+热重载)
 static const char* kFS() { return shaderMgr::getSource("glsl/backend/backend_fs.glsl", "gl-backend"); }
 // ============================================================================
 // OpenGLBackend
@@ -141,7 +141,7 @@ public:
   void setBlendMode(int mode) override { m_blendMode = mode; }
   int getBlendMode() override { return m_blendMode; }
 
-  // #1863: VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时上传 uniform
+  // VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时上传 uniform
   void setVrViewParams(int projMode, float yawDeg, float pitchDeg,
                        float tanHalfFov, float eyeHalfRad,
                        float winAspect, float outProj) override {
@@ -402,7 +402,7 @@ public:
     loadUniform2fv(m_uShadowPad, 1, pad);
     loadUniform1fv(m_uShadowOpacity, 1, &shadowOpacity);
 
-    // #1863: VR 立体重投影参数（与 dx11 PS cbuffer 后 8 floats 同源语义）
+    // VR 立体重投影参数（与 dx11 PS cbuffer 后 8 floats 同源语义）
     if (m_uVrMode >= 0) {
       float vr[7] = {(float)m_vrProjMode, m_vrYaw, m_vrPitch,
                      m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj};
@@ -469,7 +469,7 @@ private:
   GLuint m_program = 0;
   GLint m_uMVP = -1, m_uTex = -1, m_uAlpha = -1;
   GLint m_uShadowPad = -1, m_uShadowOpacity = -1;
-  // #1863: VR 重投影 uniforms (shader 无声明时 location=-1, 上传自动跳过)
+  // VR 重投影 uniforms (shader 无声明时 location=-1, 上传自动跳过)
   GLint m_uVrMode = -1, m_uVrYawU = -1, m_uVrPitch = -1;
   GLint m_uVrTanHalf = -1, m_uVrEyeHalf = -1, m_uVrAspect = -1;
   GLint m_uVrOutProj = -1;
@@ -545,7 +545,7 @@ private:
     m_uAlpha = glGetUniformLocation(m_program, "uAlpha");
     m_uShadowPad = glGetUniformLocation(m_program, "uShadowPad");
     m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
-    // #1863: VR 重投影 uniforms
+    // VR 重投影 uniforms
     m_uVrMode = glGetUniformLocation(m_program, "uVrMode");
     m_uVrYawU = glGetUniformLocation(m_program, "uVrYaw");
     m_uVrPitch = glGetUniformLocation(m_program, "uVrPitch");
@@ -557,7 +557,7 @@ private:
     return true;
   }
 
-  // #1632: 热重载 — 先建新 program, 成功后删旧换新; uniform 位置重取。
+  // 热重载 — 先建新 program, 成功后删旧换新; uniform 位置重取。
   void reloadShaders() {
     GLuint oldProgram = m_program;
     m_program = 0;
@@ -654,7 +654,7 @@ private:
 Backend *createBackend() { return new OpenGLBackend(); }
 void destroyBackend(Backend *b) { delete b; }
 
-// #1632: 热重载桥接 — main.cpp GL 模式主循环回调 (已持 GL context)
+// 热重载桥接 — main.cpp GL 模式主循环回调 (已持 GL context)
 void glBackendReloadShadersForHotReload() {
   // OpenGLBackend 是本文件私有类型; 通过 createBackend 产物的虚接口不行
   // (reload 非 Backend 虚方法), 用后端实例直转
@@ -662,7 +662,7 @@ void glBackendReloadShadersForHotReload() {
   if (b) b->reloadShaders();
 }
 
-// #1632: 粒子系统 program 热重载桥接 (GL后端模式: 粒子系统与主窗口共用
+// 粒子系统 program 热重载桥接 (GL后端模式: 粒子系统与主窗口共用
 // 同一 GL context — main.cpp:380 initParticleUI 在主线程 context 上初始化,
 // 无需 MakeCurrent 切换)
 void glParticlesReloadForHotReload() {

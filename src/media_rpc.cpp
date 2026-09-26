@@ -1,5 +1,5 @@
 // ============================================================================
-// media_rpc.cpp — #1863 media/VR 调试 RPC 域 (fccRpcDispatch 分发域之一)
+// media_rpc.cpp — media/VR 调试 RPC 域 (fccRpcDispatch 分发域之一)
 //
 // 需求: debug-server 远程查询/驱动视频媒体与 VR 立体模式, 支撑自动化验证
 // (e2e 无法人工点菜单; VR 模式切换/视角旋转需要程序化入口)。

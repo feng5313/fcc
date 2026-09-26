@@ -31,7 +31,7 @@ namespace fs = std::filesystem;
 #include <windows.h>
 #endif
 
-// fs::path → UTF-8 string：由 str_convert.h 提供（事务#1631 Q2 收敛）
+// fs::path → UTF-8 string：由 str_convert.h 提供
 #include "str_convert.h"
 using namespace fcc;
 
@@ -756,7 +756,7 @@ const char* MusicCover::itemFilePathAt(int idx) const {
 bool MusicCover::ensureDecoded(Item& item) {
     if (item.decoded) return item.decW > 0;
 
-    // #7433: 限制封面解码最大尺寸，避免大图(如8K webp)全分辨率解码
+    // 限制封面解码最大尺寸，避免大图(如8K webp)全分辨率解码
     // 导致主线程长时间阻塞(UI卡死)及GPU纹理创建失败(封面不显示)。
     // 4096px 覆盖所有屏幕显示需求(4K屏=3840px)，同时限制内存峰值(≤64MB RGBA)。
     static const int kCoverMaxDim = 4096;

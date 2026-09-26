@@ -1,6 +1,6 @@
 // ============================================================================
-// str_convert.cpp — 宽窄字符/路径编码转换实现（事务#1631 Q2 收敛）
-// 语义与被收敛的 12 处原 static 实现逐一等价，见 str_convert.h 头注释。
+// str_convert.cpp — 宽窄字符/路径编码转换实现
+// 语义见 str_convert.h 头注释。
 // ============================================================================
 #include "str_convert.h"
 
@@ -32,7 +32,7 @@ std::string wideToUtf8(const std::wstring& ws) {
                         nullptr, nullptr);
     return s;
 #else
-    // 非 Windows: wchar_t 路径不参与；保守等价（原各实现此分支只处理 path）
+    // 非 Windows: wchar_t 路径不参与，保守按字符窄化
     return std::string(ws.begin(), ws.end());
 #endif
 }

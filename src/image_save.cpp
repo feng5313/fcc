@@ -32,10 +32,10 @@
 #include "webp/demux.h"
 #include "webp/mux.h"
 #include "fcp_format.h"
-#include "compat.h"     // P7: kFcpFormatVersion(FCP转码降级日志)
+#include "compat.h"     // kFcpFormatVersion(FCP转码降级日志)
 #include "avif_codec.h"
 #include "webm_facade.h"
-// audioc::AudioTrig / mixAudioToOpusTrack 由 webm_facade.h 提供(插件门面) #1567
+// audioc::AudioTrig / mixAudioToOpusTrack 由 webm_facade.h 提供(插件门面)
 
 #include <filesystem>
 #include <algorithm>
@@ -77,13 +77,11 @@ static std::string utf8ToAcp(const char* utf8, int len) {
     return a;
 }
 
-// #1591: fcc.exe 与 fcc_cli.exe 之间的管道协议统一为 UTF-8。
-// 历史上管道走 ACP(GBK)，但 MSVC 工具链/子进程（MSBuild ExternalProject 等）
-// 向同一管道注入 UTF-8 字节，GBK/UTF-8 混流无法同时正确解码 → 乱码。
-// 统一 UTF-8 后 fcc_cli 端用 CP_UTF8 解码 + WriteConsoleW 显示，任何控制台
-// 代码页下中文均正确；管道/文件重定向则保持 UTF-8 字节（行业事实标准）。
-// 保留 utf8ToAcp 供 dbgPrint（Visual Studio 输出窗等 ACP 消费者）使用。
-// #1595: 真实控制台（含 AttachConsole 路径与 cmd 直接启动 GUI 的情形）用
+// fcc.exe 与 fcc_cli.exe 之间的管道协议统一为 UTF-8（ACP/UTF-8 混流无法
+// 同时正确解码 → 乱码）。fcc_cli 端用 CP_UTF8 解码 + WriteConsoleW 显示,
+// 任何控制台代码页下中文均正确；管道/文件重定向保持 UTF-8 字节。
+// utf8ToAcp 供 dbgPrint（Visual Studio 输出窗等 ACP 消费者）使用。
+// 真实控制台（含 AttachConsole 路径与 cmd 直接启动 GUI 的情形）用
 // WriteConsoleW 直写 Unicode——不依赖控制台代码页（chcp 936/65001 均正确）；
 // 管道/重定向路径不变（UTF-8 原始字节，fcc_cli 用 CP_UTF8 解码）。
 static bool cliWriteConsoleW(HANDLE h, const char* buf, int n) {
@@ -108,19 +106,19 @@ static void cliWriteUtf8(const char* buf, int n) {
         HANDLE h = (HANDLE)_get_osfhandle(s_cliFd);
         if (cliWriteConsoleW(h, buf, n))
             return;
-        // 非 CONOUT$（意外重定向）：保持旧行为写 UTF-8 字节
+        // 非 CONOUT$（意外重定向）：直接写 UTF-8 字节
         _write(s_cliFd, buf, (unsigned)n);
         return;
     }
     // GUI 程序从 cmd 直接启动：stdout 即控制台句柄 → WriteConsoleW
     if (cliWriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), buf, n))
         return;
-    // 管道/磁盘：统一写 UTF-8 字节（#1591 管道协议）
+    // 管道/磁盘：统一写 UTF-8 字节（管道协议）
     fwrite(buf, 1, (size_t)n, stdout);
     fflush(stdout);
 }
 
-// #7772: stdout 是否真实控制台 — 管道消费者(MSBuild 捕获自定义命令输出,
+// stdout 是否真实控制台 — 管道消费者(MSBuild 捕获自定义命令输出,
 // 按 ACP/GBK 打回控制台)收到 UTF-8 中文必乱码; 调用方据此切换英文文案。
 bool cliIsRealConsole() {
     DWORD mode = 0;
@@ -139,9 +137,9 @@ void cliPrint(const char* fmt, ...) {
 }
 
 // Called by plugins (via API) to write to console — bypasses ALL CRT entirely.
-// #1595: on a real console handle use WriteConsoleW (Unicode direct write,
+// on a real console handle use WriteConsoleW (Unicode direct write,
 // renders correctly under ANY console code page); pipes/redirects keep
-// receiving UTF-8 bytes (fcc_cli decodes them as UTF-8, #1591).
+// receiving UTF-8 bytes (fcc_cli decodes them as UTF-8).
 int consoleWrite(const char* data, int len) {
 #ifdef _WIN32
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -208,8 +206,8 @@ static Fmt fmtFromExt(const std::string& ext) {
 static const char* kEncodableFormats = "PNG/JPEG/BMP/TGA/WebP/AVIF/WebM/FCC/CUR/ANI/XCUR/GIF/ICO";
 
 // ============================================================================
-// fs::path → UTF-8 string：由 str_convert.h 提供（事务#1631 Q2 收敛，
-// Windows: .string() returns ACP, not UTF-8）
+// fs::path → UTF-8 string：由 str_convert.h 提供
+// (Windows: .string() returns ACP, not UTF-8)
 // ============================================================================
 #include "str_convert.h"
 using namespace fcc;
@@ -401,7 +399,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         if ((srcExt == ".ora" || srcExt == ".fcc") && allowLayerTranscode) {
             fcp::FcpDocument doc;
             if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
-                // P7: 源为更高格式版本的 fcc → 转码为当前版本写出（新建文件,
+                // 源为更高格式版本的 fcc → 转码为当前版本写出（新建文件,
                 // 原文件不动）；日志声明降级事实（未来版本特性可能无法保留）
                 if (doc.formatVersion > compat::kFcpFormatVersion)
                     dbgPrint("[FCP转码] 注意: 源 fcc_version=%d 高于本版 %d, "
@@ -409,7 +407,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                              doc.formatVersion, compat::kFcpFormatVersion,
                              srcPathUtf8.c_str());
                 std::string outUtf8 = pathToUtf8(fs::path(outPathW));
-                // #7407: 元数据条目(文本/二进制/音频)随图层一并保留转码
+                // 元数据条目(文本/二进制/音频)随图层一并保留转码
                 if (fcp::saveFcpFile(outUtf8, doc.canvasW, doc.canvasH, doc.layers,
                                      doc.metadataJson, 95.f, nullptr, doc.metadataItems)) {
                     dbgPrint("[FCP转码] 图层保留转码成功: %zu层\n", doc.layers.size());
@@ -1174,7 +1172,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
     // WebM 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/FCP动画) → WebM(AV1);
     // 静态源 → 单帧 WebM
     if (fmt == Fmt::WebM) {
-        // ---- #1567: FCP动画源 → 全保真转换(loadFcp: 真实帧时长+帧级音频音轨) ----
+        // ---- FCP动画源 → 全保真转换(loadFcp: 真实帧时长+帧级音频音轨) ----
         {
             std::string se = srcFs.extension().string();
             std::transform(se.begin(), se.end(), se.begin(), ::tolower);
@@ -1232,7 +1230,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                     cliPrint(_("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"),
                              (int)frames.size(), cw, ch, doc.anim.fps);
 
-                    // 音频元数据 → Opus音轨 (#1567/#7490)
+                    // 音频元数据 → Opus音轨
                     // 时长规则: 文件级条目名以'*'开头→以音轨时长为准循环动画;
                     //           否则以动画时长为准截断音轨
                     // 帧级条目=帧起始触发(循环时每周期重触发); 文件级=时间轴0起播
@@ -1284,7 +1282,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                         }
                     }
 
-                    // #7490 循环模式: muxer周期复用展开(只编码基础帧序列)
+                    // 循环模式: muxer周期复用展开(只编码基础帧序列)
                     webmc::WebMEncodeLoop loopParam;
                     const webmc::WebMEncodeLoop* loop = nullptr;
                     if (!audioTrack.packets.empty() &&
@@ -1378,7 +1376,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
     }
 
     // FCP 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/WebM/FCP动画) → FCP动画帧层
-    // #1586: wagtail.webp→fcc丢失透明通道+动画 — FCP输出需处理动画源多帧
+    // (不处理多帧会丢失透明通道+动画)
     if (fmt == Fmt::FCP) {
         std::vector<AnimFrameData> frames;
         if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
@@ -1615,7 +1613,7 @@ bool showSaveAsDialog() {
         }
     }
 
-    // #1586: FCP 输出 — 委托 convertImage 统一处理(动画源多帧→FCP动画帧层;
+    // FCP 输出 — 委托 convertImage 统一处理(动画源多帧→FCP动画帧层;
     // 静态源→doEncode内FCP分支: ORA/FCP多层转码/普通单层)
     if (fmt == Fmt::FCP) {
         std::string srcUtf8 = pathToUtf8(srcFs);

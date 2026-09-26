@@ -37,7 +37,7 @@ inline bool init(bool useDx11) {
     return vf && vh && vf->init ? vf->init(vh, useDx11) : false;
 }
 
-// ---- #1918 异步 init 基础设施（当前未启用 — GL ctx 跨线程创建在 NVIDIA
+// ---- 异步 init 基础设施（当前未启用 — GL ctx 跨线程创建在 NVIDIA
 // 驱动失效: 临时线程创建 lite-GL ctx 后退出, 驱动把 ctx 永久绑定死线程,
 // 渲染线程 makeCurrent 永久 ERROR_INVALID_HANDLE(gle=6) → 黑屏/帧错位/
 // 双音频。media::init 目前保持主线程同步（330ms 启动一次性）。正确异步化
@@ -173,7 +173,7 @@ inline bool renderToSW(uint8_t* outPixels, int w, int hgt) {
     return vf && vh && vf->render_to_sw ? vf->render_to_sw(vh, outPixels, w, hgt) : false;
 }
 
-// ---- #1687 零拷贝渲染路径 ----
+// ---- 零拷贝渲染路径 ----
 // acquireNewSWFrame 返回渲染线程槽位像素指针(无 memcpy)。成功后调用方
 // 持有槽位直到调用 releaseSWFrame; 期间渲染线程避让该槽不会覆写。
 inline bool acquireNewSWFrame(const uint8_t** outPixels, int& w, int& h) {
@@ -246,7 +246,7 @@ inline int frameH() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->frame_h ? vf->frame_h(vh) : 0;
 }
-// #1774: 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
+// 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
 // 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
 inline double estimatedFps() {
     auto* mpv = plugins().mpv();
@@ -408,7 +408,7 @@ inline void clearEqualizer() {
     setEqualizer(nullptr, nullptr, 0);
 }
 
-// ---- #1863 VR stereo mode (video filter chain) ----
+// ---- VR stereo mode (video filter chain) ----
 // VR 分屏视频立体分离（mpv vf stereo3d）。mode: 0=关 1/3/5=SBS 2/4/6=TB。
 // 反畸变重映射与视角旋转在 fcc 渲染端 GPU shader(正规VR眼镜管线)。
 inline void setStereoMode(int mode) {
@@ -418,14 +418,14 @@ inline void setStereoMode(int mode) {
     mpv->set_stereo_mode((VideoPluginHandle*)vh, mode);
 }
 
-// ---- #1863 VR 分屏视频识别 ----
+// ---- VR 分屏视频识别 ----
 // 判据(任一命中即认为是VR视频, 显示右键"VR"菜单):
 //   a) 源分辨率启发式(业界通用规则, 宽高比+高度下限):
 //      AR≈2.0 且 高≥1440 → VR180 SBS / 360 TB   [8192×4096, 3840×1920...]
 //      AR≈4.0 且 高≥1080 → 360° 全景 SBS         [8192×2048...]
 //      AR≈1.0 且 高≥2048 → 360° 全景 TB          [4096×4096...]
 //      AR≈0.5 且 高≥1080 → VR180 TB              [4096×8192...]
-//   b) 文件名含 "VR" 或 "3D"(大小写不敏感, 风主#8620指示) — 普通分辨率但
+//   b) 文件名含 "VR" 或 "3D"(大小写不敏感) — 普通分辨率但
 //      命名标注的源也能手动选VR模式。只查basename, 目录名不算。
 // 普通视频(16:9=1.78 / 2.35电影 / 方形1080p)且文件名无标注均不命中。
 // stereoMode: 当前已启用的立体模式(1/3/5=SBS 2/4/6=TB) — frame_w/h 在立体
@@ -516,7 +516,7 @@ inline std::string musicCoverSourcePath() {
 }
 
 // 音乐模式封面起始显示宽度（像素）。
-// #7854: 当前封面为程序内嵌 fcc.jpg（含"无"模式/兜底默认）时使用无参数启动
+// 当前封面为程序内嵌 fcc.jpg（含"无"模式/兜底默认）时使用无参数启动
 // 的内嵌图片起始宽度 embeddedDisplayWidth（默认1000，可在设置窗口"显示"类别
 // 「风吹吹默认显示宽度」滑条自定义），其余封面沿用 musicCoverWidth。
 // 宽度只决定起始显示尺寸，高度始终按封面宽高比自适应（applyMusicCoverSize）。

@@ -95,7 +95,6 @@ bool fccPluginWaitDx11Copies(int maxMs) {
     return true;
 }
 #endif
-// (声浪/声场系统已剥离到主体: src/airwave.cpp + airwave_panel.cpp, 事务#1626)
 
 // 延迟持久化封面标签
 static std::pair<std::string, std::string> s_pendingSaveLabel;
@@ -115,7 +114,7 @@ static size_t systemAvailPhys() {
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
 // Writes to %TEMP%\fcc_plugin.log — ONLY when the host enabled logging
-// (--debug/--log), matching requirement #1591:
+// (--debug/--log):
 // no log output by default.
 static FILE* getPluginLogFile() {
     static FILE* s_logFile = []() -> FILE* {
@@ -131,7 +130,7 @@ static FILE* getPluginLogFile() {
         if (!GetTempPathA(MAX_PATH, tmpDir)) return nullptr;
         char logPath[MAX_PATH];
         snprintf(logPath, sizeof(logPath), "%sfcc_plugin.log", tmpDir);
-        // #1824: 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
+        // 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
         // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码。
         WIN32_FILE_ATTRIBUTE_DATA fad;
         bool fresh = !GetFileAttributesExA(logPath, GetFileExInfoStandard, &fad) ||
@@ -150,7 +149,7 @@ static bool pluginLogEnabled() {
     return s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log");
 }
 
-// Write UTF-8 buf to stderr. Pipe protocol is unified UTF-8 (#1591):
+// Write UTF-8 buf to stderr. Pipe protocol is unified UTF-8:
 // fcc_cli.exe decodes with CP_UTF8 and renders via WriteConsoleW (code-page
 // independent). This replaces the old UTF-8->ACP conversion which broke when
 // the console was not GBK or when mixed with other UTF-8 writers.
@@ -160,7 +159,7 @@ static void pluginLogWriteStderr(const char* buf, int n) {
 }
 
 void pluginLog(const char* fmt, ...) {
-    // Default OFF (#1591): only log when host command line has a log flag
+    // Default OFF: only log when host command line has a log flag
     if (!pluginLogEnabled()) return;
     char buf[4096];
     va_list args;
@@ -222,7 +221,7 @@ struct VideoPluginHandle {
     /// 切目录/快速导航时递增：作废进行中的预读 load
     std::atomic<uint64_t> prefetchEpoch{0};
 
-    // #1918: 延迟销毁队列 — 驱逐的预读实例(mpv_terminate_destroy 实测
+    // 延迟销毁队列 — 驱逐的预读实例(mpv_terminate_destroy 实测
     // 50-150ms)移交 prefetch worker 后台销毁, 主线程(每次切换的
     // evictLruUntilMemoryOk 调用点)只摘链入队, 零阻塞。
     std::mutex disposeMu;
@@ -270,7 +269,7 @@ static bool pathInFocus(VideoPluginHandle* h, const std::string& path) {
     return false;
 }
 
-// ── #1918: 延迟销毁队列 ──────────────────────────────────────────────────
+// ── 延迟销毁队列 ─────────────────────────────────────────────────────────
 // mpv_terminate_destroy 需要 join mpv 内部全部线程(实测 50-150ms), 在主线程
 // 执行即切换卡顿; 移交 prefetch worker 后台销毁(退出路径同步排空)。
 static void queueDisposePlayer(VideoPluginHandle* h, VideoPlayer* vp) {
@@ -344,8 +343,8 @@ static bool poolNeedsEvict(const VideoPluginHandle* h) {
     return !systemMemoryOk(h);
 }
 
-/// 驱逐最久未用的非活跃槽。持锁进入；#1918 起实例销毁移交 worker 后台队列
-/// （mpv_terminate_destroy 50-150ms 不再阻塞主线程），无需再解锁/加锁。
+/// 驱逐最久未用的非活跃槽。持锁进入；实例销毁移交 worker 后台队列
+/// （mpv_terminate_destroy 50-150ms 不阻塞主线程），无需再解锁/加锁。
 static void evictLruUntilMemoryOk(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk) {
     if (!h) return;
     while (!h->workerStop.load(std::memory_order_acquire) &&
@@ -375,8 +374,8 @@ static void evictLruUntilMemoryOk(VideoPluginHandle* h, std::unique_lock<std::mu
         if (victim < h->activeIdx)
             h->activeIdx--;
         h->syncPlayerPtr();
-        // #1918: mpv_terminate_destroy(join 内部线程 50-150ms)移交 worker
-        // 后台销毁 — 主线程(切换路径)只摘链, 不再被阻塞。持锁进入亦安全
+        // mpv_terminate_destroy(join 内部线程 50-150ms)移交 worker
+        // 后台销毁 — 主线程(切换路径)只摘链, 不被阻塞。持锁进入亦安全
         // (disposeMu 独立于 poolMu, 批量销毁在锁外由 worker 执行)。
         queueDisposePlayer(h, doomed);
         // 槽已从池中移除, tracked 内存账目立减; 实际释放由 worker 异步完成
@@ -555,14 +554,11 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
 
     lk.unlock();
 
-    // ── #1918: 主线程零阻塞降级/晋升 ─────────────────────────────────────
-    // 旧架构在此同步执行: join 播放槽渲染线程(最坏 ~90ms 卡在 end() fence 等待)
-    // + applyDemotePauseMute(主线程写 mpv) + destroyGpuInterop→downgrade(主线程
-    // GL + CloseDevice) + enableHardwareDecode→upgradeNv(首次 probe 含
-    // D3D11CreateDevice+OpenDevice+64x64 试配) — 全部串行在主线程, 即 tryPromote
-    // 实测 19-290ms 切换卡顿的根因; 连切时 NV 设备开关抖动还会触发 #1824 GL
-    // 队列楔死(本机 NV-DX 路径实测复现: 楔死→主线程 recover 390ms→看门狗
-    // replace 冻结 >1s→全会话降级 SW)。
+    // ── 主线程零阻塞降级/晋升 ─────────────────────────────────────────────
+    // 降级/晋升动作若同步串行在主线程(join 渲染线程 end() fence 等待 +
+    // 主线程 GL + CloseDevice + 首次 probe 含 D3D11CreateDevice+OpenDevice+
+    // 64x64 试配)会造成切换卡顿; 连切时 NV 设备开关抖动还会触发 GL
+    // 队列楔死(楔死→主线程 recover→看门狗 replace 冻结→全会话降级 SW)。
     // 新时序: ①降级动作全部异步 — pause/mute 走 pending 队列(from 渲染线程
     // ~1ms 内 flush), GL 降级由 from 自己的渲染线程 in-thread 执行后自停靠;
     // ②晋升槽 Ready 时已自停靠(join≈0)且保留锁存首帧 → 主线程立即经 SW 管线
@@ -651,7 +647,7 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
             h->activeIdx = fromIdx;
             h->syncPlayerPtr();
             s_activeHandle = h;
-            // #1918: 主线程零 GL — 异步升回 + 恢复播放（demote 可能已/未落地均安全）
+            // 主线程零 GL — 异步升回 + 恢复播放（demote 可能已/未落地均安全）
             from->setStandbyMode(false, true);
             from->setOutputMuted(false);
             from->requestGpuUpgrade();
@@ -666,11 +662,10 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         s_activeHandle = h;
     }
 
-    // #1806: 降级槽保留 Ready（不再 stop）— A↔B 来回切换时旧文件槽直接命中
+    // 降级槽保留 Ready（不 stop）— A↔B 来回切换时旧文件槽直接命中
     // 秒切（<100ms）；stop→重新 loadFile 全量加载（4K demux+解码+首帧 500ms+）
-    // 正是来回切换"非常卡顿"的根因。资源回收交给既有机制：池满/内存紧时
-    // acquireStandbySlot 覆盖 LRU Ready 槽、evictLruUntilMemoryOk 驱逐 ——
-    // 旧注释"越积越多"描述的是无 LRU 覆盖时代的现象，现行回收机制已覆盖。
+    // 会造成来回切换明显卡顿。资源回收交给既有机制：池满/内存紧时
+    // acquireStandbySlot 覆盖 LRU Ready 槽、evictLruUntilMemoryOk 驱逐。
     // 该槽 demote 时已 pause+mute+standby 化（渲染线程停、静音、demux 减档），
     // 保留无副作用；下次 promote 由 mpvFileMatchesCurrent 校验文件一致性。
     const int fromIdx2 = findSlotIndexByVp(h, from);
@@ -819,7 +814,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         return;
     }
     // 尽量等首帧锁存后再标 Ready（有画面秒切）；音频-only 等不到也照样 Ready
-    // #1918: 等待上限 1s→300ms — Ready 标记本就不依赖首帧(锁存由渲染线程
+    // 等待上限 300ms — Ready 标记本就不依赖首帧(锁存由渲染线程
     // 异步完成, promote 后 GPU 帧接管)；1s 等待是 worker 串行吞吐瓶颈
     // (1.5s/文件 × 每次切换 focus 清队列重来 → Ready 槽稳态为空 →
     // 每次切换都 pending 兜底)。300ms 平衡锁存率与吞吐。
@@ -827,9 +822,8 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         lk.unlock();
         for (int i = 0; i < 60 && !vp->firstFrameReady(); ++i) {
             if (h->workerStop.load(std::memory_order_acquire)) break;
-            // #1918: 等待期发现本 load 已过时(焦点移走/epoch 变化) → 立即中止。
-            // 旧逻辑无论目标在哪都傻等满 1s: 胶片条远跳时, 过时邻居的加载+等待
-            // 串行挡在目标前面, 远跳实测 2-4s 才出画(比新开还慢)的主因。
+            // 等待期发现本 load 已过时(焦点移走/epoch 变化) → 立即中止。
+            // 否则过时邻居的加载+等待串行挡在目标前面, 远跳出画比新开还慢。
             if ((i % 5) == 4) { // 每 25ms 检查一次(轻锁: focusMu/原子, 无嵌套)
                 if (epochAtStart != h->prefetchEpoch.load(std::memory_order_acquire))
                     break;
@@ -878,7 +872,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     h->slots[readyIdx].state = SlotState::Ready;
     h->slots[readyIdx].path = path;
     h->touch(readyIdx);
-    // #1918: Ready 后自停靠渲染线程(首帧已锁存) — 空闲槽不再空转轮询
+    // Ready 后自停靠渲染线程(首帧已锁存) — 空闲槽不再空转轮询
     // mpv 事件(省 CPU), 且 promote 时 parkRenderThreadKeepFrames join≈0。
     // 已发布帧保留, 供秒切 SW 显示。
     vp->requestRenderPark();
@@ -897,7 +891,7 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
     while (!h->workerStop.load(std::memory_order_acquire)) {
-        // #1918: 先排空延迟销毁队列（evict 移交的实例, mpv_terminate_destroy
+        // 先排空延迟销毁队列（evict 移交的实例, mpv_terminate_destroy
         // 50-150ms 在此后台执行; 200ms 空闲轮询保证销毁延迟上界）。
         drainDisposeQueue(h);
         PrefetchReq req;
@@ -916,9 +910,9 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
             }
         }
         if (!have) continue;
-        // #1918: 出队 focus 预检 — 过时请求（focus 已移走的远邻）直接丢弃，
-        // 省去完整 loadFile(~500ms)+等首帧。此前 8 个排队请求逐个加载完才
-        // 能丢弃，worker 串行吞吐被过时请求吞光（1.5s/个），Ready 槽稳态
+        // 出队 focus 预检 — 过时请求（focus 已移走的远邻）直接丢弃，
+        // 省去完整 loadFile(~500ms)+等首帧; 避免过时请求逐个加载
+        // 吞光 worker 串行吞吐（1.5s/个），Ready 槽稳态
         // 为空，每次切换都落到 pending 兜底。
         {
             std::lock_guard<std::mutex> flk(h->focusMu);
@@ -999,7 +993,7 @@ void vp_destroy(VideoPluginHandle* h) {
     try {
         h->inited = false;
         stopPrefetchWorker(h);
-        drainDisposeQueue(h); // #1918: 排空延迟销毁队列(退出路径, 防泄漏)
+        drainDisposeQueue(h); // 排空延迟销毁队列(退出路径, 防泄漏)
         std::vector<VideoPlayer*> players;
         {
             std::lock_guard<std::mutex> lk(h->poolMu);
@@ -1023,7 +1017,7 @@ void vp_destroy(VideoPluginHandle* h) {
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
     if (!h || h->slots.empty() || !h->slots[0].vp) {
-        // #1687 诊断: 此前静默return false导致media::init失败无日志可查
+        // 诊断: 前置检查失败时输出日志(否则media::init失败无日志可查)
         dbgPrint("[插件] vp_init 前置检查失败: h=%p slots=%zu slots[0].vp=%p\n",
                  (const void*)h, h ? h->slots.size() : 0,
                  (h && !h->slots.empty()) ? (const void*)h->slots[0].vp : nullptr);
@@ -1056,7 +1050,7 @@ void vp_shutdown(VideoPluginHandle* h) {
     try {
         h->inited = false;
         stopPrefetchWorker(h);
-        drainDisposeQueue(h); // #1918: 排空延迟销毁队列(防泄漏)
+        drainDisposeQueue(h); // 排空延迟销毁队列(防泄漏)
         // 只保留活跃槽对象，其余预读实例在锁外销毁，避免持锁 join 渲染线程
         std::vector<VideoPlayer*> extras;
         VideoPlayer* keep = nullptr;
@@ -1129,8 +1123,7 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
             }
         }
         h->player->setDemuxerProfile(true);
-        // #1918: 主线程零 GL — 旧路径在此同步 enableHardwareDecode(首次含
-        // D3D 设备创建+OpenDevice 探测); 现在只发原子请求, loadFile 拉起渲染
+        // 主线程零 GL — 只发原子请求, loadFile 拉起渲染
         // 线程后由它 in-thread 执行(vd-lavc-threads=0 + interop 升级 + 看门狗)。
         h->player->requestGpuUpgrade();
         bool ok = h->player->loadFile(path, startTime, startPaused);
@@ -1378,7 +1371,7 @@ bool vp_gpu_path_active(VideoPluginHandle* h) {
 bool vp_acquire_gpu_frame(VideoPluginHandle* h, void** outD3dTex, int* outW, int* outH) {
     if (!h || !h->player || !outD3dTex || !outW || !outH) return false;
     try {
-        // #1824: GL 队列楔死自恢复 hook — 渲染线程检测到连续双 fence 超时后
+        // GL 队列楔死自恢复 hook — 渲染线程检测到连续双 fence 超时后
         // 已停靠（本函数由主线程每帧调用，gpuPathActive 为真期间必达）。
         // 在此执行拆 interop + SW 渲染上下文重建（主线程才能安全停/起渲染
         // 线程），随后返回 false 让 renderer 本帧落 SW 分支继续播放。
@@ -1549,7 +1542,7 @@ void vp_set_equalizer(VideoPluginHandle* h, const float* freqs, const float* gai
     if (h && h->player) try { h->player->setEqualizer(freqs, gains, count); } catch(...) {}
 }
 
-// ---- #1863 VR stereo mode (video filter chain) ----
+// ---- VR stereo mode (video filter chain) ----
 void vp_set_stereo_mode(VideoPluginHandle* h, int mode) {
     if (h && h->player) try { h->player->setStereoMode(mode); } catch(...) {}
 }
@@ -2098,11 +2091,10 @@ static FccVideoPluginFuncs s_videoFuncs = {
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
 
-    // #1687 关键修复: DLL 编译了独立的 log.cpp 副本(static g_debugEnabled=false),
+    // DLL 编译了独立的 log.cpp 副本(static g_debugEnabled=false),
     // video_player.cpp 的所有 dbgPrint(渲染线程心跳/SW发布率自适应/FILE_LOADED
-    // 状态机)在插件内被静默吞掉 — 这是多轮"渲染线程日志缺失"误诊的根因。
-    // 这里镜像 host 的调试开关: --debug/--log 时开启
-    // DLL 侧日志(写同一 %TEMP%\fcc_log.txt, 与主程序日志汇合)。
+    // 状态机)在插件内会被静默吞掉。这里镜像 host 的调试开关: --debug/--log 时
+    // 开启 DLL 侧日志(写同一 %TEMP%\fcc_log.txt, 与主程序日志汇合)。
     if (host && host->has_arg && (host->has_arg("--debug") || host->has_arg("--log"))) {
         setDebugEnabled(true);
     }
@@ -2119,8 +2111,6 @@ static bool std_plugin_init(const FccHostApi* host) {
     // Restore persisted cover "none" mode
     if (host && host->config_get_bool)
         s_coverForceNone = host->config_get_bool("musicCoverForceNone");
-
-    // (声浪系统初始化已移至主体: main_dx11.cpp 启动时直接完成, 事务#1626)
 
     // Register plugin keybind actions for music cover navigation
     if (host && host->keybind_register_action && host->keybind_register_binding) {
@@ -2150,19 +2140,14 @@ static bool std_plugin_init(const FccHostApi* host) {
         host->keybind_register_binding(
             "music_prev_cover", 0 /*FCC_INPUT_KEYBOARD*/,
             263 /*FCC_KEY_LEFT*/, 1|2 /*Ctrl+Shift*/, "Ctrl+Shift+\xe2\x86\x90"/*←*/);
-
-        // (声浪监控面板J键绑定已移至主体: airwave_panel.cpp registerAirwaveKeybinds, 事务#1626)
     }
 
     // 音乐模式双击不触发全屏（仅F键/菜单可切换），插件不注册双击检测
-
-    // (声浪面板UI注册已移至主体: renderer.cpp → drawAirwavePanel, 事务#1626)
 
     return true;
 }
 static void std_plugin_shutdown() {
     // (封面异步构建线程已移除，无 join 工作)
-    // (声浪系统shutdown已移至主体: main_dx11.cpp 退出时执行, 事务#1626)
     s_hostApi = nullptr;
     // 清空 host 解码注入
     MusicCoverHostDecoders emptyDecoders;
@@ -2339,10 +2324,6 @@ static void std_plugin_update(double curTime) {
     if (s_lyrics.needsRetry() && s_activeHandle && s_activeHandle->player) {
         s_lyrics.tryEmbedded(s_activeHandle->player);
     }
-
-    // ── 声浪系统更新已移至主体: main_dx11.cpp → airwave::frameUpdateAirwave (事务#1626) ──
-    // (统一系统音频模式分析, 不依赖本插件)
-
 
     // 延迟持久化封面标签
     if (s_saveLabelTimer > 0) {

@@ -1,9 +1,9 @@
 #pragma once
 // ============================================================================
-// debug_server.h — #1815 --debug-server [port] HTTP 远程调试服务
+// debug_server.h — --debug-server [port] HTTP 远程调试服务
 //
 // 端点:
-//   GET  / | /help[?pretty=1] → #1911 帮助: 全部端点+RPC域+说明
+//   GET  / | /help[?pretty=1] → 帮助: 全部端点+RPC域+说明
 //                                (HTTP无参数默认返回help; pretty=1 缩进排版)
 //   GET  /health              → {status, version, uptime}
 //   GET  /env[?prefix=x]      → Env 全量值快照(可选前缀过滤)
@@ -13,10 +13,10 @@
 //                                → {ok, output} (print输出+返回值)
 //   POST /rpc/<domain>/<op> body=JSON参数 → fccRpcDispatch 通用 RPC
 //                                域: app/env/ui/overlay/particle/fbx
-//   GET  /actions             → #1826 全部可调用UI动作清单(内置+插件)
-//   POST /action/<name>       → #1826 同步触发UI动作(所有模式所有UI功能,
+//   GET  /actions             → 全部可调用UI动作清单(内置+插件)
+//   POST /action/<name>       → 同步触发UI动作(所有模式所有UI功能,
 //                                主线程执行完成后返回; 语义=键盘keybind)
-//   GET  /screenshot?x=&y=&w=&h=[&fmt=bmp] → #1822/#1839 渲染帧区域抓取
+//   GET  /screenshot?x=&y=&w=&h=[&fmt=bmp] → 渲染帧区域抓取
 //                                (默认PNG; fmt=bmp 24bpp兼容, R/B已修正)
 //
 // 线程: 独立 accept 线程 + 每连接线程(上限8并发); /lua 经 PluginHost 异步
@@ -47,15 +47,14 @@ bool debugServerHttpPost(const std::string& host, int port,
 // debug-server 等待者按 taskid 认领(跨线程结果路由, 防丢)。
 void debugServerStashLuaResult(int64_t taskId, const char* output);
 
-// ── #1822(风主)/#1839: /screenshot — 渲染帧区域抓取 ────────────────────────
+// ── /screenshot — 渲染帧区域抓取 ───────────────────────────────────────────
 // 需求: 禁止外部截屏, 只能截取 fcc 自渲染内容(图片/面板/设置窗口) —
 // 全部合成于 DX11 交换链后备缓冲, 抓帧=读自己的渲染产物(非屏幕DC)。
 // HTTP: GET /screenshot?x=&y=&w=&h=[&fmt=bmp|png] (w/h=0→全帧; 坐标=渲染
 //       分辨率像素) → 200 image/png(默认) | image/bmp(fmt=bmp, 24bpp)
 //       | 503 {error} (渲染线程未就绪/超时/并发占用)
 // 格式: 默认 PNG(RGB 24bpp, stb_image_write 内存编码); fmt=bmp 保留兼容。
-// #1839修复: 后备缓冲=DXGI_FORMAT_B8G8R8A8_UNORM(B,G,R,A), 旧代码按 RGBA
-//       假设取通道致 R/B 互换(蓝天截成黄天)。
+// 后备缓冲=DXGI_FORMAT_B8G8R8A8_UNORM(B,G,R,A), 取通道须做 B/R 交换。
 // 线程: HTTP连接线程提交请求+条件变量等待(≤2.5s), 唤醒后在本线程做 PNG/BMP
 //       压缩编码(不占渲染帧预算); 渲染主循环每帧 Present 前调
 //       debugServerCaptureFrameTick() 消费(DX11 CopySubresource→staging→Map
@@ -66,7 +65,7 @@ bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
 // 渲染主循环每帧调用(Present前): 有pending请求则执行抓帧并唤醒等待者
 void debugServerCaptureFrameTick();
 
-// ── #1873(风主): debug-server API 的进程内等价实现 ──
+// ── debug-server API 的进程内等价实现 ──
 // HTTP 端点与 lua fcc.* API 共用同一实现, 保证两侧行为一致。
 // 重启进程(newArgs 空=原命令行重放; 非空=绝对exe路径+新参数串)。
 bool debugServerRestartProcess(const std::string& newArgs,
@@ -78,7 +77,7 @@ bool debugServerScreenshotToFile(const std::string& pathUtf8,
                                  bool explicitRect, int x, int y, int w, int h,
                                  int* outW, int* outH, std::string& errMsg);
 
-// ── #1873(风主): 全屏粒子(FS)层 debug-server API ──────────────────────────
+// ── 全屏粒子(FS)层 debug-server API ─────────────────────────────────────
 // FS层=独立全屏RT渲染的第二粒子系统发射器产物(DComp合成呈现), 不进主
 // swapchain后备缓冲 → /screenshot 抓不到; 本组API直读FS渲染回读缓冲。
 // HTTP: GET  /fs_screenshot?x=&y=&w=&h=[&fmt=bmp] → FS层区域抓取(默认PNG)

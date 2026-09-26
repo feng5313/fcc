@@ -55,13 +55,12 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
                 LARGE_INTEGER sz;
                 if (GetFileSizeEx(hFile, &sz) && sz.QuadPart > 5 * 1024 * 1024) {
                     SetEndOfFile(hFile);  // 文件太大，截断
-                    sz.QuadPart = 0;      // #1824: 截断后为空, 补写 BOM
+                    sz.QuadPart = 0;      // 截断后为空, 补写 BOM
                 }
                 LARGE_INTEGER zero{};
                 SetFilePointerEx(hFile, zero, nullptr, FILE_END);
-                // #1824: 新建/空文件写 UTF-8 BOM — 中文 Windows 记事本等默认按
-                // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码(旧文件不迁移,
-                // 删除后自然重建)。
+                // 新建/空文件写 UTF-8 BOM — 中文 Windows 记事本等默认按
+                // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志会乱码。
                 if (sz.QuadPart == 0) {
                     DWORD bomWritten = 0;
                     WriteFile(hFile, "\xEF\xBB\xBF", 3, &bomWritten, nullptr);
@@ -95,7 +94,7 @@ bool logDebugEnabled() {
     return g_debugEnabled.load();
 }
 
-// #1797 C2: va_list 版核心(供 dbgPrint/dbgPrintLevel 转发 — 可变参数函数
+// va_list 版核心(供 dbgPrint/dbgPrintLevel 转发 — 可变参数函数
 // 无法直接转发 va_list 给另一个可变参数函数, 必须经 V 版本)
 static void dbgPrintLevelV(int level, const char* fmt, va_list args) {
     char buf[4096];
@@ -124,7 +123,7 @@ static void dbgPrintLevelV(int level, const char* fmt, va_list args) {
         }
     }
     OutputDebugStringA(buf);
-    // stderr 管道协议统一 UTF-8（#1591，与 cliPrint 一致；fcc_cli 用 CP_UTF8 解码。
+    // stderr 管道协议统一 UTF-8（与 cliPrint 一致；fcc_cli 用 CP_UTF8 解码。
     // Visual Studio 调试输出窗等 ACP 消费者通过 OutputDebugStringA 已覆盖）。
     fwrite(buf, 1, (size_t)n, stderr);
     fflush(stderr);
@@ -134,8 +133,8 @@ static void dbgPrintLevelV(int level, const char* fmt, va_list args) {
 }
 
 void dbgPrint(const char* fmt, ...) {
-    // #1797 C2: 开关检查提前 — 原实现在 vsnprintf(4KB栈buffer格式化)之后才
-    // 判断开关, 非 debug 模式(默认状态/Release日常)每条日志白做一次格式化。
+    // 先查开关再格式化 — 非 debug 模式(默认状态/Release日常)跳过
+    // 4KB 栈 buffer 格式化开销。
     if (!g_debugEnabled.load()) return;
     va_list args;
     va_start(args, fmt);
@@ -144,7 +143,7 @@ void dbgPrint(const char* fmt, ...) {
 }
 
 void dbgPrintLevel(int level, const char* fmt, ...) {
-    // #1797 C2: 分级日志 — level 0=LOGD 1=LOGI 2=LOGW
+    // 分级日志 — level 0=LOGD 1=LOGI 2=LOGW
     if (!g_debugEnabled.load()) return;
     va_list args;
     va_start(args, fmt);

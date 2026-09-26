@@ -1,17 +1,17 @@
 // ============================================================================
-// hot_reload.cpp — #8857(风主)资源热重载中心 实现
+// hot_reload.cpp — 资源热重载中心 实现
 // ============================================================================
 #include "hot_reload.h"
 
-#include "hot_reload_error.h"     // reportError (#8986报错独立窗口)
-#include "i18n.h"                 // _() (#8986报错标题i18n)
+#include "hot_reload_error.h"     // reportError (报错独立窗口)
+#include "i18n.h"                 // _() (报错标题i18n)
 #include "shader_manager.h"
 #include "viewer.h"               // g_viewer.showToast
 #include "log.h"
 #include "main_dispatch.h"        // fcc::mainThreadPost (主线程marshal)
 #include "dx11_context.h"         // Dx11RenderShaderBuild / dx11HoldPipelineReload
 #include "softbody_gpu.h"         // SbShaderBuild
-#include "gl_shader_cache.h"      // lastBuildError (#8874失败toast)
+#include "gl_shader_cache.h"      // lastBuildError (失败toast)
 #include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
 #include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
 #include "plugins/plugin_host.h"  // plugins().luaExec
@@ -59,9 +59,9 @@ std::thread s_watchThr;
 int (*s_legacyFallback)() = nullptr;
 
 #ifdef _WIN32
-// #8857: 后台编译专用GL窗口(worker线程经glfwCreateWindow(share=worker窗口)
+// 后台编译专用GL窗口(worker线程经glfwCreateWindow(share=worker窗口)
 // 创建后交付) — 自建ctx+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行,
-// GLFW共享链是唯一可行路径(worker自身L2876已有同线程建窗先例)。
+// GLFW共享链是唯一可行路径。
 std::atomic<void*> s_bgHwnd{nullptr};
 std::atomic<void*> s_bgHglrc{nullptr};
 
@@ -74,7 +74,7 @@ bool s_glStop = false;
 std::atomic<bool> s_glCtxFailed{false};
 HDC s_bgHdc = nullptr;
 
-// ---- #8857: wgl核心函数动态解析 (项目惯例: 零opengl32.lib链接依赖,
+// ---- wgl核心函数动态解析 (项目惯例: 零opengl32.lib链接依赖,
 // 与gpu_scene.cpp loadWglCore同模式) ----
 static BOOL(WINAPI* s_wglMakeCurrent)(HDC, HGLRC);
 
@@ -89,8 +89,7 @@ static bool loadWglCore() {
 
 // 在GL后台线程调用: 对worker交付的共享GL窗口ctx做MakeCurrent(常驻)。
 // ctx/window由worker线程glfwCreateWindow(share=worker窗口)创建(GLFW共享
-// 链; 自建+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行, 实测两级
-// 均失败后定案本方案)。
+// 链; 自建+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行)。
 bool ensureBgCtxCurrent() {
     if (s_glCtxFailed.load()) return false;
     if (!loadWglCore()) {
@@ -156,26 +155,24 @@ void postGlJob(std::function<void()> f) {
 
 // ---------------------------------------------------------------- 周期完成跟踪
 // 一个热重载周期 = pollEvents一次触发; 全部后台组完成 → toast。
-// #8874(风主"重载失败需弹toast报告具体错误"): 任一组失败 → toast报
-// 首个具体错误(编译器infoLog/D3D错误文本, 截断单行化)。
-// 世代安全: 连续派发(冷却期间上轮组未完成)时, 旧全局计数实现被新
-// cycleBegin覆盖 → 后续周期toast丢失(实测启动期3派发只发1条)。改为
-// 按seq独立跟踪, 各周期完成即报, 互不吞并。
+// 任一组失败 → toast报首个具体错误(编译器infoLog/D3D错误文本, 截断
+// 单行化)。
+// 世代安全: 按seq独立跟踪各周期, 连续派发(冷却期间上轮组未完成)时
+// 互不覆盖, 各周期完成即报。
 struct CycleState {
     std::string label;
     int total = 0, done = 0, failN = 0;
     std::string firstErr;
-    std::string fullErr;    // #8986: 全部失败组完整错误(多行, 报错窗口用)
-    bool silent = false;   // #8894(风主"没改lua弹已重载toast"): 纯注入派发
-                           // (files空=lua启动/守护重提交, 非用户文件改动)
-                           // 成功不toast; 失败仍toast(#8874报错语义保留)
+    std::string fullErr;    // 全部失败组完整错误(多行, 报错窗口用)
+    bool silent = false;   // 纯注入派发(files空=lua启动/守护重提交, 非
+                           // 用户文件改动)成功不toast; 失败仍toast
 };
 std::mutex s_cycMtx;
 std::map<unsigned long long, CycleState> s_cycles;
 unsigned long long s_cycleSeq = 0;
-// #1958(风主"成功且窗口开着要报告成功"): 自上次失败以来已报过成功 —
-// silent纯注入成功仅失败后首次报(修复闭环), 守护(fishtank 1.2s持续注入)
-// 不刷屏; 初始true=启动期注入成功不报。failed时重置。
+// 自上次失败以来已报过成功 — silent纯注入成功仅失败后首次报(修复闭环),
+// 守护(fishtank 1.2s持续注入)不刷屏; 初始true=启动期注入成功不报。
+// failed时重置。
 bool s_successReported = true;
 
 std::string firstLineClamped(std::string s, size_t maxLen) {
@@ -211,7 +208,7 @@ void cycleReport(unsigned long long seq, const char* group, bool ok,
             it->second.firstErr =
                 firstLineClamped(err.empty() ? "(无错误详情)" : err, 140);
         it->second.failN++;
-        // #8986: 完整错误按组累积(组名标题行+完整文本, 报错窗口显示)
+        // 完整错误按组累积(组名标题行+完整文本, 报错窗口显示)
         if (it->second.fullErr.size() < 12288) {   // 防御上限
             if (!it->second.fullErr.empty()) it->second.fullErr += "\n";
             it->second.fullErr += std::string("── ") + group + " ──\n" +
@@ -243,23 +240,23 @@ void cycleDone(unsigned long long seq) {
             text = "已重载: " + c.label;
         }
     }
-    // #8894: 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
+    // 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
     // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
-    // #1958: silent成功仍走成功报告判定(失败后首次成功=修复闭环, 下方)。
+    // silent成功仍走成功报告判定(失败后首次成功=修复闭环, 下方)。
     if (silent && text.rfind("已重载", 0) == 0 && s_successReported) {
         dbgPrint("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
                  text.c_str());
         return;
     }
     g_viewer.showToast(text, dur,
-                       failed ? kToastColReloadFail : kToastColReloadOk);  // #2036
+                       failed ? kToastColReloadFail : kToastColReloadOk);
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
-    // #8986(风主): 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
+    // 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
     // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
-    // #1958(风主"成功且窗口开着要报告成功"): 成功经 reportInfo 追加(仅窗口
-    // 已打开时)。silent纯注入成功仅"失败后首次"报(用户清除/修好注入=修复
-    // 闭环; 守护fishtank等1.2s持续注入成功不刷屏), 非silent(用户文件改动)
-    // 每次报; 任何成功报告置位, 失败重置。
+    // 成功经 reportInfo 追加(仅窗口已打开时)。silent纯注入成功仅"失败后
+    // 首次"报(用户清除/修好注入=修复闭环; 守护fishtank等1.2s持续注入
+    // 成功不刷屏), 非silent(用户文件改动)每次报; 任何成功报告置位,
+    // 失败重置。
     if (failed) {
         s_successReported = false;
         reportError(std::string(_("重载失败")) + ": " + label,
@@ -277,7 +274,7 @@ void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线
     std::thread(std::move(f)).detach();
 }
 
-// #8857: toast标签清洗 — 生成lua单引号字符串语法安全(文件名含'/"/\时
+// toast标签清洗 — 生成lua单引号字符串语法安全(文件名含'/"/\时
 // 会破坏重跑代码语法导致整个重载失败)
 std::string sanitizeLabel(std::string s) {
     std::string out;
@@ -298,17 +295,16 @@ void cycleAbandon(unsigned long long seq) {
 }
 
 // ---------------------------------------------------------------- particles组
-// #8857: 派发合并 — 上轮派发的adopt/clearInjectDirty尚在owner队列时
+// 派发合并 — 上轮派发的adopt/clearInjectDirty尚在owner队列时
 // (启动期RPC风暴占用worker), injectDirty未清会按冷却节奏反复触发重复
 // 全HIT重建; 在飞期间跳过本轮(dirty保留, 冷却后重试), owner落地即恢复。
 std::atomic<bool> s_partInflight{false};
 
-// #1990(风主"改shader热重载卡顿3次几十秒"): base形态程序集补编 + last-good
-// 快照推进(#1984)从换装周期移出, 延迟到空闲窗口执行。原inline实现使一次
-// 保存 = 注入版冷编(433KB cs_physics 实测~42s) + base版再冷编(~41s)两段
-// 背靠背驱动编译, 粒子模拟被驱动级互踩卡死多轮; base集只服务"下次启动
-// 秒显"(优化项, 非本轮换装所需) → 周期内只剩一次必要编译。快照推进不变式
-// 不变: 仍只在 base 成功后推进(见 runBaseSnapshotJob 的 version 守护)。
+// base形态程序集补编 + last-good快照推进延迟到空闲窗口执行(不与换装
+// 周期的注入版冷编背靠背, 避免两段驱动级大编译互踩卡死粒子模拟);
+// base集只服务"下次启动秒显"(优化项, 非本轮换装所需) → 周期内只剩一次
+// 必要编译。快照推进不变式: 只在 base 成功后推进(见 runBaseSnapshotJob
+// 的 version 守护)。
 constexpr double kBaseSnapIdleSec = 20.0;   // 最后一次换装完成→空闲阈值
 std::mutex s_baseMtx;
 double s_baseSnapAt = 0.0;                  // 0=未arm; >0=可执行时刻
@@ -352,7 +348,7 @@ void maybeRunBaseSnapshot(double now) {
 #ifdef _WIN32
     if (!(s_bgHglrc.load() && s_bgHwnd.load() && !s_glCtxFailed.load() &&
           particles::particleRouteActive()))
-        return;   // 后台GL路由未就绪(legacy模式): 与旧inline路径同语义, 不补编
+        return;   // 后台GL路由未就绪(主线程兜底模式): 不补编
 #endif
     {
         std::lock_guard<std::mutex> lk(s_baseMtx);
@@ -364,9 +360,9 @@ void maybeRunBaseSnapshot(double now) {
 
 void dispatchParticles(unsigned long long seq) {
 #ifdef _WIN32
-    // #8884(风主"1秒出鱼"): 启动静默期 — worker part1(JIT哑帧)完成前跳过
-    // 派发(bg共享ctx编译与JIT哑帧驱动级互踩=启动9s黑洞根因)。collectLocked
-    // 已消费文件dirty → markGroupDirty重标补偿, 首帧后下轮重新派发。
+    // 启动静默期 — worker part1(JIT哑帧)完成前跳过派发(bg共享ctx编译
+    // 与JIT哑帧驱动级互踩)。collectLocked已消费文件dirty →
+    // markGroupDirty重标补偿, 首帧后下轮重新派发。
     if (!particles::ownerFirstFrameDone()) {
         static double s_lastSkipLog = -10.0;
         if (nowSec() - s_lastSkipLog > 2.0) {
@@ -381,7 +377,7 @@ void dispatchParticles(unsigned long long seq) {
     if (!s_partInflight.compare_exchange_strong(idle, true)) {
         dbgPrint("[hot-reload] particles组在飞, 跳过本轮派发(冷却后重试)\n");
         cycleAbandon(seq);
-        // #8884: 同静默期 — 在飞期文件dirty已被collect消费, 重标防丢失
+        // 同静默期 — 在飞期文件dirty已被collect消费, 重标防丢失
         shaderMgr::markGroupDirty("particles");
         return;
     }
@@ -401,7 +397,7 @@ void dispatchParticles(unsigned long long seq) {
             particles::ParticleSystem* sysArr[2] = {particles::g_particleSystem,
                                                     particles::g_particleSystemFS};
             bool anyBuilt = false, anyFail = false, anyRealProg = false;
-            std::string firstErr;   // #8874: 首个失败系统具体错误(粘性cache)
+            std::string firstErr;   // 首个失败系统具体错误(粘性cache)
             for (particles::ParticleSystem* sys : sysArr) {
                 if (!sys || !sys->isReady()) continue;
                 auto n =
@@ -418,27 +414,25 @@ void dispatchParticles(unsigned long long seq) {
                     });
                 } else {
                     if (n->physics)
-                        anyRealProg = true;   // #1990: 真实编译(sig-skip全handle=0)
+                        anyRealProg = true;   // 真实编译(sig-skip全handle=0)
                     particles::particleRunOnOwner([sys, n] {
                         sys->adoptReloadProgs(*n);
                     });
                 }
             }
-            // #8857: 失败按**组**上报一次(主/FS两系统同源编译, 逐系统上报
+            // 失败按**组**上报一次(主/FS两系统同源编译, 逐系统上报
             // 会把"1组"虚报成"2组")
             if (anyFail) cycleReport(seq, "particles", false, firstErr);
-            // #1984→#1990(LKG收敛移出周期): 全部构建成功且**有真实编译**
-            // (sig-skip的注入守护重派发不算) → arm空闲base补编+快照推进
-            // (kBaseSnapIdleSec后, 见 maybeRunBaseSnapshot)。根治"改shader后
-            // 快照永远停在旧版 → 每次启动先旧秒显再等后台换装"的收敛问题,
-            // 同时把保存周期从两次背靠背大编译(注入版+base版, 实测各~42s)
-            // 缩减为一次必要编译。失败不arm(下次周期重试)。
+            // 全部构建成功且有真实编译(sig-skip的注入守护重派发不算)
+            // → arm空闲base补编+快照推进(kBaseSnapIdleSec后, 见
+            // maybeRunBaseSnapshot), 保证last-good快照收敛到最新源码
+            // (否则每次启动先旧秒显再等后台换装)。失败不arm(下次周期重试)。
             if (anyBuilt && !anyFail && anyRealProg)
                 armBaseSnapshot(nowSec() + kBaseSnapIdleSec);
             if (!anyBuilt)   // 两系统都未就绪: 静默放弃(dirty保留重试)
                 cycleAbandon(seq);
             if (anyBuilt) {
-                // #1822 injectDirty延迟清除: FIFO保证在两个adopt job之后;
+                // injectDirty延迟清除: FIFO保证在两个adopt job之后;
                 // 同时落地"在飞"标记(此后新派发不再被合并)。
                 particles::particleRunOnOwner([gen] {
                     shaderMgr::clearInjectDirtyIfUnchanged(gen);
@@ -452,8 +446,8 @@ void dispatchParticles(unsigned long long seq) {
         return;
     }
 #endif
-    // legacy(diag)模式/worker路由未就绪: 主线程同步兜底(旧pollHotReload语义)
-    // #8857: 未就绪早退(返回0)静默放弃 — 不发假"已重载"也不发失败toast
+    // legacy(diag)模式/worker路由未就绪: 主线程同步兜底
+    // 未就绪早退(返回0)静默放弃 — 不发假"已重载"也不发失败toast
     // (非编译错误, 冷却后自动重试); dirty保留。
     fcc::mainThreadPost([seq] {
         bool ran = s_legacyFallback && s_legacyFallback() == 1;
@@ -484,9 +478,9 @@ void dispatchGroups(const std::vector<std::string>& files,
                 sanitizeLabel(names) + ")";
     }
     // 计数需异步执行的组 (ripples/sway/ornament=ensureShaders每帧自动, 不计)
-    // #8857: 派发时间戳(steady_clock) — 冷却(≥10s)与去抖验证的诊断锚点
-    // #8894: files空=纯注入派发(lua启动登记/守护重提交), 非用户文件改动
-    // → 成功不toast(旧版每次启动弹"已重载: shader注入"骚扰)
+    // 派发时间戳(steady_clock) — 冷却(≥10s)与去抖验证的诊断锚点
+    // files空=纯注入派发(lua启动登记/守护重提交), 非用户文件改动
+    // → 成功不toast
     const bool injectOnly = files.empty();
     dbgPrint("[hot-reload] dispatch @%.1fs label=%s groups=%zu%s\n",
              nowSec(), label.c_str(), groups.size(),
@@ -500,7 +494,7 @@ void dispatchGroups(const std::vector<std::string>& files,
     unsigned long long seq = cycleBegin(label, n, injectOnly);
     if (n == 0) {   // 仅自动重建组: version已bump, 下帧ensureShaders生效
         if (!injectOnly) {
-            g_viewer.showToast("已重载: " + label, 3.0, kToastColReloadOk);  // #2036
+            g_viewer.showToast("已重载: " + label, 3.0, kToastColReloadOk);
             dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
         }
         return;
@@ -569,7 +563,7 @@ std::string exeDirUtf8() {
     return ".";
 }
 
-// #1958: force=true 绕过静默窗/冷却立即触发(Ctrl+L 强制扫描)。
+// force=true 绕过静默窗/冷却立即触发(Ctrl+L 强制扫描)。
 // 返回: 实际投递重跑的扩展包数。
 int extScan(double now, bool force = false) {
     std::error_code ec;
@@ -579,15 +573,14 @@ int extScan(double now, bool force = false) {
         return 0;
     }
     std::map<std::string, FileSig> cur;
-    bool newChange = false;   // #8857修复: 静默窗只在**新增**变化时顺延 —
-                              // 旧实现每次扫描都对非空pend顺延0.5s → 窗口
-                              // 永不 expire → 扩展重跑永不触发(实测0次)
+    bool newChange = false;   // 静默窗只在新增变化时顺延(否则窗口
+                              // 永不expire, 扩展重跑永不触发)
     for (fs::recursive_directory_iterator it(extDir, ec), end; it != end;
          it.increment(ec)) {
         if (ec) break;
-        // #1939: 跳过VCS/工具内部目录 — fish扩展是git仓库, .git/index被任何
-        // git命令刷新mtime(连只读status都刷新stat缓存)=未改文件也弹
-        // "已重载: 扩展x个文件"+重跑lua(误触发根因); .peng/.fcc_cache同理,
+        // 跳过VCS/工具内部目录 — 扩展包常为git仓库, .git/index被任何
+        // git命令刷新mtime(连只读status都刷新stat缓存)=未改文件也会
+        // 误触发重跑; .peng/.fcc_cache同理,
         // temp=扩展自留临时目录。点开头文件(.gitignore等)一并跳过。
         {
             std::string nm = it->path().filename().u8string();
@@ -637,13 +630,13 @@ int extScan(double now, bool force = false) {
     }
     for (auto& kv : cur)
         if (!s_extSnap.count(kv.first)) s_extSnap[kv.first] = kv.second;
-    if (newChange) s_extQuietUntil = now + 0.25;   // #1939: 静默窗0.5→0.25s(2s内完成链路)
+    if (newChange) s_extQuietUntil = now + 0.25;   // 静默窗0.25s(2s内完成链路)
     if (s_extPend.empty()) return 0;
-    // #1958: 强制扫描绕过静默窗/冷却(用户显式动作, 无需防抖)
+    // 强制扫描绕过静默窗/冷却(用户显式动作, 无需防抖)
     if (!force && (now < s_extQuietUntil || now < s_extCooldownUntil))
         return 0;
     // ---- 触发: 按包(一级子目录)重跑lua ----
-    int fired = 0;   // #1958: 实际投递重跑的包数(forceScanAll反馈用)
+    int fired = 0;   // 实际投递重跑的包数(forceScanAll反馈用)
     std::set<std::string> pkgs;   // 有文件变化的包(有序)
     for (auto& rel : s_extPend) {
         size_t p = rel.find('/');
@@ -674,14 +667,13 @@ int extScan(double now, bool force = false) {
         std::sort(scripts.begin(), scripts.end());
         // 生成重跑代码: 逐个loadfile+pcall; 全部成功→完成时刻toast;
         // 任一失败→print错误(保留现场由用户修复, 下次变化再试)
-        // #1990(风主"改fish.lua没触发热重载")根治: 旧生成代码在#1958改造时报告块
-        // 被重复追加且尾部少1个end — luaExec包装"return (function() <code> end)()"
-        // 下函数体未闭合遇')' = Lua语法错误, **扩展重跑自#1958起从未执行过**(静默
-        // 失败,错误只进luaLog)。重写为单块平衡结构: bad>0→报错窗口+首错toast;
-        // 成功→reload_info toast(宿主i18n拼label); fcc.rpc缺失(旧host)静默跳过。
-        // #1990感知增强: **脚本执行前**采样注入代数g0(脚本内提交新注入会bump gen),
-        // 尾部再采样g1比对 — 变化(shader需后台重编译~数十秒)时toast告知管线在跑,
-        // 治"改了没反应"错觉; 注释级/纯lua级改动(gen不变)不提示零打扰。
+        // 生成重跑代码: 单块平衡结构(luaExec的"return (function() <code>
+        // end)()"包装要求函数体闭合, 否则Lua语法错误静默失败、错误只进
+        // luaLog): bad>0→报错窗口+首错toast; 成功→reload_info toast(宿主
+        // i18n拼label); fcc.rpc缺失(老host)静默跳过。
+        // 感知增强: 脚本执行前采样注入代数g0(脚本内提交新注入会bump gen),
+        // 尾部再采样g1比对 — 变化(shader需后台重编译~数十秒)时toast告知
+        // 管线在跑; 注释级/纯lua级改动(gen不变)不提示零打扰。
         std::string code = "do local bad={}\n";
         code += "local gi0=fcc.rpc and fcc.rpc('shader','info') or {} ";
         code += "local g0=(gi0.injects and gi0.injects.gen) or -1 ";
@@ -708,17 +700,17 @@ int extScan(double now, bool force = false) {
                  pkg.c_str(), scripts.size(), (long long)id);
     }
     s_extPend.clear();
-    s_extCooldownUntil = now + 1.2;   // #1939: 冷却10→1.2s(#8857原值防抖; 2s链路要求)
+    s_extCooldownUntil = now + 1.2;   // 冷却1.2s(2s检测链要求)
     return fired;
 }
 
-// ------------------------------------------------ #1958(风主"Ctrl+L"): lua/ 扫描
+// ------------------------------------------------ lua/ 扫描(Ctrl+L)
 // lua/ 内置脚本目录(启动时 loadAutoScripts 一次性加载, 常规监视不覆盖) —
 // Ctrl+L 强制扫描对比快照, 变更/新增的 *.lua 逐个 loadfile+pcall 重跑
 // (与 extensions 包重跑同模式, 失败进报错窗口)。
 // 目录定位与 lua_plugin loadAutoScripts 一致: dev-tree 向上≤4级探测含
 // particle-papers.lua 的 lua/ → <exe>/lua → 安装版自解包目录(主exe导出
-// fccSelfInstLuaDir, #1637)。
+// fccSelfInstLuaDir)。
 std::map<std::string, FileSig> s_luaSnap;
 bool s_luaInit = false;
 
@@ -810,7 +802,7 @@ static bool luaScanForce() {
     fs::path dir = locateLuaDir();
     if (dir.empty()) return false;
     // 重跑: 与 extScan 同模式 — loadfile+pcall逐个执行, bad收集→报错窗口
-    // (#8986)+失败toast(#8874); 成功toast按文件名label。
+    // +失败toast; 成功toast按文件名label。
     std::string code = "do local bad={}\n";
     for (auto& name : changed) {
         std::string p = (dir / fs::u8path(name)).u8string();
@@ -821,8 +813,8 @@ static bool luaScanForce() {
     std::string label = changed.size() == 1
                             ? sanitizeLabel(changed[0])
                             : "lua " + std::to_string(changed.size()) + "个脚本";
-    // #1958 i18n: toast与窗口统一走宿主(fcc.rpc) — lua侧无翻译能力,
-    // 宿主 _("重载失败"/"已重载") 拼label; 失败toast=首错单行化截断(#8874)
+    // i18n: toast与窗口统一走宿主(fcc.rpc) — lua侧无翻译能力,
+    // 宿主 _("重载失败"/"已重载") 拼label; 失败toast=首错单行化截断
     code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
     code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
     code += "{label='lua',text=table.concat(bad,'\\n'),";
@@ -835,10 +827,10 @@ static bool luaScanForce() {
     return true;
 }
 
-// ------------------------------------------------ #1958(风主): Ctrl+L 强制扫描
+// ------------------------------------------------ Ctrl+L 强制扫描
 std::atomic<bool> s_forceReq{false};
 
-// #9079(风主"Ctrl+L永远无变更"): 扫描级快照 — 记录**上次强制扫描**时的盘态。
+// 扫描级快照 — 记录上次强制扫描时的盘态。
 // 自动watcher(150ms)持续消费shader/extensions变更(detectLocked重读后
 // entry的mtime已同步/pending已清), forceScanAll只看各域pending脏标志时
 // 用户按下Ctrl+L几乎恒空=恒报"无变更"。快照独立于自动重载管道, diff出
@@ -898,7 +890,7 @@ static bool scanTree(const fs::path& root, bool& init,
     return true;
 }
 
-// #9079: 基线初始化(hotreload::init时调用) — 首次Ctrl+L报告的是自启动
+// 基线初始化(hotreload::init时调用) — 首次Ctrl+L报告的是自启动
 // 以来的变化而非把启动态当"变化"。
 static void forceScanSnapInit() {
     TreeDiff d0;
@@ -917,13 +909,13 @@ static void onFpkMapChanged() {
     std::vector<std::string> files, groups;
     if (shaderMgr::forcePoll(files, groups) == 1)
         dispatchGroups(files, groups);
-    g_viewer.showToast(_("已重载: 资源包"), 3.0, kToastColReloadOk);  // #2036
+    g_viewer.showToast(_("已重载: 资源包"), 3.0, kToastColReloadOk);
 }
 
 static void forceScanAll(double now) {
     dbgPrint("[hot-reload] 强制扫描开始 (Ctrl+L)\n");
     bool any = false;
-    std::string report;   // #9079: 扫描级变更汇总(变更/新增/删除明细进dbgPrint)
+    std::string report;   // 扫描级变更汇总(变更/新增/删除明细进dbgPrint)
 
     bool fpkCh = fpk::scan(true);
     (void)fpk::takeMapChanged();
@@ -934,7 +926,7 @@ static void forceScanAll(double now) {
     // ① 注入snippet新文件(particle/inject/*.glsl)先重扫注册(幂等),
     //    让②把 injectDirty 收进 particles 组一起重建
     shaderMgr::loadInjectSnippets();
-    // ② #9079: shader树扫描级diff — 独立快照对比, 变更/新增标脏驱动重载
+    // ② shader树扫描级diff — 独立快照对比, 变更/新增标脏驱动重载
     //    (含自动watcher已消费的变更=幂等重派, 与失败残留重试; 删除仅报告)
     {
         TreeDiff d;
@@ -962,7 +954,7 @@ static void forceScanAll(double now) {
             if (!files.empty()) any = true;
         }
     }
-    // ④ #9079: extensions树扫描级diff — 变化文件并入s_extPend, 由⑤统一
+    // ④ extensions树扫描级diff — 变化文件并入s_extPend, 由⑤统一
     //    重跑(与自动遗留合并一次触发, 不双跑)
     {
         TreeDiff d;
@@ -1003,10 +995,10 @@ static void forceScanAll(double now) {
 void watchLoop() {
     double lastFpk = 0;
     while (s_run.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // #1939: 250→150ms(2s检测链)
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // 150ms(2s检测链)
         if (!s_run.load()) break;
         double now = nowSec();
-        // #1958(风主): Ctrl+L 强制扫描请求优先(绕过各域节流/静默窗/冷却)
+        // Ctrl+L 强制扫描请求优先(绕过各域节流/静默窗/冷却)
         if (s_forceReq.exchange(false)) {
             forceScanAll(now);
             continue;
@@ -1020,7 +1012,7 @@ void watchLoop() {
         if (shaderMgr::pollEvents(files, groups) == 1)
             dispatchGroups(files, groups);
         extScan(now);
-        maybeRunBaseSnapshot(now);   // #1990: 空闲窗口补编base集+推进LKG快照
+        maybeRunBaseSnapshot(now);   // 空闲窗口补编base集+推进LKG快照
     }
 }
 
@@ -1029,8 +1021,8 @@ void watchLoop() {
 // ---------------------------------------------------------------- public
 void init() {
     if (s_run.exchange(true)) return;   // 幂等
-    luaScanInit();   // #1958: lua/ 快照就绪(Ctrl+L 对比基准)
-    forceScanSnapInit();   // #9079: shader/extensions 扫描级快照基线
+    luaScanInit();   // lua/ 快照就绪(Ctrl+L 对比基准)
+    forceScanSnapInit();   // shader/extensions 扫描级快照基线
     s_watchThr = std::thread(watchLoop);
 #ifdef _WIN32
     {
@@ -1065,6 +1057,6 @@ void setParticleShareGfx(void* hwnd, void* hglrc) {
 
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
-void requestForceScan() { s_forceReq.store(true); }   // #1958: Ctrl+L
+void requestForceScan() { s_forceReq.store(true); }   // Ctrl+L
 
 }  // namespace hotreload

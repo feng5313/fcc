@@ -34,9 +34,8 @@ float perlin2D(float2 p) {
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
-// ---- #1797 F1: 风力 ripple 系数(曲线/布料两分支共用) ----
-// 原两分支完整复制(仅方向 windDir 不同): perlin噪声调制正弦波场。
-// 提为函数消除复制粘贴漂移风险(#1788 报告 P3)。
+// ---- 风力 ripple 系数(曲线/布料两分支共用) ----
+// perlin噪声调制正弦波场; 两分支仅方向 windDir 不同。
 float windRippleFactor(float2 restXY, float wavelength, float freq,
                        float timeVal, float2 windDir) {
     float2 noiseUV = restXY / wavelength;
@@ -147,7 +146,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         
         // ---- 曲线柔体粒子: 使用力度方向 (p7.xy) ----
         // 微风模式: 曲线粒子也受p7影响; 声浪模式: 同样受p7影响
-        // #1797 F1: ripple 计算提取为 windRippleFactor (数学与原内联一致)
+        // ripple 计算统一走 windRippleFactor
         if (isCurveParticle) {
             float ripple = windRippleFactor(restXY, max(p8.x, 0.001),
                                             max(p8.y, 0.0), p8.z,
@@ -170,7 +169,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // 速度clamp: 限制最大位移/步, 防止数值爆炸导致破面
-    // 收紧: scale×0.5过于宽松(0.135m/步=图像50%宽度)
+    // (scale×0.5过于宽松: 0.135m/步=图像50%宽度)
     float maxStep = scale * 0.15; // 单步最大移动=15%物理尺度
     float velLen = length(rawVel);
     if (isnan(velLen) || isinf(velLen)) {

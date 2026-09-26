@@ -23,7 +23,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <shellapi.h>  // ShellExecuteExW (#1954 FccThumb.dll 提升 regsvr32)
+#include <shellapi.h>  // ShellExecuteExW (FccThumb.dll 提升 regsvr32)
 #include <shlobj.h>    // SHChangeNotify
 #include <aclapi.h>
 #include <sddl.h>
@@ -1135,7 +1135,7 @@ void unregisterContextMenu() {}
 bool isContextMenuRegistered() { return false; }
 
 // ============================================================================
-// #1954: 资源管理器缩略图 Shell 扩展 (FccThumb.dll)
+// 资源管理器缩略图 Shell 扩展 (FccThumb.dll)
 // 状态查询/注册/注销 — 安装向导(self_installer_gui.inc)与设置窗口共用。
 // Win11 24H2 实测: HKCU per-user COM 激活无效 → 优先提升 regsvr32(HKLM,
 // 已提升进程无 UAC 弹窗), 拒绝 UAC/失败回退进程内 LoadLibrary(HKCU)。

@@ -141,16 +141,15 @@ bool g_supported = false;
 std::vector<unsigned int> g_binaryFormats;
 std::atomic<int> g_hits{0};
 std::atomic<int> g_misses{0};
-// #1631 B4: 本次进程 touch 过的缓存 key（完整stem），pruneOrphans 判活用
-// #8857: 后台GL编译线程与粒子worker可能并发 buildProgram — 加锁保护
+// 本次进程 touch 过的缓存 key（完整stem），pruneOrphans 判活用
+// 后台GL编译线程与粒子worker可能并发 buildProgram — 加锁保护
 std::set<std::string> g_touchedKeys;
 std::mutex g_touchMtx;
 
 // 在缓存目录里预先放好的 vendor/renderer/GL_VERSION 字符串, 用于哈希避免跨驱动/跨设备复用
 std::string g_driverSig;
 
-// #8884: 进程内程序复用 — 同key(内容寻址)程序对象仅构建一次(主+FS两粒子
-// 系统同源源码各buildProgram一次, 旧版第二次重复磁盘读+glProgramBinary;
+// 进程内程序复用 — 同key(内容寻址)程序对象仅构建一次(主+FS两粒子系统
 // 共享ctx上程序对象跨系统安全: 每系统每帧dispatch前自设uniform)。
 // 失效: forgetProgram吊销(adopt换装删旧程序时调用) + 命中时glIsProgram
 // 兜底校验(shutdown等外部直接glDeleteProgram的悬垂防御)。
@@ -160,12 +159,12 @@ std::mutex g_memMtx;
 GLSC_GetProgramBinaryProc   pGetProgramBinary     = nullptr;
 GLSC_ProgramBinaryProc      pProgramBinary        = nullptr;
 
-// #1939(风主"1秒出鱼"): 源码编译优先模式 — 默认开。
-// 实证: glProgramBinary直载虽快(~35ms)但程序首次dispatch必付驱动IL→SASS
-// JIT(每进程每specialization 3~4.5s, 主+FS双系统~10s串行=启动黑洞/卡顿根因);
+// 源码编译优先模式 — 默认开。
+// glProgramBinary直载虽快(~35ms)但程序首次dispatch必付驱动IL→SASS
+// JIT(每进程每specialization 3~4.5s, 主+FS双系统~10s串行=启动卡顿);
 // 源码编译的程序SASS由NV驱动盘缓存(GLCache)承载, 命中时编译快且首次
 // dispatch零JIT。gen期(build/install)全量源码编译即暖驱动缓存(机器级共享)。
-// FCC_GLBIN=1 恢复旧binary直载路径(其它厂商驱动/GLCache不可用环境兜底)。
+// FCC_GLBIN=1 切换binary直载路径(其它厂商驱动/GLCache不可用环境兜底)。
 static bool g_sourceFirst = true;
 
 void detectSupport() {
@@ -240,8 +239,8 @@ unsigned int tryLoadFromCache(const std::string& path) {
     memcpy(&format, data.data(), 4);
     memcpy(&length, data.data() + 4, 4);
     if ((size_t)length + 8 > data.size()) {
-        // #8884诊断: 文件在但损坏 — 与"文件不存在"区分(跨ctx版本不匹配/
-        // 写入中断都会走到这, 历史上被当作MISS掩盖)
+        // 文件在但损坏 — 与"文件不存在"区分(跨ctx版本不匹配/写入中断
+        // 都会走到这)
         dbgPrint("[gl_shader_cache] LOADFAIL corrupt %s\n", path.c_str());
         return 0;
     }
@@ -258,7 +257,7 @@ unsigned int tryLoadFromCache(const std::string& path) {
     GLint ok = GL_FALSE;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (ok != GL_TRUE) {
-        // #8884诊断: blob被当前ctx拒绝(典型=保存方ctx与本ctx GL版本/格式
+        // blob被当前ctx拒绝(典型=保存方ctx与本ctx GL版本/格式
         // 不一致) — 打印以便区分"MISS(无文件)"与"有文件加载失败"
         dbgPrint("[gl_shader_cache] LOADFAIL rejected %s\n", path.c_str());
         glDeleteProgram(prog);
@@ -292,19 +291,16 @@ bool saveToCache(const std::string& path, unsigned int prog) {
     return out.good();
 }
 
-// === #1822: 编译/链接失败原因缓存 (mutex保护, RPC经 lastBuildError() 查询;
-// 此前失败只走 dbgPrint 调试器通道, 无 debugger 时无法获知失败原因) ===
+// === 编译/链接失败原因缓存 (mutex保护, RPC经 lastBuildError() 查询) ===
 static std::mutex g_errMu;
 static std::string g_lastBuildError;
-// #1869: 累计编译/链接失败次数(gen-shader-cache退出码消费) — GLSL语法
-// 错误此前只走dbgPrint调试器通道+不改退出码, 安装器/build静默吞错
-// (风主: "静默安装是不需要手动操作, 不是让你不打印错误!" — 坏shader
-// 被静默安装, 用户重启后粒子全灭只剩雨特效, 控制台全程零报错)。
+// 累计编译/链接失败次数(gen-shader-cache退出码消费) — GLSL语法错误
+// 必须显式报错并影响退出码, 不允许静默吞错(否则坏shader被静默安装,
+// 运行期粒子系统初始化失败, 控制台零报错)。
 static int g_errorCount = 0;
 
 // label: 程序名或源文件路径(调用方传入), 失败文本报 "who [label]: log"
-// (#1958 风主: 报错必须带出错文件路径; 旧格式裸 "compile error: <log>"
-// 无任何定位信息)。
+// (报错必须带出错文件路径, 便于定位)。
 static void setBuildError(const char* label, const char* who, const char* log) {
     std::lock_guard<std::mutex> lk(g_errMu);
     g_lastBuildError = std::string(who) +
@@ -313,7 +309,7 @@ static void setBuildError(const char* label, const char* who, const char* log) {
     ++g_errorCount;
 }
 
-// 后备: 运行时编译 + 链接 (与原 compileShader/linkProgram 等价)
+// 后备: 运行时编译 + 链接
 // srcLabels: 各 stage 源文件路径(可null, 对应stage退回name) — 失败定位用
 unsigned int buildByCompile(int stageCount,
                             const unsigned int* types,
@@ -367,7 +363,7 @@ void init() {
     if (g_inited) return;
     g_inited = true;
 
-    // #1939: 源码优先模式环境开关(FCC_GLBIN=1 → 旧binary直载行为)
+    // 源码优先模式环境开关(FCC_GLBIN=1 → binary直载行为)
     if (const char* v = getenv("FCC_GLBIN"))
         if (*v && atoi(v) == 1) g_sourceFirst = false;
 
@@ -395,12 +391,11 @@ unsigned int buildProgram(const char* name,
                           const char* const* srcLabels) {
     if (!g_inited) init();
 
-    // #1771: 源码指针判空 — shaderMgr::getSource 对缺失文件返回 nullptr
-    // (部署错误, 如安装目录漏 shader 文件), 旧代码直接进 cacheKey 的
-    // strlen(nullptr) → 0xC0000005 崩溃(fcc.exe+0x51ECF1, 复现于安装版
-    // cs_defrag.glsl 未部署)。此处提前拦截: 报清晰错误并返回 0, 让调用方
-    // (如 ParticleSystem::init) 走既有的优雅失败路径(shutdown + return
-    // false → "粒子系统初始化失败(不影响主功能)")。
+    // 源码指针判空 — shaderMgr::getSource 对缺失文件返回 nullptr
+    // (部署错误, 如安装目录漏 shader 文件); 不判空会在 cacheKey 里
+    // strlen(nullptr) → 0xC0000005 崩溃。此处提前拦截: 报清晰错误并
+    // 返回 0, 让调用方(如 ParticleSystem::init) 走优雅失败路径
+    // (shutdown + return false → "粒子系统初始化失败(不影响主功能)")。
     for (int i = 0; i < stageCount; i++) {
         if (!shaderSources || !shaderSources[i]) {
             dbgPrint("[gl_shader_cache] ERROR %s: shader source %d is NULL "
@@ -413,11 +408,11 @@ unsigned int buildProgram(const char* name,
     // cache key + 文件路径
     std::string key = cacheKey(name, stageCount, shaderTypes, shaderSources);
     std::string path = g_cacheDir + "\\" + key + ".bin";
-    {   // #8857: 多线程(粒子worker/GL后台编译线程)并发保护
+    {   // 多线程(粒子worker/GL后台编译线程)并发保护
         std::lock_guard<std::mutex> lk(g_touchMtx);
-        g_touchedKeys.insert(key);  // #1631 B4: 记录在案（pruneOrphans 判活）
+        g_touchedKeys.insert(key);  // 记录在案（pruneOrphans 判活）
     }
-    // 0) #8884: 进程内复用 — 同key程序已存在且仍有效 → 直接返回同一对象
+    // 0) 进程内复用 — 同key程序已存在且仍有效 → 直接返回同一对象
     {
         std::lock_guard<std::mutex> lk(g_memMtx);
         auto it = g_memProgs.find(key);
@@ -430,20 +425,19 @@ unsigned int buildProgram(const char* name,
             g_memProgs.erase(it);   // 悬垂(外部已删): 吊销后走正常构建
         }
     }
-    // #8857(风主#8874"失败toast报具体错误"): lastBuildError 改粘性 — 仅在
-    // 失败时覆写, 成功不清空。旧"每次构建前清空"在批量构建(13程序)中把
-    // 先失败程序的infoLog擦掉, 调用方(hot_reload失败上报/系统级setReloadError)
-    // 读到空串=toast"(无错误详情)"。调用方以 buildProgram 返回值判定成败,
-    // 粘性串仅在失败路径被读取。
+    // lastBuildError 为粘性 — 仅在失败时覆写, 成功不清空(批量构建时先失败
+    // 程序的infoLog不被后续成功擦掉, 失败toast才能报出具体错误; 调用方为
+    // hot_reload失败上报/系统级setReloadError)。调用方以 buildProgram
+    // 返回值判定成败, 粘性串仅在失败路径被读取。
 
     // 1) 尝试命中
-    // #1939: source-first模式跳过binary直载 — blob加载快但首次dispatch必付
+    // source-first模式跳过binary直载 — blob加载快但首次dispatch必付
     // 驱动IL→SASS JIT(每进程~10s串行); 源码编译在驱动GLCache热时同样快且
-    // 零JIT。blob读写仅在FCC_GLBIN=1(legacy)模式下进行。
+    // 零JIT。blob读写仅在FCC_GLBIN=1模式下进行。
     if (g_supported && !g_sourceFirst) {
         if (unsigned int prog = tryLoadFromCache(path)) {
             g_hits.fetch_add(1);
-            {   // #8884: 记入进程内复用表
+            {   // 记入进程内复用表
                 std::lock_guard<std::mutex> lk(g_memMtx);
                 g_memProgs[key] = prog;
             }
@@ -454,7 +448,7 @@ unsigned int buildProgram(const char* name,
 
     // 2) 未命中 → 编译 + 链接
     {
-        // #1939: 源码编译计时(诊断驱动GLCache健康度 — 冷缓存时physics级
+        // 源码编译计时(诊断驱动GLCache健康度 — 冷缓存时physics级
         // 大程序可达数十秒, 热时应<300ms; 超阈值打印提示重跑gen暖缓存)
         auto tC0 = std::chrono::steady_clock::now();
         g_misses.fetch_add(1);
@@ -469,12 +463,12 @@ unsigned int buildProgram(const char* name,
                      name ? name : "?", cMs);
         else
             dbgPrint("[gl_shader_cache] SRC %s %.1fms\n", name ? name : "?", cMs);
-        {   // #8884: 记入进程内复用表
+        {   // 记入进程内复用表
             std::lock_guard<std::mutex> lk(g_memMtx);
             g_memProgs[key] = prog;
         }
 
-        // 3) 写 cache (失败不影响返回; 仅legacy binary模式 — source-first下
+        // 3) 写 cache (失败不影响返回; 仅FCC_GLBIN=1 binary模式 — source-first下
         //    blob无消费者, 免除每次启动的getProgramBinary序列化+盘写开销)
         if (g_supported && !g_sourceFirst) {
             if (saveToCache(path, prog)) {
@@ -496,7 +490,7 @@ unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* f
                         (vsLabel || fsLabel) ? labels : nullptr);
 }
 
-// #8884: 吊销进程内复用条目(调用方删除program对象时同步调用, 防悬垂)
+// 吊销进程内复用条目(调用方删除program对象时同步调用, 防悬垂)
 void forgetProgram(unsigned int prog) {
     if (!prog) return;
     std::lock_guard<std::mutex> lk(g_memMtx);
@@ -542,22 +536,20 @@ const char* lastBuildError() {
     return g_lastBuildError.c_str();
 }
 
-// #1869: 本次进程累计编译/链接失败次数 — gen-shader-cache 以此区分
+// 本次进程累计编译/链接失败次数 — gen-shader-cache 以此区分
 // "GLSL语法错误"(应阻塞构建/安装并打印, 退出码3)与"GPU上下文资源竞争
-// 偶发崩溃"(#1708容错, 退出码2不阻塞)。
+// 偶发崩溃"(容错, 退出码2不阻塞)。
 int errorCount() {
     std::lock_guard<std::mutex> lk(g_errMu);
     return g_errorCount;
 }
 
-// #1631 B4→#8884(语义重构): 清理陈旧缓存。
-// 旧实现"删除本次进程未touch过的.bin"在多场景/多扩展现实下是错的:
-// gen只跑默认场景, 运行期会按sidecar/扩展注入生成**同族不同key**的变体
-// (emit/physics每场景不同注入=不同SHA1)与懒加载程序 — gen碰不到≠孤儿,
-// 误删后每次安装/构建首跑必冷编译(#8884"每次几十秒才出鱼"结构性根因)。
-// 新语义: 按文件年龄淘汰(>7天未改动才删)。源码变更产生的旧hash孤儿
-// 仍会老化出局, 增长有界; 运行期写入的有效bin永不被构建流程误删。
-// 返回删除的文件数。
+// 清理陈旧缓存: 按文件年龄淘汰(>7天未改动才删)。
+// 不能按"本次进程是否touch"判活: gen只跑默认场景, 运行期会按
+// sidecar/扩展注入生成同族不同key的变体(emit/physics每场景不同注入
+// =不同SHA1)与懒加载程序 — gen碰不到≠孤儿, 误删会导致每次安装/构建
+// 首跑冷编译。源码变更产生的旧hash孤儿仍会老化出局, 增长有界;
+// 运行期写入的有效bin永不被构建流程误删。返回删除的文件数。
 int pruneOrphans() {
     if (g_cacheDir.empty()) return 0;
     int removed = 0;

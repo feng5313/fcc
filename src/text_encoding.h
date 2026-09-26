@@ -3,7 +3,7 @@
 // text_encoding.h — 文本文件编码自动检测与转换 (共享模块)
 // fcc.exe 与 fcc_mpv_plugin.dll 均编译此文件（静态共享，无跨DLL符号问题）
 //
-// 检测顺序（#1603）:
+// 检测顺序:
 //   1. UTF-8 BOM (EF BB BF)     → 去BOM返回
 //   2. UTF-16 LE/BE BOM         → 转UTF-8
 //   3. 严格 UTF-8 验证           → 原样返回

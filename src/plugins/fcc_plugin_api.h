@@ -6,14 +6,12 @@
 // 2. Plugin exports ONE function: fcc_plugin_get_api() returning a struct
 // 3. Host provides an FccHostApi struct to the plugin for callbacks
 // 4. ABI stable via explicit C interface + version field
-// 5. (#1797 D1) FccHostApi 仅做尾部追加(append-only), FCC_PLUGIN_API_VERSION
+// 5. FccHostApi 仅做尾部追加(append-only), FCC_PLUGIN_API_VERSION
 //    = 当前布局版本(结构体尾部追加序号最大值, 与下方 vN 历史标记一致):
 //      - 插件编译时的头版本决定其可见的 FccHostApi 字段范围;
 //      - 旧插件(小 version)只读前段字段, 在新 host 上天然兼容;
 //      - 插件在 init 里应检查 host->version >= 需要的 vN 再调用该 vN 函数;
 //      - host 拒绝 version > FCC_PLUGIN_API_VERSION 的插件(其可能读越界)。
-//    历史教训: version 曾长期停留在 5 而结构体已追加至 v29, 版本语义失效
-//    (新头插件配旧 host 无法检测, 存在越界读隐患)。
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
@@ -120,7 +118,7 @@ extern "C" {
 // ============================================================================
 // API Version
 // ============================================================================
-// #1797 D1: = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
+// = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
 // 设计天然兼容(仅读其编译时可见的前段字段)。
 #define FCC_PLUGIN_API_VERSION 32
@@ -770,14 +768,14 @@ typedef struct FccHostApi {
     void (*ui_set_next_item_width)(float itemWidth);
 
     // ---- v29: Lyrics rebuild request (append-only) ----
-    // #1634: Request the host to rebuild lyrics sources for the given music
+    // Request the host to rebuild lyrics sources for the given music
     // file (e.g. after a Lua script downloaded a new .lrc file beside it).
     // Thread-safe: enqueues the path; the host consumes it on the MAIN thread
     // (MusicLyrics state is not thread-safe). Actual rebuild happens within
     // the next rendered frame. Empty path is ignored.
     void (*rebuild_lyrics)(const char* musicPath);
 
-    // ---- v30: #1815 Env singleton access + generic RPC (append-only) ----
+    // ---- v30: Env singleton access + generic RPC (append-only) ----
     // Env 单例(全局状态统一注册表)的 JSON 访问:
     //   env_get_json(name) → 值 JSON 字符串(静态缓冲, 立即拷贝; 失败 nullptr)
     //   env_set_json(name, jsonVal) → 0=成功
@@ -790,9 +788,9 @@ typedef struct FccHostApi {
     const char* (*fcc_rpc)(const char* domain, const char* op,
                            const char* jsonArgs);
 
-    // ---- v31: #1954 Shell thumbnail refresh (append-only) ----
+    // ---- v31: Shell thumbnail refresh (append-only) ----
     // 侧车封面(.fcc_cache/<stem>.jpg)更新后资源管理器不刷新 — Windows
-    // thumbcache 按源文件 mtime/size 签名缓存(实测 SHCNE_UPDATEITEM 打不穿),
+    // thumbcache 按源文件 mtime/size 签名缓存(SHCNE_UPDATEITEM 打不穿),
     // 唯一有效手段 = 源文件 mtime 前进 2s 改签名。本回调:
     //   1) sourcePath mtime +2s(仅前进, 不动内容)
     //   2) coverPath mtime := 源新 mtime — 保持 cache>=src 命中规则, 防

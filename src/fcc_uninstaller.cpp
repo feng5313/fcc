@@ -7,8 +7,7 @@
 // kept in sync with installer's G_F[] extraction manifest). User-generated data
 // (fcc.json settings, .wallpaper backups, scripts.txt, any user files) is kept;
 // the install directory is removed only when it becomes empty.
-// #1648: install dir = uninstall.exe 自身所在目录(#7795 自定义安装目录支持),
-// 不再硬编码 %LOCALAPPDATA%\fcc。
+// install dir = uninstall.exe 自身所在目录(支持自定义安装目录)。
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -34,35 +33,33 @@ static const L10n
     S_UnConf ={L"\u786e\u5b9a\u8981\u5378\u8f7d\u5417\uff1f\n\n\u5c06\u5220\u9664\u5b89\u88c5\u7684\u7a0b\u5e8f\u6587\u4ef6\u3001\u7f13\u5b58\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002",
                 L"Are you sure you want to uninstall?\n\nInstalled program files, cache, shortcuts and file associations will be removed."},
     S_UnTitle={L"\u5378\u8f7d",  L"Uninstall"};
-    // #1648: S_UnOK/S_UnKept 已随"卸载成功提示窗"一并移除(静默卸载)
+    // (静默卸载: 无成功提示文案)
 
 static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
 static const wchar_t* CFGK=L"Software\\fcc";
 
 // === Install manifest: exactly what the installer extracts (keep in sync with installer staging) ===
-// #1786R3: 内置清单仅为【旧版安装(无 manifest 文件)】的回退; 新版安装会
+// 内置清单仅为【旧版安装(无 manifest 文件)】的回退; 新版安装会
 // 在安装目录生成 uninstall_manifest.txt(与安装包尾部 100% 同步), 卸载
 // 优先按它删除。
-// #2020(风主"回退清单硬编码?"+钦定): shaders 段整体移除 — 安装版 shaders
-// 已打包进 fpk\res.fpk(vfs 虚拟路径, 清单含该文件), 逐文件清单随目录结构
-// 演进必漂移(曾漏 8 文件致崩溃); 安装目录 shaders/ 子目录若存在必为用户
-// 自定义文件, 卸载器一律不碰(DeleteInstallFiles/RemoveEmptyDirs 均无任何
-// shaders 条目)。
+// shaders 段整体不含 — 安装版 shaders 已打包进 fpk\res.fpk(vfs 虚拟路径,
+// 清单含该文件); 安装目录 shaders/ 子目录若存在必为用户自定义文件,
+// 卸载器一律不碰(DeleteInstallFiles/RemoveEmptyDirs 均无任何 shaders 条目)。
 static const wchar_t* kInstallFiles[]={
     // 仅安装程序提取的文件。fcc.json/language.json 等运行期自动生成文件
-    // (含用户配置)一律不删 — #1648: 禁止乱删非安装文件。
+    // (含用户配置)一律不删 — 禁止乱删非安装文件。
     L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",L"FccThumb.dll",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
     L"plugins\\fcc_webm_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc_download.lua",
     L"fpk\\res.fpk",
-    // #1797 A2: i18n 翻译外置(官方 6 语言 JSON)
+    // i18n 翻译外置(官方 6 语言 JSON)
     L"i18n\\zh_CN.json",L"i18n\\en_US.json",L"i18n\\ja_JP.json",
     L"i18n\\fr_FR.json",L"i18n\\de_DE.json",L"i18n\\es_ES.json",
 };
 
 // === Path helpers ===
-// #1648: AppDataDir 已移除 — 安装目录 = uninstall.exe 自身所在目录(DoUninstall 内取)
+// 安装目录 = uninstall.exe 自身所在目录(DoUninstall 内取)
 static std::wstring DesktopDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_DESKTOPDIRECTORY,0,0,p);return std::wstring(p);}
 static std::wstring StartMenuDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_PROGRAMS,0,0,p);return std::wstring(p)+L"\\fcc";}
 
@@ -77,7 +74,7 @@ static bool RunCmd(const std::wstring&exe,const std::wstring&params){
     WaitForSingleObject(pi.hProcess,120000);
     CloseHandle(pi.hProcess);CloseHandle(pi.hThread);return true;}
 
-// #1954: 定向终止持有 FccThumb.dll 的 dllhost.exe(缩略图 COM 代理; 注销
+// 定向终止持有 FccThumb.dll 的 dllhost.exe(缩略图 COM 代理; 注销
 // 后不立即卸载模块) → 否则步骤4删除失败残留。完整模块路径匹配, 不误伤
 // 其他 shell 扩展的 dllhost。
 static void KillDllhostHolding(const std::wstring&dllPath){
@@ -111,7 +108,7 @@ static void KillDllhostHolding(const std::wstring&dllPath){
     CloseHandle(snap);
 }
 
-// #1648/#7794: 定向杀【安装目录内】的 fcc.exe(完整路径匹配) —
+// 定向杀【安装目录内】的 fcc.exe(完整路径匹配) —
 // 禁止乱杀其他目录的 fcc.exe(可能是用户正在使用的另一份)。
 static void KillFccInDir(const std::wstring&dir){
     DWORD myPid=GetCurrentProcessId();
@@ -167,14 +164,12 @@ static void RmDirR(const std::wstring&d){
 }
 
 // Force-delete a single file with retries
-// #1786R3: t0 = 卸载时刻(100ns)。仅删除 mtime < t0 的文件 — 异步
-// cleanup(fcc_cleanup.exe)与紧随其后的重装并发时, 旧代码无脑删清单文件
-// 会误删刚装好的新文件(实测: shaders/softbody 被删 → 安装版运行
-// strlen(nullptr) 崩溃)。mtime >= t0 视为并发新装, 一律跳过。
+// t0 = 卸载时刻(100ns)。仅删除 mtime < t0 的文件 — 异步
+// cleanup(fcc_cleanup.exe)与紧随其后的重装并发时, 无脑删清单文件会误删
+// 刚装好的新文件。mtime >= t0 视为并发新装, 一律跳过。
 static void ForceDeleteFile(const std::wstring&path,ULONGLONG t0=0){
-    // #1786R3: 不存在的文件秒过 — 旧代码对不存在文件也盲跑 10×300ms
-    // 重试(cleanup pass2 全是不存在文件 → 58 个×3 秒≈3 分钟! cleanup 长期
-    // 滞留后台, 恰是"卸载后立即重装被误删"的竞争窗口放大器)。
+    // 不存在的文件秒过 — 对不存在文件盲跑 10×300ms 重试会让 cleanup
+    // 长期滞留后台(放大与重装的竞争窗口)。
     if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)return;
     if(t0){
         WIN32_FILE_ATTRIBUTE_DATA fa;
@@ -196,7 +191,7 @@ static void ForceDeleteFile(const std::wstring&path,ULONGLONG t0=0){
     MoveFileExW(path.c_str(),0,MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
-// === #1786R3: 动态安装清单 ===
+// === 动态安装清单 ===
 // 新版安装器在安装目录生成 uninstall_manifest.txt(UTF-8, 每行一个相对
 // 路径, 与安装包尾部文件表 100% 同步)。存在则优先按它删除(文件增删随
 // 安装包自动同步, 不再依赖内置清单手工维护); 不存在(旧版安装)回退
@@ -231,10 +226,9 @@ static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out){
 // Delete only the installed files from the manifest (user files are preserved).
 // skipUninstaller: uninstall.exe is locked while the uninstaller is still running
 // from it — skip it on the first pass; the --cleanup pass deletes it after exit.
-// #1786R3: manifest 优先; t0 时间戳防并发新装误删(见 ForceDeleteFile)。
-// #2020(风主): 安装版 shaders 已打包进 fpk/res.fpk(vfs 虚拟路径) — 卸载只
-// 删清单文件(含 fpk\res.fpk), **不碰安装目录 shaders/ 子目录**(可能存放
-// 用户自定义文件); 旧物理 shaders 时代条目已全部移除。
+// manifest 优先; t0 时间戳防并发新装误删(见 ForceDeleteFile)。
+// 安装版 shaders 已打包进 fpk/res.fpk(vfs 虚拟路径) — 卸载只删清单文件
+// (含 fpk\res.fpk), **不碰安装目录 shaders/ 子目录**(可能存放用户自定义文件)。
 static void DeleteInstallFiles(const std::wstring&dir,bool skipUninstaller=false,ULONGLONG t0=0){
     std::vector<std::wstring> files;
     if(!LoadManifest(dir,files)){
@@ -263,7 +257,7 @@ static bool IsDirEmpty(const std::wstring&d){
 
 // Remove leftover install subdirectories (plugins/lua) only when empty,
 // then the install root itself only when empty.
-// #2020(风主): shaders 子目录条目全部移除 — 安装版 shaders 已打包进
+// shaders 子目录条目全部不含 — 安装版 shaders 已打包进
 // fpk/res.fpk, 安装目录 shaders/ 若存在必为用户自定义文件, 卸载器不碰。
 // (.cache 由 RmDirR 在 DoUninstall 递归删除)
 static void RemoveEmptyDirs(const std::wstring&dir){
@@ -331,7 +325,7 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
     return false;
 }
 
-// #1894 P2 (docs/pay.md 4.1.3): 清理 HKCU\Software\fcc 但保留付费域数据 —
+// (docs/pay.md 4.1.3): 清理 HKCU\Software\fcc 但保留付费域数据 —
 // R1 = 值 "pay"(加密 PayState 副本, 卸载只经 fcc.exe --pay-uninstall-event 更新
 // 不删除, 保证重装计时继承/删除期不计费)。付费域子键(pay/pay_upd)同样保留;
 // 其余子键逐个 RegDeleteTreeW, 其余值(热键/关联迁移态等无付费语义)逐个删除。
@@ -365,14 +359,14 @@ static void CleanAppKeyKeepPay(){
 }
 
 // === Cleanup: running from %TEMP%, finish manifest deletion, self-delete on reboot ===
-// #1648: 去除最后的成功提示窗口 — 静默退出。
-// #1786R3: t0=卸载时刻下传 — cleanup 是异步 fire-and-forget, 与紧随其后的
+// 静默退出, 无成功提示窗口。
+// t0=卸载时刻下传 — cleanup 是异步 fire-and-forget, 与紧随其后的
 // 重装并发时只删 mtime<t0 的旧文件, 刚装好的新文件绝不动。
 static void DoCleanup(const std::wstring&dir,ULONGLONG t0){
     // Wait for uninstaller to fully exit and release all file locks
     Sleep(1000);
     // Second pass over the install manifest (uninstall.exe deletes itself in pass 1 → locked)
-    // #1786R3: t0=0(解析异常, 见 wWinMain)时放弃删除 — fail-safe, 绝不误删
+    // t0=0(解析异常, 见 wWinMain)时放弃删除 — fail-safe, 绝不误删
     if(t0)DeleteInstallFiles(dir,false,t0);
     // Drop install dirs only when empty (user files keep them alive on purpose)
     RemoveEmptyDirs(dir);
@@ -383,7 +377,7 @@ static void DoCleanup(const std::wstring&dir,ULONGLONG t0){
 }
 
 static bool DoUninstall(){
-    // #1648/#7795: 安装目录 = uninstall.exe 自身所在目录(支持自定义安装目录;
+    // 安装目录 = uninstall.exe 自身所在目录(支持自定义安装目录;
     // 控制面板卸载项的 UninstallString 即安装目录内 uninstall.exe)。
     wchar_t selfP[MAX_PATH];
     if(!GetModuleFileNameW(0,selfP,MAX_PATH))return false;
@@ -392,7 +386,7 @@ static bool DoUninstall(){
     if(lastSlash==std::wstring::npos)return false;
     dir.resize(lastSlash);
     std::wstring exe=dir+L"\\fcc.exe";
-    // #1786R3: 卸载时刻 T0 — 全部删除只针对 mtime<T0 的文件(防异步 cleanup
+    // 卸载时刻 T0 — 全部删除只针对 mtime<T0 的文件(防异步 cleanup
     // 与后续重装竞争误删刚装好的新文件, 详见 ForceDeleteFile)。
     ULONGLONG t0=0;{
         FILETIME ft;GetSystemTimeAsFileTime(&ft);
@@ -400,7 +394,7 @@ static bool DoUninstall(){
         t0=u.QuadPart;
     }
     // 0. Kill running fcc.exe in install dir first (incl. resident) so files can be deleted
-    //    (#7794: 只杀安装目录内的实例, 不碰其他目录的 fcc.exe)
+    //    (只杀安装目录内的实例, 不碰其他目录的 fcc.exe)
     bool wallpaperOn=ShouldRestoreDesktopWallpaper(dir);
     KillFccInDir(dir);
     // 0a. 付费计时卸载事件: fcc.exe 密文内核写 unl/counter 并同步三副本后退出
@@ -413,11 +407,11 @@ static bool DoUninstall(){
         wallpaperRestored=RunCmd(exe,L"--desktop-wallpaper-off");
         KillFccInDir(dir);
     }
-    (void)wallpaperRestored;  // #1648: .wallpaper 不再删除(只删安装文件+.cache)
+    (void)wallpaperRestored;  // .wallpaper 不删除(只删安装文件+.cache)
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
     KillFccInDir(dir); // unassociate may briefly spawn fcc.exe
-    // 1b. #1954: 反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
+    // 1b. 反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
     //     Win11 24H2 注册在 HKLM(需提升) → 以 runas 启动自身副本执行
     //     --thumb-ext-unregister(UAC 显示"风吹吹卸载程序", 副本内已提升
     //     调 regsvr32 /u, 无二次 UAC); 拒绝 UAC/失败 → 进程内
@@ -474,7 +468,7 @@ static bool DoUninstall(){
     }
     RemoveDirectoryW(sm.c_str());
     // 3. Delete registry entries (uninstall entry + app config: hotkey/assoc-migration state)
-    // #1894 P2 (docs/pay.md 4.1.3): R1 付费状态副本(HKCU\Software\fcc 值 "pay")
+    // (docs/pay.md 4.1.3): R1 付费状态副本(HKCU\Software\fcc 值 "pay")
     // 永不删除 — 删除会破坏重装计时继承(删除期不计费)。逐子键删除 +
     // 逐值删除但跳过 "pay" 值与 "pay"/"pay_upd" 子键(付费域键全部保留)。
     RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
@@ -483,14 +477,14 @@ static bool DoUninstall(){
     //    empty dirs handled by cleanup
     DeleteInstallFiles(dir,true,t0);
     // 4b. fcc-managed cache tree (no user data): pre-generated caches are
-    //     disposable → 递归删除 .cache。#1648: 禁止删除任何其他目录/文件。
+    //     disposable → 递归删除 .cache。禁止删除任何其他目录/文件。
     RmDirR(dir+L"\\.cache");
     // 5. Copy self to temp and launch cleanup from there
     wchar_t selfPath[MAX_PATH];GetModuleFileNameW(0,selfPath,MAX_PATH);
     wchar_t tmpDir[MAX_PATH];GetTempPathW(MAX_PATH,tmpDir);
     std::wstring tmpExe=std::wstring(tmpDir)+L"fcc_cleanup.exe";
     CopyFileW(selfPath,tmpExe.c_str(),FALSE);
-    // #1786R3: T0 以十六进制下传 cleanup(异步 pass 只删旧文件, 并发新装绝不动)
+    // T0 以十六进制下传 cleanup(异步 pass 只删旧文件, 并发新装绝不动)
     wchar_t t0buf[32];swprintf(t0buf,32,L"%016llx",(unsigned long long)t0);
     std::wstring cleanupCmd=L"\""+tmpExe+L"\" --cleanup \""+dir+L"\" "+t0buf;
     STARTUPINFOW si{};si.cb=sizeof(si);
@@ -503,7 +497,7 @@ static bool DoUninstall(){
 
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    // #1954: --thumb-ext-unregister "<dll>" — 提升副本模式(DoUninstall 内
+    // --thumb-ext-unregister "<dll>" — 提升副本模式(DoUninstall 内
     // 以 runas 启动自身, UAC 显示"风吹吹卸载程序"而非 regsvr32)。
     // 已提升, 直接调 regsvr32 /u(继承令牌, 无二次 UAC), 退出码=结果。
     if(wcsstr(cmd,L"--thumb-ext-unregister")){
@@ -537,10 +531,10 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         p+=9;while(*p==L' ')p++;
         std::wstring dir;
         if(*p==L'"'){p++;while(*p&&*p!=L'"')dir+=*p++;
-            if(*p==L'"')p++;   // #1786R3: 跳过闭引号 — 漏此步则 T0 解析停在 '"' 上, wcstoull 失败返 0 → 无保护模式误删并发新装文件(实测!)
+            if(*p==L'"')p++;   // 跳过闭引号 — 漏此步则 T0 解析失败返 0 → 无保护模式误删并发新装文件
         }
         else while(*p&&*p!=L' ')dir+=*p++;
-        // #1786R3: 可选十六进制 T0 参数(卸载时刻); 缺省/解析失败=0。
+        // 可选十六进制 T0 参数(卸载时刻); 缺省/解析失败=0。
         // fail-safe: T0 无效时【放弃删除】(只清空目录+自删) — cleanup 唯一
         // 调用方是本程序 DoUninstall(总是带 T0), t0=0 只可能是解析异常,
         // 宁可残留文件也绝不误删并发新装文件。
@@ -551,7 +545,7 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         return 0;
     }
     // --uninstall mode: show confirmation, do uninstall
-    // #1786R3: /S(-S) 静默卸载 — 对称安装器 /S 惯例; 自动化部署/无人值守
+    // /S(-S) 静默卸载 — 对称安装器 /S 惯例; 自动化部署/无人值守
     // 场景(无交互会话中 MessageBox 创建失败直接返回, 卸载永远无法执行)。
     bool silent=false;
     for(const wchar_t*q=cmd;q&&*q;q++){
@@ -566,7 +560,7 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
         DoUninstall();
         // NOTE: Do NOT show success MessageBox here!
         // The uninstaller process must exit ASAP so cleanup.exe can delete uninstall.exe.
-        // (#1648: cleanup 也不再弹窗 — 全程静默)
+        // (cleanup 也不弹窗 — 全程静默)
     }
     return 0;
 }

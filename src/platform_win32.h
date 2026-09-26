@@ -33,7 +33,7 @@ std::vector<std::string> getUtf8Argv();
 ///   （"允许多开"开启时速退新实例仅替换旧速退实例）
 /// killResident=true: 严格单实例 — 连驻留实例一并终止, 保留新的关闭老的
 ///   （"允许多开"未勾选时）。壁纸模式(fcc_desktop_mode/PID文件)、截屏进程、
-///   插件忙碌实例在任何模式下都受保护不受影响 (#8463)
+///   插件忙碌实例在任何模式下都受保护不受影响
 void killExistingInstance(bool killResident = false);
 
 /// 终止其他音乐模式 fcc.exe 进程（即使处于速退关闭(驻留)也终止）
@@ -77,25 +77,25 @@ void setResidentMode(bool enabled);
 /// 更新窗口交互区域 + 动态WS_EX_TRANSPARENT鼠标穿透
 void updateWindowHitRegion();
 
-/// 兼容旧调用. SetWindowRgn 已改到侧线程, 不再因该标记丢掉区域更新.
+/// 兼容旧调用. SetWindowRgn 在侧线程执行, 不因该标记丢掉区域更新.
 void setHitRgnDeferred(bool deferred);
 
-/// #1778 Z6b: gate解除后强制下一帧补设SetWindowRgn(清EqualRgn缓存防漏设)
+/// gate解除后强制下一帧补设SetWindowRgn(清EqualRgn缓存防漏设)
 void invalidateHitRegionCache();
 
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
-/// #1857: 图片隐藏模式恢复触发 — 在主窗口 WndProc 中调用。
+/// 图片隐藏模式恢复触发 — 在主窗口 WndProc 中调用。
 /// WM_ACTIVATE(激活)且图片隐藏 → 恢复显示(不消费消息)；
 /// WM_SYSCOMMAND(SC_MINIMIZE)且图片隐藏 → 恢复显示并拦截(任务栏已激活态
 /// 单击的切换语义, 不真最小化)。其余情况直接返回 false。
 /// 返回 true=消息已消费(勿再传 DefWindowProcW)。
 bool fccHiddenImageRestoreMsg(UINT msg, WPARAM wParam);
 
-// === #1855R3: 全屏粒子(发射位置=5)全穿透DComp overlay窗口 ===
+// === 全屏粒子(发射位置=5)全穿透DComp overlay窗口 ===
 // WS_EX_LAYERED+SLWA(255)|WS_EX_TRANSPARENT|NOREDIRECTIONBITMAP = 命中全穿透
-// (实验裁决: 单纯WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP无效, LAYERED是穿透
+// (注: 单纯WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP无效, LAYERED是穿透
 // 开关, 见platform_win32.cpp fsOvlCreate注释)+GPU呈现(零CPU拉伸)。
 // 鼠标吸引/驱离由GetCursorPos全局轮询驱动, 穿透与交互共存。
 // 像素呈现: dx11FsOverlayEnsure/Present (dx11_context.h)。

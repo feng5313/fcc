@@ -25,7 +25,7 @@
 #include <thread>
 #include <vector>
 
-// 付费源码位置：P3 起开发期明文直编 src/pay/（风主令 2026-09-13：上线前才
+// 付费源码位置：开发期明文直编 src/pay/（上线前才
 // seal 加密，FCC_PAY_SEAL 开关见 CMakeLists.txt / docs/pay.md §4.4.1）；
 // secrets/plaintext/ 保留为 seal 用明文主档。测试直编 src/pay 明文
 // （-DPAY_TESTS 暴露钩子，交付版不含）。

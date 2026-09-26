@@ -1,5 +1,5 @@
 // ============================================================================
-// debug_server.cpp — #1815 HTTP 远程调试服务实现 (WinSock2, 零第三方依赖)
+// debug_server.cpp — HTTP 远程调试服务实现 (WinSock2, 零第三方依赖)
 //
 // 设计要点:
 //   - HTTP/1.1 子集: 请求行 + 头部 + Content-Length body; 响应一律
@@ -31,7 +31,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "stb_image_write.h"   // #1839: /screenshot PNG编码(stbi_write_png_to_func)
+#include "stb_image_write.h"   // /screenshot PNG编码(stbi_write_png_to_func)
 
 #include "env.h"
 #include "fcc_rpc.h"
@@ -40,7 +40,7 @@
 #include "plugins/plugin_host.h"
 #include "viewer.h"
 
-// #1877(风主): model域渲染核心(实现在 model_rpc.cpp; /model_render与
+// model域渲染核心(实现在 model_rpc.cpp; /model_render与
 // rpc model.render 同一数据通路, 本端点直出PNG字节)
 namespace fccrpc {
 bool modelRenderRgba(const nlohmann::json& args, std::vector<uint8_t>& outRgba,
@@ -112,10 +112,9 @@ bool sendAll(SOCKET s, const char* data, size_t len) {
 
 void sendJson(SOCKET s, int httpStatus, const nlohmann::json& j,
               bool pretty = false) {
-    // #1877修复: dump全程异常装甲 — json含非法UTF-8(如LuaJIT错误消息截断
-    // 多字节字符)时 strict dump 抛 type_error 316, 之前直穿HTTP线程导致
-    // terminate→abort 杀死整个进程; 现降级为 replace 错误处理器重试。
-    // #1911: pretty=true → 2空格缩进(?pretty=1, 浏览器阅读友好); 缺省紧凑。
+    // dump全程异常装甲 — json含非法UTF-8(如LuaJIT错误消息截断多字节字符)时
+    // strict dump 抛 type_error 316, 统一降级为 replace 错误处理器重试。
+    // pretty=true → 2空格缩进(?pretty=1, 浏览器阅读友好); 缺省紧凑。
     std::string body;
     try {
         body = j.dump(pretty ? 2 : -1, ' ', false,
@@ -203,7 +202,7 @@ nlohmann::json handleLuaExec(const std::string& code, int timeoutMs) {
 }
 
 // ----------------------------------------------------------------------------
-// #1911(风主): /help — 所有接口+说明 (GET / 无参数默认返回本帮助)
+// /help — 所有接口+说明 (GET / 无参数默认返回本帮助)
 // 内容与 handleClient 路由、fccRpcDispatch 域一一对应; 端点/域增删时同步
 // 维护本表(单一事实来源, 防漂移)。
 // ----------------------------------------------------------------------------
@@ -404,8 +403,7 @@ void handleClient(SOCKET client) {
         query = target.substr(qpos + 1);
     }
     auto queryParam = [&query](const char* key) -> std::string {
-        // #1877修复: 旧实现裸find("h=")会被"path="等键的子串劫持(导致带path
-        // 的GET里 h/t 等参数永远失效); 现要求键必须位于开头或'&'之后
+        // 键匹配要求位于开头或'&'之后(裸find("h=")会被"path="等键子串劫持)
         std::string k = std::string(key) + "=";
         size_t p = 0;
         while ((p = query.find(k, p)) != std::string::npos) {
@@ -427,14 +425,14 @@ void handleClient(SOCKET client) {
              body.size());
 
     // ---- 路由 ----
-    // #1911(风主): /help — 所有接口+说明; GET / 无参数默认返回帮助。
+    // /help — 所有接口+说明; GET / 无参数默认返回帮助。
     // (浏览器/客户端零知识冷启动即可自发现全部能力)
     if (path == "/help" || (isGet && path == "/")) {
         sendJson(client, 200, buildHelpJson(),
                  queryParam("pretty") == "1");
         return;
     }
-    // #1826: UI动作编程调用 — GET /actions 列出全部可调用动作(内置keybind +
+    // UI动作编程调用 — GET /actions 列出全部可调用动作(内置keybind +
     // 插件注册); POST /action/<name> 同步触发(主线程执行完成后返回, 自动化
     // 测试友好)。动作语义=键盘keybind action, 覆盖所有模式所有UI功能。
     if (isGet && path == "/actions") {
@@ -469,10 +467,10 @@ void handleClient(SOCKET client) {
         sendJson(client, 200, h);
         return;
     }
-    // #1822(风主)/#1839: 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/
+    // 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/
     // 设置窗口), 不碰屏幕DC。**无坐标参数时默认=图片显示区域(viewer.imgRect
     // 精确矩形, 含纸片)**; 带x/y/w/h截任意区域; 返回PNG(默认, image/png)或
-    // ?fmt=bmp(24bpp兼容, R/B通道已修正)
+    // ?fmt=bmp(24bpp兼容)
     if (isGet && path == "/screenshot") {
         int x = atoi(queryParam("x").c_str());
         int y = atoi(queryParam("y").c_str());
@@ -517,7 +515,7 @@ void handleClient(SOCKET client) {
         }
         return;
     }
-    // #1873(风主): 全屏粒子(FS)层区域抓取 — FS渲染在独立全屏RT+DComp合成
+    // 全屏粒子(FS)层区域抓取 — FS渲染在独立全屏RT+DComp合成
     // 呈现, 不进主swapchain后备缓冲 → /screenshot 抓不到; 本端点直读FS渲染
     // 回读缓冲(最近一帧, seqlock快照)。参数语义与/screenshot一致(渲染分辨率
     // 像素; w/h=0→右/下满幅)。默认PNG; ?fmt=bmp 24bpp兼容。
@@ -562,7 +560,7 @@ void handleClient(SOCKET client) {
                  Env::instance().dumpJson(queryParam("prefix")));
         return;
     }
-    // #1877(风主): 单模型渲染 → PNG图片直出 — 与 rpc model.render 同一
+    // 单模型渲染 → PNG图片直出 — 与 rpc model.render 同一
     // 渲染核心(fbx单模型/全场景 或 粒子系统模型), 指定视角/光照。
     // GET /model_render?src=fbx&path=...&mesh=0&yaw=..&pitch=..&fov=..&w=..&h=..
     //     /model_render?src=particle&type=6&variant=2&light_roll=30
@@ -595,8 +593,8 @@ void handleClient(SOCKET client) {
                     args[k] = v;
             }
         }
-        // #1877修复: 渲染/编码全程异常装甲(客户端参数形态不可控, 任何未捕获
-        // 异常都会terminate整个进程 — fccRpcDispatch有try/catch而HTTP端点没有)
+        // 渲染/编码全程异常装甲(客户端参数形态不可控; fccRpcDispatch有
+        // try/catch而HTTP端点没有, 未捕获异常会terminate整个进程)
         std::vector<uint8_t> rgba;
         int w = 0, h = 0;
         bool hasAlpha = false;
@@ -635,7 +633,7 @@ void handleClient(SOCKET client) {
         }
         return;
     }
-    // #1873(风主): /restart — 重启本进程。默认按原命令行参数重启;
+    // /restart — 重启本进程。默认按原命令行参数重启;
     // ?args=<新参数串>(或 POST body JSON {"args":...} / 纯文本) 覆盖。
     // 实现: 写延迟启动bat(2s后start, 等旧进程释放端口/文件锁) →
     // CreateProcess cmd → 响应客户端 → g_viewer.shouldExit 走正常清理退出。
@@ -698,7 +696,7 @@ void handleClient(SOCKET client) {
         sendJson(client, 200, handleLuaExec(body, timeout));
         return;
     }
-    // #2027(风主): 报错信息直发端点 — 转发 ui.reload_error/reload_info。
+    // 报错信息直发端点 — 转发 ui.reload_error/reload_info。
     // body=原始错误文本(多行原样) 或 JSON{text,title,label,toast}; title/label/
     // toast 亦可走query参数。reportError线程安全(HTTP线程直接调用)。
     if (isPost && (path == "/reload_error" || path == "/reload_info")) {
@@ -741,7 +739,7 @@ void handleClient(SOCKET client) {
         return;
     }
     if ((isGet || isPost) && path.rfind("/rpc/", 0) == 0) {
-        // #1826: GET也放行(只读查询类op如 overlay.list/ui.actions 用GET更方便;
+        // GET也放行(只读查询类op如 overlay.list/ui.actions 用GET更方便;
         // 写操作仍建议POST)
         std::string rest = path.substr(5);
         size_t slash = rest.find('/');
@@ -768,10 +766,10 @@ void handleClient(SOCKET client) {
 void acceptLoop(int port) {
     sockaddr_in addr;
     addr.sin_family = AF_INET;
-    // #1815 需求: 远程lua调试和控制(--host <addr>跨机访问) → 绑定全部接口。
+    // 远程lua调试和控制(--host <addr>跨机访问) → 绑定全部接口。
     // 安全边界: 本服务仅在显式传 --debug-server 时启动, 属调试模式。
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    // #1984: 端口fallback — bind失败(被其它进程出站连接/占用)自动+1重试
+    // 端口fallback — bind失败(被其它进程出站连接/占用)自动+1重试
     // 共10个候选端口, 服务必须起来(调试会话不可因端口冲突而失去控制通道)。
     bool bound = false;
     for (int p = port; p < port + 10; ++p) {
@@ -825,13 +823,13 @@ void acceptLoop(int port) {
 } // namespace
 
 // ============================================================================
-// #1822(风主)/#1839: /screenshot — 渲染帧区域抓取(默认PNG; ?fmt=bmp兼容)
+// /screenshot — 渲染帧区域抓取(默认PNG; ?fmt=bmp兼容)
 // 只截取 fcc 自渲染内容(图片/粒子/面板/设置窗口全合成于DX11交换链后备缓冲),
 // 读自己的渲染产物而非屏幕DC → 不触碰机主桌面其他窗口。
 // 线程分工: 渲染(GX owner)线程只做 staging Map + BGRA→RGBA 像素转储(毫秒级);
 // PNG/BMP 压缩编码在 HTTP 连接线程执行, 不占渲染帧预算。
-// #1839修复: 交换链格式为 DXGI_FORMAT_B8G8R8A8_UNORM(内存字节序 B,G,R,A),
-// 旧代码按 RGBA 假设取通道致 R/B 互换(蓝天截图变黄天); 现按实际布局重排。
+// 交换链格式为 DXGI_FORMAT_B8G8R8A8_UNORM(内存字节序 B,G,R,A),
+// 取通道须按实际布局重排为 RGBA。
 // ============================================================================
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
@@ -851,7 +849,7 @@ struct SnapReq {
 };
 SnapReq g_snap;
 
-// ── #1839: RGBA → PNG(RGB 24bpp) 内存编码 ──────────────────────────────────
+// ── RGBA → PNG(RGB 24bpp) 内存编码 ─────────────────────────────────────────
 // stb_image_write 写到内存缓冲; alpha 不参与(后备缓冲alpha无语义, 文件更小)。
 bool encodePngFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
                        std::vector<uint8_t>* out) {
@@ -872,7 +870,7 @@ bool encodePngFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
     return !out->empty();
 }
 
-// ── #1839: RGBA → BMP 24bpp 内存编码(底行优先+行4字节对齐; 兼容旧用法) ──
+// ── RGBA → BMP 24bpp 内存编码(底行优先+行4字节对齐; 兼容旧用法) ──
 bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
                        std::vector<uint8_t>* out) {
     const int rowB = (w * 3 + 3) & ~3;
@@ -907,7 +905,7 @@ bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
 }
 } // namespace
 
-// ── #1873(风主): debug-server API 的进程内等价实现(HTTP端点与 lua fcc.* 共用) ──
+// ── debug-server API 的进程内等价实现(HTTP端点与 lua fcc.* 共用) ──
 // 重启进程: 默认按原命令行重放; newArgs 非空 = 绝对exe路径 + 新参数串。
 // 写延迟启动bat(2s后start, 等旧进程释放端口/文件锁) → CreateProcess →
 // g_viewer.shouldExit 走正常清理退出。返回 false 时 errMsg 填原因。
@@ -983,7 +981,7 @@ bool debugServerScreenshotToFile(const std::string& pathUtf8,
 }
 
 
-// ── #1873(风主): 全屏粒子(FS)层截图 — HTTP /fs_screenshot 与 RPC fs域共用 ──
+// ── 全屏粒子(FS)层截图 — HTTP /fs_screenshot 与 RPC fs域共用 ──
 // 数据源=main_dx11渲染worker的FS回读缓冲(seqlock快照, 预乘RGBA);
 // PNG/BMP编码在本(HTTP连接)线程。pathUtf8非空=写文件; 否则pngB64返回base64。
 bool debugServerFsScreenshot(const std::string& pathUtf8,
@@ -1118,7 +1116,6 @@ void debugServerCaptureFrameTick() {
     }
     // RGBA 紧凑转储(顶行优先)。后备缓冲=B8G8R8A8_UNORM: 内存字节序
     // [0]=B [1]=G [2]=R [3]=A → 重排为 RGBA。
-    // #1839修复: 旧代码按RGBA假设直写BMP致R/B互换(蓝天截成黄天)。
     std::vector<uint8_t> rgba((size_t)w * h * 4);
     for (int r = 0; r < h; r++) {
         const uint8_t* src = (const uint8_t*)mp.pData + (size_t)r * mp.RowPitch;

@@ -2,7 +2,7 @@
 // 烟花音效: vfs 读 res/sounds/firework/*.mp3, 首次播放前异步解码 PCM
 namespace particles {
 
-// 兼容旧调用: 仅触发异步初始化, 立即返回
+// 仅触发异步初始化, 立即返回
 bool initFireworkSfx();
 void shutdownFireworkSfx();
 

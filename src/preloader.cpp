@@ -4,15 +4,15 @@
 #include "preloader.h"
 #include "image_decoder.h"
 #include "image_list.h"
-#include "fcp_anim_player.h" // #7285: 动画fcp跳过预加载(播放器自管渐进解码)
+#include "fcp_anim_player.h" // 动画fcp跳过预加载(播放器自管渐进解码)
 #include "texture_cache.h"
 #include "gl_helpers.h"
 #include "viewer.h"
 #include "log.h"
 
 #include <algorithm>
-#include <chrono>  // #1797 B3: 字节快照节流
-#include <mutex>   // #1797 B3
+#include <chrono>  // 字节快照节流
+#include <mutex>
 
 // ============================================================================
 // 预加载器状态
@@ -41,16 +41,16 @@ static void preloaderWorker() {
 
         // 跳过视频文件 — 预加载器只处理图片
         if (ImageList::isVideoFile(utf8ToPath(path))) continue;
-        // 跳过动画fcp(#7272/#7285): 播放器loadAsync自己做渐进解码;
+        // 跳过动画fcp: 播放器loadAsync自己做渐进解码;
         // 预加载的静态首帧解码会与播放器抢CPU/IO, 拖慢首帧显示
         {
             auto dot = path.find_last_of('.');
             std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
             for (auto& c : ext) c = (char)tolower((unsigned char)c);
             if (ext == ".fcc" && FcpAnimPlayer::isAnimatedFile(path)) continue;
-            // #1813: FBX 3D 模型由 FbxPlayer 异步加载软渲染, 图片解码必失败
-            // (白耗线程 + 每次浏览 fbx 目录刷"解码失败"日志噪音)
-            // #1951: glb/glTF 同理(fastgltf 加载器)
+            // FBX 3D 模型由 FbxPlayer 异步加载软渲染, 图片解码必失败
+            // (白耗线程 + 每次浏览 fbx 目录刷"解码失败"日志噪音);
+            // glb/glTF 同理(fastgltf 加载器)
             if (ext == ".fbx" || ext == ".glb" || ext == ".gltf") continue;
         }
 
@@ -68,9 +68,8 @@ static void preloaderWorker() {
 
         // 预加载: 只解码到屏幕分辨率 (decodeFileQuick).
         // JPEG 走 DCT transform ~10ms/张, 所有邻居快速就绪 → 切图秒切.
-        // 全分辨率升级由 enqueueHiResUpgrade 在切图后按需触发 (放大看细节才需要).
-        // 之前用 decodeFileDownsampled(path, g_maxTextureSize) 全分辨率预加载,
-        // 大图 stb 解码 1-2 秒/张, 邻居来不及就绪 → 切图 miss → 卡顿.
+        // 全分辨率升级由 enqueueHiResUpgrade 在切图后按需触发 (放大看细节才需要;
+        // 全分辨率预加载大图 stb 解码 1-2 秒/张, 邻居来不及就绪 → 切图 miss → 卡顿).
         int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
         if (screenMax <= 0) screenMax = 1920;
         int quickDim = screenMax + screenMax / 4;  // 屏幕 1.25 倍
@@ -120,9 +119,9 @@ void stopPreloader() {
 void enqueuePreload(const std::string& path) {
     // 像素缓存已用满内存预算时不再堆积预读，避免预览滚动时解码队列无限涨。
     // 预算基于实际系统空闲内存（不再硬编码 512MB）。
-    // #1797 B3: 字节总量 100ms 节流快照 — 原每次调用锁内 O(n) 遍历求总字节;
-    // 滚动连发时(一次导航可触发多个邻居 enqueue)高频重复计算。准入判断是
-    // 启发式(还有 48 条上限 + evict 兜底), 无需逐次精确。
+    // 字节总量 100ms 节流快照 — 滚动连发时(一次导航可触发多个邻居
+    // enqueue)避免高频锁内 O(n) 遍历求总字节。准入判断是启发式
+    // (还有 48 条上限 + evict 兜底), 无需逐次精确。
     auto bytesNow = [] {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();

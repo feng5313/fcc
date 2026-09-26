@@ -3,7 +3,7 @@
 // ============================================================================
 #include "particle_system.h"
 #include "particle_textures.h"
-#include "particle_registry.h"   // #1873R3: 动态类型默认参数(registry快照)
+#include "particle_registry.h"   // 动态类型默认参数(registry快照)
 #include "firework_sfx.h"
 #include <algorithm>
 
@@ -11,7 +11,7 @@ namespace particles {
 
 // global instance
 ParticleSystem* g_particleSystem = nullptr;
-// #1855(风主#8589): 全屏粒子(发射位置=5)专用第二实例 — 见particle_system.h注释
+// 全屏粒子(发射位置=5)专用第二实例 — 见particle_system.h注释
 ParticleSystem* g_particleSystemFS = nullptr;
 
 bool initParticleSystem(int maxParticles) {
@@ -26,8 +26,8 @@ bool initParticleSystem(int maxParticles) {
     return true;
 }
 
-// #1855: 全屏粒子系统 — 主系统init成功后调用(GL上下文内)。
-// 容量131072: 全屏slot(鱼群≤300/天气数千)远小于主池, 控制显存(~16MB vs 128MB, #1940扩容后)。
+// 全屏粒子系统 — 主系统init成功后调用(GL上下文内)。
+// 容量131072: 全屏slot(鱼群≤300/天气数千)远小于主池, 控制显存(~16MB vs 128MB)。
 // 程序编译复用驱动盘缓存; 首帧phys JIT账在首个FS帧一次付清(约2s, 与
 // shader变更后重启同款既有行为)。
 bool initParticleSystemFS() {
@@ -48,7 +48,7 @@ void shutdownParticleSystem() {
         delete g_particleSystem;
         g_particleSystem = nullptr;
     }
-    if (g_particleSystemFS) {   // #1855
+    if (g_particleSystemFS) {
         g_particleSystemFS->shutdown();
         delete g_particleSystemFS;
         g_particleSystemFS = nullptr;
@@ -65,7 +65,7 @@ void shutdownParticleSystem() {
 // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) (shader中计算)
 // ============================================================================
 TypeParams getDefaultParams(ParticleType type) {
-    // #1873R3: 动态类型(id≥Count) → registry注册快照(register_type克隆源)
+    // 动态类型(id≥Count) → registry注册快照(register_type克隆源)
     if ((int)type >= (int)ParticleType::Count) {
         const TypeMeta* m = ParticleRegistry::instance().getTypeMeta((int)type);
         return m ? m->defaults.params : TypeParams{};
@@ -73,7 +73,7 @@ TypeParams getDefaultParams(ParticleType type) {
     TypeParams p;  // gravity默认9.8, 无需设置
     switch (type) {
         case ParticleType::Leaf:
-            // #7847: 回写fcc.jpg落叶柳叶实测参数 (所有落叶/花瓣/纸片统一)
+            // 落叶柳叶实测参数 (所有落叶/花瓣/纸片统一)
             p.windFactor = 0.32f;
             p.sizeBase = 22.5f;
             p.sizeVariance = 4.8f;
@@ -86,7 +86,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LEAF_BASE;
             break;
         case ParticleType::Petal:
-            // #7847: 同落叶
+            // 同落叶
             p.windFactor = 0.32f;
             p.sizeBase = 22.5f;
             p.sizeVariance = 4.0f;
@@ -111,7 +111,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_DAND_BASE;
             break;
         case ParticleType::Paper:
-            // #7847: 同落叶
+            // 同落叶
             p.windFactor = 0.32f;
             p.sizeBase = 22.5f;
             p.sizeVariance = 6.0f;
@@ -127,7 +127,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 0.5f;
             p.sizeBase = 8.0f;
             p.sizeVariance = 3.0f;
-            // #1674: 火星默认寿命3秒 (原2.0)
+            // 火星默认寿命3秒
             p.lifeBase = 3.0f;
             p.lifeVariance = 1.0f;
             p.speedBase = 150.0f;
@@ -136,12 +136,12 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SPARK_BASE;
             break;
         case ParticleType::Bird:
-            // #1679: 飞鸟 (原萤火虫槽位) — 3D mesh + 目标驱动飞行 + 鸟群编队
+            // 飞鸟 — 3D mesh + 目标驱动飞行 + 鸟群编队
             p.windFactor = 0.35f;
             p.sizeBase = 18.0f;       // 翅展像素基准 (per-species体型在VS/CS按variant调整)
             p.sizeVariance = 4.0f;
-            p.lifeBase = 30.0f;       // #1749R3: 顶格30=无限寿命(cs_emit写1e5) → 默认鸟群常驻
-            p.lifeVariance = 0.0f;    // #1749R3: 10→0 — 方差会跨29.9无限边界造成生死混合;
+            p.lifeBase = 30.0f;       // 顶格30=无限寿命(cs_emit写1e5) → 默认鸟群常驻
+            p.lifeVariance = 0.0f;    // 归零 — 方差会跨29.9无限边界造成生死混合;
                                       // 有限寿命的错峰(±15%)由cs_emit鸟分支rnd提供
             p.speedBase = 120.0f;
             p.speedVariance = 40.0f;
@@ -151,17 +151,17 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FLY_BASE;
             break;
         case ParticleType::Snow:
-            // R10f(A4风主#8039"鱼不应该被风力影响"): 1.5→0 — 水下鱼不受面板风,
-            // 游动完全由专用游泳块驱动(CS侧type==6u也硬清windFactor双保险)
+            // 水下鱼不受面板风, 游动完全由专用游泳块驱动
+            // (CS侧type==6u也硬清windFactor双保险)
             p.windFactor = 0.0f;
-            // #1699R6 (风主#8039): 参数大小默认10 — 各鱼种在此基础上按现实比例
+            // 参数大小默认10 — 各鱼种在此基础上按现实比例
             // 缩放(VS sizeMul=全长归一化: 小杂鱼0.49L~鲨鱼1.54L, 符合真实体型差)
             p.sizeBase = 10.0f;
             p.sizeVariance = 3.0f;    // ±30%: 同种鱼也有现实大小差
-            // #1799(风主#8412): 鱼群默认寿命15→30 — 顶格30=无限寿命(cs_emit
-            // 通用规则写1e5≈27.7h, 同鸟#1749R3/昆虫#1752先例) → 鱼群默认常驻。
-            // cs_emit lifeExact(#1752)对鱼群(t6)已不消费方差, 归零为防御性自洽
-            // (防未来lifeExact规则变更时跨29.9无限边界生死混合, 参照鸟/昆虫同款)。
+            // 鱼群默认寿命顶格30=无限寿命(cs_emit
+            // 通用规则写1e5≈27.7h) → 鱼群默认常驻。
+            // cs_emit lifeExact对鱼群(t6)不消费方差, 归零为防御性自洽
+            // (防未来lifeExact规则变更时跨29.9无限边界生死混合)。
             p.lifeBase = 30.0f;
             p.lifeVariance = 0.0f;
             p.speedBase = 10.0f;
@@ -184,12 +184,12 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Hail:
-            // #1699R6g(风主: 参照树叶风力): 雪雹家族默认风感度 0.12→0.8 —
-            // 雪flake是最轻粒子(mass0.1), 满档风力应横扫全屏; 滑条可再调
+            // 雪雹家族默认风感度0.8 — 雪flake是最轻粒子(mass0.1),
+            // 满档风力应横扫全屏; 滑条可再调
             p.windFactor = 0.8f;
-            p.sizeBase = 10.0f;   // 缩小80% (原48)
+            p.sizeBase = 10.0f;
             p.sizeVariance = 3.0f;
-            // #1699R6h(风主): 雪花默认寿命10s (cs_emit对hv4-9冰雹/陨石钳2.8s防堆积)
+            // 雪花默认寿命10s (cs_emit对hv4-9冰雹/陨石钳2.8s防堆积)
             p.lifeBase = 10.0f;
             p.lifeVariance = 2.0f;
             p.speedBase = 1600.0f; // 用户指定默认基准
@@ -249,13 +249,13 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_STEAM_BASE;
             break;
         case ParticleType::Smoke:
-            // v58 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
+            // 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
             p.windFactor = 0.35f;
-            p.sizeBase = 300.0f; // v58: 恢复300
+            p.sizeBase = 300.0f;
             p.sizeVariance = 0.0f;
             p.lifeBase = 8.0f;   // 长寿命: 慢升腾+扩散全程可见
             p.lifeVariance = 2.0f;
-            p.speedBase = 1.0f;  // v58: 发射速度默认1; 升速由「升腾速度」滑条控制
+            p.speedBase = 1.0f;  // 发射速度默认1; 升速由「升腾速度」滑条控制
             p.speedVariance = 0.5f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.12f;
@@ -286,11 +286,11 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Insect:
             p.windFactor = 0.35f;     // 类似萤火虫
-            p.sizeBase = 8.0f;        // #1674: 昆虫默认大小8 (原20)
+            p.sizeBase = 8.0f;        // 昆虫默认大小8
             p.sizeVariance = 6.0f;
-            p.lifeBase = 30.0f;       // #1752: 顶格30=无限寿命(cs_emit写1e5) → 默认常驻
-            p.lifeVariance = 0.0f;    // #1752(风主#8295): 寿命禁止随机 — 方差跨29.9无限
-                                       // 寿命边界生死混合(参照鸟#1749R3同款处理)
+            p.lifeBase = 30.0f;       // 顶格30=无限寿命(cs_emit写1e5) → 默认常驻
+            p.lifeVariance = 0.0f;    // 寿命禁止随机 — 方差跨29.9无限
+                                       // 寿命边界生死混合(与鸟同款处理)
             p.speedBase = 80.0f;
             p.speedVariance = 40.0f;
             p.rotationSpeed = 0.0f;
@@ -309,21 +309,21 @@ TypeParams getDefaultParams(ParticleType type) {
 // 负值 = 上升浮力 (火焰/蒸汽/烟雾, |mass|越大上升越快)
 // 零   = 漂浮 (蒲公英/萤火虫, 无重力)
 float getDefaultMass(ParticleType type) {
-    // #1873R3: 动态类型 → registry注册快照
+    // 动态类型 → registry注册快照
     if ((int)type >= (int)ParticleType::Count) {
         const TypeMeta* m = ParticleRegistry::instance().getTypeMeta((int)type);
         return m ? m->defaults.mass : 1.0f;
     }
     switch (type) {
-        case ParticleType::Leaf:      return 1.6f;   // #7847: 落叶柳叶实测
-        case ParticleType::Petal:     return 1.6f;   // #7847: 同落叶
+        case ParticleType::Leaf:      return 1.6f;   // 落叶柳叶实测
+        case ParticleType::Petal:     return 1.6f;   // 同落叶
         case ParticleType::Dandelion: return 0.0f;   // 漂浮
-        case ParticleType::Paper:     return 1.6f;   // #7847: 同落叶
-        case ParticleType::Spark:     return -1.0f;  // #1674: 火星默认质量-1 (上升浮力)
+        case ParticleType::Paper:     return 1.6f;   // 同落叶
+        case ParticleType::Spark:     return -1.0f;  // 火星默认质量-1 (上升浮力)
         case ParticleType::Bird:      return 0.0f;   // 漂浮飞行 (同昆虫, 重力由飞行物理接管)
         case ParticleType::Snow:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;
-        case ParticleType::Hail:      return 0.1f;  // #1699R6g(风主指定): 雪花默认质量0.1
+        case ParticleType::Hail:      return 0.1f;  // 雪花默认质量0.1
                                                     // (极轻随风; 家族默认=首变体flake hv0-3。
                                                     //  GPU cs_physics按hv分化: flake0.1/冰雹3/陨石10)
         case ParticleType::Lightning: return 1.0f;
@@ -339,7 +339,7 @@ float getDefaultMass(ParticleType type) {
 }
 
 // ============================================================================
-// #1815: Env 单例访问器 (env.cpp 弱包含 — 此处拥有完整头, 判空安全)
+// Env 单例访问器 (env.cpp 弱包含 — 此处拥有完整头, 判空安全)
 // ============================================================================
 bool envParticleReady() {
     return g_particleSystem && g_particleSystem->isReady();
@@ -358,7 +358,7 @@ int envParticleAtlasCount() {
 }
 
 // ============================================================================
-// #1964: uMouse鼠标状态调试覆盖 — 状态定义(见particle_system.h注释)
+// uMouse鼠标状态调试覆盖 — 状态定义(见particle_system.h注释)
 // ============================================================================
 static std::mutex s_mouseDbgMtx;
 static MouseDebugOverride s_mouseDbg;

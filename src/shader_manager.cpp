@@ -1,9 +1,9 @@
 // ============================================================================
-// shader_manager — 实现 (#1632)
+// shader_manager — 实现
 // ============================================================================
 #include "shader_manager.h"
 #include "log.h"
-#include "self_installer.h"  // #1637: 安装程序版 shader 根目录钩子
+#include "self_installer.h"  // 安装程序版 shader 根目录钩子
 #include "fpk.h"
 #include "cache_paths.h"
 
@@ -49,21 +49,21 @@ struct ShaderEntry {
     int64_t size = -1;        // 上次 stat 的 size
     bool loaded = false;      // 是否已成功读盘
     bool dirty = false;       // poll 检测到变化待重建
-    // #1822 Lua 注入拼接缓存: 签名=(injectGenApplied, contentGenApplied)
+    // Lua 注入拼接缓存: 签名=(injectGenApplied, contentGenApplied)
     // 任一变化 → getSource 时重新扫描标记行并拼接
     std::string injected;     // 拼接后内容 (无标记文件=空)
     unsigned injectGenApplied = 0;
     unsigned contentGenApplied = 0;
     bool injectScanned = false;   // 已确认无标记行 (避免每 getSource 全文扫描)
-    bool injectDirty = false;     // 注入变化待重建 (#1822: 独立于文件 mtime)
-    // #8857: 本轮待报事件的内容变化文件 (pollEvents收集后清除)
+    bool injectDirty = false;     // 注入变化待重建 (独立于文件 mtime)
+    // 本轮待报事件的内容变化文件 (pollEvents收集后清除)
     bool contentChanged = false;
-    // #1960: last-good 服役标记 — serveLastGood(true) 期间本 entry 的
-    // content 被快照内容覆盖(驱动GLCache必热的旧版); disengage 时重读
+    // last-good 服役标记 — serveLastGood(true) 期间本 entry 的
+    // content 被快照内容覆盖(驱动GLCache必热); disengage 时重读
     // 真实源码并标 dirty 走热重载后台换装。mtime/size 始终记录真实文件
     // → 服役期 detectLocked 不会误派发。
     bool servedStale = false;
-    // #include 依赖 (#1797 common库): 展开时引用的文件 (含递归), 热重载需检测
+    // #include 依赖 (common库): 展开时引用的文件 (含递归), 热重载需检测
     struct Dep {
         std::string relPath;
         std::string fsPath;
@@ -84,53 +84,53 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
-// #2020(AAA架构): GL粒子域前缀(res/shaders 下) — LKG快照过滤/注入snippet
-// 目录的单一事实源(顶层 glsl/ RHI 分层后原 "particle/" 硬编码统一于此)。
+// GL粒子域前缀(res/shaders 下) — LKG快照过滤/注入snippet
+// 目录的单一事实源。
 static const char kParticleDirPrefix[] = "glsl/particle/";
-// #1960: last-good 快照服役开关 (g_mutex 保护) — true 期间 GL粒子域源码
+// last-good 快照服役开关 (g_mutex 保护) — true 期间 GL粒子域源码
 // 加载后用快照内容覆盖(见 reloadEntryLocked)。
 bool g_serveLastGood = false;
 std::atomic<unsigned> g_version{0};
 int g_reloadCount = 0;
 double g_lastPollTime = 0.0;
-// #8857: pollEvents 去抖/冷却状态 (g_mutex 保护)
+// pollEvents 去抖/冷却状态 (g_mutex 保护)
 double g_evtQuietUntil = 0.0;      // 变化静默窗口截止 (每次新变化顺延)
 double g_evtCooldownUntil = 0.0;   // 触发后冷却截止 (10s, 期间新变化保持dirty)
 double g_evtLastPoll = 0.0;        // pollEvents 独立节流 (250ms)
 unsigned g_evtLastInjectGen = 0;   // 上轮观察到的注入代数 (前进=新活动顺延静默窗)
 
-// #1822 Lua 注入表: hook名 → GLSL/HLSL 代码 (整行替换源文件中的
+// Lua 注入表: hook名 → GLSL/HLSL 代码 (整行替换源文件中的
 // "@LUA_INJECT:hook" 标记行; 未注册 hook 保留标记行=无害注释)
-// #8884: 多属主注入 — hook → (owner id → 代码)。各扩展/脚本独立槽位,
+// 多属主注入 — hook → (owner id → 代码)。各扩展/脚本独立槽位,
 // 拼接按 owner 名字典序(确定性; 各注入体自身按 type/变体守卫作用域,
 // papers(type3)与鱼缸(动态type)同hook并存语义安全)。空id ""=legacy单槽。
 std::map<std::string, std::map<std::string, std::string>> g_injects;
 unsigned g_injectGen = 0;                       // 注入代数 (每次实际变化 +1)
-unsigned g_inflightInjectGen = 0;               // #1822: 已投递待编译的注入代数
+unsigned g_inflightInjectGen = 0;               // 已投递待编译的注入代数
                                                 // (pollHotReload投递回调前置位;
                                                 // clearInjectDirtyIfUnchanged对账后清)
-std::string g_injectsJson;                      // 诊断快照 (#1940R7b起每次调用重建: inflightGen须实时)
+std::string g_injectsJson;                      // 诊断快照 (每次调用重建: inflightGen须实时)
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
 unsigned g_fpkGenSeen = 0;                      // 上次 detect 见到的 fpk 映射代数
-// #1939(R4) base-first: 抑制期注入拼接按"无注入"处理 — initParticleUI
+// base-first: 抑制期注入拼接按"无注入"处理 — initParticleUI
 // 编出的基础版程序源指纹恒定(不随lua注入内容漂移), NV驱动GLCache恒热
 // (~35ms/程序), lua注入冷编译(5~10s/程序)移到热重载后台线程adopt换装。
 static std::atomic<bool> g_injectSuppressed{false};
 static const char kInjectTag[] = "@LUA_INJECT:";
-// #1873R4: 形如标记但尾部有其它内容(如注释散文)的行 → 拒绝注入 + 报警去重。
+// 形如标记但尾部有其它内容(如注释散文)的行 → 拒绝注入 + 报警去重。
 // key=relPath, value=上次报警的行内容 (同行不重复刷日志)
 std::map<std::string, std::string> g_markerWarned;
-// #1873R4: 诊断 — 已被真标记行接线的 hook 名 (供 getLuaInjectsJson 报告"未接线")
+// 诊断 — 已被真标记行接线的 hook 名 (供 getLuaInjectsJson 报告"未接线")
 std::set<std::string> g_markerMatched;
 
-// ---------------------------------------------------------------- #1822 注入标记判定
+// ---------------------------------------------------------------- 注入标记判定
 // shader_manager.h 的契约: 标记行=**整行**, 形如 `// @LUA_INJECT:hookName`。
-// #1873R4 加固: 旧实现用 `line.find(kInjectTag)` 行内查找, 于是**注释里提到的
+// 严禁用 `line.find(kInjectTag)` 行内子串查找 — **注释里提到的
 // 标记字面**(如 `// @LUA_INJECT:vs_type_deform 置位(可选...)` 这类说明文字)
-// 会被当成真标记优先命中 → 注入代码被插到该行位置(main() 之外/声明区) →
+// 会被当成真标记 → 注入代码被插到错误位置(main() 之外/声明区) →
 // 局部变量全 undefined → **整个 mesh program 编译失败**(而"编译失败保留旧
-// program"机制让画面只静默不变, 极难排查 — #1873已踩坑)。
-// 新判定(严格化, 与文档契约一致):
+// program"机制让画面只静默不变, 极难排查)。
+// 判定规则(严格化, 与文档契约一致):
 //   ① 行首(跳过空白)必须是 "//"; ② 其后(跳过空白)紧跟 kInjectTag;
 //   ③ hook 名之后**只允许空白**(整行就是标记, 不得有散文尾巴);
 //   ④ hook 名非空。
@@ -156,7 +156,7 @@ static bool matchInjectMarker(const std::string& line, std::string* hookOut,
     return true;
 }
 
-// ---------------------------------------------------------------- #1822 注入拼接
+// ---------------------------------------------------------------- 注入拼接
 // 扫描 entry.content 中的 "@LUA_INJECT:hook" 标记行, 整行替换为注册代码,
 // 结果缓存进 e.injected。签名=(g_injectGen, g_contentGen) — 文件热重载或
 // 注入更新任一变化都会重新拼接; 无标记行文件记 injectScanned 零后续开销。
@@ -169,7 +169,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
     e.contentGenApplied = g_contentGen;
     e.injected.clear();
     e.injectScanned = false;
-    // #1939(R4) base-first: 抑制期按无注入拼接(基础版指纹恒定, 驱动缓存恒热)
+    // base-first: 抑制期按无注入拼接(基础版指纹恒定, 驱动缓存恒热)
     if (g_injects.empty() ||
         g_injectSuppressed.load(std::memory_order_relaxed))
         return;
@@ -181,7 +181,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
     out.reserve(e.content.size() + 1024);
     size_t pos = 0;
     bool lastNl = true;
-    // #1958(风主"报错要报真实行号"): 跟踪 GLSL 预处理器行号状态(#line 指令
+    // 跟踪 GLSL 预处理器行号状态(#line 指令
     // 改写驱动行号), 注入体替换标记行后插 "#line <标记行+1>" 恢复主文件行号
     // → 驱动 infoLog 报回源文件真实行号(注入体自身错误报注入体行号, 由
     // 前置 "#line 1" 起算)。curLine=当前源行的呈现行号(驱动视角)。
@@ -191,7 +191,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
         if (eol == std::string::npos) eol = e.content.size();
         std::string line = e.content.substr(pos, eol - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        // #1958: 解析本行是否为 "#line N" 指令(允许前导/#后空白), 是则
+        // 解析本行是否为 "#line N" 指令(允许前导/#后空白), 是则
         // 本行输出后驱动行号状态改为 N, 否则 +1。
         bool isLineDir = false;
         int directiveLine = 0;
@@ -216,7 +216,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
                 }
             }
         }
-        // #1873R4: 严格标记判定(见 matchInjectMarker) — 拒绝"注释里的标记字面"
+        // 严格标记判定(见 matchInjectMarker) — 拒绝"注释里的标记字面"
         std::string hook;
         bool malformed = false;
         bool isMarker = matchInjectMarker(line, &hook, &malformed);
@@ -235,8 +235,8 @@ static void applyInjectsLocked(ShaderEntry& e) {
         if (isMarker) {
             auto it = g_injects.find(hook);
             if (it != g_injects.end()) {
-                // #8884: 多属主按 owner 名字典序拼接 (确定性; 单属主与旧版
-                // 字节一致)。空串槽跳过。
+                // 多属主按 owner 名字典序拼接 (确定性)。
+                // 空串槽跳过。
                 for (const auto& ov : it->second) {
                     if (ov.second.empty()) continue;
                     if (!lastNl) out += '\n';
@@ -244,7 +244,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
                     out += ov.second;           // 标记行 → 注入代码
                     lastNl = ov.second.back() == '\n';
                     if (!lastNl) { out += '\n'; lastNl = true; }
-                    // #1958: 标记行(呈现行号curLine)被注入体替换, 其后主文件
+                    // 标记行(呈现行号curLine)被注入体替换, 其后主文件
                     // 行恢复为 curLine+1 — 无此指令则后续报错行号全部偏移。
                     out += "#line " + std::to_string(curLine + 1) + "\n";
                 }
@@ -253,7 +253,7 @@ static void applyInjectsLocked(ShaderEntry& e) {
                 out += line;            // hook 未注册: 保留原标记行(注释)
                 lastNl = false;
             }
-            g_markerMatched.insert(hook);   // #1873R4: 诊断 — 该 hook 已接线
+            g_markerMatched.insert(hook);   // 诊断 — 该 hook 已接线
             e.injectScanned = true;
             curLine += 1;   // 标记行占一行
         } else {
@@ -308,10 +308,10 @@ static void normalizeSlashes(std::string& s) {
         if (c == '\\') c = '/';
 }
 
-// 定位 shader 根目录。优先级: #1637 安装程序版尾部提取目录 →
+// 定位 shader 根目录。优先级: 安装程序版尾部提取目录 →
 // exe\shaders (安装/POST_BUILD) → exe\..\..\res\shaders (dev) → res\shaders (cwd)
 static std::string locateRoot() {
-    // #1637: 安装程序版 — 从 exe 尾部文件表提取 shaders/** 到临时目录
+    // 安装程序版 — 从 exe 尾部文件表提取 shaders/** 到临时目录
     {
         std::string hooked = selfinst::hookShaderRoot();
         if (!hooked.empty() && dirExists(hooked)) return hooked;
@@ -319,15 +319,13 @@ static std::string locateRoot() {
     std::string exe = exeDirUtf8();
     if (!exe.empty()) {
         normalizeSlashes(exe);
-        // #1778(风主"exe直接识别项目res, 复制个屁"): 开发树项目res**优先**
-        // — 旧 exe/shaders 优先=改项目res不生效需手动复制到build; 现项目
-        // res(若有)直接生效+热重载; 安装版无项目res回退exe/shaders不受影响
-        // #1786修复: 旧推导在 build/Release (VS两级布局)下错位一级 —
-        // exe=.../build/Release → 旧c2=rootDir/res 即 .../res (多退一级),
-        // c2b=build/../res 同错 → 项目res从未命中, 开发树一直读exe旁陈旧
-        // shaders副本(改项目res不生效, e2e全测旧shader)。改逐级向上探测
-        // <ancestor>/res/shaders (≤4级, 覆盖 build/Release、build/RelWithDebInfo、
-        // build、自定义多级), 安装版(各级无项目res)自然回退exe/shaders。
+        // 开发树项目res**优先** — 项目 res(若有)直接生效+热重载;
+        // 安装版无项目res回退exe/shaders不受影响。
+        // 逐级向上探测 <ancestor>/res/shaders (≤4级, 覆盖 build/Release、
+        // build/RelWithDebInfo、build、自定义多级布局; 若只退固定一级,
+        // VS 两级布局 build/Release 下会错位 — 项目res永不命中, 开发树
+        // 一直读exe旁陈旧shaders副本), 安装版(各级无项目res)自然回退
+        // exe/shaders。
         {
             std::string dir = exe;
             for (int up = 0; up < 4 && !dir.empty(); up++) {
@@ -429,7 +427,7 @@ static double nowSec() {
 #endif
 }
 
-// ------------------------------------------------ #1960: last-good 快照 IO
+// ------------------------------------------------ last-good 快照 IO
 // 快照目录: <cache>/shader_lkg/<relPath 同构镜像> (与 GL shader cache
 // 同级 .cache 下, 随构建产物生命周期, 不污染仓库)。
 // 写入采用 整集→tmp目录→换名 原子替换(防半新半旧混合集被下次启动服役 —
@@ -531,7 +529,7 @@ static void initLocked() {
     dbgPrint("[shaderMgr] root=%s\n", g_root.empty() ? "<NOT FOUND>" : g_root.c_str());
 }
 
-// ------------------------------------------------ #include 预处理展开 (#1797)
+// ------------------------------------------------ #include 预处理展开
 // GLSL/HLSL 均无跨文件函数库 → common/ 公共库由本管理器在加载时文本展开。
 // 语法: 行首 #include "rel/path.glsl" — 路径相对 shader 根 (res/shaders)。
 // 展开插入 #line 指令保编译错误行号可读 (include 内容从1计, 结束后恢复主文件行号)。
@@ -681,8 +679,8 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     e.mtime = mt;
     e.size = sz;
     e.loaded = true;
-    g_contentGen++;   // #1822: 内容代数++ → 各 entry 注入拼接缓存失效重拼
-    // #1960: last-good 服役 — engage 期间粒子源码以快照内容覆盖(mtime/size
+    g_contentGen++;   // 内容代数++ → 各 entry 注入拼接缓存失效重拼
+    // last-good 服役 — engage 期间粒子源码以快照内容覆盖(mtime/size
     // 保持真实文件值 → 服役期 detectLocked 不误派发); disengage 时由
     // serveLastGood(false) 重读真实源码。仅 GL粒子域前缀(其余组走正常
     // 路径, DX11侧D3DCompile毫秒级无此需求)。快照存的是展开#include后的
@@ -733,7 +731,7 @@ const char* getSource(const char* relPath, const char* group) {
     if (!e.loaded) {
         if (!reloadEntryLocked(e)) return nullptr;
     }
-    // #1822: 应用 Lua 注入标记行替换 (无标记文件零开销 — 拼接缓存签名命中)
+    // 应用 Lua 注入标记行替换 (无标记文件零开销 — 拼接缓存签名命中)
     applyInjectsLocked(e);
     return e.injected.empty() ? e.content.c_str() : e.injected.c_str();
 }
@@ -748,7 +746,7 @@ void registerGroup(const char* name, RebuildFn fn, void* userdata) {
     g_groups[name] = g;
 }
 
-// #8857: 线程安全源码拷贝 — 与 getSource 同逻辑但锁内复制内容串。
+// 线程安全源码拷贝 — 与 getSource 同逻辑但锁内复制内容串。
 // 后台编译线程用: getSource 返回的指针在并发热重载(std::move 重载 entry
 // 内容)时悬挂, 拷贝后编译期间无生命周期问题。
 bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
@@ -778,7 +776,7 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
     return true;
 }
 
-// #1984(LKG收敛): base 形态拷贝 — e.content 原样(不拼接注入), 供 base 程序
+// base 形态拷贝 — e.content 原样(不拼接注入), 供 base 程序
 // 集预编译。文件属粒子组(调用点已知), group 参数省去。
 bool getSourceCopyBase(const char* relPath, std::string& out) {
     if (!relPath || !*relPath) return false;
@@ -806,7 +804,7 @@ bool getSourceCopyBase(const char* relPath, std::string& out) {
     return true;
 }
 
-// ---- #8857: 共享检测 (g_mutex 持有) — stat比对/重读/标记dirty ----------
+// ---- 共享检测 (g_mutex 持有) — stat比对/重读/标记dirty ----------
 // pendingActivity: 存在待处理变化(本轮新检出 dirty 或遗留 dirty/injectDirty);
 // fileActivity: 本轮检出了实际内容变化(新活动, 用于事件侧静默窗顺延)。
 static bool detectLocked(bool* fileActivity) {
@@ -823,7 +821,7 @@ static bool detectLocked(bool* fileActivity) {
         int64_t sz;
         if (!statFile(e.fsPath, mt, sz)) continue;   // 暂时不可读: 不处理
         bool changed = (mt != e.mtime || sz != e.size);
-        // #include 依赖检测: 任一 common 文件变化 → 重新展开 (#1797)
+        // #include 依赖检测: 任一 common 文件变化 → 重新展开
         if (!changed) {
             for (auto& d : e.deps) {
                 uint64_t dmt; int64_t dsz;
@@ -843,7 +841,7 @@ static bool detectLocked(bool* fileActivity) {
             }
             if (e.content != old) {
                 e.dirty = true;
-                e.contentChanged = true;      // #8857: 事件侧文件名收集
+                e.contentChanged = true;      // 事件侧文件名收集
                 anyDirty = true;
                 if (fileActivity) *fileActivity = true;
                 dbgPrint("[shaderMgr] RELOAD %s (group=%s)\n",
@@ -853,7 +851,7 @@ static bool detectLocked(bool* fileActivity) {
         }
     }
     if (!anyDirty) {
-        // #1822: Lua 注入变化 (独立于文件 mtime) — 含变更 hook 标记行的
+        // Lua 注入变化 (独立于文件 mtime) — 含变更 hook 标记行的
         // entries 视为 dirty, 与文件热重载同管线收组重建
         for (auto& kv : g_entries) {
             if (kv.second.dirty || kv.second.injectDirty) { anyDirty = true; break; }
@@ -862,7 +860,7 @@ static bool detectLocked(bool* fileActivity) {
     return anyDirty;
 }
 
-// ---- #8857: 共享收集 (g_mutex 持有) — dirty/injectDirty→组去重+变化文件名 ----
+// ---- 共享收集 (g_mutex 持有) — dirty/injectDirty→组去重+变化文件名 ----
 static void collectLocked(std::vector<GroupEntry>& toRebuild,
                           std::vector<std::string>* changedFiles) {
     bool anyInjectDirty = false;
@@ -879,7 +877,7 @@ static void collectLocked(std::vector<GroupEntry>& toRebuild,
                 if (!dup) toRebuild.push_back(git->second);
             }
         }
-        // #8857: 内容变化文件名 (contentChanged 在此消费清除; legacy调用传
+        // 内容变化文件名 (contentChanged 在此消费清除; legacy调用传
         // nullptr 不收集但同样清除 — 单一驱动方, 不残留)
         if (e.contentChanged) {
             e.contentChanged = false;
@@ -887,12 +885,11 @@ static void collectLocked(std::vector<GroupEntry>& toRebuild,
         }
         if (e.injectDirty) anyInjectDirty = true;
     }
-    // #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 此处不再清除,
+    // injectDirty 延迟消费 — 此处不清除,
     // 由组重建回调在 reloadPrograms 实际执行后 clearInjectDirtyIfUnchanged()
-    // 清除。旧逻辑"先清 dirty 再回调"在回调早退(pwMode !s_pwReady 等未就绪
-    // 窗口)时静默吞掉注入, 且内容相同的重复提交不置 dirty → 无自愈 = 死局
-    // (彩纸屑随机色/金属光泽回归根因)。保留 dirty → 未就绪时下轮重试直到
-    // 回调真正执行。
+    // 清除。"先清 dirty 再回调"在回调早退(pwMode !s_pwReady 等未就绪
+    // 窗口)时会静默吞掉注入, 且内容相同的重复提交不置 dirty → 无自愈。
+    // 保留 dirty → 未就绪时下轮重试直到回调真正执行。
     if (anyInjectDirty) {
         bool hasParticles = false;
         for (auto& t : toRebuild)
@@ -905,7 +902,7 @@ static void collectLocked(std::vector<GroupEntry>& toRebuild,
     }
 }
 
-// #8884: 重标脏 — 组内全部已加载entry置dirty。派发被放弃路径(启动静默期
+// 重标脏 — 组内全部已加载entry置dirty。派发被放弃路径(启动静默期
 // 跳过/在飞跳过)的补偿: collectLocked已清dirty, 直接放弃会丢失本次文件
 // 重载; 重标后下轮pollEvents重新收集派发, 签名比对保证内容未变时重建
 // 零成本。返回标记的entry数(0=组不存在/无已加载entry)。
@@ -928,7 +925,7 @@ std::string rootDir() {
     return g_root;
 }
 
-// #9079(Ctrl+L强制扫描): relPath列表标脏 — 匹配entry本体或include依赖
+// relPath列表标脏 — 匹配entry本体或include依赖
 // (依赖文件通常非entry本体, 单匹配entry会漏掉"改common头文件"场景)。
 int markPathsDirty(const std::vector<std::string>& relPaths) {
     if (relPaths.empty()) return 0;
@@ -982,12 +979,12 @@ void pollHotReload() {
     }
 }
 
-// #8857(风主)资源热重载中心事件轮询 — 去抖(0.5s静默)+冷却(10s)。
+// 资源热重载中心事件轮询 — 去抖(0.5s静默)+冷却(10s)。
 // watcher线程调用; 组重建由调用方后台执行(本函数不执行任何 rebuild)。
 int pollEvents(std::vector<std::string>& changedRelPaths,
                std::vector<std::string>& outGroups) {
     double now = nowSec();
-    if (now - g_evtLastPoll < 0.15) return 0;   // 独立节流 #1939: 250→150ms
+    if (now - g_evtLastPoll < 0.15) return 0;   // 独立节流 150ms
     g_evtLastPoll = now;
     std::vector<GroupEntry> toRebuild;
     {
@@ -1000,7 +997,7 @@ int pollEvents(std::vector<std::string>& changedRelPaths,
         // 逐hook提交合并为一次重建)
         bool newActivity = fileActivity || (g_injectGen != g_evtLastInjectGen);
         if (newActivity) {
-            g_evtQuietUntil = now + 0.25;   // #1939: 0.5→0.25s(2s热重载链路)
+            g_evtQuietUntil = now + 0.25;   // 静默窗 0.25s(2s热重载链路)
             g_evtLastInjectGen = g_injectGen;
         }
         if (now < g_evtQuietUntil) return 0;    // 静默期内: 等写盘稳定
@@ -1010,12 +1007,12 @@ int pollEvents(std::vector<std::string>& changedRelPaths,
         for (auto& t : toRebuild) outGroups.push_back(t.name);
         g_version.fetch_add(1);
         g_reloadCount++;
-        g_evtCooldownUntil = now + 1.2;        // #1939: 10→1.2s冷却(2s链路; #8857原10s防抖过当)
+        g_evtCooldownUntil = now + 1.2;        // 冷却1.2s(2s链路)
     }
     return 1;
 }
 
-// #1958(风主"Ctrl+L强制扫描"): 强制版 pollEvents — 立即检出+绕过静默窗/
+// 强制版 pollEvents (Ctrl+L强制扫描) — 立即检出+绕过静默窗/
 // 冷却收集派发。触发后同样进入冷却(防自动轮询紧跟重复重建)。
 int forcePoll(std::vector<std::string>& changedRelPaths,
               std::vector<std::string>& outGroups) {
@@ -1035,7 +1032,7 @@ int forcePoll(std::vector<std::string>& changedRelPaths,
     return 1;
 }
 
-// #1822: 注入延迟消费的对账清除 — 仅当自投递以来无新注入提交(代数未前进)时
+// 注入延迟消费的对账清除 — 仅当自投递以来无新注入提交(代数未前进)时
 // 才清 injectDirty; 有新提交则保留 dirty 由下轮带最新内容重编, 零丢失。
 void clearInjectDirtyIfUnchanged(unsigned gen) {
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -1052,9 +1049,9 @@ unsigned injectGen() {
 unsigned version() { return g_version.load(); }
 int reloadCount() { return g_reloadCount; }
 
-// ---------------------------------------------------------------- #1822 注入 API
-// #8884: owner参数 — 同一hook多脚本并存(papers/鱼缸各自独立槽位按id序拼接;
-// 各注入体自身按type守卫作用域)。缺省""=legacy单槽(与旧版行为一致)。
+// ---------------------------------------------------------------- 注入 API
+// owner参数 — 同一hook多脚本并存(papers/鱼缸各自独立槽位按id序拼接;
+// 各注入体自身按type守卫作用域)。缺省""=legacy单槽。
 unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     if (!hook || !*hook) return g_injectGen;
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -1072,7 +1069,7 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
             if (changed) it->second.erase(oit);
             if (it->second.empty()) {
                 g_injects.erase(it);
-                g_markerMatched.erase(key);  // #1873R4: 诊断集同步(撤销接线)
+                g_markerMatched.erase(key);  // 诊断集同步(撤销接线)
             }
         } else {
             changed = false;
@@ -1102,7 +1099,7 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     return g_injectGen;
 }
 
-// #1939(R4) base-first: 抑制期注入按无注入拼接 — 基础版程序源指纹恒定
+// base-first: 抑制期注入按无注入拼接 — 基础版程序源指纹恒定
 // (不随lua注入内容漂移), 驱动GLCache恒热, 启动期initParticleUI免付
 // lua改动后的注入冷编译(5~10s/程序); init完成后解除+forceInjectRebuild
 // 由热重载后台线程补编译注入版adopt换装。状态切换自增注入代数
@@ -1117,7 +1114,7 @@ void setInjectSuppressed(bool suppressed) {
              suppressed ? "SUPPRESSED(base-first)" : "restored", g_injectGen);
 }
 
-// #1939(R4): 强制注入版重建 — 含注入标记行的entry全部标injectDirty+代数+1,
+// 强制注入版重建 — 含注入标记行的entry全部标injectDirty+代数+1,
 // 下一轮watcher pollEvents收集派发particles组后台编译(suppressed→false
 // 切换后调用; 未注册任何hook时零动作=基础版即当前版)。
 void forceInjectRebuild() {
@@ -1139,11 +1136,10 @@ void forceInjectRebuild() {
 
 const char* getLuaInjectsJson() {
     std::lock_guard<std::mutex> lk(g_mutex);
-    // #1873R4: 缓存签名含内容代数(标记接线集合随内容重扫变化)
-    // #1940R7b(风主#8934复测抓到): **废除缓存** — inflightGen字段必须实时:
-    // 派发置位g_inflightInjectGen发生在最后一次gen推进之后, 旧缓存把该
+    // 每次调用重建(不缓存) — inflightGen字段必须实时:
+    // 派发置位g_inflightInjectGen发生在最后一次gen推进之后, 缓存会把该
     // 字段冻在0 → 扩展出生门永远看不到"编译在飞"→4s兜底放行→冷编译
-    // 窗口出生base版同尺寸小鱼(实测复现)。JSON仅~5 hook条目, 调用频率
+    // 窗口出生base版同尺寸小鱼。JSON仅~5 hook条目, 调用频率
     // ≤数Hz(诊断RPC+扩展出生门轮询), 重建成本可忽略。
     {
         std::string out = "{";
@@ -1156,7 +1152,7 @@ const char* getLuaInjectsJson() {
             for (char c : kv.first)
                 if (!(isalnum((unsigned char)c) || c == '_')) safe = false;
             if (!safe) continue;
-            // #8884: {"hook": {"size": 总长, "owners": {"id": 长度}}}
+            // {"hook": {"size": 总长, "owners": {"id": 长度}}}
             size_t total = 0;
             for (const auto& ov : kv.second) total += ov.second.size();
             out += "\"" + kv.first + "\":{\"size\":" + std::to_string(total)
@@ -1174,13 +1170,13 @@ const char* getLuaInjectsJson() {
             out += "}}";
         }
         out += ",\"gen\":" + std::to_string(g_injectGen);
-        // #1940R7(风主#8934"前10秒鱼大小统一"根治): 暴露注入重建在飞状态 —
+        // 暴露注入重建在飞状态 —
         // 非0=已投递待编译换装(reloadPrograms执行后clearInjectDirtyIfUnchanged
         // 对账清0); 扩展出生门据此延到注入版编译+adopt完成后才放行出生
-        // (v40后体型分化全在lua注入GLSL, base版渲染=同尺寸原始模型小鱼)。
+        // (体型分化在lua注入GLSL, base版渲染=同尺寸原始模型小鱼)。
         // 只读诊断追加字段, 无消费者时零影响。
         out += ",\"inflightGen\":" + std::to_string(g_inflightInjectGen);
-        // #1873R4: 诊断 — 已由真标记行接线的 hook 列表(空=标记行缺失/写错名 →
+        // 诊断 — 已由真标记行接线的 hook 列表(空=标记行缺失/写错名 →
         // 注入代码永远不会被执行! 这是"注册成功但无任何效果"的静默失败唯一线索)
         out += ",\"matched\":[";
         bool mf = true;
@@ -1281,7 +1277,7 @@ int loadInjectSnippets() {
         }
     }
     // 锁外逐个注册 (setLuaInject 自带互斥)
-    // #8884: owner="papers" — snippet内容=报纸扩展注入(papers.lua运行时以
+    // owner="papers" — snippet内容=报纸扩展注入(papers.lua运行时以
     // 同id提交同内容→幂等零churn; 多属主拼接不会出现snippet+lua重复)。
     int n = 0;
     for (auto& s : snips) {
@@ -1294,7 +1290,7 @@ int loadInjectSnippets() {
 #endif
 }
 
-// ---------------------------------------------------------------- #1960 last-good
+// ---------------------------------------------------------------- last-good
 int snapshotLastGood() {
     std::string base = snapshotBaseDir();
     if (base.empty()) return 0;

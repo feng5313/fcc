@@ -1,7 +1,7 @@
 #version 430 core
 layout(local_size_x = 64) in;
 // ============================================================================
-// cs_physics.glsl — GPU粒子物理步进 CS 入口 (#2037物种分离重构)
+// cs_physics.glsl — GPU粒子物理步进 CS 入口
 //
 // 结构: 本文件=管线骨架; 实现按"声明区/管线阶段/物种"拆分至 physics/ 子目录
 // (shader_manager加载时文本展开include; 预处理token流与拆分前完全一致 —

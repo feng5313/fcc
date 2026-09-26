@@ -1,5 +1,5 @@
 #version 430 core
-// #1699R6h9: GL水波模拟器 update pass (jquery.ripples update shader 语义移植)
+// GL水波模拟器 update pass (jquery.ripples update shader 语义移植)
 // 经典二维波动方程: 邻域平均水位驱动速度, 速度阻尼防永久驻波
 // 纹理: RG32F 乒乓 (r=height, g=velocity)
 uniform sampler2D texture0;

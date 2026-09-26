@@ -1,7 +1,7 @@
 // =====================================================================================
 // crash_tests.cpp — P6 崩溃收集与奖励单测（独立 main，不引 gtest；不接入 CMake 主目标）
 // =====================================================================================
-// 覆盖（docs/pay.md §7 / 事务#1902 任务 7）：
+// 覆盖（docs/pay.md §7）：
 //   1. MAP 符号化：真实格式 fixture → (rva,name) 表 + 最近符号查找；
 //      容错：垃圾行/无 Publics 头/无 preferred load address/空文本
 //   2. 报告文本生成快照：ReportInput → 确定性文本（同输入逐字节一致）
@@ -278,7 +278,7 @@ static void testReportTextSnapshot() {
     ri.virtTotalMb = 134217727;
     ri.fileHash16 = "3f2a9c0d1b8e7f45";
     ri.fileRaw = "IMG_20260801.jpg";
-    ri.mapHash = "0123456789abcdef";   // #1923: exe 旁 map.hash 指纹
+    ri.mapHash = "0123456789abcdef";   // exe 旁 map.hash 指纹
     ri.frames = frames;
     ri.frameCount = 3;
 
@@ -322,7 +322,7 @@ static void testReportTextSnapshot() {
     ri.excModule = "";
     ri.fileHash16 = "";
     ri.fileRaw = "";
-    ri.mapHash = "";   // #1923: 无 map.hash → 空 map_hash 行
+    ri.mapHash = "";   // 无 map.hash → 空 map_hash 行
     n = crashrep::buildReportText(buf, sizeof(buf), ri);
     CHECK(strstr(buf, "exc_module: (unknown)\n") != nullptr);
     CHECK(strstr(buf, "file_hash: \n") != nullptr);
@@ -674,7 +674,7 @@ static void testSymbolizeEndToEnd() {
     // ntdll.dll 帧不标注
     CHECK(body.find("ntdll.dll+001a2b3c ->") == std::string::npos);
 
-    // --- #1923: 报告 map_hash 与 exe 旁 fcc.map 指纹比对 ---
+    // --- 报告 map_hash 与 exe 旁 fcc.map 指纹比对 ---
     // 上方 seedPending 的旧格式报告无 map_hash 行 → 跳过校验照常符号化
     // （向后兼容已隐式覆盖）。下面覆盖 正确指纹→符号化 / 错误指纹→跳过。
     uint8_t digest[32];
@@ -801,7 +801,7 @@ static void testRealFormatRoundtrip() {
     ri.virtTotalMb = 134217727;
     ri.fileHash16 = "b96e0a012eaa6fca";
     ri.fileRaw = "fcc.jpg";
-    ri.mapHash = "";   // #1923: 该实例无 map.hash（exe 目录未放 map.hash）
+    ri.mapHash = "";   // 该实例无 map.hash（exe 目录未放 map.hash）
     ri.frames = frames;
     ri.frameCount = 12;
     char buf[8192];

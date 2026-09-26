@@ -1,6 +1,6 @@
 // ============================================================================
 // [cs_physics·body/b3_forces.glsl] 通用力: 重力/per-emitter风场/多尺度湍流/鼠标交互(昆虫直推+鱼fishSteer*转向语义+屏面视补偿)
-// 管线位置: main()体 | 源: 原cs_physics.glsl L975-L1451 (#2037物种分离重构, 内容逐字搬迁)
+// 管线位置: main()体
 // ============================================================================
     // ================================================================
     // 力计算
@@ -16,9 +16,9 @@
     // buoyancy已废弃 — 统一用负质量实现上升
 
     // --- 2. 风场(3D Perlin) ---
-    // #1655 per-emitter 风场: 粒子 extra.y = 发射器索引 → emitters[em].windEnv
+    // per-emitter 风场: 粒子 extra.y = 发射器索引 → emitters[em].windEnv
     // 每个emitter独立的面板风力×风向(xyz前两分量)与湍流强度(z);
-    // 无归属(emId越界)时回退 uWindBase (CPU恒0: 无归属=无风, #1686无全局面板风)
+    // 无归属(emId越界)时回退 uWindBase (CPU恒0: 无归属=无风, 无全局面板风)
     vec3 emWindBase = uWindBase.xyz;
     float emWindTurb = uWindBase.w;
     {
@@ -31,7 +31,7 @@
     }
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
-    // #1686h: 云雾/烟雾面板风响应倍率 (风主指示: 烟雾×5, 云雾×2 —
+    // 云雾/烟雾面板风响应倍率 (烟雾×5, 云雾×2 —
     // 基础倍率太微弱, 风力滑条视觉可见)。只放大面板风+湍流项,
     // 微风/声浪按各自系数缩放不放大。
     float cloudWindMul = (type==12u) ? 5.0 : ((type==11u) ? 2.0 : 1.0);
@@ -42,21 +42,21 @@
     //       微风/声浪系数本身就是per-type的独立控制, 不应被windFactor=0的类型(火/闪电/烟花)屏蔽
     // 注意2: 外部风力(微风/声浪)不乘massInv, 用与风力值匹配的固定系数;
     //        质量0的昆虫(massInv=5)不能被放大, 质量5的落叶(massInv=0.2)也不能被缩小
-    // #1686: extWindN 提升作用域 — t11/t12 动态平流上限需要归一化外部风力
+    // extWindN 提升作用域 — t11/t12 动态平流上限需要归一化外部风力
     //   (breezeScale/airwaveScale 默认 20000/15000 ≈ 满档, /80000与/30000归一到0~1)
-    // #1686b: 云雾/烟雾 平流改 per-emitter drive —
+    // 云雾/烟雾 平流 per-emitter drive —
     //   drive = max(|本emitter面板风|×windFactor/12, 归一化外部风(本emitter系数))
-    //   旧版取 per-type uTypeWindScale 首个emitter值, 多类型共存时互相覆盖 →
-    //   修改烟雾风参数导致云雾速度变化(用户实测)。粒子面板无全局参数!
+    //   (per-type uTypeWindScale取首个emitter值, 多类型共存时互相覆盖;
+    //   粒子面板无全局参数!)
     //   windEnv.z 槽复用: CPU uploadEmitterData 已把 windTurbulence 存 z;
     //   云雾/烟雾的 drive 由本处用 emWindBase/emWindTurb/windFactor + 本emitter
-    //   的微风/声浪系数(emitters[emId].normalWind.zw)直接计算, 不再依赖全局表。
+    //   的微风/声浪系数(emitters[emId].normalWind.zw)直接计算, 不依赖全局表。
     float extWindN = 0.0;
-    float cloudAdvDrive = 0.0; // #1686b: t11/t12 本粒子所属emitter的平流drive
+    float cloudAdvDrive = 0.0; // t11/t12 本粒子所属emitter的平流drive
     {
-        // #1699R6: 微风/声浪系数 per-emitter【全类型】 —
-        // 风主#8039: 粒子面板的独立环境参数必须全部生效, 禁止per-type聚合表
-        // (旧uTypeWindScale同类多emitter后写覆盖 → 调一个全变)
+        // 微风/声浪系数 per-emitter【全类型】 —
+        // 粒子面板的独立环境参数必须全部生效, 禁止per-type聚合表
+        // (uTypeWindScale同类多emitter后写覆盖 → 调一个全变)
         float breezeScale = 0.0;
         float airwaveScale = 0.0;
         int emIdBs = int(p.extra.y);
@@ -64,15 +64,15 @@
             breezeScale = emitters[emIdBs].normalWind.z;
             airwaveScale = emitters[emIdBs].normalWind.w;
         } else {
-            // 无归属(越界)回退 per-type 表(旧语义)
+            // 无归属(越界)回退 per-type 表
             uint pairIdx = (type % 2u) * 2u;
             breezeScale = uTypeWindScale[type/2u][pairIdx];
             airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
         }
-        // #1666: 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
+        // 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
         // 微风/声浪与面板风统一在 VS 顶点剪切(uEnvWindExt)共同决定火焰倾斜形态
-        // #1726: 流星(sv8)同禁 — 平流层陨石不受微风/声浪, 弹道直线
-        // R10f(A4风主#8039): 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
+        // 流星(sv8)同禁 — 平流层陨石不受微风/声浪, 弹道直线
+        // 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
         // 此处类型级硬禁=用户误调大系数也不破坏水下物理)
         if(type != 10u && type != 6u && !(type==4u && svSp4==8u)){
             // 微风力: 直接施加, 不经massInv, 系数含100放大
@@ -80,7 +80,7 @@
             // 声浪力: 直接施加, 不经massInv, 系数含100放大
             windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
         }
-        // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展 (#1686)
+        // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展
         float bN = clamp(breezeScale / 80000.0, 0.0, 1.0);
         float aN = clamp(airwaveScale / 30000.0, 0.0, 1.0);
         extWindN = max(extWindN, bN * clamp(length(uBreezeWind.xyz) * 10.0, 0.0, 1.0));
@@ -97,7 +97,7 @@
     //   低频: 阵风事件(2-5s周期), 改变整体飘移方向 → 大幅S形轨迹
     //   中频: 可见飘动(0.5-1s周期), 产生曲线飘落路径
     //   高频: 细微抖动(0.1-0.2s周期), 翅膀般颤动
-    float turbUI = max(emWindTurb, 0.2); // #1655: 湍流强度 per-emitter
+    float turbUI = max(emWindTurb, 0.2); // 湍流强度 per-emitter
     
     // 低频: 阵风方向变化 (每粒子不同相位)
     vec3 gustDir = vec3(
@@ -128,66 +128,65 @@
     // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
     float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
     if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
-    // #1699R6g2: flake湍流飘移与质量解耦 — 锚定坠速(飘移加速度≈坠速度级):
+    // flake湍流飘移与质量解耦 — 锚定坠速(飘移加速度≈坠速度级):
     // 通用公式(gravity×1.2×turb×massInv)在mass0.1下≈1300px/s²(经massInv封顶1.0),
     // 相对坠速56px/s仍偏大; 雪花摆飘加速度≈坠速×1.2×湍流 = 温和摇摆不夺下落
-    if(type==8u && hvPhys <= 3u) driftMag = fallTargetPx * 0.6 * turbUI * screenScale;  // #1699R9: 锚回224基准
-    // #1726 流星(sv8): 弹道直线 — 湍流漂移几乎归零 (仅余1%微扰保持火花活感)
+    if(type==8u && hvPhys <= 3u) driftMag = fallTargetPx * 0.6 * turbUI * screenScale;  // 锚回224基准
+    // 流星(sv8): 弹道直线 — 湍流漂移几乎归零 (仅余1%微扰保持火花活感)
     if(type==4u && svSp4==8u) driftMag *= 0.01;
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
     totalDrift.y *= 0.2;
-    // #1679: 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
+    // 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
     // (type5的统一飘移在飞行块内被抵消: 见飞行块 basicAccel 差分)
     // 昆虫: Z飘移增强(更多前后景深飞舞感)
     if(type==16u) totalDrift.z *= 1.4;
-    // #7926: 火星萤火虫(sv5) — 旧Firefly vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
+    // 火星萤火虫(sv5) — vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
     if(type==4u && svSp4==5u){ totalDrift *= 2.0; totalDrift.z *= 1.35; }
     accel += totalDrift * driftMag;
 
     // --- 3.5 昆虫/飞鸟鼠标交互力 ---
     // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
-    // #8296(风主): 负值驱散距离过大 — 驱散影响半径×0.33 (吸引不变)
+    // 负值驱散距离过大 — 驱散影响半径×0.33 (吸引不变)
     // 昆虫/飞鸟是活体自行飞行, 鼠标交互力与质量无关
-    // #1667: uMouse.z 改为「归一化激活度」(符号=当前操作极性, 幅度=动态调制: cooldown/长按渐变);
-    //        实际attract = 激活度 × 本发射器|vfxC| → 多昆虫发射器各自强度, 不再互串。
-    //        无归属(emId越界)粒子回退旧全局语义(uMouse.z原值)。
-    // #1679/#1699: 飞鸟与鱼群同享鼠标交互 (vfxC语义与昆虫一致)
-    // #1778R3(风主): 鱼群鼠标交互转向语义状态 — 鼠标块写入, 鱼块(L1640+)消费。
-    // 根因: 斥力直推vel在俯视/斜俯视下推的是vel.y(屏幕纵向≈世界Y), 而
+    // uMouse.z =「归一化激活度」(符号=当前操作极性, 幅度=动态调制: cooldown/长按渐变);
+    //        实际attract = 激活度 × 本发射器|vfxC| → 多昆虫发射器各自强度, 不互串。
+    //        无归属(emId越界)粒子回退全局语义(uMouse.z原值)。
+    // 飞鸟与鱼群同享鼠标交互 (vfxC语义与昆虫一致)
+    // 鱼群鼠标交互=转向语义状态 — 鼠标块写入, 鱼块(L1640+)消费:
+    // 斥力直推vel在俯视/斜俯视下推的是vel.y(屏幕纵向≈世界Y), 而
     // yaw=atan(-vx,-vz)对vel.y不敏感 → 头不动身体横滑=倒退; 且15000px/s²
-    // 一帧Δv=240px/s≫巡航40。改记录期望行进向由鱼块旋转行进向(转向语义)。
-    // #1778R6(风主#8346-2): 驱离/吸引统一转向链 — steerW>0即偏转;
-    // steerOrbit=吸引轨道模式(转向更柔和, 鱼块取低转速); R5的vel直转已废
-    // (与槽位恢复打架=负值挤一小团根因), 吸引直推accel已废(per-fish随机
-    // 切向orbitSign=正值分两团根因, 改emitter派生=整群同向绕行)。
+    // 一帧Δv=240px/s≫巡航40。故记录期望行进向由鱼块旋转行进向(转向语义)。
+    // 驱离/吸引统一转向链 — steerW>0即偏转;
+    // steerOrbit=吸引轨道模式(转向更柔和, 鱼块取低转速);
+    // orbitSign由emitter派生=整群同向绕行。
     vec2 fishSteerDir2 = vec2(0.0);
-    // #2018(风主#9142): 期望行进向的世界z分量(纵深通道) — (fishSteerDir2,
+    // 期望行进向的世界z分量(纵深通道) — (fishSteerDir2,
     // fishSteerDirZ)=单位3D方向; 俯视锚Δ=0时恒0=旧2D零回归
     float fishSteerDirZ = 0.0;
     float fishSteerW = 0.0;
-    // #1909R2b: 视补偿后的鼠标S系坐标(鼠标块写入; 群锚点导向/鱼块消费;
+    // 视补偿后的鼠标S系坐标(鼠标块写入; 群锚点导向/鱼块消费;
     // 默认Δ=0时=uMouse.xy恒等)
     vec2 fishMouseCpS = uMouse.xy;
-    // #2018(风主#9142): 鱼光标【视线】补偿角 Δ=camEffAng(检测端写入;
+    // 鱼光标【视线】补偿角 Δ=camEffAng(检测端写入;
     // 默认1/0=Δ0俯视锚恒等) — 光标是过屏幕点的视线非S系点:
     //   垂距=|(mx−px, my−viewY)|, viewY=[Rx(Δ)pos].y=鱼视投影y;
     //   屏向(u1,u2)→世界方向=(u1, u2·ce, −u2·se) (Rx(−Δ)逆映射)
     float fishViewCe = 1.0;
     float fishViewSe = 0.0;
-    // #1790R3: fishSteerOrbit编码 — [0,1]=驱离/穿掠敏捷段转身权重(0=纯直线
+    // fishSteerOrbit编码 — [0,1]=驱离/穿掠敏捷段转身权重(0=纯直线
     // 冲刺, 1=吸引回转绕弧); +2.0偏移=吸引语义(消费端解码orb=w-2·attr, 省
     // 独立flag寄存器 — 全kernel寄存器压力敏感: 附加局部数组曾致鸟/雹2×回归)
     float fishSteerOrbit = 0.0;
-    // #1790R4(风主#8402/#8403): 群锚点鼠标导向用发射器级attract(门控后,
+    // 群锚点鼠标导向用发射器级attract(门控后,
     // 全体成员同值=编队一致; 无状态纯函数, 行为目标级无速度/位置硬改)
     float fishMouseAttract = 0.0;
-    // #1993(统一世界系): 鼠标交互=统一2D管道 — 世界系水面xy(内置鱼群原路径),
+    // 鼠标交互=统一2D管道 — 世界系水面xy(内置鱼群原路径),
     // 全鱼(含动态鱼缸aliasP, 行为域已重映射type6)同路径; 光标域=pos.xy同系。
     // ⚠禁局部数组(寄存器压力, 鸟/雹曾2×回归), 仅标量+vec2
     float fishO3 = 0.0;                // 游离距离=3~8身长(hash, 影响半径扩容)
     if(type==16u || type==5u || type==6u){
-        // === #1909R2b(风主#8780): 真3D鼠标视补偿 ===
-        // 视角θ下光标是视线不是S系点(世界随Rx(Δ)刚体旋转, Δ=θ−锚角: #1993
+        // === 真3D鼠标视补偿 ===
+        // 视角θ下光标是视线不是S系点(世界随Rx(Δ)刚体旋转, Δ=θ−锚角:
         // 全鱼锚90°(世界系水面xy+z水深)/鸟·昆虫锚0°) — 光标按本粒子当前视深
         // zV=[Rx(Δ)·pos].z 反变换回S系: 家族A(鸟/昆虫/动态非鱼)聚拢到光标的
         // 【屏幕】位置(默认Δ=0恒等=原行为); 鱼走type==6u分支(光标与pos.xy同系,
@@ -203,19 +202,19 @@
                 if(swVc) tVc = 0.5;                            // 特写展台=平视(同VS)
                 float angVc = (tVc < 0.5) ? mix(1.5708, 0.0, tVc*2.0)
                                           : mix(0.0, -1.5708, (tVc-0.5)*2.0);
-                // #1993(统一世界系): 鱼类(行为域6, 含动态鱼缸)锚恒90°=
+                // 鱼类(行为域6, 含动态鱼缸)锚恒90°=
                 // 世界系水面xy+z水深(与内置鱼群同系) — dVc仅剩鸟/昆虫等
                 // 家族A的鼠标视补偿用(鱼走type==6u原2D路径)。
                 float anchorVc = (type==6u && !swVc) ? 1.5708 : 0.0;
                 float dVc = angVc - anchorVc;
                 if(type == 6u){
-                    // #2018(风主#9142): 鱼=环绕相机(world随Rx(Δ)投影, Δ=dVc=
+                    // 鱼=环绕相机(world随Rx(Δ)投影, Δ=dVc=
                     // camEffAng, tVc修正链与VS同源) — 光标必须是视线非S系点。
-                    // 旧#1993零补偿把屏点当水面xy点: 侧视(Δ=−90°)下屏纵=世界z
-                    // 而检测比pos.y(纵深轴)=域错位=交互近乎失效根因。
+                    // (零补偿把屏点当水面xy点: 侧视(Δ=−90°)下屏纵=世界z
+                    // 而检测比pos.y(纵深轴)=域错位=交互近乎失效。)
                     fishViewCe = cos(dVc);
                     fishViewSe = sin(dVc);
-                    // 鱼: 光标与pos.xy同系(世界系水面xy), 游动不读视角(#1993)。
+                    // 鱼: 光标与pos.xy同系(世界系水面xy), 游动不读视角。
                     // (mask/显示域判定仍用屏点uMouse.xy; 垂距补偿在toMouse处)
                     mousePos = uMouse.xy;
                 } else if(abs(dVc) > 1e-5){
@@ -225,9 +224,9 @@
                 }
             }
         }
-        fishMouseCpS = mousePos;   // #1909R2b: 补偿值供群锚点导向/鱼块消费
+        fishMouseCpS = mousePos;   // 补偿值供群锚点导向/鱼块消费
         float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
-        // #1699R9d(风主#8039): 水面线框内的鱼群 — 鼠标吸引/驱散/点击散开
+        // 水面线框内的鱼群 — 鼠标吸引/驱散/点击散开
         // 忽略水面范围外的鼠标事件 (鼠标不在水内→整个交互块跳过):
         // 1) 线框mask激活 → waterMaskAt采样鼠标点 (与出生/活动限制同源判定;
         //    注意uWaterMaskActive<0.5时waterMaskAt恒返1.0, 故必须显式分支)
@@ -239,11 +238,11 @@
             int emIdAt = int(p.extra.y);
             if(emIdAt >= 0 && emIdAt < uEmitterWindCount){
                 attract *= abs(emitters[emIdAt].velParams.z); // per-emitter |vfxC| 强度
-                // #1699R9e(风主#8039): 发射位置为固定位置且半径>0 — 鼠标吸引/驱散/
+                // 发射位置为固定位置且半径>0 — 鼠标吸引/驱散/
                 // 点击散开忽略发射半径范围外的鼠标事件 (飞鸟/昆虫/鱼群统一;
                 // 半径==0点发射器无鼠标域限制, 交互全图生效)
                 int emModeAt = int(emitters[emIdAt].extraParams.x + 0.5);
-                // #1803(风主#8417): 发射位置为全图(0)/顶部(1)/底部(2)时, 鼠标交互
+                // 发射位置为全图(0)/顶部(1)/底部(2)时, 鼠标交互
                 // 不限制在水面mask内 — 仅mode3(逆风侧)/mode4(固定位置)保留mask限制
                 if(emitters[emIdAt].viewParams.y > 0.5 && emModeAt != 0 && emModeAt != 1 && emModeAt != 2){
                     float mIn = (uWaterMaskActive > 0.5)
@@ -254,7 +253,7 @@
                 }
                 if(emModeAt == 4){
                     // R17: 鱼原生坐标(与其他类型一致) — posShape.xy/sizeDir.xy即屏幕域
-                    // #2007评估(风主#9113③): 盘检查语义对鱼合理, 维持 — mode4鱼活动域
+                    // 盘检查语义对鱼合理, 维持 — mode4鱼活动域
                     // 被域钳块(目标回返diskWp·0.98)恒钳盘内=鱼永不离开圆盘, 盘外鼠标
                     // 无鱼可交互; 检查按emitter mode判定(类型无关, 动态鱼类自动同权),
                     // 放开反致盘外鼠标把贴盘边缘鱼持续拽向盘边堆积。
@@ -266,13 +265,13 @@
             }
         }
         if(!waterMouseIgnore){
-        // #1790R4: 发射器级attract(全体成员同值) — 群锚点鼠标导向消费;
+        // 发射器级attract(全体成员同值) — 群锚点鼠标导向消费;
         // 仅type6鱼块读取(鸟/昆虫不消费, 赋值无害)
         fishMouseAttract = attract;
         float scatter = uMouse.w;       // 瞬时散开冲量 (全局, 点击散开对所有昆虫生效)
         // R17: 鱼原生屏幕坐标 pos.xy — accel积分式物理下鼠标力直接生效
-        // #1993: 检测域=世界系水面xy(mousePos与pos.xy同系), 全鱼统一
-        // #2018(风主#9142): 鱼=光标视线垂距(屏域) — viewY=[Rx(Δ)pos].y为鱼
+        // 检测域=世界系水面xy(mousePos与pos.xy同系), 全鱼统一
+        // 鱼=光标视线垂距(屏域) — viewY=[Rx(Δ)pos].y为鱼
         // 视投影y, 垂距=|(mx−px, my−viewY)|=屏上点到光标屏距(正交相机下
         // =点到视线垂距精确值); Δ=0(俯视锚)时viewY≡pos.y恒等旧2D零回归。
         vec2 toMouse = mousePos - pos.xy;
@@ -280,18 +279,16 @@
             toMouse.y = uMouse.y - (pos.y*fishViewCe - pos.z*fishViewSe);
         float dist = length(toMouse);
         // 影响半径: |attract| × 图片宽度/2
-        // #8296(风主): attract<0驱散时半径×0.33 (驱散距离过大, 吸引分支不变)
-        // #1790R5(风主06:44): 鱼恢复×0.33 — R4废除后负值半径过大; 鱼和昆虫/
-        // 飞鸟统一原样; 滑条|attract|→0时半径→0(公式天然满足)。
-        // #9276(风主): 驱散半径再减半 0.33→0.165 (实测过大)。
-        // #1867(风主#8619): ×uMouseRadiusScale.x — FS全屏粒子世界=窗口(常远
+        // attract<0驱散时半径×0.165 (驱散距离过大, 吸引分支不变);
+        // 滑条|attract|→0时半径→0(公式天然满足)。
+        // ×uMouseRadiusScale.x — FS全屏粒子世界=窗口(常远
         // 小于用户放大图片的AABB), 半径体感太小 → FS设2.0(主系统1.0不变)。
         float imgW = uBoundsMax.x - uBoundsMin.x;
         float influenceR = abs(attract) * imgW * 0.5
                          * ((attract < 0.0) ? 0.165 : 1.0)
                          * uMouseRadiusScale.x;
 
-        // #2033(风主#9267钦定): 鱼吸引=四阶段航点状态机(见attractWpCell)
+        // 鱼吸引=四阶段航点状态机(见attractWpCell)
         // — 本块仅产出**激活信号**(fishSteerW=falloff / fishSteerOrbit>1.5
         // 吸引标记 / fishO3游离距离供状态机航点步长), 旧穿掠-回转连续场的
         // 目标偏转消费已废除(航向相对方向正反馈=原地自旋根源)。
@@ -322,7 +319,7 @@
             float rOM = mix(h3a, h3b, fI);
             float bodyL71 = size * spScL * 1.75 * max(screenScale, 0.05);
             float imgW71 = uBoundsMax.x - uBoundsMin.x;
-            // #8854R14→#2033(风主#9267钦定): 游离距离=3~6身长(O3=3+3·rOL,
+            // 游离距离=3~6身长(O3=3+3·rOL,
             // hash per-fish per循环) — 30pxS纯数值下限(防零距离)。
             fishO3 = clamp((3.0 + 3.0 * rOL) * bodyL71,
                            30.0 * max(screenScale, 0.05),
@@ -333,8 +330,8 @@
             influenceR = max(influenceR, 1.9 * fishO3 + 60.0);
         }
 
-        // (#8854R7历史注: R7兴趣门/R8饱食衰减已废除 — 回归#1871纯穿掠-回转场;
-        //  #1993: R14夺食3D状态机随鱼缸双轨删除, 全鱼统一2D穿掠-回转管道)
+        // (兴趣门/饱食衰减已废除 — 纯穿掠-回转场;
+        //  夺食3D状态机已随鱼缸双轨删除, 全鱼统一2D穿掠-回转管道)
 
         if(dist > 1.0 && abs(attract) > 0.001 && dist < influenceR){
             vec2 dir = toMouse / dist;  // 指向鼠标的单位向量
@@ -343,38 +340,27 @@
 
             if(attract > 0.0){
                 if(type == 6u){
-                    // #1790(风主#8396"聚集成小团效果垃圾"): 鱼吸引=穿掠-回转
-                    // 循环(替代R2c目标恒指鼠标=近距arrive减速+全群同点聚团)。
+                    // 鱼吸引=穿掠-回转
+                    // 循环(目标恒指鼠标会近距arrive减速+全群同点聚团)。
                     // 无状态镜像前导目标场: toT = (鼠标-pos) + 航向ĥ×O3 —
                     //   接近段: toT≈过鼠标随机3~8身长的前方点 → 快速穿掠
-                    //     (转身权重→0, 速度×1.3巡航=风主钦定穿掠速度);
+                    //     (转身权重→0, 速度×1.3巡航=穿掠速度);
                     //   越过O3点: toT连续过零翻转到身后 → 慢速回转
                     //     (转身权重→1: 速度×0.5巡航+方向±75°随机侧偏
                     //     =每鱼随机左右绕1/4圈弧转身);
                     //   回转对准后再次快速穿回鼠标, 如此循环(连续场无翻转点
                     //   无状态机; 前导点冻结于冲刺方向=越过点前不折返)。
-                    // #1869(风主#8621"原地快速绕自身旋转转身/抖动"根治):
-                    //   航向源h2=头朝向(yawVel持久状态) — 旧值=速度水平投影
-                    //   normalize(门限6px/s), 垂直游动/悬停时|vel.xy|低信噪比
-                    //   =噪声方向, 而h2以mixCap(0.88)权重驱动交互目标方向
-                    //   → 高刚度seek(×10)拉速度矢量乱转 → 水平投影更乱 → 正反馈
-                    //   闭环 = 原地自旋根因(数值模拟实证: 鱼在距鼠标~940px的
-                    //   80×70px区域以4000°/s连续旋转1067ms, EMA(τ=16ms)死跟
-                    //   +大角差kAF=1瞬跳放大)。头朝向=EMA平滑持久状态, 无速度
-                    //   反馈环天然稳定; 高速时头≡速度方向语义自动一致(EMA收敛),
-                    //   低速时冻结稳定; 映射: yawRaw=atan2(-vx,vy) → 单位速度
-                    //   方向(vx,vy)∝(-cos(yawVel), sin(yawVel))。
                     // 航向源h2=头朝向(yawVel持久EMA状态): 高速时头≡速度方向,
-                    // 低速时冻结稳定(垂直游动/悬停时速度投影低信噪比不可用)。
-                    // #1871: h2=(-sin,cos)=速度单位向量(yaw=atan2(-vx,vy)恒等
+                    // 低速时冻结稳定(垂直游动/悬停时速度投影低信噪比不可用;
+                    // 用速度投影做航向源会被高刚度seek正反馈放大成原地自旋)。
+                    // h2=(-sin,cos)=速度单位向量(yaw=atan2(-vx,vy)恒等
                     // 映射) — 任意来向的鱼 alignH 都能对准穿掠方向。
-                    // #1993: 全鱼统一2D穿掠-回转(世界系水面xy, 内置鱼群原路径)
-                    // #2018: 航向屏面化 — 全3D heading(yaw=世界xy + pitch=
+                    // 全鱼统一2D穿掠-回转(世界系水面xy, 内置鱼群原路径)
+                    // 航向屏面化 — 全3D heading(yaw=世界xy + pitch=
                     // extra2.w=z俯仰)经Rx(−Δ)投影到屏面, 与检测垂距同域;
-                    // Δ=0时cos(p)因子归一化后恒等旧(-sin,cos)零回归。
-                    // #9226: 俯仰源=CS pitchEMA状态机槽(typeColor.z编码, 守卫
-                    // 同VS端) — 旧读extra2.w(航向锁定俯仰槽, 已随3~6s转向逻辑
-                    // 删除); 滞后一帧无害
+                    // Δ=0时cos(p)因子归一化后恒等(-sin,cos)。
+                    // 俯仰源=CS pitchEMA状态机槽(typeColor.z编码, 守卫
+                    // 同VS端); 滞后一帧无害
                     float rawH18 = p.typeColor.z;
                     float pw18 = (rawH18 > -6.0 && rawH18 < -2.6)
                                ? clamp(rawH18 + 4.0, -1.55, 1.55) : 0.0;
@@ -384,7 +370,7 @@
                     float h2L18 = length(h2P18);
                     vec2 h2 = (h2L18 > 1e-3) ? h2P18 / h2L18
                              : vec2(-sin(yawVel), cos(yawVel));
-                    // #1871: 掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ)·O3 —
+                    // 掠过点=鼠标+前导跟随(ĥ旋转hash侧偏角δ)·O3 —
                     // 目标恒在航向侧前方(冲刺为主体), δ每循环hash(±28~63°)
                     // 使穿掠线方向随机漂移。
                     float hAng71 = atan(h2.y, h2.x);
@@ -402,8 +388,8 @@
                         // 侧向/幅度每循环hash(连续侧向×45°~90°随机幅度)。
                         float biasT = fishOrbSide71 * orbA * fishOrbMag71;
                         float caT = cos(biasT), saT = sin(biasT);
-                        // #2018: dT=屏面穿掠向 → 世界3D=(u1, u2·ce, −u2·se);
-                        // Δ=0时Z≡0且xy恒等旧赋值零回归
+                        // dT=屏面穿掠向 → 世界3D=(u1, u2·ce, −u2·se);
+                        // Δ=0时Z≡0且xy恒等直赋
                         vec2 dR18 = vec2(caT * dT.x - saT * dT.y,
                                          saT * dT.x + caT * dT.y);
                         fishSteerDir2 = vec2(dR18.x, dR18.y * fishViewCe);
@@ -432,14 +418,14 @@
             } else {
                 // === 驱散(负值): 远离鼠标 ===
                 if(type == 6u){
-                    // #1790R4(风主#8400/#8402"驱散逻辑重写, 不分群/单鱼"):
+                    // 鱼驱散(不分群/单鱼):
                     // 鱼=期望行进向背离鼠标(与吸引同构反向), 由鱼块目标偏转
                     // (mixCap 0.88)+期望速度×(1+1.2w)+刚度×(1+9w)承载 —
                     // 行为目标级: 无斥力直推/无速度硬改/无群单之分;
                     // 群的整体让位由锚点鼠标导向块承载(见锚点计算处)。
-                    // #1993: 全鱼统一2D背离(世界系水面xy)。
-                    // #2018: dir=屏面背离向 → 世界3D=(u1, u2·ce, −u2·se);
-                    // Δ=0时恒等旧-dir零回归。
+                    // 全鱼统一2D背离(世界系水面xy)。
+                    // dir=屏面背离向 → 世界3D=(u1, u2·ce, −u2·se);
+                    // Δ=0时恒等-dir。
                     fishSteerDir2 = vec2(-dir.x, -dir.y * fishViewCe);
                     fishSteerDirZ = dir.y * fishViewSe;
                     fishSteerW = falloff;
@@ -452,20 +438,20 @@
         }
 
         // === 散开冲量 (鼠标点击) ===
-        // #7851: 点击驱散速度加倍 — 力度×2 (12000→24000, 6000→12000)
+        // 点击驱散速度加倍 — 力度×2 (12000→24000, 6000→12000)
         if(scatter > 0.01){
-            // #1993: toMouse=世界系水面xy检测(全鱼统一)
+            // toMouse=世界系水面xy检测(全鱼统一)
             vec2 toM = toMouse;
             float dist2 = dist;
             float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
             vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
             if(type == 6u){
-                // #1778R3(风主): 点击散开同转语义 — 记录各自背离方向(群体径向
+                // 点击散开同转语义 — 记录各自背离方向(群体径向
                 // 炸开), 由鱼块旋转行进向。
-                // #1786R2b(风主#8390): 禁冲量直推(硬改速度+冲出水面mask);
+                // 禁冲量直推(硬改速度+冲出水面mask);
                 // 炸群爆发由行为强化承载(fishSteerW=0.9·falloff2 → 期望速度
                 // ×1.7+转向刚度×1.9, 见maxSpdF行为强化块)。
-                // #2018: dir2=屏面径向 → 世界3D=(u1, u2·ce, −u2·se), Δ=0恒等
+                // dir2=屏面径向 → 世界3D=(u1, u2·ce, −u2·se), Δ=0恒等
                 fishSteerDir2 = vec2(-dir2.x, -dir2.y * fishViewCe);
                 fishSteerDirZ = dir2.y * fishViewSe;
                 fishSteerW = max(fishSteerW, 0.9 * falloff2);
@@ -476,6 +462,6 @@
                 accel.z += zScatter * scatter * 12000.0 * falloff2;
             }
         }
-        } // #1699R9d end if(!waterMouseIgnore) — 水面鱼忽略水面外鼠标
+        } // end if(!waterMouseIgnore) — 水面鱼忽略水面外鼠标
     }
 

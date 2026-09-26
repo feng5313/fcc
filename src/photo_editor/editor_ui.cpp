@@ -27,9 +27,9 @@
 #include "../keybind_system.h"
 #include "../image_ops.h"
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
-#include "../avif_codec.h" // #7291 AV1扩展检测(hwAv1ExtMissing)
+#include "../avif_codec.h" // AV1扩展检测(hwAv1ExtMissing)
 #include "../log.h"        // dbgPrint
-#include "../compat.h"     // P7: kFcpFormatVersion(只读提示 tooltip)
+#include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
 #include "stb_image.h"
 
 #ifdef FCC_USE_DX11
@@ -50,10 +50,10 @@ static ImTextureID toImTex(uint32_t h){return (ImTextureID)(intptr_t)h;}
 #include <cmath>
 #include <cstring>
 #include <filesystem>
-#include <fstream>    // #7407: 元数据导入/导出文件读写
-#include <chrono>     // #7407: 目标文件基线mtime
-#include <thread>     // #7407: 文件对话框独立线程
-#include <mutex>      // #7407: 元数据导入队列
+#include <fstream>    // 元数据导入/导出文件读写
+#include <chrono>     // 目标文件基线mtime
+#include <thread>     // 文件对话框独立线程
+#include <mutex>      // 元数据导入队列
 namespace fs=std::filesystem;
 
 namespace editor {
@@ -381,14 +381,14 @@ struct TextState{bool placing=true;}; // 默认就是放置模式
 static TextState s_text;
 static ClipboardData s_clip;
 bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor_ui.h)
-// #7276 退出保存状态机: 0=未激活(对话框正常显示) 1=保存中(等异步完成)
+// 退出保存状态机: 0=未激活(对话框正常显示) 1=保存中(等异步完成)
 // 保存完成→exitEditor; 保存中按"取消"=取消退出(不取消保存)留在编辑模式
 static int s_exitSaveState = 0;
 static bool s_saveFailToast = false;      // 保存失败提示(退出流程中)
 static float s_saveFailToastTimer = 0.f;
 
 // ============================================================================
-// #7407: 工具面板保存路径访问 + 退出时目标文件变化检测
+// 工具面板保存路径访问 + 退出时目标文件变化检测
 // ============================================================================
 std::string editorPanelSavePath() {
     return s_saveAsPath;   // 工具面板当前保存路径(空=未设置, 调用方回退sourceImagePath)
@@ -430,13 +430,13 @@ static void refreshTargetBaseline(const std::string& path) {
     s_targetBaseline.valid = true;
 }
 
-// #7429: 公共导出 — 保存成功后外部(editor.cpp)请求基线刷新
+// 公共导出 — 保存成功后外部(editor.cpp)请求基线刷新
 // (退出检测在editor.cpp, 保存成功瞬间即刷基线, 不依赖UI通知帧时序)
 void editorRequestBaselineRefresh(const std::string& path) {
     refreshTargetBaseline(path);
 }
 
-// #7431: 异步保存进行中请求退出 → 进入"正在保存"等待对话框(s_exitSaveState=1)
+// 异步保存进行中请求退出 → 进入"正在保存"等待对话框(s_exitSaveState=1)
 // 由requestExitEditor在editorIsSaving()时调用, 复用退出保存状态机:
 // 进度条+取消按钮, 保存成功自动exitEditor/失败留在编辑模式(不丢未保存修改)
 void editorBeginExitWaitSave() {
@@ -446,11 +446,11 @@ void editorBeginExitWaitSave() {
 
 bool editorTargetFileChanged() {
     if (!s_targetBaseline.valid) return false;     // 无基线(未加载完成)=不拦截
-    // #7407: 检测路径以工具面板路径为准, 为空则默认原始文件路径
+    // 检测路径以工具面板路径为准, 为空则默认原始文件路径
     std::string target = editorPanelSavePath();
     if (target.empty()) target = editorCtx().sourceImagePath;
     if (target.empty()) return false;
-    // #7429: 保存成功后立刻退出(通知帧未跑) — 基线仍指向旧状态会被误判"外部改变";
+    // 保存成功后立刻退出(通知帧未跑) — 基线仍指向旧状态会被误判"外部改变";
     // 检测到新成功保存(successCount变化)→当场刷新基线→视为一致
     static unsigned long long s_lastSeenSaveCount = 0;
     unsigned long long saveCnt = editorSaveSuccessCount();
@@ -466,7 +466,7 @@ bool editorTargetFileChanged() {
     return sz != s_targetBaseline.size || mt != s_targetBaseline.mtimeMs; // 大小/mtime变化
 }
 
-// ── #7291 AV1扩展安装提示窗口(保存fcp时检测触发) ──
+// ── AV1扩展安装提示窗口(保存fcp时检测触发) ──
 static bool s_av1ExtPromptOpen = false;
 static bool s_av1ExtInstalling = false;   // winget安装中
 static float s_av1ExtInstallTimer = 0.f;  // 安装等待计时(到时提示重启生效)
@@ -950,7 +950,7 @@ static void cleanupShapeIconCache() {
 // ============================================================================
 // 矢量图标
 // ============================================================================
-// #1615: 图标按钮主题色 — 复用媒体面板(#1612)的 mp 系列主题派生色,
+// 图标按钮主题色 — 复用媒体面板的 mp 系列主题派生色,
 // 默认主题返回编辑器原硬编码色(外观零变化), 自定义主题由 bg/text/accent 派生
 static ImU32 eIc(int a){return mpIcon(a);}          // 图标默认 (原 200,200,210)
 static ImU32 eIcHi(int a){return mpTextHi(a);}      // 图标高亮/选中 (原 255,255,255)
@@ -1177,7 +1177,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddTriangleFilled({cx2-ahR,cy2-gap-1.f}, {cx2+ahR,cy2-gap-1.f}, {cx2,cy2-gap-halfHR}, col);
         // 下箭头(尖端朝下/向外)
         dl->AddTriangleFilled({cx2-ah,cy2+gap}, {cx2+ah,cy2+gap}, {cx2,cy2+gap+halfH}, col);
-        // 底部辅助横线 (代表图层底) — #1615: 主题派生
+        // 底部辅助横线 (代表图层底) — 主题派生
         ImU32 grayCol=mpIconAux(255);
         float lineLen=s*0.5f;
         float lineT=s*0.08f+1.f;
@@ -1205,7 +1205,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_LayerDown:{float a=s*0.45f;dl->AddLine({cx,cy+a},{cx,cy-a},col,s*0.12f);dl->AddLine({cx,cy+a},{cx-a*0.6f,cy-a*0.2f},col,s*0.12f);dl->AddLine({cx,cy+a},{cx+a*0.6f,cy-a*0.2f},col,s*0.12f);break;}
     case EDI_MergeDown:{ // 向下合并: 上暗横线 + 中间下箭头 + 下白横线
         float a=s*0.5f;
-        ImU32 grayCol=mpIconAuxDim(255); // 暗辅助线 — #1615: 主题派生
+        ImU32 grayCol=mpIconAuxDim(255); // 暗辅助线 — 主题派生
         ImU32 whiteCol=col; // 白色(使用传入色)
         float lineLen=a*0.7f;
         float lineT=s*0.08f;
@@ -1265,10 +1265,10 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx,cy-a},{cx,cy+a},col,s*0.12f);
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
-    case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},mpTextDim2(200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;} // 虚影 #1615 主题派生
+    case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},mpTextDim2(200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;} // 虚影 主题派生
     case EDI_MergeAll:{ // 自动合并: 上半3条横线(辅助色)代表图层 + 下半大写字母A(All/合并)
         float a=s*0.5f;
-        ImU32 grayCol=mpIconAux(255); // 辅助线 — #1615: 主题派生
+        ImU32 grayCol=mpIconAux(255); // 辅助线 — 主题派生
         // 上半: 3条横线 (66%灰色)
         float lineLen=a*0.7f;
         float gap=a*0.28f;
@@ -1313,7 +1313,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         break;}
     case EDI_Hidden:{ // 眼睛划线
         float ew=s*0.55f,eh=s*0.35f;
-        ImU32 dimCol=mpTextDim2(200); // 暗弧线 — #1615: 主题派生
+        ImU32 dimCol=mpTextDim2(200); // 暗弧线 — 主题派生
         // 上弧线
         dl->PathClear();
         for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*3.14159265f;dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});}
@@ -1328,7 +1328,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_Edit:{float a=s*0.55f;dl->AddLine({cx-a*0.6f,cy+a*0.6f},{cx+a*0.4f,cy-a*0.4f},col,s*0.11f);dl->AddTriangleFilled({cx+a*0.4f,cy-a*0.4f},{cx+a*0.7f,cy-a*0.1f},{cx+a*0.1f,cy+a*0.7f},col);break;}
     case EDI_FgColor:case EDI_BgColor:{
         float a=s*0.42f;
-        // 加亮边框 — #1615: 主题派生 (alpha=0.5 → 128)
+        // 加亮边框 — 主题派生 (alpha=0.5 → 128)
         dl->AddRect({cx-a,cy-a},{cx+a,cy+a},mpIconHi(128),0,0,s*0.06f);
         break;}
     case EDI_Adjust:{ // 三条滑块线 (调光调色)
@@ -1548,8 +1548,8 @@ static bool repeatButton(const char* label, const ImVec2& size){
 
 static bool sliderRow(const char*id,float*v,float mn,float mx,const char* label){
     float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
-    float prev=*v;   // #7431: 记录初值, 返回值=值是否真实变化(原无条件return true是笔误,
-                     // 导致动画设置帧率/帧时长滑条每帧markDirty, 保存后立刻退误弹保存确认)
+    float prev=*v;   // 记录初值, 返回值=值是否真实变化(值未变返回false,
+                     // 避免滑条每帧触发markDirty)
     ImGui::PushID(id);
     float btnW=ImGui::GetFrameHeight()*0.7f;
     float step=(mx-mn)*0.001f;
@@ -1566,7 +1566,7 @@ static bool sliderRow(const char*id,float*v,float mn,float mx,const char* label)
 }
 static bool sliderIntRow(const char*id,int*v,int mn,int mx,const char* label){
     float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
-    int prev=*v;   // #7431: 同sliderRow, 返回真实变化
+    int prev=*v;   // 同sliderRow, 返回真实变化
     ImGui::PushID(id);
     float btnW=ImGui::GetFrameHeight()*0.7f;
     int step=std::max(1,(int)((mx-mn)*0.001f+0.5f));
@@ -1686,7 +1686,7 @@ static render::TexHandle s_adjTempTexB = render::INVALID_TEX;
 static bool s_adjGpuDirty = false; // GPU纹理已修改, bg->pixels需要回读同步
 
 // ============================================================================
-// #7407/#7412: 元数据条目编辑辅助 (导入/导出/编辑缓冲)
+// 元数据条目编辑辅助 (导入/导出/编辑缓冲)
 // ============================================================================
 struct MetaEditState {
     bool open = false;        // 条目展开编辑中
@@ -1697,13 +1697,13 @@ struct MetaEditState {
 struct MetaListUiState {
     std::vector<MetaEditState> editStates;  // 条目展开编辑状态(按条目下标)
     Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置编辑态)
-    // #7415: "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
+    // "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
     bool textOpen = true;
     bool fileOpen = true;
     int nextAutoName = 1;                   // 自动名计数(文本N)
 };
 static MetaListUiState s_fileMetaUi;    // 文件级"元数据"类别(renderInlinePanels)
-static MetaListUiState s_frameMetaUi;   // 帧级"元数据项目"(动画设置类别内, #7412)
+static MetaListUiState s_frameMetaUi;   // 帧级"元数据项目"(动画设置类别内)
 // 前向声明: 元数据列表通用渲染+单条目渲染(定义在renderInlinePanels之后, 两面板共用)
 static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                                     MetaListUiState& ui, Layer* ownerLayer);
@@ -1714,15 +1714,15 @@ static MetaEditState& getMetaEditStateIn(std::vector<MetaEditState>& st, size_t 
     return st[idx];
 }
 
-// 浏览文件并导入为元数据条目; #7415: 自动识别音频格式(扩展名)标记为audio,否则binary
+// 浏览文件并导入为元数据条目; 自动识别音频格式(扩展名)标记为audio,否则binary
 // nameHint: 新条目名称提示(空则用文件名)
-// targetLayer: #7412 帧级导入目标图层(nullptr=文件级ctx.metadataItems)
-// #7407 元数据导入任务(工作线程生产, 主线程renderEditorPanels消费)
+// targetLayer: 帧级导入目标图层(nullptr=文件级ctx.metadataItems)
+// 元数据导入任务(工作线程生产, 主线程renderEditorPanels消费)
 struct MetaImportJob { std::string type, name, ext; std::vector<uint8_t> bytes; Layer* target = nullptr; };
 static std::mutex s_metaImportMtx;
 static std::vector<MetaImportJob> s_metaImportQueue;
 
-// #7415: 按扩展名识别音频格式(对话框过滤表同源)
+// 按扩展名识别音频格式(对话框过滤表同源)
 static bool metaExtIsAudio(const std::string& ext) {
     static const char* kAudioExts[] = {
         "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus", "wma", "ape",
@@ -1740,8 +1740,8 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
     (void)ctx;   // 状态更新延后到主线程drain
 #ifdef _WIN32
     // COM对话框需STA线程: 与"打开为图层"一致, 用独立线程
-    // #7415: 无类型参数 — 全部文件可选, 导入后按扩展名自动识别音频
-    // #7649: 初始目录=当前查看/编辑图片目录(主线程快照)
+    // 无类型参数 — 全部文件可选, 导入后按扩展名自动识别音频
+    // 初始目录=当前查看/编辑图片目录(主线程快照)
     std::string initDir = fileDialogInitialDir();
     std::thread([nameStr = std::string(nameHint ? nameHint : ""), targetLayer, initDir]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -1776,7 +1776,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
             bool ok = (f.good() || f.eof()) && !bytes.empty();
             f.close();
             if (!ok) return;
-            // 名称: 提示名 > 完整文件名(含扩展名); 扩展名单独携带(#7415音频识别)
+            // 名称: 提示名 > 完整文件名(含扩展名); 扩展名单独携带(音频识别)
             MetaImportJob job;
             std::string fn = utf8Path;
             auto slash = fn.find_last_of("\\/");
@@ -1784,7 +1784,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
             auto dot = fn.find_last_of('.');
             if (dot != std::string::npos) {
                 job.ext = fn.substr(dot + 1);
-                // #7418+: 名称保留扩展名(不再截断)
+                // 名称保留扩展名
             }
             job.name = nameStr.empty() ? fn : nameStr;
             job.bytes = std::move(bytes);
@@ -1814,10 +1814,10 @@ static void drainMetadataImportQueue() {
     for (auto& j : jobs) {
         fcp::FcpMetadataItem it;
         it.name = std::move(j.name);
-        // #7415: 扩展名自动识别音频格式(无类型选择UI)
+        // 扩展名自动识别音频格式(无类型选择UI)
         it.type = metaExtIsAudio(j.ext) ? "audio" : "binary";
         it.data = std::move(j.bytes);
-        // #7412: 帧级导入(target图层存活校验 — 图层可能在导入期间被删除/合并)
+        // 帧级导入(target图层存活校验 — 图层可能在导入期间被删除/合并)
         if (j.target) {
             bool alive = false;
             for (auto& l : ctx.layers)
@@ -1825,7 +1825,7 @@ static void drainMetadataImportQueue() {
             if (alive) {
                 j.target->frameMetadata.push_back(std::move(it));
                 ctx.metadataDirty = true;
-                s_fileMetaUi.fileOpen = true;    // #7415: 展开文件类别(文件/帧级面板共用倾向)
+                s_fileMetaUi.fileOpen = true;    // 展开文件类别(文件/帧级面板共用倾向)
                 s_frameMetaUi.fileOpen = true;
                 g_viewer.showToast(_("帧元数据已导入"));
             } else {
@@ -1835,7 +1835,7 @@ static void drainMetadataImportQueue() {
         }
         ctx.metadataItems.push_back(std::move(it));
         ctx.metadataDirty = true;
-        s_fileMetaUi.fileOpen = true;            // #7415: 添加时展开文件类别
+        s_fileMetaUi.fileOpen = true;            // 添加时展开文件类别
         g_viewer.showToast(_("元数据已导入"));
     }
 }
@@ -1844,7 +1844,7 @@ static void drainMetadataImportQueue() {
 static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
 #ifdef _WIN32
     // 音频条目按其名称补常用音频扩展名过滤器; 二进制为任意文件
-    // #7649: 初始目录=当前查看/编辑图片目录(主线程快照)
+    // 初始目录=当前查看/编辑图片目录(主线程快照)
     std::string initDir = fileDialogInitialDir();
     std::thread([name = item.name, type = item.type, bytes = item.data, initDir]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2029,7 +2029,7 @@ static void renderInlinePanels(){
         if(ImGui::Button(_("应用"),ImVec2(-1,0))){
             int nw=std::max(1,sw),nh=std::max(1,sh);
             int oldW=ctx2.canvasW,oldH=ctx2.canvasH;
-            // #1622: 背景层像素可能在GPU调色纹理中(pixels脱节) — 重采样前同步,
+            // 背景层像素可能在GPU调色纹理中(pixels脱节) — 重采样前同步,
             // 否则读到的pixels是进入编辑器时的原始像素, 调色结果丢失
             if(bg) editorSyncGpuPixels();
             for(auto&l:ctx2.layers){
@@ -2124,7 +2124,7 @@ static void renderInlinePanels(){
                      oldW,oldH,nw,nh,(int)scaleOriginal,anchorCol,anchorRow,ctx2.layers.size());
         }
     }
-    // ── #7407: 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
+    // ── 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
     if(ImGui::CollapsingHeader(_("元数据"))){
         // 说明文字
         renderMetadataItemsList(ctx, ctx.metadataItems, s_fileMetaUi, nullptr);
@@ -2133,13 +2133,13 @@ static void renderInlinePanels(){
 }
 
 // ============================================================================
-// #7407/#7412: 元数据列表通用渲染 — 文件级面板(renderInlinePanels)与
+// 元数据列表通用渲染 — 文件级面板(renderInlinePanels)与
 // 帧级面板(renderToolPanel动画设置内"元数据项目")共用
 // items: 条目容器(ctx.metadataItems或layer->frameMetadata)
 // ui: 该面板的UI状态(添加行输入+条目编辑态, 文件级/帧级各一份)
 // ownerLayer: 帧级目标图层(nullptr=文件级); 所有修改置ctx.metadataDirty
 // ============================================================================
-// #7415/#7418: 元数据单条目渲染 — renderMetadataItemsList的两个分类内调用
+// 元数据单条目渲染 — renderMetadataItemsList的两个分类内调用
 // 文本条目: [名称输入+删除(同行)] [多行文本输入框(常显,自动应用)]
 // 文件条目: [名称输入+删除(同行)] (音频/二进制不可编辑内容; 右键名称导出)
 // 返回false=条目已删除(调用方break, 下帧重绘)
@@ -2150,7 +2150,7 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
     ImGui::PushID((int)mi);
 
     // ── 名称行: [名称输入框(自适应宽,可修改)] [删除](右对齐容器右缘) ──
-    // #7418+: 文件条目名称恢复输入框形式(带扩展名,可修改); 宽度自适应容器
+    // 文件条目名称为输入框(带扩展名,可修改); 宽度自适应容器
     {
         float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2 + 6;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - delBtnW - 4);
@@ -2163,7 +2163,7 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
         // 文件条目: 右键名称区导出到文件
         if(!item.isText() && ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
             exportMetadataItemToFile(item);
-        // #7418+: 删除按钮右对齐容器右缘(名称占剩余宽度)
+        // 删除按钮右对齐容器右缘(名称占剩余宽度)
         ImGui::SameLine(0, 0);
         float remainW = ImGui::GetContentRegionAvail().x;
         if (remainW > delBtnW)
@@ -2180,7 +2180,7 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
 
     // ── 文本条目: 内容输入框(常显, 自动应用) ──
     if(item.isText()){
-        // #7412: 文本输入自动应用 — 编辑即写回条目
+        // 文本输入自动应用 — 编辑即写回条目
         MetaEditState& mes = getMetaEditStateIn(ui.editStates, mi);
         if(!mes.textLoaded){
             size_t n = std::min<size_t>(item.data.size(), 65536);
@@ -2205,9 +2205,9 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
 }
 
 // ============================================================================
-// #7407/#7412: 元数据列表通用渲染 — 文件级面板(renderInlinePanels)与
+// 元数据列表通用渲染 — 文件级面板(renderInlinePanels)与
 // 帧级面板(renderToolPanel动画设置内"元数据项目")共用
-// #7418布局: [添加文本][导入文件]按钮行 / <折叠箭头>文本(N) / <折叠箭头>文件(N)
+// 布局: [添加文本][导入文件]按钮行 / <折叠箭头>文本(N) / <折叠箭头>文件(N)
 // ============================================================================
 static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                                     MetaListUiState& ui, Layer* ownerLayer) {
@@ -2218,7 +2218,7 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     }
     ImGui::PushID(ownerLayer ? "frameMeta" : "fileMeta"); // 面板内控件ID隔离
 
-    // #7415: 添加行 = [添加文本] [导入文件] 两按钮(无类型下拉/名称输入)
+    // 添加行 = [添加文本] [导入文件] 两按钮(无类型下拉/名称输入)
     // 添加文本: 自动名"文本N", 名称自动复制到文本内容
     // 导入文件: 扩展名自动识别音频(audio)/其他(binary), 名称=文件名
     {
@@ -2229,25 +2229,25 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
             snprintf(autoName, sizeof(autoName), "%s%d", _("文本"), ui.nextAutoName++);
             it.name = autoName;
             it.type = "text";
-            // #7415: 名称自动复制到文本内容(随后可直接编辑)
+            // 名称自动复制到文本内容(随后可直接编辑)
             it.data.assign(it.name.begin(), it.name.end());
             items.push_back(std::move(it));
-            ui.textOpen = true;   // #7418: 展开文本类别
+            ui.textOpen = true;   // 展开文本类别
             ctx.metadataDirty = true;
         }
         ImGui::SameLine(0, 4);
         if(ImGui::Button(_("导入文件"), ImVec2(btnW2, 0))){
-            // #7412: ownerLayer非空→导入到帧级; 完成时drain展开文件类别
+            // ownerLayer非空→导入到帧级; 完成时drain展开文件类别
             browseAndImportMetadataFile(ctx, "", ownerLayer);
         }
     }
     ImGui::Spacing();
 
-    // #7418布局: 文本条目 = 名称+删除同行 + 常显文本输入框; 文件条目 = 名称+删除同行
+    // 布局: 文本条目 = 名称+删除同行 + 常显文本输入框; 文件条目 = 名称+删除同行
     int nText = 0, nFile = 0;
     for (auto& it : items) { if (it.isText()) nText++; else nFile++; }
 
-    // ── 文本分类头(#7418: 与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文本(N)) ──
+    // ── 文本分类头(与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文本(N)) ──
     {
         ImGuiTreeNodeFlags tf = ui.textOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         char head[64];
@@ -2266,7 +2266,7 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         ImGui::Unindent(6.f);
     }
 
-    // ── 文件分类头(#7418: 与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文件(N)) ──
+    // ── 文件分类头(与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文件(N)) ──
     {
         ImGuiTreeNodeFlags tf = ui.fileOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         char head[64];
@@ -2322,8 +2322,8 @@ static void panelLockWidthCb(ImGuiSizeCallbackData*data){
 
 // 另存为逻辑: 有路径直接保存, 无路径先浏览
 #ifdef _WIN32
-// #7425: 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
-// #7649: 无编辑对象(新建画布)时回退当前查看图片目录
+// 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
+// 无编辑对象(新建画布)时回退当前查看图片目录
 // 返回UTF-8路径(editorSaveDialog内部自行转宽字符)
 static std::string editorSaveInitialDirUtf8(){
     auto& ctx = editorCtx();
@@ -2332,7 +2332,7 @@ static std::string editorSaveInitialDirUtf8(){
         std::string dir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
         return dir;
     }
-    // 新建画布无编辑对象: 回退当前查看图片目录(#7649)
+    // 新建画布无编辑对象: 回退当前查看图片目录
     return fileDialogInitialDir();
 }
 static void handleSaveAs(){
@@ -2341,7 +2341,7 @@ static void handleSaveAs(){
         editorSaveToPathAsync(s_saveAsPath);
     } else {
         // 无路径: 先浏览
-        // #1580: Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
+        // Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
         std::string baseName;
         auto& ctx = editorCtx();
         if(!ctx.sourceImagePath.empty()){
@@ -2379,7 +2379,7 @@ static void browseSaveAsPath(){
         if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
     }
     if(baseName.empty()) baseName = "image";
-    // #1580: Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
+    // Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
     std::string outPath;
     int filterIndex = 0;
     auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
@@ -2399,12 +2399,12 @@ static void handleSaveAs(){ editorSave(true); }
 static void browseSaveAsPath(){}
 #endif
 
-// 统一保存入口(#7270): 右键菜单"保存"/快捷键/面板按钮 全部经此
+// 统一保存入口: 右键菜单"保存"/快捷键/面板按钮 全部经此
 // - path非空: 填入工具面板保存路径输入框并异步保存(带进度动画)
 // - path为空: 走工具面板保存按钮逻辑(有路径直接存, 无路径先浏览)
 void editorUnifiedSave(const std::string& path){
     auto& ctx = editorCtx();
-    // #7426: 源格式不支持编码(如tiff/psd) → 实际保存路径≠原路径:
+    // 源格式不支持编码(如tiff/psd) → 实际保存路径≠原路径:
     // 面板路径框应填实际保存路径(原路径改.fcc扩展), 而不是原文件路径
     auto resolveActualSavePath = [](const std::string& p, EditorContext& c) -> std::string {
         if (p.empty() || c.sourceImagePath.empty()) return p;
@@ -2533,10 +2533,10 @@ static void renderLeftPanel(){
         }
     }
     // 保存路径 + 浏览按钮 + 保存按钮 — 整行自适应宽度
-    // (#7270 统一保存入口: 所有保存/另存为都经此按钮, 异步带进度动画)
+    // (统一保存入口: 所有保存/另存为都经此按钮, 异步带进度动画)
     {
         ImGui::Separator();
-        // P7: 高版本 fcc 只读打开 — 常驻状态提示（写功能禁用）
+        // 高版本 fcc 只读打开 — 常驻状态提示（写功能禁用）
         if (ctx.fcpReadOnly) {
             ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s",
                                _("editor.fcp_newer_readonly"));
@@ -2573,13 +2573,13 @@ static void renderLeftPanel(){
                     s_saveDoneNotified = true;
                     if(editorSaveSucceeded()) {
                         g_viewer.showToast(_("保存完成"));
-                        // #7291: fcp保存成功后检测AV1扩展缺失提示
+                        // fcp保存成功后检测AV1扩展缺失提示
                         if (editorLastSaveWasFcp())
                             checkAv1ExtPromptAfterFcpSave();
-                        // #7407: 本会话保存成功→刷新目标文件基线(自保存的mtime变化不算"文件被改变")
+                        // 本会话保存成功→刷新目标文件基线(自保存的mtime变化不算"文件被改变")
                         std::string savedPath = editorLastSavePath();
                         refreshTargetBaseline(savedPath);
-                        // #7425: 另存为不同路径 → 当前文件以新路径为准:
+                        // 另存为不同路径 → 当前文件以新路径为准:
                         // sourceImagePath切换 + 新文件加入图片列表(退出编辑看图模式显示新路径文件)
                         if (!savedPath.empty()) {
                             auto& ctx2 = editorCtx();
@@ -2588,7 +2588,7 @@ static void renderLeftPanel(){
                                 g_viewer.images.addFile(fs::u8path(savedPath)); // 去重+排序(不在列表才加)
                                 dbgPrint("[editor] #7425 另存新路径, 当前文件切换: %s\n", savedPath.c_str());
                             }
-                            // #7431v: 看图模式当前文件同步切换到新路径 —
+                            // 看图模式当前文件同步切换到新路径 —
                             // 列表索引+currentSource(视频/音乐面板文件名显示源)指向新文件,
                             // V键预览面板文件名/退出编辑看图/切换上下张 都以新文件为基准
                             {
@@ -2628,8 +2628,8 @@ static void renderLeftPanel(){
                 float clearX = mn.x + (mx.x-mn.x)*saveProgress;
                 if(clearX < mx.x) dl->AddRectFilled({clearX,mn.y},mx,IM_COL32(0,0,0,128),0);
             }
-            // #7647: 保存中按钮禁用 — 点击无响应, 只显示进度遮罩+百分比
-            // P7: 高版本 fcc 只读 — 同样禁用点击, tooltip 显示升级提示
+            // 保存中按钮禁用 — 点击无响应, 只显示进度遮罩+百分比
+            // 高版本 fcc 只读 — 同样禁用点击, tooltip 显示升级提示
             if(hov) ImGui::SetTooltip("%s", saving
                 ? (std::string(_("正在保存")) + " " + std::to_string((int)(saveProgress*100.f)) + "%").c_str()
                 : (ctx.fcpReadOnly ? _("editor.fcp_newer_readonly") : _("保存")));
@@ -3260,7 +3260,7 @@ static void renderLeftPanel(){
                 }
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
             }
-            // #7424: fcp压缩质量设置(保存fcp时生效; 1-100)
+            // fcp压缩质量设置(保存fcp时生效; 1-100)
             {
                 float gq = ctx.globalQuality;
                 if(sliderRow("##fcpGQ",&gq,1.f,100.f,_("全局压缩质量"))){
@@ -3284,7 +3284,7 @@ static void renderLeftPanel(){
             if(selAF.empty()){
                 ImGui::TextDisabled("%s",_("未选中动画帧图层"));
             } else {
-                // #7418: "选中动画帧(n)"改为"已选n个动画帧"
+                // 多选提示显示"已选n个动画帧"
                 {
                     char selInfo[96];
                     snprintf(selInfo, sizeof(selInfo), _("已选%zu个动画帧"), selAF.size());
@@ -3308,11 +3308,11 @@ static void renderLeftPanel(){
                         ctx.markDirty();
                     }
                 }
-                // ── #7412: 元数据 — 选中动画帧图层的帧级元数据 ──
+                // ── 元数据 — 选中动画帧图层的帧级元数据 ──
                 // 编辑目标=selAF[0](与插值/时长一致的多选基准层);
                 // 保存时随图层frameMetadata写入manifest(frame=animFrameIdx)
                 // 播放时: audio条目换曲 / text条目显示为歌词(直到下一帧文本代替)
-                // #7418+: 与全局"元数据"一致的全宽度CollapsingHeader
+                // 与全局"元数据"一致的全宽度CollapsingHeader
                 // PushID隔离: 与renderInlinePanels全局"元数据"头同窗口, 防ImGui ID冲突
                 ImGui::Separator();
                 ImGui::PushID("frameMetaHeader");
@@ -3347,10 +3347,10 @@ static void renderLeftPanel(){
 // 布局: [可见性图标] [编辑图标] [缩略图] [名称/编辑按钮(矢量图标)]
 // 选中图层: 加亮边框, 缩略图右侧显示编辑按钮(上移/下移/合并/删除 — 全矢量图标)
 // ============================================================================
-// ── 图层列表触摸式滚动手势 (#1617/#7693 同款移动平台体验) ──
+// ── 图层列表触摸式滚动手势 (同款移动平台体验) ──
 // 图层多到出滚动条时: 按住左键上下拖 = 跟手滚动(带惯性)。
 // 与行拖拽重排序的冲突用移动范式解决 —— 长按 300ms "armed"(行高亮)后才
-// 允许拖拽重排序; 列表不可滚动时保持旧手感(立即可拖拽重排序)。
+// 允许拖拽重排序; 列表不可滚动时立即可拖拽重排序。
 // 行点击(选中/可见性/锁定/动画帧)延迟到释放帧执行, 被滚动手势吞掉 ——
 // 滚动列表绝不误改 activeLayer/可见性。
 struct LstSample { float y; double t; };
@@ -3501,7 +3501,7 @@ static void renderRightPanel(){
         ImGui::PushID("topOps");
         if(iconBtn(EDI_AddLayer,_("打开为图层..."),bw)){
 #ifdef _WIN32
-            std::string initDir = fileDialogInitialDir(); // #7649: 当前图片目录(主线程快照)
+            std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
             std::thread([initDir]() {
                 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 // 多选: OFN_ALLOWMULTISELECT, 缓冲区放大
@@ -3544,7 +3544,7 @@ static void renderRightPanel(){
                         }
                     }
                     // 按选择顺序入队, 主线程每帧限量导入
-                    // (#7702: 工作线程直接导入与渲染线程并发→vector撕裂→AV卡死)
+                    // (图层vector仅主线程可改, 避免与渲染线程并发访问)
                     for (auto& up : paths) editorQueueImportPath(up);
                 }
                 CoUninitialize();
@@ -3601,7 +3601,7 @@ static void renderRightPanel(){
     float thumbSize=uiPx(36);
     float statusBtnSize=uiPx(24); // 所有按钮统一尺寸(自适应字号)
     ImGuiWindow*lw=ImGui::GetCurrentWindow();
-    // ── 触摸式滚动手势泵 (#1617): 拖动跟手+惯性; 长按armed才可拖拽重排序 ──
+    // ── 触摸式滚动手势泵: 拖动跟手+惯性; 长按armed才可拖拽重排序 ──
     lstGesturePump(lw,ImGui::GetTime());
     const bool lstScrollable=lw->ScrollMax.y>0.5f;
     // 手势释放帧: 执行延迟的行点击(选中/可见性/锁定/动画帧)
@@ -3710,7 +3710,7 @@ static void renderRightPanel(){
         bool _onPropBtn= mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
         bool _onAfBtn  = ctx.animMode&&mp.x>=_afTL.x&&mp.x<=_afBR.x&&mp.y>=_afTL.y&&mp.y<=_afBR.y;
 
-        // ── #1617 触摸手势: 按下即锁存手势状态(拖动=滚动, 长按=可重排序) ──
+        // ── 触摸手势: 按下即锁存手势状态(拖动=滚动, 长按=可重排序) ──
         if(rowClicked && !s_lst.pressed){
             s_lst.pressed=true;
             s_lst.active=false;
@@ -3734,7 +3734,7 @@ static void renderRightPanel(){
         // release 判定: 按下时的行释放时仍悬停 → 释放帧由上方统一执行/吞掉
         (void)rowReleased;
 
-        // 拖拽重排序 — #1617: 列表可滚动时需长按 armed 才允许拖起(与滚动手势区分)
+        // 拖拽重排序 — 列表可滚动时需长按 armed 才允许拖起(与滚动手势区分)
         if(lstRowDndAllowed(lstScrollable) &&
            ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
             s_dragLayerIdx=i;
@@ -3762,7 +3762,7 @@ static void renderRightPanel(){
             wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
                 IM_COL32(60,60,70,120),3.f,0,1.f);
         }
-        // #1617: 长按armed的行(可拖拽重排序)蓝色呼吸高亮提示
+        // 长按armed的行(可拖拽重排序)蓝色呼吸高亮提示
         if(s_lstRowArmed&&s_lst.pressed&&s_lst.pressX>=rowStart.x&&s_lst.pressX<=rowStart.x+contentW
            &&s_lst.pressY>=rowStart.y&&s_lst.pressY<=rowStart.y+rowH){
             float pulse=0.5f+0.5f*sinf((float)ImGui::GetTime()*6.f);
@@ -3782,7 +3782,7 @@ static void renderRightPanel(){
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visHover)ImGui::SetTooltip("%s",layer->visible?_("可见"):_("隐藏"));
-        // 可见性点击已由 #1617 延迟点击机制统一处理 (见 release 分发, kind=1)
+        // 可见性点击已由延迟点击机制统一处理 (见 release 分发, kind=1)
 
         // 属性按钮: 可见性右侧第二个按钮
         // 所有图层 → 锁定(lock)
@@ -3802,7 +3802,7 @@ static void renderRightPanel(){
                 {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
                 statusBtnSize*0.72f,propCol);
             if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
-            // 锁定点击已由 #1617 延迟点击机制统一处理 (见 release 分发, kind=2)
+            // 锁定点击已由延迟点击机制统一处理 (见 release 分发, kind=2)
         }
         // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
         // 多选时统一切换所有选中图层
@@ -3817,7 +3817,7 @@ static void renderRightPanel(){
                 {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
                 statusBtnSize*0.72f,afCol);
             if(afHover)ImGui::SetTooltip("%s",isAF?_("动画帧"):_("非动画帧"));
-            // 动画帧点击已由 #1617 延迟点击机制统一处理 (见 release 分发, kind=3)
+            // 动画帧点击已由延迟点击机制统一处理 (见 release 分发, kind=3)
         }
         if(layer->texDirty)layer->uploadTexture();
         // mask/curve图层用mask纹理显示缩略图
@@ -3881,7 +3881,7 @@ static void renderRightPanel(){
         ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
         float maxTextW=rowStart.x+contentW-textX;
         if(textSize.x>maxTextW){
-            // 截断显示 — #1615: 图层名文字主题派生
+            // 截断显示 — 图层名文字主题派生
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         } else {
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
@@ -3952,7 +3952,7 @@ static void renderRightPanel(){
         // 名称
         float textX=thumbBR.x+4;
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-        wdl->AddText(nullptr,0,{textX,textY},mpText(255),_("背景")); // #1615: 主题派生
+        wdl->AddText(nullptr,0,{textX,textY},mpText(255),_("背景")); // 主题派生
         if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         ImGui::Dummy(ImVec2(0,0));
     }
@@ -5420,7 +5420,7 @@ void editorPreRenderAdjust(){
     int w=bg->w, h=bg->h;
 
     // 基线GPU纹理: 首次或图片切换时从bg->pixels创建
-    // #1622: 画布尺寸变化(画布设置应用/裁剪)也必须重建 — 否则旧尺寸基线纹理
+    // 画布尺寸变化(画布设置应用/裁剪)也必须重建 — 否则旧尺寸基线纹理
     // 会以全屏quad拉伸绘制到新尺寸bgTex, 把用户重采样结果覆盖回旧内容(应用无反应)
     bool needRecreateBase = (s_adjBaseGpuTex==render::INVALID_TEX) ||
         (s_adjBaseSnapshotPath != ctx.sourceImagePath) ||
@@ -5568,7 +5568,7 @@ void editorSyncGpuPixels(){
 }
 
 void cleanupEditorUIResources(){
-    lstResetGesture(); // drop stale layer-list gesture/fling state (#1617)
+    lstResetGesture(); // drop stale layer-list gesture/fling state
     if (s_selTex != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_selTex);
         s_selTex = render::INVALID_TEX;
@@ -5598,9 +5598,9 @@ void renderEditorPanels(){
     if(!isEditorActive())return;
     if(!ensureEditorInitialized())return;
     {
-        // #7407: 消费元数据导入队列(工作线程对话框完成后的字节落地)
+        // 消费元数据导入队列(工作线程对话框完成后的字节落地)
         drainMetadataImportQueue();
-        // #7407: 加载完成→刷新目标文件基线(检测路径=面板路径空则原始路径)
+        // 加载完成→刷新目标文件基线(检测路径=面板路径空则原始路径)
         static std::string s_baselinePath;
         auto& c = editorCtx();
         std::string target = s_saveAsPath.empty() ? c.sourceImagePath : s_saveAsPath;
@@ -5611,7 +5611,7 @@ void renderEditorPanels(){
     }
     auto&ctx=editorCtx();
     if(ctx.canvasW<=0||ctx.layers.empty())return;
-    // #7702: 主线程drain导入队列(对话框线程只入队; 每帧限量渐进导入)
+    // 主线程drain导入队列(对话框线程只入队; 每帧限量渐进导入)
     editorDrainImportQueue(4);
     handleKeys();
     editorAutoBackup();
@@ -5629,7 +5629,7 @@ void renderEditorPanels(){
     // 退出保存确认对话框 — 独立居中窗口, 不依赖ImGui popup机制
     if(s_showSaveDialog){
         auto& ctx=editorCtx();
-        // #7407: 保存目标路径以工具面板路径为准, 为空则默认原始文件路径
+        // 保存目标路径以工具面板路径为准, 为空则默认原始文件路径
         // (用户在工具面板输入/浏览过另存路径时, 退出保存应写到该路径)
         std::string exitSavePath = s_saveAsPath.empty() ? ctx.sourceImagePath : s_saveAsPath;
         const std::string& srcPath=exitSavePath;
@@ -5668,7 +5668,7 @@ void renderEditorPanels(){
                 ImGui::TextWrapped("%s",srcPath.c_str());
                 ImGui::Spacing();
             }
-            // #7276 保存中: 窗口内提示"正在保存"+进度条, 按钮只剩"取消"(取消退出, 不取消保存)
+            // 保存中: 窗口内提示"正在保存"+进度条, 按钮只剩"取消"(取消退出, 不取消保存)
             if(saving){
                 float prog=editorGetSaveProgress();
                 ImGui::Text("%s (%d%%)",_("正在保存..."),(int)(prog*100.f));
@@ -5682,7 +5682,7 @@ void renderEditorPanels(){
                 }
                 ImGui::Spacing();
             } else {
-            // P7: 高版本 fcc 只读 — 对话框内提示 + 禁用"保存"(编辑器写功能禁用;
+            // 高版本 fcc 只读 — 对话框内提示 + 禁用"保存"(编辑器写功能禁用;
             // "不保存"仍可退出, "取消"留在编辑模式 — 无死锁)
             if (ctx.fcpReadOnly) {
                 ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s",
@@ -5694,8 +5694,8 @@ void renderEditorPanels(){
             ImGui::SetCursorPosX((dlgW-totalW)*0.5f);
             if (ctx.fcpReadOnly) ImGui::BeginDisabled();
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){
-                // #7276 统一走工具面板"保存"异步流程: 填路径+异步保存(带进度动画)
-                // #7407: 保存到工具面板路径(空则原始路径), 与显示的路径一致
+                // 统一走工具面板"保存"异步流程: 填路径+异步保存(带进度动画)
+                // 保存到工具面板路径(空则原始路径), 与显示的路径一致
                 s_exitSaveState=1; // 进入等待保存完成状态
                 editorUnifiedSave(exitSavePath);
             }
@@ -5713,7 +5713,7 @@ void renderEditorPanels(){
             }
         }
         ImGui::End();
-        // #7276 等待异步保存完成→自动退出编辑器 (每帧轮询)
+        // 等待异步保存完成→自动退出编辑器 (每帧轮询)
         if(s_exitSaveState==1){
             if(!editorIsSaving()){
                 s_exitSaveState=0;
@@ -5728,7 +5728,7 @@ void renderEditorPanels(){
         }
     }
 
-    // #7276 退出保存失败提示 (独立小窗口, 5秒自动消失)
+    // 退出保存失败提示 (独立小窗口, 5秒自动消失)
     if(s_saveFailToast){
         s_saveFailToastTimer+=ImGui::GetIO().DeltaTime;
         if(s_saveFailToastTimer>5.f){ s_saveFailToast=false; s_saveFailToastTimer=0.f; }
@@ -5773,7 +5773,7 @@ void renderEditorPanels(){
         fg->AddRect(pmin,pmax,IM_COL32(100,100,110,200),3.f,0,1.f);
     }
 
-    // #7291 AV1扩展安装提示窗口(保存fcp检测触发, 最后渲染保证最上层)
+    // AV1扩展安装提示窗口(保存fcp检测触发, 最后渲染保证最上层)
     renderAv1ExtPrompt();
 
     s_frameBuilt=true;

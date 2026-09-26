@@ -1,13 +1,13 @@
 // ============================================================================
-// sway_recog_gpu.cpp — #1694 v13 树林/草地物理数据识别 (纯贝塞尔曲线直算)
+// sway_recog_gpu.cpp — 树林/草地物理数据识别 (纯贝塞尔曲线直算)
 //
-// 风主指令 (#8000/#8221): 直接根据【线框贝塞尔曲线】计算, 完全不分析像素!
+// 直接根据【线框贝塞尔曲线】计算, 完全不分析像素!
 //   线框有多少个上部凸起 → 就输出多少个树冠/草丛/草叶 (一一对应, 无过滤)!
 //
 // 管线: 线框 Catmull-Rom 采样多边形 (调用方, 与渲染一致) → 上/下包络
 //   (2048 分箱线性插值, 光滑无噪) → 峰谷检测 (平台中心化) → 每峰=1段 →
-//   分类 (仅草: 三角/弧模型残差→丛; 草槽窄条→叶; 树不分类 — #8249 全部
-//   椭圆形树冠拟合, 三角形树冠已去除) → 几何补齐 (椭圆冠/中线树干/三角丛/
+//   分类 (仅草: 三角/弧模型残差→丛; 草槽窄条→叶; 树不分类 — 全部
+//   椭圆形树冠拟合) → 几何补齐 (椭圆冠/中线树干/三角丛/
 //   半椭圆丛/窄条叶) → 贝塞尔物理数据 → JSON/叠加图导出。
 // ============================================================================
 #include "sway_recog_gpu.h"
@@ -112,21 +112,21 @@ struct Seg {
     int xl = 0, xr = 0;         // 领地列 (相邻峰间谷为界, 包含)
     int xL = 0, xR = 0;         // 实际凸起范围 (FWHM)
     int xp = 0;                 // 峰列
-    float xpf = 0;              // 亚箱峰 x (箱单位; 抛物线插值 — 尖部精确匹配 #8232)
+    float xpf = 0;              // 亚箱峰 x (箱单位; 抛物线插值 — 尖部精确匹配)
     float peakV = 0, baseV = 0; // 峰 v / 基线 v (领地两端谷较高者)
     float botV = 0;             // 线框底 v (峰列下包络)
     float width = 0, depth = 0; // W = FWHM 宽 (UV), H = baseV-peakV (UV)
     bool tri = false;
     bool blade = false;
     // 凸起弧线折线采样 (UV, 左谷→峰→右谷; 上缘逐点跟随线框凸出部分
-    //   — 风主 #8237: 尖部(整个凸出段)与线框精确匹配)
+    //   — 尖部(整个凸出段)与线框精确匹配)
     std::vector<float> arcU, arcV;
     // 左/右谷的延伸方向与流出切线 (相邻实体共享同一条谷边界曲线 →
-    //   并集填满线框且互不重叠 #8237; 向下单位向量)
+    //   并集填满线框且互不重叠; 向下单位向量)
     float dirLx = 0, dirLy = 1, tanLx = 0, tanLy = 1;
     float dirRx = 0, dirRy = 1, tanRx = 0, tanRy = 1;
     // 端部实体侧边界 = 线框多边形实际边界点列 (bndL*=首实体左端/
-    //   bndR*=末实体右端; 线框端部无垂直线 → 侧边界沿用户画的边 #8238)
+    //   bndR*=末实体右端; 线框端部无垂直线 → 侧边界沿用户画的边)
     std::vector<float> bndLU, bndLV;   // 首实体: 弧首 → 底 (顺序)
     std::vector<float> bndRU, bndRV;   // 末实体: 弧尾 → 底 (顺序)
 };
@@ -172,8 +172,8 @@ float segBotMedian(const Env& env, int xp, int w) {
 
 /// 凸起弧线采样 (UV): 峰点向两侧扩到 top=baseV 交点 (亚箱线性插值;
 /// 未交 = 领地界), 沿包络列采样 (≤~20 内点), 峰点 (peakU,peakV) 精确
-/// 插入。上弧逐点跟随线框凸出部分 — 需求: 尖部与线框凸出部分精确
-/// 匹配 (#8237); 交点 (谷分隔) 保证相邻物理数据不重叠。
+/// 插入。上弧逐点跟随线框凸出部分 (尖部与线框凸出部分精确
+/// 匹配); 交点 (谷分隔) 保证相邻物理数据不重叠。
 void segArcPts(const Env& env, const Seg& s, float inv,
                std::vector<float>& au, std::vector<float>& av) {
     const auto& top = env.top;
@@ -231,15 +231,15 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
     for (int x = env.lo; x <= env.hi; x++)
         if (env.bot[x] > -1e8f && env.bot[x] > frameBot)
             frameBot = env.bot[x];
-    // 图片边缘 3 列包络置无效 (clip 裁剪切面不生成贴边实体 #8238)
+    // 图片边缘 3 列包络置无效 (clip 裁剪切面不生成贴边实体)
     for (int x = env.lo; x <= (std::min)(env.hi, 2); x++) top[x] = 1e9f;
     for (int x = (std::max)(env.lo, env.res - 3); x <= env.hi; x++)
         top[x] = 1e9f;
-    // 贴图片顶的切面列无效 (线框出顶 → clip 顶边切面假峰 #8238)
+    // 贴图片顶的切面列无效 (线框出顶 → clip 顶边切面假峰)
     for (int x = env.lo; x <= env.hi; x++)
         if (top[x] < 1e8f && top[x] < 0.008f) top[x] = 1e9f;
     // INF 邻接传播 ×3 (clip 切面列 = 与无效区邻接的有效列 → 无效;
-    //   根治切面假峰/长竖线 #8238; 副本快照防链式全灭; 邻接判定限制
+    //   防切面假峰/长竖线; 副本快照防链式全灭; 邻接判定限制
     //   在 [lo,hi] 内 — 包络外初始 1e9 不是 INF 源)
     for (int pass = 0; pass < 3; pass++) {
         std::vector<float> orig = top;
@@ -286,7 +286,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
     }
 
     // ── 段: 领地 = 相邻峰间谷 (top 最大处 = 轮廓最低点); 深度过滤仅去
-    //    锚点抖动 (minDepth UV) — 用户画的凸起全部保留 (风主: 凸起数 =
+    //    锚点抖动 (minDepth UV) — 用户画的凸起全部保留 (凸起数 =
     //    实体数, 一一对应) ──
     auto valleyBetween = [&](int a, int b, float& vOut) {
         int gx = -1;
@@ -324,7 +324,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         }
         Seg s;
         s.xl = xl; s.xr = xr; s.xp = p;
-        // 亚箱峰 x: 抛物线插值 top[p±1] — 尖部与线框凸起精确匹配 (#8232)
+        // 亚箱峰 x: 抛物线插值 top[p±1] — 尖部与线框凸起精确匹配
         s.xpf = float(p) + 0.5f;
         if (p > env.lo && p < env.hi && top[p - 1] < 1e8f &&
             top[p + 1] < 1e8f) {
@@ -349,7 +349,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         s.botV = isForest ? segBotMedian(env, p, 2) : frameBot;
         // 草: 线框全局底 (并集填满线框底部); 树: 峰列局部底 (干到坡面)
         if (s.botV < -1e8f) continue;
-        // 分类 (树 #8249 不再三角/弧分类 — 全部椭圆冠拟合; 草: 窄条→叶,
+        // 分类 (树不三角/弧分类 — 全部椭圆冠拟合; 草: 窄条→叶,
         //   其余按 三角/弧模型残差 → 三角丛/半椭圆丛)
         if (!isForest) {
             if (s.width <= rp.bladeMaxW && s.depth >= rp.bladeMinDepth) {
@@ -361,7 +361,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
             }
         }
         // 凸起弧线折线采样 (草/树物理数据上弧 = 线框凸出部分精确跟随
-        //   — 完全以线框上部凸起为标准 #8237)
+        //   — 完全以线框上部凸起为标准)
         segArcPts(env, s, inv1, s.arcU, s.arcV);
         segs.push_back(s);
         {
@@ -381,7 +381,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         }
     }
 
-    // ── 谷边界共享方向 (#8237: 填满线框且不重叠) ──
+    // ── 谷边界共享方向 (填满线框且不重叠) ──
     //   相邻实体在共享谷点的延伸边 = 同一条曲线 (由谷点统一决定:
     //   方向 = 两侧凸起中轴向下向量的平均; 流出切线 = 两侧弧线端点
     //   切线的平均) → 并集无缝覆盖线框, 互不重叠
@@ -438,7 +438,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         };
         norm(tx1, ty1);
         norm(tx2, ty2);
-        // 延伸方向 = 凹陷两侧凸起朝向的合成 (风主 #8238: 算法与坐标系
+        // 延伸方向 = 凹陷两侧凸起朝向的合成 (算法与坐标系
         //   无关 — 从凹处向线框内部延伸, 方向/曲率由两侧凸出朝向决定;
         //   延伸边 C1 沿谷流出切线衔接 → 平滑弯曲非直线)
         A.dirRx = B.dirLx = gx;
@@ -447,7 +447,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         A.tanRy = B.tanLy = ty1;
     }
 
-    // ── 端部实体侧边界 = 线框多边形实际边界 (#8238: 线框端部无垂直线) ──
+    // ── 端部实体侧边界 = 线框多边形实际边界 (线框端部无垂直线) ──
     //   首实体左边界 / 末实体右边界 = 沿用户画的线框边 (从弧线端点到底)
     if (!segs.empty() && (int)poly.size() > 2) {
         auto collectBnd = [&](Seg& sg, bool atRight) {
@@ -487,7 +487,7 @@ BezSeg bezLine(float x0, float y0, float x1, float y1) {
 
 /// 折线 → Catmull-Rom 贝塞尔样条 (C1 连续; closed 末段回到 P0)
 ///   shapePreserve: 保形模式 — 极值点切线归零 (锯齿峰/谷精确到达、
-///   无过冲乱线 #8235), 其余点切线幅度限幅 — 光滑且贴形
+///   无过冲乱线), 其余点切线幅度限幅 — 光滑且贴形
 void polylineToBez(Curve& C, bool shapePreserve = false) {
     const int n = (int)C.u.size();
     C.bez.clear();
@@ -532,14 +532,14 @@ void polylineToBez(Curve& C, bool shapePreserve = false) {
 /// 单段 → Entity/Curve/SwayLine (输入已 UV)
 void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
              Result& out) {
-    const float peakU = s.xpf / rp.envRes;   // 亚箱峰点 (尖部精确匹配 #8232)
+    const float peakU = s.xpf / rp.envRes;   // 亚箱峰点 (尖部精确匹配)
     const float peakV = s.peakV;
     const float baseV = s.baseV;
     const float botV = s.botV;
     const float midU = (s.xL + s.xR + 1.0f) * 0.5f / rp.envRes;
     const float halfWu = 0.5f * s.width;   // UV (width 已是 UV)
     const float inv = 1.0f / rp.envRes;
-    // 水平硬界 (物理数据禁重叠 #8232):
+    // 水平硬界 (物理数据禁重叠):
     //   terr = 领地界 (相邻峰间谷列中心; 相邻段共享谷列 → 边界精确相接)
     const float terrL = (s.xl + 0.5f) * inv, terrR = (s.xr + 0.5f) * inv;
 
@@ -552,15 +552,15 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
     E.trunkX = peakU;
 
     if (isForest) {
-        // ── 树: 椭圆冠 + 干轴 (#8249: 去除三角形树冠 — 尖峰/弧峰全部用
+        // ── 树: 椭圆冠 + 干轴 (尖峰/弧峰全部用
         //    椭圆形树冠拟合, 一冠一树干; GPU 归属域 b=(crownV-vTop)/2 同形)
         Curve crown;
         crown.kind = CK_Crown;
         crown.isForest = true;
         crown.closed = true;
-        // 椭圆树冠: 顶点 = 亚箱峰点 peakV (尖部精确匹配 #8232); 垂直半径
-        //   b = 到线框底距离一半 → 冠底 crownV = botV 恒成立 (风主: 冠延伸
-        //   到线框底部); 水平半径收缩到领地内峰点两侧 (禁重叠 #8232)
+        // 椭圆树冠: 顶点 = 亚箱峰点 peakV (尖部精确匹配); 垂直半径
+        //   b = 到线框底距离一半 → 冠底 crownV = botV 恒成立 (冠延伸
+        //   到线框底部); 水平半径收缩到领地内峰点两侧 (禁重叠)
         const float b = (std::max)((botV - peakV) * 0.5f, 0.002f);
         const float crownV = peakV + 2.0f * b;
         crown.species = PT_Broadleaf;
@@ -577,7 +577,7 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
             crown.u.push_back(peakU + rx * cosf(a));
             crown.v.push_back(peakV + b + b * sinf(a));
         }
-        polylineToBez(crown, true);   // 保形: 无过冲穿插邻冠 #8238
+        polylineToBez(crown, true);   // 保形: 无过冲穿插邻冠
         // 树干轴 = 椭圆中心 x (=峰点, 椭圆对称天然对齐树冠中心;
         //   已在上方 E.trunkX = peakU 设置)
         E.cx = midU;
@@ -586,16 +586,15 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
         E.areaF = s.width * (std::max)(s.depth, 0.001f) +
                   s.width * (botV - crownV);
         out.curves.push_back(std::move(crown));
-        // 树干显示曲线 (风主#1694: 恢复黄色树干 — v26 曾以 crownV=botV
-        //   退化删线, 风主 03:36 指令恢复: 绿色树冠和黄色树干都要显示)。
+        // 树干显示曲线 (绿色树冠和黄色树干都要显示)。
         //   干线 = Entity.trunkX 摆动支点轴: 线框底 botV → 冠内
         //   peakV + trunkTopRatio×(rootY−peakV), 纯黄, 数据与摆动同源
         {
             Curve trunk;
             trunk.kind = CK_Trunk;
             trunk.isForest = true;
-            trunk.species = E.type;   // #8249: 干随所属树 (broadleaf-ell —
-                                      //   默认值 PT_Pine 已不再输出)
+            trunk.species = E.type;   // 干随所属树 (broadleaf-ell —
+                                      //   默认值 PT_Pine 不再输出)
             float topV = peakV + rp.trunkTopRatio *
                          (std::max)(botV - peakV, 0.001f);
             topV = (std::min)(topV, botV);
@@ -603,7 +602,7 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
             out.curves.push_back(std::move(trunk));
         }
     } else {
-        // ── 草丛/草叶摆动实体 (终版 #8238): 轮廓曲线由 recognize 按线框
+        // ── 草丛/草叶摆动实体: 轮廓曲线由 recognize 按线框
         //    统一输出 (每条草线框 1 条封闭贝塞尔 = 线框轮廓本身 — 上缘
         //    锯齿+用户画底边, 填满线框无重叠无任何人造竖线); 此处只输出
         //    摆动实体 (凸起一一对应) + 茎线 ──
@@ -650,7 +649,7 @@ void buildStatsLine(Result& out) {
 // 识别入口: 纯贝塞尔直算 (线框凸起 → 实体一一对应; 无像素分析)
 // ============================================================================
 /// 多边形裁剪到 [0,1]² 图片矩形 (Sutherland-Hodgman) — 出图线框段
-///   不生成物理数据 (风主: 画到图片外的绿色线条 = 狗屎, 根治)
+///   不生成物理数据
 static std::vector<Vec2> clipPolyRect(const std::vector<Vec2>& poly) {
     auto clipEdge = [](std::vector<Vec2> in, bool xAxis, float lo,
                        float hi, bool keepGe) {
@@ -662,8 +661,8 @@ static std::vector<Vec2> clipPolyRect(const std::vector<Vec2>& poly) {
         auto hit = [&](const Vec2& a, const Vec2& b) {
             float va = xAxis ? a.x : a.y;
             float vb = xAxis ? b.x : b.y;
-            float bd = keepGe ? lo : hi;    // 交点在正确边界上 (#8238 修复:
-            float t = (bd - va) / (vb - va); //  上界误用 lo 致多边形塌缩)
+            float bd = keepGe ? lo : hi;    // 交点在正确边界上 (上界须用
+            float t = (bd - va) / (vb - va); //  hi, 误用 lo 会致多边形塌缩)
             if (vb - va == 0.0f) return a;   // 平行防御
             return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
         };
@@ -698,7 +697,7 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
         if (poly.size() < 3) continue;
         std::vector<Seg> segs;
         splitSegs(poly, true, rp, segs);
-        out.nArcF += (int)segs.size();     // 树全椭圆冠 (#8249)
+        out.nArcF += (int)segs.size();     // 树全椭圆冠
         out.segTotal += (int)segs.size();
         for (const auto& s : segs) emitSeg(s, true, rp, out);
     }
@@ -714,7 +713,7 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
         }
         out.segTotal += (int)segs.size();
         for (const auto& s : segs) emitSeg(s, false, rp, out);
-        // ── 草丛轮廓曲线 (终版 #8238): 物理数据曲线 = 用户线框多边形
+        // ── 草丛轮廓曲线: 物理数据曲线 = 用户线框多边形
         //    本身 (封闭贝塞尔样条化) — 完全以线框为标准, 无任何补齐
         //    竖直线/自由发挥; 上缘锯齿精确匹配; 填满线框、不重叠 ──
         if (!poly.empty()) {
@@ -741,7 +740,7 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
                 out.curves.push_back(std::move(tf));
             }
         }
-        // ── 波谷草茎延伸线 (#8238: 草茎 — 每个波谷 1 条, 从谷点沿两侧
+        // ── 波谷草茎延伸线 (草茎 — 每个波谷 1 条, 从谷点沿两侧
         //    凸起朝向合成方向平滑弯曲向下到线框底; 相邻谷共享同一条茎线
         //    — 方向/切线已由 splitSegs 按谷统一; 纯绿开放贝塞尔曲线) ──
         for (size_t i = 0; i + 1 < segs.size(); i++) {
@@ -859,7 +858,7 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
                 i ? ",\n" : "", i, curveKindName(C.kind),
                 plantTypeName(C.species),
                 C.isForest ? "forest" : "grass", C.closed ? "true" : "false");
-        // bez 控制点全量导出 (草丛物理数据 log 数值分析 #8238)
+        // bez 控制点全量导出 (草丛物理数据 log 数值分析)
         for (size_t j = 0; j < C.bez.size(); j++) {
             const BezSeg& B = C.bez[j];
             fprintf(fp, "%s[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]",
@@ -874,7 +873,7 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
 }
 
 // ============================================================================
-// 叠加图导出: 物理数据画在原图上 (风主验收色标: 树干=纯黄,
+// 叠加图导出: 物理数据画在原图上 (色标: 树干=纯黄,
 //   树冠/草丛/草叶=纯绿; 线框外无物理数据)
 // ============================================================================
 bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
@@ -924,7 +923,7 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
     return stbi_write_png(outPath, pw, ph, 4, img.data(), pw * 4) != 0;
 }
 
-/// 线框多边形可视化 (诊断: 树=红, 草=蓝 — 物理数据隔离审查 #8235)
+/// 线框多边形可视化 (诊断: 树=红, 草=蓝 — 物理数据隔离审查)
 bool exportPolys(const std::vector<std::vector<Vec2>>& forestPolys,
                  const std::vector<std::vector<Vec2>>& grassPolys,
                  const uint8_t* px, int pw, int ph, const char* outPath) {

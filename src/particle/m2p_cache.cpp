@@ -1,5 +1,5 @@
 // ============================================================================
-// m2p_cache.cpp — #1873(风主#8774): model_to_particle 磁盘缓存实现
+// m2p_cache.cpp — model_to_particle 磁盘缓存实现
 //
 // 二进制格式(小端原生布局, 同particle_mesh.cache风格):
 //   mesh: "M2PM"|ver|fpLen|fp|texNameLen|texName|nVars|
@@ -24,7 +24,7 @@
 #include "log.h"
 #include "../str_convert.h"
 #include "cache_paths.h"
-#include "../fpk.h"              // #1977: vfsStat/listDir 磁盘miss后fpk包回退
+#include "../fpk.h"              // vfsStat/listDir 磁盘miss后fpk包回退
 
 #ifdef _WIN32
 #include <windows.h>          // GetModuleFileNameA(缓存目录定位)
@@ -135,7 +135,7 @@ bool rHead(FILE* f, uint32_t magic, const std::string& fp) {
 } // namespace
 
 // ── 文件身份 ───────────────────────────────────────────────────────────────
-// #1977: 磁盘 miss(如扩展 res 目录打包成 res.fpk)时回退 fpk 包内条目
+// 磁盘 miss(如扩展 res 目录打包成 res.fpk)时回退 fpk 包内条目
 // (size+unix mtime) — 恢复 m2p 磁盘缓存指纹链; 磁盘路径保持原 file_time
 // ticks, 已有缓存零失效。
 bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime) {
@@ -170,11 +170,11 @@ bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime) {
 }
 
 // ── 指纹 ───────────────────────────────────────────────────────────────────
-// tex_dirs贴图文件清单digest(#1939): mesh缓存条目bake解析贴图名, 而贴图名
-// 由目录内实际文件决定(#1873主干匹配, 扩展名任意) — 贴图改名/换格式必须
+// tex_dirs贴图文件清单digest: mesh缓存条目bake解析贴图名, 而贴图名
+// 由目录内实际文件决定(主干匹配, 扩展名任意) — 贴图改名/换格式必须
 // 失效mesh缓存。仅统计图像扩展名文件(排除dims.json等数据文件触碰目录mtime
 // 造成无谓失效), 小写名排序后(名,size,mtime)逐项FNV, 目录序=调用方序。
-// #1977: 磁盘目录不存在(res打包成fpk)时回退枚举包内条目 — 否则恒空digest
+// 磁盘目录不存在(res打包成fpk)时回退枚举包内条目 — 否则恒空digest
 // 会让"贴图换包"错误命中旧mesh缓存。
 uint64_t m2pTexDirsDigest(const std::vector<std::string>& texDirs) {
     static const char* kImgExt[] = {
@@ -268,7 +268,7 @@ std::string m2pMeshFp(const std::string& path, uint64_t fSize, int64_t fMtime,
     fnvI(h, bp.maxTris);
     fnvI(h, bp.wantAnim ? 1 : 0);
     fnvI(h, (int64_t)bp.fsScale.size());   // 非空时调用方应禁用缓存(防御记录)
-    fnvI(h, (int64_t)texDirDigest);        // #1939: 贴图清单digest
+    fnvI(h, (int64_t)texDirDigest);        // 贴图清单digest
     return hex16(h);
 }
 

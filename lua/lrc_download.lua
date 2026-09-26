@@ -1,6 +1,6 @@
 -- ============================================================================
--- lrc_download.lua — fcc 歌词下载脚本 (LuaJIT)  #1634
--- 从 lrc.lua 分离出来的歌词下载功能（含"下载歌词"菜单项注册）
+-- lrc_download.lua — fcc 歌词下载脚本 (LuaJIT)
+-- 歌词下载功能（含"下载歌词"菜单项注册）
 -- 中文优先从网易云音乐和QQ音乐下载歌词
 -- API 参考: foo_openlyrics (github.com/jacquesh/foo_openlyrics)
 --
@@ -10,7 +10,7 @@
 --   3. 其次从QQ音乐搜索+下载歌词
 --   4. 将歌词保存为同名 .lrc 文件，并刷新歌词显示
 --   5. 提供 fcc.download_lyrics(path) 手动触发函数
---   6. #7751: 全程异步下载（fcc.async 协程 + http_*_async，
+--   6. 全程异步下载（fcc.async 协程 + http_*_async，
 --      网络期间 Lua state 空闲，UI 零卡顿）
 -- ============================================================================
 
@@ -194,7 +194,7 @@ function NetEase.search(artist, title)
         ["Content-Type"] = "application/x-www-form-urlencoded",
     }
 
-    -- #7751: 异步HTTP — 协程在此yield，网络在专用HTTP线程执行，
+    -- 异步HTTP — 协程在此yield，网络在专用HTTP线程执行，
     -- Lua state空闲 → 渲染线程不被阻塞，UI零卡顿
     local body, err = fcc.http_post_async(url, "", headers)
     if not body then return nil end
@@ -245,7 +245,7 @@ function NetEase.get_lyrics(song_id)
         ["Content-Type"] = "application/x-www-form-urlencoded",
     }
 
-    -- #7751: 异步HTTP（协程yield，不阻塞渲染线程）
+    -- 异步HTTP（协程yield，不阻塞渲染线程）
     local body, err = fcc.http_post_async(url, "", headers)
     if not body then return nil end
 
@@ -276,7 +276,7 @@ function QQMusic.search(artist, title)
         ["Referer"] = "http://y.qq.com/portal/player.html",
     }
 
-    -- #7751: 异步HTTP（协程yield，不阻塞渲染线程）
+    -- 异步HTTP（协程yield，不阻塞渲染线程）
     local body, err = fcc.http_get_async(url, headers)
     if not body then return nil end
 
@@ -315,7 +315,7 @@ function QQMusic.get_lyrics(song_mid)
         ["Referer"] = "http://y.qq.com/portal/player.html",
     }
 
-    -- #7751: 异步HTTP（协程yield，不阻塞渲染线程）
+    -- 异步HTTP（协程yield，不阻塞渲染线程）
     local body, err = fcc.http_get_async(url, headers)
     if not body then return nil end
 
@@ -520,7 +520,7 @@ function fcc.download_lyrics_by_id(music_path, source, song_id)
         fcc.write_file(lrc_path, lyrics)
         fcc.log("歌词已保存(" .. source .. "): " .. lrc_path)
         fcc.show_toast(tr("歌词已下载") .. "(" .. source .. ")")
-        -- #1634: 请求主线程重建歌词源并显示（MusicLyrics 非线程安全，须经队列延迟）
+        -- 请求主线程重建歌词源并显示（MusicLyrics 非线程安全，须经队列延迟）
         if fcc.rebuild_lyrics then fcc.rebuild_lyrics(music_path) end
         return true, source
     end
@@ -582,7 +582,7 @@ end
 regI18n()
 
 -- ---------------------------------------------------------------------------
--- "下载歌词"菜单项注册 #1634
+-- "下载歌词"菜单项注册
 -- 原 C++ music_control_panel.cpp 面板歌词弹窗菜单项迁移至此。
 -- afterLabel="##mlyrpop"：声明归属音乐面板歌词弹窗（C++ 侧按 afterLabel
 -- 匹配渲染在弹窗顶部，同"设为封面"→"视频截帧"的定位机制）。
@@ -594,12 +594,12 @@ regI18n()
 fcc.register_menu_item("下载歌词", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     if src == "" then return end
-    -- #7751: 异步下载 — fcc.async 创建协程，HTTP期间yield（Lua state空闲，
+    -- 异步下载 — fcc.async 创建协程，HTTP期间yield（Lua state空闲，
     -- 渲染线程不受阻塞），完成后worker线程resume继续处理
     if fcc.async then
         fcc.async(function() fcc.download_lyrics(src) end)
     else
-        fcc.download_lyrics(src)  -- 旧版宿主回退（同步）
+        fcc.download_lyrics(src)  -- 无async时的宿主回退（同步）
     end
 end, "##mlyrpop", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""

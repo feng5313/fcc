@@ -116,7 +116,7 @@ public:
 
   // ---- 网格 ----
   virtual MeshHandle createMesh() = 0;
-  // #7817: 指定细分数创建网格(自适应画质降/恢复柔体渲染网格密度用)
+  // 指定细分数创建网格(自适应画质降/恢复柔体渲染网格密度用)
   virtual MeshHandle createMeshDiv(int div) = 0;
   virtual void destroyMesh(MeshHandle id) = 0;
   // 更新图片网格的顶点数据（stride=5: x,y,z,u,v），用于布料变形
@@ -164,7 +164,7 @@ public:
   virtual void setBlendMode(int mode) = 0;
   virtual int getBlendMode() = 0;
 
-  // ---- #1863 VR 立体重投影 (equirect 贴球 + 透视相机, 正规VR眼镜渲染管线) ----
+  // ---- VR 立体重投影 (equirect 贴球 + 透视相机, 正规VR眼镜渲染管线) ----
   // projMode: 0=关 1=equirect180(VR180标准) 2=equirect(360°全景)
   // yawDeg/pitchDeg: 相机视角(度); tanHalfFov=tan(输出水平FOV/2)
   // eyeHalfRad: (旧鱼眼半角参数, 已弃占位); winAspect: 输出窗口 高/宽
@@ -290,7 +290,7 @@ void destroyBackend(Backend *backend);
 #ifdef FCC_USE_DX11
 /// 预编译 image VS/PS（内部用）
 int precompileBuiltinShaders();
-/// #1632: render 组热重载 — 释放后端全部shader对象并立即重建主管线
+/// render 组热重载 — 释放后端全部shader对象并立即重建主管线
 void dx11ReloadRenderShaders();
 #endif
 
@@ -298,10 +298,10 @@ void dx11ReloadRenderShaders();
 // 由 main 创建，各渲染消费者共享。抽象指针，不绑定任何具体后端。
 extern Backend *g_backend;
 
-// #1632: GL后端模式下 shader 热重载桥接 (render_backend_opengl.cpp 实现;
+// GL后端模式下 shader 热重载桥接 (render_backend_opengl.cpp 实现;
 // main.cpp GL 模式回调中使用, 避免 main.cpp 直接依赖具体后端类型)
 void glBackendReloadShadersForHotReload();
-// #1632: 粒子系统 program 热重载桥接 (main.cpp GL 模式; 粒子系统已持 context)
+// 粒子系统 program 热重载桥接 (main.cpp GL 模式; 粒子系统已持 context)
 void glParticlesReloadForHotReload();
 
 } // namespace render

@@ -1,10 +1,9 @@
 #pragma once
 // ============================================================================
-// env.h — #1815 全局变量统一单例 Env
+// env.h — 全局变量统一单例 Env
 //
 // 设计:
-//   fcc 历史上全局状态分散在 g_config / g_viewer / g_dx11 / g_particleSystem
-//   等数十个全局对象中。Env 把它们统一聚合为单一结构单例:
+//   聚合 g_config / g_viewer / g_dx11 / g_particleSystem 等全局状态:
 //     1. 反射注册表: 按点分名字(config.clothEnabled / viewer.scale / ...)
 //        注册 typed 字段(getter/setter 闭包), 提供 JSON 读写/list/dump;
 //     2. config.* 全字段复用 settings 的 configToJson()/jsonToConfig()

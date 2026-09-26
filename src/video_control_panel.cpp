@@ -14,14 +14,14 @@
 #include "log.h"
 #include "i18n.h"
 #include "fcc_version.h"
-#include "photo_editor/editor.h"   // #7420: editorPreviewPlayer(预览模式动画控制)
-#include "fcp_anim_player.h"       // #7420/#7422: fcp动画播放控制
-#include "gif_player.h"            // #7422: GIF动画播放控制
-#include "webp_player.h"           // #7422: WebP动画播放控制
-#include "cursor_player.h"         // #7422: ANI动画播放控制
-#include "webm_player.h"           // #1561: WebM(AV1)动画播放控制
-#include "fbx_player.h"           // #1773: FBX 骨骼动画播放控制
-#include "ui_theme.h"             // #1612: 媒体面板主题色
+#include "photo_editor/editor.h"   // editorPreviewPlayer(预览模式动画控制)
+#include "fcp_anim_player.h"       // fcp动画播放控制
+#include "gif_player.h"            // GIF动画播放控制
+#include "webp_player.h"           // WebP动画播放控制
+#include "cursor_player.h"         // ANI动画播放控制
+#include "webm_player.h"           // WebM(AV1)动画播放控制
+#include "fbx_player.h"           // FBX 骨骼动画播放控制
+#include "ui_theme.h"             // 媒体面板主题色
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -37,7 +37,7 @@
 #endif
 
 // ============================================================================
-// #7422: 内置动画播放器统一控制适配器 —
+// 内置动画播放器统一控制适配器 —
 // FcpAnimPlayer/GifPlayer/WebpPlayer/CursorPlayer 提供同名控制接口
 // (setPaused/isPaused/setSpeed/getSpeed/setLoop/isLooped/duration/position/
 //  seek/stepFrame), 轻量结构体switch分发(无虚表开销, 面板每帧一次判定)
@@ -443,10 +443,10 @@ static void toggleFS(){
 
 bool renderVideoControlPanel() {
     auto& v=g_viewer;
-    // #7416: 动画fcp内嵌音频(fcpAudioActive+fcpAudioAnimMode)→视频面板控制
+    // 动画fcp内嵌音频(fcpAudioActive+fcpAudioAnimMode)→视频面板控制
     // (媒体管线播的是fcp音频临时文件, 暂停/进度/音量/倍速均有效; 视频结束跳转不适用)
     bool fcpAudioCtx = v.fcpAudioActive && v.fcpAudioAnimMode;
-    // #7420/#7422: 内置动画上下文 — 看图模式所有动画格式(GIF/WebP/ANI/FCP)
+    // 内置动画上下文 — 看图模式所有动画格式(GIF/WebP/ANI/FCP)
     // 或编辑器预览模式(previewPlayer)播放时, 面板接管动画控制
     // (播放/seek/倍率/循环/帧步进; 各播放器切图即unload, isLoaded即有效)
     AnimCtl anim;
@@ -463,12 +463,12 @@ bool renderVideoControlPanel() {
     } else if (v.cursorPlayer.isLoaded() && v.cursorPlayer.isAnimated()) {
         anim.kind = AnimCtl::Cursor; anim.p = &v.cursorPlayer;
     } else if (v.webmPlayer.isLoaded() && v.webmPlayer.isAnimated()) {
-        anim.kind = AnimCtl::Webm; anim.p = &v.webmPlayer;   // #1561: WebM(AV1)动画
+        anim.kind = AnimCtl::Webm; anim.p = &v.webmPlayer;   // WebM(AV1)动画
     
     } else if (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated()) {
-        anim.kind = AnimCtl::Fbx; anim.p = &v.fbxPlayer;      // #1773: FBX骨骼动画
+        anim.kind = AnimCtl::Fbx; anim.p = &v.fbxPlayer;      // FBX骨骼动画
     }
-    bool fcpAnimCtx = anim.valid();   // #7422: 任意内置动画上下文
+    bool fcpAnimCtx = anim.valid();   // 任意内置动画上下文
     bool isMedia=((v.isVideo||v.isAnimatedGif)&&!v.isMusic&&media::available())
                  ||(fcpAudioCtx&&media::available())
                  ||(fcpAnimCtx);   // 动画本身可被面板控制(音频可选)
@@ -478,8 +478,8 @@ bool renderVideoControlPanel() {
     s_popupRectValid = false;
 
     // 文件切换时重新应用循环模式
-    // #7416: fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
-    // #7422: 内置动画上下文不碰媒体管线(动画自带循环控制)
+    // fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
+    // 内置动画上下文不碰媒体管线(动画自带循环控制)
     static std::string s_lastAppliedSource;
     std::string curSource = v.currentSource;
     if((!s_loopApplied || s_lastAppliedSource != curSource) && !fcpAudioCtx && !fcpAnimCtx){
@@ -492,8 +492,8 @@ bool renderVideoControlPanel() {
 
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
     // stop/删文件后 currentSource 已空或未加载：勿按残留 eof 同步 showImage
-    // #7416: fcp动画音频(图片语义, 音频循环)不参与视频列表跳转
-    // #7420: fcp动画上下文同样不参与(动画自带循环控制)
+    // fcp动画音频(图片语义, 音频循环)不参与视频列表跳转
+    // fcp动画上下文同样不参与(动画自带循环控制)
     static double s_lastSkipTime = -10.0;
     if(s_loopMode==2 && !fcpAudioCtx && !fcpAnimCtx && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
@@ -538,7 +538,7 @@ bool renderVideoControlPanel() {
             }
         }
     }
-    // 不循环模式：视频结束时暂停在最后一帧(fcp音频循环播不适用—#7416)
+    // 不循环模式：视频结束时暂停在最后一帧(fcp音频循环播不适用)
     if(s_loopMode==0 && !fcpAudioCtx && !fcpAnimCtx && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
@@ -640,7 +640,7 @@ bool renderVideoControlPanel() {
     dl->AddLine({panelX,panelY},{panelX+panelW,panelY},mpBorder((int)(120*alpha)),1.0f);
 
     // ── 进度条 ──
-    // #7420: fcp动画上下文 — 进度/seek走动画时间轴(音频无独立进度可对齐,
+    // fcp动画上下文 — 进度/seek走动画时间轴(音频无独立进度可对齐,
     // 帧音频由动画帧切换驱动; 文件级循环音频与动画独立循环)
     float progY=panelY+3, progH=3, progPad=8;
     float progW=panelW-progPad*2;
@@ -687,7 +687,7 @@ bool renderVideoControlPanel() {
     float fontVer  = std::max(8.0f, std::round(fontBase * 0.857f));
 
     float gap=2;
-    // #7420: fcp动画上下文 — 暂停态取动画(音频跟随动画暂停)
+    // fcp动画上下文 — 暂停态取动画(音频跟随动画暂停)
     bool paused= fcpAnimCtx ? anim.isPaused() : media::isPaused();
 
     // ── 应用名+版本号（面板左侧，参照信息栏样式）──
@@ -777,7 +777,7 @@ bool renderVideoControlPanel() {
         {4, spdBtnW, 1, true},                    // Speed
         {5, timeW, 2, true},                      // Time (gap before + gap after)
         {6, btnS*4, 4, true},                     // RW+FB+FD+FF (4 buttons)
-        {7, btnS*2, 2, !editor::isEditorActive()},   // Prev+Next (#7423: 看图模式动画开启切换; 编辑器预览禁用)
+        {7, btnS*2, 2, !editor::isEditorActive()},   // Prev+Next (看图模式动画开启切换; 编辑器预览禁用)
         {8, btnS, 1, true},                       // Loop
         {10, pbS, 1, true},                       // Mute
         {9, volW, 1, true},                       // Volume
@@ -874,7 +874,7 @@ bool renderVideoControlPanel() {
         DO_BTN("##vr",IC_RW, fcpAnimCtx ? anim.stepFrame(-1) : media::seekRelative(-5.0))
         DO_BTN("##vfb",IC_FB, fcpAnimCtx ? anim.stepFrame(-1) : media::frameStep(false))
     }
-    // 播放/暂停 (#7420: fcp动画上下文 — 动画+音频同步切换)
+    // 播放/暂停 (fcp动画上下文 — 动画+音频同步切换)
     if(showPlay) {
     ImGui::SetCursorScreenPos({curX,btnY});
      bool playPressed=false;
@@ -949,7 +949,7 @@ bool renderVideoControlPanel() {
                   ImU32 icol=(i==si)?mpTextHi(a):mpText(a);
                   idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
                   if(iclicked){
-                   // #7420/#7422: 动画上下文 — 动画+音频同步倍速
+                   // 动画上下文 — 动画+音频同步倍速
                    if(fcpAnimCtx){
                        anim.setSpeed(sp[i]);
                        if(v.fcpAudioActive && media::available()) media::setSpeed(sp[i]);
@@ -964,7 +964,7 @@ bool renderVideoControlPanel() {
      curX+=spdBtnW+gap;}
 
     // ── 循环按钮 ──
-    // #7420/#7422: 动画上下文 — 两态(循环开/关); 关=播到时间轴末尾暂停
+    // 动画上下文 — 两态(循环开/关); 关=播到时间轴末尾暂停
     if(showLoop) {
      IC loopIc;
      int loopState;
@@ -1214,7 +1214,7 @@ bool renderVideoControlPanel() {
     }
 
     // 电源按钮（红色字体，右对齐，点击退出）
-    // #7418: 编辑器预览模式禁用退出; #7423: 看图模式所有动画(fcp含音频)开启
+    // 编辑器预览模式禁用退出; 看图模式所有动画(fcp含音频)开启
     if(!editor::isEditorActive()){
         float powerX = panelX + panelW - 8.0f - powerBtnW;
         ImGui::SetCursorScreenPos({powerX, btnY});
@@ -1278,7 +1278,7 @@ bool renderVideoControlPanel() {
             ImGui::PopStyleColor();
             ImGui::Separator();
 
-            // ── 声道平衡 ── (#8530: 滑条带左右微调按钮, 参考图片编辑器面板布局)
+            // ── 声道平衡 ── (滑条带左右微调按钮, 参考图片编辑器面板布局)
             {
                 float balance = g_config.audioBalance * 100.0f;
                 float lblW = 18.0f;
@@ -1297,7 +1297,7 @@ bool renderVideoControlPanel() {
                 ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrab, mpGrab(230));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, mpGrabActive(255));
-                // 左微调按钮 — #8530: 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音)
+                // 左微调按钮 — 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音)
                 ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, mpBtnActive(255));

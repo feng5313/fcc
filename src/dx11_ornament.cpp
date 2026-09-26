@@ -1,16 +1,15 @@
 // ============================================================================
-// dx11_ornament.cpp — #1697 挂饰 GPU Pixel Shader 摆动
+// dx11_ornament.cpp — 挂饰 GPU Pixel Shader 摆动
 //
-// 挂饰不再作为特殊布料(CPU PBD 挂坠), 改为纯 GPU 后处理:
+// 挂饰为纯 GPU 后处理(非 CPU PBD 布料):
 //   每个挂饰线框单独栅格化 R8 mask → Texture2DArray 独立层 → 单 SRV;
 //   每帧截屏(sceneTex) → PS 按悬点+类型位移采样 → 不透明写回 RTV。
 //
-// 类型自动识别 (#8025): 按线框包围盒形状/大小 + ★#8082 控制点拓扑
-//   Chain 链条    其余全部(含原吊坠/摆锤线框 — #1956两轮删除: 吊坠刚体
-//                 模式"1秒周期拉锯往复"摆动诡异已废, 水滴等柔性S弯甩尾)
+// 类型自动识别: 按线框包围盒形状/大小 + 控制点拓扑
+//   Chain 链条    其余全部(柔性S弯甩尾)
 //   Tassel 吊穗   顶2~3控制点+底1 / 倒三角(botW < topW×0.6)
 //
-// 风源: 与 #1694 dx11_sway 同一合成 (微风 + 声浪), 由 main_dx11 传入。
+// 风源: 与 dx11_sway 同一合成 (微风 + 声浪), 由 main_dx11 传入。
 //
 // 坐标约定 (与 dx11_sway/dx11_ripples 同一空间): mask = 图片 UV [0,1]²
 // ============================================================================
@@ -18,14 +17,14 @@
 
 #include "dx11_ornament.h"
 #include "dx11_context.h"
-#include "adaptive_quality.h"   // #7817 特效级别=无 → 挂饰摆动全禁
+#include "adaptive_quality.h"   // 特效级别=无 → 挂饰摆动全禁
 #include "curve.h"              // g_overlay, sampleClosedCurve, pointInPolygon
 #include "softbody.h"           // pointInPolygon (PIP 栅格化)
 #include "object_kind.h"
 #include "viewer.h"
 #include "log.h"
 #include "platform_time.h"
-#include "shader_manager.h"     // #1632: shader 外部化+热重载
+#include "shader_manager.h"     // shader 外部化+热重载
 
 #include <algorithm>
 #include <cmath>
@@ -72,7 +71,7 @@ ImageXform makeImageXform() {
     return m;
 }
 
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ornament/ps_ornament.hlsl
+// shader 外部化 — 源码见 res/shaders/hlsl/ornament/ps_ornament.hlsl
 static const char* kPSOrn() { return shaderMgr::getSource("hlsl/ornament/ps_ornament.hlsl", "ornament"); }
 
 // cbuffer 布局 — 必须与 ps_ornament.hlsl 严格一致 (8×float4 = 128 字节)
@@ -81,7 +80,7 @@ struct CBOrn {
     float r1[4];   // xy=cosSin, z=useMask, w=time
     float r2[4];   // xy=screenSize, zw=windDir
     float r3[4];   // x=windAmp, y=turbAmp, z=gustAmp, w=挂饰数
-    float r4[4];   // x=chainBend, z=tasselBend, y/w=保留(#1956坠/锤bend已删)
+    float r4[4];   // x=chainBend, z=tasselBend, y/w=保留
     float r5[4];
     float r6[4];
     float r7[4];   // x=waveLen(1/UV), y=waveSpd
@@ -91,8 +90,8 @@ static_assert(sizeof(CBOrn) == 128, "CBOrn must be 128 bytes for DX11 cbuffer");
 // ============================================================================
 // 挂饰线框数据 (CPU, 一次性 — 线框签名或图片变化时重算)
 // ============================================================================
-// ★#1956 摆锤(Pendulum=2)/吊坠(Pendant=1)均已删除: Tassel 保持=3, 与 GPU
-//   typeAndSeed 编码(type*1024+seed) 及 shader 分支保持兼容, 槽位1/2永久废弃.
+// Tassel 枚举值固定=3, 与 GPU typeAndSeed 编码(type*1024+seed) 及
+//   shader 分支保持兼容; 槽位1/2保留不使用.
 enum class OrnType : int { Chain = 0, Tassel = 3 };
 
 // 每挂饰参数 (上传 ornBuf0/ornBuf1, 与 HLSL 布局一致)
@@ -119,9 +118,8 @@ OrnDetectState s_detect;
 // 挂饰线框数上限 (StructuredBuffer / TextureArray 固定容量)
 constexpr int kMaxOrnaments = 64;
 
-// ★#8099 单摆物理状态 → ★#8102 多段链柔性(风主: 链条/吊穗摆动应有弯曲!
-//   链条质量均匀, 吊穗上重下轻): 每挂饰 NSEG 段链式摆, 段间离散曲率张力
-//   耦合(kC) = 柔性来源; 质量分布 m_s = 类型差异 (链均匀/穗上重下轻).
+// 多段链柔性物理(链条质量均匀, 吊穗上重下轻): 每挂饰 NSEG 段链式摆,
+//   段间离散曲率张力耦合(kC) = 柔性来源; 质量分布 m_s = 类型差异.
 //   位移=二阶积分产物, 微风/声浪=驱动力, kick=事件帧Δω注入 → 永不跳变.
 constexpr int kOrnSeg = 6;                                  // 每挂饰段数
 float s_segTh[kMaxOrnaments * kOrnSeg] = {};                // 各段摆角θ
@@ -131,8 +129,8 @@ float s_lastKickT0 = -100.0f;            // 冲量注入去重(事件帧一次�
 
 // 层数据 (Texture2DArray 每层一张 R8; 全体统一分辨率 — Array 硬性要求)
 std::vector<uint8_t> s_layers;           // 层数据拼接 (CPU)
-std::vector<float> s_layerSigmas;        // ★#8091 各层blur σ(texel) — A_max每层独立
-int s_layerRes = 512;                    // 当前层数据分辨率 (#8069: 128时bb仅3texel宽→mask碎裂! 线框物理尺寸小必须高精)
+std::vector<float> s_layerSigmas;        // 各层blur σ(texel) — A_max每层独立
+int s_layerRes = 512;                    // 当前层数据分辨率 (128时bb仅3texel宽→mask碎裂; 挂饰线框物理尺寸小必须高精)
 
 // 挂饰曲线集合签名 (仅 Ornament 线框; 锚点+矩形标志+独立物理参数)
 size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
@@ -152,21 +150,20 @@ size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
     return h;
 }
 
-// 类型识别 (#8025): 按线框形状/大小 — #1956两轮删除后仅剩两类:
+// 类型识别: 按线框形状/大小, 仅两类:
 //   Tassel 吊穗  倒三角(botW < topW×0.6)或顶2~3控制点+底1拓扑
-//   Chain 链条   其余全部(含原吊坠/摆锤线框 — 柔性S弯甩尾; 吊坠刚体
-//                模式"1秒周期拉锯往复"已废, 水滴等一律按链条柔性摆)
+//   Chain 链条   其余全部(柔性S弯甩尾, 水滴等一律按链条柔性摆)
 // topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
 OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW,
                          int nTop, int nBot) {
-    // ★#8082 拓扑规则: 顶2~3控制点+底1 = 吊穗/垂柳枝; 其余拓扑→形状规则.
+    // 拓扑规则: 顶2~3控制点+底1 = 吊穗/垂柳枝; 其余拓扑→形状规则.
     if ((nTop == 2 || nTop == 3) && nBot == 1) return OrnType::Tassel;
     float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
     // 细长非倒三角(aspect>1.6) = 链条/绳
     if (aspect > 1.6f) return OrnType::Chain;
     // 倒三角(上宽下窄) = 吊穗
     if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
-    // 其余(含原吊坠/摆锤 #1956两轮删除归此) = 链条
+    // 其余 = 链条
     return OrnType::Chain;
 }
 
@@ -218,15 +215,14 @@ void rasterizeOrnamentLayer(const std::vector<ImVec2>& poly, int res,
                 out[(size_t)y * (size_t)res + (size_t)x] = 255;
         }
     }
-    // ★#8088 binary = blur 前的本体快照(PIP 硬边):
-    //   (a) blur 后 max(blur,binary) 本体削峰保护(#8086 挖孔终解 — 核再大
-    //       本体内部恒 255, 裙边只向外扩不向内削);
+    // binary = blur 前的本体快照(PIP 硬边):
+    //   (a) blur 后 max(blur,binary) 本体削峰保护 — 核再大
+    //       本体内部恒 255, 裙边只向外扩不向内削;
     //   (b) 供 runDetection 跨层互斥(邻居本体处清零, 防后 draw 裙边覆盖
-    //       邻居满幅摆动内容 = 风主"中间吊坠挖孔"根因)
+    //       邻居满幅摆动内容 = 相邻挂饰"挖孔")
     binary = out;
-    // 盒模糊 blurR=1 ×n1轮 + blurR=2 ×n2轮, 按线框宽自适应 (#8088 平滑
-    //   拉伸终解 + ★#8091 风主指令: 过渡带按线框大小自动判断, 不超过
-    //   线框宽度一半!):
+    // 盒模糊 blurR=1 ×n1轮 + blurR=2 ×n2轮, 按线框宽自适应
+    //   (过渡带按线框大小自动判断, 不超过线框宽度一半):
     //   σ²=n1·(3²-1)/12+n2·(5²-1)/12; 大线框用满 σ=3.65tex(带≈26px,
     //   位移40px线性衰减其上→应变≈1 = 连续透视缩放); 小线框降σ保
     //   裙边≤bbW/2 (否则裙边吃掉整个挂饰本体 = 图案边缘滞后弯曲).
@@ -274,7 +270,7 @@ void rasterizeOrnamentLayer(const std::vector<ImVec2>& poly, int res,
     sigmaOut = sig;
     for (int pass = 0; pass < n1; ++pass) boxBlur(blurR);
     for (int pass = 0; pass < n2; ++pass) boxBlur(2);
-    // ★#8088 本体削峰保护: 裙边外扩由 blur 承担, 本体内部恒满幅
+    // 本体削峰保护: 裙边外扩由 blur 承担, 本体内部恒满幅
     for (size_t i = 0; i < out.size(); ++i)
         out[i] = (std::max)(out[i], binary[i]);
 }
@@ -283,8 +279,8 @@ void runDetection() {
     double t0 = platformGetTime();
     s_detect.frames.clear();
     s_detect.valid = false;
-    // ★#8103 逐层复用缓存: 松手后单次重检测只重算变化的层(拖动1线框
-    //   =重算1层~25ms; 全量10轮blur+互斥曾166ms=松手顿挫感)
+    // 逐层复用缓存: 松手后单次重检测只重算变化的层(拖动1线框
+    //   =重算1层~25ms; 全量10轮blur+互斥需166ms, 避免松手顿挫感)
     static std::vector<uint8_t> s_prevLayers;              // 旧拼接mask
     static std::vector<std::vector<uint8_t>> s_prevBinaries;
     static std::vector<size_t> s_prevLayerSigs;            // 旧逐层签名
@@ -300,7 +296,7 @@ void runDetection() {
     }
     s_layers.clear();
     s_layerSigmas.clear();
-    // ★#8102 线框集变化 → 链段状态归零(新检测从静止起步, 防状态错位跳变)
+    // 线框集变化 → 链段状态归零(新检测从静止起步, 防状态错位跳变)
     memset(s_segTh, 0, sizeof(s_segTh));
     memset(s_segOm, 0, sizeof(s_segOm));
     s_lastPhysT = -1.0;
@@ -311,10 +307,10 @@ void runDetection() {
 
     // ── Pass 1: 收集挂饰多边形 + 统一层分辨率 (Array 要求全体一致) ──
     std::vector<std::vector<ImVec2>> polys;
-    std::vector<int> nTops, nBots;   // #8082 原始控制点拓扑: 顶/底1/4高度带锚点数
-    std::vector<std::vector<uint8_t>> binaries;   // ★#8088 各层本体binary(互斥用)
-    std::vector<size_t> passLayerSigs;   // ★#8103 逐层poly签名(复用判定+缓存)
-    int layerRes = 512;   // ★#8069 固定512: 挂饰bb常仅宽0.03,128res下仅3texel→采样权重碎裂("只有一个在动"根因)
+    std::vector<int> nTops, nBots;   // 原始控制点拓扑: 顶/底1/4高度带锚点数
+    std::vector<std::vector<uint8_t>> binaries;   // 各层本体binary(互斥用)
+    std::vector<size_t> passLayerSigs;   // 逐层poly签名(复用判定+缓存)
+    int layerRes = 512;   // 固定512: 挂饰bb常仅宽0.03,128res下仅3texel→采样权重碎裂
     for (const auto& c : curves) {
         if (c.objectKind != ObjectKind::Ornament || c.anchors.size() < 3)
             continue;
@@ -323,7 +319,7 @@ void runDetection() {
         // densify 8 (与 fxcurvemask 相同采样密度)
         auto poly = sampleClosedCurve(c.anchors, 8, c.isRect);
         if (poly.size() < 3) continue;
-        // ★#8082 拓扑统计须用**原始c.anchors**(控制点), poly是densify采样点不可用
+        // 拓扑统计须用**原始c.anchors**(控制点), poly是densify采样点不可用
         float aMiV = 1e9f, aMaV = -1e9f;
         for (const auto& p : c.anchors) {
             aMiV = (std::min)(aMiV, p.y); aMaV = (std::max)(aMaV, p.y);
@@ -374,7 +370,7 @@ void runDetection() {
         std::vector<uint8_t> px, bin;
         float aU, aV, lV, bU0, bV0, bU1, bV1;
         float sigImpl = 0.816f;
-        // ★#8103 逐层签名复用: 该层poly未变(拖的是别的线框) → 直接拷旧层
+        // 逐层签名复用: 该层poly未变(拖的是别的线框) → 直接拷旧层
         //   mask+binary(跳过PIP栅格化+10轮blur, ~25ms/层→~0.1ms)
         size_t lsig = 0x9e3779b9u;
         for (const auto& q : poly) {
@@ -411,7 +407,7 @@ void runDetection() {
             }
             sigImpl = s_prevLayerSigmas[pi];
         } else {
-        // ★#8091 裙边过渡带按线框大小自适应(风主指令: 不超过线框宽度一半):
+        // 裙边过渡带按线框大小自适应(不超过线框宽度一半):
         //   UV域比例恒定(屏幕任何缩放下"带≤bbW/2"均成立). 理想带0.024UV
         //   (≈26px@1080宽); 超限则压到bbW/2 → σ_target=band·res/3.33.
         //   (bbW 在本循环已由 poly bbox 算出, 勿用 rasterize 输出
@@ -433,7 +429,7 @@ void runDetection() {
         f.type = classifyOrnament(bU1 - bU0, bV1 - bV0, topBandW, botBandW,
                                   nTops[pi], nBots[pi]);
         // 种子: 悬点坐标 hash (稳定, 拖动线框时连续变化平滑)
-        // #8040 多挂饰去相关 (#1697v5): 近邻悬点挂饰若种子相近,
+        // 多挂饰去相关: 近邻悬点挂饰若种子相近,
         // 摆动相位/频率近似同步 → 观感"只有一个在摆". 叠加:
         //   (a) 层索引扰动 i*37.7 — 相位差 ≈ T(rad)·Δseed 强制异相;
         //   (b) 打散低位3bit 进孤例桶 [0,8),[16,24)... — 避免同层两挂饰
@@ -473,16 +469,15 @@ void runDetection() {
                  f.bbMinU, f.bbMinV, f.bbMaxU, f.bbMaxV, s_layerRes,
                  topBandW, botBandW);
     }
-    // ★#8103 复用缓存更新: 保存**互斥前**的原始层(邻居线框变化后,
+    // 复用缓存更新: 保存**互斥前**的原始层(邻居线框变化后,
     //   旧的互斥清零结果必须可恢复 → 每次基于最新binaries重跑互斥)
     s_prevLayers = s_layers;
     s_prevBinaries = binaries;
     s_prevLayerSigmas = s_layerSigmas;
     s_prevLayerSigs = passLayerSigs;
-    // ── ★#8088 跨层互斥(风主"中间吊坠挖孔"根治) ──
-    //   bb嵌套/逼近时(#5烟测坠bb[0.389~0.491]含#2手绘坠[0.422~0.445]),
-    //   后draw的mask裙边blur值在邻居本体处>0.02 → 以"原样图+小位移"
-    //   覆盖邻居已画的满幅摆动内容 = 邻居图案缺块(挖孔)。
+    // ── 跨层互斥(防相邻挂饰"挖孔") ──
+    //   bb嵌套/逼近时, 后draw的mask裙边blur值在邻居本体处>0.02 →
+    //   以"原样图+小位移"覆盖邻居已画的满幅摆动内容 = 邻居图案缺块(挖孔)。
     //   规则(前层优先):
     //     · 层k的mask 在层0..k-1 本体binary(含blur R1 一轮羽化环≈轮廓外
     //       2texel) 处强制清零 → 后draw在邻居本体/羽化环内 discard,
@@ -538,7 +533,7 @@ ID3D11Buffer* s_ornBuf0 = nullptr;       // StructuredBuffer<float4>
 ID3D11ShaderResourceView* s_ornSRV0 = nullptr;
 ID3D11Buffer* s_ornBuf1 = nullptr;
 ID3D11ShaderResourceView* s_ornSRV1 = nullptr;
-ID3D11Buffer* s_segBuf = nullptr;        // ★#8102 链段角度 float4[kMax*2]
+ID3D11Buffer* s_segBuf = nullptr;        // 链段角度 float4[kMax*2]
 ID3D11ShaderResourceView* s_segSRV = nullptr;
 int s_ornCapacity = 0;
 
@@ -559,7 +554,7 @@ int s_sceneW = 0, s_sceneH = 0;
 
 
 bool s_inited = false;
-int s_shaderGen = -1;   // #1632: 绑定 shaderMgr::version() 热重载代数
+int s_shaderGen = -1;   // 绑定 shaderMgr::version() 热重载代数
 
 // 相位时间 (帧率无关积分; 阵风时加速)
 double s_lastTime = 0.0;
@@ -568,10 +563,10 @@ float s_phase = 0.0f;
 // 风力幅值平滑 (风起渐显/风停淡出)
 float s_ampSmooth = 0.0f;
 float s_gustSmooth = 0.0f;
-// 风向平滑 (角度最短差一阶低通, #7842 同款)
+// 风向平滑 (角度最短差一阶低通)
 float s_dirX = 1.0f, s_dirY = 0.0f;
 bool s_dirInit = false;
-// ★#8097(被#8099替代): 松手冲量事件 — 记录(带符号幅值, 激发时刻s_phase口径)
+// 松手冲量事件 — 记录(带符号幅值, 激发时刻s_phase口径)
 float s_kickAmp = 0.0f;
 float s_kickT0 = -100.0f;
 // 冲量事件状态机
@@ -584,7 +579,7 @@ static inline float ornHash01(float a, float b) {
     return v - floorf(v);
 }
 
-// ★#8102 每帧多段链积分: 段s动力学
+// 每帧多段链积分: 段s动力学
 //   m_s·θ_s'' = -m_s·ω0²·sinθ_s + kC·(θ_{s-1}-2θ_s+θ_{s+1}) + F_s - c_s·m_s·θ_s'
 //   · kC 离散曲率张力 = 段间柔性 (链中 kC=40; 穗低=大甩尾)
 //   · m_s 质量分布: 链均匀1.0; 穗上重下轻 lerp(2.2,0.30)
@@ -625,7 +620,7 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
                 sinf((float)s_phase * om0 * 0.85f + sd * 17.0f - hs * 2.75f) +
                 0.28f * sinf((float)s_phase * 0.7f + sd * 3.1f + hs * 1.9f) +
                 0.27f * sinf((float)s_phase * 1.31f + sd * 7.7f);
-            // ★#8102 力幅标定: F0=10 → 链满风稳态θ≈2.4(共振Q≈2.2, ζ=0.225)
+            // 力幅标定: F0=10 → 链满风稳态θ≈2.4(共振Q≈2.2, ζ=0.225)
             //   顶到限幅边界; 常规风0.4~0.6→θ≈1.0~1.4 贴近但不饱和
             float F = ampSafe * 10.0f * drive * waveMod *
                       (1.0f + gustAmp * 0.8f);
@@ -716,7 +711,7 @@ bool ensureShaders() {
         if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf1, &sd, &s_ornSRV1)))
             return false;
 
-        // ★#8102 链段角度buffer: float4[kMax*2] = (th0..th3),(th4,th5,_,_)
+        // 链段角度buffer: float4[kMax*2] = (th0..th3),(th4,th5,_,_)
         bd.ByteWidth = kMaxOrnaments * 2 * 16;
         if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_segBuf))) return false;
         sd.Buffer.NumElements = kMaxOrnaments * 2;
@@ -757,10 +752,9 @@ bool rebuildMaskArray() {
     int layers = (int)s_detect.frames.size();
     int res = s_layerRes;
     if (layers <= 0 || res < 8) return false;
-    // ★#8104(风主"拖动控制点后没有立刻更新mask"根因): 旧代码在层数/分辨率
-    //   不变时直接 return true 跳过上传 — CPU s_layers 已重算(拖点松手后),
-    //   但 GPU mask 纹理永是旧内容 = 摆动区域仍按旧线框位置!
-    //   现无条件逐层 UpdateSubresource(纹理形状不变时复用纹理对象, 只刷内容)
+    // 层数/分辨率不变时也必须无条件逐层 UpdateSubresource — CPU s_layers
+    //   已随拖点松手重算, 跳过上传会使 GPU mask 停留在旧线框位置。
+    //   (纹理形状不变时复用纹理对象, 只刷内容)
     bool sameShape = s_maskArr && s_maskArrLayers == layers && s_maskArrRes == res;
     if (!sameShape) {
         SAFE_RELEASE(s_maskArrSRV);
@@ -781,10 +775,9 @@ bool rebuildMaskArray() {
     // 逐层上传
     for (int L = 0; L < layers; L++) {
         const uint8_t* p = s_layers.data() + (size_t)L * (size_t)res * (size_t)res;
-        // ★v9.9(#8098"长链只有顶部小部分摆动"真凶): 细线框(U向宽≈13texel)
-        //   被5轮柔边(带宽23px)削峰至mK≈0.22 → 不对称窗bestW=quintic(0.44)
-        //   ≈0.31 → 整链位移被削69%只剩~6px! 峰值保底归一: 层内max<200
-        //   时整层×200/max — 细链本体拿回bestW=1满幅, 裙边同步展宽(无害).
+        // 峰值保底归一: 细线框(宽≈13texel)经多轮柔边(带宽23px)削峰后
+        //   mK≈0.22, 不对称窗会把整链位移进一步削减 → 层内max<200时
+        //   整层×200/max — 细链本体拿回bestW=1满幅, 裙边同步展宽(无害).
         {
             int mx = 0;
             const size_t n = (size_t)res * (size_t)res;
@@ -802,11 +795,9 @@ bool rebuildMaskArray() {
                 continue;
             }
         }
-        // ★★#8080 天案终审: 旧代码 DstSubresource 恒传0 且企图用 BOX 的
-        //   front/back 选层 — 但 Texture2DArray 选层必须走 Subresource 索引
-        //   (=Mip+Layer*MipLevels), box.z 只对 D3D texture3D 有意义!
-        //   结果三层内容全部砸进物理层0互相覆盖 → GPU里只有层0有数据,
-        //   另两层恒空 → "只有一个挂饰摆动"(逐层绿探针L1=96/L2=1/L3=6铁证)
+        // Texture2DArray 选层必须走 Subresource 索引
+        //   (=Mip+Layer*MipLevels); BOX 的 front/back 只对 D3D texture3D
+        //   有意义, 不可用于选层。
         UINT sub = D3D11CalcSubresource(0, (UINT)L, 1);   // mip0, arraySlice=L
         g_dx11.context->UpdateSubresource(s_maskArr, sub, nullptr, p,
                                           (UINT)res, 0);
@@ -947,10 +938,9 @@ void frame(const Params& p) {
     if (!hasOrnamentCurves()) return;
 
     // ── 线框识别: 签名/图片变化时重算 (一次性, 非每帧) ──
-    // ★#8103 拖动交互期间跳过重检测(风主指令): 拖点/拖线框/绘制中锚点
-    //   每帧变化 → sig每帧不同 → 全量重检测(PIP栅格化512²+10轮blur+互斥,
-    //   实测77~166ms/帧) = 拖动卡顿根源! 交互中沿用旧mask继续摆动;
-    //   松手/增删控制点(interacting=false)后下一帧 sig变化 → 立即全量更新.
+    // 拖动交互期间跳过重检测: 拖点/拖线框/绘制中锚点每帧变化 → sig每帧
+    //   不同 → 全量重检测(PIP栅格化512²+10轮blur+互斥, 77~166ms/帧)会卡顿;
+    //   交互中沿用旧mask继续摆动; 松手/增删控制点后下一帧立即全量更新.
     {
         bool interacting = g_overlay.isDraggingPoint ||
                            g_overlay.isDraggingCurve || g_overlay.isDrawing;
@@ -979,14 +969,14 @@ void frame(const Params& p) {
     if (dt > 0.25f) dt = 0.25f;
     s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
 
-    float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收 (#7843)
+    float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收
     float alpha = 1.0f - expf(-dt / tau);
     s_ampSmooth += (p.windAmp - s_ampSmooth) * alpha;
     float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f;
     float gAlpha = 1.0f - expf(-dt / gTau);
     s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
 
-    // 风向最短差一阶低通 (#7842: τ=0.45s)
+    // 风向最短差一阶低通 (τ=0.45s)
     {
         float ix = p.windDirX, iy = p.windDirY;
         float il = sqrtf(ix * ix + iy * iy);
@@ -1029,8 +1019,8 @@ void frame(const Params& p) {
     float ampSafe = s_ampSmooth;
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
     {
-        // ★#8097→#8099 冲量事件: 松手峰值速度记录→chainStep转Δω注入
-        //   (位移二阶积分连续 = 无论如何不瞬移; 不再走windAmp包络阶跃)
+        // 冲量事件: 松手峰值速度记录→chainStep转Δω注入
+        //   (位移二阶积分连续 = 无论如何不瞬移)
         float vNow = p.impulseX;              // [-1,1] 已含反向归一速度
         if (fabsf(vNow) > 0.30f) {
             if (s_kickState == 0 || fabsf(vNow) > fabsf(s_vPeak))
@@ -1043,9 +1033,9 @@ void frame(const Params& p) {
             s_kickState = 0;
             s_vPeak = 0.0f;
         }
-        cb.r5[1] = 0.0f;   // shader独立kick已废(#8097)
+        cb.r5[1] = 0.0f;   // 未使用(kick走冲量路径)
         cb.r5[2] = s_kickT0;
-        // ★#8099 物理积分: 微风/声浪=驱动力(ampSafe为力幅), kick=Δω冲量
+        // 物理积分: 微风/声浪=驱动力(ampSafe为力幅), kick=Δω冲量
         float kickImpulse = 0.0f;
         if (s_kickAmp != 0.0f && s_kickT0 != s_lastKickT0) {
             kickImpulse = s_kickAmp * 7.0f;   // Δω(速度突增, 位移连续)
@@ -1053,7 +1043,7 @@ void frame(const Params& p) {
         }
         chainStep(ampSafe, s_gustSmooth, kickImpulse);
     }
-    // ★#8102 链段角度上传GPU (float4[kMax*2]: (th0..3),(th4,th5,_,_))
+    // 链段角度上传GPU (float4[kMax*2]: (th0..3),(th4,th5,_,_))
     if (s_segBuf) {
         float pack[kMaxOrnaments * 2 * 4] = {};
         for (int i = 0; i < (int)s_detect.frames.size() && i < kMaxOrnaments; ++i) {
@@ -1069,16 +1059,15 @@ void frame(const Params& p) {
     cb.r3[1] = p.windTurb;                // turbAmp
     cb.r3[2] = s_gustSmooth;              // gustAmp
     cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
-    // ★#8100 裸bend(不预乘ampSafe): 位移=θ·bend, θ已含风强(F∝ampSafe) —
-    //   否则θ∝ampSafe再乘windAmp=ampSafe²双衰减(v9.5旧疾物理版复现,
-    //   弱风幅度只剩36% = "摆动微弱几乎看不出来"主因之一)
+    // 裸bend(不预乘ampSafe): 位移=θ·bend, θ已含风强(F∝ampSafe) —
+    //   否则θ∝ampSafe再乘windAmp=ampSafe²双衰减, 弱风幅度过小
     cb.r4[0] = p.chainBend;
-    cb.r4[2] = p.tasselBend;              // 吊穗 (#8025; #1956原pendulumBend槽位复用)
+    cb.r4[2] = p.tasselBend;              // 吊穗
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
 
 
-    // ── 绘制: ★#8069 每挂饰独立 draw call (风主: 不许混在一起!) ──
+    // ── 绘制: 每挂饰独立 draw call ──
     //   每层: viewport=该线框bb(外扩8px)投影的屏幕小矩形 + cb.r6.y=层号;
     //   shader 只算/只画这一个线框。SV_Position=RT绝对像素坐标,
     //   小viewport与pixelToImageUV全兼容; 线框间空间分离互不覆写。
@@ -1108,7 +1097,7 @@ void frame(const Params& p) {
             s_maskArrSRV ? s_maskArrSRV : s_sceneSrv,
             s_ornSRV0 ? s_ornSRV0 : s_sceneSrv,
             s_ornSRV1 ? s_ornSRV1 : s_sceneSrv,
-            s_segSRV ? s_segSRV : s_sceneSrv,   // ★#8102 t4=链段角度
+            s_segSRV ? s_segSRV : s_sceneSrv,   // t4=链段角度
         };
         g_dx11.context->PSSetShaderResources(0, 5, srvs);
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
@@ -1119,11 +1108,9 @@ void frame(const Params& p) {
             const auto& f = s_detect.frames[(size_t)k];
             D3D11_VIEWPORT vpw = {};
             vpw.MaxDepth = 1.0f;
-            // ★v9.7(#8074裁切感终根因): 旧外扩10/14px << 摆幅(链24~50px
-            //   +裙边23px) → 摆动前缘被viewport物理裁断 = "像素裁切感"
-            //   +满风实测位移只剩5px(v9.3~v9.5修复全部被卡死无效)!
-            //   v9.8复核: 链满摆+kick≈43px + 柔边V向23mask-px≈86屏幕px
-            //   (512res下V向1texel=1920/512=3.75px) → 64px临界不足, 96px.
+            // viewport 外扩须覆盖最大摆幅: 链满摆+kick≈43px + 柔边V向
+            //   23mask-px≈86屏幕px(512res下1texel≈3.75px@1920宽) → 取96px。
+            //   外扩不足时摆动前缘被viewport物理裁断且位移被钳制。
             const float mU = 96.0f / (std::max)(dxI, 96.0f);
             const float mV = 96.0f / (std::max)(dyI, 96.0f);
             float px_[4], py_[4];
@@ -1143,15 +1130,15 @@ void frame(const Params& p) {
             vpw.Height = ceilf(mxY - mnY) + 6.0f;
             g_dx11.context->RSSetViewports(1, &vpw);
 
-            // ★#8069: r6.y=本draw挂饰层号(Map前!)
+            // r6.y=本draw挂饰层号(Map前!)
             cb.r6[1] = (float)k;
-            // ★#8090 挖孔边界幅(UV): 0.9安全系数 × 权重窗有效带宽
-            //   (mK0.9→0.02 = 3.33σ跨) — σ为该层自适应值(#8091),
+            // 挖孔边界幅(UV): 0.9安全系数 × 权重窗有效带宽
+            //   (mK0.9→0.02 = 3.33σ跨) — σ为该层自适应值,
             //   位移场软限幅渐近此值 = 摆幅永不超出裙边可平滑吸收量
             float sigK = (k < (int)s_layerSigmas.size())
                              ? s_layerSigmas[(size_t)k] : 3.653f;
             cb.r6[2] = 0.9f * 3.33f * sigK / (float)s_layerRes;
-            // ★#8102 摆角已走 t4 链段buffer (r7.z 废弃保留0)
+            // 摆角已走 t4 链段buffer (r7.z 废弃保留0)
             D3D11_MAPPED_SUBRESOURCE mapped;
             if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                 memcpy(mapped.pData, &cb, sizeof(cb));

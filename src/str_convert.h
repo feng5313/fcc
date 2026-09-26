@@ -1,16 +1,12 @@
 #pragma once
 // ============================================================================
-// str_convert.h — 宽窄字符/路径编码转换（全局单一定义，事务#1631 Q2 收敛）
+// str_convert.h — 宽窄字符/路径编码转换（全局单一定义）
 //
-// 背景：此前 12 处文件级 static 重复实现散落各 TU（image_list/curve/image_save/
-// main_dx11/renderer/desktop_wallpaper/input_handler/plugin_host/lua_plugin/
-// python_plugin/music_cover/webm_selftest），语义相同但漂移风险高。收敛后任何
-// 调用点改动一处即全局生效。
+// 全局唯一实现，任何调用点改动一处即全局生效。
 //
-// 共享模式：参照 text_encoding.{h,cpp}（#1603 先例）——主体与各插件 DLL 均静态
-// 编译此文件，无跨 DLL 符号问题。
+// 共享模式：主体与各插件 DLL 均静态编译此文件，无跨 DLL 符号问题。
 //
-// 语义（与被收敛的原实现逐一等价）：
+// 语义要点：
 //   - Windows: fs::path 内部是 wchar_t，MSVC 下 .string() 返回系统代码页(ACP)
 //     编码而非 UTF-8，必须经 WideCharToMultiByte(CP_UTF8) 中转。
 //   - 非 Windows: fs::path 原生 char(UTF-8)，直接 .string()。
@@ -27,7 +23,7 @@ std::string wideToUtf8(const std::wstring& ws);
 // UTF-8(string) → UTF-16(wstring)。空串返回空。
 std::wstring utf8ToWide(const std::string& s);
 
-// C 指针重载（保留原 plugin_host 实现的 null/空指针防护语义）：
+// C 指针重载（null/空指针防护语义）：
 // 传入 nullptr 或空串返回空容器，绝不解引用。
 std::string wideToUtf8(const wchar_t* ws);
 std::wstring utf8ToWide(const char* utf8);

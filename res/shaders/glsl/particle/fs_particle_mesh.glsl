@@ -2,53 +2,53 @@
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 in float vBlink;
-in float vNearFade;   // v51: 接近镜头淡出因子
+in float vNearFade;   // 接近镜头淡出因子
 flat in uint vType;
 flat in int vAtlasColor;
 in vec3 vLocalPos;
-in vec3 vNormalVS;     // v50: 顶点法线(视图空间)
-in vec3 vNormalTrueVS; // #R9n45: 真实几何法线(盘面钳制前快照) — 软件背面剔除用
+in vec3 vNormalVS;     // 顶点法线(视图空间)
+in vec3 vNormalTrueVS; // 真实几何法线(盘面钳制前快照) — 软件背面剔除用
 in vec3 vTangentVS;    // 切线(视图空间)
 in vec3 vBitangentVS;  // 副切线(视图空间)
 in float vSplash;
 in vec3 vVel;
 in float vSeed;
 in float vFishFin;     // VS静止位姿鳍标, 插值>0.45视为鳍
-in vec3 vMeshPos;      // #2024: 模型绑定空间位置(roll/pitch前) — 红锦鲤3D眼绘制用
+in vec3 vMeshPos;      // 模型绑定空间位置(roll/pitch前) — 红锦鲤3D眼绘制用
 in float vAge;
 in float vInitLife;
 in vec2 vImpact;
 in float vImpactStr;
-// #1667 昆虫per-emitter光照/各向异性/法线参数 (来自VS, 按粒子发射器索引)
+// 昆虫per-emitter光照/各向异性/法线参数 (来自VS, 按粒子发射器索引)
 flat in vec4 vEmLight;
 flat in vec4 vEmAniso;
-flat in float vCamPitch;   // #1699R9e: 视角俯仰角(弧度) — fsLightDir光源世界固定用
+flat in float vCamPitch;   // 视角俯仰角(弧度) — fsLightDir光源世界固定用
 flat in vec4 vEmNormal;
-// #1686b: 云雾/烟雾 per-emitter 风致平流 (来自VS, 按粒子发射器索引)
+// 云雾/烟雾 per-emitter 风致平流 (来自VS, 按粒子发射器索引)
 flat in float vWindDrv;   // 本粒子emitter的drive(0~1)
 flat in vec2  vWindDir;   // 合成风向单位向量(X右 Y上)
-// (v41: vNormal已移除, 各向异性用屏幕空间面法线)
-uniform sampler2DArray uTextureAtlas;  // #1873(风主#8718): 分页atlas(层=页)
-uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
-// #8774v38b: 动态域槽基址(registry分配, 与VS own-domain协议同源) —
-// 鱼缸own-domain判定用(替代原L2503硬编码[167,203)槽段范围)
+// (各向异性用屏幕空间面法线)
+uniform sampler2DArray uTextureAtlas;  // 分页atlas(层=页)
+uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // 512槽位
+// 动态域槽基址(registry分配, 与VS own-domain协议同源) —
+// 鱼缸own-domain判定用
 uniform int uDynTexBase;
-// #1873(风主#8718): 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
+// 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
 layout(std430, binding = 14) readonly buffer AtlasPagesSSBO { int uAtlasPages[]; };
 uniform float uTime;
-uniform vec4 uTypeVfx[64]; // 含type16昆虫; #1873R3: [64]动态类型
+uniform vec4 uTypeVfx[64]; // 含type16昆虫; [64]动态类型
 // per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
 uniform vec4 uTypeLight[64];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 uniform vec4 uTypeAniso[64];    // [anisoR, anisoG, anisoB, anisoStrength]
 uniform vec4 uTypeNormalWind[64]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
-// #1873R3: 每类型贴图基址(变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
+// 每类型贴图基址(变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
 uniform int uTexBase[64];
 uniform vec2 uScreenSize;
-uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
+uniform vec4 uAniso; // 各向异性 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
 uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
-// #1822(风主): 纸片专属真深度pass标志 — 1=cutout alpha test(a<0.5 discard,
+// 纸片专属真深度pass标志 — 1=cutout alpha test(a<0.5 discard,
 // 半透明/淡入淡出片元不写深度, 防硬边遮挡闪烁); 默认0=正常over混合路径
 uniform int uPaperDepthPass = 0;
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
@@ -67,24 +67,21 @@ uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGBA: R=height, G=dhdx, B=dhdy)
-// R12(A3): 水面鱼per-pixel折射 (与VS同program共享uniform — cpp侧同一处设置)
+// 水面鱼per-pixel折射 (与VS同program共享uniform — cpp侧同一处设置)
 uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
 uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0]
 uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0]
-uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp] (R14: FS风浪焦散)
+uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp] (FS风浪焦散)
 uniform vec4 uRippleE;         // [0, 0, active, 0]
 
-// ═══ #1699R14 鱼群风生微波折射 (#1797 与vs_particle_mesh统一common库) ═══
-// 背景: 背景折射=sim梯度+windRippleVec; 旧鱼FS只采sim梯度 → 平静sim(无雨滴/
-// 鼠标扰动)时≡0, 背景风浪却明显 = 风主"完全看不出扭曲变形"实锤根因之一。
+// ═══ 鱼群风生微波折射 (与vs_particle_mesh统一common库) ═══
+// 折射=sim梯度+windRippleVec — 只采sim梯度会在平静sim(无雨滴/鼠标扰动)
+// 时≡0而背景风浪明显。
 // FS per-pixel采样无欠采样问题 → 全频(含k2细波/w5鱼鳞纹)与背景完全同源。
-// (旧r14Hash/r14Noise/r14Fbm/r14Phase/r14WindRipple → glsl/common/wind_ripple.glsl,
-//  调用点 r14WindRipple → windRippleVec 语义不变)
 #include "glsl/common/wind_ripple.glsl"
-// #1686b: 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
+// 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
 // vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
 // vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
-// (旧版全局uniform uEnvWindMesh/uCloudWindDrv 取首个emitter → 类型间互串, 已删除)
 out vec4 fragColor;
 vec3 fshsl(float h,float l,float s){
  float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
@@ -178,8 +175,8 @@ vec2 worley3D(vec3 P, float jitter){
   return sqrt(d11.xy);
 }
 
-// === #2024 红锦鲤红斑场: 自写确定性F1 worley (sin-hash细胞点, 27邻域) ===
-// 旧worley3D在此调用域返回恒0(弃用) — 本函数自包含无依赖,
+// === 红锦鲤红斑场: 自写确定性F1 worley (sin-hash细胞点, 27邻域) ===
+// worley3D在此调用域返回恒0 — 本函数自包含无依赖,
 // 细胞点=格中心±0.35hash偏移, 返回最近距离(细胞单位)
 float koiWorleyF1(vec3 P){
     vec3 base = floor(P);
@@ -285,56 +282,51 @@ float atmosCoverage(uint pType){
     if(pType != 11u) return 1.0;
     return m;
   }
-  // #1699R6h9c(风主#8153"鱼群被柔体mask挡住"): obstacle裁切列表移除6u —
-  // type6原是Snow天气槽(柔体裁切语义), R6已换鱼群: 鱼的活动域只由水面线框
+  // obstacle列表不含6u(鱼群) — 鱼的活动域只由水面线框
   // mask(cs_emit/cs_physics uWaterMask)限制, 禁止柔体/障碍mask裁切鱼!
   // 保留: 7叶/8雪雹/9蒲公英/11云雾/13烟花 = 天气型避开柔体
   if(pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
   return 1.0 - m;
 }
 
-// 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (#1797 与cs/vs/fs粒子shader同源统一;
-// 原"教学注释版"hash33/perlin3D与各处压缩版数学逐字符一致 — 已验证)
+// 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (与cs/vs/fs粒子shader同源统一)
 #include "glsl/common/noise.glsl"
 // ============================================================================
 // fsLightDir: 从UI参数(roll°,pitch°,强度)重建归一化光源方向L
 // ============================================================================
 // 需求来源: 用户通过UI"光照方向"滑条实时调整光照角度, 验证normal map高光和各向异性效果
 // 数据来源: uLightDir(vec3 uniform): x=roll°, y=pitch°, z=强度(0~2). CPU从lightDirRoll_/Pitch_/Str_传入
-// 原理(#8865): L=cos(p)·[Rz(roll)·L0]+sin(p)·(−cos r,sin r,0) — pitch从正面光
+// 原理: L=cos(p)·[Rz(roll)·L0]+sin(p)·(−cos r,sin r,0) — pitch从正面光
 //   (0°)向roll屏幕方位俯仰插值到该方位直射(90°); 与VS中vLight的计算保持一致
 // 合理性: 覆盖完整球面方向, roll方位/pitch俯仰与UI滑条语义一致; 全域无零向量
 // ============================================================================
 vec3 fsLightDir(){
-    // #1699R6 per-emitter 光照(全类型): VS按粒子归属emitter填充vEmLight —
-    // 风主#8039: 调一个粒子的光照角度/强度, 其它粒子不得变 (旧per-type聚合表已废)
+    // per-emitter 光照(全类型): VS按粒子归属emitter填充vEmLight —
+    // 调一个粒子的光照角度/强度, 其它粒子不变
     vec4 lightParams = vEmLight;
     float rr=radians(lightParams.x);            // roll角度→弧度
     float pr=radians(lightParams.y);            // pitch角度→弧度
-    // ★#8865修复(风主钦定: 默认(90,90)=直射照亮背部): 旧式Rz(roll)Rx(pitch)·L0
-    // 在(90,90)得L=(−0.42,−0.85,+0.32)仰角−58°=照腹, 与UI文档(roll90=上亮/
-    // pitch90=roll控制方向, 云块方向光注释)及鱼缸注册(90,90)"顶光"意图相悖。
-    // 新式=pitch向roll屏幕方位d=(−cos,sin,0)俯仰插值:
+    // pitch向roll屏幕方位d=(−cos,sin,0)俯仰插值(默认(90,90)=直射照亮背部):
     //   L = cos(p)·[Rz(roll)·L0] + sin(p)·d(roll), 归一化
-    // pitch=0→Rz(roll)·L0(默认look逐roll零回归); pitch=90°→纯屏幕方位
+    // pitch=0→Rz(roll)·L0; pitch=90°→纯屏幕方位
     // (90,90)→(0,1,0)精确天顶直射背部; (270,90)→(0,−1,0)底光; 180°→逆光;
     // 全域(roll,pitch)无零向量(数值验证)。L0=vec3(0.3,0.4,0.8)内联。
     float cr=cos(rr),sr=sin(rr);
     vec3 A=vec3(cr*0.3-sr*0.4, sr*0.3+cr*0.4, 0.8);
     vec3 B=vec3(-cr, sr, 0.0);
     vec3 L = normalize(cos(pr)*A + sin(pr)*B);
-    // #1699R9e(DEBUG28实锤): 俯视(camPitch)把法线RotX转向视图下方, 而L固定
-    // 视图空间朝上 → 鱼背NdotL≈0整体背光全黑(俯视海豚黑棍根因)。修: L随
-    // vCamPitch同变换(光源世界固定, 太阳不随相机转) → 俯仰视角光照物理一致
-    // #1993(统一世界系): vCamPitch=VS本粒子mesh的view转角(家族A=θ; 鱼=
-    // camEffAng+锚=θ — #1993恒等式), 与顶点法线用同一Rx旋转 → "灯光与顶点
-    // 法线同转"的view刚体语义在此定义侧成立(光源世界固定), 零代码变更。
+    // 俯视(camPitch)把法线RotX转向视图下方, 而L固定视图空间朝上 → 鱼背
+    // NdotL≈0整体背光全黑。L随vCamPitch同变换(光源世界固定, 太阳不随
+    // 相机转) → 俯仰视角光照物理一致。
+    // vCamPitch=VS本粒子mesh的view转角(家族A=θ; 鱼=
+    // camEffAng+锚=θ), 与顶点法线用同一Rx旋转 → "灯光与顶点
+    // 法线同转"的view刚体语义在此定义侧成立(光源世界固定)。
     float ca2=cos(vCamPitch), sa2=sin(vCamPitch);
     return normalize(vec3(L.x, L.y*ca2 - L.z*sa2, L.y*sa2 + L.z*ca2));
 }
 
 // ============================================================================
-// #1876 通用渲染架构: PBR BRDF 数学核心共享 — 粒子管线与 FBX 场景查看器
+// 通用渲染架构: PBR BRDF 数学核心共享 — 粒子管线与 FBX 场景查看器
 // (glsl/scene/fs_scene_mesh.glsl) 统一 include glsl/common/pbr_core.glsl 单一事实源
 // (ggxNDF/smithVis/schlickF/rgb2hsv/hsv2rgb/pbrShadeCore), 两大管线观感严格一致。
 // ============================================================================
@@ -344,16 +336,16 @@ vec3 fsLightDir(){
 // ============================================================================
 // pbrShadeMesh: 完整的逐像素物理正确PBR着色 (Normal Map + GGX Specular + Aniso)
 // ============================================================================
-// 需求来源:
-//   - 风主要求: normal map必须有可见的高光效果; 各向异性必须有各向异性;
+// 需求:
+//   - normal map必须有可见的高光效果; 各向异性必须有各向异性;
 //     光照参数改变必须对效果有影响; normal map绝不能污染纹理颜色
 //   - 参考标准: Cook-Torrance PBR BRDF(Karis 2013 SIGGRAPH课程的公开方案)
 //
 // 数据来源(所有输入):
-//   baseColor    — 调用方从纹理采样/程序化着色获得的原始颜色(FS 5478行等)
+//   baseColor    — 调用方从纹理采样/程序化着色获得的原始颜色
 //   uv           — 翅膀UV(wingUV=vec2(fract(utag), vUV.y))或身体UV(vec2(bodyPos,vUV.y))
 //   seed         — 粒子随机种子(particleData[base+13]), 使每只昆虫鳞片纹理不同
-//   normalFreq   — 每物种翅脉密度: 蝶类35-40, 蜻蜓55, 蜜蜂50 (调用方5470行设置)
+//   normalFreq   — 每物种翅脉密度: 蝶类35-40, 蜻蜓55, 蜜蜂50 (调用方设置)
 //   normalStrength— 法线扰动幅度: 调用方传入0.8-1.0
 //   roughness    — PBR粗糙度: Morpho 0.30(光滑虹彩), Bee 0.50(粗糙), 调用方按物种设置
 //   metallic     — 金属度: Morpho/Beetle 0.5(半金属虹彩), 其他 0.0
@@ -374,7 +366,7 @@ vec3 fsLightDir(){
 // ============================================================================
 // ============================================================================
 // pbrShadeMesh: 完整的逐像素物理正确PBR着色 (Normal Map + GGX Specular + Aniso)
-// (#1876 通用渲染架构: BRDF数学主体已迁 glsl/common/pbr_core.glsl pbrShadeCore —
+// (通用渲染架构: BRDF数学主体在 glsl/common/pbr_core.glsl pbrShadeCore —
 //  粒子管线与FBX场景查看器(glsl/scene/fs_scene_mesh.glsl)统一单一事实源。
 //  本函数=粒子管线条目: 视图空间V=(0,0,1) + perlin贴图法线扰动 + per-emitter
 //  参数装配。核心原则不变: 法线贴图只影响光照, 绝不修改baseColor!)
@@ -384,7 +376,7 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float roughness, float metallic, float specScale){
 
     // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
-    // per-type: 从uTypeNormalWind[vType]读取; 昆虫(type16)用per-emitter值 (#1667 多发射器不再互串)
+    // per-type: 从uTypeNormalWind[vType]读取; 昆虫(type16)用per-emitter值(多发射器不互串)
     vec4 normalWind = vEmNormal;
     float useNormalMap = normalWind.x;   // 0 or 1
     float normalStrengthUI = normalWind.y;
@@ -392,7 +384,7 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     else normalStrength = normalStrengthUI;  // 用UI滑块的值覆盖调用方传入的值
 
     // === 光照参数 ===
-    // #1699R6: 全类型per-emitter(vEmLight由VS按粒子归属emitter填充) — 调一个粒子光照不再影响其它
+    // 全类型per-emitter(vEmLight由VS按粒子归属emitter填充) — 调一个粒子光照不再影响其它
     vec4 lightParams = vEmLight;
     vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-emitter角度重建
     float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
@@ -491,7 +483,7 @@ float volSoftEllipsoid(vec3 p, vec3 scale){
  return 1.0 - smoothstep(0.12, 0.82, r);
 }
 // 球形包络: fallK 越大越收成小团、边越硬
-// v58b: volCloudCore内已改用warped r直接计算exp(-r²fallK), 此函数无调用者, 保留注释存档
+// volCloudCore内已用warped r直接计算exp(-r²fallK), 此函数无调用者
 // float volSoftEllipsoidCloud(vec3 p, vec3 scale, float fallK){
 //  float r2=dot(p*scale, p*scale);
 //  return exp(-r2*fallK);
@@ -524,16 +516,15 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  float softEff=clamp(softN+(edgeWiden-1.0)*0.08, 0.0, 1.0);
  // 用近球形度量, 避免 scl 把某一轴拉到盒壁
  float r=length(p*scl);
- // v58b洋葱纹根治: style5烟雾scl等轴 → r纯径向 → raymarch定步长采样陡峭径向
- // exp(-r²fallK)时产生同心环带混叠(=洋葱层次感); 云雾靠扁scl各向异性+更低fallK掩盖
- // 修法: 位置低频perlin扰动半径 r'=r*(1+0.38*wn(p)) — 沿任何射线wn都在变化,
- // r'非单调 → 径向环带彻底破碎; wn频率≈整粒尺度(凹坑不是麻点), seed隔离粒子
- // (方向基warp不可用: 过中心射线dir恒定→中心区仍纯径向)
+  // style5烟雾scl等轴 → r纯径向 → raymarch定步长采样陡峭径向exp(-r²fallK)
+  // 时产生同心环带混叠(洋葱层次感); 云雾靠扁scl各向异性+更低fallK掩盖。
+  // 位置低频perlin扰动半径 r'=r*(1+0.38*wn(p)) — 沿任何射线wn都在变化,
+  // r'非单调 → 径向环带彻底破碎; wn频率≈整粒尺度(凹坑不是麻点), seed隔离粒子
+  // (方向基warp不可用: 过中心射线dir恒定→中心区仍纯径向)
    if(style==5){
-    // v59洋葱纹根治: 中频warp破碎径向环带 (原理见git历史)。
-    // #1683性能: 删除高频wn2采样(每次volCloudCore调用省1次perlin3D;
-    // raymarch 10步×10团重叠时显著), 等效破碎力并入主warp幅度
-    // (0.24+0.14合并为0.34, 频率3.2单一八度, 视觉验证无洋葱纹回归)。
+    // 中频warp破碎径向环带(单八度频率3.2, 幅度0.34) —
+    // 不采高频wn2(每次volCloudCore调用省1次perlin3D;
+    // raymarch 10步×10团重叠时显著)。
     float wn  = perlin3D(p*scl*3.2 + vec3(seed*0.013, seed*0.007, seed*0.017));
     r *= 1.0 + wn*0.34;
     if(r > 0.84){ nOut=0.0; return 0.0; }
@@ -543,21 +534,21 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   if(style==1) fallK=mix(8.2, 3.8, softEff);
   if(style==0) fallK=mix(8.5, 3.6, softEff);
    if(style==4) fallK=mix(10.5, 6.0, softEff);   // 棉花白云: 适度 fallK → 边缘清晰但体积充实
-   if(style==5) fallK=mix(9.5, 5.5, softEff);   // v58b烟雾: 降fallK壳层更厚更柔, 配合warp压制残余环带
+   if(style==5) fallK=mix(9.5, 5.5, softEff);   // 烟雾: 降fallK壳层更厚更柔, 配合warp压制残余环带
   float rLo=mix(0.26, 0.42, softEff);
   float rHi=mix(0.58, 0.76, softEff);
   if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
    if(style==4){ rLo=mix(0.30, 0.38, softEff); rHi=mix(0.60, 0.74, softEff); } // 棉花: 宽体积+锐过渡(比style1略窄)
-    if(style==5){ rLo=mix(0.26, 0.36, softEff); rHi=mix(0.58, 0.74, softEff); } // v59: 高频warp把边缘样本外推→放宽rHi补偿, 保持覆盖稳定不引入稀疏闪烁
+    if(style==5){ rLo=mix(0.26, 0.36, softEff); rHi=mix(0.58, 0.74, softEff); } // warp把边缘样本外推→放宽rHi补偿, 保持覆盖稳定不引入稀疏闪烁
   float rKill=1.0-smoothstep(rLo, rHi, r);
   rKill=pow(rKill, (style==4)?1.15:1.0);  // 棉花: 轻微锐化外缘
  // 额外保险: 靠近盒壁强制灭 dens
  float boxKill=1.0-smoothstep(0.72, 0.88, boxR0);
- // v58b: 直接用(warped)r计算 — 与volSoftEllipsoidCloud(p,scl,fallK)=exp(-r²fallK)数学等价
+ // 直接用(warped)r计算=exp(-r²fallK) —
  // style5的r已含噪声warp → env等值面非球面, 同心壳破碎
  float env=exp(-r*r*fallK)*rKill*boxKill;
  float t=(eRate<=1e-5)?0.0:(uTime*eRate);
- // #1686b: 风致平流(per-emitter) — 密度场噪声坐标沿风向滚动。
+ // 风致平流(per-emitter) — 密度场噪声坐标沿风向滚动。
  // vWindDrv/vWindDir 由VS按粒子归属emitter计算(风力×风感度/12 与外部风取大),
  // 多发射器(云雾+烟雾共存)各自独立, 修改任一参数不再互串。
  // 速度 = drive×2.0单位/s (满风drive=1 → 2单位/s×盒半宽~500px = 1000px/s
@@ -573,7 +564,7 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
    q+=vec3(t*0.40*tScale, -t*rise*tScale, t*0.30*tScale);
    q2+=vec3(-t*0.28*tScale, -t*rise*0.65*tScale, t*0.50*tScale);
    q3+=vec3(t*0.20*tScale, -t*rise*0.40*tScale, -t*0.28*tScale);
-   // #1683性能: 涡流warp从3次perlin(3轴独立)降为2次 — z轴复用x轴噪声
+   // 涡流warp用2次perlin — z轴复用x轴噪声
    // (wx*0.35正交摆动), 视觉等效(翻滚随机性保留), 每步省1次perlin3D。
    float tw=t*((style==0)?0.50:0.26);
    if(style==4) tw=t*0.55;  // 棉花: 增强空间域调制
@@ -622,9 +613,9 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
     // 雾气: 薄纱仍可见
     body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
     } else if(style==5){
-     // v58烟雾: 大尺度噪声雕块(参照棉花白云style4) — 团块聚合无洋葱壳
+     // 烟雾: 大尺度噪声雕块(参照棉花白云style4) — 团块聚合无洋葱壳
      // 与style4区别: 无lumpBoost尖峰, 雕谷更深(smoothstep 0.12起), 保持烟的连续丝缕
-     // #1683性能: g2第二雕块采样删除 — carve的max(carve1, carve2*0.85)与
+     // 单雕块采样 — carve的max(carve1, carve2*0.85)与
      // 单雕块+更深谷阈值视觉等效(团块聚合形态由g1主导), 每步省1次perlin3D。
      vec3 cp1 = q*0.45 + vec3(0.0);
      float g1 = perlin3D(cp1)*0.5+0.5;
@@ -645,7 +636,7 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
   // 其他style的densMul均>1.0, 移除下限不影响它们
   return env*body*densAmt;
  }
-// 雪花SDF公共库 (10种风格共用) — #1797 与fs_particle两处完整重复统一
+// 雪花SDF公共库 (10种风格共用, 与fs_particle统一)
 #include "glsl/common/snow.glsl"
 // 火焰黑体: 深红→橙→黄, 严禁冲白
 vec3 fireBody(float t){
@@ -1104,7 +1095,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
    // absorb固定 → 云团形状/大小完全不变; sDens只控制整体稀薄/浓密
    absorb=dens*absMul;
    } else if(type==12u){
-   // === v58 升腾烟系(mesh体积): 完全参照云雾type11 volCloudCore ===
+    // === 升腾烟系(mesh体积): 参照云雾type11 volCloudCore ===
    // 唯一区别: scl改方形bbox(等轴); eRate由「升腾速度」vfxC(0~10)驱动上升平流
    // 3水蒸气(sv0-2) / 3热雾(sv3-5) / 4烟(sv6-9)
    int sv=clamp(vTexIdx-122, 0, 9);
@@ -1285,13 +1276,11 @@ bool rayBox(vec3 ro, vec3 rd, out float t0, out float t1){
  return t1>max(t0,0.0);
 }
 
-// === v60c 洋葱圈根治结论存档 (抖动路线三次实测否决, 根因=bodyFade离散max混叠) ===
-// v60a IGN per-step重掷: 10~12层IGN静态图案叠加+IGN斜格纹显形 → 严重网格感。
-// v60b perlin平滑单值jitter: jitter把~10%采样阶梯变成空间相关的alpha起伏 →
-//      云内部明暗斑块露出深色壁纸 = 黑色颗粒感 (用户两次否决, 洞察: 无TAA的
-//      壁纸引擎不能靠per-pixel随机化, 时间平均不存在, 噪声必然可见)。
-// v60c: bodyFade 门控量 peakDens(离散max) → OD=-ln(transm)(离散积分, 平滑),
-//       采样固定 j=0.5, 云内部零扰动。8bit量化带仅~0.4%非根因(FB=R8G8B8A8)。
+// === 洋葱圈/颗粒感结论: 固定采样(j=0.5), 云内部零扰动 ===
+// bodyFade门控量=OD=-ln(transm)(积分, 平滑); 离散采样max的peakDens欠采样
+// 陡峭密度峰会产生~10%径向alpha阶梯, 任何per-pixel随机jitter都会把该
+// 阶梯变成同量级噪点(云内部露黑底) — 无TAA的壁纸引擎不能靠per-pixel
+// 随机化(时间平均不存在, 噪声必然可见)。
 
 void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  vec3 lp=vLocalPos;
@@ -1328,7 +1317,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  else if(vType==9u) STEPS=20; // 电弧防断线
  else if(vType==10u) STEPS=16;
   else if(vType==11u) STEPS=12;
-   else if(vType==12u) STEPS=10; // #1683: 等轴盒+0.92球early-out后14步冗余(实验6步视觉OK, 取10保守); 固定位置10团垂直链完全重叠是成本主源
+   else if(vType==12u) STEPS=10; // 等轴盒+0.92球early-out后10步保守; 固定位置10团垂直链完全重叠是成本主源
  else if(vType==15u || (vType==7u && vSplash>=1.5)) STEPS=18;
  else if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) STEPS=14;
  float stepLen=path/float(STEPS);
@@ -1362,12 +1351,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  for(int i=0;i<24;i++){
   if(i>=STEPS)break;
   if(transm<0.02)break;
-   // v60c: 云雾/烟雾回到固定采样 (j=0.5) — 环带根因已定量确认: bodyFade 的
-   // peakDens=10~12步离散采样max, 欠采样陡峭密度峰(有效宽~0.38 vs 步长~0.22)
-   // → 径向 ~10% alpha 阶梯(=25/255级), 与8bit量化无关。任何per-pixel随机jitter
-   // 都会把该阶梯变成同量级噪点(云内部露黑底=黑色颗粒感, v60a/v60b两次实锤)。
-   // 治本=下方 OD 门控 (积分是平滑算子, 无阶梯), 采样本身无需抖动。
-   // 其它类型保留原白噪声抗环抖动 (雨/闪电等高频细长形状无环带投诉, 最小改动)
+    // 云雾/烟雾固定采样 (j=0.5) — bodyFade的
+    // peakDens=10~12步离散采样max, 欠采样陡峭密度峰(有效宽~0.38 vs 步长~0.22)
+    // → 径向 ~10% alpha 阶梯(=25/255级), 与8bit量化无关。任何per-pixel随机jitter
+    // 都会把该阶梯变成同量级噪点(云内部露黑底=黑色颗粒感)。
+    // 治本=下方 OD 门控 (积分是平滑算子, 无阶梯), 采样本身无需抖动。
+    // 其它类型保留原白噪声抗环抖动 (雨/闪电等高频细长形状无环带)
    float j;
    if(vType==11u||vType==12u){
     j=0.5;
@@ -1399,9 +1388,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  }
   float lifeFade=smoothstep(0.0,0.05,vLifeRatio)*smoothstep(0.0,0.12,1.0-vLifeRatio*0.04);
   // 云雾/烟雾: dens 不乘寿命门; 在最终 alpha 上按寿命 25%/25% 线性淡入淡出
-  // v60d: #8295 寿命≥29.9s顶格写 initLife=1e5(无限寿命) → age比例≈0 →
-  // volCloudLifeFade 恒0 = 云雾/烟雾整团消失(实锤: cloudshot HEAD/v60c 全黑)。
-  // 无限寿命改绝对秒淡入(3s, 出生另有 endFade 0.66s 双保险), 常显由 oob 回收管
+   // 寿命≥29.9s顶格写 initLife=1e5(无限寿命) → age比例≈0 →
+   // volCloudLifeFade 恒0 = 云雾/烟雾整团消失。
+   // 无限寿命用绝对秒淡入(3s, 出生另有 endFade 0.66s 双保险), 常显由 oob 回收管
   if(vType==11u||vType==12u){
    if(vInitLife > 1000.0){
     lifeFade = smoothstep(0.0, 3.0, clamp(vAge,0.0,1.0)*vInitLife);
@@ -1409,14 +1398,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     lifeFade = volCloudLifeFade(clamp(vAge,0.0,1.0), clamp(vLifeRatio,0.0,1.0));
    }
   }
-  // === v60c OD 门控 (洋葱圈根治): bodyFade 门控量从 peakDens(离散采样max, 阶梯
-  // 混叠=洋葱圈根因) 换成光学深度 OD=-ln(transm)(离散积分, 一阶平滑算子) —
-  // exp高斯剖面沿z的离散求和误差为指数小量 → OD(径向)完全平滑, 零环带零噪点。
-  // od = 累积吸收厚度 (transm 下限 0.02 → od ≤ ~3.9); 阈值经CPU值域验证:
-  // 中心od 0.07~0.16 >> 上限(中心实心), 窗落在边缘平滑衰减带(羽化连续无阶梯)
+   // === OD 门控: bodyFade 门控量=光学深度 OD=-ln(transm)(离散积分, 一阶平滑
+   // 算子)而非peakDens(离散采样max, 阶梯混叠=洋葱圈) —
+   // exp高斯剖面沿z的离散求和误差为指数小量 → OD(径向)完全平滑, 零环带零噪点。
+   // od = 累积吸收厚度 (transm 下限 0.02 → od ≤ ~3.9); 阈值经CPU值域验证:
+   // 中心od 0.07~0.16 >> 上限(中心实心), 窗落在边缘平滑衰减带(羽化连续无阶梯)
   float od = -log(max(transm, 1e-6));
-  // #1759: v60c重构误删 d0/d1 定义但 type9/10/其它类型分支仍引用 → GLSL编译失败
-  // → fs_particle_mesh 全程序不可用 → 几乎所有粒子不可见。恢复原定义(值不变)。
+   // d0/d1: 供 type9/10/其它类型分支引用, 必须在此定义
   float d0=(vType==7u&&vSplash<0.5)?0.0008:((vType==11u||vType==12u)?0.0010:0.0025);
   float d1=(vType==7u&&vSplash<0.5)?0.018:((vType==11u||vType==12u)?0.018:0.03);
   float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
@@ -1450,7 +1438,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float gLen=length(dh);
   // 法线: N=normalize(-∇h, 1); 位移只取 XY, 强度克制
   vec3 N=normalize(vec3(-dh*uScreenSize*0.35, 1.0));
-  float pxBend=mix(3.5, 10.0, clamp(cover,0.0,1.0)); // 原 28–64 过大
+  float pxBend=mix(3.5, 10.0, clamp(cover,0.0,1.0)); // 强度克制
   vec2 offsetPx=N.xy*pxBend;
   // 极弱形状辅助, 禁止 lp*大常数把远处像素扯过来
   offsetPx+=lp*pxBend*0.12;
@@ -1548,7 +1536,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           //   原理: 用cos/sin正交分解为4个权重
           //     A=cos(pitch): 正→前亮, 负→逆光
           //     B=sin(pitch): 正→方向光, 负→全暗
-           // #1699R6: per-emitter 光照(vEmLight) — 云雾/烟雾同样按归属emitter, 禁per-type聚合
+           // per-emitter 光照(vEmLight) — 云雾/烟雾同样按归属emitter, 禁per-type聚合
            vec4 cloudLightParams = vEmLight;
            float rollRad = cloudLightParams.x * 0.0174533;
            float pitchRad = cloudLightParams.y * 0.0174533;
@@ -1619,7 +1607,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     rgb=albedo;
      } else {
       // 毒气/乌云: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
-      // v58修复: 随机模型用 per-variant 色 (乌云深灰/毒气色), 不再强制白色
+      // 随机模型用 per-variant 色 (乌云深灰/毒气色)
       vec3 albedo;
       if(vAtlasColor!=0){
        if(sv==2)      albedo=vec3(0.55,0.85,0.20); // 毒气01
@@ -1636,7 +1624,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       rgb=albedo;
      }
    } else {
-    // === v58 烟雾后处理: 完全照抄云雾水蒸气(sv0/1)路径 ===
+    // === 烟雾后处理: 同云雾水蒸气(sv0/1)路径 ===
     // rgb=固有色(亮), alpha=smoothstep(密度门) — 无0.52压暗/cap黑帽
     // 固有色: 随机模型(vAtlasColor)用 per-variant 色(黑烟炭黑/酸雾黄绿),
     //         自定义色走 applyUserColor → vColor (与 volDensity 的 emitCol 同源)
@@ -1684,7 +1672,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   if(vLifeRatio<=0.0)discard;
  float atmosW = atmosCoverage(vType);
  if(atmosW < 0.002) discard;
-    // v53: 固定0.66秒淡入/淡出 — 风主要求
+    // 固定0.66秒淡入/淡出
     // 淡入: 从透明+小→正常, 持续0.66秒
     // 淡出: 从正常→透明+小, 持续0.66秒
     // 数据来源: vLifeRatio(1=出生→0=死亡), vInitLife(秒), ageT=1-vLifeRatio
@@ -1693,14 +1681,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float ageSec = ageT31 * max(vInitLife, 0.001);
     float remainSec = vLifeRatio * max(vInitLife, 0.001);
     float birthFade = smoothstep(0.0, 0.66, ageSec);       // 0.66秒淡入
-    // #1778(风主#8346问题1/2): 鱼群出生=纯尺寸渐变(VS墙钟1px→全尺寸, 见
+    // 鱼群出生=纯尺寸渐变(VS墙钟1px→全尺寸, 见
     // vs_particle_mesh鱼块birthStamp) — alpha淡入关闭(birthFade恒1):
-    // 旧ageSec式在无限寿命(initLife=1e5)+physDeferred期间恒0 → 鱼出图后
-    // 隐形数秒(part2开跑才0.66s闪现)="延迟几秒"根因; 1px鱼全程可见, 连续
-    // 长大无闪现。
-    // #1778R5(风主钦定): 鱼淡出=500ms 渐透明(VS同步500ms缩小deathScale);
-    // 通用类型保持0.66s不变。
-    // #1778R5(风主钦定): 鱼淡出=0.66s 渐变小+渐透明(VS同步0.66s缩小
+    // ageSec式在无限寿命(initLife=1e5)+physDeferred期间恒0 → 鱼出图后
+    // 隐形数秒; 1px鱼全程可见, 连续长大无闪现。
+    // 鱼淡出=0.66s 渐变小+渐透明(VS同步0.66s缩小
     // deathScale); 与通用类型同长。
     float deathFade = smoothstep(0.0, 0.66, remainSec);     // 最后0.66秒淡出
     if(vType==6u){
@@ -1710,7 +1695,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
   if(vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
-   // #1699: vType==6已改实体鱼群mesh, 从体积raymarch列表移除(否则鱼被雾化劫持→暗灰像素)
+   // vType==6为实体鱼群mesh, 不在体积raymarch列表(否则鱼被雾化劫持→暗灰像素)
    if((vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
   // fix: volBox side faces (+-X/+-Y) project as thin strips under flat ext due to perspFactor
   // gl_FrontFacing=true for these tris so they bypass discard above -> band artifacts
@@ -1731,8 +1716,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   // 云雾/烟雾: 预乘 over — 亮云 rgb 已是固有色, *a 得白软边 (禁止边缘灰 rgb 造成黑圈)
    if(vType==11u||vType==12u){
     vec3 col=clamp(rgb, 0.0, 1.0);
-    // v60c: alpha dither 已移除 — 8bit量化带仅~0.4%对比度非洋葱圈根因(实测
-    // v60a的IGN dither反而在云内部产生可见格纹), 保持纯净输出
+    // 不做alpha dither — 8bit量化带仅~0.4%对比度非洋葱圈主因,
+    // IGN dither会在云内部产生可见格纹, 保持纯净输出
     float aOut=clamp(a, 0.0, 1.0);
     if(aOut<0.002)discard;
     fragColor=vec4(col*aOut, aOut);
@@ -1749,7 +1734,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    // 飞鸟(type5)完全复用凤蝶(isv==1)的 pixel shader (同一套贴图处理 + pbrShadeMesh + 发射器光照)
    if(vType==16u || vType==5u){
     float utag = vUV.x;
-    int isv = (vType==5u) ? 1 : clamp(vTexIdx - uTexBase[16], 0, 9);  // #1873R3: 槽位查表(旧硬编码148)
+    int isv = (vType==5u) ? 1 : clamp(vTexIdx - uTexBase[16], 0, 9);  // 槽位查表
 
     // === 光晕溢出pass: isv>=8 输出halo色 (放大mesh已在VS处理) ===
     if(uHaloPass == 1){
@@ -1767,7 +1752,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             // 光晕亮度受vGlow控制
             float gs = clamp(vGlow, 0.0, 1.5);
             vec3 rgb = haloC * haloF * (0.55 + gs * 0.45);
-            // v3: alpha提高50% (风主: 透明度太低需提升)
+            // alpha提高50%(保证光晕可见)
             float a = haloF * (0.25 + gs * 0.18) * 1.5;
             if(a < 0.005) discard;
             fragColor = vec4(rgb * a, a); // premultiplied over blend
@@ -1855,12 +1840,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
          vec4 aa = uAtlasUVs[sampleTexIdx];
          vec2 auv = mix(aa.xy, aa.zw, wingUV);
-         // #1873(风主#8718): 分页atlas层=页号
+         // 分页atlas层=页号
          tc = texture(uTextureAtlas, vec3(auv, float(uAtlasPages[sampleTexIdx])));
         }
         // ====================================================================
         // 豆娘(isv==7): 翅膀与身体同色, 默认50%透明度, 支持自定义颜色+透明度
-        // 需求来源(消息#5723): 豆娘翅膀应该和身体同色, 50%透明度
+        // 需求: 豆娘翅膀应该和身体同色, 50%透明度
         // vAtlasColor==1(默认/随机模型): 用身体金属色, alpha=0.5
         // vAtlasColor==0(自定义颜色): 用vColor.rgb作翅膀色, alpha=vColor.a(用户控制)
         // ====================================================================
@@ -1940,7 +1925,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         }
         // ====================================================================
         // 炫彩蝶(isv==8): 用户色基础 + 光晕溢出 (specialGlowHalo)
-        // #7658: 原"2D worley流光+时间循环动画"从未实现(worleyCycleSample零调用), 已删除死代码
         // ====================================================================
         else if(isv == 8){
             // 炫彩蝶默认颜色(紫色C834F5)已在 mesh VS 中写入 vColor(vTexIdx==156 且 hue<0),
@@ -2062,8 +2046,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // 自定义颜色模式的闪蝶(isv==0, vAtlasColor==0)走通用路径, 允许发光
         bool isSpecialGlow = (isv==8) || (isv==9) || (isv==0 && vAtlasColor != 0);
         if(vGlow > 0.01 && !isSpecialGlow){
-            // #1880(风主#8681): 系数0.5→1.3 — 旧上限1.75x视觉难辨(拖滑条无感知
-            // ="发光强度无效"); 现g=0.2→1.26x起步可感知, g=1.5≈2.95x强发光
+            // 系数1.3 — g=0.2→1.26x起步可感知, g=1.5≈2.95x强发光
             // (乘法提亮保持色相)
             col *= (1.0 + vGlow * 1.3);
         }
@@ -2224,20 +2207,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           else bodyCol=vec3(0.15,0.10,0.05);
          }
          } else if(isBeetle){
-          // 甲虫: 金属虹彩 (v14: 不用bodyMid避免棱面)
+          // 甲虫: 金属虹彩 (不用bodyMid避免棱面)
           float bh=155.0+bodyPos*45.0;
           bodyCol=fshsl(bh/360.0,0.55,0.50);
           bodyCol+=vec3(0.15,0.20,0.10)*furN1;
           bodyCol*=0.75+furN2*0.20;
          } else if(isDragon||isDamsel){
-          // 蜻蜓/豆娘: 金属色+条纹 (v16: 变深V=0.35)
+          // 蜻蜓/豆娘: 金属色+条纹 (变深V=0.35)
           float segStripe=fract(bodyPos*16.0);
           float bh=isDragon?(155.0+bodyPos*40.0):(195.0+bodyPos*30.0);
           bodyCol=fshsl(bh/360.0,0.65,0.35);
           if(segStripe>0.7) bodyCol*=0.30;
           bodyCol*=0.80+furN1*0.15;
          } else if(isFantasy){
-          // 风主钦定: 炫彩蝶(isv8)紫色C834F5(hue≈286), 小精灵(isv9)黄色FFDF07(hue≈52)
+          // 炫彩蝶(isv8)紫色C834F5(hue≈286), 小精灵(isv9)黄色FFDF07(hue≈52)
           // 身体色相跟随各自翅膀初始颜色, 保持整体一致
           if(isv == 9){
            float hue=52.0+bodyPos*14.0+sin(uTime*3.0+vSeed*0.1)*6.0;
@@ -2249,7 +2232,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
            bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
           }
            } else {
-              // 蝴蝶身体: 深棕色 (v21: 更暗更细, 减少视觉干扰)
+              // 蝴蝶身体: 深棕色 (更暗更细, 减少视觉干扰)
               bodyCol = vec3(0.10, 0.07, 0.05);
               float seg = fract(bodyPos * 18.0);
               if(seg > 0.85) bodyCol = vec3(0.13, 0.09, 0.06);
@@ -2343,21 +2326,19 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    }
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
- // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
+ // 鱼群实体 mesh: 皮肤贴图+体形光影
   if(vType==6u){
-    // ═══ 鱼群 #1699R9n69 FS完全重写(风主钦定) ═══
-    // 架构: 贴图承载全部颜色(标准图真值配色/鳃裂/嘴线/眼 全预生成进atlas #8217/#8233)
-    //       FS只做物理光照(pbrShadeMesh物种表) + fresnel湿滑 + 自定义色 + 水下变暗
-    // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) — #8315: 鳍/尾按解剖站
-    //           采样同一身体带(旧鳍带A/B[0.875,1]废弃), 鳍与身体同一pixel shader同一贴图
-    // ★#8774v38b(风主"为什么原生支持不了/硬编码ID狗屎代码"根治): 动态域槽
-    // (vTexIdx≥uDynTexBase, 如鱼缸36物种fbx)的**原生贴图UV不适用**内置锦鲤
-    // 分区语义(utag 0尾/1背/2胸/4身体/koi体带v∈[0,0.85]) — 旧版
-    // clamp(vTexIdx-62,0,9)把全部动态槽钉死71槽(内置锦鲤)+按koi分区映射
-    // 原生UV = 错槽错模错色(注入缺位时"黑鱼/种类错乱"根因, 扩展注入
-    // fs_fish_skin在同域覆盖采样掩盖了它)。own-domain判定后: 槽=自身,
-    // UV=原生直采(u=fract, v=1-fract行序, 与扩展注入严格同源); utag/isBodyU
-    // 强制关闭(防原生U误落koi身体区触发L2453背面剔除=随机剔面破损)。
+     // ═══ 鱼群 FS ═══
+     // 架构: 贴图承载全部颜色(标准图真值配色/鳃裂/嘴线/眼 全预生成进atlas)
+     //       FS只做物理光照(pbrShadeMesh物种表) + fresnel湿滑 + 自定义色 + 水下变暗
+     // 贴图布局: 身体v∈[0,0.85](0背缝→0.5侧腰→0.85腹缝) — 鳍/尾按解剖站
+     //           采样同一身体带, 鳍与身体同一pixel shader同一贴图
+     // 动态域槽(vTexIdx≥uDynTexBase, 如鱼缸36物种fbx)的原生贴图UV不适用
+     // 内置锦鲤分区语义(utag 0尾/1背/2胸/4身体/koi体带v∈[0,0.85]) — 钳位
+     // clamp(vTexIdx-62,0,9)把全部动态槽钉死71槽+按koi分区映射原生UV
+     // =错槽错模错色(注入缺位时"黑鱼/种类错乱")。own-domain判定后: 槽=自身,
+     // UV=原生直采(u=fract, v=1-fract行序, 与扩展注入严格同源); utag/isBodyU
+     // 强制关闭(防原生U误落koi身体区触发背面剔除=随机剔面破损)。
     int fsv=clamp(vTexIdx-62,0,9);
     int fishSlot=62+fsv;
     bool dynFishF = (vTexIdx >= uDynTexBase);
@@ -2365,21 +2346,21 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float ufrac=fract(vUV.x);
     float utag=floor(vUV.x+1e-3);       // 0尾 1背 2胸 3二背/臀/腹 4身体
     bool isBodyU = (!dynFishF && utag>3.5&&utag<4.5);
-    // #8315/#8317: 鳍/尾与身体同一贴图带同一采样 — 旧"鳍带A/B独立带+鳍特判
-    // 光照/鳍条/透光/渐隐全套旁路"=鳍尾与身体颜色亮度域割裂("渲染效果狗屎和
-    // 身体脱节"根因)。新架构: 鳍=身体皮肤延伸膜, u=tag+解剖站t(finMembrane
+    // 鳍/尾与身体同一贴图带同一采样 — "鳍带A/B独立带+鳍特判
+    // 光照/鳍条/透光/渐隐全套旁路"会使鳍尾与身体颜色亮度域割裂。
+    // 鳍=身体皮肤延伸膜, u=tag+解剖站t(finMembrane
     // 重写编码), 按解剖站采样身体同款皮肤带 → 同一pixel shader同一贴图
     float uB=0.5, vB=0.5;                // 解剖站采样坐标(块外custom色/暗化/PBR共用)
-    vec2 faSz = vec2(0.0);               // R14: 提升作用域 — 折射块slot保护/色散/风浪换算共用
-    vec2 slotMinV = vec2(0.0), slotMaxV = vec2(1.0);  // R14: slot安全采样带 (块外折射钳制用)
+    vec2 faSz = vec2(0.0);               // 提升作用域 — 折射块slot保护/色散/风浪换算共用
+    vec2 slotMinV = vec2(0.0), slotMaxV = vec2(1.0);  // slot安全采样带 (块外折射钳制用)
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
      float vy=clamp(vUV.y,0.0,1.0);
-     if(dynFishF){                       // ★v38b动态槽(fbx原生UV): 直采(注入缺位回退)
+     if(dynFishF){                       // 动态槽(fbx原生UV): 直采(注入缺位回退)
          uB=clamp(fract(vUV.x),0.004,0.996);
          vB=clamp(1.0-fract(vUV.y),0.004,0.996);
-      } else if(isBodyU){                 // 身体: #2024整圈绕轴v∈[0,0.875](背0/右腰0.219/腹0.4375/左腰0.656/背0.875)
-          uB=ufrac; vB=vy*(0.874/0.875);  // ★白线根治: vB=0.875会双线性混入贴图鳍带白行(y112起w≥0.875), 收缩到末身体行0.874
+      } else if(isBodyU){                 // 身体: 整圈绕轴v∈[0,0.875](背0/右腰0.219/腹0.4375/左腰0.656/背0.875)
+          uB=ufrac; vB=vy*(0.874/0.875);  // vB=0.875会双线性混入贴图鳍带白行(y112起w≥0.875), 收缩到末身体行0.874防白线
       } else if(utag<0.5){                // 尾: uB=弦向(尾柄0.87→尾端0.995), vB=轮廓站
           float ufracK=clamp(ufrac/0.98,0.0,1.0);       // 轮廓0顶叶→1底叶
           uB=mix(0.87,0.995,vy);
@@ -2398,12 +2379,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      slotMaxV = fa.zw - faSz*0.002;
      uv = mix(fa.xy + faSz*0.004, fa.zw - faSz*0.004, uvi);
     }
-    // R12(A3): 水面鱼per-pixel折射 — ①纹理微扭(atlas uv随波梯度偏移, 图案扭动)
+    // 水面鱼per-pixel折射 — ①纹理微扭(atlas uv随波梯度偏移, 图案扭动)
     // ②焦散聚光(Laplacian波峰聚焦亮带) — VS只留平滑轮廓弯扭(去per-vertex风噪
     // 后无混叠), 像素级细节折射在此完成: 平滑无撕裂且扭曲清晰可见
-    // R14(风主"完全看不出扭曲变形"根治): ③接入风生微波r14WindRipple(ps_render
+    // ③风生微波windRipple(ps_render
     //   1:1全频, pert×kImg2Atlas严格换算=背景像素级同源) — 平静sim时鱼扭动≠0,
-    //   与背景波光粼粼同步; ④slot边界保护(根治R12c邻slot重影隐患); ⑤色散折射
+    //   与背景波光粼粼同步; ④slot边界保护(防邻slot重影隐患); ⑤色散折射
     //   (R/B通道分离采样, 真折射色散特征); ⑥风浪波峰焦散亮带(波光扫过鱼身)
     float rwCaust = 0.0;
     float rwGate = clamp(vWindDrv, 0.0, 1.0);
@@ -2420,19 +2401,19 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float hY0 = texture(uRippleHF, clamp(sUV - vec2(0.0, stF), clR, clR)).r;
         vec2 gradW = vec2(hX1 - hX0, hY1 - hY0);      // sim域波梯度(平滑)
         float lapW = (hX1 + hX0 + hY1 + hY0) * 0.25 - hC0;
-        // R12c: 图案微扭限幅 — 波前陡峭处gradW尖峰→偏移逼近slot宽时同区atlas
-        // 重复采样=扇面弧形层叠重影(refract_on实测); 比例压缩封顶平滑无撕裂
+        // 图案微扭限幅 — 波前陡峭处gradW尖峰→偏移逼近slot宽时同区atlas
+        // 重复采样=扇面弧形层叠重影; 比例压缩封顶平滑无撕裂
         twOff = gradW * 1.6 * rwGate;
-        // R14: 风生微波(全频) — 背景iuv2=iuv+off×pert, 鱼屏上扭动像素=off×pert×
+        // 风生微波(全频) — 背景iuv2=iuv+off×pert, 鱼屏上扭动像素=off×pert×
         // 图片像素 ⇒ atlas uv扭动=off×pert×imgPx/slotPx (textureSize严格换算,
         // 与背景像素级同源: 风浪大时鱼与背景扭曲同比放大)
-        // R15(风主"折射方向和水波完全不同方向"根治): windRipple语义域=图片UV
-        // (+v=下, dx11ripples同源), sUV=GL屏幕UV(+y=上) → 喂函数前y翻转, 输出
-        // offset.y再翻回 — 否则波纹方向上下镜像(与背景水波传播方向相反实锤)
+        // windRipple语义域=图片UV(+v=下, dx11ripples同源), sUV=GL屏幕UV
+        // (+y=上) → 喂函数前y翻转, 输出offset.y再翻回 — 否则波纹方向上下
+        // 镜像(与背景水波传播方向相反)
         if(uRippleC.z > 1e-4){
             vec3 wr = windRippleVec(vec2(sUV.x, 1.0 - sUV.y),
                                     vec3(uRippleC.xy, uRippleC.z), uRippleD);
-            vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0).xy);  // #1873: 2D_ARRAY取.xy
+            vec2 atlasSz = vec2(textureSize(uTextureAtlas, 0).xy);  // 2D_ARRAY取.xy
             float slotPx = max(faSz.x * atlasSz.x, 8.0);
             float imgPx = max(uImgRect.z, 1.0);
             twOff += vec2(wr.x, -wr.y) * uRippleB.y * (imgPx / slotPx) * rwGate;
@@ -2440,24 +2421,23 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         }
         float twLen = length(twOff);
         if(twLen > 0.018) twOff *= 0.018 / twLen;
-        // (R12e鳍膜×0.25衰减已撤销 — refract_on图"层叠"实为测试用例12条鱼
-        //  叠加(particle_ui 5241 emitRate=15设计如此), 非微扭伪影; 风主#8039
-        //  要求折射扭曲清晰可见, 鳍区全幅微扭保留)
+        // 鳍区全幅微扭保留(折射扭曲需清晰可见; 测试图"层叠"为多条鱼叠加
+        //  非微扭伪影)
         rwCaust = clamp(lapW * 34.0, 0.0, 1.0) * rwGate;  // sim波峰聚焦焦散
-        // R14: 风浪波峰亮带 — slope>0=波峰面, 随windPhase推进扫过鱼身(波光流动);
+        // 风浪波峰亮带 — slope>0=波峰面, 随windPhase推进扫过鱼身(波光流动);
         // 幅度∝pert(与背景specular同受折射滑条控制), 满风0.87×0.03×18≈0.47可见亮纹
         rwCaust += max(crestW, 0.0) * uRippleB.y * 18.0 * rwGate;
         rwCaust = clamp(rwCaust, 0.0, 1.0);
     }
-    // R14: slot边界保护 — twOff后钳回slot内缩0.002带 (根治R12c遗留: 鱼边缘像素
+    // slot边界保护 — twOff后钳回slot内缩0.002带 (鱼边缘像素
     // 基础uv距slot边仅0.004, +0.018微扭必越界采邻slot=扇面弧形层叠重影;
     // 2%slot宽冻结带位于鳍尖轮廓2px内, 视觉无感)
     uv = clamp(uv + twOff, slotMinV, slotMaxV);
-    // R14: 色散折射 — 真折射介质色散: 红光偏折<蓝光 → 扭曲边缘R/B分离彩虹边
+    // 色散折射 — 真折射介质色散: 红光偏折<蓝光 → 扭曲边缘R/B分离彩虹边
     // (扭动<0.002 atlas uv时不色散省采样; ±12%分离, 18px扭动时≈2px彩边)
     vec4 tc;
     {
-        // #1873(风主#8718): 分页atlas — 鱼槽页号(越界防护fishSlot<0时层0)
+        // 分页atlas — 鱼槽页号(越界防护fishSlot<0时层0)
         float fishPg = (fishSlot>=0 && fishSlot<uAtlasCount)
                        ? float(uAtlasPages[fishSlot]) : 0.0;
         float twLenD = length(twOff);
@@ -2471,57 +2451,54 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             tc = texture(uTextureAtlas, vec3(uv, fishPg));
         }
     }
-    // #1873 鱼缸: Lua注入钩子 — 皮肤直采覆盖入口(非分区UV的fbx原始皮肤
+    // 鱼缸: Lua注入钩子 — 皮肤直采覆盖入口(非分区UV的fbx原始皮肤
     // 贴图变体)。注入代码可覆盖tc(含twOff折射偏移重采样)/discard软件背面
     // 剔除(isBodyU对原始UV恒false=内置身体剔除不生效, 需注入自理)。
     // 作用域: tc/uv/twOff/slotMinV/slotMaxV/rwGate/rwCaust/uwDark/uwTint/
     // vUV/vType/vTexIdx/vAtlasColor/vSeed/vNormalTrueVS/uAtlasUVs/uTextureAtlas。
-    // #1873注: uwDark/uwTint 原声明在下方(body染色处), 钩子作用域声明与实现
-    // 脱节 → 注入代码引用 uwDark 编译失败(C1503)=mesh程序整体编译失败=鱼缸
-    // 渲染为零。故将两者声明前移到钩子之前(纯读取, 无语义变化)。
+    // uwDark/uwTint 声明前移到钩子之前(纯读取) — 注入代码会引用两者,
+    // 声明在钩子之后会致注入代码编译失败(mesh程序整体编译失败)。
     float uwDark = clamp(vWindDrv, 0.0, 1.0);
     vec3 uwTint = mix(vec3(1.0), vec3(0.22,0.34,0.46), uwDark);
     // @LUA_INJECT:fs_fish_skin
-    // #R9n69 二分实验: 身体区软件背面剔除 — 竖条纹=双面叠加vs法线交替判定
-    // R9n87b实验: -0.02→-0.28放宽实锤头端背面扇区透出成尖刺伪影(极点区法线
-    // 混杂必须严剔除); 尾根白点=极点扇背景透出, 待极点几何错位方案另修
-    // ★本修复(鱼群侧视朝向垂直屏幕平面一侧身体穿模): 按片元真实视线向量判定,
-    // 与鱼缸#1931(fish.lua)同构 — 鱼偏离屏心(内置相机C=2H广角)时真实视线含显著
+    // 身体区软件背面剔除(按片元真实视线向量判定, 与鱼缸fish.lua同构):
+    // 鱼偏离屏心(内置相机C=2H广角)时真实视线含显著
     // xy分量, 恒定视轴(0,0,1)把正对相机的flank(法线z=−sinε<−0.02)误判背面整片
     // 剔除。T=片元→相机=(−wx,−wy,viewZ)(相机位于(0,0,cameraDist)); 屏心处
-    // T≡(0,0,1)与旧语义严格一致(零回归)
+    // T≡(0,0,1)与恒定视轴语义一致。
+    // (阈值放宽会致头端背面扇区透出成尖刺伪影, 极点区法线混杂必须严剔除;
+    //  尾根白点=极点扇背景透出, 待极点几何错位方案另修)
     vec3 toCamFish = normalize(vec3(-vLocalPos.xy, vLocalPos.z));
-    // ★深背面剔除=零颜色+保留深度写入, 阈值-0.75(与鱼缸#1931统一):
+    // 深背面剔除=零颜色+保留深度写入, 阈值-0.75(与鱼缸统一):
     // ①discard连深度丢→深度洞→垂直屏幕+弯曲时对面段内面暴露(穿模), 改
     // 零色写深(premultiplied src=0不变色)自遮挡完整; ②浅背面(-0.75~0)不剔
-    // —法线残差(插值/变形修正二阶项)在-0.02临界带的误剔面写深反挡可见面
-    // =特定角度穿模(实锤), 深度测试(#8202)兜底浅背面, 薄片/弯曲flank/胸鳍
+    // —法线残差(插值/变形修正二阶项)在临界带的误剔面写深反挡可见面
+    // =特定角度穿模, 深度测试兜底浅背面, 薄片/弯曲flank/胸鳍
     // 摆动面(±0.6~0.7)永不误剔, 仅深背面(端面/远侧壁<-0.75)保留过度绘制优化
     if(isBodyU && dot(normalize(vNormalTrueVS), toCamFish) < -0.75){
         fragColor = vec4(0.0);
         return;
     }
-    // #8315: 删鳍膜双面受光旁路补偿 — 该块写入的NdL从未被后续使用(死代码,
-    // 光照全部在pbrShadeMesh内vNormalVS双面翻转完成); 鳍特判分支=鳍尾与
-    // 身体"显示效果不一致"的结构性根因, 统一走身体同一光照路径
+    // 不做鳍膜双面受光旁路补偿 — 光照全部在pbrShadeMesh内vNormalVS双面
+    // 翻转完成; 鳍特判分支会使鳍尾与身体显示效果不一致, 统一走身体同一光照路径
     vec3 body=tc.rgb;
-    // 解剖站(#2024背中线居中布局): el=cos(2π·vB/0.875) ∈[-1背中线,+1腹缝],
-    // vb=(1+el)/2 与旧仰角vb(0背0.5侧1腹)同语义(vB0.4375背中线→vb0) —
+    // 解剖站(背中线居中布局): el=cos(2π·vB/0.875) ∈[-1背中线,+1腹缝],
+    // vb=(1+el)/2 与仰角vb(0背0.5侧1腹)同语义(vB0.4375背中线→vb0) —
     // 身体/鳍/尾带采样统一, 腹缝两侧连续, 左右flank各占vB半幅=贴图异纹
     float vb=(1.0+cos(vB/0.875*6.28318))*0.5;
     float koiBlobMask = 0.0;             // 绯盘掩码: 环境光保底对红斑豁免(贴图+自定义色两模式共用)
-    float koiEyeMask = 1.0;              // #2024: 眼盘掩码 — 环境光保底豁免(防纯黑眼被提亮成灰团)
-    // ★#2024 3D眼盘(全鱼种共用mesh眼凸点): 模型绑定空间(未缩放)球面距离场 —
-    // 眼点=mesh眼凸点实测(±0.02654,-0.01281,-0.17511), 半径0.0055(风主#9233 -25%)
+    float koiEyeMask = 1.0;              // 眼盘掩码 — 环境光保底豁免(防纯黑眼被提亮成灰团)
+    // 3D眼盘(全鱼种共用mesh眼凸点): 模型绑定空间(未缩放)球面距离场 —
+    // 眼点=mesh眼凸点(±0.02654,-0.01281,-0.17511), 半径0.0055
     // 免疫头部UV极点畸变("眼碎片")且各物种kFishScale缩放零影响(未缩放空间)
     float bestEye = 9.0;
     bool finFragF = (vFishFin > 0.45) || (utag < 3.5);   // 鳍/尾段(眼绘制排除, 块外全局)
     if(isBodyU && !finFragF){
         vec3 eC0 = vec3((vMeshPos.x >= 0.0 ? 1.0 : -1.0)*0.02654, -0.01281, -0.17511);
-        bestEye = distance(vMeshPos, eC0) / 0.0055;   // ★眼半径-25%(风主#9233)
+        bestEye = distance(vMeshPos, eC0) / 0.0055;   // 眼半径相对0.0055归一
         koiEyeMask = smoothstep(0.90, 1.50, bestEye);
     }
-    // 红锦鲤(#2024 风主#9192钦定: shader内worley+perlin整张贴图域白底红斑):
+    // 红锦鲤(shader内worley+perlin整张贴图域白底红斑):
     // 噪声域=圆柱面3D (cosθ,sinθ,uB·kz) — 跨背/腹缝连续, 左右flank采样点
     // 不同=天然不对称, 每条鱼seed偏移域各不相同; F1距离场+perlin边界扰动=
     // 边缘圆润有机大斑块; 背侧权重(el)/头区加密/头前恒红(禁头白)/尾段稀疏
@@ -2539,56 +2516,37 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             float thK = vB / 0.875 * 6.28318;
             vec3 sOff = vec3(float(h & 255u), float((h>>8) & 255u),
                              float((h>>16) & 255u)) / 255.0 * 9.73;
-            // ★#2024v15(风主#9246"红斑在两侧不在正背"): 3D圆柱域worley细胞
-            // 全周随机 → 红斑中心可落在侧腰。改**背扇区局部展开2D域**:
-            // thK∈[π±1.82](elB>-0.25背带)线性展开成0..3细胞带, worley细胞
+            // 红斑=背扇区局部展开2D域worley:
+            // thK∈[π±1.82]背带线性展开成sect∈[0,1], worley细胞
             // 只在背带内随机 → 红斑中心恒在正背; 带外(腹/侧下)backW=0必白。
-            // 带内周3细胞×轴2.4细胞, 红盘r~0.46相邻融合=3-5大斑(参考图);
+            // 轴3.2格/体长, 带宽0.55格; 红盘直径由thQ控制且<细胞格距
+            // (0.48+edge<0.5恒离散 — 提thQ会让相邻红盘越过Voronoi边界
+            // 融合成链状长条)。
+            // backW带缘陡降(0.70,0.90)=中心偏缘的红斑整体淡出而非
+            // 半斑偏移(红斑视觉中心恒贴背中线)。
             // 缝在腹带外不跨缝; 左右flank带内坐标异值=天然不对称。
-            // ★#2024v16(风主#9247): 细胞个体加大50%(轴2.4→1.6, 周3.0→2.0
-            // 细胞), 细胞壁变窄30%(edge 0.035→0.0245); 每鱼背~3.2细胞×
-            // 覆盖66%=2-3个绝对大红斑(直径≈55%体长)。
-            // ★#2024v29(风主#9252"背部红长条不是红斑"): 根因=worley细胞点
-            // 间距恒≈1格(每格1点), 红盘直径1.24格>1格 → 相邻细胞红盘必然
-            // 越过Voronoi边界融合成链状长条(thQ>0.5=融合条件, 之前为提
-            // 覆盖率推高thQ是方向性错误)。块大小应由**细胞网格尺度**控制
-            // (轴2.0格/体长=细胞50%体长, 带1.1格), thQ只控覆盖率(0.42,
-            // 直径0.84格<1格=恒离散): 块径42%体长/横向76%带宽, 每鱼2.2
-            // 细胞=2-3块, 覆盖~50-60%; perlin扰动0.12→0.08防边缘桥接。
-            // ★#2024v35(风主#9257"细胞加倍"字面执行): v29基准(轴2.0格/L,
-            // 周3.06格/全周)密度÷2 — 轴1.0格/L(细胞=100%体长), 周向带内
-            // 0.825格(带±97°全宽)。红盘0.62格(thQ0.31)=带宽75%→周向146°
-            // 弧(占体高~70%宽帽大块)×轴径62%体长; 每鱼0.8细胞=1大块+
-            // 保底斑(v30b已放大)+头红=2-3红区。红盘<1格恒离散。
-            // ★v44(风主#9266"红斑在正背部上方, 偏离度不超过半径20%"):
-            // 红盘直径0.96格=174%带宽(恒跨满带=帽状) → 红斑视觉中心恒贴
-            // 背中线, 红盘中心偏0.11格(带宽20%)时偏离度=0.11/0.48=23%≈
-            // 20%; backW带缘陡降(0.70,0.90)=中心偏缘的红斑整体淡出而非
-            // 半斑偏移。带0.55格; 头区加密删除(0.48+0.03>0.5融合风险)。
             float sect = (thK - 3.14159 + 1.949) / 3.898;
             float backW = 1.0 - smoothstep(0.70, 0.90, abs(sect - 0.5) * 2.0);
             vec3 P = vec3(uB * 3.2, sect * 0.55, 0.37) + sOff;
             float F1 = koiWorleyF1(P);
             float pb = perlin3D(P*2.0 + sOff.yzx*1.37);        // 边界有机扰动
             float dW = F1 + pb * 0.08;
-            float elB = -cos(thK);             // ★背中线布局翻转: vB0.4375=背→cos=-1, 取负后+1=背
-            // 阈值v44: thQ0.48(0.48+edge<0.5恒离散)×背中加权(0.75下限)。
+            float elB = -cos(thK);             // 背中线布局: vB0.4375=背→cos=-1, 取负后+1=背
+            // 阈值: thQ0.48(0.48+edge<0.5恒离散)×背中加权(0.75下限)。
             float thQ = (0.48 - 0.02*smoothstep(0.70, 0.96, uB))
                         * (0.75 + 0.25*smoothstep(-0.10, 0.75, elB)) * backW;
-            float edge = 0.0086 + 0.0049*abs(pb);              // ★壁厚减半(风主#9258): 0.0172→0.0086
+            float edge = 0.0086 + 0.0049*abs(pb);              // 细胞壁厚(窄=边界锐)
             blobK = 1.0 - smoothstep(thQ - edge, thQ + edge, dW);
-            // ★头斑已删除(风主#9261"不会做就删掉"): 历版边缘观感不达标,
-            // 移除; 红斑全由worley场+保底斑(禁全白)承担。
+            // 不做头斑 — 红斑全由worley场+保底斑(禁全白)承担。
         }
         // 眼豁免(3D球): 红斑不盖眼盘
         blobK *= smoothstep(1.05, 1.28, bestEye);
-        // ★背中段保底斑(禁全白, 风主#9199): 每鱼背侧固定一块红斑(位置随seed偏移)
+        // 背中段保底斑(禁全白): 每鱼背侧固定一块红斑(位置随seed偏移)
         // — worley随机下偶发全白鱼的兜底; 并入blobK后与红斑同链
         if(isBodyU && !finFrag){
             float bOff = float((h >> 5) & 31u) / 31.0 - 0.5;
             float bOff2 = float((h >> 11) & 31u) / 31.0 - 0.5;
-            // ★v30: 保底斑随细胞加倍同步放大(0.095/0.075→0.16/0.12) —
-            // 兜底斑块径与v30大红斑协调, 防相对过小失去兜底观感
+            // 保底斑块径0.16/0.12与大红斑协调(防相对过小失去兜底观感)
             float duP = (uB - (0.30 + bOff*0.20)) / 0.16;
             float dvP = (vB - (0.40 + bOff2*0.06)) / 0.12;
             float midP = 1.0 - smoothstep(0.80, 1.02, length(vec2(duP, dvP)));
@@ -2596,30 +2554,28 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         }
         koiBlobMask = blobK;
         // 绯盘无条件画纯红: 贴图模式=红锦鲤; 自定义色模式经下方hue旋转=
-        // 斑精确变用户色相(风主#9202"只改变红斑的红色部分"), 白底低饱和免疫
+        // 斑精确变用户色相(只改变红斑的红色部分), 白底低饱和免疫
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
     }
-    // #8774v3(风主"自定义颜色只改贴图色相"): 鱼缸动态槽段豁免本内置分支 —
+    // 鱼缸动态槽段豁免本内置分支(自定义颜色只改贴图色相) —
     // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(昆虫fs_paper_color
     // rgb2hsv同构), 本分支的vColor.rgb×亮度平色调制会把贴图结构压成单色=
-    // 顶点色观感根因。
-    // ★#8774v38b(风主"鱼群继承昆虫, 应该原生支持自定义颜色"): 硬编码槽段
-    // 范围[167,203)废除 — 改通用own-domain判定(vType==6u行为域 && vTexIdx≥
+    // 顶点色观感。
+    // extFishDom=通用own-domain判定(vType==6u行为域 && vTexIdx≥
     // uDynTexBase动态域, 与registry/VS own-domain协议严格同源): 扩展自有
     // 槽段接管着色(零硬编码ID, 任意数量动态鱼类型通用); 内置鱼群62-71槽
     // 不受影响(>=uDynTexBase恒假)保持绯盘/内置自定义色原生路径。
     bool extFishDom = (vType == 6u && vTexIdx >= uDynTexBase);
     if(vAtlasColor == 0 && !extFishDom){
-        // ★#2024(风主#9158"莫名变纯白/失效"根治): 旧vColor×亮度tint对白底
-        // 贴图(红锦鲤texLum≈0.94)×1.88过曝+type2低sat淡色=纯白/失效观感。
-        // 改fs_fish_skin注入同构hue旋转(风主#8774v3钦定"只改贴图色相"语义):
-        // 饱和度/明度全保留(皮肤纹理/暗线结构不丢), 白底低饱和像素hsv语义
+        // 自定义色=fs_fish_skin注入同构hue旋转(只改贴图色相):
+        // 饱和度/明度全保留(皮肤纹理/暗线结构不丢; vColor×亮度tint对白底
+        // 贴图会过曝+低sat淡色=纯白/失效观感), 白底低饱和像素hsv语义
         // 自动免疫(白肚保白); 红锦鲤绯盘(纯红高饱和)旋转=精确用户色。
         vec3 cU = max(vColor.rgb, vec3(0.0));
         float mxU = max(cU.r, max(cU.g, cU.b));
         float mnU = min(cU.r, min(cU.g, cU.b));
         if(mxU - mnU > 1e-4 && mxU > 1e-4){
-            // ★风主#9202钦定: 只改变色相 — 红锦鲤仅红斑红色部分变色, 白底
+            // 只改变色相 — 红锦鲤仅红斑红色部分变色, 白底
             // 低饱和像素hsv语义自动免疫(白肚保白), 饱和度/明度全保留
             vec3 hsvU = rgb2hsv(body);
             hsvU.x = rgb2hsv(cU).x;                        // 用户色相精确替换
@@ -2627,40 +2583,36 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             body = hsv2rgb(hsvU);
         }
     }
-    // 皮肤微纹理(R9n69l: 幅度0.975-1.025→0.955-1.045 塑料感根治)
-    // #8315: 删鳍条放射纹/鳍膜透光地板 — 程序化旁路与身体纹理叠加=割裂感
-    // 根因; 鳍采样身体带皮肤后明暗与身体完全同源; 微纹理坐标同步uB/vB连续
-    // #1762修正(风主"鳍扭曲成抹布"静态脏纹): micro纹理身体420/260频率为全uv
-    // 设计, 鳍区uB域窄(背鳍仅0.13宽)重复少=大块斑驳脏污感; 鳍区坐标×3.3
-    // 细化=均匀细颗粒(灰噪质感保留, 斑块消除)
+    // 皮肤微纹理(幅度0.955-1.045 防塑料感)
+    // 不做鳍条放射纹/鳍膜透光地板等程序化旁路 — 与身体纹理叠加会割裂;
+    // 鳍采样身体带皮肤后明暗与身体完全同源; 微纹理坐标同步uB/vB连续。
+    // micro纹理身体420/260频率为全uv设计, 鳍区uB域窄(背鳍仅0.13宽)重复少
+    // =大块斑驳脏污感; 鳍区坐标×3.3细化=均匀细颗粒(灰噪质感保留, 斑块消除)
     vec2 mUVs = isBodyU ? vec2(uB*420.0, vB*260.0) : vec2(uB*1400.0, vB*860.0);
     float micro = fract(sin(dot(floor(mUVs), vec2(12.9898,78.233)))*43758.5453);
     body *= 0.955 + 0.09*micro;
-    // R9n100m17: 腹缘暗化(白腹浅背景不可见=剪影幻觉根因) — #8315: 改vb解剖站
-    // (身体/臀鳍/腹鳍/尾下叶腹侧统一暗化, 鳍与身体form-shadow连续)
+    // 腹缘暗化(白腹在浅背景不可见=剪影幻觉) — 按
+    // vb解剖站(身体/臀鳍/腹鳍/尾下叶腹侧统一暗化, 鳍与身体form-shadow连续)
     body *= 1.0 - 0.18 * smoothstep(0.80, 1.0, vb);
-    // #1778R6(风主#8346-4"光照强度参数效果减半"根治): 水下暗化(#8039 水面
-    // 范围鱼渲染在水波下方)从"乘在PBR输出之后"改为**albedo染色路径** —
-    // 旧 mix(body, body·tint, uwDark) 把光照结果一并压缩, 光照强度滑条响应
-    // 被压到 (1-uwDark·0.78)≈减半; 新路径基底先染色, NdotL/specular在染色
-    // 基底上全额响应 → 滑条灵敏度恢复, 观感仍是水下青蓝暗。
-    // (#1873: uwDark/uwTint 声明已前移到上方 fs_fish_skin 注入钩子之前)
+    // 水下暗化(水面范围鱼渲染在水波下方)走albedo染色路径 —
+    // 乘在PBR输出之后会把光照结果一并压缩, 光照强度滑条响应被压到约减半;
+    // 基底先染色, NdotL/specular在染色基底上全额响应 → 滑条灵敏度正常,
+    // 观感仍是水下青蓝暗。
     body *= uwTint;
-    // PBR光照: 物种统一湿皮肤(rough0.30/spec0.18 — #1784重构全鱼类同量级湿亮)
-    // #8774(风主"法线贴图失效"): normalFreq旧值0 → tileScale=0 → perlinUV=常数
-    // (全表面同一法线扰动=无空间变化=法线贴图视效为零)。参照昆虫翅脉密度
-    // 35-55, 鱼鳞取30(全uv域30 tile); normalStrength由UI滑条per-emitter覆盖
-    // (pbrShadeMesh L359-360), 调用方传0不影响。
-    // ★#8774v38b: extFishDom(鱼缸动态槽段)在自定义色模式(vAtlasColor==0,
+    // PBR光照: 物种统一湿皮肤(rough0.30/spec0.18 全鱼类同量级湿亮)
+    // normalFreq取30(参照昆虫翅脉密度35-55, 全uv域30 tile) — 值0会使
+    // tileScale=0 → perlinUV=常数(全表面同一法线扰动=法线贴图视效为零);
+    // normalStrength由UI滑条per-emitter覆盖, 调用方传0不影响。
+    // extFishDom(鱼缸动态槽段)在自定义色模式(vAtlasColor==0,
     // 合法用户色相经VS商品同源hsl2rgb路径)同样保持湿鱼鳞PBR —
-    // 否则自定义色下落入通用(rough0.66/spec0.06)=干塑料鱼观感回归。
+    // 否则自定义色下落入通用(rough0.66/spec0.06)=干塑料鱼观感。
     if(vAtlasColor != 0 || extFishDom){
-     float fishRough = 0.22f;                 // ★#2024(风主#9234"平淡无光泽"): 全鱼珠光鳞片增强
+     float fishRough = 0.22f;                 // 全鱼珠光鳞片增强
      float fishSpec  = 0.32f;
      float fishMetal = 0.0f;
      if(fsv == 3){
-      // ★金锦鲤(fsv3)黄金金属质感(风主#9165/#9234): metallic 0.75→0.30(黑背景
-      // 高金属=漫反射被吃光只剩暗金; 0.30保留金色漫反射)+rough0.16宽叶高光面
+      // 金锦鲤(fsv3)黄金金属质感: metallic 0.30(高金属=漫反射被吃光只剩暗金;
+      // 0.30保留金色漫反射)+rough0.16宽叶高光面
       // +spec1.30强金光 — 金光增艳/提亮在PBR后加(见下方fsv3块)
       fishRough = 0.16f;
       fishSpec  = 1.30f;
@@ -2677,34 +2629,34 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     } else {
      body = pbrShadeMesh(body, vec2(uB, vB), vSeed, 30.0, 1.0, 0.66, 0.0, 0.06);
     }
-    // 环境光保底(防暗部箭头马赛克 #R9n61ap) — R9n76: 乘lightGate(风主#1699:
-    // 光照和环境光系数都=0必须全黑! 旧硬编码+0.33亮度与光照参数完全无关=
-    // "调0还亮"第二根因; pbrShadeMesh内部ambientColor已乘ambCoef双保险)
+    // 环境光保底(防暗部箭头马赛克) — 乘lightGate
+    // (光照和环境光系数都=0必须全黑! 硬编码恒定亮度与光照参数无关;
+    // pbrShadeMesh内部ambientColor已乘ambCoef双保险)
     float lightGate = clamp(clamp(vEmLight.z, 0.0, 1.0) + clamp(vEmLight.w, 0.0, 1.0), 0.0, 1.0);
     float lumF = dot(body, vec3(0.333));
-    // R9n100m22: 阴影区提升0.30/1.1→0.38/1.4(下方flank阴影带融黑背景=胸鳍
-    // 脱离感根因之一; 深色底tc提升过弱, 阴影带被吞进背景)
-    // #1784R2f(绯盘洗粉根因): 提升项按tc.rgb(白底物种=纯白)平推阴影区 —
-    // 深绯盘PBR后lum0.12<0.38被+0.35白光洗成粉(实测179,120,125)实锤;
-    // 绯盘掩码豁免85%提升(保阴影带轮廓提升语义, 斑块保深绯饱和度)
+    // 阴影区提升0.38/1.4(防下方flank阴影带融黑背景=胸鳍脱离感;
+    // 深色底提升过弱时阴影带被吞进背景)
+    // 提升项按tc.rgb(白底物种=纯白)平推阴影区 — 深绯盘PBR后低亮度
+    // 会被白光洗成粉; 绯盘掩码豁免85%提升(保阴影带轮廓提升语义,
+    // 斑块保深绯饱和度)
     body += tc.rgb * uwTint * max(0.0f, 0.38f - lumF) * 1.4f * lightGate
           * (1.0f - 0.85f * koiBlobMask) * koiEyeMask;
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
-    // R9n88: 系数提升 — 尾柄/鳍根掠射暗侧融合"细尾柄"观感改善(湿皮肤反光)
+    // (尾柄/鳍根掠射暗侧融合"细尾柄"观感改善, 湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
     body += uwTint * vec3(0.16,0.20,0.26) * fres * 0.30 * lightGate;
     body += uwTint * vec3(0.10,0.13,0.17) * fres * 0.35 * lightGate;
-    // #1778R6: 水下加色+焦散(暗化已前移albedo, 此处只做加色/焦散聚光)
+    // 水下加色+焦散(暗化已前移albedo, 此处只做加色/焦散聚光)
     if(uwDark>0.001){
      body+=vec3(0.02,0.05,0.07)*uwDark;
-     // R12(A3): 焦散聚光亮带(水下视觉核心特征, 随波流动)
+     // 焦散聚光亮带(水下视觉核心特征, 随波流动)
      if(rwCaust > 0.0){
       body *= 1.0 + rwCaust * 1.1;
       body += vec3(0.10,0.14,0.18) * rwCaust * 0.6;
      }
     }
-    // ★#2024 3D眼盘矢量绘制(全鱼种; PBR/水下暗化之后=最终色层): 暗眶+纯黑眼球
-    // +左上前方高光(风主#9230"魔鬼眼"→必须有高光) — 免疫头部UV畸变与光照压暗
+    // 3D眼盘矢量绘制(全鱼种; PBR/水下暗化之后=最终色层): 暗眶+纯黑眼球
+    // +左上前方高光 — 免疫头部UV畸变与光照压暗
     if(isBodyU && !finFragF && bestEye < 1.32){
         vec3 eC = vec3((vMeshPos.x >= 0.0 ? 1.0 : -1.0)*0.02654, -0.01281, -0.17511);
         float sockM = (1.0 - smoothstep(0.94, 1.32, bestEye)) * smoothstep(0.80, 0.94, bestEye);
@@ -2715,16 +2667,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float hlM = 1.0 - smoothstep(0.18, 0.58, distance(vMeshPos, hlP)/0.0055);
         body = mix(body, vec3(0.95, 0.95, 0.96), hlM);            // 高亮高光(不可压暗)
     }
-    // #8315: 删鳍尖渐隐/鳍区alpha旁路 — 身体/鳍/尾统一alpha路径(同一pixel shader)
+    // 不做鳍尖渐隐/鳍区alpha旁路 — 身体/鳍/尾统一alpha路径(同一pixel shader)
     float a=tc.a*vColor.a*endFade*atmosW;
     if(a<0.005)discard;
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
-    // #R9n69: 群鱼半透明0.86暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹实锤验证
+    // 群鱼半透明暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹
     // if(fsv>=5) a*=0.86;
     fragColor=vec4(body*a,a);
     return;
    }
-   // #1699 雪雹实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
+   // 雪雹实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
    if(vType==8u){
     int hv=clamp(vTexIdx-82,0,9);
    int boltSlot=82+hv;
@@ -2738,7 +2690,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float clarity=clamp(uTypeVfx[8].x,0.0,1.5);
   float facet=clamp(uTypeVfx[8].y,0.0,1.5);
   float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
-  float emitGain=clamp(uTypeVfx[8].w,0.0,1.5);   // #1699R3c vfxD自发光强度(面板四级滑条)
+  float emitGain=clamp(uTypeVfx[8].w,0.0,1.5);   // vfxD自发光强度(面板四级滑条)
   // flake/陨石分支的vfxA/B消费系数 (相对默认1.15/1.10归一, 默认=1.0保持R3观感)
   float flakeA_adj=clamp(uTypeVfx[8].x/1.15,0.55,1.35);
   float flakeF_adj=clamp(uTypeVfx[8].y/1.10,0.0,1.8);
@@ -2749,10 +2701,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   vec3 col;
   float a;
     if(hv<=3){
-     // === #1699R1 雪flake billboard: 六芒星贴图直采 (alpha=形状, RGB=冰晶) ===
+     // === 雪flake billboard: 六芒星贴图直采 (alpha=形状, RGB=冰晶) ===
      // 贴图slots82-85程序化六芒星(透明底), VS quad四角UV[0,1]²直采; 恒面向相机
-     // #1699R5(vision): 旧tc.rgb*(0.42+0.68*lit)增益>1→贴图六分区/棱线明暗全截断255
-     // (枝晶内部=实心白块) → 增益≤0.85保留facet层次; 枝缘AA带冰棱透光; 镜面弱化
+     // 增益≤0.85保留facet层次(增益>1会把贴图六分区/棱线明暗全截断255,
+     // 枝晶内部=实心白块); 枝缘AA带冰棱透光; 镜面弱化
      float lit=mix(0.55, 0.92, NdL);
      col=tc.rgb*(0.50+0.34*lit);
      float edgeGlow = smoothstep(0.18, 0.68, tc.a) * (1.0 - smoothstep(0.68, 0.96, tc.a));
@@ -2763,9 +2715,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
       col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
      }
-     // #1880(风主#8681): hv0-2(粉雪/棱雪/霜花)补自发光 — 旧版此3变体无emitGain
-     // 消费=面板拖"发光强度"完全无效; 贴图本色呼吸辉光(系数低于hv3彩光, 防
-     // 默认emitGain=0.6时过曝; 0=熄灭→1.5=强辉光全程可感知)
+      // hv0-2(粉雪/棱雪/霜花)自发光 —
+      // 贴图本色呼吸辉光(系数低于hv3彩光, 防
+      // 默认emitGain=0.6时过曝; 0=熄灭→1.5=强辉光全程可感知)
      if(hv<3){
       float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
       col+=tc.rgb*(0.55+0.45*pulse)*emitGain*0.55;
@@ -2796,7 +2748,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      float inner=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
      col+=fant*inner*pulse*(0.85+0.5*vGlow)*1.42*emitGain;
     }
-    // #1880(风主#8681): hv4(圆砾雹)补内芯辉光 — 旧版无emitGain消费(拖滑条无效);
+    // hv4(圆砾雹)内芯辉光 —
     // 冰蓝本色呼吸内芯, 系数与hv5同档(冰感冷光, 非玄幻紫)
     if(hv==4){
      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
@@ -2806,20 +2758,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
   } else {
    // === 陨石家族(hv6-9): 岩壳贴图自发光 + 灼热边缘辉光 ===
-   // #R3c: vfxA=岩壳亮度对比 / vfxB=灼热rim强度 / vfxD=ember自发光脉动
-   // #1699R5(vision): 旧litM 0.22-0.66×0.9+0.16 → 岩壳非零像素均值(11,6,4)几乎黑
-   // (黑底上只剩少数饱和亮点, vision="纯白光点") → 提亮岩壳到可见暗红棕,
-   // 自发光语义: 基底+0.38含微弱内部辉光; ember阈降吸入更多裂纹纹理, rim1.8加宽灼热边
+   // vfxA=岩壳亮度对比 / vfxB=灼热rim强度 / vfxD=ember自发光脉动
+   // 岩壳提亮到可见暗红棕
+   // (黑底上只剩少数饱和亮点的问题); 自发光语义: 基底+0.38含微弱内部辉光;
+   // ember阈降吸入更多裂纹纹理, rim1.8加宽灼热边
    float litM=mix(0.34, 0.95, NdL) * metR_adj;
-    // #1699R6 4陨石观感分化: 独立基底色调×暗度 (vision: 旧全变体同基底+紫rim=品红糊)
-    //   hv6陨铁=铁灰+橙灼热边 / hv7熔岩核=暗黑壳+橙红裂纹 / hv8暗星尘=小青暗+微青光 / hv9焰星=黄焰
+     // 4陨石观感分化: 独立基底色调×暗度
+     //   hv6陨铁=铁灰+橙灼热边 / hv7熔岩核=暗黑壳+橙红裂纹 / hv8暗星尘=小青暗+微青光 / hv9焰星=黄焰
     vec3 baseMul = vec3(1.0); float baseDark = 1.0;
     if(hv==6){ baseMul=vec3(0.80,0.78,0.80); baseDark=0.92; }
     else if(hv==7){ baseMul=vec3(0.58,0.42,0.36); baseDark=0.60; }
     else if(hv==8){ baseMul=vec3(0.60,0.64,0.72); baseDark=0.48; }
     else if(hv==9){ baseMul=vec3(1.00,0.88,0.60); baseDark=1.00; }
     col=tc.rgb*baseMul*(litM*1.05+0.38*baseDark);
-   // #1699R5d 激波迎风白炽 (物理正确: 火流星本体=光源, 迎速度方向被等离子激波
+   // 激波迎风白炽 (物理正确: 火流星本体=光源, 迎速度方向被等离子激波
    // 加热至白炽 — 翻滚时白炽区随法线流动=真实烧蚀呼吸感; 静止/慢速无激波)
    {
     vec2 vv2=vVel.xy; float spdS=length(vv2);
@@ -2827,7 +2779,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      float windDot=max(0.0, dot(normalize(vNormalVS.xy+vec2(1e-4)), vv2/spdS));
      float heatK=clamp(spdS/400.0, 0.0, 1.0);
      float shock=pow(windDot, 2.2)*heatK;
-      float shockMul = (hv==8) ? 0.9 : 1.5;              // #1699R6: hv8暗星尘白炽减半 治白球化
+       float shockMul = (hv==8) ? 0.9 : 1.5;              // hv8暗星尘白炽减半防白球化
       col+=vec3(1.00,0.90,0.66)*shock*shockMul;           // 迎风白炽核
      col+=vec3(1.00,0.55,0.18)*pow(windDot,1.1)*heatK*0.8; // 橙焰过渡带
     }
@@ -2846,7 +2798,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     col+=rimC*rimE*(0.60+0.80*ember)*pulse*metF_adj*rimMul;
    col*= (0.9+0.5*vGlow);
    a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
-   col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白 (#1699R5d: 激波白炽1.6)
+   col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白(激波白炽1.6)
   }
   if(a<0.005)discard;
   fragColor=vec4(col*a,a);
@@ -2855,8 +2807,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
   vec4 tc=texture(uTextureAtlas, vec3(uv, (vTexIdx>=0&&vTexIdx<uAtlasCount)?float(uAtlasPages[vTexIdx]):0.0));
   float a=tc.a*vColor.a*endFade*atmosW;
-  // #1822: 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
-  // 根治深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
+  // 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
+  // 防深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
   if(uPaperDepthPass==1 && a<0.5) discard;
    if(a<0.005)discard;
   vec3 col;
@@ -2868,15 +2820,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       col=mix(col,tc.rgb*vColor.rgb*1.8,0.25);
   }
    // 叶/瓣等非昆虫实体mesh: 简单光照(master分支方式), 不走PBR
-   // #1822(风主#8503"都为0时还是很亮"根因2): vRim掠射角因子与光照参数
-   // 无关, vLight=0时vRim>0 → 边缘残亮; rim受vLight门控(光照全关→全黑,
-   // 同鱼分支L2804 lightGate语义)
+    // vRim掠射角因子与光照参数无关, vLight=0时vRim>0 → 边缘残亮;
+    // rim受vLight门控(光照全关→全黑, 同鱼分支lightGate语义)
    float litGateG = smoothstep(0.0, 0.06, vLight);
    if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim*litGateG)*1.15; }
    else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
    if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
-   // #1822: 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
-   // 旧位置在L2957首个col赋值后被L2969-2970光照覆盖=注入无效根因
+    // 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
+    // 否则会被光照赋值覆盖=注入无效
    // @LUA_INJECT:fs_paper_color
    fragColor=vec4(col*a,a);
   }

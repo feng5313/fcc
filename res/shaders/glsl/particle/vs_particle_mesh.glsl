@@ -1,60 +1,60 @@
 #version 430 core
-// #1822(风主#8503): 去掉ParticleBuffer的readonly — readonly只阻碍远程调试
+// ParticleBuffer不带readonly — readonly只阻碍远程调试
 // (VS注入无法写per-particle数据如hue/槽位); 本帧写同值/帧间barrier由管线
 // 既有SSBO barrier保证, 不写则零影响
 layout(std430,binding=0) buffer ParticleBuffer{ float particleData[]; };
 layout(std430,binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430,binding=4) buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) buffer MeshInfo{ivec4 meshInfo[64];};
-// R10f: 非均匀变体偏移表 [type*12+variant]=展开顶点流内相对偏移
+// 非均匀变体偏移表 [type*12+variant]=展开顶点流内相对偏移
 layout(std430,binding=11) buffer MeshVarOff{int meshVarOff[];};
 uniform vec2 uScreenSize;
-uniform vec2 uWorldScreen; // #1803: 世界域尺寸(粒子pos坐标域) — 透视cameraDist/focalLen用此, 非RT
+uniform vec2 uWorldScreen; // 世界域尺寸(粒子pos坐标域) — 透视cameraDist/focalLen用此, 非RT
 uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
 uniform vec4 uTypeVfx[64]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
-uniform int uHailPassMode = 0; // #1699: 雪雹pass二分 (1=flake quad only无深度 / 2=mesh变体only写深度)
+uniform int uHailPassMode = 0; // 雪雹pass二分 (1=flake quad only无深度 / 2=mesh变体only写深度)
 // per-type 光照参数 (替代全局uLightDir)
 uniform vec4 uTypeLight[64]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 uniform vec4 uTypeAniso[64];
 uniform vec4 uTypeNormalWind[64];
-// #1667 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
+// 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B)
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
-// #1686b: 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
+// 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (X右 Y上, 世界坐标)
 uniform float uTypeWindFactor[64]; // per-type 风感度(回退: emitter无override时)
-// === #1815: 动态变体系统 ===
+// === 动态变体系统 ===
 // uTexBase[ti]=每类型贴图基址(variantIdx = texIdx - base; -1=无变体域)
 uniform int uTexBase[64];
-// #1873R3: 行为域别名表 — 动态注册类型(register_type behavior=X)映射到
+// 行为域别名表 — 动态注册类型(register_type behavior=X)映射到
 // 内置类型X的行为/渲染管线分支(数据驱动, 零硬编码; 默认=identity)
 uniform uint uBehaviorAlias[64];
 // uTypeVariantCount[ti]=类型变体域总数(own-domain判定用; 与cs_emit同源)
 uniform int uTypeVariantCount[64];
-// #1873R3: 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
+// 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
 uniform int uDynTexBase;
 // varParams[type*1024+variant*4+i]: i=0 shape(mode,aspect,scale,bend)
 //                                  / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //                                  / 2 fallB(swayHz,glide,dragMul,massMul)
-//                                  / 3 user(#1822 lua自由通道, 注入代码消费)
-// 默认值=旧硬编码观感(零回归): 纸片10变体由CPU init上传registry基准
+//                                  / 3 user(lua自由通道, 注入代码消费)
+// 默认值=硬编码观感(零回归): 纸片10变体由CPU init上传registry基准
 layout(std430,binding=13) buffer VariantParams { vec4 varParams[]; };
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
-out float vNearFade;   // v51: 接近镜头淡出因子 (1=正常, 0=完全淡出)
+out float vNearFade;   // 接近镜头淡出因子 (1=正常, 0=完全淡出)
 flat out uint vType;
 flat out int vAtlasColor;
 out vec3 vLocalPos;
-out vec3 vNormalVS;     // v50: 顶点法线(视图空间, 已含roll/pitch/camPitch)
-out vec3 vNormalTrueVS; // #R9n45: 真实几何法线(盘面钳制前快照, 同链旋转) — FS软件背面剔除
+out vec3 vNormalVS;     // 顶点法线(视图空间, 已含roll/pitch/camPitch)
+out vec3 vNormalTrueVS; // 真实几何法线(盘面钳制前快照, 同链旋转) — FS软件背面剔除
 out vec3 vTangentVS;    // 切线(视图空间) — mesh X方向经旋转
 out vec3 vBitangentVS;  // 副切线(视图空间) — mesh Y方向经旋转
 out float vSplash;
@@ -65,35 +65,35 @@ out float vAge;         // 1-lifeRatio
 out float vInitLife;    // initLife(秒) — 供FS计算固定时间淡入淡出
 out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
 out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
-// #1667 昆虫per-emitter参数 → FS (flat: 发射器级别常量; main开头赋默认值)
+// 昆虫per-emitter参数 → FS (flat: 发射器级别常量; main开头赋默认值)
 flat out vec4 vEmLight;     // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-flat out float vCamPitch;   // #1699R9e: 视角俯仰角(弧度) — FS光源世界固定用
+flat out float vCamPitch;   // 视角俯仰角(弧度) — FS光源世界固定用
 flat out vec4 vEmAniso;     // [anisoR, anisoG, anisoB, anisoStrength]
 flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwaveScale]
-// #1686b: 云雾/烟雾 per-emitter 风致平流 (FS密度场滚动)
+// 云雾/烟雾 per-emitter 风致平流 (FS密度场滚动)
 flat out float vWindDrv;    // 本粒子emitter的drive(0~1): |面板风|×风感度/12 与 外部风 取大
 flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
-// #2024: 模型绑定空间位置(roll/pitch/世界朝向前) — FS红锦鲤3D球矢量眼绘制用
+// 模型绑定空间位置(roll/pitch/世界朝向前) — FS红锦鲤3D球矢量眼绘制用
 out vec3 vMeshPos;
 
-// ── #1699R6h9 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
+// ── 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
 uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
 uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0] (dx11ripples同源)
-uniform vec4 uFishMaskRect;    // #1778R21: mask矩形鱼域坐标(cx,cy,hw,hh) — 鱼透视v坐标换算(同cs_physics)
-uniform vec2 uWaterMaskCosSin; // #1778R21: 图旋转cos/sin(同cs_physics maskLocal19)
-uniform vec2 uFishPerspSpan;   // #1805: 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 透视参考域
-uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (#1652 风生微波同源)
+uniform vec4 uFishMaskRect;    // mask矩形鱼域坐标(cx,cy,hw,hh) — 鱼透视v坐标换算(同cs_physics)
+uniform vec2 uWaterMaskCosSin; // 图旋转cos/sin(同cs_physics maskLocal19)
+uniform vec2 uFishPerspSpan;   // 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 透视参考域
+uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (风生微波同源)
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
 uniform vec4 uRippleE;         // [0, 0, active, 0]
 
-// #1652/#1699R14 风生微波公共库: rippleHash/Noise/Fbm/DPhase + windRippleVec
-// (#1797 与fs_particle_mesh统一; vs消费=windSwellOffset低通涌浪版;
-//  全频windRippleOffset死代码已删 — R12(A3)删per-vertex风噪调用后遗留)
+// 风生微波公共库: rippleHash/Noise/Fbm/DPhase + windRippleVec
+// (与fs_particle_mesh统一; vs消费=windSwellOffset低通涌浪版;
+//  全频windRippleOffset由FS per-pixel版本承担)
 #include "glsl/common/wind_ripple.glsl"
 vec3 windSwellOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
-    // #1699R14 风浪涌浪VS专用版 (ps_render.hlsl windRippleOffset低通移植):
+    // 风浪涌浪VS专用版 (ps_render.hlsl windRippleOffset低通移植):
     // 只保留主波列w1+偏转列w1b (k1×1.15) — k2细波(×2.2)/w5鱼鳞纹(×3.6/4.7)
-    // 波长<鱼mesh三角尺寸(30-60px), per-vertex采样必混叠(R12已实证) → 由FS
+    // 波长<鱼mesh三角尺寸(30-60px), per-vertex采样必混叠 → 由FS
     // per-pixel全频版本承担; k1>80(微风毛细波,波长<屏宽/80)整体门控→0
     if(w.z <= 1e-5) return vec3(0.0);
     float ampN = clamp(w.z / 0.9, 0.0, 1.0);
@@ -136,57 +136,57 @@ if(type==11u)return vec3(1.0);
 if(type==12u)return vec3(0.25,0.24,0.22);
 if(type==14u)return vec3(0.22,0.42,0.58);
  if(type==15u)return vec3(0.18,0.38,0.54);
-  if(type==5u)return vec3(0.72,0.54,0.36); // #1679 飞鸟暖棕 (随机模型由贴图主导)
+  if(type==5u)return vec3(0.72,0.54,0.36); // 飞鸟暖棕 (随机模型由贴图主导)
   if(type==16u)return vec3(0.40,0.60,0.95); // 昆虫默认蓝 (随机模型时由贴图主导)
-  if(type==6u)return vec3(0.85,0.88,0.90); // #1699 鱼群银灰兜底 (FS主导真实着色)
+  if(type==6u)return vec3(0.85,0.88,0.90); // 鱼群银灰兜底 (FS主导真实着色)
  return vec3(1.0);
 }
-// 3D噪声公共库: hash33/perlin3D/fbm3 (#1797 与cs/fs粒子shader同源统一)
+// 3D噪声公共库: hash33/perlin3D/fbm3 (与cs/fs粒子shader同源统一)
 #include "glsl/common/noise.glsl"
 void main(){
-// #1667: per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
+// per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
 vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0); vFishFin=0.0;
 // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
 int pi=int(meshIdx[gl_InstanceID]);
-// v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
+// bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
 if(pi==int(0xffffffff)){
-// v58: 哨兵槽 → 离屏丢弃 (bitonic排序填充的无效槽位)
+// 哨兵槽 → 离屏丢弃 (bitonic排序填充的无效槽位)
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
-int base=pi*32; // #1940: 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
+int base=pi*32; // 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
 float typeF=particleData[base+16];
 float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
- // #1873R3: 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
+ // 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
  // uCurrentType=-2), 合并pass(-1)剔除防双绘
  bool dynFishX = (uint(ft) >= 17u) && (uBehaviorAlias[min(uint(ft), 63u)] == 6u)
               && (uCurrentType != -2);
- // #2015: 内置t6同理 — 鱼类专属pass(-2)豁免, 合并pass(-1)剔除防双绘
- // (双绘=鱼pass真z-test正确遮挡被合并pass无深度重画覆盖 → 远侧鳍/尾盖回体表)
+  // 内置t6同理 — 鱼类专属pass(-2)豁免, 合并pass(-1)剔除防双绘
+  // (双绘=鱼pass真z-test正确遮挡被合并pass无深度重画覆盖 → 远侧鳍/尾盖回体表)
  if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX)&&(uCurrentType==-1))){
  // life耗尽/类型不匹配 → 离屏丢弃
- // #1822: t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
+ // t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
  // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
- // #1873R3 动态类型: ti 保持**原始类型**(meshInfo[ti] 每类型自有mesh命名空间;
+ // 动态类型: ti 保持**原始类型**(meshInfo[ti] 每类型自有mesh命名空间;
  // 行为域 type 经 uBehaviorAlias 重映射, mesh寻址不受重映射影响)
  int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,63);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
- // R10f(风主#8292指示废除"变体tri数一致"限制): 非均匀变体偏移表 —
- // #1815: 表布局[type*258+v](v=0..255)=本type展开顶点流内相对偏移, [256]=末项总数,
- // [257]=max变体展开数; #1873R3: 变体域扩至256(动态注册类型大变体域)
+ // 非均匀变体偏移表 —
+ // 表布局[type*258+v](v=0..255)=本type展开顶点流内相对偏移, [256]=末项总数,
+ // [257]=max变体展开数; 变体域扩至256(动态注册类型大变体域)
  // meshInfo[ti].z<0(=表模式) → 表模式: sv加表值, nv=相邻偏移差,
- // 各变体顶点数/tri数完全自由; z>0时保持旧均匀步长模式(零破坏兼容)
+ // 各变体顶点数/tri数完全自由; z>0时保持均匀步长模式(零破坏兼容)
  float texIdxF_early = particleData[base+17];   // 提前: 变体表寻址需要
- // #1815: 变体号统一寻址 fvidx = texIdx - uTexBase[ti] (无域类型=0)
+ // 变体号统一寻址 fvidx = texIdx - uTexBase[ti] (无域类型=0)
  int tbV = uTexBase[ti];
  int fvidx = (tbV >= 0) ? clamp(int(texIdxF_early) - tbV, 0, 255) : 0;
- // #1873R3 own-domain优先 — 动态域类型(registry register_type分配的连续槽段
+ // own-domain优先 — 动态域类型(registry register_type分配的连续槽段
  // base≥uDynTexBase)的 texIdx∈[tbV, tbV+varDom)时直接 texIdx-tbV 即变体号;
- // 仅内置类型域(base<uDynTexBase)的 texIdx 落动态域才走旧#1815共享池10-15映射
+ // 仅内置类型域(base<uDynTexBase)的 texIdx 落动态域才走共享池10-15映射
  {
      int varDom = uTypeVariantCount[ti];
      float dynB = float(uDynTexBase);
@@ -194,17 +194,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         (varDom <= 0 || texIdxF_early >= float(tbV) + float(varDom)))
          fvidx = clamp(int(texIdxF_early) - (uDynTexBase - 10), 10, 15);
  }
- // #1784: 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
+ // 鱼=单chunk基础mesh(fish_mesh_data.h) — 变体差异走程序化贴图+
  //        非均匀缩放, mesh变体表仅1项(集群5-9由cs_emit映射渲染texIdx 62-66)
- // #1873R3: z<0 ⟺ 表模式(variantOffsets存在) — 与旧uVarTabMask位掩码语义
- // 完全等价(opengl上传端同源置位), 删位掩码解除32类型容量限制
+ // z<0 ⟺ 表模式(variantOffsets存在) — 解除32类型容量限制
  bool varTab = (meshInfo[ti].z < 0);
  if(varTab){
-     // #1821修复: mesh变体数(meshInfo.z=-N)小于贴图变体域时钳到有效mesh变体 —
+     // mesh变体数(meshInfo.z=-N)小于贴图变体域时钳到有效mesh变体 —
      // 鱼群=单chunk基础mesh(1变体, 物种差异=VS kFishScale缩放+程序化皮肤)而粒子
-     // 携带物种渲染texIdx 62-66(fvidx 0-4): #1815统一寻址后fvidx≥1查零宽偏移
+     // 携带物种渲染texIdx 62-66(fvidx 0-4): 统一寻址后fvidx≥1查零宽偏移
      // (nv=v1-v0≤0)→全部顶点离屏丢弃="只有小鱼(fvidx0)显示, 其他鱼/鱼群全部
-     // 不可见"根因。钳位后全物种共用唯一基础mesh正常渲染; 鸟/雹/昆虫10变体表
+     // 不可见。钳位后全物种共用唯一基础mesh正常渲染; 鸟/雹/昆虫10变体表
      // fvidx 0-9不受影响; Lua set_mesh表短于随机变体域时渲染末变体而非隐形。
      // (mvidx独立副本: fvidx另有纸片pvariant等后续消费, 禁污染)
      int meshVarCnt = -meshInfo[ti].z;
@@ -220,10 +219,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
  // 单draw-call: 顶点超出该type(本变体)的mesh范围时跳过
  if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
     int vi=gl_VertexID;
-    // #1699R1 风主钦定: 雪flake(hv0-3) billboard化 — mesh薄盘随机翻滚永远侧对镜头
-    // (实测呈"扁扁一条斜线"), gl_VertexID<6构造面向相机quad, 忽略mesh顶点d0/d1;
+    // 雪flake(hv0-3) billboard化 — mesh薄盘随机翻滚永远侧对镜头
+    // (呈"扁扁一条斜线"), gl_VertexID<6构造面向相机quad, 忽略mesh顶点d0/d1;
     // vUV四角映射[0,1]² 六芒星贴图直采; vi>=6出屏丢弃。
-    // #1699: 雪雹pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
+    // 雪雹pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
     // flake是平面billboard, 与stale深度互相冲突(随机杀片元) → 独立无深度通道
     bool flakeBB = (ti==8 && clamp(int(texIdxF_early)-uTexBase[8],0,9)<=3);
     if(uHailPassMode==1 && !(flakeBB && vi<6)){
@@ -255,38 +254,36 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         mpos=d0.xyz; muv=vec2(d0.w,d1.x); mnor=d1.yzw; mnorTrue=mnor;
     }
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
-    // === 视角俯仰 (#1909: 家族A旋转相机=旋转pos+mesh, 鱼/体积类只旋转mesh) ===
-    // 需求来源: 风主要求视角参数 0=俯视(从上往下看), 0.5=平视(水平观察), 1=仰视(从下往上看)
+    // === 视角俯仰 (家族A旋转相机=旋转pos+mesh, 鱼/体积类只旋转mesh) ===
+    // 视角参数 0=俯视(从上往下看), 0.5=平视(水平观察), 1=仰视(从下往上看)
     //           以0.5平视为基准对齐昆虫渲染和飞行的坐标系
-    // 数据来源: #1699R6 per-emitter — 粒子归属emitter的viewParams.x (视角滑条per-slot,
-    //           禁止全局: 旧uViewAngle全局uniform导致"调一个粒子视角所有粒子都变");
+    // 数据来源: per-emitter — 粒子归属emitter的viewParams.x (视角滑条per-slot,
+    //           禁止全局: 全局uniform会导致"调一个粒子视角所有粒子都变");
     //           无归属(emId越界)回退uViewAngle (仅特写/benchmark路径)
     // 原理: camPitchAng是绕X轴的旋转角度, 作用于mesh顶点(下方L1421 Step3);
-    //       #1909(风主#8778): 家族A(叶/瓣/蒲/纸/鸟/雹/昆虫/动态非鱼)同时旋转
+    //       家族A(叶/瓣/蒲/纸/鸟/雹/昆虫/动态非鱼)同时旋转
     //       粒子位置pos(下方块) → pos+mesh整体刚体旋转=相机俯仰(参照烟花);
     //       鱼(物理屏幕面自适应)/体积类(pos锚定屏幕)只转mesh保持原观感
     // 正确性: t=0→ang=+π/2(绕X轴+90°=俯视), t=0.5→ang=0(不旋转=平视), t=1→ang=-π/2(仰视)
     float camPitchAng = 0.0;
-    float camEffAng = 0.0;       // #1909R2 真3D: 鱼位置环绕角 = θ−锚角(见下)
-    float fishAnchorAng = 0.0;   // #1909R2 真3D: 鱼家族【锚点世界系】恒定角
+    float camEffAng = 0.0;       // 真3D: 鱼位置环绕角 = θ−锚角(见下)
+    float fishAnchorAng = 0.0;   // 真3D: 鱼家族【锚点世界系】恒定角
                                  //   (水面鱼90°/鱼缸·特写0° — heading/CS行为同源)
-    float fishWaterF = 0.0;      // #1699R6 水面鱼标志 (折射/俯视/FS变暗共用)
+    float fishWaterF = 0.0;      // 水面鱼标志 (折射/俯视/FS变暗共用)
     {
         int emIdVa = int(particleData[base+21]);
         float vaT = uViewAngle;
         if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
             vaT = emitters[emIdVa].viewParams.x;
-        // #1699R6 水面鱼 (发射器锚点在水面线框/图片水面内): 强制俯视 —
-        // 风主#8039"水面范围的鱼都应该是俯视! 现在全是大侧视" (俯视=盘面对相机)
+        // 水面鱼 (发射器锚点在水面线框/图片水面内): 强制俯视 (俯视=盘面对相机)
         if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
             fishWaterF = emitters[emIdVa].viewParams.y;
         // type=6(鱼群) 且水面鱼 → 视角俯仰参数默认0纯俯视
-        // (#1790R5 风主06:44"鱼默认视角=0纯俯视": 滑条未动(默认)时水面鱼用0;
-        //  旧R9n9e为0.16斜俯视已废除; 用户显式调整视角滑条后完全尊重用户值 —
+        // (滑条未动(默认)时水面鱼用0;
+        //  用户显式调整视角滑条后完全尊重用户值 —
         //  默认值语义非强制; 覆盖哨兵=旧默认0.5, 新CPU默认0天然满足)
-        // R17修正: 旧type门控笔误>6.5&&<7.5=type7从未生效 → 改为鱼6
         float typeHere = particleData[base+16];
-        // #1873R3 动态类型: 鱼类视角门控按行为域查表(alias==6) — 内置6与
+        // 动态类型: 鱼类视角门控按行为域查表(alias==6) — 内置6与
         // 动态注册的鱼类别(behavior=6)统一生效; 非鱼动态类别不受影响
         uint thDomVa = uBehaviorAlias[min(uint(typeHere + 0.5), 63u)];
         bool fishVa = (thDomVa == 6u);
@@ -301,27 +298,27 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
-        // === #1909R2/#1993(风主#8778/#9113): 鱼=真3D环绕相机(刚体一致) ===
-        // 鱼世界系(#1993统一)=水面xy+z水深(内置鱼群锚90°系) — 全鱼(含动态
+        // === 鱼=真3D环绕相机(刚体一致) ===
+        // 鱼世界系=水面xy+z水深(内置鱼群锚90°系) — 全鱼(含动态
         // 鱼缸)锚恒90°, 特写展台锚0°(屏面展示系)。真3D环绕(纯相机语义):
         //   pos_view = Rx(θ−anchor)·pos_world (仅位置排布环绕)
         //   body_view = Rx(θ−anchor)·[Rx(anchor)·Ry(yawW)·Rx(pitchW)·local]
         //             = Rx(camEffAng)·body_world — 顶点与pos同view刚体变换,
-        //     与mesh终角Rx(θ)恒等(θ−anchor+anchor=θ), 数学等价#1993纯相机。
+        //     与mesh终角Rx(θ)恒等(θ−anchor+anchor=θ), 数学等价纯相机。
         //   yawW/pitchW=世界heading(锚系恒定, 不读实时θ) → 体轴≡游向, 任意视角
-        //   刚体一致(旧#1802/#1871拆分式heading按实时θ重算=头恒贴屏幕的伪3D;
-        //   旧#1909R1 mesh用锚角丢相对旋转=游向乱套#8780 — 均勿复蹈)。
+        //   刚体一致(heading须按锚角常量旋转, 禁按实时θ重算=头恒贴屏幕的伪3D;
+        //   mesh用锚角丢相对旋转=游向乱套 — 均勿复蹈)。
         // 默认(θ=anchor)恒等 → 全鱼类默认观感逐像素零回归。
         if(fishVa){
             float cvwE = (emIdVa >= 0 && emIdVa < uEmitterWindCount)
                           ? emitters[emIdVa].viewParams.w : 0.0;
-            // #1993: 锚角按行为域统一 — 全鱼锚90°(世界系水面xy+z水深);
+            // 锚角按行为域统一 — 全鱼锚90°(世界系水面xy+z水深);
             // 特写展台(viewParams.w>0.5)=屏面侧视展示 → 锚0°。
             fishAnchorAng = (cvwE > 0.5) ? 0.0 : 1.5708;
             camEffAng = camPitchAng - fishAnchorAng;
         }
-        // === #1909(风主#8778): 视角=环绕相机(参照烟花) ===
-        // 语义(风主钦定): 以场景中心(世界原点=屏心, z=0)为旋转中心、中心到相机
+        // === 视角=环绕相机(参照烟花) ===
+        // 语义: 以场景中心(世界原点=屏心, z=0)为旋转中心、中心到相机
         // 距离cameraDist(下方投影块, =camH*2)为半径旋转【相机位置】, 镜头恒朝向
         // 中心(look-at)。数学等价: 相机绕中心转φ ≡ 世界绕中心刚体旋转Rx(−φ)而
         // 相机保持默认位(0,0,cameraDist)看向中心 — 视坐标三轴严格相等
@@ -331,10 +328,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 同一Rx(camPitchAng)旋转pos → pos+mesh整体刚体旋转=环绕相机, 与烟花
         // billboard路径同机制(vs_particle.glsl视角块旋转pos)。
         // t=0俯视→相机至正上方(0,D,0)朝下看; t=1仰视→正下方朝上看;
-        // 旧depthShift(pos.z·sa·0.3)只是视差近似hack, 家族A内被真旋转取代。
+        // depthShift(pos.z·sa·0.3)视差近似hack, 家族A内被真旋转取代。
         // 排除(保持现状, 防破坏默认效果):
         //   鱼(域6): 真3D环绕(见上) — 位置Rx(camEffAng)环绕+mesh同角(view刚体),
-        //   #1993统一世界系(水面xy+z水深), 鱼缸双轨保留项已删;
+        //   统一世界系(水面xy+z水深);
         //   体积类(7/9/10/11/12/14/15): pos锚定屏幕(火/烟/云贴发射器), z是
         //   ±8px分层带(假深度), 旋转pos会脱离锚点/塌缩 → 保留原depthShift。
         // 默认0.5→camPitchAng=0→恒等 → 全类型默认观感零变化。
@@ -353,10 +350,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 pos = vec3(pos.x, fyE, fzE);
             }
         }
-        vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换(mesh随θ旋转)
-        // #2015: finPairFar远侧成对鳍镜像hack废除 — 旧版无深度时把远侧胸/腹鳍
-        // 镜像到近侧叠加(两侧鳍恒可见假象); 鱼pass真z-test(#8202)+合并pass防双绘
-        // (#2015)生效后, 远侧鳍被身体按深度正确硬遮挡, 镜像反成"双侧鳍恒可见"元凶
+        vCamPitch = camPitchAng;   // 传给FS光源世界固定变换(mesh随θ旋转)
+        // 远侧成对鳍镜像已废除: 鱼pass真z-test+合并pass防双绘下,
+        // 远侧鳍被身体按深度正确硬遮挡, 无需镜像叠加
     }
     float size=particleData[base+3];
     float roll=particleData[base+8],pitch=particleData[base+9];
@@ -368,7 +364,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     vVel=vec3(particleData[base+4],particleData[base+5],particleData[base+6]);
     // === Per-particle shape deformation ===
     uint type=uint(typeF);
-    // #1873R3 动态类型: 行为域重映射(查表) — 动态注册类型(register_type
+    // 动态类型: 行为域重映射(查表) — 动态注册类型(register_type
     // behavior=X)的全部 type==Xu 行为/渲染分支(kFishScale morph/摆尾/皮肤
     // 光照)自动生效; vType=type ⇒ FS同样收到行为域(FS零改动);
     // uTypeVfx[type]与CPU端per-type数组按重映射后索引对齐。
@@ -377,7 +373,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
     if(type==11u || type==12u){
         if(type==12u){
-            // v58烟雾: size=CS物理累积值(含按年龄扩散生长); VS只做临终微胀
+            // 烟雾: size=CS物理累积值(含按年龄扩散生长); VS只做临终微胀
             // (禁用 szHi 重算覆盖 — 那会丢弃「扩散速度」按存续时间的生长)
         } else {
             float szHi=max(uTypeVfx[type].w, 0.0);
@@ -394,12 +390,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     float texIdxF = particleData[base+17];
     float seedN = fract(sin(seed*0.013)*43758.5453);
 
-    // #1667 昆虫per-emitter参数: 按粒子发射器索引(extra.y)取本发射器的vfx/光照/各向异性/法线
+    // 昆虫per-emitter参数: 按粒子发射器索引(extra.y)取本发射器的vfx/光照/各向异性/法线
     // 多昆虫发射器(不同variant)不再共享typeVfx_[16]/typeLight_[16]等被最后写入者覆盖的per-type值
-    // #1699R6: 光照角度/强度/环境光 per-emitter 扩展到【所有类型】 —
-    // 风主#8039"调一个粒子的光照所有粒子都会变"根因=旧per-type uTypeLight[17]聚合表
-    // 同类型多emitter后写覆盖; 现在全部类型VS/FS按粒子归属emitter读取 (表仅越界回退)
-    vec4 emVfx = uTypeVfx[16];   // 回退: per-type表 (单发射器/越界时行为与旧版一致)
+    // 光照角度/强度/环境光 per-emitter 扩展到【所有类型】 —
+    // 全部类型VS/FS按粒子归属emitter读取 (表仅越界回退)
+    vec4 emVfx = uTypeVfx[16];   // 回退: per-type表 (单发射器/越界时行为一致)
     {
         int emId = int(particleData[base+21]); // extra.y = 发射器索引
         if(emId >= 0 && emId < uEmitterWindCount){
@@ -515,11 +510,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==3u){
-        // === Paper: 10内置+6动态变体, 报纸→纸屑; #1815: 外形参数改读variantParams
+        // === Paper: 10内置+6动态变体, 报纸→纸屑; 外形参数改读variantParams
         //    SSBO(Lua可实时改); CPU端已上传registry内置默认(=旧硬编码表, 零回归)
         int pvariant = fvidx;              // = clamp(texIdxF-32, 0, 15)
         vec4 psh = varParams[3*1024 + pvariant*4 + 0];   // (mode, aspect, scale, bend)
-        vec4 pUser = varParams[3*1024 + pvariant*4 + 3]; // #1822 user通道(lua注入代码消费)
+        vec4 pUser = varParams[3*1024 + pvariant*4 + 3]; // user通道(lua注入代码消费)
         float asp = psh.y;
         float scl = psh.z;
         int mode = int(psh.x + 0.5);
@@ -547,7 +542,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             mpos.z += perlin3D(vec3(muv.x*12.0, muv.y*12.0, seed*0.2)) * 0.2;
             mpos.x += perlin3D(vec3(muv.x*10.0+5.0, muv.y*10.0, seed*0.2)) * 0.08;
         } else if(mode==4){
-            // #1822(风主#8442): 不规则多边形 — 径向谐波边界R(θ)(2/3/5次,
+            // 不规则多边形 — 径向谐波边界R(θ)(2/3/5次,
             // seed驱动相位)超界顶点径向收缩 → 硬边多角碎片轮廓, 每片形状都不同
             // (mpos已含asp/scl缩放 → 边界为矩形内缩R比例的多边形; 4x4细分
             //  mesh棱角=多边形特征而非缺陷)
@@ -564,14 +559,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             R4 = clamp(R4, 0.45, 1.0);
             if(r4 > R4 * rB4) mpos.xy *= (R4 * rB4) / max(r4, 1e-4);
         } else if(mode==5){
-            // #1822(风主#8442): 真三角形 — muv.y>0.3起x向中轴平方收缩(顶点
+            // 真三角形 — muv.y>0.3起x向中轴平方收缩(顶点
             // 归零) + seed随机歪斜 → 下宽上尖三角碎片(每片尖角偏移不同)
             float t5 = clamp((muv.y - 0.3) / 0.7, 0.0, 1.0);
             mpos.x *= (1.0 - t5*t5);
             float sk5 = fract(sin(seed*0.0437)*43758.5453) - 0.5;
             mpos.x += sk5 * t5 * t5 * scl;
         }
-        // Slight random bend for all — #1815: bend>0时覆盖随机弯曲量(每变体可调)
+        // Slight random bend for all — bend>0时覆盖随机弯曲量(每变体可调)
         float bendV = muv.y*2.0-1.0;
         float bendAmt = (bend > 0.001) ? bend : (0.1 + seedN*0.2);
         mpos.z += bendV*bendV * bendAmt;
@@ -579,13 +574,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==8u && !flakeBB){
-        // #1699R1 雪雹: 冰雹(hv4/5)+陨石(hv6-9) mesh形变 (flake已billboard化不走此路径)
-        // 冰雹: 原版拉伸+bump软面 / 陨石: 粗粝沟壑+随机弹道拉伸+灼热脉动
+        // 雪雹: 冰雹(hv4/5)+陨石(hv6-9) mesh形变 (flake已billboard化不走此路径)
+        // 冰雹: 拉伸+bump软面 / 陨石: 粗粝沟壑+随机弹道拉伸+灼热脉动
         int hv=clamp(int(texIdxF)-uTexBase[8],0,9);
         float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
         float bump;
         if(hv<=5){
-            // 冰雹: 原版软面不规则
+            // 冰雹: 软面不规则
             float sx[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
             float sy[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
             float sz[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
@@ -595,7 +590,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             bump = perlin3D(mpos*2.8+vec3(seed*0.01))*(0.02+0.18*irreg);
             mpos += mnor * bump;
         } else {
-            // 陨石: #1699R7(风主#8039: 4种陨石观感必须完全不同) 形状轮廓本质分化 —
+            // 陨石: 4种陨石观感必须完全不同, 形状轮廓本质分化 —
             //   6陨铁=八面体化棱面钻石轮廓(L1球吸附+强沟壑) / 7熔岩核=球体+下方熔融滴垂
             //   8幽蓝星尘=光滑柔球(近零bump) / 9金焰焰星=泪滴彗头(尾侧锥形拉长)
             float bump;
@@ -611,7 +606,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             } else if(hv==7u){
                 bump = perlin3D(mpos*3.6+vec3(seed*0.02))*(0.03+0.20*irreg);
                 mpos += mnor * bump;
-                mpos *= 1.35;                            // 沉缓巨石 (保留R5e)
+                mpos *= 1.35;                            // 沉缓巨石
                 // 熔融滴垂: 下方(-Y)顶点向下外拉伸 (重力熔融垂泪)
                 float drip7 = clamp(-normalize(mpos).y, 0.0, 1.0);
                 mpos *= 1.0 + 0.22 * drip7*drip7 * (0.7 + 0.3*sin(uTime*2.0+seed*0.01));
@@ -619,7 +614,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             } else if(hv==8u){
                 bump = perlin3D(mpos*5.0+vec3(seed*0.05)) * 0.012;  // 近光滑柔球
                 mpos += mnor * bump;
-                mpos *= 0.78;                            // 疾速小陨 (保留R5e)
+                mpos *= 0.78;                            // 疾速小陨
                 mpos *= 1.0 + 0.03*sin(uTime*3.3+seed*0.013);       // 幽光呼吸
             } else {
                 bump = perlin3D(mpos*4.0+vec3(seed*0.03))*(0.02+0.12*irreg);
@@ -656,29 +651,29 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
         // 内置鱼群: 单chunk霓虹脂鲤mesh. 摆尾/胸鳍/弯曲按体轴几何做, 不按UV分区.
         // 渲染系: 头=-Z, X=左右, Y=背腹
-        // #1784: 全物种共享单chunk基础mesh(fish_mesh_data.h, 原小鱼群素材提取),
+        // 全物种共享单chunk基础mesh(fish_mesh_data.h, 原小鱼群素材提取),
         //        物种体型差异=程序化皮肤+kFishScale非均匀缩放(缩放/拉长/加宽/压扁)
-        int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(L372数组下标必须整型)
+        int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(下方数组下标必须整型)
         // --- 物种体型morph: kFishScale=(sx,sy,sz) per渲染物种 ---
-        // 0小鱼(1.05,1.00,1.65)=大鱼同长宽比(#9092风主"小鱼太胖改同大鱼比例",
-        // sz0.72→1.65瘦长化; fullLenF自动补偿渲染全长不变=小鱼仍为基准尺寸1)
+        // 0小鱼(1.05,1.00,1.65)=大鱼同长宽比(瘦长化;
+        // fullLenF自动补偿渲染全长不变=小鱼仍为基准尺寸1)
         // / 1大鱼(1.05,1.00,1.65) / 2,3锦鲤(1.45,1.15,1.42)放大加宽
         // / 4鲑鱼(0.92,1.05,1.85)放大拉长; 5-9=对应鱼群槽位(dup, 旧存档兼容)
-        // #1873修复: morph仅对**内置单chunk基础mesh**(meshInfo.w==0)生效 —
-        // 该表为#1784内置鱼的体型标定; uvRaw外部mesh(fbx原生几何, fitLength
+        // morph仅对**内置单chunk基础mesh**(meshInfo.w==0)生效 —
+        // 该表为内置鱼的体型标定; uvRaw外部mesh(fbx原生几何, fitLength
         // 归一化自持真实比例, 如鱼缸36物种)再叠内置物种非均匀缩放=语义错误
         // (fsvS按texIdx钳9恒取鲑鱼(0.92,1.05,1.85)→净×1.85体长拉伸)。
         // 尺寸链: uvRaw跳过morph后mesh全长=fitLength原值(0.432), 下方
         // sizeMul=(spScale×1.75)/fullLenF(满长表0.799=0.432×1.85) ⇒
         // 有效系数=0.432×spScale×1.75(与外部素材sizeK标定分母一致, 分辨率
-        // 无关厘米比例直达成; 示例鲑鱼#9092后=0.432×4.00×1.75=3.024)
+        // 无关厘米比例直达成; 示例鲑鱼=0.432×4.00×1.75=3.024)
         vec3 kFishScale[10]=vec3[10](
             vec3(1.05,1.00,1.65), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
             vec3(1.45,1.15,1.42), vec3(0.92,1.05,1.85),
             vec3(1.05,1.00,1.65), vec3(1.05,1.00,1.65), vec3(1.45,1.15,1.42),
             vec3(0.92,1.05,1.85), vec3(0.92,1.05,1.85));
         if(meshInfo[ti].w == 0){
-            // #2024: 在此快照未缩放绑定空间位置(kFishScale/变形/roll/世界朝向前)
+            // 在此快照未缩放绑定空间位置(kFishScale/变形/roll/世界朝向前)
             // — FS 3D眼绘制用(眼点实测坐标=本空间)
             vMeshPos = mpos;
             vec3 fs3 = kFishScale[fsv];
@@ -708,7 +703,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float sx = fsA.x, sy = fsA.y, sz = fsA.z;
             // soft 0.90, 标定sway 0.85. 内置面板vfxB默认0.60; 鱼缸用发射器vfxB(1=标定).
             float softV = 0.90;
-            // #2034(风主钦定): 胸鳍摆动幅度×2 — 1.2→2.4
+            // 胸鳍摆动幅度×2 — 1.2→2.4
             float pectAmpV = mix(0.26, 0.55, softV) * 2.4;
             float effSwayV = min(clamp(uTypeVfx[6].y, 0.0, 1.5) * (0.85 / 0.60), 1.50);
             if(rawFish){
@@ -717,7 +712,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 if(emSw >= 0 && emSw < uEmitterWindCount)
                     effSwayV = clamp(emitters[emSw].velParams.y, 0.0, 1.5) * 0.85;
             }
-            // #2019(风主#9150): 所有鱼摆尾幅度减半 — 标定层×0.5(内置/鱼缸全鱼;
+            // 所有鱼摆尾幅度减半 — 标定层×0.5(内置/鱼缸全鱼;
             // 不动vfxB「尾摆幅度」参数默认值与滑条语义, ampFrac/dAmpT同步=法线一致)
             effSwayV *= 0.5;
             // 悬停微摆 / 巡航 / 冲刺急转(beatE→1.9)满档
@@ -763,7 +758,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 float dxdzT = cos(phT) * dPhT * ampT + sin(phT) * dAmpT;
                 mnor = normalize(vec3(mnor.x, mnor.y, mnor.z - mnor.x * dxdzT));
                 // 胸鳍: 体侧外伸的低位鳍, 绕鳍根拍. 窗用变形前坐标.
-                // #2034(风主#9268): 窗口系数=内置霓虹脂鲤单chunk mesh标定, 仅对
+                // 窗口系数=内置霓虹脂鲤单chunk mesh标定, 仅对
                 // meshInfo.w==0生效 — 鱼缸uvRaw(36物种fbx)鳍几何千差万别
                 // (pectZ跨[-0.151,+0.002]/pectX0.043~0.144/鳍y中心-0.05~0),
                 // 硬编码窗大量脱靶=胸鳍摆动失效; uvRaw的per物种窗口拍动由
@@ -812,7 +807,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                     vec3 pnP = mix(mnor, vec3(pnx2, pny2, pnz1), finW);
                     mnor = normalize(pnP);
                 }
-                // #2034(风主钦定"腹鳍也要摆动, 参考胸鳍实现"): 霓虹脂鲤腹鳍=
+                // 霓虹脂鲤腹鳍=
                 // 腹下成对突起(mesh实测 z∈[-0.048,-0.006], 悬垂y<-0.088低于
                 // 腹底≈-0.080, |x|≤0.021, 前于臀鳍z≈+0.036)。窗=⑥b长腹丝同款
                 // 四重窗(z窗×x窗内缘渐入×腹线门=体顶点恒静止); 旋转与上方胸鳍
@@ -862,7 +857,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                                              finP3));
                     }
                 }
-                }   // #2034: pect gate end (built-in mesh only)
+                }   // pect gate end (built-in mesh only)
             }
             mnorTrue = mnor;
             // 转弯弯曲: roll=CS写入的体轴弧角(κ×体长, 钳±0.95), 头端不动
@@ -882,8 +877,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 圆弧弯曲精确法线: n' = Ry(thB)·n + thB'(z)·G, G=(−sB·x−cB·dz,
                 // 0, sB·x−cB·dz)(x,dz=弯曲前局部坐标) — ∂P/∂z切向含旋转角梯度
                 // thB'项, 纯Ry(thB)旋转漏掉它: 大弯曲(0.95)垂直屏幕时flank法线
-                // z偏差达±0.6主导剔除判定=误剔穿模(头朝屏幕外大弯曲实锤);
-                // 模拟验证: 穿模905px→2px
+                // z偏差达±0.6主导剔除判定=误剔穿模
                 float dBdz = bendA * 1.35 * pow(max(tBn, 1e-4), 0.35) / zSp;
                 float gxB = -sB * xB0 - cB * dzB;
                 float gzB =  sB * xB0 - cB * dzB;
@@ -900,7 +894,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==5u){
-        // === #1679 飞鸟: 柔性扇翅 + per-species体型变形 (#7912重做) ===
+        // === 飞鸟: 柔性扇翅 + per-species体型变形 ===
         // 鸟mesh UV分区: [0,1)翅内段 [1,2)翅外段 [2,3)尾 [3,4)头颈 [4,5)身体
         // 单对大翅(mesh 6列细分): 扇动角沿utag从翅根→翅尖渐变(相位滞后)=柔性鞭动
         float utag = muv.x;
@@ -941,7 +935,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             else if(bsv==3||bsv==7){ flapRangeB=0.85; flapMinB=-0.30; } // 雁
             else if(bsv==8){ flapRangeB=0.90; flapMinB=-0.28; }  // 海鸥
             else { flapRangeB=1.00; flapMinB=-0.32; }            // 雀/鸽/火烈鸟
-            // === 柔性: 相位滞后+幅度增益沿翅展分布 (#R3收敛: 柔软过度→适度) ===
+            // === 柔性: 相位滞后+幅度增益沿翅展分布 ===
             // 翅尖滞后0.10周期(~36°), 幅度×1.10(轻微甩动)
             float lagT = wingT * 0.10;                            // 相位滞后(周期比)
             float phLag = phRaw - lagT * 6.2831853;
@@ -954,7 +948,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             float angRoot = flap01B * flapRangeB + flapMinB;
             float angTip  = flap01Lag * flapRangeB * ampGain + flapMinB;
             float angB = mix(angRoot, angTip, wingT);
-            // 前缘俯仰扭转: 轻微攻角变化 (#R3 0.18→0.10)
+            // 前缘俯仰扭转: 轻微攻角变化
             float twistB = sin(phLag) * 0.10 * wingT;
             bool isLeftB = (mpos.x < 0.0);
             if(isLeftB){ angB = -angB; twistB = -twistB; }
@@ -988,12 +982,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==16u){
-        // === v21: 昆虫翅膀扇动 — 大幅3D运动+强扭转+强身体颠簸 ===
+        // === 昆虫翅膀扇动 — 大幅3D运动+强扭转+强身体颠簸 ===
         float utag = muv.x;
         int isv = clamp(int(texIdxF) - 148, 0, 9);
         float phase = fract(seed * 0.013) * 6.2832;
-        // v38: wingFreq = 每秒振动次数(Hz), 乘2π转为角频率
-        // #1667: per-emitter (emVfx.x) — 多昆虫发射器各自翅膀频率, 不再互串
+        // wingFreq = 每秒振动次数(Hz), 乘2π转为角频率
+        // per-emitter (emVfx.x) — 多昆虫发射器各自翅膀频率, 不再互串
         float wingFreq = max(emVfx.x, 0.01) * 6.2831853;
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
@@ -1015,7 +1009,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         if(utag < 2.25){
             bool isHind = (utag >= 1.0);
             bool isLeft = (mpos.x < 0.0);
-            // v21: 扇翅角度范围 — 从水平下方到竖直上方
+            // 扇翅角度范围 — 从水平下方到竖直上方
             // flap01=0 → 翅膀略低于水平(下扇终点), flap01=1 → 翅膀竖直(上扇终点)
             // 映射: ang = flap01 * range + minAng
             float flapRange, flapMin;
@@ -1072,7 +1066,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             mpos.x = ca * px - sa * mpos.y;  // x' = cos*x - sin*y (y初始=0 → cos*x)
             mpos.y = sa * px + ca * mpos.y;  // y' = sin*x + cos*y → 翅尖(x大)上下扇动
             // mpos.z不变(翅宽方向=身体前后, 不参与扇动)
-            // 风主要求: 翅膀平坦! 删除扭转(twist) — 扭转造成翅尖弯曲
+            // 翅膀平坦: 无扭转(twist) — 扭转会造成翅尖弯曲
             // 法线同步旋转 — 绕Z轴(与位置相同的旋转矩阵)
             // 数据来源: mnor(Mesh空间法线, 翅膀初始=(0,1,0))
             // 原理: 绕Z轴旋转: N'=(Nx*cos-Ny*sin, Nx*sin+Ny*cos, Nz)
@@ -1082,7 +1076,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             mnor.x = norX_old * ca - norY_old * sa;
             mnor.y = norX_old * sa + norY_old * ca;
             mnor = normalize(mnor);
-            // v35b: Z-sort纯靠mesh顶点顺序(后翅先画,前翅后画), VS不做z偏移
+            // Z-sort纯靠mesh顶点顺序(后翅先画,前翅后画), VS不做z偏移
         }
     }
 
@@ -1092,7 +1086,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     float impactStr = shapeParam;
     vec2 impactDir = vec2(particleData[base+12], particleData[base+15]); // pitchVel, yawVel 复用为撞击方向
     float volExtX = 1.0; // 保存云雾ext.x供VS size补偿
-    // ===== #1822: Lua 注入钩子 — 通用 per-type 顶点形变入口 =====
+    // ===== Lua 注入钩子 — 通用 per-type 顶点形变入口 =====
     // 本体只放标记行: shader.set_inject("vs_type_deform", code) 注册的 GLSL
     // (Lua运行时提交) 整行替换此标记 → 重编译 → 每帧GPU执行。作用域可见:
     // type(uint) / mpos,mnor,mnorTrue,muv / fvidx(变体号) / seed,seedN /
@@ -1101,15 +1095,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // ⚠ 本文件内注入标记字面(kInjectTag, 见 shader_manager.h)必须**唯一**且仅
     // 出现在本标记行 — 任何注释里出现该字面都会被优先命中 → 注入代码插到
     // main() 之外 → 局部变量全 undefined(C1503) → mesh program 编译失败
-    // (静默保留旧 shader, 画面不变)。#1873R4 已在 shader_manager.cpp 加固为
+    // (静默保留旧 shader, 画面不变)。shader_manager.cpp 已加固为
     // "行首//+整行"严格判定并对形如标记的行告警, 但注释仍应避免出现该字面。
     // 编译失败由 reloadPrograms 兜底保留旧 program(画面不崩)。
     // @LUA_INJECT:vs_type_deform
-    // #1686b: 云雾/烟雾 per-emitter 风致平流drive/风向 —
+    // 云雾/烟雾 per-emitter 风致平流drive/风向 —
     // 与物理CS同公式: drive=max(|emitter面板风|×风感度/12, 归一化外部风),
     // 外部风归一用 本emitter 的微风/声浪系数(emitters[emId].normalWind.zw),
-    // 越界回退 per-type 表(uTypeNormalWind)。彻底消除类型间互串
-    // (旧版FS全局uCloudWindDrv取首个emitter → 改烟雾参数影响云雾)。
+    // 越界回退 per-type 表(uTypeNormalWind)。消除类型间互串
     vWindDrv = 0.0;
     vWindDir = vec2(0.0);
     if(type==11u || type==12u){
@@ -1129,7 +1122,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                    clamp(length(uEnvWindExt) * 10.0, 0.0, 1.0);
         float aN = clamp(aScale / 30000.0, 0.0, 1.0) *
                    clamp(length(uEnvWindExt) * 2.5, 0.0, 1.0);
-        // #1686h: 面板风drive倍率与物理CS一致 — 烟雾×5, 云雾×2
+        // 面板风drive倍率与物理CS一致 — 烟雾×5, 云雾×2
         // (低风更快达到可见平流; 封顶clamp 0~1保持上限不变)
         float mulLoc = (type==12u) ? 5.0 : 2.0;
         float drv = clamp(length(emWind2) * wfLoc * mulLoc / 12.0, 0.0, 1.0);
@@ -1137,7 +1130,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         vec2 wSum = emWind2 + uEnvWindExt; // 面板风 + 外部风(微风+声浪)
         vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : vec2(0.0);
     }
-    // #1699R6: 鱼群水下暗度 — 水面鱼(发射器锚点在水面范围)在水波下方渲染,
+    // 鱼群水下暗度 — 水面鱼(发射器锚点在水面范围)在水波下方渲染,
     // 按深度渐暗(水面0.30 → 深处0.75); 非水面鱼=0(不变暗)。
     // 复用vWindDrv槽位(t6不消费云雾平流drive, 互不冲突), FS vType==6分支读取
     if(type==6u && fishWaterF > 0.5){
@@ -1202,10 +1195,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             ext = vec3(fat*(1.0+0.12*ageLoc+turb), tall*(1.05+0.30*rise), fat*(1.0+0.12*ageLoc+turb));
             pitch = 0.0; roll = 0.0;
         } else if(type==11u || type==12u){
-            // 云雾/烟雾分流包围盒: typeSteam(蒸汽/云雾)=扁盒横向铺展(保留原逻辑); typeSmoke(升腾烟)=竖直高盒烟柱(新)
+            // 云雾/烟雾分流包围盒: typeSteam(蒸汽/云雾)=扁盒横向铺展; typeSmoke(升腾烟)=竖直高盒烟柱
             int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
             if(type==12u){
-                // v58 升腾烟系: 方形bbox(XZ=Y等宽, 非竖直拉高); 宽窄按variant
+                // 升腾烟系: 方形bbox(XZ=Y等宽, 非竖直拉高); 宽窄按variant
                 // 3水蒸气(0-2) 3热雾(3-5) 4烟(6-9)
                 float smkFat = 1.0;
                 if(cloudSV==0)      smkFat = 1.10; // 沸腾水汽: 大团
@@ -1220,7 +1213,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 else                smkFat = 0.44; // 蜡烛余烟: 最细
                 ext = vec3(smkFat, 1.0, smkFat); // 方形bbox: X=Y=Z等比例(雾/烟横向铺展)
             } else {
-                // typeSteam(蒸汽/云雾): 保留原扁盒逻辑(横向铺展)
+                // typeSteam(蒸汽/云雾): 扁盒(横向铺展)
                 if(cloudSV==5) ext = vec3(1.60, 0.40, 1.60);   // 棉花白云: 宽厚比4:1
                 else if(cloudSV==4) ext = vec3(2.00, 0.50, 2.00); // 水汽白云: 宽厚比4:1
                 else ext = vec3(2.00, 0.50, 2.00);              // 蒸汽/雾气: 扁平, 宽厚比4:1
@@ -1259,7 +1252,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);  // Rz(roll)
     vec3 rp; vec3 rn; vec3 rtan; vec3 rbit; vec3 rnr;
     if(flakeBB){
-        // #1699R1 billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
+        // billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
         // 改屏幕平面内自旋(Rz) — CS积分的roll速率即flake飘落打转, 恒面向相机。
         float caB=cos(roll),saB=sin(roll);
         rp=vec3(caB*mpos.x-saB*mpos.y, saB*mpos.x+caB*mpos.y, mpos.z);
@@ -1273,7 +1266,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rbit = mz*mx*vec3(0,1,0);
     }
     // === 昆虫heading: 从速度方向计算身体朝向 ===
-    // 需求来源(消息#5518): 蝶/蜂/甲虫身体朝向飞行方向+头部45°朝上; 蜻蜓/豆娘身体与xz平面平行
+    // 蝶/蜂/甲虫身体朝向飞行方向+头部45°朝上; 蜻蜓/豆娘身体与xz平面平行
     //
     // Mesh坐标系(particle_mesh.cpp行1089-1100确认): 
     //   X=翅长(左右), Y=翅法线(上下/背), Z=身体纵轴
@@ -1298,7 +1291,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     //   蝶/蜂/甲虫: pitchH = +0.7854(45°朝上) + velPitch(跟随垂直速度)
     //   蜻蜓/豆娘: pitchH = velPitch (与xz平面平行, 无偏置)
     if(type==16u){
-        // === #1668: 朝向输入源 = CS持久化EMA方向(水平) + 原始vel(垂直, trust门控) ===
+        // === 朝向输入源 = CS持久化EMA方向(水平) + 原始vel(垂直, trust门控) ===
         // emaC/emaS: CS侧速度方向EMA(cos,sin) — 悬停时保持(冻结), 高速时=速度方向。
         // 编码: yawRaw=atan(-vx,-vz), emaC=cos(yawRaw), emaS=sin(yawRaw)
         //       → EMA方向角=atan(emaS,emaC); 单位水平前向=(-emaS,0,-emaC)
@@ -1333,7 +1326,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // Step1: Pitch — 绕X轴旋转, 抬高头部 (在yaw之前, 局部空间)
         // 头(0,0,-1)经Rx(θ): y'=sin(θ), z'=-cos(θ)
         // pitchH>0→y'>0→头朝上 ✓
-        // #1668: velPitch乘trust — 悬停时pitch→0(身体水平, 真实蜻蜓悬停姿态),
+        // velPitch乘trust — 悬停时pitch→0(身体水平, 真实蜻蜓悬停姿态),
         //        悬停vel.y微扰噪声不再引起俯仰抖动; 巡航时完整跟随垂直机动。
         float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust;
         float pitchH = velPitch;  // 基础: 跟随垂直速度
@@ -1366,10 +1359,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // Ry(θ): x'=x*cos+z*sin, z'=-x*sin+z*cos
         // 验证: 向右飞(vel=(1,0,0))→yawTgt=-π/2→头x'方向=+X ✓
         //
-        // #1668: 悬停自旋根治 — yaw不再逐帧直接=atan2(vel)!
-        // 旧方案: yawH=atan(-fwd.x,-fwd.z), 悬停时vel为0~40px/s低频游走(方向缓变旋转)
-        //         →朝向持续追踪游走方向 = 自旋。
-        // 新方案: yawCur=CS持久化朝向(angVel.w, 见cs_physics #1668 v5状态机),
+        // yaw=CS持久化朝向(angVel.w, 见cs_physics状态机),
         //   高速(>90px/s)CS已EMA平滑追踪; 悬停(<50px/s)CS冻结朝向。
         //   yawTgt=EMA方向角(块首已算, 悬停冻结); VS端仅做轻度渲染微调:
         //   高速25%, 悬停0 — 渲染与物理状态一致且连续。
@@ -1398,7 +1388,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rbit = vec3(rbx_y, rbit.y, rbz_y);
     }
 
-    // === #1749 飞鸟真3D航向 (与鱼/昆虫同构): 头≡3D速度方向 ===
+    // === 飞鸟真3D航向 (与鱼/昆虫同构): 头≡3D速度方向 ===
     // 语义: yaw(CS角度平滑, angVel.w)对齐水平速度 atan(-vx,-vz);
     //       pitch(本块从pVel.y算, trust门控)对齐垂直速度 → 头≡3D速度(构造性无倒飞)。
     // 视角滑条(camPitch)在Step3自然旋转mesh: 俯视看背/平视正侧影/仰视看腹,
@@ -1462,28 +1452,24 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         rbit = vec3(rbx5, rbit.y, rbz5y);
     }
 
-    // 鱼头对齐速度. mesh姿态=世界heading(#1993): 速度先经Rx(−锚角)常量旋入
+    // 鱼头对齐速度. mesh姿态=世界heading: 速度先经Rx(−锚角)常量旋入
     // mesh水平系(Y=体轴竖直), mesh终角仍Rx(θ) → 头≡世界速度, 游动/姿态不读
-    // 实时θ(=#1993纯相机: 顶点与pos同view刚体变换)。
+    // 实时θ(纯相机: 顶点与pos同view刚体变换)。
     if(type==6u){
         vec3 aimF = (length(pVel) > 1.0) ? normalize(pVel) : vec3(0.0, 0.0, -1.0);
         // 世界系(水面xy, z=水深+背朝上) → mesh水平系: Rx(−fishAnchorAng)常量
         // (锚90°: (x,y,z)→(x,z,−y); 特写展台锚0°恒等)
         float cCamF = cos(fishAnchorAng), sCamF = sin(fishAnchorAng);
-        // #1993: 基准是常量锚角(世界姿态与视角无关), 禁回退实时camPitchAng
-        // (旧式Rx(−θ)预旋转=heading随视角重算=伪3D"旋转模型", 已废除)
+        // 基准是常量锚角(世界姿态与视角无关), 禁回退实时camPitchAng
+        // (Rx(−θ)预旋转=heading随视角重算=伪3D"旋转模型", 禁用)
         aimF = vec3(aimF.x,
                     aimF.y * cCamF + aimF.z * sCamF,
                     -aimF.y * sCamF + aimF.z * cCamF);
-        // #2014(风主#9129"头鱼/非群游慢速鱼俯仰小幅抖动跳变"根治): 俯仰直接
-        // 消费CS pitchEMA状态机(cs_physics L5004-5031: 目标=atan(vz,|vx,vy|),
+        // 俯仰直接消费CS pitchEMA状态机(cs_physics: 目标=atan(vz,|vx,vy|),
         // τ≈0.4s EMA+不对称快充+低速信任门+软死区, 编码存typeColor.z=base+18
-        // =pitchEMA-4.0) — 旧版VS直接用原始pVel算atan, vz含行为力平衡高频噪声
-        // (实测slot61 vz在+7↔-10px/s振荡, rawPitch 2.2°↔-4.2°逐帧翻转, 抖动
-        // 2~5°/0.1s; 同期pitchEMA抖动仅0.01~0.06°), 慢速鱼|vx,vy|小atan对vz
-        // 噪声放大=俯仰抖动跳变。pitchEMA与pitchRaw同域同符号(锚90°: aimF.y
+        // =pitchEMA-4.0)。pitchEMA与pitchRaw同域同符号(锚90°: aimF.y
         // ≡vz), 直接替换零约定差异; 解码守卫rawH∈(-6.0,-2.6)与诊断端
-        // (particle_system_opengl L5482)同源, 用户自定义色相[0,361)/本色-1
+        // (particle_system_opengl)同源, 用户自定义色相[0,361)/本色-1
         // 出域→回退原始atan(零回归)。行为驱动: pitchEMA由CS行为状态机平滑,
         // 非硬编码改写位置/方向。
         float rawHF = particleData[base+18];
@@ -1493,15 +1479,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float pitchHF = (fishAnchorAng > 0.5 && rawHF > -6.0 && rawHF < -2.6)
                       ? clamp(rawHF + 4.0, -1.30, 1.30)
                       : atan(aimF.y, max(length(aimF.xz), 1e-4));
-        // ★#9201: 渲染头朝向唯一权威=CS heading EMA槽(base+11/12, 真角度
-        // EMA+单帧角步钳+trust低速冻结) — 旧F5双门conf混合保留高速带raw
-        // 直取(yawRaw=pVel帧值): 低帧率(GPU竞争双4K实例实测4fps)下物理
-        // ω×dt单帧转130~178°, track_base20基线(50帧/12s)实测73尖峰且
-        // conf=0.85高速带也有5条+renderAlign>60°失配段最长4.85s(冻结积累
-        // +门开一步追)。全带消费EMA: 60fps钳步2400°/s(#2029转弯速度×2后
-        // C-start 0.1s×180°=1800°/s不受损, 转弯跟随τ0.0625s), 4fps单帧≤72°
+        // 渲染头朝向唯一权威=CS heading EMA槽(base+11/12, 真角度
+        // EMA+单帧角步钳+trust低速冻结)。全带消费EMA: 60fps钳步2400°/s
+        // (转弯速度×2后C-start 0.1s×180°=1800°/s不受损, 转弯跟随τ0.0625s),
         // 连续大步零瞬跳;
-        // trust=0冻结保持(#9163语义), 行为驱动(CS状态机平滑, 非硬编码)。
+        // trust=0冻结保持, 行为驱动(CS状态机平滑, 非硬编码)。
         float yawHF;
         {
             float latS = particleData[base+11];
@@ -1518,19 +1500,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rny_xF = rn.y*pcaF - rn.z*psaF;
         float rnz_xF = rn.y*psaF + rn.z*pcaF;
         rn = vec3(rn.x, rny_xF, rnz_xF);
-        // #R9n45: 真实法线同步旋转 (heading pitch)
+        // 真实法线同步旋转 (heading pitch)
         float rnyT_xF = rnr.y*pcaF - rnr.z*psaF;
         float rnzT_xF = rnr.y*psaF + rnr.z*pcaF;
         rnr = vec3(rnr.x, rnyT_xF, rnzT_xF);
 
         float ycaF = cos(yawHF), ysaF = sin(yawHF);
-        // #R9n63: 远侧眼剔除v2 — 眼quad法线局部(±1,0,0), 经yaw(ycaF,ysaF)+camPitch
+        // 远侧眼剔除 — 眼quad法线局部(±1,0,0), 经yaw(ycaF,ysaF)+camPitch
         // (cca=cos(camPitchAng)≥0)旋转后z分量=∓ysaF*cca。相机在+Z侧(viewZ=cameraDist
         // -worldPos.z, FS"N.z<0=背面"同源印证) → z分量<0=背面朝相机=远侧眼。
         // 游向无关(任意yaw符号都正确)。远侧眼镜像到近侧对称位置(与近侧眼顶点重合:
-        // 同UV同相位零撕裂, R9f已验证机制), 法线x同步翻转→与近侧眼完全一致。
+        // 同UV同相位零撕裂), 法线x同步翻转→与近侧眼完全一致。
         // |ysaF|<0.05死区: 正面对称视角双眼均在轮廓边缘, 不剔除。
-        // (R17: 鱼回到原生屏幕坐标系, 本规则恢复生效)
         if(abs(ysaF) > 0.05 && muv.x > 5.5 && muv.x < 6.5 && ((rp.x > 0.0) == (ysaF > 0.0))){
             rp.x = -rp.x;
             rn.x = -rn.x;
@@ -1542,7 +1523,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rnx_yF = rn.x*ycaF + rn.z*ysaF;
         float rnz_yF = -rn.x*ysaF + rn.z*ycaF;
         rn = vec3(rnx_yF, rn.y, rnz_yF);
-        // #R9n45: 真实法线同步旋转 (heading yaw)
+        // 真实法线同步旋转 (heading yaw)
         float rnxT_yF = rnr.x*ycaF + rnr.z*ysaF;
         float rnzT_yF = -rnr.x*ysaF + rnr.z*ycaF;
         rnr = vec3(rnxT_yF, rnr.y, rnzT_yF);
@@ -1556,16 +1537,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
     // === 相机俯仰旋转(camPitch): 绕X轴旋转Y/Z ===
     // 需求来源: 视角参数(uViewAngle)控制俯视/平视/仰视 — camPitchAng在视角块计算
-    // #1909R2/#1993 真3D: mesh终角=Rx(θ)对【所有类型】统一 — 家族A: pos+mesh
+    // 真3D: mesh终角=Rx(θ)对【所有类型】统一 — 家族A: pos+mesh
     //   同Rx(θ)刚体=环绕相机; 鱼: body_world=Rx(anchor)·Ry(yawW)·Rx(pitchW)·local
     //   (世界heading, 锚系恒定量), 再Rx(θ)=Rx(camEffAng)·body_world — 与pos环绕
-    //   Rx(camEffAng=θ−anchor)严格同view刚体变换(#1993纯相机语义, 恒等式:
+    //   Rx(camEffAng=θ−anchor)严格同view刚体变换(纯相机语义, 恒等式:
     //   θ = camEffAng + anchor)。游向≡体轴, 任意视角刚体一致。
     // 原理: 绕X轴旋转矩阵 Rx(ang)作用于Y/Z分量:
     //   y' = y*cos - z*sin, z' = y*sin + z*cos
     //   俯视(+90°): +Y(背/翅法线)→+Z(朝相机) → 看到背部; 仰视(-90°)看到腹部
     // 正确性: rp/rn/rtan/rbit全部用同一旋转矩阵, 保持空间一致性
-    // #1699R1: flake billboard 跳过camPitch — quad恒面向相机(俯/仰视角下仍正对镜头)
+    // flake billboard 跳过camPitch — quad恒面向相机(俯/仰视角下仍正对镜头)
     float meshViewAng = camPitchAng;
     if(!flakeBB){
         float cca=cos(meshViewAng), csa=sin(meshViewAng);
@@ -1577,7 +1558,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rny = rn.y*cca - rn.z*csa;
         float rnz = rn.y*csa + rn.z*cca;
         rn = vec3(rn.x, rny, rnz);
-        // #R9n45: 真实法线同步旋转 (camPitch) — FS软件背面剔除用
+        // 真实法线同步旋转 (camPitch) — FS软件背面剔除用
         float rnyT = rnr.y*cca - rnr.z*csa;
         float rnzT = rnr.y*csa + rnr.z*cca;
         rnr = vec3(rnr.x, rnyT, rnzT);
@@ -1590,15 +1571,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float b_z = rbit.y*csa + rbit.z*cca;
         rbit = vec3(rbit.x, b_y, b_z);
     }
-    // #R9n63: 眼quad视图空间深度偏置 — 眼球贴附体表(凸出仅0.0044)后深度差不足以
+    // 眼quad视图空间深度偏置 — 眼球贴附体表(凸出仅0.0044)后深度差不足以
     // 稳赢体表z-test(透视深度分辨率0.011@z_view60) → 旋转全部完成后对眼顶点直接
     // 向相机(+Z)推0.010: 屏幕XY完全不变(persp项0.15%可忽略), 任何yaw/俯仰都无
-    // 轮廓凸起, 深度差0.0044+0.010=0.0144>0.011恒胜体表。实证0.0088量级即可稳定
-    // 赢z-test(k=1.4渲染实锤眼球压体表之上)。
-    // R17还原: 原生系鱼朝相机=+z(camPitch旋转后), 眼偏置回rp.z
+    // 轮廓凸起, 深度差0.0044+0.010=0.0144>0.011恒胜体表。
+    
+    // 原生系鱼朝相机=+z(camPitch旋转后), 眼偏置回rp.z
     if(type==6u && muv.x > 5.5 && muv.x < 6.5) rp.z += 0.010;
     // 炫彩蝶展示模式(uInsectDisplayMode=1): mesh质心居中补偿, 正式飞行(0)不受影响
-    // (头向上展平姿态下质心偏上偏右, 实测 mesh偏移 +0.28,+1.33)
+    // (头向上展平姿态下质心偏上偏右, mesh偏移 +0.28,+1.33)
     if(uInsectDisplayMode > 0.5 && type == 16u){
         int isvDisp = clamp(int(texIdxF_early) - 148, 0, 9);
         if(isvDisp == 8){
@@ -1606,14 +1587,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
     }
     vNormalVS = rn;
-    vNormalTrueVS = rnr;   // #R9n45: 真实几何法线(未被盘面钳制污染) — FS遮挡判定
+    vNormalTrueVS = rnr;   // 真实几何法线(未被盘面钳制污染) — FS遮挡判定
     vTangentVS = rtan;
     vBitangentVS = rbit;
     vInitLife = initLife;
     vImpact = length(impactDir) > 0.01 ? normalize(impactDir) : vec2(0.0);
     vImpactStr = impactStr;
-    // 体积粒子禁止随 Z 放大冲镜 (旧 depthF 会让靠近镜头的团块遮满屏)
-    // #1699: t6鱼群改mesh实体, 从体积列表移除
+    // 体积粒子禁止随 Z 放大冲镜 (depthF 会让靠近镜头的团块遮满屏)
+    // t6鱼群改mesh实体, 从体积列表移除
     bool isVol=(type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u);
     float dF=isVol ? 1.0 : (1.0+pos.z*0.001);
     float screenScale = uScreenSize.y / 1080.0;
@@ -1633,60 +1614,51 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         sizeMul = 2.0 / (0.58 * volExtX);
     }
     if(type==12u){
-        // v58烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
-        // (旧公式ext=0.44时sizeMul=7.85→粒子3447px巨淡不可见; ext=1.35时反而小)
-        // #1683: 對齊雲霧補償結構 2/(0.58*ext.x) — t12等軸ext=smkFat,
-        // 物理側尺寸已按發射基准×1.35二次有界化 → 口徑與雲霧同構, 成本對齊。
+        // 烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
+        // 对齐云雾补偿结构 2/(0.58*ext.x) — t12等轴ext=smkFat,
+        // 物理侧尺寸已按发射基准×1.35二次有界化 → 口径与云雾同构, 成本对齐。
         // ×(1.7/1.35): 满龄可见口径锚定「基准×1.7」(t11语义是基准×2)。
-        // 固定位置烟雾10团垂直链堆叠在~300px范围内(升速42px/s×8s), quad寬
+        // 固定位置烟雾10团垂直链堆叠在~300px范围内(升速42px/s×8s), quad宽
         // ~2900px时每像素5-6层×STEPS次raymarch → 25ms尖峰触发aq降级链
         // (阴影开关+特效档切换=用户看到的"每几秒闪现横条")。口径×0.85
         // → 峰值~15ms进入60fps预算, aq静止, 横条消失。视觉上烟团略收敛,
         // 与云雾同密度观感。
         sizeMul = (1.7 / (0.58 * max(volExtX, 0.1))) * (1.0 / 1.35);
     }
-    if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
+    if(type==14u) sizeMul = 0.345;
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // #1784(鱼群重构): 物种体长比例 — 单chunk基础mesh全长0.432, 物种体型
+        // 物种体长比例 — 单chunk基础mesh全长0.432, 物种体型
         // 由kFishScale(动画块)拉伸后fullLenF=0.432×sz; spScale=体长层级:
-        //   #9092(风主15:24钦定): 以小鱼当前尺寸为基准1 — 小鱼1.00/大鱼3.00/
+        //   以小鱼当前尺寸为基准1 — 小鱼1.00/大鱼3.00/
         //   锦鲤5.00(红金同)/鲑鱼4.00; 群槽5-9=对应成员物种dup(5小鱼群/6大鱼群/
         //   7锦鲤群/8鲑鱼群/9洄游群)
         // 可见全长 = 1.75 × size × spScale[fsv] (×screenScale); size默认10
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
         float spScale[10]=float[10](1.00,3.00,5.00,5.00,4.00,1.00,3.00,5.00,4.00,4.00);
-        float fullLenF[10]=float[10](0.713,0.713,0.613,0.613,0.799,0.713,0.713,0.613,0.799,0.799); // 0.432×kFishScale.sz (#9092小鱼sz1.65同大鱼)
+        float fullLenF[10]=float[10](0.713,0.713,0.613,0.613,0.799,0.713,0.713,0.613,0.799,0.799); // 0.432×kFishScale.sz (小鱼sz1.65同大鱼)
         sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
-        // #1778(风主#8346问题1/2根治): 出生=纯尺寸渐变(墙钟) —
+        // 出生=纯尺寸渐变(墙钟) —
         // 出生时刻存extra.z槽(base+22, cs_emit/cpuBurstEmitFish写入
         // uElapsedTime+0.6偏移编码, 配额语义">0.5"恒成立; 物理CS活鱼期间
-        // 从不写extra.z)。旧birthScale=smoothstep(0,0.66,ageSec)在无限寿命
-        // (initLife=1e5,#1752)+physDeferred生命冻结期间ageSec恒0 → 鱼上屏后
-        // 隐形数秒, part2物理开跑才0.66s淡入 = 问题1"延迟几秒"+问题2"闪现"。
-        // 新: 1px→全尺寸0.9s平滑长大(钦定"从小1像素变到正常大小"); 解码
+        // 从不写extra.z)。1px→全尺寸0.9s平滑长大; 解码
         // (uTime+0.6)-stamp≡粒子真实年龄(与stamp写入同源env_.time域)。
         float birthStamp = particleData[base+22];
-        // #1778R5(风主#8346钦定时长): 淡入=0.66s线性 1px→全尺寸 — 出生即
-        // 1px且每帧匀速可感知长大; 淡出同步0.66s(见deathScale)。
+        // 淡入=0.66s线性 1px→全尺寸 — 出生即1px且每帧匀速可感知长大;
+        // 淡出同步0.66s(见deathScale)。
         float growW = clamp(((uTime + 0.6) - birthStamp) * 1.5151515, 0.0, 1.0);
         float pxFull = size * sizeMul * fullLenF[fsvS] * screenScale;
         float onePx = 1.0 / max(pxFull, 1.0);
         float remainSecVS = vLifeRatio * initLife;
         float deathScale = smoothstep(0.0, 0.66, remainSecVS);
         sizeMul *= mix(onePx, 1.0, growW) * deathScale;
-        // #1778R21(风主#19:06钦定): 逆风侧(洄游mode3)/固定位置(mode4)鱼
-        // **上小下大** — 图片底部原大小(×1.0), 图片顶部×(1−T), 线性过渡;
-        // T=水波透视效果参数(Ripple emitter vfxE, uRippleB.x同源, 无独立滑条
-        // #1699R6)。v=图片高度坐标(底=1/顶=0), 由uFishMaskRect鱼域→mask局部
-        // 换算(与cs_physics maskLocal19同源, 含旋转)。旧#1699R6块(发射器水线
-        // viewParams.z+盒深驱动0.66~1.48倍)废除 — 用户指定以图片高度为唯一
-        // 自变量; 18:59版"顶20%"=T0.8实例, 19:06版泛化为T参数。
-        // #1805(风主#8419"上方出生的鱼应出生即透视正确"): 废除mode3/4发射位置
-        // 门控 — 门控改fishWaterF单一(水面鱼=透视上小下大, 全图/顶部/底部/
-        // 逆风侧/固定位置一律生效); 旧mode门把非3/4模式水面鱼整个排除=上方
-        // 出生全尺寸(过大)。出生渐变mix(1px→全尺寸)与本因子相乘=出生即按
-        // 当前高度透视正确(钦定"出生时就把大小按透视效果设置正确")。
+        // 逆风侧(洄游mode3)/固定位置(mode4)鱼**上小下大** — 图片底部原大小
+        // (×1.0), 图片顶部×(1−T), 线性过渡; T=水波透视效果参数(Ripple emitter
+        // vfxE, uRippleB.x同源, 无独立滑条)。v=图片高度坐标(底=1/顶=0), 由
+        // uFishMaskRect鱼域→mask局部换算(与cs_physics maskLocal19同源, 含旋转)。
+        // 门控=fishWaterF单一(水面鱼=透视上小下大, 全图/顶部/底部/逆风侧/
+        // 固定位置一律生效)。出生渐变mix(1px→全尺寸)与本因子相乘=出生即按
+        // 当前高度透视正确。
         if(fishWaterF > 0.5){
             int emIdP = int(particleData[base+21]);
             if(emIdP >= 0 && emIdP < uEmitterWindCount){
@@ -1699,12 +1671,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         -uWaterMaskCosSin.y*d21.x + uWaterMaskCosSin.x*d21.y);
                     float v21 = clamp(l21.y / max(2.0*uFishMaskRect.w, 1.0)
                                       + 0.5, 0.0, 1.0);
-                    // #1805(风主#8422/#8423"毫无透视效果"): 参考域改**水域纵向
-                    // 范围** — 旧图片高度全量程在水域只占图片局部条带时透视
-                    // 几乎不可见(底部条带水域实测仅0.63~0.89); 按水域v区间
-                    // [uFishPerspSpan.x=水顶, .y=水底]重映射: 水域顶=×(1-T)
-                    // 满量程上小下大, 全图水域区间[0,1]≡旧语义零变化。
-                    // 出生即按当前高度透视正确(grow渐变与本因子相乘)。
+                    // 参考域=**水域纵向范围** — 按水域v区间[uFishPerspSpan.x=水顶,
+                    // .y=水底]重映射: 水域顶=×(1-T)满量程上小下大, 全图水域
+                    // 区间[0,1]语义不变。出生即按当前高度透视正确(grow渐变与
+                    // 本因子相乘)。
                     float vS21 = clamp((v21 - uFishPerspSpan.x)
                                      / max(uFishPerspSpan.y - uFishPerspSpan.x,
                                            0.001), 0.0, 1.0);
@@ -1714,9 +1684,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
     }
     if(type==8u){
-        // #1699 雪雹: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
-        // param×0.55≈37px@1080p) / #1699R3c 陨石1.15+大石感 (需求语义: 陨石≫冰雹,
-        // 旧0.85让陨石视觉比flake六芒星还小 → 风主#8090"形态无本质差异"抱怨之一)
+        // 雪雹家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
+        // param×0.55≈37px@1080p) / 陨石1.15+大石感(陨石≫冰雹)
         int hv=clamp(int(texIdxF)-uTexBase[8],0,9);
         float baseMul;
         if(hv<=3)     baseMul = 1.15 * mix(0.85, 1.10, clamp(fract(seed*0.037),0.0,1.0));
@@ -1750,13 +1719,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         else if(type==9u) cap=150.0;
         else if(type==10u) cap=160.0;
         else if(type==11u) cap=2500.0;
-        // #1683: 烟雾 cap 2500→1600 — 固定位置烟雾10团垂直链完全重叠,
+        // 烟雾 cap 1600 — 固定位置烟雾10团垂直链完全重叠,
         // 满龄size=基准307×1.35(物理生长)×2.559(VS补偿)=1060 → quad宽4700px;
         // 超出屏幕的quad区域raymarch后alpha≈0无视觉贡献(密度场有效半径0.92
         // 在盒内, 屏外部分纯浪费填充率)。1600=4K屏高, 覆盖最大可见需求。
         else if(type==12u) cap=1600.0;
         else if(type==15u) cap=130.0;
-        else if(type==14u) cap=26.0; // 原 88, 减小70%
+        else if(type==14u) cap=26.0;
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
     // === Phase1: 真正的3D透视投影 ===
@@ -1772,10 +1741,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(!isVol){
         // === 光晕溢出pass: isv>=8发光昆虫放大mesh (uHaloPass=1) ===
         // mesh顶点向外扩展1.4倍, 产生mesh外光晕像素 (非additive, over blend)
-        // v3: 1.8→1.4 (风主: 溢出太多需减半)
         vec3 rpHalo = rp;
-        // #1699 鱼群水波透视扭曲: vfxB(默认0.55)=扭曲幅度
-        // 视作水体折射抖动 — 空间正弦横向+纵向位移(随速度频率加快), 只作用鱼
         if(uHaloPass == 1 && type == 16u){
             int isvH = clamp(int(texIdxF) - 148, 0, 9);
             if(isvH >= 8){
@@ -1784,33 +1750,30 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 rpHalo.z *= 0.9;
             }
         }
-        // #1709 鱼群水波折射物理化: 删除旧"透视扭曲vfxB正弦位移"假扭曲 —
-        // 无脑正弦变形与水波高度场无关(风主#8090点名的假vfx); 真折射保留下方
-        // mode4高度场梯度分支(与ps_render背景完全同源, 仅mode4固定位置水面鱼)
+        // 旧"透视扭曲vfxB正弦位移"已禁用(与水波高度场无关); 真折射走mode4
+        // 高度场梯度分支(与ps_render背景完全同源, 仅mode4固定位置水面鱼)
         if(false){}
         // 世界空间顶点: 粒子位置 + mesh偏移 * size
-        // (R17: 鱼原生屏幕坐标 pos.xy=屏幕/z=纵深, 与其他类型同一投影路径)
+        // (鱼原生屏幕坐标 pos.xy=屏幕/z=纵深, 与其他类型同一投影路径)
         vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
                              pos.y + rpHalo.y * size * screenScale,
                              pos.z + rpHalo.z * size * screenScale);
-        // #1803(风主#8417): cameraDist/focalLen用世界域尺寸(uWorldScreen)而非RT(uScreenSize)
-        // 根因: pos是世界域坐标(如3840×2160), RT可能仅1024×704 → cameraDist=1408
-        // 远小于世界高度2160 → persp=2048/1408≈1.45(z=0), z±220时persp跳变20%
-        // 修复: cameraDist=worldH*2=4320 → persp≈1.0(z=0), z±220仅±5%平滑变化
+        // cameraDist/focalLen用世界域尺寸(uWorldScreen)而非RT(uScreenSize):
+        // pos是世界域坐标(如3840×2160), RT可能仅1024×704 → cameraDist远小于
+        // 世界高度 → z±220时persp跳变20%; cameraDist=worldH*2=4320 →
+        // persp≈1.0(z=0), z±220仅±5%平滑变化
         float camH = max(uWorldScreen.y, uScreenSize.y); // 世界域高度(回退RT)
         float cameraDist = camH * 2.0;
         float focalLen   = camH * 2.0;
-        // ★#1940出屏根治(风主"调节相机"+"半条出屏可以接受"): 全屏鱼缸
-        // (动态类型texIdxF>=160)取景重调 — 旧C=f=2H时persp(z)=1/(1−z/2H)
+        // 全屏鱼缸(动态类型texIdxF>=160)取景重调: C=f=2H时persp(z)=1/(1−z/2H)
         // ∈[0.8,1.333]: 近半域的域边缘鱼中心投影×persp直接推到屏外(世界
-        // x=1805@z=+1080 → 屏幕1805×1.333=2407, 中心出屏487px=大半条
-        // 出屏, 盒钳/域内缩治不了=投影层问题)。
-        // v3(风主钦定"半条出屏可接受"): C=f=8.5H —
+        // x=1805@z=+1080 → 屏幕1805×1.333=2407, 中心出屏487px, 盒钳/域内缩
+        // 治不了=投影层问题)。C=f=8.5H(允许域缘大鱼头/尾出屏≈半条):
         //   persp(0)=1.0 z=0平面满屏1:1(域缘贴屏缘, 无中央缩水);
         //   persp∈[0.941,1.0625] 近大远小温和保留;
         //   域缘鱼中心最大渲染1805×1.0625=1918≤1920 = **中心恒在屏内**;
-        //   最坏=域缘朝外大鱼的鱼头/尾出屏≈半条(风主钦定可接受)。
-        // 仅动态鱼缸(texIdxF>=160), 内置鱼群/桌面模式零回归。
+        //   最坏=域缘朝外大鱼的鱼头/尾出屏≈半条(可接受)。
+        // 仅动态鱼缸(texIdxF>=160), 内置鱼群/桌面模式不受影响。
         if(type == 6u && texIdxF >= 160.0){
             cameraDist = camH * 8.5;
             focalLen   = camH * 8.5;
@@ -1818,8 +1781,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
-        // R9n99m6: type6鱼禁用nearFade(0x100折射验收on=0px全黑根因=vNearFade归零,
-        //          fish特写viewZ波动被smoothstep边缘吞掉; 鱼是屏内受控实体无贴脸语义)
+        // type6鱼禁用nearFade(鱼特写viewZ波动会被smoothstep边缘吞掉;
+        // 鱼是屏内受控实体无贴脸语义)
         vNearFade = smoothstep(cameraDist * 0.05, cameraDist * 0.15, viewZ);
         if(type == 6u) vNearFade = 1.0;
         viewZ = max(viewZ, cameraDist * 0.08);  // 防止除零和透视反转
@@ -1829,12 +1792,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
         float persp = focalLen / viewZ;
         vec2 screenPos = worldPos.xy * persp;
-        // ── #1699R6h9 鱼群水波折射 (GL自有水波sim直采) ──
-        // 背景: dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
+        // ── 鱼群水波折射 (GL自有水波sim直采) ──
+        // dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
         // 鱼每顶点采样同一GL波场 → 顶点间折射梯度不同 → 鱼随波变形, 与背景折射同源
-        // (含透视上弱下强+高度衰减+#1652风生微波, 波形与DX侧非逐波同步但事件同源)。
-        // #1699R6: 门控=水面鱼标志(CPU按发射器锚点×水面线框mask/图片范围判定) —
-        // 风主#8110: 只有发射位置在水面线框范围内才有折射! 非水面鱼零折射。
+        // (含透视上弱下强+高度衰减+风生微波, 波形与DX侧非逐波同步但事件同源)。
+        // 门控=水面鱼标志(CPU按发射器锚点×水面线框mask/图片范围判定):
+        // 只有发射位置在水面线框范围内才有折射, 非水面鱼零折射。
         if(uRippleE.z > 0.5 && type == 6u){
             int emIdRf = int(particleData[base+21]);
             if(emIdRf >= 0 && emIdRf < uEmitterWindCount){
@@ -1857,17 +1820,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
                         vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 1.4;  // 视线向坡度下坡偏折
-                        // R12(A3): 删per-vertex风噪windRippleOffset(全频毛细波顶点欠采样混叠)
-                        // R14(风主"完全看不出扭曲变形"根治): ①修复R12e双乘pert bug —
-                        //   旧offset封顶0.0012/0.002后再×pert(生产0.03)→实际位移仅
-                        //   0.06-0.23px=完全不可见(R12e注释"0.002×3840≈7px"漏算pert因子);
-                        // ②接入风浪涌浪低通版windSwellOffset(背景ps_render同源: 满风
-                        //   slope~0.87, 与背景50px扭曲同级) — 平静sim(无雨滴/鼠标扰动)时
-                        //   鱼折射不再≡0, 与背景波光粼粼同步
-                        // R15(风主"折射方向和水波完全不同方向"根治): windRipple语义域=
-                        // 图片UV(+v=下, dx11ripples同源), hfUV=GL域(+y=上) → 喂函数前
-                        // y翻转, 输出offset.y再翻回 — 否则波纹方向上下镜像(与背景水波
-                        // 传播方向相反实锤)
+                        // per-vertex风噪windRippleOffset已删(全频毛细波顶点欠采样混叠);
+                        // 接入风浪涌浪低通版windSwellOffset(背景ps_render同源: 满风
+                        // slope~0.87, 与背景50px扭曲同级) — 平静sim(无雨滴/鼠标扰动)时
+                        // 鱼折射不再≡0, 与背景波光粼粼同步。
+                        // windRipple语义域=图片UV(+v=下, dx11ripples同源), hfUV=GL域
+                        // (+y=上) → 喂函数前y翻转, 输出offset.y再翻回, 否则波纹方向
+                        // 上下镜像
                         vec3 swellRf = windSwellOffset(vec2(hfUV.x, 1.0 - hfUV.y),
                                                        vec3(uRippleC.xy, uRippleC.z), uRippleD);
                         offset += vec2(swellRf.x, -swellRf.y);
@@ -1877,9 +1836,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
                         // 高度衰减 (底部全量, 顶部按pRf衰减)
                         offset *= max(1.0 - pRf * hfUV.y, 0.1);
-                        // R14封顶0.0035最终UV≈7px@1080p/13px@4K (R12b/e实践验证的安全量级;
-                        // 旧0.03@4K=同心弧阶梯撕裂, 0.0035=轮廓平滑弯扭上限; 图案级扭曲
-                        // 全权由FS per-pixel承担 — 无撕裂风险)
+                        // 封顶0.0035最终UV≈7px@1080p/13px@4K(轮廓平滑弯扭上限;
+                        // 更大会同心弧阶梯撕裂); 图案级扭曲全权由FS per-pixel承担
+                        // — 无撕裂风险
                         float offTot = length(offset);
                         if(offTot > 0.0035) offset *= 0.0035 / offTot;
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
@@ -1889,15 +1848,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 }
             }
         }
-        // NDC深度: #1873修#8857/#8858(风主"zbuff深度值计算错误"实锤) —
-        // 旧depthNDC=1−viewZ/(2·cameraDist)把【近】映射到大z, 与GL约定
-        // (z_ndc=−1=near, 深度值小=近)相反 → 鱼pass真z-test(LEQUAL)+写深度下
-        // 远者覆盖近者=俯视鱼缸大面积穿模; 且线性映射+gl_Position.w=1使三角形
-        // 内深度=屏幕空间仿射插值≠真实1/z双曲(鱼体深跨度ΔZ~200px@ΣZ~8000时
-        // 中点误差≈(ΔZ)²/(2ΣZ)≈2.5px, 两鱼深度差小于此=遮挡翻转闪烁)。
-        // 修: 标准透视深度 near=0.08·cameraDist(与viewZ钳同源)/far=2·cameraDist
-        // (原域端点不变), z_ndc∈[−1(near),+1(far)]正序+GPU透视校正插值。
-        // 影响面: 雹/纸/鱼三个真深度pass统一正序; 透明合并pass不测深度零影响;
+        // NDC深度: 标准透视深度 near=0.08·cameraDist(与viewZ钳同源)/
+        // far=2·cameraDist, z_ndc∈[−1(near),+1(far)]正序+GPU透视校正插值 —
+        // 线性映射+gl_Position.w=1会使三角形内深度=屏幕空间仿射插值≠真实1/z
+        // 双曲(鱼体深跨度ΔZ~200px@ΣZ~8000时中点误差≈(ΔZ)²/(2ΣZ)≈2.5px,
+        // 两鱼深度差小于此=遮挡翻转闪烁)。
+        // 雹/纸/鱼三个真深度pass统一正序; 透明合并pass不测深度零影响;
         // cs_mesh_sort排序键独立(鱼pass用fishIdx直绘不排序)。
         float znM = cameraDist * 0.08;
         float zfM = cameraDist * 2.0;
@@ -1905,7 +1861,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                     - (2.0 * zfM * znM) / ((zfM - znM) * viewZ);
         gl_Position = vec4(screenPos / (uScreenSize * 0.5), zNdcM, 1.0);
     } else {
-    // === 体积粒子: raymarch投影 (保持旧逻辑) ===
+    // === 体积粒子: raymarch投影 ===
     vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
     float perspStrength = 0.05;
     float worldZPersp = pos.z * 0.0005f;
@@ -1918,16 +1874,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 vUV=muv; vTexIdx=int(particleData[base+17]);
  float hue=particleData[base+18],lit=particleData[base+19];
 float alpha=particleData[base+20];
-// ★#2024(风主#9158"修改自定义颜色要像各向异性一样实时对已发射粒子生效"
-// 根治): hue/lit旧=出生快照(CS端hueHoldB"该槽出生后CS不再写"), 改色只影响
-// 新发射粒子。emitter表typeParams.zw=(hue+sat小数, lightness)每帧随
-// uploadEmitterData上传(与vEmLight/vEmAniso实时同源) — 出生快照仅作无
-// 归属emitter(extra.y=emId无效)时的回退; 关闭自定义色(z=-1)→回本色。
-// ★#2030(风主#9237"透明通道要和颜色一起实时生效"): alpha同源实时 —
-// emitter表sizeDir.w=面板不透明度(uploadEmitterData同帧上传), 旧出生
-// 快照(extra.x)只对新粒子生效=拖透明度存量粒子无响应。alpha无关闭哨兵
-// (雨/未开自定义色时始终可调, CPU端无条件写paramAlpha_), 故归属有效即
-// 覆盖; 死槽占位(lastLiveEmitter_)保留末值, 与hue/lit降级一致。
+// hue/lit/alpha实时读emitter表: typeParams.zw=(hue+sat小数, lightness)与
+// sizeDir.w=面板不透明度, 每帧随uploadEmitterData上传(与vEmLight/vEmAniso
+// 实时同源) — 出生快照仅作无归属emitter(extra.y=emId无效)时的回退;
+// 关闭自定义色(z=-1)→回本色。alpha无关闭哨兵(雨/未开自定义色时始终可调,
+// CPU端无条件写paramAlpha_), 故归属有效即覆盖; 死槽占位(lastLiveEmitter_)
+// 保留末值, 与hue/lit降级一致。
 int emIdC = int(particleData[base+21]);   // 块作用域外重读(上文emId不可见)
 if(emIdC >= 0 && emIdC < uEmitterWindCount){
     float hueEm = emitters[emIdC].typeParams.z;
@@ -1936,20 +1888,13 @@ if(emIdC >= 0 && emIdC < uEmitterWindCount){
     alpha = emitters[emIdC].sizeDir.w;
 }
 // hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
-// #1873R12(风主"贴图又乱了/反复横跳"根因): 鱼缸动态鱼(type17重映射6u,
-// 槽段167..203)的hue槽=base+18(typeColor.z)被#1873R8征用为pitchEMA编码
-// (恒负), 但发射器paramHue=0.0(sidecar/面板)经应用路径把同槽重写为0
-// → hue≥0 → 误入自定义色分支=整鱼按vColor染色+与CS编码帧间拉锯=贴图
-// 大面积错色/横跳。
-// ★#8774v38b(风主"鱼群继承昆虫, 应该原生支持自定义颜色"): 原[167,203)
-// 硬编码槽段恒本色band-aid废除 — 它把**合法用户色相**一并封死=自定义
-// 颜色失效直接根因。根治在CS端(cs_physics hueHoldB: [0,360)合法色相让位
-// pitchEMA不覆盖), VS端hue<0天然覆盖本色/R12防御域(编码<-0.5)/随机模式:
+// pitchEMA编码(base+18恒负)与合法用户色相[0,360)分域: CS端hueHoldB保证
+// 合法色相让位pitchEMA不覆盖; hue<-0.5=编码防御域, 走本色/随机模式。
 // 合法色相(0≤hue<360)按昆虫同源路径 hsl2rgb(hue,lit,sat)→vColor →
 // FS注入(fs_fish_skin)旋转贴图色相(零硬编码ID, 动态域通用)。
 if(hue < 0.0f){
 vAtlasColor=1;
-// 风主钦定: 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
+// 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
 // (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)
 if(type==16u && vTexIdx==156){
     vColor=vec4(200.0/255.0, 52.0/255.0, 245.0/255.0, alpha);
@@ -1962,7 +1907,7 @@ vAtlasColor=0;
 float satOverride = fract(hue);
 hue = floor(hue);
 float sat=0.8;
- if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.85; // #2024: 鱼0.22淡色纯白根因→浓艳
+ if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.85;
 else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
 else if(type==6u)sat=0.80;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
 else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
@@ -1975,7 +1920,7 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
 }
-// v40: 方向光照 — #1699R6 per-emitter lightParams (roll°,pitch°,strength)
+// 方向光照 — per-emitter lightParams (roll°,pitch°,strength)
 // 全类型按粒子归属emitter读取(vEmLight, main开头已填) — per-type表仅无归属回退
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
 {
@@ -1983,22 +1928,20 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     float rollRad  = radians(lightParams.x);
     float pitchRad = radians(lightParams.y);
     float lStr     = clamp(lightParams.z, 0.0, 2.0);
-    // ★#8865(与FS fsLightDir同构修复, 语义单一): pitch向roll屏幕方位俯仰插值
-    //   L = cos(p)·[Rz(roll)·L0] + sin(p)·(−cos,sin,0) — pitch=0零回归,
-    //   (90,90)→(0,1,0)天顶直射背部(旧Rz·Rx链照腹), (270,90)底光, 180逆光
+    // pitch向roll屏幕方位俯仰插值(与FS fsLightDir同构, 语义单一):
+    //   L = cos(p)·[Rz(roll)·L0] + sin(p)·(−cos,sin,0) — pitch=0不旋转,
+    //   (90,90)→(0,1,0)天顶直射背部, (270,90)底光, 180逆光
     float cr = cos(rollRad), sr = sin(rollRad);
     vec3 A = vec3(cr*0.3 - sr*0.4, sr*0.3 + cr*0.4, 0.8);
     vec3 B = vec3(-cr, sr, 0.0);
     vec3 L = normalize(cos(pitchRad)*A + sin(pitchRad)*B);
     // 光照强度: 0=几乎纯黑(0.08环境光), 1=默认(0.30环境+0.70方向), 2=强光
-    // #1822(风主#8503"光照强度环境光都为0还是很亮"根因): ambient无视
-    // lightParams.w(环境光系数滑条) → 系数=0时环境光仍8%地板残亮;
-    // 修复: ambient乘ambCoef → lStr=0且ambCoef=0 → vLight=0 → 全黑
+    // ambient乘ambCoef(环境光系数滑条) → lStr=0且ambCoef=0 → vLight=0 → 全黑
     // (方向项dirAmt随lStr独立归零, 环境光系数只门控环境分量)
     float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0))
                   * clamp(lightParams.w, 0.0, 1.0);
     float dirAmt = lStr * 0.70;
-    // #1699R6 双面光照(two-sided): 鱼类mesh软法线在绕序下整体朝内 →
+    // 双面光照(two-sided): 鱼类mesh软法线在绕序下整体朝内 →
     // 背面片(法线z<0)翻转后受光, 封闭体正面无影响, 双面渲染的鳍板/背面片光向正确
     vec3 rnLit = (rn.z < 0.0) ? -rn : rn;
     vLight = ambient + max(0.0, dot(rnLit, L)) * dirAmt;
@@ -2011,23 +1954,22 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 // 正确性: rn已含camPitch旋转 → 平视时翅法线≈(0,0,1)→rim≈0;
 //         俯视时camPitch把翅法线旋转→z减小→rim增大 → 掠射角散射增强 ✓
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
-// v41: 各向异性改用屏幕空间面法线, 不再需要VS传法线
+// 各向异性改用屏幕空间面法线, 不再需要VS传法线
 // vNormal = rn; // (removed)
  vGlow=0.0;
  if(type==4u)vGlow=1.0;else if(type==9u)vGlow=0.0;
  else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
- // 昆虫: #1880(风主#8681) 发光强度绝对控制 — vfxB=0即全熄(含虚幻种类)。
- // 旧版userGlow=0时虚幻种类(isv>=8)回退默认1.0 → 滑条拖到0熄不灭="参数无效"体感;
- // 种类默认值改由初始化路径提供: 面板切换变体vfxB_=ic.glow(虚幻1.0/其他0),
+ // 昆虫: 发光强度绝对控制 — vfxB=0即全熄(含虚幻种类)。
+ // 种类默认值由初始化路径提供: 面板切换变体vfxB_=ic.glow(虚幻1.0/其他0),
  // RPC emitters.add同源默认(particle_registry rpcMakeEmitter)
  else if(type==16u){
    vGlow = clamp(emVfx.y, 0.0, 1.5); // per-emitter发光(多昆虫发射器不再互串)
  }
- // DEBUG-SIL-FISH: 已禁用(判决完成: draw链可达) — 保留 NAN-GUARD 作精确定位
+ // DEBUG-SIL-FISH: 已禁用 — 保留 NAN-GUARD 作精确定位
  vType=type;
  // === 闪烁: 只对发光类型生效 ===
  float blinkFreq=0.0;
-  if(type==4u)blinkFreq=(vTexIdx==47)?1.2:3.0; // #7926: 萤火虫(slot47)慢闪
+  if(type==4u)blinkFreq=(vTexIdx==47)?1.2:3.0; // 萤火虫(slot47)慢闪
  else if(type==9u)blinkFreq=3.5; // 轻闪, 禁止整段灭灯
  // Fire: 体积噪声自带闪烁, 禁止硬 blink 导致狂闪/验收抓黑帧
  else if(type==13u)blinkFreq=4.0;

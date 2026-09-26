@@ -1,14 +1,14 @@
 // ============================================================================
-// fcc_webm_api.h — fcc_webm_plugin.dll 专属 ABI (事务#1624)
+// fcc_webm_api.h — fcc_webm_plugin.dll 专属 ABI
 //
-// webm 编解码/播放/音轨 全功能从主体 exe 剥离为本插件。
+// webm/AVIF 编解码、webm 播放、音轨混音均由本插件提供。
 // 主体通过 WebmFacade 懒加载本 DLL, GetProcAddress("fcc_webm_get_api")
 // 取得本结构。C ABI, 与编译器内部类型无耦合(全部 POD/裸指针)。
 //
 // 生命周期:
 //   - DLL 卸载(exe退出)前不得再调用任何函数
 //   - Player 句柄: player_create/destroy 配对; 所有 player_* 可跨线程
-//     调用同一句柄是未定义行为(与原 WebmPlayer 相同约束: 主线程)
+//     调用同一句柄是未定义行为(约束: 仅主线程)
 //   - encode/mix/probe 均线程安全(无共享状态)
 // ============================================================================
 #pragma once
@@ -49,7 +49,7 @@ void wv_free_buffer(uint8_t* buf);
 // 最近一次编码后端描述("hw-mf-av1"/"aom-sw")
 const char* wv_last_encoder();
 
-// ---- 音频混音(#7490 语义在插件内实现) ----
+// ---- 音频混音 ----
 // AudioTrig 的 C 投影; data 字节由调用方持有(函数内只读)。
 typedef struct WvAudioTrig {
     double startSec;
@@ -79,7 +79,7 @@ int  wv_decode_frames(const uint8_t* data, size_t size,
                       uint32_t* outCount, int* outW, int* outH,
                       char* err, int errBufSize);
 
-// ---- 播放器句柄(预解码内存播放, 原WebmPlayer完整接口) ----
+// ---- 播放器句柄(预解码内存播放) ----
 typedef void* WvPlayer;
 WvPlayer wv_player_create();
 void     wv_player_destroy(WvPlayer p);
@@ -112,12 +112,12 @@ int      wv_player_total_frames(WvPlayer p);
 int      wv_is_av1_no_audio_file(const char* pathUtf8);
 
 // ============================================================================
-// AVIF/AV1 编解码组 (#1624: avif_static/libaom 一并剥离进本插件)
+// AVIF/AV1 编解码组 (avif_static/libaom 一并由本插件提供)
 // 命名前缀 av_; C ABI; 内存约定同上(输出缓冲 wv_free_buffer 释放)
 // ============================================================================
 // 字节是否AVIF容器(ftyp+avif/avis品牌; 纯字节逻辑, 插件导出保语义一致)
 int  av_is_avif_data(const uint8_t* data, size_t size);
-// #1586: 容器是否含alpha辅助项("alph" 4CC)
+// 容器是否含alpha辅助项("alph" 4CC)
 int  av_has_alpha_tag(const uint8_t* data, size_t size);
 // 探测尺寸/帧数; 返回1=成功
 int  av_probe_size(const uint8_t* data, size_t size,
@@ -149,19 +149,19 @@ int  av_encode_anim(const uint8_t* const* frames, const double* durs,
 // libavif版本串
 const char* av_version_string();
 
-// ---- AV1 硬件能力 (原 avifc:: 硬件检测语义; 值: 0=Unknown 1=Yes 2=No) ----
+// ---- AV1 硬件能力 (值: 0=Unknown 1=Yes 2=No) ----
 // 后台预热检测(MFTEnumEx加载驱动~2s, 不阻塞; 就绪前查询=Unknown)
 void av_hw_prewarm_async(void);
 // 强制同步重新检测(CLI convert路径用)
 void av_hw_detect_refresh(void);
 int  av_hw_decode_avail(void);
 int  av_hw_encode_avail(void);
-// #7291: GPU有AV1硬件编码能力但解码扩展未装(提示安装AV1 Video Extension)
+// GPU有AV1硬件编码能力但解码扩展未装(提示安装AV1 Video Extension)
 int  av_hw_av1_ext_missing(void);
 // 最近检测描述(诊断)
 const char* av_hw_detector_name(void);
 
-// ---- 流式动画解码器句柄(驻留解码器实例, 渐进播放管线 #7314) ----
+// ---- 流式动画解码器句柄(驻留解码器实例, 渐进播放管线) ----
 // open: 解析容器+选路径(硬解可用且未强制软解→MF MFT驻留; 否则libavif驻留)
 //   forceSoftware非0=强制软解驻留
 typedef void* AvStream;
@@ -219,7 +219,7 @@ typedef struct FccWebmApi {
     int      (*player_current_frame)(WvPlayer);
     int      (*player_total_frames)(WvPlayer);
     int      (*is_av1_no_audio_file)(const char*);
-    // ---- v2: AVIF/AV1 编解码组(#1624 avif剥离) ----
+    // ---- v2: AVIF/AV1 编解码组 ----
     int  (*av_is_avif_data)(const uint8_t*, size_t);
     int  (*av_has_alpha_tag)(const uint8_t*, size_t);
     int  (*av_probe_size)(const uint8_t*, size_t, int*, int*, uint32_t*);

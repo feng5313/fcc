@@ -25,6 +25,6 @@ void forceHideMusicControlPanel();
 /// 渲染音乐歌词叠加层（在控制面板上方，画面底部）
 void renderMusicLyrics();
 
-/// #7412: 渲染fcp动画帧歌词(帧text元数据; 直到下一帧文本代替)
+/// 渲染fcp动画帧歌词(帧text元数据; 直到下一帧文本代替)
 /// lyrics=当前帧文本(空=清除); 样式复用音乐歌词配置
 void renderFcpFrameLyrics(const std::string& lyrics);

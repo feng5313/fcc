@@ -1,7 +1,7 @@
 // ============================================================================
 // crash_report.h — 崩溃捕获与奖励上报（docs/pay.md §4.6 / §8 P6；R8）
 // ============================================================================
-// 明文白名单模块（docs/pay.md §3.1 风主严令）：仅崩溃捕获与上传；
+// 明文白名单模块（docs/pay.md §3.1）：仅崩溃捕获与上传；
 // 奖励落账必须经 pay_stub::onIssueSubmitted()/reportStarCheck() 由密文内核
 // 判定，本模块不复制、不推断任何金额/资格语义。
 //
@@ -104,7 +104,7 @@ struct ReportInput {
     uint64_t physAvailMb, physTotalMb, virtAvailMb, virtTotalMb;
     const char* fileHash16;   // SHA-256(basename) 前 8 字节 hex16（""=无文件）
     const char* fileRaw;      // 原始 basename（""=无文件；提交时按勾选脱敏）
-    const char* mapHash;      // #1923: exe 旁 fcc.map 的 SHA-256 前 8 字节
+    const char* mapHash;      // exe 旁 fcc.map 的 SHA-256 前 8 字节
                               // hex16（""=无 map）— 符号化端据此确定 MAP 正确
     const StackFrameInput* frames;
     uint32_t frameCount;

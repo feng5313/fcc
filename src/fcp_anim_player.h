@@ -19,7 +19,7 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include "fcp_format.h"   // #7412: 帧级元数据条目(FcpMetadataItem)
+#include "fcp_format.h"   // 帧级元数据条目(FcpMetadataItem)
 
 class FcpAnimPlayer {
 public:
@@ -43,7 +43,7 @@ public:
     bool isLoaded() const;
     bool isAnimated() const;
     int getFrameCount() const;
-    /// 渐进加载(#7272): 首帧已就绪(可显示)但后台仍在补解剩余帧
+    /// 渐进加载: 首帧已就绪(可显示)但后台仍在补解剩余帧
     bool isProgressiveLoading() const;
     /// 渐进结果应用(主线程每帧调用; 全帧就绪时替换帧序列+写缓存)
     void pollProgressive();
@@ -56,7 +56,7 @@ public:
     void startFromFrame(int frameIdx);
 
     // ------------------------------------------------------------------
-    // #7420: 播放控制(视频面板接管动画+内嵌音频)
+    // 播放控制(视频面板接管动画+内嵌音频)
     // ------------------------------------------------------------------
     /// 暂停/恢复 (update不推进时间; 面板/空格键调用)
     void setPaused(bool p);
@@ -75,7 +75,7 @@ public:
     void seek(double tSeconds);
     /// 相对当前帧步进(dir=±1; 帧边界对齐)
     void stepFrame(int dir);
-    /// #7422: 当前显示帧序(主循环帧跟踪, 面板seek/stepFrame暂停态触发纹理重传)
+    /// 当前显示帧序(主循环帧跟踪, 面板seek/stepFrame暂停态触发纹理重传)
     int currentFrame() const;
 
     const uint8_t* getFrameRGBA() const;
@@ -83,7 +83,7 @@ public:
     int getHeight() const;  // 画布高
 
     // ------------------------------------------------------------------
-    // #7412: 帧级元数据(播放到该帧时audio播/text歌词)
+    // 帧级元数据(播放到该帧时audio播/text歌词)
     // ------------------------------------------------------------------
     /// 取走待播放的帧音频条目(update在帧切换时置入; 主循环消费后clear)
     /// 返回true=有条目待播(outAudio填充条目副本)
@@ -93,7 +93,7 @@ public:
     std::string frameLyrics() const;
     /// 是否存在帧级元数据(音频或文本) — 无则主循环跳过消费逻辑
     bool hasFrameMetadata() const;
-    /// #7412: 预览模式从编辑器图层直接注入帧元数据(loadFromSources配套)
+    /// 预览模式从编辑器图层直接注入帧元数据(loadFromSources配套)
     void setFrameMetas(std::vector<std::vector<fcp::FcpMetadataItem>> metas);
 
     /// 仅播放指定帧子集 (空=全部帧; 预览模式多选只播选中帧)

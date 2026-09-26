@@ -45,22 +45,22 @@ constexpr int kAvifMinDim = 64;
 constexpr const char* kMimetype = "image/x-fcp";
 // 动画帧共享序列条目名 (stack.xml src 指向它 = 序列帧引用;
 // 单独编码的动画帧 src 为 data/layerN.webp/avif, 走普通图层解码)
-// #1624: 默认 WebP 动画序列(出图速度); AVIF序列为回退(跨帧压缩体积更小)
+// 默认 WebP 动画序列(出图速度); AVIF序列为回退(跨帧压缩体积更小)
 constexpr const char* kAnimSeqEntry = "data/anim.webp";
 constexpr const char* kAnimSeqEntryAvif = "data/anim.avif";
 
 // ============================================================================
-// FCP 元数据条目 (#7407): 不限个数不限长度, 支持文本/二进制/音频文件
+// FCP 元数据条目: 不限个数不限长度, 支持文本/二进制/音频文件
 // type: "text"=UTF-8文本, "binary"=原始二进制, "audio"=音频文件(看图/预览自动播放)
 // data: 原始字节 (text类型存UTF-8字节)
 // ZIP容器布局: metadata/manifest.json(清单) + metadata/data/N(数据文件, 全部STORED不压缩)
-// frame: -1=文件级条目; >=0=动画帧专属条目(#7412, 播放到该帧时audio播放/text显示为歌词)
+// frame: -1=文件级条目; >=0=动画帧专属条目(播放到该帧时audio播放/text显示为歌词)
 // ============================================================================
 struct FcpMetadataItem {
     std::string name;                 // 显示名/键名(用户可见)
     std::string type;                 // text | binary | audio
     std::vector<uint8_t> data;        // 内容字节(不限长度)
-    int frame = -1;                   // #7412: 所属动画帧序号(fcc_anim_idx); -1=文件级
+    int frame = -1;                   // 所属动画帧序号(fcc_anim_idx); -1=文件级
 
     bool isText() const { return type == "text"; }
     bool isBinary() const { return type == "binary"; }
@@ -74,7 +74,7 @@ struct FcpMetadataItem {
 };
 
 // ============================================================================
-// #1624: WebP 动画序列解码(anim entry "data/anim.webp" 用)
+// WebP 动画序列解码(anim entry "data/anim.webp" 用)
 // WebPAnimDecoder → 每帧画布合成快照; 与 avifc::AnimFrame 兼容布局
 // ============================================================================
 struct WebpAnimFrameLocal {
@@ -87,7 +87,7 @@ bool decodeWebpAnimSequenceLocal(const uint8_t* data, size_t size,
                                  int maxFrames = 0);
 
 // ============================================================================
-// 图层压缩编码（#1624: WebP 优先, AVIF 回退）: RGBA → 图层字节
+// 图层压缩编码（WebP 优先, AVIF 回退）: RGBA → 图层字节
 // >64x64: WebP 有损(q95); ≤64x64: WebP 无损; 失败回退AVIF
 // ============================================================================
 std::vector<uint8_t> encodeLayerRGBA(const uint8_t* rgba, int w, int h,
@@ -117,13 +117,13 @@ struct FcpLayerInfo {
     // 放置坐标(像素已经位于图层缓冲区左上角), 不是渲染偏移; 重新编码时
     // 保持x/y与图层尺寸不变即可无损转码
     int canvasW = 0, canvasH = 0; // 图层来源画布尺寸(转码校验用, 0=未知)
-    bool isGraySource = false;    // 旧版ORA灰度mask兼容标记
+    bool isGraySource = false;    // ORA灰度mask兼容标记
     // ---- 动画帧属性 (fcp动画模式) ----
     bool isAnimationFrame = false;  // 动画帧图层标记
     int animFrameIdx = 0;           // 在动画序列中的帧序(0基)
     double frameDurationSec = 0.1;  // 帧时长(秒)
     int frameInterp = 0;            // 帧插值: 0=none 1=linear 2=fade
-    // #7412: 帧专属元数据条目(编辑器动画帧图层携带; 保存时合入manifest frame字段)
+    // 帧专属元数据条目(编辑器动画帧图层携带; 保存时合入manifest frame字段)
     std::vector<FcpMetadataItem> frameMetadata;
     // 解码后填充:
     int w = 0, h = 0;                 // 图层像素尺寸（从图像数据探测）
@@ -148,14 +148,14 @@ struct FcpDocument {
     int canvasW = 0, canvasH = 0;
     std::vector<FcpLayerInfo> layers;      // bottom-up 顺序（与fcc保存的ora一致）
     std::string metadataJson;              // metadata.json 内容（可空, .fcc.json sidecar）
-    std::vector<FcpMetadataItem> metadataItems; // #7407: 用户元数据条目(文本/二进制/音频)
+    std::vector<FcpMetadataItem> metadataItems; // 用户元数据条目(文本/二进制/音频)
     FcpAnimSettings anim;                  // 动画全局设置
     // P7: stack.xml 根元素 fcc_version（缺失=1 历史文件；> kFcpFormatVersion
     // = 未知更高版本 → 调用方只读打开，写功能禁用）
     int formatVersion = 1;
     bool loaded = false;
 
-    // #7407: 是否存在音频元数据条目(看图/预览自动播放判定用)
+    // 是否存在音频元数据条目(看图/预览自动播放判定用)
     bool hasAudioMetadata() const {
         for (const auto& it : metadataItems) if (it.isAudio()) return true;
         return false;
@@ -204,7 +204,7 @@ using FcpAppendEntryFn = void(*)(FcpOutEntry entry, void* userData);
 
 // 生成所有 FCP ZIP 条目（不含写入磁盘），通过 append 回调按序输出
 // mimeType → data/*(avif/webp/anim.avif) → stack.xml → metadata.json →
-//   metadata/manifest.json + metadata/data/N (#7407用户元数据) → Thumbnails/thumbnail.avif
+//   metadata/manifest.json + metadata/data/N (用户元数据) → Thumbnails/thumbnail.avif
 // 动画帧图层(isAnimationFrame=true)打包为单个 data/anim.avif 序列(跨帧压缩)
 // webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
 bool buildFcpEntries(int canvasW, int canvasH,
@@ -235,23 +235,23 @@ bool saveFcpFile(const std::string& path,
 // ============================================================================
 std::string readSidecarFccJson(const std::string& imagePath);
 
-// #7310: 轻量读FCP内嵌metadata.json — 只解ZIP条目, 不解码图层像素
+// 轻量读FCP内嵌metadata.json — 只解ZIP条目, 不解码图层像素
 // (loadFcp会全量解码28层AVIF秒级; 调色JSON恢复等元数据场景专用)
 // 返回空串 = 无metadata或非fcp
 std::string loadFcpMetadata(const std::string& path);
 
-// #7407: 替换FCP内嵌metadata.json并重写文件(零像素解码, 其余条目原样保留)
+// 替换FCP内嵌metadata.json并重写文件(零像素解码, 其余条目原样保留)
 // 用于看图模式"保存到文件元数据"(曲线/物理参数烘焙进fcp)
 // 返回 false = 非fcp/读失败/写失败
 bool writeFcpMetadata(const std::string& path, const std::string& metaJson);
 
-// #7407: 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
+// 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
 // 只读 metadata/manifest.json + metadata/data/N, 不解码任何图层像素
 // 返回 false=非fcp/无manifest; outItems填充文本/二进制/音频条目(含data字节)
 bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>& outItems);
 
 // ============================================================================
-// #7314: 动画帧元数据(纯stack.xml文本解析, 零像素解码) — 渐进播放管线用
+// 动画帧元数据(纯stack.xml文本解析, 零像素解码) — 渐进播放管线用
 // onlyFirstAnimFrame的loadFcp只保留首帧层, 其余帧的dur/interp拿不到;
 // 本接口解析全部动画帧层的 src/时长/插值/透明度
 // ============================================================================

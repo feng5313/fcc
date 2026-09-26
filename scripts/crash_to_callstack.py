@@ -110,7 +110,7 @@ class MapFile:
         self.raw = raw                # True=保留 $ 开头编译器标签
         self.preferred_base = 0
         self.timestamp = None          # map 头 "Timestamp is xxxxxxxx"
-        self.hash16 = ''               # #1923: SHA-256 前 8 字节 hex16（与 map.hash 同源）
+        self.hash16 = ''               # SHA-256 前 8 字节 hex16（与 map.hash 同源）
         self.rvas: list[int] = []      # 升序
         self.names: list[str] = []
         self._load()

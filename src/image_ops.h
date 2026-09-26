@@ -3,7 +3,7 @@
 // fcc — 图像显示操作：导航、缩放、旋转
 // ============================================================================
 #include <string>
-#include "fcp_format.h"   // #7412: FcpMetadataItem(帧音频条目)
+#include "fcp_format.h"   // FcpMetadataItem(帧音频条目)
 
 /// 显示指定索引的图像（处理视频、静态图、异步加载、预加载触发）
 void showImage(int idx);
@@ -40,7 +40,7 @@ void applyZoomFactor(float factor);
 void zoomAtMouse(float factor, double mouseX, double mouseY);
 void getZoomAnchor(double& outX, double& outY);
 
-/// #1879 原始尺寸显示(100%缩放, 1像素=1屏幕像素, 超屏不缩小; displayMode→2)
+/// 原始尺寸显示(100%缩放, 1像素=1屏幕像素, 超屏不缩小; displayMode→2)
 /// 右键菜单"图片显示"子菜单与 original_size 快捷键(默认O)共用入口
 void showOriginalSize();
 
@@ -56,12 +56,12 @@ void smoothRotateTo(float newRot);
 void rotateBy90(float delta);
 void rotateBy(float delta);  // 任意角度旋转（不做90度snap）
 
-/// #2038 左右翻转切换 — 图片/动画/视频显示级水平镜像,
+/// 左右翻转切换 — 图片/动画/视频显示级水平镜像,
 /// 持久化到 .fcc_cache/<名>.fcc.json 的 "flipH"; 编辑器模式忽略(看图显示概念)
 void toggleFlipH();
 
 // ============================================================================
-// #7407: fcp音频元数据自动播放
+// fcp音频元数据自动播放
 // ============================================================================
 /// 尝试自动播放.fcc内嵌音频元数据(看图模式/编辑器预览模式显示fcp后调用)
 /// fcp无音频条目/非fcp/无mpv插件时静默返回false
@@ -72,7 +72,7 @@ void imageOpsStopFcpAudio();
 bool imageOpsToggleFcpAudioPause();
 /// 主循环每帧调用: mpv插件就绪后重试挂起的fcp音频自动播放
 void imageOpsPollFcpAudio();
-/// #7412: 播放动画帧级音频条目(帧切换换曲; 不循环, 下一帧条目接替)
+/// 播放动画帧级音频条目(帧切换换曲; 不循环, 下一帧条目接替)
 bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio);
-/// #7422: 空格键暂停/恢复内置动画(GIF/WebP/ANI看图模式; 返回true=已处理)
+/// 空格键暂停/恢复内置动画(GIF/WebP/ANI看图模式; 返回true=已处理)
 bool imageOpsToggleAnimPause();

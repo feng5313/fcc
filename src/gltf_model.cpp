@@ -1,5 +1,5 @@
 // ============================================================================
-// gltf_model.cpp — glb/glTF 场景加载/转换/动画烘焙（#1951）
+// gltf_model.cpp — glb/glTF 场景加载/转换/动画烘焙
 //
 // fastgltf (3rd/fastgltf, v0.9.0) 解析 → fbx::FbxSceneData（与 ufbx 路径同构）
 // → 下游（查看器/GPU渲染/缩略图/RPC/粒子mesh/model浏览）零改动复用。

@@ -1,16 +1,16 @@
-﻿#include "curve.h"
-#include "clipper2/clipper.h" // #1702: 澶氳竟褰㈠竷灏旇繍绠?绾挎鍚堝苟/鍘婚噸)
+#include "curve.h"
+#include "clipper2/clipper.h" // 多边形布尔运算(线框合并/去重)
 #include "config.h"
 #include "file_write_guard.h"
-#include "image_bgm.h" // #8523: image background music (settings category)
-#include "image_list.h" // #7965: ImageList::isMusicFile (闊充箰妯″紡鍒ゅ畾, 鐙珛浜巊_viewer.isMusic鏃跺簭)
+#include "image_bgm.h" // image background music (settings category)
+#include "image_list.h" // ImageList::isMusicFile (音乐模式判定, 独立于_viewer.isMusic时序)
 #include "image_meta.h"
 #include "input_handler.h"
 #include "log.h"
 #include "viewer.h"
-#include "particle/particle_registry.h" // #1873R8: 槽位动态类型按名持久化(typeByName/getTypeMeta)
-#include "fcp_format.h"   // #7407: loadFcpMetadata(fcp鍐呭祵.fcc.json鍏冩暟鎹鍙?
-#include "compat.h"       // P7: .fcc.json meta_version 迁移/落章
+#include "particle/particle_registry.h" // 槽位动态类型按名持久化(typeByName/getTypeMeta)
+#include "fcp_format.h"   // loadFcpMetadata(fcp内嵌.fcc.json元数据读取)
+#include "compat.h"       // .fcc.json meta_version 迁移/落章
 #include "fpk.h"
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include <algorithm>
@@ -29,7 +29,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
-#include <unordered_set> // #1702: 椤剁偣婧簮閲囨牱鐐归泦鍚?
+#include <unordered_set> // 顶点来源采样点集合
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -39,21 +39,21 @@
 #endif
 
 // 出厂 fcc.jpg 数据 (plugin_host.cpp vfs: res/fcc.jpg 与 sidecar)
-// 鐢ㄤ簬闊充箰妯″紡涓嬩粠鍐呭祵榛樿灏侀潰璇诲彇绾挎鍏冩暟鎹?
+// 用于音乐模式下从内嵌默认封面读取线框元数据
 namespace fcc_embedded {
     const unsigned char* jpgData();
     size_t jpgSize();
-    // 鍐呭祵 fcc.jpg 鐨?.fcc.json 鍏冩暟鎹?(鍑哄巶榛樿绾挎/鐗╃悊鍙傛暟)
+    // 内嵌 fcc.jpg 的 .fcc.json 元数据(出厂默认线框/物理参数)
     const char* metaData();
     size_t metaSize();
 }
 
 
-// #1743: 阶段耗时剖析开关 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
+// 阶段耗时剖析开关 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
 static const bool g_contourFitProf = std::getenv("FCC_FIT_PROF") != nullptr;
 
-// 璁块棶褰撳墠闊充箰鍐呭祵灏侀潰鐨勫師濮嬬紪鐮佹暟鎹?(鐢?plugin_host.cpp 鎻愪緵)
-// 鐢ㄤ簬闊充箰妯″紡涓嬩粠鍐呭祵灏侀潰鍥剧墖(濡侷D3v2/FLAC涓彁鍙栫殑JPEG/PNG)璇诲彇绾挎鍏冩暟鎹?
+// 访问当前音乐内嵌封面的原始编码数据(由 plugin_host.cpp 提供)
+// 用于音乐模式下从内嵌封面图片(如ID3v2/FLAC中提取的JPEG/PNG)读取线框元数据
 namespace music_cover_meta {
     bool getRawData(const uint8_t** outData, size_t* outSize);
 }
@@ -61,11 +61,11 @@ namespace music_cover_meta {
 namespace fs = std::filesystem;
 
 // ============================================================================
-// 鍏ㄥ眬瀹炰緥
+// 全局实例
 // ============================================================================
 
 OverlayState g_overlay;
-std::recursive_mutex g_imgPartMtx;   // #1778-R6(Z6a): imageParticles读写互斥
+std::recursive_mutex g_imgPartMtx;   // imageParticles读写互斥
 
 bool hasWaterSurfaceCurves() {
   const auto& curves = g_overlay.currentCurves();
@@ -77,11 +77,11 @@ bool hasWaterSurfaceCurves() {
 }
 
 bool hasWaterRippleEffect() {
-  // 姘撮潰绾挎鏈韩鍗虫按娉㈢壒鏁堟潵婧?
+  // 水面线框本身即水波特效来源
   if (hasWaterSurfaceCurves())
     return true;
-  // 婵€娲荤殑姘存尝绮掑瓙slot (Ripple/Splash; Splash鍔犺浇鏃堕噸鏄犲皠涓篟ipple)
-  // #1778-R6(Z6a): imageParticles读需互斥(worker ensureWater可写)
+  // 激活的水波粒子slot (Ripple/Splash; Splash加载时重映射为Ripple)
+  // imageParticles读需互斥(worker ensureWater可写)
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &imgParticles = g_overlay.imageParticles;
   auto it = imgParticles.find(g_overlay.currentImage);
@@ -98,7 +98,7 @@ bool hasWaterRippleEffect() {
 }
 
 bool hasActiveParticleEffect() {
-  // #1778-R6(Z6a): imageParticles读需互斥
+  // imageParticles读需互斥
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &imgParticles = g_overlay.imageParticles;
   auto it = imgParticles.find(g_overlay.currentImage);
@@ -170,18 +170,18 @@ bool hasGrassSwayCurves() {
 }
 
 // ============================================================================
-// PhysicsParams 鏂规硶
+// PhysicsParams 方法
 // ============================================================================
 
-// nlohmann/json + 宸ュ叿鍑芥暟 (鍦ㄦ鎻愬墠澹版槑, 姝ｅ紡瀹氫箟鍦ㄥ悗闈?
+// nlohmann/json + 工具函数 (在此提前声明, 正式定义在后面)
 using json = nlohmann::json;
 static double round6(float v);  // forward declare
 
-// 鍏ㄥ眬鐗╃悊鍙傛暟榛樿鍊煎揩鐓?(棣栨浣跨敤鏃朵粠 g_config 鍒濆鍖?
+// 全局物理参数默认值快照 (首次使用时从 g_config 初始化)
 PhysicsParams s_physicsDefaults;
 bool s_physicsDefaultsInited = false;
 
-// 瀵煎嚭缁?settings_ui.cpp 浣跨敤
+// 导出?settings_ui.cpp 使用
 PhysicsParams g_globalPhysicsSnapshot;
 bool g_globalPhysicsInited = false;
 
@@ -211,31 +211,31 @@ PhysicsParams &systemPhysics() {
 
 void applySystemPhysicsToRuntime() {
   ensurePhysicsDefaults();
-  // 褰撳墠鍥剧墖鏈?per-image 鐗╃悊瑕嗙洊 鈫?鍏ㄥ浘鍙傛暟浼樺厛, 涓嶈鐩栬繍琛屾椂鍊?
+  // 当前图片有 per-image 物理覆盖 → 全图参数优先, 不覆盖运行时值
   auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
   if (pit != g_overlay.imagePhysics.end() && pit->second.active)
     return;
-  // 浠呭簲鐢ㄧ墿鐞?寰瀛楁, 涓嶅姩澹版氮瀛楁(澹版氮瀛楁鍙兘鎵胯浇鏈浘瑕嗙洊/鑷姩idleMult)
+  // 仅应用物理/微风字段, 不动声浪字段(声浪字段可能承载本图覆盖/自动idleMult)
   s_physicsDefaults.applyPhysicsToConfig(g_config);
 }
 
 void updateGlobalPhysicsDefaults() {
   ensurePhysicsDefaults();
-  // 浠呭綋褰撳墠鍥剧墖鏃犱笓鏈夌墿鐞嗗弬鏁颁笖鏃犲０娴弬鏁拌鐩栨椂锛実_config鎵嶄唬琛ㄥ叏灞€鍊?
+  // 仅当当前图片无专有物理参数且无声浪参数覆盖时，g_config才代表全局值
   auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
   bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
   bool hasImageAirwave = (pit != g_overlay.imagePhysics.end() && pit->second.airwaveActive);
   if (!hasImagePhysics && !hasImageAirwave) {
-    // idleMult=0鍙兘鏄敱绾挎/姘存尝/绮掑瓙鍥剧墖鑷姩璁剧疆鐨?闈炵敤鎴烽€夋嫨, #7965闈為煶涔?
-    // 妯″紡榛樿涔熸槸0), 蹇収鐢ㄤ复鏃跺壇鏈? 涓嶆薄鏌揼_config (鍚﹀垯澹版氮闈㈡澘浼氭樉绀?鐢熸晥
-    // 閿欒鐨勫叏灞€鍊?
+    // idleMult=0可能是由线框/水波/粒子等图片自动设置的(非用户选择, 非音乐
+    // 模式默认也是0), 快照用临时副本, 不污染g_config (否则声浪面板会显示生效
+    // 错误的全局值)
     bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
     bool hasRipple = hasWaterRippleEffect();
     bool hasParticles = hasActiveParticleEffect();
     if (hasCurves || hasRipple || hasParticles) {
       FccConfig tmp = g_config;
-      // #7965: 蹇収鎭㈠鐢ㄩ粯璁ゅ€间笌鑷姩閫昏緫涓€鑷? 闊充箰1 / 闈為煶涔?
-      // (闊充箰鍒ゅ畾鍚喎鍚姩鍏滃簳: 鎸夊綋鍓嶅姞杞芥枃浠舵墿灞曞悕)
+      // 快照恢复用默认值与自动逻辑一致: 音乐1 / 非音乐
+      // (音乐判定同冷启动兜底: 按当前加载文件扩展名)
       tmp.airwaveIdleMult = (g_viewer.isMusic ||
                              ImageList::isMusicFile(fs::path(g_overlay.currentImage)))
                                 ? 1.0f : 0.0f;
@@ -247,7 +247,7 @@ void updateGlobalPhysicsDefaults() {
   }
 }
 
-// #8523: 当前图片有效阴影开关 — 本图“设置”覆盖(settingsActive)优先,
+// 当前图片有效阴影开关 — 本图“设置”覆盖(settingsActive)优先,
 // 否则用全局 g_config.shadowEnabled。渲染/命中区域/插件查询统一走此入口。
 // (不改写 g_config.shadowEnabled, 避免per-image值污染全局持久化)
 bool imageShadowEnabled() {
@@ -257,7 +257,7 @@ bool imageShadowEnabled() {
   return g_config.shadowEnabled;
 }
 
-// #1881: 当前图片有效顶置开关 — 本图“设置”覆盖(settingsActive)优先,
+// 当前图片有效顶置开关 — 本图“设置”覆盖(settingsActive)优先,
 // 否则用全局 g_config.alwaysOnTop。窗口z-order(applyAlwaysOnTop)与信息栏
 // 顶置显示/切换统一走此入口。
 // (不改写 g_config.alwaysOnTop, 避免per-image值污染全局持久化)
@@ -268,7 +268,7 @@ bool imageAlwaysOnTop() {
   return g_config.alwaysOnTop;
 }
 
-// #8523: 按图片路径应用背景音乐播放(循环, 独立通道不显示音乐面板)。
+// 按图片路径应用背景音乐播放(循环, 独立通道不显示音乐面板)。
 // 调用点: showImage 媒体类型确定后(图片类内容才调用; 音乐模式封面切换
 // 不触发)。路径归一化后查imagePhysics“设置”覆盖。
 void applyImageBgmPlayback(const std::string &imgPath) {
@@ -306,7 +306,7 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbMaxStretch = cfg.sbMaxStretch;
   sbIterations = cfg.sbIterations;
   sbCollisionIterations = cfg.sbCollisionIterations;
-  // 鍏ㄥ浘甯冩枡
+  // 全图布料
   sbClothMeshDivisions = cfg.sbClothMeshDivisions;
   sbClothMass = cfg.sbClothMass;
   sbClothDamping = cfg.sbClothDamping;
@@ -315,8 +315,8 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbClothDragInfluence = cfg.sbClothDragInfluence;
   sbClothInitialImpulse = cfg.sbClothInitialImpulse;
   sbClothMaxStretch = cfg.sbClothMaxStretch;
-  // 澹版氮 (浠庡叏灞€閰嶇疆蹇収)
-  airwaveActive = false; // 蹇収鏃朵笉婵€娲籶er-image瑕嗙洊
+  // 声浪 (从全局配置快照)
+  airwaveActive = false; // 快照时不激活per-image覆盖
   airwaveVolume = cfg.airwaveVolume;
   airwaveDuration = cfg.airwaveDuration;
   airwaveWavelength = cfg.airwaveWavelength;
@@ -327,7 +327,7 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   airwaveDirection = cfg.airwaveDirection;
   airwaveAeroDirection = cfg.airwaveAeroDirection;
   airwaveSoundField = cfg.airwaveSoundField;
-  // 寰
+  // 微风
   windIntervalMin = cfg.windIntervalMin;
   windIntervalMax = cfg.windIntervalMax;
   windForceMin = cfg.windForceMin;
@@ -352,7 +352,7 @@ void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
   cfg.sbMaxStretch = sbMaxStretch;
   cfg.sbIterations = sbIterations;
   cfg.sbCollisionIterations = sbCollisionIterations;
-  // 鍏ㄥ浘甯冩枡
+  // 全图布料
   cfg.sbClothMeshDivisions = sbClothMeshDivisions;
   cfg.sbClothMass = sbClothMass;
   cfg.sbClothDamping = sbClothDamping;
@@ -361,7 +361,7 @@ void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
   cfg.sbClothDragInfluence = sbClothDragInfluence;
   cfg.sbClothInitialImpulse = sbClothInitialImpulse;
   cfg.sbClothMaxStretch = sbClothMaxStretch;
-  // 寰
+  // 微风
   cfg.windIntervalMin = windIntervalMin;
   cfg.windIntervalMax = windIntervalMax;
   cfg.windForceMin = windForceMin;
@@ -373,7 +373,7 @@ void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
 }
 
 void PhysicsParams::applyAirwaveToConfig(FccConfig &cfg) const {
-  // 澹版氮
+  // 声浪
   cfg.airwaveVolume = airwaveVolume;
   cfg.airwaveDuration = airwaveDuration;
   cfg.airwaveWavelength = airwaveWavelength;
@@ -399,13 +399,13 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
         awIdleMult = airwaveIdleMult, awDirection = airwaveDirection,
         awAeroDirection = airwaveAeroDirection;
   bool awSoundField = airwaveSoundField;
-  // #8523: 设置覆盖(阴影/背景音乐/隐藏/顶置)是独立数据, 不随物理字段重置
+  // 设置覆盖(阴影/背景音乐/隐藏/顶置)是独立数据, 不随物理字段重置
   bool setAct = settingsActive;
   bool setShadow = shadow;
   std::string setBgmPath = bgmPath;
   int setBgmVol = bgmVolume;
-  bool setHidden = hidden;   // #1881
-  bool setTopmost = topmost; // #1881
+  bool setHidden = hidden;
+  bool setTopmost = topmost;
   *this = src;
   airwaveActive = awActive;
   airwaveVolume = awVolume;
@@ -422,8 +422,8 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
   shadow = setShadow;
   bgmPath = std::move(setBgmPath);
   bgmVolume = setBgmVol;
-  hidden = setHidden;       // #1881
-  topmost = setTopmost;     // #1881
+  hidden = setHidden;
+  topmost = setTopmost;
 }
 
 std::string PhysicsParams::toJsonString() const {
@@ -458,7 +458,7 @@ std::string PhysicsParams::toJsonString() const {
   j["windDirection"] = round6(windDirection);
   j["windWavelength"] = round6(windWavelength);
   j["windFrequency"] = round6(windFrequency);
-  // 澹版氮
+  // 声浪
   j["airwaveActive"] = airwaveActive;
   j["airwaveVolume"] = round6(airwaveVolume);
   j["airwaveDuration"] = round6(airwaveDuration);
@@ -470,7 +470,7 @@ std::string PhysicsParams::toJsonString() const {
   j["airwaveDirection"] = round6(airwaveDirection);
   j["airwaveAeroDirection"] = round6(airwaveAeroDirection);
   j["airwaveSoundField"] = airwaveSoundField;
-  // #8523: 设置(阴影/背景音乐) + #1881(隐藏/顶置)
+  // 设置(阴影/背景音乐) + 隐藏/顶置
   j["settingsActive"] = settingsActive;
   j["shadow"] = shadow;
   j["bgmPath"] = bgmPath;
@@ -526,7 +526,7 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   windDirection = getF("windDirection", windDirection);
   windWavelength = getF("windWavelength", windWavelength);
   windFrequency = getF("windFrequency", windFrequency);
-  // 澹版氮
+  // 声浪
   airwaveActive = j.contains("airwaveActive") ? j["airwaveActive"].get<bool>() : false;
   airwaveVolume = getF("airwaveVolume", airwaveVolume);
   airwaveDuration = getF("airwaveDuration", airwaveDuration);
@@ -538,7 +538,7 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   airwaveDirection = getF("airwaveDirection", airwaveDirection);
   airwaveAeroDirection = getF("airwaveAeroDirection", airwaveAeroDirection);
   airwaveSoundField = j.value("airwaveSoundField", airwaveSoundField);
-  // #8523: 设置(阴影/背景音乐) + #1881(隐藏/顶置)
+  // 设置(阴影/背景音乐) + 隐藏/顶置
   settingsActive = j.value("settingsActive", settingsActive);
   shadow = j.value("shadow", shadow);
   bgmPath = j.value("bgmPath", bgmPath);
@@ -549,7 +549,7 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
 }
 
 // ============================================================================
-// OverlayState 鏂规硶
+// OverlayState 方法
 // ============================================================================
 
 void OverlayState::setCurrentImage(const std::string &path) {
@@ -560,25 +560,25 @@ void OverlayState::setCurrentImage(const std::string &path) {
     if (c == '\\')
       c = '/';
   if (currentImage != normPath) {
-    // 鍒囨崲鍓? 濡傛灉褰撳墠鍥剧墖鏃犱笓鏈夌墿鐞嗗弬鏁帮紝g_config浠ｈ〃鍏ㄥ眬鍊尖啋鏇存柊榛樿鍊煎揩鐓?
-    // 杩欐牱鐢ㄦ埛鍦ㄨ缃潰鏉夸慨鏀圭殑鍏ㄥ眬鍙傛暟涓嶄細鍥犲垏鎹㈠浘鐗囪€屼涪澶?
+    // 切换前 如果当前图片无专有物理参数，g_config代表全局值→更新默认值快照
+    // 这样用户在设置面板修改的全局参数不会因切换图片而丢失
     if (!currentImage.empty()) {
       auto prevPit = imagePhysics.find(currentImage);
       bool prevHasPhysics = (prevPit != imagePhysics.end() && prevPit->second.active);
       bool prevHasAirwave = (prevPit != imagePhysics.end() && prevPit->second.airwaveActive);
-      // 鍙湁褰撳綋鍓嶅浘鐗囨棦鏃犵墿鐞嗗弬鏁拌鐩栦篃鏃犲０娴弬鏁拌鐩栨椂锛?
-      // g_config浠ｈ〃鍏ㄥ眬鍊尖啋鏇存柊榛樿鍊煎揩鐓?
+      // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖时，
+      // g_config代表全局值→更新默认值快照
       if (!prevHasPhysics && !prevHasAirwave) {
-        // idleMult=0鍙兘鏄敱绾挎/姘存尝/绮掑瓙鍥剧墖鑷姩璁剧疆鐨?闈炵敤鎴烽€夋嫨, #7965闈?
-        // 闊充箰妯″紡榛樿涔熸槸0), 蹇収鐢ㄤ复鏃跺壇鏈? 涓嶆薄鏌揼_config
+        // idleMult=0可能是由线框/水波/粒子等图片自动设置的(非用户选择, 非
+        // 音乐模式默认也是0), 快照用临时副本, 不污染g_config
         bool prevHadCurves = hasSoftbodyCurves(currentCurves());
         bool prevHadRipple = hasWaterRippleEffect();
         bool prevHadParticles = hasActiveParticleEffect();
         ensurePhysicsDefaults();
         if (prevHadCurves || prevHadRipple || prevHadParticles) {
           FccConfig tmp = g_config;
-          // #7965: 蹇収鎭㈠鐢ㄩ粯璁ゅ€间笌鑷姩閫昏緫涓€鑷? 闊充箰1 / 闈為煶涔?
-          // (闊充箰鍒ゅ畾鍚喎鍚姩鍏滃簳: 鎸夊綋鍓嶅姞杞芥枃浠舵墿灞曞悕)
+          // 快照恢复用默认值与自动逻辑一致: 音乐1 / 非音乐
+          // (音乐判定同冷启动兜底: 按当前加载文件扩展名)
           tmp.airwaveIdleMult = (g_viewer.isMusic ||
                                  ImageList::isMusicFile(fs::path(currentImage)))
                                     ? 1.0f : 0.0f;
@@ -590,60 +590,60 @@ void OverlayState::setCurrentImage(const std::string &path) {
       }
     }
     currentImage = normPath;
-    load(normPath); // load() 浼氭仮澶?undoStack/redoStack + physics
-    // 搴旂敤鏈浘鐗╃悊鍙傛暟瑕嗙洊 (鎴栨仮澶嶅叏灞€榛樿鍊?
+    load(normPath); // load() 会恢?undoStack/redoStack + physics
+    // 应用本图片物理参数覆盖 (或恢复全局默认值)
     ensurePhysicsDefaults();
     auto pit = imagePhysics.find(normPath);
     if (pit != imagePhysics.end() && pit->second.active) {
-      // 鐗╃悊鍙傛暟 + 澹版氮鍙傛暟閮戒粠per-image瑕嗙洊
+      // 物理参数 + 声浪参数都从per-image覆盖
       pit->second.applyToConfig(g_config);
     } else if (pit != imagePhysics.end() && pit->second.airwaveActive) {
-      // 鏃犵墿鐞嗚鐩栦絾鏈夊０娴鐩? 鎭㈠鍏ㄥ眬鐗╃悊榛樿鍊?浠呯墿鐞?寰瀛楁),
-      // 澹版氮鍙傛暟鍏ㄩ儴浠巔er-image瑕嗙洊(鍚玜irwaveSoundField, 鍘熸墜鍐欓仐婕?
+      // 无物理覆盖但有声浪覆盖: 恢复全局物理默认值(仅物理/微风字段),
+      // 声浪参数全部从per-image覆盖(含airwaveSoundField, 修复历史遗漏)
       s_physicsDefaults.applyPhysicsToConfig(g_config);
       pit->second.applyAirwaveToConfig(g_config);
     } else {
       s_physicsDefaults.applyToConfig(g_config);
     }
 
-    // 鍏ㄥ浘姘斿姩(idleMult)鑷姩榛樿閫昏緫 (#1673/#7882/#1676, #7965):
-    // 褰撳墠鍥剧墖鏈夋煍浣撶嚎妗?鎴?姘存尝鐗规晥 鎴?婵€娲荤矑瀛愭晥鏋?+ 鏃犳寔涔呭寲澹版氮璁剧疆 鈫?idleMult=0
-    //   (绾挎: 鍏ㄥ浘甯冩枡浼氬共鎵版煍浣? 姘存尝: 鍏ㄥ浘甯冩枡鎵板姩涓庢按娉㈡姌灏勫啿绐?
-    //    绮掑瓙: 绮掑瓙宸叉湁鑷韩椋庡姏妯″瀷, 鍏ㄥ浘甯冩枡姘斿姩涓庣矑瀛愭晥鏋滃彔鍔犳槗杩囨洕)
-    // 闈為煶涔愭ā寮?+ 鏃犵嚎妗?姘存尝/绮掑瓙 + 鏃犳寔涔呭寲澹版氮璁剧疆 鈫?idleMult=0 (#7965:
-    //   鍏ㄥ浘姘斿姩榛樿鍏抽棴, 鐢ㄦ埛鍙湪澹版氮闈㈡澘鎵嬪姩寮€鍚苟鎸佷箙鍖?
-    // 闊充箰妯″紡 + 鏃犵壒鏁?鈫?idleMult=1 (闊充箰妯″紡鍏ㄥ浘姘斿姩涓洪粯璁や綋楠?
-    // 鐢ㄦ埛鍙€氳繃澹版氮闈㈡澘淇敼idleMult骞舵寔涔呭寲(姝ゆ椂airwaveActive=true)
+    // 全图气动(idleMult)自动默认逻辑:
+    // 当前图片有柔体线框 或 水波特效 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0
+    //   (线框: 全图布料会干扰柔体; 水波: 全图布料扰动与水波折射冲突;
+    //    粒子: 粒子已有自身风力模型, 全图布料气动与粒子效果叠加易过曝)
+    // 非音乐模式 + 无线框/水波/粒子 + 无持久化声浪设置 → idleMult=0
+    //   (全图气动默认关闭, 用户可在声浪面板手动开启并持久化)
+    // 音乐模式 + 无特效 → idleMult=1 (音乐模式全图气动为默认体验,
+    // 用户可通过声浪面板修改idleMult并持久化(此时airwaveActive=true)
     bool hasCurves = hasSoftbodyCurves(currentCurves());
     bool hasRipple = hasWaterRippleEffect();
     bool hasParticles = hasActiveParticleEffect();
-    // #1694: 鏍戞灄/鑽夊湴鎽嗗姩涔熸槸澹版氮娑堣垂鏂?澹版氮椹卞姩鎽嗗姩闃甸) 鈫?idleMult=0
+    // 树林/草地摆动也是声浪消费者(声浪驱动摆动阵风) → idleMult=0
     bool hasSway = hasWindSwayCurves();
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
-    // #7965: 闊充箰妯″紡鍒ゅ畾浼樺厛鐢?g_viewer.isMusic; 鍐峰惎鍔?showImage L540鍏堜簬
-    // v.isMusic缃綅)鏃跺皻鏈疆浣? 閫€鍖栦负鎸夊綋鍓嶅姞杞芥枃浠舵墿灞曞悕鍒ゅ畾(isMusicFile)銆?
-    // 瑙嗛妯″紡鍦ㄦ湰鍑芥暟璋冪敤鏃跺悓鏍锋湭缃綅, 浣嗚棰戦粯璁?=闈為煶涔愰粯璁? 鍒ゅ畾缁撴灉涓€鑷淬€?
+    // 音乐模式判定优先用 g_viewer.isMusic; 冷启动 showImage L540先于
+    // v.isMusic置位时尚未置位, 退化为按当前加载文件扩展名判定(isMusicFile)。
+    // 视频模式在本函数调用时同样未置位, 但视频默认=非音乐默认, 判定结果一致。
     bool isMusicFileMode = g_viewer.isMusic
                                ? true
                                : ImageList::isMusicFile(fs::path(normPath));
     if (hasAirwaveOverride) {
-      // idleMult宸插湪涓婇潰浠巔er-image瑕嗙洊涓缃?
+      // idleMult已在上面从per-image覆盖中设置
     } else if (hasCurves || hasRipple || hasParticles || hasSway) {
       g_config.airwaveIdleMult = 0.0f;
     } else {
-      // #7965: 闈為煶涔愭ā寮忛粯璁?(鍏ㄥ浘姘斿姩鍏抽棴), 闊充箰妯″紡榛樿1
+      // 非音乐模式默认0(全图气动关闭), 音乐模式默认1
       g_config.airwaveIdleMult = isMusicFileMode ? 1.0f : 0.0f;
     }
-    // #1673 璇婃柇鎺㈤拡(浠?-debug/--log绛夋棩蹇楁ā寮?: 鍒囧浘榛樿鍊奸摼璺?
-    dbgPrint("[澹版氮#1673] 鍒囧浘榛樿: img='%s' curves=%d ripple=%d particles=%d "
+    // 诊断探针(以-debug/--log等日志模式): 切图默认值链路
+    dbgPrint("[声浪#1673] 切图默认: img='%s' curves=%d ripple=%d particles=%d "
              "sway=%d airwaveOverride=%d 鈫?idleMult=%.2f\n",
              normPath.c_str(), (int)hasCurves, (int)hasRipple,
              (int)hasParticles, (int)hasSway, (int)hasAirwaveOverride,
              g_config.airwaveIdleMult);
 
-    // 绮掑瓙璁剧疆: 鑷姩鍔犺浇璇ュ獟浣撶粦瀹氱殑绮掑瓙鏁堟灉鍒楄〃 (涓嶈嚜鍔ㄦ墦寮€闈㈡澘)
-    // 鏃犻厤缃椂蹇呴』 applySettingsList({}) 娓呮帀涓婁竴寮犲浘鐨勫彂灏勫櫒
-    // (浠?setActive(false) 浼氭畫鐣欐按娉㈢瓑 emitter 鈫?鍒囧浘鍚庢按娉笉閲嶇疆)
+    // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
+    // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器
+    // (因 setActive(false) 会残留水波等 emitter → 切图后水波不重置)
     if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
       if (partIt != imageParticles.end() && !partIt->second.empty()) {
@@ -657,7 +657,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
       if (partIt != imageParticles.end() && !partIt->second.empty())
         g_viewer.requestParticleInit = true;
     }
-    // #8523: 背景音乐触发在 showImage 媒体类型确定后统一处理
+    // 背景音乐触发在 showImage 媒体类型确定后统一处理
     // (applyImageBgmPlayback) — 此处不能判定新媒体类型(视频/音乐需停止,
     // isMusic此时仍是旧媒体状态)。
   }
@@ -669,7 +669,7 @@ bool OverlayState::addCurveFromFreehand(
   if (normalizedPoints.size() < 3)
     return false;
   std::vector<ImVec2> anchors;
-  // #8262 (wind directive): 复杂曲线(曲率拐点>3)精确拟合分支 — 在图像像素
+  // 复杂曲线(曲率拐点>3)精确拟合分支 — 在图像像素
   // 空间(等距度量)做复杂度分析与拟合, 免疫非等比显示缩放造成的曲率失真。
   // 不限制控制点数量(硬上限 kWireframeMaxAnchors), 精确匹配+最少控制点。
   if (dispW > 0.0f && dispH > 0.0f) {
@@ -679,7 +679,7 @@ bool OverlayState::addCurveFromFreehand(
       pathPx.push_back({p.x * dispW, p.y * dispH});
     if (curveInflectionCount(pathPx) > kFreehandInflectionComplex) {
       // eps = 2×渲染偏差目标: CR插值偏差≈相邻锚点弦高的1/4, 2×弦高预算
-      // 保证渲染偏差≈precisionPx (#1741 同源补偿系数)
+      // 保证渲染偏差≈precisionPx (同源补偿系数)
       anchors = fitFreehandAnchorsPrecise(
           pathPx, 2.0f * std::max(precisionPx, 0.1f));
       for (auto &a : anchors) {
@@ -688,7 +688,7 @@ bool OverlayState::addCurveFromFreehand(
       }
     }
   }
-  // 简单曲线(拐点≤3)/未知显示尺寸/精确拟合失败: 原逻辑 numAnchors 均匀采样
+  // 简单曲线(拐点≤3)/未知显示尺寸/精确拟合失败: numAnchors 均匀采样
   if (anchors.empty())
     anchors = fitAnchors(normalizedPoints, numAnchors);
   if (anchors.size() >= 3) {
@@ -707,7 +707,7 @@ void OverlayState::deleteCurrentCurves() {
     pushUndo();
     curves.clear();
     save(currentImage);
-    // 鍒犻櫎鍚按闈㈢嚎妗嗘椂娓呴櫎鑷姩姘存尝绮掑瓙
+    // 删除所有水面线框时清除自动水波粒子
     if (hadWater && particles::g_particleUI)
       particles::g_particleUI->clearWaterRippleParticles();
   }
@@ -716,7 +716,7 @@ void OverlayState::deleteCurrentCurves() {
 void OverlayState::deleteCurve(int curveIdx) {
   auto &curves = currentCurves();
   if (curveIdx >= 0 && curveIdx < (int)curves.size()) {
-    // 浠呭綋鍒犳帀鐨勬槸姘撮潰绾挎銆佷笖鍒犲悗宸叉棤鍏朵綑姘撮潰鏃舵竻闄ゆ按娉㈢矑瀛?
+    // 仅当删掉的是水面线框、且删后已无其余水面时清除水波粒子
     const bool wasWater =
         curves[curveIdx].objectKind == ObjectKind::Water &&
         curves[curveIdx].anchors.size() >= 3;
@@ -735,12 +735,12 @@ bool OverlayState::deleteControlPoint(int curveIdx, int anchorIdx) {
   auto &anchors = curves[curveIdx].anchors;
   if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
     return false;
-  // 鐭╁舰绾挎: 4瑙掑浐瀹? 涓嶅彲鍒犻櫎鎺у埗鐐?(鍒犻櫎浼氱牬鍧忕煩褰㈠舰鐘?
+  // 矩形线框: 4角固定, 不可删除控制点(删除会破坏矩形形状)
   if (curves[curveIdx].isRect)
     return false;
-  // 闂悎鏇茬嚎鑷冲皯淇濈暀3涓敋鐐?
+  // 闭合曲线至少保留3个锚点
   if (anchors.size() <= 3) {
-    // 閿氱偣涓嶈冻浠ユ瀯鎴愰棴鍚堟洸绾?鈫?鐩存帴鍒犻櫎鏁存潯鏇茬嚎
+    // 锚点不足以构成闭合曲?鈫?直接删除整条曲线
     deleteCurve(curveIdx);
     return true;
   }
@@ -757,14 +757,14 @@ bool OverlayState::duplicateControlPoint(int curveIdx, int anchorIdx) {
   auto &anchors = curves[curveIdx].anchors;
   if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
     return false;
-  // 鐭╁舰绾挎: 4瑙掑浐瀹? 涓嶅彲娣诲姞鎺у埗鐐?(娣诲姞浼氱牬鍧忕煩褰㈠舰鐘?
+  // 矩形线框: 4角固定, 不可添加控制点(添加会破坏矩形形状)
   if (curves[curveIdx].isRect)
     return false;
   pushUndo();
-  // 澶嶅埗閿氱偣骞舵彃鍏ュ埌鍏跺悗鏂癸紙涓庡師鐐圭◢鏈夊亸绉伙紝鏂逛究鐢ㄦ埛鎷栧姩鍖哄垎锛?
+  // 复制锚点并插入到其后方（与原点稍有偏移，方便用户拖动区分?
   ImVec2 src = anchors[anchorIdx];
   ImVec2 next = anchors[(anchorIdx + 1) % (int)anchors.size()];
-  // 鍋忕Щ锛氬悜褰撳墠閿氱偣涓庝笅涓€閿氱偣杩炵嚎涓偣鏂瑰悜绉诲姩涓€灏忔璺濈
+  // 偏移: 向当前锚点与下一锚点连线中点方向移动一小段距离
   ImVec2 offset((next.x - src.x) * 0.15f, (next.y - src.y) * 0.15f);
   ImVec2 dup(src.x + offset.x, src.y + offset.y);
   anchors.insert(anchors.begin() + anchorIdx + 1, dup);
@@ -777,12 +777,12 @@ bool OverlayState::duplicateControlPoint(int curveIdx, int anchorIdx) {
 // ============================================================================
 
 void OverlayState::pushUndo() {
-  // 缂栬緫鍣ㄦā寮? 缁熶竴鍘嗗彶鐢?editor::HistoryManager 绠＄悊, 涓嶈蛋鏃х殑undoStack
+  // 编辑器模式: 统一历史由 editor::HistoryManager 管理, 不走 undoStack
   if (activeCurveOverride)
     return;
   if (currentImage.empty())
     return;
-  // #1818: 先把粒子持久化变更(若有)入栈, 再入本编辑快照 — 保证混合时间线
+  // 先把粒子持久化变更(若有)入栈, 再入本编辑快照 — 保证混合时间线
   // 顺序正确: 撤销时先回退线框编辑, 再回退未入栈的粒子编辑
   observeParticlesForUndo();
   OverlaySnapshot snap;
@@ -799,7 +799,7 @@ void OverlayState::pushUndo() {
 }
 
 bool OverlayState::popUndo() {
-  // 缂栬緫鍣ㄦā寮忔病鏈塸ush杩? 鏃犳爤鍙脊
+  // 编辑器模式没有push过 → 无栈可弹
   if (activeCurveOverride || undoStack.empty())
     return false;
   undoStack.pop_back();
@@ -809,7 +809,7 @@ bool OverlayState::popUndo() {
 bool OverlayState::undo() {
   dbgPrint("[Undo#1818] undo()调用: undo栈=%zu redo栈=%zu\n", undoStack.size(),
            redoStack.size());
-  // #1818: 未入栈的粒子持久化变更先入栈 (可能与栈空判断交互, 必须先observe)
+  // 未入栈的粒子持久化变更先入栈 (可能与栈空判断交互, 必须先observe)
   observeParticlesForUndo();
   if (undoStack.empty())
     return false;
@@ -839,7 +839,7 @@ bool OverlayState::undo() {
 }
 
 bool OverlayState::redo() {
-  // #1818: 未入栈的粒子持久化变更先入栈 (observe可能清空redoStack → 恰当:
+  // 未入栈的粒子持久化变更先入栈 (observe可能清空redoStack → 恰当:
   // 新动作作废重做历史, 本次redo自然失败)
   observeParticlesForUndo();
   if (redoStack.empty())
@@ -868,7 +868,7 @@ bool OverlayState::redo() {
 }
 
 // ============================================================================
-// #1818 粒子编辑撤销 (以持久化数据为基准, 与线框编辑混合时间线)
+// 粒子编辑撤销 (以持久化数据为基准, 与线框编辑混合时间线)
 // ============================================================================
 
 void OverlayState::syncUndoObservedParticles() {
@@ -950,11 +950,11 @@ void OverlayState::restoreParticlesForUndo(
 }
 
 // ============================================================================
-// 澶嶅埗/绮樿创/鍓垏
+// 复制/粘贴/剪切
 // ============================================================================
 
 void OverlayState::copyCurves() {
-  // 鏈夋偓鍋滄洸绾?鈫?澶嶅埗璇ユ洸绾匡紱鍚﹀垯澶嶅埗鍏ㄩ儴
+  // 有悬停曲?鈫?复制该曲线；否则复制全部
   if (hoverCurveIdx >= 0 && hoverCurveIdx < (int)currentCurves().size()) {
     clipboard.clear();
     clipboard.push_back(currentCurves()[hoverCurveIdx]);
@@ -967,7 +967,7 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
   if (clipboard.empty())
     return false;
 
-  // 璁＄畻 clipboard 涓墍鏈夋洸绾块敋鐐圭殑鏁翠綋涓績
+  // 计算 clipboard 中所有曲线锚点的整体中心
   ImVec2 center(0, 0);
   int count = 0;
   for (const auto &c : clipboard)
@@ -981,7 +981,7 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
     center.y /= count;
   }
 
-  // 鍋忕Щ閲?= 榧犳爣浣嶇疆 - 鍓创鏉夸腑蹇?
+  // 偏移量 = 鼠标位置 - 粘贴板中心
   ImVec2 offset(mouseNorm.x - center.x, mouseNorm.y - center.y);
 
   pushUndo();
@@ -990,8 +990,8 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
     nc.anchors.reserve(c.anchors.size());
     for (const auto &a : c.anchors)
       nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
-    nc.isRect = c.isRect; // 澶嶅埗鐭╁舰绾挎鏍囧織
-    nc.physics = c.physics; // 澶嶅埗绾挎鐙珛鐗╃悊鍙傛暟
+    nc.isRect = c.isRect; // 复制矩形线框标志
+    nc.physics = c.physics; // 复制线框独立物理参数
     nc.objectKind = c.objectKind;
     currentCurves().push_back(std::move(nc));
   }
@@ -1014,40 +1014,38 @@ void OverlayState::cutCurves() {
   save(currentImage);
 }
 // ============================================================================
-// JSON 鎸佷箙鍖?(.fcc.json) 鈥?浣跨敤 nlohmann/json
+// JSON 持久?(.fcc.json) 鈥?使用 nlohmann/json
 // ============================================================================
 
-// (using json = nlohmann::json; 宸插湪鍓嶉潰澹版槑)
+// (using json = nlohmann::json; 已在前面声明)
 
-// 灏?float 鍥涜垗浜斿叆鍒?浣嶅皬鏁帮紙浠ouble绮惧害杩愮畻锛夛紝鐢ㄤ簬绱у噾JSON搴忓垪鍖?
-// 鍑忓皬鍏冩暟鎹綋绉? 鎻愰珮璇诲啓鏁堢巼
+// 将 float 四舍五入到6位小数（以double精度运算），用于紧凑JSON序列化
+// 减小元数据体积 提高读写效率
 static double round6(float v) {
   return std::round((double)v * 1e6) / 1e6;
 }
 
-// 缁熶竴鐨?ParticleSettings JSON 瑙ｆ瀽 (鎵€鏈夊湴鏂瑰叡鐢ㄥ悓涓€涓? 閬垮厤榛樿鍊间笉涓€鑷?
-// 榛樿鍊兼潵鑷?ParticleSettings 缁撴瀯浣撳畾涔?
+// 统一的ParticleSettings JSON 解析 (所有地方共用同一个, 避免默认值不一致
+// 默认值来自ParticleSettings 结构体定义
 static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj) {
-    // #1762R20: 值初始化{}压栈残留padding — ParticleSettings含5个bool后各
-    // 3字节padding为栈垃圾(实测每帧变化), 零初始化防御性清零
+    // 值初始化{}压栈残留padding — ParticleSettings含5个bool后各
+    // 3字节padding为栈垃圾(每帧变化), 零初始化防御性清零
     particles::ParticleSettings ps{}; // 使用结构体默认值
     ps.active        = pj.value("active", ps.active);
     ps.preset        = pj.value("preset", ps.preset);
     ps.particleCount = pj.value("count", ps.particleCount);
     ps.windStrength  = pj.value("windStrength", ps.windStrength);
-    // #1686i: 寮€鍙戦樁娈典笉鍏煎鏃ф椂閽熸。, 鐩存帴璇昏搴?~360掳(0=涓?椤烘椂閽?
+    // 方向直接读角度0~360°(0=上, 顺时针)
     ps.windDirection = pj.value("windDirection", ps.windDirection);
     ps.turbulence    = pj.value("turbulence", ps.turbulence);
     ps.scope         = pj.value("scope", ps.scope);
     ps.selectedType  = pj.value("selectedType", ps.selectedType);
     {
-      // #1873R8(风主#8774): 动态类型(扩展注册)按名解析 — 数字id与会话注册
+      // 动态类型(扩展注册)按名解析 — 数字id与会话注册
       // 序耦合(扩展缺席/注册顺序变化即悬空), 名字跨会话稳定:
       //   名字可解析 → selectedType=当前会话id(注册序无关);
       //   名字未注册(冷启动sidecar解析早于扩展lua注册) → 保留active/名字/
-      //     id原样 — register_type注册成功时按名扫描复活+重建当前媒体发射器
-      //     (旧版此处烘焙active=false: 重存即永久失活, 且冷启动无"重开图"
-      //     动作=扩展在场也永无发射器);
+      //     id原样 — register_type注册成功时按名扫描复活+重建当前媒体发射器;
       //   无名/空名旧档+动态id未注册 → 同样休眠(仅存数字id无从解析)。
       // 创建侧防御见createCustomEmitter(未注册动态类型跳过建发射器)。
       std::string tn = pj.value("selectedTypeName", std::string());
@@ -1066,7 +1064,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     }
     ps.paramTexIdx   = pj.value("paramTexIdx", ps.paramTexIdx);
     ps.paramMeshIdx  = pj.value("paramMeshIdx", ps.paramMeshIdx);
-    ps.paramGravity  = 9.8f;  // 鍥哄畾甯搁噺
+    ps.paramGravity  = 9.8f;  // 固定常量
     ps.paramWindFactor = pj.value("paramWindFactor", ps.paramWindFactor);
     ps.paramSize     = pj.value("paramSize", ps.paramSize);
     ps.paramLife     = pj.value("paramLife", ps.paramLife);
@@ -1084,7 +1082,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
-    ps.emitRadius    = std::clamp(pj.value("emitRadius", ps.emitRadius), 0.0f, 1.0f); // #1696
+    ps.emitRadius    = std::clamp(pj.value("emitRadius", ps.emitRadius), 0.0f, 1.0f);
     ps.vfxA          = pj.value("vfxA", ps.vfxA);
     ps.vfxB          = pj.value("vfxB", ps.vfxB);
     ps.vfxC          = pj.value("vfxC", ps.vfxC);
@@ -1097,9 +1095,9 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.fwSfxVolume   = pj.value("fwSfxVolume", ps.fwSfxVolume);
     ps.fwMaxRandomKinds = std::clamp(pj.value("fwMaxRandomKinds", ps.fwMaxRandomKinds), 1, 10);
     ps.viewAngle     = pj.value("viewAngle", ps.viewAngle);
-    // v38: 鑷畾涔夐鑹?
+    // v38: 自定义颜色
     ps.useCustomColor = pj.value("useCustomColor", ps.useCustomColor);
-    // v37: 鍚勫悜寮傛€?(鏃у瓨妗ey涓篺resnel*, 鍏煎璇诲彇)
+    // v37: 各向异性 (旧存档key为fresnel*, 兼容读取)
     ps.anisoMode   = pj.value("anisoMode",
                      pj.value("fresnelMode", ps.anisoMode));
     ps.anisoR      = pj.value("anisoR",
@@ -1110,16 +1108,16 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
                      pj.value("fresnelB", ps.anisoB));
     ps.anisoStrength = pj.value("anisoStrength",
                        pj.value("fresnelStrength", ps.anisoStrength));
-    // 娉曠嚎璐村浘
+    // 法线贴图
     ps.normalMapEnabled = pj.value("normalMapEnabled", ps.normalMapEnabled);
     ps.normalStrength = pj.value("normalStrength", ps.normalStrength);
-    // v40: 鍏叡鏂瑰悜鍏夌収
+    // v40: 公共方向光照
     ps.lightDirRoll  = pj.value("lightDirRoll", ps.lightDirRoll);
     ps.lightDirPitch = pj.value("lightDirPitch", ps.lightDirPitch);
     ps.lightDirStr   = pj.value("lightDirStr", ps.lightDirStr);
     ps.envAmbientCoef = pj.value("envAmbientCoef", ps.envAmbientCoef);
     ps.stardustEnabled = pj.value("stardustEnabled", ps.stardustEnabled);
-    // #1962: 模型自选数量列表(旧档无字段=随机模式; 负值钳0/长度截断到容量)
+    // 模型自选数量列表(旧档无字段=随机模式; 负值钳0/长度截断到容量)
     if (pj.contains("variantCounts") && pj["variantCounts"].is_array()) {
       const auto &vcArr = pj["variantCounts"];
       int n = (int)vcArr.size();
@@ -1135,19 +1133,19 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     return ps;
 }
 
-// 鎻愬彇鐩綍璺緞锛堜笉鍚枃浠跺悕锛?
+// 提取目录路径（不包含文件名）
 static std::string getDir(const std::string &path) {
   size_t pos = path.find_last_of("\\/");
   return (pos != std::string::npos) ? path.substr(0, pos) : "";
 }
 
-// 鎻愬彇鏂囦欢鍚?
+// 提取文件?
 static std::string getFilename(const std::string &path) {
   size_t pos = path.find_last_of("\\/");
   return (pos != std::string::npos) ? path.substr(pos + 1) : path;
 }
 
-// 鏋勯€犳柊鏍煎紡鎷嗗垎璺緞: {dir}/.fcc_cache/{filename}.fcc.json
+// 构造新格式拆分路径: {dir}/.fcc_cache/{filename}.fcc.json
 static std::string getFccCacheJsonPath(const std::string &imagePath) {
   std::string dir = getDir(imagePath);
   std::string fname = getFilename(imagePath);
@@ -1155,13 +1153,13 @@ static std::string getFccCacheJsonPath(const std::string &imagePath) {
   return cacheDir + "/" + fname + ".fcc.json";
 }
 
-// 鏋勯€犳棫鐗?fcc.json 鐩綍涓嬬殑 .fcc_cache 璺緞锛堢敤浜庣洰褰曢亶鍘嗭級
+// 构造 fcc.json 所在目录下的 .fcc_cache 路径（用于目录遍历）
 static std::string getFccCacheDir(const std::string &imagePath) {
   std::string dir = getDir(imagePath);
   return dir.empty() ? ".fcc_cache" : (dir + "/.fcc_cache");
 }
 
-// Windows UTF-8 璺緞杈呭姪: 鎵撳紑 ifstream
+// Windows UTF-8 路径辅助: 打开 ifstream
 static std::ifstream openUtf8Ifstream(const std::string &path) {
 #ifdef _WIN32
   int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
@@ -1175,7 +1173,7 @@ static std::ifstream openUtf8Ifstream(const std::string &path) {
 #endif
 }
 
-// Windows UTF-8 璺緞杈呭姪: 鎵撳紑 ofstream (鍏堟竻闄ら殣钘忓睘鎬?
+// Windows UTF-8 路径辅助: 打开 ofstream (先清除隐藏属性)
 static std::ofstream openUtf8Ofstream(const std::string &path) {
 #ifdef _WIN32
   int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
@@ -1190,11 +1188,11 @@ static std::ofstream openUtf8Ofstream(const std::string &path) {
 #endif
 }
 
-// fs::path 鈫?UTF-8 string锛氱敱 str_convert.h 鎻愪緵锛堜簨鍔?1631 Q2 鏀舵暃锛?
+// fs::path → UTF-8 string：由 str_convert.h 提供（事务1631 Q2 收敛）
 #include "str_convert.h"
 using namespace fcc;
 
-// 璁剧疆鏂囦欢闅愯棌灞炴€?(Windows)
+// 设置文件隐藏属?(Windows)
 static void setFileHidden(const std::string &path) {
 #ifdef _WIN32
   SetFileAttributesW(fs::path(fs::u8path(path)).wstring().c_str(),
@@ -1205,7 +1203,7 @@ static void setFileHidden(const std::string &path) {
 #endif
 }
 
-// 鑾峰彇褰撳墠 Unix 鏃堕棿鎴?(绉?
+// 获取当前 Unix 时间戳(秒)
 static json loadImageJsonObj(const std::string &imagePath);
 
 static int64_t getCurrentTimestamp() {
@@ -1214,8 +1212,8 @@ static int64_t getCurrentTimestamp() {
       .count();
 }
 
-// 浠庢媶鍒嗘枃浠惰鍙栨寚瀹氬浘鐗囩殑鏃堕棿鎴?
-// 鏃犳椂闂存埑瑙嗕负鑰佹暟鎹?(ts=0)
+// 从拆分文件读取指定图片的时间戳
+// 无时间戳视为老数?(ts=0)
 static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
   json jroot = loadImageJsonObj(imagePath);
   if (jroot.is_object() && jroot.contains("ts") && jroot["ts"].is_number())
@@ -1223,20 +1221,20 @@ static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
   return 0;
 }
 
-// 鎷嗗垎鏂囦欢鏄惁鍚鍥剧殑鐢ㄦ埛缂栬緫绾挎/鐗╃悊銆?
-// save() 鍙啓 json銆佷笉鏀瑰浘鐗囨枃浠?鈫?鑻?json 鏈?curves/physics, 蹇呴』浼樺厛浜?
-// 鍙兘杩囨湡鐨勬枃浠跺唴宓屽厓鏁版嵁 (鍚﹀垯姘撮潰 objectKind 绛夋敼鍔ㄥ姞杞藉悗涓㈠け)銆?
+// 拆分文件是否含该图的编辑线框/物理参数
+// save() 只写 json、不改图片文件 → 若 json 已有 curves/physics, 必须优先于
+// 可能过期的文件内嵌元数据 (否则水面 objectKind 等改动加载后丢失)。
 static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
   json jroot = loadImageJsonObj(imagePath);
   if (!jroot.is_object())
     return false;
   return jroot.contains("curves") || jroot.contains("physics") ||
          jroot.contains("undo") || jroot.contains("redo") ||
-         jroot.contains("settings") || // #8523: 设置(阴影/背景音乐)也是用户编辑
+         jroot.contains("settings") || // 设置(阴影/背景音乐)也是用户编辑
          jroot.contains("particles") || jroot.contains("particle");
 }
 
-// 搴忓垪鍖栨洸绾挎暟缁?
+// 序列化曲线数?
 static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
   json arr = json::array();
   for (const auto &c : curves) {
@@ -1244,12 +1242,12 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     for (const auto &a : c.anchors)
       anchors.push_back({round6(a.x), round6(a.y)});
     json cobj = {{"anchors", anchors}};
-    // 鐭╁舰绾挎鏍囧織
+    // 矩形线框标志
     if (c.isRect)
       cobj["isRect"] = true;
-    // 灞€閮ㄧ墿浣撳睘鎬?(榛樿甯冩枡涓嶅啓涔熷彲, 闈為粯璁ゆ墠鍐欎互淇濇寔鏃ф。绠€娲?鈥?缁熶竴鍐欏嚭渚夸簬缂栬緫)
+    // 局部物体属性 (默认布料不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
     cobj["objectKind"] = (int)c.objectKind;
-    // 绾挎鐙珛鐗╃悊鍙傛暟
+    // 线框独立物理参数
     if (c.physics.active) {
       json ph;
       ph["active"] = true;
@@ -1264,7 +1262,7 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
   return arr;
 }
 
-// 鍙嶅簭鍒楀寲鏇茬嚎鏁扮粍
+// 反序列化曲线数组
 static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
   std::vector<BezierCurve> curves;
   if (!j.is_array())
@@ -1278,17 +1276,17 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
               ImVec2(pt[0].get<float>(), pt[1].get<float>()));
       }
     }
-    // 鐭╁舰绾挎鏍囧織
+    // 矩形线框标志
     curve.isRect = cj.value("isRect", false);
-    // #1708: 鏃ф。4瑙抜sRect 鈫?姣忕洿瑙?鎺у埗鐐圭殑璐濆灏旂粨鏋?绮剧‘鐩磋, 绂佹姌绾?
+    // 旧档4角isRect → 每直角4控制点的贝塞尔结构(精确直角, 禁折线)
     if (curve.isRect && curve.anchors.size() == 4)
       curve.anchors = rectCornerBezierAnchors(curve.anchors);
-    // 灞€閮ㄧ墿浣撳睘鎬?
+    // 局部物体属?
     {
       int k = cj.value("objectKind", (int)kDefaultObjectKind);
       curve.objectKind = objectKindFromInt(k);
     }
-    // 绾挎鐙珛鐗╃悊鍙傛暟
+    // 线框独立物理参数
     if (cj.contains("physics") && cj["physics"].is_object()) {
       const auto &ph = cj["physics"];
       curve.physics.active = ph.value("active", false);
@@ -1305,7 +1303,7 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
   return curves;
 }
 
-// #1818: 粒子设置列表序列化 (持久化数据基准 — 撤销快照与imageParticles同源)
+// 粒子设置列表序列化 (持久化数据基准 — 撤销快照与imageParticles同源)
 static json
 particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
   json pArr = json::array();
@@ -1319,7 +1317,7 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
     p["turbulence"] = round6(ps.turbulence);
     p["scope"] = ps.scope;
     p["selectedType"] = ps.selectedType;
-    // #1873R8(风主#8774): 动态类型追加名字持久化 — 数字id与会话注册序耦合,
+    // 动态类型追加名字持久化 — 数字id与会话注册序耦合,
     // 名字跨会话稳定(读取端按名解析, 见parseParticleSettingsFromJson);
     // 扩展缺席时从备忘透传(resave不丢名, 重装后自动恢复)
     if (ps.selectedType >= (int)particles::ParticleType::Count) {
@@ -1350,7 +1348,7 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
     p["emitPositionMode"] = ps.emitPositionMode;
     p["emitPosX"] = round6(ps.emitPosX);
     p["emitPosY"] = round6(ps.emitPosY);
-    p["emitRadius"] = round6(ps.emitRadius); // #1696
+    p["emitRadius"] = round6(ps.emitRadius);
     p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
     p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
     p["fwSfxVolume"] = round6(ps.fwSfxVolume);
@@ -1365,7 +1363,7 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
     p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
     p["envAmbientCoef"] = round6(ps.envAmbientCoef);
     p["stardustEnabled"] = ps.stardustEnabled;
-    // #1962: 模型自选数量列表(仅非空时写; 全0=随机模式不写字段省空间)
+    // 模型自选数量列表(仅非空时写; 全0=随机模式不写字段省空间)
     if (ps.variantCountN > 0) {
       json vcArr = json::array();
       for (int i = 0; i < ps.variantCountN &&
@@ -1378,7 +1376,7 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
   return pArr;
 }
 
-// #1818: 粒子设置列表反序列化 ("particles"数组; 空数组/非数组返回空)
+// 粒子设置列表反序列化 ("particles"数组; 空数组/非数组返回空)
 static std::vector<particles::ParticleSettings>
 particlesListFromJson(const json &arr) {
   std::vector<particles::ParticleSettings> vec;
@@ -1390,8 +1388,8 @@ particlesListFromJson(const json &arr) {
   return vec;
 }
 
-// #1818: 撤销快照序列化 — 新格式=对象{curves,particles}; 旧版条目(仅曲线)
-// 保持纯曲线数组格式 (旧档fcc.json可读)
+// 撤销快照序列化 — 对象格式{curves,particles}; 无粒子时保持纯曲线数组
+// (兼容旧档fcc.json)
 static json snapshotToJsonObj(const OverlayState::OverlaySnapshot &snap) {
   if (!snap.hasParticles)
     return curvesToJsonObj(snap.curves);
@@ -1401,11 +1399,11 @@ static json snapshotToJsonObj(const OverlayState::OverlaySnapshot &snap) {
   return obj;
 }
 
-// #1818: 撤销快照反序列化 — 兼容旧格式(纯曲线数组)与新格式(对象{curves,particles})
+// 撤销快照反序列化 — 支持纯曲线数组与对象{curves,particles}两种格式
 static OverlayState::OverlaySnapshot snapshotFromJson(const json &snap) {
   OverlayState::OverlaySnapshot s;
   if (snap.is_array()) {
-    s.curves = curvesFromJsonObj(snap); // 旧版条目: 仅曲线
+    s.curves = curvesFromJsonObj(snap); // 纯曲线数组: 仅曲线
   } else if (snap.is_object()) {
     if (snap.contains("curves"))
       s.curves = curvesFromJsonObj(snap["curves"]);
@@ -1425,9 +1423,9 @@ static json historyToJsonObj(const std::vector<OverlayState::OverlaySnapshot> &h
   return arr;
 }
 
-// 杈呭姪: 涓哄崟寮犲浘鐗囨瀯寤?JSON 瀵硅薄 (渚?saveToJson 鍜?saveToMetadata 鍏辩敤)
-// 杩斿洖鐨?json 鍖呭惈 ts/rotation/curves/undo/redo/physics/airwave/music_cover_label/particles
-// includeUndoRedo=false 鏃舵帓闄?undo/redo (鐢ㄤ簬鍐欏叆鍥剧墖鍏冩暟鎹?
+// 辅助: 为单张图片构建 JSON 对象 (供 saveToJson 和 saveToMetadata 共用)
+// 返回?json 包含 ts/rotation/curves/undo/redo/physics/airwave/music_cover_label/particles
+// includeUndoRedo=false 时排?undo/redo (用于写入图片元数?
 static json buildImageJsonObj(
     const OverlayState *overlay, const std::string &imagePath,
     int64_t ts, bool includeUndoRedo) {
@@ -1442,7 +1440,7 @@ static json buildImageJsonObj(
   json imgObj = json::object();
 
   imgObj["ts"] = ts;
-  // P7: meta_version 恒写当前版本（.fcc.json sidecar / 内嵌元数据同构；
+  // meta_version 恒写当前版本（.fcc.json sidecar / 内嵌元数据同构；
   // 读取端 loadImageJsonObj/loadFromJson 经 compat::migrateImageMeta 升级）
   imgObj["meta_version"] = compat::kImageMetaVersion;
 
@@ -1453,11 +1451,11 @@ static json buildImageJsonObj(
       imgObj["rotation"] = rit->second;
   }
 
-  // #2038 左右翻转 (仅true时写, 保持JSON干净; 路径规范化同vr_stereo_mode)
+  // 左右翻转 (仅true时写, 保持JSON干净; 路径规范化同vr_stereo_mode)
   if (overlay->flipHFor(imagePath))
     imgObj["flipH"] = true;
 
-  // #1863 VR立体模式 (仅非0时写, 保持JSON干净)。
+  // VR立体模式 (仅非0时写, 保持JSON干净)。
   // 规范化路径后查询 — imageVrModes 的 key 恒为正斜杠(统一在 setVrStereoModeFor
   // 写入侧规范化), 而 imagePath 参数可能是调用方传入的原始反斜杠格式。
   {
@@ -1475,7 +1473,7 @@ static json buildImageJsonObj(
   if (cit != imageCurves.end() && !cit->second.empty())
     imgObj["curves"] = curvesToJsonObj(cit->second);
 
-  // undo/redo (浠呭綋鍓嶅浘鐗?
+  // undo/redo (仅当前图?
   if (includeUndoRedo) {
     if (!undoStack.empty())
       imgObj["undo"] = historyToJsonObj(undoStack);
@@ -1483,7 +1481,7 @@ static json buildImageJsonObj(
       imgObj["redo"] = historyToJsonObj(redoStack);
   }
 
-  // physics (鏈浘鐗╃悊鍙傛暟)
+  // physics (本图片物理参数)
   auto pit = imagePhysics.find(imagePath);
   if (pit != imagePhysics.end() && pit->second.active) {
     const auto &ph = pit->second;
@@ -1532,7 +1530,7 @@ static json buildImageJsonObj(
     imgObj["physics"] = p;
   }
 
-  // 澹版氮鍙傛暟 (鐙珛浜巔hysics, 鍗充娇physics.active=false涔熷彲鏈夊０娴缃?
+  // 声浪参数 (独立于physics, 即使physics.active=false也可有声浪设置)
   if (pit != imagePhysics.end() && pit->second.airwaveActive) {
     const auto &ph = pit->second;
     json aw;
@@ -1549,8 +1547,8 @@ static json buildImageJsonObj(
     imgObj["airwave"] = aw;
   }
 
-  // #8523: 设置 (阴影/背景音乐, 独立于physics, 即使physics.active=false也可有)
-  // #1881: 增加隐藏/顶置
+  // 设置 (阴影/背景音乐, 独立于physics, 即使physics.active=false也可有)
+  // 含隐藏/顶置
   if (pit != imagePhysics.end() && pit->second.settingsActive) {
     const auto &ph = pit->second;
     json st;
@@ -1568,7 +1566,7 @@ static json buildImageJsonObj(
   if (mit != musicCoverLabels.end() && !mit->second.empty())
     imgObj["music_cover_label"] = mit->second;
 
-  // particle settings 鍒楄〃 (#1818: 复用particlesListToJson, 与撤销快照同源)
+  // particle settings 列表 (复用particlesListToJson, 与撤销快照同源)
   auto pit2 = imageParticles.find(imagePath);
   if (pit2 != imageParticles.end() && !pit2->second.empty())
     imgObj["particles"] = particlesListToJson(pit2->second);
@@ -1576,8 +1574,8 @@ static json buildImageJsonObj(
   return imgObj;
 }
 
-// 杈呭姪: 浠?.fcc_cache 鎷嗗垎鏂囦欢璇诲彇鍗曞紶鍥剧墖鐨?JSON 瀵硅薄
-// 杩斿洖鐨?json 鏄浘鐗囩骇鍒殑瀵硅薄 (涓嶅惈 images 鍖呰９灞?
+// 辅助: 从 .fcc_cache 拆分文件读取单张图片的 JSON 对象
+// 返回的 json 是图片级别的对象 (不含 images 包裹层)
 static json loadJsonBytes(const std::vector<uint8_t> &bytes, bool migrate) {
   if (bytes.empty())
     return json::object();
@@ -1617,11 +1615,11 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   // 确保 .fcc_cache 目录存在(隐藏)
   fccEnsureHiddenDir(fs::u8path(cacheDir));
 
-  // 鏋勫缓褰撳墠鍥剧墖鐨?JSON 瀵硅薄 (鍙啓褰撳墠鍥剧墖)
+  // 构建当前图片的 JSON 对象 (只写当前图片)
   int64_t nowTs = getCurrentTimestamp();
   json imgObj = buildImageJsonObj(this, imagePath, nowTs, true);
 
-  // 鍐欐枃浠?
+  // 写文?
   std::ofstream f = openUtf8Ofstream(cachePath);
   if (!f) {
     dbgPrint("[Overlay] saveToJson: FAILED to open %s\n", cachePath.c_str());
@@ -1630,12 +1628,12 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   f << imgObj.dump(2);
   f.close();
 
-  // 璁剧疆闅愯棌灞炴€?
+  // 设置隐藏属?
   setFileHidden(cachePath);
   dbgPrint("[Overlay] saveToJson: wrote %s\n", cachePath.c_str());
 }
 
-// 杈呭姪: 瑙ｆ瀽鍗曚釜鍥剧墖鐨?JSON 瀵硅薄骞跺～鍏呭埌 OverlayState 鎴愬憳涓?
+// 辅助: 解析单个图片的 JSON 对象并填充到 OverlayState 成员
 void OverlayState::parseImageJsonEntry(const std::string &dir,
                                        const std::string &imagePath,
                                        const std::string &fname,
@@ -1650,13 +1648,13 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
   }
 
-  // #2038 左右翻转 (false/缺失=擦除条目; fullImgPath已是正斜杠)
+  // 左右翻转 (false/缺失=擦除条目; fullImgPath已是正斜杠)
   if (imgObj.contains("flipH")) {
     bool flip = imgObj["flipH"].get<bool>();
     setFlipHFor(fullImgPath, flip);
   }
 
-  // #1863 VR立体模式 (0或缺失=关闭, 不建条目)
+  // VR立体模式 (0或缺失=关闭, 不建条目)
   if (imgObj.contains("vr_stereo_mode")) {
     int vrMode = imgObj["vr_stereo_mode"].get<int>();
     if (vrMode > 0)
@@ -1672,7 +1670,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       imageCurves[fullImgPath] = std::move(curves);
   }
 
-  // undo/redo (浠呭綋鍓嶅浘鐗? #1818: 兼容旧版纯曲线数组与新版{curves,particles}对象)
+  // undo/redo (仅当前图片; 支持纯曲线数组与{curves,particles}对象两种格式)
   if (fullImgPath == imagePath) {
     if (imgObj.contains("undo")) {
       const auto &undoArr = imgObj["undo"];
@@ -1696,7 +1694,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     }
   }
 
-  // physics (鏈浘鐗╃悊鍙傛暟)
+  // physics (本图片物理参数)
   if (imgObj.contains("physics")) {
     const auto &p = imgObj["physics"];
     if (p.is_object()) {
@@ -1756,7 +1754,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     }
   }
 
-  // 澹版氮鍙傛暟 (鐙珛airwave鑺? 鍗充娇physics.active=false涔熷彲鏈夊０娴缃?
+  // 声浪参数 (独立airwave节, 即使physics.active=false也可有声浪设置)
   if (imgObj.contains("airwave")) {
     const auto &aw = imgObj["airwave"];
     if (aw.is_object()) {
@@ -1783,7 +1781,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     }
   }
 
-  // #8523: 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
+  // 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
   if (imgObj.contains("settings")) {
     const auto &st = imgObj["settings"];
     if (st.is_object()) {
@@ -1798,8 +1796,8 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       pp.shadow = st.value("shadow", true);
       pp.bgmPath = st.value("bgmPath", std::string());
       pp.bgmVolume = st.value("bgmVolume", 60);
-      pp.hidden = st.value("hidden", false);   // #1881
-      pp.topmost = st.value("topmost", false); // #1881
+      pp.hidden = st.value("hidden", false);
+      pp.topmost = st.value("topmost", false);
     }
   }
 
@@ -1808,7 +1806,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
   }
 
-  // particle settings 鍒楄〃 (鏀寔澶氫釜绮掑瓙閰嶇疆; 鍚戝悗鍏煎鏃х殑鍗?"particle" 瀵硅薄)
+  // particle settings 列表 (支持多个粒子配置; 向后兼容旧的单"particle" 对象)
   {
     std::vector<particles::ParticleSettings> vec;
     if (imgObj.contains("particles") && imgObj["particles"].is_array()) {
@@ -1818,7 +1816,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       vec.push_back(parseParticleSettingsFromJson(imgObj["particle"]));
     }
     if (!vec.empty()) {
-      std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+      std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
       imageParticles[fullImgPath] = std::move(vec);
     }
   }
@@ -1868,13 +1866,13 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
   }
 }
 
-// 浠呬粠 .fcc_cache 鎷嗗垎鏂囦欢鍔犺浇褰撳墠鍥剧墖鐨?undo/redo
+// 仅从 .fcc_cache 拆分文件加载当前图片?undo/redo
 void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
   if (imagePath.empty())
     return;
   std::string fname = getFilename(imagePath);
 
-  // 浣跨敤缁熶竴杈呭姪鍑芥暟璇诲彇鍗曞紶鍥剧墖鐨?JSON 瀵硅薄
+  // 使用统一辅助函数读取单张图片?JSON 对象
   json imgObj = loadImageJsonObj(imagePath);
   if (!imgObj.is_object())
     return;
@@ -1891,7 +1889,7 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
            undoStack.size(), redoStack.size(), fname.c_str());
 }
 
-// 鍏冩暟鎹簭鍒楀寲 (鍗曞紶鍥剧墖) 鈥?浣跨敤 nlohmann/json
+// 元数据序列化 (单张图片) → 使用 nlohmann/json
 // ============================================================================
 
 static std::string serializeSingleImage(
@@ -1904,7 +1902,7 @@ static std::string serializeSingleImage(
     obj["rotation"] = rotation;
   if (curves && !curves->empty())
     obj["curves"] = curvesToJsonObj(*curves);
-  // 娉ㄦ剰: undo/redo 涓嶅啓鍏ュ浘鐗囧厓鏁版嵁, 浠呮寔涔呭寲鍒?.fcc.json
+  // 注意: undo/redo 不写入图片元数据, 仅持久化到.fcc.json
   if (physics && physics->active) {
     json p;
     p["active"] = true;
@@ -1937,7 +1935,7 @@ static std::string serializeSingleImage(
     p["windDirection"] = round6(physics->windDirection);
     p["windWavelength"] = round6(physics->windWavelength);
     p["windFrequency"] = round6(physics->windFrequency);
-    // 澹版氮 (鍏冩暟鎹腑涔熶繚瀛樺０娴弬鏁?
+    // 声浪 (元数据中也保存声浪参数)
     p["airwaveActive"] = physics->airwaveActive;
     p["airwaveVolume"] = round6(physics->airwaveVolume);
     p["airwaveDuration"] = round6(physics->airwaveDuration);
@@ -1951,7 +1949,7 @@ static std::string serializeSingleImage(
     p["airwaveSoundField"] = physics->airwaveSoundField;
     obj["physics"] = p;
   } else if (physics && physics->airwaveActive) {
-    // physics.active=false 浣嗘湁airwave璁剧疆: 鍙啓澹版氮鍙傛暟鍒皃hysics
+    // physics.active=false 但有airwave设置: 只写声浪参数到physics
     json p;
     p["airwaveActive"] = true;
     p["airwaveVolume"] = round6(physics->airwaveVolume);
@@ -1965,8 +1963,8 @@ static std::string serializeSingleImage(
     p["airwaveSoundField"] = physics->airwaveSoundField;
     obj["physics"] = p;
   }
-  // #8523: 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
-  // #1881: 增加隐藏/顶置
+  // 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
+  // 含隐藏/顶置
   if (physics && physics->settingsActive) {
     json st;
     st["active"] = true;
@@ -1977,9 +1975,9 @@ static std::string serializeSingleImage(
     st["topmost"] = physics->topmost;
     obj["settings"] = st;
   }
-  // 绮掑瓙璁剧疆: 淇濆瓨鎵€鏈塻lots鍒板厓鏁版嵁 (闄ndo/redo澶栫殑瀹屾暣鏁版嵁)
+  // 粒子设置: 保存所有slots到元数据 (除undo/redo外的完整数据)
   if (particleList && !particleList->empty()) {
-    // 澶歴lot: 淇濆瓨涓?particles"鏁扮粍
+    // 多slot: 保存?particles"数组
     json parr = json::array();
     for (const auto& ps : *particleList) {
       json p;
@@ -1991,7 +1989,7 @@ static std::string serializeSingleImage(
       p["turbulence"] = round6(ps.turbulence);
       p["scope"] = ps.scope;
       p["selectedType"] = ps.selectedType;
-      // #1873R8(风主#8774): 动态类型名字持久化(同particlesListToJson)
+      // 动态类型名字持久化(同particlesListToJson)
       if (ps.selectedType >= (int)particles::ParticleType::Count) {
         const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
             ps.selectedType);
@@ -2032,10 +2030,10 @@ static std::string serializeSingleImage(
       parr.push_back(p);
     }
     obj["particles"] = parr;
-    // 鍏煎: 鍚屾椂鍐?particle"(绗竴涓猻lot)
+    // 兼容: 同时写单"particle"(第一个slot)
     obj["particle"] = parr[0];
   } else if (particle) {
-    // 鍗晄lot鍏煎妯″紡
+    // 单slot兼容模式
     json p;
     p["active"] = particle->active;
     p["preset"] = particle->preset;
@@ -2045,7 +2043,7 @@ static std::string serializeSingleImage(
     p["turbulence"] = round6(particle->turbulence);
     p["scope"] = particle->scope;
     p["selectedType"] = particle->selectedType;
-    // #1873R8(风主#8774): 动态类型名字持久化(同particlesListToJson)
+    // 动态类型名字持久化(同particlesListToJson)
     if (particle->selectedType >= (int)particles::ParticleType::Count) {
       const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
           particle->selectedType);
@@ -2084,12 +2082,12 @@ static std::string serializeSingleImage(
     p["stardustEnabled"] = particle->stardustEnabled;
     obj["particle"] = p;
   }
-  // 娉ㄦ剰: undo/redo 涓嶅啓鍏ュ浘鐗囧厓鏁版嵁, 浠呮寔涔呭寲鍒?.fcc.json
+  // 注意: undo/redo 不写入图片元数据, 仅持久化到.fcc.json
   return obj.dump();
 }
 
-// 瑙ｆ瀽鍗曞紶鍥剧墖鐨勫厓鏁版嵁JSON
-// outUndo/outRedo 淇濈暀鐢ㄤ簬妫€娴嬪苟杩佺Щ鏃х増鍏冩暟鎹腑鐨?undo/redo
+// 解析单张图片的元数据JSON
+// outUndo/outRedo 保留用于检测并迁移元数据中的 undo/redo
 static bool
 parseSingleImageMeta(const std::string &content, int &outRotation,
                      bool &outHasRotation, std::vector<BezierCurve> &outCurves,
@@ -2112,7 +2110,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
     outHasRotation = true;
   }
 
-  // #2038 左右翻转 (内嵌元数据与sidecar同构)
+  // 左右翻转 (内嵌元数据与sidecar同构)
   if (outFlipH && root.contains("flipH"))
     *outFlipH = root["flipH"].get<bool>();
 
@@ -2129,7 +2127,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outRedo->push_back(curvesFromJsonObj(snap));
   }
 
-  // 鐗╃悊鍙傛暟
+  // 物理参数
   if (root.contains("physics") && outPhysics) {
     const auto &p = root["physics"];
     if (p.is_object()) {
@@ -2169,7 +2167,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->windDirection = getF("windDirection", outPhysics->windDirection);
       outPhysics->windWavelength = getF("windWavelength", outPhysics->windWavelength);
       outPhysics->windFrequency = getF("windFrequency", outPhysics->windFrequency);
-      // 澹版氮 (鍏冩暟鎹腑鐨勫０娴弬鏁?
+      // 声浪 (元数据中的声浪参数)
       outPhysics->airwaveActive = p.contains("airwaveActive") ? p["airwaveActive"].get<bool>() : false;
       outPhysics->airwaveVolume = getF("airwaveVolume", outPhysics->airwaveVolume);
       outPhysics->airwaveDuration = getF("airwaveDuration", outPhysics->airwaveDuration);
@@ -2184,7 +2182,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
     }
   }
 
-  // 鐙珛airwave鑺?(鍗充娇physics.active=false涔熷彲鏈夊０娴缃?
+  // 独立airwave节(即使physics.active=false也可有声浪设置)
   if (root.contains("airwave") && outPhysics) {
     const auto &aw = root["airwave"];
     if (aw.is_object()) {
@@ -2205,8 +2203,8 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
     }
   }
 
-  // #8523: 独立settings节 (阴影/背景音乐, 即使physics.active=false也可有)
-  // #1881: 增加隐藏/顶置
+  // 独立settings节 (阴影/背景音乐, 即使physics.active=false也可有)
+  // 含隐藏/顶置
   if (root.contains("settings") && outPhysics) {
     const auto &st = root["settings"];
     if (st.is_object()) {
@@ -2214,12 +2212,12 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->shadow = st.value("shadow", true);
       outPhysics->bgmPath = st.value("bgmPath", std::string());
       outPhysics->bgmVolume = st.value("bgmVolume", 60);
-      outPhysics->hidden = st.value("hidden", false);   // #1881
-      outPhysics->topmost = st.value("topmost", false); // #1881
+      outPhysics->hidden = st.value("hidden", false);
+      outPhysics->topmost = st.value("topmost", false);
     }
   }
 
-  // 绮掑瓙璁剧疆 (瀹屾暣鍙傛暟闆? 鍚戝悗鍏煎)
+  // 粒子设置 (完整参数集, 向后兼容)
   if (root.contains("particle") && outParticle) {
     const auto &pj = root["particle"];
     if (pj.is_object()) {
@@ -2232,34 +2230,34 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
 }
 
 // ============================================================================
-// save 鈥?鏁版嵁鍙寔涔呭寲鍒?.fcc.json锛屼笉鑷姩淇敼鐢ㄦ埛鍥剧墖鏂囦欢
-// 鐢ㄦ埛鍙€氳繃鍙抽敭鑿滃崟"淇濆瓨鍒版枃浠跺厓鏁版嵁"涓诲姩鍐欏叆鍥剧墖鍏冩暟鎹?
+// save → 数据只持久化到.fcc.json，不自动修改用户图片文件
+// 用户可通过右键菜单"保存到文件元数据"主动写入图片元数据
 // ============================================================================
 
 void OverlayState::save(const std::string &imagePath) const {
   if (imagePath.empty())
     return;
-  // 鍘熷垯: fcc 涓嶈嚜鍔ㄤ慨鏀圭敤鎴风殑鍘熷鍥剧墖/瑙嗛/闊充箰鏂囦欢
-  // 鎵€鏈夋暟鎹彧鎸佷箙鍖栧埌 .fcc.json
+  // 原则: fcc 不自动修改用户的原始图片/视频/音乐文件
+  // 所有数据只持久化到 .fcc.json
   saveToJson(imagePath);
 }
 
 // ============================================================================
-// saveToMetadata 鈥?灏嗗綋鍓嶅浘鐗囩殑 curves/physics/rotation 鍐欏叆鍥剧墖鏂囦欢鍏冩暟鎹?
-// 鐢ㄤ簬灏嗘暟鎹?鐑樼剻"鍒板浘鐗囨枃浠朵腑锛屽湪 .fcc.json 涓嶅彲鐢ㄦ椂浠嶅彲鍔犺浇
+// saveToMetadata 鈥?将当前图片的 curves/physics/rotation 写入图片文件元数?
+// 用于将数据"烙印"到图片文件中，在 .fcc.json 不可用时仍可加载
 // ============================================================================
 
 bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   if (imagePath.empty())
     return false;
 
-  // 鍐呭祵灏侀潰璺緞鏃犳硶鍐欏叆鏂囦欢鍏冩暟鎹?
+  // 内嵌封面路径无法写入文件元数据
   bool isEmbeddedKey = imagePath.find('#') != std::string::npos ||
                        imagePath.find("embedded://") == 0;
   if (isEmbeddedKey)
     return false;
 
-  // #7407: .fcc鏂囦欢 鈥?鍐欏唴宓宮etadata.json(缂栬緫鍣ㄤ繚瀛樻椂鍚屾簮; 鏇茬嚎/鐗╃悊鐑樼剻杩沠cc)
+  // .fcc文件 → 写内嵌metadata.json(编辑器保存时同源; 曲线/物理热替换fcc)
   {
     std::string ext = imagePath;
     auto dotPos = ext.find_last_of('.');
@@ -2267,50 +2265,50 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
       ext = ext.substr(dotPos);
       for (auto &c : ext) c = (char)tolower((unsigned char)c);
       if (ext == ".fcc") {
-        saveToJson(imagePath);   // 鍏堣惤sidecar纭繚鏁版嵁鏈€鏂?
+        saveToJson(imagePath);   // 先落sidecar确保数据最新
         json imgObj = loadImageJsonObj(imagePath);
         if (imgObj.empty()) return false;
         imgObj.erase("undo");
         imgObj.erase("redo");
         bool ok = fcp::writeFcpMetadata(imagePath, imgObj.dump());
-        dbgPrint("[鍏冩暟鎹甝 saveToMetadata(fcp) %s: %s (JSON闀垮害=%zu)\n",
-                 ok ? "鎴愬姛" : "澶辫触", imagePath.c_str(), imgObj.dump().size());
+        dbgPrint("[元数据] saveToMetadata(fcp) %s: %s (JSON长度=%zu)\n",
+                 ok ? "成功" : "失败", imagePath.c_str(), imgObj.dump().size());
         return ok;
       }
     }
   }
 
-  // 妫€鏌ユ牸寮忔槸鍚︽敮鎸?
+  // 检查格式是否支?
   if (!image_meta::supportsMetadata(imagePath))
     return false;
 
-  // 鍏堜繚瀛樺埌 .fcc_cache 鎷嗗垎鏂囦欢纭繚鏁版嵁鏈€鏂?
+  // 先保存到 .fcc_cache 拆分文件确保数据最新
   saveToJson(imagePath);
 
-  // 璇诲彇褰撳墠鍥剧墖鏁版嵁 (鎺掗櫎undo/redo), 鍐欏叆鍏冩暟鎹?
+  // 读取当前图片数据 (排除undo/redo), 写入元数?
   json imgObj = loadImageJsonObj(imagePath);
   if (imgObj.empty()) {
-    dbgPrint("[鍏冩暟鎹甝 saveToMetadata: 鏃?%s 鐨勯厤缃暟鎹甛n", imagePath.c_str());
+    dbgPrint("[元数据] saveToMetadata: 无 %s 的配置数据\n", imagePath.c_str());
     return false;
   }
 
-  // 鎻愬彇褰撳墠鍥剧墖鐨勬暟鎹? 鎺掗櫎undo/redo
+  // 提取当前图片的数? 排除undo/redo
   imgObj.erase("undo");
   imgObj.erase("redo");
 
   std::string jsonStr = imgObj.dump();
   bool ok = image_meta::writeMeta(imagePath, jsonStr);
   if (ok) {
-    dbgPrint("[鍏冩暟鎹甝 saveToMetadata 鎴愬姛: %s (鏁版嵁瀛楁鏁?%d, JSON闀垮害=%zu)\n",
+    dbgPrint("[元数据] saveToMetadata 成功: %s (数据字段数=%d, JSON长度=%zu)\n",
              imagePath.c_str(), (int)imgObj.size(), jsonStr.size());
   } else {
-    dbgPrint("[鍏冩暟鎹甝 saveToMetadata 澶辫触: %s\n", imagePath.c_str());
+    dbgPrint("[元数据] saveToMetadata 失败: %s\n", imagePath.c_str());
   }
   return ok;
 }
 
 // ============================================================================
-// load 鈥?鍏冩暟鎹紭鍏? .fcc.json鍥為€€
+// load → 元数据优先, .fcc.json回退
 // ============================================================================
 
 void OverlayState::load(const std::string &imagePath) {
@@ -2319,9 +2317,9 @@ void OverlayState::load(const std::string &imagePath) {
   undoStack.clear();
   redoStack.clear();
 
-  // 妫€鏌ユ槸鍚︿负鍐呭祵灏侀潰:
-  //   overlay key鍚?#', 濡?musicPath#CoverLabel 鎴?dir/#fcc.jpg
-  //   鎴?embedded:// 鍗忚璺緞, 濡?embedded://fcc.jpg (鏃犲弬鏁板惎鍔?
+  // 检查是否为内嵌封面:
+  //   overlay key含'#', 如 musicPath#CoverLabel 或 dir/#fcc.jpg
+  //   或 embedded:// 协议路径, 如 embedded://fcc.jpg (无参数启动)
   bool isEmbedded = false;
   std::string embeddedLabel;
   {
@@ -2330,7 +2328,7 @@ void OverlayState::load(const std::string &imagePath) {
       isEmbedded = true;
       embeddedLabel = imagePath.substr(pos + 1);
     }
-    // embedded:// 鍗忚璺緞 (鏃犲弬鏁板惎鍔ㄦ椂鐨勫唴宓屾樉绀?
+    // embedded:// 协议路径 (无参数启动时的内嵌显示)
     static const std::string EMBEDDED_PROTO = "embedded://";
     if (!isEmbedded && imagePath.size() > EMBEDDED_PROTO.size() &&
         imagePath.compare(0, EMBEDDED_PROTO.size(), EMBEDDED_PROTO) == 0) {
@@ -2339,9 +2337,9 @@ void OverlayState::load(const std::string &imagePath) {
     }
   }
 
-  // 1a. 鍐呭祵灏侀潰: 鎷嗗垎鏂囦欢浼樺厛(鐢ㄦ埛缂栬緫), 鍐呭祵鍏冩暟鎹洖閫€(鍑哄巶榛樿)
+  // 1a. 内嵌封面: 拆分文件优先(用户编辑), 内嵌元数据回退(出厂默认)
   if (isEmbedded) {
-    // 鍏堟鏌ユ媶鍒嗘枃浠舵槸鍚︽湁褰撳墠鍥剧墖鐨勬暟鎹紙鐢ㄦ埛缂栬緫杩囩殑鏁版嵁瀛樿繖閲岋級
+    // 先检查拆分文件是否有当前图片的数据（用户编辑过的数据存这里）
     bool hasJsonData = false;
     int64_t jsonTs = 0;
     {
@@ -2355,9 +2353,9 @@ void OverlayState::load(const std::string &imagePath) {
       }
     }
 
-    // 璇诲彇鍐呭祵灏侀潰鍏冩暟鎹強鍏舵椂闂存埑
-    // 瀵逛簬绋嬪簭鍐呯疆 fcc.jpg: 浼樺厛浣跨敤鍐呯疆 .fcc.json 鍏冩暟鎹?(姣?JPEG APP娈垫洿鍑嗙‘)
-    // 瀵逛簬鍏朵粬灏侀潰(闊充箰鍐呭祵): 浠庡浘鐗囧師濮嬫暟鎹彁鍙?APP 娈靛厓鏁版嵁
+    // 读取内嵌封面元数据及其时间戳
+    // 对于程序内置 fcc.jpg: 优先使用内置 .fcc.json 元数据(比 JPEG APP段更准确)
+    // 对于其他封面(音乐内嵌): 从图片原始数据提取 APP 段元数据
     int64_t embeddedMetaTs = 0;
     std::string embeddedMeta;
     {
@@ -2371,7 +2369,7 @@ void OverlayState::load(const std::string &imagePath) {
             embeddedMetaTs = metaRoot["ts"].get<int64_t>();
         }
       } else {
-        // 闊充箰鍐呭祵灏侀潰: 浠庡浘鐗囧師濮嬪瓧鑺傝鍙?JPEG APP娈?/ PNG tEXt 鍏冩暟鎹?
+        // 音乐内嵌封面: 从图片原始字节读取 JPEG APP段/ PNG tEXt 元数据
         const uint8_t *data = nullptr;
         size_t size = 0;
         music_cover_meta::getRawData(&data, &size);
@@ -2387,15 +2385,15 @@ void OverlayState::load(const std::string &imagePath) {
       }
     }
 
-    // 鏃堕棿鎴虫瘮杈? jsonTs >= embeddedMetaTs 鈫?浣跨敤 .fcc.json (鍚戝悗鍏煎鏃爐s鐨勮€佹暟鎹?
+    // 时间戳比较 jsonTs >= embeddedMetaTs → 使用 .fcc.json (向后兼容旧ts的老数据)
     if (hasJsonData && jsonTs >= embeddedMetaTs) {
-      dbgPrint("[鍏冩暟鎹甝 鍐呭祵灏侀潰'%s': 浣跨敤.fcc.json(鐢ㄦ埛缂栬緫, jsonTs=%lld metaTs=%lld)\n",
+      dbgPrint("[元数据] 内嵌封面'%s': 使用.fcc.json(用户编辑, jsonTs=%lld metaTs=%lld)\n",
                embeddedLabel.c_str(), (long long)jsonTs, (long long)embeddedMetaTs);
       loadFromJson(imagePath);
       return;
     }
 
-    // .fcc.json 鏃犳暟鎹垨鍏冩暟鎹洿鏂?鈫?浠庡唴宓屽厓鏁版嵁璇诲彇
+    // .fcc.json 无数据或元数据更新 → 从内嵌元数据读取
     if (!embeddedMeta.empty() && embeddedMeta != "{}") {
       int rotation = 0;
       bool hasRotation = false;
@@ -2409,7 +2407,7 @@ void OverlayState::load(const std::string &imagePath) {
       if (parseSingleImageMeta(embeddedMeta, rotation, hasRotation, curves, nullptr,
                                nullptr, &loadedPhysics, &loadedParticle,
                                &loadedFlipH)) {
-        // 棰濆瑙ｆ瀽 particles 鏁扮粍
+        // 额外解析 particles 数组
         {
           json metaRoot;
           try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
@@ -2425,7 +2423,7 @@ void OverlayState::load(const std::string &imagePath) {
                        loadedPhysics.settingsActive;
         if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
         if (hasData) {
-          dbgPrint("[鍏冩暟鎹甝 鍐呭祵灏侀潰'%s': 浠庡厓鏁版嵁鍔犺浇鎴愬姛 (curves=%zu particles=%zu)\n",
+          dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu particles=%zu)\n",
                    embeddedLabel.c_str(), curves.size(), loadedParticlesList.size());
           if (hasRotation && rotations) {
             (*rotations)[imagePath] = rotation;
@@ -2435,18 +2433,18 @@ void OverlayState::load(const std::string &imagePath) {
                 c = '\\';
             (*rotations)[rawKey] = rotation;
           }
-          setFlipHFor(imagePath, loadedFlipH);   // #2038
+          setFlipHFor(imagePath, loadedFlipH);
           if (!curves.empty()) {
             imageCurves[imagePath] = std::move(curves);
           }
-          // undo/redo 涓嶄粠鍐呭祵鍏冩暟鎹姞杞? 鑰屾槸浠庢媶鍒嗘枃浠跺姞杞?
+          // undo/redo 不从内嵌元数据加载, 而是从拆分文件加载
           loadUndoRedoFromJson(imagePath);
           if (loadedPhysics.active || loadedPhysics.airwaveActive ||
               loadedPhysics.settingsActive)
             imagePhysics[imagePath] = loadedPhysics;
           // particle settings: prefer "particles" array, fallback single "particle"
           {
-            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
             if (!loadedParticlesList.empty())
               imageParticles[imagePath] = std::move(loadedParticlesList);
             else if (loadedParticle.preset >= 0)
@@ -2456,21 +2454,21 @@ void OverlayState::load(const std::string &imagePath) {
         }
       }
     }
-    // 鍐呭祵鍏冩暟鎹篃鏃犳暟鎹?鈫?鏈€鍚庡洖閫€鍒版媶鍒嗘枃浠?
+    // 内嵌元数据也无数据 → 最后回退到拆分文件
     loadFromJson(imagePath);
     return;
   }
 
-  // 1b. 鏅€氭枃浠? 灏濊瘯浠庡浘鐗囧厓鏁版嵁璇诲彇 (curves/rotation/physics/particles)
-  //     undo/redo 涓嶄粠鍏冩暟鎹鍙? 鑰屾槸浠庢媶鍒嗘枃浠惰鍙?
-  //     save() 鍙啓鎷嗗垎鏂囦欢 鈫?鑻?json 宸叉湁璇ュ浘 curves/physics, 浼樺厛浜?
-  //     鍙兘杩囨湡鐨勬枃浠跺唴宓屽厓鏁版嵁 (涓庡唴宓屽皝闈㈣矾寰勪竴鑷?銆?
-  //     鏃堕棿鎴虫瘮杈? 鏂扮増鏈€氳繃 ts 鍒ゆ柇鍝釜鏁版嵁婧愭洿鏂?(鏃?ts 瑙嗕负鑰佹暟鎹?ts=0)銆?
+  // 1b. 普通文件: 尝试从图片元数据读取 (curves/rotation/physics/particles)
+  //     undo/redo 不从元数据读取, 而是从拆分文件读取
+  //     save() 只写拆分文件 → 若 json 已有该图 curves/physics, 优先于
+  //     可能过期的文件内嵌元数据 (与内嵌封面路径一致)。
+  //     时间戳比较: 新版本通过 ts 判断哪个数据源更新 (无 ts 视为老数据 ts=0)。
   bool jsonHasEdits = fccJsonHasOverlayEdits(imagePath);
   int64_t jsonTs = jsonHasEdits ? getImageTimestampFromFccJson(imagePath) : 0;
 
-  // 鍏堣鍙栨枃浠跺厓鏁版嵁 (涓€娆¤鍙? 鍚屾椂鐢ㄤ簬鏃堕棿鎴虫瘮杈冨拰鏁版嵁瑙ｆ瀽)
-  // #7407: .fcc鏂囦欢璇诲唴宓宮etadata.json(缂栬緫鍣ㄤ繚瀛樻椂鑷姩宓屽叆鐨?fcc.json鏁版嵁)
+  // 先读取文件元数据 (一次读取 同时用于时间戳比较和数据解析)
+  // .fcc文件读内嵌metadata.json(编辑器保存时自动嵌入的fcc.json数据)
   std::string meta;
   if (image_meta::supportsMetadata(imagePath))
     meta = image_meta::readMeta(imagePath);
@@ -2481,11 +2479,11 @@ void OverlayState::load(const std::string &imagePath) {
       ext = ext.substr(dotPos);
       for (auto &c : ext) c = (char)tolower((unsigned char)c);
       if (ext == ".fcc")
-        meta = fcp::loadFcpMetadata(imagePath);   // ZIP杞婚噺璇?闆跺儚绱犺В鐮?
+        meta = fcp::loadFcpMetadata(imagePath);   // ZIP轻量?零像素解?
     }
   }
 
-  // 浠庡厓鏁版嵁涓彁鍙栨椂闂存埑
+  // 从元数据中提取时间戳
   int64_t metaTs = 0;
   if (!meta.empty()) {
     json metaPeekRoot;
@@ -2495,9 +2493,9 @@ void OverlayState::load(const std::string &imagePath) {
       metaTs = metaPeekRoot["ts"].get<int64_t>();
   }
 
-  // 鏃堕棿鎴虫瘮杈? 鎷嗗垎鏂囦欢鏇存柊鎴栫浉绛?鈫?浣跨敤鎷嗗垎鏂囦欢 (淇濇寔鍚戝悗鍏煎)
+  // 时间戳比较: 拆分文件更新或相等 → 使用拆分文件 (保持向后兼容)
   if (jsonHasEdits && jsonTs >= metaTs) {
-    dbgPrint("[鍏冩暟鎹甝 '%s': 浣跨敤鎷嗗垎鏂囦欢(浼樺厛浜庡浘鐗囧厓鏁版嵁, jsonTs=%lld metaTs=%lld)\n",
+    dbgPrint("[元数据] '%s': 使用拆分文件(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
              getFilename(imagePath).c_str(), (long long)jsonTs, (long long)metaTs);
     loadFromJson(imagePath);
     return;
@@ -2507,7 +2505,7 @@ void OverlayState::load(const std::string &imagePath) {
       bool hasRotation = false;
       bool loadedFlipH = false;
       std::vector<BezierCurve> curves;
-      std::vector<std::vector<BezierCurve>> undoHist, redoHist; // 仅用于迁移检测
+      std::vector<std::vector<BezierCurve>> undoHist, redoHist; // 元数据内嵌undo/redo
       PhysicsParams loadedPhysics;
       // 额外: 从元数据解析 particles 数组
       std::vector<particles::ParticleSettings> loadedParticlesList;
@@ -2517,7 +2515,7 @@ void OverlayState::load(const std::string &imagePath) {
       if (parseSingleImageMeta(meta, rotation, hasRotation, curves, &undoHist,
                                &redoHist, &loadedPhysics, &loadedParticle,
                                &loadedFlipH)) {
-        // 棰濆: 瑙ｆ瀽鍏冩暟鎹腑鐨?"particles" 鏁扮粍 (澶歴lot瀹屾暣绮掑瓙鍒楄〃)
+        // 额外: 解析元数据中的 "particles" 数组 (多slot完整粒子列表)
         {
           json metaRoot;
           try { metaRoot = json::parse(meta); } catch(...) {}
@@ -2528,7 +2526,7 @@ void OverlayState::load(const std::string &imagePath) {
             }
           }
         }
-        // 鍏冩暟鎹负绌猴紙濡?{}锛夎鏄庢暟鎹凡杩佺Щ鍒?.fcc.json
+        // 元数据为空（如 {}）说明数据已迁移到.fcc.json
         bool hasData = hasRotation || !curves.empty() || !undoHist.empty() ||
                        !redoHist.empty() || loadedPhysics.active ||
                        loadedPhysics.airwaveActive || loadedPhysics.settingsActive;
@@ -2542,56 +2540,56 @@ void OverlayState::load(const std::string &imagePath) {
                 c = '\\';
             (*rotations)[rawKey] = rotation;
           }
-          setFlipHFor(imagePath, loadedFlipH);   // #2038
+          setFlipHFor(imagePath, loadedFlipH);
           if (!curves.empty() || loadedPhysics.active || loadedPhysics.airwaveActive) {
-            // 鍏冩暟鎹湁 curves/physics/airwave 鈫?浣跨敤鍏冩暟鎹紝浠?.fcc.json 琛ュ厖 undo/redo
+            // 元数据有 curves/physics/airwave → 使用元数据，从.fcc.json 补充 undo/redo
             if (!curves.empty())
               imageCurves[imagePath] = std::move(curves);
             if (loadedPhysics.active || loadedPhysics.airwaveActive ||
                 loadedPhysics.settingsActive)
               imagePhysics[imagePath] = loadedPhysics;
-            // 绮掑瓙璁剧疆: 鍏冩暟鎹腑鐨刾articles鏁扮粍浼樺厛, 鍏舵鍗昿article瀵硅薄
+            // 粒子设置: 元数据中的particles数组优先, 其次单particle对象
             {
-              std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+              std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
               if (!loadedParticlesList.empty())
                 imageParticles[imagePath] = std::move(loadedParticlesList);
               else if (loadedParticle.preset >= 0)
                 imageParticles[imagePath] = {loadedParticle};
             }
             loadUndoRedoFromJson(imagePath);
-            // 鎷嗗垎鏂囦欢涓殑particles璁剧疆浼樺厛(鐢ㄦ埛鏈€鏂扮紪杈?
+            // 拆分文件中的particles设置优先(用户最新编辑)
             {
               json imgObj = loadImageJsonObj(imagePath);
               if (imgObj.is_object() && !imgObj.empty()) {
-                // 鏂版牸寮? "particles"鏁扮粍 (鏀寔澶歴lot)
+                // 新格式 "particles"数组 (支持多slot)
                 if (imgObj.contains("particles") && imgObj["particles"].is_array()) {
                   std::vector<particles::ParticleSettings> vec;
                   for (const auto &pj : imgObj["particles"])
                     if (pj.is_object()) vec.push_back(parseParticleSettingsFromJson(pj));
                   if (!vec.empty()) {
-                    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+                    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
                     imageParticles[imagePath] = std::move(vec);
                   }
                 }
-                // 鏃ф牸寮? "particle"鍗曞璞?(鍚戝悗鍏煎)
+                // 旧格式 "particle"单对象(向后兼容)
                 else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
-                  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);   // #1778-R6
+                  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
                   imageParticles[imagePath] = {parseParticleSettingsFromJson(imgObj["particle"])};
                 }
               }
             }
           } else {
-            // 鍏冩暟鎹彧鏈?rotation 鈫?curves/physics/undo/redo 閮藉湪 .fcc.json
-            // loadFromJson 鍔犺浇鍏ㄩ儴锛堝惈 undo/redo锛夛紝涓嶅啀鍗曠嫭鍔犺浇 undo/redo
+            // 元数据只有 rotation → curves/physics/undo/redo 都在 .fcc.json
+            // loadFromJson 加载全部（含 undo/redo），不再单独加载 undo/redo
             loadFromJson(imagePath);
           }
 
-          // 杩佺Щ: 濡傛灉鍏冩暟鎹腑鏈夋棫鐗?undo/redo, 杞Щ鍒版媶鍒嗘枃浠?
-          // (涓嶄慨鏀瑰浘鐗囨枃浠讹紝鍙皢 undo/redo 鎸佷箙鍖栧埌鎷嗗垎鏂囦欢)
+          // 迁移: 如果元数据中有 undo/redo, 转移到拆分文件
+          // (不修改图片文件，只将 undo/redo 持久化到拆分文件)
           if (!undoHist.empty() || !redoHist.empty()) {
-            dbgPrint("[鍏冩暟鎹甝 妫€娴嬪埌鏃х増 undo/redo, 姝ｅ湪杩佺Щ鍒版媶鍒嗘枃浠禱n");
-            // 濡傛灉鎷嗗垎鏂囦欢娌℃湁鏁版嵁, 浣跨敤鍏冩暟鎹腑鐨勬棫鐗?undo/redo
-            // (#1818: 旧版快照=纯曲线数组 → 转换为仅曲线条目 hasParticles=false)
+            dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到拆分文件\n");
+            // 如果拆分文件没有数据, 使用元数据中的 undo/redo
+            // 纯曲线数组快照 → 转换为仅曲线条目 hasParticles=false
             if (undoStack.empty() && !undoHist.empty()) {
               for (auto &c : undoHist)
                 undoStack.push_back(OverlaySnapshot{std::move(c), {}, false});
@@ -2602,22 +2600,22 @@ void OverlayState::load(const std::string &imagePath) {
                 redoStack.push_back(OverlaySnapshot{std::move(c), {}, false});
               redoHist.clear();
             }
-            // 鎸佷箙鍖?undo/redo 鍒版媶鍒嗘枃浠?(涓嶄慨鏀瑰浘鐗囨枃浠?
+            // 持久?undo/redo 到拆分文?(不修改图片文?
             saveToJson(imagePath);
           }
 
           return;
         }
-        // 鍏冩暟鎹棤鏁版嵁锛岀户缁皾璇曟媶鍒嗘枃浠?
+        // 元数据无数据，继续尝试拆分文件
       }
     }
 
-  // 2. 鍥為€€鍒版媶鍒嗘枃浠?
+  // 2. 回退到拆分文?
   loadFromJson(imagePath);
 }
 
 // ============================================================================
-// 鍧愭爣杞崲
+// 坐标转换
 // ============================================================================
 
 ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
@@ -2630,7 +2628,7 @@ ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
   float rx = rc * lx - rs * ly;
   float ry = rs * lx + rc * ly;
   float outX = centerX + rx;
-  // #2038: 翻转渲染完成的FB(镜像轴=图像中心, 同旋转绕中心语义) —
+  // 翻转渲染完成的FB(镜像轴=图像中心, 同旋转绕中心语义) —
   // 曲线在ImGui层(翻转后)绘制, 需对最终屏幕坐标做同一镜像以贴合内容
   if (flipH)
     outX = 2.0f * centerX - outX;
@@ -2640,7 +2638,7 @@ ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
 ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
                           float dispW, float dispH, float rotationDeg,
                           bool flipH) {
-  // #2038: FB镜像的逆 — 先把屏幕坐标按图像中心镜像回未翻转渲染空间
+  // FB镜像的逆 — 先把屏幕坐标按图像中心镜像回未翻转渲染空间
   float sx = flipH ? (2.0f * centerX - spos.x) : spos.x;
   float dx = sx - centerX;
   float dy = spos.y - centerY;
@@ -2654,7 +2652,7 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
 }
 
 // ============================================================================
-// 鏇茬嚎鎷熷悎
+// 曲线拟合
 // ============================================================================
 
 std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path,
@@ -2699,7 +2697,7 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path,
 }
 
 // ============================================================================
-// #8262 (风主指令): 手绘复杂曲线精确拟合 — 拐点计数 + 最少控制点贝塞尔拟合
+// 手绘复杂曲线精确拟合 — 拐点计数 + 最少控制点贝塞尔拟合
 // ============================================================================
 
 int curveInflectionCount(const std::vector<ImVec2> &pathPx) {
@@ -2748,7 +2746,7 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
   if (n < 3 || epsPx <= 0.0f || maxAnchors < 3)
     return {};
   // 包围盒4极值点中最远点对 → 分割闭合环为两条开放链分别RDP
-  // (开放RDP强制保留链端点; 任意闭合环必须拆链才能保证最少+精确, 同#1741)
+  // (开放RDP强制保留链端点; 任意闭合环必须拆链才能保证最少+精确)
   int aMinX = 0, aMaxX = 0, aMinY = 0, aMaxY = 0;
   float minX = pathPx[0].x, maxX = minX, minY = pathPx[0].y, maxY = minY;
   for (int i = 0; i < n; i++) {
@@ -2804,8 +2802,8 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
   };
   float eps = epsPx;
   std::vector<ImVec2> anchors = collectAnchors(eps);
-  // 硬上限(#8262: ≤256): eps×1.35 迭代重简化直至达标 — RDP eps 单调递增
-  // 保证收敛, 精度逐级让位于控制点预算 (#1743 同源方案)
+  // 硬上限(≤256): eps×1.35 迭代重简化直至达标 — RDP eps 单调递增
+  // 保证收敛, 精度逐级让位于控制点预算
   while ((int)anchors.size() > maxAnchors) {
     eps *= 1.35f;
     anchors = collectAnchors(eps);
@@ -2848,10 +2846,10 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
 }
 
 // ============================================================================
-// #1743: 自动匹配轮廓性能基础设施 — 并行for + 精确欧氏距离变换(EDT) + span填充
+// 自动匹配轮廓性能基础设施 — 并行for + 精确欧氏距离变换(EDT) + span填充
 // ============================================================================
 
-// 轻量并行for (动态调度, 线程数=hardware_concurrency, 8线程指令#8258):
+// 轻量并行for (动态调度, 线程数=hardware_concurrency):
 // 小任务量或单核环境自动退化为串行
 template <typename F>
 static void cfParallelFor(int n, F &&f) {
@@ -2913,7 +2911,7 @@ static void cfEdt1d(const float *src, float *dst, int n, int *v, float *z) {
 }
 
 // 2D精确EDT: 集合S={m[i]!=(0)==srcFg}的最近集合元素距离 (精确欧氏度量,
-// 替换旧chamfer两遍扫描 — 精度更高且两相位均可按列/按行并行 #1743)
+// 精度高于chamfer两遍扫描, 两相位均可按列/按行并行)
 // 返回距离平方根(像素); 每线程scratch为thread_local免分配竞争
 static std::vector<float>
 cfEdt2d(const std::vector<uint8_t> &m, bool srcFg, int W, int H) {
@@ -2952,7 +2950,7 @@ cfEdt2d(const std::vector<uint8_t> &m, bool srcFg, int W, int H) {
   return g;
 }
 
-// #1743: 扫描线span填充 — 大区域4邻域flood fill优化。逐像素BFS的
+// 扫描线span填充 — 大区域4邻域flood fill优化。逐像素BFS的
 // pair队列进出(每像素~25ns)换成逐run处理(每像素~4ns), 大区域快5~8倍;
 // 访问集合与旧BFS完全一致 (elig=静态逐像素准入, out=标记输出;
 // record非空时额外记录本次新标记的像素下标, 供岛回收blk统计)。
@@ -3010,8 +3008,8 @@ static void cfSpanFill(const std::vector<uint8_t> &elig, int W, int H,
 }
 
 // ============================================================================
-// #1695: 鑷姩鍖归厤杞粨 鈥?Ramer-Douglas-Peucker 绠€鍖?(渚?curveAutoFitContour)
-// keep鏍囪淇濈暀鐐?(寮€鏀捐矾寰? 璋冪敤鏂硅礋璐ｉ棴鍚?
+// 自动匹配轮廓 — Ramer-Douglas-Peucker 简化 (供 curveAutoFitContour)
+// keep标记保留点(开放路径, 调用方负责闭合)
 // ============================================================================
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep) {
@@ -3052,16 +3050,16 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 
 
 // ============================================================================
-// #1741/#8254 (user directive): CR corner structuring — fewest anchors while
+// CR corner structuring — fewest anchors while
 // staying exact. A sharp corner (turn angle >= cornerDeg) is expanded into the
-// 4-anchor structure [inPoint, corner, corner, outPoint] (same rule as #1708
+// 4-anchor structure [inPoint, corner, corner, outPoint] (same rule as
 // rectCornerBezierAnchors: in/out points at 0.25x the shorter adjacent edge).
 // Under centripetal Catmull-Rom the in-segment tangent is exactly along the
 // incoming edge and the out-segment along the outgoing edge -> zero deviation
 // on straight edges and corners. Gentle points are kept as-is (RDP already
 // yields the minimal anchor set at the precision tolerance). Straight edges
 // get ZERO middle anchors (4 collinear CR points reproduce the line exactly),
-// so lines/simple arcs no longer accumulate redundant control points.
+// so lines/simple arcs do not accumulate redundant control points.
 // ============================================================================
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
@@ -3073,8 +3071,8 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
   auto vlen = [](const ImVec2 &v) {
     return std::sqrt(v.x * v.x + v.y * v.y);
   };
-  // #1743: maxExpand>=0 时为角结构化预算 — 仅展开最尖锐的 maxExpand 个角
-  // (每个角膨胀+3锚点), 总数≤硬上限下保留视觉最关键硬角; -1=旧行为
+  // maxExpand>=0 时为角结构化预算 — 仅展开最尖锐的 maxExpand 个角
+  // (每个角膨胀+3锚点), 总数≤硬上限下保留视觉最关键硬角; -1=全部结构化
   std::vector<std::pair<float, int>> sharp;
   if (maxExpand >= 0) {
     for (int i = 0; i < n; i++) {
@@ -3130,7 +3128,7 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
       continue;
     }
     // Sharp corner -> [A, C, C, B]; A/B at 0.25x the shorter adjacent edge
-    // (never reaches the neighboring corner, never crosses — #1708 rule).
+    // (never reaches the neighboring corner, never crosses).
     const float d = 0.25f * std::min(lin, lout);
     out.push_back({c.x - dinx / lin * d, c.y - diny / lin * d}); // in-point
     out.push_back(c);                                            // corner x2
@@ -3141,29 +3139,29 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
 }
 
 // ============================================================================
-// #1736: 鑷姩鍖归厤杞粨 鈥?榄旀湳妫掕涔?+ 绾挎娉曠嚎鍚搁檮 (浠ュ師濮嬬嚎妗嗕负鍩虹鍖归厤)
+// 自动匹配轮廓 — 魔术棒语义+线框法线吸附 (以原线框为基准匹配)
 // ============================================================================
-// 鎬濊矾 (瀹瑰樊/缇藉寲/绮掑害鍙傛暟璇箟鍚屽浘鐗囩紪杈戞ā寮忛瓟鏈; 鍖归厤濮嬬粓鍥寸粫鍘熷绾挎):
-//   1. 绾挎鈫掑儚绱犲杈瑰舰 (鐭╁舰4瑙掑崌绾ц礉濉炲皵瑙掔偣鍚嶤R閲囨牱; 鏇茬嚎Catmull-Rom閲囨牱)
-//   2. 澶氳竟褰㈡壂鎻忕嚎鍏夋爡鍖?+ chamfer璺濈鍦?鈫?鍐呭垏鍦嗗績 = flood fill绉嶅瓙
-//      (绾挎鍐呴儴鏈€娣卞, 閬垮厤绉嶅瓙钀藉湪鍑归櫡/杈圭紭/灏忓潡绾圭悊涓?
-//   3. 瀹瑰樊 flood fill (4閭诲煙): 涓庣瀛愰鑹睷GBA閫氶亾宸钩鏂瑰拰 鈮?tolerance虏脳4
-//   4. 缇藉寲: mask bbox灞€閮ㄥ彲鍒嗙楂樻柉妯＄硦 (sigma=radius/2, 鍚?featherSelection)
-//   5. 浜屽€煎寲 >64 鈫?缂╂斁: 璺濈鍦?re-threshold
-//      k=(scale-0.5)*2; k<0 鑵愯殌 distIn>-k脳maxIn (0=鏀剁缉鑷虫秷澶?;
-//      k>0 鑶ㄨ儉 distOut鈮脳diag (1.0=鎵╁紶鑷冲叏鍥?
-//   6. 鍙傝€冭矾寰? 绾挎娌垮姬闀縹2px绛夎窛瀵嗛泦閲囨牱
-//   7. 娉曠嚎鍚搁檮(鍙屽噯鍒?: 姣忎釜閲囨牱鐐规部娉曠嚎卤R(绾挎bbox瀵硅绾棵?.15+缂╂斁浣嶇Щ)
-//      鎼滅储 a) mask杈圭晫鏈€杩戝(瀹瑰樊/缇藉寲璇箟, 浜氬儚绱犱腑鐐瑰畾浣?
-//           b) 鏃爉ask杈圭晫鏃跺洖閫€鐏板害姊害杈圭紭(鍘?1695涓夐噸鏉′欢, 淇濈収鐗囧彲鐢ㄦ€?
-//      鍚搁檮鐜団墺40%鎵嶆垚鍔?鈥?缁撴灉涓庡師濮嬬嚎妗嗗己鍏宠仈,
-//      绾挎闄勮繎鏃犱换浣曡竟鐣?濡傚宸繃澶ф墿鏁ｅ叏鍥?绾壊鍥?鏃跺垽澶辫触鍥為€€鍘熺姸
-//   8. 绂荤兢鍓旈櫎(浣嶇Щ>3脳涓綅鏁板洖閫€) 鈫?鏈惛闄勭偣鏈€杩戝惛闄勫鎻掑€艰ˉ榻?鈫?
-//      3鐐规粦鍔ㄥ钩婊懨? 鈫?RDP绠€鍖?绮掑害) 鈫?鐩搁偦閲嶅鐐瑰幓闄?鈫?闀跨洿杈圭粏鍒?鈫?涓婇檺192
-//   9. 褰掍竴鍖栬緭鍑? 缁ф壙inverted/physics/objectKind; 鐭╁舰鈫掓洸绾?isRect=false)
-// snapRatio = 鍚搁檮閲囨牱鐐规瘮渚?(0~1)
-// 鎬ц兘: flood fill+璺濈鍙樻崲 O(W脳H) + 娉曠嚎鍚搁檮O(閲囨牱鐐姑桼),
-//   1600脳1200 鍦嗗舰鍏ㄦ祦绋?~40ms, 婊戝潡鎷栧姩鍗虫椂鍒锋柊
+// 思路 (容差/羽化/精度参数语义同图片编辑模式魔术棒; 匹配始终围绕原始线框):
+//   1. 线框→像素多边形 (矩形4角升级贝塞尔角点后CR采样; 曲线Catmull-Rom采样)
+//   2. 多边形扫描线光栅化+ chamfer距离场 → 内切圆心 = flood fill种子
+//      (线框内部最深处, 避免种子落在凹陷/边缘/小块纹理上)
+//   3. 容差 flood fill (4邻域): 与种子颜色RGBA通道均方差和 ≥ tolerance²×4
+//   4. 羽化: mask bbox局部可分离高斯模糊 (sigma=radius/2, 同 featherSelection)
+//   5. 二值化 >64 → 缩放: 距离场 re-threshold
+//      k=(scale-0.5)*2; k<0 腐蚀 distIn>-k×maxIn (0=收缩至消失);
+//      k>0 膨胀 distOut≥k×diag (1.0=扩张至全图)
+//   6. 参考路径: 线框沿弧长±2px等距密集采样
+//   7. 法线吸附(双准则): 每个采样点沿法线±R(线框bbox对角线×0.15+缩放位移)
+//      搜索 a) mask边界最近处(容差/羽化语义, 亚像素中点定位)
+//           b) 无mask边界时回退灰度/梯度边缘(旧1695三重条件, 保照片可用)
+//      吸附率≥40%才成?鈥?结果与原始线框强关联,
+//      线框附近无任何边界(容差过大扩散全图/纯色)时判失败回退原状
+//   8. 离群剔除(位移>3×中位数回退) → 未吸附点最近吸附对插值补齐 →
+//      3点滑动平滑 → RDP简化(粒度) → 相邻重复点去除 → 长直边细化 → 上限192
+//   9. 归一化输出: 继承inverted/physics/objectKind; 矩形→曲线(isRect=false)
+// snapRatio = 吸附采样点比?(0~1)
+// 性能: flood fill+距离变换 O(W×H) + 法线吸附O(采样点×R),
+//   1600脳1200 圆形全流?~40ms, 滑块拖动即时刷新
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                          const uint8_t *rgbaSrc, int Wsrc, int Hsrc,
                          const ContourFitParams &params, float *snapRatio) {
@@ -3174,17 +3172,17 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   if (inCurve.anchors.size() < 3)
     return false;
 
-  // ---- 1. 绾挎 鈫?鍍忕礌澶氳竟褰?------------------------------------------
+  // ---- 1. 线框 → 像素多边形 ------------------------------------------
   std::vector<ImVec2> poly;
   {
     std::vector<ImVec2> pixelAnchors;
     pixelAnchors.reserve(inCurve.anchors.size());
     for (auto &a : inCurve.anchors)
       pixelAnchors.push_back(ImVec2(a.x * (float)Wsrc, a.y * (float)Hsrc));
-    // isRect: sampleClosedCurve 鍐呴儴鍗囩骇璐濆灏旇鐐瑰悗 CR 閲囨牱(鐩磋竟闆跺亸宸?;
-    // 鏇茬嚎: Catmull-Rom 24娈?寮?
+    // isRect: sampleClosedCurve 内部升级贝塞尔角点后 CR 采样(直边零偏差);
+    // 曲线: Catmull-Rom 24段/弧
     poly = sampleClosedCurve(pixelAnchors, 24, inCurve.isRect);
-    // 鍘婚櫎閫€鍖栭噸澶嶇偣 (鍚灏鹃棴鍚堥噸澶?
+    // 去除退化重复点 (含首尾闭合重复)
     std::vector<ImVec2> cleaned;
     cleaned.reserve(poly.size());
     for (auto &p : poly) {
@@ -3206,8 +3204,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       return false;
   }
 
-  // ---- chamfer涓ら亶鎵弿杩戜技娆ф皬璺濈 (m=杈撳叆mask; srcFg=婧愪负鍓嶆櫙闆嗗悎) ----
-  // ---- 1b. 工作窗口限制 (#1743 性能) ---------------------------------------
+  // ---- chamfer两遍扫描近似欧氏距离 (m=输入mask; srcFg=源为前景集合) ----
+  // ---- 1b. 工作窗口限制 (性能) ---------------------------------------
   // 全流程O(全图)阶段限制在 线框bbox+margin 窗口内 (margin≥G范围+背景环带
   // 采样幅度+羽化半径), 窗口RGBA拷贝为连续缓冲后按局部坐标运行 — 典型场景
   // 各阶段按窗口面积缩减3~30倍。
@@ -3250,7 +3248,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     p.x -= (float)wx0;
     p.y -= (float)wy0;
   }
-  // #1743: 阶段耗时剖析 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
+  // 阶段耗时剖析 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
   auto profT0 = std::chrono::steady_clock::now();
   auto profStage = [&](const char *name) {
     if (!g_contourFitProf)
@@ -3260,7 +3258,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             std::chrono::duration<double, std::milli>(t1 - profT0).count());
     profT0 = t1;
   };
-  // ---- 距离变换: 精确欧氏EDT (#1743 替换chamfer两遍扫描) -----------------
+  // ---- 距离变换: 精确欧氏EDT ------------------------------
   // Felzenszwalb下抛物线包络精确解, 两相位按列/按行并行; 语义不变:
   // chamfer(m, srcFg) = 各像素到最近 { m!=0 == srcFg } 集合元素的距离。
   auto chamfer = [&](const std::vector<uint8_t> &m, bool srcFg) {
@@ -3268,9 +3266,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   };
 
   profStage("1b-window");
-  // ---- 2. 澶氳竟褰㈠厜鏍呭寲 + 璺濈鍦?鈫?鍐呭垏鍦嗗績 = flood fill绉嶅瓙 -----------
+  // ---- 2. 多边形光栅化 + 距离场 → 内切圆心 = flood fill种子 -----------
   int seedX = -1, seedY = -1;
-  std::vector<uint8_t> inside((size_t)W * H, 0); // 绾挎鍐呭尯(3b鑳屾櫙閲囨牱鎺掗櫎鐢?
+  std::vector<uint8_t> inside((size_t)W * H, 0); // 线框内区(3b背景采样排除用)
   {
     std::vector<float> xhits;
     for (int y = 0; y < H; y++) {
@@ -3293,7 +3291,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           inside[(size_t)y * W + x] = 255;
       }
     }
-    auto dtrans = chamfer(inside, false); // inside鍐呭儚绱犲埌澶栭儴鐨勮窛绂?
+    auto dtrans = chamfer(inside, false); // inside内像素到外部的距?
     float best = 0;
     for (int y = 1; y < H - 1; y++)
       for (int x = 1; x < W - 1; x++) {
@@ -3305,13 +3303,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         }
       }
     if (seedX < 0)
-      return false; // 澶氳竟褰㈠畬鍏ㄥ嚭鍥?閫€鍖?
+      return false; // 多边形完全出?退?
   }
 
   profStage("2-raster");
-  // ---- 3a. 灰度/亮度色度缓存 (#8208: 多维分析 → YCbCr亮度/色度分离;
+  // ---- 3a. 灰度/亮度色度缓存 (多维分析 → YCbCr亮度/色度分离;
   //      亮度差与色度差独立度量 银灰vs白底等仅亮度差"边界可分辩") --------
-  // HSV多维权重 (#8245): 全0时与纯YCbCr判据行为完全一致
+  // HSV多维权重: 全0时与纯YCbCr判据行为完全一致
   const float hueW = std::clamp(params.hueWeight, 0.0f, 1.0f);
   const float satW = std::clamp(params.satWeight, 0.0f, 1.0f);
   const float valW = std::clamp(params.valWeight, 0.0f, 1.0f);
@@ -3319,7 +3317,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   std::vector<float> grayMap((size_t)W * H);
   std::vector<float> cbMap((size_t)W * H); // Cb-128 [-128,127]
   std::vector<float> crMap((size_t)W * H); // Cr-128
-  // HSV平面 (#8245) — #1743: 按需分配 (默认权重0时3张map+逐像素HSV换算
+  // HSV平面 — 按需分配 (默认权重0时3张map+逐像素HSV换算
   // 纯属浪费), 且转换整体并行化
   std::vector<float> hMap; // 色相 0~360
   std::vector<float> sMap; // 饱和度 0~1
@@ -3365,7 +3363,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     return grayMap[(size_t)y * W + x];
   };
   // 加权颜色距离²: YCbCr(亮度差+色度差0.25²权重) + HSV多维加权惩罚项
-  // (#8245: 色相环距离(圆形度量)/饱和度差/明度差各自归一化后加权平均,
+  // (色相环距离(圆形度量)/饱和度差/明度差各自归一化后加权平均,
   //  ×65025/3 归一到RGB量纲 — 满权重满差异 ≈ 255²/3, 与tol同量级)
   auto yccDist2 = [&](size_t i, float y, float cb, float cr, float h, float s,
                       float v) -> float {
@@ -3388,7 +3386,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   };
 
   profStage("3a-maps");
-  // ---- 3. 瀹瑰樊 flood fill (4閭诲煙, YCbCr澶氱淮搴﹂噺) -----------------------
+  // ---- 3. 容差 flood fill (4邻域, YCbCr多维度量) -----------------------
   const uint8_t *seedPx = rgba + ((size_t)seedY * W + seedX) * 4;
   float tol = std::max(params.tolerance, 0.0f);
   int tol2 = (int)(tol * tol);
@@ -3396,7 +3394,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   {
     size_t si = (size_t)seedY * W + seedX;
     float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
-    float sH = 0, sS = 0, sV = 0; // #1743: HSV map按需分配
+    float sH = 0, sS = 0, sV = 0; // HSV map按需分配
     if (hsvWsum > 0.0f) {
       sH = hMap[si];
       sS = sMap[si];
@@ -3406,7 +3404,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
              (float)tol2;
     };
-    // #1743: 颜色谓词图并行预计算 — BFS逐像素现算yccDist2(串行数百万次)
+    // 颜色谓词图并行预计算 — BFS逐像素现算yccDist2(串行数百万次)
     // 变为并行算图+span填充查表, 大区域快5~8倍
     std::vector<uint8_t> pred((size_t)W * H, 0);
     cfParallelFor(H, [&](int y) {
@@ -3422,21 +3420,21 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
     bool bgStrong = false;
 
-  // #1743: distIn(inside)共享缓存 — 3b与3d各需一次, EDT虽并行仍省~3ms
+  // distIn(inside)共享缓存 — 3b与3d各需一次, EDT虽并行仍省~3ms
   std::vector<float> distInsideCache;
-  // #1743: Sobel梯度(gx/gy)共享 — 3b生长准入与8.3-A法线搜索复用 (一次并行预计算)
+  // Sobel梯度(gx/gy)共享 — 3b生长准入与8.3-A法线搜索复用 (一次并行预计算)
   std::vector<float> sobelGx, sobelGy;
 
 
   profStage("3-fill");
-  // ---- 3b. 鑳屾櫙鍒嗗壊琛ュ叏: 涓夎寖鍥寸患鍚堥噰鏍疯儗鏅壊 鈫?闈炶儗鏅尯骞跺叆鐩爣 -------
-  // 閲囨牱鑼冨洿(#8208): a)绾挎绾挎潯璐┛鏉″甫(璺緞卤6px) b)绾挎澶栧寘鐭╁舰鐜甫
-  // c)鍏ㄥ浘鍥涘懆杈圭紭鏉″甫 鈥?涓夋簮鍚堝苟鍙朢GB閫氶亾涓綅鏁?鑳屾櫙鑹?涓綅鏁版姉鍣?銆?
-  // bgMask=YCbCr璺濈鈮ゅ宸殑鍏ㄥ浘鍍忕礌; 鐩爣 mask |= !bgMask銆?
-  // 鍗曠瀛恌lood fill鍙鐩栦笌绉嶅瓙鍚岃壊鍖哄煙(楸艰韩閾剁伆), 鏃犳硶瑕嗙洊鐩爣鍐呴儴
-  // 棰滆壊澶氭牱閮ㄥ垎(鐩爣鍐呴儴棰滆壊澶氭牱閮ㄥ垎); 鐧藉簳/绾壊鑳屾櫙鍦烘櫙寮哄姣旂洰鏍囧尯
-  // 鍖鸿嚜鍔ㄥ苟鍏? 杈圭晫=鐩爣鐪熷疄杞粨銆?
-  // 鐜甫鑳屾櫙鍗犳瘮<60% 鈫?鑳屾櫙涓嶅潎鍖€(澶嶆潅鐓х墖) 鈫?绂佺敤閫€鍥瀎g+姊害鍥為€€銆?
+  // ---- 3b. 背景分割补全: 三范围综合采样背景色 → 非背景区并入目标 -------
+  // 采样范围: a)线框沿条穿带(路径±6px) b)线框外包矩形环带
+  // c)全图四周边缘条带 — 三源合并取RGB通道中位数=背景色(中位数抗噪)。
+  // bgMask=YCbCr距离≥容差的全图像素; 目标 mask |= !bgMask。
+  // 单种子flood fill只覆盖与种子同色区域(鱼身银灰), 无法覆盖目标内部
+  // 颜色多样部分(目标内部颜色多样部分); 白底/纯色背景场景强对比目标区
+  // 区自动并入, 边界=目标真实轮廓。
+  // 环带背景占比<60% → 背景不均匀(复杂照片) → 禁用退回fg+梯度回退。
   {
     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
     for (auto &p : poly) {
@@ -3445,7 +3443,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       by0 = std::min(by0, p.y);
       by1 = std::max(by1, p.y);
     }
-    std::vector<uint8_t> rs, gs, bs; // 涓夋簮鍚堝苟閲囨牱
+    std::vector<uint8_t> rs, gs, bs; // 三源合并采样
     auto sample = [&](float fx, float fy, std::vector<uint8_t> *dstR = nullptr,
                       std::vector<uint8_t> *dstG = nullptr,
                       std::vector<uint8_t> *dstB = nullptr) {
@@ -3457,8 +3455,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       (dstG ? *dstG : gs).push_back(p[1]);
       (dstB ? *dstB : bs).push_back(p[2]);
     };
-    // a) 绾挎绾挎潯璐┛鏉″甫: 娌縫oly璺緞卤6px閭诲煙(绾挎潯涓や晶, 鐢ㄦ埛鐢绘绌胯秺鍖?
-    //    鍗曠嫭鏀堕泦 鈥?鏉″甫鍧囧寑(鍗犳瘮鈮?0%)鏃舵槸鑳屾櫙鑹茬殑楂樼疆淇＄洿鎺ュ垽鎹?
+    // a) 线框线条穿带: 沿poly路径±6px邻域(线条两侧, 用户画框穿越区域)
+    //    单独收集 鈥?条带均匀(占比?0%)时是背景色的高置信直接判?
     std::vector<uint8_t> trs, tgs, tbs;
     {
       int stride = std::max(1, (int)poly.size() / 512);
@@ -3472,22 +3470,22 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         float nx = -ty / tl * 6.0f, ny = tx / tl * 6.0f;
         sample(p.x + nx, p.y + ny, &trs, &tgs, &tbs);
         sample(p.x - nx, p.y - ny, &trs, &tgs, &tbs);
-        sample(p.x, p.y, &trs, &tgs, &tbs); // 绾夸笂鐐?绾挎潯鑷韩瑕嗙洊澶?
+        sample(p.x, p.y, &trs, &tgs, &tbs); // 线上点(线条自身覆盖大)
       }
     }
-    // b) 绾挎澶栧寘鐭╁舰鐜甫: bbox澶栨墿12%妗嗗甫, 姝ヨ繘4px
-    std::vector<uint8_t> ers, egs, ebs; // 鐜甫鍗曠嫭鏍锋湰 (鐜甫绾儗鏅?
-                                        // 鍗犳瘮鈮?0% = 楂樼疆淇¤儗鏅嫭绔嬪垽鎹?
-                                        // 鏉″甫妯疮鐩爣+鑳屾櫙娣峰悎鏃垛憼澶辨晥銆?
-                                        // 鍚堝苟涓€艰惤娣峰悎鑹测憽澶辨晥 鈫?閮ㄥ垎
+    // b) 线框外包矩形环带: bbox外扩12%框带, 步进4px
+    std::vector<uint8_t> ers, egs, ebs; // 环带单独样本 (环带若背景
+                                        // 占比≥80% = 高置信背景独立判断;
+                                        // 条带横穿目标+背景混合时①失效 →
+                                        // 合并中值=混合色→失效 → 部分
                                         // def bgUsable=false 鈫?mask=fg0
-                                        // 灞€閮? 鍑稿嚭閮?鍑归櫡閮?涓讳綋甯﹀叏婕?
+                                        // 局部: 凸出部/凹陷部主体带全保留
     float margin = 0.12f * std::max(bx1 - bx0, by1 - by0) + 4.0f;
     int ex0 = std::max(0, (int)(bx0 - margin));
     int ey0 = std::max(0, (int)(by0 - margin));
     int ex1 = std::min(W - 1, (int)(bx1 + margin));
     int ey1 = std::min(H - 1, (int)(by1 + margin));
-    // #1743: 步长自适应封顶采样数(≈≤64K/源) — 大窗口固定4px步长产生
+    // 步长自适应封顶采样数(≈≤64K/源) — 大窗口固定4px步长产生
     // 10万+采样, 中位数/占比统计成本随之膨胀
     int estep = std::max(
         4, (int)std::sqrt((float)std::max((ex1 - ex0 + 1) * (ey1 - ey0 + 1),
@@ -3497,10 +3495,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     for (int y = ey0; y <= ey1; y += estep)
       for (int x = ex0; x <= ex1; x += 4) {
         if (inside[(size_t)y * W + x])
-          continue; // 鎺掗櫎绾挎鍐?鐩爣鍖?
+          continue; // 排除线框内(目标区)
         sample((float)x, (float)y, &ers, &egs, &ebs);
       }
-    // c) 鍏ㄥ浘鍥涘懆杈圭紭鏉″甫(鍥涜竟鍚?%, 姝ヨ繘4px) 鈥?鐩爣閫氬父涓嶅湪鍥惧儚杈圭紭
+    // c) 全图四周边缘条带(四边6%, 步进4px) — 目标通常不在图像边缘
     {
       int bw = std::max(4, (int)(std::min(W, H) * 0.06f));
       int bstep =
@@ -3511,12 +3509,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             sample((float)x, (float)y);
         }
     }
-    // 鑳屾櫙鍒ゅ畾: 鈶犵嚎妗嗚疮绌挎潯甯﹀崰姣斺墺80% = 楂樼疆淇＄洿鎺ュ垽鎹?鐢ㄦ埛鐢绘绌胯秺鍖?
-    // 绾壊 鈫?璇ヨ壊鍗宠儗鏅? 楠屾敹鎸囩ず); 鈶″惁鍒欎笁婧愬悎骞跺崰姣斺墺60% 鍚敤
+    // 背景判定: ①线框贯穿条带占比≥80% = 高置信直接判断(用户画框穿越区域
+    // 纯色 → 该色即背景, 验收指示); ②否则三源合并占比≥60% 启用
     float bgR = 0, bgG = 0, bgB = 0;
     bool bgUsable = false;
     auto med = [](std::vector<uint8_t> &v) {
-      // #1743: 256桶计数中位数 O(n) — 取v[v.size()/2](上中位)与排序语义一致
+      // 256桶计数中位数 O(n) — 取v[v.size()/2](上中位)与排序语义一致
       if (v.empty())
         return 0.0f;
       int hist[256] = {0};
@@ -3554,10 +3552,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                  ? 0.0f
                  : (float)nearCnt * 100.0f / (float)v1.size();
     };
-    // 鈶?鐜甫楂樼疆淇″垽鎹?(鍗犳瘮鈮?0%): 鐜甫鍦ㄧ嚎妗嗗鍖呯煩褰箣澶?= 妗嗗鍖哄煙,
-    // 鐩爣灞呬腑鏃剁幆甯︿负绾儗鏅? 鍏惰儗鏅厛楠岃繙楂樹簬鏉″甫(鏉″甫鍙兘妯┛鐩爣
-    // 鍐呴儴, 绾挎娌跨洰鏍囦富浣撶敾鏃舵潯甯﹀潎鍖€钀藉湪鐩爣鑹蹭笂, 璇皢鐩爣鍐呴儴鑹插垽
-    // 涓鸿儗鏅?鈫?涓庤鑹插悓鑹茬殑鐩爣閮ㄥ垎琚帓闄?銆傜幆甯︿笉鍙楀奖鍝? 浼樺厛鍒ゅ畾銆?
+    // ①环形高置信判断 (占比≥80%): 环带在线框外包围矩形之外= 框外区域,
+    // 目标居中时环带为纯背景, 其背景优先验证远高于条带(条带可能横穿目标
+    // 内部, 线框沿目标主体画时条带均化落在目标色上, 误将目标内部色判
+    // 为背景 → 与该色同色的目标部分被排除。环带不受影响, 优先判定。
     if ((int)ers.size() >= 32) {
       bgR = med(ers);
       bgG = med(egs);
@@ -3569,7 +3567,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         bgStrong = true;
       }
     }
-    // 鈶?鏉″甫楂樼疆淇″垽鎹?(鍗犳瘮鈮?0%): 鐜甫鍚共鎵扮墿鏃堕€€鑰屾眰鍏舵
+    // ②条带高置信判断 (占比≥80%): 环带含干扰物时退而其次
     if (!bgUsable && (int)trs.size() >= 32) {
       bgR = med(ers);
       bgG = med(egs);
@@ -3581,7 +3579,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         bgStrong = true;
       }
     }
-    // 鈶?涓夋簮鍚堝苟鍗犳瘮鈮?0%
+    // 鈶?三源合并占比?0%
     if (!bgUsable && (int)rs.size() >= 32) {
       bgR = med(rs);
       bgG = med(gs);
@@ -3593,7 +3591,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     if (bgUsable) {
       float bgY = toY(bgR, bgG, bgB), bgCb = toCb(bgR, bgG, bgB),
             bgCr = toCr(bgR, bgG, bgB);
-      // 背景色的HSV种子 (#8245: HSV多维判据; 由RGB中位数转换, 抗采样噪声)
+      // 背景色的HSV种子 (HSV多维判据; 由RGB中位数转换, 抗采样噪声)
       float bgH = 0.0f, bgS = 0.0f, bgV = 0.0f;
       {
         float bmx = std::max((float)bgR, std::max((float)bgG, (float)bgB));
@@ -3612,24 +3610,24 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             bgH += 360.0f;
         }
       }
-        // 闈炶儗鏅苟鍏ラ檺绉嶅瓙鍖篏閭诲煙鍐? 鐩爣=fg 鈭?(!bg 鈭?dist(fg)鈮)
-        // (杩滃鍚岀被绾圭悊涓庣嚎妗嗘棤鍏? 涓嶅苟鍏?
-        //  G=娉曠嚎鍚搁檮鎼滅储鍗婂緞鍚屾簮, 鏍戝啝浜潰绛夎创閭诲尯姝ｅ父骞跺叆)
-        // bg鍒ゅ畾瀹瑰樊脳1.5: 鑳屾櫙鑹叉槸浼拌鍊兼湁璇樊, 娴锋按/澶╃┖娓愬彉甯﹀簲瀹芥澗
-        // 褰掑叆鑳屾櫙(杈圭晫鐢辫疆寤撴搴﹀厹搴?, 闃叉娓愬彉妗ユ妸瀛ょ珛鍣０绛夊櫔澹?
-        // 涓庣洰鏍囪繛閫氬悗骞跺叆 (娓愬彉妗ュ櫔澹板苟鍏ユ牴鍥?
+        // 非背景区并入限种子化G邻域内, 目标=fg ∧ (!bg ∧ dist(fg)≤G)
+        // (远处同类纹理与线框无关, 不并入;
+        //  G=法线吸附搜索半径同源, 荷叶/水面等贴邻区正常并入)
+        // bg判定容差×1.5: 背景色是估值有偏差, 海水/天空渐变带应宽松
+        // 归入背景(边界由轮廓锐度兜底, 防止渐变带把孤立噪声等噪声
+        // 与目标连通后并入 (渐变桥噪声并入根?
         float diagPoly = std::sqrt((bx1 - bx0) * (bx1 - bx0) +
                                    (by1 - by0) * (by1 - by0));
         float scaleSpan = std::fabs(params.scale - 0.5f) * 2.0f *
                           std::sqrt((float)W * W + (float)H * H);
         float G = std::clamp(diagPoly * 0.15f + scaleSpan, 4.0f, 4096.0f);
-        // #1743: 原distFg全窗EDT(~9ms)仅被下方#if 0死代码引用 → 删除 // 鍚勫儚绱犲埌fgMask鐨勮窛绂?
-        // 绉嶅瓙灞€閮ㄥ寲鑷€傚簲 (绉嶅瓙灞€閮ㄥ寲鏍规不): fg0鍗犳鍐?40% =
-        // 绉嶅瓙钀藉湪灞€閮ㄧ汗鐞嗗尯(flood fill tol 鏈法杩囩洰鏍囧唴閮ㄧ殑鑹插樊甯? 鈥?
-        // 姝ゆ椂瀹芥澗骞跺叆闂ㄦ(x1.5虏)浼氭妸"涓庤儗鏅腑绛夊樊寮傜殑鐩爣涓讳綋"(閾剁櫧
-        // 楸间綋 vs 鐧藉簳 螖Y鈮?0) 鍒や负鐩镐技鑳屾櫙鑰屾案涓嶅苟鍏?鈫?mask=灞€閮ㄥ甫銆?
-        // fg0灞€閮ㄥ寲鏃舵敹绱у苟鍏ラ棬妲涜嚦 1脳tol虏 (閾剁櫧浣?d2鈮?600>1024 鈫?骞跺叆);
-        // fg0姝ｅ父妗堜緥缁存寔瀹芥澗涓嶅彉(闆跺洖褰?
+        // 各像素到fgMask的距离(仅死代码引用, 无需全窗EDT)
+        // 种子局部化自适应: fg0占框内<40% =
+        // 种子落在局部纹理区(flood fill tol 未跨过目标内部的色差带) →
+        // 此时宽松并入门槛(x1.5²)会把"与背景中等差异的目标主体"(银白
+        // 鱼体 vs 白底 螖Y鈮?0) 判为相似背景而永不并?鈫?mask=局部带?
+        // fg0局部化时收紧并入门槛至 1脳tol虏 (银白?d2鈮?600>1024 鈫?并入);
+        // fg0正常案例维持宽松不变(零回?
         int fg0In = 0, inAll = 0;
         for (int i = 0; i < W * H; i++)
           if (inside[i]) {
@@ -3638,18 +3636,18 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               fg0In++;
           }
         bool seedLocal = inAll > 0 && fg0In * 100 < inAll * 40;
-        float bgTol2 = (float)tol2 * (seedLocal ? 1.0f : 2.25f); // 1.5虏 瀹芥澗鑳屾櫙瀹瑰樊
+        float bgTol2 = (float)tol2 * (seedLocal ? 1.0f : 2.25f); // 1.5虏 宽松背景容差
         profStage("3b-sample");
-        // #1743: distIn(inside)共享缓存 (3d复用)
+        // distIn(inside)共享缓存 (3d复用)
         if (distInsideCache.empty())
           distInsideCache = chamfer(inside, true);
         const std::vector<float> &distIn = distInsideCache;
-        profStage("3b-distin"); // 鍍忕礌鍒扮嚎妗嗗唴鍖虹殑璺濈
-        // ---- 3b-v3 涓夋寮忓苟鍏? 鈶燬obel闃绘柇鐢熼暱(璺ㄨ蒋娓愬彉, 纭竟闃绘柇)
-        // 鈶″皝闂潪bg宀涘洖鏀?纭竟鍚庝粛灞炵洰鏍囩殑灏侀棴鍑稿嚭, 闈㈢Н鈮g0脳50%)
-        // 鈶㈠浘缂樿繛閫氬尯姘镐笉骞跺叆(寤朵几鍑烘鐨勮儗鏅? 鐧藉簳/浜捣姘?鑽夊湴)
+        profStage("3b-distin"); // 像素到线框内区的距离
+        // ---- 3b-v3 三段式并入: ①Sobel阻断生长(跨软渐变, 硬边阻断)
+        // ②封闭非bg岛回收(硬边裁后仍属目标的封闭凸出, 面积≥fg0×50%)
+        // ③图缘连通区永不并入(延伸出框的背景: 白底/浅海水/草地)
         {
-        // #1743: Sobel梯度图一次预计算(并行) — 旧实现BFS每候选重复现算;
+        // Sobel梯度图一次预计算(并行) —
         // 存gx/gy (8.3-A法线搜索需要对齐方向, 仅存幅值不够)
         sobelGx.resize((size_t)W * H);
         sobelGy.resize((size_t)W * H);
@@ -3673,9 +3671,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         });
         const float edgeMag = 100.0f; // 强图像边界阻断阈值
         const float edgeMag2 = edgeMag * edgeMag;
-        // #1743: 生长elig = 非bg ∧ G邻域 ∧ (Sobel通畅 ∨ 原mask邻接) —
-        // 与旧BFS访问集合逐像素等价 (种子可无Sobel条件, 但强边不可穿越);
-        // span填充替代逐像素BFS (大窗口串行80ms → ~15ms)
+        // 生长elig = 非bg ∧ G邻域 ∧ (Sobel通畅 ∨ 原mask邻接) —
+        // 访问集合与逐像素BFS等价 (种子可无Sobel条件, 但强边不可穿越);
+        // span填充快于逐像素BFS (大窗口串行80ms → ~15ms)
         std::vector<uint8_t> eligG((size_t)W * H);
         cfParallelFor(H, [&](int y) {
           for (int x = 0; x < W; x++) {
@@ -3711,7 +3709,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         for (int sIdx : seeds)
           cfSpanFill(eligG, W, H, sIdx % W, sIdx / W, mask);
         profStage("3b-grow");
-          // #1743: 前置判定 — 无非bg候选像素时整个岛回收可跳过 (回收结果必为
+          // 前置判定 — 无非bg候选像素时整个岛回收可跳过 (回收结果必为
           // 空; 干净背景/合成图典型情形, 省全窗EDT+全图发现扫描 ~30ms)
           std::atomic<int> candAny{0};
           cfParallelFor(H, [&](int y) {
@@ -3725,7 +3723,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             }
           });
           if (candAny.load(std::memory_order_relaxed)) {
-            auto distFg2 = chamfer(mask, true); // 鍒板綋鍓峬ask鐨勮窛绂?
+            auto distFg2 = chamfer(mask, true); // 到当前mask的距?
             std::vector<uint8_t> island((size_t)W * H, 0);
             std::vector<uint8_t> v2((size_t)W * H, 0);
             int fgArea = 0;
@@ -3737,7 +3735,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                 size_t s0 = (size_t)sy * W + sx;
                 if (!mask[s0] || v2[s0])
                   continue;
-                // 闈瀊g杩為€氬潡 (鍚?閭绘墿灞曠殑鍊欓€夐潪bg鍍忕礌)
+                // 非bg连通块 (含邻扩展的候选非bg像素)
                 std::vector<int> blk;
                 std::vector<int> q2;
                 q2.push_back((int)s0);
@@ -3768,18 +3766,18 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                         distFg2[ni] <= G) {
                       v2[ni] = 1;
                       q2.push_back(ni);
-                      blk.push_back(ni); // 闈瀊g鍊欓€夎鍏ュ潡(渚涘矝鍥炴敹缁熻)
+                      blk.push_back(ni); // 非bg候选计入块(岛屿回收统计)
                     }
                   }
                 }
-                // 闈瀖ask鍊欓€夎繛閫氬瓙鍧楀垎瑙? 姣忎釜瀛愬潡鐙珛杩囨护
-                // (瀛愬潡瑙﹀浘缂樺純 / 闈㈢Н>fgArea脳20%寮?/ 鍏朵綑=灏侀棴鍑稿嚭鐗╁洖鏀?
+                // 非mask候选连通子块分解 每个子块独立过滤
+                // (子块触图缘弃 / 面积>fgArea×20%弃 / 其余=封闭凸出物回收)
                 {
                   std::vector<uint8_t> candV((size_t)W * H, 0);
                   for (int c : blk)
                     if (!mask[c])
                       candV[c] = 1;
-                  // #1743: 仅遍历本块候选像素 (原全图重扫=O(块数×W×H),
+                  // 仅遍历本块候选像素 (全图重扫=O(块数×W×H),
                   // 噪声图数百候选块→数百ms; candV仅在blk像素置位, 遍历等价)
                   for (int c : blk) {
                     size_t s0 = (size_t)c;
@@ -3811,9 +3809,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                         }
                       }
                       if (subEdge || (int)sub.size() > fgArea * 20 / 100)
-                        continue; // 鍥剧紭瀛愬潡/宸ㄥ潡 = 鑳屾櫙, 寮?
+                        continue; // 图缘子块/巨块 = 背景, 弃
                       for (int c : sub)
-                        island[c] = 1; // 灏侀棴鍑稿嚭鐗╁皬宀?鈫?骞跺叆
+                        island[c] = 1; // 封闭凸出物小?鈫?并入
                     }
                 }
               }
@@ -3823,10 +3821,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           }
         }
         profStage("3b-island");
-        // 杩為€氭€ц繃婊? 鐩爣=涓庣瀛愮┖闂磋繛閫氱殑鍖哄煙 鈥?鎺掗櫎杩滃涓庣嚎妗嗘棤鍏崇殑
-        // 闈炶儗鏅櫔澹板潡(鐧芥氮鑺?婕傛诞鐗╃瓑, 杩滅鍣０鍧楀苟鍏ユ牴鍥?
+        // 连通性过滤 目标=与种子空间连通的区域 → 排除远处与线框无关的
+        // 非背景噪声块(白浪花/漂浮物等, 远处阴影区并入根除)
         {
-          // #1743: span填充 (访问集合与旧逐像素BFS一致)
+          // span填充 (访问集合与逐像素BFS一致)
           std::vector<uint8_t> conn((size_t)W * H, 0);
           cfSpanFill(mask, W, H, seedX, seedY, conn);
           mask = std::move(conn);
@@ -3836,15 +3834,15 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
   profStage("3b-bgseg");
 
-  // ---- 3c. 妗嗗唴涓荤被鏍￠獙 (澶氱洰鏍囨贩鍚堟閫? 閫氱敤闈炶繃鎷熷悎) ------
-  // 绾挎鍐呮槸"鐩爣+鑳屾櫙"娣峰悎(澶氭５鏍?鑽夊湴闂撮殭/鍗电煶+姘?鑽?鏃? 鍗曠瀛恌lood
-  // fill鐨勭瀛愬彲鑳借惤鍦ㄨ儗鏅被涓?鈫?fgMask鍙崰妗嗗唴灏戞暟涓斾笌鐢ㄦ埛鎰忓浘涓嶇銆?
-  // fg鈭﹊nside < inside鐨?5% 鈫?瑙﹀彂鍙岀被鍒嗗壊: 绾挎鍐呭儚绱?-means(YCbCr,
-  // 浜害涓昏酱鍒濆鍖?鑱氱被; 鐩爣绫?妗嗗唴鍗犳瘮-妗嗗鍗犳瘮鏈€澶ц€?妗嗗唴鏄捐憲瀛樺湪銆?
-  // 妗嗗绋€灏?= 鐢ㄦ埛妗嗕綇鐨勭洰鏍?; mask=鐩爣绫?妗嗗唴+鍏ㄥ浘)閲嶆瀯+杩為€氳繃婊ゃ€?
-  // (fg>75%瀵圭О瑙﹀彂宸叉挙閿€: 鐩爣鍗犳鍐呮瘮渚嬭繃楂樻椂璇Е鍙?-means鍒嗚,
-  //  浜摱鑵归儴琚苟鍏ョ櫧搴曠被 鈫?mask=楸间綋涓婇儴甯? 杞粨閫€鍖栨垚鍐呴儴鏂滃垏褰?鈥?
-  //  grasses澶氱洰鏍囧満鏅鍒嗘敮涔熸湭杈炬垚鐩殑, 缁存寔宸茬煡闄愬埗tol64鍙敤)
+  // ---- 3c. 框内主类校验 (多目标混合框选, 通用非过拟合) ------
+  // 线框内是"目标+背景"混合(多棵树/草地间隙/卵石+水草等), 单种子flood
+  // fill的种子可能落在背景类中 → fgMask只占框内少数且与用户意图不符。
+  // fg∩inside < inside的25% → 触发双类分割: 线框内像素2-means(YCbCr,
+  // 亮度主轴初始化聚类; 目标类: 框内占比-框外占比最大者→框内显著存在。
+  // 框外稀疏率=用户框住的目标; mask=目标类(框内+全图)重构+连通过滤。
+  // (无>75%对称触发: 目标占框内比例过高时k-means分裂会把浅色主体并入
+  //  背景类, 轮廓退回成内部斜切形; 多目标场景该分支同样达不到目的,
+  //  维持已知限制tol64可用)
   {
     int inCnt = 0, fgIn = 0;
     for (int i = 0; i < W * H; i++)
@@ -3854,16 +3852,16 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           fgIn++;
       }
     if (inCnt > 0 && fgIn * 100 < inCnt * 25) {
-      // 瑙﹀彂鏉′欢(淇濆畧, 瑙嗚楠岃瘉: 50%闃堝€间細鐮村潖fg鍗?0-90%鐨勬甯?
-      // 鍦烘櫙): fg鍙崰妗嗗唴<25% = 绉嶅瓙鏄庢樉钀藉湪灏戞暟娲捐儗鏅被鎵嶉噸搴﹀共棰?
-      // 绾挎鍐呭儚绱犻噰鏍?姝ヨ繘2px)
+      // 触发条件(保守, 视觉验证: 50%阈值会破坏fg占0-90%的正常
+      // 场景): fg只占框内<25% = 种子明显落在少数派背景类才重度干预
+      // 线框内像素采样(步进2px)
       std::vector<size_t> idx;
       for (int y = 0; y < H; y += 2)
         for (int x = 0; x < W; x += 2)
           if (inside[(size_t)y * W + x])
             idx.push_back((size_t)y * W + x);
       if ((int)idx.size() >= 64) {
-        // 鍒濆涓績: 妗嗗唴浜害鍥涘垎浣?(绋冲畾涓昏酱鍒濆鍖?
+        // 初始中心: 框内亮度四分位(稳定主轴初始化)
         std::vector<float> ys;
         ys.reserve(idx.size());
         for (size_t k = 0; k < idx.size(); k++)
@@ -3883,7 +3881,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           return d1 <= d2 ? 0 : 1;
         };
         int nFin[2] = {0, 0};
-        for (int it = 0; it < 8; it++) { // 2-means杩唬
+        for (int it = 0; it < 8; it++) { // 2-means迭代
           float s[2][3] = {{0, 0, 0}, {0, 0, 0}};
           nFin[0] = nFin[1] = 0;
           for (size_t k = 0; k < idx.size(); k++) {
@@ -3906,7 +3904,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           }
         }
         if (nFin[0] > 0 && nFin[1] > 0) {
-          // 鐩爣绫诲垽瀹? 妗嗗唴鍗犳瘮 - 妗嗗鍗犳瘮 (宸ぇ鑰?鐢ㄦ埛妗嗕綇鐨勭洰鏍?
+          // 目标类判定: 框内占比 - 框外占比 (差最大→用户框住的目标)
           auto classScore = [&](const float *c) {
             int inC = 0, inT = 0, outC = 0, outT = 0;
             for (int y = 0; y < H; y += 3)
@@ -3933,8 +3931,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           };
           const float *tc = classScore(c1) >= classScore(c2) ? c1 : c2;
           const float *bc = classScore(c1) >= classScore(c2) ? c2 : c1;
-          // 閲嶆瀯mask: Voronoi鏈€杩戠被涓績鍒嗗壊(涓?-means涓€鑷? 绫诲崐寰勮嚜閫傚簲;
-          // 鍥哄畾瀹瑰樊浼氬洜绫荤鏁ｅ害>鐢ㄦ埛瀹瑰樊鑰屽嚑涔庣┖闆? 鈥?鍏ㄥ浘鐩爣绫诲儚绱?
+          // 重构mask: Voronoi最近类中心分割(与2-means一致, 类半径自适应;
+          // 固定容差会因类距离>用户容差而几乎空集 → 全图目标类像素级)
           std::vector<uint8_t> nm((size_t)W * H, 0);
           for (int i = 0; i < W * H; i++) {
             float dt = (grayMap[i] - tc[0]) * (grayMap[i] - tc[0]) +
@@ -3948,7 +3946,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             if (dt <= db)
               nm[i] = 255;
           }
-          // 杩為€氳繃婊? 浠庢鍐呯洰鏍囩被鍍忕礌BFS(绉嶅瓙鍙兘宸蹭笉灞炰簬鏂扮洰鏍囩被)
+          // 连通过滤 从框内目标类像素BFS(种子可能已不属于新目标类)
           {
             std::vector<uint8_t> conn((size_t)W * H, 0);
             std::vector<uint8_t> vis((size_t)W * H, 0);
@@ -3984,8 +3982,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                 }
               }
             }
-            // 璐ㄩ噺瀹堝崼(): 鍒嗚鍚庣洰鏍囩被妗嗗唴鍗犳瘮20~90%鎵嶉噰鐢?
-            // (鍒嗚閫€鍖栨垚鍏ㄥ悶/鍏ㄧ┖鏃朵繚鐣欏師mask, 鏈€鍧忎笉鍔ｅ寲)
+            // 质量守卫(): 分裂后目标类框内占比20~90%才采用
+            // (分裂退化成全吞/全空时保留原mask, 最坏不劣化)
             int newIn = 0;
             for (int i = 0; i < W * H; i++)
               if (inside[i] && conn[i])
@@ -4003,9 +4001,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
 
   profStage("3c-dual");
-  // ---- 3d. 鐩爣鑼冨洿绾︽潫: mask 鈭? 绾挎G閭诲煙 ("绾挎闄勮繎鍖归厤"璇箟鎬婚椄) ----
-  // 鐩爣绫诲儚绱犺嫢鍦ㄧ嚎妗嗗杩滃(鍚岀被鐩搁偦鏍戝啝/寤朵几鐗?, 瓒呭嚭G涓嶇撼鍏ュ惛闄勭洰鏍?
-  // 闃叉绾㈢嚎浼稿嚭鐢ㄦ埛妗嗛€夎寖鍥?(妗嗗鍚岀被寤朵几)
+  // ---- 3d. 目标范围约束: mask ⊆ 线框G邻域 ("线框附近匹配"语义总开关) ----
+  // 目标像素若在线框远处(同类相邻树冠/延伸物), 超出G不纳入吸附目标
+  // 防止红线伸出用户框选范围(框外同类延伸)
   {
     float px0 = 1e9f, py0 = 1e9f, px1 = -1e9f, py1 = -1e9f;
     for (auto &p : poly) {
@@ -4019,10 +4017,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     float scaleSpanG = std::fabs(params.scale - 0.5f) * 2.0f *
                        std::sqrt((float)W * W + (float)H * H);
     float G2 = std::clamp(diagPoly * 0.15f + scaleSpanG, 4.0f, 4096.0f);
-    // #1743: 复用3b的distIn(inside)缓存
+    // 复用3b的distIn(inside)缓存
     if (distInsideCache.empty())
       distInsideCache = chamfer(inside, true);
-    const std::vector<float> &distIn = distInsideCache; // 鍏ㄥ浘鍍忕礌鍒扮嚎妗嗗唴鍖虹殑璺濈
+    const std::vector<float> &distIn = distInsideCache; // 全图像素到线框内区的距离
     for (int i = 0; i < W * H; i++)
       if (mask[i] && distIn[i] > G2)
         mask[i] = 0;
@@ -4030,12 +4028,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
 
   profStage("3d-span");
-  // ---- 3e. 褰㈡€佸寮€杩愮畻(r=2px): 鍘诲彾绨囩骇瀛ょ珛姣涘埡, 淇濇寔涓昏疆寤撳舰鐘?------
+  // ---- 3e. 形态学开运算(r=2px): 去叶簇级孤立毛刺, 保持主轮廓形状 ------
   {
     const float rOpen = 2.0f;
-    // #1743: 3e开运算阈值两步并行化 (原实现为两个串行全图循环)
+    // 3e开运算阈值两步并行化
     if (rOpen == 2.0f) {
-      // #1743: rOpen=2px时邻域法与EDT精确等价, 省两次全窗EDT(~14ms@1.8Mpx):
+      // rOpen=2px时邻域法与EDT精确等价, 省两次全窗EDT(~14ms@1.8Mpx):
       //  腐蚀(到bg欧氏距≥2) ⟺ 自身+8邻域全前景 (窗外视为前景=EDT窗外无bg语义)
       //  重建膨胀(到ero欧氏距≤2) ⟺ 4邻域两步扩散 (整数格点 L1≤2 ⟺ L2≤2)
       std::vector<uint8_t> ero((size_t)W * H, 0);
@@ -4099,7 +4097,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
 
   profStage("3e-open");
-  // ---- 4. 缇藉寲: mask bbox灞€閮ㄥ彲鍒嗙楂樻柉妯＄硦 (sigma=radius/2) ----------
+  // ---- 4. 羽化: mask bbox局部可分离高斯模糊 (sigma=radius/2) ----------
   float feather = std::clamp(params.feather, 0.0f, 50.0f);
   if (feather >= 0.5f) {
     int r = (int)std::ceil(feather);
@@ -4116,7 +4114,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       }
     }
     if (bx1 < 0)
-      return false; // 绌簃ask(绉嶅瓙鑷韩蹇呭湪, 绾繚闄?
+      return false; // 空mask(种子自身必在, 纯前景)
     bx0 = std::max(bx0 - r - 1, 0);
     by0 = std::max(by0 - r - 1, 0);
     bx1 = std::min(bx1 + r + 1, W - 1);
@@ -4163,12 +4161,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
 
   profStage("4-feather");
-  // ---- 5. 浜屽€煎寲 (鈮?28=0.5绛夊€肩嚎: 楂樻柉妯＄硦鐨?.5绛夊€肩嚎淇濇寔鍘熻竟鐣屼綅缃?
-  //      缇藉寲鍙钩婊戜笉浣嶇Щ; >64浼氬绉昏竟鐣岀牬鍧忓惛闄勭簿搴? ----------------------
+  // ---- 5. 二值化 (鈮?28=0.5等值线: 高斯模糊?.5等值线保持原边界位?
+  //      羽化只平滑不位移; >64会外移边界破坏吸附精度 ----------------------
   for (auto &v : mask)
     v = v >= 128 ? 255 : 0;
 
-  // ---- 6. 缩放 (#1743新语义: 以原线框为基准中心缩放匹配) ------------------
+  // ---- 6. 缩放 (以原线框为基准中心缩放匹配) ------------------
   // k=(scale-0.5)*2∈[-1,1]; 分割(0~5)不受scale影响, 此处基于已分割mask:
   //   k<0 向内收缩: mask按EDT腐蚀(-k×最大内切半径), 仅保留最深点连通域
   //       (腐蚀后为空 → 目标收缩至消失, 匹配失败)
@@ -4234,7 +4232,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
   profStage("5b-scale");
 
-  // ---- 7. 鍙傝€冭矾寰? 绾挎娌垮姬闀縹2px绛夎窛瀵嗛泦閲囨牱 ------------------------
+  // ---- 7. 参考路径: 线框沿弧长±2px等距密集采样 ------------------------
   std::vector<ImVec2> path;
   float diagR;
   {
@@ -4248,7 +4246,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     if (perim < 8)
       return false;
-    int target = std::clamp((int)(perim / 2.0f), 256, 8192); // #1743: 8192封顶(10节O(n²)分裂已改bbox极值, 8节候选~R线性)
+    int target = std::clamp((int)(perim / 2.0f), 256, 8192); // 8192封顶(10节分裂用bbox极值, 8节候选~R线性)
     float stepArc = perim / target;
     path.reserve(target + 8);
     float need = stepArc;
@@ -4259,7 +4257,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       ImVec2 nxt = poly[(idx + 1) % nc];
       float segLen = std::sqrt((nxt.x - cur.x) * (nxt.x - cur.x) +
                                (nxt.y - cur.y) * (nxt.y - cur.y));
-      if (segLen < 1e-6f) { // 閫€鍖栬竟: 璺冲埌涓嬩竴椤剁偣
+      if (segLen < 1e-6f) { // 退化边: 跳到下一顶点
         idx++;
         cur = poly[idx % nc];
         continue;
@@ -4278,7 +4276,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     if ((int)path.size() < 16)
       return false;
-    // 绾挎bbox瀵硅绾?鈫?娉曠嚎鎼滅储鍗婂緞 R (0.15脳瀵硅绾? 4~300px)
+    // 线框bbox对角线→法线搜索半径 R (0.15×对角线, 4~300px)
     float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
     for (auto &p : path) {
       minX = std::min(minX, p.x);
@@ -4289,34 +4287,34 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     diagR = std::sqrt((maxX - minX) * (maxX - minX) +
                       (maxY - minY) * (maxY - minY));
   }
-  // 鎼滅储鍗婂緞: 鍩虹=绾挎bbox瀵硅绾棵?.15; 缂╂斁婊戝潡浼氱Щ鍔╩ask杈圭晫
-  // (鑵愯殌/鑶ㄨ儉鏈€澶毬眎mgDiag), 鏁呮寜缂╂斁浣嶇Щ閲忔墿灞? 淇濊瘉鏀惧ぇ/缂╁皬鍒版瀬闄愪粛鍙惛闄?
-  // #1743: 新缩放语义下mask边界已由5b偏移、参考poly已中心缩放;
-  // scaleOffset≠0时R×1.5保证极限缩放仍可吸附 (旧scaleSpan全图扩展已废)
+  // 搜索半径: 基准=线框bbox对角线×0.15; 缩放滑块会移动mask边界
+  // (腐蚀/膨胀最大≈imgDiag), 故按缩放位移量扩展 保证放大/缩小到极限仍可吸附
+  // 缩放时mask边界已由5b偏移、参考poly已中心缩放;
+  // scaleOffset≠0时R×1.5保证极限缩放仍可吸附
   float scaleSpan =
       std::fabs(scaleOffset) > 0.001f ? diagR * 0.075f : 0.0f;
   int R = (int)std::clamp(diagR * 0.15f + scaleSpan, 4.0f, 4096.0f);
-  // 涓诲姩鏀惧ぇ(scale>0.5)鏃跺浘鍍忚竟妗?鍚堟硶mask杈圭晫(鍏ㄥ浘璇箟);
-  // 鍘熸牱/缂╁皬鏃跺浘妗嗕笉绠楃洰鏍囪竟鐣?闃叉鏃犲叧鑱斿尮閰嶅惛鍒板浘妗?
+  // 主动放大(scale>0.5)时图像边缘算合法mask边界(全图语义);
+  // 原样/缩小时图框不算目标边界(防止无关联匹配吸到图框)
   bool allowImageEdge = params.scale > 0.501f;
 
   profStage("7-path");
-  // ---- 8. 鏈€杩戣竟鐣岀偣鍚搁檮: mask杈圭晫鍍忕礌鍏ㄦ彁鍙?绌洪棿缃戞牸, 姣忎釜绾挎閲囨牱鐐?
-  //      鍚搁檮鍒癛鍐呮渶杩戣竟鐣岀偣 鈥?瀹屾暣璺熼殢鍑瑰舰缁嗚妭(鍑瑰舰缁嗚妭, 鍑瑰舰璺熼殢鏍瑰洜:
-  //      鏃?娉曠嚎棣栦釜璺冲彉"浼氳法鍑瑰彛鐩寸嚎杩炲埌瀵逛晶), 鏃犱氦鏇胯烦鍙樺櫔澹?------------
+  // ---- 8. 最近边界点吸附: mask边界像素全提取+空间网格, 每个线框采样点
+  //      吸附到R内最近边界点 鈥?完整跟随凹形细节(沿法线首个跳变"
+  //      会跨凹口直线连到对侧), 无交替跳变噪声 ------------
   int n = (int)path.size();
   std::vector<ImVec2> fitted(n);
   std::vector<bool> snapped(n, false);
   int snapCount = 0;
   {
-    // 8.1 杈圭晫鍍忕礌鎻愬彇: mask鍓嶆櫙涓?閭诲煙鍚儗鏅?鎴栬Е鍙婂浘鍍忚竟缂?
-    // 8.1a 娲炶竟鐣屾帓闄?(#8211 濂楃幆涔辩嚎鏍规不): 闈瀖ask杩為€氬潡涓笉鍚浘缂樿€?
-    // = 琚玬ask鍖呭洿鐨勮儗鏅礊(娴锋按浜枒绛?, 娲炵殑鐜姸杈圭晫鍚镐笂绾挎鐐逛骇鐢?
-    // 濂楃幆涔辩嚎 鈥?娲炶竟鐣屽儚绱犱笉浣滀负鍚搁檮鍊欓€?浠呭杞粨杈圭晫鏈夋晥)
+    // 8.1 边界像素提取: mask前景四邻域含背景或触及图像边缘
+    // 8.1a 洞边界排除: 非mask连通块中不含图像缘的
+    // = 被mask包围的背景洞(海水气泡等), 洞的环状边界套上线框点产生
+    // 套环乱线 — 洞边界像素不作为吸附候选(仅绕组边界有效)
     std::vector<uint8_t> holeB((size_t)W * H, 0);
     {
-      // #1743: 外部可达flood改span填充 (边界逐像素种子, 已填区域O(1)早退),
-      // holeB判定改按行并行 — 原串行全图BFS+全图扫描 ~40ms@1.8Mpx
+      // 外部可达flood用span填充 (边界逐像素种子, 已填区域O(1)早退),
+      // holeB判定按行并行 (串行全图BFS+全图扫描 ~40ms@1.8Mpx)
       {
         std::vector<uint8_t> outsideReach((size_t)W * H, 0);
         std::vector<uint8_t> bgE((size_t)W * H);
@@ -4326,7 +4324,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             bgE[i] = mask[i] ? 0 : 1;
           }
         });
-        // #1743: 已填充区域的种子早退 (spanFill内部有栈分配, 2(W+H)个
+        // 已填充区域的种子早退 (spanFill内部有栈分配, 2(W+H)个
         // 边界种子×~1.5µs ≈ 6-8ms → 仅未覆盖区域的首种子真正执行)
         for (int x = 0; x < W; x++) {
           if (bgE[(size_t)x] && !outsideReach[(size_t)x])
@@ -4365,7 +4363,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         if (!mask[i])
           continue;
         if (holeB[i])
-          continue; // 娲炶竟鐣?鈫?涓嶄綔涓哄惛闄勫€欓€?
+          continue; // 洞边?鈫?不作为吸附候?
         bool edge = x == 0 || x == W - 1 || y == 0 || y == H - 1 ||
                     !mask[i - 1] || !mask[i + 1] || !mask[i - W] ||
                     !mask[i + W];
@@ -4375,7 +4373,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     profStage("8.1-bpts");
     if (bpts.empty())
       return false;
-    // 8.2 绌洪棿缃戞牸 (cell=32px)
+    // 8.2 空间网格 (cell=32px)
     profStage("8.2-grid");
     const int CELL = 32;
     int gw = (W + CELL - 1) / CELL, gh = (H + CELL - 1) / CELL;
@@ -4385,15 +4383,15 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       int gy = std::clamp((int)bpts[k].y / CELL, 0, gh - 1);
       grid[(size_t)gy * gw + gx].push_back(k);
     }
-    // 8.3 閫愮嚎妗嗛噰鏍风偣: R閭诲煙鍊欓€夎竟鐣岀偣鎸夎窛绂绘帓搴? 棣栦釜閫氳繃姊害楠岃瘉鑰呭惛闄勩€?
-    //     姊害楠岃瘉(閫氱敤): 鐪熷疄杞粨蹇呬即棰滆壊钀藉樊, 鎺掗櫎fg娓愬彉鎴鍋囪竟鐣?
-    //     闃堝€间笌瀹瑰樊鑱斿姩(浣庡姣斿樊5+灏忓宸?=鐢ㄦ埛瑕佹眰灏婇噸寮辫竟鐣? clamp 3~6);
-    //     閲囨牱璺濈闅忕窘鍖栬嚜閫傚簲(杩囨浮甯﹀姞瀹?蟽闇€璺ㄥ甫);
-    //     缂╂斁(scale鈮?.5)鏃惰竟鐣屾槸浜哄伐鐨? 璺宠繃楠岃瘉(鍚﹀垯绯荤粺鎬ц鎷?
-    // 鍚搁檮濮嬬粓浣跨敤鍘熸牱mask(scale=0.5璇箟): 缂╂斁鐢?8e 杞粨骞宠鍋忕Щ瀹炵幇,
-    // 鍚搁檮闃舵涓嶅啀鍖哄垎缂╂斁(鏃?scaleSkipGrad 璺宠繃楠岃瘉浼氬惛鍏ョ缉鏀緈ask鐨?
-    // 浜哄伐杈圭晫) 鈥?寰楀埌楂樿川閲?def 杞粨鍚庡啀鏁翠綋鍋忕Щ
-    // #1743: 梯度图兜底预计算 (3b未走bgUsable路径时为空)
+    // 8.3 逐线框采样点: R邻域候选边界点按距离排序, 首个通过梯度验证者吸附。
+    //     梯度验证(通用): 真实轮廓必伴颜色落差, 排除fg渐变截断假边界
+    //     阈值与容差联动(低对比差5+小容差=用户要求尊重弱边界 clamp 3~6);
+    //     采样距离随细化自适应(过渡带加宽σ需跨带);
+    //     缩放(scale≠0.5)时边界是人工缩放的, 跳过验证(否则系统性误判)
+    // 吸附始终使用原样mask(scale=0.5语义): 缩放由8e 轮廓平行偏移实现,
+    // 吸附阶段不再区分缩放(若 scaleSkipGrad 跳过验证会吸入缩放mask的
+    // 人工边界) → 得到高质量轮廓后再整体偏移
+    // 梯度图兜底预计算 (3b未走bgUsable路径时为空)
     if (sobelGx.empty()) {
       sobelGx.resize((size_t)W * H);
       sobelGy.resize((size_t)W * H);
@@ -4417,20 +4415,20 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       });
     }
     bool scaleSkipGrad =
-        std::fabs(scaleOffset) > 0.001f; // #1743: scaleOffset≠0=人工缩放边界, 跳过梯度验证(旧值恒false因8e后置偏移; 新语义5b前置mask偏移)
+        std::fabs(scaleOffset) > 0.001f; // scaleOffset≠0=人工缩放边界, 跳过梯度验证(5b前置mask偏移)
     float vd = 3.0f + feather;
     float gThr = std::clamp(params.tolerance / 4.0f, 3.0f, 6.0f);
     std::vector<std::pair<float, int>> cand;
     cand.reserve(512);
-    // 鍚搁檮杩炵画鎬т紶鎾?(杩滆烦涔辩嚎鏍规不): 鐪熷疄杞粨涓婄浉閭婚噰鏍风偣鐨勫惛闄?
-    // 鐩爣娌胯疆寤撹繛缁Щ鍔?鈮堥噰鏍烽€熷害); 璺冲埌杩滃鏃犲叧寮鸿竟缂?鏃犲叧寮鸿竟缂?
-    // 鐨勫€欓€変笌涓婁竴鍚搁檮鐩爣鐩歌窛杩滆秴閲囨牱闂撮殧 鈫?鎷掔粷銆俫ap瓒婂ぇ鍏佽璺宠秺杩溿€?
-    int lastIdx = -1;          // 鍓嶄竴涓垚鍔熷惛闄勭殑閲囨牱鐐瑰簭鍙?
-    ImVec2 lastQ(0, 0);        // 鍏跺惛闄勭洰鏍?
+    // 吸附连续性传播: 真实轮廓上相邻采样点的吸附
+    // 目标沿轮廓连续移动(≈采样速度); 跳到远处无关边缘(无关强边缘)
+    // 的候选与上一吸附目标相距超采样间隔 → 拒绝。gap越大允许跳跃越远。
+    int lastIdx = -1;          // 前一个成功吸附的采样点序号
+    ImVec2 lastQ(0, 0);        // 其吸附目?
     for (int i = 0; i < n; i++) {
       ImVec2 &p = path[i];
-      fitted[i] = p; // 榛樿淇濇寔鍘熶綅缃?
-      // 娉曠嚎 = 璺緞鍒囩嚎鏃嬭浆90掳 (鍊欓€夊叏鎷掓椂鐨凷obel姊害鍥為€€鏂瑰悜)
+      fitted[i] = p; // 默认保持原位置
+      // 法线 = 路径切线旋转90° (候选全拒时的Sobel梯度回退方向)
       ImVec2 &pa = path[(i + n - 1) % n];
       ImVec2 &pb = path[(i + 1) % n];
       float tx = pb.x - pa.x, ty = pb.y - pa.y;
@@ -4453,17 +4451,17 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             if (d2 <= (float)R * R)
               cand.push_back({d2, k});
           }
-      // A. Sobel娉曠嚎杈圭紭鎼滅储 (鍓嶇疆璁＄畻: 寮虹湡瀹炶竟缂樺彲鎶㈠崰mask鍊欓€?
-      //    涓夐噸鏉′欢: 骞呭€?娉曠嚎瀵归綈+璺ㄨ竟缂樺姣?(鍘?1695杈圭紭寮哄害),
-      //    score = 骞呭€济楀榻愬害脳鎸囨暟璺濈琛板噺
+      // A. Sobel法线边缘搜索 (前置计算: 强真实边缘可抢占mask候?
+      //    三重条件: 幅值+法线对齐+跨边界对比(边缘强度),
+      //    score = 幅值×对齐度×指数距离衰减
       float sobScore = 0, sobOff = 0;
       if (tlen >= 1e-6f) {
-        const float minGrad = 10.0f; // Sobel骞呭€奸槇鍊?(鍘?1695榛樿杈圭紭寮哄害)
-        // 璺ㄨ竟缂樺姣旈槇鍊? 浠呮瀬浣庡宸?tol<8, 鐢ㄦ埛鏄庣‘瑕佹眰灏婇噸浣庡姣旇竟鐣?
-        // #8193 tol-small 浣庡姣斿渾宸?)鏃舵斁浣庡埌3, 鍏朵綑淇濇寔10 鈥?鐪熷疄鐓х墖
-        // 涓瓑瀹瑰樊(16)涓嬫斁浣庝細鍚搁檮澶ч噺寮卞櫔澹拌竟缂樺舰鎴愪贡绾?
+        const float minGrad = 10.0f; // Sobel幅值阈值(默认边缘强度)
+        // 跨边缘对比阈值: 仅极低容差(tol<8, 用户明确要求尊重低对比边界
+        // tol-small 低对比场景时放宽到3, 其余保持10 — 真实照片
+        // 中等容差(16)下放低会吸附大量弱噪声边缘形成乱线
         const float diffThr = params.tolerance < 8.0f ? 3.0f : 10.0f;
-        const float edgeSpan = 4.0f; // 璺ㄨ竟缂橀噰鏍疯窛绂?娉曞悜鍐呭)
+        const float edgeSpan = 4.0f; // 跨边缘采样距离(法线内外)
         for (int off = 1; off <= R && sobScore == 0; off++) {
           for (int s = 0; s < 2 && sobScore == 0; s++) {
             float o = s ? -(float)off : (float)off;
@@ -4471,18 +4469,18 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             int sx = (int)(fx + 0.5f), sy = (int)(fy + 0.5f);
             if (sx < 2 || sx >= W - 2 || sy < 2 || sy >= H - 2)
               continue;
-            // #1743: 查共享梯度表 (原每步9tap重算, n×2R次串行Sobel≈20ms)
+            // 查共享梯度表 (每步9tap重算 n×2R次串行Sobel≈20ms)
             size_t sobI = (size_t)sy * W + sx;
             float gxv = sobelGx[sobI], gyv = sobelGy[sobI];
             float mag = std::sqrt(gxv * gxv + gyv * gyv);
             if (mag < minGrad)
               continue;
-            // 杈圭紭娉曠嚎(姊害鏂瑰悜)涓庡惛闄勬硶绾垮榻?鎺掗櫎娌胯疆寤撶殑绾圭悊)
+            // 边缘法线(梯度方向)与吸附法线对齐(排除沿轮廓的纹理)
             float gmagInv = 1.0f / std::max(mag, 1e-6f);
             float align = std::fabs(gxv * nx + gyv * ny) * gmagInv;
             if (align < 0.707f)
               continue;
-            // 璺ㄨ竟缂樺姣?娉曞悜鍐呭edgeSpan澶? 鎺掗櫎缁嗙汗鐞嗙嚎)
+            // 跨边缘对比(法线内外edgeSpan采样, 排除细纹理线)
             int ix = (int)(fx - nx * edgeSpan + 0.5f);
             int iy = (int)(fy - ny * edgeSpan + 0.5f);
             int ox = (int)(fx + nx * edgeSpan + 0.5f);
@@ -4503,10 +4501,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           }
         }
       }
-      // B. mask杈圭晫鍊欓€夊惛闄? R閭诲煙鍊欓€夋寜璺濈鎺掑簭, 棣栦釜閫氳繃姊害楠岃瘉鑰?
+      // B. mask边界候选吸附: R邻域候选按距离排序, 首个通过梯度验证者
       bool maskSnap = false;
       if (!cand.empty()) {
-        // #1743: 懒排序快路径 — 原每点全排序(O(cand·log)×n ≈ 180K+次比较);
+        // 懒排序快路径 — 每点全排序(O(cand·log)×n ≈ 180K+次比较);
         // 最近候选(min-d2, 并列取最小k = 排序首元素)直接验证, 通过则语义与
         // "排序后首个通过者"完全一致; 失败才回退全排序逐个验证
         auto verifyCand = [&](int k) -> bool {
@@ -4581,10 +4579,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             float jx = q.x - lastQ.x, jy = q.y - lastQ.y;
             if (std::sqrt(jx * jx + jy * jy) >
                 12.0f * (float)(i - lastIdx))
-              ok = false; // 涓庝笂涓€鍚搁檮鐩爣璺冲彉杩囧ぇ 鈫?鎷?
-                          // 12px/閲囨牱鐐? 鍑瑰彛/灏栬杞姌澶勭浉閭荤偣鐩爣
-                          // 绉诲姩6-8px 鍚堟硶閫氳繃(鍑瑰彛杞姌璇嫆鏍瑰洜=6杩囦弗);
-                          // 杩滆烦涔辩嚎(>40px/鐐?浠嶈鍗?
+              ok = false; // 与上一吸附目标跳变过大 → 拒
+                          // 12px/采样点 凹口/尖角转折处相邻点目标
+                          // 移动6-8px 合法通过(凹口转折拒绝原因=6过严);
+                          // 远跳乱线(>40px/点)仍拒绝
           }
           if (ok) {
             fitted[i] = q;
@@ -4597,33 +4595,32 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           }
         }
       }
-      // C. 鍐崇瓥: Sobel寮虹湡瀹炶竟缂樻姠鍗爉ask鍊欓€?(鍚岃壊绯诲満鏅牴鍥? mask
-      //    鑹插垎鍓插湪鍚岃壊绯诲浘(鐩爣vs鑳屾櫙)杈圭晫澶辩湡, 寮辫壊鍙樿竟鐣屾姠鍗犲惛闄勫舰鎴?
-      //    閿娇/灏栧埡; 鐪熷疄杞粨蹇呬即寮哄浘鍍忚竟缂? score>=0.30 涓斾笉杩滀簬
-      //    mask鍊欓€夋椂浼樺厛 鈥?寮鸿竟缂樺嚫鍑哄尯鎭㈠绮剧‘璐村悎)銆?
-      //    scale鈮?.5 鏃秏ask杈圭晫鏄汉宸ョ缉鏀捐竟鐣?鏃犲浘鍍忚竟缂樻敮鎾?, 鎶㈠崰
-      //    浼氭妸缂╂斁鍖归厤鎷夊洖鍘熷浘杈圭紭鐮村潖缂╂斁璇箟 鈥?浠?scale=0.5 鍚敤
+      // C. 决策: Sobel强真实边缘抢占mask候选(mask
+      //    色分割在同色系图(目标vs背景)边界失真, 弱色变边界抢占吸附形成
+      //    锯齿/尖刺; 真实轮廓必伴强图像边缘, score>=0.30 且不远于
+      //    mask候选时优先 →强边缘凸出区恢复精确贴合)。
+      //    scale≠0.5 时mask边界是人工缩放边界, 无图像边缘支撑, 抢占
+      //    会把缩放匹配拉回原图边缘破坏缩放语义 → 仅 scale=0.5 启用
       bool snappedNow = maskSnap;
-      // bgStrong鍙"鎶㈠崰"(mask鍊欓€夊彲淇℃椂涓嶈Sobel瑕嗙洊), mask鍊欓€夌己浣?
-      // 鏃剁殑Sobel鍥為€€濮嬬粓鍏佽(浣庡姣斿悎鎴愬渾鍏滃簳)
+      // bgStrong只需"抢占"(mask候选可保时不被Sobel覆盖), mask候选缺位
+      // 时的Sobel回退始弯允许(低对比合成圆兜底)
       if (!scaleSkipGrad && sobScore > 0 && (!bgStrong || !maskSnap)) {
         ImVec2 sq(p.x + nx * sobOff, p.y + ny * sobOff);
         bool jumpOk = true;
         if (lastIdx >= 0) {
           float jx = sq.x - lastQ.x, jy = sq.y - lastQ.y;
           if (std::sqrt(jx * jx + jy * jy) > 6.0f * (float)(i - lastIdx))
-            jumpOk = false; // 涓庝笂涓€鍚搁檮鐩爣璺冲彉杩囧ぇ 鈫?鎷?
+            jumpOk = false; // 与上一吸附目标跳变过大 → 拒
         }
-        // 鎶㈠崰鐐瑰繀椤婚偦杩憁ask杈圭晫: 鐪熷疄杞粨=mask杈圭晫, mask鍐呴儴绾圭悊杈圭紭
-        // (涓や晶鐨嗗墠鏅? 濡傜洰鏍囧唴閮ㄦ枒绾?鐨勫己姊害涓嶅厑璁告姠鍗?鈥?鍐呴儴绾圭悊鍖?
-        // 涔辩嚎鏍瑰洜(鍦烘櫙)
+        // 抢占点必须邻近mask边界: 真实轮廓=mask边界, mask内部纹理边缘
+        // (两侧皆前景, 如目标内部斑点)的强梯度不允许抢占
         if (jumpOk) {
           int sxi = std::clamp((int)(sq.x + 0.5f), 1, W - 2);
           int syi = std::clamp((int)(sq.y + 0.5f), 1, H - 2);
           for (int dyy = -1; dyy <= 1 && jumpOk; dyy++)
             for (int dxx = -1; dxx <= 1 && jumpOk; dxx++)
               if (!mask[(size_t)(syi + dyy) * W + sxi + dxx])
-                jumpOk = false; // 3x3瀛樺湪鑳屾櫙=閭昏繎杈圭晫鎵嶅厑璁?
+                jumpOk = false; // 3x3存在背景=邻近边界才允?
         }
         if (jumpOk) {
           if (maskSnap) {
@@ -4632,8 +4629,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             float ds = std::fabs(sobOff);
             if (sobScore >= 0.25f && ds <= dc * 2.5f + 12.0f) {
               fitted[i] = sq;
-              // 鎶㈠崰鐐逛笉鏇存柊杩炵画鎬у弬鑰?lastQ): 鎶㈠崰=浣庣疆淇′慨姝?
-              // 鍏朵綅缃繘鍏ュ弬鑰冮摼浼氭薄鏌撳悗缁烦鍙樻鏌?鍐呴儴绾圭悊杈圭紭璇姠鍗犱贡绾?
+              // 抢占点不更新连续性参?lastQ): 抢占=低置信修?
+              // 其位置进入参考链会污染后续跳变检查(内部纹理边缘抢占乱线)
             }
           } else {
             fitted[i] = sq;
@@ -4652,26 +4649,26 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
 
 
-  // 鎴愬姛鍒ゅ畾: 鈮?0%閲囨牱鐐瑰惛闄勫埌杈圭晫 鈥?淇濊瘉涓庡師濮嬬嚎妗嗗己鍏宠仈
+  // 成功判定: 鈮?0%采样点吸附到边界 鈥?保证与原始线框强关联
   profStage("8.3-snap");
   if (snapCount < n * 40 / 100) {
-    if (std::getenv("FCC_FIT_REJECT")) // #1743: 诊断默认关, FCC_FIT_REJECT=1开启
+    if (std::getenv("FCC_FIT_REJECT")) // 诊断默认关, FCC_FIT_REJECT=1开启
       fprintf(stderr,
               "[fit-reject] A40%% snap=%d/%d tol=%.1f scale=%.2f feather=%.1f\n",
               snapCount, n, params.tolerance, params.scale, params.feather);
-    return false; // 绾挎闄勮繎鏃犲尮閰嶈竟鐣?瀹瑰樊杩囧ぇ鎵╂暎鍏ㄥ浘/鍖哄煙杩滅绾挎绛?
+    return false; // 线框附近无匹配边界(容差过大扩散全图/区域远离线框等)
   }
   if (snapRatio)
     *snapRatio = (float)snapCount / (float)n;
 
-  // ---- 8b. 浣嶇Щ杩炵画鎬? 鍓旈櫎绂荤兢鍚搁檮鐐?(浣嶇Щ>3脳涓綅鏁扮殑鐐瑰洖閫€涓烘湭鍚搁檮,
-  //     鐢卞悗缁彃鍊艰ˉ榻? 鈥?闃蹭釜鍒偣璺冲埌杩滃鏃犲叧杈圭晫褰㈡垚姣涘埡 ----------------
+  // ---- 8b. 位移连续性: 剔除离群吸附点(位移>3×中位数的点回退为未吸附,
+  //     由后续插值补齐 → 防个别点跳到远处无关边界形成毛刺 ----------------
   {
-    // 鍙嶅悜杩炵画鎬у鏌?(璧锋娈典贡绾挎牴娌?: 姝ｅ悜浼犳挱浠?path[0] 璧锋,
-    // 璧风偣鏃犲弬鑰冨彲鑷敱鍚搁檮 鈥?鑻ヨ捣鐐硅惤鍦ㄧ汗鐞?鏃犲叧杈圭晫瀵嗛泦鍖?瀵嗛泦绾圭悊鍖?
-    // 璧锋娈典贡绾夸笖姹℃煋鍚庣画鍙傝€冦€備粠鏈鍙嶅悜鍐嶄紶鎾竴閬? 涓庡弽鍚戝弬鑰冭烦鍙?
-    // 瓒呴檺鐨勫惛闄勫彇娑?鈫?鎻掑€艰ˉ榻? 璧锋涔辩嚎鏀舵暃涓哄钩婊戣繃娓?
-    // [璇婃柇: 22:00 涓讳綋甯﹁疆寤撴湭闅?c鎾ら攢鎭㈠ 鈥?绂佺敤鍙嶅悜澶嶆煡瀹氫綅]
+    // 反向连续性复查: 正向传播从 path[0] 起步,
+    // 起点无参考可自由吸附 → 若起点落在纹理(无关边界密集/密集纹理区)
+    // 起步段乱线且污染后续候选从末端反向再传播一遍, 与反向参考跳变
+    // 超限的吸附取消 → 插值补齐, 起步乱线收敛为平滑过渡
+    // [反向复查定位有误撤风险 → 禁用]
     if (false) {
       int rIdx = -1;
       ImVec2 rQ(0, 0);
@@ -4688,7 +4685,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
             snapped[i] = false;
             fitted[i] = path[i];
             snapCount--;
-            continue; // 鍙栨秷鍚庝笉鏇存柊鍙嶅悜鍙傝€?
+            continue; // 取消后不更新反向参?
           }
         }
         rIdx = i;
@@ -4720,10 +4717,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         }
       }
     }
-    // 鏂瑰悜鍙嶈浆妫€娴? 鐩搁偦鍚搁檮鐐逛綅绉绘柟鍚戝す瑙?90掳(鐐圭Н<0)涓斿惛闄勭洰鏍囩浉璺?
-    // 杩?>12px=浜ゆ浛璺宠穬涓ゆ杈圭晫) = 閿娇鐗瑰緛, 鍥為€€浣嶇Щ杈冨皬鑰呯敱鎻掑€艰ˉ榻愩€?
-    // 鐪熷疄杞粨(鍑瑰彛/槌嶅皷)鐩搁偦鐐逛綅绉绘柟鍚戣櫧鍙兘鍙嶅悜浣嗙洰鏍囩揣閭?<12px)涓嶅彈
-    // 褰卞搷 (閿娇涔辩嚎鏍瑰洜)
+    // 方向反转检? 相邻吸附点位移方向夹?90掳(点积<0)且吸附目标相?
+    // 迹>12px=交错跳跃两段边界) = 错棱特征, 回退位移较小者由插值补齐。
+    // 真实轮廓(凹口/锯齿)相邻点位移方向可能反向但目标贴邻(<12px)不受
+    // 影响 (锯齿乱线防回退)
     for (int round = 0; round < 2; round++) {
       bool changed = false;
       for (int i = 0; i < n; i++) {
@@ -4739,7 +4736,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         if (ax * bx + ay * by < 0) {
           float qxdx = fitted[i].x - fitted[j].x;
           float qydy = fitted[i].y - fitted[j].y;
-          if (qxdx * qxdx + qydy * qydy > 576.0f) { // 鐩爣鐩歌窛>24px
+          if (qxdx * qxdx + qydy * qydy > 576.0f) { // 目标相距>24px
             float la = ax * ax + ay * ay, lb = bx * bx + by * by;
             int victim = la <= lb ? i : j;
             snapped[victim] = false;
@@ -4752,9 +4749,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       if (!changed)
         break;
     }
-    // 鍓旈櫎鍚庨噸鏂板垽瀹?
+    // 剔除后重新判?
     if (snapCount < n * 40 / 100) {
-      if (std::getenv("FCC_FIT_REJECT")) // #1743: 诊断默认关
+      if (std::getenv("FCC_FIT_REJECT")) // 诊断默认关
         fprintf(stderr, "[fit-reject] B8b snap=%d/%d tol=%.1f scale=%.2f\n",
                 snapCount, n, params.tolerance, params.scale);
       return false;
@@ -4763,14 +4760,14 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 
   profStage("8-snap8b");
   profStage("8b-off");
-  // ---- 8c. 鏈惛闄勬: 娌縨ask杈圭晫BFS琛岃蛋琛ラ綈 (鍑歌捣/鍑归櫡鎻掑€兼牴娌? ----
-  // 鐩寸嚎鎻掑€兼妸涓ら敋鐐归棿鐨勫嚫璧?鑳搁硩)/鍑归櫡(鍢村弶/灏惧弶)鐩存帴鎶涘純 鈥?鐩爣鍑稿嚭鍖?
-  // red=0銆佸槾閮ㄨ鏂滃垏瀹炶瘉銆傛敼涓? 杈圭晫鍥綛FS鏈€鐭矾 A鈫払, 璺緞澶╃劧鍖呭惈鍏ㄩ儴
-  // 鍑瑰嚫缁嗚妭(槌嶅皷/鍑瑰彛); 璺緞闀?2.5脳鐩寸嚎璺濈+24(缁曡繙/寮備晶)閫€鍥炵洿绾裤€?
+  // ---- 8c. 未吸附段: 沿mask边界BFS行走补齐 (凸起/凹陷插值根除) ----
+  // 直线插值把两锚点间的凸起(腿腋)/凹陷(腋叉/尾叉)直接抛弃 → 目标凸出区
+  // red=0、阴部被斜切实证。改为: 边界图BFS最短路径 A→B, 路径天然包含全部
+  // 凹凸细节(锯齿/凹口); 路径长>1.6×直线距离+24(绕远/异侧)退回直线。
   {
-    // 8c.0 mask杈圭晫鍍忕礌鍥?
+    // 8c.0 mask边界像素?
     std::vector<uint8_t> bmap((size_t)W * H, 0);
-    cfParallelFor(H, [&](int y) { // #1743: 边界图并行提取 (仅读mask, 按行写)
+    cfParallelFor(H, [&](int y) { // 边界图并行提取 (仅读mask, 按行写)
       for (int x = 0; x < W; x++) {
         size_t i = (size_t)y * W + x;
         if (!mask[i])
@@ -4806,7 +4803,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       }
     if (first < 0)
       return false;
-    // #1743: par/q hoist复用 (原每gap段构造W×H的par+q, 大图反复分配初始化;
+    // par/q hoist复用 (每gap段构造W×H的par+q, 大图反复分配初始化;
     // BFS每个访问节点恰入q一次, 段末按q回滚par=-1即可复用)
     std::vector<int> par((size_t)W * H, -1);
     std::vector<int> q;
@@ -4825,7 +4822,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           float ddx0 = fitted[i].x - fitted[prev].x;
           float ddy0 = fitted[i].y - fitted[prev].y;
           float chord = std::sqrt(ddx0 * ddx0 + ddy0 * ddy0);
-          q.clear(); // #1743: 复用hoist的par/q
+          q.clear(); // 复用hoist的par/q
           q.push_back(a0);
           par[a0] = a0;
           size_t head = 0;
@@ -4864,7 +4861,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               plen += std::sqrt(ddx * ddx + ddy * ddy);
             }
             if (plen <= (double)chord * 1.6 + 24.0 && plen > 0) {
-              // 娌胯矾寰勫姬闀垮潎鍖€閲囨牱 gap-1 涓腑闂寸偣
+              // 沿路径弧长均匀采样 gap-1 个中间点
               for (int g = 1; g < gap; g++) {
                 double target = plen * ((double)g / gap);
                 double acc = 0;
@@ -4889,7 +4886,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               done = true;
             }
           }
-          for (int c3 : q) // #1743: 回滚par供下段复用
+          for (int c3 : q) // 回滚par供下段复用
             par[c3] = -1;
         }
       }
@@ -4907,14 +4904,14 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
 
   profStage("8c-fill");
-  // ---- 8d. 鏈鐩杕ask杈圭晫娈靛洖鏀?(鍑稿嚭鐗╂紡/鍑归櫡鏂滃垏缁撴瀯鎬ф牴娌? ------
-  // 鏈€杩戝惛闄勮涔夊"绾挎杩滅鍑稿嚭鐗?澶辨晥: 绾挎寮ц窛鍑稿嚭鐗╄繙, 搴曢儴绾挎
-  // 鐐瑰叏閮ㄨ创鑵圭紭(鏈€杩戣竟鐣?, 鍑稿嚭鐗╄疆寤撴鏈杞粨瑕嗙洊 鈫?鐩寸嚎鍒囪繃鍑稿嚭鐗┿€?
-  // 妫€娴? 璺濆凡鐢熸垚杞粨>15px鐨勮繛缁璵ask杈圭晫娈?鍍忕礌闀?25, 涓ょ璺濊疆寤撯墹18px)
-  // = 鍑稿嚭鐗?鍑归櫡杞粨, 鎸夎疆寤撳簭鎻掑叆fitted 鈥?鍑歌捣/鍑归櫡鍏ㄩ儴鍥炴敹銆?
+  // ---- 8d. 未覆盖mask边界段回收(凸出物漏/凹陷斜切结构性根除) ------
+  // 最近吸附语义对"线框远端凸出物"失效: 线框远离凸出物远, 底部线框
+  // 点全部贴腹缘(最近边界), 凸出物轮廓段未被轮廓覆盖 → 直线切过凸出物。
+  // 检测 距已生成轮廓>15px的连续mask边界段像素长≥25, 两端距轮廓≥18px)
+  // = 凸出/凹陷轮廓, 按轮廓序插入fitted → 凸起/凹陷全部回收。
   {
     std::vector<uint8_t> bmap((size_t)W * H, 0);
-    cfParallelFor(H, [&](int y) { // #1743: 边界图并行提取 (仅读mask, 按行写)
+    cfParallelFor(H, [&](int y) { // 边界图并行提取 (仅读mask, 按行写)
       for (int x = 0; x < W; x++) {
         size_t i = (size_t)y * W + x;
         if (!mask[i])
@@ -4924,9 +4921,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           bmap[i] = 1;
       }
     });
-    const float covR = 8.0f; // 瑕嗙洊鍗婂緞: 浠呮帓闄ょ揣璐磋疆寤撶殑杈圭晫(8px鍐?,
-                             // 鏇磋繙鐨勮竟鐣屾(槌?鍢村嚫鍑虹墿 15-40px)淇濈暀鍥炴敹
-                             // (15px浼氭妸鑳搁硩娈佃鏍嘽overed鈫抯egs=0)
+    const float covR = 8.0f; // 覆盖半径: 仅排除紧贴轮廓的边界(8px内),
+                             // 更远的边界段(如嘴部凸出物 15-40px)保留回收
+                             // (15px会把腿腋段误标covered→segs=0)
     std::vector<uint8_t> covered((size_t)W * H, 0);
     for (int k = 0; k < n; k += 2) {
       int cx = std::clamp((int)(fitted[k].x + 0.5f), 0, W - 1);
@@ -5029,10 +5026,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       float db = std::sqrt((fitted[kb].x - bx) * (fitted[kb].x - bx) +
                            (fitted[kb].y - by) * (fitted[kb].y - by));
       if (da > 18.0f || db > 18.0f)
-        continue; // 娈典袱绔』鎺ヨ繎杞粨(鎸傜偣瀛樺湪)鎵嶅洖鏀?
-      // 鍑稿嚭娣卞害杩囨护: 娈靛唴鐐瑰埌涓ょ鎸傜偣杩炵嚎鐨勬渶澶у瀭璺?18px = 鐪熷嚫鍑虹墿
-      // (槌?鍑归儴); 璐磋疆寤撶殑骞崇洿纰庢(娣卞害娴? 濡傜窘鍖栬竟缂樼鐗?鎺掗櫎 鈥?
-      // 鍚﹀垯鎻掑叆鍚庝笌涓昏疆寤撳舰鎴愬绔嬪皬鐜?
+        continue; // 段两端须邻近轮廓(挂点存在)才回收
+      // 凸出深度过滤: 段内点到两端挂点连线的最大垂距≥18px = 真凸出物
+      // (楔形凹部); 贴轮廓的平坦破碎段(深度浅, 如边缘化边缘碎片 排除 →
+      // 否则插入后与主轮廓形成独立小环
       {
         float vx = bx - ax, vy = by - ay;
         float vlen = std::sqrt(vx * vx + vy * vy);
@@ -5045,7 +5042,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           maxDepth = std::max(maxDepth, std::fabs(cross) / vlen);
         }
         if (maxDepth < 18.0f)
-          continue; // 骞崇洿璐磋疆寤撶娈?鈫?涓嶅洖鏀?
+          continue; // 平坦贴轮廓碎片 → 不回收
       }
       std::vector<ImVec2> pts;
       pts.reserve(seg.size());
@@ -5069,14 +5066,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
 
   profStage("8d-recover");
-  // ---- 8e. 缩放轮廓平行偏移 (#8193) — 已删除: #1743新语义缩放由5b
-  // mask腐蚀/膨胀 + 参考poly中心缩放实现, 轮廓吸附始终以分割mask为目标
+  // ---- 8e. 缩放由5b实现 (mask腐蚀/膨胀 + 参考poly中心缩放),
+  // 轮廓吸附始终以分割mask为目标
 
-  // ---- 8f. 杞粨鑷氦鐜竻鐞? (瀹炵幇宸叉挙閿€ 鈥?鐜粫澶嶅埗鍒犻櫎閫昏緫鏈塨ug鐮村潖
-  // 杞粨鑷?real-photos 8/21; 濂楃幆闂寰呬互"璺緞鍒嗚В+闈炵幆涓诲姬淇濈暀"鏂瑰紡
-  // 閲嶅仛) ----------------------------------------------------------------
+  // ---- 8f. 轮廓自交环清理 — 未实现 (直接删除自交环副本会破坏轮廓,
+  // 需"路径分解+非环主弧保留"方式处理) ------------------------------
 
-  // ---- 9. 骞虫粦 (3鐐规粦鍔ㄧ獥鍙? 涓よ疆) 鈥?娑堥櫎閿娇, 淇濈暀缁嗚妭鍑瑰嚫 ------------
+  // ---- 9. 平滑 (3点滑动窗口, 两轮) → 消除锯齿, 保留细节凹凸 ------------
   for (int round = 0; round < 2; round++) {
     std::vector<ImVec2> sm(n);
     for (int i = 0; i < n; i++) {
@@ -5090,11 +5086,11 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
 
   profStage("9-smooth");
-  // ---- 10. RDP绠€鍖?(绮掑害=epsilon; 闂悎璺緞鎷嗕袱娈靛紑鏀捐矾寰? --------------
+  // ---- 10. RDP简化(粒度=epsilon; 闭合路径拆两段开放路径) --------------
   int i0 = 0, i1 = 0;
   {
-    // #1743: 最远点对O(n²)→bbox四极值点最远对O(n) — n可达8192, 原实现
-    // 最坏~33M次距离计算(~50ms); RDP拆段仅需一对相距最远的分割点,
+    // 最远点对用bbox四极值点最远对O(n) — n可达8192,
+    // O(n²)最坏~33M次距离计算(~50ms); RDP拆段仅需一对相距最远的分割点,
     // bbox极值点对等价 (拆分起点只影响开放段边界, 不影响简化质量)
     float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
     int aMinX = 0, aMaxX = 0, aMinY = 0, aMaxY = 0;
@@ -5137,7 +5133,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     if (!curveRdpSimplify(segB, eps, kB))
       kB.assign(segB.size(), true);
     std::vector<ImVec2> anchors;
-    // 鍚堝苟: 娈礎(鍘诲熬) + 娈礏(鍘诲熬) 鈫?闂悎閿氱偣鐜?
+    // 合并: 段A(去尾) + 段B(去尾) → 闭合锚点环
     for (size_t i = 0; i + 1 < segA.size(); i++)
       if (kA[i])
         anchors.push_back(segA[i]);
@@ -5146,14 +5142,14 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         anchors.push_back(segB[i]);
     return anchors;
   };
-  // #1741/#8254 (user directive): CR compensation — Catmull-Rom interpolation
+  // CR compensation — Catmull-Rom interpolation
   // deviation between adjacent anchors is ~1/4 of their chord sagitta, so a
   // 2x RDP chord budget keeps the RENDERED deviation at the same precision
   // while roughly halving the anchor count on smooth contours.
   constexpr float kRdpCrCompensation = 2.0f;
   float eps = std::clamp(params.precision, 0.1f, 3.0f) * kRdpCrCompensation;
   std::vector<ImVec2> anchors = collectAnchors(eps);
-  // #1743: 锚点预算升压 — 高噪声/复杂轮廓小eps下锚点数失控(控制点冗余),
+  // 锚点预算升压 — 高噪声/复杂轮廓小eps下锚点数失控(控制点冗余),
   // eps×1.35迭代重简化直至≤256 (精度逐级让位于控制点预算; RDP eps单调
   // 递增保证收敛)
   while ((int)anchors.size() > kWireframeMaxAnchors) {
@@ -5161,7 +5157,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     anchors = collectAnchors(eps);
   }
 
-  // ---- 11a. 鐩搁偦閲嶅鐐瑰幓闄?(绂佹鏃犳剰涔夐噸澶嶆帶鍒剁偣) ---------------------
+  // ---- 11a. 相邻重复点去除(禁止无意义重复控制点) ---------------------
   {
     std::vector<ImVec2> dedup;
     dedup.reserve(anchors.size());
@@ -5169,7 +5165,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       if (!dedup.empty()) {
         float dx = p.x - dedup.back().x, dy = p.y - dedup.back().y;
         if (dx * dx + dy * dy < 1.0f)
-          continue; // <1px 瑙嗕负閲嶅
+          continue; // <1px 视为重复
       }
       dedup.push_back(p);
     }
@@ -5177,24 +5173,24 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       float dx = dedup.front().x - dedup.back().x;
       float dy = dedup.front().y - dedup.back().y;
       if (dx * dx + dy * dy < 1.0f)
-        dedup.pop_back(); // 棣栧熬鐩搁偦閲嶅
+        dedup.pop_back(); // 首尾相邻重复
       else
         break;
     }
     anchors = std::move(dedup);
   }
-  // ---- 11b. (#1741/#8254) CR corner structuring (replaces blind even
-  // subdivision): straight edges keep ZERO middle anchors, sharp corners
-  // (>=60deg, both edges >=6px) get the exact 4-anchor structure.
+  // ---- 11b. CR corner structuring: straight edges keep ZERO middle
+  // anchors, sharp corners (>=60deg, both edges >=6px) get the exact
+  // 4-anchor structure.
   {
-    // #1743: 角结构预算化 — maxExpand=(256-当前锚点数)/3 (预算不足时=0,
+    // 角结构预算化 — maxExpand=(256-当前锚点数)/3 (预算不足时=0,
     // 即纯冗余消除不新增), 只对最尖锐角做结构化, 防止控制点超预算
     int budget = (int)kWireframeMaxAnchors - (int)anchors.size();
     int maxExpand = budget > 0 ? budget / 3 : 0;
     anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand);
   }
   if (anchors.size() > kWireframeMaxAnchors) {
-    // #1741: hard cap 256 anchors per wireframe (user directive).
+    // hard cap 256 anchors per wireframe.
     // ceil-step downsampling keeps count as close to the cap as possible.
     std::vector<ImVec2> ds;
     ds.reserve(kWireframeMaxAnchors + 1);
@@ -5207,16 +5203,16 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   if (anchors.size() < 3)
     return false;
 
-  // ---- 12. 鍍忕礌鍧愭爣 鈫?褰掍竴鍖?+ 杈圭晫clamp ------------------------------
-  // #1743: 窗口局部坐标→源图归一化 (需加回窗口原点wx0/wy0, 原实现误用
-  // 窗口尺寸W/H归一化 → 非全图窗口时输出整体偏移/缩放错误)
+  // ---- 12. 像素坐标 鈫?归一?+ 边界clamp ------------------------------
+  // 窗口局部坐标→源图归一化 (需加回窗口原点wx0/wy0, 除以源图尺寸Wsrc/Hsrc;
+  // 非全图窗口时用窗口尺寸归一化会致输出整体偏移/缩放错误)
   for (auto &a : anchors) {
     a.x = std::clamp((a.x + (float)wx0) / (float)Wsrc, 0.0f, 1.0f);
     a.y = std::clamp((a.y + (float)wy0) / (float)Hsrc, 0.0f, 1.0f);
   }
 
-  // ---- 13. 杈撳嚭: 鏇挎崲閿氱偣 (淇濈暀 inverted/physics/objectKind; 鐭╁舰鈫掓洸绾? ---
-  outCurve = inCurve; // 缁ф壙鎵€鏈夊睘鎬?
+  // ---- 13. 输出: 替换锚点 (保留 inverted/physics/objectKind; 矩形→曲? ---
+  outCurve = inCurve; // 继承所有属?
   outCurve.anchors = std::move(anchors);
   profStage("10-13out");
   outCurve.isRect = false;
@@ -5224,7 +5220,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 }
 
 // ============================================================================
-// 鍦嗗舰鐢熸垚
+// 圆形生成
 // ============================================================================
 
 std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
@@ -5251,7 +5247,7 @@ std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
 }
 
 // ============================================================================
-// 鐩寸嚎妫€娴?
+// 直线检?
 // ============================================================================
 
 bool isApproximatelyLinear(const std::vector<ImVec2> &path,
@@ -5289,7 +5285,7 @@ bool isApproximatelyLinear(const std::vector<ImVec2> &path,
 }
 
 // ============================================================================
-// 鍙抽敭缁樺埗寮х嚎鍒嗘瀽 (灞忓箷鍧愭爣)
+// 右键绘制弧线分析 (屏幕坐标)
 // ============================================================================
 
 float computeScreenBBoxMaxDim(const std::vector<ImVec2> &screenPoints) {
@@ -5314,7 +5310,7 @@ std::vector<ImVec2> smoothOpenPath(const std::vector<ImVec2> &points,
     return points;
   int N = (int)points.size();
 
-  // 1. 寮ч暱鍧囧寑閲嶉噰鏍?(寮€鏀捐矾寰? 涓嶉棴鍚?
+  // 1. 弧长均匀重采?(开放路? 不闭?
   std::vector<float> cumLen(N, 0);
   for (int i = 1; i < N; i++) {
     float dx = points[i].x - points[i - 1].x;
@@ -5344,7 +5340,7 @@ std::vector<ImVec2> smoothOpenPath(const std::vector<ImVec2> &points,
         points[lo].y + t * (points[hi].y - points[lo].y)));
   }
 
-  // 2. 寮€鏀綜atmull-Rom鎻掑€?(绔偣閽充綅)
+  // 2. 开放Catmull-Rom插值(端点钳位)
   int n = (int)anchors.size();
   std::vector<ImVec2> smooth;
   smooth.reserve((n - 1) * segmentsPerArc + 1);
@@ -5366,12 +5362,12 @@ float computeTotalSweepAngleDeg(const std::vector<ImVec2> &screenPoints) {
   if (screenPoints.size() < 5)
     return 0.0f;
 
-  // 鍏堢敤Catmull-Rom鎷熷悎骞虫粦璺緞, 娑堥櫎榧犳爣鎶栧姩
+  // 先用Catmull-Rom拟合平滑路径, 消除鼠标抖动
   auto smooth = smoothOpenPath(screenPoints, 12, 6);
   if (smooth.size() < 3)
     return 0.0f;
 
-  // 鍦ㄥ钩婊戣矾寰勪笂璁＄畻绱杞
+  // 在平滑路径上计算累计转角
   float totalAngle = 0.0f;
   for (size_t i = 1; i + 1 < smooth.size(); i++) {
     float dx1 = smooth[i].x - smooth[i - 1].x;
@@ -5404,13 +5400,13 @@ ChordSagitta computeChordSagitta(const std::vector<ImVec2> &screenPoints) {
     cs.maxSagitta = 0.0f;
     return cs;
   }
-  // 璁＄畻姣忎釜鐐瑰埌寮︾殑鏈€澶у瀭鐩磋窛绂?
+  // 计算每个点到弦的最大垂直距?
   float maxDist = 0.0f;
   ImVec2 farthestProj{};
   for (const auto &p : screenPoints) {
     float px = p.x - cs.chordStart.x;
     float py = p.y - cs.chordStart.y;
-    // 鐐瑰埌寮︾殑鎶曞奖鍙傛暟 t
+    // 点到弦的投影参数 t
     float t = (px * dx + py * dy) / (cs.chordLen * cs.chordLen);
     t = std::max(0.0f, std::min(1.0f, t));
     ImVec2 proj(cs.chordStart.x + t * dx, cs.chordStart.y + t * dy);
@@ -5425,7 +5421,7 @@ ChordSagitta computeChordSagitta(const std::vector<ImVec2> &screenPoints) {
   cs.maxSagitta = maxDist;
   cs.sagittaPoint = farthestProj;
   if (cs.maxSagitta < 1e-6f) {
-    cs.ratio = 1e10f; // 杩戜技鐩寸嚎 鈫?鏋佸ぇ姣斿€?
+    cs.ratio = 1e10f; // 近似直线 鈫?极大比?
   } else {
     cs.ratio = cs.chordLen / cs.maxSagitta;
   }
@@ -5457,37 +5453,37 @@ std::vector<ImVec2>
 ellipseAnchorsFromArc(const std::vector<ImVec2> &screenPoints,
                       const std::vector<ImVec2> &/*normPoints*/,
                       int numAnchors, float /*dispW*/, float /*dispH*/) {
-  // 寮х嚎鈫掓き鍦? 寮х嚎杩戜技涓烘き鍦嗙殑鍗婂懆绾?
-  // 鏍稿績鍘熷垯: 璧风偣缁堢偣杩炵嚎(寮?浣滀负妞渾鐨勪竴鏉＄洿寰?
-  // 鍗婅酱a(娌垮鸡鏂瑰悜)=寮﹂暱/2, 鍗婅酱b(鍨傜洿寮︽柟鍚?=鏈€澶у鸡楂?
-  // 鍦ㄥ睆骞曞潗鏍囦笅璁＄畻鍑犱綍, 閬垮厤褰掍竴鍖栧潗鏍囩殑瀹介珮姣旀壄鏇?
+  // 弧线→椭? 弧线近似为椭圆的半周?
+  // 核心原则: 起点终点连线(弦)作为椭圆的一条直径
+  // 半轴a(沿弦方向)=弦长/2, 半轴b(垂直弦方?=最大弦?
+  // 在屏幕坐标下计算几何, 避免归一化坐标的宽高比扭?
   if (screenPoints.size() < 3)
     return {};
 
   ImVec2 chordStart = screenPoints.front();
   ImVec2 chordEnd = screenPoints.back();
 
-  // 寮︽柟鍚?灞忓箷鍧愭爣)
+  // 弦方?屏幕坐标)
   float dx = chordEnd.x - chordStart.x;
   float dy = chordEnd.y - chordStart.y;
   float chordLen = sqrtf(dx * dx + dy * dy);
   if (chordLen < 1e-6f)
     return {};
 
-  // 寮﹀崟浣嶆柟鍚?u 鍜屽瀭鐩存柟鍚?p
+  // 弦单位方?u 和垂直方?p
   float ux = dx / chordLen;
   float uy = dy / chordLen;
   float px = -uy;
   float py = ux;
 
-  // 妞渾涓績 = 寮︿腑鐐?
+  // 椭圆中心 = 弦中点
   float cx = (chordStart.x + chordEnd.x) * 0.5f;
   float cy = (chordStart.y + chordEnd.y) * 0.5f;
 
-  // 鍗婅酱a = 寮﹂暱/2 (娌垮鸡鏂瑰悜) = 鐩村緞鐨勪竴鍗?
+  // 半轴a = 弦长/2 (沿弦方向) = 直径的一?
   float a = chordLen * 0.5f;
 
-  // 鍗婅酱b = 鏈€澶у鸡楂?(鎵€鏈夌偣鍒板鸡鐨勬渶澶у瀭鐩磋窛绂? 灞忓箷鍧愭爣)
+  // 半轴b = 最大弦?(所有点到弦的最大垂直距? 屏幕坐标)
   float maxPerp = 0.0f;
   for (const auto &pt : screenPoints) {
     float rx = pt.x - cx;
@@ -5500,14 +5496,14 @@ ellipseAnchorsFromArc(const std::vector<ImVec2> &screenPoints,
   if (a < 1e-6f || b < 1e-6f)
     return {};
 
-  // 鐢熸垚瀹屾暣妞渾閿氱偣(灞忓箷鍧愭爣)
-  // 灞€閮ㄥ潗鏍囩郴: x杞?寮︽柟鍚?u), y杞?鍨傜洿鏂瑰悜(p)
+  // 生成完整椭圆锚点(屏幕坐标)
+  // 局部坐标系: x轴(弦方向u), y轴(垂直方向p)
   std::vector<ImVec2> anchors;
   anchors.reserve(numAnchors);
   for (int i = 0; i < numAnchors; i++) {
     float t = (float)i / (float)numAnchors * 2.0f * 3.14159265358979f;
-    float lx = a * cosf(t); // 娌垮鸡鏂瑰悜
-    float ly = b * sinf(t); // 娌垮瀭鐩存柟鍚?
+    float lx = a * cosf(t); // 沿弦方向
+    float ly = b * sinf(t); // 沿垂直方?
     anchors.push_back(ImVec2(cx + lx * ux + ly * px,
                               cy + lx * uy + ly * py));
   }
@@ -5515,7 +5511,7 @@ ellipseAnchorsFromArc(const std::vector<ImVec2> &screenPoints,
 }
 
 // ============================================================================
-// Catmull-Rom 鏍锋潯
+// Catmull-Rom 样条
 // ============================================================================
 
 ImVec2 catmullRom(const ImVec2 &p0, const ImVec2 &p1, const ImVec2 &p2,
@@ -5531,11 +5527,11 @@ ImVec2 catmullRom(const ImVec2 &p0, const ImVec2 &p1, const ImVec2 &p2,
   return ImVec2(x, y);
 }
 
-// Centripetal Catmull-Rom (alpha=0.5, 闈炲潎鍖€Hermite褰㈠紡, #1708):
-// 鍒囩嚎 m=(瀵逛晶寮?/(鑺傜偣璺濆拰), 鍧囧寑鑺傜偣鏃朵笌uniform CR涓€鑷淬€?
-// 鏁板鎬ц川: 浠绘剰闈炲潎鍖€閿氱偣鍒嗗竷涓嬫棤 cusp/loop/杩囧啿鑷氦 (Yuksel et al. 2011)
-// 鈥?鏍规不甯冨皵缁撴灉閿氱偣瀵嗗害鎮畩瀵艰嚧鐨?鏉ュ洖寮姌閲嶅彔绾?銆?
-// 鎻掑€兼€ф樉鐒? t=0 鈫?p1, t=1 鈫?p2銆?
+// Centripetal Catmull-Rom (alpha=0.5, 非均匀Hermite曲线):
+// 切线 m=(对侧弦/(节点距和), 均匀节点时与uniform CR一致。
+// 数学性质: 任意非均匀锚点分布下无 cusp/loop/过冲自交 (Yuksel et al. 2011)
+// → 避免均匀锚点密度悬殊导致的来回弧重叠线。
+// 插值性显? t=0 鈫?p1, t=1 鈫?p2銆?
 ImVec2 catmullRomCentripetal(const ImVec2 &p0, const ImVec2 &p1,
                              const ImVec2 &p2, const ImVec2 &p3, float t) {
   auto dist = [](const ImVec2 &a, const ImVec2 &b) {
@@ -5544,7 +5540,7 @@ ImVec2 catmullRomCentripetal(const ImVec2 &p0, const ImVec2 &p1,
   };
   float dt0 = dist(p0, p1), dt1 = dist(p1, p2), dt2 = dist(p2, p3);
   if (dt0 < 1e-9f)
-    dt0 = 1e-9f; // 閲嶅悎鐐归€€鍖栦繚鎶?鏁板涓婁笉鍙戠敓, 闃插尽娴偣)
+    dt0 = 1e-9f; // 重合点退化保护(数学上不发散, 防除零)
   if (dt1 < 1e-9f)
     dt1 = 1e-9f;
   if (dt2 < 1e-9f)
@@ -5565,8 +5561,8 @@ ImVec2 catmullRomCentripetal(const ImVec2 &p0, const ImVec2 &p1,
 
 std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
                                       int segmentsPerArc, bool isRect) {
-  // #1708: 鐭╁舰涓嶅啀璧扮洿绾垮杈瑰舰(绂佹姌绾? 鈥?isRect鐨勬棫寮?瑙掕緭鍏ュ崌绾т负
-  // 姣忕洿瑙?鎺у埗鐐圭殑璐濆灏旂粨鏋勫悗缁熶竴 Catmull-Rom 閲囨牱(鐩磋竟/鐩磋闆跺亸宸?
+  // 矩形不走直角多边形(禁折线) — isRect 4角输入升级为
+  // 每直角4控制点的贝塞尔结构后统一 Catmull-Rom 采样(直边/直角零偏差)
   std::vector<ImVec2> upgraded;
   if (isRect && anchors.size() == 4)
     upgraded = rectCornerBezierAnchors(anchors);
@@ -5577,11 +5573,10 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
   if (n < 3 || segmentsPerArc < 1)
     return points;
 
-  // r29h: 闈?瑙?isRect 澶氳竟褰?鈫?鐩寸嚎閲囨牱 (涓?sampleClosedCurveInto 鐨?
-  //   r29f 璇箟瀵归綈: "鐢ㄦ埛鐪嬪埌鐨勭嚎妗?= 瀹為檯 mask 杈圭晫") 鈥?CR 骞虫粦鍦ㄩ攼瑙?
-  //   椤剁偣鍒囩嚎杩囧啿 (瀹炴祴: 鑽夋鍙宠竟鐣岄敋鐐?x=0.99, CR 澶栧啿鍒?~0.9995) 鈫?
-  //   mask 鍏夋爡鍖栬竟鐣屾瘮鏄剧ず妗嗙嚎瀹?~1.5%UV, GPU 鑽夐摼娌胯繃鍐插甫鐢熼暱鍑烘樉绀?
-  //   妗?(34鏉″嚭妗嗚崏绾挎牴鍥? bezCheck 鍚屾簮 mask 鍏ㄨ繃 = 鏍￠獙鐩插尯)銆?
+  // 非4角isRect多边形 → 直线采样 (与sampleClosedCurveInto语义对齐:
+  // "用户看到的线框 = 实际mask边界") — CR平滑在钝角顶点切线过冲(锚点
+  // x=0.99外扩到~0.9995) → mask光栅化边界比显示框线宽~1.5%UV, GPU草链
+  // 漫过草带长出显示框; bezCheck同源mask全过=校验盲区。
   if (isRect && upgraded.empty()) {
     for (int i = 0; i < n; i++) {
       const ImVec2 &a = pts[i];
@@ -5610,7 +5605,7 @@ static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
                                   int segmentsPerArc, std::vector<ImVec2> &out,
                                   bool isRect = false) {
   out.clear();
-  // #1708: 鍚屼笂 鈥?isRect 4瑙掕緭鍏ュ崌绾?6鐐圭洿瑙掕礉濉炲皵鍚庣粺涓€ CR 閲囨牱(绂佹姌绾?
+  // 同上 — isRect 4角输入升级为每直角4点贝塞尔后统一CR采样(禁折线)
   std::vector<ImVec2> upgraded;
   if (isRect && anchors.size() == 4)
     upgraded = rectCornerBezierAnchors(anchors);
@@ -5618,8 +5613,8 @@ static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
   int n = (int)pts.size();
   if (n < 3 || segmentsPerArc < 1)
     return;
-  // r29f: 闈?瑙?isRect 鈫?鐩寸嚎澶氳竟褰㈤噰鏍?鈥?CR 骞虫粦鎶婂杈瑰舰鏄剧ず鎴愬姬绾?
-  //   涓?mask 鏍呮牸鍖栫殑鐩寸嚎璇箟涓嶄竴鑷?(鐢ㄦ埛鐪嬪埌鐨勭嚎妗嗏墵瀹為檯mask杈圭晫)
+  // 非4角isRect → 直线多边形采样 — CR平滑会把多边形显示成弧线,
+  //   与mask光栅化的直线语义不一致(用户看到的线框非实际mask边界)
   if (isRect && upgraded.empty()) {
     for (int i = 0; i < n; i++) {
       const ImVec2 &a = pts[i];
@@ -5643,7 +5638,7 @@ static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
 }
 
 // ============================================================================
-// 娓叉煋
+// 渲染
 // ============================================================================
 
 void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
@@ -5657,7 +5652,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
 
   ImU32 handleColor = IM_COL32(255, 255, 255, 220);
   ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
-  ImU32 invertedColor = IM_COL32(255, 152, 0, 255); // 姗欒壊 鈥?鍙嶇浉绾挎
+  ImU32 invertedColor = IM_COL32(255, 152, 0, 255); // 橙色 → 反相线框
 
   // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
   static std::vector<ImVec2> s_samples;
@@ -5671,12 +5666,12 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     ImU32 curveColor = curve.inverted ? invertedColor : objectKindColor(curve.objectKind);
     ImU32 handleBorderColor = curveColor;
 
-    // 鈽?1706 閲囨牱閲忚嚜閫傚簲(椤剁偣鐖嗙偢鏍规不): 閿氱偣寰堝鏃?瀹炰緥: 璇嗗埆鑽夊湴765閿氱偣)
-    //   24娈?寮?鈫?18360閲囨牱鐐?鈮?74K ImGui椤剁偣, 瓒婅繃ImGui鍗昫raw鍛戒护65535椤剁偣
-    //   杈圭晫瑙﹀彂鍛戒护鍒嗚, 鍒嗚鍚庣殑鍥惧厓(鏈洸绾挎帶鍒剁偣/鍚庣画鏇茬嚎/鍙抽敭鐢荤嚎棰勮)
-    //   鍏ㄩ儴涓㈠け鍏夋爡鍖?鈥?鍗?鏍戞灄鎺у埗鐐瑰彲瑙佽€岃崏鍦版帶鍒剁偣娑堝け"鐨勭‘鍒囨牴鍥犮€?
-    //   鎬婚噰鏍风偣鎸夆増2048涓婇檺鍙嶆帹姣忓姬娈垫暟(涓嬮檺2): 閿氱偣闂磋窛鏈韩宸叉暟鍍忕礌绾?
-    //   2娈?寮х殑Catmull-Rom褰㈢姸淇濈湡瓒冲; 閿氱偣灏?鈮?5)鐨勬洸绾跨淮鎸?4娈靛師鏍枫€?
+    // 采样量自适应(防顶点爆炸): 锚点很多时(实例: 识别草地765锚点)
+    //   24段/弧 → 18360采样点 ≈ 74K ImGui顶点, 超过ImGui单draw命令
+    //   65535顶点边界触发命令分裂, 分裂后的图元(本曲线控制点/后续曲线/
+    //   右键画线预览)全部丢失光栅化。
+    //   总采样点按≤2048上限反推每弧段数(下限2): 锚点间隙像素已像素级
+    //   稀疏, 2段/弧Catmull-Rom形状保真足够; 锚点少(≤5)的曲线用24段。
     const int spa = std::min(24, std::max(
         2, 2048 / (int)std::max<size_t>(curve.anchors.size(), 1)));
     sampleClosedCurveInto(curve.anchors, spa, s_samples, curve.isRect);
@@ -5688,10 +5683,9 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       ImDrawFlags_Closed);
 
-    // #1741 (user directive): draw ALL control points — the old #1706 arc-length
-    // LOD thinning (skip dots closer than 2.5x diameter) is removed. Dense
-    // anchors must all be visible; hover/drag highlight (enlarged, amber) is
-    // kept. Style unchanged: white filled core + curve-color outline, r=4.5px.
+    // Draw ALL control points; no arc-length LOD thinning. Dense anchors
+    // must all be visible; hover/drag highlight (enlarged, amber) is kept.
+    // Style: white filled core + curve-color outline, r=4.5px.
     const size_t nAnch = curve.anchors.size();
     s_anchorsScr.resize(nAnch);
     // Fill all screen coords first (static reuse buffer — no read-while-write).
@@ -5713,20 +5707,20 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   }
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
-    // 妫€娴嬫槸鍚﹀浜庡弽鐩哥粯鍒剁姸鎬? 鐢眎nput_handler璁剧疆鐨刣rawInvertMode鏍囧織
+    // 检测是否处于反相绘制状态 由input_handler设置的drawInvertMode标志
     bool drawInverted = g_overlay.drawInvertMode;
     ImU32 drawColor = drawInverted ? IM_COL32(255, 152, 0, 180) : objectKindColor(kDefaultObjectKind, 180);
     ImU32 drawFillColor = drawInverted ? IM_COL32(255, 152, 0, 30) : objectKindColor(kDefaultObjectKind, 30);
     ImU32 drawHintColor = drawInverted ? IM_COL32(255, 152, 0, 80) : objectKindColor(kDefaultObjectKind, 80);
     if (g_overlay.drawRectMode) {
-      // 鐭╁舰绾挎缁樺埗: 瀹炴椂鏄剧ず浠庤捣鐐瑰埌褰撳墠榧犳爣浣嶇疆鐨勭煩褰?
+      // 矩形线框绘制: 实时显示从起点到当前鼠标位置的矩形
       ImVec2 &p0 = g_overlay.drawStartPoint;
       ImVec2 &p1 = g_overlay.drawPoints.back();
       dl->AddRect(p0, p1, drawColor, 0, 0, 2.0f);
-      // 鍗婇€忔槑濉厖鎻愮ず
+      // 半透明填充提示
       dl->AddRectFilled(p0, p1, drawFillColor, 0);
     } else {
-      // 鏇茬嚎缁樺埗: 鏄剧ず榧犳爣杞ㄨ抗
+      // 曲线绘制: 显示鼠标轨迹
       dl->AddPolyline(g_overlay.drawPoints.data(),
                       (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
       if (g_overlay.drawPoints.size() > 2) {
@@ -5765,30 +5759,30 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
 }
 
 // ============================================================================
-// #1702: 绾挎鍚堝苟/鍘婚噸 鈥?Clipper2 澶氳竟褰㈠竷灏旇繍绠?绮剧‘鍖归厤鑼冨洿)
+// 线框合并/去重 — Clipper2 多边形布尔运算(精确匹配范围)
 //
-// 鍚堝苟(union):  鍚岀被鍨?objectKind+inverted)閲嶅彔绾挎 鈫?鍗曟潯鏇茬嚎
-// 鍘婚噸(difference): 鍏朵綑绾挎瑁佹帀涓庤鐐圭嚎妗嗙殑閲嶅彔閮ㄥ垎(琚偣绾挎鑷韩涓嶅彉)
-// 娴佺▼: 鏇茬嚎--Catmull-Rom閲囨牱(24娈?寮?涓庢覆鏌撳悓婧?-->闂悎澶氳竟褰?
-//       --Clipper甯冨皵-->缁撴灉澶栬疆寤?-椤剁偣婧簮(閿氱偣淇濆簭+浜ょ偣鏍囪)-->閿氱偣鐜噸寤?
+// 合并(union):  同类型(objectKind+inverted)重叠线框 → 单条曲线
+// 去重(difference): 其余线框裁掉与顶点线框的重叠部分(顶点线框自身不变)
+// 流程: 曲线--Catmull-Rom采样(24段/弧,与渲染同源)-->闭合多边形
+//       --Clipper布尔-->结果外轮廓-顶点来源(锚点保序+交点标记)-->锚点环重建
 // ============================================================================
 
 namespace {
 
-// 褰掍竴鍖朳0,1]鍧愭爣 鈫?Clipper鏁存暟鍩熺缉鏀?2^20鈮?.05e6): 鍒嗚鲸鐜噡9.5e-7,
-// 4K鍥?3840px)涓娾増3.7e-3px, 杩滆秴鍍忕礌绾х簿搴﹁姹?
+// 归一化[0,1]坐标 鈫?Clipper整数域缩?2^20鈮?.05e6): 分辨率~9.5e-7,
+// 4K图(3840px)上≈3.7e-3px, 远超像素级精度要求
 constexpr int64_t kBoolScale = int64_t(1) << 20;
-// 褰掍竴鍖柭插煙閲嶅彔闈㈢Н闃堝€? 1e-8 鈮?1000px鍥句笂0.01px虏 鈥?鍏变韩杈?瑙掔偣鐩歌Е涓嶈鍒?
+// 归一化²域重叠面积阈值 1e-8 ≈1000px图上0.01px² → 共享边/角点相触不误判
 constexpr double kOverlapEpsNorm2 = 1e-8;
 
 using ClipPath = Clipper2Lib::Path64;
 using ClipPaths = Clipper2Lib::Paths64;
 
-// 鏇茬嚎鈫掗棴鍚堥噰鏍峰杈瑰舰(Clipper鏁存暟鍩?; 涓庢覆鏌撳悓婧?24娈?寮atmull-Rom, 鐭╁舰鐩寸嚎杈?
-// 鈽?1708w 瑙勮寖鍖?Normalize): 璇嗗埆鍣０/缁樺埗鎶栧姩浼氫娇閿氱偣鐜嚜浜?铦跺舰鎵撶粨),
-// NonZero濉厖涓嬭嚜浜ょ幆鏈夋晥闈㈢Н缂╂按鐢氳嚦涓虹┖(娓叉煋鎻忚竟鐪嬬潃瀹屾暣浣嗗竷灏?闅愯韩"),
-// 鍚堝苟/鍘婚噸鏃跺尯鍩熶涪澶便€傚厛瀵归噰鏍峰杈瑰舰Union鑷韩 鈫?杈撳嚭鏈夋晥濉厖鐨勮鑼冭竟鐣?
-// (鍙兘澶氭潯瀛愯矾寰?, 鍚庣画甯冨皵/闈㈢Н/閲嶅彔鍒ゅ畾鍏ㄩ儴鍩轰簬瑙勮寖褰㈢姸, 涓嶅啀涓㈠尯鍩熴€?
+// 曲线→闭合采样多边形(Clipper整数域; 与渲染同源24段/弧Catmull-Rom, 矩形直线边)
+// 规范化(Normalize): 识别器阴影/绘制抖动会使锚点环自交(蝴蝶结打结),
+// NonZero填充下自交环有效面积缩水直至为空(渲染描边看似完整但布尔运算隐
+// 身), 合并/去重时区域丢失。先对采样多边形Union自身 → 输出有效填充的
+// 规范边界(可能多条子路径), 后续布尔/面积/重叠判定全部基于规范形状。
 ClipPaths curveToClipPaths(const BezierCurve &c) {
   ClipPath raw;
   std::vector<ImVec2> pts = sampleClosedCurve(c.anchors, 24, c.isRect);
@@ -5805,7 +5799,7 @@ ClipPaths curveToClipPaths(const BezierCurve &c) {
   return out;
 }
 
-// a鈭゜ 閲嶅彔闈㈢Н(褰掍竴鍖柭? 闈炶礋); 鍙傛暟涓鸿鑼冨寲澶氳矾寰?
+// a∩b 重叠面积(归一化², 非负); 参数为规范化多路径
 double intersectAreaNorm(const ClipPaths &a, const ClipPaths &b) {
   ClipPaths inter = Clipper2Lib::Intersect(a, b, Clipper2Lib::FillRule::NonZero);
   double area = 0;
@@ -5814,11 +5808,11 @@ double intersectAreaNorm(const ClipPaths &a, const ClipPaths &b) {
   return std::fabs(area) / ((double)kBoolScale * kBoolScale);
 }
 
-// 鍒ゅ畾Clipper璺緞鏄惁钀藉湪杞村榻愮煩褰㈣竟鐣屼笂(4椤剁偣鎴栧甫鍏辩嚎鍐椾綑鐐?,
-// 鏄垯杈撳嚭鐭╁舰4瑙?涓庤緭鍏ュ悓鏂瑰悜鐜粫) 鈥?union甯镐繚鐣欏叡绾块《鐐? 涓嶈兘鍙湅size==4
-// 鈽?1708w 寮哄寲: 閫愯竟蹇呴』杞村榻?姘村钩鎴栧瀭鐩? 鈥?鏃у垽瀹氬彧鏌?椤剁偣閮藉湪bbox杈逛笂",
-// 姝ｄ簲/鍏?鍏竟褰㈢瓑鍑稿杈瑰舰鐨勬瘡涓《鐐规伆濂介兘鏄煇鍧愭爣鏋佸€?鈫?琚鍒ゅ缂╂垚
-// 杞村榻愮煩褰? 鍚堝苟鍚巄lob缁嗚妭鍏ㄤ涪("鍚堝苟鍙墿鐭╁舰")銆?
+// 判定Clipper路径是否落在轴对齐矩形边界上(4顶点或带共线冗余点),
+// 是则输出矩形4角(与输入同方向环绕) — union常保留共线顶点, 不能只看size==4
+// 逐边必须轴对齐(水平或垂直) — 仅查"顶点都在bbox边上"不够:
+// 正五/八边形凸多边形的每个顶点恰好都是某坐标极值 → 会被误判成
+// 轴对齐矩形, 合并后blob细节全丢("合并只留矩形")。
 bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
   if (path.size() < 4)
     return false;
@@ -5830,12 +5824,12 @@ bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
     minY = std::min(minY, pt.y);
     maxY = std::max(maxY, pt.y);
   }
-  // 鎵€鏈夌偣蹇呴』浣嶄簬4鏉¤竟鐣岃竟涔嬩竴涓?
+  // 所有点必须位于4条边界边之一?
   for (const auto &pt : path) {
     if (pt.x != minX && pt.x != maxX && pt.y != minY && pt.y != maxY)
       return false;
   }
-  // 姣忔潯杈瑰繀椤绘按骞虫垨鍨傜洿(鏂滆竟=闈炶酱瀵归綈澶氳竟褰? 绔嬪嵆鎷掔粷)
+  // 每条边必须水平或垂直(斜边=非轴对齐多边? 立即拒绝)
   int n = (int)path.size();
   for (int i = 0; i < n; i++) {
     const auto &a = path[i];
@@ -5848,54 +5842,54 @@ bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
 }
 
 // ============================================================================
-// 椤剁偣婧簮(Vertex Trace) 鈥?#1702b 闈為噸鍙犲尯鍩熸帶鍒剁偣淇濇寔鍘熸牱:
-// 甯冨皵缁撴灉杞粨 = 杈撳叆杞粨瀛愰泦 + 鏂颁氦鐐广€傜粨鏋滈《鐐归€愪竴婧簮:
-//   鍛戒腑鍘熼敋鐐?鈫?淇濈暀绮剧‘鍘熷潗鏍?闈為噸鍙犲尯鍩熸帶鍒剁偣鍘熸牱)
-//   鍛戒腑鏅€氶噰鏍风偣(Catmull-Rom缁嗗垎鐐? 鈫?鍒犻櫎(閿氱偣鐢卞師閿氱偣+Catmull-Rom閲嶇幇)
-//   鍏朵綑 鈫?鏂颁氦鐐?鈫?淇濈暀(閲嶅彔杈圭晫)
-// 缁撴灉閿氱偣鎬绘暟鍙楅绠楁帶鍒? 鈮?3脳杈撳叆閿氱偣鎬绘暟(#8109), 瑙乼racedAnchorLoop
+// 顶点溯源(Vertex Trace) — 非重叠区域控制点保持原样:
+// 布尔结果轮廓 = 输入轮廓子集 + 新交点。结果顶点逐来源:
+//   命中原锚?鈫?保留精确原坐?非重叠区域控制点原样)
+//   命中普通采样点(Catmull-Rom细分点) → 删除(锚点由原锚点+Catmull-Rom重现)
+//   其余 鈫?新交?鈫?保留(重叠边界)
+// 结果锚点总数受预算控制 ≤ 3×输入锚点总数, 超出tracedAnchorLoop
 // ============================================================================
 
-// 鏁存暟鍩熷潗鏍?鈫?鍝堝笇key(鍧愭爣闈炶礋, [0,2^20])
+// 整数域坐标 → 哈希key(坐标非负, [0,2^20])
 inline int64_t traceKey(int64_t x, int64_t y) { return (x << 32) | y; }
 inline int64_t traceKey(const Clipper2Lib::Point64 &p) {
   return traceKey(p.x, p.y);
 }
 
 struct VertexTrace {
-  std::unordered_map<int64_t, ImVec2> anchors;     // 鍘熼敋鐐?鈫?绮剧‘鍘熷潗鏍?
-  std::unordered_set<int64_t> rectAnchors;         // isRect杈撳叆閿氱偣(鐩磋瑙勫垯)
-  std::unordered_map<int64_t, ImVec2> baseAnchors; // 鍘婚噸: base(鍒囧壊)鏇茬嚎閿氱偣 鈫?
-                                                   // 绮剧‘鍧愭爣(閲嶅彔杈圭晫瀹屽叏澶嶇敤)
-  std::unordered_map<int64_t, float> anchorTurn;   // 閿氱偣key 鈫?鍘熸洸绾胯浆鍚慶os
-                                                   // (寮﹀悜, cat0"鐢ㄦ埛鎶樿鍘熻矊"
-                                                   // 鍒ゆ嵁 + 鍙岀偣鍖栧垽鎹敤鍘熻浆鍚?鈥?
-                                                   // bool杞粨閭诲眳琚垹鍚庢枩璺?
-                                                   // 鏂瑰悜浼氳鍒? 蹇呴』鏌ュ師鏇茬嚎)
-  std::unordered_set<int64_t> twinMembers;         // 鍘熸洸绾块噸鍚堝鎴愬憳閿氱偣(#8122)
-                                                   // 鈥?CR涓篊1杩炵画鏍锋潯, 闈為噸鍚堥敋
-                                                   // 鐐瑰鍒囩嚎鎭掕繛缁? 鍞竴鍒囧悜涓?
-                                                   // 杩炵画鐐?V,V閲嶅悎瀵?鈫?"鎶樿缁?
-                                                   // 鏋勬湰浣?鐨勬湰璐ㄥ垽鎹? 鐭╁舰瑙?
-                                                   // C,C鏄垚鍛?鍙岀偣鍖栨仮澶嶇粨鏋?,
-                                                   // 绋€鐤忓钩婊戝姬閿?8閿氬渾寮﹀悜
-                                                   // 72.7掳/cos0.298鍋囬攼鎶?闈炴垚鍛?
-                                                   // (涓嶅弻鐐瑰寲, 寮у師璨孋R鎭掔瓑)
-  std::unordered_set<int64_t> samples;             // 鏅€氶噰鏍风偣(闈為敋鐐? 鍒犻櫎)
-  std::unordered_map<int64_t, int> sampleOwner;    // 閲囨牱鐐筴ey 鈫?灞炰富鏇茬嚎搴忓彿
-  std::vector<ClipPaths> memberBorders;            // 鍚勭粍鍛樻洸绾跨殑瑙勮寖鍖栭噰鏍?
-                          // 澶氳竟褰?鈥?浜ょ偣纭: samples鍛戒腑椤剁偣鑻ヤ綅浜?闈炲睘涓?
-                          // 缁勫憳鐨勮竟鐣屼笂 鈫?涓ゆ洸绾跨湡浜ょ偣(浜ょ偣鍧愭爣鍙兘鎭板ソ鎾炰笂
-                          // 鏈洸绾块噰鏍峰簭鍒? 濡侺褰㈡暣鍧愭爣鍦烘櫙), 蹇呴』鍒at1淇濈暀
-  int inputAnchors = 0; // 杈撳叆閿氱偣鎬绘暟(棰勭畻 = 3脳姝ゅ€? #8109淇濋櫓涓?
-  int budget = 0;       // >0 = 鏄惧紡棰勭畻(鍘婚噸: 琚绾挎閿氱偣鏁?6)
+  std::unordered_map<int64_t, ImVec2> anchors;     // 原锚?鈫?精确原坐?
+  std::unordered_set<int64_t> rectAnchors;         // isRect输入锚点(直角规则)
+  std::unordered_map<int64_t, ImVec2> baseAnchors; // 去重: base(切割)曲线锚点 鈫?
+                                                   // 精确坐标(重叠边界完全复用)
+  std::unordered_map<int64_t, float> anchorTurn;   // 锚点key 鈫?原曲线转向cos
+                                                    // (弦向, cat0"用户折角原貌"
+                                                    // 判据 + 双点化判据用原弦向 →
+                                                    // bool轮廓邻居被删后斜率
+                                                    // 方向会误判, 必须查原曲线)
+  std::unordered_set<int64_t> twinMembers;         // 原曲线重合成对(结构本体)
+                                                   // 鈥?CR为C1连续样条, 非重合锚
+                                                    // 点处切线恒连续, 唯一切向为两
+                                                    // 连续点V,V重合 → "折角结构
+                                                   // 构本?的本质判? 矩形?
+                                                    // C,C是命中双点化恢复结构,
+                                                   // 稀疏平滑弧?8锚圆弦向
+                                                   // 72.7掳/cos0.298假锐?非成?
+                                                   // (不双点化, 弧原貌CR恒等)
+  std::unordered_set<int64_t> samples;             // 普通采样点(非锚点, 删除)
+  std::unordered_map<int64_t, int> sampleOwner;    // 采样点key 鈫?属主曲线序号
+  std::vector<ClipPaths> memberBorders;            // 各组员曲线的规范化采?
+                          // 多边形→交点确认: samples命中顶点若位于非所属
+                          // 组员的边界上 → 两曲线真交点(交点坐标可能恰好撞上
+                          // 本曲线采样序列, 如L形整坐标场景), 必须判cat1保留
+  int inputAnchors = 0; // 输入锚点总数(预算 = 3×此值)
+  int budget = 0;       // >0 = 显式预算(去重: 被裁线框锚点数+6)
 
-  // 閲囨牱骞剁櫥璁颁竴鏉℃洸绾跨殑閿氱偣/閲囨牱鐐广€?
-  // asBase=true(鍘婚噸): 閿氱偣娉ㄥ唽鍒?baseAnchors 鈥?缁撴灉杞粨鍛戒腑鏃剁簿纭鐢?base
-  // 鎺у埗鐐?#1708: 閲嶅彔澶勪笖闈炰氦鍙夊鐨勬帶鍒剁偣蹇呴』瀹屽叏澶嶇敤閲嶅彔绾挎鎺у埗鐐?,
-  // 閲嶅彔杈圭晫涓?base 鍘熸洸绾块€愭 CR 鎭掔瓑 鈫?涓ゆ潯绾挎涓ヤ笣鍚堢紳;
-  // base 鐨勯噰鏍风偣鍚屾牱娉ㄥ唽 samples(杞粨涓?base 寮ф椤剁偣椤诲垽涓洪噰鏍风偣鍒犻櫎,
-  // 鍚﹀垯鍏ㄨ鍒や负"鏂颁氦鐐?瀵艰嚧鍙岀偣鍖栫垎鐐?銆?
+  // 采样并登记一条曲线的锚点/采样点?
+  // asBase=true(去重): 锚点注册到 baseAnchors → 结果轮廓命中时精确复用 base
+  // 控制点: 重叠处且非交叉处的控制点必须完全复用重叠线框控制点,
+  // 重叠边界与 base 原曲线逐段 CR 恒等 → 两条线框严丝合缝;
+  // base 的采样点同样注册 samples(轮廓中 base 弧段顶点须判为采样点删除,
+  // 否则全误判为"新交点导致双点化爆点。
   void addCurve(const BezierCurve &c, bool asBase = false, int owner = 0) {
     std::vector<ImVec2> pts = sampleClosedCurve(c.anchors, 24, c.isRect);
     if ((int)pts.size() < 3)
@@ -5907,14 +5901,14 @@ struct VertexTrace {
       int64_t k = traceKey((int64_t)std::llround((double)a.x * kBoolScale),
                            (int64_t)std::llround((double)a.y * kBoolScale));
       if (asBase) {
-        baseAnchors[k] = a; // 閲嶅彔杈圭晫鎺у埗鐐瑰畬鍏ㄥ鐢?base(#1708)
+        baseAnchors[k] = a; // 重叠边界控制点完全复用base
       } else {
         anchors[k] = a;
         if (c.isRect)
-          rectAnchors.insert(k); // isRect閿氱偣: 鐩磋鍙岀偣鍖栬鍒?cat3)
+          rectAnchors.insert(k); // isRect锚点: 直角双点化规则(cat3)
       }
-      // 鍘熸洸绾胯浆鍚?鍙岀偣鍖栧垽鎹?: 璺宠繃闆堕暱閭诲眳(閲嶅悎鍙岀偣缁撴瀯)鍙栨渶杩戞湁鏁堥偦鐐?
-      // 骞剁櫥璁拌閿氱偣鏄惁宸叉槸閲嶅悎瀵规垚鍛?宸叉槸 V,V 缁撴瀯鍒欐棤闇€鍐嶈ˉ鐐?
+      // 原曲线转?双点化判?: 跳过零长邻居(重合双点结构)取最近有效邻?
+      // 并登记该锚点是否已是重合成对成员 已是 V,V 结构则无需再补点)
       auto skipCoincident = [&](int j, int step) {
         for (int guard = 0; guard < na; guard++) {
           if (std::fabs(c.anchors[(size_t)j].x - a.x) > 1e-9f ||
@@ -5936,16 +5930,16 @@ struct VertexTrace {
           (li < 1e-12f || lo < 1e-12f)
               ? 1.0f
               : (inx * outx + iny * outy) / (li * lo);
-      // 閲嶅悎瀵规垚鍛樼櫥璁?#8122): skipCoincident 璺宠繃鍗宠鏄庨偦閿氫笌鏈敋閲嶅悎 鈥?
-      // 璇ラ敋鐐规槸 V,V 鎶樿缁撴瀯鏈綋(濡傜煩褰?6鐐圭粨鏋勭殑瑙掔偣C,C)
+      // 重合对成员登记(成员1): skipCoincident 跳过即说明邻锚与本锚重合 →
+      // 该锚点是 V,V 折角结构本体(如矩形6点结构的角点C,C)
       if (jp != (i - 1 + na) % na || jn != (i + 1) % na)
         twinMembers.insert(k);
     }
     for (const auto &p : pts) {
       int64_t k = traceKey((int64_t)std::llround((double)p.x * kBoolScale),
                            (int64_t)std::llround((double)p.y * kBoolScale));
-      // base 閿氱偣涓嶈繘 samples 鈥?鍚﹀垯杞粨鍒嗙被鏃?samples 浼樺厛鍛戒腑浼氭妸
-      // base 閿氱偣鍒や负閲囨牱鐐瑰垹闄? 閲嶅彔杈圭晫澶嶇敤澶辨晥(#1708)
+      // base 锚点不进 samples → 否则轮廓分类时 samples 优先命中会把
+       // base 锚点判为采样点删? 重叠边界复用失效
       if (!anchors.count(k) && !baseAnchors.count(k)) {
         samples.insert(k);
         sampleOwner[k] = owner;
@@ -5966,32 +5960,32 @@ struct VertexTrace {
                                       }()},
                                       Clipper2Lib::FillRule::NonZero)
                                 : ClipPaths{});
-    // memberBorders[owner] = 璇ョ粍鍛樿鑼冨寲閲囨牱澶氳竟褰?涓巆urveToClipPaths鍚屾簮)
+    // memberBorders[owner] = 该组员规范化采样多边形(与curveToClipPaths同源)
   }
 };
 // ============================================================================
-// 婧簮閿氱偣鐜噸寤?v4 (#1708): 浜ゅ弶澶勮礉濉炲皵鎶樿绮剧‘鎷熷悎 + 鐩磋4鎺у埗鐐?+ 绂佹姌绾?
-// 娓叉煋鍗冲畾涔? 鏇茬嚎褰㈢姸 鈮?centripetal CR(閿氱偣搴忓垪) 鈫?閿氱偣搴忓垪涓嶅彉鈬掑舰鐘舵亽绛夈€?
-// 椤剁偣鍒嗙被(甯冨皵杈撳嚭椤剁偣閫愪竴婧簮):
-//   0=鍘熼敋鐐? 绮剧‘鍘熷潗鏍囧師鏍疯緭鍑?鈥?闈為噸鍙犱笖闈炰氦鍙夊鎺у埗鐐圭粷涓嶆敼鍙?#1708);
-//     閲囨牱鐐瑰叏鍒? 閿氱偣闂村姬娈电敱 CR 鍏紡浠庡師閿氱偣閲嶇幇(娓叉煋鍗冲畾涔? 闆堕噰鏍锋崯澶?
-//   1=甯冨皵鏂颁氦鐐? 杈撳嚭 V,V 鍙岀偣(2涓柊鎺у埗鐐?鈭?"浜ゅ弶澶?~4涓?) 鈥?鍙岀偣浣?V 澶?
-//     鍏?鍑哄垏绾垮悇绮剧‘娌挎墍鍦ㄨ竟鏂瑰悜 鈫?鎶樿閿愬埄涓旀洸绾跨簿纭粡杩囦氦鐐瑰潗鏍?
-//   2=閲囨牱鐐? 鍏ㄥ垹(CR閲嶇幇, 鎶樼嚎閲囨牱鐐规棤瀛樺湪浠峰€?鈥?绂佹姌绾跨殑閿氱偣绾у惈涔?
-//   3=isRect閿氱偣: 杞悜瑙?5掳鏃跺弻鐐瑰寲 鈫?涓庨偦杈归敋鐐规瀯鎴?姣忕洿瑙?鎺у埗鐐?缁撴瀯;
-//     鍏辩嚎鐩磋竟閿氱偣(turn鈮?)鍗曠偣淇濈暀(CR鍏辩嚎鍒囩嚎=绮剧‘鐩寸嚎, 鍘熸牱涓嶆敼)
-//   4=base閿氱偣(鍘婚噸): 绮剧‘澶嶇敤 base 鎺у埗鐐? 杞悜瑙?60掳(base鐭╁舰瑙掔瓑閿愭姌瑙?
-//     鍙岀偣鍖栬创鍚?base 鐩磋; 骞虫粦寮ч敋鐐瑰崟鐐?鈫?CR 閫愭鎭掔瓑閲嶇幇 base 鏇茬嚎
-// 鍙岀偣绔?鍏辩嚎閿氱偣閾剧殑 CR 娈靛垏绾垮叏娌胯竟鏂瑰悜 鈫?鐩寸嚎杈圭簿纭棤榧撳寘(绂佹姌绾夸笖绂?
-// 鍦嗚鍖?銆傜姝换浣曞潎鍖€琛ョ偣/娉ㄥ叆/棰勭畻鍒嗛厤 鈥?浜ゅ弶澶勪箣澶栭浂鏂板鎺у埗鐐广€?
+// 源锚点环重建v4: 交叉处贝塞尔拐角精确拟合 + 直角4控制点 + 禁折线
+// 渲染即定? 曲线形状 鈮?centripetal CR(锚点序列) 鈫?锚点序列不变⇒形状恒等?
+// 顶点分类(布尔输出顶点逐来源):
+//   0=原生点, 精确原坐标原样输出 — 非重叠且非交叉处控制点绝不改变;
+//     采样点全删, 锚点间弧段由 CR 公式从原锚点重现(渲染即定义, 零采样损失)
+//   1=布尔新交点: 输出 V,V 双点(2个新控制点≈"交叉多出~4个") → 双点使 V 段
+//     入/出切线各精确沿所在边方向 → 折角锐利且曲线精确经过交点坐标
+//   2=采样? 全删(CR重现, 折线采样点无存在价?鈥?禁折线的锚点级含?
+//   3=isRect锚点: 转向角≤5°时双点化 → 与邻边锚点构成每直角4控制点结构;
+//     共线直边锚点(turn鈮?)单点保留(CR共线切线=精确直线, 原样不改)
+//   4=base锚点(去重): 精确复用 base 控制点, 转向角≤60°(base矩形角等锐折角
+//     双点化贴 base 直角; 平滑弧锚点单点 → CR 逐段恒等重现 base 曲线
+// 双点与共线锚点链的 CR 段切线全沿边方向 → 直线边精确无鼓包(禁折线且禁
+// 圆角化)。禁止任何均化/补点/注入/预算分配 → 交叉处之外零新增控制点。
 // ============================================================================
-// 寮﹂珮瀹瑰樊(褰掍竴鍖?: 浜ゅ弶杩囨浮鍖哄姬娈?RDP 鐣欑偣闃堝€?(~8px@4K / 2px@1000px)
+// 弦高容差(归一?: 交叉过渡区弧?RDP 留点阈?(~8px@4K / 2px@1000px)
 constexpr float kRdpEps = 0.002f;
 
-// RDP 鑷€傚簲淇濆舰(杩唬鏍堝紡): 閲囨牱杩愯娈礫s..e](涓ょ鍥哄畾椤剁偣a/b)鐩稿寮︾殑鏈€澶?
-// 寮﹂珮 > kRdpEps 鏃剁暀鏈€杩滅偣骞堕€掑綊缁嗗垎 鈥?寮鎸夋洸鐜囩暀鏈€灏戠偣銆佺洿澶勫綊闆躲€?
-// 浠呯敤浜?鍚氦鐐?base閿氱偣绔?鐨勮繃娓″尯寮ф: 寮ц浜ょ偣瑁佹柇鍚庝袱绔師閿氱偣鐨?CR
-// 瀵逛晶鍙傝€冪偣涓㈠け, 涓嶅灚鐐瑰垯绋€鐤忛敋鐐瑰姬 CR 鍒囩嚎濉屽姬(鍑稿姬娑堝け)銆?
+// RDP 自适应修形(迭代栈式): 采样运行段[s..e](两端固定顶点a/b)相对弦的最大
+// 弦高 > kRdpEps 时留最远点并递归细分 → 弧处按圆环留最少点、误差归零。
+// 仅用于含交点/base锚点端的过滤区弧段: 弦被交点裁断后两端原锚点的 CR
+// 对侧参考点丢失, 不垫点则稀疏锚点弧 CR 切线塌弧(凸弧消失)銆?
 void rdpKeep(const std::vector<ImVec2> &coord, std::vector<char> &keep, int s,
              int e, int a, int b) {
   if (e < s)
@@ -6033,11 +6027,11 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
   int m = (int)path.size();
   if (m < 3)
     return {};
-  // 1. 椤剁偣鍒嗙被 + 绮剧‘鍧愭爣杩樺師(閿氱偣绫绘浛鎹负鍘熺簿纭潗鏍? Clipper鍙湁閲忓寲鍊?
+  // 1. 顶点分类 + 精确坐标还原(锚点类替换为原坐标, Clipper只有量化值)
   std::vector<ImVec2> coord((size_t)m);
   std::vector<char> cat((size_t)m);
-  std::vector<float> origTurn((size_t)m, 2.0f); // 鍘熸洸绾胯浆鍚慶os(2=鏈煡)
-  std::vector<char> twinM((size_t)m, 0); // 鍘熸洸绾块噸鍚堝鎴愬憳(缁撴瀯鏈綋,#8122)
+  std::vector<float> origTurn((size_t)m, 2.0f); // 原曲线转向cos(2=未知)
+  std::vector<char> twinM((size_t)m, 0); // 原曲线重合成对(结构本体)
   for (int i = 0; i < m; i++) {
     const auto &v = path[(size_t)i];
     int64_t k = traceKey(v);
@@ -6045,19 +6039,19 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
              (float)((double)v.y / kBoolScale)};
     auto it = t.anchors.find(k);
     if (it != t.anchors.end()) {
-      coord[(size_t)i] = it->second; // 鍘熼敋鐐圭簿纭師鍧愭爣
+      coord[(size_t)i] = it->second; // 原生锚点精确原坐标
       cat[(size_t)i] = t.rectAnchors.count(k) ? 3 : 0;
     } else {
       auto ib = t.baseAnchors.find(k);
       if (ib != t.baseAnchors.end()) {
-        coord[(size_t)i] = ib->second; // base鎺у埗鐐圭簿纭鐢?#1708) 鈥?
-                                       // 浼樺厛绾ч珮浜巗amples(base閿氱偣鍚宬ey
-                                       // 涔熸槸base閲囨牱鐐? 涓嶅緱鍒や负閲囨牱鍒犻櫎)
+        coord[(size_t)i] = ib->second; // base控制点精确复用 —
+                                       // 优先级高于samples(base锚点同key
+                                       // 也是base采样? 不得判为采样删除)
         cat[(size_t)i] = 4;
       } else if (t.samples.count(k)) {
-        // 浜ょ偣纭: 璇ュ潗鏍囪嫢浣嶄簬"闈炲睘涓?缁勫憳鏇茬嚎鐨勮竟鐣屼笂 鈫?涓ゆ洸绾跨湡浜ょ偣
-        // (浜ょ偣鍧愭爣鍙兘鎭板ソ鎾炰笂鏈洸绾块噰鏍峰簭鍒? 濡侺褰㈡暣鍧愭爣鍦烘櫙) 鈫?cat1淇濈暀;
-        // 鍚﹀垯涓烘櫘閫氶噰鏍风偣 鈫?cat2鍒犻櫎(CR鐢遍敋鐐归噸鐜?
+        // 交点确认: 该坐标若位于"非所属组员曲线的边界上 → 两曲线真交点
+        // (交点坐标可能恰好撞上本曲线采样序列, 如L形整坐标场景) → cat1保留;
+        // 否则为普通采样点 鈫?cat2删除(CR由锚点重?
         coord[(size_t)i] = p;
         bool junction = false;
         auto oit = t.sampleOwner.find(k);
@@ -6070,7 +6064,7 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
             for (int e = 0; e < en && !junction; e++) {
               const auto &a = mp[(size_t)e];
               const auto &b = mp[(size_t)((e + 1) % en)];
-              // P 鍦?a鈫抌 绾挎涓?鏁存暟鍩熺簿纭?: 鍙夌Н0 + 鍙傛暟鑼冨洿
+              // P 在a→b 线段上(整数域精确): 叉积0 + 参数范围
               int64_t abx = b.x - a.x, aby = b.y - a.y;
               int64_t apx = v.x - a.x, apy = v.y - a.y;
               int64_t crossv = abx * apy - aby * apx;
@@ -6085,36 +6079,36 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
         }
         cat[(size_t)i] = junction ? 1 : 2;
       } else {
-        coord[(size_t)i] = p; // 甯冨皵鏂颁氦鐐?闈為噰鏍风偣銆侀潪宸茬煡閿氱偣)
+        coord[(size_t)i] = p; // 布尔新交?非采样点、非已知锚点)
         cat[(size_t)i] = 1;
       }
     }
     auto iturn = t.anchorTurn.find(k);
     if (iturn != t.anchorTurn.end())
-      origTurn[(size_t)i] = iturn->second; // 鍘熸洸绾胯浆鍚?鍙岀偣鍖栧垽鎹?
+      origTurn[(size_t)i] = iturn->second; // 原曲线转?双点化判?
     if (t.twinMembers.count(k))
-      twinM[(size_t)i] = 1; // V,V鎶樿缁撴瀯鏈綋(#8122)
+      twinM[(size_t)i] = 1; // V,V拐角结构本体
   }
-  // 闂悎璺緞棣栧熬閲嶅椤剁偣(褰掍竴鍖栧潗鏍囦竴鑷?鍘绘帀灏鹃儴
+  // 闭合路径首尾重复顶点(归一化坐标一致) 去掉尾部
   while (m > 1 && std::fabs(coord[0].x - coord[(size_t)m - 1].x) < 1e-9f &&
          std::fabs(coord[0].y - coord[(size_t)m - 1].y) < 1e-9f)
     m--;
   if (m < 3)
     return {};
-  // 2. 閲囨牱杩愯娈?cat==2)澶勭悊:
-  //    a) 涓ょ鍚師閿氱偣(0/3/4) 鈫?鍏ㄥ垹: 鍘熼敋鐐瑰簭鍒椾笉鍙? CR閫愭鎭掔瓑閲嶇幇鍘?
-  //       鏇茬嚎(闈炰氦鍙夊闆舵柊澧炴帶鍒剁偣 鈥?#1708"闈為噸鍙犻潪浜ゅ弶澶勭姝㈡敼鍙?,
-  //       椋庝富#8122: 閲嶅彔鍒囧壊娈靛畬鍏ㄥ鐢ㄥ師绾挎鎺у埗鐐?
-  //    b) 涓ょ鍧囦氦鐐?1) 鈫?RDP鑷€傚簲淇濆舰鍨偣(浜ゅ弶杩囨浮鍖?: 璺ㄧ晫鐭姬娈典袱绔?
-  //       鏃犻敋鐐瑰彲澶嶇敤, 涓嶅灚鍒?鐐笴R濉屽姬(15e鍑稿姬娑堝け鏁欒); 鍨偣鍦ㄥ師寮т笂=
-  //       CR杩囩偣鎷熷悎, 寮鏈€灏戠偣鐩村褰掗浂(鐩寸嚎娈靛鸡楂?鑷劧涓嶅灚)
+  // 2. 采样运行段(cat==2)处理:
+  //    a) 两端含原锚点(0/3/4) → 全删: 原生点序列不变, CR逐段恒等重现原
+  //       曲线(非交叉处零新增控制点 — "非重叠非交叉处禁止改变",
+  //       重叠切割段完全复用原线框控制点)
+  //    b) 两端均交点(1) → RDP自适应修型垫点(交叉过渡区): 跨窗短弧段两端
+  //       无锚点可复用, 不垫点CR塌弧(15e凸弧消失教训); 垫点在原弧上=
+  //       CR过点拟合, 弧处最少点直处归零(直线段弦高自然不补)
   std::vector<char> keep((size_t)m, 0);
   {
     int start = 0;
     while (start < m && cat[(size_t)start] == 2)
       start++;
     if (start == m) {
-      for (int q = 0; q < m; q++) // 婧簮瀹屽叏miss: 鍏ㄤ繚鐣欎繚璇佽疆寤撴湁鏁?
+      for (int q = 0; q < m; q++) // 源完全miss: 全保留保证轮廓有效
         keep[(size_t)q] = 1;
     } else {
       int prevFix = start;
@@ -6122,13 +6116,13 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
         int idx = (start + cnt) % m;
         if (cat[(size_t)idx] == 2)
           continue;
-        if ((prevFix + 1) % m != idx) { // prevFix鈫抜dx 涔嬮棿鏄噰鏍疯繍琛屾
+        if ((prevFix + 1) % m != idx) { // prevFix→idx 之间是采样运行段
           char lc = cat[(size_t)prevFix], rc = cat[(size_t)idx];
-          // #1708椋庝富#8122: 浠?涓ょ鍧囦负浜ょ偣"鐨勮法鐣屾(鏃犲師閿氱偣鍙鐢? 鐩寸嚎
-          // 娈靛鸡楂?鑷劧涓嶅灚/鐭姬娈靛灚鐐逛繚褰?浜ゅ弶杩囨浮鍖哄厑璁哥殑鏂扮偣)鎵峈DP鍨?
-          // 鍘熼敋鐐圭鍙備笌([閿氣啋閿歖/[閿氣啋浜)涓€寰嬩笉鍨?鈥?鍨噰鏍风偣=闈炰氦鍙夊
-          // 鏂伴€犳帶鍒剁偣(妞渾寮т笂澶瑰嚭FOREIGN鍨偣), 涓旈敋鐐瑰簭鍒楄姹℃煋鈫掑姬褰?
-          // 鍋忕鍘熺嚎妗?"鎶樼嚎鎰?)銆傛亽绛夐噸鐜? 閿氱偣闂村師寮х敱 CR 閫愭绮剧‘閲嶇幇
+          // 以"两端均为交点"的跨界段(无原锚点可复用, 直线
+          // 段弦高自然不补/短弧段补点保留(交叉过渡区允许的新点)才RDP填
+          // 原生点端参与([锚→锚]/[锚→交])一律不填 → 填采样点=非交叉处
+          // 新造控制点(椭圆弧上分出FOREIGN型点), 且锚点序列要求渲染→弧形
+          // 偏离原线框("折线感")。恒等重现, 锚点间原弧由 CR 逐段精确重现
           if (lc == 1 && rc == 1)
             rdpKeep(coord, keep, (prevFix + 1) % m, (idx - 1 + m) % m,
                     prevFix, idx);
@@ -6137,7 +6131,7 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       }
     }
   }
-  // 3. 鍥哄畾鐐规敹闆?cat!=2)
+  // 3. 固定点收?cat!=2)
   std::vector<int> fixed;
   fixed.reserve((size_t)m);
   for (int i = 0; i < m; i++)
@@ -6145,14 +6139,14 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       fixed.push_back(i);
   int nf = (int)fixed.size();
   if (nf < 3) {
-    // 寮傚父闃插尽: 婧簮瀹屽叏miss(鍥哄畾鐐?3) 鈥?鍏ㄩ《鐐逛繚鐣欎繚璇佽疆寤撴湁鏁?
+    // 异常防御: 源完全miss(固定点<3) → 全顶点保留保证轮廓有效
     std::vector<ImVec2> out;
     out.reserve((size_t)m);
     for (int i = 0; i < m; i++)
       out.push_back(coord[(size_t)i]);
     return out;
   }
-  // 4. 杈撳嚭鐜瀯寤?鐜簭): 鍥哄畾鐐?+ RDP淇濆舰鍨偣(cat2, 鍗曠偣)
+  // 4. 输出环构建(环序): 固定点+ RDP修型垫点(cat2, 单点)
   std::vector<int> ring;
   ring.reserve((size_t)nf + 8);
   for (int i = 0; i < m; i++)
@@ -6160,15 +6154,15 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       ring.push_back(i);
   int nr = (int)ring.size();
   if (nr < 3) {
-    // 寮傚父闃插尽: 杈撳嚭鐜?3(婧簮瀹屽叏miss) 鈥?鍏ㄩ《鐐逛繚鐣欎繚璇佽疆寤撴湁鏁?
+    // 异常防御: 输出环<3(源完全miss) → 全顶点保留保证轮廓有效
     std::vector<ImVec2> out;
     out.reserve((size_t)m);
     for (int i = 0; i < m; i++)
       out.push_back(coord[(size_t)i]);
     return out;
   }
-  // 棰勭畻淇濋櫓涓?#8109): 杈撳嚭鎬绘暟(鏈€鍧?鍏ㄩ儴鍥哄畾鐐瑰弻鐐瑰寲)瓒呴绠楁椂绛夐棿闅旀娊绋€
-  // 鍨偣 鈥?鍥哄畾鐐?鍙岀偣缁撴瀯涓嶅姩, 鍙墛淇濆舰鍨偣(姝ｅ父鍦烘櫙杩滀綆浜庨绠?
+  // 预算控制: 输出总数(最坏: 全部固定点双点化)超预算时等间隔抽稀
+  // 垫点 → 固定点双点结构不动, 只削减修型垫点(正常场景远低于预算)
   int budget = t.budget > 0 ? t.budget : std::max(3 * t.inputAnchors, 12);
   int pads = nr - nf;
   if (nr + nf > budget && pads > 0) {
@@ -6181,7 +6175,7 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       for (int ri = 0; ri < nr; ri++) {
         int i = ring[(size_t)ri];
         if (cat[(size_t)i] == 2) {
-          if (seen++ % step == 0) // 绛夐棿闅斾繚鐣欏灚鐐?
+          if (seen++ % step == 0) // 等间隔保留垫?
             ring2.push_back(i);
         } else {
           ring2.push_back(i);
@@ -6191,11 +6185,11 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       nr = (int)ring.size();
     }
   }
-  // 5. 鍙岀偣鍖栬緭鍑?cat1鐪熸姌瑙掑弻鐐?缂撲氦鐐瑰崟鐐?/ cat3 鍘熻浆鍚?5掳 / cat4 鍘熻浆鍚?
-  //    >60掳): 鍒ゆ嵁鐢?鍘熸洸绾胯浆鍚?鑰岄潪bool杞粨閭诲眳鏂瑰悜 鈥?鐩磋竟涓婁繚鐣欑殑鍘熼敋鐐?
-  //    鍏惰疆寤撻偦灞?涓棿閲囨牱鐐瑰凡鍒?鏄繙澶勭偣, 寮﹀悜鏂滅┛浼氳鍒よ浆鎶樺鑷村弻鐐瑰寲寮?
-  //    鎶? 鍘熻浆鍚戞弿杩伴敋鐐瑰湪鍘熺嚎妗嗕腑鐨勭湡瀹炲嚑浣曞睘鎬?鐩磋竟鐐箃urn鈮?涓嶅弻鐐瑰寲,
-  //    鐩磋/閿愯鐐瑰弻鐐瑰寲=鎶樿缁撴瀯), 涓庨偦灞呯█鐤忔棤鍏?
+  // 5. 双点化输?cat1真折角双?缓交点单?/ cat3 原转?5掳 / cat4 原转?
+  //    >60°): 判据用原曲线转向而非bool轮廓邻居方向 → 直边上保留的原锚点
+  //    其轮廓邻居中段采样点已删, 是最远点, 法线斜穿会误判转折导致双点化开
+  //    花。原转向描述锚点在原线框中的真实几何属性(直边点turn≈1不双点化,
+  //    直角/锐角点双点化=折角结构), 与邻居稀疏无关
   auto turnCos = [&](int a, int i, int b) {
     const ImVec2 &P = coord[(size_t)a];
     const ImVec2 &C = coord[(size_t)i];
@@ -6205,29 +6199,28 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
     float li = std::sqrt(inx * inx + iny * iny);
     float lo = std::sqrt(outx * outx + outy * outy);
     if (li < 1e-12f || lo < 1e-12f)
-      return 1.0f; // 闆堕暱杈?鏃犺浆鍚?
+      return 1.0f; // 零长?无转?
     return (inx * outx + iny * outy) / (li * lo);
   };
-  // 6. 鍙岀偣鍖栬緭鍑?+ 杩戣窛绋€閲?
-  //    cat1 浜ょ偣: 杞粨杞悜>18掳(鐪熸姌瑙? 鈫?V,V鍙岀偣绮剧‘鎷熷悎鎶樿; 缂撹繃娓?鈮?8掳,
-  //    杩戝钩琛岃竟/鐩稿垏寮忓渾浜? 鈫?鍗曠偣淇濆潗鏍?CR杩囩偣+鏂瑰悜杩炵画骞虫粦) 鈥?涓€寰嬪弻鐐?
-  //    浼氬湪缂撲氦鐐瑰埗閫犳柟鍚戠‖绐佸彉("浣嶇疆閲嶅鐨勬帶鍒剁偣+瑙嗚鎶樼棔, 涓庡師鏇茬嚎涓嶅尮
-  //    閰? 鈥?#1708椋庝富澶嶅鍙嶉)
-  //    cat0/3/4 閿氱偣: 鍘熻浆鍚?鐭╁舰鐩磋/base閿愯) 鈭?杞粨閿愭姌(>60掳, 璇ラ敋鐐?
-  //    鎭颁负浜ゅ弶鎶樿椤剁偣濡傛暣鍧愭爣鐩磋浜ょ偣) 鈫?鍙岀偣鍖? tcLoop闃堝€?.5鑰岄潪0.95 鈥?
-  //    寮т笂閿氱偣鐨勭幆閭诲眳鏄殧娈靛鸡(寮?鍒囧悜宸殢閿氱偣绋€鐤忓害澧炲ぇ, 8閿氬渾22.5掳),
-  //    0.95浼氭妸鍏ㄩ儴寮ч敋鐐硅鍙岀偣鍖?鎶樼嚎鎰?闈㈢Н缂╂按+鎭掔瓑鐮村潖)
-  //    绋€閲? RDP鍨偣(cat2)涓庨偦灞呰创瀵?kMinSpacing鏃跺垹鍨偣 鈥?娑堥櫎"浣嶇疆閲嶅
-  //    鐨勬帶鍒剁偣"; 鍥哄畾鐐逛笌V,V璁捐鎬ч噸鍚?鎶樿缁撴瀯鏈綋)淇濈暀
+  // 6. 双点化输?+ 近距稀?
+  //    cat1 交点: 轮廓转向>18°(真折角) → V,V双点精确拟合折角; 缓过渡≤18°,
+  //    近平行边/相切式圆滑 → 单点保坐标(CR过点+方向连续平滑) → 一律双点
+  //    会在缓交点制造方向硬突变("位置重复的控制点+视觉折痕, 与原曲线不匹
+  //    配" — 复核反馈)
+  //    判为交叉折角顶点(如整坐标直角交点) → 双点化 tcLoop阈值0.5而非0.95 →
+  //    弦上锚点的环邻居是隔段弦(弦切向差随锚点稀疏度增大, 8锚圆22.5°),
+  //    0.95会把全部弦锚点误双点化(折线感/面积缩水+恒等破坏)
+  //    稀疏下 RDP垫点(cat2)与邻居贴近kMinSpacing时删垫点 → 消除"位置重复
+  //    的控制点"; 固定点与V,V设计性重合拐角结构本体)保留
   struct OutPt {
     ImVec2 p;
     char cat;
   };
-  constexpr float kJunctionTwinCos = 0.95f;  // 鈮?8掳: 绾氦鐐筩at1鍙岀偣鍖栭槇鍊?
-  constexpr float kAnchorTwinCos = 0.5f;     // 鈮?0掳: 閿氱偣鍨媡cLoop閿愭姌闃堝€?
-  constexpr float kMinSpacing = 0.006f;      // 璐村绋€閲婇槇鍊?~6px@1000px鍥?
-  constexpr float kJunctionExtraTurnRad = 0.262f; // 鈮?5掳: 瓒呴杞姌鍙岀偣鍖栭槇鍊?
-      // 杞粨杞姌瓒呰繃鍘熸洸绾胯嚜韬鸡鍚戣浆鎶?5掳浠ヤ笂 = 浜ゅ弶鎶樿椤剁偣(瑙佺粺涓€鍒ゆ嵁)
+  constexpr float kJunctionTwinCos = 0.95f;  // ≈18°: 纯交点cat1双点化阈值
+  constexpr float kAnchorTwinCos = 0.5f;     // 鈮?0掳: 锚点型tcLoop锐折阈?
+  constexpr float kMinSpacing = 0.006f;      // 贴对稀释阈值(~6px@1000px图)
+  constexpr float kJunctionExtraTurnRad = 0.262f; // ≈15°: 超额转折双点化阈值
+      // 轮廓转折超过原曲线自身弦向转角15°以上 = 交叉折角顶点(见统一判据)
   std::vector<OutPt> out;
   out.reserve((size_t)nr * 2);
   for (int ri = 0; ri < nr; ri++) {
@@ -6237,32 +6230,32 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
                            ring[(size_t)(ri + 1) % nr]);
     bool twin = false;
     if (c == 1) {
-      twin = tcLoop < kJunctionTwinCos; // 鐪熸姌瑙掑弻鐐? 缂撹繃娓″崟鐐瑰钩婊?
+      twin = tcLoop < kJunctionTwinCos; // 真折角双? 缓过渡单点平?
     } else if (c == 0 || c == 3 || c == 4) {
-      // 缁熶竴鍒ゆ嵁(#8122): 鈶犵粨鏋勬湰浣?鍘熸洸绾块噸鍚堝鎴愬憳(鐭╁舰瑙扖,C)鈫掑弻鐐瑰寲淇?
-      // 鎸?鎺у埗鐐规姌瑙掔粨鏋? 鈶¤秴棰濊浆鎶?杞粨杞姌鏄捐憲瓒呰繃鍘熸洸绾胯嚜韬鸡鍚戣浆鎶?
-      // (>15掳) 鈫?璇ラ敋鐐瑰湪缁撴灉杞粨涓壙鎷呬簡棰濆鎶樿=浜ゅ弶鎶樿椤剁偣鈫掑弻鐐瑰寲绮?
-      // 纭嫙鍚堛€傛暟瀛﹀尯鍒? 闃舵褰氦鐐规挒鐭╁舰杈归敋鐐规暣鍧愭爣(杞粨90掳鐪熸姌 vs 鍘?
-      // 鐩磋竟0掳杞姌, merge-transitive 4瑙掑渾婊戦潰绉?2.9%鏁欒)鈫掑弻鐐瑰寲 鉁? 8閿?
-      // 鍦嗗姬閿氶殧娈靛鸡72.7掳鍋囬攼鎶?vs 鍘熷鸡鍚戣浆鎶?2.7掳鈫掕秴棰?掳鈫掍笉鍙岀偣鍖?寮у師
-      // 璨孋R鎭掔瓑, "寮х嚎涓ぎ鍙岄噸鎺у埗鐐规姌绾?鏍规不) 鉁? 鐢ㄦ埛閿愬集閿氱偣鍘熻矊(鑷韩
-      // 杞姌鈮ヨ疆寤撹浆鎶?鈫掍笉鍙岀偣鍖?鉁撱€傛函婧恗iss(origTurn鏈煡)閫€鍖栦负绾疆寤撻攼
-      // 鎶樺垽瀹?tcLoop<kAnchorTwinCos)
+      // 统一判据: ①结构本体 原曲线重合成对(矩形角V,C)→双点化修
+      // 按控制点折角结构 ①超额转折: 轮廓转折显著超过原曲线自身弦向转角
+      // (>15°) → 该锚点在结果轮廓中承担了额外折角=交叉折角顶点→双点化精
+      // 确拟合。数学区别: 阶梯形交点撞矩形边锚点整坐标(轮廓90°真折 vs 原
+      // 直边0°转折, merge-transitive 4角圆滑面积2.9%教训)→双点化 ✗ 8锚
+      // 圆弧锚隔段弦72.7°割线角 vs 原弦向转角≈2.7°→超额15°→不双点化保持原
+      // 貌CR恒等, "弧线中重叠控制点折线) ✗ 用户锐弯锚点原貌(自身
+      // 转折≥轮廓转折→不双点化✓。溯源miss(origTurn未知)退化为按轮廓拐
+      // 折判?tcLoop<kAnchorTwinCos)
       float tcOrig0 = origTurn[(size_t)i];
       float turnLoop = std::acos(std::clamp(tcLoop, -1.0f, 1.0f));
       float turnOrig = std::acos(std::clamp(tcOrig0, -1.0f, 1.0f));
       twin = twinM[(size_t)i] != 0 ||
              (tcOrig0 > 1.5f
-                  ? (tcLoop < kAnchorTwinCos) // 婧簮miss鍏滃簳: 杞粨閿愭姌
+                  ? (tcLoop < kAnchorTwinCos) // 源miss兜底: 轮廓锐折
                   : (turnLoop > turnOrig + kJunctionExtraTurnRad));
     }
     out.push_back({coord[(size_t)i], c});
     if (twin)
-      out.push_back({coord[(size_t)i], c}); // 鎶樿鍙岀偣: 鍏?鍑哄垏绾垮悇娌胯竟鏂瑰悜
+      out.push_back({coord[(size_t)i], c}); // 折角双点: 入/出切线各沿边方向
   }
-  // 杩戣窛绋€閲? 鍨偣(cat2)涓庨偦灞呰创瀵?kMinSpacing 鈫?鍒犲灚鐐?鈥?娑堥櫎"浣嶇疆閲嶅鐨?
-  // 鎺у埗鐐?(瑙嗚鎶樼棔/鎶樼嚎鎰? #8119椋庝富鍙嶉); 鍥哄畾鐐逛笌V,V璁捐鎬ч噸鍚?鎶樿
-  // 缁撴瀯鏈綋)淇濈暀 鈥?鍙屽浐瀹氱偣璐村鏄姌瑙掔簿纭嫙鍚堢殑璁捐缁撴瀯, 涓嶆槸鍐椾綑
+  // 近距稀释: 垫点(cat2)与邻居贴近kMinSpacing → 删垫点 → 消除"位置重复的"
+  // 控制点(视觉折痕/折线感); 固定点与V,V设计性重合拐角结
+  // 结构本体)保留 → 双固定点贴对是折角精确拟合的设计结构, 不是冗余
   for (int pass = 0; pass < 8 && out.size() > 3; pass++) {
     bool changed = false;
     for (size_t i = 0; i < out.size(); i++) {
@@ -6278,7 +6271,7 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       else if (out[i].cat == 2 && out[j].cat == 2)
         del = (int)j;
       if (del < 0)
-        continue; // 鍙屽浐瀹氱偣璐村(濡俈,V鎶樿缁撴瀯鏈綋)淇濈暀
+        continue; // 双固定点贴对(如V,V折角结构本体)保留
       out.erase(out.begin() + del);
       changed = true;
       break;
@@ -6293,26 +6286,26 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
   return result;
 }
 
-// 鍗曟潯甯冨皵缁撴灉杞粨 鈫?BezierCurve(trace閿氱偣淇濆簭閲嶅缓): 杞村榻愮煩褰㈢壒鍒?
-// (isRect=16鐐圭洿瑙掕礉濉炲皵缁撴瀯) + 婧簮閿氱偣鐜痸4(浜ゅ弶澶勫弻鐐?绂佹姌绾?;
-// 閫€鍖?<3閿氱偣)杩斿洖false
+// 单条布尔结果轮廓 → BezierCurve(trace锚点保序重建): 轴对齐矩形特别
+// (isRect=16点直角贝塞尔结构) + 源锚点环miss(交叉处双点, 禁折线);
+// 退?<3锚点)返回false
 bool clipPathToCurve(const ClipPath &poly, const BezierCurve &attrs,
                      const VertexTrace &trace, BezierCurve &out) {
-  BezierCurve c = attrs; // 缁ф壙inverted/physics/objectKind
+  BezierCurve c = attrs; // 继承inverted/physics/objectKind
   ClipPath rect4;
   if (axisAlignedRectFromPath(poly, rect4)) {
     c.anchors.clear();
     for (const auto &pt : rect4)
       c.anchors.push_back({(float)((double)pt.x / kBoolScale),
                            (float)((double)pt.y / kBoolScale)});
-    // #1708: 姣忕洿瑙?鎺у埗鐐硅礉濉炲皵缁撴瀯(绮剧‘鐩磋, 绂佹姌绾?
+    // 每直角4控制点贝塞尔结构(精确直角, 禁折线)
     c.anchors = rectCornerBezierAnchors(c.anchors);
     c.isRect = true;
   } else {
     std::vector<ImVec2> loop = tracedAnchorLoop(poly, trace);
     if (loop.size() < 3)
       return false;
-    // #1741 (user directive): merged/dedup output hard cap too — ceil-step
+    // merged/dedup output hard cap too — ceil-step
     // uniform downsampling, same as curveAutoFitContour step 11c. Budgeted
     // traces (3x input / N+6) can still exceed 256 with dense inputs.
     if (loop.size() > kWireframeMaxAnchors) {
@@ -6333,9 +6326,9 @@ bool clipPathToCurve(const ClipPath &poly, const BezierCurve &attrs,
   return true;
 }
 
-// 閫掑綊鏀堕泦PolyTree鍏ㄩ儴闈炴礊澶栬疆寤?姣忎釜杩為€氬垎閲忎竴鏉?:
-// 鏍光啋澶栬疆寤?L1)鈫掓礊(L2)鈫掓礊涓箣宀?L3,浠嶉潪娲?; 娲?base宓屽叆鍖哄煙,
-// 鍗曟洸绾挎棤娉曡〃杈剧幆 鈥?鍙栧杞粨, mask璇箟鏃犳崯(娲炲尯鍩?base宸茶鐩?
+// 递归收集PolyTree全部非洞外轮?每个连通分量一?:
+// 根→外轮廓(L1)→洞(L2)→洞中之岛(L3,仍非洞); 洞=base嵌入区域,
+// 单曲线无法表达环 → 取外轮廓, mask语义无损(洞区域base已覆盖)
 void collectOutlines(const Clipper2Lib::PolyPath64 &node,
                      std::vector<const Clipper2Lib::PolyPath64 *> &out) {
   for (size_t i = 0; i < node.Count(); i++) {
@@ -6353,12 +6346,12 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
     return -1;
   if (curves[idx].anchors.size() < 3)
     return -1;
-  const BezierCurve base = curves[idx]; // 鍊兼嫹璐? 灞炴€у熀鍑?
+  const BezierCurve base = curves[idx]; // 值拷? 属性基?
   const ClipPaths basePaths = curveToClipPaths(base);
   if (basePaths.empty())
     return -1;
 
-  // 1. 鍚岀被鍨?objectKind+inverted)鍊欓€?
+  // 1. 同类?objectKind+inverted)候?
   const int n = (int)curves.size();
   std::vector<int> candIdx;
   std::vector<ClipPaths> candPath;
@@ -6377,8 +6370,8 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
     candPath.push_back(std::move(cp));
   }
 
-  // 2. 浼犻€掗棴鍖?BFS): 涓巄ase杩為€?鐩存帴鎴栫粡鍏朵粬缁勫憳浼犻€掗噸鍙?鐨勫悓绫诲瀷绾挎鍏ㄧ粍
-  //    鈥?淇濊瘉涓嶈浠庣粍鍐呭摢涓帶鍒剁偣瑙﹀彂, 鍚堝苟缁撴灉涓€鑷?瀵圭О鎬?
+  // 2. 传递闭包(BFS): 与base连通(直接或经其他组员传递重叠)的同类型线框全组
+  //    → 保证不论从组内哪个控制点触发, 合并结果一致(对称性)
   std::vector<int> group{idx};
   std::vector<ClipPaths> groupPath{basePaths};
   std::vector<char> inGroup(n, 0);
@@ -6396,12 +6389,12 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
     }
   }
   if (group.size() == 1)
-    return 0; // 鏃犲悓绫诲瀷閲嶅彔
-  // 鍗冲皢淇敼 鈫?鎾ら攢蹇収(缂栬緫鍣ㄦā寮忎负no-op, 鐢眅ditorNotify缁熶竴鍘嗗彶绠＄悊)
+    return 0; // 无同类型重叠
+  // 即将修改 → 撤销快照(编辑器模式为no-op, 由editorNotify统一历史管理)
   g_overlay.pushUndo();
 
-  // 3. 骞堕泦(union): 鍏ㄧ粍(鍚勬垚鍛樿鑼冨寲瀛愯矾寰勬憡骞? 鈫?PolyTree;
-  //    缁勮繛閫氣噿骞堕泦杩為€? 鐜舰浜ゅ弶浜х敓鐨勬礊鐢卞崟鏇茬嚎琛ㄨ揪涓嶄簡 鈥?鍙栨渶澶у杞粨
+  // 3. 并集(union): 全组(各成员规范化子路径摊平) → PolyTree;
+  //    组连通⇒并集连通; 环形交叉产生的洞用单条曲线表达不了 → 取最大外轮廓
   ClipPaths allPaths;
   for (const auto &gp : groupPath)
     allPaths.insert(allPaths.end(), gp.begin(), gp.end());
@@ -6422,7 +6415,7 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
   if (!best)
     return 0;
 
-  // 4. 閿氱偣淇濆簭閲嶅缓: trace=缁勫唴鍏ㄩ儴绾挎(缁撴灉杞粨椤剁偣婧簮鍥炲師閿氱偣)
+  // 4. 锚点保序重建: trace=组内全部线框(结果轮廓顶点来源回原锚点)
   VertexTrace trace;
   for (size_t gi = 0; gi < group.size(); gi++)
     trace.addCurve(curves[group[gi]], /*asBase=*/false, (int)gi);
@@ -6430,8 +6423,8 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
   if (!clipPathToCurve(best->Polygon(), base, trace, merged))
     return 0;
 
-  // 5. 鎻愪氦: 寰呭垹绱㈠紩闄嶅簭鎺掑垪鍚庝粠澶у埌灏忓垹(BFS搴忛潪鍗囧簭, 闃插垹闄ゆ椂绱㈠紩鍋忕Щ);
-  //    鍒犻櫎灏忎簬idx鐨勬垚鍛樹細浣縝ase浣嶇疆宸︾Щ 鈥?璁＄畻鍋忕Щ鍚庡師浣嶆斁鍚堝苟缁撴灉
+  // 5. 提交: 待删索引降序排列后从大到小删(BFS序非升序, 防删除时索引偏移);
+  //    删除小于idx的成员会使base位置左移 鈥?计算偏移后原位放合并结果
   std::vector<int> doomed(group.begin() + 1, group.end());
   std::sort(doomed.begin(), doomed.end(), std::greater<int>());
   int shift = 0;
@@ -6449,12 +6442,12 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
     return -1;
   if (curves[idx].anchors.size() < 3)
     return -1;
-  const BezierCurve base = curves[idx]; // 鑷韩涓嶅彉
+  const BezierCurve base = curves[idx]; // 自身不变
   const ClipPaths basePaths = curveToClipPaths(base);
   if (basePaths.empty())
     return -1;
 
-  // 棰勬壂鎻? 瀛樺湪閲嶅彔鎵嶅仛鎾ら攢蹇収(閬垮厤鏃犲彉鍖栨椂姹℃煋鎾ら攢鏍?
+  // 预扫描: 存在重叠才做撤销快照(避免无变化时污染撤销栈)
   bool anyOverlap = false;
   for (int j = 0; j < (int)curves.size() && !anyOverlap; j++) {
     if (j == idx || curves[j].anchors.size() < 3)
@@ -6465,11 +6458,11 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
   }
   if (!anyOverlap)
     return 0;
-  g_overlay.pushUndo(); // 缂栬緫鍣ㄦā寮忎负no-op, 鐢眅ditorNotify缁熶竴鍘嗗彶绠＄悊
+  g_overlay.pushUndo(); // 编辑器模式为no-op, 由editorNotify统一历史管理
 
   int changed = 0;
   bool deletedWater = false;
-  // 浠庡悗寰€鍓? 瑁佸壀浼氫娇1鏉♀啋N鏉?鎻掑叆)鎴栧垹闄? 鍊掑簭淇濊瘉绱㈠紩绋冲畾
+  // 从后往前: 裁剪会使1条→N条(插入)或删除, 倒序保证索引稳定
   for (int j = (int)curves.size() - 1; j >= 0; j--) {
     if (j == idx)
       continue;
@@ -6482,7 +6475,7 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
     if (intersectAreaNorm(basePaths, cpPaths) <= kOverlapEpsNorm2)
       continue;
 
-    // diff = c 鈭?base (绮剧‘鍖归厤鑼冨洿); trace=c鑷韩(闈為噸鍙犲尯閿氱偣淇濆簭)
+    // diff = c − base (精确匹配范围); trace=c自身(非重叠区锚点保序)
     Clipper2Lib::PolyTree64 sol;
     Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Difference,
                            Clipper2Lib::FillRule::NonZero, cpPaths, basePaths,
@@ -6491,32 +6484,32 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
     collectOutlines(sol, outlines);
 
     VertexTrace trace;
-    trace.addCurve(c, /*asBase=*/false, /*owner=*/0);    // 琚绾挎閿氱偣淇濆簭淇濈暀
-    trace.addCurve(base, /*asBase=*/true, /*owner=*/1);  // base閿氱偣娉ㄥ唽澶嶇敤琛?
-    // (#1708: 閲嶅彔澶勪笖闈炰氦鍙夊鐨勬帶鍒剁偣瀹屽叏澶嶇敤閲嶅彔绾挎鎺у埗鐐?鈥?閲嶅彔杈圭晫
-    // 涓巄ase鍘熸洸绾块€愭CR鎭掔瓑, 涓ゆ潯绾挎涓ヤ笣鍚堢紳)
-    trace.budget = (int)c.anchors.size() + 6; // #8109淇濋櫓涓? 鍘婚噸 鈮?N+6
+    trace.addCurve(c, /*asBase=*/false, /*owner=*/0);    // 被裁线框锚点溯源保留
+    trace.addCurve(base, /*asBase=*/true, /*owner=*/1);  // base锚点注册复用?
+    // 重叠处且非交叉的控制点完全复用重叠线框控制点 — 重叠边界
+    // 与base原曲线逐段CR恒等, 两条线框严丝合缝)
+    trace.budget = (int)c.anchors.size() + 6; // 去重锚点数 ≤ N+6
     std::vector<BezierCurve> parts;
     parts.reserve(outlines.size());
     for (const auto *o : outlines) {
       BezierCurve nc;
-      if (clipPathToCurve(o->Polygon(), c, trace, nc)) // 缁ф壙灞炴€?
+      if (clipPathToCurve(o->Polygon(), c, trace, nc)) // 继承属?
         parts.push_back(std::move(nc));
     }
     if (parts.empty()) {
-      // 瀹屽叏琚玝ase瑕嗙洊 鈫?鍒犻櫎
+      // 完全被base覆盖 鈫?删除
       if (c.objectKind == ObjectKind::Water)
         deletedWater = true;
       curves.erase(curves.begin() + j);
     } else {
-      // 1鏉♀啋N鏉?蹇呰鏃惰嚜鍔ㄦ坊鍔犳帶鍒剁偣): 棣栨潯鍘熶綅鏇挎崲, 鍏朵綑绱ч殢鎻掑叆
+      // 1条→N条(需要时自动添加控制点): 首条原位替换, 其余紧随插入
       curves[j] = std::move(parts[0]);
       for (size_t k = 1; k < parts.size(); k++)
         curves.insert(curves.begin() + j + (int)k, std::move(parts[k]));
     }
     changed++;
   }
-  // 琚垹鐨勬槸姘撮潰绾挎涓斿垹鍚庡凡鏃犲叾浣欐按闈?鈫?娓呴櫎鑷姩姘存尝绮掑瓙(鍚宒eleteCurve)
+  // 被删的是水面线框且删后已无其余水面 → 清除自动水波粒子(同deleteCurve)
   if (deletedWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
     particles::g_particleUI->clearWaterRippleParticles();
   return changed;

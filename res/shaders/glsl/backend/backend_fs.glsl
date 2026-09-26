@@ -3,7 +3,7 @@ uniform sampler2D uTex;
 uniform float uAlpha;
 uniform vec2 uShadowPad;
 uniform float uShadowOpacity;
-// #1863: VR 立体重投影 (与 ps.hlsl uVrMode..uVrAspect 同源语义)
+// VR 立体重投影 (与 ps.hlsl uVrMode..uVrAspect 同源语义)
 uniform float uVrMode;     // 0=off 1=equirect180(VR180 standard) 2=equirect(360)
 uniform float uVrYaw;      // degrees
 uniform float uVrPitch;    // degrees
@@ -14,14 +14,13 @@ uniform float uVrOutProj;  // output projection: 0=rectilinear 1=cylindrical
 in vec2 vUV;
 out vec4 oColor;
 
-// #1863: VR sphere reprojection — window pixel -> camera-space direction
+// VR sphere reprojection — window pixel -> camera-space direction
 // (rectilinear / cylindrical) -> yaw/pitch rotation -> sphere direction ->
 // equirect180/360 source UV
 // Source format (frame numeric analysis): VR180 distribution standard =
 // SBS per-eye 1:1 equirectangular (lon 180 deg x lat 180 deg), not circular fisheye.
-// Output projection (fix for "severe distortion when rotating the view"):
-// rectilinear stretches subjects near window edges (1/cos^2); cylindrical
-// maps lon/lat linearly to pixels, so distortion stays constant at any yaw/pitch.
+// Output projection: rectilinear stretches subjects near window edges (1/cos^2);
+// cylindrical maps lon/lat linearly to pixels, so distortion stays constant at any yaw/pitch.
 vec2 vrProject(vec2 tu) {
     vec3 dir;
     if (uVrOutProj > 0.5) {

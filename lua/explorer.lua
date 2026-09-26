@@ -15,7 +15,7 @@
 --     held (with rubber-band overscroll resistance), inertial fling on release
 --     (sampled velocity, exponential decay, hard stop at bounds), like mobile apps
 --   • Video cover = .fcc_cache/<stem>.jpg (host thumbnail disk cache file,
---     #1954 统一 JPEG — host thumbCacheFind 只认 .jpg);
+--     统一 JPEG — host thumbCacheFind 只认 .jpg);
 --     "Set as Cover" overwrites it in place (jpeg fallback + stale-file cleanup)
 -- ===========================================================================
 
@@ -304,7 +304,7 @@ end
 -- ── Video cover management ───────────────────────────────────────────────────
 -- A video's cover IS its .fcc_cache/<video-stem>.jpg — the very same file
 -- the C++ host (plugin_host.cpp) uses as the video thumbnail disk cache
--- (#1954 统一 JPEG: thumbCacheFind 只认 .jpg).
+-- (统一 JPEG: thumbCacheFind 只认 .jpg).
 -- "Set as Cover" overwrites that jpg in place; the host's mtime check
 -- (cacheTime >= videoTime) picks the new image up on the next thumbnail
 -- request. No JSON mapping needed — the mapping is implicit.
@@ -327,7 +327,7 @@ local MEDIA_EXTS = {
     [".tiff"]=true, [".ico"]=true, [".svg"]=true, [".pcx"]=true,
     [".cur"]=true, [".ani"]=true, [".xcur"]=true, [".ora"]=true,
     [".fcc"]=true, [".avif"]=true, [".heic"]=true, [".heif"]=true,
-    [".fbx"]=true,  -- #1833: FBX 3D 模型（缩略图=宿主软渲染首帧, 磁盘缓存 .fcc_cache）
+    [".fbx"]=true,  -- FBX 3D 模型（缩略图=宿主软渲染首帧, 磁盘缓存 .fcc_cache）
     -- videos
     [".mp4"]=true, [".mkv"]=true, [".avi"]=true, [".mov"]=true,
     [".wmv"]=true, [".flv"]=true, [".webm"]=true, [".m4v"]=true,
@@ -363,7 +363,7 @@ local function isVideoPath(path)
     return VIDEO_EXTS["." .. ext:lower()] == true
 end
 
--- #1833: FBX 3D 模型 — 缩略图为宿主软渲染首帧（无 origW/origH 分辨率语义,
+-- FBX 3D 模型 — 缩略图为宿主软渲染首帧（无 origW/origH 分辨率语义,
 -- publishThumbReady 会把 origW 回填为渲染尺寸 → 悬停标签需特判不显示假分辨率）
 local function isFbxPath(path)
     local ext = path:match("%.([^.]+)$")
@@ -388,7 +388,7 @@ local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
 
 -- Cover cache path for a video: {videoDir}/.fcc_cache/{stem}.jpg
 -- Same naming scheme as the C++ host thumbnail disk cache (plugin_host.cpp
--- thumbCacheFind: #1954 统一 JPEG, 只认 .jpg) — "Set as Cover" MUST write
+-- thumbCacheFind: 统一 JPEG, 只认 .jpg) — "Set as Cover" MUST write
 -- the .jpg, so the host's mtime check (cacheTime >= videoTime) picks the new
 -- cover up on the next thumbnail request.
 local function coverCachePath(videoPath, ext)
@@ -401,7 +401,7 @@ local function coverCachePath(videoPath, ext)
     return dir .. sep .. ".fcc_cache" .. sep .. stem .. e
 end
 
--- Check if a video has a custom cover (.jpg only — #1954 统一 JPEG)
+-- Check if a video has a custom cover (.jpg only — 统一 JPEG)
 local function hasCover(videoPath)
     local jpg = coverCachePath(videoPath, ".jpg")
     return jpg ~= nil and fcc.file_exists(jpg) == true
@@ -769,8 +769,9 @@ local function renderFilmstrip()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
-    -- 注意：不再在 buildLayout 之前做预估 prefetch（旧版每帧调两次 requestThumbsCenterFirst，
-    -- 导致 ~100 次 mutex+notify_all/帧，严重拖慢视频播放）。统一在布局构建后精确请求一次。
+    -- 注意：不在 buildLayout 之前做预估 prefetch（每帧调两次
+    -- requestThumbsCenterFirst 会产生 ~100 次 mutex+notify_all/帧，
+    -- 严重拖慢视频播放）。统一在布局构建后精确请求一次。
     local layoutX, layoutW, totalW, layoutFp = buildLayout(fileCount, thumbSz)
     contentW = winW - 2 * BAR_PAD
     local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
@@ -1164,7 +1165,7 @@ local function renderFilmstrip()
                         displayText = fname .. "  " .. durStr
                     end
                 elseif isFbxPath(hoverPath) then
-                    -- #1833: FBX 缩略图 origW/origH 是宿主回填的渲染尺寸, 非真实
+                    -- FBX 缩略图 origW/origH 是宿主回填的渲染尺寸, 非真实
                     -- 分辨率 — 不显示, 悬停仅显示文件名
                 elseif ht and ht.origW > 0 and ht.origH > 0 then
                     displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
@@ -1242,7 +1243,7 @@ local function renderUI()
 
     -- Deferred set-cover: grab video frame → downscale → overwrite the video's
     -- .fcc_cache/<stem>.jpg (same file as the host's thumbnail disk cache;
-    -- #1954 统一 JPEG, 旧 .avif 历史缓存同步清理).
+    -- 统一 JPEG, .avif 遗留缓存同步清理).
     -- MUST run before M.visible check — user may trigger "设为封面" while filmstrip is closed.
     -- grab_video_frame runs on render thread (we're inside on_render callback).
     if M.pendingSetCover then
@@ -1284,9 +1285,9 @@ local function renderUI()
             end
             local coverData = table.concat(rows)
 
-            -- Overwrite the cover in .fcc_cache — #1954 统一 JPEG（宿主缩略图
-            -- 磁盘缓存 thumbCacheFind 只认 .jpg）。写 .jpg 成功后删除旧 .avif
-            -- (历史缓存) 防残留遮蔽。
+            -- Overwrite the cover in .fcc_cache — 统一 JPEG（宿主缩略图
+            -- 磁盘缓存 thumbCacheFind 只认 .jpg）。写 .jpg 成功后删除
+            -- .avif 防残留遮蔽。
             local jpgPath = coverCachePath(videoPath, ".jpg")
             if not jpgPath then
                 log("setCover: cannot derive cover path for " .. videoPath)
@@ -1301,7 +1302,7 @@ local function renderUI()
             local savedPath
             if fcc.save_image(jpgPath, coverData, targetW, targetH, "jpeg", 90) then
                 savedPath = jpgPath
-                -- 清理历史 .avif 封面（#1954 统一 jpg 前的旧缓存）
+                -- 清理 .avif 遗留封面防残留遮蔽
                 local oldAvif = coverCachePath(videoPath, ".avif")
                 if oldAvif and fcc.file_exists(oldAvif) then fcc.delete_file(oldAvif) end
             else
@@ -1312,8 +1313,8 @@ local function renderUI()
 
             log("setCover: " .. targetW .. "x" .. targetH .. " -> " .. savedPath)
 
-            -- #1954: 刷新资源管理器缩略图 — Windows thumbcache 按源文件
-            -- mtime/size 签名缓存, 侧车封面更新打不穿(实测 UPDATEITEM 无效,
+            -- 刷新资源管理器缩略图 — Windows thumbcache 按源文件
+            -- mtime/size 签名缓存, 侧车封面更新打不穿(UPDATEITEM 无效,
             -- 源 mtime 前进 2s 才有效); 宿主同步对齐封面 mtime 防重生成覆盖。
             if fcc.shell_refresh_thumbnail then
                 local r = fcc.shell_refresh_thumbnail(videoPath, savedPath)
@@ -1505,7 +1506,7 @@ fcc.register_keybind("explorer_zoom_in",  "放大预览条缩略图",    "插件
 fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
 
 -- "Set as Cover" — placed after "视频截帧" in the context menu.
--- #1942: visible only when current file is a video (same guard as the click
+-- visible only when current file is a video (same guard as the click
 -- handler / Shift+F11 hotkey below; no filmstrip-open requirement).
 fcc.register_menu_item("设为封面", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""

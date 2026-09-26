@@ -42,8 +42,8 @@
 
 namespace fs = std::filesystem;
 
-// fs::path ↔ UTF-8 string 转换：由 str_convert.h 提供（事务#1631 Q2 收敛；
-// Windows MSVC: .string() returns ACP）
+// fs::path ↔ UTF-8 string 转换：由 str_convert.h 提供
+// (Windows MSVC: .string() returns ACP)
 #include "str_convert.h"
 using namespace fcc;
 

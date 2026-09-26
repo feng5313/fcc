@@ -70,7 +70,7 @@ const int kStarFirstDelaySec = 5 * 60;    // 启动后 5 分钟首检（docs §4
 const int kStarFirstDelaySecMock = 5;     // mock：5 秒（便于观测）
 const int kStarPeriodSec = 24 * 3600;     // 每 24h
 
-std::wstring g_crashDirW;   // #1923: exe 目录\crash（开发版/安装版各自独立）
+std::wstring g_crashDirW;   // exe 目录\crash（开发版/安装版各自独立）
 std::wstring g_tokenPathW;  // %LOCALAPPDATA%\fcc\gh.token
 std::wstring g_exeDirW;
 std::string g_exeBaseName;  // "fcc.exe"（小写，帧归属判定）
@@ -116,7 +116,7 @@ int mockStarMode() {
 
 void resolveDirsReal() {
     if (!g_crashDirW.empty()) return;
-    // #1923(风主指示): 崩溃报告落 exe 目录的 crash 子目录 — 跟随实际
+    // 崩溃报告落 exe 目录的 crash 子目录 — 跟随实际
     // exe 位置(安装目录可自定义, 不假设 %LOCALAPPDATA%), 开发版/安装版/
     // 多安装实例各自独立互不混写。
     wchar_t exe[MAX_PATH * 4] = {};
@@ -242,7 +242,7 @@ void hex16Of(const uint8_t digest[32], char out[17]) {
     out[16] = 0;
 }
 
-// #1923: exe 旁 map.hash（构建期 scripts/gen_map_hash.cmake 生成的
+// exe 旁 map.hash（构建期 scripts/gen_map_hash.cmake 生成的
 // fcc.map SHA-256 前 8 字节 hex16，随安装包分发；map 本体不进包）。
 // install 时在正常上下文预读到静态快照，filter 免文件 IO；报告 map_hash
 // 行让符号化端（app 内 symbolizeText / scripts/crash_to_callstack.py）
@@ -497,7 +497,7 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
     ri.virtTotalMb = ms.ullTotalVirtual >> 20;
     ri.fileHash16 = hash16;
     ri.fileRaw = raw;
-    ri.mapHash = g_mapHash;   // #1923: map 指纹（空=崩溃实例无 fcc.map）
+    ri.mapHash = g_mapHash;   // map 指纹（空=崩溃实例无 fcc.map）
     ri.frames = g_frIn;
     ri.frameCount = frCount;
     size_t len = buildReportText(g_reportBuf, sizeof(g_reportBuf), ri);
@@ -568,7 +568,7 @@ void installFilter() {
     // exe 目录 UTF-8 预编码（filter 内零 CRT）
     if (!g_exeDirW.empty())
         wToUtf8(g_exeDirW.c_str(), g_exeDirA, sizeof(g_exeDirA), false);
-    // #1923: exe 旁 map.hash 预读（正常上下文；filter 只读快照）
+    // exe 旁 map.hash 预读（正常上下文；filter 只读快照）
     if (!g_exeDirW.empty())
         readMapHashW(g_exeDirW + L"\\map.hash", g_mapHash);
     lstrcpynA(g_verBuf, FCC_VERSION_STR, sizeof(g_verBuf));
@@ -897,7 +897,7 @@ struct Pending {
     std::string rawText;      // 原始报告全文（含 file_raw 行）
     std::string symText;      // 符号化后全文（预览/提交体基础）
     std::string rawStack;     // "mod+rva\n" 行（指纹源；与符号化无关→稳定）
-    std::string mapHash;      // #1923: 报告 map_hash 行（空=崩溃实例无 map）
+    std::string mapHash;      // 报告 map_hash 行（空=崩溃实例无 map）
     std::string timeStr;
     std::string excCode;
     std::string stackFirst;
@@ -981,7 +981,7 @@ bool parseReportText(const std::string& raw, Pending& p) {
         } else if (line.rfind("time: ", 0) == 0) {
             p.timeStr = line.substr(6);
         } else if (line.rfind("map_hash: ", 0) == 0) {
-            p.mapHash = line.substr(10);   // #1923: 空=崩溃实例无 map.hash
+            p.mapHash = line.substr(10);   // 空=崩溃实例无 map.hash
         } else {
             std::string tok;
             if (parseStackLineToken(line, tok) &&
@@ -999,7 +999,7 @@ bool parseReportText(const std::string& raw, Pending& p) {
 }
 
 // 符号化：exe 模块帧附 " -> name+0xoff"（map 缺失/未命中保持原样=容错）。
-// #1923: 报告携带 map_hash(exe 旁 map.hash 的指纹)时校验当前 fcc.map —
+// 报告携带 map_hash(exe 旁 map.hash 的指纹)时校验当前 fcc.map —
 // 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
 std::string symbolizeText(const std::string& raw, const std::string& expectMapHash) {
     std::string exeBase =
@@ -1363,11 +1363,6 @@ uint32_t g_testCrashPoint = 0;      // 0=工作线程 1=渲染帧 2=主循环
 uint32_t g_testCrashTick = 0;       // tick 计数（渲染帧/主循环触发点用）
 bool g_testCrashFired = false;      // 只触发一次
 
-// 强制崩溃（--test-crash）。
-// 主循环整体包在 catch(...) 中（/EHa 下可接住硬件异常）且主线程注册了
-// SEH→C++ 转换器 → SEH 异常到不了 UEF。故直接走 filter 同源报告落盘
-// （栈回溯=当前真实调用栈，三点各不相同），再 fastfail 绕过所有
-// handler 终止进程（__fastfail 不经过 UEF/catch，报告已手动落盘）。
 // 强制崩溃（--test-crash）。
 // 主循环整体包在 catch(...) 中（/EHa 下可接住硬件异常）且主线程注册了
 // SEH→C++ 转换器 → SEH 异常到不了 UEF。故直接走 filter 同源报告落盘
@@ -1843,7 +1838,7 @@ void renderCrashReportWindow() {
         renderSubmitStateLine(ss);
     } else {
         // 无待提交报告 = 提交流程已结束：只显示提交结果行，关闭收尾
-        // （不再显示"暂无待提交"空状态文本 — 2026-09-17 风主反馈）
+        // （不显示"暂无待提交"空状态文本）
         const float bw = dpi(120.0f);
         const float avail = ImGui::GetContentRegionAvail().x;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - bw) * 0.5f);

@@ -18,9 +18,9 @@
 #include "keybind_system.h"
 #include "fcc_version.h"
 #include "font_registry.h"
-#include "text_encoding.h"   // #1603: CUE/LRC 编码自动检测（系统ANSI+UTF-8）
+#include "text_encoding.h"   // CUE/LRC 编码自动检测（系统ANSI+UTF-8）
 #include "plugins/plugin_host.h"
-#include "ui_theme.h"   // #1612: 媒体面板主题色
+#include "ui_theme.h"   // 媒体面板主题色
 
 #ifdef _WIN32
 #include <commdlg.h>
@@ -73,7 +73,7 @@ static std::atomic<int> s_coverSaveResult{0}; // 0=未完成, 1=成功, -1=失�
 static std::mutex s_coverSaveMsgMutex;
 static std::string s_coverSaveMsg;
 
-// #1634: 歌词下载已分离到 lua/lrc_download.lua。
+// 歌词下载实现在 lua/lrc_download.lua。
 // 下载完成后的歌词重建经 plugins().consumeRebuildLyrics()（见 renderMusicControlPanel 开头）。
 
 // 延迟保存内嵌歌词
@@ -414,7 +414,7 @@ static bool isCueFile(const char* path) {
 }
 
 // 解析 CUE 文本文件（纯文本，不依赖 mpv/libmpv）
-// #1603: 编码自动检测 — BOM(UTF-8/UTF-16) / 严格UTF-8验证 / 系统ANSI代码页(GetACP)
+// 编码自动检测 — BOM(UTF-8/UTF-16) / 严格UTF-8验证 / 系统ANSI代码页(GetACP)
 static void parseCueFile(const std::string& cuePath) {
     s_cueParsedPath = cuePath;
     s_cueTracks.clear();
@@ -534,7 +534,7 @@ static void cueSkipTrack(int direction) {
 
 bool renderMusicControlPanel() {
     auto& v=g_viewer;
-    // #7416: 非动画fcp内嵌音频(fcpAudioActive+!fcpAudioAnimMode)→音乐面板控制
+    // 非动画fcp内嵌音频(fcpAudioActive+!fcpAudioAnimMode)→音乐面板控制
     bool fcpAudioCtx = v.fcpAudioActive && !v.fcpAudioAnimMode;
     bool isMedia=(v.isMusic&&media::available())
                  ||(fcpAudioCtx&&media::available());
@@ -543,7 +543,7 @@ bool renderMusicControlPanel() {
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
 
-    // ── #1634: 消费插件发起的歌词重建请求（如 lrc_download.lua 下载完成）──
+    // ── 消费插件发起的歌词重建请求（如 lrc_download.lua 下载完成）──
     // rebuild_lyrics(host API) 只入队；此处主线程消费，保证 MusicLyrics 线程安全。
     {
         auto requests = plugins().consumeRebuildLyrics();
@@ -567,7 +567,7 @@ bool renderMusicControlPanel() {
     double cueTrackDur = (cueActive && cueCurT >= 0) ? (cueTrackEnd(cueCurT) - cueTrackStart) : 0;
 
     // 文件切换时重新应用循环模式（showImage 中 setLoop(false) 重置了 m_loop）
-    // #7416: fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
+    // fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
     static std::string s_lastAppliedSource;
     if((!s_loopApplied || s_lastAppliedSource != curSource) && !fcpAudioCtx){
         media::setLoop(s_loopMode==1);
@@ -579,7 +579,7 @@ bool renderMusicControlPanel() {
 
     // 列表循环模式：音乐结束时自动跳到下一首
     // 使用 eof-reached 属性（可靠检测 keep-open 暂停的 EOF），辅以位置检测
-    // #7416: fcp非动画音频(图片语义)不参与列表循环跳转 — 图片常驻, 音频循环播
+    // fcp非动画音频(图片语义)不参与列表循环跳转 — 图片常驻, 音频循环播
     static double s_lastSkipTime = -10.0;
     static double s_lastStatusLog = -10.0;
     static double s_lastCueTrackJump = -10.0;
@@ -626,7 +626,7 @@ bool renderMusicControlPanel() {
             s_loopApplied = false; // 强制下一帧重新 apply loop（确保新文件 loop-file=no）
         }
     }
-    // 不循环模式：结束时暂停(fcp音频循环播不适用—#7416图片语义)
+    // 不循环模式：结束时暂停(fcp音频循环播不适用—图片语义)
     if(s_loopMode==0 && !fcpAudioCtx){
         double dur=media::duration();
         double pos=media::position();
@@ -827,17 +827,17 @@ bool renderMusicControlPanel() {
     struct Elem { float prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
-        {4, btnS*2, 2, true},          // Prev+Next (#7442: 看图模式启用切换图片)
+        {4, btnS*2, 2, true},          // Prev+Next (看图模式启用切换图片)
         {1, spdBtnW, 1, true},         // Speed
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
-        {6, pbS, 1, !fcpAudioCtx},     // Cover (#7448: 非动画fcp音频上下文禁用封面)
-        {6.5f, pbS, 1, !fcpAudioCtx}, // Lyrics (#7448: 非动画fcp音频上下文禁用歌词)
+        {6, pbS, 1, !fcpAudioCtx},     // Cover (非动画fcp音频上下文禁用封面)
+        {6.5f, pbS, 1, !fcpAudioCtx}, // Lyrics (非动画fcp音频上下文禁用歌词)
         {7, pbS, 1, true},             // AirWave (在歌词右侧)
         {8, volW, 1, true},            // Volume
         {0.5f, pbS, 1, true},          // EQ (隐藏优先级最高=最先隐藏, 在静音左侧)
         {9, pbS, 1, true},             // Mute
-        {10, pbS+8.0f, 1, !fcpAudioCtx},// List (#7418: fcp音频上下文禁用音乐列表切换)
+        {10, pbS+8.0f, 1, !fcpAudioCtx},// List (fcp音频上下文禁用音乐列表切换)
         {11, appVerTotalW, 0, true},   // App name+version
         {12, pbS, 1, true},            // Play/Pause (最后隐藏)
     };
@@ -1132,7 +1132,7 @@ bool renderMusicControlPanel() {
      curX+=pbS+gap;
     }
 
-    // 电源按钮（红色字体，右对齐，点击退出）#7442: 看图模式启用退出
+    // 电源按钮（红色字体，右对齐，点击退出）看图模式启用退出
     {
         float powerX = panelX + panelW - 8.0f - powerBtnW;
         ImGui::SetCursorScreenPos({powerX, btnY});
@@ -1193,7 +1193,7 @@ bool renderMusicControlPanel() {
             ImGui::PopStyleColor();
             ImGui::Separator();
 
-            // ── 声道平衡 ── (#8530: 滑条带左右微调按钮, 参考图片编辑器面板布局)
+            // ── 声道平衡 ── (滑条带左右微调按钮, 参考图片编辑器面板布局)
             {
                 float balance = g_config.audioBalance * 100.0f;
                 float lblW = 18.0f;
@@ -1213,7 +1213,7 @@ bool renderMusicControlPanel() {
                 ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrab, mpGrab(230));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, mpGrabActive(255));
-                // 左微调按钮 — #8530: 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音)
+                // 左微调按钮 — 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音)
                 ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, mpBtnActive(255));
@@ -1561,14 +1561,14 @@ bool renderMusicControlPanel() {
     }
 
     // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
-    // #1634: "下载歌词"实现分离在 lua/lrc_download.lua，经 register_menu_item
+    // "下载歌词"实现在 lua/lrc_download.lua，经 register_menu_item
     // 的 afterLabel="##mlyrpop" 声明归属本弹窗（同"设为封面"→"视频截帧"机制）。
     {
         int srcCount = media::musicLyricsSourceCount();
         int curSrc = media::musicLyricsSelectedSource();
         float popW = 200.0f;
         float itemH = std::max(24.0f, btnS);
-        // #1634: 统计归属本弹窗的 Lua 菜单项（如"下载歌词"）
+        // 统计归属本弹窗的 Lua 菜单项（如"下载歌词"）
         int luaItems = 0;
         for (auto& mi : plugins().menuItems())
             if (mi.afterLabel == "##mlyrpop" && (!mi.visible || mi.visible())) luaItems++;
@@ -1592,7 +1592,7 @@ bool renderMusicControlPanel() {
             ImFont* pfont=ImGui::GetFont();
             float pfs=ImGui::GetFontSize();
 
-            // #1634: Lua 注册的菜单项（如"下载歌词"，蓝色，弹窗顶部）
+            // Lua 注册的菜单项（如"下载歌词"，蓝色，弹窗顶部）
             // mi.callback → menuCallbackBridge 仅入队事件，主线程调用安全；
             // 实际下载在 Lua worker 线程执行，不阻塞 UI。
             for (auto& mi : plugins().menuItems()) {
@@ -1947,7 +1947,7 @@ bool renderMusicControlPanel() {
             L"Images\0*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff\0"
             L"All Files\0*.*\0";
         wchar_t szFile[MAX_PATH] = L"";
-        // #7649: 初始目录=当前查看/编辑图片目录
+        // 初始目录=当前查看/编辑图片目录
         std::string initDir = fileDialogInitialDir();
         std::wstring initDirW;
         if (!initDir.empty()) {
@@ -1980,7 +1980,6 @@ bool renderMusicControlPanel() {
 #endif
     }
 
-    // #1634: 原"异步歌词下载入队+轮询"块已随下载功能分离到 lua/lrc_download.lua 移除
 
     // 后台保存内嵌歌词结果反馈（主线程检查）
     if(s_saveEmbeddedResult.load() != 0){
@@ -2012,7 +2011,7 @@ bool renderMusicControlPanel() {
             } else {
                 lrcPath = curPath + ".lrc";
             }
-            // 读取 .lrc 文件（宽字符路径 + 编码自动检测，#1603）
+            // 读取 .lrc 文件（宽字符路径 + 编码自动检测）
             std::string lrcContent;
             bool lrcLoaded = textReadFileAuto(lrcPath, lrcContent);
             if(lrcLoaded && !lrcContent.empty()){
@@ -2240,9 +2239,9 @@ void renderMusicLyrics() {
 
 
 // ============================================================================
-// #7412: fcp动画帧歌词渲染 — 帧text元数据显示为歌词(直到下一帧文本代替)
+// fcp动画帧歌词渲染 — 帧text元数据显示为歌词(直到下一帧文本代替)
 // 看图模式(fcpPlayer)与编辑器预览模式(s_previewPlayer经editor查询)共用
-// 样式复用音乐歌词配置(字体/颜色/阴影), 位置=图片底部内部居中(#7415: 原为图片下方)
+// 样式复用音乐歌词配置(字体/颜色/阴影), 位置=图片底部内部居中
 // ============================================================================
 static std::string s_fcpLyricsCache;   // 上帧歌词(变化时触发重绘)
 
@@ -2257,7 +2256,7 @@ void renderFcpFrameLyrics(const std::string& lyrics) {
         v.needsUpdate = true;   // 歌词变化触发重绘
     }
 
-    // 位置: 图片底部内部(底边留8px内边距), 水平跟随图片中心 (#7415)
+    // 位置: 图片底部内部(底边留8px内边距), 水平跟随图片中心
     float imgBottomY, imgTopY;
     if (v.baseH > 0.0f) {
         float aabbX, aabbY, aabbW, aabbH;

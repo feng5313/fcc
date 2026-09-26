@@ -1,9 +1,9 @@
 // ============================================================================
-// self_installer_gui.inc — 安装入口 + 安装向导 (#1637)
+// self_installer_gui.inc — 安装入口 + 安装向导
 // 由 self_installer.cpp 尾部 #include, 位于其 selfinst 命名空间内
 // (namespace 开/闭均由宿主文件管理)。
 //
-// 消息#7761: 安装程序版与普通版功能完全一致 — 主界面照常显示 fcc.jpg
+// 安装程序版与普通版功能完全一致 — 主界面照常显示 fcc.jpg
 // 与全部粒子/物理/水波/声浪特效, 仅在右下角叠加"安装"悬浮按钮
 // (installOverlayButton, renderer.cpp renderFrame 内调用)。
 // 点击按钮 → 主窗口内全屏覆盖式安装向导(选项→安装中→完成,
@@ -16,7 +16,7 @@
 bool g_installerMode = false;
 
 // ============================================================================
-// 本地化(中文键经 I18n _() 翻译 — 任意语言即时跟随, #7785)
+// 本地化(中文键经 I18n _() 翻译 — 任意语言即时跟随)
 // 注意: 返回【值类型】每帧构造(非 static 引用), 语言切换下一帧即生效。
 // installThread 等后台线程不持有本结构(步骤文案用 id, 显示时翻译)。
 // ============================================================================
@@ -28,7 +28,7 @@ struct GuiL10n {
     const char* optCacheTip;
     const char* optAssoc;       // 关联文件类型
     const char* optDesktop;     // 桌面快捷方式
-    const char* optThumbExt;    // #1954 资源管理器缩略图总开关
+    const char* optThumbExt;    // 资源管理器缩略图总开关
     const char* optThumbExtTip;
     const char* optDir;         // 安装目录
     const char* browse;         // 浏览...
@@ -68,10 +68,10 @@ static GuiL10n guiL10n() {
 }
 
 // ============================================================================
-// 主界面右下角"安装"悬浮入口 + 主窗口内安装向导页面(同帧渲染, #1637)
+// 主界面右下角"安装"悬浮入口 + 主窗口内安装向导页面(同帧渲染)
 // 由 renderer.cpp renderFrame 在主 ##fcc 窗口内每帧调用:
 //   - g_wizardActive=false: 右下角"安装"文字(歌词式 DrawList 直绘,
-//     消息#7764: 参考 renderMusicLyrics 的 AddText+阴影环方式,
+//     参考 renderMusicLyrics 的 AddText+阴影环方式,
 //     不用 ImGui::Button — ##fcc 窗口 NoInputs, Button 收不到点击)
 //   - hover 显示"点击安装"提示(下一帧检测鼠标停留)
 //   - 点击(左键单击) → g_wizardActive=true 进入全屏安装向导
@@ -81,7 +81,7 @@ static GuiL10n guiL10n() {
 static int g_wizardPage = 0;   // 0=License 1=Options 2=Installing 3=Done
 static bool g_wizardActive = false;
 static int g_wizSerial = 0;    // 向导打开计数(每次进入向导++; 居中跟随重置用)
-static bool g_licenseAgreed = false;  // (保留字段; #7773: 每次进入向导仍从许可页开始)
+static bool g_licenseAgreed = false;  // (保留字段; 每次进入向导仍从许可页开始)
 
 // "安装"入口按钮屏幕矩形(歌词式: 每帧由 installOverlayButton 写入,
 // platform_win32.cpp updateWindowHitRegion / processWin32Input 消费)
@@ -95,7 +95,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh);
 
 void installOverlayButton() {
     if (!g_installerMode) { g_entryValid = false; return; }
-    // #7783: 仅无参数启动(内嵌 fcc.jpg 演示图)时显示"安装"入口 —
+    // 仅无参数启动(内嵌 fcc.jpg 演示图)时显示"安装"入口 —
     // 安装版打开用户文件时是正常看图场景, 不应显示安装按钮。
     if (!g_viewer.embeddedDisplay) { g_entryValid = false; return; }
     const GuiL10n& L = guiL10n();
@@ -103,7 +103,7 @@ void installOverlayButton() {
     float cw = io.DisplaySize.x, chh = io.DisplaySize.y;
     if (g_wizardActive) { g_entryValid = false; return; }
 
-    // ── 图片右下角"安装"文字入口(歌词式 DrawList 直绘, #7764~#7767) ──
+    // ── 图片右下角"安装"文字入口(歌词式 DrawList 直绘) ──
     // 规格: 默认字体, 16像素, 白色, hover 变黄色。点击进入安装向导。
     ImFont* font = ImGui::GetFont();
     if (!font) { g_entryValid = false; return; }  // 字体未就绪(防御)
@@ -111,7 +111,7 @@ void installOverlayButton() {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     float padX = fontSize * 0.35f, padY = fontSize * 0.25f;
     float margin = dpii(12);
-    // 消息#7765: "安装"显示在【图片】右下角(非屏幕右下角)!
+    // "安装"显示在【图片】右下角(非屏幕右下角)!
     // 与歌词/控制面板同定位方式: g_viewer.displayQuadAABB 取图片
     // 旋转 AABB, 文字贴图片右下角内侧(跟随拖动/缩放)。
     float imgX, imgY, imgW, imgH;
@@ -153,7 +153,7 @@ void installOverlayButton() {
     }
     dl->AddText(font, fontSize, ImVec2(tx, ty), textCol, L.install);
 
-    // 点击进入安装向导(左键): 每次都从用户协议页开始(#7773 —
+    // 点击进入安装向导(左键): 每次都从用户协议页开始(
     // 取消后再次点击必须重新弹用户协议, 不因已同意过而跳页)
     if (hov && io.MouseClicked[0]) {
         g_wizardActive = true;
@@ -173,10 +173,10 @@ struct InstallOpts {
     bool cache = true;
     bool assoc = true;
     bool desktop = true;
-    bool thumbExt = true;  // #1954: 资源管理器缩略图总开关(风主: 不做按格式选择)
-    // (#7795) 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
+    bool thumbExt = true;  // 资源管理器缩略图总开关(不做按格式选择)
+    // 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
     std::string customDir;
-    // (#7771) 关联选择由 renderFileAssociationSection 即时写注册表,
+    // 关联选择由 renderFileAssociationSection 即时写注册表,
     // 安装线程从注册表读取并刷新到安装后 exe, 不再单独收集 exts。
 };
 
@@ -192,10 +192,10 @@ struct InstallState {
     InstallState& operator=(const InstallState&) { return *this; }
 };
 
-// (#7771) 关联扩展名列表复用 file_association.h 的 getImageExts() 等,
+// 关联扩展名列表复用 file_association.h 的 getImageExts() 等,
 // 不再自持重复数组。
 
-// 安装目录: 用户自定义(#7795, 优先), 否则 %LOCALAPPDATA%\fcc。
+// 安装目录: 用户自定义(优先), 否则 %LOCALAPPDATA%\fcc。
 // 参数 customDir 为 UTF-8(空=默认); 安装线程传启动时选项副本,
 // UI 输入框后续修改不影响进行中的安装。
 static std::wstring installDirW(const std::string& customDir = {}) {
@@ -216,7 +216,7 @@ static std::wstring installDirW(const std::string& customDir = {}) {
     return std::wstring(wt) + L"fcc";
 }
 
-// 定向杀安装目录内的 fcc.exe(完整路径匹配; 参考旧安装器)
+// 定向杀安装目录内的 fcc.exe(完整路径匹配)
 static void killOldInDir(const std::wstring& dir) {
     DWORD myPid = GetCurrentProcessId();
     std::wstring want = dir;
@@ -259,7 +259,7 @@ static void killOldInDir(const std::wstring& dir) {
     }
 }
 
-// #1954: 定向终止持有 FccThumb.dll 的 dllhost.exe(资源管理器缩略图 COM
+// 定向终止持有 FccThumb.dll 的 dllhost.exe(资源管理器缩略图 COM
 // 代理)。DLL 被其加载时安装器无法覆盖/卸载器无法删除。按完整模块路径
 // 匹配, 不误伤其他 shell 扩展的 dllhost。
 static void killDllhostHolding(const std::wstring& dllPath) {
@@ -304,7 +304,7 @@ static void killDllhostHolding(const std::wstring& dllPath) {
     CloseHandle(snap);
 }
 
-// #1869 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
+// 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                            const wchar_t* logPath);
 
@@ -313,10 +313,9 @@ static int runFccExe(const std::wstring& dir, const std::wstring& params) {
     return runFccExeLogged(dir, params, nullptr);
 }
 
-// #1869(风主"静默安装是不需要手动操作, 不是让你不打印错误!"): fcc.exe为
-// GUI子系统程序, 安装器 CreateProcess 不传 std 句柄时其 stdout/stderr
-// (含 [gl_shader_cache] compile error 详细日志)凭空丢弃; 退出码亦曾被
-// 忽略 → 坏 shader 静默安装(粒子全灭只剩雨), 控制台全程零报错。
+// fcc.exe 为 GUI子系统程序, 安装器 CreateProcess 不传 std 句柄时其
+// stdout/stderr(含 [gl_shader_cache] compile error 详细日志)会丢弃;
+// 退出码被忽略则坏 shader 静默安装。
 // logPath 非空: 重定向子进程 stdout/stderr 到该文件供事后诊断。
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                            const wchar_t* logPath) {
@@ -344,7 +343,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             si.hStdError  = hLog;
             si.hStdInput  = nullptr;
         } else {
-            hLog = nullptr;   // 落盘失败不阻塞安装(容错同#1708)
+            hLog = nullptr;   // 落盘失败不阻塞安装
         }
     }
     PROCESS_INFORMATION pi{};
@@ -361,7 +360,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
     return (int)code;
 }
 
-// 快捷方式(参考旧安装器)
+// 快捷方式
 static bool mkLnk(const std::wstring& tgt, const std::wstring& lnk,
                   const std::wstring& ico) {
     IShellLinkW* sl = nullptr; IPersistFile* pf = nullptr; bool ok = false;
@@ -400,7 +399,7 @@ static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
     return f.good();
 }
 
-// #1954: 注册/反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
+// 注册/反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
 //   共享实现在 file_association.cpp (设置窗口走同一入口):
 //   提升 regsvr32(HKLM 优先) → 拒绝 UAC/失败回退进程内(HKCU)。
 static bool registerShellExt(const fs::path& dir, bool register_) {
@@ -418,17 +417,17 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         ~Fin() { dbgPrint("[selfinst] 安装线程结束\n"); }
     } fin;
     const State& s = ensureDetected();
-    // #7785: 步骤文案存【中文键id】(字面量), UI 显示时经 _() 按当前语言翻译
+    // 步骤文案存【中文键id】(字面量), UI 显示时经 _() 按当前语言翻译
     // → 安装过程中切换语言, 进度页步骤文案即时跟随。
     static const char* const kStepExtract = "提取文件";
     static const char* const kStepCache = "生成缓存";
     static const char* const kStepAssoc = "关联文件类型";
     static const char* const kStepShortcut = "快捷方式与注册表";
     static const char* const kStepDone = "安装完成！";
-    std::wstring dirW = installDirW(o.customDir);  // (#7795) 启动时选项快照
+    std::wstring dirW = installDirW(o.customDir);  // 启动时选项快照
     fs::path dir(dirW);
 
-    // 0. 定向杀旧实例(仅安装目录内 — #7794 禁止乱杀其他目录的 fcc.exe)
+    // 0. 定向杀旧实例(仅安装目录内 — 禁止乱杀其他目录的 fcc.exe)
     killOldInDir(dirW);
 
     // 1. 建目录
@@ -471,9 +470,9 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     int idx = 0;
     for (const auto& e : s.entries) {
         if (!extractOne(s, e, dir, ec)) {
-            // #1954: FccThumb.dll 可能正被 dllhost(缩略图 COM 代理)持有
-            // (安装时资源管理器刷新缩略图即触发) → 定向终止后重试一次;
-            // 仍失败才报错(实测"提取失败"现场即此锁)。
+            // FccThumb.dll 可能正被 dllhost(缩略图 COM 代理)持有
+            // (安装时资源管理器刷新缩略图即触发) → 定向终止后重试一次,
+            // 仍失败才报错。
             fs::path ep = dir / fcc::utf8ToPath(e.name);
             if (_wcsicmp(ep.filename().c_str(), L"FccThumb.dll") == 0) {
                 killDllhostHolding(ep.wstring());
@@ -494,19 +493,16 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                 kStepExtract);
     }
 
-    // #1786R3: 写安装清单文件 — 卸载器优先按本清单删除(文件与安装包尾部
-    // 100% 同步), 无清单时回退内置 kInstallFiles。根治清单漂移: 卸载器
-    // 内置清单曾漏 ornament/sway/新 particle shader(注释还写"40个文件"),
-    // 漏删残留 + 陈旧异步 cleanup 与后续安装竞争误删新装文件, 导致安装版
-    // shaders/softbody 缺失 → softbody 后台线程 strlen(nullptr) 崩溃。
+    // 写安装清单文件 — 卸载器优先按本清单删除(文件与安装包尾部
+    // 100% 同步), 无清单时回退内置 kInstallFiles(内置清单易与实际
+    // 文件集漂移 — 漏删残留或误删新装文件)。
     {
         std::ofstream mf(dir / "uninstall_manifest.txt",
                          std::ios::binary | std::ios::trunc);
         for (const auto& e : s.entries) mf << e.name << "\n";
     }
-    // #1786R3: 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
-    // 隔离等一切外部干扰)。缺失时明确失败(旧代码静默"安装完成"留下
-    // 必崩现场, 崩溃 dump 才暴露 shaders 缺 5 个子目录)。
+    // 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
+    // 隔离等一切外部干扰)。缺失时明确失败, 不静默"安装完成"。
     for (const auto& e : s.entries) {
         std::error_code ec2;
         fs::path p = dir / fcc::utf8ToPath(e.name);
@@ -525,23 +521,21 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 3. 预生成缓存
     if (o.cache) {
         setProg(st, 0.70f, kStepCache);
-        // #1822(风主"安装时应该强制编译所有shader"): 先删旧版缓存 — 旧条目
-        // 按旧源码SHA1键控永远不会再命中, 残留只占空间且语义陈旧; 清空后
-        // gen-shader-cache按当前源码全新编译, 安装版首次运行即最新shader
+        // 先删旧版缓存 — 旧条目按旧源码SHA1键控永远不会再命中, 残留只
+        // 占空间且语义陈旧; 清空后 gen-shader-cache 按当前源码全新编译,
+        // 安装版首次运行即最新shader
         fs::remove_all(dir / ".cache" / "shader_cache", ec);
-        // #1869(风主"静默安装不需要手动操作, 不是让你不打印错误!"): 编译
-        // 错误此前被双重吞噬(子进程stderr无句柄丢弃+退出码忽略) → 坏
-        // shader静默安装, 粒子全灭只剩雨。现: stderr落盘gen_install.txt +
+        // 编译错误必须暴露: stderr落盘gen_install.txt +
         // 退出码3(GLSL编译错误, fcc端errorCount计数) → 报错终止安装。
         std::wstring genLog = dirW + L"\\.cache\\shader_cache\\gen_install.txt";
         // runFccExeLogged 的 CreateFileW 不会建父目录 — 上方 remove_all 已
         // 删整个 shader_cache, 不重建则句柄创建失败=输出无重定向(容错继续
-        // 但摘要恒空)。显式重建目录(#1822语义: gen按当前源码全新编译)。
+        // 但摘要恒空)。显式重建目录(gen按当前源码全新编译)。
         fs::create_directories(fs::path(dir) / ".cache" / "shader_cache", ec);
         int grc = runFccExeLogged(dirW, L"--gen-shader-cache \"" + dirW +
                                        L"\\.cache\\shader_cache\"", genLog.c_str());
         if (grc == 3) {
-            // 真正读取gen_install.txt内容(路径转字符串≠读文件, 旧bug致摘要恒空)
+            // 读取gen_install.txt内容(路径转字符串≠读文件)
             std::string tail;
             {
                 std::ifstream tf(fs::path(dir) / ".cache" / "shader_cache" /
@@ -565,8 +559,8 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                 }
             }
             std::lock_guard<std::mutex> lk(st.mtx);
-            // #8705(风主"报错改成完整路径"): 相对名gen_install.txt用户在
-            // 任意工作目录下无法定位, 直接给出绝对路径
+            // 相对名gen_install.txt用户在任意工作目录下无法定位,
+            // 直接给出绝对路径
             st.error = _("错误: shader 预编译失败(GLSL 语法错误), 安装中止 — 详见: ") +
                        fcc::pathToUtf8(fs::path(dir) / ".cache" / "shader_cache" /
                                        "gen_install.txt") +
@@ -577,13 +571,10 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     }
 
     // 4. 关联文件类型: 勾选即设置全部支持类型为默认打开方式
-    //    #1786R3(风主#8390: 静默安装 jpg 未关联): 旧逻辑"从注册表收集当前
-    //    已关联到 fcc 的扩展名再刷新" — 首次安装/卸载清关联后注册表恒空
-    //    → 收集 list 恒空 → 一个关联都不设置! "关联文件类型"选项的语义即
-    //    "设为默认查看器", 改为无参 --associate_file_types(fcc 内部 =
-    //    image+video+music 全部注册); 卸载侧 --unassociate_file_types 全清,
-    //    语义对称。
-    //    #1648 的"取消勾选不得残留关联"逻辑保留(auto_associate=0 + 主动清)。
+    //    "关联文件类型"选项语义 = "设为默认查看器": 勾选走无参
+    //    --associate_file_types(fcc 内部 = image+video+music 全部注册);
+    //    卸载侧 --unassociate_file_types 全清, 语义对称。
+    //    取消勾选不得残留关联(auto_associate=0 + 主动清)。
     setProg(st, 0.82f, kStepAssoc);
     runFccExe(dirW,
               std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
@@ -593,14 +584,14 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         runFccExe(dirW, L"--unassociate_file_types");
     }
 
-    // 4b. #1954: 资源管理器缩略图 Shell 扩展（总开关, 风主: 不做按格式选择;
+    // 4b. 资源管理器缩略图 Shell 扩展（总开关, 不做按格式选择;
     //     独立于"关联文件类型" — 缩略图显示非侵入, 无打开方式语义。
-    //     取消勾选 → 主动注销(#1648 语义: 不残留)）
+    //     取消勾选 → 主动注销, 不残留）
     registerShellExt(dir, o.thumbExt);
 
 
-    // 5. 快捷方式 + 卸载注册表(#1648: 截屏热键选项已删除, 不再写
-    //    Software\fcc 热键注册表 — 热键默认配置由 fcc 首启自身处理)
+    // 5. 快捷方式 + 卸载注册表(不写 Software\fcc 热键注册表 —
+    //    热键默认配置由 fcc 首启自身处理)
     setProg(st, 0.90f, kStepShortcut);
     {
         // 图标: 优先安装目录 fcc.ico, 不存在则用 fcc.exe
@@ -663,7 +654,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 // ============================================================================
 // 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
 // 标准 ImGui 窗口; 页面: 0=License(用户协议) 1=Options(选项) 2=Installing 3=Done
-// (#7766/#7767/#7768) 纯流式布局(参照声浪面板方式):
+// 纯流式布局(参照声浪面板方式):
 //   - 无 SetCursorScreenPos/PushClipRect 手动坐标, 控件全部自动对齐
 //   - 窗口宽度按实测文本自适应(CalcTextSize), 不依赖固定像素
 //   - 窗口名"###SelfInstWizard"不在 platform_win32.cpp:473 排除表 →
@@ -683,7 +674,7 @@ static void wizardCloseWizard() {
         g_installTh.detach();
 }
 
-// 用户协议页文本(#7849: 显示【完整 LICENSE 文件内容】而非内置概要,
+// 用户协议页文本(显示【完整 LICENSE 文件内容】而非内置概要,
 // 带滚动条的只读文本框展示)。
 // 数据源(与 makeInstaller 打包源同构):
 //   ①安装程序版: 自身尾部文件表中的 LICENSE(必然存在 — CMake installer
@@ -694,7 +685,7 @@ static void wizardCloseWizard() {
 // 进程内首次调用惰性加载一次, 后续直接返回缓存。
 // 非中文语言同样显示完整原文(LICENSE 本身即中英双语全文, 无需翻译)。
 
-// 静默安装(#7787, /S 参数 — build.bat install 静默装到 %LOCALAPPDATA%\fcc):
+// 静默安装(/S 参数 — build.bat install 静默装到 %LOCALAPPDATA%\fcc):
 // 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
 // 返回 0=成功, 1=非安装版, 2=安装失败。console 输出结果(静默场景可见)。
 int silentInstall() {
@@ -717,7 +708,7 @@ int silentInstall() {
     return 0;
 }
 
-// #7849 兜底概要(仅 LICENSE 文件完全缺失时显示; 正常场景都能读到全文):
+// 兜底概要(仅 LICENSE 文件完全缺失时显示; 正常场景都能读到全文):
 static const char* kLicZh =
     "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
     "\n"
@@ -746,7 +737,7 @@ static const char* kLicEn =
     "Full terms: https://github.com/nicengi/fcc/blob/main/LICENSE\n"
     "The LICENSE file in the install folder contains full terms.";
 
-// #7849 完整 LICENSE 全文加载(惰性一次): 尾部文件 → exe目录 → 向上3级 → 概要兜底
+// 完整 LICENSE 全文加载(惰性一次): 尾部文件 → exe目录 → 向上3级 → 概要兜底
 static const std::string& licenseFullText() {
     static std::string s_text;
     static bool s_loaded = false;
@@ -802,7 +793,7 @@ static const char* licenseText() {
     return licenseFullText().c_str();
 }
 
-// 弹性推底 + 底部【居中】按钮行(#7778/#7779): 所有页按钮统一底部居中。
+// 弹性推底 + 底部【居中】按钮行: 所有页按钮统一底部居中。
 // grow = 按钮行总宽(含间距); 调用前 cursor 已在内容流末尾。
 // 弹簧: availH-btnH-ItemSpacing.y(Dummy 项后 ImGui 自动加一次 ItemSpacing,
 // 不扣除会恒定溢出4px), 水平居中。
@@ -827,7 +818,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         }
     }
 
-    // ---- 窗口尺寸: 宽度/高度都按【当前页】实测内容自适应(#7769) ----
+    // ---- 窗口尺寸: 宽度/高度都按【当前页】实测内容自适应 ----
     // 窗口高度=内容高度 → 永不出现滚动条; 内容变化/语言切换即时跟随。
     // 高度策略: 页面切换时按内容精确计算(SetWindowSize+SetWindowPos 每次生效),
     // 非首帧用 ImGui::SetWindowSize 覆盖(NoResize 用户不可拖改, 无冲突)。
@@ -835,7 +826,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     float fontH = ImGui::GetTextLineHeight();
     float cbH = st.FramePadding.y * 2.0f + fontH;  // checkbox/按钮行高
 
-    // 宽度(#7777): 之前按内容紧缩(~400px) → 加宽x2: 最长文本x2 + 余量,
+    // 宽度: 最长文本x2 + 余量,
     // 上限屏幕。宽了关联区块每行扩展名翻倍 → 行数减半 → 选项页高度自然减半。
     float maxTextW = 0;
     for (const char* t : {L.licTitle, L.optCache, L.optAssoc, L.optDesktop,
@@ -853,12 +844,12 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     // 各页内容高度(精确, 逐行同源模拟; +titleH 标题栏, 宁多勿少防滚动条):
     float titleH = fontH + st.FramePadding.y * 2.0f;  // 窗口标题栏
     float btnH0 = cbH;                                 // 底部按钮行高
-    // ---- 用户协议页(#7849): 完整 LICENSE 全文 → 带滚动条的只读文本框 ----
-    // 不再用全文 CalcTextSize 估高(全文数百行会把窗口撑到屏幕上限);
-    // 改为固定高度 child 滚动区(渲染同款公式), 高度恒定可预期。
+    // ---- 用户协议页: 完整 LICENSE 全文 → 带滚动条的只读文本框 ----
+    // 固定高度 child 滚动区(渲染同款公式), 高度恒定可预期
+    // (全文数百行, CalcTextSize 估高会把窗口撑到屏幕上限)。
     // 渲染占位 = titleH + winPadY*2 + fontH(标题) + Separator + ItemSpacing +
     //            licChildH(固定) + ItemSpacing + btnH + 安全余量
-    const float licChildH = (float)dpii(300);  // 协议滚动区固定高(#7849)
+    const float licChildH = (float)dpii(300);  // 协议滚动区固定高
     float phLic = titleH + st.WindowPadding.y * 2.0f + fontH +
                   (st.FramePadding.y * 2.0f + st.ItemSpacing.y) /*Separator*/ +
                   st.ItemSpacing.y + licChildH + st.ItemSpacing.y +
@@ -869,7 +860,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                              st.ItemSpacing.y /*"文件关联"标题*/ + dpii(16) /*余量*/
                        : 0;
     float phOpts = titleH + st.WindowPadding.y * 2.0f +
-                   4 * (cbH + st.ItemSpacing.y) /*4个checkbox(#1954+缩略图开关)*/ +
+                   4 * (cbH + st.ItemSpacing.y) /*4个checkbox(含缩略图开关)*/ +
                    (st.ItemSpacing.y + st.FramePadding.y * 2.0f /*Separator*/ +
                     fontH + st.ItemSpacing.y /*安装目录标题*/ +
                     cbH + st.ItemSpacing.y /*输入行*/ +
@@ -881,16 +872,16 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     float phDone = titleH + st.WindowPadding.y * 2.0f +
                    ImGui::CalcTextSize(L.doneDesc, nullptr, false, contentW).y +
                    st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/;
-    // ---- 三窗口(用户协议/选项/进度/完成)统一尺寸位置(#7777) ----
+    // ---- 三窗口(用户协议/选项/进度/完成)统一尺寸位置 ----
     // 高度取各页【最大值】(选项页含关联区块最高) → 翻页时窗口大小位置完全
     // 不变(视觉上同一窗口翻页); 内容不足的页(进度/完成)已有垂直居中布局。
     float ph = (std::max)({phLic, phOpts, phMid, phDone});
-    ph += dpii(12);  // 安全余量: 探针实测公式比渲染少4px(圆整/间距累积) → 补足防溢出
+    ph += dpii(12);  // 安全余量: 公式比渲染略少(圆整/间距累积) → 补足防溢出
     float phMax = chh - (float)dpii(32);
     if (ph > phMax) ph = phMax;
     ph = (std::max)(ph, (float)dpii(160));
-    // 位置(#7774/#7775): 相对【图片】居中(图片会移动/缩放 → 每帧计算),
-    // 用户拖动标题栏后尊重用户位置(#7770) — 检测逻辑见 Begin 之后的
+    // 位置: 相对【图片】居中(图片会移动/缩放 → 每帧计算),
+    // 用户拖动标题栏后尊重用户位置 — 检测逻辑见 Begin 之后的
     // SetWindowPos/SetWindowSize 块(声浪面板同款)。
     static float s_wizLastSetX = -1e9f, s_wizLastSetY = -1e9f;
     static bool s_wizUserMoved = false;
@@ -911,7 +902,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     ImGuiWindowFlags wflags = ImGuiWindowFlags_NoCollapse |
                               ImGuiWindowFlags_NoResize |
                               ImGuiWindowFlags_NoSavedSettings |
-                              ImGuiWindowFlags_NoScrollbar;  // 外层永不滚动(#7773)
+                              ImGuiWindowFlags_NoScrollbar;  // 外层永不滚动
     if (!ImGui::Begin(_("安装选项###SelfInstWizard"), nullptr, wflags)) {
         ImGui::End();
         return;
@@ -921,7 +912,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     // SetNextWindowPos(Always) 帧间会被 ImGui 内部状态竞争覆盖(实测偏移);
     // Begin 后 SetWindowPos/SetWindowSize 直接写当前窗口, 无竞争。
     // 拖动检测: 记录上次设置位置, 实际≈上次 = 无人拖动 → 跟随图片居中;
-    // 偏离>10px 或 ImGui 正在拖本窗口 → 用户接管, 不再覆盖(#7770)。
+    // 偏离>10px 或 ImGui 正在拖本窗口 → 用户接管, 不再覆盖。
     {
         ImGuiWindow* wizW = ImGui::GetCurrentWindow();
         if (g_wizSerial != s_wizPrevActiveFrame) {  // 新开向导 → 重置跟随
@@ -952,7 +943,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     }
 
     if (g_wizardPage == 0) {
-        // ---- 用户协议页(#7849): 完整 LICENSE 全文, 带滚动条的只读文本框 ----
+        // ---- 用户协议页: 完整 LICENSE 全文, 带滚动条的只读文本框 ----
         ImGui::TextUnformatted(L.licTitle);
         ImGui::Separator();
         float btnH = st.FramePadding.y * 2.0f + fontH;
@@ -960,7 +951,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         // BeginChild(名, 尺寸, ImGuiChildFlags_Borders); 1.90 老式第三参
         // bool border 已废除)。child 内 TextWrapPos 自适应换行; 全文数百行
         // 在框内滚动阅读, 不再撑高窗口。
-        // 高度自适应窗口(#7849): 窗口高度由各页最大值决定(选项页含关联
+        // 高度自适应窗口: 窗口高度由各页最大值决定(选项页含关联
         // 区块最高), 协议页 child 填满【标题下方→按钮行上方】的全部剩余
         // 空间 → 无空白, 文本框随窗口大小自适应; 极端矮窗下限 dpii(100)。
         float availH2 = ImGui::GetContentRegionAvail().y;
@@ -976,7 +967,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             ImGui::PopTextWrapPos();
         }
         ImGui::EndChild();
-        // 按钮行(#7778): 弹性推底 + 右对齐 [退出|同意并继续]
+        // 按钮行: 弹性推底 + 右对齐 [退出|同意并继续]
         float wExit = ImGui::CalcTextSize(L.licDecline).x + st.FramePadding.x * 2.0f;
         float wAgree = ImGui::CalcTextSize(L.licAgree).x + st.FramePadding.x * 2.0f;
         float minBtn = dpii(110);
@@ -992,16 +983,16 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             g_wizardPage = 1;  // 同意 → 选项页
         }
     } else if (g_wizardPage == 1) {
-        // ---- 选项页(#7766: 纯流式, 控件全部左对齐) ----
+        // ---- 选项页(纯流式, 控件全部左对齐) ----
         ImGui::Checkbox(L.optCache, &g_opts.cache);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optCacheTip);
         ImGui::Checkbox(L.optAssoc, &g_opts.assoc);
         ImGui::Checkbox(L.optDesktop, &g_opts.desktop);
-        // #1954: 缩略图总开关(风主: 单开关, 不做按格式选择)
+        // 缩略图总开关(单开关, 不做按格式选择)
         ImGui::Checkbox(L.optThumbExt, &g_opts.thumbExt);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optThumbExtTip);
 
-        // ---- 安装目录(#7795): 输入框 + 浏览按钮 ----
+        // ---- 安装目录: 输入框 + 浏览按钮 ----
         ImGui::Separator();
         ImGui::TextUnformatted(L.optDir);
         {
@@ -1067,7 +1058,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             g_opts.customDir = s_dirBuf;
         }
 
-        // ---- 文件关联: 复用设置窗口关联区块(#7771) ----
+        // ---- 文件关联: 复用设置窗口关联区块 ----
         // renderFileAssociationSection 首行是 SameLine(0,20) 的"自动"checkbox,
         // 需要一个前驱标题行(与设置窗口"文件关联"标题同构) → 对齐一致。
         if (g_opts.assoc) {
@@ -1076,7 +1067,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             renderFileAssociationSection(nullptr);  // configDirty=nullptr
         }
 
-        // 底部按钮(#7778): 弹性推底 + 右对齐 [取消|安装], 文本自适应宽
+        // 底部按钮: 弹性推底 + 右对齐 [取消|安装], 文本自适应宽
         float btnH = st.FramePadding.y * 2.0f + fontH;
         float wCancel = (std::max)(ImGui::CalcTextSize(L.btnCancel).x +
                                        st.FramePadding.x * 2.0f, (float)dpii(110));
@@ -1115,10 +1106,10 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         ImGui::Dummy(ImVec2(0, dpii(10)));
         ImGui::ProgressBar(p, ImVec2(-1, dpii(18)), "");  // -1=占满内容宽
         if (!step.empty())
-            ImGui::TextDisabled("%s", _(step.c_str()));  // 显示时按当前语言翻译(#7785)
+            ImGui::TextDisabled("%s", _(step.c_str()));  // 显示时按当前语言翻译
     } else {
-        // ---- 完成(#7768: "退出"按钮退出程序) ----
-        // 标题+描述合并一行(#7780): "安装完成！ 已成功安装到你的计算机。"
+        // ---- 完成("退出"按钮退出程序) ----
+        // 标题+描述合并一行: "安装完成！ 已成功安装到你的计算机。"
         float availH = ImGui::GetContentRegionAvail().y;
         const char* t = g_inst.ok ? L.done : L.failed;
         const char* desc = (!g_inst.ok && !g_inst.error.empty())
@@ -1137,18 +1128,18 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(line.c_str());
         ImGui::PopTextWrapPos();
-        // 按钮行(#7778): 弹性推底 + 底部居中 [退出]
+        // 按钮行: 弹性推底 + 底部居中 [退出]
         float wExit = (std::max)(ImGui::CalcTextSize(L.btnExit).x +
                                      st.FramePadding.x * 2.0f, (float)dpii(140));
         wizardBottomButtons(btnH, wExit);
         if (ImGui::Button(L.btnExit, ImVec2(wExit, btnH))) {
-            g_viewer.shouldExit = true;  // 退出整个程序(#7768)
+            g_viewer.shouldExit = true;  // 退出整个程序
         }
     }
 
-    ImGui::End();   // 安装##selfinst 窗口结束(#7770: 缺失导致 imgui Missing End)
+    ImGui::End();   // 安装##selfinst 窗口结束(防 imgui Missing End)
 
-    // #7769 诊断探针(--debug 日志驱动验证, 不用截图): 每秒输出一次
+    // 诊断探针(--debug 日志驱动验证): 每秒输出一次
     // 窗口矩形/内容高度/滚动溢出量 → 窗口自适应正确 = scroll<=0 且窗口内。
     {
         static double s_lastLog = -1.0;
@@ -1190,9 +1181,9 @@ extern "C" void selfInstWizardHook() {
 // platform_win32.cpp updateWindowHitRegion 桥接: 返回"安装"入口文字的
 // 屏幕矩形(并入 SetWindowRgn 命中区域 — DComp 窗口区域同时裁剪渲染,
 // 不并入则文字区域鼠标穿透不可点)。无内容时返回 false。
-// (#7766/#7767: 向导窗口"###SelfInstWizard"是标准 ImGui 顶层窗口,
-//  已由 platform_win32.cpp:473 "插件UI窗口"循环自动并入命中区域、
-//  input_handler.cpp:2842 同款豁免图片拖拽 — 此处不再返回全屏矩形,
+// 向导窗口"###SelfInstWizard"是标准 ImGui 顶层窗口,
+//  已由 platform_win32.cpp "插件UI窗口"循环自动并入命中区域、
+//  input_handler.cpp 同款豁免图片拖拽 — 此处不返回全屏矩形,
 //  保证窗口之外的鼠标事件照常穿透到桌面!)
 extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph) {
     if (!g_installerMode) return false;

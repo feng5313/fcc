@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// particle_registry.h — #1815 粒子动态变体注册表(主线程/任意线程安全)
+// particle_registry.h — 粒子动态变体注册表(主线程/任意线程安全)
 //
 // 职责:
 //   1. 变体元信息(名字 cn/en + id)注册: 内置槽位覆盖(如纸片10槽) +
@@ -26,8 +26,8 @@
 
 #include <nlohmann/json.hpp>  // nlohmann::json 是 using 别名(不可前向声明)
 
-#include "particle_system.h"      // #1873R3: TypeParams/ParticleType/kMaxVariantsPerType
-#include "particle_textures.h"    // #1873R3: TEX_SLOT_CAPACITY(槽段分配器) — 链式无环
+#include "particle_system.h"      // TypeParams/ParticleType/kMaxVariantsPerType
+#include "particle_textures.h"    // TEX_SLOT_CAPACITY(槽段分配器) — 链式无环
 
 namespace particles {
 
@@ -35,7 +35,7 @@ namespace particles {
 //   shape: [mode, aspect, scale, bend]   — VS 外形(形状模式/纵横比/缩放/弯曲)
 //   fallA: [flutterMul, tumbleMul, yawSpin, swayAmp]  — CS 翻滚/摆动
 //   fallB: [swayHz, glide, dragMul, massMul]          — CS 滑翔/阻力/质量
-//   user:  [#1822 lua 自由通道] — 语义完全由 lua 注入的 shader 代码定义
+//   user:  [lua 自由通道] — 语义完全由 lua 注入的 shader 代码定义
 //          (如报纸折角驱动/姿态锁定系数); 本体 VS/CS 内置逻辑零消费,
 //          lua 低频 set_params 更新 → SSBO → GPU 每帧读取
 struct VariantParams {
@@ -52,25 +52,25 @@ struct VariantMeta {
     std::string id;            // 唯一 id(lua 脚本用)
     std::string cn, en;        // 名字(i18n key = cn, en 为英文翻译)
     VariantParams params;
-    // #1873(风主#8766): 推荐最大粒子数(变体切换时应用为粒数滑条值; -1=未声明) —
+    // 推荐最大粒子数(变体切换时应用为粒数滑条值; -1=未声明) —
     // 多物种类型按物种设置合适粒数(如掠食鱼1-3/群游小鱼18), register_variant
     // {count=N} 提交; 随机模式的每变体硬上限由扩展注入shader实现(cs_variant_pick)
     int count = -1;
-    // #1873(风主13:52): 变体尺寸默认值/滑条上限(-1=未声明) — register_variant
+    // 变体尺寸默认值/滑条上限(-1=未声明) — register_variant
     // {size=D, sizeMax=M}; 变体切换应用默认值, 面板大小滑条按变体取上限
     // (巨鱼默认3上限30 / 小鱼上限100)
     float sizeDefault = -1.0f;
     float sizeMax = -1.0f;
 };
 
-// #1873R3: 动态类型默认参数快照(注册时从 defaultsFrom 克隆; UI/rpc 查询用)
+// 动态类型默认参数快照(注册时从 defaultsFrom 克隆; UI/rpc 查询用)
 struct TypeDefaults {
     TypeParams params;
     float mass = 1.0f;
     float vfx[6] = {0.7f, 0.6f, 0.5f, 0.6f, 0.0f, 0.0f};  // a..f
 };
 
-// #1873: 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
+// 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
 // 任何 register_type/set_panel_params 注册的类型可声明专属参数控件;
 // 面板按声明通用渲染(标签/绑定通道/范围/格式/提示), 核心零类型特判。
 struct TypePanelParam {
@@ -79,12 +79,12 @@ struct TypePanelParam {
     float minV = 0.0f, maxV = 1.0f;
     std::string fmt = "%.3f";
     std::string tip;     // 悬停提示(i18n key, 可空)
-    // #1873(风主#8766): 声明默认值 — applyTypeDefaults应用为面板成员初值
+    // 声明默认值 — applyTypeDefaults应用为面板成员初值
     // (选类型/恢复默认时生效; NAN=未声明, 沿用defaultsFrom克隆值)
     float defV = std::numeric_limits<float>::quiet_NaN();
 };
 
-// #1873R3: 动态类型元信息 — register_type API 注册(数据驱动, 零硬编码)
+// 动态类型元信息 — register_type API 注册(数据驱动, 零硬编码)
 struct TypeMeta {
     std::string name;          // 类型名(UI/i18n)
     int texBase = -1;          // 贴图槽段基址(分配器分配)
@@ -92,39 +92,39 @@ struct TypeMeta {
     int behavior = -1;         // 行为域别名(内置类型id; uBehaviorAlias单源)
     int defaultsFrom = -1;     // 默认参数克隆源(内置类型id)
     TypeDefaults defaults;
-    // #1873(风主14:16): 类别默认发射位置(register_type emit_mode; -1=未声明
+    // 类别默认发射位置(register_type emit_mode; -1=未声明
     // →公共默认0) — applyTypeDefaults应用于动态类型(鱼缸=5全屏路由FS)
     int emitModeDefault = -1;
-    // #1873会话21(#8774): 类别默认最大粒子数(count; -1=未声明→面板公共默认
+    // 类别默认最大粒子数(count; -1=未声明→面板公共默认
     // 100/rpcMakeEmitter 800) — applyTypeDefaults应用于粒数滑条初值,
     // rpcMakeEmitter应用于maxParticles(json显式maxParticles仍获胜)
     int countDefault = -1;
-    // #1873会话21(#8774"光照俯仰/水平默认90"): 类别默认光照角(light_roll/
+    // 类别默认光照角(light_roll/
     // light_pitch, 度0..360; -1=未声明→面板公共默认90/0) — applyTypeDefaults
     // 应用于光照滑条初值, rpcMakeEmitter应用于EmitterConfig
     float lightRollDefault = -1.0f;
     float lightPitchDefault = -1.0f;
-    // #8865(风主"所有参数默认值都应可API修改"): 类别通用参数默认值
+    // 类别通用参数默认值
     // (register_type defaults={字段=值}, 任意子集) — applyTypeDefaults应用于
     // 面板滑条初值+恢复默认, rpcMakeEmitter应用于EmitterConfig(json显式
     // 字段仍获胜)。字段表见 applyDefDefault/applyDefDefaultCfg 两端同名映射。
     std::map<std::string, float> defDefaults;
-    // #1964: 切出全屏(发射位置5→非5)时的参数声明表 — 字段名与emitters.update
+    // 切出全屏(发射位置5→非5)时的参数声明表 — 字段名与emitters.update
     // 的EmitterConfig命名同源(lightDirStr/envAmbientCoef/sizeOverride/...);
     // 面板切换处理将声明值写入面板状态变量与重建后emitter。空表=未声明零变化。
     std::map<std::string, float> fsExitDefaults;
-    // #1970: 切入全屏(发射位置非5→5)时的参数声明表 — 与fsExitDefaults完全
+    // 切入全屏(发射位置非5→5)时的参数声明表 — 与fsExitDefaults完全
     // 对称(字段命名同源); 面板切换处理将声明值写入面板状态变量与重建后
-    // emitter(后写获胜, 可覆盖#8597光照置1钦定)。空表=未声明零变化。
+    // emitter(后写获胜, 可覆盖光照置1默认)。空表=未声明零变化。
     std::map<std::string, float> fsEnterDefaults;
-    std::vector<TypePanelParam> panel;  // #1873: 面板参数声明(可空=无专属滑条)
+    std::vector<TypePanelParam> panel;  // 面板参数声明(可空=无专属滑条)
 };
 
 class ParticleRegistry {
 public:
     static ParticleRegistry& instance();
 
-    // ---- #1873R3 动态类型注册(线程安全; 数据驱动) ----
+    // ---- 动态类型注册(线程安全; 数据驱动) ----
     // name: 类型名(中文, i18n key)  behavior: 行为域别名(内置0-16, -1=自身语义)
     // variants: 变体域容量(1..kMaxVariantsPerType, 槽段自动分配)
     // defaultsFrom: 默认参数克隆源(内置类型id, -1=通用默认)
@@ -135,21 +135,21 @@ public:
     bool unregisterType(int type);
     // 查询: 动态类型元信息(未注册返回nullptr; 内置类型返回nullptr)
     const TypeMeta* getTypeMeta(int type) const;
-    // #1873R8(风主#8774): 按名字查动态类型id — sidecar槽位按名持久化/
+    // 按名字查动态类型id — sidecar槽位按名持久化/
     // 解析(selectedTypeName), 与会话注册序解耦; 未找到返回-1
     int typeByName(const std::string& name) const;
     // 行为域别名(shader uBehaviorAlias 单源; 未注册=type 自身)
     int behaviorOf(int type) const;
-    // #1873R3: 变体域结构上限(数据驱动) — 动态类型=TypeMeta.varCapacity;
+    // 变体域结构上限(数据驱动) — 动态类型=TypeMeta.varCapacity;
     // 内置类型=16(变体0..15, 其中10..15经variantAtlasSlot映射动态域槽)。
     // rpc校验(emitter textureIndex/set_pixels/set_texture_fbx/slot_info/
     // set_mesh/set_mesh_fbx/select_variant)与mesh库构建统一查此表,
-    // 零硬编码数量限制(风主#8699/#8700)
+    // 零硬编码数量限制
     int variantCapacityOf(int type) const;
     // 全部动态类型id列表(UI 类型按钮/info rpc)
     std::vector<int> dynamicTypes() const;
 
-    // ---- #1873: 面板参数声明(通用API; register_type panel字段或
+    // ---- 面板参数声明(通用API; register_type panel字段或
     // set_panel_params op 提交; 面板通用渲染, 未声明=空) ----
     void setPanelParams(int type, const std::vector<TypePanelParam>& pp);
     const std::vector<TypePanelParam>& panelParamsOf(int type) const;
@@ -165,36 +165,36 @@ public:
     // 返回变体总数; names[i] 为第 i 个变体(0基)的中文名(i18n key)
     int getVariantNames(int type, std::vector<std::string>& names) const;
 
-    // #1873(风主#8766): 变体推荐最大粒子数(变体切换应用为粒数滑条; -1=未声明)
+    // 变体推荐最大粒子数(变体切换应用为粒数滑条; -1=未声明)
     int variantRecommendedCount(int type, int variantIdx) const;
     void setVariantRecommendedCount(int type, int variantIdx, int count);
 
-    // #1873(风主13:52): 变体尺寸默认/滑条上限(变体切换应用默认; 面板大小
+    // 变体尺寸默认/滑条上限(变体切换应用默认; 面板大小
     // 滑条按变体取上限; -1=未声明)。register_variant {size=D, sizeMax=M}
     float variantSizeDefault(int type, int variantIdx) const;
     float variantSizeMax(int type, int variantIdx) const;
     void setVariantSizeRange(int type, int variantIdx,
                              float sizeDefault, float sizeMax);
 
-    // #1873(#8767"大小参数调节无效"): 动态类型默认size覆盖 — 覆盖
+    // 动态类型默认size覆盖 — 覆盖
     // defaultsFrom克隆的 TypeDefaults.params.sizeBase。三源同源一致:
     //   面板"大小"滑条初值(applyTypeDefaults paramSize_) +
     //   rpcMakeEmitter cfg.sizeOverride + 变体切换默认。
     // 仅动态类型有效(sizeBase>0 才接受); 返回false=类型不存在/非法值。
     bool setDefaultSizeBase(int type, float sizeBase);
 
-    // #1873(风主14:16): 类别默认发射位置(applyTypeDefaults应用; 鱼缸=5全屏)
+    // 类别默认发射位置(applyTypeDefaults应用; 鱼缸=5全屏)
     bool setEmitModeDefault(int type, int emitMode);
 
-    // #1873会话21(#8774): 类别默认最大粒子数/光照角 — register_type count/
+    // 类别默认最大粒子数/光照角 — register_type count/
     // light_roll/light_pitch 提交; count<=0或角度域外拒绝(false)
     bool setCountDefault(int type, int count);
     bool setLightDefaults(int type, float rollDeg, float pitchDeg);
-    // #8865: 类别通用参数默认值合并(register_type defaults={字段=值})
+    // 类别通用参数默认值合并(register_type defaults={字段=值})
     bool setDefDefaults(int type, const std::map<std::string, float>& kv);
-    // #1964: 切出全屏参数声明表合并(register_type fsExitDefaults={字段=值})
+    // 切出全屏参数声明表合并(register_type fsExitDefaults={字段=值})
     bool setFsExitDefaults(int type, const std::map<std::string, float>& kv);
-    // #1970: 切入全屏参数声明表合并(register_type fsEnterDefaults={字段=值})
+    // 切入全屏参数声明表合并(register_type fsEnterDefaults={字段=值})
     bool setFsEnterDefaults(int type, const std::map<std::string, float>& kv);
 
     // 参数存取
@@ -203,7 +203,7 @@ public:
     // type 全部变体参数快照(GL 上传用, 主线程/owner线程; 容量=kMaxVariantsPerType)
     void snapshotParams(int type, VariantParams out[kMaxVariantsPerType]) const;
 
-    // 内置纸片10变体默认参数(=旧硬编码观感, 零回归基准)
+    // 内置纸片10变体默认参数(内置观感基准, 零回归)
     void initBuiltinPaperDefaults();
 
     bool hasCustomVariants(int type) const;
@@ -219,7 +219,7 @@ private:
     // [type][variantIdx] → 元信息; variantIdx = slot - typeTexBase(type)
     std::map<int, std::vector<VariantMeta>> variants_;
     std::map<int, std::vector<VariantParams>> params_;
-    // #1873R3: 动态类型表(id ≥ ParticleType::Count) + 贴图槽段占用
+    // 动态类型表(id ≥ ParticleType::Count) + 贴图槽段占用
     std::map<int, TypeMeta> types_;
     bool slotUsed_[TEX_SLOT_CAPACITY] = {};  // 动态域[TEX_DYN_BASE, capacity)
     int firstFreeType_ = (int)ParticleType::Count;

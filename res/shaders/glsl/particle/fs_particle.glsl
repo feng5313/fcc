@@ -7,17 +7,17 @@ in float vSplash;
 flat in uint vType;
 flat in int vAtlasColor;
 flat in float vBillRs;
-uniform sampler2DArray uTextureAtlas;  // #1873(风主#8718): 分页atlas(层=页)
-uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // #1873R3: 512槽位
-// #1873(风主#8718): 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
+uniform sampler2DArray uTextureAtlas;  // 分页atlas(层=页)
+uniform vec4 uAtlasUVs[512]; uniform int uAtlasCount;  // 512槽位
+// 槽→页号 — SSBO(uniform数组512int打爆常量寄存器C6020)
 layout(std430, binding = 14) readonly buffer AtlasPagesSSBO { int uAtlasPages[]; };
 uniform float uTime;
-uniform vec4 uTypeVfx[64]; // per-type A/B/C (含type16昆虫; #1873R3: [64]动态类型)
+uniform vec4 uTypeVfx[64]; // per-type A/B/C (含type16昆虫; [64]动态类型)
 // per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
 uniform vec4 uTypeLight[64];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 uniform vec4 uTypeAniso[64];    // [anisoR, anisoG, anisoB, anisoStrength]
 uniform vec4 uTypeNormalWind[64]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
-// #1873R3: 每类型贴图基址(变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
+// 每类型贴图基址(变体号= vTexIdx - uTexBase[type]; 零槽位硬编码)
 uniform int uTexBase[64];
 uniform vec2 uEnvWind; // 环境风向量 (风力滑条×风向), 火焰顺风歪斜
 uniform vec3 uLtGlow;  // 闪电光晕色 (fl.html glowColor)
@@ -56,8 +56,8 @@ float atmosCoverage(uint pType){
     return m;
   }
   // obstacle: 雪/雨/雹/电/云雾/烟花
-  // #1699R6h9c: 移除6u — type6已从Snow换鱼群, 鱼只受水面线框mask限制(鱼不走
-  // billboard路径, 此条目为死代码防御: 防未来billboard鱼被柔体mask错误裁切)
+  // type6(鱼群)不在obstacle列表 — 鱼只受水面线框mask限制(鱼不走
+  // billboard路径, 此条目为防御: 防未来billboard鱼被柔体mask错误裁切)
   if(pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
   return 1.0 - m;
 }
@@ -67,7 +67,7 @@ vec4 sampleAtlas(vec2 uv){
     if(vTexIdx>=0 && vTexIdx<uAtlasCount){
         vec4 a=uAtlasUVs[vTexIdx];
         uv=mix(a.xy,a.zw,uv);
-        // #1873(风主#8718): 分页atlas — 层=槽位页号(单页=层0兼容)
+        // 分页atlas — 层=槽位页号(单页=层0兼容)
         return texture(uTextureAtlas,vec3(uv,float(uAtlasPages[vTexIdx])));
     }
     return vec4(1.0);
@@ -91,8 +91,7 @@ vec3 applyUserColor(vec3 baseCol){
     return mix(baseCol, tintCol() * (0.40 + 0.90 * lum), 0.90);
 }
 
-// 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (#1797 与cs/vs/fs_mesh同源统一;
-// 本文件fbm3历史版=旋转偏移变体 → 调用点已改用fbm3Rot, 语义不变)
+// 3D噪声公共库: hash33/perlin3D/fbm3/fbm3Rot (与cs/vs/fs_mesh同源统一)
 #include "glsl/common/noise.glsl"
 // 近似 curl / 域扭曲 (Niagara Fluids 风格涡度扰动)
 vec3 domainWarp(vec3 p, float str){
@@ -247,8 +246,8 @@ void renderRain(inout vec3 rgb, inout float alpha){
 }
 
 // ---- 雪晶: 10种程序化风格 (真实4/卡通3/玄幻3) 纯SDF ----
-// (#1797 snowFold60/snowHexR/snowSoft/snowSeg/snowDendriteArms 与fs_particle_mesh
-//  两处完整重复 → 统一 glsl/common/snow.glsl)
+// (snowFold60/snowHexR/snowSoft/snowSeg/snowDendriteArms 统一自
+//  glsl/common/snow.glsl)
 #include "glsl/common/snow.glsl"
 
 void renderSnowFlake(inout vec3 rgb, inout float alpha){
@@ -257,7 +256,7 @@ void renderSnowFlake(inout vec3 rgb, inout float alpha){
     float r = length(p);
     if(r > 1.05){ alpha=0.0; return; }
     float ang = atan(p.y, p.x) + uTime*(0.15+2.8*vc);
-    int sv = clamp(vTexIdx - uTexBase[6], 0, 9);   // #1873R3: 槽位查表(旧硬编码62)
+    int sv = clamp(vTexIdx - uTexBase[6], 0, 9);   // 槽位查表
     float dens = 0.0;
     vec3 col = vec3(0.97,0.98,0.99);
     float a6 = snowFold60(ang);
@@ -523,21 +522,21 @@ void renderLightning(inout vec3 rgb, inout float alpha){
 }
 
 // ---- 火焰: 2D 泪滴火舌 (风偏在 VS 顶点剪切; FS 只画直立 UV, 禁空画布逆剪切) ----
-// #1675: 火焰强度(vfxA)=0 → 几乎无火; sv4烛火/sv5喷枪/sv8喷射火舌特化形态
+// 火焰强度(vfxA)=0 → 几乎无火; sv4烛火/sv5喷枪/sv8喷射火舌特化形态
 void renderFire(inout vec3 rgb, inout float alpha){
     vec2 q = vUV * 2.0 - 1.0;
     if(vFlipScale<0.0) q.x = -q.x;
-    int sv = clamp(vTexIdx - uTexBase[10], 0, 9);  // #1873R3: 槽位查表(旧硬编码102)
+    int sv = clamp(vTexIdx - uTexBase[10], 0, 9);  // 槽位查表
     float vfxA = clamp(uTypeVfx[10].x, 0.0, 1.5);
     float fA = clamp(vfxA / 0.9, 0.0, 1.67);          // 1=默认(0.9)
     // 强度→火体存在度: 0=几乎无火(残余0.10), 0.3=约六成, 默认=满
     float stren = 0.10 + 0.90 * pow(smoothstep(0.0, 0.3, vfxA), 1.6);
     float fInt = 0.65 + 0.90 * vfxA;
     float fTurb = 0.45 + 1.20 * uTypeVfx[10].y;
-    // #7917: 热度滑块全区间有效 — fHeat不与饱和常数相加, 改映射到温度因子区间
-    // (旧 0.55+0.90*z 在默认0.75即1.225, temp早已clamp 0.92 → 上半程滑块无效)
+    // 热度滑块全区间有效 — fHeat映射到温度因子区间
+    // (0.40~1.00 全程未饱和, 相加式在默认0.75即饱和使上半程滑块无效)
     float fHeat = 0.40 + 0.60 * uTypeVfx[10].z;   // 0.40~1.00 全程未饱和
-    // sv8主体形态噪声略压 (平直射流); 湍流滑条仍全幅驱动尖端摆动/闪烁 (#7945)
+    // sv8主体形态噪声略压 (平直射流); 湍流滑条仍全幅驱动尖端摆动/闪烁
     float fTurbBody = (sv==8) ? fTurb * 0.70 : fTurb;
     float tAnim = uTime * (1.6 + 0.9*fTurb) + vSeed * 0.01;
     float fat=1.0, tip=0.12, lean=0.0, lobes=1.0, baseW=1.0;
@@ -545,13 +544,13 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==1){ fat=0.42; tip=0.06; lean=0.08; }
     else if(sv==2){ fat=0.95; tip=0.14; baseW=1.1; }
     else if(sv==3){ fat=1.85; tip=0.22; lobes=2.2; }
-    else if(sv==4){ fat=0.78; tip=0.16; baseW=1.30; }   // #1675 烛火: 圆润泪滴(带焰层厚度)
-    else if(sv==5){ fat=0.95; tip=0.18; baseW=1.25; }   // #1675 喷枪: 锥形(带焰层厚度)
+    else if(sv==4){ fat=0.78; tip=0.16; baseW=1.30; }   // 烛火: 圆润泪滴(带焰层厚度)
+    else if(sv==5){ fat=0.95; tip=0.18; baseW=1.25; }   // 喷枪: 锥形(带焰层厚度)
     else if(sv==6){ fat=0.70; tip=0.10; }
     else if(sv==7){ fat=1.40; tip=0.35; baseW=1.5; }
-    else if(sv==8){ fat=0.45; tip=0.05; baseW=1.05; lean=0.02; } // #1675 喷射火舌: 细长平直
+    else if(sv==8){ fat=0.45; tip=0.05; baseW=1.05; lean=0.02; } // 喷射火舌: 细长平直
     else { fat=2.10; tip=0.28; baseW=1.8; lobes=2.5; }
-    // sv4烛火: 摆动再压; sv5/8 主体稳 — 尖端风力/风力湍流全在 VS (#7947)
+    // sv4烛火: 摆动再压; sv5/8 主体稳 — 尖端风力/风力湍流全在 VS
     float swayMul = (sv==4) ? 0.12 : (sv==5 || sv==8) ? 0.22 : 1.0;
     float tFlick = uTime * (0.5 + 0.8 * fTurb) + vSeed * 0.01;
 
@@ -560,13 +559,13 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float yRoot = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
     float nW = perlin3D(vec3(q.x*2.2, q.y*1.4 - tFlick, vSeed*0.01));
     float nW2 = perlin3D(vec3(q.x*3.1+4.0, q.y*2.0 - tFlick*1.3, vSeed*0.02));
-    // #7939: sv4禁横向扰动 (撕双尖); #7945: sv5/8 仅尖端横向湍流 — 主体不歪、湍流滑条明显
+    // sv4禁横向扰动(撕双尖); sv5/8 仅尖端横向湍流 — 主体不歪、湍流滑条明显
     float fadeT = clamp(vLifeRatio / 0.25, 0.0, 1.0);
     bool candleFire = (sv==4);
     bool narrowFire = (sv==4 || sv==5); // 实心密度/禁圆UV裁切
     float swayFade = (candleFire && fadeT < 1.0) ? fadeT : 1.0;
     if(sv==5 || sv==8){
-        // #7947: 尖端风偏/风力湍流全在VS; FS禁用火焰湍流冒充风力湍流乱摆
+        // 尖端风偏/风力湍流全在VS; FS禁用火焰湍流冒充风力湍流乱摆
         q.y += nW2 * 0.015 * fTurb * swayMul; // 仅纵向微颤(火焰自身形态), 禁横向
     } else if(!candleFire){
         q.x += nW * (0.10 + 0.12*fTurbBody) * (0.4+0.6*yRoot) * swayMul * swayFade;
@@ -575,7 +574,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
         q.y += nW2 * 0.02 * fTurb * swayMul * swayFade; // 烛火仅纵向微颤
     }
 
-    // vFire底部无圆形边界 (#1666): 底宽封顶0.96(禁超UV外缘→圆形裁切线), 底部向内收窄,
+    // vFire底部无圆形边界: 底宽封顶0.96(禁超UV外缘→圆形裁切线), 底部向内收窄,
     // 裂瓣全高作用抵消平底感; 篝火/野火/余烬/地火丛(0/3/7/9)裂瓣加强+种差微倾
     float botTaper = mix(0.78, 1.0, smoothstep(-1.0, -0.35, q.y)); // 底部内收22%
     // 强度低→火体整体收窄 (仅剩豆大残焰)
@@ -595,7 +594,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
     if(sv==5)  halfW = mix(0.75, 0.16, pow(yN, 0.85)) * botTaper;
     if(sv==8)  halfW = mix(0.42, 0.06, pow(yN, 0.80)) * botTaper;
     float xd = abs(q.x) / max(halfW, 1e-3);
-    // #7917: sv4边缘软化 — 截止带1.05→1.30 (窄焰体禁硬截止, 噪声扰动下硬缘=撕缺口)
+    // sv4边缘软化 — 截止带1.30 (窄焰体禁硬截止, 噪声扰动下硬缘=撕缺口)
     float bodyCut = (sv==4) ? 1.30 : 1.05;
     float body = 1.0 - smoothstep(0.55, bodyCut, xd);
     body *= smoothstep(-1.05, -0.55, q.y);
@@ -607,7 +606,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float n2 = perlin3D(vec3(q.x*3.5, q.y*2.5 - tFlick*2.2, 9.0))*0.5+0.5;
     float gas;
     if(narrowFire){
-        // #7939: 完全实心 — 密度镂空是双尖/分裂根因 (纹理改在颜色阶段做)
+        // 完全实心 — 密度镂空致双尖/分裂 (纹理改在颜色阶段做)
         gas = 1.0;
     } else {
         gas = mix(0.08, 1.15, pow(smoothstep(0.20, 0.72, n), 1.25)) * mix(0.50, 1.15, n2);
@@ -615,9 +614,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
         if(sv==8) gas = mix(0.35, 1.2, smoothstep(0.25, 0.65, n));
     }
     float dens = body * gas;
-    // #1675: 火焰强度→密度乘子 (0=几乎无火)
+    // 火焰强度→密度乘子 (0=几乎无火)
     dens *= stren;
-    // UV 圆角淡出 — #7939: sv4/sv5禁圆形裁切 (尖端窄时圆mask先切两侧→双尖)
+    // UV 圆角淡出 — sv4/sv5禁圆形裁切 (尖端窄时圆mask先切两侧→双尖)
     // 轮廓已由 body+tip 收口; 底部圆裁切由 botTaper/body 承担
     if(!narrowFire){
         vec2 uvEdge = vUV * 2.0 - 1.0;
@@ -626,7 +625,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
     }
     // 寿命后 1/4 淡出
     if(narrowFire){
-        // #7939: 仅尖端→根部收缩 — 禁 fadeT 全幅透明化(镂空放大=左右分裂)
+        // 仅尖端→根部收缩 — 禁 fadeT 全幅透明化(镂空放大=左右分裂)
         dens *= 1.0 - smoothstep(fadeT, fadeT + 0.08, yN);
         dens *= mix(0.35, 1.0, fadeT); // 整体渐暗但保持连通
     } else {
@@ -634,8 +633,8 @@ void renderFire(inout vec3 rgb, inout float alpha){
     }
     dens = max(dens, 0.0);
 
-    // === #1675: 焰层分离 — 内焰最亮 / 外焰较暗 / 焰心暗核 (根部, 仅颜色+温度) ===
-    // #7939: 暗核限根部水滴域; 禁偏移亮环/禁dens凹坑/禁圆形UV → 不可劈裂
+    // === 焰层分离 — 内焰最亮 / 外焰较暗 / 焰心暗核 (根部, 仅颜色+温度) ===
+    // 暗核限根部水滴域; 禁偏移亮环/禁dens凹坑/禁圆形UV → 不可劈裂
     float outerMix = clamp((xd - 0.55) / 0.45, 0.0, 1.0);
     float coreMix = 0.0;
     if(narrowFire){
@@ -647,7 +646,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
     }
     float tempShift = 0.0;
     if(narrowFire){
-        // #7939: 仅根部暗核(coreMix²)+外缘降温 — 禁innerWarm(xd=0冷谷=尖端双尖)
+        // 仅根部暗核(coreMix²)+外缘降温 — 禁innerWarm(xd=0冷谷=尖端双尖)
         tempShift = -0.32 * coreMix * coreMix - 0.18 * outerMix;
         dens *= mix(1.0, 0.78, outerMix);
         dens *= mix(1.0, 0.85, clamp((xd - 0.90) / 0.10, 0.0, 1.0));
@@ -656,27 +655,27 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float axis = exp(-(xd*xd)*1.8);
     float temp = clamp((0.10+dens*0.85)*(0.50+0.55*(-q.y+0.1)+0.30*axis)*fHeat, 0.0, 0.92);
     if(sv==4){
-        // #1675 烛火温度场: 峰值在中下芯部 (q.y≈-0.15); 移除轴心加温项(轴心升温会抵消焰心暗核)
+        // 烛火温度场: 峰值在中下芯部 (q.y≈-0.15); 无轴心加温项(轴心升温会抵消焰心暗核)
         temp = clamp((0.12+dens*0.88)*(0.42+0.75*(1.0-abs(q.y+0.15)))*fHeat, 0.0, 0.92);
     }
     temp = clamp(temp + tempShift, 0.0, 0.95);
     vec3 bb = blackbodyApprox(temp);
     if(sv==4){
-        // #1675 烛火: 内焰最亮(亮黄) / 外焰较暗(橙) / 焰心最暗(暗红芯)
-        // #7917: 高温色增黄饱和 (旧(1.0,0.94,0.70)发白) — 烛焰黄 (1.0,0.78,0.24)
+        // 烛火: 内焰最亮(亮黄) / 外焰较暗(橙) / 焰心最暗(暗红芯)
+        // 高温色增黄饱和 — 烛焰黄 (1.0,0.78,0.24)
         bb = mix(mix(vec3(0.55,0.14,0.01), vec3(1.0,0.72,0.22), temp),
                  vec3(1.0,0.78,0.24), smoothstep(0.40, 0.85, temp));
-        // 焰心暗核 (#7935芯色 + #7938轴心单核; 淡出时coreMix已×fadeT²早收敛)
+        // 焰心暗核 (淡出时coreMix已×fadeT²早收敛)
         bb = mix(bb, vec3(0.85,0.45,0.10), coreMix * 0.58);
         // 外焰压暗 (较内焰暗)
         bb = mix(bb, bb * 0.62, outerMix * 0.75);
     }
     else if(sv==5){
-        // #1675 喷枪火焰: 内焰最亮(亮蓝) / 外焰较暗(中蓝) / 焰心最暗(深蓝暗核)
-        // #7917: 高温色增蓝饱和 (旧(0.72,0.90,1.0)发白) — 射流亮蓝 (0.42,0.68,1.0)
+        // 喷枪火焰: 内焰最亮(亮蓝) / 外焰较暗(中蓝) / 焰心最暗(深蓝暗核)
+        // 高温色增蓝饱和 — 射流亮蓝 (0.42,0.68,1.0)
         bb = mix(mix(vec3(0.04,0.12,0.70), vec3(0.22,0.52,1.0), temp),
                  vec3(0.42,0.68,1.0), smoothstep(0.45, 0.90, temp));
-        // 焰心暗核 (#7935芯色 + #7938轴心单核; 淡出时coreMix已×fadeT²早收敛)
+        // 焰心暗核 (淡出时coreMix已×fadeT²早收敛)
         bb = mix(bb, vec3(0.16,0.34,0.78), coreMix * 0.58);
         // 外焰压暗 (较内焰暗)
         bb = mix(bb, bb * 0.62, outerMix * 0.75);
@@ -685,7 +684,7 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==7) bb=mix(vec3(0.45,0.10,0.02), vec3(1.0,0.40,0.06), temp);
 
     vec3 col = bb * (1.10 + 0.90*fInt);
-    // #1675: sv4/sv5 禁 col 硬clamp — 焰层渐变由bb温度场表达, clamp会压平成实心单色
+    // sv4/sv5 禁 col 硬clamp — 焰层渐变由bb温度场表达, clamp会压平成实心单色
     if(sv==8) col = min(col, vec3(1.10, 0.68, 0.22)); // 喷射火舌: 更高色温上限
     else if(sv==4) col *= 0.80 * mix(0.94, 1.0, n * 0.20); // 纹理只改色, 不动密度
     else if(sv==5) col *= 0.50 * mix(0.96, 1.0, n2 * 0.15);
@@ -702,7 +701,7 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
     if(vFlipScale<0.0) p.x = -p.x;
     if(vType==10u){ renderFire(rgb, alpha); return; }
 
-    // 蒸汽体积域 (v58: type12烟雾不走billboard, 无需分支)
+    // 蒸汽体积域 (type12烟雾不走billboard, 无需分支)
     vec3 scale = (vType==10u) ? vec3(1.55, 0.78, 1.55) :
                  vec3(1.05, 0.85, 1.05);
     if(vType==10u){
@@ -742,7 +741,7 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
         float shell = 1.0 - length(vec3(pos.x*scale.x, pos.y*scale.y, pos.z*scale.z));
         shell = clamp(shell, 0.0, 1.0);
         shell = shell*shell*(3.0-2.0*shell);
-        // 火: 不靠椭球 shell 剪影 (那是实心椭圆球的根因); 烟/汽仍用 shell
+        // 火: 不靠椭球 shell 剪影(会成实心椭圆球); 烟/汽仍用 shell
         if(vType!=10u && shell < 0.001){ pos.z -= stepLen; continue; }
 
         float dens = 0.0;
@@ -813,7 +812,7 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             emit = albedo * dens * 1.35;
             absorb = dens * mix(0.40, 0.90, uTypeVfx[11].y);
         } else {
-            // v58: 烟雾(type12)不走billboard路径(VS已剔除) — 此分支不可达, 保留壳防语法错误
+            // 烟雾(type12)不走billboard路径(VS已剔除) — 此分支不可达, 保留壳防语法错误
             dens = 0.0;
             emit = vec3(0.0);
             absorb = 0.0;
@@ -914,7 +913,7 @@ void main(){
         else if(vType==10u) renderFire(rgb, a);
         else volumetricRaymarch(rgb, a);
         a *= atmosW;
-        // #7917b: 火焰细分网格禁discard — alpha测试在三角形边界处产生选择性丢弃
+        // 火焰禁discard — alpha测试在三角形边界处产生选择性丢弃
         // (半透明边缘两侧插值差半像素→一侧discard一侧存活→行/列边界2px锯齿缝);
         // 预乘over下a=0像素rgb×a=0无贡献, discard纯浪费
         if(a < 0.004 && vType != 10u) discard;
@@ -937,7 +936,7 @@ void main(){
     vec3 col;
     if(vGlow>0.0){
         // 火星/萤火虫/烟花: 随机模型必须用贴图色, 禁止 vColor 染色成青蓝
-        // #1726d 流星(sv8)例外: VS已按粒子种子从合理色板随机取色(vColor),
+        // 流星(sv8)例外: VS已按粒子种子从合理色板随机取色(vColor),
         //   贴图仅提供alpha形状 — 用vColor实现流星颜色随机+年龄动态
         bool meteorSv8 = (vType==4u && vTexIdx==50);
         vec3 mcol = meteorSv8 ? vColor.rgb : tc.rgb;
@@ -949,12 +948,12 @@ void main(){
             // 自定义色: 形状=alpha, 颜色=用户色 (亮度随 alpha, 禁止满亮铺方块)
             col = tintCol();
             if(vTexIdx == 42){
-                // 星尘粒子: 颜色完全=昆虫自定义色, 不冲白不掺白 (风主指示)
+                // 星尘粒子: 颜色完全=昆虫自定义色, 不冲白不掺白
                 col = tintCol();
                 col *= (0.85 + vBlink * 0.15);
             } else if(vTexIdx == 165){
-                // #1699R5e: 主题色重建 — 亮度从贴图提取, 色相从tintCol(vColor hue)重建
-                // (旧版tc.rgb直出→hue染色无效→四变体尾迹全是同一橙红, 风主"没区别")
+                // 主题色重建 — 亮度从贴图提取, 色相从tintCol(vColor hue)重建
+                // (tc.rgb直出则hue染色无效, 四变体尾迹全同色)
                 // 白核→亮主题色(蓝焰=青白/金焰=亮金), 橙环→饱和主题色
                 col = tc.rgb * (0.88 + vBlink * 0.12);
                 col = mix(col, tintCol() * dot(tc.rgb, vec3(0.50)) * 1.8, 0.65);

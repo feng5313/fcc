@@ -1,5 +1,5 @@
 // ============================================================================
-// fcc_thumb_ext.cpp — Windows 资源管理器缩略图 Shell 扩展 (#1954)
+// fcc_thumb_ext.cpp — Windows 资源管理器缩略图 Shell 扩展
 // ============================================================================
 // FccThumb.dll: IThumbnailProvider COM 组件。轻量设计（运行于 explorer 进程）:
 //   1. 读 <dir>\.fcc_cache\<stem>.jpg|.avif（mtime >= 源文件，与 fcc 应用
@@ -10,7 +10,7 @@
 //      超时进程不杀（后台写完缓存, 用户 F5 后出图）
 //   3. WIC 解码 .jpg 系统必然可用; .avif 需 AV1 编解码器（--gen-thumb 恒补
 //      写 .jpg, 保证 explorer 侧稳定出图）
-// 注册: DllRegisterServer/DllUnregisterServer — HKLM 优先（Win11 24H2 实测
+// 注册: DllRegisterServer/DllUnregisterServer — HKLM 优先（Win11 24H2 下
 //   per-user HKCU COM 服务器激活无效, COM 只认 HKLM; 需提升的 regsvr32 调用）,
 //   无 HKLM 权限时回退 HKCU（旧 Windows 的 per-user COM 兼容）:
 //   CLSID + <ext>\shellex\{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}
@@ -33,7 +33,7 @@
 #include <shobjidl.h>
 #include <thumbcache.h>
 #include <wincodec.h>
-#include <ocidl.h>    // IPersistFile (#1954 ★shell 无流接口时回退调用 Load(完整路径))
+#include <ocidl.h>    // IPersistFile (shell 无流接口时回退调用 Load(完整路径))
 #include <servprov.h> // IServiceProvider
 
 #include <new>
@@ -58,7 +58,7 @@ static const wchar_t* kThumbProviderKey =
     L"{E357FCCD-A995-4576-B01F-234630154E96}";
 // {BB2E617C-0920-11d1-9A0B-00C04FC2D6C1} = IExtractImage 关联键（★DarkThumbs
 // 方案: 此契约下 shell 调 IPersistFile::Load(完整路径) + IExtractImage::Extract
-// → 源目录 .fcc_cache 成立; IThumbnailProvider 契约只给裸名流, 实测无路径）
+// → 源目录 .fcc_cache 成立; IThumbnailProvider 契约只给裸名流, 无路径）
 static const wchar_t* kExtractImageKey =
     L"{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}";
 
@@ -69,7 +69,7 @@ static const CLSID CLSID_FccThumbnailProvider = {
 static const wchar_t* kClsidStr = L"{4E8A2C71-6B3F-4D9E-9A45-2F7C81D0E5B3}";
 static const wchar_t* kFriendlyName = L"fcc Thumbnail Provider";
 
-// fcc 支持的缩略图格式全集（与 ImageList 扩展名同步; 风主指示视频/音乐/
+// fcc 支持的缩略图格式全集（与 ImageList 扩展名同步; 视频/音乐/
 // webm 也显示 — 即使 Windows 有原生处理器, 显式 <ext>\shellex 键优先生效）
 static const wchar_t* kThumbExts[] = {
     // 3D 模型（最高价值: 系统从不显示缩略图）
@@ -77,7 +77,7 @@ static const wchar_t* kThumbExts[] = {
     // 图像格式: Windows 无内建解码缩略图
     L".tga", L".pcx", L".ora", L".svg", L".cur", L".ani", L".xcur",
     L".avif", L".webp", L".fcc",
-    // 视频（全集, 含系统原生类型 — 风主指示覆盖）
+    // 视频（全集, 含系统原生类型）
     L".mp4", L".mkv", L".avi", L".mov", L".wmv", L".webm", L".m4v",
     L".mpg", L".mpeg", L".ts", L".m2ts", L".mts", L".vob", L".3gp",
     L".flv", L".ogv",
@@ -442,7 +442,7 @@ static int initMode() {
 }
 
 // ---- 路径索引: "size\tname\tpath" → shell 裸文件名还原完整路径 ----
-// Win11 24H2 shell 只传裸文件名(实测, 见 init stream 日志) → 源目录无从得知。
+// Win11 24H2 shell 只传裸文件名 → 源目录无从得知。
 // fcc 应用侧(gen CLI / 预览条 thumbWorker)处理文件时把 name+size → 完整路径
 // 写入 %TEMP%\.fcc_cache\paths.idx; DLL 侧查表+尺寸/mtime 双校验还原路径,
 // 从而读/写源目录 .fcc_cache(与应用完全共用同一份缓存)。
@@ -567,7 +567,7 @@ public:
 
     // IInitializeWithStream: Win11 Shell 缩略图管线首选流初始化。
     // ① STATSTG.pwcsName 为完整路径 → 直接用（.fcc_cache 兄弟目录定位+生成）
-    // ② 裸文件名(实测 shell COM 代理传 "sample1.mp4" 无目录) → 扩展名已知,
+    // ② 裸文件名(shell COM 代理传 "sample1.mp4" 无目录) → 扩展名已知,
     //    dump 到 %TEMP% 临时文件按名扩展名生成（魔数推断仅兜底无名流）
     // ③ 完全无名 → 魔数推断 dump
     STDMETHODIMP Initialize(IStream* pStream, DWORD) override {
@@ -985,7 +985,7 @@ extern "C" HRESULT STDAPICALLTYPE DllCanUnloadNow() {
 }
 
 // ---- 注册表辅助 ----
-// Win11 24H2 实测: HKCU\Software\Classes\CLSID 的 per-user COM 服务器激活
+// Win11 24H2: HKCU\Software\Classes\CLSID 的 per-user COM 服务器激活
 // 无效(CoCreateInstance 报 REGDB_E_CLASSNOTREG), COM 激活只认 HKLM →
 // 注册 HKLM 优先(需管理员/提升的 regsvr32), 无权限时回退 HKCU(旧系统兼容)
 static bool regSetStr(HKEY root, const wchar_t* subkey, const wchar_t* valueName,
@@ -1048,7 +1048,7 @@ static HRESULT STDAPICALLTYPE DllRegisterServerImpl() {
                           L"SystemFileAssociations\\" + ext + L"\\ShellEx\\" +
                           kExtractImageKey;
         regSetStr(root, k2.c_str(), nullptr, kClsidStr);
-        // 清掉旧版 IThumbnailProvider 键(若存在 — 会优先抢走契约)
+        // 清掉已存在的 IThumbnailProvider 键(会优先抢走契约)
         std::wstring ko1 = std::wstring(classesPrefix) + ext + L"\\shellex\\" +
                            kThumbProviderKey;
         regDelKeyTree(root, ko1.c_str());

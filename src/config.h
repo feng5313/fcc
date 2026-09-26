@@ -25,14 +25,14 @@ struct FccConfig {
     float shadowOpacity = 0.36f;
     float shadowSpread = 24.0f;
 
-    // #1863: VR 重投影输出水平FOV(度) — 观看偏好参数(屏幕尺寸/观看距离因人而异):
+    // VR 重投影输出水平FOV(度) — 观看偏好参数(屏幕尺寸/观看距离因人而异):
     // 小FOV=透视自然畸变小但视野窄; 大FOV=视野大但 rectilinear 边缘拉伸感强。
     // 业界VR播放器(SKYBOX/DeoVR)屏幕模式均提供此调节(60~150°)。
     // 默认130°: 离线模拟实测 90/110°主体占比过大(近距VR源), 140°边缘现广角感。
     float vrFovDeg = 130.0f;
-    // #1863: VR 输出投影 — 0=透视rectilinear(静止直线平直, 转动主体偏离中心
+    // VR 输出投影 — 0=透视rectilinear(静止直线平直, 转动主体偏离中心
     // 时 1/cos² 拉伸), 1=圆柱cylindrical(lon/lat与像素线性对应, 转动任意位置
-    // 畸变恒定, 水平直线略弯)。默认圆柱: 治"转动视角畸变严重"(风主#8617)。
+    // 畸变恒定, 水平直线略弯)。默认圆柱: 治"转动视角畸变严重"。
     int vrOutProj = 1;
 
     // 交互
@@ -45,7 +45,7 @@ struct FccConfig {
     int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
     float zoomAnimDuration = 0.15f;  // 平滑缩放动画时长（秒）
     float toastDuration = 1.0f;      // Toast 显示时长（秒）
-    // #1782: 幻灯片模式切图间隔（秒，信息栏播放/暂停按钮开启）
+    // 幻灯片模式切图间隔（秒，信息栏播放/暂停按钮开启）
     float slideshowInterval = 3.0f;
 
     // 窗口
@@ -55,7 +55,7 @@ struct FccConfig {
     //   1 = 帧率上限180 (vsync=false, maxFps=180) FPS蓝色
     //   2 = 无限制   (vsync=false, maxFps=200)  FPS橙色
     int fpsMode = 1;
-    // #7822: 特效级别 (信息栏开关, 持久化)
+    // 特效级别 (信息栏开关, 持久化)
     //   0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
     int fxQuality = 4;
     // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
@@ -85,7 +85,7 @@ struct FccConfig {
     float forceFactor = 0.001f;   // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
     float sbGravity = 9.8f;       // 重力加速度(m/s²): 固定9.8
     int physicsFps = 90;          // 物理引擎固定迭代帧率(与显示帧率无关)
-    // #7641: 鼠标位置「读取+更新到GPU」的统一固定频率(默认90Hz, 设置窗口可配置)。
+    // 鼠标位置「读取+更新到GPU」的统一固定频率(默认90Hz, 设置窗口可配置)。
     // 由 mousesample 固定步长累加器驱动, 帧率无关。与 physicsFps 完全独立(不耦合),
     // 即便默认同为90Hz也是两个独立旋钮: 鼠标更新节奏 ≠ 物理迭代节奏。
     int mouseFps = 90;
@@ -184,12 +184,11 @@ struct FccConfig {
     // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS
     float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
-    // 速退模式
-    // (左键长按切换已禁用 — 风主#9281; 切换入口: X键/信息栏"速退"按钮)
+    // 速退模式 (切换入口: X键/信息栏"速退"按钮, 左键长按不触发切换)
     float longPressMaxDuration = 2.0f;  // 长按判定上限(秒): 超过此值不判定为长按
     bool defaultResidentMode =
         false;  // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
-    // #8462: 允许多开 — 新实例以驻留(速退关)模式启动时不终止已有实例；
+    // 允许多开 — 新实例以驻留(速退关)模式启动时不终止已有实例；
     // 速退模式只允许单实例：新实例速退开启时照常替换旧实例
     bool allowMultiInstance = false;
     int defaultWheelMode = 0;  // 默认滚轮模式：0=Zoom(缩放), 1=Switch(切图)
@@ -213,45 +212,41 @@ struct FccConfig {
     float windForceMin = 0.0f;     // 微风随机力最小值(牛顿)
     float windForceMax = 0.1f;     // 微风随机力最大值(牛顿)
     float windDuration = 0.3f;     // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
-    float windDirection = -1.0f;   // 微风方向: #1686i改角度0~360°(0=上,90=右,顺时针,与粒子面板同语义); -1=随机
+    float windDirection = -1.0f;   // 微风方向: 角度0~360°(0=上,90=右,顺时针,与粒子面板同语义); -1=随机
     float windWavelength = 0.4f;   // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
     float windFrequency = 0.8f;    // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
-    // 树林/草地随风摆动 (#1694 v13) — 识别=形态学几何, 摆动=树草共用弹簧
-    // 风主 17:32 反馈修复: v12 位移系数(55/75)比 r29h 链(0.010×55=0.55)大100倍
-    //   → 稳态位移超 cap 6~19倍被硬钳成常数平移 → ①幅度与微风/声浪设置解耦
-    //   ②割裂像素。v13 回归 r29h 数值链: 位移∝windAmp 全程线性(稳态不触cap),
-    //   cap 仅作阵风/惯性瞬态安全钳 (≈满风稳态×2.4 ≈ "上限x1.5"语义)。
-    float swayCapTree = 0.006f;        // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px (风主#1694: 最大摆幅x2, 原0.004)
-    float swayGrassAmpMult = 2.0f;     // 草摆动幅度上限 = 树上限 × 此倍数 (风主: 草x3)
+    // 树林/草地随风摆动 — 识别=形态学几何, 摆动=树草共用弹簧
+    // 位移∝windAmp 全程线性(稳态不触cap), cap 仅作阵风/惯性瞬态安全钳。
+    float swayCapTree = 0.006f;        // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px
+    float swayGrassAmpMult = 2.0f;     // 草摆动幅度上限 = 树上限 × 此倍数
     float swayGrassFreqMin = 0.5f;     // 草摆动频率下限(Hz); 风速<阈值时固定
     float swayGrassFreqMax = 2.0f;     // 草摆动频率上限(Hz)
-    float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin (#8206)
+    float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin
     float swayGrassFreqWindHi = 10.0f; // 风速≥此值 → 草频率取FreqMax (线性段)
-    // 树摆动频率按高低 (风主#1694: 范围0.5~1Hz — 高树慢矮树快; 取代旧
-    //   windFrequency×树种×面积 系数链, 严格限制在此区间)
+    // 树摆动频率按树高线性插值 (范围0.5~1Hz — 高树慢矮树快)
     float swayTreeFreqShort = 1.0f;    // 矮树摆动频率 (Hz) — 树高≈0 → 此值
     float swayTreeFreqTall = 0.5f;     // 高树摆动频率 (Hz) — 树高≥HeightRef → 此值
     float swayTreeFreqHeightRef = 0.25f; // 树高(UV=rootY-vTop)线性段上界: 0→FreqShort, 此值→FreqTall
     float swayGrassBendVLen = 2.0f;    // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
     float swayGrassBendVAmp = 5.0f;    // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
     float swayGrassWaveHLen = 3.0f;    // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
-    float swayGrassStretchAmp = 0.12f; // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割 #8231)
+    float swayGrassStretchAmp = 0.12f; // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割)
     float swayGrassWaveWindGain = 1.6f;// 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
     float swayGrassWaveHTimeMul = 1.0f;// 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
     float swayGrassBendVTimeMul = 1.0f;// 草纵弯时间频率倍率 (×grassFreq)
     float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
-    float swayTreeBendAmp = 0.80f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈12px@4K; 风主#1694: 最大摆幅x2, 原0.55)
-    float swayGrassBendAmp = 12.0f;    // 草弹簧角→UV位移系数 (弹簧θ≈0.043×梢长0.03×6≈满风草梢28px@4K; 风主#1694: 最大摆幅x2, 原6.0)
-    // 识别 (sway_recog v13 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
+    float swayTreeBendAmp = 0.80f;     // 树弹簧角→UV位移系数 (满风顶摆≈12px@4K)
+    float swayGrassBendAmp = 12.0f;    // 草弹簧角→UV位移系数 (满风草梢≈28px@4K)
+    // 识别 (sway_recog 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
     float recogMinDepth = 0.006f;      // 最小凸起深度 (UV) — 去锚点抖动
     float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶
     float recogBladeMinDepth = 0.01f;  // 草叶最小凸起深 (UV)
     float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
     float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽)
-    float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = peakV + 此值×(rootY−peakV) (0=峰点 1=线框底; 风主#1694: 恢复黄色树干显示) (#8231)
+    float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = peakV + 此值×(rootY−peakV) (0=峰点 1=线框底)
 
-    // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
+    // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统
     bool airwaveEnabled = true;      // 声浪开关(默认开)
     bool airwavePanelOpen = false;   // 声浪面板开关(默认关, 运行时不持久化)
     float airwaveBaseForce = 0.03f;  // 声浪基础力度(×forceFactor后为实际力基准)
@@ -261,14 +256,15 @@ struct FccConfig {
     float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz): 波纹随时间移动的速度
     float airwaveBeatMult = 50.0f;   // 律动倍率(基础力度×此值)
     float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
-    float airwaveIdleMult = 1.0f;    // 全图气动: 音乐模式默认1; 图片模式自动设置(有线框/水波/粒子→0, 无→0非音乐默认#7965, 用户可面板改)
+    float airwaveIdleMult = 1.0f;    // 全图气动: 音乐模式默认1; 图片模式自动设置
+                                     // (有线框/水波/粒子→0, 无特效→音乐1/非音乐0), 用户可面板改
     float airwaveDirection =
-        330.0f;  // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机 (#1686i旧时钟11→330)
-    float airwaveAeroDirection = 300.0f;  // 气动方向(全图气动): 0~360°; -1=随机 (#1686i旧时钟10→300)
+        330.0f;  // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机
+    float airwaveAeroDirection = 300.0f;  // 气动方向(全图气动): 0~360°; -1=随机
     float airwaveClothBoost = 10.0f;     // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
     bool airwaveSoundField = true;       // 声场模式开关(默认开): 事件驱动的空间声场冲击
     // 注: 声浪分析统一使用系统音频模式(WASAPI Loopback捕获), 捕获窗口固定50ms,
-    //     不再从音乐文件转换PCM分析, 也不分析MIDI产生物理冲击 (无需配置项)
+    //     不分析MIDI产生物理冲击 (无需配置项)
 
     // 粒子系统风力叠加系数 (粒子受微风/声浪影响的强度)
     float particleBreezeScale = 20000.0f;   // 微风→粒子风力叠加系数
@@ -277,7 +273,7 @@ struct FccConfig {
     std::string particleCustomPresets;
 
     // UI 主题（默认黑底白字 + 蓝色系强调）
-    // #1616: 新增 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效
+    // 含 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效
     int themeBgR = 0;        // 背景色 R (0-255)
     int themeBgG = 0;        // 背景色 G
     int themeBgB = 0;        // 背景色 B
@@ -291,8 +287,8 @@ struct FccConfig {
     int themeAccentB = 250;  // 强调色 B
     int themeAccentA = 255;  // 强调色透明度 A (0-255)
 
-    // 调试日志（#1591: 默认关闭。仅 --debug/--log/--test-all/--auto-test 开启；
-    // fcc.json 的 debug 字段不再控制日志输出）
+    // 调试日志（默认关闭。仅 --debug/--log/--test-all/--auto-test 开启；
+    // fcc.json 的 debug 字段不控制日志输出）
     bool debug = false;
 
     // 启动行为
@@ -316,7 +312,7 @@ struct FccConfig {
     // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
     bool assocPromptDismissed = false;
 
-    // #7291 AV1扩展安装提示（编辑器保存fcp时检测"硬件支持但AV1 Video
+    // AV1扩展安装提示（编辑器保存fcp时检测"硬件支持但AV1 Video
     // Extension未装"提示安装；"不再提示"标志持久化）
     bool av1ExtPromptDismissed = false;
 

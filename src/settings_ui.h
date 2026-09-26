@@ -13,11 +13,11 @@ void settingsInit(const std::string& exeDir);
 // 根据 fpsMode 设置 g_config.vsync 和 g_config.maxFps
 void applyFpsMode(int mode);
 
-// Save settings to fcc.json — #1631 P4: 轻量置脏，实际写盘由 settingsTick()
+// Save settings to fcc.json — 轻量置脏，实际写盘由 settingsTick()
 // 500ms 节流合并驱动（每帧调用一次）。需要立即落盘用 settingsSaveNow()。
 void settingsSave();
 
-// 真正的全量写盘（原 settingsSave 语义：粒子 preset + keybindings + pretty-print）
+// 真正的全量写盘（粒子 preset + keybindings + pretty-print）
 void settingsSaveNow();
 
 // 每帧 tick：脏且距上次落盘 ≥500ms 才写盘（主循环/设置窗口帧末调用）。
@@ -31,7 +31,7 @@ void settingsFlushPending();
 /// 必须用此函数退出：TerminateProcess 避免 DLL_PROCESS_DETACH 卡死。
 [[noreturn]] void fccForceExitNow(int exitCode = 0, int waitMs = 400);
 
-/// #1835: 退出前置钩子 — fccForceExitNow 在任何动作前调用（可阻塞≤2s）。
+/// 退出前置钩子 — fccForceExitNow 在任何动作前调用（可阻塞≤2s）。
 /// main_dx11 注册为 --lua 结果排水（所有退出路径统一: WM_CLOSE/WM_QUIT/
 /// shouldExit 检查/错误退出 全覆盖）。空指针=无钩子。
 using FccPreExitFn = void (*)();
@@ -67,7 +67,7 @@ void toggleSettings();
 // Open settings window to a specific tab (0=General, 1=Physics, 2=Input, 3=Plugins)
 void openSettingsToTab(int tab);
 
-// P3: 打开设置窗口并定位「关于」页（纯 tab 切换通用机制，复用 s_forceTabSwitch）
+// 打开设置窗口并定位「关于」页（纯 tab 切换通用机制，复用 s_forceTabSwitch）
 void openSettingsToAbout();
 
 // Toggle keybind (Input) settings tab: close if already on that tab, else open/switch to it
@@ -108,7 +108,7 @@ bool isPointInCurvePhysicsWindow(float x, float y);
 bool getCurvePhysicsWindowRect(float &left, float &top, float &right, float &bottom);
 void renderCurvePhysicsWindow();
 
-// ---- #1736: 自动匹配轮廓参数调节窗口 ----
+// ---- 自动匹配轮廓参数调节窗口 ----
 // 打开时快照曲线+像素, 滑块实时重新拟合预览, 确认/取消
 // openAutoFitContourWindow: 打开指定曲线的调节窗口(返回1=成功, 0=像素不可用/
 // 索引无效) — 供右键菜单与 Shift+A 快捷键共用
@@ -133,13 +133,13 @@ void closeAssocPrompt();
 bool isPointInAssocPrompt(float x, float y);
 bool getAssocPromptRect(float& left, float& top, float& right, float& bottom);
 
-// #1881: 图片进入隐藏态前统一关闭设置类窗口 — 隐藏期间此类窗口不渲染(#1857),
+// 图片进入隐藏态前统一关闭设置类窗口 — 隐藏期间此类窗口不渲染,
 /// 且 updateViewerFrameLogic 会对仍打开的设置窗口自动恢复图片 → 主动关闭避免
 /// "隐藏被自动恢复抵消"(信息栏隐藏开关/图片参数勾选框/切图应用per-image隐藏
 /// 共用)。各close为纯标志复位, 未打开时调用安全无副作用; 恢复显示后可重开。
 void closeSettingsClassWindowsOnHide();
 
-// ---- 文件关联设置区块（#1637 公共复用：设置窗口/安装向导共用）----
+// ---- 文件关联设置区块（设置窗口/安装向导共用）----
 // 在当前 ImGui 窗口内绘制文件关联区块（自动/图片/视频/音乐 分组复选，
 // 直接读写注册表，7-Zip SystemPage 方式）。
 // configDirty: 传入设置窗口的脏标记指针（可为 nullptr，安装向导用）。
@@ -147,7 +147,7 @@ void renderFileAssociationSection(bool* configDirty);
 
 // 计算文件关联区块在给定内容宽度下占用的总高度（像素）。
 // 与 renderFileAssociationSection 布局逐行同源模拟（改布局必须同步改这里!）。
-// 供安装向导精确自适应窗口高度（#7769: 窗口高度=内容高度, 无滚动条）。
+// 供安装向导精确自适应窗口高度（窗口高度=内容高度, 无滚动条）。
 float calcFileAssociationSectionHeight(float contentWidth);
 
 // ---- 渐进式提示 (toast hint) ----

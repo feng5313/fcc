@@ -2,7 +2,7 @@
 // ============================================================================
 // softbody_gpu.h — GPU 布料物理引擎 (DX11 Compute Shader)
 //
-// 将CPU PBD/Verlet物理迁移到GPU compute shader：
+// CPU PBD/Verlet 物理的 GPU compute shader 实现：
 //   - 粒子位置/速度/约束 全部驻留GPU显存
 //   - Compute shader 并行求解 PBD距离约束 (4色图着色)
 //   - 顶点着色器直接从GPU位移缓冲读取，零CPU回读
@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <vector>
 
-// #8857(风主)资源热重载: COM指针前向声明 — 必须在namespace sbgpu之外的
+// COM指针前向声明 — 必须在namespace sbgpu之外的
 // 全局域(d3d11.h同名的完整定义兼容; 放namespace内会遮蔽全局COM类型)。
 struct ID3D11ComputeShader;
 
@@ -107,10 +107,10 @@ bool initGPU();
 /// 仅预编译 softbody HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
 int precompileShaders();
 
-/// #1632: 热重载 — 重编全部CS(缓冲保留); 失败保留旧shader。主线程调用。
+/// 热重载 — 重编全部CS(缓冲保留); 失败保留旧shader。主线程调用。
 bool reloadShadersGPU();
 
-// #8857(风主)资源热重载: 后台编译/主线程换装拆分 (热重载中心异步执行)。
+// 后台编译/主线程换装拆分 (热重载中心异步执行)。
 struct SbShaderBuild {
   ID3D11ComputeShader *verlet = nullptr, *pbd = nullptr, *render = nullptr,
                       *renderBilinear = nullptr, *bindRigidAccum = nullptr,

@@ -13,16 +13,16 @@
 #include "log.h"
 #include "particle_collision.h"
 #include "particle_mesh.h"
-#include "particle_registry.h"    // #1815: lua注册变体名/动态域(面板联动)
+#include "particle_registry.h"    // lua注册变体名/动态域(面板联动)
 #include "platform_time.h"       // platformGetTime (R3d分段插桩)
 #include "platform_win32.h"      // g_hwnd
 #include "plugins/plugin_host.h" // display override (music cover)
 #include "softbody_render.h"     // getBreezeForceX/Y, getDirectWindForceX/Y
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
-#include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
+#include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
 
-// #2038(风主): 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
+// 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
 // 需按"视觉位置"换算: 屏幕鼠标X绕图像显示中心(=渲染镜像轴, 与
 // dx11FlipFrameH/dx11FsOverlayPresent同轴: screenW/2+offsetX)取镜像;
 // 编辑器模式不镜像(同渲染门禁)。editor.h此处不引入, 仅前置声明链接。
@@ -35,14 +35,14 @@ static float mouseFlipAxisX() {
 }
 
 #include <algorithm>
-#include <array>    // #1962: applyVariantCounts闭包按值捕获固定数组
-#include <atomic>   // #1778-R6(Z6a): owner线程路由
-#include <climits>  // #1855: INT_MIN (fsIsFsId防护)
-#include <map>      // #1964: fsExitDefaults声明表快照
+#include <array>    // applyVariantCounts闭包按值捕获固定数组
+#include <atomic>   // owner线程路由
+#include <climits>  // INT_MIN (fsIsFsId防护)
+#include <map>      // fsExitDefaults声明表快照
 
-// ==== #1778-R6(Z6a): 粒子owner线程路由实现 ====
+// ==== 粒子owner线程路由实现 ====
 namespace particles {
-using ::g_imgPartMtx;   // #1778-R6(Z6a): 引入全局imageParticles互斥到本命名空间
+using ::g_imgPartMtx;   // 引入全局imageParticles互斥到本命名空间
 static std::function<void(std::function<void()>)> s_ownerRoute;
 static std::atomic<bool> s_ownerTidSet{false};
 static std::atomic<std::thread::id> s_ownerTid{};
@@ -58,7 +58,7 @@ bool onParticleOwnerThread() {
          std::this_thread::get_id() == s_ownerTid.load();
 }
 bool particleRouteActive() { return s_ownerRoute != nullptr; }
-// #8884: owner首帧就绪信号 — worker part1(JIT哑帧)+首帧完成前=false。
+// owner首帧就绪信号 — worker part1(JIT哑帧)+首帧完成前=false。
 // 消费: ①热重载派发跳过(bg共享ctx编译与JIT哑帧驱动级互踩=启动9s黑洞)
 // ②rpcOnOwnerSync快失败(免owner不泵期10s阻塞黑洞)。legacy模式init即置位。
 static std::atomic<bool> s_ownerFirstFrame{false};
@@ -76,7 +76,7 @@ void particleRunOnOwner(std::function<void()> f) {
 #define STB_IMAGE_WRITE_IMPLEMENTATION_ALREADY
 extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
 #include <mutex>
-#include <thread>   // #1778-R6(Z6a): std::thread::id
+#include <thread>   // std::thread::id
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 
@@ -111,7 +111,7 @@ static std::string TI(const char *label, const char *id) {
   return std::string(_(label)) + id;
 }
 
-// ==== #1855(风主#8589): 全屏粒子(发射位置=5)双系统路由 ====
+// ==== 全屏粒子(发射位置=5)双系统路由 ====
 // slot的emitter按发射位置路由: mode 0~4 → 主系统g_particleSystem(图片区,
 // 渲染零改动), mode 5 → g_particleSystemFS(独立世界=整屏)。
 // 两系统emitter ID各自独立(每系统一个vector索引), 为免ID歧义, FS系统
@@ -135,7 +135,7 @@ static EmitterConfig *emById(int id) {
 
 
 // ============================================================================
-// #1654: 带左右微调按钮的滑动条 (参考图片编辑器面板 editor_ui.cpp 的实现)
+// 带左右微调按钮的滑动条 (参考图片编辑器面板 editor_ui.cpp 的实现)
 // 左右各加一个小箭头按钮, 步进 = (max-min)/1000 (int最小1), 长按按KeyRepeatRate重复
 // ============================================================================
 // 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复(默认50ms=20次/秒)
@@ -243,7 +243,7 @@ static bool pSliderInt(const char *label, int *v, int mn, int mx,
   return changed;
 }
 
-// #8716(风主): 带微调按钮的整型下拉框 — "模型分类"从滑条改下拉框
+// 带微调按钮的整型下拉框 — "模型分类"从滑条改下拉框
 // (36变体级动态域, 滑条拖不准也看不全名)。布局与pSliderInt一致
 // (<微调按钮> <下拉框> <微调按钮> + 右侧标签), 数据源/语义完全同构:
 // items[i-mn] = 值i的显示名。
@@ -284,7 +284,7 @@ static bool pComboInt(const char *label, int *v, int mn, int mx,
   return changed;
 }
 
-// #1962: 填充类型变体名表 — 内置switch名 + lua注册变体(registry动态域)
+// 填充类型变体名表 — 内置switch名 + lua注册变体(registry动态域)
 // 合并。renderUI"模型分类"下拉框与"自选"窗口共用(单一数据源)。返回变体
 // 总数(0=无变体域, 仅Rain); variantNames[i]=第i个变体名(已i18n翻译)。
 static int
@@ -304,7 +304,7 @@ fillVariantNames(int typeIdx,
     variantCount = 12;
     break;
   }
-  case ParticleType::Snow: { // #1784 鱼群: 5单鱼+5鱼群 (原雪花槽位, 全程序化)
+  case ParticleType::Snow: { // 鱼群: 5单鱼+5鱼群 (原雪花槽位, 全程序化)
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_fishNames[i].cn);
     variantCount = 10;
@@ -328,13 +328,13 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::Bird: {  // #1679 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/雁阵/海鸥/火烈鸟)
+  case ParticleType::Bird: {  // 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/雁阵/海鸥/火烈鸟)
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_birdNames[i].cn);
     variantCount = 10;
     break;
   }
-  case ParticleType::Spark: { // #7913 火星: 10种发光模型(萤火虫并入)
+  case ParticleType::Spark: { // 火星: 10种发光模型(萤火虫并入)
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_sparkNames[i].cn);
     variantCount = 10;
@@ -369,9 +369,9 @@ fillVariantNames(int typeIdx,
     break;
   }
   default: {
-    // #2012: 动态类型不兜底10个通用名 — 变体域=registry实注册数(与
-    // variantDomainCount/createCustomEmitter同口径, 下方registry段追加)。
-    // 旧版兜底10→面板出现未注册变体的假行(可设数量但永不发射), 且冷启动
+    // 动态类型不兜底10个通用名 — 变体域=registry实注册数(与
+    // variantDomainCount/createCustomEmitter同口径, 下方registry段追加);
+    // 若兜底10 → 面板出现未注册变体的假行(可设数量但永不发射), 且冷启动
     // 悬空id窗口期把自选列表对齐到假域10(截断/膨胀+auto-save破坏写盘)。
     if (typeIdx >= (int)ParticleType::Count &&
         typeIdx < kMaxParticleTypes) {
@@ -388,7 +388,7 @@ fillVariantNames(int typeIdx,
     break;
   }
   }
-  // ★#1815(风主#8437) 面板联动: lua注册变体覆盖/追加 —
+  // 面板联动: lua注册变体覆盖/追加 —
   // register_variant 注册的名字(i18n六语言已注入)替换内置名显示;
   // 动态槽位(vIdx≥内置数, 域上限16)追加; 注册间隙位用通用名兜底。
   // 每帧读取 → lua运行期注册/改名后面板即时刷新。
@@ -414,7 +414,7 @@ fillVariantNames(int typeIdx,
   return variantCount;
 }
 
-// #1962: 类型最大粒子数上限 — 面板"最大粒子数"滑条/自选窗口数量滑条/
+// 类型最大粒子数上限 — 面板"最大粒子数"滑条/自选窗口数量滑条/
 // createCustomEmitter自选多emitter钳制三源一致(原renderUI内联表提取,
 // 零行为变化; 体积天气上限=性能防护, 注释见createCustomEmitter)
 static int particleCountCapOf(int typeIdx) {
@@ -441,7 +441,7 @@ ParticleUI::~ParticleUI() { shutdown(); }
 bool ParticleUI::init(int screenW, int screenH) {
   screenW_ = screenW;
   screenH_ = screenH;
-  // #1778 Z6c-v2: 各阶段计时(worker GL就绪218ms拆解, 启动关键路径)
+  // 各阶段计时(worker GL就绪218ms拆解, 启动关键路径)
   auto iuNow = []() {
     return std::chrono::duration<double, std::milli>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -482,7 +482,7 @@ bool ParticleUI::init(int screenW, int screenH) {
   if (g_particleTextures) {
     g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
                                   g_particleTextures->getAtlasCount());
-    // #1873(风主#8718): 页号表(2D_ARRAY层)同步
+    // 页号表(2D_ARRAY层)同步
     g_particleSystem->setAtlasPages(g_particleTextures->getAtlasPages(),
                                     g_particleTextures->getAtlasCount());
   }
@@ -490,7 +490,7 @@ bool ParticleUI::init(int screenW, int screenH) {
     g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                   g_particleMeshes->getMeshCount());
   }
-  // #1855(风主#8589): 全屏粒子第二系统 — 与主系统同GL上下文懒初始化,
+  // 全屏粒子第二系统 — 与主系统同GL上下文懒初始化,
   // 共享atlas/mesh/变体参数表(纹理图集与mesh SSBO是GL全局资源, 双系统
   // 各自绑定消费)。失败非致命(mode5 slot回退主系统图域mode0盒)。
   if (initParticleSystemFS()) {
@@ -508,7 +508,7 @@ bool ParticleUI::init(int screenW, int screenH) {
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures ? g_particleTextures->getPerlinNormalTex() : 0);
   }
-  // #1778 出图后卡死治理定案(对照实验实测): 驱动SASS JIT成本thread-local —
+  // 驱动SASS JIT成本thread-local —
   // 后台线程warmup(phys=1905ms)后, 主线程stage1 warmup仍重收(phys=2118ms)。
   // JIT源自巨型physics CS(216KB源码)的IL→SASS编译, glProgramBinary路径
   // 绕过NV driver cache, 每次进程启动必付一次。收敛到主线程stage1一次性
@@ -526,10 +526,10 @@ void ParticleUI::shutdown() {
 }
 
 void ParticleUI::clearEmitters() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { clearEmitters(); });
-  // #1855: 偏移ID路由 — FS系统emitter从FS系统移除
+  // 偏移ID路由 — FS系统emitter从FS系统移除
   for (int id : emitterIds_) {
     ParticleSystem *sys = sysForId(id);
     if (sys)
@@ -540,10 +540,10 @@ void ParticleUI::clearEmitters() {
 }
 
 void ParticleUI::clearAllSlotEmitters() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { clearAllSlotEmitters(); });
-  // #1855: 偏移ID路由(当前slot+全部groups)
+  // 偏移ID路由(当前slot+全部groups)
   for (int id : emitterIds_) {
     ParticleSystem *sys = sysForId(id);
     if (sys)
@@ -558,15 +558,15 @@ void ParticleUI::clearAllSlotEmitters() {
   }
   if (g_particleSystem)
     g_particleSystem->clearEmitters();
-  if (g_particleSystemFS) // #1855: 防未跟踪FS残留
+  if (g_particleSystemFS) // 防未跟踪FS残留
     g_particleSystemFS->clearEmitters();
   slotEmitterGroups_.clear();
   emitterIds_.clear();
-  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 下一帧在GL上下文中清除所有存活粒子
+  pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 下一帧在GL上下文中清除所有存活粒子
 }
 
 void ParticleUI::syncCurrentSlotEmitters() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { syncCurrentSlotEmitters(); });
   if (currentSlot_ >= 0 && currentSlot_ < (int)slotEmitterGroups_.size())
@@ -574,14 +574,14 @@ void ParticleUI::syncCurrentSlotEmitters() {
 }
 
 void ParticleUI::rebuildCurrentSlotEmitter() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { rebuildCurrentSlotEmitter(); });
   // 仅重建当前slot的emitter, 不影响其他slot的emitter
   if (!g_particleSystem)
     return;
 
-  // 1. 移除当前slot的旧emitter (#1855: 偏移ID路由双系统)
+  // 1. 移除当前slot的旧emitter (偏移ID路由双系统)
   for (int id : emitterIds_) {
     ParticleSystem *sys = sysForId(id);
     if (sys)
@@ -612,7 +612,7 @@ void ParticleUI::rebuildCurrentSlotEmitter() {
 }
 
 void ParticleUI::rebuildAllEmitters() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { rebuildAllEmitters(); });
   // 重建所有slot的emitter (图片尺寸/位置/缩放变化时调用)
@@ -620,7 +620,7 @@ void ParticleUI::rebuildAllEmitters() {
   // 不能只用lastAppliedSettings_或只重建currentSlot_ 否则缩放/FBO尺寸变化时,
   // 第2个及之后的slot发射器停在旧世界坐标, 粒子一出生就被边界回收 →
   // "莫名停止发射"
-  // #1778-R6(Z6a): 本函数读imageParticles且可跑在粒子GL线程
+  // 本函数读imageParticles且可跑在粒子GL线程
   // (updateAndRender路径) → 与主线程load/面板写互斥
   if (!g_particleSystem)
     return;
@@ -667,7 +667,7 @@ void ParticleUI::setupEnvironment() {
   // 发射器sizeY可达sh*0.1, 需要boundMaxY > sh*0.5 + sh*0.05 + 安全余量
   float margX = screenW_ * 0.15f;
   float margY = screenH_ * 0.15f;
-  // #1696: 固定位置+半径的出生圆盘可延伸图外 — margin按全部固定位置slot
+  // 固定位置+半径的出生圆盘可延伸图外 — margin按全部固定位置slot
   // 的最大半径扩展 (R = radius * max(sw,sh), 位置在图内最多再探出1个R)
   float maxRad = maxFixedEmitRadiusPx();
   if (maxRad > 0.0f) {
@@ -680,7 +680,7 @@ void ParticleUI::setupEnvironment() {
   env.boundMaxY = screenH_ * 0.5f + margY;
   env.boundMinZ = -500;
   env.boundMaxZ = 500;
-  // #1686: 粒子面板无全局参数! 面板风力/湍流只写per-emitter(applyEmitterPose),
+  // 粒子面板无全局参数! 面板风力/湍流只写per-emitter(applyEmitterPose),
   // 禁止写入全局env_.windBase/windTurbulence (会串到其他slot/全屏雨/DX水波)
   env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
   env.windTurbulence = 0.0f;
@@ -695,7 +695,7 @@ void ParticleUI::setupEnvironment() {
 }
 
 void ParticleUI::applyPreset() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { applyPreset(); });
   clearEmitters();
@@ -716,7 +716,7 @@ void ParticleUI::applyPreset() {
 }
 
 void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, ids] { applyCustomParamsToEmitters(ids); });
   if (!g_particleSystem || ids.empty())
@@ -726,7 +726,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
   int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
   int nEm = (int)ids.size();
   for (int id : ids) {
-    EmitterConfig *emp = emById(id); // #1855: 偏移ID路由双系统
+    EmitterConfig *emp = emById(id); // 偏移ID路由双系统
     if (!emp)
       continue;
     EmitterConfig &em = *emp;
@@ -804,33 +804,32 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
   }
 }
 
-// #1815: 面板程序化选变体(rpc select_variant调用; owner线程) —
+// 面板程序化选变体(rpc select_variant调用; owner线程) —
 // 等价"模型分类"滑条切到texIdx: 设值+杀当前粒子+重建发射器。
 // (纸片等无变体专属默认逻辑的类型与滑条onChange完全同效; 昆虫/鸟/鱼等
 //  有变体默认参数的类型, 滑条路径的额外分支在renderUI UI线程侧, 此处不
 //  复刻 — 调试用途以纸片类为准)
 void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
-  if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // #1873R3: 16→256
+  if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // 上限kMaxVariantsPerType(256)
   paramTexIdx_ = texIdx;
-  // #1873(风主#8766): 动态类型变体推荐粒数 — select_variant与UI下拉同语义
+  // 动态类型变体推荐粒数 — select_variant与UI下拉同语义
   if (selectedType_ >= (int)ParticleType::Count && texIdx > 0) {
     int rc = ParticleRegistry::instance().variantRecommendedCount(
         selectedType_, texIdx - 1);
     if (rc > 0)
       particleCount_ = rc;
-    // #1873(风主13:52): 变体尺寸默认(巨鱼3/小鱼10) — 同count变体切换语义
+    // 变体尺寸默认(巨鱼3/小鱼10) — 同count变体切换语义
     float szDef = ParticleRegistry::instance().variantSizeDefault(
         selectedType_, texIdx - 1);
     if (szDef >= 0.0f)
       paramSize_ = szDef;
   }
-  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+  pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
   rebuildCurrentSlotEmitter();
   currentPreset_ = -1;
 }
 
-// #1970R2(风主20:35"为什么引擎针对每个参数硬编码?你管这狗屎叫通用API?"):
 // 声明字段单一权威映射表 — register_type defaults(蛇形alias)/fsExitDefaults/
 // fsEnterDefaults(驼峰)三类参数声明共用; 键名与emitters.update同源, 面板/
 // emitter双侧成员偏移一次声明。覆盖面=6处旧if-else链并集(applyDefDefault
@@ -883,7 +882,7 @@ const DeclFieldMap *ParticleUI::declFieldTable(int &nOut) {
   return tbl;
 }
 
-// #1970R2: 键→面板成员通用写入(驼峰主键/蛇形alias皆可) — 返回false=无面板
+// 键→面板成员通用写入(驼峰主键/蛇形alias皆可) — 返回false=无面板
 // 映射(字段仅emitter侧生效)。vfxC按表syncAttract同步mouseAttract_。
 bool ParticleUI::writeDeclFieldToPanel(const std::string &k, float v) {
   int n = 0;
@@ -905,7 +904,7 @@ bool ParticleUI::writeDeclFieldToPanel(const std::string &k, float v) {
   return false;
 }
 
-// #1970R2: 键→EmitterConfig成员通用写入 — registry侧applyDefDefaultCfg
+// 键→EmitterConfig成员通用写入 — registry侧applyDefDefaultCfg
 // 同表收敛(蛇形alias兼容存量defaults声明); 返回false=无emitter映射。
 bool ParticleUI::writeDeclFieldToEmitter(EmitterConfig &e,
                                          const std::string &k, float v) {
@@ -926,27 +925,26 @@ bool ParticleUI::writeDeclFieldToEmitter(EmitterConfig &e,
   return false;
 }
 
-// #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → 面板滑条成员
+// 类别通用默认值 → 面板滑条成员
 // (register_type defaults={字段=值}; 字段名与applyDefDefaultCfg同名映射;
 //  applyTypeDefaults动态类型分支调用 — 面板初值/恢复默认同源; 未知字段忽略)
-// #1970R2: 收敛为declFieldTable查表写入(蛇形键=表内alias)。
+// 收敛为declFieldTable查表写入(蛇形键=表内alias)。
 bool ParticleUI::applyDefDefault(const std::string &k, float v) {
   return writeDeclFieldToPanel(k, v);
 }
 
-// #2030(风主#9237"取消勾选自定义颜色时恢复默认颜色和透明通道"): 查询
-// 类型+变体的默认不透明度 — alpha无关闭哨兵(emitter无条件消费面板值),
+// 查询类型+变体的默认不透明度 — alpha无关闭哨兵(emitter无条件消费面板值),
 // 取消勾选时必须重置paramAlpha_才能恢复默认(颜色由colorHue=-1哨兵实时
 // 回本色无需重置)。与applyTypeDefaults(基准1.0/雨0.3/火焰0.97)+变体切换
 // (火焰烛火sv4/喷枪sv5=0.60)+动态类型defDefaults严格同源, 改默认值须同步。
 float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
   float a = 1.0f;
   if (typeIdx == (int)ParticleType::Rain) {
-    a = 0.3f; // #1643: 雨默认不透明度
+    a = 0.3f; // 雨默认不透明度
   } else if (typeIdx == (int)ParticleType::Fire) {
     a = 0.97f;
     int fsv = texIdx - 1;
-    if (texIdx > 0 && (fsv == 4 || fsv == 5)) a = 0.60f; // #7934 烛火/喷枪
+    if (texIdx > 0 && (fsv == 4 || fsv == 5)) a = 0.60f; // 烛火/喷枪
   } else if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
     // 动态注册类型声明默认(register_type defaults={alpha=值}; 驼峰/蛇形同键)
     const TypeMeta *tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
@@ -962,7 +960,7 @@ float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
   return a;
 }
 
-// #1964: fsExitDefaults当前类型的声明表快照(空=未声明/非动态注册类型)
+// fsExitDefaults当前类型的声明表快照(空=未声明/非动态注册类型)
 static std::map<std::string, float> fsExitDefaultsOf(int type) {
   if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
     return {};
@@ -970,7 +968,7 @@ static std::map<std::string, float> fsExitDefaultsOf(int type) {
   return tm ? tm->fsExitDefaults : std::map<std::string, float>();
 }
 
-// #1970: 切入全屏(非5→5)声明表查询 — 镜像fsExitDefaultsOf(#1964)
+// 切入全屏(非5→5)声明表查询 — 镜像fsExitDefaultsOf
 static std::map<std::string, float> fsEnterDefaultsOf(int type) {
   if (type < (int)ParticleType::Count || type >= kMaxParticleTypes)
     return {};
@@ -984,48 +982,48 @@ void ParticleUI::requestEmitMode(int mode) {
   pendingEmitMode_.store(mode);
 }
 
-// #1964: 切出全屏(5→非5)时fsExitDefaults声明字段 → 面板状态变量 —
+// 切出全屏(5→非5)时fsExitDefaults声明字段 → 面板状态变量 —
 // 字段名与emitters.update的EmitterConfig命名同源; 仅写有面板成员映射的字段
 // (sizeVariance/gravityOverride等无面板成员的由applyFsExitDefaultsToEmitters
 // 进emitter)。未声明零操作。
-// #1970R2(风主20:35"单一权威字段映射表"): 收敛为declFieldTable查表写入,
+// 经declFieldTable查表写入,
 // 与fsEnter版/applyDefDefault共用一张表, 零逐参数硬编码分支。
 void ParticleUI::applyFsExitDefaultsToPanel() {
   for (const auto &kv : fsExitDefaultsOf(selectedType_))
     writeDeclFieldToPanel(kv.first, kv.second);
 }
 
-// #1970: 切入全屏(非5→5)时fsEnterDefaults声明字段 → 面板状态变量 —
-// 与applyFsExitDefaultsToPanel(#1964)完全对称; 在#8597光照置1之后调用,
-// 后写获胜(声明值可覆盖钦定, 用户可再调)。#1970R2: 查declFieldTable写入。
+// 切入全屏(非5→5)时fsEnterDefaults声明字段 → 面板状态变量 —
+// 与applyFsExitDefaultsToPanel完全对称; 在全屏光照置1之后调用,
+// 后写获胜(声明值可覆盖默认, 用户可再调)。查declFieldTable写入。
 void ParticleUI::applyFsEnterDefaultsToPanel() {
   for (const auto &kv : fsEnterDefaultsOf(selectedType_))
     writeDeclFieldToPanel(kv.first, kv.second);
 }
 
-// #1964: fsExitDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
+// fsExitDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
 // 内直调(rebuildCurrentSlotEmitter完成后 — emitterIds_已为新id); 调用点
 // 在同一owner job内先rebuild后本函数, 保证「重建后emitter参数=声明值」
-// 不依赖面板推送链。未声明零操作。#1970R2: 查declFieldTable写入。
+// 不依赖面板推送链。未声明零操作。查declFieldTable写入。
 void ParticleUI::applyFsExitDefaultsToEmitters() {
   for (const auto &f : fsExitDefaultsOf(selectedType_))
     for (int id : emitterIds_)
-      if (EmitterConfig *emp = emById(id)) // #1855: FS偏移ID路由
+      if (EmitterConfig *emp = emById(id)) // FS偏移ID路由
         writeDeclFieldToEmitter(*emp, f.first, f.second);
 }
 
-// #1970: fsEnterDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
+// fsEnterDefaults声明字段 → 当前slot发射器(全部声明字段)。owner线程
 // 内直调(rebuildCurrentSlotEmitter完成后); 与applyFsExitDefaultsToEmitters
-// (#1964)完全对称镜像, 保证「重建后emitter参数=声明值」。未声明零操作。
-// #1970R2: 查declFieldTable写入。
+// 完全对称镜像, 保证「重建后emitter参数=声明值」。未声明零操作。
+// 查declFieldTable写入。
 void ParticleUI::applyFsEnterDefaultsToEmitters() {
   for (const auto &f : fsEnterDefaultsOf(selectedType_))
     for (int id : emitterIds_)
-      if (EmitterConfig *emp = emById(id)) // #1855: FS偏移ID路由
+      if (EmitterConfig *emp = emById(id)) // FS偏移ID路由
         writeDeclFieldToEmitter(*emp, f.first, f.second);
 }
 
-void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, typeIdx, force] { applyTypeDefaults(typeIdx, force); });
   if (typeIdx == (int)ParticleType::Splash)
@@ -1042,7 +1040,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   } // end if (!force)
   selectedType_ = typeIdx;
   if (g_particleTextures) {
-    // ★#1815: 动态变体域 — lua注册的动态槽位(vIdx≥内置数, 上限16)一并
+    // 动态变体域 — lua注册的动态槽位(vIdx≥内置数, 上限16)一并
     // ensureSlots(贴图atlas生成/上传按需扩展); 无注册时=内置数(零回归)。
     // 与 cs_emit uTypeVariantCount(实时读variantDomainCount)同源。
     auto domCnt = [](int t, int builtin) {
@@ -1063,7 +1061,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, domCnt(typeIdx, 10)); // #7913 火星开放10种模型
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, domCnt(typeIdx, 10)); // 火星开放10种模型
       break;
     case ParticleType::Bird:
       g_particleTextures->ensureSlots(TEX_FLY_BASE, domCnt(typeIdx, TEX_FLY_COUNT));
@@ -1075,7 +1073,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, domCnt(typeIdx, 10)); // #1699 雪雹10变体
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, domCnt(typeIdx, 10)); // 雪雹10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, domCnt(typeIdx, 10));
@@ -1098,12 +1096,12 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, domCnt(typeIdx, TEX_INSECT_COUNT));
       g_particleTextures->ensureSlots(TEX_WING_PNG_BASE, TEX_WING_PNG_COUNT);
-      // #1599/#7658: perlin改为异步请求 — cache缺失时后台worker生成(不卡主线程~2s),
-      // 就绪前 getPerlinNormalTex()=0, shader采样得0, flush时自动上传GPU+cache自愈 (#7658删除worley)
+      // perlin异步请求 — cache缺失时后台worker生成(不卡主线程~2s),
+      // 就绪前 getPerlinNormalTex()=0, shader采样得0, flush时自动上传GPU+cache自愈
       g_particleTextures->requestPerlinNormalTexAsync();
       break;
     default:
-      // #1873R3: 动态注册类型 — 槽段ensureSlots(registry数据驱动)
+      // 动态注册类型 — 槽段ensureSlots(registry数据驱动)
       if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
         const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
         if (tm && tm->texBase >= 0)
@@ -1113,16 +1111,16 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     }
   }
   TypeParams tp = getDefaultParams((ParticleType)typeIdx);
-  // #1873(风主#8766): 动态注册类型默认参数=registry注册快照(defaultsFrom克隆) —
-  // 与rpcMakeEmitter同源(旧版对动态id取cast垃圾值=面板/RPC/发射器默认三不一致)
+  // 动态注册类型默认参数=registry注册快照(defaultsFrom克隆) —
+  // 与rpcMakeEmitter同源(保证面板/RPC/发射器默认一致)
   if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
     const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
     if (tm) tp = tm->defaults.params;
   }
 
   // === 全量重置: 禁止上一类型参数串味 ===
-  windStrength_ = 3.0f;   // #1654: 风力默认3
-  windDirection_ = 300.0f; // #1686g: 风向默认300°(=旧10点左上), 0~360°顺时针(12点=上)
+  windStrength_ = 3.0f;   // 风力默认3
+  windDirection_ = 300.0f; // 风向默认300°(=10点左上), 0~360°顺时针(12点=上)
   turbulence_ = 1.0f;
   paramGravity_ = 9.8f;
   paramWindFactor_ = tp.windFactor;
@@ -1132,9 +1130,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   paramBounce_ = (tp.bounceFactor > 0.01f) ? tp.bounceFactor : 0.3f;
   paramTexIdx_ = 0;
   paramMeshIdx_ = 0;
-  variantCountN_ = 0; // #1962: 切换类型清自选列表(变体域随类型变化)
+  variantCountN_ = 0; // 切换类型清自选列表(变体域随类型变化)
   paramAlpha_ = 1.0f;
-  useCustomColor_ = false; // #1674: 全量重置禁止上一类型串味 (单模型类型在case内再开)
+  useCustomColor_ = false; // 全量重置禁止上一类型串味 (单模型类型在case内再开)
   paramMass_ = getDefaultMass((ParticleType)typeIdx);
   paramHue_ = 90.0f;
   paramSaturation_ = 0.7f;
@@ -1145,14 +1143,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   emitPositionMode_ = 0;
   emitPosX_ = 0.5f;
   emitPosY_ = 0.5f;
-  emitRadius_ = 0.0f; // #1696: 切换类型全量重置半径
+  emitRadius_ = 0.0f; // 切换类型全量重置半径
   particleCount_ = 100;
   paramEmitRate_ = 50.0f;
   getDefaultVfx((ParticleType)typeIdx, vfxA_, vfxB_, vfxC_);
   vfxD_ = getDefaultVfxD((ParticleType)typeIdx);
   vfxE_ = getDefaultVfxE((ParticleType)typeIdx);
   vfxF_ = getDefaultVfxF((ParticleType)typeIdx);
-  // #1873(风主#8766"修改特效参数默认值"): 动态注册类型 — vfx默认先取registry
+  // 动态注册类型 — vfx默认先取registry
   // 快照(defaultsFrom克隆); 面板声明的default在下方公共默认值之后应用
   // (声明值获胜; 与rpcMakeEmitter/面板滑条三源一致)。
   if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
@@ -1175,7 +1173,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   lightDirPitch_ = 0.0f; // 默认: 正面全亮 (v52: 所有粒子类型默认0)
   lightDirStr_ = 1.0f;
   mouseAttract_ = -0.2f; // 轻排斥
-  // #1873(风主#8766"修改特效参数默认值"): 动态注册类型 — 面板声明default应用
+  // 动态注册类型 — 面板声明default应用
   // (声明值获胜于克隆/公共默认; 声明vfxC默认时同步mouseAttract_极性)
   if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
     for (const auto& pp :
@@ -1190,9 +1188,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
       case 'F': vfxF_ = pp.defV; break;
       }
     }
-    // #1873(风主14:16): 类别默认发射位置(register_type emit_mode; 鱼缸=5
+    // 类别默认发射位置(register_type emit_mode; 鱼缸=5
     // 全屏→FS路由) — 覆盖公共默认0; 声明-1=未声明走公共默认
-    // #1873会话21(#8774): 类别默认粒数/光照角(register_type count/
+    // 类别默认粒数/光照角(register_type count/
     // light_roll/light_pitch) — 覆盖公共默认(100/90/0); 未声明走公共默认
     {
       const TypeMeta* tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
@@ -1205,7 +1203,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
           lightDirRoll_ = tm->lightRollDefault;
         if (tm->lightPitchDefault >= 0.0f)
           lightDirPitch_ = tm->lightPitchDefault;
-        // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值
+        // 类别通用默认值
         // (register_type defaults={字段=值}) — 面板滑条初值/恢复默认同源
         for (const auto& kv : tm->defDefaults)
           applyDefDefault(kv.first, kv.second);
@@ -1218,8 +1216,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     paramHue_ = 90;
     paramLightness_ = 0.45f;
     paramSaturation_ = 0.7f;
-    // #7847: fcc.jpg落叶柳叶实测默认值 (count/发射率/寿命, 顶部发射)
-    // #1842(风主#8509): 默认最大粒子数 15→50
+    // fcc.jpg落叶柳叶观感默认值 (count/发射率/寿命, 顶部发射)
+    // 默认最大粒子数 50
     particleCount_ = 50;
     paramEmitRate_ = 5.6f;
     paramLife_ = 12.0f;
@@ -1229,14 +1227,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     paramHue_ = 340;
     paramLightness_ = 0.70f;
     paramSaturation_ = 0.8f;
-    // #7847: 同落叶 (#1842: 默认最大粒子数 15→50)
+    // 同落叶 (默认最大粒子数 50)
     particleCount_ = 50;
     paramEmitRate_ = 5.6f;
     paramLife_ = 12.0f;
     emitPositionMode_ = 1;
     break; // 顶部
   case ParticleType::Paper:
-    // #7847: 同落叶 (#1842: 默认最大粒子数 15→50)
+    // 同落叶 (默认最大粒子数 50)
     particleCount_ = 50;
     paramEmitRate_ = 5.6f;
     paramLife_ = 12.0f;
@@ -1252,29 +1250,29 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
                             paramLightness_);
     break;
   case ParticleType::Snow:
-    // #1699R6 (风主#8039): 鱼群默认发射位置=固定位置 —
+    // 鱼群默认发射位置=固定位置 —
     // 粒子出生和活动范围用固定位置半径参数; emitPosY为y向上坐标(0=底部,1=顶部)
-    // #1790R5(风主06:44): 默认半径0.2→0.5(半域活动范围, 更自然的鱼群散布);
+    // 默认半径0.5(半域活动范围, 更自然的鱼群散布);
     // 默认视角0.5平视→0纯俯视(鱼群俯视盘面展示, shader三处水面鱼覆盖同步0.16→0)
     particleCount_ = 100;
-    // #1799(风主#8412): 鱼群默认发射率45→16
+    // 鱼群默认发射率16
     paramEmitRate_ = 16.0f;
     emitPositionMode_ = 4;
     emitPosX_ = 0.66f;
     emitPosY_ = 0.2f;
     emitRadius_ = 0.5f;
     viewAngle_ = 0.0f;   // 纯俯视 (鱼/鱼群默认)
-    // #1799(风主#8412): 鱼群默认光照强度1.0→0.18 (覆盖上方公共默认1.0;
+    // 鱼群默认光照强度0.18 (覆盖公共默认1.0;
     // 水下柔和光照, per-emitter写入em.lightDirStr→uTypeLight)
     lightDirStr_ = 0.18f;
-    mouseAttract_ = vfxC_; // #1699R6h6: 同步鼠标吸引默认值 (与昆虫/鸟同门)
+    mouseAttract_ = vfxC_; // 同步鼠标吸引默认值 (与昆虫/鸟同门)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
   case ParticleType::Rain:
     particleCount_ = 64;
     paramEmitRate_ = 40.0f;
-    paramAlpha_ = 0.3f; // #1643: 雨默认不透明度 0.3 (原0.2偏淡)
+    paramAlpha_ = 0.3f; // 雨默认不透明度 0.3
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -1290,7 +1288,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     particleCount_ = 14;
     paramEmitRate_ = 10.0f;
     paramSize_ = 300.0f;
-    windDirection_ = 270.0f; // #1733(风主#8167): 云雾默认风向270°(=正左), 覆盖全局300°默认
+    windDirection_ = 270.0f; // 云雾默认风向270°(=正左), 覆盖全局300°默认
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -1305,11 +1303,11 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
                             paramLightness_);
     break;
   case ParticleType::Spark:
-    particleCount_ = 50; // #1842(风主#8509): 默认最大粒子数 20→50
+    particleCount_ = 50; // 默认最大粒子数 50
     paramEmitRate_ = 30.0f;
-    paramLife_ = 3.0f; // #1674: 火星默认寿命3秒
-    emitPositionMode_ = 2; // #1674: 火星默认底部发射
-    // #7913 火星开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
+    paramLife_ = 3.0f; // 火星默认寿命3秒
+    emitPositionMode_ = 2; // 火星默认底部发射
+    // 火星开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
     paramHue_ = -1.0f;  // 随机模型用贴图色
@@ -1353,7 +1351,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     paramEmitRate_ = 5.0f;  // 所有飞鸟默认发射率5
     emitPositionMode_ = 0;  // 全屏
     paramTexIdx_ = 0;       // 随机模型
-    useCustomColor_ = false; // #1674: 多模型贴图色
+    useCustomColor_ = false; // 多模型贴图色
     paramHue_ = -1.0f;      // 随机模型用贴图色
     mouseAttract_ = vfxC_;
     break;
@@ -1361,7 +1359,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
     particleCount_ = 1;
     paramEmitRate_ = 12.0f;
     emitPositionMode_ = 0;
-    // #1799(风主#8412): 水波默认光照强度1.0→0.18 (覆盖公共默认1.0;
+    // 水波默认光照强度0.18 (覆盖公共默认1.0;
     // 槽位settings.lightDirStr→getRippleSlotLight→main_dx11 rp.lightStr→DX水波高光)
     lightDirStr_ = 0.18f;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
@@ -1383,8 +1381,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
   if (typeIdx != (int)ParticleType::Leaf &&
       typeIdx != (int)ParticleType::Petal &&
       typeIdx != (int)ParticleType::Insect &&
-      typeIdx != (int)ParticleType::Spark &&  // #7913 火星多模型贴图色(hue=-1哨兵)
-      typeIdx != (int)ParticleType::Bird)     // #1679 飞鸟多模型贴图色
+      typeIdx != (int)ParticleType::Spark &&  // 火星多模型贴图色(hue=-1哨兵)
+      typeIdx != (int)ParticleType::Bird)     // 飞鸟多模型贴图色
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
 
@@ -1393,13 +1391,13 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // #1778-R6(Z6a):
 
   currentPreset_ = -1;
   active_ = true;
-  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 清掉上一类型残留粒子
+  pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 清掉上一类型残留粒子
   rebuildCurrentSlotEmitter();
 }
 
 // 各向异性/法线贴图默认值恢复 (切换模型分类和恢复默认按钮共用)
 void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, typeIdx, texIdx] { applyAnisoDefaults(typeIdx, texIdx); });
   ParticleType fpt = (ParticleType)typeIdx;
@@ -1423,11 +1421,10 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ = ic.normalMapEnabled;
     normalStrength_ = 0.3f;
   } else {
-    // #1784(风主): 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)
-    // #8775(风主): 鱼行为域(鱼群/鱼缸)aniso强度默认0.5(旧1.0过强)
-    // #1873会话21(#8774"鱼缸各向异性失效"): 行为域别名=鱼群的动态注册类型
-    // (behaviorOf==Snow, 如鱼缸)同享鱼鳞aniso默认 — 旧版只认内置Snow=鱼缸
-    // aniso恒关=失效根因
+    // 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)
+    // 鱼行为域(鱼群/鱼缸)aniso强度默认0.5
+    // 行为域别名=鱼群的动态注册类型
+    // (behaviorOf==Snow, 如鱼缸)同享鱼鳞aniso默认(不能只认内置Snow)
     bool isAnisoType = (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
     bool isFishBehavior =
         (fpt == ParticleType::Snow) ||
@@ -1446,9 +1443,8 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
       anisoB_ = 0.922f;
     }
     anisoStrength_ = (isFishBehavior) ? 0.5f : 0.4f;
-    // 法线贴图默认: 有纹理细节的类型=开; #8774v3(风主"fish.fbx没有法线贴图
-    // 数据, 默认要关闭")=鱼行为域(鱼群/鱼缸)移出默认开列表 — 无法线数据源
-    // 时程序化perlin扰动=伪细节, 默认关由用户显式开启; 其他=关
+    // 法线贴图默认: 有纹理细节的类型=开; 鱼行为域(鱼群/鱼缸)默认关
+    // (无法线数据源时程序化perlin扰动=伪细节, 默认关由用户显式开启); 其他=关
     normalMapEnabled_ =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Fire ||
@@ -1467,11 +1463,11 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
 namespace particles {
 
 void ParticleUI::setPreset(int presetId) {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, presetId] { setPreset(presetId); });
   currentPreset_ = presetId;
-  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 先清除所有旧粒子，再重新发射
+  pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 先清除所有旧粒子，再重新发射
   // 自定义预设: 用户主动选择时，恢复预设保存的参数到面板
   if (presetId >= (int)PresetEffect::CustomPresetBase) {
     int idx = presetId - (int)PresetEffect::CustomPresetBase;
@@ -1550,7 +1546,7 @@ void ParticleUI::getScopeRect(float &left, float &top, float &right,
   bottom = cy + dispH * 0.5f;
 }
 
-// === #1682/#7949: 固定发射位置十字星图标 (多slot) ===
+// === 固定发射位置十字星图标 (多slot) ===
 bool ParticleUI::isEmitIconVisible() const {
   // 显示条件: 粒子面板打开 && 图片已加载 (具体每个slot是否画由emitIconScreenPos判定)
   return showUI_ && g_viewer.dimsLoaded;
@@ -1560,7 +1556,7 @@ bool ParticleUI::isEmitIconVisible() const {
 // slot==-1(当前编辑slot)读面板实时成员 (可能尚未写回)
 // g_overlay 已由 curve.h 全局声明 (extern), 此处直接使用
 static bool slotEmitPos(int slot, const ParticleSettings *&out) {
-  // #1778-R6(Z6a): 可从粒子GL线程(updateAndRender图标定位)读取 → 互斥
+  // 可从粒子GL线程(updateAndRender图标定位)读取 → 互斥
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
@@ -1570,7 +1566,7 @@ static bool slotEmitPos(int slot, const ParticleSettings *&out) {
   return true;
 }
 
-// #1696: 全部固定位置slot的最大发射半径(px) — 供bounds margin扩展
+// 全部固定位置slot的最大发射半径(px) — 供bounds margin扩展
 // (当前编辑slot用面板实时值, 可能尚未写回imageParticles)
 float ParticleUI::maxFixedEmitRadiusPx() const {
   float base = (std::max)((float)screenW_, (float)screenH_);
@@ -1578,7 +1574,7 @@ float ParticleUI::maxFixedEmitRadiusPx() const {
   // 当前编辑slot的面板实时值
   if (emitPositionMode_ == 4)
     best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
-  // 其他slot的持久化值 (#1778-R6: 可从粒子GL线程调用 → 互斥)
+  // 其他slot的持久化值 (可从粒子GL线程调用 → 互斥)
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
@@ -1603,7 +1599,7 @@ bool ParticleUI::emitIconScreenPos(int slot, float &x, float &y) const {
   return emitIconScreenPosRad(slot, x, y, radDummy);
 }
 
-// #1696: 同emitIconScreenPos, 并输出该slot的归一化半径(0~1)供图标画圈
+// 同emitIconScreenPos, 并输出该slot的归一化半径(0~1)供图标画圈
 bool ParticleUI::emitIconScreenPosRad(int slot, float &x, float &y,
                                       float &rad) const {
   if (!isEmitIconVisible())
@@ -1639,7 +1635,7 @@ bool ParticleUI::emitIconScreenPosRad(int slot, float &x, float &y,
 int ParticleUI::emitIconHitAll(float mx, float my) const {
   if (!isEmitIconVisible())
     return -1;
-  // #2038(风主): 翻转下图标画在镜像位置(见renderUI绘制处) — 命中用同轴镜像
+  // 翻转下图标画在镜像位置(见renderUI绘制处) — 命中用同轴镜像
   // 的光标X, 与视觉图标位置对齐
   if (mouseFlipActive())
     mx = 2.0f * mouseFlipAxisX() - mx;
@@ -1655,10 +1651,10 @@ int ParticleUI::emitIconHitAll(float mx, float my) const {
     float ix, iy, irad;
     if (!emitIconScreenPosRad(i, ix, iy, irad))
       continue;
-    (void)irad; // #1696追加: 半径圆圈仅视觉显示, 不参与命中
+    (void)irad; // 半径圆圈仅视觉显示, 不参与命中
     float dx = mx - ix, dy = my - iy;
     float d2 = dx * dx + dy * dy;
-    // #1696: 交互范围=十字星外切圆(kHitR)内 — 与半径活动圈无关,
+    // 交互范围=十字星外切圆(kHitR)内 — 与半径活动圈无关,
     // 大半径时圆盘内部点击属于图片交互(拖图/选择), 不抢事件
     if (d2 <= bestD2) {
       bestD2 = d2;
@@ -1675,9 +1671,9 @@ bool ParticleUI::emitIconHitTest(float mx, float my) const {
 void ParticleUI::emitIconBeginDrag(int slot) {
   if (slot < 0)
     return;
-  // #7949: 点击/拖动非当前slot的图标 → 自动切换到对应slot (与combo切换同路径)
+  // 点击/拖动非当前slot的图标 → 自动切换到对应slot (与combo切换同路径)
   if (slot != currentSlot_) {
-    extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles
+    extern std::recursive_mutex g_imgPartMtx;   // 写imageParticles
     std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
     auto &vec = g_overlay.imageParticles[g_overlay.currentImage];
     if (slot < (int)vec.size() && currentSlot_ >= 0 &&
@@ -1704,16 +1700,16 @@ void ParticleUI::emitIconDragTo(float mx, float my) {
   getScopeRect(l, t, r, b);
   if (r <= l || b <= t)
     return;
-  // #2038(风主): 翻转下光标X先镜像回未翻转域 — 拖放落点=视觉位置(与绘制/命中共用一轴)
+  // 翻转下光标X先镜像回未翻转域 — 拖放落点=视觉位置(与绘制/命中共用一轴)
   if (mouseFlipActive())
     mx = 2.0f * mouseFlipAxisX() - mx;
   // 屏幕 → 归一化 (0~1, 钳制), 与emitIconScreenPos互逆
   emitPosX_ = std::clamp((mx - l) / (r - l), 0.0f, 1.0f);
   emitPosY_ = std::clamp(1.0f - (my - t) / (b - t), 0.0f, 1.0f);
-  // 原地更新emitter位置 (#7949: 位置差写入一次性shift, 已有粒子GPU端实时平移跟随)
+  // 原地更新emitter位置 (位置差写入一次性shift, 已有粒子GPU端实时平移跟随)
   if (!emitterIds_.empty() && g_particleSystem) {
     for (int id : emitterIds_) {
-      EmitterConfig *emp = emById(id); // #1855: 路由(mode4恒主系统, 防御性统一)
+      EmitterConfig *emp = emById(id); // 路由(mode4恒主系统, 防御性统一)
       if (!emp)
         continue;
       EmitterConfig &em = *emp;
@@ -1729,10 +1725,10 @@ void ParticleUI::emitIconDragTo(float mx, float my) {
 
 void ParticleUI::emitIconEndDrag() {
   emitIconDragging_ = false;
-  emitIconScrollActive_ = false; // #1696: 结束拖拽复位滚轮调节标志
+  emitIconScrollActive_ = false; // 结束拖拽复位滚轮调节标志
 }
 
-// #1696: 拖拽十字星期间滚轮调节半径 (dir: +1=放大, -1=缩小)
+// 拖拽十字星期间滚轮调节半径 (dir: +1=放大, -1=缩小)
 // 每格±0.03 (0~1约33格, 精细); 同步面板滑条成员+emitter圆盘(原地更新不重发射)
 void ParticleUI::emitIconScroll(int dir) {
   if (!emitIconDragging_ || dir == 0)
@@ -1743,7 +1739,7 @@ void ParticleUI::emitIconScroll(int dir) {
   if (!emitterIds_.empty() && g_particleSystem) {
     float er = emitRadius_ * (std::max)(scopeW_, scopeH_);
     for (int id : emitterIds_) {
-      EmitterConfig *emp = emById(id); // #1855: 路由
+      EmitterConfig *emp = emById(id); // 路由
       if (!emp)
         continue;
       EmitterConfig &em = *emp;
@@ -1811,25 +1807,24 @@ void ParticleUI::updateAndRender(float dt) {
 #endif
 
   Environment &env = g_particleSystem->getEnvironment();
-  // #1686: 面板风力/湍流只写per-emitter(每帧syncAllEmitterTransforms→applyEmitterPose),
-  // 全局env_.windBase/windTurbulence恒0 — 粒子面板没有全局参数(#7985)
+  // 面板风力/湍流只写per-emitter(每帧syncAllEmitterTransforms→applyEmitterPose),
+  // 全局env_.windBase/windTurbulence恒0 — 粒子面板没有全局参数
   g_particleSystem->setViewAngle(viewAngle_);
 
   // === 视图增量: ImageArea FBO=图片AABB → 平移由 DX 叠加矩形承担, 世界内仅缩放
   // === 注意: 面板风+微风+声浪必须在 syncAllEmitterTransforms 之后、update
-  // 之前写入。 966d15a 起每帧 sync 曾调用 setupEnvironment() 重写 windBase,
-  // 把外部风力抹掉。
+  // 之前写入, 否则每帧sync重写windBase会把外部风力抹掉。
   env.viewScale = 1.0f;
   env.viewPivotX = 0.0f;
   env.viewPivotY = 0.0f;
   env.viewDeltaX = 0.0f;
   env.viewDeltaY = 0.0f;
   if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
-    // #1681: viewScale = 本帧RT宽 / 上帧RT宽 (取代 viewer.scale 比)
+    // viewScale = 本帧RT宽 / 上帧RT宽
     // RT宽=图片AABB宽(封顶/量化后)。CS把已有粒子pos×ratio → 粒子在RT空间的
     // 相对位置不变, overlay拉伸后与图片同步缩放。发射器每帧按新scopeW_(=RT宽)
     // 重算 → 新粒子位置自洽。粒子size: VS用RT_H/1080基准, RT封顶后size不再随
-    // 图片放大而放大, 但overlay拉伸补回(数学推导见main_dx11.cpp #1681注释),
+    // 图片放大而放大, 但overlay拉伸补回(数学推导见main_dx11.cpp对应注释),
     // 屏幕上粒子大小仍∝AABB_H, 与旧行为一致。
     float curRtScale = std::max((float)screenW_, 1e-6f);
     if (!haveLastImgWorld_) {
@@ -1885,7 +1880,7 @@ void ParticleUI::updateAndRender(float dt) {
   {
     float margX2 = screenW_ * 0.15f;
     float margY2 = screenH_ * 0.15f;
-    // #1696: 固定位置+半径出生圆盘可延伸图外 — margin按最大半径扩展
+    // 固定位置+半径出生圆盘可延伸图外 — margin按最大半径扩展
     float maxRad2 = maxFixedEmitRadiusPx();
     if (maxRad2 > 0.0f) {
       margX2 += maxRad2;
@@ -1901,7 +1896,7 @@ void ParticleUI::updateAndRender(float dt) {
   }
 
   // === 外部风(微风/声浪)写入 (必须在 sync 之后、update 之前) ===
-  // #1686: 面板风力/风向/湍流已per-emitter化(applyEmitterPose→emitter.windBase),
+  // 面板风力/风向/湍流已per-emitter化(applyEmitterPose→emitter.windBase),
   // 全局env_.windBase恒0 — 修改当前slot风力不再影响其他slot粒子/全屏雨/水波
   // 微风/声浪分离存储, GPU CS端由uTypeWindScale[type]分别乘breezeScale/airwaveScale
   // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
@@ -1923,7 +1918,7 @@ void ParticleUI::updateAndRender(float dt) {
   // 逆变换(假设鼠标在焦点平面z2=0):
   //   worldY = screenY*ca, worldZ = -screenY*sa
   {
-    // #7641: 统一鼠标源(固定频率平滑,帧率无关,与物理帧率无关); valid=false时回退原始缓存值防非DX路径回归
+    // 统一鼠标源(固定频率平滑,帧率无关,与物理帧率无关); valid=false时回退原始缓存值防非DX路径回归
     const auto& msmp = mousesample::get();
     float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
     float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
@@ -1932,7 +1927,7 @@ void ParticleUI::updateAndRender(float dt) {
     getScopeRect(sLeft, sTop, sRight, sBottom);
     float scopeCx = (sLeft + sRight) * 0.5f;
     float scopeCy = (sTop + sBottom) * 0.5f;
-    // #2038(风主): 翻转显示下鼠标X绕scope中心(=图像显示中心=渲染镜像轴)镜像 —
+    // 翻转显示下鼠标X绕scope中心(=图像显示中心=渲染镜像轴)镜像 —
     // 吸引/驱散/点击散开发生在光标所见位置(FB镜像的逆映射);
     // mouseInside判定的scope矩形在该轴下自映射, 语义不变
     const bool flipMouse = mouseFlipActive();
@@ -1941,7 +1936,7 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标相对scope中心的偏移 (Y轴翻转为上正)
     float mxRel = mx - scopeCx;
     float myRel = scopeCy - my;
-    // #1681: CS物理在RT空间运行(screenW_/H_=RT尺寸), RT≠图片AABB(封顶/量化)时
+    // CS物理在RT空间运行(screenW_/H_=RT尺寸), RT≠图片AABB(封顶/量化)时
     // 鼠标屏幕偏移需按 RT/AABB 比例换算到RT空间, 否则昆虫/火焰鼠标交互错位
     {
       float scopeW = std::max(sRight - sLeft, 1.0f);
@@ -1955,7 +1950,7 @@ void ParticleUI::updateAndRender(float dt) {
     // 视角旋转仅影响VS渲染投影)
     env.mouseWorldX = mxRel;
     env.mouseWorldY = myRel;
-    // #2038: 调试覆盖(#1964)的世界域镜像轴 — 主系统world原点=图像中心→轴0
+    // 调试覆盖的世界域镜像轴 — 主系统world原点=图像中心→轴0
     env.mouseFlipH = flipMouse;
     env.mouseFlipAxisWorldX = 0.0f;
     // 鼠标在scope内检查
@@ -1963,7 +1958,7 @@ void ParticleUI::updateAndRender(float dt) {
     // 吸引强度 — 鼠标必须在图片范围内才生效
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
-    // #7641: 统一按钮读取(替代 GetAsyncKeyState); valid=false时回退异步按键查询防非DX路径回归
+    // 统一按钮读取(替代 GetAsyncKeyState); valid=false时回退异步按键查询防非DX路径回归
     bool lmbDown = env.mouseInside && (msmp.valid ? msmp.leftDown
                                                   : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
     // cooldown计时器(左键散开后10秒内不被吸引)
@@ -1998,7 +1993,7 @@ void ParticleUI::updateAndRender(float dt) {
       }
     }
     env.attractStrength = effectiveAttract;
-    // #1667: 面板当前slot的|鼠标吸引|原始值 — 归一化激活度除数 (昆虫vfxC语义保持不变)
+    // 面板当前slot的|鼠标吸引|原始值 — 归一化激活度除数 (昆虫vfxC语义保持不变)
     env.mouseAttractBase = fabsf(mouseAttract_);
     lmbWasDown_ = lmbDown;
     env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
@@ -2007,11 +2002,11 @@ void ParticleUI::updateAndRender(float dt) {
       scatterImpulse_ = 0.0f;
   }
 
-  // #1776诊断: 首帧卡死分段 — update(物理CS)/render(含ripple init)各自耗时
+  // 首帧卡死分段计时 — update(物理CS)/render(含ripple init)各自耗时
   double tUpd0 = platformGetTime();
-  // #1778 R11: 鱼群出生纯GPU — GPU burst由uploadEmitterData按gpuBurstPending_
-  // 调度本帧发射数(出生采样/水域rejection全cs_emit单源); 旧cpuBurstEmitFish
-  // CPU复刻直写SSBO路径已整体删除(双源不同步=出生在mask外根因)
+  // 鱼群出生纯GPU — GPU burst由uploadEmitterData按gpuBurstPending_
+  // 调度本帧发射数(出生采样/水域rejection全cs_emit单源);
+  // 禁止CPU侧复刻直写SSBO路径(双源不同步会出生在mask外)
   g_particleSystem->update(dt);
   double tUpd1 = platformGetTime();
 
@@ -2033,7 +2028,7 @@ void ParticleUI::updateAndRender(float dt) {
 }
 
 void ParticleUI::renderUI() {
-  // #1818: 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
+  // 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
   // 视频播放时粒子GL冻结(与视频NV-DX抢设备), 面板无意义且编辑会写入视频路径
   // 的持久化配置。强制关闭+结束十字星拖拽, 落入下方!showUI_早退。
   if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
@@ -2050,8 +2045,8 @@ void ParticleUI::renderUI() {
     lastWinH_ = 0;
     snapX_ = 0;
     snapY_ = 0;
-    emitIconDragging_ = false; // #1682: 面板关闭时复位图标拖拽
-    variantPickOpen_ = false;  // #1962: 面板关闭时关自选窗口
+    emitIconDragging_ = false; // 面板关闭时复位图标拖拽
+    variantPickOpen_ = false;  // 面板关闭时关自选窗口
     return;
   }
 
@@ -2135,7 +2130,7 @@ void ParticleUI::renderUI() {
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
 
-  if (!ImGui::Begin(_(u8"特效编辑"), &showUI_, flags)) { // #8523: 原标题"粒子效果"
+  if (!ImGui::Begin(_(u8"特效编辑"), &showUI_, flags)) {
     panelRectValid_ = false;
     ImGui::End();
     return;
@@ -2189,7 +2184,7 @@ void ParticleUI::renderUI() {
   // 粒子面板是编辑工具: 切换/新增/删除只改变面板编辑目标, 不影响其他slot的显示
   {
     extern OverlayState g_overlay;
-    extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles
+    extern std::recursive_mutex g_imgPartMtx;   // 写imageParticles
     std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
     auto &vec = g_overlay.imageParticles[g_overlay.currentImage];
     int slotCount = (int)vec.size();
@@ -2206,7 +2201,7 @@ void ParticleUI::renderUI() {
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
         _(u8"昆虫")  // 16
     };
-    // #1682: 模型分类名称查询 — 指定变体(texIdx>0)时返回该类型的模型分类名
+    // 模型分类名称查询 — 指定变体(texIdx>0)时返回该类型的模型分类名
     // (花瓣12种, 其余带名表类型10种; 无名表类型返回nullptr → 回退类型名)
     auto getVariantName = [](int st, int texIdx) -> const char * {
       if (texIdx <= 0)
@@ -2217,10 +2212,10 @@ void ParticleUI::renderUI() {
       switch ((ParticleType)st) {
       case ParticleType::Leaf: tbl = g_leafNames; cnt = 10; break;
       case ParticleType::Petal: tbl = g_petalNames; cnt = 12; break;
-      case ParticleType::Snow: tbl = g_fishNames; cnt = 10; break; // #1699 雪花槽位=鱼群
+      case ParticleType::Snow: tbl = g_fishNames; cnt = 10; break; // 雪花槽位=鱼群
       case ParticleType::Steam: tbl = g_steamNames; cnt = 10; break;
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
-      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // #1699 冰雹槽位=雪雹
+      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // 冰雹槽位=雪雹
       case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
       case ParticleType::Fire: tbl = g_fireNames; cnt = 10; break;
       case ParticleType::Firework: tbl = g_fireworkNames; cnt = 10; break;
@@ -2233,7 +2228,7 @@ void ParticleUI::renderUI() {
         return nullptr;
       return _(tbl[vi].cn);
     };
-    // #1682: slot 基础名 — 自定义预设用预设名(用户命名, 不加后缀);
+    // slot 基础名 — 自定义预设用预设名(用户命名, 不加后缀);
     // 单粒子类型优先用模型分类名(如有), 否则用类型名
     auto getSlotBaseName = [&](int idx) -> std::string {
       if (idx < 0 || idx >= slotCount)
@@ -2254,9 +2249,9 @@ void ParticleUI::renderUI() {
           return vn;
         return singleTypeNames[st];
       }
-      // #8788(风主"鱼缸slot自动命名=自定义01"根治): 动态注册类型(如鱼缸17)
+      // 动态注册类型(如鱼缸17)
       // 与其他粒子一致用 registry 模型分类名(指定变体时)/类型名自动命名 —
-      // 旧版只处理内置类型, 动态id一律落"自定义"回退
+      // 不能只处理内置类型而让动态id落"自定义"回退
       if (st >= (int)ParticleType::Count && st < kMaxParticleTypes) {
         auto &reg = ParticleRegistry::instance();
         std::vector<std::string> names;
@@ -2270,7 +2265,7 @@ void ParticleUI::renderUI() {
       }
       return std::string(_(u8"自定义"));
     };
-    // 生成slot名称: #1682 基础名 + 数字0x序号后缀 (同名基础名按出现顺序 01, 02, ...)
+    // 生成slot名称: 基础名 + 数字0x序号后缀 (同名基础名按出现顺序 01, 02, ...)
     // 自定义预设名是用户命名, 保持原样不加后缀
     auto getSlotName = [&](int idx) -> std::string {
       std::string base = getSlotBaseName(idx);
@@ -2302,7 +2297,7 @@ void ParticleUI::renderUI() {
         g_overlay.save(g_overlay.currentImage);
       }
     } else {
-      // 下拉选择框 — #7950: 只显示粒子名, 去掉"配置 n: "前缀
+      // 下拉选择框 — 只显示粒子名, 去掉"配置 n: "前缀
       char slotLabel[256];
       // 翻译的标签 + ImGui稳定ID
       {
@@ -2351,10 +2346,10 @@ void ParticleUI::renderUI() {
       if (ImGui::Button(TI(u8"删除", "##delslot").c_str())) {
         // 移除当前slot的emitter
         if (currentSlot_ < (int)slotEmitterGroups_.size()) {
-          // #1818: 先清除该slot已发射的存量粒子 (下一帧物理CS置life=0) —
+          // 先清除该slot已发射的存量粒子 (下一帧物理CS置life=0) —
           // 发射器移除只停发射, 鱼群/飞鸟等长寿命粒子原会残留到自然消亡,
           // 删除必须立刻清除显示
-          // #1855: 偏移ID路由 — FS系统slot的粒子/emitter在FS系统清除
+          // 偏移ID路由 — FS系统slot的粒子/emitter在FS系统清除
           {
             std::vector<int> rawMain, rawFs;
             for (int id : slotEmitterGroups_[currentSlot_]) {
@@ -2367,7 +2362,7 @@ void ParticleUI::renderUI() {
               g_particleSystem->killEmitterParticles(rawMain);
             if (g_particleSystemFS && !rawFs.empty()) {
               g_particleSystemFS->killEmitterParticles(rawFs);
-              // #1870(风主#8622-2): FS存量粒子被定向清除 → 回读PBO旧帧失效
+              // FS存量粒子被定向清除 → 回读PBO旧帧失效
               // (renderFsToPixels消费; 防下一帧呈现仍含被删slot粒子的旧画面)
               fsPboInvalidate_ = true;
             }
@@ -2386,7 +2381,7 @@ void ParticleUI::renderUI() {
           emitterIds_.clear();
           active_ = false;
           currentPreset_ = -1;
-          pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+          pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
         } else {
           if (currentSlot_ >= (int)vec.size())
             currentSlot_ = (int)vec.size() - 1;
@@ -2470,8 +2465,8 @@ void ParticleUI::renderUI() {
         _(u8"火星"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
         _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
-        _(u8"昆虫")}; // 16 (#1693: 补齐第17项, 修复昆虫选中时OOB读)
-    // #1873R3: 动态注册类型名(registry); 未注册动态id回退"自定义"
+        _(u8"昆虫")}; // 16 (含第17项昆虫, 防选中时OOB读)
+    // 动态注册类型名(registry); 未注册动态id回退"自定义"
     std::string dynName;
     const char *tName =
         (selectedType_ >= 0 && selectedType_ < (int)ParticleType::Count)
@@ -2498,11 +2493,11 @@ void ParticleUI::renderUI() {
     // 保留当前粒子类型 + 程序化模型, 只恢复其它参数到该类型默认
     const int keepType = selectedType_;
     const int keepTex = paramTexIdx_;
-    // #1778R4(风主#8354): 同变体切换 — 整包闭包路由owner原子执行, 防
+    // 同变体切换 — 整包闭包路由owner原子执行, 防
     // applyTypeDefaults异步全量重置(paramTexIdx_=0)覆盖keepTex的竞态
     auto restoreDefaults = [this, keepType, keepTex]() {
     applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
-    paramTexIdx_ = keepTex; // 禁止改回「随机」(重置后恢复, 同#8354竞态修复)
+    paramTexIdx_ = keepTex; // 禁止改回「随机」(重置后恢复, 防异步竞态)
     // 关闭自定义颜色开关, 恢复模型默认颜色 (火星已是多模型, 无例外)
     useCustomColor_ = false;
     // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
@@ -2516,7 +2511,7 @@ void ParticleUI::renderUI() {
       vfxA_ = ic.wingFreq;
       vfxB_ = ic.glow;
       vfxC_ = ic.mouseAttract;
-      vfxF_ = ic.flySpeed; // #1674: 变体默认飞行速度
+      vfxF_ = ic.flySpeed; // 变体默认飞行速度
       mouseAttract_ = vfxC_;
       anisoMode_ = ic.anisoEnabled ? 1 : 0;
       anisoR_ = ic.anisoR;
@@ -2532,7 +2527,7 @@ void ParticleUI::renderUI() {
       vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
       paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
     }
-    // #1699 鱼群: 恢复当前变体默认 (大小/个数/尾摆频率/发射率)
+    // 鱼群: 恢复当前变体默认 (大小/个数/尾摆频率/发射率)
     if ((ParticleType)selectedType_ == ParticleType::Snow && paramTexIdx_ > 0) {
       int fsvU = paramTexIdx_ - 1;
       paramSize_ = getFishSizeBase(fsvU);
@@ -2540,11 +2535,11 @@ void ParticleUI::renderUI() {
       vfxA_ = getFishSwimHz(fsvU);
       paramEmitRate_ = getFishEmitRate(fsvU);
       vfxE_ = 0.55f;   // 水波透视(上小下大)默认强度
-      // #2033(风主): 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
+      // 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
-    // #1726 火星真实流星(sv8): 恢复默认同样回到真实流星参数 (与变体切换路径一致)
+    // 火星真实流星(sv8): 恢复默认同样回到真实流星参数 (与变体切换路径一致)
     if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
       int ssv = paramTexIdx_ - 1;
       if (ssv == 8) {
@@ -2558,7 +2553,7 @@ void ParticleUI::renderUI() {
       }
     }
     // 全量同步面板参数到 emitter
-    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
     rebuildCurrentSlotEmitter();
     currentPreset_ = -1;
     }; // end restoreDefaults lambda
@@ -2574,18 +2569,18 @@ void ParticleUI::renderUI() {
       _(u8"水波"), // 14 不显示; 15=全图水波
       _(u8"昆虫")  // 16
   };
-  // #1693: 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改,
-  // 这里只调整网格排布: 昆虫(16)提前到第2行第1列(原火星位), 火星(4)挪到末尾(原昆虫位)
+  // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改,
+  // 这里只调整网格排布: 昆虫(16)提前到第2行第1列, 火星(4)挪到末尾
   static const int kTypeBtnOrder[] = {
       (int)ParticleType::Leaf,  (int)ParticleType::Petal,
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
-      (int)ParticleType::Insect, // #1693 与火星交换位置 (原Spark)
+      (int)ParticleType::Insect, // 与火星交换位置
       (int)ParticleType::Bird,   (int)ParticleType::Snow,
       (int)ParticleType::Rain,   (int)ParticleType::Hail,
       (int)ParticleType::Lightning, (int)ParticleType::Fire,
       (int)ParticleType::Steam,  (int)ParticleType::Smoke,
       (int)ParticleType::Firework, (int)ParticleType::Ripple,
-      (int)ParticleType::Spark   // #1693 与昆虫交换位置 (原Insect)
+      (int)ParticleType::Spark   // 与昆虫交换位置
   };
   int typeBtnCol = 0;
   auto drawTypeBtn = [&](int tid, const char* tname) {
@@ -2610,8 +2605,8 @@ void ParticleUI::renderUI() {
     drawTypeBtn(i, typeNames[i]);
     (void)sel;
   }
-  // #1873R3: 动态注册类型按钮(registry数据驱动 — 零硬编码)
-  // #8709(风主) i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
+  // 动态注册类型按钮(registry数据驱动 — 零硬编码)
+  // i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
   // 未注册语言回退key原文) — 与内置类型按钮 _(u8"落叶") 同语义
   {
     static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
@@ -2636,15 +2631,15 @@ void ParticleUI::renderUI() {
     int prevTexIdx = paramTexIdx_;
     // 贴图选择 — 按selectedType_显示对应类型变体名称
     {
-      const char *variantNames[kMaxVariantsPerType];   // #1873R3: 16→256(动态注册变体域上限)
-      // #1962: 内置switch+registry动态域合并提取到fillVariantNames
+      const char *variantNames[kMaxVariantsPerType];   // 动态注册变体域上限kMaxVariantsPerType(256)
+      // 内置switch+registry动态域合并提取到fillVariantNames
       // (与"自选"窗口共用单一数据源, 零行为变化)
       int variantCount = fillVariantNames(selectedType_, variantNames);
       // 随机模式第0项标签: 无变体域(雨)=标准, 其余=随机 (原switch内联语义)
       const char *baseLabel = (variantCount == 0) ? _(u8"标准") : _(u8"随机");
       int maxIdx = variantCount;
-      // #2012: 未注册动态类型(扩展缺席/冷启动注册前窗口期) — 禁止假域
-      // 钳制改写paramTexIdx_(旧版悬空id被钳到10兜底域, 指定变体选择被
+      // 未注册动态类型(扩展缺席/冷启动注册前窗口期) — 禁止假域
+      // 钳制改写paramTexIdx_(悬空id若被钳到10兜底域, 指定变体选择会被
       // 改写为随机+auto-save破坏性落盘)。域与自选列表原样保留, 扩展
       // register_type/variant按名复活后恢复真实域(maxIdx=0下拉已禁用)。
       const bool dynUnreg =
@@ -2659,7 +2654,7 @@ void ParticleUI::renderUI() {
       }
       // 仅1种变体(maxIdx==0): 禁用
       ImGui::BeginDisabled(maxIdx == 0);
-      // #8716(风主): 滑条→下拉框 — 36变体级动态域滑条拖不准也看
+      // 滑条→下拉框 — 36变体级动态域滑条拖不准也看
       // 不全名; 数据源/切换路径与原滑条完全一致(paramTexIdx_变更→下方
       // prevTexIdx比较走applyTypeDefaults全路径)
       {
@@ -2671,7 +2666,7 @@ void ParticleUI::renderUI() {
                   maxIdx, items.data());
       }
       ImGui::EndDisabled();
-      // #1962: 模型自选按钮 — 分类=随机且变体数>1时显示于下拉框右侧;
+      // 模型自选按钮 — 分类=随机且变体数>1时显示于下拉框右侧;
       // 点击打开自选窗口(每变体数量滑条, 全0=随机模式)
       if (paramTexIdx_ == 0 && maxIdx > 1) {
         // 自选列表长度对齐当前变体域(lua运行期注册可变, 多截少补0)
@@ -2701,17 +2696,16 @@ void ParticleUI::renderUI() {
       if (paramTexIdx_ != prevTexIdx) {
         const int keepType = selectedType_;
         const int keepTex = paramTexIdx_;
-        // #1778R4(风主#8354「无法从随机模式选择模型分类」根治):
-        // renderUI在主线程, applyTypeDefaults(Z6a)仅投递owner异步执行 —
-        // 旧时序: UI线程paramTexIdx_=keepTex → owner线程执行L624全量重置
+        // renderUI在主线程, applyTypeDefaults仅投递owner异步执行 —
+        // 若非原子: UI线程paramTexIdx_=keepTex → owner线程全量重置
         // paramTexIdx_=0(覆盖keepTex!) → 后投递的rebuild读到0 → 变体选择
         // 丢失弹回随机。整包闭包路由owner原子执行: 重置→恢复→rebuild无窗口。
         auto switchVariant = [this, keepType, keepTex]() {
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex; // 重置后恢复用户所选变体 (applyTypeDefaults清0)
-        // #1699R6h(风主): 雪雹陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
+        // 雪雹陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
         // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
-        // #1699R6h2(风主): 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
+        // 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
         // applyTypeDefaults的getDefaultMass=0.1); 陨石发射率默认1
         if (keepType == (int)ParticleType::Hail) {
           if (keepTex >= 7) {
@@ -2735,7 +2729,7 @@ void ParticleUI::renderUI() {
           vfxA_ = ic.wingFreq;
           vfxB_ = ic.glow;
           vfxC_ = ic.mouseAttract;
-          vfxF_ = ic.flySpeed; // #1674: 变体默认飞行速度
+          vfxF_ = ic.flySpeed; // 变体默认飞行速度
           mouseAttract_ = vfxC_;
           anisoMode_ = ic.anisoEnabled ? 1 : 0;
           anisoR_ = ic.anisoR;
@@ -2751,7 +2745,7 @@ void ParticleUI::renderUI() {
           vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
           paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
         }
-        // #1699 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
+        // 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
         if ((ParticleType)selectedType_ == ParticleType::Snow && paramTexIdx_ > 0) {
           int fsvU2 = paramTexIdx_ - 1;
           paramSize_ = getFishSizeBase(fsvU2);
@@ -2759,11 +2753,11 @@ void ParticleUI::renderUI() {
           vfxA_ = getFishSwimHz(fsvU2);
           paramEmitRate_ = getFishEmitRate(fsvU2);
           vfxE_ = 0.55f;
-          // #2033(风主): 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
+          // 鼠标吸引按物种默认 — 鱼群全类别统一-0.3(轻排斥)
           vfxC_ = getFishMouseAttract(fsvU2);
           mouseAttract_ = vfxC_;
         }
-        // #1873(风主#8766"根据鱼的种类设置合适的最大粒子数"): 动态注册类型 —
+        // 动态注册类型 —
         // 变体切换应用注册的推荐粒数(register_variant count; 如掠食鱼1-3/
         // 群游小鱼18), 与内置鱼群变体切换同语义
         if (selectedType_ >= (int)ParticleType::Count && paramTexIdx_ > 0) {
@@ -2771,18 +2765,18 @@ void ParticleUI::renderUI() {
               selectedType_, paramTexIdx_ - 1);
           if (rc > 0)
             particleCount_ = rc;
-          // #1873(风主13:52): 变体尺寸默认(巨鱼3/小鱼10)同步应用
+          // 变体尺寸默认(巨鱼3/小鱼10)同步应用
           float szDef = ParticleRegistry::instance().variantSizeDefault(
               selectedType_, paramTexIdx_ - 1);
           if (szDef >= 0.0f)
             paramSize_ = szDef;
         }
-        // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
+        // 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
           int fsv = paramTexIdx_ - 1;
           if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
         }
-        // #1726 火星真实流星(sv8)默认参数 — 流星不是负质量上升的火星!
+        // 火星真实流星(sv8)默认参数 — 流星不是负质量上升的火星!
         // 正质量陨石下坠 + 顶部划落 + 高速短命 + 零风感零湍流(弹道直线)
         // (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
         if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
@@ -2791,13 +2785,13 @@ void ParticleUI::renderUI() {
             paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
             paramLife_ = 1.8f;         // 短暂划过即烧蚀殆尽
             paramSize_ = 12.0f;        // 火球头部基准
-            paramEmitRate_ = 0.3f;     // 风主钦定: 流星默认0.3颗/秒 (罕见天象)
+            paramEmitRate_ = 0.3f;     // 流星默认0.3颗/秒 (罕见天象)
             emitPositionMode_ = 1;     // 顶部进入大气层
             paramWindFactor_ = 0.0f;   // 平流层不受风
             turbulence_ = 0.0f;        // 弹道直线, 无湍流漂移
           }
         }
-        pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+        pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
         }; // end switchVariant lambda
@@ -2808,7 +2802,7 @@ void ParticleUI::renderUI() {
       }
     }
     // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
-    // #1675: 非环境参数帧间快照 (质量/大小/寿命/速度/发射率) —
+    // 非环境参数帧间快照 (质量/大小/寿命/速度/发射率) —
     // 变更时清除该类型所有粒子重发射 (水波/雨豁免; 风感度属环境参数不触发)
     const float snapMass = paramMass_, snapSize = paramSize_;
     const float snapLife = paramLife_, snapSpeed = paramSpeed_;
@@ -2834,14 +2828,14 @@ void ParticleUI::renderUI() {
           ImGui::SetTooltip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
       } else if (spt == ParticleType::Firework) {
         if (paramSize_ > 3.0f)
-          paramSize_ = 1.0f; // 旧版弹体上限→寿命系数
+          paramSize_ = 1.0f; // 弹体上限→寿命系数
         pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 0.0f,
                      3.0f, "%.3f");
         if (pSliderWasHovered())
           ImGui::SetTooltip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
       } else {
         {
-          float szMin = 0.0f; // #1873(风主13:48): 大小滑条最小值2→0, 全类型生效
+          float szMin = 0.0f; // 大小滑条最小值0, 全类型生效
           float szMax = 150.0f;
           if (spt == ParticleType::Lightning)
             szMax = 480.0f;
@@ -2849,13 +2843,13 @@ void ParticleUI::renderUI() {
             szMin = 0.0f;
             szMax = 160.0f;
           } else if (spt == ParticleType::Rain) {
-            // #1846: 雨大小=彩虹占圆形百分比(0~100%, 固定位置模式);
+            // 雨大小=彩虹占圆形百分比(0~100%, 固定位置模式);
             // 全屏程序化雨丝粒径由shader物理标定, 该滑条对普通雨无效果
             szMin = 0.0f;
             szMax = 100.0f;
           } else if (spt >= ParticleType::Count &&
                      (int)spt < kMaxParticleTypes) {
-            // #1873(风主13:52): 动态注册类型大小滑条上限 — 变体声明
+            // 动态注册类型大小滑条上限 — 变体声明
             // sizeMax(巨鱼30)优先, 未声明=100; 最小值全局0
             szMax = 100.0f;
             int svSel = paramTexIdx_ - 1;
@@ -2879,7 +2873,7 @@ void ParticleUI::renderUI() {
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
                        szMax, "%.3f");
-          // #1846: 雨大小=彩虹占比语义提示
+          // 雨大小=彩虹占比语义提示
           if (spt == ParticleType::Rain && pSliderWasHovered())
             ImGui::SetTooltip("%s",
                 _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
@@ -2889,16 +2883,16 @@ void ParticleUI::renderUI() {
     }
     pSliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
                  30.0f, "%.3f");
-    // #1749R3: 鸟寿命约定提示 — 30(顶格)=无限(鸟群常驻), 同火焰#1674
+    // 鸟寿命约定提示 — 30(顶格)=无限(鸟群常驻), 同火焰寿命约定
     if (selectedType_ == (int)ParticleType::Bird && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", _(u8"鸟: 30(顶格)=无限寿命(鸟群常驻); <30=有限寿命(±15%错峰)"));
-    // #1730: 视角(俯→仰)滑条从面板底部「环境参数」类别移到「发射位置」上方
+    // 视角(俯→仰)滑条位于「发射位置」上方
     // (始终可见; 与粒子渲染相关, 水波时禁用)
     ImGui::BeginDisabled(isRipple);
     pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
                  0.0f, 1.0f, "%.3f");
     ImGui::EndDisabled();
-    // #1846b: 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
+    // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
     if ((ParticleType)selectedType_ == ParticleType::Rain &&
         emitPositionMode_ == 4 && pSliderWasHovered())
       ImGui::SetTooltip("%s",
@@ -2906,7 +2900,7 @@ void ParticleUI::renderUI() {
             u8"0~0.5经左侧线性过渡, 0.5~1经右侧线性过渡"));
     // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
     {
-      // #1855(风主#8589): 新增5=全屏 — 该slot粒子单独全屏显示(默认管线+
+      // 5=全屏 — 该slot粒子单独全屏显示(默认管线+
       // 鼠标穿透, 粒子覆盖区域并入窗口命中区域), 不影响其他slot; 全屏鱼群
       // 不受水面mask约束。水波(图片域效果)不提供全屏。
       const bool allowFs = !isRipple;
@@ -2917,7 +2911,7 @@ void ParticleUI::renderUI() {
       if (emitPositionMode_ > modeMax)
         emitPositionMode_ = modeMax; // 水波旧档mode5回退
       int prevMode = emitPositionMode_;
-      // #1964: 程序化切换请求消费(requestEmitMode写入; 物理鼠标禁用场景的
+      // 程序化切换请求消费(requestEmitMode写入; 物理鼠标禁用场景的
       // E2E入口) — 在prevMode快照后应用, 下方 prevMode != emitPositionMode_
       // 判定走与用户拖滑条完全相同的切换处理链。面板关闭时挂起待开(同物理
       // 滑条语义)。
@@ -2942,7 +2936,7 @@ void ParticleUI::renderUI() {
                                         &emitPosX_, 0.0f, 1.0f, "%.3f");
         bool posYChanged = pSliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
                                         &emitPosY_, 0.0f, 1.0f, "%.3f");
-        // #1696: 半径滑动条 (0~1, 对应图片长/宽中较大者; 0=点发射)
+        // 半径滑动条 (0~1, 对应图片长/宽中较大者; 0=点发射)
         bool radiusChanged = pSliderFloat(
             TI(u8"半径", "##emitr").c_str(), &emitRadius_, 0.0f, 1.0f, "%.3f");
         // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
@@ -2951,25 +2945,25 @@ void ParticleUI::renderUI() {
         if ((posXChanged || posYChanged || radiusChanged) &&
             !emitterIds_.empty() && g_particleSystem) {
           for (int id : emitterIds_) {
-            EmitterConfig *emp = emById(id); // #1855: 路由(mode4恒主系统, 防御统一)
+            EmitterConfig *emp = emById(id); // 路由(mode4恒主系统, 防御统一)
             if (!emp)
               continue;
             EmitterConfig &em = *emp;
-            // #1682: Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
+            // Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
             float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
             float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
-            // #7949: 已有粒子实时跟随 — 位置差写入一次性shift(GPU平移)
+            // 已有粒子实时跟随 — 位置差写入一次性shift(GPU平移)
             em.shiftX += nx - em.posX;
             em.shiftY += ny - em.posY;
             em.posX = nx;
             em.posY = ny;
-            // #1696: 半径变化原地更新发射圆盘 (粒子继续存活, 新粒子按新半径出生)
-            // #1778R5(风主#8346-3): 鱼 er≤0.5 → size哨兵0=出生单点(x,y)+域全图
+            // 半径变化原地更新发射圆盘 (粒子继续存活, 新粒子按新半径出生)
+            // 鱼 er≤0.5 → size哨兵0=出生单点(x,y)+域全图
             // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
             float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
                        (std::max)(scopeW_, scopeH_);
             if (selectedType_ == (int)ParticleType::Rain) {
-              // #1846: 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
+              // 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
               em.shape = EmitterShape::DiskXY;
               em.sizeX = er;
               em.sizeY = er;
@@ -2984,8 +2978,8 @@ void ParticleUI::renderUI() {
                         selectedType_ < kMaxParticleTypes &&
                         ParticleRegistry::instance().behaviorOf(selectedType_) ==
                             (int)ParticleType::Snow)) {
-              // #2007: isFish行为域判定(behaviorOf==Snow, 含动态鱼类型) —
-              // 旧st==Snow特判只认内置鱼群。
+              // isFish行为域判定(behaviorOf==Snow, 含动态鱼类型) —
+              // 不能只特判内置st==Snow。
               em.shape = EmitterShape::Box;
               em.sizeX = 0.0f;
               em.sizeY = 0.0f;
@@ -2995,10 +2989,10 @@ void ParticleUI::renderUI() {
         }
       }
       if (prevMode != emitPositionMode_) {
-        // #1846(风主#8518/#8519): 雨「固定位置」=彩虹模式 — 切入即给彩虹观感默认:
+        // 雨「固定位置」=彩虹模式 — 切入即给彩虹观感默认:
         // 圆心居中xy=0.5,0.5; 半径0.3; 大小=彩虹占圆形% 默认30;
         // 雨丝密度0.2/雨丝粗细0.2/水花大小0.3 (轻雨衬彩虹)
-        // #8522: 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左); 大小默认36
+        // 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左); 大小默认36
         if (emitPositionMode_ == 4 &&
             selectedType_ == (int)ParticleType::Rain) {
           emitPosX_ = 0.5f;
@@ -3010,32 +3004,32 @@ void ParticleUI::renderUI() {
           vfxC_ = 0.3f;
           viewAngle_ = 0.4f;
         }
-        // #8597(风主): 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
+        // 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
         // 显示在桌面暗底上, 面板默认/图片亮底调校值会偏暗; 直接改面板滑条
         // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
         if (emitPositionMode_ == 5 && prevMode != 5)
           lightDirStr_ = 1.0f;
-        // #1970: 切入全屏(非5→5)对称钩子 — 当前类型注册了fsEnterDefaults时
-        // 面板状态变量设为声明值(在#8597之后调用, 后写获胜可覆盖钦定), 使
-        // 滑条显示与随后的重建初值一致; 与fsExitDefaults(#1964)完全对称。
+        // 切入全屏(非5→5)对称钩子 — 当前类型注册了fsEnterDefaults时
+        // 面板状态变量设为声明值(在全屏光照置1之后调用, 后写获胜可覆盖), 使
+        // 滑条显示与随后的重建初值一致; 与fsExitDefaults完全对称。
         const bool fsEnter = (emitPositionMode_ == 5 && prevMode != 5);
         if (fsEnter)
           applyFsEnterDefaultsToPanel();
-        // #1964: 切出全屏(5→非5)对称分支 — 当前类型注册了fsExitDefaults时
+        // 切出全屏(5→非5)对称分支 — 当前类型注册了fsExitDefaults时
         // 面板状态变量先设为声明值, 随后在同一owner job内rebuild(按声明值建
         // 发射器)+emitter参数整体写声明值(含sizeVariance等无面板成员映射的
         // 字段)。未声明/非动态注册类型零变化(与原路径等价单job rebuild)。
         const bool fsExit = (prevMode == 5 && emitPositionMode_ != 5);
         if (fsExit)
           applyFsExitDefaultsToPanel();
-        pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
+        pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 清掉旧位置粒子, 让新位置立即生效
         if (fsExit)
           particleRunOnOwner([this] {
             rebuildCurrentSlotEmitter();        // owner线程内直跑
             applyFsExitDefaultsToEmitters();    // rebuild后新id补声明值
           });
         else if (fsEnter)
-          // #1970: 与fsExit同款owner job — 重建后emitter=声明值(不依赖面板
+          // 与fsExit同款owner job — 重建后emitter=声明值(不依赖面板
           // 推送链; FS切入=跨系统重建新id, 面板旧值/守护自愈语义同fsExit侧)
           particleRunOnOwner([this] {
             rebuildCurrentSlotEmitter();
@@ -3046,7 +3040,7 @@ void ParticleUI::renderUI() {
       }
     }
     {
-      // #1726: 全部粒子发射率统一 0~30 (支持<1小数发射率, 如流星0.3/秒)
+      // 全部粒子发射率统一 0~30 (支持<1小数发射率, 如流星0.3/秒)
       // GPU emitAccumulator 浮点累积天然支持小数发射率 (0.3/s ≈ 每3.3秒1颗)
       float emitMin = 0.0f, emitMax = 30.0f;
       if (paramEmitRate_ > emitMax)
@@ -3064,11 +3058,11 @@ void ParticleUI::renderUI() {
       // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
       const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
       const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
-      // #1670: UI上限与 createCustomEmitter 加载上限逐类型一致 —
+      // UI上限与 createCustomEmitter 加载上限逐类型一致 —
       // 面板所见=持久化所存=重启所见 (体积天气上限=性能防护, 注释见 createCustomEmitter)
-      // #1962: 上限表提取到particleCountCapOf(与自选窗口/多emitter钳制同源)
+      // 上限表在particleCountCapOf(与自选窗口/多emitter钳制同源)
       int countMax = particleCountCapOf(selectedType_);
-      // #1962: 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
+      // 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
       const bool vpickActive = variantPickActiveNow();
       if (particleCount_ > countMax)
         particleCount_ = countMax;
@@ -3080,7 +3074,7 @@ void ParticleUI::renderUI() {
         if (!emitterIds_.empty() && g_particleSystem) {
           int nEm = (int)emitterIds_.size();
           for (int id : emitterIds_) {
-            EmitterConfig *emp = emById(id); // #1855: 路由
+            EmitterConfig *emp = emById(id); // 路由
             if (!emp)
               continue;
             emp->maxParticles = std::max(particleCount_ / nEm, 1);
@@ -3096,25 +3090,23 @@ void ParticleUI::renderUI() {
             "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
     }
     if ((ParticleType)selectedType_ == ParticleType::Rain) {
-      // #1699R6h4(风主#8139): "下落速度(px/s)"滑条已删除 — 雨速由类型默认
-      // speedBase内部标定, 无用户可调项 (paramSpeed_滑条保留但雨不再展示)
-      // #1846: 下限0.05→0 — 不透明度=彩虹清晰度, 0=最清晰必须可达
+      // 雨速由类型默认speedBase内部标定, 无用户可调项 (paramSpeed_滑条保留但雨不再展示)
+      // 下限0 — 不透明度=彩虹清晰度, 0=最清晰必须可达
       pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
                    0.0f, 1.0f, "%.3f");
-      // #1846: 固定位置(彩虹)模式下语义提示
+      // 固定位置(彩虹)模式下语义提示
       if (emitPositionMode_ == 4 && pSliderWasHovered())
         ImGui::SetTooltip("%s",
             _(u8"不透明度=彩虹清晰度: 0最清晰, 1不可见, 线性过渡 "
               u8"(最清晰时彩虹透明度0.5); 同时控制雨丝浓度。"
               u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
-      // #1699R6h3/h4(风主): "下落速度(px/s)"/"坠落速度"/"旋转翻滚"滑条已全部删除 —
       // 雪雹坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
       // flake坠速=质量物理(默认mass0.1→450px/s), 用户经"质量"滑条调节
     }
-    // #1675: 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
+    // 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
     // 由发射器按新参数即时重发 (雨/水波在 killTypeParticles 内部豁免)
-    // #1855R3: 全屏slot粒子在FS系统 — 双系统一并清杀, 否则长寿命粒子(鱼群
+    // 全屏slot粒子在FS系统 — 双系统一并清杀, 否则长寿命粒子(鱼群
     // 寿命30=无限)永不变新参数=用户所见"改大小/寿命全屏粒子无更新"
     {
       const bool emitParamChanged =
@@ -3126,7 +3118,7 @@ void ParticleUI::renderUI() {
           g_particleSystem->killTypeParticles(selectedType_);
         if (g_particleSystemFS) {
           g_particleSystemFS->killTypeParticles(selectedType_);
-          fsPboInvalidate_ = true; // #1870: FS该类型粒子将被清 → 旧帧画面失效
+          fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
         }
       }
     }
@@ -3134,7 +3126,7 @@ void ParticleUI::renderUI() {
     // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
     {
       ParticleType pt = (ParticleType)selectedType_;
-      // #1873: 动态注册类别可携带"面板参数声明"(register_type
+      // 动态注册类别可携带"面板参数声明"(register_type
       // panel字段: 扩展自描述滑条=标签/vfx通道/范围/格式/提示, 数据驱动);
       // 声明存在时通用渲染之 — 核心零类型特判, 任何扩展类别可自定义参数UI。
       const auto& regPanel =
@@ -3153,7 +3145,7 @@ void ParticleUI::renderUI() {
         if (isRipple && ImGui::IsItemHovered())
           ImGui::SetTooltip("%s", _(u8"在图上移动/点击鼠标产生水波"));
         if (pt == ParticleType::Bird) {
-          // #1679 飞鸟: vfxA=扇翅频率, vfxC=鼠标吸引, vfxF=飞行速度 (类昆虫)
+          // 飞鸟: vfxA=扇翅频率, vfxC=鼠标吸引, vfxF=飞行速度 (类昆虫)
           pSliderFloat(TI(u8"扇翅频率", "##birdflap").c_str(), &vfxA_,
                        0.0f, 30.0f, "%.3f");
           if (pSliderWasHovered())
@@ -3192,7 +3184,7 @@ void ParticleUI::renderUI() {
                               _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
           mouseAttract_ = vfxC_;
-          // #1674: 飞行速度倍率 — 1=各模型原生速度, 0=悬停, 最大3倍
+          // 飞行速度倍率 — 1=各模型原生速度, 0=悬停, 最大3倍
           pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxF_,
                        0.0f, 3.0f, "%.3f");
           if (pSliderWasHovered())
@@ -3253,8 +3245,8 @@ void ParticleUI::renderUI() {
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else {
           const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
-          // #1776(风主#8343): Snow槽位=鱼群专属(#1699雪花已全面鱼群化) —
-          // 旧"蓬松度/闪光/翻滚"三滑条(雪语义标签,对鱼群无意义)已删除;
+          // Snow槽位=鱼群专属 —
+          // 不提供雪语义的"蓬松度/闪光/翻滚"三滑条;
           // 鱼群面板只保留: 尾摆幅度/鼠标吸引 (vfxB/vfxC, 见下方鱼群分支)
           switch (pt) {
           case ParticleType::Rain:
@@ -3300,9 +3292,9 @@ void ParticleUI::renderUI() {
           // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
           bool isRipple =
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
-          // #1776(风主#8343): 鱼群(Snow槽位)不显示通用vfxA/B/C三滑条 —
+          // 鱼群(Snow槽位)不显示通用vfxA/B/C三滑条 —
           // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
-          // #1873: 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
+          // 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
           // 同样跳过通用三滑条
           bool isFishPanel = (pt == ParticleType::Snow) || hasCustomPanel;
           bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
@@ -3310,7 +3302,7 @@ void ParticleUI::renderUI() {
             float vfxAMax = isRipple ? 1.0f : 1.5f;
             const char *vfxAFmt = "%.3f";
             vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
-            // #1675: 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
+            // 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
             if (pt == ParticleType::Fire && pSliderWasHovered())
               ImGui::SetTooltip("%s",
                                 _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
@@ -3353,7 +3345,7 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
           }
-          // #1873: 面板声明渲染 — 扩展类别(register_type panel)的
+          // 面板声明渲染 — 扩展类别(register_type panel)的
           // 自描述滑条(标签/vfx通道/范围/格式/提示), 与内置滑条同管线
           // (vfxX_ → applyCustomParamsToEmitters通用同步/存档)
           if (hasCustomPanel) {
@@ -3379,22 +3371,22 @@ void ParticleUI::renderUI() {
               if (pSliderWasHovered() && !pp.tip.empty())
                 ImGui::SetTooltip("%s", _(pp.tip.c_str()));
               *val = std::clamp(*val, pp.minV, pp.maxV);
-              // #1873R15(风主"鼠标吸引>0应是吸引, 点击才驱散"): 动态类型
-              // vfxC滑条拖动时同步mouseAttract_(与内置鱼群L3061同语义) —
-              // 旧版只写vfxC_, mouseAttract_停留声明默认值, 用户拉正滑条
-              // CPU仍负值驱散模式=极性失联根因。
+              // 动态类型
+              // vfxC滑条拖动时同步mouseAttract_(与内置鱼群同语义) —
+              // 否则mouseAttract_停留声明默认值, 用户拉正滑条
+              // CPU仍负值驱散模式=极性失联。
               if (val == &vfxC_)
                 mouseAttract_ = vfxC_;
             }
           }
-          // #1699 鱼群
+          // 鱼群
           if (pt == ParticleType::Snow) {
-            // #1699R6 (风主#8039): 鱼群独立"水波透视"滑条已删除 —
+            // 鱼群无独立"水波透视"滑条 —
             // 必须复用水波(Ripple)的透视参数: 水下近大远小/折射透视全部由
             // 水波特效的「透视效果」滑条驱动, 鱼群不再有独立透视参数
-            // #1776(风主#8343): "编队紧凑度"(vfxD)滑条已删除 — 群游间距由
+            // 无"编队紧凑度"(vfxD)滑条 — 群游间距由
             // 类型物理标定恒1.0, CS packMul消费同步移除
-            // #1699R6h6(风主#8039变更): 鼠标吸引滑条 — 与昆虫/飞鸟完全同源
+            // 鼠标吸引滑条 — 与昆虫/飞鸟完全同源
             // (vfxC→velParams.z→cs_physics鼠标力块t5/t6/t16共用, 正=绕盘旋/负=驱散)
             pSliderFloat(TI(u8"鼠标吸引", "##fishattract").c_str(), &vfxC_,
                          -1.0f, 1.0f, "%.3f");
@@ -3409,7 +3401,7 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
             vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
-            // #1778R7(风主#8358): 游动速度系数 — 实际游速=物种巡航×系数
+            // 游动速度系数 — 实际游速=物种巡航×系数
             // (vfxF→emitParams.w→cs_physics maxSpdF×flyMulF/cs_emit与cpuBurst
             //  出生初速×flyMulF, 0~3与滑条一致; 与飞鸟/昆虫"飞行速度"同管线,
             // 应用走applyCustomParamsToEmitters通用同步, i18n经TI/_)
@@ -3419,17 +3411,16 @@ void ParticleUI::renderUI() {
               ImGui::SetTooltip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
             vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
           }
-          // #1699R3c: 雪雹 vfxD 发光强度 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
-          // #1880(风主#8681): "自发光"改"发光强度" — 同昆虫滑条语义;
-          // 全10变体均消费emitGain(hv0-4旧版无消费=拖动无效, 已补shader分支)
+          // 雪雹 vfxD 发光强度 (无vfxE坠速/vfxF翻滚滑条)
+          // 标签"发光强度" — 同昆虫滑条语义;
+          // 全10变体均消费emitGain
           if (pt == ParticleType::Hail) {
             if (pSliderFloat(TI(u8"发光强度", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
-            // #1699R6h4(风主#8139): "坠落速度"(vfxE)/"旋转翻滚"(vfxF)滑条已删除 —
             // 雪雹坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
           }
-          // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
+          // 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
           // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
           if (pt == ParticleType::Fire) {
             if (vfxE_ < 0.0f) vfxE_ = 0.0f;
@@ -3450,11 +3441,11 @@ void ParticleUI::renderUI() {
                                  &vfxE_, 0.0f, 360.0f, jetText)) {
               anyVfxChanged = true;
               // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
-              // #1686i: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+              // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
               float jetRad = vfxE_ * 3.14159265f / 180.0f;
               if (!emitterIds_.empty() && g_particleSystem) {
                 for (int id : emitterIds_) {
-                  EmitterConfig *emp = emById(id); // #1855: 路由
+                  EmitterConfig *emp = emById(id); // 路由
                   if (!emp)
                     continue;
                   EmitterConfig &em = *emp;
@@ -3483,20 +3474,20 @@ void ParticleUI::renderUI() {
         }
         // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
         if (anyVfxChanged) {
-          // #1675: 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
+          // 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
           // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
-          // #1855: 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
+          // 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
           if (g_particleSystem) {
             int kT = (int)pt;
             g_particleSystem->killTypeParticles(kT);
             if (g_particleSystemFS) {
               g_particleSystemFS->killTypeParticles(kT);
-              fsPboInvalidate_ = true; // #1870: FS该类型粒子将被清 → 旧帧画面失效
+              fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
             }
           }
           // 写入当前 slot 的 emitters
           for (int id : emitterIds_) {
-            EmitterConfig *emp = emById(id); // #1855: 路由
+            EmitterConfig *emp = emById(id); // 路由
             if (!emp)
               continue;
             EmitterConfig &em = *emp;
@@ -3545,13 +3536,13 @@ void ParticleUI::renderUI() {
       ImGui::BeginDisabled();
     if (ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(),
                         &useCustomColor_)) {
-      // #2030(风主#9237"取消勾选自定义颜色时恢复默认颜色和透明通道"):
+      // 取消勾选自定义颜色时恢复默认颜色和透明通道:
       // 颜色由colorEnabled=false→em.colorHue=-1哨兵→GPU实时回本色;
       // alpha无哨兵(emitter无条件消费), 必须重置面板默认值→panelChanged
       // (快照含paramAlpha_)同帧推送em.colorAlpha→GPU实时覆盖存量粒子。
       if (!useCustomColor_)
         paramAlpha_ = defaultAlphaOf(selectedType_, paramTexIdx_);
-      // #2030: 开关当帧重算 — 推送块/色块UI即时反映新状态(否则取消勾选帧
+      // 开关当帧重算 — 推送块/色块UI即时反映新状态(否则取消勾选帧
       // 仍按旧值写用户色/alpha, 勾选帧仍写-1哨兵, 各滞后一帧)
       colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
     }
@@ -3675,12 +3666,12 @@ void ParticleUI::renderUI() {
     // per-emitter 实时写入仍在下方emitter循环中
 
     if (!emitterIds_.empty() && g_particleSystem) {
-      // #1873(风主#8766"面板打开期间爆闪/参数秒回退"根治): 本块把面板
+      // 本块把面板
       // 成员写入当前slot发射器, 必须变更驱动 — 打包全部被写字段与上次推送
-      // 快照比对, 无变化零写入。旧版每帧无条件全量覆写, 后果: 面板打开期间
+      // 快照比对, 无变化零写入。若每帧无条件全量覆写, 后果: 面板打开期间
       // 外部修改(RPC emitters.update / 扩展watchdog自愈)一帧内被面板陈旧值
-      // 清洗(实测: 补丁vfxF=1/env=1.45落地→下一帧即回退旧值; 与扩展周期自愈
-      // 对撞=参数永不出头+每周期一帧跳变=用户所见"爆闪")。交互变更(滑条/
+      // 清洗, 与扩展周期自愈对撞=参数永不出头+每周期一帧跳变=用户所见"爆闪"。
+      // 交互变更(滑条/
       // 开关/选色)才全量推送一次, last-writer-wins语义与anyVfxChanged块一致。
       float sf[48] = {0};
       int si2[12] = {0};
@@ -3697,8 +3688,8 @@ void ParticleUI::renderUI() {
             &normalStrength_,  &lightDirRoll_, &lightDirPitch_,
             &lightDirStr_,     &envAmbientCoef_, &breezeScale_,
             &airwaveScale_,    &viewAngle_};
-        // #1873R8: 循环界必须取自数组本身(曾硬编码33而表仅32条目,
-        // fp[32]越界读栈垃圾指针解引用 — 无扩展环境面板SEH风暴根因;
+        // 循环界必须取自数组本身(不能硬编码条目数,
+        // 否则越界读栈垃圾指针解引用 — 无扩展环境面板SEH风暴;
         // 恰好可读时垃圾float每帧变→panelChanged恒真, 防闪烁静默失效)
         constexpr int kFpN = (int)(sizeof(fp) / sizeof(fp[0]));
         static_assert(kFpN <= 48, "fp[] exceeds sf[48] snapshot");
@@ -3717,7 +3708,7 @@ void ParticleUI::renderUI() {
         memcpy(panelPushShadow_.f, sf, sizeof(sf));
         memcpy(panelPushShadow_.i, si2, sizeof(si2));
       int nEm = (int)emitterIds_.size();
-      // #1962: 自选模式 — maxParticles/emitRate按各emitter变体的自选数量
+      // 自选模式 — maxParticles/emitRate按各emitter变体的自选数量
       // 分配(按em.textureIndex查variantCounts_表), 禁止均分覆写创建时分配
       bool vpick = variantPickActiveNow();
       int vpickTotal = 0;
@@ -3729,7 +3720,7 @@ void ParticleUI::renderUI() {
       }
       const int vpickCap = particleCountCapOf(selectedType_);
       for (int id : emitterIds_) {
-        EmitterConfig *emp = emById(id); // #1855: 路由
+        EmitterConfig *emp = emById(id); // 路由
         if (!emp)
           continue;
         EmitterConfig &em = *emp;
@@ -3805,7 +3796,7 @@ void ParticleUI::renderUI() {
         em.envAmbientCoef = envAmbientCoef_;
         em.breezeScale = breezeScale_;
         em.airwaveScale = airwaveScale_;
-        // #1699R6: 视角 per-emitter (视角滑条只影响当前slot粒子, 禁全局)
+        // 视角 per-emitter (视角滑条只影响当前slot粒子, 禁全局)
         em.viewAngle = viewAngle_;
         em.stardustEnabled = stardustEnabled_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
@@ -3830,14 +3821,14 @@ void ParticleUI::renderUI() {
 
   // v52: 环境参数折叠类别位于面板底部 (默认折叠)
   // 内含: 风力/风向/湍流 + 方向光照4参数 + 微风/声浪系数 + 像素碰撞
-  // (#1730: 视角滑条已移到主面板「发射位置」上方, 水波时禁用)
-  // #1652: 风力/风向/湍流对水波生效 (渲染层风生微波) — 水波时不再禁用
+  // (视角滑条在主面板「发射位置」上方, 水波时禁用)
+  // 风力/风向/湍流对水波生效 (渲染层风生微波) — 水波时不再禁用
   ImGui::Separator();
   if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
   pSliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
                30.0f, "%.3f");
   {
-    // #1686g: 风向=浮点角度滑条 0~360°, 从12/0点(上)起顺时针连续 (#7987系):
+    // 风向=浮点角度滑条 0~360°, 从12/0点(上)起顺时针连续:
     // 0≡360=上, 90=右, 180=下, 270=左; 任意小数角度合法, 12≡0都向上
     if (windDirection_ < 0.0f)
       windDirection_ = 0.0f;
@@ -3862,7 +3853,7 @@ void ParticleUI::renderUI() {
   pSliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
                "%.3f");
 
-  // #1730: 视角(俯→仰)滑条已移到主面板「发射位置」上方
+  // 视角(俯→仰)滑条在主面板「发射位置」上方
   // v40/v52: 方向光照 — per-emitter 参数, 随当前slot设置/写入, 并入环境参数类别
   pSliderFloat(TI(_(u8"光照水平角度"), "##lightRoll").c_str(),
                &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
@@ -3906,7 +3897,7 @@ void ParticleUI::renderUI() {
   // (无需手动绑定按钮 — 设置随媒体自动加载/保存)
   {
     extern OverlayState g_overlay;
-    extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles
+    extern std::recursive_mutex g_imgPartMtx;   // 写imageParticles
     std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
     const std::string &curPath = g_overlay.currentImage;
     if (!curPath.empty()) {
@@ -3923,9 +3914,9 @@ void ParticleUI::renderUI() {
           vec.push_back(newSettings);
         if (currentSlot_ < 0 || currentSlot_ >= (int)vec.size())
           currentSlot_ = 0;
-        // #1762R20: 字段级比较 — 旧memcmp含bool后padding垃圾字节(实测
-        // byte1-3/89-91/213每帧栈残留)=每帧误判changed→saveToJson每帧
-        // 全量写盘(9364次/160s SSD磨损+I/O卡顿); operator==对padding免疫
+        // 字段级比较 — memcmp会连同bool后padding垃圾字节(栈残留
+        // 逐帧变化)一起比较, 每帧误判changed→saveToJson每帧
+        // 全量写盘(SSD磨损+I/O卡顿); operator==对padding免疫
         bool changed = vec[currentSlot_] != newSettings;
         if (changed) {
           vec[currentSlot_] = newSettings;
@@ -4115,10 +4106,10 @@ void ParticleUI::renderUI() {
 
   ImGui::End();
 
-  // #1962: 模型自选窗口(独立小窗口, 主面板之后渲染; 面板矩形已就绪供定位)
+  // 模型自选窗口(独立小窗口, 主面板之后渲染; 面板矩形已就绪供定位)
   renderVariantPicker();
 
-  // ── #1682/#7949: 固定发射位置十字星图标 — 全部固定位置slot同时显示 ──
+  // ── 固定发射位置十字星图标 — 全部固定位置slot同时显示 ──
   // (面板关闭时renderUI早退, 不走这里)
   if (isEmitIconVisible()) {
     const auto &vecMap = g_overlay.imageParticles;
@@ -4134,25 +4125,25 @@ void ParticleUI::renderUI() {
       float ix, iy, irad;
       if (!emitIconScreenPosRad(si, ix, iy, irad))
         continue;
-      // #2038(风主): 翻转下图标画在镜像位置(ImGui前景层不受FB镜像,
+      // 翻转下图标画在镜像位置(ImGui前景层不受FB镜像,
       // 手动与渲染内容同轴对齐; 发射源本身不动 — 视觉=镜像位置)
       if (mouseFlipActive())
         ix = 2.0f * mouseFlipAxisX() - ix;
       const bool isCur = (si == currentSlot_);
       const float arm = 12.0f;  // 线段外端距中心
       const float gap = 3.0f;   // 内端距中心 (四条短线互不相接)
-      // #1696追加: 十字星统一橙色黑边 — 选中/非选中不变色,
+      // 十字星统一橙色黑边 — 选中/非选中不变色,
       // 只在鼠标交互(hover/拖拽)时变白色
       ImU32 col = ImGui::GetColorU32(ImVec4(1.00f, 0.55f, 0.10f, 0.95f)); // 橙
       ImU32 colBg = ImGui::GetColorU32(ImVec4(0.00f, 0.00f, 0.00f, 0.85f)); // 黑边
       if ((si == hoverSlot) || (emitIconDragging_ && isCur))
         col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f)); // 交互中白
-      // #1696: 半径圆圈 — 半透明橙色, 只在粒子选中(当前slot)时显示
+      // 半径圆圈 — 半透明橙色, 只在粒子选中(当前slot)时显示
       if (irad > 2.0f && isCur) {
         ImU32 colC = ImGui::GetColorU32(ImVec4(1.00f, 0.55f, 0.10f, 0.45f));
         dl->AddCircle(ImVec2(ix, iy), irad, colC, 48, 2.0f);
       }
-      // #1696追加: 四条独立短线 (上下左右), 中心留gap不相接 —
+      // 四条独立短线 (上下左右), 中心留gap不相接 —
       // 精细准星样式而非两根交差棍; 背景描边(黑)+主色线保证任意底图可见
       auto line = [&](float x1, float y1, float x2, float y2) {
         dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), colBg, 5.0f);
@@ -4178,7 +4169,7 @@ void ParticleUI::renderUI() {
 bool initParticleUI(int screenW, int screenH) {
   if (g_particleUI)
     return true;
-  // #1818: 混合撤销/重做 — 粒子恢复回调 (OverlayState::undo/redo恢复粒子后
+  // 混合撤销/重做 — 粒子恢复回调 (OverlayState::undo/redo恢复粒子后
   // 重建发射器+面板; 主线程调用, applySettingsList内部自行路由owner线程)
   ::g_overlay.onParticlesRestored = [] {
     if (g_particleUI)
@@ -4203,13 +4194,13 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.preset =
               (int)PresetEffect::CustomPresetBase + (int)presets.size();
           cp.settings.particleCount = p.value("count", 80);
-          cp.settings.windStrength = p.value("windStrength", 3.0f);   // #1654: 默认3
-          // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°(0=上,顺时针)
+          cp.settings.windStrength = p.value("windStrength", 3.0f);   // 默认3
+          // 直接读角度0~360°(0=上,顺时针), 不兼容旧时钟档
           cp.settings.windDirection = p.value("windDirection", 300.0f);
           cp.settings.turbulence = p.value("turbulence", 1.0f);
           cp.settings.scope = p.value("scope", 1);
           cp.settings.selectedType = p.value("selectedType", 0);
-          // #1873R8(风主#8774): 动态类型按名解析(注册序无关; 不可解析保留
+          // 动态类型按名解析(注册序无关; 不可解析保留
           // 备忘, 应用时emission守卫兜底 — 预设非自动发射, 无需休眠)
           if (p.contains("selectedTypeName")) {
             cp.settings.selectedTypeName =
@@ -4239,7 +4230,7 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.vfxB = p.value("vfxB", 0.6f);
           cp.settings.vfxC = p.value("vfxC", 0.5f);
           cp.settings.vfxD = p.value("vfxD", 0.6f);
-          cp.settings.vfxE = p.value("vfxE", 0.0f); // #1686i: 开发阶段不兼容旧时钟档, 直接读角度
+           cp.settings.vfxE = p.value("vfxE", 0.0f); // 直接读角度0~360°
           cp.settings.vfxF = p.value("vfxF", 0.0f);
           cp.settings.glowR = p.value("glowR", 0.2196f);
           cp.settings.glowG = p.value("glowG", 0.7412f);
@@ -4255,7 +4246,7 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.emitPosX = p.value("emitPosX", 0.5f);
           cp.settings.emitPosY = p.value("emitPosY", 0.5f);
           cp.settings.emitRadius =
-              std::clamp(p.value("emitRadius", 0.0f), 0.0f, 1.0f); // #1696
+              std::clamp(p.value("emitRadius", 0.0f), 0.0f, 1.0f);
           presets.push_back(cp);
         }
         g_particleUI->setCustomPresets(presets);
@@ -4267,9 +4258,9 @@ bool initParticleUI(int screenW, int screenH) {
 }
 
 ParticleSettings ParticleUI::getSettings() const {
-  // #1762R20: 值初始化{}压栈残留padding — 5个bool后各3字节padding为栈
-  // 垃圾(实测每帧变化); 比较已改operator==(padding免疫, 见下自动持久化块),
-  // 此处零初始化为防御性加固(防未来memcmp复用复发每帧写盘)
+  // 值初始化{}压平栈残留padding — 5个bool后各3字节padding为栈
+  // 垃圾(逐帧变化); 比较已用operator==(padding免疫, 见下自动持久化块),
+  // 此处零初始化为防御性加固(防memcmp复用复发每帧写盘)
   ParticleSettings s{};
   s.active = active_;
   s.preset = currentPreset_;
@@ -4280,7 +4271,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.scope = (int)scope_;
   // 单粒子类型详细参数
   s.selectedType = selectedType_;
-  // #1873R8(风主#8774): 动态类型名字同步(面板→设置的持久化方向;
+  // 动态类型名字同步(面板→设置的持久化方向;
   // 休眠槽(扩展缺席meta=null)回填setMembersFromSettings存下的备忘,
   // 保证面板任何回写/resave不丢名)
   if (selectedType_ >= (int)ParticleType::Count) {
@@ -4310,7 +4301,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.emitPositionMode = emitPositionMode_;
   s.emitPosX = emitPosX_;
   s.emitPosY = emitPosY_;
-  s.emitRadius = emitRadius_; // #1696
+  s.emitRadius = emitRadius_;
   s.vfxA = vfxA_;
   s.vfxB = vfxB_;
   s.vfxC = vfxC_;
@@ -4339,7 +4330,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.lightDirStr = lightDirStr_;
   s.envAmbientCoef = envAmbientCoef_;
   s.stardustEnabled = stardustEnabled_;
-  // #1962: 模型自选列表
+  // 模型自选列表
   s.variantCountN = variantCountN_;
   if (variantCountN_ > 0)
     memcpy(s.variantCounts, variantCounts_,
@@ -4357,7 +4348,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   selectedType_ = (s.selectedType == (int)ParticleType::Splash)
                       ? (int)ParticleType::Ripple
                       : s.selectedType;
-  selectedTypeNameMemo_ = s.selectedTypeName; // #1873R8: 名字备忘透传(休眠槽保名)
+  selectedTypeNameMemo_ = s.selectedTypeName; // 名字备忘透传(休眠槽保名)
   paramTexIdx_ = s.paramTexIdx;
   paramMeshIdx_ = s.paramMeshIdx;
   paramGravity_ = 9.8f; // 固定常量
@@ -4382,12 +4373,12 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   emitPositionMode_ = s.emitPositionMode;
   emitPosX_ = s.emitPosX;
   emitPosY_ = s.emitPosY;
-  emitRadius_ = std::clamp(s.emitRadius, 0.0f, 1.0f); // #1696
+  emitRadius_ = std::clamp(s.emitRadius, 0.0f, 1.0f);
   vfxA_ = s.vfxA;
   vfxB_ = s.vfxB;
   vfxC_ = s.vfxC;
   vfxD_ = s.vfxD;
-  vfxE_ = s.vfxE; // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°
+  vfxE_ = s.vfxE; // 直接读角度0~360°, 不兼容旧时钟档
   vfxF_ = s.vfxF;
   glowR_ = s.glowR;
   glowG_ = s.glowG;
@@ -4395,7 +4386,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   fwSfxVolume_ = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
   fwMaxRandomKinds_ = std::clamp(s.fwMaxRandomKinds, 1, 10);
   viewAngle_ = s.viewAngle;
-  // v44: 加载设置后同步 mouseAttract_ ← vfxC_ (修复: 鼠标吸引参数无效果)
+  // 加载设置后同步 mouseAttract_ ← vfxC_ (否则鼠标吸引参数无效果)
   mouseAttract_ = vfxC_;
   // v38: 自定义颜色开关
   useCustomColor_ = s.useCustomColor;
@@ -4413,7 +4404,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   lightDirStr_ = s.lightDirStr;
   envAmbientCoef_ = s.envAmbientCoef;
   stardustEnabled_ = s.stardustEnabled;
-  // #1962: 模型自选列表(长度钳到容量; 面板打开时=持久化数据)
+  // 模型自选列表(长度钳到容量; 面板打开时=持久化数据)
   variantCountN_ = std::clamp(s.variantCountN, 0, (int)kMaxVariantsPerType);
   if (variantCountN_ > 0)
     memcpy(variantCounts_, s.variantCounts,
@@ -4454,8 +4445,8 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   }
 }
 
-// #1962: 应用自选列表 — 写面板镜像+清场+重建当前slot发射器。整包闭包
-// 路由owner原子执行(同switchVariant #8354竞态防护: 写→清场→重建无窗口)。
+// 应用自选列表 — 写面板镜像+清场+重建当前slot发射器。整包闭包
+// 路由owner原子执行(同switchVariant竞态防护: 写→清场→重建无窗口)。
 // n<=0或全0=清空(回随机模式); 持久化由renderUI auto-save下一帧自动写盘
 // (getSettings携带列表, operator!=触发saveToJson)。
 void ParticleUI::applyVariantCounts(const int *counts, int n) {
@@ -4473,7 +4464,7 @@ void ParticleUI::applyVariantCounts(const int *counts, int n) {
     variantCountN_ = nn;
     if (nn > 0)
       memcpy(variantCounts_, buf.data(), sizeof(int) * (size_t)nn);
-    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
     rebuildCurrentSlotEmitter();
     currentPreset_ = -1;
   };
@@ -4483,11 +4474,11 @@ void ParticleUI::applyVariantCounts(const int *counts, int n) {
     apply();
 }
 
-// #1962: 模型自选窗口 — "分类"=随机时"自选"按钮弹出的独立小窗口。
+// 模型自选窗口 — "分类"=随机时"自选"按钮弹出的独立小窗口。
 // 每分类一行数量滑条(0~类型上限, 带左右微调按钮); ≤12行窗口自适应高度,
 // >12行列表区固定12行高+滚动条; 底部居中"取消"(恢复全0=回随机模式)与
 // "确定"(应用列表; 持久化经auto-save自动写图片json)。
-// #1963: 窗口宽度自适应最长分类名(滑条区基准宽+标签宽, 长名自动加宽)。
+// 窗口宽度自适应最长分类名(滑条区基准宽+标签宽, 长名自动加宽)。
 // 列表数据源=fillVariantNames(内置名+lua register_variant动态域合并,
 // 运行期注册/改名/注销每帧即时刷新 — 零硬编码, 支持扩展)。
 void ParticleUI::renderVariantPicker() {
@@ -4509,10 +4500,10 @@ void ParticleUI::renderVariantPicker() {
         variantPickBuf_[i] = 0;
     variantPickBufN_ = variantCount;
   }
-  // 滑条区基准宽(风主#9023指示: 滑条宽度减1/3 → 320×2/3); 长分类名仍自动加宽
+  // 滑条区基准宽(320×2/3); 长分类名仍自动加宽
   const float pickW = uiPx(320.0f * 2.0f / 3.0f);
-  // ★#1963: 窗口宽度自适应 — 最长分类名决定行宽(基准pickW, 长名自动加宽)。
-  // 旧实现: child宽0=fill父窗口+child内无PushItemWidth(=child宽×0.65),
+  // 窗口宽度自适应 — 最长分类名决定行宽(基准pickW, 长名自动加宽)。
+  // 注: child宽0=fill父窗口+child内无PushItemWidth(=child宽×0.65),
   // 父窗口AlwaysAutoResize测不到child内部行的真实宽度 → 窗口宽死锁,
   // 行尾分类名标签被child裁剪(fish 36分类名不可见)。
   const ImGuiStyle &st = ImGui::GetStyle();
@@ -4625,31 +4616,30 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   const bool volInside =
       (t == (int)ParticleType::Fire || t == (int)ParticleType::Steam ||
        t == (int)ParticleType::Smoke);
-  // #1726 火星流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
+  // 火星流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
   // "图外生成再落入"的富余 — 顶部/底部/逆风侧发射域必须锚在图片内侧
   // (与火/蒸汽/烟雾同策略), 否则流星在图外烧尽=完全不显示
   const bool meteorInside =
       (t == (int)ParticleType::Spark && s.paramTexIdx == 9);
-  // #1776(风主#8343): Snow槽位=鱼群专属(#1699雪花槽位已全面鱼群化) —
-  // 顶部/底部发射域与飞鸟同款(图内上/下1/3, 旧图外出生+游动域=图外=鱼不显示)
-  // #2007(风主#9113③承接): isFish判定通用化到鱼行为域 — behaviorOf(t)==Snow
+  // Snow槽位=鱼群专属 —
+  // 顶部/底部发射域与飞鸟同款(图内上/下1/3; 图外出生+游动域=图外=鱼不显示)
+  // isFish判定通用化到鱼行为域 — behaviorOf(t)==Snow
   // 覆盖所有注册为behavior=6的动态类型(禁特化具体类型id); 面板非全屏发射器
-  // 位姿(顶/底1/3带/逆风侧/固定位置半径/风向dirCone)与内置鱼群同款, 旧版
-  // 动态鱼走generic分支(雨带图外/小盒屏心)。
+  // 位姿(顶/底1/3带/逆风侧/固定位置半径/风向dirCone)与内置鱼群同款。
   const bool isFish = (t == (int)ParticleType::Snow) ||
       (t >= (int)ParticleType::Count && t < kMaxParticleTypes &&
        ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode;
-  // #1970: viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(RPC emitters.update
-  // 的视角写入曾被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
+  // viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(否则RPC emitters.update
+  // 的视角写入会被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
   // createCustomEmitter/emitters.update。本函数每帧只刷位姿pos/size+风力。
   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
-  // #7843: 无随机风向 → 所有方向(0≡12=上)都参与逆风扩展。
+  // 无随机风向 → 所有方向(0≡12=上)都参与逆风扩展。
   // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
   float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
   float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
-  if (!volInside && !meteorInside) { // #1726: 流星发射域恒锚图片内, 禁图外扩展
+  if (!volInside && !meteorInside) { // 流星发射域恒锚图片内, 禁图外扩展
     float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
     if (wf > 0.01f) {
       float windRad = s.windDirection * 3.14159265f / 180.0f;
@@ -4664,9 +4654,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       upSizeY = fabsf(wdy) * sh * f;
     }
   }
-  // per-emitter 面板风 (#1655): slot各自的风力×风向/湍流写入emitter
+  // per-emitter 面板风: slot各自的风力×风向/湍流写入emitter
   // (每帧由 syncAllEmitterTransforms→本函数刷新, 面板实时修改立即生效)
-  // #1686g: 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 向量=(sinθ,cosθ):
+  // 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 向量=(sinθ,cosθ):
   // 0/360=上, 90=右, 180=下, 270=左 (12≡0都是向上)
   {
     float windRad = s.windDirection * 3.14159265f / 180.0f;
@@ -4686,7 +4676,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   case 1: { // 顶部 — X 方向逆风扩展 (Y 已在顶部边缘)
     if (isBird || isFish) {
       // 飞鸟/鱼群顶部: 发射+活动都限制在图片上部 1/3 (图内, 不从图外落入)
-      // #1776(风主#8343): 鱼群与飞鸟同款 — 旧图外出生+CS游动域=发射盒=图外
+      // 鱼群与飞鸟同款 — 图外出生+CS游动域=发射盒=图外
       // → 鱼永远在图外不显示
       e.posX = ox;
       e.posY = oy + sh / 3.0f;
@@ -4702,7 +4692,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.sizeZ = 200;
     if (volInside || meteorInside) {
       // 内侧顶带: 整条发射域在图片内 (再内收一点给大团体积留边)
-      // #1726: 流星同此 — 顶部模式下从图片内顶带划落 (图外不可见)
+      // 流星同此 — 顶部模式下从图片内顶带划落 (图外不可见)
       float bandH = sh * 0.18f;
       float inset = bandH * 0.5f + sh * 0.04f;
       e.posY = oy + sh * 0.5f - inset;
@@ -4716,7 +4706,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   }
   case 2: { // 底部 — X 方向逆风扩展 (Y 已在底部边缘)
     if (isBird || isFish) {
-      // 飞鸟/鱼群底部: 发射+活动都限制在图片下部 1/3 (#1776 风主#8343 鱼群同鸟)
+      // 飞鸟/鱼群底部: 发射+活动都限制在图片下部 1/3 (鱼群同鸟)
       e.posX = ox;
       e.posY = oy - sh / 3.0f;
       e.posZ = 0;
@@ -4744,7 +4734,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     if (isBird) {
       // 飞鸟逆风侧: 从水平逆风边进入, 横向穿越图片 (不掉头, 出图销毁)
       // 飞行方向取风向的水平分量; 接近垂直风时默认向右
-      // #1686g: θ=0~360°(0=上,90=右); 水平分量=sinθ
+      // θ=0~360°(0=上,90=右); 水平分量=sinθ
       float windRad = s.windDirection * 3.14159265f / 180.0f;
       float wdx = sinf(windRad);
       float flyX = (fabsf(wdx) > 0.2f) ? ((wdx > 0.0f) ? 1.0f : -1.0f) : 1.0f;
@@ -4752,7 +4742,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.dirY = 0.0f;
       e.dirZ = 0.0f;
       float band = sw * 0.10f;
-      // #1749R9(风主): 出生在图片外部 — 盒心=入口边外侧(图外), 鸟从图外飞入。
+      // 出生在图片外部 — 盒心=入口边外侧(图外), 鸟从图外飞入。
       // ⚠勿用dirY传图片半宽: CPU侧(L1183)对dirCone.xyz归一化会污染方向向量
       // →dirX≈0.001<0.01判定失效→风向-x时crossDirXB错为+1=鸟朝图外飞不显示!
       // CS侧oob改由出生盒几何反推半宽: halfW=|posShape.x|-sizeDir.x/2
@@ -4766,7 +4756,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       break;
     }
     if (isFish) {
-      // #1776(风主#8343): 鱼群逆风侧 — 逆着水波风向穿过水面mask (旧: 水平横穿
+      // 鱼群逆风侧 — 逆着水波风向穿过水面mask (非水平横穿
       // 图片)。风向来源=水波slot的windDirection(无水波slot回退本slot滑条)。
       // dirCone.xy=逆风2D单位向量 → cs_emit出生初速 + cs_physics恒向目标/wrap
       // 全沿此方向; 出生盒=图外逆风侧条带(垂直于行进向覆盖全图投影)。
@@ -4789,12 +4779,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeZ = 200;
       break;
     }
-    // #1686g: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+    // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
     float windRad = s.windDirection * 3.14159265f / 180.0f;
     float wdx = sinf(windRad), wdy = cosf(windRad);
     if (volInside || meteorInside) {
       // 内侧逆风带, 避免 ImageArea 外不可见
-      // #1726: 流星同此 + dirX记录进场水平方向(向顺风侧) —
+      // 流星同此 + dirX记录进场水平方向(向顺风侧) —
       // 流星随机左右划入时50%当场出图, 必须沿进场方向横穿
       e.posX = ox - wdx * (sw * 0.5f - sw * 0.12f);
       e.posY = oy - wdy * (sh * 0.5f - sh * 0.12f);
@@ -4817,16 +4807,16 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   }
   case 4: { // 固定位置
     e.posX = ox + (s.emitPosX - 0.5f) * sw;
-    // #1682: emitPosY=1=屏幕上方 → 世界Y+向上 → (emitPosY-0.5)
-    // (旧公式(0.5-emitPosY)与Y轴相反, 导致固定位置上下镜像)
+    // emitPosY=1=屏幕上方 → 世界Y+向上 → (emitPosY-0.5)
+    // (勿用(0.5-emitPosY): 与Y轴相反, 会导致固定位置上下镜像)
     e.posY = oy + (s.emitPosY - 0.5f) * sh;
     e.posZ = 0;
     int st = s.selectedType;
-    // #1696: 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
+    // 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
     // 半径归一化0~1对应图片长/宽中较大者: R = radius * max(sw, sh)
     float emitR = std::clamp(s.emitRadius, 0.0f, 1.0f) * (std::max)(sw, sh);
     if (st == (int)ParticleType::Rain) {
-      // #1846: 雨「固定位置」=彩虹 — 全屏FS消费em.sizeX当彩虹圆半径,
+      // 雨「固定位置」=彩虹 — 全屏FS消费em.sizeX当彩虹圆半径,
       // 恒DiskXY真值(0=点也合法), 禁走通用0.1sw兜底(会把半径0错读成大圆)
       e.shape = EmitterShape::DiskXY;
       e.sizeX = emitR;
@@ -4838,10 +4828,10 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeY = emitR;
       e.sizeZ = 40.0f;
     } else if (isFish) {
-      // #1778R5(风主#8346-3): 鱼固定位置半径0 → 出生点=(x,y)单点 + 活动范围
+      // 鱼固定位置半径0 → 出生点=(x,y)单点 + 活动范围
       // 全图。size哨兵0: cs_emit圆盘公式退化单点; cs_physics域钳
       // (max(esz)>0.5门控)不覆盖bounds=全局域, 圆形钳r>0.5不生效=全图。
-      // #2007: isFish行为域判定(含动态鱼类型) — 旧st==Snow特判只认内置鱼群。
+      // isFish行为域判定(含动态鱼类型, behaviorOf==Snow, 不能只特判st==Snow)。
       e.shape = EmitterShape::Box;
       e.sizeX = 0.0f;
       e.sizeY = 0.0f;
@@ -4870,7 +4860,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     }
     break;
   }
-  case 5: { // #1855(风主#8589): 全屏 — 主系统兜底(FS系统init失败时降级:
+  case 5: { // 全屏 — 主系统兜底(FS系统init失败时降级:
     // 发射盒=整个scope=图片全域, 粒子仍限制在图片AABB内; 正常路径此case
     // 不会进主系统 — mode5的emitter路由g_particleSystemFS)
     e.posX = ox + upShiftX;
@@ -4890,10 +4880,10 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.sizeZ = 200;
     break;
   }
-  // #1800(风主#8413-1): 鱼群dirCone携带「自身风向」单位向量 — 洄游群(variant9,
+  // 鱼群dirCone携带「自身风向」单位向量 — 洄游群(variant9,
   // paramTexIdx=10)任意模式 / 其他鱼变体非mode3时覆盖。洄游群行进方向源=
   // windEnv.xy(风力×风向), 风力=0时xy=(0,0)方向丢失 → GPU回退dirCone=自身风向
-  // (旧mode4默认dirCone=(0,-1)=洄游朝下)。mode3非洄游群保持逆水波风向向量
+  // (mode4默认dirCone=(0,-1)=洄游朝下)。mode3非洄游群保持逆水波风向向量
   // (applyEmitterPose case3写入, 逆风侧穿越语义不变)。
   // 本函数每帧经syncAllEmitterTransforms刷新 → 风向滑条实时生效。
   if (isFish && (s.emitPositionMode != 3 || s.paramTexIdx == 10)) {
@@ -4910,8 +4900,8 @@ void ParticleUI::syncAllEmitterTransforms() {
   if (!g_particleSystem)
     return;
   // 只刷新 scope 供 applyEmitterPose 使用。禁止调用 setupEnvironment():
-  // 它会重写 windBase, 抹掉 updateAndRender 叠加的微风/声浪 (根因自 966d15a)。
-  // #1778-R6(Z6a): 读imageParticles且跑在粒子GL线程(updateAndRender) → 互斥
+  // 它会重写 windBase, 抹掉 updateAndRender 叠加的微风/声浪。
+  // 读imageParticles且跑在粒子GL线程(updateAndRender) → 互斥
   std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   scopeW_ = (float)screenW_;
   scopeH_ = (float)screenH_;
@@ -4927,7 +4917,7 @@ void ParticleUI::syncAllEmitterTransforms() {
     list = &lastAppliedSettings_;
 
   if (list) {
-    // #1776(风主#8343): 扫描当前图的水波slot风向 — 鱼群逆风侧发射方向来源
+    // 扫描当前图的水波slot风向 — 鱼群逆风侧发射方向来源
     rippleWindDirDeg_ = -1.0f;
     for (const auto &ps : *list) {
       if (!ps.active)
@@ -4947,13 +4937,13 @@ void ParticleUI::syncAllEmitterTransforms() {
       // 当前编辑slot用面板实时值 (可能尚未写回 imageParticles)
       if (si == currentSlot_)
         s = getSettings();
-      // #1855: 全屏slot(偏移ID)的位姿由renderFsToPixels→syncFsEmitterTransforms
+      // 全屏slot(偏移ID)的位姿由renderFsToPixels→syncFsEmitterTransforms
       // 按FS世界(整屏)重算 — 此处跳过, 防止按图片区scope错误改写FS发射盒
       if (s.emitPositionMode == 5 && g_particleSystemFS)
         continue;
       for (int id : slotEmitterGroups_[si]) {
         if (fsIsFsId(id))
-          continue; // #1855: 偏移ID防御跳过(上continue已覆盖)
+          continue; // 偏移ID防御跳过(上continue已覆盖)
         if (id < 0 || id >= g_particleSystem->getEmitterCount())
           continue;
         EmitterConfig &em = g_particleSystem->getEmitter(id);
@@ -4966,7 +4956,7 @@ void ParticleUI::syncAllEmitterTransforms() {
     ParticleSettings s = getSettings();
     for (int id : emitterIds_) {
       if (fsIsFsId(id))
-        continue; // #1855: FS位姿归syncFsEmitterTransforms
+        continue; // FS位姿归syncFsEmitterTransforms
       if (id < 0 || id >= g_particleSystem->getEmitterCount())
         continue;
       EmitterConfig &em = g_particleSystem->getEmitter(id);
@@ -4977,11 +4967,11 @@ void ParticleUI::syncAllEmitterTransforms() {
   }
 }
 
-// #1855(风主#8589): FS系统发射器位姿 — 世界=整个屏幕(原点=屏心, Y+向上),
+// FS系统发射器位姿 — 世界=整个屏幕(原点=屏心, Y+向上),
 // 发射盒=整屏(mode5唯一可达; 含逆风扩展让风生粒子从屏外吹入)。
 // 鱼群不受水面mask约束由FS系统永不设mask天然保证(无mask=全域洄游)。
-// #1855R2: 输出坐标×fsWorldK_换算到CS物理域(=RT px, 与主系统#1681同款
-// "CS物理在RT空间运行"), 否则RT<显示(4K k=0.5)时盒=2×视口=边缘闪烁根因。
+// 输出坐标×fsWorldK_换算到CS物理域(=RT px, 与主系统同款
+// "CS物理在RT空间运行"), 否则RT<显示(4K k=0.5)时盒=2×视口=边缘闪烁。
 void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
                                     EmitterConfig &e) const {
   // 帧内fsScope(=窗口)优先; 首帧未跑时回退viewer屏幕尺寸(screenW_此时
@@ -4992,14 +4982,14 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
             : (g_viewer.screenH > 0 ? (float)g_viewer.screenH : (float)screenH_);
   const float k = fsWorldK_; // 显示→RT比例 (renderFsToPixels每帧刷新)
   const int t = s.selectedType;
-  // #2007(风主#9113③承接): isFish行为域判定(behaviorOf==Snow)通用化 —
+  // isFish行为域判定(behaviorOf==Snow)通用化 —
   // 动态鱼类型全屏slot同享dirCone风向洄游语义。
   const bool isFish = (t == (int)ParticleType::Snow) ||
       (t >= (int)ParticleType::Count && t < kMaxParticleTypes &&
        ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Snow);
   e.emitPositionMode = s.emitPositionMode; // =5
-  // #1970: viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
-  // per-emitter 面板风 (#1655, 与applyEmitterPose同款); 风力=加速度×k同域
+  // viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
+  // per-emitter 面板风(与applyEmitterPose同款); 风力=加速度×k同域
   {
     float windRad = s.windDirection * 3.14159265f / 180.0f;
     e.windBaseX = sinf(windRad) * s.windStrength * k;
@@ -5027,7 +5017,7 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   e.sizeX = (sw + upSizeX) * k;
   e.sizeY = (sh + upSizeY) * k;
   e.sizeZ = 200;
-  // #1800同款: 鱼群dirCone=自身风向单位向量(洄游群fsv9行进方向源)
+  // 同applyEmitterPose: 鱼群dirCone=自身风向单位向量(洄游群fsv9行进方向源)
   if (isFish) {
     float windRadOw = s.windDirection * 3.14159265f / 180.0f;
     e.dirX = sinf(windRadOw);
@@ -5036,7 +5026,7 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   }
 }
 
-// #1855: 每帧重算全部FS slot发射器位姿(renderFsToPixels内调用, GL owner线程)
+// 每帧重算全部FS slot发射器位姿(renderFsToPixels内调用, GL owner线程)
 void ParticleUI::syncFsEmitterTransforms() {
   if (!g_particleSystemFS)
     return;
@@ -5080,7 +5070,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   int selType = (s.selectedType == (int)ParticleType::Splash)
                     ? (int)ParticleType::Ripple
                     : s.selectedType;
-  // #1873(会话21): 动态类型未注册(扩展缺席/冷启动sidecar解析滞后) → 跳过
+  // 动态类型未注册(扩展缺席/冷启动sidecar解析滞后) → 跳过
   // 建发射器 — 创建侧防御(与cs未注册类型发射守卫双保险); 槽位数据与名字
   // 保留, 扩展注册时register_type按名复活重建(见particle_registry.cpp)
   if (selType >= (int)ParticleType::Count &&
@@ -5103,7 +5093,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // #7913 火星开放10种模型
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // 火星开放10种模型
       break;
     case ParticleType::Bird:
       g_particleTextures->ensureSlots(TEX_FLY_BASE, TEX_FLY_COUNT);
@@ -5115,7 +5105,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // #1699 雪雹10变体
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // 雪雹10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -5138,16 +5128,16 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
       g_particleTextures->ensureSlots(TEX_WING_PNG_BASE, TEX_WING_PNG_COUNT);
-      // #1599/#7658: 异步请求perlin (防首次cache缺失卡3秒, 见applyTypeDefaults同款注释)
+      // 异步请求perlin (防首次cache缺失卡3秒, 见applyTypeDefaults同款注释)
       g_particleTextures->requestPerlinNormalTexAsync();
       break;
     }
   }
   EmitterConfig e;
-  e.type = (int)(ParticleType)selType;  // #1873R3: int存储(动态类型)
+  e.type = (int)(ParticleType)selType;  // int存储(支持动态类型)
   e.shape = EmitterShape::Box;
   applyEmitterPose(s, e);
-  // #1970: 创建路径显式带视角(applyEmitterPose已不写viewAngle) — rebuild/
+  // 创建路径显式带视角(applyEmitterPose已不写viewAngle) — rebuild/
   // 恢复默认/撤销重做的初值来源(鱼群默认0≠EmitterConfig默认0.5); 变体ev拷贝继承
   e.viewAngle = s.viewAngle;
   e.emitRate = std::max(s.paramEmitRate, 1.0f);
@@ -5231,35 +5221,33 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (t == 11 || t == 12) {
         // 烟/雾: 大小跟面板滑条走 (禁强制320~520把滑条锁死)
         e.maxParticles = std::min(e.maxParticles, 24);
-        e.emitRate = std::min(e.emitRate, 30.0f); // #1726: 0~30
+        e.emitRate = std::min(e.emitRate, 30.0f);
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 300.0f;
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 1000.0f);
         if (e.lifeOverride <= 0.0f)
           e.lifeOverride = (t == 11) ? 6.0f : 7.0f;
-        // #1670: 寿命钳制与UI滑条一致(0.3~30); 未设置→类型默认(云雾6/烟雾7)
-        // (旧下限2会改写用户保存的0.3~2短寿命)
+        // 寿命钳制与UI滑条一致(0.3~30); 未设置→类型默认(云雾6/烟雾7)
         e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
         if (e.massOverride < -900.0f)
           e.massOverride = 0.0f; // 未设置(-999)→质量0缓升; 已设置值不改写
       } else if (t == 7) {
         e.maxParticles = std::min(e.maxParticles, 80);
-        e.emitRate = std::min(e.emitRate, 30.0f); // #1726: 0~30
-        // #1670: 雨「大小/寿命」由 shader 物理约束兜底 (cs_emit clamp 4~16;
-        // life=min(life,2.8)), 加载路径不再重复钳制改写持久化值
-        // (旧 min(12)/min(2.5) 会改写用户保存的小雨丝/短寿命值)
+        e.emitRate = std::min(e.emitRate, 30.0f);
+        // 雨「大小/寿命」由 shader 物理约束兜底 (cs_emit clamp 4~16;
+        // life=min(life,2.8)), 加载路径不重复钳制, 不改写持久化值
       } else if (t == 10) {
-        // #1670: 火舌并发数与UI一致(1~5); 旧下限2会改写保存的1
+        // 火舌并发数与UI一致(1~5)
         e.maxParticles = std::clamp(e.maxParticles, 1, 5);
-        // #1726: 发射率0~30统一范围 (移除旧下限1, 支持<1小数发射率)
+        // 发射率0~30统一范围 (支持<1小数发射率)
         e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
-        // #1670: 尊重持久化大小值 — 禁止旧硬钳[40,160]改写用户保存的paramSize
-        // (#1666 火焰大小语义已升级: 滑条0~160, 0=极小火舌合法值;
+        // 尊重持久化大小值 — 不硬钳改写用户保存的paramSize
+        // (火焰大小滑条0~160, 0=极小火舌合法值;
         //  负值=未设置→类型默认sizeBase=30, 上限与UI滑条一致)
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 30.0f;
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 160.0f);
-        // #1674: 寿命 0.3~30; 30(顶格)=无限寿命, 由cs_emit写入1e5(≈27.7h),
+        // 寿命 0.3~30; 30(顶格)=无限寿命, 由cs_emit写入1e5(≈27.7h),
         // 随发射器销毁/隐藏由uKillFire脉冲统一清除 (不再min 1.8/3.0硬钳)
         if (e.lifeOverride <= 0.0f)
           e.lifeOverride = 2.0f;
@@ -5271,7 +5259,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.sizeX = sep;
         e.sizeY = sep;
         e.sizeZ = 24.0f;
-        // #1674/#1686i: 喷射方向 vfxE=角度0~360°(0=上,90=右,顺时针) → 发射初速方向
+        // 喷射方向 vfxE=角度0~360°(0=上,90=右,顺时针) → 发射初速方向
         // 向量=(sinθ,cosθ); θ持久存angVel.w供VS/物理CS维持
         {
           float jetAng = std::clamp(e.vfxE < 0.0f ? 0.0f : e.vfxE, 0.0f, 360.0f);
@@ -5282,21 +5270,20 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       } else if (t == 15) {
         // 全图水波: emitRate=落点/秒, 无 GPU 粒子配额
         e.maxParticles = 1;
-        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30
+        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
         e.massOverride = 0.0f;
         e.shape = EmitterShape::Box; // 全图, 位置无关
       } else if (t == 9) {
         e.maxParticles = std::min(std::max(e.maxParticles, 1), 6);
-        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30
-        // #1670: 闪电大小与UI滑条一致(2~480); 未设置(负)→类型默认100
-        // (旧硬钳[60,400]会改写持久化的小/大值)
+        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
+        // 闪电大小与UI滑条一致(2~480); 未设置(负)→类型默认100
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 100.0f;
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 480.0f);
         e.lifeOverride =
             std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.50f, 0.85f);
         // 全图发射勿把域压成 6px 点; 仅固定点模式才收窄
-        // #1696: 固定点+半径>0 → 域=半径圆盘, 不再收窄
+        // 固定点+半径>0 → 域=半径圆盘, 不再收窄
         if (s.emitPositionMode == 4 &&
             std::clamp(s.emitRadius, 0.0f, 1.0f) <= 0.0f) {
           e.sizeX = std::min(e.sizeX, 6.0f);
@@ -5304,12 +5291,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         }
       } else {
         e.maxParticles = std::min(e.maxParticles, 64);
-        e.emitRate = std::min(e.emitRate, 30.0f); // #1726: 0~30
+        e.emitRate = std::min(e.emitRate, 30.0f);
         e.sizeOverride = std::min(e.sizeOverride, 36.0f);
         e.lifeOverride = std::min(e.lifeOverride, 4.0f);
       }
     } else if (t == 8) {
-      // #1699 雪雹(原冰雹): 质量默认8, 速度滑条驱动终端下落;
+      // 雪雹: 质量默认8, 速度滑条驱动终端下落;
       // 陨石变体(hv6-9)发射侧×2.7放大 + VS侧baseMul(雪1.15/冰0.29/陨0.50)二次缩放
       // → 上限放宽到120 保证大陨石/特写场景的体积感
       e.maxParticles = std::clamp(e.maxParticles, 1, 140);
@@ -5323,7 +5310,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (e.massOverride < -900.0f)
         e.massOverride = 8.0f;
     } else if (t == 13) {
-      // 烟花: 配额=并发壳数; 发射率滑条 0~30 (#1726); 大小=爆星寿命系数
+      // 烟花: 配额=并发壳数; 发射率滑条 0~30; 大小=爆星寿命系数
       e.maxParticles = std::clamp(e.maxParticles, 1, 120);
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (e.sizeOverride < 0.0f || e.sizeOverride > 3.0f)
@@ -5335,16 +5322,15 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (e.massOverride < -900.0f)
         e.massOverride = 5.0f;
       e.coneAngle = 18.0f;
-      // #1670: 爆星寿命与UI滑条一致(0.3~30); 未设置(<=0)→类型默认3.2
-      // (旧硬钳[1.5,5.5]会改写用户保存的短/长爆星寿命)
+      // 爆星寿命与UI滑条一致(0.3~30); 未设置(<=0)→类型默认3.2
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 3.2f;
       e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
     } else if (t == 5) {
-      // #1679 飞鸟: 飞行3D mesh粒子(同昆虫管线), 生命周期长, 尺寸中等
+      // 飞鸟: 飞行3D mesh粒子(同昆虫管线), 生命周期长, 尺寸中等
       // 兜底仅在未设置(<=0/-999)时给类型默认, 钳制范围与UI滑条一致
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
-      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30支持小数
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // 0~30支持小数
       if (e.sizeOverride < 0.0f)
         e.sizeOverride = 18.0f; // 类型默认大小18
       e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
@@ -5359,12 +5345,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // textureIndex<0 保持随机模式: shader 按 extraParams.z=0 随机选择 0~9 变体
     } else if (t == 16) {
       // 昆虫: 飞行3D mesh粒子, 生命周期长, 尺寸中等
-      // #1670: 尊重持久化参数值 — 兜底仅在未设置(<=0/-999)时给类型默认,
-      // 钳制范围与UI滑条一致 (旧硬钳[8,60]/[10,120]/强制mass=0会改写保存值)
+      // 尊重持久化参数值 — 兜底仅在未设置(<=0/-999)时给类型默认,
+      // 钳制范围与UI滑条一致
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
-      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30支持小数
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // 0~30支持小数
       if (e.sizeOverride < 0.0f)
-        e.sizeOverride = 8.0f; // #1674: 默认大小8 (原20)
+        e.sizeOverride = 8.0f; // 默认大小8
       e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;
@@ -5375,13 +5361,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // textureIndex<0 保持随机模式: shader 按 extraParams.z=0 随机选择 0~9 变体
       // (曾在此强制 textureIndex=0 → 随机模式退化为"只有闪蝶1种")
     } else {
-      // 其他粒子: 发射率 0~30 (#1726: 统一范围, 支持小于1的小数发射率; t6鱼群
+      // 其他粒子: 发射率 0~30 (统一范围, 支持小于1的小数发射率; t6鱼群
       // 保持下方专属分支放宽到800 — 不可并入此if否则吃掉鱼群上限)
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4)
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
-      // #1699 鱼群(t6): 七种鱼跨小杂鱼~鲸鱼大型化(鲨340px/鲸380px), 上限与UI滑条一致放宽到800
-      // #1873(风主): 大小最小值2→0全类型生效 — 0=合法值(不可见), 未设置(<0)→类型默认
+      // 鱼群(t6): 七种鱼跨小杂鱼~鲸鱼大型化(鲨340px/鲸380px), 上限与UI滑条一致放宽到800
+      // 大小最小值0全类型生效 — 0=合法值(不可见), 未设置(<0)→类型默认
       else if (t == 6)
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 800.0f);
     }
@@ -5392,7 +5378,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // 全图水波: 无需发射形状
     } else if (s.emitPositionMode == 4 &&
                std::clamp(s.emitRadius, 0.0f, 1.0f) > 0.0f) {
-      // #1696: 固定位置+半径 — 保持 applyEmitterPose 已设置的 DiskXY 出生圆盘
+      // 固定位置+半径 — 保持 applyEmitterPose 已设置的 DiskXY 出生圆盘
       // (paramMeshIdx"模型/形状"滑条在固定位置模式不适用, 避免覆盖半径语义)
     } else if (s.paramMeshIdx == 0)
       e.shape = EmitterShape::Box;
@@ -5403,15 +5389,15 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     else if (s.paramMeshIdx == 3)
       e.shape = EmitterShape::Cone;
   }
-  // #1855(风主#8589): 发射位置=全屏(5) → emitter加入FS系统(记录偏移ID);
+  // 发射位置=全屏(5) → emitter加入FS系统(记录偏移ID);
   // 水波类(图片域效果)不路由(FS无意义); FS系统init失败回退主系统
   // (applyEmitterPose case5兜底=图域全屏盒)
-  // (#8597光照置1在面板层处理: renderUI发射位置切到全屏时把光照强度滑条置1,
+  // (全屏光照置1在面板层处理: renderUI发射位置切到全屏时把光照强度滑条置1,
   //  经createCustomEmitter自然生效 — 面板可见可再调, 非静默覆盖)
   bool toFs = (s.emitPositionMode == 5 && g_particleSystemFS &&
                selType != (int)ParticleType::Ripple &&
                selType != (int)ParticleType::Splash);
-  // #1962: 模型自选 — 模型分类=随机(paramTexIdx==0)+自选列表非全0:
+  // 模型自选 — 模型分类=随机(paramTexIdx==0)+自选列表非全0:
   // 每非0变体独立emitter(textureIndex=变体, maxParticles=自选数量按类型
   // cap钳制, emitRate按数量占比分配 — 短寿命粒子稳态分布∝数量, 常驻型
   // 由maxParticles精确控量)。昆虫按变体INI经典色(per-variant, 与指定该
@@ -5419,8 +5405,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   // 下拉框同源)。全0/无数据 → 落到下方原单emitter随机模式(零回归)。
   if (s.paramTexIdx == 0 && s.variantCountN > 0) {
     int dom = ParticleRegistry::instance().variantDomainCount(selType);
-    // #2012: 自选槽但变体域未就绪(动态类型register_type即复活早于
-    // register_variant) — 不建随机单emitter(旧版退化路径=自选数据在场
+    // 自选槽但变体域未就绪(动态类型register_type复活早于
+    // register_variant) — 不建随机单emitter(避免自选数据在场
     // 却按随机分布发射); 变体注册完成后补复活重建按自选多emitter。
     if (dom <= 0)
       return;
@@ -5455,7 +5441,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
           }
         }
         if (toFs) {
-          ev.emitPositionMode = 5; // #1873: FS路由发射器必须携带mode=5
+          ev.emitPositionMode = 5; // FS路由发射器必须携带mode=5
           outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(ev)));
         } else {
           outIds.push_back(g_particleSystem->addEmitter(ev));
@@ -5465,19 +5451,18 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     }
   }
   if (toFs) {
-    // #1873(风主#8774"直接运行不显示粒子"根治): FS路由发射器必须携带
+    // FS路由发射器必须携带
     // emitPositionMode=5 — 面板路径applyEmitterPoseFS按em.emitPositionMode
     // 重算sizeX/Y/Z(全屏盒), 而本函数applyEmitterPose(case5)只写posX/Y/Z
-    // 不写size → FS发射器sizeX/Y/Z=0 → 出生盒零尺寸 → 粒子出生即被
-    // 边界回收 = 直接运行不显示粒子根因(切类型再切回走面板路径
-    // applyEmitterPoseFS才正常)。
+    // 不写size → 若漏带mode=5则FS发射器sizeX/Y/Z=0 → 出生盒零尺寸 →
+    // 粒子出生即被边界回收 = 不显示粒子。
     e.emitPositionMode = 5;
     outIds.push_back(fsBiasId(g_particleSystemFS->addEmitter(e)));
   } else
     outIds.push_back(g_particleSystem->addEmitter(e));
 }
 
-// #1818: 撤销/重做恢复粒子 — 严格以imageParticles持久化数据为基准重建:
+// 撤销/重做恢复粒子 — 严格以imageParticles持久化数据为基准重建:
 // 1) 读取当前媒体的持久化粒子列表(可跑owner线程, 与applySettingsList同路由);
 // 2) applySettingsList重建全部slot发射器(pendingKillAll清屏→按恢复列表重发射);
 // 3) 面板成员采纳持久化值(不回写面板实时值 — 与rebuildAllEmitters的关键差异:
@@ -5516,7 +5501,7 @@ void ParticleUI::restoreFromPersisted() {
 }
 
 void ParticleUI::applySettings(const ParticleSettings &s) {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, s] { applySettings(s); });
   setMembersFromSettings(s);
@@ -5527,13 +5512,13 @@ void ParticleUI::applySettings(const ParticleSettings &s) {
     setupEnvironment();
     createCustomEmitter(s, emitterIds_);
     active_ = s.active;
-    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
     syncCurrentSlotEmitters();
   } else if (s.active) {
     // 单粒子类型模式 (preset=-1, 旧内置预设0~8降级为-1)
     currentPreset_ = -1;
     clearEmitters();
-    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
     setupEnvironment();
     createCustomEmitter(s, emitterIds_);
     active_ = true;
@@ -5545,7 +5530,7 @@ void ParticleUI::applySettings(const ParticleSettings &s) {
 }
 
 void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, list] { applySettingsList(list); });
   if (list.empty()) {
@@ -5564,7 +5549,7 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
 
   // 清除所有旧slot的emitter
   clearAllSlotEmitters();
-  pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+  pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
 
   // 设置环境 (使用第一个slot的参数, 环境参数对所有slot共享)
   setMembersFromSettings(list[0]);
@@ -5604,10 +5589,10 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
     emitterIds_.clear();
 }
 
-// #1873(风主#8729"鱼槽被水波吃掉"根治): 水波自动补槽settings直构 —
+// 水波自动补槽settings直构 —
 // 值域与面板 applyTypeDefaults(Ripple,true)+getSettings() 完全等价, 但
 // 零面板成员触碰(ensure每帧路径防槽位竞态专用):
-//   count=1 rate=12 emitMode=0(全图) lightDirStr=0.18(#1799→DX水波高光);
+//   count=1 rate=12 emitMode=0(全图) lightDirStr=0.18(→DX水波高光);
 //   Ripple TypeParams(风0/size95/life1.15/speed0) mass=0; vfx(0.30,0.50,0.30)
 //   vfxD=0.6 vfxE=0.8 vfxF=0.6; 经典色(200,0.20,0.52); aniso关(天蓝,0.4)
 //   normalMap关; 其余字段取 ParticleSettings NSDMI 默认(与applyTypeDefaults
@@ -5644,12 +5629,12 @@ static ParticleSettings makeRippleAutoSlotSettings() {
   s.anisoStrength = 0.4f;
   s.normalMapEnabled = false; // applyAnisoDefaults: Ripple不在法线贴图开列表
   s.normalStrength = 0.3f;
-  s.lightDirStr = 0.18f; // #1799: 水波默认光照强度
+  s.lightDirStr = 0.18f; // 水波默认光照强度
   return s;
 }
 
 void ParticleUI::ensureWaterRippleParticle() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { ensureWaterRippleParticle(); });
   if (!g_particleSystem)
@@ -5665,19 +5650,19 @@ void ParticleUI::ensureWaterRippleParticle() {
   }
 
   extern OverlayState g_overlay;
-  extern std::recursive_mutex g_imgPartMtx;   // #1778-R6: 写imageParticles(可跑GL线程)
+  extern std::recursive_mutex g_imgPartMtx;   // 写imageParticles(可跑GL线程)
   std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   const std::string &path = g_overlay.currentImage;
   if (path.empty())
     return;
 
-  // #1873(风主#8729"用户槽被吃"根治): 零面板成员触碰 — 旧版经
+  // 零面板成员触碰 — 不能经
   // applyTypeDefaults(Ripple,true) 改写全部共享面板成员(selectedType_/active_/
   // vfx*…), 其尾部 rebuildCurrentSlotEmitter() 按水波默认重建用户当前槽
   // (动态注册类型如type17)=场景槽位被吃, 且 pendingKillAll 每帧清屏; 再叠加
-  // setMembersFromSettings/backup恢复 与面板渲染竞态。现改为
+  // setMembersFromSettings/backup恢复 与面板渲染竞态。改为
   // makeRippleAutoSlotSettings() 直构 + createCustomEmitter 直调(仅读传入s,
-  // 面板无关); setupEnvironment 保留(实证只写env边界+scope尺寸, 零成员触碰,
+  // 面板无关); setupEnvironment 保留(只写env边界+scope尺寸, 零成员触碰,
   // 保证启动早期调用时scopeW_/scopeH_有效); 全程面板状态不变。
   auto &vec = g_overlay.imageParticles[path];
   // 写回当前编辑槽, 避免自动补槽覆盖未保存修改 (面板成员未触碰 ⇒ 安全)
@@ -5727,7 +5712,7 @@ void ParticleUI::ensureWaterRippleParticle() {
 }
 
 void ParticleUI::clearWaterRippleParticles() {
-  // #1778-R6(Z6a): GL/emitter结构变更归owner线程(粒子GL专用线程)
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { clearWaterRippleParticles(); });
   if (!g_particleSystem)
@@ -5738,7 +5723,7 @@ void ParticleUI::clearWaterRippleParticles() {
   if (path.empty())
     return;
 
-  // #1778-R6(Z6a): 读+删imageParticles(主线程面板/曲线清除路径) → 互斥
+  // 读+删imageParticles(主线程面板/曲线清除路径) → 互斥
   std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   auto it = g_overlay.imageParticles.find(path);
   if (it == g_overlay.imageParticles.end() || it->second.empty()) {
@@ -5790,7 +5775,7 @@ void ParticleUI::clearWaterRippleParticles() {
     emitterIds_.clear();
     active_ = false;
     currentPreset_ = -1;
-    pendingKillAll_ = pendingKillAllFs_ = true; // #1855: 双系统一起清场
+    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
     g_overlay.imageParticles.erase(path);
     lastAppliedSettings_.clear();
   } else {
@@ -5825,7 +5810,7 @@ void ParticleUI::setCollisionBackground(const uint8_t *data, int w, int h,
     return;
   // 直接存储原始数据(不做CPU端BGRA→RGBA转换)
   // GPU上传时使用GL_BGRA直接上传, 驱动层零成本处理格式转换
-  // #1778-R6(Z6a): 拷贝在调用线程完成(指针生命周期), pending成员的写入
+  // 拷贝在调用线程完成(指针生命周期), pending成员的写入
   // 归owner线程(worker渲染帧会读这些vector → 互斥; legacy直跑)
   size_t sz = (size_t)w * h * 4;
   auto buf = std::make_shared<std::vector<uint8_t>>(sz);
@@ -5848,7 +5833,7 @@ void ParticleUI::syncViewerImageToScene() {
   if (!g_particleSystem || !g_collisionSystem)
     return;
 
-  // #1778-R6(Z6a): worker模式消费主线程快照(currentSource字符串/plugins
+  // worker模式消费主线程快照(currentSource字符串/plugins
   // override不能跨线程直读); legacy(快照无效)直读g_viewer/plugins
   SceneSnap snap;
   {
@@ -6016,10 +6001,10 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 
   glViewport(0, 0, w, h);
   glClearColor(0, 0, 0, 0);
-  // #1837 z-fighting全局根治: 帧首连深度一起清 — interop FBO已挂D24附件,
-  // 消除跨帧stale深度(上帧鱼/纸片位置≠本帧, LEQUAL对旧深度失败→片元残迹丢失,
-  // 雪flake #1699同源实证); 粒子每帧全量重画, 清深度零副作用。
-  // ⚠ GL规范: DepthMask(FALSE)时glClear(DEPTH)是NO-OP(#8490) — 上一帧
+  // 帧首连深度一起清 — interop FBO已挂D24附件,
+  // 消除跨帧stale深度(上帧鱼/纸片位置≠本帧, LEQUAL对旧深度失败→片元残迹丢失);
+  // 粒子每帧全量重画, 清深度零副作用。
+  // ⚠ GL规范: DepthMask(FALSE)时glClear(DEPTH)是NO-OP — 上一帧
   // renderParticles收尾停在FALSE, 此处必须先置TRUE。
   {
     typedef void (*GLDepthMaskProc)(int);
@@ -6079,7 +6064,7 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
   }
 
   // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
-  // #1776诊断: 首帧卡死定位 — sync/updateAndRender 分段计时(前5帧)
+  // 首帧卡死定位 — sync/updateAndRender 分段计时(前5帧)
   double tDiag0 = platformGetTime();
   syncViewerImageToScene();
   double tDiag1 = platformGetTime();
@@ -6165,7 +6150,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   if (!pGenFBO || !pBindFBO || !pFBOTexture)
     return false;
 
-  static unsigned int s_fbo = 0, s_fboTex = 0, s_fboDepthRb = 0; // #1837: 深度附件
+  static unsigned int s_fbo = 0, s_fboTex = 0, s_fboDepthRb = 0; // 深度附件
   static int s_fboW = 0, s_fboH = 0;
 
   // 尺寸变化时重建FBO
@@ -6174,7 +6159,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
       glDeleteTextures(1, &s_fboTex);
       s_fboTex = 0;
     }
-    if (s_fboDepthRb) { // #1837: 旧深度附件
+    if (s_fboDepthRb) { // 旧深度附件
       typedef void (*GLDeleteRenderbuffersProc)(int, const unsigned int *);
       static GLDeleteRenderbuffersProc pDelRb = (GLDeleteRenderbuffersProc)glfwGetProcAddress("glDeleteRenderbuffers");
       if (pDelRb) {
@@ -6198,8 +6183,8 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex,
                 0);
-    // #1837 z-fighting全局根治: PBO回读FBO挂24bit深度附件(纯GL侧资源) —
-    // 使鱼/纸片真深度通道在本路径真实生效(旧无深度附件=深度语义全no-op)
+    // PBO回读FBO挂24bit深度附件(纯GL侧资源) —
+    // 使鱼/纸片真深度通道在本路径真实生效(无深度附件则深度语义全no-op)
     {
       typedef void (*GLGenRenderbuffersProc)(int, unsigned int *);
       typedef void (*GLBindRenderbufferProc)(unsigned int, unsigned int);
@@ -6227,8 +6212,8 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   pBindFBO(GL_FRAMEBUFFER, s_fbo);
   glViewport(0, 0, w, h);
   glClearColor(0, 0, 0, 0);
-  // #1837: 帧首清深度(附件已挂) — 消除跨帧stale深度毒害
-  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP(#8490) — 先置TRUE
+  // 帧首清深度(附件已挂) — 消除跨帧stale深度毒害
+  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP — 先置TRUE
   {
     typedef void (*GLDepthMaskProc)(int);
     static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
@@ -6362,9 +6347,9 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
         memset(pixelBuffer, 0, frameSize);
       }
     } else {
-      // Z6c-v2 FIX(#8351出图同时显示鱼): 首帧同步回读本帧(一次~7ms) —
-      // 旧版memset透明帧 → 首个消费帧是空纹理, 真鱼像素要等frame#2
-      // (若phys JIT先跑则+2.1s) — 出图与鱼相差数秒的直接根因
+      // 首帧同步回读本帧(一次~7ms) —
+      // 若memset透明帧 → 首个消费帧是空纹理, 真鱼像素要等frame#2
+      // (若phys JIT先跑则+2.1s) — 出图与鱼相差数秒
       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
       glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     }
@@ -6423,8 +6408,8 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
   glViewport(0, 0, g_fboW, g_fboH);
   glClearColor(0, 0, 0, 0);
-  // #1837: 帧首清深度(ensureFBO已挂D24附件) — 消除跨帧stale深度
-  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP(#8490) — 先置TRUE
+  // 帧首清深度(ensureFBO已挂D24附件) — 消除跨帧stale深度
+  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP — 先置TRUE
   {
     typedef void (*GLDepthMaskProc)(int);
     static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
@@ -6440,7 +6425,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
 #endif
 }
 
-// #1855(风主#8589): 是否存在全屏slot的emitter — 帧驱动/区域/叠加门控用。
+// 是否存在全屏slot的emitter — 帧驱动/区域/叠加门控用。
 // 只读slotEmitterGroups_(owner线程写/主线程读, 标量宽松一致可接受)
 bool ParticleUI::hasFsEmitters() const {
   // FS系统直接注册的发射器(lua RPC emitters.add路径, 不经面板slot组管理)
@@ -6465,12 +6450,12 @@ void ParticleUI::clearPanelSlotGroups() {
   emitterIds_.clear();
 }
 
-// #1855(风主#8589): 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
-// 架构(#1855R3修订): 与主系统完全隔离的第二次渲染目标; 回读像素=预乘RGBA
+// 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
+// 架构: 与主系统完全隔离的第二次渲染目标; 回读像素=预乘RGBA
 // (GL混合GL_ONE/INV_SRC_ALPHA已预乘) 由主线程consume上传D3D流式纹理并经
 // DComp合成交换链GPU呈现(dx11FsOverlayPresent, RT=窗口1:1零拉伸) — 不占主
 // swapchain、不进窗口区域 → FS粒子像素永不拦截鼠标(SetWindowRgn在DComp窗口
-// 同时裁剪渲染+命中, 区域方案无法"可见且穿透", 这是区域方案闪烁+拦截的根因)。
+// 同时裁剪渲染+命中, 区域方案无法"可见且穿透", 区域方案会闪烁+拦截)。
 // 世界=整屏(原点=屏心), 永不设水面/地面mask → 全屏鱼群
 // 不受水面mask约束(无mask=全域洄游)。
 // 调用: GL owner线程(runParticleGLCore), 与图片RT渲染同帧先后无关。
@@ -6479,7 +6464,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 #ifdef FCC_USE_DX11
   if (!g_particleSystemFS || !pixelBuffer || w <= 0 || h <= 0)
     return false;
-  // #8894诊断: 首次调用分段计时(一次性) — A哑帧fs-pass 2.6s构成定位
+  // 首次调用分段计时(一次性) — 定位首帧哑帧耗时构成
   static bool s_fsTimed = false;
   const bool fsTimed = !s_fsTimed;
   auto fsT0 = platformGetTime();
@@ -6489,7 +6474,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                (platformGetTime() - fsT0) * 1000.0, w, h, winW, winH);
   };
 
-  // ==== #1870(风主#8622-2): FS回读PBO双缓冲流水线状态 (函数级static,
+  // ==== FS回读PBO双缓冲流水线状态 (函数级static,
   // 早退路径与时间间隔检测都需重置) ====
   // PBO ping-pong 读的是"上一次调用"的内容; 跨会话间隔(发射位置切走/面板
   // 关闭/视频播放期间本函数不被调用或早退)后 PBO 里残留**上一会话最后一帧**
@@ -6508,19 +6493,19 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   if (pendingKillAllFs_) {
     g_particleSystemFS->killAllParticles();
     pendingKillAllFs_ = false;
-    // #1870(风主#8622-2): 内容不连续 — 全场清空后PBO双缓冲里残留的上一帧
+    // 内容不连续 — 全场清空后PBO双缓冲里残留的上一帧
     // 旧粒子画面(满屏)无效, 不重置则下一帧呈现的仍是它 = "闪现上次全屏粒子"
     // (连续渲染时无时间间隔, 间隔检测覆盖不到, 必须在清场点显式失效)
     s_fsPboReady = 0;
   }
   if (fsPboInvalidate_) {
-    // #1870: slot删除路径killEmitterParticles(rawFs)同理 — 存量粒子被定向
+    // slot删除路径killEmitterParticles(rawFs)同理 — 存量粒子被定向
     // 清除后, 上一帧画面(含被删slot的粒子)不再代表当前状态
     fsPboInvalidate_ = false;
     s_fsPboReady = 0;
   }
   if (!anyEmitters) {
-    s_fsPboReady = 0; // #1870: 会话结束, PBO流水线重置(下次激活首帧同步回读)
+    s_fsPboReady = 0; // 会话结束, PBO流水线重置(下次激活首帧同步回读)
     return false;
   }
   s_fsLastRenderT = platformGetTime();
@@ -6548,7 +6533,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   if (!pGenFBO || !pBindFBO || !pFBOTexture)
     return false;
 
-  // 独立静态FBO (RGBA8颜色+D24深度, #1837鱼/纸片真深度通道同renderToPixels)
+  // 独立静态FBO (RGBA8颜色+D24深度, 鱼/纸片真深度通道同renderToPixels)
   static unsigned int s_fsFbo = 0, s_fsFboTex = 0, s_fsFboDepthRb = 0;
   static int s_fsFboW = 0, s_fsFboH = 0;
   if (s_fsFboW != w || s_fsFboH != h) {
@@ -6621,12 +6606,12 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   }
   glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
 
-  // 世界/RT尺寸语义与主系统#1778R7同构: setScreenSize=RT(渲染),
-  // setWorldScreenSize=显示空间(=窗口) — 透视(#1803 focalLen)/uCollision等
+  // 世界/RT尺寸语义与主系统同构: setScreenSize=RT(渲染),
+  // setWorldScreenSize=显示空间(=窗口) — 透视(focalLen)/uCollision等
   // 世界语义不受降采样影响。fsWorldK_=显示→RT坐标比例: CS物理域=RT px
-  // (vs_particle ndc=pos/(uScreenSize*0.5), #1681主系统同款), 发射盒/边界/
+  // (vs_particle ndc=pos/(uScreenSize*0.5), 与主系统同款), 发射盒/边界/
   // 鼠标world必须×k, 否则RT<显示(4K降采样k=0.5)时全为2× → 交互位置偏离
-  // 屏幕边缘外+发射盒越视口=粒子在屏幕边缘消失/重现(闪烁根因)。
+  // 屏幕边缘外+发射盒越视口=粒子在屏幕边缘消失/重现(闪烁)。
   g_particleSystemFS->setScreenSize(w, h);
   g_particleSystemFS->setWorldScreenSize(winW, winH);
   fsScopeW_ = (float)winW;
@@ -6660,7 +6645,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.windTurbulence = 0.0f;
     env.windScale = 0.1f;
     env.windTimeScale = 0.3f;
-    // 外部风(微风/声浪)同源 (#1686: 面板风已per-emitter, 全局env风恒0)
+    // 外部风(微风/声浪)同源 (面板风已per-emitter, 全局env风恒0)
     // 风力=加速度(px/s²) → 与位置同域×k, 保证轨迹视觉速度不随降采样翻倍
     float bx = getBreezeForceX() * k, by = getBreezeForceY() * k;
     float ax = (getDirectWindForceX() + getClothWindForceX()) * k;
@@ -6676,7 +6661,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     const auto &msmp = mousesample::get();
     float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
     float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
-    // #2038(风主): FS层翻转轴=图像显示中心(dx11FsOverlayPresent同轴, 非窗口
+    // FS层翻转轴=图像显示中心(dx11FsOverlayPresent同轴, 非窗口
     // 中心) — 鼠标X同轴镜像后交互贴合光标; 镜像后越出[0,winW]即视觉死区
     // (该侧FS层本就无镜像内容), inside=false语义正确
     const bool flipMouse = mouseFlipActive();
@@ -6687,7 +6672,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.mouseWorldY = ((float)winH * 0.5f - my) * k;
     env.mouseInside =
         (mx >= 0.0f && mx <= (float)winW && my >= 0.0f && my <= (float)winH);
-    // #2038: 调试覆盖(#1964)的世界域镜像轴 = (图像中心−窗口中心)×k
+    // 调试覆盖的世界域镜像轴 = (图像中心−窗口中心)×k
     env.mouseFlipH = flipMouse;
     env.mouseFlipAxisWorldX = (axisScreenX - (float)winW * 0.5f) * k;
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
@@ -6719,7 +6704,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     }
     env.attractStrength = effectiveAttract;
     env.mouseAttractBase = fabsf(mouseAttract_);
-    // #1867(风主#8619): FS全屏粒子鼠标吸引/驱离影响半径×2 — 影响半径公式
+    // FS全屏粒子鼠标吸引/驱离影响半径×2 — 影响半径公式
     // ∝uBounds宽(=窗口宽×1.3), 非全屏图片粒子的域=图片AABB(用户常放大图片,
     // AABB≫窗口) → 同滑条下全屏半径体感太小 (CS端influenceR/鱼群锚点RAnc消费)
     env.mouseRadiusScale = 2.0f;
@@ -6750,7 +6735,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   // 无emitter内容时跳过回读 (省整屏GPU→CPU传输)
   if (g_particleSystemFS->getEmitterCount() <= 0) {
     pBindFBO(GL_FRAMEBUFFER, 0);
-    s_fsPboReady = 0; // #1870: 无内容帧, PBO流水线重置(防下次激活闪现旧帧)
+    s_fsPboReady = 0; // 无内容帧, PBO流水线重置(防下次激活闪现旧帧)
     return false;
   }
   fsTag("emitter-count");
@@ -6786,10 +6771,10 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   fsTag("pixelstore");
   size_t frameSize = (size_t)w * h * 4;
   fsTag("pbo-alloc");
-  // #1855R3: 回读GL_RGBA (dx11UpdateTexture流式纹理输入; RT内已是预乘值
+  // 回读GL_RGBA (dx11UpdateTexture流式纹理输入; RT内已是预乘值
   // — GL混合GL_ONE/INV_SRC_ALPHA, overlay像素着色器按预乘语义采样输出)
   if (pMapRange2 && pUnmapBuf2) {
-    // #1870: s_fsPbo/s_fsPboIdx/s_fsPboReady/s_fsPboSize 已提升到函数开头
+    // s_fsPbo/s_fsPboIdx/s_fsPboReady/s_fsPboSize 已提升到函数开头
     // (早退路径/时间间隔检测需重置 — 防跨会话残留上一会话最后一帧闪现)
     if (s_fsPboSize != (long long)frameSize) {
       for (int i = 0; i < 2; i++) {
@@ -6819,8 +6804,8 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
         memset(pixelBuffer, 0, frameSize);
       }
     } else {
-      // 首帧同步回读 (同Z6c-v2 FIX: 首个消费帧即有真实内容;
-      // #1870: 会话重启/间隔>0.5s后也走此路径 — PBO内容必陈旧)
+      // 首帧同步回读: 首个消费帧即有真实内容;
+      // 会话重启/间隔>0.5s后也走此路径 — PBO内容必陈旧
       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
       glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     }
@@ -6880,7 +6865,7 @@ bool ParticleUI::getRippleSlotLight(float &roll, float &pitch, float &str, float
     return false;
 }
 
-// #1655: 水波slot的面板风 (per-slot): 风力×风向/湍流, 供DX水波渲染风生微波
+// 水波slot的面板风 (per-slot): 风力×风向/湍流, 供DX水波渲染风生微波
 // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
 bool ParticleUI::getRippleSlotWind(float &windX, float &windY, float &turb) const {
     extern OverlayState g_overlay;
@@ -6889,7 +6874,7 @@ bool ParticleUI::getRippleSlotWind(float &windX, float &windY, float &turb) cons
         for (const auto &s : it->second) {
             int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
             if (st == (int)ParticleType::Ripple && s.active) {
-                // #1686g: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+                // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
                 float windRad = s.windDirection * 3.14159265f / 180.0f;
                 windX = sinf(windRad) * s.windStrength;
                 windY = cosf(windRad) * s.windStrength;

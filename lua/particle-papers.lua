@@ -1,7 +1,7 @@
 -- ============================================================================
--- particle-papers.lua — #1822/#8442 纸片类别 + #8445 报纸气动折叠
+-- particle-papers.lua — 纸片类别 + 报纸气动折叠
 --
--- ★ 契约(风主#8473/#8474/#8475/#8476/#8478):
+-- ★ 契约:
 --   纸片新行为(含V形折叠)完全用本脚本实现 — 形变逻辑以 GLSL 字符串
 --   形式写在本文件里, 经 shader.set_inject 通用API运行时注入
 --   vs_particle_mesh/cs_physics 的 @LUA_INJECT 钩子并热编译;
@@ -12,7 +12,7 @@
 --   1. 10种纸片变体(槽位32..41): register_variant+i18n 六语言 /
 --      set_params(shape mode0-5: 矩形/方形/三角切角/撕裂/揉皱/多边形…) /
 --      set_pixels 程序化128×128贴图
---      #8442: 废纸片×3+彩纸屑×4 形状两两各异(皱缩团块/不规则多边形/细长条/
+--      废纸片×3+彩纸屑×4 形状两两各异(皱缩团块/不规则多边形/细长条/
 --      三角形/方形/矩形/三角切角五边), 出生每片大小随机(cs_emit 0.55~1.5×)
 --   2. NEWSPAPER_VS_DEFORM: 报纸V形折叠 vertex shader 代码(lua持有,
 --      注入 vs_type_deform 钩子) — 两翼绕脊线(muv.y=0.5)旋转+法线同步,
@@ -26,7 +26,7 @@
 --      user.x 折角) — 折叠改变气动/气动改变折叠双向耦合
 --   5. 热重载: watchdog 1Hz监视本文件 hash → dofile 自重载(代际号
 --      _G.__PAPERS_GEN 防旧回调); 重载后幂等重提交注入(内容相同不重编)。
---      shader文件热重载(#1632)与lua注入正交共存。
+--      shader文件热重载与lua注入正交共存。
 --
 -- 品类: 报纸(气动V折) / 纸巾 / 信纸 / 废纸片×3(揉皱·撕裂·碎屑) /
 --       彩纸屑×4(红·金·蓝·彩虹)
@@ -64,8 +64,8 @@ local function clamp(v, lo, hi)
 end
 
 -- ── 程序化贴图生成器(每种视觉可分辨) ─────────────────────────────────────
--- #8445(风主): 报纸文字细密化 — 行周期10px, 字符点阵13px槽, 双级亮度
--- 笔画, 双栏+中缝+页脚, 视觉密度≈旧版2.2倍
+-- 报纸文字细密化 — 行周期10px, 字符点阵13px槽, 双级亮度
+-- 笔画, 双栏+中缝+页脚
 local texNewspaper = function()
   local rnd = mkRng(18150)
   local noise = {}
@@ -205,7 +205,7 @@ local texRainbow = function()
   end)
 end
 
--- ── 10种纸片定义(#8442 形状两两各异) ─────────────────────────────────────
+-- ── 10种纸片定义(形状两两各异) ─────────────────────────────────────
 -- shape = {mode, aspect, scale, bend}
 --   mode: 0矩形(方形=aspect1/细长条=aspect≪1) 1三角切角 2撕裂边 3揉皱屑
 --         4不规则多边形(径向谐波硬边, 每片不同) 5真三角形
@@ -218,7 +218,7 @@ local PAPERS = {
     shape = { 0, 1.3, 1.55, 0.001 },
     fallA = { 0.50, 1.35, 0.05, 380 }, fallB = { 0.32, 0.30, 1.15, 1.65 },
     tex = texNewspaper },
-  { -- 2. 纸巾: 轻软大弯 — #8506气动复用彩纸屑·蓝(大幅左右摆动), 区别:
+  { -- 2. 纸巾: 轻软大弯 — 气动复用彩纸屑·蓝(大幅左右摆动), 区别:
     -- 速度减半(dragMul 1.1→2.2 阻力加倍≈终端下落速度½)+翻滚减半(0.6→0.3)
     id = "tissue", cn = "纸巾", en = "Tissue",
     tr = { ja_JP = "ティッシュ", fr_FR = "Mouchoir en papier", de_DE = "Taschentuch",
@@ -226,7 +226,7 @@ local PAPERS = {
     shape = { 0, 1.0, 1.15, 0.5 },
     fallA = { 0.9, 0.3, 0.2, 600 }, fallB = { 0.8, 0.0, 2.2, 0.6 },
     tex = texTissue },
-  { -- 3. 信纸: 竖长平滑 — #8506气动复用彩纸屑·蓝(大幅左右摆动, 同速同翻滚)
+  { -- 3. 信纸: 竖长平滑 — 气动复用彩纸屑·蓝(大幅左右摆动, 同速同翻滚)
     id = "letter", cn = "信纸", en = "Letter Paper",
     tr = { ja_JP = "レターペーパー", fr_FR = "Papier à lettre", de_DE = "Briefpapier",
            es_ES = "Papel de carta" },
@@ -275,7 +275,7 @@ local PAPERS = {
     shape = { 0, 1.50, 0.50, 0.04 },
     fallA = { 0.9, 0.6, 0.2, 600 }, fallB = { 0.8, 0.0, 1.1, 0.6 },
     tex = function() return texConfetti(58, 140, 235, "v") end },
-  { -- 10. 彩纸屑·彩虹: 三角切角(mode1切右上角=五边形感, #8442与碎屑37细长条解重复
+  { -- 10. 彩纸屑·彩虹: 三角切角(mode1切右上角=五边形感, 避免与碎屑37细长条重复
     -- 7种形状两两不同: 皱缩团块/不规则多边形/细长条/三角形/方形/矩形/切角五边)
     id = "confetti_rainbow", cn = "彩纸屑·彩虹", en = "Confetti Rainbow",
     tr = { ja_JP = "虹色紙吹雪", fr_FR = "Confettis arc-en-ciel",
@@ -306,13 +306,13 @@ local function b64(s)
 end
 
 -- ============================================================================
--- ★ #8445 报纸 V形折叠 — vertex shader 注入代码 (snippet 文件持有, 注入运行)
+-- ★ 报纸 V形折叠 — vertex shader 注入代码 (snippet 文件持有, 注入运行)
 -- ============================================================================
--- #1878: 注入 GLSL 外置为 shader 目录 snippet 文件 — <本文件所在>/../res/
+-- 注入 GLSL 外置为 shader 目录 snippet 文件 — <本文件所在>/../res/
 -- shaders/glsl/particle/inject (开发树) 或 /../shaders/glsl/particle/inject
 -- (安装版), 文件名(去.glsl)=hook名。与 --gen-shader-cache 预热共享同一份源码:
 -- 预热按注入版编译缓存 + 本脚本运行时提交相同代码串 → 缓存键一致 →
--- 安装后首跑即命中 (根治"首次运行粒子特效延迟数秒现场编译")。
+-- 安装后首跑即命中缓存(免首次运行现场编译延迟)。
 -- 经 fcc.rpc("shader","set_inject",{hook="vs_type_deform"}) 注入
 -- vs_particle_mesh 的 @LUA_INJECT:vs_type_deform 标记行, 每帧GPU执行。
 -- 作用域(vs_particle_mesh 钩子处可见变量):
@@ -321,16 +321,16 @@ end
 -- 折角驱动 = varParams[3*64+0*4+3].x (user通道; 气动状态机10Hz写SSBO,
 -- GPU每帧读 → 折叠连续平滑, lua零每帧几何计算)。
 -- 几何: 两翼绕脊线(muv.y=0.5)旋转 — y投影收窄(cos)+翼z深度(sin) = 真3D
--- 折叠任意视角可辨(旧bendV²纯z平移透视差1.2%不可见的根治)。
+-- 折叠任意视角可辨(bendV²纯z平移透视差仅1.2%, 多视角不可辨)。
 local srcInfo = debug.getinfo(1, "S").source
 local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
 
--- #1878: snippet 目录定位 + 读取 (fcc.read_file 走宽字符路径, Unicode安全)
+-- snippet 目录定位 + 读取 (fcc.read_file 走宽字符路径, Unicode安全)
 local SNIPPET_NAMES = { "vs_type_deform", "cs_paper_aero", "fs_paper_color" }
 local function injectDir()
   local d = THIS_PATH:match("^(.*)[\\/]") or "."
   local cands = {
-    d .. "/../res/shaders/glsl/particle/inject",   -- 开发树: <repo>/lua -> res/ (#2020 AAA架构)
+    d .. "/../res/shaders/glsl/particle/inject",   -- 开发树: <repo>/lua -> res/
     d .. "/../shaders/glsl/particle/inject",       -- 安装版: <安装>/lua -> shaders/
   }
   for _, c in ipairs(cands) do
@@ -347,23 +347,23 @@ end
 local NEWSPAPER_VS_DEFORM = loadSnippet("vs_type_deform")
 
 -- ★ 报纸折态 compute shader 气动(纯GPU): foldC(折叠状态真值)直接驱动 —
---   v10: 气动不再用坠速间接推断(spdN在速度未起时气动修正不生效),
---   改为与VS完全同源的foldC直接缩放气动参数 = 真"折叠/展开→气动变化":
+--   气动不用坠速间接推断(spdN在速度未起时气动修正不生效), 与VS完全
+--   同源的foldC直接缩放气动参数 = 真"折叠/展开→气动变化":
 --   折起→翻滚骤停+低阻疾坠+滑翔关闭; 展开→全量恢复自然乱舞缓降。
 --   CS每帧本就执行注入代码 = 气动联动在GPU, lua零参与。
--- #1878: 内容外置 inject/cs_paper_aero.glsl (与预热共享源码)。
+-- 内容外置 inject/cs_paper_aero.glsl (与预热共享源码)。
 local PAPER_CS_AERO = loadSnippet("cs_paper_aero")
 
--- ★ 彩纸屑随机色 FS 注入(纯lua, 风主#8505"未指定自定义颜色时每片出生随机"):
+-- ★ 彩纸屑随机色 FS 注入(纯lua; 未指定自定义颜色时每片出生随机):
 --   fs_particle_mesh 通用分支 @LUA_INJECT:fs_paper_color 标记行(本体仅标记)。
 --   hue=-1哨兵(未指定色)→vAtlasColor=1直通贴图色路径; 红38/金39/蓝40按
 --   vSeed每片固定随机色相旋转(出生即定, 一生不变, HSL转HSV域); 彩虹41
 --   保持渐变语义; vAtlasColor=0(用户指定色)不进本分支(自定义色优先)
--- #1878: 内容外置 inject/fs_paper_color.glsl (与预热共享源码)。
+-- 内容外置 inject/fs_paper_color.glsl (与预热共享源码)。
 local PAPER_FS_COLOR = loadSnippet("fs_paper_color")
 
 -- 提交全部 shader 注入(幂等: 内容相同注入代数不变不重编)
--- #1878: snippet文件缺失时code=nil → rpc端code缺省=清除该hook(恢复标记行)
+-- snippet文件缺失时code=nil → rpc端code缺省=清除该hook(恢复标记行)
 -- + 本侧打印缺失警告(部署错误必须暴露, 不静默吞)。
 local function submitShaders()
   local items = {
@@ -380,7 +380,7 @@ local function submitShaders()
       gens[k] = "?"
     else
       local r = fcc.rpc("shader", "set_inject", { hook = it.hook, code = it.code,
-        -- #8884: 属主槽位 — 与鱼缸扩展(同hook)互不覆盖, 各自独立拼接
+        -- 属主槽位 — 与鱼缸扩展(同hook)互不覆盖, 各自独立拼接
         id = "papers" })
       oks[k] = type(r) == "table" and r.ok == true
       gens[k] = (r and r.gen) and r.gen or "?"
@@ -394,8 +394,8 @@ local function submitShaders()
   return oks[1] and oks[2] and oks[3]
 end
 
--- ── #8445 报纸气动状态机(低频参数驱动; 折叠形变在VS) ─────────────────────
--- THIS_PATH 已在 snippet 加载段定义(#1878 前移: injectDir 依赖它)
+-- ── 报纸气动状态机(低频参数驱动; 折叠形变在VS) ─────────────────────
+-- THIS_PATH 已在 snippet 加载段定义(injectDir 依赖它)
 local function fileSig(path)
   local f = io.open(path, "rb")
   if not f then return nil end
@@ -406,7 +406,7 @@ local function fileSig(path)
   return h
 end
 
--- #1878: snippet文件hash(fcc.read_file宽字符路径, Unicode安全) — watchdog
+-- snippet文件hash(fcc.read_file宽字符路径, Unicode安全) — watchdog
 -- 并入监视: 编辑inject/*.glsl → 重载本脚本 → 重新读取+提交注入+热编译
 local function snippetsSig()
   local dir = injectDir()
@@ -426,8 +426,8 @@ local function snippetsSig()
 end
 
 
--- ── 热重载watchdog(#8448/#8476): 文件热更新必需 — 唯一常驻回调, 0.5Hz
--- 双稳确认仅读文件hash(#8496禁止的是每帧做实际工作的lua — 折叠/气动已
+-- ── 热重载watchdog: 文件热更新必需 — 唯一常驻回调, 0.5Hz
+-- 双稳确认仅读文件hash(禁止每帧做实际工作的lua — 折叠/气动已
 -- 全部GPU化, watchdog仅服务热更新能力)
 if not _G.__PAPERS_WD then
   _G.__PAPERS_WD = true

@@ -1,7 +1,7 @@
 #pragma once
 #include <string>
 // ============================================================================
-// thumb_gen_cli.h — fcc.exe 无头缩略图生成 CLI (#1954)
+// thumb_gen_cli.h — fcc.exe 无头缩略图生成 CLI
 // ============================================================================
 // 用途: Windows 资源管理器 Shell 扩展 (FccThumb.dll) 的缓存 miss 后端。
 // 语法:
@@ -10,7 +10,7 @@
 //   1. <path> 所在目录 .fcc_cache/<stem>.jpg 已存在且 mtime>=源文件 → 直接退出 0
 //   2. 否则走应用内标准缩略图管线 (PluginHost::getThumbnailRaw):
 //      视频/音乐(mpv 抽帧/封面)、fbx/glb/gltf(gpuscene GPU 渲染)、普通图像
-//      (CPU 解码) — 统一写 .fcc_cache/<stem>.jpg (#1954 缩略图缓存统一 JPEG)
+//      (CPU 解码) — 统一写 .fcc_cache/<stem>.jpg (缩略图缓存统一 JPEG)
 //   3. 退出码: 0=缓存就绪(.jpg 可用), 1=失败
 //   4. 顺带记录路径索引 (%TEMP%\.fcc_cache\paths.idx) — ShellExt 拿到的流
 //      只有裸文件名(shell 不传目录, Win11 24H2 实测), 靠索引还原完整路径
@@ -23,7 +23,7 @@ namespace thumbgen {
 /// 调用方负责 fccForceExitNow(rc)。不含 --gen-thumb 时返回 false 不做任何事。
 bool tryGenThumbCli(int argc, char** argv, int* rc);
 
-/// #1954 路径索引记录(线程安全, 内部去重): 预览条等应用侧处理文件时调用,
+/// 路径索引记录(线程安全, 内部去重): 预览条等应用侧处理文件时调用,
 /// 使 ShellExt 能由裸文件名(+尺寸+mtime 校验)还原完整路径。
 void recordPathIndexUtf8(const std::string& pathUtf8);
 

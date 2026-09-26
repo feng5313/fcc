@@ -1,5 +1,5 @@
 // ============================================================================
-// shader_manager — shader 源码外部化 + 运行期热重载 (#1632)
+// shader_manager — shader 源码外部化 + 运行期热重载
 //
 // 职责:
 //   1. 定位 shader 根目录 (搜索顺序):
@@ -32,7 +32,7 @@ namespace shaderMgr {
 void init();
 
 /// 获取 shader 源码。relPath 形如 "glsl/particle/cs_physics.glsl"
-/// (#2020 AAA架构: 顶层按 RHI 分层 glsl/|hlsl/, 二级按功能域, 相对
+/// (AAA架构: 顶层按 RHI 分层 glsl/|hlsl/, 二级按功能域, 相对
 /// res/shaders 且统一使用 '/')。group = 逻辑组名 (热重载粒度, 如
 /// "render"/"particles")。
 /// 返回 NUL 结尾内容指针 (缓存生命周期=进程; 内容变更后旧指针失效, 调用方
@@ -47,28 +47,28 @@ void registerGroup(const char* name, RebuildFn fn, void* userdata);
 /// 主线程每帧调用 (内部节流)。检测到内容变化后逐组回调 rebuild。
 void pollHotReload();
 
-/// #8857(风主)资源热重载中心: 事件式轮询 — 去抖(变化后0.5s静默窗口, 编辑器
+/// 资源热重载中心: 事件式轮询 — 去抖(变化后0.5s静默窗口, 编辑器
 /// 多次写盘合并)+冷却(触发后10s内不重复触发, 期间新变化保持dirty到期补跑)。
 /// 由热重载watcher线程调用(不执行组回调 — 由调用方后台重建)。
 /// 返回1=事件就绪: changedRelPaths=本轮内容实际变化的文件(relPath);
 /// groups=需重建的组名(注入变化=仅"particles", relPaths为空)。
-/// 与pollHotReload共用检测状态, 二者不可同时驱动(迁移后仅watcher调用)。
+/// 与pollHotReload共用检测状态, 二者不可同时驱动(仅watcher调用)。
 int pollEvents(std::vector<std::string>& changedRelPaths,
                std::vector<std::string>& groups);
 
-/// #1958(风主"Ctrl+L强制扫描"): 强制版 pollEvents — 先 detectLocked 立即
+/// 强制版 pollEvents (Ctrl+L强制扫描) — 先 detectLocked 立即
 /// 检出最新盘上状态(mtime/size), 再绕过静默窗/冷却直接收集派发。供用户
 /// 显式触发(Ctrl+L), watcher 线程调用; 常规 pollEvents 状态(节流戳等)
 /// 不受影响。返回1=有组需重建。
 int forcePoll(std::vector<std::string>& changedRelPaths,
               std::vector<std::string>& groups);
 
-/// #8857: 线程安全源码拷贝 — 后台编译线程用。getSource 返回的指针在并发
+/// 线程安全源码拷贝 — 后台编译线程用。getSource 返回的指针在并发
 /// 热重载(std::move重载entry内容)时可能悬挂; 本接口在锁内复制, 编译期间
 /// 无生命周期问题。失败(文件缺失)返回 false。
 bool getSourceCopy(const char* relPath, const char* group, std::string& out);
 
-/// #1984(LKG收敛): base 形态源码拷贝 — 复制 entry 原文(展开#include, 不做
+/// base 形态源码拷贝 — 复制 entry 原文(展开#include, 不做
 /// Lua注入拼接)。快照 serve 时 init 所编即 base 形态; 热重载(注入版)构建
 /// 成功后用它预编 base 程序集(内容寻址缓存落盘), 快照才可安全推进到当前
 /// 真实源码 — 维持"快照内容必有过成功 base init ⇒ serve 必缓存热"不变式。
@@ -83,7 +83,7 @@ unsigned version();
 int reloadCount();
 
 // ----------------------------------------------------------------------------
-// #1822: Lua 运行时 Shader 注入 (通用能力, 任意脚本/类型可用)
+// Lua 运行时 Shader 注入 (通用能力, 任意脚本/类型可用)
 //
 // 机制: shader 源文件中放置标记行 (整行), 形如:
 //     // @LUA_INJECT:hookName
@@ -98,7 +98,7 @@ int reloadCount();
 // 线程: setLuaInject 任意线程 (内部互斥); 重建仍走主线程 pollHotReload。
 ///
 /// 注册/更新注入代码。code=nullptr 或空串 = 清除该 hook (恢复标记行)。
-/// owner (#8884): 属主id — 同一hook多脚本并存(papers/鱼缸各自槽位, 按
+/// owner: 属主id — 同一hook多脚本并存(papers/鱼缸各自槽位, 按
 /// owner名字典序拼接; 各注入体自身按type守卫作用域); 缺省""=legacy单槽。
 /// 返回注入代数 (每次实际变化 +1)。
 unsigned setLuaInject(const char* hook, const char* code,
@@ -108,69 +108,65 @@ unsigned setLuaInject(const char* hook, const char* code,
 /// 供诊断/RPC 状态回报。
 const char* getLuaInjectsJson();
 
-/// #1822: 当前注入代数 (setLuaInject 每次实际变化 +1)。
+/// 当前注入代数 (setLuaInject 每次实际变化 +1)。
 /// 子系统 init 可快照比对: init 完成后 gen 已前进 → 说明 init 编译未含
-/// 最新注入 (lua 提交晚于 getSource 首调) → 主动 reload 一次补上 —
-/// 修复"启动早期注入提交被 reloadPrograms(!initialized) 静默丢弃且无重试"
-/// 的安装版彩纸屑随机色失效问题。
+/// 最新注入 (lua 提交晚于 getSource 首调) → 主动 reload 一次补上。
 unsigned injectGen();
 
-/// #1939(R4) base-first: 抑制期 getSource 按无注入拼接 — 基础版程序指纹
+/// base-first: 抑制期 getSource 按无注入拼接 — 基础版程序指纹
 /// 恒定(不随 lua 注入内容变), 驱动 GLCache 恒热, initParticleUI 秒建;
 /// init 完成后 setInjectSuppressed(false) + forceInjectRebuild() 由热重载
 /// 后台线程补编译注入版并 adopt 无缝换装(lua 注入冷编译 5~10s/程序
 /// 不再挡出鱼关键路径)。内部状态切换自增注入代数(拼接缓存签名失效)。
 void setInjectSuppressed(bool suppressed);
 
-/// #1939(R4): 标记所有含注入标记行的 entry injectDirty + 注入代数+1 —
+/// 标记所有含注入标记行的 entry injectDirty + 注入代数+1 —
 /// 下一轮 watcher 派发 particles 组后台重建(未注册任何 hook 时零动作)。
 void forceInjectRebuild();
 
-/// #1822(风主"随机色回归"根治): injectDirty 延迟消费 — 组重建回调在
-/// reloadPrograms 实际执行后调用; 仅当自投递(快照 gen)以来无新注入提交时
-/// 才清除各 entry 的 injectDirty。早退(pwMode 未就绪窗口等)不调用 →
-/// dirty 保留 → pollHotReload 下轮重试, 根治"启动窗口期注入被回调早退
-/// 静默吞掉(先清 dirty 后回调)且内容相同提交不再置 dirty = 永久死局"。
+/// injectDirty 延迟消费 — 组重建回调在 reloadPrograms 实际执行后调用;
+/// 仅当自投递(快照 gen)以来无新注入提交时才清除各 entry 的 injectDirty。
+/// 早退(pwMode 未就绪窗口等)不调用 → dirty 保留 → pollHotReload 下轮
+/// 重试, 防止启动窗口期注入被回调早退吞掉。
 void clearInjectDirtyIfUnchanged(unsigned gen);
 
-/// #8884: 组重标脏 — 派发被放弃路径(启动静默期/在飞跳过)的文件dirty补偿
+/// 组重标脏 — 派发被放弃路径(启动静默期/在飞跳过)的文件dirty补偿
 /// (collectLocked消费dirty后才放弃会丢失重载; 重标后下轮重新收集派发,
 /// 内容寻址签名保证未变时重建零成本)。返回标记entry数。
 int markGroupDirty(const char* group);
 
-/// #9079(Ctrl+L强制扫描): shader根目录(正斜杠UTF-8; 未定位返回空串)。
+/// shader根目录(正斜杠UTF-8; 未定位返回空串)。
 /// 供热重载中心做扫描级目录树快照。线程安全。
 std::string rootDir();
 
-/// #9079(Ctrl+L强制扫描): 指定relPath列表标脏(变更+新增重试入口) —
+/// 指定relPath列表标脏(变更+新增重试入口) —
 /// 匹配entry本体或任一entry的include依赖(依赖文件非entry本体也能触发
 /// 其组重建)。未加载/未匹配路径忽略(无重载语义)。watcher线程可调。
 /// 返回标记的entry数。
 int markPathsDirty(const std::vector<std::string>& relPaths);
 
-/// #1878: 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
+/// 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
 /// (去扩展名=hook名) 逐个 setLuaInject(内容原样字节, 不做任何变换)。
 /// 供 --gen-shader-cache / --gen-gl-shader-cache 预热: 运行时 papers.lua
 /// 从同批文件读取并经 rpc set_inject 提交完全相同的代码串 → getSource 拼接
 /// 结果字节一致 → GL 缓存 SHA-1 键一致 → 安装后首跑命中预编译缓存
-/// (根治"安装后首次运行粒子特效延迟数秒现场编译")。
+/// (避免安装后首次运行粒子特效延迟数秒现场编译)。
 /// 返回成功注册的注入条数 (root 缺失返回 -1; 空文件跳过不注册)。
 int loadInjectSnippets();
 
 // ----------------------------------------------------------------------------
-// #1960(风主"改一个粒子shader后启动显示必须≤2秒"): last-good 源码快照。
+// last-good 源码快照 — 改粒子 shader 后启动显示仍 ≤2 秒。
 //
-// 背景: source-first 模式下改粒子 shader → 新源码在驱动 GLCache 无命中 →
-// 冷编译(实测 66KB cs_emit ~12s, 397KB cs_physics 更久)卡在 initParticleUI
-// 关键路径 = 启动显示被推到十几~几十秒。稳态(缓存热)显示仅 ~1.1s。
+// 背景: 改粒子 shader 后新源码在驱动 GLCache 无命中 → 冷编译(大文件
+// 可达十几秒)卡在 initParticleUI 关键路径; 稳态(缓存热)显示仅 ~1.1s。
 //
-// 机制(与 #1939 base-first 同哲学, 推广到文件级):
+// 机制(与 base-first 同哲学, 推广到文件级):
 //   1. 不变式: **快照内容 = 最后一次成功完成 base init 的源码集**(启动
 //      init以抑制注入的base形态编译) → serve 快照时 init 的 base 编译在
 //      驱动 GLCache 必然命中 → 秒级显示。因此快照唯一推进点 =
 //      ParticleSystem::init 成功(此刻构建所用源码); adoptReloadProgs 成功
 //      **不**推进(adopt构建注入版变体, 该源码的base变体可能从未编译,
-//      推进=下次启动base冷编译, 实测12s卡启动)。整集原子换目录写盘
+//      推进=下次启动base冷编译)。整集原子换目录写盘
 //      (防半新半旧混合集的 SSBO 布局错配)。
 //   2. 启动期 initParticleUI 前 serveLastGood(true): particle/ 下源码与快照
 //      不一致时, getSource/getSourceCopy 返回**快照内容**; entry 记

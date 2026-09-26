@@ -25,7 +25,7 @@
 #include "stb_image_write.h"
 #include "zip_reader.h"
 #include "../fcp_format.h"
-#include "../compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
+#include "../compat.h"     // kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
 #include "../avif_codec.h"
 #include "../platform_time.h"
 #include "../settings_ui.h"
@@ -389,8 +389,8 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->frameDelay = frameDelay;
     c->isAnimationFrame = isAnimationFrame;
     c->frameInterp = frameInterp;
-    c->frameMetadata = frameMetadata;   // #7412: 复制图层携带帧级元数据
-    c->isImported = isImported;         // #1617: 复制保留导入标记
+    c->frameMetadata = frameMetadata;   // 复制图层携带帧级元数据
+    c->isImported = isImported;         // 复制保留导入标记
     c->curveAnchors = curveAnchors;
     c->curveIsRect = curveIsRect;
     c->curveInverted = curveInverted;
@@ -600,7 +600,7 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
 // ============================================================================
 // EditorContext 方法
 // ============================================================================
-// #7431诊断: markDirty统一入口(宏展开自动携带调用方file:function)
+// markDirty统一入口(宏展开自动携带调用方file:function)
 void EditorContext::markDirtyFrom(const char* site) {
     compositeDirty = true;
     if (!backupDirty) {
@@ -741,7 +741,7 @@ void EditorContext::mergeAllExceptBase() {
     int pendingStartIdx=0; // 当前组第一个图层的原始索引(排序键)
 
     // 收集所有curve图层(带原始索引)用于跨图层合并
-    // #1617: 导入的curve图层同样豁免 — 保持导入时的独立结构
+    // 导入的curve图层同样豁免 — 保持导入时的独立结构
     std::vector<std::pair<int,Layer*>> allCurves;
     for(size_t i=startIdx;i<layers.size();i++){
         if(layers[i]&&layers[i]->isCurveLayer&&layers[i]->visible&&!layers[i]->locked
@@ -812,14 +812,14 @@ void EditorContext::mergeAllExceptBase() {
             bool wasActive=(layers[i].get()==activePtr);
             slots.push_back({(int)i, wasActive, std::move(layers[i])});
         } else if(layers[i]->isImported){
-            // #1617: 导入的文件图层(图片/fcc/动画): 不参与自动合并, 独立保留
+            // 导入的文件图层(图片/fcc/动画): 不参与自动合并, 独立保留
             // (用户导入的图层结构必须原样保留; 手动"向下合并"不受影响)
             flushMerge();
             bool wasActive=(layers[i].get()==activePtr);
             slots.push_back({(int)i, wasActive, std::move(layers[i])});
         } else if(t==2){
             // curve图层: 跳过(后面统一合并), 不打断pending合并
-            // (#1617: 导入curve层已被上方isImported分支拦截+allCurves排除)
+            // (导入curve层已被上方isImported分支拦截+allCurves排除)
         } else if(layers[i]->isAnimationFrame){
             // 动画帧图层: 不参与合并, 独立保留(保持每帧独立)
             flushMerge();
@@ -863,7 +863,7 @@ void EditorContext::mergeAllExceptBase() {
         slots.push_back({normalMinIdx, activeInNormalCurves, std::move(mc)});
     } else if(normalCurves.size()==1){
         for(auto&l:layers){
-            // #1617: isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
+            // isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
             if(l&&l->isCurveLayer&&l->visible&&!l->locked&&!l->inverted&&!l->isImported){
                 bool wasActive=(l.get()==activePtr);
                 slots.push_back({normalMinIdx, wasActive, std::move(l)});
@@ -885,7 +885,7 @@ void EditorContext::mergeAllExceptBase() {
         slots.push_back({invertedMinIdx, activeInInvertedCurves, std::move(mc)});
     } else if(invertedCurves.size()==1){
         for(auto&l:layers){
-            // #1617: isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
+            // isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
             if(l&&l->isCurveLayer&&l->visible&&!l->locked&&l->inverted&&!l->isImported){
                 bool wasActive=(l.get()==activePtr);
                 slots.push_back({invertedMinIdx, wasActive, std::move(l)});
@@ -1235,10 +1235,10 @@ bool ensureEditorInitialized() {
     if (ctx.pendingImagePath.empty()) return true;
     std::string path = ctx.pendingImagePath;
     ctx.pendingImagePath.clear();
-    // #7407: 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
+    // 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
     ctx.metadataItems.clear();
     ctx.metadataDirty = false;
-    // P7: 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
+    // 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
     ctx.fcpFileVersion = 0;
     ctx.fcpReadOnly = false;
 
@@ -1279,7 +1279,7 @@ bool ensureEditorInitialized() {
                     ctx.animMode = false;
                     ctx.animFps = 12.0;
                     ctx.animGlobalInterp = 0;
-                    // P7: FCP 格式版本判定（仅 .fcc；.ora 无 fcc_version 语义）。
+                    // FCP 格式版本判定（仅 .fcc；.ora 无 fcc_version 语义）。
                     // 缺失=1 历史文件；高于本版 → 只读打开（写功能禁用+Toast）
                     if (ext == ".fcc") {
                         ctx.fcpFileVersion = compat::stackXmlFccVersion(stackXml);
@@ -1309,7 +1309,7 @@ bool ensureEditorInitialized() {
                         }
                     }
                     bool hasCroppedLayer = false; // 检测Krita等第三方格式(图层尺寸<画布)
-                    // #7412: 动画帧序(fcc_anim_idx)→图层指针映射(帧级元数据分发用)
+                    // 动画帧序(fcc_anim_idx)→图层指针映射(帧级元数据分发用)
                     std::vector<Layer*> animIdxLayer;
                     // 按XML中的layer顺序加载各层
                     size_t searchPos = 0;
@@ -1396,7 +1396,7 @@ bool ensureEditorInitialized() {
                                         std::string aerr;
                                         if (!ab.empty()) {
                                             // 序列解码缓存: 编辑/看图切换秒开(同一条目只软解一次)
-                                            // #1624: anim.webp 序列(WebPAnimDecoder);
+                                            // anim.webp 序列(WebPAnimDecoder);
                                             // anim.avif(旧/回退)仍走avif管线
                                             bool seqDecoded = false;
                                             if (!avifc::seqDecodeCached(ab.data(), ab.size(),
@@ -1456,7 +1456,7 @@ bool ensureEditorInitialized() {
                                     l->visible = visible;
                                     l->locked = layerLocked;
                                     l->texDirty = true;
-                                    // #7412: 记录帧序→图层(帧级元数据分发用)
+                                    // 记录帧序→图层(帧级元数据分发用)
                                     while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                     animIdxLayer[layerAnimIdx] = l.get();
                                     if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
@@ -1580,7 +1580,7 @@ bool ensureEditorInitialized() {
                                             l->isAnimationFrame = true;
                                             l->frameDelay = (float)layerFrameDur;
                                             l->frameInterp = layerFrameInterp;
-                                            // #7412: 记录帧序→图层(帧级元数据分发用)
+                                            // 记录帧序→图层(帧级元数据分发用)
                                             while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                             animIdxLayer[layerAnimIdx] = l.get();
                                         }
@@ -1647,9 +1647,9 @@ bool ensureEditorInitialized() {
                     clearHistory();
                     pushHistorySnapshot();
                     ctx.backupDirty = false; // 加载完成, 无未保存变更
-                    // #7407: 导入fcp用户元数据条目(文本/二进制/音频); 零像素解码轻量读取
+                    // 导入fcp用户元数据条目(文本/二进制/音频); 零像素解码轻量读取
                     // ora/普通图无manifest → loadFcpMetadataItems返回false, metadataItems保持空(向后兼容)
-                    // #7412: 帧级条目(frame>=0)按fcc_anim_idx分发到动画帧图层frameMetadata;
+                    // 帧级条目(frame>=0)按fcc_anim_idx分发到动画帧图层frameMetadata;
                     // 文件级条目(frame<0)留ctx.metadataItems(工具面板"元数据"类别编辑)
                     ctx.metadataItems.clear();
                     ctx.metadataDirty = false;
@@ -1801,7 +1801,7 @@ void exitEditor() {
     waitForAsyncSave(); // 等待异步保存完成
     ctx.previewMode = false; // 退出预览状态
     cleanupPreviewResources(); // 释放预览播放器/纹理
-    imageOpsStopFcpAudio(); // #7407: 停止fcp音频播放+清理临时文件
+    imageOpsStopFcpAudio(); // 停止fcp音频播放+清理临时文件
     editorSaveAdjustData(); // 保存调光调色/滤镜参数到.fcc.json
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
@@ -1828,7 +1828,7 @@ void exitEditor() {
         float exitBaseH = g_viewer.baseH;
         // 保留旧纹理句柄避免黑屏, showImage内部会替换为新纹理
         g_viewer.currentSource.clear();
-        // #7425: 退出编辑显示最新路径文件 — sourceImagePath可能已因"另存为"切换,
+        // 退出编辑显示最新路径文件 — sourceImagePath可能已因"另存为"切换,
         // 在图片列表中定位该路径(找不到则保持当前索引, addFile已保证在列表内)
         {
             int n = (int)g_viewer.images.size();
@@ -1864,7 +1864,7 @@ void forceExitEditor() {
 }
 
 bool editorHasUnsavedChanges() {
-    return g_ctx.active && (g_ctx.backupDirty || g_ctx.metadataDirty); // #7407: 元数据变更也算未保存
+    return g_ctx.active && (g_ctx.backupDirty || g_ctx.metadataDirty); // 元数据变更也算未保存
 }
 
 // 导入图片文件作为图层（插入选中图层上方）
@@ -1891,8 +1891,8 @@ bool editorImportLayers(const std::string& path) {
     }
 
     // ── fcc文件: 导入其全部图层(保留图层结构; 动画序列帧已由loadFcp逐帧展开) ──
-    // #7318: 导入ani.fcc只1帧的根因 — fcc走普通图片路径只解静态合成;
-    // 正确语义 = stack.xml全部图层(普通/mask/curve/动画帧层)按序导入
+    // 语义 = stack.xml全部图层(普通/mask/curve/动画帧层)按序导入,
+    // 而非仅解静态合成图
     if (ext == ".fcc") {
         fcp::FcpDocument doc;
         if (fcp::loadFcp(path, doc) && doc.loaded && !doc.layers.empty()) {
@@ -1910,7 +1910,7 @@ bool editorImportLayers(const std::string& path) {
                     fl.name.empty() ? layerName : fl.name, ctx.canvasW, ctx.canvasH);
                 bool isMaskOrCurve = (fl.fccType == "mask" || fl.fccType == "curve" ||
                                       fl.fccType == "curve-text");
-                // 图层像素铺到当前画布坐标(offX,offY), 出界裁剪(#7287画布化语义)
+                // 图层像素铺到当前画布坐标(offX,offY), 出界裁剪(画布化语义)
                 int dX0 = std::max(0, fl.offX), dY0 = std::max(0, fl.offY);
                 int dX1 = std::min(ctx.canvasW, fl.offX + fl.w);
                 int dY1 = std::min(ctx.canvasH, fl.offY + fl.h);
@@ -1940,12 +1940,12 @@ bool editorImportLayers(const std::string& path) {
                 l->opacity = fl.opacity;
                 l->visible = fl.visible;
                 l->locked = fl.locked;
-                l->isImported = true; // #1617: 导入层豁免自动合并
+                l->isImported = true; // 导入层豁免自动合并
                 if (fl.isAnimationFrame) {
                     l->isAnimationFrame = true;
                     l->frameDelay = (float)(fl.frameDurationSec > 0 ? fl.frameDurationSec : 0.1);
                     l->frameInterp = fl.frameInterp;
-                    // #7412: 导入帧级元数据条目(loadFcp已按fcc_anim_idx分发到层)
+                    // 导入帧级元数据条目(loadFcp已按fcc_anim_idx分发到层)
                     if (!fl.frameMetadata.empty())
                         l->frameMetadata = fl.frameMetadata;
                     anyAnim = true;
@@ -1998,7 +1998,7 @@ bool editorImportLayers(const std::string& path) {
                 l->frameDelay = (float)af.delay;
                 l->isAnimationFrame = true;
                 l->texDirty = true;
-                l->isImported = true; // #1617: 导入层豁免自动合并
+                l->isImported = true; // 导入层豁免自动合并
                 // 多帧动画导入: 首帧可见, 其余隐藏(编辑器叠加显示语义; 播放时全部参与)
                 if (i > 0) l->visible = false;
                 ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
@@ -2034,7 +2034,7 @@ bool editorImportLayers(const std::string& path) {
     auto l = std::make_unique<Layer>(layerName, pd.w, pd.h);
     memcpy(l->pixels.data(), pd.pixels->data(), expectedSize);
     l->texDirty = true;
-    l->isImported = true; // #1617: 导入层豁免自动合并
+    l->isImported = true; // 导入层豁免自动合并
     int insertIdx = ctx.activeLayerIdx + 1;
     if (insertIdx > (int)ctx.layers.size()) insertIdx = (int)ctx.layers.size();
     ctx.layers.insert(ctx.layers.begin() + insertIdx, std::move(l));
@@ -2046,7 +2046,7 @@ bool editorImportLayers(const std::string& path) {
     return true;
 }
 
-// ── #7702: 线程安全导入队列(主线程drain; 修复工作线程并发导入的AV卡死) ──
+// ── 线程安全导入队列(主线程drain) ──
 static std::mutex g_importQueueMtx;
 static std::deque<std::string> g_importQueue;
 void editorQueueImportPath(const std::string& path) {
@@ -2078,7 +2078,7 @@ void editorDrainImportQueue(int maxImports) {
 }
 
 // ============================================================================
-// 异步保存状态(原定义在requestExitEditor之后, #7431诊断日志需引用 → 前移)
+// 异步保存状态
 // ============================================================================
 struct AsyncSaveState {
     std::thread thread;
@@ -2086,7 +2086,7 @@ struct AsyncSaveState {
     std::atomic<bool> active{false};
     std::atomic<bool> done{false};
     std::atomic<bool> success{false};
-    std::atomic<unsigned long long> successCount{0};  // #7429: 成功保存累计(基线刷新时序解耦)
+    std::atomic<unsigned long long> successCount{0};  // 成功保存累计(基线刷新时序解耦)
     std::mutex mtx;
     std::vector<ZipEntry> entries;
     std::string savePath;
@@ -2108,18 +2108,18 @@ bool editorIsSaving() {
 bool editorSaveSucceeded() {
     return g_asyncSave.done.load() && g_asyncSave.success.load();
 }
-// #7291: 最近一次异步保存的目标路径(供保存完成后判定格式, 如fcp)
+// 最近一次异步保存的目标路径(供保存完成后判定格式, 如fcp)
 std::string editorLastSavePath() {
     std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
     return g_asyncSave.savePath;
 }
-// #7429: 成功保存累计次数(退出检测解耦UI通知时序: 新成功保存→基线当场刷新)
+// 成功保存累计次数(退出检测解耦UI通知时序: 新成功保存→基线当场刷新)
 unsigned long long editorSaveSuccessCount() {
     return g_asyncSave.successCount.load();
 }
 
 bool requestExitEditor() {
-    // #7431: 异步保存进行中(如Ctrl+S保存fcp需webp压缩, 秒级)请求退出:
+    // 异步保存进行中(如Ctrl+S保存fcp需webp压缩, 秒级)请求退出:
     // backupDirty尚未清(工作线程保存成功时才清) → 不可误判"有未保存变更"弹三按钮确认。
     // 进入"正在保存"等待对话框(进度+取消), 保存成功自动退出/失败留在编辑模式。
     if (editorIsSaving()) {
@@ -2127,10 +2127,10 @@ bool requestExitEditor() {
         editorBeginExitWaitSave();
         return true;
     }
-    // #7407: 退出检测条件(任一满足即弹保存确认):
+    // 退出检测条件(任一满足即弹保存确认):
     //  1) 画布/图层有未保存变更(backupDirty) 或 元数据有未保存变更(metadataDirty)
     //  2) 目标文件(面板路径空则原始路径)在编辑期间被外部改变/删除(内容与基线不一致)
-    // #7431诊断: 弹窗前打印触发条件明细
+    // 弹窗前打印触发条件明细
     bool unsaved = editorHasUnsavedChanges();
     bool changed = editorTargetFileChanged();
     if (unsaved || changed) {
@@ -2152,7 +2152,7 @@ bool requestExitEditor() {
 bool isEditorActive() { return g_ctx.active; }
 bool editorConsumesInput() { return g_ctx.active; }
 
-// #7291: 最近一次保存是否为fcc格式(按目标路径扩展名)
+// 最近一次保存是否为fcc格式(按目标路径扩展名)
 bool editorLastSaveWasFcp() {
     std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
     auto& p = g_asyncSave.savePath;
@@ -2193,7 +2193,7 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     if (animSeqIdx >= 0) out.animFrameIdx = animSeqIdx; // 序内序号=图层顺序中动画帧出现序
     out.frameDurationSec = l->frameDelay > 0 ? l->frameDelay : 0.1;
     out.frameInterp = l->frameInterp;
-    // #7412: 帧级元数据条目(动画帧图层专属; buildFcpEntries按animFrameIdx写manifest frame字段)
+    // 帧级元数据条目(动画帧图层专属; buildFcpEntries按animFrameIdx写manifest frame字段)
     if (l->isAnimationFrame && !l->frameMetadata.empty())
         out.frameMetadata = l->frameMetadata;
     if (l->isMaskLayer) out.fccType = "mask";
@@ -2229,7 +2229,7 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
 }
 
 // 收集FCC元数据: .fcc.json sidecar 内容（若存在）
-// #7407: fcp保存时.fcc.json数据自动嵌入文件元数据(metadata.json条目) —
+// fcp保存时.fcc.json数据自动嵌入文件元数据(metadata.json条目) —
 // 先刷新sidecar(含最新adjustData等)再读取, 保证嵌入的是当前会话最新数据
 static std::string collectFcpMetadata() {
     auto& ctx = g_ctx;
@@ -2287,8 +2287,8 @@ static bool editorSaveFcp(const std::string& path) {
     std::vector<ZipEntry> entries;
     if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
                               ctx.globalQuality, nullptr, nullptr, &anim,
-                              ctx.metadataItems,   // #7407: 用户元数据条目(文本/二进制/音频)
-                              ctx.frameQuality))   // #7424: 动画帧序列质量
+                              ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
+                              ctx.frameQuality))   // 动画帧序列质量
         return false;
     return writeZipFile(path, entries);
 }
@@ -2404,7 +2404,7 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
 }
 
 // ============================================================================
-// #1601: 通用格式异步保存 — 主线程快照(EditorSavePlan) + 工作线程纯数据编码
+// 通用格式异步保存 — 主线程快照(EditorSavePlan) + 工作线程纯数据编码
 // 覆盖: avif/webp动画/webp静态/webm/ani/ico/png/jpg/jpeg/bmp/tga
 // (FCC/ORA分支在editorSaveToPathAsync内各自专用快照, 保持不变)
 // 所有执行器只访问Plan数据, 不触碰g_ctx/GPU/ImGui → 可在工作线程安全执行
@@ -2431,7 +2431,7 @@ static bool editorWriteBytes(const std::string& path, const void* data, size_t s
     return ok;
 }
 
-// #1567/#7490: WebM音频触发点收集(主线程, 从g_ctx快照; 帧序对齐frameStarts)
+// WebM音频触发点收集(主线程, 从g_ctx快照; 帧序对齐frameStarts)
 // - 帧级条目=帧起始时刻触发(循环时每周期重触发)
 // - 文件级条目=时间轴0起播; 名以'*'开头=定义总时长(循环动画)
 static std::vector<audioc::AudioTrig> collectWebMAudioTrigs(
@@ -2666,7 +2666,7 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
         }
         // 无有效音频包(如触发点全在时间轴外) → 退化为纯视频
 
-        // #7490 循环模式: 音轨总长>动画时长('*'文件级音频) → 编码器周期复用展开
+        // 循环模式: 音轨总长>动画时长('*'文件级音频) → 编码器周期复用展开
         // (只编码基础帧序列, 编码量N倍降; 时间轴起点与帧收集/编码顺序一致)
         webmc::WebMEncodeLoop loopParam;
         const webmc::WebMEncodeLoop* loop = nullptr;
@@ -2791,9 +2791,9 @@ static bool editorSaveStaticWebP(const std::string& path,
 bool editorSave(bool saveAs) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
-    if (editorWriteBlockedByFcpVersion()) return false; // P7: 高版本fcc只读保护
+    if (editorWriteBlockedByFcpVersion()) return false; // 高版本fcc只读保护
 
-    // #7425: "保存"(非另存)时源格式不支持编码(tiff/psd/heic等) → 强制弹另存对话框默认fcp
+    // "保存"(非另存)时源格式不支持编码(tiff/psd/heic等) → 强制弹另存对话框默认fcp
     // (不能覆盖写原格式 — 编码器缺失会损坏源文件)
     if (!saveAs && !ctx.sourceImagePath.empty()) {
         std::string srcExt;
@@ -2813,7 +2813,7 @@ bool editorSave(bool saveAs) {
     std::string outPath;
     if (saveAs || ctx.sourceImagePath.empty()) {
 #ifdef _WIN32
-        // #1580: Vista+ IFileSaveDialog — 默认文件名不带扩展名(按类型自动补),
+        // Vista+ IFileSaveDialog — 默认文件名不带扩展名(按类型自动补),
         // 输入扩展名时自动切换类型, 拒绝未知扩展名
         std::string baseName;
         std::string initDir;
@@ -2822,11 +2822,11 @@ bool editorSave(bool saveAs) {
             baseName = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(slashPos+1) : ctx.sourceImagePath;
             auto dotPos = baseName.find_last_of('.');
             if (dotPos != std::string::npos) baseName = baseName.substr(0, dotPos);
-            // #7425: 默认目录=原文件目录
+            // 默认目录=原文件目录
             initDir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
         }
         if (baseName.empty()) baseName = "image";
-        if (initDir.empty()) initDir = fileDialogInitialDir(); // #7649: 无编辑对象回退当前查看图片目录
+        if (initDir.empty()) initDir = fileDialogInitialDir(); // 无编辑对象回退当前查看图片目录
         int filterIndex = 0;
         auto r = editorSaveDialog(baseName, initDir, outPath, filterIndex);
         if (r == SaveDialogResult::UnsupportedExt) {
@@ -2880,26 +2880,26 @@ bool editorSave(bool saveAs) {
     if (ext == "avif" || ext == "webp" || ext == "webm" || ext == "ani" ||
         ext == "ico" || ext == "png" || ext == "jpg" || ext == "jpeg" ||
         ext == "bmp" || ext == "tga") {
-        // #1601: 与editorSaveToPath共享快照+执行单一代码路径
+        // 与editorSaveToPath共享快照+执行单一代码路径
         EditorSavePlan plan = buildEditorSavePlan(outPath, ext);
         bool ok = editorSaveExecPlan(std::move(plan));
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
 
-    // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+    // 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
     outPath += ".fcc";
     bool ok = editorSaveFcp(outPath);
     if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return ok;
 }
 
-// 保存到指定路径(不弹对话框) — #1601: 通用格式统一走快照执行器
+// 保存到指定路径(不弹对话框) — 通用格式统一走快照执行器
 // (同步语义, 供自测/外部直接调用; UI路径全部走editorSaveToPathAsync异步)
 bool editorSaveToPath(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return false;
-    if (editorWriteBlockedByFcpVersion()) return false; // P7: 高版本fcc只读保护
+    if (editorWriteBlockedByFcpVersion()) return false; // 高版本fcc只读保护
 
     std::string ext;
     auto dot = path.find_last_of('.');
@@ -2919,7 +2919,7 @@ bool editorSaveToPath(const std::string& path) {
     if (ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
         ext != "ico" && ext != "png" && ext != "jpg" && ext != "jpeg" &&
         ext != "bmp" && ext != "tga") {
-        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+        // 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
         std::string p2 = path + ".fcc";
         bool ok = editorSaveFcp(p2);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
@@ -2932,12 +2932,12 @@ bool editorSaveToPath(const std::string& path) {
     return ok;
 }
 
-// 异步保存: 主线程快照, 工作线程编码+写文件 (#1601: 所有格式全部异步)
-// #7647: 保存进行中再请求 → 忽略(不排队不等待, UI按钮已禁用, 此为快捷键/菜单兜底)
+// 异步保存: 主线程快照, 工作线程编码+写文件 (所有格式全部异步)
+// 保存进行中再请求 → 忽略(不排队不等待, UI按钮已禁用, 此为快捷键/菜单兜底)
 void editorSaveToPathAsync(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return;
-    if (editorWriteBlockedByFcpVersion()) return; // P7: 高版本fcc只读保护
+    if (editorWriteBlockedByFcpVersion()) return; // 高版本fcc只读保护
     if (editorIsSaving()) {
         dbgPrint("[editor] #7647 保存进行中, 忽略新保存请求: %s\n", path.c_str());
         return;
@@ -2949,7 +2949,7 @@ void editorSaveToPathAsync(const std::string& path) {
     auto dot = path.find_last_of('.');
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
-    // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+    // 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
     if (ext != "ora" && ext != "fcc" &&
         ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
         ext != "ico" && ext != "png" && ext != "jpg" && ext != "jpeg" &&
@@ -2987,12 +2987,12 @@ void editorSaveToPathAsync(const std::string& path) {
             if (comUninit) CoUninitialize();
 #endif
             if (ok) {
-                // #7431: 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
+                // 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;
             }
             g_asyncSave.success.store(ok);
-            if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
+            if (ok) g_asyncSave.successCount.fetch_add(1);
             g_asyncSave.progress.store(1.f);
             g_asyncSave.done.store(true);
             g_asyncSave.active.store(false);
@@ -3018,9 +3018,9 @@ void editorSaveToPathAsync(const std::string& path) {
         snapAnim.enabled = ctx.animMode;
         snapAnim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
         snapAnim.interpolation = ctx.animGlobalInterp;
-        float snapGlobalQ = ctx.globalQuality;    // #7424: 全局/帧压缩质量
+        float snapGlobalQ = ctx.globalQuality;    // 全局/帧压缩质量
         float snapFrameQ = ctx.frameQuality;
-        std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // #7407: 主线程快照(工作线程只读)
+        std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // 主线程快照(工作线程只读)
         g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH, snapAnim,
                                           snapMetaItems=std::move(snapMetaItems),
                                           snapGlobalQ, snapFrameQ]() {
@@ -3038,13 +3038,13 @@ void editorSaveToPathAsync(const std::string& path) {
                                               }, &c, &snapAnim, snapMetaItems, snapFrameQ);
             bool ok = built && writeZipFile(threadPath, entries);
             if (ok) {
-                // #7431: 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
+                // 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;
-                g_ctx.metadataDirty = false; // #7407: 元数据已随文件持久化
+                g_ctx.metadataDirty = false; // 元数据已随文件持久化
             }
             g_asyncSave.success.store(ok);
-            if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
+            if (ok) g_asyncSave.successCount.fetch_add(1);
             g_asyncSave.progress.store(1.f);
             g_asyncSave.done.store(true);
             g_asyncSave.active.store(false);
@@ -3194,9 +3194,9 @@ void editorSaveToPathAsync(const std::string& path) {
 
         // ZIP写入
         bool ok = writeZipFile(threadPath, entries);
-        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; } // #7431: done前置位
+        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; } // done前置位
         g_asyncSave.success.store(ok);
-        if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
+        if (ok) g_asyncSave.successCount.fetch_add(1);
         g_asyncSave.progress.store(1.f);
         g_asyncSave.done.store(true);
         g_asyncSave.active.store(false);
@@ -3230,7 +3230,7 @@ bool editorCanGPURender() {
 // ============================================================================
 #include "../fcp_anim_player.h"
 static FcpAnimPlayer s_previewPlayer;
-// #7422: 预览显示帧跟踪(面板seek/stepFrame暂停态触发重绘; 进入预览时重置)
+// 预览显示帧跟踪(面板seek/stepFrame暂停态触发重绘; 进入预览时重置)
 static int s_previewLastFrame = -1;
 static uint32_t s_previewTex = 0;      // render::TexHandle, 0=未创建
 static int s_previewTexW = 0, s_previewTexH = 0;
@@ -3287,7 +3287,7 @@ void editorEnterPreviewMode() {
     // 收集动画帧图层(图层顺序)与选中集
     // 注: 不看图层visible — 动画导入的帧图层通常只留1帧可见,
     // visible是"编辑器叠加显示"语义; 预览/播放语义=所有动画帧都参与
-    // #7287: 帧层分辨率/偏移可能与画布不同 → 先画布化快照(offX/offY放置)
+    // 帧层分辨率/偏移可能与画布不同 → 先画布化快照(offX/offY放置)
     std::vector<std::vector<uint8_t>> frameStaging; // 画布化帧缓冲(保持所有权)
     std::vector<FcpAnimPlayer::MemLayer> frames;
     std::vector<int> animSeqOfIdx;      // 图层idx → 动画帧序号(-1=非动画帧)
@@ -3356,7 +3356,7 @@ void editorEnterPreviewMode() {
         s_previewLastTime = platformGetTime();
         dbgPrint("[editor] 预览模式(静态): 背景合成 %dx%d\n", ctx.canvasW, ctx.canvasH);
         g_viewer.needsUpdate = true;
-        // #7407: 预览模式音频元数据自动播放(源文件fcp有audio条目时)
+        // 预览模式音频元数据自动播放(源文件fcp有audio条目时)
         // (内存帧场景无文件路径, 源路径非fcp时tryAutoPlay内部静默跳过)
         imageOpsTryAutoPlayFcpAudio(ctx.sourceImagePath);
         return;
@@ -3368,7 +3368,7 @@ void editorEnterPreviewMode() {
         dbgPrint("[editor] 预览模式: 帧序列构建失败\n");
         return;
     }
-    // #7412: 注入帧级元数据(动画帧图层的frameMetadata按时间轴序)
+    // 注入帧级元数据(动画帧图层的frameMetadata按时间轴序)
     // 播放时: 帧audio条目换播(imageOpsPlayFrameAudio), 帧text条目歌词
     {
         std::vector<std::vector<fcp::FcpMetadataItem>> previewMetas(frames.size());
@@ -3402,9 +3402,9 @@ void editorEnterPreviewMode() {
     }
     ctx.previewMode = true;
     s_previewLastTime = platformGetTime();
-    s_previewLastFrame = -1;   // #7422: 帧跟踪重置(进入预览首帧必刷新)
+    s_previewLastFrame = -1;   // 帧跟踪重置(进入预览首帧必刷新)
     g_viewer.needsUpdate = true;
-    // #7407: 预览模式音频元数据自动播放(fcp源文件有audio条目时)
+    // 预览模式音频元数据自动播放(fcp源文件有audio条目时)
     imageOpsTryAutoPlayFcpAudio(ctx.sourceImagePath);
 }
 
@@ -3413,7 +3413,7 @@ void editorExitPreviewMode() {
     if (!ctx.previewMode) return;
     ctx.previewMode = false;
     cleanupPreviewResources();
-    // #7407: 退出预览停止音频播放+清理临时文件
+    // 退出预览停止音频播放+清理临时文件
     imageOpsStopFcpAudio();
     g_viewer.needsUpdate = true;
     dbgPrint("[editor] 退出预览模式\n");
@@ -3429,7 +3429,7 @@ bool editorPreviewUpdate(double dtSeconds) {
     double dt = now - s_previewLastTime;
     s_previewLastTime = now;
     if (!s_previewPlayer.isLoaded()) return false;
-    // #7422: 帧跟踪 — 面板seek/stepFrame(暂停态)也触发重绘(纹理更新在renderEditorLayers)
+    // 帧跟踪 — 面板seek/stepFrame(暂停态)也触发重绘(纹理更新在renderEditorLayers)
     bool changed = s_previewPlayer.update(dt);
     int curF = s_previewPlayer.currentFrame();
     if (curF != s_previewLastFrame) {
@@ -3443,13 +3443,13 @@ void editorPreviewHandleClick() {
     editorExitPreviewMode();
 }
 
-// #7412: 预览模式当前帧歌词(帧text元数据; 保持到下一帧文本代替)
+// 预览模式当前帧歌词(帧text元数据; 保持到下一帧文本代替)
 std::string editorPreviewLyrics() {
     if (!g_ctx.previewMode) return "";
     return s_previewPlayer.frameLyrics();
 }
 
-// #7412: 预览模式帧音频消费(帧切换换曲; 主循环每帧调用)
+// 预览模式帧音频消费(帧切换换曲; 主循环每帧调用)
 void editorPreviewPollFrameAudio() {
     if (!g_ctx.previewMode) return;
     fcp::FcpMetadataItem audio;
@@ -3457,7 +3457,7 @@ void editorPreviewPollFrameAudio() {
         imageOpsPlayFrameAudio(audio);
 }
 
-// #7420: 预览模式播放器访问(视频面板控制动画+内嵌音频)
+// 预览模式播放器访问(视频面板控制动画+内嵌音频)
 FcpAnimPlayer* editorPreviewPlayer() {
     if (!g_ctx.previewMode) return nullptr;
     return s_previewPlayer.isLoaded() ? &s_previewPlayer : nullptr;
@@ -3569,7 +3569,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
         // 这样不同尺寸的图层(如粘贴的剪贴板图像)不会被拉伸到画布大小
-        // #7287-2: 图层offset是画布像素坐标(左上角锚定, 与保存/预览/合成
+        // 图层offset是画布像素坐标(左上角锚定, 与保存/预览/合成
         // 语义一致) — buildImageMVP_FBO把quad中心放屏幕中心+off, 需补
         // (图层左上角 - 画布左上角)的画布锚定修正, 否则offset=0的小图层
         // 显示在画布中央而预览/保存按左上角放置 → 位置不一致
@@ -3871,7 +3871,7 @@ static json loadImageAdjustJson(const std::string& imagePath) {
             std::transform(pext.begin(), pext.end(), pext.begin(), ::tolower);
         }
         if (pext == ".fcc") {
-            // #7310: 轻量读内嵌metadata.json — loadFcp会全量解码28层AVIF
+            // 轻量读内嵌metadata.json — loadFcp会全量解码28层AVIF
             // 秒级阻塞主线程渲染(00010.fcc首帧卡4s根因)
             std::string meta = fcp::loadFcpMetadata(imagePath);
             if (!meta.empty()) {

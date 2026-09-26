@@ -1,17 +1,17 @@
 // ============================================================================
-// hot_reload_error.cpp — #8986(风主) 热重载报错独立窗口 实现
+// hot_reload_error.cpp — 热重载报错独立窗口 实现
 //
 // 布局参考性能面板(softbody_render.cpp drawPerfPanel): 独立顶层窗口(标题栏
 // 可拖拽/右下角可缩放), 弹出时定位贴图片左侧(右缘=图左-8px, 垂直居中, 屏幕
 // 钳制≥4px), 尺寸自适应内容(上限参考图片高度); SetNextWindowSizeConstraints
 // 限定用户缩放范围。
 // 文本框: InputTextMultiline+ReadOnly(鼠标框选复制/Ctrl+C), 不折行(保持编译器
-// 错误行结构), 内容超出自动滚动条; 追加报错自动滚到最新尾部(#2027, 机制见
+// 错误行结构), 内容超出自动滚动条; 追加报错自动滚到最新尾部(机制见
 // renderErrorWindow滚动时序注释)。
 // 多次报错追加尾部不覆盖; "清除"清空文本(窗口保持), "关闭"仅关窗(内容保留,
 // 再报错时重新弹出继续追加)。
 // 命中区无需注册: updateWindowHitRegion 自动并入所有顶层 ImGui 窗口。
-// #9097(风主): 窗口激活态(焦点=本窗/子窗/右键菜单)下 Ctrl+C/Ctrl+A 不透传
+// 窗口激活态(焦点=本窗/子窗/右键菜单)下 Ctrl+C/Ctrl+A 不透传
 // 全局keybind — input_handler键盘路径拦截后调用 isErrorWindowFocused/
 // copyShortcut/selectAllShortcut 实际执行复制/全选报错文本。
 // ============================================================================
@@ -58,21 +58,21 @@ bool s_open = false;
 std::string s_buf;         // 累计报错文本(多条以空行分隔)
 unsigned s_version = 0;    // 变更版本(渲染端同步文本框缓冲)
 bool s_snapNext = false;   // (重新)弹出: 定位图片左侧+尺寸自适应
-bool s_scrollBottom = false;   // #2027 追加: 待滚动到底部(追加帧置位, 当帧武装)
-bool s_scrollArmNext = false;  // #2027 已武装: 下一渲染帧对multiline子窗口应用
+bool s_scrollBottom = false;   // 待滚动到底部(追加帧置位, 当帧武装)
+bool s_scrollArmNext = false;  // 已武装: 下一渲染帧对multiline子窗口应用
                                // SetNextWindowScroll(时序见renderErrorWindow注释)
 
-// #9078: 主线程记录最近一帧窗口rect(渲染写/processMouse读, 无需mutex)
+// 主线程记录最近一帧窗口rect(渲染写/processMouse读, 无需mutex)
 float s_rectL = 0, s_rectT = 0, s_rectR = -1, s_rectB = -1;
 
-// #9097: 最近一帧窗口激活态(ImGui焦点窗口=本窗或其子窗, 或本窗右键菜单打开)。
+// 最近一帧窗口激活态(ImGui焦点窗口=本窗或其子窗, 或本窗右键菜单打开)。
 // 渲染帧写(input_handler键盘路径读, 均主线程, 无需mutex)。
 bool s_focused = false;
-// #9097: Ctrl+A 延迟全选: 文本框未激活时先经 ActivateItemByID 排队激活
+// Ctrl+A 延迟全选: 文本框未激活时先经 ActivateItemByID 排队激活
 // (下一帧生效), 激活当帧在 renderErrorWindow 内补 SelectAll(multiline激活
 // 不自动全选)。
 bool s_selectAllPending = false;
-// 文本框渲染缓冲与选区快照(原renderErrorWindow内static提升: copyShortcut共用;
+// 文本框渲染缓冲与选区快照(copyShortcut共用;
 // 仅主线程读写 — renderErrorWindow/render与processKeyboard同为主线程)
 std::string s_widget;
 unsigned s_widgetVer = 0;
@@ -134,7 +134,7 @@ void reportError(const std::string& title, const std::string& text) {
     wakeRender();
 }
 
-// #1958: 成功状态报告 — 仅窗口已打开时追加(修复闭环: 失败→修复→成功可见),
+// 成功状态报告 — 仅窗口已打开时追加(修复闭环: 失败→修复→成功可见),
 // 关闭状态静默丢弃(成功不主动弹窗)。
 bool reportInfo(const std::string& title, const std::string& text) {
     bool appended;
@@ -178,12 +178,12 @@ void renderErrorWindow() {
         text = s_buf;
     }
     if (!open) {
-        s_rectR = -1;   // #9078: 窗口关闭, rect失效
-        s_focused = false;   // #9097: 焦点态失效
-        s_selectAllPending = false;   // #9097: 丢弃未消费的全选请求
+        s_rectR = -1;   // 窗口关闭, rect失效
+        s_focused = false;   // 焦点态失效
+        s_selectAllPending = false;   // 丢弃未消费的全选请求
         return;
     }
-    // #2027: 追加当帧只武装不滚动 — multiline子窗口Begin期ScrollMax按上一帧
+    // 追加当帧只武装不滚动 — multiline子窗口Begin期ScrollMax按上一帧
     // ContentSize钳制, 当帧应用会被钳到旧内容底(最新报错在视口外)。滚动推迟
     // 到下一渲染帧应用(此时ContentSize已含新文本); 按需渲染模式补一次唤醒
     // 保证武装帧之后还有一个渲染帧让滚动真正生效。
@@ -210,7 +210,7 @@ void renderErrorWindow() {
     float btnRowH = ImGui::GetFrameHeightWithSpacing() + st.ItemSpacing.y;
 
     // ---- 弹出定位: 贴图片左侧(垂直居中), 尺寸自适应内容(参考性能面板) ----
-    // 高度最少dpi(500)(风主要求): 内容少也保持可框选复制的大文本区
+    // 高度最少dpi(500): 内容少也保持可框选复制的大文本区
     const float kMinH = dpi(500.0f);
     if (snap) {
         float w = dpi(560.0f);
@@ -254,7 +254,7 @@ void renderErrorWindow() {
              _("热重载报错"));
     bool pOpen = true;
     ImGui::Begin(titleBuf, &pOpen, flags);
-    {   // #9078: 记录窗口rect(供processMouse矩形级图片交互抑制)
+    {   // 记录窗口rect(供processMouse矩形级图片交互抑制)
         ImVec2 wp = ImGui::GetWindowPos();
         ImVec2 ws = ImGui::GetWindowSize();
         s_rectL = wp.x;
@@ -262,7 +262,7 @@ void renderErrorWindow() {
         s_rectR = wp.x + ws.x;
         s_rectB = wp.y + ws.y;
     }
-    // #9097: 记录激活态 — 焦点窗口为本窗或其子窗(点击文本框/按钮/标题栏、
+    // 记录激活态 — 焦点窗口为本窗或其子窗(点击文本框/按钮/标题栏、
     // 滚轮滚动都会 FocusWindow); 右键菜单popup打开期间焦点移至popup, 按PopupId
     // 判定菜单归属本窗, 视同激活(菜单内Ctrl+C/Ctrl+A同样不应透传)。
     {
@@ -283,11 +283,11 @@ void renderErrorWindow() {
         s_rectR = -1;
         s_focused = false;
         s_selectAllPending = false;
-        s_scrollArmNext = false;   // #2027: 丢弃未消费的滚动请求(再报错会重新武装)
+        s_scrollArmNext = false;   // 丢弃未消费的滚动请求(再报错会重新武装)
     }
 
     // ---- 只读文本框: 鼠标框选复制/Ctrl+C, 不折行, 自动滚动条 ----
-    // #2027 滚动应用帧(追加的下一渲染帧): SetNextWindowScroll作用于multiline
+    // 滚动应用帧(追加的下一渲染帧): SetNextWindowScroll作用于multiline
     // 内部子窗口(InputTextEx BeginChildEx的下一次Begin)。此时子窗口ContentSize
     // 已是上一渲染帧EndChild提交的新文本 → Begin期钳制命中真实底部。父窗口
     // 被裁剪(SkipItems)时不消费武装标记, 标记保留待可见帧重试(multiline自身
@@ -304,7 +304,7 @@ void renderErrorWindow() {
         ImGui::SetNextWindowScroll(ImVec2(-1.0f, target));
     }
     float boxH = ImGui::GetContentRegionAvail().y - btnRowH;
-    // buf_size传size()+1(c_str()保证\0容量位): ReadOnly不回写, 但#2027激活态
+    // buf_size传size()+1(c_str()保证\0容量位): ReadOnly不回写, 但激活态
     // 追加刷新走ReloadUserBuf路径, imgui断言要求buf_size≥len+1
     ImGui::InputTextMultiline(
         "##hot_reload_err_text",
@@ -313,14 +313,14 @@ void renderErrorWindow() {
         ImGuiInputTextFlags_ReadOnly);
     const ImGuiID textId = ImGui::GetItemID();   // multiline item id
 
-    // #2027: 消费武装标记 — 本帧子窗口已按新内容Begin+End(下一帧ContentSize
+    // 消费武装标记 — 本帧子窗口已按新内容Begin+End(下一帧ContentSize
     // 即本帧内容, 上面的scroll目标在下一Begin钳制后=真实底部); 按需渲染补
     // 一次唤醒保证该生效帧被绘制。
     if (scrollApply) {
         s_scrollArmNext = false;
         wakeRender();
     }
-    // #2027: 激活态追加刷新 — 文本框激活中imgui渲染state->TextA激活快照,
+    // 激活态追加刷新 — 文本框激活中imgui渲染state->TextA激活快照,
     // 外部s_widget变更不自动同步(ReadOnly不回写也无重载触发)。追加时主动
     // 重载用户缓冲+光标移尾+CursorFollow(下一帧视图钉住新文本底), 与上面
     // SetNextWindowScroll双路径互为冗余。
@@ -332,7 +332,7 @@ void renderErrorWindow() {
         }
     }
 
-    // ---- #9097: Ctrl+A 延迟全选状态机 — 文本框未激活时先 ActivateItemByID
+    // ---- Ctrl+A 延迟全选状态机 — 文本框未激活时先 ActivateItemByID
     // 排队激活(下一帧生效, imgui multiline激活不自动全选); 已激活/激活当帧直接
     // SelectAll(镜像 imgui is_select_all 分支: SelectAll+CursorFollow) ----
     if (s_selectAllPending && !ImGui::GetCurrentWindow()->SkipItems) {
@@ -346,7 +346,7 @@ void renderErrorWindow() {
         }
     }
 
-    // ---- 选区快照(#8987): widget激活时逐帧记下框选文本(字节偏移对s_widget
+    // ---- 选区快照: widget激活时逐帧记下框选文本(字节偏移对s_widget
     // 有效, TextLen==size校验防追加竞态), 供右键菜单"复制"与追加语义解耦 ----
     {
         ImGuiInputTextState* ist = ImGui::GetInputTextState(textId);
@@ -363,7 +363,7 @@ void renderErrorWindow() {
         }
     }
 
-    // ---- 文本框独立右键菜单(#8987): 复制/清除/全选 (不泄漏到图片右键菜单;
+    // ---- 文本框独立右键菜单: 复制/清除/全选 (不泄漏到图片右键菜单;
     // 图片侧由input_handler在窗口打开期间整体抑制) ----
     if (ImGui::BeginPopupContextItem("##hot_reload_err_ctx")) {
         if (ImGui::MenuItem(_("复制"), "Ctrl+C", false, true)) {
@@ -380,7 +380,7 @@ void renderErrorWindow() {
             s_widgetVer = version;
             s_hasSel = false;
         }
-        // 全选(#9097统一路径): 激活态直接全选; 未激活(纯右键不激活InputText,
+        // 全选(统一路径): 激活态直接全选; 未激活(纯右键不激活InputText,
         // 或popup已改变ActiveId)排队下一帧激活后全选 — 菜单全选不再要求先点过文本框
         if (ImGui::MenuItem(_("全选"), "Ctrl+A", false, true)) {
             ImGuiInputTextState* istNow = ImGui::GetInputTextState(textId);
@@ -393,7 +393,7 @@ void renderErrorWindow() {
         ImGui::EndPopup();
     }
 
-    // ---- 按钮行(#9078居中): 清除(清空文本) / 关闭(关窗保留内容) ----
+    // ---- 按钮行(居中): 清除(清空文本) / 关闭(关窗保留内容) ----
     {
         const float bw = dpi(90.0f);
         float avail = ImGui::GetContentRegionAvail().x;
@@ -412,14 +412,14 @@ void renderErrorWindow() {
             s_rectR = -1;
             s_focused = false;
             s_selectAllPending = false;
-            s_scrollArmNext = false;   // #2027: 丢弃未消费的滚动请求(再报错会重新武装)
+            s_scrollArmNext = false;   // 丢弃未消费的滚动请求(再报错会重新武装)
         }
     }
 
     ImGui::End();
 }
 
-// ---- #9097(风主): 报错窗口激活态快捷键 — Ctrl+C/Ctrl+A不透传全局keybind ----
+// ---- 报错窗口激活态快捷键 — Ctrl+C/Ctrl+A不透传全局keybind ----
 
 bool isErrorWindowFocused() {
     return s_open && s_focused;

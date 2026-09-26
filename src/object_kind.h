@@ -12,14 +12,14 @@
 enum class ObjectKind : int {
   Ground = 0,   // 地面 — 有此属性的线框并集 → 地面 mask (雨落地水花/水波); 否则按原算法
   Water = 1,    // 水面 — 有此属性的线框并集 → 水波 mask; 其他线框内容从水面
-                //        mask 挖除(#1717); 否则水波全图
+                //        mask 挖除; 否则水波全图
   Sky = 2,      // 天空 — 有则云雾仅在天空 mask 内; 无则布料等生成障碍 mask
   Prop = 3,     // 静物 — 无天空时参与障碍 mask
   Cloth = 4,    // 布料（默认）— 无天空时参与障碍 mask
   Ornament = 5, // 挂饰 — 无天空时参与障碍 mask
   Face = 6,     // 人脸 — 无天空时参与障碍 mask
-  Forest = 7,   // 树林 — 深绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动 #1694)
-  Grass = 8,    // 草地 — 浅绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动 #1694)
+  Forest = 7,   // 树林 — 深绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动)
+  Grass = 8,    // 草地 — 浅绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动)
   Count = 9
 };
 

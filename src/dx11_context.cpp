@@ -7,13 +7,13 @@
 
 #include "config.h"
 #include "log.h"
-#include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "shader_manager.h"  // shader 外部化+热重载
 #include "cache_paths.h"
-#include "adaptive_quality.h" // #1687: 特效全禁时 MSAA 旁路(msaaOff)
+#include "adaptive_quality.h" // 特效全禁时 MSAA 旁路(msaaOff)
 #include <cstdio>
-#include <cstdarg>   // #8874: setLastShaderError va_list
+#include <cstdarg>   // setLastShaderError va_list
 #include <cstring>
-#include <mutex>     // #8874: s_lastErrMtx
+#include <mutex>     // s_lastErrMtx
 #include <string>
 #include <vector>
 
@@ -22,14 +22,14 @@
 
 DX11Ctx g_dx11;
 
-// #7806: 快速渲染模式 — 无GPU(VM/BasicRenderDriver)时禁用特效、quad渲染
+// 快速渲染模式 — 无GPU(VM/BasicRenderDriver)时禁用特效、quad渲染
 bool g_fastRenderMode = false;
 
 // 前向声明: render::s_cursorAlreadyResolved (定义在render_backend_dx11.cpp)
 namespace render { extern bool s_cursorAlreadyResolved; }
-// #7702: 延迟纹理销毁flush(定义在render_backend_dx11.cpp)
+// 延迟纹理销毁flush(定义在render_backend_dx11.cpp)
 namespace render { void dx11FlushRetiredTextures(); }
-// #2038: 左右翻转 — viewer状态 + FS层镜像翻转(定义在本文件后部)
+// 左右翻转 — viewer状态 + FS层镜像翻转(定义在本文件后部)
 #include "viewer.h"
 void dx11FsOverlayFlipH(float mirrorUC);
 
@@ -69,7 +69,7 @@ static void loadDLLs() {
 }
 
 // ============================================================================
-// #1650: VM/软件渲染环境检测（Hyper-V 视频 / Microsoft Basic Render Driver）
+// VM/软件渲染环境检测（Hyper-V 视频 / Microsoft Basic Render Driver）
 // 该环境下 DComp(DCompositionDevice+CreateSwapChainForComposition) 内容不上屏，
 // 须降级为 CreateSwapChainForHwnd 兼容路径。结果进程内缓存（适配器拓扑不变）。
 // 通过独立 DXGI 工厂枚举适配器描述判断，不依赖 D3D 设备，可在窗口创建前调用。
@@ -188,8 +188,8 @@ bool dx11Init(HWND hwnd, int w, int h) {
     IDXGIAdapter* adapter = nullptr;
     g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
     if (adapter) {
-        // 成员类型为 IDXGIFactory2*，必须查询 Factory2 接口（之前查 Factory1
-        // 导致指针指向 Factory1 vtable，后续虚调用越界，属隐藏缺陷，此处修正）
+        // 成员类型为 IDXGIFactory2*，必须查询 Factory2 接口（查询 Factory1
+        // 会使指针指向 Factory1 vtable，后续虚调用越界）
         adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&g_dx11.dxgiFactory);
         adapter->Release();
     }
@@ -197,7 +197,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     double tDxgi = platformGetTime();
 
     // 3. 交换链
-    // #1650: Hyper-V视频/Basic Render Driver 下 DComp 内容不上屏 →
+    // Hyper-V视频/Basic Render Driver 下 DComp 内容不上屏 →
     // 降级为 CreateSwapChainForHwnd（DWM 重定向表面，兼容性最高，无逐像素alpha）
     g_dx11.hwndSwapChain = dx11IsBasicRenderDriver();
     DXGI_SWAP_CHAIN_DESC1 scd = {};
@@ -218,7 +218,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
             return false;
         }
         dbgPrint("[DX11] VM/BasicRenderDriver: HWND交换链兼容模式 (%dx%d, 不透明)\n", w, h);
-        // #7806: 软件渲染性能极低 → 快速渲染模式(禁用阴影/布料/柔体/粒子,
+        // 软件渲染性能极低 → 快速渲染模式(禁用阴影/布料/柔体/粒子,
         // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
         g_fastRenderMode = true;
         dbgPrint("[DX11] 快速渲染模式: 阴影/布料/柔体/粒子已禁用, quad网格渲染\n");
@@ -232,7 +232,6 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
     // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
     // FLIP_DISCARD交换链中，有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
-    // 之前BufferCount=2导致有效延迟=1 → Present每帧阻塞 → 10秒卡死
     // 延迟=3意味着CPU可提前提交3帧，Present仅在3帧都在途时才阻塞
     // 内存开销: 4K下4×33MB=132MB (可接受)
     IDXGIDevice1* dxgiDev1 = nullptr;
@@ -296,7 +295,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve
     // 注意: 4K分辨率下MSAA 4x的ResolveSubresource极慢(158ms/帧),
     // 只在分辨率≤2560时启用MSAA
-    // #1650: VM/BasicRenderDriver(WARP)下 Resolve 不可靠 → 禁用MSAA
+    // VM/BasicRenderDriver(WARP)下 Resolve 不可靠 → 禁用MSAA
     if (g_dx11.hwndSwapChain) {
         dbgPrint("[DX11] VM/BasicRenderDriver: 禁用MSAA (WARP resolve不可靠)\n");
     } else {
@@ -335,7 +334,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     return true;
 }
 
-// #2038(左右翻转FB管线资源, 定义见 dx11HoldFrameBlit 之后)
+// 左右翻转FB管线资源(定义见 dx11HoldFrameBlit 之后)
 static void releaseFlipPipeline();
 
 void dx11Resize(int w, int h) {
@@ -375,9 +374,9 @@ void dx11Resize(int w, int h) {
 }
 
 void dx11Shutdown() {
-    dx11FsOverlayRelease(); // #1855R3: overlay交换链先于设备释放
+    dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
-    releaseFlipPipeline();  // #2038
+    releaseFlipPipeline();  // 翻转FB管线
     SAFE_RELEASE(g_dx11.msaaRtv);
     SAFE_RELEASE(g_dx11.msaaTex);
     SAFE_RELEASE(g_dx11.rtv);
@@ -395,17 +394,16 @@ void dx11Shutdown() {
 }
 
 // ============================================================================
-// #1855R3: 全屏粒子全穿透overlay — DComp合成交换链 (GPU呈现, 零CPU拉伸)
-// UPLW方案被否原因: ①4K全屏DIB逐帧CPU拷贝+系统重合成=主循环2000→50fps
-// ②1080p RT降采样抗锯齿差。DComp方案: RT=窗口1:1(GPU纹理), 主线程仅
-// dx11UpdateTexture上传(与图片粒子RT同量级既有成本), 合成走DWM GPU。
+// 全屏粒子全穿透overlay — DComp合成交换链 (GPU呈现, 零CPU拉伸)
+// RT=窗口1:1(GPU纹理), 主线程仅 dx11UpdateTexture 上传(与图片粒子RT同量级
+// 成本), 合成走DWM GPU; 不用 UPLW(4K全屏DIB逐帧CPU拷贝+系统重合成过慢)。
 // ============================================================================
 
 // render_backend_dx11.cpp 实现 (overlay绘制复用overlay VS/PS/混合态)
 extern "C" void dx11DrawTexturedRectMaskedOnRTV(void *rtv, uint32_t texId, int x, int y,
                                                 int w, int h, bool alphaBlend, bool flipY);
 
-// #1870: overlay交换链内容是否已知为全透明帧 (true=无需ClearPresent早退)
+// overlay交换链内容是否已知为全透明帧 (true=无需ClearPresent早退)
 // Present内容帧→false; ClearPresent→true; Release/重建→true(见各自实现)
 static bool s_fsOvlContentEmpty = true;
 
@@ -470,7 +468,7 @@ bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
         return false;
     }
     dbgPrint("[DX11] FS overlay 就绪: %dx%d\n", w, h);
-    // #1870: 新交换链内容未定义(非空帧) — 置false让首次停用的ClearPresent
+    // 新交换链内容未定义(非空帧) — 置false让首次停用的ClearPresent
     // 兜底清一次(正常路径随后紧跟内容Present会再置false, 无行为差异)
     s_fsOvlContentEmpty = false;
     return true;
@@ -482,7 +480,7 @@ void dx11FsOverlayPresent(uint32_t texId, int w, int h) {
     FLOAT clr[4] = {0, 0, 0, 0}; // 预乘透明
     g_dx11.context->ClearRenderTargetView(g_dx11.fsRtv, clr);
     dx11DrawTexturedRectMaskedOnRTV(g_dx11.fsRtv, texId, 0, 0, w, h, true, false);
-    // #2038: 左右翻转 — FS层与主RT同轴镜像(鱼群等FS内容对齐镜像水面)
+    // 左右翻转 — FS层与主RT同轴镜像(鱼群等FS内容对齐镜像水面)
     if (g_viewer.flipHRendered()) {
         float sxScale = (g_viewer.screenW > 0.0f)
                             ? (float)g_dx11.width / g_viewer.screenW
@@ -494,7 +492,7 @@ void dx11FsOverlayPresent(uint32_t texId, int w, int h) {
     s_fsOvlContentEmpty = false; // 已呈现内容帧
 }
 
-// #1870(风主#8622-2): 呈现全透明帧并标记交换链为空 — 隐藏overlay前调用,
+// 呈现全透明帧并标记交换链为空 — 隐藏overlay前调用,
 // 消除SW_HIDE期间DComp visual残留旧帧(下一会话SW_SHOWNA重显时DWM先合成
 // 旧帧=闪现上次全屏粒子)。幂等: 已是空帧早退(停用期每帧调用零开销)。
 void dx11FsOverlayClearPresent() {
@@ -521,19 +519,19 @@ void dx11FsOverlayRelease() {
     s_fsOvlContentEmpty = true; // 无交换链=无残留
 }
 
-// #1687: 帧级MSAA旁路标志 — 在 BeginFrame 采样一次, 本帧所有 RTV 选择/resolve
+// 帧级MSAA旁路标志 — 在 BeginFrame 采样一次, 本帧所有 RTV 选择/resolve
 // 统一使用同一值。若各调用点独立查 aq::msaaOff(), 模式切换与渲染同帧竞态时
 // BeginFrame 写 MSAA RTV 而 Present 不 resolve(或相反) → 花屏/黑帧。
 static bool s_msaaBypass = false;
 
 void dx11BeginFrame() {
-    // #7702: 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
+    // 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();
-    // #1687: 特效全禁(fx_quality=0)时旁路MSAA — 平面图片+quad无三角形边缘,
+    // 特效全禁(fx_quality=0)时旁路MSAA — 平面图片+quad无三角形边缘,
     // 抗锯齿无意义, 而4K下MSAA4x的resolve是显著GPU开销(UHD620实测图片模式
     // avgMs=18.6ms的主要构成之一)。帧内统一采样(见 s_msaaBypass 注释)。
     s_msaaBypass = aq::msaaOff();
-    // #1687 诊断: 旁路状态翻转日志(验证fx_quality=0时MSAA确实被旁路)
+    // 诊断: 旁路状态翻转日志(验证fx_quality=0时MSAA确实被旁路)
     static bool s_lastBypass = false;
     if (s_msaaBypass != s_lastBypass) {
         dbgPrint("[DX11] MSAA旁路切换: %s (msaaCount=%u)\n",
@@ -554,7 +552,7 @@ bool dx11MsaaBypass() { return s_msaaBypass; }
 
 void dx11Clear(float r, float g, float b, float a) {
     float color[4] = { r, g, b, a };
-    // #1687: 使用帧级 s_msaaBypass(BeginFrame 采样), 保证帧内一致
+    // 使用帧级 s_msaaBypass(BeginFrame 采样), 保证帧内一致
     ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->ClearRenderTargetView(rtv, color);
 }
@@ -573,7 +571,7 @@ static ID3D11DepthStencilState* s_holdDSS = nullptr;
 static int s_holdW = 0, s_holdH = 0;
 static bool s_holdValid = false;
 
-// #1632: shader 源码外部化到 res/shaders/hlsl/backend/*.hlsl (经 shaderMgr 加载+热重载)
+// shader 源码外部化到 res/shaders/hlsl/backend/*.hlsl (经 shaderMgr 加载+热重载)
 
 static void releaseHoldResources() {
     SAFE_RELEASE(s_holdSrv);
@@ -591,7 +589,7 @@ void dx11HoldFrameInvalidate() {
     releaseHoldResources();
 }
 
-// #1632: hold pipeline 热重载 — 释放旧 shader, 下次 blit 时 lazy 重建
+// hold pipeline 热重载 — 释放旧 shader, 下次 blit 时 lazy 重建
 void dx11HoldPipelineReload() {
     SAFE_RELEASE(s_holdVS);
     SAFE_RELEASE(s_holdPS);
@@ -599,7 +597,7 @@ void dx11HoldPipelineReload() {
     SAFE_RELEASE(s_holdBlend);
     SAFE_RELEASE(s_holdRS);
     SAFE_RELEASE(s_holdDSS);
-    releaseFlipPipeline();   // #2038: 翻转FB管线同组热重载
+    releaseFlipPipeline();   // 翻转FB管线同组热重载
 }
 
 static bool ensureHoldTex(int w, int h) {
@@ -629,7 +627,7 @@ static bool ensureHoldTex(int w, int h) {
 static bool ensureHoldPipeline() {
     if (s_holdVS && s_holdPS && s_holdSamp && s_holdBlend) return true;
     if (!g_dx11.device) return false;
-    // #1632: 每次编译前重新 getSource (热重载后源码指针会更新)
+    // 每次编译前重新 getSource (热重载后源码指针会更新)
     const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold");
     const char* psSrc = shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold");
     if (!vsSrc || !psSrc) return false;
@@ -680,7 +678,7 @@ void dx11HoldFrameCapture() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    // #1687: bypass时本帧内容在backbuffer(msaaTex陈旧), 必须走CopyResource路径
+    // bypass时本帧内容在backbuffer(msaaTex陈旧), 必须走CopyResource路径
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass) {
         g_dx11.context->ResolveSubresource(s_holdTex, 0, g_dx11.msaaTex, 0,
                                             DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -703,7 +701,7 @@ void dx11HoldFrameCapture() {
 void dx11HoldFrameBlit() {
     if (!dx11HoldFrameValid() || !g_dx11.context) return;
     if (!ensureHoldPipeline()) return;
-    // #1687: 帧级 s_msaaBypass 保持一致(bypass时本帧渲染在backbuffer)
+    // 帧级 s_msaaBypass 保持一致(bypass时本帧渲染在backbuffer)
     ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -726,7 +724,7 @@ void dx11HoldFrameBlit() {
 }
 
 // ============================================================================
-// #2038(风主指令): 左右翻转 — 翻转渲染完成的FB(而非图片本身)。
+// 左右翻转 — 翻转渲染完成的FB(而非图片本身)。
 // 主RT: 全部内容(图片+柔体+水波+摆动+挂饰+粒子overlay)画完后、hold/ImGui
 // 之前镜像(见 main_dx11 调用点); FS粒子层: dx11FsOverlayPresent 内镜像。
 // 镜像轴 = 图像显示中心(同旋转"绕中心变换"语义: isPointOnImage 等中心
@@ -745,7 +743,7 @@ static void releaseFlipPipeline() {
 static bool ensureFlipPipeline() {
     if (s_flipVS && s_flipCB) return true;
     if (!g_dx11.device) return false;
-    // #1632: 每次编译前重新 getSource (热重载后源码指针会更新)
+    // 每次编译前重新 getSource (热重载后源码指针会更新)
     const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold");
     if (!vsSrc) return false;
     ID3DBlob* vsBlob = nullptr;
@@ -813,7 +811,7 @@ void dx11FlipFrameH(float mirrorUC) {
     mirroredBlitToRtv(rtv, mirrorUC);
 }
 
-// #2038: FS粒子层(独立交换链)镜像 — 与主RT同轴, 鱼群等FS内容对齐镜像水面
+// FS粒子层(独立交换链)镜像 — 与主RT同轴, 鱼群等FS内容对齐镜像水面
 void dx11FsOverlayFlipH(float mirrorUC) {
     if (!g_dx11.context || !g_dx11.fsSwapChain || !g_dx11.fsRtv) return;
     if (!ensureHoldTex(g_dx11.width, g_dx11.height)) return;
@@ -832,7 +830,7 @@ void dx11FsOverlayFlipH(float mirrorUC) {
 void dx11Present(int syncInterval) {
     // MSAA resolve: 正常渲染模式在此resolve
     // 但如果drawInvertCursor已经resolve并绘制了光标到backbuffer, 跳过(否则覆盖光标)
-    // #1687: 特效全禁时本帧直接渲染到backbuffer(s_msaaBypass), 无需resolve
+    // 特效全禁时本帧直接渲染到backbuffer(s_msaaBypass), 无需resolve
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass &&
         !render::s_cursorAlreadyResolved) {
         ID3D11RenderTargetView* nullRtv = nullptr;
@@ -847,7 +845,7 @@ void dx11Present(int syncInterval) {
     }
     render::s_cursorAlreadyResolved = false; // 每帧重置
 
-    // #7812: 快速渲染模式 — 不用交换链 Present(不透明黑), 改 UPLW 逐像素
+    // 快速渲染模式 — 不用交换链 Present(不透明黑), 改 UPLW 逐像素
     // alpha 呈现: staging 回读 backbuffer → 预乘BGRA DIB → UpdateLayeredWindow。
     // alpha=0 区域由 Windows 自动鼠标穿透, 无需 SetWindowRgn → 图片永远完整。
     if (g_fastRenderMode) {
@@ -897,7 +895,7 @@ void dx11WaitForVBlank() {
     }
 }
 
-// #1647: 当前输出刷新率(Hz)。结果缓存 — 输出拓扑变化极少, 每帧查询 GetDesc 有成本
+// 当前输出刷新率(Hz)。结果缓存 — 输出拓扑变化极少, 每帧查询 GetDesc 有成本
 int dx11RefreshRateHz() {
     static int s_cached = -1;
     if (s_cached > 0) return s_cached;
@@ -988,7 +986,7 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
     g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
     if (!backBuf) return;
 
-    // #1687: bypass时本帧内容已在backbuffer, 跳过resolve(msaaTex陈旧)
+    // bypass时本帧内容已在backbuffer, 跳过resolve(msaaTex陈旧)
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass) {
         g_dx11.context->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0,
                                            DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -1037,7 +1035,7 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
     // 从MSAA RT resolve到缓存纹理 (不碰backbuffer)
-    // #1687: bypass时本帧内容在backbuffer(msaaTex陈旧), 走CopyResource路径
+    // bypass时本帧内容在backbuffer(msaaTex陈旧), 走CopyResource路径
     if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass) {
         g_dx11.context->ResolveSubresource(s_resolveTex, 0, g_dx11.msaaTex, 0,
                                            DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -1179,7 +1177,7 @@ static bool tryLoadCachedBlob(const char* cachePath, uint64_t h, ID3DBlob** outB
     return true;
 }
 
-// #8874(风主): 最近一次编译失败原因(线程安全) — 热重载toast报错用
+// 最近一次编译失败原因(线程安全) — 热重载toast报错用
 static std::mutex s_lastErrMtx;
 static std::string s_lastShaderError;
 static void setLastShaderError(const char* fmt, ...) {
@@ -1200,11 +1198,9 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
     if (!s_pD3DCompile || !outBlob) return false;
-    // #1786R3(风主#8390): 源码/入口判空 — shaderMgr::getSource 对缺失文件返回
-    // nullptr(安装目录 shaders/softbody 等被删/部署不全, 实测: 卸载器陈旧清单
-    // 误删新装文件), 旧代码 strlen(nullptr) → 0xC0000005 崩溃(dump RVA
-    // 0x57A951, softbody_gpu_dx11 initGPU 后台线程)。同 #1771 GL 路径判空。
-    // 提前拦截: 报清晰错误返回 false, 调用方走优雅降级(softbody CPU 回退等)。
+    // 源码/入口判空 — shaderMgr::getSource 对缺失文件(部署不全/shaders被删)
+    // 返回 nullptr, 必须提前拦截报清晰错误返回 false,
+    // 调用方走优雅降级(softbody CPU 回退等)。
     if (!src || !src[0] || !entry || !entry[0] || !target || !target[0]) {
         dbgPrint("[DX11] ERROR shader source/entry/target is NULL (shader "
                  "file missing — deployment error, shaders/ incomplete?)\n");

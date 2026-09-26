@@ -1,5 +1,5 @@
 // ============================================================================
-// self_installer.cpp — fcc 自安装单文件实现 (#1637)
+// self_installer.cpp — fcc 自安装单文件实现
 // 尾部格式见 self_installer.h 头部注释。本文件编入 fcc 目标(仅 Windows)。
 // ============================================================================
 #ifdef _WIN32
@@ -7,7 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <shellapi.h>  // ShellExecuteExW (#1954 FccThumb.dll 提升 regsvr32 注册)
+#include <shellapi.h>  // ShellExecuteExW (FccThumb.dll 提升 regsvr32 注册)
 #include <shlobj.h>
 
 #include <algorithm>
@@ -19,24 +19,24 @@
 #include <functional>
 #include <mutex>
 #include <set>
-#include <sstream>   // #1869: 安装器shader预编译失败摘要读文件(std::ostringstream)
+#include <sstream>   // 安装器shader预编译失败摘要读文件(std::ostringstream)
 #include <thread>
 
 #include "self_installer.h"
 #include "str_convert.h"
 #include "log.h"
 #include "i18n.h"
-#include "image_save.h"  // cliPrint (#1637 消息#7757: --installer 静默输出)
-#include "viewer.h"      // g_viewer (#1637: 图片右下角"安装"入口定位)
+#include "image_save.h"  // cliPrint (--installer 静默输出)
+#include "viewer.h"      // g_viewer (图片右下角"安装"入口定位)
 #include "fpk.h"
 // 安装 GUI 依赖(必须在命名空间外 include: imgui.h 声明全局 operator new)
 #include "imgui.h"
-#include "imgui_internal.h"  // ImGuiWindow/GImGui (#7769 向导尺寸诊断探针)
+#include "imgui_internal.h"  // ImGuiWindow/GImGui (向导尺寸诊断探针)
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 #include "dx11_context.h"
 #include "platform_win32.h"
-#include "settings_ui.h"    // renderFileAssociationSection (#1637 向导复用设置窗口关联UI)
+#include "settings_ui.h"    // renderFileAssociationSection (向导复用设置窗口关联UI)
 #include "file_association.h"
 #include "fcc_version.h"
 #include "stb_image.h"
@@ -243,7 +243,7 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out) {
 
 // ============================================================================
 // 生成安装程序: --installer <target>
-// 数据源(#1851 消息#8532 "重新打包安装程序"):
+// 数据源:
 //  ①安装程序版自身尾部文件表(完整闭包; exe目录可能是下载盘不做磁盘收集)
 //  ②磁盘 exe 目录(已安装版):
 //     - 已安装布局(有 uninstall.exe/uninstall_manifest.txt): 全量收集
@@ -277,7 +277,7 @@ std::string makeInstaller(const std::string& targetPath,
     }
     if (progress) progress(0.02f);
 
-    // 2. 收集数据源(#1851 消息#8532 "重新打包安装程序"):
+    // 2. 收集数据源:
     //    - 安装程序版: 仅尾部(尾部即当初 --installer 打包的完整闭包; 安装
     //      程序版的 exe 目录多为下载盘, 全量收集必误打包无关文件)
     //    - 已安装布局(有 uninstall.exe/uninstall_manifest.txt): 全量收集
@@ -296,15 +296,14 @@ std::string makeInstaller(const std::string& targetPath,
     if (!s.installerMode) {
         std::vector<std::pair<std::string, fs::path>> disk;
         std::error_code ec;
-        // 已安装布局判定: 卸载器或安装清单任一存在(#1786R3 起安装必写
-        // 清单; 更早版本安装必有 uninstall.exe)
+        // 已安装布局判定: 卸载器或安装清单任一存在
         bool installed = fs::exists(exeDir / "uninstall.exe", ec) ||
                          fs::exists(exeDir / "uninstall_manifest.txt", ec);
         if (installed) {
             // 全量递归收集 — 仅排除:
             //  · 缓存目录 .cache/.wallpaper/.fcc_cache(任意深度, fcc 自管)
             //  · 运行期生成文件: fcc.json/language.json(用户配置 — 卸载器
-            //    #1648 永不删, 同理不打包, 免得装到新机覆盖他人配置)、
+            //    永不删, 同理不打包, 免得装到新机覆盖他人配置)、
             //    uninstall_manifest.txt(安装时重新生成)、.fcc.json/.icc.json
             //    (图片同目录缓存)
             //  · 自身 fcc.exe(基础 exe 已单独作为包体) / 目标输出文件自身
@@ -326,9 +325,8 @@ std::string makeInstaller(const std::string& targetPath,
                             if (fname == ".cache" || fname == ".wallpaper" ||
                                 fname == ".fcc_cache" || fname == ".git")
                                 continue;
-                            // #2020(风主"res整个目录不应额外打包"): shaders/
-                            // i18n/ 全部由 fpk/res.fpk 承载 — staging 残留
-                            // (旧逐文件复制时代死文件, 增量收集不自清)与
+                            // shaders/i18n/ 全部由 fpk/res.fpk 承载 —
+                            // staging 残留(增量收集不自清的死文件)与
                             // crash/(运行产物)一律排除, 防双重打包。
                             if (fname == "shaders" || fname == "i18n" ||
                                 fname == "crash" || fname == "extensions")
@@ -350,12 +348,12 @@ std::string makeInstaller(const std::string& targetPath,
                 };
             sweep(exeDir, "");
         } else {
-            // 开发树白名单(原 #1637 逻辑, 保持不变)
+            // 开发树白名单
             // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收;
-            // 用户协议页数据源 #7768/#7773)
-            // map.hash(#1923): fcc.map 指纹 — 打包进安装包, 崩溃报告
+            // 用户协议页数据源)
+            // map.hash: fcc.map 指纹 — 打包进安装包, 崩溃报告
             // 读取它记录 map_hash 行供符号化端校验(map 本体不进包)
-            // FccThumb.dll(#1954): 资源管理器缩略图 Shell 扩展
+            // FccThumb.dll: 资源管理器缩略图 Shell 扩展
             for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe",
                                   "LICENSE", "map.hash", "FccThumb.dll"}) {
                 fs::path p = exeDir / f;
@@ -456,8 +454,7 @@ std::string makeInstaller(const std::string& targetPath,
                     };
                 sweepFpk(exeDir, "");
             }
-            // #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8开发树回退
-            // 收集逻辑已移除, 安装包不带extensions目录
+            // 扩展包不纳入安装器 — 安装包不带extensions目录
         }
         for (auto& [name, path] : disk)
             items.push_back({name, false, path, 0, 0});
@@ -540,7 +537,7 @@ std::string makeInstaller(const std::string& targetPath,
     if (progress) progress(1.0f);
 
     char buf[512];
-    // #7772: 管道模式(MSBuild 捕获自定义命令输出按 ACP 打回控制台)下
+    // 管道模式(MSBuild 捕获自定义命令输出按 ACP 打回控制台)下
     // UTF-8 中文必乱码 → 真实控制台用翻译文案, 管道用英文。
     if (cliIsRealConsole()) {
         snprintf(buf, sizeof(buf),

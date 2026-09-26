@@ -1,6 +1,6 @@
 // ============================================================================
 // [cs_physics·body/c1_torque_rotate.glsl] 旋转气动力矩(叶/花瓣/蒲公英/纸片/雪雹/火星自旋)+旋转积分(物种排除表)+流星尾向对齐与烧蚀减速
-// 管线位置: main()体 | 源: 原cs_physics.glsl L5979-L6103 (#2037物种分离重构, 内容逐字搬迁)
+// 管线位置: main()体
 // ============================================================================
     // ================================================================
     // 旋转力矩 (v4: 大幅增强随机性和混乱度)
@@ -15,7 +15,7 @@
     float aeroTorquePitch = 0.0;
     float aeroTorqueRoll = 0.0;
     float aeroTorqueYaw = 0.0;
-    // 贴地后禁止翻滚扭矩 (雪花等落地仍滚的根因)
+    // 贴地后禁止翻滚扭矩 (避免雪花等落地仍滚)
     bool grounded = (pos.y <= uGround.x + 0.75);
 
     if(type<=1u) {
@@ -50,7 +50,7 @@
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
     } else if(type==3u) {
         // 纸片: 翻滚最明显 + 随机突变
-        // #1815: per-variant倍率(variantParams, Lua可改):
+        // per-variant倍率(variantParams, Lua可改):
         //   flutterMul×颤动频率 / tumbleMul×翻滚扭矩(整块) / yawSpin=追加自旋扭矩
         float flutP3 = flutterFreq * max(paperFA.x, 0.05);
         float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
@@ -59,23 +59,23 @@
                         + sin(time * flutP3 * 1.5 + seed*8.0) * 45.0
                         + gustImpulse * 35.0) * max(paperFA.y, 0.05);
         aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0 + paperFA.z * 30.0;
-    // #1699: 鱼群(t6)姿态由游泳块+yaw状态机管理 — 删除旧雪花翻滚扭矩分支
+    // 鱼群(t6)姿态由游泳块+yaw状态机管理(无翻滚扭矩分支)
     } else if(isFlat && !grounded) {
         // 其他扁平粒子: 随机旋转 + 阵风
         aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
         aeroTorqueYaw = sin(time * 0.8 + seed*15.0) * 8.0;
-    // #1699R3c 雪雹持续翻滚扭矩 — 旧emit随机初速会被0.5强阻尼1秒内衰减殆尽
-    // (陨石翻滚中途"冻住"死板); 持续噪声扭矩+面板vfxF旋转倍率(windEnv.w)缩放:
+    // 雪雹持续翻滚扭矩(emit随机初速会被0.5强阻尼1秒内衰减殆尽,
+    // 陨石翻滚会中途"冻住"死板); 持续噪声扭矩+面板vfxF旋转倍率(windEnv.w)缩放:
     // hv0-3雪flake轻快摇曳 / hv4-5冰雹钝重滚落 / hv6-9陨石狂暴翻滚
     } else if(type==8u && !grounded) {
-        // #1699R6h(风主: 删除flake的"旋转翻滚"参数消费) — flake自然轻快摇曳
-        // (spinMul固定1.0, 不再受vfxF滑条控制; 冰雹/陨石保留vfxF倍率)
+        // flake不消费"旋转翻滚"参数 — 自然轻快摇曳
+        // (spinMul固定1.0, 不受vfxF滑条控制; 冰雹/陨石保留vfxF倍率)
         float spinMul = 1.0;
         int emIdSm = int(p.extra.y);
         if(hvPhys >= 4u && emIdSm >= 0 && emIdSm < uEmitterWindCount)
             spinMul = clamp(emitters[emIdSm].windEnv.w, 0.0, 3.0);
-        // #1699R7 姿态分化: 持续扭矩也按hv分级 — 陨铁狂暴9.5/熔岩核沉缓4.0/
+        // 姿态分化: 持续扭矩也按hv分级 — 陨铁狂暴9.5/熔岩核沉缓4.0/
         // 星尘轻摆2.5/焰星0.6(彗星弹道稳定, 头始终指向飞行方向)
         float spinBase = (hvPhys <= 3u) ? 11.0 : (hvPhys <= 5u ? 7.0
                         : (hvPhys==6u ? 9.5 : (hvPhys==7u ? 4.0 : (hvPhys==8u ? 2.5 : 0.6))));
@@ -84,7 +84,7 @@
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.33, pos.x*0.01)) * spinBase * spinMul;
         aeroTorqueYaw = sin(time * (0.9 + fract(seed*0.037)*0.5) + seed*15.0) * 8.0 * spinMul;
     }
-    // #7926/#7931: 火星发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
+    // 火星发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
     // 不同变体不同转速与方向 (萤火虫5/熔滴6/电弧7/流星8/光斑9不转: 有体态/轨迹语义)
     if(type==4u && svSp4 >= 1u && svSp4 <= 4u){
         float spinDir = (fract(seed * 0.317) > 0.5) ? 1.0 : -1.0;
@@ -92,14 +92,14 @@
     }
 
     // 旋转积分 (闪电/烟花/昆虫自管旋转, 禁通用阻尼覆盖)
-    // #1674: 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
-    // #1699: 鱼群(6)排除 — roll/pitch/yaw全部由游泳块+yaw EMA状态机管理
-    // #1748R4: 飞鸟(5)排除 — R3把angVel.w语义改为"φ航向角"(非角速度), 此块
+    // 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
+    // 鱼群(6)排除 — roll/pitch/yaw全部由游泳块+yaw EMA状态机管理
+    // 飞鸟(5)排除 — angVel.w语义是"φ航向角"(非角速度), 此块
     //   yawVel*=yawDamp 每帧衰减φ 5-12%(向上飞φ=90°数帧内被拽回0°=侧面飞),
     //   roll+=yawVel*dt*0.3 把φ泄漏进banking, pitch/roll扭矩污染姿态。
     //   鸟的roll(banking)/pitch(恒0)/φ全部由type5块自管 — 与昆虫/鱼群并列排除。
     if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u && type!=5u){
-    // #1699R3c: 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼(0.5→0.82 防翻滚瞬衰)
+    // 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼0.82(防翻滚瞬衰)
     float pitchDamp = (isFlat || flakeFlat) ? mix(0.86, 0.94, seedB)
                     : ((type==8u) ? 0.82 : 0.5);
     pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
@@ -114,7 +114,7 @@
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
     roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
     }
-    // #7926: 火星流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
+    // 火星流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
     // 速度向上飘 → 尾迹朝下; 重力下坠 → 尾迹朝上 (流星划落视觉)
     if(type==4u && svSp4==8u){
         float spdM = length(vel.xy);
@@ -123,7 +123,7 @@
             rollVel = 0.0;               // 禁扭矩扰动尾迹朝向
         }
     }
-    // #1726 流星烧蚀末期: 生命最后25%速度骤减 — 陨石烧蚀殆尽的熄火减速
+    // 流星烧蚀末期: 生命最后25%速度骤减 — 陨石烧蚀殆尽的熄火减速
     // (配合VS色温白热→橙红, 末期呈暗红慢速余迹后消散)
     if(type==4u && svSp4==8u && initLife > 0.1 && life < initLife*0.25)
         vel *= max(0.0, 1.0 - 2.5*dt);

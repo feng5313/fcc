@@ -239,20 +239,20 @@ Texture generateCrack(const CrackParams& p);
 // 参数化变体生成器 — 每种类型10种完全不同的形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed);
-Texture generateEmberTexture(uint32_t seed);   // #1699R5b 炽热火星(陨石拖尾/溅射专用slot165)
+Texture generateEmberTexture(uint32_t seed);   // 炽热火星(陨石拖尾/溅射专用slot165)
 Texture generateSnowflakeVariant(int variant, uint32_t seed);
 Texture generateRainVariant(int variant, uint32_t seed);
 Texture generateDandelionVariant(int variant, uint32_t seed);
-// v57: generateSmokeVariant 已删除 — 烟雾改为纯体积升腾渲染, 无2D贴图
-// generateFireflyVariant 已删除 (#1679 萤火虫并入火星发光模型)
-Texture generateBirdWingVariant(int variant, uint32_t seed); // #1679 飞鸟翅膀×10种
+// 烟雾为纯体积升腾渲染, 无2D贴图(无generateSmokeVariant)
+// 萤火虫并入火星发光模型(无generateFireflyVariant)
+Texture generateBirdWingVariant(int variant, uint32_t seed); // 飞鸟翅膀×10种
 Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);
-// #1699 任务二1: 雪雹 — 冰雹槽位10变体贴图 (雪flake×4/冰雹×2/陨石×4, 全覆盖不透明)
+// 雪雹 — 冰雹槽位10变体贴图 (雪flake×4/冰雹×2/陨石×4, 全覆盖不透明)
 Texture generateSnowBoltVariant(int variant, uint32_t seed);
-// #1699 任务二2: 鱼群 — 原雪花槽位改为鱼皮肤贴图 (体色渐变+鳞片+条纹/斑块)
+// 鱼群 — 鱼皮肤贴图 (体色渐变+鳞片+条纹/斑块)
 Texture generateFishSkinVariant(int variant, uint32_t seed);
-// #R9n61z 风主钦定: 鱼眼贴图 (琥珀虹膜+黑瞳+高光, 外圈alpha=0配alpha-test面片)
+// 鱼眼贴图 (琥珀虹膜+黑瞳+高光, 外圈alpha=0配alpha-test面片)
 Texture generateFishEye(uint32_t seed);
 Texture generateInsectVariant(int variant, uint32_t seed);
 
@@ -266,7 +266,7 @@ Texture loadEmbeddedInsectWing(int wingId);
 Texture generateWorleyFlow(int width, int height);
 
 // Perlin法线贴图CPU生成 (256x256, RGBA = height/dhdx/dhdy/1, 8周期tiling)
-// 与 savePerlinCache/ensurePerlinNormalTex 数据完全一致 (#1599 异步路径共用)
+// 与 savePerlinCache/ensurePerlinNormalTex 数据完全一致 (异步路径共用)
 Texture generatePerlinNormalCPU();
 
 // ============================================================================
@@ -275,11 +275,11 @@ Texture generatePerlinNormalCPU();
 struct AtlasEntry {
     int x, y, w, h;           // 在图集页中的位置
     float u0, v0, u1, v1;     // UV坐标(按所在页尺寸归一化)
-    int page = 0;             // #1873(风主#8718): 所在图集页(硬件受限分片)
+    int page = 0;             // 所在图集页(硬件受限分片)
 };
 
 struct TextureAtlas {
-    // #1873(风主#8718"atlas尺寸只受硬件限制, 满则多张"): 分页图集。
+    // 分页图集(atlas尺寸只受硬件限制, 满则多张)。
     // 页统一尺寸(pages[i].width/height 相同 — GL_TEXTURE_2D_ARRAY 要求)。
     std::vector<Texture> pages;       // 每页CPU像素镜像(空pages=空atlas)
     std::vector<AtlasEntry> entries;

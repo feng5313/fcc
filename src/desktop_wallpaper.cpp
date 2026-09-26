@@ -75,7 +75,7 @@ static bool s_externalWallpaperChange = false;
 static DesktopWallpaperFitMode s_currentMode = DesktopWallpaperFitMode::Fit;
 
 // ---------------------------------------------------------------------------
-// UTF-8 helpers：由 str_convert.h 提供（事务#1631 Q2 收敛）
+// UTF-8 helpers：由 str_convert.h 提供
 // ---------------------------------------------------------------------------
 #include "str_convert.h"
 using namespace fcc;
@@ -234,7 +234,7 @@ static void persistConfig(bool enabled, const std::string& mediaPath,
     g_config.desktopWallpaperPrevBackup.clear();
     g_config.desktopWallpaperPrevBg.clear();
   }
-  // #1631 P4: 桌面壁纸模式不走 renderer.cpp 的 settingsTick(壁纸模式无UI渲染
+  // 桌面壁纸模式不走 renderer.cpp 的 settingsTick(壁纸模式无UI渲染
   // 路径上的设置窗口)，必须立即落盘
   settingsSaveNow();
 }
@@ -855,7 +855,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
       dbgPrint("[desktop] video export: media unavailable\n");
       return false;
     }
-    // #1825: GPU interop 模式渲染器 SW 缓存恒空且 renderToSW 无 SW 像素可拷，
+    // GPU interop 模式渲染器 SW 缓存恒空且 renderToSW 无 SW 像素可拷，
     // copyLatestSW 内部按需回读画目标帧（截帧/设为封面同路径）
     {
       std::vector<uint8_t> pixels;

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// audio_codec.h — 音频解码/编码封装 (#1567)
+// audio_codec.h — 音频解码/编码封装
 //
 // 1. decodeAudioToStereo48k: 任意音频文件字节(mp3/flac/wav/ogg/m4a...) →
 //    48kHz 立体声 16bit 交错 PCM (Media Foundation SourceReader)
@@ -44,13 +44,13 @@ bool encodePcmToOpus(const int16_t* pcm, size_t frameCount, int bitrateBps,
 std::vector<uint8_t> buildOpusHead(uint16_t preSkip);
 
 // ============================================================================
-// #7490: WebM 音轨时间轴混音器 — 统一"循环动画/截断音轨"语义
+// WebM 音轨时间轴混音器 — 统一"循环动画/截断音轨"语义
 //
 // AudioTrig: 一条音频触发(已解码的条目字节+触发时刻)
 //   - frameLevel=true: 帧级条目 — 循环模式下每个动画周期重新触发
 //   - loopDefining=true: 条目名以'*'开头的文件级条目 — 定义总时长(循环动画)
 //
-// 时长规则 (#7490):
+// 时长规则:
 //   存在loopDefining条目 → 以音轨时长为准, 动画帧序列循环(周期=动画总长),
 //     帧级条目每周期重触发, 文件级条目仅首周期触发一次
 //   否则 → 以动画时长为准, 全部音频在动画末尾截断

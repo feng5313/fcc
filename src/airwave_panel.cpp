@@ -1,8 +1,7 @@
 // ============================================================================
-// airwave_panel.cpp — 声浪/声场设置面板 (主体内置版, 事务#1626)
+// airwave_panel.cpp — 声浪/声场设置面板
 //
-// 从 fcc_mpv_plugin.dll 剥离。面板布局/自适应宽度/跟随逻辑/翻译键全部保持。
-// 为保持行为完全一致, config读写与文本测量仍走 plugins().hostApi() 的
+// config读写与文本测量走 plugins().hostApi() 的
 // config_get_*/config_set_*/ui_* 回调 (主体自调, 无跨DLL开销):
 //   - config_set_float: 触发 per-image 声浪参数持久化(延迟写盘 .fcc.json)
 //   - ui_begin/checkbox/slider 等: 内部已做 i18n 翻译 + ###窗口ID稳定
@@ -16,7 +15,7 @@
 #include "keybind_system.h"
 #include "log.h"
 #ifdef FCC_USE_DX11
-#include "dx11_context.h" // g_fastRenderMode (#7815)
+#include "dx11_context.h" // g_fastRenderMode
 #endif
 
 #include <imgui.h>
@@ -35,13 +34,13 @@ bool g_airwavePanelJustOpened = false;
 void registerAirwaveKeybinds() {
     auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
 #ifdef FCC_USE_DX11
-        // #7815: 快速渲染模式(无GPU/VM)下声浪物理不初始化, J键禁用
+        // 快速渲染模式(无GPU/VM)下声浪物理不初始化, J键禁用
         if (g_fastRenderMode) {
             dbgPrint("[声浪] 快速渲染模式: J键已禁用\n");
             return;
         }
 #endif
-        // #1684: 视频模式(视频/GIF动画)禁用音频分析与全图气动, J键一并禁用
+        // 视频模式(视频/GIF动画)禁用音频分析与全图气动, J键一并禁用
         if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
             dbgPrint("[声浪#1684] 视频模式: J键已禁用\n");
             return;
@@ -69,11 +68,11 @@ void drawAirwavePanel() {
     if (!s_hostApi) return;
 
 #ifdef FCC_USE_DX11
-    // #7815: 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
+    // 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
     if (g_fastRenderMode) return;
 #endif
 
-    // #1684: 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制
+    // 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制
     // (J键热键与右键菜单入口均已禁用; 此处为双保险, 兜底任何路径打开面板)
     if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
 
@@ -304,7 +303,7 @@ void drawAirwavePanel() {
     }
 
         // 声浪开关 + 声场开关 + 恢复默认 (声浪分析统一使用系统音频模式, 无"系统"开关)
-        // #1691: 面板UI状态一律从 g_config 初始化(单向数据流 config→UI),
+        // 面板UI状态一律从 g_config 初始化(单向数据流 config→UI),
         // 修改只写 g_config, 由 frameUpdateAirwave 每帧同步到声浪系统。
         bool awEnabled = g_config.airwaveEnabled;
         if (s_hostApi->ui_checkbox("声浪", &awEnabled)) {
@@ -320,7 +319,7 @@ void drawAirwavePanel() {
         if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
         if (s_hostApi->ui_button("恢复默认")) {
             // 全图气动: 有线框/水波/激活粒子→0; 无特效→音乐1/非音乐0
-            // (#7965 非音乐模式默认关闭, 与setCurrentImage逻辑一致)
+            // (非音乐模式默认关闭, 与setCurrentImage逻辑一致)
             bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
             bool hasRipple = hasWaterRippleEffect();
             bool hasParticles = hasActiveParticleEffect();
@@ -332,7 +331,7 @@ void drawAirwavePanel() {
             for (int i = 0; i < 9; i++)
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
             if (s_hostApi->config_set_bool) s_hostApi->config_set_bool("airwaveSoundField", true);
-            // #1691: 不再直接写 g_airwave — 面板只写设置(g_config),
+            // 面板只写设置(g_config), 不直接写 g_airwave —
             // frameUpdateAirwave 每帧把 g_config 同步到声浪系统。
         }
 
@@ -413,8 +412,8 @@ void drawAirwavePanel() {
             if (s_hostApi->ui_slider_float("气动方向", &awAeroDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
             }
-            // #1691: 不再每帧回填 g_airwave.setMultipliers(...) — 参数同步
-            // 由 frameUpdateAirwave 从 g_config 每帧执行, 面板关闭时同样生效。
+            // 参数同步由 frameUpdateAirwave 从 g_config 每帧执行,
+            // 面板不回填 g_airwave.setMultipliers(...), 面板关闭时同样生效。
 
             s_hostApi->ui_separator();
 
@@ -468,7 +467,7 @@ void drawAirwavePanel() {
                 s_hostApi->ui_plot_lines_sized("综合强度", g_airwave.getIntensityHistory(),
                                          histCount, 0.0f, 1.0f, nullptr, histOff, plotH);
             } else if (showCurves && s_hostApi->ui_plot_lines) {
-                // 回退: 旧API固定高度
+                // 回退: ui_plot_lines 固定高度
                 // 声浪力度
                 float maxForce = 0;
                 for (int i = 0; i < histCount; i++)
@@ -491,7 +490,7 @@ void drawAirwavePanel() {
 
             // 事件指示器: 律动 / 重低音 固定位置并排显示
             // 有事件→亮色, 无事件→暗色 (0.3秒平滑消退)
-            // 独立检测beatFlag和bassBurstFlag, 不再互斥
+            // 独立检测beatFlag和bassBurstFlag, 两者不互斥
             static double s_beatFlashTime = -10;
             static double s_bassFlashTime = -10;
             AnalysisResult aw = g_airwave.getAnalysis();

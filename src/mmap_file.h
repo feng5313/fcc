@@ -1,6 +1,6 @@
-// mmap_file.h — Windows内存映射文件(只读) — #7323 20G大文件零拷贝
+// mmap_file.h — Windows内存映射文件(只读) — 20G大文件零拷贝
 // fcp是STORED ZIP: mmap整个文件后, zip条目直接以(pointer,len)视图使用,
-// 无需读入内存(20G文件readFileBytes直接OOM); 播放管线按需窗口解码
+// 无需读入内存; 播放管线按需窗口解码
 #pragma once
 #include <cstdint>
 #include <string>

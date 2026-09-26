@@ -64,8 +64,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float z11 = bufDomeZ[i11];
     float zout = z00*w00 + z10*w10 + z01*w01 + z11*w11;
 
-    // #1683: 输出clamp到NDC[-1,1] — 布料初始冲量振荡期边缘粒子可短暂
-    // 越过±1(底/顶行三角形越过图片边界) → 屏幕底/顶边1~4行露DComp黑背景
-    // =用户看到的"每几秒闪现贯穿全图窄横条"。clamp后边缘恒贴边, 物理照常。
+    // 输出clamp到NDC[-1,1] — 布料初始冲量振荡期边缘粒子可短暂
+    // 越过±1(底/顶行三角形越过图片边界) → 屏幕底/顶边露DComp黑背景。
+    // clamp后边缘恒贴边, 物理照常。
     outPos[idx] = float4(clamp(ndcX, -1.0, 1.0), clamp(ndcY, -1.0, 1.0), zout, 1.0);
 }

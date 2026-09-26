@@ -31,13 +31,13 @@ struct WebpPlayer::Impl {
     // 异步加载状态
     std::future<bool> loadFuture;
     std::atomic<bool> loading{false};
-    // #1550: 非阻塞中止
+    // 非阻塞中止
     std::atomic<bool> abortReq{false};
 
     int curFrameNum = 0;             // 当前已解码的帧号 (1-based)
     int frameDelayMs = 0;
     double timeAccumMs = 0;
-    // #7422: 播放控制
+    // 播放控制
     bool ctlPaused = false;
     double ctlSpeed = 1.0;
     bool ctlLoop = true;
@@ -157,7 +157,7 @@ WebpPlayer::~WebpPlayer() {
 }
 
 bool WebpPlayer::loadAsync(const std::string& path) {
-    // #1550: 上一加载在飞: 非阻塞中止(工作线程检查点退出, ms级)
+    // 上一加载在飞: 非阻塞中止(工作线程检查点退出, ms级)
     if (m_impl->loadFuture.valid()) {
         m_impl->abortReq.store(true, std::memory_order_relaxed);
         m_impl->loadFuture.wait();
@@ -209,7 +209,7 @@ bool WebpPlayer::load(const std::string& path) {
 
 bool WebpPlayer::loadImpl(const std::string& path) {
     // 注意：不调用 unload()，由调用者负责
-    // #1550: 自清理协议 — 返回前(任何路径)清 loading; 失败清数据
+    // 自清理协议 — 返回前(任何路径)清 loading; 失败清数据
     auto cleanup = [this]() {
         m_impl->loading.store(false);
         if (m_impl->hasIterator) {
@@ -227,7 +227,7 @@ bool WebpPlayer::loadImpl(const std::string& path) {
         m_impl->frameRgba.clear();
     };
 
-    // #1550: 中止检查点（进入即查）
+    // 中止检查点（进入即查）
     if (m_impl->abortReq.load(std::memory_order_relaxed)) {
         cleanup();
         return false;
@@ -276,7 +276,7 @@ bool WebpPlayer::loadImpl(const std::string& path) {
     m_impl->firstFrameReady = true;
     m_impl->loaded = true;
     m_impl->timeAccumMs = 0;
-    // #7422: 新加载重置播放控制
+    // 新加载重置播放控制
     m_impl->ctlPaused = false;
     m_impl->ctlSpeed = 1.0;
     m_impl->ctlLoop = true;
@@ -317,7 +317,7 @@ void WebpPlayer::unload() {
     m_impl->frameDelayMs = 0;
     m_impl->curFrameNum = 0;
     m_impl->hasPrev = false;
-    // #7422: 卸载重置播放控制
+    // 卸载重置播放控制
     m_impl->ctlPaused = false;
     m_impl->ctlSpeed = 1.0;
     m_impl->ctlLoop = true;
@@ -334,7 +334,7 @@ void WebpPlayer::abortLoad() {
 
 bool WebpPlayer::update(double dtSeconds) {
     if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
-    // #7422: 暂停不推进
+    // 暂停不推进
     if (m_impl->ctlPaused) return false;
 
     m_impl->timeAccumMs += dtSeconds * 1000.0 * m_impl->ctlSpeed;
@@ -353,7 +353,7 @@ bool WebpPlayer::update(double dtSeconds) {
             m_impl->hasPrev = false;
             nextFrame = 1;
         } else {
-            // #7422: 非循环末尾 — 停在末帧并暂停
+            // 非循环末尾 — 停在末帧并暂停
             m_impl->ctlPaused = true;
             return false;
         }
@@ -389,7 +389,7 @@ void WebpPlayer::reset() {
 }
 
 // ============================================================================
-// #7422: 播放控制(看图模式视频面板接管) — 帧时长统一(frameDelayMs)
+// 播放控制(看图模式视频面板接管) — 帧时长统一(frameDelayMs)
 // ============================================================================
 void WebpPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
 bool WebpPlayer::isPaused() const { return m_impl->ctlPaused; }

@@ -30,16 +30,14 @@ I18n &I18n::instance() {
 I18n::I18n() { initDefaults(); }
 
 // ---------------------------------------------------------------------------
-// #1797 A2: i18n 数据外置 res/i18n/*.json
-// 旧实现: 7.5k 行 t["中文"]="译文" 内置代码 — 任何一条翻译修改触发整个翻译
-// 单元重编, 社区无法贡献翻译。新实现: 官方 6 语言翻译在 res/i18n/<code>.json
-// (由 temp/gen_i18n.py 从旧代码等价提取; 重复 key 后值覆盖, 与 unordered_map
-// operator[] 语义一致), 单例构造时一次性加载。
-//  - 目录定位: <ancestor>/res/i18n (dev, ≤4级, 同 shader_manager #1786)
+// i18n 数据外置 res/i18n/*.json:
+// 官方 6 语言翻译在 res/i18n/<code>.json(重复 key 后值覆盖, 与
+// unordered_map operator[] 语义一致), 单例构造时一次性加载。
+//  - 目录定位: <ancestor>/res/i18n (dev, ≤4级, 同 shader_manager)
 //    → <exe>/i18n (安装布局) → res/i18n (cwd)
 //  - 加载失败: 该语言表为空, tr() 回退中文 key(UI 仍可用) + dbgPrint 警告
 //    — 与 shaders 部署缺失同级的可诊断降级, 不静默
-//  - language.json(用户自定义翻译) 合并覆盖行为不变, 见 load()
+//  - language.json(用户自定义翻译) 合并覆盖, 见 load()
 // ---------------------------------------------------------------------------
 
 static bool i18nDirExists(const std::string &utf8Path) {
@@ -266,9 +264,9 @@ void I18n::init() {
         // Use wide path for filesystem::exists to avoid ACP issues
         DWORD attr = GetFileAttributesW(jsonPathW.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES) {
-          // #1797 A2: language.json 仅在已存在时加载(用户自定义翻译覆盖官方
-          // res/i18n/*.json); 首次启动不再 dump 全量副本(官方数据随安装包
-          // 分发, 无需在用户盘上再复制一份 375KB)
+          // language.json 仅在已存在时加载(用户自定义翻译覆盖官方
+          // res/i18n/*.json); 不 dump 全量副本(官方数据随安装包分发,
+          // 无需在用户盘上再复制一份)
           load(jsonPath);
         }
       }
@@ -292,8 +290,8 @@ void I18n::load(const std::string &path) {
   }
   if (!wpath.empty() &&
       GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    // #1797 A2: 缺失时不再自动 save 全量(旧版首启 dump 375KB 副本+官方翻译
-    // 更新被旧快照覆盖的漂移根源); 静默空表即可
+    // 缺失时不自动 save 全量(官方翻译更新才不会被用户盘旧快照覆盖);
+    // 静默空表即可
     return;
   }
 #else
@@ -375,8 +373,8 @@ void I18n::save(const std::string &path) const {
   }
 }
 
-// #1797 A2: --i18n-dump — 导出运行期完整翻译表(官方 res/i18n/*.json +
-// language.json 用户自定义合并后的最终结果), 供外置化等价验证与翻译编辑
+// --i18n-dump — 导出运行期完整翻译表(官方 res/i18n/*.json +
+// language.json 用户自定义合并后的最终结果), 供翻译编辑
 // 工具使用。格式: { "<code>": {"name":..., "translations":{...}}, ... }
 bool I18n::dumpAll(const std::string &path) const {
   try {
@@ -466,7 +464,7 @@ const char *I18n::tr(const char *key) const {
   if (!key)
     return "";
 
-  // #1815: 并发保护(lua worker setTranslation与渲染线程tr同时发生)
+  // 并发保护(lua worker setTranslation与渲染线程tr同时发生)
   // (unordered_map元素引用稳定: 解锁后返回元素内部指针仍安全, 无erase路径)
   std::lock_guard<std::mutex> lk(m_rwMtx);
   // Current language lookup

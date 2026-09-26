@@ -1,5 +1,5 @@
 // ============================================================================
-// text_encoding.cpp — 文本文件编码自动检测与转换 (共享模块, #1603)
+// text_encoding.cpp — 文本文件编码自动检测与转换 (共享模块)
 // ============================================================================
 #include "text_encoding.h"
 #include <cstdio>
@@ -197,7 +197,7 @@ static bool isValidDBCS(const std::string& s, UINT cp) {
 
 #endif // _WIN32
 
-// ── 仅系统 ANSI 代码页转换（供 ID3 encoding=0 等先于 Latin-1 尝试，#1603）──
+// ── 仅系统 ANSI 代码页转换（供 ID3 encoding=0 等先于 Latin-1 尝试）──
 std::string textTryACP(const std::string& raw) {
     if (raw.empty()) return raw;
 #ifdef _WIN32

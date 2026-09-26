@@ -5,8 +5,8 @@
 #include "input_events.h"
 #include "config.h"
 #include "crash_report.h" // 崩溃报告窗口键鼠拦截
-#include "hot_reload_error.h" // #8986/#9078: 热重载报错窗口键鼠拦截(isPointOnWindow); #9097: Ctrl+C/Ctrl+A实际复制/全选
-#include "hot_reload.h"      // #1958: requestForceScan (Ctrl+L强制扫描)
+#include "hot_reload_error.h" // 热重载报错窗口键鼠拦截; Ctrl+C/Ctrl+A实际复制/全选
+#include "hot_reload.h"      // requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
 #include "file_write_guard.h"
 #include "i18n.h"
@@ -15,9 +15,9 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "log.h"
-#include "adaptive_quality.h" // #7822 特效级别切换
+#include "adaptive_quality.h" // 特效级别切换
 #ifdef FCC_USE_DX11
-#include "dx11_context.h" // g_fastRenderMode (#7815)
+#include "dx11_context.h" // g_fastRenderMode
 #endif
 #include "media_api.h"
 #include "music_control_panel.h"
@@ -73,7 +73,7 @@ namespace fs = std::filesystem;
 // ============================================================================
 // 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 // ============================================================================
-// 宽窄转换：由 str_convert.h 提供（事务#1631 Q2 收敛）
+// 宽窄转换：由 str_convert.h 提供
 #include "str_convert.h"
 using namespace fcc;
 
@@ -419,7 +419,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         ImVec2 mouseNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                                cx, cy, dispW, dispH, (float)v.rotation,
-                               v.flipHRendered() && !editor::isEditorActive());  // #2038
+                               v.flipHRendered() && !editor::isEditorActive());
         if (g_overlay.pasteCurves(mouseNorm)) {
           v.showToast(_("已粘贴曲线"));
           v.needsUpdate = true;
@@ -581,9 +581,9 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     }
     break;
   case GLFW_KEY_SPACE:
-    // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
+    // fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
     if (imageOpsToggleFcpAudioPause()) break;
-    // #7422: 内置动画(GIF/WebP/ANI) → 空格暂停/恢复动画
+    // 内置动画(GIF/WebP/ANI) → 空格暂停/恢复动画
     if (imageOpsToggleAnimPause()) break;
     if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
       media::togglePause();
@@ -692,7 +692,7 @@ static void processRawInputImpl() {
           // 桌面壁纸模式：不处理滚轮事件
           if (desktopWallpaperIsActive())
             continue;
-          // #1696: 粒子面板"固定发射位置"十字星图标拖拽中 —
+          // 粒子面板"固定发射位置"十字星图标拖拽中 —
           // 滚轮调节发射半径(位置+半径=出生圆盘/飞鸟昆虫活动范围),
           // 消费掉事件禁止同时缩放图片/切图
           if (particles::g_particleUI &&
@@ -990,7 +990,7 @@ static void toggleFullscreen(ViewerState &v) {
 
 
 // ============================================================================
-// #1826: 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
+// 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
 //
 // 键盘路径(processKeyboard扫描)与编程路径(debug-server /lua /rpc ui域、
 // --lua脚本经fcc.action触发)共用同一分发链 dispatchUIAction, 保证远程调用
@@ -1007,7 +1007,7 @@ static void toggleFullscreen(ViewerState &v) {
 static std::mutex s_uiActionMtx;
 static std::deque<std::string> s_uiActionQueue;   // 待主线程执行的动作名
 
-// #1951: 3D查看器 WASD 游戏式移动 — 按键vk → 移动方向(0前1后2右3左)。
+// 3D查看器 WASD 游戏式移动 — 按键vk → 移动方向(0前1后2右3左)。
 // dispatch 按下时置位, processKeyboard 每帧检测 keyup 后清除并停移动。
 static std::map<int, int> s_fbxMoveKeys;
 
@@ -1019,7 +1019,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
                              int glfwKey, bool particlePanelOpen,
                              bool &popupClosedThisKey,
                              std::string &deferredNav) {
-      // #7815: 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
+      // 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
       // 相关action统一禁用(菜单已同步隐藏)
 #ifdef FCC_USE_DX11
       if (g_fastRenderMode &&
@@ -1028,7 +1028,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
            action == "toggle_particle_panel" ||
            action == "edit_curve_physics" ||
            action == "open_image_physics")) {
-        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        return;   // 单动作粒度=函数返回
       }
 #endif
       // close_popup: 关闭弹窗（粒子面板），优先于exit处理
@@ -1037,35 +1037,35 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           particles::g_particleUI->toggleUI();
           popupClosedThisKey = true;
         }
-        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        return;   // 单动作粒度=函数返回
       }
       // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
       if (action == "exit") {
         // 编辑器激活时: exit键改为退出编辑器(带保存提示), 不退出程序
         if (editor::isEditorActive()) {
           editor::requestExitEditor();
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         }
         if (popupClosedThisKey)
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         // 插件全屏UI（如预览条）打开时：仅 Esc 先关 UI 不退出（同键有 explorer_close）。
         // Q 等其它 exit 绑定仍应直接退出程序。
         if (v.pluginFullscreenUI && glfwKey == GLFW_KEY_ESCAPE) {
           popupClosedThisKey = true;
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         }
         if (!g_noExit) {
           dbgPrint("[退出] keybind触发退出\n");
           v.shouldExit = true;
         }
-        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        return;   // 单动作粒度=函数返回
       }
       // Plugin-registered actions: dispatch to plugin callback
       // Skip when ImGui has text input focus (e.g. search box) to avoid conflicts
       if (keybinds().isPluginAction(action)) {
         if (!ImGui::GetIO().WantTextInput)
           keybinds().executePluginAction(action);
-        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        return;   // 单动作粒度=函数返回
       }
       // 编辑器模式: 跳过看图模式全局快捷键(与编辑器工具切换键冲突)
       // 编辑器专用action在下面单独处理
@@ -1076,23 +1076,23 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             action == "toggle_cloth" || action == "toggle_particle_panel" ||
             action == "edit_curve_physics" || action == "open_image_physics" ||
             action == "close_popup" || action == "exit")
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
       }
       if (action == "next_image" || action == "prev_image" ||
           action == "first_image" || action == "last_image" ||
           action == "page_up_image" || action == "page_down_image") {
         // 编辑器模式：暂停按键切图
         if (editor::isEditorActive())
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         deferredNav = action; // 延迟到循环结束后执行
-        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        return;   // 单动作粒度=函数返回
       }
       if (action == "toggle_pause") {
-        // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
+        // fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
         if (imageOpsToggleFcpAudioPause()) {
           // 已处理
         } else if (imageOpsToggleAnimPause()) {
-          // #7422: 内置动画(GIF/WebP/ANI) 已处理
+          // 内置动画(GIF/WebP/ANI) 已处理
         } else if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
           media::togglePause();
       } else if (action == "screenshot") {
@@ -1140,10 +1140,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "toggle_overlay") {
         toggleOverlayWithResident();
       } else if (action == "toggle_flip_h") {
-        // #2038: 左右翻转 — 键鼠可绑定/远程action可触发(菜单共用入口)
+        // 左右翻转 — 键鼠可绑定/远程action可触发(菜单共用入口)
         toggleFlipH();
       } else if (action == "toggle_wind") {
-        // 3D查看器: W键默认绑定fbx_zoom_in, 禁用微风切换(风主#1951)
+        // 3D查看器: W键默认绑定fbx_zoom_in, 禁用微风切换
         if (v.fbxPlayer.isLoaded()) return;
         bool enabled = toggleWind();
         g_config.windEnabled = enabled; // 同步到config以持久化
@@ -1153,11 +1153,11 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_particle_panel") {
-        // #1818: 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
+        // 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
         // (与视频NV-DX抢设备, pumpParticleAsync直接return), 面板无意义;
         // 与右键菜单一致(菜单本就只在非视频显示特效编辑项)
         if (v.isVideo || v.isAnimatedGif) {
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         }
         if (particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
@@ -1170,7 +1170,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         bool on = togglePerfPanel();
         // 面板开关不弹toast
       } else if (action == "force_hot_reload") {
-        // #1958(风主): Ctrl+L 强制扫描 shader/lua/extensions/fpk, 变更+
+        // Ctrl+L 强制扫描 shader/lua/extensions/fpk, 变更+
         // 新增文件立即热重载(watcher线程≤150ms拾取, 绕过常规节流/静默窗)
         hotreload::requestForceScan();
       } else if (action == "toggle_cloth") {
@@ -1199,20 +1199,20 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
         }
       } else if (action == "open_image_physics") {
-        // 开关全图物理参数窗口 (#8089: 非线框编辑模式也有效, 与右键菜单一致)
+        // 开关全图物理参数窗口 (非线框编辑模式也有效, 与右键菜单一致)
         if (isPhysicsParamsOpen())
           closePhysicsParams();
         else
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
         // 删除全部线框已移至右键菜单, 禁止按键触发
-        return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+        return;   // 单动作粒度=函数返回
       } else if (action == "delete_ctrl_point") {
         // 删除悬停的控制点(锚点), 默认D键(键鼠设置可自定义)
         if (editor::isEditorActive()) {
           // 编辑器模式: 统一入口(含toast+历史快照)
           editor::editorDeleteHoverCtrlPoint();
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         }
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
@@ -1227,7 +1227,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         if (editor::isEditorActive()) {
           // 编辑器模式: 统一入口(含toast+历史快照)
           editor::editorDuplicateHoverCtrlPoint();
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         }
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
@@ -1239,7 +1239,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         }
       } else if (action == "auto_fit_contour") {
         // 自动匹配轮廓(悬浮控制点打开参数调节窗口), 默认Shift+A(可自定义)
-        // 仅悬浮在控制点上时有效(#8089)
+        // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
           if (openAutoFitContourWindow(g_overlay.hoverCurveIdx) != 1)
@@ -1247,7 +1247,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         }
       } else if (action == "merge_overlapping_curves") {
         // 线框合并(同类型重叠线框并集为单条), 默认H键(可自定义)
-        // 仅悬浮在控制点上时有效(#8089)
+        // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
           int merged = curveMergeOverlapping(g_overlay.currentCurves(),
@@ -1265,7 +1265,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         }
       } else if (action == "dedup_overlapping_curves") {
         // 线框去重(其余线框裁掉与悬浮线框的重叠), 默认X键(可自定义)
-        // 仅悬浮在控制点上时有效(#8089)
+        // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
           int deduped = curveDedupOverlapping(g_overlay.currentCurves(),
@@ -1323,9 +1323,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           }
         }
       } else if (action == "resident_mode") {
-        // 3D查看器: W/S键默认绑定fbx缩放移动, 禁用速退切换(风主#1951)
+        // 3D查看器: W/S键默认绑定fbx缩放移动, 禁用速退切换
         if (v.fbxPlayer.isLoaded()) return;
-        // #9282: X键与线框去重共用 — 悬停控制点时(去重/合并热键上下文)让位,
+        // X键与线框去重共用 — 悬停控制点时(去重/合并热键上下文)让位,
         // 避免同键双动作(去重+误切速退)
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0)
@@ -1364,7 +1364,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           ImVec2 mouseNorm = screenToNormalized(
               ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx, cy, dispW,
               dispH, (float)v.rotation,
-              v.flipHRendered() && !editor::isEditorActive());  // #2038
+              v.flipHRendered() && !editor::isEditorActive());
           if (g_overlay.pasteCurves(mouseNorm)) {
             int n = (int)g_overlay.clipboard.size();
             char msg[64];
@@ -1446,10 +1446,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
                  action == "editor_tool_hand") {
         // 编辑器工具切换
         if (!editor::isEditorActive()) return; 
-        // #8089: H键与线框合并共享(悬浮控制点时H=合并优先), 此时跳过切工具
+        // H键与线框合并共享(悬浮控制点时H=合并优先), 此时跳过切工具
         if (action == "editor_tool_hand" && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0)
-          return;   // #1826: 原for循环continue(单动作粒度=函数返回)
+          return;   // 单动作粒度=函数返回
         auto& ec = editor::editorCtx();
         // 工具切换时重置拖拽状态, 防止上个工具的残留状态干扰新工具
         editor::editorResetInteractionState();
@@ -1479,7 +1479,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         applyZoomFactor(1.0f / step);
       } else if (action == "fbx_zoom_in" || action == "fbx_zoom_out" ||
                  action == "fbx_pan_left" || action == "fbx_pan_right") {
-        // 3D查看器 WASD 游戏式移动(#1951): 按下置持续移动标志(update每帧按dt
+        // 3D查看器 WASD 游戏式移动: 按下置持续移动标志(update每帧按dt
         // 推进), 抬起由下方 keyup 清理循环检测 inputKeyDown 归零后停止。
         if (v.fbxPlayer.isLoaded()) {
           const int dir = action == "fbx_zoom_in"   ? 0
@@ -1491,7 +1491,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           v.needsUpdate = true;
         }
       } else if (action == "original_size") {
-        // #1879: 原始尺寸显示(100%缩放), 默认O键(键鼠设置可自定义);
+        // 原始尺寸显示(100%缩放), 默认O键(键鼠设置可自定义);
         // 与右键菜单"图片显示"子菜单共用入口; 编辑器模式忽略(displayMode为看图概念)
         if (editor::isEditorActive()) return;
         showOriginalSize();
@@ -1696,7 +1696,7 @@ bool executeUIActionNow(const std::string &action) {
 
 static void processKeyboard(double curTime) {
   auto &v = g_viewer;
-  // #1826: 编程式UI动作队列消费 — 必须在全部键盘门卫(设置窗口/驻留/失焦/
+  // 编程式UI动作队列消费 — 必须在全部键盘门卫(设置窗口/驻留/失焦/
   // 壁纸模式提前return)之前, 保证任意UI状态下远程动作可达
   pumpUIActions();
   inputEnsureVkMap();
@@ -1871,7 +1871,7 @@ static void processKeyboard(double curTime) {
     if (!pressed)
       continue; // 只处理边缘触发
 
-    // #9097(风主): 热重载报错窗口激活时(焦点=本窗/子窗/右键菜单), Ctrl+C/
+    // 热重载报错窗口激活时(焦点=本窗/子窗/右键菜单), Ctrl+C/
     // Ctrl+A 不透传到全局keybind(copy_curve复制文件/曲线、editor_select_all
     // 等泄漏且覆盖剪贴板), 由报错窗口实际执行复制/全选报错文本。
     // WantTextInput守卫不覆盖ReadOnly文本框(仅IME置位), 故须在此显式拦截。
@@ -1885,7 +1885,7 @@ static void processKeyboard(double curTime) {
     }
 
     dbgPrint("[kbd-probe] edge glfw=%d vk=%X mods=%d wantText=%d\n", glfwKey,
-             vk, mods, (int)ImGui::GetIO().WantTextInput); // #1818临时探针
+             vk, mods, (int)ImGui::GetIO().WantTextInput); // 临时探针
 
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
     // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
@@ -1907,7 +1907,7 @@ static void processKeyboard(double curTime) {
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
-    dbgPrint("[kbd-probe] acts glfw=%d n=%d", glfwKey, (int)actions.size()); // #1818临时探针
+    dbgPrint("[kbd-probe] acts glfw=%d n=%d", glfwKey, (int)actions.size()); // 临时探针
     for (auto &a : actions)
       dbgPrint(" '%s'", a.c_str());
     dbgPrint("\n");
@@ -1927,7 +1927,7 @@ static void processKeyboard(double curTime) {
   }
 
   // ========================================================================
-  // #1951: 3D查看器 WASD 持续移动的 keyup 检测（游戏模式: 抬起停止移动）。
+  // 3D查看器 WASD 持续移动的 keyup 检测（游戏模式: 抬起停止移动）。
   // 按下由上方 edge dispatch 置 s_fbxMoveKeys, 此处每帧扫描已按住的键,
   // 松开(也可在窗口失焦等丢事件场景兜底)即停 FbxPlayer 持续移动。
   // ========================================================================
@@ -1962,7 +1962,7 @@ static void processKeyboard(double curTime) {
              action == "rotate_cw_1";
       // 注意: 插件动作(toggle类)默认不可repeat — 避免Enter键疯狂抖动
       // first/last 到端即止，不参与长按重复
-      // (#1951: fbx_* 游戏式移动不走离散步进repeat — dispatch置标志后由
+      // (fbx_* 游戏式移动不走离散步进repeat — dispatch置标志后由
       //  FbxPlayer::update 每帧按dt连续推进, 下方 keyup 清理循环负责停止)
     };
 
@@ -2246,7 +2246,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
     float dispH = v.baseH * v.scale;
     float cx = v.screenW * 0.5f + v.offsetX;
     float cy = v.screenH * 0.5f + v.offsetY;
-    // #2038: 看图模式线框随图像镜像; 编辑器画布不镜像 → 不翻转
+    // 看图模式线框随图像镜像; 编辑器画布不镜像 → 不翻转
     const bool flipH = v.flipHRendered() && !editor::isEditorActive();
 
     float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
@@ -2287,7 +2287,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
       // 精度值越小→控制点越多, 值越大→控制点越少
       // 映射: numAnchors = 16 / precision, 范围 [4, 24]
       int numAnchors = g_config.bezierControlPoints;
-      // #8262 (风主指令): 复杂曲线(拐点>3)精确拟合的渲染偏差目标(像素) —
+      // 复杂曲线(拐点>3)精确拟合的渲染偏差目标(像素) —
       // 编辑器=曲线精度滑条值(0.1~3.0px), 非编辑器=2px 精确匹配默认
       float freehandPrecisionPx = kFreehandPrecisionDefault;
       if (editor::isEditorActive()) {
@@ -2298,7 +2298,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
       }
       // 自由手绘曲线: 编辑器低精度时简单曲线也要精确匹配实际画线轨迹,
       // 锚点上限放宽到轨迹点数; 复杂曲线(拐点>3)在 addCurveFromFreehand
-      // 内部走精确拟合分支(不限控制点数, ≤256, #8262), 不受此数约束
+      // 内部走精确拟合分支(不限控制点数, ≤256), 不受此数约束
       int freehandAnchors = numAnchors;
       if (editor::isEditorActive()) {
         float prec = editor::editorCtx().curve.precision;
@@ -2345,7 +2345,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
           }
         }
       } else {
-        // #8262: 传入显示尺寸+精度目标 — 复杂曲线(拐点>3)自动切换精确拟合
+        // 传入显示尺寸+精度目标 — 复杂曲线(拐点>3)自动切换精确拟合
         if (g_overlay.addCurveFromFreehand(normPoints, freehandAnchors,
                                            dispW, dispH, freehandPrecisionPx))
           v.showToast(_("已添加曲线"));
@@ -2422,15 +2422,15 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   v.lastMouseX = newMouseX;
   v.lastMouseY = newMouseY;
 
-  // #1781: 图片右上角最小化/关闭按钮 — 鼠标进入触发区时唤醒渲染（淡入）。
+  // 图片右上角最小化/关闭按钮 — 鼠标进入触发区时唤醒渲染（淡入）。
   // 必须放在输入路径：主循环脏标志跳过渲染时 updateViewerFrameLogic 不执行，
   // 悬浮检测若只在渲染帧做，静止画面下按钮永远无法出现。
   // 悬停期间持续置 needsUpdate（悬停高亮/按下反馈实时刷新）。
   if (imgCornerHovered())
     v.needsUpdate = true;
 
-  // #1856(风主): 信息栏隐藏时鼠标贴近屏幕顶部边缘 → 唤醒渲染以触发显示。
-  // 同#1781原因：静止休眠画面 updateViewerFrameLogic 不执行，若只在渲染帧
+  // 信息栏隐藏时鼠标贴近屏幕顶部边缘 → 唤醒渲染以触发显示。
+  // 同上原因：静止休眠画面 updateViewerFrameLogic 不执行，若只在渲染帧
   // 检测贴顶，信息栏永远无法弹出。仅信息栏可显示的场景唤醒（桌面壁纸模式
   // 不显示信息栏），且窗口可交互（mouseOnOurWindow 含顶部触发条命中）时
   // 才唤醒，被其他窗口遮挡时不弹。信息栏已显示时由 needsRefresh 保持渲染。
@@ -2460,7 +2460,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   bool particlePanelOpen =
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
 
-  // #1682: 粒子面板"固定发射位置"十字星图标拖拽中 —
+  // 粒子面板"固定发射位置"十字星图标拖拽中 —
   // 实时更新发射位置(双向同步面板滑条+emitter), 按住期间抑制其他左键逻辑
   // (置于所有早退路径之前, 保证拖拽更新/释放沿任何路径都执行)
   if (particles::g_particleUI && particles::g_particleUI->isEmitIconDragging()) {
@@ -2517,7 +2517,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         int ci = -1, ai = -1;
         if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
                               g_config.bezierHandleRadius, ci, ai,
-                              v.flipHRendered() && !editor::isEditorActive())) {  // #2038
+                              v.flipHRendered() && !editor::isEditorActive())) {
           g_overlay.hoverCurveIdx = ci;
           g_overlay.hoverAnchorIdx = ai;
         } else {
@@ -2576,8 +2576,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       return;
     }
   }
-  // #9078(风主): 热重载报错窗口 — 仅鼠标在窗口矩形内时抑制图片交互
-  // (文本框选/按钮/标题栏拖拽, 右键不触发图片右键菜单=#8986原诉求保留),
+  // 热重载报错窗口 — 仅鼠标在窗口矩形内时抑制图片交互
+  // (文本框选/按钮/标题栏拖拽, 右键不触发图片右键菜单),
   // 窗口打开不再整体拦截: 窗口外的图片仍可正常拖拽/缩放/切图。
   if (hotreload::isPointOnWindow((float)cursorPos.x, (float)cursorPos.y)) {
     bool lmbDownErr = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -2595,15 +2595,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   bool ctrlDown = inputKeyDown(VK_CONTROL);
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方
-  // #7422: fcp动画音频/所有内置动画(GIF/WebP/ANI/FCP)上下文同样适用
+  // fcp动画音频/所有内置动画(GIF/WebP/ANI/FCP)上下文同样适用
   bool isVideoMedia = (v.isVideo || v.isAnimatedGif || v.isMusic) ||
                       v.fcpAudioActive ||
                       (v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated()) ||
                       (v.gifPlayer.isLoaded() && v.gifPlayer.isAnimated()) ||
                       (v.webpPlayer.isLoaded() && v.webpPlayer.isAnimated()) ||
                       (v.cursorPlayer.isLoaded() && v.cursorPlayer.isAnimated()) ||
-                      // #1833: FBX 骨骼动画同有播放控制面板 — 速退模式下鼠标
-                      // 移到面板上不算"离开图片", 不触发退出（与 #7422 内置动画同款豁免）
+                      // FBX 骨骼动画同有播放控制面板 — 速退模式下鼠标
+                      // 移到面板上不算"离开图片", 不触发退出（与内置动画同款豁免）
                       (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated());
   bool mouseInPanel = false;
   if (isVideoMedia && v.dimsLoaded && v.baseW > 0) {
@@ -2634,7 +2634,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
               !editor::isEditorActive() &&
-              !v.imageHidden) { // #1857: 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
+              !v.imageHidden) { // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
@@ -2650,10 +2650,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     return;
   }
 
-  // #1857: 图片隐藏模式 — 点击信息栏(kInfoBarH=32px条)恢复显示图片与阴影。
+  // 图片隐藏模式 — 点击信息栏(kInfoBarH=32px条)恢复显示图片与阴影。
   // 按下→释放均在信息栏内判定（与按钮一致的防误触模式）；
   // 不 return：信息栏各按钮(关闭/最小化/导航/开关)仍按原逻辑处理。
-  // #1881: "隐藏"开关矩形内的点击由开关自身处理(切换而非单向恢复)，
+  // "隐藏"开关矩形内的点击由开关自身处理(切换而非单向恢复)，
   // 排除整体恢复 — 防止恢复与开关toggle在同一帧互相抵消。
   if (v.imageHidden && cursorPos.y >= 0 &&
       cursorPos.y <= (long)kInfoBarH && cursorPos.x >= 0 &&
@@ -2725,7 +2725,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  // #1781: 图片区域右上角"最小化/关闭"按钮（鼠标悬浮显示）：点击拦截
+  // 图片区域右上角"最小化/关闭"按钮（鼠标悬浮显示）：点击拦截
   // 与信息栏按钮同样的按下→释放同区域判定；矩形仅按钮实际显示时有效
   // （g_imgCornerXxxBtn.valid 由 renderFrame 按 s_imgCornerAlpha 更新）
   {
@@ -2754,7 +2754,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.shouldExit = true;
         }
         if (s_lmbPressedOnImgMinBtn && onMinBtn) {
-          // #1857: 图片右上角最小化按钮 → 隐藏图片与图片阴影（不最小化窗口）。
+          // 图片右上角最小化按钮 → 隐藏图片与图片阴影（不最小化窗口）。
           // 全屏粒子在独立 overlay 窗口继续显示；点击任务栏 fcc 图标或信息栏恢复。
           dbgPrint("[#1857] 图片右上角最小化按钮被点击 → 隐藏图片与阴影\n");
           v.imageHidden = true;
@@ -2790,12 +2790,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     };
 
     bool onWheelMode = checkClickRect(g_infoBarWheelModeBtn);
-    bool onHide = checkClickRect(g_infoBarHideBtn); // #1881 隐藏开关
+    bool onHide = checkClickRect(g_infoBarHideBtn); // 隐藏开关
     bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
-    bool onFx = checkClickRect(g_infoBarFxBtn); // #7822 特效级别开关
-    // #1782: 导航三按钮（文件名左侧：左切换/播放暂停/右切换）
+    bool onFx = checkClickRect(g_infoBarFxBtn); // 特效级别开关
+    // 导航三按钮（文件名左侧：左切换/播放暂停/右切换）
     bool onNavPrev = checkClickRect(g_infoBarPrevBtn);
     bool onNavPlay = checkClickRect(g_infoBarPlayBtn);
     bool onNavNext = checkClickRect(g_infoBarNextBtn);
@@ -2804,12 +2804,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         onNavPrev || onNavPlay || onNavNext) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
-      static bool s_pressedOnHide = false;   // #1881 隐藏开关
+      static bool s_pressedOnHide = false;   // 隐藏开关
       static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
       static bool s_pressedOnFps = false;
       static bool s_pressedOnFx = false;
-      static bool s_pressedOnNavPrev = false; // #1782 导航按钮
+      static bool s_pressedOnNavPrev = false; // 导航按钮
       static bool s_pressedOnNavPlay = false;
       static bool s_pressedOnNavNext = false;
 
@@ -2837,7 +2837,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.showInfoBar();
         }
         if (s_pressedOnHide && onHide) {
-          // #1881: 隐藏开关 — 切换图片隐藏状态(#1857语义: 图片与阴影隐藏,
+          // 隐藏开关 — 切换图片隐藏状态(图片与阴影隐藏,
           // 信息栏保持可见作恢复入口)。本图“设置”覆盖(settingsActive)存在时
           // 同步写回覆盖并持久化(与图片参数窗口勾选框同源); 否则仅切换运行态。
           bool to = !v.imageHidden;
@@ -2850,14 +2850,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.needsUpdate = true;
           v.showInfoBar();
           if (to) {
-            // #1881: 隐藏期间设置类窗口不渲染(#1857) → 随隐藏关闭, 防自动恢复抵消
+            // 隐藏期间设置类窗口不渲染 → 随隐藏关闭, 防自动恢复抵消
             closeSettingsClassWindowsOnHide();
             v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
           }
         }
         if (s_pressedOnTopMost && onTopMost) {
-          // 顶置开关：切换并立即应用到窗口 + 持久化 (#1623)
-          // #1881: 本图“设置”覆盖(settingsActive)存在时改写per-image覆盖,
+          // 顶置开关：切换并立即应用到窗口 + 持久化
+          // 本图“设置”覆盖(settingsActive)存在时改写per-image覆盖,
           // 否则切换全局 — 开关显示与控制的都是当前有效状态(见renderer)。
           {
             auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
@@ -2905,19 +2905,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.needsUpdate = true;
         }
         if (s_pressedOnFx && onFx) {
-          // #1718: 无GPU(快速渲染模式)下特效被更底层旁路, 级别切换无实际
+          // 无GPU(快速渲染模式)下特效被更底层旁路, 级别切换无实际
           // 效果且与信息栏"特效:无"显示矛盾 — 提示后不切换(不污染配置)
           if (aq::fastRenderBypass()) {
             v.showToast(_("无GPU: 特效不可用"));
             v.showInfoBar();
           } else {
-            // #7822: 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
+            // 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
             int newFx = (aq::mode() + 1) % 5;
             aq::setMode(newFx);
             g_config.fxQuality = newFx;
             settingsSave();
-            // #1880(风主#8681): 去掉static缓存 — static数组仅首次初始化, 语言
-            // 切换后toast仍是启动时语言; 每次调用即查表(与上方modeName同模式)
+            // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
+            // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
             const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
                                        _("特效:中"), _("特效:高"),
                                        _("特效:自动")};
@@ -2926,7 +2926,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             v.needsUpdate = true;
           }
         }
-        // #1782: 导航三按钮 — 左切换/右切换=切图；播放/暂停=媒体控制(同空格键)或幻灯片开关
+        // 导航三按钮 — 左切换/右切换=切图；播放/暂停=媒体控制(同空格键)或幻灯片开关
         if (s_pressedOnNavPrev && onNavPrev) {
           showImageSkipSmall(-1);
           v.showInfoBar();
@@ -3032,7 +3032,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
   static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
   static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
-  // #1813: FBX 模型右键拖拽旋转（orbit 相机）状态
+  // FBX 模型右键拖拽旋转（orbit 相机）状态
   static bool s_rmbOrbitFbx = false;
   static bool s_rmbOrbitFbxMoved = false;
   static float s_rmbOrbitLastX = 0, s_rmbOrbitLastY = 0;
@@ -3072,7 +3072,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  // #1863: VR立体模式(equirect180/360, mode>=3)右键拖拽=球面视角旋转, 快速单击
+  // VR立体模式(equirect180/360, mode>=3)右键拖拽=球面视角旋转, 快速单击
   // 仍弹右键菜单。仿 FBX orbit 模式接管主链。视角是渲染端 GPU shader 的透视相机
   // uniform(setVrViewParams), 每帧应用零成本 → 无需节流, 丝滑无畸变。
   static bool s_rmbVrPan = false;
@@ -3107,14 +3107,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         constexpr float kDegPerPx = 0.16f;
         v.vrYaw += dx * kDegPerPx;
         v.vrPitch -= dy * kDegPerPx;
-        // VR180(mode3/4): 源经度仅±90°, 且实测拼接黑边弧形区约从±85°开始
+        // VR180(mode3/4): 源经度仅±90°, 拼接黑边弧形区约从±85°开始
         // (非90°硬边界), 视窗超出即露黑区; 主体越接近视窗边缘 rectilinear
         // 拉伸越重(1/cos²) → yaw 按FOV动态钳制在源内容内, 余量7°避开黑边弧:
         // e.g. FOV130° → yaw≤±18°, 主体相对视窗偏角≤18° → 拉伸≤1.11倍(几乎无感)。
         // pitch: 两重约束 —
         //   a) 极区(|lat|>75°)为源强拉伸区+黑边(天顶/天底整行像素展开);
         //   b) pitch 倾斜时视窗"斜角"经度会向±90°收敛(数值: FOV110/pitch34
-        //      时角点 lon_final=88° → 四角黑弧, 风主实测"上下两端畸变严重"),
+        //      时角点 lon_final=88° → 四角黑弧, 上下两端畸变严重),
         //      要求角点 lon_f ≤ 82°: tan82·(C·cos p − S·sin p) ≥ X,
         //      C=cos hHalf·cos vHalf, S=sin vHalf, X=sin hHalf·cos vHalf
         //      → p ≤ acos(X/R) − φ,  R=√(C²+S²), φ=atan2(S,C)。
@@ -3164,7 +3164,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cy = v.screenH * 0.5f + v.offsetY;
     return screenToNormalized(ImVec2((float)cp.x, (float)cp.y), cx, cy, dispW,
                               dispH, (float)v.rotation,
-                              v.flipHRendered() && !editor::isEditorActive());  // #2038
+                              v.flipHRendered() && !editor::isEditorActive());
   };
 
   if (rmbDown && !s_rmbWasDown) {
@@ -3188,7 +3188,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (findNearestAnchor((float)cursorPos.x, (float)cursorPos.y, cx_cp,
                             cy_cp, dispW_cp, dispH_cp, (float)v.rotation,
                             g_config.bezierHandleRadius, ci_cp, ai_cp,
-                            v.flipHRendered() && !editor::isEditorActive())) {  // #2038
+                            v.flipHRendered() && !editor::isEditorActive())) {
         s_rmbOnControlPoint = true;
         s_rmbControlPointCurveIdx = ci_cp;
         s_rmbControlPointAnchorIdx = ai_cp;
@@ -3197,7 +3197,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
     // 右键拖拽质点: 通过keybind检查（默认右键 → rmb_drag_particle）
     // 仅线框隐藏时生效(线框可见时用于绘制曲线)
-    // #1813: FBX 模式下右键已被拖拽旋转接管, 不进入柔体拖拽
+    // FBX 模式下右键已被拖拽旋转接管, 不进入柔体拖拽
     if (!g_overlay.visible && v.dimsLoaded && g_softbody.active &&
         !s_rmbOrbitFbx &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
@@ -3223,7 +3223,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
     // 线框可见时同时可以绘制曲线 (但右键在控制点上时不绘制)
-    // #1813: FBX 模式右键=旋转模型, 不启动曲线绘制
+    // FBX 模式右键=旋转模型, 不启动曲线绘制
     if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
         !s_rmbOrbitFbx &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
@@ -3234,7 +3234,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 按住期间: 检测是否开始拖动, 取消绘制/布料拖拽
     float moveDist = std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-    // #1813: FBX 模式长按无意义(线框覆盖切换对3D模型无意义)且易误触 —
+    // FBX 模式长按无意义(线框覆盖切换对3D模型无意义)且易误触 —
     // 按住右键旋转期间不标记长按
     if (moveDist > g_config.dragThreshold) {
       // 已开始拖动, 取消可能的长按
@@ -3511,7 +3511,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 
   if (lmbDown && !v.lmbWasDown) {
-    // #1682/#7949: 粒子面板"固定发射位置"十字星图标 — 优先于图片拖拽/锚点拖拽
+    // 粒子面板"固定发射位置"十字星图标 — 优先于图片拖拽/锚点拖拽
     // (图标可能被面板遮挡 → 粒子面板矩形内的点击交给ImGui控件)
     if (particlePanelOpen && particles::g_particleUI) {
       bool overPanel = false;
@@ -3525,7 +3525,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         int hitSlot = particles::g_particleUI->emitIconHitAll(
             (float)cursorPos.x, (float)cursorPos.y);
         if (hitSlot >= 0) {
-          // #7949: 点击非当前slot的图标 → 自动切换到对应slot再开始拖拽
+          // 点击非当前slot的图标 → 自动切换到对应slot再开始拖拽
           particles::g_particleUI->emitIconBeginDrag(hitSlot);
           v.lmbWasDown = true;
           return;
@@ -3549,7 +3549,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai,
-                            v.flipHRendered() && !editor::isEditorActive())) {  // #2038
+                            v.flipHRendered() && !editor::isEditorActive())) {
         // 编辑器模式: 仅选中图层的曲线可直接拖拽, 未选中需Ctrl
         bool canDrag = true;
         if (editor::isEditorActive()) {
@@ -3582,7 +3582,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         g_overlay.dragCurveLastNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                                cx, cy, dispW, dispH, (float)v.rotation,
-                               v.flipHRendered() && !editor::isEditorActive());  // #2038
+                               v.flipHRendered() && !editor::isEditorActive());
         v.needsUpdate = true;
         startedAnchorDrag = true;
         } // end if(canDrag)
@@ -3607,8 +3607,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  // (已移除) 左键长按切换速退模式 — 风主#9281指令禁用(误触发频繁);
-  // 速退切换保留快捷键(resident_mode, 默认X)与信息栏"速退"按钮两个入口。
+  // 左键长按不切换速退模式(易误触发); 速退入口仅快捷键(resident_mode,
+  // 默认X)与信息栏"速退"按钮两个。
 
   // 拖拽时更新控制点位置
   if ((g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) && lmbDown &&
@@ -3620,7 +3620,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     ImVec2 npos =
         screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
                            cy, dispW, dispH, (float)v.rotation,
-                           v.flipHRendered() && !editor::isEditorActive());  // #2038
+                           v.flipHRendered() && !editor::isEditorActive());
     auto &curves = g_overlay.currentCurves();
     if (s_dragCurveIdx < (int)curves.size()) {
       if (g_overlay.isDraggingCurve) {
@@ -3634,7 +3634,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       } else {
         if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size()) {
           // 旧式4角矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)
-          // #1708: 16点直角贝塞尔矩形(size==16)走通用锚点拖拽(逐点自由编辑)
+          // 16点直角贝塞尔矩形(size==16)走通用锚点拖拽(逐点自由编辑)
           if (curves[s_dragCurveIdx].isRect &&
               curves[s_dragCurveIdx].anchors.size() == 4) {
             auto &anchors = curves[s_dragCurveIdx].anchors;
@@ -3689,7 +3689,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       int prevAi = g_overlay.hoverAnchorIdx;
       if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai,
-                            v.flipHRendered() && !editor::isEditorActive())) {  // #2038
+                            v.flipHRendered() && !editor::isEditorActive())) {
         g_overlay.hoverCurveIdx = ci;
         g_overlay.hoverAnchorIdx = ai;
       } else {

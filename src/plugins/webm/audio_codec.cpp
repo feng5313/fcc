@@ -1,5 +1,5 @@
 // ============================================================================
-// audio_codec.cpp — 音频解码/编码实现 (#1567)
+// audio_codec.cpp — 音频解码/编码实现
 //
 // decodeAudioToStereo48k: Media Foundation SourceReader (内存 ByteStream →
 //   48kHz 立体声 16bit PCM); 与 firework_sfx.cpp 同模式但零临时文件
@@ -425,7 +425,7 @@ std::vector<uint8_t> buildOpusHead(uint16_t preSkip) {
 }
 
 // ============================================================================
-// #7490: WebM 音轨时间轴混音器 — 循环动画('*'文件级音频) / 截断音轨(默认)
+// WebM 音轨时间轴混音器 — 循环动画('*'文件级音频) / 截断音轨(默认)
 // ============================================================================
 bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
                          std::vector<std::vector<uint8_t>>& outPackets,
@@ -479,7 +479,7 @@ bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
         return (double)(c.pcm->size() / kCh) / kSR;
     };
 
-    // ---- 时长规则 (#7490) ----
+    // ---- 时长规则 ----
     bool anyLoop = false;
     for (auto* t : live)
         if (t->loopDefining) { anyLoop = true; break; }

@@ -8,7 +8,7 @@
 
 #include "dx11_context.h"
 #include "log.h"
-#include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "shader_manager.h"  // shader 外部化+热重载
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -33,16 +33,16 @@ Backend* g_backend = nullptr;
 // HLSL 着色器源码
 // 顶点着色器: 支持从compute shader输出缓冲读取变形位置
 // 当g_DeformEnabled=1时, 使用StructuredBuffer中的位置替换原始位置
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/vs.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/vs.hlsl (shaderMgr 加载+热重载)
 static const char* kVS() { return shaderMgr::getSource("hlsl/render/vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/ps.hlsl (shaderMgr 加载+热重载)
 static const char* kPS() { return shaderMgr::getSource("hlsl/render/ps.hlsl", "render"); }
 // DX11 纹理池
 struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false; };
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
 uint32_t g_nextTexId = 1;
 
-// ── #7702: 延迟纹理销毁(帧内安全) ──
+// ── 延迟纹理销毁(帧内安全) ──
 // ImGui draw data 本帧录制后引用SRV裸指针; 在ImGui frame内(UI回调/插件render)
 // 销毁纹理时, Present前驱动仍会解引用这些SRV → NVIDIA驱动AV(nvwgf2umx 0x300fba)。
 // 方案: destroyTexture将对象移入retire队列, 下一帧beginFrame(上一帧已Present
@@ -57,24 +57,24 @@ void dx11FlushRetiredTextures() {
 }
 
 // Krita-style dab brush shaders
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/brush_vs.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/brush_vs.hlsl (shaderMgr 加载+热重载)
 static const char* kBrushVSSrc() { return shaderMgr::getSource("hlsl/render/brush_vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/brush_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/brush_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kBrushPSSrc() { return shaderMgr::getSource("hlsl/render/brush_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 调光调色/滤镜 Shaders
 // ============================================================================
 
 // 全屏quad顶点着色器: 4顶点覆盖整个NDC空间
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/adjust_vs.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/adjust_vs.hlsl (shaderMgr 加载+热重载)
 static const char* kAdjustVSSrc() { return shaderMgr::getSource("hlsl/render/adjust_vs.hlsl", "render"); }
 // 调光调色像素着色器: HDR/亮度对比度/HSL/色阶/色彩平衡/锐化/噪点/暗角
 // 所有操作按顺序应用，单pass完成 (模糊除外)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/adjust_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/adjust_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kAdjustPSSrc() { return shaderMgr::getSource("hlsl/render/adjust_ps.hlsl", "render"); }
 // Separable高斯模糊像素着色器
 // direction: 0=水平, 1=垂直; radius通过cbuffer传入
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/blur_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/blur_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kBlurPSSrc() { return shaderMgr::getSource("hlsl/render/blur_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 美颜 Shaders
@@ -83,18 +83,18 @@ static const char* kBlurPSSrc() { return shaderMgr::getSource("hlsl/render/blur_
 // 美颜 bilateral 磨皮: 边缘保持平滑 (单pass, 5x5邻域)
 // 不同于高斯模糊, bilateral考虑颜色差异: 颜色相近的像素权重高, 颜色差异大的权重低
 // 这样可以平滑皮肤纹理而保留五官边缘
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/beauty_smooth_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/beauty_smooth_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kBeautySmoothPSSrc() { return shaderMgr::getSource("hlsl/render/beauty_smooth_ps.hlsl", "render"); }
 // 美颜调色: 美白/红润/锐化/亮眼 (在磨皮后应用)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/beauty_adjust_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/beauty_adjust_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kBeautyAdjustPSSrc() { return shaderMgr::getSource("hlsl/render/beauty_adjust_ps.hlsl", "render"); }
 // GPU反色光标 shader源码 (在namespace render内, 供DX11Backend和precompile使用)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_vs.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_vs.hlsl (shaderMgr 加载+热重载)
 static const char* kCursorVSSrc() { return shaderMgr::getSource("hlsl/render/cursor_vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kCursorPSSrc() { return shaderMgr::getSource("hlsl/render/cursor_ps.hlsl", "render"); }
 
-// 全屏 alpha-blend 叠加渲染 shader 对象 (#1632: 声明提前, 热重载释放用;
+// 全屏 alpha-blend 叠加渲染 shader 对象 (声明提前, 热重载释放用;
 // 实际创建/绘制在文件后部 dx11DrawTexturedRectMasked)
 static ID3D11VertexShader* s_overlayVS = nullptr;
 static ID3D11VertexShader* s_overlayVSFlip = nullptr;
@@ -154,7 +154,7 @@ public:
         m_meshes.clear();
         for (auto& [id, t] : g_dx11Textures) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
         g_dx11Textures.clear();
-        // #7702: retire队列一并释放(进程关闭路径, 无需隔帧)
+        // retire队列一并释放(进程关闭路径, 无需隔帧)
         for (auto& t : g_texRetireNow) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
         g_texRetireNow.clear();
         for (auto& t : g_texRetirePrev) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
@@ -209,7 +209,7 @@ public:
     void setBlendMode(int mode) override { m_blendMode = mode; }
     int getBlendMode() override { return m_blendMode; }
 
-    // #1863: VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时写入 PS cbuffer
+    // VR 立体重投影参数（equirect 贴球 + 透视相机）, renderMesh 时写入 PS cbuffer
     void setVrViewParams(int projMode, float yawDeg, float pitchDeg,
                          float tanHalfFov, float eyeHalfRad, float winAspect,
                          float outProj) override {
@@ -283,7 +283,7 @@ public:
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) {
-            // #7702: 帧内可能仍被draw data引用 → 延迟到隔帧释放(见dx11FlushRetiredTextures)
+            // 帧内可能仍被draw data引用 → 延迟到隔帧释放(见dx11FlushRetiredTextures)
             g_texRetireNow.push_back(it->second);
             g_dx11Textures.erase(it);
         }
@@ -451,9 +451,9 @@ public:
         struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
-        // #1863: 16 floats = 64B — 前8个为原有参数, 后8个为 VR 立体重投影参数
+        // 16 floats = 64B — 前8个为原有参数, 后8个为 VR 立体重投影参数
         // (projMode 0=关 1=equirect180(VR180) 2=equirect360全景; yaw/pitch 度;
-        // tanHalfFov=tan(输出水平FOV/2); eyeHalfRad=旧鱼眼参数已弃占位;
+        // tanHalfFov=tan(输出水平FOV/2); eyeHalfRad=占位;
         // winAspect=窗口高/宽; outProj 0=透视rectilinear 1=圆柱cylindrical)
         struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY;
                         float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrOutProj,vrPad2; }
@@ -1229,7 +1229,7 @@ public:
 
         // MSAA模式: 先将MSAA RT resolve到backbuffer, 然后切换到非MSAA backbuffer绘制光标
         // 原因: 颗粒随机hash在MSAA下每个子样本结果不同, 导致"半颗粒半圆饼"
-        // #1687: bypass帧(特效全禁)本帧直接渲染在backbuffer, msaaTex是陈旧内容,
+        // bypass帧(特效全禁)本帧直接渲染在backbuffer, msaaTex是陈旧内容,
         // 若在此resolve会用旧帧覆盖本帧 → 必须跳过
         if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !dx11MsaaBypass()) {
             // 解绑RT (resolve前必须解绑)
@@ -1306,11 +1306,11 @@ private:
     float m_checkerScaleX = 64.0f, m_checkerScaleY = 64.0f; // 棋盘格密度(每轴)
     bool m_tileMode = false; // WRAP寻址模式
     bool m_nearestFilter = false; // 最近邻过滤(像素点对点)
-    // #1863: VR 立体重投影参数（setVrViewParams 写入, renderMesh 送上 PS cbuffer）
+    // VR 立体重投影参数（setVrViewParams 写入, renderMesh 送上 PS cbuffer）
     int m_vrProjMode = 0;      // 0=关 1=equirect180(VR180) 2=equirect(360°全景)
     float m_vrYaw = 0.f, m_vrPitch = 0.f;   // 视角(度)
     float m_vrTanHalf = 1.f;   // tan(输出水平FOV/2), 90°FOV=1.0
-    float m_vrEyeHalf = 1.5707964f; // (旧鱼眼半角, 已弃占位; cbuffer布局不动)
+    float m_vrEyeHalf = 1.5707964f; // (占位; cbuffer布局不动)
     float m_vrAspect = 1.f;    // 输出窗口 高/宽
     float m_vrOutProj = 0.f;   // 输出投影: 0=透视rectilinear 1=圆柱cylindrical
     ID3D11SamplerState* m_samplerWrap = nullptr;
@@ -1373,7 +1373,7 @@ private:
     void compileBrushShaders();
 
 public:
-    // #1632: 热重载重建入口 (dx11ReloadRenderShaders 调用)
+    // 热重载重建入口 (dx11ReloadRenderShaders 调用)
     bool compileShaders() {
         if (!dx11CompileShader(kVS(), "main", "vs_5_0", &m_vsBlob)) return false;
         if (FAILED(g_dx11.device->CreateVertexShader(m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), nullptr, &m_vs))) return false;
@@ -1403,17 +1403,17 @@ public:
     }
 
 public:
-    // #1632: 热重载 — 全部 render 组 shader 先用新源码编译验证, 全部成功后
+    // 热重载 — 全部 render 组 shader 先用新源码编译验证, 全部成功后
     // 原子替换; 任一失败保留旧对象继续渲染 (改错shader不会黑屏)。
-    // #8857(风主)资源热重载: 热重载拆分 — bg编译(dx11CompileRenderShadersBg)
-    // + 本换装; legacy同步路径 = 两者串联(pollHotReload旧链路/GL-backend diag)。
+    // 资源热重载: 热重载拆分 — bg编译(dx11CompileRenderShadersBg)
+    // + 本换装; legacy同步路径 = 两者串联(pollHotReload/GL-backend diag)。
     void reloadShadersForHotReload() {
         Dx11RenderShaderBuild b;
         if (!dx11CompileRenderShadersBg(b)) return;
         adoptRenderShaderBuild(b);
     }
 
-    // #8857: 主线程换装 — lazy组释放+主管线替换 (bg编译产物所有权吸收;
+    // 主线程换装 — lazy组释放+主管线替换 (bg编译产物所有权吸收;
     // 失败/不完整产物自清, 旧对象未动=保留旧shader)。
     void adoptRenderShaderBuild(Dx11RenderShaderBuild& b) {
         if (!g_dx11.device || !b.vsBlob || !b.vs || !b.ps || !b.il5 || !b.il4) {
@@ -1568,14 +1568,14 @@ void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* 
 Backend* createBackend() { return new DX11Backend(); }
 void destroyBackend(Backend* b) { delete b; }
 
-// #1632: render 组热重载入口 — 先验证编译再原子替换 (失败保留旧shader)
+// render 组热重载入口 — 先验证编译再原子替换 (失败保留旧shader)
 void dx11ReloadRenderShaders() {
     DX11Backend* b = dynamic_cast<DX11Backend*>(g_backend);
     if (!b) return;
     b->reloadShadersForHotReload();
 }
 
-// ---- #8857(风主)资源热重载: render组 后台编译/主线程换装 ----
+// ---- 资源热重载: render组 后台编译/主线程换装 ----
 void Dx11RenderShaderBuild::release() {
     if (vsBlob) vsBlob->Release();
     if (vs) vs->Release();
@@ -1910,18 +1910,18 @@ extern "C" uint32_t dx11CreateStreamingTexture(int w, int h) {
 // ============================================================================
 // 全屏 alpha-blend 叠加渲染（粒子系统用）
 // ============================================================================
-// (overlay VS/PS 对象声明在 namespace render 内 DX11Backend 之前 — #1632 热重载
+// (overlay VS/PS 对象声明在 namespace render 内 DX11Backend 之前 — 热重载
 // 统一释放; 本区域在 namespace render 外 → 经 render:: 前缀访问)
 static ID3D11InputLayout* s_overlayIL = nullptr;
 
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_vs.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_vs.hlsl (shaderMgr 加载+热重载)
 static const char* kOverlayVS() { return shaderMgr::getSource("hlsl/render/overlay_vs.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_vs_flip.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_vs_flip.hlsl (shaderMgr 加载+热重载)
 static const char* kOverlayVSFlip() { return shaderMgr::getSource("hlsl/render/overlay_vs_flip.hlsl", "render"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_ps.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/render/overlay_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kOverlayPS() { return shaderMgr::getSource("hlsl/render/overlay_ps.hlsl", "render"); }
 // 本区域在 namespace render 外 — overlay shader 对象经 render:: 前缀访问
-// (#1632: 声明前移至 DX11Backend 之前统一热重载释放)
+// (声明在 DX11Backend 之前统一热重载释放)
 #define s_overlayVS      render::s_overlayVS
 #define s_overlayVSFlip  render::s_overlayVSFlip
 #define s_overlayPS      render::s_overlayPS
@@ -1944,7 +1944,7 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY) {
 }
 
 // imageMap8: useMask, pad, centerX, centerY, dispW, dispH, cosR, sinR (可空)
-// 内部: 在指定RTV上绘制纹理矩形 (#1855R3: 供FS overlay交换链复用)
+// 内部: 在指定RTV上绘制纹理矩形 (供FS overlay交换链复用)
 static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
                                            int vpRestoreW, int vpRestoreH,
                                            uint32_t texId, int x, int y, int w,
@@ -2058,13 +2058,13 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
 void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY,
                                 ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
     if (!g_dx11.rtv) return;
-    // #1687: 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
+    // 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
     ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
     drawTexturedRectMaskedInternal(rtv, g_dx11.width, g_dx11.height, texId, x, y,
                                    w, h, alphaBlend, flipY, maskSrv, imageMap8);
 }
 
-// #1855R3: 在FS overlay交换链RTV上绘制 (dx11_context.cpp dx11FsOverlayPresent调用)
+// 在FS overlay交换链RTV上绘制 (dx11_context.cpp dx11FsOverlayPresent调用)
 extern "C" void dx11DrawTexturedRectMaskedOnRTV(void *rtv, uint32_t texId, int x,
                                                 int y, int w, int h,
                                                 bool alphaBlend, bool flipY) {

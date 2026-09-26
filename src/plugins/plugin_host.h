@@ -53,7 +53,7 @@ public:
     // Get video plugin funcs (from standard API or legacy)
     const FccVideoPluginFuncs* videoFuncs() const;
     void* videoHandle() const { return m_videoHandle; }
-    // #1687: 视频插件是否完全就绪(funcs+handle均已发布)。
+    // 视频插件是否完全就绪(funcs+handle均已发布)。
     // mpvAvailable() 在加载线程设置 funcs 后立即为 true, 但 handle 稍后才设置,
     // 主线程在窗口期内调用 media::init 会静默失败。调用方(延迟视频初始化)
     // 必须用本方法判断就绪, 避免竞态。
@@ -116,7 +116,7 @@ public:
         void  (*release_path)(VideoPluginHandle*, const char*);
         bool  (*render_to_fbo)(VideoPluginHandle*, unsigned int, int, int);
         bool  (*render_to_sw)(VideoPluginHandle*, uint8_t*, int, int);
-        // #1687 零拷贝路径(可选, GetProcAddress): 直接取渲染线程槽位像素
+        // 零拷贝路径(可选, GetProcAddress): 直接取渲染线程槽位像素
         bool  (*acquire_new_sw)(VideoPluginHandle*, const uint8_t**, int*, int*) = nullptr;
         void  (*release_sw)(VideoPluginHandle*) = nullptr;
         bool  (*copy_latest_sw)(VideoPluginHandle*, uint8_t*, int*, int*);
@@ -130,7 +130,7 @@ public:
         bool  (*file_changed)(VideoPluginHandle*);
         int   (*frame_w)(VideoPluginHandle*);
         int   (*frame_h)(VideoPluginHandle*);
-        // #1774 可选(GetProcAddress): mpv estimated-vf-fps 视频实际渲染帧率
+        // 可选(GetProcAddress): mpv estimated-vf-fps 视频实际渲染帧率
         double (*estimated_vf_fps)(VideoPluginHandle*) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
@@ -161,7 +161,7 @@ public:
         float  (*get_audio_balance)(VideoPluginHandle*);
         // Equalizer (multi-band firequalizer)
         void   (*set_equalizer)(VideoPluginHandle*, const float*, const float*, int);
-        // #1863 VR stereo mode (video filter chain): 0=off 1/3/5=SBS 2/4/6=TB
+        // VR stereo mode (video filter chain): 0=off 1/3/5=SBS 2/4/6=TB
         void   (*set_stereo_mode)(VideoPluginHandle*, int);
         // Music cover browsing
         int    (*music_cover_build)(VideoPluginHandle*, const char*);
@@ -258,7 +258,7 @@ public:
     // 1 when idle; 6..32 while bass-burst window active
     float bassBurstEmitMult() const;
 
-    // ---- v29: Lyrics rebuild requests (#1634) ----
+    // ---- v29: Lyrics rebuild requests ----
     // Drain pending rebuild_lyrics() requests enqueued by plugins (thread-safe).
     // MUST be called from the MAIN thread only (MusicLyrics is not thread-safe);
     // caller then invokes media::musicLyricsBuild(path) for each returned path.

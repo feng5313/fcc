@@ -5,14 +5,14 @@
 #include "renderer.h"
 #include "viewer.h"
 #include "config.h"
-#include "adaptive_quality.h" // #7817 弱GPU自适应画质(阴影降级查询)
-// #1637: 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
+#include "adaptive_quality.h" // 弱GPU自适应画质(阴影降级查询)
+// 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
 extern "C" void selfInstOverlayHook();
-extern "C" void selfInstWizardHook();  // #1637: 安装向导窗口(独立顶层, 可交互)
+extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可交互)
 #include "curve.h"
 #include "log.h"
 #include "gl_helpers.h"
-#include "texture_cache.h"  // destroyAnimOwnedTexture (#1550 动画纹理所有权)
+#include "texture_cache.h"  // destroyAnimOwnedTexture (动画纹理所有权)
 
 #include "plugins/plugin_host.h"
 #include "media_api.h"
@@ -23,13 +23,13 @@ extern "C" void selfInstWizardHook();  // #1637: 安装向导窗口(独立顶层
 #include "ui_theme.h"
 #include "fcc_version.h"
 #include "image_decoder.h"
-#include "image_ops.h"    // imageOpsStopFcpAudio (#7418 进编辑模式停止fcp音频)
+#include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
 
 // 粒子系统
 #include "particle/particle_ui.h"
 #include "font_registry.h"
 #include "softbody_render.h"
-#include "airwave.h"   // #1626: 声浪/声场面板(主体内置)
+#include "airwave.h"   // 声浪/声场面板(主体内置)
 
 // 照片编辑器
 #include "photo_editor/editor_ui.h"
@@ -51,7 +51,7 @@ extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d);
 #else
 #include "platform_win32.h"
 #endif
-// fs::path 文件名 → UTF-8：由 str_convert.h 提供（事务#1631 Q2 收敛）
+// fs::path 文件名 → UTF-8：由 str_convert.h 提供
 #include "str_convert.h"
 using namespace fcc;
 
@@ -66,10 +66,10 @@ using namespace fcc;
 
 #include "platform_time.h"
 
-#include "pay/pay_stub.h" // P3: 付费角标/对话框每帧挂载点（实现位于密文模块）
-#include "updater.h"      // P5: 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
-#include "crash_report.h"  // P6: 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
-#include "hot_reload_error.h"  // #8986: 热重载报错独立窗口渲染
+#include "pay/pay_stub.h" // 付费角标/对话框每帧挂载点（实现位于密文模块）
+#include "updater.h"      // 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
+#include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
+#include "hot_reload_error.h"  // 热重载报错独立窗口渲染
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -99,7 +99,7 @@ using namespace fcc;
 #endif
 
 // 本模块拥有的全局变量
-// g_backend 已移至 render_backend.h 中声明
+// g_backend 在 render_backend.h 中声明
 render::MeshHandle g_mesh = render::INVALID_MESH;
 #ifndef FCC_USE_DX11
 GLFWwindow* g_window = nullptr;
@@ -111,24 +111,24 @@ InfoBarCloseBtnRect g_infoBarCloseBtn;
 InfoBarMinBtnRect g_infoBarMinBtn;
 // 信息栏可点击文字区域（滚轮模式、速退模式）
 InfoBarClickRect g_infoBarWheelModeBtn;
-InfoBarClickRect g_infoBarHideBtn; // #1881 隐藏开关（顶置左侧）
+InfoBarClickRect g_infoBarHideBtn; // 隐藏开关（顶置左侧）
 InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
-InfoBarClickRect g_infoBarFxBtn; // #7822 特效级别开关
-// #1782: 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换）
+InfoBarClickRect g_infoBarFxBtn; // 特效级别开关
+// 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换）
 InfoBarClickRect g_infoBarPrevBtn;
 InfoBarClickRect g_infoBarPlayBtn;
 InfoBarClickRect g_infoBarNextBtn;
 
-// #1781: 图片区域右上角"最小化/关闭"按钮矩形（悬浮显示时由 renderFrame 更新）
+// 图片区域右上角"最小化/关闭"按钮矩形（悬浮显示时由 renderFrame 更新）
 ImgCornerBtnRect g_imgCornerMinBtn;
 ImgCornerBtnRect g_imgCornerCloseBtn;
-// #1781: 图片右上角按钮淡入淡出状态（0=隐藏 1=完全显示）
+// 图片右上角按钮淡入淡出状态（0=隐藏 1=完全显示）
 static float s_imgCornerAlpha = 0.0f;
 static double s_imgCornerLastT = 0.0;
 
-// #1781: 计算图片区域右上角按钮几何（旋转感知 AABB，钳制到屏幕内）
+// 计算图片区域右上角按钮几何（旋转感知 AABB，钳制到屏幕内）
 // 按钮条 = 关闭(右)+最小化(左) 两个 btnSize 正方形，内缩 4px 贴图片右上角；
 // 小图自适应缩小（两按钮+边距能放进图片，最小 10px）；触发区 = 按钮条外扩 12px。
 ImgCornerBtnGeom computeImgCornerBtnGeom() {
@@ -138,7 +138,7 @@ ImgCornerBtnGeom computeImgCornerBtnGeom() {
         return g;
     if (editor::isEditorActive() || desktopWallpaperIsActive())
         return g;
-    // #1857: 图片隐藏模式 — 图片不可见，右上角按钮无依附对象（防空白处悬浮按钮）
+    // 图片隐藏模式 — 图片不可见，右上角按钮无依附对象（防空白处悬浮按钮）
     if (v.imageHidden)
         return g;
     float ax, ay, aw, ah;
@@ -166,9 +166,9 @@ ImgCornerBtnGeom computeImgCornerBtnGeom() {
     return g;
 }
 
-// #1781: 鼠标是否处于图片右上角按钮触发区
+// 鼠标是否处于图片右上角按钮触发区
 // 信息栏可见时不触发（屏幕右上已有同款按钮，避免重叠）；鼠标在屏幕顶部
-// 边缘触发条（信息栏即将显示，#1856 贴顶触发区）也不触发。高度与
+// 边缘触发条（信息栏即将显示, 贴顶触发区）也不触发。高度与
 // viewer.h 的 kInfoBarTopEdgeH 保持一致。
 bool imgCornerHovered() {
     auto& v = g_viewer;
@@ -273,7 +273,7 @@ static void applyUITheme() {
 
     ImVec4 bg(g_config.themeBgR / 255.0f, g_config.themeBgG / 255.0f, g_config.themeBgB / 255.0f, g_config.themeBgA / 255.0f);
     ImVec4 text(g_config.themeTextR / 255.0f, g_config.themeTextG / 255.0f, g_config.themeTextB / 255.0f, g_config.themeTextA / 255.0f);
-    // #1616: 用户自选的 Alpha 透明通道（0-1）。自定义主题下所有派生颜色保留
+    // 用户自选的 Alpha 透明通道（0-1）。自定义主题下所有派生颜色保留
     // 原 Dark 主题的 alpha 层次，再乘以用户为该色系选择的透明度。
     const float bgAlpha = g_config.themeBgA / 255.0f;
     const float txAlpha = g_config.themeTextA / 255.0f;
@@ -302,7 +302,7 @@ static void applyUITheme() {
         const ImVec4& c = s_defaultThemeColors[col];
         return clampV(ImVec4(c.x + off.x * f, c.y + off.y * f, c.z + off.z * f, c.w * aMul));
     };
-    // #1616: 透明度缩放 — 派生色保留自身 alpha 语义，乘用户自选的主题透明度
+    // 透明度缩放 — 派生色保留自身 alpha 语义，乘用户自选的主题透明度
     auto withA = [](const ImVec4& c, float mul) {
         return ImVec4(c.x, c.y, c.z, c.w * mul);
     };
@@ -432,7 +432,7 @@ ImVec4 getAccentColor() {
 }
 
 // ============================================================================
-// 媒体面板主题色 #1612 — 音乐/视频控制面板的主题派生颜色
+// 媒体面板主题色 — 音乐/视频控制面板的主题派生颜色
 // 默认主题 → 返回面板原始硬编码颜色（外观零变化）
 // 自定义主题 → 由 themeBg/themeText/themeAccent 派生，保留原 alpha
 // ============================================================================
@@ -452,7 +452,7 @@ static unsigned int mpCol(int r, int g, int b, int a) {
 static unsigned int mpThemeBg()  { return mpCol(g_config.themeBgR, g_config.themeBgG, g_config.themeBgB, 255); }
 static unsigned int mpThemeText(){ return mpCol(g_config.themeTextR, g_config.themeTextG, g_config.themeTextB, 255); }
 static unsigned int mpThemeAcc() { return mpCol(g_config.themeAccentR, g_config.themeAccentG, g_config.themeAccentB, 255); }
-// #1616: 面板调用方 alpha（面板自身半透明语义）× 用户主题透明度（0-255）
+// 面板调用方 alpha（面板自身半透明语义）× 用户主题透明度（0-255）
 static int mpScaleA(int a, int themeA) { return a * themeA / 255; }
 
 // ---- 背景（背景系透明度） ----
@@ -514,11 +514,11 @@ unsigned int mpIconHi(int a) {
     if (isDefaultThemeConfig()) return mpCol(180, 180, 190, a);
     return mpMixU32(mpThemeBg(), mpThemeText(), 0.80f, mpScaleA(a, g_config.themeTextA));
 }
-unsigned int mpIconAux(int a) {  // #1615: 编辑器图标内辅助线(图层横线等)
+unsigned int mpIconAux(int a) {  // 编辑器图标内辅助线(图层横线等)
     if (isDefaultThemeConfig()) return mpCol(168, 168, 168, a);
     return mpMixU32(mpThemeBg(), mpThemeText(), 0.62f, mpScaleA(a, g_config.themeTextA));
 }
-unsigned int mpIconAuxDim(int a) {  // #1615: 编辑器图标内暗辅助线(合并顶线)
+unsigned int mpIconAuxDim(int a) {  // 编辑器图标内暗辅助线(合并顶线)
     if (isDefaultThemeConfig()) return mpCol(100, 100, 110, a);
     return mpMixU32(mpThemeBg(), mpThemeText(), 0.40f, mpScaleA(a, g_config.themeTextA));
 }
@@ -692,7 +692,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
-    // #1857: 图片隐藏模式 — 跳过图片/阴影/编辑器图层绘制（覆盖 DX11 与 GL 路径）。
+    // 图片隐藏模式 — 跳过图片/阴影/编辑器图层绘制（覆盖 DX11 与 GL 路径）。
     // 帧缓冲已清为全透明（主循环 dx11Clear(0,0,0,0) / glClear 透明色），
     // ImGui 信息栏等 UI 照常绘制；全屏粒子在独立 overlay 窗口不受影响。
     if (v.imageHidden) return;
@@ -722,8 +722,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             auto& ectx = editor::editorCtx();
 
             // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
-            // 编辑模式也显示阴影边框 (#7817: 自适应降级时同步关闭)
-            // #8523: imageShadowEnabled()=本图"设置"覆盖优先的全局阴影开关
+            // 编辑模式也显示阴影边框 (自适应降级时同步关闭)
+            // imageShadowEnabled()=本图"设置"覆盖优先的全局阴影开关
             float shadowPx = (imageShadowEnabled() && !aq::shadowOff())
                                  ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
             // 编辑器有效缩放: 使显示尺寸 = baseW * scale (与面板定位一致)
@@ -902,12 +902,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         }
     }
 
-    // #7817: 自适应画质降级第1档=阴影关闭(运行时旁路, 不改用户配置)
-    // #8523: imageShadowEnabled()=本图"设置"覆盖优先的阴影开关
+    // 自适应画质降级第1档=阴影关闭(运行时旁路, 不改用户配置)
+    // imageShadowEnabled()=本图"设置"覆盖优先的阴影开关
     bool aqShadowOff = aq::shadowOff();
     float shadowPx = (imageShadowEnabled() && !aqShadowOff)
                          ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-    // #1863: 默认关闭 VR 重投影(视频分支按需开启; 防切图后旧参数残留)
+    // 默认关闭 VR 重投影(视频分支按需开启; 防切图后旧参数残留)
     render::g_backend->setVrViewParams(0, 0, 0, 1.0f, 1.5707964f, 1.0f, 0.0f);
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
@@ -917,20 +917,18 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
-    // #7806: 快速渲染模式(无GPU/VM) — 4顶点quad替代512²网格(26万顶点软光栅
+    // 快速渲染模式(无GPU/VM) — 4顶点quad替代512²网格(26万顶点软光栅
     // 是WARP最大瓶颈), 且禁用阴影。quad无deform buffer绑定, 平面显示图片。
-    // #1687: 特效全禁(fx_quality=0)时同样用quad — 布料/柔体已被effectsDisabled
-    // 旁路禁用, 512²网格(26万顶点)的变形能力无意义, 纯浪费GPU顶点吞吐
-    // (xin UHD620实测图片模式avgMs=18.6ms, 网格渲染是主要GPU开销之一)。
+    // 特效全禁(fx_quality=0)时同样用quad — 布料/柔体已被effectsDisabled
+    // 旁路禁用, 512²网格(26万顶点)的变形能力无意义, 纯浪费GPU顶点吞吐。
     extern bool g_fastRenderMode;
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
     if (g_fastRenderMode || aq::effectsDisabled() ||
         v.isVideo || v.isAnimatedGif) {
-        // #1728: 视频/动图quad化(58fbd56b2)时误将阴影一并清零 → 视频模式无阴影。
-        // 阴影是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl), 与网格拓扑
-        // 无关, quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
-        // 不损quad化省顶点的收益 → 恢复与图片模式一致判据(shadowEnabled&&!aqOff)。
-        // 仅g_fastRenderMode(WARP软光栅,#7806)保持禁用: 软光栅逐像素exp()开销大。
+        // 阴影与网格拓扑无关: 是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl),
+        // quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
+        // 不损quad化省顶点的收益 → 视频模式用与图片模式一致判据(shadowEnabled&&!aqOff)。
+        // 仅g_fastRenderMode(WARP软光栅)保持禁用: 软光栅逐像素exp()开销大。
         if (g_fastRenderMode) shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH,
@@ -938,7 +936,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
         shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
-        // #1863: VR 立体重投影参数 — 正规VR眼镜渲染管线(贴球面+透视相机):
+        // VR 立体重投影参数 — 正规VR眼镜渲染管线(贴球面+透视相机):
         // mpv 纹理此时是单眼镜像帧(stereo3d 分离), PS 内按投影模型(equirect180/
         // equirect360)反重映射到球面方向, 经 yaw/pitch 透视相机采样 → 无畸变输出,
         // 视角旋转=uniform 更新(零成本)。输出窗口=图片显示矩形(方形帧即方形窗)。
@@ -950,8 +948,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             else if (vrMode == 5 || vrMode == 6) vrProj = 2.f;
             // 输出水平FOV可调(g_config.vrFovDeg, 菜单"VR/视野"): 透视自然度与
             // 视野宽度的权衡 — 小FOV边缘畸变小, 大FOV视野大但rectilinear拉伸感强。
-            // 末两参: eyeHalf(旧鱼眼参数已弃, 占位) + outProj(输出投影,
-            // 圆柱模式转动视角畸变恒定, 治"转动畸变严重")。
+            // 末两参: eyeHalf(占位, 未用) + outProj(输出投影,
+            // 圆柱模式转动视角畸变恒定)。
             const float kDeg2Rad = 3.14159265f / 180.0f;
             float tanHalf = tanf(g_config.vrFovDeg * 0.5f * kDeg2Rad);
             render::g_backend->setVrViewParams(
@@ -987,7 +985,7 @@ void updateViewerFrameLogic() {
     auto& v = g_viewer;
     v.currentTime = getTimeNow();
 
-    // #1782: 幻灯片模式 — 每间隔切下一张（图片/GIF/内置动画等看图内容）
+    // 幻灯片模式 — 每间隔切下一张（图片/GIF/内置动画等看图内容）
     // 切到视频/音乐（showImage 同步置位 isVideo/isMusic）或进入编辑器时
     // 自动停止；列表空防御性停止。主循环脏标志已放行保证 tick 连续运行。
     if (v.slideshowActive) {
@@ -1072,9 +1070,9 @@ void updateViewerFrameLogic() {
     }
 
     // 信息栏：鼠标贴近屏幕顶部边缘(kInfoBarTopEdgeH=8px)时才显示（即使隐藏）
-    // #1856(风主): 原触发区=整个信息栏高度(32px)——鼠标经过信息栏区域底部/
-    // 图片上部即误弹出 → 收窄为屏幕顶部边缘条(8px)，与 platform_win32 命中
-    // 区域顶部触发条及 input_handler 贴顶唤醒一致。
+    // 触发区=屏幕顶部边缘条(8px)而非整个信息栏高度(32px), 避免鼠标经过
+    // 信息栏区域底部/图片上部误弹出; 与 platform_win32 命中区域顶部触发条
+    // 及 input_handler 贴顶唤醒一致。
     // 信息栏已显示时，鼠标悬停在信息栏本体(kInfoBarH=32px)上保持显示，
     // 防止阅读信息期间超时消失；移出后到时隐藏，需再贴顶重新触发。
     {
@@ -1090,7 +1088,7 @@ void updateViewerFrameLogic() {
         v.showInfoBar();
     }
 
-    // #1857: 图片隐藏模式的互斥场景自动恢复 —
+    // 图片隐藏模式的互斥场景自动恢复 —
     // 编辑器需要画布/图层可见；桌面壁纸模式图片即壁纸不可隐藏；
     // 设置类窗口被键盘误开（渲染已被跳过）→ 恢复图片避免"隐形窗口挡输入"。
     if (v.imageHidden && (editor::isEditorActive() || desktopWallpaperIsActive() ||
@@ -1106,7 +1104,7 @@ void updateViewerFrameLogic() {
     if (v.infoBarVisible && v.currentTime > v.infoBarHideTime)
         v.infoBarVisible = false;
 
-    // #1781: 图片右上角最小化/关闭按钮 悬浮淡入/淡出
+    // 图片右上角最小化/关闭按钮 悬浮淡入/淡出
     // 唤醒：进入触发区时 input_handler(trackCursor) 置 needsUpdate；
     // 此处在渲染帧内推进透明度动画，动画未完成期间持续置 needsUpdate
     // （离开触发区后淡出仍能获得连续渲染帧）。
@@ -1214,7 +1212,7 @@ void renderFrame() {
     ImGui::Begin("##fcc", nullptr, flags);
 
     if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId &&
-        !v.imageHidden) { // #1857: 隐藏模式不建 ##img 占位/不画曲线overlay
+        !v.imageHidden) { // 隐藏模式不建 ##img 占位/不画曲线overlay
         float imgX = (v.screenW - v.baseW) * 0.5f;
         float imgY = (v.screenH - v.baseH) * 0.5f;
         float dispW = v.baseW * v.scale;
@@ -1230,7 +1228,7 @@ void renderFrame() {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             float ocx = v.screenW * 0.5f + v.offsetX;
             float ocy = v.screenH * 0.5f + v.offsetY;
-            // #2038: 线框随图像镜像(编辑器画布不镜像 → 编辑器模式不翻转)
+            // 线框随图像镜像(编辑器画布不镜像 → 编辑器模式不翻转)
             drawOverlay(dl, ocx, ocy, dispW, dispH, (float)v.rotation,
                         (float)v.lastMouseX, (float)v.lastMouseY,
                         g_config.bezierHandleRadius,
@@ -1244,7 +1242,7 @@ void renderFrame() {
         float rem = (float)(v.infoBarHideTime - v.currentTime);
         if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
         int idx = v.images.currentIndex();
-        // #1797 B1: 文件名/路径仅(索引,path)变化时重建 — 原每帧
+        // 文件名/路径仅(索引,path)变化时重建 — 避免每帧
         // pathFilenameToUtf8+wstring→UTF-8 转换共 2 次堆分配
         struct CurImgCache {
             std::wstring native;  // key: entry(idx).path.native()
@@ -1268,7 +1266,7 @@ void renderFrame() {
             fn = s_fnEditor;
         } else {
             s_fnEditorActive = false;
-            // ★#1706: 先验索引 — 列表空/重排瞬态不再走 entry() 回退路径(避免每帧OOB诊断)
+            // 先验索引 — 列表空/重排瞬态不走 entry() 回退路径(避免每帧OOB诊断)
             if (idx >= 0 && idx < (int)v.images.size()) {
                 const fs::path& fp = v.images.entry(idx).path;
                 const std::wstring& nat = fp.native();
@@ -1336,7 +1334,7 @@ void renderFrame() {
         char suffixStr[128] = "";
         if (volStr[0]) strncat(suffixStr, volStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
         if (posStr[0]) strncat(suffixStr, posStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
-        // #1782(风主R4): 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
+        // 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
         // 中间段 info 仅保留 序号/类型/尺寸/缩放（其余布局不变）
         if (typeTag[0])
             snprintf(info, sizeof(info), "%d / %zu  %s  %s  %d%%  ",
@@ -1347,7 +1345,7 @@ void renderFrame() {
         // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
         // FPS 文字独立渲染（带颜色），便于点击检测
         char fpsStr[64];
-        // #1774(风主): 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
+        // 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
         // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
         // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落主循环帧率。
         {
@@ -1383,14 +1381,13 @@ void renderFrame() {
                      tn, _("画布"), ectx.canvasW, ectx.canvasH, _("图层"), ectx.layers.size());
             strcat(info, edInfo);
         }
-        // #1797 B1: 删除未使用的 modeHint(与下方 residentHint 重复的死代码, 每帧一次堆分配)
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
-        // ── EXIF 数据准备（#1782: 绘制移至下方"最左组"文件名右侧）──
+        // ── EXIF 数据准备（绘制于下方"最左组"文件名右侧）──
         // 音乐模式/内嵌图片(无真实文件)跳过 EXIF 读取
-        // #1797 B2: leftInfo = EXIF LRU 队首预格式化串(零每帧拼接)
+        // leftInfo = EXIF LRU 队首预格式化串(零每帧拼接)
         static const std::string s_leftInfoEmpty;
         const std::string* leftInfoPtr = &s_leftInfoEmpty;
         bool isEmbeddedPath = v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/";
@@ -1408,9 +1405,9 @@ void renderFrame() {
                 std::string dateTime; // 拍摄时间（EXIF DateTimeOriginal）
             };
 
-            // ── #1797 B2: EXIF 缓存 单slot → LRU(8项, native键) ──
-            // 快速前后切图(A↔B↔A)不再每帧重读 WIC; native 比较零每帧转换;
-            // leftInfo 预格式化(#1797 B1: 原每帧 strncat×6 拼接 → 未命中一次)
+            // ── EXIF 缓存: LRU(8项, native键) ──
+            // 快速前后切图(A↔B↔A)不每帧重读 WIC; native 比较零每帧转换;
+            // leftInfo 预格式化(未命中时构建一次)
             struct ExifEntry {
                 fs::path::string_type pathNative;  // key: entry path native
                 ExifInfo info;
@@ -1429,7 +1426,7 @@ void renderFrame() {
             if (lruHit == SIZE_MAX) {
                 ExifEntry entry;
                 entry.pathNative = filePath.native();
-                // UTF-8 路径(仅读取时转换一次; 原每帧转换 #1797 B1)
+                // UTF-8 路径(仅读取时转换一次)
                 std::string pathStr;
                 #ifdef _WIN32
                 {
@@ -1628,7 +1625,7 @@ void renderFrame() {
                 s_exifLru.insert(s_exifLru.begin(), std::move(entry));
             }
             leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
-            // 绘制已移至下方"最左组"（文件名右侧，#1782）
+            // 绘制于下方"最左组"（文件名右侧）
         }
 
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
@@ -1643,14 +1640,14 @@ void renderFrame() {
         const char* ver = FCC_VERSION_STR;
 
         // 信息提示：分为 info + 滚轮模式 + 隐藏开关 + 顶置开关 + 速退模式 五段
-        // #1797 B1: 提示栈缓冲(原每帧 3 个 std::string 拼接堆分配)
+        // 提示栈缓冲(避免每帧 3 个 std::string 拼接堆分配)
         char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128];
         snprintf(wheelHint, sizeof(wheelHint), "  %s",
                  _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
-        // #1881: 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
+        // 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
         snprintf(hideHint, sizeof(hideHint), "  %s",
                  _(v.imageHidden ? "隐藏: 开" : "隐藏: 关"));
-        // 顶置开关文字（可点击切换，#1623；#1881: 显示有效值 — 本图“设置”
+        // 顶置开关文字（可点击切换；显示有效值 — 本图“设置”
         // 覆盖(settingsActive)优先，否则全局，与窗口实际z-order一致）
         snprintf(topmostHint, sizeof(topmostHint), "  %s",
                  _(imageAlwaysOnTop() ? "顶置: 开" : "顶置: 关"));
@@ -1671,17 +1668,17 @@ void renderFrame() {
         float fpsW = ImGui::CalcTextSize(fpsStr).x;
         float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
         float wheelW = ImGui::CalcTextSize(wheelHint).x;
-        float hideW = ImGui::CalcTextSize(hideHint).x; // #1881 隐藏开关
+        float hideW = ImGui::CalcTextSize(hideHint).x; // 隐藏开关
         float topmostW = ImGui::CalcTextSize(topmostHint).x;
         float residentW = ImGui::CalcTextSize(residentHint).x;
-        // #7822: 特效级别开关(FPS左侧, 左右各20px间隔)
-        // #1880(风主#8681): 禁止static缓存_()结果 — static数组仅首次执行时初始化,
+        // 特效级别开关(FPS左侧, 左右各20px间隔)
+        // 禁止static缓存_()结果 — static数组仅首次执行时初始化,
         // 之后语言切换/翻译异步加载完成都不再更新(信息栏特效档位恒显启动时语言);
         // 每帧查表(5次hash查询)开销可忽略, 与信息栏其他文案(snvprintf+_())同模式
         const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
                                    _("特效:高"), _("特效:自动")};
         int fxMode = aq::mode();
-        // #1718: 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
+        // 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
         // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)
         if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
         float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
@@ -1689,7 +1686,7 @@ void renderFrame() {
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        // #1782: 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
+        // 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
         // （文件名单独绘制于信息栏最左侧，见下方最左组）
         constexpr float kNavBtnS = 24.0f;
         constexpr float kNavBtnGap = 2.0f;
@@ -1727,14 +1724,13 @@ void renderFrame() {
         ImGui::PushFont(nullptr, baseSize * 0.93f);
         float centerFontH = ImGui::GetTextLineHeight();
 
-        // ── #1782 最左组: 文件名 + EXIF ──
-        // （风主R4: 仅文件名移至信息栏最左侧, EXIF 在其右侧; 其余信息不动）
+        // ── 最左组: 文件名 + EXIF（文件名在信息栏最左侧, EXIF 在其右侧）──
         {
             constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
             ImDrawList* dl = ImGui::GetWindowDrawList();
             // 文件名（白色 0.93 字号；长文件名尾部省略号截断防与中间段重叠）
-            // #1797 B1: 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算 —
-            // 原每帧执行(1000fps空转+信息栏可见时长文件名可达百次字形测量/帧)
+            // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算 —
+            // 避免每帧执行(信息栏可见时长文件名可达百次字形测量/帧)
             const char* fnStr = fn.c_str();
             float actualFnW = 0.0f;
             {
@@ -1787,7 +1783,7 @@ void renderFrame() {
                     ImFont* ef = ImGui::GetFont();
                     float efs = ImGui::GetFontSize();
                     const char* leftInfo = leftInfoPtr->c_str();
-                    // #1797 B1: 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算
+                    // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算
                     static std::string s_exTruncIn, s_exTruncDisp;
                     static float s_exTruncMaxW = -1.0f, s_exTruncW = 0.0f, s_exTruncSize = 0.0f;
                     static const ImFont* s_exTruncFont = nullptr;
@@ -1824,7 +1820,7 @@ void renderFrame() {
             }
         }
 
-        // ── #1782: 导航三按钮（左切换/播放暂停/右切换）─ ver之后 info(序号/类型/尺寸)之前 ──
+        // ── 导航三按钮（左切换/播放暂停/右切换）─ ver之后 info(序号/类型/尺寸)之前 ──
         // 按钮样式参照音乐控制面板 iconBtn：hover 半透明高亮底 + 主题图标色；
         // 形状复用音乐面板 IC_Prev/IC_Play/IC_Pause/IC_Next。
         // 点击处理在 input_handler.cpp（矩形经 g_infoBarXxxBtn 传递）。
@@ -1909,14 +1905,14 @@ void renderFrame() {
             curX += kNavBtnsW + kNavInfoGap;
         }
 
-        // info 部分（序号/类型/尺寸/缩放，白色；文件名已移至最左组）
+        // info 部分（序号/类型/尺寸/缩放，白色；文件名在最左组）
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
         ImGui::SetCursorScreenPos(ImVec2(curX, 4));
         ImGui::TextUnformatted(info);
         ImGui::PopStyleColor();
         curX += infoW;
 
-        // #7822: 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
+        // 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
         curX += kFxGap;
         {
             float fx1 = curX, fy1 = 4.0f, fx2 = curX + fxW, fy2 = 4.0f + centerFontH;
@@ -1937,9 +1933,9 @@ void renderFrame() {
                 ImGui::GetWindowDrawList()->AddRectFilled(
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                // hover tooltip: 自动模式显示实际档位(#7830: 完整键, 无拼接无裸键冲突)
+                // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突)
                 if (aq::fastRenderBypass()) {
-                    // #1718: 无GPU下特效全禁(快速渲染模式旁路) — 提示不可用,
+                    // 无GPU下特效全禁(快速渲染模式旁路) — 提示不可用,
                     // 不显示自动档位tooltip(避免误导"当前:高")
                     ImGui::SetTooltip("%s", _("无GPU: 特效不可用"));
                 } else if ((aq::Mode)fxMode == aq::Mode::Auto) {
@@ -2033,8 +2029,8 @@ void renderFrame() {
         }
         curX += wheelW;
 
-        // #1881: 隐藏开关部分（可点击，hover 变色；隐藏中=橙色，显示中=白色，
-        // 同顶置配色 #1623。点击切换图片隐藏状态，处理在 input_handler.cpp）
+        // 隐藏开关部分（可点击，hover 变色；隐藏中=橙色，显示中=白色，
+        // 同顶置配色。点击切换图片隐藏状态，处理在 input_handler.cpp）
         {
             float hx1 = curX, hy1 = 4.0f, hx2 = curX + hideW, hy2 = 4.0f + centerFontH;
             bool hideHov = (mousePos.x >= hx1 && mousePos.x <= hx2 && mousePos.y >= hy1 && mousePos.y <= hy2);
@@ -2060,11 +2056,11 @@ void renderFrame() {
         }
         curX += hideW;
 
-        // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色 #1623）
+        // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色）
         {
             float tx1 = curX, ty1 = 4.0f, tx2 = curX + topmostW, ty2 = 4.0f + centerFontH;
             bool topHov = (mousePos.x >= tx1 && mousePos.x <= tx2 && mousePos.y >= ty1 && mousePos.y <= ty2);
-            // hover 时黄色；开启时橙色，关闭时白色（#1881: 有效值=本图覆盖优先）
+            // hover 时黄色；开启时橙色，关闭时白色（有效值=本图覆盖优先）
             ImU32 topCol = topHov
                 ? IM_COL32(255, 210, 60, (int)(255 * alpha))
                 : (imageAlwaysOnTop()
@@ -2183,13 +2179,13 @@ void renderFrame() {
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
         g_infoBarFxBtn.valid = false;
-        // #1782: 导航三按钮
+        // 导航三按钮
         g_infoBarPrevBtn.valid = false;
         g_infoBarPlayBtn.valid = false;
         g_infoBarNextBtn.valid = false;
     }
 
-    // #1781: 图片区域右上角"最小化/关闭"按钮 — 同信息栏右侧图标样式，
+    // 图片区域右上角"最小化/关闭"按钮 — 同信息栏右侧图标样式，
     // 默认隐藏，鼠标悬浮图片右上角触发区时淡入显示（见 computeImgCornerBtnGeom）。
     // 信息栏可见时不绘制（屏幕右上已有同款按钮，避免重叠）。
     {
@@ -2252,7 +2248,7 @@ void renderFrame() {
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方
-    // #1622: 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
+    // 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
@@ -2274,7 +2270,7 @@ void renderFrame() {
             ImVec2(tp.x + boxW, tp.y + boxH),
             IM_COL32(0, 0, 0, (int)(128 * alpha)), 8.0f);
         fgdl->AddText(ImVec2(tp.x + padX, tp.y + padY),
-            (v.toastColor & ~IM_COL32_A_MASK) |   // #2036: 字体色(成功绿/失败橙)
+            (v.toastColor & ~IM_COL32_A_MASK) |   // 字体色(成功绿/失败橙)
                 IM_COL32(0, 0, 0, (int)(255 * alpha)),
             v.toastText.c_str());
     }
@@ -2284,7 +2280,7 @@ void renderFrame() {
         v.toastText.clear();
         v.needsUpdate = true;
     }
-    // 右键菜单（桌面壁纸模式不显示；#1857 图片隐藏模式一并隐藏弹窗）
+    // 右键菜单（桌面壁纸模式不显示；图片隐藏模式一并隐藏弹窗）
     if (!desktopWallpaperIsActive() && !v.imageHidden) {
       extern void settingsTryOpenContextMenu();
       settingsTryOpenContextMenu();
@@ -2292,38 +2288,38 @@ void renderFrame() {
       renderContextMenu();
     }
 
-    // #1857: 性能面板(F9)同属弹层 — 图片隐藏模式一并隐藏
+    // 性能面板(F9)同属弹层 — 图片隐藏模式一并隐藏
     if (!v.imageHidden)
         drawPerfPanel();
 
-    // #1637: 安装程序版"安装"文字入口(BackgroundDrawList 直绘, 任意位置安全)
+    // 安装程序版"安装"文字入口(BackgroundDrawList 直绘, 任意位置安全)
     selfInstOverlayHook();
 
     ImGui::End();
     ImGui::PopStyleVar(2);
 
-    // #1637: 安装向导窗口(##fcc End 之后作为独立顶层窗口, 需要交互!)
+    // 安装向导窗口(##fcc End 之后作为独立顶层窗口, 需要交互!)
     selfInstWizardHook();
 
     // 插件UI绘制回调（在##fcc窗口外部，作为独立顶层窗口）
     plugins().broadcastUIDraw();
 
-    // #1626: 声浪/声场设置面板(主体内置, 从mpv插件剥离) — 与插件面板同样的顶层窗口
-    // #1857: 图片隐藏模式一并隐藏设置面板
+    // 声浪/声场设置面板(主体内置) — 与插件面板同样的顶层窗口
+    // 图片隐藏模式一并隐藏设置面板
     if (!v.imageHidden)
         airwave::drawAirwavePanel();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     // 桌面壁纸模式：隐藏所有面板/信息栏
-    // #1857: 图片隐藏模式面板冻结跳过渲染（内部可见状态保持，恢复显示时原样回来）
+    // 图片隐藏模式面板冻结跳过渲染（内部可见状态保持，恢复显示时原样回来）
     if (!desktopWallpaperIsActive() && !v.imageHidden) {
-      // #7416/#7420: fcp音频/动画控制面板分发 —
+      // fcp音频/动画控制面板分发 —
       //   动画fcp(含帧动画, 有无音频均可)→视频面板控制(接管动画+内嵌音频:
       //     播放/seek/倍率/循环/帧步进; fcpAnimCtx在面板内部判定);
       //   非动画fcp但含音频元数据→音乐面板控制(音乐语义: 播放控制一致)
       //   fcpAudioActive由tryAutoPlayFcpAudio置位(有audio条目才会播), 优先于常规判定
       bool fcpMusicPanel = g_viewer.fcpAudioActive && !g_viewer.fcpAudioAnimMode;
-      // #7422: 内置动画上下文(看图所有动画格式GIF/WebP/ANI/FCP + 预览模式)→视频面板
+      // 内置动画上下文(看图所有动画格式GIF/WebP/ANI/FCP + 预览模式)→视频面板
       bool animPanel = false;
       if (!fcpMusicPanel) {
           if (editor::isEditorActive())
@@ -2335,14 +2331,14 @@ void renderFrame() {
                           (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated());
       }
       if (animPanel) {
-          renderVideoControlPanel();  // #7420/#7422: 内置动画 → 视频面板控制
+          renderVideoControlPanel();  // 内置动画 → 视频面板控制
       } else if (g_viewer.isMusic || fcpMusicPanel) {
           renderMusicLyrics();
           renderMusicControlPanel();
       }
       else
           renderVideoControlPanel();  // 内部isMedia含fcp音频分支(fcpAudioCtx)
-      // #7412: fcp动画帧歌词 — 看图模式(fcpPlayer)或编辑器预览模式(查询editor)
+      // fcp动画帧歌词 — 看图模式(fcpPlayer)或编辑器预览模式(查询editor)
       {
           std::string lyrics;
           if (!editor::isEditorActive()) {
@@ -2357,17 +2353,17 @@ void renderFrame() {
     }
 
     // 设置窗口 / 关联提示 / 物理参数窗口（桌面壁纸模式不显示）
-    // #1857: 图片隐藏模式设置类窗口不渲染（隐藏前不可能打开—点击被设置窗口
+    // 图片隐藏模式设置类窗口不渲染（隐藏前不可能打开—点击被设置窗口
     // 拦截；隐藏期间键盘误开则由 updateViewerFrameLogic 自动恢复图片显示）
     if (!desktopWallpaperIsActive() && !v.imageHidden) {
       renderSettingsWindow();
       renderAssocPrompt();
       crashrep::renderCrashReportWindow();
-      hotreload::renderErrorWindow();   // #8986: 热重载报错独立窗口(贴图片左侧)
+      hotreload::renderErrorWindow();   // 热重载报错独立窗口(贴图片左侧)
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
-      renderAutoFitContourWindow(); // #1695: 自动匹配轮廓参数调节
-      // P3: 付费角标+付费/礼遇对话框（密文 pay_ui；w/h=图片内容矩形右下角，
+      renderAutoFitContourWindow(); // 自动匹配轮廓参数调节
+      // 付费角标+付费/礼遇对话框（密文 pay_ui；w/h=图片内容矩形右下角，
       // 原点=窗口左上；无图片内容时传 0 → 不画角标，对话框照常）
       {
         float payCx = v.screenW * 0.5f + v.offsetX;
@@ -2379,27 +2375,27 @@ void renderFrame() {
       }
     }
 
-    // #1631 P4: 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
-    // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 已改为纯置脏）。
+    // 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
+    // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 为纯置脏）。
     // 桌面壁纸模式的 persistConfig 走 settingsSaveNow 立即落盘，不依赖本 tick。
     settingsTick();
 
-    // P5: 自动更新主线程 tick（Toast 派发/一次性 %TEMP% 清理/INSTALLING 完成
+    // 自动更新主线程 tick（Toast 派发/一次性 %TEMP% 清理/INSTALLING 完成
     // 后的优雅退出）。轻量：常态仅两次原子/互斥读。
     upd::tick();
 
-    // P6: 崩溃报告主线程 tick（当前文件名双缓冲快照供 filter 免锁读）。
+    // 崩溃报告主线程 tick（当前文件名双缓冲快照供 filter 免锁读）。
     // 轻量：常态一次字符串比较。
     crashrep::tick(g_viewer.currentSource);
     // --test-crash: 渲染帧触发点（每帧计数, 180帧≈3秒后强制崩溃）
     crashrep::testCrashFrameTick();
 
     // 粒子系统UI
-    // #1857: 粒子控制面板随图隐藏（全屏粒子渲染在独立overlay不受影响）
+    // 粒子控制面板随图隐藏（全屏粒子渲染在独立overlay不受影响）
     if (particles::g_particleUI && !v.imageHidden)
         particles::g_particleUI->renderUI();
 
-    // #1818 混合撤销/重做: 帧行末观察粒子持久化数据变化 —
+    // 混合撤销/重做: 帧行末观察粒子持久化数据变化 —
     // imageParticles[currentImage]相对观察基准有变化时把"变化前状态"入栈。
     // 放在本帧全部面板/输入处理之后: 保证下帧输入阶段(线框pushUndo/undo等)
     // 观察基准永远新鲜, 混合时间线入栈顺序正确。
@@ -2413,7 +2409,7 @@ void renderFrame() {
             g_pendingEnterEditor = false;
             std::string path = g_pendingEditorPath;
             g_pendingEditorPath.clear();
-            imageOpsStopFcpAudio();   // #7418: 进编辑模式停止fcp音频(看图模式音频不带入编辑)
+            imageOpsStopFcpAudio();   // 进编辑模式停止fcp音频(看图模式音频不带入编辑)
             editor::enterEditor(path);
         }
         if (editor::isEditorActive()) {
@@ -2466,7 +2462,7 @@ void renderFrame() {
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
 
-// ── 音乐封面显示（fcc.jpg 兜底纹理已移除：封面完全由插件 display override 提供，
+// ── 音乐封面显示（封面完全由插件 display override 提供，
 //    fcc.jpg 作为封面列表项由插件管理，切歌期间保持旧封面直到新封面一次性推送）──
 #include "stb_image.h"
 
@@ -2476,7 +2472,7 @@ void renderFrame() {
 // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
-    // #7854: 宽度按当前封面类型从配置读取（fcc.jpg→embeddedDisplayWidth，其余→musicCoverWidth），
+    // 宽度按当前封面类型从配置读取（fcc.jpg→embeddedDisplayWidth，其余→musicCoverWidth），
     // 全屏时使用屏幕宽度上限。每次与当前baseW比对，偏差超阈值则纠正（自愈）：
     // a) 首次启动设置；b) 启动竞态——占位路径在插件封面列表就绪前label尚为空，误用musicCoverWidth，
     //    真实封面到达后此处自动纠正为embeddedDisplayWidth；c) 运行中切换封面导致宽度源变化。
@@ -2508,8 +2504,7 @@ static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
 // File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
 static bool s_musicHasCover = false;
 
-// #1550: 视频显示纹理状态（从 renderVideoFrame 函数内 static 外移，
-// 供 releaseVideoDisplayTexture 释放）
+// 视频显示纹理状态（供 releaseVideoDisplayTexture 释放）
 static render::TexHandle s_videoTexFile = render::INVALID_TEX;
 static int s_swWFile = 0, s_swHFile = 0;
 static std::string s_videoTexSourceFile;
@@ -2534,7 +2529,7 @@ bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
 
 static void cacheLastVideoSWFrame(const uint8_t* px, int w, int h) {
     if (!px || w <= 0 || h <= 0) return;
-    // #1687: 限频500ms — 此缓存仅供截帧/桌面壁纸/插件grab(非实时消费者),
+    // 限频500ms — 此缓存仅供截帧/桌面壁纸/插件grab(非实时消费者),
     // 无需每帧刷新。4K 帧每次 33MB memcpy, 30fps 下白耗 ~1GB/s 内存带宽。
     static double s_lastCacheT = 0.0;
     double now = platformGetTime();
@@ -2577,10 +2572,10 @@ void renderVideoFrame() {
     //   封顶到屏幕分辨率(~1920×1080 = 2M像素)后 → 每帧~8MB，60fps下 = 0.5GB/s
     // 音乐封面不受此限（仅渲染一次，追求画质）。
     if (!v.isMusic) {
-        // #1687: 封顶目标从「屏幕全尺寸」改为「视频实际显示矩形」—
+        // 封顶目标=「视频实际显示矩形」—
         // SW渲染管线成本正比于像素数(YUV→RGBA + 双memcpy + Map上传)。
-        // 旧逻辑用 screenW/H 封顶: 3840×2160 视频在非全屏窗口(如 1/2 面积)
-        // 仍渲染全屏像素量, 白白多耗 ~50% CPU 带宽(4K 下每帧 33MB RGBA)。
+        // 若按 screenW/H 封顶: 3840×2160 视频在非全屏窗口(如 1/2 面积)
+        // 仍渲染全屏像素量, 多耗 ~50% CPU 带宽(4K 下每帧 33MB RGBA)。
         // 显示矩形 = baseW/baseH × scale(用户缩放), 全屏模式用 computeFullscreenSize。
         // 旋转90°时宽高互换(effNat); clamp 到屏幕尺寸(显示矩形不会超屏)。
         int maxW, maxH;
@@ -2593,7 +2588,7 @@ void renderVideoFrame() {
             maxH = (int)(v.baseH * v.scale + 0.5f);
             if (v.isRotated90() && !media::gpuPathActive()) std::swap(maxW, maxH);
             // GPU 路径不互换：纹理保持片源朝向，90° 由 MVP 在 GPU 上转；
-            // 避免旋转时重建共享纹理（以前非 8 对齐尺寸 TexStorageMem 失败 → 画面停住）。
+            // 避免旋转时重建共享纹理（非 8 对齐尺寸 TexStorageMem 会失败）。
         }
         // 安全下限: baseW/H 或屏幕可能尚未初始化
         if (maxW < 320 || maxH < 240 || maxW > (int)v.screenW + 64 ||
@@ -2633,7 +2628,7 @@ void renderVideoFrame() {
 
     // 软件渲染缓冲区(仅零拷贝路径不可用时回退使用)
     static std::vector<uint8_t> s_swPixels;
-    // #1550: 视频纹理状态外移到文件级 s_videoTexFile/s_swWFile/s_swHFile/
+    // 视频纹理状态在文件级 s_videoTexFile/s_swWFile/s_swHFile/
     // s_videoTexSourceFile（releaseVideoDisplayTexture 需访问），函数内引用别名
     render::TexHandle& s_videoTex = s_videoTexFile;
     int& s_swW = s_swWFile;
@@ -2664,7 +2659,7 @@ void renderVideoFrame() {
         s_videoTex = render::INVALID_TEX;
         s_swW = 0; s_swH = 0;
         s_videoTexSource = v.currentSource;
-        // #1550: 切到视频时，上一动画的独占纹理销毁（防泄漏/防旧动画帧残留）；
+        // 切到视频时，上一动画的独占纹理销毁（防泄漏/防旧动画帧残留）；
         // 视频纹理随后由 renderVideoFrame 自管（非 anim-owned）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
@@ -2704,10 +2699,9 @@ void renderVideoFrame() {
             renderW = gw;
             renderH = gh;
             if (!render::g_backend) { media::releaseGpuFrame(); return; }
-            // #1944: 尺寸变化时"先建新纹理、拷贝成功后再换"——绝不在拷贝前销毁
-            // 旧纹理: 旧实现先 destroy 再建再拷, 拷贝一旦失败(尺寸过渡期 src<dst)
-            // v.textureId 仍指已销毁句柄 / 或把空纹理当成功帧 → 黑帧直接上屏
-            // ("切换黑屏闪"来源之一)。失败时 frameRendered=false, 本帧保持显示
+            // 尺寸变化时"先建新纹理、拷贝成功后再换"——绝不在拷贝前销毁
+            // 旧纹理: 拷贝一旦失败(尺寸过渡期 src<dst), v.textureId 将指向
+            // 已销毁句柄 → 黑帧上屏。失败时 frameRendered=false, 本帧保持显示
             // 旧纹理(上一画面), 无缝等待下一帧。
             const bool needNew = (s_videoTex == render::INVALID_TEX ||
                                   s_swW != renderW || s_swH != renderH);
@@ -2845,7 +2839,7 @@ void renderVideoFrame() {
             }
         }
         v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
-        v.textureIsAnimOwned = false;  // #1550: 视频帧纹理归renderVideoFrame所有
+        v.textureIsAnimOwned = false;  // 视频帧纹理归renderVideoFrame所有
         if (!v.isMusic) {
             static std::string s_loggedSource;
             if (s_loggedSource != v.currentSource) {
@@ -2864,17 +2858,17 @@ void renderVideoFrame() {
         if (s_musicHasCover && s_videoTex != render::INVALID_TEX) {
             // mpv暂停无新帧，但已有封面纹理：保持使用
             v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
-            v.textureIsAnimOwned = false;  // #1550
+            v.textureIsAnimOwned = false;
             v.needsUpdate = true;
         }
-        // 注意: 不再走 setMusicDefaultDisplay 兜底!
+        // 注意: 不走 setMusicDefaultDisplay 兜底!
         // 封面显示完全由插件 display override → syncDisplayOverrideToViewer 提供。
         // 切歌期间保持旧封面（旧 override 纹理仍被持有），新封面一次性推送切换。
-        // fcc.jpg 已作为封面列表项由插件管理，无需主体另设兜底 → 消除中间态闪烁。
+        // fcc.jpg 作为封面列表项由插件管理，无需主体另设兜底。
     }
 }
 
-// #1550: 释放视频显示纹理（DX11 实现）— 切离视频时由 showImage 调用
+// 释放视频显示纹理（DX11 实现）— 切离视频时由 showImage 调用
 void releaseVideoDisplayTexture() {
     if (s_videoTexFile != render::INVALID_TEX && render::g_backend)
         render::g_backend->destroyTexture(s_videoTexFile);
@@ -2895,8 +2889,7 @@ static std::vector<uint8_t> s_lastVideoSwPixelsGL;
 static int s_lastVideoSwWGL = 0;
 static int s_lastVideoSwHGL = 0;
 static std::string s_lastVideoSwPathGL;
-// #1550: 视频纹理状态（从 renderVideoFrame 函数内 static 外移，供
-// releaseVideoDisplayTexture 释放）
+// 视频纹理状态（供 releaseVideoDisplayTexture 释放）
 static unsigned int s_videoTexGL = 0;
 static unsigned int s_videoFboGL = 0;
 static int s_videoWGL = 0, s_videoHGL = 0;
@@ -2963,9 +2956,9 @@ void renderVideoFrame() {
     prevBlend = glIsEnabled(GL_BLEND);
     prevScissor = glIsEnabled(GL_SCISSOR_TEST);
 
-    // #1550: 视频纹理状态（原函数内 static 已外移到文件级
+    // 视频纹理状态在文件级
     // s_videoTexGL/s_videoFboGL/s_videoWGL/s_videoHGL/s_videoTexSourceGLFile，
-    // 供 releaseVideoDisplayTexture 释放）；此处引用别名保持下文代码不变
+    // 供 releaseVideoDisplayTexture 释放；此处引用别名保持下文代码不变
     unsigned int& s_videoTex = s_videoTexGL;
     unsigned int& s_videoFbo = s_videoFboGL;
     int& s_videoW = s_videoWGL;
@@ -2979,7 +2972,7 @@ void renderVideoFrame() {
         s_videoFbo = 0;
         s_videoW = 0; s_videoH = 0;
         s_videoTexSourceGL = v.currentSource;
-        // #1550: 切到视频时销毁上一动画独占纹理（防泄漏）
+        // 切到视频时销毁上一动画独占纹理（防泄漏）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
             v.textureIsAnimOwned = false;
@@ -3057,7 +3050,7 @@ void renderVideoFrame() {
             }
         }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
-        v.textureIsAnimOwned = false;  // #1550: 视频帧纹理归renderVideoFrame所有
+        v.textureIsAnimOwned = false;  // 视频帧纹理归renderVideoFrame所有
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
             if (!v.isMusic) v.showInfoBar();
@@ -3069,7 +3062,7 @@ void renderVideoFrame() {
         if (v.isMusic) {
             if (s_musicHasCoverGL && s_videoTex != 0) {
                 v.textureId = (ImTextureID)(intptr_t)s_videoTex;
-                v.textureIsAnimOwned = false;  // #1550
+            v.textureIsAnimOwned = false;
                 v.needsUpdate = true;
             }
             // 与 DX11 路径一致: 封面由插件 override 提供, 不走 fcc.jpg 兜底
@@ -3084,7 +3077,7 @@ void renderVideoFrame() {
     if (prevScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
 }
 
-// #1550: 释放视频显示纹理（GL 实现）— 切离视频时由 showImage 调用
+// 释放视频显示纹理（GL 实现）— 切离视频时由 showImage 调用
 void releaseVideoDisplayTexture() {
     if (s_videoTex) glDeleteTextures(1, &s_videoTex);
     if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);

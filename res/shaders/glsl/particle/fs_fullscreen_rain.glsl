@@ -30,11 +30,11 @@ uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 uniform vec3 uRainColor;
 uniform int uUseCustomColor; // 1=非随机模型用自定义色
-// === #1846: 雨「固定位置」=彩虹 — 圆心(XY)+半径圆形上GPU绘制拱形彩虹 ===
+// === 雨「固定位置」=彩虹 — 圆心(XY)+半径圆形上GPU绘制拱形彩虹 ===
 uniform int uRainbowCount;      // 彩虹弧条数(=mode4雨emitter数, 0=关)
 uniform vec4 uRainbowArc[4];    // 每弧: x,y=圆心DX像素(y向下), z=半径px, w=弧长占整圆比例0-1
 uniform float uRainbowAlpha[4]; // 每弧峰值不透明度 = 0.5*(1-不透明度参数) (0最清晰, 1不可见, 线性)
-uniform float uRainbowTheta[4] = float[4](1.5707963, 1.5707963, 1.5707963, 1.5707963); // #1846b: 每弧中心方位角(rad, 默认π/2=正上; 由视角参数映射: 0.5=顶, 0/1=底, 0~0.5经左, 0.5~1经右)
+uniform float uRainbowTheta[4] = float[4](1.5707963, 1.5707963, 1.5707963, 1.5707963); // 每弧中心方位角(rad, 默认π/2=正上; 由视角参数映射: 0.5=顶, 0/1=底, 0~0.5经左, 0.5~1经右)
 out vec4 fragColor;
 
 float hash21(vec2 p){
@@ -101,8 +101,8 @@ vec2 screenGlUvToImageUv(vec2 suv){
 }
 
 // 无网格雨帘: 3x3 邻域软采样 + 大抖动中心, 禁止一格一丝瓷砖感
-// #1643修: 每滴重新随机 — 用滴序号n混入各hash, 同格连续滴的位置/粗细/长度/亮度
-// 全部不同, 消除"同格同丝循环播放"的观感 (仅相位随时间的旧实现=周期重复)
+// 每滴重新随机 — 用滴序号n混入各hash, 同格连续滴的位置/粗细/长度/亮度
+// 全部不同, 消除"同格同丝循环播放"观感(仅相位随时间=周期重复)
 float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, float thick, float thresh, float seed){
   if(thick < 1e-4 || thresh <= 0.0) return 0.0;
   vec2 u = uv;
@@ -118,7 +118,7 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
       float t = u.y * (0.35 + 0.9 * densY * 0.02) + uTime * spCell + ph * 4.7;
       float n = floor(t);          // 滴序号: 每滴一组全新随机数
       float fall = fract(t);       // 滴内进度 0→1
-      // 每滴独立存在性: 雨滴节奏不规则 (旧=格子固定出丝, 空间模式永久静止)
+      // 每滴独立存在性: 雨滴节奏不规则 (非格子固定出丝, 空间模式不永久静止)
       float rnd = hash21(gid + n * 11.53 + 31.0 + seed);
       if(rnd > thresh) continue;
       // 每滴随机: n×互质系数避免与格坐标相关
@@ -230,7 +230,7 @@ vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float stre
   return vec2(body * gate, crestAcc * gate);
 }
 
-// === #1846: 彩虹光谱色 — t: 0=红(外缘) → 1=紫(内缘), 7色分段平滑 ===
+// === 彩虹光谱色 — t: 0=红(外缘) → 1=紫(内缘), 7色分段平滑 ===
 vec3 rainbowSpectrum(float t){
   float x = clamp(t, 0.0, 1.0) * 6.0;
   float i = floor(x);
@@ -246,7 +246,7 @@ vec3 rainbowSpectrum(float t){
   return mix(c0, c1, f);
 }
 
-// #1846: 彩虹合成 — 拱顶居上(自然虹), 弧长=span×整圆, 带宽≈12%半径, 端部/边缘柔化
+// 彩虹合成 — 拱顶居上(自然虹), 弧长=span×整圆, 带宽≈12%半径, 端部/边缘柔化
 // 返回预乘色rgb(已乘alpha) + a; 多弧叠加钳制防过曝
 vec4 rainbowComposite(vec2 fragDx){
   vec3 premul = vec3(0.0);
@@ -266,11 +266,11 @@ vec4 rainbowComposite(vec2 fragDx){
     // 角度: 屏幕y向下 → -y为上; ang=π/2(正上)为默认拱心
     float ang = atan(-d.y, d.x);
     float halfAng = span * 3.14159265; // 半弧角 = 占比×整圆/2 (half是GLSL保留字!)
-    // #1846b: 弧中心方位由视角参数给出(uRainbowTheta); 环绕角差wrap到[-π,π]
+    // 弧中心方位由视角参数给出(uRainbowTheta); 环绕角差wrap到[-π,π]
     float adiff = ang - uRainbowTheta[i];
     float ad = abs(atan(sin(adiff), cos(adiff)));
     float aAng = (span >= 0.999) ? 1.0
-               : 1.0 - smoothstep(halfAng * 0.10, halfAng, ad); // 端部90%渐隐(#8522: 过渡区x5防突兀)
+               : 1.0 - smoothstep(halfAng * 0.10, halfAng, ad); // 端部90%渐隐(过渡区x5防突兀)
     if(aAng <= 0.002) continue;
     float aBand = smoothstep(0.0, 0.16, nd) * smoothstep(1.0, 0.84, nd);
     float alpha = uRainbowAlpha[i] * aBand * aAng;
@@ -338,7 +338,7 @@ void main(){
       gi *= (1.0 - waterMaskCoverage(fuv)); // 柔边淡出, 非硬切
     }
     float rainA = a;
-    // 对比度: 默认约×2.4 (旧硬×4过大); 随水花大小可调
+    // 对比度: 默认约×2.4; 随水花大小可调
     float contrast = mix(1.6, 3.6, splashN);
     float bodyW = clamp(gi.x * 0.85 * contrast, 0.0, 0.90);
     float crestW = clamp(gi.y * 0.90 * contrast, 0.0, 0.98);
@@ -379,7 +379,7 @@ void main(){
     }
     a = rainA + waterA;
     a *= clamp(uOpacity, 0.0, 1.0) * atmosW;
-    // === #1846: 彩虹(发射位置=固定位置) — 自带清晰度映射, 不乘uOpacity ===
+    // === 彩虹(发射位置=固定位置) — 自带清晰度映射, 不乘uOpacity ===
     vec4 rbow = vec4(0.0);
     if(uRainbowCount > 0){
       vec2 fragDx = vec2(frag.x, uScreenSize.y - frag.y); // GL(y上)→DX(y下)

@@ -1,7 +1,7 @@
 // ============================================================================
 // fcc MPV Plugin — 音乐歌词加载与同步显示
 // 支持内嵌歌词(mpv metadata)和外部LRC文件，多源切换
-// 编码检测(#1603): 统一使用共享模块 text_encoding（系统ANSI代码页 + UTF-8 自动识别）
+// 编码检测: 统一使用共享模块 text_encoding（系统ANSI代码页 + UTF-8 自动识别）
 // ============================================================================
 #include "music_lyrics.h"
 #include "video_player.h"
@@ -21,11 +21,10 @@
 #include <windows.h>
 #endif
 
-// 旧本地实现 (isValidUTF8/isValidGBK/gbkToUTF8/utf16ToUTF8/utf8ToWide/
-// detectAndConvertToUTF8) 已迁移至共享模块 src/text_encoding.cpp
-// utf8ToWide → 共享模块 textUtf8ToWide；utf16ToUTF8 → textWideToUtf8
+// 编码检测/转换实现位于共享模块 src/text_encoding.cpp
+// (utf8ToWide → textUtf8ToWide；utf16ToUTF8 → textWideToUtf8)
 
-// ── 辅助：自动检测编码并转换为 UTF-8（#1603: 委托共享模块，系统ANSI代码页+UTF-8）──
+// ── 辅助：自动检测编码并转换为 UTF-8（委托共享模块，系统ANSI代码页+UTF-8）──
 static std::string detectAndConvertToUTF8(const std::string& raw) {
     return textDetectToUTF8(raw);
 }

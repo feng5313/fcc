@@ -40,7 +40,7 @@ public:
     bool gpuInteropActive() const;
     bool acquireGpuFrame(void** outD3dTex, int* outW, int* outH);
     void releaseGpuFrame();
-    /// #1687 零拷贝路径: 返回渲染线程槽位像素指针(不 memcpy)。
+    /// 零拷贝路径: 返回渲染线程槽位像素指针(不 memcpy)。
     /// 会把调用方传入的 *outW/*outH 作为目标渲染尺寸存给渲染线程, 但成功时
     /// 写回槽位实际宽高(可能因 SW 自适应缩放更小)。须以返回尺寸上传。
     /// 成功后调用方用完像素必须调 releaseSWFrame()。
@@ -51,7 +51,7 @@ public:
     /// 复制最新已就绪 SW 帧（不要求“未消费新帧”，暂停时也可用）。
     /// outPixels==nullptr 时只填写 *outW/*outH。
     /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
-    /// #1825: GPU interop 模式（SW 像素为空）时按需请求渲染线程回读当前
+    /// GPU interop 模式（SW 像素为空）时按需请求渲染线程回读当前
     /// 画目标帧，成功后从回读缓冲拷出（同样做出生证比对）。
     bool copyLatestSW(uint8_t* outPixels, int* outW, int* outH);
 
@@ -90,10 +90,10 @@ public:
     /// playing the previous file's audio in the background. This directly issues
     /// the pause/mute on the mpv handle to stop audio immediately.
     void applyDemotePauseMute();
-    // ── #1918: 主线程零阻塞 promote/demote ──
+    // ── 主线程零阻塞 promote/demote ──
     /// 请求渲染线程在本线程升级 GPU interop（lite→full；GL 上下文属于渲染线程）。
     /// 主线程只置原子请求，零 GL/mpv 操作。升级期间 lite 锁存帧继续经 SW 管线
-    /// 显示（无缝），完成后 GPU 帧自动接管。含 vd-lavc-threads 恢复 auto(#1862)
+    /// 显示（无缝），完成后 GPU 帧自动接管。含 vd-lavc-threads 恢复 auto
     /// 与秒切看门狗武装（从 enableHardwareDecode 迁移）。
     void requestGpuUpgrade();
     /// 请求渲染线程在本线程降级 GPU interop（full→lite，关 NV 设备）并自停靠。
@@ -104,7 +104,7 @@ public:
     void requestRenderPark();
     /// 清除自停靠请求（promote/loadFile 重新拉起线程前由 startRenderThread 自动做）。
     void clearRenderPark() { m_parkReq.store(false, std::memory_order_release); }
-    /// #1918: 停渲染线程（若仍在跑）但**不作废已发布 SW 帧** — promote 秒切时
+    /// 停渲染线程（若仍在跑）但**不作废已发布 SW 帧** — promote 秒切时
     /// 主线程立即显示锁存首帧，GPU 升级在渲染线程后台完成后无缝接管。
     /// Ready 槽通常已自停靠（join≈0）。
     void parkRenderThreadKeepFrames();
@@ -118,20 +118,20 @@ public:
     bool standbyMode() const { return m_standby; }
     /// 播放槽切回硬件解码（standby 创建时无 GPU/hwdec=no；晋升后调用）。
     void enableHardwareDecode();
-    /// #1774: 按当前渲染模式设置 video-rotate —— SW 渲染上下文（预读槽/互操作
+    /// 按当前渲染模式设置 video-rotate —— SW 渲染上下文（预读槽/互操作
     /// 失败回退）强制 no（libmpv SW 渲染 ±90° 旋转视频会崩溃）；GL 互操作设 0
     /// （叠加语义 0 = 等价 mpv 默认"跟随元数据"，旋转方向正确）。
     void applyRotateForPlayback();
 #ifdef _WIN32
     void destroyGpuInterop();
-    /// #1824: NV-DX interop GL 队列楔死检测（渲染线程置位，主线程消费）。
+    /// NV-DX interop GL 队列楔死检测（渲染线程置位，主线程消费）。
     /// 触发条件：end() 连续 20 次"双 fence 超时"（12+40ms 全败）= GL 上下文
     /// 命令队列被驱动永久楔死（4K 实测：围栏永不信号，画面冻在第1帧，
     /// watchdog frame-step/loadfile replace 均无法自救）。
     bool gpuWedgeTripped() const { return m_gpuWedgeTripped.load(std::memory_order_acquire); }
-    /// #1824: 主线程执行的自恢复：停渲染线程 → 拆 interop（销毁楔死 GL 上下文）
+    /// 主线程执行的自恢复：停渲染线程 → 拆 interop（销毁楔死 GL 上下文）
     /// → 重建 SW 渲染上下文 → 武装发布看门狗 → 拉起渲染线程。mpv 通常直接
-    /// 续播（位置连续）；若 ctx 重建后不推帧（#1806 已知行为），看门狗
+    /// 续播（位置连续）；若 ctx 重建后不推帧（已知行为），看门狗
     /// frame-step/loadfile replace 兜底（位置回 0 重播）。
     /// NV-DX 模式楔死时同时毒化本会话（g_nvDxPoisoned），后续不再尝试 NV-DX。
     void recoverFromGpuWedge();
@@ -144,7 +144,7 @@ public:
     /// 初始化时测得的空实例基线（含 libmpv/render）
     size_t baseOverheadBytes() const { return m_baseOverheadBytes; }
 
-    /// 显示尺寸：元数据旋转 90/270 时宽高对调（#1774）。
+    /// 显示尺寸：元数据旋转 90/270 时宽高对调。
     /// 主程序窗口尺寸/显示/截帧逻辑应使用此尺寸；GPU 路径共享纹理与发布帧
     /// 尺寸一致采用显示尺寸（mpv GL 渲染把转正内容完整填充目标 FBO）。
     int frameW() const;
@@ -224,7 +224,7 @@ public:
     // count=0 clears the filter
     void setEqualizer(const float* freqs, const float* gains, int count);
 
-    // #1863 VR stereo mode: 把 VR 分屏视频还原为单眼正常2D画面（mpv vf 滤镜链）
+    // VR stereo mode: 把 VR 分屏视频还原为单眼正常2D画面（mpv vf 滤镜链）
     // mode: 0=关 1/3/5=SBS平面/鱼眼/全景 2/4/6=TB — 立体分离在此, 反畸变+视角
     // 旋转在 fcc 渲染端 GPU shader(正规VR眼镜管线), 插件不涉及视角。
     void setStereoMode(int mode);
@@ -316,38 +316,38 @@ private:
     // 导致 gate 在部分交错下失效 → 串帧残留。acq/rel 序保证可见性与顺序。
     std::atomic<bool> m_sawFirstReconfigAfterLoad{false};
 
-    // #1774: 当前已写入 mpv 的 video-rotate 属性值（-1=no 不旋转，0=跟随元数据）。
+    // 当前已写入 mpv 的 video-rotate 属性值（-1=no 不旋转，0=跟随元数据）。
     // SW 渲染上下文（预读槽/GPU互操作失败回退）必须恒为 no —— libmpv 0.41-dev
     // 的 SW 渲染路径渲染"需要旋转"的帧（±90° 元数据或显式角度）会读无效地址
     // 崩溃（多解码线程连环 AV，实测 H264/HEVC 8/10bit 全崩）。GL 渲染无此问题，
     // video-rotate=0 与 mpv 默认行为等价（旋转方向正确）。
     // 初始 -1 与 init() 中无条件设置的 video-rotate=no 保持一致。
     std::atomic<int> m_appliedRotate{-1};
-    // #1774: mpv estimated-vf-fps 缓存（信息栏在视频模式显示视频实际帧率，
+    // mpv estimated-vf-fps 缓存（信息栏在视频模式显示视频实际帧率，
     // 而非主循环迭代率 —— 主循环无新帧时快速空转，5000+fps 对用户无意义）。
     std::atomic<double> m_estVfFps{0.0};
 
-    // #1806: promote 秒切（SW→GL 上下文热切换，不再 loadfile replace）看门狗。
+    // promote 秒切（SW→GL 上下文热切换，不 loadfile replace）看门狗。
     // tryEnableGpuInterop 切 GL 时记录基线；渲染线程监测 GPU 帧发布：
     //   350ms 无发布 → frame-step 强制一帧（暂停态 mpv 可能不推 UPDATE_FRAME）；
     //   1000ms 仍无 → 回退旧 loadfile replace 行为兜底（防 4K 黑屏回归）。
     std::atomic<uint32_t> m_glSwitchT0Ms{0};     // GL 切换时刻 tick(0=无监视)
-    std::atomic<uint32_t> m_glAssertUntilMs{0};  // #1862: frame-step 步进断言窗口截止tick(0=关)
+    std::atomic<uint32_t> m_glAssertUntilMs{0};  // frame-step 步进断言窗口截止tick(0=关)
     std::atomic<uint64_t> m_gpuPubCount{0};      // GPU 帧发布计数(渲染线程递增)
     std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
     std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace
 
-    // #1824: GL 队列楔死检测 — 渲染线程连续 20 次双 fence 超时后置位并停靠
+    // GL 队列楔死检测 — 渲染线程连续 20 次双 fence 超时后置位并停靠
     // （Sleep 等待），主线程 vp_acquire_gpu_frame 每帧检查并执行
     // recoverFromGpuWedge()（拆 interop 换 SW 渲染上下文）。
     std::atomic<bool> m_gpuWedgeTripped{false};
-    // #1824: SW 自恢复后首帧发布确认日志一次性标志（recoverFromGpuWedge 置位，
+    // SW 自恢复后首帧发布确认日志一次性标志（recoverFromGpuWedge 置位，
     // 公共发布点消费并打日志，证明渲染管线真正恢复）。
     std::atomic<bool> m_swRecoveryArmed{false};
 
     int m_frameW = 0;
     int m_frameH = 0;
-    // #1774: 视频元数据旋转角度（video-params/rotate，0/90/180/270；无视频轨=0）。
+    // 视频元数据旋转角度（video-params/rotate，0/90/180/270；无视频轨=0）。
     // 仅在渲染线程 VIDEO_RECONFIG 时读取（只读属性，无写反馈循环）。
     // frameW()/frameH() 据此返回显示尺寸（90/270 时对调宽高）。
     std::atomic<int> m_displayRotate{0};
@@ -397,12 +397,12 @@ private:
     float m_balance = 0.0f;  // 缓存当前 balance 值供 getAudioBalance 返回
     bool m_eqActive = false;  // 当前是否有 EQ 增益非零（决定是否加 firequalizer）
     std::string m_lastEqGains;  // 最后设置的 EQ gains（用于文件加载后重新应用，格式 "31,3;62,2;..."）
-    // #1863 VR 立体模式: 视频滤镜链(vf)与 af 同模式 — pending + 渲染线程安全应用
+    // VR 立体模式: 视频滤镜链(vf)与 af 同模式 — pending + 渲染线程安全应用
     // 该 mpv 版本同样只支持 mpv_set_property("vf") 整链设置。
     std::string m_pendingVfFilter;  // 待应用的完整 vf 滤镜链字符串（空=无pending）
     bool m_vfPending = false;
     int m_stereoMode = 0;  // 当前VR立体模式（0=关, 1..6 见 setStereoMode）
-    // #1863 滤镜输出尺寸（mpv dwidth/dheight, 0=未知; VR模式 frameW/H 用它覆写源尺寸,
+    // 滤镜输出尺寸（mpv dwidth/dheight, 0=未知; VR模式 frameW/H 用它覆写源尺寸,
     // 否则单眼镜像帧被按源比例拉进显示矩形 → 画面横向拉伸）
     std::atomic<int> m_vfOutW{0};
     std::atomic<int> m_vfOutH{0};
@@ -417,11 +417,11 @@ private:
     void kickPendingControls();
     /// 构建完整 af 滤镜链（pan + firequalizer 组合），空串=无滤镜
     std::string buildAfFilterString();
-    /// #1863 构建 VR 立体 vf 滤镜链（stereo3d 立体分离 + v360 投影重映射），空串=无滤镜
+    /// 构建 VR 立体 vf 滤镜链（stereo3d 立体分离 + v360 投影重映射），空串=无滤镜
     std::string buildVfFilterString();
     /// 停渲染线程期间独占 mpv（防主线程/预读/插件线程并发 join）
     std::mutex m_mpvGate;
-    /// #1918 init 互斥：异步 media::init（后台线程）与罕见同步路径
+    /// init 互斥：异步 media::init（后台线程）与罕见同步路径
     /// （imageOpsPlayFrameAudio / tryAutoPlayFcpAudio）并发调用 init() 时，
     /// 串行化 mpv_create + option 批设置 + mpv_initialize（无此锁则双 mpv 实例
     /// 泄漏 + h->inited 状态错乱）。锁内初始化耗时 ~330ms，罕见路径阻塞可接受。
@@ -456,14 +456,14 @@ private:
     std::atomic<uint64_t> m_readyEpoch{0};          // Epoch of frame at m_latestReady (0=none)
     std::atomic<int> m_asyncRenderW{0};             // Desired render width
     std::atomic<int> m_asyncRenderH{0};             // Desired render height
-    std::atomic<double> m_containerFps{0.0};        // #1687 container-fps(0=未知)
-    // #1687 SW渲染自适应降分辨率的本地状态(仅渲染线程访问, 无需原子)
+    std::atomic<double> m_containerFps{0.0};        // container-fps(0=未知)
+    // SW渲染自适应降分辨率的本地状态(仅渲染线程访问, 无需原子)
     float m_swScale = 1.0f;                         // 当前渲染缩放因子
     bool m_swRateArmed = false;                     // 热身完成
     double m_swRateStartT = 0.0;                    // 热身起点
     double m_swRateT0 = 0.0;                        // 本评估窗口起点
     uint64_t m_swRateFrames0 = 0;                   // 窗口起始版本号
-    // #1687 诊断: 单帧 SW 渲染耗时累计(仅渲染线程)
+    // 诊断: 单帧 SW 渲染耗时累计(仅渲染线程)
     double m_swRenderMsSum = 0.0;
     uint64_t m_swRenderCount = 0;
     double m_swLastRenderT = 0.0;                  // 上次render结束时刻(ms)
@@ -473,15 +473,15 @@ private:
     int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
-    // #1918: GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
+    // GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
     std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
     std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠
-    // #1944: 升级时 NV 设备被占的短超时重试期限(仅渲染线程访问, 0=无重试)。
+    // 升级时 NV 设备被占的短超时重试期限(仅渲染线程访问, 0=无重试)。
     // 设备忙期间渲染线程回渲染循环继续发布 lite 锁存帧(画面不冻结),
     // 期限到达仍拿不到设备才放弃本轮(等下次晋升再试)。
     uint64_t m_gpuUpgradeDeadlineMs = 0;
 
-    // ── #1825 GPU interop 按需 SW 回读 ──
+    // ── GPU interop 按需 SW 回读 ──
     // 完整 interop 模式渲染线程清空 fb.pixels（零拷贝语义），截帧/设为封面/
     // 桌面壁纸的 copyLatestSW 三级取帧全部失败。按需回读：主线程置 m_swLatchReq，
     // 渲染线程从当前画目标 FBO glReadPixels 一帧进 m_latchPixels（暂停时 FBO
@@ -498,16 +498,16 @@ private:
     void startRenderThread();
     void stopRenderThread();
     void renderThreadFunc();
-    // ── #1918: 渲染线程内执行的 GPU interop 升/降级（GL 上下文与 mpv 均由
-    // 渲染线程独占，主线程只发原子请求不碰 GL/mpv — 旧架构 promote 在主线程
+    // ── 渲染线程内执行的 GPU interop 升/降级（GL 上下文与 mpv 均由
+    // 渲染线程独占，主线程只发原子请求不碰 GL/mpv — promote 在主线程
     // 同步执行 upgradeNv/downgrade（首次 probe 含 D3D 设备创建+OpenDevice，
-    // 实测 tryPromote 19-290ms）是切换卡顿与 NV 设备抖动楔死的根因）。
+    // 实测 19-290ms）会造成切换卡顿与 NV 设备抖动楔死）。
     void handleGpuUpgradeInThread();
     void handleGpuDemoteInThread();
-    /// #1825 渲染线程侧：处理 m_swLatchReq（读画目标 FBO → m_latch*）。
+    /// 渲染线程侧：处理 m_swLatchReq（读画目标 FBO → m_latch*）。
     /// glBound=渲染线程当前是否持有 GL 上下文（完整 interop 模式才有意义）。
     void tryGpuSwLatch(bool glBound);
-    /// #1825 消费者侧：请求渲染线程回读并自旋等待完成（≤100ms）。
+    /// 消费者侧：请求渲染线程回读并自旋等待完成（≤100ms）。
     /// 返回 false=超时/不可用（非 GPU interop 模式、无已发布帧等）。
     bool requestGpuSwLatch();
 
@@ -527,7 +527,7 @@ private:
 
     std::string m_currentAo;
     bool m_aoReloadPending = false;
-    // #1832: pending 的 ao-reload 是否允许在健康 AO 上执行。
+    // pending 的 ao-reload 是否允许在健康 AO 上执行。
     // imm-device(IMM默认设备变化→跟随新设备) = true；
     // 死AO恢复类(device-list/null-retry) = false — flush 时 AO 已恢复则丢弃
     // (预读槽加载期调度的恢复 pending 常在晋升后才 flush，彼时 AO 已健康，

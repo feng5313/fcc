@@ -1,7 +1,7 @@
 
 Texture2D uTex : register(t0);
 SamplerState uSamp : register(s0);
-// #1863: cbuffer 扩到 16 floats (64B) — 前8个原有参数, 后6个 VR 立体重投影
+// cbuffer 扩到 16 floats (64B) — 前8个基础参数, 后6个 VR 立体重投影
 // (与 render_backend_dx11.cpp PSData 严格一致)
 cbuffer PSConst : register(b0) {
     float uAlpha; float2 uShadowPad; float uShadowOpacity;
@@ -10,18 +10,18 @@ cbuffer PSConst : register(b0) {
     float uVrYaw;       // 相机yaw(度)
     float uVrPitch;     // 相机pitch(度)
     float uVrTanHalf;   // tan(输出水平FOV/2)
-    float uVrEyeHalf;   // (保留占位: 旧鱼眼半角参数, 当前投影模型未使用)
+    float uVrEyeHalf;   // (保留占位, 当前投影模型未使用)
     float uVrAspect;    // 输出窗口 高/宽
     float uVrOutProj;   // 输出投影: 0=透视rectilinear(直线平直) 1=圆柱cylindrical(转动畸变恒定)
     float uVrPad;
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
-// #1863: VR 球面重投影 — 输出窗口像素 → 相机本地方向(透视/圆柱) → yaw/pitch
+// VR 球面重投影 — 输出窗口像素 → 相机本地方向(透视/圆柱) → yaw/pitch
 // 旋转 → 球面方向 → equirect180/360 反投影回源UV (正规VR播放器渲染方式)
-// 源格式判定(风主#8615后源帧数值分析): VR180分发标准=SBS每眼1:1等距柱状
+// 源格式: VR180分发标准=SBS每眼1:1等距柱状
 // (经度180°×纬度180°, 天顶/天底为帧上下边缘), 非圆形鱼眼。
-// 输出投影(风主"转动视角畸变严重"根治): rectilinear 转动时主体必然偏离视窗
+// 输出投影: rectilinear 转动时主体必然偏离视窗
 // 中心 → 1/cos² 边缘拉伸; cylindrical 与像素线性对应 → 任意转动位置畸变恒定。
 float2 vrProject(float2 tu) {
     float3 dir;

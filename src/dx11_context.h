@@ -36,7 +36,7 @@ struct DX11Ctx {
     ID3D11RenderTargetView* msaaRtv = nullptr;
     UINT                    msaaCount = 1;   // 1=禁用, 4=4xMSAA
     UINT                    msaaQuality = 0;
-    // #1855R3: 全屏粒子全穿透overlay窗口的合成交换链 (与主窗同一DComp设备)
+    // 全屏粒子全穿透overlay窗口的合成交换链 (与主窗同一DComp设备)
     IDXGISwapChain1*        fsSwapChain = nullptr;
     ID3D11RenderTargetView* fsRtv = nullptr;
     IDCompositionTarget*    fsDcompTarget = nullptr;
@@ -45,13 +45,13 @@ struct DX11Ctx {
 
 extern DX11Ctx g_dx11;
 
-/// #7806: 快速渲染模式（无GPU/VM软件渲染环境）。
+/// 快速渲染模式（无GPU/VM软件渲染环境）。
 /// 检测到 Basic Render Driver 时置 true：禁用阴影/布料/柔体/粒子，
 /// 图片用 4 顶点 quad 直接渲染（512² 网格软光栅是最大瓶颈）。
 /// 不写入 g_config（避免持久化污染用户设置），仅运行期生效。
 extern bool g_fastRenderMode;
 
-/// #1650: 检测 VM/软件渲染环境（Hyper-V视频/Basic Render Driver, ven=0x1414）。
+/// 检测 VM/软件渲染环境（Hyper-V视频/Basic Render Driver, ven=0x1414）。
 /// 该环境下 DComp 内容不上屏，须降级 HWND 交换链兼容路径。
 /// 结果进程内缓存；不依赖 D3D 设备，可在窗口创建前调用。
 bool dx11IsBasicRenderDriver();
@@ -77,7 +77,7 @@ void dx11Shutdown();
 /// 开始一帧：设置 RTV + viewport
 void dx11BeginFrame();
 
-/// #1687: 本帧是否旁路MSAA(特效全禁时 BeginFrame 采样 aq::msaaOff())。
+/// 本帧是否旁路MSAA(特效全禁时 BeginFrame 采样 aq::msaaOff())。
 /// 帧内所有 RTV 选择/resolve 必须统一用此值, 避免模式切换竞态花屏。
 /// bypass 时 msaaTex 是陈旧内容(本帧未写入), 任何 resolve-from-msaaTex
 /// 路径(hold capture/readback/captureBackground/cursor)都必须跳过。
@@ -93,7 +93,7 @@ void dx11Present(int syncInterval = 0);
 /// 等待显示器垂直回扫（VSync，支持任意刷新率）
 void dx11WaitForVBlank();
 
-/// #1647: 当前输出刷新率(Hz, 整数)；失败返回 0
+/// 当前输出刷新率(Hz, 整数)；失败返回 0
 /// (供主循环 vsync 帧步进预睡估算帧周期; 结果缓存, 不每帧查询)
 int dx11RefreshRateHz();
 
@@ -108,7 +108,7 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h);
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob);
 
-/// #8874(风主): 最近一次 dx11CompileShader 失败原因(线程安全; 成功清空) —
+/// 最近一次 dx11CompileShader 失败原因(线程安全; 成功清空) —
 /// 热重载中心toast报告具体编译错误用。空串=无错/未编译。
 const char* dx11LastShaderError();
 
@@ -128,15 +128,15 @@ void dx11HoldFrameCapture(); // 从当前 RT (MSAA/backbuffer) 抓取
 void dx11HoldFrameBlit();    // 不透明铺满当前 RT
 void dx11HoldFrameInvalidate();
 
-/// #1632: hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
+/// hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
 void dx11HoldPipelineReload();
 
-/// #2038(风主指令): 左右翻转 — 水平镜像翻转渲染完成的FB(而非图片本身)。
+/// 左右翻转 — 水平镜像翻转渲染完成的FB(而非图片本身)。
 /// mirrorUC = 镜像轴归一化u(图像显示中心像素x / 窗口像素宽)。
 /// 在图片+柔体渲染完成后、水波/摆动/粒子等后处理之前调用。
 void dx11FlipFrameH(float mirrorUC);
 
-// #8857(风主)资源热重载: render组(主管线 image VS/PS)拆分 —
+// 资源热重载: render组(主管线 image VS/PS)拆分 —
 // 后台编译(D3DCompile+设备Create; 设备无SINGLETHREADED标志=线程安全)
 // + 主线程换装(lazy组释放+指针替换, 与渲染线程无竞争)。
 // (实现于 render_backend_dx11.cpp 的 namespace render 内, 与声明同域)
@@ -155,15 +155,15 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b);
 void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b);
 }  // namespace render
 
-// === #1855R3: 全屏粒子全穿透overlay (DComp合成交换链, GPU呈现零CPU拉伸) ===
+// === 全屏粒子全穿透overlay (DComp合成交换链, GPU呈现零CPU拉伸) ===
 // hwnd=全穿透overlay窗口(platform_win32创建); 幂等; 主窗尺寸变化由调用方
 // 先调 dx11FsOverlayRelease()。失败返回false (调用方永久停用overlay)。
 bool dx11FsOverlayEnsure(HWND hwnd, int w, int h);
 /// 呈现一帧: 透明清屏+全屏draw纹理+Present(0) — 主线程consume调用
 void dx11FsOverlayPresent(uint32_t texId, int w, int h);
-/// #1870(风主#8622-2): 呈现一帧全透明并标记交换链为空(幂等早退) — 停用/
-/// 隐藏overlay前调用。根因: SW_HIDE不清除DComp visual的最后呈现帧, 重新
-/// SW_SHOWNA时DWM先合成旧帧(上一会话满屏粒子)=切换全屏时闪现旧粒子;
+/// 呈现一帧全透明并标记交换链为空(幂等早退) — 停用/
+/// 隐藏overlay前调用。SW_HIDE不清除DComp visual的最后呈现帧, 重新
+/// SW_SHOWNA时DWM会先合成旧帧(切换全屏时闪现旧粒子);
 /// 隐藏前把交换链内容替换为全透明帧, 重显瞬间零残留(新Present到达前无旧画面)
 void dx11FsOverlayClearPresent();
 /// 释放overlay交换链/RTV/DComp target (窗口销毁/程序退出/主窗尺寸变化)

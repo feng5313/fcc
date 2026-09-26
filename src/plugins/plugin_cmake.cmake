@@ -20,11 +20,9 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/midi_parser.cpp
     src/image_meta.cpp
     src/log.cpp
-    src/text_encoding.cpp   # #1603: LRC/内嵌歌词编码自动检测（系统ANSI+UTF-8）
-    src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换（music_cover pathToUtf8）
+    src/text_encoding.cpp   # LRC/内嵌歌词编码自动检测（系统ANSI+UTF-8）
+    src/str_convert.cpp     # 宽窄/路径编码转换（music_cover pathToUtf8）
 )
-# #1626: airwave.cpp / system_audio_capture.cpp 已剥离到主体(fcc target) —
-# 声浪/声场效果不再依赖本插件
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
 target_include_directories(fcc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
 # 图片解码完全由主体 API 提供 (host decode_image_file / decode_image_memory):
@@ -154,7 +152,7 @@ endif()
 if(PYTHON_FOUND)
     set(PYTHON_PLUGIN_SOURCES
         src/plugins/python_plugin.cpp
-        src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换
+        src/str_convert.cpp     # 宽窄/路径编码转换
     )
     add_library(fcc_python_plugin SHARED ${PYTHON_PLUGIN_SOURCES})
     target_include_directories(fcc_python_plugin PRIVATE
@@ -269,8 +267,8 @@ if(EXISTS "${LUAJIT_LIB}")
 
     set(LUA_PLUGIN_SOURCES
         src/plugins/lua_plugin.cpp
-        src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换
-        src/compat.cpp          # P7: -- fcc-api: 版本声明解析（纯迁移框架）
+        src/str_convert.cpp     # 宽窄/路径编码转换
+        src/compat.cpp          # -- fcc-api: 版本声明解析（纯迁移框架）
     )
     add_library(fcc_lua_plugin SHARED ${LUA_PLUGIN_SOURCES})
     target_include_directories(fcc_lua_plugin PRIVATE
@@ -317,16 +315,16 @@ else()
 endif()
 
 # ============================================================================
-# fcc_webm_plugin.dll — WebM(AV1)+AVIF 编解码/播放器插件 (事务#1624)
-# 自主体剥离: webm_codec + audio_codec + avif_codec
-# (avif_hw_mf 硬件管线复用编译) 链接: libwebm + opus + avif + aom(#1764直链)
+# fcc_webm_plugin.dll — WebM(AV1)+AVIF 编解码/播放器插件
+# webm_codec + audio_codec + avif_codec
+# (avif_hw_mf 硬件管线复用编译) 链接: libwebm + opus + avif + aom(直链)
 # 主体经 webm_facade/avif_codec 门面懒加载(fcc_webm_get_api), 缺插件安全降级。
 # ============================================================================
 set(WEBM_PLUGIN_SOURCES
     src/plugins/webm/webm_plugin.cpp
     src/plugins/webm/webm_codec.cpp
     src/plugins/webm/audio_codec.cpp
-    src/avif_codec_impl.cpp  # #1624: AVIF软编软解(libaom)本体(仅插件编译;
+    src/avif_codec_impl.cpp  # AVIF软编软解(libaom)本体(仅插件编译;
                              # 主体 avif_codec.cpp=门面, 同接口转发本插件)
     src/avif_hw_mf.cpp       # MF AV1 硬编硬解管线 — 与主体复用同一源
     src/log.cpp
@@ -334,7 +332,7 @@ set(WEBM_PLUGIN_SOURCES
 add_library(fcc_webm_plugin SHARED ${WEBM_PLUGIN_SOURCES})
 target_include_directories(fcc_webm_plugin PRIVATE
     src src/plugins src/plugins/webm 3rd 3rd/libwebm
-    3rd/libavif/include)   # #1624: avif/avif.h(avif_codec.cpp 用)
+    3rd/libavif/include)   # avif/avif.h(avif_codec.cpp 用)
 # aom 公共头(aom_config.h): 从 aom target 传播(预构建/内嵌两模式)
 get_target_property(_wv_aom_inc aom INTERFACE_INCLUDE_DIRECTORIES)
 target_include_directories(fcc_webm_plugin PRIVATE ${_wv_aom_inc})
@@ -355,8 +353,8 @@ if(TARGET opus)
 else()
     message(WARNING "3rd/opus 缺失 — fcc_webm_plugin 音轨编码降级(运行 build.bat 自动克隆)")
 endif()
-# #1764: 直链 avif(avif_internal.lib, 真实增量) + aom(IMPORTED 预构建库)。
-# 不再链 avif_static — 其 lib.exe 合并是 PostBuildEvent, MSBuild 命令行构建
+# 直链 avif(avif_internal.lib, 真实增量) + aom(IMPORTED 预构建库)。
+# 不链 avif_static — 其 lib.exe 合并是 PostBuildEvent, MSBuild 命令行构建
 # 每次必跑并重写 avif.lib(mtime 提升) → 本插件每次都被判定过期而真实重链接。
 # avif+aom 两库内容不变时 mtime 稳定 → 插件链接增量判定生效, 零重链。
 target_link_libraries(fcc_webm_plugin PRIVATE avif aom)

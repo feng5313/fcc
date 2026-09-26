@@ -27,12 +27,10 @@
 #ifndef GL_TEXTURE_2D
 #define GL_TEXTURE_2D 0x0DE1
 #endif
-// #1837 z-fighting全局根治: interop FBO深度附件 —
-// 旧FBO只挂COLOR0 → 无深度缓冲 → glEnable(GL_DEPTH_TEST)/glDepthMask/
-// glClear(DEPTH) 在DX11桌面壁纸主路径上全部无效 → #1822纸片/#8202鱼的
-// "真深度通道"在此路径是no-op, 透明/不透明粒子交叠闪烁依旧。
-// 挂 GL_DEPTH_COMPONENT24 renderbuffer(纯GL侧资源, 不参与DX共享)后
-// 深度语义全路径真实生效: 鱼群/纸片像素级硬遮挡跨后端一致。
+// interop FBO 深度附件 — 只挂 COLOR0 时无深度缓冲, 深度状态在 DX11 主路径
+// 全部无效(透明/不透明粒子交叠闪烁)。挂 GL_DEPTH_COMPONENT24 renderbuffer
+// (纯GL侧资源, 不参与DX共享)后深度语义全路径生效: 鱼群/纸片像素级硬遮挡
+// 跨后端一致。
 #ifndef GL_DEPTH_ATTACHMENT
 #define GL_DEPTH_ATTACHMENT 0x8D00
 #endif
@@ -75,7 +73,7 @@ typedef void (*PFN_glDeleteTextures)(int, const unsigned int*);
 typedef void (*PFN_glBindTexture)(unsigned int, unsigned int);
 typedef void (*PFN_glTexParameteri)(unsigned int, unsigned int, int);
 typedef void (*PFN_glFlush)(void);
-// #1837: 深度附件 (GL 2.0+ 核心, 任何4.x上下文必有)
+// 深度附件 (GL 2.0+ 核心, 任何4.x上下文必有)
 typedef void (*PFN_glGenRenderbuffers)(int, unsigned int*);
 typedef void (*PFN_glDeleteRenderbuffers)(int, const unsigned int*);
 typedef void (*PFN_glBindRenderbuffer)(unsigned int, unsigned int);
@@ -146,7 +144,7 @@ void particleInteropClose(ParticleDxInterop& io) {
     pUnregister(io.dxDevice, io.dxObject);
     io.dxObject = nullptr;
   }
-  // #1837: 先删深度renderbuffer再删FBO
+  // 先删深度renderbuffer再删FBO
   if (io.glDepthRb && pDelRb) {
     pDelRb(1, &io.glDepthRb);
     io.glDepthRb = 0;
@@ -188,7 +186,7 @@ bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h) {
     pUnregister(io.dxDevice, io.dxObject);
     io.dxObject = nullptr;
   }
-  if (io.glDepthRb && pDelRb) { // #1837: 旧深度附件
+  if (io.glDepthRb && pDelRb) { // 旧深度附件
     pDelRb(1, &io.glDepthRb);
     io.glDepthRb = 0;
   }
@@ -252,9 +250,9 @@ bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h) {
   pBindFBO(GL_FRAMEBUFFER, fbo);
   pFBOTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glName, 0);
 
-  // #1837 z-fighting全局根治: 挂24bit深度附件 — 深度是纯GL侧renderbuffer,
+  // 挂24bit深度附件 — 深度是纯GL侧renderbuffer,
   // 不参与DX共享(WGL只锁颜色纹理), 对DX11零影响。挂上后:
-  //  - 鱼群(t6)/纸片(t3)真深度通道(glClear+LEQUAL+写深度硬遮挡)在本路径真实生效
+  //  - 鱼群(t6)/纸片(t3)深度通道(glClear+LEQUAL+写深度硬遮挡)在本路径生效
   //  - renderToBoundFBO帧首清深度有真实落点
   bool depthOk = false;
   if (pGenRb && pDelRb && pBindRb && pRbStorage && pFboRb) {

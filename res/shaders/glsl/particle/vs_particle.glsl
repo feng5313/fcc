@@ -3,9 +3,9 @@ layout(std430, binding=0) buffer ParticleBuffer{ float particleData[]; };
 layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
-// #7917: 火焰细分网格 — 单列×48行=48单元×6顶点=288顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
+// 火焰细分网格 — 单列×48行=48单元×6顶点=288顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
 // gl_VertexID: 0..287=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
-// #7942: 48行+平滑C²弧+固定宽度轴+弧长UV — 消弯曲处竹节
+// 48行+平滑C²弧+固定宽度轴+弧长UV — 消弯曲处竹节
 const int FIRE_COLS = 1, FIRE_ROWS = 48, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
 uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
@@ -13,16 +13,16 @@ uniform float uTime;
 uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
 uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切 (全局兜底: 面板风+微风+声浪)
 uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
-// #1655 per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
+// per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4=224B):
 // windEnv 是第9个vec4 → 步进224B, 不能当作紧凑vec4数组步进16B!
-// velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率); lightParams/anisoParams/normalWind=#1667
-// viewParams=#1699R6: x=视角(per-emitter), y=水面鱼标志, z=水面线y
+// velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率); lightParams/anisoParams/normalWind=per-emitter
+// viewParams: x=视角(per-emitter), y=水面鱼标志, z=水面线y
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 layout(std430, binding = 3) buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount;
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)
-uniform vec4 uTypeVfx[64]; // 雪花蓬松→尺寸等 (含type16昆虫; #1873R3: [64]动态类型)
+uniform vec4 uTypeVfx[64]; // 雪花蓬松→尺寸等 (含type16昆虫; [64]动态类型)
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
@@ -33,8 +33,8 @@ flat out uint vType;
 flat out int vAtlasColor; // 1=随机模型: 用贴图色, 禁止伪青色哨兵
 flat out float vBillRs; // billboard 半宽(像素), 供闪电 3px 热芯
 vec3 typeClassicRGB(uint type){
-    if(type==4u) return vec3(1.00, 0.28, 0.04); // #1674 火星橙红 (hue18,s0.95,l0.62)
-    if(type==5u) return vec3(0.55, 0.42, 0.30); // #1679 飞鸟暖棕 (hue30,s0.40,l0.60; 随机模型时由贴图主导)
+    if(type==4u) return vec3(1.00, 0.28, 0.04); // 火星橙红 (hue18,s0.95,l0.62)
+    if(type==5u) return vec3(0.55, 0.42, 0.30); // 飞鸟暖棕 (hue30,s0.40,l0.60; 随机模型时由贴图主导)
     if(type==6u) return vec3(0.96, 0.97, 0.98); // 雪白
     if(type==7u) return vec3(0.90, 0.92, 0.94); // 近无色水
     if(type==8u) return vec3(0.93, 0.94, 0.95);
@@ -53,14 +53,14 @@ void main(){
     // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
     int vi=gl_VertexID;
     int pi=int(bbIdx[gl_InstanceID]);
-    // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
+    // bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
     if(pi==int(0xffffffff)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;return;
     }
-    int base=pi*32; // #1940: 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
+    int base=pi*32; // 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
-    // #1699R6: per-emitter 视角 — 每个发射器独立(粒子面板视角滑条per-slot),
+    // per-emitter 视角 — 每个发射器独立(粒子面板视角滑条per-slot),
     // 按粒子归属emitter读取; 无归属(越界)回退uViewAngle(仅特写/benchmark用)
     {
         float vaT = uViewAngle;
@@ -94,7 +94,7 @@ void main(){
     if(type==13u && size < 0.5){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // 禁止billboard: 叶/瓣/纸 + 飞鸟(#1679) + 鱼群6(#1699改mesh) + 体积天气 + 昆虫(mesh路径); 闪电9/火焰10 走专属路径
+    // 禁止billboard: 叶/瓣/纸 + 飞鸟 + 鱼群6(mesh) + 体积天气 + 昆虫(mesh路径); 闪电9/火焰10 走专属路径
     if(type<=3u || type==5u || type==6u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
@@ -106,7 +106,7 @@ void main(){
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==6u||type==13u||type==16u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // #7917: 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 72顶点): 只画type10;
+    // 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 72顶点): 只画type10;
     // 其他pass (mode 0/1/2, FAN 4顶点) 禁画火焰 — 弧线弯曲在4顶点间线性插值会折角
     if(uSkipMeshTypes==3 && type!=10u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
@@ -114,9 +114,8 @@ void main(){
     if(uSkipMeshTypes!=3 && type==10u){ // [对照2] mode3禁用时mode1仍画火焰
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // ★#2030(风主#9237"透明通道要和颜色一起实时生效"+"取消勾选自定义颜色恢复
-    // 默认"): 火焰(10)/闪电(9)的hue/lit/alpha实时读emitter表(与vs_particle_mesh
-    // #2024/#2030同源, uploadEmitterData每帧上传) — 出生快照仅作无归属emitter
+    // 火焰(10)/闪电(9)的hue/lit/alpha实时读emitter表(与vs_particle_mesh
+    // 同源, uploadEmitterData每帧上传) — 出生快照仅作无归属emitter
     // 回退; 取消勾选自定义色(colorHue=-1)时存量粒子同帧回本色/默认透明。
     // 火星(4)/烟花(13)禁用: 子粒子派生色(cs_physics流星尾迹/陨石碎片按父hue
     // 派生, 烟花每发烘焙色+crackle)语义, 实时覆盖会破坏; 且寿命短自然恢复。
@@ -138,7 +137,7 @@ void main(){
         rs = mix(2.5, 4.5, zNorm);
     }
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
-    // #1675: 生长因子 — 声明于函数作用域供 t10 块使用 (以根锚为不动点缩放)
+    // 生长因子 — 声明于函数作用域供 t10 块使用 (以根锚为不动点缩放)
     float grow = 1.0;
     if(type==10u){
         rs *= 2.4;
@@ -152,11 +151,11 @@ void main(){
     if(type==9u) rs *= 1.05;
     if(type==8u) rs *= 1.55;
     if(type==7u && vSplash > 0.5) rs *= 2.4;
-    if(type==14u) rs *= 0.69; // 原 2.3, 减小70%
+    if(type==14u) rs *= 0.69;
     if(type==15u) rs *= 2.6;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
-    // #7917: 火焰细分网格顶点反解 — 必须 type==10u 且 vid<FIRE_VERTS
+    // 火焰细分网格顶点反解 — 必须 type==10u 且 vid<FIRE_VERTS
     // (非火焰类型粒子 vid=0..3, 禁误入网格分支)
     vec2 off; vec2 uvq;
     if(type==10u && gl_VertexID < FIRE_VERTS){
@@ -164,16 +163,15 @@ void main(){
         int cell = vid / 6;                 // 0..47
         int tri  = vid % 6;                 // 0..5
         // 单元内角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=(0,1) t4=(1,0) t5=(1,1)
-        // ⚠ t4=(1,0)! v按行: t2/t3/t5在v=1行, t0/t1/t4在v=0行 (旧 (tri>=2) 对t4错算v=1
-        //  → 上三角(t3,t4,t5)中t4与t5重合退化成线→上三角从未渲染→右半锯齿缺失!)
+        // ⚠ t4=(1,0)! v按行: t2/t3/t5在v=1行, t0/t1/t4在v=0行
         int u = (tri==1||tri==4||tri==5) ? 1 : 0;
         int v = (tri==2||tri==3||tri==5) ? 1 : 0;
-        // #7917: 网格边界禁重叠 — 相邻三角形共享边由GL填充规则保证不重不漏;
+        // 网格边界禁重叠 — 相邻三角形共享边由GL填充规则保证不重不漏;
         // 大pad重叠会让同一像素被uv错位的两个三角形叠加(q.x差~0.5)→单元格边界密度/边缘突变=三角形像素风
-        // #7917b: 单列×12行 — 消除列边界(火焰宽度沿法线直线, 水平无弯曲, 列细分多余;
+        // 单列×12行 — 消除列边界(火焰宽度沿法线直线, 水平无弯曲, 列细分多余;
         // 4列共享边在sway+uvEdge下产生2px锯齿缝 → 单列仅保留行边界=弧线细分)
         // ⚠ 单列时cell必须直接映射行(cy=cell, cx=0), 禁用4列的cell%4/cell/4分解
-        // #7917b: 正确角点表后共享边顶点精确相同, GL fill rule保证无缝 → pad=0
+        // 正确角点表后共享边顶点精确相同, GL fill rule保证无缝 → pad=0
         // (禁pad>0: 重叠区uv错位→单元格边界密度突变=拼块感)
         int colsUse = FIRE_COLS;
         int cx = (colsUse == 1) ? 0 : (cell % FIRE_COLS);
@@ -191,7 +189,7 @@ void main(){
         off = qo[vi];
         uvq = qu[vi];
     }
-    // #1726 真实流星(sv8, texIdx=50): 按速度拉伸 (火球+长尾)
+    // 真实流星(sv8, texIdx=50): 按速度拉伸 (火球+长尾)
     // 贴图头部在sprite最顶(v≈0.94) = 运动方向前端 (CS roll已对齐速度方向);
     // 头侧锚定(off.y>0不动=头部钉在粒子位置), 仅向尾侧(-off.y)拉伸 → 头前尾后真实拖尾
     if(type==4u && int(texIdxF)==50){
@@ -215,12 +213,12 @@ void main(){
         }
     }
     if(type==13u){
-        // 原版 Points: size 驱动点径; 头部(flair)再 ×1.5
+        // size 驱动点径; 头部(flair)再 ×1.5
         float phase = vSplash;
         flipSY = 1.0;
         rot = vec2(off.x, off.y);
         float mul = 0.22;
-        // #1763(风主#8318): 所有烟花主粒子(爆星)大小×1.5 — VS渲染端纯视觉缩放,
+        // 所有烟花主粒子(爆星)大小×1.5 — VS渲染端纯视觉缩放,
         // 禁改CS端size(decay减法/size<=0死亡判定会连带拉长爆星寿命改变时序)
         const float kMainMul = 1.2;
         float cap = 63.0;
@@ -399,7 +397,7 @@ void main(){
             float peak = max(rgb.r, max(rgb.g, rgb.b));
             if(peak > 1e-4) rgb = rgb / peak;
         } else {
-            rgb = vec3(1.0); // 原版 r||1 银星
+            rgb = vec3(1.0); // 银星纯白
         }
         vColor = vec4(rgb, alpha);
     } else {
@@ -407,8 +405,8 @@ void main(){
     }
     }
     vTexIdx=int(texIdxF);
-    // #1726 真实流星(sv8)色温: 白热(新生) → 明黄 → 橙红(烧蚀将尽)
-    // #1726c 自定义颜色(hue>=0): 完全尊重用户色 —
+    // 真实流星(sv8)色温: 白热(新生) → 明黄 → 橙红(烧蚀将尽)
+    // 自定义颜色(hue>=0): 完全尊重用户色 —
     //   新生段向白冲亮60%(烧蚀高温), 将尽段压暗35%(烧尽), 色相全程=用户色
     if(type==4u && int(texIdxF)==50){
         float ageR = clamp(1.0 - vLifeRatio, 0.0, 1.0);
@@ -420,7 +418,7 @@ void main(){
                                      : mix(uc, oldU, (ageR - 0.5) / 0.5);
             vColor = vec4(colU, vColor.a);
         } else {
-            // #1726d 贴图色/随机: 流星颜色在合理范围随机 (真实流星观测:
+            // 贴图色/随机: 流星颜色在合理范围随机 (真实流星观测:
             //   白热/暖白黄/明黄橙/橙红为主, 偶发青绿=镍镁谱线), 按粒子种子取色
             float mh = fract(sin(seed * 12.9898) * 43758.5453);
             vec3 baseC;
@@ -441,8 +439,8 @@ void main(){
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
     else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
     float blinkFreq = 0.0;
-    // #1699R5b: ember(165)炽热火星恒亮 — 拖尾/溅射3Hz闪烁会打断光带连续性
-    if(type==4u) blinkFreq = (vTexIdx == 165) ? 0.0 : ((vTexIdx == 47) ? 1.2 : ((vTexIdx == 50) ? 0.0 : 3.0)); // #7926: 萤火虫(slot47)慢闪1.2Hz; #1726: 流星(slot50)稳定燃烧不闪; 其他火星3Hz
+    // ember(165)炽热火星恒亮 — 拖尾/溅射3Hz闪烁会打断光带连续性
+    if(type==4u) blinkFreq = (vTexIdx == 165) ? 0.0 : ((vTexIdx == 47) ? 1.2 : ((vTexIdx == 50) ? 0.0 : 3.0)); // 萤火虫(slot47)慢闪1.2Hz; 流星(slot50)稳定燃烧不闪; 其他火星3Hz
     else if(type==5u) blinkFreq=1.5;
     else if(type==9u) blinkFreq=5.5;
     // Fire: 体积噪声自带闪烁, 不再用硬闪

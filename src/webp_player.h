@@ -23,7 +23,7 @@ public:
     bool load(const std::string& path);
     bool loadImpl(const std::string& path);
     void unload();
-    /// #1550 非阻塞取消在飞加载（同 GifPlayer::abortLoad）
+    /// 非阻塞取消在飞加载（同 GifPlayer::abortLoad）
     void abortLoad();
 
     /// 快速检查文件是否为 Animated WebP（只读文件头，不完整解码）
@@ -40,7 +40,7 @@ public:
     void reset();
 
     // ------------------------------------------------------------------
-    // #7422: 播放控制(看图模式视频面板接管)
+    // 播放控制(看图模式视频面板接管)
     // ------------------------------------------------------------------
     void setPaused(bool p);
     bool isPaused() const;

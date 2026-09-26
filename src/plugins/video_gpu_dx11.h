@@ -19,18 +19,18 @@ public:
 
     // lite=true: 只建窗口/HDC/WGL 上下文（不探测 NV/memory_object、不开设备）—
     // 预读槽从出生即持有 GL render context；晋升时 upgradeNv() 只补 interop，
-    // render context 永不重建（#1806: 重建 render context 后 mpv 不推帧，
-    // 旧 3e04ba437 只能 loadfile replace 重载 → 切换延迟 300ms+）。
+    // render context 永不重建（重建后 mpv 不推帧，只能 loadfile replace
+    // 重载 → 切换延迟 300ms+）。
     bool create(void* hostD3dDevice, bool lite = false);
     void destroy();
     /// lite → 完整 interop（memory_object 优先，NV 私有设备兜底）。已升级=幂等true。
     /// keepCurrent=true: 由渲染线程调用（GL 上下文已 current 且须保持），结尾不 unbind；
     /// false: 主线程/外部线程调用，结尾 unbind 释放上下文。
-    /// #1918: NV 设备打开受进程级时序约束（同一时刻仅一设备，见 .cpp）。
-    /// #1944: 等待仅 60ms（跑在渲染线程，长等=画面冻结）；被占时返回 false 并
+    /// NV 设备打开受进程级时序约束（同一时刻仅一设备，见 .cpp）。
+    /// 等待仅 60ms（跑在渲染线程，长等=画面冻结）；被占时返回 false 并
     /// 置 lastAcquireBusy，由渲染线程升级重试机制短间隔重试（lite 帧续播）。
     bool upgradeNv(bool keepCurrent = false);
-    /// #1944: 上次 upgradeNv 是否因 NV 设备被其它实例占用而失败（区别于探测失败）。
+    /// 上次 upgradeNv 是否因 NV 设备被其它实例占用而失败（区别于探测失败）。
     /// 调用方（渲染线程升级重试）据此决定短间隔重试而非放弃。
     bool lastAcquireBusy() const { return m_lastAcquireBusy; }
     /// 完整 → lite：释放共享槽/画目标/NV 设备，保留 GL 上下文与主机设备引用。
@@ -47,18 +47,18 @@ public:
     bool ensureSize(int w, int h);
     bool begin(int slot);
     bool end(int slot); // false：NV lock/blit 失败，调用方不得 publish 该槽
-    /// #1824: end() 中"双 fence 超时"(waitGlDone 12+40ms 全败)的连续次数。
+    /// end() 中"双 fence 超时"(waitGlDone 12+40ms 全败)的连续次数。
     /// 持续增长 = 本 GL 上下文的命令队列被驱动楔死（围栏永不信号），任何
     /// 后续命令只能排在楔死命令之后 — 唯一出路是销毁整个 GL 上下文。
     /// 任何一次成功 end() 归零。
     int wedgeStreak() const { return m_wedgeStreak; }
     void noteSeek(); // 循环/seek 后跳过若干帧 lock，避免解码器重置时楔死
-    /// #1806 lite-GL 首帧锁存：mpv 画进普通 GL FBO（复用画目标），glReadPixels
+    /// lite-GL 首帧锁存：mpv 画进普通 GL FBO（复用画目标），glReadPixels
     /// 回读 RGBA 到 SW 三缓冲 — 预读槽 firstFrameReady 锁存路径（无 interop）。
     bool ensureLatchTarget(int w, int h);
     unsigned latchFbo() const { return m_drawFbo; }
     bool latchRead(int w, int h, void* outRgba);
-    /// #1825 GPU interop 按需 SW 回读：完整 interop 模式下截帧/设为封面/桌面
+    /// GPU interop 按需 SW 回读：完整 interop 模式下截帧/设为封面/桌面
     /// 壁纸取帧（copyLatestSW 消费）。读取当前画目标现存内容（NvHost=普通
     /// 画目标 FBO；MemoryObject=槽共享 FBO），暂停时也保留最后帧。
     /// 与 SW 分支同朝向（mpv 默认 FLIP_Y=0），glReadPixels 直读=SW 帧语义，
@@ -111,11 +111,11 @@ private:
     int m_retireN = 0;
     int m_w = 0, m_h = 0;
     int m_skipBlit = 0;
-    int m_wedgeStreak = 0; // #1824: 连续"双fence超时"计数（成功end()归零）
-    bool m_lastAcquireBusy = false; // #1944: 上次upgradeNv因设备被占失败
+    int m_wedgeStreak = 0; // 连续"双fence超时"计数（成功end()归零）
+    bool m_lastAcquireBusy = false; // 上次upgradeNv因设备被占失败
     bool m_ok = false;
     bool m_lite = false;   // true=仅 GL 上下文（无 interop 设备/槽）
-    int m_knownMode = 0;   // #1806 历史探测成功模式：0=未知 1=MemoryObject 2=NvHost（downgrade 保留）
+    int m_knownMode = 0;   // 探测成功模式缓存：0=未知 1=MemoryObject 2=NvHost（downgrade 保留）
     Mode m_mode = Mode::None;
 };
 

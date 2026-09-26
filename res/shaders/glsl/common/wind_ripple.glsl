@@ -1,9 +1,9 @@
 // ============================================================================
-// glsl/common/wind_ripple.glsl — 风生微波折射公共库 (#1797 shader去重)
+// glsl/common/wind_ripple.glsl — 风生微波折射公共库
 // 同源: vs_particle_mesh(rippleHash/Noise/Fbm/DPhase + windRippleOffset)
 //       / fs_particle_mesh(r14Hash/Noise/Fbm/Phase + r14WindRipple) 统一
 // (数学等价性已逐字符验证; HLSL同源版 ripples/ps_render.hlsl 因语言不同未合并)。
-// #1652/#1699R14: 与背景水波(dx11ripples)同源 — 风向/风力/湍流驱动的程序化波列。
+// 与背景水波(dx11ripples)同源 — 风向/风力/湍流驱动的程序化波列。
 // ============================================================================
 float rippleHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
 float rippleNoise(vec2 p){
@@ -28,9 +28,9 @@ float rippleDPhase(float k, vec2 dir, vec2 uv, float t, float spd){
 // 供折射采样位移; slope>0=波峰面(焦散亮带相位), 随windPhase推进扫过=波光流动。
 //   w  = (dirX, dirY, amp)
 //   tw = (turbAmp, windPhase, turbPhase, gustAmp)
-// #7831: 波长/相速随风速增大 — 低风细密微波, 大风(20+)=巨浪(长波长+快推进)
-// #7834: domain warp + 双方向波列 — 波峰线弯曲干涉, 消除正交风向的平直亮条纹
-// #7836 鱼鳞纹: 大风短峰交叉波列 (风力>3逐渐显现)
+// 波长/相速随风速增大 — 低风细密微波, 大风(20+)=巨浪(长波长+快推进)
+// domain warp + 双方向波列 — 波峰线弯曲干涉, 消除正交风向的平直亮条纹
+// 鱼鳞纹: 大风短峰交叉波列 (风力>3逐渐显现)
 vec3 windRippleVec(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
     if(w.z <= 1e-5) return vec3(0.0);
     vec2 windDir = w.xy;
@@ -46,7 +46,7 @@ vec3 windRippleVec(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPha
     float amp = w.z * mod1 * (1.0 + gustAmp * 0.5); // 阵风: 幅度增强
     float ph = windPhase;
     float spd1 = mix(2.0, 6.5, ampN);               // 相速度随风速增大
-    // #7834 domain warp: 波峰线弯曲消除平直栅纹
+    // domain warp: 波峰线弯曲消除平直栅纹
     vec2 wq = iuv * 3.5;
     vec2 warp = vec2(rippleFbm(wq + vec2(0.0, turbPhase * 0.11)),
                      rippleFbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
@@ -57,7 +57,7 @@ vec3 windRippleVec(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPha
     float w1  = sin(rippleDPhase(k1, windDir, wuv, ph, spd1));
     float w1b = sin(rippleDPhase(k1 * 1.15, dirB, wuv, ph, spd1 * 0.85) + 1.7);
     float w2  = sin(rippleDPhase(k2, windDir, wuv, ph, spd1 * 1.6) + rippleNoise(iuv * 9.0) * 2.7);
-    // #7836 鱼鳞纹: 大风短峰交叉波列 (风力>3逐渐显现)
+    // 鱼鳞纹: 大风短峰交叉波列 (风力>3逐渐显现)
     float chop = clamp((ampN - 0.45) / 0.55, 0.0, 1.0);
     float w5 = 0.0;
     if(chop > 0.01){

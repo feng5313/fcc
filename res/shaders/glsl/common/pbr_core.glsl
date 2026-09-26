@@ -1,10 +1,10 @@
 // ============================================================================
-// pbr_core.glsl — 通用渲染架构共享 PBR 着色核心 (#1876)
+// pbr_core.glsl — 通用渲染架构共享 PBR 着色核心
 //
 // 粒子系统 (fs_particle_mesh.glsl) 与 FBX 场景查看器 (scene/fs_scene_mesh.glsl)
 // 统一使用本文件的 BRDF 数学核心 — 单一事实源, 两大管线观感严格一致。
 //
-// 包含 (与 #1873 fbx CPU 光栅 pbrShadeFbx 逐项同构):
+// 包含 (与 fbx CPU 光栅 pbrShadeFbx 逐项同构):
 //   ggxNDF    — GGX/Trowbridge-Reitz 法线分布 (窄叶锐利高光峰)
 //   smithVis  — height-correlated Smith 联合遮蔽-阴影 (Karis 2013)
 //   schlickF  — Schlick 菲涅尔近似
@@ -74,7 +74,7 @@ vec3 hsv2rgb(vec3 hsv){
 }
 
 // ============================================================================
-// pbrShadeCore — 通用 PBR 着色核心 (#1876 粒子/场景统一)
+// pbrShadeCore — 通用 PBR 着色核心 (粒子/场景统一)
 // 与 pbrShadeMesh 同构: wrap双面漫反射 + 环境光黑图兜底0.30 + GGX双叶高光
 // + 能量守恒kd + 各向异性HSV结构色掠射角色相偏移。调用方按各自管线
 // (粒子=视图空间V=(0,0,1) + perlin贴图法线 / 场景=世界空间camDirV + 解析
@@ -151,14 +151,11 @@ vec3 pbrShadeCore(vec3 baseColor, vec3 NspecOverride, const PbrCoreCtx C){
     vec3 kd = (1.0 - F) * (1.0 - metallic);
     vec3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * C.lStr * 0.70);
 
-    // 各向异性结构色: 特定角度(掠射带)下向设定颜色偏色 — #8855风主钦定语义。
-    // 旧版HSV色相旋转最短路径可达±180°(互补色族): 橙色贴图遇青蓝aniso横穿
-    // 绿/青整段色轮=鱼身彩虹分层带(实测红斑32%像素跳到品红区); 且mix目标是
-    // 未受光纯albedo=掠射带亮度结构跳变; clamp(w,0,1)把强度2截成1=调强无感。
-    // 修: ①亮度保持直接偏色 — aniso色按当前diffuse亮度缩放后mix, 色相/饱和
-    // 偏移而明度结构不变(无跨色族行进, 无明度台阶) ②强度全量程0..2直乘+
-    // anisoFactor^0.7γ提升: 鱼体正对相机时anisoFactor仅0.1~0.2(实测三档无差),
-    // γ展开后w=0.5细微/1明显/2角度带中心饱和全偏, 响应单调柔和无阈值。
+    // 各向异性结构色: 特定角度(掠射带)下向设定颜色偏色 — 亮度保持式偏色:
+    // aniso色按当前diffuse亮度缩放后mix, 只偏色相/饱和度, 明度结构不变
+    // (不用HSV色相旋转 — 最短路径可达±180°跨色族, 会产生彩虹分层带与明度台阶)。
+    // 强度全量程0..2直乘 + anisoFactor^0.7γ提升: 正对相机时anisoFactor仅
+    // 0.1~0.2, γ展开后 w=0.5细微/1明显/2角度带中心饱和全偏, 响应单调无阈值。
     vec3 finalDiffuse = diffuse;
     if(C.aniso.w > 0.001){
         float signedNdotV = dot(geoN, V);

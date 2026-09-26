@@ -799,10 +799,10 @@ std::vector<uint8_t> encodeXCursor(const std::vector<CursorFrame>& frames) {
         wrU32(tocEntry + 8, (uint32_t)offset);
         result.insert(result.begin() + tocStart + i * 12,
                       tocEntry, tocEntry + 12);
-        // re-calculate since insert shifted
+        // (上方插入结果被下方整体重建覆盖)
     }
 
-    // Recalculate because we used insert in a bad way — rebuild properly
+    // 整体重建 TOC+数据: 逐段 insert 会使偏移错位
     result.clear();
     result.resize(dataStart);
     std::memcpy(result.data(), "Xcur", 4);

@@ -296,7 +296,7 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Keyboard, GLFW_KEY_Z, BIND_MOD_CTRL, "undo", "Ctrl+Z"},
       {BindInputType::Keyboard, GLFW_KEY_Y, BIND_MOD_CTRL, "redo", "Ctrl+Y"},
       {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_SHIFT, "delete_curve", "Shift+D"},
-      // Shift+D删除全部线框已移除, 改由右键菜单"删除全部线框"操作
+      // 删除全部线框不设默认键, 由右键菜单"删除全部线框"操作
       {BindInputType::Keyboard, GLFW_KEY_E, BIND_MOD_NONE, "edit_curve_physics",
        "E"},
       {BindInputType::Keyboard, GLFW_KEY_T, BIND_MOD_NONE, "open_image_physics",
@@ -350,7 +350,7 @@ void KeyBindSystem::initDefaults() {
       // Display
       {BindInputType::Keyboard, GLFW_KEY_B, BIND_MOD_NONE, "toggle_overlay",
        "B"},
-      // (风主#9282: W→微风 默认键移除, 微风可经键鼠设置自定义或右键菜单)
+      // (微风无默认键, 可经键鼠设置自定义或右键菜单)
       {BindInputType::Keyboard, GLFW_KEY_F, BIND_MOD_NONE, "toggle_fullscreen",
        "F"},
       {BindInputType::Keyboard, GLFW_KEY_P, BIND_MOD_NONE,
@@ -386,7 +386,7 @@ void KeyBindSystem::initDefaults() {
        "volume_mute", "VolMute"},
 
       // Window
-      // (风主#9282: 速退模式默认键 S→X; 与线框去重X共用时悬停控制点让位去重)
+      // (速退模式默认键X; 与线框去重X共用时悬停控制点让位去重)
       {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_NONE, "resident_mode",
        "X"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "close_popup",

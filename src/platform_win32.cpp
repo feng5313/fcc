@@ -9,9 +9,9 @@
 #include "gl_helpers.h"
 #include "viewer.h"
 #include "config.h"
-#include "adaptive_quality.h" // #7817 阴影降级查询(命中区域同步)
+#include "adaptive_quality.h" // 阴影降级查询(命中区域同步)
 #include "crash_report.h" // 崩溃报告窗口命中区域
-#include "curve.h" // #8523 imageShadowEnabled(本图"设置"阴影覆盖, 命中区域同步)
+#include "curve.h" // imageShadowEnabled(本图"设置"阴影覆盖, 命中区域同步)
 #include "settings_ui.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -34,7 +34,7 @@
 #include <imm.h>
 #pragma comment(lib, "imm32")
 
-// #1637: 安装程序版"安装"入口/向导覆盖层命中矩形(self_installer.cpp 提供)
+// 安装程序版"安装"入口/向导覆盖层命中矩形(self_installer.cpp 提供)
 extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
 
 #ifndef FCC_USE_DX11
@@ -47,7 +47,7 @@ extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
 #endif
 
 #ifdef FCC_USE_DX11
-// #1650: VM 检测（dx11_context.cpp）— 决定窗口是否带 WS_EX_NOREDIRECTIONBITMAP
+// VM 检测（dx11_context.cpp）— 决定窗口是否带 WS_EX_NOREDIRECTIONBITMAP
 #include "dx11_context.h"
 #endif
 
@@ -67,7 +67,7 @@ extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
 HWND g_hwnd = nullptr;
 static float g_dpiScale = 1.0f;
 #ifdef FCC_USE_DX11
-// #7812: 快速渲染模式 UPLW 呈现资源 (presentFastUplw 内部管理)
+// 快速渲染模式 UPLW 呈现资源 (presentFastUplw 内部管理)
 HDC g_uplwDC = nullptr;
 void* g_uplwBits = nullptr;
 void presentFastUplw(uint8_t* bgra);
@@ -177,7 +177,7 @@ std::vector<std::string> getUtf8Argv() {
 
 // ============================================================================
 // 单实例强制（速退开启实例总是被终止；驻留实例仅在 killResident=false 时受保护）
-// #8463: killResident=true = 严格单实例（未勾选"允许多开"）— 驻留实例一并终止,
+// killResident=true = 严格单实例（未勾选"允许多开"）— 驻留实例一并终止,
 //        保留新的关闭老的; 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
 // 注意：仅当目标进程与本进程的 exe 完整路径相同时才视为"同一实例"。
 //       不同路径（例如 D:\work\fcc\build\debug\fcc.exe 与发布版安装路径）互不影响。
@@ -238,11 +238,11 @@ void killExistingInstance(bool killResident) {
                         DWORD wndPid = 0;
                         GetWindowThreadProcessId(hw, &wndPid);
                         if (wndPid != pe.th32ProcessID) continue;
-                        // 速退关闭(驻留): killResident=true(严格单实例 #8463)时不再受保护
+                        // 速退关闭(驻留): killResident=true(严格单实例)时不再受保护
                         if (!killResident && GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
                         // 插件忙碌（任意 fcc_plugin_* 属性）
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
-                        // 桌面背景模式：不被其他 fcc 进程替代/杀死（任何模式下保护 #8463）
+                        // 桌面背景模式：不被其他 fcc 进程替代/杀死（任何模式下保护）
                         if (GetPropW(hw, L"fcc_desktop_mode")) { isProtected = true; break; }
                     }
                     if (isProtected) {
@@ -362,7 +362,7 @@ static void queueWindowRgn(HRGN targetRgn) {
 // 旧路径用该标记跳过 SetWindowRgn, 拖图时裁剪停在旧矩形. 区域现已照常提交.
 void setHitRgnDeferred(bool) {}
 
-// #1778 Z6b: 使EqualRgn缓存失效 — gate期间跳过的SetWindowRgn在gate解除后
+// 使EqualRgn缓存失效 — gate期间跳过的SetWindowRgn在gate解除后
 // 若区域恰不再变化将被永久漏设(区域陈旧=鼠标穿透错位), 强制下一帧补设一次
 void invalidateHitRegionCache() {
     if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
@@ -391,7 +391,7 @@ void updateWindowHitRegion() {
     HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 
     // 顶部信息栏触发条：始终存在（即使信息栏隐藏），
-    // 保证鼠标贴近屏幕顶部边缘(kInfoBarTopEdgeH, #1856 贴顶触发)时
+    // 保证鼠标贴近屏幕顶部边缘(kInfoBarTopEdgeH 贴顶触发)时
     // 能被检测到 → 触发显示信息栏
     {
         HRGN topStrip = CreateRectRgn(0, 0, (int)g_viewer.screenW, (int)kInfoBarTopEdgeH);
@@ -400,20 +400,20 @@ void updateWindowHitRegion() {
     }
 
     // 图片区域（含阴影——SetWindowRgn在DComp窗口同时裁剪渲染和命中）
-    // #1857: 图片隐藏模式 — 图片与阴影均不渲染，命中区域同步排除
+    // 图片隐藏模式 — 图片与阴影均不渲染，命中区域同步排除
     // （鼠标穿透到桌面/下层窗口；全屏粒子 overlay 是独立窗口不受影响）
     if (g_viewer.dimsLoaded && !g_viewer.imageHidden) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
         float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        // #8523: imageShadowEnabled()=本图"设置"覆盖优先(与渲染一致)
+        // imageShadowEnabled()=本图"设置"覆盖优先(与渲染一致)
         float shadowPx = imageShadowEnabled() ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
 #ifdef FCC_USE_DX11
-        // #7806: 快速渲染模式禁用阴影 → 命中区域也不含阴影边距(与渲染一致)
+        // 快速渲染模式禁用阴影 → 命中区域也不含阴影边距(与渲染一致)
         if (g_fastRenderMode) shadowPx = 0.0f;
 #endif
-        // #7817: 自适应画质降级第1档阴影关闭 → 命中区域同步(与渲染一致)
+        // 自适应画质降级第1档阴影关闭 → 命中区域同步(与渲染一致)
         if (aq::shadowOff()) shadowPx = 0.0f;
         float rad = g_viewer.rotation * 3.14159265f / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
@@ -438,7 +438,7 @@ void updateWindowHitRegion() {
     }
 
     // 视频/音乐面板区域（仅面板可见时纳入，不含触发区扩展）
-    // #1857: 图片隐藏模式面板渲染冻结 → 矩形同步排除(防幽灵命中区挡鼠标)
+    // 图片隐藏模式面板渲染冻结 → 矩形同步排除(防幽灵命中区挡鼠标)
     if (!g_viewer.imageHidden) {
         bool isVideoMedia = (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic);
         bool panelVisible = g_viewer.isMusic ? musicControlPanelVisible()
@@ -473,7 +473,7 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 设置窗口（#1857: 图片隐藏模式排除——该状态下设置窗要么没开要么已触发自动恢复）
+    // 设置窗口（图片隐藏模式排除——该状态下设置窗要么没开要么已触发自动恢复）
     if (isSettingsOpen() && !g_viewer.imageHidden) {
         float winLeft, winTop, winRight, winBottom;
         if (getSettingsWindowRect(winLeft, winTop, winRight, winBottom)) {
@@ -528,7 +528,7 @@ void updateWindowHitRegion() {
         }
     }
 
-    // 粒子面板（#1857: 图片隐藏模式面板冻结 → 矩形排除）
+    // 粒子面板（图片隐藏模式面板冻结 → 矩形排除）
     if (particles::g_particleUI && particles::g_particleUI->isPanelOpen() &&
         !g_viewer.imageHidden) {
         float pl, pt, pr, pb;
@@ -598,7 +598,7 @@ void updateWindowHitRegion() {
         }
     }
 
-    // #1637: 安装程序版 — "安装"文字/向导覆盖层区域并入命中区域。
+    // 安装程序版 — "安装"文字/向导覆盖层区域并入命中区域。
     // SetWindowRgn 在 DComp 窗口同时裁剪渲染+命中: 不并入则文字区域鼠标穿透。
     {
         float bx, by, bw, bh;
@@ -632,7 +632,7 @@ void updateWindowHitRegion() {
     DeleteObject(hitRgn);
 
 #ifdef FCC_USE_DX11
-    // #7812: 快速渲染模式 — UPLW 逐像素 alpha 呈现: alpha=0 区域由 Windows
+    // 快速渲染模式 — UPLW 逐像素 alpha 呈现: alpha=0 区域由 Windows
     // 自动鼠标穿透, 无需(且禁止) SetWindowRgn。区域只更新 s_interactiveRgn
     // (供 fccIsPointInteractive 判定), 窗口保持全屏但透明部分穿透。
     if (g_fastRenderMode && !forceFullScreen) {
@@ -671,7 +671,7 @@ static void setAppUserModelID(const wchar_t* appId) {
 }
 
 // ============================================================================
-// #1857: 图片隐藏模式的恢复触发 — 任务栏 fcc 图标点击
+// 图片隐藏模式的恢复触发 — 任务栏 fcc 图标点击
 // 任务栏点击对窗口的两条消息路径：
 //   1) 窗口非激活 → 激活: WM_ACTIVATE(WA_ACTIVE/WA_CLICKACTIVE)
 //   2) 窗口已激活 → shell 任务栏切换语义: WM_SYSCOMMAND(SC_MINIMIZE)
@@ -701,7 +701,7 @@ bool fccHiddenImageRestoreMsg(UINT msg, WPARAM wParam) {
     return false;
 }
 
-// GL 路径(main.cpp)窗口过程：转发 + #1857 恢复触发
+// GL 路径(main.cpp)窗口过程：转发 + 隐藏图片恢复触发
 static LRESULT WINAPI glForwardWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (fccHiddenImageRestoreMsg(msg, wp))
         return 0;
@@ -727,19 +727,19 @@ void registerWindowClass(HICON hIcon) {
 // 分层窗口创建
 // ============================================================================
 HWND createLayeredWindow(int width, int height) {
-    // #1857: WS_MINIMIZEBOX — 无此样式时窗口已处于前台的情况下点击任务栏图标,
+    // WS_MINIMIZEBOX — 无此样式时窗口已处于前台的情况下点击任务栏图标,
     // shell 既不发 WM_ACTIVATE 也不发 SC_MINIMIZE(零消息) → "点击任务栏恢复
-    // 隐藏图片"失效。补上后任务栏获得标准切换语义: 窗口前台时点击图标 →
+    // 隐藏图片"失效。带上后任务栏获得标准切换语义: 窗口前台时点击图标 →
     // shell 发 SC_MINIMIZE → fccHiddenImageRestoreMsg 在隐藏态拦截转为恢复;
-    // 非隐藏态 → DefWindowProc 正常最小化(与旧信息栏最小化按钮行为一致)。
+    // 非隐藏态 → DefWindowProc 正常最小化(与信息栏最小化按钮行为一致)。
 #ifdef FCC_USE_DX11
     // DX11 模式：WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
-    // #1650: VM/BasicRenderDriver 下 DComp 内容不上屏 → 用 HWND 交换链，
+    // VM/BasicRenderDriver 下 DComp 内容不上屏 → 用 HWND 交换链，
     // 此时窗口必须有 DWM 重定向表面 → 创建时就不带 WS_EX_NOREDIRECTIONBITMAP
     DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
     bool vmCompat = dx11IsBasicRenderDriver();
     if (!vmCompat) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
-    else vmCompatEx |= WS_EX_LAYERED;  // #7812: UPLW逐像素alpha呈现, 弃SetWindowRgn
+    else vmCompatEx |= WS_EX_LAYERED;  // UPLW逐像素alpha呈现, 弃SetWindowRgn
     g_hwnd = CreateWindowExW(
         vmCompatEx,
         L"fccWindow", L"fcc",
@@ -771,7 +771,7 @@ HWND createLayeredWindow(int width, int height) {
 // 始终置顶 — 统一应用入口
 // 窗口以 WS_EX_TOPMOST 创建；此函数负责在运行期把 g_config.alwaysOnTop
 // 实际同步到窗口 z-order。设置窗勾选、插件 API、启动初始化、
-// 桌面壁纸 detach 恢复均走此入口（#1623 修复"始终置顶"设置无效）。
+// 桌面壁纸 detach 恢复均走此入口。
 // ============================================================================
 void applyAlwaysOnTop() {
     if (!g_hwnd)
@@ -780,7 +780,7 @@ void applyAlwaysOnTop() {
     // 层级由壁纸模块管理；置顶操作此时无意义且会破坏桌面层叠。
     if (desktopWallpaperIsActive())
         return;
-    // #1881: 有效顶置 = 本图“设置”覆盖(settingsActive)优先, 否则全局配置
+    // 有效顶置 = 本图“设置”覆盖(settingsActive)优先, 否则全局配置
     // (同 imageShadowEnabled 原则: 不改写 g_config, 避免per-image值污染全局)
     bool topmost = imageAlwaysOnTop();
     HWND insertAfter = topmost ? HWND_TOPMOST : HWND_NOTOPMOST;
@@ -908,7 +908,7 @@ void presentLayeredWindow() {
 #endif // !FCC_USE_DX11
 
 // ============================================================================
-// #7812: 快速渲染模式(VM) UpdateLayeredWindow 呈现 — DX11路径专用
+// 快速渲染模式(VM) UpdateLayeredWindow 呈现 — DX11路径专用
 // GPU渲染回读 → 预乘alpha DIB → UPLW。逐像素alpha由Windows合成,
 // 鼠标在alpha=0区域自动穿透 → 无需 SetWindowRgn, 图片永远完整。
 // ============================================================================
@@ -970,15 +970,15 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
 #endif
 
 // ============================================================================
-// #1855R3: 全屏粒子(发射位置=5)专用呈现层 — 全穿透 DComp overlay 窗口
+// 全屏粒子(发射位置=5)专用呈现层 — 全穿透 DComp overlay 窗口
 // 本模块只负责窗口生命周期/样式/层级/抠洞; 像素呈现由 dx11FsOverlayEnsure/
 // Present (dx11_context.cpp) 在同设备 DComp 合成交换链上 GPU 完成。
 // 为什么独立窗口: SetWindowRgn在DComp窗口同时裁剪渲染+命中(区域=可见性=
-// 命中), 单窗口无法"粒子可见且鼠标穿透" — 区域方案实测粒子拦截鼠标且
+// 命中), 单窗口无法"粒子可见且鼠标穿透" — 区域方案粒子拦截鼠标且
 // tile未覆盖处闪烁。WS_EX_TRANSPARENT = 整窗点击/悬停穿透直达桌面,
 // 鼠标吸引/驱离由GetCursorPos全局轮询驱动, 不依赖窗口消息 → 穿透与交互
 // 天然共存(先处理交互再穿透)。WS_EX_NOREDIRECTIONBITMAP = DComp呈现,
-// 主循环零CPU拷贝(已废弃的UPLW方案4K全屏DIB逐帧上传=2000→50fps根因)。
+// 主循环零CPU拷贝(UPLW方案4K全屏DIB逐帧上传只有~50fps, 不可用)。
 // 注意: 桌面壁纸模式(WorkerW子窗口)下隐藏 — topmost overlay会盖住桌面。
 // ============================================================================
 namespace {
@@ -987,17 +987,15 @@ bool s_fsOvlShown = false;
 bool s_fsOvlFailed = false; // 创建持续失败→永久停用(防每帧刷错误日志)
 float s_fsOvlLastHole[4] = {-1, -1, -1, -1};
 
-// #1855R3b: overlay命中穿透机制 — WS_EX_LAYERED|WS_EX_TRANSPARENT+SLWA(255)。
-// 相关实验结论(ctypes矩阵+真击实验, temp/r3_hittest_matrix.py / r3_realclick2.py):
-// ① WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP窗口无命中穿透(实验A: WindowFromPoint
-//    返回本窗)=用户实测整屏拦截+fccOnTop门控全灭+点击无法归焦连环杀死键盘的根因
-// ② WM_NCHITTEST→HTTRANSPARENT: WindowFromPoint查询可跳过(实验C)但真实点击
-//    仅同线程转发(实验: cover收到NCHITTEST返HTTRANSPARENT后跨线程接收窗零消息)
-//    — 桌面/其他进程区域投递不可靠, 弃用
-// ③ WS_EX_LAYERED是命中穿透的正确开关(R2生产验证UPLW全穿透同款机制, 实验B/D);
+// overlay命中穿透机制 — WS_EX_LAYERED|WS_EX_TRANSPARENT+SLWA(255)。
+// ① WS_EX_TRANSPARENT对NOREDIRECTIONBITMAP窗口无命中穿透(WindowFromPoint
+//    返回本窗)=整屏拦截+点击无法归焦
+// ② WM_NCHITTEST→HTTRANSPARENT: WindowFromPoint查询可跳过但真实点击
+//    仅同线程转发 — 桌面/其他进程区域投递不可靠, 弃用
+// ③ WS_EX_LAYERED是命中穿透的正确开关(与UPLW全穿透同款机制);
 //    SLWA(alpha=255)非ULW路径: 不劫持呈现像素流, 仅标志窗口为layered使
-//    WS_EX_TRANSPARENT命中跳过生效 — DComp合成交换链是否仍上屏需实测,
-//    不上屏则回退去NOREDIRECTIONBITMAP(重定向表面存在, DComp visual全窗覆盖)
+//    WS_EX_TRANSPARENT命中跳过生效 — DComp合成交换链若不上屏则回退
+//    去NOREDIRECTIONBITMAP(重定向表面存在, DComp visual全窗覆盖)
 static BOOL fsOvlApplyLayered(HWND h) {
     return SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
 }
@@ -1026,7 +1024,7 @@ bool fsOvlCreate() {
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT |
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         L"fccFsOverlay", L"", WS_POPUP, mr.left, mr.top, sw, sh,
-        (g_hwnd && IsWindow(g_hwnd)) ? g_hwnd : nullptr, // #1868: owner=主窗
+        (g_hwnd && IsWindow(g_hwnd)) ? g_hwnd : nullptr, // owner=主窗
         nullptr, GetModuleHandle(nullptr), nullptr);
     if (!s_fsOvlHwnd)
         return false;
@@ -1038,17 +1036,16 @@ bool fsOvlCreate() {
     return true;
 }
 
-// #1868: overlay z-order/band 跟随主窗的机制说明 (ctypes实验三连验证,
-// 结论归档如下):
+// overlay z-order/band 跟随主窗的机制说明:
 // ① owner关系(上方CreateWindowExW hWndParent=g_hwnd): 系统自动维护 —
 //    主窗开/关顶置(TOPMOST/NOTOPMOST切换)时overlay的WS_EX_TOPMOST即时跟随
 //    同band迁移; 主窗激活被提升时系统把owned窗口一并带到主窗上方; 主窗最小化
 //    时overlay自动隐藏(恢复自动显示)。无owner时关顶置overlay滞留topmost band
-//    浮在所有窗口上、开顶置overlay滞留普通band被其他窗口盖住(用户所见bug)。
+//    浮在所有窗口上、开顶置overlay滞留普通band被其他窗口盖住。
 // ② 顺序例外: applyAlwaysOnTop的SetWindowPos(主窗,HWND_TOPMOST)会把主窗提到
 //    overlay上方(owner机制只跟band不动顺序) → acquire每帧检测ovl不在主窗上方
 //    则SetWindowPos(ovl,主窗)归位(一次修复顺序+band,insertAfter=主窗自动继承
-//    其band: 顶置=TOPMOST盖所有窗口=需求#1868, 非顶置=普通band可被正常覆盖)。
+//    其band: 顶置=TOPMOST盖所有窗口, 非顶置=普通band可被正常覆盖)。
 // ③ 检测器必须从主窗向上遍历z-order找overlay(允许中间隔窗口): 系统窗口
 //    (MSCTFIME UI/ThumbnailDeviceHelperWnd等)会插在两窗之间, 精确匹配
 //    GetWindow(ovl,GW_HWNDPREV)==主窗会每帧误判抖动。
@@ -1056,9 +1053,9 @@ bool fsOvlCreate() {
 // 粒子面板打开时从overlay抠洞 (视觉层级=面板在鱼上; 洞内点击穿透到主窗面板)
 void fsOvlUpdateHole() {
     float hole[4] = {-1, -1, -1, -1};
-    // #1868+#1857: 图片隐藏模式面板冻结(isPanelOpen保持隐藏前状态) → 不抠洞,
-    // 否则隐藏期间粒子仍被不存在的面板矩形裁剪(与上方updateWindowHitRegion
-    // 485行面板矩形排除同款条件)
+    // 图片隐藏模式面板冻结(isPanelOpen保持隐藏前状态) → 不抠洞,
+    // 否则隐藏期间粒子仍被不存在的面板矩形裁剪(与updateWindowHitRegion
+    // 的面板矩形排除同款条件)
     if (particles::g_particleUI && particles::g_particleUI->isPanelOpen() &&
         !g_viewer.imageHidden && particles::g_particleUI->isPanelRectValid()) {
         float pl, pt, pr, pb;
@@ -1101,8 +1098,8 @@ HWND platformFsOverlayAcquire() {
             return nullptr;
         }
     } else {
-        // #1868: owner关系防御性校验 — 壁纸模式SetParent(主窗,WorkerW)实测
-        // 不断链, 但系统行为无契约保证, 断链则band跟随失效, 重设自愈(幂等)。
+        // owner关系防御性校验 — 壁纸模式SetParent(主窗,WorkerW)不断链,
+        // 但系统行为无契约保证, 断链则band跟随失效, 重设自愈(幂等)。
         if (g_hwnd && IsWindow(g_hwnd) &&
             GetWindow(s_fsOvlHwnd, GW_OWNER) != g_hwnd)
             SetWindowLongPtrW(s_fsOvlHwnd, GWLP_HWNDPARENT, (LONG_PTR)g_hwnd);
@@ -1116,7 +1113,7 @@ HWND platformFsOverlayAcquire() {
             GetWindowRect(s_fsOvlHwnd, &or_);
             bool posChanged = (mr.left != or_.left || mr.top != or_.top ||
                                mr.right != or_.right || mr.bottom != or_.bottom);
-            // #1868: z-order检测 — overlay必须在主窗上方(允许中间隔系统窗口,
+            // z-order检测 — overlay必须在主窗上方(允许中间隔系统窗口,
             // 见fsOvlCreate上方注释③)。开顶置瞬间/第三方提窗时主窗会压过overlay
             // → 归位一次修复(顺序+band)。第三方窗口激活不误判: 它只压到两窗
             // 之上, 主窗与overlay相对顺序不变。
@@ -1131,7 +1128,7 @@ HWND platformFsOverlayAcquire() {
             }
             if (posChanged || !ovlAbove) {
                 // insertAfter=主窗(勿用HWND_TOPMOST: 非顶置模式主窗移动时会把
-                // overlay误提为topmost浮在所有窗口上, #1868反向bug):
+                // overlay误提为topmost浮在所有窗口上):
                 // 归位主窗正上方+自动继承主窗band
                 SetWindowPos(s_fsOvlHwnd, g_hwnd, mr.left, mr.top,
                              mr.right - mr.left, mr.bottom - mr.top,
@@ -1239,7 +1236,7 @@ void cleanupPlatformWin32() {
         if (g_offscreenDC[i]) DeleteDC(g_offscreenDC[i]);
     }
 #endif
-    platformFsOverlayShutdown(); // #1855R2: FS全穿透overlay一并清理
+    platformFsOverlayShutdown(); // FS全穿透overlay一并清理
     if (s_interactiveRgn) { DeleteObject(s_interactiveRgn); s_interactiveRgn = nullptr; }
     if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
     if (g_hwnd) DestroyWindow(g_hwnd);

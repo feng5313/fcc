@@ -186,8 +186,8 @@ static FILE* gpuLogFile() {
         if (!GetTempPathA(MAX_PATH, dir)) return nullptr;
         char path[MAX_PATH];
         snprintf(path, sizeof(path), "%sfcc_video_gpu.log", dir);
-        // #1806: 追加模式（此前每进程重写，复现日志常被后续运行覆盖丢失证据）
-        // #1824: 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
+        // 追加模式（每进程重写会丢失跨运行证据）
+        // 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
         // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码(报障现场无法阅读)。
         WIN32_FILE_ATTRIBUTE_DATA fad;
         bool fresh = !GetFileAttributesExA(path, GetFileExInfoStandard, &fad) ||
@@ -268,11 +268,9 @@ static void nvDxMutexLeave() {
     if (h) ReleaseMutex(h);
 }
 
-// ── #1918: 进程级 NV-DX 设备时序 ──────────────────────────────────────────
+// ── 进程级 NV-DX 设备时序 ─────────────────────────────────────────────────
 // 同一时刻只允许一个已打开的 wglDXOpenDeviceNV 设备存在: 双设备并行(旧槽未关
-// +新槽已开)会把驱动 lock 楔死(#1806/#1824 实测, 快速连切必现)。旧架构靠
-// promoteSlot 在主线程「先同步关旧设备再同步开新设备」串行化 — 这是切换卡顿
-// (tryPromote 实测 19-290ms)与主线程 GL 操作的根源。现在升级/降级全部移到
+// +新槽已开)会把驱动 lock 楔死(快速连切必现)。升级/降级全部在
 // 各自渲染线程执行, 由本时序锁保证「先关后开」全局顺序; 带超时防楔死线程
 // 死等(超时则保持 lite, SW 消费管线继续播放, 无黑屏无冻结)。
 static std::mutex g_nvSeqMu;
@@ -418,8 +416,7 @@ bool VideoGpuDx11::probe() {
         return true;
     }
     if (!(pGenMem && pImportMem && pTexStorageMem)) {
-        // #1824: 明确缺失的扩展入口 — 之前只打"探测失败"无从区分"驱动不支持
-        // GL_EXT_memory_object_win32"与"64x64 试分配失败"(两者修复方向完全不同)
+        // 区分"扩展函数缺失"与"试分配失败"两类原因(修复方向不同)
         gpuLog("[视频] GPU路径: memory_object 扩展函数缺失(%s%s%s)，回退 NV interop\n",
                pGenMem ? "" : " glGenMemoryObjectsEXT",
                pImportMem ? "" : " glImportMemoryWin32HandleEXT",
@@ -428,8 +425,8 @@ bool VideoGpuDx11::probe() {
         gpuLog("[视频] GPU路径: memory_object 探测失败(64x64 试分配)，回退 NV interop\n");
     }
     if (pOpenDev && pRegister && pLock && pUnlock && ensureVideoDevice()) {
-        // #1918: 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备并行 lock 楔死)
-        // #1944: 120ms 短等（probe 多在升级重试路径上跑，长等会冻结渲染线程；
+        // 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备并行 lock 楔死)
+        // 120ms 短等（probe 多在升级重试路径上跑，长等会冻结渲染线程；
         // 拿不到即回 lite，由升级重试机制再试）。
         if (!nvSeqAcquireForOpen(120)) {
             gpuLog("[视频] GPU路径: NV 设备时序等待超时(其它实例未释放), 回退 memory_object 失败即无 interop\n");
@@ -525,7 +522,7 @@ bool VideoGpuDx11::create(void* hostD3dDevice, bool lite) {
         return false;
     }
     if (lite) {
-        // #1806 lite 模式：只持有 GL 上下文（预读槽首帧锁存/晋升免重建 render
+        // lite 模式：只持有 GL 上下文（预读槽首帧锁存/晋升免重建 render
         // context 用），不探测 interop、不开 NV 设备 — 多槽共存无双设备楔死风险。
         m_ok = true;
         m_lite = true;
@@ -556,7 +553,7 @@ void VideoGpuDx11::destroy() {
     m_retireN = 0;
     const bool hadNvDev = (m_nvDxDev != nullptr);
     if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
-    if (hadNvDev) nvSeqDeviceClosed(); // #1918: 释放设备占用
+    if (hadNvDev) nvSeqDeviceClosed(); // 释放设备占用
     freeDrawTarget();
     wglMakeCurrent(nullptr, nullptr);
     if (m_hglrc) { wglDeleteContext((HGLRC)m_hglrc); m_hglrc = nullptr; }
@@ -579,13 +576,13 @@ bool VideoGpuDx11::upgradeNv(bool keepCurrent) {
     if (m_mode != Mode::None) return true;
     if (!keepCurrent)
         makeCurrent();
-    // #1806 关键: 重置尺寸缓存。lite 期 ensureLatchTarget 曾把 m_w/m_h 设为
+    // 重置尺寸缓存。lite 期 ensureLatchTarget 曾把 m_w/m_h 设为
     // 锁存尺寸（且只分配了画目标，未分配 3 个 interop 共享槽）。若不重置，
     // 晋升后渲染线程 "m_gpu->width()==w" 判定尺寸已就绪 → 跳过 ensureSize →
-    // 共享槽从未分配 → begin() 因 glFbo==0 静默失败死循环（直开2K复现：
+    // 共享槽从未分配 → begin() 因 glFbo==0 静默失败死循环（直开2K场景：
     // 锁存1080x1920 == 渲染尺寸1080x1920 时必现；4K 因封顶后尺寸不同而侥幸）。
     m_w = m_h = 0;
-    // #1806: 复用历史探测结果 — A↔B 来回切换每次晋升都要 upgrade，跳过
+    // 复用探测结果缓存 — A↔B 来回切换每次晋升都要 upgrade，跳过
     // probe 的 64x64 试分配（CreateTexture2D+共享句柄+register+lock+free，
     // 实测 ~5-15ms）。进程生命周期内驱动能力不变，缓存安全。
     if (m_knownMode == 1) {
@@ -596,8 +593,8 @@ bool VideoGpuDx11::upgradeNv(bool keepCurrent) {
         return true;
     }
     if (m_knownMode == 2) {
-        // #1918: 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备 lock 楔死);
-        // #1944: 等待只给 60ms（本函数跑在渲染线程，长等=画面冻结；忙时由
+        // 全局时序 — 等其它实例的 NV 设备关闭后再打开(双设备 lock 楔死);
+        // 等待只给 60ms（本函数跑在渲染线程，长等=画面冻结；忙时由
         // handleGpuUpgradeInThread 短间隔重试，期间 lite 锁存帧持续发布）。
         if (!nvSeqAcquireForOpen(60)) {
             m_lastAcquireBusy = true;
@@ -648,7 +645,7 @@ void VideoGpuDx11::downgrade(bool keepCurrent) {
     m_retireN = 0;
     const bool hadNvDev = (m_nvDxDev != nullptr);
     if (m_nvDxDev && pCloseDev) { pCloseDev(m_nvDxDev); m_nvDxDev = nullptr; }
-    if (hadNvDev) nvSeqDeviceClosed(); // #1918: 释放设备占用, 唤醒等待打开的其它实例
+    if (hadNvDev) nvSeqDeviceClosed(); // 释放设备占用, 唤醒等待打开的其它实例
     freeDrawTarget();
     m_w = m_h = 0;
     m_skipBlit = 0;
@@ -1160,14 +1157,14 @@ bool VideoGpuDx11::end(int slot) {
         }
         // mpv/nvdec 写的是普通 FBO。先等 GPU 画完再碰 NV-DX，不要 glFinish。
         if (!waitGlDone(12)) {
-            // #1824: GPU 偶发繁忙(系统合成高峰/其它任务)时 fence 短超时直接丢帧
+            // GPU 偶发繁忙(系统合成高峰/其它任务)时 fence 短超时直接丢帧
             // 会形成恶性循环: 丢帧不清空已积压的 GL 命令 → 下一帧提交在更长队列
             // 上 → 更容易超时 → 全丢帧(4K60 表现为无画面只有声音)。帧已画完,
             // 追加一轮长等待把它 blit 出去比丢帧后重画便宜; 等待期间本线程阻塞
             // 不占 CPU, 同时天然形成背压让 GL 队列排空。
             if (!waitGlDone(40)) {
                 s_skipGl++;
-                // #1824: 12ms+40ms 双 fence 超时 — 本上下文先前提交的 GPU 命令
+                // 12ms+40ms 双 fence 超时 — 本上下文先前提交的 GPU 命令
                 // 在 52ms 内一个都没完成（4090D 上 mpv 一帧渲染本应 <5ms）。
                 // 连击计数：连续发生 = GL 命令队列被驱动楔死（4K NV-DX interop
                 // 实测：永久楔死，后续 ensureSize/丢帧均无法排空，画面冻在第1帧），
@@ -1212,7 +1209,7 @@ bool VideoGpuDx11::end(int slot) {
         }
         s_consecLockFail = 0;
         s_lockOk++;
-        m_wedgeStreak = 0; // #1824: 成功 blit 出一帧 = 队列在正常流动，楔死连击归零
+        m_wedgeStreak = 0; // 成功 blit 出一帧 = 队列在正常流动，楔死连击归零
         const DWORD totalMs = GetTickCount() - t0;
         if (lockMs > 20 || totalMs > 32)
             gpuLog("[视频] GPU路径: blit慢 lock=%lums 总=%lums %dx%d\n",

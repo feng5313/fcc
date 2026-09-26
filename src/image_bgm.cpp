@@ -1,4 +1,4 @@
-// image_bgm.cpp — 图片背景音乐播放器实现 (#8523)
+// image_bgm.cpp — 图片背景音乐播放器实现
 // Media Foundation SourceReader 流式解码 → XAudio2 SourceVoice 循环播放。
 // 线程模型: play/stop/setVolume 仅主线程调用; 解码工作线程持有全部 COM/MF/
 // XAudio2 对象。跨线程共享状态仅: 请求路径(std::string+mutex)、停止标志与
@@ -8,7 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mfapi.h>
-#include <mfidl.h> // #8523: IMFMediaSource/IMFAttributes (mfreadwrite.h依赖)
+#include <mfidl.h> // IMFMediaSource/IMFAttributes (mfreadwrite.h依赖)
 #include <mfreadwrite.h>
 #include <xaudio2.h>
 #include <wrl/client.h>
@@ -174,7 +174,7 @@ void workerMain(std::string path, float startVol) {
              path.c_str(), startVol, (unsigned)fmt.nChannels,
              (unsigned)fmt.nSamplesPerSec);
 
-    // 关键: 启动发声语音(提交的缓冲只有Start后才会播放; #8527 曾遗漏致无声)
+    // 关键: 启动发声语音(提交的缓冲只有Start后才会播放)
     if (FAILED(voice->Start(0))) {
         dbgPrint("[image_bgm] voice->Start FAILED\n");
         voice->DestroyVoice();

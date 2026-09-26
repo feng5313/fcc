@@ -1,12 +1,12 @@
 // ============================================================================
-// thumb_gen_cli.cpp — fcc.exe 无头缩略图生成 CLI 实现 (#1954)
+// thumb_gen_cli.cpp — fcc.exe 无头缩略图生成 CLI 实现
 // ============================================================================
 // 详见 thumb_gen_cli.h。设计要点:
 // - 精简无头路径: 3D(fbx/glb/gltf)走 renderFbxThumbnail(主程序内, gpuscene
 //   GPU 渲染), 普通图像走 decodeFileDownsampled(CPU) — 均不加载插件宿主
 //   (避免 lua/mpv/webm 伴随加载拖慢与干扰); 仅视频/音乐才加载 mpv 插件走
 //   PluginHost::getThumbnailRaw(内部自带磁盘缓存读写)
-// - 统一写 .jpg 缓存 (#1954 风主: 缩略图缓存统一 JPEG, 不再写 .avif):
+// - 统一写 .jpg 缓存 (缩略图缓存统一 JPEG):
 //   WIC/资源管理器 Shell 扩展与 fcc 应用内预览条均直读 jpg
 // - 文件名清洗/缓存路径规则与 plugin_host.cpp thumbWorker 逐字一致:
 //   {parentDir}\.fcc_cache\{stem 去扩展名, :*?"<>| → _}.jpg
@@ -85,7 +85,7 @@ static bool cacheFileValid(const std::string& cachePathUtf8,
     return cacheTime >= srcTime;
 }
 
-// #1954: 路径索引记录 — ShellExt 只拿到裸文件名(shell 不给目录, 实测),
+// 路径索引记录 — ShellExt 只拿到裸文件名(shell 不给目录),
 // 靠本索引还原完整路径 → 源目录 .fcc_cache 与应用共用。
 // %TEMP%\.fcc_cache\paths.idx, 行: size\tname\tfullpath(UTF-8)\n;
 // 键去重(新值覆盖旧值), 超限紧凑重写(留最新 65536 条)。
@@ -241,7 +241,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     }
 
     fs::path srcPathFs = fcc::utf8ToPath(pathUtf8);
-    recordPathIndex(srcPathFs);  // #1954: 真实路径入库 → ShellExt 裸名还原
+    recordPathIndex(srcPathFs);  // 真实路径入库 → ShellExt 裸名还原
     std::vector<uint8_t> rgba;
     int w = 0, h = 0;
 
@@ -276,7 +276,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
 
     if (w <= 0 || h <= 0 || rgba.size() != (size_t)w * h * 4) return true;
 
-    // ---- 写缓存: #1954 统一 JPEG (.jpg WIC/Shell 扩展/应用内均可直读) ----
+    // ---- 写缓存: 统一 JPEG (.jpg WIC/Shell 扩展/应用内均可直读) ----
     // 源目录 .fcc_cache 优先; 无写权限(网络共享/只读卷) → 回退 %TEMP%\.fcc_cache
     // (Shell 扩展读取侧同规则: 先源目录后 %TEMP%)
     fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));

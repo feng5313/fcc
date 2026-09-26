@@ -1,13 +1,12 @@
 // ============================================================================
 // [cs_physics·species/insect.glsl] 昆虫(type16)3D飞行: 物种特征/目标驱动seek/翅拍升力/悬停/zigzag/二次积分/yaw状态机/Banking
-// 管线位置: main()体 | 源: 原cs_physics.glsl L5718-L5978 (#2037物种分离重构, 内容逐字搬迁)
+// 管线位置: main()体
 // ============================================================================
 
-    // === v49: 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
-    // 需求来源(消息#5518/5620): 
-    //   目标驱动飞行! 目标随机且3-20秒变化! 不能原地转圈要绕圈转向!
+    // === 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
+    // 要点: 目标驱动飞行! 目标随机且3-20秒变化! 绕圈转向不原地转圈!
     //   蝶/蜂/甲虫头部45°朝上朝向飞行方向! 蜻蜓/豆娘身体与xz平面平行!
-    //   每种昆虫要符合其独特飞行特征! 不自转不随机翻转!
+    //   每种昆虫符合其独特飞行特征! 不自转不随机翻转!
     //
     // 设计原理: 目标驱动为主(80%), 噪声微扰为辅(20%)
     //   主力 = seek力(朝目标) → 绕圈转向(不会原地转圈, 因为有速度惯性)
@@ -25,8 +24,8 @@
             7.0, 8.0, 9.0, 7.5, 14.0, 6.0, 28.0, 30.0, 6.5, 12.0
         );
         float baseFreq = speciesFreq[isv];
-        // #1667: 翅膀频率 per-emitter (velParams.w=vfxA) — 多昆虫发射器不再互串;
-        // 无归属(emId越界)回退 per-type uTypeBuoyancy[4].x (旧值)
+        // 翅膀频率 per-emitter (velParams.w=vfxA) — 多昆虫发射器不互串;
+        // 无归属(emId越界)回退 per-type uTypeBuoyancy[4].x
         float vfxA = uTypeBuoyancy[4].x;
         {
             int emIdF = int(p.extra.y);
@@ -76,7 +75,7 @@
             hoverTend = 0.7;  // 强悬停倾向
         }
 
-        // #1674: 飞行速度倍率 — per-emitter (emitParams.w=vfxF), 无归属回退 per-type uTypeBuoyancy[4].z
+        // 飞行速度倍率 — per-emitter (emitParams.w=vfxF), 无归属回退 per-type uTypeBuoyancy[4].z
         // 1=各物种原生速度; 0=悬停; 乘 maxSpeed/seekForce/zigzag (悬停导向已含hoverTend)
         float flyMul = 1.0;
         {
@@ -94,16 +93,16 @@
         // 目标用seed+floor(time/period)确定性生成, 3-20秒周期
         vec3 boundsCenter = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
         vec3 boundsExtent = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
-        // #1696: 固定位置模式 — 飞行活动范围=位置+半径圆盘
-        // #1699R9e(风主#8039): 半径==0 → 活动范围=全图 (不覆盖目标域, 目标=uBounds)
+        // 固定位置模式 — 飞行活动范围=位置+半径圆盘
+        // 半径==0 → 活动范围=全图 (不覆盖目标域, 目标=uBounds)
         int emitModeI = 0;
         {
             int emIdEI = int(p.extra.y);
             if(emIdEI >= 0 && emIdEI < uEmitterWindCount){
                 emitModeI = int(emitters[emIdEI].extraParams.x + 0.5);
                 if(emitModeI == 4){
-                    // R17a: 全尺寸sizeDir(=出生盘半径) — 旧·0.5同鱼块"出生盘外圈
-                    // 首帧被clamp拽回"单帧瞬移bug (轨迹实证164.6→94.5同源)
+                    // 全尺寸sizeDir(=出生盘半径) — 半尺寸会把出生盘外圈
+                    // 首帧clamp拽回(单帧瞬移)
                     vec3 esz = emitters[emIdEI].sizeDir.xyz;
                     if(max(esz.x, max(esz.y, esz.z)) > 0.5){
                         boundsCenter = emitters[emIdEI].posShape.xyz;
@@ -169,7 +168,7 @@
             float zigzagT = time * (3.0 + seedB * 2.0);
             float zx = sin(zigzagT + seed * 10.0);
             float zy = cos(zigzagT * 1.3 + seed * 5.0);
-            accel.xy += vec2(zx, zy) * 50.0 * activity * massInv * flyMul; // #1674: zigzag×飞行速度
+            accel.xy += vec2(zx, zy) * 50.0 * activity * massInv * flyMul; // zigzag×飞行速度
         }
 
         // === 飞行力二次积分 ===
@@ -178,7 +177,7 @@
         pos += flightAccel * dt * dt * 0.5;
 
         // 速度上限: per-species
-        // #7851: 鼠标点击驱散速度加倍 — 散开冲量期间速度上限临时×2
+        // 鼠标点击驱散速度加倍 — 散开冲量期间速度上限临时×2
         //   (scatter峰值0.5 → clamp(uMouse.w*2)=1 → maxSpeed×2), 随冲量衰减平滑回落
         {
             float scatterBoost = clamp(uMouse.w * 2.0, 0.0, 1.0);
@@ -187,7 +186,7 @@
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
         }
 
-        // #1696: 固定位置模式 — 钳在位置+半径圆盘内 (软约束: 目标圈已限制,
+        // 固定位置模式 — 钳在位置+半径圆盘内 (软约束: 目标圈已限制,
         // 此处仅兜底硬钳防wander/zigzag把昆虫带出圈外太远)
         if(emitModeI == 4){
             vec2 cLo = boundsCenter.xy - boundsExtent.xy;
@@ -198,10 +197,10 @@
             if(pos.y > cHi.y){ pos.y = cHi.y; vel.y = -abs(vel.y); }
         }
 
-        // === #1668: 朝向yaw状态机 — 悬停自旋根治 (v5, 经数值仿真定稿) ===
-        // 根因: VS曾用atan2(vel)逐帧定朝向; 悬停时vel并非≈0而是0~40px/s低频游走
+        // === 朝向yaw状态机 — 防悬停自旋 ===
+        // 悬停时vel并非≈0而是0~40px/s低频游走
         //   (wander微扰 vs hover拉回的稳态), 方向缓变旋转 → 朝向持续追踪游走 = 自旋。
-        // 方案(5组仿真验证: 真实悬停力学10只×60s完美冻结0漂移):
+        // 方案:
         //   trust = smoothstep(50,90,水平速度) — 悬停谱上限40px/s → trust≡0 → 朝向完全冻结;
         //   真实巡航(>90px/s) → trust=1 全速追踪; 50~90 起飞/减速平滑过渡。
         //   方向先经EMA滤波(τ=0.12s)再最短弧追踪(12rad/s) → 急转无跳变(90°/s绕圈滞后<0.8rad)。
@@ -229,7 +228,7 @@
                 float emaN = max(length(vec2(emaC, emaS)), 1e-4);
                 emaC /= emaN; emaS /= emaN;
             }
-            // trust=0(悬停): yaw/EMA全部保持 — 朝向冻结, 自旋根治
+            // trust=0(悬停): yaw/EMA全部保持 — 朝向冻结, 无自旋
             yawVel = yawCur;
             pitchVel = emaC;
             rollVel = emaS;
@@ -242,7 +241,7 @@
             float bankFactor = 0.0;
             float spdXY2 = length(vel.xy);
             if(spdXY2 > 5.0 && distToTarget > 10.0){
-                // #1668: 幅度乘trust(与朝向状态机同参 smoothstep(50,90)) —
+                // 幅度乘trust(与朝向状态机同参 smoothstep(50,90)) —
                 // 悬停时roll严格归0, 消除低速toTarget随机方向导致的banking噪声抖动
                 vec2 vDir = vel.xy / spdXY2;
                 vec2 tDir = toTarget.xy / max(distToTarget, 1.0);
@@ -251,7 +250,7 @@
                 bankFactor = clamp(cross * 2.0, -0.35, 0.35) * trust;
             }
             // 蝶类叠加翅膀拍动摇摆 (甲虫isv==5除外: 鞘翅不振动, 笨重直线飞行)
-            // #1668: 同样乘trust — 悬停时无摇摆(真实悬停昆虫翅膀高频但身体平稳)
+            // 同样乘trust — 悬停时无摇摆(真实悬停昆虫翅膀高频但身体平稳)
             if(isv <= 3 || isv == 4 || isv >= 8){
                 float spdF2 = smoothstep(50.0, 90.0, length(vel.xy));
                 bankFactor += sin(time * wingFreq * 0.5 + flapPhase) * 0.06 * spdF2;

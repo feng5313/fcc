@@ -24,16 +24,16 @@ struct CursorPlayer::Impl {
 
     std::future<bool> loadFuture;
     std::atomic<bool> loading{false};
-    // #1550: 非阻塞中止
+    // 非阻塞中止
     std::atomic<bool> abortReq{false};
 
     double timeAccum = 0;
-    // #7422: 播放控制
+    // 播放控制
     bool ctlPaused = false;
     double ctlSpeed = 1.0;
     bool ctlLoop = true;
 
-    // #7422: 帧k起点时刻(秒)
+    // 帧k起点时刻(秒)
     double frameStartSec(int k) const {
         double t = 0;
         for (int i = 0; i < k && i < (int)frames.size(); i++) {
@@ -64,7 +64,7 @@ CursorPlayer::~CursorPlayer() {
 }
 
 bool CursorPlayer::loadAsync(const std::string& path) {
-    // #1550: 上一加载在飞: 非阻塞中止
+    // 上一加载在飞: 非阻塞中止
     if (m_impl->loadFuture.valid()) {
         m_impl->abortReq.store(true, std::memory_order_relaxed);
         m_impl->loadFuture.wait();
@@ -106,7 +106,7 @@ bool CursorPlayer::load(const std::string& path) {
 }
 
 bool CursorPlayer::loadImpl(const std::string& path) {
-    // #1550: 自清理协议 — 失败清数据+loading; 中止检查点
+    // 自清理协议 — 失败清数据+loading; 中止检查点
     auto cleanup = [this]() {
         m_impl->loading.store(false);
         m_impl->frames.clear();
@@ -153,7 +153,7 @@ bool CursorPlayer::loadImpl(const std::string& path) {
         return false;
     }
 
-    // #1550: 解码后再次检查中止（decodeANI 可能较慢）
+    // 解码后再次检查中止（decodeANI 可能较慢）
     if (m_impl->abortReq.load(std::memory_order_relaxed)) {
         cleanup();
         return false;
@@ -178,7 +178,7 @@ bool CursorPlayer::loadImpl(const std::string& path) {
     m_impl->timeAccum = 0;
     m_impl->firstFrameReady = true;
     m_impl->loaded = true;
-    // #7422: 新加载重置播放控制
+    // 新加载重置播放控制
     m_impl->ctlPaused = false;
     m_impl->ctlSpeed = 1.0;
     m_impl->ctlLoop = true;
@@ -203,7 +203,7 @@ void CursorPlayer::unload() {
     m_impl->rgba.clear();
     m_impl->frameW = 0;
     m_impl->frameH = 0;
-    // #7422: 卸载重置播放控制
+    // 卸载重置播放控制
     m_impl->ctlPaused = false;
     m_impl->ctlSpeed = 1.0;
     m_impl->ctlLoop = true;
@@ -214,7 +214,7 @@ void CursorPlayer::unload() {
 
 bool CursorPlayer::update(double dtSeconds) {
     if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
-    // #7422: 暂停不推进
+    // 暂停不推进
     if (m_impl->ctlPaused) return false;
 
     m_impl->timeAccum += dtSeconds * m_impl->ctlSpeed;
@@ -234,7 +234,7 @@ bool CursorPlayer::update(double dtSeconds) {
         if (m_impl->ctlLoop) {
             next = 0;
         } else {
-            // #7422: 非循环末尾 — 停在末帧并暂停
+            // 非循环末尾 — 停在末帧并暂停
             m_impl->ctlPaused = true;
             return false;
         }
@@ -267,7 +267,7 @@ void CursorPlayer::reset() {
 }
 
 // ============================================================================
-// #7422: 播放控制(看图模式视频面板接管)
+// 播放控制(看图模式视频面板接管)
 // ============================================================================
 void CursorPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
 bool CursorPlayer::isPaused() const { return m_impl->ctlPaused; }

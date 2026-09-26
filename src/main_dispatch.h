@@ -1,11 +1,11 @@
 #pragma once
 // ============================================================================
-// main_dispatch.h — #1815 主线程任务分发
+// main_dispatch.h — 主线程任务分发
 //
 // 背景: lua插件有专属worker线程(g_workThread独占Lua state), fcc.rpc在worker
 // 线程执行; 而viewer/showImage/FbxPlayer/DX11立即上下文等仅在主线程安全
 // (粒子GL另有专属owner线程, 见particle_ui.cpp的setParticleOwnerRoute —
-// 粒子owner≠主线程, 二者不可混用! #1815 fbx崩溃根因即误用粒子路由跑showImage)。
+// 粒子owner≠主线程, 二者不可混用!)。
 //
 // 设计:
 //   - mainThreadInit():  main()早期调用一次, 标记主线程id(debug-server启动前)
@@ -14,11 +14,11 @@
 //   - mainThreadSync():  投递+等待结果(带超时; 超时任务仍可能在主线程稍后
 //                        执行 — promise按值捕获, 调用方栈帧退出无悬挂)
 //
-// 死锁闭环(配套lua_plugin renderDrawCallback try_lock_for跳帧):
+// 死锁闭环防护(配套lua_plugin renderDrawCallback try_lock_for跳帧):
 //   lua worker持g_luaRenderMutex执行rpc任务 → mainThreadSync等主线程pump;
-//   主线程若在render回调阻塞抢同一互斥锁→互等死锁。render回调已改为
-//   try_lock_for(50ms)失败跳帧 → 主线程每帧必达pump → sync必然完成 →
-//   worker很快放锁。两方向均无无限等待。
+//   主线程在render回调以try_lock_for(50ms)抢同一互斥锁, 失败跳帧 →
+//   主线程每帧必达pump → sync必然完成 → worker很快放锁。
+//   两方向均无无限等待。
 // ============================================================================
 #include <atomic>
 #include <chrono>

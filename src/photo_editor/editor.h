@@ -18,12 +18,12 @@
 #include <functional>
 #include <set>
 #include "../render_backend.h"
-#include "../fcp_format.h"   // #7407: FcpMetadataItem 元数据条目类型(轻量header)
+#include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
 
-// #7431诊断: 日志输出(log.h同款声明, header内轻量引用)
+// 日志输出(log.h同款声明, header内轻量引用)
 void dbgPrint(const char* fmt, ...);
 
-// #7420: 全局前向声明(视频面板/输入控制引用预览播放器; 定义在fcp_anim_player.h)
+// 全局前向声明(视频面板/输入控制引用预览播放器; 定义在fcp_anim_player.h)
 class FcpAnimPlayer;
 
 namespace editor {
@@ -118,11 +118,11 @@ struct Layer {
     float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
     bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, 禁止自动合并
     int frameInterp = 0;           // 帧插值(动画模式): 0=none 1=linear 2=fade (与下一帧)
-    // #1617: 导入图层标记 — "打开为图层..."导入的文件图层(图片/fcc/动画帧),
+    // 导入图层标记 — "打开为图层..."导入的文件图层(图片/fcc/动画帧),
     // 自动合并(mergeAllExceptBase)豁免: 用户导入的图层结构必须原样保留,
     // 不参与普通层连续合并/curve跨层合并。手动"向下合并"不受影响。
     bool isImported = false;
-    // #7412: 动画帧图层独立元数据条目(文本/二进制/音频)
+    // 动画帧图层独立元数据条目(文本/二进制/音频)
     // 播放到该帧时: audio条目播放、text条目显示为歌词(直到下一帧文本代替)
     std::vector<fcp::FcpMetadataItem> frameMetadata;
 
@@ -346,12 +346,12 @@ struct EditorContext {
     bool animMode = false;          // 动画模式: 图层面板开关, 保存时写 fcc_anim
     double animFps = 12.0;          // 动画帧率
     int animGlobalInterp = 0;       // 全局帧插值: 0=none 1=linear 2=fade
-    // #7424: fcp压缩质量(1-100, 默认95)
+    // fcp压缩质量(1-100, 默认95)
     float globalQuality = 95.f;     // 全局图层压缩质量(avif/webp)
     float frameQuality = 95.f;      // 动画帧序列压缩质量(anim.avif)
     bool previewMode = false;       // 预览模式: 看图模式渲染fcp动画(保留编辑状态/面板)
 
-    // ---- #7407: 用户元数据条目(文本/二进制/音频) ----
+    // ---- 用户元数据条目(文本/二进制/音频) ----
     // 编辑时增删改, 保存fcp时写入metadata/manifest.json+data文件; 打开fcp时导入
     std::vector<fcp::FcpMetadataItem> metadataItems;
     bool metadataDirty = false;     // 元数据有未保存变更(退出编辑检测用)
@@ -391,7 +391,7 @@ struct EditorContext {
     // 合并除原图(0号层)外的所有可见图层为一个新图层
     void mergeAllExceptBase();
 
-    // #7431诊断: backupDirty置真计数(运行时追踪谁在保存后又置脏)
+    // backupDirty置真计数(运行时追踪谁在保存后又置脏)
     // markDirty经宏展开→自动携带调用方file:function(实现于editor.cpp)
     unsigned long long dirtyCount = 0;
     void markDirtyFrom(const char* site);
@@ -431,10 +431,10 @@ float editorGetSaveProgress();
 bool editorIsSaving();
 // 异步保存是否成功完成 (progress>=1.0且成功)
 bool editorSaveSucceeded();
-// #7291: 最近一次异步保存的目标路径/是否fcc格式(保存完成后UI判定用)
+// 最近一次异步保存的目标路径/是否fcc格式(保存完成后UI判定用)
 std::string editorLastSavePath();
 bool editorLastSaveWasFcp();
-// #7429: 成功保存累计次数(退出检测解耦UI通知时序)
+// 成功保存累计次数(退出检测解耦UI通知时序)
 unsigned long long editorSaveSuccessCount();
 void editorAutoBackup();
 
@@ -442,12 +442,12 @@ void editorAutoBackup();
 void editorSetWebpSaveMode(int mode);
 int editorGetWebpSaveMode();
 
-// 统一保存入口(#7270): 所有保存/另存为(右键菜单/快捷键/面板按钮)都经此
+// 统一保存入口: 所有保存/另存为(右键菜单/快捷键/面板按钮)都经此
 // - 有路径: 填入工具面板保存路径输入框并异步保存(进度动画)
 // - 无路径: 打开浏览对话框选择(结果同样填入输入框)
 void editorUnifiedSave(const std::string& path);
 
-// #1580: 编辑器保存对话框(Vista+ IFileSaveDialog, editor_save_dialog.cpp)
+// 编辑器保存对话框(Vista+ IFileSaveDialog, editor_save_dialog.cpp)
 // 默认文件名不带扩展名(按类型自动补); 用户输入扩展名时实时切换文件类型;
 // 未知扩展名/无扩展名(All类型) → UnsupportedExt(不支持未知扩展名, 由调用方提示)
 enum class SaveDialogResult { Ok, Cancelled, UnsupportedExt };
@@ -465,10 +465,10 @@ void forceExitEditor();
 // 检查是否有未保存变更
 bool editorHasUnsavedChanges();
 
-// #7407: 工具面板保存路径访问 (editor_ui.cpp 实现, editor.cpp exitEditor用)
+// 工具面板保存路径访问 (editor_ui.cpp 实现, editor.cpp exitEditor用)
 // 返回工具面板当前保存路径; 为空时调用方应回退到sourceImagePath
 std::string editorPanelSavePath();
-// #7407: 退出时检测目标文件是否被外部/本会话修改过 (路径=面板路径,空则原始路径)
+// 退出时检测目标文件是否被外部/本会话修改过 (路径=面板路径,空则原始路径)
 // 返回true=目标文件在编辑期间发生变化(mtime/大小/不存在), 应提示保存
 bool editorTargetFileChanged();
 
@@ -481,11 +481,11 @@ bool editorIsPreviewMode();
 bool editorPreviewUpdate(double dt);
 // 预览模式点击图片(v键/点击退出)
 void editorPreviewHandleClick();
-// #7412: 预览模式当前帧歌词(帧text元数据; 空=无) — renderer渲染用
+// 预览模式当前帧歌词(帧text元数据; 空=无) — renderer渲染用
 std::string editorPreviewLyrics();
-// #7412: 预览模式帧音频消费(帧切换换曲; 主循环调用)
+// 预览模式帧音频消费(帧切换换曲; 主循环调用)
 void editorPreviewPollFrameAudio();
-// #7420: 预览模式播放器访问(视频面板控制动画+内嵌音频; 空预览/未加载=返回nullptr)
+// 预览模式播放器访问(视频面板控制动画+内嵌音频; 空预览/未加载=返回nullptr)
 FcpAnimPlayer* editorPreviewPlayer();
 
 // 导入图片文件作为图层（插入选中图层上方）
@@ -493,11 +493,9 @@ FcpAnimPlayer* editorPreviewPlayer();
 // ⚠️ 主线程专用 — 工作线程(如导入对话框)必须改用下面的队列接口!
 bool editorImportLayers(const std::string& path);
 
-// #7702: 线程安全导入队列 — 对话框工作线程只入队路径,
-// 主线程每帧限量drain执行真正的editorImportLayers。
-// (旧实现工作线程直接insert图层+pushHistorySnapshot, 与渲染线程并发
-//  → vector撕裂 → ACCESS_VIOLATION(nullptr+0x58=Layer::texHandle)
-//  → SEH吞掉但ImGui栈不平衡 → 图层面板损坏"又长又空"、最终卡死)
+// 线程安全导入队列 — 对话框工作线程只入队路径,
+// 主线程每帧限量drain执行真正的editorImportLayers
+// (图层vector仅主线程可改, 避免与渲染线程并发访问)。
 void editorQueueImportPath(const std::string& path);
 // 主线程每帧调用: 最多maxImports个路径出队导入(渐进, 大批量不卡帧)
 void editorDrainImportQueue(int maxImports = 4);

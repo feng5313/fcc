@@ -81,7 +81,7 @@ void noteTextureContentOnlySwap();
 /// 避免编辑器退出时因物理尚未step导致 s_lastTextureId 未同步而黑屏闪烁.
 void syncLastTextureId();
 
-/// #1826: 程序化修改线框后强制下帧 rebuild (overlay_rpc.cpp 调用).
+/// 程序化修改线框后强制下帧 rebuild (overlay_rpc.cpp 调用).
 /// 曲线数量/属性hash检测覆盖不到"同数量锚点修改"等场景, 由本函数兜底;
 /// 与手绘拖拽(松开0.3s后rebuild)行为对齐, 幂等无副作用。主线程调用。
 void noteCurvesExternallyModified();
@@ -98,11 +98,11 @@ void setGPUInteraction(int type, float u, float v, float strength, float radius,
 /// 清除GPU端交互 (每帧物理步进后自动调用)
 void clearGPUInteraction();
 
-/// 微风开关切换 (键鼠可绑定调用, 返回切换后状态; 风主#9282后默认无键)
+/// 微风开关切换 (键鼠可绑定调用, 返回切换后状态; 默认无键)
 bool toggleWind();
 
-/// #1691: 直接设置微风运行时开关 (调用方已写 g_config.windEnabled 的场景,
-/// 如插件API physics.set_wind — 修复只写config运行时不同步导致开关无效)
+/// 直接设置微风运行时开关 (调用方已写 g_config.windEnabled 的场景,
+/// 如插件API physics.set_wind — 只写config不同步运行时开关会无效)
 void setWindEnabled(bool enabled);
 
 /// 获取微风运行时开关状态
@@ -154,12 +154,12 @@ float getBreezeForceY();
 /// 微风力度 → 粒子数量/发射率倍率 (1=无风, 峰值力度 → 16)
 float getBreezeEmitMult();
 
-/// #1697: 当前图片平滑拖动速度 (柔体惯性同源, imageVel 空间; 供挂饰GPU摆动用)
+/// 当前图片平滑拖动速度 (柔体惯性同源, imageVel 空间; 供挂饰GPU摆动用)
 /// 拖动图片时非零, 静止时趋0; 停止拖动后自然衰减(smoothFactor=0.3低通)
 float getSoftBodyImageVelX();
 float getSoftBodyImageVelY();
 
-/// #8041: 柔体最终合成风力 (微风+直接风叠加, 已含sin包络, 已用per-image参数;
+/// 柔体最终合成风力 (微风+直接风叠加, 已含sin包络, 已用per-image参数;
 /// "统一使用最后的力度输出"原则 — 挂饰GPU摆动与柔体取同一份力)
 bool isSoftBodyWindActive();
 float getSoftBodyWindForceX();

@@ -1,4 +1,4 @@
-// main_dispatch.cpp — #1815 主线程任务分发实现(声明见main_dispatch.h)
+// main_dispatch.cpp — 主线程任务分发实现(声明见main_dispatch.h)
 #include "main_dispatch.h"
 
 #include <deque>

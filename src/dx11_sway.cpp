@@ -1,18 +1,15 @@
 // ============================================================================
-// dx11_sway.cpp — #1694 树林/草地 随风摆动 v12 (DX11 纯GPU后处理)
+// dx11_sway.cpp — 树林/草地 随风摆动 (DX11 纯GPU后处理)
 //
-// 风主 #8000 重构:
+// 架构:
 //   - 识别 = 纯 CPU 形态学几何 (sway_recog_gpu): 上部凸起 → 椭圆树冠
-//     (#8249 全椭圆)+中线树干; 草: 三角丛/半椭圆丛/窄条叶。旧 GPU CS 识别
-//     管线 (cs_recog_a/b.hlsl, 2687行) 已完全删除。
-//   - 草的摆动完全复用树的摆动代码 (同一 csSwaySolver 弹簧积分器); 旧草叶
-//     曲线场摆动 (bladeTheta/csBakeNearest/近链场/θ表) 已完全删除。
+//     +中线树干; 草: 三角丛/半椭圆丛/窄条叶。
+//   - 草的摆动完全复用树的摆动代码 (同一 csSwaySolver 弹簧积分器)。
 //   - 树: 幅度上限 CAP_T, 幅度随风力 (微风+声浪叠加), 频率固定;
 //     草: 幅度上限 3×CAP_T, 幅度+频率随风力 (0.5~2Hz) + 纵向弯曲 +
-//     横向水波伸缩 (ps_sway.hlsl v12)。
-//   - 物理数据【仅数据不显示】(#8249 风主最新指令: 去除树林/草地物理数据
-//     的显示 — drawPhysicsCurvesOverlay/getPhysicsCurves/fb导出绘制全删;
-//     识别数据管线保留: 摆动实体/茎线/JSON·叠加图审计导出同源不动)。
+//     横向水波伸缩 (ps_sway.hlsl)。
+//   - 物理数据【仅数据不显示】: 识别数据管线保留 (摆动实体/茎线/
+//     JSON·叠加图审计导出同源)。
 //
 // 坐标约定 (与 dx11_ripples 同一空间): mask = 图片 UV [0,1]²
 // ============================================================================
@@ -20,17 +17,17 @@
 
 #include "dx11_sway.h"
 #include "dx11_context.h"
-#include "adaptive_quality.h"   // #7817 特效级别=无 → 摆动全禁
+#include "adaptive_quality.h"   // 特效级别=无 → 摆动全禁
 #include "fx_curve_mask.h"
 #include "curve.h"              // hasWindSwayCurves, g_overlay
 #include "texture_cache.h"      // g_pixelCache (叠加图导出读图像像素)
 #include "image_save.h"         // cliPrint (识别诊断输出)
 #include "viewer.h"
-#include "config.h"             // windFrequency 图片独立参数(#8034)
+#include "config.h"             // windFrequency 图片独立参数
 #include "sway_recog_gpu.h"     // v12: 纯 CPU 形态学识别 (本文件仅消费)
 #include "log.h"
 #include "platform_time.h"
-#include "shader_manager.h"     // #1632: shader 外部化+热重载
+#include "shader_manager.h"     // shader 外部化+热重载
 
 #include <algorithm>
 #include <cmath>
@@ -78,7 +75,7 @@ ImageXform makeImageXform() {
     return m;
 }
 
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/sway/ps_sway.hlsl
+// shader 外部化 — 源码见 res/shaders/hlsl/sway/ps_sway.hlsl
 static const char* kPSSway() { return shaderMgr::getSource("hlsl/sway/ps_sway.hlsl", "sway"); }
 
 // cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (11×float4 = 176 字节)
@@ -98,7 +95,7 @@ struct CBSway {
 static_assert(sizeof(CBSway) == 176, "CBSway must be 176 bytes for DX11 cbuffer");
 
 // ============================================================================
-// v12 识别 = 纯 CPU 形态学 (sway_recog_gpu) — 本文件只消费结果
+// 识别 = 纯 CPU 形态学 (sway_recog_gpu) — 本文件只消费结果
 //   物理数据: 树=1黄贝塞尔干+1绿冠; 草=绿三角/半椭圆丛/贝塞尔叶
 // ============================================================================
 // 线条: x=中心u, yRoot=根v, yTop=顶v, halfW=半宽u (符号编码槽位 >0=forest)
@@ -203,12 +200,12 @@ ID3D11Buffer* s_cb = nullptr;
 ID3D11Buffer* s_lineBuf = nullptr;       // StructuredBuffer<float4> 线条表
 ID3D11ShaderResourceView* s_lineSRV = nullptr;
 int s_lineCapacity = 0;
-int s_lineCountF = 0;                    // #1742 森林段线条数 (分槽布局 [0..nF))
+int s_lineCountF = 0;                    // 森林段线条数 (分槽布局 [0..nF))
 ID3D11Buffer* s_unitBuf = nullptr;       // StructuredBuffer<float4> 实体A表
 ID3D11ShaderResourceView* s_unitSRV = nullptr;
 ID3D11Buffer* s_anchorBuf = nullptr;     // StructuredBuffer<float4> 实体B表
 ID3D11ShaderResourceView* s_anchorSRV = nullptr;
-// v9.1: 粗网格空间索引 — shader归属循环只遍历所在格实体(O(5~15))
+// 粗网格空间索引 — shader归属循环只遍历所在格实体(O(5~15))
 constexpr int kGridRes = 64;
 ID3D11Texture2D* s_entGridTex = nullptr;            // R32G32_UINT (offset,count)
 ID3D11ShaderResourceView* s_entGridSRV = nullptr;
@@ -218,12 +215,12 @@ int s_entIdxCapacity = 0;
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
-ID3D11RasterizerState* s_rsScissor = nullptr;   // #1742 ScissorEnable=TRUE
+ID3D11RasterizerState* s_rsScissor = nullptr;   // ScissorEnable=TRUE
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bsOpaque = nullptr;
 
 bool s_inited = false;
-int s_shaderGen = -1;   // #1632: 绑定 shaderMgr::version() 热重载代数
+int s_shaderGen = -1;   // 绑定 shaderMgr::version() 热重载代数
 
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
@@ -241,7 +238,7 @@ float s_phase = 0.0f;
 // 风力幅值平滑 (风起渐显/风停淡出)
 float s_ampSmooth = 0.0f;
 float s_gustSmooth = 0.0f;
-// 合成风等效风速平滑 (m/s; #8206 草频率档位判据)
+// 合成风等效风速平滑 (m/s; 草频率档位判据)
 float s_windSpdSmooth = 0.0f;
 // 风向平滑 (角度最短差一阶低通)
 float s_dirX = 1.0f, s_dirY = 0.0f;
@@ -250,7 +247,7 @@ bool s_dirInit = false;
 float s_swayMs = 0.0f;
 
 // ============================================================================
-// #1742 GPU 时序剖析 (FCC_SWAY_GPU_PROBE=1 启用): 环形 query 池测量
+// GPU 时序剖析 (FCC_SWAY_GPU_PROBE=1 启用): 环形 query 池测量
 //   capture(拷贝) / solver(CS) / ps(绘制) 三段 GPU 时间 — 定位瓶颈用
 // ============================================================================
 constexpr int kProbeN = 8;
@@ -369,8 +366,8 @@ void runLineDetection() {
     const bool grassOn = fxcurvemask::active(fxcurvemask::Slot::Grass);
     if (!forestOn && !grassOn) return;
 
-    // ── v13: 纯贝塞尔直算 — 直接从线框曲线采样多边形, 凸起数=实体数
-    //    (风主 #8221: 不分析像素, 完全按线框贝塞尔曲线计算) ──
+    // ── 纯贝塞尔直算 — 直接从线框曲线采样多边形, 凸起数=实体数
+    //    (不分析像素, 完全按线框贝塞尔曲线计算) ──
     swayrecog::RecogParams rp;              // config.h recog* 字段
     rp.minDepth = g_config.recogMinDepth;
     rp.bladeMaxW = g_config.recogBladeMaxW;
@@ -394,13 +391,13 @@ void runLineDetection() {
     }
     swayrecog::Result res;
     if (!swayrecog::recognize(fPolys, gPolys, res, rp)) {
-        LOGW("[摆动#1694] 识别失败 (保持旧数据)\n");  // #1797 C2: 错误路径归级
+        LOGW("[摆动#1694] 识别失败 (保持旧数据)\n");  // 错误路径归级
         return;
     }
     cliPrint("[sway#1694] v13: F多边形=%d G多边形=%d segs=%d 实体=%d 曲线=%d\n",
              (int)fPolys.size(), (int)gPolys.size(), res.segTotal,
              (int)res.entities.size(), (int)res.curves.size());
-    // 风主#1694: 树频率按高低诊断 (每次重识别一行, 与 csSwaySolver 同公式)
+    // 树频率按高低诊断 (每次重识别一行, 与 csSwaySolver 同公式)
     {
         char buf[256];
         int n = 0, printed = 0;
@@ -420,7 +417,7 @@ void runLineDetection() {
         }
         if (printed) cliPrint("[sway#1694] %s\n", buf);
     }
-    // #8235 诊断: 线框多边形可视化 (树=红/草=蓝; FCC_WIRE_DIAG=1 门控)
+    // 诊断: 线框多边形可视化 (树=红/草=蓝; FCC_WIRE_DIAG=1 门控)
     {
         char wd[8] = {};
         if (GetEnvironmentVariableA("FCC_WIRE_DIAG", wd, sizeof(wd)) &&
@@ -472,8 +469,7 @@ void runLineDetection() {
     // 物理数据 (实体+曲线) 导出 json 供人工检查 (在 curves move 前调用)
     swayrecog::exportJson(res, g_overlay.currentImage.c_str(),
                           "temp\\sway_entities.json");
-    // FCC_DUMP_FB=1: 叠加图导出 temp/fb.png (审计用; 必须在 move 前 —
-    //   v19 曾因 res.curves 先 move 而导出空图, 审查误导 #8235)
+    // FCC_DUMP_FB=1: 叠加图导出 temp/fb.png (审计用; 必须在 curves move 前调用)
     {
         char fb[8] = {};
         if (GetEnvironmentVariableA("FCC_DUMP_FB", fb, sizeof(fb)) &&
@@ -502,8 +498,7 @@ void runLineDetection() {
                                          "temp\\fb.png");
         }
     }
-    // 物理数据曲线留存 → 线框层叠加显示 (风主 #8000: 显示线框时显示
-    //   树/草物理数据 — v13 重写时此行丢失导致叠加从不显示, 已修复)
+    // 物理数据曲线留存 → 线框层叠加显示 (显示线框时显示树/草物理数据)
     s_detect.curves = std::move(res.curves);
     dbgPrint("[摆动#1694] v13 识别: 线条=%d 实体=%d 曲线=%d %s\n",
              (int)s_detect.lines.size(), (int)s_entities.size(),
@@ -523,7 +518,7 @@ bool compilePS(const char* src, ID3D11PixelShader** out) {
 
 // ============================================================================
 // 弹簧积分器: 状态缓冲 (θ, vel, 0, 0)/实体 + csSwaySolver 每帧 dispatch
-//   树+草 = 有状态受迫阻尼谐振子 (草复用树摆动 — 风主 #8000)
+//   树+草 = 有状态受迫阻尼谐振子 (草复用树摆动)
 // ============================================================================
 ID3D11Buffer* s_oscBuf = nullptr;            // StructuredBuffer<float4> 状态
 ID3D11ShaderResourceView* s_oscSrv = nullptr;
@@ -544,20 +539,20 @@ void releaseSolver() {
 }
 
 bool ensureSolver() {
-    if (!g_dx11.device || !g_dx11.context) return false;   // #1694 防御: 设备未就绪/已移除
+    if (!g_dx11.device || !g_dx11.context) return false;   // 防御: 设备未就绪/已移除
     if (s_solverCS && s_solverGen == (int)shaderMgr::version()) return true;
     releaseSolver();
     s_solverGen = (int)shaderMgr::version();
     const char* psSrc = kPSSway();
     if (!psSrc) {
-        cliPrint("[sway] ensureSolver FAIL: psSrc null\n");   // #1694 临时诊断
-        releaseSolver();   // 失败整体回滚 — 杜绝半初始化快路径误判 (AV根因)
+        cliPrint("[sway] ensureSolver FAIL: psSrc null\n");
+        releaseSolver();   // 失败整体回滚 — 杜绝半初始化状态误判
         return false;
     }
     {
         ID3DBlob* blob = nullptr;
         if (!dx11CompileShader(psSrc, "csSwaySolver", "cs_5_0", &blob) || !blob) {
-            cliPrint("[sway] ensureSolver FAIL: compile csSwaySolver\n");   // #1694 临时诊断
+            cliPrint("[sway] ensureSolver FAIL: compile csSwaySolver\n");
             releaseSolver();   // 失败整体回滚
             return false;
         }
@@ -567,7 +562,7 @@ bool ensureSolver() {
         blob->Release();
         if (!SUCCEEDED(hr) || !s_solverCS) {
             cliPrint("[sway] ensureSolver FAIL: CreateComputeShader hr=0x%08lX\n",
-                     (unsigned long)hr);                            // #1694 临时诊断
+                     (unsigned long)hr);
             releaseSolver();   // 失败整体回滚
             return false;
         }
@@ -575,13 +570,13 @@ bool ensureSolver() {
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 2048 * 16;
     bd.Usage = D3D11_USAGE_DEFAULT;
-    // #1694 修复: 必须含 UAV 标志 — 缺失使 CreateUAV 永远失败 → solver
-    //   从未运行(弹簧全零=无摆动), v16 解耦后暴露为半初始化 AV 崩溃
+    // 必须含 UAV 标志 — 缺失使 CreateUAV 永远失败 → solver 从未运行
+    //   (弹簧全零=无摆动), 且残留半初始化状态
     bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     bd.StructureByteStride = 16;
     if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_oscBuf))) {
-        cliPrint("[sway] ensureSolver FAIL: CreateBuffer oscBuf\n");   // #1694 临时诊断
+        cliPrint("[sway] ensureSolver FAIL: CreateBuffer oscBuf\n");
         releaseSolver();   // 失败整体回滚
         return false;
     }
@@ -590,7 +585,7 @@ bool ensureSolver() {
     sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
     sd.Buffer.NumElements = 2048;
     if (FAILED(g_dx11.device->CreateShaderResourceView(s_oscBuf, &sd, &s_oscSrv))) {
-        cliPrint("[sway] ensureSolver FAIL: CreateSRV oscSrv\n");      // #1694 临时诊断
+        cliPrint("[sway] ensureSolver FAIL: CreateSRV oscSrv\n");
         releaseSolver();   // 失败整体回滚
         return false;
     }
@@ -599,21 +594,21 @@ bool ensureSolver() {
     ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
     ud.Buffer.NumElements = 2048;
     if (FAILED(g_dx11.device->CreateUnorderedAccessView(s_oscBuf, &ud, &s_oscUav))) {
-        cliPrint("[sway] ensureSolver FAIL: CreateUAV oscUav\n");      // #1694 临时诊断
+        cliPrint("[sway] ensureSolver FAIL: CreateUAV oscUav\n");
         releaseSolver();   // 失败整体回滚
         return false;
     }
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 64;   // SolverCB 4×float4 (sw3: 树频率按高低 #1694)
+    cbd.ByteWidth = 64;   // SolverCB 4×float4 (树频率按高低)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_solverCb))) {
-        cliPrint("[sway] ensureSolver FAIL: CreateBuffer solverCb\n"); // #1694 临时诊断
+        cliPrint("[sway] ensureSolver FAIL: CreateBuffer solverCb\n");
         releaseSolver();   // 失败整体回滚
         return false;
     }
-    // θ回读 staging (--debug 探针: GPU弹簧角位移统计 → 幅度↔风力关联实证)
+    // θ回读 staging (--debug 探针: GPU弹簧角位移统计 → 幅度↔风力关联)
     D3D11_BUFFER_DESC sbd = {};
     sbd.ByteWidth = 2048 * 16;
     sbd.Usage = D3D11_USAGE_STAGING;
@@ -770,8 +765,8 @@ bool ensureShaders() {
     rd.CullMode = D3D11_CULL_NONE;
     g_dx11.device->CreateRasterizerState(&rd, &s_rs);
 
-    // #1742: scissor 光栅化 — sway 只写 mask bounds∪ 覆盖区, 区域外像素
-    //   完全不跑 PS (旧版全屏 PS 对 mask 外像素也做 scene+mask 采样 early-out)
+    // scissor 光栅化 — sway 只写 mask bounds∪ 覆盖区, 区域外像素
+    //   完全不跑 PS (全屏 PS 对 mask 外像素也需做 scene+mask 采样 early-out)
     rd.ScissorEnable = TRUE;
     g_dx11.device->CreateRasterizerState(&rd, &s_rsScissor);
 
@@ -788,9 +783,9 @@ bool ensureShaders() {
 }
 
 // 线条数据变化 → 上传 StructuredBuffer
-// #1742 分槽布局: [0..nF)=forest 段(保序), [nF..nF+nG)=grass 段(保序) —
-//   PS 茎线循环只遍历本槽段 (同槽内相对顺序不变 → "第一条匹配"语义与
-//   旧全量遍历完全一致; mask 内像素线条遍历次数减半)
+// 分槽布局: [0..nF)=forest 段(保序), [nF..nF+nG)=grass 段(保序) —
+//   PS 茎线循环只遍历本槽段 (同槽内相对顺序不变 → "第一条匹配"语义
+//   稳定; mask 内像素线条遍历次数减半)
 void uploadLines() {
     if (!s_lineBuf || !s_detect.valid) return;
     // 填充到容量 (不足补0)
@@ -966,7 +961,7 @@ bool ensureScene(int w, int h) {
 bool captureScene(int cpX, int cpY, int cpW, int cpH) {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
-    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return false;  // #1694 防御: 设备移除/未就绪
+    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return false;  // 防御: 设备移除/未就绪
     if (!ensureScene(w, h)) return false;
 
     ID3D11RenderTargetView* nullRtv = nullptr;
@@ -983,7 +978,7 @@ bool captureScene(int cpX, int cpY, int cpW, int cpH) {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
         if (!backBuf) return false;
-        // #1742 区域拷贝: 只刷新 sway 绘制区(scissor)∪位移采样源(cap 余量) —
+        // 区域拷贝: 只刷新 sway 绘制区(scissor)∪位移采样源(cap 余量) —
         //   PS 对该区域外不写不读(plain/bg 采样均 ⊆ copyRect), 区域外保持
         //   上一帧内容不被消费 → 后处理语义与全屏 CopyResource 等价
         //   FCC_SWAY_FULLCOPY=1: 诊断开关, 强制全量拷贝 (对比区域拷贝开销)
@@ -1018,7 +1013,7 @@ int precompileShadersImpl() {
     const Item items[] = {
         {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "main"},
         {kPSSway(), "ps_5_0", "main"},
-        {kPSSway(), "cs_5_0", "csSwaySolver"},   // v12: 弹簧积分器预热
+        {kPSSway(), "cs_5_0", "csSwaySolver"},   // 弹簧积分器预热
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -1038,7 +1033,7 @@ int precompileShaders() {
 }
 
 bool shouldRun() {
-    // #1742 性能A/B诊断: FCC_SWAY_OFF=1 → 完全跳过摆动pass
+    // 性能A/B诊断: FCC_SWAY_OFF=1 → 完全跳过摆动pass
     //   (同构建同线框下隔离摆动GPU开销的纯净对比开关)
     {
         static int swayOff = -1;
@@ -1049,9 +1044,9 @@ bool shouldRun() {
         }
         if (swayOff) return false;
     }
-    // #7822: 特效级别=无 — 摆动全禁
+    // 特效级别=无 — 摆动全禁
     if (aq::effectsDisabled()) return false;
-    // 风主#1694: 局部物理(布料开关 sbEnabled)关闭 → 树/草摆动一并关闭
+    // 局部物理(布料开关 sbEnabled)关闭 → 树/草摆动一并关闭
     if (!g_config.sbEnabled) return false;
     if (!g_dx11.device) return false;
     return hasWindSwayCurves();
@@ -1114,9 +1109,8 @@ void frame(const Params& p) {
     s_lastTime = now;
     if (dt < 0.0f) dt = 0.0f;
     // dt 钳 0.06s: 草弹簧 ωn_max≈14.5rad/s 半隐式欧拉稳定域 ωn·dt<1.0
-    //   (0.87 稳定) — 防偶发大 dt 帧数值失稳(状态爆=抽一下); 0.06 亦使
-    //   15fps 低帧率机时间流速≈90% (旧 0.25→v28 曾 0.05: 15fps=75%,
-    //   5fps=25% 摆动慢如静止 "树林看不出摆动" 加重因) (#1694)
+    //   (0.87 稳定) — 防偶发大 dt 帧数值失稳; 0.06 下 15fps 低帧率机
+    //   时间流速≈90% (取值过小会使低帧率下摆动明显变慢)
     if (dt > 0.06f) dt = 0.06f;
     s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
 
@@ -1140,9 +1134,9 @@ void frame(const Params& p) {
                 float cosA = s_dirX * ix + s_dirY * iy;
                 float crossZ = s_dirX * iy - s_dirY * ix;
                 float ang = atan2f(crossZ, cosA);
-                // 方向旋转低通 τ=2.0s (风主 #1694: 随机阵向每 0.35s 跳变,
-                //   旧 τ0.45s 跟随过快 → 摆向快速反转 → 位移抵消看不出摆动;
-                //   2.0s 单位矢量旋转插值保模长=1 不归零, 方向缓慢漂移自然)
+                // 方向旋转低通 τ=2.0s: 随机阵向每 0.35s 跳变, τ 过小跟随过快
+                //   → 摆向快速反转 → 位移抵消看不出摆动;
+                //   2.0s 单位矢量旋转插值保模长=1 不归零, 方向缓慢漂移自然
                 float dAlpha = 1.0f - expf(-dt / 2.0f);
                 float rot = ang * dAlpha;
                 float c = cosf(rot), s = sinf(rot);
@@ -1154,7 +1148,7 @@ void frame(const Params& p) {
         }
     }
 
-    // ── #1742 sway 覆盖区: 每槽各自 bounds → 屏幕 AABB (双 draw scissor) ──
+    // ── sway 覆盖区: 每槽各自 bounds → 屏幕 AABB (双 draw scissor) ──
     //   森林/草地矩形分开绘制: PS 像素 = 两矩形并集(通常远小于 bounds∪ 单矩形,
     //   相邻槽不再互相撑大绘制区); 重叠区两次绘制输出相同 (PS 确定性幂等)。
     //   bounds 缓存由 fx_curve_mask sync() 光栅化时预计算, 每帧 O(1) 读取。
@@ -1209,7 +1203,7 @@ void frame(const Params& p) {
         scRect.bottom = g_dx11.height;
     }
     probeFrameBegin();
-    // ── #1742 场景拷贝: 只刷新 PS 会读取的区域 —
+    // ── 场景拷贝: 只刷新 PS 会读取的区域 —
     //    plain 采样 ⊆ 槽矩形; bg 位移采样 ≤ cap → 槽矩形扩 R。
     //    两槽矩形各自扩 R 后独立拷贝 (比 ∪AABB 省两矩形间空隙);
     //    相邻/重叠时合并为一次拷贝 (重复拷贝浪费带宽); 全失败 → 全屏。
@@ -1264,13 +1258,13 @@ void frame(const Params& p) {
 
     // ── 弹簧积分步 (每帧; ps_sway 读 oscRd 得各实体 θ — 树+草共用) ──
     float ampForSolver = (s_ampSmooth < 1e-4f) ? 0.0f : s_ampSmooth;
-    // 草频率 (风主 #8206): 风速(微风/声浪叠加)<swayGrassFreqWindLo → 固定
+    // 草频率: 风速(微风/声浪叠加)<swayGrassFreqWindLo → 固定
     //   swayGrassFreqMin; ≥ → 随风速线性升到 swayGrassFreqMax
     {
         float wsp = (std::max)(p.windSpeed, 0.0f);
-        // 频率档位专用强低通 (τ=1.5s 恒定) — 风主 #1694: 大风力应"逐渐
-        //   增加摆动频率"而非抽搐; 旧快低通(0.25s快起)把声浪阵发的高频
-        //   波动直接传导为 grassFreq 快速往复 → 波动相位速率抖动=抽搐感。
+        // 频率档位专用强低通 (τ=1.5s 恒定) — 大风力应"逐渐增加摆动频率"
+        //   而非抽搐: 快低通会把声浪阵发的高频波动直接传导为 grassFreq
+        //   快速往复 → 波动相位速率抖动=抽搐感。
         //   频率必须远慢于幅度包络(幅度τ0.25/0.6 不变, 只慢频率)。
         s_windSpdSmooth += (wsp - s_windSpdSmooth) *
                            (1.0f - expf(-dt / 1.5f));
@@ -1315,7 +1309,7 @@ void frame(const Params& p) {
     cb.r3[3] = (float)((int)s_entities.size());
     cb.r4[0] = 0; cb.r4[1] = 0; cb.r4[2] = 1; cb.r4[3] = 1;
     cb.r5[0] = 0; cb.r5[1] = 0; cb.r5[2] = 1; cb.r5[3] = 1;
-    if (fOk) {                            // #1742: bounds 已在 scissor 段取过
+    if (fOk) {                            // bounds 已在 scissor 段取过
         cb.r4[0] = fB[0]; cb.r4[1] = fB[1];
         cb.r4[2] = fB[2]; cb.r4[3] = fB[3];
     }
@@ -1323,7 +1317,7 @@ void frame(const Params& p) {
         cb.r5[0] = gB[0]; cb.r5[1] = gB[1];
         cb.r5[2] = gB[2]; cb.r5[3] = gB[3];
     }
-    // 位移上限 (风主: 树×1.5 / 草=树×swayGrassAmpMult — config可配)
+    // 位移上限 (树×1.5 / 草=树×swayGrassAmpMult — config可配)
     cb.r6[0] = g_config.swayCapTree;
     cb.r6[1] = g_config.swayCapTree * g_config.swayGrassAmpMult;
     cb.r6[2] = grassFreqHz;               // 草摆动频率 (config 档位)
@@ -1331,24 +1325,24 @@ void frame(const Params& p) {
     cb.r7[0] = 0.18f;                     // waveLen: 包络波长(UV)
     // 树基频来自 微风图片独立参数 windFrequency (固定, 不随风力)
     cb.r7[1] = (std::max)(g_config.windFrequency, 0.3f);
-    cb.r7[2] = (float)s_lineCountF;       // #1742 森林段线条数 (分槽布局)
+    cb.r7[2] = (float)s_lineCountF;       // 森林段线条数 (分槽布局)
     // 草两向波动 (config): 纵弯波长数/波幅除数, 横波波长数/(伸缩率幅在r10)
     cb.r8[0] = g_config.swayGrassBendVLen;
     cb.r8[1] = g_config.swayGrassBendVAmp;
     cb.r8[2] = g_config.swayGrassWaveHLen;
-    cb.r8[3] = 0.0f;                      // 废弃 (旧波幅除数; 伸缩率幅→r10.y)
+    cb.r8[3] = 0.0f;                      // 保留 (伸缩率幅→r10.y)
     // 草驱动增益 / 树草位移系数 / 茎判定余量
     cb.r9[0] = g_config.swayGrassDriveGain;
     cb.r9[1] = g_config.swayTreeBendAmp;
     cb.r9[2] = g_config.swayGrassBendAmp;
     cb.r9[3] = 0.006f;                    // stemThresh: 茎附近判定余量(UV)
-    // 草两向波动 (config #8231): 风幅门控/伸缩率幅/横波·纵弯时间频率倍率
+    // 草两向波动 (config): 风幅门控/伸缩率幅/横波·纵弯时间频率倍率
     cb.r10[0] = g_config.swayGrassWaveWindGain;
     cb.r10[1] = g_config.swayGrassStretchAmp;
     cb.r10[2] = g_config.swayGrassWaveHTimeMul;
     cb.r10[3] = g_config.swayGrassBendVTimeMul;
 
-    // #1694 诊断探针(--debug, 节流1s)
+    // 诊断探针(--debug, 节流1s)
     {
         static double s_lastProbe = -1.0;
         double nowT = platformGetTime();
@@ -1361,7 +1355,7 @@ void frame(const Params& p) {
                      grassFreqHz, s_swayMs);
         }
     }
-    // θ回读探针(--debug, 节流1s): GPU弹簧角位移统计 — 幅度↔风力关联实证
+    // θ回读探针(--debug, 节流1s): GPU弹簧角位移统计 — 幅度↔风力关联
     //   理论: mean|θ| ≈ 0.45×0.06×windAmp×env̄(≈0.8)×gGain (树gGain=1/草=grassDriveGain)
     {
         static double s_lastTheta = -1.0;
@@ -1407,7 +1401,7 @@ void frame(const Params& p) {
     }
     double swayT0 = platformGetTime();
 
-    // ── 绘制: 全屏quad, 不透明替换写回 (#1742: scissor 限 sway 覆盖区) ──
+    // ── 绘制: 全屏quad, 不透明替换写回 (scissor 限 sway 覆盖区) ──
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     {
         D3D11_VIEWPORT vp = {};
@@ -1449,9 +1443,9 @@ void frame(const Params& p) {
             s_oscSrv,           // t9 弹簧状态 (树+草共用)
         };
         g_dx11.context->PSSetShaderResources(0, 10, srvs);
-        // #1742 双矩形绘制: 森林/草地各自 scissor 分别 Draw (PS 像素 = 两矩形
+        // 双矩形绘制: 森林/草地各自 scissor 分别 Draw (PS 像素 = 两矩形
         //   并集, 远小于 bounds∪ 单矩形); 重叠区两次绘制输出相同 (确定性幂等);
-        //   诊断: FCC_SWAY_NODRAW=1 跳过Draw (保留拷贝/solver — 二分定位)
+        //   诊断: FCC_SWAY_NODRAW=1 跳过Draw (保留拷贝/solver)
         {
             static bool noDraw = []() {
                 char nb[8] = {};
@@ -1480,7 +1474,7 @@ void frame(const Params& p) {
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
     probeFrameEnd();
 
-    // 恢复渲染目标状态 (含 #1742 scissor 重置 — 下游 pass 不受裁剪污染)
+    // 恢复渲染目标状态 (含 scissor 重置 — 下游 pass 不受裁剪污染)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;

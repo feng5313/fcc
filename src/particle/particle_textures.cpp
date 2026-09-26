@@ -5,8 +5,8 @@
 #include "noise_engine.h"
 #include "insect_config.h"
 #include "log.h"
-#include "platform_time.h" // platformGetTime (#1599 worker计时)
-#include "image_transform.h" // #1873: setSlotFromRGBA box-filter缩放
+#include "platform_time.h" // platformGetTime (worker计时)
+#include "image_transform.h" // setSlotFromRGBA box-filter缩放
 #include "cache_paths.h"
 
 #include <cstdlib>
@@ -39,7 +39,7 @@ static PFN_GENMIPMAP pglGenerateMipmap = nullptr;
 
 static void ensureTex3D();  // (下方定义, 使用点前置声明)
 static void ensureGenMipmap() {
-    ensureTex3D();   // #1873: 顺带确保3D数组纹理符号已加载
+    ensureTex3D();   // 顺带确保3D数组纹理符号已加载
     if (!pglGenerateMipmap)
         pglGenerateMipmap = (PFN_GENMIPMAP)glfwGetProcAddress("glGenerateMipmap");
     if (!pglGenerateMipmap)
@@ -53,7 +53,7 @@ static void ensureGenMipmap() {
 #ifndef GL_LINEAR_MIPMAP_LINEAR
 #define GL_LINEAR_MIPMAP_LINEAR 0x2703
 #endif
-// #1873(风主#8718): 分页atlas — 2D数组纹理(loader精简版未含, 手动定义/加载)
+// 分页atlas — 2D数组纹理(loader精简版未含, 手动定义/加载)
 #ifndef GL_TEXTURE_2D_ARRAY
 #define GL_TEXTURE_2D_ARRAY 0x8C1A
 #endif
@@ -89,8 +89,8 @@ const VariantName g_petalNames[12] = {
     {u8"菊花","Chrysanthemum"}, {u8"风信子","Hyacinth"}, {u8"月见草","EveningPrimrose"},
     {u8"茶花","Camellia"}, {u8"梅花","PlumBlossom"}, {u8"腊梅","Wintersweet"}
 };
-// #1784(风主): 鱼群重构 — 5单鱼+5鱼群, 全程序化生成(头文件mesh+程序化皮肤),
-// 缩放/拉长/加宽模型实现物种体型差异, 不再依赖res/models的FBX素材
+// 鱼群 — 5单鱼+5鱼群, 全程序化生成(头文件mesh+程序化皮肤),
+// 缩放/拉长/加宽模型实现物种体型差异, 不依赖res/models的FBX素材
 const VariantName g_fishNames[10] = {
     {u8"小鱼","SmallFish"}, {u8"大鱼","BigFish"}, {u8"红锦鲤","RedKoi"},
     {u8"金锦鲤","GoldKoi"}, {u8"鲑鱼","Salmon"}, {u8"小鱼群","SmallSchool"},
@@ -112,7 +112,7 @@ const VariantName g_smokeNames[10] = {
     {u8"炊烟袅袅","ChimneySmoke"}, {u8"浓密黑烟","ThickBlack"},
     {u8"香炉青烟","IncenseWisp"}, {u8"蜡烛余烟","CandleWisp"}
 };
-// #1699任务二1: 雪雹 (原冰雹槽位: 雪flake×4 + 冰雹×2 + 陨石×4)
+// 雪雹: 雪flake×4 + 冰雹×2 + 陨石×4
 const VariantName g_hailNames[10] = {
     {u8"粉雪","PowderSnow"}, {u8"棱雪","FacetSnow"}, {u8"霜花","FrostBloom"},
     {u8"幻晶雪","DreamCrystal"}, {u8"圆砾雹","RoundHail"}, {u8"辉光雹","GlowHail"},
@@ -159,7 +159,7 @@ const VariantName g_insectNames[10] = {
 };
 
 const VariantName g_birdNames[10] = {
-    // #1679 飞鸟 (原萤火虫槽位): 5单鸟+5鸟群
+    // 飞鸟: 5单鸟+5鸟群
     {u8"麻雀","Sparrow"},      // 0 单鸟: 短圆翅波浪航线
     {u8"燕子","Swallow"},      // 1 单鸟: 镰刀翅俯冲急转
     {u8"老鹰","Eagle"},        // 2 单鸟: 宽指翅盘旋滑翔
@@ -173,17 +173,17 @@ const VariantName g_birdNames[10] = {
 };
 
 const VariantName g_sparkNames[10] = {
-    // #7913 火星开放10种发光模型; #7926: case5光环→萤火虫(贴图+漂浮行为并入)
-    {u8"光点","GlowDot"},       // 0 原始火星球形光点 (#7926保留0号原始火星)
+    // 火星10种发光模型; case5=萤火虫(贴图+漂浮行为)
+    {u8"光点","GlowDot"},       // 0 火星球形光点
     {u8"星芒","Star4"},        // 1 四角星形
     {u8"十字光","Cross"},      // 2 十字光芒
     {u8"螺旋屑","Spiral"},     // 3 螺旋碎屑
     {u8"六角星","HexStar"},    // 4 六角星
-    {u8"萤火虫","Firefly"},    // 5 萤火虫 (#7926: 旧光环槽位; 漂浮游走+慢闪, 默认橙黄)
+    {u8"萤火虫","Firefly"},    // 5 萤火虫(漂浮游走+慢闪, 默认橙黄)
     {u8"熔滴","MeltDrop"},     // 6 拉长熔滴
     {u8"电弧","Arc"},          // 7 蓝色锯齿电弧
     {u8"流星","Meteor"},       // 8 带尾迹流星
-    {u8"光斑","GlowSpot"}      // 9 柔光晕斑 (#7931: 删喷溅; 萤火虫光晕+橙红, 行为同光点)
+    {u8"光斑","GlowSpot"}      // 9 柔光晕斑(萤火虫光晕+橙红, 行为同光点)
 };
 
 
@@ -299,11 +299,11 @@ float getBirdEmitRate(int variantIndex) {
 }
 
 // ============================================================================
-// 鱼群 per-variant 默认参数 (#1784重构, v3物种表)
+// 鱼群 per-variant 默认参数 (v3物种表)
 // 5单鱼(0-4)+5鱼群(5-9); 鱼群成员由cs_emit映射渲染物种, 数量按群规模
 // ============================================================================
 float getFishSizeBase(int variantIndex) {
-    // #1699R7(风主#8157): 大小参数默认统一=10 — 物种现实体型差异不再走sizeBase
+    // 大小参数默认统一=10 — 物种现实体型差异不再走sizeBase
     // (旧8-34倍率仅4.25倍"大小差异微小"被骂), 改由VS按spScale现实体长比例表
     // (cs_physics/vs_particle_mesh同表) 在模型层放大缩小, size滑条只控基准大小
     (void)variantIndex;
@@ -346,8 +346,7 @@ float getFishSwimHz(int variantIndex) {
 }
 
 float getFishMouseAttract(int variantIndex) {
-    // #2033(风主#9267钦定): 鱼群所有类别鼠标吸引默认=-0.3(轻排斥) —
-    // 统一值, 不再区分锦鲤例外(旧#1784锦鲤fsv2/3/7=+0.3/其余-0.2);
+    // 鱼群所有类别鼠标吸引默认=-0.3(轻排斥) — 统一值;
     // 变体切换/恢复默认时按本表覆盖(滑条仍可自由调-1..1)
     (void)variantIndex;
     return -0.30f;
@@ -472,8 +471,8 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     switch (type) {
     case ParticleType::Dandelion: hue=48.f;  sat=0.22f; lit=0.92f; break; // 奶油白绒
     case ParticleType::Paper:     hue=42.f;  sat=0.12f; lit=0.88f; break; // 暖米纸色
-    case ParticleType::Spark:     hue=18.f;  sat=0.95f; lit=0.62f; break; // #1674: 炽热橙红 (自定义色初值)
-    case ParticleType::Bird:      hue=30.f;  sat=0.40f; lit=0.60f; break; // #1679: 暖棕羽色 (取色器初值; 随机模型用贴图色)
+    case ParticleType::Spark:     hue=18.f;  sat=0.95f; lit=0.62f; break; // 炽热橙红 (自定义色初值)
+    case ParticleType::Bird:      hue=30.f;  sat=0.40f; lit=0.60f; break; // 暖棕羽色 (取色器初值; 随机模型用贴图色)
     case ParticleType::Snow:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 纯白雪
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
     case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
@@ -492,7 +491,7 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
 
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
-    // #1873(风主#8718"atlas尺寸只受硬件限制"): 查询硬件上限
+    // 查询硬件上限(atlas尺寸只受硬件限制)
     // (init在owner线程GL上下文内; 无上下文时保持8192兜底)
     {
         GLint md = 0;
@@ -505,7 +504,7 @@ bool ParticleTextureManager::init() {
 
     // 优先加载预生成的atlas cache (避免运行时逐slot生成)
     // cache路径: exe目录/particle_atlas.cache
-    // #1631 B4: 增量重建 — atlas cache 自带 MAGIC+VERSION+尺寸+entry布局校验，
+    // 增量重建 — atlas cache 自带 MAGIC+VERSION+尺寸+entry布局校验，
     // 版本/布局不匹配时 loadAtlasCache 直接返回 false 走按需重生成，
     // 不再需要构建模式强制删除旧文件（rm -rf .cache 全量重建已一并移除）。
     {
@@ -532,39 +531,39 @@ static struct { int w, h; } s_slotDims[TEX_SLOT_CAPACITY];
 
 static void initSlotDims() {
     memset(s_slotDims, 0, sizeof(s_slotDims)); // 默认0x0(不放入atlas)
-    // 树叶/花瓣: 128x128 (风主指示#5564)
+    // 树叶/花瓣: 128x128
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
     for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
-    // 蒲公英: 128x128 (风主指示加回atlas)
+    // 蒲公英: 128x128
     for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     // 纸片: 128x128
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
-    // 火星: 10种发光模型 (#7913 风主要求开放模型选择; 萤火虫=case0球光点)
+    // 火星: 10种发光模型 (萤火虫=case0球光点)
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {128, 128};
-    // 飞鸟翅膀: 10种, 原萤火虫槽位 (atlas 单槽 ≤128)
+    // 飞鸟翅膀: 10种 (atlas 单槽 ≤128)
     for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {128, 128};
-    // 雪花→鱼群皮肤 (#1699→#1784重构): 风主指示统一128x128 (与generateFishSkinVariant
+    // 鱼群皮肤: 统一128x128 (与generateFishSkinVariant
     // 内部sz严格一致 — 异步路径memcpy直拷atlas无缩放保护)
     for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {128, 128};
-    // 雨滴: 各只用1个纹理 (风主指示), 128x128
+    // 雨滴: 各只用1个纹理, 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
-    // 冰雹→雪雹 (#1699任务二1): 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
+    // 雪雹: 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
     for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {128, 128};
-    // 闪电: 实时生成, 从atlas删除 (风主指示)
+    // 闪电: 实时生成, 从atlas删除
     // for LIGHT: 0x0 → 从atlas移除
-    // 火焰: 128x128 (所有纹理≤128, 风主指示)
+    // 火焰: 128x128 (所有纹理≤128)
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {128, 128};
-    // 蒸汽/烟雾: 体积特效, 从atlas删除 (风主指示)
+    // 蒸汽/烟雾: 体积特效, 从atlas删除
     // for STEAM: 0x0 → 从atlas移除
     // for SMOKE: 0x0 → 从atlas移除
     // 烟花: 64x64
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
-    // 炽热火星: 128x128 (#1699R5b 陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
+    // 炽热火星: 128x128 (陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
     s_slotDims[TEX_EMBER] = {128, 128};
-    // #R9n61z: 鱼眼贴图槽位 (方平面片+alpha-test圆眼); 风主统一128x128 (原64,
-    // 与generateFishEye内部sz严格一致)
+    // 鱼眼贴图槽位 (方平面片+alpha-test圆眼); 统一128x128
+    // (与generateFishEye内部sz严格一致)
     s_slotDims[TEX_FISH_EYE] = {128, 128};
-    // 静态效果: 128x128 (风主指示, 所有纹理≤128)
+    // 静态效果: 128x128 (所有纹理≤128)
     s_slotDims[TEX_LASER] = {128, 128};
     s_slotDims[TEX_INK] = {128, 128};
     s_slotDims[TEX_WATER] = {128, 128};
@@ -588,11 +587,11 @@ static void initSlotDims() {
     }
     // Worley噪音纹理: 供炫彩蝶流光UV动画采样
     s_slotDims[TEX_WORLEY_FLOW] = {128, 128};
-    // #1815: 动态变体槽位 — 预排 (Lua 注册新变体即用;
+    // 动态变体槽位 — 预排 (Lua 注册新变体即用;
     // 布局init时定死 → atlas cache 版本号已同步 bump 防旧cache错位)
     for (int i = 0; i < TEX_SLOT_CAPACITY - TEX_DYN_BASE; i++)
         s_slotDims[TEX_DYN_BASE + i] = {128, 128};
-    // #1873(风主#8718"槽尺寸禁硬编码"): 动态槽尺寸声明覆盖 —
+    // 动态槽尺寸声明覆盖(槽尺寸禁硬编码) —
     // declareDynSlotDims(register_type tex_slot_w/h)持久化 .cache/dyn_slots.txt,
     // 启动时读入 → 布局即含声明(无需relayout, cache可命中)。
     // 行格式: base count w h
@@ -622,7 +621,7 @@ static void initSlotDims() {
     }
 }
 
-// #8855: 布局表推送单点 — atlasUVData_/atlasPageData_是UV矩形唯一事实源,
+// 布局表推送单点 — atlasUVData_/atlasPageData_是UV矩形唯一事实源,
 // 双粒子系统(主+FS)各持副本, 布局重算后必须同步否则渲染采错槽。
 // 仅在layoutReady_后调用(computeLayout末尾); 系统未初始化时安全跳过。
 void ParticleTextureManager::pushAtlasTablesToSystems() {
@@ -645,14 +644,14 @@ void ParticleTextureManager::computeLayout() {
     initSlotDims();
 
     // 创建dummy textures (只有尺寸, 不分配像素数据) 来计算atlas布局
-    // #1815: 全容量布局(内置+动态槽) — 动态槽预占位, 注册变体零重建
+    // 全容量布局(内置+动态槽) — 动态槽预占位, 注册变体零重建
     ptex::Texture dummyTex[TEX_SLOT_CAPACITY];
     for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
         dummyTex[i].width = s_slotDims[i].w;
         dummyTex[i].height = s_slotDims[i].h;
         // data保持为空, TextureAtlas::build会跳过空数据的像素拷贝
     }
-    // #1873(风主#8718): maxDim=硬件限制, 超限内容自动溢出新页
+    // maxDim=硬件限制, 超限内容自动溢出新页
     atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_SLOT_CAPACITY, 2, maxTexDim_);
 
     // 构建UV数组 + 页号数组(sampler2DArray层号)
@@ -667,10 +666,10 @@ void ParticleTextureManager::computeLayout() {
         atlasPageData_[i] = e.page;
     }
 
-    // 预分配GPU atlas纹理 — #1873R8: GL资源创建迁出(本函数必须保持零GL调用:
-    // 文档声称任意线程安全, 但曾在此直接glGenTextures — lua/RPC线程首调时无
-    // GL上下文 → atlasTexture_=0 且layoutReady_=true永不重建 → flushPendingUploads
-    // 上传泵永久跳过(if(!atlasTexture_)return) + FS采样空纹理 = 鱼全黑根因)。
+    // 预分配GPU atlas纹理 — 本函数必须保持零GL调用(文档声称任意线程安全):
+    // 非GL线程(lua/RPC)首调时无GL上下文, 若在此直接glGenTextures会得
+    // atlasTexture_=0 且layoutReady_=true永不重建 → flushPendingUploads
+    // 上传泵永久跳过(if(!atlasTexture_)return) + FS采样空纹理=鱼全黑。
     // GPU纹理改由 ensureAtlasGPU() 在GL owner线程懒创建(flushPendingUploads/
     // relayout入口)。
     const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
@@ -681,15 +680,14 @@ void ParticleTextureManager::computeLayout() {
     layoutReady_ = true;
     dbgPrint("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
              pageW, pageH, pageN, maxTexDim_, (int)atlas_.entries.size());
-    // #8855(风主"鱼缸贴图像256色"根因): UV/页号表重算后主动推送双粒子系统 —
-    // 原推送只挂在set_pixels/set_texture_fbx/model_to_particle的"上传成功"路径,
+    // UV/页号表重算后主动推送双粒子系统 —
+    // 推送若只挂在set_pixels/set_texture_fbx/model_to_particle的"上传成功"路径,
     // 稳态上传幂等跳过后不再推送; FS系统(全屏鱼缸等)晚于上传收敛消费时
-    // 永远持有陈旧矩形表 → 采错槽(实测=程序化皮肤槽噪声, 一次手动重传36鱼
-    // 全恢复)。布局表变更必经本函数, 此处单点兜底(主+FS同一份表)。
+    // 会持有陈旧矩形表采错槽。布局表变更必经本函数, 此处单点兜底(主+FS同一份表)。
     pushAtlasTablesToSystems();
 }
 
-// #1873R8: GPU atlas纹理(2D_ARRAY)懒创建 — 仅GL owner线程调用
+// GPU atlas纹理(2D_ARRAY)懒创建 — 仅GL owner线程调用
 // (flushPendingUploads/relayout; 需GL上下文)。已存在=幂等零操作。
 void ParticleTextureManager::ensureAtlasGPU() {
     if (atlasTexture_) return;
@@ -764,40 +762,40 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         pa.hue=paperData[i].hue; pa.saturation=paperData[i].sat; pa.lightness=paperData[i].lit; pa.fiberDensity=paperData[i].fiber;
         out = ptex::generatePaper(pa); return;
     }
-    // === 火星: 只用1个纹理 (风主指示) ===
+    // === 火星: 只用1个纹理 ===
     if (slot >= TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) {
         out = ptex::generateSparkVariant(slot - TEX_SPARK_BASE, baseSeed);
         return;
     }
-    // === 炽热火星 (#1699R5b 陨石拖尾/落地爆炸溅射专用) ===
+    // === 炽热火星(陨石拖尾/落地爆炸溅射专用) ===
     if (slot == TEX_EMBER) { out = ptex::generateEmberTexture(baseSeed); return; }
-    // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
+    // === 飞鸟: 10种翅膀贴图 ===
     if (slot >= TEX_FLY_BASE && slot < TEX_FLY_BASE + TEX_FLY_COUNT) {
         out = ptex::generateBirdWingVariant(slot - TEX_FLY_BASE, baseSeed);
         return;
     }
-    // === 雪花槽位→鱼群皮肤 (#1784重构): 10种鱼全程序化生成 ===
+    // === 鱼群皮肤: 10种鱼全程序化生成 ===
     // 5真实物种皮肤 + 5鱼群dup槽(兼容旧存档textureIndex 5-9, cs_emit映射渲染texIdx)
     if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) {
         out = ptex::generateFishSkinVariant(slot - TEX_SNOW_BASE, baseSeed);
         return;
     }
-    // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
+    // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     if (slot == TEX_FISH_EYE) { out = ptex::generateFishEye(baseSeed); return; }
     // === 10种雨滴 (73-82) ===
-    // === 雨滴: 只用1个纹理 (风主指示) ===
+    // === 雨滴: 只用1个纹理 ===
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
     if (slot > TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { return; }
-    // === 雪雹 (#1699任务二1): 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
+    // === 雪雹: 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
     if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateSnowBoltVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
-    // 闪电: 实时生成, 不放入atlas (风主指示)
+    // 闪电: 实时生成, 不放入atlas
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
     // === 10种火焰 (103-112) ===
     if (slot >= TEX_FIRE_BASE && slot < TEX_FIRE_BASE + 10) {
         int i=slot-TEX_FIRE_BASE; ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f;
         out = ptex::generateFire(fp); return;
     }
-    // 蒸汽/烟雾: 体积特效, 不放入atlas (风主指示)
+    // 蒸汽/烟雾: 体积特效, 不放入atlas
     if (slot >= TEX_STEAM_BASE && slot < TEX_STEAM_BASE + 10) { return; }
     if (slot >= TEX_SMOKE_BASE && slot < TEX_SMOKE_BASE + 10) { return; }
     // === 10种烟花 (133-142) ===
@@ -858,7 +856,7 @@ void ParticleTextureManager::startWorker() {
     dbgPrint("[ptex] async worker thread started\n");
 }
 
-// 负数哨兵slot: perlin独立纹理复用worker队列 (#1599 防首次cache缺失卡主线程)
+// 负数哨兵slot: perlin独立纹理复用worker队列 (防首次cache缺失卡主线程)
 static constexpr int kSlotPerlinTex = -2;
 // 前向声明 (定义在 Perlin cache 段)
 static bool saveTextureCacheFile(const char* path, const ptex::Texture& tex);
@@ -922,10 +920,10 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
         for (int slot = std::max(0, baseSlot); slot < end; slot++) {
-            // #1873R3(风主#8696贴图错误根因): 动态域槽(≥TEX_DYN_BASE)内容的
+            // 动态域槽(≥TEX_DYN_BASE)内容的
             // 唯一来源=外部上传(set_pixels/set_texture_fbx)。程序化生成会与
             // 异步上传形成"后到者胜"覆盖竞争(register_type/emitters.add/
-            // applyTypeDefaults都会调ensureSlots) — worker慢一拍就把lua刚传的
+            // applyTypeDefaults都会调ensureSlots) — worker慢一拍会把lua刚传的
             // 鱼贴图覆盖成程序生成图。动态域跳过生成, 槽rect由computeLayout
             // 预排(上传前即有效)。
             if (slot >= TEX_DYN_BASE) continue;
@@ -975,11 +973,11 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
 // flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
 void ParticleTextureManager::flushPendingUploads() {
-    // -1. #1873(风主#8718): 槽尺寸声明变化 → owner线程全量重建布局+GPU纹理
+    // -1. 槽尺寸声明变化 → owner线程全量重建布局+GPU纹理
     //     (declareDynSlotDims在rpc线程只排队; 此处GL上下文安全执行)
     if (relayoutPending_) relayout();
 
-    // 0. #1599/#7658: 拾取后台生成的perlin独立纹理并上传GPU (主线程GL上下文)
+    // 0. 拾取后台生成的perlin独立纹理并上传GPU (主线程GL上下文)
     uploadPendingIndependents();
 
     // 1. 拾取worker线程完成的纹理, 拷贝到atlas CPU缓冲
@@ -1014,12 +1012,12 @@ void ParticleTextureManager::flushPendingUploads() {
 
     // 2. 上传待上传区域到GPU
     if (pendingUploadStart_ >= pendingUploadEnd_) return;
-    // #1873R8: GPU纹理自愈懒创建 — 修复computeLayout曾在非GL线程首调导致
-    // atlasTexture_=0后上传永久跳过(仅FS发射器场景鱼全黑根因)
+    // GPU纹理自愈懒创建 — computeLayout若曾在非GL线程首调, atlasTexture_
+    // 会保持0且上传泵永久跳过(仅FS发射器场景鱼全黑); 此处恢复
     ensureAtlasGPU();
     if (!atlasTexture_) return;
 
-    // #1873(风主#8718): 按页分组各自bounding box上传(2D_ARRAY分层)。
+    // 按页分组各自bounding box上传(2D_ARRAY分层)。
     // 只上传已生成的槽位, 绝不把空白槽标成 uploaded (否则后续生成无法再上传)
     std::vector<int> dirtySlots;
     for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
@@ -1129,22 +1127,22 @@ void ParticleTextureManager::generateAll() {
       // 9: 紫色包装纸
       pa.seed=10;pa.hue=280;pa.saturation=0.2f;pa.lightness=0.60f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
     }
-    // === 火星: 只用1个纹理 (风主指示) ===
+    // === 火星: 只用1个纹理 ===
     for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: spark done\n"); fflush(stderr);
-    // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
+    // === 飞鸟: 10种翅膀贴图 ===
     for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
-    // === 雪花槽位→鱼群皮肤 (#1784重构): 全程序化生成 ===
+    // === 雪花槽位: 鱼群皮肤, 全程序化生成 ===
     for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
-    // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
+    // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);
     dbgPrint("[ptex] generateAll: fish eye done\n"); fflush(stderr);
-    // === 雨滴: 只用1个纹理 (风主指示) ===
+    // === 雨滴: 只用1个纹理 ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
-    // === 雪雹 (#1699任务二1): 冰雹槽位10变体 ===
+    // === 雪雹: 冰雹槽位10变体 ===
     for(int i=0;i<10;i++) textures[TEX_HAIL_BASE+i]=ptex::generateSnowBoltVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: snowbolt done\n"); fflush(stderr);
     // 闪电: 实时生成, 不进atlas (与 computeLayout 0x0 一致, 且单槽≤128)
@@ -1154,7 +1152,7 @@ void ParticleTextureManager::generateAll() {
     // v57: 烟雾=纯体积渲染(升腾烟柱), 无2D贴图 — 旧 generateSmokeVariant 已删除
     // === 10种烟花 (TEX_FW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_FW_BASE+i]=ptex::generateFireworkVariant(i,baseSeed);
-    // === 静态效果贴图 (142..147) — 128x128 (风主指示) ===
+    // === 静态效果贴图 (142..147) — 128x128 ===
     { ptex::LaserParams lp; lp.width=128; lp.height=128; textures[TEX_LASER]=ptex::generateLaser(lp); }
     { ptex::InkParams ip; ip.width=128; ip.height=128; textures[TEX_INK]=ptex::generateInk(ip); }
     { ptex::WaterParams wp; wp.width=128; wp.height=128; textures[TEX_WATER]=ptex::generateWater(wp); }
@@ -1209,7 +1207,7 @@ void ParticleTextureManager::generateAll() {
 }
 
 void ParticleTextureManager::uploadToGPU() {
-    // #1873: 2D_ARRAY全量上传(层=页)
+    // 2D_ARRAY全量上传(层=页)
     if (atlas_.pages.empty()) return;
     const int pageW = atlas_.pages[0].width;
     const int pageH = atlas_.pages[0].height;
@@ -1258,7 +1256,7 @@ const uint8_t* ParticleTextureManager::getSlotPixels(int slot, int& w, int& h, i
 }
 
 // ============================================================================
-// #1815: 动态变体支持 — 外部像素异步上传 + 状态查询
+// 动态变体支持 — 外部像素异步上传 + 状态查询
 // ============================================================================
 bool ParticleTextureManager::setSlotPixelsAsync(int slot, const uint8_t* rgba,
                                                 int w, int h) {
@@ -1292,7 +1290,7 @@ bool ParticleTextureManager::slotGenerated(int slot) const {
     return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotGenerated_[slot] : false;
 }
 
-// === #1873(风主): 外部RGBA来源直传槽位 — 自动缩放至槽尺寸后走异步上传 ===
+// === 外部RGBA来源直传槽位 — 自动缩放至槽尺寸后走异步上传 ===
 bool ParticleTextureManager::setSlotFromRGBA(int slot, const uint8_t* rgba,
                                              int w, int h) {
     if (!rgba || w <= 0 || h <= 0) return false;
@@ -1311,7 +1309,7 @@ bool ParticleTextureManager::slotUploaded(int slot) const {
     return slot >= 0 && slot < TEX_SLOT_CAPACITY ? slotUploaded_[slot] : false;
 }
 
-// #1873R8: 上传管线诊断快照 — rpc atlas_debug 消费(定位GPU上传断点)
+// 上传管线诊断快照 — rpc atlas_debug 消费(定位GPU上传断点)
 ParticleTextureManager::AtlasDebugInfo
 ParticleTextureManager::atlasDebugSnapshot() {
     AtlasDebugInfo d;
@@ -1341,7 +1339,7 @@ void ParticleTextureManager::getSlotDim(int slot, int& w, int& h) const {
 }
 
 // ============================================================================
-// #1873(风主#8718"槽尺寸禁硬编码/大量扩展"): 动态槽尺寸声明 + 布局重建
+// 动态槽尺寸声明 + 布局重建(槽尺寸禁硬编码)
 // ============================================================================
 bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int h) {
     if (w <= 0 || h <= 0 || count <= 0) return false;
@@ -1365,7 +1363,7 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
                 if (fr) {
                     char line[128];
                     while (fgets(line, sizeof(line), fr)) {
-                        // 注释行丢弃不保留 — 旧版逐次声明追加头行=文件无限增长
+                        // 注释行丢弃不保留 — 逐次声明追加头行会使文件无限增长
                         if (line[0] == '#') continue;
                         int b2, c2, w2, h2;
                         if (sscanf(line, "%d %d %d %d", &b2, &c2, &w2, &h2) == 4 &&
@@ -1397,13 +1395,13 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
 
 void ParticleTextureManager::relayout() {
     // ★仅owner线程调用(flushPendingUploads开头) — GPU重建路由
-    // #1873B(风主#8709"所有鱼贴图完全错误"根因修复): 幂等守卫 —
-    //   register_type同时声明段级(tex_slot_w/h)与逐槽(tex_slot_dims)尺寸时,
+    // 幂等守卫 —
+    //   register_type同时声明段级(tex_slot_w/h)及逐槽(tex_slot_dims)尺寸时,
     //   段级声明先把6个256×512槽翻转成256×256、逐槽声明再翻转回来, 排队一次
     //   relayout; 此时最终s_slotDims与启动布局(dyn_slots.txt持久化)完全一致。
-    //   旧版无条件wipe slotGenerated_/slotUploaded_ + computeLayout删GPU纹理/
-    //   重建空CPU页 → 已上传的全部贴图(扩展36槽+内置程序槽)被毁, 而调用方
-    //   (fish.lua)已收敛(resReady=true)不再补传 = 全部鱼隐形/贴图错误。
+    //   若无条件wipe slotGenerated_/slotUploaded_ + computeLayout删GPU纹理/
+    //   重建空CPU页, 会毁掉已上传的全部贴图(扩展36槽+内置程序槽), 而调用方
+    //   (fish.lua)已收敛(resReady=true)不再补传。
     //   现试算新布局(纯CPU): 与当前entry逐一相同 → 仅清异步队列零破坏退出
     //   (GPU纹理/CPU像素页/生成上传标志全保留)。
     initSlotDims();   // 与computeLayout同源: 重读持久化声明(idempotent)
@@ -1427,10 +1425,10 @@ void ParticleTextureManager::relayout() {
         }
         if (same) {
             std::lock_guard<std::mutex> lk(asyncMutex_);
-            // ★#8884(1秒出鱼): 布局无变化时队列纹理按当前s_slotDims过滤 —
-            // 尺寸相符=合法(m2p已提交贴图, 清掉=无人重传=12s兜底才恢复的
-            // 直接根因); 仅中间态尺寸(声明翻转窗口期提交的压扁纹理)清掉,
-            // 由调用方重试语义回填。旧版无条件clear=每次启动丢36张鱼贴图。
+            // 布局无变化时队列纹理按当前s_slotDims过滤 —
+            // 尺寸相符=合法(m2p已提交贴图, 清掉=无人重传, 只能等12s兜底恢复);
+            // 仅中间态尺寸(声明翻转窗口期提交的压扁纹理)清掉,
+            // 由调用方重试语义回填。
             completedTextures_.erase(
                 std::remove_if(completedTextures_.begin(),
                                completedTextures_.end(),
@@ -1465,7 +1463,7 @@ void ParticleTextureManager::relayout() {
     pendingUploadEnd_ = 0;
     layoutReady_ = false;      // computeLayout重跑(initSlotDims读新声明→新布局)
     relayoutPending_ = false;
-    // #1873R8: GPU纹理按旧尺寸创建过 → 显式废弃(新布局尺寸不同),
+    // GPU纹理按旧尺寸创建过 → 显式废弃(新布局尺寸不同),
     // computeLayout后由ensureAtlasGPU按新尺寸重建(本函数在GL owner线程)
     if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
     computeLayout();           // owner线程: 新布局(CPU) + ensureAtlasGPU新GPU纹理
@@ -1473,8 +1471,8 @@ void ParticleTextureManager::relayout() {
     // 真实重建后内置程序槽全裸 → 重排队再生(异步; 动态域跳过, 由外部上传
     // set_pixels/set_texture_fbx按既有重试语义回填)
     ensureSlots(0, TEX_DYN_BASE);
-    // #1873R8(#8807风主"十几秒才出鱼+非常卡顿"): txt全量重写=仅本次活跃段 —
-    // 旧版追加式持久化让废弃段(扩展注册数量变化后基址漂移的旧段)永远残留:
+    // txt全量重写=仅本次活跃段 —
+    // 追加式持久化会让废弃段(扩展注册数量变化后基址漂移的旧段)永远残留:
     // txt段集≠本次声明段集 → 下次启动布局必含垃圾占位段 → 声明必changed →
     // 每次启动必真实重建(167内置槽全量重生成=数秒卡顿+鱼延迟出生)。
     // 重写后: 扩展注册时序稳定的常规启动, 本次txt=本次声明 → changed=false
@@ -1511,7 +1509,7 @@ void ParticleTextureManager::relayout() {
 }
 
 
-// #1873: 程序化再生(测试用) — generateAll重建后2D_ARRAY全量重传
+// 程序化再生(测试用) — generateAll重建后2D_ARRAY全量重传
 void ParticleTextureManager::regenerateSlot(int slot) {
     // 简化版: 重新生成并更新图集
     // 完整实现需要重新构建整个图集
@@ -1546,13 +1544,13 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
-// v82: #1873(风主#8718) 分页atlas — 头加pageCount, entry加page字段;
+// v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 89; // #2024v6 删鳃盖灰线(风主#9267: 白底上0.40暗化弧=灰色粗条异物, 参考图鳃盖干净)
+static const uint32_t CACHE_VERSION = 89; // v89: 删鳃盖灰线(白底上0.40暗化弧=灰色粗条异物)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
-    // #1873(#8703深化): 落盘前拾取异步上传队列到CPU镜像 —
+    // 落盘前拾取异步上传队列到CPU镜像 —
     // set_texture_fbx的像素在completedTextures_瞬时停留, 不拾取则动态槽落盘黑。
     // (纯CPU拷贝无GL调用; rpc线程saveAtlasCache安全)
     {
@@ -1589,7 +1587,7 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
 
     fwrite(&CACHE_MAGIC, 4, 1, fp);
     fwrite(&CACHE_VERSION, 4, 1, fp);
-    // #1873(风主#8718): v82分页头 — pageW/pageH/pageCount + entries(x,y,w,h,page)
+    // v82分页头 — pageW/pageH/pageCount + entries(x,y,w,h,page)
     int w = atlas_.pages[0].width, h = atlas_.pages[0].height;
     int pageCount = atlas_.pageCount();
     fwrite(&w, 4, 1, fp);
@@ -1615,9 +1613,9 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
 }
 
 bool ParticleTextureManager::loadAtlasCache(const char* path) {
-    // #1939: fopen/fread瞬态失败重试(实测一次"无Atlas cache"但文件完好 —
+    // fopen/fread瞬态失败重试(文件可能完好 —
     // Defender/搜索索引器对新写大文件(53MB)的句柄竞争可致短暂打不开);
-    // 重试1次(100ms间隔), 仍失败才走按需重生成(原有降级语义不变)。
+    // 重试1次(100ms间隔), 仍失败才走按需重生成(降级语义)。
     FILE* fp = fopen(path, "rb");
     if (!fp) {
         Sleep(100);
@@ -1676,7 +1674,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     fclose(fp);
 
     // 所有slot标记为已生成+待上传(下次flushPendingUploads会上传到GPU)
-    // #1815: 含动态槽(cache像素全量落盘/回读, 动态槽未注册时为空白无害)
+    // 含动态槽(cache像素全量落盘/回读, 动态槽未注册时为空白无害)
     for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
         slotGenerated_[i] = true;
         slotUploaded_[i] = false;
@@ -1697,9 +1695,9 @@ bool saveAtlasCache(const char* path) {
     return g_particleTextures->saveAtlasCache(path);
 }
 
-// #1873(风主): 导出atlas大纹理PNG — CPU侧像素镜像直写(零GL依赖,
+// 导出atlas大纹理PNG — CPU侧像素镜像直写(零GL依赖,
 // worker线程可调)。验证各slot贴图内容(鱼皮肤是否正确落位)。
-// #1873(风主#8718): 多页时导出 path / path去掉扩展名+_pN.png
+// 多页时导出 path / path去掉扩展名+_pN.png
 bool ParticleTextureManager::exportAtlasPNG(const char* path) {
     if (!layoutReady_) computeLayout();
     if (atlas_.pages.empty() || !atlas_.pages[0].valid()) {
@@ -1731,7 +1729,7 @@ bool ParticleTextureManager::exportAtlasPNG(const char* path) {
 // 文件格式: [magic(4)] [version(4)] [w(4)] [h(4)] [RGBA data]
 // ============================================================================
 
-// #1599: worker线程内写cache文件 (与savePerlinCache格式完全一致, magic=FCPL)。调用者保证tex尺寸正确。
+// worker线程内写cache文件 (与savePerlinCache格式完全一致, magic=FCPL)。调用者保证tex尺寸正确。
 static bool saveTextureCacheFile(const char* path, const ptex::Texture& tex) {
     if (!tex.valid()) return false;
     FILE* fp = fopen(path, "wb");
@@ -1809,7 +1807,7 @@ bool ParticleTextureManager::loadPerlinCache(const char* path) {
 }
 
 void ParticleTextureManager::generateAllTexCaches() {
-    // 触发perlin生成 (GPU纹理) (#7658删除worley后仅perlin)
+    // 触发perlin生成 (GPU纹理, 仅perlin)
     ensurePerlinNormalTex();
 }
 
@@ -1846,7 +1844,7 @@ void ParticleTextureManager::ensurePerlinNormalTex() {
 }
 
 // ============================================================================
-// #7658/#1599: Perlin独立纹理异步请求路径 — 防首次cache缺失时主线程卡~2s
+// Perlin独立纹理异步请求路径 — 防首次cache缺失时主线程卡~2s
 // 状态机: 0未请求 → 1后台生成中 → 2 CPU数据就绪(待GL上传) → 3 GPU就绪
 // ============================================================================
 static std::string texCacheDirOf() {
@@ -1878,7 +1876,7 @@ void ParticleTextureManager::requestPerlinNormalTexAsync() {
     dbgPrint("[ptex] Perlin cache缺失 → 后台生成中 (不阻塞主线程)\n");
 }
 
-// flushPendingUploads 开头调用: 拾取状态2的perlin并GL上传 (主线程GL上下文) (#7658删除worley后仅perlin)
+// flushPendingUploads 开头调用: 拾取状态2的perlin并GL上传 (主线程GL上下文, 仅perlin)
 void ParticleTextureManager::uploadPendingIndependents() {
     ptex::Texture ptexData; int pst = 0;   // 局部变量改名ptexData避免与namespace ptex混淆(原局部名ptex_)
     {

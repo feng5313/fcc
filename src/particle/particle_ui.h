@@ -8,20 +8,20 @@
 #include "i18n.h"
 #include "particle_system.h"
 #include "particle_textures.h"
-#include <atomic>       // #1964: pendingEmitMode_程序化切换请求
+#include <atomic>       // pendingEmitMode_程序化切换请求
 #include <cstdint>
-#include <cstring>   // #1962: operator== memcmp(variantCounts)
-#include <functional>   // #1778-R6(Z6a): owner线程路由
+#include <cstring>   // operator== memcmp(variantCounts)
+#include <functional>   // owner线程路由
 #include <map>
-#include <memory>       // #1778-R6(Z6a): SceneSnap shared_ptr
-#include <mutex>        // #1778-R6(Z6a): snapMtx_
+#include <memory>       // SceneSnap shared_ptr
+#include <mutex>        // snapMtx_
 #include <string>
 #include <vector>
 
 namespace particles {
 
-// ==== #1778-R6(Z6a): 粒子owner线程路由 ====
-// 驱动specialization账是per-thread的(#1778 Z5实证), 粒子GL全部搬专用线程
+// ==== 粒子owner线程路由 ====
+// 驱动specialization账是per-thread的, 粒子GL全部搬专用线程
 // 后, 主线程对粒子系统的GL/重活调用必须路由到owner线程执行。
 // 主线程在粒子方法入口处调用particleRunOnOwner自动投递; owner线程内部
 // 调用直跑不回流。
@@ -31,10 +31,10 @@ bool onParticleOwnerThread();      // 当前是否owner线程(未设置=true, le
 bool particleRouteActive();        // 是否已启用路由(worker模式)
 void particleRunOnOwner(std::function<void()> f);   // owner直跑/否则投递
 
-// #8884(风主"1秒出鱼"): owner首帧就绪信号 — worker part1(JIT哑帧)+首帧
+// owner首帧就绪信号 — worker part1(JIT哑帧)+首帧
 // 完成前false; legacy模式init完成即置位。消费方:
 // ①hot_reload particles组派发: false时跳过(改期重试, 脏标记保留) —
-//   启动期bg共享ctx编译与JIT哑帧驱动级互踩=part1-A 9s黑洞根因;
+//   启动期bg共享ctx编译与JIT哑帧驱动级互踩会造成part1-A 9s黑洞;
 // ②rpcOnOwnerSync: false时快失败返回缺省值(免owner不泵期10s阻塞黑洞)。
 bool ownerFirstFrameDone();
 void setOwnerFirstFrameDone();
@@ -46,8 +46,8 @@ struct ParticleSettings {
   int preset =
       -1; // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
   int particleCount = 80;
-  float windStrength = 3.0f;   // #1654: 风力默认3
-  // #1686g: 风向=浮点角度0~360°, 从12/0点(上)起顺时针连续 (#7987系指示):
+  float windStrength = 3.0f;   // 风力默认3
+  // 风向=浮点角度0~360°, 从12/0点(上)起顺时针连续:
   // 0≡360=12点上, 90=3点右, 180=6点下, 270=9点左; 任意小数角度合法
   // 向量=(sin θ, cos θ)。默认300°=旧10点(左上)
   float windDirection = 300.0f;
@@ -56,7 +56,7 @@ struct ParticleSettings {
 
   // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
   int selectedType = 0;      // 当前选中的粒子类型 (0-13)
-  // #1873R8(风主#8774): 动态类型(扩展注册)名字备忘 — 序列化按名持久化
+  // 动态类型(扩展注册)名字备忘 — 序列化按名持久化
   // (selectedTypeName), 数字id与会话注册序耦合, 扩展缺席/顺序漂移即悬空;
   // 名字跨会话稳定: 扩展在场按名解析回当前会话id, 缺席时槽休眠(保数据)
   // 且resave透传名字不丢失, 扩展重装后自动恢复。空=内置类型。
@@ -64,7 +64,7 @@ struct ParticleSettings {
   int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
   int paramMeshIdx = 0;      // 模型/形状索引
   float paramGravity = 9.8f; // 固定常量 (保留用于序列化兼容)
-  // paramDrag已废弃 — 空气阻力从质量推导
+  // 空气阻力从质量推导(无独立阻力参数)
   float paramWindFactor = 2.0f;
   float paramSize = 20.0f;
   float paramLife = 10.0f;
@@ -81,22 +81,22 @@ struct ParticleSettings {
   float breezeScale = 0.0f;  // 微风→粒子风力倍率 (0=不受微风影响; per-type默认见getDefaultBreeze)
   float airwaveScale = 0.0f; // 声浪→粒子风力倍率 (0=不受声浪影响; per-type默认见getDefaultAirwave)
   // 粒子发射位置设置
-  // #1855(风主#8589): 5=全屏 — 该slot单独全屏显示(emitter路由到
+  // 5=全屏 — 该slot单独全屏显示(emitter路由到
   // g_particleSystemFS, 世界=整屏), 不影响其他slot(图片区渲染零改动);
   // 全屏鱼群不受水面mask约束(FS系统永不设mask)
   int emitPositionMode = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置, 5=全屏
   float emitPosX = 0.5f;    // 固定位置X (0.0~1.0)
   float emitPosY = 0.5f;    // 固定位置Y (0.0~1.0)
-  // #1696: 固定位置发射半径 (0~1, 对应图片长/宽中较大者; 0=保持旧行为不扩散)
+  // 固定位置发射半径 (0~1, 对应图片长/宽中较大者; 0=点发射不扩散)
   // 位置+半径定义粒子出生点随机圆盘范围(允许图外出生), 飞鸟/昆虫=飞行活动范围
   float emitRadius = 0.0f;
   // 特效参数 (雨/雪/闪电/体积云雾烟火) — UI按类型显示不同标签
   float vfxA = 0.7f;
   float vfxB = 0.6f;
   float vfxC = 0.5f;
-  float vfxD = 0.6f; // 水波: 衰减速度（#1654默认 0.60）
+  float vfxD = 0.6f; // 水波: 衰减速度（默认 0.60）
   float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
-  float vfxF = 0.0f; // 水波波纹速度(#1654默认见 getDefaultVfxF=0.6)
+  float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=0.6)
   float glowR = 0.2196f, glowG = 0.7412f,
         glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
   // 烟花音效总音量 (0~1, 仅 Firework 使用)
@@ -121,7 +121,7 @@ struct ParticleSettings {
   float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
   // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
   bool stardustEnabled = false;
-  // #1962: 模型自选数量列表 — 模型分类=随机(paramTexIdx==0)时"自选"窗口
+  // 模型自选数量列表 — 模型分类=随机(paramTexIdx==0)时"自选"窗口
   // 编辑的每变体粒子数量(0~类型上限)。variantCountN=有效长度(≤变体域);
   // 空/全0=随机模式(零回归)。固定数组而非vector: 主线程(面板写/序列化读)
   // 与owner线程(rebuild读)并发访问无堆重分配UB, 元素级原子读写与本项目
@@ -130,9 +130,9 @@ struct ParticleSettings {
   int variantCountN = 0;
 };
 
-// #1762R20: 字段级相等比较 — memcmp比较含bool后padding垃圾字节(实测byte1-3/
-// 89-91/213每帧栈残留变化)=自动持久化每帧误判changed→每帧全量写盘
-// (9364次/160s); C++17无默认比较, 手写全字段==(padding免疫)
+// 字段级相等比较 — memcmp会连同bool后的padding垃圾字节(栈残留逐帧
+// 变化)一起比较, 自动持久化每帧误判changed→每帧全量写盘;
+// C++17无默认比较, 手写全字段==(padding免疫)
 inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
   return a.active == b.active && a.preset == b.preset &&
          a.particleCount == b.particleCount &&
@@ -188,7 +188,7 @@ enum class PresetEffect : int {
   CustomPresetBase = 100, // 自定义预设起始值: preset=100+index
 };
 
-// 内置预设数量 (已移除所有内置预设)
+// 内置预设数量 (当前无内置预设)
 static constexpr int NUM_BUILTIN_PRESETS = 0;
 
 // 自定义预设: 用户保存的粒子配置 (可包含预设改名)
@@ -197,9 +197,8 @@ struct CustomPreset {
   ParticleSettings settings; // 完整参数
 };
 
-class ParticleUI; // #1970R2: DeclFieldMap成员指针需要(不完整类可声明成员指针)
+class ParticleUI; // DeclFieldMap成员指针需要(不完整类可声明成员指针)
 
-// #1970R2(风主20:35"为什么引擎针对每个参数硬编码?你管这狗屎叫通用API?"):
 // 声明字段单一权威映射表条目 — register_type defaults(蛇形alias)/fsExitDefaults/
 // fsEnterDefaults(驼峰)三类参数声明共用一张表驱动, 消灭6处逐字段if-else硬编码链
 // (applyDefDefault/applyDefDefaultCfg/fsExit·fsEnter的Panel·Emitters四份)。
@@ -239,13 +238,13 @@ public:
   void applySettings(const ParticleSettings &s);
   // 应用多个slot的设置列表 (切媒体时加载)
   void applySettingsList(const std::vector<ParticleSettings> &list);
-  // #1818: 撤销/重做恢复粒子 — 严格以imageParticles[currentImage]持久化数据为
+  // 撤销/重做恢复粒子 — 严格以imageParticles[currentImage]持久化数据为
   // 基准重建发射器(含面板成员采纳持久化值, 不回写)。显示立刻更新
   // (pendingKillAll清屏+按恢复列表重发射)。
   void restoreFromPersisted();
   // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
   void clearPendingKillAll() { pendingKillAll_ = false; }
-  // #7822: 请求清空全部粒子(下一帧GL context内执行; 特效级别切"无"等)
+  // 请求清空全部粒子(下一帧GL context内执行; 特效级别切"无"等)
   void requestKillAll() { pendingKillAll_ = true; }
   // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
   void setPendingSettings(const ParticleSettings &s) {
@@ -297,9 +296,9 @@ public:
   /// 水波渲染参数: 从水波slot的ParticleSettings读取光照/环境系数
   /// 找到该图片第一个水波类型slot, 返回其设置; 没有则返回false
   bool getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const;
-  /// #1655: 水波slot的面板风 (per-slot): 风力×风向/湍流 → 风生微波
+  /// 水波slot的面板风 (per-slot): 风力×风向/湍流 → 风生微波
   bool getRippleSlotWind(float &windX, float &windY, float &turb) const;
-  /// 风向时钟值 (0≡12=上, 3=右, 6=下, 9=左; #7843 无随机风向)
+  /// 风向时钟值 (0≡12=上, 3=右, 6=下, 9=左; 无随机风向)
   float rippleWindDir() const { return windDirection_; }
   /// 光照参数 (水波高光使用)
   float getLightRoll() const { return lightDirRoll_; }
@@ -315,7 +314,7 @@ public:
   // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
   void syncViewerImageToScene();
 
-  // ==== #1778-R6(Z6a): 场景同步快照 ====
+  // ==== 场景同步快照 ====
   // 粒子GL专用线程模式下, g_viewer.currentSource(字符串)/plugins display
   // override 不能跨线程直读 → 主线程投帧前快照, syncViewerImageToScene消费。
   // (g_pixelCache自带g_pixelMutex可跨线程; 标量字段x64对齐读良性)
@@ -336,16 +335,16 @@ public:
   bool isUIVisible() const { return showUI_; }
   bool isPanelOpen() const { return showUI_; }
 
-  // === #1682: 固定发射位置十字星图标 (面板打开+固定位置模式时显示, 可拖动) ===
+  // === 固定发射位置十字星图标 (面板打开+固定位置模式时显示, 可拖动) ===
   // 图标是否应显示 (面板打开 && 发射位置=固定位置 && 图片已加载)
   bool isEmitIconVisible() const;
   // 指定slot的图标中心屏幕坐标 (面板打开 && 该slot发射位置=固定位置)
   // slot=-1 表示当前编辑slot; 无图标返回false
   bool emitIconScreenPos(int slot, float &x, float &y) const;
-  // #1696: 同上, 并输出该slot半径px (radius * max(图片长,宽)) 供图标画圈
+  // 同上, 并输出该slot半径px (radius * max(图片长,宽)) 供图标画圈
   bool emitIconScreenPosRad(int slot, float &x, float &y, float &rad) const;
   // 遍历全部slot的图标, 返回命中鼠标(半径内)的slot索引; 无命中返回-1
-  // #7949: 多个粒子的十字星同时显示, 点击/拖动时自动切换对应slot
+  // 多个粒子的十字星同时显示, 点击/拖动时自动切换对应slot
   int emitIconHitAll(float mx, float my) const;
   // 鼠标点是否命中图标 (半径阈值, 屏幕像素)
   bool emitIconHitTest(float mx, float my) const;
@@ -357,10 +356,10 @@ public:
   bool isEmitIconDragging() const { return emitIconDragging_; }
   // LMB释放/面板关闭时结束拖拽
   void emitIconEndDrag();
-  // #1696: 拖拽十字星图标期间滚轮调节半径 (dir: +1=放大一格, -1=缩小; 0=无)
+  // 拖拽十字星图标期间滚轮调节半径 (dir: +1=放大一格, -1=缩小; 0=无)
   // 面板滑条与图标圆圈同步更新
   void emitIconScroll(int dir);
-  // #1696: 拖拽中半径是否刚被滚轮修改 (input_handler抑制图片滚轮缩放判定用)
+  // 拖拽中半径是否刚被滚轮修改 (input_handler抑制图片滚轮缩放判定用)
   bool isEmitIconScrollActive() const { return emitIconScrollActive_; }
 
   // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
@@ -389,7 +388,7 @@ public:
     collisionFBOH_ = h;
   }
 
-  // === #1873: 鼠标吸引/驱离强度 (通用API — 供RPC/脚本创建发射器时设置) ===
+  // === 鼠标吸引/驱离强度 (通用API — 供RPC/脚本创建发射器时设置) ===
   // 语义: -1~1, 负=驱离 正=吸引 0=关闭 (与面板"鼠标吸引"滑条vfxC_同源)。
   // 背景: env.attractStrength/mouseAttractBase 每帧读的是本成员(面板滑条影子),
   // 而 emitters.add(RPC) 直连 ParticleSystem::addEmitter 不经过面板 →
@@ -398,9 +397,9 @@ public:
   void setMouseAttract(float v) { mouseAttract_ = v; }
   float getMouseAttract() const { return mouseAttract_; }
 
-  // === #1964: 发射位置程序化切换 + 切出全屏参数声明应用 ===
+  // === 发射位置程序化切换 + 切出全屏参数声明应用 ===
   // 程序化切换请求(任意线程): 面板帧在「发射位置」滑条prevMode快照后应用,
-  // 走与用户拖滑条完全相同的切换处理链(含#8597光照置1/fsExitDefaults/
+  // 走与用户拖滑条完全相同的切换处理链(含光照置1/fsExitDefaults/
   // 清场重建)。面板关闭时挂起待开(与物理滑条同语义)。mode 0~5。
   void requestEmitMode(int mode);
   // 切出全屏(5→非5)时应用类型注册的fsExitDefaults: 前者写面板状态变量
@@ -409,8 +408,8 @@ public:
   // rebuild填新id后补值)。未声明/非动态注册类型零操作。
   void applyFsExitDefaultsToPanel();
   void applyFsExitDefaultsToEmitters();
-  // #1970: 切入全屏(非5→5)时应用类型注册的fsEnterDefaults — 与fsExitDefaults
-  // (#1964)完全对称: 前者写面板状态变量(主线程, 后写获胜可覆盖#8597光照置1);
+  // 切入全屏(非5→5)时应用类型注册的fsEnterDefaults — 与fsExitDefaults
+  // 完全对称: 前者写面板状态变量(主线程, 后写获胜可覆盖光照置1);
   // 后者写当前slot发射器全部声明字段(owner线程内直调, rebuild后补值)。
   // 未声明/非动态注册类型零操作。
   void applyFsEnterDefaultsToPanel();
@@ -437,7 +436,7 @@ public:
   // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理
   bool renderToBoundFBO(int w, int h, float dt);
 
-  // === #1855(风主#8589): 全屏粒子(发射位置=5)专用通道 ===
+  // === 全屏粒子(发射位置=5)专用通道 ===
   // 是否存在全屏slot的emitter (owner线程写/任意线程读, 标量宽松一致)
   bool hasFsEmitters() const;
   // 全屏系统整帧: 独立全屏RT(静态FBO+D24)+FS物理+渲染+回读。GL owner线程
@@ -460,8 +459,8 @@ private:
   int screenW_ = 1920, screenH_ = 1080;
 
   // UI参数
-  float windStrength_ = 3.0f; // #1654: 风力默认3
-  // #1686g/#1686i: 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 0≡360=上, 90=右,
+  float windStrength_ = 3.0f; // 风力默认3
+  // 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 0≡360=上, 90=右,
   // 180=下, 270=左 (开发阶段不兼容旧时钟0~12存储)
   float windDirection_ = 300.0f; // 默认300°=旧10点(左上)
   float turbulence_ = 1.0f;
@@ -472,11 +471,11 @@ private:
 
   // 单粒子类型实时参数 (用于UI调节)
   int selectedType_ = 0;      // 当前选中的粒子类型 (0-13)
-  // #1873R8(风主#8774): 动态类型名字备忘 — setMembersFromSettings存入/
+  // 动态类型名字备忘 — setMembersFromSettings存入/
   // getSettings回填, 休眠槽(扩展缺席meta=null)resave不丢名
   std::string selectedTypeNameMemo_;
   float paramGravity_ = 9.8f; // 固定常量, 不再可调
-  // paramDrag_已废弃 — 空气阻力从质量推导
+  // 空气阻力从质量推导(无独立阻力参数)
   float paramWindFactor_ = 2.0f;
   float paramSize_ = 20.0f;
   float paramLife_ = 10.0f;
@@ -499,19 +498,19 @@ private:
   float airwaveScale_ = 0.0f;
   // 粒子发射位置设置 (5=全屏见struct注释)
   int emitPositionMode_ = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置, 5=全屏
-  // #1964: 程序化切换请求(requestEmitMode写入; 面板帧prevMode快照后消费,
+  // 程序化切换请求(requestEmitMode写入; 面板帧prevMode快照后消费,
   // -1=无请求) — 物理鼠标禁用场景的E2E切换入口
   std::atomic<int> pendingEmitMode_{-1};
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
-  float emitRadius_ = 0.0f; // #1696: 固定位置发射半径 0~1 (0=旧点行为)
-  // #1776(风主#8343): 水波slot的风向(度) — 鱼群逆风侧发射沿此逆风穿越;
+  float emitRadius_ = 0.0f; // 固定位置发射半径 0~1 (0=点发射)
+  // 水波slot的风向(度) — 鱼群逆风侧发射沿此逆风穿越;
   // syncAllEmitterTransforms每帧扫描刷新; -1=当前图无水波slot(回退本slot风向)
   float rippleWindDirDeg_ = -1.0f;
   float vfxA_ = 0.7f;
   float vfxB_ = 0.6f;
   float vfxC_ = 0.5f;
-  float vfxD_ = 0.6f; // 水波衰减速度（#1654默认 0.60）
+  float vfxD_ = 0.6f; // 水波衰减速度（默认 0.60）
   float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
   float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 0.6; 见 getDefaultVfxF)
   float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
@@ -523,9 +522,8 @@ private:
   float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
   float envAmbientCoef_ = 1.0f; // 环境光系数: 0~2, 默认1.0
 
-  // #1873(风主#8766"面板打开期间鱼爆闪/参数秒回退"根治): renderUI的
-  // 面板参数→emitter推送必须变更驱动。旧版每帧无条件全量覆写 emitterIds_
-  // 的发射器 — 面板打开期间任何外部修改(RPC emitters.update/扩展watchdog
+  // 面板参数→emitter推送必须变更驱动: 若每帧无条件全量覆写 emitterIds_
+  // 的发射器, 面板打开期间任何外部修改(RPC emitters.update/扩展watchdog
   // 自愈)一帧内即被面板陈旧成员值清洗。快照=上次推送时的面板成员打包,
   // 无变化则零写入(外部修改存活), 变化则全量推送一次(last-writer-wins,
   // 与anyVfxChanged块语义一致)。
@@ -539,7 +537,7 @@ private:
   // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
   bool stardustEnabled_ = false;
 
-  // #1962: 模型自选 — 随机模式下每变体粒子数量的面板镜像
+  // 模型自选 — 随机模式下每变体粒子数量的面板镜像
   // (variantCountN_=0=无自选数据=随机模式; 与ParticleSettings.variantCounts
   // 经getSettings/setMembersFromSettings同步; 主线程写/owner读宽松一致)
   int variantCounts_[kMaxVariantsPerType] = {};
@@ -568,8 +566,8 @@ private:
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles
-  bool pendingKillAllFs_ = false; // #1855: FS系统的killAll (与主系统分开消费)
-  // #1870(风主#8622-2): FS回读PBO内容失效标志 — FS粒子被清场(pendingKillAllFs_
+  bool pendingKillAllFs_ = false; // FS系统的killAll (与主系统分开消费)
+  // FS回读PBO内容失效标志 — FS粒子被清场(pendingKillAllFs_
   // 消费/slot删除killEmitterParticles)后, PBO双缓冲里的上一帧旧粒子画面已成
   // 无效内容; 不重置则下一帧呈现的仍是旧帧=闪现1帧旧全屏粒子。
   // renderFsToPixels消费后复位。owner线程写/owner线程读(renderFsToPixels同线程)。
@@ -606,9 +604,9 @@ private:
 
   // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
   bool wasOpen_ = false;
-  // #1682: 固定发射位置图标拖拽状态 (input_handler按下沿置位, 释放沿清除)
+  // 固定发射位置图标拖拽状态 (input_handler按下沿置位, 释放沿清除)
   bool emitIconDragging_ = false;
-  // #1696: 图标拖拽中滚轮调节半径激活标志 (emitIconScroll置位, 帧末清除)
+  // 图标拖拽中滚轮调节半径激活标志 (emitIconScroll置位, 帧末清除)
   bool emitIconScrollActive_ = false;
   // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
   int repositionFrames_ = 0;
@@ -648,7 +646,7 @@ private:
   void setupEnvironment(); // 设置环境(风/边界等), 从applyPreset提取
   // 按当前 scope 写回发射器世界坐标/区域 (不重建、不杀粒子)
   void applyEmitterPose(const ParticleSettings &s, EmitterConfig &e) const;
-  // #1696: 全部固定位置slot的最大发射半径(px) — bounds margin扩展用
+  // 全部固定位置slot的最大发射半径(px) — bounds margin扩展用
   float maxFixedEmitRadiusPx() const;
   void
   syncAllEmitterTransforms(); // 每帧: 图片拖动/缩放后所有slot发射器对齐图片
@@ -659,14 +657,14 @@ private:
   void applyCustomParamsToEmitters(
       const std::vector<int> &ids);    // 将自定义参数应用到指定emitter列表
   void applyAnisoDefaults(int typeIdx, int texIdx); // 各向异性/法线贴图默认值恢复 (切换模型/恢复默认共用)
-  // #1962: 模型自选窗口渲染 (renderUI主面板之后调用, 主线程) —
+  // 模型自选窗口渲染 (renderUI主面板之后调用, 主线程) —
   // 列表数据源=fillVariantNames(内置+registry动态域合并, 支持扩展),
   // 数量上限=particleCountCapOf(与面板"最大粒子数"滑条一致)
   void renderVariantPicker();
-  // #1962: 应用自选列表到当前slot — 写面板镜像+清场+重建发射器
+  // 应用自选列表到当前slot — 写面板镜像+清场+重建发射器
   // (整包闭包路由owner原子执行, 同switchVariant竞态防护; n<=0或全0=清空回随机)
   void applyVariantCounts(const int *counts, int n);
-  // #1962: 自选模式激活(分类=随机且自选列表有非0项) — UI禁用/防覆写判定
+  // 自选模式激活(分类=随机且自选列表有非0项) — UI禁用/防覆写判定
   bool variantPickActiveNow() const {
     if (paramTexIdx_ != 0 || variantCountN_ <= 0)
       return false;
@@ -677,52 +675,52 @@ private:
   }
 
 public:
-  // #1815: 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
+  // 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
   // (rpc select_type / 面板类型按钮共用; 内部自动路由owner线程)
   void applyTypeDefaults(int typeIdx, bool force = false);
-  // #8865: 类别通用默认值(register_type defaults={字段=值})→面板滑条成员
+  // 类别通用默认值(register_type defaults={字段=值})→面板滑条成员
   // — applyTypeDefaults动态类型分支调用(面板初值/恢复默认同源); 未知字段忽略
   bool applyDefDefault(const std::string &k, float v);
-  // #1970R2: 声明字段通用写入器(查declFieldTable单一映射表) — applyDefDefault
+  // 声明字段通用写入器(查declFieldTable单一映射表) — applyDefDefault
   // /applyFsExit(Enter)DefaultsToPanel(Emitters)全部经此写入, 零逐参数分支;
   // 面板版处理面板成员(private访问), emitter版static供registry侧
   // applyDefDefaultCfg同表收敛。无对应成员映射返回false(字段仅另一侧生效)。
   bool writeDeclFieldToPanel(const std::string &k, float v);
   static bool writeDeclFieldToEmitter(EmitterConfig &e, const std::string &k,
                                       float v);
-  // #2030(风主#9237续): 查询类型+变体的默认不透明度 — 取消勾选"自定义颜色"
+  // 查询类型+变体的默认不透明度 — 取消勾选"自定义颜色"
   // 时恢复默认透明通道用(颜色由colorHue=-1哨兵实时回本色, alpha无哨兵必须
   // 重置参数值)。默认值与applyTypeDefaults(基准1.0/Rain 0.3/Fire 0.97)+
   // 变体切换(Fire烛火/喷枪0.60)+动态类型defDefaults严格同源, 改默认值须同步。
   float defaultAlphaOf(int typeIdx, int texIdx) const;
-  // #1815: 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
+  // 面板程序化选变体(rpc select_variant) — 等价"模型分类"滑条切到
   // texIdx(0=随机,1..16=变体); 杀当前粒子+重建发射器(与滑条onChange同效)
   void setPanelVariant(int texIdx);
-  // #1873: 清面板slot组记录(emitterIds_+slotEmitterGroups_) — RPC
+  // 清面板slot组记录(emitterIds_+slotEmitterGroups_) — RPC
   // emitters.clear消费。否则syncAllEmitterTransforms每帧按slot组重建面板
   // 默认参数发射器, 顶替lua RPC管理的发射器(主系统被默认鱼污染)
   void clearPanelSlotGroups();
 
 private:
 
-  // #1970R2: 声明字段表体(单一权威映射, 见DeclFieldMap注释) — 类内static
+  // 声明字段表体(单一权威映射, 见DeclFieldMap注释) — 类内static
   // 初始化以取private面板成员偏移; 面板/emitter两个通用写入器共用
   static const DeclFieldMap *declFieldTable(int &nOut);
 
-  // #1855: 全屏(5)slot专用 — FS系统发射器位姿(世界=整屏, 原点=屏心)
+  // 全屏(5)slot专用 — FS系统发射器位姿(世界=整屏, 原点=屏心)
   void applyEmitterPoseFS(const ParticleSettings &s, EmitterConfig &e) const;
-  // #1855: 每帧按fsScope重算全部FS slot发射器位置/区域(renderFsToPixels内)
+  // 每帧按fsScope重算全部FS slot发射器位置/区域(renderFsToPixels内)
   void syncFsEmitterTransforms();
-  // #1855: FS粒子系统帧内鼠标交互状态 (与主系统独立, 防双实例互串)
+  // FS粒子系统帧内鼠标交互状态 (与主系统独立, 防双实例互串)
   struct MouseInteractState {
     float cooldown = 0.0f;
     float holdTime = 0.0f;
     bool lmbWasDown = false;
   };
   MouseInteractState fsMouse_;
-  // #1855: FS世界尺寸(=窗口显示px, renderFsToPixels每帧刷新; 供emit位姿基准)
+  // FS世界尺寸(=窗口显示px, renderFsToPixels每帧刷新; 供emit位姿基准)
   float fsScopeW_ = 0.0f, fsScopeH_ = 0.0f;
-  // #1855R2: 显示→RT坐标比例 (CS物理域=RT px, vs_particle ndc=pos/(uScreenSize/2);
+  // 显示→RT坐标比例 (CS物理域=RT px, vs_particle ndc=pos/(uScreenSize/2);
   // 发射盒/边界/鼠标world必须×此比例, 否则4K下为2×=交互位置偏离+发射盒越视口闪烁)
   float fsWorldK_ = 1.0f;
 
@@ -733,7 +731,7 @@ private:
   // 折射: 当前已上传到 GL 的图片源 (切图时重传)
   std::string sceneImageSource_;
   int sceneUVMode_ = 0; // 0=验收棋盘全屏UV, 1=图片UV
-  // #1778-R6(Z6a): 场景同步快照(主线程写/owner读, snapMtx_保护)
+  // 场景同步快照(主线程写/owner读, snapMtx_保护)
   SceneSnap sceneSnap_;
   std::mutex snapMtx_;
 };

@@ -10,14 +10,14 @@
 
 #include "dx11_ripples.h"
 #include "dx11_context.h"
-#include "adaptive_quality.h" // #7817 水波分辨率上限
+#include "adaptive_quality.h" // 水波分辨率上限
 #include "fx_curve_mask.h"
 #include "particle_system.h"
 #include "particle_ui.h"
 #include "platform_time.h"
 #include "viewer.h"
 #include "log.h"
-#include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "shader_manager.h"  // shader 外部化+热重载
 
 #include <cmath>
 #include <cstring>
@@ -43,7 +43,7 @@ extern ViewerState g_viewer;
 namespace dx11ripples {
 namespace {
 
-// #1591: %TEMP%\fcc_ripple_trace.txt 仅在日志开启时写（--debug/--log/--test-all/--auto-test），
+// %TEMP%\fcc_ripple_trace.txt 仅在日志开启时写（--debug/--log/--test-all/--auto-test），
 // 用于对照鼠标 vs 落点。默认不创建任何文件。
 FILE* diagFile() {
     static FILE* f = nullptr;
@@ -133,30 +133,30 @@ void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
 }
 
 // 高度场/全屏 quad: UV(0,0)=左上 (= D3D 纹理 V=0)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/vs_top_left.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/ripples/vs_top_left.hlsl (shaderMgr 加载+热重载)
 static const char* kVSTopLeft() { return shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"); }
 // dropUV/radiusXY 已是高度场 UV; 椭圆半径实现透视扁波 (禁止再 center*0.5+0.5)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_drop.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_drop.hlsl (shaderMgr 加载+热重载)
 static const char* kPSDrop() { return shaderMgr::getSource("hlsl/ripples/ps_drop.hlsl", "ripples"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_update.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_update.hlsl (shaderMgr 加载+热重载)
 static const char* kPSUpdate() { return shaderMgr::getSource("hlsl/ripples/ps_update.hlsl", "ripples"); }
 // 高度场 = 图片 UV; 屏幕像素 → 图片 UV 后采样/折射
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
 static const char* kPSRender() { return shaderMgr::getSource("hlsl/ripples/ps_render.hlsl", "ripples"); }
-// #1844: 扭曲结果缓存 blit 纯拷贝 — 源码见 res/shaders/hlsl/ripples/ps_copy.hlsl
+// 扭曲结果缓存 blit 纯拷贝 — 源码见 res/shaders/hlsl/ripples/ps_copy.hlsl
 static const char* kPSCopy() { return shaderMgr::getSource("hlsl/ripples/ps_copy.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
     float radiusY;
     float strength;
-    float segEnd[2];   // #7819: 线段终点 (高度场 UV); ==dropUV 时退化为单点
+    float segEnd[2];   // 线段终点 (高度场 UV); ==dropUV 时退化为单点
     float _pad;        // 对齐 32 字节 (8 float)
 };
 struct CBUpdate {
     float delta[2];
     float damp;
-    float heightDamp; // #1644: 高度耗散 0.999~0.99 (占原 _pad 槽, cbuffer 布局不变)
+    float heightDamp; // 高度耗散 0.999~0.99 (占原 _pad 槽, cbuffer 布局不变)
 };
 struct CBRender {
     float delta[2];
@@ -176,7 +176,7 @@ struct CBRender {
     float ambientCoef; // 环境光系数 0~2
     float ambientLum;  // 全图平均亮度 0~1
     float _pad[3];     // 对齐到 16 字节边界
-    // #1652 风生微波 (offset 96) — 须与 ps_render.hlsl cbuffer 一致
+    // 风生微波 (offset 96) — 须与 ps_render.hlsl cbuffer 一致
     float windDir[2];  // 合成风向单位向量 (图片UV空间)
     float windAmp;     // 微波斜率幅值 (0=无)
     float turbAmp;     // 湍流调幅 0~2
@@ -210,7 +210,7 @@ int s_write = 0, s_read = 1;
 int s_res = 256;
 int s_dropDiagLeft = 30; // 前 N 次落点做 GPU 峰值回读
 
-// ── #1685 水波高度场分辨率选择 ──────────────────────────────────────────
+// ── 水波高度场分辨率选择 ──────────────────────────────────────────────
 // 返回当前帧应使用的高度场边长, 并输出 speedComp(波速补偿因子)。
 //
 // 档位策略:
@@ -218,17 +218,17 @@ int s_dropDiagLeft = 30; // 前 N 次落点做 GPU 峰值回读
 //   aq cap==0 (特效级别=高 / 自动全开): res = 1:1 显示像素对齐 —
 //     高度场每 texel 恰好覆盖 1 个显示像素, 折射细节锐利不再模糊。
 //
-// 波速补偿 (#1685, 与 #7831 对称):
+// 波速补偿:
 //   updateSim 传播速度 ≈1 texel/步, 屏幕视觉波速 = texel/步 × L/res。
 //   换档时若不补偿, 波纹视觉速度随档位突变 (升档变慢/降档变快)。
-//   speedComp = res/heuristicRes: 与 #7831 cap 降档的 cap/heuristicRes 同一数学。
+//   speedComp = res/heuristicRes: 与 cap 降档的 cap/heuristicRes 同一数学。
 int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
     speedComp = 1.0f;
     int heuristicRes;
     if (overrideRes > 256) {
         heuristicRes = overrideRes; // 外部显式指定 (当前无调用方, 保留兼容)
     } else {
-        // #1647 双准则: need=涟漪采样质量(L*7/radius), needPx=像素密度(L/4, 4px/texel)
+        // 双准则: need=涟漪采样质量(L*7/radius), needPx=像素密度(L/4, 4px/texel)
         float need = L * 7.0f / (std::max)(radiusPx, 0.5f);
         float needPx = L / 4.0f;
         float needMax = (std::max)(need, needPx);
@@ -242,7 +242,7 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
         // 弱GPU/低中档: cap 语义不变 (res≤cap 的离散档)
         res = (std::min)(heuristicRes, cap);
     } else {
-        // #1685 特效级别=高: 1:1 显示像素对齐 (量化64)
+        // 特效级别=高: 1:1 显示像素对齐 (量化64)
         res = (int)(L + 0.5f);
         res = (std::max)(256, (std::min)(4096, res));   // 下限=原最低档; 4096=4K 1:1
         res = (res + 63) & ~63;                          // 向上量化到 64 的倍数
@@ -261,7 +261,7 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
             std::abs(res - s_res) * 16 <= s_res)
             res = s_res;
     }
-    // #7831/#1685 统一补偿: 传播速度≈1 texel/步, 屏幕 speed ∝ waveSpeed×L/res;
+    // 统一补偿: 传播速度≈1 texel/步, 屏幕 speed ∝ waveSpeed×L/res;
     // res≠启发式档时按 res/heuristicRes 缩放, 换档视觉波速不变
     if (res != heuristicRes)
         speedComp = (float)res / (float)heuristicRes;
@@ -271,7 +271,7 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
-// #1844: 扭曲结果缓存 — 跳帧(水波帧节流)时 blit 上次扭曲画面回 RT,
+// 扭曲结果缓存 — 跳帧(水波帧节流)时 blit 上次扭曲画面回 RT,
 // 消除"扭曲/干净画面交替闪烁" (水波是不透明替换写回, 直接跳帧=闪烁)。
 ID3D11Texture2D* s_dispTex = nullptr;
 ID3D11ShaderResourceView* s_dispSrv = nullptr;
@@ -282,10 +282,10 @@ bool s_dispValid = false;
 float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
-int s_shaderGen = -1;  // #1632: 绑定 shaderMgr::version() 热重载代数
-static constexpr int kShaderGen = 32;  // (历史遗留, 已被 shaderMgr 版本取代)
+int s_shaderGen = -1;  // 绑定 shaderMgr::version() 热重载代数
+static constexpr int kShaderGen = 32;  // 已被 shaderMgr 版本取代
 
-// 落点基准 — 图片 UV 空间 (#7641: 轨迹平滑/跳变检测已移至 mousesample 统一处理)
+// 落点基准 — 图片 UV 空间 (轨迹平滑/跳变检测由 mousesample 统一处理)
 float s_dropU = -1, s_dropV = -1;
 
 struct PendingDrop {
@@ -307,19 +307,19 @@ static constexpr float kClickStrength = 0.14f;
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
 
-// ── #1652 风生微波状态 ──
+// ── 风生微波状态 ──
 double s_windLastTime = 0.0;  // 上帧时间 (dt 用于相位积分)
 float s_windPhase = 0.0f;     // 波相累积 (帧率无关)
 float s_turbPhase = 0.0f;     // 湍流噪声演化时间
 float s_windAmpSmooth = 0.0f; // 微波幅值一阶低通 (风停淡出)
 float s_gustSmooth = 0.0f;    // 阵风强度一阶低通
-// #7842 风向平滑: 开图初始几秒 — 面板风向=随机(每帧重掷) / 微风声浪爆发方向跳变
+// 风向平滑: 开图初始几秒 — 面板风向=随机(每帧重掷) / 微风声浪爆发方向跳变
 // / 幅值低通从 0 爬升期间方向变化 → 波浪方向瞬变紊乱。角度最短差一阶低通,
 // 方向连续旋转 (τ=1.2s), 开图/风向切换平滑过渡无跳变。
 float s_windDirX = 1.0f, s_windDirY = 0.0f; // 平滑后风向 (单位向量)
 bool s_windDirInit = false;                 // 首帧直接采用输入方向
 
-// #1699R6h9 GL折射桥: 风生微波参数缓存 (applyRender每帧更新; getWindParams读取)
+// GL折射桥: 风生微波参数缓存 (applyRender每帧更新; getWindParams读取)
 // + 落点转发钩子 (dropSegAtImageUV末尾调用 → main_dx11设置的GL队列函数)
 WindParamsGL g_windGl;
 GlDropForwardFn s_glForwardFn = nullptr;
@@ -342,7 +342,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_psRender);
     SAFE_RELEASE(s_psUpdate);
     SAFE_RELEASE(s_psDrop);
-    SAFE_RELEASE(s_psCopy);   // #1844: 缓存 blit 纯拷贝
+    SAFE_RELEASE(s_psCopy);   // 缓存 blit 纯拷贝
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_sampMask);
@@ -373,7 +373,7 @@ int precompileShadersImpl() {
 }
 
 bool ensureShaders() {
-    // #1632: shaderGen 绑定 shaderMgr 全局版本 — 源文件变化后自动重建
+    // shaderGen 绑定 shaderMgr 全局版本 — 源文件变化后自动重建
     if (s_vs && s_psRender && s_psDrop && s_psUpdate && s_psCopy &&
         s_shaderGen == (int)shaderMgr::version())
         return true;
@@ -388,7 +388,7 @@ bool ensureShaders() {
     if (!compilePS(kPSDrop(), &s_psDrop)) return false;
     if (!compilePS(kPSUpdate(), &s_psUpdate)) return false;
     if (!compilePS(kPSRender(), &s_psRender)) return false;
-    if (!compilePS(kPSCopy(), &s_psCopy)) return false;   // #1844: 缓存 blit 纯拷贝
+    if (!compilePS(kPSCopy(), &s_psCopy)) return false;   // 缓存 blit 纯拷贝
 
     D3D11_BUFFER_DESC cbd = {};
     cbd.ByteWidth = 128; // CBRender (含光照 + 风生微波参数)
@@ -442,7 +442,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32_FLOAT; // #1685: 只用 r=height,g=velocity; 1:1时带宽/显存减半
+        td.Format = DXGI_FORMAT_R32G32_FLOAT; // 只用 r=height,g=velocity; 1:1时带宽/显存减半
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -457,7 +457,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32_FLOAT; // #1685: 与高度场一致 (RG32F)
+        td.Format = DXGI_FORMAT_R32G32_FLOAT; // 与高度场一致 (RG32F)
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -481,7 +481,7 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     for (int y = 0; y < s_res; y++) {
         const float* row = (const float*)((const char*)mapped.pData + y * mapped.RowPitch);
         for (int x = 0; x < s_res; x++) {
-            float h = row[x * 2]; // R = height (#1685: RG32F 步长2)
+            float h = row[x * 2]; // R = height (RG32F 步长2)
             if (h > best) { best = h; bestX = x; bestY = y; }
         }
     }
@@ -500,7 +500,7 @@ void destroyScene() {
     SAFE_RELEASE(s_sceneSrv);
     SAFE_RELEASE(s_sceneTex);
     s_sceneW = s_sceneH = 0;
-    // #1844: 扭曲结果缓存同生命周期释放
+    // 扭曲结果缓存同生命周期释放
     SAFE_RELEASE(s_dispSrv);
     SAFE_RELEASE(s_dispTex);
     s_dispW = s_dispH = 0;
@@ -550,7 +550,7 @@ bool captureScene() {
 }
 
 // ============================================================================
-// #1844: 扭曲结果缓存 — 跳帧(水波帧节流 maxHz)时 blit 上次扭曲画面回 RT。
+// 扭曲结果缓存 — 跳帧(水波帧节流 maxHz)时 blit 上次扭曲画面回 RT。
 // 水波是"不透明替换写回 RT"的后处理: 若跳帧直接跳过, 画面在
 // "扭曲/干净image"间以 maxHz 交替 = 疯狂闪烁。缓存扭曲后(粒子前)画面,
 // 跳帧时原样铺回 → 视觉连续 (波纹以 maxHz 刷新, 与节流语义一致)。
@@ -585,7 +585,7 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11ShaderResourceView* srv0,
                 ID3D11ShaderResourceView* srv1,
                 ID3D11ShaderResourceView* srv2,
-                const void* cbData, size_t cbSize);   // #1844: blitDispFrame 前向引用
+                const void* cbData, size_t cbSize);   // blitDispFrame 前向引用
 static void captureDisp() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return;
@@ -669,7 +669,7 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
     g_dx11.context->PSSetSamplers(0, 2, samps);
 
-    if (cbData && cbSize > 0) {   // #1844: blitDispFrame 复用本函数时不带 cb (nullptr,0) — 防 memcpy UB
+    if (cbData && cbSize > 0) {   // blitDispFrame 复用本函数时不带 cb (nullptr,0) — 防 memcpy UB
         D3D11_MAPPED_SUBRESOURCE mapped;
         if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             memcpy(mapped.pData, cbData, cbSize);
@@ -686,7 +686,7 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
 }
 
-// #7819: 线段落点 — 鼠标轨迹「棍子划水」连续线状波源 (点到线段 SDF 负高斯)
+// 线段落点 — 鼠标轨迹「棍子划水」连续线状波源 (点到线段 SDF 负高斯)
 // (iu0,iv0)→(iu1,iv1): 图片 UV 线段; 透视衰减取两端平均 (帧内段短, 误差可忽略)
 void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                        float dw, float dh, float radiusPx, float strength,
@@ -713,7 +713,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     float radiusUV = radiusPx / L;
     CBDrop cb = {};
     imageUVToHf(iu0, iv0, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
-    // #7819: 线段终点映射到高度场 (图片UV→HF 为轴对齐缩放, 直线→直线, 端点直接映射)
+    // 线段终点映射到高度场 (图片UV→HF 为轴对齐缩放, 直线→直线, 端点直接映射)
     imageUVToHf(iu1, iv1, dw, dh, s_perspective, cb.segEnd[0], cb.segEnd[1]);
     // 高度场纹理空间圆形落点: 波纹在HF中各向同性传播→映射回屏幕为圆形
     // perspective扁椭圆由渲染层dHyDsy=1/stretch实现, 不影响HF传播
@@ -741,7 +741,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
 
-    // #1699R6h9: GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
+    // GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
     // 全事件统一经此函数, 转发透视衰减后的radiusPx/strength)
     if (s_glForwardFn) s_glForwardFn(iu0, iv0, iu1, iv1, radiusPx, strength);
 
@@ -755,12 +755,12 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
 void dropAtImageUV(float iu, float iv, float dw, float dh,
                       float radiusPx, float strength, const char* kind,
                       bool skipPerspFade) {
-    // #7819: 单点注入转线段注入接口 (segEnd=起点时 ps_drop SDF 退化为单点高斯,
+    // 单点注入转线段注入接口 (segEnd=起点时 ps_drop SDF 退化为单点高斯,
     // click/雨滴/声场/微风等所有点注入路径行为完全不变)
     dropSegAtImageUV(iu, iv, iu, iv, dw, dh, radiusPx, strength, kind, skipPerspFade);
 }
 
-// #1644: vfxD衰减速度(damp) → 高度耗散(heightDamp) 联动映射
+// vfxD衰减速度(damp) → 高度耗散(heightDamp) 联动映射
 // damp=1.0(永不衰减)→hd=0.9990 保底; damp=0.92(顶档)→hd=0.9900
 float dampToHeightDamp(float damp) {
     float t = (1.0f - damp) / 0.08f; // damp=1→0, damp=0.92→1
@@ -778,15 +778,13 @@ void updateSim(float damp, float heightDamp = -1.0f) {
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
-    // #1644: 高度耗散 — 修复长时间运行水面密集驻波永不衰减
-    // damp 只衰减速度 g; 雨滴负高斯凹陷是准直流(h 偏移), 速度阻尼对其无效,
-    // 持续注入 → 高度场直流分量无限堆积(仿真: 180s mean|h|→0.6 不收敛) → 满屏细密波纹。
-    // 修复: 每步 h *= heightDamp, 与 vfxD 衰减速度联动映射:
+    // 高度耗散: damp 只衰减速度 g; 雨滴负高斯凹陷是准直流(h 偏移), 速度阻尼
+    // 对其无效, 持续注入会使高度场直流分量无限堆积 → 满屏细密波纹。
+    // 每步 h *= heightDamp, 与 vfxD 衰减速度联动映射:
     //   vfxD=0   (damp=1.0  "永不衰减") → hd=0.9990  (仅保底耗散, 波纹寿命极长)
     //   vfxD=0.6 (damp=0.995 标准)      → hd=0.9980
     //   vfxD=1.5 (damp=0.92  顶档)      → hd=0.9900
-    // 数值仿真验证: 持续雨滴下所有配置 30s 内收敛到稳态(mean|h|≈0.055),
-    // 动态波纹视觉无感(波环传播期衰减 <15%), 驻波/直流分量彻底消散。
+    // 持续雨滴下各配置均能收敛到稳态, 动态波纹传播期衰减 <15% 视觉无感。
     // 子步模式由调用方传入 pow(hd, 1/n) 补偿值, 保证与速度阻尼同策略等量耗散。
     cb.heightDamp = heightDamp > 0.0f ? heightDamp : dampToHeightDamp(damp);
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
@@ -843,7 +841,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         cb.ambientLum = p.ambientLum;
     }
 
-    // #1652 风生微波: 相位积分 (帧率无关) + 幅值/阵风一阶低通 (风起渐显/风停淡出)
+    // 风生微波: 相位积分 (帧率无关) + 幅值/阵风一阶低通 (风起渐显/风停淡出)
     {
         double now = platformGetTime();
         if (s_windLastTime <= 0.0) s_windLastTime = now;
@@ -854,7 +852,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         // 波相: 基速 1.0 + 阵风加速 (声浪 → 波浪移动更明显)
         s_windPhase += dt * (1.0f + s_gustSmooth * 1.5f);
         s_turbPhase += dt;
-        // 幅值平滑: #7843 τ≈0.25s 起 / τ≈0.6s 停 (开图快速成型, 风停柔和淡出)
+        // 幅值平滑: τ≈0.25s 起 / τ≈0.6s 停 (开图快速成型, 风停柔和淡出)
         float tau = (p.windAmp > s_windAmpSmooth) ? 0.25f : 0.6f;
         float alpha = 1.0f - expf(-dt / tau);
         s_windAmpSmooth += (p.windAmp - s_windAmpSmooth) * alpha;
@@ -862,7 +860,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         float gAlpha = 1.0f - expf(-dt / gTau);
         s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
         // 传给 shader
-        // #7842 风向最短差一阶低通: 输入方向跳变(随机风向每帧重掷/微风声浪
+        // 风向最短差一阶低通: 输入方向跳变(随机风向每帧重掷/微风声浪
         // 爆发起收)时平滑旋转 — τ=1.2s; 无风输入时保持上次方向(风起不跳向)
         {
             float ix = p.windDirX, iy = p.windDirY;
@@ -877,7 +875,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                     float cosA = s_windDirX * ix + s_windDirY * iy;
                     float crossZ = s_windDirX * iy - s_windDirY * ix;
                     float ang = atan2f(crossZ, cosA);   // (-π,π] 最短旋转角
-                    // #7843: τ=0.45s — 开图 ~1s 内稳定 (95%收敛=3τ=1.35s);
+                    // τ=0.45s — 开图 ~1s 内稳定 (95%收敛=3τ=1.35s);
                     // 随机风向每帧重掷时目标均匀漂移, 收紧后追踪滞后 <0.5s
                     float dAlpha = 1.0f - expf(-dt / 0.45f);
                     float rot = ang * dAlpha;
@@ -919,7 +917,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
                &cb, sizeof(cb));
 
-    // ── #1699R6h9 GL折射参数缓存 (main_dx11粒子帧经getWindParams拉取→GL) ──
+    // ── GL折射参数缓存 (main_dx11粒子帧经getWindParams拉取→GL) ──
     // 高度场不再回读: 鱼群折射直采GL自有水波sim (落点经转发钩子同源注入)
     g_windGl.perspective = cb.perspective;
     g_windGl.perturbance = perturbance;
@@ -934,7 +932,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
 
 // (注意: 本文件实现整体已在 namespace dx11ripples 内 — L43开, 文件尾L1240关)
 
-// #1699R6h9: GL折射落点转发钩子 (dropSegAtImageUV末尾调用)
+// GL折射落点转发钩子 (dropSegAtImageUV末尾调用)
 void setGlDropForward(GlDropForwardFn fn) {
     s_glForwardFn = fn;
 }
@@ -990,9 +988,8 @@ void warmUpForFirstFrame() {
         radiusPx = 5.0f; // 无 emitter 时保守小半径 → 预热到真实升档 res, 避免出图后重建
     if (radiusPx < 0.5f) radiusPx = 0.5f;
 
-    // #1685: 与 frame() 同一套 pickRes (cap=0 特效:高 → 1:1 像素对齐档),
+    // 与 frame() 同一套 pickRes (cap=0 特效:高 → 1:1 像素对齐档),
     // 防止首帧从低档升到 1:1 重建纹理 → 出图后巨卡。
-    // 历史策略(#1647)注释: L/4 密度+1024上限 是弱GPU成本妥协; 1:1 档见 pickRes。
     float speedComp = 1.0f;
     int res = pickRes(L, radiusPx, speedComp);
     ensureHeight((std::max)(64, res));
@@ -1007,7 +1004,7 @@ void warmUpForFirstFrame() {
 }
 
 bool shouldRun() {
-    // #7822: 特效级别=无 — 水波全禁
+    // 特效级别=无 — 水波全禁
     if (aq::effectsDisabled()) return false;
     // 多 slot: 不以当前编辑槽 active_ 为准 (水面自动补的水波可能在其它槽)
     if (!particles::g_particleUI || !particles::g_particleSystem) return false;
@@ -1031,7 +1028,7 @@ bool shouldRun() {
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
 
-    // #1844: 水波帧处理频率节流 — captureScene(全屏CopyResource)+applyRender
+    // 水波帧处理频率节流 — captureScene(全屏CopyResource)+applyRender
     // (全屏扭曲PS pass) 与渲染帧率 1:1, 无限帧率下(1000-4000fps)每秒上千次
     // 全屏 pass 是帧率瓶颈 (全屏1:1档实测仅~1000fps, 窗口档4000+)。
     // 节流到 maxHz 后: 波场仍以 kSimHz=60Hz 固定步长推进 (s_simAccum 跨节流
@@ -1041,7 +1038,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // ★跳帧时 blit 上次扭曲画面回 RT (blitDispFrame) — 水波是不透明替换写回,
     //   直接跳过会"扭曲/干净画面"以 maxHz 交替闪烁 (实测疯狂闪烁)。
     // Env FCC_RIPPLE_MAX_HZ: 默认120; >0=上限频率(封顶1000防呆); ≤0=水波处理
-    // 完全禁用。与 GL 侧粒子水波 rippleStepSim(#1844) 同名同语义, 统一控制。
+    // 完全禁用。与 GL 侧粒子水波 rippleStepSim 同名同语义, 统一控制。
     static float s_maxHz = -1.0f;
     if (s_maxHz < 0.0f) {
         s_maxHz = 120.0f;
@@ -1068,7 +1065,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     const float L = (std::max)(xf.dw, xf.dh);
 
     float radiusPx = p.dropRadiusPx >= 0.0f ? p.dropRadiusPx : 20.0f;
-    // #1685: 统一档位选择 — cap>0(低/中/自动降级): 原 256/512/1024 档;
+    // 统一档位选择 — cap>0(低/中/自动降级): 原 256/512/1024 档;
     // cap==0(特效:高/自动全开): res=1:1 显示像素对齐 (与 warmUpForFirstFrame 同源)
     float speedComp = 1.0f;
     int res = pickRes(L, radiusPx, speedComp, p.resolution);
@@ -1078,7 +1075,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
-    // #1685: 换档补偿 — res 变化时保持屏幕波速一致 (升档×res/heuristic, 降档×cap/res)
+    // 换档补偿 — res 变化时保持屏幕波速一致 (升档×res/heuristic, 降档×cap/res)
     s_waveSpeed = (std::max)(0.01f, p.waveSpeed * speedComp);
 
     {
@@ -1117,7 +1114,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 1.0f) damp = 1.0f;
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
-    // #7819: 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
+    // 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
     // 静止/亚像素抖动不空转 GPU; 任何可感知移动立即整段触发 → 连续无缝
     const float kMoveSegMinUV = 0.75f / (std::max)(L, 1.0f);
 
@@ -1142,8 +1139,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (frameDt > 0.25) frameDt = 0.25;
 
-    // #7641: 鼠标位置已由 mousesample 统一固定频率平滑(帧率无关,以水波为基准),
-    // mu/mv 直接可用,不再在此内部重复平滑/跳变检测(消除重复代码)。
+    // 鼠标位置已由 mousesample 统一固定频率平滑(帧率无关,以水波为基准),
+    // mu/mv 直接可用, 不在此内部重复平滑/跳变检测。
     float smU = mu, smV = mv;
     if (!onImage) {
         s_dropU = s_dropV = -1.0f;
@@ -1185,7 +1182,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             s_dropU = smU;
             s_dropV = smV;
         } else if (!buttonDown) {
-            // #7819 轨迹: 像插入水中的棍子划出连续线状 — 上基准点→当前点整段触发
+            // 轨迹: 像插入水中的棍子划出连续线状 — 上基准点→当前点整段触发
             // (点到线段 SDF 负高斯一次 pass 覆盖整段, 快速移动不再断点)
             if (s_dropU < 0.0f) {
                 dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
@@ -1222,14 +1219,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_simAccum += frameDt;
     int steps = 0;
     const int kMaxSteps = 3;
-    // waveSpeed=vfxF*2.5 (#7789: 实际波速减半, 原×5; UI 0~2 → 0~5, 存档常见 0.76→1.9)
-    // #1647: 子步上限 9→4 (#7785: 水波硬件耗费 ≤ 落叶)
-    // 60fps 下原 3×9=27 pass/帧 = 1620 pass/s — res=2048 时是 GPU 队列饱和的直接推手。
-    // 限 4: 3×4=12 pass/帧 (720/s); 减半后 UI 满档 vfxF=2 → waveSpeed=5 > 4 仍会封顶,
-    // 常见档(≤1.6)完全不受影响; 顶端档物理速度封顶 4 texel/步, 属速度参数而非质量损失。
-    // #1685: 1:1 像素对齐档(res>L)下 texel 变小 — speedComp 已把 waveSpeed 按
+    // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
+    // 子步上限 4: 每子步是整张 RTV pass, 60fps 下 3×4=12 pass/帧 (720/s);
+    // 常见档(≤1.6)完全不受影响; 顶端档物理速度封顶 4 texel/步,
+    // 属速度参数而非质量损失。
+    // 1:1 像素对齐档(res>L)下 texel 变小 — speedComp 已把 waveSpeed 按
     // res/heuristicRes 放大(4K 1:1: ×3.75), 子步上限同步 4→8 防止波速被封顶
-    // (RG32F 每子步整张 RTV pass, 8×3=24 pass/帧仍低于历史 27, 且纹理带宽已减半)。
+    // (RG32F 每子步整张 RTV pass, 8×3=24 pass/帧, 且纹理带宽已减半)。
     const int kMaxSubSteps = s_res > 1024 ? 8 : 4;
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
@@ -1245,7 +1241,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (subSteps > kMaxSubSteps) subSteps = kMaxSubSteps;
             // 阻尼补偿: subDamp^n = damp → 每个 base step 总阻尼不变
             float subDamp = std::pow(damp, 1.0f / (float)subSteps);
-            // #1644: 高度耗散同样按子步数补偿 (subHd^n = hd)
+            // 高度耗散同样按子步数补偿 (subHd^n = hd)
             float subHd = std::pow(dampToHeightDamp(damp), 1.0f / (float)subSteps);
             for (int i = 0; i < subSteps; i++)
                 updateSim(subDamp, subHd);
@@ -1257,7 +1253,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf, p);
 
-    // #1844: 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
+    // 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
     // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
     captureDisp();
 
@@ -1385,7 +1381,7 @@ void clearHeightField() {
     // 清空待处理落点 + 取消进行中的软重置 (已整体清零, 无需再走衰减)
     s_pendingDrops.clear();
     s_softResetActive = false;
-    s_dispValid = false;   // #1844: 波场已清零, 缓存扭曲画面随之失效
+    s_dispValid = false;   // 波场已清零, 缓存扭曲画面随之失效
 }
 
 void shutdown() {
@@ -1402,7 +1398,7 @@ void shutdown() {
     s_subStepFrac = 0.0f;
     s_dropDiagLeft = 30;
     s_softResetActive = false;
-    // #1652 风生微波状态复位
+    // 风生微波状态复位
     s_windLastTime = 0.0;
     s_windPhase = 0.0f;
     s_turbPhase = 0.0f;

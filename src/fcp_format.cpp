@@ -11,15 +11,15 @@
 #include "stb_image.h"
 #include "avif_codec.h"
 #include "log.h"
-#include "mmap_file.h"  // #7323: MappedFile 20G大文件零拷贝
+#include "mmap_file.h"  // MappedFile 20G大文件零拷贝
 #include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
-#include <nlohmann/json.hpp>  // #7407: 元数据 manifest.json 序列化/解析
+#include <nlohmann/json.hpp>  // 元数据 manifest.json 序列化/解析
 
 // libwebp
 #include "webp/encode.h"
 #include "webp/decode.h"
-#include "webp/demux.h"   // #1624: anim.webp 序列解码(WebPAnimDecoder)
-#include "webp/mux.h"     // #1624: anim.webp 序列编码(WebPAnimEncoder)
+#include "webp/demux.h"   // anim.webp 序列解码(WebPAnimDecoder)
+#include "webp/mux.h"     // anim.webp 序列编码(WebPAnimEncoder)
 
 #include <algorithm>
 #include <cstdio>
@@ -36,7 +36,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// #1624: avif硬件管线(avifhw::)已剥离进webm插件 — 主体经 avifc:: 门面
+// avif硬件管线(avifhw::)在webm插件内 — 主体经 avifc:: 门面
 // (avif_codec.h) 转发, 此处不再直接包含 avif_hw_mf.h
 #endif
 
@@ -68,11 +68,11 @@ uint32_t fcpCrc32(const uint8_t* data, size_t len) {
 }
 
 // ============================================================================
-// #7407/#7412: 用户元数据 manifest 序列化/解析 (metadata/manifest.json + metadata/data/N)
+// 用户元数据 manifest 序列化/解析 (metadata/manifest.json + metadata/data/N)
 // manifest格式: {"version":1,"items":[{"name":"...","type":"text|binary|audio",
 //              "file":"data/N","size":N[,"frame":N]}, ...]}
 //   file相对metadata/目录, 不限个数不限长度
-//   frame(#7412): 缺省/-1=文件级; >=0=动画帧专属(帧序=fcc_anim_idx)
+//   frame: 缺省/-1=文件级; >=0=动画帧专属(帧序=fcc_anim_idx)
 // 注: 所有条目ZIP STORED写入(fcpWriteZipFile固定STORED, 元数据不压缩)
 // ============================================================================
 void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson) {
@@ -86,7 +86,7 @@ void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& item
         e["type"] = it.type.empty() ? "text" : it.type;
         e["file"] = "data/" + std::to_string(i);   // 相对metadata/目录, 序号=条目索引(与buildFcpEntries写data文件一致)
         e["size"] = it.data.size();                // 记录大小(校验/展示用)
-        if (it.frame >= 0) e["frame"] = it.frame;  // #7412: 帧级条目标记(缺省=文件级)
+        if (it.frame >= 0) e["frame"] = it.frame;  // 帧级条目标记(缺省=文件级)
         arr.push_back(std::move(e));
     }
     root["items"] = std::move(arr);
@@ -119,7 +119,7 @@ static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
         if (di < 0) continue;                          // data文件缺失跳过该条目(容错不整体失败)
         auto db = zipExtractFile(data, size, entries[di]); // STORED/DEFLATE均可(zipExtractFile统一处理)
         it.data = std::move(db);                       // 不限长度(受ZIP单条目4GB上限约束)
-        it.frame = e.value("frame", -1);               // #7412: 帧级归属(缺省-1=文件级)
+        it.frame = e.value("frame", -1);               // 帧级归属(缺省-1=文件级)
         outItems.push_back(std::move(it));             // 保持manifest顺序(与编辑器添加顺序一致)
     }
     return true;                                        // 成功解析(items可能为空=显式无元数据)
@@ -194,7 +194,7 @@ static std::vector<uint8_t> encodeWebpLosslessRGBA(const uint8_t* rgba, int w, i
 }
 
 // ============================================================================
-// #1624: WebP 动画序列编码 (anim entry 专用, 有损 q95 + exact 保alpha)
+// WebP 动画序列编码 (anim entry 专用, 有损 q95 + exact 保alpha)
 // 失败返回空 → 调用方回退 AVIF 序列(data/anim.avif)
 // 注意: libwebp OptimizeSingleFrame 在 out_frame_count==1(如全同帧合并)时
 // 会把动画降级为静态WebP(裸VP8, 无VP8X/ANIM) — fcp动画语义(anim_idx逐帧
@@ -307,7 +307,7 @@ static std::vector<uint8_t> encodeWebpAnimSequence(
         out.assign(data.bytes, data.bytes + data.size);
     WebPDataClear(&data);
 
-    // 帧数守恒校验(#1624): libwebp 对连续相同帧会合并(延长上帧时长)且
+    // 帧数守恒校验: libwebp 对连续相同帧会合并(延长上帧时长)且
     // out_frame_count==1 时 OptimizeSingleFrame 降级静态webp — fcp动画
     // 序列条目要求 anim_idx 与帧 1:1 寻址, 帧数缩水=语义破坏。
     // → 数ANMF chunk, 不等于输入帧数则判失败(调用方回退AVIF序列)
@@ -352,7 +352,7 @@ static std::vector<uint8_t> encodeWebpAnimSequence(
 }
 
 // ============================================================================
-// #1624: WebP 动画序列解码 (anim entry "data/anim.webp" 用)
+// WebP 动画序列解码 (anim entry "data/anim.webp" 用)
 // WebPAnimDecoder 逐帧 → 画布合成快照(全帧独立, 无帧间dispose依赖)
 // ============================================================================
 bool decodeWebpAnimSequenceLocal(const uint8_t* data, size_t size,
@@ -409,14 +409,14 @@ bool decodeWebpAnimSequenceLocal(const uint8_t* data, size_t size,
 }
 
 // ============================================================================
-// 图层编码 (#1624: WebP 优先, AVIF 回退): >64x64 有损(q95), ≤64x64 无损
+// 图层编码 (WebP 优先, AVIF 回退): >64x64 有损(q95), ≤64x64 无损
 // ===========================================================================
 std::vector<uint8_t> encodeLayerRGBA(const uint8_t* rgba, int w, int h, float quality) {
     std::vector<uint8_t> out;
     if (!rgba || w <= 0 || h <= 0) return out;
 
     bool lossless = (w <= kWebpMinDim && h <= kWebpMinDim);
-    // #1624: WebP 优先(出图速度); AVIF 回退(保留硬编/跨帧压缩能力)
+    // WebP 优先(出图速度); AVIF 回退(保留硬编/跨帧压缩能力)
     if (lossless) {
         out = encodeWebpLosslessRGBA(rgba, w, h);
         if (!out.empty()) return out;
@@ -453,11 +453,11 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
 
     // AVIF: fyp box + avif/avis 品牌
     if (avifc::isAvifData(data, size)) {
-        // #7294/#7314: AV1硬件解码加速fcp大图层加载 — decodeRGBA纯软解(libaom)
+        // AV1硬件解码加速fcp大图层加载 — decodeRGBA纯软解(libaom)
         // 1800x2400 q95静态AVIF软解秒级; 硬解可用时大图层走MF AV1 MFT
         // (静态层只取1帧, maxFrames=1避免多帧序列全解)
-        // #1586: 含alpha的图层跳过硬解(MF AV1 NV12无alpha通道, 透明会变不透明)
-        // #1624: avif剥离插件 — avifhw::直连已不可用, 经 avifc:: 门面
+        // 含alpha的图层跳过硬解(MF AV1 NV12无alpha通道, 透明会变不透明)
+        // avifhw::在webm插件内 — 经 avifc:: 门面
         // decodeAnimFramesLimited(maxFrames=1) 插件内自动先硬解(1帧)后软解,
         // 语义等价(硬件路径仅取1帧交付)
         if (avifc::hwDecodeAvail() == avifc::HwAvail::Yes && size > 64 * 1024 &&
@@ -595,7 +595,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         std::string imgTag = (imgPos != std::string::npos && imgTagEnd != std::string::npos)
             ? stackXml.substr(imgPos, imgTagEnd - imgPos + 1) : std::string();
         if (!imgTag.empty()) {
-            // P7: 根元素 fcc_version（缺失=1 历史文件；损坏容错=1）
+            // P7: 根元素 fcc_version（缺失=1；损坏容错=1）
             outDoc.formatVersion = compat::stackXmlFccVersion(stackXml);
             if (compat::fcpReadOnly(outDoc.formatVersion))
                 dbgPrint("[fcp] 警告: 文件格式版本较新 fcc_version=%d (本版支持 %d), "
@@ -674,7 +674,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         std::reverse(rawLayers.begin(), rawLayers.end());
 
     // 第二遍: 解码图层像素
-    int animFrameSeen = 0; // #7294: onlyFirstAnimFrame时独立文件动画帧计数
+    int animFrameSeen = 0; // onlyFirstAnimFrame时独立文件动画帧计数
     for (auto& rl : rawLayers) {
         const std::string& tag = rl.tag;
         FcpLayerInfo info;
@@ -708,7 +708,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
 
-        // #1624: 序列条目 = data/anim.webp(默认) 或 data/anim.avif(旧/回退)
+        // 序列条目 = data/anim.webp(默认) 或 data/anim.avif(回退)
         bool isSeqEntry = info.isAnimationFrame &&
                           (info.src == kAnimSeqEntry || info.src == kAnimSeqEntryAvif);
         if (isSeqEntry) {
@@ -784,7 +784,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             continue;
         }
 
-        // #7294: onlyFirstAnimFrame(阶段1秒开路径)时独立文件动画帧只解第1个,
+        // onlyFirstAnimFrame(阶段1秒开路径)时独立文件动画帧只解第1个,
         // 其余跳过(层信息不完整但阶段1只需首帧合成显示; 阶段2全解)
         // — 修复28层1800x2400独立AVIF全量软解4.3s卡UI
         if (onlyFirstAnimFrame && info.isAnimationFrame && animFrameSeen > 0)
@@ -805,7 +805,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         bool isMaskOrCurve = (info.fccType == "mask" || info.fccType == "curve" ||
                               info.fccType == "curve-text");
         if (isMaskOrCurve) {
-            // eraseMask: RGBA→alpha；旧版灰度→R通道
+            // eraseMask: RGBA→alpha(灰度mask文件取R通道)
             info.eraseMask.assign((size_t)lw * lh, 0);
             int chan = info.isGraySource ? 0 : 3;
             for (size_t i = 0; i < (size_t)lw * lh; i++)
@@ -856,10 +856,10 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         outDoc.metadataJson.assign(mb.begin(), mb.end());
     }
 
-    // #7407/#7412: 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
+    // 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
     // 支持不限个数不限长度的文本/二进制/音频条目; 旧fcp无manifest时保持空(向后兼容)
     parseMetadataItemsFromZip(data, size, entries, outDoc.metadataItems);
-    // #7412: 帧级条目(frame>=0)分发到对应动画帧图层(播放时audio播/text歌词)
+    // 帧级条目(frame>=0)分发到对应动画帧图层(播放时audio播/text歌词)
     // 分发按stack.xml的fcc_anim_idx建帧序→图层映射 — 与像素是否解码无关
     // (onlyFirstAnimFrame模式下非首帧层被跳过,但其元数据仍要可到达:
     //  匹配不到已解码层时暂存outDoc.frameMetaByIdx, 播放器时间轴直接取用)
@@ -1092,15 +1092,15 @@ bool buildFcpEntries(int canvasW, int canvasH,
     // 动画帧图层单独编码, 避免看图模式静态合成时叠加所有帧
     bool hasAnim = false;
     int seqW = 0, seqH = 0; // 序列帧尺寸(与inSeq判定一致)
-    // #7294: 记录每层是否已打包进序列 — inSeq判定不能再用 l.w==seqW
-    // (画布化staging快照的层原始尺寸≠画布, 旧判定false→28层重复独立编码:
-    //  体积翻倍+跨帧压缩失效+加载端阶段1全量软解秒级卡顿)
+    // 记录每层是否已打包进序列 — inSeq判定不能用 l.w==seqW
+    // (画布化staging快照的层原始尺寸≠画布, 尺寸判定必误判 → 帧层重复
+    //  独立编码: 体积翻倍+跨帧压缩失效)
     std::vector<bool> packedInSeq(layers.size(), false);
-    std::string seqEntryUsed; // #1624: 实际序列条目名(anim.webp/anim.avif回退)
+    std::string seqEntryUsed; // 实际序列条目名(anim.webp/anim.avif回退)
     if (anim && anim->enabled) {
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
-        // #7287: 帧层尺寸≠画布(GIF多分辨率帧导入) → 画布化快照(透明填充,
+        // 帧层尺寸≠画布(GIF多分辨率帧导入) → 画布化快照(透明填充,
         // offX/offY左上角放置), 序列帧统一为画布尺寸 — 与播放/预览语义一致
         std::vector<std::vector<uint8_t>> staging;
         for (size_t pi = 0; pi < layers.size(); pi++) {
@@ -1125,12 +1125,12 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 staging.push_back(std::move(snap)); // 保持所有权到编码完成
             }
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
-            packedInSeq[pi] = true; // #7294: 记录已打包(与stack.xml引用顺序一致)
+            packedInSeq[pi] = true; // 记录已打包(与stack.xml引用顺序一致)
         }
         if (!fptrs.empty()) {
-            // #1624: 序列默认 WebP 动画(data/anim.webp, 有损q95 exact);
+            // 序列默认 WebP 动画(data/anim.webp, 有损q95 exact);
             // WebP失败回退AVIF序列(跨帧压缩更小, 保留旧管线)
-            // #7424: frameQuality=动画帧序列专属质量(负值=跟随webpQuality)
+            // frameQuality=动画帧序列专属质量(负值=跟随webpQuality)
             float fq = frameQuality > 0 ? frameQuality : webpQuality;
             const char* seqName = kAnimSeqEntry; // data/anim.webp
             auto seq = encodeWebpAnimSequence(fptrs, durs, canvasW, canvasH, fq);
@@ -1147,7 +1147,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 e.data = std::move(seq);
                 emit(std::move(e));
                 hasAnim = true;
-                seqEntryUsed = seqName; // #1624: stack.xml引用按实际条目名
+                seqEntryUsed = seqName; // stack.xml引用按实际条目名
                 seqW = canvasW;
                 seqH = canvasH;
             } else {
@@ -1178,8 +1178,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (l.w <= 0 || l.h <= 0) continue;
 
         // 动画帧图层: 像素已在 data/anim.avif 序列中, 只写 stack.xml 引用
-        // #7294: inSeq判定=打包循环记录的packedInSeq(旧尺寸判定对画布化
-        // staging层必然false→重复独立编码); 不在序列中的帧单独编码
+        // inSeq判定=打包循环记录的packedInSeq(尺寸判定对画布化
+        // staging层必误判→重复独立编码); 不在序列中的帧单独编码
         if (l.isAnimationFrame && hasAnim) {
             bool inSeq = i < packedInSeq.size() && packedInSeq[i];
             if (inSeq) {
@@ -1286,9 +1286,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
         emit(std::move(e));
     }
 
-    // 3.5 #7407/#7412: 用户元数据条目 (metadata/manifest.json + metadata/data/N)
+    // 3.5 用户元数据条目 (metadata/manifest.json + metadata/data/N)
     // 不限个数不限长度, 支持文本/二进制/音频; 全部STORED不压缩
-    // #7412: 动画帧图层的frameMetadata合入(帧级条目: frame字段=animFrameIdx)
+    // 动画帧图层的frameMetadata合入(帧级条目: frame字段=animFrameIdx)
     {
         std::vector<FcpMetadataItem> allItems = metaItems;   // 文件级条目(frame=-1)
         for (const auto& l : layers) {
@@ -1343,7 +1343,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                            merged.data() + (size_t)(sy * canvasW + sx) * 4, 4);
                 }
             }
-            // #1624: 缩略图 WebP 无损优先(快), AVIF回退
+            // 缩略图 WebP 无损优先(快), AVIF回退
             auto thumbWebp = encodeWebpLosslessRGBA(thumb.data(), tw, th);
             if (!thumbWebp.empty()) {
                 FcpOutEntry e;
@@ -1483,8 +1483,8 @@ bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
 }
 
 // ============================================================================
-// #7310: 轻量读FCP内嵌metadata.json — 只读ZIP条目, 不解码任何图层像素
-// (loadFcp全文档解码28层AVIF需秒级; 调色JSON恢复场景被卡4s的根因)
+// 轻量读FCP内嵌metadata.json — 只读ZIP条目, 不解码任何图层像素
+// (loadFcp全文档解码28层AVIF需秒级, 轻量场景不能承受)
 // ============================================================================
 std::string loadFcpMetadata(const std::string& path) {
     std::vector<uint8_t> bytes;
@@ -1501,7 +1501,7 @@ std::string loadFcpMetadata(const std::string& path) {
     return std::string(mb.begin(), mb.end());
 }
 
-// #7407: 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留
+// 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留
 // (看图模式"保存到文件元数据": 曲线/物理参数烘焙进fcp; STORED重写全部条目)
 // P7 红线: 文件格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
 // → 拒绝写入(只读保护 — 防止降级写丢未来版本数据), 返回 false。
@@ -1591,7 +1591,7 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
 }
 
 // ============================================================================
-// #7407: 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
+// 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
 // 只读 mimetype + metadata/manifest.json + metadata/data/N, 不解码任何图层像素
 // ============================================================================
 bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>& outItems) {
@@ -1609,14 +1609,14 @@ bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>&
 
 
 // ============================================================================
-// #7314: 动画帧元数据(纯stack.xml文本解析, 零像素解码)
+// 动画帧元数据(纯stack.xml文本解析, 零像素解码)
 // ============================================================================
 bool loadFcpFrameMetas(const std::string& path,
                        std::vector<FcpFrameMeta>& outMetas,
                        std::string& outSeqEntry) {
     outMetas.clear();
     outSeqEntry.clear();
-    // #7323: mmap优先(20G大文件零读入), 失败回退readFileBytes
+    // mmap优先(20G大文件零读入), 失败回退readFileBytes
     MappedFile mapped;
     std::vector<uint8_t> fileBytes;
     const uint8_t* data = nullptr;

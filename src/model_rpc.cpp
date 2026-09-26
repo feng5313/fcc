@@ -1,20 +1,20 @@
 // ============================================================================
-// model_rpc.cpp — #1877(风主) 模型浏览/渲染 rpc域 (插件/lua/debug-server API)
+// model_rpc.cpp — 模型浏览/渲染 rpc域 (插件/lua/debug-server API)
 //
-// 需求(消息#8676): ①加载fbx ②列举fbx模型/动画 ③获取单个模型(含材质贴图)
+// 需求: ①加载fbx ②列举fbx模型/动画 ③获取单个模型(含材质贴图)
 // ④获取单个动画(含对应模型) ⑤指定视角/光照渲染单个模型(fbx+粒子系统模型)。
 //
-// 返回形态(风主钦定):
+// 返回形态:
 //   - 插件/lua(进程内): 大数据返回**指针** — JSON整型地址, LuaJIT
 //     ffi.cast("float*", ptr)/ffi.cast("uint8_t*", ptr) 直读零拷贝;
 //   - debug-server(HTTP): JSON(out:"b64"时base64/png_b64)或
 //     GET|POST /model_render png图片(直出image/png字节)。
 //
-// 线程模型(#1815契约):
+// 线程模型:
 //   - 本域全部op在调用线程直跑(lua worker / HTTP连接线程);
 //   - fbx场景解析: 调用线程(ufbx ~1s, 不碰viewer/主线程), 场景缓存只读共享
 //     (fbx_scene_cache.h — 与fbx域mesh_groups共用单一缓存);
-//   - 渲染: gpuscene专用GL线程(servicePostWait同步mode0, #1876统一架构);
+//   - 渲染: gpuscene专用GL线程(servicePostWait同步mode0, 统一GPU渲染架构);
 //   - 粒子mesh/贴图读取: 粒子owner线程路由同步拷贝(防set_mesh/set_pixels
 //     并发写竞争 — 同particle域rpcOnOwnerSync模式)。
 //
@@ -45,13 +45,13 @@
 
 #include <nlohmann/json.hpp>
 
-#include "stb_image_write.h"   // #1877: PNG编码(贴图导出/render png输出)
+#include "stb_image_write.h"   // PNG编码(贴图导出/render png输出)
 
 #include "fbx_math.h"
 #include "fbx_model.h"
 #include "fbx_scene_cache.h"     // 场景缓存共享(与fbx域mesh_groups同源)
-#include "fbx_player.h"          // renderFbxSceneOffline (#1877 fbx渲染核心)
-#include "gpu_scene/gpu_scene.h" // #1876 统一GPU渲染架构
+#include "fbx_player.h"          // renderFbxSceneOffline (fbx渲染核心)
+#include "gpu_scene/gpu_scene.h" // 统一GPU渲染架构
 #include "particle/particle_mesh.h"
 #include "particle/particle_textures.h"
 #include "particle/particle_registry.h"   // particleTypeTexBase
@@ -70,7 +70,7 @@ namespace {
 using nlohmann::json;
 
 // ============================================================================
-// 宽容JSON参数取值 (#1877修复: 崩溃根因根治)
+// 宽容JSON参数取值 (网络API的参数解析必须永不抛异常)
 // nlohmann 3.12.0 value<T>/get<T> 跨类型直接抛 type_error 302 (如字符串→int,
 // number→bool, number→string), 而插件/lua/HTTP客户端传参形态不可控
 // (lua数字可能编码成字符串"256", bool可能传1等)。网络API的参数解析必须
@@ -195,7 +195,7 @@ static std::string b64Encode(const uint8_t* p, size_t n) {
     return b64;
 }
 
-// ---- #1877 指针缓冲registry: id → bytes (LRU cap) ----
+// ---- 指针缓冲registry: id → bytes (LRU cap) ----
 // 插件/lua指针直读期间缓冲保持存活; 显式 buf_release{id} 释放, 或LRU淘汰
 // (保留最近 kBufMax 个)。贴图RGBA不进registry — 零拷贝直指场景缓存内
 // FbxTexture.rgba(生命周期=场景缓存, fbx_release/重新load后失效, 响应内
@@ -561,7 +561,7 @@ static bool acquireParticleOnOwner(int type, int variant,
     const particles::ParticleMesh& pm = particles::g_particleMeshes->getMesh(type);
     if (!pm.valid()) return false;
 
-    // 展开索引流(与setMeshData上传展开完全同构; #1873: type内全局uint32索引)
+    // 展开索引流(与setMeshData上传展开完全同构; type内全局uint32索引)
     std::vector<const particles::MeshVertex*> flat;
     flat.reserve(pm.indices.size());
     if (!pm.indices.empty()) {
@@ -586,7 +586,7 @@ static bool acquireParticleOnOwner(int type, int variant,
 
     // 鱼(type6)物种morph索引 — 必须与 vs_particle_mesh.glsl 的 fsv 语义一致:
     // VS: fsv = clamp(渲染texIdx - 62, 0, 9) → 动态变体10-15(texIdx167-172) 恒9。
-    // 旧 variant%10 对变体≥10取错项(模型体型与GPU渲染不一致 — 验证链失真根因)。
+    // 禁止 variant%10 取模(变体≥10会取错项, 模型体型与GPU渲染不一致)。
     int fsv = 0;
     if (type == 6) {
         int base = particles::particleTypeTexBase(6);
@@ -612,11 +612,11 @@ static bool acquireParticleOnOwner(int type, int variant,
     }
 
     // slot像素(未生成→同步生成; CPU镜像拷贝, 行序原样)
-    // #1873: 顶点UV=fbx原始值唯一事实源(uvRaw, 无任何解码改写)。
-    // 采样语义实证(raster2.png对照实验): 正确公式 row=(1-frac(v))×H —
-    // gpuscene BuildTexture上传时单次垂直翻转(GL t=0=图底)即产生该语义,
-    // 此处槽像素必须原样直传(不再翻转; 旧版二次翻转抵消=noflip=鳍采蓝幕,
-    // v22实证)。FS注入链(atlas槽row0=图顶直传)用同一公式 1-fract(v)。
+    // 顶点UV=fbx原始值唯一事实源(uvRaw, 无任何解码改写)。
+    // 采样公式 row=(1-frac(v))×H — gpuscene BuildTexture上传时单次垂直
+    // 翻转(GL t=0=图底)即产生该语义; 此处槽像素必须原样直传(不翻转,
+    // 二次翻转抵消=noflip=鳍采蓝幕)。FS注入链(atlas槽row0=图顶直传)
+    // 用同一公式 1-fract(v)。
     if (particles::g_particleTextures) {
         for (int slot : slots) {
             if (slot < 0 || slot >= particles::TEX_SLOT_CAPACITY) continue;
@@ -681,7 +681,7 @@ static bool renderParticleModel(const json& args, int outW, int outH,
     outPixels.clear();
     int type = (int)jInt(args, "type", -1);
     int variant = (int)jInt(args, "variant", 0);
-    // #8700: 上限数据驱动 — 动态注册类型(register_type, id≥Count)合法,
+    // 上限数据驱动 — 动态注册类型(register_type, id≥Count)合法,
     // 变体域=registry容量(内置16/动态register_type容量)
     if (type < 0 || type >= particles::kMaxParticleTypes) {
         err = "render: invalid particle type (0..kMaxParticleTypes-1)";
@@ -912,7 +912,7 @@ bool modelRenderRgba(const nlohmann::json& args, std::vector<uint8_t>& outRgba,
         }
         std::string path = jStr(args, "path", "");
         std::vector<std::string> texDirs;
-        // tex_dirs: 数组[多目录] 或 单目录字符串(GET query形态, #1877)
+        // tex_dirs: 数组[多目录] 或 单目录字符串(GET query形态)
         if (args.contains("tex_dirs") && args["tex_dirs"].is_array()) {
             for (const auto& d : args["tex_dirs"])
                 if (d.is_string()) texDirs.push_back(d.get<std::string>());
@@ -999,7 +999,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             return true;
         }
         std::vector<std::string> texDirs;
-        // tex_dirs: 数组[多目录] 或 单目录字符串(GET query形态, #1877)
+        // tex_dirs: 数组[多目录] 或 单目录字符串(GET query形态)
         if (args.contains("tex_dirs") && args["tex_dirs"].is_array()) {
             for (const auto& d : args["tex_dirs"])
                 if (d.is_string()) texDirs.push_back(d.get<std::string>());

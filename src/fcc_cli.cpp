@@ -4,7 +4,7 @@
 // ⚠️ 注意：fcc_cli 只是代理，非必要不要修改！原则上应该直接修改 fcc.exe (main_dx11.cpp)。
 //    命令行参数（如 --exit-sec）应加在 fcc.exe 中，fcc_cli 会原样透传所有参数。
 //
-// 编码策略（#1591 统一为 UTF-8）：
+// 编码策略（统一为 UTF-8）：
 //   fcc.exe（cliPrint/dbgPrint/pluginLog）在管道上写 UTF-8 字节。
 //   fcc_cli 用 CP_UTF8 解码 → WriteConsoleW 输出到控制台（不依赖控制台代码页，
 //   GBK/65001 下中文均正确显示）。
@@ -37,7 +37,7 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
     PipeReaderArgs* args = (PipeReaderArgs*)param;
     char buf[8192];
     DWORD bytesRead;
-    // #1786R3: 跨块 UTF-8 尾序列残留 — 管道按 8KB 分块, 中文 UTF-8 三字节
+    // 跨块 UTF-8 尾序列残留 — 管道按 8KB 分块, 中文 UTF-8 三字节
     // 序列可能被块边界切断, 必须把不完整尾序列留待下一块拼接, 否则严格
     // 校验(MB_ERR_INVALID_CHARS)会把切断序列误判非法 → 误走 ACP 回退 →
     // UTF-8 正常输出反而乱码。
@@ -69,10 +69,9 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
                 }
             }
             if (chunk.empty()) continue;
-            // #1786R3: 严格 UTF-8 校验 — fcc.exe 崩溃时系统 WER/CRT 异常消息
-            // 以 ACP(GBK) 写入管道(如"试图访问无效的地址"), 旧代码 CP_UTF8
-            // 无校验对 GBK 字节"成功"误转 → 错字乱码。严格校验失败 → 回退
-            // CP_ACP 解码(GBK 正确显示), 再失败透传原始字节。
+            // 严格 UTF-8 校验 — fcc.exe 崩溃时系统 WER/CRT 异常消息以
+            // ACP(GBK) 写入管道(如"试图访问无效的地址")。严格校验失败 →
+            // 回退 CP_ACP 解码(GBK 正确显示), 再失败透传原始字节。
             int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                            chunk.data(), (int)chunk.size(), NULL, 0);
             UINT cp = CP_UTF8;
@@ -104,7 +103,7 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
                 WriteFile(args->hTarget, chunk.data(), (DWORD)chunk.size(), &written, NULL);
             }
         } else {
-            // 非控制台（重定向到文件等）：直接写原始 UTF-8 字节（#1591 统一管道编码）
+            // 非控制台（重定向到文件等）：直接写原始 UTF-8 字节（统一管道编码）
             DWORD written = 0;
             WriteFile(args->hTarget, chunk.data(), (DWORD)chunk.size(), &written, NULL);
         }
@@ -171,7 +170,7 @@ int main(int argc, char* argv[]) {
     while (*p == L' ') p++; // skip whitespace between exe and args
 
     // lpCommandLine: "fccPath" [args...]（引号后必须有空格分隔）
-    // ★#1940(风主钦定): 代理调用强制允许多开 — 无条件附加 --allow-multi,
+    // 代理调用强制允许多开 — 无条件附加 --allow-multi,
     //   fcc.exe 跳过单实例检查(killExistingInstance)不杀已有实例。调试/多
     //   实例场景经 fcc_cli 启动的查看器并存; 端口须显式区分(--debug-server
     //   默认8620撞端口会启动失败, 不影响多开语义)。--host远程客户端模式
@@ -204,7 +203,7 @@ int main(int argc, char* argv[]) {
         CloseHandle(hStdoutRead); CloseHandle(hStdoutWrite); free(cmdLine); return 1;
     }
 
-    // ---- 3.5 #1835: 把调用者 cwd 传给 fcc.exe ----
+    // ---- 3.5 把调用者 cwd 传给 fcc.exe ----
     // 本代理把子进程工作目录固定为 fcc.exe 所在目录, 用户 shell 的相对路径
     // (--lua 脚本文件等)会解析失败; 通过环境变量透传调用者 cwd, fcc.exe 侧
     // --lua 文件探测未命中时回退按此目录解析。CreateProcessW 的
@@ -216,7 +215,7 @@ int main(int argc, char* argv[]) {
             SetEnvironmentVariableW(L"FCC_CLI_CWD", callerCwd);
     }
 
-    // ---- 3.6 #1854: Job Object — 杀 fcc_cli.exe 时连带终止 fcc.exe 进程树 ----
+    // ---- 3.6 Job Object — 杀 fcc_cli.exe 时连带终止 fcc.exe 进程树 ----
     // taskkill /F 即 TerminateProcess, 用户态无清理机会, fcc.exe 会成孤儿。
     // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 是内核机制: 本进程(唯一 Job 句柄
     // 持有者)死亡(含强杀)时内核关闭句柄 → 自动终止 Job 内全部进程(fcc.exe
@@ -234,10 +233,10 @@ int main(int argc, char* argv[]) {
             hJob = NULL;
         }
     }
-    // #1854 R2: 代理进程自身先入 Job — Win8+ 内核保证 CreateProcess 的子进程
+    // 代理进程自身先入 Job — Win8+ 内核保证 CreateProcess 的子进程
     // 原子地嵌套继承父的全部 Job, fcc.exe 出生第一条指令即在 Job 内。相比
-    // "挂起创建→事后 Assign→恢复"模式, 消除了并发启动场景下事后 Assign 的
-    // 瞬时竞态失败窗口(实测双实例并发时偶发 Assign 失败 → fcc.exe 逃逸成孤儿)。
+    // "挂起创建→事后 Assign→恢复"模式, 消除并发启动场景下事后 Assign 的
+    // 竞态失败窗口(Assign 失败 → fcc.exe 逃逸成孤儿)。
     if (hJob) {
         if (!AssignProcessToJobObject(hJob, GetCurrentProcess())) {
             fwprintf(stderr, L"%s %lu\n",
@@ -262,7 +261,7 @@ int main(int argc, char* argv[]) {
         cmdLine,       // lpCommandLine: "fccPath" args... (quoted path + args)
         NULL, NULL,    // default security attributes (handles inherit via bInheritHandles)
         TRUE,          // bInheritHandles: required for STARTF_USESTDHANDLES pipe inheritance
-        // #1854 R2: 不需 CREATE_SUSPENDED — 上方父进程已自入 Job,
+        // 不需 CREATE_SUSPENDED — 上方父进程已自入 Job,
         // fcc.exe 由内核 CreateProcess 原子路径自动嵌套继承, 出生即在 Job 内。
         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
         NULL,          // inherit parent environment
@@ -279,7 +278,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // #1854 R2: fcc.exe 已由上方"父自入 Job"+内核自动嵌套继承纳入 Job
+    // fcc.exe 已由上方"父自入 Job"+内核自动嵌套继承纳入 Job
     // (Win8+ 项目最低支持 Win10)。此处不再事后 Assign: 重复 Assign 已关联
     // 进程语义有歧义, 且并发场景存在瞬时失败窗口(见 3.6 注释)。
 
@@ -321,7 +320,7 @@ int main(int argc, char* argv[]) {
 
     CloseHandle(thOut); CloseHandle(thErr); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
 
-    // #1854 R2: hJob 不显式关闭 — fcc.exe 已退出(上方等待完毕), Job 内仅剩
+    // hJob 不显式关闭 — fcc.exe 已退出(上方等待完毕), Job 内仅剩
     // 本进程自身; 显式 CloseHandle 会立即触发内核 kill-on-close 杀掉自身并
     // 覆盖透传的退出码。由进程退出时内核回收句柄, 届时 Job 内无存活进程。
 

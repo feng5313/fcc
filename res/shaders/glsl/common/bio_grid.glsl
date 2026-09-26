@@ -1,9 +1,9 @@
 // ============================================================================
-// glsl/common/bio_grid.glsl — 生物粒子空间管理系统公共库 v3 (#1915 + #8832 + #1929)
+// glsl/common/bio_grid.glsl — 生物粒子空间管理系统公共库
 //
 // 纯GPU空间网格: 3D场景分割为 64×64×64 立方格(轴向均分场景包围盒), 每格
 // 4个粒子槽位。管理粒子(鱼, 行为域6)以中心位置为准:
-//   - 槽位映射(#1929 按实际渲染大小): 体长lenPx → 体积当量
+//   - 槽位映射(按实际渲染大小): 体长lenPx → 体积当量
 //     ratio=lenPx/格对角线, total=round(ratio)钳1..8:
 //       total≤1 → 占1格×1槽(小鱼);
 //       total≥2 → 占最多2格(头尾两点 pos±fwd×0.30len, 同格去重后1~2格)
@@ -15,12 +15,12 @@
 //   - 出生: 覆盖格集任一空槽数<nSlot → 拒绝重投(cs_emit bioBirthBlocked);
 //   - 死亡(帧首orphan/帧末dead)释放全部槽位; killAll时CPU整块清零。
 //
-// 体型互判(#1929 悬殊=≥1.5倍槽位, #1939 2→1.5大1.5倍即触发): threat=邻居
+// 体型互判(悬殊=≥1.5倍槽位): threat=邻居
 // 总槽位≥1.5×自身总槽位(小鱼逃离大鱼); prey=反向(大鱼追猎物)。槽位量化由
 // lenPx经bioShapeOf派生, scan端
 // 无需邻居实际格数(理论槽位, 不受头尾偶然同格影响)。
 //
-// info槽位打包: 高16位=有效体长px(round=实际渲染全长 #1929动态类型由
+// info槽位打包: 高16位=有效体长px(round=实际渲染全长; 动态类型由
 // cs_fish_params注入fishBioLenF精确传递), 低16位=speciesQ
 // (内置鱼群=fsv 0-9; 动态behavior=6类型=256+variant)。
 //
@@ -29,14 +29,14 @@
 //    uniform vec3 uBioGridMin;  // 网格域下界(=env bounds min)
 //    uniform vec3 uBioGridMax;  // 网格域上界(=env bounds max)
 // ⚠ bioOwnerN 索引上界=粒子池容量×BIO_SEGS: buffer按 maxParticles*4*8 分配
-//   (#1929: 每粒子最多2格×4槽=8槽, 正好填满8项owner段)。
+//   (每粒子最多2格×4槽=8槽, 正好填满8项owner段)。
 // ============================================================================
 #ifndef BIO_GRID_GLSL_
 #define BIO_GRID_GLSL_
 
 const int   BIO_DIM   = 64;              // 每轴格子数 (默认64×64×64)
 const uint  BIO_CELLS = 64u * 64u * 64u; // 262144 格
-const int   BIO_SEGS  = 8;               // #1929: 每鱼最大占用槽位数(2格×4槽)
+const int   BIO_SEGS  = 8;               // 每鱼最大占用槽位数(2格×4槽)
 
 // binding=15: 格子槽数组(8MB) + 每粒子槽位归属表(32MB@1M池×8段) — 单SSBO单绑定
 struct BioCell { uvec4 ids; uvec4 info; };   // ids[i]=0空槽 / 粒子idx+1; info[i]=打包(lengthQ<<16|speciesQ)
@@ -58,7 +58,7 @@ bool bioCellOf(vec3 pos, out uint cellIdx){
     return true;
 }
 
-// 格子空槽数 (excludePid=排除自身idx+1的槽, 0=不排除) — #1929: 满格判定改
+// 格子空槽数 (excludePid=排除自身idx+1的槽, 0=不排除) — 满格判定按
 // 空槽数比较(每鱼每格占nSlot槽, 4-nUsed不一定够)
 int bioCellFree(uint cellIdx, uint excludePid){
     uvec4 ids = bioCells[cellIdx].ids;
@@ -89,7 +89,7 @@ void bioRelease(uint cellIdx, int slot, uint pid){
 }
 
 // info打包: 体长px(高16位, 1px精度) + speciesQ(低15位) + bit15=捕食状态位
-// (#8875: 大鱼hunt标记 — 小鱼scan零成本读取判定"被动碰上不算捕食")
+// (大鱼hunt标记 — 小鱼scan零成本读取判定"被动碰上不算捕食")
 uint bioPackInfo(float lenPx, uint speciesQ, bool hunt, bool joined){
     uint lq = uint(clamp(round(lenPx), 0.0, 65535.0));
     // bit14=已入群. 物种值≤511, 不占bit14.
@@ -101,7 +101,7 @@ uint  bioInfoSpecies(uint info){ return info & 0x3FFFu; }
 bool  bioInfoHunt(uint info) { return (info & 0x8000u) != 0u; }
 bool  bioInfoJoined(uint info){ return (info & 0x4000u) != 0u; }
 
-// ==== #1929: 槽位化体型管理(每鱼最多2格, 每格1~4槽) ====
+// ==== 槽位化体型管理(每鱼最多2格, 每格1~4槽) ====
 
 // 格对角线长度(槽位当量换算基准: 体长跨多少格)
 float bioCellDiag(){

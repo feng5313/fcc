@@ -1,5 +1,5 @@
 // ============================================================================
-// webm_plugin.cpp — fcc_webm_plugin.dll 入口 (事务#1624)
+// webm_plugin.cpp — fcc_webm_plugin.dll 入口
 //
 // 双通道:
 // 1) 标准 fcc 插件 API (fcc_plugin_get_api): FCC_CAT_FILE_FORMAT,
@@ -8,15 +8,15 @@
 // 2) 专属 FccWebmApi (fcc_webm_get_api): 编码(音轨/loop)/混音/全帧解码/
 //    播放器句柄/selftest — 主体 WebmFacade 直连
 //
-// 硬编探测: 插件内自带 MFTEnumEx 探测(镜像 avif_codec.cpp detectMfEncoder,
-// 主体剥离后不可再调 avifc::hwEncodeAvail)。
+// 硬编探测: 插件内自带 MFTEnumEx 探测(镜像 avif_codec.cpp detectMfEncoder;
+// avifc:: 本体编入本插件, 探测逻辑独立于主体)。
 // ============================================================================
 #include "../fcc_plugin_api.h"
 #include "../fcc_webm_api.h"
 #include "webm_codec.h"
 #include "audio_codec.h"
 #include "../log.h"   // dbgPrint
-#include "../../avif_codec.h"   // #1624: avifc:: AVIF编解码(已迁入本插件)
+#include "../../avif_codec.h"   // avifc:: AVIF编解码(编入本插件)
 #include "../../avif_hw_mf.h"   // avifhw:: 硬件管线
 
 #include <algorithm>
@@ -477,7 +477,7 @@ static int wvIsAv1NoAudioFile(const char* pathUtf8) {
 }
 
 // ============================================================================
-// AVIF/AV1 组实现 (#1624: avifc:: 本体已随 avif_codec.cpp 编入本插件;
+// AVIF/AV1 组实现 (avifc:: 本体编入本插件;
 // C 包装转发, 主体经 avif_codec.cpp 门面消费)
 // ============================================================================
 static int avIsAvifData(const uint8_t* data, size_t size) {
@@ -646,7 +646,7 @@ static const FccWebmApi kWebmApi = {
     wvPlayerGetSpeed, wvPlayerSetLoop, wvPlayerIsLooped, wvPlayerDuration,
     wvPlayerPosition, wvPlayerSeek, wvPlayerStepFrame, wvPlayerCurrentFrame,
     wvPlayerTotalFrames, wvIsAv1NoAudioFile,
-    // v2: AVIF组 (#1624 avif剥离进插件)
+    // v2: AVIF组
     avIsAvifData, avHasAlphaTag, avProbeSize,
     avDecodeRgba, avDecodeAnim, avEncodeRgba, avEncodeAnim, avVersionString,
     avHwPrewarmAsync, avHwDetectRefresh, avHwDecodeAvail, avHwEncodeAvail,

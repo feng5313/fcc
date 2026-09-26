@@ -1,12 +1,12 @@
 // ============================================================================
-// webm_codec.cpp — WebM(AV1) 编解码实现 (插件版, 事务#1624)
+// webm_codec.cpp — WebM(AV1) 编解码实现 (插件版)
 //
 // 编码管线: RGBA → [硬编 MF AV1 MFT (avif_hw_mf) | 软编 libaom] → AV1 OBU TU
 //           → mkvmuxer → WebM 容器
 // 解码管线: mkvparser demux → AV1 OBU TU 序列 → libaom 软解 → RGBA
 //
 // libaom 符号来自 avif_static(lib.exe 合并 avif+aom), 零新增链接依赖。
-// 硬编可用性: 插件内 MFTEnumEx 探测(主体 avifc::hwEncodeAvail 已不可用)。
+// 硬编可用性: 插件内 MFTEnumEx 探测。
 // ============================================================================
 #include "webm_codec.h"
 #include "avif_hw_mf.h"    // hwEncodeAv1ToObu (硬编OBU输出)
@@ -162,9 +162,8 @@ static bool extractSeqHeader(const uint8_t* data, size_t size,
 
 // 判定 temporal unit 是否关键帧: FRAME OBU(6) uncompressed_header 首字节:
 //   show_existing_frame(1bit,msb) frame_type(2bits): 00=KEY_FRAME / 11=SWITCH(随机接入点)
-// #7533修: 首字节位于OBU header(id+ext+leb128 size)之后的净荷 — 旧代码读
-// data[off+1]=leb128 size首字节, size≥128时b&0x80=1恒判非关键帧(NVIDIA MFT
-// 帧净荷普遍≥2KB → 12243帧0关键帧 → 空Cues无法seek)
+// 净荷首字节位于OBU header(id+ext+leb128 size)之后 — 不可读成leb128
+// size首字节(size≥128时其bit7=1恒判非关键帧 → 空Cues无法seek)
 static bool isKeyframeTU(const uint8_t* data, size_t size) {
     bool key = false;
     bool sawFrame = false;
@@ -451,7 +450,7 @@ struct WebMMemWriter : public mkvmuxer::IMkvWriter {
 // - CodecPrivate: 视频=AV1 sequence header OBU; 音频=OpusHead(19B)
 // - Colour: BT.709 + range(limited/full)
 // - 逐帧 BlockDuration (变长帧时长); 音视频时间戳归并写cluster
-// - loopSec>0 且>基础时长: 视频TU按周期复用展开到loopSec(尾帧截齐) #7490
+// - loopSec>0 且>基础时长: 视频TU按周期复用展开到loopSec(尾帧截齐)
 // - Cues(关键帧索引) + Finalize 回填 duration
 // ============================================================================
 static bool muxInternal(const std::vector<Av1TempUnit>& tus,
@@ -501,8 +500,8 @@ static bool muxInternal(const std::vector<Av1TempUnit>& tus,
         if (err) *err = "SetCodecPrivate(seq header) 失败";
         return false;
     }
-    // Colour: 与编码系数一致 — #1628修: 硬编NV12是BT.601 limited(rgbaToNv12),
-    // 旧代码统一标BT.709 → 按标签解码的播放器(mpv/浏览器)矩阵错配偏色。
+    // Colour: 与编码系数一致 — 硬编NV12是BT.601 limited(rgbaToNv12),
+    // 统一标BT.709会令按标签解码的播放器(mpv/浏览器)矩阵错配偏色。
     // limited=BT.601: matrix=6(SMPTE170M), primaries=6, transfer=13(sRGB,源数据即sRGB)
     //   — 与AVIF路径colr box(601/limited/sRGB)完全对齐
     // full(软编I420 BT.709 full): matrix=1, primaries=1, transfer=1
@@ -528,7 +527,7 @@ static bool muxInternal(const std::vector<Av1TempUnit>& tus,
         return false;
     }
 
-    // ---- #1567: A_OPUS 音轨 ----
+    // ---- A_OPUS 音轨 ----
     uint64_t atrack = 0;
     if (audioOpus && !audioOpus->packets.empty()) {
         if (audioOpus->opusHead.size() != 19) {
@@ -573,7 +572,7 @@ static bool muxInternal(const std::vector<Av1TempUnit>& tus,
     std::vector<Pending> pend;
     pend.reserve(tus.size() + (audioOpus ? audioOpus->packets.size() : 0));
 
-    // 视频: 累计时间戳; loopSec>基础时长时TU按周期复用展开(#7490)
+    // 视频: 累计时间戳; loopSec>基础时长时TU按周期复用展开
     {
         // 周期时长: muxer按全部TU计算单周期(编码器只喂基础周期, TU自包含)
         double baseDur = 0.0; // 一个周期时长
@@ -649,7 +648,7 @@ bool muxAv1ObusToWebM(const std::vector<Av1TempUnit>& tus,
     return muxInternal(tus, w, h, fullRange, nullptr, 0.0, out, err);
 }
 
-// #1567: 视频+Opus音轨双轨 mux
+// 视频+Opus音轨双轨 mux
 bool muxAv1OpusToWebM(const std::vector<Av1TempUnit>& tus,
                       int w, int h, bool fullRange,
                       const WebMAudioPackets& audio,
@@ -662,11 +661,11 @@ bool muxAv1OpusToWebM(const std::vector<Av1TempUnit>& tus,
 }
 
 // ============================================================================
-// 编码入口: RGBA帧序列 → WebM(AV1) [+可选 Opus 音轨 #1567]
+// 编码入口: RGBA帧序列 → WebM(AV1) [+可选 Opus 音轨]
 // 硬编(MF AV1, NV12 limited)优先 → 软编(libaom, I420 full)回退
 // audio 非空: 双轨mux(muxAv1OpusToWebM); 失败即返回false(不静默丢音轨)
 // loop 非空且totalDurationSec>基础时长: 只编码基础帧序列, muxer周期复用展开
-// (#7490: 437周期28帧循环→只编码28帧, 26分钟→秒级, 视觉等价)
+// (例: 437周期28帧循环→只编码28帧, 26分钟→秒级, 视觉等价)
 // ============================================================================
 bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
                             const std::vector<double>& durationsSec,
@@ -688,7 +687,7 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
     bool looping = loop && loop->totalDurationSec > baseDur + 1e-9;
     double loopSec = looping ? loop->totalDurationSec : 0.0;
 
-    // #7526/#7527: 编码器级循环展开 — 帧指针周期复用构造全序列喂编码器。
+    // 编码器级循环展开 — 帧指针周期复用构造全序列喂编码器。
     // P帧参考前帧, 周期重复内容残差≈0 → 体积从"每帧全量"(muxer复用=1.2GB)
     // 降为≈28关键帧+微小P帧(几MB); GOP=基础周期帧数(每周期keyframe=seek点)
     std::vector<const uint8_t*> encFrames;
@@ -722,9 +721,8 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
         if (!encDurs.empty())
             encDurs.back() = std::max(0.001, loopSec - acc2);
         gopFrames = (int)frames.size(); // 每周期一个keyframe
-        // 码率预算修正(#7527): 硬编CBR按"基础周期目标体积×周期数/总时长"。
-        // 旧公式 bpp×w×h×12 是"单周期瞬时"码率(50fps假设下1.2GB灾难);
-        // 新公式: 单周期目标字节 = bpp×w×h×12×(baseDur秒内帧数折算),
+        // 码率预算: 硬编CBR按"基础周期目标体积×周期数/总时长"。
+        // 单周期目标字节 = bpp×w×h×12×(baseDur秒内帧数折算),
         // 总码率 = 周期数×单周期字节×8 / loopSec — P帧残差≈0时体积≈单周期×周期数
         dbgPrint("[webm] 循环: 编码器级展开 %zu帧(周期%zu帧×%zu, GOP=%d)\n",
                  encFrames.size(), frames.size(),
@@ -757,11 +755,11 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
                 Av1TempUnit tu;
                 tu.data = hwFrames[i].data.data();
                 tu.size = hwFrames[i].data.size();
-                // #7533: 关键帧判定以OBU内容为准(obu::isKeyframeTU, 编码器无关)。
-                // NVIDIA AV1 MFT不设置MFSampleExtension_CleanPoint(实测全返回
+                // 关键帧判定以OBU内容为准(obu::isKeyframeTU, 编码器无关)。
+                // NVIDIA AV1 MFT不设置MFSampleExtension_CleanPoint(恒返回
                 // MF_E_ATTRIBUTENOTFOUND)→hwFrames[i].isKey恒false→libwebm收不到
                 // 任何关键帧标志→不建cue点(空Cues)+cluster只按时间阈值划分→
-                // mpv/fcc无法seek(扫盘resync报Corrupt)。OBU内容判定与SW路径一致,
+                // mpv/fcc无法seek。OBU内容判定与SW路径一致,
                 // 且CleanPoint若可用(其他MFT)仍作补充(OR)。
                 tu.isKey = hwFrames[i].isKey || obu::isKeyframeTU(tu.data, tu.size);
                 tu.durationSec = encDurs.size() > i ? encDurs[i] : 0.1;
@@ -769,7 +767,7 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
             }
             { size_t kcnt = 0; for (auto& t : tus) if (t.isKey) kcnt++;
               dbgPrint("[webm] 硬编关键帧(OBU判定): %zu/%zu\n", kcnt, tus.size()); }
-            fullRange = false; // NV12 BT.601 limited (rgbaToNv12, #1628修标签)
+            fullRange = false; // NV12 BT.601 limited (rgbaToNv12)
             s_lastEncoder = "hw-mf-av1";
             report(0.95f); // mux前
             bool muxOk = muxInternal(tus, w, h, fullRange, audio, 0.0, out, err);
@@ -907,7 +905,7 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
         ~CtxGuard() { aom_codec_destroy(c); }
     } decGuard{&codec};
 
-    // I420 → RGBA — #1628修: 按标签选择矩阵, 不再写死BT.709。
+    // I420 → RGBA — 按标签选择矩阵(不写死BT.709)。
     // 优先级: AV1码流CICP(im->mc) > 容器Colour(matrix_coefficients) > 601缺省。
     // matrix值: 1=BT.709, 2=unspecified, 5=BT.470bg(601), 6=SMPTE170M(601)
     const mkvparser::Colour* trackColour = vt->GetColour();
@@ -944,7 +942,7 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
                         if (px >= W || py >= H) continue;
                         uint8_t yv = im->planes[0][(size_t)py * im->stride[0] + px];
                         double Yc = full ? (yv / 255.0) : ((yv - 16.0) / 219.0);
-                        // #1628: Kr/Kg/Kb按标签选择(709或601), 色度增量=2(1-K)C
+                        // Kr/Kg/Kb按标签选择(709或601), 色度增量=2(1-K)C
                         double R = Yc + 2 * (1 - Kr) * V;
                         double G = Yc - 2 * (1 - Kb) * Kb / Kg * U - 2 * (1 - Kr) * Kr / Kg * V;
                         double B = Yc + 2 * (1 - Kb) * U;

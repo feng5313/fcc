@@ -65,7 +65,7 @@ GLCheckFramebufferStatusProc myGlCheckFramebufferStatus = nullptr;
 // ============================================================================
 unsigned int g_fbo = 0;
 unsigned int g_fboTexture = 0;
-unsigned int g_fboDepthRb = 0; // #1837 z-fighting根治: 深度附件(纯GL模式)
+unsigned int g_fboDepthRb = 0; // FBO 深度附件(纯GL模式)
 int g_fboW = 0;
 int g_fboH = 0;
 unsigned char* g_pixelBuffer = nullptr;
@@ -130,7 +130,7 @@ bool ensureFBO(int w, int h) {
     if (g_fbo != 0 && g_fboTexture != 0 && abs(g_fboW - w) < 32 && abs(g_fboH - h) < 32) return true;
 
     if (g_fboTexture) { glDeleteTextures(1, &g_fboTexture); g_fboTexture = 0; }
-    if (g_fboDepthRb) { // #1837: 旧深度附件
+    if (g_fboDepthRb) { // 重建时删除旧深度附件
         typedef void (*PFNDelRb)(int, const unsigned int*);
         static PFNDelRb pDelRb = (PFNDelRb)glfwGetProcAddress("glDeleteRenderbuffers");
         if (pDelRb) { pDelRb(1, &g_fboDepthRb); g_fboDepthRb = 0; }
@@ -146,9 +146,8 @@ bool ensureFBO(int w, int h) {
 
     myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     myGlFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fboTexture, 0);
-    // #1837 z-fighting全局根治: 挂24bit深度附件 — 纯GL模式下renderToPixels的
-    // g_fbo旧无深度 → 鱼群/纸片真深度通道(LEQUAL+写深度硬遮挡)在纯GL回读路径
-    // 同样是no-op。挂上后深度语义全路径一致生效。
+    // 挂24bit深度附件 — 纯GL模式 renderToPixels 回读路径同样具备深度通道
+    // (LEQUAL+写深度硬遮挡), 深度语义全路径一致生效。
     {
         typedef void (*PFNGenRb)(int, unsigned int*);
         typedef void (*PFNBindRb)(unsigned int, unsigned int);

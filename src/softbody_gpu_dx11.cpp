@@ -14,7 +14,7 @@
 #include "log.h"
 #include "softbody_gpu.h"
 #include "softbody_render.h"
-#include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "shader_manager.h"  // shader 外部文件加载+热重载
 
 #include <algorithm>
 #include <cmath>
@@ -40,25 +40,25 @@ struct f4 {
 // ============================================================================
 
 // CS1: Verlet积分 — 1线程/活跃粒子 + GPU端交互(poke/drag)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_verlet.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_verlet.hlsl (shaderMgr 加载+热重载)
 static const char* kCS_Verlet() { return shaderMgr::getSource("hlsl/softbody/cs_verlet.hlsl", "softbody"); }
 // CS2: PBD距离约束 — 1线程/约束
 // 调用者保证同一次dispatch内的约束无共享粒子
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_pbd.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_pbd.hlsl (shaderMgr 加载+热重载)
 static const char* kCS_PBD() { return shaderMgr::getSource("hlsl/softbody/cs_pbd.hlsl", "softbody"); }
 // CS3: 渲染输出 — 物理坐标→NDC, z=预计算domeZ(从bufDomeZ直接读取)
 // 重力补偿: 自由质点的稳态下垂 offsetY=g*mass/k 在渲染时减去
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_render.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_render.hlsl (shaderMgr 加载+热重载)
 static const char* kCS_Render() { return shaderMgr::getSource("hlsl/softbody/cs_render.hlsl", "softbody"); }
 // CS3b: 全图布料双线性插值输出 (混合模式: physDiv < meshDiv)
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_render_bilinear.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_render_bilinear.hlsl (shaderMgr 加载+热重载)
 static const char* kCS_RenderBilinear() { return shaderMgr::getSource("hlsl/softbody/cs_render_bilinear.hlsl", "softbody"); }
 // CS4a/4b: 人脸/静物绑定区刚性投影 — 全区精确平均位移+保留平均速度(惯性)
 // physActive>=10 标记绑定粒子 (10+regionId); 固定点缩放 1e6 原子累加
 // bufAccum 布局: 每区 5 个 int → [sumDx, sumDy, sumVx, sumVy, count]
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_bind_rigid_accum.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_bind_rigid_accum.hlsl (shaderMgr 加载+热重载)
 static const char* kCS_BindRigidAccum() { return shaderMgr::getSource("hlsl/softbody/cs_bind_rigid_accum.hlsl", "softbody"); }
-// #1632: shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_bind_rigid_apply.hlsl (shaderMgr 加载+热重载)
+// shader 外部化 — 源码见 res/shaders/hlsl/softbody/cs_bind_rigid_apply.hlsl (shaderMgr 加载+热重载)
 static const char* kCS_BindRigidApply() { return shaderMgr::getSource("hlsl/softbody/cs_bind_rigid_apply.hlsl", "softbody"); }
 // ============================================================================
 // DX11 资源
@@ -121,9 +121,9 @@ static int s_numColors = 0;
 // 工具函数
 // ============================================================================
 static ID3D11ComputeShader *compileCS(const char *src, const char *name) {
-  // #1786R3: getSource 判空双保险 — shader 文件缺失时 shaderMgr::getSource
+  // getSource 判空双保险 — shader 文件缺失时 shaderMgr::getSource
   // 返回 nullptr(dx11CompileShader 已判空, 此处给出更精准的组名诊断),
-  // initGPUImpl 后续聚合计查走 CPU 回退, 不再崩溃。
+  // initGPUImpl 后续聚合计查走 CPU 回退, 不崩溃。
   if (!src || !src[0]) {
     dbgPrint("[GPU布料] CS 源码缺失(跳过编译): %s — shaders/softbody 未部署或被删除\n",
              name);
@@ -217,7 +217,7 @@ static void initGPUImpl() {
   dbgPrint("[GPU布料] DX11 Compute Shader 初始化成功\n");
 }
 
-// #1632: 热重载 — 只重编 CS, 缓冲/UAV/常量全部保留。
+// 热重载 — 只重编 CS, 缓冲/UAV/常量全部保留。
 // 先编好新的再释放旧的: 任一失败时保留旧对象继续渲染。
 bool reloadShadersGPU() {
   if (!g_dx11.device) return false;
@@ -227,7 +227,7 @@ bool reloadShadersGPU() {
   return true;
 }
 
-// ---- #8857(风主)资源热重载: softbody组 后台编译/主线程换装 ----
+// ---- 资源热重载: softbody组 后台编译/主线程换装 ----
 void SbShaderBuild::release() {
   if (verlet) verlet->Release();
   if (pbd) pbd->Release();

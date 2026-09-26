@@ -2,7 +2,7 @@
 // system_audio_capture.cpp — WASAPI Loopback 系统音频捕获实现
 // ============================================================================
 #include "system_audio_capture.h"
-#include "log.h"   // dbgPrint — #1626: 移入主体, 替代插件 pluginLog
+#include "log.h"   // dbgPrint
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -280,8 +280,8 @@ void SystemAudioCapture::captureThreadFunc() {
     }
 
     // ---- 捕获循环 + 默认端点变更检测 + 读取失效自愈 ----
-    // 关键修复: WASAPI Loopback 绑定到具体渲染端点。切换系统默认输出设备后旧端点静音,
-    // 若不重连则声浪/声场永久失效。本循环提供三重保障:
+    // WASAPI Loopback 绑定到具体渲染端点。切换系统默认输出设备后旧端点静音,
+    // 不重连则声浪/声场永久失效。本循环提供三重保障:
     //   (1) 每 CHECK_INTERVAL_MS 轮询默认端点ID, 变更/初始打开/失败重试时重建 Loopback;
     //   (2) 重建时重置环形缓冲, 丢弃旧设备残留数据避免污染频谱分析;
     //   (3) 连续读取失败(设备被禁用/拔出但仍为默认, ID不变)时强制重连, 实现自愈。

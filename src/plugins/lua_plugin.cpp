@@ -39,13 +39,13 @@
 #include <deque>
 #include <tuple>
 #include <condition_variable>
-#include <chrono>   // #1815: timed_mutex try_lock_for(ms) 防互等死锁
+#include <chrono>   // timed_mutex try_lock_for(ms) 防互等死锁
 #include <unordered_map>
 
 namespace fs = std::filesystem;
 
-// fs::path ↔ UTF-8 string 转换：由 str_convert.h 提供（事务#1631 Q2 收敛；
-// Windows MSVC: .string() returns ACP）
+// fs::path ↔ UTF-8 string 转换：由 str_convert.h 提供
+// (Windows MSVC: .string() returns ACP)
 #include "str_convert.h"
 using namespace fcc;
 
@@ -107,7 +107,7 @@ static std::mutex g_resultQueueMutex;
 // Render-thread UI callbacks (executed inside ImGui frame on main/render thread)
 static std::vector<int> g_cbRenderUI;
 // Protects Lua state during render-thread callbacks.
-// #1815: timed_mutex — renderDrawCallback用try_lock_for限时获取(见其注释),
+// timed_mutex — renderDrawCallback用try_lock_for限时获取(见其注释),
 // 消除"worker持锁等主线程pump ↔ 主线程阻塞抢锁"互等死锁。
 static std::timed_mutex g_luaRenderMutex;
 
@@ -412,7 +412,7 @@ static int l_json_encode(lua_State* L) {
 
 // ============================================================================
 // HTTP functions using WinINet
-// v30 (#1634/#7751): 
+// v30:
 //   - wininetPerform(): shared core (sync & async paths, timeouts)
 //   - Sync: l_http_get / l_http_post — unchanged semantics, run in caller thread
 //   - Async: dedicated HTTP thread + coroutine yield/resume via fcc.async(),
@@ -500,7 +500,7 @@ static std::vector<std::pair<std::string, std::string>> luaHeadersToVec(lua_Stat
 }
 
 // ---- v30: async HTTP — dedicated thread + pure-Lua coroutine dispatch ----
-// Design (#7751): C functions NEVER yield. Lua coroutines use native
+// Design: C functions NEVER yield. Lua coroutines use native
 // coroutine.yield(); the worker thread pumps completed results into a Lua
 // dispatcher function (__fcc_http_dispatch) via pcall — all coroutine
 // resume/yield stay in Lua semantics, immune to LuaJIT C-yield boundary
@@ -841,7 +841,7 @@ static int l_file_exists(lua_State* L) {
     return 1;
 }
 
-// file_stat(path) → {mtime=unix秒, size=字节} or nil (#8884: 扩展资源指纹缓存,
+// file_stat(path) → {mtime=unix秒, size=字节} or nil (扩展资源指纹缓存,
 // 素材变更检测无需再读全文件; write_time精度=秒, 与资源热重载FileSig同语义)
 static int l_file_stat(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
@@ -1513,7 +1513,7 @@ static std::unordered_map<std::string, int> g_menuHandlers;
 static std::mutex g_menuHandlerMutex;
 // Extended menu metadata: visible ref (conditional visibility callback)
 static std::unordered_map<std::string, int> g_menuVisibleRef;
-// #1942: 可见回调上次成功求值结果(粘滞缓存) — worker持锁期间fail-open会闪现
+// 可见回调上次成功求值结果(粘滞缓存) — worker持锁期间fail-open会闪现
 static std::unordered_map<std::string, bool> g_menuVisibleCache;
 
 static void menuCallbackBridge(void* userdata) {
@@ -1542,9 +1542,9 @@ static bool menuVisibleBridge(void* userdata) {
         if (cit != g_menuVisibleCache.end()) { haveCached = true; cached = cit->second; }
     }
     if (visRef == 0) return true;
-    // #1942: 限时获取(防worker持锁rpc同步期间主线程阻塞死锁, 同renderDrawCallback)。
+    // 限时获取(防worker持锁rpc同步期间主线程阻塞死锁, 同renderDrawCallback)。
     // 超时不再fail-open(true) — 菜单打开期间逐帧求值, worker持锁做同步rpc的帧
-    // 闪现本应隐藏的项(右键菜单"设为封面"闪烁根因); 改返回上次成功求值的
+    // 会闪现本应隐藏的项; 改返回上次成功求值的
     // 粘滞结果, 无缓存时隐藏(条件可见项未经求值不应显示)。
     std::unique_lock<std::timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
     if (!lk.try_lock_for(std::chrono::milliseconds(2))) return haveCached ? cached : false;
@@ -1631,7 +1631,7 @@ static void renderDrawCallback(void* /*userdata*/) {
     if (g_L && !g_cbRenderUI.empty()) {
         std::vector<int> cbs;
         {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
-        // #1815: 限时获取 — lua worker可能正持锁执行长rpc任务(fcc.rpc主线程
+        // 限时获取 — lua worker可能正持锁执行长rpc任务(fcc.rpc主线程
         // 同步等待主循环pump), 若此处无限阻塞抢锁 → 主线程停摆 → pump永不执行
         // → worker永等 → 互等死锁。改为2ms内拿不到就跳过本帧lua on_render
         // 回调(画面轻微停帧可接受, 主循环帧率不受损—同步往返更快); 下方
@@ -1919,7 +1919,7 @@ static int l_drop_thumbnail(lua_State* L) {
 }
 
 // shell_refresh_thumbnail(sourcePath, coverPath) → bool
-// #1954: 设为封面后刷新资源管理器缩略图(源 mtime 签名推进+封面对齐+通知)
+// 设为封面后刷新资源管理器缩略图(源 mtime 签名推进+封面对齐+通知)
 static int l_shell_refresh_thumbnail(lua_State* L) {
     if (!g_host || !g_host->shell_refresh_thumbnail) {
         lua_pushboolean(L, 0);
@@ -2199,7 +2199,7 @@ static int l_add_translation(lua_State* L) {
     if (g_host && g_host->add_translation) g_host->add_translation(lang, key, val);
     return 0;
 }
-// v29 (#1634): request lyrics rebuild for a music path (thread-safe enqueue;
+// v29: request lyrics rebuild for a music path (thread-safe enqueue;
 // host consumes on the main thread next frame). Returns true if accepted.
 static int l_rebuild_lyrics(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
@@ -2222,7 +2222,7 @@ static int l_add_file_to_list(lua_State* L) {
     return 1;
 }
 
-// ---- v30 #1815: Env 单例访问 (host->version >= 30) ----
+// ---- v30: Env 单例访问 (host->version >= 30) ----
 static bool hostHasEnvApi() {
     return g_host && g_host->version >= 30 && g_host->env_get_json &&
            g_host->env_set_json && g_host->env_list_json;
@@ -2302,7 +2302,7 @@ static int l_rpc(lua_State* L) {
     return 1;
 }
 
-// ---- #1826: 编程式UI动作 — 所有模式所有UI功能调用(走 ui 域) ----
+// ---- 编程式UI动作 — 所有模式所有UI功能调用(走 ui 域) ----
 // fcc.action("toggle_particle_panel") 与键盘按下该action的绑定键行为完全
 // 一致(同一分发链); 完整动作清单: fcc.actions() 或 /rpc/ui/actions。
 
@@ -2368,7 +2368,7 @@ static int l_action_sync(lua_State* L) {
     return 1;
 }
 
-// fcc.exit() → ok(bool)  #1835: 主动安全退出 fcc — 复用 app/exit rpc 置
+// fcc.exit() → ok(bool)  主动安全退出 fcc — 复用 app/exit rpc 置
 // shouldExit 标志, 主循环走正常清理路径(配置落盘/GL/DX资源回收), lua
 // 线程绝不直接 ExitProcess。与 fcc.rpc('app','exit') / ui 'exit' action
 // 同一退出通路。
@@ -2494,20 +2494,20 @@ static const luaL_Reg fcc_funcs[] = {
     {"add_translation",l_add_translation},
     {"remove_file_from_list",l_remove_file_from_list},
     {"add_file_to_list",l_add_file_to_list},
-    // v29: lyrics rebuild request (#1634)
+    // v29: lyrics rebuild request
     {"rebuild_lyrics",l_rebuild_lyrics},
     // menu item registration
     {"register_menu_item",l_register_menu_item},
     // keybind
     {"register_keybind",l_register_keybind},
-    // v30 #1815: Env 单例访问 + 通用RPC
+    // v30: Env 单例访问 + 通用RPC
     {"env_get",l_env_get},{"env_set",l_env_set},
     {"env_list",l_env_list},{"env_dump",l_env_dump},
     {"rpc",l_rpc},
-    // #1826: 编程式UI动作 — 所有模式所有UI功能调用(overlay/particle/fbx/env
+    // 编程式UI动作 — 所有模式所有UI功能调用(overlay/particle/fbx/env
     // 参数走 fcc.rpc 对应域)
     {"actions",l_actions},{"action",l_action},{"action_sync",l_action_sync},
-    {"exit",l_exit},  // #1835: fcc.exit() 主动安全退出
+    {"exit",l_exit},  // fcc.exit() 主动安全退出
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
@@ -2548,7 +2548,7 @@ static void loadAutoScripts() {
     }
 
     if (!usedList) {
-        // #1822(风主钦定, 与 shaderMgr #1786 同哲学): 开发树直接运行
+        // 开发树直接运行
         // build 目录 exe 时**优先识别项目源码树 lua/** — 从 exe 目录逐级
         // 向上(≤4级)探测 <ancestor>/lua, 命中即直接加载源码脚本(改源码
         // 即热生效, 禁止任何复制副本链); 安装版(各级无源码树)自然回落
@@ -2572,7 +2572,7 @@ static void loadAutoScripts() {
         }
         fs::path scriptsDir = exeDirPath / "lua";
         if (!scriptsDirOverride.empty()) scriptsDir = scriptsDirOverride;
-        // #1637: 安装程序版 — exe 旁无 lua/ 时向主 exe 查询尾部提取的
+        // 安装程序版 — exe 旁无 lua/ 时向主 exe 查询尾部提取的
         // 临时脚本目录(插件 DLL 不链接主 exe 符号, 走 C 导出 + GetProcAddress)
         if (!fs::exists(scriptsDir)) {
             typedef const char* (*FccSelfInstLuaDirFn)();
@@ -2595,7 +2595,7 @@ static void loadAutoScripts() {
     std::sort(scriptsToLoad.begin(), scriptsToLoad.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
 
-    // ===== #1873(风主): 扩展包目录 — <exe>/extensions/<pkg>/*.lua =====
+    // ===== 扩展包目录 — <exe>/extensions/<pkg>/*.lua =====
     // 每个一级子目录=独立扩展包(目录名=包名), 包内 *.lua 按文件名排序加载。
     // 始终扫描(与 scripts.txt 调试覆盖机制正交); 排在内置脚本之后 — 扩展可
     // 依赖内置脚本注册的设施。仅 exe 同级 extensions(扩展=部署单元, 不做
@@ -2741,7 +2741,7 @@ static void loadAutoScripts() {
                     std::string buf(sz, '\0');
                     size_t rd = fread(buf.data(), 1, sz, f);
                     buf.resize(rd);
-                    // #1822: chunkname 必须 "@" 前缀 — Lua语义中 source="@path"
+                    // chunkname 必须 "@" 前缀 — Lua语义中 source="@path"
                     // 表示文件来源; 无@时脚本内 debug.getinfo(1,"S").source:sub(2)
                     // (社区标准取文件路径惯用法)会砍掉路径首字符 → 脚本自监控
                     // 热重载(watchdog fileSig)全部静默失效。
@@ -2785,7 +2785,7 @@ static void loadAutoScripts() {
 }
 
 // ============================================================================
-// #1815: print 捕获 — GUI 进程无 stdout, print 原本丢失。
+// print 捕获 — GUI 进程无 stdout, print 原本丢失。
 // 覆盖全局 print: 任务执行期间(worker线程)输出捕获进当前任务缓冲,
 // 随任务结果一起返回(fcc_lua_exec/poll + --lua + debug-server 可见);
 // 非任务上下文(on_update等回调) → 仅转发日志。
@@ -2798,7 +2798,7 @@ static int l_print_override(lua_State* L) {
     for (int i = 1; i <= n; i++) {
         if (i > 1) out += "\t";
         if (lua_isnil(L, i)) { out += "nil"; continue; }
-        if (lua_isboolean(L, i)) {           // #1826: boolean不能lua_tostring
+        if (lua_isboolean(L, i)) {           // boolean不能lua_tostring
             out += lua_toboolean(L, i) ? "true" : "false";
             continue;
         }
@@ -2816,7 +2816,7 @@ static int l_print_override(lua_State* L) {
 // Processes: exec tasks, update callbacks, image-loaded callbacks
 // ============================================================================
 static void workerThreadFunc() {
-    // #8857(风主): 启动脚本在worker起点执行(原pluginInit主线程同步路径) —
+    // 启动脚本在worker起点执行 —
     // 持g_luaRenderMutex防renderDrawCallback并发访问Lua state。
     {
         std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
@@ -2845,7 +2845,7 @@ static void workerThreadFunc() {
             bool ok = true;
             std::string errMsg;
 
-            // #1815: 本任务 print 捕获缓冲(结果= print输出+返回值)
+            // 本任务 print 捕获缓冲(结果= print输出+返回值)
             std::string printBuf;
             g_curTaskPrint = &printBuf;
 
@@ -3042,17 +3042,17 @@ static bool pluginInit(const FccHostApi* host) {
         "  if env then setfenv(chunk, env) end\n"
         "  return chunk\n"
         "end end\n");
-    // #1815: print 捕获(GUI进程无stdout — 任务结果携带print输出)
+    // print 捕获(GUI进程无stdout — 任务结果携带print输出)
     lua_pushcfunction(g_L, l_print_override);
     lua_setglobal(g_L, "print");
-    // v30 (#7751): install pure-Lua async HTTP layer (fcc.async etc.)
+    // v30: install pure-Lua async HTTP layer (fcc.async etc.)
     installAsyncBootstrap(g_L);
     g_luaReady = true;
     host->log("[Lua] LuaJIT %s ready", LUAJIT_VERSION);
 
-    // #8857(风主): 启动脚本(lua/+scripts.txt+extensions)移至worker线程起点
-    // 执行(原此处的同步调用阻塞主线程启动 — fish.lua等重脚本fbx解析/变体
-    // 构建秒级, 修改后启动fcc卡死几十秒的根因)。worker独占Lua state语义
+    // 启动脚本(lua/+scripts.txt+extensions)在worker线程起点
+    // 执行(避免阻塞主线程启动 — fish.lua等重脚本fbx解析/变体
+    // 构建秒级)。worker独占Lua state语义
     // 保持: 脚本先于任务队列执行(/lua RPC见到的必是加载后状态)。
 
     // Register render-thread draw callback (runs on main/render thread inside ImGui frame)

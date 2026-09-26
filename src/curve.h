@@ -6,7 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <functional>
-#include <mutex>       // #1778-R6(Z6a): g_imgPartMtx
+#include <mutex>       // g_imgPartMtx 互斥保护
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,13 +26,13 @@
 // 曲线框数据结构
 // ============================================================================
 
-// #8262 (风主指令): 右键手绘曲线复杂度判定阈值 — 曲率拐点(凹凸翻转点)数
+// 右键手绘曲线复杂度判定阈值 — 曲率拐点(凹凸翻转点)数
 // 大于此值的路径视为复杂曲线: 不限制控制点数量(≤kWireframeMaxAnchors),
-// 按精确匹配+控制点最少原则拟合。0~3个拐点=简单曲线(圆/椭圆/S弧), 走原
+// 按精确匹配+控制点最少原则拟合。0~3个拐点=简单曲线(圆/椭圆/S弧), 走
 // numAnchors 均匀采样逻辑。
 constexpr int kFreehandInflectionComplex = 3;
 
-// #8262: 非编辑器模式复杂曲线拟合的默认渲染偏差目标(像素) — 渲染后曲线
+// 非编辑器模式复杂曲线拟合的默认渲染偏差目标(像素) — 渲染后曲线
 // 与手绘轨迹的最大偏差≈此值(与自动匹配轮廓 precision 默认2.0px 同语义)
 constexpr float kFreehandPrecisionDefault = 2.0f;
 
@@ -46,7 +46,7 @@ struct CurvePhysicsParams {
   float springK = 16.0f;     // 位置弹簧刚度(N/m)
 };
 
-// 兼容旧名（物体属性已提升为全局 ObjectKind）
+// 兼容旧名（物体属性为全局 ObjectKind）
 using CurveObjectKind = ObjectKind;
 inline const char* curveObjectKindKey(ObjectKind k) { return objectKindKey(k); }
 inline const char* curveObjectKindName(ObjectKind k) { return objectKindKey(k); }
@@ -75,7 +75,7 @@ inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
   return c;
 }
 
-/// 矩形直角 → 贝塞尔4控制点结构 (#1708): 每个直角 C 用
+/// 矩形直角 → 贝塞尔4控制点结构: 每个直角 C 用
 /// [入边点A, C, C, 出边点B] 共4个控制点精确模拟 — A/B 在直边上、双角点重合,
 /// centripetal CR 下: A→C 与 C→B 段切线精确沿边方向 → 两条直边+直角零偏差
 /// (曲线精确经过角点, 非折线非圆角)。输入为4个角点(顺/逆时针均可)。
@@ -112,7 +112,7 @@ rectCornerBezierAnchors(const std::vector<ImVec2> &rectAnchors) {
 }
 
 /// 新建矩形线框: 4角锚点(归一化坐标), isRect=true
-/// #1708: 矩形每个直角转换为贝塞尔曲线 — 每直角4控制点精确模拟
+/// 矩形每个直角转换为贝塞尔曲线 — 每直角4控制点精确模拟
 /// (rectCornerBezierAnchors), 渲染走 Catmull-Rom(禁折线), 直边/直角零偏差
 inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
   BezierCurve c = makeBezierCurve(rectCornerBezierAnchors(rectAnchors));
@@ -120,7 +120,7 @@ inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
   return c;
 }
 
-/// 旧式4角isRect曲线(磁盘旧档/内存残留) → 16点直角贝塞尔结构 (#1708)
+/// 旧式4角isRect曲线(磁盘旧档/内存残留) → 16点直角贝塞尔结构
 /// 非4锚点原样返回
 inline std::vector<ImVec2> upgradeRectCurveAnchors(const BezierCurve &c) {
   if (c.isRect && c.anchors.size() == 4)
@@ -129,7 +129,7 @@ inline std::vector<ImVec2> upgradeRectCurveAnchors(const BezierCurve &c) {
 }
 
 /// 「布料」属性线框参与柔体/布料物理
-/// (挂饰 #1697 不再作为特殊布料, 改为 GPU Pixel Shader 摆动 — 见 dx11_ornament)
+/// (挂饰不做布料物理, 走 GPU Pixel Shader 摆动 — 见 dx11_ornament)
 inline bool curveParticipatesInSoftbody(const BezierCurve &c) {
   return c.objectKind == ObjectKind::Cloth;
 }
@@ -165,10 +165,10 @@ inline bool hasBindCurves(const std::vector<BezierCurve> &curves) {
 
 /// 是否存在可用于水波 mask 的「水面」线框 (不限条数)
 bool hasWaterSurfaceCurves();
-/// 是否存在水波特效 (#1673): 水面线框 或 当前图片激活的水波粒子slot(Ripple/Splash)
+/// 是否存在水波特效: 水面线框 或 当前图片激活的水波粒子slot(Ripple/Splash)
 /// 用于"全图气动(idleMult)"默认值判定: 有线框或水波特效 → 默认0
 bool hasWaterRippleEffect();
-/// 是否存在激活的粒子效果 (#1676): 当前图片任一粒子slot active=true
+/// 是否存在激活的粒子效果: 当前图片任一粒子slot active=true
 /// (Ripple/Splash水波slot已含于hasWaterRippleEffect, 此处含全部类型)
 /// 用于"全图气动(idleMult)"默认值判定: 有粒子效果 → 默认0
 bool hasActiveParticleEffect();
@@ -178,11 +178,11 @@ bool hasGroundSurfaceCurves();
 bool hasSkySurfaceCurves();
 /// 是否存在可用于障碍 mask 的「布料/静物/人脸/挂饰」线框
 bool hasObstacleCurves();
-/// 是否存在可用于风吹摆动的「树林/草地」线框 (#1694)
+/// 是否存在可用于风吹摆动的「树林/草地」线框
 bool hasWindSwayCurves();
-/// 是否存在「树林」线框 (#1694: Forest mask prebake)
+/// 是否存在「树林」线框 (Forest mask prebake)
 bool hasForestSwayCurves();
-/// 是否存在「草地」线框 (#1694: Grass mask prebake)
+/// 是否存在「草地」线框 (Grass mask prebake)
 bool hasGrassSwayCurves();
 
 // ============================================================================
@@ -227,20 +227,20 @@ struct PhysicsParams {
   float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz)
   float airwaveBeatMult = 50.0f;   // 律动倍率
   float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
-  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0; 无→音乐1/非音乐0 (#7965)
-  float airwaveDirection = 330.0f;  // 力度方向(事件力度): 0~360°(0=上,顺时针); -1=随机 (#1686i旧11→330)
-  float airwaveAeroDirection = 300.0f; // 气动方向(全图气动): 0~360°; -1=随机 (#1686i旧10→300)
+  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0; 无→音乐1/非音乐0
+  float airwaveDirection = 330.0f;  // 力度方向(事件力度): 0~360°(0=上,顺时针); -1=随机
+  float airwaveAeroDirection = 300.0f; // 气动方向(全图气动): 0~360°; -1=随机
   bool airwaveSoundField = true;  // 声场模式开关
 
-  // 设置 (#8523 图片参数面板“设置”类别) — 独立于物理/声浪覆盖,
+  // 设置 (图片参数面板“设置”类别) — 独立于物理/声浪覆盖,
   // 可单独存在(settingsActive)而不激活物理覆盖(active)
   bool settingsActive = false; // true = 此图有“设置”覆盖(阴影/背景音乐/隐藏/顶置)
   bool shadow = true;          // 阴影开关(settingsActive时覆盖全局shadowEnabled)
   std::string bgmPath;         // 背景音乐文件路径(空=无)
   int bgmVolume = 60;          // 背景音乐音量 0~100
-  bool hidden = false;         // #1881: 本图显示时隐藏图片与阴影(持久化,
-                               // #1857语义; settingsActive时切图后生效)
-  bool topmost = false;        // #1881: 本图显示时窗口顶置(持久化,
+  bool hidden = false;         // 本图显示时隐藏图片与阴影(持久化,
+                               // settingsActive时切图后生效)
+  bool topmost = false;        // 本图显示时窗口顶置(持久化,
                                // settingsActive时覆盖全局alwaysOnTop)
 
   // 微风
@@ -249,7 +249,7 @@ struct PhysicsParams {
   float windForceMin = 0.1f;  // 微风随机力最小值(牛顿)
   float windForceMax = 0.3f;  // 微风随机力最大值(牛顿)
   float windDuration = 0.3f;     // 微风渐进渐消总时间(秒)
-  float windDirection = 240.0f;  // 微风方向: 0~360°(0=上,90=右,顺时针); -1=随机 (#1686i旧时钟8→240)
+  float windDirection = 240.0f;  // 微风方向: 0~360°(0=上,90=右,顺时针); -1=随机
   float windWavelength = 0.4f;    // 微风波纹波长(米)
   float windFrequency = 0.8f;     // 微风波纹频率(Hz)
 
@@ -291,17 +291,17 @@ void applySystemPhysicsToRuntime();
 /// 仅当当前图片无专有物理参数时才更新，避免覆盖
 void updateGlobalPhysicsDefaults();
 
-/// 当前图片有效阴影开关 (#8523): 本图“设置”覆盖(settingsActive)优先,
+/// 当前图片有效阴影开关: 本图“设置”覆盖(settingsActive)优先,
 /// 否则用全局 g_config.shadowEnabled。渲染/命中区域/插件查询统一走此入口。
 bool imageShadowEnabled();
 
-/// #1881: 当前图片有效顶置开关 — 本图“设置”覆盖(settingsActive)优先,
+/// 当前图片有效顶置开关 — 本图“设置”覆盖(settingsActive)优先,
 /// 否则用全局 g_config.alwaysOnTop。窗口z-order(applyAlwaysOnTop)与
 /// 信息栏顶置显示/切换统一走此入口。(不改写 g_config.alwaysOnTop,
 /// 避免per-image值污染全局持久化 — 同 imageShadowEnabled 原则)
 bool imageAlwaysOnTop();
 
-/// #8523: 按图片路径应用背景音乐播放 — 本图“设置”有bgm路径且文件存在则
+/// 按图片路径应用背景音乐播放 — 本图“设置”有bgm路径且文件存在则
 /// 以设定音量循环播放(独立XAudio2通道, 不显示音乐面板), 否则停止。
 /// 切图入口: showImage(媒体类型确定后)。音乐模式调用方不应触发播放。
 void applyImageBgmPlayback(const std::string &imgPath);
@@ -323,16 +323,16 @@ struct OverlayState {
   // 音乐文件路径 → 封面标签（记住用户最后查看的封面）
   std::unordered_map<std::string, std::string> musicCoverLabels;
 
-  // #1863 媒体文件路径 → VR立体模式（0=关 1=SBS平面 2=TB平面 3/4=鱼眼180 5/6=全景360）
+  // 媒体文件路径 → VR立体模式（0=关 1=SBS平面 2=TB平面 3/4=鱼眼180 5/6=全景360）
   // 持久化到 .fcc_cache/<文件名>.fcc.json 的 "vr_stereo_mode" 字段(每视频独立)
   std::unordered_map<std::string, int> imageVrModes;
 
-  // #2038 媒体文件路径 → 左右翻转（图片/动画/视频显示级镜像, 持久化到
+  // 媒体文件路径 → 左右翻转（图片/动画/视频显示级镜像, 持久化到
   // .fcc_cache/<文件名>.fcc.json 的 "flipH" 字段; false 时无条目保持JSON干净）
   std::unordered_map<std::string, bool> imageFlipH;
 
   // 媒体文件路径 → 粒子设置列表（支持同时显示多种粒子效果）
-  // #1778-R6(Z6a): 粒子GL专用线程会读本表(updateAndRender→rebuildAll/
+  // 粒子GL专用线程会读本表(updateAndRender→rebuildAll/
   // syncAllEmitterTransforms等), 主线程load/clear/面板会写 → 全局递归互斥
   // g_imgPartMtx 保护(worker读点+主写点; 主线程只读无需加锁)
   std::unordered_map<std::string, std::vector<particles::ParticleSettings>> imageParticles;
@@ -364,7 +364,7 @@ struct OverlayState {
   int hoverAnchorIdx = -1;
 
   // --- Undo/Redo (Memento 模式) ---
-  // #1818 混合撤销/重做: 快照=持久化数据(曲线+粒子配置列表)统一时间线 —
+  // 混合撤销/重做: 快照=持久化数据(曲线+粒子配置列表)统一时间线 —
   // 线框编辑与粒子编辑共用一条历史, Ctrl+Z按时间顺序依次回退两类编辑;
   // hasParticles=false 为旧版条目(仅曲线, 反序列化旧档), undo/redo跳过粒子恢复
   struct OverlaySnapshot {
@@ -377,7 +377,7 @@ struct OverlayState {
   std::vector<OverlaySnapshot> redoStack;
   static const size_t MAX_UNDO = 50;
 
-  // --- #1818 粒子编辑撤销观察基准 ---
+  // --- 粒子编辑撤销观察基准 ---
   // 最近一次入栈(或确认)的 imageParticles[currentImage] 快照 — 每帧行末
   // observeParticlesForUndo() 与实时值比对, 差异即把"变化前状态"入栈。
   // 面板成员变量未提交(auto-save写回imageParticles之前)的修改不入历史。
@@ -413,7 +413,7 @@ struct OverlayState {
   }
 
   void setCurrentImage(const std::string &path);
-  // #8262 (风主指令): 右键手绘曲线拟合入库。
+  // 右键手绘曲线拟合入库。
   // normalizedPoints: 旋转校正后的图像归一化坐标轨迹(闭合);
   // numAnchors: 简单曲线(拐点≤3)的锚点数(原逻辑);
   // dispW/dispH: 当前图片显示尺寸(像素, 用于归一化⇄像素空间换算; ≤0时退回原逻辑);
@@ -445,7 +445,7 @@ struct OverlayState {
     redoStack.clear();
   }
 
-  // --- #1818 粒子编辑撤销支持 ---
+  // --- 粒子编辑撤销支持 ---
   // 帧行末调用(主线程): imageParticles[currentImage] 与观察基准不一致时,
   // 把变化前状态作为混合快照入栈(粒子编辑自动进入与线框共用的时间线)。
   // 切换图片/首次调用时仅重建观察基准(不入栈)。
@@ -475,7 +475,7 @@ struct OverlayState {
   void parseImageJsonEntry(const std::string &dir, const std::string &imagePath,
                            const std::string &fname, const nlohmann::json &imgObj);
 
-  // #1863 VR立体模式 per-video 存取（持久化 .fcc_cache/<名>.fcc.json）
+  // VR立体模式 per-video 存取（持久化 .fcc_cache/<名>.fcc.json）
   // 路径统一规范化(\→/) — imageVrModes 的 key 来自 loadFromJson 的
   // fullImgPath(dir+"/"+fname, 正斜杠), 调用方传入的路径可能是原始反斜杠格式。
   // vrStereoModeFor: 无记录返回 0（原生播放）
@@ -500,7 +500,7 @@ struct OverlayState {
       imageVrModes[p] = mode;
   }
 
-  // #2038 左右翻转 per-image 存取（持久化 .fcc_cache/<名>.fcc.json "flipH"）。
+  // 左右翻转 per-image 存取（持久化 .fcc_cache/<名>.fcc.json "flipH"）。
   // 路径统一规范化(\→/) — imageFlipH 的 key 来自 loadFromJson 的
   // fullImgPath(正斜杠), 调用方传入的路径可能是原始反斜杠格式。
   bool flipHFor(const std::string &path) const {
@@ -539,14 +539,14 @@ struct OverlayState {
 };
 
 extern OverlayState g_overlay;
-// #1778-R6(Z6a): imageParticles读写互斥(见OverlayState::imageParticles注释)
+// imageParticles读写互斥(见OverlayState::imageParticles注释)
 extern std::recursive_mutex g_imgPartMtx;
 
 // ============================================================================
 // 坐标转换
 // ============================================================================
 
-// flipH(#2038): true=最终屏幕坐标绕图像中心水平镜像(与渲染完成的FB翻转
+// flipH: true=最终屏幕坐标绕图像中心水平镜像(与渲染完成的FB翻转
 // dx11FlipFrameH 同轴同序 — 曲线/交互贴合翻转显示的内容)。
 ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
                           float dispW, float dispH, float rotationDeg,
@@ -562,23 +562,23 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
 
 std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 
-// #8262 (风主指令): 手绘路径曲率拐点计数 — 闭环路径上的凹凸翻转点数。
+// 手绘路径曲率拐点计数 — 闭环路径上的凹凸翻转点数。
 // pathPx 为图像像素空间坐标(等距度量, 非等比缩放安全)。先 64 点闭环弧长
 // 均匀重采样消除鼠标抖动/采样不均, 再计算逐点有符号转角(atan2叉积),
 // 低于1.5°的平直段视为0(噪声门限), 统计剩余角度序列的符号翻转次数。
 int curveInflectionCount(const std::vector<ImVec2> &pathPx);
 
-// #1695: Ramer-Douglas-Peucker 简化 (开放路径)
+// Ramer-Douglas-Peucker 简化 (开放路径)
 // keep标记保留点; 点数<3返回false
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep);
 
-// #1741/#8254 (风主指令): CR拐角结构化 — 精确匹配下控制点最少。
-// 转角≥cornerDeg且两邻边≥minEdge的拐角替换为[入点,角,角,出点]4锚结构(同#1708
+// CR拐角结构化 — 精确匹配下控制点最少。
+// 转角≥cornerDeg且两邻边≥minEdge的拐角替换为[入点,角,角,出点]4锚结构(同
 // rectCornerBezierAnchors规则, 入/出点距角=0.25×较短邻边): centripetal CR下
 // 入段切线精确沿入边、出段沿出边 → 直边/拐角零偏差。平缓点原样保留。
-// 直边0中间点(CR共线4点严格保直) — 替代旧"长直边盲目均分插点",
-// 直线/简单弧段上不再堆冗余控制点(每直边≤2结构点, 简单弧段≤4点)。
+// 直边0中间点(CR共线4点严格保直) — 直线/简单弧段上不堆冗余控制点
+// (每直边≤2结构点, 简单弧段≤4点)。
 // cornerDeg=60°: 只结构化真尖角(矩形90°✓); 自然轮廓噪声级转角(<60°)保留单点
 // 避免4×膨胀。minEdge=6px: 毛刺小特征不结构化。
 std::vector<ImVec2>
@@ -602,16 +602,16 @@ crCornerStructureAnchorsP(const std::vector<std::pair<float, float>> &pts,
   return out;
 }
 
-// #1741: 单个线框控制点数量硬上限 (风主指令) — 自动匹配线框/编辑模式魔术棒
+// 单个线框控制点数量硬上限 — 自动匹配线框/编辑模式魔术棒
 // 生成的单条曲线锚点数不得超过此值
 constexpr size_t kWireframeMaxAnchors = 256;
 
 
-// #8262 (风主指令): 复杂手绘曲线精确拟合 — 精确匹配且控制点最少(无冗余)。
+// 复杂手绘曲线精确拟合 — 精确匹配且控制点最少(无冗余)。
 // pathPx: 图像像素空间闭合轨迹; epsPx: RDP弦高容差(像素, 建议传
 // 2×渲染偏差目标 — CR插值偏差≈相邻锚点弦高的1/4, 2×预算保证渲染偏差达标);
 // maxAnchors: 锚点硬上限(超限时 eps 逐级×1.35 重简化直至达标, 精度让位)。
-// 管线(与 curveAutoFitContour #1741/#8254 同源): 包围盒4极值点最远点对分割
+// 管线(与 curveAutoFitContour 同源): 包围盒4极值点最远点对分割
 // 双段 → RDP(最少特征点) → 闭合锚点环合并 → <1px 相邻去重 →
 // crCornerStructureAnchors 尖角4锚精确结构(贝塞尔特性: centripetal CR 下
 // 直边零偏差+尖角零偏差)。锚点<3 时返回空。
@@ -619,17 +619,17 @@ std::vector<ImVec2>
 fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
                           int maxAnchors = (int)kWireframeMaxAnchors);
 
-// #1736: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
+// 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
 // 语义参照图片编辑模式"魔术棒": 容差flood fill + 羽化 + 轮廓追踪 + RDP简化
 struct ContourFitParams {
   float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的RGBA通道差平方和阈值)
   float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
   float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
-  float scale = 0.5f;       // 缩放 0~1 (#1743 语义: 以原线框为基准中心缩放,
+  float scale = 0.5f;       // 缩放 0~1 (以原线框为基准中心缩放,
                             //       寻找轮廓边界改变线框形状匹配;
                             //       0.5=原样匹配; <0.5 mask腐蚀内收(0=收缩至
                             //       消失→拒绝); >0.5 mask膨胀外扩(1.0=扩张至全图))
-  // HSV 多维判据权重 (#8245): 各维度差异归一化后加权计入颜色距离
+  // HSV 多维判据权重: 各维度差异归一化后加权计入颜色距离
   // (0=不启用, 全0时与纯YCbCr判据行为完全一致; 低饱和度区域Cb/Cr抖动大而
   //  色相环距离稳定 — 色相权重对症亮度相近但颜色不同的弱对比边界)
   float hueWeight = 0.0f;   // 色相权重 0~1 (色相环差异, 圆形度量)
@@ -644,7 +644,7 @@ struct ContourFitParams {
 };
 
 
-// #1736: 自动匹配轮廓 — 魔术棒式轮廓匹配
+// 自动匹配轮廓 — 魔术棒式轮廓匹配
 // inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)
 // 成功时outCurve=继承属性+新锚点集(矩形→曲线isRect=false); 失败返回false不改outCurve
 // 算法: 线框内部取种子点 → 容差flood fill → 羽化 → 缩放(距离变换内收/外扩) →
@@ -659,7 +659,7 @@ std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
                                   int numAnchors, float dispW, float dispH);
 
 // ============================================================================
-// #1702: 线框合并/去重 — 基于 Clipper2 多边形布尔运算(精确匹配范围)
+// 线框合并/去重 — 基于 Clipper2 多边形布尔运算(精确匹配范围)
 // 曲线经 Catmull-Rom 采样(24段/弧, 与渲染一致)成闭合多边形后参与布尔运算,
 // 结果外轮廓经 RDP 闭合简化+直边细分重建锚点环("自动删除/生成控制点")
 // ============================================================================

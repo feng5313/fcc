@@ -59,7 +59,7 @@ void vp_prefetch_focus(VideoPluginHandle* handle,
 bool vp_render_to_fbo(VideoPluginHandle* handle, unsigned int fbo, int w, int h);
 // Render to software pixel buffer (DX11 mode)
 bool vp_render_to_sw(VideoPluginHandle* handle, uint8_t* outPixels, int w, int h);
-/// #1687 零拷贝: 获取渲染线程槽位像素指针(主线程持锁期间渲染线程避让)。
+/// 零拷贝: 获取渲染线程槽位像素指针(主线程持锁期间渲染线程避让)。
 bool vp_acquire_new_sw(VideoPluginHandle* handle, const uint8_t** outPixels, int* outW, int* outH);
 void vp_release_sw(VideoPluginHandle* handle);
 // Peek/copy latest ready SW frame (works while paused; ignores "unconsumed" flag).
@@ -77,7 +77,7 @@ bool vp_first_frame_ready(VideoPluginHandle* handle);
 bool vp_file_changed(VideoPluginHandle* handle);
 int  vp_frame_w(VideoPluginHandle* handle);
 int  vp_frame_h(VideoPluginHandle* handle);
-// #1774: mpv estimated-vf-fps — 视频实际渲染帧率估计（0=尚无估计）
+// mpv estimated-vf-fps — 视频实际渲染帧率估计（0=尚无估计）
 double vp_estimated_vf_fps(VideoPluginHandle* handle);
 
 // ---- Controls ----
@@ -127,7 +127,7 @@ float vp_get_audio_balance(VideoPluginHandle* handle);
 // Passing count=0 clears the equalizer filter.
 void vp_set_equalizer(VideoPluginHandle* handle, const float* freqs, const float* gains, int count);
 
-// ---- #1863 VR stereo mode (video filter chain) ----
+// ---- VR stereo mode (video filter chain) ----
 // 把 VR 分屏视频还原为单眼画面（正规VR播放方式: mpv vf 立体分离 stereo3d）。
 // mode: 0=关闭 1/3/5=SBS(平面/鱼眼/全景) 2/4/6=TB — 立体分离在插件,
 // 反畸变重映射与视角旋转在 fcc 渲染端 GPU shader(正规VR眼镜管线)。

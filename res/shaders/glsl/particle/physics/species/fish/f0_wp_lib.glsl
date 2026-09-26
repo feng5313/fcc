@@ -1,23 +1,18 @@
 // ============================================================================
 // [cs_physics·species/fish/f0_wp_lib.glsl] 水域采样waterAt3 + 生物格航点库(bioStepWp/wpZhabit/wpAvoid*/attractWpCell) — 鱼域专用
-// 管线位置: 翻译单元声明区 | 源: 原cs_physics.glsl L211-L636 (#2037物种分离重构, 内容逐字搬迁)
+// 管线位置: 翻译单元声明区
 // ============================================================================
 
 
-// #1778R6曾在此定义maskRectIn(图内判定) — #1800后waterAt3图外改贴边最近点
-// 求值(不再需要独立图内判定), 无调用者已删; 图内/图外语义见waterAt3。
-
-// #1778R6: mask感知采样 — 图内=mask真值(边缘带赦blur软边)。
-// #1778R6b(风主"图片底部等边界还是减速阻挡"): 边缘带(距矩形边<14px)也
+// mask感知采样 — 图内=mask真值(边缘带赦blur软边)。
+// 边缘带(距矩形边<14px)也
 // 视为水 — mask栅格blur软边(256res×blur1≈4-8px渐变)在图片最后几像素
 // 值<0.5, 软推把它当岸推回=边缘隐形墙; 边缘带放行=鱼流畅穿出图。
-// #1778R14c: 边缘带只豁免blur软边(raw>0.25), 不豁免深地(raw≈0)。
-// #1778R16曾改"图外=恒陆(图矩形硬边界)"根治"鱼在桌面背景巡游" — 但图边
-// 重现隐形墙(#1800风主#8413-5"图边/与图边重叠的mask边不得阻挡鱼的游动")。
-// #1800(风主#8413-5): 图外恢复R14f贴边最近点求值 — local钳到矩形内, 逆变换
+// 边缘带只豁免blur软边(raw>0.25), 不豁免深地(raw≈0)。
+// 图外=贴边最近点求值 — local钳到矩形内, 逆变换
 // 回鱼域采样(maskLocal19逆: pos=center+(c·lx−s·ly, −(s·lx+c·ly))同源y翻转):
-//   水贴边处=水面延续(=水, 放行穿出图边, 不改速度方向; "桌面巡游"由oob整鱼
-//   出图销毁根治——已扩展到全部鱼模式, 鱼整体出图即刻销毁不滞留);
+//   水贴边处=水面延续(=水, 放行穿出图边, 不改速度方向; 鱼整体出图由oob
+//   销毁处理, 不滞留图外);
 //   陆贴边处=陆(延伸常量场: 不穿越陆地, 梯度≈0不再产生图边推回)。
 // 全部水域消费点(黄金收缩/mode3触岸状态机/软推/锚点让行)单源生效。
 float waterAt3(vec2 posPx){
@@ -47,7 +42,7 @@ vec3 bioCellCenter(int cell){
 
 // 格子中心必须在鱼真正能停住的域里. 圆盘/方盒外的空格会被边墙挡成贴边滑行.
 // diskR>0.5 用圆盘, 否则用方盒. mask开时还得在水里. 不读视角.
-// #2032(风主钦定): z(水深)域=生物网格全域 — 深水/浅水由网格决定(格1..62
+// z(水深)域=生物网格全域 — 深水/浅水由网格决定(格1..62
 // 全合法), 与游动域(domExt=0.4×缩放)/视角无关; xy仍按活动域验收。
 bool bioWpInside(vec3 ctr, vec3 domCn, vec3 domExt, float diskR){
     vec3 gsz = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
@@ -65,8 +60,8 @@ bool bioWpInside(vec3 ctr, vec3 domCn, vec3 domExt, float diskR){
 }
 
 // 网格最外层, 以及活动域墙内一圈, 都是边界格. 边界格算越界.
-// #2032: z rim=纯网格层边界(格0/63已在上方判定), 深水/浅水端格1..62全合法
-// (旧z域墙rim判定按domExt.z×0.55把两端30%格全标rim=航点内推回中部根源)。
+// z rim=纯网格层边界(格0/63已在上方判定), 深水/浅水端格1..62全合法
+// (z域墙rim若按domExt.z×0.55会把两端30%格全标rim=航点内推回中部)。
 bool bioCellRim(ivec3 c, vec3 domCn, vec3 domExt, float diskR){
     if(c.x <= 0 || c.x >= 63 || c.y <= 0 || c.y >= 63 || c.z <= 0 || c.z >= 63)
         return true;
@@ -95,7 +90,7 @@ int bioMirrorAxis(int v){
 
 // 转向后沿"速度挡位×3~6秒"的生物格前进(越界/出水/出圆盘→截断至界内).
 // 人已经贴在边界上时, 新方向改向域内.
-// #9231(风主): spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
+// spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
 // ×固定2秒); 否则常规(当前速度×3~6秒)。
 int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
               vec3 domCn, vec3 domExt, float diskR,
@@ -112,7 +107,7 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     float gszW = max((uBioGridMax.x - uBioGridMin.x) / float(BIO_DIM), 1e-3);
     vec3 nOut = vec3(0.0);
     bool hit = false;
-    // #9226(风主): 边缘附近2格内 → 航点决策避开边缘(方向改向内/切向, 不选朝外)
+    // 边缘附近2格内 → 航点决策避开边缘(方向改向内/切向, 不选朝外)
     float edgeRW = 2.0 * gszW;
     if(diskR > 0.5){
         vec2 rv = fromPos.xy - domCn.xy;
@@ -126,9 +121,9 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         vec3 lim = max(domExt, vec3(1.0));
         if(abs(rel.x) > lim.x - edgeRW){ hit = true; nOut.x = sign(rel.x); }
         if(abs(rel.y) > lim.y - edgeRW){ hit = true; nOut.y = sign(rel.y); }
-        // #2032(风主钦定): z(水深)边缘=生物网格层两端(2格内才内向) — 深水/
-        // 浅水端为合法活动区, 旧按domExt.z(0.4×缩放)判边缘=极端层鱼方向恒
-        // 被推向中部根源; xy仍按活动域边缘回避。
+        // z(水深)边缘=生物网格层两端(2格内才内向) — 深水/
+        // 浅水端为合法活动区(按domExt.z判边缘会把极端层鱼方向恒
+        // 推向中部); xy仍按活动域边缘回避。
         float gzZw = max((uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM), 1e-3);
         if(fromPos.z < uBioGridMin.z + 2.0 * gzZw){ hit = true; nOut.z = 1.0; }
         else if(fromPos.z > uBioGridMax.z - 2.0 * gzZw){ hit = true; nOut.z = -1.0; }
@@ -136,9 +131,9 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     }
     if(hit && dot(nd, nOut) > -0.35)
         nd = normalize(nd - nOut * (dot(nd, nOut) + 0.65));
-    // #9226(风主): 航点距离=速度挡位×3~6秒（生物格折算） — 旧"2~10格"固定步
-    // 数使快鱼航段过短(频繁换点=边界方向抖动源); 慢鱼相对过长(到达迟滞)。
-    // #9231: 事件航点=最高速度挡位×固定2秒(spdOv/durOv覆盖)
+    // 航点距离=速度挡位×3~6秒（生物格折算） — 固定"2~10格"步数
+    // 使快鱼航段过短(频繁换点=边界方向抖动源); 慢鱼相对过长(到达迟滞)。
+    // 事件航点=最高速度挡位×固定2秒(spdOv/durOv覆盖)
     float spdWp = (spdOv > 0.5) ? spdOv : max(length(dir), 1.0);
     float durWp = (durOv > 0.1) ? durOv : (3.0 + fract(salt * 5.7) * 3.0);
     int steps = clamp(int(spdWp * durWp / gszW + 0.5), 1, 60);
@@ -154,9 +149,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             st.z = (nd.z >= 0.0) ? steps : -steps;
     }
     // 航点不得在正上/正下方30°锥内(逃离不经此函数): 竖直步长≤水平步长×√3.
-    // #2032(风主钦定"不应该有任何轴向偏好或压制"): 事件航点(spdOv>0.5)
-    // 跳过锥约束 — 朝鼠标/逃离方向的深度位移不被水平陪衬稀释; 常规巡游
-    // 航点保留锥(生态: 巡游主水平, 深潜/上浮斜向)。
+    // 事件航点跳过锥约束 — 朝鼠标/逃离方向的深度位移不被水平陪衬稀释;
+    // 常规巡游航点保留锥(生态: 巡游主水平, 深潜/上浮斜向)。
     bool evtC = (spdOv > 0.5);
     if(!evtC && st.z != 0){
         float hxW = sqrt(float(st.x * st.x + st.y * st.y));
@@ -177,8 +171,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         if(abs(float(st.z)) > capW)
             st.z = (st.z > 0 ? 1 : -1) * max(int(capW), 1);
     }
-    // #9226(风主): 越界/出水/出固定位置圆盘 → 沿方向缩距**截断至界内**
-    // (保持方向) — 替代旧"反向(cc-st)+镜像": 反向=到边界掉头, 是底部/边缘
+    // 越界/出水/出固定位置圆盘 → 沿方向缩距**截断至界内**
+    // (保持方向) — 不用"反向(cc-st)+镜像": 反向=到边界掉头, 是底部/边缘
     // 方向跳变源; 截断=鱼朝边界继续游到最近界内点, 下段决策再自然回域。
     ivec3 use = cc;
     {
@@ -189,7 +183,7 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                 int ciC = cand.x + 64 * (cand.y + 64 * cand.z);
                 vec3 ctrC = bioCellCenter(ciC);
                 // 按目标格中心实际仰角复核30°锥(补水平步去竖直步)
-                // #2032: 事件航点跳过(同上evtC — 无轴向压制)
+                // 事件航点跳过(同上evtC — 无轴向压制)
                 float dzC = ctrC.z - fromPos.z;
                 vec2 dhC = ctrC.xy - fromPos.xy;
                 if(!evtC && abs(dzC) > 0.0 && dot(dhC, dhC) < dzC * dzC * 3.0){
@@ -248,7 +242,7 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         use = ivec3(clamp(use.x, 1, 62), clamp(use.y, 1, 62), clamp(use.z, 1, 62));
     }
     // 终审: 边界内推可能又步回竖直, 仍进30°锥则拉回自身z层(dz=0必在锥外).
-    // #2032: 事件航点跳过(同evtC — 无轴向压制).
+    // 事件航点跳过(同evtC — 无轴向压制).
     if(!evtC){
         int ciE = use.x + 64 * (use.y + 64 * use.z);
         vec3 ctrE = bioCellCenter(ciE);
@@ -260,13 +254,12 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     return use.x + 64 * (use.y + 64 * use.z);
 }
 
-// #1991: 航点z层抽取 — 物种垂直习性在网格z层上的承载。
-// #2032(风主钦定): 深水/浅水区完全由生物网格决定, 与游动域(boundsExtF
+// 航点z层抽取 — 物种垂直习性在网格z层上的承载。
+// 深水/浅水区完全由生物网格决定, 与游动域(boundsExtF
 // 0.4×缩放)/视角无关 — z抽取域=生物网格z全域[gMin.z,gMax.z]均匀+altF
-// 习性偏置(±25%全域, clamp域内): 习性只构成分布倾向, 不构成子带限制
-// (旧带幅(0.06+0.12×zUse)×domExt.z等一切以domExt为基准的窄带语义废除)。
+// 习性偏置(±25%全域, clamp域内): 习性只构成分布倾向, 不构成子带限制。
 // 目标层抽取=目标选择(x/y同为随机抽取), 非力/速度/位置钳制; x/y仍由
-// bioStepWp沿动量方向步进。全鱼统一调用(#1993: 鱼缸双轨豁免已删)。
+// bioStepWp沿动量方向步进。全鱼统一调用。
 int wpZhabit(int cell, float altW, vec3 gMin, vec3 gMax, float salt){
     float rZ = fract(sin(salt * 43.17 + 11.5) * 43758.5453);
     float zQ = clamp(rZ + altW * 0.25, 0.0, 1.0);
@@ -278,7 +271,7 @@ int wpZhabit(int cell, float altW, vec3 gMin, vec3 gMax, float salt){
     return cell;
 }
 
-// === #9269(风主): 头鱼航点同类避让 ===
+// === 头鱼航点同类避让 ===
 // 航点格上下左右前后6个轴向邻格(±x/±y/±z)是否有同种活鱼 — bioCells 直接
 // 读格槽(info的species位, ids=0/自身=跳过; 槽释放即ids清零, info残影无害)。
 bool wpHasSameSpecies(int cell, uint species, uint selfPid){
@@ -300,7 +293,7 @@ bool wpHasSameSpecies(int cell, uint species, uint selfPid){
     return false;
 }
 
-// #9269(风主): 航点6邻格有同类 → 向前延伸寻找新航点 — 决策起点(cc)沿
+// 航点6邻格有同类 → 向前延伸寻找新航点 — 决策起点(cc)沿
 // 行进向(dir)每次前移2格重新bioStepWp(航点更前更远, salt递变重抽偏转角),
 // 最多4次仍拥挤则接受(防把头鱼推越界/死循环)。事件航点保持事件参数
 // (spdOv/durOv); 常规航点经wpZhabit z层抽取。夺食状态机不经此(航点=鼠标锚定)。
@@ -324,10 +317,10 @@ int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
     return cell;
 }
 
-// === #9275(风主): 常规航点避驱离圈 ===
+// === 常规航点避驱离圈 ===
 // 驱离激活(attract<0)时常规航点落在影响圈附近会把鱼群引回圈边反复
-// 进出(进圈逃→出圈被群游目标拉回=对冲拥堵/满格方格堆积根源);
-// #9276(风主钦定): 航点推到**2倍影响半径外**(与事件航点同标准);
+// 进出(进圈逃→出圈被群游目标拉回=对冲拥堵/满格方格堆积);
+// 航点推到**2倍影响半径外**(与事件航点同标准);
 // 航点xy沿背离鼠标向推出(世界格clamp 1..62, z层保持)。
 // 事件航点不经此(evtDurW已保证出圈距离); 吸引(>0)/无交互原样返回。
 int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
@@ -340,7 +333,7 @@ int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
     float dM_M = length(toM_M);
     float limM = inflR_M * 2.0;
     if(dM_M >= limM) return cell;                     // 已在2倍圈外
-    // 屏面背离向 → 世界xy(#2018逆映射, z小量并入x向近似)
+    // 屏面背离向 → 世界xy(逆映射, z小量并入x向近似)
     vec2 awayS = (dM_M > 1.0) ? -toM_M / dM_M : vec2(1.0, 0.0);
     vec2 pushW = vec2(awayS.x, awayS.y * vCeM);
     float pW = length(pushW);
@@ -354,12 +347,12 @@ int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
     return cM.x + 64 * (cM.y + 64 * cM.z);
 }
 
-// === #2033(风主#9267钦定): 夺食四阶段航点状态机 ===
+// === 夺食四阶段航点状态机 ===
 // ①快速转身加速冲向鼠标(航点=鼠标投影点, 逐帧跟随) ②到达后不减速继续前冲
 // 3~6身长(航点=前方位置, 进入②时快照) ③减速转弯绕鼠标慢速游2~3秒(航点=
 // 鼠标侧方切向点=绕鼠标圆周游) ④循环回①。
-// 位置/方向变化唯一源=航点变化 — 废除一切连续场/每帧直改方向(旧穿掠-回转
-// 场的航向相对方向正反馈 + #2032事件航点每帧重抽随机方向 = 原地自旋根源)。
+// 位置/方向变化唯一源=航点变化 — 不用连续场/每帧直改方向(航向相对方向
+// 正反馈会造成原地自旋)。
 // 状态槽: extra3.y=相位(0=未激活/1/2/3), extra2.w=相位起始time(出生清零)。
 // 返回航点格(1..62); -1=保持当前航点(②前冲快照段); phOut/t0Out=新状态
 // (调用方写回槽; 吸引失活时由调用方清extra3.y=0)。
@@ -368,7 +361,7 @@ int attractWpCell(vec3 posW, vec3 velW, vec3 wpCur, bool wpValid,
                   float seedF, float timeF, float reachR,
                   float phIn, float t0In,
                   out float phOut, out float t0Out){
-    // 鼠标→世界投影(#2018映射: 屏面(u1,u2)→世界(u1, u2·ce, −u2·se); 俯视
+    // 鼠标→世界投影(映射: 屏面(u1,u2)→世界(u1, u2·ce, −u2·se); 俯视
     // Δ=0时恒等鼠标xy — 目标点世界锚定, 与鱼自身航向零耦合=无自旋反馈)
     float tmL = length(toM);
     vec3 dirM = (tmL > 1e-3)

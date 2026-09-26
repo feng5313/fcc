@@ -6,8 +6,8 @@
 #include "fcp_format.h"
 #include "image_decoder.h"  // readFileBytes
 #include "log.h"
-#include "mmap_file.h"     // #7323: MappedFile 20G大文件零拷贝
-#include "platform_time.h"  // #7285: 阶段耗时打点
+#include "mmap_file.h"     // MappedFile 20G大文件零拷贝
+#include "platform_time.h"  // 阶段耗时打点
 #include "zip_reader.h"
 
 #include <algorithm>
@@ -49,14 +49,14 @@ struct FcpAnimPlayer::Impl {
     double totalDur = 0.0;
     bool timelineProvisional = false; // 有帧时长未知: 容器时长到达后回填修正
 
-    // 渐进加载(#7272/#7286/#7314): 首帧已显示, 后台线程按时间轴序补解,
+    // 渐进加载: 首帧已显示, 后台线程按时间轴序补解,
     // 每帧就绪即发布(带序号)→主线程按槽位吸收(时间轴长度不变→零抖动)
     struct ProgState {
         std::string path;
         int canvasW = 0, canvasH = 0;
         double globalFps = 12.0;
         int totalN = 0;             // 时间轴帧数(metas)
-        // #7323: 大文件(20G)内存映射 — 零拷贝零读入, 条目按窗口按需解码
+        // 大文件(20G)内存映射 — 零拷贝零读入, 条目按窗口按需解码
         // 生命周期: 后台线程持引用解码, unload时abort后释放(视图指针失效
         // 前线程必已退出 — abort检查点在每个feed回调)
         std::shared_ptr<MappedFile> mapped; // null=文件打开失败
@@ -79,14 +79,14 @@ struct FcpAnimPlayer::Impl {
 
     // 播放状态(绝对时间轴)
     double absTime = 0.0;       // 播放头时间(s); t = absTime mod totalDur
-    bool playStarted = false;   // #7321: 渐进期全帧就绪前不开播(首帧画面等待)
+    bool playStarted = false;   // 渐进期全帧就绪前不开播(首帧画面等待)
     int curFrame = 0;           // 时间轴当前帧序(由absTime定位, 与就绪无关)
     int curDisplay = 0;         // 实际显示帧序(=最近就绪前驱; 全就绪时=curFrame)
     double timeInFrame = 0.0;   // 当前帧内时间(显示/插值用)
     std::vector<int> subset;    // 播放子集(时间轴索引, 空=全部)
     std::vector<double> subsetPrefix; // 子集时间轴前缀(subset非空时有效)
     double subsetTotalDur = 0.0;
-    // #7420: 播放控制(视频面板接管动画+内嵌音频)
+    // 播放控制(视频面板接管动画+内嵌音频)
     bool ctlPaused = false;     // 暂停(update不推进)
     double ctlSpeed = 1.0;      // 倍率(update按倍率推进)
     bool ctlLoop = true;        // 循环(默认循环, fcp图片语义)
@@ -95,7 +95,7 @@ struct FcpAnimPlayer::Impl {
     std::vector<uint8_t> interpBuf;
     bool interpActive = false;
 
-    // #7412: 帧级元数据(frameIdx → 条目列表; 播放到该帧时audio播/text歌词)
+    // 帧级元数据(frameIdx → 条目列表; 播放到该帧时audio播/text歌词)
     // loadImpl阶段1读取(manifest零像素解码), 独立于像素渐进
     std::vector<std::vector<fcp::FcpMetadataItem>> frameMetas; // 下标=时间轴帧序
     int lastAudioFramePlayed = -1;   // 已触发音频的帧(防重复; 切帧时换曲)
@@ -103,7 +103,7 @@ struct FcpAnimPlayer::Impl {
     fcp::FcpMetadataItem pendingFrameAudio;  // 待主循环播放的帧音频(update置入)
     bool hasPendingFrameAudio = false;
 
-    // #7412: 取指定时间轴帧的帧级条目中第一个指定类型条目; 无→nullptr
+    // 取指定时间轴帧的帧级条目中第一个指定类型条目; 无→nullptr
     const fcp::FcpMetadataItem* frameMetaAt(int frameIdx, const char* type) const {
         if (frameIdx < 0 || frameIdx >= (int)frameMetas.size()) return nullptr;
         for (auto& m : frameMetas[frameIdx])
@@ -360,7 +360,7 @@ static void fcpAnimCachePut(const std::string& path,
     g_animCache.push_back(std::move(e));
 }
 
-// 主线程poll渐进结果(#7272/#7286/#7314):
+// 主线程poll渐进结果:
 // 按槽位吸收带序号帧 → 时间轴帧数恒定(零抖动); 帧时长未知时容器时长回填;
 // done时校验+写缓存+释放渐进状态
 void FcpAnimPlayer::Impl::pollProgressive() {
@@ -477,7 +477,7 @@ bool FcpAnimPlayer::load(const std::string& path) {
 }
 
 // 内部加载实现 (不调 unload, 由 load/loadAsync 负责前置清理 — 避免future自等待死锁)
-// 渐进式加载(#7272不论动画多长都秒开; #7314固定时间轴零抖动):
+// 渐进式加载(不论动画多长都秒开; 固定时间轴零抖动):
 //   阶段1: loadFcpFrameMetas纯文本解析全部帧元数据(零像素解码)建完整时间轴
 //          + loadFcp(onlyFirst)首帧像素 → 立即loaded可显示, 播放节奏已固定
 //   阶段2: 后台按时间轴序补解剩余帧, 每帧就绪即发布(带序号) → 主线程填槽
@@ -502,7 +502,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
             im.curDisplay = 0;
             im.absTime = 0.0;
             im.timeInFrame = 0;
-            // #7412: 缓存只存像素, 帧级元数据轻量重读(零像素解码)
+            // 帧级元数据: 缓存只存像素, 帧级元数据轻量重读(零像素解码)
             im.frameMetas.assign(im.frames.size(), {});
             {
                 std::vector<fcp::FcpMetadataItem> items;
@@ -522,7 +522,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         }
     }
 
-    // ── 阶段1a: 帧元数据(纯stack.xml文本解析, ~ms级) → 完整时间轴(#7314零抖动关键) ──
+    // ── 阶段1a: 帧元数据(纯stack.xml文本解析, ~ms级) → 完整时间轴(零抖动关键) ──
     std::vector<fcp::FcpFrameMeta> metas;
     std::string seqEntry;
     if (!fcp::loadFcpFrameMetas(path, metas, seqEntry) || metas.empty()) {
@@ -554,7 +554,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 
     // 预分配N槽时间轴(时长权威值=stack.xml fcc_frame_dur; 未知用容器时长占位)
     // fcc_frame_dur缺省时(外部导入动画未显式存时长), 先用fps倒数占位,
-    // 阶段2容器时长到达后回填修正(#7314原始帧时长严格还原)
+    // 阶段2容器时长到达后回填修正(原始帧时长严格还原)
     im.frames.assign(N, Impl::Frame());
     im.timelineProvisional = false;
     for (int i = 0; i < N; i++) {
@@ -566,7 +566,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         }
     }
 
-    // #7412: 帧级元数据收集(loadFcpMetadataItems已分发: 首帧层→layers[].frameMetadata,
+    // 帧级元数据收集(loadFcpMetadataItems已分发: 首帧层→layers[].frameMetadata,
     // 其余帧层(onlyFirst模式被跳过)→metadataItems带frame标记) → 按时间轴序合并到im.frameMetas
     // 播放时: 帧audio条目换播, 帧text条目更新歌词(直到下一帧文本代替)
     im.frameMetas.assign(N, {});
@@ -631,7 +631,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
              path.c_str(), im.canvasW, im.canvasH, im.globalFps);
 
     // ── 阶段2: 后台按时间轴序补解(纯计算, 不碰this) → 主线程poll填槽 ──
-    // detach线程持有ProgState共享块: unload()/析构abort+零等待, 修复切图交错闪烁(#7286)
+    // detach线程持有ProgState共享块: unload()/析构abort+零等待, 避免切图交错闪烁
     im.prog = std::make_shared<Impl::ProgState>();
     im.prog->path = path;
     im.prog->canvasW = im.canvasW;
@@ -644,10 +644,10 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     auto bgCopy = std::make_shared<std::vector<uint8_t>>(std::move(bg));
     bool hasBgCopy = hasBg;
     std::string seqEntryCopy = seqEntry;
-    // #7323: 大文件内存映射(20G零拷贝) — 后台线程解码期间持有
+    // 大文件内存映射(20G零拷贝) — 后台线程解码期间持有
     // 失败(占用/权限)则线程内回退readFileBytes
     std::thread([st, metasCopy, bgCopy, hasBgCopy, seqEntryCopy]() {
-        // #7310: 后台渐进解码降优先级 — 满核解码会饿死主线程驱动调用
+        // 后台渐进解码降优先级 — 满核解码会饿死主线程驱动调用
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
@@ -657,7 +657,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         const bool hasBg = hasBgCopy;
         if (st->abort.load()) { st->done.store(true); return; }
 
-        // ── #7323 数据源: mmap零拷贝优先, readFileBytes回退 ──
+        // ── 数据源: mmap零拷贝优先, readFileBytes回退 ──
         MappedFile mapped;
         std::vector<uint8_t> fileBytes; // 回退路径持有
         const uint8_t* zipData = nullptr;
@@ -700,7 +700,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         };
 
         // 帧合成: bg+帧层over → 画布快照
-        // #7321: 行级多线程(2K帧alpha-over 421ms→~60ms, 16核/2=8线程)
+        // 行级多线程(2K帧alpha-over 421ms→~60ms, 16核/2=8线程)
         auto composeFrame = [&](const uint8_t* fr, int fw, int fh,
                                 float opacity) -> std::vector<uint8_t> {
             size_t n = (size_t)st->canvasW * st->canvasH * 4;
@@ -746,7 +746,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 
 
         // ── 序列条目(data/anim.avif): 按时间轴序解码交付 ──
-        // #7323: 数据源=mmap视图(zipData/zipSize, 20G零拷贝); STORED条目
+        // 数据源=mmap视图(zipData/zipSize, 20G零拷贝); STORED条目
         // 数据即文件内偏移, 直接以(pointer,len)喂解码器(避免整条目拷贝)
         if (!seqEntryCopy.empty()) {
             bool deliveredAny = false;
@@ -777,11 +777,11 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                     abSize = abCopy.size();
                 }
                 if (ab && abSize > 0) {
-                        // #1624: anim.webp 序列 → WebPAnimDecoder 批量交付
+                        // anim.webp 序列 → WebPAnimDecoder 批量交付
                         // (webp无跨帧参考, 全帧独立合成快照; avif专用路径不适用)
                         if (seqEntryCopy == fcp::kAnimSeqEntry) {
                             std::vector<fcp::WebpAnimFrameLocal> wf;
-                            // 首查avif缓存(历史误存场景容错), miss走webp解码
+                            // 首查avif缓存(avif误存场景容错), miss走webp解码
                             std::vector<avifc::AnimFrame> probe;
                             if (!avifc::seqDecodeCached(ab, abSize, probe) &&
                                 fcp::decodeWebpAnimSequenceLocal(ab, abSize, wf)) {
@@ -803,7 +803,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                 return;
                             }
                             if (!probe.empty()) {
-                                // avif缓存命中(旧版fcp误存anim.avif为kAnimSeqEntry名)
+                                // avif缓存命中(兼容误存anim.avif为kAnimSeqEntry名的文件)
                                 std::vector<double> durs(probe.size());
                                 for (size_t i = 0; i < probe.size(); i++)
                                     durs[i] = probe[i].durationSec;
@@ -952,7 +952,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 
 
         // ── 独立文件动画帧层 / 序列路径失败回退 ──
-        // #7323: 复用mmap数据源(zipData/zipSize)
+        // 复用mmap数据源(zipData/zipSize)
         if (!st->abort.load()) {
             for (int mi = 0; mi < N && mi < (int)frameMetas.size(); mi++) {
                 if (st->abort.load()) break;
@@ -981,7 +981,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 bool FcpAnimPlayer::loadAsync(const std::string& path) {
     auto& im = *m_impl;
     unload(); // 主线程卸载旧状态(等待并重置旧future, 此时尚未启动新任务)
-    // #7285: 阶段1(首帧, ~200ms)主线程同步执行 — 启动风暴期后台线程
+    // 阶段1(首帧, ~200ms)主线程同步执行 — 启动风暴期后台线程
     // 排队2s+才是首帧慢的真因; 同步跑完立即isLoaded显示, 全帧仍后台渐进
     bool ok = loadImpl(path);
     if (!ok) {
@@ -995,7 +995,7 @@ bool FcpAnimPlayer::loadAsync(const std::string& path) {
 
 bool FcpAnimPlayer::isLoading() const {
     // loadAsync阶段1(首帧)已改为主线程同步执行, 返回即完成 → 恒false.
-    // 渐进后台解码不算loading: 首帧已可显示(#7285), 消费端按isLoaded()建纹理,
+    // 渐进后台解码不算loading: 首帧已可显示, 消费端按isLoaded()建纹理,
     // 后续帧由pollProgressive()增量吸收(update循环已就绪帧, 播放无静止期).
     // 若含渐进期会导致消费端等全帧解码完才建纹理 — 首帧显示被推迟数秒.
     return m_impl->loading.load();
@@ -1025,7 +1025,7 @@ bool FcpAnimPlayer::loadFromSources(const uint8_t* bg, int canvasW, int canvasH,
     im.curDisplay = 0;
     im.absTime = 0.0;
     im.timeInFrame = 0;
-    // #7420: 新加载重置播放控制(暂停解除/1x/循环)
+    // 新加载重置播放控制(暂停解除/1x/循环)
     im.ctlPaused = false;
     im.ctlSpeed = 1.0;
     im.ctlLoop = true;
@@ -1036,7 +1036,7 @@ void FcpAnimPlayer::unload() {
     auto& im = *m_impl;
     // 异步加载中: 等待future结束再清理 (析构时get)
     if (im.loadFuture.valid()) im.loadFuture.get();
-    // 渐进后台线程: abort置位+释放状态块(detach线程零等待, 切图秒切#7286)
+    // 渐进后台线程: abort置位+释放状态块(detach线程零等待, 切图秒切)
     if (im.prog) {
         im.prog->abort.store(true);
         im.prog.reset();
@@ -1054,7 +1054,7 @@ void FcpAnimPlayer::unload() {
     im.curFrame = 0;
     im.curDisplay = 0;
     im.absTime = 0.0;
-    // #7420: 卸载重置播放控制
+    // 卸载重置播放控制
     im.ctlPaused = false;
     im.ctlSpeed = 1.0;
     im.ctlLoop = true;
@@ -1101,7 +1101,7 @@ void FcpAnimPlayer::setPlaySubset(const std::vector<int>& frameIndices) {
     im.timeInFrame = 0;
 }
 
-// #7412: 帧级元数据访问接口 — 主循环消费(音频播放/歌词渲染)
+// 帧级元数据访问接口 — 主循环消费(音频播放/歌词渲染)
 bool FcpAnimPlayer::takeFrameAudio(fcp::FcpMetadataItem& outAudio) {
     auto& im = *m_impl;
     if (!im.hasPendingFrameAudio) return false;
@@ -1157,9 +1157,9 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     auto& im = *m_impl;
     if (!im.loaded || im.frameCount() <= 0) return false;
     if (dtSeconds <= 0 || dtSeconds >= 1.0) return false;
-    // #7420: 暂停时不推进(画面/歌词/帧音频保持)
+    // 暂停时不推进(画面/歌词/帧音频保持)
     if (im.ctlPaused) return false;
-    // #7420: 倍率推进(0.25x~4x)
+    // 倍率推进(0.25x~4x)
     dtSeconds *= im.ctlSpeed;
     // 渐进且首帧未就绪: 无画面可播
     if (im.prog && (im.frames.empty() || !im.frames[0].ready)) return false;
@@ -1168,7 +1168,7 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     bool prevInterp = im.interpActive;
     im.absTime += dtSeconds;
 
-    // #7314播放铁律: 帧序严格+时长精确+未解码完整不循环!
+    // 播放铁律: 帧序严格+时长精确+未解码完整不循环!
     // 边解码边播放(长动画不能等全帧就绪 — 万帧动画等几小时不可行):
     // 播放头按原始时间轴推进; 解码跟不上时钳制在就绪前沿(画面冻结在前沿帧
     // 等待, 新帧就绪立即继续) — 不跳帧/不倒退/不慢放/不循环未完整段
@@ -1198,7 +1198,7 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     // 渐进期全就绪前的回绕保护: 未playStarted时absTime不应超totalDur
     // (上方钳制已保证; playStarted后mod totalDur正常循环)
 
-    // #7420: 非循环模式 — 播放到时间轴末尾时钳制+自动暂停(末帧静止)
+    // 非循环模式 — 播放到时间轴末尾时钳制+自动暂停(末帧静止)
     if (!im.ctlLoop) {
         // 当前时间轴(全轴/subset)总长; locateFromAbs内部按对应时间轴取模,
         // 此处统一钳制在总长末尾并自动暂停(面板播放键恢复)
@@ -1209,7 +1209,7 @@ bool FcpAnimPlayer::update(double dtSeconds) {
         }
     }
 
-    // 绝对时间→时间轴定位(#7314: 节奏由加载即固定的时间轴决定, 与解码进度无关)
+    // 绝对时间→时间轴定位(节奏由加载即固定的时间轴决定, 与解码进度无关)
     double tIn;
     int k = im.locateFromAbs(im.absTime, tIn);
     int prevFrame = im.curFrame;
@@ -1222,7 +1222,7 @@ bool FcpAnimPlayer::update(double dtSeconds) {
         disp--;
     im.curDisplay = disp;
 
-    // #7412: 帧级元数据触发(时间轴帧k进入即触发, 与显示就绪无关 —
+    // 帧级元数据触发(时间轴帧k进入即触发, 与显示就绪无关 —
     // 音频/歌词按时间轴节奏走, 不等像素解码):
     //   audio条目: 换播该帧音频(经curFrameAudio由主循环media播放)
     //   text条目: 更新歌词(保持到下一帧文本代替; 无text帧不改词)
@@ -1294,7 +1294,7 @@ void FcpAnimPlayer::reset() {
 }
 
 // ============================================================================
-// #7420: 播放控制(视频面板接管动画+内嵌音频) — 暂停/倍速/循环/seek/步帧
+// 播放控制(视频面板接管动画+内嵌音频) — 暂停/倍速/循环/seek/步帧
 // ============================================================================
 void FcpAnimPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
 bool FcpAnimPlayer::isPaused() const { return m_impl->ctlPaused; }
@@ -1338,7 +1338,7 @@ void FcpAnimPlayer::seek(double tSeconds) {
         disp--;
     im.curDisplay = disp;
     im.interpActive = false;
-    // #7420: seek触发目标帧元数据(音频换曲+歌词更新 — 跳到带audio帧要换曲)
+    // seek触发目标帧元数据(音频换曲+歌词更新 — 跳到带audio帧要换曲)
     if (k != prevFrame && !im.frameMetas.empty()) {
         if (auto* a = im.frameMetaAt(k, "audio")) {
             if (im.lastAudioFramePlayed != k) {

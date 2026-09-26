@@ -1,13 +1,12 @@
 // ============================================================================
 // [cs_physics·species/fireworks.glsl] 烟花(type13) fireworks-master完整层次: phase状态机/弹道空气阻力/壳弹升空/7种爆裂模型(盘龙/椰树/满天星…)/crackle/配额占位 — 双读撕裂防护入口
-// 管线位置: main()体 | 源: 原cs_physics.glsl L6350-L6832 (#2037物种分离重构, 内容逐字搬迁)
+// 管线位置: main()体
 // ============================================================================
     if(type==13u && life > 0.0 && initLife > 1e-4){
-        // #1766-R7(雪崩真源根治, fwprobe13 BADSH×147): pop者96B写分6块乱序落地,
-        // 槽主帧首读到中间态(velLife块已落=活 + extra块未落=旧值0) → "extra.w=0×活"
-        // 杂交体 → 以壳身份(phase<0.5)进入盘龙分支每帧喷46子×~2s → 147壳≈81万子
-        // = 百万crackle雪崩。双读校验: 重读不一致=撕裂中间态, 跳过本帧(下帧块
-        // 全落地稳定), 损失1帧更新无害。
+        // 双读校验: pop者96B写分6块乱序落地,
+        // 槽主帧首可能读到中间态(velLife块已落=活 + extra块未落=旧值0) →
+        // "extra.w=0×活"杂交体会以壳身份进入盘龙分支每帧喷子粒子=乘数雪崩。
+        // 重读不一致=撕裂中间态, 跳过本帧(下帧块全落地稳定), 损失1帧更新无害。
         memoryBarrier();
         if(particles[idx].extra.w != p.extra.w
            || particles[idx].velLife.w != p.velLife.w
@@ -72,7 +71,7 @@
         // 子粒子: 只在 freeList 真正耗尽时停; 禁人为砍数量/预算
         float trailMul = clamp(typeBounce, 0.15, 1.5);
 
-        // #1766-R7(第二道保险): 喷发逻辑只对真壳开放 — extra.z=1.0=壳弹配额标记
+        // 喷发逻辑只对真壳开放 — extra.z=1.0=壳弹配额标记
         // (cs_emit出生写1, orphan回收清0); 爆星/拖尾/crackle z=0。撕裂杂交体/伪壳
         // (R7双读漏网的极窄窗口)无配额标记 → 跳过全部喷发(升空拖尾/爆星/盘龙46子每帧)
         // → 沉默物理滑落至死, 乘数链彻底断绝。真壳一生 z 恒1(转配额phase3.0时喷发已完)。
@@ -111,7 +110,7 @@
                     bd.angVel = vec4(18.0 + hs * 28.0, seed + float(i)*13.0, bombSize, 5.0);
                     bd.typeColor = p.typeColor;
                     bd.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
-                    bd.extra2 = vec4(0.0); bd.extra3 = vec4(0.0); // #1940新槽清零
+                    bd.extra2 = vec4(0.0); bd.extra3 = vec4(0.0); // 扩展槽清零
                     particles[ti] = bd;
                 }
                 // 盘龙升空 crackle (定制效果): 落在路径后方的密集火星。
@@ -146,7 +145,7 @@
                     cr.typeColor = (hs3 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
                                                 : p.typeColor;
                     cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
-                    cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // #1940新槽清零
+                    cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // 扩展槽清零
                     particles[ti] = cr;
                     spawnedCrackle++;
                 }
@@ -194,7 +193,7 @@
                         tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 80.0, bombSize, float(seedT));
                         tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                         tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
-                        tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // #1940新槽清零
+                        tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // 扩展槽清零
                         particles[ti] = tr;
                     }
                     // 大椰树升空: 大量跟随主体色的普通拖尾 (非 crackle)
@@ -216,7 +215,7 @@
                             tr.angVel = vec4(8.0 + hs * 12.0, seed + float(i)*29.0, bombSize, 6.0);
                             tr.typeColor = p.typeColor;
                             tr.extra = vec4(max(p.extra.x, 0.90), p.extra.y, 0.0, 2.0);
-                            tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // #1940新槽清零
+                            tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // 扩展槽清零
                             particles[ti] = tr;
                         }
                     }
@@ -262,7 +261,7 @@
                         if(idxF >= nFlair) break;
                         uint ti;
                         // 必须 fwAllocStar(爆星专用): freeList 耗尽时抢拖尾槽不受
-                        // 水位门限制 — 爆星必须瞬间齐全, 水位门截流=转圈喷发根因
+                        // 水位门限制 — 爆星必须瞬间齐全, 水位门截流会造成转圈喷发
                         if(!fwAllocStar(ti)) break;
                         float fi = float(idxF);
                         float vx, vy, vz;
@@ -318,7 +317,7 @@
                         fl.angVel = vec4(max(hl * 100.0, 1.0), seed + fi * 17.0, bombSize, float(seedT));
                         fl.typeColor = p.typeColor;
                         fl.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
-                        fl.extra2 = vec4(0.0); fl.extra3 = vec4(0.0); // #1940新槽清零
+                        fl.extra2 = vec4(0.0); fl.extra3 = vec4(0.0); // 扩展槽清零
                         particles[ti] = fl;
                         spawned++;
                     }
@@ -338,7 +337,7 @@
                     }
                 }
             }
-            } // #1766-R7: 真壳配额门闭合 — phase<0.5且z≤0.5杂交体纯沉默
+            } // 真壳配额门闭合 — phase<0.5且z≤0.5杂交体纯沉默
         } else if(phase < 1.5){
             if(seedT == 5){
                 // 盘龙主体头: 贴路径零速亮点; 再落长尾迹跟随, 到顶消失
@@ -368,7 +367,7 @@
                         cr.typeColor = (hs2 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
                                                     : p.typeColor;
                         cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
-                        cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // #1940新槽清零
+                        cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // 扩展槽清零
                         particles[ti] = cr;
                     }
                 }
@@ -399,7 +398,7 @@
             // ageRatio>0.8: 不论寿命长短, 必须飞过 80% 寿命才进末期窗口
             // phase==1.0 锁存: 触发后置 1.1, 防止同一主粒子重复爆发
             // 对齐原版: 每粒子每帧独立 5% 概率
-            // #1766-R3(风主"满天星空爆"): 满天星(seedT=4)爆星隐形(size=0.25),
+            // 满天星(seedT=4)爆星隐形(size=0.25),
             // crackle是其唯一视觉 — bsz均匀抽取[20,上限]仅~30%超250 → 70%整壳全空炮,
             // 故豁免250门(其余种类保持原版fireworks.js size>250对齐)
             if(seedT != 5 && (bombSize > 250.0 || seedT == 4) && life < kCrackleLifeThr && ageRatio > 0.8 && abs(phase - 1.0) < 0.05){
@@ -443,7 +442,7 @@
                         cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                     }
                     cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
-                    cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // #1940新槽清零
+                    cr.extra2 = vec4(0.0); cr.extra3 = vec4(0.0); // 扩展槽清零
                     particles[ti] = cr;
                     spawnedCr++;
                 }
@@ -475,7 +474,7 @@
                     if(seedT == 6 || (seedT == 3 && hs > 0.5)) tr.typeColor = p.typeColor;
                     else tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
                     tr.extra = vec4(max(p.extra.x, 0.85), p.extra.y, 0.0, 2.0);
-                    tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // #1940新槽清零
+                    tr.extra2 = vec4(0.0); tr.extra3 = vec4(0.0); // 扩展槽清零
                     particles[ti] = tr;
                 }
             }

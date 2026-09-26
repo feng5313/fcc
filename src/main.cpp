@@ -15,7 +15,7 @@
 #include "image_list.h"
 #include "media_api.h"
 #include "render_backend.h"
-#include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "shader_manager.h"  // shader 外部化+热重载
 #include "dx11_context.h" // DX11 Present (FCC_USE_DX11模式)
 #include "particle/particle_ui.h"
 #include "softbody.h"
@@ -26,7 +26,7 @@
 #include "gl_helpers.h"
 #include "image_ops.h"
 #include "input_handler.h"
-#include "mouse_sampler.h"  // #7641 统一鼠标位置采样/平滑（固定频率, 帧率无关）
+#include "mouse_sampler.h"  // 统一鼠标位置采样/平滑（固定频率, 帧率无关）
 #include "log.h"
 #include "preloader.h"
 #include "renderer.h"
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
-  // #8462: killExistingInstance 延后到 settingsInit 之后执行
+  // killExistingInstance 延后到 settingsInit 之后执行
   // （需读取 fcc.json "允许多开"配置决定是否跳过，见下方单实例强制块）
 
   // Windows: Unicode 安全的 UTF-8 参数替换 argv
@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
   }
   g_noExit = noExit;
 
-  // 启用调试日志 (#1591: 仅显式 --debug/--log 时开启)
+  // 启用调试日志 (仅显式 --debug/--log 时开启)
   if (debugMode)
     setDebugEnabled(true, "");
   else
@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
-  // ---- 单实例强制（#8462/#8463: 移至 settingsInit 之后，读取"允许多开"配置） ----
+  // ---- 单实例强制（settingsInit 之后执行，读取"允许多开"配置） ----
   // 未勾选"允许多开"=严格单实例：保留新的关闭老的 — 连驻留实例一并替换；
   // 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
   // 勾选"允许多开"：驻留启动 → 不杀已有实例（多开）；速退启动 → 仅替换
@@ -394,7 +394,7 @@ int main(int argc, char **argv) {
     SetPropW(g_hwnd, L"fcc_desktop_mode", (HANDLE)1);
   ShowWindow(g_hwnd, SW_SHOWNORMAL);
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
-  // WS_EX_TOPMOST 降级为 NOTOPMOST。原先 GLFW 后端缺失此步导致永不降级 #1623）
+  // WS_EX_TOPMOST 降级为 NOTOPMOST）
   applyAlwaysOnTop();
   hideGlfwWindow(g_window);
 
@@ -473,7 +473,7 @@ int main(int argc, char **argv) {
            (void*)g_hwnd, g_hwnd?(int)IsWindow(g_hwnd):-1, (int)g_viewer.dimsLoaded);
   static double s_lastFrameTime = 0;
   static int s_frameCount = 0;
-  // #1632: shader 热重载组注册 (GL后端模式; particles组由粒子系统自身MakeCurrent)
+  // shader 热重载组注册 (GL后端模式; particles组由粒子系统自身MakeCurrent)
   {
     shaderMgr::init();
     shaderMgr::registerGroup("gl-backend", [](void*) {
@@ -498,7 +498,7 @@ int main(int argc, char **argv) {
     if (g_viewer.shouldExit)
       break;
 
-    // #1632: shader 热重载检测 (内部节流500ms)
+    // shader 热重载检测 (内部节流500ms)
     shaderMgr::pollHotReload();
 
     if (g_viewer.images.pollAsyncSort())
@@ -509,7 +509,7 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
     processWin32Input(curTime);
-    mousesample::update(curTime); // #7641 统一鼠标采样/平滑(固定频率,帧率无关,与物理帧率无关)
+    mousesample::update(curTime); // 统一鼠标采样/平滑(固定频率,帧率无关,与物理帧率无关)
 
     // 延迟视频初始化（等待MPV插件异步加载完成后）
     tryCompletePendingVideo();
@@ -553,7 +553,7 @@ int main(int argc, char **argv) {
         g_viewer.images.entry(idx).loadFailed = false;
         g_viewer.calcBaseSize(tex.origW, tex.origH);
         g_viewer.dimsLoaded = true;
-        // #1550: 静态纹理接管 — 旧动画独占纹理销毁(防泄漏), 新纹理归textureCache
+        // 静态纹理接管 — 旧动画独占纹理销毁(防泄漏), 新纹理归textureCache
         if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)g_viewer.textureId);
         }
@@ -599,7 +599,7 @@ int main(int argc, char **argv) {
       if (!g_viewer.needsUpdate && !animating && !overlayActive &&
           !hasVisibleCurves && !needsRefresh && !videoActive && !pendingLoad &&
           !softBodyActive && !particleActive && !pluginUIActive &&
-          !g_viewer.slideshowActive) { // #1782: 幻灯片模式定时切图不可休眠
+          !g_viewer.slideshowActive) { // 幻灯片模式定时切图不可休眠
         std::this_thread::sleep_for(std::chrono::microseconds(500));
         continue;
       }

@@ -7,9 +7,9 @@
 #include "plugins/fcc_plugin_api.h"
 #include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
 #include "fcp_format.h"
-#include "fcp_anim_player.h"  // #7287: fcp动画帧解码(导入图层全帧)
+#include "fcp_anim_player.h"  // fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
-#include "webm_facade.h"    // #1624: WebM(AV1) 首帧解码(插件门面)
+#include "webm_facade.h"    // WebM(AV1) 首帧解码(插件门面)
 #include "fpk.h"
 
 // libwebp — WebP 解码
@@ -347,7 +347,7 @@ static PixelData decodeAVIFFromMemory(const uint8_t* data, size_t size) {
 }
 
 // ============================================================================
-// WebM(AV1) 首帧解码 (#1561: mkvparser + libaom → 静态显示)
+// WebM(AV1) 首帧解码 (mkvparser + libaom → 静态显示)
 // ============================================================================
 static PixelData decodeWebMFirstFrameFromMemory(const uint8_t* data, size_t size) {
     PixelData result;
@@ -1083,7 +1083,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
     if (!data || size == 0) return result;
 
     // 1. FCP 容器 (fcc 多层格式, ZIP: mimetype=image/x-fcp) → 图层合成
-    // (#7272秒开: 静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
+    // (静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
     {
         fcp::FcpDocument doc;
         if (fcp::parseFcp(data, size, doc, true)) {
@@ -1126,7 +1126,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
         }
     }
 
-    // 2.6 WebM(AV1) (#1561: mkvparser+libaom 首帧 → 静态显示; 动画由mpv)
+    // 2.6 WebM(AV1) (mkvparser+libaom 首帧 → 静态显示; 动画由mpv)
     {
         PixelData r = decodeWebMFirstFrameFromMemory(data, size);
         if (r.pixels) {
@@ -1240,7 +1240,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         auto fdata_ora = readFileBytes(path);
         if (fdata_ora.empty()) return result;
         // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
-        // (#7272秒开: 静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
+        // (静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
         if (ext == ".fcc") {
             fcp::FcpDocument doc;
             if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true)) {
@@ -1252,7 +1252,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     return applyMaxDim(std::move(result), maxDim);
                 }
             }
-            // #7293: fcp是fcc自有格式, 专用解析失败=文件损坏(如层数据无效),
+            // fcp是fcc自有格式, 专用解析失败=文件损坏(如层数据无效),
             // 直接失败(loadFailed跳过) — 不走下方ora兼容容错:
             // 宽松ora合成器会产出1x1空画布"成功"→用户看到"切换不显示"
             dbgPrint("[解码] fcp文件损坏, 解码失败: %s\n", path.c_str());
@@ -1854,7 +1854,7 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         return !outFrames.empty();
     }
 
-    // --- WebM(AV1) (#1561: mkvparser+libaom 全帧解码) ---
+    // --- WebM(AV1) (mkvparser+libaom 全帧解码) ---
     if (ext == ".webm") {
         auto fdata = readFileBytes(path);
         if (fdata.empty()) return false;
@@ -1876,7 +1876,7 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         return !outFrames.empty();
     }
 
-    // --- FCP动画 (#7287导入ani.fcc为图层需全帧): FcpAnimPlayer全帧合成 ---
+    // --- FCP动画(导入ani.fcc为图层需全帧): FcpAnimPlayer全帧合成 ---
     if (ext == ".fcc") {
         if (!FcpAnimPlayer::isAnimatedFile(path)) return false;
         FcpAnimPlayer player;

@@ -29,7 +29,7 @@ PanelState getRightPanelState();
 // 退出保存确认对话框标志 (settings_ui.cpp也需要访问)
 extern bool s_showSaveDialog;
 
-// #7431: 请求退出时异步保存进行中 → 进入"正在保存"等待对话框
+// 请求退出时异步保存进行中 → 进入"正在保存"等待对话框
 // (s_exitSaveState=1: 显示进度+取消, 保存成功自动退出编辑器/失败留在编辑模式)
 // 幂等: 已在等待态则不重复触发; requestExitEditor在editorIsSaving()时调用
 void editorBeginExitWaitSave();

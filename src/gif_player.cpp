@@ -41,17 +41,17 @@ struct GifPlayer::Impl {
     std::future<bool> loadFuture;
     std::atomic<bool> loading{false};
     std::string loadingPath;
-    // #1550: 非阻塞中止 — 主线程置位, loadImpl 解码循环检查点退出
+    // 非阻塞中止 — 主线程置位, loadImpl 解码循环检查点退出
     std::atomic<bool> abortReq{false};
 
     int curFrame = 0;
     double timeAccumMs = 0;
-    // #7422: 播放控制
+    // 播放控制
     bool ctlPaused = false;
     double ctlSpeed = 1.0;
     bool ctlLoop = true;
 
-    // #7422: 帧k起点时刻(ms); k<0或超界返回边界值
+    // 帧k起点时刻(ms); k<0或超界返回边界值
     double frameStartMs(int k) const {
         double t = 0;
         for (int i = 0; i < k && i < frameCount; i++) {
@@ -178,7 +178,7 @@ bool GifPlayer::load(const std::string& path) {
 
 bool GifPlayer::loadImpl(const std::string& path) {
     // 注意：不调用 unload()！由调用者（load/loadAsync）负责。
-    // #1550: 自清理协议 — 返回前(任何路径)必须清 loading; 失败时清空数据,
+    // 自清理协议 — 返回前(任何路径)必须清 loading; 失败时清空数据,
     // 保证 abort/失败后 isLoaded()==false 且无残留半解码状态。
     auto cleanup = [this]() {
         m_impl->loading.store(false);
@@ -239,7 +239,7 @@ bool GifPlayer::loadImpl(const std::string& path) {
 
     int decodeCount = 0;
     for (int i = 0; i < maxFrames * 2 + 10; i++) {  // 多迭代一些以防帧数估计不准
-        // #1550: 中止检查点 — 每帧解码前检查, 切走时ms级退出
+        // 中止检查点 — 每帧解码前检查, 切走时ms级退出
         if (m_impl->abortReq.load(std::memory_order_relaxed)) {
             m_impl->gif.close();
             dbgPrint("[GIFPlayer] 加载已中止: %s\n", path.c_str());
@@ -303,7 +303,7 @@ bool GifPlayer::loadImpl(const std::string& path) {
              path.c_str(), m_impl->canvasW, m_impl->canvasH,
              m_impl->frameCount, m_impl->frameDelays[0]);
     m_impl->loading.store(false);
-    // #7422: 新加载重置播放控制
+    // 新加载重置播放控制
     m_impl->ctlPaused = false;
     m_impl->ctlSpeed = 1.0;
     m_impl->ctlLoop = true;
@@ -327,7 +327,7 @@ void GifPlayer::unload() {
     m_impl->frameCount = 0;
     m_impl->curFrame = 0;
     m_impl->timeAccumMs = 0;
-    // #7422: 卸载重置播放控制
+    // 卸载重置播放控制
     m_impl->ctlPaused = false;
     m_impl->ctlSpeed = 1.0;
     m_impl->ctlLoop = true;
@@ -335,7 +335,7 @@ void GifPlayer::unload() {
 
 bool GifPlayer::update(double dtSeconds) {
     if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
-    // #7422: 暂停不推进
+    // 暂停不推进
     if (m_impl->ctlPaused) return false;
     m_impl->timeAccumMs += dtSeconds * 1000.0 * m_impl->ctlSpeed;
 
@@ -354,7 +354,7 @@ bool GifPlayer::update(double dtSeconds) {
         if (m_impl->ctlLoop) {
             m_impl->curFrame = 0;
         } else {
-            // #7422: 非循环末尾 — 停在末帧并暂停
+            // 非循环末尾 — 停在末帧并暂停
             m_impl->curFrame = m_impl->frameCount - 1;
             m_impl->ctlPaused = true;
             return true;   // 末帧刷新一次
@@ -380,7 +380,7 @@ void GifPlayer::reset() {
 }
 
 // ============================================================================
-// #7422: 播放控制(看图模式视频面板接管)
+// 播放控制(看图模式视频面板接管)
 // ============================================================================
 void GifPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
 bool GifPlayer::isPaused() const { return m_impl->ctlPaused; }

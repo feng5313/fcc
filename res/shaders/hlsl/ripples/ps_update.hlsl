@@ -2,7 +2,7 @@
 cbuffer CB : register(b0) {
     float2 delta;       // delta.x=X步长, delta.y=Y步长 (各向异性: p=1时 deltaY=8*deltaX → 波纹8:1)
     float damp;
-    float heightDamp;   // #1644: 高度耗散 0<hd≤1 (0.999=稳态; 1=关闭)
+    float heightDamp;   // 高度耗散 0<hd≤1 (0.999=稳态; 1=关闭)
 };
 Texture2D tex : register(t0);
 SamplerState samp : register(s0);
@@ -33,12 +33,12 @@ float4 main(PS_IN i) : SV_Target {
     info.g += (average - info.r) * 2.0;
     info.g *= damp;
     info.r += info.g;
-    // #1644: 高度耗散 — 修复长时间运行驻波/直流堆积
-    // 数学根因: damp 只衰减速度 g, 对"高度偏移"无效(静止高度 v=0 不受 damp 影响)。
+    // 高度耗散 — 抑制长时间运行驻波/直流堆积
+    // damp 只衰减速度 g, 对"高度偏移"无效(静止高度 v=0 不受 damp 影响)。
     // 雨滴落下为负高斯凹陷(准直流), damp^∞ 无法消除 → 凹坑越积越多 → 满屏密集细小波纹。
-    // 修复: 每步 h *= heightDamp, 高度以 (1-hd) 指数耗散, 与速度阻尼正交:
-    //   动态波纹(交流, h≈0 附近振荡)几乎不受影响 — 仿真验证波环仅末期衰 ~15%;
-    //   准直流/驻波分量按 e^(-(1-hd)t) 消散, 稳态 mean|h|≈注入/耗散 平衡(仿真 0.055 vs 无修复 0.6)。
+    // 每步 h *= heightDamp, 高度以 (1-hd) 指数耗散, 与速度阻尼正交:
+    //   动态波纹(交流, h≈0 附近振荡)几乎不受影响 — 波环仅末期衰 ~15%;
+    //   准直流/驻波分量按 e^(-(1-hd)t) 消散, 稳态 mean|h|≈注入/耗散 平衡。
     // CPU 端 (dx11_ripples.cpp updateSim) 保证: damp=1(vfxD=0"永不衰减")时 hd 仍有下限。
     info.r *= heightDamp;
     return info;

@@ -21,7 +21,7 @@ static Texture makeTex(int w, int h) {
 // 火星贴图变体 — 10种不同形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed) {
-    const int sz = 128; // 128×128 (风主指示)
+    const int sz = 128; // 128×128
     const float s = sz / 64.0f; // 相对旧 64px 基准缩放
     Texture t = makeTex(sz, sz);
     float cx = sz * 0.5f, cy = sz * 0.5f;
@@ -31,11 +31,11 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
         for (int x = 0; x < sz; x++) {
             float dx = x - cx, dy = y - cy;
             float r = sqrtf(dx*dx + dy*dy);
-            // #7926: 火星默认橙红 (hue18 s0.95 l0.62); 电弧(7)/萤火虫(5)各自覆盖
+            // 火星默认橙红 (hue18 s0.95 l0.62); 电弧(7)/萤火虫(5)各自覆盖
             float alpha = 0, R = 255, G = 130, B = 45;
 
             switch (variant) {
-                case 0: { // 球形光点 (#7931: 亮度饱和度拉满! 白热核+饱和橙红晕)
+                case 0: { // 球形光点 (亮度饱和度拉满: 白热核+饱和橙红晕)
                     // 白热核(r<5s全白) → 橙红饱和晕(hue~16 s1.0) 双层, alpha核心1.0
                     float coreA = clamp01(1.0f - r / (5.0f * s));
                     float haloA = powf(clamp01(1.0f - r / (30.0f * s)), 1.3f);
@@ -62,10 +62,10 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     { float a = atan2f(dy,dx); float arms = fabsf(cosf(a*3.0f));
                     alpha = std::max(clamp01(1.0f-r/(4.0f*s)), clamp01(1.0f-r/(20.0f*s*arms+5.0f*s))*0.7f); }
                     break;
-                case 5: { // 萤火虫 (#7926: 原萤火虫billboard光斑实现照搬, 橙黄)
+                case 5: { // 萤火虫 (billboard光斑, 橙黄)
                     // 完整复刻 HEAD generateFireflyVariant style6(橙黄):
                     // 正圆光斑 = 热核+主晕+外柔晕 (高斯), 边缘edgeKill归零
-                    // 颜色: 255,185,48 橙黄 (风主: 萤火虫默认橙黄!)
+                    // 颜色: 255,185,48 橙黄 (萤火虫默认橙黄)
                     const float fR = 255.0f, fG = 185.0f, fB = 48.0f;
                     const float coreR = 0.048f, glowR = 0.26f, inten = 1.05f;
                     float nx = (x + 0.5f - cx) / cx;
@@ -113,7 +113,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     alpha = clamp01(1.0f-rr/(4.0f*s)) + clamp01(1.0f-rr/(15.0f*s))*0.4f; }
                     R=180; G=200; B=255;
                     break;
-                case 8: { // 流星 — 真实流星形态 (#1726): 白热球状头部 + 锥形烧蚀尾迹
+                case 8: { // 流星 — 真实流星形态: 白热球状头部 + 锥形烧蚀尾迹
                     // 方向约定: atlas无翻转, sprite顶(v=1)=生成图底部(dy>0) →
                     // 头部画在 dy≈+28s (sprite最顶=v≈0.94=运动方向前端);
                     // 物理CS roll=atan(-vel.x,vel.y)使sprite顶指向速度方向 → 头前尾后严格对齐;
@@ -145,7 +145,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     }
                     break;
                 }
-                case 9: { // 光斑 (#7931: 删喷溅; 萤火虫光晕算法+橙红, 行为同光点)
+                case 9: { // 光斑 (萤火虫光晕算法+橙红, 行为同光点)
                     // 萤火虫billboard光晕复刻, 颜色改饱和橙红 (255,115,40)
                     const float fR = 255.0f, fG = 115.0f, fB = 40.0f;
                     const float coreR = 0.045f, glowR = 0.22f, inten = 1.0f;
@@ -194,7 +194,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// generateEmberTexture — #1699R5b 炽热火星 (陨石拖尾/落地爆炸溅射专用 slot165)
+// generateEmberTexture — 炽热火星 (陨石拖尾/落地爆炸溅射专用 slot165)
 // 三层发光体: 白热实心亮核(σ0.16×1.6) + 橙红主环(σ0.38×0.95) + 暗红外晕(σ0.50×0.32)
 // slot51光斑白核σ0.045在小quad(≤10px)内仅≈1px且中环α0.28-0.53, additive后R<140
 // 不可见(诊断: alive4=20-81颗orange仅1/47) → ember保证r<0.3内α≥0.6
@@ -470,7 +470,7 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
 // 雨滴变体 — 10种不同形态
 // ============================================================================
 Texture generateRainVariant(int variant, uint32_t seed) {
-    // 雨滴=细长泪滴: 128×128 (风主指示)
+    // 雨滴=细长泪滴: 128×128
     const int w = 128, h = 128;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(seed+variant*19);
@@ -530,7 +530,7 @@ struct DandelionCfg {
 };
 
 Texture generateDandelionVariant(int variant, uint32_t seed) {
-    int sz=128; // 128×128 (风主指示)
+    int sz=128; // 128×128
     Texture t=makeTex(sz,sz);
     PerlinNoise2D perlin(seed+variant*23);
     PerlinNoise2D perlin2(seed+variant*23+77);
@@ -683,7 +683,7 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 // ============================================================================
 
 // ============================================================================
-// #1679 飞鸟翅膀贴图 — 10种 (原萤火虫槽位改为飞鸟; 萤火虫并入火星发光模型)
+// 飞鸟翅膀贴图 — 10种 (萤火虫并入火星发光模型)
 // 贴图布局 (128×128): 单侧完全展开翅膀 (与昆虫翅膀同构, 左右翅共享, VS按 x<0 镜像)
 //   u (x轴→): 0=翅根(肩) → 1=翼尖
 //   v (y轴↑): 0=后缘(trailing) → 1=前缘(leading)
@@ -1049,7 +1049,7 @@ Texture generateFireworkVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateHailVariant(int variant, uint32_t seed) {
     // 全覆盖不透明冰面材质 — 外形由封闭 hail mesh 决定, 贴图禁止透明洞
-    const int sz = 128; // 128×128 (风主指示)
+    const int sz = 128; // 128×128
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 43);
     PerlinNoise2D perlin2(seed + variant * 43 + 60);
@@ -1090,7 +1090,7 @@ Texture generateHailVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 雪雹贴图变体 (#1699 任务二1) — 全覆盖不透明材质 (外形由封闭 body mesh 决定)
+// 雪雹贴图变体 — 全覆盖不透明材质 (外形由封闭 body mesh 决定)
 // 0粉雪 1棱雪 2霜花 3幻晶雪(玄幻自发光) | 4圆砾冰雹 5辉光雹(玄幻自发光)
 // | 6陨铁 7熔岩核 8暗星尘 9焰星 = 4种陨石(裂纹自发光)
 // ============================================================================
@@ -1103,7 +1103,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
     PerlinNoise2D perlin3(seed + variant * 43 + 137);
     float cx = sz * 0.5f, cy = sz * 0.5f;
 
-    // ---- variant==4: 直接复用原版冰雹冰面材质 (风主指定保留"常见冰雹") ----
+    // ---- variant==4: 冰雹冰面材质(保留"常见冰雹"外观) ----
     if (variant == 4) {
         t = generateHailVariant(0, seed + 77);
         return t;
@@ -1117,7 +1117,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
         if (a > PI / 6.0f) a = PI / 3.0f - a;
         return a;
     };
-    // #1699R7 陨石家族辅助: ssR=smoothstep(0,1,x) / rimFire6=外缘烧蚀环带0.55-1.0
+    // 陨石家族辅助: ssR=smoothstep(0,1,x) / rimFire6=外缘烧蚀环带0.55-1.0
     // / ballMask6=圆形渐隐mask(r0.82-1.0→0, 火球轮廓)
     auto ssR = [](float x) -> float {
         x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
@@ -1145,9 +1145,9 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
             float a6 = fold60(ang);
 
             float Rv, Gv, Bv;
-            float flakeA = 1.0f;                 // #1699R1: flake六芒星形状alpha(其余=1)
+            float flakeA = 1.0f;                 // flake六芒星形状alpha(其余=1)
             if (variant <= 3) {
-                // ===== #1699R3 雪flake家族: 4种本质不同剪影 (风主#8090整改) =====
+                // ===== 雪flake家族: 4种本质不同剪影 =====
                 // 0粉雪=厚实六角板+短宽臂 / 1棱雪=长针星(细针+稀疏侧刺)
                 // 2霜花=经典密枝蕨叶 / 3幻晶雪=主臂+30°辅臂+外环曼陀罗(紫青辉)
                 // 全部alpha距离场+AA; 坐标: rPx∈[0,64](r=1角), a6∈[0,π/6]折叠臂系
@@ -1178,7 +1178,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 float facetShade = 0.0f;         // v0板面六分区明暗
                 float armRidge = 0.0f;           // 臂中心棱线(亮带)
                 if (variant == 0) {
-                    // --- 粉雪: 经典六重枝晶 (#1699R5 vision: 旧厚六角板R0.31+短宽臂=实心方块感) ---
+                    // --- 粉雪: 经典六重枝晶 ---
                     // 小六核(R=0.085) + 锥形主臂(至0.46, 宽2.8→0.8) + 两级对生侧枝 = 标准雪晶剪影
                     alphaS = hexFill(0.085f * halfPx, aa) * 0.96f;
                     facetShade = 0.35f;                    // 核区弱六分区(主层次在枝臂)
@@ -1298,7 +1298,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                     Bv = clamp01(0.98f);
                     // 板面六分区明暗 (v0) / 臂中心棱线提亮 (v1/v2/v3)
                     if (variant == 0 && facetShade > 0.0f) {
-                        // #1699R3c: 六扇区棱面对比 0.12→0.32 (0.90+0.12太弱像方块)
+                        // 六扇区棱面对比0.32 (过弱像方块)
                         // 三棱柱感: 交替扇面暗/亮, 暗面染青蓝模拟冰晶背光棱
                         float sec6 = sinf(ang * 3.0f);
                         float facet = 0.5f + 0.5f * sec6;
@@ -1354,8 +1354,8 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 float band = 0.5f + 0.5f * sinf(u * 12.0f + vv * 7.0f + n1 * 3.0f);
                 Rv = std::min(1.0f, Rv + powf(band, 3.0f) * 0.10f);
             } else {
-                // ===== 陨石家族(hv6-9): #1699R7 四种陨石彻底分化 (风主#8039:
-                // "4种陨石观感毫无区别! 发光模型/拖尾/下落速度/姿态/爆炸方式全部必须完全不同")
+                // ===== 陨石家族(hv6-9): 四种陨石彻底分化
+                // (发光模型/拖尾/下落速度/姿态/爆炸方式各不相同)
                 // 贴图分工: 6陨铁=金属灰蓝+拇指坑+烧蚀橙缘(铁陨石regmaglypt)
                 //           7熔岩核=黑褐岩壳+炽橙裂缝网(壳暗浆亮, 与6的金属灰完全不同)
                 //           8幽蓝星尘=深蓝紫柔光球+星点+青环(无岩石感, 半透明辉光)
@@ -1368,7 +1368,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
 
                 if (variant == 6) {
                     // --- 陨铁: 金属灰蓝基底+斜向反光带+Regmaglypt拇指坑+烧蚀橙缘 ---
-                    // #1699R7v2: 基底加深 (旧0.16-0.55被特写强光照成白瓷, 失金属感)
+                    // 基底加深 (过浅会被特写强光照成白瓷, 失金属感)
                     float metal = n1 * 0.5f + turb * 0.5f;
                     Rv = lerp(0.07f, 0.24f, metal);            // 冷铁灰 (深)
                     Gv = lerp(0.10f, 0.29f, metal);
@@ -1380,7 +1380,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                     Gv = std::min(1.0f, Gv + bandAmt * 0.80f);
                     Bv = std::min(1.0f, Bv + bandAmt * 0.85f);
                     // 拇指坑 (regmaglypt: 浅椭圆凹坑, 坑内暗+坑缘亮脊)
-                    // #1699R7v2: 阈值带0.10→0.17加宽, 坑占面更大 (vision: 特写下坑太细碎)
+                    // 阈值带0.17加宽, 坑占面更大 (防特写下坑太细碎)
                     float pit = perlin2.noise(u * 7.5f + 41.0f, vv * 7.5f) * 0.5f + 0.5f;
                     float pitD = clamp01((pit - 0.42f) / 0.17f) * clamp01((0.66f - pit) / 0.07f);
                     float pitMask = clamp01((r - 0.10f) / 0.18f) * (1.0f - rimFireR(r));
@@ -1405,8 +1405,8 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                     Rv = lerp(0.10f, 0.30f, crust);            // 暗黑褐壳 (与hv6金属灰蓝完全不同)
                     Gv = lerp(0.06f, 0.20f, crust);
                     Bv = lerp(0.04f, 0.14f, crust);
-                    // 裂缝网: 低频大脉络(#1699R7v2: 高频噪声在特写下=细碎噪点无裂缝感,
-                    // 改perlin3低频2.6周期+紧band→粗大熔岩裂缝脉络) + 中频支网
+                    // 裂缝网: 低频大脉络(perlin3低频2.6周期+紧band→粗大熔岩
+                    // 裂缝脉络; 高频噪声在特写下=细碎噪点无裂缝感) + 中频支网
                     float veinLo = turbulence2D(perlin3, u * 2.6f + 17.0f, vv * 2.6f, 3);
                     float veinA = 1.0f - smoothstep(clamp01(fabsf(veinLo - 0.50f) * 7.5f));
                     float veinB = 1.0f - smoothstep(clamp01(fabsf(turb - 0.50f) * 9.0f));
@@ -1441,7 +1441,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                     Rv = std::min(1.0f, Rv + star8 * 0.95f);
                     Gv = std::min(1.0f, Gv + star8 * 0.98f);
                     Bv = std::min(1.0f, Bv + star8);
-                    // 青色星环 (r=0.55宽环, #1699R7v2: 0.030→0.050加宽+亮度增强 特写可辨)
+                    // 青色星环 (r=0.55宽环, 0.050宽+亮度增强, 特写可辨)
                     float ring8 = 1.0f - ssR((fabsf(r - 0.55f) - 0.050f + 0.030f * sinf(ang * 2.0f + 1.1f)) / 0.06f);
                     Rv = std::min(1.0f, Rv + ring8 * 0.40f);
                     Gv = std::min(1.0f, Gv + ring8 * 0.90f);
@@ -1459,7 +1459,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                     Rv = lerp(0.65f, 1.00f, coreG);
                     Gv = lerp(0.38f, 0.96f, coreG * coreG);
                     Bv = lerp(0.10f, 0.70f, coreG * coreG * coreG);
-                    // 金焰流动条纹 (沿切向的焰舌, #1699R7v2: 频率5→3.2 加粗焰纹)
+                    // 金焰流动条纹 (沿切向的焰舌, 频率3.2, 加粗焰纹)
                     float flame9 = 0.5f + 0.5f * sinf(ang * 3.2f + r * 6.5f + n1 * 2.0f);
                     float flameAmt = powf(flame9, 2.2f) * clamp01(r - 0.08f) * (0.55f + 0.55f * tail);
                     Rv = std::min(1.0f, Rv + flameAmt * 0.65f);
@@ -1481,7 +1481,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
             p4[0] = (uint8_t)(clamp01(Rv) * 255.0f);
             p4[1] = (uint8_t)(clamp01(Gv) * 255.0f);
             p4[2] = (uint8_t)(clamp01(Bv) * 255.0f);
-            p4[3] = (uint8_t)(clamp01(flakeA) * 255.0f); // #1699R1: flake六芒星形状alpha, 其余不透明
+            p4[3] = (uint8_t)(clamp01(flakeA) * 255.0f); // flake六芒星形状alpha, 其余不透明
             (void)cx; (void)cy;
         }
     }
@@ -1489,17 +1489,17 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// 鱼群皮肤贴图 #1784重构 — 5基础物种程序化配色(5群=dup)
+// 鱼群皮肤贴图 — 5基础物种程序化配色(5群=dup)
 // 布局: v∈[0,0.875]身体(0背缝→0.5侧腰→1腹缝, FS采样vUV.y×0.85)
 //       v∈[0.875,0.945]鳍带A(尾/背/臀) v∈[0.945,1]鳍带B(胸/腹)
 // 物种: 0/5小鱼(青色背白肚) 1/6大鱼(暗青背白肚) 2/7红锦鲤(白底, FS端按粒子
 //       seed叠加每条随机红色大块斑纹) 3金锦鲤(金色无纹理) 4/8/9鲑鱼(黑背白肚)
 // 特征: 鳃盖线/嘴线/眼程序化画入; 噪声微纹理按noiseK(金锦鲤=0纯色);
-//       #1784R2风主: 眼色=背部(花纹)色(红锦鲤=绯盘红), 眼径~4.5%体长
+//       眼色=背部(花纹)色(红锦鲤=绯盘红), 眼径~4.5%体长
 // ============================================================================
 Texture generateFishSkinVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 128; // 风主: 鱼群程序化贴图统一128x128 (原256)
+    const int sz = 128; // 鱼群程序化贴图统一128x128
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 37);
     PerlinNoise2D perlin2(seed + variant * 37 + 71);
@@ -1514,9 +1514,9 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
         float noiseK;           // 皮肤噪声微纹理强度(0=无纹理纯色)
         float finAR,finAG,finAB;// 鳍带A基色(尾/背/臀; 0,0,0=用背色)
         float finBR,finBG,finBB;// 鳍带B基色(胸/腹; 0,0,0=用体侧色)
-        float eyeF;             // #1784R2: 眼盘v轴纵横比补偿=0.5×sy/sz(kFishScale
+        float eyeF;             // 眼盘v轴纵横比补偿=0.5×sy/sz(kFishScale
                                 // 非均匀缩放后保正圆; 基础mesh sy/sz=1→0.5)
-        float eR,eG,eB;         // #1784R2风主: 眼色=背部(花纹)色(0,0,0=用背色;
+        float eR,eG,eB;         // 眼色=背部(花纹)色(0,0,0=用背色;
                                 // 红锦鲤=绯盘红, 与fs_particle_mesh绯盘色严格同值)
     };
     static const SkinSpec kSpec[10] = {
@@ -1547,13 +1547,13 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             float n1 = perlin.noise(u * 6.0f, w * 4.0f) * 0.5f + 0.5f;
             float R,G,B;
             if (w < 0.8795f) {
-                // ── 身体: 整圈绕轴布局(#2024 mesh v=绕轴角背中线居中:
+                // ── 身体: 整圈绕轴布局(mesh v=绕轴角背中线居中:
                 // 背w0.4375/右腰0.21875/腹w0与0.875/左腰0.65625, 接缝在腹缝)
-                // vbEq=(1+cos)/2: 0背中线↔0.5侧腰↔1腹↔0.5侧腰↔0背中线 — 与旧
-                // 仰角vb(0背1腹)同语义, split波状分界/鳃盖/嘴线公式原样沿用,
+                // vbEq=(1+cos)/2: 0背中线↔0.5侧腰↔1腹↔0.5侧腰↔0背中线
+                // (0背1腹语义), split波状分界/嘴线公式按vb域计算,
                 // 侧腰特征在左右半幅各出现一次=左右异纹贴图
                 // ★边界0.8795(=112.4行): vB=0.875双线性采样y111-112两行均身体
-                //   =腹缝白线双保险根治
+                //   =腹缝白线双保险
                 float vb = (1.0f + cosf(w / 0.875f * 6.28318f)) * 0.5f;
                 float split = sp.split + 0.030f * sinf(u * 7.0f + n1 * 2.5f) + 0.012f * sinf(u * 2.3f + 1.0f);
                 float s1 = sstep(split - sp.soft * 0.30f, split + sp.soft * 0.30f, vb);
@@ -1567,9 +1567,8 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float dent = (dn - 0.5f) * 2.0f * sp.noiseK;
                     R += dent * 0.06f; G += dent * 0.06f; B += dent * 0.05f;
                 }
-                // ── 鳃盖线已删除(风主#9267"眼后鳃盖部位灰色粗条是什么"):
-                //    旧0.40暗化弧线在白底上=深灰粗条异物感, 参考图锦鲤
-                //    鳃盖处干净无灰线。眼盘屏蔽逻辑随鳃弧一并移除。
+                // ── 无鳃盖线: 参考图锦鲤鳃盖处干净无灰线
+                //    (暗化弧线在白底上=深灰粗条异物感)。
                 // ── 嘴线(下颌中位短划, u≥0.03避开吻极点UV径向拉伸区) ──
                 {
                     float mU = sstep(0.030f, 0.050f, u) * (1.0f - sstep(0.08f, 0.10f, u));
@@ -1577,9 +1576,9 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float m = mU * (1.0f - sstep(0.005f, 0.020f, fabsf(vb - mArc)));
                     R *= (1.0f - m * 0.18f); G *= (1.0f - m * 0.18f); B *= (1.0f - m * 0.18f);
                 }
-                // ── 眼: #2024v5 已移FS端矢量绘制(fs_particle_mesh koiBlobMask块
-                //    bestEye距离场) — 128px贴图眼盘仅2-3px放大成马赛克, 是
-                //    "眼部UV混乱/不是圆眼"根因; 贴图此处留空白(FS眼盘覆盖)
+                // ── 眼: FS端矢量绘制(fs_particle_mesh koiBlobMask块
+                //    bestEye距离场) — 128px贴图眼盘仅2-3px放大成马赛克;
+                //    贴图此处留空白(FS眼盘覆盖)
                 // 尾柄微暗
                 float tailDark = xclamp((u - 0.84f) / 0.16f) * 0.12f;
                 R *= (1.0f - tailDark); G *= (1.0f - tailDark); B *= (1.0f - tailDark);
@@ -1622,12 +1621,12 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
 
 
 // ============================================================================
-// 鱼眼贴图 (#R9n61z 风主钦定) — 128² RGBA, 方平面片+alpha-test圆形眼睛:
+// 鱼眼贴图 — 128² RGBA, 方平面片+alpha-test圆形眼睛:
 // 外圈alpha=0 (alpha-test丢弃) / 琥珀虹膜带放射纹理 / 纯黑瞳孔 / 左上高光点
 // ============================================================================
 Texture generateFishEye(uint32_t seed) {
     (void)seed;
-    const int sz = 128; // 风主: 鱼群程序化贴图统一128x128 (原64)
+    const int sz = 128; // 鱼群程序化贴图统一128x128
     Texture t = makeTex(sz, sz);
     float cx = (sz - 1) * 0.5f, cy = (sz - 1) * 0.5f;
     for (int y = 0; y < sz; y++) {

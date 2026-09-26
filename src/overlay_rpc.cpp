@@ -1,5 +1,5 @@
 // ============================================================================
-// overlay_rpc.cpp — #1826 属性线框 RPC 域 (fccRpcDispatch 第二部分)
+// overlay_rpc.cpp — 属性线框 RPC 域 (fccRpcDispatch 第二部分)
 //
 // 需求: debug-server/lua 远程添加各种属性线框、修改各种参数(通过lua)。
 // 坐标语义: 图像归一化坐标 [0,1]² (与 BezierCurve.anchors 一致; 左上原点,

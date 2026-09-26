@@ -1,12 +1,12 @@
 // ============================================================================
-// webm_facade.cpp — 主体侧 webm 门面实现 (事务#1624)
+// webm_facade.cpp — 主体侧 webm 门面实现
 // 懒加载 plugins/fcc_webm_plugin.dll → FccWebmApi 转发;
 // 插件缺失时全部安全降级(见头文件注释)。
 // ============================================================================
 #include "webm_facade.h"
 #include "plugins/fcc_webm_api.h"
 #include "log.h"
-#include "self_installer.h"  // #1637: 安装程序版插件目录钩子
+#include "self_installer.h"  // 安装程序版插件目录钩子
 #include "str_convert.h"     // fcc::utf8ToWide
 
 #include <cstdio>
@@ -41,9 +41,8 @@ static const FccWebmApi* loadWebmPlugin() {
         exeDir / "plugins" / "fcc_webm_plugin.dll",
         exeDir / "fcc_webm_plugin.dll",
     };
-    // #1637 安装程序版: 尾部提取目录(%TEMP%\fcc_self\plugins) —
-    // 插件宿主(plugin_host)已适配, 此独立懒加载门面此前漏掉 →
-    // AVIF 图层解码失败 → fcp 文件"损坏"(bf.fcc 不显示 #7770b)。
+    // 安装程序版: 尾部提取目录(%TEMP%\fcc_self\plugins) 纳入候选 —
+    // 提取目录内含 AVIF 图层解码依赖, 缺失会导致 fcp 文件无法显示。
     {
         std::string hooked = selfinst::hookPluginsDir();
         if (!hooked.empty())
@@ -74,7 +73,7 @@ static const FccWebmApi* loadWebmPlugin() {
             FreeLibrary(h);
             continue;
         }
-        // 依赖解析目录(同 plugin_host 安装版做法): 提取目录含 libmpv-2.dll 等
+        // 依赖解析目录: 提取目录含 libmpv-2.dll 等
         SetDllDirectoryW(p.parent_path().wstring().c_str());
         dbgPrint("[webm] 插件已加载: %s\n", p.string().c_str());
         return api;
@@ -97,7 +96,7 @@ static const FccWebmApi* api() {
 // webm_player.cpp 播放器句柄转发用(懒加载入口)
 const FccWebmApi* webmPluginApi() { return api(); }
 
-// #1624: avif 门面(avif_codec.cpp)共享同一插件实例 — 单次 LoadLibrary,
+// avif 门面(avif_codec.cpp)共享同一插件实例 — 单次 LoadLibrary,
 // webm/avif 同一 DLL; 缺插件双方各自安全降级
 const FccWebmApi* webmPluginApiShared() { return api(); }
 

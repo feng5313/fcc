@@ -32,8 +32,8 @@ void setCacheDir(const char* dir);
 /// stageCount/shaderTypes/shaderSources: 多 stage 描述
 ///   shaderTypes[i] ∈ GL_VERTEX_SHADER / GL_FRAGMENT_SHADER / GL_COMPUTE_SHADER ...
 /// srcLabels:  (可选) 各 stage 源文件路径标签, 编译失败时错误文本报
-///   "compile error [srcLabels[i]]: ..." (#1958 风主: 热重载报错必须报
-///   出错文件路径); 对应 stage 传 nullptr 时退回 name。
+///   "compile error [srcLabels[i]]: ..." (热重载报错必须带出错文件路径);
+///   对应 stage 传 nullptr 时退回 name。
 ///
 /// 返回 program id (>0) 或 0 (失败)。
 unsigned int buildProgram(const char* name,
@@ -50,12 +50,12 @@ unsigned int buildProgramVSFS(const char* name, const char* vsSrc, const char* f
 unsigned int buildProgramCS(const char* name, const char* csSrc,
                             const char* srcLabel = nullptr);
 
-/// #8884: 吊销进程内复用条目 — 调用方删除 program 对象(热重载adopt换装/
+/// 吊销进程内复用条目 — 调用方删除 program 对象(热重载adopt换装/
 /// shutdown清场)时同步调用, 防 buildProgram 内存命中返回已删除的悬垂id。
 /// 未注册的id静默忽略; 可任意线程调用。
 void forgetProgram(unsigned int prog);
 
-/// #8857: 程序签名 — 与 buildProgram 的 cache key 完全一致(name 仅作可读
+/// 程序签名 — 与 buildProgram 的 cache key 完全一致(name 仅作可读
 /// 前缀, 不参与哈希; 须传相同 name 才能比对)。纯函数(不触碰缓存/touch集),
 /// 供调用方在构建前比对"内容是否变化", 零成本跳过冗余重建(如粒子系统启动
 /// 期 init泵/stage泵/热重载派发的多重触发收敛)。须持 GL context(driver
@@ -73,17 +73,17 @@ int hitCount();
 /// 未命中而走完整编译的次数。
 int missCount();
 
-/// #1631 B4: 删除缓存目录中本次进程未 touch 过的 .bin（孤儿清理）。
+/// 清理缓存目录中的陈旧 .bin（按文件年龄>7天淘汰，孤儿清理）。
 /// 内容寻址缓存在源码变更后留下旧 hash 孤儿文件，增量重建模式下由
 /// gen-shader-cache 流程结束时调用。返回删除数。
 int pruneOrphans();
 
-/// #1822: 最近一次 buildProgram 编译/链接失败的驱动 infoLog（跨线程安全）。
-/// #8857: 粘性 — 仅失败时覆写, 成功/命中不清空(批量构建13程序时先失败者
-/// 的infoLog不被后续成功清除)。调用方以返回值判成败, 仅失败路径读取。
+/// 最近一次 buildProgram 编译/链接失败的驱动 infoLog（跨线程安全）。
+/// 粘性 — 仅失败时覆写, 成功/命中不清空(批量构建时先失败者的infoLog
+/// 不被后续成功清除)。调用方以返回值判成败, 仅失败路径读取。
 const char* lastBuildError();
 
-/// #1869: 本次进程累计编译/链接失败次数（不因成功清零）。gen-shader-cache
+/// 本次进程累计编译/链接失败次数（不因成功清零）。gen-shader-cache
 /// 退出码消费: >0 → exit 3 (构建/安装可据此阻断坏 shader 静默发布)。
 int errorCount();
 

@@ -1,5 +1,5 @@
 #version 430 core
-// #1699R6h9: GL水波模拟器 render pass (renderOnly/auto-test 水波验收折射覆盖层)
+// GL水波模拟器 render pass (renderOnly/auto-test 水波验收折射覆盖层)
 // 生产全图水波走 DX11 dx11ripples 扭曲场景 RT, 本 pass 仅在 renderOnly
 // 注入路径 (lastInjectType==15) 画折射覆盖层供视觉验收。
 uniform sampler2D samplerBackground;

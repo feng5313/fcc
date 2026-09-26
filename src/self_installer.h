@@ -1,5 +1,5 @@
 // ============================================================================
-// self_installer.h — fcc 自安装单文件支持 (#1637)
+// self_installer.h — fcc 自安装单文件支持
 // ============================================================================
 // 设计: fcc.exe 自身可作为安装程序 —— 把需安装的文件(不压缩)附加在 exe 尾部:
 //
@@ -53,7 +53,7 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out);
 uint64_t baseExeSize();
 
 // 尾部文件表是否含指定文件(如 "plugins/fcc_mpv_plugin.dll");
-// #7781: 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
+// 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
 bool hasTailFile(const std::string& name);
 
 // 安装版: 返回尾部某文件在 payload 中的指针(零拷贝, 生命周期=进程)。
@@ -63,20 +63,20 @@ bool fileBlob(const std::string& name, const uint8_t** data, uint64_t* size);
 // ── 安装程序生成: --installer <target> ────────────────────────────────────
 
 // 以"exe 目录"为安装源目录收集文件并生成安装程序到 target。
-// 收集策略(#1851 消息#8532 "重新打包安装程序"):
+// 收集策略:
 //   - 安装程序版自身(尾部已有文件表): 仅取尾部(其exe目录多为目的盘/下载
 //     目录, 全量收集会误打包无关文件; 尾部即当初打包的完整闭包)
 //   - 已安装布局(exe目录含 uninstall.exe / uninstall_manifest.txt):
 //     全量收集 exe 目录(程序+所有数据, 含用户新增的额外脚本/Shader/数据),
 //     仅排除缓存与运行期生成物: .cache/.wallpaper/.fcc_cache 目录(任意
-//     深度)、fcc.json/language.json(用户配置 — 卸载器 #1648 永不删, 同理
+//     深度)、fcc.json/language.json(用户配置 — 卸载器永不删, 同理
 //     不打包以免装到新机覆盖他人配置)、uninstall_manifest.txt(安装时重新
 //     生成)、.fcc.json/.icc.json(图片缓存)、自身 exe、目标输出文件自身
 //   - 开发树(无卸载器): 保持白名单收集(fcc_cli.exe/fcc.ico/LICENSE/
 //     plugins/*.dll/lua/*.lua/*.fpk), 避免把 build 产物目录
 //     的测试图/.lib/.map 等垃圾打进安装包; LICENSE 向上最多3级查找;
 //     无 fpk/res.fpk 时从项目 res/ 打包(排除 fcc.ora/fcc.png 等源文件)
-//     *.fpk 递归收集但跳过 extensions/(扩展包不进安装器, 与 #1916 一致)
+//     *.fpk 递归收集但跳过 extensions/(扩展包不进安装器)
 // 基础 exe = 自身剥离旧尾部(若自身已是安装版)。
 // progress(可选): 打包进度回调(0..1, 工作线程调用; UI 进度条用)。
 // 返回空串=成功; 否则 UTF-8 错误消息。
@@ -111,7 +111,7 @@ bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit);
 // 安装程序版运行标志(main 启动时设置; 主界面据此叠加"安装"按钮)
 extern bool g_installerMode;
 
-// 静默安装(#7787, 供 /S 参数): 无 UI 同步执行全部安装步骤(默认全选项),
+// 静默安装(供 /S 参数): 无 UI 同步执行全部安装步骤(默认全选项),
 // 返回 0=成功。仅在安装程序版有效(已安装版返回错误码)。
 int silentInstall();
 

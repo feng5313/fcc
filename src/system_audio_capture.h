@@ -24,7 +24,7 @@
 #include <cstring>
 #include <string>
 
-// 日志 (#1626: 移入主体, 使用 dbgPrint)
+// 日志 (使用 dbgPrint)
 void dbgPrint(const char* fmt, ...);
 
 class SystemAudioCapture {

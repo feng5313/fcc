@@ -26,7 +26,7 @@ float uiPanelScale();
 float uiPx(float logicalPx);
 
 // ============================================================================
-// 媒体面板主题色（音乐/视频控制面板）#1612
+// 媒体面板主题色（音乐/视频控制面板）
 // 默认主题 → 返回面板原始硬编码颜色（外观零变化）
 // 自定义主题 → 由 themeBg/themeText/themeAccent 派生（保持 alpha 语义）
 // 实现在 renderer.cpp
@@ -52,8 +52,8 @@ unsigned int mpTitle(int a);        // 弹窗标题 (180,180,195)
 // 图标与交互高亮
 unsigned int mpIcon(int a);         // 图标 (210,210,215)
 unsigned int mpIconHi(int a);       // 高亮图标 (180,180,190)
-unsigned int mpIconAux(int a);      // 图标内辅助线 (168,168,168) #1615 编辑器图标辅助线
-unsigned int mpIconAuxDim(int a);   // 图标内暗辅助线 (100,100,110) #1615 编辑器合并图标顶线
+unsigned int mpIconAux(int a);      // 图标内辅助线 (168,168,168) 编辑器图标辅助线
+unsigned int mpIconAuxDim(int a);   // 图标内暗辅助线 (100,100,110) 编辑器合并图标顶线
 unsigned int mpHov(int a);          // 悬停底 (白 40/255 透明度)
 unsigned int mpAct(int a);          // 按下底 (白 70/255 透明度)
 

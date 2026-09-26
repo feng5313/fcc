@@ -10,10 +10,10 @@ VS_OUT main(VS_IN i, uint vid : SV_VertexID) {
     if (g_DeformEnabled != 0 && vid < g_VertexCount) {
         float4 def = g_DeformBuffer[vid];
         xy = def.xy;
-        // #1683: 网格边界行钉边 — 布料初始冲量振荡期边界顶点可短暂内缩
+        // 网格边界行钉边 — 布料初始冲量振荡期边界顶点可短暂内缩
         // (ndcY=1-ε → 屏幕顶/底1~4行三角形缺失 → 露DComp黑背景=闪现横条;
         //  外扩则露出图片外黑边)。冲量方向随机 → 顶或底随机黑条。
-        // 修法: rest位于网格边(i.pos=±1)的顶点钳制在[±0.999, ±1.001]窄带
+        // rest位于网格边(i.pos=±1)的顶点钳制在[±0.999, ±1.001]窄带
         // — 永远贴屏边绘制, 物理照常(振荡自然衰减), 仅渲染钉边。
         if (i.pos.x > 0.999)  xy.x = clamp(xy.x,  0.999,  1.001);
         else if (i.pos.x < -0.999) xy.x = clamp(xy.x, -1.001, -0.999);

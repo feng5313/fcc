@@ -8,7 +8,7 @@
 #   -DFCC_SRC_ROOT=<absolute source root, for the icon path>
 # Template placeholders: @FCC_VERSION@ @FCC_VERSION_RC@ @FCC_SRC_ROOT@
 # plus FileDescription/OriginalFilename strings post-replaced per variant.
-# #1637: 安装器本体=fcc.exe(自带版本资源), SETUP_RC 变为可选(不再生成);
+# 安装器本体=fcc.exe(自带版本资源) — SETUP_RC 可选(传入也不生成);
 #         仅卸载器需要独立图标/版本资源。
 # Always regenerated: version bumps must reach the EXEs on every install build.
 configure_file("${FCC_APP_ICON_SRC}" "${FCC_UNINST_RC}" @ONLY)

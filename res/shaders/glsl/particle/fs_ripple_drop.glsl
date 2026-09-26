@@ -1,5 +1,5 @@
 #version 430 core
-// #1699R6h9: GL水波模拟器 drop pass (jquery.ripples drop shader 语义移植)
+// GL水波模拟器 drop pass (jquery.ripples drop shader 语义移植)
 // 域: [0,1]² 粒子FBO (gl_FragCoord 原点左下, v向上 — 与 CPU rippleDrop 换算一致)
 // 纹理: RG32F 乒乓 (r=height, g=velocity)
 uniform sampler2D texture0;

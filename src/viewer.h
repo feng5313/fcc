@@ -16,14 +16,14 @@
 
 enum class WheelMode { Zoom, Switch };
 
-// #1856(风主): 信息栏隐藏时鼠标贴近屏幕顶部边缘才触发显示 —
+// 信息栏隐藏时鼠标贴近屏幕顶部边缘才触发显示 —
 // 边缘触发条高度(像素)。与 platform_win32.cpp 命中区域顶部触发条同高
 // (保证该条内鼠标可被检测)，renderer 悬停触发与 input_handler 贴顶唤醒共用。
 constexpr float kInfoBarTopEdgeH = 8.0f;
 // 信息栏本体高度(像素)：信息栏已显示时鼠标悬停其上保持显示的判定高度。
 constexpr float kInfoBarH = 32.0f;
 
-// #2036(风主): toast字体色 — 默认蓝(信息); 热重载成功绿/失败橙
+// toast字体色 — 默认蓝(信息); 热重载成功绿/失败橙
 // (Material 300系列, 与原蓝LightBlue300同系, 黑底可读)。RGBA打包同IM_COL32。
 constexpr ImU32 kToastColDefault    = IM_COL32(79, 195, 247, 255);   // 蓝
 constexpr ImU32 kToastColReloadOk   = IM_COL32(129, 199, 132, 255);  // 绿
@@ -84,13 +84,13 @@ struct ViewerState {
     double infoBarHideTime = 0;
     double currentTime = 0; // 当前时间（秒）
 
-    // #1857: 图片隐藏模式 — 图片右上角最小化按钮触发：
+    // 图片隐藏模式 — 图片右上角最小化按钮触发：
     // 隐藏图片与图片阴影（全屏粒子 overlay 不受影响），主窗口该区域
     // 命中/渲染一并裁掉（鼠标穿透）。点击任务栏 fcc 图标或信息栏恢复。
     // 编辑器/桌面壁纸模式激活时自动取消（见 updateViewerFrameLogic）。
     bool imageHidden = false;
 
-    // #1782: 幻灯片模式（信息栏播放/暂停按钮开启，图片模式专用）
+    // 幻灯片模式（信息栏播放/暂停按钮开启，图片模式专用）
     // 运行时状态不持久化；每 slideshowInterval 秒自动切下一张。
     // 切到视频/音乐或进入编辑器时由 tick 自动停止（见 updateViewerFrameLogic）
     bool slideshowActive = false;
@@ -100,7 +100,7 @@ struct ViewerState {
     std::string toastText;
     double toastHideTime = 0;
     float toastX = 0, toastY = 0;  // toast弹出时的鼠标位置快照
-    ImU32 toastColor = kToastColDefault;   // #2036: 字体色(成功绿/失败橙)
+    ImU32 toastColor = kToastColDefault;   // 字体色(成功绿/失败橙)
 
     // 退出标志
     bool shouldExit = false;
@@ -173,7 +173,7 @@ struct ViewerState {
     bool isAnimatedGif = false;
     bool isMusic = false;  // 音乐播放模式
 
-    // #1863: VR 视角（度, 渲染端 GPU shader 透视相机; 右键拖动更新, 换视频重置）
+    // VR 视角（度, 渲染端 GPU shader 透视相机; 右键拖动更新, 换视频重置）
     float vrYaw = 0.0f;
     float vrPitch = 0.0f;
 
@@ -207,17 +207,17 @@ struct ViewerState {
     bool pendingWebmLoad = false;
     std::string pendingWebmPath;
 
-    // 内置 FBX 模型播放器 (.fbx 3D模型/骨骼动画, #1773)
+    // 内置 FBX 模型播放器 (.fbx 3D模型/骨骼动画)
     FbxPlayer fbxPlayer;
     bool pendingFbxLoad = false;
     std::string pendingFbxPath;
 
-    // #7407: fcp音频元数据播放状态(看图模式/编辑器预览模式自动播放)
+    // fcp音频元数据播放状态(看图模式/编辑器预览模式自动播放)
     // fcpAudioActive=当前有fcp内嵌音频在媒体管线播放(空格键暂停/恢复)
     bool fcpAudioActive = false;
     bool fcpAudioPausedByUser = false;  // 用户主动暂停过(切图回来不自动恢复播)
     std::string fcpAudioPendingPath;    // mpv插件未就绪时的待播放路径(每帧重试)
-    // #7416: fcp音频控制面板模式 — true=动画fcp(视频面板控制), false=非动画fcp(音乐面板控制)
+    // fcp音频控制面板模式 — true=动画fcp(视频面板控制), false=非动画fcp(音乐面板控制)
     // 由tryAutoPlayFcpAudio按fcp动画状态置位; 面板显示判定用
     bool fcpAudioAnimMode = false;
 
@@ -294,7 +294,7 @@ struct ViewerState {
 
     // 归一化旋转角度到 [0, 360)
     int normRotation() const { return ((rotation % 360) + 360) % 360; }
-    // #2038: 翻转是否实际生效 — DX11走"翻转渲染完成的FB"(dx11FlipFrameH);
+    // 翻转是否实际生效 — DX11走"翻转渲染完成的FB"(dx11FlipFrameH);
     // GL回退模式(非产品路径)无FB翻转管线, 恒false避免曲线单独镜像错乱
 #ifdef FCC_USE_DX11
     bool flipHRendered() const { return flipH; }
@@ -391,11 +391,11 @@ struct ViewerState {
         toastHideTime = currentTime + g_config.toastDuration;
         toastX = lastMouseX;
         toastY = lastMouseY;
-        toastColor = kToastColDefault;   // #2036: 每次重置, 防上次带色残留
+        toastColor = kToastColDefault;   // 每次重置, 防上次带色残留
         needsUpdate = true;
     }
     void showToast(const std::string& text, double duration,
-                   ImU32 color = kToastColDefault) {   // #2036: 颜色参数
+                   ImU32 color = kToastColDefault) {   // 颜色参数
         toastText = text;
         toastHideTime = currentTime + duration;
         toastX = lastMouseX;
@@ -416,7 +416,7 @@ struct ViewerState {
 
 extern ViewerState g_viewer;
 
-// #7649: 文件对话框初始目录 — 当前查看/编辑图片所在目录
+// 文件对话框初始目录 — 当前查看/编辑图片所在目录
 // 编辑模式优先编辑对象路径(editorCtx().sourceImagePath), 否则看图当前图片。
 // 返回UTF-8目录路径(带尾分隔符去除; 空=未知→对话框用系统默认)。
 // 对话框常在独立线程打开, 调用方应在主线程先取得快照(本函数读全局状态)。

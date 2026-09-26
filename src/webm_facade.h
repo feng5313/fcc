@@ -1,15 +1,15 @@
 #pragma once
 // ============================================================================
-// webm_facade.h — 主体侧 webm 功能门面 (事务#1624)
+// webm_facade.h — 主体侧 webm 功能门面
 //
-// webm 编解码/播放/音轨 已剥离至 plugins/fcc_webm_plugin.dll。
+// webm 编解码/播放/音轨 由 plugins/fcc_webm_plugin.dll 提供。
 // 本门面懒加载插件(exe旁 plugins/ 目录 + exe 同级), 成功后转发调用;
 // 插件缺失时:
 //   - 探测/解码返回 false → .webm 回落 MPV 视频路径(完整音视频)
 //   - 编码返回 false(err="WebM插件未安装") → 保存/转换报错提示
 //   - 播放器句柄方法安全空操作(isLoaded=false)
 //
-// 接口形状与原 webmc/audioc 命名空间一致(webm_player.cpp/调用方零改动),
+// 接口保持 webmc/audioc 命名空间形状(webm_player.cpp 等调用方直接使用),
 // AudioTrig 收集(editor/image_save)保持原结构。
 // ============================================================================
 #include <cstddef>

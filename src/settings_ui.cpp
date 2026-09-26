@@ -2,35 +2,35 @@
 // fcc Settings UI Implementation
 // ============================================================================
 #include "settings_ui.h"
-#include "env.h"       // #1815: envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
+#include "env.h"       // envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
 #include "color_popup.h"  // ColorPopupButton4
 #include "ui_theme.h"
 #include "file_association.h"
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "image_meta.h"
-#include "image_bgm.h" // #8523: 图片背景音乐(图片参数面板设置类别)
+#include "image_bgm.h" // 图片背景音乐(图片参数面板设置类别)
 #include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
 #ifdef FCC_USE_DX11
-#include "dx11_context.h" // g_fastRenderMode (#7815 快速渲染模式禁用物理/特效菜单)
+#include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
 #endif
 #include "keybind_system.h"
 #include "log.h"
-#include "pay/pay_stub.h" // P3: 关于页付费区块挂载点（实现位于密文模块）
-#include "updater.h"      // P5: 关于页更新区块挂载点（明文通用模块）
-#include "crash_report.h"  // P6: 关于页反馈与贡献/加星区块挂载点（明文通用模块）
-#include "compat.h"       // P7: config_version 迁移链（明文纯迁移框架）
-#include "str_convert.h"  // #1851: utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
+#include "pay/pay_stub.h" // 关于页付费区块挂载点（实现位于密文模块）
+#include "updater.h"      // 关于页更新区块挂载点（明文通用模块）
+#include "crash_report.h"  // 关于页反馈与贡献/加星区块挂载点（明文通用模块）
+#include "compat.h"       // config_version 迁移链（明文纯迁移框架）
+#include "str_convert.h"  // utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
 #include "media_api.h"
 #include "particle/particle_ui.h"
-#include "particle/particle_registry.h" // #1873R8: 预设动态类型名持久化(getTypeMeta)
+#include "particle/particle_registry.h" // 预设动态类型名持久化(getTypeMeta)
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
-#include "curve.h" // #8523: imageShadowEnabled/applyImageBgmPlayback(g_overlay)
+#include "curve.h" // imageShadowEnabled/applyImageBgmPlayback(g_overlay)
 #include "viewer.h"
 #include "font_registry.h"
 #include "photo_editor/editor.h"
@@ -62,8 +62,8 @@
 #endif
 #include "desktop_wallpaper.h"
 #include "platform_win32.h"
-#include "self_installer.h"  // #1637 安装版隐藏"Windows桌面背景"菜单(未安装运行)
-// #1695: 自动匹配轮廓 — 像素缓存/解码
+#include "self_installer.h"  // 安装版隐藏"Windows桌面背景"菜单(未安装运行)
+// 自动匹配轮廓 — 像素缓存/解码
 #include "texture_cache.h"   // g_pixelCache
 #include "image_decoder.h"   // decodeFileDownsampled / PixelData
 #include "gl_helpers.h"      // g_maxTextureSize
@@ -90,13 +90,13 @@ static int s_menuCtrlPtAnchor = -1;  // 触发时控制点锚点索引(-1=不在
 static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
 
 // ============================================================================
-// #1736: 自动匹配轮廓 — 参数调节小窗口 (魔术棒参数: 容差/羽化/粒度/缩放)
+// 自动匹配轮廓 — 参数调节小窗口 (魔术棒参数: 容差/羽化/粒度/缩放)
 // ============================================================================
 // 打开时快照: 原始曲线 + 像素缓冲(编辑器合成/看图解码)
 // 滑块变动 → 立即重拟合写回曲线(实时生效) → 停止变动时落盘(去抖)
 //   - 会话首次触摸参数时pushUndo一次 → Ctrl+Z一步回到原始线框
 //   - 落盘(看图save/编辑器统一历史)在滑块停止拖动的那一帧flush
-// 关闭语义 (#8193):
+// 关闭语义:
 //   确认按钮/右上角X → 保留当前匹配线框(未触摸时补记undo+落盘); 失败则恢复原状
 //   取消按钮 → 恢复匹配前线框(弹回本窗口undo, 覆盖中间态落盘)
 //   仅打开未触摸参数且无结果 → 纯预览, 恢复原状(无undo/无落盘)
@@ -115,7 +115,7 @@ static float s_afSnapRatio = 0;
 static ImVec2 s_afWinPos(0, 0), s_afWinSize(0, 0);
 static bool s_afTouched = false;    // 用户已改过参数(首次改时pushUndo)
 static bool s_afDirty = false;      // 拟合结果未落盘(滑块停止时flush)
-// 异步拟合状态 (#8247 修滑块卡死): curveAutoFitContour 单次 250-400ms+, 同步调用
+// 异步拟合状态: curveAutoFitContour 单次 250-400ms+, 同步调用
 // 阻塞 UI 线程 → 拟合移到后台分离线程, UI 线程每帧只收取结果。
 // gen=会话代数(open/confirm/cancel 时++) — 迟到的旧会话结果按代数作废不应用。
 static std::atomic<bool> s_afBusy{false};          // 后台拟合在途
@@ -188,7 +188,7 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     return 1;
 }
 
-// 供右键菜单与 Shift+A 快捷键共用(#1702: input_handler 无法触达static)
+// 供右键菜单与 Shift+A 快捷键共用(input_handler 无法触达static)
 int openAutoFitContourWindow(int curveIdx) {
     return s_ac_openAutoFitWindow(curveIdx);
 }
@@ -273,7 +273,7 @@ static void s_ac_cancelAutoFitWindow() {
 }
 
 // 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
-// (同粒子面板 pRepeatButton #1654)
+// (同粒子面板 pRepeatButton)
 static bool s_afRepeatButton(const char* label, const ImVec2& size) {
     ImGui::PushButtonRepeat(true);
     bool clicked = ImGui::Button(label, size);
@@ -281,7 +281,7 @@ static bool s_afRepeatButton(const char* label, const ImVec2& size) {
     return clicked;
 }
 
-// 带左右微调按钮的浮点滑条 (参照粒子面板 pSliderFloat 布局#1654):
+// 带左右微调按钮的浮点滑条 (参照粒子面板 pSliderFloat 布局):
 //   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进=(max-min)/1000, 长按重复
 // 返回滑条本体hover状态(供tooltip; IsItemHovered在组合控件后指向末项)
 // changed(可选)=值是否变化
@@ -356,7 +356,7 @@ void renderAutoFitContourWindow() {
     }
 
     // 参数变化 → 请求后台重拟合(实时生效, 无需应用按钮) → 收取后置dirty待落盘
-    // (#8247: 拟合在后台线程执行, UI线程每帧仅收取; busy时跳过 — 参数一致性
+    // (拟合在后台线程执行, UI线程每帧仅收取; busy时跳过 — 参数一致性
     //  检查会在收取完成后自动再次触发, 等效排队)
     auto requestRefit = [&](bool userTouch) {
         // 首次触摸: 记undo快照(发起时记, 此刻曲线=改动前状态; 编辑器模式pushUndo内部跳过)
@@ -424,7 +424,7 @@ void renderAutoFitContourWindow() {
             for (auto& a : s_afOrigCurve.anchors) {
                 ImVec2 sp = normalizedToScreen(a, imgCX, imgCY, dispW, dispH,
                                                (float)v.rotation,
-                                               v.flipHRendered() && !editor::isEditorActive());  // #2038
+                                              v.flipHRendered() && !editor::isEditorActive());
                 curveBox.x = std::min(curveBox.x, sp.x);
                 curveBox.y = std::min(curveBox.y, sp.y);
                 curveBox.z = std::max(curveBox.z, sp.x);
@@ -549,7 +549,7 @@ void renderAutoFitContourWindow() {
             ImGui::SetTooltip("%s", _("以原线框为基准中心缩放并在偏移位置匹配轮廓\n0.50=原样匹配\n减小=向内收缩匹配(0=收缩至消失)\n增大=向外扩张匹配(1=扩张至全图)"));
         changed |= ch;
     }
-    // (#1741 风主指令: HSV 三个权重参数滑块已移除)
+    // (HSV 三个权重参数滑块不在UI中)
     // 底层HSV多维判据(hue/sat/valWeight)保留, 默认权重0 = 纯YCbCr判据行为不变
 
     // 状态行: 吸附比例/结果
@@ -629,7 +629,7 @@ void openSettingsToTab(int tab) {
 }
 // Note: tab index 0=General, 1=Physics, 2=Input, 3=Plugins, 4=About
 
-// P3: 角标/付费对话框入口 — 打开设置窗口并切到「关于」页（通用机制，无付费语义）
+// 角标/付费对话框入口 — 打开设置窗口并切到「关于」页（通用机制，无付费语义）
 void openSettingsToAbout() { openSettingsToTab((int)SettingsTab::About); }
 
 void toggleKeybindSettings() {
@@ -658,7 +658,7 @@ static json configToJson() {
   const PhysicsParams &gp = getGlobalPhysicsDefaults();
 
   json j;
-  // P7: 顶层 config_version 恒写当前版本（兼容框架单一定义点；写回路径
+  // 顶层 config_version 恒写当前版本（兼容框架单一定义点；写回路径
   // settingsSaveNow 经合并循环将此键落入 s_userSettings → fcc.json）
   j["config_version"] = compat::kConfigVersion;
   // Display
@@ -695,7 +695,7 @@ static json configToJson() {
   j["shadow"]["blur"] = g_config.shadowBlur;
   j["shadow"]["opacity"] = g_config.shadowOpacity;
   j["shadow"]["spread"] = g_config.shadowSpread;
-  // #1863: VR 重投影输出FOV
+  // VR 重投影输出FOV
   j["video"]["vr_fov_deg"] = g_config.vrFovDeg;
   j["video"]["vr_out_proj"] = g_config.vrOutProj;
   // Zoom
@@ -707,7 +707,7 @@ static json configToJson() {
   j["zoom"]["anim_duration"] = g_config.zoomAnimDuration;
   // Toast
   j["display"]["toast_duration"] = g_config.toastDuration;
-  // #1782: 幻灯片切图间隔（秒）
+  // 幻灯片切图间隔（秒）
   j["display"]["slideshow_interval"] = g_config.slideshowInterval;
   // Interaction
   j["interaction"]["click_threshold_ms"] = g_config.clickThresholdMs;
@@ -715,7 +715,7 @@ static json configToJson() {
   j["interaction"]["key_hold_delay"] = g_config.keyHoldDelay;
   j["interaction"]["key_repeat_rate"] = g_config.keyRepeatRate;
   j["interaction"]["small_image_skip_ratio"] = g_config.smallImageSkipRatio;
-  // #7641: 鼠标位置读取+更新到GPU的统一固定频率(与物理帧率无关)
+  // 鼠标位置读取+更新到GPU的统一固定频率(与物理帧率无关)
   j["interaction"]["mouse_update_fps"] = g_config.mouseFps;
   // Physics - softbody
   // 注意: PhysicsParams管理的字段使用gp(全局默认值), 非PhysicsParams字段使用g_config
@@ -768,9 +768,9 @@ static json configToJson() {
   j["wind"]["direction"] = gp.windDirection;
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
-  // 树林/草地随风摆动 (#1694 v12 — 识别形态学参数+摆动物理参数, 无UI)
-  //   v3 (#1694): 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
-  //   grass_bend_amp 12.0) — 旧json(v2)值全部作废, config.h 新默认生效
+  // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI)
+  //   v3: 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
+  //   grass_bend_amp 12.0); v2及更旧json值作废, config.h 新默认生效
   j["sway"]["version"] = 3;
   j["sway"]["cap_tree"] = g_config.swayCapTree;
   j["sway"]["grass_amp_mult"] = g_config.swayGrassAmpMult;
@@ -836,7 +836,7 @@ static json configToJson() {
   // Window
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
-  j["window"]["fx_quality"] = g_config.fxQuality; // #7822 特效级别
+  j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -851,7 +851,7 @@ static json configToJson() {
   // Resident mode
   j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
   j["interaction"]["default_resident_mode"] = g_config.defaultResidentMode;
-  // #8462: 允许多开（新实例驻留启动不杀已有实例；速退模式仍单实例）
+  // 允许多开（新实例驻留启动不杀已有实例；速退模式仍单实例）
   j["interaction"]["allow_multi_instance"] = g_config.allowMultiInstance;
   j["interaction"]["default_wheel_mode"] = g_config.defaultWheelMode;
   // File association
@@ -860,7 +860,7 @@ static json configToJson() {
   j["association"]["associate_music"] = g_config.associateMusic;
   j["association"]["auto_associate"] = g_config.autoAssociate;
   j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
-  // #7291 AV1扩展安装提示"不再提示"标志
+  // AV1扩展安装提示"不再提示"标志
   j["av1"]["ext_prompt_dismissed"] = g_config.av1ExtPromptDismissed;
   // Startup behavior
   j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
@@ -895,11 +895,11 @@ static json configToJson() {
   j["theme"]["accent_g"] = g_config.themeAccentG;
   j["theme"]["accent_b"] = g_config.themeAccentB;
   j["theme"]["accent_a"] = g_config.themeAccentA;
-  // P5: 自动更新（docs/pay.md §5.2 "update" 节）
+  // 自动更新（docs/pay.md §5.2 "update" 节）
   j["update"]["remind_enabled"] = g_config.updateRemindEnabled;
   j["update"]["auto_enabled"] = g_config.updateAutoEnabled;
   j["update"]["last_check"] = g_config.updateLastCheckFt;
-  // P6: 崩溃报告（docs/pay.md §4.6 "crash" 节）
+  // 崩溃报告（docs/pay.md §4.6 "crash" 节）
   j["crash"]["silent"] = g_config.crashSilent;
   return j;
 }
@@ -966,7 +966,7 @@ static void jsonToConfig(const json &j) {
   g_config.shadowBlur = get("shadow", "blur", g_config.shadowBlur);
   g_config.shadowOpacity = get("shadow", "opacity", g_config.shadowOpacity);
   g_config.shadowSpread = get("shadow", "spread", g_config.shadowSpread);
-  // #1863: VR 重投影输出FOV (合理区间钳制防脏数据)
+  // VR 重投影输出FOV (合理区间钳制防脏数据)
   g_config.vrFovDeg = get("video", "vr_fov_deg", g_config.vrFovDeg);
   g_config.vrFovDeg = std::min(150.0f, std::max(60.0f, g_config.vrFovDeg));
   g_config.vrOutProj = get("video", "vr_out_proj", g_config.vrOutProj);
@@ -983,7 +983,7 @@ static void jsonToConfig(const json &j) {
   g_config.zoomAnimDuration =
       get("zoom", "anim_duration", g_config.zoomAnimDuration);
   g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
-  // #1782: 幻灯片切图间隔（秒，防呆钳制1~60）
+  // 幻灯片切图间隔（秒，防呆钳制1~60）
   g_config.slideshowInterval =
       get("display", "slideshow_interval", g_config.slideshowInterval);
   if (g_config.slideshowInterval < 1.0f) g_config.slideshowInterval = 1.0f;
@@ -999,7 +999,7 @@ static void jsonToConfig(const json &j) {
       get("interaction", "key_repeat_rate", g_config.keyRepeatRate);
   g_config.smallImageSkipRatio = get("interaction", "small_image_skip_ratio",
                                      g_config.smallImageSkipRatio);
-  // #7641: 鼠标更新频率(与物理帧率无关); 越界钳制到合法范围[30,240]防异常值
+  // 鼠标更新频率(与物理帧率无关); 越界钳制到合法范围[30,240]防异常值
   g_config.mouseFps = get("interaction", "mouse_update_fps", g_config.mouseFps);
   if (g_config.mouseFps < 30) g_config.mouseFps = 30;
   if (g_config.mouseFps > 240) g_config.mouseFps = 240;
@@ -1073,22 +1073,21 @@ static void jsonToConfig(const json &j) {
   g_config.windForceMin = get("wind", "force_min", g_config.windForceMin);
   g_config.windForceMax = get("wind", "force_max", g_config.windForceMax);
   g_config.windDuration = get("wind", "duration", g_config.windDuration);
-  // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°(0=上,顺时针), -1=随机
+  // 直接读角度0~360°(0=上,顺时针), -1=随机
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
-  // 树林/草地随风摆动 (#1694) — sway 版本迁移:
+  // 树林/草地随风摆动 — sway 版本迁移:
   //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
   //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)
   //   v2 = UV 语义
-  //   v3 (#1694) = 摆幅/频率预设重置 + 键分组门控:
+  //   v3 = 摆幅/频率预设重置 + 键分组门控:
   //     a) v3门控 = 幅度/频率物理键 (cap/bendAmp/freq) — config.h 为唯一
-  //        预设源, v2 json 旧幅度值遮蔽 config.h 新默认 (风主实测: 改
-  //        config.h+重装后摆幅毫无变化 → 根因即此) → v2 值作废
+  //        预设源(v2 json 旧幅度值会遮蔽 config.h 新默认) → v2 值作废
   //     b) v2门控 = 识别/fbtest 键 — UV 语义 (v2 起) 未再变, 用户调优
-  //        值跨版本保留; 且化石json里 v1 时代的 recog_min_depth=4.0 等
-  //        (mask格语义) 绝不允许因版本晋级被加载 (实测: setold 升 version
-  //        → 4.0UV 毒杀全部凸起 → 实体=0) → 识别键永远只在 >=2 加载
+  //        值跨版本保留; v1 时代的 recog_min_depth=4.0 等(mask格语义)
+  //        绝不允许因版本晋级被加载 (否则 4.0UV 毒杀全部凸起 → 实体=0)
+  //        → 识别键永远只在 >=2 加载
   if (get("sway", "version", 0) >= 3) {
     g_config.swayCapTree = get("sway", "cap_tree", g_config.swayCapTree);
     g_config.swayGrassAmpMult = get("sway", "grass_amp_mult", g_config.swayGrassAmpMult);
@@ -1143,7 +1142,7 @@ static void jsonToConfig(const json &j) {
   g_config.airwaveWavelength = get("airwave", "wavelength", g_config.airwaveWavelength);
   g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
   g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
-  // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°(0=上,顺时针), -1=随机
+  // 直接读角度0~360°(0=上,顺时针), -1=随机
   g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
   g_config.airwaveAeroDirection = get("airwave", "aero_direction", g_config.airwaveAeroDirection);
   g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
@@ -1204,7 +1203,7 @@ static void jsonToConfig(const json &j) {
   }
   g_config.cursorHideDelay =
       get("window", "cursor_hide_delay", g_config.cursorHideDelay);
-  // #7822: 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动)
+  // 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动)
   {
       int fq = get("window", "fx_quality", g_config.fxQuality);
       if (fq < 0 || fq > 4) fq = 4;
@@ -1280,8 +1279,8 @@ static void jsonToConfig(const json &j) {
   g_config.screenshotEnabled = get("screenshot", "enabled", g_config.screenshotEnabled);
   g_config.screenshotHotkeyVk = get("screenshot", "hotkey_vk", g_config.screenshotHotkeyVk);
   g_config.screenshotHotkeyMods = get("screenshot", "hotkey_mods", g_config.screenshotHotkeyMods);
-  // 修正历史遗留的MOD值错误：旧版注释误将MOD_ALT标为0x04(实际是MOD_SHIFT)，
-  // 导致默认值0x06=Ctrl+Shift而非Ctrl+Alt。如果检测到旧错误值，自动修正。
+  // 兼容修正: 旧配置可能存有错误MOD值0x06(=Ctrl+Shift, 默认应为Ctrl+Alt),
+  // 检测到旧错误值自动修正。
   if (g_config.screenshotHotkeyMods == 0x06 && g_config.screenshotHotkeyVk == 0x58) {
     g_config.screenshotHotkeyMods = 0x03; // MOD_ALT(0x01) | MOD_CONTROL(0x02) = Ctrl+Alt
     dbgPrint("[设置] 截屏热键修正: 旧值0x06(Ctrl+Shift) → 新值0x03(Ctrl+Alt)\n");
@@ -1300,7 +1299,7 @@ static void jsonToConfig(const json &j) {
   g_config.themeAccentG = get("theme", "accent_g", g_config.themeAccentG);
   g_config.themeAccentB = get("theme", "accent_b", g_config.themeAccentB);
   g_config.themeAccentA = get("theme", "accent_a", g_config.themeAccentA);
-  // P5: 自动更新（docs/pay.md §5.2 "update" 节）
+  // 自动更新（docs/pay.md §5.2 "update" 节）
   g_config.updateRemindEnabled =
       get("update", "remind_enabled", g_config.updateRemindEnabled);
   g_config.updateAutoEnabled =
@@ -1308,14 +1307,14 @@ static void jsonToConfig(const json &j) {
   g_config.updateLastCheckFt =
       get("update", "last_check", g_config.updateLastCheckFt);
   if (g_config.updateLastCheckFt < 0) g_config.updateLastCheckFt = 0;
-  // P6: 崩溃报告（docs/pay.md §4.6 "crash" 节）
+  // 崩溃报告（docs/pay.md §4.6 "crash" 节）
   g_config.crashSilent = get("crash", "silent", g_config.crashSilent);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
 
 // ============================================================================
-// #1815: Env 单例桥 — config 全量 JSON 快照 / 部分应用
+// Env 单例桥 — config 全量 JSON 快照 / 部分应用
 // (包装本文件静态 configToJson/jsonToConfig; Env 的 config.* 字段经此读写,
 //  与设置面板/fcc.json 持久化路径完全同源)
 // ============================================================================
@@ -1406,7 +1405,7 @@ void applyFpsMode(int mode) {
 }
 
 // ============================================================================
-// #1631 P4: 设置持久化（置脏 + 500ms 节流合并写）
+// 设置持久化（置脏 + 500ms 节流合并写）
 // ============================================================================
 // Config dirty flag — set by settingsSave()/context menu/settings UI
 static bool s_configDirty = false;
@@ -1414,7 +1413,7 @@ static bool s_configDirty = false;
 static double s_lastSettingsFlush = -1e9;
 
 // 粒子自定义 preset + 键位绑定 → s_userSettings（完整/快写两路径共用，
-// 修复原 settingsFlushPending 退出快写丢这两类数据的问题）
+// 保证退出快写也不丢这两类数据）
 static void settingsCollectPresetsAndKeybinds() {
   try {
     if (particles::g_particleUI) {
@@ -1427,7 +1426,7 @@ static void settingsCollectPresetsAndKeybinds() {
         p["windStrength"] = s.windStrength; p["windDirection"] = s.windDirection;
         p["turbulence"] = s.turbulence; p["scope"] = s.scope;
         p["selectedType"] = s.selectedType;
-        // #1873R8(风主#8774): 动态类型名字持久化(同curve.cpp particlesListToJson)
+        // 动态类型名字持久化(同curve.cpp particlesListToJson)
         if (s.selectedType >= (int)particles::ParticleType::Count) {
           const auto* tm = particles::ParticleRegistry::instance().getTypeMeta(
               s.selectedType);
@@ -1498,7 +1497,7 @@ void settingsSaveNow() {
 }
 
 // ============================================================================
-// #1851(消息#8532): 关于页"安装目录"操作 — 重新打包安装程序
+// 关于页"安装目录"操作 — 重新打包安装程序
 // 工作线程: 另存为对话框(选目标exe路径) → selfinst::makeInstaller(全量
 // 收集已安装目录, 缓存除外; 进度回调) → 结果写入 g_repack。
 // 主线程: settingsTick 每帧 drain(新结果 toast 一次, 设置窗口已关也不丢);
@@ -1614,7 +1613,7 @@ static void startRepackFlow() {
 // 每帧 tick — 脏且距上次落盘 ≥500ms 才真正写出（合并滑块拖动风暴）。
 // 返回 true 表示本帧执行了写盘（供性能观测）。
 bool settingsTick() {
-  repackDrainToast();  // #1851: 重新打包结果 toast(每帧消费, 无节流)
+  repackDrainToast();  // 重新打包结果 toast(每帧消费, 无节流)
   if (!s_configDirty)
     return false;
   double now = platformGetTime();
@@ -1742,7 +1741,7 @@ void settingsFlushPending() {
   updateGlobalPhysicsDefaults();
   FileWriteGuard writeGuard;
   try {
-    settingsCollectPresetsAndKeybinds();  // #1631 P4: 补齐粒子preset+键位(修丢数据)
+    settingsCollectPresetsAndKeybinds();  // 补齐粒子preset+键位
     json cfg = configToJson();
     for (auto &[key, val] : cfg.items())
       s_userSettings[key] = val;
@@ -1811,13 +1810,13 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
   return true;
 }
 
-// #1835: 退出前置钩子(main_dx11 注册 --lua 结果排水; 见 settings_ui.h)
+// 退出前置钩子(main_dx11 注册 --lua 结果排水; 见 settings_ui.h)
 FccPreExitFn g_fccPreExitHook = nullptr;
 
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
-  // P5: 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
+  // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
   upd::requestCancel();
-  // #1835: 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
+  // 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
   // 走钩子 — 排干待打印的 --lua 结果, 保证 fcc_cli 单命令输出不丢。
   if (g_fccPreExitHook) {
     try { g_fccPreExitHook(); } catch (...) {}
@@ -1856,7 +1855,7 @@ void settingsTryOpenContextMenu() {
       s_menuMouseNorm =
           screenToNormalized(ImVec2(g_contextMenuX, g_contextMenuY), cx, cy,
                              dispW, dispH, (float)v.rotation,
-                             v.flipHRendered() && !editor::isEditorActive());  // #2038
+                             v.flipHRendered() && !editor::isEditorActive());
     }
     ImGui::OpenPopup("##ContextMenu");
     g_contextMenuTriggered = false;
@@ -1906,7 +1905,7 @@ void renderContextMenu() {
     auto openFileMenuItem = []() {
 #ifdef _WIN32
       if (ImGui::MenuItem(_("打开..."), nullptr)) {
-        std::string initDir = fileDialogInitialDir(); // #7649: 当前图片目录(主线程快照)
+        std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
         std::thread([initDir]() {
           CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
           wchar_t szFile[MAX_PATH] = L"";
@@ -1934,7 +1933,7 @@ void renderContextMenu() {
             si.cb = sizeof(si);
             PROCESS_INFORMATION pi = {};
             std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
-            // #1854: CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
+            // CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
             // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(g_viewer.shouldExit),
             // 新实例必须脱离 Job 才不会被代理的 Job 连坐杀死。本实例不经 fcc_cli
             // 启动(如双击)时不在任何 Job 中, 此标志无效果(MSDN: no effect)。
@@ -1965,7 +1964,7 @@ void renderContextMenu() {
       // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）
       if (ImGui::MenuItem(_("打开为图层..."), nullptr)) {
 #ifdef _WIN32
-        std::string initDir = fileDialogInitialDir(); // #7649: 当前图片目录(主线程快照)
+        std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
         std::thread([initDir]() {
           CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
           wchar_t szFile[MAX_PATH] = L"";
@@ -1988,7 +1987,7 @@ void renderContextMenu() {
             int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
             std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
             if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
-            // #7702: 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
+            // 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
             editor::editorQueueImportPath(utf8Path);
           }
           CoUninitialize();
@@ -2029,7 +2028,7 @@ void renderContextMenu() {
         std::string scCut = keybinds().shortcutForAction("cut_curve");
         std::string scPaste = keybinds().shortcutForAction("paste_curve");
         std::string scDelCurve = keybinds().shortcutForAction("delete_curve");
-        // #1695: 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
+        // 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
         std::string afLabel = std::string(_("自动匹配轮廓")) + "...";
         std::string afSc = keybinds().shortcutForAction("auto_fit_contour");
         if (ImGui::MenuItem(afLabel.c_str(), afSc.empty() ? nullptr : afSc.c_str(), false, onCurve)) {
@@ -2080,7 +2079,7 @@ void renderContextMenu() {
             }
             ImGui::CloseCurrentPopup();
           }
-          // #1702: 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
+          // 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
           // (自动删除被吸收线框/重建控制点; 属性继承被点线框)
           {
             std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
@@ -2097,7 +2096,7 @@ void renderContextMenu() {
               ImGui::CloseCurrentPopup();
             }
           }
-          // #1702: 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
+          // 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
           // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
           {
             std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
@@ -2141,7 +2140,7 @@ void renderContextMenu() {
         ImGui::Separator();
       }
 
-      // 统一保存(#7270): 保存=源路径填入工具面板输入框+异步保存; 另存为=走工具面板保存按钮
+      // 统一保存: 保存=源路径填入工具面板输入框+异步保存; 另存为=走工具面板保存按钮
       if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str()))
         editor::editorUnifiedSave(ectx.sourceImagePath);
       if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str()))
@@ -2206,7 +2205,7 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // #1695: 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
+      // 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
       std::string afLabel2 = std::string(_("自动匹配轮廓")) + "...";
       {
         std::string scAf = keybinds().shortcutForAction("auto_fit_contour");
@@ -2289,7 +2288,7 @@ void renderContextMenu() {
             }
             ImGui::CloseCurrentPopup();
           }
-          // #1702: 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
+          // 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
           // (自动删除被吸收线框/重建控制点; 属性继承被点线框; 有变化才快照)
           {
             std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
@@ -2308,7 +2307,7 @@ void renderContextMenu() {
               ImGui::CloseCurrentPopup();
             }
           }
-          // #1702: 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
+          // 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
           // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
           {
             std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
@@ -2454,7 +2453,7 @@ void renderContextMenu() {
 
     ImGui::Separator();
 
-    // ---- 图片显示（子菜单, #1879: 原"旋转缩放", 更名并纳入显示开关） ----
+    // ---- 图片显示（子菜单; 含旋转缩放与显示开关） ----
     if (ImGui::BeginMenu(_("图片显示"))) {
       {
         std::string sc = keybinds().shortcutForAction("rotate_right");
@@ -2485,7 +2484,7 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
-      // #2038: 左右翻转开关 — 图片/动画/视频水平镜像显示, 持久化到图片.fcc.json
+      // 左右翻转开关 — 图片/动画/视频水平镜像显示, 持久化到图片.fcc.json
       if (ImGui::MenuItem(_("左右翻转"), nullptr, v.flipH)) {
         toggleFlipH();
         ImGui::CloseCurrentPopup();
@@ -2537,7 +2536,7 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
       {
-        // #1879: 原始尺寸(100%缩放) — 默认O键(键鼠设置可自定义), 与快捷键共用入口
+        // 原始尺寸(100%缩放) — 默认O键(键鼠设置可自定义), 与快捷键共用入口
         std::string sc = keybinds().shortcutForAction("original_size");
         if (sc.empty())
           sc = "O";
@@ -2547,7 +2546,7 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // #1879: 隐藏开关 — 隐藏图片与阴影(#1857语义, 同图片右上角最小化按钮),
+      // 隐藏开关 — 隐藏图片与阴影(同图片右上角最小化按钮),
       // 信息栏保持可见作恢复入口(点击任务栏图标/信息栏恢复);
       // 隐藏期间窗口命中区域仅剩信息栏(右键菜单不可达), 勾选态仅示意当前状态
       if (ImGui::MenuItem(_("隐藏"), nullptr, v.imageHidden)) {
@@ -2559,7 +2558,7 @@ void renderContextMenu() {
         }
         ImGui::CloseCurrentPopup();
       }
-      // #2038: 顶置开关 — 切换并立即应用到窗口 + 持久化 (#1623, 同信息栏顶置开关)
+      // 顶置开关 — 切换并立即应用到窗口 + 持久化 (同信息栏顶置开关)
       if (ImGui::MenuItem(_("顶置"), nullptr, g_config.alwaysOnTop)) {
         g_config.alwaysOnTop = !g_config.alwaysOnTop;
         applyAlwaysOnTop();
@@ -2634,25 +2633,24 @@ void renderContextMenu() {
       }
     }
 
-    // ---- VR（仅视频且识别为VR分屏时显示, #1863） ----
+    // ---- VR（仅视频且识别为VR分屏时显示） ----
     // VR分屏视频 → 单眼正常2D画面（正规VR播放方式: mpv vf 立体分离 + 渲染端
     // GPU shader 贴球重投影）。
-    // 持久化: 每视频独立, 存 .fcc_cache/<视频名>.fcc.json (风主#8611)
+    // 持久化: 每视频独立, 存 .fcc_cache/<视频名>.fcc.json
     if (isVid && media::available()) {
       std::string vidPathVr = v.images.source(v.images.currentIndex());
       int curVrMode = g_overlay.vrStereoModeFor(vidPathVr);
-      // 自动识别: 仅VR视频显示菜单(非VR视频不显示, 风主指示);
-      // 判据: 源分辨率AR启发式 + 文件名含VR/3D(风主#8620);
+      // 自动识别: 仅VR视频显示菜单(非VR视频不显示);
+      // 判据: 源分辨率AR启发式 + 文件名含VR/3D;
       // 已手动启用模式的视频保持显示(可随时关闭)
       if (media::isVrVideo(curVrMode, vidPathVr.c_str()) || curVrMode > 0) {
       ImGui::Separator();
       if (ImGui::BeginMenu(_("VR"))) {
         // 模式: 0=关 1=SBS平面 2=TB平面 3=SBS VR180 4=TB VR180 5=SBS全景360 6=TB全景360
-        // (3/4 投影=equirect180: VR180分发标准, 每眼1:1等距柱状; 非圆形鱼眼,
-        //  源帧数值分析实证 — 圆形鱼眼假设是"视野小畸变严重"根因, 已修正)
+        // (3/4 投影=equirect180: VR180分发标准, 每眼1:1等距柱状, 非圆形鱼眼)
         // vidPath 必须用 g_overlay.currentImage(规范化正斜杠, 与 imageVrModes
         // key/saveToJson 内部查询一致; v.images.source() 是原始反斜杠格式,
-        // 会导致 saveToJson 查不到 vr 条目 → 持久化丢失, 风主实测踩坑)
+        // 会导致 saveToJson 查不到 vr 条目 → 持久化丢失)
         std::string vidPath = g_overlay.currentImage.empty()
                                   ? v.images.source(v.images.currentIndex())
                                   : g_overlay.currentImage;
@@ -2741,7 +2739,7 @@ void renderContextMenu() {
     }
 
     // ---- 物理模拟 (视频模式下隐藏) ----
-    // #7815: 快速渲染模式(无GPU/VM)下物理模拟(布料/柔体/粒子)与特效编辑
+    // 快速渲染模式(无GPU/VM)下物理模拟(布料/柔体/粒子)与特效编辑
     // 均不初始化, 相关菜单与按键一并禁用
     if (!isVid && !g_fastRenderMode) {
     ImGui::Separator();
@@ -2810,7 +2808,7 @@ void renderContextMenu() {
       }
       ImGui::EndMenu();
     }
-    // 图片参数 (原“全图物理参数”, 本图专用; #8523 移到特效编辑上方并改名)
+    // 图片参数 (本图专用, 位于特效编辑上方)
     {
       std::string ipSc = keybinds().shortcutForAction("open_image_physics");
       if (ImGui::MenuItem(_("图片参数"),
@@ -2840,10 +2838,10 @@ void renderContextMenu() {
     }
     } // end if (!isVid)
 
-    // ---- 编辑模式：撤销/重做 (线框编辑 或 粒子面板开启; #1818 混合历史) ----
-    // #1639: 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)
-    // 仅在右键控制点时的精简菜单中提供; 非控制点右键此处不再显示(原为禁用置灰)
-    // #1818: 粒子面板开启时同样显示 — 撤销/重做为线框+粒子编辑统一时间线,
+    // ---- 编辑模式：撤销/重做 (线框编辑 或 粒子面板开启; 混合历史) ----
+    // 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)
+    // 仅在右键控制点时的精简菜单中提供; 非控制点右键此处不显示
+    // 粒子面板开启时同样显示 — 撤销/重做为线框+粒子编辑统一时间线,
     // 位置保持"保存到文件元数据"上方
     bool undoRedoVisible =
         g_overlay.visible ||
@@ -2934,7 +2932,7 @@ void renderContextMenu() {
       auto& items = plugins().menuItems();
       for (auto &mi : items) {
         if (mi.afterLabel == "视频截帧" && (!mi.visible || mi.visible())) {
-          // #1825: label 与键鼠 action description 一致时显示快捷键
+          // label 与键鼠 action description 一致时显示快捷键
           // (设为封面 → set_video_cover → Shift+F11, 可在键鼠设置改绑)
           std::string miSc = keybinds().shortcutForLabel(mi.label);
           if (ImGui::MenuItem(_(mi.label.c_str()),
@@ -2948,7 +2946,7 @@ void renderContextMenu() {
 
 #ifdef _WIN32
     // ---- Windows 桌面背景（二级菜单） ----
-    // #1637: 安装程序版禁用(置灰不可点, 不隐藏; 桌面背景是驻留模式,
+    // 安装程序版禁用(置灰不可点, 不隐藏; 桌面背景是驻留模式,
     // 安装版应引导先安装; 已安装版/开发版正常可用)
     {
       ImGui::Separator();
@@ -3009,7 +3007,7 @@ void renderContextMenu() {
     }
 
     // ---- 插件菜单项（通用，不含已按位置放置的） ----
-    // #1873: label含'/'的项归组为子菜单（"扩展/子项" → BeginMenu("扩展")
+    // label含'/'的项归组为子菜单（"扩展/子项" → BeginMenu("扩展")
     // → MenuItem("子项")），支持lua脚本包挂接子菜单而不改插件API签名。
     if (!plugins().menuItems().empty()) {
       bool hasGeneric = false;
@@ -3097,7 +3095,7 @@ void renderContextMenu() {
   ImGui::PopStyleVar(2);
 
   // Auto-save config if toggled from context menu persists via the per-frame
-  // settingsTick() in renderer.cpp (#1631 P4: 500ms throttle).
+  // settingsTick() in renderer.cpp (500ms throttle).
 }
 
 // ============================================================================
@@ -3105,8 +3103,8 @@ void renderContextMenu() {
 // (s_configDirty defined above, before renderContextMenu)
 // ============================================================================
 
-// #8530: 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
-// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton #1654)
+// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
+// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton)
 static bool s_uiRepeatButton(const char *label, const ImVec2 &size) {
   ImGui::PushButtonRepeat(true);
   bool clicked = ImGui::Button(label, size);
@@ -3114,7 +3112,7 @@ static bool s_uiRepeatButton(const char *label, const ImVec2 &size) {
   return clicked;
 }
 
-// #8530: 滑条右侧的可见标签: label中"##"之前的部分 (与编辑器面板sliderRow布局一致)
+// 滑条右侧的可见标签: label中"##"之前的部分 (与编辑器面板sliderRow布局一致)
 static void s_uiLabelRight(const char *label) {
   const char *hash = strstr(label, "##");
   ImGui::SameLine();
@@ -3124,7 +3122,7 @@ static void s_uiLabelRight(const char *label) {
     ImGui::TextUnformatted(label);
 }
 
-// #8530: 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
+// 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
 //   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进=(max-min)/1000, 长按按KeyRepeatRate重复
 // 滑条宽=CalcItemWidth()扣除两侧按钮 (尊重所在窗口PushItemWidth宽度域)
 static bool uiSliderFloat(const char *label, float *v, float mn, float mx,
@@ -3152,7 +3150,7 @@ static bool uiSliderFloat(const char *label, float *v, float mn, float mx,
   return changed;
 }
 
-// #8530: 带左右微调按钮的整型滑条 (同上布局; 步进=max(1, 范围/1000))
+// 带左右微调按钮的整型滑条 (同上布局; 步进=max(1, 范围/1000))
 static bool uiSliderInt(const char *label, int *v, int mn, int mx,
                         const char *fmt = "%d") {
   bool changed = false;
@@ -3209,7 +3207,7 @@ static void sysSliderInt(const char *label, int *v, int min, int max) {
   }
 }
 
-// #7854: 音乐模式下即时应用「风吹吹默认显示宽度」(embeddedDisplayWidth)。
+// 音乐模式下即时应用「风吹吹默认显示宽度」(embeddedDisplayWidth)。
 // 仅当当前封面为内嵌fcc.jpg/fcc.png时生效（其余封面用musicCoverWidth，不受影响）。
 // 与renderer.cpp applyMusicCoverSize同语义：宽度=新配置值(受屏幕上限约束)，
 // 高度按封面宽高比自适应，并补偿offsetY保持图片底部位置不变（面板/歌词不跳动）。
@@ -3354,12 +3352,12 @@ void renderSettingsWindow() {
       }
       ImGui::NewLine();
 
-      // ---- 文件关联（完全参考 7-Zip SystemPage; 提取为公共函数 #1637）----
+      // ---- 文件关联（完全参考 7-Zip SystemPage; 公共函数见下方）----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("文件关联"));
       renderFileAssociationSection(&s_configDirty);
 
-      // ---- #1954: 资源管理器缩略图总开关（风主: 单开关, 不做按格式选择）----
+      // ---- 资源管理器缩略图总开关（单开关, 不做按格式选择）----
       // 状态=注册表现势(CLSID+.glb shellex); 开关走共享注册(提升 regsvr32,
       // 拒绝 UAC 回退 HKCU), 后台执行避免 UAC 等待冻结 UI, 完成后按注册表
       // 实际状态回弹显示。
@@ -3393,11 +3391,11 @@ void renderSettingsWindow() {
           g_config.preloadCount = d.preloadCount;
           g_config.infoBarDurationMs = d.infoBarDurationMs;
           g_config.toastDuration = d.toastDuration;
-          g_config.slideshowInterval = d.slideshowInterval; // #1782 幻灯片间隔
+          g_config.slideshowInterval = d.slideshowInterval; // 幻灯片间隔
           g_config.alwaysOnTop = d.alwaysOnTop;
-          applyAlwaysOnTop(); // #1623: 恢复默认后立即同步窗口 z-order
+          applyAlwaysOnTop(); // 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
-          g_config.allowMultiInstance = d.allowMultiInstance; // #8462 允许多开
+          g_config.allowMultiInstance = d.allowMultiInstance; // 允许多开
           g_config.waitPhysicsReady = d.waitPhysicsReady;
           // 内嵌图片起始宽度：embeddedDisplay模式下即时应用重置值
           if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0 &&
@@ -3410,10 +3408,10 @@ void renderSettingsWindow() {
             g_viewer.needsUpdate = true;
           }
           g_config.embeddedDisplayWidth = d.embeddedDisplayWidth;
-          // #7854: 音乐模式（封面=内嵌fcc.jpg）同样即时应用重置值
+          // 音乐模式（封面=内嵌fcc.jpg）同样即时应用重置值
           applyEmbeddedWidthToMusic();
           applyFpsMode(d.fpsMode);
-          // #7641/#7650: 物理帧率/鼠标更新频率随FPS模式组显示于常规标签页, 默认重置一并纳入此处
+          // 物理帧率/鼠标更新频率随FPS模式组显示于常规标签页, 默认重置一并纳入此处
           g_config.physicsFps = d.physicsFps;
           g_config.mouseFps = d.mouseFps;
           g_config.cursorHideDelay = d.cursorHideDelay;
@@ -3443,11 +3441,11 @@ void renderSettingsWindow() {
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
-      // #1782: 幻灯片模式切图间隔（信息栏播放/暂停按钮开启）
+      // 幻灯片模式切图间隔（信息栏播放/暂停按钮开启）
       configSliderFloat(_("幻灯片间隔(秒)"), &g_config.slideshowInterval, 1.0f, 60.0f, "%.1f");
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       {
-        bool onTop = g_config.alwaysOnTop; // #1623: 勾选立即应用到窗口 z-order
+        bool onTop = g_config.alwaysOnTop; // 勾选立即应用到窗口 z-order
         if (ImGui::Checkbox(_("始终置顶"), &onTop)) {
           g_config.alwaysOnTop = onTop;
           applyAlwaysOnTop();
@@ -3455,7 +3453,7 @@ void renderSettingsWindow() {
         }
       }
       configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
-      // #8462: 允许多开 — 开启时新实例以驻留(速退关)模式启动不终止已有
+      // 允许多开 — 开启时新实例以驻留(速退关)模式启动不终止已有
       // 实例；速退模式只允许单实例(速退启动照常替换旧实例)
       configCheckbox(_("允许多开"), &g_config.allowMultiInstance);
       {
@@ -3474,7 +3472,7 @@ void renderSettingsWindow() {
             g_viewer.baseH = newH;
             g_viewer.needsUpdate = true;
           }
-          // #7854: 音乐模式（封面=内嵌fcc.jpg）同样即时应用
+          // 音乐模式（封面=内嵌fcc.jpg）同样即时应用
           applyEmbeddedWidthToMusic();
         }
       }
@@ -3495,7 +3493,7 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      // #7641/#7650: 物理帧率与鼠标更新频率(帧率无关)从物理标签页移至此处FPS模式下方显示
+      // 物理帧率与鼠标更新频率(帧率无关)显示于FPS模式下方
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
       configSliderInt(_("鼠标更新频率"), &g_config.mouseFps, 30, 240);
       configSliderFloat(_("鼠标隐藏延迟(秒,最大=不隐藏)"), &g_config.cursorHideDelay, 0.0f,
@@ -3830,7 +3828,7 @@ void renderSettingsWindow() {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth"))) {
           FccConfig d{};
-          // #7650: physicsFps已移至常规-FPS模式组(由恢复默认##display重置), 布料重置不再包含
+          // physicsFps由常规-FPS模式组的恢复默认##display重置, 布料重置不含
           // PhysicsParams管理的字段恢复到系统参数本体(systemPhysics), 非覆盖字段恢复g_config
           PhysicsParams &gp = systemPhysics();
           g_config.sbEnabled = d.sbEnabled; g_config.sbGravity = d.sbGravity;
@@ -4825,18 +4823,18 @@ const FccPluginApi* fcc_plugin_get_api(void);
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           __DATE__, __TIME__);
 
-      // P3: 关于页「付费支持」区块（docs/pay.md §4.2.1；渲染语义全在密文模块）
+      // 关于页「付费支持」区块（docs/pay.md §4.2.1；渲染语义全在密文模块）
       pay::renderAboutPaySection();
 
-      // P6: 关于页「反馈与贡献」区块（docs/pay.md §4.6）：
+      // 关于页「反馈与贡献」区块（docs/pay.md §4.6）：
       // GitHub 访问令牌管理 + 加星支持；崩溃报告 UI 在独立窗口
       crashrep::renderAboutStarSection();
 
-      // P5: 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
+      // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
       // 挂载于「付费支持」与「安装目录」之间）
       upd::renderAboutUpdateSection();
 
-      // ---- #1851(消息#8532): 安装目录操作 ----
+      // ---- 安装目录操作 ----
       ImGui::Dummy(ImVec2(0, 6));
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 4));
@@ -4916,11 +4914,11 @@ const FccPluginApi* fcc_plugin_get_api(void);
   ImGui::End();
 
   // Auto-save: any slider/checkbox change persists to fcc.json via the
-  // per-frame settingsTick() in renderer.cpp (#1631 P4: 500ms throttle).
+  // per-frame settingsTick() in renderer.cpp (500ms throttle).
 }
 
 // ============================================================================
-// 图片参数窗口渲染 (per-image, 原物理参数窗口 #8523) — 仿照设置窗口
+// 图片参数窗口渲染 (per-image) — 仿照设置窗口
 // ============================================================================
 
 void renderPhysicsParamsWindow() {
@@ -4992,9 +4990,9 @@ void renderPhysicsParamsWindow() {
     params.active = true;
     params.airwaveIdleMult = autoIdleMult; // 保持当前自动逻辑值
   }
-  // #8523: 无设置覆盖时阴影开关基线=当前有效值(本图覆盖或全局)
-  // #1881: 隐藏/顶置同基线原则 — 首次使用“设置”以当前有效/运行态为初值
-  // (移出 !params.active 块: 物理覆盖已激活但从未用过“设置”的图也取基线;
+  // 无设置覆盖时阴影开关基线=当前有效值(本图覆盖或全局)
+  // 隐藏/顶置同基线原则 — 首次使用“设置”以当前有效/运行态为初值
+  // (物理覆盖已激活但从未用过“设置”的图也取基线;
   //  adoptPhysicsFrom 保留设置字段不重置, 已有覆盖不进此分支)
   if (!params.settingsActive) {
     params.shadow = imageShadowEnabled();
@@ -5003,13 +5001,13 @@ void renderPhysicsParamsWindow() {
   }
 
   float initW = 520.0f;
-  float initH = 660.0f; // #8523: 新增“设置”类别, 默认高度略增(仍可调整)
+  float initH = 660.0f; // 含“设置”类别, 默认高度略增(仍可调整)
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(360, 300),
                                       ImVec2(v.screenW, v.screenH));
-  // #8526: 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
+  // 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
                           ImGuiCond_Appearing);
 
@@ -5041,7 +5039,7 @@ void renderPhysicsParamsWindow() {
   ImGui::TextDisabled("%s: %s", _("当前图片"),
                       imgPath.substr(imgPath.find_last_of("\\/") + 1).c_str());
 
-  // ---- #8523: 设置 (阴影/背景音乐/音量) ----
+  // ---- 设置 (阴影/背景音乐/音量) ----
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("设置"));
   {
@@ -5082,7 +5080,7 @@ void renderPhysicsParamsWindow() {
       v.needsUpdate = true; // 阴影边距变化 → 重建渲染
     }
 
-    // #1881: 隐藏/顶置开关 (阴影右侧, per-image持久化 — 本图“设置”覆盖)
+    // 隐藏/顶置开关 (阴影右侧, per-image持久化 — 本图“设置”覆盖)
     ImGui::SameLine();
     if (ImGui::Checkbox(_("隐藏"), &params.hidden)) {
       params.settingsActive = true;
@@ -5092,7 +5090,7 @@ void renderPhysicsParamsWindow() {
       if (params.hidden) {
         v.showInfoBar(); // 信息栏保持可见，提供恢复入口
         v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
-        // #1857: 隐藏期间设置类窗口不渲染, 且 updateViewerFrameLogic 会对
+        // 隐藏期间设置类窗口不渲染, 且 updateViewerFrameLogic 会对
         // isPhysicsParamsOpen 自动恢复图片 → 随隐藏关闭本窗口(勾选已持久化,
         // 恢复显示后可再打开取消勾选)
         closeSettingsClassWindowsOnHide();
@@ -5152,7 +5150,7 @@ void renderPhysicsParamsWindow() {
         CoUninitialize();
       }).detach();
     }
-    // #8528: 清除按钮 — 清空背景音乐输入框并停止播放
+    // 清除按钮 — 清空背景音乐输入框并停止播放
     ImGui::SameLine();
     if (ImGui::Button(_("清除"))) {
       params.bgmPath.clear();
@@ -5168,7 +5166,7 @@ void renderPhysicsParamsWindow() {
       applyImageBgmPlayback(imgPath); // 路径生效: 存在则播放, 清空则停止
     }
 
-    // 音量 (0~100, 播放中实时生效) — #8530 带左右微调按钮
+    // 音量 (0~100, 播放中实时生效) — 带左右微调按钮
     if (uiSliderInt(_("音量"), &params.bgmVolume, 0, 100, "%d%%")) {
       params.settingsActive = true;
       bgm::setVolume(params.bgmVolume / 100.0f);
@@ -5176,7 +5174,7 @@ void renderPhysicsParamsWindow() {
     }
   }
 
-  // ---- #8524: 微风 (移至布料上方/设置下方) ----
+  // ---- 微风 (布料上方/设置下方) ----
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("微风"));
   if (uiSliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
@@ -5285,7 +5283,7 @@ void renderPhysicsParamsWindow() {
     // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
     getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
-    bgm::stop();    // #8523: 设置(含背景音乐)一并清除
+    bgm::stop();    // 设置(含背景音乐)一并清除
     v.needsUpdate = true; // 阴影恢复全局默认
     closePhysicsParams();
     ImGui::End();
@@ -5392,7 +5390,7 @@ void renderCurvePhysicsWindow() {
             onAnchor = findNearestAnchor(mx, my, cx, cy, dispW, dispH,
                                          (float)v.rotation,
                                          g_config.bezierHandleRadius, ci, ai,
-                                         v.flipHRendered() && !editor::isEditorActive());  // #2038
+                                         v.flipHRendered() && !editor::isEditorActive());
           }
           if (onAnchor) {
             // 切到该控制点所属线框（同线框则保持当前编辑）
@@ -5428,7 +5426,7 @@ void renderCurvePhysicsWindow() {
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(320, 280),
                                       ImVec2(v.screenW, v.screenH));
-  // #8526: 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
+  // 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
                           ImGuiCond_Appearing);
 
@@ -5504,8 +5502,8 @@ void renderCurvePhysicsWindow() {
                                 ImGui::GetFrameHeight()));
       ImGui::SameLine();
     }
-    // #1767: 下拉框自适应高度、去除滚动条 — 传入 popup_max_height_in_items=全部项数(9)，
-    // 使弹出列表最大高度恰好容纳所有物体属性项，不再出现滚动条。
+    // 下拉框自适应高度、去除滚动条 — 传入 popup_max_height_in_items=全部项数(9)，
+    // 使弹出列表最大高度恰好容纳所有物体属性项，不出现滚动条。
     if (ImGui::Combo(_("物体属性"), &sel, kindNames, (int)ObjectKind::Count,
                      (int)ObjectKind::Count)) {
       if (sel < 0) sel = 0;
@@ -5603,8 +5601,8 @@ static bool s_assocPromptValid = false;
 bool isAssocPromptOpen() { return s_assocPromptOpen; }
 void closeAssocPrompt() { s_assocPromptOpen = false; s_assocPromptValid = false; }
 
-// #1881: 图片进入隐藏态前统一关闭设置类窗口（声明见 settings_ui.h）
-// — 隐藏期间此类窗口不渲染(#1857), 且 updateViewerFrameLogic 会对仍打开的
+// 图片进入隐藏态前统一关闭设置类窗口（声明见 settings_ui.h）
+// — 隐藏期间此类窗口不渲染, 且 updateViewerFrameLogic 会对仍打开的
 // 设置窗口自动恢复图片 → 主动关闭避免"隐藏被自动恢复抵消"。
 void closeSettingsClassWindowsOnHide() {
   closeSettings();
@@ -5636,7 +5634,7 @@ bool getAssocPromptRect(float& left, float& top, float& right, float& bottom) {
 // 判断是否需要显示关联提示（在主循环中每帧调用）
 // 仅当：无参数启动 + 无任何关联 + 未被永久关闭 时返回 true
 static bool shouldShowAssocPrompt() {
-  // #1662(消息#7856): 安装程序版(fcc-setup-xxx.exe)运行时不检测文件关联、
+  // 安装程序版(fcc-setup-xxx.exe)运行时不检测文件关联、
   // 不弹建议关联窗口 — 关联操作由安装向导的关联选项页承担
   // (g_installerMode 仅在 _WIN32 存在, 定义于 self_installer.cpp)
 #ifdef _WIN32
@@ -5658,7 +5656,7 @@ static bool shouldShowAssocPrompt() {
 
 // 由 main_dx11.cpp 在启动后调用，决定是否打开关联提示
 // ============================================================================
-// 文件关联设置区块（#1637 公共复用：设置窗口「常规」页 + 安装向导共用）
+// 文件关联设置区块（公共复用：设置窗口「常规」页 + 安装向导共用）
 // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖。
 // 扩展名列表与 ImageList / 解码器 / mpv 支持集一致。
 // 注意: 安装向导场景 exe 尚未安装到目标目录时, s_exePath 是 setup 临时
@@ -5765,7 +5763,7 @@ void renderFileAssociationSection(bool* configDirty) {
   }
 }
 
-// #7769: 与 renderFileAssociationSection 布局逐行同源的高度模拟(不绘制)。
+// 与 renderFileAssociationSection 布局逐行同源的高度模拟(不绘制)。
 // 改布局必须同步改这里! 返回区块总高度(像素, 含首行 SameLine 的行高)。
 float calcFileAssociationSectionHeight(float contentWidth) {
   const ImGuiStyle& st = ImGui::GetStyle();
@@ -5814,9 +5812,9 @@ void renderAssocPrompt() {
 
   auto& v = g_viewer;
 
-  // ---- #1662(消息#7856): 窗口尺寸按内容自适应 + 中心对齐图片中心 ----
+  // ---- 窗口尺寸按内容自适应 + 中心对齐图片中心 ----
   // 高DPI: 像素尺寸经 dpi() 缩放; 高度按实际内容逐行同源模拟(文本按
-  // 内容宽换行实测 CalcTextSize), 窗口完整显示所有内容(不再固定460x220
+  // 内容宽换行 CalcTextSize), 窗口完整显示所有内容(不固定460x220
   // 物理像素导致高DPI内容溢出截断); 位置中心对齐图片中心(displayQuadAABB,
   // 无图片回退屏幕中心), 窗口完整保持在屏幕内。
   const ImGuiStyle& st = ImGui::GetStyle();
@@ -5941,7 +5939,7 @@ void renderAssocPrompt() {
 
   ImGui::End();
 
-  // #1662 诊断探针(--debug 日志驱动验证, #7769 向导探针同模式): 每秒输出
+  // 诊断探针(--debug 日志驱动验证, 向导探针同模式): 每秒输出
   // 窗口矩形/内容高度/滚动溢出量/图片中心vs窗口中心 → 自适应正确 =
   // scrollMax<=0 且窗口中心≈图片中心(图片被拖离时窗口被屏幕夹取属预期)。
   {

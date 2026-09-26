@@ -24,13 +24,13 @@
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
 #include "fx_curve_mask.h"
-// #7806: 快速渲染模式标志 (dx11_context.cpp)
+// 快速渲染模式标志 (dx11_context.cpp)
 extern bool g_fastRenderMode;
 #endif
 
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
-#include "particle/particle_system.h" // #1686: hasExternalWindConsumers(微风源判定)
+#include "particle/particle_system.h" // hasExternalWindConsumers(微风源判定)
 
 #include "imgui.h"
 #include <algorithm>
@@ -59,7 +59,7 @@ extern bool g_fastRenderMode;
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
-#include "adaptive_quality.h" // #7822 特效级别=无时布料/柔体旁路
+#include "adaptive_quality.h" // effectsDisabled(): 特效级别=无时布料/柔体旁路
 #include <dxgi1_4.h>
 #endif
 
@@ -161,7 +161,7 @@ double s_windEndTime = 0.0;       // 当前微风结束时间(秒)
 float s_windForceX = 0;           // 微风目标力X(牛顿)
 float s_windForceY = 0;           // 微风目标力Y(牛顿)
 bool s_windActive = false;        // 当前微风是否正在施加
-// #8041: 柔体最终合成风力全局镜像 (微风+直接风, 已含sin包络; 供挂饰GPU摆动统一取力)
+// 柔体最终合成风力全局镜像 (微风+直接风, 已含sin包络; 供挂饰GPU摆动统一取力)
 float g_sbFinalWindX = 0.0f;
 float g_sbFinalWindY = 0.0f;
 // 微风enveloped力 (供粒子系统叠加使用)
@@ -297,7 +297,7 @@ void syncLastTextureId() {
   s_lastTextureId = g_viewer.textureId;
 }
 
-// #1826: 程序化修改线框后强制下帧 rebuild — s_lastCurveCount 置为不可能值,
+// 程序化修改线框后强制下帧 rebuild — s_lastCurveCount 置为不可能值,
 // 下帧 curCount 比对必然不等 → needRebuild。见 softbody_render.h 注释。
 void noteCurvesExternallyModified() {
   s_lastCurveCount = (size_t)-1;
@@ -474,7 +474,7 @@ bool checkSoftBodyRebuild() {
     initSoftBodyRender();
 
 #ifdef FCC_USE_DX11
-  // #7806: 快速渲染模式(无GPU/VM) — 禁用布料/柔体(软光栅跑不动物理管线)。
+  // 快速渲染模式(无GPU/VM) — 禁用布料/柔体(软光栅跑不动物理管线)。
   // 例外: --always-clothes 显式要求布料(尊重用户命令行, 虽然会很卡)。
   // 清空活动状态+解绑deform buffer → updateSoftBody 主路径因 !active 早退,
   // renderer 用quad网格平面显示, 切图时无rebuild开销。
@@ -494,7 +494,7 @@ bool checkSoftBodyRebuild() {
     }
   }
 #endif
-  // #7822: 特效级别=无 — 布料/柔体全禁(与快速渲染模式同款旁路, 可逆)
+  // 特效级别=无 — 布料/柔体全禁(与快速渲染模式同款旁路, 可逆)
   {
     static bool s_fxOffCleared = false;
     if (aq::effectsDisabled()) {
@@ -538,8 +538,8 @@ bool checkSoftBodyRebuild() {
     s_lastConfig = curConfig;
 
   // 缩放不触发 rebuild：粒子在 NDC/sbScale 空间，显示缩放由 MVP/viewScale
-  // 处理。旧逻辑在缩放停稳 100ms 后全量 rebuild，主线程/GPU 尖峰会饿死
-  // WASAPI，表现为音乐卡顿、噪音、听感加速。
+  // 处理。(若在缩放停稳 100ms 后全量 rebuild，主线程/GPU 尖峰会饿死
+  // WASAPI，表现为音乐卡顿、噪音、听感加速。)
 
   // ── 音乐模式封面变更检测 ──
   // checkSoftBodyRebuild() 在 DX11 渲染之前运行，无法只靠 textureId 感知本帧
@@ -683,11 +683,11 @@ bool checkSoftBodyRebuild() {
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
     s_prevCurveCount = curCount;
 
-    // 全图气动(idleMult)自动默认 (#1673/#7882/#1676, #7965): 线框/水波特效/粒子状态首次变化时
+    // 全图气动(idleMult)自动默认: 线框/水波特效/粒子状态首次变化时
     // 有柔体线框 或 水波特效(水面线框/水波粒子slot) 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0
     //   (线框: 全图布料干扰柔体; 水波: 全图布料扰动与水波折射冲突;
     //    粒子: 粒子已有自身风力模型, 全图布料气动与粒子效果叠加易过曝)
-    // 无线框/水波/粒子 + 无持久化声浪设置 → 音乐模式1.0 / 非音乐模式0.0 (#7965:
+    // 无线框/水波/粒子 + 无持久化声浪设置 → 音乐模式1.0 / 非音乐模式0.0 (
     //   非音乐模式全图气动默认关闭, 用户可在声浪面板手动开启并持久化)
     // --always-clothes: 禁止因线框/水波/粒子把全图布料效果关掉
     {
@@ -710,7 +710,7 @@ bool checkSoftBodyRebuild() {
           dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效新增 → idleMult=0\n");
         } else if (fxJustRemoved) {
           // 线框/水波特效/粒子均已移除: 恢复模式默认值
-          // (#7965: 非音乐模式默认0=全图气动关, 音乐模式默认1)
+          // (非音乐模式默认0=全图气动关, 音乐模式默认1)
           g_config.airwaveIdleMult = g_viewer.isMusic ? 1.0f : 0.0f;
           dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效全部移除 → idleMult=%.2f\n",
                    g_config.airwaveIdleMult);
@@ -740,7 +740,7 @@ bool checkSoftBodyRebuild() {
 
     if (render::g_backend && g_mesh != render::INVALID_MESH)
       s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
-    // #7822: 特效级别降/恢复的柔体渲染网格密度 pending 消费
+    // 特效级别降/恢复的柔体渲染网格密度 pending 消费
     // (setMode 早于渲染后端初始化时 meshHook 无效 → aq 记 pending;
     //  此处发现 g_mesh 密度≠pending → 重建并清 pending)
     {
@@ -1017,29 +1017,28 @@ void updateSoftBody(float dt) {
                          ((float)rand() / (float)RAND_MAX);
   }
 
-  // 微风 + 声浪可同时作用 (注释原承诺; 旧 if/else 会在声浪开启时掐死微风,
-  // 粒子 getBreezeForce 恒为 0, 仅靠 direct 且布料通道粒子未接 → 表现为"不受风")
+  // 微风 + 声浪可同时作用 (声浪开启时不掐死微风,
+  // 粒子 getBreezeForce 保持输出)
   s_windActive = false;
   float breezeOnlyX = 0, breezeOnlyY = 0;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
-  // #1686: 纯粒子场景(云雾/烟雾等, 无线框)也是微风消费者 —
-  // 微风系数(breezeScale)对它们生效需要 getBreezeForce 非0;
-  // 旧条件 g_softbody.active && windHasCurves 导致纯粒子场景微风源恒0,
-  // 用户观感"微风系数毫无效果"。
+  // 纯粒子场景(云雾/烟雾等, 无线框)也是微风消费者 —
+  // 微风系数(breezeScale)对它们生效需要 getBreezeForce 非0
+  // (判定不能只看 g_softbody.active && windHasCurves, 否则纯粒子场景微风源恒0)。
   bool windHasParticles = false;
   {
     // particles::g_particleSystem (particle_system.cpp 定义; 头文件已含声明)
     windHasParticles =
         (particles::g_particleSystem &&
          particles::g_particleSystem->hasExternalWindConsumers()) ||
-        (particles::g_particleSystemFS && // #1855: 全屏粒子同为微风消费者
+        (particles::g_particleSystemFS &&
          particles::g_particleSystemFS->hasExternalWindConsumers());
   }
-  // #1694: 树林/草地摆动也是微风消费者 (dx11sway 采样 getBreezeForce)
+  // 树林/草地摆动也是微风消费者 (dx11sway 采样 getBreezeForce)
   bool windHasSway = hasWindSwayCurves();
-  // #1697: 挂饰 GPU 摆动同为微风消费者 (dx11orn 采样 getBreezeForce)
+  // 挂饰 GPU 摆动同为微风消费者 (dx11orn 采样 getBreezeForce)
   bool windHasOrn = false;
   {
     const auto &ocs = g_overlay.currentCurves();
@@ -1061,12 +1060,12 @@ void updateSoftBody(float dt) {
                             ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
       float dirX, dirY;
       if (g_config.windDirection < 0.0f) {
-        // #1686i: -1=随机 (开发阶段不兼容旧时钟语义0=随机)
+        // -1=随机
         float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
         dirX = sinf(angle);
         dirY = cosf(angle);
       } else {
-        // #1686i: 0~360°(0=上,90=右,顺时针); 物理空间Y翻转同旧
+        // 0~360°(0=上,90=右,顺时针); 物理空间Y翻转
         float angle = g_config.windDirection * 3.14159265f / 180.0f;
         dirX = sinf(angle);
         dirY = -cosf(angle);
@@ -1097,14 +1096,14 @@ void updateSoftBody(float dt) {
   }
   windScaleX += breezeOnlyX;
   windScaleY += breezeOnlyY;
-  // #8041: 导出最终合成风力 (挂饰GPU摆动与柔体统一用同一份输出)
+  // 导出最终合成风力 (挂饰GPU摆动与柔体统一用同一份输出)
   g_sbFinalWindX = s_windActive ? windScaleX : 0.0f;
   g_sbFinalWindY = s_windActive ? windScaleY : 0.0f;
 
   s_breezeForceX = breezeOnlyX;
   s_breezeForceY = breezeOnlyY;
 
-  // #1691 微风探针(--debug 日志): 每秒输出运行时开关vs设置开关 + 风力状态
+  // 微风探针(--debug 日志): 每秒输出运行时开关vs设置开关 + 风力状态
   // (验证 physics_set_wind 等外部写入 g_config.windEnabled 后运行时同步)
   {
     static double s_lastWindProbe = -1.0;
@@ -1489,9 +1488,7 @@ bool toggleWind() {
   return s_windRuntimeEnabled;
 }
 
-// #1691: 直接设置微风运行时开关 (设置方已写 g_config.windEnabled 的场景)
-// 修复: 插件API physics.set_wind 只写 g_config, 运行时 s_windRuntimeEnabled
-// 不同步 → 微风开关对插件完全无效 (与声浪面板关闭参数不同源同类问题)。
+// 直接设置微风运行时开关 (设置方已写 g_config.windEnabled 的场景)
 // 与 toggleWind 一致: 重新启用时重置触发定时器。
 void setWindEnabled(bool enabled) {
   if (s_windRuntimeEnabled == enabled) return;
@@ -1548,12 +1545,12 @@ bool isFullClothDisplayReady() {
     return false;
 
   // 布料关闭且非 always-clothes：允许平面图
-  // #7806: 快速渲染模式下布料已禁用 → 允许平面图（否则门禁永远hold首帧）
+  // 快速渲染模式下布料已禁用 → 允许平面图（否则门禁永远hold首帧）
 #ifdef FCC_USE_DX11
   if (g_fastRenderMode)
     return true;
 #endif
-  // #7822: 特效级别=无 — 布料/柔体已旁路禁用, 允许平面图(同 fastRender)
+  // 特效级别=无 — 布料/柔体已旁路禁用, 允许平面图(同 fastRender)
   if (aq::effectsDisabled())
     return true;
   const bool wantCloth =
@@ -1625,12 +1622,12 @@ bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f |
 float getBreezeForceX() { return s_breezeForceX; }
 float getBreezeForceY() { return s_breezeForceY; }
 
-// #1697: 图片平滑拖动速度 (挂饰GPU摆动惯性源, 与柔体 imageVel 同源)
+// 图片平滑拖动速度 (挂饰GPU摆动惯性源, 与柔体 imageVel 同源)
 float getSoftBodyImageVelX() { return s_smoothVelX; }
 float getSoftBodyImageVelY() { return s_smoothVelY; }
 
-// #8041: 柔体最终合成风力 (微风+直接风叠加后已含sin包络; "统一使用最后的
-// 力度输出"原则) — 挂饰GPU摆动与此同源, 保证挂饰与柔体受力一致。
+// 柔体最终合成风力 (微风+直接风叠加后已含sin包络)
+// — 挂饰GPU摆动与此同源, 保证挂饰与柔体受力一致。
 bool isSoftBodyWindActive() { return s_windActive; }
 float getSoftBodyWindForceX() { return g_sbFinalWindX; }
 float getSoftBodyWindForceY() { return g_sbFinalWindY; }
@@ -2435,7 +2432,7 @@ void drawPerfPanel() {
   perfTimeRow("Present", fp.presentMs, fp.frameMs, kTsPresent);
   perfTimeRow("Other", otherMs, fp.frameMs, kTsOther);
 
-  // ---- Adaptive quality (#1687) ----
+  // ---- Adaptive quality ----
   ImGui::Separator();
   ImGui::TextUnformatted("Adaptive quality");
   {
@@ -2534,7 +2531,7 @@ void drawPerfPanel() {
                   env.breezeWindX + env.airwaveWindX,
                   env.breezeWindY + env.airwaveWindY, env.windTurbulence,
                   ps.getViewAngle(), (int)ps.hasSceneBg());
-      // #1686: 面板风已per-emitter(全局env_.windBase恒0) → 各emitter行显示自身windEnv
+      // 面板风已per-emitter(全局env_.windBase恒0) → 各emitter行显示自身windEnv
 
       constexpr int kMaxEmRows = 12;
       int shown = 0;

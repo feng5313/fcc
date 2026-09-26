@@ -13,7 +13,7 @@
 #endif
 
 /// 构建用于 FBO 空间的图像渲染正交 MVP 矩阵
-/// (#2038 左右翻转不经此函数 — 翻转渲染完成的FB, 见 dx11FlipFrameH)
+/// (左右翻转不经此函数 — 翻转渲染完成的FB, 见 dx11FlipFrameH)
 void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
                        float scale, float rotDeg, float offX, float offY,
                        float fboW, float fboH, float shadowPx);
@@ -44,24 +44,24 @@ extern InfoBarMinBtnRect g_infoBarMinBtn;
 /// 信息栏可点击文字区域（滚轮模式、速退模式）
 struct InfoBarClickRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern InfoBarClickRect g_infoBarWheelModeBtn;   // 滚轮模式文字
-extern InfoBarClickRect g_infoBarHideBtn;        // #1881 隐藏开关文字（顶置左侧）
-extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮模式右侧，#1623）
+extern InfoBarClickRect g_infoBarHideBtn;        // 隐藏开关文字（顶置左侧）
+extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮模式右侧）
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
 extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
-extern InfoBarClickRect g_infoBarFxBtn;          // #7822 特效级别文字（FPS左侧）
-/// #1782: 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换，样式参照音乐控制面板）
+extern InfoBarClickRect g_infoBarFxBtn;          // 特效级别文字（FPS左侧）
+/// 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换，样式参照音乐控制面板）
 /// 播放/暂停按钮：媒体模式=播放暂停；图片模式=幻灯片开关
 extern InfoBarClickRect g_infoBarPrevBtn;        // 左切换（上一张）
 extern InfoBarClickRect g_infoBarPlayBtn;        // 播放/暂停（媒体||幻灯片）
 extern InfoBarClickRect g_infoBarNextBtn;        // 右切换（下一张）
 
-/// #1781: 图片区域右上角"最小化/关闭"按钮的屏幕矩形（鼠标悬浮显示时有效）。
+/// 图片区域右上角"最小化/关闭"按钮的屏幕矩形（鼠标悬浮显示时有效）。
 /// 由 renderFrame() 写入，由 input_handler.cpp 在鼠标点击时读取。
 struct ImgCornerBtnRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern ImgCornerBtnRect g_imgCornerMinBtn;
 extern ImgCornerBtnRect g_imgCornerCloseBtn;
 
-/// #1781: 图片区域右上角按钮几何（renderer/input_handler 共用，保证触发区一致）
+/// 图片区域右上角按钮几何（renderer/input_handler 共用，保证触发区一致）
 struct ImgCornerBtnGeom {
     float zoneX1=0, zoneY1=0, zoneX2=0, zoneY2=0; // 悬停触发区（按钮条+外扩边距）
     float btnSize=24.0f;                          // 按钮边长（小图自适应缩小）
@@ -76,7 +76,7 @@ bool imgCornerHovered();
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();
 
-/// #1550: 释放 renderVideoFrame 持有的视频显示纹理（切离视频到动画/图片时
+/// 释放 renderVideoFrame 持有的视频显示纹理（切离视频到动画/图片时
 /// 由 showImage 调用）。否则视频纹理被动画纹理覆盖引用后永久泄漏，
 /// 且切回视频时 s_videoTexSource 未变导致复用死纹理（无画面）。
 void releaseVideoDisplayTexture();
@@ -86,7 +86,7 @@ void releaseVideoDisplayTexture();
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH);
 
 // renderer 模块拥有的全局变量
-// 注意：g_backend 已移至 render_backend.h，由所有渲染消费者共享
+// g_backend 在 render_backend.h，由所有渲染消费者共享
 extern render::MeshHandle g_mesh;
 #ifdef FCC_USE_DX11
 // DX11 模式：没有 GLFW 窗口

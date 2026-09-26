@@ -1,6 +1,6 @@
 // ============================================================================
 // 闭合曲线并集 → DX11 R8 mask (图片 UV)
-// Slot::Ripple: 水面并集 − 其他线框内容(挖除) — #1717(#8125)
+// Slot::Ripple: 水面并集 − 其他线框内容(挖除)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -32,9 +32,8 @@ struct SlotState {
     std::string lastImage;
     size_t lastCurveSig = 0;
     std::vector<uint8_t> cpu;
-    // #1742 bounds 缓存: getBoundsUV 原 O(res²) 全量扫描被 sway 每帧 2 槽
-    //   各调一次 (512²×2 ≈ 52 万迭代/帧 ≈ 0.5-1ms CPU) — 改为 sync() 光栅化
-    //   时算一次缓存, 每帧 O(1) 读取
+    // bounds 缓存: getBoundsUV 每帧 O(1) 读取, O(res²) 全量扫描仅在
+    //   sync() 光栅化时做一次
     bool boundsValid = false;
     float boundsUV[4] = { 0, 0, 0, 0 };
 };
@@ -61,13 +60,12 @@ bool kindMatchesSlot(ObjectKind k, Slot slot) {
 /// 曲线在该slot mask中的角色
 enum class PolyRole { None, Positive, Exclude };
 
-/// #1717(#8125) 水面线框生成水面mask时, 排除其他线框内容:
+/// 水面线框生成水面mask时, 排除其他线框内容:
 /// - Slot::Ripple: 正相水面线框 = 正片(并集);
 ///   其他线框(非Water)正相曲线 = 挖除(如水面内的小船/静物, 水波不得画在其上);
-///   反相水面线框(inverted) = 挖除(结构体注释「删除mask区域(挖孔)」语义,
-///   修复旧版反相水面反而填充mask的问题)
+///   反相水面线框(inverted) = 挖除(结构体注释「删除mask区域(挖孔)」语义)
 /// - 反相的其他线框: 其挖孔语义只作用于自身属性mask(未实现), 不影响水面mask
-/// - 其余slot维持旧并集语义(需求仅针对水面mask)
+/// - 其余slot维持并集语义
 PolyRole classifyCurveRole(const BezierCurve& c, Slot slot) {
     if (c.anchors.size() < 3) return PolyRole::None;
     const bool match = kindMatchesSlot(c.objectKind, slot);
@@ -81,7 +79,7 @@ PolyRole classifyCurveRole(const BezierCurve& c, Slot slot) {
 size_t curveSignature(const std::vector<BezierCurve>& curves, Slot slot) {
     size_t h = 0xC0FFEEu ^ ((size_t)slot * 0x9e3779b9u);
     for (size_t ci = 0; ci < curves.size(); ci++) {
-        // #1717(#8125): 挖除相关曲线(如水面内的其他线框)也参与签名 —
+        // 挖除相关曲线(如水面内的其他线框)也参与签名 —
         // 增删/移动小船等操作必须触发水面mask重栅格化
         const bool match = kindMatchesSlot(curves[ci].objectKind, slot);
         if (!match && classifyCurveRole(curves[ci], slot) == PolyRole::None) continue;
@@ -225,7 +223,7 @@ void rasterizePolys(std::vector<uint8_t>& cpu, int res,
                 }
             }
             if (!inPos) continue;
-            // #1717(#8125) 挖除: 落入任一挖除多边形(其他线框内容) → 保持0
+            // 挖除: 落入任一挖除多边形(其他线框内容) → 保持0
             bool inExcl = false;
             for (const auto& poly : excl) {
                 if (u < poly.minU - pad || u > poly.maxU + pad ||
@@ -321,7 +319,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
     box.back = 1;
     g_dx11.context->UpdateSubresource(s.tex, 0, &box, s.cpu.data(), (UINT)res, 0);
 
-    // #1742: bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次)
+    // bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次)
     s.boundsValid = false;
     {
         int xMin = res, xMax = -1, yMin = res, yMax = -1;
@@ -447,14 +445,14 @@ bool containsScreenPixel(Slot slot, float screenX, float screenY) {
     return containsUV(slot, u, v);
 }
 
-// #1694: 曲线签名导出 (供 sway 线条检测缓存失效判定)
+// 曲线签名导出 (供 sway 线条检测缓存失效判定)
 size_t currentCurveSig(Slot slot) {
     const auto& curves = g_overlay.currentCurves();
     bool any = anyCurvesForSlot(curves, slot);
     return curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
 }
 
-// r29d #1694: 栅格版本一致性 — sync() 成功路径把 lastCurveSig 更新为当前
+// 栅格版本一致性 — sync() 成功路径把 lastCurveSig 更新为当前
 //   sig; heavy 分帧跳过/quiet 期时保持旧值 → 据此判断"该槽 mask 已含 sig"
 bool rasterUpToDate(Slot slot, size_t curveSig) {
     const SlotState& s = slotRef(slot);
@@ -476,8 +474,7 @@ int resolution(Slot slot) {
 // 获取mask的UV空间包围盒 (uMin, vMin, uMax, vMax)
 // 如果mask未激活或全空, 返回false
 // vMin=顶部(高频侧), vMax=底部(低频侧) — 与UV空间一致
-// #1742: O(1) 读缓存 (扫描已移至 sync() 光栅化路径; 原全量扫描被 sway
-//   每帧调用 2 次 = 52 万迭代/帧)
+// O(1) 读缓存 (扫描在 sync() 光栅化路径做一次)
 bool getBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax) {
     const SlotState& s = slotRef(slot);
     if (!active(slot) || s.cpu.empty() || s.res < 1) return false;

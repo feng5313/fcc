@@ -29,7 +29,7 @@ namespace particles {
 struct ParticleMesh; // 前向声明
 
 // ============================================================================
-// #1940: GPU粒子槽布局常量(单一来源) — 每粒子8*vec4=128B(32f)。
+// GPU粒子槽布局常量(单一来源) — 每粒子8*vec4=128B(32f)。
 // 与GLSL Particle结构(cs_physics/cs_emit/cs_defrag/cs_compact/cs_bb_sort/
 // cs_mesh_sort 6处struct声明)及vs_particle*/base=pi*32严格一致;
 // 现有24 float语义/顺序零改变, 尾部追加extra2/extra3=扩展自定义状态槽。
@@ -38,7 +38,7 @@ constexpr int kParticleSlotBytes = 128;
 constexpr int kParticleSlotFloats = kParticleSlotBytes / (int)sizeof(float); // 32f/粒子
 
 // ============================================================================
-// #1964: uMouse鼠标状态调试覆盖(E2E自动化注入) — frames>0期间粒子物理
+// uMouse鼠标状态调试覆盖(E2E自动化注入) — frames>0期间粒子物理
 // uMouse四分量取覆盖值, 每次ParticleSystem::update消耗1帧(主/FS双系统各1),
 // 耗尽恢复真实鼠标。未设置/已耗尽零作用。访问器内部mutex(任意线程安全)。
 // ============================================================================
@@ -64,7 +64,7 @@ enum class ParticleType : uint32_t {
     Dandelion   = 2,   // 蒲公英种子 (极轻+随风飘)
     Paper       = 3,   // 纸片 (翻滚+阻力)
     Spark       = 4,   // 火星 (上升+重力+衰减)
-    Bird        = 5,   // 飞鸟 (3D模型+活动翅膀+鸟群编队; 原萤火虫槽位, 萤火虫已并入火星发光模型)
+    Bird        = 5,   // 飞鸟 (3D模型+活动翅膀+鸟群编队; 萤火虫并入火星发光模型)
     Snow        = 6,   // 雪花 (双面 billboard 贴图面片 + 翻滚)
     Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
     Hail        = 8,   // 冰雹 (快速下落+反弹)
@@ -73,17 +73,17 @@ enum class ParticleType : uint32_t {
     Steam       = 11,  // 蒸汽 (上升+扩散)
     Smoke       = 12,  // 烟雾 (上升+扩散+消散)
     Firework    = 13,  // 烟花 (爆炸+重力下落+闪烁)
-    Splash      = 14,  // [已删除] 旧独立水花 — 加载时重映射为 Ripple
+    Splash      = 14,  // 旧独立水花 — 加载时重映射为 Ripple
     Ripple      = 15,  // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
     Insect      = 16,  // 昆虫 (3D模型+活动翅膀+鼠标交互)
-    // #1873R3(风主#8699/#8700): 动态类型注册 — 新粒子类别经 registry
+    // 动态类型注册 — 新粒子类别经 registry
     // register_type API 运行时注册(id≥Count起动态分配, 贴图槽段/变体数/
     // 行为域别名/默认参数全部数据驱动, 零硬编码; 上限=kMaxParticleTypes
     // 系统容量, 超限API报错)。枚举仅保留内置类型。
     Count
 };
 
-// #1873R3: 系统容量常量(架构参数, 非业务限制; shader uniform定长约束)
+// 系统容量常量(架构参数, 非业务限制; shader uniform定长约束)
 static constexpr int kMaxParticleTypes = 64;    // 类型槽容量(内置17+动态47)
 static constexpr int kMaxVariantsPerType = 256; // 每类型变体表容量(mesh变体寻址域)
 
@@ -96,15 +96,15 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Paper:     return "纸片";
         case ParticleType::Spark:     return "火星";
         case ParticleType::Bird:      return "飞鸟";
-        case ParticleType::Snow:      return "鱼群";   // #1699 原雪花槽位=鱼群特效
+        case ParticleType::Snow:      return "鱼群";   // 雪花槽位=鱼群特效
         case ParticleType::Rain:      return "雨";
-        case ParticleType::Hail:      return "雪雹"; // #1699 冰雹槽位=雪雹
+        case ParticleType::Hail:      return "雪雹"; // 冰雹槽位=雪雹
         case ParticleType::Lightning: return "闪电";
         case ParticleType::Fire:      return "火焰";
         case ParticleType::Steam:     return "云雾";
         case ParticleType::Smoke:     return "烟雾";
         case ParticleType::Firework:  return "烟花";
-        case ParticleType::Splash:    return "水波"; // 旧槽位名 → 全图水波
+        case ParticleType::Splash:    return "水波"; // 全图水波
         case ParticleType::Ripple:    return "水波";
         case ParticleType::Insect:    return "昆虫";
         default: return "未知";
@@ -115,14 +115,14 @@ inline const char* typeName(ParticleType t) {
 inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
-    case ParticleType::Snow:      a=2.0f;  b=0.60f; c=-0.30f; break; // #1699R6h6 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(自vfxC迁入, VS sway消费), c=鼠标吸引(#2033风主钦定全类别默认-0.3轻排斥, 变体切换/恢复默认按getFishMouseAttract同值; 与昆虫/鸟同源CS力块)
-    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // #1699 雪雹: 晶透/切面/沟壑
+    case ParticleType::Snow:      a=2.0f;  b=0.60f; c=-0.30f; break; // 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(VS sway消费), c=鼠标吸引(全类别默认-0.3轻排斥, 变体切换/恢复默认按getFishMouseAttract同值; 与昆虫/鸟同源CS力块)
+    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // 雪雹: 晶透/切面/沟壑
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
     case ParticleType::Bird:      a=6.0f;  b=0.0f;  c=-0.20f; break; // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫)
     case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
-    case ParticleType::Smoke:     a=0.80f; b=0.50f; c=2.00f; break; // 密度/扩散速度/升腾速度(0~10,默认2) (v58升腾烟系)
+    case ParticleType::Smoke:     a=0.80f; b=0.50f; c=2.00f; break; // 密度/扩散速度/升腾速度(0~10,默认2) 升腾烟系
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.30f; b=0.50f; c=0.30f; break; // 水面远近(0~1)/折射幅度/涟漪强度 (衰减见 vfxD)
     case ParticleType::Insect:    a=6.0f;  b=0.0f;  c=-0.20f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引
@@ -130,44 +130,44 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     }
 }
 
-/// 四级特效默认值（水波:衰减; 火焰:分离度; #1699R3c 鱼群:编队紧凑度; 雪雹:自发光强度）
+/// 四级特效默认值（水波:衰减; 火焰:分离度; 鱼群:编队紧凑度; 雪雹:自发光强度）
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 0.60f; // #1654: 衰减速度默认0.60
+    case ParticleType::Ripple: return 0.60f; // 衰减速度默认0.60
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
-    case ParticleType::Snow:   return 1.00f; // #1699R3c 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
-    case ParticleType::Hail:   return 0.60f; // #1699R3c 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6≈R3观感)
+    case ParticleType::Snow:   return 1.00f; // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
+    case ParticleType::Hail:   return 0.60f; // 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6默认)
     default:                   return 0.60f;
     }
 }
 
-/// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上 #1686i与面板风向同语义;
-///                  #1699R6h4 雪雹: 坠速倍率 — 滑条已删除, 内部恒1.0标定）
+/// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上, 与面板风向同语义;
+///                 雪雹: 坠速倍率 — 滑条已删除, 内部恒1.0标定）
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
-    // #1699R6 (风主#8039): 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
+    // 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
     // 鱼群水下近大远小/折射透视全部跟随水波emitter的vfxE
-    case ParticleType::Snow:   return 0.0f; // (废弃: 旧0.55鱼群水波透视)
-    case ParticleType::Hail:   return 1.00f; // #1699R6h4 雪雹: 坠速倍率(滑条已删, 恒1.0)
-    case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
+    case ParticleType::Snow:   return 0.0f; // (废弃槽位)
+    case ParticleType::Hail:   return 1.00f; // 雪雹: 坠速倍率(恒1.0)
+    case ParticleType::Fire:   return 0.0f; // 喷射方向0~360°(0=上,90=右,顺时针)
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; #1699R6h4 雪雹: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; 雪雹: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 0.6f; // #1654: 波纹速度默认0.6 (范围0~2)
-    case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
-    case ParticleType::Bird:   return 1.0f; // #1679: 飞行速度倍率 1=各鸟种原生速度
-    case ParticleType::Snow:   return 1.0f; // #1699 鱼群: 游速倍率 1=原生
-    case ParticleType::Hail:   return 1.0f; // #1699R6h4 雪雹: 翻滚倍率(滑条已删, 恒1.0)
+    case ParticleType::Ripple: return 0.6f; // 波纹速度默认0.6 (范围0~2)
+    case ParticleType::Insect: return 1.0f; // 飞行速度倍率 1=各模型原生速度
+    case ParticleType::Bird:   return 1.0f; // 飞行速度倍率 1=各鸟种原生速度
+    case ParticleType::Snow:   return 1.0f; // 鱼群: 游速倍率 1=原生
+    case ParticleType::Hail:   return 1.0f; // 雪雹: 翻滚倍率(恒1.0)
     default:                   return 0.0f;
     }
 }
@@ -177,13 +177,13 @@ inline float getDefaultVfxF(ParticleType t) {
 // ============================================================================
 /// 微风系数默认值 (控制微风触发水波的概率/风力叠加)
 inline float getDefaultBreeze(ParticleType t) {
-    // #1643: 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
+    // 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
     if (t == ParticleType::Rain) return 0.0f;
-    // #1733(风主#8167): 云雾默认不受微风影响
+    // 云雾默认不受微风影响
     if (t == ParticleType::Steam) return 0.0f;
-    // R10f(A4风主#8039): 鱼群默认不受微风影响 — 水下鱼无风语义
+    // 鱼群默认不受微风影响 — 水下鱼无风语义
     if (t == ParticleType::Snow) return 0.0f;
-    // #7847: 落叶/花瓣/纸片 — fcc.jpg落叶柳叶实测值
+    // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
         return 10696.0f;
@@ -192,13 +192,13 @@ inline float getDefaultBreeze(ParticleType t) {
 
 /// 声浪系数默认值 (控制声浪触发水波/风力叠加)
 inline float getDefaultAirwave(ParticleType t) {
-    // #1643: 雨默认不受声浪影响
+    // 雨默认不受声浪影响
     if (t == ParticleType::Rain) return 0.0f;
-    // #1733(风主#8167): 云雾默认不受声浪影响
+    // 云雾默认不受声浪影响
     if (t == ParticleType::Steam) return 0.0f;
-    // R10f(A4风主#8039): 鱼群默认不受声浪影响 — 水下鱼无声浪语义
+    // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
     if (t == ParticleType::Snow) return 0.0f;
-    // #7847: 落叶/花瓣/纸片 — fcc.jpg落叶柳叶实测值
+    // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
         return 8576.0f;
@@ -246,11 +246,11 @@ enum class EmitterShape : uint32_t {
     Disk     = 3, // 圆盘 (XZ平面)
     Line     = 4, // 线段
     Cone     = 5, // 锥体
-    DiskXY   = 6, // #1696: XY平面圆盘 (固定位置+半径: 出生点/飞鸟昆虫活动范围)
+    DiskXY   = 6, // XY平面圆盘 (固定位置+半径: 出生点/飞鸟昆虫活动范围)
 };
 
 struct EmitterConfig {
-    // #1873R3: int 存储 — 支持动态注册类型(id≥ParticleType::Count, registry
+    // int 存储 — 支持动态注册类型(id≥ParticleType::Count, registry
     // register_type 分配); 内置枚举值隐式转换零破坏
     int type = (int)ParticleType::Leaf;
     EmitterShape shape = EmitterShape::Box;
@@ -263,13 +263,13 @@ struct EmitterConfig {
     // 初始速度方向 (for Cone/Line)
     float dirX = 0.0f, dirY = -1.0f, dirZ = 0.0f;
     float coneAngle = 30.0f; // 度
-    // #1699R8: 特写静态展台标志 (auto-test特写API专用; viewParams.w上传, 生产恒0)
+    // 特写静态展台标志 (auto-test特写API专用; viewParams.w上传, 生产恒0)
     float closeupStatic = 0.0f;
     // 物理参数覆盖 (负值=使用类型默认)
     float gravityOverride = -1.0f;
     float windFactorOverride = -1.0f;
     float sizeOverride = -1.0f;
-    // #8704: 同类体型方差覆盖(与sizeOverride同单位的绝对值; 负=类型默认) —
+    // 同类体型方差覆盖(与sizeOverride同单位的绝对值; 负=类型默认) —
     // 类型默认是绝对值(如3.0), 对小体型物种=±50%失真; 按物种实际体长派生
     float sizeVariance = -1.0f;
     float lifeOverride = -1.0f;
@@ -290,7 +290,7 @@ struct EmitterConfig {
     float vfxC = 0.5f;  // 三级: 水波/翻滚/闪电分支概率/热度/扩散…
     float vfxD = 0.6f;  // 四级: 水波衰减 / 闪电递归深度(1-8)
     float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
-    float vfxF = 0.0f;  // 六级: 水波波纹速度; 昆虫飞行速度倍率(#1674)
+    float vfxF = 0.0f;  // 六级: 水波波纹速度; 昆虫飞行速度倍率
     // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
     // 烟花音效音量 (0~1; 其它类型忽略)
@@ -308,18 +308,18 @@ struct EmitterConfig {
     float lightDirPitch = 0.0f;   // 仰角度 (度, 0-360; 0=正面全亮, 默认0)
     float lightDirStr = 1.0f;     // 强度: 0=纯环境光, 1=默认, 2=强
     float envAmbientCoef = 1.0f;  // 环境光系数: 0~2, 默认1.0
-    // #1699R6 per-emitter 视角 (0=俯视 … 0.5=平视 … 1=仰视):
-    // 风主#8039"调一个粒子视角所有粒子都变"根因=旧全局viewAngle_所有program共用
-    // → 视角滑条per-slot化, applyEmitterPose写入本emitter, VS/排序CS按粒子归属读取
+    // per-emitter 视角 (0=俯视 … 0.5=平视 … 1=仰视):
+    // 视角滑条per-slot化(全局视角会让所有program共用的粒子全变),
+    // applyEmitterPose写入本emitter, VS/排序CS按粒子归属读取
     float viewAngle = 0.5f;
     // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
     float breezeScale = 0.0f;     // 微风系数 (0=不受微风影响)
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
-    // per-emitter 面板风场 (#1655): 每个 emitter 独立的风力/湍流
+    // per-emitter 面板风场: 每个 emitter 独立的风力/湍流
     // (风力滑条×风向→世界向量; 湍流强度0~N)。
-    // #1686f: NAN=未设置(上传GPU时→0)。禁止数值哨兵(-1):
-    // 9点风向X=-30/6点风向Y=-30是合法负风, 旧">=0才有效"判断把向左/向下风
-    // 当"未设置"清零 → 9点风变无风只剩升腾(#7987)
+    // NAN=未设置(上传GPU时→0)。禁止数值哨兵(-1):
+    // 9点风向X=-30/6点风向Y=-30是合法负风, ">=0才有效"判断会把向左/向下风
+    // 当"未设置"清零 → 9点风变无风只剩升腾
     float windBaseX = std::numeric_limits<float>::quiet_NaN();
     float windBaseY = std::numeric_limits<float>::quiet_NaN();
     float windTurbulence = std::numeric_limits<float>::quiet_NaN();
@@ -329,10 +329,10 @@ struct EmitterConfig {
     bool stardustEnabled = false;
     // 发射位置模式 (与面板 emitPositionMode 同步; 飞鸟物理按此约束飞行范围)
     // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
-    // #1696: 模式4+半径时 shape=DiskXY, sizeX/sizeY=半径px → 出生圆盘/飞鸟昆虫活动范围;
+    // 模式4+半径时 shape=DiskXY, sizeX/sizeY=半径px → 出生圆盘/飞鸟昆虫活动范围;
     //        昆虫(16)同飞鸟把 emitPositionMode 传入 extraParams.x 供CS读取
     int emitPositionMode = 0;
-    // #7949: 一次性平移增量 (十字星拖动/位置滑条变化时累加; 上传GPU后清零)
+    // 一次性平移增量 (十字星拖动/位置滑条变化时累加; 上传GPU后清零)
     // GPU物理CS把归属本emitter的已有粒子 pos += shift → 粒子实时跟随而非原地重新发射
     float shiftX = 0.0f;
     float shiftY = 0.0f;
@@ -382,14 +382,14 @@ struct Environment {
 
     // 昆虫鼠标交互: 粒子世界坐标 (原点=屏幕中心, Y轴向上)
     // attractStrength: -1~1, 负=驱散, 正=吸引, 0=无效果 (动态调制值: 含cooldown/长按渐变)
-    // mouseAttractBase: 面板当前slot的|鼠标吸引|原始值 (#1667: uMouse.z归一化激活度的除数;
+    // mouseAttractBase: 面板当前slot的|鼠标吸引|原始值 (uMouse.z归一化激活度的除数;
     //                  物理CS按粒子归属emitter的|vfxC|重建实际吸引强度 — 多昆虫发射器不互串)
     // scatterImpulse: >0 时施加径向散开冲量 (鼠标左键点击/声浪低音触发), 每帧CPU端衰减
     float mouseWorldX = 0.0f;
     float mouseWorldY = 0.0f;
-    // #2038(风主): 翻转显示下内容层鼠标镜像 — 本系统世界域的镜像轴X
+    // 翻转显示下内容层鼠标镜像 — 本系统世界域的镜像轴X
     // (主系统world原点=图像中心→轴0; FS系统原点=窗口中心→轴=图像中心偏移×k)。
-    // 真实鼠标已在env构建侧(particle_ui)按屏幕坐标镜像; 此字段仅供#1964
+    // 真实鼠标已在env构建侧(particle_ui)按屏幕坐标镜像; 此字段仅供
     // uMouse调试覆盖在upload消费时做同一镜像(保持"注入=视觉位置"语义)。
     bool  mouseFlipH = false;
     float mouseFlipAxisWorldX = 0.0f;
@@ -397,7 +397,7 @@ struct Environment {
     float mouseAttractBase = 0.2f; // 默认昆虫面板|vfxC|=0.2
     float scatterImpulse = 0.0f;  // 瞬时散开冲量 (CPU端每帧×0.85衰减)
     bool  mouseInside = false;    // 鼠标是否在粒子画面区域内
-    // #1867(风主#8619): 鼠标吸引/驱离影响半径倍率 — CS端 influenceR×此值。
+    // 鼠标吸引/驱离影响半径倍率 — CS端 influenceR×此值。
     // 主系统(图片粒子)恒1.0(零回归); FS全屏粒子系统世界=窗口(常远小于用户
     // 放大图片的AABB), 半径体感太小 → FS设2.0放大 (renderFsToPixels)。
     float mouseRadiusScale = 1.0f;
@@ -462,15 +462,15 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
-    // #1873: 世界域查询 (world_info RPC — lua生态位布局动态适配)
+    // 世界域查询 (world_info RPC — lua生态位布局动态适配)
     void getScreenSize(int& w, int& h) const { w = screenW_; h = screenH_; }
     void getWorldScreenSize(int& w, int& h) const {
         w = (worldW_ > 0) ? worldW_ : screenW_;
         h = (worldH_ > 0) ? worldH_ : screenH_;
     }
-    // #1778R7: 设置世界屏幕尺寸(显示空间=粒子世界坐标域, 与RT尺寸分离)
+    // 设置世界屏幕尺寸(显示空间=粒子世界坐标域, 与RT尺寸分离)
     void setWorldScreenSize(int w, int h) { worldW_ = w; worldH_ = h; }
-    // #1778R19/R21: mask矩形鱼域坐标计算与mesh VS绑定(鱼透视v坐标)
+    // mask矩形鱼域坐标计算与mesh VS绑定(鱼透视v坐标)
     void computeFishMaskRect(float &rcx, float &rcy, float &rhw, float &rhh) const;
     void bindFishMaskRectUniforms(uint32_t program);
 
@@ -515,26 +515,25 @@ public:
     bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
-    // #1873(风主#8718): 槽→图集页号(sampler2DArray层; 与setAtlasUVs同索引同步)
+    // 槽→图集页号(sampler2DArray层; 与setAtlasUVs同索引同步)
     void setAtlasPages(const int* pages, int count);
-    // === #1815: per-variant Shader 参数(Lua动态注册/修改) ===
+    // === per-variant Shader 参数(Lua动态注册/修改) ===
     // 布局与 GLSL VariantParams SSBO(binding=13)严格一致:
     //   variantParams_[type*64 + variant*4*4 + i*4 + c]
     //   (i: 0=shape 1=fallA 2=fallB 3=user)
     //   shape = (mode, aspect, scale, bend); fallA = (flutterMul, tumbleMul, yawSpin,
     //   swayAmp); fallB = (swayHz, glide, dragMul, massMul);
-    //   user = (#1822 lua 自由通道, 语义由 lua 注入 shader 代码定义)
+    //   user = (lua 自由通道, 语义由 lua 注入 shader 代码定义)
     // 线程安全: 任意线程写CPU副本+置脏; GL线程帧循环消费dirty上传GPU
     void setVariantParams(int type, int variantIdx,
                           const float shape[4], const float fallA[4],
                           const float fallB[4], const float user[4] = nullptr);
     // 从 ParticleRegistry 快照全量初始化(粒子系统 init 后调用一次; 零回归默认)
     void initVariantParamsFromRegistry();
-    // #1822: 最近一次 shader 热重载(含 Lua 注入)编译成败 — lua 注入后轮询验证
+    // 最近一次 shader 热重载(含 Lua 注入)编译成败 — lua 注入后轮询验证
     bool lastShaderReloadOk() const { return lastReloadOk_.load(); }
-    // #1822: 最近一次编译失败的驱动 infoLog(空串=无错误) — RPC particle/info
-    // 的 shader_reload_error 字段输出; 修复"编译失败但无从得知原因"(此前
-    // 只走 dbgPrint 调试器通道)
+    // 最近一次编译失败的驱动 infoLog(空串=无错误) — RPC particle/info
+    // 的 shader_reload_error 字段输出(编译失败原因不只走dbgPrint调试器通道)
     std::string lastReloadError() const {
         std::lock_guard<std::mutex> lk(reloadErrMu_);
         return lastReloadError_;
@@ -543,24 +542,24 @@ public:
         std::lock_guard<std::mutex> lk(reloadErrMu_);
         lastReloadError_ = e;
     }
-    // #1674: 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
+    // 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
     void killFireParticles();
-    // #1675: 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
+    // 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
     // 水波(t15)/雨(t7)无持久粒子状态, 调用无效果
     void killTypeParticles(int typeIdx);
-    // #1818: 清除指定发射器的所有存量粒子 (下一帧物理CS置life=0) —
+    // 清除指定发射器的所有存量粒子 (下一帧物理CS置life=0) —
     // 面板删除slot时立刻清除该slot已发射的粒子 (发射器移除只停发射不清存量);
     // addEmitter复用发射器ID时自动撤销对应待清除项, 防误杀新发射器粒子
     void killEmitterParticles(const std::vector<int> &ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
-    // #1873: mesh数据链诊断 (mesh_info RPC) — C++侧元数据快照
+    // mesh数据链诊断 (mesh_info RPC) — C++侧元数据快照
     void debugMeshMeta(int type, int& off, int& cnt, int& varMax) const {
         if (type < 0 || type >= 64) { off = cnt = varMax = -1; return; }
         off = meshOffsets_[type]; cnt = meshCounts_[type];
         varMax = meshVarMaxVerts_[type];
     }
-    // #1873: GPU SSBO回读 — varOff18=meshVarOff[type*18..+17], sample8=本type首顶点2×vec4
+    // GPU SSBO回读 — varOff18=meshVarOff[type*18..+17], sample8=本type首顶点2×vec4
     // 必须在owner线程(GL上下文)调用
     void debugMeshReadback(int type, int* varOff18, float* sample8);
     // 复用UBO
@@ -569,7 +568,7 @@ public:
     // 每帧更新: GPU物理步进
     void update(float dt);
 
-    // #1778 出图后卡死根治: compute program 预热 — 必须**在使用该GL上下文的
+    // compute program 预热 — 必须在**使用该GL上下文的
     // 最终线程**(主线程接入后, pumpParticleAsync stage1)调用! 实验结论:
     // 驱动SASS JIT成本是thread-local的 — 后台线程warmup(各~2.1s)对迁移后的
     // 主线程无效(首帧emit提交再付~1.9s, [upd-slow]探针实测), 且NV driver
@@ -580,7 +579,7 @@ public:
     // compact死槽零输出); 1×1 R8代理mask纹理保证TEXTURE7采样路径完整JIT。
     void warmupCompute();
 
-    // === #1778-R3 出图后冻结根治(Z3: phys最后提交+计时gate) ===
+    // === 出图后冻结消除(Z3: phys最后提交+计时gate) ===
     // 实测: ①2s成本=phys dispatch提交后驱动的ctx内部锁工作(per-thread绑定,
     // 付过永久免费); ②提交本身免费, 但锁内任何后续GL调用(含MakeCurrent/fence/
     // flush)阻塞等待; ③DX11渲染不受GL锁影响。
@@ -590,7 +589,7 @@ public:
     // 粒子开跑 — 主循环全程无冻结帧; emit/compact(~0.2s)由粒子首帧付(无感)。
     void warmupComputeAsync();
 
-    // === #1778 Z6b: 分段warmup(出鱼优先) — warmup全量2.4s中phys首dispatch
+    // === 分段warmup(出鱼优先) — warmup全量2.4s中phys首dispatch
     // specialization独占~2.2s; 拆开让emit/compact先热(~0.25s)即产首帧,
     // 鱼群随出图立显(静止), phys账随后付完才开始游动 ===
     void warmupComputePrePhys();   // stage=1: 基线+defrag+emit+compact (跳phys)
@@ -601,26 +600,25 @@ public:
     void setPhysDeferred(bool v) { physDeferred_ = v; }
     bool physDeferred() const { return physDeferred_; }
 
-    // === #1778 Z6c-v2: 首帧鱼立现 (R11重构: 出生回归GPU cs_emit单源) ===
+    // === 首帧鱼立现(出生单源cs_emit) ===
     // rippleSimDeferred: 首帧跳过水面sim初始化(3程序编译+FBO) — part2再启
     void setRippleSimDeferred(bool v) { rippleSimDeferred_ = v; }
-    // === #1778 R11(风主#8379钦定纯GPU): GPU鱼群爆发 — CPU仅调度"本帧发射
+    // === GPU鱼群爆发 — CPU仅调度"本帧发射
     // 数量"(本就是CPU职责), 出生采样/水域rejection/初速全部由cs_emit单源
-    // 执行(旧cpuBurstEmitFish CPU复刻路径整体删除 — 双源不同步=出生在
-    // mask外的根因); emit CS JIT实测仅4ms(warmup已预热), emitDeferred
-    // 机制一并删除。waitMask=true: 水面mask数据未就绪(waterMaskActive_=
+    // 执行(单源保证出生与水域判定同步); emit CS JIT实测仅4ms(warmup已预热)。
+    // waitMask=true: 水面mask数据未就绪(waterMaskActive_=
     // false)时保留pending逐帧重试, 就绪帧才放行burst — 保证burst出生
     // 必经水域rejection; waitMask=false(场景无水面): 无mask语义=发射盒
-    // 出生(旧行为), 立即消费。
+    // 出生, 立即消费。
     void setGpuBurstPending(int n, bool waitMask) {
         gpuBurstPending_ = n;
         gpuBurstWaitMask_ = waitMask;
     }
 
-    // #1955(风主#8989"启动时大量出生在水外"): 场景水面mask在路上(稍后
+    // 场景水面mask在路上(稍后
     // setWaterMask)时置true — 鱼类出生(常规发射+burst)冻结至waterMaskActive_
-    // 激活帧, 杜绝启动窗口sidecar发射器恢复(~0.5s)早于mask同步(~3.2s part2)
-    // 的发射域全域乱生; mask激活/无水域(主线程clear侧置false)自动开闸。
+    // 激活帧, 防止发射器恢复早于mask同步造成发射域全域乱生;
+    // mask激活/无水域(主线程clear侧置false)自动开闸。
     void setWaterMaskExpected(bool v) {
         waterMaskExpected_.store(v, std::memory_order_relaxed);
     }
@@ -628,24 +626,24 @@ public:
 private:
     // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
     // sync=true: defrag+phys提交后立即return — 见上方Z3注释)
-    // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — #1778 Z6b
+    // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — Z6b分段
     void warmupComputeImpl(bool asyncMode, int stage = 0);
-    bool physDeferred_ = false;   // #1778 Z6b: update()跳过phys dispatch(首帧先出)
-    bool rippleSimDeferred_ = false; // #1778 Z6c-v2: 首帧跳过水面sim init
-    int gpuBurstPending_ = 0;     // #1778 R11: GPU burst待发数(鱼群发射器)
-    bool gpuBurstWaitMask_ = false; // R11: 等水面mask就绪再消费burst
-    std::atomic<bool> waterMaskExpected_{false}; // #1955: 水面mask在路上, 冻结鱼出生
+    bool physDeferred_ = false;   // Z6b: update()跳过phys dispatch(首帧先出)
+    bool rippleSimDeferred_ = false; // Z6c-v2: 首帧跳过水面sim init
+    int gpuBurstPending_ = 0;     // GPU burst待发数(鱼群发射器)
+    bool gpuBurstWaitMask_ = false; // 等水面mask就绪再消费burst
+    std::atomic<bool> waterMaskExpected_{false}; // 水面mask在路上, 冻结鱼出生
 
 public:
 
-    // R3d(#8090): compact分类计数异步消费 — 帧首(update提交前)调用。
+    // compact分类计数异步消费 — 帧首(update提交前)调用。
     // fence非阻塞探测上一拍GPU copy, 完成才回读刷新last*Alive_; 否则零阻塞沿用旧值。
     bool tryConsumeCompactCounters();
 
-    // #8884: 本系统是否正持有该program对象(MEM去重后主/FS共享同一对象,
+    // 本系统是否正持有该program对象(MEM去重后主/FS共享同一对象,
     // 热重载adopt方删除前互查 — 防删掉对方仍在用的共享program)
     bool holdsProgram(unsigned int prog) const;
-    // #8884: 首帧update/render分段计时一次性开关(出鱼关键路径诊断)
+    // 首帧update/render分段计时一次性开关(出鱼关键路径诊断)
     bool firstFrameTimed_ = false;
 
     // 渲染粒子 (使用当前绑定的渲染后端)
@@ -656,8 +654,8 @@ public:
     // 棉花白云光照方向
     void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
 
-    // #1699R6h9: GL水波折射 (鱼mode4折射直采GL自有水波模拟器, 无CPU回读)
-    // main_dx11 每帧传入 dx11ripples 同源风生微波参数 (#1652)
+    // GL水波折射 (鱼mode4折射直采GL自有水波模拟器, 无CPU回读)
+    // main_dx11 每帧传入 dx11ripples 同源风生微波参数
     void setRippleWindParams(float persp, float perturbance,
                              float wDirX, float wDirY, float wAmp,
                              float turbAmp, float windPhase, float turbPhase, float gustAmp) {
@@ -666,19 +664,19 @@ public:
         rippleTurbAmp_ = turbAmp; rippleWindPhase_ = windPhase;
         rippleTurbPhase_ = turbPhase; rippleGustAmp_ = gustAmp;
     }
-    // #1699R6h9: DX落点桥 — dx11ripples 转发钩子排队 (图片UV, v=0顶; 线段端点;
+    // DX落点桥 — dx11ripples 转发钩子排队 (图片UV, v=0顶; 线段端点;
     // radiusPx/strength 为 DX 透视衰减后值)。仅排队, rippleStepSim 在 GL 上下文消费。
     void rippleQueueDrop(float iu0, float iv0, float iu1, float iv1,
                          float radiusPx, float strength);
 
-    // v50: 全局环境光颜色(图片平均色) + 环境光系数
+    // 全局环境光颜色(图片平均色) + 环境光系数
     void setEnvAmbient(float r, float g, float b) { envAmbientR_ = r; envAmbientG_ = g; envAmbientB_ = b; }
     void setEnvAmbientCoef(float c) { envAmbientCoef_ = c; }
     float envAmbientR() const { return envAmbientR_; }
     float envAmbientG() const { return envAmbientG_; }
     float envAmbientB() const { return envAmbientB_; }
 
-    // v37: 各向异性 (per-emitter, 写入所有emitter)
+    // 各向异性 (per-emitter, 写入所有emitter)
     void setAniso(float r, float g, float b, float strength) {
         for (auto& em : emitters_) { em.anisoR = r; em.anisoG = g; em.anisoB = b; em.anisoStrength = strength; }
     }
@@ -689,17 +687,17 @@ public:
         for (auto& em : emitters_) em.normalStrength = s;
     }
 
-    // #1762R19b 漂移诊断(风主#8314续"鱼整体漂移"): 回读type6鱼状态, 每粒子
+    // 漂移诊断: 回读type6鱼状态, 每粒子
     // 8 floats (px,py,pz, vx,vy,vz, yaw, beatE) — 质心/速度场分析用
     int readFishStates(std::vector<float>& out, int maxN = 4096) const;
 
-    // #1915+#8832 生物网格统计回读 (counterSSBO[83..86], CPU每帧清零后本帧累计):
+    // 生物网格统计回读 (counterSSBO[83..86], CPU每帧清零后本帧累计):
     // outStats[0]=gridless(占位失败) [1]=blocked(满格移动拒绝) [2]=eaten(被捕食)
     // [3]=slotsPeak(最大单鱼占用格数, 大鱼体轴分段指标) — 必须在owner线程
     // (GL上下文)调用 — RPC bio_stats 已路由
     int readBioStats(uint32_t outStats[4]) const;
 
-    // #1929 行为域6粒子状态dump (main+FS双系统诊断; RPC fish_dump 已路由):
+    // 行为域6粒子状态dump (main+FS双系统诊断; RPC fish_dump 已路由):
     // 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), 每鱼7 floats:
     // x,y,z, vx,vy,vz, size(posSize.w) — 邻近感知/逃离/群游行为分析用
     // maxScan=回读窗口上限(粒子数, 缺省8192 — 全池1M回读128MB既慢又易撞
@@ -708,8 +706,8 @@ public:
     int readFishDump(std::vector<FishDumpRow>& out, int maxN = 512,
                      int maxScan = 8192) const;
 
-    // #1805诊断(临时, 跳变定位用): 回读全部type6鱼原始槽(每粒子32 floats,
-    // #1940扩容24f→32f: [0..23]语义不变+尾部extra2/extra3自定义状态槽) +
+    // 诊断(跳变定位用): 回读全部type6鱼原始槽(每粒子32 floats,
+    // [0..23]语义+尾部extra2/extra3自定义状态槽) +
     // uniform快照块 + Snow emitter参数块 — VS鱼尺寸公式全部输入单源快照。
     // 输出布局: [0]=1(版本) [1]=nFish [2]=env块起始 每鱼32f, 之后
     // env块20f(time,dt,ripplePersp,perturb,rAct,maskActive,cx,cy,dw,dh,
@@ -717,7 +715,7 @@ public:
     // Snow emitter 11f(mode,px,py,pz,sx,sy,sz,viewAngle,rate,vfxE,waterFish)
     int dumpFishDiagnostics(std::vector<float>& out) const;
 
-    /// #1686: 是否存在会消费外部风(微风/声浪)的活跃发射器 —
+    /// 是否存在会消费外部风(微风/声浪)的活跃发射器 —
     /// 任何类型只要微风/声浪系数>0即算消费 (雨/火焰等系数为0时自然不算)。
     /// 供 softbody_render(微风源) / airwave(声浪WASAPI捕获) 判定
     /// 纯粒子场景(云雾/烟雾等)不因无线框/水波而失去风力源。
@@ -732,16 +730,16 @@ public:
     /// 预编译全屏雨 shader (供 --gen-gl-shader-cache 等离线场景调用)
     void ensureRainShader();
 
-    /// #1878: 预编译 billboard pass 渲染程序 (particle_render) — 离线gen场景
+    /// 预编译 billboard pass 渲染程序 (particle_render) — 离线gen场景
     /// 无 bb 类型发射器(4/9/10/13/16/8), render() 内懒加载不会触发 → 首跑
     /// 现场编译。与 ensureRainShader 同模式, 供 --gen-shader-cache 调用。
     void ensureRenderProgram();
 
-    /// #1632: 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
+    /// 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();
 
-    // #8857(风主)资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
+    // 资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
     /// 编译期间粒子继续用旧 program 渲染(画面不冻结), 编毕换装毫秒级。
     struct ReloadProgs {
         unsigned int physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0,
@@ -749,7 +747,7 @@ public:
         unsigned int mesh = 0, rain = 0;
         unsigned int fillSentinel = 0;
         unsigned int rippleDrop = 0, rippleUpdate = 0, rippleRender = 0;
-        /// #8857: 程序集内容签名(与 glShaderCache keyFor 同源)。非空且与
+        /// 程序集内容签名(与 glShaderCache keyFor 同源)。非空且与
         /// progsSig_ 一致 + 全 handle=0 ⇒ buildReloadProgs 判定"内容未变"
         /// 的跳过产物(adopt 直接确认, 不换装)。
         std::string sig;
@@ -757,7 +755,7 @@ public:
     /// 编译全部程序 (任意持有共享 GL context 的线程; 源码经 getSourceCopy
     /// 锁内拷贝, 与主流程热重载无指针竞争)。失败返回 false (产物内部自清)。
     /// mesh/rain/ripple 可选程序按当前系统状态决定是否构建(标志读取良性)。
-    /// #8857: 入口先比对内容签名, 与已采纳集一致时零成本跳过(免13×磁盘
+    /// 入口先比对内容签名, 与已采纳集一致时零成本跳过(免13×磁盘
     /// bin读+glProgramBinary+换装) — 启动期 init泵/stage泵/热重载派发对
     /// 同一注入的多重触发在此收敛为一次真实构建。
     bool buildReloadProgs(ReloadProgs& n);
@@ -765,7 +763,7 @@ public:
     /// 置 lastReloadOk_=false + 编译错误。n 内对象所有权转移(成功)或自清(失败)。
     void adoptReloadProgs(ReloadProgs& n);
 
-    /// #1984(LKG收敛): base 形态程序集构建(静态, 不依赖系统实例状态) — 用
+    /// base 形态程序集构建(静态, 不依赖系统实例状态) — 用
     /// getSourceCopyBase 的源码(无注入拼接)构建全量粒子程序(核心8+render+
     /// mesh+rain+ripple, 覆盖 serve 窗口内全部可能懒加载形态)。已编内容
     /// 寻址缓存全 HIT 零成本。成功 ⇒ 快照可安全推进到当前真实源码(下次
@@ -774,11 +772,11 @@ public:
     /// (快照不推进, 下次启动自动重试)。
     static bool buildBaseProgramSet();
 
-    /// #1776: 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
+    /// 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
     void ensureRippleSim();
 
-    // #8860 粒子轨迹记录器(通用调试API): update()尾部分隔采样SSBO, 帧流=
+    // 粒子轨迹记录器(通用调试API): update()尾部分隔采样SSBO, 帧流=
     // [tSec, n, n×25f](pos3/vel3/yaw/beatE/roll/size/life/seed/variant/type/
     // slot/yawEMAcos/shape/yawEMAsin/initLife/hueCode/alignDeg水平夹角/spd3/
     // yawEMAdeg/pitchEMA/renderAlignDeg=真实渲染朝向(Ry·Rx(-Z))与速度3D夹角)。
@@ -791,7 +789,7 @@ public:
     void trackSample();   // update()尾调用(owner线程)
 
 private:
-    // #8860 轨迹记录器状态
+    // 轨迹记录器状态
     bool trackActive_ = false;
     float trackInterval_ = 0.1f;
     float trackAccum_ = 0.0f;
@@ -804,10 +802,10 @@ private:
 
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
-    // #1778R7: 世界屏幕尺寸(显示空间, 粒子世界坐标域) — 与RT尺寸分离:
+    // 世界屏幕尺寸(显示空间, 粒子世界坐标域) — 与RT尺寸分离:
     // Z6c渲染路径把screenW_覆写成RT尺寸(图片AABB量化≈1024×704), 但uCollision
     // /mask采样等是世界空间语义 → pxS速度缩放/半对角wrap全被缩小3.8×(4K下
-    // 鱼速只剩27%=风主"边界减速"总根因)。worldW_≤0时回退screenW_(兼容旧路径)。
+    // 鱼速只剩27%)。worldW_≤0时回退screenW_(兼容)。
     int worldW_ = 0, worldH_ = 0;
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
     float insectDisplayMode_ = 0.0f; // 1=单粒子展示模式(仅炫彩蝶头向上展平居中), 0=正式飞行
@@ -823,7 +821,7 @@ private:
     SystemStats stats_;
 
     // 每类型特效参数 (由发射器上传, 渲染/物理着色器读取)
-    // #1873R3: [kMaxParticleTypes] — 含动态注册类型; 上传索引=行为域(别名查表)
+    // [kMaxParticleTypes] — 含动态注册类型; 上传索引=行为域(别名查表)
     float typeVfx_[kMaxParticleTypes][4] = {};
     // per-type 光照参数 (由发射器上传, 渲染着色器读取)
     // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
@@ -838,7 +836,7 @@ private:
     float typePixelCollision_[kMaxParticleTypes] = {};
     // per-type 星尘开关 (由发射器上传, CS物理着色器读取)
     float typeStardust_[kMaxParticleTypes] = {};
-    // #1655: 本帧上传到 emitterSSBO 的发射器条目数 (per-emitter风场有效上界)
+    // 本帧上传到 emitterSSBO 的发射器条目数 (per-emitter风场有效上界)
     int emitterWindCount_ = 0;
 
     // GPU资源 (后端特定实现)
@@ -852,28 +850,28 @@ private:
     // fwAllocChild 环抢限制在窗口内 → 活粒子索引恒 < 窗口;
     // 渲染实例数 ≥ 本帧窗口, 替代旧"有烟花必须满池"逻辑 (满池1M×mesh实例化→2fps)
     int csRangeFloor_ = 0;
-   // #1766-R10: defrag收集的窗口安全下限(最大活/待回收/新分配槽索引, 每帧post-emit回读)
+   // defrag收集的窗口安全下限(最大活/待回收/新分配槽索引, 每帧post-emit回读)
    uint32_t fwMaxLiveSlot_ = 0;
-    // #1674: 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
+    // 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
-    // #1675: 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
-    // 泛化 #1674 uKillFire: 参数调节即时反映 — 清除旧参数粒子, 由发射器按新参数重发
+    // 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
+    // killTypeParticles泛化: 参数调节即时反映 — 清除旧参数粒子, 由发射器按新参数重发
     int pendingKillType_ = -1;
-    // #1818: 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
+    // 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
-    // #1873: 8→64 — 鱼缸等扩展单帧可移除36+发射器(生态让位), 8槽时28个
-    // kill脉冲被丢弃=残留永生粒子满屏; 64=emitterAlive槽位上界, 恒不溢出
+    // 鱼缸等扩展单帧可移除36+发射器(生态让位), 小容量时多余
+    // kill脉冲会被丢弃=残留永生粒子满屏; 64=emitterAlive槽位上界, 恒不溢出
     static constexpr int kMaxKillEmitters = 64;
     int pendingKillEmitters_[kMaxKillEmitters] = {};
-    // #1873(抖动根修): GPU发射器数组稳定槽位映射 — uploadEmitterData对死槽
+    // GPU发射器数组稳定槽位映射 — uploadEmitterData对死槽
     // (type<0)上传"冻结占位记录"(emitParams.x=0), GPU index恒==CPU数组下标。
     // 粒子extra.y出生槽位终身有效(参数/配额计数emitterAlive/kill脉冲全键稳定),
-    // 根治"发射器增删→压缩序漂移→活鱼读错发射器=参数跳变抖动+配额泄漏"。
+    // 防止"发射器增删→压缩序漂移→活鱼读错发射器=参数跳变抖动+配额泄漏"。
     // lastLiveEmitter_: 死槽的最后一次活配置快照(冻结值供存量粒子优雅降级;
     // 快照在shiftX/Y清零后保存, 占位不重复施加平移脉冲)
     std::vector<EmitterConfig> lastLiveEmitter_;
-    // #1873: freelist槽复用时残留emitterAlive计数待清零 (uploadEmitterData
+    // freelist槽复用时残留emitterAlive计数待清零 (uploadEmitterData
     // 消费: CPU写0到counterSSBO的emitterAlive[2+id]槽; 旧槽存量粒子的死亡
     // 递减有old==0下溢守卫, 最多短暂超配额≤旧存活数, 自愈)
     std::vector<int> pendingAliveReset_;
@@ -886,7 +884,7 @@ private:
     int lastMeshAlive_ = 0;
     int lastBbAlive_ = 0;
     int lastHailAlive_ = 0;
-    int lastFishAlive_ = 0; // #1699: 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
+    int lastFishAlive_ = 0; // 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
 
     // 碰撞系统
     uint32_t collisionTexture_ = 0;
@@ -917,11 +915,11 @@ private:
     float waterMaskDispW_ = 1, waterMaskDispH_ = 1;
     float waterMaskCosR_ = 1, waterMaskSinR_ = 0;
     bool maskUvLocal_ = true; // ImageArea: FBO=图片矩形
-    // #1805: 水域纵向范围(mask局部v域[0,1], row0=图顶): 鱼透视上小下大/速度
-    // 衰减的参考域 — 全图水域[0,1]≡旧图片高度语义; 底部条带水域满量程缩放。
+    // 水域纵向范围(mask局部v域[0,1], row0=图顶): 鱼透视上小下大/速度
+    // 衰减的参考域 — 全图水域[0,1]≡图片高度语义; 底部条带水域满量程缩放。
     // setWaterMask按mask含水行扫描更新; 无mask体系恒[0,1]。
     float waterSpanTop_ = 0.0f, waterSpanBot_ = 1.0f;
-    // #1955 v17: 最近水点场 — 水面mask派生(RGBA32F res×res, 每cell存该cell的
+    // 最近水点场 — 水面mask派生(RGBA32F res×res, 每cell存该cell的
     // 最近水点uv: xy=raw>127任意水, zw=raw≥217深水, 无深水=xy别名)。setWaterMask
     // 像素变更时CPU多源BFS重建(waterFieldCpu_), flushMaskTextures上传; shader
     // 一次texelFetch精确取水点=100%水内约束+零硬编码像素(尺度无关, 见
@@ -942,37 +940,36 @@ private:
     float atmosMaskCenterX_ = 0, atmosMaskCenterY_ = 0;
     float atmosMaskDispW_ = 1, atmosMaskDispH_ = 1;
     float atmosMaskCosR_ = 1, atmosMaskSinR_ = 0;
-    // #1699R2: 鱼群水波折射 (D3D11同源快照+GL高度场纹理懒上传, TEXTURE5)
-    bool anyWaterFish_ = false; // #1699R6h8: 本帧存在水面鱼发射器 (uploadEmitterData聚合)
-    // #1699R6h9: dx11ripples 同源风生微波/折射参数 (main_dx11每帧传入)
+    // 鱼群水波折射 (D3D11同源快照+GL高度场纹理懒上传, TEXTURE5)
+    bool anyWaterFish_ = false; // 本帧存在水面鱼发射器 (uploadEmitterData聚合)
+    // dx11ripples 同源风生微波/折射参数 (main_dx11每帧传入)
     float ripplePersp_ = 0.8f, ripplePerturbance_ = 0.03f;
     float rippleWindDirX_ = 0.0f, rippleWindDirY_ = 0.0f, rippleWindAmp_ = 0.0f;
     float rippleTurbAmp_ = 0.0f, rippleWindPhase_ = 0.0f, rippleTurbPhase_ = 0.0f, rippleGustAmp_ = 0.0f;
-    // #1699R6h9: DX转发落点队列 (mutex: DX帧线程与auto-test线程都可能注入)
+    // DX转发落点队列 (mutex: DX帧线程与auto-test线程都可能注入)
     std::mutex rippleDropMtx_;
     struct RippleDropSeg { float iu0, iv0, iu1, iv1, radiusPx, strength; };
     std::vector<RippleDropSeg> pendingGlDrops_;
     void flushMaskTextures(); // 粒子 GL 上下文内上传脏 mask
     void bindAtmosMaskUniforms(uint32_t program, int texUnit);
     void bindMaskUvUniforms(uint32_t program);
-    // #1805: 发射器水面鱼判定(自uploadEmitterData lambda抽取, 诊断复用同源)
+    // 发射器水面鱼判定(自uploadEmitterData lambda抽取, 诊断复用同源)
     float computeEmitterWaterFish(float posX, float posY, float halfW, float halfH) const;
-    // #1699R6: 水面线框mask → CS (鱼群出生rejection+活动域限制, 风主#8039"水面mask
-    // 限制出生和活动范围") — emit/physics dispatch前调用; texUnit建议7(4已被collision占用)
+    // 水面线框mask → CS (鱼群出生rejection+活动域限制) — emit/physics dispatch前调用; texUnit建议7(4已被collision占用)
     void bindWaterMaskUniforms(uint32_t program, int texUnit);
     // 纹理图集UV数据
-    float atlasUVs_[512 * 4] = {}; // #1873R3: 512槽位(TEX_SLOT_CAPACITY), 每个(u0,v0,u1,v1)
-    int atlasPages_[512] = {};     // #1873(风主#8718): 槽→页号(2D_ARRAY层)
-    uint32_t atlasPagesSSBO_ = 0;  // #1873: 页号表SSBO(binding14)
+    float atlasUVs_[512 * 4] = {}; // 512槽位(TEX_SLOT_CAPACITY), 每个(u0,v0,u1,v1)
+    int atlasPages_[512] = {};     // 槽→页号(2D_ARRAY层)
+    uint32_t atlasPagesSSBO_ = 0;  // 页号表SSBO(binding14)
     int atlasCount_ = 0;
-    // === #1815: per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
+    // === per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
     std::mutex variantMtx_;
-    float variantParams_[kMaxParticleTypes * kMaxVariantsPerType * 4 * 4] = {};  // #1822: 4×vec4/变体(+user通道); #1873R3: 64类型×256变体
+    float variantParams_[kMaxParticleTypes * kMaxVariantsPerType * 4 * 4] = {};  // 4×vec4/变体(+user通道); 64类型×256变体
     std::atomic<bool> variantDirty_{false};
-    std::atomic<bool> lastReloadOk_{true};   // #1822: shader热重载(含Lua注入)编译状态
-    mutable std::mutex reloadErrMu_;         // #1822: 编译错误串互斥(GL线程写/HTTP线程读)
-    std::string lastReloadError_;            // #1822: 最近编译失败infoLog(空=无错)
-    // #8857: 当前已采纳程序集内容签名 — buildReloadProgs(任意GL线程)与
+    std::atomic<bool> lastReloadOk_{true};   // shader热重载(含Lua注入)编译状态
+    mutable std::mutex reloadErrMu_;         // 编译错误串互斥(GL线程写/HTTP线程读)
+    std::string lastReloadError_;            // 最近编译失败infoLog(空=无错)
+    // 当前已采纳程序集内容签名 — buildReloadProgs(任意GL线程)与
     // adoptReloadProgs/init收尾(owner线程)跨线程读写, 互斥保护(string拷贝,
     // 亚微秒级)。空=未知(首次/init失败), 永不触发跳过。
     std::string progsSig_;
@@ -985,11 +982,11 @@ private:
     uint32_t emitUBO_ = 0;
 
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
-    // R10f(风主#8292指示): 多变体mesh非均匀偏移表 — binding=11, [type*12+variant]
+    // 多变体mesh非均匀偏移表 — binding=11, [type*12+variant]
     // =展开顶点流起始偏移, [+10]=末变体结束, [+11]=max变体展开数(draw count)。
     // 网格无此表时meshInfo.z>0走旧均匀步长模式, 零破坏兼容。
     uint32_t meshVarOffSSBO_ = 0;
-    int meshVarMaxVerts_[kMaxParticleTypes] = {};   // 每type最大变体展开顶点数 (0=旧均匀模式)
+    int meshVarMaxVerts_[kMaxParticleTypes] = {};   // 每type最大变体展开顶点数 (0=均匀模式)
     uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
     // 全图水波 (jquery.ripples 高度场)
     uint32_t rippleDropProgram_ = 0;
@@ -1002,8 +999,8 @@ private:
     int rippleResolution_ = 256;
     float rippleDropAccum_ = 0.0f;
     bool rippleSimReady_ = false;
-    bool rippleSimWasActive_ = false; // #1699R6h9: active上升沿清残留波场
-    int rippleSimFailCnt_ = 0;        // #1699R6h9: 创建失败冷却计数 (≥3停止重试)
+    bool rippleSimWasActive_ = false; // active上升沿清残留波场
+    int rippleSimFailCnt_ = 0;        // 创建失败冷却计数 (≥3停止重试)
     // interactive pointer (jquery.ripples)
     float ripplePtrX_ = -1.0f, ripplePtrY_ = -1.0f;
     float ripplePrevX_ = -1.0f, ripplePrevY_ = -1.0f;
@@ -1019,9 +1016,9 @@ private:
     float lightDirPitch_ = 0.0f;  // 光照俯仰角 (度)
     float lightDirStr_ = 1.0f;    // 0=无方向光照, 1=默认, 2=强
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
-    uint64_t drawTypeMask_ = 0xFFFFFFFFFFFFFFFFull;  // #1873R3: 64类型位掩码(动态类型)
+    uint64_t drawTypeMask_ = 0xFFFFFFFFFFFFFFFFull;  // 64类型位掩码(动态类型)
 
-    // v50: 全局环境光颜色(图片平均色) + 环境光系数
+    // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float envAmbientCoef_ = 0.8f;
 
@@ -1037,12 +1034,12 @@ private:
     void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
                              float& windFactor, float& density, float& streak,
                              float& splash) const;
-    // 水波sim预创建 → 已公开化至上方 public 区 (#1776)
+    // 水波sim预创建 → 已公开化至上方 public 区
     void destroyRippleSim();
     // x,y: 元素内像素坐标, 原点左上 (与 jquery.ripples drop() 一致)
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);
     void rippleUpdateSim();
-    // #1699R6h9: 模拟驱动 (render() mesh pass前调用; GL上下文内):
+    // 模拟驱动 (render() mesh pass前调用; GL上下文内):
     // 消费DX转发落点队列 + 每帧 updateSim×1; testMode=0x100验收注入
     void rippleStepSim();
     void drawFullscreenRipples(bool testMode);
@@ -1054,13 +1051,13 @@ private:
 // 全局粒子系统实例
 extern ParticleSystem* g_particleSystem;
 
-// #1855(风主#8589): 全屏粒子专用第二实例 — 发射位置=全屏(5)的slot的emitter
+// 全屏粒子专用第二实例 — 发射位置=全屏(5)的slot的emitter
 // 路由到此系统: 独立世界=整个屏幕(原点=屏心), 独立物理域/边界, 永不设置
 // 水面/地面mask(全屏鱼不受水面mask约束)。与主系统(图片区, RT=图片AABB)
 // 完全隔离互不影响; 同一GL上下文/同一线程, 懒初始化于initParticleUI。
 extern ParticleSystem* g_particleSystemFS;
 
-// #1855: FS系统初始化(主系统init成功后、GL上下文内调用)
+// FS系统初始化(主系统init成功后、GL上下文内调用)
 bool initParticleSystemFS();
 
 // 初始化/销毁全局实例
