@@ -1,7 +1,7 @@
 // ============================================================================
-// fbx_player.cpp — FBX 模型查看播放器实现（#1773; #1876 GPU化）
+// fbx_player.cpp — FBX 模型查看播放器实现
 //
-// #1876(风主): 渲染统一走通用GPU渲染架构 gpuscene (纯GPU铁律):
+// 渲染统一走通用GPU渲染架构 gpuscene (纯GPU铁律):
 //   consumeScene: FbxSceneData → BuildDesc(顶点8f流/GPU蒙皮权重/材质/子网格)
 //                 → GL线程 build + 首帧同步渲染(mode 0)
 //   每帧:         evaluatePose+computeSkinMatrices(CPU, N节点小开销) →
@@ -49,7 +49,7 @@ struct GpuSceneData {
 //           (与 CPU skinMesh 两分支逐项同构)
 // 子网格: 不透明在前([0..opaqueCount)), 透明在后; 质心=geometryToWorld×
 //         顶点均值 (透明批次视深排序键)
-// meshIdx: #1877 -1=全部; >=0=只装配该网格(蒙皮索引保持全场景语义 —
+// meshIdx: -1=全部; >=0=只装配该网格(蒙皮索引保持全场景语义 —
 //          weighted顶点boneIdx=节点表索引不变, 非weighted槽位=N+原meshIdx,
 //          buildSkinTable仍按全场景生成矩阵表 → 单模型渲染零重映射)
 void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
@@ -76,7 +76,7 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
 
   int off = 0;
   for (int i = 0; i < M; ++i) {
-    if (meshIdx >= 0 && i != meshIdx) continue;   // #1877 单模型过滤
+    if (meshIdx >= 0 && i != meshIdx) continue;   // 单模型过滤
     const fbx::FbxMesh& m = s.meshes[i];
     const size_t n = m.vertexCount;
     const bool weighted = m.skinned && !m.boneIdx.empty();
@@ -217,10 +217,10 @@ struct FbxPlayer::Impl {
   bool paused = false;
   double speed = 1.0;
   bool loop = true;
-  int curAnim = 0;              // #1813: 从头循环轮播全部剪辑（不再只选最长）
-  bool cycleAllAnims = true;    // #1813: 循环播放"所有"动画剪辑
+  int curAnim = 0;              // 从头循环轮播全部剪辑
+  bool cycleAllAnims = true;    // 循环播放"所有"动画剪辑
 
-  // GPU渲染 (#1876) ----
+  // GPU渲染 ----
   gpuscene::SceneGpu* gpu = nullptr;
   uint64_t gen = 0;             // 场景代数: 卸载/重载后旧job自弃
   GpuSceneData gpuData;         // build数据 (指针指向自身vector与scene)
@@ -235,12 +235,8 @@ struct FbxPlayer::Impl {
   std::atomic<bool> delivered{false}; // 有新帧待主线程上传
   std::atomic<bool> fencePending{false};
   std::atomic<bool> collectPosted{false}; // mode2收集job在途去重(防队列洪泛)
-  // #1884: mode0强制重渲job在途去重 — 拖拽/seek时orbitDrag每轮主循环置
-  // firstFrame, 旧实现每轮无条件servicePost一个mode0 job(含fence同步等待+
-  // PBO回读, 实测单job~50ms), 主循环入队速度(60~数千/s) >> GL线程消费速度
-  // (~19/s) → 无界FIFO队列持续积压 → 画面滞后鼠标数秒且双缓冲交替交付来回
-  // 跳变、松手后模型继续转(#1876异步化回归)。置位后job在途期间不再投递,
-  // 保持firstFrame=true下轮用最新相机重投 → 队列至多1个强制帧, 延迟≤1帧。
+  // mode0强制重渲job在途去重 — job在途期间不再投递, 保持 firstFrame=true
+  // 下轮用最新相机重投 → 队列至多1个强制帧, 防高频投递洪泛GL队列。
   std::atomic<bool> syncJobPending{false};
 
   int W = 768, H = 432;
@@ -252,9 +248,9 @@ struct FbxPlayer::Impl {
   int lastRotStep = -1;
   bool firstFrame = true;
   gpuscene::RenderStats stats;  // GL线程写/主线程读 (诊断量, 撕裂无害)
-  fbxr::RenderPbrParams pbr;   // #1873: 粒子对齐 PBR 参数 (rpc 可设置)
-  uint32_t clearColor = 0xFF000000u;  // #1873: 清屏色 (rpc 可设置, 默认黑底)
-  // #1873: 通用色度键素材适配参数 + UV 集选择 (默认 off/-1=忠实素材数据;
+  fbxr::RenderPbrParams pbr;   // 粒子对齐 PBR 参数 (rpc 可设置)
+  uint32_t clearColor = 0xFF000000u;  // 清屏色 (rpc 可设置, 默认黑底)
+  // 通用色度键素材适配参数 + UV 集选择 (默认 off/-1=忠实素材数据;
   // lua 按素材声明)。load 线程读取 / 主线程写入 → 互斥保护。
   std::mutex ckMtx;
   fbx::FbxTextureKeyParams texKeys;
@@ -288,7 +284,7 @@ struct FbxPlayer::Impl {
     int mc = matrixCount;
     gpuscene::servicePost([self, g, skin = std::move(skin), camC, pbrC, cc,
                            w, h, mode, mc]() mutable {
-      // #1884: mode0在途标志守卫 — 本job结束(含gen失效return/异常传播)必清,
+      // mode0在途标志守卫 — 本job结束(含gen失效return/异常传播)必清,
       // 保证拖拽更新链永不卡死(update靠它判断能否投下一帧)
       struct SyncFlagGuard {
         std::atomic<bool>* f;
@@ -357,7 +353,7 @@ struct FbxPlayer::Impl {
     nextBuf = 1;
     fencePending.store(false);
     collectPosted.store(false);
-    syncJobPending.store(false); // #1884: ++gen已使旧job自弃(其guard也会清)
+    syncJobPending.store(false); // ++gen已使旧job自弃(其guard也会清)
     delivered.store(false);
     stats = gpuscene::RenderStats{};
     gpu = nullptr; // unload 已销毁旧实例
@@ -365,9 +361,8 @@ struct FbxPlayer::Impl {
     cam.target[0] = scene->boundsCenter.x;
     cam.target[1] = scene->boundsCenter.y;
     cam.target[2] = scene->boundsCenter.z;
-    // #1813: AABB 宽高双拟合（替代球面半径拟合）— 长条模型（如海豚
-    // 身长≫身高）不再被推到 3~4 倍远导致"画面里只有一小块"。
-    // 水平取 x/z 较大者覆盖任意 orbit 角度; 1.18 余量吸收动画摆动。
+    // AABB 宽高双拟合 — 水平取 x/z 较大者覆盖任意 orbit 角度;
+    // 1.18 余量吸收动画摆动。
     float halfH = 0.5f * std::max(scene->boundsMax.y - scene->boundsMin.y,
                                   0.02f);
     float halfW = 0.5f * std::max(std::max(scene->boundsMax.x - scene->boundsMin.x,
@@ -478,7 +473,7 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
       uvSet = impl->uvSetIdx;
     }
     bool ok = fbx::loadFbxScene(path, *sc, &impl->abortFlag, nullptr, uvSet);
-    // #1873: 色度键素材适配 — 参数由 lua/RPC 预先设置, 加载完成后应用
+    // 色度键素材适配 — 参数由 lua/RPC 预先设置, 加载完成后应用
     // (off 时零成本直通)
     if (ok && tk.on) fbx::applyTextureKeys(*sc, tk);
     if (impl->abortFlag.load()) {
@@ -525,7 +520,7 @@ void FbxPlayer::unload() {
   m_impl->nextBuf = 1;
   m_impl->fencePending.store(false);
   m_impl->collectPosted.store(false);
-  m_impl->syncJobPending.store(false); // #1884: ++gen已使旧job自弃
+  m_impl->syncJobPending.store(false); // ++gen已使旧job自弃
   m_impl->delivered.store(false);
   m_impl->stats = gpuscene::RenderStats{};
   m_impl->time = 0;
@@ -556,7 +551,7 @@ bool FbxPlayer::update(double dtSeconds) {
     I.time += dtSeconds * I.speed;
     if (dur > 0) {
       if (I.loop) {
-        // #1813: 循环轮播全部剪辑 — 当前剪辑播完自动进位下一剪辑
+        // 循环轮播全部剪辑 — 当前剪辑播完自动进位下一剪辑
         // （clip0→clip1→…→clipN-1→clip0…）, 溢出时间跨剪辑进位不丢帧;
         // cycleAllAnims=false（手动 selectAnim 定格）时单剪辑环绕
         int guard = nClips + 1; // 防零时长剪辑死循环
@@ -577,11 +572,11 @@ bool FbxPlayer::update(double dtSeconds) {
     }
   }
   if (I.autoRotate) { // 自动旋转独立于动画暂停（暂停时可继续转模型观察）
-    // #1813: 0.45 rad/s(71s/圈)观感几乎静止("动画过慢"), 提速一倍 7s/圈
+    // 自转速度 0.9 rad/s ≈ 7s/圈
     I.cam.yaw += (float)(dtSeconds * 0.9);
     if (I.cam.yaw > fbxm::kPi * 2) I.cam.yaw -= fbxm::kPi * 2;
   }
-  // WASD 游戏式持续移动(#1951): 按住每帧按 dt 推进(与帧率无关), 抬起停止。
+  // WASD 游戏式持续移动: 按住每帧按 dt 推进(与帧率无关), 抬起停止。
   // 前后=视距指数缩放(W拉近/S拉远), 左右=视点沿屏幕水平轴平移(A左/D右)。
   if (I.keyMove[0] || I.keyMove[1] || I.keyMove[2] || I.keyMove[3]) {
     const float dt = (float)dtSeconds;
@@ -604,8 +599,7 @@ bool FbxPlayer::update(double dtSeconds) {
     }
     I.firstFrame = true; // needRender 每帧成立 → 按住期间持续重渲
   }
-  // 帧内容变化检测（30fps 等效节流: 动画帧号 / 旋转步进任一变化才渲染;
-  // #1813: 旋转步进 6°→2° — 自转提速后 6° 步进仅 8.5fps 会明显卡顿）
+  // 帧内容变化检测（30fps 等效节流: 动画帧号 / 2°旋转步进任一变化才渲染）
   int animFrame = animated && I.curAnim >= 0
                       ? (int)(I.time * I.scene->animations[I.curAnim].fps) : 0;
   int rotStep = (int)(I.cam.yaw / fbxm::radians(2.0f));
@@ -615,10 +609,9 @@ bool FbxPlayer::update(double dtSeconds) {
     if (I.firstFrame) {
       // 强制重渲(拖拽/seek/PBR/相机变更 firstFrame=true) → 同步mode 0 即时
       // 反馈; steady态(动画/自动旋转) → 异步mode 1 (收集上一帧+渲染新帧)
-      // #1884: mode0在途去重 — 上一个强制job未完成时本轮不投递(保持
+      // mode0在途去重 — 上一个强制job未完成时本轮不投递(保持
       // firstFrame/lastAnimFrame/lastRotStep 原值), job完成后下一轮用最新
-      // cam/skin重投 → GL队列至多1个强制帧, 拖拽延迟≤1帧GPU耗时(~50ms),
-      // 根治高频投递洪泛队列导致的"画面滞后鼠标数秒/松手后继续转/迟钝"
+      // cam/skin重投 → GL队列至多1个强制帧, 拖拽延迟≤1帧GPU耗时。
       if (!I.syncJobPending.exchange(true)) {
         I.renderFrame(true);
         I.lastAnimFrame = animFrame;
@@ -637,9 +630,8 @@ bool FbxPlayer::update(double dtSeconds) {
     I.collectPosted.store(true);
     I.postDraw(std::vector<float>(), I.cam, I.pbr, I.clearColor, I.W, I.H, 2);
   }
-  // #1813: 无新帧恒返回 false — 旧实现返回 changed=true 使主循环把重复帧
-  // 当新帧全速空转(数千轮/秒), 渲染后 currentTime 立即刷新令 dtFb 碎片化,
-  // 既白耗 CPU 又把动画时间基切碎(与 dt 时钟修复配套)
+  // 无新帧恒返回 false — 避免主循环把重复帧当新帧全速空转
+  // (白耗CPU且使动画时间基碎片化)
   return I.delivered.exchange(false);
 }
 
@@ -724,7 +716,7 @@ void FbxPlayer::selectAnim(int i) {
     m_impl->time = 0;
     m_impl->firstFrame = true;
   }
-  // #1813: 手动选择定格单剪辑; selectAnim(-1)=bind pose 后恢复轮播由
+  // 手动选择定格单剪辑; selectAnim(-1)=bind pose 后恢复轮播由
   // consumeScene（重载文件）负责
   m_impl->cycleAllAnims = i < 0;
 }
@@ -740,7 +732,7 @@ void FbxPlayer::orbitDrag(float dx, float dy) {
   I.firstFrame = true;
 }
 
-// #1873(风主"固定角度对齐参考图"): 相机绝对定位 — dist/yaw/pitch/fovY 一次设置,
+// 相机绝对定位 — dist/yaw/pitch/fovY 一次设置,
 // 与 consumeScene 的 fit 相机独立(手动设置后 update 不再覆盖, fit 仅在加载时)。
 void FbxPlayer::setCam(float dist, float yaw, float pitch, float fovYDeg) {
   Impl& I = *m_impl;
@@ -782,7 +774,7 @@ void FbxPlayer::getCamTarget(float out[3]) const {
 
 double FbxPlayer::lastRenderMs() const { return m_impl->stats.lastMs; }
 
-// #1873(风主): PBR 参数设置 — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化
+// PBR 参数设置 — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化
 void FbxPlayer::setPbrParams(const fbxr::RenderPbrParams& p) {
   Impl& I = *m_impl;
   I.pbr = p;
@@ -792,7 +784,7 @@ const fbxr::RenderPbrParams& FbxPlayer::pbrParams() const {
   return m_impl->pbr;
 }
 
-// #1873(风主): 清屏色 (默认黑底; 参考图灰底对齐/嵌入合成透明用)
+// 清屏色 (默认黑底; 参考图灰底对齐/嵌入合成透明用)
 void FbxPlayer::setClearColor(uint32_t argb) {
   Impl& I = *m_impl;
   I.clearColor = argb;
@@ -800,7 +792,7 @@ void FbxPlayer::setClearColor(uint32_t argb) {
 }
 uint32_t FbxPlayer::getClearColor() const { return m_impl->clearColor; }
 
-// #1873(风主): 通用色度键素材适配 — 已加载场景时立即重处理(key+dilate+mip
+// 通用色度键素材适配 — 已加载场景时立即重处理(key+dilate+mip
 // 重建); 加载中则仅存参数(load 线程完成解析后应用)。参数未变不重处理。
 void FbxPlayer::setTextureKeys(const fbx::FbxTextureKeyParams& p) {
   Impl& I = *m_impl;
@@ -852,7 +844,7 @@ void FbxPlayer::texKeysSet(const fbx::FbxTextureKeyParams& p, int uvIdx) {
   if (changed) I.firstFrame = true;
 }
 
-// #1815: 网格快照 — bind pose 合并网格 → 归一化8分量顶点流(粒子特效用)
+// 网格快照 — bind pose 合并网格 → 归一化8分量顶点流(粒子特效用)
 bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
   Impl& I = *m_impl;
   verts8.clear();
@@ -897,8 +889,8 @@ bool FbxPlayer::meshSnapshot(std::vector<float>& verts8, int maxTris) const {
 }
 
 // ----------------------------------------------------------------------------
-// #1833: 离屏 FBX 缩略图（预览条/缩略图后台线程; 独立临时场景, 不碰 FbxPlayer）
-// #1876: GPU渲染 (通用架构 gpuscene; 纯GPU, GPU不可用返回 false)
+// 离屏 FBX 缩略图（预览条/缩略图后台线程; 独立临时场景, 不碰 FbxPlayer）
+// GPU渲染 (通用架构 gpuscene; 纯GPU, GPU不可用返回 false)
 // ----------------------------------------------------------------------------
 bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
                         std::vector<uint8_t>& outRgba, int& outW, int& outH,
@@ -953,9 +945,8 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
 
   // GPU渲染一帧（同步; 与查看器一致的黑底不透明）
   std::vector<uint32_t> frame((size_t)W * H);
-  // #1954: 建毁均在GL线程内 — 原栈对象在调用线程(无GL上下文)析构时
-  // destroyGl 调 glDelete*, NVIDIA驱动入口解引用空上下文 → nvoglv64崩溃
-  // (读0xEE0, 每次--gen-thumb确定性复现); 同 renderSceneOffscreen 模式
+  // SceneGpu 建/毁均在GL线程内 — 无GL上下文的线程析构调 glDelete* 会崩溃;
+  // 同 renderSceneOffscreen 模式
   auto gpu = std::make_unique<gpuscene::SceneGpu>();
   gpuscene::PbrParams pbrDft; // 出厂默认 (原 renderScene pbr=nullptr 同义)
   bool ok = gpuscene::servicePostWait([&]() {
@@ -1003,7 +994,7 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
 }
 
 // ----------------------------------------------------------------------------
-// #1877(风主): 单模型/全场景离屏渲染 — model.render 核心实现
+// 单模型/全场景离屏渲染 — model.render 核心实现
 // (头注释见 fbx_player.h; 场景来自共享缓存, 与查看器/缩略图同一GPU管线)
 // ----------------------------------------------------------------------------
 bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
@@ -1032,9 +1023,6 @@ bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
   // 计算(矩阵表已含骨骼蒙皮/节点姿态×geometryToWorld全语义):
   //   weighted顶点 → Σw·M[boneIdx]·p (同vs_scene_mesh 4权重展开)
   //   非weighted顶点 → M[N+meshIdx]·p (槽位矩阵)
-  // (#1877修复: 旧实现 worlds[node]×bindWorldCenter — bindWorldCenter已是
-  //  世界空间(fbx_model.cpp绑定段), 静态场景worlds非identity → 双重变换
-  //  → 取景瞄空 → 单mesh渲染全clear色)
   if (camAuto) {
     const int N = (int)s.nodes.size();
     auto slotMat = [&](int slot) -> fbxm::Mat4 {

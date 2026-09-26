@@ -38,17 +38,17 @@ struct MeshVertex {
 
 struct ParticleMesh {
     std::vector<MeshVertex> vertices;
-    // #1873: uint32 — 多变体合并mesh的type内全局索引域(97K+顶点的fbx来源
+    // uint32索引 — 多变体合并mesh的type内全局索引域(97K+顶点的fbx来源
     // 超 uint16)。indices仅CPU展开flat流消费(setMeshData), 不上GPU零影响。
     std::vector<uint32_t> indices;
     int textureIndex = 0;
-    // R10f(风主#8292指示废除"10变体tri数一致"狗屁限制): 多变体合并mesh的
-    // 每变体起始展开顶点偏移表(indices展开后顶点流中的绝对偏移, 共N+1项,
-    // 末项=本type展开总数)。非空 → 上传端构建variantOffSSBO, VS按表寻址;
-    // 空 → 兼容旧"均匀步长"模式(meshInfo.z=展开顶点数/变体数)。
-    // 允许各变体顶点数/tri数完全不同 (鳐鞭尾2880 vs 鲨双叶2976 vs 鲸豚3000...)
+    // 多变体合并mesh的每变体起始展开顶点偏移表(indices展开后顶点流中的
+    // 绝对偏移, 共N+1项, 末项=本type展开总数)。非空 → 上传端构建
+    // variantOffSSBO, VS按表寻址; 空 → 兼容均匀步长模式
+    // (meshInfo.z=展开顶点数/变体数)。允许各变体顶点数/tri数完全不同
+    // (鳐鞭尾2880 vs 鲨双叶2976 vs 鲸豚3000...)
     std::vector<int> variantOffsets;
-    // #1873: 原始UV标志 — true=顶点UV是该来源(如fbx)的原生UV, 未经
+    // 原始UV标志 — true=顶点UV是该来源(如fbx)的原生UV, 未经
     // 内置粒子类型的UV分区编码(内置鱼/鸟/昆虫的 [tag, tag+1) 分区语义)。
     // 渲染端(VS/FS)据此跳过内置分区动画/皮肤路径, 由注入端自行消费原生UV
     // (采样槽位rect + 自绘动画)。上传端写入 meshInfo[type].w 供VS读取。
@@ -94,7 +94,7 @@ ParticleMesh generateRaindropMesh(int subdiv = 10);
 // 冰雹模型: 不规则球体
 ParticleMesh generateHailMesh(float radius = 0.4f, int subdiv = 8, int seed = 1);
 
-// 通用四边形 (遗留, 天气/体积禁止使用)
+// 通用四边形 (天气/体积禁止使用)
 ParticleMesh generateQuadMesh(float w = 1.0f, float h = 1.0f);
 
 // === 真3D mesh (天气/体积 — 禁止 billboard / 2D贴图) ===
@@ -117,13 +117,13 @@ ParticleMesh generateInsectMesh(int variant = 0);
 // 每种昆虫variant的顶点数(统一), 用于VS偏移计算
 int getInsectVertsPerVariant();
 
-// #1679 飞鸟模型: 10种独立mesh (与昆虫同构, 合并到slot5, VS按texIdx偏移)
+// 飞鸟模型: 10种独立mesh (与昆虫同构, 合并到slot5, VS按texIdx偏移)
 // UV编码: u∈[0,1)=翅内段, u∈[1,2)=翅外段, u∈[2,3)=尾羽, u∈[3,4)=头颈, u∈[4,5)=身体
 // 翅膀贴图: TEX_FLY_BASE(52)+variant(0..9)
 ParticleMesh generateBirdMesh(int variant);
 
 // ============================================================================
-// #1873(风主): fbx 来源变体构建 — mesh库原生支持外部fbx模型作为变体来源
+// fbx 来源变体构建 — mesh库原生支持外部fbx模型作为变体来源
 // ============================================================================
 // lua/脚本只声明语义(轴向/归一化/UV身体区/部件清单), 全部几何处理在库层完成:
 //   部件收集(geometryToWorld后) → 全件bounds → 绕Y旋转/中心化/全长归一化
@@ -157,21 +157,20 @@ struct FbxMeshBuildParams {
     float fitLength = 0;      // 全长(旋转前X跨度)归一化到该值 (0=不缩放)
     float uvBodyU = 0;        // UV u 平移到 [uvBodyU, uvBodyU+1) 身体区
     bool uvWrap = false;      // tile域UV fract解码 (v∈[1,2)→[0,1))
-    // #1873(风主#8752"贴图错误"): 瓦片域UV按**素材瓦片尺寸**解码 — 真实游戏
-    // 素材(fish.fbx鱼类图集)UV是瓦片域(v∈[1,2]=第二个瓦片), 但瓦片≠整张贴图
-    // (256×512素材=上下2个256px瓦片)。uvWrap对整图fract会把v∈[1,2)折到上半
-    // 区 → 非方形素材上下半区互换(身体采鳍/鳍采幕区=「贴图完全错误」真凶;
-    // 方形素材瓦片==整图故无损)。声明uvTile=[瓦片w,h]px后: uv'=fract(uv×tile/
-    // tex)(tex=该变体贴图原生尺寸, 来自scene.textures) — 通用能力: 任何瓦片
-    // 布局素材均可用, 非鱼类专属。{0,0}=off(保持uvWrap整图fract旧行为)。
+    // 瓦片域UV按**素材瓦片尺寸**解码 — 真实游戏素材(fish.fbx鱼类图集)UV是
+    // 瓦片域(v∈[1,2]=第二个瓦片), 但瓦片≠整张贴图(256×512素材=上下2个256px
+    // 瓦片)。uvWrap对整图fract会把v∈[1,2)折到上半区 → 非方形素材上下半区
+    // 互换。声明uvTile=[瓦片w,h]px后: uv'=fract(uv×tile/tex)(tex=该变体贴图
+    // 原生尺寸, 来自scene.textures) — 通用能力: 任何瓦片布局素材均可用,
+    // 非鱼类专属。{0,0}=off(保持uvWrap整图fract行为)。
     float uvTile[2] = {0, 0};
-    // #1873: 保留来源原生UV(不平移/不wrap/不分区) — UV完全按fbx数据原样写入
+    // 保留来源原生UV(不平移/不wrap/不分区) — UV完全按fbx数据原样写入
     // 顶点流(唯一事实源)。渲染端按自己的贴图上传语义适配采样:
     //   gpuscene链=翻转上传+REPEAT wrap(与fbx查看器逐像素一致);
     //   atlas槽FS注入(row0=图顶直传)= row=(1-fract(v))×H 同公式。
     bool uvRaw = false;
-    // #1873(#8767"视角俯仰反了"): 背腹翻转 — fbx来源几何若背部=-Y(与引擎
-    // 顶点约定背部=+Y相反), camPitch俯仰视图/顶光受光全部反转(俯视见腹)。
+    // 背腹翻转 — fbx来源几何若背部=-Y(与引擎顶点约定背部=+Y相反),
+    // camPitch俯仰视图/顶光受光全部反转(俯视见腹)。
     // flipY=true → y=-y(含法线ny), det=-1镜像变换(UV不随动=贴图跟随几何部件)。
     // 通用能力: 任何来源几何背腹向与引擎约定不符时声明。
     bool flipY = false;
@@ -181,7 +180,7 @@ struct FbxMeshBuildParams {
     // 该type的内置体型缩放, 保持FBX原生体型)。空=不补偿。
     // 变体v取表项 min(v, 表长-1)。法线*fs后归一化。
     std::vector<std::array<float, 3>> fsScale;
-    // #1873: 内置体型morph是否为单位(1,1,1) — 非单位时渲染端mpos*=fs3。
+    // 内置体型morph是否为单位(1,1,1) — 非单位时渲染端mpos*=fs3。
     // uvRaw来源(fbx)无内置体型语义, 由调用方直接置1(表语义不同: 该表是
     // "内置kFishScale对FBX体型的污染"补偿, uvRaw下应传全1)。
 };
@@ -207,7 +206,7 @@ public:
     const ParticleMesh& getMesh(int type) const { return meshes[type]; }
     int getMeshCount() const { return (int)meshes.size(); }
     const ParticleMesh* getAllMeshes() const { return meshes.data(); }
-    // #1815: Lua set_mesh — 可变访问(整type重建后需重新setMeshData上传GPU)
+    // Lua set_mesh — 可变访问(整type重建后需重新setMeshData上传GPU)
     ParticleMesh* mutableMesh(int type) {
         return (type >= 0 && type < (int)meshes.size()) ? &meshes[type] : nullptr;
     }
@@ -216,7 +215,7 @@ public:
     bool saveCache(const char* path);
     bool loadCache(const char* path);
 
-    // #1873: 恢复指定type的内置程序mesh — 撤销 set_mesh 的整type替换
+    // 恢复指定type的内置程序mesh — 撤销 set_mesh 的整type替换
     // (restore_mesh rpc op 后端; 关闭扩展时还原内置粒子特效观感)。
     // 返回false=该type无内置生成器。调用方负责随后 setMeshData 重传GPU。
     bool restoreBuiltin(int type);

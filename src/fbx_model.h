@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// fbx_model.h — FBX 场景加载后的自有序数据模型（#1773）
+// fbx_model.h — FBX 场景加载后的自有序数据模型
 //
 // 由 ufbx (3rd/ufbx) 解析 → 转换为紧凑自有结构 → 立即释放 ufbx_scene。
 // 运行期动画/蒙皮/渲染完全不依赖 ufbx 类型。
@@ -35,10 +35,10 @@ struct FbxTexture {
   std::vector<uint32_t> rgba;   // 顶层（含全部 mip 连续存储）
   std::vector<int> mipOffsets;  // mip i 像素偏移（w_i = max(1,w>>i)）
   int mipCount = 0;
-  // #1873: 通用 alpha 语义 — 场景后处理(fill/chroma)完成后扫描 mip0,
+  // 通用 alpha 语义 — 场景后处理(fill/chroma)完成后扫描 mip0,
   // 存在 alpha<250 像素=true。供光栅化做半透明批次分类(深度排序)。
   bool hasAlpha = false;
-  // #1873: 解码来源短文件名（外部引用=所用路径的文件名部分; 嵌入式=filename）。
+  // 解码来源短文件名（外部引用=所用路径的文件名部分; 嵌入式=filename）。
   // 供脚本侧按文件名匹配贴图资源（如 res/textures/BluegillT.bmp → "BluegillT.bmp"）
   std::string name;
 };
@@ -80,12 +80,12 @@ struct FbxMesh {
   // bind pose 世界包围球（粗剔除/自适应相机）
   fbxm::Vec3 bindWorldCenter{0, 0, 0};
   float bindWorldRadius = 0;
-  // #1813: mesh local → bind 世界矩阵（= 加载时 geometry_to_world）。
+  // mesh local → bind 世界矩阵（= 加载时 geometry_to_world）。
   // 节点驱动(无权重)动画网格运行期矩阵 = world(t)×inv(bindNodeWorld) 只把
   // 顶点变到节点空间, 缺 geometry→node 段; 补乘本矩阵才是完整 geometry→world(t)。
   // 常规文件 geometry 变换为 identity → 与旧行为完全一致。
   fbxm::Mat4 geometryToWorld = fbxm::mat4Identity();
-  // #1813: 材质贴图 UV 变换（ufbx uv_to_texture 的 2x3 仿射展开, 无变换时
+  // 材质贴图 UV 变换（ufbx uv_to_texture 的 2x3 仿射展开, 无变换时
   // hasUvXf=false 零开销）。u' = a*u+b*v+c; v' = d*u+e*v+f（FBX UV 空间）
   bool hasUvXf = false;
   float uvXf[6] = {1, 0, 0, 0, 1, 0};
@@ -117,8 +117,8 @@ struct FbxSceneData {
 
   fbxm::Vec3 boundsCenter{0, 0, 0}; // bind pose 世界包围球
   float boundsRadius = 1;
-  // #1813: bind pose 世界 AABB（蒙皮网格经 bind 蒙皮矩阵混合后的真实包围,
-  // 供播放器按宽高双拟合取景; 旧球面拟合把长条模型推得太远）
+  // bind pose 世界 AABB（蒙皮网格经 bind 蒙皮矩阵混合后的真实包围,
+  // 供播放器按宽高双拟合取景）
   fbxm::Vec3 boundsMin{0, 0, 0};
   fbxm::Vec3 boundsMax{0, 0, 0};
   size_t totalTriangles = 0;
@@ -129,12 +129,12 @@ struct FbxSceneData {
 };
 
 // 加载 FBX 文件并转换（耗时操作: 解析+烘焙动画+解码贴图, 调用方负责放后台线程）。
-// #1951: 扩展名 .glb/.gltf 自动分发到 loadGltfScene(fastgltf) — 产出同结构。
+// 扩展名 .glb/.gltf 自动分发到 loadGltfScene(fastgltf) — 产出同结构。
 // abortFlag 非空时在烘焙帧间检查（置位则中止返回 false）。
-// texSearchDirs: #1873 额外贴图搜索目录（内置尝试序=filename原样/fbxDir/rel/
+// texSearchDirs: 额外贴图搜索目录（内置尝试序=filename原样/fbxDir/rel/
 //   fbxDir/../rel/absolute; 不命中时逐目录尝试 dir/filename 与 dir/rel尾段）。
 //   典型: 模型在 res/models/, 贴图在 res/textures/ → 传 {"res/textures"}。
-// uvSet: #1873(风主) 多 UV 集素材的集索引选择(-1=默认第0套, 同 3DMax
+// uvSet: 多 UV 集素材的集索引选择(-1=默认第0套, 同 3DMax
 //   UV channel 1)。通用能力: 按声明选择, 无任何内容启发式。
 // 通用默认: 贴图原样忠实加载(有 alpha 用 alpha, 无 alpha 不透明)。
 // 色度键等素材适配由 applyTextureKeys 按声明显式执行。
@@ -144,7 +144,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                   int uvSet = -1);
 
 // ----------------------------------------------------------------------------
-// #1951: glb/glTF 加载(fastgltf) — loadFbxScene 按扩展名自动分发, 一般无需直调。
+// glb/glTF 加载(fastgltf) — loadFbxScene 按扩展名自动分发, 一般无需直调。
 // 参数语义与 loadFbxScene 一致; uvSet 映射 glTF TEXCOORD_n 集(-1=TEXCOORD_0)。
 // 实现在 gltf_model.cpp; 未编入 fastgltf 时返回 false 且 loadError 说明原因。
 // ----------------------------------------------------------------------------
@@ -166,7 +166,7 @@ void buildMips(FbxTexture& tex);
 void rescanAlphaSemantics(FbxTexture& tex);
 
 // ----------------------------------------------------------------------------
-// #1873(风主): 通用色度键素材适配 — 标准 chroma key 滤镜语义(同 ffmpeg
+// 通用色度键素材适配 — 标准 chroma key 滤镜语义(同 ffmpeg
 // chromakey/OBS 色度键): 调用方指定 key 颜色列表+容差+柔和度, 像素与最近
 // key 色的颜色距离决定 alpha。无 alpha 通道且背景为纯色幕的素材由调用方
 // (lua 脚本)按素材声明参数显式启用; 通用渲染默认 off(忠实贴图数据)。
@@ -186,7 +186,7 @@ struct FbxTextureKeyParams {
 };
 bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p);
 
-// #1873: 像素级通用色度键/透明区边缘扩张 — applyTextureKeys 的独立算子形态。
+// 像素级通用色度键/透明区边缘扩张 — applyTextureKeys 的独立算子形态。
 // 对单张 RGBA8 像素缓冲(uint32 打包, 顶行在前)按声明参数执行, 无场景依赖,
 // 供粒子贴图直传(set_texture_fbx)等外部管线复用:
 //   chromaKeyPixels: 标准 chroma key 滤镜(语义同 applyTextureKeys ①)。

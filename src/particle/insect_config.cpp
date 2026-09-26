@@ -1,11 +1,11 @@
 // ============================================================================
 // insect_config.cpp — 昆虫参数配置实现 (全部默认值的唯一权威来源)
 //
-// 颜色语义 (风主钦定):
+// 颜色语义:
 //   colorEnabled=true  → 默认用本配置 colorHue/colorSat/colorLit (自定义色)
 //   colorEnabled=false → 默认用程序化纹理/mesh自带色 (hue=-1哨兵 → GPU贴图直通)
 // 所有消费路径 (面板/发射器创建/贴图) 一律从本文件取值, 禁止第二来源。
-// 风主钦定: 全部变体默认关闭自定义色 → 默认呈现程序化纹理/mesh色。
+// 全部变体默认关闭自定义色 → 默认呈现程序化纹理/mesh色。
 // ============================================================================
 #include "insect_config.h"
 
@@ -20,8 +20,7 @@ InsectConfigManager& InsectConfigManager::instance() {
 }
 
 InsectConfigManager::InsectConfigManager() {
-    // 硬编码默认值
-    // 结构体字段顺序: bodyLen, bodyHeadR, bodyThoraxR, bodyAbdomenR, bodyAbdomenFrontR, bodyAbdomenBackR, bodyAbdomenLen, bodyAspect, bodyCurve, eyeR, foreWingLen, foreWingWid, hindWingLen, hindWingWid, foreRootOff, hindRootOff, antLen, antR, sizeBase, wingFreq, glow, mouseAttract, colorEnabled, colorHue, colorSat, colorLit, anisoEnabled, anisoR, anisoG, anisoB, anisoStrength
+    // 聚合初始化的字段顺序: bodyLen, bodyHeadR, bodyThoraxR, bodyAbdomenR, bodyAbdomenFrontR, bodyAbdomenBackR, bodyAbdomenLen, bodyAspect, bodyCurve, eyeR, foreWingLen, foreWingWid, hindWingLen, hindWingWid, foreRootOff, hindRootOff, antLen, antR, sizeBase, wingFreq, glow, mouseAttract, colorEnabled, colorHue, colorSat, colorLit, anisoEnabled, anisoR, anisoG, anisoB, anisoStrength
     const float S = 2.6316f;
     // variant 0: 闪蝶 (Morpho)
     configs_[0] = {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.0f,0.0f, 0.0f, 0.8f, 0.2f, 0.0f,

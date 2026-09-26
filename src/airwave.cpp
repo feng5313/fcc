@@ -1,9 +1,8 @@
 // ============================================================================
-// airwave.cpp — 音乐实时音频驱动的声浪系统实现 (主体内置版, 事务#1626)
+// airwave.cpp — 音乐实时音频驱动的声浪系统实现
 //
-// 从 fcc_mpv_plugin.dll 剥离: 统一系统音频模式(WASAPI Loopback)分析,
-// CPU Goertzel 频谱分析, 直接调用主体物理接口施力。
-// 历史上的 mpv 分段PCM解码 / MIDI 音符分析 / GPU CS 分析路径已删除。
+// 统一系统音频模式(WASAPI Loopback)分析, CPU Goertzel 频谱分析,
+// 直接调用主体物理接口施力。
 // ============================================================================
 #include "airwave.h"
 #include "log.h"
@@ -14,7 +13,7 @@
 #include "viewer.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
-#include "particle/particle_system.h" // #1686: hasExternalWindConsumers(声浪源判定)
+#include "particle/particle_system.h" // hasExternalWindConsumers(声浪源判定)
 
 #include <cmath>
 #include <algorithm>
@@ -162,9 +161,8 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
     for (int b = 0; b < 32; b++)
         m_bandCooldown[b] = std::max(m_bandCooldown[b] - dt, 0.0f);
 
-    // 归一化系数 (历史常量, 与原插件版 detectSoundFieldEvents 一致)
-    // 注: 原实现在 PCM 分析时代使用 WINDOW_SIZE=16384, 系统音频模式启用后
-    // 未随之调整; energyScale 对数映射阈值均按此值调校, 保持原行为不变。
+    // 归一化系数: 基准 WINDOW_SIZE=16384 与50ms捕获窗口不同步是刻意的,
+    // energyScale 对数映射阈值均按此基准调校, 不随窗口大小变化。
     constexpr int WINDOW_SIZE = 16384;
     float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
 
@@ -443,7 +441,7 @@ void AirWaveSystem::applyForces(float dt) {
     float totalForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
     // ---- 力度方向 (曲线柔体通道) ----
-    // #1686i: 0~360°(0=上,90=右,顺时针); -1=随机 (开发阶段不兼容旧时钟档)
+    // 0~360°(0=上,90=右,顺时针); -1=随机
     m_dirTimer -= dt;
     if (m_dirTimer <= 0) {
         m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
@@ -632,14 +630,13 @@ AirWaveSystem g_airwave;
 
 // ============================================================================
 // 主体接入: 每帧更新 (参数同步 + 固定步进 + 声场冲击分发)
-// 与原 mpv_plugin_impl.cpp std_plugin_update 的声浪段完全等价
 // ============================================================================
 void frameUpdateAirwave() {
     static double s_lastUpdateTime = 0;
     static float s_airwaveAccumulator = 0;
     static bool s_prevPanelOpen = false;
 
-    // #1684: 视频模式(视频/动画GIF, 走MPV音视频管线)禁用音频分析与全图气动。
+    // 视频模式(视频/动画GIF, 走MPV音视频管线)禁用音频分析与全图气动。
     //   停止WASAPI Loopback捕获(省CPU); 面板强制关闭; 声浪整体停用。
     // 音乐模式(isMusic)不受影响。
     bool isVideoMode = g_viewer.isVideo || g_viewer.isAnimatedGif;
@@ -647,15 +644,13 @@ void frameUpdateAirwave() {
 
     // 图片模式: 分析必要条件 = 柔体线框 或 水波特效(hasWaterRippleEffect:
     //   水面线框/水波粒子slot)。声浪力仅作用于曲线柔体, 声场冲击仅作用于水波,
-    //   两者都无 → 分析结果无处消费 → 停捕获+跳过分析 (#1684)。
-    // 音乐模式无条件需要分析; 声浪面板打开时保持分析(#1669 实时曲线监控)。
-    // #1686: 粒子发射器(云雾/烟雾等)带声浪系数>0 也是消费者 —
-    //   旧逻辑纯粒子场景 stopByNoFx → WASAPI 停 → getDirectWindForce 恒0
-    //   → 声浪系数滑条对云雾/烟雾"毫无效果"。补入消费方判定。
+    //   两者都无 → 分析结果无处消费 → 停捕获+跳过分析。
+    // 音乐模式无条件需要分析; 声浪面板打开时保持分析(实时曲线监控)。
+    // 粒子发射器(云雾/烟雾等)与全屏粒子带声浪系数>0 也是消费方, 需一并判定。
     bool hasCurves = false;
     bool hasRipple = false;
     bool hasParticleWindConsumer = false;
-    bool hasSwayConsumer = false;   // #1694: 树林/草地摆动消费声浪(阵风)
+    bool hasSwayConsumer = false;   // 树林/草地摆动消费声浪(阵风)
     bool skipByNoFx = false;
     if (!isVideoMode && !isMusicMode && !g_config.airwavePanelOpen) {
         hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
@@ -663,7 +658,7 @@ void frameUpdateAirwave() {
         hasParticleWindConsumer =
             (particles::g_particleSystem &&
              particles::g_particleSystem->hasExternalWindConsumers()) ||
-            (particles::g_particleSystemFS && // #1855: 全屏粒子同为声浪消费者
+            (particles::g_particleSystemFS && // 全屏粒子同为声浪消费者
              particles::g_particleSystemFS->hasExternalWindConsumers());
         hasSwayConsumer = hasWindSwayCurves();
         if (!hasCurves && !hasRipple && !hasParticleWindConsumer &&
@@ -672,11 +667,9 @@ void frameUpdateAirwave() {
     }
 
     // 每帧从g_config同步参数到声浪系统（设置窗口/面板/切图per-image覆盖的修改都生效）
-    // #1691: 参数同步必须在主循环完成, 与面板是否打开无关。
-    // 面板只是调整参数的工具(写g_config), 绝不是参数/默认值的来源;
-    // 面板UI每帧从g_config初始化显示。修复前参数仅由 drawAirwavePanel
-    // 每帧回填 → 面板关闭时 g_airwave 保持类内默认值(bassMult=500/
-    // duration=0.5/idleMult恒1), 导致风力过大+全图布料误扰动。
+    // 参数同步必须在主循环完成, 与面板是否打开无关。
+    // 面板只是调整参数的工具(写g_config), 不是参数/默认值的来源;
+    // 面板UI每帧从g_config初始化显示, 面板关闭时参数仍来自g_config。
     g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
     g_airwave.setSoundField(g_config.airwaveSoundField);
     g_airwave.setVolume(g_config.airwaveVolume);
@@ -688,15 +681,14 @@ void frameUpdateAirwave() {
                              g_config.airwaveIdleMult);
     g_airwave.setDirection(g_config.airwaveDirection);
     g_airwave.setAeroDirection(g_config.airwaveAeroDirection);
-    // #1691 顺带接线: 声浪基础力度滑条此前从未生效(setBaseWindForce无人调用)
     g_airwave.setBaseWindForce(g_config.airwaveBaseForce * g_config.forceFactor);
 
-    // 系统音频捕获按需启停 (#1684): 视频模式 或 无柔体/水波消费方(图片模式)
+    // 系统音频捕获按需启停: 视频模式 或 无柔体/水波消费方(图片模式)
     // → 停止WASAPI Loopback捕获线程(彻底停止音频分析, 省CPU);
     // 其余情况(音乐模式/有特效/面板打开)统一启用 (捕获窗口固定50ms, 无配置项)
     g_airwave.setSystemMode(!isVideoMode && !skipByNoFx);
 
-    // #1684: 视频模式强制关闭声浪面板(J键/热键已禁用, 面板失去入口;
+    // 视频模式强制关闭声浪面板(J键/热键已禁用, 面板失去入口;
     // 此处兜底: 音乐/图片模式打开面板后切到视频 → 立即关闭)
     if (isVideoMode && g_config.airwavePanelOpen) {
         g_config.airwavePanelOpen = false;
@@ -719,11 +711,10 @@ void frameUpdateAirwave() {
     // (skipByNoFx 时捕获已停, isSystemMode=false → airwaveActive 自然为 false)
     bool airwaveActive = awEnabled && isSystemMode;
 
-    // #1669 诊断探针(--debug 日志驱动验证, #7769 向导探针同模式): 每秒输出
-    // 声浪活跃链路状态 → 平直问题定位: enabled/systemMode/panelOpen/
-    // 曲线数/粒子数/捕获就绪/样本量/低音能量
-    // #1691: 增补已同步参数值(beat/bass/idle/vol/dur/base) — 验证面板
-    // 关闭时参数同样来自 g_config(修复前面板关闭用类内默认值 bass=500/dur=0.5)。
+    // 诊断探针(--debug 日志): 每秒输出声浪活跃链路状态 → 平直问题定位:
+    // enabled/systemMode/panelOpen/曲线数/粒子数/捕获就绪/样本量/低音能量,
+    // 以及已同步参数值(beat/bass/idle/vol/dur/base) — 验证面板关闭时
+    // 参数同样来自 g_config。
     {
         static double s_lastProbe = -1.0;
         double nowT = platformGetTime();
@@ -779,7 +770,7 @@ void frameUpdateAirwave() {
         setClothWind(false, 0, 0);
         g_airwave.restoreClothOverride();
         setClothForceDisable(false);
-        // #1684: 清低音爆发驱动残留(视频模式切入/声浪关闭瞬间,
+        // 清低音爆发驱动残留(视频模式切入/声浪关闭瞬间,
         // 水波bassBurst触发器不再残留已过期的爆发窗口)
         plugins().setBassBurstDrive(0.0f, 0.0f);
         s_lastUpdateTime = 0;

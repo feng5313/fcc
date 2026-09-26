@@ -1,5 +1,5 @@
 // ============================================================================
-// adaptive_quality.cpp — #7817 弱GPU自适应画质实现
+// adaptive_quality.cpp — 弱GPU自适应画质实现
 //
 // 状态机: level 0..15 单调降级 / 迟滞恢复。
 // 帧时长EMA(α=1/30) vs 目标帧时长(60fps→16.67ms):
@@ -21,7 +21,7 @@
 #include <cmath>
 #include <unordered_map>
 
-// #7822: 简单时间源(模式切换日志用, 不做帧率决策)
+// 简单时间源(模式切换日志用, 不做帧率决策)
 static double platformTimeNow();
 
 #ifdef _WIN32
@@ -69,13 +69,13 @@ int s_level = 0;
 int s_particleLevel = 0; // 0=全量 1=÷2 2=÷4 3=÷8
 MeshDivHook s_meshHook = nullptr;
 
-// #1687: 降级有效性追踪 — 记录每次降级前的EMA，若连续降级EMA无改善(瓶颈在降级链之外)
+// 降级有效性追踪 — 记录每次降级前的EMA，若连续降级EMA无改善(瓶颈在降级链之外)
 // 则停止继续降级(避免视觉白白损失)，并把恢复门槛从绝对值改为相对比较。
 double s_emaAtLastDegrade = 0.0;   // 上次降级时刻的EMA
 int s_ineffectiveDegrades = 0;     // 连续无效降级计数(EMA改善<3%)
 bool s_degradeFuse = false;        // 降级熔断: 瓶颈在链外时停降, EMA显著改善才解除
 
-// #7822: 特效级别模式 (None/Low/Mid/High/Auto)
+// 特效级别模式 (None/Low/Mid/High/Auto)
 int s_mode = (int)Mode::Auto;
 
 // 原始值记录(首次降级时抓取, 恢复精确还原)
@@ -96,7 +96,7 @@ void applyParticleLevel(int pl) {
             s_origMaxParticles[i] = ps->getEmitter(i).maxParticles;
     }
     static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
-    // #7822: 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
+    // 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
     // (覆盖的是面板的粒子数, 属用户意图; 下次切档重新应用档位值)
     for (int i = 0; i < ps->getEmitterCount(); i++) {
         auto it = s_origMaxParticles.find(i);
@@ -108,7 +108,7 @@ void applyParticleLevel(int pl) {
     s_particleLevel = pl;
 }
 
-// #7822: 粒子系统延迟就绪时的档位重应用。
+// 粒子系统延迟就绪时的档位重应用。
 // setMode 可能早于粒子系统初始化(启动时应用持久化档位) —
 // ps 为 null 时 applyParticleLevel 只记了目标档; tick 里发现
 // 粒子系统已就绪(emitter>0)但 orig 表为空(说明从未成功记录)则重应用一次。
@@ -129,7 +129,7 @@ int s_rippleCap = 0;
 
 // ── 网格密度档位 ────────────────────────────────────────────────────────
 // 布料(全图布料 sbClothMeshDivisions, 最低16) / 柔体(sbMeshDivisions, 最低32)
-// #7822: setSbDiv 同时记录 s_pendingSbMeshDiv — meshHook 未就绪时
+// setSbDiv 同时记录 s_pendingSbMeshDiv — meshHook 未就绪时
 // (setMode 早于渲染后端初始化), checkSoftBodyRebuild 按 pending 重建 g_mesh。
 int s_pendingSbMeshDiv = 0;
 void setClothDiv(int div) {
@@ -193,11 +193,10 @@ void applyLevelEx(int lv, double now, bool force) {
 
 void applyLevel(int lv, double now) { applyLevelEx(lv, now, false); }
 
-// #7822: 固定档位直接参数化 — 粒子倍率/水波cap/布料div/柔体div
+// 固定档位直接参数化 — 粒子倍率/水波cap/布料div/柔体div
 //   低  = 粒子×1/8(最低3) 水波256 布料16 柔体32 阴影off
 //   中  = 粒子×1/2(最低3) 水波512 布料÷2  柔体÷2  阴影off
 //   高  = 全开(原始值)
-// (#7828: 低×1/8 / 中×1/2 / 高×1 — 粒子数量明显区分)
 void applyModeProfile() {
     double t = platformTimeNow();
     auto *ui = particles::g_particleUI;
@@ -232,7 +231,7 @@ void applyModeProfile() {
             s_lastRecoverT = -1e9;
             s_emaAtLastDegrade = 0.0;
             s_ineffectiveDegrades = 0;
-            s_degradeFuse = false; // #1687: 切换模式重置熔断
+            s_degradeFuse = false; // 切换模式重置熔断
             break;
     }
 }
@@ -255,11 +254,11 @@ void init(double targetFps, bool stressTest) {
     s_emaFrameMs = s_targetFrameMs; // 从目标值起步, 避免启动期误判
     dbgPrint("[自适应画质] 启用 目标=%.0ffps%s\n",
              1000.0 / s_targetFrameMs, s_stress ? " (压测模式)" : "");
-    applyModeProfile(); // #7822: 持久化的模式立即生效
+    applyModeProfile(); // 持久化的模式立即生效
 }
 
 bool shadowOff() {
-    // #7822: 无档=特效全禁(含阴影); 其余按级别
+    // 无档=特效全禁(含阴影); 其余按级别
     if ((Mode)s_mode == Mode::None) return true;
     return s_shadowOff;
 }
@@ -270,7 +269,7 @@ int rippleResCap() {
 bool active() { return s_level > 0; }
 bool effectsDisabled() { return (Mode)s_mode == Mode::None; }
 
-// #1687: 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
+// 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
 bool msaaOff() { return (Mode)s_mode == Mode::None; }
 int mode() { return s_mode; }
 int currentLevel() {
@@ -279,7 +278,7 @@ int currentLevel() {
 }
 float emaFrameMs() { return (float)s_emaFrameMs; }
 
-// #1718: 无GPU(快速渲染模式)查询 — 信息栏特效开关按实际状态显示/禁切换。
+// 无GPU(快速渲染模式)查询 — 信息栏特效开关按实际状态显示/禁切换。
 // g_fastRenderMode 声明于 dx11_context.h(整体在 FCC_USE_DX11 内), GL 构建恒 false。
 bool fastRenderBypass() {
 #ifdef FCC_USE_DX11
@@ -324,14 +323,14 @@ void tick(double /*frameSec*/, double curTime) {
     // 异常帧(窗口遮挡/系统休眠/断点): 丢弃不进EMA
     if (frameMs <= 0.0 || frameMs > 200.0) return;
 
-    // #1687: 启动噪声治理 — 预加载器后台解码大图(DCT 6000x4000)会把主循环
+    // 启动噪声治理 — 预加载器后台解码大图(DCT 6000x4000)会把主循环
     // 单帧拖到 100~220ms, EMA(τ≈0.5s)需数秒消化, 导致稳态误判过早降级。
     // 对 >3×目标 的帧降低权重(1/8), 尖峰仍可见但不再淹没稳态。
     double alpha = 1.0 / 30.0;
     if (frameMs > s_targetFrameMs * 3.0) alpha = 1.0 / 240.0;
     s_emaFrameMs += alpha * (frameMs - s_emaFrameMs);
 
-    // #7822: 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
+    // 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
     reapplyParticleLevelIfNeeded();
 
     // 压测两阶段: 阶段1(前20s)目标240fps驱动全链降级;
@@ -341,9 +340,9 @@ void tick(double /*frameSec*/, double curTime) {
         s_targetFrameMs = stressPhase1 ? (1000.0 / 240.0) : (1000.0 / 60.0);
 
     bool tooSlow = s_emaFrameMs > s_targetFrameMs * 1.08;
-    // #1687: 恢复条件放宽 0.72→0.85 — 60Hz核显/4K DComp合成下EMA稳定在
-    // 15~17ms, 原0.72×16.7=12ms 不可达 → 一旦降级永不恢复(卡死L12, 特效≈无)。
-    // 0.85×16.7=14.2ms: 防升降抖动的迟滞带仍保留(降18%/升15%)。
+    // 恢复条件: EMA低于目标×0.85时升档 — 60Hz核显/4K合成下EMA稳态可达
+    // 15~17ms, ×0.72(=12ms)不可达会导致降档后永不恢复; 与降档阈值(×1.08)
+    // 之间保留迟滞带(升15%/降18%)防升降抖动。
     bool fastEnough = s_emaFrameMs < s_targetFrameMs * 0.85;
 
     // 启动5秒内不动作(加载/首图/异步初始化期帧时长噪声大)
@@ -365,7 +364,7 @@ void tick(double /*frameSec*/, double curTime) {
 
     if (tooSlow && !s_degradeFuse && s_level < kMaxLevel &&
         (curTime - s_lastDegradeT) > degradeCooldown) {
-        // #1687: 降级有效性检测 — 上次降级已生效(超过1个EMA时间常数)且本次
+        // 降级有效性检测 — 上次降级已生效(超过1个EMA时间常数)且本次
         // EMA相对上次降级时改善<3% → 瓶颈在降级链之外(如4K DComp合成/核显
         // Present), 继续降级只损失画质不涨帧。连续2次无效→熔断+回退一级。
         if (s_emaAtLastDegrade > 0.0 &&
@@ -419,11 +418,11 @@ void tick(double /*frameSec*/, double curTime) {
     }
 }
 
-// #7822: 柔体渲染网格密度 pending (公开接口 — 匿名namespace外的包装)
+// 柔体渲染网格密度 pending (公开接口 — 匿名namespace外的包装)
 int pendingSbMeshDiv() { return s_pendingSbMeshDiv; }
 void clearPendingSbMeshDiv() { s_pendingSbMeshDiv = 0; }
 
-// #1687: 诊断快照(性能面板) — 熔断/无效降级/EMA基准/目标帧时长
+// 诊断快照(性能面板) — 熔断/无效降级/EMA基准/目标帧时长
 DiagState diagState() {
     DiagState d;
     d.level = s_level;

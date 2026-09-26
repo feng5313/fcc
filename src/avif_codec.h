@@ -28,11 +28,11 @@ HwAvail hwEncodeAvail();
 const char* hwDetectorName();
 // 强制重新检测 (仅测试用)
 void hwDetectRefresh();
-// #7285: 后台预热硬件检测 — MFTEnumEx加载驱动耗时~2s, 不能挡首帧解码;
+// 后台预热硬件检测 — MFTEnumEx加载驱动耗时~2s, 不能挡首帧解码;
 // 启动早期调用一次, 检测就绪前 hwDecode/hwEncodeAvail()=Unknown(调用方按无硬解处理)
 void hwDetectPrewarmAsync();
 
-// #7291: "AV1硬件能力具备但AV1 Video Extension未装"检测(保存fcp提示安装用)
+// "AV1硬件能力具备但AV1 Video Extension未装"检测(保存fcp提示安装用)
 // true = GPU有AV1硬件能力(检测到AV1硬件编码MFT)但无可用AV1解码MFT(扩展未装)
 // → 安装扩展后可激活硬解; false = 不需要提示(已装/无硬件能力/检测未就绪)
 bool hwAv1ExtMissing();
@@ -41,7 +41,7 @@ bool hwAv1ExtMissing();
 // 探测: 字节是否为 AVIF/HEIF 容器 (ftyp box + avif/avis 品牌)
 // ============================================================================
 bool isAvifData(const uint8_t* data, size_t size);
-// #1586: 检测AVIF/HEIF容器是否含alpha辅助项("alph"4CC标识)
+// 检测AVIF/HEIF容器是否含alpha辅助项("alph"4CC标识)
 // 用于硬解前判别: MF AV1 MFT无alpha通道, 含alpha必须走软解
 bool avifHasAlphaTag(const uint8_t* data, size_t size);
 // 静态+序列通用探测: 返回 false 表示不是 AVIF
@@ -67,7 +67,7 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
                       std::vector<AnimFrame>& outFrames,
                       std::string* err = nullptr);
 
-// 限定帧数解码(#7272渐进式秒开): 只解码前 maxFrames 帧
+// 限定帧数解码(渐进式秒开): 只解码前 maxFrames 帧
 // (maxFrames<=0 或超过实际帧数 = 全部解码, 等价 decodeAnimFrames)
 // onFrame: 逐帧回调(可选; 硬解路径每帧完成即回调, 渐进播放即时交付;
 //   回调返回false=中止解码)
@@ -78,7 +78,7 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
                              void* userData = nullptr);
 
 // ============================================================================
-// #7314: 流式动画解码器 — 解码器实例驻留, 逐帧取像(渐进播放管线用)
+// 流式动画解码器 — 解码器实例驻留, 逐帧取像(渐进播放管线用)
 // 硬解可用走MF AV1 MFT驻留(逐样本喂), 否则libavif逐帧NextImage
 // 每帧返回立即交付, 不等全序列解码完 → 动画即刻开播
 // ============================================================================

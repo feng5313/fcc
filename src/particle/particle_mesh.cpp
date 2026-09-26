@@ -1,15 +1,15 @@
 // ============================================================================
-// particle_mesh.cpp �?程序化粒�?D模型生成器实�?
+// particle_mesh.cpp — 程序化粒子3D模型生成器实现
 // ============================================================================
 #include "particle_mesh.h"
 #include "noise_engine.h"
 #include "particle_system.h"
-#include "particle_registry.h"  // #1873: particleTypeTexBase(commitFbxVariants)
+#include "particle_registry.h"  // particleTypeTexBase(commitFbxVariants)
 #include "insect_config.h"
 #include "fish_mesh_data.h"
 #include "log.h"
 #include "cache_paths.h"
-#include "../fbx_model.h"   // #1873: fbx来源变体构建
+#include "../fbx_model.h"   // fbx来源变体构建
 #include <cmath>
 #include <cstring>
 #include <algorithm>
@@ -457,16 +457,16 @@ ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
 }
 
 // ============================================================================
-// �?��陨封�?��mesh (#1699任务�?) �?十变体共�?���?球面网格拓扑
-// rings=14 segs=28 �?每变体恒�?435顶点/784三�? (合并后VS�?texIdxF-82 偏移寻址)
-// 家族造型 (#1699R3 形�?�分�? 风主#8090 "除�?色没�?��区别" 根因整改):
-//   v0-3 雪flake: billboard�?VS quad+�?��星贴�?, mesh顶点不�? �?复用冰雹球占�?
-//   v4 常�?冰雹: 深疙瘩皱缩团�?(强lump+折谷, 明确"冰块"�?��)
-//   v5 玄幻冰雹: �?��双锥宝石晶簇 (真刻�? �?��柱身+锥顶, 面平直棱锐利)
-//   v6 陨铁: 弹道长椭�?+ 3陨石坑凹�?(锅形dents)
-//   v7 熔岩�? 强分瓣团�?(三叶草式lobes+深沟�?
-//   v8 暗星�? 棱�?尖刺�?(脊状高�?凸起, angular)
-//   v9 焰星: 烧蚀�?�� (鼻部圆钝+尾部拉长收尖, 大气烧蚀形�??
+// 雪雹封闭体mesh 十变体共享同一球面网格拓扑
+// rings=14 segs=28 → 每变体恒定435顶点/784三角 (合并后VS按texIdx-82 偏移寻址)
+// 家族造型:
+//   v0-3 雪flake: billboard化(VS quad+雪花星贴图), mesh顶点不用 → 复用冰雹球占位
+//   v4 常规冰雹: 深疙瘩皱缩团块(强lump+折谷, 明确"冰块"质感)
+//   v5 玄幻冰雹: 六棱双锥宝石晶簇 (真刻面: 棱柱身+锥顶, 面平直棱锐利)
+//   v6 陨铁: 弹道长椭球 + 3陨石坑凹陷(锅形dents)
+//   v7 熔岩核: 强分瓣团块(三叶草式lobes+深沟壑)
+//   v8 暗星核: 棱角尖刺体(脊状高度凸起, angular)
+//   v9 焰星: 烧蚀弹头 (鼻部圆钝+尾部拉长收尖, 大气烧蚀形貌)
 // ============================================================================
 ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
@@ -1259,16 +1259,11 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     }
 
-    // === 翅膀: per-variant�?��profile ===
-    // v32: per-species翅膀Y偏移 (凤蝶验证正确的�?�保�? 其他物�?�?��)
+    // per-species 翅根Y偏移(相对腰部基准)
     const float foreRootY = bodyWaistY + ip.foreRootOff;
     const float hindRootY = bodyWaistY + ip.hindRootOff;
 
-    // v20c: 翅膀改为2三�?形大面片 (消除wingSubX分�?产生的竖条纹)
-    // v29d: 3D曲面翅膀 �?细分网格 + �?���?amber
-    // 翅膀�?��膜但不是绝�?平面: 翅根厚→翅尖�? �?���?��
     // === 翅膀: 平坦单层双面面片 ===
-    // �?求来�? 风主要求翅膀必须�?��坦�?�单层�?�双面面�?
     //   - 平坦: Z=zOffset(常量), 无camber弧度
     //   - 单层: �?��成一组三角形(不需要�?反面几何)
     //   - 双面: 通过shader的双面光�?abs(dot(N,V)))实现
@@ -1276,17 +1271,14 @@ ParticleMesh generateInsectMesh(int variant) {
     //           uvBase=UV起�?, zOffset=Z偏移(前翅0, 后翅0)
     // 原理: 当前坐标�?�?X=翅长(左右), Y=翅�?(沿身体前�?, Z=翅膀法线
     //       翅膀在XY平面展开, 法线=(0,0,1), Z恒定
-    // 正确�? 8×4网格细分�?��flap�?��时有足�?顶点变形
-    //         顶点格式: (x, y, z, u, v, nx, ny, nz)
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase, bool isHind, float zOffset) {
-        // v35: 翅根偏移到胸部�?�?/4�? 露出�?��大部�?
+        // 翅根偏移到胸部半径的3/4处, 露出大部分翅膀
         float wingRootOff = ip.bodyThoraxR * 0.75f;
         float x0 = dirX * wingRootOff, x1 = dirX * (wingRootOff + wingLen * 1.1f);
         float halfWid = wingWid * 0.55f;
         float u0 = uvBase, u1 = uvBase + 1.0f;
-        // v37: 翅膀=2三�?形平�?(4顶点). 形状完全由FS alpha/discard控制
-        // 风主指示: 平面翅膀不需要细�? 多三角形反�?�产生弯曲�?觉假�?
+        // 翅膀=2三角形平面(4顶点), 形状完全由FS alpha/discard控制
         {
             uint16_t base0 = (uint16_t)m.vertices.size();
             m.vertices.push_back({x0, rootY - halfWid, zOffset, u0, 0.0f, 0, 0, 1});
@@ -1298,7 +1290,6 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     };
 
-    // v34: 先添加后�?先画→�?覆盖), 后添加前�?后画→�?盖后�?
     // blend=premultiplied alpha: 后画的�?盖先画的 �?前翅在后翅之�?
     const float foreZ = 0.0f;
     const float hindZ = 0.0f;
@@ -1635,7 +1626,7 @@ ParticleMesh generateBirdMesh(int variant) {
 }
 
 // ============================================================================
-// 鱼群基础mesh #1784 (重构: 不再依赖外部FBX素材)
+// 鱼群基础mesh (内嵌数据, 不依赖外部FBX素材)
 // 数据: fish_mesh_data.h 头文件内嵌 — 原小鱼群素材(fish_fsv7)经fishfbx
 //       转换管线(朝向归一头=-Z/脊柱站点/尾鳍UV标签/全长0.432归一/环绕序
 //       修正)一次性导出的678顶点+226三角, temp/gen_fish_header.py生成。
@@ -1670,20 +1661,12 @@ static ParticleMesh generateFishBaseMesh() {
 //       per mesh: [vertCount(4)] [idxCount(4)] [texIdx(4)]
 //                 [vertices data] [indices data]
 // v3: 移除 ini 哈希校验 (参数已硬编码)
-// v4: #1679 slot5 萤火�?��飞鸟 mesh (老cache强制重建)
-// v22: #1699 slot8�?��陨十变体 + slot6�?��→鱼群十变体 (老cache强制重建)
-// v23: #1699R3 真鱼�?esh重做(封闭极点/尾型3�?鳍系完整) + �?��陨形态分�?(老cache强制重建)
-// v24: #1699R3c 尾鳍连体单扇�?7辐V凹口) + 锦鲤胸鳍去长�?+ 鲨背鳍直�?+ 鳐菱形盘�?(老cache强制重建)
-// v25: #1699R5(vision复�?) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/�?��17�??2边加�?�?化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-// #1762(P0双bug根治): ①R18改mesh(鳍膜5行+u编码)未bump版本→老v303 cache
-// 永远被加载→新mesh从未生效; ②cache不存variantOffsets→loadCache后为空→
-// setMeshData退均匀步长(总/10)而鱼/鸟/雹/昆虫各变体tri数不同(R10f起允许)→
-// fsv1-9寻址错位29-167顶点(cache实测边界[0,2688,5376,8064,10752,13752,
-// 16434,19116,21804,24492] vs 均匀2717)→渲染混入相邻变体三角形=碎片满天飞
-// ("渲染狗屎和身体脱节"真根因)。v304: 每mesh尾部加variantOffsets存取。
-static const uint32_t MESH_CACHE_VERSION = 314; // #2024 身体v=绕轴角整圈且背中线居中fract(0.5-atan2(nx,ny)/2π)×0.875(接缝在腹缝,贴图中线=背中线)
+// 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
+// 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
+// 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
+static const uint32_t MESH_CACHE_VERSION = 314; // 身体v=绕轴角整圈且背中线居中fract(0.5-atan2(nx,ny)/2π)×0.875(接缝在腹缝,贴图中线=背中线)
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -1702,7 +1685,7 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
         fwrite(&m.textureIndex, 4, 1, fp);
         if (vc > 0) fwrite(m.vertices.data(), sizeof(MeshVertex), vc, fp);
         if (ic > 0) fwrite(m.indices.data(), sizeof(uint32_t), ic, fp);
-        // #1762: variantOffsets入cache — 不存则加载后空→均匀步长错位(见上)
+        // variantOffsets入cache — 不存则加载后空→均匀步长错位(见上)
         int nvo = (int)m.variantOffsets.size();
         fwrite(&nvo, 4, 1, fp);
         if (nvo > 0) fwrite(m.variantOffsets.data(), 4, (size_t)nvo, fp);
@@ -1720,9 +1703,8 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
     if (fread(&version,4,1,fp)!=1 || version!=MESH_CACHE_VERSION) { fclose(fp); return false; }
     int mc=0;
     if (fread(&mc,4,1,fp)!=1) { fclose(fp); return false; }
-    // #8700: mesh数=写入时的库容量(旧cache=17, 新cache=kMaxParticleTypes=64;
-    // 动态类型mesh在17+)。范围校验替代旧 mc!=17 硬校验(64条cache会被拒=动态
-    // mesh每次启动失效)。加载后统一扩至当前容量。
+    // mesh数=写入时的库容量(允许1..kMaxParticleTypes; 动态类型mesh在17+)。
+    // 加载后统一扩至当前容量。
     if (mc < 1 || mc > kMaxParticleTypes) { fclose(fp); return false; }
     // v3: 内�?哈希占位 (不再校验 ini 哈希)
     uint64_t placeholderHash=0;
@@ -1740,7 +1722,7 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
             meshes[i].indices.resize(ic);
             if (fread(meshes[i].indices.data(), sizeof(uint32_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
         }
-        // #1762: 读回variantOffsets (v304格式; 非均匀变体mesh缺它=均匀步长错位)
+        // 读回variantOffsets (非均匀变体mesh缺它=均匀步长错位)
         int nvo = 0;
         if (fread(&nvo, 4, 1, fp) != 1 || nvo < 0 || nvo > 64) { fclose(fp); return false; }
         if (nvo > 0) {
@@ -1749,7 +1731,7 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
         }
     }
     fclose(fp);
-    // #8700: 旧条数(17)cache加载后扩至当前容量(动态类型mesh槽位可用)
+    // cache条数不足当前容量时扩容(动态类型mesh槽位可用)
     if ((int)meshes.size() < kMaxParticleTypes)
         meshes.resize(kMaxParticleTypes);
     // 计算insectVertsPerVariant
@@ -1781,9 +1763,8 @@ bool ParticleMeshLibrary::init() {
 }
 
 bool ParticleMeshLibrary::initFromScratch() {
-    // #8700: 容量=kMaxParticleTypes(64) — 动态注册类型(register_type id≥Count)
-    // 的 set_mesh/set_mesh_fbx 需要自有mesh槽位(旧17项上限使 mutableMesh(17)
-    // 返回nullptr → commitFbxVariants静默失败 = 动态类型mesh不显示根因)
+    // 容量=kMaxParticleTypes(64) — 动态注册类型(register_type id≥Count)
+    // 的 set_mesh/set_mesh_fbx 需要自有mesh槽位
     meshes.resize(kMaxParticleTypes);
     // �?�?�? 实体 mesh; 天气/体积: 仅体�?��围盒代理 (raymarch, 非实�?
     meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);
@@ -1812,7 +1793,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     ParticleMesh volBox = generateVolumeBoxMesh();
     ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6);
-    // Snow(6)→鱼群(#1699→#1784重构): 基础mesh=头文件内嵌数据(fish_mesh_data.h,
+    // Snow(6)→鱼群: 基础mesh=头文件内嵌数据(fish_mesh_data.h,
     // 原小鱼群FBX素材转换导出), 10物种=单一mesh chunk + VS per-物种scale表
     // kFishScale(x/y/z)缩放/拉长/加宽/压扁(vs_particle_mesh与fullLenF/rootZTab
     // 严格同源)。variantOffsets={0,total}单变体表 → VS fvidx=0直寻(不再十变体合并)。
@@ -1828,7 +1809,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     // Rain(7): 体积盒保留占�? 雨丝+配�?水花/水波走全�?FS
     meshes[7]  = volBoxHi;
-    // Hail(8)→雪雹 (#1699任务�?): 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓�?
+    // Hail(8)→雪雹: 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓扑)
     {
         ParticleMesh& bolt = meshes[8];
         int boltTrisPer = 0;
@@ -1852,7 +1833,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     meshes[10] = volBoxHi; // Fire
     meshes[11] = volBox; // Steam/fog/cloud volume
     meshes[12] = volBox; // Smoke volume
-    // Splash(14)/Ripple(15): 已删除独立体�? 全图水波�?jquery.ripples 高度�?
+    // Splash(14)/Ripple(15): 无独立实体mesh; 全图水波走 jquery.ripples 高度场
     // Insect(16): 10种昆�?��立mesh合并为一个slot
     // 每�?variant顶点数相�?统一分�?), VS�?��variant偏移选择
     {
@@ -1879,7 +1860,7 @@ bool initParticleMeshes() {
     return g_particleMeshes->init();
 }
 
-// #1873: 恢复指定type的内置程序mesh — 与 initFromScratch 同源逐type重建
+// 恢复指定type的内置程序mesh — 与 initFromScratch 同源逐type重建
 // (撤销 Lua set_mesh 的整type替换; restore_mesh rpc op 后端)。volBox 系每帧
 // 重新生成一次成本可忽略(仅restore时调用)。
 bool ParticleMeshLibrary::restoreBuiltin(int type) {
@@ -1963,14 +1944,14 @@ bool saveParticleMeshCache(const char* path) {
 }
 
 // ============================================================================
-// #1873(风主): fbx 来源变体构建 — mesh库原生支持外部fbx模型(声明见头文件)
+// fbx 来源变体构建 — mesh库原生支持外部fbx模型(声明见头文件)
 // ============================================================================
 bool buildFbxVariants(const fbx::FbxSceneData& scene,
                       const FbxMeshBuildParams& p,
                       const std::vector<FbxMeshVarSpec>& specs,
                       std::vector<FbxMeshVarResult>& out) {
     out.clear();
-    // #1873R3: 变体数上限=kMaxVariantsPerType(256, 数据驱动 — 动态类型
+    // 变体数上限=kMaxVariantsPerType(256, 数据驱动 — 动态类型
     // register_type容量内的多变体集合; rpc层已按registry容量预校验)
     if (specs.empty() || specs.size() > (size_t)kMaxVariantsPerType) return false;
     // 绕Y轴 yawQ×90°: q=-1 → (x,y,z)→(-z,y,x) (det=+1, 法线同变换)
@@ -1986,7 +1967,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
         out.push_back({});
         FbxMeshVarResult& vo = out.back();
         vo.variant = spec.variant;
-        vo.uvRaw = p.uvRaw;   // #1873: 来源原生UV(渲染端跳过内置分区路径)
+        vo.uvRaw = p.uvRaw;   // 来源原生UV(渲染端跳过内置分区路径)
         if (spec.variant < 0 || spec.variant >= kMaxVariantsPerType) return false;
         // 占位变体: 3顶点微三角(渲染路径不采样的群槽占位)
         if (spec.placeholder) {
@@ -2005,7 +1986,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
         }
         // 定位部件集: 按材质贴图名聚合 或 指定单部件
         std::vector<const fbx::FbxMesh*> parts;
-        // #1873: uvTile解码需该变体贴图原生尺寸(瓦片/tex比值逐贴图不同)
+        // uvTile解码需该变体贴图原生尺寸(瓦片/tex比值逐贴图不同)
         int texW = 0, texH = 0;
         if (!spec.texture.empty()) {
             for (const auto& m : scene.meshes) {
@@ -2098,7 +2079,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                      src.p[i*3+2] - cz, ox, oy, oz);
                 ox *= s; oy *= s; oz *= s;
                 rotP(src.n[i*3], src.n[i*3+1], src.n[i*3+2], nx, ny, nz);
-                // #1873(#8767): flipY背腹翻转 — 背部对齐引擎+Y约定(camPitch
+                // flipY背腹翻转 — 背部对齐引擎+Y约定(camPitch
                 // 俯仰/顶光语义正确化), 法线ny同步翻转, UV不随动
                 if (p.flipY) {
                     oy = -oy;
@@ -2113,7 +2094,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                 float uu = src.uv[i*2], vv = src.uv[i*2+1];
                 if (!p.uvRaw) {
                     // 非uvRaw(内置鱼群皮肤图等"v=0=图顶"瓦片约定素材):
-                    // 显式uvTile声明(#8752)按 fract(uv×tile/tex) 解码;
+                    // 显式uvTile声明按 fract(uv×tile/tex) 解码;
                     // 否则uvWrap按整图fract。
                     float tileW = (float)p.uvTile[0];
                     float tileH = (float)p.uvTile[1];
@@ -2126,7 +2107,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                     }
                     uu += p.uvBodyU;
                 }
-                // uvRaw(#1873): UV完全原样保留(fbx原始tile域值, 如v∈[1,1.5])。
+                // uvRaw: UV完全原样保留(fbx原始tile域值, 如v∈[1,1.5])。
                 // 唯一事实源=fbx数据; 采样语义由各渲染端按自己的贴图上传方式
                 // 适配: gpuscene链(翻转上传+REPEAT wrap)天然逐像素对齐查看器;
                 // atlas槽FS注入(row0=图顶直传)用 row=(1-fract(v))×H 同公式。
@@ -2143,7 +2124,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                 vo.verts.push_back(mv);
             }
             partBb[pi] = {pmn[0], pmn[1], pmn[2], pmx[0], pmx[1], pmx[2]};
-            // #1873: 部件分段清单(名+顶点区间+归一化域bounds) — 供注入端
+            // 部件分段清单(名+顶点区间+归一化域bounds) — 供注入端
             // 按部件名(眼/鳃/背鳍/胸鳍/尾鳍)定位自绘动画域, 而非bounds启发式。
             {
                 FbxMeshVarResult::PartSpan ps;
@@ -2214,7 +2195,7 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
     ParticleMesh* dst = g_particleMeshes ? g_particleMeshes->mutableMesh(type)
                                          : nullptr;
     if (!dst || builds.empty()) {
-        // #8700: 静默失败=悬案(登记ok但渲染无物) — 明确落日志
+        // 失败必须落日志(静默失败会导致登记ok但渲染无物, 难以排查)
         dbgPrint("[pmesh] commitFbxVariants type=%d FAIL: %s\n", type,
                  !g_particleMeshes ? "mesh library not ready"
                                    : "type out of mesh capacity or empty builds");
@@ -2223,7 +2204,7 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
     dst->vertices.clear();
     dst->indices.clear();
     dst->variantOffsets.clear();
-    // #1873: 全变体同源 → uvRaw 由首个变体决定(上传端写meshInfo.w,
+    // 全变体同源 → uvRaw 由首个变体决定(上传端写meshInfo.w,
     // VS/FS据此跳过内置UV分区动画/皮肤路径)
     dst->uvRaw = builds.front().uvRaw;
     int off = 0;

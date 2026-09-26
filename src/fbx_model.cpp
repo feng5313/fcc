@@ -1,5 +1,5 @@
 // ============================================================================
-// fbx_model.cpp — FBX 场景加载/转换/烘焙 + 运行期姿态评估（#1773）
+// fbx_model.cpp — FBX 场景加载/转换/烘焙 + 运行期姿态评估
 //
 // 流程: ufbx_load_file(右手Y-up统一) → 节点表(mesh∪骨骼∪祖先, 拓扑序)
 //   → 网格三角化(per-index SoA) + 蒙皮权重(≤4/顶点) + 材质/贴图(stb解码+mip)
@@ -67,7 +67,7 @@ static fbxm::Mat4 toMat4(const ufbx_matrix& m) {
 
 // ----------------------------------------------------------------------------
 // 贴图解码（内嵌 blob 或外部文件）+ mip 金字塔
-// #1951: 导出为共享算子(fbx/gltf 加载器公用, 声明见 fbx_model.h)
+// 导出为共享算子(fbx/gltf 加载器公用, 声明见 fbx_model.h)
 // ----------------------------------------------------------------------------
 bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& out) {
     int w = 0, h = 0, comp = 0;
@@ -111,16 +111,14 @@ bool decodeTexturePixels(const unsigned char* data, int len, FbxTexture& out) {
     return true;
 }
 
-// #1873(fish.fbx 蓝黑斑根治): UV 可达性背景填充 — 抠图素材皮肤区四周是
-// 各色 chroma 背景(蓝/绿/青/黑并存), mip 2x2 平均 + 双线性会把背景色混进
-// 皮肤带边缘(鱼越小 footprint 越大越花)。颜色枚举判定(chroma蓝)有漏网,
-// 本方案改为几何判定: 光栅化全部 mesh 的 UV 三角形 → 被引用像素=皮肤区,
-// 未被引用像素=背景 → 用 4 向最近引用像素的距离反比加权色填充。填充后
-// mip 链在引用区边界两侧颜色连续 → 一切背景污染物理消失。
+// UV 可达性背景填充 — 抠图素材皮肤区四周是各色 chroma 背景, mip 平均与
+// 双线性采样会把背景色混进皮肤区边缘。按几何判定: 光栅化全部 mesh 的 UV
+// 三角形 → 被引用像素=皮肤区, 未被引用像素=背景 → 用 4 向最近引用像素的
+// 距离反比加权色填充。填充后 mip 链在引用区边界两侧颜色连续, 背景色不再混入。
 
-void buildMips(FbxTexture& tex);  // #1951: 前向声明(下方共享定义, 见 fbx_model.h)
+void buildMips(FbxTexture& tex);  // 前向声明(下方共享定义, 见 fbx_model.h)
 
-// #1951: alpha 语义复扫 — 共享算子(声明见 fbx_model.h), fbx/gltf 加载器公用。
+// alpha 语义复扫 — 共享算子(声明见 fbx_model.h), fbx/gltf 加载器公用。
 // 忠实按贴图数据渲染: 解码自带 alpha 通道(PNG/TGA/32bpp BMP/DDS 等)决定
 // 半透明。存在 alpha<250 像素=true → 光栅化半透明批次参与深度排序。
 // 色度键适配(applyTextureKeys)产生新 alpha 后亦复扫。
@@ -137,7 +135,7 @@ void rescanAlphaSemantics(FbxTexture& tex) {
 }
 
 // ----------------------------------------------------------------------------
-// #1873(风主): 通用色度键素材适配 — 标准 chroma key 滤镜语义(同 ffmpeg
+// 通用色度键素材适配 — 标准 chroma key 滤镜语义(同 ffmpeg
 // chromakey): 像素与各 key 色的颜色距离(各分量最大差, 0..1)决定 alpha:
 //   d >= tol            → alpha=255 (保留)
 //   d <= tol-soft       → alpha=0 (全透)
@@ -148,7 +146,7 @@ void rescanAlphaSemantics(FbxTexture& tex) {
 // 游戏贴图标准工序(压缩前 dilate), 消除 mip/双线性把幕布垃圾色拉入边缘。
 // ----------------------------------------------------------------------------
 // ----------------------------------------------------------------------------
-// #1873: 像素级通用算子(applyTextureKeys 的独立形态, 声明见 fbx_model.h)
+// 像素级通用算子(applyTextureKeys 的独立形态, 声明见 fbx_model.h)
 // ----------------------------------------------------------------------------
 void chromaKeyPixels(std::vector<uint32_t>& px, int w, int h, const FbxChromaKey* keys, int nkeys) {
     if (w <= 0 || h <= 0 || nkeys <= 0 || px.empty()) return;
@@ -249,12 +247,12 @@ bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p) {
     return true;
 }
 
-// #1951: mip 金字塔构建 — 共享算子(声明见 fbx_model.h)
+// mip 金字塔构建 — 共享算子(声明见 fbx_model.h)
 void buildMips(FbxTexture& tex) {
     int w = tex.w, h = tex.h;
     tex.mipOffsets.clear();
     tex.mipOffsets.push_back(0);
-    size_t srcBase = 0;  // #1873(风主): 源级基址 — rgba是全链拼接存储!
+    size_t srcBase = 0;  // 源级基址 — rgba 是全链拼接存储!
     while (w > 1 || h > 1) {
         int nw = std::max(1, w / 2), nh = std::max(1, h / 2);
         size_t base = tex.rgba.size();
@@ -264,10 +262,9 @@ void buildMips(FbxTexture& tex) {
             for (int x = 0; x < nw; ++x) {
                 int x0 = x * 2, y0 = y * 2;
                 int x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
-                // #1873(风主): 必须从"上一级的srcBase"读! 旧代码裸读 rgba[y0*w+x0]
-                // → mip1碰巧正确(源=mip0), mip≥2 把 mip0 左上角区域当上一级采样
-                // → mip链内容错位 → 渲染随 footprint 切到 mip≥2 时出现色块/横纹
-                // (斑纹随旋转/距离变化、贴图内容互相污染的根因)
+                // 必须从上一级的 srcBase 读: rgba 是全链拼接存储,
+                // 裸读 rgba[y0*w+x0] 会把 mip0 左上角当上一级采样,
+                // mip≥2 内容错位 → 渲染出现色块/横纹。
                 const uint32_t* p00 = &tex.rgba[srcBase + (size_t)y0 * w + x0];
                 const uint32_t* p01 = &tex.rgba[srcBase + (size_t)y0 * w + x1];
                 const uint32_t* p10 = &tex.rgba[srcBase + (size_t)y1 * w + x0];
@@ -304,7 +301,7 @@ void buildMips(FbxTexture& tex) {
 static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxDir, FbxTexture& out,
                                 const std::vector<std::string>* texSearchDirs = nullptr) {
     if (!tex) return false;
-    // #1873: 解码来源短文件名（路径末段, 兼容 / 和 \）
+    // 解码来源短文件名（路径末段, 兼容 / 和 \）
     auto shortName = [](const std::string& p) -> std::string {
         size_t s = p.find_last_of("/\\");
         return s == std::string::npos ? p : p.substr(s + 1);
@@ -344,9 +341,9 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
                     tex->relative_filename.length);
     std::string abs(tex->absolute_filename.data ? tex->absolute_filename.data : "",
                     tex->absolute_filename.length);
-    // #1873(风主"搜索贴图不要依赖指定的扩展名"): 目录枚举按文件名主干匹配 —
-    // 贴图容器格式任意(bmp/png/tga/jpg/...), fbx内记录的扩展名只是历史值;
-    // stem相同即命中(枚举目录内全部文件, 与实际存在的格式解耦)。
+    // 目录枚举按文件名主干匹配 — 贴图容器格式任意(bmp/png/tga/jpg/...),
+    // fbx 内记录的扩展名不可靠; stem 相同即命中(枚举目录内全部文件,
+    // 与实际存在的格式解耦)。
     auto stemOf = [](const std::string& p) -> std::string {
         size_t s = p.find_last_of("/\\");
         size_t d = p.find_last_of('.');
@@ -356,7 +353,7 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
                             (s == std::string::npos ? 0 : s + 1));
     };
 #ifdef _WIN32
-    // #1977: 目录在磁盘不存在(res目录打包成res.fpk)时回退枚举fpk包内条目
+    // 目录在磁盘不存在(res目录打包成res.fpk)时回退枚举fpk包内条目
     // — tryFile 自带 vfsRead, stem 匹配语义与磁盘分支一致; 磁盘目录存在但
     // 未命中同 stem 文件时同样补试包内(磁盘优先, 包为补充源)。
     auto tryStemInPack = [&](const std::string& dir,
@@ -399,8 +396,8 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
     if (tryFile(fn)) return true;
     if (tryStemInDir(fbxDir, stemOf(fn))) return true;
     if (tryFile(fbxDir + "/" + rel)) return true;
-    // #1873: 模型目录的兄弟目录(fbxDir/../) — 贴图常与模型目录平级
-    // (实测fish.fbx: 模型在 res/models/, 贴图在 res/textures/)
+    // 模型目录的兄弟目录(fbxDir/../) — 贴图常与模型目录平级
+    // (标准布局: 模型 res/models/, 贴图 res/textures/)
     {
         std::string slash = fbxDir.find_last_of("/\\") == std::string::npos
                                 ? std::string()
@@ -409,7 +406,7 @@ static bool loadTextureFromUfbx(const ufbx_texture* tex, const std::string& fbxD
         if (!slash.empty() && tryStemInDir(slash + "/textures", stemOf(rel))) return true;
     }
     if (tryFile(abs)) return true;
-    // #1873: 额外搜索目录逐个尝试 (dir/filename 与 dir/rel尾段主干)
+    // 额外搜索目录逐个尝试 (dir/filename 与 dir/rel尾段主干)
     if (texSearchDirs) {
         std::string relTail = shortName(rel);
         std::string relStem = stemOf(relTail);
@@ -455,16 +452,13 @@ static void convertMaterial(const ufbx_material* mat, FbxMaterial& out, int texI
             opacity = fbxm::clampf((float)mat->pbr.opacity.value_real, 0.0f, 1.0f);
         } else if (mat->fbx.transparency_factor.has_value) {
             float f = (float)mat->fbx.transparency_factor.value_real;
-            // #1813: FBX 导出器 TransparencyFactor 约定分裂（Unity 导入器为此设
-            // "Invert Transparency Factor" 选项）— 3ds Max/Blender/多数游戏素材
-            // 写 1.0 表示"完全不透明"(含义反转), 真实半透明材质写 0~1 中间值。
-            // 旧实现直接 1-f → factor=1 时 opacity=0 → 整模型每像素被 alpha
-            // 剔除 → "打开 fbx 无画面"（Clownfish.fbx 实测 0 像素渲染）。
+            // FBX 导出器 TransparencyFactor 约定分裂: 多数导出器写 1.0 表示
+            // "完全不透明"(含义反转), 真实半透明材质写 0~1 中间值 →
+            // factor>=0.999 视为不透明, 其余取 1-f。
             opacity = (f >= 0.999f) ? 1.0f : fbxm::clampf(1.0f - f, 0.0f, 1.0f);
         }
     }
-    // #1873 诊断开关: FCC_OPAQUE=1 → 强制全材质不透明 (定位"黑斑=半透明
-    // 部件与黑背景混合"假设)
+    // 诊断开关: FCC_OPAQUE=1 → 强制全材质不透明
     static const int s_forceOpaque = [] {
         const char* e = std::getenv("FCC_OPAQUE");
         return e && e[0] == '1';
@@ -539,7 +533,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                   int uvSet) {
     out = FbxSceneData{};
     out.sourcePath = pathUtf8;
-    // #1951: glb/glTF → fastgltf 加载器(产出同结构, 下游管线零改动)
+    // glb/glTF → fastgltf 加载器(产出同结构, 下游管线零改动)
     if (isGltfPath(pathUtf8)) return loadGltfScene(pathUtf8, out, abortFlag, texSearchDirs, uvSet);
     std::string fbxDir = pathUtf8;
     {
@@ -547,9 +541,9 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         fbxDir = slash == std::string::npos ? "." : fbxDir.substr(0, slash);
     }
 
-    // #1873: 内置默认贴图搜索目录 (风主钦定) — fbx内引用常是原作者工程路径,
-    // 实际贴图随程序分发: ① exe目录res\textures ② fbx目录textures ③ fbx父目录
-    // textures。覆盖"模型 res/models/ + 贴图 res/textures/"标准布局。
+    // 内置默认贴图搜索目录 — fbx 内引用常是原作者工程路径, 实际贴图随程序
+    // 分发: ① exe目录res\textures ② fbx目录textures ③ fbx父目录textures。
+    // 覆盖"模型 res/models/ + 贴图 res/textures/"标准布局。
     // 调用方 texSearchDirs 显式目录优先于默认列表。
     std::vector<std::string> defaultTexDirs;
     {
@@ -691,10 +685,9 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
     size_t totalTris = 0;
     fbxm::Bounds bounds;
     const bool hasAnyAnim = scene->anim_stacks.count > 0;
-    // #1813: bind 蒙皮矩阵表（bindNodeWorld × geometryToBone）— 供蒙皮网格计算
-    // bind 世界包围盒。旧实现用 mesh-local 顶点 × geometry_to_world，对真蒙皮
-    // 网格空间完全错误（barbarian 实测半径 12.5 vs 蒙皮后真实 3.8 → 相机被推远
-    // 3 倍, 模型缩成一点 = 用户看到的"打开 fbx 无画面"）。
+    // bind 蒙皮矩阵表（bindNodeWorld × geometryToBone）— 供蒙皮网格计算
+    // bind 世界包围盒; 蒙皮网格顶点必须按蒙皮矩阵加权混合后求包围,
+    // 不能直接用 mesh-local 顶点 × geometry_to_world（空间错误）。
     std::vector<fbxm::Mat4> bindVertXf;
     if (hasAnyAnim) {
         std::vector<fbxm::Mat4> bindWorlds(out.nodes.size());
@@ -759,7 +752,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         int numSlots = (int)std::max(m->materials.count, mnode->materials.count);
         if (numSlots <= 0) numSlots = 1;
         std::vector<int> slotMeshIdx(numSlots, -1);
-        // #1873(风主): UV 集选择 — 通用能力(同 3DMax UV channel), 按调用方声明
+        // UV 集选择 — 通用能力(同 3DMax UV channel), 按调用方声明
         // 的索引选择(loadFbxScene 的 uvSet 参数; -1=默认第0套)。无任何内容启发式:
         // 素材哪套 UV 正确属于素材语义, 由 lua 脚本按素材声明。
         std::vector<const ufbx_vertex_vec2*> slotUv(numSlots, nullptr);
@@ -796,10 +789,10 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
             FbxMaterial fmat;
             convertMaterial(umat, fmat, internTexture(utex));
             fm.material = (int)out.materials.size();
-            // #1813: 运行期矩阵补全段 — 仅动画场景需要（静态场景顶点已烘焙世界
+            // 运行期矩阵补全段 — 仅动画场景需要（静态场景顶点已烘焙世界
             // 空间, geometryToWorld 恒 identity 保证 skinMesh 不重复变换）
             if (hasAnyAnim) fm.geometryToWorld = xfToWorld;
-            // #1813: 材质贴图 UV 变换（ufbx uv_to_texture, 官方 ufbx_transform_position
+            // 材质贴图 UV 变换（ufbx uv_to_texture, 官方 ufbx_transform_position
             // 展开 2x3 仿射 — 不依赖 ufbx_matrix 内存布局细节）
             if (utex && utex->has_uv_transform) {
                 const ufbx_matrix& mt2 = utex->uv_to_texture;
@@ -830,7 +823,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
             if (uvAttrib && uvAttrib->exists) {
                 const ufbx_vec2& uv = uvAttrib->values.data[uvAttrib->indices.data[index]];
                 t = {(float)uv.x, (float)uv.y};
-                if (fm.hasUvXf) {  // #1813: 材质贴图 UV 变换（FBX UV 空间 2x3 仿射）
+                if (fm.hasUvXf) {  // 材质贴图 UV 变换（FBX UV 空间 2x3 仿射）
                     const float* xf = fm.uvXf;
                     t = {xf[0] * t.x + xf[1] * t.y + xf[2], xf[3] * t.x + xf[4] * t.y + xf[5]};
                 }
@@ -906,7 +899,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                 ++totalTris;
             }
         }
-        // bind 世界包围（#1813 重写: 蒙皮网格必须用 bind 蒙皮矩阵加权混合;
+        // bind 世界包围（蒙皮网格必须用 bind 蒙皮矩阵加权混合;
         // 节点驱动/静态网格沿用 raw×geometry_to_world — 该空间对其正确）
         {
             fbxm::Bounds mb;
@@ -954,7 +947,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
         }
     }
 
-    // #1873(风主指正): 通用语义 = 忠实按贴图数据渲染。解码自带 alpha 通道的
+    // 通用语义 = 忠实按贴图数据渲染。解码自带 alpha 通道的
     // 贴图(PNG/TGA/32bpp等)在此扫描 hasAlpha → 半透明批次正确排序; 无 alpha
     // 贴图原样不透明。色度键等"无alpha但语义透明"素材的适配不在 load 默认
     // 路径 — 由 applyTextureKeys 按素材声明显式执行(lua/查看器)。
@@ -969,7 +962,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
     }
     out.boundsCenter = bounds.valid() ? bounds.center() : fbxm::Vec3{0, 0, 0};
     out.boundsRadius = std::max(0.001f, bounds.radius());
-    if (bounds.valid()) {  // #1813: AABB 供播放器宽高双拟合取景
+    if (bounds.valid()) {  // AABB 供播放器宽高双拟合取景
         out.boundsMin = bounds.mn;
         out.boundsMax = bounds.mx;
     }
@@ -1085,9 +1078,9 @@ void skinMesh(const FbxMesh& m, const std::vector<fbxm::Mat4>& vertXf, std::vect
     } else {
         const fbxm::Mat4& base =
             (m.node >= 0 && m.node < (int)vertXf.size()) ? vertXf[m.node] : fbxm::mat4Identity();
-        // #1813: 补全 geometry→node 段（节点驱动网格: world(t)×inv(bindNodeWorld)
-        // 只到节点空间; ×bind 时 geometryToWorld 才是完整 geometry→world(t)）。
-        // 静态场景 geometryToWorld=identity → 与旧行为一致。
+        // 补全 geometry→node 段（节点驱动网格: world(t)×inv(bindNodeWorld)
+        // 只到节点空间; ×geometryToWorld 才是完整 geometry→world(t);
+        // 静态场景 geometryToWorld=identity）。
         const fbxm::Mat4 xf = fbxm::mat4Mul(base, m.geometryToWorld);
         const float* M = xf.m;
         for (size_t i = 0; i < n; ++i) {

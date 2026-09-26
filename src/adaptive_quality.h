@@ -1,9 +1,9 @@
 #pragma once
 // ============================================================================
-// adaptive_quality.h — #7817 弱GPU自适应画质
+// adaptive_quality.h — 弱GPU自适应画质
 //
 // 有GPU但性能弱时, 根据帧率自动实时降级特效, 把帧率调回60+fps。
-// 降级优先级(风主指定):
+// 降级优先级:
 //   1. 去除阴影
 //   2. 减少粒子数量(最低3)
 //   3. 降低水波分辨率(最低256)
@@ -22,7 +22,7 @@
 
 namespace aq {
 
-/// #7822: 特效级别模式（信息栏切换开关）
+/// 特效级别模式（信息栏切换开关）
 /// 0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
 enum class Mode { None = 0, Low = 1, Mid = 2, High = 3, Auto = 4 };
 
@@ -46,7 +46,7 @@ int rippleResCap();
 using MeshDivHook = void (*)(int div);
 void setMeshDivHook(MeshDivHook hook);
 
-/// #7822: 待重建的柔体渲染网格密度(0=无pending)。
+/// 待重建的柔体渲染网格密度(0=无pending)。
 /// setMode 早于渲染后端初始化时 meshHook 无效 → 记 pending,
 /// main 循环发现 g_mesh 密度≠pending 时重建并清零。
 int pendingSbMeshDiv();
@@ -55,7 +55,7 @@ void clearPendingSbMeshDiv();
 /// 帧率恢复/禁用时是否需要强制物理 rebuild(供外部诊断, 调试用)
 bool active();
 
-/// #7822: 特效级别切换（信息栏开关）。立即生效, 非自动模式下冻结 tick 决策。
+/// 特效级别切换（信息栏开关）。立即生效, 非自动模式下冻结 tick 决策。
 void setMode(int mode);
 int mode();
 
@@ -66,7 +66,7 @@ int currentLevel();
 /// 特效全禁(模式=无)。粒子渲染/水波/布料柔体/阴影 各处查询旁路。
 bool effectsDisabled();
 
-/// #1687: 特效全禁时 MSAA 旁路(与阴影/网格旁路同理: 无特效的平面图片
+/// 特效全禁时 MSAA 旁路(与阴影/网格旁路同理: 无特效的平面图片
 /// 不需要抗锯齿, 而 4K 下 MSAA4x ResolveSubresource 是显著 GPU 开销)。
 /// dx11_context 渲染目标选择/resolve 处查询。
 bool msaaOff();
@@ -74,12 +74,12 @@ bool msaaOff();
 /// 自动模式下当前帧率评估(ms, EMA)。0=无数据。
 float emaFrameMs();
 
-/// #1718: 无GPU(快速渲染模式)下特效被更底层旁路 — 比用户所选级别更优先。
+/// 无GPU(快速渲染模式)下特效被更底层旁路 — 比用户所选级别更优先。
 /// 信息栏按实际状态显示"特效:无"并禁止级别切换(hover/点击提示)。
 /// GL 构建恒 false(无快速渲染模式概念)。
 bool fastRenderBypass();
 
-/// #1687: 自适应画质诊断快照（性能面板用）。
+/// 自适应画质诊断快照（性能面板用）。
 struct DiagState {
     int level = 0;          // 当前档位 0..12
     bool degradeFuse = false; // 降级熔断(瓶颈在降级链外)

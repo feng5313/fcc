@@ -64,7 +64,7 @@ bool decodeMp3ToPcm(const unsigned char* mp3, size_t mp3Size, WavBuf& out) {
     char tempPath[MAX_PATH] = {};
     if (GetTempPathA(MAX_PATH, tempDir) == 0) return false;
     if (GetTempFileNameA(tempDir, "fwm", 0, tempPath) == 0) return false;
-    // GetTempFileName 创建空文件; 改成 .mp3 扩展名便于 SourceReader
+    // GetTempFileName 生成的是无扩展名空文件; 追加 .mp3 供 SourceReader 容器探测
     std::string mp3Path = std::string(tempPath) + ".mp3";
     DeleteFileA(tempPath);
 

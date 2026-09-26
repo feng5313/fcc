@@ -71,7 +71,7 @@ struct InsectConfig {
     // --- 默认法线贴图 ---
     bool  normalMapEnabled = true;
 
-    // --- #1674: 飞行速度倍率 (1=该模型原生速度; 放末尾避免聚合初始化错位) ---
+    // --- 飞行速度倍率 (1=该模型原生速度; 放末尾避免聚合初始化错位) ---
     float flySpeed = 1.0f;
 };
 

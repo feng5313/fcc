@@ -34,7 +34,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                        void* userData = nullptr);
 
 // ============================================================================
-// #7314: 流式硬解器 — MFT解码器实例驻留, 逐帧feed/drain(渐进播放管线)
+// 流式硬解器 — MFT解码器实例驻留, 逐帧feed/drain(渐进播放管线)
 // (hwDecodeAv1Frames每调用一次都重init MFT~百ms, 28帧×init浪费秒级)
 // ============================================================================
 // 打开流: demux+init MFT+记录样本源(指向data, 调用方保证生命周期)
@@ -69,7 +69,7 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
                          std::string* err = nullptr);
 
 // ============================================================================
-// #1561: AV1 硬件编码 — OBU temporal unit 输出 (WebM 容器复用)
+// AV1 硬件编码 — OBU temporal unit 输出 (WebM 容器复用)
 // 输出逐帧 AV1 temporal unit + keyframe 标志(MFT样本 MFSampleExtension_CleanPoint)
 // 帧 i ↔ 输出[i] 一一对应; 返回false=硬编不可用(调用方回退软编)
 // gopFrames: >0=每gop帧强制keyframe(循环展开的周期seek点; 0=编码器默认)

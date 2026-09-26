@@ -1,5 +1,5 @@
 // ============================================================================
-// particle_registry.cpp — #1815 粒子动态变体注册表实现
+// particle_registry.cpp — 粒子动态变体注册表实现
 //
 // 第一部分: 元信息注册 + i18n + 参数存储 + rpcParticle(info/register_variant/
 //           set_params/get_params 查询);
@@ -11,11 +11,11 @@
 #include "particle_registry.h"
 
 #include <nlohmann/json.hpp>
-#include <algorithm>  // #1964: set_mouse_debug clamp/max
-#include <atomic>    // #2012: 变体补复活去抖原子标志
-#include <chrono>    // #2012: 去抖时间戳
+#include <algorithm>  // set_mouse_debug clamp/max
+#include <atomic>    // 变体补复活去抖原子标志
+#include <chrono>    // 去抖时间戳
 #include <cstring>
-#include <cmath>   // #8865: 风场默认合成 sinf/cosf
+#include <cmath>   // 风场默认合成 sinf/cosf
 #include <cstdio>
 #include <future>
 #include <map>
@@ -29,9 +29,9 @@
 #include "particle_system.h"
 #include "particle_ui.h"       // particleRunOnOwner (#1778-R6 owner线程路由)
 #include "insect_config.h"     // #1880(风主#8681): 昆虫RPC默认发光=ic.glow
-#include "../fbx_model.h"        // #1873: chromaKeyPixels/dilateTransparentPixels
-#include "../fbx_scene_cache.h"  // #1873: set_texture_fbx/set_mesh_fbx 场景缓存
-#include "../curve.h"            // #1873会话21: register_type按名复活 — 全局
+#include "../fbx_model.h"        // chromaKeyPixels/dilateTransparentPixels
+#include "../fbx_scene_cache.h"  // set_texture_fbx/set_mesh_fbx 场景缓存
+#include "../curve.h"            // register_type按名复活 — 全局
                                  // g_overlay/g_imgPartMtx限定名引用(按名槽位id
                                  // 校正+当前媒体restoreFromPersisted重建发射器)
 
@@ -61,7 +61,7 @@ static int typeTexBase(int type) {
 }
 
 // 公共版本(particle_system / main 等外部消费; uTexBase uniform 单源)
-// #1873R3: 动态类型(≥Count)查 registry 槽段(数据驱动); 内置走 switch
+// 动态类型(≥Count)查 registry 槽段(数据驱动); 内置走 switch
 int particleTypeTexBase(int type) {
     if (type >= (int)ParticleType::Count) {
         const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(type);
@@ -71,7 +71,7 @@ int particleTypeTexBase(int type) {
 }
 
 // ============================================================================
-// #1873R3: 动态类型注册(数据驱动, 零硬编码 — 风主#8699/#8700)
+// 动态类型注册(数据驱动, 零硬编码 — 风主#8699/#8700)
 // ============================================================================
 const TypeMeta* ParticleRegistry::getTypeMeta(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -108,7 +108,7 @@ std::vector<int> ParticleRegistry::dynamicTypes() const {
     return out;
 }
 
-// #1873: 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
+// 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
 void ParticleRegistry::setPanelParams(int type,
                                       const std::vector<TypePanelParam>& pp) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -216,7 +216,7 @@ int ParticleRegistry::defineVariant(
     const std::map<std::string, std::string>& translations) {
     if (cn.empty()) return -1;
     std::lock_guard<std::mutex> lk(mtx_);
-    // #1873R3: 动态类型(≥Count) — 槽段/容量来自 registerType 注册的 TypeMeta
+    // 动态类型(≥Count) — 槽段/容量来自 registerType 注册的 TypeMeta
     // (持锁内直接查 types_, 禁走会加锁的公共查询=递归死锁)
     bool isDyn = (type >= (int)ParticleType::Count);
     int base;
@@ -277,7 +277,7 @@ int ParticleRegistry::defineVariant(
 
 int ParticleRegistry::getVariantNames(int type,
                                       std::vector<std::string>& names) const {
-    // #1815: 非压缩语义 — names[variantIdx] 与变体位严格对齐:
+    // 非压缩语义 — names[variantIdx] 与变体位严格对齐:
     //   names[v]=""(空串)=该变体未注册(UI回退内置名表); 返回值=最高注册位+1
     // (旧压缩数组把注册项前移, 消费方按下标对位时错位 → 面板/rpc变体名乱序根因)
     names.clear();
@@ -367,7 +367,7 @@ bool ParticleRegistry::setEmitModeDefault(int type, int emitMode) {
     return true;
 }
 
-// #1873会话21(#8774): 类别默认最大粒子数(粒数滑条初值/rpcMakeEmitter同源)
+// 类别默认最大粒子数(粒数滑条初值/rpcMakeEmitter同源)
 bool ParticleRegistry::setCountDefault(int type, int count) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
@@ -377,7 +377,7 @@ bool ParticleRegistry::setCountDefault(int type, int count) {
     return true;
 }
 
-// #1873会话21(#8774): 类别默认光照角(度; 面板光照滑条初值/EmitterConfig同源)
+// 类别默认光照角(度; 面板光照滑条初值/EmitterConfig同源)
 bool ParticleRegistry::setLightDefaults(int type, float rollDeg, float pitchDeg) {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
@@ -400,7 +400,7 @@ bool ParticleRegistry::setDefDefaults(
     return true;
 }
 
-// #1964: 切出全屏(发射位置5→非5)参数声明表合并 — register_type
+// 切出全屏(发射位置5→非5)参数声明表合并 — register_type
 // fsExitDefaults={字段=值}(任意子集); 同名后写获胜; 空表=未声明
 bool ParticleRegistry::setFsExitDefaults(
     int type, const std::map<std::string, float>& kv) {
@@ -411,7 +411,7 @@ bool ParticleRegistry::setFsExitDefaults(
     return true;
 }
 
-// #1970: 切入全屏(发射位置非5→5)参数声明表合并 — register_type
+// 切入全屏(发射位置非5→5)参数声明表合并 — register_type
 // fsEnterDefaults={字段=值}(任意子集); 与setFsExitDefaults完全对称。
 bool ParticleRegistry::setFsEnterDefaults(
     int type, const std::map<std::string, float>& kv) {
@@ -467,7 +467,7 @@ bool ParticleRegistry::hasCustomVariants(int type) const {
 }
 
 // 变体域总数: 内置默认数 vs 注册变体数取大(cs_emit numVariants 扩域用)
-// #1873R3: 动态类型 = 注册变体数(register_type 容量内实际注册项)
+// 动态类型 = 注册变体数(register_type 容量内实际注册项)
 int ParticleRegistry::variantDomainCount(int type) const {
     int builtin = 1;
     switch (type) {
@@ -535,7 +535,7 @@ using nlohmann::json;
 using particles::particleRunOnOwner;      // #1778-R6 owner线程路由
 using particles::onParticleOwnerThread;
 using particles::particleRouteActive;
-using particles::ownerFirstFrameDone;     // #8884: 首帧就绪(快失败判据)
+using particles::ownerFirstFrameDone;     // 首帧就绪(快失败判据)
 
 // ---- #1815: base64 解码(set_pixels 像素传输; JSON 路径对二进制不安全) ----
 static bool b64Decode(const std::string& in, std::vector<uint8_t>& out) {
@@ -676,7 +676,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     using namespace particles;
     int type = args.value("type", 0);
     EmitterConfig cfg;
-    // #1873R3: 动态注册类型(registry id≥Count)合法 — 上限kMaxParticleTypes
+    // 动态注册类型(registry id≥Count)合法 — 上限kMaxParticleTypes
     cfg.type = (type >= 0 && type < kMaxParticleTypes) ? type
                                                        : (int)ParticleType::Leaf;
     TypeParams tp = getDefaultParams((ParticleType)cfg.type);
@@ -684,7 +684,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     cfg.vfxD = getDefaultVfxD((ParticleType)cfg.type);
     cfg.vfxE = getDefaultVfxE((ParticleType)cfg.type);
     cfg.vfxF = getDefaultVfxF((ParticleType)cfg.type);
-    // #1873R3: 动态类型默认参数=registry注册快照(defaultsFrom克隆)
+    // 动态类型默认参数=registry注册快照(defaultsFrom克隆)
     if (cfg.type >= (int)ParticleType::Count) {
         const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
         if (m) {
@@ -692,7 +692,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
             cfg.vfxA = m->defaults.vfx[0]; cfg.vfxB = m->defaults.vfx[1];
             cfg.vfxC = m->defaults.vfx[2]; cfg.vfxD = m->defaults.vfx[3];
             cfg.vfxE = m->defaults.vfx[4]; cfg.vfxF = m->defaults.vfx[5];
-            // #1873会话21(#8774): 类别声明默认光照角(与面板applyTypeDefaults
+            // 类别声明默认光照角(与面板applyTypeDefaults
             // 同源; json显式lightDirRoll/Pitch在下方rdF覆盖获胜)
             if (m->lightRollDefault >= 0.0f)
                 cfg.lightDirRoll = m->lightRollDefault;
@@ -761,7 +761,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("sizeX", cfg.sizeX); rdF("sizeY", cfg.sizeY); rdF("sizeZ", cfg.sizeZ);
     rdF("emitRate", cfg.emitRate);
     rdI("maxParticles", cfg.maxParticles);
-    // #1873会话21(#8774): 类别默认最大粒子数 — 必须在硬编码默认800(L618)与
+    // 类别默认最大粒子数 — 必须在硬编码默认800(L618)与
     // json覆盖之后应用(此前放TypeMeta块被L618冲掉=实测max恒800);
     // json显式maxParticles仍获胜
     if (cfg.type >= (int)ParticleType::Count && !args.contains("maxParticles")) {
@@ -777,7 +777,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // 花瓣贴图域)+fvidx=clamp(71-32,0,15)=15未注册变体(内置默认参数) → 银白
     // 卷曲大片+注入(38-41条件)全失效且kill后30/s重发难排查。防御: 超域钳0,
     // 保留-1随机语义 — 调试API必须稳健, 拒绝制造悬案
-    // #1873R3: 上限=registry变体域容量(数据驱动; 动态类型register_type容量,
+    // 上限=registry变体域容量(数据驱动; 动态类型register_type容量,
     // 内置16) — 动态类型36+变体不再被旧15钳成随机(风主#8699/#8700禁数量限制)
     {
         int capTex = ParticleRegistry::instance().variantCapacityOf(cfg.type);
@@ -805,7 +805,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // 丢弃=API缺口) — 补齐(度0..360; 与面板光照滑条/emitters.update同语义)
     rdF("lightDirRoll", cfg.lightDirRoll);
     rdF("lightDirPitch", cfg.lightDirPitch);
-    rdF("envAmbientCoef", cfg.envAmbientCoef); // #1873: per-emitter 环境光系数(0~2, 默认1; 光照完备性)
+    rdF("envAmbientCoef", cfg.envAmbientCoef); // per-emitter 环境光系数(0~2, 默认1; 光照完备性)
     rdI("emitPositionMode", cfg.emitPositionMode);
     // #8774v3(#1873 API缺口补齐): 各向异性/法线贴图per-emitter字段 — 旧版
     // rpcMakeEmitter无此通道, lua扩展发射器(鱼缸36发射器)anisoParams恒0=
@@ -828,7 +828,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
 }
 
 
-// #1873: atlas槽rect变更后推送atlasUVs+页号到主+FS系统(set_pixels/set_texture_fbx
+// atlas槽rect变更后推送atlasUVs+页号到主+FS系统(set_pixels/set_texture_fbx
 // 共用) — 旧态: atlasUVs_仅在init时快照一次, 后续槽rect变更对渲染不可见。
 static void pushAtlasUVsToSystems() {
     using particles::g_particleSystem;
@@ -898,7 +898,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::string err;
         int type = reg.registerType(name, behavior, variants, defaultsFrom, err);
         if (type < 0) { out["ok"] = false; out["error"] = err; return true; }
-        // #1873: 英文名i18n(name_en缺省=同name) — 面板类别名按UI语言显示
+        // 英文名i18n(name_en缺省=同name) — 面板类别名按UI语言显示
         if (!name.empty()) {
             try {
                 auto& i18n = I18n::instance();
@@ -952,7 +952,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 out["emit_mode"] = em;
             }
         }
-        // #1873会话21(#8774): 可选 count/light_roll/light_pitch — 类别默认
+        // 可选 count/light_roll/light_pitch — 类别默认
         // 最大粒子数与光照角(面板滑条初值/rpcMakeEmitter/恢复默认三源同源;
         // 鱼缸: 随机模式60条 + 光照90/90)
         if (args.contains("count") && args["count"].is_number()) {
@@ -984,7 +984,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (!kv.empty() && reg.setDefDefaults(type, kv))
                 out["defaults"] = args["defaults"];
         }
-        // #1964: fsExitDefaults={字段=值} — 切出全屏(发射位置5→非5)时的
+        // fsExitDefaults={字段=值} — 切出全屏(发射位置5→非5)时的
         // 参数声明表(字段名与emitters.update的EmitterConfig命名同源)。
         // 空表/缺省=未声明。
         if (args.contains("fsExitDefaults") &&
@@ -1000,7 +1000,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 out["fsExitDefaultsCount"] = (int)kv.size();
             }
         }
-        // #1970: fsEnterDefaults={字段=值} — 切入全屏(发射位置非5→5)时的
+        // fsEnterDefaults={字段=值} — 切入全屏(发射位置非5→5)时的
         // 参数声明表(与fsExitDefaults#1964完全对称)。空表/缺省=未声明。
         if (args.contains("fsEnterDefaults") &&
             args["fsEnterDefaults"].is_object()) {
@@ -1185,7 +1185,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     }
     if (!strcmp(op, "info")) {
         json types = json::array();
-        // #1873: 含动态注册类型(17) — 遍历全部枚举类型
+        // 含动态注册类型(17) — 遍历全部枚举类型
         // #8700(风主"粒子类别全部动态"): 动态注册类型(registry.register_type)
         // 并入枚举 — 旧循环 t<Count 漏列动态类型(17+) → info查询永远看不到
         for (int t = 0; t < (int)ParticleType::Count; t++) {
@@ -1205,7 +1205,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 } else {
                     v["cn"] = nm;
                 }
-                // #1873: 变体10-15=动态域槽(variantAtlasSlot) — 顺带修
+                // 变体10-15=动态域槽(variantAtlasSlot) — 顺带修
                 // type6 v10-15 旧显示错槽(base+10..15 与其他类型内置槽冲突)
                 int slot = variantAtlasSlot(tbase, i);
                 v["slot"] = slot;
@@ -1228,7 +1228,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             entry["variants"] = std::move(arr);
             types.push_back(std::move(entry));
         }
-        // #8700: 动态注册类型(id≥Count) — registry元信息驱动, 零硬编码
+        // 动态注册类型(id≥Count) — registry元信息驱动, 零硬编码
         for (int t : reg.dynamicTypes()) {
             const TypeMeta* m = reg.getTypeMeta(t);
             if (!m) continue;
@@ -1276,7 +1276,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["types"] = std::move(types);
         // 发射器列表 + 全局统计(emitters_ 非线程安全 → owner线程同步读)
         if (g_particleSystem) {
-            ParticleSystem* fsSys = g_particleSystemFS;   // #1873: FS 全屏发射器并入枚举
+            ParticleSystem* fsSys = g_particleSystemFS;   // FS 全屏发射器并入枚举
             json ems = rpcOnOwnerSync<json>([fsSys] {
                 json arr = json::array();
                 auto dump = [&](ParticleSystem* sys, bool bias) {
@@ -1291,7 +1291,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["max"] = e.maxParticles;
                         j["tex"] = e.textureIndex;
                         j["fs"] = bias;
-                        // #1873: 扩展自愈读取字段(游速倍率/视角/重力/尺寸覆盖)
+                        // 扩展自愈读取字段(游速倍率/视角/重力/尺寸覆盖)
                         j["vfxF"] = e.vfxF;
                         j["vfxB"] = e.vfxB;   // #8729: 摆尾幅度(自愈旧档倍率迁移)
                         j["vfxC"] = e.vfxC;   // #8729: 鼠标交互强度(自愈旧默认正吸引)
@@ -1300,12 +1300,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["sizeOverride"] = e.sizeOverride;
                         j["sizeVariance"] = e.sizeVariance; // #8769: info缺此字段→watchdog判"缺失"误补全量发射器=update风暴
                         j["envAmbientCoef"] = e.envAmbientCoef; // #8729: 环境光(自愈旧档暗值)
-                        // #1964: 光照三参数读回 — fsExitDefaults声明值验证
+                        // 光照三参数读回 — fsExitDefaults声明值验证
                         // (emitters.update已支持同名写入, info缺输出=验证盲区)
                         j["lightDirStr"] = e.lightDirStr;
                         j["lightDirRoll"] = e.lightDirRoll;
                         j["lightDirPitch"] = e.lightDirPitch;
-                        // #1873: 几何/模式字段 — watchdog自愈僵尸发射器(sidecar
+                        // 几何/模式字段 — watchdog自愈僵尸发射器(sidecar
                         // 遗留 mode5/size全0=中心点发射堆)需读出才能检测;
                         // emitters.update已支持同名字段写入, 闭环。
                         j["mode"] = e.emitPositionMode;
@@ -1426,7 +1426,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         readVec("fallB", p.fallB);
         readVec("user", p.user);   // #1822: lua 自由通道(注入shader代码消费)
         reg.setParams(type, variant, p);
-        // #1815: 参数写registry(权威源)后立即推GPU副本(线程安全; GL线程脏上传)
+        // 参数写registry(权威源)后立即推GPU副本(线程安全; GL线程脏上传)
         if (g_particleSystem)
             g_particleSystem->setVariantParams(type, variant,
                                                p.shape, p.fallA, p.fallB, p.user);
@@ -1474,7 +1474,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         int type = args.value("type", -1);
         int variant = args.value("variant", -1);
         int base = particleTypeTexBase(type);
-        // #1873R3: 上限=registry变体域容量(数据驱动 — 动态类型36+变体)
+        // 上限=registry变体域容量(数据驱动 — 动态类型36+变体)
         if (base < 0 || variant < 0 ||
             variant >= reg.variantCapacityOf(type)) {
             out["error"] = "set_pixels: invalid type/variant";
@@ -1484,7 +1484,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "set_pixels: texture manager not ready";
             return true;
         }
-        // #1873: 同set_mesh — GL上传必须owner路由激活(防rpc线程裸跑SEH)
+        // 同set_mesh — GL上传必须owner路由激活(防rpc线程裸跑SEH)
         if (!particles::particleRouteActive()) {
             out["error"] = "set_pixels: owner route not active yet (retry)";
             return true;
@@ -1510,7 +1510,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bool ok = g_particleTextures->setSlotPixelsAsync(slot, px.data(), w, h);
         out["ok"] = ok;
         if (!ok) out["error"] = "set_pixels: setSlotPixelsAsync failed";
-        // #1873: set_pixels可能首登记槽rect(动态槽/新槽) — 推送atlasUVs到
+        // set_pixels可能首登记槽rect(动态槽/新槽) — 推送atlasUVs到
         // 主+FS系统。旧态: atlasUVs_仅在init时setAtlasUVs一次快照, 后续
         // set_pixels的rect变更对渲染不可见 → FS侧faK=旧rect采样错区域
         // (多鱼同图案/白块, slot_info gen/up=true仍绿灯的"半同步"悬案根因)。
@@ -1529,7 +1529,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         int type = args.value("type", -1);
         int variant = args.value("variant", -1);
         int base = particleTypeTexBase(type);
-        // #1873R3: 上限=registry变体域容量(数据驱动 — 动态类型36+变体)
+        // 上限=registry变体域容量(数据驱动 — 动态类型36+变体)
         if (base < 0 || variant < 0 ||
             variant >= reg.variantCapacityOf(type)) {
             out["error"] = "set_texture_fbx: invalid type/variant";
@@ -1641,7 +1641,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 }
             }
         }
-        // #1873: 槽直传(零变换) — setSlotFromRGBA 原样写入, 槽 row0=素材图像
+        // 槽直传(零变换) — setSlotFromRGBA 原样写入, 槽 row0=素材图像
         // 顶部行(stb解码行序)。顶点UV=fbx原始值(如v∈[1,1.5] tile域)唯一事实
         // 源, FS注入端按 row=(1-fract(v))×槽H 采样 = 与 fbx 查看器
         // (GL翻转上传+REPEAT wrap → row=(1-frac(v))×H) 逐像素同一行序。
@@ -1659,7 +1659,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         int type = args.value("type", -1);
         int variant = args.value("variant", 0);
         int base = particleTypeTexBase(type);
-        // #1873R3: 上限=registry变体域容量(数据驱动)
+        // 上限=registry变体域容量(数据驱动)
         if (base < 0 || variant < 0 ||
             variant >= reg.variantCapacityOf(type)) {
             out["error"] = "slot_info: invalid type/variant";
@@ -1711,7 +1711,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "set_mesh: mesh library not ready";
             return true;
         }
-        // #1873: owner路由未激活时rpcOnOwnerAsync会直跑在rpc线程 — setMeshData
+        // owner路由未激活时rpcOnOwnerAsync会直跑在rpc线程 — setMeshData
         // 的GL调用离开owner上下文=SEH"unknown exception"(启动时序race, 07:57实测
         // 同二进制时好时坏)。路由未就绪报错, lua侧0.6s重试自愈。
         if (!particles::particleRouteActive()) {
@@ -1724,7 +1724,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             return true;
         }
         const auto& vars = args["variants"];
-        // #1873R3: 上限=registry变体域容量(数据驱动; 内置16/动态register_type容量)
+        // 上限=registry变体域容量(数据驱动; 内置16/动态register_type容量)
         if ((int)vars.size() > reg.variantCapacityOf(type)) {
             out["error"] = "set_mesh: too many variants (type capacity " +
                            std::to_string(reg.variantCapacityOf(type)) + ")";
@@ -1779,7 +1779,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 写库 + 路由owner线程全量重传(mesh库与GL均owner管理)
         rpcOnOwnerAsync([type, parsed = std::move(parsed)] {
             ParticleMesh* dst = g_particleMeshes->mutableMesh(type);
-            if (!dst) {   // #8700: 静默失败=悬案 — 明确落日志
+            if (!dst) {   // 静默失败=悬案 — 明确落日志
                 dbgPrint("[pmesh] set_mesh type=%d FAIL: type out of mesh capacity\n",
                          type);
                 return;
@@ -1790,7 +1790,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             int off = 0;
             for (const auto& m : parsed) {
                 dst->variantOffsets.push_back(off);
-                // #1873: type内全局索引(setMeshData按 vertices[全局idx] 展开;
+                // type内全局索引(setMeshData按 vertices[全局idx] 展开;
                 // 局部索引会令变体v1+全部读到v0顶点=渲染碎片根因)
                 for (uint32_t i : m.idx) dst->indices.push_back((uint32_t)(off + i));
                 for (const auto& mv : m.verts) dst->vertices.push_back(mv);
@@ -1800,7 +1800,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             dst->textureIndex = particleTypeTexBase(type);
             g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                           g_particleMeshes->getMeshCount());
-            // #1873: mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
+            // mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
             // 其mesh SSBO在init时拷贝内置数据(L281 particle_ui.cpp) —
             // set_mesh必须同步重传, 否则FS系统的鱼读旧mesh+错配nv=渲染碎片
             if (g_particleSystemFS)
@@ -2332,7 +2332,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 e["anim"] = {{"tailZ", b.tailZ}, {"pectZ0", b.pectZ0},
                              {"pectZ1", b.pectZ1}, {"pectX", b.pectX},
                              {"bodyHalfW", b.bodyHalfW}};
-            // #1873: 部件分段(名+归一化域bounds+最终UV矩形) — lua按几何/
+            // 部件分段(名+归一化域bounds+最终UV矩形) — lua按几何/
             // UV定位鳍/尾/眼动画域(注入GLSL按部件自绘形变用)
             json pj = json::array();
             for (const auto& ps : b.parts) {
@@ -2712,7 +2712,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "kill_type: invalid type";
             return true;
         }
-        // #1873: 双系统一并清 (FS 扩展发射器的永生粒子同样需要清场)
+        // 双系统一并清 (FS 扩展发射器的永生粒子同样需要清场)
         rpcOnOwnerAsync([type] {
             g_particleSystem->killTypeParticles(type);
             if (g_particleSystemFS) g_particleSystemFS->killTypeParticles(type);
@@ -2756,7 +2756,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         int type = args.value("type", -1);
         int variant = args.value("variant", 0);
         if (type < 0 || type >= kMaxParticleTypes || variant < 0 ||
-            variant >= reg.variantCapacityOf(type)) {   // #1873R3: 数据驱动上限
+            variant >= reg.variantCapacityOf(type)) {   // 数据驱动上限
             out["error"] = "select_variant: invalid type/variant";
             return true;
         }
@@ -2959,7 +2959,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             rdF("vfxD", e.vfxD); rdF("vfxE", e.vfxE); rdF("vfxF", e.vfxF);
             rdF("envAmbientCoef", e.envAmbientCoef);
             rdF("lightDirStr", e.lightDirStr);
-            // #1873: 发射朝向/发射模式 — watchdog自愈僵尸发射器(sidecar遗留
+            // 发射朝向/发射模式 — watchdog自愈僵尸发射器(sidecar遗留
             // mode5点发射)需改mode3盒发射+方向场; 之前缺字段致patch空转。
             rdI("emitPositionMode", e.emitPositionMode);
             rdF("dirX", e.dirX); rdF("dirY", e.dirY); rdF("dirZ", e.dirZ);
@@ -3009,7 +3009,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         rpcOnOwnerAsync([fs] {
             if (fs) { g_particleSystemFS->clearEmitters(); return; }
             g_particleSystem->clearEmitters();
-            // #1873: 主系统clear同步清面板slot组记录 — 否则
+            // 主系统clear同步清面板slot组记录 — 否则
             // syncAllEmitterTransforms每帧按slot组+面板默认参数重建发射器,
             // lua RPC管理的发射器体系被面板默认鱼顶替(发射器管理状态复位语义)
             if (g_particleUI) g_particleUI->clearPanelSlotGroups();

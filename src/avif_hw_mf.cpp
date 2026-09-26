@@ -1,7 +1,7 @@
 // ============================================================================
 // avif_hw_mf.cpp — AVIF 容器 AV1 硬件编解码管线 (Media Foundation)
 //
-// #7268/#7285: 支持AV1硬件编码/解码, 自适应硬件(检测→硬解→失败回退软解)
+// 支持AV1硬件编码/解码, 自适应硬件(检测→硬解→失败回退软解)
 //
 // 架构:
 //   解码: AVIF容器(BMFF) → 自研轻量demuxer(提取AV1 OBU样本帧序列)
@@ -37,7 +37,7 @@
 #include <string>
 #include <vector>
 
-// #1628: 序列头CICP解析用libaom权威解码(位流读法与编码器永远一致)
+// 序列头CICP解析用libaom权威解码(位流读法与编码器永远一致)
 extern "C" {
 #include "aom/aom_decoder.h"
 #include "aom/aomdx.h"
@@ -166,7 +166,7 @@ struct AvifDemux {
     std::map<uint32_t, uint32_t> alphaOf; // 主项ID → alpha项ID (auxl引用)
     std::vector<uint64_t> frameDurations; // per主项时长(秒, moov stts; 静态=空)
     bool hasMoov = false;
-    std::vector<uint8_t> configOBUs;      // av1C配置OBUs(序列头) — #7291:
+    std::vector<uint8_t> configOBUs;      // av1C配置OBUs(序列头):
     // AVIF标准seq header在av1C属性盒内而非mdat项数据, MFT需经
     // MF_MT_MPEG_SEQUENCE_HEADER或首帧前置获得, 否则不解码(无输出帧)
     bool fromTrack = false;               // 帧来自moov track(动画AVIF) —
@@ -174,24 +174,21 @@ struct AvifDemux {
     TrackSamples mainTrack;               // 主轨样本(动画时优先于meta items)
     TrackSamples alphaTrack;              // alpha轨样本
     uint32_t mainTimescale = 1000;
-    // #1628: 码流序列头颜色语义(硬解NV12→RGB还原用; -1=未解析)
+    // 码流序列头颜色语义(硬解NV12→RGB还原用; -1=未解析)
     int streamMatrix = -1;   // CICP matrix (1=709, 5/6=601, 2=unspecified)
     int streamRange = -1;    // 0=limited, 1=full
 };
 
 // ============================================================================
-// #1628: AV1 sequence header CICP解析 — 位级镜像aom解码器读法
-// (obu.c read_sequence_header_obu + decodeframe.c av1_read_sequence_header/
-//  av1_read_color_config; 用于硬解NV12→RGBA的矩阵/range选择)
+// AV1 sequence header CICP解析 — 经libaom解码器权威读取
+// (用于硬解NV12→RGBA的矩阵/range选择)
 // 输入: temporal unit字节(OBU序列); 成功时写出matrix(2=unspecified)/range
 // ============================================================================
 static bool parseAv1SeqColor(const uint8_t* tu, size_t size, int& matrix, int& range) {
     matrix = -1; range = -1;
     if (!tu || size < 2) return false;
-    // #1628: 用libaom解码器权威解析(喂TU→读aom_image_t的mc/range) —
-    // 手写位级镜像曾在operating_point_idc等细节上与编码器实现失配
-    // (libaom无条件u(12) vs spec条件读), 两条流各错一处; 直接用解码器
-    // 与编码器位读法永远一致, 一劳永逸。
+    // 用libaom解码器权威解析(喂TU→读aom_image_t的mc/range):
+    // 与编码器位读法永远一致, 避免手写位级解析与实现细节失配。
     aom_codec_ctx_t dec;
     if (aom_codec_dec_init(&dec, aom_codec_av1_dx(), nullptr, 0) != AOM_CODEC_OK)
         return false;
@@ -438,9 +435,8 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
             for (int it = 0; it < itemCount && p < b.end; it++) {
                 if (b.end - p < 2) break;
                 uint16_t id = bmff::rdU16(data + p); p += 2;
-                // construction_method: ver1/2才有(2字节), ver0无 —
-                // 旧版无条件跳2字节, ver0(libavif产物)时吃掉data_reference_index
-                // 低位导致后续全错位(#bug7修复)
+                // construction_method: ver1/2才有(2字节), ver0无 — 无条件跳2字节
+                // 会吃掉ver0的data_reference_index导致后续全错位
                 if (ver >= 1) p += 2; // construction_method(忽略, 0=file偏移)
                 if (b.end - p < 4) break;
                 uint16_t dataRefIdx = bmff::rdU16(data + p); p += 2; (void)dataRefIdx;
@@ -464,8 +460,8 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
                 out.height = (int)bmff::rdU32(data + p + 4);
             }
         } else if (b.type == bmff::fourcc("iprp")) {
-            // 标准路径(#7291修复): ispe嵌套于 iprp>ipco, 顶层遍历看不到
-            // (libavif输出即此结构 — 硬解激活后尺寸解析缺失的根因);
+            // 标准路径: ispe嵌套于 iprp>ipco, 顶层遍历看不到
+            // (libavif输出即此结构);
             // ipma: 项ID→属性序关联(ver0=16bit ID, flags&1=16bit属性序)
             bmff::forEachBox(data, size, b.payload, b.end, [&](bmff::Box c1) {
                 if (c1.type == bmff::fourcc("ipco")) {
@@ -528,7 +524,7 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
     (void)primaryId;
 
     // 主项尺寸: 标准路径=iprp>ipco>ispe经ipma关联到主项 — 比顶层ispe容错
-    // 路径优先(#7291修复: libavif输出的ispe都在ipco内)
+    // 路径优先(libavif输出的ispe都在ipco内)
     if (!iprpProps.empty()) {
         uint32_t pid = primaryId;
         if (pid == 0 && !out.items.empty()) {
@@ -547,7 +543,7 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
                     break;
                 }
             }
-            // 主项的av1C配置OBUs(序列头) — MFT解码必需(#7291)
+            // 主项的av1C配置OBUs(序列头) — MFT解码必需
             for (uint32_t pi : pit->second) {
                 auto ci = iprpAv1C.find(pi);
                 if (ci != iprpAv1C.end() && !ci->second.empty()) {
@@ -587,7 +583,7 @@ static bool demuxAvif(const uint8_t* data, size_t size, AvifDemux& out) {
             metaOk = parseMeta(data, size, top, out);
         } else if (top.type == bmff::fourcc("moov")) {
             out.hasMoov = true;
-            // 动画AVIF: 帧全在moov trak样本里(meta只有首帧item) — #7291
+            // 动画AVIF: 帧全在moov trak样本里(meta只有首帧item)
             parseMoov(data, size, top, out);
         }
         off = top.end;
@@ -595,7 +591,7 @@ static bool demuxAvif(const uint8_t* data, size_t size, AvifDemux& out) {
     // 有有效主轨样本则动画模式(帧源优先用track)
     if (out.mainTrack.valid && out.mainTrack.samples.size() > 1)
         out.fromTrack = true;
-    // #1628: 解析码流序列头颜色语义(硬解NV12→RGB矩阵/range选择)
+    // 解析码流序列头颜色语义(硬解NV12→RGB矩阵/range选择)
     // 优先track的configOBUs(动画), 次选meta主项; 再兜底首帧样本内
     {
         const std::vector<uint8_t>* seqSrc =
@@ -636,7 +632,7 @@ public:
     bool init(int w, int h, bool mono /*alpha用灰度*/,
               const std::vector<uint8_t>* configOBUs = nullptr) {
         w_ = w; h_ = h;
-        mono_ = mono; // [TMPFIX1569] 调试标记
+        mono_ = mono; // alpha单色流标记
         GUID av1In = { 0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
         MFT_REGISTER_TYPE_INFO inInfo = {};
         inInfo.guidMajorType = MFMediaType_Video;
@@ -647,7 +643,7 @@ public:
         IMFActivate** acts = nullptr;
         UINT32 n = 0;
         // 同步MFT only(0x1)+FIELDOFUSE(0x8: Store扩展dav1d注册类别)+
-        // HARDWARE(0x4: GPU驱动MFT) — #7291: 不含FIELDOFUSE时装了
+        // HARDWARE(0x4: GPU驱动MFT) — 不含FIELDOFUSE时装了
         // AV1 Video Extension也枚举不到; 异步MFT需事件驱动, 不适用解码会话
         const UINT32 flags = 0x0001 | 0x0008 | 0x0004;
         if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, &inInfo, &outInfo, &acts, &n)) ||
@@ -661,7 +657,7 @@ public:
         if (FAILED(hr) || !mft_) return false;
 
         // 设置输入类型: MFVideoFormat_AV1
-        // #7291: AVIF的序列头在av1C属性盒(不在mdat项数据内), 经
+        // AVIF的序列头在av1C属性盒(不在mdat项数据内), 经
         // MF_MT_MPEG_SEQUENCE_HEADER提供给MFT(缺失时dav1d不解码=无输出帧)
         IMFMediaType* inType = nullptr;
         if (FAILED(MFCreateMediaType(&inType))) return false;
@@ -753,7 +749,7 @@ public:
                 mt->GetGUID(MF_MT_SUBTYPE, &sub);
                 UINT32 cw = 0, ch = 0;
                 MFGetAttributeSize(mt, MF_MT_FRAME_SIZE, &cw, &ch);
-                // [TMPFIX1569] 调试: 流变更时打印实际协商子类型
+                // 调试: 流变更时打印实际协商子类型
                 {
                     WCHAR gname[64] = {};
                     StringFromGUID2(sub, gname, 64);
@@ -833,17 +829,17 @@ private:
     std::vector<uint8_t> cfg_; // av1C配置OBUs(序列头)
     bool fedOnce_ = false;
     LONGLONG nextTime_ = 0;    // 样本时间戳(100ns单位, 递增)
-    bool mono_ = false;        // [TMPFIX1569] 调试: alpha单色流实例标记
+    bool mono_ = false;        // alpha单色流实例标记
 
 public:
-    // #1628: 流式路径NV12→RGB颜色语义(由streamDecoderOpen从demux填入)
+    // 流式路径NV12→RGB颜色语义(由streamDecoderOpen从demux填入)
     bool color709_ = false;    // true=BT.709矩阵, false=BT.601
     bool colorFull_ = true;    // true=full range, false=limited
     // flush: 发DRAIN让MFT吐出内部缓冲的重排帧(不发则尾帧滞留=无输出)
     void flush() {
         if (mft_) mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
     }
-    // #7314: dav1d Store扩展MFT特性 — 只在DRAIN后吐帧(循环drain恒0);
+    // dav1d Store扩展MFT特性 — 只在DRAIN后吐帧(循环drain恒0);
     // DRAIN会终结流会话, 吐帧后需重新NOTIFY_BEGIN_STREAMING继续解码.
     // drainOne: "喂1帧→DRAIN→drain→重启流" 取得该帧输出
     void restartStreaming() {
@@ -859,17 +855,16 @@ public:
 // libavif写的第一项通常含sequence_header+frame — 直接逐项feed即可
 // ============================================================================
 
-// NV12 → RGBA — #1628修: 按码流CICP/range选择系数(不再写死601-full)。
-// 旧代码假设MFT输出NV12为601-full(与libavif软编BT601+RANGE_FULL对齐), 但
-// MF硬解NVIDIA MFT输出的NV12遵循码流标签: limited码流输出16-235量化数据,
-// 按full公式解会整体发灰/偏色(selftest hw-enc往返avgDiff 12.01)。
+// NV12 → RGBA — 按码流CICP/range选择系数, 不写死601-full。
+// MF硬解MFT输出的NV12遵循码流标签: limited码流输出16-235量化数据,
+// 按full公式解会整体发灰/偏色。
 // 参数: bt709=矩阵选择; fullY=range(limited=false: Y 16-235/UV 128±112)
 static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba,
                        bool alphaFromY = false, bool bt709 = false,
                        bool fullY = true) {
     int w = nv.w, h = nv.h;
     rgba.resize((size_t)w * h * 4);
-    // #7321性能优化: 256条目查表(Y基+U/V增量)+行级多线程(2K帧288ms→~20ms)
+    // 性能: 256条目查表(Y基+U/V增量)+行级多线程
     // full 601: R = Y+1.402(V-128); G = Y-0.344136(U-128)-0.714136(V-128); B = Y+1.772(U-128)
     // limited:  Y'=(Y-16)*255/219 先展开, UV按224 swing等比缩放系数
     struct Nv12Lut {
@@ -971,7 +966,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         return false;
     }
 
-    // #1628: 按码流序列头CICP选择NV12→RGB矩阵/range
+    // 按码流序列头CICP选择NV12→RGB矩阵/range
     // matrix: 1=BT.709; 5/6=BT.601; 2/其他=601缺省(SD惯例)
     // range: 0=limited, 1=full; 未解析(-1)时保持旧缺省601-full(兼容)
     const bool hwUse709 = (demux.streamMatrix == 1);
@@ -981,9 +976,8 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
              hwUse709 ? "BT.709" : "BT.601",
              hwFullRange ? "full" : "limited");
 
-    // 帧源(#7291): 动画AVIF(avis)=moov主轨样本; 静态=meta iloc项
-    // (libavif动画的meta只有首帧item, 全帧在moov trak → 之前硬解只解1帧
-    // 甚至无输出的根因)
+    // 帧源: 动画AVIF(avis)=moov主轨样本; 静态=meta iloc项
+    // (libavif动画的meta只有首帧item, 全帧在moov trak)
     std::vector<std::pair<const uint8_t*, size_t>> frameSrcs;
     std::vector<double> frameDurs;
     if (demux.fromTrack) {
@@ -1007,7 +1001,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         if (err) *err = "无主码流项";
         return false;
     }
-    // #7314: maxFrames截断 — 阶段1只需首帧(渐进秒开), 截断帧源避免全解28帧
+    // maxFrames截断 — 阶段1只需首帧(渐进秒开), 截断帧源避免全序列解码
     // (调用方maxFrames>0时只喂前N帧, 解码器无需见到后续样本)
     if (maxFrames > 0 && frameSrcs.size() > (size_t)maxFrames) {
         frameSrcs.resize((size_t)maxFrames);
@@ -1018,7 +1012,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                                    ? demux.mainTrack.configOBUs
                                    : demux.configOBUs;
 
-    // [TMPFIX1569] 实验开关(环境变量):
+    // 诊断实验开关(环境变量):
     //   FCC_ALPHA_SOLO=1  — 先关主解码器再init alpha(判并发实例冲突)
     //   FCC_ALPHA_OFF=1   — 禁用alpha解码(判solo模式下主流程耗时)
     //   FCC_ALPHA_DELAY=1 — 延迟init alpha到主循环feed之后(判初始化顺序)
@@ -1079,7 +1073,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                                      cfg.empty() ? nullptr : &cfg);
     }
 
-    // [TMPFIX1569] SOLO模式: 关闭主解码器实例(消除并发), 独立完整解码alpha流
+    // SOLO模式(诊断): 关闭主解码器实例(消除并发), 独立完整解码alpha流
     // 逐帧报告feed/drain结果 → 判"单色流NV12协商"还是"并发实例冲突"根因
     if (expMode == 1) {
         dbgPrint("[avif-hw][solo] === SOLO模式: 关主实例后独立解alpha %zu样本 ===\n",
@@ -1100,10 +1094,10 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     }
 
     NV12View nv, nvA;
-    size_t alphaFed = 0; // #7431修: alpha已feed样本数(主循环+flush段共享推进)
-    bool alphaBroken = false; // #7477修: alpha解码全局熔断(连续失败则放弃全部后续尝试)
-    int globalAlphaFailCount = 0; // #7477修: 全局alpha drain失败计数(跨帧累计)
-    // #7321性能打点: 细分feed/drain/nv12ToRgba/回调compose耗时(定位大头)
+    size_t alphaFed = 0; // alpha已feed样本数(主循环+flush段共享推进)
+    bool alphaBroken = false; // alpha解码全局熔断(连续失败则放弃全部后续尝试)
+    int globalAlphaFailCount = 0; // 全局alpha drain失败计数(跨帧累计)
+    // 性能打点: 细分feed/drain/nv12ToRgba/回调compose耗时(定位大头)
     double tFeed = 0, tDrain = 0, tRgba = 0, tCb = 0;
     auto dbgNow = []() {
         return std::chrono::duration<double, std::milli>(
@@ -1116,7 +1110,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             if (err) *err = "喂主帧" + std::to_string(fi) + "失败";
             return false;
         }
-        // [TMPFIX1569] DELAY模式: 主循环首帧feed后init alpha(判初始化顺序影响)
+        // DELAY模式(诊断): 主循环首帧feed后init alpha(判初始化顺序影响)
         if (alphaInitLater && fi == 0) tryInitAlpha();
         double t1 = dbgNow();
         int got = mainDec.drain(nv);
@@ -1129,9 +1123,9 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             HwFrame hf;
             nv12ToRgba(nv, hf.rgba, false, hwUse709, hwFullRange);
             double t3 = dbgNow();
-            // alpha(#7431修): 产出序配对 — 循环feed alpha样本直到drain出当前帧的alpha
-            // #7477修: 全局熔断 — HW MFT对某些mono/灰度AVIF流无法解码(E_POINTER/SAMPLEALLOCATOR_EMPTY),
-            //          drain持续返回-1时每帧重试导致~90s卡死。改为跨帧累计失败>=3次即永久放弃alpha。
+            // alpha: 产出序配对 — 循环feed alpha样本直到drain出当前帧的alpha
+            // 全局熔断 — HW MFT对某些mono/灰度AVIF流无法解码(E_POINTER/SAMPLEALLOCATOR_EMPTY),
+            //          跨帧累计失败>=3次即永久放弃alpha(防无限重试卡死)。
             if (hasAlpha && !alphaBroken) {
                 while (alphaFed < alphaSrcs.size()) {
                     if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break;
@@ -1146,7 +1140,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             hf.h = demux.height;
             if (fi < frameDurs.size()) hf.durationSec = frameDurs[fi];
             outFrames.push_back(std::move(hf));
-            // 逐帧回调(#7314渐进): 每帧硬解完成即交付播放器(不等全序列)
+            // 逐帧回调(渐进): 每帧硬解完成即交付播放器(不等全序列)
             if (onFrame && !onFrame((int)outFrames.size() - 1,
                                     outFrames.back(), userData)) {
                 dbgPrint("[avif-hw] 回调中止解码(%zu帧)\n", outFrames.size());
@@ -1160,11 +1154,10 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     dbgPrint("[avif-hw][perf] %zux%zu帧: feed=%.0fms drain=%.0fms nv12→rgba=%.0fms 回调=%.0fms\n",
              frameSrcs.size(), outFrames.size(), tFeed, tDrain, tRgba, tCb);
     // flush尾部(DRAIN+drain循环 — 不发DRAIN时MFT内部缓冲帧不吐出)
-    // #7314: flush产出帧继续走onFrame回调(MFT重排导致主循环只产出部分帧,
+    // flush产出帧继续走onFrame回调(MFT重排导致主循环只产出部分帧,
     // 剩余在DRAIN后吐出 — 渐进管线需全部帧回调交付)
-    // #7431修: NVIDIA AV1 MFT是深度缓冲型(主循环feed全部样本0输出, 全帧在flush吐出)
-    // — flush段原实现只drain主帧, alpha样本从未feed/drain → 透明通道全丢!
-    // 正确做法: flush段主帧先暂存, 完整解alpha流(feed剩余样本+flush+drain全部),
+    // NVIDIA AV1 MFT是深度缓冲型(主循环feed全部样本0输出, 全帧在flush吐出):
+    // flush段主帧先暂存, 完整解alpha流(feed剩余样本+flush+drain全部),
     // 按产出序回填alpha后再统一回调交付(缓冲型MFT下渐进本就退化为集中交付, 无损失)
     mainDec.flush();
     std::vector<HwFrame> tailFrames; // flush段主帧暂存(带alpha后统一交付)
@@ -1178,7 +1171,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         tailFrames.push_back(std::move(hf));
     }
     if (!tailFrames.empty()) { 
-        // #7477修: flush段也受全局熔断保护 — alphaBroken时跳过整个flush-alpha段 
+        // flush段也受全局熔断保护 — alphaBroken时跳过整个flush-alpha段
         if (hasAlpha && !alphaBroken) { 
             // alpha第二遍: feed全部剩余样本(drain即时输出即回填)→flush→drain尾帧 
             size_t alphaGot = 0; // 已回填到tailFrames的alpha帧数 
@@ -1192,11 +1185,11 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             while (alphaFed < alphaSrcs.size()) { 
                 if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break; 
                 alphaFed++; 
-                int g2 = alphaDec.drain(nvA); // #7477修: drain失败立即退出(不再逐样本空转) 
+                int g2 = alphaDec.drain(nvA); // drain失败立即退出(不逐样本空转)
                 if (g2 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); } else if(g2 <0){ dbgPrint("[avif-hw][fix7477] flush段alpha drain失败,停止\n"); break;} 
             } 
             alphaDec.flush(); // 通知MFT吐出内部缓冲帧(必须!) 
-            while (true) { int g3 = alphaDec.drain(nvA); if (g3 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); else break; } else break; } // #7477修: drain!=1即退出(含-1失败和0无输出) 
+            while (true) { int g3 = alphaDec.drain(nvA); if (g3 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); else break; } else break; } // drain!=1即退出(含-1失败和0无输出)
         } else if (hasAlpha && alphaBroken) { dbgPrint("[avif-hw][fix7477] flush段: alpha已熔断,跳过\n"); }
         for (auto& hf : tailFrames) {
             outFrames.push_back(std::move(hf));
@@ -1283,7 +1276,7 @@ public:
 
         // D3D设备注入: 编码路径不注入 — NVIDIA AV1 Encoder MFT注入D3D后进入
         // DXGI模式(ProcessInput要求D3D纹理样本, 系统内存buffer被拒0xC00D36B5
-        // 且NeedInput事件不产生); 系统内存模式全链路实测正常(v9诊断), 软件NV12
+        // 且NeedInput事件不产生); 系统内存模式全链路正常, 软件NV12
         // 直喂更简单高效。解码路径的D3D注入在各自MFT类内独立处理, 不受影响。
 
         // 事件生成器(异步MFT必需)
@@ -1293,14 +1286,14 @@ public:
                 return false;
             }
             // 不注册BeginGetEvent回调! 异步MFT事件一次派发只走一个消费者:
-            // 注册回调后事件被Invoke消费, GetEvent轮询永远取不到(实测NeedInput
-            // 等不到→盲喂NOTACCEPTING)。事件统一由feedNV12/drain的GetEvent轮询取。
+            // 注册回调后事件被Invoke消费, GetEvent轮询永远取不到(NeedInput
+            // 等不到→盲喂NOTACCEPTING)。事件统一由事件泵GetEvent轮询取。
         }
 
         // ICodecAPI: 码率控制 + GOP(循环展开的周期seek点)
         // qualityMode=true: eAVEncCommonRateControlMode_Quality — 编码器按
         // 内容复杂度分配比特(重复内容P帧自然趋0), 而CBR强制每帧填满目标
-        // 码率(循环展开12243帧×23Mbps=1.2GB灾难 #7527)
+        // 码率(循环展开场景体积爆炸)
         ICodecAPI* codec = nullptr;
         if (SUCCEEDED(mft_->QueryInterface(IID_PPV_ARGS(&codec))) && codec) {
             VARIANT v;
@@ -1347,8 +1340,8 @@ public:
                         } else {
                             MFSetAttributeSize(outType, MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
                             // NVIDIA AV1异步MFT返回裸类型(仅subtype): 编码器必需属性缺失会被拒
-                            // (实测: 只补尺寸→SetOutputType 0xC00D36B4 MF_E_INVALIDMEDIATYPE;
-                            //  补帧率后协商通过, 端到端编码正常 — 缺省属性由MFT自行容忍/覆盖)
+                            // (0xC00D36B4 MF_E_INVALIDMEDIATYPE) — 补尺寸/帧率/码率/
+                            //  逐行后协商通过, 其余缺省属性由MFT自行容忍/覆盖)
                             MFSetAttributeRatio(outType, MF_MT_FRAME_RATE, 30, 1);
                             outType->SetUINT32(
                                 MF_MT_AVG_BITRATE,
@@ -1399,12 +1392,11 @@ public:
                             inType = nullptr;
                         } else {
                             MFSetAttributeSize(inType, MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
-                            // #1628: 显式声明NV12输入的颜色语义(BT.601 limited)。
-                            // 实测(数值反推): 缺省时NVIDIA MFT把NV12当作unknown
-                            // 并将limited量化数据重缩放为full写入码流(标full),
-                            // 与AVIF colr(limited)/播放器(limited惯例)错配。
-                            // 显式16_235后MFT保持数据原样+码流标limited(实测
-                            // ani.webm ffprobe=smpte170m/tv, ffmpeg解码均差0.12)
+                            // 显式声明NV12输入的颜色语义(BT.601 limited)。
+                            // 缺省时NVIDIA MFT把NV12当作unknown, 将limited量化
+                            // 数据重缩放为full写入码流(标full), 与AVIF colr
+                            // (limited)/播放器(limited惯例)错配; 显式16_235后
+                            // MFT保持数据原样+码流标limited。
                             inType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601);
                             inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE,
                                               MFNominalRange_16_235);
@@ -1421,7 +1413,7 @@ public:
             inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
             inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
             MFSetAttributeSize(inType, MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
-            // #1628: 与协商路径一致, 显式BT.601 limited(见上注)
+            // 与协商路径一致, 显式BT.601 limited(见上注)
             inType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601);
             inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
         }
@@ -1471,8 +1463,8 @@ public:
 
     // 取下一个MFT事件: 1=有事件, 0=无事件, -1=失败 (非阻塞)
     // 事件由统一事件泵(hwEncodeAv1ObuInternal)单点消费 — 决不丢弃
-    // NeedInput(历史bug6: feed/drain分离各取所需, drain丢NeedInput后
-    // 下一帧feed永远等不到→丢失唤醒死锁)
+    // NeedInput(异步MFT每个事件只派发一次: feed/drain分离各取所需时,
+    // drain丢NeedInput后下一帧feed永远等不到→丢失唤醒死锁)
     int nextEvent(MediaEventType& type) {
         type = {};
         if (!async_) return 0;
@@ -1504,7 +1496,7 @@ public:
         if (outKey) {
             // MFSampleExtension_CleanPoint{9d0d5d60-9500-4a11-a1cd-5CEE14ffe8d6}
             // 注意: NVIDIA AV1 MFT实测不设置此属性(MF_E_ATTRIBUTENOTFOUND) —
-            // 关键帧判定必须以OBU内容为准(webm_codec obu::isKeyframeTU, #7533)
+            // 关键帧判定必须以OBU内容为准(webm_codec obu::isKeyframeTU)
             static const GUID kCleanPointGuid =
                 { 0x9d0d5d60, 0x9500, 0x4a11, { 0xa1, 0xcd, 0x5c, 0xee, 0x14, 0xff, 0xe8, 0xd6 } };
             UINT32 cp = 0;
@@ -1591,7 +1583,7 @@ static void rgbaToNv12(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& 
         for (int x = 0; x < w; x++) {
             double rr = r[x * 4] / 255.0, gg = r[x * 4 + 1] / 255.0, bb = r[x * 4 + 2] / 255.0;
             // BT.601 limited — 对齐解码侧生态(libavif无colr默认601还原 +
-            // fcc硬解nv12ToRgba同601), BT.709曾致avgDiff≈17系统性色偏
+            // fcc硬解nv12ToRgba同601); 用BT.709会系统性色偏
             double Y = 0.299 * rr + 0.587 * gg + 0.114 * bb;
             yrow[x] = (uint8_t)std::clamp((int)(Y * 219 + 16 + 0.5), 0, 255);
         }
@@ -1607,10 +1599,9 @@ static void rgbaToNv12(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& 
                     rr += r[0]; gg += r[1]; bb += r[2];
                 }
             rr /= (255.0 * 4); gg /= (255.0 * 4); bb /= (255.0 * 4);
-            // BT.601 limited 色度系数 — #1628修: 旧代码误用full-range系数
-            // (U excursion 0.436, V 0.615) × 224 swing → V过冲9.5% → 解码偏红。
-            // 标准 BT.601 limited: U = (-0.168736R-0.331264G+0.5B)×224+128,
-            //                     V = (0.5R-0.418688G-0.081312B)×224+128
+            // BT.601 limited 色度系数(标准公式):
+            //   U = (-0.168736R-0.331264G+0.5B)×224+128
+            //   V = (0.5R-0.418688G-0.081312B)×224+128
             double U = -0.168736 * rr - 0.331264 * gg + 0.5 * bb;
             double V = 0.5 * rr - 0.418688 * gg - 0.081312 * bb;
             uvrow[x * 2 + 0] = (uint8_t)std::clamp((int)(U * 224 + 128 + 0.5), 0, 255);
@@ -1656,16 +1647,14 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
     if (obuFrames.empty() || w <= 0 || h <= 0) return false;
     const bool anim = obuFrames.size() > 1;
 
-    // 标准布局(libavif字节级实证, temp/hex2.py分析probe_libavif.avif):
+    // 标准布局(对齐libavif输出):
     // ftyp + meta[FullBox: hdlr/pitm/iloc/iinf(1项: 动画仅首帧)/iprp(ipco{
     // ispe,pixi,av1C,colr}+ipma)] + [moov(动画: 全帧track)] + mdat
-    // 修复历史bug7: 自研容器9处违规致libavif "BMFF parsing failed"
-    // (硬编首次激活暴露的死路径 — 此前init永远失败走不到muxer)
     // 1. ftyp: major=avif/avis + minor=0 + compat=[mif1,miaf,MA1A/MA1B]
     {
         std::vector<uint8_t> pl;
         pl.insert(pl.end(), anim ? "avis" : "avif", (anim ? "avis" : "avif") + 4);
-        wrU32(pl, 0); // minor_version=0(旧版把"mif1"当minor写入=垃圾)
+        wrU32(pl, 0); // minor_version=0
         const char* compat[] = { "mif1", "miaf", anim ? "MA1B" : "MA1A" };
         for (auto* br : compat) pl.insert(pl.end(), br, br + 4);
         wrBox(out, "ftyp", pl);
@@ -1951,7 +1940,7 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
     buildMeta(mdatOff2, metaTmp);
 
     // 组装: ftyp + meta(FullBox) + [moov] + mdat
-    // (meta是FullBox — 旧版用普通box导致libavif读子box时偏移错4字节)
+    // (meta是FullBox — 用普通box会使libavif读子box时偏移错4字节)
     uint64_t mdatOff = out.size() + metaTmp.size() + 4 + 8 + moovSize + 8;
     std::vector<uint8_t> moovFinal;
     // 用最终mdatOff重建stco偏移正确的moov
@@ -1976,7 +1965,7 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
 }
 
 // ============================================================================
-// #1561: 硬编公共帧驱动 — RGBA序列 → AV1 OBU temporal units
+// 硬编公共帧驱动 — RGBA序列 → AV1 OBU temporal units
 // (NV12转换 + MFT喂帧/drain + keyframe采样; 供 AVIF muxer 与 WebM muxer 复用)
 // ============================================================================
 static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
@@ -1988,7 +1977,7 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
                                     void* progressUser = nullptr) {
     outObus.clear();
     static std::once_flag mfInitEnc;
-    // 初始化纪律(缺一不可, 每项都实测踩过):
+    // 初始化纪律(缺一不可):
     // 1. COM=MTA(未初始化COM的线程激活异步MFT→事件派发损坏, NeedInput不来)
     // 2. MFSTARTUP_FULL(LITE模式无事件工作线程, 异步MFT事件永远不到)
     std::call_once(mfInitEnc, []() {
@@ -2009,9 +1998,9 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
         return false;
     }
 
-    // ── 统一事件泵编码循环(镜像mftdiag10成功配方) ──
+    // ── 统一事件泵编码循环 ──
     // 单点消费全部MFT事件, 决不丢弃NeedInput: 异步MFT每个NeedInput事件
-    // 只派发一次, feed/drain分离设计会"丢唤醒"→死锁(历史bug6)。
+    // 只派发一次, feed/drain分离设计会"丢唤醒"→死锁。
     // 循环: NeedInput→喂下一帧(喂完发DRAIN) / HaveOutput→取输出 /
     //       DrainComplete→结束 / 同步MFT→无事件直接逐帧喂+取。
     // 超时兜底: 总超时(帧数×3s+10s) + 空闲超时15s(防驱动级死锁)。
@@ -2153,7 +2142,7 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
 }
 
 // ============================================================================
-// #1561: 对外: 硬件编码 RGBA帧序列 → AV1 OBU temporal units (WebM复用)
+// 对外: 硬件编码 RGBA帧序列 → AV1 OBU temporal units (WebM复用)
 // ============================================================================
 bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
                       int w, int h, int quality,
@@ -2167,11 +2156,8 @@ bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
         return false;
     }
     // gopFrames>0=循环展开场景: 质量模式(内容自适应, P帧残差自然小)
-    // 质量映射: 循环展开体积主体=万级P帧, level直传90实测P帧8KB(120MB);
-    // 映射到驱动level上限(经验40-60区间体积/质量平衡)后实测再定
-    // 循环展开质量level映射: 体积主体=万级P帧(运动差分), level曲线实测
-    // q90→120MB(90) / 62MB(55) / 42MB(35) / 30MB(15) / 25MB(5) — 高位陡峭
-    // 低位平台(P帧≈1.6KB运动信息下限)。取线性中庸: q90→27(≈28MB)
+    // level映射(quality/4+5): 体积主体=万级P帧(运动差分), level高位体积
+    // 陡峭(q90≈120MB)低位平台(P帧≈1.6KB运动信息下限), 取线性中庸段
     int level = gopFrames > 0 ? std::clamp(quality / 4 + 5, 5, 35) : quality;
     if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err, gopFrames,
                                 gopFrames > 0, level, progress, progressUser))
@@ -2182,7 +2168,7 @@ bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
 }
 
 // ============================================================================
-// #7314: 流式硬解器 — MFT实例驻留逐帧解码(渐进播放管线)
+// 流式硬解器 — MFT实例驻留逐帧解码(渐进播放管线)
 // ============================================================================
 bool streamDecoderOpen(const uint8_t* data, size_t size,
                        void*& decOut, int& hwW, int& hwH,
@@ -2239,7 +2225,7 @@ bool streamDecoderOpen(const uint8_t* data, size_t size,
         delete dec;
         return false;
     }
-    // #1628: 码流颜色语义注入(NV12→RGB矩阵/range)
+    // 码流颜色语义注入(NV12→RGB矩阵/range)
     dec->color709_ = (demux.streamMatrix == 1);
     dec->colorFull_ = (demux.streamRange != 0); // -1未解析=full缺省
     decOut = dec;

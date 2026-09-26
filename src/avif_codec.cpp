@@ -1,8 +1,6 @@
 // ============================================================================
-// avif_codec.cpp — 主体侧 AVIF/AV1 门面实现 (#1624 avif剥离插件)
+// avif_codec.cpp — 主体侧 AVIF/AV1 门面实现
 //
-// 原 libavif/libaom 本体(软编软解+MF硬件管线+selftest)已剥离进
-// fcc_webm_plugin.dll(与webm共享avif_static静态库)。
 // 本文件保持 avif_codec.h 接口原形不变 — 全部经 FccWebmApi av_* 转发;
 // 插件缺失时安全降级(探测/解码/编码=失败, 硬件=No, 自测=明确报错)。
 //
@@ -98,7 +96,7 @@ bool decodeRGBA(const uint8_t* data, size_t size,
 // ============================================================================
 // 动画解码(含限定帧数+逐帧回调渐进交付)
 // ============================================================================
-// std::function 无C ABI → 静态桥(与原 fcp_anim_player 桥同构)
+// std::function 无C ABI → 静态桥
 struct LimitedCbCtx {
     bool (*fn)(int, const AnimFrame&, void*);
     void* user;
@@ -249,7 +247,7 @@ bool hwAv1ExtMissing() {
 }
 
 // ============================================================================
-// #7314: AnimFrameStream — 流式逐帧解码(插件驻留解码器实例句柄转发)
+// AnimFrameStream — 流式逐帧解码(插件驻留解码器实例句柄转发)
 // ============================================================================
 struct AnimFrameStream::Impl {
     AvStream s = nullptr;

@@ -1,9 +1,8 @@
 #pragma once
 // ============================================================================
-// fbx_scene_cache.h — #1877 独立FBX场景缓存共享接口
+// fbx_scene_cache.h — 独立FBX场景缓存共享接口
 //
-// #1873 引入(fbx_rpc.cpp 内部 static) → #1877 抽出为共享接口:
-//   fbx 域 (mesh_groups/mesh_verts/mesh_release) 与 model 域
+// fbx 域 (mesh_groups/mesh_verts/mesh_release) 与 model 域
 //   (fbx_load/fbx_list/fbx_model/fbx_anim/render) 共用同一份缓存 —
 //   单一事实源, 一次解析多处消费。
 //
@@ -30,7 +29,7 @@ void fbxSceneCachePut(const std::string& path,
 bool fbxSceneCacheErase(const std::string& path);
 
 // 加载或取缓存: 未命中时在**调用线程**解析(ufbx ~1s, 不碰viewer/渲染);
-// 失败时 err 填原因返回 nullptr。texSearchDirs: #1873 额外贴图搜索目录。
+// 失败时 err 填原因返回 nullptr。texSearchDirs: 额外贴图搜索目录。
 std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
     const std::string& path, std::string& err,
     const std::vector<std::string>* texSearchDirs = nullptr);

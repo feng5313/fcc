@@ -1,13 +1,13 @@
 // ============================================================================
-// avif_codec_impl.cpp — AVIF/AV1 编解码封装实现(插件侧本体, #1624)
-// 原主体实现已剥离: 仅 fcc_webm_plugin.dll 编译本文件;
+// avif_codec_impl.cpp — AVIF/AV1 编解码封装实现(插件侧本体)
+// 仅 fcc_webm_plugin.dll 编译本文件;
 // 主体侧门面见 avif_codec.cpp(同接口转发插件).
 //
 // 软件路径: libavif + 本地 libaom (encode/decode)
 // 硬件检测: Windows Media Foundation AV1 MFT 枚举 + DXVA/D3D11 模式查询
 // ============================================================================
 #include "avif_codec.h"
-#include "avif_hw_mf.h"   // #7268: AV1硬件解码管线(MF MFT)
+#include "avif_hw_mf.h"   // AV1硬件解码管线(MF MFT)
 #include "avif/avif.h"
 #include "log.h"
 
@@ -37,9 +37,9 @@
 
 namespace avifc {
 
-// #7310: 解码线程数 — hardware_concurrency含SMT(EPYC 48逻辑核),
-// libaom每tile一线程满核解码会饿死主线程D3D11渲染(首帧卡4.4s实测).
-// 取物理核一半(下限4): 单帧解码并行度足够, 给主线程/驱动留充足调度空间
+// 解码线程数 — hardware_concurrency含SMT(如EPYC 48逻辑核),
+// libaom每tile一线程满核解码会饿死主线程D3D11渲染.
+// 取物理核一半(下限4): 并行度足够且给主线程/驱动留调度空间
 static int decodeThreadCount() {
     unsigned hw = std::thread::hardware_concurrency();
     int n = (int)(hw / 2);
@@ -56,7 +56,7 @@ struct HwState {
     std::atomic<int> encodeState{ (int)HwAvail::Unknown };
     char detector[128] = "";
     std::once_flag once;
-    std::once_flag bgOnce;   // #7285: 后台预热检测(MFTEnumEx加载驱动耗时~2s,
+    std::once_flag bgOnce;   // 后台预热检测(MFTEnumEx加载驱动耗时~2s,
                              // 不能挡在首帧解码关键路径上)
 };
 static HwState s_hw;
@@ -64,7 +64,7 @@ static HwState s_hw;
 // MFTEnumEx 按输入 subtype 枚举 AV1 解码器
 // flags: 硬件MFT(GPU驱动, 0x4)+Store扩展(微软AV1 Video Extension的dav1d
 // 解码器注册为FIELDOFUSE类别, 0x8!)+同步/异步 — 不含FIELDOFUSE时装了
-// 扩展也枚举不到(#7291硬解检测漏报根因)
+// 扩展也枚举不到
 static bool detectMfDecoder() {
     // MFVideoFormat_AV1 = 'AV01' 四字符码 (不存在系统头常量则手工构造)
     // GUID: 00000000-0000-0010-8000-00AA00389B71 前缀 + FourCC AV01
@@ -152,7 +152,7 @@ static void detectHwOnce() {
     std::call_once(s_hw.once, detectHwImpl);
 }
 
-// #7285: 后台线程预热检测 — MFTEnumEx加载显卡驱动耗时~2s,
+// 后台线程预热检测 — MFTEnumEx加载显卡驱动耗时~2s,
 // 同步挡在首帧解码路径上会拖慢fcp动画秒开; 启动后异步跑, 就绪前
 // 调用方按Unknown处理(直接走软解, 不等待)
 void hwDetectPrewarmAsync() {
@@ -168,7 +168,7 @@ void hwDetectRefresh() {
     detectHwImpl();
 }
 
-// #7291: GPU具备AV1硬件能力(硬件编码MFT存在)但解码MFT缺失(扩展未装)
+// GPU具备AV1硬件能力(硬件编码MFT存在)但解码MFT缺失(扩展未装)
 // → 提示用户安装AV1 Video Extension后可激活硬解
 bool hwAv1ExtMissing() {
     // 两态都已就绪(非Unknown)才可判定; 编码MFT是硬件类别枚举(GPU驱动注册),
@@ -294,7 +294,7 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
 }
 
 // 限定帧数解码: 只解前 maxFrames 帧(渐进式秒开: 首帧秒显+后台续解)
-// #7268/#7285: AV1硬件解码自适应 — hwDecodeAvail()==Yes时优先MF AV1 MFT硬解,
+// AV1硬件解码自适应 — hwDecodeAvail()==Yes时优先MF AV1 MFT硬解,
 // 失败自动回退libaom软解(日志标注路径)
 bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
                              std::vector<AnimFrame>& outFrames, std::string* err,
@@ -304,12 +304,12 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
     if (!data || size == 0) { if (err) *err = "empty input"; return false; }
 
 #ifdef _WIN32
-    // #1586: 含alpha的AVIF序列跳过硬解 — MF AV1 MFT输出NV12无alpha通道,
+    // 含alpha的AVIF序列跳过硬解 — MF AV1 MFT输出NV12无alpha通道,
     // 硬解后全像素alpha=255(透明通道丢失)。"alph"标识检测(编码端已按需写入)。
     if (hwDecodeAvail() == HwAvail::Yes && !avifHasAlphaTag(data, size)) { // Unknown(预热中)=直接软解不阻塞
         std::vector<avifhw::HwFrame> hwf;
         std::string herr;
-        // #7314: maxFrames透传硬解器 — 阶段1只解首帧(旧版解完28帧才截断)
+        // maxFrames透传硬解器(渐进播放阶段1只解首帧)
         // onFrame桥接: 硬解逐帧回调→上层AnimFrame回调(渐进播放管线即时交付)
         struct HwCb { bool (*fn)(int, const AnimFrame&, void*); void* ud; };
         HwCb cb{ onFrame, userData };
@@ -370,7 +370,7 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
             f.w = (int)rgb.width;
             f.h = (int)rgb.height;
             f.durationSec = dec->imageTiming.duration > 0 ? dec->imageTiming.duration : 0.1;
-            // #1586: 软解路径逐帧回调(与硬解hwBridge语义一致) —
+            // 软解路径逐帧回调(与硬解hwBridge语义一致) —
             // 含alpha序列强制走软解后, FcpAnimPlayer渐进播放依赖onFrame逐帧deliver,
             // 缺失回调会导致只收到首帧(阶段1), 后续帧无法播放(能读取但不播放)!
             bool cont = true;
@@ -395,7 +395,7 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
 // ============================================================================
 // 编码公共: RGBA → avifImage (YUV444 保留色彩; lossless 用 YCGCo? aom 推荐恒等/444)
 // ============================================================================
-// #1586: 检测RGBA输入是否含非不透明像素(任一alpha<255)
+// 检测RGBA输入是否含非不透明像素(任一alpha<255)
 static bool rgbaHasAlpha(const uint8_t* rgba, int w, int h) {
     const uint8_t* a = rgba + 3; // first pixel's alpha byte
     for (size_t i = 0; i < (size_t)w * h; i++, a += 4) {
@@ -417,8 +417,8 @@ static avifImage* rgbaToAvifImage(const uint8_t* rgba, int w, int h, bool lossle
         image->yuvRange = AVIF_RANGE_FULL;
     }
 
-    // #1586: 仅当输入含透明/半透明像素(或forceAlpha)时分配alpha平面 —
-    // 全不透明时省略alpha项: 解码端默认alpha=255(HEIF规范), 
+    // 仅当输入含透明/半透明像素(或forceAlpha)时分配alpha平面 —
+    // 全不透明时省略alpha项: 解码端默认alpha=255(HEIF规范),
     // 且使文件不含"alph"标识 → 硬解路径可安全使用(MF AV1 NV12无alpha通道)
     // forceAlpha: 动画序列中任一帧有alpha时全部帧强制分配(保证序列一致性)
     uint32_t planes = AVIF_PLANES_YUV;
@@ -441,7 +441,7 @@ static avifImage* rgbaToAvifImage(const uint8_t* rgba, int w, int h, bool lossle
     return image;
 }
 
-// #1586: HEIF/AVIF容器alpha辅助项检测 — ipco auxC属性"alph"4CC(ISO 14496-12 §8.10.7)
+// HEIF/AVIF容器alpha辅助项检测 — ipco auxC属性"alph"4CC(ISO 14496-12 §8.10.7)
 // MF AV1 MFT硬解输出NV12无alpha通道, 含alpha的序列必须走libavif软解保留透明通道。
 // libavif编码含alpha平面时必写"alph"标识; 无alpha平面时不写 → 可靠判别。
 bool avifHasAlphaTag(const uint8_t* data, size_t size) {
@@ -498,7 +498,7 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
     if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0)
         return out;
 
-    // #1586: 序列级alpha检测 — 任一帧含透明则全部帧强制分配alpha平面(序列一致性)
+    // 序列级alpha检测 — 任一帧含透明则全部帧强制分配alpha平面(序列一致性)
     bool seqHasAlpha = false;
     for (const uint8_t* f : frames) {
         const uint8_t* a = f + 3;
@@ -509,11 +509,10 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
     }
 
 #ifdef _WIN32
-    // #7268/#7285: AV1硬件编码自适应 — 硬编MFT优先(NVIDIA/Intel/AMD AV1 Encoder)
+    // AV1硬件编码自适应 — 硬编MFT优先(NVIDIA/Intel/AMD AV1 Encoder)
     // 无损模式不用硬编(硬编为有损NV12); Unknown(预热中)跳过不阻塞; 失败回退软编
-    // #7431alpha: 硬编路径NV12无alpha通道(muxAvif无alpha辅助项) —
+    // 硬编路径NV12无alpha通道(muxAvif无alpha辅助项) —
     // 帧含透明像素(任一alpha<255)时跳过硬编走软编, 否则透明通道丢失
-    // (wagtail.ani光标动画保存fcp透明背景变黑即此因)
     if (!lossless && !seqHasAlpha && hwEncodeAvail() == HwAvail::Yes) {
         std::vector<uint8_t> hwOut;
         std::string herr;
@@ -535,7 +534,7 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
 
     bool fail = false;
     for (size_t i = 0; i < frames.size() && !fail; i++) {
-        // #1586: 序列一致性 — 任一帧有alpha则全部帧强制分配alpha平面
+        // 序列一致性 — 任一帧有alpha则全部帧强制分配alpha平面
         avifImage* image = rgbaToAvifImage(frames[i], w, h, lossless, seqHasAlpha);
         if (!image) { fail = true; break; }
         uint64_t dur = (uint64_t)std::max(1.0, durationsSec[i] * 1000.0 + 0.5);
@@ -567,7 +566,7 @@ const char* versionString() {
 }
 
 // ============================================================================
-// #7314: AnimFrameStream — 流式逐帧解码(渐进播放管线)
+// AnimFrameStream — 流式逐帧解码(渐进播放管线)
 // ============================================================================
 struct AnimFrameStream::Impl {
     // 软解: libavif解码器驻留
@@ -621,7 +620,7 @@ bool AnimFrameStream::open(const uint8_t* data, size_t size, std::string* err,
         m_impl->count = (int)fc;
 
     // 硬解路径: MF MFT驻留式流(硬解可用且未强制软解时)
-    // #1586: 含alpha的序列跳过硬解(MF AV1 MFT NV12输出无alpha通道)
+    // 含alpha的序列跳过硬解(MF AV1 MFT NV12输出无alpha通道)
 #ifdef _WIN32
     if (!forceSoftware && hwDecodeAvail() == HwAvail::Yes && fc > 1 &&
         !avifHasAlphaTag(data, size)) {

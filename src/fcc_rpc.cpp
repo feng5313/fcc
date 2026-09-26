@@ -1,22 +1,22 @@
 // ============================================================================
-// fcc_rpc.cpp — #1815 通用 RPC 分发器实现
+// fcc_rpc.cpp — 通用 RPC 分发器实现
 //
 // 域:
 //   app     — info / exit / screenshot / i18n
 //   env     — get / set / list / dump  (Env 单例桥)
-//   ui      — #1826 actions / trigger / trigger_sync (所有模式所有UI功能)
-//   overlay — #1826 kinds / list / add / remove / clear / set_kind /
+//   ui      — actions / trigger / trigger_sync (所有模式所有UI功能)
+//   overlay — kinds / list / add / remove / clear / set_kind /
 //             set_inverted / set_points (属性线框, overlay_rpc.cpp)
 //   particle — particle_registry.cpp (emitters.add/remove/clear, select_type/
 //              variant, set_pixels/set_mesh, set_params, info, ensure_slots...)
 //   fbx     — load/unload/info/pause/speed/loop/seek/anim/orbit/auto_rotate/
 //             mesh_snapshot (fbx_rpc.cpp)
-//   model   — #1877 模型浏览/渲染域 (model_rpc.cpp): fbx_load/fbx_list/
+//   model   — 模型浏览/渲染域 (model_rpc.cpp): fbx_load/fbx_list/
 //             fbx_model(材质+贴图)/fbx_anim(含受影响模型)/render(fbx+粒子
 //             模型, 指针/png) — 插件/lua返回指针, debug-server返回json或png
-//   shader  — #1822 set_inject/info (Lua运行时GLSL注入, @LUA_INJECT:hook标记
+//   shader  — set_inject/info (Lua运行时GLSL注入, @LUA_INJECT:hook标记
 //             行整行替换 + 热重载组 ≤500ms 重编译; 全局通用非粒子专用)
-//   fs      — #1873 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
+//   fs      — 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
 //             screenshot(FS层渲染内容截图, path=写文件否则png_b64返回)
 //   fpk     — 资源包: info / scan / exists
 //
@@ -31,18 +31,18 @@
 #include <string>
 
 #include "viewer.h"   // g_viewer.shouldExit (app.exit 安全异步退出)
-#include "i18n.h"     // #1815: app.i18n 翻译查询(trIn)
+#include "i18n.h"     // app.i18n 翻译查询(trIn)
 #include "log.h"
-#include "input_handler.h" // #1826: ui域 — isKnownUIAction/queueUIAction/
+#include "input_handler.h" // ui域 — isKnownUIAction/queueUIAction/
                            // executeUIActionNow(所有模式所有UI功能调用)
-#include "main_dispatch.h" // #1826: mainThreadSync(ui.trigger_sync主线程执行)
-#include "keybind_system.h" // #1826: keybinds().actions() 动作清单
-#include "hot_reload_error.h" // #8986: ui.reload_error → 报错窗口(reportError)
-#include "shader_manager.h" // #1822: shader域 — Lua运行时注入/热更新
+#include "main_dispatch.h" // mainThreadSync(ui.trigger_sync主线程执行)
+#include "keybind_system.h" // keybinds().actions() 动作清单
+#include "hot_reload_error.h" // ui.reload_error → 报错窗口(reportError)
+#include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
-#include "debug_server.h"   // #1873(风主): app.restart/screenshot_file —
+#include "debug_server.h"   // app.restart/screenshot_file —
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
-#include "fcc_version.h"    // #1873: app.info 对齐 /health 需 version 字段
+#include "fcc_version.h"    // app.info 对齐 /health 需 version 字段
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -57,21 +57,21 @@ namespace fccrpc {
 bool rpcParticle(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
-bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out); // #1863
-bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // #1877 模型浏览/渲染域
+bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out);
+bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // 模型浏览/渲染域
 } // namespace fccrpc
 
-// ---- #1822: shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
-// 能力矩阵(#8475/#8478): lua 经本域提交 GLSL 代码片段 → shader 源标记行
+// ---- shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
+// 能力矩阵: lua 经本域提交 GLSL 代码片段 → shader 源标记行
 // (@LUA_INJECT:hook)整行替换 → 所属热重载组 ≤500ms 内重编译(内容寻址缓存
 // 自动失效; 编译失败由各组 rebuild 兜底保留旧 program, 画面不崩)。
-// 与文件热重载(#1632)正交共存: shader 文件改动/注入改动任一触发重建,
+// 与文件热重载正交共存: shader 文件改动/注入改动任一触发重建,
 // getSource 每次重新拼接(文件新内容+当前注入)。
 namespace {
 bool rpcShader(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "set_inject")) {
         // args: {hook, code?, id?} — code 缺省/null/空串 = 清除该hook该属主;
-        // id (#8884) = 属主槽位(同hook多脚本并存, 缺省""=legacy单槽)
+        // id = 属主槽位(同hook多脚本并存, 缺省""=legacy单槽)
         std::string hook = args.value("hook", "");
         if (hook.empty()) {
             out["error"] = "set_inject: missing hook";
@@ -120,7 +120,7 @@ nlohmann::json parseArgs(const char* jsonArgs) {
 // ---- app 域 ----
 bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "info")) {
-        // #1873(风主): 与 GET /health 字段对齐 (status/version/app.*)
+        // 与 GET /health 字段对齐 (status/version/app.*)
         Env::JsonRef dump = Env::instance().dumpJson("app.");
         out = dump;
         out["status"] = "ok";
@@ -129,7 +129,7 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         return true;
     }
     if (!strcmp(op, "restart")) {
-        // #1873(风主): debug-server API lua 等价 — 与 GET|POST /restart 同源。
+        // debug-server API lua 等价 — 与 GET|POST /restart 同源。
         // args.args 非空 = 新参数串(绝对exe路径+args); 空 = 原命令行重放。
         std::string newArgs = args.value("args", "");
         std::string launchCmd, workDir, err;
@@ -145,7 +145,7 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         return true;
     }
     if (!strcmp(op, "screenshot_file")) {
-        // #1873(风主): debug-server API lua 等价 — 与 GET /screenshot 同源
+        // debug-server API lua 等价 — 与 GET /screenshot 同源
         // (区域抓帧, 默认 viewer.imgRect; fmt png|bmp; 同步阻塞≤2.5s)。
         std::string path = args.value("path", "");
         if (path.empty()) { out["error"] = "screenshot_file: missing 'path'"; return true; }
@@ -175,7 +175,7 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         return true;
     }
     if (!strcmp(op, "screenshot")) {
-        // #1815: 下一帧Present前回读backbuffer(含ImGui面板)→PNG
+        // 下一帧Present前回读backbuffer(含ImGui面板)→PNG
         // path须ASCII(stb走fopen); 省略时默认 %TEMP%/fcc_shot.png
         std::string path = args.value("path", "");
         if (path.empty()) {
@@ -194,7 +194,7 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         return true;
     }
     if (!strcmp(op, "i18n")) {
-        // #1815: 翻译查询 {key, lang?} — 验证setTranslation端到端(trIn无副作用)
+        // 翻译查询 {key, lang?} — 验证setTranslation端到端(trIn无副作用)
         // lang省略=当前UI语言; 未注册键返回原文键
         std::string key = args.value("key", "");
         std::string lang = args.value("lang", "");
@@ -247,7 +247,7 @@ bool rpcEnv(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     return true;
 }
 
-// ---- ui 域 (#1826: 所有模式所有UI功能编程调用) ----
+// ---- ui 域 (所有模式所有UI功能编程调用) ----
 // 动作语义 = 键盘keybind action(input_handler.cpp分发链), 覆盖全部模式:
 // 看图(导航/缩放/旋转/全屏)、视频(暂停/seek/速度/音量/截帧)、音乐、
 // 线框编辑、照片编辑器(工具/选区/保存/退出)、粒子面板、设置窗口、
@@ -303,7 +303,7 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         else    { out["error"] = "ui.trigger_sync: main thread busy (timeout)"; }
         return true;
     }
-    // #8986(风主): 热重载报错独立窗口 — lua扩展重跑失败/hot_reload中心/
+    // 热重载报错独立窗口 — lua扩展重跑失败/hot_reload中心/
     // debug-server测试入口。args {label?, title?, text}; 标题宿主侧i18n拼接
     // (lua侧无翻译能力); reportError线程安全。
     if (!strcmp(op, "reload_error")) {
@@ -315,19 +315,18 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             title = std::string(_("重载失败")) + (label.empty() ? "" : ": " + label);
         }
         hotreload::reportError(title, text);
-        // #1958 i18n: 失败toast宿主化(lua侧无翻译能力; #8874首条截断单行化
+        // i18n: 失败toast宿主化(lua侧无翻译能力; 首条截断单行化
         // — ext/lua重跑生成代码经'toast'字段传入, 编程调用不传则不弹)
         std::string toast = args.value("toast", "");
         if (!toast.empty())
             g_viewer.showToast(std::string(_("重载失败")) + ": " + toast,
-                               6.0, kToastColReloadFail);   // #2036: 失败橙
+                               6.0, kToastColReloadFail);   // 失败橙
         out["ok"] = true;
         return true;
     }
-    // #1958(风主"热重载成功且报错窗口开着要报告成功"): 成功状态报告 —
-    // 仅报错窗口已打开时追加(修复闭环), 关闭状态静默丢弃不弹窗。
+    // 成功状态报告 — 仅报错窗口已打开时追加, 关闭状态静默丢弃不弹窗。
     // args {label?, text?, toast?}; 标题/默认正文宿主侧i18n; toast=true时
-    // 弹"已重载: label"(ext/lua重跑完成语义, 替代原lua侧硬编码中文toast)。
+    // 弹"已重载: label"(ext/lua重跑完成语义)。
     if (!strcmp(op, "reload_info")) {
         std::string label = args.value("label", "");
         std::string title = std::string(_("重载成功")) +
@@ -338,7 +337,7 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         if (args.value("toast", false))
             g_viewer.showToast(std::string(_("已重载")) +
                                (label.empty() ? "" : ": " + label),
-                               3.0, kToastColReloadOk);   // #2036: 成功绿
+                               3.0, kToastColReloadOk);   // 成功绿
         out["ok"] = true;
         out["appended"] = appended;
         return true;
@@ -347,7 +346,7 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     return true;
 }
 
-// ── fs域: 全屏粒子(FS)层 debug-server API (#1873) ───────────────────────────
+// ── fs域: 全屏粒子(FS)层 debug-server API ───────────────────────────
 // op "list": FS系统发射器清单+活跃数+世界域 (owner线程同步读)
 // op "screenshot": args {path?, fmt?, x?,y?,w?,h?} — path=写文件;
 //                  无path=png_b64返回(lua侧解码自存)。像素源=最近FS渲染帧。
@@ -378,7 +377,7 @@ static bool rpcFs(const char* op, const nlohmann::json& args,
         return true;
     }
     if (!strcmp(op, "export_atlas")) {
-        // #1873(风主): atlas大纹理导出PNG — 与 particle/export_atlas 同实现
+        // atlas大纹理导出PNG — 与 particle/export_atlas 同实现
         return fccrpc::rpcParticle("export_atlas", args, out);
     }
     out["error"] = std::string("fs: unknown op '") + op + "'";
@@ -436,10 +435,10 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "particle") == 0) handled = fccrpc::rpcParticle(op, args, out);
         else if (strcmp(domain, "fbx") == 0) handled = fccrpc::rpcFbx(op, args, out);
         else if (strcmp(domain, "overlay") == 0) handled = fccrpc::rpcOverlay(op, args, out);
-        else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out); // #1863
+        else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out);
         else if (strcmp(domain, "shader") == 0) handled = rpcShader(op, args, out);
         else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
-        else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out); // #1877
+        else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out);
         else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
@@ -456,8 +455,8 @@ const char* fccRpcDispatch(const char* domain, const char* op,
     }
     (void)handled;
     try {
-        // #1877修复: replace错误处理器 — 结果含非法UTF-8(如坏fbx内 mesh/贴图
-        // 名)时 strict dump 抛316且此处已脱离上方try, 异常会杀死HTTP/插件线程
+        // replace错误处理器 — 结果含非法UTF-8(如坏fbx内 mesh/贴图
+        // 名)时 strict dump 抛异常且此处已脱离上方try, 异常会杀死HTTP/插件线程
         s_buf = out.dump(-1, ' ', false,
                          nlohmann::json::error_handler_t::replace);
     } catch (const std::exception& e) {

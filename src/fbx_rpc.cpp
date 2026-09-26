@@ -1,13 +1,11 @@
 // ============================================================================
-// fbx_rpc.cpp — #1815 fbx rpc域: Lua加载/控制FBX模型查看器 + 网格快照喂粒子
+// fbx_rpc.cpp — fbx rpc域: Lua加载/控制FBX模型查看器 + 网格快照喂粒子
 //
-// 线程模型(★#1815崩溃根治后的正确契约):
+// 线程模型:
 //   - lua fcc.rpc 在 lua插件专属worker线程执行(lua_plugin.cpp g_workThread);
 //   - viewer/ImageList/showImage/FbxPlayer/DX11立即上下文 仅主线程安全;
 //   - 本域全部op经 fcc::mainThreadSync 路由到主线程(main_dispatch.h, 主循环
-//     每帧顶部mainThreadPump)。此前误用粒子owner路由(setParticleOwnerRoute
-//     →粒子GL专用worker线程≠主线程)执行showImage → DX11/g_viewer跨线程竞争
-//     →堆损坏 → LuaJIT LJ_ERRERR未捕获 → 进程崩溃(已实测修复)。
+//     每帧顶部mainThreadPump)。
 //   - 粒子域(particle_registry.cpp)的owner路由保持不变 — 粒子GL操作本来就
 //     属于粒子owner线程, 两套路由各归其位。
 // ops:
@@ -16,9 +14,9 @@
 //   info{}                模型/动画/播放状态全量
 //   pause{on} speed{v} loop{on} seek{t} anim{idx} orbit{dx,dy} auto_rotate{on}
 //   mesh_snapshot{max_tris} → {verts:[8N]} (bind pose归一化[-0.5,0.5]域)
-//   mesh_groups{path}     #1873 独立场景分组网格清单(worker线程, 不碰viewer)
-//   mesh_verts{path,idx,max_tris} #1873 单成员b64顶点流(8float/顶点)
-//   mesh_release{path}    #1873 释放独立场景缓存
+//   mesh_groups{path}     独立场景分组网格清单(worker线程, 不碰viewer)
+//   mesh_verts{path,idx,max_tris} 单成员b64顶点流(8float/顶点)
+//   mesh_release{path}    释放独立场景缓存
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #include "particle_registry.h"     // rpcFbx声明
@@ -33,9 +31,9 @@
 #include <vector>
 
 #include "fbx_player.h"
-#include "fbx_model.h"             // #1873: loadFbxScene独立解析(mesh_groups域)
-#include "fbx_scene_cache.h"       // #1877: 场景缓存共享(model域共用)
-#include "fpk.h"                   // #1977: vfsExists 磁盘优先+fpk包回退(res.fpk)
+#include "fbx_model.h"             // loadFbxScene独立解析(mesh_groups域)
+#include "fbx_scene_cache.h"       // 场景缓存共享(model域共用)
+#include "fpk.h"                   // vfsExists 磁盘优先+fpk包回退(res.fpk)
 #include "main_dispatch.h"
 #include "viewer.h"
 #include "image_ops.h"
@@ -47,19 +45,18 @@ namespace fccrpc {
 using nlohmann::json;
 using fcc::mainThreadSync;
 
-// ---- #1873: 分组网格快照 — 独立场景解析(不碰FbxPlayer/viewer/主线程) ----
+// ---- 分组网格快照 — 独立场景解析(不碰FbxPlayer/viewer/主线程) ----
 // mesh_groups{path}          解析+缓存(worker线程直跑, ufbx解析~1s) → 成员清单
 // mesh_verts{path, idx, max_tris}  单成员b64顶点流(geometryToWorld后原始坐标)
 // mesh_release{path}         释放缓存
 // 供脚本侧把 fbx 模型喂进粒子 mesh 变体(set_mesh), 与 fbx 查看器完全解耦。
-// #1877: 缓存本体抽出为共享接口(fbx_scene_cache.h) — model域(模型浏览/渲染
+// 缓存本体抽出为共享接口(fbx_scene_cache.h) — model域(模型浏览/渲染
 // API)与 fbx 域共用同一份缓存实例。
 static std::mutex g_fbxSceneCacheMtx;
 static std::map<std::string, std::shared_ptr<fbx::FbxSceneData>> g_fbxSceneCache;
 
-// #1877修复: 缓存键归一 — 相对路径按进程cwd展开成绝对路径并lexical规范
-// (weakly_canonical); 否则 "fish.fbx" 与 "D:/x/fish.fbx" 各存一份/查不到
-// (model.render 自动加载走绝对键, fbx_model 相对路径查原始键 → no cached scene)
+// 缓存键归一 — 相对路径按进程cwd展开成绝对路径并lexical规范
+// (weakly_canonical); 否则 "fish.fbx" 与 "D:/x/fish.fbx" 各存一份/查不到缓存。
 static std::string fbxCacheKey(const std::string& path) {
     try {
         std::error_code ec;
@@ -90,7 +87,7 @@ bool fbxSceneCacheErase(const std::string& path) {
 std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
     const std::string& path, std::string& err,
     const std::vector<std::string>* texSearchDirs) {
-    // #1977: 存在性预检走 vfs(磁盘优先+fpk包回退) — loadFbxScene 自带
+    // 存在性预检走 vfs(磁盘优先+fpk包回退) — loadFbxScene 自带
     // vfsRead 回退, 纯磁盘预检会把包内 fbx 挡成 "file not found"。
     if (path.empty() || !fpk::vfsExists(path)) {
         err = "file not found: " + path;
@@ -108,17 +105,17 @@ std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
 
 bool rpcFbx(const char* op, const json& args, json& out) {
     FbxPlayer& fp = g_viewer.fbxPlayer;
-    // ---- #1873(风主#8759): fbx接口直通粒子系统 — model_to_particle 转发 ----
+    // ---- fbx接口直通粒子系统 — model_to_particle 转发 ----
     // fbx域提供统一入口(单模型→粒子变体+贴图自动处理), 实现在particle域。
     if (!strcmp(op, "model_to_particle")) {
         return fccrpc::rpcParticle(op, args, out);
     }
-    // ---- #1873(风主#8759): 列举fbx内的所有模型(材质贴图分组) ----
+    // ---- 列举fbx内的所有模型(材质贴图分组) ----
     // 返回 models:[{model,tex,w,h,nparts,nverts,tris,name,bounds}] —
     // model 序号即 fbx.model_to_particle 的 model 参数。
     if (!strcmp(op, "model_list")) {
         std::string path = args.value("path", "");
-        if (path.empty() || !fpk::vfsExists(path)) {  // #1977: 磁盘+fpk包
+        if (path.empty() || !fpk::vfsExists(path)) {  // 磁盘+fpk包
             out["error"] = "model_list: bad path: " + path;
             return true;
         }
@@ -182,7 +179,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         out["models"] = std::move(models);
         return true;
     }
-    // ---- #1873(风主#8759): 列举fbx内的所有动画 ----
+    // ---- 列举fbx内的所有动画 ----
     if (!strcmp(op, "anim_list")) {
         std::string path = args.value("path", "");
         auto scene = fbxSceneCacheGet(path);
@@ -209,7 +206,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             out["error"] = "load: missing path";
             return true;
         }
-        if (!fpk::vfsExists(path)) {  // #1977: 磁盘+fpk包(存在性语义统一)
+        if (!fpk::vfsExists(path)) {  // 磁盘+fpk包(存在性语义统一)
             out["error"] = "load: file not found: " + path;
             return true;
         }
@@ -337,7 +334,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         else out["auto_rotate"] = (r == 1);
         return true;
     }
-    // ---- #1873(风主): pbr 域 op — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化参数
+    // ---- pbr 域 op — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化参数
     // 支持自定义颜色/各向异性/法向贴图/光照和环境光/水下波纹开关 (覆盖式设置)
     if (!strcmp(op, "pbr")) {
         int r = mainThreadSync<int>([&fp, &args] {
@@ -376,11 +373,11 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             p.metallic = getf("metallic", p.metallic);
             p.specScale = getf("spec_scale", p.specScale);
             p.alphaCutoff = getf("alpha_cutoff", p.alphaCutoff);
-            // #1873: UV 寻址模式 (0=REPEAT 1=MIRROR, 对齐 GPU 寻址/3DMax Tiling)
+            // UV 寻址模式 (0=REPEAT 1=MIRROR, 对齐 GPU 寻址/3DMax Tiling)
             p.uvWrapU = geti("uv_wrap_u", p.uvWrapU);
             p.uvWrapV = geti("uv_wrap_v", p.uvWrapV);
             fp.setPbrParams(p);
-            // #1873(风主): 通用色度键素材适配 — key 色列表按素材声明(通用默认
+            // 通用色度键素材适配 — key 色列表按素材声明(通用默认
             // off=忠实贴图数据)。args:
             //   chroma: 0/1                 — 开关
             //   chroma_dilate: float        — 透明区边缘扩张像素数(默认2)
@@ -413,7 +410,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         else out["ok"] = true;
         return true;
     }
-    // ---- #1873(风主"固定角度对齐参考图"): cam — 相机绝对定位/查询。
+    // ---- cam — 相机绝对定位/查询。
     // {dist?,yaw?,pitch?,fovY?,target?[x,y,z]} 弧度制(yaw/pitch);
     // 无参数 = 查询当前状态 {dist,yaw,pitch,fovY,target}。
     if (!strcmp(op, "cam")) {
@@ -452,7 +449,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         return true;
     }
     if (!strcmp(op, "clear_color")) {
-      // #1873(风主): 清屏色 — {color:[r,g,b]} 或 {argb:0xAARRGGBB}; 无参=查询
+      // 清屏色 — {color:[r,g,b]} 或 {argb:0xAARRGGBB}; 无参=查询
       int r = mainThreadSync<int>([&fp, &args, &out] {
         uint32_t cur = fp.getClearColor();
         if (args.contains("color") && args["color"].is_array() &&
@@ -498,11 +495,11 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             out = std::move(j);
         return true;
     }
-    // ---- #1873: 分组网格快照 — 独立场景, worker线程直跑(ufbx解析~1s不碰渲染) ----
+    // ---- 分组网格快照 — 独立场景, worker线程直跑(ufbx解析~1s不碰渲染) ----
     if (!strcmp(op, "mesh_groups")) {
         std::string path = args.value("path", "");
-        // #1977: 存在性预检走 vfs — 扩展 res 目录打包成 res.fpk 后,
-        // 纯磁盘 fs::exists 把包内 fbx 挡成 "bad path"(鱼缸不显示根因)。
+        // 存在性预检走 vfs — 扩展 res 目录打包成 res.fpk 后,
+        // 纯磁盘 fs::exists 会把包内 fbx 挡成 "bad path"。
         if (path.empty() || !fpk::vfsExists(path)) {
             out["error"] = "mesh_groups: bad path: " + path;
             return true;
@@ -522,7 +519,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         json arr = json::array();
         for (size_t i = 0; i < scene->meshes.size(); ++i) {
             const auto& m = scene->meshes[i];
-            // #1873(风主"视角一模一样"): 世界空间 AABB — 供脚本做 3D↔2D 相机
+            // 世界空间 AABB — 供脚本做 3D↔2D 相机
             // 解算(PnP)精确对齐参考图视角。与 mesh_snapshot 同语义: 顶点再乘
             // geometryToWorld(静态场景多为 identity)。
             float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
@@ -551,7 +548,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             g["name"] = (m.node >= 0 && m.node < (int)scene->nodes.size())
                             ? scene->nodes[m.node].name
                             : std::string();
-            g["node"] = m.node;   // #1873: 实例节点(多材质槽拆分成员共享, 供脚本聚合)
+            g["node"] = m.node;   // 实例节点(多材质槽拆分成员共享, 供脚本聚合)
             g["nverts"] = (int)m.vertexCount;
             g["tris"] = (int)(m.vertexCount / 3);
             g["tex"] = (m.material >= 0 && m.material < (int)scene->materials.size())
@@ -560,14 +557,14 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             g["u"] = {uMin, uMax};
             g["v"] = {vMin, vMax};
             g["uvXf"] = m.hasUvXf;
-            // #1873: 世界空间 AABB [xmin,ymin,zmin,xmax,ymax,zmax]
+            // 世界空间 AABB [xmin,ymin,zmin,xmax,ymax,zmax]
             g["bounds"] = {bxn, byn, bzn, bxx, byx, bzx};
             arr.push_back(std::move(g));
         }
         json tx = json::array();
         for (const auto& t : scene->textures)
             tx.push_back({{"name", t.name}, {"w", t.w}, {"h", t.h}});
-        fbxSceneCachePut(path, std::move(scene));   // #1877 共享缓存
+        fbxSceneCachePut(path, std::move(scene));   // 共享缓存
         out["ok"] = true;
         out["groups"] = std::move(arr);
         out["textures"] = std::move(tx);

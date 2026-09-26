@@ -1,14 +1,13 @@
 #pragma once
 // ============================================================================
-// m2p_cache.h — #1873(风主#8774): model_to_particle 引擎侧磁盘缓存
+// m2p_cache.h — model_to_particle 引擎侧磁盘缓存
 //
 // 动态槽(17-63)mesh持久化: 逐模型指纹命中 = 跳过fbx解析+mesh构建;
 // 逐贴图指纹命中 = 跳过解析, 原始mip0像素直传处理(keys/dilate)+上传管线。
 //  - mesh指纹 = fbx文件身份(size+mtime) + 模型定位(model序号/贴图名/
 //    meshIdx/placeholder) + 全部构建参数(FbxMeshBuildParams逐字段)
-//    + tex_dirs贴图文件清单digest(#1939: mesh条目bake解析贴图名, 贴图
-//    改名/换格式(png→jpg)必须失效 — 旧指纹不含目录状态, fbx未变时命中
-//    陈旧条目供应已不存在的.png名=鱼不显示根因)
+//    + tex_dirs贴图文件清单digest(mesh条目bake解析贴图名, 贴图
+//    改名/换格式(png→jpg)必须失效 — 指纹含目录状态)
 //  - 贴图指纹 = fbx文件身份 + 贴图名 + tex_dirs内同名文件身份(外部贴图
 //    变更失效) + keys签名 + dilate
 // 缓存目录 = exe目录\.cache\m2p\<fp十六进制>.{mesh|tex}, 超量按mtime淘汰。
@@ -25,13 +24,13 @@ namespace particles {
 // fbx文件身份(size+mtime); 失败返回false(调用方本次禁用缓存)
 bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime);
 
-// tex_dirs贴图文件清单digest(#1939): 各目录内图像扩展名文件的小写名+size
+// tex_dirs贴图文件清单digest: 各目录内图像扩展名文件的小写名+size
 // +mtime按名排序后FNV — 目录不存在/无图像文件=空digest(不失效)
 uint64_t m2pTexDirsDigest(const std::vector<std::string>& texDirs);
 
 // 指纹 = 16位hex文件名(内容=FNV-1a 64bit, 含语义版本盐); meshIdx/placeholder
 // 为FbxMeshVarSpec规格项(变体构建内容相关, 一并入指纹);
-// texDirDigest=m2pTexDirsDigest产物(#1939: 贴图清单变化失效mesh缓存)
+// texDirDigest=m2pTexDirsDigest产物(贴图清单变化使mesh缓存失效)
 std::string m2pMeshFp(const std::string& path, uint64_t fSize, int64_t fMtime,
                       int model, const std::string& texOverride,
                       const FbxMeshBuildParams& bp, int meshIdx,
