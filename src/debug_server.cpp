@@ -1066,6 +1066,11 @@ bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
                  : encodePngFromRgba(rgba, *outW, *outH, outImg);
 }
 
+bool debugServerCapturePending() {
+    std::lock_guard<std::mutex> lk(g_snap.mtx);
+    return g_snap.pending && !g_snap.done;
+}
+
 void debugServerCaptureFrameTick() {
 #ifdef FCC_USE_DX11
     int x = 0, y = 0, w = 0, h = 0;

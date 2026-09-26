@@ -5280,7 +5280,9 @@ int main(int argc, char **argv) {
             !softBodyActive && !videoPlaying && !uiActive &&
             !g_viewer.slideshowActive && // 幻灯片模式定时切图不可休眠
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
-            g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0) {
+            g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0 &&
+            !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
+            !debugServerCapturePending()) {
           std::this_thread::sleep_for(std::chrono::microseconds(500));
           continue;
         }

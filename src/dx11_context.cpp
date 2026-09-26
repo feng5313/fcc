@@ -115,6 +115,67 @@ bool dx11IsBasicRenderDriver() {
 }
 
 // ============================================================================
+// 显示适配器选择 — 设备应建在持有显示输出的GPU上
+// D3D11CreateDevice(nullptr)=适配器0; 多卡时若适配器0无任何显示输出而显示器
+// 接在另一块GPU上, DWM 需跨卡合成呈现(固定开销, 4K约数ms/帧, GPU被灌满)。
+// 规则: 适配器0持有任一显示输出(笔记本Optimus等正常拓扑)→维持默认不变;
+//       否则选持有主显示器(MonitorFromPoint(0,0))的硬件适配器。
+// 返回已AddRef的适配器(调用方Release); nullptr=维持默认。
+// ============================================================================
+static IDXGIAdapter1* pickDisplayAdapter() {
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return nullptr;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory)
+        return nullptr;
+
+    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    bool adapter0HasOutput = false;          // 适配器0持有输出→维持默认
+    IDXGIAdapter1* primaryOwner = nullptr;   // 持有主显示器的硬件适配器
+    IDXGIAdapter1* adapter = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 adesc = {};
+        adapter->GetDesc1(&adesc);
+        bool software = (adesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
+                        adesc.VendorId == 0x1414;  // 微软软件适配器
+        bool ownsPrimary = false;
+        IDXGIOutput* output = nullptr;
+        for (UINT j = 0; adapter->EnumOutputs(j, &output) != DXGI_ERROR_NOT_FOUND; ++j) {
+            DXGI_OUTPUT_DESC odesc = {};
+            if (SUCCEEDED(output->GetDesc(&odesc)) && odesc.Monitor) {
+                if (i == 0) adapter0HasOutput = true;
+                if (odesc.Monitor == primary) ownsPrimary = true;
+            }
+            output->Release();
+        }
+        if (!software && ownsPrimary && !primaryOwner) {
+            primaryOwner = adapter;  // 转移引用, 不Release
+            break;
+        }
+        adapter->Release();
+    }
+    factory->Release();
+    if (adapter0HasOutput && primaryOwner) {  // 适配器0正常带输出→维持默认
+        primaryOwner->Release();
+        return nullptr;
+    }
+    if (primaryOwner) {
+        DXGI_ADAPTER_DESC1 d = {};
+        primaryOwner->GetDesc1(&d);
+        char name[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name,
+                            sizeof(name), nullptr, nullptr);
+        dbgPrint("[DX11] 设备改用显示适配器: %s (适配器0无输出, 消除跨卡合成)\n", name);
+    }
+    return primaryOwner;
+}
+
+// ============================================================================
 // 异步设备创建（与窗口创建并行执行）
 // ============================================================================
 #include <thread>
@@ -141,9 +202,12 @@ void dx11CreateDeviceAsync() {
 
         D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
         D3D_FEATURE_LEVEL obtainedFL;
-        HRESULT hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        IDXGIAdapter1* selAd = pickDisplayAdapter();
+        HRESULT hr = s_pD3D11CreateDevice(selAd,
+            selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
             0, fls, 2, D3D11_SDK_VERSION,
             &g_dx11.device, &obtainedFL, &g_dx11.context);
+        if (selAd) selAd->Release();
         if (SUCCEEDED(hr)) {
             dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
             s_deviceCreated.store(true, std::memory_order_release);
@@ -174,9 +238,12 @@ bool dx11Init(HWND hwnd, int w, int h) {
         if (!g_dx11.device) {
             D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
             D3D_FEATURE_LEVEL obtainedFL;
-            hr = s_pD3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            IDXGIAdapter1* selAd = pickDisplayAdapter();
+            hr = s_pD3D11CreateDevice(selAd,
+                selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
                 0, fls2, 2, D3D11_SDK_VERSION,
                 &g_dx11.device, &obtainedFL, &g_dx11.context);
+            if (selAd) selAd->Release();
         }
     }
     double tDevice = platformGetTime();

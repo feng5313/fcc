@@ -90,7 +90,11 @@ public:
 
     // ---- Check if any plugin has registered UI draw callbacks ----
     // Used by main loop to keep rendering when plugin UI may be active
-    bool hasDrawCallbacks() const { return !m_uiDrawCallbacks.empty(); }
+    bool hasDrawCallbacks() const {
+        for (const auto& cb : m_uiDrawCallbacks)
+            if (cb.active) return true;
+        return false;
+    }
 
     // ---- Legacy compatibility (for existing code) ----
     bool mpvAvailable() const;
@@ -235,6 +239,8 @@ public:
 
     // ---- Plugin callback registration (called from host API callbacks) ----
     void registerUIDraw(void(*callback)(void*), void* userdata);
+    void setDrawActive(bool active);   // v33: 回调内报告本帧绘制活跃度
+    void notifyUIDrawActivity() { m_drawActivityCount++; }  // v33: 绘制类宿主API计数
     void registerInput(bool(*callback)(int,int,int,int,int,void*), void* userdata);
 
     // ---- v4: Display override support ----
@@ -433,12 +439,17 @@ private:
     };
     std::vector<InputCallback> m_inputCallbacks;
 
-    // UI draw callbacks
+    // UI draw callbacks (active: v33 ui_draw_set_active — false=本回调
+    // 近期无绘制内容, hasDrawCallbacks() 不计入 → 空闲休眠可生效)
     struct UIDrawCallback {
         void (*callback)(void*);
         void* userdata;
+        bool active = true;
     };
     std::vector<UIDrawCallback> m_uiDrawCallbacks;
+    // v33: 本广播回调内的绘制活动计数(ui_begin/屏幕绘制调用次数)与显式声明
+    int m_drawActivityCount = 0;
+    int m_drawActiveExplicit = -1;   // -1=未显式声明, 0/1=ui_draw_set_active值
 
     // Menu items from plugins
     std::vector<MenuItem> m_menuItems;

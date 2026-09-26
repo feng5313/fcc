@@ -446,6 +446,10 @@ static void cb_ui_show_toast(const char* text) {
 static void cb_ui_register_draw(void(*callback)(void*), void* userdata) {
     PluginHost::instance().registerUIDraw(callback, userdata);
 }
+// v33: 绘制回调内报告活跃度(仅渲染线程broadcastUIDraw期间或插件初始化时调用)
+static void cb_ui_draw_set_active(bool active) {
+    PluginHost::instance().setDrawActive(active);
+}
 
 // Input hooks
 static void cb_input_register(bool(*callback)(int,int,int,int,int,void*), void* userdata) {
@@ -522,6 +526,7 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
     // flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
     //        32=不设置位置(让ImGui完全自管理)
+    PluginHost::instance().notifyUIDrawActivity();   // v33: 有真实窗口绘制=活跃
     bool noSetPos = (flags & 32) != 0;
     if (!noSetPos && x >= 0 && y >= 0)
         ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Appearing);
@@ -787,6 +792,7 @@ static ImFont* resolveAndPushFont(const char* font_family, float size) {
 
 static void cb_draw_text_screen(const char* font_family, float x, float y, float size,
                                 float r, float g, float b, float a, const char* text) {
+    PluginHost::instance().notifyUIDrawActivity();   // v33
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     ImFont* font = resolveAndPushFont(font_family, size);
     ImU32 col = IM_COL32((int)(r*255.0f), (int)(g*255.0f), (int)(b*255.0f), (int)(a*255.0f));
@@ -798,6 +804,7 @@ static void cb_draw_text_shadowed(const char* font_family, float x, float y, flo
                                   float r, float g, float b, float a,
                                   float sr, float sg, float sb, float sa,
                                   float radius, const char* text) {
+    PluginHost::instance().notifyUIDrawActivity();   // v33
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     ImFont* font = resolveAndPushFont(font_family, size);
     ImU32 mainCol = IM_COL32((int)(r*255.0f), (int)(g*255.0f), (int)(b*255.0f), (int)(a*255.0f));
@@ -820,6 +827,7 @@ static void cb_draw_text_shadowed(const char* font_family, float x, float y, flo
 
 static void cb_draw_rect_screen(float x, float y, float w, float h,
                                 float r, float g, float b, float a) {
+    PluginHost::instance().notifyUIDrawActivity();   // v33
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     ImU32 col = IM_COL32((int)(r*255.0f), (int)(g*255.0f), (int)(b*255.0f), (int)(a*255.0f));
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col);
@@ -1933,6 +1941,7 @@ static void cb_ui_draw_rect_filled(float x, float y, float w, float h, float r, 
     // x,y are window-local coordinates — SAME system as SetCursorPos.
     // SetCursorPos(local) → CursorPos = window->Pos - scroll + local
     // (imgui.cpp:11661, NO WindowPadding in this formula)
+    PluginHost::instance().notifyUIDrawActivity();   // v33
     ImVec2 winPos = ImGui::GetWindowPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float sx = winPos.x + x - ImGui::GetScrollX();
@@ -1945,6 +1954,7 @@ static void cb_ui_draw_rect_filled(float x, float y, float w, float h, float r, 
 static void cb_ui_draw_rect_gradient_v(float x, float y, float w, float h,
                                        float r, float g, float b, float aTop, float aBottom) {
     if (w <= 0.f || h <= 0.f) return;
+    PluginHost::instance().notifyUIDrawActivity();   // v33
     ImVec2 winPos = ImGui::GetWindowPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float sx = winPos.x + x - ImGui::GetScrollX();
@@ -2911,6 +2921,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_set_menu_visible = cb_ui_set_menu_visible;
     m_hostApi->ui_show_toast = cb_ui_show_toast;
     m_hostApi->ui_register_draw = cb_ui_register_draw;
+    m_hostApi->ui_draw_set_active = cb_ui_draw_set_active;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;
@@ -3550,8 +3561,18 @@ void PluginHost::broadcastInputEvent(int eventType, int key, int x, int y, int m
 
 void PluginHost::broadcastUIDraw() {
     for (auto& cb : m_uiDrawCallbacks) {
+        m_drawActivityCount = 0;
+        m_drawActiveExplicit = -1;
         cb.callback(cb.userdata);
+        // v33活跃度: 显式声明优先; 否则按实际绘制调用自动判定 —
+        // 无绘制内容 → active=false → 主循环空闲休眠优化不再被恒真阻断
+        cb.active = (m_drawActiveExplicit >= 0) ? (m_drawActiveExplicit != 0)
+                                                : (m_drawActivityCount > 0);
     }
+}
+
+void PluginHost::setDrawActive(bool active) {
+    m_drawActiveExplicit = active ? 1 : 0;   // 广播中=当前回调; 否则下次广播生效
 }
 
 // ---- Plugin callback registration ----

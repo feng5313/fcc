@@ -808,6 +808,14 @@ typedef struct FccHostApi {
     // 列目录(含 fpk 虚拟项), JSON 同 list_files; 虚拟目录亦可列。
     int (*vfs_list)(const char* dir, char* outBuf, int outBufSize);
 
+    // ---- v33: UI绘制回调活跃度 (append-only) ----
+    // 在 ui_register_draw 回调内调用: 本回调本帧无实际绘制内容时传 false,
+    // 宿主据此判定"无插件UI需要持续渲染" → 静态画面空闲休眠优化生效
+    // (否则全速重绘+Present, 4K下每帧DWM合成~3ms纯浪费)。
+    // 有任何绘制输出时传 true 恢复。不调用=恒视为活跃(向后兼容)。
+    // 回调外调用: 应用于本插件全部绘制回调。
+    void (*ui_draw_set_active)(bool active);
+
 } FccHostApi;
 
 // ============================================================================

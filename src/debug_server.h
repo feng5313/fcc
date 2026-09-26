@@ -64,6 +64,8 @@ bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
                              std::vector<uint8_t>* outImg, int* outW, int* outH);
 // 渲染主循环每帧调用(Present前): 有pending请求则执行抓帧并唤醒等待者
 void debugServerCaptureFrameTick();
+// 是否有截图请求待消费 — 主循环空闲休眠的唤醒条件(否则截图饿死超时)
+bool debugServerCapturePending();
 
 // ── debug-server API 的进程内等价实现 ──
 // HTTP 端点与 lua fcc.* API 共用同一实现, 保证两侧行为一致。
