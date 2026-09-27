@@ -197,6 +197,12 @@ static int cb_config_get_int(const char* key) {
 bool isEditorActive_forPlugin() { return editor::isEditorActive(); }
 
 static bool cb_config_get_bool(const char* key) {
+    // 扩展包开关约定键: "extension_enabled:<pkg>" — lua插件加载扩展包时
+    // 查询(settings 扩展页勾选框 ↔ g_config.extensionSwitches 持久化)
+    if (strncmp(key, "extension_enabled:", 18) == 0) {
+        auto it = g_config.extensionSwitches.find(key + 18);
+        return it == g_config.extensionSwitches.end() ? true : it->second;
+    }
     // shadowEnabled 走 imageShadowEnabled() — 本图"设置"覆盖优先
     if (strcmp(key, "shadowEnabled") == 0) return imageShadowEnabled();
     if (strcmp(key, "alwaysOnTop") == 0) return g_config.alwaysOnTop;

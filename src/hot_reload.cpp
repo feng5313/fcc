@@ -675,6 +675,22 @@ int extScan(double now, bool force = false) {
         // 尾部再采样g1比对 — 变化(shader需后台重编译~数十秒)时toast告知
         // 管线在跑; 注释级/纯lua级改动(gen不变)不提示零打扰。
         std::string code = "do local bad={}\n";
+        // 包名并入 Env lua.extensions(设置扩展页"运行中"状态源): 运行期新装/
+        // 变更的扩展包重跑即标记已加载 — 走 fcc.env_get/env_set 公共API面
+        // (host v30+; 老宿主 fcc.env_get 为 nil → pcall 静默跳过)。
+        {
+            std::string esc;  // 目录名最小Lua转义(引号/反斜杠)
+            for (char c : pkg)
+                esc += (c == '"' || c == '\\') ? std::string("\\") + c
+                                               : std::string(1, c);
+            code += "pcall(function() ";
+            code += "local cur=fcc.env_get and fcc.env_get('lua.extensions') or {} ";
+            code += "local hit=false ";
+            code += "for _,n in ipairs(cur or {}) do if n=='" + esc +
+                    "' then hit=true break end end ";
+            code += "if not hit then cur[#cur+1]='" + esc + "' ";
+            code += "fcc.env_set('lua.extensions',cur) end end) ";
+        }
         code += "local gi0=fcc.rpc and fcc.rpc('shader','info') or {} ";
         code += "local g0=(gi0.injects and gi0.injects.gen) or -1 ";
         for (auto& p : scripts) {

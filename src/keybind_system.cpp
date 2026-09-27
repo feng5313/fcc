@@ -217,6 +217,10 @@ void KeyBindSystem::initDefaults() {
       // Settings (FIXED — cannot be rebound)
       {"toggle_settings", "打开/关闭设置界面", "设置", true},
       {"toggle_keybind_settings", "打开/关闭键鼠设置界面", "设置", true},
+
+      // Extensions management (no default binding)
+      {"open_extensions_settings", "打开设置「扩展」页（插件/扩展管理）", "设置",
+       false},
   };
 
   // Default bindings

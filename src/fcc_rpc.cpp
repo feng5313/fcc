@@ -19,6 +19,7 @@
 //   fs      — 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
 //             screenshot(FS层渲染内容截图, path=写文件否则png_b64返回)
 //   fpk     — 资源包: info / scan / exists
+//   market  — 插件/扩展市场(设置「扩展」页同源): search / download / status
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -40,6 +41,7 @@
 #include "hot_reload_error.h" // ui.reload_error → 报错窗口(reportError)
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
+#include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
 #include "debug_server.h"   // app.restart/screenshot_file —
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
 #include "fcc_version.h"    // app.info 对齐 /health 需 version 字段
@@ -416,6 +418,71 @@ static bool rpcFpk(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ---- market 域 — 插件/扩展市场(#2059; 与设置「扩展」页同源) ----
+// 能力一致性: UI按钮/插件/Lua(fcc.rpc)/debug-server(/rpc/market/*)同一入口,
+// 无头安装与自动化测试可用。search/download 为异步任务(结果轮询 status)。
+static bool rpcMarket(const char* op, const nlohmann::json& args,
+                      nlohmann::json& out) {
+    if (!strcmp(op, "search")) {
+        // 触发 GitHub 搜索(fcc-plugin-*/fcc-extension-*); 结果经 status 轮询
+        market::searchAsync();
+        out["ok"] = true;
+        out["note"] = "async; poll market.status";
+        return true;
+    }
+    if (!strcmp(op, "download")) {
+        // args.repo = "owner/repo" 或完整 URL; busy 时忽略(单任务串行)
+        std::string repo = args.value("repo", args.value("url", ""));
+        if (repo.empty()) {
+            out["error"] = "market.download: missing 'repo'";
+            return true;
+        }
+        market::downloadAsync(repo);
+        out["ok"] = true;
+        out["note"] = "async; poll market.status";
+        return true;
+    }
+    if (!strcmp(op, "status")) {
+        market::SearchSnap ss = market::searchSnap();
+        market::DlSnap ds = market::dlSnap();
+        const char* stName;
+        switch (ss.st) {
+        case market::SearchSt::Searching: stName = "searching"; break;
+        case market::SearchSt::Done: stName = "done"; break;
+        case market::SearchSt::Failed: stName = "failed"; break;
+        default: stName = "idle"; break;
+        }
+        out["search"]["state"] = stName;
+        out["search"]["error"] = ss.error;
+        out["search"]["count"] = (int)ss.repos.size();
+        if (ss.st == market::SearchSt::Done) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (auto& r : ss.repos) {
+                arr.push_back({{"full_name", r.fullName},
+                               {"stars", r.stars},
+                               {"branch", r.branch},
+                               {"description", r.description}});
+            }
+            out["search"]["repos"] = std::move(arr);
+        }
+        const char* dlName;
+        switch (ds.st) {
+        case market::DlSt::Working: dlName = "working"; break;
+        case market::DlSt::Done: dlName = "done"; break;
+        case market::DlSt::Failed: dlName = "failed"; break;
+        default: dlName = "idle"; break;
+        }
+        out["download"]["state"] = dlName;
+        out["download"]["repo"] = ds.repo;
+        out["download"]["message"] = ds.message;
+        out["download"]["pending_restart"] = ds.pendingRestart;
+        return true;
+    }
+    (void)args;
+    out["error"] = std::string("market: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -440,6 +507,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
         else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out);
         else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
+        else if (strcmp(domain, "market") == 0) handled = rpcMarket(op, args, out);
         else {
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;

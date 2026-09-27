@@ -49,10 +49,14 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
+#include <sstream>
 #include <thread>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
 #include <nlohmann/json.hpp>
+#include "fpk.h"             // 扩展页: vfsListDir枚举扩展包(磁盘+fpk内置)
+#include "plugin_market.h"   // 扩展页: GitHub 搜索/README/下载安装
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -822,6 +826,9 @@ static json configToJson() {
   // Generic plugin switches (key=DLL filename, value=enabled)
   for (auto& [k, v] : g_config.pluginSwitches)
       j["plugins"]["switches"][k] = v;
+  // Extension package switches (key=package dir name, value=enabled)
+  for (auto& [k, v] : g_config.extensionSwitches)
+      j["extensions"]["switches"][k] = v;
   j["video"]["frame_dir"] = g_config.videoFrameDir;
   // SR
   j["sr"]["enabled"] = g_config.srEnabled;
@@ -1160,6 +1167,11 @@ static void jsonToConfig(const json &j) {
   if (j.contains("plugins") && j["plugins"].contains("switches")) {
       for (auto& [k, v] : j["plugins"]["switches"].items())
           g_config.pluginSwitches[k] = v.get<bool>();
+  }
+  // Extension package switches
+  if (j.contains("extensions") && j["extensions"].contains("switches")) {
+      for (auto& [k, v] : j["extensions"]["switches"].items())
+          g_config.extensionSwitches[k] = v.get<bool>();
   }
   g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
   // SR
@@ -4136,671 +4148,473 @@ void renderSettingsWindow() {
       }
     }
 
-    // ---- 插件相关 ----
+    // ---- 扩展（插件/扩展管理 + 获取更多 + 插件API） ----
     if (ImGui::BeginTabItem(
-            _("插件"), nullptr,
+            _("扩展"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins)
                 ? ImGuiTabItemFlags_SetSelected
                 : 0)) {
       if (!s_forceTabSwitch)
         s_currentTab = SettingsTab::Plugins;
-      ImGui::TextColored(getAccentColor(), _("插件开关"));
-      // ---- libmpv 视频组件一键下载(dll 不随安装包分发; 按钮常显) ----
+
+      // exe 目录(进程内缓存)
+      static std::string s_exeDir = [] {
+        wchar_t w[MAX_PATH * 4] = {};
+        DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 4);
+        return n ? fcc::pathToUtf8(std::filesystem::path(w).parent_path())
+                 : std::string(".");
+      }();
+
+      // 已加载Lua扩展包清单(Env "lua.extensions", lua插件启动/热重载发布;
+      // 1s 轮询 — 下载新扩展后自动变"运行中")
+      static std::set<std::string> s_loadedExts;
+      static double s_loadedExtsAt = -10.0;
+      if (ImGui::GetTime() - s_loadedExtsAt > 1.0) {
+        s_loadedExtsAt = ImGui::GetTime();
+        s_loadedExts.clear();
+        nlohmann::json jv;
+        if (Env::instance().getJson("lua.extensions", jv) && jv.is_array())
+          for (auto& v : jv)
+            if (v.is_string()) s_loadedExts.insert(v.get<std::string>());
+      }
+
+      // ---- 内置插件定义(顶置排序 + 友好名) ----
+      struct BuiltinDef {
+        const char* dll;
+        const char* label;
+      };
+      static const BuiltinDef kBuiltinPlugins[] = {
+          {"fcc_mpv_plugin.dll", "MPV 媒体插件"},
+          {"fcc_webm_plugin.dll", "WebM/AV1 视频插件"},
+          {"fcc_lua_plugin.dll", "Lua 脚本引擎"},
+      };
+      auto builtinOrder = [&](const std::string& dll) -> int {
+        for (int i = 0; i < 3; i++)
+          if (_stricmp(dll.c_str(), kBuiltinPlugins[i].dll) == 0) return i;
+        return -1;
+      };
+
+      // ================= 插件列表 =================
+      ImGui::TextColored(getAccentColor(), _("插件"));
       {
-        // 0=空闲 1=下载中 2=成功(需重启) 3=失败
+        auto& dlls = plugins().discoveredPluginDLLs();
+        std::vector<std::string> sorted(dlls.begin(), dlls.end());
+        std::sort(sorted.begin(), sorted.end(),
+                  [&](const std::string& a, const std::string& b) {
+                    int oa = builtinOrder(a), ob = builtinOrder(b);
+                    if (oa != ob) {
+                      if (oa < 0) return false;  // 内置顶置
+                      if (ob < 0) return true;
+                      return oa < ob;
+                    }
+                    return _stricmp(a.c_str(), b.c_str()) < 0;
+                  });
+
+        // libmpv 下载状态机(供 mpv 行尾按钮; 0=空闲 1=下载中 2=成功需重启 3=失败)
         static std::atomic<int> s_mpvDl{0};
         static std::string s_mpvDlErr;
         static std::thread s_mpvDlTh;
         std::string pluginsDir;
-        {  // 进程内缓存(exe目录恒定; 避免每帧 GetModuleFileName)
+        {  // exe 旁 plugins 目录(缓存)
           static std::string s_pluginsDir = mpvfetch::exePluginsDirUtf8();
           pluginsDir = s_pluginsDir;
         }
-        const bool present = mpvfetch::dllPresentIn(pluginsDir);
-        if (s_mpvDl.load() == 1) {
-          ImGui::TextDisabled("%s", _("正在下载视频组件 libmpv（约120MB）..."));
-        } else {
-          if (present && s_mpvDl.load() != 2) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-            ImGui::Text("%s", _("libmpv 视频组件已安装"));
-            ImGui::PopStyleColor();
-          } else if (!present) {
-            ImGui::TextWrapped("%s", _("视频组件 libmpv 未安装 — 视频播放/视频缩略图不可用"));
-          }
-          if (s_mpvDl.load() == 2) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-            ImGui::Text("%s", _("libmpv 已下载，重启程序后生效"));
-            ImGui::PopStyleColor();
-          } else if (s_mpvDl.load() == 3) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
-            ImGui::Text("%s", _("libmpv 下载失败"));
-            ImGui::PopStyleColor();
-            if (!s_mpvDlErr.empty())
-              ImGui::TextDisabled("%s", _(s_mpvDlErr.c_str()));
-          }
-          // 下载按钮常显: 未安装=一键下载; 已安装=重新下载
-          const char* btn = present ? _("重新下载 libmpv") : _("一键下载 libmpv 视频组件");
-          if (s_mpvDl.load() != 1 && ImGui::Button(btn)) {
-            s_mpvDlErr.clear();
-            s_mpvDl.store(1);
-            if (s_mpvDlTh.joinable()) s_mpvDlTh.join();
-            s_mpvDlTh = std::thread([pluginsDir]() {
-              std::string err;
-              // Ok=落位成功; PendingRestart=dll被本进程占用, 已存.new,
-              // 重启后由启动期换名生效 — 对用户均呈现"重启后生效"
-              mpvfetch::FetchResult r = mpvfetch::fetchTo(pluginsDir, &err);
-              if (r != mpvfetch::FetchResult::Fail) {
-                // 下载的 dll 不在卸载清单(非安装包文件) — 补录(若清单存在)
-                namespace fs = std::filesystem;
-                fs::path mf = fcc::utf8ToPath(pluginsDir).parent_path() /
-                              "uninstall_manifest.txt";
-                std::error_code ec;
-                if (fs::exists(mf, ec)) {
-                  std::ofstream f(mf, std::ios::binary | std::ios::app);
-                  f << "plugins/libmpv-2.dll\n";
-                }
-              } else {
-                s_mpvDlErr = err;
-              }
-              s_mpvDl.store(r == mpvfetch::FetchResult::Fail ? 3 : 2);
-            });
-            s_mpvDlTh.detach();
-          }
-        }
-      }
-      // Auto-generate toggle for each discovered plugin DLL
-      auto& dlls = plugins().discoveredPluginDLLs();
-      if (dlls.empty()) {
-        ImGui::TextDisabled(_("  未发现插件"));
-      } else {
-        for (auto& dllName : dlls) {
-          // Get enabled state from config (default: true)
+        const bool mpvPresent = mpvfetch::dllPresentIn(pluginsDir);
+
+        for (auto& dllName : sorted) {
+          // 配置开关(默认启用; 兼容旧 mpv_enabled)
           bool enabled = true;
           auto it = g_config.pluginSwitches.find(dllName);
           if (it != g_config.pluginSwitches.end()) enabled = it->second;
-          // Backward compat: old mpv_enabled flag
-          if (dllName.find("mpv") != std::string::npos)
-            enabled = enabled && g_config.mpvPluginEnabled;
+          const bool isMpv = dllName.find("mpv") != std::string::npos;
+          if (isMpv) enabled = enabled && g_config.mpvPluginEnabled;
 
-          // Find loaded plugin info for nicer display
-          std::string label = dllName.c_str();
+          // 显示名: 内置友好名 / 已加载插件的 name+desc / DLL文件名
+          std::string label = dllName;
           bool isLoaded = false;
           for (auto& p : plugins().plugins()) {
             if (p.dllPath.find(dllName) != std::string::npos) {
-              label = std::string(p.name) + " (" + p.description + ")";
+              if (p.name[0])
+                label = std::string(p.name) +
+                        (p.description[0]
+                             ? " — " + std::string(p.description)
+                             : "");
               isLoaded = p.initialized;
               break;
             }
           }
+          const int bOrder = builtinOrder(dllName);
+          if (bOrder >= 0) label = _(kBuiltinPlugins[bOrder].label);
+          std::string cbLabel = label + "###plug_" + dllName;
 
           bool newEnabled = enabled;
-          if (ImGui::Checkbox(label.c_str(), &newEnabled)) {
+          if (ImGui::Checkbox(cbLabel.c_str(), &newEnabled)) {
             g_config.pluginSwitches[dllName] = newEnabled;
-            // Sync old mpv flag for backward compat
-            if (dllName.find("mpv") != std::string::npos)
-              g_config.mpvPluginEnabled = newEnabled;
+            if (isMpv) g_config.mpvPluginEnabled = newEnabled;  // 兼容旧字段
             settingsSave();
             s_pluginSettingsChanged = true;
           }
-          // Show status badge
+          // ---- mpv 行: [下载 libmpv]按钮 在 状态左侧; 状态优先提示libmpv ----
+          if (isMpv) {
+            const int dl = s_mpvDl.load();
+            ImGui::SameLine();
+            if (dl == 1) {
+              ImGui::BeginDisabled();
+              ImGui::Button(_("下载中..."));
+              ImGui::EndDisabled();
+            } else if (ImGui::Button(_("下载 libmpv"))) {
+              s_mpvDlErr.clear();
+              s_mpvDl.store(1);
+              if (s_mpvDlTh.joinable()) s_mpvDlTh.join();
+              s_mpvDlTh = std::thread([pluginsDir]() {
+                std::string err;
+                // Ok=落位成功; PendingRestart=dll被本进程占用, 已存.new,
+                // 重启后启动期换名生效 — 对用户均呈现"重启后生效"
+                mpvfetch::FetchResult r = mpvfetch::fetchTo(pluginsDir, &err);
+                if (r != mpvfetch::FetchResult::Fail) {
+                  // 下载产物不在卸载清单 — 补录(若清单存在)
+                  std::error_code ec;
+                  std::filesystem::path mf =
+                      fcc::utf8ToPath(pluginsDir).parent_path() /
+                      "uninstall_manifest.txt";
+                  if (std::filesystem::exists(mf, ec)) {
+                    std::ofstream f(mf, std::ios::binary | std::ios::app);
+                    f << "plugins/libmpv-2.dll\n";
+                  }
+                } else {
+                  s_mpvDlErr = err;
+                }
+                s_mpvDl.store(r == mpvfetch::FetchResult::Fail ? 3 : 2);
+              });
+              s_mpvDlTh.detach();
+            }
+            // 状态: libmpv 状态优先(未下载必须提示), 其次插件启停状态
+            ImGui::SameLine();
+            if (dl == 1) {
+              ImGui::PushStyleColor(ImGuiCol_Text,
+                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
+              ImGui::TextUnformatted(_("下载中..."));
+              ImGui::PopStyleColor();
+            } else if (dl == 2) {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+              ImGui::TextUnformatted(_("libmpv 已下载，重启程序后生效"));
+              ImGui::PopStyleColor();
+            } else if (dl == 3) {
+              ImGui::PushStyleColor(ImGuiCol_Text,
+                                    ImVec4(1.0f, 0.3f, 0.3f, 1));
+              ImGui::TextUnformatted(_("libmpv 下载失败"));
+              ImGui::PopStyleColor();
+            } else if (!mpvPresent) {
+              ImGui::PushStyleColor(ImGuiCol_Text,
+                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
+              ImGui::TextUnformatted(_("未下载 libmpv"));
+              ImGui::PopStyleColor();
+            } else {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+              ImGui::TextUnformatted(_("已启用"));
+              ImGui::PopStyleColor();
+            }
+          } else {
+            // 普通行状态徽章
+            ImGui::SameLine();
+            if (isLoaded) {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+              ImGui::TextUnformatted(_("已启用"));
+              ImGui::PopStyleColor();
+            } else if (enabled) {
+              ImGui::PushStyleColor(ImGuiCol_Text,
+                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
+              ImGui::TextUnformatted(_("重启后生效"));
+              ImGui::PopStyleColor();
+            } else {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
+              ImGui::TextUnformatted(_("已禁用"));
+              ImGui::PopStyleColor();
+            }
+          }
+          // 文件名次要信息 + 内置徽章
           ImGui::SameLine();
-          if (isLoaded) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-            ImGui::Text("%s", _("已启用"));
+          ImGui::TextDisabled("%s%s", bOrder >= 0 ? _("[内置] ") : "",
+                              dllName.c_str());
+
+          // ---- mpv 瞬态子行(下载中/失败原因), 稳态无子行 ----
+          if (isMpv) {
+            const int dl = s_mpvDl.load();
+            if (dl == 1 || dl == 3) {
+              ImGui::Indent(dpi(16.0f));
+              if (dl == 1) {
+                ImGui::TextDisabled("%s",
+                                    _("正在下载视频组件 libmpv（约120MB）..."));
+              } else {
+                if (!s_mpvDlErr.empty())
+                  ImGui::TextDisabled("%s", _(s_mpvDlErr.c_str()));
+              }
+              ImGui::Unindent(dpi(16.0f));
+            }
+          }
+
+        }
+        if (sorted.empty())
+          ImGui::TextDisabled("%s", _("未发现插件"));
+      }
+
+      // ================= 扩展列表 =================
+      ImGui::Dummy(ImVec2(0, 4));
+      ImGui::Separator();
+      ImGui::Dummy(ImVec2(0, 4));
+      ImGui::TextColored(getAccentColor(), _("扩展"));
+      {
+        // 枚举: fpk vfs(磁盘<exe>/extensions + 包内内置合并)取目录项;
+        // 磁盘不存在该包目录 → 内置(fpk), 顶置显示
+        std::vector<fpk::DirEnt> ents;
+        fpk::vfsListDir("extensions", ents);
+        std::vector<std::pair<std::string, bool>> pkgs;  // name, builtin
+        {
+          std::error_code ec;
+          std::filesystem::path extRoot =
+              fcc::utf8ToPath(s_exeDir) / "extensions";
+          for (auto& e : ents) {
+            if (!e.isDir || e.name.empty()) continue;
+            bool onDisk = std::filesystem::exists(
+                extRoot / fcc::utf8ToPath(e.name), ec);
+            pkgs.push_back({e.name, !onDisk});
+          }
+        }
+        std::sort(pkgs.begin(), pkgs.end(),
+                  [](const auto& a, const auto& b) {
+                    if (a.second != b.second) return a.second;  // 内置顶置
+                    return _stricmp(a.first.c_str(), b.first.c_str()) < 0;
+                  });
+        for (auto& [pkg, builtin] : pkgs) {
+          bool enabled = true;
+          auto it = g_config.extensionSwitches.find(pkg);
+          if (it != g_config.extensionSwitches.end()) enabled = it->second;
+          std::string cbLabel =
+              (builtin ? _("[内置] ") : "") + pkg + "###ext_" + pkg;
+          bool newEnabled = enabled;
+          if (ImGui::Checkbox(cbLabel.c_str(), &newEnabled)) {
+            g_config.extensionSwitches[pkg] = newEnabled;
+            settingsSave();
+            s_pluginSettingsChanged = true;
+          }
+          ImGui::SameLine();
+          if (!enabled) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
+            ImGui::TextUnformatted(_("已禁用"));
             ImGui::PopStyleColor();
-          } else if (enabled) {
-            // 已勾选但未加载：需重启生效，不是加载失败
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-            ImGui::Text("%s", _("重启后生效"));
+          } else if (s_loadedExts.count(pkg)) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+            ImGui::TextUnformatted(_("运行中"));
             ImGui::PopStyleColor();
           } else {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
-            ImGui::Text("%s", _("已禁用"));
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::TextUnformatted(_("重启后生效"));
             ImGui::PopStyleColor();
           }
         }
+        if (pkgs.empty())
+          ImGui::TextDisabled("%s",
+                              _("未发现扩展（可在下方搜索或输入地址安装）"));
       }
+
       if (s_pluginSettingsChanged) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-        ImGui::TextWrapped("%s", _("插件设置已更改，重启程序后生效"));
+        ImGui::TextWrapped("%s", _("设置已更改，重启程序后生效"));
         ImGui::PopStyleColor();
       }
+
+      // ================= 获取更多（GitHub 插件/扩展市场） =================
+      ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), _("已加载插件"));
-      if (plugins().plugins().empty()) {
-        ImGui::TextDisabled(_("  无"));
-      }
-      for (auto &p : plugins().plugins()) {
-        ImGui::Bullet();
-        ImGui::Text("%s: %s", p.name.c_str(), p.description.c_str());
-        ImGui::SameLine();
-        if (p.initialized) {
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-          ImGui::Text("%s", _("OK"));
-          ImGui::PopStyleColor();
-        } else {
+      ImGui::Dummy(ImVec2(0, 4));
+      ImGui::TextColored(getAccentColor(), _("获取更多"));
+      {
+        static char s_repoUrl[512] = "";
+        market::SearchSnap ss = market::searchSnap();
+        market::DlSnap ds = market::dlSnap();
+
+        // 第一行: [搜索] [URL输入框] [下载]
+        {
+          const char* searchBtn = _("搜索");
+          const char* dlBtn = _("下载");
+          float dbW = ImGui::CalcTextSize(dlBtn).x +
+                      ImGui::GetStyle().FramePadding.x * 2.0f;
+          if (ImGui::Button(searchBtn)) market::searchAsync();
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - dbW -
+                                  ImGui::GetStyle().ItemSpacing.x);
+          ImGui::InputTextWithHint("##repoUrl", "https://github.com/...",
+                                   s_repoUrl, sizeof(s_repoUrl));
+          ImGui::SameLine();
+          if (ImGui::Button(dlBtn)) {
+            if (s_repoUrl[0]) market::downloadAsync(s_repoUrl);
+          }
+        }
+
+        // 搜索结果
+        if (ss.st == market::SearchSt::Searching) {
+          ImGui::TextDisabled("%s", _("搜索中..."));
+        } else if (ss.st == market::SearchSt::Failed) {
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
-          ImGui::Text("%s", _("FAIL"));
+          ImGui::TextWrapped("%s", _(ss.error.c_str()));
+          ImGui::PopStyleColor();
+        } else if (ss.st == market::SearchSt::Done) {
+          if (ss.repos.empty()) {
+            ImGui::TextDisabled("%s",
+                                _("未找到 fcc-plugin- / fcc-extension- 项目"));
+          } else {
+            static std::string s_detailRepo;  // 展开README的仓库(""=无)
+            float listH =
+                std::min(dpi(170.0f), dpi(28.0f) * (float)ss.repos.size());
+            if (ImGui::BeginChild("##mktList", ImVec2(-1, listH), true)) {
+              for (auto& r : ss.repos) {
+                ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.3f, 1), "\u2605%d",
+                                   r.stars);
+                ImGui::SameLine();
+                // 名称+描述(右侧预留 详情/下载 按钮宽度, 描述自动换行)
+                float btnsW =
+                    ImGui::CalcTextSize(_("详情")).x +
+                    ImGui::CalcTextSize(_("下载")).x +
+                    ImGui::GetStyle().FramePadding.x * 4.0f +
+                    ImGui::GetStyle().ItemSpacing.x * 3.0f;
+                std::string line = r.fullName;
+                if (!r.description.empty()) line += " — " + r.description;
+                // fcc-extension-* 染蓝区分插件(黄白)
+                ImVec4 nameCol =
+                    (r.name.rfind("fcc-extension-", 0) == 0)
+                        ? ImVec4(0.45f, 0.75f, 1.0f, 1)
+                        : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
+                                       ImGui::GetContentRegionAvail().x -
+                                       btnsW);
+                ImGui::TextColored(nameCol, "%s", line.c_str());
+                ImGui::PopTextWrapPos();
+                bool detailOpen = s_detailRepo == r.fullName;
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                                     ImGui::GetContentRegionAvail().x -
+                                     ImGui::CalcTextSize(_("下载")).x -
+                                     ImGui::GetStyle().FramePadding.x * 2.0f);
+                if (ImGui::SmallButton(
+                        (std::string(detailOpen ? _("收起") : _("详情")) +
+                         "##det_" + r.fullName)
+                            .c_str())) {
+                  if (detailOpen) {
+                    s_detailRepo.clear();
+                  } else {
+                    s_detailRepo = r.fullName;
+                    market::fetchReadmeAsync(r.fullName);
+                  }
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton(
+                        (std::string(_("下载")) + "##dl_" + r.fullName)
+                            .c_str())) {
+                  market::downloadAsync(r.fullName);
+                }
+              }
+            }
+            ImGui::EndChild();
+
+            // 详情: README.md
+            if (!s_detailRepo.empty()) {
+              market::ReadmeSnap rs = market::readmeSnap();
+              if (rs.repo != s_detailRepo || rs.loading) {
+                ImGui::TextDisabled("%s", _("加载 README 中..."));
+              } else if (!rs.error.empty()) {
+                ImGui::TextDisabled("README.md — %s", _(rs.error.c_str()));
+              } else {
+                ImGui::TextDisabled("README.md — %s", s_detailRepo.c_str());
+                static std::string s_readmeBuf;  // 只读展示缓冲
+                s_readmeBuf = rs.text;
+                float h =
+                    std::max(dpi(120.0f),
+                             ImGui::GetContentRegionAvail().y - dpi(34.0f));
+                ImGui::InputTextMultiline(
+                    "##readme", s_readmeBuf.data(), s_readmeBuf.size() + 1,
+                    ImVec2(-1, h), ImGuiInputTextFlags_ReadOnly);
+              }
+            }
+          }
+        }
+
+        // 下载安装状态
+        if (ds.st == market::DlSt::Working) {
+          ImGui::TextDisabled("%s: %s", _("下载中"), ds.repo.c_str());
+        } else if (ds.st == market::DlSt::Done) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+          ImGui::TextWrapped("%s", _(ds.message.c_str()));
+          ImGui::PopStyleColor();
+        } else if (ds.st == market::DlSt::Failed) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
+          ImGui::TextWrapped("%s", _(ds.message.c_str()));
           ImGui::PopStyleColor();
         }
       }
 
+      // ================= 插件API（折叠, 默认隐藏） =================
+      ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
-      ImGui::TextColored(getAccentColor(),
-                         "Plugin API Reference (C Header)");
-      static const char *s_apiRef =
-          R"(// ============================================================================
-// fcc Plugin API - Standard Third-Party Plugin Interface
-// ============================================================================
-#pragma once
-#include <stdint.h>
-#include <stdbool.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-// Keybind input types
-#define FCC_INPUT_KEYBOARD  0
-#define FCC_INPUT_MOUSE     1
-#define FCC_INPUT_WHEEL     2
-
-// Keybind modifier flags
-#define FCC_MOD_CTRL   1
-#define FCC_MOD_SHIFT  2
-#define FCC_MOD_ALT    4
-
-// Common key codes (match GLFW3)
-#define FCC_KEY_SPACE      32
-#define FCC_KEY_APOSTROPHE 39
-#define FCC_KEY_COMMA      44
-#define FCC_KEY_MINUS      45
-#define FCC_KEY_PERIOD     46
-#define FCC_KEY_SLASH      47
-#define FCC_KEY_0   48
-#define FCC_KEY_1   49
-#define FCC_KEY_2   50
-#define FCC_KEY_3   51
-#define FCC_KEY_4   52
-#define FCC_KEY_5   53
-#define FCC_KEY_6   54
-#define FCC_KEY_7   55
-#define FCC_KEY_8   56
-#define FCC_KEY_9   57
-#define FCC_KEY_SEMICOLON  59
-#define FCC_KEY_EQUAL      61
-#define FCC_KEY_A   65
-#define FCC_KEY_B   66
-#define FCC_KEY_C   67
-#define FCC_KEY_D   68
-#define FCC_KEY_E   69
-#define FCC_KEY_F   70
-#define FCC_KEY_G   71
-#define FCC_KEY_H   72
-#define FCC_KEY_I   73
-#define FCC_KEY_J   74
-#define FCC_KEY_K   75
-#define FCC_KEY_L   76
-#define FCC_KEY_M   77
-#define FCC_KEY_N   78
-#define FCC_KEY_O   79
-#define FCC_KEY_P   80
-#define FCC_KEY_Q   81
-#define FCC_KEY_R   82
-#define FCC_KEY_S   83
-#define FCC_KEY_T   84
-#define FCC_KEY_U   85
-#define FCC_KEY_V   86
-#define FCC_KEY_W   87
-#define FCC_KEY_X   88
-#define FCC_KEY_Y   89
-#define FCC_KEY_Z   90
-#define FCC_KEY_LEFT_BRACKET  91
-#define FCC_KEY_BACKSLASH     92
-#define FCC_KEY_RIGHT_BRACKET 93
-#define FCC_KEY_GRAVE_ACCENT  96
-#define FCC_KEY_ESCAPE   256
-#define FCC_KEY_ENTER    257
-#define FCC_KEY_TAB      258
-#define FCC_KEY_BACKSPACE 259
-#define FCC_KEY_INSERT   260
-#define FCC_KEY_DELETE   261
-#define FCC_KEY_RIGHT    262
-#define FCC_KEY_LEFT     263
-#define FCC_KEY_DOWN     264
-#define FCC_KEY_UP       265
-#define FCC_KEY_F1   290
-#define FCC_KEY_F2   291
-#define FCC_KEY_F3   292
-#define FCC_KEY_F4   293
-#define FCC_KEY_F5   294
-#define FCC_KEY_F6   295
-#define FCC_KEY_F7   296
-#define FCC_KEY_F8   297
-#define FCC_KEY_F9   298
-#define FCC_KEY_F10  299
-#define FCC_KEY_F11  300
-#define FCC_KEY_F12  301
-
-// ============================================================================
-// API Version
-// ============================================================================
-#define FCC_PLUGIN_API_VERSION 5
-
-// Plugin categories
-typedef enum {
-    FCC_CAT_UNKNOWN      = 0,
-    FCC_CAT_VIDEO        = 1,
-    FCC_CAT_IMAGE_PROC   = 2,
-    FCC_CAT_UI           = 3,
-    FCC_CAT_INPUT        = 4,
-    FCC_CAT_SOFTBODY     = 5,
-    FCC_CAT_RENDERER     = 6,
-    FCC_CAT_PYTHON       = 7,
-    FCC_CAT_FILE_FORMAT  = 8,
-    FCC_CAT_AUDIO        = 9,
-    FCC_CAT_PHYSICS      = 10,
-    FCC_CAT_CUSTOM       = 99,
-} FccPluginCategory;
-
-// ============================================================================
-// FccHostApi - Host callbacks available to plugins
-// ============================================================================
-typedef struct FccHostApi {
-    uint32_t version;
-
-    // ---- Config access ----
-    const char* (*config_get_string)(const char* key);
-    float       (*config_get_float)(const char* key);
-    int         (*config_get_int)(const char* key);
-    bool        (*config_get_bool)(const char* key);
-    void        (*config_set_float)(const char* key, float val);
-    void        (*config_set_int)(const char* key, int val);
-    void        (*config_set_bool)(const char* key, bool val);
-
-    // ---- Viewer / Display ----
-    float (*viewer_get_scale)();
-    void  (*viewer_set_scale)(float s);
-    void  (*viewer_set_scale_direct)(float s); // 直接设置scale不走动画
-    float (*viewer_get_offset_x)();
-    float (*viewer_get_offset_y)();
-    void  (*viewer_set_offset)(float x, float y);
-    int   (*viewer_get_rotation)();
-    void  (*viewer_set_rotation)(int rot);
-    void  (*viewer_get_screen_size)(int* w, int* h);
-    void  (*viewer_get_image_size)(int* w, int* h);
-    const char* (*viewer_get_current_source)();
-    void  (*viewer_navigate)(int delta);
-
-    // ---- Music display size control ----
-    void  (*viewer_get_base_size)(float* w, float* h);
-    void  (*viewer_set_base_size)(float w, float h);
-    bool  (*viewer_get_music_fullscreen)();
-    void  (*viewer_set_music_fullscreen)(bool fullscreen);
-    bool  (*viewer_get_is_music)();
-
-    // ---- Texture access ----
-    const uint8_t* (*get_texture_pixels)(int* w, int* h);
-    unsigned int   (*upload_texture)(const uint8_t* rgba, int w, int h);
-    void           (*free_texture)(unsigned int id);
-
-    // ---- Rendering hooks ----
-    unsigned int (*get_render_fbo)();
-    void (*get_fbo_size)(int* w, int* h);
-
-    // ---- Video control ----
-    void   (*video_play)(const char* path);
-    void   (*video_pause)();
-    void   (*video_resume)();
-    void   (*video_seek)(double seconds);
-    double (*video_position)();
-    double (*video_duration)();
-    void   (*video_set_volume)(int vol);
-
-    // ---- Soft body ----
-    void (*softbody_poke)(float x, float y, float strength);
-    void (*softbody_reset)();
-    void (*softbody_set_enabled)(bool enabled);
-
-    // ---- UI hooks ----
-    void (*ui_register_menu)(const char* label,
-                             void (*cb)(void*), void* ud);
-    void (*ui_show_toast)(const char* text);
-    void (*ui_register_draw)(void (*cb)(void*), void* ud);
-
-    // ---- Input hooks ----
-    void (*input_register)(bool (*cb)(int,int,int,int,int,void*), void* ud);
-    void (*input_inject_key)(int key, bool down);
-    void (*input_inject_mouse)(int x, int y, int button, bool down);
-    void (*input_inject_wheel)(int delta);
-
-    // ---- Logging ----
-    void (*log)(const char* fmt, ...);
-
-    // ---- Python bridge ----
-    int          (*python_exec)(const char* script);
-    int          (*python_exec_file)(const char* path);
-    const char*  (*python_eval)(const char* expression);
-    void         (*python_register_event)(const char* event_name);
-
-    // ---- Window ----
-    void (*window_set_always_on_top)(bool on_top);
-    void (*window_set_opacity)(float alpha);
-    void (*window_invalidate)();
-
-    // ---- v2: High-level UI drawing ----
-    bool  (*ui_begin)(const char* title, float x, float y,
-                      float w, float h, int flags);
-    void  (*ui_end)();
-    void  (*ui_text)(const char* text);
-    void  (*ui_text_colored)(float r, float g, float b, float a, const char* text);
-    bool  (*ui_button)(const char* label);
-    void  (*ui_separator)();
-    void  (*ui_progress)(float fraction);
-    bool  (*ui_checkbox)(const char* label, bool* v);
-    bool  (*ui_slider_float)(const char* label, float* v, float min, float max);
-    bool  (*ui_slider_int)(const char* label, int* v, int min, int max);
-    float (*ui_get_time)();
-
-    // ---- v3: Plugin interop ----
-    const void*    (*find_plugin_funcs)(int category);
-    const char*    (*get_plugin_name)(int category);
-    const uint8_t* (*get_original_pixels)(int* w, int* h);
-    void           (*set_busy_state)(const char* name, bool enabled);
-
-    // ---- v4: Command line access ----
-    int          (*get_argc)();
-    const char*  (*get_argv)(int index);
-    bool         (*has_arg)(const char* name);
-    const char*  (*get_arg_value)(const char* key);
-
-    // ---- v4: File format registration ----
-    bool (*register_format)(const char* ext, int category);
-    int  (*get_registered_formats)(char* outBuf, int bufSize);
-    bool (*is_format_supported)(const char* ext);
-
-    // ---- v4: Video panel control ----
-    void   (*video_panel_show)(bool show);
-    bool   (*video_panel_is_visible)();
-    void   (*video_panel_get_rect)(float* x, float* y, float* w, float* h);
-    void   (*video_set_speed)(double speed);
-    double (*video_get_speed)();
-    void   (*video_set_loop)(bool loop);
-    bool   (*video_get_loop)();
-    void   (*video_set_paused)(bool paused);
-    bool   (*video_is_paused)();
-    void   (*video_frame_step)(bool forward);
-    void   (*video_get_frame_size)(int* w, int* h);
-    int    (*video_track_count)();
-    bool   (*video_track_info)(int idx, char* type, int type_sz, int* id,
-                               char* title, int title_sz,
-                               char* lang, int lang_sz, bool* selected);
-    void   (*video_set_sid)(int id);
-    int    (*video_get_sid)();
-    void   (*video_set_aid)(int id);
-    int    (*video_get_aid)();
-)";      static const char* s_apiRef2 = R"(
-    const char* (*video_tracks_json)();
-
-    // ---- v4: Display content control ----
-    bool         (*set_display_override)(const uint8_t* rgba, int w, int h);
-    void         (*clear_display_override)();
-    bool         (*is_display_overridden)();
-    void         (*invalidate_video_texture)();
-    unsigned int (*create_dx11_texture)(const uint8_t* rgba, int w, int h);
-    void         (*destroy_texture)(unsigned int handle);
-    void         (*set_display_texture)(unsigned int handle, int w, int h);
-    void         (*get_dx11_device)(void** device, void** context);
-    uint64_t     (*dx11_copy_issued)();
-    uint64_t     (*dx11_copy_completed)();
-
-    // ---- v4: Physics system ----
-    void         (*physics_set_enabled)(bool enabled);
-    bool         (*physics_is_enabled)();
-    void         (*physics_get_params)(float* gravity, float* mass,
-                             float* damping, float* stiffness, float* springK);
-    void         (*physics_set_params)(float gravity, float mass,
-                             float damping, float stiffness, float springK);
-    int          (*physics_get_mesh_divisions)();
-    int          (*physics_get_particle_count)();
-    const float* (*physics_get_positions)();
-    const float* (*physics_get_velocities)();
-    void         (*physics_apply_force)(int idx, float fx, float fy);
-    void         (*physics_apply_impulse)(int idx, float ix, float iy);
-    void         (*physics_poke)(float u, float v, float strength);
-    void         (*physics_reset)();
-    void         (*physics_set_wind)(bool en, float force, float dir, float dur);
-    float        (*physics_max_displacement)();
-
-    // ---- v4: File operations ----
-    const char* (*file_save_dialog)(const char* filter, const char* def);
-    const char* (*file_open_dialog)(const char* filter);
-    const char* (*get_current_file_path)();
-    void        (*navigate_file)(int delta);
-    void        (*navigate_to)(int idx);
-    int         (*get_file_count)();
-    int         (*get_current_file_index)();
-
-    // ---- v4: Clipboard ----
-    bool         (*clipboard_copy_image)(const uint8_t* rgba, int w, int h);
-    void         (*clipboard_copy_text)(const char* text);
-    const char*  (*clipboard_get_text)();
-
-    // ---- v4: System info ----
-    const char* (*get_fcc_version)();
-    const char* (*get_exe_dir)();
-    const char* (*get_config_dir)();
-
-    // ---- v4: Embedded resources ----
-    const uint8_t* (*get_embedded_resource)(const char* name, int* out_size);
-
-    // ---- v5: Keybind registration ----
-    void (*keybind_register_action)(const char* action_id,
-                                    const char* label, const char* category,
-                                    void (*cb)(const char*, void*),
-                                    void* userdata);
-    void (*keybind_register_binding)(const char* action_id, int inputType,
-                                     int key, int mods, const char* display);
-
-    // ---- v5: Music cover overlay sync ----
-    void (*sync_music_overlay)();
-
-    // ---- v5: Music cover label persistence ----
-    bool (*get_music_cover_label)(const char* musicPath, char* buf, int bufSize);
-    void (*set_music_cover_label)(const char* musicPath, const char* label);
-
-    // ---- v6: Console output ----
-    int (*console_write)(const char* data, int len);
-
-} FccHostApi;
-
-// ============================================================================
-// FccPluginApi - Plugin interface (implemented by plugin DLL)
-// ============================================================================
-typedef struct FccPluginApi {
-    uint32_t version;
-    FccPluginCategory category;
-    const char* name;
-    const char* description;
-    bool  (*init)(const FccHostApi* host);
-    void  (*shutdown)();
-    void  (*update)(double curTime);
-    const void* funcs;
-    int (*handle_command)(int argc, char** argv);
-    void* reserved[7];
-} FccPluginApi;
-
-// ============================================================================
-// FccVideoPluginFuncs - category=FCC_CAT_VIDEO
-// ============================================================================
-typedef struct FccVideoPluginFuncs {
-    void*  (*create)();
-    void   (*destroy)(void* handle);
-    bool   (*init)(void* handle, bool useDx11);
-    void   (*shutdown)(void* handle);
-    bool   (*load_file)(void* handle, const char* path,
-                        double startTime, bool paused);
-    bool   (*render_to_sw)(void* handle, uint8_t* out, int w, int h);
-    bool   (*render_to_fbo)(void* handle, unsigned int fbo, int w, int h);
-    bool   (*is_ready)(void* handle);
-    bool   (*has_video)(void* handle);
-    bool   (*has_audio)(void* handle);
-    bool   (*first_frame_ready)(void* handle);
-    bool   (*file_changed)(void* handle);
-    int    (*frame_w)(void* handle);
-    int    (*frame_h)(void* handle);
-    void   (*set_volume)(void* handle, int vol);
-    int    (*volume)(void* handle);
-    void   (*seek)(void* handle, double seconds);
-    void   (*seek_relative)(void* handle, double delta);
-    void   (*set_speed)(void* handle, double speed);
-    double (*speed)(void* handle);
-    void   (*toggle_pause)(void* handle);
-    void   (*set_paused)(void* handle, bool paused);
-    bool   (*is_paused)(void* handle);
-    double (*duration)(void* handle);
-    double (*position)(void* handle);
-    void   (*set_loop)(void* handle, bool loop);
-    bool   (*loop)(void* handle);
-    int    (*track_count)(void* handle);
-    bool   (*track_info)(void* handle, int idx, char* type, int type_sz,
-                         int* id, char* title, int title_sz,
-                         char* lang, int lang_sz, bool* selected);
-    void   (*set_sid)(void* handle, int id);
-    int    (*get_sid)(void* handle);
-    void   (*set_aid)(void* handle, int id);
-    int    (*get_aid)(void* handle);
-    int    (*audio_channels)(void* handle);
-    void   (*set_audio_channels)(void* handle, const char* mode);
-    void   (*audio_channel_mode)(void* handle, char* buf, int sz);
-} FccVideoPluginFuncs;
-
-// ============================================================================
-// FccImageProcPluginFuncs - category=FCC_CAT_IMAGE_PROC
-// ============================================================================
-typedef struct FccImageProcPluginFuncs {
-    bool   (*init)(const char* modelPath, const char* gpuDevice,
-                   int tileSize, int tileOverlap, int memoryPct);
-    void   (*shutdown)();
-    void   (*submit)(const char* cacheKey,
-                     const uint8_t* rgba, int texW, int texH,
-                     int rx, int ry, int rw, int rh,
-                     int srLevel, const char* imageSource);
-    void   (*submit_multilevel)(const char* cacheKey, const char* prevKey,
-                                int rx, int ry, int rw, int rh,
-                                int srLevel, const char* imageSource);
-    bool   (*has_result)();
-    bool   (*pop_result)(void* out);
-    void   (*free_result)(void* result);
-    bool   (*has_cached)(const char* key);
-    bool   (*pop_cached)(const char* key, void* out);
-    void   (*clear_cache_for_image)(const char* imageSource);
-    void   (*clear_all_cache)();
-    size_t (*cache_size_bytes)();
-    bool   (*is_busy)();
-    bool   (*is_ready)();
-    bool   (*has_pending)();
-    bool   (*analyze_compare)(const uint8_t* orig, int ow, int oh,
-                              const uint8_t* sr, int sw, int sh,
-                              int rx, int ry, int rw, int rh,
-                              char* outBuf, int outBufSize);
-} FccImageProcPluginFuncs;
-
-// ============================================================================
-// FccFileFormatPluginFuncs - category=FCC_CAT_FILE_FORMAT (v4)
-// ============================================================================
-typedef struct FccFileFormatPluginFuncs {
-    bool (*can_handle)(const char* ext);
-    bool (*decode_image)(const char* path, uint8_t** outPixels,
-                         int* w, int* h, int* origW, int* origH);
-    void (*free_pixels)(void* pixels);
-    bool (*encode_image)(const char* path, const uint8_t* rgba,
-                         int w, int h, int quality);
-    bool (*get_metadata)(const char* path, char* outBuf, int sz);
-    bool (*create_thumbnail)(const char* path, uint8_t** out,
-                             int* w, int* h, int maxDim);
-    bool (*decode_audio)(const char* path, float** out,
-                         int* sr, int* ch, int64_t* frames);
-    void (*free_audio)(void* samples);
-    bool (*convert_file)(const char* src, const char* dst,
-                         const char* opts,
-                         void (*progress)(float, void*), void* ud);
-    bool (*extract_page)(const char* path, int page,
-                         uint8_t** out, int* w, int* h);
-    int  (*page_count)(const char* path);
-} FccFileFormatPluginFuncs;
-
-// ============================================================================
-// FccDisplayPluginFuncs - category=FCC_CAT_RENDERER (v4)
-// ============================================================================
-typedef struct FccDisplayPluginFuncs {
-    bool (*pre_render)(double t, const uint8_t** out, int* w, int* h);
-    void (*post_render)(double t, const uint8_t* fbo, int w, int h);
-    void (*on_texture_changed)(const char* src, int w, int h);
-} FccDisplayPluginFuncs;
-
-// ============================================================================
-// FccPhysicsPluginFuncs - category=FCC_CAT_PHYSICS (v4)
-// ============================================================================
-typedef struct FccPhysicsPluginFuncs {
-    void (*pre_update)(double t, float dt);
-    void (*post_update)(double t, float dt);
-    bool (*custom_step)(double t, float dt,
-                        float* pos, float* vel, int count);
-    void (*on_params_changed)(float grav, float mass, float damp,
-                              float stiff, float springK);
-} FccPhysicsPluginFuncs;
-
-// ============================================================================
-// Entry point - every plugin DLL MUST export this function
-// ============================================================================
-const FccPluginApi* fcc_plugin_get_api(void);
-
-#ifdef __cplusplus
-}
-#endif
-
-// ============================================================================
-// Minimal example (my_plugin.c):
-//   cl /LD my_plugin.c /Fe:fcc_my_plugin.dll
-// ----------------------------------------------------------------------------
-//   #include "fcc_plugin_api.h"
-//   static const FccHostApi* g_host;
-//   static bool init(const FccHostApi* h) {
-//       g_host = h;
-//       h->log("my plugin loaded");
-//       h->register_format(".heic", 0);
-//       h->keybind_register_action("my_action", "My Action",
-//                                  "Custom", myCallback, NULL);
-//       h->keybind_register_binding("my_action", FCC_INPUT_KEYBOARD,
-//                                   FCC_KEY_SPACE, FCC_MOD_CTRL, "Ctrl+Space");
-//       return true;
-//   }
-//   static void shutdown() { g_host->log("my plugin unloaded"); }
-//   static FccPluginApi api = {
-//       FCC_PLUGIN_API_VERSION, FCC_CAT_CUSTOM,
-//       "my_plugin", "Example plugin",
-//       init, shutdown, NULL, NULL, NULL
-//   };
-//   __declspec(dllexport)
-//   const FccPluginApi* fcc_plugin_get_api(void) { return &api; }
-// ============================================================================
-)";
-      // 文本框高度自适应：填满标签页剩余空间（减去后续分隔线+提示文字的高度）
-      float availH = ImGui::GetContentRegionAvail().y;
-      float afterH = ImGui::GetTextLineHeightWithSpacing()    // Separator
-                     + ImGui::GetTextLineHeightWithSpacing(); // 提示文字
-      float apiTextH = std::max(150.0f, availH - afterH);
-      // 合并两个字符串(绕过MSVC 16384字符限制)
-      static std::string s_apiFull = std::string(s_apiRef) + s_apiRef2;
-      ImGui::InputTextMultiline("##apiRef", const_cast<char *>(s_apiFull.c_str()),
-                                s_apiFull.length(), ImVec2(-1, apiTextH),
-                                ImGuiInputTextFlags_ReadOnly);
-
-      ImGui::Separator();
-      ImGui::TextDisabled(_("插件由独立DLL提供，放于exe同目录plugins子目录"));
+      ImGui::Dummy(ImVec2(0, 4));
+      {
+        static bool s_apiShown = false;
+        if (ImGui::Button(s_apiShown ? _("隐藏插件API") : _("插件API")))
+          s_apiShown = !s_apiShown;
+        if (s_apiShown) {
+          // 头文件内容: 运行期读取(安装版 <exe>/include/ → 开发树
+          // src/plugins/ → fpk vfs), 不再编译进 exe(防文档漂移)
+          static std::string s_apiText;
+          static bool s_apiLoaded = false;
+          if (!s_apiLoaded) {
+            s_apiLoaded = true;
+            bool got = false;
+            auto tryRead = [&](const std::filesystem::path& p) {
+              std::error_code ec;
+              if (got || !std::filesystem::exists(p, ec) ||
+                  !std::filesystem::is_regular_file(p, ec))
+                return;
+              std::ifstream f(p, std::ios::binary);
+              if (!f) return;
+              std::ostringstream ss;
+              ss << f.rdbuf();
+              s_apiText = ss.str();
+              got = !s_apiText.empty();
+            };
+            tryRead(fcc::utf8ToPath(s_exeDir) / "include" /
+                    "fcc_plugin_api.h");
+            if (!got) {  // 开发树: exe 在 build/*, 源码在 <root>/src/plugins
+              std::filesystem::path q = fcc::utf8ToPath(s_exeDir);
+              for (int up = 0; up < 6 && !got; up++) {
+                tryRead(q / "src" / "plugins" / "fcc_plugin_api.h");
+                std::filesystem::path parent = q.parent_path();
+                if (parent == q) break;
+                q = parent;
+              }
+            }
+            if (!got) {  // fpk 包内副本
+              std::vector<uint8_t> buf;
+              if (fpk::vfsRead("include/fcc_plugin_api.h", buf) &&
+                  !buf.empty()) {
+                s_apiText.assign(buf.begin(), buf.end());
+                got = true;
+              }
+            }
+            if (!got)
+              s_apiText = _("插件API文件缺失，重新安装程序可恢复");
+          }
+          float apiTextH =
+              std::max(dpi(150.0f), ImGui::GetContentRegionAvail().y);
+          static std::string s_apiBuf;  // 只读展示缓冲(NUL安全)
+          s_apiBuf = s_apiText;
+          ImGui::InputTextMultiline("##apiHeader", s_apiBuf.data(),
+                                    s_apiBuf.size() + 1, ImVec2(-1, apiTextH),
+                                    ImGuiInputTextFlags_ReadOnly);
+        }
+      }
       ImGui::EndTabItem();
     }
+
 
     // ---- 关于 ----
     if (ImGui::BeginTabItem(

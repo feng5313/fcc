@@ -1,0 +1,571 @@
+// ============================================================================
+// plugin_market.cpp — 插件/扩展市场实现(仅 Windows, 依赖 net_http/zip_reader)
+// ============================================================================
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include "plugin_market.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <set>
+#include <share.h>
+#include <cstdio>
+#include <thread>
+
+#include <nlohmann/json.hpp>
+
+#include "zip_reader.h"
+#include "net/net_http.h"
+#include "str_convert.h"
+#include "crash_report.h"  // ghAuthToken(GitHub PAT, 已配置时提升匿名限流)
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+namespace market {
+
+namespace {
+
+// ---- GitHub 端点 ----
+constexpr const char* kApiBase = "https://api.github.com";
+constexpr uint32_t kApiTimeoutMs = 30000;    // API/搜索
+constexpr uint32_t kZipTimeoutMs = 60000;    // zip 下载(接收超时, 小文件足够)
+constexpr size_t kZipMaxBytes = 200u * 1024 * 1024;  // 200MB 上限
+
+// 搜索前缀(客户端精确过滤; GitHub in:name 检索为子串召回)
+const char* const kPrefixes[] = {"fcc-plugin-", "fcc-extension-"};
+
+std::mutex g_searchMx;
+SearchSt g_searchSt = SearchSt::Idle;
+std::vector<Repo> g_searchRepos;
+std::string g_searchErr;
+std::atomic<bool> g_searchRunning{false};
+
+std::mutex g_readmeMx;
+bool g_readmeLoading = false;
+std::string g_readmeRepo, g_readmeText, g_readmeErr;
+
+std::mutex g_dlMx;
+DlSt g_dlSt = DlSt::Idle;
+std::string g_dlRepo, g_dlMsg;
+bool g_dlPendingRestart = false;
+std::atomic<bool> g_dlRunning{false};
+
+// UA/Accept 头(GitHub API 要求 UA; net 层已设 fcc/<ver> UA)。
+// 已配置 GitHub PAT(关于页管理, DPAPI 存储)时附加 Authorization —
+// 匿名限流(core 60/h, search 10/min)极易触发, token 为 5000/h。
+net::HttpHeaders apiHeaders(bool raw) {
+    net::HttpHeaders h{
+        {"Accept", raw ? "application/vnd.github.raw+json"
+                       : "application/vnd.github+json"}};
+    std::string pat = crashrep::ghAuthToken();
+    if (!pat.empty()) h.push_back({"Authorization", "Bearer " + pat});
+    return h;
+}
+
+bool startsWithCI(const std::string& s, const char* prefix) {
+    size_t n = strlen(prefix);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; i++)
+        if (tolower((unsigned char)s[i]) != tolower((unsigned char)prefix[i]))
+            return false;
+    return true;
+}
+
+bool startsWithAnyPrefix(const std::string& name) {
+    for (auto* p : kPrefixes)
+        if (startsWithCI(name, p)) return true;
+    return false;
+}
+
+// ---- URL/字符串 → "owner/repo" ----
+// 支持: https://github.com/<o>/<r>(/...) | github.com/<o>/<r> | <o>/<r>
+std::string parseRepoRef(const std::string& in) {
+    std::string s = in;
+    // 去空白
+    auto isSp = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    size_t a = 0, b = s.size();
+    while (a < b && isSp(s[a])) a++;
+    while (b > a && isSp(s[b - 1])) b--;
+    s = s.substr(a, b - a);
+    if (s.empty()) return "";
+    const char* markers[] = {"https://github.com/", "http://github.com/",
+                             "https://www.github.com/", "github.com/"};
+    for (auto* m : markers) {
+        if (startsWithCI(s, m)) {
+            s = s.substr(strlen(m));
+            break;
+        }
+    }
+    // 去协议残留与 www
+    size_t sp = s.find('/');
+    if (sp != std::string::npos && s.find("://") != std::string::npos) {
+        // 形如 //github.com/... 或其他宿主 — 仅接受 github
+        if (!startsWithCI(s.substr(s.find("://") + 3), "github.com")) return "";
+        s = s.substr(s.find("://") + 3 + strlen("github.com") + 1);
+    }
+    // owner/repo[/...]
+    size_t s1 = s.find('/');
+    if (s1 == std::string::npos || s1 == 0) return "";
+    std::string rest = s.substr(s1 + 1);
+    size_t s2 = rest.find('/');
+    std::string repo = s2 == std::string::npos ? rest : rest.substr(0, s2);
+    // 去 .git 尾巴
+    if (repo.size() >= 4 &&
+        _stricmp(repo.c_str() + repo.size() - 4, ".git") == 0)
+        repo = repo.substr(0, repo.size() - 4);
+    std::string owner = s.substr(0, s1);
+    if (owner.empty() || repo.empty()) return "";
+    // 合法字符白名单(owner/repo: 字母数字-_.)
+    auto okChar = [](char c) {
+        return isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.';
+    };
+    for (char c : owner)
+        if (!okChar(c)) return "";
+    for (char c : repo)
+        if (!okChar(c)) return "";
+    return owner + "/" + repo;
+}
+
+// ---- 目录定位 ----
+fs::path exeDir() {
+    wchar_t buf[MAX_PATH * 4] = {};
+    DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH * 4);
+    if (n == 0 || n >= MAX_PATH * 4) return fs::path(".");
+    return fs::path(buf).parent_path();
+}
+
+// 安装产物补录卸载清单(已安装布局才存在清单; 记最终名而非 .new)
+void appendUninstallManifest(const std::vector<std::string>& relPaths) {
+    if (relPaths.empty()) return;
+    std::error_code ec;
+    fs::path mf = exeDir() / "uninstall_manifest.txt";
+    if (!fs::exists(mf, ec)) return;
+    std::ifstream fin(mf);
+    std::set<std::string> have;
+    std::string line;
+    while (std::getline(fin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) have.insert(line);
+    }
+    std::ofstream f(mf, std::ios::binary | std::ios::app);
+    for (auto& p : relPaths)
+        if (!have.count(p)) f << p << "\n";
+}
+
+// 二进制落盘(UTF-8路径)。overwriteLockedAsNew=true 时目标被占用改写 <名>.new
+// 返回: 0=成功 1=成功(.new占位, 重启生效) -1=失败
+int writeFileResilient(const fs::path& dst, const std::vector<uint8_t>& data,
+                       bool dllNewFallback) {
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    // 直接写目标(截断); dll 被本进程加载时 CreateFile 失败 → .new 占位
+    {
+        FILE* f = _wfsopen(dst.wstring().c_str(), L"wb", _SH_DENYNO);
+        if (f) {
+            bool ok = data.empty() ||
+                      fwrite(data.data(), 1, data.size(), f) == data.size();
+            fclose(f);
+            return ok ? 0 : -1;
+        }
+    }
+    if (!dllNewFallback) return -1;
+    fs::path alt = dst;
+    alt += L".new";
+    FILE* f = _wfsopen(alt.wstring().c_str(), L"wb", _SH_DENYNO);
+    if (!f) return -1;
+    bool ok = data.empty() || fwrite(data.data(), 1, data.size(), f) == data.size();
+    fclose(f);
+    return ok ? 1 : -1;
+}
+
+// ---- GitHub API ----
+// JSON字段安全取值(GitHub API 对缺失字段返回 null → json.value() 抛
+// type_error.302; 分离线程未捕获异常=std::terminate。一律类型校验取值)
+static std::string jStr(const json& j, const char* k, const char* dflt = "") {
+    auto it = j.find(k);
+    if (it == j.end() || !it->is_string()) return dflt;
+    return it->get<std::string>();
+}
+static int jInt(const json& j, const char* k) {
+    auto it = j.find(k);
+    if (it == j.end() || !it->is_number_integer()) return 0;
+    return it->get<int>();
+}
+
+// GET /search/repositories 单前缀查询(返回false=传输失败)
+bool searchOne(const std::string& prefix, std::vector<Repo>& out) {
+    std::string url = std::string(kApiBase) + "/search/repositories?q=" +
+                      prefix + "%20in%3Aname&sort=stars&order=desc&per_page=50";
+    net::HttpResult r = net::get(url, apiHeaders(false), kApiTimeoutMs);
+    if (!r.ok()) return false;
+    json j = json::parse(r.body, nullptr, false);
+    if (j.is_discarded() || !j.contains("items") || !j["items"].is_array())
+        return false;
+    for (auto& it : j["items"]) {
+        Repo rp;
+        rp.fullName = jStr(it, "full_name");
+        rp.name = jStr(it, "name");
+        rp.description = jStr(it, "description");
+        rp.stars = jInt(it, "stargazers_count");
+        rp.branch = jStr(it, "default_branch", "main");
+        if (rp.branch.empty()) rp.branch = "main";
+        rp.htmlUrl = jStr(it, "html_url");
+        rp.updatedAt = jStr(it, "updated_at");
+        if (rp.fullName.empty() || rp.name.empty()) continue;
+        if (!startsWithAnyPrefix(rp.name)) continue;  // 前缀精确过滤
+        out.push_back(std::move(rp));
+    }
+    return true;
+}
+
+// 仓库元信息(默认分支); 失败返回空
+std::string fetchDefaultBranch(const std::string& fullName) {
+    net::HttpResult r =
+        net::get(std::string(kApiBase) + "/repos/" + fullName,
+                 apiHeaders(false), kApiTimeoutMs);
+    if (!r.ok()) return "";
+    json j = json::parse(r.body, nullptr, false);
+    if (j.is_discarded()) return "";
+    return jStr(j, "default_branch");
+}
+
+void setDl(DlSt st, const std::string& msg, bool pending) {
+    std::lock_guard<std::mutex> lk(g_dlMx);
+    g_dlSt = st;
+    g_dlMsg = msg;
+    g_dlPendingRestart = pending;
+}
+
+// ---- zip 安装核心 ----
+// zipBuf: 仓库 zip 字节; repoName: 仓库名(扩展目录名)
+// 返回空串=成功(msgOut填成功提示), 否则错误消息
+std::string installFromZip(const std::vector<uint8_t>& zipBuf,
+                           const std::string& repoName,
+                           std::string& msgOut, bool& pendingOut) {
+    if (zipBuf.size() < 22 || zipBuf[0] != 'P' || zipBuf[1] != 'K')
+        return "下载内容不是有效的 zip 文件";
+    auto entries = zipReadEntries(zipBuf.data(), zipBuf.size());
+    if (entries.empty()) return "zip 内无文件";
+
+    // 剥 GitHub zip 根目录 <repo>-<ref>/
+    size_t rootLen = 0;
+    {
+        const std::string& n0 = entries[0].name;
+        size_t p = n0.find('/');
+        if (p != std::string::npos) rootLen = p + 1;
+        for (auto& e : entries)  // 根目录必须一致(防混合包)
+            if (e.name.size() < rootLen ||
+                memcmp(e.name.data(), n0.data(), rootLen) != 0) {
+                rootLen = 0;
+                break;
+            }
+    }
+
+    // 收集相对路径条目(过滤目录项/隐藏文件/.git)
+    struct Item {
+        std::string rel;       // '/'分隔
+        const ZipFileEntry* e;
+    };
+    std::vector<Item> items;
+    bool anyLua = false, anyRootDll = false;
+    std::set<std::string> seen;  // 防zip重复条目
+    for (auto& e : entries) {
+        if (!e.name.empty() && e.name.back() == '/') continue;
+        std::string rel = rootLen ? e.name.substr(rootLen) : e.name;
+        if (rel.empty()) continue;
+        // 跳过隐藏文件/目录(.git/.github/.gitignore 等)
+        bool hidden = rel[0] == '.';
+        if (!hidden && rel.find("/.") != std::string::npos) {
+            size_t q = rel.find("/.");
+            while (q != std::string::npos) {
+                if (rel[q + 2] && rel[q + 2] != '/') { hidden = true; break; }
+                q = rel.find("/.", q + 1);
+            }
+        }
+        if (hidden) continue;
+        if (!seen.insert(rel).second) continue;
+        items.push_back({rel, &e});
+        if (rel.size() > 4 && _stricmp(rel.c_str() + rel.size() - 4, ".lua") == 0)
+            anyLua = true;
+        if (rel.find('/') == std::string::npos && rel.size() > 4 &&
+            _stricmp(rel.c_str() + rel.size() - 4, ".dll") == 0)
+            anyRootDll = true;
+    }
+    if (items.empty()) return "zip 内无有效文件";
+
+    // 分类: 前缀优先, 无前缀按内容嗅探
+    //  - 插件: 提取全部 *.dll(任意深度, 文件名展平到 plugins/)
+    //  - 扩展: 整包 → extensions/<repoName>/
+    bool asPlugin;
+    if (startsWithCI(repoName, "fcc-plugin-")) asPlugin = true;
+    else if (startsWithCI(repoName, "fcc-extension-")) asPlugin = false;
+    else asPlugin = anyRootDll && !anyLua;
+
+    fs::path base = exeDir();
+    std::vector<std::string> manifest;
+    pendingOut = false;
+
+    if (asPlugin) {
+        fs::path dstDir = base / "plugins";
+        int nDll = 0, nNew = 0;
+        for (auto& it : items) {
+            if (it.rel.size() < 5 ||
+                _stricmp(it.rel.c_str() + it.rel.size() - 4, ".dll") != 0)
+                continue;
+            std::vector<uint8_t> data =
+                zipExtractFile(zipBuf.data(), zipBuf.size(), *it.e);
+            if (data.empty()) return "解压失败: " + it.rel;
+            // 展平文件名(依赖dll与插件dll同居 plugins/)
+            std::string fn = it.rel.substr(it.rel.find_last_of('/') + 1);
+            int rc = writeFileResilient(dstDir / fcc::utf8ToPath(fn), data,
+                                        /*dllNewFallback*/ true);
+            if (rc < 0) return "写入失败: plugins/" + fn;
+            nDll++;
+            if (rc == 1) {
+                nNew++;
+                pendingOut = true;
+            }
+            manifest.push_back("plugins/" + fn);  // 记最终名(.new重启换名)
+        }
+        if (nDll == 0) return "仓库中未找到 DLL(插件需含 *.dll)";
+        msgOut = pendingOut
+                     ? "已下载 " + std::to_string(nDll) +
+                           " 个文件到 plugins/（dll被占用，重启程序后生效）"
+                     : "已下载 " + std::to_string(nDll) +
+                           " 个文件到 plugins/（重启程序后生效）";
+    } else {
+        fs::path dstDir = base / "extensions" / fcc::utf8ToPath(repoName);
+        int n = 0;
+        for (auto& it : items) {
+            std::vector<uint8_t> data =
+                zipExtractFile(zipBuf.data(), zipBuf.size(), *it.e);
+            if (data.empty()) return "解压失败: " + it.rel;
+            fs::path dst = dstDir / fcc::utf8ToPath(it.rel);
+            if (writeFileResilient(dst, data, /*dllNewFallback*/ false) < 0)
+                return "写入失败: extensions/" + repoName + "/" + it.rel;
+            n++;
+            manifest.push_back("extensions/" + repoName + "/" + it.rel);
+        }
+        if (!anyLua) {
+            // 无 lua 的包不算扩展(防误装纯文档仓库)
+            fs::remove_all(dstDir, std::error_code{});
+            return "仓库中未找到 Lua 脚本(扩展需含 *.lua)";
+        }
+        msgOut = "扩展已安装到 extensions/" + repoName + "（自动加载，立即生效）";
+    }
+    appendUninstallManifest(manifest);
+    return "";
+}
+
+// ---- 后台任务 ----
+// 分离线程未捕获异常 = std::terminate → fastfail, 所有 worker 整体兜底
+void searchWorker() {
+    std::vector<Repo> merged;
+    bool anyOk = false;
+    {
+        std::lock_guard<std::mutex> lk(g_searchMx);
+        g_searchSt = SearchSt::Searching;
+        g_searchErr.clear();
+        g_searchRepos.clear();
+    }
+    try {
+        for (auto* p : kPrefixes) {
+            std::vector<Repo> part;
+            if (searchOne(p, part)) {
+                anyOk = true;
+                for (auto& r : part) merged.push_back(std::move(r));
+            }
+        }
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lk(g_searchMx);
+        g_searchErr = std::string("搜索异常: ") + e.what();
+        g_searchSt = SearchSt::Failed;
+        g_searchRunning.store(false, std::memory_order_release);
+        return;
+    } catch (...) {
+        std::lock_guard<std::mutex> lk(g_searchMx);
+        g_searchErr = "搜索异常";
+        g_searchSt = SearchSt::Failed;
+        g_searchRunning.store(false, std::memory_order_release);
+        return;
+    }
+    // 合并去重(同仓库可能双前缀命中) + 排序: 星数降序, 同星按全名字典序
+    // (必须为严格弱序: 混合"星数+名字"二级序不可用名字不等短路, 否则
+    //  同名不同星数构成等价环 → std::sort UB 崩溃)
+    std::sort(merged.begin(), merged.end(),
+              [](const Repo& a, const Repo& b) {
+                  if (a.stars != b.stars) return a.stars > b.stars;
+                  return a.fullName < b.fullName;
+              });
+    merged.erase(std::unique(merged.begin(), merged.end(),
+                             [](const Repo& a, const Repo& b) {
+                                 return a.fullName == b.fullName;
+                             }),
+                 merged.end());
+    std::lock_guard<std::mutex> lk(g_searchMx);
+    if (anyOk) {
+        g_searchRepos = std::move(merged);
+        g_searchSt = SearchSt::Done;
+    } else {
+        g_searchErr = "搜索失败，请检查网络后重试";
+        g_searchSt = SearchSt::Failed;
+    }
+    g_searchRunning.store(false, std::memory_order_release);
+}
+
+void readmeWorker(std::string fullName) {
+    {
+        std::lock_guard<std::mutex> lk(g_readmeMx);
+        g_readmeLoading = true;
+        g_readmeRepo = fullName;
+        g_readmeText.clear();
+        g_readmeErr.clear();
+    }
+    net::HttpResult r;
+    bool httpOk = false;
+    try {
+        r = net::get(std::string(kApiBase) + "/repos/" + fullName + "/readme",
+                     apiHeaders(true), kApiTimeoutMs);
+        httpOk = r.ok();
+    } catch (...) {
+        httpOk = false;
+    }
+    std::lock_guard<std::mutex> lk(g_readmeMx);
+    g_readmeLoading = false;
+    if (httpOk) {
+        g_readmeText = std::move(r.body);
+    } else {
+        g_readmeErr = r.status == 404 ? "该仓库没有 README.md"
+                                      : "获取 README 失败，请检查网络";
+    }
+}
+
+void downloadWorker(std::string repoRef) {
+    std::string fullName = parseRepoRef(repoRef);
+    setDl(DlSt::Working, "", false);
+    {
+        std::lock_guard<std::mutex> lk(g_dlMx);
+        g_dlRepo = fullName;
+    }
+    do {  // 单层错误退出块(整体 try/catch 兜底异常)
+        try {
+        if (fullName.empty()) {
+            setDl(DlSt::Failed, "无法识别的仓库地址（示例: https://github.com/owner/repo）", false);
+            break;
+        }
+        std::string repoName = fullName.substr(fullName.find('/') + 1);
+        // 1. 仓库元信息(默认分支; 失败回退 main/master 依次尝试)
+        std::string branch = fetchDefaultBranch(fullName);
+        std::vector<std::string> branches;
+        if (!branch.empty()) branches.push_back(branch);
+        for (auto* b : {"main", "master"})
+            if (std::find(branches.begin(), branches.end(), b) == branches.end())
+                branches.push_back(b);
+
+        // 2. 下载 zip: codeload 直连优先, gh-proxy 镜像回退
+        std::string zipBody;
+        bool got = false;
+        for (auto& br : branches) {
+            std::string direct =
+                "https://codeload.github.com/" + fullName + "/zip/refs/heads/" + br;
+            std::string mirror = "https://gh-proxy.com/https://github.com/" +
+                                 fullName + "/archive/refs/heads/" + br + ".zip";
+            for (auto& url : {direct, mirror}) {
+                net::HttpResult r = net::get(url, {}, kZipTimeoutMs);
+                if (r.ok() && r.body.size() >= 22 && r.body.size() < kZipMaxBytes &&
+                    (unsigned char)r.body[0] == 'P' && (unsigned char)r.body[1] == 'K') {
+                    zipBody = std::move(r.body);
+                    got = true;
+                    break;
+                }
+            }
+            if (got) break;
+        }
+        if (!got) {
+            setDl(DlSt::Failed, "下载失败，请检查网络后重试", false);
+            break;
+        }
+
+        // 3. 解压安装
+        std::vector<uint8_t> zipBuf(zipBody.begin(), zipBody.end());
+        std::string msg, err;
+        bool pending = false;
+        err = installFromZip(zipBuf, repoName, msg, pending);
+        if (!err.empty()) {
+            setDl(DlSt::Failed, err, false);
+            break;
+        }
+        setDl(DlSt::Done, msg, pending);
+        }  // try
+        catch (const std::exception& e) {
+            setDl(DlSt::Failed, std::string("下载异常: ") + e.what(), false);
+        } catch (...) {
+            setDl(DlSt::Failed, "下载异常", false);
+        }
+    } while (false);
+    g_dlRunning.store(false, std::memory_order_release);
+}
+
+}  // namespace
+
+// ---- 公共接口 ----
+
+void searchAsync() {
+    if (g_searchRunning.exchange(true, std::memory_order_acq_rel)) return;
+    std::thread(searchWorker).detach();
+}
+
+SearchSnap searchSnap() {
+    std::lock_guard<std::mutex> lk(g_searchMx);
+    SearchSnap s;
+    s.st = g_searchSt;
+    s.repos = g_searchRepos;
+    s.error = g_searchErr;
+    return s;
+}
+
+void fetchReadmeAsync(const std::string& fullName) {
+    std::thread(readmeWorker, fullName).detach();
+}
+
+ReadmeSnap readmeSnap() {
+    std::lock_guard<std::mutex> lk(g_readmeMx);
+    ReadmeSnap s;
+    s.loading = g_readmeLoading;
+    s.repo = g_readmeRepo;
+    s.text = g_readmeText;
+    s.error = g_readmeErr;
+    return s;
+}
+
+void downloadAsync(const std::string& repoOrUrl) {
+    if (g_dlRunning.exchange(true, std::memory_order_acq_rel)) return;
+    std::thread(downloadWorker, repoOrUrl).detach();
+}
+
+DlSnap dlSnap() {
+    std::lock_guard<std::mutex> lk(g_dlMx);
+    DlSnap s;
+    s.st = g_dlSt;
+    s.repo = g_dlRepo;
+    s.message = g_dlMsg;
+    s.pendingRestart = g_dlPendingRestart;
+    return s;
+}
+
+}  // namespace market
+
+#endif  // _WIN32

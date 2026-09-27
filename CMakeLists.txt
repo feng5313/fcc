@@ -760,6 +760,8 @@ if(WIN32)
         src/net/net_http.cpp
         src/updater.cpp
         src/crash_report.cpp
+        # #2059: 插件/扩展市场 — 设置「扩展」页 GitHub 搜索 + 仓库 zip 下载安装
+        src/plugin_market.cpp
         ${PAY_FCC_SRC}
         ${PAY_DEC_DIR}/pay_integrity.cpp)
     target_include_directories(fcc PRIVATE ${PAY_DEC_DIR} src/pay)
@@ -1065,6 +1067,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/fpk"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/include"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         # #1954: 资源管理器缩略图 Shell 扩展（随安装分发, installThread 注册）
@@ -1079,6 +1082,11 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
+        # #2059: 插件API头文件随安装器分发(include/fcc_plugin_api.h) — 设置
+        # 「扩展」页插件API文本运行期读取, 不再编译进 exe(消除文档漂移)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"
+                "${INSTALLER_STAGING_DIR}/include/fcc_plugin_api.h"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
         # #1815: 纸片粒子类别重构(10变体, 面板联动+程序化贴图+每变体Shader参数)
@@ -1090,6 +1098,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         DEPENDS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
         DEPENDS fcc_map_hash
         DEPENDS ${FCC_INSTALLER_RES_DEPS}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
         DEPENDS ${FCC_INSTALLER_LUA_FILES}
         COMMENT "Collecting files for installer staging"

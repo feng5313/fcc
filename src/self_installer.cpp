@@ -405,6 +405,28 @@ std::string makeInstaller(const std::string& targetPath,
                                     entry.path()});
                 }
             }
+            // include/fcc_plugin_api.h — 插件API头文件随安装器分发(#2059):
+            // staging 命中(打包机)或开发树向上回源 src/plugins/
+            {
+                fs::path staged = exeDir / "include" / "fcc_plugin_api.h";
+                if (fs::exists(staged, ec) && fs::is_regular_file(staged, ec)) {
+                    disk.push_back({"include/fcc_plugin_api.h", staged});
+                } else {
+                    fs::path q = exeDir;
+                    for (int up = 0; up < 6; up++) {
+                        fs::path cand = q / "src" / "plugins" /
+                                        "fcc_plugin_api.h";
+                        if (fs::exists(cand, ec) &&
+                            fs::is_regular_file(cand, ec)) {
+                            disk.push_back({"include/fcc_plugin_api.h", cand});
+                            break;
+                        }
+                        fs::path parent = q.parent_path();
+                        if (parent == q) break;
+                        q = parent;
+                    }
+                }
+            }
             // 项目 res/ → fpk/res.fpk (排除 ora/png/脚本等源文件, 含 .fcc_cache)
             {
                 std::string resSrc = fpk::projectResDir();

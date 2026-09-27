@@ -118,6 +118,11 @@ bool parseIssueUrl(const std::string& json, std::string& url);
 bool protectToken(const std::string& pat, std::string& outBlob);
 bool unprotectToken(const std::string& blob, std::string& outPat);
 
+// 已配置的 GitHub PAT（进程内解密拷贝；未配置返回空串）。
+// 供同进程明文模块（plugin_market 等 GitHub API 调用方）提升匿名限流；
+// 调用方不得写日志/落盘（红线同本模块）。
+std::string ghAuthToken();
+
 // ---- 测试钩子（-DCRASH_TESTS -DCRASH_CORE_ONLY，交付版不含）----
 #ifdef CRASH_TESTS
 // http 注入：返回响应 body（可空串）；*status 出参=HTTP 状态码；

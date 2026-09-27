@@ -61,7 +61,7 @@ static GuiL10n guiL10n() {
         _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"),
         _("安装目录"), _("浏览..."),
         _("下载视频解码组件（libmpv，约120MB）"),
-        _("视频播放/缩略图所需的 libmpv-2.dll（超过分发体积限制，安装时联网下载；跳过后可在 设置→插件 页一键下载）"),
+        _("视频播放/缩略图所需的 libmpv-2.dll（超过分发体积限制，安装时联网下载；跳过后可在 设置→扩展 页一键下载）"),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
         _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
@@ -656,7 +656,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err);
         if (fr == mpvfetch::FetchResult::Fail) {
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.warn = std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→插件 页一键下载")) +
+            st.warn = std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→扩展 页一键下载")) +
                       " (" + err + ")";
         } else {
             // PendingRestart(目标dll被占, 已存.new重启换名)安装场景极罕见,

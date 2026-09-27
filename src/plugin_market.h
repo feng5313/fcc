@@ -1,0 +1,72 @@
+// ============================================================================
+// plugin_market.h — 插件/扩展市场: GitHub 搜索 + 下载安装
+// ----------------------------------------------------------------------------
+// 设置「扩展」页"获取更多"区块后端:
+//   * searchAsync:  GitHub 仓库搜索(fcc-plugin-* / fcc-extension- 前缀,
+//                   客户端按前缀过滤保证精确), 双查询合并按 star 排序
+//   * fetchReadmeAsync: 仓库 README.md 原文(raw), 详情按钮展示
+//   * downloadAsync: 下载仓库 zip(codeload 直连 + gh-proxy 镜像回退),
+//                   内存解析(3rd/zip_reader.h, STORED+DEFLATE), 剥根目录,
+//                   分类安装: fcc-plugin-* → plugins/*.dll(fcc_前缀校验);
+//                   fcc-extension-* → extensions/<repo>/整包;
+//                   无前缀(URL输入)按内容嗅探(根级dll→插件, *.lua→扩展)
+// 运行中被占用的 dll 走 *.dll.new 占位换名(重启生效, 与 libmpv 一键下载
+// 同机制, 启动期 applyPendingSwaps)。全部网络调用在 worker 线程,
+// UI 经 *Snap() 快照读(互斥锁保护)。
+// ============================================================================
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace market {
+
+// ---- 搜索 ----
+struct Repo {
+    std::string fullName;    // "owner/repo"
+    std::string name;        // "fcc-plugin-xxx"
+    std::string description;
+    int stars = 0;
+    std::string branch;      // default_branch("main"/"master"/...)
+    std::string htmlUrl;     // 浏览器页
+    std::string updatedAt;   // ISO 日期
+};
+
+enum class SearchSt { Idle, Searching, Done, Failed };
+struct SearchSnap {
+    SearchSt st = SearchSt::Idle;
+    std::vector<Repo> repos;
+    std::string error;
+};
+
+// 触发一次异步搜索(进行中则忽略)。结果经 searchSnap() 轮询。
+void searchAsync();
+SearchSnap searchSnap();
+
+// ---- README(详情) ----
+struct ReadmeSnap {
+    bool loading = false;
+    std::string repo;   // 当前/最近一次请求的仓库
+    std::string text;   // 原文 markdown(空=尚未获取)
+    std::string error;  // 非空=失败原因
+};
+
+void fetchReadmeAsync(const std::string& fullName);
+ReadmeSnap readmeSnap();
+
+// ---- 下载安装 ----
+enum class DlSt { Idle, Working, Done, Failed };
+struct DlSnap {
+    DlSt st = DlSt::Idle;
+    std::string repo;           // 当前任务仓库 "owner/repo"
+    std::string message;        // 进度/成功/失败提示(中文键, 供 _() 翻译)
+    bool pendingRestart = false;  // dll被占用 → *.dll.new 已落位, 重启生效
+};
+
+// repoOrUrl: "owner/repo" 或浏览器 URL
+// (https://github.com/owner/repo[/tree/branch|/blob/..] 可带 .git)。
+// busy 时忽略(单任务串行)。
+void downloadAsync(const std::string& repoOrUrl);
+DlSnap dlSnap();
+
+}  // namespace market

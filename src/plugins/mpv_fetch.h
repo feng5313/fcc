@@ -4,12 +4,12 @@
 // dll(117MB)超过 GitHub 单文件限制, 不再随仓库/安装包分发, 改为:
 //   * 本地开发: scripts/fetch_libmpv.bat (curl 下载到 3rd/mpv/libmpv-2.dll)
 //   * 安装程序: 安装向导末尾按选项下载到安装目录 plugins/
-//   * 已安装用户: 设置→插件→一键下载
+//   * 已安装用户: 设置→扩展→一键下载
 // 全部经同一 URL 候选链(环境变量 FCC_LIBMPV_URL 可覆盖, 便于镜像/内网测试)。
 //
-// 运行中重下载的占位换名机制: libmpv-2.dll 正被本进程插件加载时无法替换,
-// 下载产物暂存为 libmpv-2.dll.new 并返回 PendingRestart; 下次启动在插件
-// 加载前 applyPendingSwap() 完成换名(见 main_dx11.cpp plugins().load 之前)。
+// 运行中重下载的占位换名机制: dll 正被本进程插件加载时无法替换,
+// 下载产物暂存为 *.dll.new 并返回 PendingRestart; 下次启动在插件
+// 加载前 applyPendingSwaps() 完成换名(见 main_dx11.cpp plugins().load 之前)。
 //
 // 注意: fetchTo/applyPendingSwap 为同步阻塞, 仅允许在 worker 线程/
 // 启动主线程调用(见 net_http.h)。
@@ -22,7 +22,7 @@ namespace mpvfetch {
 
 enum class FetchResult {
     Ok,               // 下载并落位成功
-    PendingRestart,   // 已下载到 *.new, dll 被占用 — 重启后由 applyPendingSwap 生效
+    PendingRestart,   // 已下载到 *.new, dll 被占用 — 重启后由 applyPendingSwaps 生效
     Fail,             // 失败(errUtf8 填充中文键, 供 _() 翻译)
 };
 
@@ -39,8 +39,10 @@ bool dllPresentIn(const std::string& dirUtf8);
 // libmpv-2.dll.new)。多源回退(镜像→直连→镜像2), 每源 3 分钟接收超时。
 FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8);
 
-// 启动期(插件加载前)调用: 存在合法的 libmpv-2.dll.new 时换名为正式 dll。
-// 返回 true=发生了换名。失败静默(残留 .new 等下次启动再试)。
-bool applyPendingSwap(const std::string& dirUtf8);
+// 启动期(插件加载前)调用: 遍历目录内全部 *.dll.new 占位文件换名为正式 dll
+// (libmpv 一键下载与插件市场下载共用机制 — 运行中被占用的 dll 先落 .new,
+// 重启后本函数在插件加载前完成换名, 此刻必成功)。
+// 返回换名文件数(0=无占位)。失败项静默保留(残留 .new 等下次启动再试)。
+int applyPendingSwaps(const std::string& dirUtf8);
 
 }  // namespace mpvfetch

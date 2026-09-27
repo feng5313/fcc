@@ -299,6 +299,9 @@ struct FccConfig {
     bool mpvPluginEnabled = true;     // MPV视频插件开关（默认开）
     // 通用插件开关：key=DLL文件名(如"fcc_python_plugin.dll"), value=启用
     std::map<std::string, bool> pluginSwitches;
+    // 扩展包开关：key=包名(extensions/一级子目录名), value=启用
+    // (lua插件加载扩展包时经 config_get_bool("extension_enabled:<pkg>") 查询)
+    std::map<std::string, bool> extensionSwitches;
 
     // 视频截帧保存目录（空=用户图片目录）
     std::string videoFrameDir;

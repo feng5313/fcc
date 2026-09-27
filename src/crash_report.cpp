@@ -2039,4 +2039,12 @@ bool pendingLoadedForTest() {
 }
 #endif
 
+// 已配置的 GitHub PAT（进程内解密拷贝；未配置返回空串）。
+// 供同进程模块（plugin_market）提升匿名 API 限流；不写日志/落盘。
+std::string ghAuthToken() {
+    std::string pat;
+    loadToken(pat);
+    return pat;
+}
+
 }  // namespace crashrep

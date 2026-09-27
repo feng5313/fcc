@@ -1104,6 +1104,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           closeSettings();
         else
           openSettingsToTab(0);
+      } else if (action == "open_extensions_settings") {
+        // 打开设置「扩展」页(插件/扩展管理+获取更多; 供键位绑定与自动化)
+        openSettingsToTab(3);
       } else if (action == "toggle_keybind_settings") {
         toggleKeybindSettings();
       } else if (action == "rotate_right") {

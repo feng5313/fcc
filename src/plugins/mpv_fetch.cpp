@@ -99,7 +99,7 @@ FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
         if (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED ||
             e == ERROR_LOCK_VIOLATION) {
             // dll 正被本进程(fcc_mpv_plugin)或其他实例加载 — 保留 .new,
-            // 重启后 applyPendingSwap 换名生效
+            // 重启后 applyPendingSwaps 换名生效
             return FetchResult::PendingRestart;
         }
         fs::remove(tmp, ec);
@@ -109,20 +109,31 @@ FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
     return FetchResult::Ok;
 }
 
-bool applyPendingSwap(const std::string& dirUtf8) {
+int applyPendingSwaps(const std::string& dirUtf8) {
     std::error_code ec;
     fs::path dir = fcc::utf8ToPath(dirUtf8);
-    fs::path tmp = dir / L"libmpv-2.dll.new";
-    if (!fs::exists(tmp, ec) || !fs::is_regular_file(tmp, ec)) return false;
-    uintmax_t sz = fs::file_size(tmp, ec);
-    if (ec || sz <= 1024 * 1024) {  // 残留的坏文件 — 清掉
-        fs::remove(tmp, ec);
-        return false;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return 0;
+    int swapped = 0;
+    for (auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        std::wstring fn = entry.path().filename().wstring();
+        // 仅处理 *.dll.new 占位(libmpv-2.dll.new 与插件市场下载的同构产物)
+        if (fn.size() <= 9 || _wcsicmp(fn.c_str() + fn.size() - 9, L".dll.new") != 0)
+            continue;
+        uintmax_t sz = fs::file_size(entry.path(), ec);
+        if (ec || sz == 0) {  // 空壳残留 — 清掉
+            fs::remove(entry.path(), ec);
+            continue;
+        }
+        fs::path dst = entry.path();
+        dst.replace_extension();  // 去掉 .new → *.dll
+        if (MoveFileExW(entry.path().c_str(), dst.c_str(),
+                        MOVEFILE_REPLACE_EXISTING)) {
+            swapped++;
+        }  // 失败(仍被占用, 罕见) — 保留 .new 留待下次启动
     }
-    if (!MoveFileExW(tmp.c_str(), (dir / L"libmpv-2.dll").c_str(),
-                     MOVEFILE_REPLACE_EXISTING))
-        return false;  // 仍被占用(罕见) — 留待下次启动
-    return true;
+    return swapped;
 }
 
 }  // namespace mpvfetch

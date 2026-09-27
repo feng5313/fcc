@@ -221,6 +221,27 @@ void Env::initBuiltins() {
     // P7 版本兼容：Lua 宿主 API 版本（脚本头 `-- fcc-api: >=N [<=M]` 校验基准）
     registerInt("app.luaApiVersion", [] { return (long long)compat::kLuaApiVersion; },
                 nullptr, "Lua 宿主 API 版本(脚本头 -- fcc-api: 声明)");
+    // Lua 扩展包已加载清单(JSON数组, 如 ["fish","demo"]) — lua_bridge
+    // 插件启动/热重载时经 env_set_json 发布; 设置扩展页"运行中"状态与
+    // 三方API(插件/Lua/debug-server)同源查询。
+    {
+        static std::mutex s_luaExtsMx;
+        static JsonRef s_luaExts = JsonRef::array();
+        registerField(
+            "lua.extensions", "array", false,
+            [](JsonRef& out) {
+                std::lock_guard<std::mutex> lk(s_luaExtsMx);
+                out = s_luaExts;
+                return true;
+            },
+            [](const JsonRef& v) {
+                if (!v.is_array()) return false;
+                std::lock_guard<std::mutex> lk(s_luaExtsMx);
+                s_luaExts = v;
+                return true;
+            },
+            "已加载Lua扩展包清单(JSON数组)");
+    }
     // P7: 最近一次 fcc.json config_version 迁移结果（0=尚未执行）
     registerInt("compat.configVersion",
                 [] { return (long long)compat::lastConfigVersion(); },

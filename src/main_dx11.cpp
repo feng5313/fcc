@@ -313,7 +313,7 @@ std::string fileDialogInitialDir() {
 
 #include "media_api.h"
 #include "plugins/plugin_host.h"
-#include "plugins/mpv_fetch.h"  // applyPendingSwap(启动期libmpv占位换名)
+#include "plugins/mpv_fetch.h"  // applyPendingSwaps(启动期dll占位换名)
 #include "airwave.h"   // 声浪/声场系统(主体内置)
 
 // DX11 后端实例（g_mesh 定义在 renderer.cpp 中）
@@ -4027,9 +4027,10 @@ int main(int argc, char **argv) {
   // ---- 加载插件 DLL（此时 g_config 已从 fcc.json 加载完毕） ----
   double tPluginStart = platformGetTime();
   plugins().setCommandLine(argc, argv);
-  // 运行中重下载的 libmpv 占位换名(插件加载前 dll 未被占用, 此刻必成功)
-  if (mpvfetch::applyPendingSwap(mpvfetch::exePluginsDirUtf8()))
-    dbgPrint("[mpv_fetch] applied pending libmpv-2.dll.new swap\n");
+  // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
+  // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
+  if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
+    dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
   plugins().load(g_config.mpvPluginEnabled);
   // 资源热重载中心 — watcher线程(shader事件+extensions目录
   // 监视→按包重跑lua)+后台组执行(DX11 bg编译/GL共享ctx编译)+完成toast+

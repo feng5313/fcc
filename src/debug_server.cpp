@@ -314,6 +314,11 @@ nlohmann::json buildHelpJson() {
         "b64两形态, /model_render端点同源)",
         json::array({"fbx_load", "fbx_list", "fbx_model", "fbx_anim", "render",
                      "buf_release", "fbx_release"}));
+    dom("market",
+        "插件/扩展市场(设置「扩展」页同源; #2059): search=搜索GitHub"
+        "(fcc-plugin-*/fcc-extension-*) / download={repo|url}下载zip解压"
+        "安装到 plugins/或extensions/ / status=任务与结果快照",
+        {"search", "download", "status"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----

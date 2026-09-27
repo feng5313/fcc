@@ -41,6 +41,7 @@
 #include <condition_variable>
 #include <chrono>   // timed_mutex try_lock_for(ms) 防互等死锁
 #include <unordered_map>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -2607,6 +2608,15 @@ static void loadAutoScripts() {
             std::vector<std::pair<std::string, std::string>> extScripts;
             for (auto& pkg : fs::directory_iterator(extDir, ec)) {
                 if (!pkg.is_directory()) continue;   // 杂散文件不当作包
+                // 扩展包开关(settings 扩展页勾选框, 经宿主 config_get_bool
+                // 约定键 "extension_enabled:<pkg>"; 默认启用)
+                std::string pkgName = pathToUtf8(pkg.path().filename());
+                if (g_host && g_host->config_get_bool &&
+                    !g_host->config_get_bool(
+                        ("extension_enabled:" + pkgName).c_str())) {
+                    luaLog("[Lua] 扩展包 %s 已禁用, 跳过", pkgName.c_str());
+                    continue;
+                }
                 for (auto& f : fs::directory_iterator(pkg.path(), ec)) {
                     if (f.is_regular_file(ec) &&
                         f.path().extension() == ".lua") {
@@ -2670,6 +2680,11 @@ static void loadAutoScripts() {
             parseList(buf, ents);
             for (auto& pkg : ents) {
                 if (!pkg.second) continue;
+                // 扩展包开关(与磁盘扩展同语义; fpk内置包默认启用)
+                if (g_host->config_get_bool &&
+                    !g_host->config_get_bool(
+                        ("extension_enabled:" + pkg.first).c_str()))
+                    continue;
                 char b2[65536];
                 std::string dir = "extensions/" + pkg.first;
                 std::vector<std::pair<std::string, bool>> files;
@@ -2684,6 +2699,34 @@ static void loadAutoScripts() {
                 }
             }
         }
+    }
+
+    // 发布已加载扩展包清单到 Env "lua.extensions"(JSON数组字符串):
+    // 设置扩展页"运行中"状态、诊断与三方API(插件env_get_json/Lua fcc.env_get/
+    // debug-server GET /env)同源查询 — 标签含'/'即扩展包("pkg/file.lua",
+    // 内置lua/与scripts.txt均为纯文件名)。仅v30+宿主; 老宿主静默跳过。
+    if (g_host && g_host->version >= 30 && g_host->env_set_json) {
+        std::set<std::string> pkgs;
+        for (auto& s : scriptsToLoad) {
+            size_t p = s.second.find('/');
+            if (p != std::string::npos && p > 0)
+                pkgs.insert(s.second.substr(0, p));
+        }
+        std::string jsonArr = "[";
+        bool first = true;
+        for (auto& p : pkgs) {
+            if (!first) jsonArr += ",";
+            first = false;
+            // 目录名做最小JSON转义(反斜杠/引号)
+            std::string esc;
+            for (char c : p) {
+                if (c == '\\' || c == '"') esc += '\\';
+                esc += c;
+            }
+            jsonArr += "\"" + esc + "\"";
+        }
+        jsonArr += "]";
+        g_host->env_set_json("lua.extensions", jsonArr.c_str());
     }
 
     for (auto& [path, name] : scriptsToLoad) {

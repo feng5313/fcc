@@ -64,7 +64,7 @@ void closeSettings();
 // Toggle settings window
 void toggleSettings();
 
-// Open settings window to a specific tab (0=General, 1=Physics, 2=Input, 3=Plugins)
+// Open settings window to a specific tab (0=General, 1=Physics, 2=Input, 3=扩展)
 void openSettingsToTab(int tab);
 
 // 打开设置窗口并定位「关于」页（纯 tab 切换通用机制，复用 s_forceTabSwitch）
