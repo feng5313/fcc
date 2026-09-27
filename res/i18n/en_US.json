@@ -1442,11 +1442,9 @@
   "模型自选": "Model Picks",
   "自选各分类的粒子数量; 全部为0时随机": "Set particle count per class; all zero = random",
   "自选模式下数量由「自选」窗口逐分类管理": "Count is managed per class in the Pick window",
-  "下载视频解码组件（libmpv，约112MB）": "Download video engine component (libmpv, ~112MB)",
   "视频播放/缩略图所需的 libmpv-2.dll（超过分发体积限制，安装时联网下载；跳过后可在 设置→插件 页一键下载）": "libmpv-2.dll required for video playback/thumbnails (too large to bundle, downloaded during install; fetchable later in Settings > Plugins)",
   "下载视频组件": "Downloading video component",
   "警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→插件 页一键下载": "Warning: libmpv download failed, video playback unavailable - fetch it later in Settings > Plugins",
-  "正在下载视频组件 libmpv（约112MB）...": "Downloading video component libmpv (~112MB)...",
   "视频组件 libmpv 未安装 — 视频播放/视频缩略图不可用": "Video component libmpv not installed - video playback/thumbnails unavailable",
   "一键下载 libmpv 视频组件": "Download libmpv video component",
   "libmpv 已下载，重启程序后生效": "libmpv downloaded, restart to take effect",
@@ -1454,6 +1452,8 @@
   "重试下载": "Retry download",
   "下载失败，请检查网络后重试": "Download failed, check network and retry",
   "下载内容异常(文件过小)，已放弃": "Downloaded content invalid (too small), aborted",
-  "写入 libmpv-2.dll 失败(文件可能被占用)": "Failed to write libmpv-2.dll (file may be in use)"
+  "写入 libmpv-2.dll 失败(文件可能被占用)": "Failed to write libmpv-2.dll (file may be in use)",
+  "下载视频解码组件（libmpv，约120MB）": "Download video engine component (libmpv, ~120MB)",
+  "正在下载视频组件 libmpv（约120MB）...": "Downloading video component libmpv (~120MB)..."
  }
 }

@@ -4157,7 +4157,7 @@ void renderSettingsWindow() {
           pluginsDir = s_pluginsDir;
         }
         if (s_mpvDl.load() == 1) {
-          ImGui::TextDisabled("%s", _("正在下载视频组件 libmpv（约112MB）..."));
+          ImGui::TextDisabled("%s", _("正在下载视频组件 libmpv（约120MB）..."));
         } else if (!mpvfetch::dllPresentIn(pluginsDir)) {
           ImGui::TextWrapped("%s", _("视频组件 libmpv 未安装 — 视频播放/视频缩略图不可用"));
           if (ImGui::Button(_("一键下载 libmpv 视频组件"))) {

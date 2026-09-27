@@ -141,24 +141,7 @@ rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===
 call scripts\prebuild_aom.bat
 if errorlevel 1 exit /b 1
 
-rem === Generate libmpv import library (mpv.lib from .def) ===
-if not exist "3rd\mpv\lib\mpv.lib" (
-    if exist "3rd\mpv\lib\libmpv-2.def" (
-        echo === Generating libmpv import library ===
-        lib /DEF:"3rd\mpv\lib\libmpv-2.def" /OUT:"3rd\mpv\lib\mpv.lib" /MACHINE:X64
-        if errorlevel 1 (
-            echo ERROR: Failed to generate mpv.lib
-            exit /b 1
-        )
-        echo OK: mpv.lib generated
-    ) else (
-        echo ERROR: 3rd\mpv\lib\libmpv-2.def not found
-        exit /b 1
-    )
-) else (
-    echo OK: mpv.lib already exists
-)
-
+rem === libmpv: MSVC links 3rd\mpv\libmpv.dll.a directly (no .def/mpv.lib step) ===
 rem === Fetch libmpv-2.dll if missing (dll not in submodule, GitHub size limit) ===
 call scripts\fetch_libmpv.bat
 if errorlevel 1 exit /b 1

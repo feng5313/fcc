@@ -38,47 +38,17 @@ if(MSVC)
 endif()
 
 # Link libmpv
+# SDK结构与上游dev包zip一致: 根目录 libmpv.dll.a(MinGW短导入库)+libmpv-2.dll;
+# x64无符号修饰, MSVC link.exe可直接链接.dll.a, 无需lib.exe从.def生成mpv.lib
 if(EXISTS "${MPV_DIR}/include/mpv/client.h")
-    if(MSVC)
-        if(EXISTS "${MPV_DIR}/lib/mpv.lib")
-            target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(fcc_mpv_plugin PRIVATE mpv)
-        elseif(EXISTS "${MPV_DIR}/lib/libmpv.lib")
-            target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-            target_link_libraries(fcc_mpv_plugin PRIVATE libmpv)
-        else()
-            # No pre-built .lib import library; try to generate one from .def
-            set(MPV_DEF_FILE "${MPV_DIR}/lib/libmpv-2.def")
-            set(MPV_IMP_LIB "${MPV_DIR}/lib/mpv.lib")
-            if(EXISTS "${MPV_DEF_FILE}")
-                # Find lib.exe from the VS toolchain
-                if(NOT DEFINED CMAKE_LINKER)
-                    get_filename_component(_linker_dir "${CMAKE_LINKER}" DIRECTORY)
-                else()
-                    set(_linker_dir "")
-                endif()
-                find_program(LIB_EXE NAMES lib HINTS "${_linker_dir}" PATHS
-                    "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC"
-                    PATH_SUFFIXES "bin/Hostx64/x64" "bin/Hostx86/x64"
-                    NO_DEFAULT_PATH)
-                if(LIB_EXE)
-                    execute_process(
-                        COMMAND "${LIB_EXE}" "/DEF:${MPV_DEF_FILE}" "/OUT:${MPV_IMP_LIB}" "/MACHINE:X64"
-                        RESULT_VARIABLE LIB_RESULT
-                        OUTPUT_VARIABLE LIB_OUTPUT
-                        ERROR_VARIABLE LIB_ERROR
-                    )
-                endif()
-            endif()
-            if(EXISTS "${MPV_IMP_LIB}")
-                target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_IMP_LIB}")
-            else()
-                message(FATAL_ERROR "Cannot link libmpv: no .lib found. Run: lib.exe /DEF:libmpv-2.def /OUT:mpv.lib /MACHINE:X64 in ${MPV_DIR}/lib")
-            endif()
-        endif()
-    else()
+    if(EXISTS "${MPV_DIR}/libmpv.dll.a")
+        target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/libmpv.dll.a")
+    elseif(MSVC AND EXISTS "${MPV_DIR}/lib/mpv.lib")
+        # 旧布局兼容(已废弃)
         target_link_directories(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib")
-        target_link_libraries(fcc_mpv_plugin PRIVATE "${MPV_DIR}/lib/libmpv.dll.a")
+        target_link_libraries(fcc_mpv_plugin PRIVATE mpv)
+    else()
+        message(FATAL_ERROR "Cannot link libmpv: ${MPV_DIR}/libmpv.dll.a not found (run scripts/fetch_libmpv.bat? that fetches only the dll; libmpv.dll.a comes with the 3rd/mpv submodule)")
     endif()
     message(STATUS "fcc_mpv_plugin: libmpv linked")
 endif()
@@ -95,11 +65,11 @@ set_target_properties(fcc_mpv_plugin PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
 
 # Copy libmpv-2.dll to plugins/ directory (runtime dependency for mpv plugin)
-if(EXISTS "${MPV_DIR}/dll/libmpv-2.dll")
+if(EXISTS "${MPV_DIR}/libmpv-2.dll")
     add_custom_command(TARGET fcc_mpv_plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${PLUGIN_OUT_DIR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${MPV_DIR}/dll/libmpv-2.dll" "${PLUGIN_OUT_DIR}/")
+        "${MPV_DIR}/libmpv-2.dll" "${PLUGIN_OUT_DIR}/")
 endif()
 
 # ============================================================================
