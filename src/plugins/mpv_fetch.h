@@ -45,4 +45,14 @@ FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8);
 // 返回换名文件数(0=无占位)。失败项静默保留(残留 .new 等下次启动再试)。
 int applyPendingSwaps(const std::string& dirUtf8);
 
+// 启动期调用: 清理 *.dll.deleted 占位(设置「扩展」页删除被加载插件时的
+// 改名产物; 加载中的 dll 不可删但可改名, 重启后插件不再加载, 此处删文件)。
+// 返回清理文件数。
+int cleanDeletedPlugins(const std::string& dirUtf8);
+
+// 启动期调用: 清理 <exe>/extensions/*.deleted 占位目录(扩展删除时部分
+// 文件被占用 res.fpk 等的改名兜底; 重启后无实例占用, 此处整目录删除)。
+// 返回清理目录数。
+int cleanDeletedExtensions();
+
 }  // namespace mpvfetch

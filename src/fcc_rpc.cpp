@@ -19,7 +19,8 @@
 //   fs      — 全屏粒子层: list(列举FS发射器+状态, 转发particle域) /
 //             screenshot(FS层渲染内容截图, path=写文件否则png_b64返回)
 //   fpk     — 资源包: info / scan / exists
-//   market  — 插件/扩展市场(设置「扩展」页同源): search / download / status
+//   market  — 插件/扩展市场(设置「扩展」页同源): search / download /
+//             remove / status
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -442,9 +443,31 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
         out["note"] = "async; poll market.status";
         return true;
     }
+    if (!strcmp(op, "remove")) {
+        // 删除已安装的非内置插件/扩展; busy 时忽略(单任务串行)
+        // args: kind="extension"(默认)|"plugin", name=扩展包名|插件dll文件名
+        std::string kind = args.value("kind", "extension");
+        std::string name = args.value("name", "");
+        if (name.empty()) {
+            out["error"] = "market.remove: missing 'name'";
+            return true;
+        }
+        if (kind == "extension") {
+            market::removeAsync(market::RmKind::Extension, name);
+        } else if (kind == "plugin") {
+            market::removeAsync(market::RmKind::Plugin, name);
+        } else {
+            out["error"] = "market.remove: bad 'kind' (extension|plugin)";
+            return true;
+        }
+        out["ok"] = true;
+        out["note"] = "async; poll market.status";
+        return true;
+    }
     if (!strcmp(op, "status")) {
         market::SearchSnap ss = market::searchSnap();
         market::DlSnap ds = market::dlSnap();
+        market::RmSnap rs = market::removeSnap();
         const char* stName;
         switch (ss.st) {
         case market::SearchSt::Searching: stName = "searching"; break;
@@ -476,6 +499,18 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
         out["download"]["repo"] = ds.repo;
         out["download"]["message"] = ds.message;
         out["download"]["pending_restart"] = ds.pendingRestart;
+        const char* rmName;
+        switch (rs.st) {
+        case market::RmSt::Working: rmName = "working"; break;
+        case market::RmSt::Done: rmName = "done"; break;
+        case market::RmSt::Failed: rmName = "failed"; break;
+        default: rmName = "idle"; break;
+        }
+        out["remove"]["state"] = rmName;
+        out["remove"]["kind"] =
+            rs.kind == market::RmKind::Extension ? "extension" : "plugin";
+        out["remove"]["name"] = rs.name;
+        out["remove"]["message"] = rs.message;
         return true;
     }
     (void)args;

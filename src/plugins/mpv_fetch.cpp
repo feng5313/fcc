@@ -136,6 +136,59 @@ int applyPendingSwaps(const std::string& dirUtf8) {
     return swapped;
 }
 
+int cleanDeletedPlugins(const std::string& dirUtf8) {
+    std::error_code ec;
+    fs::path dir = fcc::utf8ToPath(dirUtf8);
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return 0;
+    int cleaned = 0;
+    for (auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        std::wstring fn = entry.path().filename().wstring();
+        if (fn.size() <= 12 ||
+            _wcsicmp(fn.c_str() + fn.size() - 12, L".dll.deleted") != 0)
+            continue;
+        if (fs::remove(entry.path(), ec)) cleaned++;
+    }
+    return cleaned;
+}
+
+int cleanDeletedExtensions() {
+    wchar_t wpath[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, wpath, MAX_PATH * 4);
+    if (n == 0 || n >= MAX_PATH * 4) return 0;
+    fs::path extDir = fs::path(wpath).parent_path() / L"extensions";
+    std::error_code ec;
+    if (!fs::exists(extDir, ec) || !fs::is_directory(extDir, ec)) return 0;
+    int cleaned = 0;
+    for (auto& entry : fs::directory_iterator(extDir, ec)) {
+        if (ec) break;
+        if (!entry.is_directory(ec)) continue;
+        std::wstring fn = entry.path().filename().wstring();
+        bool isDeleted = fn.size() > 8 &&
+                         _wcsicmp(fn.c_str() + fn.size() - 8, L".deleted") == 0;
+        // 或含删除标记(运行期改名为锁阻断时的兜底; 点开头不触发watcher)
+        if (!isDeleted) {
+            std::error_code ec2;
+            if (!fs::exists(entry.path() / L".__fcc_deleted__", ec2)) continue;
+        }
+        // 先清只读属性: git克隆的 .git/objects 为只读, 会阻断 remove_all
+        {
+            std::error_code pec;
+            for (fs::recursive_directory_iterator rit(entry.path(), pec),
+                 rend;
+                 rit != rend; rit.increment(pec)) {
+                if (pec) break;
+                std::error_code ec3;
+                fs::permissions(rit->path(), fs::perms::owner_write,
+                                fs::perm_options::add, ec3);
+            }
+        }
+        if (fs::remove_all(entry.path(), ec)) cleaned++;
+    }
+    return cleaned;
+}
+
 }  // namespace mpvfetch
 
 #endif  // _WIN32

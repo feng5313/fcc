@@ -69,4 +69,22 @@ struct DlSnap {
 void downloadAsync(const std::string& repoOrUrl);
 DlSnap dlSnap();
 
+// ---- 删除已安装(仅非内置; 设置「扩展」页删除按钮/RPC market.remove 同源) ----
+enum class RmKind { Extension, Plugin };
+enum class RmSt { Idle, Working, Done, Failed };
+struct RmSnap {
+    RmSt st = RmSt::Idle;
+    RmKind kind = RmKind::Extension;
+    std::string name;
+    std::string message;   // 成功/失败提示(中文键, 供 _() 翻译)
+};
+
+// kind=Extension: 删除 extensions/<name>/ 整目录(热重载 watcher 自动卸载)
+// kind=Plugin:    plugins/<name>(*.dll) 改名 *.dll.deleted — 被本进程加载的
+//                 dll 无法删除但可改名, 启动期 cleanDeletedPlugins() 清理;
+//                 内置插件与 libmpv-2.dll 拒删。
+// 两者均同步清理 uninstall_manifest.txt 对应行。busy 时忽略(单任务串行)。
+void removeAsync(RmKind kind, const std::string& name);
+RmSnap removeSnap();
+
 }  // namespace market

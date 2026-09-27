@@ -3672,6 +3672,15 @@ bool PluginHost::load(bool mpvEnabled) {
         }
         scanPluginsRecursive(pluginsDir, 1);
 
+        // 2b. 用户添加的本地插件目录(config plugins.localDirs; #9320):
+        // 扫描其根级 fcc_*.dll, 不复制不链接。scanPlugins 内部对每目录
+        // SetDllDirectory → 目录内依赖 dll 同样可解析。
+        for (auto& dir : g_config.localPluginDirs) {
+            if (dir.empty()) continue;
+            dbgPrint("[Plugin] scanning local plugin dir: %s\n", dir.c_str());
+            scanPlugins(dir);
+        }
+
         m_pluginsScanning.store(false, std::memory_order_release);
 
         // 3. Python bridge (non-blocking: just probe DLL availability)
@@ -4071,6 +4080,10 @@ bool PluginHost::tryCommand(int argc, char** argv) {
         if (!hooked.empty()) pluginsDir = hooked + "\\plugins";
     }
     scanPluginsRecursive(pluginsDir, 1);
+    // 用户本地插件目录(#9320) — CLI 命令分发同样可见
+    for (auto& dir : g_config.localPluginDirs) {
+        if (!dir.empty()) scanPlugins(dir);
+    }
 
     // Try each plugin's handle_command
     int r = dispatchCommand(argc, argv);

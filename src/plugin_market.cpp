@@ -30,6 +30,7 @@
 #include "net/net_http.h"
 #include "str_convert.h"
 #include "crash_report.h"  // ghAuthToken(GitHub PAT, 已配置时提升匿名限流)
+#include "hot_reload.h"    // unloadExtensionPackage(删除后运行期清场; #2059)
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -62,6 +63,12 @@ DlSt g_dlSt = DlSt::Idle;
 std::string g_dlRepo, g_dlMsg;
 bool g_dlPendingRestart = false;
 std::atomic<bool> g_dlRunning{false};
+
+std::mutex g_rmMx;
+RmSt g_rmSt = RmSt::Idle;
+RmKind g_rmKind = RmKind::Extension;
+std::string g_rmName, g_rmMsg;
+std::atomic<bool> g_rmRunning{false};
 
 // UA/Accept 头(GitHub API 要求 UA; net 层已设 fcc/<ver> UA)。
 // 已配置 GitHub PAT(关于页管理, DPAPI 存储)时附加 Authorization —
@@ -205,11 +212,14 @@ static int jInt(const json& j, const char* k) {
     return it->get<int>();
 }
 
-// GET /search/repositories 单前缀查询(返回false=传输失败)
-bool searchOne(const std::string& prefix, std::vector<Repo>& out) {
+// GET /search/repositories 单前缀查询(返回false=传输失败; *statusOut=HTTP码)
+bool searchOne(const std::string& prefix, std::vector<Repo>& out,
+               int* statusOut) {
+    *statusOut = 0;
     std::string url = std::string(kApiBase) + "/search/repositories?q=" +
                       prefix + "%20in%3Aname&sort=stars&order=desc&per_page=50";
     net::HttpResult r = net::get(url, apiHeaders(false), kApiTimeoutMs);
+    *statusOut = r.status;
     if (!r.ok()) return false;
     json j = json::parse(r.body, nullptr, false);
     if (j.is_discarded() || !j.contains("items") || !j["items"].is_array())
@@ -247,6 +257,168 @@ void setDl(DlSt st, const std::string& msg, bool pending) {
     g_dlSt = st;
     g_dlMsg = msg;
     g_dlPendingRestart = pending;
+}
+
+// ---- 删除已安装插件/扩展 ----
+// 名称白名单校验(防路径穿越): 非空、不以'.'开头、无分隔符、无".."
+bool safePkgName(const std::string& n) {
+    if (n.empty() || n[0] == '.') return false;
+    if (n.find('/') != std::string::npos ||
+        n.find('\\') != std::string::npos ||
+        n.find("..") != std::string::npos)
+        return false;
+    return true;
+}
+
+// 卸载清单清理: 剔除 prefixMode? 前缀匹配行 : 精确行, 原地回写
+// (清单仅已安装布局存在; 行不存在则无操作)
+void removeManifestLines(const std::string& key, bool prefixMode) {
+    std::error_code ec;
+    fs::path mf = exeDir() / "uninstall_manifest.txt";
+    if (!fs::exists(mf, ec)) return;
+    std::ifstream fin(mf);
+    if (!fin) return;
+    std::vector<std::string> keep;
+    std::string line;
+    while (std::getline(fin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool drop = prefixMode ? line.rfind(key, 0) == 0 : line == key;
+        if (!drop && !line.empty()) keep.push_back(std::move(line));
+    }
+    fin.close();
+    std::ofstream f(mf, std::ios::binary | std::ios::trunc);
+    for (auto& l : keep) f << l << "\n";
+}
+
+void setRm(RmSt st, RmKind kind, const std::string& name,
+           const std::string& msg) {
+    std::lock_guard<std::mutex> lk(g_rmMx);
+    g_rmSt = st;
+    g_rmKind = kind;
+    g_rmName = name;
+    g_rmMsg = msg;
+}
+
+// 内置组件黑名单(删除按钮仅对非内置展示; RPC 路径同样强制)
+bool builtinGuard(const std::string& dllName) {
+    static const char* const kGuard[] = {
+        "fcc_mpv_plugin.dll", "fcc_webm_plugin.dll", "fcc_lua_plugin.dll",
+        "libmpv-2.dll"};
+    for (auto* g : kGuard)
+        if (_stricmp(dllName.c_str(), g) == 0) return true;
+    return false;
+}
+
+void removeWorker(RmKind kind, std::string name) {
+    setRm(RmSt::Working, kind, name, "");
+    try {
+        if (kind == RmKind::Extension) {
+            if (!safePkgName(name)) {
+                setRm(RmSt::Failed, kind, name, "非法的扩展名");
+            } else {
+                fs::path dir = exeDir() / "extensions" /
+                               fcc::utf8ToPath(name);
+                std::error_code ec;
+                if (!fs::exists(dir, ec)) {
+                    setRm(RmSt::Failed, kind, name, "扩展不存在: " + name);
+                } else {
+                    DWORD attr = GetFileAttributesW(dir.wstring().c_str());
+                    if (attr != INVALID_FILE_ATTRIBUTES &&
+                        (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                        // 本地目录挂载链接 — 仅移除链接本体
+                        fs::remove(dir, ec);
+                        if (ec)
+                            setRm(RmSt::Failed, kind, name,
+                                  "删除失败: " + ec.message());
+                        else
+                            setRm(RmSt::Done, kind, name,
+                                  "已取消挂载扩展 " + name +
+                                      "（本地目录未删除）");
+                    } else {
+                        fs::remove_all(dir, ec);
+                        if (ec) {
+                            // 文件被占用(如 res.fpk 被运行中实例映射) —
+                            // 改名 .deleted 兜底(目录内句柄未阻断时可行);
+                            // 改名也被阻断则写删除标记, 启动期整目录清场
+                            fs::path dead = dir;
+                            dead += L".deleted";
+                            std::error_code ec2;
+                            fs::rename(dir, dead, ec2);
+                            if (!ec2) {
+                                removeManifestLines("extensions/" + name + "/",
+                                                    true);
+                                hotreload::unloadExtensionPackage(
+                                    name, (exeDir() / "extensions" /
+                                           fcc::utf8ToPath(name)).u8string() +
+                                              "\\");
+                                setRm(RmSt::Done, kind, name,
+                                      "已删除扩展 " + name +
+                                          "（部分文件被占用，重启程序后完全移除）");
+                            } else {
+                                // 点开头: hot_reload 扫描跳过 dot 文件,
+                                // 避免标记创建本身触发该包重跑而复活
+                                std::ofstream mk(dir / ".__fcc_deleted__",
+                                                 std::ios::binary |
+                                                     std::ios::trunc);
+                                mk.close();
+                                removeManifestLines("extensions/" + name + "/",
+                                                    true);
+                                hotreload::unloadExtensionPackage(
+                                    name, (exeDir() / "extensions" /
+                                           fcc::utf8ToPath(name)).u8string() +
+                                              "\\");
+                                setRm(RmSt::Done, kind, name,
+                                      "已删除扩展 " + name +
+                                          "（部分文件被占用，重启程序后完全移除）");
+                            }
+                        } else {
+                            removeManifestLines("extensions/" + name + "/",
+                                                true);
+                            // 运行期清场: 卸掉该包回调 + lua.extensions 摘除
+                            hotreload::unloadExtensionPackage(
+                                name, (exeDir() / "extensions" /
+                                       fcc::utf8ToPath(name)).u8string() +
+                                          "\\");
+                            setRm(RmSt::Done, kind, name,
+                                  "已删除扩展 " + name + "（已卸载）");
+                        }
+                    }
+                }
+            }
+        } else {  // Plugin
+            bool okDll = name.size() > 4 &&
+                         _stricmp(name.c_str() + name.size() - 4, ".dll") == 0;
+            if (!safePkgName(name) || !okDll) {
+                setRm(RmSt::Failed, kind, name, "非法的插件文件名");
+            } else if (builtinGuard(name)) {
+                setRm(RmSt::Failed, kind, name,
+                      "内置组件不可删除: " + name);
+            } else {
+                fs::path p = exeDir() / "plugins" / fcc::utf8ToPath(name);
+                std::error_code ec;
+                if (!fs::exists(p, ec)) {
+                    setRm(RmSt::Failed, kind, name, "插件不存在: " + name);
+                } else {
+                    fs::path dead = p;
+                    dead += L".deleted";  // 被加载的 dll 不能删但可改名
+                    fs::rename(p, dead, ec);
+                    if (ec) {
+                        setRm(RmSt::Failed, kind, name,
+                              "删除失败: " + ec.message());
+                    } else {
+                        removeManifestLines("plugins/" + name, false);
+                        setRm(RmSt::Done, kind, name,
+                              "已删除插件 " + name + "（重启程序后完全移除）");
+                    }
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        setRm(RmSt::Failed, kind, name, std::string("删除异常: ") + e.what());
+    } catch (...) {
+        setRm(RmSt::Failed, kind, name, "删除异常");
+    }
+    g_rmRunning.store(false, std::memory_order_release);
 }
 
 // ---- zip 安装核心 ----
@@ -375,6 +547,7 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
 void searchWorker() {
     std::vector<Repo> merged;
     bool anyOk = false;
+    bool rateLimited = false;
     {
         std::lock_guard<std::mutex> lk(g_searchMx);
         g_searchSt = SearchSt::Searching;
@@ -384,9 +557,12 @@ void searchWorker() {
     try {
         for (auto* p : kPrefixes) {
             std::vector<Repo> part;
-            if (searchOne(p, part)) {
+            int status = 0;
+            if (searchOne(p, part, &status)) {
                 anyOk = true;
                 for (auto& r : part) merged.push_back(std::move(r));
+            } else if (status == 403 || status == 429) {
+                rateLimited = true;  // GitHub 匿名限流(核心60/h/搜索10/min)
             }
         }
     } catch (const std::exception& e) {
@@ -420,7 +596,10 @@ void searchWorker() {
         g_searchRepos = std::move(merged);
         g_searchSt = SearchSt::Done;
     } else {
-        g_searchErr = "搜索失败，请检查网络后重试";
+        g_searchErr = rateLimited
+            ? "GitHub API 匿名额度已用完（60次/小时），请稍后重试；"
+              "或在「关于」页配置 gh.token 提升为 5000次/小时"
+            : "搜索失败，请检查网络后重试";
         g_searchSt = SearchSt::Failed;
     }
     g_searchRunning.store(false, std::memory_order_release);
@@ -447,6 +626,8 @@ void readmeWorker(std::string fullName) {
     g_readmeLoading = false;
     if (httpOk) {
         g_readmeText = std::move(r.body);
+    } else if (r.status == 403 || r.status == 429) {
+        g_readmeErr = "GitHub API 限流，请稍后重试（可在「关于」页配置 gh.token）";
     } else {
         g_readmeErr = r.status == 404 ? "该仓库没有 README.md"
                                       : "获取 README 失败，请检查网络";
@@ -563,6 +744,21 @@ DlSnap dlSnap() {
     s.repo = g_dlRepo;
     s.message = g_dlMsg;
     s.pendingRestart = g_dlPendingRestart;
+    return s;
+}
+
+void removeAsync(RmKind kind, const std::string& name) {
+    if (g_rmRunning.exchange(true, std::memory_order_acq_rel)) return;
+    std::thread(removeWorker, kind, name).detach();
+}
+
+RmSnap removeSnap() {
+    std::lock_guard<std::mutex> lk(g_rmMx);
+    RmSnap s;
+    s.st = g_rmSt;
+    s.kind = g_rmKind;
+    s.name = g_rmName;
+    s.message = g_rmMsg;
     return s;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // ============================================================================
 // hot_reload.h — 资源热重载中心
 //
@@ -46,5 +47,16 @@ void setParticlesLegacyFallback(int (*fn)());
 /// 变更+新增文件立即热重载(绕过常规轮询的节流/静默窗/冷却)。任意线程
 /// 可调(内部原子标志); watcher线程≤150ms内拾取执行。
 void requestForceScan();
+
+/// 运行期装载扩展包目录(#9320 本地扩展添加): 顶层 *.lua 按文件名排序
+/// 经 luaExec 重跑 + lua.extensions 并入。任意线程可调。
+void loadExtensionPackage(const std::string& pkgUtf8,
+                          const std::string& dirUtf8);
+
+/// 运行期卸载扩展包(磁盘删除/本地目录取消注册后清场; #2059):
+/// 卸载该包脚本注册的回调(否则幽灵 on_update 永续触发) + 从
+/// lua.extensions 摘除。dirPrefixUtf8 = 脚本来源目录前缀(尾部含分隔符)。
+void unloadExtensionPackage(const std::string& pkgUtf8,
+                            const std::string& dirPrefixUtf8);
 
 } // namespace hotreload

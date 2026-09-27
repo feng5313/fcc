@@ -3,7 +3,10 @@
 // ============================================================================
 #include "settings_ui.h"
 #include "env.h"       // envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
+#include "hot_reload.h"  // requestForceScan/loadExtensionPackage/unloadExtensionPackage(本地扩展; #9320)
 #include "color_popup.h"  // ColorPopupButton4
+
+static void publishLocalExtensionDirsEnv();  // 本地扩展目录→Env(定义于helper区; #9320)
 #include "ui_theme.h"
 #include "file_association.h"
 #include "file_write_guard.h"
@@ -826,9 +829,13 @@ static json configToJson() {
   // Generic plugin switches (key=DLL filename, value=enabled)
   for (auto& [k, v] : g_config.pluginSwitches)
       j["plugins"]["switches"][k] = v;
+  // 用户添加的本地插件目录(#9320)
+  j["plugins"]["localDirs"] = g_config.localPluginDirs;
   // Extension package switches (key=package dir name, value=enabled)
   for (auto& [k, v] : g_config.extensionSwitches)
       j["extensions"]["switches"][k] = v;
+  // 用户添加的本地扩展目录(#9320)
+  j["extensions"]["localDirs"] = g_config.localExtensionDirs;
   j["video"]["frame_dir"] = g_config.videoFrameDir;
   // SR
   j["sr"]["enabled"] = g_config.srEnabled;
@@ -1168,10 +1175,24 @@ static void jsonToConfig(const json &j) {
       for (auto& [k, v] : j["plugins"]["switches"].items())
           g_config.pluginSwitches[k] = v.get<bool>();
   }
+  if (j.contains("plugins") && j["plugins"].contains("localDirs") &&
+      j["plugins"]["localDirs"].is_array()) {
+      g_config.localPluginDirs.clear();
+      for (auto& v : j["plugins"]["localDirs"])
+          if (v.is_string() && !v.get<std::string>().empty())
+              g_config.localPluginDirs.push_back(v.get<std::string>());
+  }
   // Extension package switches
   if (j.contains("extensions") && j["extensions"].contains("switches")) {
       for (auto& [k, v] : j["extensions"]["switches"].items())
           g_config.extensionSwitches[k] = v.get<bool>();
+  }
+  if (j.contains("extensions") && j["extensions"].contains("localDirs") &&
+      j["extensions"]["localDirs"].is_array()) {
+      g_config.localExtensionDirs.clear();
+      for (auto& v : j["extensions"]["localDirs"])
+          if (v.is_string() && !v.get<std::string>().empty())
+              g_config.localExtensionDirs.push_back(v.get<std::string>());
   }
   g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
   // SR
@@ -1381,6 +1402,9 @@ void settingsInit(const std::string &exeDir) {
 
   // Apply config overrides from fcc.json to g_config
   jsonToConfig(s_userSettings);
+
+  // 本地扩展目录 → Env(lua插件启动扫描源; #9320)。须在 lua 插件加载前发布。
+  publishLocalExtensionDirsEnv();
 
   // Load particle custom presets from config (will be consumed by particle demo on init)
   // Stored as a global for particle_demo to pick up later
@@ -3251,6 +3275,56 @@ static void configCheckbox(const char *label, bool *v) {
 
 
 // ============================================================================
+// 本地扩展/插件目录(#9320) — 不复制不链接: 绝对路径注册进 config
+// (extensions.localDirs / plugins.localDirs), 各扫描器原生支持:
+//   * lua插件启动扫描 Env "extensions.localDirs" + hotreload 运行期装载/卸载
+//   * plugin_host 扫描 localPluginDirs 根级 fcc_*.dll
+// 取消 = 从 config 移除 + hotreload::unloadExtensionPackage 清场。
+// ============================================================================
+// 自动识别目录: 递归含 *.lua → 扩展; 根级含 fcc_*.dll → 插件; 其余失败
+// 返回: 0=扩展 1=插件 -1=无法识别
+static int detectLocalPkgKind(const std::filesystem::path &dir) {
+  std::error_code ec;
+  for (auto &e : std::filesystem::recursive_directory_iterator(
+           dir, std::filesystem::directory_options::none, ec)) {
+    if (ec) break;
+    if (!e.is_regular_file(ec)) continue;
+    if (e.path().extension() == ".lua") return 0;
+  }
+  if (ec) return -1;
+  for (auto &e : std::filesystem::directory_iterator(dir, ec)) {
+    if (ec) break;
+    if (!e.is_regular_file(ec)) continue;
+    std::string fn = e.path().filename().string();
+    if (fn.size() > 4 && _strnicmp(fn.c_str(), "fcc_", 4) == 0 &&
+        _stricmp(fn.c_str() + fn.size() - 4, ".dll") == 0)
+      return 1;
+  }
+  return -1;
+}
+
+// 找到包含指定插件 dll 的本地插件目录(config; 无 → 空串)
+static std::string findLocalPluginDirForDll(const std::string &dllName) {
+  for (auto &dir : g_config.localPluginDirs) {
+    if (dir.empty()) continue;
+    std::error_code ec;
+    if (std::filesystem::exists(
+            fcc::utf8ToPath(dir) / fcc::utf8ToPath(dllName), ec))
+      return dir;
+  }
+  return {};
+}
+
+// g_config.localExtensionDirs → Env "extensions.localDirs"(lua插件扫描源)
+static void publishLocalExtensionDirsEnv() {
+  nlohmann::json arr = nlohmann::json::array();
+  for (auto &d : g_config.localExtensionDirs) arr.push_back(d);
+  Env::instance().setJson("extensions.localDirs", arr);
+}
+
+
+
+// ============================================================================
 // Settings window
 // ============================================================================
 void renderSettingsWindow() {
@@ -4221,6 +4295,9 @@ void renderSettingsWindow() {
         }
         const bool mpvPresent = mpvfetch::dllPresentIn(pluginsDir);
 
+        // 待删除插件(确认弹窗在列表后统一绘制; ""=无)
+        static std::string s_delPlugin;
+        static std::string s_plugLinkMsg;  // 取消挂载结果提示
         for (auto& dllName : sorted) {
           // 配置开关(默认启用; 兼容旧 mpv_enabled)
           bool enabled = true;
@@ -4336,6 +4413,35 @@ void renderSettingsWindow() {
           ImGui::SameLine();
           ImGui::TextDisabled("%s%s", bOrder >= 0 ? _("[内置] ") : "",
                               dllName.c_str());
+          // 非内置: 本地目录→[取消](移除注册, 本地文件不动); 普通安装→[删除]
+          if (bOrder < 0) {
+            ImGui::SameLine();
+            std::string localDir = findLocalPluginDirForDll(dllName);
+            bool local = !localDir.empty();
+            ImGui::PushStyleColor(
+                ImGuiCol_Text, local ? ImVec4(1.0f, 0.8f, 0.3f, 1)
+                                     : ImVec4(1.0f, 0.4f, 0.4f, 1));
+            if (ImGui::SmallButton((std::string(local ? _("取消") : _("删除")) +
+                                    "##delplug_" + dllName)
+                                       .c_str())) {
+              if (local) {
+                // 取消: 从 config 移除该本地插件目录, 本地文件不动
+                for (size_t i = 0; i < g_config.localPluginDirs.size(); i++) {
+                  if (g_config.localPluginDirs[i] == localDir) {
+                    g_config.localPluginDirs.erase(
+                        g_config.localPluginDirs.begin() + i);
+                    break;
+                  }
+                }
+                settingsSave();
+                s_plugLinkMsg = "已取消本地插件目录（本地文件未删除，重启程序后生效）";
+              } else {
+                s_delPlugin = dllName;
+                ImGui::OpenPopup(_("确认删除插件"));
+              }
+            }
+            ImGui::PopStyleColor();
+          }
 
           // ---- mpv 瞬态子行(下载中/失败原因), 稳态无子行 ----
           if (isMpv) {
@@ -4356,6 +4462,52 @@ void renderSettingsWindow() {
         }
         if (sorted.empty())
           ImGui::TextDisabled("%s", _("未发现插件"));
+
+        // 取消挂载结果提示
+        if (!s_plugLinkMsg.empty()) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+          ImGui::TextWrapped("%s", _(s_plugLinkMsg.c_str()));
+          ImGui::PopStyleColor();
+        }
+
+        // 删除状态(仅显示插件类删除任务)
+        {
+          market::RmSnap rs = market::removeSnap();
+          if (rs.kind == market::RmKind::Plugin) {
+            if (rs.st == market::RmSt::Working) {
+              ImGui::TextDisabled("%s: %s", _("删除中..."), rs.name.c_str());
+            } else if (rs.st == market::RmSt::Done) {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+              ImGui::TextWrapped("%s", _(rs.message.c_str()));
+              ImGui::PopStyleColor();
+            } else if (rs.st == market::RmSt::Failed) {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
+              ImGui::TextWrapped("%s", _(rs.message.c_str()));
+              ImGui::PopStyleColor();
+            }
+          }
+        }
+        // 删除插件确认弹窗
+        if (!s_delPlugin.empty() &&
+            ImGui::BeginPopupModal(_("确认删除插件"), nullptr,
+                                   ImGuiWindowFlags_AlwaysAutoResize)) {
+          ImGui::Text(_("确认删除插件 %s ？"), s_delPlugin.c_str());
+          ImGui::TextUnformatted(_("文件将改名，重启程序后完全移除。"));
+          ImGui::Separator();
+          if (ImGui::Button(_("删除"))) {
+            g_config.pluginSwitches.erase(s_delPlugin);
+            settingsSave();
+            market::removeAsync(market::RmKind::Plugin, s_delPlugin);
+            s_delPlugin.clear();
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::SameLine();
+          if (ImGui::Button(_("取消"))) {
+            s_delPlugin.clear();
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::EndPopup();
+        }
       }
 
       // ================= 扩展列表 =================
@@ -4365,7 +4517,7 @@ void renderSettingsWindow() {
       ImGui::TextColored(getAccentColor(), _("扩展"));
       {
         // 枚举: fpk vfs(磁盘<exe>/extensions + 包内内置合并)取目录项;
-        // 磁盘不存在该包目录 → 内置(fpk), 顶置显示
+        // 磁盘不存在该包目录 → 内置(fpk), 顶置显示; 本地目录(#9320)同列表
         std::vector<fpk::DirEnt> ents;
         fpk::vfsListDir("extensions", ents);
         std::vector<std::pair<std::string, bool>> pkgs;  // name, builtin
@@ -4375,9 +4527,28 @@ void renderSettingsWindow() {
               fcc::utf8ToPath(s_exeDir) / "extensions";
           for (auto& e : ents) {
             if (!e.isDir || e.name.empty()) continue;
+            // 跳过延迟删除占位目录(*.deleted / 含删除标记)
+            if (e.name.size() > 8 &&
+                _stricmp(e.name.c_str() + e.name.size() - 8, ".deleted") == 0)
+              continue;
+            std::error_code ec2;
+            if (std::filesystem::exists(extRoot / fcc::utf8ToPath(e.name) /
+                                        ".__fcc_deleted__", ec2))
+              continue;
             bool onDisk = std::filesystem::exists(
                 extRoot / fcc::utf8ToPath(e.name), ec);
             pkgs.push_back({e.name, !onDisk});
+          }
+          // 本地扩展目录(#9320): 包名=目录 basename; 与已有同名则跳过
+          std::set<std::string> have;
+          for (auto& p : pkgs) have.insert(p.first);
+          for (auto& dir : g_config.localExtensionDirs) {
+            if (dir.empty()) continue;
+            std::string base =
+                fcc::pathToUtf8(fcc::utf8ToPath(dir).filename());
+            if (base.empty() || have.count(base)) continue;
+            have.insert(base);
+            pkgs.push_back({base, false});
           }
         }
         std::sort(pkgs.begin(), pkgs.end(),
@@ -4385,6 +4556,9 @@ void renderSettingsWindow() {
                     if (a.second != b.second) return a.second;  // 内置顶置
                     return _stricmp(a.first.c_str(), b.first.c_str()) < 0;
                   });
+        // 待删除扩展(确认弹窗在列表后统一绘制; ""=无)
+        static std::string s_delExt;
+        static std::string s_extLocalMsg;  // 取消本地目录结果提示
         for (auto& [pkg, builtin] : pkgs) {
           bool enabled = true;
           auto it = g_config.extensionSwitches.find(pkg);
@@ -4411,6 +4585,102 @@ void renderSettingsWindow() {
                                   ImVec4(1.0f, 0.8f, 0.3f, 1));
             ImGui::TextUnformatted(_("重启后生效"));
             ImGui::PopStyleColor();
+          }
+          // 非内置: 本地目录→[取消](移除注册, 本地文件不动); 下载安装→[删除]
+          if (!builtin) {
+            // 该包是否为本地目录注册(路径唯一标识)
+            std::string localDir;
+            for (auto& dir : g_config.localExtensionDirs) {
+              std::string base =
+                  fcc::pathToUtf8(fcc::utf8ToPath(dir).filename());
+              if (base == pkg) { localDir = dir; break; }
+            }
+            if (localDir.empty()) {
+              std::error_code ec;
+              bool onDisk = std::filesystem::exists(
+                  fcc::utf8ToPath(s_exeDir) / "extensions" /
+                      fcc::utf8ToPath(pkg),
+                  ec);
+              if (!onDisk) {
+                // fpk 内置包(无本地目录无磁盘) — 无删除按钮
+                continue;
+              }
+            }
+            ImGui::SameLine();
+            ImGui::PushStyleColor(
+                ImGuiCol_Text, !localDir.empty()
+                                   ? ImVec4(1.0f, 0.8f, 0.3f, 1)
+                                   : ImVec4(1.0f, 0.4f, 0.4f, 1));
+            if (ImGui::SmallButton((std::string(!localDir.empty() ? _("取消")
+                                                                  : _("删除")) +
+                                    "##delext_" + pkg)
+                                       .c_str())) {
+              if (!localDir.empty()) {
+                // 取消: config 移除 + Env 同步 + 运行期清场(回调卸载)
+                for (size_t i = 0; i < g_config.localExtensionDirs.size();
+                     i++) {
+                  if (g_config.localExtensionDirs[i] == localDir) {
+                    g_config.localExtensionDirs.erase(
+                        g_config.localExtensionDirs.begin() + i);
+                    break;
+                  }
+                }
+                g_config.extensionSwitches.erase(pkg);
+                settingsSave();
+                publishLocalExtensionDirsEnv();
+                std::string prefix =
+                    fcc::utf8ToPath(localDir).u8string() + "\\";
+                hotreload::unloadExtensionPackage(pkg, prefix);
+                s_extLocalMsg = "已取消本地扩展目录（本地文件未删除）";
+              } else {
+                s_delExt = pkg;
+                ImGui::OpenPopup(_("确认删除扩展"));
+              }
+            }
+            ImGui::PopStyleColor();
+          }
+        }
+        if (!s_extLocalMsg.empty()) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+          ImGui::TextWrapped("%s", _(s_extLocalMsg.c_str()));
+          ImGui::PopStyleColor();
+        }
+        // 删除扩展确认弹窗 + 删除状态(仅扩展类任务)
+        {
+          market::RmSnap rs = market::removeSnap();
+          if (rs.kind == market::RmKind::Extension) {
+            if (rs.st == market::RmSt::Working) {
+              ImGui::TextDisabled("%s: %s", _("删除中..."), rs.name.c_str());
+            } else if (rs.st == market::RmSt::Done) {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+              ImGui::TextWrapped("%s", _(rs.message.c_str()));
+              ImGui::PopStyleColor();
+            } else if (rs.st == market::RmSt::Failed) {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
+              ImGui::TextWrapped("%s", _(rs.message.c_str()));
+              ImGui::PopStyleColor();
+            }
+          }
+          if (!s_delExt.empty() &&
+              ImGui::BeginPopupModal(_("确认删除扩展"), nullptr,
+                                     ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::Text(_("确认删除扩展 %s ？"), s_delExt.c_str());
+            ImGui::TextUnformatted(
+                _("目录将被移除，扩展立即卸载，此操作不可恢复。"));
+            ImGui::Separator();
+            if (ImGui::Button(_("删除"))) {
+              g_config.extensionSwitches.erase(s_delExt);
+              settingsSave();
+              market::removeAsync(market::RmKind::Extension, s_delExt);
+              s_delExt.clear();
+              ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("取消"))) {
+              s_delExt.clear();
+              ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
           }
         }
         if (pkgs.empty())
@@ -4449,6 +4719,81 @@ void renderSettingsWindow() {
           ImGui::SameLine();
           if (ImGui::Button(dlBtn)) {
             if (s_repoUrl[0]) market::downloadAsync(s_repoUrl);
+          }
+        }
+
+        // 第二行: [添加本地扩展] — 打开目录浏览, 不复制, junction 挂载原目录
+        {
+          static std::string s_localAddMsg;  // 挂载结果提示(空=无)
+          if (ImGui::SmallButton(_("添加本地扩展"))) {
+            s_localAddMsg.clear();
+#ifdef _WIN32
+            std::wstring titleW =
+                fcc::utf8ToWide(_("选择要添加的本地插件/扩展目录"));
+            BROWSEINFOW bi = {};
+            bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+            bi.lpszTitle = titleW.c_str();
+            LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+            std::wstring pick;
+            wchar_t pathW[MAX_PATH] = {};
+            if (pidl) {
+              if (SHGetPathFromIDListW(pidl, pathW) && pathW[0])
+                pick = pathW;
+              CoTaskMemFree(pidl);
+            }
+            if (!pick.empty()) {
+              std::filesystem::path src(pick);
+              std::string pickU8 = fcc::wideToUtf8(pick);  // 统一UTF-8存储
+              std::wstring baseW = src.filename().wstring();
+              if (baseW.empty()) {  // 盘根如 D:\ — 无法作为包名
+                s_localAddMsg = "无法识别目录名（请选择子目录）";
+              } else {
+                std::string base = fcc::wideToUtf8(baseW);
+                int kind = detectLocalPkgKind(src);
+                if (kind == 0) {  // 扩展 → 注册本地扩展目录
+                  bool dup = false;
+                  for (auto& d : g_config.localExtensionDirs)
+                    if (d == pickU8) dup = true;
+                  std::error_code ec;
+                  bool diskDup = std::filesystem::exists(
+                      fcc::utf8ToPath(s_exeDir) / "extensions" /
+                          fcc::utf8ToPath(base),
+                      ec);
+                  if (dup || diskDup) {
+                    s_localAddMsg = "同名扩展已存在（" + base + "）";
+                  } else {
+                    g_config.localExtensionDirs.push_back(pickU8);
+                    settingsSave();
+                    publishLocalExtensionDirsEnv();
+                    hotreload::loadExtensionPackage(base, pickU8);
+                    s_localAddMsg = "已添加扩展 " + base + "（立即生效）";
+                  }
+                } else if (kind == 1) {  // 插件 → 注册本地插件目录
+                  bool dup = false;
+                  for (auto& d : g_config.localPluginDirs)
+                    if (d == pickU8) dup = true;
+                  if (dup) {
+                    s_localAddMsg = "该目录已添加过（" + base + "）";
+                  } else {
+                    g_config.localPluginDirs.push_back(pickU8);
+                    settingsSave();
+                    s_localAddMsg = "已添加插件目录 " + base + "（重启程序后生效）";
+                  }
+                } else {
+                  s_localAddMsg =
+                      "未识别为插件或扩展（目录需含 *.lua 或根级 fcc_*.dll）";
+                }
+              }
+            }
+#endif
+          }
+          if (!s_localAddMsg.empty()) {
+            bool ok = s_localAddMsg.rfind("已添加", 0) == 0;
+            ImGui::PushStyleColor(
+                ImGuiCol_Text,
+                ok ? ImVec4(0.3f, 1.0f, 0.3f, 1) : ImVec4(1.0f, 0.4f, 0.4f, 1));
+            ImGui::TextWrapped("%s", _(s_localAddMsg.c_str()));
+            ImGui::PopStyleColor();
           }
         }
 
@@ -4491,11 +4836,18 @@ void renderSettingsWindow() {
                 ImGui::TextColored(nameCol, "%s", line.c_str());
                 ImGui::PopTextWrapPos();
                 bool detailOpen = s_detailRepo == r.fullName;
-                ImGui::SameLine();
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                                     ImGui::GetContentRegionAvail().x -
-                                     ImGui::CalcTextSize(_("下载")).x -
-                                     ImGui::GetStyle().FramePadding.x * 2.0f);
+                // 右对齐 [详情][下载]: 锚点须预留两按钮全宽, 否则[下载]被裁剪
+                {
+                  const char* detLabel = detailOpen ? _("收起") : _("详情");
+                  float detBtnW = ImGui::CalcTextSize(detLabel).x +
+                                  ImGui::GetStyle().FramePadding.x * 2.0f;
+                  float dlBtnW = ImGui::CalcTextSize(_("下载")).x +
+                                 ImGui::GetStyle().FramePadding.x * 2.0f;
+                  ImGui::SameLine();
+                  ImGui::SetCursorPosX(
+                      ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                      detBtnW - ImGui::GetStyle().ItemSpacing.x - dlBtnW);
+                }
                 if (ImGui::SmallButton(
                         (std::string(detailOpen ? _("收起") : _("详情")) +
                          "##det_" + r.fullName)

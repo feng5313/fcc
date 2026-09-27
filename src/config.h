@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 // 均衡器频段数量（ISO 标准十频段）
 #define EQ_BAND_COUNT 10
@@ -302,6 +303,12 @@ struct FccConfig {
     // 扩展包开关：key=包名(extensions/一级子目录名), value=启用
     // (lua插件加载扩展包时经 config_get_bool("extension_enabled:<pkg>") 查询)
     std::map<std::string, bool> extensionSwitches;
+    // 用户添加的本地扩展/插件目录(#9320, 不复制不链接): 扫描器原生支持。
+    // localExtensionDirs: 绝对路径, 包名=目录 basename, 扫描其顶层 *.lua
+    // (lua插件经 Env "extensions.localDirs" 读取; 热重载快照同源)
+    // localPluginDirs: 目录内根级 fcc_*.dll 被 plugin_host 扫描
+    std::vector<std::string> localExtensionDirs;
+    std::vector<std::string> localPluginDirs;
 
     // 视频截帧保存目录（空=用户图片目录）
     std::string videoFrameDir;

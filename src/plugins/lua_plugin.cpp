@@ -62,9 +62,14 @@ static lua_State* g_L = nullptr;
 static bool g_luaReady = false;
 
 // Registered Lua callbacks (function references on the registry)
+// 并行 src 向量记录注册者脚本路径(#2059): fcc.callbacks_drop(目录前缀) 按
+// 来源卸载 — 扩展包删除时热重载流程据此清除幽灵回调(否则 on_update 永续)。
 static std::vector<int> g_cbUpdates;
+static std::vector<std::string> g_cbUpdateSrcs;
 static std::vector<int> g_cbImageLoaded;
+static std::vector<std::string> g_cbImageLoadedSrcs;
 static std::vector<int> g_cbInputs;
+static std::vector<std::string> g_cbInputSrcs;
 
 // Thread for async event processing (legacy, replaced by g_workThread)
 
@@ -107,6 +112,7 @@ static std::mutex g_resultQueueMutex;
 
 // Render-thread UI callbacks (executed inside ImGui frame on main/render thread)
 static std::vector<int> g_cbRenderUI;
+static std::vector<std::string> g_cbRenderUISrcs;  // 注册者脚本路径(#2059)
 // Protects Lua state during render-thread callbacks.
 // timed_mutex — renderDrawCallback用try_lock_for限时获取(见其注释),
 // 消除"worker持锁等主线程pump ↔ 主线程阻塞抢锁"互等死锁。
@@ -1454,10 +1460,96 @@ static int l_upscale_bilinear(lua_State* L) {
     lua_pushlstring(L,dst.c_str(),dst.size()); return 1;
 }
 // ---- Events ----
-static int l_on_update(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbUpdates.push_back(r);} return 0; }
-static int l_on_render(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.push_back(r);} return 0; }
-static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r);} return 0; }
-static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r);} return 0; }
+// 注册者脚本来源(debug.getinfo caller): loadfile 块 source="@<路径>" 去'@'。
+// 供 callbacks_drop 按包目录前缀卸载(扩展删除时清幽灵回调, #2059)。
+static std::string cbCallerSrc(lua_State* L) {
+    lua_Debug ar;
+    if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "S", &ar) && ar.source &&
+        ar.source[0]) {
+        std::string s = ar.source;
+        if (s[0] == '@' || s[0] == '=') s.erase(0, 1);
+        return s;
+    }
+    return {};
+}
+static int l_on_update(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); std::string src=cbCallerSrc(L); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbUpdates.push_back(r); g_cbUpdateSrcs.push_back(std::move(src));} return 0; }
+static int l_on_render(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); std::string src=cbCallerSrc(L); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.push_back(r); g_cbRenderUISrcs.push_back(std::move(src));} return 0; }
+static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); std::string src=cbCallerSrc(L); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r); g_cbImageLoadedSrcs.push_back(std::move(src));} return 0; }
+static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); std::string src=cbCallerSrc(L); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r); g_cbInputSrcs.push_back(std::move(src));} return 0; }
+
+// fcc.callbacks_drop(dirPrefix) → 卸载数
+// 按注册来源路径前缀卸载回调(扩展包目录删除/本地目录取消注册时, 由
+// 热重载卸载流程调用, 清除幽灵 on_update/on_render/on_image_loaded/
+// on_input 残留 — 否则被删脚本的回调永续触发)。
+// renderUI 段在渲染线程执行: 限时拿 g_luaRenderMutex, 拿不到则跳过该段
+// (本轮少清, 下次调用补清 — 卸载为低频操作, 可接受)。
+static int l_callbacks_drop(lua_State* L) {
+    size_t n = 0;
+    const char* prefix = luaL_checkstring(L, 1);
+    size_t plen = strlen(prefix);
+    auto matchSrc = [&](const std::string& s) {
+        return s.size() >= plen && memcmp(s.data(), prefix, plen) == 0;
+    };
+    {
+        std::lock_guard<std::mutex> lk(g_callbackMutex);
+        size_t k = 0;
+        for (size_t i = 0; i < g_cbUpdates.size(); i++) {
+            if (matchSrc(g_cbUpdateSrcs[i])) {
+                if (g_L) luaL_unref(g_L, LUA_REGISTRYINDEX, g_cbUpdates[i]);
+                n++;
+            } else {
+                g_cbUpdates[k] = g_cbUpdates[i];
+                g_cbUpdateSrcs[k] = g_cbUpdateSrcs[i];
+                k++;
+            }
+        }
+        g_cbUpdates.resize(k); g_cbUpdateSrcs.resize(k);
+        k = 0;
+        for (size_t i = 0; i < g_cbImageLoaded.size(); i++) {
+            if (matchSrc(g_cbImageLoadedSrcs[i])) {
+                if (g_L) luaL_unref(g_L, LUA_REGISTRYINDEX, g_cbImageLoaded[i]);
+                n++;
+            } else {
+                g_cbImageLoaded[k] = g_cbImageLoaded[i];
+                g_cbImageLoadedSrcs[k] = g_cbImageLoadedSrcs[i];
+                k++;
+            }
+        }
+        g_cbImageLoaded.resize(k); g_cbImageLoadedSrcs.resize(k);
+        k = 0;
+        for (size_t i = 0; i < g_cbInputs.size(); i++) {
+            if (matchSrc(g_cbInputSrcs[i])) {
+                if (g_L) luaL_unref(g_L, LUA_REGISTRYINDEX, g_cbInputs[i]);
+                n++;
+            } else {
+                g_cbInputs[k] = g_cbInputs[i];
+                g_cbInputSrcs[k] = g_cbInputSrcs[i];
+                k++;
+            }
+        }
+        g_cbInputs.resize(k); g_cbInputSrcs.resize(k);
+        // renderUI: 需渲染锁(渲染线程在 g_luaRenderMutex 下执行这些回调)
+        std::unique_lock<std::timed_mutex> rlk(g_luaRenderMutex,
+                                               std::defer_lock);
+        if (rlk.try_lock_for(std::chrono::milliseconds(50))) {
+            size_t k2 = 0;
+            for (size_t i = 0; i < g_cbRenderUI.size(); i++) {
+                if (matchSrc(g_cbRenderUISrcs[i])) {
+                    if (g_L)
+                        luaL_unref(g_L, LUA_REGISTRYINDEX, g_cbRenderUI[i]);
+                    n++;
+                } else {
+                    g_cbRenderUI[k2] = g_cbRenderUI[i];
+                    g_cbRenderUISrcs[k2] = g_cbRenderUISrcs[i];
+                    k2++;
+                }
+            }
+            g_cbRenderUI.resize(k2); g_cbRenderUISrcs.resize(k2);
+        }
+    }
+    lua_pushinteger(L, (lua_Integer)n);
+    return 1;
+}
 
 // ============================================================================
 // Keybind support — C callback → Lua handler dispatch via worker thread
@@ -2439,6 +2531,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"get_embedded_resource",l_get_embedded_resource},
     {"get_music_cover_label",l_get_music_cover_label},{"set_music_cover_label",l_set_music_cover_label},
     {"on_update",l_on_update},{"on_render",l_on_render},{"on_image_loaded",l_on_image_loaded},{"on_input",l_on_input},
+    {"callbacks_drop",l_callbacks_drop},
     {"upscale_nearest",l_upscale_nearest},{"upscale_bilinear",l_upscale_bilinear},
     {"http_get",l_http_get},{"http_post",l_http_post},
     // v30: async HTTP (pure-Lua coroutines + dedicated HTTP thread)
@@ -2611,6 +2704,11 @@ static void loadAutoScripts() {
                 // 扩展包开关(settings 扩展页勾选框, 经宿主 config_get_bool
                 // 约定键 "extension_enabled:<pkg>"; 默认启用)
                 std::string pkgName = pathToUtf8(pkg.path().filename());
+                // 跳过延迟删除占位目录(被占用扩展的 *.deleted 改名兜底)
+                if (pkgName.size() > 8 &&
+                    _stricmp(pkgName.c_str() + pkgName.size() - 8,
+                             ".deleted") == 0)
+                    continue;
                 if (g_host && g_host->config_get_bool &&
                     !g_host->config_get_bool(
                         ("extension_enabled:" + pkgName).c_str())) {
@@ -2635,6 +2733,67 @@ static void loadAutoScripts() {
             if (!extScripts.empty())
                 luaLog("[Lua] extensions: %d script(s) from %s",
                        (int)extScripts.size(), pathToUtf8(extDir).c_str());
+        }
+    }
+
+    // ===== 用户添加的本地扩展目录(#9320; Env "extensions.localDirs") =====
+    // 不复制不链接: 注册绝对路径, 包名=目录 basename, 扫描其顶层 *.lua。
+    // 与磁盘扩展同开关语义(extension_enabled:<pkg>); 同名时磁盘包优先。
+    if (hostHasEnvApi()) {
+        const char* j = g_host->env_get_json("extensions.localDirs");
+        if (j && *j) {
+            // 极简解析 JSON 字符串数组 ["p1","p2"](转义 \" \\)
+            std::vector<std::string> dirs;
+            for (const char* p = j; *p;) {
+                if (*p != '"') { p++; continue; }
+                std::string s;
+                ++p;
+                while (*p && *p != '"') {
+                    if (*p == '\\' && p[1]) { s.push_back(p[1]); p += 2; continue; }
+                    s.push_back(*p++);
+                }
+                if (*p == '"') p++;
+                if (!s.empty()) dirs.push_back(std::move(s));
+            }
+            std::vector<std::pair<std::string, std::string>> localScripts;
+            int nLocalPkgs = 0;
+            for (auto& dirU8 : dirs) {
+                fs::path d = utf8ToPath(dirU8);
+                std::error_code ec2;
+                if (!fs::is_directory(d, ec2)) continue;
+                std::string pkgName = pathToUtf8(d.filename());
+                if (pkgName.empty()) continue;
+                if (g_host->config_get_bool &&
+                    !g_host->config_get_bool(
+                        ("extension_enabled:" + pkgName).c_str())) {
+                    luaLog("[Lua] 本地扩展包 %s 已禁用, 跳过", pkgName.c_str());
+                    continue;
+                }
+                nLocalPkgs++;
+                for (auto& f : fs::directory_iterator(d, ec2)) {
+                    if (ec2) break;
+                    if (f.is_regular_file(ec2) &&
+                        f.path().extension() == ".lua")
+                        localScripts.push_back(
+                            {pathToUtf8(f.path()),
+                             pkgName + "/" + pathToUtf8(f.path().filename())});
+                }
+            }
+            // 同名去重(磁盘包优先)
+            auto hasLabel = [&](const std::string& label) {
+                for (auto& s : scriptsToLoad)
+                    if (s.second == label) return true;
+                return false;
+            };
+            int added = 0;
+            for (auto& s : localScripts) {
+                if (hasLabel(s.second)) continue;
+                scriptsToLoad.push_back(std::move(s));
+                added++;
+            }
+            if (added > 0)
+                luaLog("[Lua] local extension dirs: %d script(s) from %d dir(s)",
+                       added, nLocalPkgs);
         }
     }
 
@@ -3142,6 +3301,7 @@ static void pluginShutdown() {
         for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         g_cbUpdates.clear(); g_cbRenderUI.clear(); g_cbImageLoaded.clear(); g_cbInputs.clear();
+        g_cbUpdateSrcs.clear(); g_cbRenderUISrcs.clear(); g_cbImageLoadedSrcs.clear(); g_cbInputSrcs.clear();
         lua_close(g_L); g_L = nullptr;
     }
     g_luaReady = false;

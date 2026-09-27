@@ -4031,6 +4031,12 @@ int main(int argc, char **argv) {
   // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
   if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
     dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
+  // 清理「扩展」页删除被加载插件时的 *.dll.deleted 改名占位
+  if (int nDl = mpvfetch::cleanDeletedPlugins(mpvfetch::exePluginsDirUtf8()))
+    dbgPrint("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
+  // 清理被占用扩展删除时的 extensions/*.deleted 占位目录
+  if (int nEd = mpvfetch::cleanDeletedExtensions())
+    dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
   plugins().load(g_config.mpvPluginEnabled);
   // 资源热重载中心 — watcher线程(shader事件+extensions目录
   // 监视→按包重跑lua)+后台组执行(DX11 bg编译/GL共享ctx编译)+完成toast+

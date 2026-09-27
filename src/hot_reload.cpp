@@ -5,6 +5,7 @@
 
 #include "hot_reload_error.h"     // reportError (报错独立窗口)
 #include "i18n.h"                 // _() (报错标题i18n)
+#include "config.h"               // g_config (本地扩展目录; #9320)
 #include "shader_manager.h"
 #include "viewer.h"               // g_viewer.showToast
 #include "log.h"
@@ -563,6 +564,37 @@ std::string exeDirUtf8() {
     return ".";
 }
 
+// ---- 扩展包运行期装载/卸载(#9320 本地扩展 + #2059 市场删除) ----
+// lua 字符串字面量最小转义(单引号串用)
+static std::string luaEsc(const std::string& s) {
+    std::string e;
+    for (char c : s)
+        e += (c == '"' || c == '\\') ? std::string("\\") + c
+                                     : std::string(1, c);
+    return e;
+}
+
+// 生成并投递"卸载扩展包"lua: callbacks_drop(按来源目录前缀清幽灵回调) +
+// lua.extensions 摘除(设置扩展页"运行中"状态同步)。dirPrefixU8 = 注册时
+// 脚本来源目录前缀(尾部含分隔符; loadfile source 去掉'@'后的形式)。
+static void emitUnloadCode(const std::string& pkg,
+                           const std::string& dirPrefixU8) {
+    std::string code = "do ";
+    code += "pcall(function() if fcc.callbacks_drop then ";
+    code += "fcc.callbacks_drop([[" + dirPrefixU8 + "]]) end end) ";
+    code += "pcall(function() local cur=fcc.env_get and ";
+    code += "fcc.env_get('lua.extensions') or {} ";
+    code += "local out={} for _,x in ipairs(cur or {}) do if x~='" +
+            luaEsc(pkg) + "' then out[#out+1]=x end end ";
+    code += "fcc.env_set('lua.extensions',out) end) ";
+    code += "end";
+    plugins().luaExec(code.c_str());
+    dbgPrint("[hot-reload] 扩展包卸载清场: %s (prefix=%s)\n", pkg.c_str(),
+             dirPrefixU8.c_str());
+}
+// loadExtensionPackage/unloadExtensionPackage 公共实现见匿名命名空间之后
+// (外部链接; 本 TU 内经由上述 emitUnloadCode 复用)。
+
 // force=true 绕过静默窗/冷却立即触发(Ctrl+L 强制扫描)。
 // 返回: 实际投递重跑的扩展包数。
 int extScan(double now, bool force = false) {
@@ -593,6 +625,16 @@ int extScan(double now, bool force = false) {
         std::string rel = it->path().lexically_relative(extDir).u8string();
         if (rel.empty()) continue;
         std::replace(rel.begin(), rel.end(), '\\', '/');
+        // 跳过延迟删除占位包目录(*.deleted 改名兜底): 其文件不参与 diff
+        // (重命名后的新键不进快照; 旧键消失→按删除清场, 启动期整目录清)
+        {
+            size_t sl = rel.find('/');
+            std::string seg0 =
+                sl == std::string::npos ? rel : rel.substr(0, sl);
+            if (seg0.size() > 8 &&
+                _stricmp(seg0.c_str() + seg0.size() - 8, ".deleted") == 0)
+                continue;
+        }
         FileSig sig;
         auto lwt = fs::last_write_time(it->path(), ec);
         if (!ec)
@@ -663,7 +705,14 @@ int extScan(double now, bool force = false) {
             if (it->is_regular_file(ec) && it->path().extension() == ".lua")
                 scripts.push_back(it->path().u8string());
         }
-        if (scripts.empty()) continue;
+        if (scripts.empty()) {
+            // 包目录已消失(被删除): 运行期清场 — 卸掉该包注册的回调
+            // (幽灵 on_update 永续触发) + 从 lua.extensions 摘除(#2059)
+            std::string pkgDirU8 = pkgDir.u8string() + "\\";
+            emitUnloadCode(pkg, pkgDirU8);
+            fired++;
+            continue;
+        }
         std::sort(scripts.begin(), scripts.end());
         // 生成重跑代码: 逐个loadfile+pcall; 全部成功→完成时刻toast;
         // 任一失败→print错误(保留现场由用户修复, 下次变化再试)
@@ -1074,5 +1123,50 @@ void setParticleShareGfx(void* hwnd, void* hglrc) {
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
 void requestForceScan() { s_forceReq.store(true); }   // Ctrl+L
+
+// ---- 扩展包运行期装载/卸载(公共; #9320 本地扩展 + #2059 市场删除) ----
+// 实现复用匿名命名空间内的 emitUnloadCode。
+void loadExtensionPackage(const std::string& pkgUtf8,
+                          const std::string& dirUtf8) {
+    fs::path d = fs::u8path(dirUtf8);
+    std::error_code ec;
+    if (!fs::is_directory(d, ec)) return;
+    std::vector<std::string> scripts;
+    for (fs::directory_iterator it(d, ec), end; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (it->is_regular_file(ec) && it->path().extension() == ".lua")
+            scripts.push_back(it->path().u8string());
+    }
+    if (scripts.empty()) return;
+    std::sort(scripts.begin(), scripts.end());
+    std::string code = "do local bad={}\n";
+    // 包名并入 lua.extensions(与启动扫描发布同键)
+    code += "pcall(function() local cur=fcc.env_get and ";
+    code += "fcc.env_get('lua.extensions') or {} ";
+    code += "local hit=false for _,n in ipairs(cur or {}) do if n=='" +
+            luaEsc(pkgUtf8) + "' then hit=true break end end ";
+    code += "if not hit then cur[#cur+1]='" + luaEsc(pkgUtf8) +
+            "' fcc.env_set('lua.extensions',cur) end end) ";
+    for (auto& p : scripts) {
+        code += "do local f,e=loadfile([[" + p + "]]) ";
+        code += "if f then local ok,err=pcall(f) if not ok then bad[#bad+1]=err end ";
+        code += "else bad[#bad+1]=tostring(e) end end\n";
+    }
+    code += "if #bad>0 then ";
+    code += "print('[hot-reload] 加载扩展错误:\\n'..table.concat(bad,'\\n')) ";
+    code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
+    code += "{text=table.concat(bad,'\\n'),";
+    code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
+    code += "else if fcc.show_toast then fcc.show_toast('";
+    code += luaEsc(pkgUtf8) + " 已加载', 3) end end end";
+    plugins().luaExec(code.c_str());
+    dbgPrint("[hot-reload] 扩展包运行期装载: %s (%zu 脚本)\n", pkgUtf8.c_str(),
+             scripts.size());
+}
+
+void unloadExtensionPackage(const std::string& pkgUtf8,
+                            const std::string& dirPrefixUtf8) {
+    emitUnloadCode(pkgUtf8, dirPrefixUtf8);
+}
 
 }  // namespace hotreload

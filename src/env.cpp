@@ -242,6 +242,27 @@ void Env::initBuiltins() {
             },
             "已加载Lua扩展包清单(JSON数组)");
     }
+    // 用户添加的本地扩展目录(JSON数组, 绝对路径; #9320): 设置页增删经
+    // Env 同步给 lua 插件扫描器(启动时读, 包名=目录 basename, 扫描顶层*.lua)。
+    // 持久化权威在 fcc.json(g_config.localExtensionDirs), 此处为运行期通道。
+    {
+        static std::mutex s_localDirsMx;
+        static JsonRef s_localDirs = JsonRef::array();
+        registerField(
+            "extensions.localDirs", "array", true,
+            [](JsonRef& out) {
+                std::lock_guard<std::mutex> lk(s_localDirsMx);
+                out = s_localDirs;
+                return true;
+            },
+            [](const JsonRef& v) {
+                if (!v.is_array()) return false;
+                std::lock_guard<std::mutex> lk(s_localDirsMx);
+                s_localDirs = v;
+                return true;
+            },
+            "用户添加的本地扩展目录(绝对路径数组; 不复制不链接, 扫描器原生支持)");
+    }
     // P7: 最近一次 fcc.json config_version 迁移结果（0=尚未执行）
     registerInt("compat.configVersion",
                 [] { return (long long)compat::lastConfigVersion(); },
