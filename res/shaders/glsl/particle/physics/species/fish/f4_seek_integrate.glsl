@@ -96,12 +96,10 @@
             // 出域鱼的目标=域内最近点(0.9×余量), seek行为转向回域; 回域后
             // 航点系统自然接管。mode3洄游恒向穿越/展台豁免; mask场景mode2
             // 的xy由水面域承载(只回z)。
-            // z(水深)越域判定
-            // /回返=生物网格全域(格1..62外才回返) — 按活动域boundsExtF(0.4×
-            // 缩放/发射盒z带)判z越域会把单鱼巡游深度钉死中部~40%(wpZhabit
-            // 全域抽取的航点z被本块目标改写抵消); xy仍按活动域(游动域语义
-            // 保留)。
-            if(fishModeF != 3 && !schoolShow){
+            // 逃离期豁免 — 轴向clamp把边界鱼目标钉到角落(连续点击驱离=
+            // 全群四角排队抖动); 逃离目标=事件航点(bioStepWp界内截断+
+            // 边缘内推已保证界内)。
+            if(fishModeF != 3 && !schoolShow && !fleeAll6){
                 float zCnG = (uBioGridMin.z + uBioGridMax.z) * 0.5;
                 float halfZG = max((uBioGridMax.z - uBioGridMin.z) * 0.5, 1.0);
                 if(diskWp > 0.5){
@@ -251,8 +249,15 @@
                 // 在交互期被maxSpdF×(1+1.2w)≈2.2稀释(vl≈0.9×
                 // 巡航→比值0.41→信任仅30%), C-start初期爆发被磨平; 非交互期
                 // cruiseBaseF≡maxSpdF零变化。
-                turnSeekF = smoothstep(0.30, -0.55, cosSeekF)
-                          * smoothstep(0.35, 0.55, vlBF / cruiseBaseF);
+                // 信任门: 逃离期下限0.5×巡航(慢游/悬停鱼同样满激励)
+                float trustSrcF = fleeAll6 ? max(vlBF, 0.50 * cruiseBaseF) : vlBF;
+                float seekRawF = smoothstep(0.30, -0.55, cosSeekF)
+                               * smoothstep(0.35, 0.55, trustSrcF / cruiseBaseF);
+                // 逃离期按未对准度(1-|cos|)激励: 60°满档, 对准归零
+                if(fleeAll6)
+                    seekRawF = max(seekRawF,
+                                   smoothstep(0.10, 0.50, 1.0 - abs(cosSeekF)));
+                turnSeekF = seekRawF;
             }
 
             // 不做单鱼微扰fbm3每帧噪声力(方向变化必须行为/目标驱动,
@@ -408,12 +413,14 @@
                                       clamp(dot(vn, turnAim3D), -1.0, 1.0));
                     ang = (dot(crsA, axisW) >= 0.0) ? angA : -angA;
                 }
-                // 转向率随剩余角差衰减(接近对准减速, 防过冲回摆S形)
-                wMax *= mix(0.35, 1.0, smoothstep(0.05, 0.50, abs(ang)));
+                // 转向率随剩余角差衰减(防过冲回摆); 逃离期陡化(剩余>10°全速)
+                float decayW = fleeAll6 ? smoothstep(0.04, 0.16, abs(ang))
+                                      : smoothstep(0.05, 0.50, abs(ang));
+                wMax *= mix(0.35, 1.0, decayW);
                 float lim = wMax * dt;
-                // 弯曲激励: 实际执行角位移在行为平面法线(z)的投影/dt(带符号)。
-                // 纯俯仰(上浮/下潜)投影恒0=不弯; 水面转弯全额; 直线穿越恒0。
-                float execK = min(1.0, lim / max(dAng, 1e-4));
+                // 逃离期: 直接转向/掉头, 无转弯过程
+                // 弯曲激励: 实际执行角位移z投影/dt; 逃离期执行率=1
+                float execK = fleeAll6 ? 1.0 : min(1.0, lim / max(dAng, 1e-4));
                 turnOmegaF = axisW.z * execK / max(dt, 1e-4);
                 // 掉头提速仅水平转弯生效(非水平=纯俯仰/深度往返不提速)
                 if(turnAimOn && abs(ang) > 0.35 && vl < slowRef
@@ -422,8 +429,10 @@
                     vl = slowRef;
                 // 转弯中不减速: 对向分力先抵掉的速度补回来, 走等速弧线.
                 if(abs(ang) > 0.20) vl = max(vl, spd0F);
-                // 限幅: 超出ω上限时把速度方向绕axisW旋转回lim (Rodrigues)
-                if(dAng > lim && dot(axisW, axisW) > 1e-12){
+                // 限幅: 超出ω上限时旋转回lim (Rodrigues); 逃离期大角差豁免
+                // (初掉头一帧跳变; 对准后恢复限幅=velDes微变不透传=防抖)
+                bool scareSkip = fleeAll6 && abs(ang) > 0.5;
+                if(!scareSkip && dAng > lim && dot(axisW, axisW) > 1e-12){
                     vec3 axN = normalize(axisW);
                     float ca = cos(lim), sa = sin(lim);
                     vn = velDir0F * ca + cross(axN, velDir0F) * sa
@@ -613,7 +622,11 @@
                     float emaYawF = atan(emaSF, emaCF);
                     float dYawEF = mod(yawRawF - emaYawF + 3.14159265,
                                        6.2831853) - 3.14159265;
-                    emaYawF += dYawEF * min(1.0, dt * 5.5) * trustF;
+                    // 逃离期大角差EMA一帧贴齐(渲染头跳变掉头);
+                    // 小角差保持τ平滑(velDes微动不逐帧透传=防抖)
+                    float kEmaF = min(1.0, dt * 5.5) * trustF;
+                    if(fleeAll6 && abs(dYawEF) > 0.5) kEmaF = 1.0;
+                    emaYawF += dYawEF * kEmaF;
                     emaCF = cos(emaYawF);
                     emaSF = sin(emaYawF);
                 }

@@ -50,6 +50,9 @@
             float turnExecF = clamp(abs(yawStepF) / max(dt, 1e-4) / 1.5
                                     + 0.05, 0.0, 1.0);
             float turnBstF = max(turnSeekF, turnNavF * 0.6) * turnExecF;
+            // 逃离期摆尾满档 — 掉头一帧完成后yawStepF归零, 执行率门把
+            // 激励清零=只见跳变不见摆尾; C-start全程大幅快摆
+            if(fleeAll6) turnBstF = 1.0;
             // 总频率钳6Hz(60fps下每帧<36°相位步进, 小鱼4.6Hz物种×2.0机动
             // 加成=9.2Hz闪烁; 钳后全物种视觉连续)
             // 机动频率加成1.6 — 真实鱼急转频增≤1.6×(2.0×与速度脱钩过强)。
@@ -165,8 +168,10 @@
                     pitch = max(pitch, 1.25 + 0.4 * min(abs(bendEqB), 1.5));
             }
             // 建立时间τ=0.35×体长通过时间; 回正略快(肌肉回弹)。下限0.18s:
-            // 慢速小鱼τ不劣化到帧级
+            // 慢速小鱼τ不劣化到帧级。逃离期快建立(0.06s)=C形弯曲与跳变
+            // 掉头同帧出现(大幅摆尾无延迟)。
             float tauB = clamp(0.35 * lenB / max(vB, 1.0), 0.18, 0.55);
+            if(fleeAll6) tauB = 0.06;
             if(abs(bendTgtB) < abs(roll)) tauB *= 0.8;
             roll = roll + (bendTgtB - roll) * (1.0 - exp(-dtB / tauB));
         }

@@ -99,8 +99,10 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     if(length(d) < 0.2)
         d = vec3(cos(salt), sin(salt * 1.3), 0.0);
     d = normalize(d);
-    // 航段偏转角: ±20°~±72°(单段不掉头, 掉头由边界折返/逃离承载)
-    float ang = (fract(salt * 1.7) < 0.5 ? -1.0 : 1.0) * mix(0.35, 1.25, fract(salt * 3.11));
+    bool evtC = (spdOv > 0.5);   // 事件航点(逃离/躲避/捕食/驱离)
+    // 航段偏转角: 常规巡游±20°~±72°; 事件航点零偏转(直线逃离)
+    float ang = evtC ? 0.0
+              : (fract(salt * 1.7) < 0.5 ? -1.0 : 1.0) * mix(0.35, 1.25, fract(salt * 3.11));
     vec3 up = (abs(d.z) < 0.85) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 side = normalize(cross(d, up));
     vec3 nd = normalize(d * cos(ang) + side * sin(ang));
@@ -151,7 +153,7 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     // 航点不得在正上/正下方30°锥内(逃离不经此函数): 竖直步长≤水平步长×√3.
     // 事件航点跳过锥约束 — 朝鼠标/逃离方向的深度位移不被水平陪衬稀释;
     // 常规巡游航点保留锥(生态: 巡游主水平, 深潜/上浮斜向)。
-    bool evtC = (spdOv > 0.5);
+    // (evtC已提前至偏转角处判定)
     if(!evtC && st.z != 0){
         float hxW = sqrt(float(st.x * st.x + st.y * st.y));
         if(hxW < 0.75){
@@ -216,21 +218,25 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             if(stN.x == 0 && stN.y == 0 && stN.z == 0) break;
             st = stN;
         }
-        // 缩距到0仍无界内点 → 朝域心1格(兜底, 防航点=自身死循环)
+        // 缩距到0仍无界内点 → 沿dir射线到边界盒交点(内缩1.5格)
+        // — 保持航向(逃离方向贴边滑行); 旧"朝域心1格"与逃离方向
+        // 相反=边界抖动源(驱离向外vs航点向内打架)
         if(use.x == cc.x && use.y == cc.y && use.z == cc.z){
-            vec3 inward = domCn - fromPos;
-            ivec3 stI = ivec3(0);
-            if(abs(inward.x) >= abs(inward.y) && abs(inward.x) >= abs(inward.z))
-                stI.x = (inward.x >= 0.0) ? 1 : -1;
-            else if(abs(inward.y) >= abs(inward.z))
-                stI.y = (inward.y >= 0.0) ? 1 : -1;
-            else
-                stI.z = (inward.z >= 0.0) ? 1 : -1;
-            use = cc + stI;
+            float tRay = 60.0;
+            if(nd.x >  1e-4) tRay = min(tRay, (61.5 - float(cc.x)) / nd.x);
+            else if(nd.x < -1e-4) tRay = min(tRay, (1.5 - float(cc.x)) / nd.x);
+            if(nd.y >  1e-4) tRay = min(tRay, (61.5 - float(cc.y)) / nd.y);
+            else if(nd.y < -1e-4) tRay = min(tRay, (1.5 - float(cc.y)) / nd.y);
+            if(nd.z >  1e-4) tRay = min(tRay, (61.5 - float(cc.z)) / nd.z);
+            else if(nd.z < -1e-4) tRay = min(tRay, (1.5 - float(cc.z)) / nd.z);
+            tRay = max(tRay, 1.0);
+            use = clamp(cc + ivec3(round(nd * tRay)), ivec3(1), ivec3(62));
         }
     }
+    // rim内推: 常规航点离边(域墙内一圈); 事件航点豁免(保持逃离方向,
+    // 内推朝域心与逃离打架)
     for(int k = 0; k < 4; ++k){
-        if(!bioCellRim(use, domCn, domExt, diskR)) break;
+        if(evtC || !bioCellRim(use, domCn, domExt, diskR)) break;
         int ciU = use.x + 64 * (use.y + 64 * use.z);
         vec3 inward = domCn - bioCellCenter(ciU);
         if(abs(inward.x) >= abs(inward.y) && abs(inward.x) >= abs(inward.z))

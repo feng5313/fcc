@@ -428,7 +428,8 @@
                     // Δ=0时恒等-dir。
                     fishSteerDir2 = vec2(-dir.x, -dir.y * fishViewCe);
                     fishSteerDirZ = dir.y * fishViewSe;
-                    fishSteerW = falloff;
+                    // C-start全或无激活: 圈65%内w满档1, 圈缘连续归零
+                    fishSteerW = smoothstep(0.05, 0.35, falloff);
                     fishSteerOrbit = 0.0;
                 } else {
                     float repelForce = attract * 15000.0 * falloff;
@@ -454,7 +455,9 @@
                 // dir2=屏面径向 → 世界3D=(u1, u2·ce, −u2·se), Δ=0恒等
                 fishSteerDir2 = vec2(-dir2.x, -dir2.y * fishViewCe);
                 fishSteerDirZ = dir2.y * fishViewSe;
-                fishSteerW = max(fishSteerW, 0.9 * falloff2);
+                // 点击散开同款C-start全或无激活
+                fishSteerW = max(fishSteerW,
+                                 smoothstep(0.10, 0.45, 0.9 * falloff2));
                 fishSteerOrbit = 0.0;
             } else {
                 accel.xy -= dir2 * scatter * 24000.0 * falloff2;

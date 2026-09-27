@@ -10,6 +10,10 @@
         // 本门覆盖扫描后全部消费者(航点决策/目标偏转/seek/模锁)。
         if(fishSteerW > 0.001 && fishSteerOrbit > 1.5 && bioThreatD < 1e8)
             fishSteerW = 0.0;
+        // 统一逃离模式: 鼠标驱离(attract<0)/点击散开/大鱼威胁 — 同一惊吓
+        // 语义(f4转向激励/ω豁免/EMA贴齐/越域豁免, f5摆尾/弯曲消费)
+        bool fleeAll6 = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
+                        || bioThreatD < 1e8;
         // 夺食激活(优先级门后) — 方向变化唯一源=下方航点状态机
         bool attOn = (fishSteerW > 0.001 && fishSteerOrbit > 1.5
                       && fishModeF != 3);
@@ -26,12 +30,7 @@
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
         bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
                     || (bioThreatD < 1e8);
-        // 事件航点时长=逃出影响域所需距离
-        // — 固定2s(maxSpdF×2≈180~240px)常小于影响半径, 鱼逃到半径
-        // 边缘即脱靶回归=在驱离半径处围圈。故: 航点距离=当前鱼位到
-        // "影响域外+缓冲"的差额 — 鼠标驱离逃出influenceR+30%; 威胁逃出
-        // 感知圈(max(3×体长,90pxS))+50%; 下限2s保底冲刺段(距离=maxSpdF
-        // ×dur, bioStepWp内换算格数, 60格上限天然钳)。
+        // 事件航点时长=最大逃离速度×1~2秒距离(需求距离换算后钳[1,2]s)
         float evtDurW = 2.0;
         if(evtW){
             float needPx = 60.0 * pxS;
@@ -43,8 +42,6 @@
             } else {
                 // 鼠标驱离: influenceR与检测端同式(|attract|×imgW/2×0.165
                 // ×uMouseRadiusScale), 鱼距=屏面视线垂距(同式)。
-                // 逃出**2倍影响半径**且出圈后保持恒定远距
-                // (1.3×随鱼移动动态收缩=出圈即停=贴圈边徘徊)
                 float imgW_E = uBoundsMax.x - uBoundsMin.x;
                 float inflR_E = abs(fishMouseAttract) * imgW_E * 0.5
                               * ((fishMouseAttract < 0.0) ? 0.165 : 1.0)
@@ -55,7 +52,7 @@
                 needPx += max(inflR_E * 1.7,
                               inflR_E * 2.0 - length(toM_E));
             }
-            evtDurW = max(needPx / max(maxSpdF, 1.0), 2.0);
+            evtDurW = clamp(needPx / max(maxSpdF, 1.0), 1.0, 2.0);
         }
         vec3 dirWpW = vel;
         if(fishSteerW > 0.001 && fishSteerOrbit < 1.5){
@@ -710,40 +707,6 @@
                 }
             }
 
-            // === 分离力 (飞鸟邻域扫描同构; 只防撞不聚拢) ===
-            // 分离半径0.875×size(=0.5×全长size·1.75·spScale)=平衡间距≈半身长;
-            // 增益340压过槽位弹簧聚拢分量。
-            // 网格开启时分离力由下方统一网格力块承担(跨发射器/跨物种/
-            // 含非编队单鱼=防重叠强化); 本O(N²)扫描保留为 uBioGrid.x=0 回退路径。
-            if(uBioGrid.x < 0.5){
-                float sepRadF = max(size * 0.875 * spScaleF, 10.0 * pxS) * packMulF;
-                vec3 sepF = vec3(0.0);
-                int nSd = 0;
-                int spanS = int(uFrameParams.y);
-                if(spanS > 4096) spanS = 4096;
-                for(int k = 0; k < spanS; k++){
-                    if(k == int(idx)) continue;
-                    Particle q = particles[k];
-                    if(q.velLife.w <= 0.0) continue;
-                    // 动态类型: 邻居含行为域6的动态类型(查表, 零硬编码)
-                    if(uBehaviorAlias[min(uint(q.typeColor.x), 63u)] != 6u) continue;
-                    // typeColor.y=渲染texIdx(62-66, cs_emit映射)而非shapeParam:
-                    // 锦鲤群成员红(64)/金(65)随机混合必须互不分离, 判定放宽为
-                    // 渲染物种域62-66内(|diff|<5.5)+同发射器(群归属由发射器区分)
-                    // 动态类型own-domain槽段=同类型鱼互相分离(混养合理)
-                    if(abs(q.typeColor.y - p.typeColor.y) > 5.5) continue;  // 同群渲染域
-                    if(abs(q.extra.y - p.extra.y) > 0.5) continue;          // 同发射器
-                    vec3 dqF = q.posSize.xyz - pos;
-                    float d2F = dot(dqF, dqF);
-                    if(d2F < sepRadF*sepRadF && d2F > 1e-3){
-                        float dF = sqrt(d2F);
-                        sepF -= dqF * ((1.0 - dF/sepRadF) / max(dF, 0.5));
-                        nSd++;
-                    }
-                    if(nSd > 23) break;   // 飞鸟式截断
-                }
-                accel += sepF * 340.0;
-            }
 
             // === 编队槽位 (鱼群特有形态: 饵球/纺锤; 飞鸟槽位+锚点架构) ===
             // 行进向=锚速方向(编队长轴恒与群行进一致, 真洄游语义)

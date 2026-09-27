@@ -30,7 +30,7 @@
         // 生物网格: 块级共享状态(扫描块产出, 统一力块/迁移块消费)
         float bioMyLen = 1.0;                           // 本鱼有效体长px(扫描块按物种表+pxS细化)
         uint  bioSpecies = 0u;                          // speciesQ: 内置fsv / 动态256+variant
-        vec3  bioSepF = vec3(0.0);                      // 分离力累积(全鱼含跨发射器跨物种)
+        vec3  bioSepF = vec3(0.0);                      // (已废弃: 鱼不用分离力, 防重叠=网格槽位硬约束)
         int   bioNSame = 0;                             // 同种邻居数(头鱼选举连任门)
         float bioThreatD = 1e9;                         // 最近捕食者距离
         vec3  bioThreatDir = vec3(0.0);                 // 指向捕食者单位向量
@@ -314,6 +314,8 @@
             // 鱼自身绕行行为, 减速是绕行物理合理性)。
             maxSpdF *= atrF ? mix(1.0 + 0.4 * fishSteerW, 0.80, orbF)
                             : (1.0 + 1.2 * fishSteerW);
+            // 驱离/点击期望速度下限=巡航×2(逃离极速)
+            if(!atrF) maxSpdF = max(maxSpdF, cruiseBaseF * 2.0);
             // 交互速度地板 —
             // 乘法强化对慢鱼(神仙34px/s)只到48px/s仍然慢; 慢速鱼是"不爱
             // 快游"不是"不会快游": 交互期期望速度下限=max(巡航×2.6,
@@ -515,13 +517,6 @@
                         if(nLenBg < 1.0) nLenBg = max(qBg.posSize.w * 1.75 * pxS, 1.0); // info缺失兜底
                         vec3 dqBg = qBg.posSize.xyz - pos;
                         float dBg = length(dqBg);
-                        // ① 分离: 半径=平均体长×0.875 (同尺寸等价sepRad; 跨物种按体长比例)
-                        // 全3D各向同性 — 生物网格交互完全由
-                        // 网格数据驱动, 与视角无关, 禁止z分量特判。
-                        float sepRBg = (bioMyLen + nLenBg) * 0.4375;
-                        if(dBg < sepRBg && dBg > 1e-3){
-                            bioSepF -= dqBg * ((1.0 - dBg / sepRBg) / max(dBg, 0.5));
-                        }
                         // ② 同种邻居计数(头鱼选举连任门; boids凝聚/对齐
                         // 力不使用 — 群游统一走isSchool默认路径)
                         // 距离门perR保留 — nAx.z扩到17后远z层同种会被计入
