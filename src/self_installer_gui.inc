@@ -652,12 +652,15 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     if (o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir / "plugins"))) {
         setProg(st, 0.95f, kStepLibmpv);
         std::string err;
-        if (!mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err)) {
+        mpvfetch::FetchResult fr =
+            mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err);
+        if (fr == mpvfetch::FetchResult::Fail) {
             std::lock_guard<std::mutex> lk(st.mtx);
             st.warn = std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→插件 页一键下载")) +
                       " (" + err + ")";
         } else {
-            // 下载的 dll 不在安装包尾部表内 — 补进卸载清单, 卸载时一并删除
+            // PendingRestart(目标dll被占, 已存.new重启换名)安装场景极罕见,
+            // 同样补录清单; 下载的 dll 不在安装包尾部表内 — 补进卸载清单
             std::ofstream mf(dir / "uninstall_manifest.txt",
                              std::ios::binary | std::ios::app);
             mf << "plugins/libmpv-2.dll\n";

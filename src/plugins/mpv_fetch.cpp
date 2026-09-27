@@ -20,13 +20,10 @@ namespace fs = std::filesystem;
 
 namespace mpvfetch {
 
-// 公开仓库 fcc-3rd-mpv 的 release "latest" 资产直链(主仓库fcc为私有,
-// 匿名下载会404)。直连 objects.githubusercontent.com 在部分地区极慢,
-// 失败后自动尝试镜像; 覆盖方式: set FCC_LIBMPV_URL=...(仅此一个则不再回退)
 // 下载源候选: gh-proxy.com镜像优先(实测119MB/33s; 直连在本机路由被
 // 限至~9KB/s且WinHTTP按块超时无法打断慢速流), GitHub直连与ghproxy.net
 // 作后备。镜像为字节透传代理; 对完整性有更高要求者可设 FCC_LIBMPV_URL
-// 指向直连。主仓库fcc为私有(匿名404), 资产挂在公开仓库fcc-3rd-mpv。
+// 指向直连。资产挂在公开仓库fcc-3rd-mpv(主仓库私有→匿名404)。
 static const char* const kUrlCandidates[] = {
     "https://gh-proxy.com/https://github.com/baowuchen/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
     "https://github.com/baowuchen/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
@@ -59,20 +56,20 @@ bool dllPresentIn(const std::string& dirUtf8) {
     return !ec && sz > 1024 * 1024;  // 合法 dll 远大于 1MB
 }
 
-bool fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
+FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
     if (errUtf8) errUtf8->clear();
     std::error_code ec;
     fs::path dir = fcc::utf8ToPath(dirUtf8);
     fs::path dst = dir / L"libmpv-2.dll";
     fs::create_directories(dir, ec);  // 幂等
-    // net::downloadToFile 自带 .part 临时文件+成功后原子改名; 此处先落到
-    // *.new, 校验大小合法后再替换正式名 — 失败绝不破坏已有的旧 dll。
-    // (下载失败/超时可能残留 *.new.part, 下方统一清理)
+    // 下载产物先落 libmpv-2.dll.new(内部再有 .part 原子层), 校验大小
+    // 合法后再替换正式名 — 失败绝不破坏已有的旧 dll; dll 被本进程加载
+    // 无法替换时保留 .new 待启动期换名(PendingRestart)。
     fs::path tmp = dir / L"libmpv-2.dll.new";
     fs::remove(tmp, ec);
     fs::remove(fs::path(tmp) += L".part", ec);
 
-    // 候选源逐个尝试: 环境变量(单个, 不回退) → 直连 → 镜像。
+    // 候选源逐个尝试: 环境变量(单个, 不回退) → 镜像 → 直连 → 镜像2。
     // 每源 3 分钟接收超时(慢速 trickle 会无限拖长, 及早换下一源)。
     std::vector<std::string> urls;
     const char* envUrl = downloadUrl();
@@ -89,19 +86,42 @@ bool fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
         fs::remove(tmp, ec);
         fs::remove(fs::path(tmp) += L".part", ec);
         if (errUtf8) *errUtf8 = "下载失败，请检查网络后重试";
-        return false;
+        return FetchResult::Fail;
     }
     uintmax_t sz = fs::file_size(tmp, ec);
     if (ec || sz <= 1024 * 1024) {
         fs::remove(tmp, ec);
         if (errUtf8) *errUtf8 = "下载内容异常(文件过小)，已放弃";
-        return false;
+        return FetchResult::Fail;
     }
     if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DWORD e = GetLastError();
+        if (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED ||
+            e == ERROR_LOCK_VIOLATION) {
+            // dll 正被本进程(fcc_mpv_plugin)或其他实例加载 — 保留 .new,
+            // 重启后 applyPendingSwap 换名生效
+            return FetchResult::PendingRestart;
+        }
         fs::remove(tmp, ec);
-        if (errUtf8) *errUtf8 = "写入 libmpv-2.dll 失败(文件可能被占用)";
+        if (errUtf8) *errUtf8 = "写入 libmpv-2.dll 失败";
+        return FetchResult::Fail;
+    }
+    return FetchResult::Ok;
+}
+
+bool applyPendingSwap(const std::string& dirUtf8) {
+    std::error_code ec;
+    fs::path dir = fcc::utf8ToPath(dirUtf8);
+    fs::path tmp = dir / L"libmpv-2.dll.new";
+    if (!fs::exists(tmp, ec) || !fs::is_regular_file(tmp, ec)) return false;
+    uintmax_t sz = fs::file_size(tmp, ec);
+    if (ec || sz <= 1024 * 1024) {  // 残留的坏文件 — 清掉
+        fs::remove(tmp, ec);
         return false;
     }
+    if (!MoveFileExW(tmp.c_str(), (dir / L"libmpv-2.dll").c_str(),
+                     MOVEFILE_REPLACE_EXISTING))
+        return false;  // 仍被占用(罕见) — 留待下次启动
     return true;
 }
 

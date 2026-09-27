@@ -4186,8 +4186,10 @@ void renderSettingsWindow() {
             if (s_mpvDlTh.joinable()) s_mpvDlTh.join();
             s_mpvDlTh = std::thread([pluginsDir]() {
               std::string err;
-              bool ok = mpvfetch::fetchTo(pluginsDir, &err);
-              if (ok) {
+              // Ok=落位成功; PendingRestart=dll被本进程占用, 已存.new,
+              // 重启后由启动期换名生效 — 对用户均呈现"重启后生效"
+              mpvfetch::FetchResult r = mpvfetch::fetchTo(pluginsDir, &err);
+              if (r != mpvfetch::FetchResult::Fail) {
                 // 下载的 dll 不在卸载清单(非安装包文件) — 补录(若清单存在)
                 namespace fs = std::filesystem;
                 fs::path mf = fcc::utf8ToPath(pluginsDir).parent_path() /
@@ -4200,7 +4202,7 @@ void renderSettingsWindow() {
               } else {
                 s_mpvDlErr = err;
               }
-              s_mpvDl.store(ok ? 2 : 3);
+              s_mpvDl.store(r == mpvfetch::FetchResult::Fail ? 3 : 2);
             });
             s_mpvDlTh.detach();
           }
