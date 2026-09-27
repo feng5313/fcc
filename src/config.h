@@ -184,7 +184,7 @@ struct FccConfig {
     // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS
     float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
-    // 速退模式 (切换入口: X键/信息栏"速退"按钮, 左键长按不触发切换)
+    // 速退模式 (切换入口: Shift+Q/信息栏"速退"按钮, 左键长按不触发切换)
     float longPressMaxDuration = 2.0f;  // 长按判定上限(秒): 超过此值不判定为长按
     bool defaultResidentMode =
         false;  // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)

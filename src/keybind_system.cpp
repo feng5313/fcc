@@ -386,9 +386,9 @@ void KeyBindSystem::initDefaults() {
        "volume_mute", "VolMute"},
 
       // Window
-      // (速退模式默认键X; 与线框去重X共用时悬停控制点让位去重)
-      {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_NONE, "resident_mode",
-       "X"},
+      // (速退模式默认键Shift+Q; 与线框去重X共用时悬停控制点让位去重)
+      {BindInputType::Keyboard, GLFW_KEY_Q, BIND_MOD_SHIFT, "resident_mode",
+       "Shift+Q"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "close_popup",
        "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "exit", "Esc"},
@@ -522,6 +522,31 @@ void KeyBindSystem::loadFromJson(const std::string &jsonPath) {
               kb(GLFW_KEY_A, BIND_MOD_NONE, "duplicate_ctrl_point", "A"));
           dbgPrint("[键鼠] 已迁移旧默认键位: 删除线框D→Shift+D, "
                    "删除控制点Ctrl+D→D, 添加控制点Ctrl+Shift+D→A\n");
+        }
+      }
+
+      // 一次性迁移: resident_mode 旧默认X → 新默认Shift+Q
+      // 仅当JSON中仍是旧默认(未自定义)时移除, 让新默认生效;
+      // 已自定义成其他键则保持用户配置不动
+      {
+        const KeyBinding *oldResident = nullptr;
+        for (auto &b : merged) {
+          if (b.action == "resident_mode" &&
+              b.inputType == BindInputType::Keyboard) {
+            oldResident = &b;
+            break;
+          }
+        }
+        if (oldResident && oldResident->key == GLFW_KEY_X &&
+            oldResident->modifiers == BIND_MOD_NONE) {
+          merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                      [](const KeyBinding &b) {
+                                        return b.action == "resident_mode";
+                                      }),
+                       merged.end());
+          merged.push_back({BindInputType::Keyboard, GLFW_KEY_Q, BIND_MOD_SHIFT,
+                            "resident_mode", "Shift+Q"});
+          dbgPrint("[键鼠] 已迁移旧默认键位: 速退切换X→Shift+Q\n");
         }
       }
 

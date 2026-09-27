@@ -3612,7 +3612,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 
   // 左键长按不切换速退模式(易误触发); 速退入口仅快捷键(resident_mode,
-  // 默认X)与信息栏"速退"按钮两个。
+  // 默认Shift+Q)与信息栏"速退"按钮两个。
 
   // 拖拽时更新控制点位置
   if ((g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) && lmbDown &&
