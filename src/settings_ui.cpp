@@ -4145,7 +4145,7 @@ void renderSettingsWindow() {
       if (!s_forceTabSwitch)
         s_currentTab = SettingsTab::Plugins;
       ImGui::TextColored(getAccentColor(), _("插件开关"));
-      // ---- libmpv 视频组件一键下载(dll 不随安装包分发) ----
+      // ---- libmpv 视频组件一键下载(dll 不随安装包分发; 按钮常显) ----
       {
         // 0=空闲 1=下载中 2=成功(需重启) 3=失败
         static std::atomic<int> s_mpvDl{0};
@@ -4156,11 +4156,31 @@ void renderSettingsWindow() {
           static std::string s_pluginsDir = mpvfetch::exePluginsDirUtf8();
           pluginsDir = s_pluginsDir;
         }
+        const bool present = mpvfetch::dllPresentIn(pluginsDir);
         if (s_mpvDl.load() == 1) {
           ImGui::TextDisabled("%s", _("正在下载视频组件 libmpv（约120MB）..."));
-        } else if (!mpvfetch::dllPresentIn(pluginsDir)) {
-          ImGui::TextWrapped("%s", _("视频组件 libmpv 未安装 — 视频播放/视频缩略图不可用"));
-          if (ImGui::Button(_("一键下载 libmpv 视频组件"))) {
+        } else {
+          if (present && s_mpvDl.load() != 2) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+            ImGui::Text("%s", _("libmpv 视频组件已安装"));
+            ImGui::PopStyleColor();
+          } else if (!present) {
+            ImGui::TextWrapped("%s", _("视频组件 libmpv 未安装 — 视频播放/视频缩略图不可用"));
+          }
+          if (s_mpvDl.load() == 2) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+            ImGui::Text("%s", _("libmpv 已下载，重启程序后生效"));
+            ImGui::PopStyleColor();
+          } else if (s_mpvDl.load() == 3) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
+            ImGui::Text("%s", _("libmpv 下载失败"));
+            ImGui::PopStyleColor();
+            if (!s_mpvDlErr.empty())
+              ImGui::TextDisabled("%s", _(s_mpvDlErr.c_str()));
+          }
+          // 下载按钮常显: 未安装=一键下载; 已安装=重新下载
+          const char* btn = present ? _("重新下载 libmpv") : _("一键下载 libmpv 视频组件");
+          if (s_mpvDl.load() != 1 && ImGui::Button(btn)) {
             s_mpvDlErr.clear();
             s_mpvDl.store(1);
             if (s_mpvDlTh.joinable()) s_mpvDlTh.join();
@@ -4184,21 +4204,7 @@ void renderSettingsWindow() {
             });
             s_mpvDlTh.detach();
           }
-        } else if (s_mpvDl.load() == 2) {
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-          ImGui::Text("%s", _("libmpv 已下载，重启程序后生效"));
-          ImGui::PopStyleColor();
-        } else if (s_mpvDl.load() == 3) {
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
-          ImGui::Text("%s", _("libmpv 下载失败"));
-          ImGui::PopStyleColor();
-          if (!s_mpvDlErr.empty())
-            ImGui::TextDisabled("%s", _(s_mpvDlErr.c_str()));
-          if (ImGui::Button(_("重试下载"))) {
-            s_mpvDl.store(0);  // 下帧走未安装分支重建按钮
-          }
         }
-        // 已存在且从未下载过 → 静默(不显示区块)
       }
       // Auto-generate toggle for each discovered plugin DLL
       auto& dlls = plugins().discoveredPluginDLLs();

@@ -649,7 +649,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     }
 
     // 6. 按需下载 libmpv-2.dll(视频组件; 失败仅警告不中止 — 插件页可补下)
-    if (o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir))) {
+    if (o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir / "plugins"))) {
         setProg(st, 0.95f, kStepLibmpv);
         std::string err;
         if (!mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err)) {

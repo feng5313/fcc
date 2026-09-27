@@ -1454,6 +1454,8 @@
   "下载内容异常(文件过小)，已放弃": "Downloaded content invalid (too small), aborted",
   "写入 libmpv-2.dll 失败(文件可能被占用)": "Failed to write libmpv-2.dll (file may be in use)",
   "下载视频解码组件（libmpv，约120MB）": "Download video engine component (libmpv, ~120MB)",
-  "正在下载视频组件 libmpv（约120MB）...": "Downloading video component libmpv (~120MB)..."
+  "正在下载视频组件 libmpv（约120MB）...": "Downloading video component libmpv (~120MB)...",
+  "libmpv 视频组件已安装": "libmpv video component installed",
+  "重新下载 libmpv": "Re-download libmpv"
  }
 }
