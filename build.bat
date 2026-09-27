@@ -65,7 +65,7 @@ call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" x64
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 2>nul
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 3rd/mpv 2>nul
 if errorlevel 1 (
     echo WARNING: git submodule update failed, checking if submodules exist...
     set "SUBMODULE_OK=1"
@@ -158,6 +158,10 @@ if not exist "3rd\mpv\lib\mpv.lib" (
 ) else (
     echo OK: mpv.lib already exists
 )
+
+rem === Fetch libmpv-2.dll if missing (dll not in submodule, GitHub size limit) ===
+call scripts\fetch_libmpv.bat
+if errorlevel 1 exit /b 1
 
 
 rem === Build LuaJIT static library (if not already built) ===

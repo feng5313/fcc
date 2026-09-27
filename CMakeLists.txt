@@ -706,6 +706,9 @@ add_executable(fcc WIN32
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
     src/fpk.cpp                 # 非压缩 zip 资源包(.fpk) 扫描/映射/读取
     src/plugins/plugin_host.cpp
+    # libmpv-2.dll(117MB>GitHub限制)不入库不打包 — 开发期 fetch_libmpv.bat
+    # 下载, 安装向导末尾/设置插件页按需下载(见 src/plugins/mpv_fetch.h)
+    src/plugins/mpv_fetch.cpp
     # #1815: 远程调试 — Env全局状态单例 + 通用RPC分发 + HTTP debug-server
     src/env.cpp
     src/fcc_rpc.cpp
@@ -1074,7 +1077,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${INSTALLER_STAGING_DIR}/LICENSE"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
+        # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"

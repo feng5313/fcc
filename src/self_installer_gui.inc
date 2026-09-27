@@ -32,6 +32,8 @@ struct GuiL10n {
     const char* optThumbExtTip;
     const char* optDir;         // 安装目录
     const char* browse;         // 浏览...
+    const char* optLibmpv;      // 下载视频解码组件
+    const char* optLibmpvTip;
     const char* catImage;
     const char* catVideo;
     const char* catMusic;
@@ -58,6 +60,8 @@ static GuiL10n guiL10n() {
         _("资源管理器缩略图"),
         _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"),
         _("安装目录"), _("浏览..."),
+        _("下载视频解码组件（libmpv，约112MB）"),
+        _("视频播放/缩略图所需的 libmpv-2.dll（超过分发体积限制，安装时联网下载；跳过后可在 设置→插件 页一键下载）"),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
         _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
@@ -174,6 +178,7 @@ struct InstallOpts {
     bool assoc = true;
     bool desktop = true;
     bool thumbExt = true;  // 资源管理器缩略图总开关(不做按格式选择)
+    bool libmpv = true;    // 安装末尾联网下载 libmpv-2.dll(视频组件)
     // 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
     std::string customDir;
     // 关联选择由 renderFileAssociationSection 即时写注册表,
@@ -187,6 +192,7 @@ struct InstallState {
     bool done = false;
     bool ok = false;
     std::string error;              // 失败信息
+    std::string warn;               // 非致命警告(如 libmpv 下载失败)
     InstallState() = default;
     InstallState(const InstallState&) {}
     InstallState& operator=(const InstallState&) { return *this; }
@@ -423,6 +429,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     static const char* const kStepCache = "生成缓存";
     static const char* const kStepAssoc = "关联文件类型";
     static const char* const kStepShortcut = "快捷方式与注册表";
+    static const char* const kStepLibmpv = "下载视频组件";
     static const char* const kStepDone = "安装完成！";
     std::wstring dirW = installDirW(o.customDir);  // 启动时选项快照
     fs::path dir(dirW);
@@ -638,6 +645,22 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             RegSetValueExW(k, L"NoModify", 0, REG_DWORD, (BYTE*)&one, 4);
             RegSetValueExW(k, L"NoRepair", 0, REG_DWORD, (BYTE*)&one, 4);
             RegCloseKey(k);
+        }
+    }
+
+    // 6. 按需下载 libmpv-2.dll(视频组件; 失败仅警告不中止 — 插件页可补下)
+    if (o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir))) {
+        setProg(st, 0.95f, kStepLibmpv);
+        std::string err;
+        if (!mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err)) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.warn = std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→插件 页一键下载")) +
+                      " (" + err + ")";
+        } else {
+            // 下载的 dll 不在安装包尾部表内 — 补进卸载清单, 卸载时一并删除
+            std::ofstream mf(dir / "uninstall_manifest.txt",
+                             std::ios::binary | std::ios::app);
+            mf << "plugins/libmpv-2.dll\n";
         }
     }
 
@@ -991,6 +1014,9 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         // 缩略图总开关(单开关, 不做按格式选择)
         ImGui::Checkbox(L.optThumbExt, &g_opts.thumbExt);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optThumbExtTip);
+        // 视频组件联网下载(默认开; dll超分发体积限制不打包)
+        ImGui::Checkbox(L.optLibmpv, &g_opts.libmpv);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optLibmpvTip);
 
         // ---- 安装目录: 输入框 + 浏览按钮 ----
         ImGui::Separator();
@@ -1128,6 +1154,19 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(line.c_str());
         ImGui::PopTextWrapPos();
+        // 非致命警告(如 libmpv 下载失败) — 黄色, 不影响安装结果
+        std::string warn;
+        {
+            std::lock_guard<std::mutex> lk(g_inst.mtx);
+            warn = g_inst.warn;
+        }
+        if (g_inst.ok && !warn.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(warn.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
         // 按钮行: 弹性推底 + 底部居中 [退出]
         float wExit = (std::max)(ImGui::CalcTextSize(L.btnExit).x +
                                      st.FramePadding.x * 2.0f, (float)dpii(140));

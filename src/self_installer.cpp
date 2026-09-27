@@ -29,6 +29,7 @@
 #include "image_save.h"  // cliPrint (--installer 静默输出)
 #include "viewer.h"      // g_viewer (图片右下角"安装"入口定位)
 #include "fpk.h"
+#include "plugins/mpv_fetch.h"  // libmpv-2.dll 按需下载(向导末尾/插件页共用)
 // 安装 GUI 依赖(必须在命名空间外 include: imgui.h 声明全局 operator new)
 #include "imgui.h"
 #include "imgui_internal.h"  // ImGuiWindow/GImGui (向导尺寸诊断探针)
@@ -312,7 +313,8 @@ std::string makeInstaller(const std::string& targetPath,
             auto isExcludedName = [](const std::string& name) {
                 return name == "fcc.json" || name == "language.json" ||
                        name == "uninstall_manifest.txt" ||
-                       name == ".fcc.json" || name == ".icc.json";
+                       name == ".fcc.json" || name == ".icc.json" ||
+                       name == "libmpv-2.dll";  // 按需下载组件, 不打包
             };
             std::function<void(const fs::path&, const std::string&)> sweep =
                 [&](const fs::path& dir, const std::string& prefix) {
@@ -374,12 +376,15 @@ std::string makeInstaller(const std::string& targetPath,
                     }
                 }
             }
-            // plugins/*.dll (含 libmpv-2.dll)
+            // plugins/*.dll (排除 libmpv-2.dll — 运行时按需下载组件,
+            // 不再打包进安装器)
             fs::path pluginsDir = exeDir / "plugins";
             if (fs::exists(pluginsDir, ec) && fs::is_directory(pluginsDir, ec)) {
                 for (auto& entry : fs::directory_iterator(pluginsDir, ec)) {
                     if (ec) break;
                     if (!entry.is_regular_file(ec)) continue;
+                    std::string fname2 = entry.path().filename().generic_string();
+                    if (fname2 == "libmpv-2.dll") continue;
                     std::string ext = entry.path().extension().string();
                     for (auto& c : ext) c = (char)tolower((unsigned char)c);
                     if (ext != ".dll") continue;
