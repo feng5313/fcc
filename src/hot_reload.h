@@ -59,4 +59,8 @@ void loadExtensionPackage(const std::string& pkgUtf8,
 void unloadExtensionPackage(const std::string& pkgUtf8,
                             const std::string& dirPrefixUtf8);
 
+/// 单文件内置lua脚本运行期装载(设置页勾选即时生效, #2059):
+/// loadfile+执行+lua.extensions 并入; pathUtf8=真实加载路径(Env lua.scriptPaths)
+void loadLuaScript(const std::string& pkgUtf8, const std::string& pathUtf8);
+
 } // namespace hotreload

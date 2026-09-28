@@ -2920,6 +2920,31 @@ static void loadAutoScripts() {
         }
         jsonArr += "]";
         g_host->env_set_json("lua.extensions", jsonArr.c_str());
+        // 纯文件名项(内置lua脚本)附路径映射(文件名→真实加载路径) —
+        // 设置扩展页勾选热装卸按此精确清场(#2059)
+        std::string pathsJson = "{";
+        bool pfirst = true;
+        for (auto& s : scriptsToLoad) {
+            size_t p = s.second.find('/');
+            if (p != std::string::npos || s.second.empty() ||
+                s.second.size() < 5 ||
+                _stricmp(s.second.c_str() + s.second.size() - 4, ".lua") != 0)
+                continue;
+            if (!pfirst) pathsJson += ",";
+            pfirst = false;
+            std::string kesc, vesc;
+            for (char c : s.second) {
+                if (c == '\\' || c == '"') kesc.push_back('\\');
+                kesc.push_back(c);
+            }
+            for (char c : s.first) {
+                if (c == '\\' || c == '"') vesc.push_back('\\');
+                vesc.push_back(c);
+            }
+            pathsJson += "\"" + kesc + "\":\"" + vesc + "\"";
+        }
+        pathsJson += "}";
+        g_host->env_set_json("lua.scriptPaths", pathsJson.c_str());
     }
 
     for (auto& [path, name] : scriptsToLoad) {

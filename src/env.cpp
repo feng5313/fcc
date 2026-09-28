@@ -263,6 +263,26 @@ void Env::initBuiltins() {
             },
             "用户添加的本地扩展目录(绝对路径数组; 不复制不链接, 扫描器原生支持)");
     }
+    // 内置lua脚本路径映射 {"explorer.lua":"D:\\...\\lua\\explorer.lua"} —
+    // lua插件装载时发布; 设置扩展页勾选热装卸按真实加载路径清场(#2059)
+    {
+        static std::mutex s_luaPathsMx;
+        static JsonRef s_luaPaths = JsonRef::object();
+        registerField(
+            "lua.scriptPaths", "object", false,
+            [](JsonRef& out) {
+                std::lock_guard<std::mutex> lk(s_luaPathsMx);
+                out = s_luaPaths;
+                return true;
+            },
+            [](const JsonRef& v) {
+                if (!v.is_object()) return false;
+                std::lock_guard<std::mutex> lk(s_luaPathsMx);
+                s_luaPaths = v;
+                return true;
+            },
+            "内置lua脚本路径映射(文件名→加载路径)");
+    }
     // P7: 最近一次 fcc.json config_version 迁移结果（0=尚未执行）
     registerInt("compat.configVersion",
                 [] { return (long long)compat::lastConfigVersion(); },

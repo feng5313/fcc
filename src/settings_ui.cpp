@@ -4240,8 +4240,10 @@ void renderSettingsWindow() {
       }();
 
       // 已加载Lua扩展包清单(Env "lua.extensions", lua插件启动/热重载发布;
-      // 1s 轮询 — 下载新扩展后自动变"运行中")
+      // 1s 轮询 — 下载新扩展后自动变"已启用")
       static std::set<std::string> s_loadedExts;
+      // 内置lua脚本路径映射(Env "lua.scriptPaths" 装载时发布; 勾选热装卸用)
+      static std::map<std::string, std::string> s_luaScriptPaths;
       static double s_loadedExtsAt = -10.0;
       if (ImGui::GetTime() - s_loadedExtsAt > 1.0) {
         s_loadedExtsAt = ImGui::GetTime();
@@ -4250,6 +4252,11 @@ void renderSettingsWindow() {
         if (Env::instance().getJson("lua.extensions", jv) && jv.is_array())
           for (auto& v : jv)
             if (v.is_string()) s_loadedExts.insert(v.get<std::string>());
+        s_luaScriptPaths.clear();
+        if (Env::instance().getJson("lua.scriptPaths", jv) && jv.is_object())
+          for (auto it = jv.begin(); it != jv.end(); ++it)
+            if (it.value().is_string())
+              s_luaScriptPaths[it.key()] = it.value().get<std::string>();
       }
 
       // ---- 内置插件定义(顶置排序 + 友好名) ----
@@ -4512,6 +4519,7 @@ void renderSettingsWindow() {
           bool builtin;      // fpk 内置(磁盘无目录)
           bool fromLocal;    // 本地目录注册行
           std::string dir;   // fromLocal 时的本地绝对路径
+          bool isBuiltinLua = false;  // lua/ 内置脚本行(勾选热装卸, #9336)
         };
         std::vector<fpk::DirEnt> ents;
         fpk::vfsListDir("extensions", ents);
@@ -4535,7 +4543,7 @@ void renderSettingsWindow() {
             pkgs.push_back({e.name, !onDisk, false, ""});
           }
           // 内置 lua/ 脚本(fpk vfs 磁盘+包内合并) — 算内置扩展顶置显示
-          // (#2059: lua目录文件列入扩展列表); 开关/状态与扩展包同语义
+          // (#2059: lua目录文件列入扩展列表); 勾选热装卸+状态与扩展包同源
           {
             std::vector<fpk::DirEnt> luaEnts;
             fpk::vfsListDir("lua", luaEnts);
@@ -4543,7 +4551,7 @@ void renderSettingsWindow() {
               if (e.isDir || e.name.size() < 5 ||
                   _stricmp(e.name.c_str() + e.name.size() - 4, ".lua") != 0)
                 continue;
-              pkgs.push_back({e.name, true, false, ""});  // builtin=顶置
+              pkgs.push_back({e.name, true, false, "", true});  // builtin=顶置
             }
           }
           // 本地扩展目录(#9320): 包名=目录 basename; 与已有同名则跳过
@@ -4574,13 +4582,25 @@ void renderSettingsWindow() {
           bool enabled = true;
           auto it = g_config.extensionSwitches.find(pkg);
           if (it != g_config.extensionSwitches.end()) enabled = it->second;
-          std::string cbLabel =
-              (builtin ? _("[内置] ") : "") + pkg + "###ext_" + pkg;
+          std::string cbLabel = pkg + "###ext_" + pkg;
           bool newEnabled = enabled;
           if (ImGui::Checkbox(cbLabel.c_str(), &newEnabled)) {
             g_config.extensionSwitches[pkg] = newEnabled;
             settingsSave();
-            s_pluginSettingsChanged = true;
+            if (row.isBuiltinLua) {
+              // 立即生效(#9336): off=回调+粒子类型+lua.extensions清场,
+              // on=装载; 路径取装载时发布的映射(dev树/安装版真实路径)
+              std::string path;
+              auto pit = s_luaScriptPaths.find(pkg);
+              if (pit != s_luaScriptPaths.end()) path = pit->second;
+              else path = s_exeDir + "\\lua\\" + pkg;
+              if (newEnabled)
+                hotreload::loadLuaScript(pkg, path);
+              else
+                hotreload::unloadExtensionPackage(pkg, path);
+            } else {
+              s_pluginSettingsChanged = true;
+            }
           }
           ImGui::SameLine();
           if (!enabled) {
@@ -4589,13 +4609,22 @@ void renderSettingsWindow() {
             ImGui::PopStyleColor();
           } else if (s_loadedExts.count(pkg)) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-            ImGui::TextUnformatted(_("运行中"));
+            ImGui::TextUnformatted(_("已启用"));
             ImGui::PopStyleColor();
           } else {
             ImGui::PushStyleColor(ImGuiCol_Text,
                                   ImVec4(1.0f, 0.8f, 0.3f, 1));
             ImGui::TextUnformatted(_("重启后生效"));
             ImGui::PopStyleColor();
+          }
+          // 来源次要信息+内置徽章(与插件区同风格: 灰字 [内置] 相对路径)
+          {
+            std::string rel = row.isBuiltinLua ? ("lua/" + pkg)
+                             : row.fromLocal ? row.dir
+                                             : ("extensions/" + pkg);
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s%s",
+                                builtin ? _("[内置] ") : "", rel.c_str());
           }
           // 有新版本: 行尾亮[更新](点击=重新下载安装, g_updPkgs 只有
           // 市场安装的包 — 本地目录/内置无标记不会命中)

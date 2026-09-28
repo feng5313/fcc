@@ -1173,4 +1173,29 @@ void unloadExtensionPackage(const std::string& pkgUtf8,
     emitUnloadCode(pkgUtf8, dirPrefixUtf8);
 }
 
+void loadLuaScript(const std::string& pkgUtf8, const std::string& pathUtf8) {
+    std::error_code ec;
+    if (!fs::exists(fs::u8path(pathUtf8), ec)) return;
+    std::string code = "do local bad={}\n";
+    // 包名并入 lua.extensions(与启动装载发布同键)
+    code += "pcall(function() local cur=fcc.env_get and ";
+    code += "fcc.env_get('lua.extensions') or {} ";
+    code += "local hit=false for _,n in ipairs(cur or {}) do if n=='" +
+            luaEsc(pkgUtf8) + "' then hit=true break end end ";
+    code += "if not hit then cur[#cur+1]='" + luaEsc(pkgUtf8) +
+            "' fcc.env_set('lua.extensions',cur) end end) ";
+    code += "do local f,e=loadfile([[" + pathUtf8 + "]]) ";
+    code += "if f then local ok,err=pcall(f) if not ok then bad[#bad+1]=err end ";
+    code += "else bad[#bad+1]=tostring(e) end end\n";
+    code += "if #bad>0 then ";
+    code += "print('[hot-reload] 装载脚本错误:\\n'..table.concat(bad,'\\n')) ";
+    code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
+    code += "{text=table.concat(bad,'\\n'),";
+    code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
+    code += "end end";
+    plugins().luaExec(code.c_str());
+    dbgPrint("[hot-reload] 内置脚本装载: %s (%s)\n", pkgUtf8.c_str(),
+             pathUtf8.c_str());
+}
+
 }  // namespace hotreload
