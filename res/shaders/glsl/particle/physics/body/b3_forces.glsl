@@ -287,6 +287,13 @@
         float influenceR = abs(attract) * imgW * 0.5
                          * ((attract < 0.0) ? 0.165 : 1.0)
                          * uMouseRadiusScale.x;
+        // 鱼驱离半径(#2040): |attract|线性映射1~20生物格(格=网格xy最大轴)
+        if(type == 6u && attract < 0.0){
+            float gszR6 = max((uBioGridMax.x - uBioGridMin.x),
+                              (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+            influenceR = mix(gszR6, 20.0 * gszR6,
+                             clamp(abs(attract), 0.0, 1.0));
+        }
 
         // 鱼吸引=四阶段航点状态机(见attractWpCell)
         // — 本块仅产出**激活信号**(fishSteerW=falloff / fishSteerOrbit>1.5
@@ -463,8 +470,14 @@
                 // dir2=屏面径向 → 世界3D=(u1, u2·ce, −u2·se), Δ=0恒等
                 fishSteerDir2 = vec2(-dir2.x, -dir2.y * fishViewCe);
                 fishSteerDirZ = dir2.y * fishViewSe;
+                // 点击驱离半径=20生物格(#2040): 圈内线性衰减, 圈外零
+                float gszCk6 = max((uBioGridMax.x - uBioGridMin.x),
+                                   (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+                float Rck6 = 20.0 * gszCk6;
+                float falloff2F = (dist2 > 1.0 && dist2 < Rck6)
+                                ? clamp(1.0 - dist2 / Rck6, 0.0, 1.0) : 0.0;
                 // 点击散开同款C-start全或无激活
-                float impS6 = smoothstep(0.10, 0.45, 0.9 * falloff2);
+                float impS6 = smoothstep(0.10, 0.45, 0.9 * falloff2F);
                 fishSteerW = max(fishSteerW, impS6);
                 fishSteerOrbit = 0.0;
                 // 点击逃离不写extra2.x(时间窗概念已废弃, #9303指示):

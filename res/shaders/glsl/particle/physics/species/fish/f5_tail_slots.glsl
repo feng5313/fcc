@@ -206,8 +206,8 @@
                 // 夺食(attOn)同豁免 — 吸引全过程脱离群游,
                 // 速度节奏由夺食arrive-seek唯一承载(③绕行慢速不被模带
                 // 拉回schoolPace, 落群标记不误触发)
-                bool fleeOn = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
-                              || bioThreatD < 1e8 || attOn;
+                // 逃离统一(#9337): fleeOn=escRun6, 模带目标fleeSp=escSpdF
+                bool fleeOn = escRun6 || attOn;
                 if(schoolAmHead){
                     schoolJoin = true;
                     if(!fleeOn){
@@ -217,7 +217,8 @@
                     }
                 } else {
                     float sNow = length(vel);
-                    float fleeSp = (bioThreatD < 1e8) ? max(paceSp, schoolPace) : schoolPace;
+                    float fleeSp = escRun6 ? max(escSpdF, schoolPace)
+                                           : schoolPace;
                     if(sNow < schoolFloor && !fleeOn){
                         // 落群标记(追赶力在积分前); 逃离期不落群防误标记
                         schoolJoin = false;

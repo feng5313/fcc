@@ -30,18 +30,25 @@
         // 前方快照/鼠标侧方切向点), 与鱼航向零耦合=无反馈回路。
         bool evtW = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
                     || (bioThreatD < 1e8);
-        // 刺激圈几何(事件寻路fleePathGoal消费): 影响半径与检测端同式
-        // (|attract|×imgW/2×负值0.165×uMouseRadiusScale), 鱼距=屏面视线
-        // 垂距(同式); 鼠标世界xy估计=视补偿逆映射(屏面delta→世界)。
+        // 刺激圈半径: 鱼驱离=|attract|线性映射1~20格, 点击=20格(#2040)
         float imgW_W = uBoundsMax.x - uBoundsMin.x;
         float inflR_W = abs(fishMouseAttract) * imgW_W * 0.5
                       * ((fishMouseAttract < 0.0) ? 0.165 : 1.0)
                       * uMouseRadiusScale.x;
+        {
+            float gszW6 = max((uBioGridMax.x - uBioGridMin.x),
+                              (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+            if(fishMouseAttract < -0.001)
+                inflR_W = mix(gszW6, 20.0 * gszW6,
+                              clamp(abs(fishMouseAttract), 0.0, 1.0));
+            if(uMouse.w > 0.01)
+                inflR_W = max(inflR_W, 20.0 * gszW6);
+        }
         vec2 toM_W = vec2(uMouse.x - pos.x,
                           uMouse.y - (pos.y * fishViewCe
                                       - pos.z * fishViewSe));
         vec2 mouseWpP = pos.xy + vec2(toM_W.x, toM_W.y * fishViewCe);
-        // 事件航点时长=最大逃离速度×1~2秒距离(需求距离换算后钳[1,2]s)
+        // 事件航点距离=逃离速度×1~2秒以外(#9336), 8格下限由bioStepWp承载
         float evtDurW = 2.0;
         if(evtW){
             float needPx = 60.0 * pxS;
@@ -51,13 +58,21 @@
                               - min(bioThreatD, 1e6),
                               max(3.0 * bioMyLen, 90.0 * pxS));
             } else {
-                // 鼠标驱离: 影响圈同inflR_W, 鱼距=屏面视线垂距toM_W
-                needPx += max(inflR_W * 1.7,
-                              inflR_W * 2.0 - length(toM_W));
+                // 驱离/点击: 逃程∝驱离半径×2(出圈+缓冲)
+                needPx += inflR_W * 2.0;
             }
-            evtDurW = clamp(needPx / max(maxSpdF, 1.0), 1.0, 2.0);
+            evtDurW = clamp(needPx / max(escSpdF, 1.0), 1.0, 3.0);
         }
         vec3 dirWpW = vel;
+        // 事件方向俯仰: 均匀[-60°,+60°]含0°, 平逃/潜逃同池上下对称
+        // =无轴向偏好(#2044); seed跨帧稳定, z边缘带(顶58/底5格)朝内
+        float pitEvtW = (fract(seed * 7.31) * 2.0 - 1.0) * 1.05;
+        {
+            float gzEw = (uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM);
+            float zcEw = (pos.z - uBioGridMin.z) / max(gzEw, 1e-3);
+            if(zcEw > 58.0) pitEvtW = min(pitEvtW, -0.25);
+            else if(zcEw < 5.0) pitEvtW = max(pitEvtW, 0.25);
+        }
         if(fishSteerW > 0.001 && fishSteerOrbit < 1.5){
             // 事件航点方向=3D背离向(视补偿链fishSteerDir2/Z, 与力级/目标
             // 偏转同源; 纯xy平面z=0会让鼠标驱离航点恒不向纵深逃);
@@ -66,13 +81,19 @@
         } else if(bioThreatD < 1e8){
             dirWpW = -normalize(bioThreatDir + vec3(1e-5));
         }
+        if(evtW && length(dirWpW) > 0.5){
+            vec3 upEw = (abs(dirWpW.z) < 0.9) ? vec3(0.0, 0.0, 1.0)
+                                              : vec3(0.0, 1.0, 0.0);
+            vec3 axEw = normalize(cross(dirWpW, upEw));
+            dirWpW = normalize(dirWpW * cos(pitEvtW)
+                               + cross(axEw, dirWpW) * sin(pitEvtW));
+        }
         // 吸引(夺食)全过程群游鱼脱离群游 — 走单鱼路径:
         // 每鱼独立四阶段夺食航点状态机(冲鼠标→越过头→绕行→循环)+单鱼
         // arrive-seek速度节奏, 不跟头鱼/不占群档/无编队锚点; 吸引结束后
         // 自动恢复群游(头鱼槽不释放, 成员靠近头鱼即重新入群)。
-        // 逃离**不解散群** — evtW时保持群游结构
-        // (头鱼领航带整群逃, 成员跟随头鱼航点); 头鱼事件航点足够远
-        // (evtDurW=逃出影响域+缓冲, 见evtW定义处)。
+        // 逃离统一流程(#9337): 驱离/点击/威胁同一条事件航点链(dirWpW/
+        // evtDurW/dot重定向/60px到达/EVT编码), 成员M分支各自决策保持群结构
         if(!isSchool || attOn){
             // 航点决策 — 目标=航点本身(逐帧seek朝航点), 到达后
             // 重新决策; 无3~6s时间窗口、无航向锁定。转向由seek朝航点自然
@@ -115,14 +136,23 @@
                         cellWpS = true;
                     }
                 } else {
-                    // 事件航点接管: evtW激活且持有常规航点→强制重决策
-                    // (一次事件一次决策); 寻路航点方向可背离威胁向(绕行),
-                    // 不逐帧验证。
+                    // 事件航点接管: 新事件(常规航点持有)或航点方向与当前
+                    // 逃离向严重不符(dot<0.3 — 威胁点移动后旧航点失效,
+                    // 允许±70°绕行); 寻路航点方向可背离威胁向, 不逐帧验证。
+                    // dirWpW长度门0.5(非1.0): 威胁分支dirWpW=-normalize(...)
+                    // 输出长度精确=1.0, 1.0>1.0恒false=威胁中鱼重定向死锁
+                    // (实测EVT航点冻结2s+, DIAG-2060实证43条dot门永不评估)。
                     bool evtReS = (evtW && !isEvtWpS);
+                    if(evtW && isEvtWpS && cellWpS && length(wpS - pos) > 1.0
+                       && length(dirWpW) > 0.5
+                       && dot(normalize(wpS - pos), normalize(dirWpW)) < 0.3)
+                        evtReS = true;
                     // 决策不设格内门(出格鱼myCellBg=上帧贴边格仍有效,
                     // 寻路航点恒格内=自然带回; 旧门=到达无法重决策→追已
-                    // 越过的航点=擦边掉头)
-                    if(!cellWpS || length(wpS - pos) < reachRS || evtReS){
+                    // 越过的航点=擦边掉头); 出格鱼强制重决策(事件航点
+                    // 粘滞在域外无人回域 — 航点恒格内带回)
+                    if(!cellWpS || length(wpS - pos) < reachRS || evtReS
+                       || (!bioInGrid && cellWpS)){
                         ivec3 ccS = ivec3(int(myCellBg & 63u),
                                           int((myCellBg >> 6u) & 63u),
                                           int((myCellBg >> 12u) & 63u));
@@ -130,7 +160,7 @@
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
                         int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
-                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                              diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp);
                         // -1=无合规航点(极窄水域), 保持旧航点粘滞
                         if(pickS >= 0){
@@ -316,6 +346,15 @@
                         }
                     }
                 }
+                // 成员稳定散布偏移(seed哈希, 格级, ±3格xy/±2格z):
+                // 成员目标=头鱼航点+偏移 — 全员同点收敛=到达格满claim
+                // 逐帧回退冻结(#9328原地不动); 目标由头鱼航点决策唯一
+                // 派生(非逐帧场, 铁律#9305), 偏移跨帧恒定无抖动
+                vec3 gszJ = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+                vec3 offJ = vec3((fract(seed * 7.13) - 0.5) * 6.0,
+                                 (fract(seed * 3.71) - 0.5) * 6.0,
+                                 (fract(seed * 11.37) - 0.5) * 4.0)
+                          * vec3(gszJ.x, gszJ.y, gszJ.z);
                 vec3 goalP = pos;
                 bool haveGoal = false;
                 // === 成员逃离事件航点(一次事件一次决策, 铁律#9305) ===
@@ -335,10 +374,15 @@
                     vec3 wpM = cellWpM ? bioCellCenter(cellM) : pos;
                     float reachRM = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpM) reachRM = min(reachRM, 60.0 * pxS);
-                    // 事件航点接管: evtW激活且持有常规航点→强制重决策(同S)
+                    // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
                     bool evtReM = (evtW && !isEvtWpM);
+                    if(evtW && isEvtWpM && cellWpM && length(wpM - pos) > 1.0
+                       && length(dirWpW) > 0.5
+                       && dot(normalize(wpM - pos), normalize(dirWpW)) < 0.3)
+                        evtReM = true;
                     if(!cellWpM || !isEvtWpM
-                       || length(wpM - pos) < reachRM || evtReM){
+                       || length(wpM - pos) < reachRM || evtReM
+                       || (!bioInGrid && cellWpM)){
                         ivec3 ccM = ivec3(int(myCellBg & 63u),
                                           int((myCellBg >> 6u) & 63u),
                                           int((myCellBg >> 12u) & 63u));
@@ -347,7 +391,7 @@
                                       * 977.0 + seed * 78.233;
                         int pickM = bioStepWp(ccM, dirWpW, saltM, pos, boundsCnF,
                                               boundsExtF, diskWp,
-                                              evtW ? maxSpdF : 0.0,
+                                              evtW ? escSpdF : 0.0,
                                               evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp);
                         // -1=无合规航点, 保持旧航点(同S)
@@ -384,6 +428,14 @@
                     } else if(fleeEvtH){
                         dirWpH = -normalize(bioThreatDir + vec3(1e-5));
                     }
+                     // 事件俯仰同dirWpW(均匀[-60°,+60°]含0°, 无轴向偏好)
+                     if(evtH && length(dirWpH) > 0.5){
+                         vec3 upEh = (abs(dirWpH.z) < 0.9) ? vec3(0.0, 0.0, 1.0)
+                                                           : vec3(0.0, 1.0, 0.0);
+                         vec3 axEh = normalize(cross(dirWpH, upEh));
+                         dirWpH = normalize(dirWpH * cos(pitEvtW)
+                                            + cross(axEh, dirWpH) * sin(pitEvtW));
+                     }
                     bool haveWp = p.extra3.x < -1.5;
                     // 事件航点区段编码-(cell+1+262144), 同单鱼S分支
                     bool isEvtWpH = haveWp && p.extra3.x < -262144.5;
@@ -415,9 +467,15 @@
                             cellWp = true;
                         }
                     } else {
-                        // 事件航点接管: evtH激活且持有常规航点→重决策(同S)
+                        // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
                         bool evtReH = (evtH && !isEvtWpH);
-                        if(!cellWp || length(headWp - pos) < reachRH || evtReH){
+                        if(evtH && isEvtWpH && cellWp
+                           && length(headWp - pos) > 1.0
+                           && length(dirWpH) > 0.5
+                           && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
+                            evtReH = true;
+                        if(!cellWp || length(headWp - pos) < reachRH || evtReH
+                           || (!bioInGrid && cellWp)){
                             // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                             {
                                 ivec3 ccH = ivec3(int(myCellBg & 63u),
@@ -428,13 +486,13 @@
                                               * 977.0 + seed * 78.233;
                                 // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
                                 int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
-                                                          diskWp, evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                          diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
                                                           mouseWpP, inflR_W, paceSp);
                                 // -1=无合规航点, 保持旧航点(同S)
                                 if(bestCell >= 0){
                                 // 航点6邻格有同类 → 向前延伸重决策
                                 bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                               evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                               evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
                                                                bioSpecies, idx + 1u, pos, boundsCnF,
                                                                boundsExtF, diskWp,
                                                                mouseWpP, inflR_W, paceSp);
@@ -465,7 +523,7 @@
                     schoolJoin = false;
                     schoolToHead = true;
                     goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
-                          ? schoolHeadWp : schoolHeadPos;
+                          ? schoolHeadWp + offJ : schoolHeadPos;
                     // (逃离目标由上方成员事件航点块承载; 逐帧radial覆盖已废)
                     haveGoal = true;
                 } else if(!haveGoal && headOk && nJ > 0){
@@ -503,12 +561,12 @@
                                                      * 977.0 + seed * 78.233;
                                         int pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
                                                                 boundsExtF, diskWp,
-                                                                evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                 mouseWpP, inflR_W, paceSp);
                                         // -1=无合规航点, 保持旧航点(同S)
                                         if(pickJ2 >= 0){
                                         pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
-                                                                    evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                    evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                     bioSpecies, idx + 1u, pos, boundsCnF,
                                                                     boundsExtF, diskWp,
                                                                     mouseWpP, inflR_W, paceSp);
@@ -531,9 +589,15 @@
                                     }
                                 }
                                 if(!takeOver){
-                                    // 成员目标=头鱼航点(逃离期由上方成员
-                                    // 事件航点块短路, 此处仅常规跟随)
-                                    goalP = wpH;
+                                    // 成员目标=头鱼航点+本鱼散布(水外
+                                    // 逐级折半收缩回航点; 逃离期由上方
+                                    // 成员事件航点块短路, 仅常规跟随)
+                                    goalP = wpH + offJ;
+                                    if(uWaterMaskActive > 0.5){
+                                        for(int kOF = 0; kOF < 3
+                                            && waterAt3(goalP.xy) < 0.5; kOF++)
+                                            goalP = mix(goalP, wpH, 0.5);
+                                    }
                                     p.extra3.x = hqF.extra3.x;
                                     haveGoal = true;
                                     gotH = true;
@@ -553,7 +617,7 @@
                     schoolJoin = false;
                     schoolToHead = true;
                     goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
-                          ? schoolHeadWp : schoolHeadPos;
+                          ? schoolHeadWp + offJ : schoolHeadPos;
                     // (逃离目标由上方成员事件航点块承载; 逐帧radial覆盖已废)
                     haveGoal = true;
                 } else if(!haveGoal && uBioGrid.x > 0.5 && bioInGrid){
@@ -567,8 +631,12 @@
                     vec3 wpL = cellWpL ? bioCellCenter(cellL) : pos;
                     float reachRL = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpL) reachRL = min(reachRL, 60.0 * pxS);
-                    // 事件航点接管: evtW激活且持有常规航点→重决策(同S)
+                    // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
                     bool evtReL = (evtW && !isEvtWpL);
+                    if(evtW && isEvtWpL && cellWpL && length(wpL - pos) > 1.0
+                       && length(dirWpW) > 0.5
+                       && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
+                        evtReL = true;
                     if(!cellWpL || length(wpL - pos) < reachRL || evtReL){
                         ivec3 ccL = ivec3(int(myCellBg & 63u),
                                           int((myCellBg >> 6u) & 63u),
@@ -577,7 +645,7 @@
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
                         int pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                              diskWp, evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                              diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp);
                         // -1=无合规航点, 保持旧航点(同S)
                         if(pickL >= 0){
@@ -643,6 +711,14 @@
                            * (uBoundsMax.x - uBoundsMin.x) * 0.5
                            * ((fishMouseAttract < 0.0) ? 0.165 : 1.0)
                            * uMouseRadiusScale.x;
+                // 驱离半径(#2040): |attract|线性映射1~20格(同检测端)
+                {
+                    float gszA6 = max((uBioGridMax.x - uBioGridMin.x),
+                                      (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+                    if(fishMouseAttract < 0.0)
+                        RAnc = mix(gszA6, 20.0 * gszA6,
+                                   clamp(abs(fishMouseAttract), 0.0, 1.0));
+                }
                 vec2 anchP6 = anchorF.xy;
                 // 锚点视补偿 — aDv.y=光标屏y−锚点视投影y
                 // (锚点自身y/z经Rx(Δ); per-particle补偿值混入本粒子z=锚点域错位)。

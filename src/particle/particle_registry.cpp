@@ -20,6 +20,7 @@
 #include <future>
 #include <map>
 #include <set>
+#include <thread>   // varRevive去抖legacy分片sleep
 #include <vector>
 #include "i18n.h"
 #include "log.h"
@@ -544,6 +545,27 @@ ParticleRegistry& ParticleRegistry::instance() {
 
 } // namespace particles
 
+// ---- #2012变体补复活(帧驱动终版, 完整演进注释见fccrpc区queueVariantReviveRestore) ----
+// 去抖deadline原子量(文件级单一源: fccrpc的register_variant每次推后=
+// 批量注册合并; particles的varRevivePollStep帧循环检查点到期消费)。
+static std::atomic<int64_t> s_varReviveDeadlineMs{0};
+
+namespace particles {
+// owner帧循环每帧调用(main_dx11 worker帧循环) — 帧驱动检查点:
+// deadline到期(安静300ms)执行一次restore并清标志; 未到期/无任务零开销。
+void varRevivePollStep() {
+    int64_t dl = s_varReviveDeadlineMs.load(std::memory_order_acquire);
+    if (dl <= 0) return;
+    int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count();
+    if (now < dl) return;
+    s_varReviveDeadlineMs.store(0, std::memory_order_release);
+    if (g_particleUI)
+        g_particleUI->restoreFromPersisted();
+}
+} // namespace particles
+
 // ============================================================================
 // rpc 域: particle — 元信息注册/查询 + GPU 应用类操作(set_pixels/set_mesh/
 // emitters/ensure_slots/kill_type)
@@ -648,34 +670,34 @@ static void rpcOnOwnerAsync(std::function<void()> f) {
 // (paramTexIdx==0且variantCountN>0), 尾随去抖300ms(扩展批量注册N变体
 // 只合并重建一次)后restoreFromPersisted按自选数据重建多emitter结构
 // (与register_type即复活同机制, 同图同参数重发)。
-static std::atomic<int64_t> s_varReviveLastMs{0}; // 最后一次变体注册时刻
-static std::atomic<bool> s_varReviveFly{false};   // 去抖任务在飞(防重复排队)
-static void varRevivePollStep();
+// 实现演进(三版教训, 终版=帧驱动):
+//   v1重投自身回job队列: 队列无延时设施, 入队即执行=无间隔忙循环
+//     (实测4001次重投毫秒级冲满);
+//   v2 owner线程sleep分片: job内sleep阻塞worker — part1前置排水被卡
+//     300ms+restore过早(init链中段, 发射器建了又被淹)=emitters=0回归;
+//   v3(终版) deadline登记+owner帧循环每帧调varRevivePollStep检查点
+//     (main_dx11 worker帧循环): 零sleep零阻塞零忙循环, 注册线程只写
+//     atomic deadline(批量注册自然合并=去抖), 到期帧由帧循环执行restore。
+// (deadline变量与检查点函数定义在本文件前部文件级/particles块)
 
 static void queueVariantReviveRestore() {
-    s_varReviveLastMs.store(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-    if (s_varReviveFly.exchange(true))
-        return; // 已有去抖任务在飞: 仅推后deadline
-    rpcOnOwnerAsync(varRevivePollStep);
-}
-
-// owner线程执行: 距最后注册<300ms(仍在批量注册)→重投递自身回队列尾
-// (下一帧再查, owner不阻塞); 安静300ms后执行一次restore并放行标志。
-static void varRevivePollStep() {
-    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                     std::chrono::steady_clock::now().time_since_epoch())
-                     .count();
-    if (nowMs - s_varReviveLastMs.load() < 300) {
-        rpcOnOwnerAsync(varRevivePollStep);
+    if (!particles::particleRouteActive()) {
+        // legacy(诊断env)模式无worker帧循环检查点 — 直接投递(rpc路由
+        // 未激活=lua线程直跑): 无去抖, 批量注册期重复执行(restore幂等),
+        // 诊断模式时序简单优先
+        rpcOnOwnerAsync([] {
+            if (particles::g_particleUI)
+                particles::g_particleUI->restoreFromPersisted();
+        });
         return;
     }
-    s_varReviveFly.store(false);
-    if (particles::g_particleUI)
-        particles::g_particleUI->restoreFromPersisted();
+    s_varReviveDeadlineMs.store(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()
+        + 300);
+    // 到期检查由owner帧循环的varRevivePollStep()承载
 }
+
 
 // ---- #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值 → EmitterConfig
 // 字段名与面板端 ParticleUI::applyDefDefault 同名映射; 未知字段忽略。

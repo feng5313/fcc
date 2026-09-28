@@ -60,10 +60,12 @@ bool bioWpInside(vec3 ctr, vec3 domCn, vec3 domExt, float diskR){
 }
 
 // 网格最外层, 以及活动域墙内一圈, 都是边界格. 边界格算越界.
-// z rim=纯网格层边界(格0/63已在上方判定), 深水/浅水端格1..62全合法
-// (z域墙rim若按domExt.z×0.55会把两端30%格全标rim=航点内推回中部)。
+// z rim=格1/62(网格深度域墙1格让行, 与x/y域墙rim同语义 — z深度
+// 端不再无条件合法, 航点不贴深度极值格=钉顶/钉底防御#9333)。
 bool bioCellRim(ivec3 c, vec3 domCn, vec3 domExt, float diskR){
     if(c.x <= 0 || c.x >= 63 || c.y <= 0 || c.y >= 63 || c.z <= 0 || c.z >= 63)
+        return true;
+    if(c.z <= 1 || c.z >= 62)
         return true;
     vec3 gsz = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
     int ci = c.x + 64 * (c.y + 64 * c.z);
@@ -262,7 +264,13 @@ vec3 fleePathGoal(vec3 fromPos, vec3 dirAway, float wantD,
         if(sc > bestSc){ bestSc = sc; bestC = cP; got = true; }
     }
     if(!got) return fromPos + d * min(wantD, 60.0); // 全堵兜底(直向短步)
-    return vec3(bestC, fromPos.z);
+    // z按方向俯仰随水平程传播(无轴向偏好#2044), 钳z带
+    float hzG = max(length(d.xy), 0.25);
+    float gzPz = (uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM);
+    float zGoal = fromPos.z + (d.z / hzG)
+                * length(bestC - fromPos.xy);
+    zGoal = clamp(zGoal, uBioGridMin.z + gzPz, uBioGridMax.z - gzPz);
+    return vec3(bestC.x, bestC.y, zGoal);
 }
 
 // fromPos→航点连线穿岸检查(9内点采样, 任一点水值<0.5=阻断)
@@ -300,6 +308,12 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     vec3 up = (abs(d.z) < 0.85) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 side = normalize(cross(d, up));
     vec3 nd = normalize(d * cos(ang) + side * sin(ang));
+    float pitR = 0.0;
+    // 巡游3D重瞄俯仰: 与偏航角同律(±17°~60°随机) — z与xy同角度分布
+    // =3D统一决策无轴向偏好; 事件航点保持逃离方向纯净
+    if(!evtC)
+        pitR = (fract(salt * 7.31) < 0.5 ? -1.0 : 1.0)
+             * mix(0.30, 1.05, fract(salt * 3.11 + 0.37));
     float gszW = max((uBioGridMax.x - uBioGridMin.x) / float(BIO_DIM), 1e-3);
     vec3 nOut = vec3(0.0);
     bool hit = false;
@@ -327,57 +341,61 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                 nd = normalize(nd - nOut * (dot(nd, nOut) + 0.65));
         }
     }
-    // 航点距离=速度挡位×3~6秒（生物格折算） — 固定"2~10格"步数
-    // 使快鱼航段过短(频繁换点=边界方向抖动源); 慢鱼相对过长(到达迟滞)。
-    // 事件航点=最高速度挡位×固定2秒(spdOv/durOv覆盖)
-    // 航点距离=速度挡位×3~6秒(巡航速度下限 — 掉头减速期不缩短航段,
-    // 保证航段≥巡航速度×3s)
+    // 航点距离=速度×3~6s(巡航速度下限 — 掉头减速期不缩短航段);
+    // 步进格向量=方向×距离/各轴格宽(长方格各轴独立换算)
     float spdWp = (spdOv > 0.5) ? spdOv : max(cruiseSpd, max(length(dir), 1.0));
     float durWp = (durOv > 0.1) ? durOv : (3.0 + fract(salt * 5.7) * 3.0);
-    int steps = clamp(int(spdWp * durWp / gszW + 0.5), 1, 60);
-    ivec3 st = ivec3(int(round(nd.x * float(steps))),
-                     int(round(nd.y * float(steps))),
-                     int(round(nd.z * float(steps))));
-    if(st.x == 0 && st.y == 0 && st.z == 0){
-        if(abs(nd.x) >= abs(nd.y) && abs(nd.x) >= abs(nd.z))
-            st.x = (nd.x >= 0.0) ? steps : -steps;
-        else if(abs(nd.y) >= abs(nd.z))
-            st.y = (nd.y >= 0.0) ? steps : -steps;
-        else
-            st.z = (nd.z >= 0.0) ? steps : -steps;
+    float wantD = spdWp * durWp;
+    vec3 gszW3 = max((uBioGridMax - uBioGridMin) / float(BIO_DIM), vec3(1e-3));
+    // 巡游3D重瞄俯仰应用: 绕水平侧轴旋转nd(过航向的竖直面) — z位移与
+    // xy位移同权进航点方向; z边缘带(上58格/下5格)俯仰强制朝内(钉边:
+    // 朝外候选被拒+全败兜底随速度向贴边→钉死循环, 用户#9333顶底堆积)
+    if(!evtC){
+        float zcF = (fromPos.z - uBioGridMin.z) / max(gszW3.z, 1e-3);
+        if(zcF > 58.0) pitR = min(pitR, -0.25);
+        else if(zcF < 5.0) pitR = max(pitR, 0.25);
+        vec3 upP = (abs(nd.z) < 0.9) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        vec3 axP = normalize(cross(nd, upP));      // 水平侧轴(pitR>0=上爬)
+        nd = normalize(nd * cos(pitR) + cross(axP, nd) * sin(pitR));
     }
-    // 航点不得在正上/正下方30°锥内(逃离不经此函数): 竖直步长≤水平步长×√3.
-    // 事件航点跳过锥约束 — 朝鼠标/逃离方向的深度位移不被水平陪衬稀释;
-    // 常规巡游航点保留锥(生态: 巡游主水平, 深潜/上浮斜向)。
-    // (evtC已提前至偏转角处判定)
-    if(!evtC && st.z != 0){
-        float hxW = sqrt(float(st.x * st.x + st.y * st.y));
-        if(hxW < 0.75){
-            // 水平被取整抹零: 沿nd水平分量(无则随机)补一条水平步.
-            vec2 hW = nd.xy;
-            float hlW = length(hW);
-            if(hlW < 1e-4){
-                hW = vec2(cos(salt * 7.31), sin(salt * 7.31));
-                hlW = 1.0;
-            }
-            hW /= hlW;
-            if(abs(hW.x) >= abs(hW.y)) st.x = (hW.x >= 0.0) ? steps : -steps;
-            else                        st.y = (hW.y >= 0.0) ? steps : -steps;
-        }
-        hxW = sqrt(float(st.x * st.x + st.y * st.y));
-        float capW = 1.7320508 * hxW;
-        if(abs(float(st.z)) > capW)
-            st.z = (st.z > 0 ? 1 : -1) * max(int(capW), 1);
-    }
-    // 事件航点: 射线几何最远可达点(fleeRayGoal: 背离鼠标射线/威胁点,
-    // 保满距离, 遮挡摆向距离优先) → 转格; 一次事件一次决策由调用方承载。
-    // 常规航点: 缩距截断环(原始设计), 全败兜底同射线几何。
+    // (主步进st零填充+30°锥已删 — 扇区搜索自算stR, 近竖直防御由
+    //  终审60°锥承载)
+    // 事件航点: 寻路最远可达点 → 转格; 一次事件一次决策由调用方承载。
+    // 驱离距离下限=8格(寻路在窄河/遮挡截短时射线几何补足, 仍不足沿nd
+    // 外推至8格并钳网格域内)。
     ivec3 use = cc;
     if(evtC){
         float durE = (durOv > 0.1) ? durOv : 2.0;
         vec3 pB = fleePathGoal(fromPos, nd, max(spdOv, 1.0) * durE,
                                mousePx, inflR);
         vec3 gszB = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+        // 逃程下限=min(8格#9328, 决策距离wantD): 弱驱离(#2040)不被抬升
+        float minEvtD = min(8.0 * max(gszB.x, gszB.y), wantD);
+        if(length(pB - fromPos) < minEvtD){
+            vec3 pB2 = fleeRayGoal(fromPos, nd,
+                                   max(max(spdOv, 1.0) * durE, minEvtD),
+                                   domCn, domExt, diskR);
+            if(length(pB2 - fromPos) > length(pB - fromPos)) pB = pB2;
+            pB = clamp(pB, uBioGridMin + gszB, uBioGridMax - gszB);
+            // 外推点仍在刺激圈内(角落clamp钳回)→切向滑出(垂直于鱼→
+            // 鼠标连线, 域内clamp; 沿边离开角落再正常逃离)
+            if(length(pB.xy - mousePx) < inflR * 1.2){
+                vec2 toM = fromPos.xy - mousePx;
+                float tmL = length(toM);
+                vec2 dirT = (tmL > 1.0)
+                          ? vec2(-toM.y, toM.x) / tmL : vec2(1.0, 0.0);
+                if(dot(dirT, nd.xy) < 0.0) dirT = -dirT;
+                vec3 pT = clamp(vec3(fromPos.xy + dirT * minEvtD, pB.z),
+                                uBioGridMin + gszB, uBioGridMax - gszB);
+                if(length(pT.xy - mousePx) > length(pB.xy - mousePx))
+                    pB = pT;
+            }
+            if(length(pB - fromPos) < minEvtD
+               && length(pB.xy - mousePx) < inflR * 1.2){
+                pB = clamp(fromPos + nd * minEvtD,
+                           uBioGridMin + gszB, uBioGridMax - gszB);
+            }
+        }
         vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
         use = clamp(ivec3(round(relB)), ivec3(1), ivec3(62));
         // 塌缩回自身格守卫: 沿nd主轴推1格(防贴身目标=到达即重决策)
@@ -393,26 +411,30 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         }
     } else {
         // 方向扇区搜索: 主向候选不满足(界内/域内/非rim/深水/连线通)时
-        // 水平面内旋转±30°档位重试, 步数恒=steps — 航点距离恒=速度×3~6s
-        // (缩距截断产生近距航点=立即到达高频重决策=绕圈死循环)
+        // 对称旋转档位重试, 距离恒=速度×3~6s; 起始角=主向±30°随机
+        // (直游偏好+边缘鱼方向多样化, 防统一沿边环游); 候选实际距离
+        // <0.8×wantD跳过(长方格量化缩水防御)
         ivec3 useS = cc;
         bool okS = false;
+        float rotOff = (fract(salt * 13.7) - 0.5) * 1.0472;  // ±30°
         for(int kR = 0; kR < 19 && !okS; kR++){
-            float angR = (kR == 0) ? 0.0
-                      : ((kR % 2 == 1) ? 1.0 : -1.0)
-                        * float((kR + 1) / 2) * 0.3491;   // 20°步进, ±180°
+            float angR = rotOff
+                      + ((kR == 0) ? 0.0
+                         : ((kR % 2 == 1) ? 1.0 : -1.0)
+                           * float((kR + 1) / 2) * 0.3491);   // 20°对称展开
             float caR = cos(angR), saR = sin(angR);
             vec3 ndR = vec3(nd.x * caR - nd.y * saR,
                             nd.x * saR + nd.y * caR, nd.z);
-            ivec3 stR = ivec3(int(round(ndR.x * float(steps))),
-                              int(round(ndR.y * float(steps))),
-                              int(round(ndR.z * float(steps))));
+            ivec3 stR = ivec3(int(round(ndR.x * wantD / gszW3.x)),
+                              int(round(ndR.y * wantD / gszW3.y)),
+                              int(round(ndR.z * wantD / gszW3.z)));
             if(stR.x == 0 && stR.y == 0 && stR.z == 0) continue;
             ivec3 cand = cc + stR;
             if(cand.x < 1 || cand.x > 62 || cand.y < 1 || cand.y > 62
                || cand.z < 1 || cand.z > 62) continue;
             int ciC = cand.x + 64 * (cand.y + 64 * cand.z);
             vec3 ctrC = bioCellCenter(ciC);
+            if(length(ctrC - fromPos) < wantD * 0.8) continue;
             if(!bioWpInside(ctrC, domCn, domExt, diskR)) continue;
             if(bioCellRim(cand, domCn, domExt, diskR)) continue;
             if(uWaterMaskActive > 0.5 && waterAt3(ctrC.xy) < 0.85) continue;
@@ -421,12 +443,36 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         }
         use = useS;
         if(!okS){
-            // 兜底: 扇区全败(极窄水域)→射线几何; 射线点距<1s距离
-            // (严重缩水=高频重决策源)→返回-1, 调用方保持旧航点粘滞
-            float durB = (durOv > 0.1) ? durOv : (3.0 + fract(salt * 5.7) * 3.0);
-            vec3 pB = fleeRayGoal(fromPos, nd, spdWp * durB,
+            // 兜底: 扇区全败(极窄水域)→射线几何; 点距<0.75×wantD→
+            // 直航点(沿速度方向wantD, 3档±45°避岸, 域内clamp) — 直游
+            // 穿越窄角后自然恢复正常决策, 无死锁无近点
+            vec3 pB = fleeRayGoal(fromPos, nd, wantD,
                                   domCn, domExt, diskR);
-            if(length(pB - fromPos) < spdWp * 1.0) return -1;
+            if(length(pB - fromPos) < wantD * 0.75){
+                vec3 dirV = (length(dir) > 1.0) ? normalize(dir) : nd;
+                vec3 gszB0 = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+                pB = clamp(fromPos + dirV * wantD,
+                           uBioGridMin + gszB0, uBioGridMax - gszB0);
+                if(uWaterMaskActive > 0.5 && waterAt3(pB.xy) < 0.85){
+                    for(int kV = 1; kV <= 3; kV++){
+                        float aV = 0.7854 * float(kV);   // 45°
+                        vec3 dV = vec3(dirV.x * cos(aV) - dirV.y * sin(aV),
+                                       dirV.x * sin(aV) + dirV.y * cos(aV),
+                                       dirV.z);
+                        vec3 pV = clamp(fromPos + dV * wantD,
+                                        uBioGridMin + gszB0,
+                                        uBioGridMax - gszB0);
+                        if(waterAt3(pV.xy) >= 0.85){ pB = pV; break; }
+                        dV = vec3(dirV.x * cos(-aV) - dirV.y * sin(-aV),
+                                  dirV.x * sin(-aV) + dirV.y * cos(-aV),
+                                  dirV.z);
+                        pV = clamp(fromPos + dV * wantD,
+                                   uBioGridMin + gszB0,
+                                   uBioGridMax - gszB0);
+                        if(waterAt3(pV.xy) >= 0.85){ pB = pV; break; }
+                    }
+                }
+            }
             vec3 gszB = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
             vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
             use = clamp(ivec3(round(relB)), ivec3(1), ivec3(62));
@@ -446,27 +492,48 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             use.z += (inward.z >= 0.0) ? 1 : -1;
         use = ivec3(clamp(use.x, 1, 62), clamp(use.y, 1, 62), clamp(use.z, 1, 62));
     }
-    // 终审: 边界内推可能又步回竖直, 仍进30°锥则拉回自身z层(dz=0必在锥外).
-    // 事件航点跳过(同evtC — 无轴向压制).
+    // 终审: 近竖直航点(仰角>60°, dh²<dz²/3)拉回自身z层(dz=0必在锥外).
+    // 事件航点跳过(同evtC — 无轴向压制); 旧30°锥压制z位移=深度呆滞根源
     if(!evtC){
         int ciE = use.x + 64 * (use.y + 64 * use.z);
         vec3 ctrE = bioCellCenter(ciE);
         float dzE = ctrE.z - fromPos.z;
         vec2 dhE = ctrE.xy - fromPos.xy;
-        if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 3.0)
+        if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 0.34)
             use.z = clamp(cc.z, 1, 62);
     }
-    // 巡航航点距离终检(rim内推/z拉回缩水防御): <1s距离→-1(保持旧航点,
-    // 近点=立即到达高频重决策); 事件航点不受限(时长1~2s+极速)
+    // 巡航航点距离终检(rim内推/z拉回缩水防御): <0.75×wantD→直航点
+    // (同兜底语义, 无死锁); 事件航点不受限(8格下限独立保障)
     if(!evtC){
         int ciF = use.x + 64 * (use.y + 64 * use.z);
-        if(length(bioCellCenter(ciF) - fromPos) < spdWp * 1.0) return -1;
+        if(length(bioCellCenter(ciF) - fromPos) < wantD * 0.75){
+            vec3 dirV = (length(dir) > 1.0) ? normalize(dir) : nd;
+            vec3 gszF = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+            vec3 pF = clamp(fromPos + dirV * wantD,
+                            uBioGridMin + gszF, uBioGridMax - gszF);
+            vec3 relF = (pF - uBioGridMin) / gszF - 0.5;
+            use = clamp(ivec3(round(relF)), ivec3(1), ivec3(62));
+        }
+    }
+    // z边缘带深度位移下限(#9333顶底钉边根治): 边缘带常规航点z向内至少
+    // 8格, 上限24格随机(salt) — 固定8格推离落点聚集(zc≈13/53高周转带,
+    // 回流5格快于出带)=U型双臂; 随机落点摊薄。pitR边缘强制经wantD短距
+    // +格量化稀释仅1-2格/次不够。距离终检后=最终修正, 不被终审锥/距离
+    // 重建覆盖。与事件逃离下限(L366)同尺度起点。
+    if(!evtC){
+        float zcG = (fromPos.z - uBioGridMin.z) / max(gszW3.z, 1e-3);
+        int zcI = clamp(int(zcG + 0.5), 1, 62);
+        int push8 = 8 + int(fract(salt * 3.71) * 17.0);   // 8..24格
+        if(zcG < 5.0 && use.z - zcI < push8)
+            use.z = clamp(zcI + push8, 1, 62);
+        else if(zcG > 58.0 && zcI - use.z < push8)
+            use.z = clamp(zcI - push8, 1, 62);
     }
     return use.x + 64 * (use.y + 64 * use.z);
 }
 
-// 航点z与xy统一3D决策(bioStepWp的nd含z分量, 航点=3D方向×3~6s距离);
-// 深度分布由出生带(altF/zUseF)承载, 巡航保持自身深度层。
+// 航点z与xy统一3D决策: nd含z分量(俯仰与偏航同角度律), 航点=3D方向×
+// 3~6s距离; 深度全域自由穿越(z rim=格1/62让行), 无轴向偏好(#9331)。
 
 // === 头鱼航点同类避让 ===
 // 航点格上下左右前后6个轴向邻格(±x/±y/±z)是否有同种活鱼 — bioCells 直接
@@ -524,6 +591,10 @@ int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
     if(attractM >= -0.001) return cell;
     float imgW_M = uBoundsMax.x - uBoundsMin.x;
     float inflR_M = -attractM * imgW_M * 0.5 * 0.165 * uMouseRadiusScale.x;
+    // 驱离半径(#2040): |attract|线性映射1~20格(与检测端同源)
+    float gszM6 = max((uBioGridMax.x - uBioGridMin.x),
+                      (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+    inflR_M = mix(gszM6, 20.0 * gszM6, clamp(-attractM, 0.0, 1.0));
     vec3 ctr = bioCellCenter(cell);
     vec2 toM_M = vec2(uMouse.x - ctr.x,
                       uMouse.y - (ctr.y * vCeM - ctr.z * vSeM));

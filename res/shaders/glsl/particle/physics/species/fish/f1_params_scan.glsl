@@ -646,6 +646,13 @@
         if(isSchool && tierSp < 5.0)
             paceSp = schoolPace;
         float schoolFloor = schoolPace * 0.30;
+        // 统一逃离执行态(#9337): 活信号(驱离/点击/威胁)或事件航点粘滞
+        // 航段(extra3.x<-262144.5) — 下游速度钳/模锁/航点时长统一消费
+        bool escRun6 = (fishSteerW > 0.001 && fishSteerOrbit < 1.5)
+                       || bioThreatD < 1e8 || p.extra3.x < -262144.5;
+        // 统一逃离速度(#9336): ≥2×巡航(cruiseBaseF=强化前), 粘滞航段
+        // 同样保持(航点按此速放置, 巡航速走完=慢蹭)
+        float escSpdF = max(maxSpdF, max(paceSp, cruiseBaseF * 2.0));
         float diskWp = 0.0;
         if(fishModeF == 4){
             int emWp = int(p.extra.y);

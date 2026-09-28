@@ -143,8 +143,9 @@
                 float vlBF = length(vel);
                 // 夺食全过程脱离群游 — attOn走单鱼arrive-seek(夺食四阶段
                 // 速度节奏: 冲刺/前冲/绕行0.45×慢速游/掉头减速)
-                // 逃离(evtW)保持群游seek(头鱼带群, 成员跟随)
-                if(isSchool && !attOn){
+                // 逃离统一流程(#9337): escRun6走单鱼arrive-seek(目标=
+                // 各自事件航点, 速度=escSpdF), 成员锚速档会压成慢蹭
+                if(isSchool && !attOn && !escRun6){
                     // 群游成员出水→期望速度=全速直指场最近深水点(z=0) —
                     // "锚速+1.6×槽位恢复"=比例控制器, 近距槽位/慢锚期
                     // velDes仅6~22px/s=水外磨蹭; 水域约束优先
@@ -204,14 +205,16 @@
                     // 入水后恢复正常arrive语义。
                     float arriveF = outWF21 ? 1.0
                                        : smoothstep(0.0, arrRF, distF);
-                    float paceF = (fishSteerW > 0.001)
+                    // 逃逸全程(活信号+粘滞航段)期望速度=escSpdF(#9336/#9337)
+                    float paceF = (fishSteerW > 0.001 || escRun6)
                                 ? (0.35 + 0.65 * arriveF) : 1.0;
                     // 状态机③绕行相=慢速游(extra3.y>2.5, 期望速度钳
                     // 0.45× — 减速转弯绕鼠标慢速游2~3秒)
                     if(fishSteerW > 0.001 && p.extra3.y > 2.5)
                         paceF = min(paceF, 0.45);
-                    vec3 velDesiredF = seekDirF * ((fishSteerW > 0.001)
-                                      ? maxSpdF * paceF : paceSp);
+                    vec3 velDesiredF = seekDirF * ((fishSteerW > 0.001
+                                                     || escRun6)
+                                      ? escSpdF * paceF : paceSp);
                     float vdLenBF = length(velDesiredF);
                     if(vlBF > 1.0 && vdLenBF > 1.0){
                         cosSeekF = dot(velDesiredF, vel) / (vlBF * vdLenBF);
@@ -226,11 +229,16 @@
                             // 驱离(fishSteerOrbit<1.5)=逃命掉头不减速
                             // (loKF=1.0全额期望速度; 600px远点大半径无小半径
                             // 绕圈风险) — 驱离同款减速=逃离0.3s达速不达标
-                            float loKF = (fishSteerW > 0.001)
-                                       ? (fishSteerOrbit > 1.5
-                                          ? mix(0.30, 0.45, fishSteerOrbit - 2.0)
-                                          : 1.0)
-                                       : 0.30;
+                            float loKF = 0.30;
+                            if(fishSteerW > 0.001){
+                                loKF = (fishSteerOrbit > 1.5)
+                                     ? mix(0.30, 0.45, fishSteerOrbit - 2.0)
+                                     : 1.0;
+                            } else if(bioThreatD < 1e8){
+                                loKF = 1.0;          // 威胁逃命掉头不减速
+                            } else if(escRun6){
+                                loKF = 0.45;         // 粘滞航段重定向(新航点在侧后)
+                            }
                             velDesiredF *= loKF + (1.0 - loKF)
                                          * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
                         }
@@ -333,7 +341,8 @@
                         accel += normalize(anchorVelF) * schoolPace * 2.0;
                 } else {
                     float sNowF = length(vel);
-                    if(sNowF < schoolFloor && bioThreatD >= 1e8){
+                    if(sNowF < schoolFloor && bioThreatD >= 1e8
+                       && !escRun6){
                         // 追赶方向=头鱼航点(群去向汇合点,
                         // 不追头鱼当前位置移动靶); evtW/schoolHeadWp
                         // 无效时回退头鱼当前位置
@@ -353,8 +362,9 @@
                 }
             }
 
-            // idle悬停阻尼(渐停, 方向保持)
-            if(fishSteerW <= 0.001 && !isSchool && paceSp < 1.0 && !fishStatic)
+            // idle悬停阻尼(渐停, 方向保持) — 逃逸期豁免(事件航点seek驱动)
+            if(fishSteerW <= 0.001 && !isSchool && paceSp < 1.0 && !fishStatic
+               && !escRun6)
                 accel -= vel * 8.0;
 
             // === 游动力二次积分 (飞鸟/昆虫同构) ===
@@ -461,7 +471,8 @@
                 // mode3鼠标boost系数1.0=飞鸟同款×2 — boost是0.5s瞬发冲量
                 // 非渐涨源(速度渐涨由cap钳另行根治)
                 float scatterBoostF = clamp(uMouse.w * 2.0, 0.0, 1.0);
-                float maxSpdEffF = max(maxSpdF * (1.0 + scatterBoostF), paceSp);
+                float maxSpdEffF = max(maxSpdF * (1.0 + scatterBoostF),
+                                       max(paceSp, escRun6 ? escSpdF : 0.0));
                 float spd3F = length(vel);
                 // 交互期上限钳下行软化 — 吸引穿掠→回转段切换
                 // 速度目标骤降, 硬钳一帧急刹=瞬移观感; 10/s指数逼近自然减速
@@ -499,10 +510,9 @@
                     if(spdVF < vminF && spdVF > 0.01)
                         vel *= min(vminF / spdVF, 1.25);
                 }
-                // 非鼠标: 速度停在当前档. 分离不能再往上抬.
-                // 捕食威胁期(bioThreatD<1e8)豁免下行钳 — 威胁逃离
-                // 全速(模带地板maxSpdF承载), 钳paceSp会把威胁逃离压回巡航速
-                if(fishSteerW <= 0.001 && bioThreatD >= 1e8 && !isSchool){
+                // 非鼠标: 速度停在当前档; 逃离期(威胁+escRun6粘滞航段)豁免
+                if(fishSteerW <= 0.001 && bioThreatD >= 1e8 && !isSchool
+                   && !escRun6){
                     if(paceSp < 1.0){
                         // idle残余模钳(渐停阻尼在积分前; 方向保留)
                         float sCr = length(vel);
@@ -513,18 +523,14 @@
                         if(sCr > paceSp) vel *= paceSp / sCr;
                     }
                 }
-                if(isSchool && fishSteerW <= 0.001 && bioThreatD >= 1e8){
+                if(isSchool && fishSteerW <= 0.001 && bioThreatD >= 1e8
+                   && !escRun6){
                     float sCr = length(vel);
                     if(sCr > max(paceSp, 1.0)) vel *= paceSp / sCr;
                 }
-                // 头鱼先锁巡游速度, 后面朝向跟这个速度走.
-                // 逃离期(鼠标驱离/捕食威胁)豁免模锁 — 模锁双向钳到
-                // schoolPace≈0.9maxSpdF, 头鱼被恒压回巡航速=逃离
-                // 0.3s达速不达标; 逃离期头鱼速度由行为力承载(E1驱离velDes
-                // 全额+seek刚度, dt守卫钳0.85仍一步85%)
-                // schoolPace已统一(去wobSp)=头鱼恒群速
+                // 头鱼锁巡游速度; 逃离期(信号+粘滞航段)豁免(压回巡航=逃离变慢)
                 if(schoolAmHead && life > 0.7 && schoolPace > 1.0
-                   && fishSteerW <= 0.001 && bioThreatD >= 1e8){
+                   && fishSteerW <= 0.001 && bioThreatD >= 1e8 && !escRun6){
                     float sHd = length(vel);
                     if(sHd > 1.0)
                         vel *= schoolPace / sHd;

@@ -39,6 +39,11 @@ void particleRunOnOwner(std::function<void()> f);   // owner直跑/否则投递
 bool ownerFirstFrameDone();
 void setOwnerFirstFrameDone();
 
+// #2012变体补复活帧驱动检查点 — register_variant批量注册去抖(300ms
+// 安静)后restoreFromPersisted重建; 由owner帧循环(main_dx11 worker)
+// 每帧调用: 零sleep零阻塞(旧sleep/requeue方案教训见registry.cpp注释)。
+void varRevivePollStep();
+
 
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {

@@ -3397,6 +3397,8 @@ int main(int argc, char **argv) {
               dbgPrint("[Z6c t=%6.0fms] 首帧渲染完成(render JIT付讫) → 鱼可见\n",
                        zms());
           }
+          // #2012变体补复活帧驱动检查点(deadline到期restore, 零开销轮询)
+          particles::varRevivePollStep();
           // ===== part2: 首帧渲染后或400ms无帧兜底 → phys JIT付账+就绪 =====
           if (!part2Done && (frameN >= 1 || platformGetTime() - tLoop0 > 0.4)) {
             part2Done = true;
