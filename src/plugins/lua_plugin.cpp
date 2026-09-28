@@ -2695,7 +2695,17 @@ static void loadAutoScripts() {
         if (fs::exists(scriptsDir)) {
             for (auto& entry : fs::directory_iterator(scriptsDir)) {
                 if (entry.path().extension() == ".lua") {
-                    scriptsToLoad.push_back({pathToUtf8(entry.path()), pathToUtf8(entry.path().filename())});
+                    // 内置脚本开关(#2059 扩展页列表勾选; scripts.txt 调试
+                    // 覆盖机制正交不受此控): 键=extension_enabled:<文件名>
+                    std::string fname = pathToUtf8(entry.path().filename());
+                    if (g_host && g_host->config_get_bool &&
+                        !g_host->config_get_bool(
+                            ("extension_enabled:" + fname).c_str())) {
+                        luaLog("[Lua] 内置脚本 %s 已禁用, 跳过",
+                               fname.c_str());
+                        continue;
+                    }
+                    scriptsToLoad.push_back({pathToUtf8(entry.path()), fname});
                 }
             }
         }
@@ -2845,6 +2855,13 @@ static void loadAutoScripts() {
             parseList(buf, ents);
             for (auto& e : ents) {
                 if (e.second || alreadyHas(e.first)) continue;
+                // 内置脚本开关(与磁盘 lua/ 扫描同键; #2059 扩展页列表)
+                if (g_host->config_get_bool &&
+                    !g_host->config_get_bool(
+                        ("extension_enabled:" + e.first).c_str())) {
+                    luaLog("[Lua] 内置脚本 %s 已禁用, 跳过", e.first.c_str());
+                    continue;
+                }
                 scriptsToLoad.push_back({"lua/" + e.first, e.first});
             }
         }
@@ -2877,14 +2894,16 @@ static void loadAutoScripts() {
 
     // 发布已加载扩展包清单到 Env "lua.extensions"(JSON数组字符串):
     // 设置扩展页"运行中"状态、诊断与三方API(插件env_get_json/Lua fcc.env_get/
-    // debug-server GET /env)同源查询 — 标签含'/'即扩展包("pkg/file.lua",
-    // 内置lua/与scripts.txt均为纯文件名)。仅v30+宿主; 老宿主静默跳过。
+    // debug-server GET /env)同源查询 — 标签含'/'即扩展包("pkg/file.lua"),
+    // 纯文件名=内置 lua/ 脚本(#2059 扩展页内置扩展列表同源)。仅v30+宿主。
     if (g_host && g_host->version >= 30 && g_host->env_set_json) {
         std::set<std::string> pkgs;
         for (auto& s : scriptsToLoad) {
             size_t p = s.second.find('/');
             if (p != std::string::npos && p > 0)
                 pkgs.insert(s.second.substr(0, p));
+            else if (!s.second.empty())
+                pkgs.insert(s.second);  // 纯文件名=内置lua脚本
         }
         std::string jsonArr = "[";
         bool first = true;

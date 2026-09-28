@@ -4534,6 +4534,18 @@ void renderSettingsWindow() {
                 extRoot / fcc::utf8ToPath(e.name), ec);
             pkgs.push_back({e.name, !onDisk, false, ""});
           }
+          // 内置 lua/ 脚本(fpk vfs 磁盘+包内合并) — 算内置扩展顶置显示
+          // (#2059: lua目录文件列入扩展列表); 开关/状态与扩展包同语义
+          {
+            std::vector<fpk::DirEnt> luaEnts;
+            fpk::vfsListDir("lua", luaEnts);
+            for (auto& e : luaEnts) {
+              if (e.isDir || e.name.size() < 5 ||
+                  _stricmp(e.name.c_str() + e.name.size() - 4, ".lua") != 0)
+                continue;
+              pkgs.push_back({e.name, true, false, ""});  // builtin=顶置
+            }
+          }
           // 本地扩展目录(#9320): 包名=目录 basename; 与已有同名则跳过
           // (磁盘包优先呈现; 加载端 lua 扫描同样磁盘优先去重)
           std::set<std::string> have;
