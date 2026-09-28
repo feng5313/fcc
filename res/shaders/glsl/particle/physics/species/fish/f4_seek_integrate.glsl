@@ -99,7 +99,10 @@
             // 逃离期豁免 — 轴向clamp把边界鱼目标钉到角落(连续点击驱离=
             // 全群四角排队抖动); 逃离目标=事件航点(bioStepWp界内截断+
             // 边缘内推已保证界内)。
-            if(fishModeF != 3 && !schoolShow && !fleeAll6){
+            // 越域目标回返(无航点兜底): 有存储航点的鱼由航点带回
+            // (覆写=身后最近点→擦边掉头乒乓, 同f2出格回返修复)
+            if(fishModeF != 3 && !schoolShow && !fleeAll6
+               && p.extra3.x >= -1.5){
                 float zCnG = (uBioGridMin.z + uBioGridMax.z) * 0.5;
                 float halfZG = max((uBioGridMax.z - uBioGridMin.z) * 0.5, 1.0);
                 if(diskWp > 0.5){
@@ -199,11 +202,7 @@
                     // 出水鱼arrive减速豁免 — 近距目标0.35×减速=
                     // 岸边低速徘徊; 出水期期望速度恒满档(maxSpdF≥120pxS),
                     // 入水后恢复正常arrive语义。
-                    // nearTgtF(钳制妥协点/延伸后仍贴身<240pxS)
-                    // 同豁免 — 妥协点不是目的地(到达后走廊换新目标), arrive
-                    // 减速盘旋=低速不动/贴边徘徊/驱离卡住三症状;
-                    // 豁免后恒速巡游/逃离, 快速摆尾由turnSeekF跟随。
-                    float arriveF = (outWF21 || nearTgtF) ? 1.0
+                    float arriveF = outWF21 ? 1.0
                                        : smoothstep(0.0, arrRF, distF);
                     float paceF = (fishSteerW > 0.001)
                                 ? (0.35 + 0.65 * arriveF) : 1.0;
@@ -262,8 +261,8 @@
 
             // 不做单鱼微扰fbm3每帧噪声力(方向变化必须行为/目标驱动,
             // 禁止每帧噪声) — 噪声力持续注入accel会致巡航鱼方向持续摆动。
-            // 游动有机感由航点系统承载(bioStepWp随机偏转±20~72°+2~10格
-            // 步进+wpZhabit带重抽+3~6s窗口), 群游本就零扰动力。
+            // 游动有机感由航点系统承载(bioStepWp随机偏转±20~72°,
+            // 航段=巡航速度×3~6s), 群游本就零扰动力。
 
             // 水面mask不做软推转向(转向原因只能是航点变化) — 边界/水域
             // 规避由航点决策承载(bioStepWp避边2格/出水域落选/越界

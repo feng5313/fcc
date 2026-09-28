@@ -1,5 +1,5 @@
 // ============================================================================
-// [cs_physics·species/fish/f0_wp_lib.glsl] 水域采样waterAt3 + 生物格航点库(bioStepWp/wpZhabit/wpAvoid*/attractWpCell) — 鱼域专用
+// [cs_physics·species/fish/f0_wp_lib.glsl] 水域采样waterAt3 + 生物格航点库(bioStepWp/wpAvoid*/attractWpCell) — 鱼域专用
 // 管线位置: 翻译单元声明区
 // ============================================================================
 
@@ -114,7 +114,7 @@ vec3 fleeRayGoal(vec3 fromPos, vec3 dirAway, float wantD,
     vec3 loB = uBioGridMin + gszC * 1.5;
     vec3 hiB = uBioGridMax - gszC * 1.5;
     float minD = wantD * 0.5;
-    float bestTF = -1.0, bestTB = -1.0;
+    float bestTF = -1.0, bestTB = -1.0, bestFwdF = -2.0;
     vec3 bestPF = fromPos, bestPB = fromPos;
     for(int kR = 0; kR < 7; ++kR){
         float aR = (kR == 0) ? 0.0
@@ -158,7 +158,13 @@ vec3 fleeRayGoal(vec3 fromPos, vec3 dirAway, float wantD,
         // 它=航点掉头=边界环带振荡(实测dmed冻结785px抖动根源)
         float fwdR = nR.x * d.x + nR.y * d.y;
         if(fwdR >= -0.001){
-            if(tEx > bestTF){ bestTF = tEx; bestPF = pB; }
+            // 平手带(±10px)内按与背离向对齐度(fwdR)择优 — 纯几何基准
+            // (d随鱼移动慢变=跨帧稳定), 禁用速度参考(振荡反馈=放大抖动)
+            if(tEx > bestTF + 10.0){
+                bestTF = tEx; bestPF = pB; bestFwdF = fwdR;
+            } else if(tEx > bestTF - 10.0 && fwdR > bestFwdF){
+                bestTF = max(bestTF, tEx); bestPF = pB; bestFwdF = fwdR;
+            }
         } else {
             if(tEx > bestTB){ bestTB = tEx; bestPB = pB; }
         }
@@ -175,14 +181,114 @@ vec3 fleeGoalShape(vec3 fromPos, vec3 dirAway, float dist,
                        domCn, domExt, 0.0);
 }
 
+// === 逃生寻路(粗格波前扩张, GPU侧生物网格寻路 #9303) ===
+// 逃离距离/速度优先于方向: 从鱼位置在16×16粗格(4×生物格步长)上按
+// 水面mask做波前最短路扩张(8邻, 对角×1.414, 陆地/图外不可通行) —
+// 路径深度=真实可游距离(自动绕开陆地/半岛/海湾), 角落第一次决策即
+// 得足够远的逃生航点。评分: 路径深度为主(饱和到wantD后同分), 背离向
+// 对齐加成封顶<1步(距离恒优先), 刺激圈(鼠标影响圈1.2R内)重罚2~8步
+// (不穿刺激区, 绝境兜底可穿)。预算: 256格×≤32轮×8邻+每格1次mask
+// 采样, 仅事件决策帧执行(一次事件一次决策, 调用方存储粘滞), GPU可忽略。
+vec3 fleePathGoal(vec3 fromPos, vec3 dirAway, float wantD,
+                  vec2 mousePx, float inflR){
+    vec3 d = (length(dirAway) > 1e-3) ? normalize(dirAway)
+                                      : vec3(1.0, 0.0, 0.0);
+    vec3 gszP = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+    float stepL = max(gszP.x, gszP.y) * 4.0;
+    const int PN = 16;
+    // -1=不可通行(陆/图外), 1e9=可通行未达, ≥0=已达路径深度
+    float pd[PN * PN];
+    vec2 orgP = fromPos.xy - vec2(float(PN / 2) - 0.5) * stepL;
+    bool maskOn = (uWaterMaskActive > 0.5);
+    for(int j = 0; j < PN; ++j)
+    for(int i = 0; i < PN; ++i){
+        float st = 1e9;
+        vec2 cP = orgP + vec2(float(i), float(j)) * stepL;
+        if(cP.x < uBioGridMin.x + gszP.x * 1.5
+        || cP.x > uBioGridMax.x - gszP.x * 1.5
+        || cP.y < uBioGridMin.y + gszP.y * 1.5
+        || cP.y > uBioGridMax.y - gszP.y * 1.5
+        || (maskOn && waterAt3(cP) < 0.5))
+            st = -1.0;
+        pd[j * PN + i] = st;
+    }
+    // 起点粗格=鱼自身(豁免mask采样: 鱼在水内但粗格中心可能落岸blur带)
+    vec2 fi = clamp((fromPos.xy - orgP) / stepL, vec2(0.0),
+                    vec2(float(PN - 1)));
+    pd[int(fi.y) * PN + int(fi.x)] = 0.0;
+    // 波前松弛(不动点迭代至收敛, 上限32轮)
+    for(int it = 0; it < 32; ++it){
+        bool chg = false;
+        for(int j = 0; j < PN; ++j)
+        for(int i = 0; i < PN; ++i){
+            float m = pd[j * PN + i];
+            if(m < -0.5) continue;                  // 不可通行
+            float best = m;
+            for(int q = 0; q < 9; ++q){
+                int ni = q % 3 - 1, nj = q / 3 - 1;
+                if((ni | nj) == 0) continue;
+                int qi = i + ni, qj = j + nj;
+                if((qi | qj) < 0 || qi >= PN || qj >= PN) continue;
+                float pq = pd[qj * PN + qi];
+                if(pq < -0.5 || pq > 1e8) continue; // 不可行/未达
+                float cand = pq + ((ni * ni + nj * nj) > 1 ? 1.414 : 1.0);
+                if(cand < best - 1e-3){ best = cand; chg = true; }
+            }
+            pd[j * PN + i] = best;
+        }
+        if(!chg) break;
+    }
+    // 评分选格: 深度为主(饱和wantD后同分→对齐择优), 对齐加成封顶0.6步
+    // (<1步=距离恒优先), 刺激圈重罚; 遍历序固定+严格大于=平手首遇稳定
+    float depthCap = max(wantD / stepL, 2.0);
+    float bestSc = -1e9;
+    vec2 bestC = fromPos.xy;
+    bool got = false;
+    for(int j = 0; j < PN; ++j)
+    for(int i = 0; i < PN; ++i){
+        float dep = pd[j * PN + i];
+        if(dep < 0.5 || dep > 1e8) continue;        // 不可行/未达/起点
+        vec2 cP = orgP + vec2(float(i), float(j)) * stepL;
+        vec2 rel = cP - fromPos.xy;
+        float rl = length(rel);
+        if(rl < stepL * 0.75) continue;             // 贴身格非航点
+        float depC = min(dep, depthCap);
+        float aln = dot(rel / max(rl, 1.0), d.xy);
+        float sc = depC + 0.20 * (aln * 0.5 + 0.5) * min(dep, 3.0);
+        vec2 toM = cP - mousePx;
+        float dM = length(toM);
+        if(dM < inflR * 1.2)
+            sc -= 2.0 + 6.0 * (1.0 - dM / max(inflR * 1.2, 1.0));
+        if(sc > bestSc){ bestSc = sc; bestC = cP; got = true; }
+    }
+    if(!got) return fromPos + d * min(wantD, 60.0); // 全堵兜底(直向短步)
+    return vec3(bestC, fromPos.z);
+}
+
+// fromPos→航点连线穿岸检查(9内点采样, 任一点水值<0.5=阻断)
+bool wpPathBlocked(vec3 fromP, vec3 toP){
+    if(uWaterMaskActive <= 0.5) return false;
+    for(int kPB = 1; kPB <= 9; kPB++){
+        vec2 qPB = mix(fromP.xy, toP.xy, float(kPB) * 0.1);
+        if(waterAt3(qPB) < 0.5) return true;
+    }
+    return false;
+}
+
 
 // 转向后沿"速度挡位×3~6秒"的生物格前进(越界/出水/出圆盘→截断至界内).
 // 人已经贴在边界上时, 新方向改向域内.
 // spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
 // ×固定2秒); 否则常规(当前速度×3~6秒)。
+// 转向后沿"生物格前进"(事件航点=fleePathGoal粗格寻路; 常规=越界/出水/
+// 出圆盘→截断至界内, 全败兜底射线几何)。
+// spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
+// ×固定2秒); 否则常规(当前速度×3~6秒)。mousePx/inflR=刺激圈几何
+// (事件寻路的鼠标惩罚消费)。
 int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
               vec3 domCn, vec3 domExt, float diskR,
-              float spdOv, float durOv){
+              float spdOv, float durOv, vec2 mousePx, float inflR,
+              float cruiseSpd){
     vec3 d = dir;
     if(length(d) < 0.2)
         d = vec3(cos(salt), sin(salt * 1.3), 0.0);
@@ -224,7 +330,9 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     // 航点距离=速度挡位×3~6秒（生物格折算） — 固定"2~10格"步数
     // 使快鱼航段过短(频繁换点=边界方向抖动源); 慢鱼相对过长(到达迟滞)。
     // 事件航点=最高速度挡位×固定2秒(spdOv/durOv覆盖)
-    float spdWp = (spdOv > 0.5) ? spdOv : max(length(dir), 1.0);
+    // 航点距离=速度挡位×3~6秒(巡航速度下限 — 掉头减速期不缩短航段,
+    // 保证航段≥巡航速度×3s)
+    float spdWp = (spdOv > 0.5) ? spdOv : max(cruiseSpd, max(length(dir), 1.0));
     float durWp = (durOv > 0.1) ? durOv : (3.0 + fract(salt * 5.7) * 3.0);
     int steps = clamp(int(spdWp * durWp / gszW + 0.5), 1, 60);
     ivec3 st = ivec3(int(round(nd.x * float(steps))),
@@ -267,8 +375,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     ivec3 use = cc;
     if(evtC){
         float durE = (durOv > 0.1) ? durOv : 2.0;
-        vec3 pB = fleeRayGoal(fromPos, nd, max(spdOv, 1.0) * durE,
-                              domCn, domExt, diskR);
+        vec3 pB = fleePathGoal(fromPos, nd, max(spdOv, 1.0) * durE,
+                               mousePx, inflR);
         vec3 gszB = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
         vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
         use = clamp(ivec3(round(relB)), ivec3(1), ivec3(62));
@@ -314,7 +422,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                 }
                 if(bioWpInside(ctrC, domCn, domExt, diskR)
                    && !bioCellRim(cand, domCn, domExt, diskR)
-                   && !(uWaterMaskActive > 0.5 && waterAt3(ctrC.xy) < 0.5)){
+                   && !(uWaterMaskActive > 0.5 && waterAt3(ctrC.xy) < 0.85)
+                   && !wpPathBlocked(fromPos, ctrC)){
                     use = cand;
                     break;
                 }
@@ -362,22 +471,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     return use.x + 64 * (use.y + 64 * use.z);
 }
 
-// 航点z层抽取 — 物种垂直习性在网格z层上的承载。
-// 深水/浅水区完全由生物网格决定, 与游动域(boundsExtF
-// 0.4×缩放)/视角无关 — z抽取域=生物网格z全域[gMin.z,gMax.z]均匀+altF
-// 习性偏置(±25%全域, clamp域内): 习性只构成分布倾向, 不构成子带限制。
-// 目标层抽取=目标选择(x/y同为随机抽取), 非力/速度/位置钳制; x/y仍由
-// bioStepWp沿动量方向步进。全鱼统一调用。
-int wpZhabit(int cell, float altW, vec3 gMin, vec3 gMax, float salt){
-    float rZ = fract(sin(salt * 43.17 + 11.5) * 43758.5453);
-    float zQ = clamp(rZ + altW * 0.25, 0.0, 1.0);
-    float zTgt = mix(gMin.z, gMax.z, zQ);
-    float gzW = max((gMax.z - gMin.z) / 64.0, 1e-3);
-    int zc = clamp(int(floor((zTgt - gMin.z) / gzW)), 1, 62);
-    ivec3 pc = ivec3(cell & 63, (cell >> 6) & 63, (cell >> 12) & 63);
-    if(pc.z != zc) return pc.x + 64 * (pc.y + 64 * zc);
-    return cell;
-}
+// 航点z与xy统一3D决策(bioStepWp的nd含z分量, 航点=3D方向×3~6s距离);
+// 深度分布由出生带(altF/zUseF)承载, 巡航保持自身深度层。
 
 // === 头鱼航点同类避让 ===
 // 航点格上下左右前后6个轴向邻格(±x/±y/±z)是否有同种活鱼 — bioCells 直接
@@ -404,11 +499,11 @@ bool wpHasSameSpecies(int cell, uint species, uint selfPid){
 // 航点6邻格有同类 → 向前延伸寻找新航点 — 决策起点(cc)沿
 // 行进向(dir)每次前移2格重新bioStepWp(航点更前更远, salt递变重抽偏转角),
 // 最多4次仍拥挤则接受(防把头鱼推越界/死循环)。事件航点保持事件参数
-// (spdOv/durOv); 常规航点经wpZhabit z层抽取。夺食状态机不经此(航点=鼠标锚定)。
+// (spdOv/durOv)。夺食状态机不经此(航点=鼠标锚定)。
 int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
                        float spdOv, float durOv, uint species, uint selfPid,
                        vec3 fromPos, vec3 domCn, vec3 domExt, float diskR,
-                       float altW){
+                       vec2 mousePx, float inflR, float cruiseSpd){
     int cell = cellIn;
     ivec3 cc = ccIn;
     float salt = saltIn;
@@ -418,9 +513,8 @@ int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
         cc += ivec3(round(dA * 2.0));                 // 向前延伸2格
         cc = clamp(cc, ivec3(1), ivec3(62));
         salt += 0.618034;                             // 盐递变 → 偏转重抽
-        cell = bioStepWp(cc, dir, salt, fromPos, domCn, domExt, diskR, spdOv, durOv);
-        if(spdOv < 0.5)
-            cell = wpZhabit(cell, altW, uBioGridMin, uBioGridMax, salt);
+        cell = bioStepWp(cc, dir, salt, fromPos, domCn, domExt, diskR, spdOv, durOv,
+                         mousePx, inflR, cruiseSpd);
     }
     return cell;
 }

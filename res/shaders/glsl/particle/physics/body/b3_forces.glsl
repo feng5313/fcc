@@ -447,6 +447,14 @@
             float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
             vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
             if(type == 6u){
+                // 点击在图片范围外→不触发逃离事件(#9303): uMouse/世界
+                // 坐标在活动域矩形(uBounds≈图片幅面)外=非图片内点击,
+                // 鱼不响应(图外UI点击/窗口边缘误触不算刺激)。
+                bool mInImg6 = (uMouse.x >= uBoundsMin.x
+                                && uMouse.x <= uBoundsMax.x
+                                && uMouse.y >= uBoundsMin.y
+                                && uMouse.y <= uBoundsMax.y);
+                if(mInImg6){
                 // 点击散开同转语义 — 记录各自背离方向(群体径向
                 // 炸开), 由鱼块旋转行进向。
                 // 禁冲量直推(硬改速度+冲出水面mask);
@@ -459,14 +467,12 @@
                 float impS6 = smoothstep(0.10, 0.45, 0.9 * falloff2);
                 fishSteerW = max(fishSteerW, impS6);
                 fishSteerOrbit = 0.0;
-                // 点击逃离→吸引不应期(extra2.x, 与威胁逃离f4同槽同门):
-                // 抑制门(f1块首)清attract信号 — 否则点击间隙attract抢回
-                // 模式(四阶段冲回鼠标+锚点拉拽)=连点环带抖动根源;
-                // 逃离持续由航点粘滞承载(信号消失后仍seek逃离航点),
-                // 停手后不应期(3s)结束自然回游。写阈值与逃离冲量同源
-                // (有感才写); max写入不缩短威胁逃离10s冷却。
-                if(impS6 > 0.0)
-                    p.extra2.x = max(p.extra2.x, time + 3.0);
+                // 点击逃离不写extra2.x(时间窗概念已废弃, #9303指示):
+                // 逃离语义由事件航点区段编码承载(extra3.x<-262144.5,
+                // f2各决策点写入) — 信号消失后航点粘滞, 到达才恢复
+                // 夺食/锚点拉拽(自然回游)。威胁逃离10s冷却(f4写
+                // extra2.x)保持不变。
+                }
             } else {
                 accel.xy -= dir2 * scatter * 24000.0 * falloff2;
                 float zScatter = fract(seed * 0.731) * 2.0 - 1.0;

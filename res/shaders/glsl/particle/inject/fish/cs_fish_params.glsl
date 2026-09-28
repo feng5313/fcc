@@ -47,12 +47,12 @@ if(aliasP){
     seekFF  = b0.y;
     turnMaxF = b0.z;
     legPerF = b0.w + fract(seed*0.371) * b0.w * 0.5;
-    altF    = b1.x;   // 物种垂直习性带: 负=下层/正=上层(引擎wpZhabit z层)
+    altF    = b1.x;   // 物种垂直习性带: 负=下层/正=上层(出生z带偏置)
     zUseF   = b1.y;
     bankGF  = b1.z;
     // ★#2011(风主): flock种直接透传物种表开关(b1.w=tankBeh row1.w)→flockF=1
     // — 走引擎鱼群默认群游(isSchool: 头鱼领航+成员跟随+编队槽位+恒速编队,
-    // 头鱼航点wpZhabit按altF/zUseF习性带定层); 旧#8774五改+#1929的boids
+    // 出生z带按altF/zUseF习性偏置); 旧#8774五改+#1929的boids
     // 路径(fishFlockF邻域力)已废除, 群游形态与内置鱼群完全同源.
     flockF  = (b1.w > 0.5) ? 1.0 : 0.0;
     // 胆怯/逃离/急转/吸引游离在鱼群 cs_physics. 这里只写物种系数.

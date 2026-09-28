@@ -19,10 +19,14 @@
     // 鱼mesh渲染接口(VS消费, 飞鸟无此): extra.w=swimPhase尾摆相位累加器,
     //   rotation.y=beatE尾摆能量(速比^0.75×转弯响应) — VS摆幅/行波包络。
     if(type==6u){
-        // 逃离大鱼后10秒内不被鼠标吸引拉回(威胁在场
-        // 的实时优先级门在扫描后L2882 — 本门覆盖扫描前速度强化等早期消费者)
-        if(p.extra2.x > time && p.extra2.x < time + 60.0
-           && fishSteerOrbit > 1.5)
+        // 逃离期不夺食(逃离优先级最高, 用户#9303指示): 威胁冷却10s
+        // (extra2.x, f4写)+事件航点持有(extra3.x事件区段=点击/驱离
+        // 逃离航段未游完) — 航点到达后本门放行=自然回游。威胁在场的
+        // 实时优先级门在扫描后(f2块首) — 本门覆盖扫描前速度强化等
+        // 早期消费者
+        if(fishSteerOrbit > 1.5
+           && ((p.extra2.x > time && p.extra2.x < time + 60.0)
+               || p.extra3.x < -262144.5))
             fishSteerW = 0.0;
         vec3 basicAccelF = accel;
         // 块首位置已含本帧 pos+=vel*dt. 满格退回再减 velStep*dt, 槽位留在游动前的格子.
@@ -351,7 +355,7 @@
 
         // === 目标域 (飞鸟同构) ===
         // 域=世界系水域盒(x/y=水面, z=水深带), 不按视角/
-        // 类型改轴 — z层分布由wpZhabit习性带承载。
+        // 类型改轴 — 深度分布由出生带承载, 巡航3D航点保持深度层。
         vec3 boundsCnF = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
         vec3 boundsExtF = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
         // 顶部/底部: 游动范围=发射盒
