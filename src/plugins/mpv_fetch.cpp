@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -184,7 +185,18 @@ int cleanDeletedExtensions() {
                                 fs::perm_options::add, ec3);
             }
         }
-        if (fs::remove_all(entry.path(), ec)) cleaned++;
+        fs::remove_all(entry.path(), ec);
+        // remove_all 部分成功(标记/内容已删)但目录本身被瞬时句柄
+        // (Defender/索引)阻断时仍返回>0 — 以「目录已消失」为准:
+        // 残留则重写标记, 下次启动重试, 防空壳目录永久遗留
+        std::error_code ec2;
+        if (fs::exists(entry.path(), ec2)) {
+            std::ofstream mk(entry.path() / L".__fcc_deleted__",
+                             std::ios::binary | std::ios::trunc);
+            mk.close();
+        } else {
+            cleaned++;
+        }
     }
     return cleaned;
 }

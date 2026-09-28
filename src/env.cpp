@@ -249,7 +249,7 @@ void Env::initBuiltins() {
         static std::mutex s_localDirsMx;
         static JsonRef s_localDirs = JsonRef::array();
         registerField(
-            "extensions.localDirs", "array", true,
+            "extensions.localDirs", "array", false,
             [](JsonRef& out) {
                 std::lock_guard<std::mutex> lk(s_localDirsMx);
                 out = s_localDirs;

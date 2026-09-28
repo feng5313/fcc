@@ -15,9 +15,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <share.h>
@@ -54,10 +57,6 @@ std::vector<Repo> g_searchRepos;
 std::string g_searchErr;
 std::atomic<bool> g_searchRunning{false};
 
-std::mutex g_readmeMx;
-bool g_readmeLoading = false;
-std::string g_readmeRepo, g_readmeText, g_readmeErr;
-
 std::mutex g_dlMx;
 DlSt g_dlSt = DlSt::Idle;
 std::string g_dlRepo, g_dlMsg;
@@ -69,6 +68,14 @@ RmSt g_rmSt = RmSt::Idle;
 RmKind g_rmKind = RmKind::Extension;
 std::string g_rmName, g_rmMsg;
 std::atomic<bool> g_rmRunning{false};
+
+// 更新检测(#9321): 已安装扩展 marker 与 GitHub pushed_at 比对
+std::mutex g_updMx;
+std::map<std::string, std::string> g_updPkgs;  // pkg → "owner/repo"
+std::atomic<bool> g_updRunning{false};
+// 上次触发时刻(UI线程读写; 10分钟限频)。负初始: steady_clock epoch 不定
+// (可能=开机), 0 初值会在开机后10分钟内抑制首次检测, 故取 -∞ 保证首检必发。
+double g_updLastSec = -1e18;
 
 // UA/Accept 头(GitHub API 要求 UA; net 层已设 fcc/<ver> UA)。
 // 已配置 GitHub PAT(关于页管理, DPAPI 存储)时附加 Authorization —
@@ -212,6 +219,18 @@ static int jInt(const json& j, const char* k) {
     return it->get<int>();
 }
 
+// 无关项目黑名单: 仓库名碰巧匹配 fcc-plugin-/fcc-extension- 前缀但与 fcc
+// 无关(风主指示过滤); 按 owner/repo 精确匹配, 后续同类可追加
+constexpr const char* kBlockedRepos[] = {
+    "openfcci/fcc-plugin-template",
+};
+
+bool isBlockedRepo(const std::string& fullName) {
+    for (auto* b : kBlockedRepos)
+        if (_stricmp(fullName.c_str(), b) == 0) return true;
+    return false;
+}
+
 // GET /search/repositories 单前缀查询(返回false=传输失败; *statusOut=HTTP码)
 bool searchOne(const std::string& prefix, std::vector<Repo>& out,
                int* statusOut) {
@@ -236,6 +255,7 @@ bool searchOne(const std::string& prefix, std::vector<Repo>& out,
         rp.updatedAt = jStr(it, "updated_at");
         if (rp.fullName.empty() || rp.name.empty()) continue;
         if (!startsWithAnyPrefix(rp.name)) continue;  // 前缀精确过滤
+        if (isBlockedRepo(rp.fullName)) continue;  // 无关项目(名称碰巧匹配)
         out.push_back(std::move(rp));
     }
     return true;
@@ -421,11 +441,76 @@ void removeWorker(RmKind kind, std::string name) {
     g_rmRunning.store(false, std::memory_order_release);
 }
 
+// ---- 更新检测(#9321: 设置窗口打开时 UI 异步触发) ----
+// "2026-09-28T05:00:00Z" → unix秒(UTC)
+static time_t parseGithubTime(const std::string& iso) {
+    std::tm tmv = {};
+    if (sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &tmv.tm_year, &tmv.tm_mon,
+               &tmv.tm_mday, &tmv.tm_hour, &tmv.tm_min, &tmv.tm_sec) < 6)
+        return 0;
+    tmv.tm_year -= 1900;
+    tmv.tm_mon -= 1;
+    return _mkgmtime(&tmv);
+}
+
+static double updNowSec() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+void updateWorker() {
+    try {
+        fs::path extDir = exeDir() / "extensions";
+        std::error_code ec;
+        if (!fs::is_directory(extDir, ec)) return;
+        for (auto& pkg : fs::directory_iterator(extDir, ec)) {
+            if (ec) break;
+            if (!pkg.is_directory(ec)) continue;
+            std::string name = fcc::pathToUtf8(pkg.path().filename());
+            if (name.size() > 8 &&
+                _stricmp(name.c_str() + name.size() - 8, ".deleted") == 0)
+                continue;
+            fs::path mf = pkg.path() / ".fcc_install.json";
+            std::error_code ec2;
+            if (!fs::exists(mf, ec2)) continue;  // 非市场安装(本地/手放)
+            std::ifstream fin(mf);
+            std::string j((std::istreambuf_iterator<char>(fin)),
+                          std::istreambuf_iterator<char>());
+            fin.close();
+            size_t p = j.find("\"repo\":\"");
+            if (p == std::string::npos) continue;
+            size_t q = j.find('"', p + 8);
+            if (q == std::string::npos) continue;
+            std::string repo = j.substr(p + 8, q - p - 8);
+            size_t tp = j.find("\"t\":");
+            if (repo.empty() || tp == std::string::npos) continue;
+            long long t = atoll(j.c_str() + tp + 4);
+            if (t <= 0) continue;
+            // GET /repos/<owner>/<repo> → pushed_at(核心API, 失败/限流静默跳过)
+            net::HttpResult r =
+                net::get(std::string(kApiBase) + "/repos/" + repo,
+                         apiHeaders(false), kApiTimeoutMs);
+            if (!r.ok()) continue;
+            json jj = json::parse(r.body, nullptr, false);
+            if (jj.is_discarded()) continue;
+            time_t pushed = parseGithubTime(jStr(jj, "pushed_at"));
+            if (pushed > t + 60) {
+                std::lock_guard<std::mutex> lk(g_updMx);
+                g_updPkgs[name] = repo;
+            }
+        }
+    } catch (...) {
+    }
+    g_updRunning.store(false, std::memory_order_release);
+}
+
 // ---- zip 安装核心 ----
 // zipBuf: 仓库 zip 字节; repoName: 仓库名(扩展目录名)
+// repoFull: "owner/repo"(写入安装标记供更新检测; 可空=无标记)
 // 返回空串=成功(msgOut填成功提示), 否则错误消息
 std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                            const std::string& repoName,
+                           const std::string& repoFull,
                            std::string& msgOut, bool& pendingOut) {
     if (zipBuf.size() < 22 || zipBuf[0] != 'P' || zipBuf[1] != 'K')
         return "下载内容不是有效的 zip 文件";
@@ -536,6 +621,19 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
             fs::remove_all(dstDir, std::error_code{});
             return "仓库中未找到 Lua 脚本(扩展需含 *.lua)";
         }
+        // 安装标记(dot文件: lua扫描/watcher均跳过): 仓库全名+安装时刻,
+        // 更新检测据此比对 GitHub pushed_at
+        if (!repoFull.empty()) {
+            std::string marker = "{\"repo\":\"" + repoFull +
+                                 "\",\"t\":" + std::to_string(time(nullptr)) +
+                                 "}";
+            std::ofstream mk(dstDir / ".fcc_install.json",
+                             std::ios::binary | std::ios::trunc);
+            mk << marker;
+            mk.close();
+            manifest.push_back("extensions/" + repoName +
+                               "/.fcc_install.json");
+        }
         msgOut = "扩展已安装到 extensions/" + repoName + "（自动加载，立即生效）";
     }
     appendUninstallManifest(manifest);
@@ -605,35 +703,6 @@ void searchWorker() {
     g_searchRunning.store(false, std::memory_order_release);
 }
 
-void readmeWorker(std::string fullName) {
-    {
-        std::lock_guard<std::mutex> lk(g_readmeMx);
-        g_readmeLoading = true;
-        g_readmeRepo = fullName;
-        g_readmeText.clear();
-        g_readmeErr.clear();
-    }
-    net::HttpResult r;
-    bool httpOk = false;
-    try {
-        r = net::get(std::string(kApiBase) + "/repos/" + fullName + "/readme",
-                     apiHeaders(true), kApiTimeoutMs);
-        httpOk = r.ok();
-    } catch (...) {
-        httpOk = false;
-    }
-    std::lock_guard<std::mutex> lk(g_readmeMx);
-    g_readmeLoading = false;
-    if (httpOk) {
-        g_readmeText = std::move(r.body);
-    } else if (r.status == 403 || r.status == 429) {
-        g_readmeErr = "GitHub API 限流，请稍后重试（可在「关于」页配置 gh.token）";
-    } else {
-        g_readmeErr = r.status == 404 ? "该仓库没有 README.md"
-                                      : "获取 README 失败，请检查网络";
-    }
-}
-
 void downloadWorker(std::string repoRef) {
     std::string fullName = parseRepoRef(repoRef);
     setDl(DlSt::Working, "", false);
@@ -684,7 +753,7 @@ void downloadWorker(std::string repoRef) {
         std::vector<uint8_t> zipBuf(zipBody.begin(), zipBody.end());
         std::string msg, err;
         bool pending = false;
-        err = installFromZip(zipBuf, repoName, msg, pending);
+        err = installFromZip(zipBuf, repoName, fullName, msg, pending);
         if (!err.empty()) {
             setDl(DlSt::Failed, err, false);
             break;
@@ -718,20 +787,6 @@ SearchSnap searchSnap() {
     return s;
 }
 
-void fetchReadmeAsync(const std::string& fullName) {
-    std::thread(readmeWorker, fullName).detach();
-}
-
-ReadmeSnap readmeSnap() {
-    std::lock_guard<std::mutex> lk(g_readmeMx);
-    ReadmeSnap s;
-    s.loading = g_readmeLoading;
-    s.repo = g_readmeRepo;
-    s.text = g_readmeText;
-    s.error = g_readmeErr;
-    return s;
-}
-
 void downloadAsync(const std::string& repoOrUrl) {
     if (g_dlRunning.exchange(true, std::memory_order_acq_rel)) return;
     std::thread(downloadWorker, repoOrUrl).detach();
@@ -760,6 +815,28 @@ RmSnap removeSnap() {
     s.name = g_rmName;
     s.message = g_rmMsg;
     return s;
+}
+
+void checkUpdatesAsync() {
+    if (g_updRunning.load(std::memory_order_acquire)) return;
+    double now = updNowSec();
+    if (now - g_updLastSec < 600.0) return;  // 10分钟限频(匿名限额)
+    if (g_updRunning.exchange(true, std::memory_order_acq_rel)) return;
+    g_updLastSec = now;
+    std::thread(updateWorker).detach();
+}
+
+std::vector<UpdateInfo> updatesSnap() {
+    std::lock_guard<std::mutex> lk(g_updMx);
+    std::vector<UpdateInfo> v;
+    v.reserve(g_updPkgs.size());
+    for (auto& kv : g_updPkgs) v.push_back({kv.first, kv.second});
+    return v;
+}
+
+void clearUpdateFlag(const std::string& pkg) {
+    std::lock_guard<std::mutex> lk(g_updMx);
+    g_updPkgs.erase(pkg);
 }
 
 }  // namespace market

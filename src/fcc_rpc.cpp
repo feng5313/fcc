@@ -511,6 +511,11 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
             rs.kind == market::RmKind::Extension ? "extension" : "plugin";
         out["remove"]["name"] = rs.name;
         out["remove"]["message"] = rs.message;
+        // 待更新包(扩展页行尾[更新]同源; 扩展页打开时后台检测命中项)
+        nlohmann::json uarr = nlohmann::json::array();
+        for (auto& u : market::updatesSnap())
+            uarr.push_back({{"pkg", u.pkg}, {"repo", u.repo}});
+        out["updates"] = std::move(uarr);
         return true;
     }
     (void)args;

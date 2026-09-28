@@ -1478,10 +1478,6 @@
   "搜索失败，请检查网络后重试": "Search failed, check network and retry",
   "未找到 fcc-plugin- / fcc-extension- 项目": "No fcc-plugin- / fcc-extension- projects found",
   "详情": "Details",
-  "收起": "Collapse",
-  "加载 README 中...": "Loading README...",
-  "该仓库没有 README.md": "This repository has no README.md",
-  "获取 README 失败，请检查网络": "Failed to fetch README, check network",
   "插件API": "Plugin API",
   "隐藏插件API": "Hide Plugin API",
   "插件API文件缺失，重新安装程序可恢复": "Plugin API file missing, reinstall to restore",
@@ -1496,14 +1492,11 @@
   "未识别为插件或扩展（目录需含 *.lua 或根级 fcc_*.dll）": "Not recognized as plugin/extension (needs *.lua or root-level fcc_*.dll)",
   "无法识别目录名（请选择子目录）": "Cannot determine folder name (pick a subfolder)",
   "删除": "Delete",
+  "更新": "Update",
   "删除中...": "Deleting...",
-  "确认删除扩展": "Delete Extension",
-  "确认删除扩展 %s ？": "Delete extension %s?",
-  "目录将被移除，扩展立即卸载，此操作不可恢复。": "The folder will be removed and the extension unloaded immediately. This cannot be undone.",
   "确认删除插件": "Delete Plugin",
   "确认删除插件 %s ？": "Delete plugin %s?",
   "文件将改名，重启程序后完全移除。": "The file will be renamed and fully removed after restart.",
-  "GitHub API 匿名额度已用完（60次/小时），请稍后重试；或在「关于」页配置 gh.token 提升为 5000次/小时": "GitHub anonymous quota exhausted (60/hour). Retry later, or set gh.token on the About page to raise it to 5000/hour",
-  "GitHub API 限流，请稍后重试（可在「关于」页配置 gh.token）": "GitHub API rate-limited, retry later (or set gh.token on the About page)"
+  "GitHub API 匿名额度已用完（60次/小时），请稍后重试；或在「关于」页配置 gh.token 提升为 5000次/小时": "GitHub anonymous quota exhausted (60/hour). Retry later, or set gh.token on the About page to raise it to 5000/hour"
  }
 }
