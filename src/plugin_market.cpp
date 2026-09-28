@@ -44,6 +44,8 @@ namespace {
 
 // ---- GitHub 端点 ----
 constexpr const char* kApiBase = "https://api.github.com";
+// gh-proxy 镜像(zip 直下与 API 代理共用; 出口 IP 限额独立)
+constexpr const char* kMirrorBase = "https://gh-proxy.com/";
 constexpr uint32_t kApiTimeoutMs = 30000;    // API/搜索
 constexpr uint32_t kZipTimeoutMs = 60000;    // zip 下载(接收超时, 小文件足够)
 constexpr size_t kZipMaxBytes = 200u * 1024 * 1024;  // 200MB 上限
@@ -96,6 +98,19 @@ bool startsWithCI(const std::string& s, const char* prefix) {
         if (tolower((unsigned char)s[i]) != tolower((unsigned char)prefix[i]))
             return false;
     return true;
+}
+
+// GitHub API GET: 直连优先, 传输失败/403/429(匿名限额 core 60/h 极易触发)
+// 回退 gh-proxy 镜像代理(出口 IP 限额独立)。镜像也失败时返回直连结果
+// (错误信息真实)。path 形如 "/repos/owner/repo"。
+net::HttpResult apiGet(const std::string& path, bool raw = false) {
+    net::HttpHeaders h = apiHeaders(raw);
+    net::HttpResult r =
+        net::get(std::string(kApiBase) + path, h, kApiTimeoutMs);
+    if (r.ok() && r.status != 403 && r.status != 429) return r;
+    net::HttpResult m = net::get(
+        std::string(kMirrorBase) + kApiBase + path, h, kApiTimeoutMs);
+    return m.ok() ? m : r;
 }
 
 bool startsWithAnyPrefix(const std::string& name) {
@@ -235,9 +250,9 @@ bool isBlockedRepo(const std::string& fullName) {
 bool searchOne(const std::string& prefix, std::vector<Repo>& out,
                int* statusOut) {
     *statusOut = 0;
-    std::string url = std::string(kApiBase) + "/search/repositories?q=" +
-                      prefix + "%20in%3Aname&sort=stars&order=desc&per_page=50";
-    net::HttpResult r = net::get(url, apiHeaders(false), kApiTimeoutMs);
+    std::string path = "/search/repositories?q=" + prefix +
+                       "%20in%3Aname&sort=stars&order=desc&per_page=50";
+    net::HttpResult r = apiGet(path);
     *statusOut = r.status;
     if (!r.ok()) return false;
     json j = json::parse(r.body, nullptr, false);
@@ -263,9 +278,7 @@ bool searchOne(const std::string& prefix, std::vector<Repo>& out,
 
 // 仓库元信息(默认分支); 失败返回空
 std::string fetchDefaultBranch(const std::string& fullName) {
-    net::HttpResult r =
-        net::get(std::string(kApiBase) + "/repos/" + fullName,
-                 apiHeaders(false), kApiTimeoutMs);
+    net::HttpResult r = apiGet("/repos/" + fullName);
     if (!r.ok()) return "";
     json j = json::parse(r.body, nullptr, false);
     if (j.is_discarded()) return "";
@@ -486,10 +499,9 @@ void updateWorker() {
             if (repo.empty() || tp == std::string::npos) continue;
             long long t = atoll(j.c_str() + tp + 4);
             if (t <= 0) continue;
-            // GET /repos/<owner>/<repo> → pushed_at(核心API, 失败/限流静默跳过)
-            net::HttpResult r =
-                net::get(std::string(kApiBase) + "/repos/" + repo,
-                         apiHeaders(false), kApiTimeoutMs);
+            // GET /repos/<owner>/<repo> → pushed_at(核心API, 失败/限流静默跳过;
+            // 403 限额时经 apiGet 自动回退 gh-proxy 镜像)
+            net::HttpResult r = apiGet("/repos/" + repo);
             if (!r.ok()) continue;
             json jj = json::parse(r.body, nullptr, false);
             if (jj.is_discarded()) continue;
