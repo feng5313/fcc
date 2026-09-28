@@ -522,6 +522,12 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         }
     }
 
+    // 出厂图旧磁盘编辑层清理: 用户编辑出厂 fcc.jpg 的 sidecar 落在
+    // {install}/res/.fcc_cache (vfs 磁盘优先), 会遮蔽升级后 fpk/res.fpk
+    // 内的新出厂参数 → 升级即刷新。res/ 仅由该编辑层产生(出厂资源全在
+    // fpk), 整目录删除安全。
+    fs::remove_all(dir / "res", ec);
+
     if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
         dbgPrint("[selfinst] fpk 映射表生成失败\n");
 

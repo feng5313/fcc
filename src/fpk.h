@@ -55,7 +55,9 @@ std::string cachePath();
 
 // 开发树: 向上探测到的项目 res/ 目录(安装版通常为空, 走 fpk)
 std::string projectResDir();
-// 无参数启动图: {exe}/res/fcc.jpg (磁盘 miss 时 vfs/fpk 仍按 res/fcc.jpg 读)
+// 无参数启动出厂图: 旁置 {exe}/res/fcc.jpg 或开发树 res/fcc.jpg 真实路径
+// (sidecar 读写直击 res/); 均无(安装版)时为 {exe}/res/fcc.jpg 虚拟路径,
+// 读取走 vfs(fpk), 用户编辑写 {exe}/res/.fcc_cache
 std::string factoryImagePath();
 // 安装目录写 .cache/fpk_index.json (不改当前进程映射)
 bool writeIndexAt(const std::string& destExeDir);

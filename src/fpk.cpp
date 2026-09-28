@@ -1308,7 +1308,19 @@ std::string projectResDir() { return g_resDir; }
 std::string factoryImagePath() {
     std::string d = g_exeDir.empty() ? exeDirUtf8() : g_exeDir;
     normSlash(d);
-    return joinPath(d, "res/fcc.jpg");
+    std::string beside = joinPath(d, "res/fcc.jpg");
+    // 1. {exe}/res/fcc.jpg 磁盘存在(旁置 res) → 直接用
+    if (diskExists(beside, false)) return beside;
+    // 2. 开发树 res/(向上探测命中) → 返回真实路径: 出厂图 sidecar
+    //    读写直击开发目录, 杜绝 {exe}/res/.fcc_cache 调试残留遮蔽
+    //    res/ 下最新出厂参数
+    if (!g_resDir.empty()) {
+        std::string dev = joinPath(g_resDir, "fcc.jpg");
+        if (diskExists(dev, false)) return dev;
+    }
+    // 3. 安装版: 虚拟路径, 图片/sidecar 读取走 vfs(fpk), 用户编辑写
+    //    {exe}/res/.fcc_cache (磁盘优先于包)
+    return beside;
 }
 
 bool writeIndexAt(const std::string& destExeDir) {
