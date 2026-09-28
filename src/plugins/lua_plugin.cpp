@@ -2388,6 +2388,21 @@ static int l_rpc(lua_State* L) {
         args.clear();
         json_encode_value(L, 3, args);
     }
+    // particle 域注入调用者脚本源(_caller, JSON转义) — register_type 记录
+    // 注册者, 扩展卸载时 kill_types_by_src 按包前缀清粒子(#2059)。
+    // 其余字段消费方按 key 读取, 多余键无影响。
+    if (domain && strcmp(domain, "particle") == 0 && args.size() >= 2) {
+        std::string src = cbCallerSrc(L);
+        if (!src.empty()) {
+            std::string esc;
+            for (char c : src) {
+                if (c == '\\' || c == '"') esc.push_back('\\');
+                esc.push_back(c);
+            }
+            if (args == "{}") args = "{\"_caller\":\"" + esc + "\"}";
+            else args.insert(args.size() - 1, ",\"_caller\":\"" + esc + "\"");
+        }
+    }
     const char* r = g_host->fcc_rpc(domain, op, args.c_str());
     if (!r) { lua_pushnil(L); return 1; }
     const char* p = r;

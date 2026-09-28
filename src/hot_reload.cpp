@@ -582,6 +582,10 @@ static void emitUnloadCode(const std::string& pkg,
     std::string code = "do ";
     code += "pcall(function() if fcc.callbacks_drop then ";
     code += "fcc.callbacks_drop([[" + dirPrefixU8 + "]]) end end) ";
+    // 清该包 register_type 注册的粒子类型(双系统发射器/活粒子/注册态
+    // → 面板类别一并消失, #2059 风主: 删除扩展要删粒子+更新面板)
+    code += "pcall(function() fcc.rpc('particle','kill_types_by_src',";
+    code += "{prefix=[[" + dirPrefixU8 + "]]}) end) ";
     code += "pcall(function() local cur=fcc.env_get and ";
     code += "fcc.env_get('lua.extensions') or {} ";
     code += "local out={} for _,x in ipairs(cur or {}) do if x~='" +

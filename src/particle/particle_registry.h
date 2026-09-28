@@ -118,6 +118,9 @@ struct TypeMeta {
     // emitter(后写获胜, 可覆盖光照置1默认)。空表=未声明零变化。
     std::map<std::string, float> fsEnterDefaults;
     std::vector<TypePanelParam> panel;  // 面板参数声明(可空=无专属滑条)
+    // 注册者脚本路径(fcc.rpc 由 lua 宿主注入 _caller; 手动RPC注册为空) —
+    // kill_types_by_src 按包目录前缀清场用(#2059: 扩展删除清粒子)
+    std::string src;
 };
 
 class ParticleRegistry {
@@ -148,6 +151,11 @@ public:
     int variantCapacityOf(int type) const;
     // 全部动态类型id列表(UI 类型按钮/info rpc)
     std::vector<int> dynamicTypes() const;
+
+    // 记录注册者脚本路径(register_type RPC 由 lua 宿主注入 _caller)
+    void setTypeSrc(int type, const std::string& src);
+    // 注册来源路径前缀匹配的类型列表(扩展包卸载按目录前缀清场)
+    std::vector<int> typesBySrcPrefix(const std::string& prefix) const;
 
     // ---- 面板参数声明(通用API; register_type panel字段或
     // set_panel_params op 提交; 面板通用渲染, 未声明=空) ----

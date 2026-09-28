@@ -108,6 +108,24 @@ std::vector<int> ParticleRegistry::dynamicTypes() const {
     return out;
 }
 
+void ParticleRegistry::setTypeSrc(int type, const std::string& src) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it != types_.end()) it->second.src = src;
+}
+
+std::vector<int> ParticleRegistry::typesBySrcPrefix(
+    const std::string& prefix) const {
+    std::vector<int> out;
+    if (prefix.empty()) return out;
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& [t, m] : types_)
+        if (!m.src.empty() &&
+            _strnicmp(m.src.c_str(), prefix.c_str(), prefix.size()) == 0)
+            out.push_back(t);
+    return out;
+}
+
 // 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
 void ParticleRegistry::setPanelParams(int type,
                                       const std::vector<TypePanelParam>& pp) {
@@ -898,6 +916,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::string err;
         int type = reg.registerType(name, behavior, variants, defaultsFrom, err);
         if (type < 0) { out["ok"] = false; out["error"] = err; return true; }
+        // 注册者脚本路径(lua 宿主注入 _caller) — 扩展卸载按包前缀清场
+        reg.setTypeSrc(type, args.value("_caller", ""));
         // 英文名i18n(name_en缺省=同name) — 面板类别名按UI语言显示
         if (!name.empty()) {
             try {
@@ -1113,6 +1133,37 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bool ok = reg.unregisterType(type);
         out["ok"] = ok;
         if (!ok) out["error"] = "type not registered";
+        return true;
+    }
+    // === #2059: kill_types_by_src — 按注册来源前缀清场(扩展卸载链调用) ===
+    // args: {prefix} — 清该包 register_type 注册的全部类型:
+    // 双系统发射器+活粒子(含永生粒子)+注册态(槽段/变体域/面板类别)。
+    // 返回 {killed:[type...]}。
+    if (!strcmp(op, "kill_types_by_src")) {
+        std::string prefix = args.value("prefix", "");
+        if (prefix.empty()) {
+            out["error"] = "kill_types_by_src: prefix required";
+            return true;
+        }
+        std::vector<int> types = reg.typesBySrcPrefix(prefix);
+        json killed = json::array();
+        for (int t : types) {
+            rpcOnOwnerAsync([t] {
+                auto clearSys = [t](ParticleSystem* sys) {
+                    if (!sys) return;
+                    auto ems = sys->getEmitters();
+                    for (size_t i = 0; i < ems.size(); i++)
+                        if (ems[i].type == t) sys->removeEmitter((int)i);
+                    sys->killTypeParticles(t);  // 永生粒子(鱼缸类)一并清
+                };
+                clearSys(g_particleSystem);
+                clearSys(g_particleSystemFS);
+            });
+            reg.unregisterType(t);
+            killed.push_back(t);
+        }
+        out["ok"] = true;
+        out["killed"] = std::move(killed);
         return true;
     }
     // === #1873(#1929槽位尺寸错位自愈): declare_slot_dims — 已注册类型的

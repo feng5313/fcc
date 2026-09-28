@@ -2615,8 +2615,19 @@ void ParticleUI::renderUI() {
         const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
         if (tm) s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
     }
-    for (auto& [tid, tname] : s_dynTypeBtns)
+    for (auto& [tid, tname] : s_dynTypeBtns) {
+        // 资源未就绪(register_variant 尚未登记=变体域0: 贴图/mesh/注入/
+        // shader 链未走完) — 禁用点击, hover 提示(#2059: 扩展加载窗口期)
+        bool loading =
+            ParticleRegistry::instance().variantDomainCount(tid) == 0;
+        if (loading) ImGui::BeginDisabled(true);
         drawTypeBtn(tid, tname.c_str());
+        if (loading) {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("%s", _(u8"加载中/编译中…"));
+            ImGui::EndDisabled();
+        }
+    }
   }
 
   const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
