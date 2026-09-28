@@ -114,9 +114,11 @@ static std::mutex g_resultQueueMutex;
 static std::vector<int> g_cbRenderUI;
 static std::vector<std::string> g_cbRenderUISrcs;  // 注册者脚本路径(#2059)
 // Protects Lua state during render-thread callbacks.
-// timed_mutex — renderDrawCallback用try_lock_for限时获取(见其注释),
-// 消除"worker持锁等主线程pump ↔ 主线程阻塞抢锁"互等死锁。
-static std::timed_mutex g_luaRenderMutex;
+// recursive_timed_mutex — renderDrawCallback用try_lock_for限时获取(见其注释),
+// 消除"worker持锁等主线程pump ↔ 主线程阻塞抢锁"互等死锁; 递归=worker任务
+// 上下文(任务循环已持锁)内fcc.callbacks_drop可重入再取, 其renderUI段
+// unref得以真正执行(旧timed_mutex同线程try_lock恒失败→泄漏, #2059加固)。
+static std::recursive_timed_mutex g_luaRenderMutex;
 
 static std::thread g_workThread;
 static std::atomic<bool> g_workThreadRunning{false};
@@ -1481,8 +1483,10 @@ static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=l
 // 按注册来源路径前缀卸载回调(扩展包目录删除/本地目录取消注册时, 由
 // 热重载卸载流程调用, 清除幽灵 on_update/on_render/on_image_loaded/
 // on_input 残留 — 否则被删脚本的回调永续触发)。
-// renderUI 段在渲染线程执行: 限时拿 g_luaRenderMutex, 拿不到则跳过该段
-// (本轮少清, 下次调用补清 — 卸载为低频操作, 可接受)。
+// renderUI 段需 g_luaRenderMutex(渲染线程同锁执行on_render) — 本函数通常
+// 在worker任务上下文被调用(任务循环已持该锁), recursive_timed_mutex同线程
+// 重入成功(旧timed_mutex恒失败→renderUI回调永不清理泄漏); renderDrawCallback
+// 侧有stale-ref双检, unref与其调用互斥安全。
 static int l_callbacks_drop(lua_State* L) {
     size_t n = 0;
     const char* prefix = luaL_checkstring(L, 1);
@@ -1491,6 +1495,7 @@ static int l_callbacks_drop(lua_State* L) {
         return s.size() >= plen && memcmp(s.data(), prefix, plen) == 0;
     };
     {
+        // 段1: on_update/on_image_loaded/on_input — 仅callbackMutex
         std::lock_guard<std::mutex> lk(g_callbackMutex);
         size_t k = 0;
         for (size_t i = 0; i < g_cbUpdates.size(); i++) {
@@ -1528,10 +1533,14 @@ static int l_callbacks_drop(lua_State* L) {
             }
         }
         g_cbInputs.resize(k); g_cbInputSrcs.resize(k);
-        // renderUI: 需渲染锁(渲染线程在 g_luaRenderMutex 下执行这些回调)
-        std::unique_lock<std::timed_mutex> rlk(g_luaRenderMutex,
+    }
+    // 段2: renderUI — 锁序与renderDrawCallback一致(renderMutex→callbackMutex,
+    // 杜绝ABBA倒置); worker任务上下文经recursive锁重入成功
+    {
+        std::unique_lock<std::recursive_timed_mutex> rlk(g_luaRenderMutex,
                                                std::defer_lock);
         if (rlk.try_lock_for(std::chrono::milliseconds(50))) {
+            std::lock_guard<std::mutex> lk(g_callbackMutex);
             size_t k2 = 0;
             for (size_t i = 0; i < g_cbRenderUI.size(); i++) {
                 if (matchSrc(g_cbRenderUISrcs[i])) {
@@ -1545,6 +1554,9 @@ static int l_callbacks_drop(lua_State* L) {
                 }
             }
             g_cbRenderUI.resize(k2); g_cbRenderUISrcs.resize(k2);
+        } else if (!g_cbRenderUI.empty()) {
+            luaLog("[Lua] callbacks_drop: render锁繁忙, on_render回调本轮未清"
+                   "(下次卸载补清)");
         }
     }
     lua_pushinteger(L, (lua_Integer)n);
@@ -1639,7 +1651,7 @@ static bool menuVisibleBridge(void* userdata) {
     // 超时不再fail-open(true) — 菜单打开期间逐帧求值, worker持锁做同步rpc的帧
     // 会闪现本应隐藏的项; 改返回上次成功求值的
     // 粘滞结果, 无缓存时隐藏(条件可见项未经求值不应显示)。
-    std::unique_lock<std::timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
+    std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
     if (!lk.try_lock_for(std::chrono::milliseconds(2))) return haveCached ? cached : false;
     lua_rawgeti(g_L, LUA_REGISTRYINDEX, visRef);
     if (lua_pcall(g_L, 0, 1, 0) != LUA_OK) {
@@ -1729,9 +1741,18 @@ static void renderDrawCallback(void* /*userdata*/) {
         // → worker永等 → 互等死锁。改为2ms内拿不到就跳过本帧lua on_render
         // 回调(画面轻微停帧可接受, 主循环帧率不受损—同步往返更快); 下方
         // drawQueue段不涉lua状态, 照常执行。
-        std::unique_lock<std::timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
+        std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
         if (lk.try_lock_for(std::chrono::milliseconds(2))) {
             for (int ref : cbs) {
+                // 防stale-call: 拷贝到调用之间callbacks_drop可能已摘除该ref
+                // (扩展卸载, 需render锁才能unref renderUI段→本线程持锁期间
+                // 不可能完成摘除, 双检闭合); registry槽位可能已被复用。
+                {
+                    std::lock_guard<std::mutex> lk2(g_callbackMutex);
+                    if (std::find(g_cbRenderUI.begin(), g_cbRenderUI.end(),
+                                  ref) == g_cbRenderUI.end())
+                        continue;
+                }
                 int top = lua_gettop(g_L);
                 lua_rawgeti(g_L, LUA_REGISTRYINDEX, ref);
                 int r = lua_pcall(g_L, 0, 0, 0);
@@ -3080,7 +3101,7 @@ static void workerThreadFunc() {
     // 启动脚本在worker起点执行 —
     // 持g_luaRenderMutex防renderDrawCallback并发访问Lua state。
     {
-        std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
+        std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
         loadAutoScripts();
     }
     while (g_workThreadRunning.load()) {
@@ -3099,7 +3120,7 @@ static void workerThreadFunc() {
 
         for (auto& task : tasks) {
             if (!g_L) break;
-            std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+            std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
             int top = lua_gettop(g_L);
             // Execute code and capture return value as string
             std::string output;
@@ -3143,7 +3164,7 @@ static void workerThreadFunc() {
         // --- Process update callbacks (throttled) ---
         if (g_needUpdateCallback.exchange(false)) {
             if (g_L) {
-                std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 std::vector<int> cbs;
                 {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbUpdates;}
                 double t = g_pendingUpdateTime;
@@ -3174,7 +3195,7 @@ static void workerThreadFunc() {
                 }
             }
             if (hasEvt && g_L) {
-                std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 auto& [source, w, h] = evt;
                 std::vector<int> cbs;
                 {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbImageLoaded;}
@@ -3209,7 +3230,7 @@ static void workerThreadFunc() {
                  auto it = g_keybindHandlers.find(actionId);
                  if (it != g_keybindHandlers.end()) handlerRef = it->second;}
                 if (handlerRef < 0) continue;
-                std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
+                std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 int top = lua_gettop(g_L);
                 lua_rawgeti(g_L, LUA_REGISTRYINDEX, handlerRef);
                 int r = lua_pcall(g_L, 0, 0, 0);
@@ -3226,7 +3247,7 @@ static void workerThreadFunc() {
         // while coroutines yield, so the render thread is never stalled by
         // long downloads).
         if (g_L) {
-            std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
+            std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
             int top = lua_gettop(g_L);
             pumpHttpResultsLocked(g_L);
             lua_settop(g_L, top);
@@ -3354,7 +3375,7 @@ static void pluginShutdown() {
     // Clear render callbacks first so renderDrawCallback stops touching Lua
     {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.clear();}
     if (g_luaReady && g_L) {
-        std::lock_guard<std::timed_mutex> rlk(g_luaRenderMutex);
+        std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
         for (int ref : g_cbUpdates) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbRenderUI) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         for (int ref : g_cbImageLoaded) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
