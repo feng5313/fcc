@@ -64,26 +64,40 @@ call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" x64
 :msvc_env_ok
 
 rem === Initialize git submodules ===
+rem #2069: verify every worktree with a sentinel file afterwards. A killed git
+rem process (Ctrl+C / session drop) leaves submodules "cloned but never checked
+rem out": .git present, HEAD on the clone default branch, EMPTY worktree - and
+rem a NEGATIVE exit code that "if errorlevel 1" does not match, so the build
+rem used to continue with all submodules empty. stderr stays visible (no 2>nul)
+rem so real git errors are not hidden. Repair path: reset --hard resyncs the
+rem empty index/worktree to HEAD, then a forced update checks out the SHA
+rem recorded in the superproject (fetching it when absent locally).
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 3rd/mpv 2>nul
-if errorlevel 1 (
-    echo WARNING: git submodule update failed, checking if submodules exist...
-    set "SUBMODULE_OK=1"
-    if not exist "3rd\glfw\include\GLFW\glfw3.h" set "SUBMODULE_OK=0"
-    if not exist "3rd\imgui\imgui.h" set "SUBMODULE_OK=0"
-    if not exist "3rd\json\include\nlohmann\json.hpp" set "SUBMODULE_OK=0"
-    if not exist "3rd\freetype\include\freetype\freetype.h" set "SUBMODULE_OK=0"
-    if not exist "3rd\libavif\include\avif\avif.h" set "SUBMODULE_OK=0"
-    if not exist "3rd\libavif\ext\aom\CMakeLists.txt" set "SUBMODULE_OK=0"
-    if not exist "3rd\libwebm\mkvmuxer\mkvmuxer.cc" set "SUBMODULE_OK=0"
-    if "%SUBMODULE_OK%"=="0" (
-        echo ERROR: Required submodules are missing
-        exit /b 1
-    )
-    echo OK: submodules already present (worktree mode)
-) else (
-    echo OK: git submodules initialized
-)
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 3rd/mpv
+set "SUBMODULE_RC=%errorlevel%"
+if not "%SUBMODULE_RC%"=="0" echo WARNING: git submodule update exited with %SUBMODULE_RC%, verifying and repairing worktrees...
+call :submodule_ensure 3rd\glfw include\GLFW\glfw3.h
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\imgui imgui.h
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\json include\nlohmann\json.hpp
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\luajit src\msvcbuild.bat
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\freetype include\freetype\freetype.h
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\AnimatedGIF src\AnimatedGIF.cpp
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\libwebp CMakeLists.txt
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\libavif include\avif\avif.h
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\libwebm mkvmuxer\mkvmuxer.cc
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\fastgltf src\fastgltf.cpp
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\mpv libmpv.dll.a
+if errorlevel 1 exit /b 1
 
 rem === Clone libaom for libavif (ext/aom, needed by AVIF_CODEC_AOM=LOCAL) ===
 if not exist "3rd\libavif\ext\aom\CMakeLists.txt" (
@@ -340,5 +354,26 @@ if exist "%BUILD_CONFIG%\fcc.exe" (
     popd
     exit /b 1
 )
-
 popd
+exit /b 0
+
+:submodule_ensure
+rem %1 = submodule path, %2 = sentinel file proving a checked-out worktree
+if exist "%~1\%~2" exit /b 0
+echo WARNING: %~1 worktree incomplete (missing %~2), repairing...
+if exist "%~1\.git" (
+    rem cloned but never checked out: resync index/worktree to HEAD, then
+    rem force-checkout the SHA recorded in the superproject index
+    git -C "%~1" reset --hard
+    git submodule update --init --force "%~1"
+) else (
+    rem not cloned at all: plain init clones and checks out
+    git submodule update --init "%~1"
+)
+if exist "%~1\%~2" (
+    echo OK: %~1 repaired
+    exit /b 0
+)
+echo ERROR: %~1 repair failed - see git messages above.
+echo        Manual fix: rmdir /s /q %~1 and rmdir /s /q .git\modules\%~1, then re-run.
+exit /b 1
