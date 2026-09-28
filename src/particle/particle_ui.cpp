@@ -1412,13 +1412,14 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ = ic.normalMapEnabled;
     normalStrength_ = 0.3f;
   } else if (fpt == ParticleType::Insect) {
-    auto& ic = InsectConfigManager::instance().get(0);
-    anisoMode_ = ic.anisoEnabled ? 1 : 0;
-    anisoR_ = ic.anisoR;
-    anisoG_ = ic.anisoG;
-    anisoB_ = ic.anisoB;
-    anisoStrength_ = ic.anisoStrength;
-    normalMapEnabled_ = ic.normalMapEnabled;
+    // 随机分类: 各向异性默认关(强度0); 用户开启后统一色/强度覆盖
+    // (锁定分类走上方分支=各变体各自默认)
+    anisoMode_ = 0;
+    anisoR_ = 0.529f;
+    anisoG_ = 0.808f;
+    anisoB_ = 0.922f;
+    anisoStrength_ = 0.0f;
+    normalMapEnabled_ = true;
     normalStrength_ = 0.3f;
   } else {
     // 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)
