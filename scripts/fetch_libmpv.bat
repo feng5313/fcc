@@ -17,7 +17,7 @@ if exist "%DLL%" (
     echo OK: %DLL% already present
     exit /b 0
 )
-set "GHURL=https://github.com/baowuchen/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll"
+set "GHURL=https://github.com/feng5313/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll"
 set "SRC1=https://gh-proxy.com/%GHURL%"
 set "SRC2=%GHURL%"
 set "SRC3=https://ghproxy.net/%GHURL%"

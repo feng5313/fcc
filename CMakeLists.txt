@@ -543,7 +543,6 @@ if(WIN32)
     set(PAY_STUB_H "${CMAKE_CURRENT_SOURCE_DIR}/src/pay/pay_stub.h")
     set(PAY_ENC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/pay")
 
-    # 风主令（2026-09-13）：正式上线 github.com/baowuchen/fcc 前付费源码不加密
     # ——开发期明文直编入库（src/pay/*.cpp/.h + pay_stub.h）。
     #   FCC_PAY_SEAL=OFF（默认）: fcc 直编 src/pay 8 明文（P4 增 pay_channel.cpp，
     #     pay_channel.h 为明文薄壳头不入密文清单）；pay_integrity 常量表
@@ -934,14 +933,14 @@ if(WIN32)
     if(FCC_USE_DX11)
         target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32 oleaut32 shlwapi shell32)
         message(STATUS "链接: d3d11 dxgi dcomp")
-        
+
         # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
         # comdlg32.dll: 仅GetSaveFileNameW(用户保存图片时)
         # psapi.dll 被 backward.hpp 和 texture_cache.cpp 直接使用,
         #   且代码中有 #pragma comment(lib,"psapi.lib") 强制直接链接,
         #   无法延迟加载,故直接链接。
         if(MSVC)
-            target_link_options(fcc PRIVATE 
+            target_link_options(fcc PRIVATE
                 "/DELAYLOAD:comdlg32.dll"
             )
             target_link_libraries(fcc PRIVATE delayimp)

@@ -26,9 +26,9 @@ namespace mpvfetch {
 // 作后备。镜像为字节透传代理; 对完整性有更高要求者可设 FCC_LIBMPV_URL
 // 指向直连。资产挂在公开仓库fcc-3rd-mpv(主仓库私有→匿名404)。
 static const char* const kUrlCandidates[] = {
-    "https://gh-proxy.com/https://github.com/baowuchen/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
-    "https://github.com/baowuchen/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
-    "https://ghproxy.net/https://github.com/baowuchen/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
+    "https://gh-proxy.com/https://github.com/feng5313/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
+    "https://github.com/feng5313/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
+    "https://ghproxy.net/https://github.com/feng5313/fcc-3rd-mpv/releases/latest/download/libmpv-2.dll",
 };
 
 const char* downloadUrl() {

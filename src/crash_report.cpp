@@ -61,9 +61,9 @@ namespace crashrep {
 // ============================================================================
 namespace {
 
-const char* kIssuesUrl = "https://api.github.com/repos/baowuchen/fcc/issues";
-const char* kStarUrl = "https://api.github.com/user/starred/baowuchen/fcc";
-const char* kRepoPage = "https://github.com/baowuchen/fcc";
+const char* kIssuesUrl = "https://api.github.com/repos/feng5313/fcc/issues";
+const char* kStarUrl = "https://api.github.com/user/starred/feng5313/fcc";
+const char* kRepoPage = "https://github.com/feng5313/fcc";
 const uint32_t kHttpTimeoutMs = 20000;
 const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
 const int kStarFirstDelaySec = 5 * 60;    // 启动后 5 分钟首检（docs §4.6）

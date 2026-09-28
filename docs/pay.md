@@ -1,7 +1,7 @@
 # fcc 付费与增值体系 — 开发计划与任务清单
 
 > 依据：《用户协议》(./LICENSE) 第一条「源码开放与后付费」、第二条「后付费原则」。
-> 项目地址：https://github.com/baowuchen/fcc
+> 项目地址：https://github.com/feng5313/fcc
 > 文档版本：v1.0（2026-09-13）　状态：**P0~P8 完成；P9 集成验收完成（2026-09-14，事务#1905；P9-4 真实通道凭据注入留作者）**
 > 法务基线：**法律主体与履约地均为中华人民共和国大陆地区**；中文协议计费单位为**人民币（CNY）**，
 > 英文协议计费单位为**美元（USD）**，两币种**数值 1:1 对应**（不实时换汇）。
@@ -40,7 +40,7 @@
 | R4 | 一年内不付费无任何提示；超一年仅图片/视频右下角 18px 黑底黄字"付费"角标→付费界面；累计两年封顶，最多一次 72 元（美元同理）结清后重置 | `pay_ui` `renderer` |
 | R5 | 付费通道故障→免除三个月费用，提醒延迟三个月 | `pay_channel` `pay_core` |
 | R6 | 付费代码加密防篡改；cmake 解密编译（加密代码禁止注释）；篡改版/篡改数据的二进制：无 UI、无 stdout、不退出、随机低耗无害循环；保护代码隐蔽；AI 协议声明 | `tools/paycrypt.cpp` `CMakeLists.txt` `pay_core` |
-| R7 | 自动更新：github.com/baowuchen/fcc；自动更新/更新提醒选项；不得破坏用户设置与数据 | `updater` |
+| R7 | 自动更新：github.com/feng5313/fcc；自动更新/更新提醒选项；不得破坏用户设置与数据 | `updater` |
 | R8 | 报错/崩溃收集：UI 用用户自身 GitHub 账号提交；成功奖励一年免除；加星期间免除计费（计费时检测） | `crash_report` `pay_core` |
 | R9 | 版本兼容管理：fcc.json / .fcc.json / fcc 图片格式(FCP) / lua 脚本 | `compat` |
 | R10 | 更新 LICENSE：中文人民币、英文美元、法律主体中国大陆 | 文档任务 |
@@ -258,7 +258,7 @@ CMake:
 ```
 
 - 密钥分片：`PAY_KEY_SPLIT` 32B 主密钥拆 5 片——4 片分别混淆于 `CMakeLists.txt`、`build.bat`、`tools/paycrypt.cpp`、`src/pay/pay_stub.h`，**第 5 片写入 `.enc` 文件头**（四片 XOR 第 5 片还原完整密钥；注：`VERSION` 为 CMake 自动覆写、已 gitignore 的递增文件，不作分片落点）。主档（完整密钥+通道凭据）存 `secrets/`（`.gitignore`，作者自行备份）。诚实声明：客户端防篡改是**提高门槛**而非绝对防护，最终兜底为 LICENSE 法律条款。
-- **开发期明文直编（风主令 2026-09-13，仓库正式公开前生效）**：付费源码不实际加密——`src/pay/` 存 8 个明文（pay_core/pay_crypto/pay_ui/pay_channel 的 .cpp + 各 .h，pay_channel.h 除外——其为明文薄壳头，与 pay_stub.h 同定位不入密文清单）+ `pay_stub.h`，直接编入 fcc（CMake `option(FCC_PAY_SEAL ... OFF)`）；`pay_integrity.cpp` 由 `paycrypt genint --plain` 对明文算哈希生成（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，构建不依赖 `secrets/` 与 `.enc`），运行期抽查/僵尸循环照常生效。**上线 github.com/baowuchen/fcc 前执行 seal**：① `secrets/plaintext/` 明文主档与 `src/pay/` 同步后跑 `build_pay_tests\seal.bat`（encrypt×8 + verify×8）→ ② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h` + `pay_channel.h` → ③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练 → ④ 提交 `.enc`。明文主档永久保留于 `secrets/plaintext/`（不入库，作者自行备份）。
+- **开发期明文直编（风主令 2026-09-13，仓库正式公开前生效）**：付费源码不实际加密——`src/pay/` 存 8 个明文（pay_core/pay_crypto/pay_ui/pay_channel 的 .cpp + 各 .h，pay_channel.h 除外——其为明文薄壳头，与 pay_stub.h 同定位不入密文清单）+ `pay_stub.h`，直接编入 fcc（CMake `option(FCC_PAY_SEAL ... OFF)`）；`pay_integrity.cpp` 由 `paycrypt genint --plain` 对明文算哈希生成（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，构建不依赖 `secrets/` 与 `.enc`），运行期抽查/僵尸循环照常生效。**上线 github.com/feng5313/fcc 前执行 seal**：① `secrets/plaintext/` 明文主档与 `src/pay/` 同步后跑 `build_pay_tests\seal.bat`（encrypt×8 + verify×8）→ ② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h` + `pay_channel.h` → ③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练 → ④ 提交 `.enc`。明文主档永久保留于 `secrets/plaintext/`（不入库，作者自行备份）。
 - **加密代码禁止注释**：`paycrypt.exe encrypt` 检测明文含 `//` 或 `/*` 即拒绝，保持高密度逆向成本；注释一律写在 `pay_stub.h` 与本文档（开发期明文直编的 7 个文件同样遵守无注释约束，seal 时不会被拒）。
 - `build/`、`**/*.dec.cpp` 入 `.gitignore`；明文文件提供 `paycrypt.exe encrypt`（seal：校验+入库加密）作为提交前步骤，CI 校验「.enc 能解出与 .cpp.enc 一致的哈希且明文无注释」。
 
@@ -274,7 +274,7 @@ CMake:
 
 ### 4.5 updater 自动更新（R7）
 
-- 检查：`GET https://api.github.com/repos/baowuchen/fcc/releases/latest`（UA `fcc/<ver>`）→ `tag_name` 与 `FCC_VERSION_STR` semver 比较；启动 + 每 24h；失败静默。
+- 检查：`GET https://api.github.com/repos/feng5313/fcc/releases/latest`（UA `fcc/<ver>`）→ `tag_name` 与 `FCC_VERSION_STR` semver 比较；启动 + 每 24h；失败静默。
 - 选项（fcc.json `update` 节）：`remind_enabled`(默认 true)、`auto_enabled`(默认 false)、`last_check`。
 - 提醒：关于页顶部横幅「新版本 vX.Y.Z 可用」+「查看更新」打开 releases 页 + Toast（仅提醒模式）。
 - 自动更新流水：下载 `fcc-setup-<ver>-x64.exe`（Release asset）→ SHA-256 校验（release body `sha256:` 字段，缺失则报错放弃）→ 备份 `fcc.json`/`language.json` 到 `%LOCALAPPDATA%\fcc\backup\` → 运行安装器 `/S`（静默安装已存在；payload 不含用户配置 → **天然不破坏设置与数据**）→ 退出码 0 后重启自身；失败回滚备份并 Toast。
@@ -286,8 +286,8 @@ CMake:
 - 实例归属：`pending.flag` 含 `exe=<崩溃实例 exe 目录>` 行；下次启动仅当与当前 exe 目录一致才提示（多份安装互不打扰）；无归属行的旧标记视为匹配。
 - UI：崩溃后下次启动自动弹出**独立崩溃报告窗口**（报告预览/编辑 +「使用我的 GitHub 账号提交」+「忽略」+「不再提示」；GitHub 访问令牌缺失时窗口内嵌配置）；关于页「反馈与贡献」区块仅含 GitHub 访问令牌管理与加星支持（无崩溃报告 UI）。「不再提示」持久化 `fcc.json "crash"."silent"`，勾选后崩溃不再自动弹窗。
 - GitHub 认证：V1 = 用户自建 classic PAT（`public_repo`），`CryptProtectData`(DPAPI) 加密存 `%LOCALAPPDATA%\fcc\gh.token`；V1.5 备选 OAuth Device Flow（决策点 D4）。UI 明示用途仅限提交 issue 与查询 star。
-- 提交：`POST /repos/baowuchen/fcc/issues`，标题 `[crash] <ver> <异常码>`；**201 → 奖励一年**（`reward.issueUntil=now+365d`，同栈指纹去重，重复崩溃不重复奖励）。
-- 加星检测：`GET /user/starred/baowuchen/fcc`（带 token）→ 204=已加星；计费时检测，加星期间欠费冻结；结果缓存 24h（离线宽限）。
+- 提交：`POST /repos/feng5313/fcc/issues`，标题 `[crash] <ver> <异常码>`；**201 → 奖励一年**（`reward.issueUntil=now+365d`，同栈指纹去重，重复崩溃不重复奖励）。
+- 加星检测：`GET /user/starred/feng5313/fcc`（带 token）→ 204=已加星；计费时检测，加星期间欠费冻结；结果缓存 24h（离线宽限）。
 
 ### 4.7 compat 版本兼容管理（R9）
 
@@ -431,7 +431,7 @@ CMake:
 - [x] **P5-2** 自动更新流水（下载→SHA-256→配置备份→`/S` 静默→重启；失败回滚）（2026-09-14 完成，事务#1901）
 - [x] **P5-3** release 发布流程文档：body 附 `sha256: <hash>`（docs/release-checklist.md）
 - **实施实况（2026-09-14，事务#1901）**：`src/updater.{cpp,h}` 新增（明文白名单：纯下载与静默安装，自含 SHA-256 不依赖 pay_crypto）。
-  - 检查：`GET api.github.com/repos/baowuchen/fcc/releases/latest`（UA fcc/<ver> 由 net_http 统一注入，Accept `application/vnd.github+json`，15s）→ 解析 `tag_name`（去 v）+ body `sha256: <64hex>`（大小写不敏感/冒号可省/首处命中）+ `assets[].browser_download_url`（匹配 `fcc-setup-<ver>-x64.exe`，ver 不含 v）。semver major.minor.build 逐段数值比较（解析失败=视为相等不更新）。
+  - 检查：`GET api.github.com/repos/feng5313/fcc/releases/latest`（UA fcc/<ver> 由 net_http 统一注入，Accept `application/vnd.github+json`，15s）→ 解析 `tag_name`（去 v）+ body `sha256: <64hex>`（大小写不敏感/冒号可省/首处命中）+ `assets[].browser_download_url`（匹配 `fcc-setup-<ver>-x64.exe`，ver 不含 v）。semver major.minor.build 逐段数值比较（解析失败=视为相等不更新）。
   - 状态机：IDLE→CHECKING→(AVAILABLE|UP_TO_DATE|FAILED)；auto_enabled：AVAILABLE→DOWNLOADING→VERIFYING→READY→INSTALLING；全部互斥锁原子快照供 UI/Env 读。
   - 触发节奏：worker 线程启动 +3min 首检、此后每 24h；`update.last_check` 持久化 <24h 跳过（重启续期）；手动检查绕过节流；退出路径（fccForceExitNow）置取消标志。
   - 安装编排（stage 模式，关键设计）：`/S` 安装器 killOldInDir 会终止安装目录内全部 fcc.exe（**含发起更新的父进程**）→ 父进程无法亲自等待安装器。流水：worker 下载 `%TEMP%\fcc_update_<ver>.exe`→SHA-256 校验（不匹配删除+FAILED）→`settingsSaveNow()` 后备份 fcc.json/language.json 至 `%LOCALAPPDATA%\fcc\backup\<旧ver>\`→复制自身为 `%TEMP%\fcc_upd_stage.exe`→写计划文件→拉起 `--update-orchestrate <plan>`（main() 极早期拦截，无 UI/插件依赖）→父进程 fccForceExitNow 退出。stage：等安装器 ≤10min→退出码非 0 →回滚；GetFileVersionInfo 校验安装目录 fcc.exe 版本号（version.dll 动态加载）→不符/读失败→回滚备份+写 `HKCU\Software\fcc\pay_upd\result`；成功→按原命令行（去 --exit-sec/--debug-server 等调试参数）重启新 fcc.exe；下次启动读到 rollback 标记→Toast「已恢复原配置」。stage/计划/下载产物由新实例启动 +15s 一次性清理。
@@ -459,7 +459,7 @@ CMake:
     提交时按勾选剔除=默认脱敏，预览与提交体同源）。Release 构建 exe 旁 `fcc.map`
     （/MAP 产物）在下次启动加载报告时符号化（RVA→最近 `symbol+0xoff`；Preferred load
     address 换算；解析容错垃圾行/缺头；RelWithDebInfo 无 map 静默降级）。
-  - 提交：worker 线程 `net::post /repos/baowuchen/fcc/issues`（Authorization: token <PAT>，
+  - 提交：worker 线程 `net::post /repos/feng5313/fcc/issues`（Authorization: token <PAT>，
     Accept vnd.github+json，20s；title=`[crash] <ver> <异常码>`，body=脱敏符号化报告+补充说明）
     → 201 → 解析 `html_url` → 栈指纹 = SHA-256(原始 module+rva 栈文本) 前 16 字节 →
     `pay::onIssueSubmitted(url, fp)`：**fp 严格去重**（与已记录 issueFp 相同即拒绝，返回
@@ -468,7 +468,7 @@ CMake:
     保留）。PAT：CryptProtectData(CurrentUser) 加密 `%LOCALAPPDATA%\fcc\gh.token`；UI 引导
     （Settings → Developer settings → PAT(classic) → public_repo）+ 密码框 + 保存/清除 + 用途
     声明（仅提交 issue 与查询 star）。token/报告内容绝不写日志。
-  - 加星：`GET /user/starred/baowuchen/fcc` → 204=`pay::reportStarCheck(true)`（rewardStarUntil
+  - 加星：`GET /user/starred/feng5313/fcc` → 204=`pay::reportStarCheck(true)`（rewardStarUntil
     =now+48h 滑动窗口）/404=`reportStarCheck(false)`（不改状态，窗口自然过期）/其他=FAILED
     不动状态（24h 离线宽限语义）；启动 +5min 首检、此后每 24h（有 token 才做）；UI「为本项目
     加星，加星期间费用全免」+「检查加星状态」（无 token → NEED_TOKEN 提示）。pay_core 单测覆盖

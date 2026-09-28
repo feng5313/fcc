@@ -1,4 +1,4 @@
-# 风吹吹（FCC） 把你珍藏的风景，变为真正的宝藏！
+# 风吹吹（FCC） 风景，须有风！
 
 一个简单的看图工具，加了一点额外的功能。
 
@@ -8,7 +8,7 @@
 
 ### 安装（最终用户）
 
-1. 从 [Releases](https://github.com/baowuchen/fcc/releases) 下载 `fcc-setup-<version>-x64.exe`。
+1. 从 [Releases](https://github.com/feng5313/fcc/releases) 下载 `fcc-setup-<version>-x64.exe`。
 2. 安装完成后双击任意图片即可体验。
 
 ### 从源码构建（开发者）

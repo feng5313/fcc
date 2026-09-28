@@ -30,4 +30,4 @@
 	url = https://github.com/spnda/fastgltf.git
 [submodule "3rd/mpv"]
 	path = 3rd/mpv
-	url = https://github.com/baowuchen/fcc-3rd-mpv.git
+	url = https://github.com/feng5313/fcc-3rd-mpv.git

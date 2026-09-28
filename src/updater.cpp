@@ -70,9 +70,9 @@ namespace upd {
 // ============================================================================
 namespace {
 
-const char* kApiUrl = "https://api.github.com/repos/baowuchen/fcc/releases/latest";
+const char* kApiUrl = "https://api.github.com/repos/feng5313/fcc/releases/latest";
 const wchar_t* kReleasesPage =
-    L"https://github.com/baowuchen/fcc/releases/latest";
+    L"https://github.com/feng5313/fcc/releases/latest";
 const uint32_t kCheckTimeoutMs = 15000;    // GitHub API 检查（docs §4.5）
 const uint32_t kDownloadTimeoutMs = 60000; // 大文件下载每步接收超时
 const int kFirstCheckDelaySec = 3 * 60;    // 启动后 3 分钟首检

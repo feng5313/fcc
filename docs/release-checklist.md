@@ -1,7 +1,7 @@
 # fcc 发布检查单（release checklist）
 
 > 用途：每次 GitHub Release 发布前逐项核对。对应 docs/pay.md §8 P5-3 / §4.5 updater。
-> 仓库：`baowuchen/fcc`　产物：`fcc-setup-<M.m.b>-x64.exe`
+> 仓库：`feng5313/fcc`　产物：`fcc-setup-<M.m.b>-x64.exe`
 
 ---
 
@@ -72,7 +72,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 - [ ] GitHub release 页面核对 body 的 `sha256:` 行格式（64 hex、无空格插入）
 - [ ] 匿名 API 抽查：
       `curl -H "Accept: application/vnd.github+json" -H "User-Agent: fcc/x"`
-      `https://api.github.com/repos/baowuchen/fcc/releases/latest`
+      `https://api.github.com/repos/feng5313/fcc/releases/latest`
       → `tag_name` / `body` / `assets[0].browser_download_url` 三字段齐备
 - [ ] 更新 docs/pay.md 实施实况（若有链路变更）
 

@@ -480,7 +480,7 @@ static void testRewardFreeze() {
     CHECK_EQ_U64(oweAtGrant, 1785);
 
     // 崩溃报告奖励：issueUntil = now+365d（P6 前 URL 指纹路径，fp=nullptr）
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/1", nullptr));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/1", nullptr));
     CHECK_EQ_U64(pay::rewardRemainDays(), 365);
 
     // 冻结期内欠费不增长（+100d 后仍 1785）
@@ -1628,38 +1628,38 @@ static void testIssueFpDedup() {
     relaunch(dayFT(200));
 
     // 首次提交 fp1 → 接受，奖励 365 天
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/101", fp1));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/101", fp1));
     CHECK_EQ_U64(pay::rewardRemainDays(), 365);
 
     // 同 fp 重复提交 → 拒绝；+100d 后窗口不因重复提交顺延（剩 265 天）
-    CHECK(!pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/102", fp1));
+    CHECK(!pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/102", fp1));
     relaunch(dayFT(300));
     CHECK_EQ_U64(pay::rewardRemainDays(), 265);
 
     // 不同 fp（新崩溃）→ 接受；窗口自新提交时刻重置 365 天
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/103", fp2));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/103", fp2));
     CHECK_EQ_U64(pay::rewardRemainDays(), 365);
 
     // 指纹持久化跨重启：当前记录 fp2；fp2 仍拒绝、fp1 视为新崩溃接受
     relaunch(dayFT(301));
-    CHECK(!pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/104", fp2));
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/105", fp1));
+    CHECK(!pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/104", fp2));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/105", fp1));
 
     // 全零指纹 = 状态侧「从未记录」哨兵（SHA-256 前缀全零概率 2^-128）：
     // 存储槽保持零 → 重复全零指纹不会被去重（理论退化路径，实际不可达）
     setup();
     pay::init();
     relaunch(dayFT(200));
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/106", fpZero));
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/107", fpZero));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/106", fpZero));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/107", fpZero));
 
     // 无 fp 退化路径（旧调用形态）：URL 哈希去重
     setup();
     pay::init();
     relaunch(dayFT(200));
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/201", nullptr));
-    CHECK(!pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/201", nullptr));
-    CHECK(pay::onIssueSubmitted("https://github.com/baowuchen/fcc/issues/202", nullptr));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/201", nullptr));
+    CHECK(!pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/201", nullptr));
+    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/202", nullptr));
 }
 
 // =====================================================================================

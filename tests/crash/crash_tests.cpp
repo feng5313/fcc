@@ -407,9 +407,9 @@ static void testParseIssueUrl() {
 
     std::string url;
     CHECK(crashrep::parseIssueUrl(
-        "{\"id\":1,\"html_url\":\"https://github.com/baowuchen/fcc/issues/42\","
+        "{\"id\":1,\"html_url\":\"https://github.com/feng5313/fcc/issues/42\","
         "\"title\":\"[crash] 1.2.13 c0000094\"}", url));
-    CHECK(url == "https://github.com/baowuchen/fcc/issues/42");
+    CHECK(url == "https://github.com/feng5313/fcc/issues/42");
 
     CHECK(crashrep::parseIssueUrl("{\"html_url\":\"x\"}", url));
     CHECK(!crashrep::parseIssueUrl("{\"html_url\":\"\"}", url));       // 空 url
@@ -435,14 +435,14 @@ static void testSubmitFlow() {
     CHECK(crashrep::tokenFileExistsForTest());
 
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/100\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/100\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
 
     crashrep::runSubmitForTest(false, "happens on close");
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
     CHECK(g_issueCalls == 1);
-    CHECK(g_issueLastUrl == "https://github.com/baowuchen/fcc/issues/100");
+    CHECK(g_issueLastUrl == "https://github.com/feng5313/fcc/issues/100");
 
     // fp = sha256(原始栈 mod+rva 文本)[0..16)（帧集与 kSampleReport 一致）
     std::string stackText =
@@ -469,7 +469,7 @@ static void testSubmitFlow() {
     seedPending();
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/101\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/101\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(true, "");
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
@@ -483,7 +483,7 @@ static void testSubmitFlow() {
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     g_issueAccept = false;
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/102\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/102\"}";
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "DUP") == 0);
@@ -499,7 +499,7 @@ static void testSubmitFlow() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
     CHECK(g_issueCalls == 0);   // 未到 pay 核账
-    CHECK(g_httpLastUrl == "https://api.github.com/repos/baowuchen/fcc/issues");
+    CHECK(g_httpLastUrl == "https://api.github.com/repos/feng5313/fcc/issues");
     CHECK(std::filesystem::exists(g_crashDir / "pending.flag"));  // 保留可重试
 
     // --- 422（校验失败/重复 issue）→ FAILED ---
@@ -526,7 +526,7 @@ static void testSubmitFlow() {
     seedPending();
     crashrep::startupCoreForTest();
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/103\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/103\"}";
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
     CHECK(g_httpLastUrl.empty());   // 未发请求
@@ -619,7 +619,7 @@ static void testStarCheck() {
     CHECK(strcmp(crashrep::starStateStrForTest(), "STARRED") == 0);
     CHECK(g_starCalls == 1);
     CHECK(g_starLastArg == true);
-    CHECK(g_httpLastUrl == "https://api.github.com/user/starred/baowuchen/fcc");
+    CHECK(g_httpLastUrl == "https://api.github.com/user/starred/feng5313/fcc");
 
     // --- 404 → pay(false) → NOT_STARRED ---
     setupCommon();
@@ -659,7 +659,7 @@ static void testSymbolizeEndToEnd() {
     seedPending();
     writeFileStr(g_exeDir / "fcc.map", kMapFixture);
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/200\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/200\"}";
     crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
@@ -694,7 +694,7 @@ static void testSymbolizeEndToEnd() {
     // 正确指纹 → 符号化生效
     seedWithMapHash(hex, "20260914_020000_C0000094.txt");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/201\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/201\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
@@ -703,7 +703,7 @@ static void testSymbolizeEndToEnd() {
     // 错误指纹（本地 map 与崩溃实例非同次链接）→ 宁缺毋错，跳过符号化
     seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
     g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/baowuchen/fcc/issues/202\"}";
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/202\"}";
     crashrep::startupCoreForTest();
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
