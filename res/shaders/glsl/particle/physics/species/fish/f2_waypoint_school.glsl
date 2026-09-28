@@ -132,15 +132,18 @@
                         int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
                                               diskWp, evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp);
-                        // 常规航点避驱离圈(防航点引群回圈边对冲)
-                        pickS = wpAvoidMouse(pickS, fishMouseAttract,
-                                             fishViewCe, fishViewSe, pxS);
-                        // 事件区段编码: 逃离语义标记(夺食抑制/锚点豁免消费)
-                        p.extra3.x = evtW ? -(float(pickS) + 262145.0)
-                                          : -(float(pickS) + 1.0);
-                        cellS = pickS;
-                        cellWpS = true;
-                        wpS = bioCellCenter(pickS);
+                        // -1=无合规航点(极窄水域), 保持旧航点粘滞
+                        if(pickS >= 0){
+                            // 常规航点避驱离圈(防航点引群回圈边对冲)
+                            pickS = wpAvoidMouse(pickS, fishMouseAttract,
+                                                 fishViewCe, fishViewSe, pxS);
+                            // 事件区段编码: 逃离语义标记(夺食抑制/锚点豁免消费)
+                            p.extra3.x = evtW ? -(float(pickS) + 262145.0)
+                                              : -(float(pickS) + 1.0);
+                            cellS = pickS;
+                            cellWpS = true;
+                            wpS = bioCellCenter(pickS);
+                        }
                     }
                 }
                 if(cellWpS)
@@ -347,14 +350,17 @@
                                               evtW ? maxSpdF : 0.0,
                                               evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp);
-                        pickM = wpAvoidMouse(pickM, fishMouseAttract,
-                                             fishViewCe, fishViewSe, pxS);
-                        p.extra3.x = evtW ? -(float(pickM) + 262145.0)
-                                          : -(float(pickM) + 1.0);
-                        cellM = pickM;
-                        cellWpM = true;
-                        isEvtWpM = evtW;
-                        wpM = bioCellCenter(pickM);
+                        // -1=无合规航点, 保持旧航点(同S)
+                        if(pickM >= 0){
+                            pickM = wpAvoidMouse(pickM, fishMouseAttract,
+                                                 fishViewCe, fishViewSe, pxS);
+                            p.extra3.x = evtW ? -(float(pickM) + 262145.0)
+                                              : -(float(pickM) + 1.0);
+                            cellM = pickM;
+                            cellWpM = true;
+                            isEvtWpM = evtW;
+                            wpM = bioCellCenter(pickM);
+                        }
                     }
                     if(cellWpM && isEvtWpM){
                         goalP = wpM;      // 目标=自己的事件航点(存储, 粘滞)
@@ -424,6 +430,8 @@
                                 int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
                                                           diskWp, evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
                                                           mouseWpP, inflR_W, paceSp);
+                                // -1=无合规航点, 保持旧航点(同S)
+                                if(bestCell >= 0){
                                 // 航点6邻格有同类 → 向前延伸重决策
                                 bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
                                                                evtH ? maxSpdF : 0.0, evtH ? evtDurW : 0.0,
@@ -440,6 +448,7 @@
                                                   : -(float(bestCell) + 1.0);
                                 headWp = bioCellCenter(bestCell);
                                 cellWp = true;
+                                }
                             }
                         }
                     }
@@ -496,6 +505,8 @@
                                                                 boundsExtF, diskWp,
                                                                 evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                 mouseWpP, inflR_W, paceSp);
+                                        // -1=无合规航点, 保持旧航点(同S)
+                                        if(pickJ2 >= 0){
                                         pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
                                                                     evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                     bioSpecies, idx + 1u, pos, boundsCnF,
@@ -512,6 +523,7 @@
                                         haveGoal = true;
                                         gotH = true;
                                         takeOver = true;
+                                        }
                                         // 本帧即头鱼状态(下方paceSp锁巡游档/
                                         // 模锁消费schoolAmHead)
                                         amHead = true;
@@ -567,15 +579,18 @@
                         int pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
                                               diskWp, evtW ? maxSpdF : 0.0, evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp);
-                        // 常规航点避驱离圈(无头鱼自巡游同避)
-                        pickL = wpAvoidMouse(pickL, fishMouseAttract,
-                                             fishViewCe, fishViewSe, pxS);
-                        // 事件区段编码(逃离语义标记, 同S/H/J2)
-                        p.extra3.x = evtW ? -(float(pickL) + 262145.0)
-                                          : -(float(pickL) + 1.0);
-                        cellL = pickL;
-                        cellWpL = true;
-                        wpL = bioCellCenter(pickL);
+                        // -1=无合规航点, 保持旧航点(同S)
+                        if(pickL >= 0){
+                            // 常规航点避驱离圈(无头鱼自巡游同避)
+                            pickL = wpAvoidMouse(pickL, fishMouseAttract,
+                                                 fishViewCe, fishViewSe, pxS);
+                            // 事件区段编码(逃离语义标记, 同S/H/J2)
+                            p.extra3.x = evtW ? -(float(pickL) + 262145.0)
+                                              : -(float(pickL) + 1.0);
+                            cellL = pickL;
+                            cellWpL = true;
+                            wpL = bioCellCenter(pickL);
+                        }
                     }
                     if(cellWpL){
                         goalP = wpL;

@@ -392,53 +392,41 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             use = clamp(cc + stD, ivec3(1), ivec3(62));
         }
     } else {
-        // 越界/出水/出固定位置圆盘 → 沿方向缩距截断至界内(保持方向,
-        // 原始设计: 反向=到边界掉头=方向跳变源; 截断=朝边界游到最近界内点)
-        for(int kT = 0; kT < 10; ++kT){
-            ivec3 cand = cc + st;
-            if(cand.x >= 1 && cand.x <= 62 && cand.y >= 1 && cand.y <= 62
-               && cand.z >= 1 && cand.z <= 62){
-                int ciC = cand.x + 64 * (cand.y + 64 * cand.z);
-                vec3 ctrC = bioCellCenter(ciC);
-                // 按目标格中心实际仰角复核30°锥(补水平步去竖直步)
-                float dzC = ctrC.z - fromPos.z;
-                vec2 dhC = ctrC.xy - fromPos.xy;
-                if(abs(dzC) > 0.0 && dot(dhC, dhC) < dzC * dzC * 3.0){
-                    vec2 hW2 = nd.xy;
-                    float hlW2 = length(hW2);
-                    if(hlW2 < 1e-4) hW2 = vec2(cos(salt * 7.31), sin(salt * 7.31));
-                    else            hW2 /= hlW2;
-                    ivec3 st2 = ivec3(0);
-                    if(abs(hW2.x) >= abs(hW2.y))
-                        st2.x = (hW2.x >= 0.0) ? max(steps, 1) : -max(steps, 1);
-                    else
-                        st2.y = (hW2.y >= 0.0) ? max(steps, 1) : -max(steps, 1);
-                    ivec3 cand2 = cc + st2;
-                    if(cand2.x >= 1 && cand2.x <= 62 && cand2.y >= 1 && cand2.y <= 62
-                       && cand2.z >= 1 && cand2.z <= 62){
-                        cand = cand2;
-                        ctrC = bioCellCenter(cand2.x + 64 * (cand2.y + 64 * cand2.z));
-                    }
-                }
-                if(bioWpInside(ctrC, domCn, domExt, diskR)
-                   && !bioCellRim(cand, domCn, domExt, diskR)
-                   && !(uWaterMaskActive > 0.5 && waterAt3(ctrC.xy) < 0.85)
-                   && !wpPathBlocked(fromPos, ctrC)){
-                    use = cand;
-                    break;
-                }
-            }
-            ivec3 stN = ivec3(int(round(float(st.x) * 0.72)),
-                              int(round(float(st.y) * 0.72)),
-                              int(round(float(st.z) * 0.72)));
-            if(stN.x == 0 && stN.y == 0 && stN.z == 0) break;
-            st = stN;
+        // 方向扇区搜索: 主向候选不满足(界内/域内/非rim/深水/连线通)时
+        // 水平面内旋转±30°档位重试, 步数恒=steps — 航点距离恒=速度×3~6s
+        // (缩距截断产生近距航点=立即到达高频重决策=绕圈死循环)
+        ivec3 useS = cc;
+        bool okS = false;
+        for(int kR = 0; kR < 19 && !okS; kR++){
+            float angR = (kR == 0) ? 0.0
+                      : ((kR % 2 == 1) ? 1.0 : -1.0)
+                        * float((kR + 1) / 2) * 0.3491;   // 20°步进, ±180°
+            float caR = cos(angR), saR = sin(angR);
+            vec3 ndR = vec3(nd.x * caR - nd.y * saR,
+                            nd.x * saR + nd.y * caR, nd.z);
+            ivec3 stR = ivec3(int(round(ndR.x * float(steps))),
+                              int(round(ndR.y * float(steps))),
+                              int(round(ndR.z * float(steps))));
+            if(stR.x == 0 && stR.y == 0 && stR.z == 0) continue;
+            ivec3 cand = cc + stR;
+            if(cand.x < 1 || cand.x > 62 || cand.y < 1 || cand.y > 62
+               || cand.z < 1 || cand.z > 62) continue;
+            int ciC = cand.x + 64 * (cand.y + 64 * cand.z);
+            vec3 ctrC = bioCellCenter(ciC);
+            if(!bioWpInside(ctrC, domCn, domExt, diskR)) continue;
+            if(bioCellRim(cand, domCn, domExt, diskR)) continue;
+            if(uWaterMaskActive > 0.5 && waterAt3(ctrC.xy) < 0.85) continue;
+            if(wpPathBlocked(fromPos, ctrC)) continue;
+            useS = cand; okS = true;
         }
-        if(use.x == cc.x && use.y == cc.y && use.z == cc.z){
-            // 兜底: 缩距全败(贴边/角落)→同射线几何(常规速度/时长)
+        use = useS;
+        if(!okS){
+            // 兜底: 扇区全败(极窄水域)→射线几何; 射线点距<1s距离
+            // (严重缩水=高频重决策源)→返回-1, 调用方保持旧航点粘滞
             float durB = (durOv > 0.1) ? durOv : (3.0 + fract(salt * 5.7) * 3.0);
-            vec3 pB = fleeRayGoal(fromPos, nd, max(length(dir), 1.0) * durB,
+            vec3 pB = fleeRayGoal(fromPos, nd, spdWp * durB,
                                   domCn, domExt, diskR);
+            if(length(pB - fromPos) < spdWp * 1.0) return -1;
             vec3 gszB = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
             vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
             use = clamp(ivec3(round(relB)), ivec3(1), ivec3(62));
@@ -467,6 +455,12 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         vec2 dhE = ctrE.xy - fromPos.xy;
         if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 3.0)
             use.z = clamp(cc.z, 1, 62);
+    }
+    // 巡航航点距离终检(rim内推/z拉回缩水防御): <1s距离→-1(保持旧航点,
+    // 近点=立即到达高频重决策); 事件航点不受限(时长1~2s+极速)
+    if(!evtC){
+        int ciF = use.x + 64 * (use.y + 64 * use.z);
+        if(length(bioCellCenter(ciF) - fromPos) < spdWp * 1.0) return -1;
     }
     return use.x + 64 * (use.y + 64 * use.z);
 }
@@ -515,6 +509,7 @@ int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
         salt += 0.618034;                             // 盐递变 → 偏转重抽
         cell = bioStepWp(cc, dir, salt, fromPos, domCn, domExt, diskR, spdOv, durOv,
                          mousePx, inflR, cruiseSpd);
+        if(cell < 0) break;   // 无合规航点, 保持上一轮结果
     }
     return cell;
 }
