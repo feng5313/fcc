@@ -20,6 +20,7 @@
 #include "log.h"
 #include "particle/particle_ui.h"  // g_particleUI(particle.uiVisible)
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
+#include <set>
 #include <vector>
 
 #ifdef _WIN32
@@ -410,11 +411,17 @@ void Env::initBuiltins() {
     // Env 扁平化为点分路径 config.<分类>.<键>;
     // get: 从 configToJson() 快照取值(实时重建快照保证最新);
     // set: 单键嵌套 patch → jsonToConfig 应用(与设置面板同一路径), 置脏持久化。
+    // ⚠ 动态键映射表(键=用户数据: dll名/lua脚本名, 可含'.')不下钻拆键 —
+    // 否则 "explorer.lua" 会被错拆成嵌套 explorer{lua} 导致写坏配置结构,
+    // 整表注册为单一 object 字段读写。
+    static const std::set<std::string> kOpaqueKeyMaps = {
+        "plugins.switches", "extensions.switches"};
     {
         std::string curPath;  // 相对 config. 的点分路径
         std::function<void(const nlohmann::json&)> walk =
             [&](const nlohmann::json& node) {
-                if (node.is_object()) {
+                if (node.is_object() &&
+                    !kOpaqueKeyMaps.count(curPath)) {
                     for (auto it = node.begin(); it != node.end(); ++it) {
                         std::string save = curPath;
                         if (!curPath.empty()) curPath += '.';
@@ -424,7 +431,7 @@ void Env::initBuiltins() {
                     }
                     return;
                 }
-                // 叶子(含数组) → 注册 config.<path>
+                // 叶子(含数组/动态键映射表) → 注册 config.<path>
                 const std::string path = curPath;
                 if (path.empty()) return;
                 const std::string fname = "config." + path;
@@ -448,6 +455,7 @@ void Env::initBuiltins() {
                     : node.is_number_float() ? "float"
                     : node.is_number_integer() ? "int"
                     : node.is_array() ? "array"
+                    : node.is_object() ? "object"  // 动态键映射表(整表)
                     : "string",
                     false,
                     [path, splitPath](JsonRef& out) {

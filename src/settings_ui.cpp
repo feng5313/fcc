@@ -1173,7 +1173,8 @@ static void jsonToConfig(const json &j) {
   // Generic plugin switches
   if (j.contains("plugins") && j["plugins"].contains("switches")) {
       for (auto& [k, v] : j["plugins"]["switches"].items())
-          g_config.pluginSwitches[k] = v.get<bool>();
+          if (v.is_boolean())  // 键=dll名(可含'.'); 损坏/错拆形态静默跳过
+              g_config.pluginSwitches[k] = v.get<bool>();
   }
   if (j.contains("plugins") && j["plugins"].contains("localDirs") &&
       j["plugins"]["localDirs"].is_array()) {
@@ -1185,7 +1186,8 @@ static void jsonToConfig(const json &j) {
   // Extension package switches
   if (j.contains("extensions") && j["extensions"].contains("switches")) {
       for (auto& [k, v] : j["extensions"]["switches"].items())
-          g_config.extensionSwitches[k] = v.get<bool>();
+          if (v.is_boolean())  // 键=包名/lua脚本名(可含'.'); 损坏形态静默跳过
+              g_config.extensionSwitches[k] = v.get<bool>();
   }
   if (j.contains("extensions") && j["extensions"].contains("localDirs") &&
       j["extensions"]["localDirs"].is_array()) {
