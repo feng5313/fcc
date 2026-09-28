@@ -456,9 +456,17 @@
                 fishSteerDir2 = vec2(-dir2.x, -dir2.y * fishViewCe);
                 fishSteerDirZ = dir2.y * fishViewSe;
                 // 点击散开同款C-start全或无激活
-                fishSteerW = max(fishSteerW,
-                                 smoothstep(0.10, 0.45, 0.9 * falloff2));
+                float impS6 = smoothstep(0.10, 0.45, 0.9 * falloff2);
+                fishSteerW = max(fishSteerW, impS6);
                 fishSteerOrbit = 0.0;
+                // 点击逃离→吸引不应期(extra2.x, 与威胁逃离f4同槽同门):
+                // 抑制门(f1块首)清attract信号 — 否则点击间隙attract抢回
+                // 模式(四阶段冲回鼠标+锚点拉拽)=连点环带抖动根源;
+                // 逃离持续由航点粘滞承载(信号消失后仍seek逃离航点),
+                // 停手后不应期(3s)结束自然回游。写阈值与逃离冲量同源
+                // (有感才写); max写入不缩短威胁逃离10s冷却。
+                if(impS6 > 0.0)
+                    p.extra2.x = max(p.extra2.x, time + 3.0);
             } else {
                 accel.xy -= dir2 * scatter * 24000.0 * falloff2;
                 float zScatter = fract(seed * 0.731) * 2.0 - 1.0;

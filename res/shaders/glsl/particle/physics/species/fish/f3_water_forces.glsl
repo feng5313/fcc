@@ -160,20 +160,14 @@
             // 鼠标转向全鱼统一(世界系水面xy) — fishSteerDir2=检测端同系
             // 2D期望行进向
             if(fishSteerOrbit < 1.5){
-                // — 驱离: 逃离行为状态(目标=背离鼠标600px远点, 整体改写) —
+                // — 驱离/点击散开: 逃离目标=3D背离向远点fleeGoalShape整形
+                // (直线逃离/贴壁切向滑行+域内钳 — 旧径向clamp到墙面=贴墙
+                // 钉死+角落乒乓源); z纵深通道并入(3D向, 钳生物网格全域)。
                 if(fishSteerW > 0.001){
-                    targetF.xy = pos.xy + fishSteerDir2 * max(600.0 * pxS, 400.0);
-                    targetF.xy = clamp(targetF.xy,
-                                       boundsCnF.xy - boundsExtF.xy * 0.92,
-                                       boundsCnF.xy + boundsExtF.xy * 0.92);
-                    // 纵深逃离通道 — 世界z目标=同向背离远点(fishSteerDir2/Z=
-                    // 单位3D行进向, 侧视下鼠标上方鱼向屏内/下方鱼向屏外正确
-                    // 逃离); Δ=0(俯视锚)时Z≡0不触z目标。
-                    // z域钳=生物网格全域(深水/浅水端可达; 按boundsExtF×0.92
-                    // 钳中部会限制全深, 鼠标在水面/水底时鱼到不了)。
-                    if(abs(fishSteerDirZ) > 1e-4)
-                        targetF.z = clamp(pos.z + fishSteerDirZ * max(600.0 * pxS, 400.0),
-                                          uBioGridMin.z, uBioGridMax.z);
+                    targetF = fleeGoalShape(pos,
+                                            fleeDirStable(vec3(fishSteerDir2, fishSteerDirZ), vel),
+                                            max(600.0 * pxS, 400.0),
+                                            boundsCnF, boundsExtF);
                 }
             } else {
                 // 吸引期不做连续场目标偏转 — 目标方向每帧朝fishSteerDir2

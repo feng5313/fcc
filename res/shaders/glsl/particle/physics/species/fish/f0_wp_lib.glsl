@@ -88,6 +88,94 @@ int bioMirrorAxis(int v){
     return v;
 }
 
+
+// === 事件逃离方向(背离鼠标3D射线/威胁点位置, 调用方构建)归一 ===
+vec3 fleeDirStable(vec3 away3, vec3 velV){
+    float aL = length(away3);
+    if(aL < 1e-3){
+        float vl0 = length(velV);
+        return (vl0 > 1e-3) ? velV / vl0 : vec3(1.0, 0.0, 0.0);
+    }
+    return away3 / aL;
+}
+
+// === 沿背离向取网格域内最远可达点(射线-盒出口截断=保满距离) ===
+// 逃离几何与轴向无关: 方向=背离鼠标射线/威胁点(调用方构建), 航点=沿该
+// 方向在网格域内的射线出口(满距离截断); 出口可达<50%期望距(墙/角遮挡)
+// →前向扇形摆向(0/±45/±90°, dot≥0)取可达最长者; 前向扇全空才允许
+// 回头兜底(±135/180°) — 距离优先只在前向扇内做, 否则远离边界处回头
+// 出口恒最长=航点掉头=边界环带振荡。落岸(mask)候选无效取次优。
+// 一次事件一次决策由调用方承载。
+vec3 fleeRayGoal(vec3 fromPos, vec3 dirAway, float wantD,
+                 vec3 domCn, vec3 domExt, float diskR){
+    vec3 d = (length(dirAway) > 1e-3) ? normalize(dirAway)
+                                      : vec3(1.0, 0.0, 0.0);
+    vec3 gszC = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+    vec3 loB = uBioGridMin + gszC * 1.5;
+    vec3 hiB = uBioGridMax - gszC * 1.5;
+    float minD = wantD * 0.5;
+    float bestTF = -1.0, bestTB = -1.0;
+    vec3 bestPF = fromPos, bestPB = fromPos;
+    for(int kR = 0; kR < 7; ++kR){
+        float aR = (kR == 0) ? 0.0
+                 : ((kR % 2 == 1) ? 0.7853982 * float((kR + 1) / 2)
+                                  : -0.7853982 * float(kR / 2));
+        float caR = cos(aR), saR = sin(aR);
+        vec3 nR = vec3(caR * d.x - saR * d.y,
+                       saR * d.x + caR * d.y, d.z);
+        // 射线-盒出口距离(网格域∩活动域)
+        float tEx = 1e9;
+        if(nR.x >  1e-5) tEx = min(tEx, (hiB.x - fromPos.x) / nR.x);
+        else if(nR.x < -1e-5) tEx = min(tEx, (loB.x - fromPos.x) / nR.x);
+        if(nR.y >  1e-5) tEx = min(tEx, (hiB.y - fromPos.y) / nR.y);
+        else if(nR.y < -1e-5) tEx = min(tEx, (loB.y - fromPos.y) / nR.y);
+        if(nR.z >  1e-5) tEx = min(tEx, (hiB.z - fromPos.z) / nR.z);
+        else if(nR.z < -1e-5) tEx = min(tEx, (loB.z - fromPos.z) / nR.z);
+        if(domExt.x > 1.0){
+            if(nR.x >  1e-5) tEx = min(tEx, (domCn.x + domExt.x - fromPos.x) / nR.x);
+            else if(nR.x < -1e-5) tEx = min(tEx, (domCn.x - domExt.x - fromPos.x) / nR.x);
+            if(nR.y >  1e-5) tEx = min(tEx, (domCn.y + domExt.y - fromPos.y) / nR.y);
+            else if(nR.y < -1e-5) tEx = min(tEx, (domCn.y - domExt.y - fromPos.y) / nR.y);
+            if(nR.z >  1e-5) tEx = min(tEx, (domCn.z + domExt.z - fromPos.z) / nR.z);
+            else if(nR.z < -1e-5) tEx = min(tEx, (domCn.z - domExt.z - fromPos.z) / nR.z);
+        }
+        if(diskR > 0.5){
+            // 射线-圆盘出口(活动域为圆盘时xy按半径截断)
+            vec2 rvD = fromPos.xy - domCn.xy;
+            float bD = dot(rvD, nR.xy);
+            float rD = max(diskR - gszC.x * 1.5, diskR * 0.55);
+            float cD = dot(rvD, rvD) - rD * rD;
+            float disc = bD * bD - cD;
+            tEx = (disc > 0.0) ? min(tEx, max(-bD + sqrt(disc), 0.0)) : 0.0;
+        }
+        tEx = clamp(tEx, 0.0, wantD);
+        if(tEx < 1.0) continue;
+        vec3 pB = fromPos + nR * tEx;
+        if(uWaterMaskActive > 0.5 && waterAt3(pB.xy) < 0.5) continue;
+        if(kR == 0 && tEx >= minD) return pB;   // 原方向可达过半=保方向直出
+        // 前向扇(dot≥0, 含±90°贴墙滑行)内距离优先; 回头候选(±135/180°)
+        // 仅当前向扇全空时兜底 — 远离边界处回头出口恒最长, 距离优先选中
+        // 它=航点掉头=边界环带振荡(实测dmed冻结785px抖动根源)
+        float fwdR = nR.x * d.x + nR.y * d.y;
+        if(fwdR >= -0.001){
+            if(tEx > bestTF){ bestTF = tEx; bestPF = pB; }
+        } else {
+            if(tEx > bestTB){ bestTB = tEx; bestPB = pB; }
+        }
+    }
+    if(bestTF > 0.0) return bestPF;
+    if(bestTB > 0.0) return bestPB;
+    return fromPos + d * min(wantD, 60.0);
+}
+
+vec3 fleeGoalShape(vec3 fromPos, vec3 dirAway, float dist,
+                   vec3 domCn, vec3 domExt){
+    // 成员/单鱼逃离目标: 同事件航点射线几何(参数保留兼容调用方)
+    return fleeRayGoal(fromPos, dirAway, max(dist, 60.0),
+                       domCn, domExt, 0.0);
+}
+
+
 // 转向后沿"速度挡位×3~6秒"的生物格前进(越界/出水/出圆盘→截断至界内).
 // 人已经贴在边界上时, 新方向改向域内.
 // spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
@@ -109,30 +197,30 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     float gszW = max((uBioGridMax.x - uBioGridMin.x) / float(BIO_DIM), 1e-3);
     vec3 nOut = vec3(0.0);
     bool hit = false;
-    // 边缘附近2格内 → 航点决策避开边缘(方向改向内/切向, 不选朝外)
+    // 边缘附近2格内 → 常规航点决策避开边缘(方向改向内, 不选朝外);
+    // 事件航点走fleeRayGoal射线几何(背离射线/威胁点, 无轴向特判)
     float edgeRW = 2.0 * gszW;
-    if(diskR > 0.5){
-        vec2 rv = fromPos.xy - domCn.xy;
-        float rl = length(rv);
-        if(rl > max(diskR - edgeRW, diskR * 0.5) && rl > 1.0){
-            hit = true;
-            nOut = vec3(rv / rl, 0.0);
+    if(!evtC){
+        if(diskR > 0.5){
+            vec2 rv = fromPos.xy - domCn.xy;
+            float rl = length(rv);
+            if(rl > max(diskR - edgeRW, diskR * 0.5) && rl > 1.0){
+                hit = true;
+                nOut = vec3(rv / rl, 0.0);
+            }
+        } else {
+            vec3 rel = fromPos - domCn;
+            vec3 lim = max(domExt, vec3(1.0));
+            if(abs(rel.x) > lim.x - edgeRW){ hit = true; nOut.x = sign(rel.x); }
+            if(abs(rel.y) > lim.y - edgeRW){ hit = true; nOut.y = sign(rel.y); }
+            float gzZw = max((uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM), 1e-3);
+            if(fromPos.z < uBioGridMin.z + 2.0 * gzZw){ hit = true; nOut.z = 1.0; }
+            else if(fromPos.z > uBioGridMax.z - 2.0 * gzZw){ hit = true; nOut.z = -1.0; }
+            if(hit && dot(nOut, nOut) > 0.5) nOut = normalize(nOut);
+            if(hit && dot(nd, nOut) > -0.35)
+                nd = normalize(nd - nOut * (dot(nd, nOut) + 0.65));
         }
-    } else {
-        vec3 rel = fromPos - domCn;
-        vec3 lim = max(domExt, vec3(1.0));
-        if(abs(rel.x) > lim.x - edgeRW){ hit = true; nOut.x = sign(rel.x); }
-        if(abs(rel.y) > lim.y - edgeRW){ hit = true; nOut.y = sign(rel.y); }
-        // z(水深)边缘=生物网格层两端(2格内才内向) — 深水/
-        // 浅水端为合法活动区(按domExt.z判边缘会把极端层鱼方向恒
-        // 推向中部); xy仍按活动域边缘回避。
-        float gzZw = max((uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM), 1e-3);
-        if(fromPos.z < uBioGridMin.z + 2.0 * gzZw){ hit = true; nOut.z = 1.0; }
-        else if(fromPos.z > uBioGridMax.z - 2.0 * gzZw){ hit = true; nOut.z = -1.0; }
-        if(hit && dot(nOut, nOut) > 0.5) nOut = normalize(nOut);
     }
-    if(hit && dot(nd, nOut) > -0.35)
-        nd = normalize(nd - nOut * (dot(nd, nOut) + 0.65));
     // 航点距离=速度挡位×3~6秒（生物格折算） — 固定"2~10格"步数
     // 使快鱼航段过短(频繁换点=边界方向抖动源); 慢鱼相对过长(到达迟滞)。
     // 事件航点=最高速度挡位×固定2秒(spdOv/durOv覆盖)
@@ -173,11 +261,31 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         if(abs(float(st.z)) > capW)
             st.z = (st.z > 0 ? 1 : -1) * max(int(capW), 1);
     }
-    // 越界/出水/出固定位置圆盘 → 沿方向缩距**截断至界内**
-    // (保持方向) — 不用"反向(cc-st)+镜像": 反向=到边界掉头, 是底部/边缘
-    // 方向跳变源; 截断=鱼朝边界继续游到最近界内点, 下段决策再自然回域。
+    // 事件航点: 射线几何最远可达点(fleeRayGoal: 背离鼠标射线/威胁点,
+    // 保满距离, 遮挡摆向距离优先) → 转格; 一次事件一次决策由调用方承载。
+    // 常规航点: 缩距截断环(原始设计), 全败兜底同射线几何。
     ivec3 use = cc;
-    {
+    if(evtC){
+        float durE = (durOv > 0.1) ? durOv : 2.0;
+        vec3 pB = fleeRayGoal(fromPos, nd, max(spdOv, 1.0) * durE,
+                              domCn, domExt, diskR);
+        vec3 gszB = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+        vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
+        use = clamp(ivec3(round(relB)), ivec3(1), ivec3(62));
+        // 塌缩回自身格守卫: 沿nd主轴推1格(防贴身目标=到达即重决策)
+        if(use == cc){
+            ivec3 stD = ivec3(0);
+            if(abs(nd.x) >= abs(nd.y) && abs(nd.x) >= abs(nd.z))
+                stD.x = (nd.x >= 0.0) ? 1 : -1;
+            else if(abs(nd.y) >= abs(nd.z))
+                stD.y = (nd.y >= 0.0) ? 1 : -1;
+            else
+                stD.z = (nd.z >= 0.0) ? 1 : -1;
+            use = clamp(cc + stD, ivec3(1), ivec3(62));
+        }
+    } else {
+        // 越界/出水/出固定位置圆盘 → 沿方向缩距截断至界内(保持方向,
+        // 原始设计: 反向=到边界掉头=方向跳变源; 截断=朝边界游到最近界内点)
         for(int kT = 0; kT < 10; ++kT){
             ivec3 cand = cc + st;
             if(cand.x >= 1 && cand.x <= 62 && cand.y >= 1 && cand.y <= 62
@@ -185,10 +293,9 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                 int ciC = cand.x + 64 * (cand.y + 64 * cand.z);
                 vec3 ctrC = bioCellCenter(ciC);
                 // 按目标格中心实际仰角复核30°锥(补水平步去竖直步)
-                // 事件航点跳过(同上evtC — 无轴向压制)
                 float dzC = ctrC.z - fromPos.z;
                 vec2 dhC = ctrC.xy - fromPos.xy;
-                if(!evtC && abs(dzC) > 0.0 && dot(dhC, dhC) < dzC * dzC * 3.0){
+                if(abs(dzC) > 0.0 && dot(dhC, dhC) < dzC * dzC * 3.0){
                     vec2 hW2 = nd.xy;
                     float hlW2 = length(hW2);
                     if(hlW2 < 1e-4) hW2 = vec2(cos(salt * 7.31), sin(salt * 7.31));
@@ -218,19 +325,14 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             if(stN.x == 0 && stN.y == 0 && stN.z == 0) break;
             st = stN;
         }
-        // 缩距到0仍无界内点 → 沿dir射线到边界盒交点(内缩1.5格)
-        // — 保持航向(逃离方向贴边滑行); 旧"朝域心1格"与逃离方向
-        // 相反=边界抖动源(驱离向外vs航点向内打架)
         if(use.x == cc.x && use.y == cc.y && use.z == cc.z){
-            float tRay = 60.0;
-            if(nd.x >  1e-4) tRay = min(tRay, (61.5 - float(cc.x)) / nd.x);
-            else if(nd.x < -1e-4) tRay = min(tRay, (1.5 - float(cc.x)) / nd.x);
-            if(nd.y >  1e-4) tRay = min(tRay, (61.5 - float(cc.y)) / nd.y);
-            else if(nd.y < -1e-4) tRay = min(tRay, (1.5 - float(cc.y)) / nd.y);
-            if(nd.z >  1e-4) tRay = min(tRay, (61.5 - float(cc.z)) / nd.z);
-            else if(nd.z < -1e-4) tRay = min(tRay, (1.5 - float(cc.z)) / nd.z);
-            tRay = max(tRay, 1.0);
-            use = clamp(cc + ivec3(round(nd * tRay)), ivec3(1), ivec3(62));
+            // 兜底: 缩距全败(贴边/角落)→同射线几何(常规速度/时长)
+            float durB = (durOv > 0.1) ? durOv : (3.0 + fract(salt * 5.7) * 3.0);
+            vec3 pB = fleeRayGoal(fromPos, nd, max(length(dir), 1.0) * durB,
+                                  domCn, domExt, diskR);
+            vec3 gszB = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+            vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
+            use = clamp(ivec3(round(relB)), ivec3(1), ivec3(62));
         }
     }
     // rim内推: 常规航点离边(域墙内一圈); 事件航点豁免(保持逃离方向,
