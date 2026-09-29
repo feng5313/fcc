@@ -1261,17 +1261,20 @@ void ParticleSystem::computeFishDomain() {
     float mn[3] = {env_.boundMinX, env_.boundMinY, env_.boundMinZ};
     float mx[3] = {env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ};
     if (fullFish) {
-        // 域=RT全幅(图片/屏幕AABB): 鱼中心可达边缘, 域缘鱼身一半出界
-        // (风主钦定"半条鱼出图片/屏幕"语义 — 中心贴边+mesh体轴外露);
-        // 相机1:1平面推至z最近端(persp≤1)→中心投影恒不越边, 出界量
-        // 恒为鱼体前段(≈半条), 整条鱼出界不可能。
-        const float hx = screenW_ * 0.50f, hy = screenH_ * 0.50f;
+        // 域x/y=±0.56×RT — persp中位内缩补偿+半条出界裕量: 相机1:1平面
+        // 在域z最近端(persp(zMax)=1), z<zMax投影内缩 → 域缘取1.12倍
+        // (风主钦定"半条红鲤出图片/屏幕"且复检"不够"加大): 域缘鱼
+        // z=zMax投影0.56W出界60px≈红鲤半条+(全长~85px), z中位出界38px,
+        // z=−zMax内缩贴边 — 出界量随深度梯度。巡航带由f1目标域0.455
+        // 系数钳在±0.5W(贴边), 出界主体=过冲/域缘鱼。整条出界仅z深
+        // 过冲+贴域缘的罕见瞬态(越域回返拉回)。
+        const float hx = screenW_ * 0.56f, hy = screenH_ * 0.56f;
         mn[0] = std::max(mn[0], -hx); mx[0] = std::min(mx[0], hx);
         mn[1] = std::max(mn[1], -hy); mx[1] = std::min(mx[1], hy);
         // z域=min(W,H)全幅 — 域盒三轴随图片/屏幕比例(风主#9361复检:
         // 原env固定±500/±800不随图缩放, 横向小图时z域(1000px)>x域
         // (940px)>y域(627px), 旋转视角鱼群纵深主导=观感y>x反转);
-        // 配合nz=min(nx,ny)格数, 格深=格宽=格子立方
+        // 配合nz=min(nx,ny)格数, 格深=格宽=格子近似立方
         const float hz = std::min(screenW_, screenH_) * 0.50f;
         mn[2] = std::max(mn[2], -hz); mx[2] = std::min(mx[2], hz);
     }
