@@ -33,9 +33,15 @@ static std::wstring toWide(const std::string& s) {
 }
 
 // ---- 内部：读响应体（ReceiveResponse 之后调用，循环直到 EOF） ----
-static bool readBody(HINTERNET hRequest, std::string& out) {
+// cancel 非空时每个分块间检查，置位即中止（err=ERROR_CANCELLED）。
+static bool readBody(HINTERNET hRequest, std::string& out,
+                     const std::atomic<bool>* cancel) {
     out.clear();
     for (;;) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            SetLastError(ERROR_CANCELLED);
+            return false;
+        }
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(hRequest, &avail)) return false;
         if (avail == 0) return true;  // EOF
@@ -62,8 +68,14 @@ static void addHeaders(HINTERNET hRequest, const HttpHeaders& headers) {
 // ---- 内部：一次同步请求（GET/POST 通用；body 为空 = GET） ----
 static HttpResult requestOnce(const std::string& method, const std::string& url,
                               const std::string& body, const HttpHeaders& headers,
-                              uint32_t timeoutMs) {
+                              uint32_t timeoutMs,
+                              const std::atomic<bool>* cancel = nullptr) {
     HttpResult rv;
+
+    if (cancel && cancel->load(std::memory_order_relaxed)) {
+        rv.err = ERROR_CANCELLED;
+        return rv;
+    }
 
     // UA: fcc/<ver>
     wchar_t ua[64];
@@ -127,7 +139,7 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz,
                                 WINHTTP_NO_HEADER_INDEX)) {
             rv.status = status;
-            if (!readBody(hRequest, rv.body)) {
+            if (!readBody(hRequest, rv.body, cancel)) {
                 rv.err = GetLastError();
                 rv.status = 0;
             }
@@ -144,8 +156,9 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
     return rv;
 }
 
-HttpResult get(const std::string& url, const HttpHeaders& headers, uint32_t timeoutMs) {
-    return requestOnce("GET", url, std::string(), headers, timeoutMs);
+HttpResult get(const std::string& url, const HttpHeaders& headers,
+               uint32_t timeoutMs, const std::atomic<bool>* cancel) {
+    return requestOnce("GET", url, std::string(), headers, timeoutMs, cancel);
 }
 
 HttpResult post(const std::string& url, const std::string& body,

@@ -3199,6 +3199,9 @@ void PluginHost::scanPlugins(const std::string& dir) {
     SetDllDirectoryW(dirPath.wstring().c_str());
 #endif
 
+    // 记录发现的插件供设置 UI 显示(与加载解耦, refreshDiscoveredDLLs 复用)
+    discoverDLLsIn(dir);
+
     for (auto& entry : fs::directory_iterator(dirPath)) {
         if (!entry.is_regular_file()) continue;
         auto ext = entry.path().extension().string();
@@ -3216,12 +3219,6 @@ void PluginHost::scanPlugins(const std::string& dir) {
         // Check if name starts with "fcc_"
         if (name.find("fcc_") != 0) continue;
 
-        // Record discovered plugin for settings UI (dedup: rescans append,
-        // ImGui.Checkbox uses the filename as its ID and would collide otherwise)
-        if (std::find(m_discoveredDLLs.begin(), m_discoveredDLLs.end(), name) == m_discoveredDLLs.end()) {
-            m_discoveredDLLs.push_back(name);
-        }
-
         // Check if this plugin is disabled via generic plugin switches
         auto it = g_config.pluginSwitches.find(name);
         bool enabled = (it == g_config.pluginSwitches.end()) ? true : it->second;
@@ -3237,6 +3234,54 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         loadStandardPlugin(pathToUtf8(entry.path()));
     }
+}
+
+// 仅发现补录(不加载): dir 内 fcc_*.dll(跳过 libmpv 依赖) 去重追加到
+// m_discoveredDLLs。scanPlugins 与 refreshDiscoveredDLLs 共用。
+void PluginHost::discoverDLLsIn(const std::string& dir) {
+    namespace fs = std::filesystem;
+    fs::path dirPath = utf8ToPath(dir);
+    std::error_code ec;
+    if (!fs::exists(dirPath, ec)) return;
+    for (auto& entry : fs::directory_iterator(dirPath, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        std::string ext = entry.path().extension().string();
+        for (auto& c : ext) c = (char)tolower((unsigned char)c);
+        if (ext != ".dll") continue;
+        std::string name = pathToUtf8(entry.path().filename());
+        if (name.find("libmpv") != std::string::npos) continue;
+        if (name.find("fcc_") != 0) continue;
+        // 去重: rescan 追加不重复(ImGui.Checkbox 以文件名为 ID, 重名会碰撞)
+        if (std::find(m_discoveredDLLs.begin(), m_discoveredDLLs.end(), name) ==
+            m_discoveredDLLs.end()) {
+            m_discoveredDLLs.push_back(name);
+        }
+    }
+}
+
+// 仅刷新发现清单(不加载): 市场下载插件落盘后设置页调用(UI线程)。
+// 目录集合与 load() 启动扫描一致: exe目录 + plugins(安装版=hook临时目录,
+// 递归1级) + 本地插件目录。启动扫描进行中跳过(m_discoveredDLLs 并发保护)。
+void PluginHost::refreshDiscoveredDLLs() {
+    if (m_pluginsScanning.load(std::memory_order_acquire)) return;
+    std::string exeD = getExeDir();
+    discoverDLLsIn(exeD);
+    std::string pluginsDir = exeD + "\\plugins";
+    {
+        std::string hooked = selfinst::hookPluginsDir();
+        if (!hooked.empty()) pluginsDir = hooked + "\\plugins";
+    }
+    discoverDLLsIn(pluginsDir);
+    // plugins 一级子目录(镜像 scanPluginsRecursive 深度1)
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path pd = utf8ToPath(pluginsDir);
+    for (fs::directory_iterator it(pd, ec), end; it != end && !ec; it.increment(ec)) {
+        if (it->is_directory(ec)) discoverDLLsIn(pathToUtf8(it->path()));
+    }
+    for (auto& dir : g_config.localPluginDirs)
+        if (!dir.empty()) discoverDLLsIn(dir);
 }
 
 // Scan plugins directory recursively (up to 2 levels deep)

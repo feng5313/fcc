@@ -294,6 +294,9 @@ public:
     bool hasCustomFormats() const { return !m_registeredExtensions.empty(); }
     // Get all discovered plugin DLL filenames (including disabled ones)
     const std::vector<std::string>& discoveredPluginDLLs() const { return m_discoveredDLLs; }
+    // Discovery-only refresh (no loading): 市场下载插件落盘后由设置页调用,
+    // 新 dll 即时入列(加载仍需重启); 启动扫描进行中则跳过(下帧重试)。
+    void refreshDiscoveredDLLs();
 
     // ---- v5: Plugin keybind registration ----
     // Called from host API callbacks, forwards to KeyBindSystem
@@ -381,6 +384,8 @@ private:
     void scanPlugins(const std::string& dir);
     // Scan directory tree recursively (maxDepth levels of subdirectories)
     void scanPluginsRecursive(const std::string& dir, int maxDepth);
+    // Discovery-only: append fcc_*.dll names in dir to m_discoveredDLLs
+    void discoverDLLsIn(const std::string& dir);
     bool loadStandardPlugin(const std::string& path);
 
     // Legacy loaders (backward compat)

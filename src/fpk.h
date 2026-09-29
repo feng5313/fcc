@@ -4,6 +4,9 @@
 // 与 res/.fcc_cache/fcc.jpg.fcc.json 在开发直读与安装包内同一套路径。
 // 安装版 FCCINST 尾部中的 *.fpk: packRel=表项名, 只解析该文件在 payload 中
 // 的切片(禁止把 fcc.exe 当 zip 扫 EOCD)。磁盘文件优先于包内。
+// 用户本地扩展目录(setExtraPackDirs)顶层 *.fpk: packRel=绝对路径,
+// virt=<包所在目录>/<包内路径>(绝对路径域) — 扩展脚本以绝对路径 vfs
+// 直达包内资源(磁盘优先, 包内回退)。
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -34,6 +37,13 @@ bool scan(bool force);          // true=映射有更新
 bool takeMapChanged();          // 消费更新标志
 unsigned generation();
 bool ready();
+
+// 用户本地扩展目录(#9320, 绝对路径数组): 各目录顶层 *.fpk 作为附加包源
+// 挂载(packRel=绝对路径, virt=绝对路径域)。变更后需 scan(false) 生效。
+void setExtraPackDirs(const std::vector<std::string>& dirsUtf8);
+// 尽力扫描: 扫描锁空闲才执行(不等待); 返回是否已执行 — 启动期发布本地
+// 扩展目录用(初始扫描在途时让位于 hotreload watcher 周期扫描兜底)。
+bool scanIdle(bool force);
 
 bool exists(const std::string& path);       // 仅包内
 bool dirExists(const std::string& path);    // 仅包内前缀

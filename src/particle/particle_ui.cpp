@@ -6114,6 +6114,12 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
     }
   }
 
+  // 0发射器早退前仍要泵异步贴图上传(set_pixels/m2p的pending队列只由
+  // GL线程flush消费) — 否则"资源就绪前无发射器"场景槽永不上传, 扩展
+  // 注册链死锁(#2070)。空队列零开销; 与updateAndRender内每帧泵同源。
+  if (g_particleTextures)
+    g_particleTextures->flushPendingUploads();
+
   // 即使当前无发射器, 如有pendingKillAll仍需执行(GPU清零)
   if (!anyEmitters && !pendingKillAll_)
     return false;

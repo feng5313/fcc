@@ -73,6 +73,15 @@ std::vector<PackMeta> g_packs;
 std::unordered_map<std::string, Ent> g_map;  // key=lower(virt)
 unsigned g_gen = 0;
 uint64_t g_fp = 0;
+// 本地扩展目录附加包扫描根(#9320, 绝对路径 '/'): 顶层 *.fpk 挂载为
+// packRel=绝对路径的包(virt=绝对路径域, 见 collectExtraPackFiles)
+std::vector<std::string> g_extraDirs;
+std::mutex g_extraMx;
+// setExtraPackDirs是否已发布(启动期settingsInit先于fpk首扫不可保证):
+// 未发布时首扫无本地目录源, 会把loadCache预挂载的本地包整包丢弃。
+std::atomic<bool> g_extraPublished{false};
+// loadCache结果诊断(doScan首扫打印一次 — init期打印早于--debug开关启用)
+std::string g_cacheDiag;
 
 void normSlash(std::string& s) {
     for (char& c : s)
@@ -104,6 +113,12 @@ bool hasDotDot(const std::string& p) {
         i = s + 1;
     }
     return false;
+}
+
+// 绝对路径判定(盘符或根斜杠; 与 toVirtKey/exeJoin 同一套判据)
+bool isAbsPathStr(const std::string& p) {
+    if (p.size() >= 2 && p[1] == ':') return true;
+    return !p.empty() && p[0] == '/';
 }
 
 std::string exeDirUtf8() {
@@ -456,8 +471,13 @@ uint64_t fingerprint(const std::unordered_map<std::string, Ent>& m) {
 std::string virtOf(const std::string& packRel, const std::string& inner) {
     size_t slash = packRel.find_last_of('/');
     std::string dir = slash == std::string::npos ? std::string() : packRel.substr(0, slash);
-    // fpk/res.fpk 内 res/fcc.jpg → virt=res/fcc.jpg (与开发直读同一套路径)
-    if (toLower(dir) == "fpk") return inner;
+    // 包位于 fpk/ 目录(exe/fpk/res.fpk, 本地扩展目录/fpk/res.fpk)时剥去
+    // "fpk" 层: 包内 res/fcc.jpg 直挂宿主目录命名空间 — 开发直读与包内
+    // 同一套路径(exe/fpk → virt=res/..., <本地目录>/fpk → virt=<本地目录>/...)
+    size_t dsl = dir.find_last_of('/');
+    std::string last = toLower(dsl == std::string::npos ? dir : dir.substr(dsl + 1));
+    if (last == "fpk")
+        dir = dsl == std::string::npos ? std::string() : dir.substr(0, dsl);
     return joinPath(dir, inner);
 }
 
@@ -492,11 +512,18 @@ void applyIndex(std::vector<PackMeta> packs, bool markChanged) {
 
 bool loadCache(std::vector<PackMeta>& packs) {
     packs.clear();
+    g_cacheDiag.clear();
     std::vector<uint8_t> raw;
-    if (!readDisk(cacheFile(), raw) || raw.empty()) return false;
+    if (!readDisk(cacheFile(), raw) || raw.empty()) {
+        g_cacheDiag = "读取失败: " + cacheFile();
+        return false;
+    }
     try {
         json j = json::parse(raw.begin(), raw.end());
-        if (j.value("v", 0) != 1) return false;
+        if (j.value("v", 0) != 1) {
+            g_cacheDiag = "版本不符 v=" + std::to_string(j.value("v", 0));
+            return false;
+        }
         bool installer = false;
 #if defined(_WIN32) && defined(FCC_USE_DX11)
         installer = selfinst::isInstallerMode();
@@ -521,8 +548,10 @@ bool loadCache(std::vector<PackMeta>& packs) {
             }
             if (!pk.rel.empty()) packs.push_back(std::move(pk));
         }
+        g_cacheDiag = "命中 packs=" + std::to_string(packs.size());
         return true;
     } catch (...) {
+        g_cacheDiag = "JSON解析异常(" + std::to_string(raw.size()) + "B)";
         return false;
     }
 }
@@ -637,15 +666,66 @@ void collectFpkFilesAt(const std::string& rootUtf8, bool recursive,
     }
 }
 
+// 本地扩展目录附加包收集(定义见下)
+void collectExtraPackFiles(std::vector<std::pair<std::string, fs::path>>& out);
+
 void collectFpkFiles(std::vector<std::pair<std::string, fs::path>>& out) {
 #if defined(_WIN32) && defined(FCC_USE_DX11)
     // 安装程序版 exe 多在下载目录: 禁止递归扫盘(会误收入无关 .fpk)。
     if (selfinst::isInstallerMode()) {
         collectFpkFilesAt(g_exeDir, false, out);
+        collectExtraPackFiles(out);
         return;
     }
 #endif
     collectFpkFilesAt(g_exeDir, true, out);
+    collectExtraPackFiles(out);
+}
+
+// 本地扩展目录(#9320)顶层 *.fpk — packRel=绝对路径(readPacked 按原样
+// 打开), virt=<包所在目录>/<包内路径>(绝对路径域): 扩展脚本以绝对路径
+// (脚本自身路径推导)访问包内资源时, toVirtKey(绝对路径) 查找键与 virt
+// 精确匹配 — 与 <exe>/extensions 磁盘扩展包同一资源链(fbx/贴图 vfs
+// 回退)。跳过 exe 目录内的包(exe 递归扫描已收录, 防双 rel 重复索引)、
+// .cache 组件路径与重复项。
+void collectExtraPackFiles(std::vector<std::pair<std::string, fs::path>>& out) {
+    std::vector<std::string> dirs;
+    {
+        std::lock_guard<std::mutex> lk(g_extraMx);
+        dirs = g_extraDirs;
+    }
+    std::string exeL;
+    if (!g_exeDir.empty()) {
+        exeL = toLower(g_exeDir);
+        if (exeL.back() != '/') exeL += '/';
+    }
+    for (const auto& dirU8 : dirs) {
+        std::error_code ec;
+        fs::path root = fcc::utf8ToPath(dirU8);
+        if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) continue;
+        for (fs::directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
+            if (ec) break;
+            if (!it->is_regular_file(ec)) continue;
+            std::string ext = fcc::pathToUtf8(it->path().extension());
+            if (toLower(ext) != ".fpk") continue;
+            // 绝对路径(相对路径仅按 cwd 补全, 不做 junction 解引用 — 本地
+            // 扩展目录允许 junction 挂载, virt 必须保持用户注册路径形态)
+            fs::path absPath = it->path();
+            if (absPath.is_relative()) absPath = fs::current_path(ec) / absPath;
+            std::string abs = fcc::pathToUtf8(absPath);
+            normSlash(abs);
+            std::string absL = toLower(abs);
+            if (!exeL.empty() && absL.rfind(exeL, 0) == 0) continue;
+            if (pathHasCacheComp(abs)) continue;
+            bool dup = false;
+            for (const auto& fr : out) {
+                std::string f = fcc::pathToUtf8(fr.second);
+                normSlash(f);
+                if (toLower(f) == absL) { dup = true; break; }
+            }
+            if (!dup) out.push_back({abs, absPath});
+        }
+    }
 }
 
 std::string toVirtKey(const std::string& path) {
@@ -725,6 +805,39 @@ bool parseDiskPack(const fs::path& path, PackMeta& pk) {
 bool doScan(bool force) {
     std::vector<std::pair<std::string, fs::path>> found;
     collectFpkFiles(found);
+    // 配置发布前的首扫兜底(settingsInit与fpk首扫线程竞态): 本地扩展目录
+    // 尚未注入g_extraDirs → 首扫结果不含本地包 → loadCache预挂载的本地包
+    // 被整包丢弃(空窗期扩展资源链断 + watcher 2s后重挂载toast"已重载:
+    // 资源包")。未发布期间按盘上指纹保留既有绝对路径包(本地包rel=绝对
+    // 路径, exe内包rel恒相对 — 精确区分); 发布后以extraDirs为准, 用户
+    // 删除本地目录→重扫自然卸载。
+    if (!g_extraPublished.load()) {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (const auto& pk : g_packs) {
+            if (!isAbsPathStr(pk.rel) || pk.fromTail) continue;
+            bool have = false;
+            for (const auto& fr : found)
+                if (toLower(fr.first) == toLower(pk.rel)) {
+                    have = true;
+                    break;
+                }
+            if (have) continue;
+            uint64_t mt = 0;
+            int64_t sz = 0;
+            if (!diskFileSig(pk.rel, mt, sz) || mt != pk.fileMtime ||
+                sz != pk.fileSize)
+                continue;   // 盘上已变/已删: 不保留(以实盘为准)
+            found.push_back({pk.rel, fcc::utf8ToPath(pk.rel)});
+        }
+    }
+    {
+        static bool s_diagOnce = false;
+        if (!s_diagOnce) {
+            s_diagOnce = true;
+            if (!g_cacheDiag.empty())
+                dbgPrint("[fpk] 启动缓存: %s\n", g_cacheDiag.c_str());
+        }
+    }
     std::unordered_map<std::string, PackMeta> oldByRel;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -861,7 +974,9 @@ bool readPacked(const Ent& e, std::vector<uint8_t>& out) {
         return decodePacked(e.method, blob + e.dataOff, rawN, e.size, out);
     }
 #endif
-    std::string pack = joinPath(g_exeDir, e.packRel);
+    // 本地扩展目录包: packRel=绝对路径, 按原样打开(不拼 exeDir)
+    std::string pack = isAbsPathStr(e.packRel) ? e.packRel
+                                               : joinPath(g_exeDir, e.packRel);
 #ifdef _WIN32
     FILE* f = openUtf8(pack, L"rb");
 #else
@@ -1127,6 +1242,42 @@ bool scan(bool force) {
     g_ready.store(true);
     g_cv.notify_all();
     return ch;
+}
+
+// 用户本地扩展目录(#9320): 归一化去重存储(绝对路径 '/'); 空串剔除。
+// 生效需随后 scan(false) — 调用方(settings 扩展页)增删目录后同步重扫。
+void setExtraPackDirs(const std::vector<std::string>& dirsUtf8) {
+    std::vector<std::string> norm;
+    for (const auto& d : dirsUtf8) {
+        if (d.empty()) continue;
+        std::string s = d;
+        normSlash(s);
+        while (!s.empty() && s.back() == '/') s.pop_back();
+        if (s.empty()) continue;
+        bool dup = false;
+        for (const auto& x : norm)
+            if (toLower(x) == toLower(s)) { dup = true; break; }
+        if (!dup) norm.push_back(std::move(s));
+    }
+    std::lock_guard<std::mutex> lk(g_extraMx);
+    g_extraDirs = std::move(norm);
+    g_extraPublished.store(true);   // 此后扫描以extraDirs为准(发布前保留兜底失效)
+}
+
+// 尽力扫描(try_lock 不等待): 启动期 settingsInit 发布本地扩展目录后调用
+// — 初始扫描线程在途则跳过(由 watcher 周期扫描兜底), 已完成则立即挂载。
+bool scanIdle(bool force) {
+    std::unique_lock<std::mutex> lk(g_scanMu, std::try_to_lock);
+    if (!lk.owns_lock()) return false;
+    if (g_exeDir.empty()) {
+        g_exeDir = exeDirUtf8();
+        normSlash(g_exeDir);
+        discoverResDir();
+    }
+    bool ch = doScan(force);
+    g_ready.store(true);
+    g_cv.notify_all();
+    return true;
 }
 
 bool takeMapChanged() { return g_mapChanged.exchange(false); }

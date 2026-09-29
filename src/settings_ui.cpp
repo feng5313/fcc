@@ -3,10 +3,11 @@
 // ============================================================================
 #include "settings_ui.h"
 #include "env.h"       // envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
+#include "fpk.h"       // setExtraPackDirs/scan(本地扩展目录res.fpk挂载; #9320)
 #include "hot_reload.h"  // requestForceScan/loadExtensionPackage/unloadExtensionPackage(本地扩展; #9320)
 #include "color_popup.h"  // ColorPopupButton4
 
-static void publishLocalExtensionDirsEnv();  // 本地扩展目录→Env(定义于helper区; #9320)
+static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩展目录→Env+fpk(定义于helper区; #9320)
 #include "ui_theme.h"
 #include "file_association.h"
 #include "file_write_guard.h"
@@ -3318,10 +3319,17 @@ static std::string findLocalPluginDirForDll(const std::string &dllName) {
 }
 
 // g_config.localExtensionDirs → Env "extensions.localDirs"(lua插件扫描源)
-static void publishLocalExtensionDirsEnv() {
+// + fpk 附加包扫描根(目录顶层 res.fpk 等 → 绝对路径域挂载, 扩展脚本按
+// 绝对路径 vfs 读包内资源 — 与磁盘扩展同链路)。rescanFpk=true 时同步
+// 重扫(设置页增删目录即时挂载/卸载); 启动期尽力即扫(不阻塞主线程,
+// 初始扫描在途时由 hotreload watcher 周期扫描兜底)。
+static void publishLocalExtensionDirsEnv(bool rescanFpk) {
   nlohmann::json arr = nlohmann::json::array();
   for (auto &d : g_config.localExtensionDirs) arr.push_back(d);
   Env::instance().setJson("extensions.localDirs", arr);
+  fpk::setExtraPackDirs(g_config.localExtensionDirs);
+  if (rescanFpk) fpk::scan(false);
+  else fpk::scanIdle(false);
 }
 
 
@@ -4224,7 +4232,7 @@ void renderSettingsWindow() {
       }
     }
 
-    // ---- 扩展（插件/扩展管理 + 获取更多 + 插件API） ----
+    // ---- 扩展（安装区: 添加本地/URL下载/搜索 + 插件/扩展管理 + 插件API） ----
     if (ImGui::BeginTabItem(
             _("扩展"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins)
@@ -4276,6 +4284,58 @@ void renderSettingsWindow() {
           if (_stricmp(dll.c_str(), kBuiltinPlugins[i].dll) == 0) return i;
         return -1;
       };
+
+      // ---- 市场下载任务上下文(每帧; 安装区状态行与下方列表伪行/行状态共用) ----
+      market::DlSnap ds = market::dlSnap();
+      const bool dlActive = ds.st == market::DlSt::Working;
+      std::string dlRepoName;  // 任务仓库名("owner/repo" 去属主段)
+      int dlKind = 0;          // 0未知(URL无前缀,装时嗅探) 1插件 2扩展
+      if (!ds.repo.empty()) {
+        size_t sl = ds.repo.find('/');
+        dlRepoName = sl == std::string::npos ? ds.repo : ds.repo.substr(sl + 1);
+        auto prefixIs = [](const std::string& s, const char* p) {
+          for (size_t i = 0; p[i]; i++)
+            if (s.size() <= i ||
+                tolower((unsigned char)s[i]) != tolower((unsigned char)p[i]))
+              return false;
+          return true;
+        };
+        if (prefixIs(dlRepoName, "fcc-plugin-")) dlKind = 1;
+        else if (prefixIs(dlRepoName, "fcc-extension-")) dlKind = 2;
+      }
+      // 取消按钮(三处复用: 未知任务状态行/插件伪行/扩展任务行; id 后缀防撞)
+      static uint64_t s_dlCancelAsked = 0;  // 已请求取消的任务代次
+      auto dlCancelButton = [&](const char* idSuffix) {
+        if (s_dlCancelAsked == ds.task) {
+          ImGui::TextDisabled("%s", _("取消中..."));
+          return;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1));
+        if (ImGui::SmallButton((std::string(_("取消")) + idSuffix).c_str())) {
+          s_dlCancelAsked = ds.task;
+          market::cancelDownload();
+        }
+        ImGui::PopStyleColor();
+      };
+      // Done 一次性处理(task 代次去重): 插件→发现清单刷新(新dll即时入列);
+      // 扩展→记"安装中"起点(watcher 装载完成前行状态)。启动扫描未完不置
+      // 去重标记, 下帧重试。
+      static uint64_t s_dlHandledTask = 0;
+      static std::string s_extInstalling;  // 装完待装载的扩展包名
+      static double s_extInstallingAt = -1e9;
+      if (ds.st == market::DlSt::Done && s_dlHandledTask != ds.task) {
+        if (dlKind == 1 && !plugins().pluginsScanned()) {
+          // 插件发现刷新依赖启动扫描结束(m_discoveredDLLs 并发保护)
+        } else {
+          s_dlHandledTask = ds.task;
+          if (dlKind == 1)
+            plugins().refreshDiscoveredDLLs();
+          else if (dlKind == 2) {
+            s_extInstalling = dlRepoName;
+            s_extInstallingAt = ImGui::GetTime();
+          }
+        }
+      }
 
       // ================= 插件列表 =================
       ImGui::TextColored(getAccentColor(), _("插件"));
@@ -4469,6 +4529,19 @@ void renderSettingsWindow() {
         }
         if (sorted.empty())
           ImGui::TextDisabled("%s", _("未发现插件"));
+        // 市场下载伪行(#9355): 插件任务进行中(dll 未落盘无实体行)列表尾部占位
+        if (dlActive && dlKind == 1) {
+          ImGui::TextColored(getAccentColor(), "%s", dlRepoName.c_str());
+          ImGui::SameLine();
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+          ImGui::TextUnformatted(
+              ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+          ImGui::PopStyleColor();
+          if (ds.phase == market::DlPhase::Downloading) {
+            ImGui::SameLine();
+            dlCancelButton("##dlcancel_plug");
+          }
+        }
 
         // 删除状态(仅显示插件类删除任务)
         {
@@ -4556,23 +4629,27 @@ void renderSettingsWindow() {
               pkgs.push_back({e.name, true, false, "", true});  // builtin=顶置
             }
           }
-          // 本地扩展目录(#9320): 包名=目录 basename; 与已有同名则跳过
-          // (磁盘包优先呈现; 加载端 lua 扫描同样磁盘优先去重)
-          std::set<std::string> have;
-          for (auto& p : pkgs) have.insert(p.name);
+          // 本地扩展目录(#9320): 包名=目录 basename。与磁盘/内置同名时
+          // **不合并**(#9355追记: 远程安装包与本地添加目录是两个独立来源,
+          // 必须分行呈现, 互不混染; 加载端 lua 扫描仍磁盘优先, 同名时本地
+          // 目录被遮蔽 — 本地行仅体现注册事实)。目录间 basename 去重保留。
+          std::set<std::string> localHave;
           for (auto& dir : g_config.localExtensionDirs) {
             if (dir.empty()) continue;
             std::string base =
                 fcc::pathToUtf8(fcc::utf8ToPath(dir).filename());
-            if (base.empty() || have.count(base)) continue;
-            have.insert(base);
+            if (base.empty() || localHave.count(base)) continue;
+            localHave.insert(base);
             pkgs.push_back({base, false, true, dir});
           }
         }
         std::sort(pkgs.begin(), pkgs.end(),
                   [](const ExtRow& a, const ExtRow& b) {
                     if (a.builtin != b.builtin) return a.builtin;  // 内置顶置
-                    return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+                    int c = _stricmp(a.name.c_str(), b.name.c_str());
+                    if (c != 0) return c < 0;
+                    // 同名双行: 磁盘/内置行在前, 本地注册行在后
+                    return a.fromLocal < b.fromLocal;
                   });
         // 更新检测(#9321轮): 扩展页可见时异步触发(内部10分钟限频+静默失败);
         // 命中的包行尾亮[更新]
@@ -4584,7 +4661,9 @@ void renderSettingsWindow() {
           bool enabled = true;
           auto it = g_config.extensionSwitches.find(pkg);
           if (it != g_config.extensionSwitches.end()) enabled = it->second;
-          std::string cbLabel = pkg + "###ext_" + pkg;
+          // 行ID: 磁盘/内置行与同名本地注册行并存(#9355追记), 后缀区分防撞
+          std::string cbLabel =
+              pkg + (row.fromLocal ? "###extloc_" : "###ext_") + pkg;
           bool newEnabled = enabled;
           if (ImGui::Checkbox(cbLabel.c_str(), &newEnabled)) {
             g_config.extensionSwitches[pkg] = newEnabled;
@@ -4605,7 +4684,20 @@ void renderSettingsWindow() {
             }
           }
           ImGui::SameLine();
-          if (!enabled) {
+          if (dlActive && dlKind == 2 && dlRepoName == pkg && !row.fromLocal &&
+              !row.isBuiltinLua && !row.builtin) {
+            // 市场任务行(#9355): 仅涂在市场磁盘行 — 本地目录/内置行同名时
+            // 不混染(无磁盘行时下载状态在列表尾部独立伪行); 下载中可取消,
+            // zip落盘=安装中
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::TextUnformatted(
+                ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+            ImGui::PopStyleColor();
+            if (ds.phase == market::DlPhase::Downloading) {
+              ImGui::SameLine();
+              dlCancelButton("##dlcancel_extrow");
+            }
+          } else if (!enabled) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
             ImGui::TextUnformatted(_("已禁用"));
             ImGui::PopStyleColor();
@@ -4613,20 +4705,32 @@ void renderSettingsWindow() {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
             ImGui::TextUnformatted(_("已启用"));
             ImGui::PopStyleColor();
+          } else if (pkg == s_extInstalling && !row.fromLocal &&
+                     !row.isBuiltinLua &&
+                     ImGui::GetTime() - s_extInstallingAt < 20.0) {
+            // 市场装完待 watcher 装载/编译(#9355 "安装中"; 20s 兜底转常态)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::TextUnformatted(_("安装中"));
+            ImGui::PopStyleColor();
           } else {
             ImGui::PushStyleColor(ImGuiCol_Text,
                                   ImVec4(1.0f, 0.8f, 0.3f, 1));
             ImGui::TextUnformatted(_("重启后生效"));
             ImGui::PopStyleColor();
           }
-          // 来源次要信息+内置徽章(与插件区同风格: 灰字 [内置] 相对路径)
+          // 装完的扩展装载完成 → 清"安装中"追踪
+          if (pkg == s_extInstalling && s_loadedExts.count(pkg))
+            s_extInstalling.clear();
+          // 来源次要信息+内置/本地徽章(与插件区同风格: 灰字徽章+相对路径)
           {
             std::string rel = row.isBuiltinLua ? ("lua/" + pkg)
                              : row.fromLocal ? row.dir
                                              : ("extensions/" + pkg);
             ImGui::SameLine();
-            ImGui::TextDisabled("%s%s",
-                                builtin ? _("[内置] ") : "", rel.c_str());
+            ImGui::TextDisabled(
+                "%s%s",
+                builtin ? _("[内置] ") : (row.fromLocal ? _("[本地] ") : ""),
+                rel.c_str());
           }
           // 有新版本: 行尾亮[更新](点击=重新下载安装, g_updPkgs 只有
           // 市场安装的包 — 本地目录/内置无标记不会命中)
@@ -4679,7 +4783,7 @@ void renderSettingsWindow() {
                 }
                 g_config.extensionSwitches.erase(pkg);
                 settingsSave();
-                publishLocalExtensionDirsEnv();
+                publishLocalExtensionDirsEnv(true);   // fpk即时卸载本地包
                 std::string prefix =
                     fcc::utf8ToPath(localDir).u8string() + "\\";
                 hotreload::unloadExtensionPackage(pkg, prefix);
@@ -4692,6 +4796,27 @@ void renderSettingsWindow() {
               }
             }
             ImGui::PopStyleColor();
+          }
+        }
+        // 市场下载伪行(#9355): 扩展任务进行中且磁盘尚无该包行(文件未落盘)
+        // → 列表尾部独立占位行; 与同名本地注册目录行是两回事, 互不混染
+        {
+          bool dlDiskRow = std::any_of(
+              pkgs.begin(), pkgs.end(), [&](const ExtRow& r) {
+                return !r.fromLocal && !r.builtin && !r.isBuiltinLua &&
+                       r.name == dlRepoName;  // 市场磁盘行(下载目标)
+              });
+          if (dlActive && dlKind == 2 && !dlDiskRow) {
+            ImGui::TextColored(getAccentColor(), "%s", dlRepoName.c_str());
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::TextUnformatted(
+                ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+            ImGui::PopStyleColor();
+            if (ds.phase == market::DlPhase::Downloading) {
+              ImGui::SameLine();
+              dlCancelButton("##dlcancel_ext");
+            }
           }
         }
         // 删除状态(仅扩展类任务; 成功无提示, 行已消失)
@@ -4718,35 +4843,15 @@ void renderSettingsWindow() {
         ImGui::PopStyleColor();
       }
 
-      // ================= 获取更多（GitHub 插件/扩展市场） =================
+      // ================= 安装区（添加本地 / URL下载 / 搜索） =================
       ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 4));
-      ImGui::TextColored(getAccentColor(), _("获取更多"));
       {
         static char s_repoUrl[512] = "";
         market::SearchSnap ss = market::searchSnap();
-        market::DlSnap ds = market::dlSnap();
 
-        // 第一行: [搜索] [URL输入框] [下载]
-        {
-          const char* searchBtn = _("搜索");
-          const char* dlBtn = _("下载");
-          float dbW = ImGui::CalcTextSize(dlBtn).x +
-                      ImGui::GetStyle().FramePadding.x * 2.0f;
-          if (ImGui::Button(searchBtn)) market::searchAsync();
-          ImGui::SameLine();
-          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - dbW -
-                                  ImGui::GetStyle().ItemSpacing.x);
-          ImGui::InputTextWithHint("##repoUrl", "https://github.com/...",
-                                   s_repoUrl, sizeof(s_repoUrl));
-          ImGui::SameLine();
-          if (ImGui::Button(dlBtn)) {
-            if (s_repoUrl[0]) market::downloadAsync(s_repoUrl);
-          }
-        }
-
-        // 第二行: [添加本地扩展] — 打开目录浏览, 不复制, junction 挂载原目录
+        // 第一行: [添加本地扩展] — 打开目录浏览, 不复制, junction 挂载原目录
         {
           static std::string s_localAddMsg;  // 挂载结果提示(空=无)
           if (ImGui::SmallButton(_("添加本地扩展"))) {
@@ -4788,7 +4893,8 @@ void renderSettingsWindow() {
                   } else {
                     g_config.localExtensionDirs.push_back(pickU8);
                     settingsSave();
-                    publishLocalExtensionDirsEnv();
+                    // fpk先挂载res.fpk再装载包(脚本load期资源链即就绪)
+                    publishLocalExtensionDirsEnv(true);
                     hotreload::loadExtensionPackage(base, pickU8);
                   }
                 } else if (kind == 1) {  // 插件 → 注册本地插件目录
@@ -4817,6 +4923,29 @@ void renderSettingsWindow() {
           }
         }
 
+        // 第二行: URL: [____________] [下载] (下载任务进行中禁用)
+        {
+          const char* dlBtn = _("下载");
+          float dbW = ImGui::CalcTextSize(dlBtn).x +
+                      ImGui::GetStyle().FramePadding.x * 2.0f;
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(_("下载指定URL:"));
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - dbW -
+                                  ImGui::GetStyle().ItemSpacing.x);
+          ImGui::InputTextWithHint("##repoUrl", "https://github.com/...",
+                                   s_repoUrl, sizeof(s_repoUrl));
+          ImGui::SameLine();
+          ImGui::BeginDisabled(dlActive);
+          if (ImGui::Button(dlBtn)) {
+            if (s_repoUrl[0]) market::downloadAsync(s_repoUrl);
+          }
+          ImGui::EndDisabled();
+        }
+
+        // 第三行: [搜索github]
+        if (ImGui::Button(_("搜索github"))) market::searchAsync();
+
         // 搜索结果
         if (ss.st == market::SearchSt::Searching) {
           ImGui::TextDisabled("%s", _("搜索中..."));
@@ -4825,8 +4954,8 @@ void renderSettingsWindow() {
           ImGui::TextWrapped("%s", _(ss.error.c_str()));
           ImGui::PopStyleColor();
         } else if (ss.st == market::SearchSt::Done) {
-          // 过滤已安装项: 扩展目录已存在(或同名本地目录已注册)的不显示;
-          // 标记删除中(.__fcc_deleted__)的不算已安装
+          // 过滤已安装项(#9355追记): 仅按磁盘目录判定(远程安装事实);
+          // 同名本地注册目录不算 — 本地行与远程安装是独立条目, 仍可下载
           std::vector<const market::Repo*> visible;
           {
             std::error_code ec;
@@ -4834,21 +4963,10 @@ void renderSettingsWindow() {
                 fcc::utf8ToPath(s_exeDir) / "extensions";
             for (auto& r : ss.repos) {
               if (r.name.rfind("fcc-extension-", 0) == 0) {
-                bool installed = false;
-                for (auto& d : g_config.localExtensionDirs) {
-                  if (fcc::pathToUtf8(fcc::utf8ToPath(d).filename()) ==
-                      r.name) {
-                    installed = true;
-                    break;
-                  }
-                }
-                if (!installed) {
-                  auto dir = extRoot / fcc::utf8ToPath(r.name);
-                  if (std::filesystem::exists(dir, ec) &&
-                      !std::filesystem::exists(dir / ".__fcc_deleted__", ec))
-                    installed = true;
-                }
-                if (installed) continue;
+                auto dir = extRoot / fcc::utf8ToPath(r.name);
+                if (std::filesystem::exists(dir, ec) &&
+                    !std::filesystem::exists(dir / ".__fcc_deleted__", ec))
+                  continue;  // 已安装到磁盘
               }
               visible.push_back(&r);
             }
@@ -4905,27 +5023,47 @@ void renderSettingsWindow() {
                                 fcc::utf8ToWide(url).c_str(), nullptr,
                                 nullptr, SW_SHOWNORMAL);
                 }
+                // 下载(#9355): 点击即入列表(伪行/任务行); 单任务串行,
+                // 进行中禁用防无效点击
                 ImGui::SameLine();
+                ImGui::BeginDisabled(dlActive);
                 if (ImGui::SmallButton(
                         (std::string(_("下载")) + "##dl_" + r.fullName)
                             .c_str())) {
                   market::downloadAsync(r.fullName);
                 }
+                ImGui::EndDisabled();
               }
             }
             ImGui::EndChild();
           }
         }
 
-        // 下载安装状态(成功无提示: 列表行即时出现; 仅显示进行中/失败)
-        if (ds.st == market::DlSt::Working) {
-          ImGui::TextDisabled("%s: %s", _("下载中"), ds.repo.c_str());
-        } else if (ds.st == market::DlSt::Failed) {
+        // 下载任务状态: 失败红字必显; 取消确认灰字; 未知类型(URL无前缀,
+        // 归属列表装时才知)的进行中状态与[取消]在此 — 已知类型经列表行显示
+        if (ds.st == market::DlSt::Failed) {
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
           ImGui::TextWrapped("%s", _(ds.message.c_str()));
           ImGui::PopStyleColor();
+        } else if (ds.st == market::DlSt::Cancelled) {
+          ImGui::TextDisabled("%s: %s", _("已取消"), ds.repo.c_str());
+        } else if (dlActive && dlKind == 0) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+          ImGui::TextUnformatted(
+              ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+          ImGui::PopStyleColor();
+          if (ds.phase == market::DlPhase::Downloading) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", ds.repo.c_str());
+            ImGui::SameLine();
+            dlCancelButton("##dlcancel_url");
+          } else {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", ds.repo.c_str());
+          }
         }
       }
+
 
       // ================= 插件API（折叠, 默认隐藏） =================
       ImGui::Dummy(ImVec2(0, 4));

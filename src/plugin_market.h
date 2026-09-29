@@ -1,7 +1,7 @@
 // ============================================================================
 // plugin_market.h — 插件/扩展市场: GitHub 搜索 + 下载安装
 // ----------------------------------------------------------------------------
-// 设置「扩展」页"获取更多"区块后端:
+// 设置「扩展」页安装区(添加本地/URL下载/搜索)后端:
 //   * searchAsync:  GitHub 仓库搜索(fcc-plugin-* / fcc-extension- 前缀,
 //                   客户端按前缀过滤保证精确), 双查询合并按 star 排序;
 //                   详情=UI用浏览器打开仓库主页(不走API, 无限流问题)
@@ -9,7 +9,9 @@
 //                   内存解析(3rd/zip_reader.h, STORED+DEFLATE), 剥根目录,
 //                   分类安装: fcc-plugin-* → plugins/*.dll(fcc_前缀校验);
 //                   fcc-extension-* → extensions/<repo>/整包;
-//                   无前缀(URL输入)按内容嗅探(根级dll→插件, *.lua→扩展)
+//                   无前缀(URL输入)按内容嗅探(根级dll→插件, *.lua→扩展);
+//                   cancelDownload 请求取消(net层分块间+落盘逐文件检查,
+//                   半装产物清理), 状态经 dlSnap() 轮询(phase/task);
 //   * removeAsync: 删除已安装(扩展目录/插件dll, 占用回退见实现)
 //   * checkUpdates: 已安装扩展的安装标记(.fcc_install.json 的 t)与
 //                   GitHub pushed_at 比对, 有新 push → 列表行尾亮[更新]。
@@ -20,6 +22,7 @@
 // ============================================================================
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -48,9 +51,15 @@ void searchAsync();
 SearchSnap searchSnap();
 
 // ---- 下载安装 ----
-enum class DlSt { Idle, Working, Done, Failed };
+// 状态机: Working(phase=Downloading 下载 zip / Installing 解压落盘) →
+//         Done(成功) / Failed(失败) / Cancelled(用户取消);
+// UI 据 phase/task 在插件/扩展列表渲染"下载中[取消]→安装中"行。
+enum class DlSt { Idle, Working, Done, Failed, Cancelled };
+enum class DlPhase { Downloading, Installing };
 struct DlSnap {
     DlSt st = DlSt::Idle;
+    DlPhase phase = DlPhase::Downloading;  // Working 时的子阶段
+    uint64_t task = 0;                     // 任务代次(每次启动+1; Done一次性处理去重)
     std::string repo;           // 当前任务仓库 "owner/repo"
     std::string message;        // 进度/成功/失败提示(中文键, 供 _() 翻译)
     bool pendingRestart = false;  // dll被占用 → *.dll.new 已落位, 重启生效
@@ -58,9 +67,13 @@ struct DlSnap {
 
 // repoOrUrl: "owner/repo" 或浏览器 URL
 // (https://github.com/owner/repo[/tree/branch|/blob/..] 可带 .git)。
-// busy 时忽略(单任务串行)。
-void downloadAsync(const std::string& repoOrUrl);
+// 返回是否真正启动(busy 时忽略并返回 false; 单任务串行)。
+bool downloadAsync(const std::string& repoOrUrl);
 DlSnap dlSnap();
+
+// 请求取消当前下载任务: net 层接收分块间+各阶段检查点生效
+// (流动数据即时中止; 服务器停滞时最迟一个接收超时窗口)。
+void cancelDownload();
 
 // ---- 删除已安装(仅非内置; 设置「扩展」页删除按钮/RPC market.remove 同源) ----
 enum class RmKind { Extension, Plugin };

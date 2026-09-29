@@ -438,7 +438,15 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
             out["error"] = "market.download: missing 'repo'";
             return true;
         }
-        market::downloadAsync(repo);
+        bool started = market::downloadAsync(repo);
+        out["ok"] = started;
+        if (!started) out["busy"] = true;
+        out["note"] = "async; poll market.status";
+        return true;
+    }
+    if (!strcmp(op, "cancel")) {
+        // 请求取消当前下载任务(net层分块间+落盘逐文件生效, 半装产物清理)
+        market::cancelDownload();
         out["ok"] = true;
         out["note"] = "async; poll market.status";
         return true;
@@ -493,9 +501,15 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
         case market::DlSt::Working: dlName = "working"; break;
         case market::DlSt::Done: dlName = "done"; break;
         case market::DlSt::Failed: dlName = "failed"; break;
+        case market::DlSt::Cancelled: dlName = "cancelled"; break;
         default: dlName = "idle"; break;
         }
         out["download"]["state"] = dlName;
+        // working 子阶段: downloading(拉zip) / installing(解压落盘)
+        out["download"]["phase"] =
+            ds.phase == market::DlPhase::Installing ? "installing"
+                                                    : "downloading";
+        out["download"]["task"] = ds.task;
         out["download"]["repo"] = ds.repo;
         out["download"]["message"] = ds.message;
         out["download"]["pending_restart"] = ds.pendingRestart;

@@ -47,7 +47,9 @@ constexpr const char* kApiBase = "https://api.github.com";
 // gh-proxy 镜像(zip 直下与 API 代理共用; 出口 IP 限额独立)
 constexpr const char* kMirrorBase = "https://gh-proxy.com/";
 constexpr uint32_t kApiTimeoutMs = 30000;    // API/搜索
-constexpr uint32_t kZipTimeoutMs = 60000;    // zip 下载(接收超时, 小文件足够)
+// zip 下载超时(接收=操作间隔语义, 流式大文件不受影响): 20s 兼作连接停滞
+// 上限 — 封顶取消延迟(net 层取消钩子只在数据块间生效)
+constexpr uint32_t kZipTimeoutMs = 20000;
 constexpr size_t kZipMaxBytes = 200u * 1024 * 1024;  // 200MB 上限
 
 // 搜索前缀(客户端精确过滤; GitHub in:name 检索为子串召回)
@@ -61,9 +63,13 @@ std::atomic<bool> g_searchRunning{false};
 
 std::mutex g_dlMx;
 DlSt g_dlSt = DlSt::Idle;
+DlPhase g_dlPhase = DlPhase::Downloading;
 std::string g_dlRepo, g_dlMsg;
 bool g_dlPendingRestart = false;
+uint64_t g_dlTaskSeq = 0;   // 任务代次(每次启动+1)
+uint64_t g_dlTask = 0;      // 当前任务代次(快照带出, UI Done一次性处理去重)
 std::atomic<bool> g_dlRunning{false};
+std::atomic<bool> g_dlCancel{false};  // 取消请求(net层分块间+落盘逐文件检查)
 
 std::mutex g_rmMx;
 RmSt g_rmSt = RmSt::Idle;
@@ -103,13 +109,16 @@ bool startsWithCI(const std::string& s, const char* prefix) {
 // GitHub API GET: 直连优先, 传输失败/403/429(匿名限额 core 60/h 极易触发)
 // 回退 gh-proxy 镜像代理(出口 IP 限额独立)。镜像也失败时返回直连结果
 // (错误信息真实)。path 形如 "/repos/owner/repo"。
-net::HttpResult apiGet(const std::string& path, bool raw = false) {
+// cancel 非空时透传 net 层(分块间中止, err=ERROR_CANCELLED)。
+net::HttpResult apiGet(const std::string& path, bool raw = false,
+                       const std::atomic<bool>* cancel = nullptr) {
     net::HttpHeaders h = apiHeaders(raw);
     net::HttpResult r =
-        net::get(std::string(kApiBase) + path, h, kApiTimeoutMs);
+        net::get(std::string(kApiBase) + path, h, kApiTimeoutMs, cancel);
     if (r.ok() && r.status != 403 && r.status != 429) return r;
+    if (cancel && cancel->load(std::memory_order_relaxed)) return r;
     net::HttpResult m = net::get(
-        std::string(kMirrorBase) + kApiBase + path, h, kApiTimeoutMs);
+        std::string(kMirrorBase) + kApiBase + path, h, kApiTimeoutMs, cancel);
     return m.ok() ? m : r;
 }
 
@@ -277,17 +286,19 @@ bool searchOne(const std::string& prefix, std::vector<Repo>& out,
 }
 
 // 仓库元信息(默认分支); 失败返回空
-std::string fetchDefaultBranch(const std::string& fullName) {
-    net::HttpResult r = apiGet("/repos/" + fullName);
+std::string fetchDefaultBranch(const std::string& fullName,
+                               const std::atomic<bool>* cancel = nullptr) {
+    net::HttpResult r = apiGet("/repos/" + fullName, false, cancel);
     if (!r.ok()) return "";
     json j = json::parse(r.body, nullptr, false);
     if (j.is_discarded()) return "";
     return jStr(j, "default_branch");
 }
 
-void setDl(DlSt st, const std::string& msg, bool pending) {
+void setDl(DlSt st, DlPhase phase, const std::string& msg, bool pending) {
     std::lock_guard<std::mutex> lk(g_dlMx);
     g_dlSt = st;
+    g_dlPhase = phase;
     g_dlMsg = msg;
     g_dlPendingRestart = pending;
 }
@@ -519,11 +530,13 @@ void updateWorker() {
 // ---- zip 安装核心 ----
 // zipBuf: 仓库 zip 字节; repoName: 仓库名(扩展目录名)
 // repoFull: "owner/repo"(写入安装标记供更新检测; 可空=无标记)
+// cancel: 非空时逐文件检查, 取消即清理半装产物并返回 "已取消"
 // 返回空串=成功(msgOut填成功提示), 否则错误消息
 std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                            const std::string& repoName,
                            const std::string& repoFull,
-                           std::string& msgOut, bool& pendingOut) {
+                           std::string& msgOut, bool& pendingOut,
+                           const std::atomic<bool>* cancel = nullptr) {
     if (zipBuf.size() < 22 || zipBuf[0] != 'P' || zipBuf[1] != 'K')
         return "下载内容不是有效的 zip 文件";
     auto entries = zipReadEntries(zipBuf.data(), zipBuf.size());
@@ -590,7 +603,12 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
     if (asPlugin) {
         fs::path dstDir = base / "plugins";
         int nDll = 0, nNew = 0;
+        std::vector<fs::path> written;  // 已落盘文件(取消时回滚清理)
         for (auto& it : items) {
+            if (cancel && cancel->load(std::memory_order_relaxed)) {
+                for (auto& w : written) fs::remove(w, std::error_code{});
+                return "已取消";
+            }
             if (it.rel.size() < 5 ||
                 _stricmp(it.rel.c_str() + it.rel.size() - 4, ".dll") != 0)
                 continue;
@@ -599,9 +617,11 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
             if (data.empty()) return "解压失败: " + it.rel;
             // 展平文件名(依赖dll与插件dll同居 plugins/)
             std::string fn = it.rel.substr(it.rel.find_last_of('/') + 1);
-            int rc = writeFileResilient(dstDir / fcc::utf8ToPath(fn), data,
+            fs::path dst = dstDir / fcc::utf8ToPath(fn);
+            int rc = writeFileResilient(dst, data,
                                         /*dllNewFallback*/ true);
             if (rc < 0) return "写入失败: plugins/" + fn;
+            written.push_back(rc == 1 ? fs::path(dst.wstring() + L".new") : dst);
             nDll++;
             if (rc == 1) {
                 nNew++;
@@ -619,6 +639,11 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
         fs::path dstDir = base / "extensions" / fcc::utf8ToPath(repoName);
         int n = 0;
         for (auto& it : items) {
+            if (cancel && cancel->load(std::memory_order_relaxed)) {
+                // 半装目录整体清掉(防 watcher 装载残缺包)
+                fs::remove_all(dstDir, std::error_code{});
+                return "已取消";
+            }
             std::vector<uint8_t> data =
                 zipExtractFile(zipBuf.data(), zipBuf.size(), *it.e);
             if (data.empty()) return "解压失败: " + it.rel;
@@ -716,21 +741,36 @@ void searchWorker() {
 }
 
 void downloadWorker(std::string repoRef) {
+    g_dlCancel.store(false, std::memory_order_release);
     std::string fullName = parseRepoRef(repoRef);
-    setDl(DlSt::Working, "", false);
     {
         std::lock_guard<std::mutex> lk(g_dlMx);
+        g_dlTaskSeq++;
+        g_dlTask = g_dlTaskSeq;
+        g_dlSt = DlSt::Working;
+        g_dlPhase = DlPhase::Downloading;
         g_dlRepo = fullName;
+        g_dlMsg.clear();
+        g_dlPendingRestart = false;
     }
+    auto cancelled = [&] {
+        return g_dlCancel.load(std::memory_order_acquire);
+    };
+    auto finishCancelled = [&] {
+        setDl(DlSt::Cancelled, DlPhase::Downloading, "已取消", false);
+    };
     do {  // 单层错误退出块(整体 try/catch 兜底异常)
         try {
         if (fullName.empty()) {
-            setDl(DlSt::Failed, "无法识别的仓库地址（示例: https://github.com/owner/repo）", false);
+            setDl(DlSt::Failed, DlPhase::Downloading,
+                  "无法识别的仓库地址（示例: https://github.com/owner/repo）",
+                  false);
             break;
         }
         std::string repoName = fullName.substr(fullName.find('/') + 1);
         // 1. 仓库元信息(默认分支; 失败回退 main/master 依次尝试)
-        std::string branch = fetchDefaultBranch(fullName);
+        std::string branch = fetchDefaultBranch(fullName, &g_dlCancel);
+        if (cancelled()) { finishCancelled(); break; }
         std::vector<std::string> branches;
         if (!branch.empty()) branches.push_back(branch);
         for (auto* b : {"main", "master"})
@@ -738,6 +778,7 @@ void downloadWorker(std::string repoRef) {
                 branches.push_back(b);
 
         // 2. 下载 zip: codeload 直连优先, gh-proxy 镜像回退
+        //    (cancel 传入 net 层 — 接收分块间即时中止)
         std::string zipBody;
         bool got = false;
         for (auto& br : branches) {
@@ -746,7 +787,8 @@ void downloadWorker(std::string repoRef) {
             std::string mirror = "https://gh-proxy.com/https://github.com/" +
                                  fullName + "/archive/refs/heads/" + br + ".zip";
             for (auto& url : {direct, mirror}) {
-                net::HttpResult r = net::get(url, {}, kZipTimeoutMs);
+                net::HttpResult r = net::get(url, {}, kZipTimeoutMs, &g_dlCancel);
+                if (cancelled()) break;
                 if (r.ok() && r.body.size() >= 22 && r.body.size() < kZipMaxBytes &&
                     (unsigned char)r.body[0] == 'P' && (unsigned char)r.body[1] == 'K') {
                     zipBody = std::move(r.body);
@@ -754,28 +796,34 @@ void downloadWorker(std::string repoRef) {
                     break;
                 }
             }
-            if (got) break;
+            if (got || cancelled()) break;
         }
+        if (cancelled()) { finishCancelled(); break; }
         if (!got) {
-            setDl(DlSt::Failed, "下载失败，请检查网络后重试", false);
+            setDl(DlSt::Failed, DlPhase::Downloading,
+                  "下载失败，请检查网络后重试", false);
             break;
         }
 
-        // 3. 解压安装
+        // 3. 解压安装(逐文件取消检查, 半装清理在 installFromZip 内)
+        setDl(DlSt::Working, DlPhase::Installing, "", false);
         std::vector<uint8_t> zipBuf(zipBody.begin(), zipBody.end());
         std::string msg, err;
         bool pending = false;
-        err = installFromZip(zipBuf, repoName, fullName, msg, pending);
+        err = installFromZip(zipBuf, repoName, fullName, msg, pending,
+                             &g_dlCancel);
+        if (cancelled()) { finishCancelled(); break; }
         if (!err.empty()) {
-            setDl(DlSt::Failed, err, false);
+            setDl(DlSt::Failed, DlPhase::Installing, err, false);
             break;
         }
-        setDl(DlSt::Done, msg, pending);
+        setDl(DlSt::Done, DlPhase::Installing, msg, pending);
         }  // try
         catch (const std::exception& e) {
-            setDl(DlSt::Failed, std::string("下载异常: ") + e.what(), false);
+            setDl(DlSt::Failed, DlPhase::Downloading,
+                  std::string("下载异常: ") + e.what(), false);
         } catch (...) {
-            setDl(DlSt::Failed, "下载异常", false);
+            setDl(DlSt::Failed, DlPhase::Downloading, "下载异常", false);
         }
     } while (false);
     g_dlRunning.store(false, std::memory_order_release);
@@ -799,19 +847,27 @@ SearchSnap searchSnap() {
     return s;
 }
 
-void downloadAsync(const std::string& repoOrUrl) {
-    if (g_dlRunning.exchange(true, std::memory_order_acq_rel)) return;
+bool downloadAsync(const std::string& repoOrUrl) {
+    if (g_dlRunning.exchange(true, std::memory_order_acq_rel)) return false;
     std::thread(downloadWorker, repoOrUrl).detach();
+    return true;
 }
 
 DlSnap dlSnap() {
     std::lock_guard<std::mutex> lk(g_dlMx);
     DlSnap s;
     s.st = g_dlSt;
+    s.phase = g_dlPhase;
+    s.task = g_dlTask;
     s.repo = g_dlRepo;
     s.message = g_dlMsg;
     s.pendingRestart = g_dlPendingRestart;
     return s;
+}
+
+void cancelDownload() {
+    if (g_dlRunning.load(std::memory_order_acquire))
+        g_dlCancel.store(true, std::memory_order_release);
 }
 
 void removeAsync(RmKind kind, const std::string& name) {

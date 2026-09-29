@@ -12,6 +12,7 @@
 // =====================================================================================
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,9 +38,12 @@ struct HttpResult {
 constexpr uint32_t kDefaultTimeoutMs = 15000;
 
 // GET 请求。url 形如 https://host/path?query（http 也支持）。
+// cancel 非空时在请求前与每个接收分块间检查，置位即中止
+// （err=ERROR_CANCELLED；供大文件下载的即时取消）。
 HttpResult get(const std::string& url,
                const HttpHeaders& headers = {},
-               uint32_t timeoutMs = kDefaultTimeoutMs);
+               uint32_t timeoutMs = kDefaultTimeoutMs,
+               const std::atomic<bool>* cancel = nullptr);
 
 // POST 请求（body 原始字节；Content-Type 等由 headers 传入，缺省 application/json）。
 HttpResult post(const std::string& url,

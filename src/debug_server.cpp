@@ -317,9 +317,10 @@ nlohmann::json buildHelpJson() {
     dom("market",
         "插件/扩展市场(设置「扩展」页同源; #2059): search=搜索GitHub"
         "(fcc-plugin-*/fcc-extension-*) / download={repo|url}下载zip解压"
-        "安装到 plugins/或extensions/ / remove={kind:extension|plugin,"
-        "name}删除非内置插件/扩展 / status=任务与结果快照",
-        {"search", "download", "remove", "status"});
+        "安装到 plugins/或extensions/(busy时ok=false) / cancel=取消当前下载"
+        "任务 / remove={kind:extension|plugin,name}删除非内置插件/扩展 / "
+        "status=任务与结果快照(download.phase=downloading|installing)",
+        {"search", "download", "cancel", "remove", "status"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----

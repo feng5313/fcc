@@ -3380,6 +3380,13 @@ int main(int argc, char **argv) {
               dbgPrint("[fcc] Z6a worker job未知异常\n");
             }
           }
+          // 异步贴图上传泵(0发射器/无post帧场景的唯一驱动): set_pixels/
+          // m2p的pending队列只由GL线程flushPendingUploads消费; 无发射器
+          // 时core内renderToPixels早退不再泵 → 扩展注册链(m2p槽上传→
+          // slot_info收敛→register_variant)永久滞留=资源死锁(#2070)。
+          // 每轮迭代(帧驱动或400ms空闲超时)泵一次, 空队列零开销。
+          if (particles::g_particleTextures)
+            particles::g_particleTextures->flushPendingUploads();
           if (have) {
             double tf0 = platformGetTime();
             PwResult r = runParticleGLCore(f.w, f.h, f.dt);
