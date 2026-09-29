@@ -1507,7 +1507,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         // 最大粒子数量控制, 见下方effMaxP)。
         const bool emitFidelity =
             em.type == (int)ParticleType::Leaf || em.type == (int)ParticleType::Petal ||
-            em.type == (int)ParticleType::Paper || em.type == (int)ParticleType::Steam ||
+            em.type == (int)ParticleType::Paper || em.type == (int)ParticleType::CloudMist ||
             em.type == (int)ParticleType::Smoke || em.type == (int)ParticleType::Spark;
         // typeBoost只加速发射率(见下方emitExpected), 不膨胀配额;
         // 保真类完全豁免boost(否则"实际发射率≠参数")
@@ -1690,7 +1690,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
             // 雪雹vfxD=自发光强度 (FS hv3/hv5/陨石发光分支按此缩放, 0.6默认)
-            if (ti == (int)ParticleType::Hail)
+            if (ti == (int)ParticleType::SnowHail)
                 typeVfx_[ti][3] = em.vfxD;
             // per-type 光照参数 (per-emitter → per-type, 渲染时着色器按vType索引)
             typeLight_[ti][0] = em.lightDirRoll;
@@ -1745,7 +1745,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   其他类型   = 星尘开关
         if (em.type == (int)ParticleType::Fish)
             g.windEnv[3] = 1.0f; // 编队紧凑度已标定恒1.0
-        else if (em.type == (int)ParticleType::Hail)
+        else if (em.type == (int)ParticleType::SnowHail)
             g.windEnv[3] = 1.0f; // 旋转翻滚已标定恒1.0,
                                  // 防旧存档vfxF残留值隐形生效(面板已无可调项)
         else
@@ -1778,7 +1778,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.emitShift[2] = 0.0f;
         // 坠落速度已标定 — 雪雹vfxE强制1.0,
         // 防旧存档残留值隐形生效(面板已无可调项); flake坠速走质量物理不受此槽影响
-        g.emitShift[3] = (em.type == (int)ParticleType::Hail) ? 1.0f : 0.0f;
+        g.emitShift[3] = (em.type == (int)ParticleType::SnowHail) ? 1.0f : 0.0f;
         // per-emitter 视角 + 水面鱼标志:
         //   x=视角(鱼群水面鱼在VS强制俯视, 其余类型用户滑条per-slot值)
         //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)
@@ -1799,7 +1799,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.viewParams[1] = waterFish;
         g.viewParams[2] = em.posY;
         // w=特写静态展台标志 — 特写API(vfxF=0静态展示)专用, 生产恒0:
-        // cs_emit vfxF8钳制读windEnv.w, 而CPU对Hail强制windEnv[3]=1.0
+        // cs_emit vfxF8钳制读windEnv.w, 而CPU对SnowHail强制windEnv[3]=1.0
         // → 钳制不生效, 特写mesh陨石全速弹道飞行=拖尾火星与岩体分离残骸拼图
         g.viewParams[3] = em.closeupStatic;
         // 稳定槽位: shift清零作用于真身(防下帧重复平移);
@@ -2094,7 +2094,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             }
 // 闪电: 分形几何全在FS (vfxA粗细/B抖动/C分支/D深度), 勿把大数值塞进bounce/turb
 // 冰雹/雪 turb槽位 → 下落速度(px/s), 供CS驱动终端速度 (速度滑条真正生效)
-            if ((i == (int)ParticleType::Hail || i == (int)ParticleType::Rain)) {
+            if ((i == (int)ParticleType::SnowHail || i == (int)ParticleType::Rain)) {
                 float fallSpd = tp.speedBase;
                 for (auto& em : emitters_) {
                     if ((int)em.type != i) continue;
@@ -5043,7 +5043,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                 if ((mask & (1ull << t)) == 0) continue;
                 int dc = meshCounts_[t];
         if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
-         || t == (int)ParticleType::Fish || t == (int)ParticleType::Hail)
+         || t == (int)ParticleType::Fish || t == (int)ParticleType::SnowHail)
                     dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t] : meshCounts_[t] / 10; // 非均匀变体draw count=max
                 if (dc > maxDraw) maxDraw = dc;
             }

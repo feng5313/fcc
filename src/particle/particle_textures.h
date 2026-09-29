@@ -44,14 +44,14 @@ static constexpr int TEX_FISH_BASE   = 62;
 static constexpr int TEX_FISH_COUNT  = 10;
 // 雨滴变体 (72-81): 10种
 static constexpr int TEX_RAIN_BASE   = 72;
-// 冰雹变体 (82-91): 10种
-static constexpr int TEX_HAIL_BASE   = 82;
+// 雪雹变体 (82-91): 雪flake/冰雹/陨石家族10变体
+static constexpr int TEX_SNOWHAIL_BASE = 82;
 // 闪电变体 (92-101): 10种
 static constexpr int TEX_LIGHT_BASE  = 92;
 // 火焰变体 (102-111): 10种
 static constexpr int TEX_FIRE_BASE   = 102;
-// 蒸汽变体 (112-121): 10种
-static constexpr int TEX_STEAM_BASE  = 112;
+// 云雾变体 (112-121): 水蒸气/毒气/云/雾 10变体
+static constexpr int TEX_CLOUDMIST_BASE = 112;
 // 烟雾变体 (122-131): 10种
 static constexpr int TEX_SMOKE_BASE  = 122;
 // 烟花变体 (132-141): 10种
@@ -114,9 +114,9 @@ struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
 extern const VariantName g_fishNames[10];  // 鱼群变体名
-extern const VariantName g_steamNames[10];
+extern const VariantName g_cloudMistNames[10];
 extern const VariantName g_smokeNames[10];
-extern const VariantName g_hailNames[10];
+extern const VariantName g_snowHailNames[10];
 extern const VariantName g_lightningNames[10];
 extern const VariantName g_fireNames[10];
 extern const VariantName g_fireworkNames[10];

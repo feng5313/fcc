@@ -97,7 +97,7 @@ const VariantName g_fishNames[10] = {
     {u8"大鱼群","BigSchool"}, {u8"锦鲤群","KoiSchool"}, {u8"鲑鱼群","SalmonSchool"},
     {u8"洄游群","Migration"}
 };
-const VariantName g_steamNames[10] = {
+const VariantName g_cloudMistNames[10] = {
     {u8"水蒸气01","Steam01"}, {u8"水蒸气02","Steam02"},
     {u8"毒气01","Toxic01"}, {u8"毒气02","Toxic02"},
     {u8"水汽白云","VaporCloud"}, {u8"棉花白云","CottonCloud"},
@@ -113,7 +113,7 @@ const VariantName g_smokeNames[10] = {
     {u8"香炉青烟","IncenseWisp"}, {u8"蜡烛余烟","CandleWisp"}
 };
 // 雪雹: 雪flake×4 + 冰雹×2 + 陨石×4
-const VariantName g_hailNames[10] = {
+const VariantName g_snowHailNames[10] = {
     {u8"粉雪","PowderSnow"}, {u8"棱雪","FacetSnow"}, {u8"霜花","FrostBloom"},
     {u8"幻晶雪","DreamCrystal"}, {u8"圆砾雹","RoundHail"}, {u8"辉光雹","GlowHail"},
     {u8"陨铁","MeteoricIron"}, {u8"熔岩核","MagmaCore"},
@@ -475,10 +475,10 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     case ParticleType::Bird:      hue=30.f;  sat=0.40f; lit=0.60f; break; // 暖棕羽色 (取色器初值; 随机模型用贴图色)
     case ParticleType::Fish:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 鱼群: 中性白(鱼皮贴图自带配色)
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
-    case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
+    case ParticleType::SnowHail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
     case ParticleType::Lightning: hue=45.f;  sat=0.10f; lit=0.98f; break; // 暖白电弧 (非蓝)
     case ParticleType::Fire:      hue=22.f;  sat=0.95f; lit=0.55f; break; // 深橙焰
-    case ParticleType::Steam:     hue=200.f; sat=0.02f; lit=0.96f; break; // 默认洁白水蒸气
+    case ParticleType::CloudMist:     hue=200.f; sat=0.02f; lit=0.96f; break; // 默认洁白水蒸气
     case ParticleType::Smoke:     hue=25.f;  sat=0.08f; lit=0.22f; break; // 暖灰烟
     case ParticleType::Firework:  hue=8.f;   sat=1.00f; lit=0.50f; break; // 纯红 (S满 L峰)
     case ParticleType::Splash:    hue=195.f; sat=0.22f; lit=0.55f; break; // 玻璃青水体
@@ -548,7 +548,7 @@ static void initSlotDims() {
     // 雨滴: 各只用1个纹理, 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
     // 雪雹: 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {128, 128};
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SNOWHAIL_BASE + i] = {128, 128};
     // 闪电: 实时生成, 从atlas删除
     // for LIGHT: 0x0 → 从atlas移除
     // 火焰: 128x128 (所有纹理≤128)
@@ -787,7 +787,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
     if (slot > TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { return; }
     // === 雪雹: 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
-    if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateSnowBoltVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
+    if (slot >= TEX_SNOWHAIL_BASE && slot < TEX_SNOWHAIL_BASE + 10) { out = ptex::generateSnowBoltVariant(slot-TEX_SNOWHAIL_BASE, baseSeed); return; }
     // 闪电: 实时生成, 不放入atlas
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
     // === 10种火焰 (103-112) ===
@@ -795,8 +795,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         int i=slot-TEX_FIRE_BASE; ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f;
         out = ptex::generateFire(fp); return;
     }
-    // 蒸汽/烟雾: 体积特效, 不放入atlas
-    if (slot >= TEX_STEAM_BASE && slot < TEX_STEAM_BASE + 10) { return; }
+    // 云雾/烟雾: 体积特效, 不放入atlas
+    if (slot >= TEX_CLOUDMIST_BASE && slot < TEX_CLOUDMIST_BASE + 10) { return; }
     if (slot >= TEX_SMOKE_BASE && slot < TEX_SMOKE_BASE + 10) { return; }
     // === 10种烟花 (133-142) ===
     if (slot >= TEX_FW_BASE && slot < TEX_FW_BASE + 10) { out = ptex::generateFireworkVariant(slot-TEX_FW_BASE, baseSeed); return; }
@@ -1143,7 +1143,7 @@ void ParticleTextureManager::generateAll() {
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
     // === 雪雹: 冰雹槽位10变体 ===
-    for(int i=0;i<10;i++) textures[TEX_HAIL_BASE+i]=ptex::generateSnowBoltVariant(i,baseSeed);
+    for(int i=0;i<10;i++) textures[TEX_SNOWHAIL_BASE+i]=ptex::generateSnowBoltVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: snowbolt done\n"); fflush(stderr);
     // 闪电: 实时生成, 不进atlas (与 computeLayout 0x0 一致, 且单槽≤128)
     // === 10种火焰 (TEX_FIRE_BASE) ===

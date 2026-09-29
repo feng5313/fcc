@@ -68,10 +68,10 @@ enum class ParticleType : uint32_t {
     Fish        = 6,   // 鱼群 (5单鱼+5鱼群物种; 槽位值6=GPU type编码/存档/
                         // behavior行为域, 固定不可改)
     Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
-    Hail        = 8,   // 冰雹 (快速下落+反弹)
+    SnowHail    = 8,   // 雪雹 (雪flake/冰雹/陨石家族; 槽位值8固定)
     Lightning   = 9,   // 闪电 (瞬时+闪灭)
     Fire        = 10,  // 火焰 (上升+湍流)
-    Steam       = 11,  // 蒸汽 (上升+扩散)
+    CloudMist   = 11,  // 云雾 (体积特效: 水蒸气/毒气/白云/乌云/雾气; 槽位值11固定)
     Smoke       = 12,  // 烟雾 (上升+扩散+消散)
     Firework    = 13,  // 烟花 (爆炸+重力下落+闪烁)
     Splash      = 14,  // 旧独立水花 — 加载时重映射为 Ripple
@@ -99,10 +99,10 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Bird:      return "飞鸟";
         case ParticleType::Fish:      return "鱼群";
         case ParticleType::Rain:      return "雨";
-        case ParticleType::Hail:      return "雪雹"; // 冰雹槽位=雪雹
+        case ParticleType::SnowHail:  return "雪雹";
         case ParticleType::Lightning: return "闪电";
         case ParticleType::Fire:      return "火焰";
-        case ParticleType::Steam:     return "云雾";
+        case ParticleType::CloudMist: return "云雾";
         case ParticleType::Smoke:     return "烟雾";
         case ParticleType::Firework:  return "烟花";
         case ParticleType::Splash:    return "水波"; // 全图水波
@@ -117,12 +117,12 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
     case ParticleType::Fish:      a=2.0f;  b=0.60f; c=-0.30f; break; // 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(VS sway消费), c=鼠标吸引(全类别默认-0.3轻排斥, 变体切换/恢复默认按getFishMouseAttract同值; 与昆虫/鸟同源CS力块)
-    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // 雪雹: 晶透/切面/沟壑
+    case ParticleType::SnowHail:      a=1.15f; b=1.10f; c=0.85f; break; // 雪雹: 晶透/切面/沟壑
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
     case ParticleType::Bird:      a=6.0f;  b=0.0f;  c=-0.20f; break; // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫)
-    case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
+    case ParticleType::CloudMist:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
     case ParticleType::Smoke:     a=0.80f; b=0.50f; c=2.00f; break; // 密度/扩散速度/升腾速度(0~10,默认2) 升腾烟系
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.30f; b=0.50f; c=0.30f; break; // 水面远近(0~1)/折射幅度/涟漪强度 (衰减见 vfxD)
@@ -139,7 +139,7 @@ inline float getDefaultVfxD(ParticleType t) {
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
     case ParticleType::Fish:   return 1.00f; // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
-    case ParticleType::Hail:   return 0.60f; // 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6默认)
+    case ParticleType::SnowHail:   return 0.60f; // 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6默认)
     default:                   return 0.60f;
     }
 }
@@ -153,7 +153,7 @@ inline float getDefaultVfxE(ParticleType t) {
     // 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
     // 鱼群水下近大远小/折射透视全部跟随水波emitter的vfxE
     case ParticleType::Fish:   return 0.0f; // (废弃槽位)
-    case ParticleType::Hail:   return 1.00f; // 雪雹: 坠速倍率(恒1.0)
+    case ParticleType::SnowHail:   return 1.00f; // 雪雹: 坠速倍率(恒1.0)
     case ParticleType::Fire:   return 0.0f; // 喷射方向0~360°(0=上,90=右,顺时针)
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
@@ -168,7 +168,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Insect: return 1.0f; // 飞行速度倍率 1=各模型原生速度
     case ParticleType::Bird:   return 1.0f; // 飞行速度倍率 1=各鸟种原生速度
     case ParticleType::Fish:   return 1.0f; // 鱼群: 游速倍率 1=原生
-    case ParticleType::Hail:   return 1.0f; // 雪雹: 翻滚倍率(恒1.0)
+    case ParticleType::SnowHail:   return 1.0f; // 雪雹: 翻滚倍率(恒1.0)
     default:                   return 0.0f;
     }
 }
@@ -181,7 +181,7 @@ inline float getDefaultBreeze(ParticleType t) {
     // 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
     if (t == ParticleType::Rain) return 0.0f;
     // 云雾默认不受微风影响
-    if (t == ParticleType::Steam) return 0.0f;
+    if (t == ParticleType::CloudMist) return 0.0f;
     // 鱼群默认不受微风影响 — 水下鱼无风语义
     if (t == ParticleType::Fish) return 0.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
@@ -196,7 +196,7 @@ inline float getDefaultAirwave(ParticleType t) {
     // 雨默认不受声浪影响
     if (t == ParticleType::Rain) return 0.0f;
     // 云雾默认不受声浪影响
-    if (t == ParticleType::Steam) return 0.0f;
+    if (t == ParticleType::CloudMist) return 0.0f;
     // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
     if (t == ParticleType::Fish) return 0.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值

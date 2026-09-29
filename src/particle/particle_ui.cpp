@@ -310,9 +310,9 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::Steam: {
+  case ParticleType::CloudMist: {
     for (int i = 0; i < 10; i++)
-      variantNames[i] = _(g_steamNames[i].cn);
+      variantNames[i] = _(g_cloudMistNames[i].cn);
     variantCount = 10;
     break;
   }
@@ -322,9 +322,9 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::Hail: {
+  case ParticleType::SnowHail: {
     for (int i = 0; i < 10; i++)
-      variantNames[i] = _(g_hailNames[i].cn);
+      variantNames[i] = _(g_snowHailNames[i].cn);
     variantCount = 10;
     break;
   }
@@ -422,12 +422,12 @@ static int particleCountCapOf(int typeIdx) {
     return 120;
   if (typeIdx == (int)ParticleType::Rain)
     return 80;
-  if (typeIdx == (int)ParticleType::Steam ||
+  if (typeIdx == (int)ParticleType::CloudMist ||
       typeIdx == (int)ParticleType::Smoke)
     return 24;
   if (typeIdx == (int)ParticleType::Lightning)
     return 6;
-  if (typeIdx == (int)ParticleType::Hail)
+  if (typeIdx == (int)ParticleType::SnowHail)
     return 140;
   if (typeIdx == (int)ParticleType::Fire)
     return 5;
@@ -1072,8 +1072,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     case ParticleType::Rain:
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
-    case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, domCnt(typeIdx, 10)); // 雪雹10变体
+    case ParticleType::SnowHail:
+      g_particleTextures->ensureSlots(TEX_SNOWHAIL_BASE, domCnt(typeIdx, 10)); // 雪雹10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, domCnt(typeIdx, 10));
@@ -1081,8 +1081,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     case ParticleType::Fire:
       g_particleTextures->ensureSlots(TEX_FIRE_BASE, domCnt(typeIdx, 10));
       break;
-    case ParticleType::Steam:
-      g_particleTextures->ensureSlots(TEX_STEAM_BASE, domCnt(typeIdx, 10));
+    case ParticleType::CloudMist:
+      g_particleTextures->ensureSlots(TEX_CLOUDMIST_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Smoke:
       g_particleTextures->ensureSlots(TEX_SMOKE_BASE, domCnt(typeIdx, 10));
@@ -1285,14 +1285,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
-  case ParticleType::Hail:
+  case ParticleType::SnowHail:
     particleCount_ = 50;
     paramEmitRate_ = 56.0f;
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
-  case ParticleType::Steam:
+  case ParticleType::CloudMist:
     particleCount_ = 14;
     paramEmitRate_ = 10.0f;
     paramSize_ = 300.0f;
@@ -1457,7 +1457,7 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Fire ||
-         fpt == ParticleType::Steam || fpt == ParticleType::Smoke);
+         fpt == ParticleType::CloudMist || fpt == ParticleType::Smoke);
     normalStrength_ = 0.3f;
   }
 }
@@ -2222,9 +2222,9 @@ void ParticleUI::renderUI() {
       case ParticleType::Leaf: tbl = g_leafNames; cnt = 10; break;
       case ParticleType::Petal: tbl = g_petalNames; cnt = 12; break;
       case ParticleType::Fish: tbl = g_fishNames; cnt = 10; break; // 鱼群
-      case ParticleType::Steam: tbl = g_steamNames; cnt = 10; break;
+      case ParticleType::CloudMist: tbl = g_cloudMistNames; cnt = 10; break;
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
-      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // 冰雹槽位=雪雹
+      case ParticleType::SnowHail: tbl = g_snowHailNames; cnt = 10; break;
       case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
       case ParticleType::Fire: tbl = g_fireNames; cnt = 10; break;
       case ParticleType::Firework: tbl = g_fireworkNames; cnt = 10; break;
@@ -2584,8 +2584,8 @@ void ParticleUI::renderUI() {
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
       (int)ParticleType::Insect, (int)ParticleType::Bird,
       (int)ParticleType::Fish,   (int)ParticleType::Rain,
-      (int)ParticleType::Hail,   (int)ParticleType::Lightning,
-      (int)ParticleType::Fire,   (int)ParticleType::Steam,
+      (int)ParticleType::SnowHail,   (int)ParticleType::Lightning,
+      (int)ParticleType::Fire,   (int)ParticleType::CloudMist,
       (int)ParticleType::Smoke,  (int)ParticleType::Firework,
       (int)ParticleType::Ripple, (int)ParticleType::Spark
   };
@@ -2725,7 +2725,7 @@ void ParticleUI::renderUI() {
         // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
         // 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
         // applyTypeDefaults的getDefaultMass=0.1); 陨石发射率默认1
-        if (keepType == (int)ParticleType::Hail) {
+        if (keepType == (int)ParticleType::SnowHail) {
           if (keepTex >= 7) {
             particleCount_ = 3;
             paramMass_ = 10.0f;
@@ -2839,7 +2839,7 @@ void ParticleUI::renderUI() {
     }
     {
       ParticleType spt = (ParticleType)selectedType_;
-      if (spt == ParticleType::Steam || spt == ParticleType::Smoke) {
+      if (spt == ParticleType::CloudMist || spt == ParticleType::Smoke) {
         pSliderFloat(TI(u8"大小(随机上限)", "##size").c_str(),
                      &paramSize_, 0.0f, 1000.0f, "%.3f");
         if (pSliderWasHovered())
@@ -2884,7 +2884,7 @@ void ParticleUI::renderUI() {
                      spt == ParticleType::Paper ||
                      spt == ParticleType::Spark ||
                      spt == ParticleType::Fish ||
-                     spt == ParticleType::Hail ||
+                     spt == ParticleType::SnowHail ||
                      spt == ParticleType::Insect)
             szMax = 30.0f;
           if (paramSize_ > szMax)
@@ -3118,7 +3118,7 @@ void ParticleUI::renderUI() {
             _(u8"不透明度=彩虹清晰度: 0最清晰, 1不可见, 线性过渡 "
               u8"(最清晰时彩虹透明度0.5); 同时控制雨丝浓度。"
               u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
-    } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
+    } else if ((ParticleType)selectedType_ == ParticleType::SnowHail) {
       // 雪雹坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
       // flake坠速=质量物理(默认mass0.1→450px/s), 用户经"质量"滑条调节
     }
@@ -3152,9 +3152,9 @@ void ParticleUI::renderUI() {
       const bool hasCustomPanel = !regPanel.empty();
       bool showVfx =
           (pt == ParticleType::Rain || pt == ParticleType::Fish ||
-           pt == ParticleType::Hail || pt == ParticleType::Lightning ||
+           pt == ParticleType::SnowHail || pt == ParticleType::Lightning ||
            pt == ParticleType::Fire || pt == ParticleType::Firework ||
-           pt == ParticleType::Steam || pt == ParticleType::Smoke ||
+           pt == ParticleType::CloudMist || pt == ParticleType::Smoke ||
            pt == ParticleType::Ripple || pt == ParticleType::Bird ||
            pt == ParticleType::Insect || hasCustomPanel);
       if (showVfx) {
@@ -3279,7 +3279,7 @@ void ParticleUI::renderUI() {
             lb = u8"折射幅度";
             lc = u8"涟漪强度";
             break;
-          case ParticleType::Hail:
+          case ParticleType::SnowHail:
             la = u8"晶透";
             lb = u8"晶面锐度";
             lc = u8"不规则度";
@@ -3294,7 +3294,7 @@ void ParticleUI::renderUI() {
             lb = u8"曳尾";
             lc = u8"余烬闪烁";
             break;
-          case ParticleType::Steam:
+          case ParticleType::CloudMist:
             la = u8"云雾密度";
             lb = u8"体积";
             lc = u8"变化速度";
@@ -3432,7 +3432,7 @@ void ParticleUI::renderUI() {
           // 雪雹 vfxD 发光强度 (无vfxE坠速/vfxF翻滚滑条)
           // 标签"发光强度" — 同昆虫滑条语义;
           // 全10变体均消费emitGain
-          if (pt == ParticleType::Hail) {
+          if (pt == ParticleType::SnowHail) {
             if (pSliderFloat(TI(u8"发光强度", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
@@ -3478,7 +3478,7 @@ void ParticleUI::renderUI() {
                                 _(u8"火焰喷射方向; 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
                                   u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
           }
-          if (pt == ParticleType::Steam) {
+          if (pt == ParticleType::CloudMist) {
             if (pSliderWasHovered())
               ImGui::SetTooltip(
                   "%s",
@@ -4632,7 +4632,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   const int t = s.selectedType;
   const bool isBird = (t == (int)ParticleType::Bird);
   const bool volInside =
-      (t == (int)ParticleType::Fire || t == (int)ParticleType::Steam ||
+      (t == (int)ParticleType::Fire || t == (int)ParticleType::CloudMist ||
        t == (int)ParticleType::Smoke);
   // 火星流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
   // "图外生成再落入"的富余 — 顶部/底部/逆风侧发射域必须锚在图片内侧
@@ -5122,8 +5122,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Rain:
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
-    case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // 雪雹10变体
+    case ParticleType::SnowHail:
+      g_particleTextures->ensureSlots(TEX_SNOWHAIL_BASE, 10); // 雪雹10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -5131,8 +5131,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Fire:
       g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
       break;
-    case ParticleType::Steam:
-      g_particleTextures->ensureSlots(TEX_STEAM_BASE, 10);
+    case ParticleType::CloudMist:
+      g_particleTextures->ensureSlots(TEX_CLOUDMIST_BASE, 10);
       break;
     case ParticleType::Smoke:
       g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10);
@@ -5160,7 +5160,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.viewAngle = s.viewAngle;
   e.emitRate = std::max(s.paramEmitRate, 1.0f);
   e.maxParticles = std::max(s.particleCount, 1);
-  // 方向: Fire/Steam/Smoke向上, Firework升空窄锥, 其余向下
+  // 方向: Fire/CloudMist/Smoke向上, Firework升空窄锥, 其余向下
   if (selType == 13) {
     e.dirX = 0;
     e.dirY = 1;

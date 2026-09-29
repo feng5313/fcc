@@ -6075,7 +6075,7 @@ int main(int argc, char **argv) {
                 rainRate += e.emitRate * densN * kOldFull * 5.0f;
                 rainVfxCSum += e.vfxC;
                 rainN++;
-              } else if (e.type == (int)particles::ParticleType::Hail) {
+              } else if (e.type == (int)particles::ParticleType::SnowHail) {
                 // 雪花(hv0-3)不触发水波 —
                 // emitter.textureIndex=相对变体号: 0-3=雪flake/4-5=冰雹/6-9=陨石/
                 // -1=随机(可能落flake→也禁)。只有实心冰雹/陨石冲击水面触发水波

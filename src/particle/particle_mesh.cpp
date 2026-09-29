@@ -1809,7 +1809,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     // Rain(7): 体积盒保留占�? 雨丝+配�?水花/水波走全�?FS
     meshes[7]  = volBoxHi;
-    // Hail(8)→雪雹: 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓扑)
+    // SnowHail(8)=雪雹: 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓扑)
     {
         ParticleMesh& bolt = meshes[8];
         int boltTrisPer = 0;
@@ -1831,7 +1831,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     meshes[9]  = volBoxHi; // Lightning
     meshes[10] = volBoxHi; // Fire
-    meshes[11] = volBox; // Steam/fog/cloud volume
+    meshes[11] = volBox; // CloudMist(云雾) 体积盒
     meshes[12] = volBox; // Smoke volume
     // Splash(14)/Ripple(15): 无独立实体mesh; 全图水波走 jquery.ripples 高度场
     // Insect(16): 10种昆�?��立mesh合并为一个slot

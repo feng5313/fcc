@@ -183,7 +183,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 0.06f;
             p.textureIndex = TEX_RAIN_BASE;
             break;
-        case ParticleType::Hail:
+        case ParticleType::SnowHail:
             // 雪雹家族默认风感度0.8 — 雪flake是最轻粒子(mass0.1),
             // 满档风力应横扫全屏; 滑条可再调
             p.windFactor = 0.8f;
@@ -197,7 +197,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.bounceFactor = 0.55f;
             p.rotationSpeed = 2.5f;
             p.turbulenceFactor = 0.12f; // 低湍流, 禁止飘得像树叶
-            p.textureIndex = TEX_HAIL_BASE;
+            p.textureIndex = TEX_SNOWHAIL_BASE;
             break;
         case ParticleType::Lightning:
             p.windFactor = 0.0f;
@@ -236,7 +236,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 0.25f;
             p.textureIndex = TEX_FW_BASE;
             break;
-        case ParticleType::Steam:
+        case ParticleType::CloudMist:
             p.windFactor = 0.4f;
             p.sizeBase = 300.0f; // 大小=随机上限; 实际粒径∈[30%,100%]
             p.sizeVariance = 0.0f;
@@ -246,7 +246,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 1.5f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.15f;
-            p.textureIndex = TEX_STEAM_BASE;
+            p.textureIndex = TEX_CLOUDMIST_BASE;
             break;
         case ParticleType::Smoke:
             // 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
@@ -323,12 +323,12 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Bird:      return 0.0f;   // 漂浮飞行 (同昆虫, 重力由飞行物理接管)
         case ParticleType::Fish:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;
-        case ParticleType::Hail:      return 0.1f;  // 雪花默认质量0.1
-                                                    // (极轻随风; 家族默认=首变体flake hv0-3。
-                                                    //  GPU cs_physics按hv分化: flake0.1/冰雹3/陨石10)
+        case ParticleType::SnowHail: return 0.1f;  // 雪雹家族默认质量0.1
+                                                   // (极轻随风; 家族默认=首变体flake hv0-3。
+                                                   //  GPU cs_physics按hv分化: flake0.1/冰雹3/陨石10)
         case ParticleType::Lightning: return 1.0f;
         case ParticleType::Fire:      return 0.0f;   // 质量0: 升腾靠体积特效, 粒子不默认上升
-        case ParticleType::Steam:     return 0.0f;   // 质量0: 缓升靠初速度+FS
+        case ParticleType::CloudMist: return 0.0f;   // 质量0: 缓升靠初速度+FS
         case ParticleType::Smoke:     return 0.0f;   // 质量0: 升腾靠CS目标升速(vfxC)
         case ParticleType::Firework:  return 5.0f;   // 用户指定默认质量5
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅

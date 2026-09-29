@@ -1971,10 +1971,10 @@ const char *particleTypeEn(particles::ParticleType t) {
   case PT::Bird: return "Bird";
   case PT::Fish: return "Fish";
   case PT::Rain: return "Rain";
-  case PT::Hail: return "Hail";
+  case PT::SnowHail: return "SnowHail";
   case PT::Lightning: return "Lightning";
   case PT::Fire: return "Fire";
-  case PT::Steam: return "Steam";
+  case PT::CloudMist: return "CloudMist";
   case PT::Smoke: return "Smoke";
   case PT::Firework: return "Firework";
   case PT::Splash: return "Splash";

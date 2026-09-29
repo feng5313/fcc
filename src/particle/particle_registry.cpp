@@ -50,10 +50,10 @@ static int typeTexBase(int type) {
         case 5: return 52;   // Bird   TEX_FLY_BASE
         case 6: return 62;   // Fish(鱼群) TEX_FISH_BASE
         case 7: return 72;   // Rain   TEX_RAIN_BASE
-        case 8: return 82;   // Hail   TEX_HAIL_BASE
+        case 8: return 82;   // SnowHail TEX_SNOWHAIL_BASE
         case 9: return 92;   // Lightning TEX_LIGHT_BASE
         case 10: return 102; // Fire   TEX_FIRE_BASE
-        case 11: return 112; // Steam  TEX_STEAM_BASE
+        case 11: return 112; // CloudMist TEX_CLOUDMIST_BASE
         case 12: return 122; // Smoke  TEX_SMOKE_BASE
         case 13: return 132; // Firework TEX_FW_BASE
         case 16: return 148; // Insect TEX_INSECT_BASE

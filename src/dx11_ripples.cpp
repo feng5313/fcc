@@ -1017,7 +1017,7 @@ bool shouldRun() {
             return true;
         // 雨丝/冰雹冲击: 水面或地面 mask 任一即可驱动高度场
         if (e.type == (int)particles::ParticleType::Rain ||
-            e.type == (int)particles::ParticleType::Hail)
+            e.type == (int)particles::ParticleType::SnowHail)
             hasWeather = true;
     }
     return hasWeather &&
