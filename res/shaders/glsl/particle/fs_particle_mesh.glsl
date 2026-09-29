@@ -2487,6 +2487,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 身体/鳍/尾带采样统一, 腹缝两侧连续, 左右flank各占vB半幅=贴图异纹
     float vb=(1.0+cos(vB/0.875*6.28318))*0.5;
     float koiBlobMask = 0.0;             // 绯盘掩码: 环境光保底对红斑豁免(贴图+自定义色两模式共用)
+    float koiInkMask = 0.0;              // 墨斑掩码(#2072) — 环境光保底全豁免(保纯黑, 见fsv2块)
     float koiEyeMask = 1.0;              // 眼盘掩码 — 环境光保底豁免(防纯黑眼被提亮成灰团)
     // 3D眼盘(全鱼种共用mesh眼凸点): 模型绑定空间(未缩放)球面距离场 —
     // 眼点=mesh眼凸点(±0.02654,-0.01281,-0.17511), 半径0.0055
@@ -2530,11 +2531,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             vec3 P = vec3(uB * 3.2, sect * 0.55, 0.37) + sOff;
             float F1 = koiWorleyF1(P);
             float pb = perlin3D(P*2.0 + sOff.yzx*1.37);        // 边界有机扰动
+            // ★#2072(风主#9366): 高频perlin阈值侵蚀±22% — 红盘边界不规则+
+            // 局部碎化(幅度介于旧红斑0%与墨斑±45%之间, 频率4.3=7.3%体长波长,
+            // 介于旧红15.6%与墨3.6%之间); E[红斑面积占比]不变(0.2047≈0.2041
+            // 仿真实测, 墨斑覆盖率锚点稳定)
+            float pb3r = perlin3D(P * 4.3 + sOff.zxy * 2.11);
             float dW = F1 + pb * 0.08;
             float elB = -cos(thK);             // 背中线布局: vB0.4375=背→cos=-1, 取负后+1=背
-            // 阈值: thQ0.48(0.48+edge<0.5恒离散)×背中加权(0.75下限)。
+            // 阈值: thQ0.48(0.48+edge<0.5恒离散)×背中加权(0.75下限)×侵蚀调制。
             float thQ = (0.48 - 0.02*smoothstep(0.70, 0.96, uB))
                         * (0.75 + 0.25*smoothstep(-0.10, 0.75, elB)) * backW;
+            thQ *= 1.0 + 0.22 * pb3r;
             float edge = 0.0086 + 0.0049*abs(pb);              // 细胞壁厚(窄=边界锐)
             blobK = 1.0 - smoothstep(thQ - edge, thQ + edge, dW);
             // 不做头斑 — 红斑全由worley场+保底斑(禁全白)承担。
@@ -2556,6 +2563,52 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // 绯盘无条件画纯红: 贴图模式=红锦鲤; 自定义色模式经下方hue旋转=
         // 斑精确变用户色相(只改变红斑的红色部分), 白底低饱和免疫
         body = mix(body, vec3(1.0, 0.0, 0.0), blobK);
+        // ★#2072(风主#9356~#9362~#9364): 墨斑 — 20%鱼叠加纯黑斑, 总面积=
+        // 红斑面积10~50%(每鱼随机inkC, 按红斑面积占比0.204标定), 墨斑独立
+        // 分布于鱼体(白底/红斑上任意处, 不限制在红斑内=风主#9362)。
+        // perlin双频(风主#9364): 低频pb2扰动斑块位置+边界, 高频pb3调制阈值
+        // ±45% → 边界不规则+侵蚀碎化(细碎)。独立worley域(sOff2+31.7与红斑
+        // 场解耦, 频率x2=轴6.4格/体长, z=0.74远离红斑0.37平面)。
+        // h2/h3=二次/三次murmur散列 — 门限位/覆盖率位/域偏移位与红斑h各
+        // 字段解耦(乘法散列低bit相关, 单次散列复用h字节会偏置墨鱼斑纹相位)。
+        // 阈值按数值仿真标定(temp/ink_calib6.py精确移植本块数学)。
+        uint h2 = h * 2654435761u;
+        h2 ^= h2 >> 16; h2 *= 2246822519u; h2 ^= h2 >> 13;
+        h2 *= 3266489917u; h2 ^= h2 >> 16;
+        if((h2 & 255u) < 51u && ((isBodyU && !finFrag) || koiFull)){
+            // 51/256≈20%有墨; 非全身红=身体域(鳍白), 全身红=含鳍全域
+            float inkC = 0.10 + 0.40 * float((h2 >> 8) & 255u) / 255.0;
+            uint h3 = h2 * 2654435761u;
+            h3 ^= h3 >> 16; h3 *= 2246822519u; h3 ^= h3 >> 13;
+            h3 *= 3266489917u; h3 ^= h3 >> 16;
+            vec3 sOff2 = vec3(float(h3 & 255u), float((h3 >> 8) & 255u),
+                              float((h3 >> 16) & 255u)) / 255.0 * 9.73 + 31.7;
+            float thK2 = vB / 0.875 * 6.28318;
+            float sect2 = (thK2 - 3.14159 + 1.949) / 3.898;
+            vec3 P2 = vec3(uB * 6.4, sect2 * 1.1, 0.74) + sOff2;
+            float pb2 = perlin3D(P2 * 2.0 + sOff2.yzx * 1.37);  // 低频: 斑块位置/边界有机扰动
+            float pb3 = perlin3D(P2 * 4.3 + sOff2.zxy * 2.11);  // 高频: 阈值侵蚀→不规则+碎化
+            float dW2 = koiWorleyF1(P2) + pb2 * 0.10;
+            float edge2 = 0.0086 + 0.0049 * abs(pb2);
+            float thB;
+            if(koiFull){
+                thB = 0.216 + inkC * (0.87 - 0.51 * inkC);      // 全身红: 全域常数(覆盖=inkC)
+            } else {
+                // 红斑同构权重(背扇区带/背中加权/尾段收缩)×kB — 墨聚背带域,
+                // 与红斑分布同构(昭和三色墨盘区), E[墨面积]=inkC×红斑面积占比
+                float elB2 = -cos(thK2);
+                float backW2 = 1.0 - smoothstep(0.70, 0.90, abs(sect2 - 0.5) * 2.0);
+                float thQ2 = (0.48 - 0.02 * smoothstep(0.70, 0.96, uB))
+                           * (0.75 + 0.25 * smoothstep(-0.10, 0.75, elB2)) * backW2;
+                thB = (0.35 + inkC * (1.56 - 1.12 * inkC)) * thQ2;
+            }
+            thB *= 1.0 + 0.45 * pb3;   // ±45%局部阈值侵蚀 — 边界不规则+斑块碎化
+            // 纯黑(与纯黑眼球同色0.020): hue旋转s≈0免疫(自定义色模式墨保黑),
+            // PBR下黑反照率仅余湿高光; 独立斑→眼豁免显式(不再继承blobK)
+            koiInkMask = (1.0 - smoothstep(thB - edge2, thB + edge2, dW2))
+                       * smoothstep(1.05, 1.28, bestEye);
+            body = mix(body, vec3(0.020, 0.020, 0.025), koiInkMask);
+        }
     }
     // 鱼缸动态槽段豁免本内置分支(自定义颜色只改贴图色相) —
     // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(昆虫fs_paper_color
@@ -2638,9 +2691,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 深色底提升过弱时阴影带被吞进背景)
     // 提升项按tc.rgb(白底物种=纯白)平推阴影区 — 深绯盘PBR后低亮度
     // 会被白光洗成粉; 绯盘掩码豁免85%提升(保阴影带轮廓提升语义,
-    // 斑块保深绯饱和度)
+    // 斑块保深绯饱和度); 墨斑(#2072)全豁免 — 纯黑被白光平推洗灰
     body += tc.rgb * uwTint * max(0.0f, 0.38f - lumF) * 1.4f * lightGate
-          * (1.0f - 0.85f * koiBlobMask) * koiEyeMask;
+          * (1.0f - 0.85f * koiBlobMask) * koiEyeMask * (1.0f - koiInkMask);
     // 菲涅尔湿滑边缘光(水生动物湿皮肤) — 同受lightGate门控
     // (尾柄/鳍根掠射暗侧融合"细尾柄"观感改善, 湿皮肤反光)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
