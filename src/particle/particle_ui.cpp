@@ -2578,18 +2578,16 @@ void ParticleUI::renderUI() {
       _(u8"水波"), // 14 不显示; 15=全图水波
       _(u8"昆虫")  // 16
   };
-  // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改,
-  // 这里只调整网格排布: 昆虫(16)提前到第2行第1列, 火星(4)挪到末尾
+  // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改
   static const int kTypeBtnOrder[] = {
       (int)ParticleType::Leaf,  (int)ParticleType::Petal,
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
-      (int)ParticleType::Insect, // 与火星交换位置
-      (int)ParticleType::Bird,   (int)ParticleType::Fish,
-      (int)ParticleType::Rain,   (int)ParticleType::Hail,
-      (int)ParticleType::Lightning, (int)ParticleType::Fire,
-      (int)ParticleType::Steam,  (int)ParticleType::Smoke,
-      (int)ParticleType::Firework, (int)ParticleType::Ripple,
-      (int)ParticleType::Spark   // 与昆虫交换位置
+      (int)ParticleType::Insect, (int)ParticleType::Bird,
+      (int)ParticleType::Fish,   (int)ParticleType::Rain,
+      (int)ParticleType::Hail,   (int)ParticleType::Lightning,
+      (int)ParticleType::Fire,   (int)ParticleType::Steam,
+      (int)ParticleType::Smoke,  (int)ParticleType::Firework,
+      (int)ParticleType::Ripple, (int)ParticleType::Spark
   };
   int typeBtnCol = 0;
   auto drawTypeBtn = [&](int tid, const char* tname) {
