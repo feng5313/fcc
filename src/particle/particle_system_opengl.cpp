@@ -1240,11 +1240,13 @@ void ParticleSystem::clearBioGridLocked() {
 
 // === #2073/#9361: 鱼群取景域+生物网格维度计算(每帧bio上传前, GL线程) ===
 // ①内置鱼群(type=Snow槽)且发射位置=全图(0)/全屏(5)在场 → 网格x/y域收紧
-//   到±RT×0.94(RT=图片/屏幕AABB, 原env±15%margin域会让鱼目标域本身越出
-//   图片); z域保持env深度带。出生钳制(cs_emit)/目标域(f1)/网格划分同源。
+//   到±RT×0.94、z域收紧到±min(RT_W,RT_H)×0.94(域盒三轴随图片/屏幕比例,
+//   原env±15%margin的x/y域越出图片+固定z域在横向小图时z>x域=旋转视角
+//   纵深主导反转)。出生钳制(cs_emit)/目标域(f1)/网格划分同源。
 // ②维度xy按域长宽比、z=min(nx,ny)(#9361); 总格数守恒≤64³=262144(SSBO
 //   不扩容): k=cbrt(262144/max(a,1/a)), nx=k·max(a,1), ny=k·max(1/a,1),
-//   取整溢出同缩; k下限24(nAx邻域扫描17格上限/边缘带5格语义安全)。
+//   取整溢出同缩; k下限24(nAx邻域扫描17格上限/边缘带5格语义安全);
+//   z域尺寸=min(W,H)×0.94配合z=min格数 → 格深=格宽(格子近似立方)。
 // ③维度跳变 → clearBioGridLocked(布局编码变化); 域min/max微变不清零
 //   (布局不变, 下一帧迁移自愈)。鱼出生后emit域钳制即按新域。
 void ParticleSystem::computeFishDomain() {
@@ -1262,8 +1264,14 @@ void ParticleSystem::computeFishDomain() {
         const float hx = screenW_ * 0.47f, hy = screenH_ * 0.47f;
         mn[0] = std::max(mn[0], -hx); mx[0] = std::min(mx[0], hx);
         mn[1] = std::max(mn[1], -hy); mx[1] = std::min(mx[1], hy);
+        // z域=min(W,H)×0.94 — 域盒三轴随图片/屏幕比例(风主#9361复检:
+        // 原env固定±500/±800不随图缩放, 横向小图时z域(1000px)>x域
+        // (940px)>y域(627px), 旋转视角鱼群纵深主导=观感y>x反转);
+        // 配合nz=min(nx,ny)格数, 格深=格宽≈格子立方
+        const float hz = std::min(screenW_, screenH_) * 0.47f;
+        mn[2] = std::max(mn[2], -hz); mx[2] = std::min(mx[2], hz);
     }
-    fishCamBack_ = fullFish ? env_.boundMaxZ : 0.0f;
+    fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
     // #9361 维度
     const float wDom = std::max(mx[0] - mn[0], 1.0f);
     const float hDom = std::max(mx[1] - mn[1], 1.0f);
