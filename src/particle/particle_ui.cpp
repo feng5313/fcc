@@ -1253,7 +1253,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     // 鱼群默认发射位置=全图 —
     // 出生盒=图片全域(applyEmitterPose case0), 出生后仍由水面mask约束活动域;
     // emitPosX/Y/半径仅在用户切"固定位置"模式时消费(保留原校准默认散布参数);
-    // 默认视角0.5平视→0纯俯视(鱼群俯视盘面展示, shader三处水面鱼覆盖同步0.16→0)
+    // 默认视角0.2(风主#9367: 偏俯视带纵深展示 — 0纯俯视盘面无立体感,
+    // 0.2俯仰混合camPitch≈72°保留近大远小透视层次)
     particleCount_ = 100;
     // 鱼群默认发射率16
     paramEmitRate_ = 16.0f;
@@ -1261,7 +1262,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     emitPosX_ = 0.66f;
     emitPosY_ = 0.2f;
     emitRadius_ = 0.5f;
-    viewAngle_ = 0.0f;   // 纯俯视 (鱼/鱼群默认)
+    viewAngle_ = 0.2f;   // 偏俯视 (鱼/鱼群默认, 风主#9367)
     // 鱼群默认光照强度0.18 (覆盖公共默认1.0;
     // 水下柔和光照, per-emitter写入em.lightDirStr→uTypeLight)
     lightDirStr_ = 0.18f;
@@ -2625,7 +2626,7 @@ void ParticleUI::renderUI() {
         drawTypeBtn(tid, tname.c_str());
         if (loading) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip("%s", _(u8"加载中/编译中…"));
+                ImGui::SetTooltip("%s", _(u8"安装中..."));
             ImGui::EndDisabled();
         }
     }
