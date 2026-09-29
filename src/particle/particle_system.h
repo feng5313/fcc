@@ -205,6 +205,15 @@ inline float getDefaultAirwave(ParticleType t) {
     return 15000.0f; // 其余粒子统一: 受声浪影响
 }
 
+/// 视角默认值 (0=俯视 … 0.5=平视 … 1=仰视) — 面板初值/恢复默认/rpcMakeEmitter
+/// 三源单源。鱼行为域0.2偏俯视(风主#9367/#9371: 偏俯视带纵深展示,
+/// camPitch≈72°保留近大远小透视层次); 其余类型平视0.5。
+/// 动态类型由调用方先经 ParticleRegistry::behaviorOf 解析行为域再查询。
+inline float getDefaultViewAngle(ParticleType t) {
+    if (t == ParticleType::Snow) return 0.2f; // 鱼/鱼群域默认
+    return 0.5f;
+}
+
 /// 像素碰撞默认值
 inline bool getDefaultPixelCollision(ParticleType t) {
     (void)t;

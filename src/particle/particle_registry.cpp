@@ -740,6 +740,14 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
                 cfg.lightDirPitch = m->lightPitchDefault;
         }
     }
+    // 视角默认 — 鱼行为域0.2偏俯视(动态类型经behaviorOf解析, 内置鱼群同享;
+    // 风主#9371: 与面板创建/恢复默认三源同值, 扩展emitters.add零视角声明时
+    // 继承鱼群域默认) — json显式viewAngle(下方rdF)与register_type defaults
+    // 声明的view_angle(下方defDefaults)均后置覆盖获胜
+    cfg.viewAngle = getDefaultViewAngle(
+        (ParticleType)(cfg.type >= (int)ParticleType::Count
+                            ? ParticleRegistry::instance().behaviorOf(cfg.type)
+                            : cfg.type));
     // #1880(风主#8681): 昆虫锁定变体时发光默认=ic.glow(虚幻种类1.0/其他0) —
     // VS已改vfxB绝对控制(0=熄灭, 无isv>=8回退), RPC路径需与面板
     // (applyTypeDefaults: vfxB_=ic.glow)同源给默认, 否则炫彩蝶/小精灵RPC添加不发光

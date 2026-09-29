@@ -1168,7 +1168,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   }
 
   // 面板公共默认值 (恢复默认时也走这条路径; 所有参数最终per-emitter写入)
-  viewAngle_ = 0.5f;     // 平视
+  // 视角默认单源 — 鱼行为域0.2偏俯视(动态类型经behaviorOf解析, 风主#9371:
+  // 扩展鱼恢复默认回0.2而非通用平视0.5), 其余平视0.5; 声明defaults的
+  // view_angle(下方动态分支)与Snow case均不再覆盖此值
+  viewAngle_ = getDefaultViewAngle(
+      (ParticleType)(typeIdx >= (int)ParticleType::Count &&
+                             typeIdx < kMaxParticleTypes
+                         ? ParticleRegistry::instance().behaviorOf(typeIdx)
+                         : typeIdx));
   lightDirRoll_ = 90.0f; // 默认: 上方亮 (太阳从上方照射)
   lightDirPitch_ = 0.0f; // 默认: 正面全亮 (v52: 所有粒子类型默认0)
   lightDirStr_ = 1.0f;
@@ -1254,7 +1261,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     // 出生盒=图片全域(applyEmitterPose case0), 出生后仍由水面mask约束活动域;
     // emitPosX/Y/半径仅在用户切"固定位置"模式时消费(保留原校准默认散布参数);
     // 默认视角0.2(风主#9367: 偏俯视带纵深展示 — 0纯俯视盘面无立体感,
-    // 0.2俯仰混合camPitch≈72°保留近大远小透视层次)
+    // 0.2俯仰混合camPitch≈72°保留近大远小透视层次) — 值已收敛公共默认
+    // 处getDefaultViewAngle单源(动态鱼类型同享), 此case不再覆写
     particleCount_ = 100;
     // 鱼群默认发射率16
     paramEmitRate_ = 16.0f;
@@ -1262,7 +1270,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     emitPosX_ = 0.66f;
     emitPosY_ = 0.2f;
     emitRadius_ = 0.5f;
-    viewAngle_ = 0.2f;   // 偏俯视 (鱼/鱼群默认, 风主#9367)
     // 鱼群默认光照强度0.18 (覆盖公共默认1.0;
     // 水下柔和光照, per-emitter写入em.lightDirStr→uTypeLight)
     lightDirStr_ = 0.18f;
