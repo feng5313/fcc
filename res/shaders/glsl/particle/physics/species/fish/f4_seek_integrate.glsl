@@ -446,10 +446,14 @@
                 // 弯曲激励: 实际执行角位移z投影/dt; 逃离期执行率=1
                 float execK = fleeAll6 ? 1.0 : min(1.0, lim / max(dAng, 1e-4));
                 turnOmegaF = axisW.z * execK / max(dt, 1e-4);
-                // 掉头提速仅水平转弯生效(非水平=纯俯仰/深度往返不提速)
+                // 掉头提速仅水平转弯生效(非水平=纯俯仰/深度往返不提速);
+                // 目标在侧后(cosSeekF<−0.3=velDes与vel夹角>107°)不提速
+                // (提速+vmin地板+ω限幅=稳定圆轨道原地转圈), 逃离/交互期
+                // (fishSteerW)保持提速(逃命语义)
                 if(turnAimOn && abs(ang) > 0.35 && vl < slowRef
                    && (paceSp > 1.0 || fishSteerW > 0.001)
-                   && abs(turnOmegaF) > 0.25)
+                   && abs(turnOmegaF) > 0.25
+                   && (fishSteerW > 0.001 || cosSeekF > -0.3))
                     vl = slowRef;
                 // 转弯中不减速: 对向分力先抵掉的速度补回来, 走等速弧线.
                 if(abs(ang) > 0.20) vl = max(vl, spd0F);
@@ -524,6 +528,11 @@
                     float spdVF = length(vel);
                     if(spdVF < vminF && spdVF > 0.01)
                         vel *= min(vminF / spdVF, 1.25);
+                    else if(spdVF <= 0.01 && distF > 1.0){
+                        // vel=0时上方守卫永不命中=速度永锁 — 沿seek
+                        // 目标方向注入地板速度(无目标保持0)
+                        vel = (toTgtF / distF) * vminF;
+                    }
                 }
                 // 非鼠标: 速度停在当前档; 逃离期(威胁+escRun6粘滞航段)豁免
                 if(fishSteerW <= 0.001 && bioThreatD >= 1e8 && !isSchool

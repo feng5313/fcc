@@ -151,7 +151,15 @@
                     // 寻路航点恒格内=自然带回; 旧门=到达无法重决策→追已
                     // 越过的航点=擦边掉头); 出格鱼强制重决策(事件航点
                     // 粘滞在域外无人回域 — 航点恒格内带回)
+                    // 存储航点水值复检(#2079): 水外航点的seek被单向阀
+                    // 截停=永不到达, 到达门控的刷新永不触发 — 非事件期
+                    // 水值<0.85(与选点终检同阈)强制重决策。
+                    bool wpBadW_S = (uWaterMaskActive > 0.5 && cellWpS
+                                     && !evtW
+                                     && waterAt3P(wpS, fishViewCe,
+                                                  fishViewSe) < 0.85);
                     if(!cellWpS || length(wpS - pos) < reachRS || evtReS
+                       || wpBadW_S
                        || (!bioInGrid && cellWpS)){
                         ivec3 ccS = bioCellXYZ(myCellBg);
                         float saltS = fract(sin((float(idx + 1u) * 17.13
@@ -383,8 +391,14 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpM - pos), normalize(dirWpW)) < 0.3)
                         evtReM = true;
+                    // 存储航点水值复检(#2079, 同S分支)
+                    bool wpBadW_M = (uWaterMaskActive > 0.5 && cellWpM
+                                     && !evtW
+                                     && waterAt3P(wpM, fishViewCe,
+                                                  fishViewSe) < 0.85);
                     if(!cellWpM || !isEvtWpM
                        || length(wpM - pos) < reachRM || evtReM
+                       || wpBadW_M
                        || (!bioInGrid && cellWpM)){
                         ivec3 ccM = bioCellXYZ(myCellBg);
                         float saltM = fract(sin((float(idx + 1u) * 17.13
@@ -476,7 +490,13 @@
                            && length(dirWpH) > 0.5
                            && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
                             evtReH = true;
+                        // 存储航点水值复检(#2079, 同S分支; 头鱼航点被成员拷贝)
+                        bool wpBadW_H = (uWaterMaskActive > 0.5 && cellWp
+                                         && !evtH
+                                         && waterAt3P(headWp, fishViewCe,
+                                                      fishViewSe) < 0.85);
                         if(!cellWp || length(headWp - pos) < reachRH || evtReH
+                           || wpBadW_H
                            || (!bioInGrid && cellWp)){
                             // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                             {
@@ -640,7 +660,13 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
-                    if(!cellWpL || length(wpL - pos) < reachRL || evtReL){
+                    // 存储航点水值复检(#2079, 同S分支)
+                    bool wpBadW_L = (uWaterMaskActive > 0.5 && cellWpL
+                                     && !evtW
+                                     && waterAt3P(wpL, fishViewCe,
+                                                  fishViewSe) < 0.85);
+                    if(!cellWpL || length(wpL - pos) < reachRL || evtReL
+                       || wpBadW_L){
                         ivec3 ccL = bioCellXYZ(myCellBg);
                         float saltL = fract(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))

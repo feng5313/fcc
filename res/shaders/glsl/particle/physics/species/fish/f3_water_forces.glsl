@@ -97,24 +97,35 @@
             float dxE = rHE2.x - abs(lE2.x);   // 距图边带符号(图外<0)
             float dyE = rHE2.y - abs(lE2.y);
             if(dxE < 90.0 || dyE < 90.0){
-                float wxE = clamp((90.0 - dxE) / 90.0, 0.0, 1.0);
-                float wyE = clamp((90.0 - dyE) / 90.0, 0.0, 1.0);
-                // 内法向(mask局部旋转系): 朝图心=-(sign(lx),sign(ly));
-                // 逆旋转回鱼域系(maskLocal19逆变换同waterAt3):
-                // d=(c*lx−s*ly, s*lx+c*ly), pos.y增=−Δdy
-                vec2 nLocE = vec2(-sign(lE2.x) * wxE, -sign(lE2.y) * wyE);
-                vec2 nAccE = vec2(
-                    uWaterMaskCosSin.x * nLocE.x - uWaterMaskCosSin.y * nLocE.y,
-                    -(uWaterMaskCosSin.y * nLocE.x + uWaterMaskCosSin.x * nLocE.y));
-                // 图外推力随出界深度渐强(每200px+100%, 上限×3) — 恒力时深
-                // 出界平衡点停在图边外(分离力挤出vs回拉均势); 深度渐强把
-                // 平衡点压回带内。
-                float depE = max(-dxE, -dyE);
-                float overE = 1.0 + clamp(depE / 200.0, 0.0, 2.0);
-                accel.xy += nAccE * 300.0 * overE;
-                if(dxE < 0.0 || dyE < 0.0){
-                    // 图外滞留: 水平速度一阶阻尼(力语义0.8/s) — 止漂+折返
-                    accel.xy -= vel.xy * 0.8;
+                // 图边mask感知(#2079): 贴边最近点(与waterAt3同源clamp
+                // 语义)mask≥0.5=水面延续到图边(河面延伸出图) → 放行
+                // 不推; 穿出图边由oob/outWF21回水接管, 图外阻尼同门。
+                vec2 lcE3 = clamp(lE2, -rHE2, rHE2);
+                vec2 scrEdgeE = vec2(
+                    uFishMaskRect.x + uWaterMaskCosSin.x * lcE3.x
+                                     - uWaterMaskCosSin.y * lcE3.y,
+                    uFishMaskRect.y - uWaterMaskCosSin.y * lcE3.x
+                                     - uWaterMaskCosSin.x * lcE3.y);
+                if(waterAt3Scr(scrEdgeE) < 0.5){
+                    float wxE = clamp((90.0 - dxE) / 90.0, 0.0, 1.0);
+                    float wyE = clamp((90.0 - dyE) / 90.0, 0.0, 1.0);
+                    // 内法向(mask局部旋转系): 朝图心=-(sign(lx),sign(ly));
+                    // 逆旋转回鱼域系(maskLocal19逆变换同waterAt3):
+                    // d=(c*lx−s*ly, s*lx+c·ly), pos.y增=−Δdy
+                    vec2 nLocE = vec2(-sign(lE2.x) * wxE, -sign(lE2.y) * wyE);
+                    vec2 nAccE = vec2(
+                        uWaterMaskCosSin.x * nLocE.x - uWaterMaskCosSin.y * nLocE.y,
+                        -(uWaterMaskCosSin.y * nLocE.x + uWaterMaskCosSin.x * nLocE.y));
+                    // 图外推力随出界深度渐强(每200px+100%, 上限×3) — 恒力时深
+                    // 出界平衡点停在图边外(分离力挤出vs回拉均势); 深度渐强把
+                    // 平衡点压回带内。
+                    float depE = max(-dxE, -dyE);
+                    float overE = 1.0 + clamp(depE / 200.0, 0.0, 2.0);
+                    accel.xy += nAccE * 300.0 * overE;
+                    if(dxE < 0.0 || dyE < 0.0){
+                        // 图外滞留: 水平速度一阶阻尼(力语义0.8/s) — 止漂+折返
+                        accel.xy -= vel.xy * 0.8;
+                    }
                 }
             }
         }

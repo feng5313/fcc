@@ -482,6 +482,13 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                     }
                 }
             }
+            // 兜底航点落岸(窄水带/blur岸线候选全灭)时改用水场深水点
+            // (恒在水内); 场点fishPlaneY逆映射回平面(保z)。
+            if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.85
+               && waterFieldOk()){
+                vec2 fldB0 = waterFieldAt(fishScrXY(pB, ceW, seW), true);
+                pB = vec3(fldB0.x, fishPlaneY(fldB0.y, pB.z, ceW, seW), pB.z);
+            }
             vec3 gszB = bioGridStep();
             vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
             use = clamp(ivec3(round(relB)), ivec3(1), ivec3(bioDim()) - ivec3(2));
@@ -518,6 +525,12 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             vec3 gszF = bioGridStep();
             vec3 pF = clamp(fromPos + dirV * wantD,
                             uBioGridMin + gszF, uBioGridMax - gszF);
+            // 终检直航点落岸时改用水场深水点(同上兜底)
+            if(uWaterMaskActive > 0.5 && waterAt3P(pF, ceW, seW) < 0.85
+               && waterFieldOk()){
+                vec2 fldF0 = waterFieldAt(fishScrXY(pF, ceW, seW), true);
+                pF = vec3(fldF0.x, fishPlaneY(fldF0.y, pF.z, ceW, seW), pF.z);
+            }
             vec3 relF = (pF - uBioGridMin) / gszF - 0.5;
             use = clamp(ivec3(round(relF)), ivec3(1), ivec3(bioDim()) - ivec3(2));
         }
@@ -536,6 +549,21 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             use.z = clamp(zcI + push8, 1, int(zMxG));
         else if(zcG > zMxG - 4.0 && zcI - use.z < push8)
             use.z = clamp(zcI - push8, 1, int(zMxG));
+    }
+    // 出口水值终检(#2079): 后处理链(rim内推/终审锥/距离终检/z边缘
+    // 推离)可把已验证候选改写到屏幕水外格 — 最终格水值<0.85时回退
+    // 水场深水点(z对齐鱼层)。事件航点豁免(逃离方向优先)。
+    if(!evtC && uWaterMaskActive > 0.5){
+        vec3 ctrFin = bioCellCenter(int(bioCellIndex(use)));
+        if(waterAt3P(ctrFin, ceW, seW) < 0.85 && waterFieldOk()){
+            vec2 fldFin = waterFieldAt(fishScrXY(ctrFin, ceW, seW), true);
+            vec3 pFin = vec3(fldFin.x,
+                             fishPlaneY(fldFin.y, fromPos.z, ceW, seW),
+                             fromPos.z);
+            vec3 relFin = (pFin - uBioGridMin) / max(bioGridStep(), vec3(1e-4)) - 0.5;
+            use = clamp(ivec3(round(relFin)), ivec3(1),
+                        ivec3(bioDim()) - ivec3(2));
+        }
     }
     return int(bioCellIndex(use));
 }

@@ -5336,6 +5336,9 @@ int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
         r.sz = pf[3];
         r.type = t;
         r.tex = pf[17];
+        r.idx = i;          // 槽位号
+        r.life = pf[7];     // 寿命
+        r.extra3x = pf[28]; // 航点/年龄槽
         out.push_back(r);
     }
     return (int)out.size();
