@@ -49,7 +49,8 @@
                         vec3 tgt = thrPos + dirR * distR;
                         if(uWaterMaskActive > 0.5){
                             // 收缩到水内: 从当前位置(水内)向tgt按0.55^k收敛(≤6次)
-                            for(int k = 0; k < 6 && waterAt3(tgt.xy) < 0.5; k++)
+                            for(int k = 0; k < 6
+                                && waterAt3P(tgt, fishViewCe, fishViewSe) < 0.5; k++)
                                 tgt = pos + (tgt - pos) * 0.55;
                         }
                         tgt = clamp(tgt, uBioGridMin + bioMyLen, uBioGridMax - bioMyLen);
@@ -90,7 +91,9 @@
         // 会漏掉这批鱼(无约束游出)。
         if(uWaterMaskActive > 0.5 && fishModeF != 3 && !schoolShow){
             vec2 rHE2;
-            vec2 lE2 = maskLocal19(pos.xy, rHE2);
+            // 图边带=屏幕域(视投影位置判定)
+            vec2 scrE2 = fishScrXY(pos, fishViewCe, fishViewSe);
+            vec2 lE2 = maskLocal19(scrE2, rHE2);
             float dxE = rHE2.x - abs(lE2.x);   // 距图边带符号(图外<0)
             float dyE = rHE2.y - abs(lE2.y);
             if(dxE < 90.0 || dyE < 90.0){
@@ -123,20 +126,33 @@
         // 首个水点=自然巡游目标; 起点鱼在水内保证收敛, 用域心起点会因域心
         // 深陆全败); 全败保持原目标(无水场景零改动)。群成员目标=锚点+槽位
         // (锚点已有岸界让行+域心收缩+8向回水, 不走本块防双收缩打架)。
+        // 判定/收缩在屏幕域(视投影); 场点/收缩点逆映射回平面(保持z)。
         if(fishModeF != 3 && !schoolShow && !isSchool && uWaterMaskActive > 0.5){
-            if(waterAt3(targetF.xy) < 0.5){
-                vec2 toTE3 = targetF.xy - pos.xy;
+            vec2 scrT3 = fishScrXY(targetF, fishViewCe, fishViewSe);
+            vec2 scrP3 = fishScrXY(pos, fishViewCe, fishViewSe);
+            if(waterAt3Scr(scrT3) < 0.5){
+                vec2 toTE3 = scrT3 - scrP3;
                 if(dot(toTE3, toTE3) > 1.0){
                     for(int kTE3 = 0; kTE3 < 8; kTE3++){
                         float tTE3 = pow(0.75, float(kTE3 + 1));
-                        vec2 pTE3 = pos.xy + toTE3 * tTE3;
-                        if(waterAt3(pTE3) >= 0.5){ targetF.xy = pTE3; break; }
+                        vec2 pTE3 = scrP3 + toTE3 * tTE3;
+                        if(waterAt3Scr(pTE3) >= 0.5){
+                            targetF.xy = vec2(pTE3.x,
+                                              fishPlaneY(pTE3.y, targetF.z,
+                                                         fishViewCe, fishViewSe));
+                            break;
+                        }
                     }
                 }
                 // 收缩全败(pos已水外/路径全岸)→最近深水点场兜底 —
                 // 保持岸上目标会让单鱼seek岸上点滞留水外
-                if(waterAt3(targetF.xy) < 0.5 && waterFieldOk())
-                    targetF.xy = waterFieldAt(pos.xy, true);
+                vec2 scrT3b = fishScrXY(targetF, fishViewCe, fishViewSe);
+                if(waterAt3Scr(scrT3b) < 0.5 && waterFieldOk()){
+                    vec2 fldE3 = waterFieldAt(scrP3, true);
+                    targetF.xy = vec2(fldE3.x,
+                                      fishPlaneY(fldE3.y, targetF.z,
+                                                 fishViewCe, fishViewSe));
+                }
             }
         }
 
@@ -166,7 +182,8 @@
             targetF = fleeGoalShape(pos,
                                     fleeDirStable(vec3(fishSteerDir2, fishSteerDirZ), vel),
                                     max(600.0 * pxS, 400.0),
-                                    boundsCnF, boundsExtF);
+                                    boundsCnF, boundsExtF,
+                                    fishViewCe, fishViewSe);
         }
 
         // === mode3 逆风侧: 恒向穿越(逆着水波风向穿过水面mask) —
@@ -254,7 +271,10 @@
                 // g≈0(开阔水域全1/深陆全0)→自由/深岸。
                 float dMin4 = 2.0;
                 vec2 dAway4 = vec2(0.0);
-                float mC4 = waterAt3(pos.xy);
+                // 判定/梯度=屏幕域(视投影); 法向经方向逆映射转平面单位向量
+                // (下游dot/切向/推力全平面系零改动)
+                vec2 scrP4 = fishScrXY(pos, fishViewCe, fishViewSe);
+                float mC4 = waterAt3Scr(scrP4);
                 bool touched4 = (mC4 < 0.5);
                 // wT4=触岸推力权重(mask<0.5渐强); gW20=岸法向可信度软门
                 float wT4 = smoothstep(0.50, 0.32, mC4);
@@ -262,16 +282,19 @@
                 {
                     float dS20 = 0.30 * max(fishLenPx3, 8.0);
                     vec2 g20 = vec2(
-                        waterAt3(pos.xy + vec2( dS20, 0.0))
-                      - waterAt3(pos.xy + vec2(-dS20, 0.0)),
-                        waterAt3(pos.xy + vec2(0.0,  dS20))
-                      - waterAt3(pos.xy + vec2(0.0, -dS20)));
+                        waterAt3Scr(scrP4 + vec2( dS20, 0.0))
+                      - waterAt3Scr(scrP4 + vec2(-dS20, 0.0)),
+                        waterAt3Scr(scrP4 + vec2(0.0,  dS20))
+                      - waterAt3Scr(scrP4 + vec2(0.0, -dS20)));
                     float gL20 = length(g20);
                     if(gL20 > 0.02){
                         gW20 = smoothstep(0.02, 0.10, gL20);
-                        dAway4 = g20 / gL20;    // 指向水深增大=离岸向(真法向)
+                        vec2 dS4n = g20 / gL20;   // 屏幕离岸向(真法向)
+                        vec2 dPl4 = vec2(dS4n.x, dS4n.y * fishViewCe);
+                        float dPlL4 = length(dPl4);
+                        dAway4 = (dPlL4 > 1e-4) ? dPl4 / dPlL4 : dS4n;
                         for(int kD4 = 0; kD4 <= 4; kD4++){
-                            if(waterAt3(pos.xy - dAway4
+                            if(waterAt3Scr(scrP4 - dS4n
                                         * (fishLenPx3 * 0.125 * float(kD4))) < 0.5){
                                 dMin4 = 0.125 * float(kD4);
                                 break;

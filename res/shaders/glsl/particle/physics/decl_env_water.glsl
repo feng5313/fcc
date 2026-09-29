@@ -25,15 +25,13 @@ uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0) bindWaterMaskU
 // 世界屏幕尺寸(显示空间=粒子世界坐标域) — mode3出屏wrap等几何
 // 语义专用; uCollision保持RT语义(巡航速度=FBO尺度校准, 勿动!)
 uniform vec2  uWorldScreen;
-// mask矩形中心+半宽高, **鱼模拟域坐标**(y上, 原点=鱼域中心: ImageArea=
-// 图片AABB RT局部原点图心 / FullScreen=全屏RT局部原点屏心)。
-// 鱼域坐标与世界屏域仅在"图居中+RT==AABB"时重合; 缩放后图心偏离屏心
-// (光标锚点缩放)+RT封顶(2x屏像素)/量化(256x64块+缩半滞回)使RT≠AABB —
-// 把鱼域当世界屏域换算会放大=采样误判水内=游出mask; 缩小=活动范围塌缩。
-// 所有mask消费点(waterMaskAt/maskRectIn/waterAt3/
-// oob判框/rc3探针/cs_emit出生域)统一走maskLocal19()单公式, C++按scope把
-// 矩形换算成鱼域坐标一次到位。
-uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
+// mask矩形中心+半宽高, **屏幕判定域坐标**(y上, 原点=RT心: ImageArea=
+// 图片AABB RT局部 / FullScreen=全屏RT局部)。mask纹理域=屏幕图片域,
+// 鱼位置消费点(waterMaskAt/maskRectIn/waterAt3P/oob判框/rc3探针/
+// cs_emit出生域)统一先fishScrXY视投影(vs Rx(camEffAng)同源)再采样
+// — Δ=0(俯视锚/特写)恒等平面pos.xy。直采平面pos.xy在视角Δ≠0时
+// z泄漏屏幕y(0.2视角泄漏±0.59|z|)=视觉出框判定仍水内。
+uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 屏幕判定域, y上
 // 水波透视T(0~1, 全局) — 生产权威链: Ripple emitter vfxE →
 // main_dx11 rp.perspective → dx11ripples → getWindParams → setRippleWindParams
 // → ripplePersp_(与mesh VS鱼折射/透视渲染uRippleB.x同源); CPU随

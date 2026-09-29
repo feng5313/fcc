@@ -91,6 +91,12 @@
 
         // 游动不读视角, 也不按锚角拆轴. 俯视 Z=水深, 侧视 Y=水深, 只在水面 mask、鼠标射线和渲染旋转里用视角.
 
+        // 水面mask判定域=屏幕: 渲染Rx(camEffAng)旋转鱼位置(vs L349) →
+        // 判定用b3块视投影角fishViewCe/fishViewSe(修正链同源)把平面pos
+        // 转屏幕px(fishScrXY); 直采平面pos.xy在Δ≠0时z泄漏屏幕y=视觉
+        // 出框判定仍水内。Δ=0(俯视锚/特写)恒等。
+
+
         // === 鱼种游动特征参数 (飞鸟十参数制同构) ===
         // maxSpd/seekF: 巡航速度/转向刚度 | turnMax: 航路点扇区半角(rad)
         // legPer: 航段周期(s) | altF: 垂直活动带(-1低~+1高) | zUse: 纵深穿越幅度
@@ -438,11 +444,14 @@
                     else dwC2 = vec2(crossDirXF, 0.0);
                     // 矩形鱼域坐标单源(uFishMaskRect) — (世界域
                     // center换算在缩放/图心偏移下会错位=九点探针采错域)
+                    // 探针=平面行进线(z=0)视投影屏幕px(fishScrXY)
                     vec2 rc3 = uFishMaskRect.xy;
                     float rd3 = length(uFishMaskRect.zw);
                     for(int kS3 = 0; kS3 < 9; kS3++){
                         float tS3 = (float(kS3) / 8.0 * 2.0 - 1.0) * rd3;
-                        if(waterMaskAt(rc3 + dwC2 * tS3) > 0.5){
+                        if(waterMaskAt(fishScrXY(
+                               vec3(rc3 + dwC2 * tS3, 0.0),
+                               fishViewCe, fishViewSe)) > 0.5){
                             inWaterF = true;
                             break;
                         }

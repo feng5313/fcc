@@ -39,13 +39,15 @@
             // 水域的鱼会被误杀。图边带14px内(waterAt3同款dE语义)豁免自杀 —
             // 贴边由0.95判定拉回深水(不滞留), 线框画入图内的意图水域不误杀。
             {
-                vec2 rHSu; vec2 lSu = maskLocal19(pos.xy, rHSu);
+                // 判定域=屏幕(视投影位置) — 与渲染所见一致
+                vec2 scrSu = fishScrXY(pos, fishViewCe, fishViewSe);
+                vec2 rHSu; vec2 lSu = maskLocal19(scrSu, rHSu);
                 float dESu = min(rHSu.x - abs(lSu.x), rHSu.y - abs(lSu.y));
-                bool edgeSu = dESu < 14.0 && waterAt3(pos.xy) > 0.25; // 贴边+非深陆
+                bool edgeSu = dESu < 14.0 && waterAt3Scr(scrSu) > 0.25; // 贴边+非深陆
                 // 淡出速率20×dt(0.15s衰完) — 视觉"游出即消失"(1秒级视觉
                 // 延迟主体=淡出动画时长)。
                 if(uWaterMaskActive > 0.5 && !schoolShow && !edgeSu
-                   && waterMaskAt(pos.xy) < 0.5){
+                   && waterMaskAt(scrSu) < 0.5){
                     life *= max(0.0, 1.0 - 20.0 * dt);
                     vel *= 0.85;   // 淡出期快速减速
                 }
@@ -61,7 +63,8 @@
             // 0.5, 去掉waterAt3的图边14px软边赦免 — 赦免带内鱼被视为
             // "在水"不回水=贴图边徘徊)。
             // 新生鱼恒向巡游直线四散, 出水后即拉回+下限提速保证回水收敛。
-            vec2 rHW21o; vec2 lW21o = maskLocal19(pos.xy, rHW21o);
+            vec2 scrW21 = fishScrXY(pos, fishViewCe, fishViewSe);
+            vec2 rHW21o; vec2 lW21o = maskLocal19(scrW21, rHW21o);
             bool outsideImg21 = abs(lW21o.x) > rHW21o.x || abs(lW21o.y) > rHW21o.y;
             // ①洄游鱼(mode3)出水同样回水(洄游的顺流穿越由入水后行为恢复,
             // 水域约束优先于物种语义);
@@ -69,7 +72,7 @@
             // 纳入回水, 回水目标=场深水点(实心内) — 与出生实心0.99对齐
             // (出生禁软边, 活动同样不留软边)。
             bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow
-                           && (outsideImg21 || waterMaskAt(pos.xy) < 0.75)
+                           && (outsideImg21 || waterMaskAt(scrW21) < 0.75)
                            && waterFieldOk();
             if(outWF21){
                 // 回水下限=绝对180px/s(不随pxS缩水; ≈1.5s回200px,
@@ -80,16 +83,18 @@
                 // 全软带硬替换会力阶跃(边缘方向/弯曲跳变) → 阈值取水线
                 // 0.75且力按水深渐入(0.75→0.35满档,
                 // 出图恒满档); 软带(0.75~0.95)由航点水前视提前换向平滑承载。
-                float mW21 = waterMaskAt(pos.xy);
-                vec2 toWV = waterFieldAt(pos.xy, true) - pos.xy;
+                // 回水向量=屏幕系(场点-视投影位置), 经fishScrDir3逆映射
+                // 平面3D方向(含z分量=保持深度层自然回归)。
+                float mW21 = waterMaskAt(scrW21);
+                vec2 toWV = waterFieldAt(scrW21, true) - scrW21;
                 float twV = length(toWV);
                 if(twV > 1.0){
-                    vec2 dirWV = toWV / twV;
-                    vec2 aTanV = accel.xy - dirWV * dot(accel.xy, dirWV);
+                    vec3 dirWV3 = fishScrDir3(toWV, fishViewCe, fishViewSe) / twV;
+                    vec3 aTanV = accel - dirWV3 * dot(accel, dirWV3);
                     float kW21 = outsideImg21 ? 1.0 : smoothstep(0.75, 0.35, mW21);
-                    accel.xy = mix(accel.xy,
-                                   dirWV * (maxSpdF * 6.0) + aTanV * 0.3,
-                                   kW21);
+                    accel = mix(accel,
+                                dirWV3 * (maxSpdF * 6.0) + aTanV * 0.3,
+                                kW21);
                 }
             }
             // === 越域目标回返: 目标驱动, 替代硬位钳 ===
@@ -153,9 +158,12 @@
                     // 槽位恢复自动归队。场查询=水cell中心, 方向恒有效。
                     vec3 velDesF;
                     if(outWF21){
-                        vec2 dwR21 = waterFieldAt(pos.xy, true);
-                        float dwL21 = max(length(dwR21 - pos.xy), 1.0);
-                        velDesF = vec3((dwR21 - pos.xy) / dwL21, 0.0) * maxSpdF;
+                        // 场点/方向=屏幕域, 逆映射平面3D(含z=深度层自然回归)
+                        vec2 dwR21 = waterFieldAt(scrW21, true);
+                        vec2 dScr21 = dwR21 - scrW21;
+                        float dwL21 = max(length(dScr21), 1.0);
+                        velDesF = fishScrDir3(dScr21, fishViewCe, fishViewSe)
+                                  / dwL21 * maxSpdF;
                     } else {
                         // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s);
                         // 成员速度匹配锚点=随群整体游动, 限幅1.12×巡航(短暂超速追槽)
@@ -278,28 +286,35 @@
 
             // === 软推回水(积分前力语义): 岸上鱼向水内推+向岸动量阻尼 ===
             // 门控场景级(inWaterF=false的出水鱼同样回推); mode3豁免
+            // 判定/梯度=屏幕域(视投影); 法向经方向逆映射转平面单位向量
             {
+                vec2 scrH = fishScrXY(pos, fishViewCe, fishViewSe);
                 float landChkH = (fishModeF==3 && !schoolShow)
-                               ? 1.0 : waterAt3(pos.xy);
+                               ? 1.0 : waterAt3Scr(scrH);
                 if(uWaterMaskActive > 0.5 && !schoolShow && landChkH < 0.5){
                     vec2 eH = vec2(2.0, 0.0);
-                    float gxH = waterAt3(pos.xy + eH) - waterAt3(pos.xy - eH);
-                    float gyH = waterAt3(pos.xy + eH.yx) - waterAt3(pos.xy - eH.yx);
+                    float gxH = waterAt3Scr(scrH + eH) - waterAt3Scr(scrH - eH);
+                    float gyH = waterAt3Scr(scrH + eH.yx) - waterAt3Scr(scrH - eH.yx);
                     vec2 nInH = vec2(gxH, gyH);
                     if(dot(nInH, nInH) < 1e-10){
                         // 梯度退化(深陆0区): 指向最近水点; 无水场→流浪者消散
                         if(waterFieldOk()){
-                            nInH = waterFieldAt(pos.xy, false) - pos.xy;
+                            nInH = waterFieldAt(scrH, false) - scrH;
                         } else {
                             nInH = vec2(0.0);
                             life = min(life, 0.66);
                         }
                     }
                     if(dot(nInH, nInH) > 1e-12){
-                        nInH = normalize(nInH);
-                        float vnH = dot(vel.xy, nInH);
-                        accel.xy += nInH * 400.0;
-                        if(vnH < 0.0) accel.xy += nInH * (-vnH) * 5.0;
+                        // 屏幕向→平面单位向(dot/推力平面系语义)
+                        vec2 nPlH = vec2(nInH.x, nInH.y * fishViewCe);
+                        float nPlL = length(nPlH);
+                        if(nPlL > 1e-6){
+                            vec2 nIn2H = nPlH / nPlL;
+                            float vnH = dot(vel.xy, nIn2H);
+                            accel.xy += nIn2H * 400.0;
+                            if(vnH < 0.0) accel.xy += nIn2H * (-vnH) * 5.0;
+                        }
                     }
                 }
             }

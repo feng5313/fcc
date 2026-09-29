@@ -71,11 +71,12 @@
         // 水面mask激活时动态鱼被mask oob销毁(违反"鱼缸不受水面mask限制")
         int fishModeOob6 = (int(shapeParam + 0.5) == 9 && !aliasP) ? 3 : emModeOobI;
         if(type==6u && uWaterMaskActive > 0.5 && fishModeOob6==3){
-            // 判框=mask矩形鱼域坐标(uFishMaskRect单源, maskLocal19
-            // 同源) — 世界域fx=pos+W/2换算仅"图居中+RT==AABB"时
-            // 成立, 缩放即错位(图心偏移+RT封顶/量化)。
+            // 判框=mask矩形屏幕域(uFishMaskRect单源, maskLocal19同源) —
+            // 输入=视投影屏幕px(fishScrXY, 与渲染所见一致; Δ=0恒等);
+            // 世界域fx=pos+W/2换算仅"图居中+RT==AABB"时成立, 缩放即错位。
             vec2 rH19;
-            vec2 l19 = maskLocal19(pos.xy, rH19);
+            vec2 l19 = maskLocal19(
+                fishScrXY(pos, fishViewCe, fishViewSe), rH19);
             float spS6[10] = float[10](1.00,3.00,5.00,5.00,4.00,1.00,
                                        3.00,5.00,4.00,4.00);
             float pxS6 = max(screenScale, 0.05);

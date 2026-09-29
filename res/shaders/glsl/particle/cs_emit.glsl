@@ -90,6 +90,7 @@ float rnd(){return float(xs())/4294967296.0;}
 // 采样点必须**实心水内**(waterMaskAt>0.99, 软边blur带=视觉岸线不出生):
 // 场路径=多探针取场点+实心复检(场点cell中心≠实心时换探针重试,
 // Voronoi自然分布保留); 全域无实心水=不出生。
+// ⚠ xyOut=屏幕px(判定域); 调用方经fishPlaneY逆映射回平面出生pos.xy。
 bool fishBirthWaterSample(out vec2 xyOut){
     if(waterFieldOk()){
         float wWs = 2.0 * uFishMaskRect.z;
@@ -327,6 +328,22 @@ void main(){
     // 动态类型: 同鱼初速块(flyMul/3D出生/mode3) — 行为域查表
     uint tpE = uint(e.typeParams.x);
     bool aliasE = (uBehaviorAlias[min(tpE, 63u)] != tpE);
+    // 出生判定用视投影角(与vs/cs_physics b3修正链同源):
+    // 水面鱼未动滑条(默认0.5)→俯视0; 特写展台→平视(锚0°Δ=0)。
+    // 出生mask判定/场点=屏幕域(fishScrXY), Δ=0恒等。初速块/出生块共用。
+    float ceE = 1.0, seE = 0.0;
+    {
+        float tVe = clamp(e.viewParams.x, 0.0, 1.0);
+        bool wfE = e.viewParams.y > 0.5;
+        bool swE = e.viewParams.w > 0.5;
+        if(wfE && abs(tVe - 0.5) < 0.001) tVe = 0.0;
+        if(swE) tVe = 0.5;
+        float angE = (tVe < 0.5) ? mix(1.5708, 0.0, tVe * 2.0)
+                                 : mix(0.0, -1.5708, (tVe - 0.5) * 2.0);
+        float dE = angE - (swE ? 0.0 : 1.5708);
+        ceE = cos(dE);
+        seE = sin(dE);
+    }
     if(tpE == 6u || aliasE){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMulF;
@@ -360,13 +377,17 @@ void main(){
             // 初速大小减半(180→90px/s, 0.3s位移45px在软带35px内可被v22b
             // 拦停; 成年后seek快速恢复巡航, 视觉先缓后快=自然)。
             // mask未激活/场不可用时保持随机(无水语义不变)。
+            // 场点/方向=屏幕域(视投影), 经fishScrDir3逆映射平面3D
+            // (Δ=0恒等旧2D语义)。
             if(uWaterMaskActive > 0.5 && waterFieldOk()){
-                vec2 dwE = waterFieldAt(pos.xy, true) - pos.xy;
+                vec2 scrEw = fishScrXY(pos, ceE, seE);
+                vec2 dwE = waterFieldAt(scrEw, true) - scrEw;
                 float dwL = length(dwE);
                 if(dwL > 1.0){
-                    vec2 dwN = dwE / dwL;
-                    float aW = atan(dwN.y, dwN.x) + (rnd() - 0.5) * 0.8727;
-                    dir = normalize(vec3(cos(aW), sin(aW), (rnd()-0.5)*0.25));
+                    vec3 dw3 = fishScrDir3(dwE / dwL, ceE, seE);
+                    float aW = atan(dw3.y, dw3.x) + (rnd() - 0.5) * 0.8727;
+                    dir = normalize(vec3(cos(aW), sin(aW),
+                                         dw3.z * 0.5 + (rnd()-0.5)*0.25));
                     sp *= 0.5;
                 }
             }
@@ -824,7 +845,7 @@ void main(){
                                    pos))
                     continue;
                 if(uWaterMaskActive > 0.5){
-                    if(waterMaskAt(pos.xy) > 0.99){
+                    if(waterMaskAt(fishScrXY(pos, ceE, seE)) > 0.99){
                         waterHit4 = true;
                         born4 = !bioBirthBlocked(pos, bioFwdE, bioLenE);
                     }
@@ -841,9 +862,11 @@ void main(){
                 if(uWaterMaskActive > 0.5){
                     vec2 xyF4;
                     if(fishBirthWaterSample(xyF4)){
-                        pos.xy = xyF4;
                         pos.z = fishCellZ(e.posShape.z,
                                           (uBioGridMax.z - uBioGridMin.z) * 0.5);
+                        // 场点=屏幕px → 平面xy(保持z逆映射)
+                        pos.xy = vec2(xyF4.x,
+                                      fishPlaneY(xyF4.y, pos.z, ceE, seE));
                         if(bioBirthBlocked(pos, bioFwdE, bioLenE)){
                             if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
                             return;
@@ -893,7 +916,8 @@ void main(){
             for(int t2 = 0; t2 < 9 && !born2; t2++){
                 if(!fishGridSpawn(domLo2, domHi2, pos)) continue;
                 if(uWaterMaskActive > 0.5){
-                    if(waterMaskAt(pos.xy) > 0.99){
+                    // 出生判定=屏幕域(视投影; 出生平面点3D含z)
+                    if(waterMaskAt(fishScrXY(pos, ceE, seE)) > 0.99){
                         waterHit2 = true;
                         born2 = !bioBirthBlocked(pos, bioFwdE, bioLenE);
                     }
@@ -912,9 +936,11 @@ void main(){
                     // 采样保活(出生点偏移域, 鱼被图边软域约束回水域)
                     vec2 xyF2;
                     if(fishBirthWaterSample(xyF2)){
-                        pos.xy = xyF2;
                         pos.z = fishCellZ(e.posShape.z,
                                           (uBioGridMax.z - uBioGridMin.z) * 0.5);
+                        // 场点=屏幕px → 平面xy(保持z逆映射)
+                        pos.xy = vec2(xyF2.x,
+                                      fishPlaneY(xyF2.y, pos.z, ceE, seE));
                         if(bioBirthBlocked(pos, bioFwdE, bioLenE)){
                             if(emMax > 0u) atomicAdd(emitterAlive[em], 0xFFFFFFFFu);
                             return;
@@ -946,8 +972,10 @@ void main(){
                 // (mode2全败fallback同源; 行为等价: 0.72首级+0.5降级+z独立采样)
                 vec2 xyW3;
                 if(fishBirthWaterSample(xyW3)){
-                    pos.xy = xyW3;
                     pos.z = fishCellZ(e.posShape.z, max(abs(emitters[em].sizeDir.z), 176.0));
+                    // 场点=屏幕px → 平面xy(保持z逆映射)
+                    pos.xy = vec2(xyW3.x,
+                                  fishPlaneY(xyW3.y, pos.z, ceE, seE));
                     // 满格重投 — 域全域两级采样后bio仍满(极端拥挤)→归还
                     // 配额下帧重试(出生点水内已保证, 仅让位网格)
                     if(bioBirthBlocked(pos, bioFwdE, bioLenE)){

@@ -417,24 +417,32 @@
         // 主因; 速度级清除使水边界可入难出); ②水外鱼: 清除accel的离水远去
         // 分量(场最近深水点反方向; 出水鱼不再被分离力拖离, seek/软推必胜)。
         // 深水鱼梯度≈0不约束; 切向/向水全保留=沿岸滑行自然。
+        // 判定/梯度=屏幕域(视投影); 法向/向水方向经方向逆映射转平面单位向量。
         if(uWaterMaskActive > 0.5 && !schoolShow && fishModeF != 3){
-            if(waterAt3(pos.xy) >= 0.5){
+            vec2 scrD = fishScrXY(pos, fishViewCe, fishViewSe);
+            if(waterAt3Scr(scrD) >= 0.5){
                 // 双尺度梯度 — 尖滩宽软边平台(0.5~0.8宽30px+)6px梯度≈0
                 // =剪裁失效分离力照推; 28px大尺度跨平台检出趋势
                 vec2 eSD = vec2(6.0, 0.0);
-                vec2 gInD = vec2(waterAt3(pos.xy + eSD) - waterAt3(pos.xy - eSD),
-                                 waterAt3(pos.xy + eSD.yx) - waterAt3(pos.xy - eSD.yx));
+                vec2 gInD = vec2(waterAt3Scr(scrD + eSD) - waterAt3Scr(scrD - eSD),
+                                 waterAt3Scr(scrD + eSD.yx) - waterAt3Scr(scrD - eSD.yx));
                 if(dot(gInD, gInD) <= 1e-6){
                     vec2 eS2 = vec2(28.0, 0.0);
-                    gInD = vec2(waterAt3(pos.xy + eS2) - waterAt3(pos.xy - eS2),
-                                waterAt3(pos.xy + eS2.yx) - waterAt3(pos.xy - eS2.yx));
+                    gInD = vec2(waterAt3Scr(scrD + eS2) - waterAt3Scr(scrD - eS2),
+                                waterAt3Scr(scrD + eS2.yx) - waterAt3Scr(scrD - eS2.yx));
                 }
                 if(dot(gInD, gInD) > 1e-6){
-                    vec2 nOutD = -normalize(gInD);   // 指向岸(离水向)
-                    float vOutD = dot(accel.xy, nOutD);
-                    if(vOutD > 0.0) accel.xy -= nOutD * vOutD;
-                    float vVoD = dot(vel.xy, nOutD);
-                    if(vVoD > 0.0) vel.xy -= nOutD * vVoD;
+                    // 屏幕向水向→平面单位向
+                    vec2 gPl = vec2(gInD.x, gInD.y * fishViewCe);
+                    float gPlL = length(gPl);
+                    if(gPlL > 1e-6){
+                        vec2 nInD = gPl / gPlL;       // 指向水(离水向=负)
+                        vec2 nOutD = -nInD;           // 指向岸(离水向)
+                        float vOutD = dot(accel.xy, nOutD);
+                        if(vOutD > 0.0) accel.xy -= nOutD * vOutD;
+                        float vVoD = dot(vel.xy, nOutD);
+                        if(vVoD > 0.0) vel.xy -= nOutD * vVoD;
+                    }
                 }
                 // 预测式越界拦截 — 下一帧
                 // 预测位移(vel+accel·dt)·dt将出水时, 当帧剪除vel与accel的离水
@@ -442,14 +450,17 @@
                 // =沿岸平滑滑行, 零位置回退零抖动)。上方梯度阀门在软边带平滑
                 // 有效, 本拦截覆盖其梯度平带(6px/28px双尺度全0)漏剪与离散采样
                 // gap — 逐帧检测, 数学上出水不可能。
+                // 预测点=平面3D(pos+dN21)视投影采样; 向水向屏幕域取场逆映射平面。
                 if(waterFieldOk()){
                     vec2 dN21 = (vel.xy + accel.xy * dt) * dt;
-                    if(dot(dN21, dN21) > 1e-6 && waterAt3(pos.xy + dN21) < 0.5){
-                        vec2 pX21 = pos.xy + dN21;
-                        vec2 wU21 = waterFieldAt(pX21, false) - pX21;
+                    vec2 pX21s = fishScrXY(vec3(pos.xy + dN21, pos.z),
+                                           fishViewCe, fishViewSe);
+                    if(dot(dN21, dN21) > 1e-6 && waterAt3Scr(pX21s) < 0.5){
+                        vec2 wU21s = waterFieldAt(pX21s, false) - pX21s;
+                        vec2 wU21 = vec2(wU21s.x, wU21s.y * fishViewCe);
                         float wL21 = length(wU21);
                         if(wL21 > 1e-3){
-                            wU21 /= wL21;    // 越界点→场最近水点(向水向)
+                            wU21 /= wL21; // 越界点→场最近水点(向水向, 平面)
                             float vX21 = dot(vel.xy, wU21);
                             if(vX21 < 0.0) vel.xy -= wU21 * vX21;
                             float aX21 = dot(accel.xy, wU21);
@@ -458,10 +469,11 @@
                     }
                 }
             } else if(waterFieldOk()){
-                vec2 toWD = waterFieldAt(pos.xy, true) - pos.xy;
+                vec2 toWDs = waterFieldAt(scrD, true) - scrD;
+                vec2 toWD = vec2(toWDs.x, toWDs.y * fishViewCe);
                 float twD = length(toWD);
                 if(twD > 1.0){
-                    vec2 dirWD = toWD / twD;         // 向水(场最近深水点方向)
+                    vec2 dirWD = toWD / twD;     // 向水(场最近深水点方向, 平面)
                     // 速度级"不再远离" — 清除vel离水远去分量, 出水鱼距水
                     // 单调不增(vel修改经存储落盘生效; accel回驱已由积分前
                     // 力级全替换承载 — 此处不再动accel, 避免覆盖存力)。

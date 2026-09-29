@@ -159,7 +159,8 @@
                                       * 977.0 + seed * 78.233;
                         int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
                                               diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                              mouseWpP, inflR_W, paceSp);
+                                              mouseWpP, inflR_W, paceSp,
+                                              fishViewCe, fishViewSe);
                         // -1=无合规航点(极窄水域), 保持旧航点粘滞
                         if(pickS >= 0){
                             // 常规航点避驱离圈(防航点引群回圈边对冲)
@@ -195,10 +196,16 @@
             // 步数在窄水带45°射线会整体漏检+图尺寸/缩放即失效)。
             // 钳制结果逐帧恒定(场静态)=锚点域零跳变,
             // 并把椭圆xy半径对折(域被拉向水域后收缩游走范围, 减少越岸概率)。
+            // 域心判定/场点=屏幕域(视投影): 场返回屏幕点逆映射回平面(保持域心z)
             vec2 ancC11 = boundsCnF.xy;
             float rShr11 = 1.0;
-            if(inWaterF && waterAt3(ancC11) < 0.5 && waterFieldOk()){
-                ancC11 = waterFieldAt(ancC11, true);   // 深水点(无深水域=任意水点)
+            if(inWaterF
+               && waterAt3P(vec3(boundsCnF.xy, 0.0), fishViewCe, fishViewSe) < 0.5
+               && waterFieldOk()){
+                vec2 fldC11 = waterFieldAt(
+                    fishScrXY(vec3(boundsCnF.xy, 0.0), fishViewCe, fishViewSe), true);
+                ancC11 = vec2(fldC11.x,
+                              fishPlaneY(fldC11.y, 0.0, fishViewCe, fishViewSe));
                 rShr11 = 0.5;
             }
             float RxF = max(boundsExtF.x * 0.55 * rShr11, 40.0*pxS);
@@ -387,7 +394,8 @@
                                               boundsExtF, diskWp,
                                               evtW ? escSpdF : 0.0,
                                               evtW ? evtDurW : 0.0,
-                                              mouseWpP, inflR_W, paceSp);
+                                              mouseWpP, inflR_W, paceSp,
+                                              fishViewCe, fishViewSe);
                         // -1=无合规航点, 保持旧航点(同S)
                         if(pickM >= 0){
                             pickM = wpAvoidMouse(pickM, fishMouseAttract,
@@ -477,17 +485,19 @@
                                                          + time * 1.7321) * 43758.5453))
                                               * 977.0 + seed * 78.233;
                                 // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
-                                int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
-                                                          diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                          mouseWpP, inflR_W, paceSp);
-                                // -1=无合规航点, 保持旧航点(同S)
-                                if(bestCell >= 0){
-                                // 航点6邻格有同类 → 向前延伸重决策
-                                bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                               evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                               bioSpecies, idx + 1u, pos, boundsCnF,
-                                                               boundsExtF, diskWp,
-                                                               mouseWpP, inflR_W, paceSp);
+                                 int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
+                                                           diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                           mouseWpP, inflR_W, paceSp,
+                                                           fishViewCe, fishViewSe);
+                                 // -1=无合规航点, 保持旧航点(同S)
+                                 if(bestCell >= 0){
+                                 // 航点6邻格有同类 → 向前延伸重决策
+                                 bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
+                                                                evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                                bioSpecies, idx + 1u, pos, boundsCnF,
+                                                                boundsExtF, diskWp,
+                                                                mouseWpP, inflR_W, paceSp,
+                                                                fishViewCe, fishViewSe);
                                 // 常规航点避驱离圈(避让同类延伸后兜底)
                                 if(!evtH)
                                     bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
@@ -532,7 +542,8 @@
                         if(cellF >= 0 && cellF < 262144){
                             vec3 wpH = bioCellCenter(cellF);
                             if(bioWpInside(wpH, boundsCnF, boundsExtF, diskWp)
-                               && !(uWaterMaskActive > 0.5 && waterAt3(wpH.xy) < 0.5)){
+                               && !(uWaterMaskActive > 0.5
+                                    && waterAt3P(wpH, fishViewCe, fishViewSe) < 0.5)){
                                 // 到达头鱼航点 → 夺槽切换为头鱼
                                 // + 立即重新决策航点(轮流领航; CAS失败=他人
                                 // 先到, 本帧继续跟随)
@@ -546,20 +557,22 @@
                                         // 新头鱼航点决策: 常规沿自身速度/事件沿
                                         // 逃向(同头鱼链, 含6邻格同类避让延伸)
                                         ivec3 ccJ2 = bioCellXYZ(myCellBg);
-                                        float saltJ2 = fract(sin((float(idx + 1u) * 17.13
+                                         float saltJ2 = fract(sin((float(idx + 1u) * 17.13
                                                                   + time * 1.7321) * 43758.5453))
                                                      * 977.0 + seed * 78.233;
-                                        int pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
-                                                                boundsExtF, diskWp,
-                                                                evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                                                mouseWpP, inflR_W, paceSp);
-                                        // -1=无合规航点, 保持旧航点(同S)
-                                        if(pickJ2 >= 0){
-                                        pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
-                                                                    evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                                                    bioSpecies, idx + 1u, pos, boundsCnF,
-                                                                    boundsExtF, diskWp,
-                                                                    mouseWpP, inflR_W, paceSp);
+                                         int pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
+                                                                 boundsExtF, diskWp,
+                                                                 evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                 mouseWpP, inflR_W, paceSp,
+                                                                 fishViewCe, fishViewSe);
+                                         // -1=无合规航点, 保持旧航点(同S)
+                                         if(pickJ2 >= 0){
+                                         pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
+                                                                     evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                     bioSpecies, idx + 1u, pos, boundsCnF,
+                                                                     boundsExtF, diskWp,
+                                                                     mouseWpP, inflR_W, paceSp,
+                                                                     fishViewCe, fishViewSe);
                                         // 常规航点避驱离圈
                                         if(!evtW)
                                             pickJ2 = wpAvoidMouse(pickJ2, fishMouseAttract,
@@ -585,7 +598,7 @@
                                     goalP = wpH + offJ;
                                     if(uWaterMaskActive > 0.5){
                                         for(int kOF = 0; kOF < 3
-                                            && waterAt3(goalP.xy) < 0.5; kOF++)
+                                            && waterAt3P(goalP, fishViewCe, fishViewSe) < 0.5; kOF++)
                                             goalP = mix(goalP, wpH, 0.5);
                                     }
                                     p.extra3.x = hqF.extra3.x;
@@ -634,7 +647,8 @@
                                       * 977.0 + seed * 78.233;
                         int pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
                                               diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                              mouseWpP, inflR_W, paceSp);
+                                              mouseWpP, inflR_W, paceSp,
+                                              fishViewCe, fishViewSe);
                         // -1=无合规航点, 保持旧航点(同S)
                         if(pickL >= 0){
                             // 常规航点避驱离圈(无头鱼自巡游同避)
@@ -763,20 +777,24 @@
             // Rg=5×spacing≥群散布半径, 4向最小值<0.85=任一侧
             // 岸线进入群圈=提前让行, 为槽位圈留出水内余量; 梯度方向仍用锚点
             // 自身梯度(水内法向)。
-            if(inWaterF && !schoolShow && waterAt3(anchorF.xy) < 0.5){
+            // 判定域=屏幕(锚点视投影anchorS): mask几何/梯度/等值线投影全在
+            // 屏幕域做; 偏移结果经方向逆映射(n4.x, n4.y·ce)应用回平面锚点。
+            vec2 anchorS = fishScrXY(anchorF, fishViewCe, fishViewSe);
+            if(inWaterF && !schoolShow
+               && waterAt3Scr(anchorS) < 0.5){
                 float RgA4 = spacing * 5.0;
-                float wA4 = min(min(waterAt3(anchorF.xy + vec2(RgA4, 0.0)),
-                                    waterAt3(anchorF.xy - vec2(RgA4, 0.0))),
-                                min(waterAt3(anchorF.xy + vec2(0.0, RgA4)),
-                                    waterAt3(anchorF.xy - vec2(0.0, RgA4))));
+                float wA4 = min(min(waterAt3Scr(anchorS + vec2(RgA4, 0.0)),
+                                    waterAt3Scr(anchorS - vec2(RgA4, 0.0))),
+                                min(waterAt3Scr(anchorS + vec2(0.0, RgA4)),
+                                    waterAt3Scr(anchorS - vec2(0.0, RgA4))));
                 float mgn4 = smoothstep(0.85, 0.55, wA4);   // 0=深水, →1=近岸/上岸
                 if(mgn4 > 0.001){
                     float dS4 = max(size * 0.875 * spScaleF, 24.0 * pxS);
                     vec2 g4 = vec2(
-                        waterAt3(anchorF.xy + vec2( dS4, 0.0))
-                      - waterAt3(anchorF.xy + vec2(-dS4, 0.0)),
-                        waterAt3(anchorF.xy + vec2(0.0,  dS4))
-                      - waterAt3(anchorF.xy + vec2(0.0, -dS4)));
+                        waterAt3Scr(anchorS + vec2( dS4, 0.0))
+                      - waterAt3Scr(anchorS + vec2(-dS4, 0.0)),
+                        waterAt3Scr(anchorS + vec2(0.0,  dS4))
+                      - waterAt3Scr(anchorS + vec2(0.0, -dS4)));
                     vec2 n4 = vec2(0.0);
                     if(dot(g4, g4) > 1e-6){
                         n4 = normalize(g4);                  // 指向水深增大=离岸向
@@ -785,8 +803,8 @@
                         // 水点(场查询, 窄水带45°射线漏检免); 无水场=不偏移
                         // (下游域心收缩+回水兜底)
                         if(waterFieldOk())
-                            n4 = normalize(waterFieldAt(anchorF.xy, false)
-                                           - anchorF.xy + vec2(1e-4));
+                            n4 = normalize(waterFieldAt(anchorS, false)
+                                           - anchorS + vec2(1e-4));
                     }
                     if(dot(n4, n4) > 1e-6){
                         // 偏移=沿离岸向**连续投影**到
@@ -800,23 +818,33 @@
                         float wPr4 = wA4;
                         bool prOk4 = false;
                         for(int kP4 = 1; kP4 <= 8; kP4++){
-                            vec2 pT4 = anchorF.xy + n4 * (stp4 * float(kP4));
-                            float wT4 = waterAt3(pT4);
+                            vec2 pT4 = anchorS + n4 * (stp4 * float(kP4));
+                            float wT4 = waterAt3Scr(pT4);
                             if(wT4 >= wRef4){
                                 float tI4 = (wRef4 - wPr4) / max(wT4 - wPr4, 1e-4);
                                 float dI4 = stp4 * (float(kP4 - 1) + clamp(tI4, 0.0, 1.0));
-                                anchorF.xy += n4 * dI4;
+                                // 屏幕偏移方向逆映射平面(保屏幕模长dI4)
+                                vec2 dirP4 = vec2(n4.x, n4.y * fishViewCe);
+                                float dpL4 = length(dirP4);
+                                if(dpL4 > 1e-4)
+                                    anchorF.xy += dirP4 / dpL4 * dI4;
                                 prOk4 = true;
                                 break;
                             }
                             wPr4 = wT4;
                         }
-                        if(!prOk4) anchorF.xy += n4 * (stp4 * 8.0);
+                        if(!prOk4){
+                            vec2 dirP4 = vec2(n4.x, n4.y * fishViewCe);
+                            float dpL4 = length(dirP4);
+                            if(dpL4 > 1e-4)
+                                anchorF.xy += dirP4 / dpL4 * (stp4 * 8.0);
+                        }
                         // 偏移钳在活动域内 (mode4=位置圆盘内接方, mode1/2=发射盒)
                         anchorF.xy = clamp(anchorF.xy,
                                            boundsCnF.xy - boundsExtF.xy * 0.98,
                                            boundsCnF.xy + boundsExtF.xy * 0.98);
                         anchorVelF.xy *= 1.0 - 0.6 * mgn4;
+                        anchorS = fishScrXY(anchorF, fishViewCe, fishViewSe);
                     }
                 }
                 // === 锚点域心黄金收缩 ===
@@ -827,30 +855,37 @@
                 // (0.75^k×8步)到水内=锚点恒贴岸内侧游走(沿岸巡游生态), 群槽位
                 // 以水内锚点为基散布。全败(域心也深陆/路径无水)保持让行位置
                 // (下游目标收缩兜底)。参考点=域心,
-                // 全员一致=编队整体绕岸不打架。
-                if(waterAt3(anchorF.xy) < 0.5){
-                    vec2 toA8 = anchorF.xy - boundsCnF.xy;
+                // 全员一致=编队整体绕岸不打架。屏幕域收缩, 结果逆映射平面。
+                anchorS = fishScrXY(anchorF, fishViewCe, fishViewSe);
+                if(waterAt3Scr(anchorS) < 0.5){
+                    vec2 cnS8 = fishScrXY(boundsCnF, fishViewCe, fishViewSe);
+                    vec2 toA8 = anchorS - cnS8;
                     bool okA8 = false;
                     // 收缩取路径上水值最大点(非首个≥0.5点) — 首个0.5点=水面
                     // 边界, 锚点恒贴边→群槽位圈半侧出界=成员全方位贴边徘徊。
                     // 最大值点=路径最深处, 锚点沉入水内为槽位圈(Rg=5×spacing)
                     // 留出余量。
-                    float bWA8 = -1.0; vec2 bestA8 = anchorF.xy;
+                    float bWA8 = -1.0; vec2 bestA8 = anchorS;
                     for(int kA8 = 0; kA8 < 8; kA8++){
                         float tA8 = pow(0.75, float(kA8 + 1));
-                        vec2 pA8 = boundsCnF.xy + toA8 * tA8;
-                        float wA8 = waterAt3(pA8);
+                        vec2 pA8 = cnS8 + toA8 * tA8;
+                        float wA8 = waterAt3Scr(pA8);
                         if(wA8 > bWA8){ bWA8 = wA8; bestA8 = pA8; }
                     }
                     if(bWA8 >= 0.5){
-                        anchorF.xy = bestA8;
+                        anchorF.xy = vec2(bestA8.x,
+                                          fishPlaneY(bestA8.y, anchorF.z,
+                                                     fishViewCe, fishViewSe));
                         okA8 = true;
                     }
                     // 收缩全败(域心深陆, 如域心恰在桥/岛上)时拉回最近深水点 —
                     // 保持让行位置会让锚点滞留图外岸区, 群目标恒在图外导致
-                    // 鱼贴边堆积。
+                    // 鱼贴边堆积。场点=屏幕px, 逆映射平面(保持z)。
                     if(!okA8 && waterFieldOk()){
-                        anchorF.xy = waterFieldAt(anchorF.xy, true);
+                        vec2 fldA8 = waterFieldAt(anchorS, true);
+                        anchorF.xy = vec2(fldA8.x,
+                                          fishPlaneY(fldA8.y, anchorF.z,
+                                                     fishViewCe, fishViewSe));
                     }
                 }
             }

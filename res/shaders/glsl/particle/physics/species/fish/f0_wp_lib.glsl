@@ -4,21 +4,20 @@
 // ============================================================================
 
 
-// mask感知采样 — 图内=mask真值(边缘带赦blur软边)。
+// mask感知采样(判定域=屏幕px) — 图内=mask真值(边缘带赦blur软边)。
 // 边缘带(距矩形边<14px)也
 // 视为水 — mask栅格blur软边(256res×blur1≈4-8px渐变)在图片最后几像素
 // 值<0.5, 软推把它当岸推回=边缘隐形墙; 边缘带放行=鱼流畅穿出图。
 // 边缘带只豁免blur软边(raw>0.25), 不豁免深地(raw≈0)。
 // 图外=贴边最近点求值 — local钳到矩形内, 逆变换
-// 回鱼域采样(maskLocal19逆: pos=center+(c·lx−s·ly, −(s·lx+c·ly))同源y翻转):
+// 回屏幕采样(maskLocal19逆: pos=center+(c·lx−s·ly, −(s·lx+c·ly))同源y翻转):
 //   水贴边处=水面延续(=水, 放行穿出图边, 不改速度方向; 鱼整体出图由oob
 //   销毁处理, 不滞留图外);
 //   陆贴边处=陆(延伸常量场: 不穿越陆地, 梯度≈0不再产生图边推回)。
-// 全部水域消费点(黄金收缩/mode3触岸状态机/软推/锚点让行)单源生效。
-float waterAt3(vec2 posPx){
+float waterAt3Scr(vec2 scrPx){
     vec2 rH19;
-    vec2 l19 = maskLocal19(posPx, rH19);
-    vec2 sPx = posPx;
+    vec2 l19 = maskLocal19(scrPx, rH19);
+    vec2 sPx = scrPx;
     if(abs(l19.x) > rH19.x || abs(l19.y) > rH19.y){
         // 图外: 贴边最近点(角域clamp=角点)
         vec2 lc19 = clamp(l19, -rH19, rH19);
@@ -31,6 +30,12 @@ float waterAt3(vec2 posPx){
     float raw3 = waterMaskAt(sPx);
     if(dE < 14.0 && raw3 > 0.25) return 1.0;  // 只赦blur软边, 不赦深地
     return raw3;
+}
+// 水面mask采样(平面3D点视投影版) — 鱼位置判定统一出口:
+// pos平面系+ce/se(b3修正链fishViewCe/fishViewSe)→屏幕px→waterAt3Scr。
+// Δ=0(ce=1,se=0)恒等旧平面采样。
+float waterAt3P(vec3 p, float ce, float se){
+    return waterAt3Scr(fishScrXY(p, ce, se));
 }
 
 vec3 bioCellCenter(int cell){
@@ -107,8 +112,10 @@ vec3 fleeDirStable(vec3 away3, vec3 velV){
 // 回头兜底(±135/180°) — 距离优先只在前向扇内做, 否则远离边界处回头
 // 出口恒最长=航点掉头=边界环带振荡。落岸(mask)候选无效取次优。
 // 一次事件一次决策由调用方承载。
+// ceW/seW=判定视投影角(b3修正链): 候选点平面3D视投影屏幕px采样mask。
 vec3 fleeRayGoal(vec3 fromPos, vec3 dirAway, float wantD,
-                 vec3 domCn, vec3 domExt, float diskR){
+                 vec3 domCn, vec3 domExt, float diskR,
+                 float ceW, float seW){
     vec3 d = (length(dirAway) > 1e-3) ? normalize(dirAway)
                                       : vec3(1.0, 0.0, 0.0);
     vec3 gszC = bioGridStep();
@@ -152,7 +159,7 @@ vec3 fleeRayGoal(vec3 fromPos, vec3 dirAway, float wantD,
         tEx = clamp(tEx, 0.0, wantD);
         if(tEx < 1.0) continue;
         vec3 pB = fromPos + nR * tEx;
-        if(uWaterMaskActive > 0.5 && waterAt3(pB.xy) < 0.5) continue;
+        if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.5) continue;
         if(kR == 0 && tEx >= minD) return pB;   // 原方向可达过半=保方向直出
         // 前向扇(dot≥0, 含±90°贴墙滑行)内距离优先; 回头候选(±135/180°)
         // 仅当前向扇全空时兜底 — 远离边界处回头出口恒最长, 距离优先选中
@@ -176,10 +183,11 @@ vec3 fleeRayGoal(vec3 fromPos, vec3 dirAway, float wantD,
 }
 
 vec3 fleeGoalShape(vec3 fromPos, vec3 dirAway, float dist,
-                   vec3 domCn, vec3 domExt){
+                   vec3 domCn, vec3 domExt,
+                   float ceW, float seW){
     // 成员/单鱼逃离目标: 同事件航点射线几何(参数保留兼容调用方)
     return fleeRayGoal(fromPos, dirAway, max(dist, 60.0),
-                       domCn, domExt, 0.0);
+                       domCn, domExt, 0.0, ceW, seW);
 }
 
 // === 逃生寻路(粗格波前扩张, GPU侧生物网格寻路 #9303) ===
@@ -190,8 +198,10 @@ vec3 fleeGoalShape(vec3 fromPos, vec3 dirAway, float dist,
 // 对齐加成封顶<1步(距离恒优先), 刺激圈(鼠标影响圈1.2R内)重罚2~8步
 // (不穿刺激区, 绝境兜底可穿)。预算: 256格×≤32轮×8邻+每格1次mask
 // 采样, 仅事件决策帧执行(一次事件一次决策, 调用方存储粘滞), GPU可忽略。
+// ceW/seW=判定视投影角: 粗格平面xy网(格心z=fromPos.z深度横切面)视投影采样。
 vec3 fleePathGoal(vec3 fromPos, vec3 dirAway, float wantD,
-                  vec2 mousePx, float inflR){
+                  vec2 mousePx, float inflR,
+                  float ceW, float seW){
     vec3 d = (length(dirAway) > 1e-3) ? normalize(dirAway)
                                       : vec3(1.0, 0.0, 0.0);
     vec3 gszP = bioGridStep();
@@ -209,7 +219,7 @@ vec3 fleePathGoal(vec3 fromPos, vec3 dirAway, float wantD,
         || cP.x > uBioGridMax.x - gszP.x * 1.5
         || cP.y < uBioGridMin.y + gszP.y * 1.5
         || cP.y > uBioGridMax.y - gszP.y * 1.5
-        || (maskOn && waterAt3(cP) < 0.5))
+        || (maskOn && waterAt3P(vec3(cP, fromPos.z), ceW, seW) < 0.5))
             st = -1.0;
         pd[j * PN + i] = st;
     }
@@ -273,11 +283,12 @@ vec3 fleePathGoal(vec3 fromPos, vec3 dirAway, float wantD,
 }
 
 // fromPos→航点连线穿岸检查(9内点采样, 任一点水值<0.5=阻断)
-bool wpPathBlocked(vec3 fromP, vec3 toP){
+// ceW/seW=判定视投影角: 连线平面插值点(z线性插值)视投影采样。
+bool wpPathBlocked(vec3 fromP, vec3 toP, float ceW, float seW){
     if(uWaterMaskActive <= 0.5) return false;
     for(int kPB = 1; kPB <= 9; kPB++){
-        vec2 qPB = mix(fromP.xy, toP.xy, float(kPB) * 0.1);
-        if(waterAt3(qPB) < 0.5) return true;
+        vec3 qPB = mix(fromP, toP, float(kPB) * 0.1);
+        if(waterAt3P(qPB, ceW, seW) < 0.5) return true;
     }
     return false;
 }
@@ -291,11 +302,11 @@ bool wpPathBlocked(vec3 fromP, vec3 toP){
 // 出圆盘→截断至界内, 全败兜底射线几何)。
 // spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
 // ×固定2秒); 否则常规(当前速度×3~6秒)。mousePx/inflR=刺激圈几何
-// (事件寻路的鼠标惩罚消费)。
+// (事件寻路的鼠标惩罚消费)。ceW/seW=判定视投影角(候选点视投影采样)。
 int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
               vec3 domCn, vec3 domExt, float diskR,
               float spdOv, float durOv, vec2 mousePx, float inflR,
-              float cruiseSpd){
+              float cruiseSpd, float ceW, float seW){
     vec3 d = dir;
     if(length(d) < 0.2)
         d = vec3(cos(salt), sin(salt * 1.3), 0.0);
@@ -366,14 +377,14 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     if(evtC){
         float durE = (durOv > 0.1) ? durOv : 2.0;
         vec3 pB = fleePathGoal(fromPos, nd, max(spdOv, 1.0) * durE,
-                               mousePx, inflR);
+                               mousePx, inflR, ceW, seW);
         vec3 gszB = bioGridStep();
         // 逃程下限=min(8格#9328, 决策距离wantD): 弱驱离(#2040)不被抬升
         float minEvtD = min(8.0 * max(gszB.x, gszB.y), wantD);
         if(length(pB - fromPos) < minEvtD){
             vec3 pB2 = fleeRayGoal(fromPos, nd,
                                    max(max(spdOv, 1.0) * durE, minEvtD),
-                                   domCn, domExt, diskR);
+                                   domCn, domExt, diskR, ceW, seW);
             if(length(pB2 - fromPos) > length(pB - fromPos)) pB = pB2;
             pB = clamp(pB, uBioGridMin + gszB, uBioGridMax - gszB);
             // 外推点仍在刺激圈内(角落clamp钳回)→切向滑出(垂直于鱼→
@@ -435,8 +446,8 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             if(length(ctrC - fromPos) < wantD * 0.8) continue;
             if(!bioWpInside(ctrC, domCn, domExt, diskR)) continue;
             if(bioCellRim(cand, domCn, domExt, diskR)) continue;
-            if(uWaterMaskActive > 0.5 && waterAt3(ctrC.xy) < 0.85) continue;
-            if(wpPathBlocked(fromPos, ctrC)) continue;
+            if(uWaterMaskActive > 0.5 && waterAt3P(ctrC, ceW, seW) < 0.85) continue;
+            if(wpPathBlocked(fromPos, ctrC, ceW, seW)) continue;
             useS = cand; okS = true;
         }
         use = useS;
@@ -445,13 +456,13 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             // 直航点(沿速度方向wantD, 3档±45°避岸, 域内clamp) — 直游
             // 穿越窄角后自然恢复正常决策, 无死锁无近点
             vec3 pB = fleeRayGoal(fromPos, nd, wantD,
-                                  domCn, domExt, diskR);
+                                  domCn, domExt, diskR, ceW, seW);
             if(length(pB - fromPos) < wantD * 0.75){
                 vec3 dirV = (length(dir) > 1.0) ? normalize(dir) : nd;
                 vec3 gszB0 = bioGridStep();
                 pB = clamp(fromPos + dirV * wantD,
                            uBioGridMin + gszB0, uBioGridMax - gszB0);
-                if(uWaterMaskActive > 0.5 && waterAt3(pB.xy) < 0.85){
+                if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.85){
                     for(int kV = 1; kV <= 3; kV++){
                         float aV = 0.7854 * float(kV);   // 45°
                         vec3 dV = vec3(dirV.x * cos(aV) - dirV.y * sin(aV),
@@ -460,14 +471,14 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                         vec3 pV = clamp(fromPos + dV * wantD,
                                         uBioGridMin + gszB0,
                                         uBioGridMax - gszB0);
-                        if(waterAt3(pV.xy) >= 0.85){ pB = pV; break; }
+                        if(waterAt3P(pV, ceW, seW) >= 0.85){ pB = pV; break; }
                         dV = vec3(dirV.x * cos(-aV) - dirV.y * sin(-aV),
                                   dirV.x * sin(-aV) + dirV.y * cos(-aV),
                                   dirV.z);
                         pV = clamp(fromPos + dV * wantD,
                                    uBioGridMin + gszB0,
                                    uBioGridMax - gszB0);
-                        if(waterAt3(pV.xy) >= 0.85){ pB = pV; break; }
+                        if(waterAt3P(pV, ceW, seW) >= 0.85){ pB = pV; break; }
                     }
                 }
             }
@@ -561,7 +572,8 @@ bool wpHasSameSpecies(int cell, uint species, uint selfPid){
 int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
                        float spdOv, float durOv, uint species, uint selfPid,
                        vec3 fromPos, vec3 domCn, vec3 domExt, float diskR,
-                       vec2 mousePx, float inflR, float cruiseSpd){
+                       vec2 mousePx, float inflR, float cruiseSpd,
+                       float ceW, float seW){
     int cell = cellIn;
     ivec3 cc = ccIn;
     float salt = saltIn;
@@ -572,7 +584,7 @@ int wpAvoidSameSpecies(int cellIn, ivec3 ccIn, vec3 dir, float saltIn,
         cc = clamp(cc, ivec3(1), ivec3(bioDim()) - ivec3(2));
         salt += 0.618034;                             // 盐递变 → 偏转重抽
         cell = bioStepWp(cc, dir, salt, fromPos, domCn, domExt, diskR, spdOv, durOv,
-                         mousePx, inflR, cruiseSpd);
+                         mousePx, inflR, cruiseSpd, ceW, seW);
         if(cell < 0) break;   // 无合规航点, 保持上一轮结果
     }
     return cell;
