@@ -1496,7 +1496,7 @@
   "无法识别目录名（请选择子目录）": "Cannot determine folder name (pick a subfolder)",
   "删除": "Delete",
   "更新": "Update",
-  "加载中/编译中…": "Loading/compiling…",
+  "安装中...": "Installing...",
   "删除中...": "Deleting...",
   "确认删除插件": "Delete Plugin",
   "确认删除插件 %s ？": "Delete plugin %s?",

@@ -1177,26 +1177,50 @@ static void jsonToConfig(const json &j) {
           if (v.is_boolean())  // 键=dll名(可含'.'); 损坏/错拆形态静默跳过
               g_config.pluginSwitches[k] = v.get<bool>();
   }
-  if (j.contains("plugins") && j["plugins"].contains("localDirs") &&
-      j["plugins"]["localDirs"].is_array()) {
-      g_config.localPluginDirs.clear();
-      for (auto& v : j["plugins"]["localDirs"])
-          if (v.is_string() && !v.get<std::string>().empty())
-              g_config.localPluginDirs.push_back(v.get<std::string>());
-  }
+   // 本地目录路径规范化(#9355追记): 连续分隔符折叠为单个'\', 去尾分隔符 —
+   // 修复历史/外部写入的字面 "D:\\x" 双反斜杠(显示成\\, 且与装卸比较键不一致);
+   // UNC 前缀(\\\\server\\share)保留; 尾分隔符会使 filename() 取空包名
+   auto normLocalDir = [](const std::string& s) {
+     std::string r;
+     size_t i = 0;
+     if (s.size() >= 2 && (s[0] == '\\' || s[0] == '/') &&
+         (s[1] == '\\' || s[1] == '/')) {
+       r = "\\\\";  // UNC 前缀
+       i = 2;
+     }
+     for (; i < s.size(); i++) {
+       char c = s[i];
+       if (c == '\\' || c == '/') {
+         if (r.empty() || r.back() != '\\') r += '\\';
+       } else {
+         r += c;
+       }
+     }
+     while (r.size() > 3 && r.back() == '\\') r.pop_back();  // 保 "D:\"
+     return r;
+   };
+   if (j.contains("plugins") && j["plugins"].contains("localDirs") &&
+       j["plugins"]["localDirs"].is_array()) {
+       g_config.localPluginDirs.clear();
+       for (auto& v : j["plugins"]["localDirs"])
+           if (v.is_string() && !v.get<std::string>().empty())
+               g_config.localPluginDirs.push_back(
+                   normLocalDir(v.get<std::string>()));
+   }
   // Extension package switches
   if (j.contains("extensions") && j["extensions"].contains("switches")) {
       for (auto& [k, v] : j["extensions"]["switches"].items())
           if (v.is_boolean())  // 键=包名/lua脚本名(可含'.'); 损坏形态静默跳过
               g_config.extensionSwitches[k] = v.get<bool>();
   }
-  if (j.contains("extensions") && j["extensions"].contains("localDirs") &&
-      j["extensions"]["localDirs"].is_array()) {
-      g_config.localExtensionDirs.clear();
-      for (auto& v : j["extensions"]["localDirs"])
-          if (v.is_string() && !v.get<std::string>().empty())
-              g_config.localExtensionDirs.push_back(v.get<std::string>());
-  }
+   if (j.contains("extensions") && j["extensions"].contains("localDirs") &&
+       j["extensions"]["localDirs"].is_array()) {
+       g_config.localExtensionDirs.clear();
+       for (auto& v : j["extensions"]["localDirs"])
+           if (v.is_string() && !v.get<std::string>().empty())
+               g_config.localExtensionDirs.push_back(
+                   normLocalDir(v.get<std::string>()));
+   }
   g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
   // SR
   g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
