@@ -1261,14 +1261,18 @@ void ParticleSystem::computeFishDomain() {
     float mn[3] = {env_.boundMinX, env_.boundMinY, env_.boundMinZ};
     float mx[3] = {env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ};
     if (fullFish) {
-        const float hx = screenW_ * 0.47f, hy = screenH_ * 0.47f;
+        // 域=RT全幅(图片/屏幕AABB): 鱼中心可达边缘, 域缘鱼身一半出界
+        // (风主钦定"半条鱼出图片/屏幕"语义 — 中心贴边+mesh体轴外露);
+        // 相机1:1平面推至z最近端(persp≤1)→中心投影恒不越边, 出界量
+        // 恒为鱼体前段(≈半条), 整条鱼出界不可能。
+        const float hx = screenW_ * 0.50f, hy = screenH_ * 0.50f;
         mn[0] = std::max(mn[0], -hx); mx[0] = std::min(mx[0], hx);
         mn[1] = std::max(mn[1], -hy); mx[1] = std::min(mx[1], hy);
-        // z域=min(W,H)×0.94 — 域盒三轴随图片/屏幕比例(风主#9361复检:
+        // z域=min(W,H)全幅 — 域盒三轴随图片/屏幕比例(风主#9361复检:
         // 原env固定±500/±800不随图缩放, 横向小图时z域(1000px)>x域
         // (940px)>y域(627px), 旋转视角鱼群纵深主导=观感y>x反转);
-        // 配合nz=min(nx,ny)格数, 格深=格宽≈格子立方
-        const float hz = std::min(screenW_, screenH_) * 0.47f;
+        // 配合nz=min(nx,ny)格数, 格深=格宽=格子立方
+        const float hz = std::min(screenW_, screenH_) * 0.50f;
         mn[2] = std::max(mn[2], -hz); mx[2] = std::min(mx[2], hz);
     }
     fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端

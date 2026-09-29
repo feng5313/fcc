@@ -386,13 +386,15 @@
             }
         }
         // 全图(0)/全屏(5) — #2073: 目标域改从收紧后的生物网格域(uBioGrid,
-        // CPU已按RT矩形=图片/屏幕AABB×0.94收紧)派生, 与出生钳制/网格划分
-        // 同源。配合VS相机1:1平面后移(uFishCamBack)全域persp≤1 → 鱼活动
-        // 范围(目标+投影)恒在图片/屏幕内。洄游(fishModeF==3)/动态鱼缸
+        // CPU已按RT全幅=图片/屏幕AABB收紧)派生, 与出生钳制/网格划分
+        // 同源。系数0.49(其余模式0.4)=巡航带96%域幅贴边(风主复检:
+        // 0.4留10%空白观感"距边缘空一段"); 配合VS相机1:1平面后移
+        // (uFishCamBack)全域persp≤1 → 域缘鱼中心贴边+鱼身一半出界
+        // ("半条鱼出图片/屏幕"钦定语义)。洄游(fishModeF==3)/动态鱼缸
         // (aliasP, 域=tank盒自持)不适用。
         if((fishModeF==0 || fishModeF==5) && !aliasP){
             boundsCnF = (uBioGridMin + uBioGridMax) * 0.5;
-            boundsExtF = (uBioGridMax - uBioGridMin) * 0.4;
+            boundsExtF = (uBioGridMax - uBioGridMin) * 0.49;
         }
 
         // === 水面mask限定 (与飞鸟唯一差异) ===
