@@ -289,8 +289,7 @@
                          * uMouseRadiusScale.x;
         // 鱼驱离半径(#2040): |attract|线性映射1~20生物格(格=网格xy最大轴)
         if(type == 6u && attract < 0.0){
-            float gszR6 = max((uBioGridMax.x - uBioGridMin.x),
-                              (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+            float gszR6 = max(bioGridStep().x, bioGridStep().y);
             influenceR = mix(gszR6, 20.0 * gszR6,
                              clamp(abs(attract), 0.0, 1.0));
         }
@@ -471,8 +470,7 @@
                 fishSteerDir2 = vec2(-dir2.x, -dir2.y * fishViewCe);
                 fishSteerDirZ = dir2.y * fishViewSe;
                 // 点击驱离半径=20生物格(#2040): 圈内线性衰减, 圈外零
-                float gszCk6 = max((uBioGridMax.x - uBioGridMin.x),
-                                   (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+                float gszCk6 = max(bioGridStep().x, bioGridStep().y);
                 float Rck6 = 20.0 * gszCk6;
                 float falloff2F = (dist2 > 1.0 && dist2 < Rck6)
                                 ? clamp(1.0 - dist2 / Rck6, 0.0, 1.0) : 0.0;

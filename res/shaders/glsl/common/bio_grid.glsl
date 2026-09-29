@@ -1,8 +1,10 @@
 // ============================================================================
 // glsl/common/bio_grid.glsl — 生物粒子空间管理系统公共库
 //
-// 纯GPU空间网格: 3D场景分割为 64×64×64 立方格(轴向均分场景包围盒), 每格
-// 4个粒子槽位。管理粒子(鱼, 行为域6)以中心位置为准:
+// 纯GPU空间网格: 3D场景分割为 nx×ny×nz 格(轴向均分场景包围盒,
+// #9361: xy按图片/屏幕长宽比、z=min(x,y), CPU经uBioDim传入; 总格数
+// 守恒≤BIO_CELLS_MAX=8MB), 每格4个粒子槽位。管理粒子(鱼, 行为域6)
+// 以中心位置为准:
 //   - 槽位映射(按实际渲染大小): 体长lenPx → 体积当量
 //     ratio=lenPx/格对角线, total=round(ratio)钳1..8:
 //       total≤1 → 占1格×1槽(小鱼);
@@ -28,33 +30,56 @@
 //    uniform vec4 uBioGrid;     // x=enable(1开/0关零回归) y=predation z=悬殊槽位倍率(默认1.5) w=eatScale
 //    uniform vec3 uBioGridMin;  // 网格域下界(=env bounds min)
 //    uniform vec3 uBioGridMax;  // 网格域上界(=env bounds max)
+//    uniform vec3 uBioDim;      // 每轴格数(nx,ny,nz) — #9361 xy按图/屏
+//                               // 长宽比, z=min(x,y); 0=未设(防御钳1)
 // ⚠ bioOwnerN 索引上界=粒子池容量×BIO_SEGS: buffer按 maxParticles*4*8 分配
 //   (每粒子最多2格×4槽=8槽, 正好填满8项owner段)。
 // ============================================================================
 #ifndef BIO_GRID_GLSL_
 #define BIO_GRID_GLSL_
 
-const int   BIO_DIM   = 64;              // 每轴格子数 (默认64×64×64)
-const uint  BIO_CELLS = 64u * 64u * 64u; // 262144 格
-const int   BIO_SEGS  = 8;               // 每鱼最大占用槽位数(2格×4槽)
+const int   BIO_SEGS = 8;                // 每鱼最大占用槽位数(2格×4槽)
+const uint  BIO_CELLS_MAX = 262144u;     // 格数上限(SSBO 8MB守恒, CPU钳)
+
+// 维度防御读取(warmup等uniform默认0场景除零防护)
+vec3 bioDim(){
+    return max(uBioDim, vec3(1.0));
+}
+// 格尺寸(轴向) — (max−min)/n
+vec3 bioGridStep(){
+    return (uBioGridMax - uBioGridMin) / bioDim();
+}
+
+// cellIdx ←→ 格坐标 互转(单源: 维度非2幂时位运算编码失效, 全消费方
+// 统一经此, #9361)
+ivec3 bioCellXYZ(uint cellIdx){
+    ivec3 d = ivec3(bioDim());
+    int ci = int(cellIdx);
+    return ivec3(ci % d.x, (ci / d.x) % d.y, ci / (d.x * d.y));
+}
+uint bioCellIndex(ivec3 c){
+    ivec3 d = ivec3(bioDim());
+    return uint(c.x) + uint(d.x) * (uint(c.y) + uint(d.y) * uint(c.z));
+}
 
 // binding=15: 格子槽数组(8MB) + 每粒子槽位归属表(32MB@1M池×8段) — 单SSBO单绑定
 struct BioCell { uvec4 ids; uvec4 info; };   // ids[i]=0空槽 / 粒子idx+1; info[i]=打包(lengthQ<<16|speciesQ)
 layout(std430, binding = 15) coherent buffer BioGridBuffer {
-    BioCell bioCells[BIO_CELLS];
+    BioCell bioCells[BIO_CELLS_MAX];
     uint    bioOwnerN[];                     // [粒子idx*BIO_SEGS+k] = cellIdx*4+slot+1; 0=无
 };
 
 // pos → 格子坐标; 返回false=域外(不参与网格: 不claim/不约束/查询不可见)
 bool bioCellOf(vec3 pos, out uint cellIdx){
-    // rel换算到格子单位[0,64): ×BIO_DIM/(max-min) — 漏乘64会全鱼塌缩cell(0,0,0)
-    vec3 rel = (pos - uBioGridMin) * float(BIO_DIM)
+    // rel换算到格子单位[0,n): ×uBioDim/(max-min) — 漏乘会全鱼塌缩cell(0,0,0)
+    vec3 dim = bioDim();
+    vec3 rel = (pos - uBioGridMin) * dim
              / max(uBioGridMax - uBioGridMin, vec3(1e-4));
-    if(rel.x < 0.0 || rel.x >= float(BIO_DIM) || rel.y < 0.0 || rel.y >= float(BIO_DIM)
-       || rel.z < 0.0 || rel.z >= float(BIO_DIM)) return false;
+    if(rel.x < 0.0 || rel.x >= dim.x || rel.y < 0.0 || rel.y >= dim.y
+       || rel.z < 0.0 || rel.z >= dim.z) return false;
     ivec3 c = ivec3(floor(rel));
-    c = clamp(c, ivec3(0), ivec3(BIO_DIM - 1));
-    cellIdx = uint(c.x) + 64u * (uint(c.y) + 64u * uint(c.z));
+    c = clamp(c, ivec3(0), ivec3(dim) - ivec3(1));
+    cellIdx = uint(c.x) + uint(dim.x) * (uint(c.y) + uint(dim.y) * uint(c.z));
     return true;
 }
 
@@ -84,7 +109,7 @@ int bioClaim(uint cellIdx, uint pid, uint packedInfo){
 
 // release: 释放自己占有的槽(CAS校验仍是自己的pid, 防误释放他人槽)
 void bioRelease(uint cellIdx, int slot, uint pid){
-    if(cellIdx >= BIO_CELLS || slot < 0 || slot > 3) return;
+    if(cellIdx >= BIO_CELLS_MAX || slot < 0 || slot > 3) return;
     atomicCompSwap(bioCells[cellIdx].ids[slot], pid, 0u);
 }
 
@@ -105,7 +130,7 @@ bool  bioInfoJoined(uint info){ return (info & 0x4000u) != 0u; }
 
 // 格对角线长度(槽位当量换算基准: 体长跨多少格)
 float bioCellDiag(){
-    return length((uBioGridMax - uBioGridMin) / float(BIO_DIM));
+    return length(bioGridStep());
 }
 
 // 体长px → (理论占用格数nCellT 1~2, 每格槽位nSlot 1~4)。

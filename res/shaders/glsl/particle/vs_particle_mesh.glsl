@@ -82,6 +82,9 @@ uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0] (dx11rip
 uniform vec4 uFishMaskRect;    // mask矩形鱼域坐标(cx,cy,hw,hh) — 鱼透视v坐标换算(同cs_physics)
 uniform vec2 uWaterMaskCosSin; // 图旋转cos/sin(同cs_physics maskLocal19)
 uniform vec2 uFishPerspSpan;   // 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 透视参考域
+uniform float uFishCamBack;    // #2073: 鱼域取景相机后移量(=鱼域z上界; 0=无
+                               // 内置全图/全屏鱼群=不后移) — 1:1平面(persp=1)
+                               // 推至鱼域z最近端, 全域persp≤1投影向心不越图/屏
 uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (风生微波同源)
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
 uniform vec4 uRippleE;         // [0, 0, active, 0]
@@ -1777,6 +1780,20 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         if(type == 6u && texIdxF >= 160.0){
             cameraDist = camH * 8.5;
             focalLen   = camH * 8.5;
+        }
+        // #2073: 内置鱼群全图(0)/全屏(5)取景重调 — 相机后移鱼域z上界
+        // (uFishCamBack, CPU=env boundMaxZ; 域xy已由CPU收紧到RT×0.94):
+        // 1:1平面(persp=1)从z=0推到域最近端 → 全域persp≤1, 域缘鱼投影
+        // 向屏心收缩恒在图片/屏幕内(过冲+z余量由0.94×域缘裕度覆盖);
+        // focalLen不变=域最近端平面视觉基准, 远小透视(17%级)保留。
+        // 相机取景语义: 整个鱼域盒(D−zMax前方)在视锥内。
+        if(type == 6u && texIdxF < 160.0 && uFishCamBack > 0.5){
+            int emIdCb = int(particleData[base+21]);
+            if(emIdCb >= 0 && emIdCb < uEmitterWindCount){
+                float emF = emitters[emIdCb].extraParams.x;  // emitPositionMode
+                if(emF < 0.5 || emF > 4.5)                    // 全图0/全屏5
+                    cameraDist += uFishCamBack;
+            }
         }
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;

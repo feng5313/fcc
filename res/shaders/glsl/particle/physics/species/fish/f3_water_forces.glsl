@@ -53,13 +53,13 @@
                                 tgt = pos + (tgt - pos) * 0.55;
                         }
                         tgt = clamp(tgt, uBioGridMin + bioMyLen, uBioGridMax - bioMyLen);
-                        // 重生点→航点格(1..62避rim); 航点重写后本帧seek立即朝
+                        // 重生点→航点格(1..dim-2避rim); 航点重写后本帧seek立即朝
                         // 重生点, 下帧到达判定/重抽接管
-                        vec3 relR = (tgt - uBioGridMin) * float(BIO_DIM)
+                        vec3 relR = (tgt - uBioGridMin) * bioDim()
                                   / max(uBioGridMax - uBioGridMin, vec3(1e-4));
-                        ivec3 cR = clamp(ivec3(floor(relR)), ivec3(1), ivec3(62));
-                        int cellR = cR.x + 64 * (cR.y + 64 * cR.z);
-                        p.extra3.x = -(float(cellR) + 1.0);
+                        ivec3 cR = clamp(ivec3(floor(relR)), ivec3(1),
+                                         ivec3(bioDim()) - ivec3(2));
+                        p.extra3.x = -(float(bioCellIndex(cR)) + 1.0);
                     }
                 } else if(condT < 0.0 && bioPreyFarD < 1e8){
                     // hunt追击: 状态机5%触发后(condT<0)朝远场锁定猎物

@@ -385,6 +385,15 @@
                 }
             }
         }
+        // 全图(0)/全屏(5) — #2073: 目标域改从收紧后的生物网格域(uBioGrid,
+        // CPU已按RT矩形=图片/屏幕AABB×0.94收紧)派生, 与出生钳制/网格划分
+        // 同源。配合VS相机1:1平面后移(uFishCamBack)全域persp≤1 → 鱼活动
+        // 范围(目标+投影)恒在图片/屏幕内。洄游(fishModeF==3)/动态鱼缸
+        // (aliasP, 域=tank盒自持)不适用。
+        if((fishModeF==0 || fishModeF==5) && !aliasP){
+            boundsCnF = (uBioGridMin + uBioGridMax) * 0.5;
+            boundsExtF = (uBioGridMax - uBioGridMin) * 0.4;
+        }
 
         // === 水面mask限定 (与飞鸟唯一差异) ===
         // 发射位置=固定位置(mode4)/逆风侧(mode3) 且 发射点在水面mask内 →
@@ -500,16 +509,14 @@
                 // xy保持5。
                 ivec3 nAx = clamp(ivec3(vec3(rQ) / cellSzBg) + ivec3(1),
                                   ivec3(1), ivec3(5, 5, 17));
-                ivec3 ccBg = ivec3(int(myCellBg & 63u),
-                                   int((myCellBg >> 6u) & 63u),
-                                   int((myCellBg >> 12u) & 63u));
+                ivec3 ccBg = bioCellXYZ(myCellBg);
                 for(int dz = -nAx.z; dz <= nAx.z; dz++)
                 for(int dy = -nAx.y; dy <= nAx.y; dy++)
                 for(int dx = -nAx.x; dx <= nAx.x; dx++){
                     ivec3 ncBg = ccBg + ivec3(dx, dy, dz);
-                    if(any(lessThan(ncBg, ivec3(0))) || any(greaterThanEqual(ncBg, ivec3(BIO_DIM))))
+                    if(any(lessThan(ncBg, ivec3(0))) || any(greaterThanEqual(ncBg, ivec3(bioDim()))))
                         continue;
-                    uint nciBg = uint(ncBg.x) + 64u * (uint(ncBg.y) + 64u * uint(ncBg.z));
+                    uint nciBg = bioCellIndex(ncBg);
                     uvec4 nidsBg = bioCells[nciBg].ids;
                     uvec4 ninfBg = bioCells[nciBg].info;
                     for(int sBg = 0; sBg < 4; sBg++){

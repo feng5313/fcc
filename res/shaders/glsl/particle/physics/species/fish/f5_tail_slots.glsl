@@ -366,9 +366,7 @@
                             // 下帧朝空旷向迁移成功=逐步疏散; 全堵死(6邻全
                             // 满)时不动, 等外围腾格后本门自解。
                             if(bioInGrid){
-                                ivec3 ccB9 = ivec3(int(myCellBg & 63u),
-                                                   int((myCellBg >> 6u) & 63u),
-                                                   int((myCellBg >> 12u) & 63u));
+                                ivec3 ccB9 = bioCellXYZ(myCellBg);
                                 int bestFree9 = 0;
                                 ivec3 bestDir9 = ivec3(0);
                                 for(int a9 = 0; a9 < 6; a9++){
@@ -379,9 +377,9 @@
                                                      : (a9 == 4) ? ivec3( 0, 0, 1)
                                                                  : ivec3( 0, 0,-1));
                                     if(any(lessThan(n9, ivec3(0)))
-                                       || any(greaterThanEqual(n9, ivec3(BIO_DIM))))
+                                       || any(greaterThanEqual(n9, ivec3(bioDim()))))
                                         continue;
-                                    uint ci9 = uint(n9.x) + 64u * (uint(n9.y) + 64u * uint(n9.z));
+                                    uint ci9 = bioCellIndex(n9);
                                     uvec4 ids9 = bioCells[ci9].ids;
                                     int free9 = 0;
                                     for(int s9 = 0; s9 < 4; s9++)
@@ -393,8 +391,8 @@
                                 }
                                 if(bestDir9 != ivec3(0)){
                                     ivec3 wp9 = clamp(ccB9 + bestDir9 * 3,
-                                                      ivec3(1), ivec3(62));
-                                    p.extra3.x = -(float(wp9.x + 64 * (wp9.y + 64 * wp9.z)) + 1.0);
+                                                      ivec3(1), ivec3(bioDim()) - ivec3(2));
+                                    p.extra3.x = -(float(bioCellIndex(wp9)) + 1.0);
                                 }
                             }
                         }

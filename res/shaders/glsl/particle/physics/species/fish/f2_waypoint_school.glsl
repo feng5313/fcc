@@ -36,8 +36,7 @@
                       * ((fishMouseAttract < 0.0) ? 0.165 : 1.0)
                       * uMouseRadiusScale.x;
         {
-            float gszW6 = max((uBioGridMax.x - uBioGridMin.x),
-                              (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+            float gszW6 = max(bioGridStep().x, bioGridStep().y);
             if(fishMouseAttract < -0.001)
                 inflR_W = mix(gszW6, 20.0 * gszW6,
                               clamp(abs(fishMouseAttract), 0.0, 1.0));
@@ -68,9 +67,10 @@
         // =无轴向偏好(#2044); seed跨帧稳定, z边缘带(顶58/底5格)朝内
         float pitEvtW = (fract(seed * 7.31) * 2.0 - 1.0) * 1.05;
         {
-            float gzEw = (uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM);
+            float gzEw = bioGridStep().z;
             float zcEw = (pos.z - uBioGridMin.z) / max(gzEw, 1e-3);
-            if(zcEw > 58.0) pitEvtW = min(pitEvtW, -0.25);
+            float zTopEw = bioDim().z - 6.0;   // 顶缘带(原64格58=91%同语义)
+            if(zcEw > zTopEw) pitEvtW = min(pitEvtW, -0.25);
             else if(zcEw < 5.0) pitEvtW = max(pitEvtW, 0.25);
         }
         if(fishSteerW > 0.001 && fishSteerOrbit < 1.5){
@@ -153,9 +153,7 @@
                     // 粘滞在域外无人回域 — 航点恒格内带回)
                     if(!cellWpS || length(wpS - pos) < reachRS || evtReS
                        || (!bioInGrid && cellWpS)){
-                        ivec3 ccS = ivec3(int(myCellBg & 63u),
-                                          int((myCellBg >> 6u) & 63u),
-                                          int((myCellBg >> 12u) & 63u));
+                        ivec3 ccS = bioCellXYZ(myCellBg);
                         float saltS = fract(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
@@ -321,17 +319,15 @@
                 // 航点, 不做临近鱼航点/航点拷贝收集).
                 int nJ = 0;
                 if(bioInGrid && !amHead){
-                    ivec3 ccJ = ivec3(int(myCellBg & 63u),
-                                      int((myCellBg >> 6u) & 63u),
-                                      int((myCellBg >> 12u) & 63u));
+                    ivec3 ccJ = bioCellXYZ(myCellBg);
                     for(int dzJ = -1; dzJ <= 1; dzJ++)
                     for(int dyJ = -1; dyJ <= 1; dyJ++)
                     for(int dxJ = -1; dxJ <= 1; dxJ++){
                         ivec3 ncJ = ccJ + ivec3(dxJ, dyJ, dzJ);
                         if(any(lessThan(ncJ, ivec3(0)))
-                           || any(greaterThanEqual(ncJ, ivec3(BIO_DIM))))
+                           || any(greaterThanEqual(ncJ, ivec3(bioDim()))))
                             continue;
-                        uint ciJ = uint(ncJ.x) + 64u * (uint(ncJ.y) + 64u * uint(ncJ.z));
+                        uint ciJ = bioCellIndex(ncJ);
                         uvec4 idsJ = bioCells[ciJ].ids;
                         uvec4 infJ = bioCells[ciJ].info;
                         for(int sJ = 0; sJ < 4; sJ++){
@@ -350,7 +346,7 @@
                 // 成员目标=头鱼航点+偏移 — 全员同点收敛=到达格满claim
                 // 逐帧回退冻结(#9328原地不动); 目标由头鱼航点决策唯一
                 // 派生(非逐帧场, 铁律#9305), 偏移跨帧恒定无抖动
-                vec3 gszJ = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+                vec3 gszJ = bioGridStep();
                 vec3 offJ = vec3((fract(seed * 7.13) - 0.5) * 6.0,
                                  (fract(seed * 3.71) - 0.5) * 6.0,
                                  (fract(seed * 11.37) - 0.5) * 4.0)
@@ -383,9 +379,7 @@
                     if(!cellWpM || !isEvtWpM
                        || length(wpM - pos) < reachRM || evtReM
                        || (!bioInGrid && cellWpM)){
-                        ivec3 ccM = ivec3(int(myCellBg & 63u),
-                                          int((myCellBg >> 6u) & 63u),
-                                          int((myCellBg >> 12u) & 63u));
+                        ivec3 ccM = bioCellXYZ(myCellBg);
                         float saltM = fract(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
@@ -478,9 +472,7 @@
                            || (!bioInGrid && cellWp)){
                             // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                             {
-                                ivec3 ccH = ivec3(int(myCellBg & 63u),
-                                                  int((myCellBg >> 6u) & 63u),
-                                                  int((myCellBg >> 12u) & 63u));
+                                ivec3 ccH = bioCellXYZ(myCellBg);
                                 float saltH = fract(sin((float(idx + 1u) * 17.13
                                                          + time * 1.7321) * 43758.5453))
                                               * 977.0 + seed * 78.233;
@@ -553,9 +545,7 @@
                                     if(atomicCompSwap(schoolHeads[shSlot], curH, mineJ) == curH){
                                         // 新头鱼航点决策: 常规沿自身速度/事件沿
                                         // 逃向(同头鱼链, 含6邻格同类避让延伸)
-                                        ivec3 ccJ2 = ivec3(int(myCellBg & 63u),
-                                                           int((myCellBg >> 6u) & 63u),
-                                                           int((myCellBg >> 12u) & 63u));
+                                        ivec3 ccJ2 = bioCellXYZ(myCellBg);
                                         float saltJ2 = fract(sin((float(idx + 1u) * 17.13
                                                                   + time * 1.7321) * 43758.5453))
                                                      * 977.0 + seed * 78.233;
@@ -638,9 +628,7 @@
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
                     if(!cellWpL || length(wpL - pos) < reachRL || evtReL){
-                        ivec3 ccL = ivec3(int(myCellBg & 63u),
-                                          int((myCellBg >> 6u) & 63u),
-                                          int((myCellBg >> 12u) & 63u));
+                        ivec3 ccL = bioCellXYZ(myCellBg);
                         float saltL = fract(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
@@ -713,8 +701,7 @@
                            * uMouseRadiusScale.x;
                 // 驱离半径(#2040): |attract|线性映射1~20格(同检测端)
                 {
-                    float gszA6 = max((uBioGridMax.x - uBioGridMin.x),
-                                      (uBioGridMax.y - uBioGridMin.y)) / float(BIO_DIM);
+                    float gszA6 = max(bioGridStep().x, bioGridStep().y);
                     if(fishMouseAttract < 0.0)
                         RAnc = mix(gszA6, 20.0 * gszA6,
                                    clamp(abs(fishMouseAttract), 0.0, 1.0));
@@ -899,7 +886,7 @@
         if(uBioGrid.x > 0.5 && !bioInGrid && !fleeAll6
            && p.extra3.x >= -1.5
            && fishModeF != 3 && !schoolShow && !fishStatic){
-            vec3 gszR = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+            vec3 gszR = bioGridStep();
             vec3 tgtR = clamp(pos,
                               uBioGridMin + gszR * 1.5,
                               uBioGridMax - gszR * 1.5);

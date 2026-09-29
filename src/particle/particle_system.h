@@ -810,6 +810,19 @@ private:
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
     float insectDisplayMode_ = 0.0f; // 1=单粒子展示模式(仅炫彩蝶头向上展平居中), 0=正式飞行
 
+    // === #2073/#9361: 鱼群取景与生物网格域 ===
+    // 内置鱼群(type=Snow槽)且发射位置=全图(0)/全屏(5)在场 → 生物网格
+    // x/y域收紧到±RT×0.94(出生/目标/网格同源; z=env深度带), VS相机后移
+    // z上界(1:1平面推至域最近端) → 鱼活动范围投影恒在图片/屏幕内。
+    // 维度xy按域长宽比, z=min(nx,ny), 总格数守恒≤64³(SSBO不扩容);
+    // 维度跳变时清零bio grid(旧owner索引按旧布局编码=错格)。
+    float fishCamBack_ = 0.0f;              // 相机后移量(0=无全图/全屏鱼)
+    float bioDim_[3] = {64.0f, 64.0f, 64.0f};   // 每轴格数(nx,ny,nz)
+    float bioDomMin_[3] = {0.0f, 0.0f, 0.0f};   // 收紧后网格域下界
+    float bioDomMax_[3] = {0.0f, 0.0f, 0.0f};   // 收紧后网格域上界
+    void computeFishDomain();               // 每帧bio上传前计算(GL线程)
+    void clearBioGridLocked();              // bioCells+bioOwnerN整块清零(GL线程)
+
     // 发射器列表
     std::vector<EmitterConfig> emitters_;
     std::vector<int> emitterFreeList_;

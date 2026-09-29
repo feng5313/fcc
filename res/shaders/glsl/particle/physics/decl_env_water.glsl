@@ -47,10 +47,11 @@ uniform vec2  uFishPerspSpan;
 // 依赖的uniform已在上方声明: uWaterMaskActive/uWaterMaskCosSin/uFishMaskRect/uWaterMaskTex)
 #include "glsl/common/water_mask.glsl"
 
-// 生物粒子空间管理系统 — 64³格子×4槽位网格(binding=15, 鱼行为域6专用):
+// 生物粒子空间管理系统 — nx×ny×nz格×4槽位网格(binding=15, 鱼行为域6专用):
 // 满格移动约束 + 槽位增量迁移(claim-then-release) + 邻域行为力数据源(分离/
 // 群游/捕食躲避)。uBioGrid.x=0时全部路径旁路(零回归); 域=env bounds轴向均分。
 uniform vec4 uBioGrid;     // x=enable(1=开) y=predation(1=开) z=悬殊体长倍率(默认2.0) w=eatScale捕食半径系数(默认0.35)
-uniform vec3 uBioGridMin;  // 网格域下界(=uBoundsMin.xyz同源)
-uniform vec3 uBioGridMax;  // 网格域上界(=uBoundsMax.xyz同源)
+uniform vec3 uBioGridMin;  // 网格域下界(鱼域收紧后值, =出生/目标/网格同源)
+uniform vec3 uBioGridMax;  // 网格域上界(鱼域收紧后值)
+uniform vec3 uBioDim;      // 每轴格数(nx,ny,nz) #9361: xy按图/屏长宽比, z=min(x,y)
 #include "glsl/common/bio_grid.glsl"

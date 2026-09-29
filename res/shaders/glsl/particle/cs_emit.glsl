@@ -57,6 +57,7 @@ uniform vec2  uWaterFieldInfo;    // (分辨率, 有水1/无水0)
 uniform vec4 uBioGrid;     // x=enable(1=开) y=predation z=悬殊槽位倍率 w=eatScale
 uniform vec3 uBioGridMin;  // 网格域下界(=cs_physics同源env bounds)
 uniform vec3 uBioGridMax;  // 网格域上界
+uniform vec3 uBioDim;      // 每轴格数(nx,ny,nz) #9361 长宽比维度
 #include "glsl/common/bio_grid.glsl"
 // 出生覆盖格集是否空槽不足(域外=false不限制 — 网格只管域内)。
 // lenB=渲染全长近似(psize×spScale×1.75×pxS, 物理帧按fishBioLenF精确值重算
@@ -110,17 +111,18 @@ bool fishBirthWaterSample(out vec2 xyOut){
     }
     return false;
 }
-// === 鱼出生点=生物网格64×64×64随机格子 ===
+// === 鱼出生点=生物网格随机格子(nx×ny×nz) ===
 // 从网格随机取一格→格内均匀随机点(纯世界系, 与视角参数零相关), 调用方随后
 // 检测水面mask。domLo/domHi=出生域盒: xy=模式水面域(mode0/5=全网格, mode1/2=
-// 发射盒), z=全网格64层(3D分布)。域盒∩网格域空=本试失败。
+// 发射盒), z=全网格nz层(3D分布)。域盒∩网格域空=本试失败。
 bool fishGridSpawn(vec3 domLo, vec3 domHi, out vec3 pOut){
-    vec3 csz4 = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+    vec3 dim4 = bioDim();
+    vec3 csz4 = bioGridStep();
     vec3 lo4 = max(domLo, uBioGridMin);
     vec3 hi4 = min(domHi, uBioGridMax);
     if(any(lessThan(hi4, lo4))) return false;
-    vec3 kLo4 = clamp(floor((lo4 - uBioGridMin) / csz4), vec3(0.0), vec3(63.0));
-    vec3 kHi4 = clamp(floor((hi4 - uBioGridMin) / csz4), vec3(0.0), vec3(63.0));
+    vec3 kLo4 = clamp(floor((lo4 - uBioGridMin) / csz4), vec3(0.0), dim4 - 1.0);
+    vec3 kHi4 = clamp(floor((hi4 - uBioGridMin) / csz4), vec3(0.0), dim4 - 1.0);
     vec3 k4 = floor(kLo4 + vec3(rnd(), rnd(), rnd()) * (kHi4 - kLo4 + 1.0));
     pOut = clamp(uBioGridMin + (k4 + vec3(rnd(), rnd(), rnd())) * csz4, lo4, hi4);
     return true;
@@ -148,7 +150,8 @@ bool fishDiskSpawn4(vec3 cn4, float rx4, float ry4, float viewA4,
     float ceF = cpA - 1.5708;
     float cS = cos(ceF), sS = sin(ceF);
     float rMax4 = max(rx4, ry4);
-    vec3 csz4 = (uBioGridMax - uBioGridMin) / float(BIO_DIM);
+    vec3 dimD4 = bioDim();
+    vec3 csz4 = bioGridStep();
     if(rMax4 < max(csz4.x, csz4.y) * 1.5){
         // 柱坐标精确采样: 盘内(a,b)+视轴d — p=cn+a·ex+b·u+d·v
         // (u=屏幕y世界轴(0,cS,−sS), v=视轴(0,sS,cS)); d范围=轴向穿越网格域
@@ -184,8 +187,8 @@ bool fishDiskSpawn4(vec3 cn4, float rx4, float ry4, float viewA4,
     lo4.z = max(cn4.z - extZ4, uBioGridMin.z);
     hi4.z = min(cn4.z + extZ4, uBioGridMax.z);
     if(any(lessThan(hi4, lo4))) return false;
-    vec3 kLo4 = clamp(floor((lo4 - uBioGridMin) / csz4), vec3(0.0), vec3(63.0));
-    vec3 kHi4 = clamp(floor((hi4 - uBioGridMin) / csz4), vec3(0.0), vec3(63.0));
+    vec3 kLo4 = clamp(floor((lo4 - uBioGridMin) / csz4), vec3(0.0), dimD4 - 1.0);
+    vec3 kHi4 = clamp(floor((hi4 - uBioGridMin) / csz4), vec3(0.0), dimD4 - 1.0);
     vec3 k4 = floor(kLo4 + vec3(rnd(), rnd(), rnd()) * (kHi4 - kLo4 + 1.0));
     vec3 p4 = clamp(uBioGridMin + (k4 + vec3(rnd(), rnd(), rnd())) * csz4, lo4, hi4);
     vec2 d4 = vec2(p4.x - cn4.x,
@@ -198,12 +201,13 @@ bool fishDiskSpawn4(vec3 cn4, float rx4, float ry4, float viewA4,
 // 深度带内随机z格(mode3洄游专用: 物理z钳带±max(|sz.z|,176)内取格, 带边半格
 // 钳回 — 恒向洄游硬钳外出生=瞬跳, 故mode3不走全网格z)
 float fishCellZ(float zC4, float zHalf4){
-    float csz4 = (uBioGridMax.z - uBioGridMin.z) / float(BIO_DIM);
+    float csz4 = bioGridStep().z;
     float lo4 = max(zC4 - zHalf4, uBioGridMin.z);
     float hi4 = min(zC4 + zHalf4, uBioGridMax.z);
     if(hi4 - lo4 <= csz4 * 0.5) return clamp(zC4, lo4, hi4);
-    float kLo4 = clamp(floor((lo4 - uBioGridMin.z) / csz4), 0.0, 63.0);
-    float kHi4 = clamp(floor((hi4 - uBioGridMin.z) / csz4), 0.0, 63.0);
+    float dimZ4 = bioDim().z - 1.0;
+    float kLo4 = clamp(floor((lo4 - uBioGridMin.z) / csz4), 0.0, dimZ4);
+    float kHi4 = clamp(floor((hi4 - uBioGridMin.z) / csz4), 0.0, dimZ4);
     float k4 = floor(kLo4 + rnd() * (kHi4 - kLo4 + 1.0));
     return clamp(uBioGridMin.z + (k4 + rnd()) * csz4, lo4, hi4);
 }

@@ -1199,20 +1199,7 @@ void ParticleSystem::killAllParticles() {
     // 槽位id是粒子idx+1, 槽位复用时idx会被重新分配 → 不清零=幽灵槽位指向
     // 新生粒子(其首帧读到非零owner误认旧槽=错格迁移)。GPU端清零(含
     // bioOwnerN 8段表 40MB@1M池)。
-    if (gpu_->bioGridSSBO) {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bioGridSSBO);
-        const GLsizeiptr bioTotal = 64 * 64 * 64 * 32
-                                  + (GLsizeiptr)maxParticles_ * 4 * 8;
-        if (myClearBufferSubData) {
-            static const uint32_t zeroB = 0;
-            myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, bioTotal,
-                                 GL_RED_INTEGER, GL_UNSIGNED_INT, &zeroB);
-        } else {
-            std::vector<uint8_t> zeroBio((size_t)bioTotal, 0);
-            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroBio.size(), zeroBio.data());
-        }
-    }
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    clearBioGridLocked();
 
     stats_.activeParticles = 0;
     stats_.emitAccumulator = 0;
@@ -1230,6 +1217,78 @@ void ParticleSystem::killAllParticles() {
     lastBbAlive_ = 0;
     lastHailAlive_ = 0;
     lastFishAlive_ = 0;
+}
+
+// === #2073/#9361: 生物网格整块清零(格槽ids+归属表owner) ===
+// killAll(全粒子即灭)与维度跳变(旧owner索引按旧布局编码=错格)共用。
+void ParticleSystem::clearBioGridLocked() {
+    if (!gpu_ || !gpu_->bioGridSSBO) return;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bioGridSSBO);
+    // 格槽段=262144格×32B(格数守恒上限), 归属表段=maxParticles×8槽×4B
+    const GLsizeiptr bioTotal = 64 * 64 * 64 * (GLsizeiptr)32
+                              + (GLsizeiptr)maxParticles_ * 4 * 8;
+    if (myClearBufferSubData) {
+        static const uint32_t zeroB = 0;
+        myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, bioTotal,
+                             GL_RED_INTEGER, GL_UNSIGNED_INT, &zeroB);
+    } else {
+        std::vector<uint8_t> zeroBio((size_t)bioTotal, 0);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroBio.size(), zeroBio.data());
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+// === #2073/#9361: 鱼群取景域+生物网格维度计算(每帧bio上传前, GL线程) ===
+// ①内置鱼群(type=Snow槽)且发射位置=全图(0)/全屏(5)在场 → 网格x/y域收紧
+//   到±RT×0.94(RT=图片/屏幕AABB, 原env±15%margin域会让鱼目标域本身越出
+//   图片); z域保持env深度带。出生钳制(cs_emit)/目标域(f1)/网格划分同源。
+// ②维度xy按域长宽比、z=min(nx,ny)(#9361); 总格数守恒≤64³=262144(SSBO
+//   不扩容): k=cbrt(262144/max(a,1/a)), nx=k·max(a,1), ny=k·max(1/a,1),
+//   取整溢出同缩; k下限24(nAx邻域扫描17格上限/边缘带5格语义安全)。
+// ③维度跳变 → clearBioGridLocked(布局编码变化); 域min/max微变不清零
+//   (布局不变, 下一帧迁移自愈)。鱼出生后emit域钳制即按新域。
+void ParticleSystem::computeFishDomain() {
+    bool fullFish = false;
+    for (const auto& em : emitters_) {
+        if (em.type != (int)ParticleType::Snow) continue;   // 仅内置鱼群槽
+        if (em.emitPositionMode == 0 || em.emitPositionMode == 5) {
+            fullFish = true;
+            break;
+        }
+    }
+    float mn[3] = {env_.boundMinX, env_.boundMinY, env_.boundMinZ};
+    float mx[3] = {env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ};
+    if (fullFish) {
+        const float hx = screenW_ * 0.47f, hy = screenH_ * 0.47f;
+        mn[0] = std::max(mn[0], -hx); mx[0] = std::min(mx[0], hx);
+        mn[1] = std::max(mn[1], -hy); mx[1] = std::min(mx[1], hy);
+    }
+    fishCamBack_ = fullFish ? env_.boundMaxZ : 0.0f;
+    // #9361 维度
+    const float wDom = std::max(mx[0] - mn[0], 1.0f);
+    const float hDom = std::max(mx[1] - mn[1], 1.0f);
+    const float aspect = wDom / hDom;
+    const float amax = std::max(aspect, 1.0f / aspect);
+    float k = std::cbrt(262144.0f / amax);
+    k = std::clamp(k, 24.0f, 64.0f);
+    float nx = std::round(k * std::max(aspect, 1.0f));
+    float ny = std::round(k * std::max(1.0f / aspect, 1.0f));
+    float nz = std::min(nx, ny);
+    double total = (double)nx * (double)ny * (double)nz;   // 取整溢出防御
+    if (total > 262144.0) {
+        const float shrink = (float)(262144.0 / total);
+        const float c3 = std::cbrt(shrink);
+        nx = std::max(std::floor(nx * c3), 24.0f);
+        ny = std::max(std::floor(ny * c3), 24.0f);
+        nz = std::min(nx, ny);
+    }
+    const bool dimChanged = (int)nx != (int)bioDim_[0]
+                         || (int)ny != (int)bioDim_[1]
+                         || (int)nz != (int)bioDim_[2];
+    bioDim_[0] = nx; bioDim_[1] = ny; bioDim_[2] = nz;
+    bioDomMin_[0] = mn[0]; bioDomMin_[1] = mn[1]; bioDomMin_[2] = mn[2];
+    bioDomMax_[0] = mx[0]; bioDomMax_[1] = mx[1]; bioDomMax_[2] = mx[2];
+    if (dimChanged) clearBioGridLocked();
 }
 
 int ParticleSystem::recommendedCapacity() const {
@@ -1820,6 +1879,10 @@ void ParticleSystem::update(float dt) {
 
     ensureUBO();
     uploadEmitterData();
+    // #2073/#9361: 鱼域收紧+网格维度计算(emit/physics上传共用单源;
+    // 维度跳变清零bio grid)。emit可独立于physics dispatch执行,
+    // 必须先于两者计算。
+    computeFishDomain();
 
     // ---- per-variant参数SSBO 懒创建 + 脏标记上传(物理/发射/渲染全消费方前置) ----
     ensureVariantSSBO();
@@ -2145,8 +2208,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // per-emitter 风场 (emitterSSBO binding=3, 与 cs_emit 共用;
         // physics端只读 windEnv 分量, 粒子 extra.y = emitter索引)
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
-        // 生物粒子空间网格 (binding=15): 域=env bounds; 无鱼发射器时
-        // uBioGrid.x=0全路径旁路(零回归)。计数器[83..85]帧首清零供本帧统计。
+        // 生物粒子空间网格 (binding=15): 域=鱼域收紧值(#2073, 全图/全屏
+        // 内置鱼群在场=x/y收紧到RT×0.94); 无鱼发射器时uBioGrid.x=0全路径
+        // 旁路(零回归)。计数器[83..85]帧首清零供本帧统计。
         if (gpu_->bioGridSSBO) {
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15, gpu_->bioGridSSBO);
             bool anyFishBio = false;
@@ -2158,6 +2222,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                     break;
                 }
             }
+            // (#2073/#9361: 域/维度已在update开头computeFishDomain单源计算)
             GLint bgLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGrid");
             if (bgLoc >= 0 && myUniform4fv) {
                 // z=悬殊体长倍率(邻居体长≥2×自身=小鱼逃离/大鱼可捕食
@@ -2169,9 +2234,12 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             GLint bgMinLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGridMin");
             GLint bgMaxLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioGridMax");
             if (bgMinLoc >= 0 && myUniform3f)
-                myUniform3f(bgMinLoc, env_.boundMinX, env_.boundMinY, env_.boundMinZ);
+                myUniform3f(bgMinLoc, bioDomMin_[0], bioDomMin_[1], bioDomMin_[2]);
             if (bgMaxLoc >= 0 && myUniform3f)
-                myUniform3f(bgMaxLoc, env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ);
+                myUniform3f(bgMaxLoc, bioDomMax_[0], bioDomMax_[1], bioDomMax_[2]);
+            GLint bgDimLoc = myGetUniformLocation(gpu_->physicsProgram, "uBioDim");
+            if (bgDimLoc >= 0 && myUniform3f)
+                myUniform3f(bgDimLoc, bioDim_[0], bioDim_[1], bioDim_[2]);
             if (anyFishBio) {
                 uint32_t bioZeros[4] = {0, 0, 0, 0};   // [83-85]计数+[86]slotsPeak
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
@@ -2320,9 +2388,12 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 GLint bgMinE = myGetUniformLocation(gpu_->emitProgram, "uBioGridMin");
                 GLint bgMaxE = myGetUniformLocation(gpu_->emitProgram, "uBioGridMax");
                 if (bgMinE >= 0 && myUniform3f)
-                    myUniform3f(bgMinE, env_.boundMinX, env_.boundMinY, env_.boundMinZ);
+                    myUniform3f(bgMinE, bioDomMin_[0], bioDomMin_[1], bioDomMin_[2]);
                 if (bgMaxE >= 0 && myUniform3f)
-                    myUniform3f(bgMaxE, env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ);
+                    myUniform3f(bgMaxE, bioDomMax_[0], bioDomMax_[1], bioDomMax_[2]);
+                GLint bgDimE = myGetUniformLocation(gpu_->emitProgram, "uBioDim");
+                if (bgDimE >= 0 && myUniform3f)
+                    myUniform3f(bgDimE, bioDim_[0], bioDim_[1], bioDim_[2]);
             }
             // 变体参数(纸片aspect发射) + 变体域动态扩域(注册变体可被随机发射)
             // uTexBase/uBehaviorAlias/uDynTexBase公共上传
@@ -4733,6 +4804,9 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         if (loc >= 0) myUniform2f(loc,
                                   (float)(worldW_ > 0 ? worldW_ : screenW_),
                                   (float)(worldH_ > 0 ? worldH_ : screenH_));
+        // #2073: 鱼域取景相机后移量 — VS鱼群全图/全屏1:1平面推至域z最近端
+        loc = myGetUniformLocation(meshProgram_, "uFishCamBack");
+        if (loc >= 0) myUniform1f(loc, fishCamBack_);
         loc = myGetUniformLocation(meshProgram_, "uTextureAtlas");
         myUniform1i(loc, 0);
         loc = myGetUniformLocation(meshProgram_, "uAtlasCount");
