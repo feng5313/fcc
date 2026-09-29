@@ -65,7 +65,8 @@ enum class ParticleType : uint32_t {
     Paper       = 3,   // 纸片 (翻滚+阻力)
     Spark       = 4,   // 火星 (上升+重力+衰减)
     Bird        = 5,   // 飞鸟 (3D模型+活动翅膀+鸟群编队; 萤火虫并入火星发光模型)
-    Snow        = 6,   // 雪花 (双面 billboard 贴图面片 + 翻滚)
+    Fish        = 6,   // 鱼群 (5单鱼+5鱼群物种; 槽位值6=GPU type编码/存档/
+                        // behavior行为域, 固定不可改)
     Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
     Hail        = 8,   // 冰雹 (快速下落+反弹)
     Lightning   = 9,   // 闪电 (瞬时+闪灭)
@@ -96,7 +97,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Paper:     return "纸片";
         case ParticleType::Spark:     return "火星";
         case ParticleType::Bird:      return "飞鸟";
-        case ParticleType::Snow:      return "鱼群";   // 雪花槽位=鱼群特效
+        case ParticleType::Fish:      return "鱼群";
         case ParticleType::Rain:      return "雨";
         case ParticleType::Hail:      return "雪雹"; // 冰雹槽位=雪雹
         case ParticleType::Lightning: return "闪电";
@@ -115,7 +116,7 @@ inline const char* typeName(ParticleType t) {
 inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
-    case ParticleType::Snow:      a=2.0f;  b=0.60f; c=-0.30f; break; // 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(VS sway消费), c=鼠标吸引(全类别默认-0.3轻排斥, 变体切换/恢复默认按getFishMouseAttract同值; 与昆虫/鸟同源CS力块)
+    case ParticleType::Fish:      a=2.0f;  b=0.60f; c=-0.30f; break; // 鱼群: a=尾摆频率覆盖(Hz), b=尾摆幅度(VS sway消费), c=鼠标吸引(全类别默认-0.3轻排斥, 变体切换/恢复默认按getFishMouseAttract同值; 与昆虫/鸟同源CS力块)
     case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // 雪雹: 晶透/切面/沟壑
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
@@ -137,7 +138,7 @@ inline float getDefaultVfxD(ParticleType t) {
     case ParticleType::Ripple: return 0.60f; // 衰减速度默认0.60
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
-    case ParticleType::Snow:   return 1.00f; // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
+    case ParticleType::Fish:   return 1.00f; // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
     case ParticleType::Hail:   return 0.60f; // 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6默认)
     default:                   return 0.60f;
     }
@@ -151,7 +152,7 @@ inline float getDefaultVfxE(ParticleType t) {
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
     // 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
     // 鱼群水下近大远小/折射透视全部跟随水波emitter的vfxE
-    case ParticleType::Snow:   return 0.0f; // (废弃槽位)
+    case ParticleType::Fish:   return 0.0f; // (废弃槽位)
     case ParticleType::Hail:   return 1.00f; // 雪雹: 坠速倍率(恒1.0)
     case ParticleType::Fire:   return 0.0f; // 喷射方向0~360°(0=上,90=右,顺时针)
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
@@ -166,7 +167,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Ripple: return 0.6f; // 波纹速度默认0.6 (范围0~2)
     case ParticleType::Insect: return 1.0f; // 飞行速度倍率 1=各模型原生速度
     case ParticleType::Bird:   return 1.0f; // 飞行速度倍率 1=各鸟种原生速度
-    case ParticleType::Snow:   return 1.0f; // 鱼群: 游速倍率 1=原生
+    case ParticleType::Fish:   return 1.0f; // 鱼群: 游速倍率 1=原生
     case ParticleType::Hail:   return 1.0f; // 雪雹: 翻滚倍率(恒1.0)
     default:                   return 0.0f;
     }
@@ -182,7 +183,7 @@ inline float getDefaultBreeze(ParticleType t) {
     // 云雾默认不受微风影响
     if (t == ParticleType::Steam) return 0.0f;
     // 鱼群默认不受微风影响 — 水下鱼无风语义
-    if (t == ParticleType::Snow) return 0.0f;
+    if (t == ParticleType::Fish) return 0.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
@@ -197,7 +198,7 @@ inline float getDefaultAirwave(ParticleType t) {
     // 云雾默认不受声浪影响
     if (t == ParticleType::Steam) return 0.0f;
     // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
-    if (t == ParticleType::Snow) return 0.0f;
+    if (t == ParticleType::Fish) return 0.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
@@ -210,7 +211,7 @@ inline float getDefaultAirwave(ParticleType t) {
 /// camPitch≈72°保留近大远小透视层次); 其余类型平视0.5。
 /// 动态类型由调用方先经 ParticleRegistry::behaviorOf 解析行为域再查询。
 inline float getDefaultViewAngle(ParticleType t) {
-    if (t == ParticleType::Snow) return 0.2f; // 鱼/鱼群域默认
+    if (t == ParticleType::Fish) return 0.2f; // 鱼/鱼群域默认
     return 0.5f;
 }
 
@@ -717,11 +718,11 @@ public:
 
     // 诊断(跳变定位用): 回读全部type6鱼原始槽(每粒子32 floats,
     // [0..23]语义+尾部extra2/extra3自定义状态槽) +
-    // uniform快照块 + Snow emitter参数块 — VS鱼尺寸公式全部输入单源快照。
+    // uniform快照块 + Fish emitter参数块 — VS鱼尺寸公式全部输入单源快照。
     // 输出布局: [0]=1(版本) [1]=nFish [2]=env块起始 每鱼32f, 之后
     // env块20f(time,dt,ripplePersp,perturb,rAct,maskActive,cx,cy,dw,dh,
     // cosR,sinR,rtW,rtH,worldW,worldH,uvLocal,imgRect0..3) + [nEm] + 每
-    // Snow emitter 11f(mode,px,py,pz,sx,sy,sz,viewAngle,rate,vfxE,waterFish)
+    // Fish emitter 11f(mode,px,py,pz,sx,sy,sz,viewAngle,rate,vfxE,waterFish)
     int dumpFishDiagnostics(std::vector<float>& out) const;
 
     /// 是否存在会消费外部风(微风/声浪)的活跃发射器 —
@@ -820,7 +821,7 @@ private:
     float insectDisplayMode_ = 0.0f; // 1=单粒子展示模式(仅炫彩蝶头向上展平居中), 0=正式飞行
 
     // === #2073/#9361: 鱼群取景与生物网格域 ===
-    // 内置鱼群(type=Snow槽)且发射位置=全图(0)/全屏(5)在场 → 生物网格
+    // 内置鱼群(type=Fish槽)且发射位置=全图(0)/全屏(5)在场 → 生物网格
     // x/y域收紧到±RT×0.94(出生/目标/网格同源; z=env深度带), VS相机后移
     // z上界(1:1平面推至域最近端) → 鱼活动范围投影恒在图片/屏幕内。
     // 维度xy按域长宽比, z=min(nx,ny), 总格数守恒≤64³(SSBO不扩容);

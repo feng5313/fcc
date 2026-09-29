@@ -1239,7 +1239,7 @@ void ParticleSystem::clearBioGridLocked() {
 }
 
 // === #2073/#9361: 鱼群取景域+生物网格维度计算(每帧bio上传前, GL线程) ===
-// ①内置鱼群(type=Snow槽)且发射位置=全图(0)/全屏(5)在场 → 网格x/y域收紧
+// ①内置鱼群(type=Fish槽)且发射位置=全图(0)/全屏(5)在场 → 网格x/y域收紧
 //   到±RT×0.94、z域收紧到±min(RT_W,RT_H)×0.94(域盒三轴随图片/屏幕比例,
 //   原env±15%margin的x/y域越出图片+固定z域在横向小图时z>x域=旋转视角
 //   纵深主导反转)。出生钳制(cs_emit)/目标域(f1)/网格划分同源。
@@ -1252,7 +1252,7 @@ void ParticleSystem::clearBioGridLocked() {
 void ParticleSystem::computeFishDomain() {
     bool fullFish = false;
     for (const auto& em : emitters_) {
-        if (em.type != (int)ParticleType::Snow) continue;   // 仅内置鱼群槽
+        if (em.type != (int)ParticleType::Fish) continue;   // 仅内置鱼群槽
         if (em.emitPositionMode == 0 || em.emitPositionMode == 5) {
             fullFish = true;
             break;
@@ -1620,7 +1620,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         // 扩展到动态鱼类行为域6(鱼缸) + variantDomainCount>0出生门开
         // 才消费(门未开时cs_emit拒生=burst白吞, 保留pending下帧重试)
         bool fishLikeBurst =
-            em.type == (int)ParticleType::Snow ||
+            em.type == (int)ParticleType::Fish ||
             ((int)em.type >= (int)ParticleType::Count &&
              ParticleRegistry::instance().behaviorOf((int)em.type) == 6);
         // 场景水面mask在路上
@@ -1656,10 +1656,10 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         g.velParams[2] = em.vfxC;
         g.velParams[3] = em.vfxA;
 
-        // 动态鱼类别(行为域6)同Snow转发emitPositionMode(CS出生模式消费)
+        // 动态鱼类别(行为域6)同Fish转发emitPositionMode(CS出生模式消费)
         bool fishLikeEm = (em.type == (int)ParticleType::Bird ||
                            em.type == (int)ParticleType::Insect ||
-                           em.type == (int)ParticleType::Snow ||
+                           em.type == (int)ParticleType::Fish ||
                            ((int)em.type >= (int)ParticleType::Count &&
                             ParticleRegistry::instance().behaviorOf((int)em.type) == 6));
         g.extraParams[0] = fishLikeEm
@@ -1743,7 +1743,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //                CS消费已同步移除编队紧凑度)
         //   雪雹(t8) = vfxF 旋转翻滚倍率(恒1.0标定)
         //   其他类型   = 星尘开关
-        if (em.type == (int)ParticleType::Snow)
+        if (em.type == (int)ParticleType::Fish)
             g.windEnv[3] = 1.0f; // 编队紧凑度已标定恒1.0
         else if (em.type == (int)ParticleType::Hail)
             g.windEnv[3] = 1.0f; // 旋转翻滚已标定恒1.0,
@@ -1789,7 +1789,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         // uBehaviorAlias已重映射域6, 渲染链零改动)。VS渲染透视(fishWaterF单一
         // 门)与本判定同源。
         const bool fishWaterType =
-            (em.type == (int)ParticleType::Snow ||
+            (em.type == (int)ParticleType::Fish ||
              ((int)em.type >= (int)ParticleType::Count &&
               ParticleRegistry::instance().behaviorOf((int)em.type) == 6));
         const float waterFish = (!dead && fishWaterType)
@@ -2079,8 +2079,8 @@ envUBO.frameParams[1] = (float)csRange; // CS只处理[0,csRange)范围的粒子
 envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
             envUBO.typePhysics[i*4+2] = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
             envUBO.typePhysics[i*4+3] = tp.turbulenceFactor;
-// 雪花: bounce槽位空闲 → 写入翻滚vfxC, 供物理CS驱动旋转
-            if (i == (int)ParticleType::Snow && typeVfx_[i][3] >= 0.5f)
+// 鱼: bounce槽位空闲 → 复用透传per-type vfxC(鱼鼠标吸引走per-emitter力块, 此表不消费)
+            if (i == (int)ParticleType::Fish && typeVfx_[i][3] >= 0.5f)
                 envUBO.typePhysics[i*4+1] = typeVfx_[i][2];
             // 鐑熻姳: bounce鈫掓洺灏惧瘑搴? turb 妲解啋鐖嗘槦瀵垮懡绯绘暟(UI銆屽ぇ灏忋€?~3)
             if (i == (int)ParticleType::Firework && typeVfx_[i][3] >= 0.5f) {
@@ -2232,7 +2232,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             auto& regBio = ParticleRegistry::instance();
             for (const auto& em : emitters_) {
                 if (em.type < 0) continue;
-                if (regBio.behaviorOf(em.type) == (int)ParticleType::Snow) {
+                if (regBio.behaviorOf(em.type) == (int)ParticleType::Fish) {
                     anyFishBio = true;
                     break;
                 }
@@ -2389,7 +2389,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 auto& regEm = ParticleRegistry::instance();
                 for (const auto& em : emitters_) {
                     if (em.type < 0) continue;
-                    if (regEm.behaviorOf(em.type) == (int)ParticleType::Snow) {
+                    if (regEm.behaviorOf(em.type) == (int)ParticleType::Fish) {
                         anyFishEm = true;
                         break;
                     }
@@ -5043,7 +5043,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                 if ((mask & (1ull << t)) == 0) continue;
                 int dc = meshCounts_[t];
         if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
-         || t == (int)ParticleType::Snow || t == (int)ParticleType::Hail)
+         || t == (int)ParticleType::Fish || t == (int)ParticleType::Hail)
                     dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t] : meshCounts_[t] / 10; // 非均匀变体draw count=max
                 if (dc > maxDraw) maxDraw = dc;
             }
@@ -5329,7 +5329,7 @@ int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
         if (pf[7] <= 0.0f) continue;                       // velLife.w=死亡
         if (pf[16] < 0.0f || pf[16] >= (float)kMaxParticleTypes) continue;
         int t = (int)pf[16];
-        if (reg.behaviorOf(t) != (int)ParticleType::Snow) continue;   // 行为域6
+        if (reg.behaviorOf(t) != (int)ParticleType::Fish) continue;   // 行为域6
         FishDumpRow r;
         r.x = pf[0]; r.y = pf[1]; r.z = pf[2];
         r.vx = pf[4]; r.vy = pf[5]; r.vz = pf[6];
@@ -5407,14 +5407,14 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     out.push_back(imgRectFbo_[3] > 1.0f ? imgRectFbo_[3] : 0.0f);
     out.push_back(waterSpanTop_);   // env块19..20: 水域v区间
     out.push_back(waterSpanBot_);
-    // Snow emitter块: [nEm] + 每emitter 11f(idx,mode,px,py,pz,sx,sy,sz,view,rate,vfxE,waterFish→12f)
+    // Fish emitter块: [nEm] + 每emitter 11f(idx,mode,px,py,pz,sx,sy,sz,view,rate,vfxE,waterFish→12f)
     // 过滤门与uploadEmitterData waterFish判定同源(behaviorOf==6含动态
     // 鱼类型) — 动态鱼发射器位姿/水面鱼标志可dump验证。
     int nEm = 0;
     std::vector<float> emBlock;
     for (size_t ei = 0; ei < emitters_.size(); ei++) {
         const auto& em = emitters_[ei];
-        if (em.type != (int)ParticleType::Snow &&
+        if (em.type != (int)ParticleType::Fish &&
             !((int)em.type >= (int)ParticleType::Count &&
               ParticleRegistry::instance().behaviorOf((int)em.type) == 6))
             continue;

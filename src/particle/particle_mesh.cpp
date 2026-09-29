@@ -1793,7 +1793,7 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     ParticleMesh volBox = generateVolumeBoxMesh();
     ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6);
-    // Snow(6)→鱼群: 基础mesh=头文件内嵌数据(fish_mesh_data.h,
+    // Fish(6)=鱼群: 基础mesh=头文件内嵌数据(fish_mesh_data.h,
     // 原小鱼群FBX素材转换导出), 10物种=单一mesh chunk + VS per-物种scale表
     // kFishScale(x/y/z)缩放/拉长/加宽/压扁(vs_particle_mesh与fullLenF/rootZTab
     // 严格同源)。variantOffsets={0,total}单变体表 → VS fvidx=0直寻(不再十变体合并)。

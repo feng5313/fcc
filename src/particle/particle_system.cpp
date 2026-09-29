@@ -150,7 +150,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 1.2f;
             p.textureIndex = TEX_FLY_BASE;
             break;
-        case ParticleType::Snow:
+        case ParticleType::Fish:
             // 水下鱼不受面板风, 游动完全由专用游泳块驱动
             // (CS侧type==6u也硬清windFactor双保险)
             p.windFactor = 0.0f;
@@ -168,7 +168,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.speedVariance = 5.0f;
             p.rotationSpeed = 1.0f;
             p.turbulenceFactor = 1.2f;
-            p.textureIndex = TEX_SNOW_BASE;
+            p.textureIndex = TEX_FISH_BASE;
             break;
         case ParticleType::Rain:
             p.windFactor = 0.25f;
@@ -321,7 +321,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Paper:     return 1.6f;   // 同落叶
         case ParticleType::Spark:     return -1.0f;  // 火星默认质量-1 (上升浮力)
         case ParticleType::Bird:      return 0.0f;   // 漂浮飞行 (同昆虫, 重力由飞行物理接管)
-        case ParticleType::Snow:      return 1.0f;
+        case ParticleType::Fish:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;
         case ParticleType::Hail:      return 0.1f;  // 雪花默认质量0.1
                                                     // (极轻随风; 家族默认=首变体flake hv0-3。

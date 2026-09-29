@@ -473,7 +473,7 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     case ParticleType::Paper:     hue=42.f;  sat=0.12f; lit=0.88f; break; // 暖米纸色
     case ParticleType::Spark:     hue=18.f;  sat=0.95f; lit=0.62f; break; // 炽热橙红 (自定义色初值)
     case ParticleType::Bird:      hue=30.f;  sat=0.40f; lit=0.60f; break; // 暖棕羽色 (取色器初值; 随机模型用贴图色)
-    case ParticleType::Snow:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 纯白雪
+    case ParticleType::Fish:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 鱼群: 中性白(鱼皮贴图自带配色)
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
     case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
     case ParticleType::Lightning: hue=45.f;  sat=0.10f; lit=0.98f; break; // 暖白电弧 (非蓝)
@@ -544,7 +544,7 @@ static void initSlotDims() {
     for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {128, 128};
     // 鱼群皮肤: 统一128x128 (与generateFishSkinVariant
     // 内部sz严格一致 — 异步路径memcpy直拷atlas无缩放保护)
-    for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {128, 128};
+    for (int i = 0; i < TEX_FISH_COUNT; i++) s_slotDims[TEX_FISH_BASE + i] = {128, 128};
     // 雨滴: 各只用1个纹理, 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
     // 雪雹: 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
@@ -776,8 +776,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 鱼群皮肤: 10种鱼全程序化生成 ===
     // 5真实物种皮肤 + 5鱼群dup槽(兼容旧存档textureIndex 5-9, cs_emit映射渲染texIdx)
-    if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) {
-        out = ptex::generateFishSkinVariant(slot - TEX_SNOW_BASE, baseSeed);
+    if (slot >= TEX_FISH_BASE && slot < TEX_FISH_BASE + 10) {
+        out = ptex::generateFishSkinVariant(slot - TEX_FISH_BASE, baseSeed);
         return;
     }
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
@@ -1133,8 +1133,8 @@ void ParticleTextureManager::generateAll() {
     // === 飞鸟: 10种翅膀贴图 ===
     for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
-    // === 雪花槽位: 鱼群皮肤, 全程序化生成 ===
-    for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
+    // === 鱼群皮肤槽位: 全程序化生成 ===
+    for(int i=0;i<10;i++) textures[TEX_FISH_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);

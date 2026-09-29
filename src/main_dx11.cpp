@@ -3165,14 +3165,14 @@ int main(int argc, char **argv) {
         }
         // 水面曲线sidecar后可知(早kick时主线程尚未解析)
         if (!wantWaterW && hasWaterSurfaceCurves()) wantWaterW = true;
-        // 鱼群场景判定(Snow槽位=鱼 + 动态鱼类行为域6=鱼缸):
+        // 鱼群场景判定(内置Fish槽 + 动态鱼类行为域6=鱼缸):
         // 决定emit defer+CPU爆发路径; 非鱼场景保持dt=1.0 GPU爆发
         // 发射, 无回归)。鱼缸扩展注册的动态类型(behavior=6)同样启用
         // rippleSimDeferred+gpuBurst(64) — 1秒出鱼的关键路径。
         bool hasFishSlot = false;
         for (const auto& s : list) {
           if (!s.active) continue;
-          if (s.selectedType == (int)particles::ParticleType::Snow ||
+          if (s.selectedType == (int)particles::ParticleType::Fish ||
               (s.selectedType >= (int)particles::ParticleType::Count &&
                particles::ParticleRegistry::instance().behaviorOf(
                    s.selectedType) == 6)) {
@@ -3314,7 +3314,7 @@ int main(int argc, char **argv) {
           if (particles::g_particleSystem && hasFishSlot)
             particles::g_particleSystem->setGpuBurstPending(64, wantWaterW);
           // 鱼缸FS发射器在FS系统(mode=5路由) — burst需双系统同设
-          // (主系统burst条件仍按Snow/行为域6判定, FS系统发射器存在才消费)
+          // (主系统burst条件仍按Fish/行为域6判定, FS系统发射器存在才消费)
           if (particles::g_particleSystemFS && hasFishSlot)
             particles::g_particleSystemFS->setGpuBurstPending(64, wantWaterW);
           double tf0 = platformGetTime();
@@ -6569,21 +6569,21 @@ int main(int argc, char **argv) {
           // 鱼群emitter (UI默认等价: size=10, 尾摆Hz/发射率=物种表, 居中box域)
           auto addFishSchool = [&](int fsv, int count) {
             particles::EmitterConfig ec{};
-            ec.type = (int)particles::ParticleType::Snow;
+            ec.type = (int)particles::ParticleType::Fish;
             ec.shape = particles::EmitterShape::Box;
-            ec.textureIndex = fsv;      // 相对变体索引 (upload加TEX_SNOW基)
+            ec.textureIndex = fsv;      // 相对变体索引 (upload加TEX_FISH基)
             ec.maxParticles = count;
             ec.emitRate = particles::getFishEmitRate(fsv);
             ec.sizeOverride = 10.0f;    // getFishSizeBase统一=10
             ec.speedOverride = -1.0f;
             ec.massOverride = 0.0f;
             float dA, dB, dC;
-            particles::getDefaultVfx(particles::ParticleType::Snow, dA, dB, dC);
+            particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
             ec.vfxA = particles::getFishSwimHz(fsv);   // 尾摆频率(物种表)
             ec.vfxB = dB; ec.vfxC = dC;
-            ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Snow);
-            ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
-            ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
+            ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
+            ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
+            ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
             ec.emitPositionMode = 0;
             ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
             float sw = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
@@ -6595,7 +6595,7 @@ int main(int argc, char **argv) {
           auto addFishAt = [&](int fsv, int count, int mode,
                                float px, float py, float sx, float sy) {
             particles::EmitterConfig ec{};
-            ec.type = (int)particles::ParticleType::Snow;
+            ec.type = (int)particles::ParticleType::Fish;
             ec.shape = particles::EmitterShape::Box;
             ec.textureIndex = fsv;
             ec.maxParticles = count;
@@ -6604,12 +6604,12 @@ int main(int argc, char **argv) {
             ec.speedOverride = -1.0f;
             ec.massOverride = 0.0f;
             float dA, dB, dC;
-            particles::getDefaultVfx(particles::ParticleType::Snow, dA, dB, dC);
+            particles::getDefaultVfx(particles::ParticleType::Fish, dA, dB, dC);
             ec.vfxA = particles::getFishSwimHz(fsv);
             ec.vfxB = dB; ec.vfxC = dC;
-            ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Snow);
-            ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
-            ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Snow);
+            ec.vfxD = particles::getDefaultVfxD(particles::ParticleType::Fish);
+            ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Fish);
+            ec.vfxF = particles::getDefaultVfxF(particles::ParticleType::Fish);
             ec.emitPositionMode = mode;
             ec.posX = px; ec.posY = py; ec.posZ = 0.0f;
             ec.sizeX = sx; ec.sizeY = sy; ec.sizeZ = 40.0f;

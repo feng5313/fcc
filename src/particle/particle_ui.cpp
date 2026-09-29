@@ -304,7 +304,7 @@ fillVariantNames(int typeIdx,
     variantCount = 12;
     break;
   }
-  case ParticleType::Snow: { // 鱼群: 5单鱼+5鱼群 (原雪花槽位, 全程序化)
+  case ParticleType::Fish: { // 鱼群: 5单鱼+5鱼群 (全程序化)
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_fishNames[i].cn);
     variantCount = 10;
@@ -1066,8 +1066,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     case ParticleType::Bird:
       g_particleTextures->ensureSlots(TEX_FLY_BASE, domCnt(typeIdx, TEX_FLY_COUNT));
       break;
-    case ParticleType::Snow:
-      g_particleTextures->ensureSlots(TEX_SNOW_BASE, domCnt(typeIdx, 10));
+    case ParticleType::Fish:
+      g_particleTextures->ensureSlots(TEX_FISH_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Rain:
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
@@ -1170,7 +1170,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   // 面板公共默认值 (恢复默认时也走这条路径; 所有参数最终per-emitter写入)
   // 视角默认单源 — 鱼行为域0.2偏俯视(动态类型经behaviorOf解析, 风主#9371:
   // 扩展鱼恢复默认回0.2而非通用平视0.5), 其余平视0.5; 声明defaults的
-  // view_angle(下方动态分支)与Snow case均不再覆盖此值
+  // view_angle(下方动态分支)与Fish case均不再覆盖此值
   viewAngle_ = getDefaultViewAngle(
       (ParticleType)(typeIdx >= (int)ParticleType::Count &&
                              typeIdx < kMaxParticleTypes
@@ -1256,7 +1256,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
-  case ParticleType::Snow:
+  case ParticleType::Fish:
     // 鱼群默认发射位置=全图 —
     // 出生盒=图片全域(applyEmitterPose case0), 出生后仍由水面mask约束活动域;
     // emitPosX/Y/半径仅在用户切"固定位置"模式时消费(保留原校准默认散布参数);
@@ -1433,14 +1433,14 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     // 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)
     // 鱼行为域(鱼群/鱼缸)aniso强度默认0.5
     // 行为域别名=鱼群的动态注册类型
-    // (behaviorOf==Snow, 如鱼缸)同享鱼鳞aniso默认(不能只认内置Snow)
+    // (behaviorOf==Fish, 如鱼缸)同享鱼鳞aniso默认(不能只认内置Fish)
     bool isAnisoType = (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
     bool isFishBehavior =
-        (fpt == ParticleType::Snow) ||
+        (fpt == ParticleType::Fish) ||
         (typeIdx >= (int)ParticleType::Count &&
          typeIdx < kMaxParticleTypes &&
          ParticleRegistry::instance().behaviorOf(typeIdx) ==
-             (int)ParticleType::Snow);
+             (int)ParticleType::Fish);
     anisoMode_ = (isAnisoType || isFishBehavior) ? 1 : 0;
     if (isFishBehavior) {
       anisoR_ = 0.55f;
@@ -2221,7 +2221,7 @@ void ParticleUI::renderUI() {
       switch ((ParticleType)st) {
       case ParticleType::Leaf: tbl = g_leafNames; cnt = 10; break;
       case ParticleType::Petal: tbl = g_petalNames; cnt = 12; break;
-      case ParticleType::Snow: tbl = g_fishNames; cnt = 10; break; // 雪花槽位=鱼群
+      case ParticleType::Fish: tbl = g_fishNames; cnt = 10; break; // 鱼群
       case ParticleType::Steam: tbl = g_steamNames; cnt = 10; break;
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
       case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // 冰雹槽位=雪雹
@@ -2537,7 +2537,7 @@ void ParticleUI::renderUI() {
       paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
     }
     // 鱼群: 恢复当前变体默认 (大小/个数/尾摆频率/发射率)
-    if ((ParticleType)selectedType_ == ParticleType::Snow && paramTexIdx_ > 0) {
+    if ((ParticleType)selectedType_ == ParticleType::Fish && paramTexIdx_ > 0) {
       int fsvU = paramTexIdx_ - 1;
       paramSize_ = getFishSizeBase(fsvU);
       particleCount_ = getFishParticleCount(fsvU);
@@ -2584,7 +2584,7 @@ void ParticleUI::renderUI() {
       (int)ParticleType::Leaf,  (int)ParticleType::Petal,
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
       (int)ParticleType::Insect, // 与火星交换位置
-      (int)ParticleType::Bird,   (int)ParticleType::Snow,
+      (int)ParticleType::Bird,   (int)ParticleType::Fish,
       (int)ParticleType::Rain,   (int)ParticleType::Hail,
       (int)ParticleType::Lightning, (int)ParticleType::Fire,
       (int)ParticleType::Steam,  (int)ParticleType::Smoke,
@@ -2766,7 +2766,7 @@ void ParticleUI::renderUI() {
           paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
         }
         // 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
-        if ((ParticleType)selectedType_ == ParticleType::Snow && paramTexIdx_ > 0) {
+        if ((ParticleType)selectedType_ == ParticleType::Fish && paramTexIdx_ > 0) {
           int fsvU2 = paramTexIdx_ - 1;
           paramSize_ = getFishSizeBase(fsvU2);
           particleCount_ = getFishParticleCount(fsvU2);
@@ -2885,7 +2885,7 @@ void ParticleUI::renderUI() {
                      spt == ParticleType::Dandelion ||
                      spt == ParticleType::Paper ||
                      spt == ParticleType::Spark ||
-                     spt == ParticleType::Snow ||
+                     spt == ParticleType::Fish ||
                      spt == ParticleType::Hail ||
                      spt == ParticleType::Insect)
             szMax = 30.0f;
@@ -2993,13 +2993,13 @@ void ParticleUI::renderUI() {
               em.sizeX = er;
               em.sizeY = er;
               em.sizeZ = 40.0f;
-            } else if (selectedType_ == (int)ParticleType::Snow ||
+            } else if (selectedType_ == (int)ParticleType::Fish ||
                        (selectedType_ >= (int)ParticleType::Count &&
                         selectedType_ < kMaxParticleTypes &&
                         ParticleRegistry::instance().behaviorOf(selectedType_) ==
-                            (int)ParticleType::Snow)) {
-              // isFish行为域判定(behaviorOf==Snow, 含动态鱼类型) —
-              // 不能只特判内置st==Snow。
+                            (int)ParticleType::Fish)) {
+              // isFish行为域判定(behaviorOf==Fish, 含动态鱼类型) —
+              // 不能只特判内置st==Fish。
               em.shape = EmitterShape::Box;
               em.sizeX = 0.0f;
               em.sizeY = 0.0f;
@@ -3153,7 +3153,7 @@ void ParticleUI::renderUI() {
           ParticleRegistry::instance().panelParamsOf(selectedType_);
       const bool hasCustomPanel = !regPanel.empty();
       bool showVfx =
-          (pt == ParticleType::Rain || pt == ParticleType::Snow ||
+          (pt == ParticleType::Rain || pt == ParticleType::Fish ||
            pt == ParticleType::Hail || pt == ParticleType::Lightning ||
            pt == ParticleType::Fire || pt == ParticleType::Firework ||
            pt == ParticleType::Steam || pt == ParticleType::Smoke ||
@@ -3265,7 +3265,7 @@ void ParticleUI::renderUI() {
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else {
           const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
-          // Snow槽位=鱼群专属 —
+          // Fish槽位=鱼群专属 —
           // 不提供雪语义的"蓬松度/闪光/翻滚"三滑条;
           // 鱼群面板只保留: 尾摆幅度/鼠标吸引 (vfxB/vfxC, 见下方鱼群分支)
           switch (pt) {
@@ -3312,11 +3312,11 @@ void ParticleUI::renderUI() {
           // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
           bool isRipple =
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
-          // 鱼群(Snow槽位)不显示通用vfxA/B/C三滑条 —
+          // 鱼群(Fish槽位)不显示通用vfxA/B/C三滑条 —
           // 鱼群无蓬松度/闪光/翻滚语义(尾摆幅度=vfxB在鱼群分支单独显示)
           // 有面板声明的类别由声明渲染专属滑条(见上方regPanel),
           // 同样跳过通用三滑条
-          bool isFishPanel = (pt == ParticleType::Snow) || hasCustomPanel;
+          bool isFishPanel = (pt == ParticleType::Fish) || hasCustomPanel;
           bool vfxAChanged = false, vfxBChanged = false, vfxCChanged = false;
           if (!isFishPanel) {
             float vfxAMax = isRipple ? 1.0f : 1.5f;
@@ -3400,7 +3400,7 @@ void ParticleUI::renderUI() {
             }
           }
           // 鱼群
-          if (pt == ParticleType::Snow) {
+          if (pt == ParticleType::Fish) {
             // 鱼群无独立"水波透视"滑条 —
             // 必须复用水波(Ripple)的透视参数: 水下近大远小/折射透视全部由
             // 水波特效的「透视效果」滑条驱动, 鱼群不再有独立透视参数
@@ -4641,14 +4641,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // (与火/蒸汽/烟雾同策略), 否则流星在图外烧尽=完全不显示
   const bool meteorInside =
       (t == (int)ParticleType::Spark && s.paramTexIdx == 9);
-  // Snow槽位=鱼群专属 —
+  // Fish槽位=鱼群专属 —
   // 顶部/底部发射域与飞鸟同款(图内上/下1/3; 图外出生+游动域=图外=鱼不显示)
-  // isFish判定通用化到鱼行为域 — behaviorOf(t)==Snow
+  // isFish判定通用化到鱼行为域 — behaviorOf(t)==Fish
   // 覆盖所有注册为behavior=6的动态类型(禁特化具体类型id); 面板非全屏发射器
   // 位姿(顶/底1/3带/逆风侧/固定位置半径/风向dirCone)与内置鱼群同款。
-  const bool isFish = (t == (int)ParticleType::Snow) ||
+  const bool isFish = (t == (int)ParticleType::Fish) ||
       (t >= (int)ParticleType::Count && t < kMaxParticleTypes &&
-       ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Snow);
+       ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Fish);
   e.emitPositionMode = s.emitPositionMode;
   // viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(否则RPC emitters.update
   // 的视角写入会被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
@@ -4851,7 +4851,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       // 鱼固定位置半径0 → 出生点=(x,y)单点 + 活动范围
       // 全图。size哨兵0: cs_emit圆盘公式退化单点; cs_physics域钳
       // (max(esz)>0.5门控)不覆盖bounds=全局域, 圆形钳r>0.5不生效=全图。
-      // isFish行为域判定(含动态鱼类型, behaviorOf==Snow, 不能只特判st==Snow)。
+      // isFish行为域判定(含动态鱼类型, behaviorOf==Fish, 不能只特判st==Fish)。
       e.shape = EmitterShape::Box;
       e.sizeX = 0.0f;
       e.sizeY = 0.0f;
@@ -5002,11 +5002,11 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
             : (g_viewer.screenH > 0 ? (float)g_viewer.screenH : (float)screenH_);
   const float k = fsWorldK_; // 显示→RT比例 (renderFsToPixels每帧刷新)
   const int t = s.selectedType;
-  // isFish行为域判定(behaviorOf==Snow)通用化 —
+  // isFish行为域判定(behaviorOf==Fish)通用化 —
   // 动态鱼类型全屏slot同享dirCone风向洄游语义。
-  const bool isFish = (t == (int)ParticleType::Snow) ||
+  const bool isFish = (t == (int)ParticleType::Fish) ||
       (t >= (int)ParticleType::Count && t < kMaxParticleTypes &&
-       ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Snow);
+       ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Fish);
   e.emitPositionMode = s.emitPositionMode; // =5
   // viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
   // per-emitter 面板风(与applyEmitterPose同款); 风力=加速度×k同域
@@ -5118,8 +5118,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Bird:
       g_particleTextures->ensureSlots(TEX_FLY_BASE, TEX_FLY_COUNT);
       break;
-    case ParticleType::Snow:
-      g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
+    case ParticleType::Fish:
+      g_particleTextures->ensureSlots(TEX_FISH_BASE, 10);
       break;
     case ParticleType::Rain:
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);

@@ -39,9 +39,9 @@ static constexpr int TEX_SPARK_BASE  = 42;
 // 0雀 1燕 2鹰 3雁 4鹤 5鸽群 6雀群 7雁群 8海鸥 9火烈鸟
 static constexpr int TEX_FLY_BASE    = 52;
 static constexpr int TEX_FLY_COUNT   = 10;
-// 雪花变体 (62-71): 真实4 + 卡通3 + 玄幻3
-static constexpr int TEX_SNOW_BASE   = 62;
-static constexpr int TEX_SNOW_COUNT  = 10;
+// 鱼群皮肤变体 (62-71): 5真实物种皮肤 + 5鱼群dup槽(generateFishSkinVariant)
+static constexpr int TEX_FISH_BASE   = 62;
+static constexpr int TEX_FISH_COUNT  = 10;
 // 雨滴变体 (72-81): 10种
 static constexpr int TEX_RAIN_BASE   = 72;
 // 冰雹变体 (82-91): 10种
@@ -113,7 +113,7 @@ static inline int variantAtlasSlot(int base, int variant) {
 struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
-extern const VariantName g_fishNames[10];  // 鱼群变体名(雪花槽位)
+extern const VariantName g_fishNames[10];  // 鱼群变体名
 extern const VariantName g_steamNames[10];
 extern const VariantName g_smokeNames[10];
 extern const VariantName g_hailNames[10];
