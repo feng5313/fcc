@@ -147,14 +147,16 @@ void setSbDiv(int div) {
 
 // ── 幂等应用档位 ────────────────────────────────────────────────────────
 // force=true: 直接设置目标档(固定档位切换用); false: 常规升降档
+// 阴影开关状态(s_shadowOff)唯一同步点: 自动tick升降档/固定档位切换/
+// 启动档位应用全部经由本函数 → 档位与阴影状态永不脱节。
+bool s_shadowOff = false;
 void applyLevelEx(int lv, double now, bool force) {
     lv = std::clamp(lv, 0, kMaxLevel);
+    // 阴影: L1 off, L0 on — 置于早退前, 幂等调用也重同步状态
+    s_shadowOff = (lv >= 1);
     if (lv == s_level) return;
     int prev = s_level;
     s_level = lv;
-
-    // 阴影: L1 off, L0 on
-    bool wantShadowOff = lv >= 1;
 
     // 粒子: L2-4
     int pl = 0;
@@ -186,7 +188,7 @@ void applyLevelEx(int lv, double now, bool force) {
 
     dbgPrint("[自适应画质] %s L%d→L%d (阴影=%s 粒子=%d/4 水波cap=%d 布料div=%d 柔体div=%d) @%.1fs\n",
              lv > prev ? "降级" : "恢复", prev, lv,
-             wantShadowOff ? "off" : "on", pl, rc,
+             s_shadowOff ? "off" : "on", pl, rc,
              g_config.sbClothMeshDivisions, g_config.sbMeshDivisions,
              now);
 }
@@ -241,7 +243,7 @@ void applyModeProfile() {
 // ============================================================================
 // 公开接口
 // ============================================================================
-static bool s_shadowOff = false;
+// (s_shadowOff 声明已上移至匿名namespace applyLevelEx 之前 — 档位唯一同步点)
 
 void init(double targetFps, bool stressTest) {
     s_stress = stressTest;
@@ -381,7 +383,6 @@ void tick(double /*frameSec*/, double curTime) {
                 s_lastDegradeT = curTime;
                 if (s_level > 0) {
                     applyLevel(s_level - 1, curTime);
-                    s_shadowOff = (s_level >= 1);
                 }
                 return;
             }
@@ -393,7 +394,6 @@ void tick(double /*frameSec*/, double curTime) {
         s_lastRecoverT = curTime - 4.0;
         s_emaAtLastDegrade = s_emaFrameMs;
         applyLevel(s_level + 1, curTime);
-        s_shadowOff = (s_level >= 1);
     } else if ((!s_stress || !stressPhase1) && fastEnough && s_level > 0 &&
                (curTime - s_lastRecoverT) > 8.0 &&
                (curTime - s_lastDegradeT) > 4.0) {
@@ -406,7 +406,6 @@ void tick(double /*frameSec*/, double curTime) {
             dbgPrint("[自适应画质] EMA=%.2fms 显著改善, 解除降级熔断\n", s_emaFrameMs);
         }
         applyLevel(s_level - 1, curTime);
-        s_shadowOff = (s_level >= 1);
     } else if (s_degradeFuse && tooSlow) {
         // 熔断期间帧时长再次显著恶化(如新图物理重建/粒子启动) → 解除熔断允许再降
         if (s_emaFrameMs > s_targetFrameMs * 1.5) {
