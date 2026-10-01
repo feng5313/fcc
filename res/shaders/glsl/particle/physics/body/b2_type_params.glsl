@@ -228,6 +228,14 @@
     if(type!=7u && type!=8u && type!=9u)
         turbFactor *= (0.6 + seedC * 0.8);
 
+    // ===== Lua 注入钩子 — 静态mesh域(behavior=17)物理扩展入口 =====
+    // 本体只放标记行: shader.set_inject("cs_mesh_physics", code) 注册的
+    // GLSL(Lua运行时提交)整行替换此标记 → 重编译 → CS每帧GPU执行。
+    // 作用域可见: type(重映射后, 17=mesh域)/gravity/windFactor/turbFactor/
+    // baseMass/drag/vel/pos/p(粒子struct)/life/initLife/size/dt —
+    // 修改后由b3/b4消费(重力/风/阻力/速度直改)。钉住粒子不经b2(注入不生效)。
+    // @LUA_INJECT:cs_mesh_physics
+
     float speed=length(vel);
     vec3 velDir=speed>0.01?vel/speed:vec3(0,-1,0);
 

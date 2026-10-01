@@ -303,6 +303,18 @@ nlohmann::json buildHelpJson() {
                      "mesh_release", "model_to_particle"}));
     dom("media", "媒体播放/立体声/VR投影(#1863)",
         {"status", "set_stereo", "set_vr_view", "set_fov", "set_out_proj"});
+    dom("xgl",
+        "Lua自注册渲染/计算管线(vs+fs→render末实例化绘制, cs→"
+        "update末dispatch, buffers≤4→SSBO binding20..23; 自动uniform: "
+        "uTime/uScreenSize/uInstanceCount/uBufferCount; GL操作owner线程)",
+        json::array({"pipeline_register", "buffer_upload", "buffer_count",
+                     "uniforms", "pipeline_remove", "pipelines"}));
+    dom("audio",
+        "通用文件音频播放(WAV直解析/OGG异步解码→XAudio2; play路径"
+        "相对exe目录; play={path,volume,loop}→id, stop/stop_all/volume/"
+        "master/status)",
+        json::array({"play", "stop", "stop_all", "volume", "master",
+                     "status"}));
     dom("shader",
         "GLSL运行时注入+热重载(args={hook, code}, code空=清除; 源标记行"
         "替换, ≤500ms经热重载组重建生效)",

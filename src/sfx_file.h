@@ -1,0 +1,42 @@
+#pragma once
+// ============================================================================
+// sfx_file.h — 通用文件音频播放 (audio域: WAV/OGG → XAudio2)
+//
+// 用途: Lua扩展与debug-server共用的音频播放API。
+//   - WAV: RIFF PCM16 直接内存解析(快, play内联完成)
+//   - OGG: stb_vorbis worker线程异步解码(慢, 完成后自动开播; 同path缓存)
+//   - 通道模型: 每次play=一个通道(id>0), stop/音量按id; 循环通道不自动回收
+// 线程安全: 全部接口任意线程调用(内部互斥)。
+// 路径解析: 相对路径基于exe目录(扩展资产与exe同布局, 不受cwd影响)。
+// ============================================================================
+#include <string>
+#include <vector>
+
+namespace fccaudio {
+
+struct ChannelInfo {
+    int id = 0;
+    std::string path;
+    float volume = 1.0f;
+    bool loop = false;
+    bool playing = false;   // false=解码中或已被stop
+};
+
+// XAudio2懒初始化(首次play自动调; 显式调可预热)
+bool ensure();
+
+// 播放: 返回通道id>0; OGG未解码时占位返回, 解码完成自动开播; 0=失败
+int play(const char* path, float volume = 1.0f, bool loop = false);
+
+void stop(int id);          // id<=0 = 全部
+void stopAll();
+bool setVolume(int id, float volume);   // id<=0 = 所有通道
+void setMasterVolume(float v);          // 总音量 0~1
+float masterVolume();
+
+std::vector<ChannelInfo> channels();    // 含自动回收已结束的非循环通道
+bool ready();
+
+void shutdown();
+
+} // namespace fccaudio

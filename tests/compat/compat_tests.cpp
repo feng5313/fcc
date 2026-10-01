@@ -499,7 +499,7 @@ static void testLuaApiDecl() {
     }
     // T28: 常量契约（与 docs/lua-api.md 同步维护）
     {
-        CHECK_EQ_I(compat::kLuaApiVersion, 1);
+        CHECK_EQ_I(compat::kLuaApiVersion, 2);   // v2 #2077: events/扩展RPC/--run/xgl/audio
         CHECK_EQ_I(compat::kConfigVersion, 1);
         CHECK_EQ_I(compat::kImageMetaVersion, 1);
         CHECK_EQ_I(compat::kFcpFormatVersion, 1);

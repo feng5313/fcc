@@ -26,6 +26,25 @@
             life = 0.0;
         }
     }
+    // Lua标签击杀批量 — 非钉住粒子统一消费(钉住粒子在b1p自查);
+    // 按**原始typeColor.x**匹配(与uKillType同理, 动态类型不被alias重映射干扰);
+    // tag=extra3.x(cs_lua_spawn写入), 位掩码命中即灭(8条, 首个w<=0.5即止)
+    // w编码=1+排除代/256: 排除代∈[0,15]时命中块gen位等于排除代则跳过
+    for(int kt = 0; kt < 8; kt++){
+        if(uLuaKillTag[kt].w <= 0.5) break;
+        if(int(p.typeColor.x) == int(uLuaKillTag[kt].x)){
+            uint tagFullC2 = uint(max(p.extra3.x, 0.0));
+            uint tagC2 = tagFullC2 & uint(uLuaKillTag[kt].z);
+            if(tagC2 == (uint(uLuaKillTag[kt].y) & uint(uLuaKillTag[kt].z))){
+                float exGC2 = floor((uLuaKillTag[kt].w - 1.0) * 256.0 + 0.5);
+                if(exGC2 < -0.5 || exGC2 > 15.5
+                   || ((tagFullC2 & 0xF00000u)
+                       != uint(exGC2) * 1048576u)){
+                    life = 0.0;
+                }
+            }
+        }
+    }
     // 烟花撕裂杂交体处决 — 96B撕裂写在killAll后全零背景上的残留
     // "活life×initLife=0×phase<0.5"(trail的posSize/velLife/
     // typeColor落地+rot/angVel/extra保持零)。initLife<1e-4使其进不了下方烟花块

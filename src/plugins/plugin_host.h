@@ -223,7 +223,11 @@ public:
     const char* pythonEval(const char* expr);
 
     // ---- Input event broadcast to plugins ----
-    void broadcastInputEvent(int eventType, int key, int x, int y, int modifiers);
+    // 返回true=有插件消费该事件(键盘捕获/滚轮拦截; 调用方可跳过默认处理)
+    bool broadcastInputEvent(int eventType, int key, int x, int y, int modifiers);
+    // 捕获状态查询(eventType=100, 无副作用不分发): keybind长按repeat
+    // 循环判定捕获键(消费宿主输入)
+    bool queryInputCaptured(int key);
 
     // ---- UI draw callback broadcast ----
     void broadcastUIDraw();
@@ -376,6 +380,14 @@ public:
     // luaPoll pops one completed result (non-blocking), returns task_id or 0.
     int64_t luaExec(const char* code);
     int64_t luaPoll(char* buf, int bufSize);
+
+    // ---- v34: 扩展自注册RPC域桥 ----
+    // Lua插件注册桥函数; fccRpcDispatch未知域时调用(结果为JSON字符串或
+    // nullptr=未注册)。静态原子指针(插件加载线程写一次, RPC线程读)。
+    using ExtRpcBridgeFn = const char* (*)(const char*, const char*, const char*);
+    static void setExtRpcBridge(ExtRpcBridgeFn fn);
+    static ExtRpcBridgeFn extRpcBridge();
+
 private:
     PluginHost();
     ~PluginHost();

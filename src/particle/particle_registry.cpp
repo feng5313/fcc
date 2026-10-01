@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 #include <algorithm>  // set_mouse_debug clamp/max
+#include <array>    // rpcXgl: SSBO描述
 #include <atomic>    // 变体补复活去抖原子标志
 #include <chrono>    // 去抖时间戳
 #include <cstring>
@@ -35,6 +36,7 @@
 #include "../curve.h"            // register_type按名复活 — 全局
                                  // g_overlay/g_imgPartMtx限定名引用(按名槽位id
                                  // 校正+当前媒体restoreFromPersisted重建发射器)
+#include "../viewer.h"           // g_viewer.requestParticleInit — 纯RPC场景kick
 
 namespace particles {
 
@@ -166,8 +168,12 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
                                    int variants, int defaultsFrom,
                                    std::string& err) {
     if (name.empty()) { err = "name empty"; return -1; }
-    if (behavior < -1 || behavior >= (int)ParticleType::Count) {
-        err = "behavior must be builtin type id [0," + std::to_string((int)ParticleType::Count) + ")";
+    // behavior=Count=静态mesh域: 通用mesh管线渲染, 无内置家族
+    // 形变/无视角旋转(pos锚定屏幕), 自注册3D模型用。
+    if (behavior < -1 || behavior > (int)ParticleType::Count) {
+        err = "behavior must be builtin type id [0," +
+              std::to_string((int)ParticleType::Count) + "] (" +
+              std::to_string((int)ParticleType::Count) + "=static mesh)";
         return -1;
     }
     if (variants < 1 || variants > kMaxVariantsPerType) {
@@ -206,6 +212,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
     m.behavior = (behavior < 0) ? type : behavior;
     m.defaultsFrom = defaultsFrom;
     m.defaults = def;
+    version_.fetch_add(1, std::memory_order_relaxed);   // uniform缓存失效
     // 贴图基址指向自己的槽段(克隆源的base是内置槽, 直接沿用会采错贴图)
     m.defaults.params.textureIndex = base;
     variants_[type].assign(variants, VariantMeta{});
@@ -223,9 +230,10 @@ bool ParticleRegistry::unregisterType(int type) {
     auto it = types_.find(type);
     if (it == types_.end()) return false;
     releaseSlotSegment(it->second.texBase, it->second.varCapacity);
-    types_.erase(it);
+    types_.erase(type);
     variants_.erase(type);
     params_.erase(type);
+    version_.fetch_add(1, std::memory_order_relaxed);   // uniform缓存失效
     return true;
 }
 
@@ -282,6 +290,7 @@ int ParticleRegistry::defineVariant(
     list[vIdx].id = id;
     list[vIdx].cn = cn;
     list[vIdx].en = en.empty() ? cn : en;
+    version_.fetch_add(1, std::memory_order_relaxed);   // uniform缓存失效
     // i18n 注册: key=cn(中文即缺省), en_US→en, 其余语言来自 translations
     try {
         auto& i18n = I18n::instance();
@@ -923,6 +932,13 @@ static const fbx::FbxTexture* resolveSceneTexture(
 
 bool rpcParticle(const char* op, const json& args, json& out) {
     using namespace particles;
+    // 纯RPC/扩展场景(裸图无粒子配置+面板未开)粒子系统未初始化 —
+    // 自动kick异步初始化(主循环下一帧消费requestParticleInit;
+    // worker模式数秒就绪)。各op按原逻辑报"not ready", 调用方
+    // (lua扩展/HTTP客户端)按错误稍后重试, 就绪后成功 — 与面板
+    // 打开才初始化的懒加载语义兼容, RPC路径自愈。
+    if (!g_particleSystem)
+        g_viewer.requestParticleInit = true;
     auto& reg = ParticleRegistry::instance();
     // === #1873R3: 动态类型注册(数据驱动 — 风主#8699/#8700) ===
     // register_type { name, behavior=-1, variants=N, defaultsFrom=-1,
@@ -1590,6 +1606,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         bool ok = g_particleTextures->setSlotPixelsAsync(slot, px.data(), w, h);
         out["ok"] = ok;
+        // 槽位真值回传: variantAtlasSlot(base,variant)=渲染寻址(uTexBase系)
+        // 与register_variant返回值可能错位, 调用方以此校准注入区间
+        out["slot"] = slot;
+        out["base"] = base;
         if (!ok) out["error"] = "set_pixels: setSlotPixelsAsync failed";
         // set_pixels可能首登记槽rect(动态槽/新槽) — 推送atlasUVs到
         // 主+FS系统。旧态: atlasUVs_仅在init时setAtlasUVs一次快照, 后续
@@ -1859,7 +1879,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         // 写库 + 路由owner线程全量重传(mesh库与GL均owner管理)
         rpcOnOwnerAsync([type, parsed = std::move(parsed)] {
-            ParticleMesh* dst = g_particleMeshes->mutableMesh(type);
+            // 动态注册类型可超出内置mesh容量 → 扩容
+            ParticleMesh* dst = g_particleMeshes->ensureMesh(type);
             if (!dst) {   // 静默失败=悬案 — 明确落日志
                 dbgPrint("[pmesh] set_mesh type=%d FAIL: type out of mesh capacity\n",
                          type);
@@ -2468,6 +2489,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             ps->getWorldScreenSize(ww, wh);
             j["rtW"] = rw; j["rtH"] = rh;
             j["worldW"] = ww; j["worldH"] = wh;
+            // 渲染size基准(vs_particle_mesh: screenScale=RT_H/1080)
+            j["sizeBase"] = 1080;
             return j;
         };
         out["ok"] = true;
@@ -2532,6 +2555,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["main"] = dumpSys(g_particleSystem);
         out["fs"] = dumpSys(g_particleSystemFS);
+        // GPU回读诊断: 本type首顶点2×vec4(全零=SSBO越界/上传失败;
+        // owner线程GL上下文内执行)
+        if (g_particleSystem) {
+            int vo[18]; float s8[8];
+            bool got = rpcOnOwnerSync<bool>([&]() -> bool {
+                g_particleSystem->debugMeshReadback(type, vo, s8);
+                return true;
+            }, false);
+            if (got) {
+                out["gpu_varoff0"] = vo[0];
+                nlohmann::json sa = nlohmann::json::array();
+                for (int i = 0; i < 8; i++) sa.push_back(s8[i]);
+                out["gpu_sample8"] = sa;
+            }
+        }
         return true;
     }
     // === #1873: mesh库变体顶点流导出(离线核验几何/归一化/部件摆位) ===
@@ -2605,16 +2643,22 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     //   + env/uniform块 + 雪emitter块。b64返回(main+FS两系统), 离线分析
     //   朝向/速度/尺寸/贴图槽链路。只读诊断。
     if (!strcmp(op, "dump_particles")) {
-        auto dumpSys = [](ParticleSystem* ps, nlohmann::json& j) -> bool {
+        // args: {type?=过滤类型(-1=全部), max?=返回上限(1..20000, 缺省600)}
+        // → b64槽位流(每粒子32f) + nfish(返回数) + nTotal(过滤后活粒子总数,
+        // 不受max截断 — 大池测量无假象)
+        int dType = args.value("type", -1);
+        int dMax = args.value("max", 600);
+        auto dumpSys = [&](ParticleSystem* ps, nlohmann::json& j) -> bool {
             if (!ps) { j = nullptr; return false; }
             std::vector<float> ds;
-            int nCap = 0;
+            int nCap = 0, nAll = 0;
             bool ok = rpcOnOwnerSync<bool>([&]() -> bool {
-                nCap = ps->dumpFishDiagnostics(ds);
+                nCap = ps->dumpFishDiagnostics(ds, dType, dMax, &nAll);
                 return true;
             }, false);
             if (!ok) { j = nullptr; return false; }
             j["nfish"] = nCap;
+            j["nTotal"] = nAll;
             j["stride"] = kParticleSlotFloats;   // #1940: 24→32 (每粒子float数, 与GPU槽布局同步)
             j["b64"] = b64Encode((const uint8_t*)ds.data(),
                                  ds.size() * sizeof(float));
@@ -2802,6 +2846,206 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (g_particleSystemFS) g_particleSystemFS->killTypeParticles(type);
         });
         out["ok"] = true;
+        return true;
+    }
+    // === Lua精确批出生 — staging→cs_lua_spawn(owner update消费) ===
+    // items=扁平float数组, 每项20f: {x,y,z,size, vx,vy,vz,life,
+    //   type,variant,emitter,tag, pin,hue,light,0, fx1,fx2,fx3,fx4}
+    // type需已register_type(shader端uTypeVariantCount门控拒生);
+    // system: "main"缺省 / "fs"。返回queued(负数=溢出丢弃数)。
+    if (!strcmp(op, "spawn_batch")) {
+        ParticleSystem* ps = g_particleSystem;
+        if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
+        if (!ps) { out["error"] = "spawn_batch: system not ready"; return true; }
+        if (!args.contains("items") || !args["items"].is_array()) {
+            out["error"] = "spawn_batch: items array required";
+            return true;
+        }
+        const auto& items = args["items"];
+        std::vector<float> flat;
+        flat.reserve(items.size());
+        for (const auto& v : items) {
+            if (v.is_number())
+                flat.push_back((float)v.get<double>());
+        }
+        if (flat.empty() || flat.size() % 20 != 0) {
+            out["error"] = "spawn_batch: items must be flat array of 20f/item";
+            return true;
+        }
+        // 前置校验: 条目type须已注册(variantDomainCount>0) — 否则shader端
+        // uTypeVariantCount门控会静默拒生(条目已消费=调用方数据不可重发感知)
+        {
+            std::set<int> badTypes;
+            for (size_t i = 0; i + 19 < flat.size(); i += 20) {
+                int ty = (int)flat[i + 8];
+                if (ty < 0 || ty >= kMaxParticleTypes
+                    || reg.variantDomainCount(ty) <= 0)
+                    badTypes.insert(ty);
+            }
+            if (!badTypes.empty()) {
+                std::string lst;
+                for (int t : badTypes)
+                    lst += (lst.empty() ? "" : ",") + std::to_string(t);
+                out["error"] = "spawn_batch: type not registered [" + lst
+                               + "] (register_type first)";
+                return true;
+            }
+        }
+        int queued = ps->setLuaSpawnBatch(flat);
+        out["ok"] = true;
+        out["queued"] = queued;
+        return true;
+    }
+    // === Lua快照批 — 渲染层数据纯函数化(3D层=board数组直接驱动) ===
+    // {items(≤2048项×20f同spawn_batch), clear_types:[int...], system}
+    // 语义: clear_types的staging旧项/kill队列旧项剔除+kill重发取消,
+    // 批前插staging(优先消费); Pass0b消费时先cs_lua_clear逐type清场
+    // (死态+orphan→同帧physics统一回收)再出生 = 同帧原子"清+写"。
+    // 渲染层每tick提交整板快照, 零影子状态零残留零闪烁。
+    if (!strcmp(op, "snapshot_batch")) {
+        ParticleSystem* ps = g_particleSystem;
+        if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
+        if (!ps) { out["error"] = "snapshot_batch: system not ready"; return true; }
+        if (!args.contains("items") || !args["items"].is_array()) {
+            out["error"] = "snapshot_batch: items array required";
+            return true;
+        }
+        const auto& items = args["items"];
+        std::vector<float> flat;
+        flat.reserve(items.size());
+        for (const auto& v : items) {
+            if (v.is_number())
+                flat.push_back((float)v.get<double>());
+        }
+        if (flat.empty() || flat.size() % 20 != 0) {
+            out["error"] = "snapshot_batch: items must be flat array of 20f/item";
+            return true;
+        }
+        std::vector<int> clearTypes;
+        if (args.contains("clear_types") && args["clear_types"].is_array()) {
+            for (const auto& v : args["clear_types"]) {
+                if (v.is_number()) {
+                    int ty = v.get<int>();
+                    if (ty >= 0 && ty < kMaxParticleTypes)
+                        clearTypes.push_back(ty);
+                }
+            }
+        }
+        if (clearTypes.empty()) {
+            out["error"] = "snapshot_batch: clear_types required";
+            return true;
+        }
+        int queued = ps->snapshotBatch(flat, clearTypes);
+        out["ok"] = queued > 0;
+        out["queued"] = queued;
+        return true;
+    }
+    // === 标签击杀 — uLuaKillTag脉冲(type匹配+tag位掩码) ===
+    // {type, tag, mask(缺省0xFFFFFFFF), exclude_gen(缺省-1=无),
+    //  spawn_seq(出生批水位, 缺省0), system} — 钉住(b1p)/普通(c2)双路径;
+    // 每帧最多消费8条+重发; queued=排队条数(0=队列满丢弃, 调用方感知)。
+    // exclude_gen∈[0,15]: 命中块tag的gen位==该代则跳过 — 换血杀旧代
+    // 不误杀紧随出生的新代(kill重发帧同理)。
+    // spawn_seq>已消费出生批数时引擎暂缓消费(新块先出生1帧, kill下帧
+    // 杀旧=新旧同帧重叠, 消除换血空窗闪烁; 0=无依赖)。
+    if (!strcmp(op, "kill_tagged")) {
+        ParticleSystem* ps = g_particleSystem;
+        if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
+        if (!ps) { out["error"] = "kill_tagged: system not ready"; return true; }
+        int type = args.value("type", -1);
+        if (type < 0 || type >= kMaxParticleTypes) {
+            out["error"] = "kill_tagged: invalid type";
+            return true;
+        }
+        uint32_t tag = (uint32_t)args.value<uint64_t>("tag", 0u);
+        uint32_t mask = (uint32_t)args.value<uint64_t>("mask", 0xFFFFFFFFull);
+        int exGen = args.value("exclude_gen", -1);
+        float spawnSeq = args.value("spawn_seq", 0.0f);
+        int queued = ps->killTagged(type, tag, mask, exGen, spawnSeq);
+        out["ok"] = queued > 0;
+        out["queued"] = queued;
+        return true;
+    }
+    // === 标签批量变换 — uLuaMove脉冲(命中同kill_tagged) ===
+    // {type, tag, mask(缺省0xFFFFFFFF), dx, dy, scale(缺省1),
+    //  px, py(缩放pivot, 缺省0), size_scale(缺省1),
+    //  spawn_seq(出生批水位, 缺省0), system}
+    // 应用: pos.xy=pivot+(pos.xy-pivot)*scale+delta; size*=sizeScale。
+    // spawn_seq>已消费出生批数时引擎暂缓消费(封死move先于出生竞态)。
+    if (!strcmp(op, "move_tagged")) {
+        ParticleSystem* ps = g_particleSystem;
+        if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
+        if (!ps) { out["error"] = "move_tagged: system not ready"; return true; }
+        int type = args.value("type", -1);
+        if (type < 0 || type >= kMaxParticleTypes) {
+            out["error"] = "move_tagged: invalid type";
+            return true;
+        }
+        uint32_t tag = (uint32_t)args.value<uint64_t>("tag", 0u);
+        uint32_t mask = (uint32_t)args.value<uint64_t>("mask", 0xFFFFFFFFull);
+        float dx = args.value("dx", 0.0f);
+        float dy = args.value("dy", 0.0f);
+        float scale = args.value("scale", 1.0f);
+        float px = args.value("px", 0.0f);
+        float py = args.value("py", 0.0f);
+        float sizeScale = args.value("size_scale", 1.0f);
+        float spawnSeq = args.value("spawn_seq", 0.0f);
+        int queued = ps->moveTagged(type, tag, mask, dx, dy, scale,
+                                    px, py, sizeScale, spawnSeq);
+        out["ok"] = queued > 0;
+        out["queued"] = queued;
+        return true;
+    }
+    // === 活粒子属性批更新 — set_state(长寿粒子零respawn数据驱动重绘) ===
+    // {items: [type,tag,0,0,variant,hue,light,pin,alpha,0,0,0]×N (12f/条,
+    //  N≤2048), system} 条目=match vec4+attrs vec4+attrs2 vec4;
+    // 命中=(typeColor.x==type && uint(extra3.x)==tag) → 原地窄写;
+    // variant/hue/light/pin/alpha各字段-1=不改; pin: 0非钉/1,2钉住(10,11)/
+    // 3休眠(12); alpha写extra.x=渲染vColor.a。每帧消费一批; 队列上限16批
+    // (溢出整批丢弃, 返回queued=0感知)。
+    if (!strcmp(op, "set_state")) {
+        ParticleSystem* ps = g_particleSystem;
+        if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
+        if (!ps) { out["error"] = "set_state: system not ready"; return true; }
+        if (!args.contains("items") || !args["items"].is_array()) {
+            out["error"] = "set_state: items array required";
+            return true;
+        }
+        std::vector<float> flat;
+        flat.reserve(args["items"].size());
+        for (const auto& v : args["items"]) {
+            if (v.is_number()) flat.push_back((float)v.get<double>());
+        }
+        if (flat.empty() || flat.size() % 12 != 0) {
+            out["error"] = "set_state: items must be flat array of 12f/item";
+            return true;
+        }
+        int queued = ps->setStateBatch(flat);
+        out["ok"] = queued > 0;
+        out["queued"] = queued;
+        return true;
+    }
+    // === 生物网格信息 — Lua空间映射数据源(鱼群生物网格尺寸/格距) ===
+    // owner同步读(emiters_非线程安全); main+fs双系统一并返回
+    if (!strcmp(op, "bio_grid_info")) {
+        auto dumpBio = [](ParticleSystem* ps) -> nlohmann::json {
+            nlohmann::json j;
+            if (!ps) { j = nullptr; return j; }
+            return rpcOnOwnerSync<nlohmann::json>([ps] {
+                ParticleSystem::BioGridInfo b = ps->getBioGridInfo();
+                nlohmann::json r;
+                r["enabled"] = b.enabled;
+                r["dim"] = {b.dim[0], b.dim[1], b.dim[2]};
+                r["min"] = {b.min[0], b.min[1], b.min[2]};
+                r["max"] = {b.max[0], b.max[1], b.max[2]};
+                r["cell"] = {b.cell[0], b.cell[1], b.cell[2]};
+                r["cellDiag"] = b.cellDiag;
+                return r;
+            }, nlohmann::json());
+        };
+        out["ok"] = true;
+        out["main"] = dumpBio(g_particleSystem);
+        out["fs"] = dumpBio(g_particleSystemFS);
         return true;
     }
     if (!strcmp(op, "kill_all")) {
@@ -3102,6 +3346,192 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
     out["error"] = std::string("particle: unknown op '") + op + "'";
+    return true;
+}
+
+// ============================================================================
+// rpc 域: xgl — Lua自注册渲染/计算管线 (particles::LuaPipelineSet)
+//   pipeline_register {name, vs, fs?, cs?, buffers=[{itemSize,capacity}≤4]}
+//     vs+fs→render末实例化绘制; cs→update末dispatch; buffers→SSBO binding20..23
+//   buffer_upload {name, idx, data=[floats] | data_b64=base64(float32 LE)}
+//     异步队列(同name+idx覆盖合并, owner帧首消费) — 逐帧上传不阻塞调用方
+//   uniforms {name, kv={key: float | [f,f,f,f]}}  — owner路由(热数据)
+//   pipeline_remove {name} / pipelines(诊断: 名单+条目数+最近上传错误)
+// GL编译/SSBO/uniform全部owner线程(rpcOnOwnerSync); 挂接主粒子系统。
+// ============================================================================
+bool rpcXgl(const char* op, const json& args, json& out) {
+    using particles::g_particleSystem;
+    using particles::ParticleSystem;
+    if (!strcmp(op, "pipeline_register")) {
+        if (!g_particleSystem) {
+            out["error"] = "xgl: particle system not ready";
+            return true;
+        }
+        std::string name = args.value("name", "");
+        if (name.empty()) {
+            out["error"] = "pipeline_register: name required";
+            return true;
+        }
+        std::string vs = args.value("vs", "");
+        std::string fs = args.value("fs", "");
+        std::string cs = args.value("cs", "");
+        std::vector<std::array<int, 2>> bufs;
+        if (args.contains("buffers")) {
+            const auto& bs = args["buffers"];
+            if (!bs.is_array()) {
+                out["error"] = "pipeline_register: buffers must be array";
+                return true;
+            }
+            for (const auto& b : bs) {
+                if (b.is_array() && b.size() == 2 && b[0].is_number() &&
+                    b[1].is_number()) {
+                    bufs.push_back({b[0].get<int>(), b[1].get<int>()});
+                } else if (b.is_object()) {
+                    bufs.push_back({b.value("itemSize", 0),
+                                    b.value("capacity", 0)});
+                } else {
+                    out["error"] = "pipeline_register: buffer item must be "
+                                   "[itemSize,capacity] or {itemSize,capacity}";
+                    return true;
+                }
+            }
+        }
+        ParticleSystem* ps = g_particleSystem;
+        // 网格模式: vertex_count>0 → SSBO[1]=顶点缓冲(网格实例化渲染)
+        int meshVerts = args.value("vertex_count", 0);
+        std::string err = rpcOnOwnerSync<std::string>(
+            [ps, name, vs, fs, cs, bufs, meshVerts]() -> std::string {
+                std::string e;
+                ps->luaPipelines().registerPipeline(name, vs, fs, cs, bufs, e,
+                                                    meshVerts);
+                return e;
+            }, std::string("owner not pumping (timeout/fast-fail), retry"));
+        if (!err.empty()) { out["error"] = err; return true; }
+        out["ok"] = true;
+        out["name"] = name;
+        return true;
+    }
+    if (!strcmp(op, "buffer_upload")) {
+        if (!g_particleSystem) {
+            out["error"] = "xgl: particle system not ready";
+            return true;
+        }
+        std::string name = args.value("name", "");
+        int idx = args.value("idx", 0);
+        std::vector<float> data;
+        if (args.contains("data_b64") && args["data_b64"].is_string()) {
+            // base64(float32小端流) — 大批量实例数据快速路径
+            std::vector<uint8_t> raw;
+            if (!b64Decode(args["data_b64"].get<std::string>(), raw) ||
+                raw.size() % 4 != 0) {
+                out["error"] = "buffer_upload: bad data_b64";
+                return true;
+            }
+            data.resize(raw.size() / 4);
+            memcpy(data.data(), raw.data(), raw.size());
+        } else if (args.contains("data") && args["data"].is_array()) {
+            const auto& a = args["data"];
+            data.reserve(a.size());
+            for (const auto& v : a)
+                if (v.is_number()) data.push_back((float)v.get<double>());
+        } else {
+            out["error"] = "buffer_upload: data array or data_b64 required";
+            return true;
+        }
+        // 异步队列: 覆盖合并+owner帧首消费(不阻塞, 逐帧安全)
+        bool queued = g_particleSystem->luaPipelines().queueUpload(
+            name, idx, std::move(data));
+        out["ok"] = queued;
+        if (!queued) out["error"] = "buffer_upload: queue full, dropped";
+        return true;
+    }
+    if (!strcmp(op, "buffer_count")) {
+        // CS产出型管线条目数声明(无CPU上传路径时count唯一来源);
+        // 同名重注册替换后count清零, 亦需重新声明
+        if (!g_particleSystem) {
+            out["error"] = "xgl: particle system not ready";
+            return true;
+        }
+        std::string name = args.value("name", "");
+        int idx = args.value("idx", 0);
+        int n = args.value("count", -1);
+        if (n < 0) { out["error"] = "buffer_count: count required"; return true; }
+        ParticleSystem* ps = g_particleSystem;
+        rpcOnOwnerAsync([ps, name, idx, n] {
+            ps->luaPipelines().setBufferCount(name, idx, n);
+        });
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "uniforms")) {
+        if (!g_particleSystem) {
+            out["error"] = "xgl: particle system not ready";
+            return true;
+        }
+        std::string name = args.value("name", "");
+        if (!args.contains("kv") || !args["kv"].is_object()) {
+            out["error"] = "uniforms: kv object required";
+            return true;
+        }
+        std::map<std::string, std::array<float, 4>> kv;
+        std::map<std::string, int> isVec;
+        for (auto it = args["kv"].begin(); it != args["kv"].end(); ++it) {
+            const auto& v = it.value();
+            if (v.is_array()) {
+                std::array<float, 4> a4 = {0, 0, 0, 0};
+                for (size_t k = 0; k < v.size() && k < 4; k++)
+                    if (v[k].is_number()) a4[k] = (float)v[k].get<double>();
+                kv[it.key()] = a4;
+                isVec[it.key()] = 1;
+            } else if (v.is_number()) {
+                kv[it.key()] = {(float)v.get<double>(), 0, 0, 0};
+                isVec[it.key()] = 0;
+            }
+        }
+        if (kv.empty()) { out["error"] = "uniforms: no numeric entries"; return true; }
+        ParticleSystem* ps = g_particleSystem;
+        // owner路由: uVal/uIsVec被渲染线程读取, 严禁跨线程直写
+        rpcOnOwnerAsync([ps, name, kv, isVec] {
+            std::string e;
+            ps->luaPipelines().setUniforms(name, kv, isVec, e);
+        });
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "pipeline_remove")) {
+        if (!g_particleSystem) {
+            out["error"] = "xgl: particle system not ready";
+            return true;
+        }
+        std::string name = args.value("name", "");
+        ParticleSystem* ps = g_particleSystem;
+        bool ok = rpcOnOwnerSync<bool>(
+            [ps, name] { return ps->luaPipelines().removePipeline(name); },
+            false);
+        out["ok"] = ok;
+        if (!ok) out["error"] = "pipeline_remove: not found: " + name;
+        return true;
+    }
+    if (!strcmp(op, "pipelines")) {
+        if (!g_particleSystem) {
+            out["error"] = "xgl: particle system not ready";
+            return true;
+        }
+        ParticleSystem* ps = g_particleSystem;
+        json list = rpcOnOwnerSync<json>([ps]() -> json {
+            json arr = json::array();
+            for (const auto& n : ps->luaPipelines().names()) arr.push_back(n);
+            return arr;
+        }, json());
+        out["ok"] = true;
+        out["pipelines"] = list;
+        out["last_upload_error"] = ps->luaPipelines().lastUploadError();
+        // GPU时钟(uTime域) — Lua侧tick时钟(steady_clock纪元)与本域不同源,
+        // 经此值一次性校准δ后实例t0换算到uTime域
+        out["gpu_time"] = ps->luaPipelines().lastGpuTime();
+        return true;
+    }
+    out["error"] = std::string("xgl: unknown op '") + op + "'";
     return true;
 }
 

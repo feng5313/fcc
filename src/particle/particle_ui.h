@@ -444,6 +444,11 @@ public:
   // === 全屏粒子(发射位置=5)专用通道 ===
   // 是否存在全屏slot的emitter (owner线程写/任意线程读, 标量宽松一致)
   bool hasFsEmitters() const;
+  // 主系统是否有需整帧的发射器 — RPC/扩展直加路径(lua emitters.add/
+  // spawn_batch配套emitter, 不经面板slot组管理)与面板slot组两种来源。
+  // 与hasFsEmitters对称: 否则RPC发射器存在但update/render门控恒关
+  // =粒子死区(update不跑→bio网格域不更新+鱼不出生)。
+  bool hasMainEmitters() const;
   // 全屏系统整帧: 独立全屏RT(静态FBO+D24)+FS物理+渲染+回读。GL owner线程
   // 调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(R3=窗口1:1)。
   // 返回是否有emitter渲染 (像素写入pixelBuffer, 预乘RGBA(GL混合GL_ONE/
@@ -732,6 +737,7 @@ private:
   // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
   float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
   float lastImgScale_ = 1.0f;
+  float lastImgScaleY_ = 1.0f;   // RT高跟踪(RT宽高独立量化跳变)
   bool haveLastImgWorld_ = false;
   // 折射: 当前已上传到 GL 的图片源 (切图时重传)
   std::string sceneImageSource_;

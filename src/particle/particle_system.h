@@ -24,6 +24,8 @@
 #include <vector>
 #include <atomic>
 
+#include "lua_pipeline.h"   // Lua自注册渲染/计算管线(xgl域)
+
 namespace particles {
 
 struct ParticleMesh; // 前向声明
@@ -206,6 +208,12 @@ inline float getDefaultAirwave(ParticleType t) {
     return 15000.0f; // 其余粒子统一: 受声浪影响
 }
 
+/// 静态mesh行为域 — register_type behavior=ParticleType::Count 时启用:
+/// 通用mesh管线渲染(vs_particle_mesh), 无内置类型形变/无家族A视角旋转
+/// (pos锚定屏幕平面恒平视), 自注册3D模型用。
+/// cs_compact归mesh pass; VS/FS按行为域查表后不命中任何内置分支=通用路径。
+constexpr int kBehaviorStaticMesh = (int)ParticleType::Count;
+
 /// 视角默认值 (0=俯视 … 0.5=平视 … 1=仰视) — 面板初值/恢复默认/rpcMakeEmitter
 /// 三源单源。鱼行为域0.2偏俯视(风主#9367/#9371: 偏俯视带纵深展示,
 /// camPitch≈72°保留近大远小透视层次); 其余类型平视0.5。
@@ -387,6 +395,8 @@ struct Environment {
     float viewDeltaX = 0.0f;
     float viewDeltaY = 0.0f;
     float viewScale = 1.0f;   // 本帧图片缩放比 (1=无缩放)
+    float viewScaleY = 1.0f;  // RT高比例(独立于宽; RT宽高量化异步跳变时
+                               // y须按高比跟随, 否则pin粒子纵向累计漂移)
     float viewPivotX = 0.0f;  // 缩放枢轴=旧图片中心 (粒子世界)
     float viewPivotY = 0.0f;
 
@@ -461,6 +471,11 @@ public:
             if (em.type >= 0 && em.type < kMaxParticleTypes && em.emitRate > 0.0f)
                 return true;
         return false;
+    }
+    // 存量活粒子或Lua出生类型在场: spawn_batch出生的类型无发射器,
+    // 渲染门控若只认emitter会整体跳过pass="粒子在而不显示"
+    bool hasRenderableParticles() const {
+        return stats_.activeParticles > 0 || luaSpawnTypeMask_ != 0;
     }
     // 保存/恢复全部发射器 (用于 renderSingleParticleToPixels 内部状态隔离)
     std::vector<EmitterConfig> getEmitters() const { return emitters_; }
@@ -557,6 +572,64 @@ public:
     // 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
     // 水波(t15)/雨(t7)无持久粒子状态, 调用无效果
     void killTypeParticles(int typeIdx);
+    // === Lua精确出生/标签击杀/生物网格信息 ===
+    // 批量精确出生(任意线程): items每项20f=(x,y,z,size, vx,vy,vz,life,
+    // type,variant,emitter,tag, pin,hue,light,备用0, fx1,fx2,fx3,fx4);
+    // type需已register_type(uTypeVariantCount门控); staging后owner线程
+    // update在physics前dispatch cs_lua_spawn; 单批≤2048, 多批自动拆分排队。
+    // 返回排阂数(超容丢弃计负)。
+    int setLuaSpawnBatch(const std::vector<float>& items);
+    // Lua快照批(渲染层数据纯函数化): clearTypes的staging旧项剔除+
+    // kill队列同type项剔除+kill重发取消(防重发杀新块), 批前插staging
+    // (优先消费); Pass0b消费时先cs_lua_clear逐type清场(死态+orphan→
+    // 同帧physics统一回收)再cs_lua_spawn写批 = 同帧原子"清+写"。
+    // 返回排阂数。
+    int snapshotBatch(const std::vector<float>& items,
+                      const std::vector<int>& clearTypes);
+    // spawn_batch出生类型渲染掩码: typeMask按emitters构建,
+    // 无emitter类型须由此并入(否则渲染pass跳过); killAll/killType清位
+    uint64_t luaSpawnTypeMask_ = 0;
+    // 标签击杀(下一帧physics uLuaKillTag脉冲): 命中=(type匹配 &&
+    // (粒子extra3.x & mask) == (tag & mask)) — b1p钉住/c2普通双路径消费;
+    // 每帧最多消费kLuaTagBatch条+空闲重发, 队列上限64。
+    // 返回排队条数(0=队列满被丢弃, 调用方可感知降级)。
+    static constexpr int kLuaKillBatch = 8;    // 每帧消费kill脉冲上限
+    // exGen: 排除代(0..15, 255=无) — 命中块gen位==exGen跳过
+    // spawnSeq: 出生批水位(0=无依赖) — 关联出生批消费后才生效
+    int killTagged(int type, uint32_t tag, uint32_t mask,
+                   int exGen = 255, float spawnSeq = 0.0f);
+    // 标签批量变换: 命中同kill —
+    // pos.xy = pivot + (pos.xy - pivot)*scale + delta; size *= sizeScale。
+    // b1p钉住粒子在physics CS消费(uLuaMove), bio网格下帧自动重占格。
+    // spawnSeq=出生批水位(引擎消费move前须已消费≥此序出生批, 0=无依赖)。
+    // 返回排队条数(0=队列满被丢弃)。
+    int moveTagged(int type, uint32_t tag, uint32_t mask,
+                   float dx, float dy, float scale,
+                   float px, float py, float sizeScale,
+                   float spawnSeq = 0.0f);
+    // Lua活粒子属性批更新(set_state RPC): items每条12f =
+    // match vec4(type, tag, 0, 0) + attrs vec4(variant, hueEnc, light, pin)
+    // + attrs2 vec4(alpha, 0, 0, 0); 命中=(typeColor.x==type &&
+    // uint(extra3.x)==tag) → 原地窄写variant(own-domain texIdx)/hue/
+    // light/pin(0非钉/1,2钉住编码10,11/3休眠12)/alpha(extra.x=渲染
+    // vColor.a); 各字段-1=不改。长寿粒子数据驱动重绘(零kill零respawn);
+    // 单批≤2048条, 每帧消费一批, 队列上限16批(溢出整批丢弃返回0)。
+    int setStateBatch(const std::vector<float>& items);
+    // 生物网格信息(bio_grid_info RPC): 主/FS系统同源; enabled=任一emitter
+    // behaviorOf==6(与uBioGrid.x同判据, owner线程读emitters_)
+    struct BioGridInfo {
+        bool enabled = false;
+        float dim[3] = {0, 0, 0};        // nx,ny,nz
+        float min[3] = {0, 0, 0};        // 域下界
+        float max[3] = {0, 0, 0};        // 域上界
+        float cell[3] = {0, 0, 0};       // 格步长
+        float cellDiag = 0.0f;           // 格对角线长
+    };
+    BioGridInfo getBioGridInfo() const;
+    // === Lua自注册渲染/计算管线(xgl域) — owner线程GL操作,
+    // update末CS dispatch/render末实例化绘制(lua_pipeline.h) ===
+    LuaPipelineSet& luaPipelines() { return luaPipelines_; }
+    const LuaPipelineSet& luaPipelines() const { return luaPipelines_; }
     // 清除指定发射器的所有存量粒子 (下一帧物理CS置life=0) —
     // 面板删除slot时立刻清除该slot已发射的粒子 (发射器移除只停发射不清存量);
     // addEmitter复用发射器ID时自动撤销对应待清除项, 防误杀新发射器粒子
@@ -724,7 +797,10 @@ public:
     // env块20f(time,dt,ripplePersp,perturb,rAct,maskActive,cx,cy,dw,dh,
     // cosR,sinR,rtW,rtH,worldW,worldH,uvLocal,imgRect0..3) + [nEm] + 每
     // Fish emitter 11f(mode,px,py,pz,sx,sy,sz,viewAngle,rate,vfxE,waterFish)
-    int dumpFishDiagnostics(std::vector<float>& out) const;
+    // 全池扫描诊断dump: typeFilter>=0只留该type, maxFish=返回上限,
+    // nTotal(可选)=过滤后活粒子总数(不受maxFish截断, 测量无假象)
+    int dumpFishDiagnostics(std::vector<float>& out, int typeFilter = -1,
+                            int maxFish = 600, int* nTotal = nullptr) const;
 
     /// 是否存在会消费外部风(微风/声浪)的活跃发射器 —
     /// 任何类型只要微风/声浪系数>0即算消费 (雨/火焰等系数为0时自然不算)。
@@ -755,6 +831,9 @@ public:
     struct ReloadProgs {
         unsigned int physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0,
                      bbSort = 0, render = 0;
+        unsigned int luaSpawn = 0;   // Lua精确出生CS
+        unsigned int luaClear = 0;   // Lua快照清场CS
+        unsigned int luaSetState = 0; // Lua活粒子属性批更新CS
         unsigned int mesh = 0, rain = 0;
         unsigned int fillSentinel = 0;
         unsigned int rippleDrop = 0, rippleUpdate = 0, rippleRender = 0;
@@ -881,6 +960,9 @@ private:
     // 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
     // killTypeParticles泛化: 参数调节即时反映 — 清除旧参数粒子, 由发射器按新参数重发
     int pendingKillType_ = -1;
+    // kill_type脉冲重发剩余帧数(spawn出生粒子可能落在高位槽, 窗口扩展后
+    // 兜杀; 0=单帧)
+    int pendingKillRepeat_ = 0;
     // 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
@@ -888,6 +970,41 @@ private:
     // kill脉冲会被丢弃=残留永生粒子满屏; 64=emitterAlive槽位上界, 恒不溢出
     static constexpr int kMaxKillEmitters = 64;
     int pendingKillEmitters_[kMaxKillEmitters] = {};
+    // === Lua精确出生staging + 标签击杀/变换队列 ===
+    // staging: 待消费批(每批≤2048项×20f), mutex保护(任意线程生产/owner消费)
+    // 快照批(clearTypes非空): 消费时先cs_lua_clear逐type清场再出生=
+    // 同帧原子"清+写"(渲染层数据纯函数化, 零残留零闪烁)。
+    std::mutex luaSpawnMtx_;
+    struct LuaSpawnEntry {
+        std::vector<float> items;
+        std::vector<int> clearTypes;   // 空=普通批; 非空=快照批(先清后写)
+    };
+    std::vector<LuaSpawnEntry> luaSpawnPending_;
+    // kill_tagged脉冲队列(每帧最多消费kLuaKillBatch条; 溢出丢弃由返回值感知)
+    // exGen=排除代(0..15): 命中块tag的gen位==exGen则跳过 — 换血杀旧代
+    // 不误杀紧随出生的新代(重发帧同理); 255=无排除。
+    // spawnSeq=出生批水位: 引擎消费该kill前须已消费≥此序出生批 —
+    // "新块先出生1帧, kill下帧杀旧"=新旧同帧重叠, 消除换血1帧空窗闪烁。
+    std::mutex luaKillMtx_;
+    struct LuaKillTag { float type, tag, mask, enable; int repeat = 3;
+                        int exGen = 255; float spawnSeq = 0.0f; };
+    std::vector<LuaKillTag> luaKillPending_;
+    // move_tagged脉冲队列(每帧消费4条=240/s)
+    std::mutex luaMoveMtx_;
+    struct LuaMoveTag {
+        float type, tag, mask, enable;
+        float dx, dy, scale, px, py, sizeScale;
+        // 出生批水位: 发出时lua侧已发出的spawn批序; 引擎消费该move前
+        // 必须已消费≥此序的出生批(封死move先于关联出生消费的跨线程
+        // 入队窗口→no-op→出生落在旧位=错位)。0=无依赖恒可消费。
+        float spawnSeq = 0.0f;
+    };
+    std::vector<LuaMoveTag> luaMovePending_;
+    // set_state批队列(每帧消费一批; staging SSBO binding=18)
+    std::mutex luaSetStateMtx_;
+    std::vector<std::vector<float>> luaSetStatePending_;
+    int luaSpawnConsumed_ = 0;   // 已消费lua出生批计数(与lua侧flushSeq对齐)
+    LuaPipelineSet luaPipelines_;   // xgl域: Lua自注册管线(纯GL态)
     // GPU发射器数组稳定槽位映射 — uploadEmitterData对死槽
     // (type<0)上传"冻结占位记录"(emitParams.x=0), GPU index恒==CPU数组下标。
     // 粒子extra.y出生槽位终身有效(参数/配额计数emitterAlive/kill脉冲全键稳定),

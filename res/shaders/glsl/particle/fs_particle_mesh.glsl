@@ -1691,6 +1691,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(vType==6u){
         birthFade = 1.0;
     }
+    // 无限寿命粒子(life不衰减→ratio恒1→birthFade恒0): 豁免淡入
+    if(vInitLife >= 1e6){
+        birthFade = 1.0;
+    }
     float endFade = birthFade * deathFade * vNearFade;
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见

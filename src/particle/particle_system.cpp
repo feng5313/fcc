@@ -5,6 +5,7 @@
 #include "particle_textures.h"
 #include "particle_registry.h"   // 动态类型默认参数(registry快照)
 #include "firework_sfx.h"
+#include "../sfx_file.h"         // audio域播放器(随粒子系统生命周期收尾)
 #include <algorithm>
 
 namespace particles {
@@ -43,6 +44,7 @@ bool initParticleSystemFS() {
 
 void shutdownParticleSystem() {
     shutdownFireworkSfx();
+    fccaudio::shutdown();   // audio域(XAudio2/解码worker收尾)
     if (g_particleSystem) {
         g_particleSystem->shutdown();
         delete g_particleSystem;

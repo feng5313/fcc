@@ -31,6 +31,8 @@
 #include "../thumb_gen_cli.h"  // recordPathIndexUtf8 路径索引
 #include "../cache_paths.h"    // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../fpk.h"
+#include "../input_events.h"   // cb_input_inject_key: glfw→vk反查+事件注入
+#include "../main_dispatch.h"  // cb_input_inject_*: 主线程路由
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -457,13 +459,45 @@ static void cb_ui_draw_set_active(bool active) {
     PluginHost::instance().setDrawActive(active);
 }
 
+// v34: 扩展RPC域桥 — 插件注册; fccRpcDispatch未知域消费
+static std::atomic<PluginHost::ExtRpcBridgeFn> s_extRpcBridge{nullptr};
+void PluginHost::setExtRpcBridge(ExtRpcBridgeFn fn) {
+    s_extRpcBridge.store(fn, std::memory_order_release);
+}
+PluginHost::ExtRpcBridgeFn PluginHost::extRpcBridge() {
+    return s_extRpcBridge.load(std::memory_order_acquire);
+}
+static void cb_rpc_register_ext_bridge(PluginHost::ExtRpcBridgeFn bridge) {
+    PluginHost::setExtRpcBridge(bridge);
+}
+
 // Input hooks
 static void cb_input_register(bool(*callback)(int,int,int,int,int,void*), void* userdata) {
     PluginHost::instance().registerInput(callback, userdata);
 }
-static void cb_input_inject_key(int key, bool down) {}
-static void cb_input_inject_mouse(int x, int y, int button, bool down) {}
-static void cb_input_inject_wheel(int delta) {}
+// 程序化输入注入(调试/自动化通道) — 走主线程事件状态机
+// (input_events 静态数组仅主线程安全); 与真实输入同链路:
+// key → inputOnKeyMessage → processKeyboard边缘 → keybind/插件广播
+static void cb_input_inject_key(int glfwKey, bool down) {
+    fcc::mainThreadPost([glfwKey, down] {
+        int vk = inputGlfwToVk(glfwKey);
+        if (vk > 0) inputOnKeyMessage(vk, down, false);
+    });
+}
+static void cb_input_inject_mouse(int x, int y, int button, bool down) {
+    fcc::mainThreadPost([x, y, button, down] {
+        PluginHost::instance().broadcastInputEvent(down ? 3 : 4, button,
+                                                   x, y, 0);
+    });
+}
+static void cb_input_inject_wheel(int delta) {
+    fcc::mainThreadPost([delta] {
+        POINT p;
+        GetCursorPos(&p);
+        PluginHost::instance().broadcastInputEvent(5, delta,
+                                                   (int)p.x, (int)p.y, 0);
+    });
+}
 
 // Logging
 static void cb_log(const char* fmt, ...) {
@@ -532,12 +566,17 @@ static ImGuiWindowFlags decodeWinFlags(int flags) {
 static bool cb_ui_begin(const char* title, float x, float y, float w, float h, int flags) {
     // flags: 1=NoResize, 2=NoCollapse, 4=NoMove, 8=AlwaysAutoResize, 16=NoScrollbar
     //        32=不设置位置(让ImGui完全自管理)
+    //        64=每帧强制pos+size(ImGuiCond_Always, 锚定窗口用 —
+    //           Cond_Appearing只对新建窗口生效, 已存在窗口位置记忆优先)
     PluginHost::instance().notifyUIDrawActivity();   // v33: 有真实窗口绘制=活跃
     bool noSetPos = (flags & 32) != 0;
+    bool alwaysAnchor = (flags & 64) != 0;
     if (!noSetPos && x >= 0 && y >= 0)
-        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Appearing);
+        ImGui::SetNextWindowPos(ImVec2(x, y),
+            alwaysAnchor ? ImGuiCond_Always : ImGuiCond_Appearing);
     if (w > 0 && h > 0) {
-        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(w, h),
+            alwaysAnchor ? ImGuiCond_Always : ImGuiCond_Appearing);
         // Remove the size constraint that was clamping to 4096 max —
         // fullscreen windows need actual screen dimensions.
         ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), ImVec2(16384, 16384));
@@ -2928,6 +2967,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_show_toast = cb_ui_show_toast;
     m_hostApi->ui_register_draw = cb_ui_register_draw;
     m_hostApi->ui_draw_set_active = cb_ui_draw_set_active;
+    // v34: 扩展RPC域桥注册器(lua插件自注册RPC域)
+    m_hostApi->rpc_register_ext_bridge = cb_rpc_register_ext_bridge;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;
@@ -3602,12 +3643,24 @@ void PluginHost::update(double curTime) {
     }
 }
 
-void PluginHost::broadcastInputEvent(int eventType, int key, int x, int y, int modifiers) {
+// 返回true=有插件消费该事件(调用方可跳过默认处理)
+bool PluginHost::broadcastInputEvent(int eventType, int key, int x, int y, int modifiers) {
     for (auto& cb : m_inputCallbacks) {
         if (cb.callback(eventType, key, x, y, modifiers, cb.userdata)) {
-            break;  // Plugin consumed the event
+            return true;  // Plugin consumed the event
         }
     }
+    return false;
+}
+
+// 事件类型100=捕获查询: 插件只读返回该键捕获位, 不入队不分发
+bool PluginHost::queryInputCaptured(int key) {
+    for (auto& cb : m_inputCallbacks) {
+        if (cb.callback(100, key, 0, 0, 0, cb.userdata)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void PluginHost::broadcastUIDraw() {

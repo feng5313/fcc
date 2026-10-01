@@ -30,6 +30,21 @@ static const char* kCS_Emit() { return shaderMgr::getSource("glsl/particle/cs_em
 // 死槽原子游标入栈。
 // 源码见 res/shaders/glsl/particle/cs_defrag.glsl (shaderMgr 加载+热重载)
 static const char* kCS_Defrag() { return shaderMgr::getSource("glsl/particle/cs_defrag.glsl", "particles"); }
+// === Compute Shader: Lua精确批出生 ===
+// staging SSBO(binding=17, CPU批量写入) → 粒子槽: freeList弹槽协议与
+// cs_emit主路径同源; 类型注册门控/own-domain texIdx/tag/pin/hue/fx通道。
+// 源码见 res/shaders/glsl/particle/cs_lua_spawn.glsl (shaderMgr 加载+热重载)
+static const char* kCS_LuaSpawn() { return shaderMgr::getSource("glsl/particle/cs_lua_spawn.glsl", "particles"); }
+// === Compute Shader: Lua快照清场 ===
+// snapshot_batch的clear阶段: uClearType匹配活粒子→窄写死态+orphan标记,
+// 同帧physics的b1_recycle统一回收(bio槽/配额/freeList)。
+// 源码见 res/shaders/glsl/particle/cs_lua_clear.glsl (shaderMgr 加载+热重载)
+static const char* kCS_LuaClear() { return shaderMgr::getSource("glsl/particle/cs_lua_clear.glsl", "particles"); }
+// === Compute Shader: Lua活粒子属性批更新 (set_state) ===
+// staging SSBO(binding=18) 按(type,tag)精确匹配活粒子 → 原地改
+// variant/hue/light/pin(0非钉/1,2钉住/3休眠) — 长寿粒子零kill零respawn
+// 的数据驱动重绘。源码见 res/shaders/glsl/particle/cs_lua_setstate.glsl
+static const char* kCS_LuaSetState() { return shaderMgr::getSource("glsl/particle/cs_lua_setstate.glsl", "particles"); }
 // === Compute Shader: 活粒子压缩分类 (GPU-driven 渲染前置pass) ===
 // 扫描 [0, uScanRange) 窗口, life>0 的粒子按渲染pass分类压缩到双索引列表:
 //   meshIdx(binding=6): t0,1,2,3,5,8,11,12,16 → 合并mesh pass (VS按type选mesh范围)

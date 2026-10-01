@@ -40,6 +40,7 @@
 #include <tuple>
 #include <condition_variable>
 #include <chrono>   // timed_mutex try_lock_for(ms) 防互等死锁
+#include <future>   // v34: 扩展RPC桥 promise/future
 #include <unordered_map>
 #include <set>
 
@@ -1479,6 +1480,10 @@ static int l_on_render(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=
 static int l_on_image_loaded(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); std::string src=cbCallerSrc(L); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbImageLoaded.push_back(r); g_cbImageLoadedSrcs.push_back(std::move(src));} return 0; }
 static int l_on_input(lua_State* L) { luaL_checktype(L,1,LUA_TFUNCTION); int r=luaL_ref(L,LUA_REGISTRYINDEX); std::string src=cbCallerSrc(L); {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbInputs.push_back(r); g_cbInputSrcs.push_back(std::move(src));} return 0; }
 
+// 事件总线订阅按src前缀清理(l_callbacks_drop调用; g_evSubs定义在其后,
+// 此处仅前向声明)
+static size_t evDropSubsBySrc(lua_State* L, const char* prefix);
+
 // fcc.callbacks_drop(dirPrefix) → 卸载数
 // 按注册来源路径前缀卸载回调(扩展包目录删除/本地目录取消注册时, 由
 // 热重载卸载流程调用, 清除幽灵 on_update/on_render/on_image_loaded/
@@ -1559,8 +1564,777 @@ static int l_callbacks_drop(lua_State* L) {
                    "(下次卸载补清)");
         }
     }
+    // 事件总线订阅清理(见前向声明)
+    n += evDropSubsBySrc(L, prefix);
     lua_pushinteger(L, (lua_Integer)n);
     return 1;
+}
+
+// ============================================================================
+// 事件总线 — 高性能事件注册/分发
+//
+// 类型: tick(每帧) / timer(定时间隔) / key(键盘, 可捕获) / mouse(移动/按键/
+//       滚轮, 移动合并) / ui(菜单) / particle(粒子状态变化) / physics(物理
+//       冲量) / anim(动画曲线事件) / 自定义(任意名字, emit同步分发)
+//
+// 线程模型:
+//   - 主线程: busInputCallback 快速入队(原子位图O(1)消费判定, 零Lua调用)
+//   - worker: 独占订阅表+分发(所有 fcc.events.* 都在worker执行)
+//   - 自定义事件: emit与订阅同线程 → 同步直发(payload零序列化)
+// ============================================================================
+
+enum LuaEvType {
+    EV_KEY_DOWN = 0, EV_KEY_UP, EV_MOUSE_MOVE, EV_MOUSE_DOWN, EV_MOUSE_UP,
+    EV_WHEEL, EV_UI, EV_PARTICLE, EV_PHYSICS, EV_ANIM,
+    EV_TICK, EV_TIMER, EV_CUSTOM,
+    EV_TYPE_COUNT
+};
+
+struct BusEvent {
+    int type = 0;
+    int key = 0;    // key码/按钮/滚轮delta/种类码
+    int x = 0, y = 0;
+    int mods = 0;
+    std::string str;    // ui标签(仅EV_UI)
+};
+
+struct EvSub {
+    int id = 0;
+    int ref = 0;                    // Lua handler registry ref
+    LuaEvType type = EV_TICK;
+    // key 过滤
+    uint64_t keyBits[8] = {};       // ≤512 glfw键位图
+    bool capture = false;
+    // mouse 过滤
+    bool mouseMove = false;
+    bool wheel = false;
+    uint32_t buttonBits = 0;        // bit0=L bit1=M bit2=R
+    // tick 限频
+    double minInterval = 0.0;
+    double lastFire = 0.0;
+    double prevFire = 0.0;          // dt=lastFire-prevFire
+    bool hasFired = false;
+    // timer
+    double interval = 0.0;
+    double nextFire = 0.0;
+    long fireCount = 0;             // 0=无限
+    long fired = 0;
+    // 自定义事件名(空=通配全部自定义事件)
+    std::string name;
+    std::string src;                // 注册脚本源(callbacks_drop清场)
+};
+
+static std::vector<EvSub> g_evSubs;             // worker独占
+static int g_evNextId = 1;
+// 主线程快速判定原子镜像(worker订阅表变更时重算)
+static std::atomic<uint64_t> g_keyInterest[8];      // 键订阅位图
+static std::atomic<uint64_t> g_keyCaptureBits[8];   // 键捕获位图(消费keybind)
+static std::atomic<uint32_t> g_mouseCapButtons{0};  // 鼠标键捕获位图(消费)
+static std::atomic<uint32_t> g_wheelCap{0};         // 滚轮捕获(消费)
+static std::atomic<bool> g_anyKeySub{false};
+static std::atomic<bool> g_anyMouseSub{false};
+static std::atomic<bool> g_anyTickSub{false};
+static std::atomic<uint32_t> g_typeSubMask{0};      // bit=LuaEvType有订阅
+static std::atomic<double> g_nextTimerDeadline{0.0};// 0=无timer(worker写)
+
+// 事件队列(主线程→worker)
+static std::mutex g_evQueueMx;
+static std::deque<BusEvent> g_evQueue;
+// 鼠标移动合并(只保留最新)
+static std::mutex g_mouseMx;
+static int g_mouseMoveX = 0, g_mouseMoveY = 0;
+static bool g_mouseMoveDirty = false;
+// tick信号(主线程每帧)
+static std::atomic<bool> g_needTick{false};
+static double g_pendingTickTime = 0.0;
+
+static inline bool testKeyBit(std::atomic<uint64_t>* arr, int key) {
+    if (key < 0 || key >= 512) return false;
+    return (arr[key >> 6].load(std::memory_order_relaxed) >> (key & 63)) & 1ULL;
+}
+
+static void evPush(BusEvent&& e) {
+    std::lock_guard<std::mutex> lk(g_evQueueMx);
+    if (g_evQueue.size() >= 4096) return;   // 防worker停滞无限堆积
+    g_evQueue.push_back(std::move(e));
+    g_taskQueueCV.notify_one();
+}
+
+// ---- GLFW 键名表(双向) ----
+struct KeyNameEntry { const char* name; int code; };
+static const KeyNameEntry kKeyNames[] = {
+    {"space",32},{"apostrophe",39},{"comma",44},{"minus",45},{"period",46},
+    {"slash",47},{"0",48},{"1",49},{"2",50},{"3",51},{"4",52},{"5",53},{"6",54},
+    {"7",55},{"8",56},{"9",57},{"semicolon",59},{"equal",61},
+    {"a",65},{"b",66},{"c",67},{"d",68},{"e",69},{"f",70},{"g",71},{"h",72},
+    {"i",73},{"j",74},{"k",75},{"l",76},{"m",77},{"n",78},{"o",79},{"p",80},
+    {"q",81},{"r",82},{"s",83},{"t",84},{"u",85},{"v",86},{"w",87},{"x",88},
+    {"y",89},{"z",90},{"left_bracket",91},{"backslash",92},{"right_bracket",93},
+    {"grave_accent",96},{"escape",256},{"enter",257},{"tab",258},
+    {"backspace",259},{"insert",260},{"delete",261},{"right",262},{"left",263},
+    {"down",264},{"up",265},{"page_up",266},{"page_down",267},{"home",268},
+    {"end",269},{"caps_lock",280},{"scroll_lock",281},{"num_lock",282},
+    {"print_screen",283},{"pause",284},
+    {"f1",290},{"f2",291},{"f3",292},{"f4",293},{"f5",294},{"f6",295},
+    {"f7",296},{"f8",297},{"f9",298},{"f10",299},{"f11",300},{"f12",301},
+    {"kp_0",320},{"kp_1",321},{"kp_2",322},{"kp_3",323},{"kp_4",324},
+    {"kp_5",325},{"kp_6",326},{"kp_7",327},{"kp_8",328},{"kp_9",329},
+    {"kp_decimal",330},{"kp_divide",331},{"kp_multiply",332},
+    {"kp_subtract",333},{"kp_add",334},{"kp_enter",335},{"kp_equal",336},
+    {"left_shift",340},{"left_ctrl",341},{"left_alt",342},{"left_super",343},
+    {"right_shift",344},{"right_ctrl",345},{"right_alt",346},{"right_super",347},
+    {"menu",348},
+};
+static int keyNameToCode(const char* name) {
+    for (auto& e : kKeyNames)
+        if (strcmp(e.name, name) == 0) return e.code;
+    return -1;
+}
+static const char* keyCodeToName(int code) {
+    for (auto& e : kKeyNames)
+        if (e.code == code) return e.name;
+    return nullptr;
+}
+
+// ---- 订阅表原子镜像重算(worker, 订阅变更后) ----
+static void evRecomputeAtomics(double nowSec) {
+    uint64_t interest[8] = {}, capture[8] = {};
+    uint32_t mouseCap = 0;
+    bool wheelCap = false;
+    bool anyKey = false, anyMouse = false, anyTick = false;
+    uint32_t mask = 0;
+    double nextTimer = 0.0;
+    // interest=全部订阅并集(事件入队判定); capture=独占订阅并集
+    // (消费宿主输入; 独占分发者由evExclusiveSubId逆序取最后注册的命中者)
+    for (auto& s : g_evSubs) {
+        mask |= (1u << (int)s.type);
+        switch (s.type) {
+        case EV_KEY_DOWN:
+            anyKey = true;
+            for (int w = 0; w < 8; w++) {
+                interest[w] |= s.keyBits[w];
+                if (s.capture) capture[w] |= s.keyBits[w];
+            }
+            break;
+        case EV_MOUSE_DOWN: case EV_MOUSE_MOVE:
+        case EV_MOUSE_UP: case EV_WHEEL:
+            anyMouse = true;
+            if (s.capture) {
+                mouseCap |= s.buttonBits;
+                wheelCap = wheelCap || s.wheel;
+            }
+            break;
+        case EV_TICK: case EV_TIMER:
+            anyTick = true;
+            if (s.type == EV_TIMER &&
+                (nextTimer == 0.0 || s.nextFire < nextTimer))
+                nextTimer = s.nextFire;
+            break;
+        default: break;
+        }
+    }
+    for (int w = 0; w < 8; w++) {
+        g_keyInterest[w].store(interest[w], std::memory_order_relaxed);
+        g_keyCaptureBits[w].store(capture[w], std::memory_order_relaxed);
+    }
+    g_anyKeySub.store(anyKey, std::memory_order_relaxed);
+    g_anyMouseSub.store(anyMouse, std::memory_order_relaxed);
+    g_anyTickSub.store(anyTick, std::memory_order_relaxed);
+    g_typeSubMask.store(mask, std::memory_order_relaxed);
+    g_nextTimerDeadline.store(nextTimer, std::memory_order_relaxed);
+    (void)nowSec;
+}
+
+static double evNowSec() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// ---- 主线程输入回调(宿主input_register契约: 0=key_down 1=key_up
+//      2=move 3=down 4=up 5=wheel; 返回true=消费) ----
+static bool busInputCallback(int event_type, int key, int x, int y,
+                             int modifiers, void* /*userdata*/) {
+    if (!g_luaReady || g_shuttingDown.load()) return false;
+    int busType = -1;
+    switch (event_type) {
+    case 0: {
+        bool interested = testKeyBit(g_keyInterest, key);
+        if (interested)
+            evPush({EV_KEY_DOWN, key, x, y, modifiers, {}});
+        return interested && testKeyBit(g_keyCaptureBits, key);
+    }
+    case 1:
+        if (testKeyBit(g_keyInterest, key))
+            evPush({EV_KEY_UP, key, x, y, modifiers, {}});
+        return false;
+    case 2:
+        if (!g_anyMouseSub.load(std::memory_order_relaxed)) return false;
+        {
+            std::lock_guard<std::mutex> lk(g_mouseMx);
+            g_mouseMoveX = x; g_mouseMoveY = y; g_mouseMoveDirty = true;
+        }
+        return false;
+    case 3: case 4:
+        if (!g_anyMouseSub.load(std::memory_order_relaxed)) return false;
+        evPush({event_type == 3 ? EV_MOUSE_DOWN : EV_MOUSE_UP,
+                key, x, y, modifiers, {}});
+        // capture订阅的鼠标键=消费(宿主鼠标交互不再触发)
+        return (g_mouseCapButtons.load(std::memory_order_relaxed)
+                >> (key & 31)) & 1u;
+    case 5:
+        if (!g_anyMouseSub.load(std::memory_order_relaxed)) return false;
+        evPush({EV_WHEEL, key, x, y, modifiers, {}});
+        return g_wheelCap.load(std::memory_order_relaxed) != 0;
+    case 100:
+        // 捕获键查询(无副作用): 宿主keybind长按repeat循环用
+        return testKeyBit(g_keyCaptureBits, key);
+    case 7:   // 主exe粒子状态事件(broadcastInputEvent高类型号)
+        busType = EV_PARTICLE; break;
+    case 8:   // 物理冲量事件
+        busType = EV_PHYSICS; break;
+    case 9:   // 动画曲线事件
+        busType = EV_ANIM; break;
+    default:
+        return false;
+    }
+    // 数值事件类型: 有订阅才入队(g_typeSubMask快速门槛)
+    uint32_t mask = g_typeSubMask.load(std::memory_order_relaxed);
+    if (mask & (1u << busType)) {
+        evPush({busType, key, x, y, modifiers, {}});
+        g_taskQueueCV.notify_one();
+    }
+    return false;
+}
+
+// 订阅s是否命中事件e(分发/独占判定共用)
+static bool evSubMatchEvent(const EvSub& s, const BusEvent& e) {
+    switch (s.type) {
+    case EV_KEY_DOWN:
+        return (e.type == EV_KEY_DOWN || e.type == EV_KEY_UP) &&
+               (e.key >= 0 && e.key < 512 &&
+                ((s.keyBits[e.key >> 6] >> (e.key & 63)) & 1ULL));
+    case EV_MOUSE_MOVE:
+        if (e.type == EV_MOUSE_MOVE) return s.mouseMove;
+        if (e.type == EV_MOUSE_DOWN || e.type == EV_MOUSE_UP)
+            return ((s.buttonBits >> (e.key & 3)) & 1u) != 0;
+        if (e.type == EV_WHEEL) return s.wheel;
+        return false;
+    case EV_UI:
+    case EV_PARTICLE:
+    case EV_PHYSICS:
+    case EV_ANIM:
+        return e.type == s.type;
+    default:
+        return e.type == s.type;
+    }
+}
+
+// 独占处理权: 最后注册且命中过滤的capture订阅者id; -1=无独占(广播)
+// (后注册覆盖先注册; 非独占者不收事件也不消费宿主输入)
+static int evExclusiveSubId(const BusEvent& e) {
+    for (auto it = g_evSubs.rbegin(); it != g_evSubs.rend(); ++it) {
+        if (it->capture && evSubMatchEvent(*it, e)) return it->id;
+    }
+    return -1;
+}
+
+// ---- worker分发 ----
+// 安全调用: 栈顶nargs个参数(参数在handler之下), pcall
+static bool evDispatch(lua_State* L, const EvSub& s, int nargs) {
+    int base = lua_gettop(L) - nargs;   // 首参数位置(1基)
+    lua_rawgeti(L, LUA_REGISTRYINDEX, s.ref);
+    lua_insert(L, base + 1);            // handler插到参数前
+    if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
+        const char* err = lua_tostring(L, -1);
+        luaLog("[Lua] events handler(id=%d type=%d) error: %s",
+               s.id, (int)s.type, err ? err : "(unknown)");
+        lua_pop(L, 1);
+        return false;
+    }
+    return true;
+}
+
+// 按id查找订阅(handler分发两阶段: 已off自动跳过)
+static EvSub* evFindSub(int id) {
+    for (auto& s : g_evSubs)
+        if (s.id == id) return &s;
+    return nullptr;
+}
+
+static void pumpEventBus(lua_State* L) {
+    if (!L) return;
+    double now = evNowSec();
+    std::vector<BusEvent> evs;
+    {
+        std::lock_guard<std::mutex> lk(g_evQueueMx);
+        evs.reserve(g_evQueue.size());
+        while (!g_evQueue.empty()) {
+            evs.push_back(std::move(g_evQueue.front()));
+            g_evQueue.pop_front();
+        }
+    }
+    // 2. 鼠标移动合并事件
+    BusEvent moveEvt;
+    bool hasMove = false;
+    {
+        std::lock_guard<std::mutex> lk(g_mouseMx);
+        if (g_mouseMoveDirty) {
+            moveEvt = {EV_MOUSE_MOVE, 0, g_mouseMoveX, g_mouseMoveY, 0, {}};
+            g_mouseMoveDirty = false;
+            hasMove = true;
+        }
+    }
+    if (hasMove) evs.push_back(std::move(moveEvt));
+
+    // 3. 分发队列事件 — 两阶段(handler内可再on/off订阅, 先收集id再按id
+    //    查找分发, 已off的自动跳过, 无迭代器失效)
+    for (auto& e : evs) {
+        int matched[64];
+        int nMatched = 0;
+        int capSubId = evExclusiveSubId(e);   // 独占者过滤
+        for (auto& s : g_evSubs) {
+            if (nMatched >= 64) break;
+            if (capSubId >= 0 && s.id != capSubId) continue;
+            if (evSubMatchEvent(s, e)) matched[nMatched++] = s.id;
+        }
+        for (int mi = 0; mi < nMatched; mi++) {
+            EvSub* s = evFindSub(matched[mi]);
+            if (!s) continue;
+            int top = lua_gettop(L);
+            switch (e.type) {
+            case EV_KEY_DOWN: case EV_KEY_UP: {
+                const char* kn = keyCodeToName(e.key);
+                char fallback[32];
+                if (!kn) { snprintf(fallback, sizeof(fallback), "key_%d", e.key); kn = fallback; }
+                lua_pushstring(L, kn);
+                lua_pushinteger(L, e.mods);
+                lua_pushboolean(L, e.type == EV_KEY_DOWN);
+                evDispatch(L, *s, 3);
+                break;
+            }
+            case EV_MOUSE_MOVE: case EV_MOUSE_DOWN: case EV_MOUSE_UP: {
+                const char* kind = (e.type == EV_MOUSE_MOVE) ? "move"
+                                 : (e.type == EV_MOUSE_DOWN) ? "down" : "up";
+                lua_pushstring(L, kind);
+                lua_pushinteger(L, e.x);
+                lua_pushinteger(L, e.y);
+                lua_pushinteger(L, e.key);
+                lua_pushinteger(L, e.mods);
+                evDispatch(L, *s, 5);
+                break;
+            }
+            case EV_WHEEL:
+                lua_pushstring(L, "wheel");
+                lua_pushinteger(L, e.x);
+                lua_pushinteger(L, e.y);
+                lua_pushinteger(L, e.key);
+                lua_pushinteger(L, e.mods);
+                evDispatch(L, *s, 5);
+                break;
+            case EV_UI:
+                lua_pushstring(L, "menu");
+                lua_pushstring(L, e.str.c_str());
+                evDispatch(L, *s, 2);
+                break;
+            default:
+                lua_pushinteger(L, e.key);
+                lua_pushinteger(L, e.x);
+                lua_pushinteger(L, e.y);
+                lua_pushinteger(L, e.mods);
+                evDispatch(L, *s, 4);
+                break;
+            }
+            lua_settop(L, top);
+        }
+        // 旧on_input回调(修复死代码: 原注册从未分发) — 快照refs防重入增删
+        if (!g_cbInputs.empty()) {
+            std::vector<int> cbs;
+            {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbInputs;}
+            for (int ref : cbs) {
+                int top = lua_gettop(L);
+                lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+                lua_pushinteger(L, e.type);
+                lua_pushinteger(L, e.key);
+                lua_pushinteger(L, e.x);
+                lua_pushinteger(L, e.y);
+                lua_pushinteger(L, e.mods);
+                if (lua_pcall(L, 5, 0, 0) != LUA_OK) {
+                    const char* err = lua_tostring(L, -1);
+                    luaLog("[Lua] on_input error: %s", err ? err : "(unknown)");
+                    lua_pop(L, 1);
+                }
+                lua_settop(L, top);
+            }
+        }
+    }
+
+    // 4. tick(每帧, 订阅者各自限频) — 两阶段同上
+    if (g_needTick.exchange(false)) {
+        double t = g_pendingTickTime;
+        struct DueTick { int id; double t, dt; };
+        DueTick due[64];
+        int nDue = 0;
+        int tickCap = -1;   // 独占tick: 最后注册的capture订阅
+        for (auto it = g_evSubs.rbegin(); it != g_evSubs.rend(); ++it) {
+            if (it->type == EV_TICK && it->capture) { tickCap = it->id; break; }
+        }
+        for (auto& s : g_evSubs) {
+            if (s.type != EV_TICK || nDue >= 64) continue;
+            if (tickCap >= 0 && s.id != tickCap) continue;
+            if (s.minInterval > 0.0 && s.hasFired &&
+                t - s.lastFire < s.minInterval)
+                continue;
+            double prev = s.hasFired ? s.lastFire : t - (1.0 / 60.0);
+            s.prevFire = prev;
+            s.lastFire = t;
+            s.hasFired = true;
+            due[nDue].id = s.id;
+            due[nDue].t = t;
+            due[nDue].dt = t - prev;
+            nDue++;
+        }
+        for (int i = 0; i < nDue; i++) {
+            EvSub* s = evFindSub(due[i].id);
+            if (!s) continue;
+            int top = lua_gettop(L);
+            lua_pushnumber(L, due[i].t);
+            lua_pushnumber(L, due[i].dt);
+            evDispatch(L, *s, 2);
+            lua_settop(L, top);
+        }
+    }
+
+    // 5. timers — 两阶段: 先算到期列表(状态推进), 再逐个分发
+    {
+        int deadIds[64];
+        int nDead = 0;
+        struct DueTimer { int id; double t; long n; };
+        DueTimer dueT[64];
+        int nDueT = 0;
+        int timerCap = -1;  // 独占timer: 最后注册的capture订阅
+        for (auto it = g_evSubs.rbegin(); it != g_evSubs.rend(); ++it) {
+            if (it->type == EV_TIMER && it->capture) { timerCap = it->id; break; }
+        }
+        for (auto& s : g_evSubs) {
+            if (s.type != EV_TIMER) continue;
+            if (timerCap >= 0 && s.id != timerCap) continue;
+            while (now >= s.nextFire) {
+                s.fired++;
+                double nf = s.nextFire + s.interval;
+                s.nextFire = (nf > now) ? nf : now + s.interval;  // 滞后跳齐
+                if (nDueT < 64) {
+                    dueT[nDueT].id = s.id;
+                    dueT[nDueT].t = now;
+                    dueT[nDueT].n = s.fired;
+                    nDueT++;
+                }
+                if (s.fireCount > 0 && s.fired >= s.fireCount) {
+                    if (nDead < 64) deadIds[nDead++] = s.id;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < nDueT; i++) {
+            EvSub* s = evFindSub(dueT[i].id);
+            if (!s) continue;
+            int top = lua_gettop(L);
+            lua_pushnumber(L, dueT[i].t);
+            lua_pushinteger(L, dueT[i].n);
+            evDispatch(L, *s, 2);
+            lua_settop(L, top);
+        }
+        if (nDead > 0) {
+            for (int i = 0; i < nDead; i++) {
+                for (auto it = g_evSubs.begin(); it != g_evSubs.end(); ++it)
+                    if (it->id == deadIds[i]) {
+                        luaL_unref(L, LUA_REGISTRYINDEX, it->ref);
+                        g_evSubs.erase(it);
+                        break;
+                    }
+            }
+            evRecomputeAtomics(now);
+        }
+    }
+}
+
+
+// ---- fcc.events.* Lua API (全部worker线程执行 → 订阅表无锁) ----
+
+// 内建类型名解析; 非内建名=自定义事件
+static bool evResolveType(const char* t, LuaEvType& out) {
+    if (!strcmp(t, "tick")) { out = EV_TICK; return true; }
+    if (!strcmp(t, "timer")) { out = EV_TIMER; return true; }
+    if (!strcmp(t, "key")) { out = EV_KEY_DOWN; return true; }
+    if (!strcmp(t, "mouse")) { out = EV_MOUSE_MOVE; return true; }
+    if (!strcmp(t, "ui")) { out = EV_UI; return true; }
+    if (!strcmp(t, "particle")) { out = EV_PARTICLE; return true; }
+    if (!strcmp(t, "physics")) { out = EV_PHYSICS; return true; }
+    if (!strcmp(t, "anim")) { out = EV_ANIM; return true; }
+    if (!strcmp(t, "custom")) { out = EV_CUSTOM; return true; }
+    return false;
+}
+
+// on(type, handler, opts?) → subId
+//   type: 内建名(tick/timer/key/mouse/ui/particle/physics/anim)或
+//         任意自定义事件名(emit分发); "custom"=全部自定义事件通配
+//   opts: capture=true(独占处理权 — 最后注册的独占者独占该事件:
+//         其余订阅者不收事件, key/mouse/wheel同时消费宿主输入)
+//         key={keys={"up",...}} mouse={move=true, buttons={0,1,2}, wheel=true}
+//         tick={hz=N}
+//         timer={interval=S, count=N}
+//         自定义={name=...}(on("custom",fn,{name="x"})等价on("x",fn))
+static int l_events_on(lua_State* L) {
+    const char* t = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    EvSub s;
+    s.src = cbCallerSrc(L);
+    LuaEvType builtin;
+    if (evResolveType(t, builtin)) {
+        s.type = builtin;
+    } else {
+        s.type = EV_CUSTOM;
+        s.name = t;
+    }
+    if (lua_istable(L, 3)) {
+        // key过滤
+        lua_getfield(L, 3, "keys");
+        if (lua_istable(L, -1)) {
+            int n = (int)lua_objlen(L, -1);
+            for (int i = 1; i <= n; i++) {
+                lua_rawgeti(L, -1, i);
+                if (lua_isstring(L, -1)) {
+                    const char* kn = lua_tostring(L, -1);
+                    int code = keyNameToCode(kn);
+                    if (code >= 0 && code < 512)
+                        s.keyBits[code >> 6] |= (1ULL << (code & 63));
+                    else
+                        luaLog("[Lua] events.on: 未知键名 '%s' (忽略)", kn);
+                } else if (lua_isnumber(L, -1)) {
+                    int code = (int)lua_tointeger(L, -1);
+                    if (code >= 0 && code < 512)
+                        s.keyBits[code >> 6] |= (1ULL << (code & 63));
+                }
+                lua_pop(L, 1);
+            }
+            // 未列键=订阅全部(全键关注, 捕获仍只对所列键生效)
+            bool any = false;
+            for (int w = 0; w < 8; w++) any = any || s.keyBits[w];
+            if (!any)
+                for (int w = 0; w < 8; w++) s.keyBits[w] = ~0ULL;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "capture");
+        if (lua_toboolean(L, -1)) s.capture = true;
+        lua_pop(L, 1);
+        // mouse过滤
+        lua_getfield(L, 3, "move");
+        if (lua_toboolean(L, -1)) s.mouseMove = true;
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "wheel");
+        if (lua_toboolean(L, -1)) s.wheel = true;
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "buttons");
+        if (lua_istable(L, -1)) {
+            int n = (int)lua_objlen(L, -1);
+            for (int i = 1; i <= n && i <= 8; i++) {
+                lua_rawgeti(L, -1, i);
+                int b = (int)lua_tointeger(L, -1);
+                if (b >= 0 && b < 3) s.buttonBits |= (1u << b);
+                lua_pop(L, 1);
+            }
+        } else {
+            s.buttonBits = 0x7;   // 缺省=全键
+        }
+        lua_pop(L, 1);
+        // tick限频
+        lua_getfield(L, 3, "hz");
+        if (lua_isnumber(L, -1)) {
+            double hz = lua_tonumber(L, -1);
+            if (hz > 0.01 && hz < 1000.0) s.minInterval = 1.0 / hz;
+        }
+        lua_pop(L, 1);
+        // timer参数
+        lua_getfield(L, 3, "interval");
+        if (lua_isnumber(L, -1)) {
+            double iv = lua_tonumber(L, -1);
+            if (iv >= 0.001) s.interval = iv;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "count");
+        if (lua_isnumber(L, -1)) s.fireCount = (long)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        // 自定义事件名过滤
+        lua_getfield(L, 3, "name");
+        if (lua_isstring(L, -1) && s.type == EV_CUSTOM) s.name = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    if (s.type == EV_KEY_DOWN) {
+        bool any = false;
+        for (int w = 0; w < 8; w++) any = any || s.keyBits[w];
+        if (!any)
+            for (int w = 0; w < 8; w++) s.keyBits[w] = ~0ULL;  // 缺省=全键
+    }
+    if (s.type == EV_TIMER) {
+        if (s.interval <= 0.0) s.interval = 1.0;
+        double now = evNowSec();
+        s.nextFire = now + s.interval;
+    }
+    lua_pushvalue(L, 2);
+    s.ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    s.id = g_evNextId++;
+    g_evSubs.push_back(std::move(s));
+    evRecomputeAtomics(evNowSec());
+    lua_pushinteger(L, g_evSubs.back().id);
+    return 1;
+}
+
+static int l_events_off(lua_State* L) {
+    int id = (int)luaL_checkinteger(L, 1);
+    for (auto it = g_evSubs.begin(); it != g_evSubs.end(); ++it) {
+        if (it->id == id) {
+            luaL_unref(L, LUA_REGISTRYINDEX, it->ref);
+            g_evSubs.erase(it);
+            evRecomputeAtomics(evNowSec());
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+static int l_events_off_all(lua_State* L) {
+    int n = (int)g_evSubs.size();
+    for (auto& s : g_evSubs) luaL_unref(L, LUA_REGISTRYINDEX, s.ref);
+    g_evSubs.clear();
+    evRecomputeAtomics(evNowSec());
+    lua_pushinteger(L, n);
+    return 1;
+}
+
+// emit(name, payload?) — 自定义事件同步分发(worker线程内零延迟)
+// 具名订阅者handler(payload); 通配(on"custom")订阅者handler(name, payload)
+static int l_events_emit(lua_State* L) {
+    const char* name = luaL_checkstring(L, 1);
+    bool hasPayload = lua_gettop(L) >= 2 && !lua_isnil(L, 2);
+    // 两阶段: 先收集匹配id(handler内可on/off订阅)
+    int matched[64];
+    int nMatched = 0;
+    int customCap = -1;   // 独占: 最后注册且name匹配的capture订阅
+    for (auto it = g_evSubs.rbegin(); it != g_evSubs.rend(); ++it) {
+        if (it->type != EV_CUSTOM || !it->capture) continue;
+        if (it->name.empty() || it->name == name) { customCap = it->id; break; }
+    }
+    for (auto& s : g_evSubs) {
+        if (nMatched >= 64) break;
+        if (s.type != EV_CUSTOM) continue;
+        if (!s.name.empty() && s.name != name) continue;
+        if (customCap >= 0 && s.id != customCap) continue;
+        matched[nMatched++] = s.id;
+    }
+    for (int i = 0; i < nMatched; i++) {
+        EvSub* s = evFindSub(matched[i]);
+        if (!s) continue;
+        bool wildcard = s->name.empty();
+        int top = lua_gettop(L);
+        if (wildcard) lua_pushstring(L, name);
+        if (hasPayload) lua_pushvalue(L, wildcard ? 2 : 2);  // payload复制
+        evDispatch(L, *s, (wildcard ? 1 : 0) + (hasPayload ? 1 : 0));
+        lua_settop(L, top);
+    }
+    return 0;
+}
+
+// timer(interval, handler, opts{count}) → subId — on("timer")快捷方式
+static int l_events_timer(lua_State* L) {
+    double iv = (double)luaL_checknumber(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    EvSub s;
+    s.type = EV_TIMER;
+    s.src = cbCallerSrc(L);
+    s.interval = (iv >= 0.001) ? iv : 1.0;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "count");
+        if (lua_isnumber(L, -1)) s.fireCount = (long)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+    }
+    double now = evNowSec();
+    s.nextFire = now + s.interval;
+    lua_pushvalue(L, 2);
+    s.ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    s.id = g_evNextId++;
+    g_evSubs.push_back(std::move(s));
+    evRecomputeAtomics(now);
+    lua_pushinteger(L, g_evSubs.back().id);
+    return 1;
+}
+
+// debug_key(name, down) — 程序化按键注入(与真实输入同链路; 自动化测试)
+static int l_events_debug_key(lua_State* L) {
+    int code = -1;
+    if (lua_isstring(L, 1)) code = keyNameToCode(luaL_checkstring(L, 1));
+    else if (lua_isnumber(L, 1)) code = (int)lua_tointeger(L, 1);
+    bool down = lua_toboolean(L, 2);
+    if (code < 0 || !g_host || !g_host->input_inject_key) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    g_host->input_inject_key(code, down);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// key_code(name) → glfw码; key_name(code) → 名 (键名工具)
+static int l_events_key_code(lua_State* L) {
+    int code = keyNameToCode(luaL_checkstring(L, 1));
+    lua_pushinteger(L, code);
+    return 1;
+}
+static int l_events_key_name(lua_State* L) {
+    const char* n = keyCodeToName((int)luaL_checkinteger(L, 1));
+    if (n) lua_pushstring(L, n);
+    else lua_pushnil(L);
+    return 1;
+}
+
+// stats() — 订阅诊断 {subs=N, types={tick=n,...}}
+static int l_events_stats(lua_State* L) {
+    lua_createtable(L, 0, 8);
+    lua_pushinteger(L, (int)g_evSubs.size());
+    lua_setfield(L, -2, "subs");
+    static const char* kTypeNames[EV_TYPE_COUNT] = {
+        "key", "key_up", "mouse_move", "mouse", "mouse_up", "wheel",
+        "ui", "particle", "physics", "anim", "tick", "timer", "custom"};
+    lua_createtable(L, 0, EV_TYPE_COUNT);
+    for (auto& s : g_evSubs)
+        if (s.type >= 0 && s.type < EV_TYPE_COUNT) {
+            lua_getfield(L, -1, kTypeNames[s.type]);
+            int c = lua_isnumber(L, -1) ? (int)lua_tointeger(L, -1) : 0;
+            lua_pop(L, 1);
+            lua_pushinteger(L, c + 1);
+            lua_setfield(L, -2, kTypeNames[s.type]);
+        }
+    lua_setfield(L, -2, "types");
+    return 1;
+}
+
+// callbacks_drop段3实现: 按src前缀清理事件订阅, 返回清理数(worker线程)
+static size_t evDropSubsBySrc(lua_State* L, const char* prefix) {
+    size_t plen = strlen(prefix);
+    size_t dropped = 0, k = 0;
+    for (size_t i = 0; i < g_evSubs.size(); i++) {
+        const std::string& s = g_evSubs[i].src;
+        if (s.size() >= plen && memcmp(s.data(), prefix, plen) == 0) {
+            luaL_unref(L, LUA_REGISTRYINDEX, g_evSubs[i].ref);
+            dropped++;
+        } else {
+            g_evSubs[k++] = std::move(g_evSubs[i]);
+        }
+    }
+    g_evSubs.resize(k);
+    if (dropped > 0) evRecomputeAtomics(evNowSec());
+    return dropped;
 }
 
 // ============================================================================
@@ -1626,6 +2400,8 @@ static void menuCallbackBridge(void* userdata) {
     if (!actionId) return;
     {std::lock_guard<std::mutex> lk(g_keybindMutex);
      g_keybindEvents.push_back(std::string(actionId));}
+    // 事件总线ui事件(menu点击)
+    evPush({EV_UI, 0, 0, 0, 0, std::string(actionId)});
     g_taskQueueCV.notify_one();
 }
 
@@ -1738,11 +2514,13 @@ static void renderDrawCallback(void* /*userdata*/) {
         {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
         // 限时获取 — lua worker可能正持锁执行长rpc任务(fcc.rpc主线程
         // 同步等待主循环pump), 若此处无限阻塞抢锁 → 主线程停摆 → pump永不执行
-        // → worker永等 → 互等死锁。改为2ms内拿不到就跳过本帧lua on_render
+        // → worker永等 → 互等死锁。改为6ms内拿不到就跳过本帧lua on_render
         // 回调(画面轻微停帧可接受, 主循环帧率不受损—同步往返更快); 下方
         // drawQueue段不涉lua状态, 照常执行。
+        // 阈值6ms: 覆盖游戏tick等常规RPC负载(粒子批量出生/缓冲上传
+        // JSON编码2~5ms); 更长任务仍跳帧保主循环帧率。
         std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
-        if (lk.try_lock_for(std::chrono::milliseconds(2))) {
+        if (lk.try_lock_for(std::chrono::milliseconds(6))) {
             for (int ref : cbs) {
                 // 防stale-call: 拷贝到调用之间callbacks_drop可能已摘除该ref
                 // (扩展卸载, 需render锁才能unref renderUI段→本线程持锁期间
@@ -2431,6 +3209,127 @@ static int l_rpc(lua_State* L) {
     return 1;
 }
 
+// ============================================================================
+// v34: 扩展自注册RPC域 + --run 游戏入口
+//   fcc.rpc_register(domain, handler)  — handler(op, argsTable) → resultTable
+//   fcc.register_run(name, fn) / fcc.run(name) — --run <name> 命令行入口
+// 桥线程模型: HTTP线程调用 → 排队lua worker串行执行(promise同步≤10s);
+//   lua worker线程内fcc.rpc递归未知域 → thread_local直调(零死锁)。
+// ============================================================================
+static thread_local bool t_isLuaWorker = false;
+
+struct ExtRpcJob {
+    std::string domain, op, argsJson;
+    std::shared_ptr<std::promise<std::string>> result;
+};
+static std::deque<ExtRpcJob> g_extRpcJobs;
+static std::mutex g_extRpcMutex;
+
+// lua侧胶水: __FCC_EXT_RPC表/__fcc_ext_rpc分发/fcc.rpc_register/
+// fcc.register_run/fcc.run — worker线程持锁安装一次。
+static const char* kExtRpcLuaGlue = R"LUAGLUE(
+__FCC_EXT_RPC = {}
+__FCC_RUNS = {}
+function __fcc_ext_rpc(domain, op, argsJson)
+  local h = __FCC_EXT_RPC[domain]
+  if type(h) ~= 'function' then return nil end
+  local args = {}
+  if type(argsJson) == 'string' and #argsJson > 2 then
+    local okA, a = pcall(fcc.json_decode, argsJson)
+    if okA and type(a) == 'table' then args = a end
+  end
+  local okR, r = pcall(h, op, args)
+  if not okR then
+    return '{"error":"ext rpc handler error: ' .. tostring(r) .. '"}'
+  end
+  if type(r) == 'string' then return r end
+  local okE, j = pcall(fcc.json_encode, r)
+  if not okE or type(j) ~= 'string' then
+    return '{"error":"ext rpc result encode failed"}'
+  end
+  return j
+end
+function fcc.rpc_register(domain, handler)
+  if type(domain) ~= 'string' or type(handler) ~= 'function' then
+    error('fcc.rpc_register(domain, handler): bad args', 2)
+  end
+  __FCC_EXT_RPC[domain] = handler
+  return true
+end
+function fcc.register_run(name, fn)
+  if type(name) ~= 'string' or type(fn) ~= 'function' then
+    error('fcc.register_run(name, fn): bad args', 2)
+  end
+  __FCC_RUNS[name] = fn
+  return true
+end
+function fcc.run(name)
+  local fn = __FCC_RUNS[name]
+  if type(fn) == 'function' then
+    fn()
+    return { ok = true }
+  end
+  return { ok = false, pending = true }
+end
+)LUAGLUE";
+
+// worker线程内直调(调用方必须已持g_luaRenderMutex或worker独占期);
+// 返回JSON字符串, 空串=域未注册/handler缺席。
+static std::string runExtRpcOnLuaLocked(const char* domain, const char* op,
+                                        const char* jsonArgs) {
+    if (!g_L) return "";
+    int top = lua_gettop(g_L);
+    lua_getglobal(g_L, "__fcc_ext_rpc");
+    if (!lua_isfunction(g_L, -1)) { lua_settop(g_L, top); return ""; }
+    lua_pushstring(g_L, domain);
+    lua_pushstring(g_L, op);
+    lua_pushstring(g_L, jsonArgs ? jsonArgs : "{}");
+    std::string out;
+    if (lua_pcall(g_L, 3, 1, 0) == LUA_OK) {
+        if (lua_isstring(g_L, -1)) {
+            size_t len = 0;
+            const char* s = lua_tolstring(g_L, -1, &len);
+            out.assign(s, len);
+        }
+    } else {
+        const char* err = lua_tostring(g_L, -1);
+        out = std::string("{\"error\":\"ext rpc dispatch: ") +
+              (err ? err : "?") + "\"}";
+        luaLog("[Lua] ext rpc dispatch error: %s", err ? err : "?");
+    }
+    lua_settop(g_L, top);
+    return out;
+}
+
+// v34宿主桥: 未知域分发入口(HTTP线程/lua worker线程均可能调用)
+static const char* extRpcBridge(const char* domain, const char* op,
+                                const char* jsonArgs) {
+    static thread_local std::string s_bridgeBuf;
+    if (!domain || !op) return nullptr;
+    if (t_isLuaWorker) {
+        // worker线程内(lua任务fcc.rpc递归) — 直调避免自投递死锁
+        std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
+        s_bridgeBuf = runExtRpcOnLuaLocked(domain, op, jsonArgs);
+        return s_bridgeBuf.empty() ? nullptr : s_bridgeBuf.c_str();
+    }
+    if (!g_L || !g_luaReady) return nullptr;
+    // HTTP线程: 排队lua worker执行, 同步等待≤10s
+    auto pr = std::make_shared<std::promise<std::string>>();
+    auto fut = pr->get_future();
+    {
+        std::lock_guard<std::mutex> lk(g_extRpcMutex);
+        if (g_extRpcJobs.size() >= 64) return nullptr;  // 队列上限防积压
+        g_extRpcJobs.push_back({domain, op,
+                                jsonArgs ? jsonArgs : "{}", pr});
+    }
+    g_taskQueueCV.notify_one();
+    if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+        return nullptr;   // 超时: 返回nullptr回落unknown domain(迟到结果丢弃)
+    s_bridgeBuf = fut.get();
+    return s_bridgeBuf.empty() ? nullptr : s_bridgeBuf.c_str();
+}
+
+
 // ---- 编程式UI动作 — 所有模式所有UI功能调用(走 ui 域) ----
 // fcc.action("toggle_particle_panel") 与键盘按下该action的绑定键行为完全
 // 一致(同一分发链); 完整动作清单: fcc.actions() 或 /rpc/ui/actions。
@@ -2643,6 +3542,22 @@ static const luaL_Reg fcc_funcs[] = {
 static int luaopen_fcc(lua_State* L) {
     lua_newtable(L);
     luaL_register(L, NULL, fcc_funcs);
+    // fcc.events 子模块(事件总线)
+    static const luaL_Reg evFuncs[] = {
+        {"on", l_events_on},
+        {"off", l_events_off},
+        {"off_all", l_events_off_all},
+        {"emit", l_events_emit},
+        {"timer", l_events_timer},
+        {"debug_key", l_events_debug_key},
+        {"key_code", l_events_key_code},
+        {"key_name", l_events_key_name},
+        {"stats", l_events_stats},
+        {NULL, NULL}
+    };
+    lua_newtable(L);
+    luaL_register(L, NULL, evFuncs);
+    lua_setfield(L, -2, "events");
     return 1;
 }
 
@@ -3098,10 +4013,15 @@ static int l_print_override(lua_State* L) {
 // Processes: exec tasks, update callbacks, image-loaded callbacks
 // ============================================================================
 static void workerThreadFunc() {
+    t_isLuaWorker = true;   // v34: 桥线程判定(worker直调/HTTP排队)
     // 启动脚本在worker起点执行 —
     // 持g_luaRenderMutex防renderDrawCallback并发访问Lua state。
     {
         std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
+        // v34: 扩展RPC域/run入口lua胶水 — 必须在启动脚本之前安装
+        // (扩展load即调fcc.rpc_register/register_run); 胶水为纯函数
+        // 定义幂等, 不依赖任何脚本侧设施)
+        luaL_dostring(g_L, kExtRpcLuaGlue);
         loadAutoScripts();
     }
     while (g_workThreadRunning.load()) {
@@ -3109,7 +4029,15 @@ static void workerThreadFunc() {
         std::vector<LuaTask> tasks;
         {
             std::unique_lock<std::mutex> lk(g_taskQueueMutex);
-            g_taskQueueCV.wait_for(lk, std::chrono::milliseconds(10),
+            // timer订阅存在时按下一deadline收窄等待(否则10ms)
+            int waitMs = 10;
+            double tdl = g_nextTimerDeadline.load(std::memory_order_relaxed);
+            if (tdl > 0.0) {
+                double ms = (tdl - evNowSec()) * 1000.0;
+                if (ms < 1.0) ms = 1.0;
+                if ((double)waitMs > ms) waitMs = (int)ms;
+            }
+            g_taskQueueCV.wait_for(lk, std::chrono::milliseconds(waitMs),
                 [] { return !g_taskQueue.empty() || !g_workThreadRunning.load(); });
             while (!g_taskQueue.empty()) {
                 tasks.push_back(std::move(g_taskQueue.front()));
@@ -3117,6 +4045,24 @@ static void workerThreadFunc() {
             }
         }
         if (!g_workThreadRunning.load()) break;
+
+        // --- v34: 扩展RPC域任务(HTTP线程桥投递; 先于exec任务=低延迟) ---
+        {
+            std::vector<ExtRpcJob> extJobs;
+            {
+                std::lock_guard<std::mutex> lk(g_extRpcMutex);
+                while (!g_extRpcJobs.empty()) {
+                    extJobs.push_back(std::move(g_extRpcJobs.front()));
+                    g_extRpcJobs.pop_front();
+                }
+            }
+            for (auto& j : extJobs) {
+                if (!g_L) { j.result->set_value(""); continue; }
+                std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
+                j.result->set_value(runExtRpcOnLuaLocked(
+                    j.domain.c_str(), j.op.c_str(), j.argsJson.c_str()));
+            }
+        }
 
         for (auto& task : tasks) {
             if (!g_L) break;
@@ -3252,6 +4198,12 @@ static void workerThreadFunc() {
             pumpHttpResultsLocked(g_L);
             lua_settop(g_L, top);
         }
+
+        // --- 事件总线泵: 输入队列+tick+timers ---
+        if (g_L) {
+            std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
+            pumpEventBus(g_L);
+        }
     }
 }
 
@@ -3283,6 +4235,12 @@ static double s_lastUpdateTime = 0;
 static const double UPDATE_THROTTLE = 0.1;
 static void pluginUpdate(double curTime) {
     if (!g_luaReady) return;
+    // 事件总线tick: 有tick/timer订阅才通知(主线程每帧零成本门槛)
+    if (g_anyTickSub.load(std::memory_order_relaxed)) {
+        g_pendingTickTime = curTime;
+        g_needTick.store(true);
+        g_taskQueueCV.notify_one();
+    }
     // Throttle update callbacks
     if (curTime - s_lastUpdateTime < UPDATE_THROTTLE) return;
     s_lastUpdateTime = curTime;
@@ -3344,6 +4302,26 @@ static bool pluginInit(const FccHostApi* host) {
         host->log("[Lua] Registered render draw callback");
     }
 
+    // 注册输入回调(键盘/鼠标事件 → 事件总线)
+    if (host->input_register) {
+        // 键位图先清零(注册前完成 — 注册后主线程即刻可能回调读位图)
+        for (int w = 0; w < 8; w++) {
+            g_keyInterest[w].store(0, std::memory_order_relaxed);
+            g_keyCaptureBits[w].store(0, std::memory_order_relaxed);
+        }
+        g_mouseCapButtons.store(0, std::memory_order_relaxed);
+        g_wheelCap.store(0, std::memory_order_relaxed);
+        host->input_register(busInputCallback, nullptr);
+        host->log("[Lua] Registered input callback (event bus)");
+    }
+
+    // v34: 扩展RPC域桥注册 — fccRpcDispatch未知域→lua handler
+    // (fcc.rpc_register注册的域; HTTP/lua worker双线程安全)
+    if (host->version >= 34 && host->rpc_register_ext_bridge) {
+        host->rpc_register_ext_bridge(extRpcBridge);
+        host->log("[Lua] Registered ext RPC bridge (v34)");
+    }
+
     // Start worker thread (owns Lua state exclusively)
     g_workThreadRunning.store(true);
     g_workThread = std::thread(workerThreadFunc);
@@ -3359,6 +4337,12 @@ static bool pluginInit(const FccHostApi* host) {
 static void pluginShutdown() {
     if (g_host) g_host->log("[Lua] Shutting down...");
     g_shuttingDown.store(true);
+    // v34: 先摘扩展RPC桥(此后fccRpcDispatch未知域直接报错,
+    // 不再排队到即将停止的worker) + 清空积压任务(残留promise被丢弃方
+    // fut.wait超时自然回落)
+    if (g_host && g_host->version >= 34 && g_host->rpc_register_ext_bridge)
+        g_host->rpc_register_ext_bridge(nullptr);
+    {std::lock_guard<std::mutex> lk(g_extRpcMutex); g_extRpcJobs.clear();}
     // Stop worker thread (it owns Lua state, so close after it stops)
     g_workThreadRunning.store(false);
     g_taskQueueCV.notify_all();
@@ -3382,6 +4366,10 @@ static void pluginShutdown() {
         for (int ref : g_cbInputs) luaL_unref(g_L, LUA_REGISTRYINDEX, ref);
         g_cbUpdates.clear(); g_cbRenderUI.clear(); g_cbImageLoaded.clear(); g_cbInputs.clear();
         g_cbUpdateSrcs.clear(); g_cbRenderUISrcs.clear(); g_cbImageLoadedSrcs.clear(); g_cbInputSrcs.clear();
+        // 事件总线订阅清场
+        for (auto& s : g_evSubs) luaL_unref(g_L, LUA_REGISTRYINDEX, s.ref);
+        g_evSubs.clear();
+        evRecomputeAtomics(0.0);
         lua_close(g_L); g_L = nullptr;
     }
     g_luaReady = false;

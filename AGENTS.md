@@ -3,8 +3,10 @@
 用户报告的bug，不要浪费时间和token验证/复现（除非完全无法从代码和数据中分析出bug原因），否则将被视为欺诈token费用投诉！
 必要时，充分利用debug-server技能调试，控制/获取fcc.exe运行期信息。如果有崩溃，用scripts\crash_to_callstack.py分析Release版crash信息。
 保持项目目录整洁，禁止在除了temp、build_* 目录以外的地方生成临时文件！
-自动测试必须加--exit-sec 5 参数5秒自动退出！
+自动测试必须加--exit-sec 5 参数5秒自动退出！ 禁止用res/fcc.jpg测试！
 禁止使用 PowerShell！
+禁止在bash和daemon工具命令行使用管道嵌套多个命令！
+原则上所有命令都应该使用daemon工具，除非确定是即时结束返回的命令！
 主分支运行install.bat编译安装，非主分支运行build.bat编译，禁止直接调用cmake！ 修改Shader和lua脚本不需要编译！
 不要乱杀fcc.exe进程！ 只能杀和目标fcc.exe路径完全一样的进程！
 禁止在桌面区域显示测试窗口，以免打扰机主工作！ 禁止操控键盘鼠标，只能使用debug-server操控程序！

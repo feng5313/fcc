@@ -98,8 +98,10 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
     # stb_image 的 DEFLATE/PNG 解码器在栈上有固定大小缓冲区，
     # MSVC /GS 安全cookie在某些解码路径中误报栈损坏。
-    # 对包含 stb_image 实现的源文件禁用 /GS。
+    # 对包含 stb 实现的源文件禁用 /GS。
     set_source_files_properties(src/image_decoder.cpp PROPERTIES COMPILE_FLAGS "/GS-")
+    # stb_vorbis 同理 (#2077 audio域)
+    set_source_files_properties(src/sfx_file.cpp PROPERTIES COMPILE_FLAGS "/GS-")
 else()
     message(STATUS "编译器: MinGW/GCC")
     # Add debug symbols for backward crash reporting
@@ -872,6 +874,8 @@ target_sources(fcc PRIVATE
     src/particle/insect_config.cpp
     src/particle/particle_registry.cpp  # #1815: 动态变体注册表+particle rpc域
     src/particle/m2p_cache.cpp  # #1873(风主#8774): model_to_particle磁盘缓存
+    src/particle/lua_pipeline.cpp  # #2077: Lua自注册渲染/计算管线(xgl域)
+    src/sfx_file.cpp  # #2077: 通用文件音频播放(WAV/OGG→XAudio2, audio域)
 )
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 

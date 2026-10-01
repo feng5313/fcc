@@ -28,6 +28,9 @@ void inputClearEdges();
 /// VK→GLFW，未映射返回 -1。
 int inputVkToGlfw(int vk);
 
+/// GLFW→VK 反查，未映射返回 -1（程序化按键注入用）。
+int inputGlfwToVk(int glfwKey);
+
 /// 每帧轻量补采媒体键等可能不走 WM_KEY* 的 VK。
 void inputPollSpecialKeys();
 

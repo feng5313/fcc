@@ -692,6 +692,16 @@ static void processRawInputImpl() {
           // 桌面壁纸模式：不处理滚轮事件
           if (desktopWallpaperIsActive())
             continue;
+          // 滚轮事件广播到插件(5=wheel; key=±delta)
+          // 插件消费(返回true)→跳过缩放/切图
+          {
+            int wheelMods = getCurrentMods();
+            POINT wp;
+            GetCursorPos(&wp);
+            if (plugins().broadcastInputEvent(5, delta, (int)wp.x, (int)wp.y,
+                                              wheelMods))
+              continue;
+          }
           // 粒子面板"固定发射位置"十字星图标拖拽中 —
           // 滚轮调节发射半径(位置+半径=出生圆盘/飞鸟昆虫活动范围),
           // 消费掉事件禁止同时缩放图片/切图
@@ -1825,8 +1835,9 @@ static void processKeyboard(double curTime) {
   // fcc失去键盘焦点时（用户切换到其他窗口），不处理任何键盘操作
   // 使用WM_KILLFOCUS消息追踪，比GetForegroundWindow()更可靠（NOREDIRECTIONBITMAP窗口）
   // 比WindowFromPoint更全面（不依赖鼠标位置）
+  // 调试/自动测试模式(--exit-sec N>0)旁路 — 允许后台键盘注入(与上方驻留门卫同语义)
   extern bool g_fccKeyboardFocusLost;
-  if (g_fccKeyboardFocusLost) {
+  if (g_fccKeyboardFocusLost && g_debugExitSec <= 0) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
     for (int i = 0; i < g_vkToGlfwCount; i++)
@@ -1869,7 +1880,18 @@ static void processKeyboard(double curTime) {
     int vk = g_vkToGlfw[i].vk;
     bool down = inputKeyDown(vk);
     bool pressed = inputKeyPressed(vk);
+    bool wasDownKey = g_keyWasDown[glfwKey];
     g_keyWasDown[glfwKey] = down;
+
+    // 键盘事件广播到插件: 宿主API input_register 契约
+    // (0=key_down/1=key_up)。插件返回true=消费(捕获态) → 跳过keybind分发;
+    // ImGui键盘焦点(WantCaptureKeyboard)优先于插件捕获(输入框打字场景)。
+    if (pressed || (wasDownKey && !down)) {
+      bool consumedK = plugins().broadcastInputEvent(
+          pressed ? 0 : 1, glfwKey, (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      if (pressed && consumedK && !ImGui::GetIO().WantCaptureKeyboard)
+        continue;
+    }
 
     if (!pressed)
       continue; // 只处理边缘触发
@@ -1985,6 +2007,14 @@ static void processKeyboard(double curTime) {
       int glfwKey = g_vkToGlfw[i].glfw;
       int vk = g_vkToGlfw[i].vk;
       bool down = inputKeyDown(vk);
+
+      // 捕获键长按repeat不触发keybind(边沿按下路径同样跳过)
+      if (down && plugins().queryInputCaptured(glfwKey)) {
+        auto itR = s_repeatStates.find(glfwKey);
+        if (itR != s_repeatStates.end())
+          itR->second.wasDown = false;
+        continue;
+      }
 
       if (!down) {
         auto it = s_repeatStates.find(glfwKey);
@@ -3390,6 +3420,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             float radiusNorm = radius / (2.0f * g_config.sbScale);
             setGPUInteraction(pokeType, npos.x, npos.y, impulse, radiusNorm, 0,
                               0, 0);
+            // 物理碰撞事件广播(8=physics, key=pokeType)
+            plugins().broadcastInputEvent(8, pokeType, (int)cursorPos.x,
+                                          (int)cursorPos.y,
+                                          (int)impulse);
             v.needsUpdate = true;
             didSoftbodyImpulse = true;
           }
@@ -3761,14 +3795,35 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
   }
-  // 广播鼠标事件到插件（event_type: 3=mouse_down, 4=mouse_up）
+  // 广播鼠标事件到插件（event_type: 2=move, 3=mouse_down, 4=mouse_up）
+  // 全键(L/M/R)+移动(变化帧)
   {
     static bool s_lastLmb = false;
+    static bool s_lastMmb = false;
+    static bool s_lastRmb = false;
+    static float s_lastBcastX = -1e9f, s_lastBcastY = -1e9f;
+    int mods = getCurrentMods();
+    bool mmbDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
     if (lmbDown != s_lastLmb) {
-      int mods = getCurrentMods();
       plugins().broadcastInputEvent(lmbDown ? 3 : 4, 0 /*LMB*/,
                                     (int)v.lastMouseX, (int)v.lastMouseY, mods);
       s_lastLmb = lmbDown;
+    }
+    if (mmbDown != s_lastMmb) {
+      plugins().broadcastInputEvent(mmbDown ? 3 : 4, 1 /*MMB*/,
+                                    (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      s_lastMmb = mmbDown;
+    }
+    if (rmbDown != s_lastRmb) {
+      plugins().broadcastInputEvent(rmbDown ? 3 : 4, 2 /*RMB*/,
+                                    (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      s_lastRmb = rmbDown;
+    }
+    if (v.lastMouseX != s_lastBcastX || v.lastMouseY != s_lastBcastY) {
+      plugins().broadcastInputEvent(2 /*move*/, 0, (int)v.lastMouseX,
+                                    (int)v.lastMouseY, mods);
+      s_lastBcastX = v.lastMouseX;
+      s_lastBcastY = v.lastMouseY;
     }
   }
   v.lmbWasDown = lmbDown;

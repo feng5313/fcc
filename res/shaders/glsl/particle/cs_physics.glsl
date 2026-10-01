@@ -33,6 +33,8 @@ layout(local_size_x = 64) in;
 void main(){
     // --- 阶段1: 死粒子孤儿回收 (live<=0早退) ---
 #include "glsl/particle/physics/body/b1_recycle.glsl"
+    // --- 阶段1b: Lua钉住粒子 — 位置冻结/bio占格/击杀脉冲/存活即return ---
+#include "glsl/particle/physics/body/b1p_lua_pin.glsl"
     // --- 阶段2: 类型物理参数/质量/阻力/纸片变体/雪雹坠速 ---
 #include "glsl/particle/physics/body/b2_type_params.glsl"
     // --- 阶段3: 通用力 (重力/风场/湍流/鼠标交互, 产出fishSteer*语义) ---

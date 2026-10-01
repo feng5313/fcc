@@ -95,3 +95,8 @@ fcc.json
 secrets/
 *.dec.cpp
 *.pem
+
+# Python bytecode cache (scripts/ 工具运行时生成, 禁止入库)
+__pycache__/
+*.pyc
+

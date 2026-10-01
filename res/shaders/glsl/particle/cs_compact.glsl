@@ -25,8 +25,9 @@ void main() {
     // t6鱼群走mesh pass (vs_particle.glsl已把t6从billboard剔除, 留bb会两头落空→鱼不可见)
     // 动态类型: 按行为域查表分类 — 动态注册类型(register_type
     // behavior=X)自动进入X的pass列表(mesh/billboard/hail/fish), 零硬编码
+    // 17=静态mesh域(自注册模型): 合并mesh pass, 无家族形变/无视角旋转
     uint tDom = uBehaviorAlias[min(t, 63u)];
-    if (tDom==0u||tDom==1u||tDom==2u||tDom==3u||tDom==5u||tDom==6u||tDom==8u||tDom==11u||tDom==12u||tDom==16u) {
+    if (tDom==0u||tDom==1u||tDom==2u||tDom==3u||tDom==5u||tDom==6u||tDom==8u||tDom==11u||tDom==12u||tDom==16u||tDom==17u) {
         uint slot = atomicAdd(meshAlive, 1u);
         meshIdx[slot] = idx;
         if (tDom == 8u) {          // 冰雹写深度pass专属列表

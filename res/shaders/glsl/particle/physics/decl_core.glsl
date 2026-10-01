@@ -23,6 +23,17 @@ uniform int uKillType;
 // [64]=单帧可移除发射器上界(emitterAlive槽位同宽, 越界丢弃kill脉冲
 // =永生粒子残留满屏)
 uniform int uKillEmitters[64];
+// Lua标签击杀(8×vec4批量): [i]=(类型,tag值,位掩码,enable);
+// 命中=(粒子extra3.x类型匹配 && (extra3.x&mask)==(tag&mask)); w>0.5=有效,
+// 首个w<=0.5即止(CPU端连续填充); 单帧脉冲(kill_tagged RPC队列每帧
+// 最多消费8条); b1p钉住粒子自查(钉住分支不经c2清除脉冲块);
+// 非钉住粒子由c2统一消费。
+uniform vec4 uLuaKillTag[8];
+// Lua标签批量变换(4槽×3×vec4): 每槽[i]=[0](type,tag,mask,enable)
+// [1](dx,dy,scale,pivotX) [2](pivotY,sizeScale,0,0) — 命中同uLuaKillTag;
+// 槽[i]有效=[i][0].w>0.5, 首个无效即止; 应用:
+// pos.xy=pivot+(pos.xy-pivot)*scale+delta; size*=sizeScale
+uniform vec4 uLuaMove[12];
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[64]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
@@ -56,6 +67,8 @@ layout(std140) uniform Env {
     vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
     vec4 uMouseRadiusScale; // x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
+    vec4 uViewScale2; // x=viewScaleY(RT高比例) — RT宽高量化/封顶异步跳变时
+                      // y分量须按高比跟随(y用宽比会累计纵向漂移)
 };
 // per-emitter 面板风场 (风力×风向/湍流随emitter独立)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase (CPU恒0: 无归属=无风)

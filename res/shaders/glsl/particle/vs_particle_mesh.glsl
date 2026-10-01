@@ -221,7 +221,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
  if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
  // 单draw-call: 顶点超出该type(本变体)的mesh范围时跳过
  if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
-    int vi=gl_VertexID;
+     int vi=gl_VertexID;
     // 雪flake(hv0-3) billboard化 — mesh薄盘随机翻滚永远侧对镜头
     // (呈"扁扁一条斜线"), gl_VertexID<6构造面向相机quad, 忽略mesh顶点d0/d1;
     // vUV四角映射[0,1]² 六芒星贴图直采; vi>=6出屏丢弃。
@@ -300,6 +300,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
+        // 17=静态mesh域(register_type behavior=Count): 恒平视θ=0 —
+        // pos锚定屏幕平面+mesh/法线零旋转, 家族A环绕相机/视角滑条无效
+        if(thDomVa == 17u) camPitchAng = 0.0;
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         // === 鱼=真3D环绕相机(刚体一致) ===
         // 鱼世界系=水面xy+z水深(内置鱼群锚90°系) — 全鱼(含动态
@@ -1550,7 +1553,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     //   俯视(+90°): +Y(背/翅法线)→+Z(朝相机) → 看到背部; 仰视(-90°)看到腹部
     // 正确性: rp/rn/rtan/rbit全部用同一旋转矩阵, 保持空间一致性
     // flake billboard 跳过camPitch — quad恒面向相机(俯/仰视角下仍正对镜头)
+    // mesh视图角: 默认=camPitchAng; 静态mesh域(17)=0正对屏幕 —
+    // 正交投影(persp=1)语义=mesh投影位置/尺寸严格等于世界坐标:
+    // 旋转mesh会使投影尺寸≠size(立方体转24°垂直投影2.63×size>2×size
+    // =相邻方块重叠), 破坏"钉平面"契约。面间明暗由FS光照/注入承担
     float meshViewAng = camPitchAng;
+    if(uBehaviorAlias[min(uint(ti), 63u)] == 17u) meshViewAng = 0.0;
     if(!flakeBB){
         float cca=cos(meshViewAng), csa=sin(meshViewAng);
         // 位置
@@ -1756,8 +1764,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 旧"透视扭曲vfxB正弦位移"已禁用(与水波高度场无关); 真折射走mode4
         // 高度场梯度分支(与ps_render背景完全同源, 仅mode4固定位置水面鱼)
         if(false){}
-        // 世界空间顶点: 粒子位置 + mesh偏移 * size
-        // (鱼原生屏幕坐标 pos.xy=屏幕/z=纵深, 与其他类型同一投影路径)
+        // 世界空间顶点: 粒子位置 + mesh偏移 × size × RT_H/1080
+        // size与其他粒子同为1080基准 → RT尺寸变化时屏幕大小恒∝图片高
         vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
                              pos.y + rpHalo.y * size * screenScale,
                              pos.z + rpHalo.z * size * screenScale);
@@ -1808,6 +1816,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         vLocalPos = viewPos;
         // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
         float persp = focalLen / viewZ;
+        // 静态mesh域(17): 正交投影 — 位置/尺寸严格等于世界坐标(钉平面语义)
+        if(uBehaviorAlias[min(uint(ti), 63u)] == 17u){
+            persp = 1.0;
+            vNearFade = 1.0;
+        }
         vec2 screenPos = worldPos.xy * persp;
         // ── 鱼群水波折射 (GL自有水波sim直采) ──
         // dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
@@ -1942,6 +1955,11 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
 {
     vec4 lightParams = vEmLight;
+    // 光照表全0(无归属+无emitter类型): 用默认光, 否则恒黑
+    if(lightParams.x == 0.0 && lightParams.y == 0.0 &&
+       lightParams.z == 0.0 && lightParams.w == 0.0){
+        lightParams = vec4(90.0, 0.0, 1.0, 1.0);
+    }
     float rollRad  = radians(lightParams.x);
     float pitchRad = radians(lightParams.y);
     float lStr     = clamp(lightParams.z, 0.0, 2.0);
@@ -1994,8 +2012,8 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
  float phase=fract(sin(seed*0.013)*43758.5453)*6.2831853;
  float bt=uTime*6.2831853;
  float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
- vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
+  vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
  }else{
- vBlink=1.0;
- }
+  vBlink=1.0;
+  }
 }

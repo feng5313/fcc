@@ -121,7 +121,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
 // 设计天然兼容(仅读其编译时可见的前段字段)。
-#define FCC_PLUGIN_API_VERSION 32
+#define FCC_PLUGIN_API_VERSION 34
 // host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
 #define FCC_PLUGIN_API_VERSION_MIN 4
 
@@ -815,6 +815,17 @@ typedef struct FccHostApi {
     // 有任何绘制输出时传 true 恢复。不调用=恒视为活跃(向后兼容)。
     // 回调外调用: 应用于本插件全部绘制回调。
     void (*ui_draw_set_active)(bool active);
+
+    // ---- v34: 扩展自注册RPC域桥 (append-only) ----
+    // 插件 init 时调用一次注册桥函数(传 nullptr=清除注册)。
+    // 桥: fccRpcDispatch 对未知域回调 bridge(domain, op, jsonArgs)
+    // → JSON结果字符串(静态缓冲, 调用方立即拷贝) 或 nullptr=域未注册
+    // (宿主回落"unknown domain"报错)。
+    // 调用线程: HTTP线程或lua worker线程 — 插件实现需自行保证线程安全
+    // (lua插件将非worker调用排队到lua worker串行执行, 同步等待≤10s)。
+    void (*rpc_register_ext_bridge)(const char* (*bridge)(const char* domain,
+                                                          const char* op,
+                                                          const char* jsonArgs));
 
 } FccHostApi;
 

@@ -17,6 +17,7 @@
 //   - 注册/参数写入: mutex 保护(任意线程);
 //   - GL 应用(flush/上传): 仅粒子 owner 线程(main_dx11 pwPostJob 路由)。
 // ============================================================================
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -221,9 +222,15 @@ public:
     // 动态类型: = 已注册变体数(≥1; register_type 后未注册变体=0→emit无效域)
     int variantDomainCount(int type) const;
 
+    // 注册表版本(注册/注销/变体定义时递增) — shader uniform缓存
+    // (uTypeVariantCount等)按版本即时失效, 消除TTL滞后窗口(新注册类型
+    // 的spawn被旧缓存0值静默拒生=批数据永久丢失)
+    uint32_t version() const { return version_.load(std::memory_order_relaxed); }
+
 private:
     ParticleRegistry() = default;
     mutable std::mutex mtx_;
+    mutable std::atomic<uint32_t> version_{0};
     // [type][variantIdx] → 元信息; variantIdx = slot - typeTexBase(type)
     std::map<int, std::vector<VariantMeta>> variants_;
     std::map<int, std::vector<VariantParams>> params_;

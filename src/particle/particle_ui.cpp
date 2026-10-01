@@ -1779,15 +1779,8 @@ void ParticleUI::updateAndRender(float dt) {
 
   // 多slot: 只要任一slot仍有发射器就继续更新, 不能用当前编辑slot的active_一刀切
   // 否则切换到未激活的slot编辑时, 其它正在发射的配置也会全部停更
-  bool anyEmitters = !emitterIds_.empty();
-  if (!anyEmitters) {
-    for (const auto &g : slotEmitterGroups_) {
-      if (!g.empty()) {
-        anyEmitters = true;
-        break;
-      }
-    }
-  }
+  // (hasMainEmitters含RPC/扩展直加主系统的发射器 — 不经面板slot组)
+  bool anyEmitters = hasMainEmitters();
   if (!anyEmitters || !g_particleSystem)
     return;
 
@@ -1824,25 +1817,33 @@ void ParticleUI::updateAndRender(float dt) {
   // === 注意: 面板风+微风+声浪必须在 syncAllEmitterTransforms 之后、update
   // 之前写入, 否则每帧sync重写windBase会把外部风力抹掉。
   env.viewScale = 1.0f;
+  env.viewScaleY = 1.0f;
   env.viewPivotX = 0.0f;
   env.viewPivotY = 0.0f;
   env.viewDeltaX = 0.0f;
   env.viewDeltaY = 0.0f;
   if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
-    // viewScale = 本帧RT宽 / 上帧RT宽
+    // viewScale = 本帧RT宽 / 上帧RT宽; viewScaleY = 高比(独立)
     // RT宽=图片AABB宽(封顶/量化后)。CS把已有粒子pos×ratio → 粒子在RT空间的
     // 相对位置不变, overlay拉伸后与图片同步缩放。发射器每帧按新scopeW_(=RT宽)
     // 重算 → 新粒子位置自洽。粒子size: VS用RT_H/1080基准, RT封顶后size不再随
     // 图片放大而放大, 但overlay拉伸补回(数学推导见main_dx11.cpp对应注释),
     // 屏幕上粒子大小仍∝AABB_H, 与旧行为一致。
+    // ★宽高独立比例: RT宽高量化/封顶异步跳变时(宽先到cap高仍在变),
+    // y用宽比会累计纵向漂移(pin绝对坐标粒子不似鱼可自愈) → y按高比跟随
     float curRtScale = std::max((float)screenW_, 1e-6f);
+    float curRtScaleY = std::max((float)screenH_, 1e-6f);
     if (!haveLastImgWorld_) {
       haveLastImgWorld_ = true;
     } else {
       float ratio = curRtScale / std::max(lastImgScale_, 1e-6f);
+      float ratioY = curRtScaleY / std::max(lastImgScaleY_, 1e-6f);
       if (ratio < 0.25f || ratio > 4.0f)
         ratio = 1.0f;
+      if (ratioY < 0.25f || ratioY > 4.0f)
+        ratioY = 1.0f;
       env.viewScale = ratio;
+      env.viewScaleY = ratioY;
       // 枢轴=FBO/图片中心 (世界原点)
       env.viewPivotX = 0.0f;
       env.viewPivotY = 0.0f;
@@ -1850,6 +1851,7 @@ void ParticleUI::updateAndRender(float dt) {
     lastImgWorldX_ = 0.0f;
     lastImgWorldY_ = 0.0f;
     lastImgScale_ = curRtScale;
+    lastImgScaleY_ = curRtScaleY;
   } else {
     haveLastImgWorld_ = false;
   }
@@ -6005,15 +6007,8 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
     pendingKillAll_ = false;
   }
   // 多slot: 任一slot有发射器即需渲染 (勿用当前编辑slot的active_)
-  bool anyEmitters = !emitterIds_.empty();
-  if (!anyEmitters) {
-    for (const auto &g : slotEmitterGroups_) {
-      if (!g.empty()) {
-        anyEmitters = true;
-        break;
-      }
-    }
-  }
+  // (hasMainEmitters含RPC/扩展直加主系统的发射器 — 不经面板slot组)
+  bool anyEmitters = hasMainEmitters();
   if (!anyEmitters || !g_particleSystem)
     return false;
 
@@ -6110,15 +6105,10 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   if (!g_particleSystem || !pixelBuffer)
     return false;
 
-  bool anyEmitters = !emitterIds_.empty();
-  if (!anyEmitters) {
-    for (const auto &g : slotEmitterGroups_) {
-      if (!g.empty()) {
-        anyEmitters = true;
-        break;
-      }
-    }
-  }
+  // hasMainEmitters含RPC/扩展直加主系统的发射器(不经面板slot组) —
+  // 与updateAndRender/renderToBoundFBO同源, 否则worker模式PBO路径
+  // 恒早退(rendered=0=粒子死区)
+  bool anyEmitters = hasMainEmitters();
 
   // 0发射器早退前仍要泵异步贴图上传(set_pixels/m2p的pending队列只由
   // GL线程flush消费) — 否则"资源就绪前无发射器"场景槽永不上传, 扩展
@@ -6461,6 +6451,24 @@ bool ParticleUI::hasFsEmitters() const {
     for (int id : g)
       if (fsIsFsId(id))
         return true;
+  }
+  return false;
+}
+
+bool ParticleUI::hasMainEmitters() const {
+  // 主系统RPC直加发射器(lua扩展/脚本, 不经面板slot组)同样计入 —
+  // 与hasFsEmitters对称。面板slot组含当前编辑slot(emitterIds_)。
+  if (g_particleSystem && g_particleSystem->hasActiveEmitters())
+    return true;
+  // Lua出生类型/存量活粒子在场也需渲染pass(spawn_batch类型无发射器,
+  // 仅按emitter门控会"粒子在而不显示")
+  if (g_particleSystem && g_particleSystem->hasRenderableParticles())
+    return true;
+  if (!emitterIds_.empty())
+    return true;
+  for (const auto &g : slotEmitterGroups_) {
+    if (!g.empty())
+      return true;
   }
   return false;
 }

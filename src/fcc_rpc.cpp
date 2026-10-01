@@ -43,9 +43,11 @@
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
+#include "plugins/plugin_host.h"  // v34: 扩展RPC域桥(PluginHost::extRpcBridge)
 #include "debug_server.h"   // app.restart/screenshot_file —
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
 #include "fcc_version.h"    // app.info 对齐 /health 需 version 字段
+#include "sfx_file.h"       // audio域(WAV/OGG→XAudio2文件播放)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -53,6 +55,64 @@
 #endif
 #include <windows.h>  // GetTempPathA (app.screenshot 默认路径)
 #endif
+
+// ---- audio 域 — 通用文件音频播放(WAV/OGG→XAudio2) ----
+// play路径解析: 相对路径基于exe目录(扩展资产布局); OGG异步解码完成自动开播
+namespace {
+bool rpcAudio(const char* op, const nlohmann::json& args, nlohmann::json& out) {
+    if (!strcmp(op, "play")) {
+        std::string path = args.value("path", "");
+        if (path.empty()) { out["error"] = "play: path required"; return true; }
+        float vol = args.value("volume", 1.0f);
+        bool loop = args.value("loop", false);
+        int id = fccaudio::play(path.c_str(), vol, loop);
+        out["ok"] = id > 0;
+        out["id"] = id;
+        if (id <= 0) out["error"] = "play: init failed or bad file";
+        return true;
+    }
+    if (!strcmp(op, "stop")) {
+        fccaudio::stop((int)args.value("id", 0));
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "stop_all")) {
+        fccaudio::stopAll();
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "volume")) {
+        if (!args.contains("value")) { out["error"] = "volume: value required"; return true; }
+        bool any = fccaudio::setVolume((int)args.value("id", 0),
+                                       (float)args["value"].get<double>());
+        out["ok"] = any;
+        if (!any) out["error"] = "volume: no live channel";
+        return true;
+    }
+    if (!strcmp(op, "master")) {
+        if (args.contains("value"))
+            fccaudio::setMasterVolume((float)args["value"].get<double>());
+        out["ok"] = true;
+        out["value"] = fccaudio::masterVolume();
+        return true;
+    }
+    if (!strcmp(op, "status")) {
+        out["ok"] = true;
+        out["ready"] = fccaudio::ready();
+        out["master"] = fccaudio::masterVolume();
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& c : fccaudio::channels()) {
+            arr.push_back({{"id", c.id}, {"path", c.path},
+                           {"volume", c.volume}, {"loop", c.loop},
+                           {"playing", c.playing}});
+        }
+        out["channels"] = arr;
+        return true;
+    }
+    out["error"] = std::string("audio: unknown op '") + op + "'";
+    return true;
+}
+} // namespace
 
 // ---- 第二部分(particle/fbx/overlay 域)在独立翻译单元注册, 保持本文件精简 ----
 // 返回 true=已处理(out 填充结果); false=域不存在(由本文件回 error)
@@ -62,6 +122,7 @@ bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // 模型浏览/渲染域
+bool rpcXgl(const char* op, const nlohmann::json& args, nlohmann::json& out);   // Lua自注册渲染/计算管线
 } // namespace fccrpc
 
 // ---- shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
@@ -206,6 +267,22 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["key"] = key;
         out["lang"] = useLang;
         out["text"] = I18n::instance().trIn(useLang, key.c_str());
+        return true;
+    }
+    if (!strcmp(op, "set_scale")) {
+        // 图片显示缩放(自动化/debug-server; 等价滚轮缩放的终态)
+        // {scale: 0.05..40} 同步 target+速度清零(无动画直接落位)
+        float sc = args.value("scale", -1.0f);
+        if (sc > 0.05f && sc < 40.0f) {
+            g_viewer.scale = sc;
+            g_viewer.targetScale = sc;
+            g_viewer.zoomAnimating = false;
+            g_viewer.zoomVelocity = 0;
+            out["ok"] = true;
+            out["scale"] = sc;
+        } else {
+            out["error"] = "set_scale: scale out of range (0.05, 40)";
+        }
         return true;
     }
     (void)args;
@@ -554,6 +631,8 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (!strcmp(domain, "env"))  handled = rpcEnv(op, args, out);
         else if (!strcmp(domain, "ui")) handled = rpcUi(op, args, out);
         else if (strcmp(domain, "particle") == 0) handled = fccrpc::rpcParticle(op, args, out);
+        else if (strcmp(domain, "xgl") == 0) handled = fccrpc::rpcXgl(op, args, out);
+        else if (strcmp(domain, "audio") == 0) handled = rpcAudio(op, args, out);
         else if (strcmp(domain, "fbx") == 0) handled = fccrpc::rpcFbx(op, args, out);
         else if (strcmp(domain, "overlay") == 0) handled = fccrpc::rpcOverlay(op, args, out);
         else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out);
@@ -563,6 +642,17 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
         else if (strcmp(domain, "market") == 0) handled = rpcMarket(op, args, out);
         else {
+            // v34: 扩展自注册RPC域 — Lua插件经fcc.rpc_register注册的
+            // 域经桥分发(lua worker串行执行); 桥返回nullptr=未注册回落报错。
+            // 桥结果=完整JSON字符串(lua侧编码), 直接透传(绕过本函数的
+            // out dump — 桥负责保证合法JSON)。
+            if (auto bridge = PluginHost::extRpcBridge()) {
+                const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
+                if (r && *r) {
+                    s_buf = r;
+                    return s_buf.c_str();
+                }
+            }
             out["error"] = std::string("unknown domain '") + domain + "'";
             handled = true;
         }

@@ -96,8 +96,10 @@ struct EnvUBO {
     float typeWindScale[9*4];  // uTypeWindScale[9] — per-type [breezeScale, airwaveScale] packed 2 types per vec4
     float mouseInteract[4];    // uMouse — xy=鼠标坐标, z=吸引强度, w=散开冲量
     float mouseRadiusScale[4]; // uMouseRadiusScale — x=鼠标吸引/驱离影响半径倍率
-                               // (主系统1.0, FS全屏粒子2.0; std140末尾追加
+                               // (主系统1.0, FS全屏2.0; std140末尾追加
                                //  不破坏现有字段偏移, 其他shader的Env block较小无妨)
+    float viewScale2[4];       // uViewScale2 — x=viewScaleY(RT高比例; 宽高
+                               // 独立量化跳变时y须按高比跟随, std140末尾追加同理)
 };
 
 // 鎵嬪姩鍔犺浇鐨凣L4.3+鍑芥暟鎸囬拡
@@ -489,7 +491,9 @@ struct ParticleSystem::GPUResources {
     GLuint physicsProgram = 0;
     GLuint emitProgram = 0;
     GLuint defragProgram = 0; // 帧首 freeList 全量重建 CS
-
+    GLuint luaSpawnProgram = 0; // Lua精确批出生 CS (staging→粒子槽)
+    GLuint luaClearProgram = 0; // Lua快照清场 CS (type匹配→死态+orphan标记)
+    GLuint luaSetStateProgram = 0; // Lua活粒子属性批更新 CS (set_state)
     // 娓叉煋绋嬪簭
     GLuint renderProgram = 0;
     // Quad VAO (空VAO, 顶点数据从SSBO生成)
@@ -501,6 +505,11 @@ struct ParticleSystem::GPUResources {
     // 生物粒子空间网格 SSBO (binding=15): 64³格×4槽(ids+info各uvec4, 8MB)
     // + bioOwner[maxParticles]槽位归属表(4MB@1M)。鱼行为域6专用; killAll整块清零。
     GLuint bioGridSSBO = 0;
+    // Lua出生staging SSBO (binding=17): [0]=count + 2048项×20f;
+    // CPU批量SubData后单dispatch消费
+    GLuint luaSpawnSSBO = 0;
+    // Lua set_state staging SSBO (binding=18): [0]=count + 2048项×8f
+    GLuint luaSetStateSSBO = 0;
     bool initialized = false;
 };
 
@@ -624,6 +633,32 @@ std::vector<uint32_t> counters(136, 0); // 136=头鱼槽46+余量(快照cntSnap[
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
 
+    // ---- Lua出生staging SSBO (binding=17) ----
+    // 布局与 cs_lua_spawn.glsl 严格一致: [0]=count(u32) [1..3]=pad +
+    // 2048项×80B(20f); owner线程update消费: 批SubData→dispatch→清count。
+    {
+        glGenBuffers(1, &gpu_->luaSpawnSSBO);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->luaSpawnSSBO);
+        const GLsizeiptr lsTotal = 16 + (GLsizeiptr)2048 * 80;
+        glBufferData(GL_SHADER_STORAGE_BUFFER, lsTotal, nullptr, GL_DYNAMIC_DRAW);
+        static const uint32_t lsZero[4] = {0, 0, 0, 0};
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 16, lsZero);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+
+    // ---- Lua set_state staging SSBO (binding=18) ----
+    // 布局与 cs_lua_setstate.glsl 严格一致: [0]=count(u32) [1..3]=pad +
+    // 2048项×48B(12f); owner线程update消费(Pass0c): 批SubData→dispatch。
+    {
+        glGenBuffers(1, &gpu_->luaSetStateSSBO);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->luaSetStateSSBO);
+        const GLsizeiptr ssTotal = 16 + (GLsizeiptr)2048 * 48;
+        glBufferData(GL_SHADER_STORAGE_BUFFER, ssTotal, nullptr, GL_DYNAMIC_DRAW);
+        static const uint32_t ssZero[4] = {0, 0, 0, 0};
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 16, ssZero);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
@@ -642,6 +677,16 @@ std::vector<uint32_t> counters(136, 0); // 136=头鱼槽46+余量(快照cntSnap[
     // warmupComputeImpl(stage=2, part2 phys JIT前) — 不占启动关键路径
     gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
     if (!gpu_->emitProgram) { shutdown(); return false; }
+
+    // Lua精确批出生 CS (staging→粒子槽, 与emit协议同源)
+    gpu_->luaSpawnProgram = glShaderCache::buildProgramCS("particle_lua_spawn", kCS_LuaSpawn());
+    if (!gpu_->luaSpawnProgram) { shutdown(); return false; }
+    // Lua快照清场 CS (type匹配→死态+orphan标记, 与b1_recycle配套)
+    gpu_->luaClearProgram = glShaderCache::buildProgramCS("particle_lua_clear", kCS_LuaClear());
+    if (!gpu_->luaClearProgram) { shutdown(); return false; }
+    // Lua活粒子属性批更新 CS (set_state, 长寿粒子零respawn重绘)
+    gpu_->luaSetStateProgram = glShaderCache::buildProgramCS("particle_lua_setstate", kCS_LuaSetState());
+    if (!gpu_->luaSetStateProgram) { shutdown(); return false; }
 
     // 帧首 freeList 全量重建 CS (排水困境, 详见 cs_defrag.glsl)
     gpu_->defragProgram = glShaderCache::buildProgramCS("particle_defrag", kCS_Defrag());
@@ -767,6 +812,8 @@ void ParticleSystem::shutdown() {
         if (gpu_->counterSSBO) glDeleteBuffers(1, &gpu_->counterSSBO);
         if (gpu_->slotEpochSSBO) glDeleteBuffers(1, &gpu_->slotEpochSSBO);
         if (gpu_->bioGridSSBO) glDeleteBuffers(1, &gpu_->bioGridSSBO);
+        if (gpu_->luaSpawnSSBO) glDeleteBuffers(1, &gpu_->luaSpawnSSBO);
+        if (gpu_->luaSetStateSSBO) glDeleteBuffers(1, &gpu_->luaSetStateSSBO);
         if (gpu_->emitterSSBO) glDeleteBuffers(1, &gpu_->emitterSSBO);
         if (gpu_->meshIndexSSBO) glDeleteBuffers(1, &gpu_->meshIndexSSBO);
         if (gpu_->bbIndexSSBO) glDeleteBuffers(1, &gpu_->bbIndexSSBO);
@@ -783,6 +830,9 @@ void ParticleSystem::shutdown() {
         if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
         if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
         if (gpu_->defragProgram) glDeleteProgram(gpu_->defragProgram);
+        if (gpu_->luaSpawnProgram) glDeleteProgram(gpu_->luaSpawnProgram);
+        if (gpu_->luaClearProgram) glDeleteProgram(gpu_->luaClearProgram);
+        if (gpu_->luaSetStateProgram) glDeleteProgram(gpu_->luaSetStateProgram);
         if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
         if (gpu_->dummyVAO) myDeleteVertexArrays(1, &gpu_->dummyVAO);
         delete gpu_;
@@ -795,6 +845,7 @@ void ParticleSystem::shutdown() {
     if (variantSSBO_) { glDeleteBuffers(1, &variantSSBO_); variantSSBO_ = 0; }
     if (meshProgram_) { glDeleteProgram(meshProgram_); meshProgram_ = 0; }
     if (rainProgram_) { glDeleteProgram(rainProgram_); rainProgram_ = 0; }
+    luaPipelines_.shutdown();   // xgl管线清场(程序+SSBO)
     clearGroundMask();
     clearWaterMask();
     clearAtmosMask();
@@ -874,20 +925,21 @@ static void uploadTypeUniforms(GLuint prog) {
     // 判定(L186 varDom)所在mesh程序收不到该表(恒0) → 动态注册类型(≥17,
     // 如鱼缸36物种)变体号一律落入共享池回退clamp(texIdx-dynBase+10,10,15)
     // = 错物种参数(尺寸/动画/行为全错)。
-    // TTL缓存64次调用(~0.3s@60fps双系统):
-    // registry变更仅启动注册期, 与shader重编译≥500ms延迟同量级; 全部
-    // 调用点在粒子GL owner线程(单线程, static无竞争)。
+    // 缓存失效=registry版本号驱动(注册/注销/变体定义即时刷新):
+    // 旧TTL缓存(64次≈0.3s)滞后窗口内新注册类型uTypeVariantCount=0
+    // → cs_lua_spawn静默拒生(条目消费=批数据永久丢失)。
+    // 全部调用点在粒子GL owner线程(单线程, static无竞争)。
     loc = myGetUniformLocation(prog, "uTypeVariantCount[0]");
     if (loc >= 0 && myUniform1iv) {
         static int vcCache[kMaxParticleTypes];
-        static unsigned vcAge = 64;   // 首次立即填充
-        if (vcAge >= 64) {
-            vcAge = 0;
+        static uint32_t vcVer = 0xFFFFFFFFu;
+        uint32_t regVer = ParticleRegistry::instance().version();
+        if (vcVer != regVer) {
+            vcVer = regVer;
             auto& reg = ParticleRegistry::instance();
             for (int i = 0; i < kMaxParticleTypes; i++)
                 vcCache[i] = reg.variantDomainCount(i);
         }
-        vcAge++;
         myUniform1iv(loc, kMaxParticleTypes, vcCache);
     }
 }
@@ -1128,6 +1180,10 @@ void ParticleSystem::killTypeParticles(int typeIdx) {
         typeIdx == (int)ParticleType::Rain)
         return;
     pendingKillType_ = typeIdx;
+    // 重发3帧: 兜杀spawn出生落在窗口外的高位槽
+    pendingKillRepeat_ = 3;
+    // 同步清spawn出生类型渲染位(该类全灭后不再参与渲染pass)
+    luaSpawnTypeMask_ &= ~(1ull << typeIdx);
 }
 
 // 清除指定发射器所有存量粒子 — 面板删除slot时立刻清除该slot粒子显示
@@ -1149,6 +1205,156 @@ void ParticleSystem::killEmitterParticles(const std::vector<int> &ids) {
     }
 }
 
+// === Lua精确出生staging / 标签击杀 / 生物网格信息 ===
+int ParticleSystem::setLuaSpawnBatch(const std::vector<float>& items) {
+    if (items.empty()) return 0;
+    static constexpr int kItemFloats = 20;
+    int n = (int)(items.size() / kItemFloats);
+    int queued = 0, dropped = 0;
+    // spawn_batch出生的类型并入渲染typeMask — typeMask按emitters构建,
+    // 无emitter的出生类型不在掩码→渲染pass跳过="粒子在但不显示"。
+    // 置位保持到killAll/killType。
+    {
+        int maskN = std::min(n, (int)items.size() / kItemFloats);
+        for (int i = 0; i < maskN; i++) {
+            int ty = (int)items[(size_t)i * kItemFloats + 8];
+            if (ty >= 0 && ty < 64) luaSpawnTypeMask_ |= (1ull << ty);
+        }
+    }
+    std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+    for (int i = 0; i < n; i += 2048) {
+        int cnt = std::min(2048, n - i);
+        // 排队上限16批(32768项): 防owner停滞无限堆积(调用方按负数感知丢弃)
+        if ((int)luaSpawnPending_.size() >= 16) { dropped += cnt; continue; }
+        LuaSpawnEntry e;
+        e.items.assign(items.begin() + (size_t)i * kItemFloats,
+                       items.begin() + (size_t)(i + cnt) * kItemFloats);
+        luaSpawnPending_.push_back(std::move(e));
+        queued += cnt;
+    }
+    return dropped ? -dropped : queued;
+}
+
+int ParticleSystem::snapshotBatch(const std::vector<float>& items,
+                                  const std::vector<int>& clearTypes) {
+    static constexpr int kItemFloats = 20;
+    if (items.size() / kItemFloats > 2048) return 0;   // 快照必须单批原子
+    // 快照type渲染掩码置位(同spawn) + 清staging/kill队列旧项 + 取消
+    // kill重发 — 全部在锁内原子完成, 防旧快照项/旧kill与新快照交错
+    {
+        std::lock_guard<std::mutex> klk(luaKillMtx_);
+        for (int ty : clearTypes) {
+            if (ty < 0 || ty >= 64) continue;
+            // 1. kill队列同type项剔除(tag kill会杀新快照块)
+            luaKillPending_.erase(
+                std::remove_if(luaKillPending_.begin(), luaKillPending_.end(),
+                               [ty](const LuaKillTag& k) {
+                                   return (int)k.type == ty;
+                               }),
+                luaKillPending_.end());
+            // 2. kill_type重发取消(重发兜杀会误杀新快照块)
+            if (pendingKillType_ == ty) { pendingKillRepeat_ = 0; }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+        for (int ty : clearTypes) {
+            if (ty < 0 || ty >= 64) continue;
+            // 3. staging旧批同type项剔除(旧快照/普通项晚出生=残留)
+            for (auto& ent : luaSpawnPending_) {
+                if (ent.clearTypes.empty()) continue;   // 普通批fx等: 剔除同type项
+                std::vector<float> keep;
+                keep.reserve(ent.items.size());
+                for (size_t i = 0; i + kItemFloats <= ent.items.size();
+                     i += kItemFloats) {
+                    if ((int)ent.items[i + 8] == ty) continue;
+                    keep.insert(keep.end(), ent.items.begin() + i,
+                                ent.items.begin() + i + kItemFloats);
+                }
+                // 快照批整体丢弃(被更新的快照取代, 清场由新批负责)
+                ent.items.swap(keep);
+            }
+            // 旧快照批(含同clearType)整体移除
+            luaSpawnPending_.erase(
+                std::remove_if(luaSpawnPending_.begin(), luaSpawnPending_.end(),
+                               [ty](const LuaSpawnEntry& e) {
+                                   for (int ct : e.clearTypes)
+                                       if (ct == ty) return true;
+                                   return false;
+                               }),
+                luaSpawnPending_.end());
+            luaSpawnTypeMask_ |= (1ull << ty);
+        }
+        // 4. 前插(优先消费, 下一Pass0b即生效)
+        LuaSpawnEntry e;
+        e.items = items;
+        e.clearTypes = clearTypes;
+        luaSpawnPending_.insert(luaSpawnPending_.begin(), std::move(e));
+    }
+    return (int)(items.size() / kItemFloats);
+}
+
+int ParticleSystem::killTagged(int type, uint32_t tag, uint32_t mask,
+                               int exGen, float spawnSeq) {
+    if (type < 0 || type >= kMaxParticleTypes) return 0;
+    std::lock_guard<std::mutex> lk(luaKillMtx_);
+    // 队列上限64: 每帧消费kLuaKillBatch条(480/s), 正常需求远低于此;
+    // 溢出丢弃由返回0感知(调用方降级/重试)
+    if (luaKillPending_.size() >= 64) return 0;
+    // 重发3帧: 兜杀spawn出生落在窗口外的高位槽(窗口下帧才扩展)
+    luaKillPending_.push_back({(float)type, (float)tag, (float)mask, 1.0f,
+                                3, exGen & 0xFF, spawnSeq});
+    return (int)luaKillPending_.size();
+}
+
+int ParticleSystem::moveTagged(int type, uint32_t tag, uint32_t mask,
+                               float dx, float dy, float scale,
+                               float px, float py, float sizeScale,
+                               float spawnSeq) {
+    if (type < 0 || type >= kMaxParticleTypes) return 0;
+    std::lock_guard<std::mutex> lk(luaMoveMtx_);
+    // 与kill同容量; 每帧消费4条(240/s); spawnSeq=出生批水位门栏
+    if (luaMovePending_.size() >= 64) return 0;
+    luaMovePending_.push_back({(float)type, (float)tag, (float)mask, 1.0f,
+                                dx, dy, scale, px, py, sizeScale, spawnSeq});
+    return (int)luaMovePending_.size();
+}
+
+int ParticleSystem::setStateBatch(const std::vector<float>& items) {
+    if (items.empty() || items.size() % 12 != 0) return 0;
+    std::lock_guard<std::mutex> lk(luaSetStateMtx_);
+    // 队列上限16批: 每帧消费一批(2048条); 溢出整批丢弃由返回0感知
+    if (luaSetStatePending_.size() >= 16) return 0;
+    int n = (int)(items.size() / 12);
+    if (n > 2048) n = 2048;
+    luaSetStatePending_.push_back(std::vector<float>(
+        items.begin(), items.begin() + (size_t)n * 12));
+    return n;
+}
+
+ParticleSystem::BioGridInfo ParticleSystem::getBioGridInfo() const {
+    BioGridInfo b;
+    b.enabled = false;
+    auto& reg = ParticleRegistry::instance();
+    for (const auto& em : emitters_) {
+        if (em.type < 0) continue;
+        if (reg.behaviorOf(em.type) == (int)ParticleType::Fish) {
+            b.enabled = true;
+            break;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        b.dim[i] = bioDim_[i];
+        b.min[i] = bioDomMin_[i];
+        b.max[i] = bioDomMax_[i];
+        b.cell[i] = (bioDomMax_[i] - bioDomMin_[i]) /
+                    std::max(bioDim_[i], 1.0f);
+    }
+    b.cellDiag = std::sqrt(b.cell[0] * b.cell[0] + b.cell[1] * b.cell[1] +
+                           b.cell[2] * b.cell[2]);
+    return b;
+}
+
 void ParticleSystem::clearEmitters() {
     // 含火焰发射器时, 无限寿命火焰粒子须随之消亡
     // 鸟顶格30=无限寿命同理 — 含鸟发射器时鸟粒子须随之消亡
@@ -1165,6 +1371,7 @@ void ParticleSystem::clearEmitters() {
 
 void ParticleSystem::killAllParticles() {
     if (!gpu_) return;
+    luaSpawnTypeMask_ = 0;   // 全灭清spawn出生渲染位
 // 重建空闲列表: 所有粒子都可用
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
 // 逆序初始化, 与init()一致; 第一个分配的是索引0
@@ -1972,6 +2179,115 @@ void ParticleSystem::update(float dt) {
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 
+    // ---- Pass 0b: Lua精确批出生 (defrag重建freeList后/物理前) ----
+    // 消费staging队列一批/帧(2048项): SubData→dispatch→count清零由本批重写。
+    // 出生即入池: 同帧物理可处理(b1p钉住分支当帧claim生物格)。
+    // 快照批(clearTypes非空): 先cs_lua_clear逐type清场(死态+orphan标记→
+    // 同帧physics的b1_recycle统一回收bio槽/配额/freeList)再出生 —
+    // 同帧原子"清+写", 渲染层数据纯函数快照。
+    {
+        LuaSpawnEntry entry;
+        {
+            std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+            if (!luaSpawnPending_.empty()) {
+                entry = std::move(luaSpawnPending_.front());
+                luaSpawnPending_.erase(luaSpawnPending_.begin());
+                luaSpawnConsumed_++;   // 水位: move脉冲消费的门栏
+            }
+        }
+        if (!entry.clearTypes.empty() && gpu_->luaClearProgram) {
+            glUseProgram(gpu_->luaClearProgram);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+            GLint lcLoc = myGetUniformLocation(gpu_->luaClearProgram,
+                                               "uMaxParticles");
+            if (lcLoc >= 0) myUniform1i(lcLoc, maxParticles_);
+            for (int ct : entry.clearTypes) {
+                GLint ctLoc = myGetUniformLocation(gpu_->luaClearProgram,
+                                                   "uClearType");
+                if (ctLoc >= 0) myUniform1i(ctLoc, ct);
+                int clearGroups = (maxParticles_ + 63) / 64;
+                myDispatchCompute(clearGroups, 1, 1);
+                myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+            }
+            glUseProgram(0);
+        }
+        const std::vector<float>& batch = entry.items;
+        if (!batch.empty() && gpu_->luaSpawnProgram && gpu_->luaSpawnSSBO) {
+            int cnt = (int)(batch.size() / 20);
+            if (cnt > 2048) cnt = 2048;
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->luaSpawnSSBO);
+            uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 16, hdr);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 16,
+                            (GLsizeiptr)cnt * 80, batch.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+            glUseProgram(gpu_->luaSpawnProgram);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 17, gpu_->luaSpawnSSBO);
+            if (variantSSBO_) {
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
+                uploadTypeUniforms(gpu_->luaSpawnProgram);
+            }
+            GLint lsLoc;
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uMaxParticles");
+            if (lsLoc >= 0) myUniform1i(lsLoc, maxParticles_);
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uPhysRange");
+            if (lsLoc >= 0) myUniform1i(lsLoc, std::max(csRangeFloor_, 512));
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uTimeSeedLS");
+            if (lsLoc >= 0)
+                myUniform1ui(lsLoc,
+                             (GLuint)(env_.time * 1000.0) ^ 0x9E3779B9u);
+            int lsGroups = (cnt + 63) / 64;
+            myDispatchCompute(lsGroups, 1, 1);
+            myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+            glUseProgram(0);
+        }
+    }
+
+    // ---- Pass 0c: Lua活粒子属性批更新 (set_state, 出生后/物理前) ----
+    // 消费staging一批/帧(2048条): SubData→全池扫描dispatch→命中窄写。
+    // 同帧物理按新pin/bio语义运行(钉住↔休眠切换即占格/让格)。
+    {
+        std::vector<float> batch;
+        {
+            std::lock_guard<std::mutex> lk(luaSetStateMtx_);
+            if (!luaSetStatePending_.empty()) {
+                batch = std::move(luaSetStatePending_.front());
+                luaSetStatePending_.erase(luaSetStatePending_.begin());
+            }
+        }
+        if (!batch.empty() && gpu_->luaSetStateProgram && gpu_->luaSetStateSSBO) {
+            int cnt = (int)(batch.size() / 12);
+            if (cnt > 2048) cnt = 2048;
+            if (cnt > 0) {
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->luaSetStateSSBO);
+                uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, 16, hdr);
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, 16,
+                                (GLsizeiptr)cnt * 48, batch.data());
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+                glUseProgram(gpu_->luaSetStateProgram);
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 18, gpu_->luaSetStateSSBO);
+                if (variantSSBO_) {
+                    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, variantSSBO_);
+                    uploadTypeUniforms(gpu_->luaSetStateProgram);
+                }
+                GLint ssLoc =
+                    myGetUniformLocation(gpu_->luaSetStateProgram, "uMaxParticles");
+                if (ssLoc >= 0) myUniform1i(ssLoc, maxParticles_);
+                int ssGroups = (maxParticles_ + 63) / 64;
+                myDispatchCompute(ssGroups, 1, 1);
+                myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                glUseProgram(0);
+            }
+        }
+    }
+
     // ---- Pass 1: 物理步进 ----
     // phys懒加载后, 不走warmup的路径(--test-particle-gl e2e
     // 在主循环前退出, 两条warmup调用均未执行)physicsProgram恒0 → glUseProgram(0)
@@ -2000,6 +2316,7 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[1] = env_.windTimeScale;
     envUBO.windParams[2] = env_.time;
 envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换粒子
+    envUBO.viewScale2[0] = env_.viewScaleY; // RT高比例(y分量独立跟随)
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
 // z=水花强度(vfxC); w仍作水波时长参考
@@ -2328,7 +2645,11 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                             sizeof(zeros), zeros);
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
-        pendingKillType_ = -1; // 本帧已消费
+        if (pendingKillRepeat_ > 1 && !physDeferred_) {
+            pendingKillRepeat_--;     // 重发帧: 窗口扩展后兜杀高位槽
+        } else {
+            pendingKillType_ = -1;    // 本帧已消费(或重发次数用尽)
+        }
         // 清除指定发射器存量粒子 (面板删除slot → 立刻清除该slot粒子显示)
         {
             GLint keLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillEmitters[0]");
@@ -2350,6 +2671,79 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 // program无此uniform(旧缓存shader?) → 直接丢弃防永久滞留
                 for (int &k : pendingKillEmitters_)
                     k = -1;
+            }
+        }
+        // Lua标签击杀脉冲批量(每帧最多kLuaKillBatch=8条连续填充,
+        // [i].w>0.5=有效, 首个w<0.5即止); 消费时repeat>1的条目排尾重发
+        // (兜杀窗口外高位槽, 不阻塞新鲜kill — 批量8槽下重发与新鲜并容)
+        {
+            float killTag[8][4] = {};
+            int nKill = 0;
+            {
+                std::lock_guard<std::mutex> lk(luaKillMtx_);
+                std::vector<LuaKillTag> repush;   // 帧后回队=跨帧重发
+                while (nKill < kLuaKillBatch && !luaKillPending_.empty()) {
+                    const LuaKillTag k = luaKillPending_.front();
+                    // 水位门栏: 队头spawnSeq>已消费出生批数→保留到下帧
+                    // (关联出生批尚未消费, 先行kill会杀旧代空窗闪烁);
+                    // physDeferred帧不dispatch同样保留。
+                    if (physDeferred_
+                        || k.spawnSeq > (float)luaSpawnConsumed_ + 0.5f)
+                        break;
+                    luaKillPending_.erase(luaKillPending_.begin());
+                    // 重发仅在队列空闲时(机会主义)+跨帧: 高频消行场景
+                    // 需求可达~6条/帧, 无条件×3重发会挤占批量容量反致
+                    // 丢弃; 同帧重复消费无意义(状态未变)。
+                    // 窗口覆盖(keep emitter配额)下单帧命中已足够。
+                    if (k.repeat > 1 && luaKillPending_.empty())
+                        repush.push_back(
+                            {(float)k.type, (float)k.tag, (float)k.mask,
+                             1.0f, k.repeat - 1, k.exGen, k.spawnSeq});
+                    killTag[nKill][0] = k.type;
+                    killTag[nKill][1] = k.tag;
+                    killTag[nKill][2] = k.mask;
+                    // w=1+排除代/256: shader解析(floor((w-1)*256+0.5)),
+                    // 排除代∈[0,15]时gen位等于该代的命中块跳过(换血
+                    // 不误杀紧随出生的新代); 255(无排除)解析>15.5=全杀
+                    killTag[nKill][3] =
+                        1.0f + (float)(k.exGen & 0xFF) / 256.0f;
+                    nKill++;
+                }
+                for (const auto& rk : repush)
+                    luaKillPending_.push_back(rk);
+            }
+            GLint ltLoc2 = myGetUniformLocation(gpu_->physicsProgram, "uLuaKillTag");
+            if (ltLoc2 >= 0 && myUniform4fv)
+                myUniform4fv(ltLoc2, 8, (const float*)killTag);
+            // move_tagged脉冲批量(4槽×3vec4, 每帧drain 4条=240/s):
+            // [i*3+0]=(type,tag,mask,enable) [i*3+1]=(dx,dy,scale,pivotX)
+            // [i*3+2]=(pivotY,sizeScale,0,0); 首个[i*3].w<=0.5即止(shader同序)。
+            // 水位门栏: 队头条目spawnSeq>已消费出生批数→保留到下帧
+            // (其关联出生批尚未消费, 先行move会no-op=出生落旧位错位);
+            // physDeferred帧不dispatch同样保留。
+            {
+                float moveTag[48] = {};
+                int nMove = 0;
+                {
+                    std::lock_guard<std::mutex> lk(luaMoveMtx_);
+                    while (nMove < 4 && !luaMovePending_.empty()) {
+                        const LuaMoveTag& m = luaMovePending_.front();
+                        if (physDeferred_
+                            || m.spawnSeq > (float)luaSpawnConsumed_ + 0.5f)
+                            break;
+                        float* dst = moveTag + nMove * 12;
+                        dst[0] = m.type;  dst[1] = m.tag;
+                        dst[2] = m.mask;  dst[3] = m.enable;
+                        dst[4] = m.dx;    dst[5] = m.dy;
+                        dst[6] = m.scale; dst[7] = m.px;
+                        dst[8] = m.py;    dst[9] = m.sizeScale;
+                        luaMovePending_.erase(luaMovePending_.begin());
+                        nMove++;
+                    }
+                }
+                GLint mvLoc = myGetUniformLocation(gpu_->physicsProgram, "uLuaMove");
+                if (mvLoc >= 0 && myUniform4fv)
+                    myUniform4fv(mvLoc, 12, moveTag);
             }
         }
 
@@ -2594,6 +2988,8 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
         }
         typeMask |= s_stickyTypes;
     }
+    // spawn_batch出生类型并入(无emitter的类型渲染掩码缺口)
+    typeMask |= luaSpawnTypeMask_;
     drawTypeMask_ = typeMask ? typeMask : 0ull;
     // 慢帧探针输出 (">200ms=卡死级冻结, 正常稳态<5ms)
     {
@@ -2636,6 +3032,13 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
     if (tFirst) {
         tTag("update-end");
         firstFrameTimed_ = true;
+    }
+    // Lua自注册管线 — 帧首消费跨线程上传队列(worker逐帧push不阻塞),
+    // 随后CS dispatch(update末 — 粒子物理后, 消费/生产Lua实例SSBO;
+    // binding 20..23与粒子域正交)
+    if (!luaPipelines_.empty()) {
+        luaPipelines_.drainUploads();
+        luaPipelines_.dispatchCS(env_.time);
     }
     glUseProgram(0);
 }
@@ -2962,6 +3365,9 @@ static std::string progsSigFor(bool mesh, bool rain, bool ripple) {
     if (!addCS("particle_physics", "glsl/particle/cs_physics.glsl") ||
         !addCS("particle_emit", "glsl/particle/cs_emit.glsl") ||
         !addCS("particle_defrag", "glsl/particle/cs_defrag.glsl") ||
+        !addCS("particle_lua_spawn", "glsl/particle/cs_lua_spawn.glsl") ||
+        !addCS("particle_lua_clear", "glsl/particle/cs_lua_clear.glsl") ||
+        !addCS("particle_lua_setstate", "glsl/particle/cs_lua_setstate.glsl") ||
         !addCS("particle_compact", "glsl/particle/cs_compact.glsl") ||
         !addCS("particle_meshsort", "glsl/particle/cs_mesh_sort.glsl") ||
         !addCS("particle_bbsort", "glsl/particle/cs_bb_sort.glsl") ||
@@ -3033,6 +3439,9 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         discard(n.physics);
         discard(n.emit);
         discard(n.defrag);
+        discard(n.luaSpawn);
+        discard(n.luaClear);
+        discard(n.luaSetState);
         discard(n.compact);
         discard(n.sort);
         discard(n.bbSort);
@@ -3047,10 +3456,13 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
     };
     std::string sPhys, sEmit, sDefrag, sCompact, sSort, sBbSort, sFill,
         sVS, sFS, sMeshVS, sMeshFS, sRainVS, sRainFS,
-        sRDrop, sRUpd, sRRender;
+        sRDrop, sRUpd, sRRender, sLuaSpawn, sLuaClear, sLuaSetState;
     if (!psrcCopy("glsl/particle/cs_physics.glsl", sPhys) ||
         !psrcCopy("glsl/particle/cs_emit.glsl", sEmit) ||
         !psrcCopy("glsl/particle/cs_defrag.glsl", sDefrag) ||
+        !psrcCopy("glsl/particle/cs_lua_spawn.glsl", sLuaSpawn) ||
+        !psrcCopy("glsl/particle/cs_lua_clear.glsl", sLuaClear) ||
+        !psrcCopy("glsl/particle/cs_lua_setstate.glsl", sLuaSetState) ||
         !psrcCopy("glsl/particle/cs_compact.glsl", sCompact) ||
         !psrcCopy("glsl/particle/cs_mesh_sort.glsl", sSort) ||
         !psrcCopy("glsl/particle/cs_bb_sort.glsl", sBbSort) ||
@@ -3069,19 +3481,27 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
                                            "glsl/particle/cs_emit.glsl");
     n.defrag = glShaderCache::buildProgramCS("particle_defrag", sDefrag.c_str(),
                                              "glsl/particle/cs_defrag.glsl");
+    n.luaSpawn = glShaderCache::buildProgramCS("particle_lua_spawn", sLuaSpawn.c_str(),
+                                                "glsl/particle/cs_lua_spawn.glsl");
+    n.luaClear = glShaderCache::buildProgramCS("particle_lua_clear", sLuaClear.c_str(),
+                                                "glsl/particle/cs_lua_clear.glsl");
+    n.luaSetState = glShaderCache::buildProgramCS("particle_lua_setstate",
+                                                  sLuaSetState.c_str(),
+                                                  "glsl/particle/cs_lua_setstate.glsl");
     n.compact = glShaderCache::buildProgramCS("particle_compact", sCompact.c_str(),
-                                              "glsl/particle/cs_compact.glsl");
+                                               "glsl/particle/cs_compact.glsl");
     n.sort = glShaderCache::buildProgramCS("particle_meshsort", sSort.c_str(),
-                                           "glsl/particle/cs_mesh_sort.glsl");
+                                            "glsl/particle/cs_mesh_sort.glsl");
     n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", sBbSort.c_str(),
-                                             "glsl/particle/cs_bb_sort.glsl");
+                                              "glsl/particle/cs_bb_sort.glsl");
     n.fillSentinel = glShaderCache::buildProgramCS("particle_fill_sentinel", sFill.c_str(),
-                                                   "glsl/particle/cs_fill_sentinel.glsl");
+                                                    "glsl/particle/cs_fill_sentinel.glsl");
     n.render = glShaderCache::buildProgramVSFS("particle_render", sVS.c_str(), sFS.c_str(),
-                                               "glsl/particle/vs_particle.glsl",
-                                               "glsl/particle/fs_particle.glsl");
-    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
-        !n.bbSort || !n.fillSentinel || !n.render) {
+                                                "glsl/particle/vs_particle.glsl",
+                                                "glsl/particle/fs_particle.glsl");
+    if (!n.physics || !n.emit || !n.defrag || !n.luaSpawn || !n.luaClear ||
+        !n.luaSetState ||
+        !n.compact || !n.sort || !n.bbSort || !n.fillSentinel || !n.render) {
         cleanup();
         return false;
     }
@@ -3151,10 +3571,13 @@ bool ParticleSystem::buildBaseProgramSet() {
     };
     std::string sPhys, sEmit, sDefrag, sCompact, sSort, sBbSort, sFill,
         sVS, sFS, sMeshVS, sMeshFS, sRainVS, sRainFS,
-        sRDrop, sRUpd, sRRender;
+        sRDrop, sRUpd, sRRender, sLuaSpawnB, sLuaClearB, sLuaSetStateB;
     if (!srcB("glsl/particle/cs_physics.glsl", sPhys) ||
         !srcB("glsl/particle/cs_emit.glsl", sEmit) ||
         !srcB("glsl/particle/cs_defrag.glsl", sDefrag) ||
+        !srcB("glsl/particle/cs_lua_spawn.glsl", sLuaSpawnB) ||
+        !srcB("glsl/particle/cs_lua_clear.glsl", sLuaClearB) ||
+        !srcB("glsl/particle/cs_lua_setstate.glsl", sLuaSetStateB) ||
         !srcB("glsl/particle/cs_compact.glsl", sCompact) ||
         !srcB("glsl/particle/cs_mesh_sort.glsl", sSort) ||
         !srcB("glsl/particle/cs_bb_sort.glsl", sBbSort) ||
@@ -3172,7 +3595,7 @@ bool ParticleSystem::buildBaseProgramSet() {
         return false;
     }
     struct Prog { unsigned int id; const char* name; };
-    Prog progs[13];
+    Prog progs[18];
     int n = 0;
     progs[n++] = {glShaderCache::buildProgramCS("particle_physics", sPhys.c_str(),
                                                 "glsl/particle/cs_physics.glsl"),
@@ -3183,6 +3606,16 @@ bool ParticleSystem::buildBaseProgramSet() {
     progs[n++] = {glShaderCache::buildProgramCS("particle_defrag", sDefrag.c_str(),
                                                 "glsl/particle/cs_defrag.glsl"),
                   "cs_defrag"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_lua_spawn", sLuaSpawnB.c_str(),
+                                                 "glsl/particle/cs_lua_spawn.glsl"),
+                   "cs_lua_spawn"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_lua_clear", sLuaClearB.c_str(),
+                                                 "glsl/particle/cs_lua_clear.glsl"),
+                    "cs_lua_clear"};
+    progs[n++] = {glShaderCache::buildProgramCS("particle_lua_setstate",
+                                                 sLuaSetStateB.c_str(),
+                                                 "glsl/particle/cs_lua_setstate.glsl"),
+                    "cs_lua_setstate"};
     progs[n++] = {glShaderCache::buildProgramCS("particle_compact", sCompact.c_str(),
                                                 "glsl/particle/cs_compact.glsl"),
                   "cs_compact"};
@@ -3256,7 +3689,9 @@ bool ParticleSystem::holdsProgram(unsigned int prog) const {
     if (!prog) return false;
     if (gpu_) {
         if (gpu_->physicsProgram == prog || gpu_->emitProgram == prog ||
-            gpu_->defragProgram == prog || gpu_->compactProgram == prog ||
+            gpu_->defragProgram == prog || gpu_->luaSpawnProgram == prog ||
+            gpu_->luaClearProgram == prog || gpu_->luaSetStateProgram == prog ||
+            gpu_->compactProgram == prog ||
             gpu_->sortProgram == prog || gpu_->bbSortProgram == prog ||
             gpu_->fillSentinelProgram == prog || gpu_->renderProgram == prog)
             return true;
@@ -3273,7 +3708,8 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     // (编译失败占位)仍走下方失败分支。
     if (!n.sig.empty() && !n.physics && !n.emit && !n.defrag && !n.compact &&
         !n.sort && !n.bbSort && !n.fillSentinel && !n.render && !n.mesh &&
-        !n.rain && !n.rippleDrop && !n.rippleUpdate && !n.rippleRender) {
+        !n.rain && !n.rippleDrop && !n.rippleUpdate && !n.rippleRender &&
+        !n.luaSpawn && !n.luaSetState) {
         std::lock_guard<std::mutex> lk(progsSigMtx_);
         if (n.sig == progsSig_) {
             lastReloadOk_.store(true);   // 编译状态回报(lua注入验证)
@@ -3291,14 +3727,15 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
             glShaderCache::forgetProgram(prog);
             glDeleteProgram(prog);
         };
-        one(n.physics); one(n.emit); one(n.defrag); one(n.compact);
+        one(n.physics); one(n.emit); one(n.defrag); one(n.luaSpawn);
+        one(n.compact);
         one(n.sort); one(n.bbSort); one(n.fillSentinel); one(n.render);
         one(n.mesh); one(n.rain);
         one(n.rippleDrop); one(n.rippleUpdate); one(n.rippleRender);
         n = ReloadProgs{};
     };
-    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
-        !n.bbSort || !n.fillSentinel || !n.render) {
+    if (!n.physics || !n.emit || !n.defrag || !n.luaSpawn || !n.compact ||
+        !n.sort || !n.bbSort || !n.fillSentinel || !n.render) {
         lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
         setReloadError(glShaderCache::lastBuildError());
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
@@ -3355,6 +3792,9 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     swapProg(gpu_->physicsProgram, n.physics);
     swapProg(gpu_->emitProgram, n.emit);
     swapProg(gpu_->defragProgram, n.defrag);
+    swapProg(gpu_->luaSpawnProgram, n.luaSpawn);
+    swapProg(gpu_->luaClearProgram, n.luaClear);
+    swapProg(gpu_->luaSetStateProgram, n.luaSetState);
     swapProg(gpu_->compactProgram, n.compact);
     swapProg(gpu_->sortProgram, n.sort);
     swapProg(gpu_->bbSortProgram, n.bbSort);
@@ -5063,6 +5503,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                     myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, lastMeshAlive_);
                     myUniform1i(loc, 0);
                 }
+                // 正常pass (uHaloPass=0): 合并mesh类型主体绘制
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, lastMeshAlive_);
             }
         }
@@ -5204,6 +5645,11 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
     glDisable(GL_BLEND);
     glUseProgram(0);
+    // Lua自注册管线渲染(render末 — mesh/bb pass后;
+    // 各管线自管混合/深度状态, count[0]实例化绘制)
+    if (!luaPipelines_.empty())
+        luaPipelines_.renderVSFS(gpu_->dummyVAO, screenW_, screenH_,
+                                 env_.time);
     rMark2(3);   // bb pass完成
     if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0)
         dbgPrint("[rndr#%d] head=%.1f sorts=%.1f mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d)\n",
@@ -5356,9 +5802,12 @@ bool ParticleSystem::hasExternalWindConsumers() const {
 }
 
 // VS鱼尺寸公式全部输入单源快照(诊断用)
-int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
+int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out, int typeFilter,
+                                        int maxFish, int* nTotal) const {
     out.clear();
     if (!gpu_ || !initialized_) return 0;
+    if (maxFish < 1) maxFish = 1;
+    if (maxFish > 20000) maxFish = 20000;
     const int cnt = maxParticles_;
     std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
@@ -5376,17 +5825,25 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out) const {
     }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     if (!ok) return 0;
-    // 活粒子槽: velLife.w>0, 上限600条, 不限type==6 — 动态鱼类别
-    // (type≥17)同样需要VS尺寸链离线重放; 类型过滤由分析端按typeColor.x做)
-    // 每鱼原样拷32f(含尾部extra2/extra3自定义状态槽, RPC报stride=32)
-    const int kMaxFish = 600;
+    // 活粒子槽: velLife.w>0, typeFilter>=0只留该type(测量无截断假象,
+    // nTotal=过滤后总数不受maxFish截断), 每粒子原样拷32f(含尾部
+    // extra2/extra3自定义状态槽, RPC报stride=32)
     int nFish = 0;
-    for (int i = 0; i < cnt && nFish < kMaxFish; i++) {
+    int nAll = 0;
+    for (int i = 0; i < cnt; i++) {
         if (buf[(size_t)i * PARTICLE_FLOATS + 7] > 0.0f) {
-            for (int k = 0; k < PARTICLE_FLOATS; k++) out.push_back(buf[(size_t)i * PARTICLE_FLOATS + k]);
+            if (typeFilter >= 0) {
+                int ty = (int)(buf[(size_t)i * PARTICLE_FLOATS + 16] + 0.5f);
+                if (ty != typeFilter) continue;
+            }
+            nAll++;
+            if (nFish >= maxFish) continue;
+            for (int k = 0; k < PARTICLE_FLOATS; k++)
+                out.push_back(buf[(size_t)i * PARTICLE_FLOATS + k]);
             nFish++;
         }
     }
+    if (nTotal) *nTotal = nAll;
     // env/uniform块(19): time, dt, ripplePersp, perturb, rAct, maskActive,
     // cx, cy, dw, dh, cosR, sinR, rtW, rtH, worldW, worldH, uvLocal, imgRectW, imgRectH
     out.push_back((float)env_.time);

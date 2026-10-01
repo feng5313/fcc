@@ -210,6 +210,12 @@ public:
     ParticleMesh* mutableMesh(int type) {
         return (type >= 0 && type < (int)meshes.size()) ? &meshes[type] : nullptr;
     }
+    // set_mesh用: type超出当前容量时扩容(上限64=粒子类型总数上限)
+    ParticleMesh* ensureMesh(int type) {
+        if (type < 0 || type >= 64) return nullptr;
+        if (type >= (int)meshes.size()) meshes.resize(type + 1);
+        return &meshes[type];
+    }
 
     // === Mesh Cache (预生成, 避免每次运行时生成82728顶点) ===
     bool saveCache(const char* path);

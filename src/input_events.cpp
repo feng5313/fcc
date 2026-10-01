@@ -136,6 +136,14 @@ int inputVkToGlfw(int vk) {
   return s_vkToGlfw[vk];
 }
 
+int inputGlfwToVk(int glfwKey) {
+  ensureMapInit();
+  for (int vk = 0; vk < 256; vk++)
+    if (s_vkToGlfw[vk] == glfwKey)
+      return vk;
+  return -1;
+}
+
 void inputPollSpecialKeys() {
   // Media keys often arrive as WM_APPCOMMAND, not WM_KEY*.
   static const int kSpecial[] = {

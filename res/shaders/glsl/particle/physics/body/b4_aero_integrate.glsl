@@ -257,15 +257,18 @@
     }
 
     // 视图跟随: 平移 + 绕图片中心缩放 (缩放漏跟会导致水花/水波相对画面偏移)
+    // y按高比(uViewScale2.x)独立跟随 — RT宽高量化/封顶异步跳变时宽比≠高比,
+    // y用宽比会累计纵向漂移(绝对坐标粒子不自愈; 鱼靠行为域游动掩盖)
     float viewScale = uWindParams.w;
-    if(abs(viewScale - 1.0) > 1e-4){
+    if(abs(viewScale - 1.0) > 1e-4 || abs(uViewScale2.x - 1.0) > 1e-4){
         vec2 pivot = vec2(uBoundsMin.w, uBoundsMax.w);
-        pos.xy = pivot + (pos.xy - pivot) * viewScale;
+        vec2 scV = vec2(viewScale, uViewScale2.x);
+        pos.xy = pivot + (pos.xy - pivot) * scV;
         // 飞鸟速度跟图片缩放: 只缩位置不缩速度 → 缩得越小飞得越快
-        if(type==5u) vel.xy *= viewScale;
-        // 贴地水体尺寸随图片等比, 避免位置对齐后外观脱节
+        if(type==5u) vel.xy *= scV;
+        // 贴地水体尺寸随图片等比, 避免位置对齐后外观脱节 (几何平均)
         if(type==14u || type==15u || (type==7u && p.extra.w > 0.5))
-            size = clamp(size * viewScale, 2.0, 400.0);
+            size = clamp(size * sqrt(viewScale * uViewScale2.x), 2.0, 400.0);
     }
     // 发射器一次性平移增量 (十字星拖动/位置滑条变化):
     // 归属本emitter的已有粒子整体平移跟随 — 而非只在新位置重新发射。

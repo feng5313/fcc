@@ -1066,6 +1066,15 @@ static int64_t s_luaTaskId = 0;     // >0 = 已入队
 static bool s_luaDone = false;      // 结果已打印
 static double s_luaFirstTry = 0;    // 首次入队尝试时刻(60s插件不可用超时)
 
+// ==== --run <name> 参数状态(lua扩展注册的游戏/功能入口) ====
+// fcc.register_run(name, fn) 注册; fcc.run(name) 未注册返回{pending=true}
+// → 1s 重试(扩展加载中), 60s 超时报错退出。
+static std::string s_runName;
+static int64_t s_runTaskId = 0;
+static bool s_runDone = false;
+static double s_runFirstTry = 0;
+static double s_runLastTry = 0;
+
 // --lua 结果打印(print输出+返回值; [LUA_ERROR: ]前缀解析)
 static void fccLuaPrintResult(const std::string &result) {
   size_t epos = result.find("[LUA_ERROR: ");
@@ -1132,6 +1141,53 @@ static void fccLuaPumpDrainOnExit() {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   dbgPrint("[fcc] --lua 排水2s仍无结果(脚本可能仍在执行/挂起)\n");
+}
+
+// --run <name> pump: lua扩展注册入口启动(fcc.register_run/fcc.run)
+// 结果JSON: {"ok":true}=入口已执行; {"ok":false,"pending":true}=未注册
+// (扩展加载中)→1s重试; 60s超时=fccForceExitNow(插件不可用/名字不存在)。
+static void fccRunPumpTick(double curTime) {
+  if (s_runName.empty() || s_runDone) return;
+  if (s_runTaskId <= 0) {
+    if (s_runFirstTry == 0) s_runFirstTry = curTime;
+    // 1s 重试节流(pending 回落后重投)
+    if (curTime - s_runLastTry < 1.0) return;
+    s_runLastTry = curTime;
+    if (plugins().pluginsScanned()) {
+      std::string code = "return fcc.run and fcc.json_encode(fcc.run('"
+                         + s_runName + "')) or 'no-run-api'";
+      s_runTaskId = plugins().luaExec(code.c_str());
+    }
+    if (s_runTaskId <= 0 && curTime - s_runFirstTry > 60.0) {
+      cliPrint(_("错误: --run %s 无法执行(lua 插件不可用)\n"),
+               s_runName.c_str());
+      fccForceExitNow(1, 200);
+    }
+    return;
+  }
+  char rbuf[65536];
+  int64_t rid = plugins().luaPoll(rbuf, sizeof(rbuf));
+  if (rid == s_runTaskId) {
+    s_runTaskId = 0;   // 允许pending重投
+    std::string res(rbuf);
+    if (res.find("\"pending\":true") != std::string::npos ||
+        res.find("\"pending\": true") != std::string::npos) {
+      if (curTime - s_runFirstTry > 60.0) {
+        cliPrint(_("错误: --run %s 60s内未注册(fcc.register_run)\n"),
+                 s_runName.c_str());
+        fccForceExitNow(1, 200);
+      }
+      return;   // 下个节流窗口重试
+    }
+    s_runDone = true;
+    if (res.find("\"ok\":true") != std::string::npos) {
+      cliPrint(_("--run %s 已启动\n"), s_runName.c_str());
+    } else {
+      cliPrint(_("--run %s 异常: %s\n"), s_runName.c_str(), res.c_str());
+    }
+    return;
+  }
+  if (rid > 0) debugServerStashLuaResult(rid, rbuf);
 }
 
 // ============================================================================
@@ -2095,6 +2151,9 @@ int main(int argc, char **argv) {
         if (s_dbgSrvPort <= 0) s_dbgSrvPort = 8620;
       } else if (a == "--lua" && i + 1 < argc) {
         s_luaCode = argv[++i] ? argv[i] : "";
+      } else if (a == "--run" && i + 1 < argc) {
+        // lua扩展注册的游戏/功能入口(--run <name>)
+        s_runName = argv[++i] ? argv[i] : "";
       } else if (a == "--host" && i + 1 < argc) {
         std::string hp = argv[++i] ? argv[i] : "";
         size_t colon = hp.rfind(':');
@@ -2743,8 +2802,11 @@ int main(int argc, char **argv) {
     // hasFsEmitters() 门控(含"FS系统有活跃发射器"与"面板slot组含FS id"
     // 两种来源)。
     const bool partVideoBlocked = (g_viewer.isVideo || g_viewer.isAnimatedGif);
+    // hasMainEmitters: 主系统RPC直加发射器(lua扩展/脚本路径, 面板未开时
+    // isActive()=false)同样触发主系统pass — 与FS pass的hasFsEmitters对称
     const bool mainPassOn =
-        !partVideoBlocked && particles::g_particleUI->isActive();
+        !partVideoBlocked && (particles::g_particleUI->isActive() ||
+                              particles::g_particleUI->hasMainEmitters());
     const bool fsPassOn =
         !partVideoBlocked && particles::g_particleUI->hasFsEmitters();
     if (fsPassOn || mainPassOn) {
@@ -4601,6 +4663,8 @@ int main(int argc, char **argv) {
 
       // ---- --lua 本地启动脚本 pump (文件级函数, 见 main 前) ----
       fccLuaPumpTick(curTime);
+      // ---- --run <name> 扩展入口 pump(fcc.register_run/fcc.run) ----
+      fccRunPumpTick(curTime);
 
       // 声浪/声场系统更新(主体内置) — 参数同步 + 固定60Hz步进 + 声场冲击分发
       // (不依赖mpv插件)
@@ -5293,7 +5357,10 @@ int main(int argc, char **argv) {
                         editor::isEditorActive() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||
-                          particles::g_particleUI->isActive())) ||
+                          particles::g_particleUI->isActive() ||
+                          // RPC/扩展发射器在跑(面板可关) — 休眠=粒子帧停更
+                          particles::g_particleUI->hasMainEmitters() ||
+                          particles::g_particleUI->hasFsEmitters())) ||
                         plugins().hasDrawCallbacks();
         if (!g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
@@ -6712,16 +6779,19 @@ int main(int argc, char **argv) {
       // (扩展FS发射器): 门控须含 hasFsEmitters() — 脚本/RPC 注册的 FS 发射器
       // 面板未开时 isActive()=false, 若只按isActive门控主循环不投递粒子帧
       // → FS pass 永不执行(右键菜单开关扩展FS层不依赖粒子面板)。
-      // FS 发射器存在即视为需要粒子帧。
-      const bool fsOnlyGate = particles::g_particleUI &&
-                              particles::g_particleUI->hasFsEmitters();
+      // (主系统RPC发射器): hasMainEmitters() 同理 — lua扩展在主系统直加的
+      // 发射器/emitter须触发粒子帧投递, 否则主系统pass死区(update不跑)。
+      const bool extEmitterGate =
+          particles::g_particleUI &&
+          (particles::g_particleUI->hasFsEmitters() ||
+           particles::g_particleUI->hasMainEmitters());
       if ((contentReady || (s_pwMode && g_viewer.dimsLoaded)) &&
           s_particleInitDone &&
           (particlesReadyFlag() ||
            (s_pwMode && particles::g_particleUI &&
-            (particles::g_particleUI->isActive() || fsOnlyGate))) &&
+            (particles::g_particleUI->isActive() || extEmitterGate))) &&
           particles::g_particleUI && glParticleCtx &&
-          (particles::g_particleUI->isActive() || fsOnlyGate) &&
+          (particles::g_particleUI->isActive() || extEmitterGate) &&
           !aq::effectsDisabled() &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         int particleW = g_dx11.width;
@@ -6953,7 +7023,8 @@ int main(int argc, char **argv) {
         platformFsOverlayHide();
       }
       if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
-          !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
+          !particles::g_particleUI->hasFsEmitters() &&
+          !particles::g_particleUI->hasMainEmitters() && s_particleTex) {
         if (s_particleTex != s_particleInterop.dxTexId)
           dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;

@@ -37,6 +37,17 @@
 | API 版本 | 废弃项 | 替代 | shim 落点 | 移除版本 |
 |----------|--------|------|-----------|----------|
 | 1 | （无） | — | — | — |
+| 2 | （无新增废弃） | — | — | — |
+
+### v2 (#2077) 新增 API 面
+
+| 类别 | API | 说明 |
+|------|-----|------|
+| 事件总线 | `fcc.events.on/off/off_all/emit/timer/debug_key/key_code/key_name/stats` | 高性能事件: 定时(tick/timer)/键盘(key)/鼠标(mouse)/UI/粒子/物理/动画/自定义; `opts.capture=true`=独占处理权(最后注册的独占者独占: 其余订阅者不收事件, key/mouse/wheel同时消费宿主输入) |
+| 扩展RPC域 | `fcc.rpc_register(domain, handler)` / `fcc.register_run(name, fn)` / `fcc.run(name)` | Lua自注册debug-server域(HTTP /rpc/<domain>/<op>同源) + `--run <name>`命令行入口 |
+| 粒子精确出生 | particle域 `spawn_batch`/`kill_tagged`/`move_tagged`/`bio_grid_info` | 20f/项精确出生(位置/类型/变体/tag/pin钉住/威胁体长), tag位掩码批量击杀, tag位掩码批量变换(dx/dy/scale/pivot/size_scale), 生物网格几何查询 |
+| 自注册Shader管线 | xgl域 `pipeline_register`/`buffer_upload`(data或data_b64)/`buffer_count`/`uniforms`/`pipeline_remove`/`pipelines` | vs+fs实例化渲染(render末)+cs计算(update末), SSBO binding20..23, 自动uniform uTime/uScreenSize/uInstanceCount/uBufferCount, 跨线程上传队列 |
+| 音频 | audio域 `play`/`stop`/`stop_all`/`volume`/`master`/`status` | WAV直解析/OGG异步解码→XAudio2, 通道音量/循环, 相对路径基于exe目录 |
 
 > 新增示例（模板）：
 >
