@@ -312,15 +312,18 @@ void killMusicInstances() {
 }
 
 // ============================================================================
-// 鼠标穿透：SetWindowRgn 精确命中区域
-// updateWindowHitRegion构建交互区域 → s_interactiveRgn + SetWindowRgn
-// 区域外鼠标穿透到桌面（SetWindowRgn裁剪窗口命中区域）
+// 鼠标穿透：SetWindowRgn 精确命中区域 + 阴影带 WS_EX_TRANSPARENT 开关
+// updateWindowHitRegion构建两套区域:
+//   SetWindowRgn 区域(渲染+命中裁剪, 含阴影) + s_interactiveRgn(真实交互,
+//   不含阴影带; 手势期间临时并入阴影带)
+// 区域外鼠标穿透到桌面; 阴影带在区域内但通过 WS_EX_TRANSPARENT 命中跳过
+// 同样穿透到桌面(窗口已标记 WS_EX_LAYERED+SLWA(255), 见 createLayeredWindow)
 //
 // EqualRgn优化: SetWindowRgn只在区域真正变化时调用
 // 图片静止时区域不变→跳过SetWindowRgn→避免DWM每帧重组合
 // 拖拽/动画时区域变化→正常调用SetWindowRgn
 // ============================================================================
-static HRGN s_interactiveRgn = nullptr;  // 精确交互区域（不含阴影），供fccIsPointInteractive + SetWindowRgn
+static HRGN s_interactiveRgn = nullptr;  // 真实交互区域(不含阴影带, 手势期间并入), 供fccIsPointInteractive+穿透开关
 static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
 
@@ -384,9 +387,21 @@ void updateMousePassthrough(bool mouseOnImage) {
 }
 
 // 更新窗口交互区域: 图片+信息栏+面板, 区域外鼠标穿透
-// SetWindowRgn设置窗口命中区域（DComp窗口同时也裁剪渲染，因此须含阴影）
+// 两套区域语义:
+//   targetRgn → SetWindowRgn: 渲染+命中的窗口裁剪区域(DComp窗口区域同时
+//   裁剪渲染和命中), 图片矩形含阴影边距(软矩形)保住阴影渲染;
+//   s_interactiveRgn → fccIsPointInteractive: 真实可交互区域(图片硬矩形,
+//   不含阴影带), 同时驱动函数末尾的阴影带鼠标穿透开关(WS_EX_TRANSPARENT)。
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
+
+    // 鼠标手势进行中(任一键按住): 阴影带保持交互语义(曲线点拖拽/绘制可跨带),
+    // 并冻结穿透开关 — 见函数末尾"阴影带鼠标穿透开关"
+    bool btnHeld = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_XBUTTON1) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_XBUTTON2) & 0x8000) != 0;
 
     HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 
@@ -399,9 +414,12 @@ void updateWindowHitRegion() {
         DeleteObject(topStrip);
     }
 
-    // 图片区域（含阴影——SetWindowRgn在DComp窗口同时裁剪渲染和命中）
+    // 图片区域 — hitRgn 并入硬矩形(无阴影边距): 阴影带不参与鼠标交互;
+    // 软矩形(+shadowPx)只并入 SetWindowRgn 区域保住阴影渲染
     // 图片隐藏模式 — 图片与阴影均不渲染，命中区域同步排除
     // （鼠标穿透到桌面/下层窗口；全屏粒子 overlay 是独立窗口不受影响）
+    int softX1 = 0, softY1 = 0, softX2 = 0, softY2 = 0;
+    bool softValid = false;
     if (g_viewer.dimsLoaded && !g_viewer.imageHidden) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
@@ -419,15 +437,22 @@ void updateWindowHitRegion() {
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bbHalfW = halfW * c + halfH * s;
         float bbHalfH = halfW * s + halfH * c;
-        int x1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
-        int y1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
-        int x2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
-        int y2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
-        if (x2 > x1 && y2 > y1) {
-            HRGN imgRgn = CreateRectRgn(x1, y1, x2, y2);
+        // 硬矩形: 图片AABB(交互区域)
+        int hx1 = std::max(0, (int)(cx - bbHalfW));
+        int hy1 = std::max(0, (int)(cy - bbHalfH));
+        int hx2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW));
+        int hy2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH));
+        if (hx2 > hx1 && hy2 > hy1) {
+            HRGN imgRgn = CreateRectRgn(hx1, hy1, hx2, hy2);
             CombineRgn(hitRgn, hitRgn, imgRgn, RGN_OR);
             DeleteObject(imgRgn);
         }
+        // 软矩形: 图片AABB+阴影边距(仅渲染保留, 不进交互区域)
+        softX1 = std::max(0, (int)(cx - bbHalfW - shadowPx));
+        softY1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
+        softX2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
+        softY2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
+        softValid = (softX2 > softX1 && softY2 > softY1);
     }
 
     // 信息栏
@@ -617,7 +642,8 @@ void updateWindowHitRegion() {
     bool desktopFullScreen = desktopWallpaperIsActive();
     bool forceFullScreen = particleFullScreen || desktopFullScreen;
 
-    // 2. 更新 s_interactiveRgn（与 SetWindowRgn 一致，供fccIsPointInteractive使用）
+    // 2. 更新 s_interactiveRgn(交互区域, 供fccIsPointInteractive) 与
+    //    targetRgn(SetWindowRgn 区域 = 交互区域 ∪ 阴影软矩形)
     if (s_interactiveRgn) DeleteObject(s_interactiveRgn);
     HRGN targetRgn;
     if (forceFullScreen) {
@@ -626,8 +652,20 @@ void updateWindowHitRegion() {
     } else {
         s_interactiveRgn = CreateRectRgn(0, 0, 1, 1);
         CombineRgn(s_interactiveRgn, hitRgn, nullptr, RGN_COPY);
+        // 手势进行中: 阴影带并入交互区域(曲线点拖拽/绘制跨带不中断)
+        if (btnHeld && softValid) {
+            HRGN soft = CreateRectRgn(softX1, softY1, softX2, softY2);
+            CombineRgn(s_interactiveRgn, s_interactiveRgn, soft, RGN_OR);
+            DeleteObject(soft);
+        }
         targetRgn = CreateRectRgn(0, 0, 1, 1);
         CombineRgn(targetRgn, hitRgn, nullptr, RGN_COPY);
+        // 阴影软矩形并入 SetWindowRgn 区域(渲染保留; 命中穿透由下方开关负责)
+        if (softValid) {
+            HRGN soft = CreateRectRgn(softX1, softY1, softX2, softY2);
+            CombineRgn(targetRgn, targetRgn, soft, RGN_OR);
+            DeleteObject(soft);
+        }
     }
     DeleteObject(hitRgn);
 
@@ -653,6 +691,46 @@ void updateWindowHitRegion() {
         // 收拖拽; 图片外区域不变, 仍可点到其他程序.
         queueWindowRgn(targetRgn);
     }
+
+    // ── 阴影带鼠标穿透开关 ──
+    // SetWindowRgn 在 DComp 窗口同时裁剪渲染+命中: 区域须含阴影(否则阴影被
+    // 裁掉), 但含阴影则阴影带截获鼠标。矛盾解法(fsOverlay同款机制): 窗口
+    // 标记 WS_EX_LAYERED+SLWA(255)(不劫持DComp像素流, 仅使 WS_EX_TRANSPARENT
+    // 命中跳过生效), 按光标位置开关 WS_EX_TRANSPARENT:
+    //   ON  = 整窗命中跳过 → 阴影带(及区域外)点击/滚轮直达桌面/下层窗口
+    //   OFF = 正常交互
+    // 手势进行中(btnHeld)冻结当前状态: 图片侧起手的拖拽/绘制跨阴影带不中断,
+    // 桌面侧起手的点击继续归桌面(按下时刻状态延续到释放)。
+    static bool s_passthroughOn = false;
+    if (IsIconic(g_hwnd)) return;  // 最小化时窗口本就不可命中, 保持现状
+    bool wantOn = s_passthroughOn;
+    POINT cp, lc;
+    if (GetCursorPos(&cp)) {
+        lc = cp;
+        ScreenToClient(g_hwnd, &lc);
+        wantOn = !(s_interactiveRgn && PtInRegion(s_interactiveRgn, lc.x, lc.y));
+    }
+    if (btnHeld) wantOn = s_passthroughOn;
+    // 每帧核对样式: 穿透位 + WS_EX_LAYERED 在位
+    // (插件透明度复位 cb_window_set_opacity(1.0) 会移除 WS_EX_LAYERED →
+    //  穿透机制失效; 重新标记并 SLWA(255)=全不透明, 与复位语义一致)
+    LONG_PTR exStyle = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+    LONG_PTR wantStyle = exStyle;
+    if (wantOn) wantStyle |= WS_EX_TRANSPARENT;
+    else wantStyle &= ~WS_EX_TRANSPARENT;
+    bool relayer = false;
+#ifdef FCC_USE_DX11
+    if (!g_fastRenderMode && !(wantStyle & WS_EX_LAYERED)) {
+        wantStyle |= WS_EX_LAYERED;
+        relayer = true;
+    }
+#endif
+    if (wantStyle != exStyle) {
+        SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, wantStyle);
+        if (relayer)
+            SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
+    }
+    s_passthroughOn = wantOn;
 }
 
 // ============================================================================
@@ -738,14 +816,21 @@ HWND createLayeredWindow(int width, int height) {
     // 此时窗口必须有 DWM 重定向表面 → 创建时就不带 WS_EX_NOREDIRECTIONBITMAP
     DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
     bool vmCompat = dx11IsBasicRenderDriver();
+    // WS_EX_LAYERED 两种路径都需要:
+    //   VM: UPLW 逐像素 alpha 呈现(弃 SetWindowRgn);
+    //   正常 DComp: SLWA(255) 仅标记分层 — 不劫持 DComp 像素流, 但使
+    //   WS_EX_TRANSPARENT 命中跳过生效(阴影带鼠标穿透开关的载体,
+    //   updateWindowHitRegion 末尾按光标位置开关, fsOverlay 同款机制)
+    vmCompatEx |= WS_EX_LAYERED;
     if (!vmCompat) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
-    else vmCompatEx |= WS_EX_LAYERED;  // UPLW逐像素alpha呈现, 弃SetWindowRgn
     g_hwnd = CreateWindowExW(
         vmCompatEx,
         L"fccWindow", L"fcc",
         WS_POPUP | WS_MINIMIZEBOX,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+    if (g_hwnd && !vmCompat)
+        SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
     if (vmCompat)
         dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
 #else
