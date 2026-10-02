@@ -103,15 +103,26 @@
                                 / uImgContent.zw;
                         p.extra3.zw = clamp(aN, vec2(-2.5), vec2(3.5))
                                     + vec2(10.0);
-                        // move的sizeScale同样重导出进尺寸锚(防覆盖)
-                        if (p.extra.w > 0.0)
-                            p.extra.w = p.posSize.w / uImgContent.w;
+                        // move的sizeScale同样重导出进尺寸锚(防覆盖);
+                        // 锚语义=size/h×rtH/1080(消费式的逆运算)
+                        if (p.extra.w > 0.0 && uScreenRT.y > 1.0)
+                            p.extra.w = p.posSize.w * uScreenRT.y
+                                      / (uImgContent.w * 1080.0);
                     }
                     p.posSize.xy = uImgContent.xy
                                  + (p.extra3.zw - vec2(10.0)) * uImgContent.zw;
-                    // 尺寸锚(extra.w>0有效): size=extra.w×imgRect.h —
-                    // 幂等跟随图片矩形, RT量化台阶不再使缩放中尺寸跳变
-                    if (p.extra.w > 0.0) p.posSize.w = p.extra.w * uImgContent.w;
+                    // 尺寸锚(extra.w>0): size=锚×imgRect.h×1080/rtH; 不变式
+                    // imgRect≡RT世界域(main_dx11帧末按最终FBO推送) ⇒
+                    // size≡锚×1080出生定死; VS×(rtH/1080)绘制=锚×rtH RTpx,
+                    // overlay整幅RT→AABB拉伸后屏上∝AABB_H(图片高), 与格距
+                    // (cell=imgRect.h/20)恒定比例 — cap/量化滞回/RT步进/窗口
+                    // resize/缩放全幂等, 出生后零重算(#9511)。
+                    // (imgRect≠RT域时: 滞回期RT滞留1344vs图片668 → 锚点压至
+                    //  RT中央半高+屏上半尺寸=#9513根因; 旧式size=锚×h的
+                    //  0.68~1.30漂移为同类问题的无量化版本)
+                    if (p.extra.w > 0.0 && uScreenRT.y > 1.0)
+                        p.posSize.w = p.extra.w * uImgContent.w
+                                    * 1080.0 / uScreenRT.y;
                 } else {
                     float viewScaleP = uWindParams.w;
                     float viewScaleYP = uViewScale2.x;
@@ -133,6 +144,19 @@
                         }
                     }
                     p.posSize.xy += uFrameParams.zw;
+                }
+                // --- 尺寸跟随(无锚粒子: 出生定死+增量等比) ---
+                // size×=√(vs×vsY)与b4水花/水波同式: 缩放事件增量乘法。
+                // (uWindParams.w=本帧RT比, CPU上传后复位, 单次消费防重复施加)
+                // 尺寸锚粒子(extra.w>0)豁免: 锚已绝对恒定(≡锚×1080, 见上),
+                // 再乘RT比=同帧瞬态误差(下帧锚覆盖自愈, 但RT量化步进密集时
+                // 表现为尺寸抖动)。
+                if (p.extra.w <= 0.0
+                    && (abs(uWindParams.w - 1.0) > 1e-4
+                    || abs(uViewScale2.x - 1.0) > 1e-4)) {
+                    p.posSize.w = clamp(
+                        p.posSize.w * sqrt(uWindParams.w * uViewScale2.x),
+                        2.0, 400.0);
                 }
                 // z宽比等比跟随(两路径共用): 比例乘积telescoping; z无居中
                 // 平移分量; 缩放帧多dispatch重复应用有界且bio占格自愈

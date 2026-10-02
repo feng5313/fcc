@@ -103,6 +103,10 @@ struct EnvUBO {
     float imgContent[4];       // uImgContent — 图片内容矩形(居中世界系
                                // min.xy+size.zw); b1p钉住粒子锚点绝对定位
                                // 基准(幂等), spawn侧写锚同源。std140尾部追加
+    float screenRT[4];         // uScreenRT — xy=RT宽高(px)。b1p钉住粒子尺寸
+                               // 锚消费(显示∝图片高: size=锚×h×1080/rtH),
+                               // 消除VS端screenScale(rtH/1080)与格距(∝imgRect.h)
+                               // 的解耦漂移。std140尾部追加
 };
 
 // 鎵嬪姩鍔犺浇鐨凣L4.3+鍑芥暟鎸囬拡
@@ -2254,6 +2258,13 @@ void ParticleSystem::update(float dt) {
             // 图片内容矩形 — 钉住粒子出生锚点基准(与b1p消费同源)
             lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uImgContent");
             if (lsLoc >= 0) myUniform4fv(lsLoc, 1, imgContentRect_);
+            // RT尺寸 — 钉住粒子出生尺寸直接消费式(显示∝图片高, 首帧即对)
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uScreenRT");
+            if (lsLoc >= 0) {
+                const float srt[4] = {(float)screenW_, (float)screenH_,
+                                      0.0f, 0.0f};
+                myUniform4fv(lsLoc, 1, srt);
+            }
             int lsGroups = (cnt + 63) / 64;
             myDispatchCompute(lsGroups, 1, 1);
             myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -2336,6 +2347,11 @@ envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换�
     envUBO.imgContent[1] = imgContentRect_[1];
     envUBO.imgContent[2] = imgContentRect_[2];
     envUBO.imgContent[3] = imgContentRect_[3];
+    // RT尺寸 — b1p尺寸锚消费(显示∝图片高, 与格距同源)
+    envUBO.screenRT[0] = (float)screenW_;
+    envUBO.screenRT[1] = (float)screenH_;
+    envUBO.screenRT[2] = 0.0f;
+    envUBO.screenRT[3] = 0.0f;
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
 // z=水花强度(vfxC); w仍作水波时长参考

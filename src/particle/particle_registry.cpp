@@ -196,6 +196,40 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
         def.vfx[5] = getDefaultVfxF(src);
     }
     std::lock_guard<std::mutex> lk(mtx_);
+    // 同名单单例(幂等注册): 同名类型已注册 → 复用既有type id与槽段。
+    // 重复register(扩展失败重试/热重载)重新分配texBase会导致base漂移,
+    // 已出生粒子texIdx(旧base)/纹理上传槽位/注入区间三者错位(实测
+    // 240→239 = 材质脱靶+倾角失效根因)。同variants=完全复用(texBase/
+    // 变体表/已上传pixels原样保留, 仅显式传入的behavior/defaults刷新);
+    // 容量不同=沿用id释放旧段重分配(纹理需重传, 粒子应重启会话)。
+    for (auto& [et, em] : types_) {
+        if (em.name != name) continue;
+        if (em.varCapacity == variants) {
+            if (behavior >= 0 && behavior != em.behavior) {
+                em.behavior = behavior;
+                version_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (defaultsFrom >= 0) {
+                em.defaults = def;
+                em.defaults.params.textureIndex = em.texBase;
+            }
+            return et;
+        }
+        releaseSlotSegment(em.texBase, em.varCapacity);
+        int nb = allocSlotSegment(variants);
+        if (nb < 0) {
+            err = "atlas dynamic slot segment exhausted (re-register)";
+            return -1;
+        }
+        em.texBase = nb;
+        em.varCapacity = variants;
+        em.defaults = def;
+        em.defaults.params.textureIndex = nb;
+        variants_[et].assign(variants, VariantMeta{});
+        params_[et].assign(variants, VariantParams{});
+        version_.fetch_add(1, std::memory_order_relaxed);
+        return et;
+    }
     // 分配类型id: ≥ParticleType::Count 的最小空闲
     int type = (int)ParticleType::Count;
     for (auto it = types_.begin(); it != types_.end() && it->first == type;

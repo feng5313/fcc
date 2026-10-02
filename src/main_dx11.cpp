@@ -6812,6 +6812,7 @@ int main(int argc, char **argv) {
 
         // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
         s_overlayX = 0; s_overlayY = 0; s_overlayW = particleW; s_overlayH = particleH;
+        bool imgAreaRT = false;   // ImageArea: 帧末按最终FBO推imgContentRect
         if (particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
           float l, t, r, b;
           particles::g_particleUI->getScopeRect(l, t, r, b);
@@ -6850,11 +6851,6 @@ int main(int argc, char **argv) {
               particleH = (std::max)(1, (int)((double)particleH * s));
             }
           }
-          // 图片内容尺寸(RT内px, cap缩放后/量化前) — b1p钉住粒子锚点
-          // 绝对定位基准(setImgContentRect, 方块出生后固定零重建#9501)。
-          // 居中世界系下图片恒以原点为中心 → min=(-w/2,-h/2)。
-          const int imgCapW = particleW;
-          const int imgCapH = particleH;
           // 方案B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
           // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收); 保持AABB宽高比(失真<1%)
           {
@@ -6872,12 +6868,8 @@ int main(int argc, char **argv) {
             particleW = qw;
             particleH = qh;
           }
-          // 推送图片内容矩形(居中世界系) — b1p锚点绝对定位+world_info暴露
-          if (particles::g_particleSystem) {
-            particles::g_particleSystem->setImgContentRect(
-                -(float)imgCapW * 0.5f, -(float)imgCapH * 0.5f,
-                (float)imgCapW, (float)imgCapH);
-          }
+          // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
+          imgAreaRT = true;
         }
         // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
         // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
@@ -6929,6 +6921,23 @@ int main(int argc, char **argv) {
             particleH = (particleH + 3) / 4;
           }
         }
+
+        // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
+        // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
+        // 零重建#9501)。
+        // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的
+        // 最终尺寸)。锚点分数≡RT分数, overlay整幅RT→AABB拉伸精确逆映射 →
+        // ≡屏幕分数; 尺寸锚size=锚×imgRect.h×1080/rtH≡锚×1080出生定死,
+        // 屏上大小∝AABB_H — cap/量化滞回/窗口resize全免疫。
+        // 反例(#9513根因): imgRect若用量化前cap尺寸, 量化滞回期RT分配滞留
+        // 大于图片(实测1344 vs 668) → 锚点压至RT中央半高+屏上半尺寸, 且每次
+        // RT量化步进锚点屏上±5%跳动=缩放方块闪烁。
+        if (imgAreaRT && particles::g_particleSystem) {
+          particles::g_particleSystem->setImgContentRect(
+              -(float)particleW * 0.5f, -(float)particleH * 0.5f,
+              (float)particleW, (float)particleH);
+        }
+
 
         // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
         static double s_particleBudget = 0;
