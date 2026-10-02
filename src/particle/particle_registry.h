@@ -122,6 +122,12 @@ struct TypeMeta {
     // 注册者脚本路径(fcc.rpc 由 lua 宿主注入 _caller; 手动RPC注册为空) —
     // kill_types_by_src 按包目录前缀清场用(#2059: 扩展删除清粒子)
     std::string src;
+    // mesh渲染深度模式(渲染线程消费): 0=默认(合并pass画家算法透明混合);
+    // 1=不透明粒子(alpha≥0.5)走真深度通道(深度测试+写入, 粒子间像素级
+    // 硬遮挡), 半透明粒子(alpha<0.5)仍走透明混合 — 同类型材质透明度
+    // 自动分流, 零材质切换同步 (#2077: 排序键相等的静态布局粒子间
+    // bitonic乱序遮挡错乱的通用修复, 先例=纸片Pass 1a01)
+    int meshDepthMode = 0;
 };
 
 class ParticleRegistry {
@@ -205,6 +211,12 @@ public:
     bool setFsExitDefaults(int type, const std::map<std::string, float>& kv);
     // 切入全屏参数声明表合并(register_type fsEnterDefaults={字段=值})
     bool setFsEnterDefaults(int type, const std::map<std::string, float>& kv);
+    // mesh渲染深度模式(仅动态类型; mode 0/1, 见TypeMeta::meshDepthMode) —
+    // 变化时递增registry版本驱动shader uniform缓存(uTypeDepthMode)失效
+    bool setMeshDepthMode(int type, int mode);
+    // 类型mesh深度模式查询(内置/未注册=0)
+    int meshDepthModeOf(int type) const;
+
 
     // 参数存取
     bool getParams(int type, int variantIdx, VariantParams& out) const;

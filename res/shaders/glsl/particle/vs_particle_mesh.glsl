@@ -36,6 +36,9 @@ uniform int uTexBase[64];
 // 行为域别名表 — 动态注册类型(register_type behavior=X)映射到
 // 内置类型X的行为/渲染管线分支(数据驱动, 零硬编码; 默认=identity)
 uniform uint uBehaviorAlias[64];
+// 类型mesh深度模式(registry set_mesh_depth_mode; 1=不透明粒子走真深度
+// pass uCurrentType==-3, 合并pass剔除防双绘; 半透明粒子仍走合并pass)
+uniform int uTypeDepthMode[64];
 // uTypeVariantCount[ti]=类型变体域总数(own-domain判定用; 与cs_emit同源)
 uniform int uTypeVariantCount[64];
 // 动态域槽位起点(CPU单源TEX_DYN_BASE; shader零槽位硬编码)
@@ -161,14 +164,22 @@ float typeF=particleData[base+16];
 float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
-int ft=int(typeF);
- // 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
- // uCurrentType=-2), 合并pass(-1)剔除防双绘
- bool dynFishX = (uint(ft) >= 17u) && (uBehaviorAlias[min(uint(ft), 63u)] == 6u)
-              && (uCurrentType != -2);
-  // 内置t6同理 — 鱼类专属pass(-2)豁免, 合并pass(-1)剔除防双绘
-  // (双绘=鱼pass真z-test正确遮挡被合并pass无深度重画覆盖 → 远侧鳍/尾盖回体表)
- if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX)&&(uCurrentType==-1))){
+ int ft=int(typeF);
+  // 深度模式分流(#2077): depthMode类型的不透明粒子(alpha≥0.5)由真深度
+  // pass(uCurrentType==-3)绘制, 合并pass(-1)剔除防双绘; 半透明粒子
+  // (玻璃/低alpha态)仍走合并pass透明混合 — 材质透明度自动分流
+  bool opqMesh = (uTypeDepthMode[min(uint(ft), 63u)] == 1)
+              && (particleData[base + 20] >= 0.5);
+  // 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
+  // uCurrentType=-2), 合并pass(-1)剔除防双绘
+  bool dynFishX = (uint(ft) >= 17u) && (uBehaviorAlias[min(uint(ft), 63u)] == 6u)
+               && (uCurrentType != -2);
+   // 内置t6同理 — 鱼类专属pass(-2)豁免, 合并pass(-1)剔除防双绘
+   // (双绘=鱼pass真z-test正确遮挡被合并pass无深度重画覆盖 → 远侧鳍/尾盖回体表)
+  if(life<=0.0
+   ||(uCurrentType>=0&&ft!=uCurrentType)
+   ||(uCurrentType==-3&&!opqMesh)
+   ||(uCurrentType==-1&&(ft==6||ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX||opqMesh))){
  // life耗尽/类型不匹配 → 离屏丢弃
  // t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
  // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)

@@ -483,6 +483,24 @@ bool ParticleRegistry::setFsEnterDefaults(
     it->second.fsEnterDefaults = kv;
     return true;
 }
+// mesh渲染深度模式(#2077: 排序键相等的静态布局粒子间bitonic乱序遮挡
+// 错乱的通用修复 — 不透明粒子走真深度通道硬遮挡, 半透明仍透明混合)
+bool ParticleRegistry::setMeshDepthMode(int type, int mode) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    if (it->second.meshDepthMode == mode) return true;
+    it->second.meshDepthMode = mode;
+    version_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+int ParticleRegistry::meshDepthModeOf(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? 0 : it->second.meshDepthMode;
+}
+
 
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
@@ -1984,6 +2002,31 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
+        return true;
+    }
+    // === #2077: set_mesh_depth_mode — 类型级mesh渲染深度模式(通用API) ===
+    // mode=0: 默认(合并pass画家算法透明混合); mode=1: 不透明粒子(alpha≥0.5)
+    // 走真深度通道(深度测试+写入, 粒子间像素级硬遮挡), 半透明粒子(alpha<0.5)
+    // 仍走透明混合 — 同类型材质透明度自动分流, 材质切换零同步。
+    // 适用: 静态布局粒子排序键相等时bitonic乱序遮挡错乱(先例纸片t3)。
+    if (!strcmp(op, "set_mesh_depth_mode")) {
+        int type = args.value("type", -1);
+        int mode = args.value("mode", 0);
+        if (type < 0 || type >= kMaxParticleTypes) {
+            out["error"] = "set_mesh_depth_mode: invalid type";
+            return true;
+        }
+        if (mode < 0 || mode > 1) {
+            out["error"] = "set_mesh_depth_mode: mode must be 0 or 1";
+            return true;
+        }
+        if (!reg.setMeshDepthMode(type, mode)) {
+            out["error"] = "set_mesh_depth_mode: dynamic type not registered";
+            return true;
+        }
+        out["ok"] = true;
+        out["type"] = type;
+        out["mode"] = mode;
         return true;
     }
     // === #1873(风主#8759): fbx.model_to_particle — 单/多模型直通粒子系统 ===

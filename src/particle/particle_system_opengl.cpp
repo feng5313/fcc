@@ -952,6 +952,22 @@ static void uploadTypeUniforms(GLuint prog) {
         }
         myUniform1iv(loc, kMaxParticleTypes, vcCache);
     }
+    // 类型mesh深度模式表(版本缓存失效; set_mesh_depth_mode RPC设置) —
+    // VS按粒子type分流: depthMode类型的不透明粒子(alpha≥0.5)走真深度
+    // pass(uCurrentType==-3), 合并pass剔除防双绘; 半透明仍走合并pass
+    loc = myGetUniformLocation(prog, "uTypeDepthMode[0]");
+    if (loc >= 0 && myUniform1iv) {
+        static int dmCache[kMaxParticleTypes];
+        static uint32_t dmVer = 0xFFFFFFFFu;
+        uint32_t regVerDm = ParticleRegistry::instance().version();
+        if (dmVer != regVerDm) {
+            dmVer = regVerDm;
+            auto& regDm = ParticleRegistry::instance();
+            for (int i = 0; i < kMaxParticleTypes; i++)
+                dmCache[i] = regDm.meshDepthModeOf(i);
+        }
+        myUniform1iv(loc, kMaxParticleTypes, dmCache);
+    }
 }
 
 void ParticleSystem::initVariantParamsFromRegistry() {
@@ -5537,6 +5553,45 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             glDisable(GL_DEPTH_TEST);   // 恢复透明pass默认(不测不写)
             if (myDepthMask) myDepthMask(GL_FALSE);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+        }
+        // ===== Pass 1a00c: 不透明mesh类型真深度通道 (per-type数据驱动,
+        // registry set_mesh_depth_mode=1; 先例=鱼pass/纸片Pass 1a01) =====
+        // 场景: 静态布局粒子(如棋盘格)排序键(-z)全等 → bitonic结果随compact
+        // 顺序逐帧翻转 → 粒子间交替覆盖遮挡错乱。本pass对该类类型的不透明
+        // 粒子(VS按alpha≥0.5分流, uCurrentType=-3)清深度+LEQUAL+写深度
+        // 硬遮挡=顺序无关像素级正确; 半透明粒子(玻璃等)仍走Pass 1a透明
+        // 混合(材质透明度自动分流, 材质切换零同步)。放在合并pass前: 透明
+        // 粒子(云雾/fx)后画恒浮于不透明块上, 层序语义与既有pass一致。
+        {
+            int opqDraw = 0;
+            bool anyOpq = false;
+            auto& regOpq = ParticleRegistry::instance();
+            for (int t = 0; t < kMaxParticleTypes; t++) {
+                if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
+                // 专属pass类型/行为域6鱼不参与(自有深度通道)
+                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 ||
+                    t == 14 || t == 15) continue;
+                if (regOpq.behaviorOf(t) == 6) continue;
+                if (!regOpq.meshDepthModeOf(t)) continue;
+                anyOpq = true;
+                int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                   : meshCounts_[t];
+                if (dc > opqDraw) opqDraw = dc;
+            }
+            if (anyOpq) {
+                loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+                myUniform1i(loc, -3);
+                myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                glClear(0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+                glEnable(GL_DEPTH_TEST);
+                if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+                if (myDepthMask) myDepthMask(GL_TRUE);
+                // GPU-driven: 实例数=lastMeshAlive_, VS按-3+alpha分流裁剪
+                myDrawArraysInstanced(GL_TRIANGLES, 0, opqDraw, lastMeshAlive_);
+                if (myDepthMask) myDepthMask(GL_FALSE);
+                glDisable(GL_DEPTH_TEST);
+                myUniform1i(loc, -1);
+            }
         }
         // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
         // 合并前: 每种type一个draw call (最多9个), 合并后: 1个 draw call
