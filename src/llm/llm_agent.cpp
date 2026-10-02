@@ -90,14 +90,12 @@ constexpr size_t kEventTextMax = 12000;    // 事件文本留存上限(UI展示�
 
 std::string nowTimeStr() {
     using namespace std::chrono;
-    auto now = system_clock::now();
-    auto t = system_clock::to_time_t(now);
-    int ms = (int)(duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000);
+    auto t = system_clock::to_time_t(system_clock::now());
     struct tm lt;
     localtime_s(&lt, &t);
     char buf[40];
-    snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%02d", lt.tm_hour, lt.tm_min,
-             lt.tm_sec, ms / 10);   // 秒小数2位(厘秒)
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", lt.tm_hour, lt.tm_min,
+             lt.tm_sec);
     return buf;
 }
 
@@ -106,18 +104,28 @@ std::string trunc(const std::string& s, size_t maxLen) {
     return s.substr(0, maxLen) + "…(截断)";
 }
 
-void pushEvent(const char* type, const std::string& text) {
-    std::lock_guard<std::mutex> lk(g_s.mtx);
-    AgentEvent e;
-    e.index = g_s.droppedEvents + (int)g_s.events.size();
-    e.time = nowTimeStr();
-    e.type = type;
-    e.text = trunc(text, kEventTextMax);
-    g_s.events.push_back(std::move(e));
-    if (g_s.events.size() > (size_t)kMaxEvents) {
-        size_t drop = g_s.events.size() - kMaxEvents;
-        g_s.events.erase(g_s.events.begin(), g_s.events.begin() + drop);
-        g_s.droppedEvents += (int)drop;
+void pushEvent(const char* type, const std::string& text,
+               const std::string& imageB64Png = std::string()) {
+    {
+        std::lock_guard<std::mutex> lk(g_s.mtx);
+        AgentEvent e;
+        e.index = g_s.droppedEvents + (int)g_s.events.size();
+        e.time = nowTimeStr();
+        e.type = type;
+        e.text = trunc(text, kEventTextMax);
+        e.imageB64Png = imageB64Png;
+        g_s.events.push_back(std::move(e));
+        if (g_s.events.size() > (size_t)kMaxEvents) {
+            size_t drop = g_s.events.size() - kMaxEvents;
+            g_s.events.erase(g_s.events.begin(), g_s.events.begin() + drop);
+            g_s.droppedEvents += (int)drop;
+        }
+        // 内存控制: 仅保留最近4张事件缩略图(旧的b64丢弃)
+        int imgSeen = 0;
+        for (auto it = g_s.events.rbegin(); it != g_s.events.rend(); ++it) {
+            if (it->imageB64Png.empty()) continue;
+            if (++imgSeen > 4) it->imageB64Png.clear();
+        }
     }
 }
 
@@ -358,6 +366,9 @@ std::string toolScreenshot(const json& args) {
     int w = 0, h = 0;
     if (!debugServerCapturePngBase64(maxDim, b64, &w, &h, err))
         return json{{"error", "screenshot failed: " + err}}.dump();
+    // UI事件流缩略图(带图status条目; b64在事件环里限留最近4张)
+    pushEvent("status", "多模态截图 " + std::to_string(w) + "x" +
+                            std::to_string(h) + " 已附加", b64);
     {
         std::lock_guard<std::mutex> lk(g_s.mtx);
         Msg m;
@@ -1125,7 +1136,8 @@ nlohmann::json getEvents(int fromIdx) {
     for (int i = fromIdx; i < total; i++) {
         const AgentEvent& e = g_s.events[(size_t)(i - g_s.droppedEvents)];
         arr.push_back({{"i", e.index}, {"time", e.time},
-                       {"type", e.type}, {"text", e.text}});
+                       {"type", e.type}, {"text", e.text},
+                       {"has_image", !e.imageB64Png.empty()}});
     }
     j["events"] = std::move(arr);
     return j;

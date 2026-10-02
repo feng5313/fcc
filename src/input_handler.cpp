@@ -1950,6 +1950,12 @@ static void processKeyboard(double curTime) {
       continue;
     }
 
+    // AI助手选择文本模式multiline持有焦点: Ctrl+C/Ctrl+A由文本框处理,
+    // 不透传全局keybind(同热重载报错窗口语义; ReadOnly框WantTextInput不置位)
+    if (llm::isTextSelectFocused() && ctrl && !shift && !alt &&
+        (glfwKey == GLFW_KEY_C || glfwKey == GLFW_KEY_A))
+      continue;
+
     dbgPrint("[kbd-probe] edge glfw=%d vk=%X mods=%d wantText=%d\n", glfwKey,
              vk, mods, (int)ImGui::GetIO().WantTextInput); // 临时探针
 

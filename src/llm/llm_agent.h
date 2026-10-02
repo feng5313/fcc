@@ -21,9 +21,10 @@ namespace llm {
 // 事件流水条目(UI渲染/增量拉取共用)
 struct AgentEvent {
     int index = 0;         // 绝对序号(0基, 不因环形挤出回退)
-    std::string time;      // HH:MM:SS.mmm
+    std::string time;      // HH:MM:SS.mm
     std::string type;      // user/assistant/tool_call/tool_result/status/error
     std::string text;
+    std::string imageB64Png;   // 多模态截图缩略图(UI显示; 仅保留最近数张)
 };
 
 // 发起新一轮对话(运行中则中止当前轮、接续新指令)。返回false=参数空。

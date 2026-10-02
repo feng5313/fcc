@@ -15,4 +15,8 @@ bool isChatWindowOpen();
 // renderer.cpp 每帧调用(内部自行判断开关)
 void renderChatWindow();
 
+// 选择文本模式下multiline是否持有键盘焦点(input_handler据此拦截
+// Ctrl+C/Ctrl+A 不透传全局keybind, 同热重载报错窗口语义)
+bool isTextSelectFocused();
+
 } // namespace llm

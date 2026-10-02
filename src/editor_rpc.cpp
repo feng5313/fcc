@@ -615,11 +615,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     pts = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
                     closed = true;
                 } else if (shape == "ellipse" || shape == "circle") {
-                    float cx = px(args.value("cx", 0.f), true);
-                    float cy = px(args.value("cy", 0.f), false);
+                    // 别名: x/y→cx/cy, radius→r (AI/脚本常用直觉参数名)
+                    float cx = px(args.value("cx", args.value("x", 0.f)), true);
+                    float cy = px(args.value("cy", args.value("y", 0.f)), false);
                     float rx, ry;
                     if (shape == "circle") {
-                        rx = ry = px(args.value("r", 0.f), true);
+                        rx = ry = px(args.value("r", args.value("radius", 0.f)),
+                                     true);
                     } else {
                         rx = px(args.value("rx", 0.f), true);
                         ry = px(args.value("ry", 0.f), false);

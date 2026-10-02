@@ -46,6 +46,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #ifdef _WIN32
 #include "screenshot_tool.h"
 #include <commdlg.h>
+#include <wincrypt.h>   // CryptProtectData(llm api_key DPAPI加密)
 #endif
 
 #include <algorithm>
@@ -656,6 +657,79 @@ bool isKeybindSettingsOpen() {
 // ============================================================================
 // Load / Save fcc.json
 // ============================================================================
+
+// llm api_key DPAPI加密(用户级, 无需管理密钥): "dpapi:"+base64(blob);
+// 加密失败回退明文; 读取遇旧明文原样使用(下次保存自动升级加密)
+#ifdef _WIN32
+static std::string encryptLlmApiKey(const std::string &plain) {
+  static const char *b64t =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  if (plain.empty()) return plain;
+  DATA_BLOB in{(DWORD)plain.size(), (BYTE *)plain.data()};
+  DATA_BLOB out{};
+  if (!CryptProtectData(&in, L"fcc.llm.api_key", nullptr, nullptr, nullptr, 0,
+                        &out))
+    return plain;
+  std::string s = "dpapi:";
+  for (DWORD i = 0; i + 2 < out.cbData; i += 3) {
+    DWORD v = (out.pbData[i] << 16) | (out.pbData[i + 1] << 8) | out.pbData[i + 2];
+    s += b64t[(v >> 18) & 63]; s += b64t[(v >> 12) & 63];
+    s += b64t[(v >> 6) & 63];  s += b64t[v & 63];
+  }
+  DWORD r = out.cbData % 3;
+  if (r == 1) {
+    DWORD v = out.pbData[out.cbData - 1] << 16;
+    s += b64t[(v >> 18) & 63]; s += b64t[(v >> 12) & 63]; s += "==";
+  } else if (r == 2) {
+    DWORD v = (out.pbData[out.cbData - 2] << 16) | (out.pbData[out.cbData - 1] << 8);
+    s += b64t[(v >> 18) & 63]; s += b64t[(v >> 12) & 63]; s += b64t[(v >> 6) & 63]; s += '=';
+  }
+  LocalFree(out.pbData);
+  return s;
+}
+static std::string decryptLlmApiKey(const std::string &s) {
+  if (s.rfind("dpapi:", 0) != 0) return s;   // 旧明文
+  static const signed char rev[256] = {
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,-1,
+      0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,
+      -1,-1,-1,-1,-1,-1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,
+      43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1};
+  std::vector<BYTE> blob;
+  blob.reserve(s.size());
+  for (size_t i = 6; i < s.size(); i++) {
+    if (s[i] == '=' || s[i] == '\n' || s[i] == '\r') continue;
+    int v = rev[(unsigned char)s[i]];
+    if (v < 0) return s;   // 损坏 → 原样返回
+    blob.push_back((BYTE)v);
+  }
+  // 6bit流 → 字节
+  std::string bytes;
+  bytes.reserve(blob.size() * 3 / 4 + 3);
+  unsigned acc = 0;
+  int bits = 0;
+  for (BYTE b : blob) {
+    acc = (acc << 6) | b;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes += (char)((acc >> bits) & 0xFF);
+    }
+  }
+  DATA_BLOB in{(DWORD)bytes.size(), (BYTE *)bytes.data()};
+  DATA_BLOB out{};
+  if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, 0, &out))
+    return s;
+  std::string plain((const char *)out.pbData, out.cbData);
+  LocalFree(out.pbData);
+  return plain;
+}
+#else
+static std::string encryptLlmApiKey(const std::string &s) { return s; }
+static std::string decryptLlmApiKey(const std::string &s) { return s; }
+#endif
+
 // Serialize g_config into JSON
 static json configToJson() {
   // Sync runtime volume into config before serializing
@@ -922,7 +996,7 @@ static json configToJson() {
   // 大模型 AI 助手 (OpenAI兼容接口)
   j["llm"]["api_url"] = g_config.llmApiUrl;
   j["llm"]["model"] = g_config.llmModel;
-  j["llm"]["api_key"] = g_config.llmApiKey;
+  j["llm"]["api_key"] = encryptLlmApiKey(g_config.llmApiKey);
   j["llm"]["vision"] = g_config.llmVision;
   j["llm"]["reasoning"] = g_config.llmReasoning;
   j["llm"]["temperature"] = g_config.llmTemperature;
@@ -1390,7 +1464,8 @@ static void jsonToConfig(const json &j) {
   // 大模型 AI 助手
   g_config.llmApiUrl = get("llm", "api_url", g_config.llmApiUrl);
   g_config.llmModel = get("llm", "model", g_config.llmModel);
-  g_config.llmApiKey = get("llm", "api_key", g_config.llmApiKey);
+  g_config.llmApiKey =
+      decryptLlmApiKey(get("llm", "api_key", g_config.llmApiKey));
   g_config.llmVision = get("llm", "vision", g_config.llmVision);
   g_config.llmReasoning = get("llm", "reasoning", g_config.llmReasoning);
   g_config.llmTemperature = get("llm", "temperature", g_config.llmTemperature);
