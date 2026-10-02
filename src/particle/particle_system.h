@@ -487,6 +487,9 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+    // FXAA后处理开关(3D渲染抗锯齿, 默认开启; FCC_FXAA=0可关)
+    void setFxaaEnabled(bool on) { fxaaEnabled_.store(on); }
+    bool fxaaEnabled() const { return fxaaEnabled_.load(); }
     // 世界域查询 (world_info RPC — lua生态位布局动态适配)
     void getScreenSize(int& w, int& h) const { w = screenW_; h = screenH_; }
     void getWorldScreenSize(int& w, int& h) const {
@@ -972,6 +975,21 @@ private:
     // kill_type脉冲重发剩余帧数(spawn出生粒子可能落在高位槽, 窗口扩展后
     // 兜杀; 0=单帧)
     int pendingKillRepeat_ = 0;
+    // kill_type排队(每帧消费一type×重发帧): 多个kill_type连发(如扩展停止
+    // 清block/slot/fx三个type)时单槽互相覆盖 → 只杀最后一个, 其余类型粒子
+    // 永生叠加(俄罗斯方块"重新开始"每点一次叠一层根因)。跨线程生产
+    // (owner线程RPC/主线程面板)/owner线程消费, killTypeMtx_保护。
+    std::mutex killTypeMtx_;
+    std::vector<std::pair<int, int>> pendingKillQueue_;   // {type, repeat}
+    // === FXAA后处理(3D渲染抗锯齿, 默认开启) ===
+    // render()末对当前FBO颜色附件做FXAA定向边滤波(乒乓scratch纹理+拷回),
+    // interop/PBO两条上屏路径通吃; 编译失败/尺寸过小自动跳过。
+    std::atomic<bool> fxaaEnabled_{true};
+    unsigned int fxaaProg_ = 0, fxaaCopyProg_ = 0;   // FXAA滤波/拷回
+    unsigned int fxaaTex_ = 0, fxaaFbo_ = 0;         // scratch(RGBA8)
+    int fxaaW_ = 0, fxaaH_ = 0;
+    bool fxaaBroken_ = false;                        // 程序构建失败永久停用
+    void applyFxaaPass(int w, int h);
     // 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)

@@ -1479,8 +1479,27 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["shader_reload_ok"] = g_particleSystem->lastShaderReloadOk();
             // #1822: 编译失败原因(驱动infoLog, 空串=无错) — 排障不再盲猜
             out["shader_reload_error"] = g_particleSystem->lastReloadError();
+            // FXAA后处理开关状态(3D渲染抗锯齿, 默认开)
+            out["fxaa"] = g_particleSystem->fxaaEnabled();
         }
         out["ready"] = g_particleSystem != nullptr;
+        return true;
+    }
+    // FXAA开关(3D渲染抗锯齿) — lua: fcc.rpc('particle','fxaa',{enabled=1})
+    // debug-server: POST /rpc/particle/fxaa {"enabled":0}; enabled缺省=查询
+    if (!strcmp(op, "fxaa")) {
+        if (!g_particleSystem) {
+            out["error"] = "fxaa: system not ready";
+            return true;
+        }
+        if (args.contains("enabled")) {
+            bool en = args.value("enabled", 1) != 0;
+            g_particleSystem->setFxaaEnabled(en);
+            if (g_particleSystemFS)
+                g_particleSystemFS->setFxaaEnabled(en);
+        }
+        out["ok"] = true;
+        out["enabled"] = g_particleSystem->fxaaEnabled();
         return true;
     }
     if (!strcmp(op, "register_variant")) {
