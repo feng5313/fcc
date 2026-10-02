@@ -1391,6 +1391,8 @@ static void jsonToConfig(const json &j) {
   g_config.llmReasoning = get("llm", "reasoning", g_config.llmReasoning);
   g_config.llmTemperature = get("llm", "temperature", g_config.llmTemperature);
   g_config.llmMaxSteps = get("llm", "max_steps", g_config.llmMaxSteps);
+  if (g_config.llmMaxSteps < 1000)
+    g_config.llmMaxSteps = 99999999;  // 迁移旧默认/旧clamp存量值(16/64)→不设限
   g_config.llmMaxTokens = get("llm", "max_tokens", g_config.llmMaxTokens);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;

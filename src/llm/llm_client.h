@@ -57,7 +57,7 @@ struct ChatParams {
     std::string model;
     float temperature = -1.f; // <0=按reasoning自动(0.6/0.001)
     float topP = -1.f;        // <0=自动(0.95/1.0)
-    int maxTokens = 4096;
+    int maxTokens = 30000;
     bool reasoning = false;   // Qwen3 enable_thinking
     bool stream = true;
     nlohmann::json tools;     // 可选: OpenAI tools定义数组

@@ -302,8 +302,8 @@ struct FccConfig {
     bool llmVision = true;       // 多模态: SCREENSHOT工具附截图(base64 PNG)
     bool llmReasoning = false;   // Qwen3思考模式(enable_thinking; on: temp=0.6/top_p=0.95)
     float llmTemperature = 0.6f; // 采样温度(reasoning自动覆盖)
-    int llmMaxSteps = 16;        // agent最大工具循环轮数
-    int llmMaxTokens = 4096;     // 单次请求max_tokens
+    int llmMaxSteps = 99999999;  // agent最大工具循环轮数(风主指示: 默认不设限)
+    int llmMaxTokens = 30000;    // 单次请求max_tokens
 
     // 启动行为
     bool waitPhysicsReady = true;  // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)

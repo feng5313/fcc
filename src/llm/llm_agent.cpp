@@ -352,7 +352,6 @@ void runAgentLoop(const std::string& prompt) {
 
     int maxSteps = g_config.llmMaxSteps;
     if (maxSteps < 1) maxSteps = 1;
-    if (maxSteps > 64) maxSteps = 64;
 
     while (true) {
         if (S.cancel.load()) { S.state = (int)St::Cancelled; break; }
@@ -633,7 +632,7 @@ bool applyConfig(const nlohmann::json& cfg) {
     }
     if (cfg.contains("max_steps") && cfg["max_steps"].is_number()) {
         int v = cfg["max_steps"].get<int>();
-        g_config.llmMaxSteps = v < 1 ? 1 : (v > 64 ? 64 : v);
+        g_config.llmMaxSteps = v < 1 ? 1 : (v > 99999999 ? 99999999 : v);
         changed = true;
     }
     if (cfg.contains("max_tokens") && cfg["max_tokens"].is_number()) {

@@ -1,8 +1,9 @@
 // ============================================================================
 // llm_ui.cpp — AI助手交互窗口(ImGui)
 //
-// 布局: 状态栏 / 事件历史区(滚动+流式实时) / 接口配置折叠区 / 输入区
-// (Ctrl+Enter发送) / 停止·清空按钮。
+// 布局(顶→底): 接口配置折叠区(修改即持久化应用) / 事件历史区(滚动+流式)
+// / 固定底部: 输入区(Ctrl+Enter发送)+发送·停止·清空按钮 / 状态栏。
+// 历史区用 BeginChild 限定高度 → 底部控件不受滚动影响。
 // 配置修改 → llm::applyConfig(g_config + settingsSave 持久化)。
 // ============================================================================
 #include "llm_ui.h"
@@ -30,15 +31,14 @@ char g_input[4096] = "";
 bool g_follow = true;          // 历史区自动滚底(用户向上滚动时暂停)
 int g_lastTotal = -1;          // 事件总数变化 → 强制滚底
 
-// 配置编辑缓冲(首次展开折叠区时从 g_config 加载)
+// 配置编辑缓冲(首次开窗从 g_config 加载; 修改即应用)
 bool g_cfgLoaded = false;
 char g_cfgUrl[512] = "";
 char g_cfgModel[256] = "";
 char g_cfgKey[256] = "";
 bool g_cfgVision = true;
 bool g_cfgReasoning = false;
-int g_cfgMaxSteps = 16;
-int g_cfgMaxTokens = 4096;
+int g_cfgMaxTokens = 30000;
 
 ImVec4 evColor(const std::string& type) {
     if (type == "user") return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
@@ -55,9 +55,21 @@ void loadCfgBuffers() {
     snprintf(g_cfgKey, sizeof(g_cfgKey), "%s", g_config.llmApiKey.c_str());
     g_cfgVision = g_config.llmVision;
     g_cfgReasoning = g_config.llmReasoning;
-    g_cfgMaxSteps = g_config.llmMaxSteps;
     g_cfgMaxTokens = g_config.llmMaxTokens;
     g_cfgLoaded = true;
+}
+
+// 配置缓冲 → applyConfig(g_config+settingsSave持久化)
+void applyCfgBuffersNow() {
+    json cfg;
+    cfg["url"] = g_cfgUrl;
+    cfg["model"] = g_cfgModel;
+    cfg["api_key"] = g_cfgKey;
+    cfg["vision"] = g_cfgVision;
+    cfg["reasoning"] = g_cfgReasoning;
+    cfg["max_tokens"] = g_cfgMaxTokens;
+    applyConfig(cfg);
+    g_viewer.showToast(_("配置已保存"));
 }
 
 } // namespace
@@ -91,10 +103,24 @@ void renderChatWindow() {
     if (!g_open) return;
 
     ImGuiIO& io = ImGui::GetIO();
-    ImGui::SetNextWindowSize(ImVec2(560, 660), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(
-        ImVec2(io.DisplaySize.x - 590, io.DisplaySize.y * 0.10f),
-        ImGuiCond_FirstUseEver);
+    // 首次位置: 图片下方水平居中, clamp不出屏幕; 背景半透明0.5
+    const float WIN_W = 1000, WIN_H = 600;
+    ImGui::SetNextWindowSize(ImVec2(WIN_W, WIN_H), ImGuiCond_FirstUseEver);
+    float qx, qy, qw, qh;
+    g_viewer.displayQuadAABB(qx, qy, qw, qh);   // 图片实际显示AABB(含缩放/拖动)
+    if (qw <= 0 || qh <= 0) {  // 无图/未加载: 回退屏幕中下
+        qx = io.DisplaySize.x * 0.5f;
+        qy = io.DisplaySize.y * 0.45f;
+        qw = 0; qh = 0;
+    }
+    float px = qx + (qw - WIN_W) * 0.5f;   // 与图片水平居中
+    float py = qy + qh + 24;               // 图片下沿之下24px
+    if (px + WIN_W > io.DisplaySize.x - 8) px = io.DisplaySize.x - 8 - WIN_W;
+    if (px < 8) px = 8;
+    if (py + WIN_H > io.DisplaySize.y - 8) py = io.DisplaySize.y - 8 - WIN_H;
+    if (py < 8) py = 8;
+    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
+    ImGui::SetNextWindowBgAlpha(0.5f);
     bool open = g_open;
     if (!ImGui::Begin(_("AI助手"), &open)) {
         g_open = open;
@@ -106,35 +132,64 @@ void renderChatWindow() {
     std::string state = st.value("state", "idle");
     bool running = state == "running";
 
-    // ── 状态栏 ──
-    {
-        const char* stateStr = _("状态");
-        std::string line = std::string(stateStr) + ": " + state;
-        if (running)
-            line += "  " + std::to_string(st.value("step", 0)) + "/" +
-                    std::to_string(st.value("max_steps", 0));
-        long long ms = st.value("elapsed_ms", (long long)0);
-        line += "  " + std::to_string(ms / 1000) + "s";
-        std::string lt = st.value("last_tool", "");
-        if (!lt.empty()) line += "  " + lt;
-        std::string le = st.value("last_error", "");
-        ImVec4 c = running ? ImVec4(0.55f, 1.0f, 0.55f, 1.0f)
-                           : (state == "error" ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f)
-                                               : ImVec4(0.8f, 0.8f, 0.8f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, c);
-        ImGui::TextUnformatted(line.c_str());
-        ImGui::PopStyleColor();
-        if (!le.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
-            ImGui::TextWrapped("%s: %s", _("错误"), le.c_str());
-            ImGui::PopStyleColor();
+    // ── 顶部: 接口配置折叠区(修改即应用) ──
+    if (ImGui::CollapsingHeader(_("接口配置"))) {
+        if (!g_cfgLoaded) loadCfgBuffers();
+        bool cfgDirty = false;
+        ImGui::PushItemWidth(-120);
+        ImGui::InputText(_("接口地址"), g_cfgUrl, sizeof(g_cfgUrl));
+        if (ImGui::IsItemDeactivatedAfterEdit()) cfgDirty = true;
+        ImGui::InputText(_("模型"), g_cfgModel, sizeof(g_cfgModel));
+        if (ImGui::IsItemDeactivatedAfterEdit()) cfgDirty = true;
+        ImGui::InputText(_("API密钥"), g_cfgKey, sizeof(g_cfgKey),
+                         ImGuiInputTextFlags_Password);
+        if (ImGui::IsItemDeactivatedAfterEdit()) cfgDirty = true;
+        ImGui::PopItemWidth();
+        ImGui::Checkbox(_("视觉"), &g_cfgVision);
+        if (ImGui::IsItemEdited()) cfgDirty = true;
+        ImGui::SameLine();
+        ImGui::Checkbox(_("思考"), &g_cfgReasoning);
+        if (ImGui::IsItemEdited()) cfgDirty = true;
+        // Token滑条: < 按钮+滑条+> 按钮+右侧标签(同设置/编辑器面板滑条布局);
+        // 步进1000, 长按重复; 滑条释放(拖动结束)才落盘, 按钮点击即落盘
+        {
+            const int TOK_MN = 8000, TOK_MX = 60000, TOK_STEP = 1000;
+            float btnW = ImGui::GetFrameHeight() * 0.7f;
+            float lblW = ImGui::CalcTextSize(_("最大输出")).x +
+                         ImGui::GetStyle().ItemSpacing.x;
+            ImGui::PushID("tokmax");
+            ImGui::PushButtonRepeat(true);
+            if (ImGui::Button("<", {btnW, 0})) {
+                g_cfgMaxTokens -= TOK_STEP;
+                if (g_cfgMaxTokens < TOK_MN) g_cfgMaxTokens = TOK_MN;
+                cfgDirty = true;
+            }
+            ImGui::PopButtonRepeat();
+            ImGui::SameLine(0, 2);
+            ImGui::SetNextItemWidth(std::max(
+                ImGui::GetContentRegionAvail().x - btnW - lblW - 6.0f, 40.0f));
+            ImGui::SliderInt("##s", &g_cfgMaxTokens, TOK_MN, TOK_MX);
+            bool sliderDone = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::SameLine(0, 2);
+            ImGui::PushButtonRepeat(true);
+            if (ImGui::Button(">", {btnW, 0})) {
+                g_cfgMaxTokens += TOK_STEP;
+                if (g_cfgMaxTokens > TOK_MX) g_cfgMaxTokens = TOK_MX;
+                cfgDirty = true;
+            }
+            ImGui::PopButtonRepeat();
+            ImGui::PopID();
+            ImGui::SameLine();
+            ImGui::TextUnformatted(_("最大输出"));
+            if (sliderDone) cfgDirty = true;
         }
         ImGui::Separator();
     }
 
-    // ── 事件历史区 ──
-    // 预留高度: 输入区(~96) + 配置折叠头(~28) + 按钮组
-    float reserve = 96 + 30 + (ImGui::GetStyle().ItemSpacing.y * 4);
+    // ── 中部: 事件历史区(填充剩余空间, 底部预留固定控件高度) ──
+    // 预留 = Spacing + 输入框高(72; 按钮组SameLine并排不另占高) + 状态栏行高 + 下边距
+    float reserve = ImGui::GetStyle().ItemSpacing.y + 72 +
+                    ImGui::GetTextLineHeight() + 12;
     if (ImGui::BeginChild("##events", ImVec2(0, -reserve), true)) {
         int total = 0;
         auto evs = eventsSnapshot(0, &total);
@@ -165,7 +220,7 @@ void renderChatWindow() {
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
         }
-        // 自动滚底: 事件数变化或流式进行中(用户手动上滚则暂停跟随)
+        // 自动滚底: 事件数变化或运行中(用户上滚暂停跟随)
         float maxY = ImGui::GetScrollMaxY();
         if (ImGui::GetScrollY() < maxY - 60) g_follow = false;
         if (total != g_lastTotal) {
@@ -174,43 +229,14 @@ void renderChatWindow() {
         }
         if (g_follow || running)
             ImGui::SetScrollY(ImGui::GetScrollMaxY() + 100);
-        if (!running && !stream.empty() && !g_follow) {
-            // 流结束回落到跟随
-            g_follow = true;
-        }
+        if (!running && !stream.empty() && !g_follow) g_follow = true;
     }
     ImGui::EndChild();
 
     ImGui::Spacing();
 
-    // ── 接口配置折叠区 ──
-    if (ImGui::CollapsingHeader(_("接口配置"))) {
-        if (!g_cfgLoaded) loadCfgBuffers();
-        ImGui::InputText(_("接口地址"), g_cfgUrl, sizeof(g_cfgUrl));
-        ImGui::InputText(_("模型"), g_cfgModel, sizeof(g_cfgModel));
-        ImGui::InputText(_("API密钥"), g_cfgKey, sizeof(g_cfgKey),
-                         ImGuiInputTextFlags_Password);
-        ImGui::Checkbox(_("视觉(截图)"), &g_cfgVision);
-        ImGui::SameLine();
-        ImGui::Checkbox(_("思考模式"), &g_cfgReasoning);
-        ImGui::DragInt(_("最大步数"), &g_cfgMaxSteps, 1, 1, 64);
-        ImGui::DragInt(_("单次Token上限"), &g_cfgMaxTokens, 64, 256, 65536);
-        if (ImGui::Button(_("保存并应用"), ImVec2(120, 0))) {
-            json cfg;
-            cfg["url"] = g_cfgUrl;
-            cfg["model"] = g_cfgModel;
-            cfg["api_key"] = g_cfgKey;
-            cfg["vision"] = g_cfgVision;
-            cfg["reasoning"] = g_cfgReasoning;
-            cfg["max_steps"] = g_cfgMaxSteps;
-            cfg["max_tokens"] = g_cfgMaxTokens;
-            applyConfig(cfg);
-            g_viewer.showToast(_("配置已保存"));
-        }
-        ImGui::Separator();
-    }
-
-    // ── 输入区 ──
+    // ── 底部: 输入区+按钮(固定, 不随历史滚动) ──
+    // Enter发送 / Shift+Enter换行(Multiline默认行为); 空框灰色占位提示
     bool send = false;
     ImGui::PushStyleColor(ImGuiCol_Text, running ? ImVec4(0.6f, 0.6f, 0.6f, 1)
                                                  : ImVec4(1, 1, 1, 1));
@@ -218,29 +244,65 @@ void renderChatWindow() {
         "##llm_input", g_input, sizeof(g_input), ImVec2(-96, 72),
         running ? ImGuiInputTextFlags_ReadOnly
                 : ImGuiInputTextFlags_None);
-    // Ctrl+Enter发送(该imgui版无CtrlEnterReturnsTrue flag, 手动chord检测)
     if (!running && ImGui::IsItemFocused() &&
-        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter))
+        (ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
+        !ImGui::IsKeyDown(ImGuiMod_Shift))
         send = true;
+    if (g_input[0] == '\0') {   // 占位提示(输入框内左上, 灰色)
+        ImVec2 rmin = ImGui::GetItemRectMin();
+        ImGui::GetWindowDrawList()->AddText(
+            ImVec2(rmin.x + 8, rmin.y + 6),
+            ImGui::GetColorU32(ImGuiCol_TextDisabled),
+            _("在此输入对话，回车 发送，Shift+回车 换行"));
+    }
     ImGui::PopStyleColor();
     ImGui::SameLine();
     ImGui::BeginGroup();
     if (running) {
         if (ImGui::Button(_("停止"), ImVec2(84, 34))) stopChat();
     } else {
-        if (ImGui::Button(_("发送"), ImVec2(84, 34)) && g_input[0]) send = true;
+        if (ImGui::Button(_("发送"), ImVec2(84, 34))) send = true;
     }
-    if (ImGui::Button(_("清空"), ImVec2(84, 30))) {
+    if (ImGui::Button(_("新对话"), ImVec2(84, 30))) {
         clearSession();
         g_lastTotal = 0;
     }
     ImGui::EndGroup();
-    if (send && g_input[0] && !running) {
-        startChat(g_input);
-        g_input[0] = '\0';
-        g_follow = true;
+    if (send && !running) {
+        bool hasText = false;   // 纯空白(回车插入的\n/空格)不发送
+        for (const char* p = g_input; *p; ++p) {
+            if (*p != '\n' && *p != '\r' && *p != ' ' && *p != '\t') {
+                hasText = true;
+                break;
+            }
+        }
+        if (hasText) {
+            startChat(g_input);
+            g_input[0] = '\0';
+            g_follow = true;
+        }
     }
-    ImGui::TextDisabled("%s", _("Ctrl+Enter 发送"));
+
+    // ── 最底: 状态栏(输入框下方) ──
+    std::string line = std::string(_("状态")) + ": " + state;
+    if (running) {
+        int mx = st.value("max_steps", 0);
+        int sp = st.value("step", 0);
+        line += mx < 99999999 ? "  " + std::to_string(sp) + "/" +
+                                  std::to_string(mx)
+                              : "  " + std::to_string(sp) + "步";
+    }
+    long long ms = st.value("elapsed_ms", (long long)0);
+    line += "  " + std::to_string(ms / 1000) + "s";
+    std::string lt = st.value("last_tool", "");
+    if (!lt.empty()) line += "  " + lt;
+    ImVec4 c = running ? ImVec4(0.55f, 1.0f, 0.55f, 1.0f)
+                       : (state == "error" ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f)
+                                           : ImVec4(0.8f, 0.8f, 0.8f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, c);
+    ImGui::TextUnformatted(line.c_str());
+    ImGui::PopStyleColor();
 
     g_open = open;
     ImGui::End();
