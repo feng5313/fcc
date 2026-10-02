@@ -129,6 +129,20 @@ bool particleInteropOpen(ParticleDxInterop& io) {
   particleInteropClose(io);
   if (!particleInteropProbe() || !g_dx11.device)
     return false;
+  // 跨卡保护: WGL_NV_DX_interop 要求 GL 上下文与 D3D 设备同物理 GPU。
+  // 跨卡时 wglDXOpenDeviceNV 可能成功而 Register/Lock 必失败(半失败态,
+  // 实测双N卡); 主动禁用走 PBO 回读(调用方已有该回退路径)。
+  const char* glRenderer = dx11CurrentGlRenderer();
+  if (!dx11GlSameAdapter(glRenderer)) {
+    static bool s_crossLogged = false;   // 防多路径重试刷屏
+    if (!s_crossLogged) {
+      s_crossLogged = true;
+      dbgPrint("[particle_interop] GL卡(%s) != D3D卡(%s) → interop禁用, 走PBO回读"
+               " (图形设置指定了无显示输出的卡; GL无法跨卡)\n",
+               glRenderer ? glRenderer : "?", dx11DeviceAdapterName());
+    }
+    return false;
+  }
   io.dxDevice = pOpenDev(g_dx11.device);
   if (!io.dxDevice) {
     dbgPrint("[particle_interop] wglDXOpenDeviceNV failed\n");

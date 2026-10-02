@@ -41,6 +41,8 @@ struct DX11Ctx {
     ID3D11RenderTargetView* fsRtv = nullptr;
     IDCompositionTarget*    fsDcompTarget = nullptr;
     IDCompositionVisual*    fsDcompVisual = nullptr;
+    // 实际承载设备的 DXGI 适配器名(UTF-8, dx11Init 填充; 诊断/跨卡判定用)
+    char                    deviceAdapterName[128] = {};
 };
 
 extern DX11Ctx g_dx11;
@@ -55,6 +57,37 @@ extern bool g_fastRenderMode;
 /// 该环境下 DComp 内容不上屏，须降级 HWND 交换链兼容路径。
 /// 结果进程内缓存；不依赖 D3D 设备，可在窗口创建前调用。
 bool dx11IsBasicRenderDriver();
+
+/// 用户是否在 Windows 图形设置(显示→显卡)为本 exe 显式指定了 GPU。
+/// 注册表 HKCU\Software\Microsoft\DirectX\UserGpuPreferences：
+///   "<exe路径>" = "SpecificAdapter=10DE&1E04&...;GpuPreference=1073741824;"
+/// SpecificAdapter(指定特定卡,Win11新UI) 或 GpuPreference=1省电/2高性能(旧UI)
+/// 为用户显式选择 — 该机制会把指定卡重排到 DXGI 枚举 index0 并成为
+/// D3D11CreateDevice(nullptr) 的默认设备卡。结果进程内缓存。
+bool dx11HasUserGpuPreference();
+
+/// 当前 D3D11 设备所在适配器名（UTF-8；设备未建或取不到返回空串）
+const char* dx11DeviceAdapterName();
+
+/// 当前线程 GL 上下文的 GL_RENDERER 字符串（要求调用线程已 MakeCurrent；
+/// 取不到返回 nullptr）。GL1.0 核心函数经 opengl32.dll 导出表解析。
+const char* dx11CurrentGlRenderer();
+
+/// 判定 GL 渲染器与 D3D 设备是否同一物理 GPU（GL_RENDERER 前缀匹配
+/// DXGI 适配器名，如 "NVIDIA GeForce RTX 4090 D/PCIe/SSE2" vs
+/// "NVIDIA GeForce RTX 4090 D"）。任一侧取不到时返回 true(不拦截)。
+/// WGL_NV_DX_interop 要求两上下文同卡：跨卡时 wglDXOpenDeviceNV 可能
+/// 成功但 Register/Lock 必失败(半失败态)，interop 探测前须用本函数拦截。
+bool dx11GlSameAdapter(const char* glRenderer);
+
+/// 渲染目标卡（pickDisplayAdapter+GPU preference 裁定结果）持有的
+/// **真实活动显示器**桌面原点。GL 隐藏窗口创建在该坐标上时，窗口 DC
+/// 绑定渲染卡 → GL 上下文与 D3D 设备同卡（interop 可用）。
+/// 渲染卡无活动显示器（如双卡副卡空接）返回 false（调用方保持默认位置，
+/// GL 落主显示器卡，interop 由调用方按 dx11GlSameAdapter 禁用）。
+/// 注：图形设置的 GPU preference 会给指定卡注入 DXGI 虚拟输出，但 GDI
+/// 层无对应活动显示器 — 本函数经 EnumDisplayDevices ACTIVE 校验排除之。
+bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y);
 
 /// 初始化 D3D11 设备 + 合成交换链 + DirectComposition（透明窗口）
 bool dx11Init(HWND hwnd, int w, int h);

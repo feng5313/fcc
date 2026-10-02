@@ -40,6 +40,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef FCC_USE_DX11
+#include "dx11_context.h"   // dx11RenderAdapterMonitorOrigin: GL跟随渲染卡
+#endif
 #endif
 
 namespace gpuscene {
@@ -361,8 +364,17 @@ struct Service {
         clsAtom = RegisterClassExW(&wc);
       }
       if (!clsAtom) break;
+      // 隐藏窗口建在渲染卡的活动显示器上（图形设置指定卡持有显示器时
+      // GL 上下文与 D3D 设备同卡；无活动显示器保持默认主显示器位置）
+      int gsx = 0, gsy = 0;
+#ifdef FCC_USE_DX11
+      {
+        LONG mx = 0, my = 0;
+        if (dx11RenderAdapterMonitorOrigin(&mx, &my)) { gsx = (int)mx; gsy = (int)my; }
+      }
+#endif
       hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, clsName,
-                             L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                             L"", WS_POPUP, gsx, gsy, 1, 1, nullptr, nullptr,
                              GetModuleHandleW(nullptr), nullptr);
       if (!hwnd) break;
       hdc = GetDC(hwnd);

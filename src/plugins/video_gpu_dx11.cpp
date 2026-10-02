@@ -1,6 +1,7 @@
 #ifdef _WIN32
 #include "video_gpu_dx11.h"
 #include "../log.h"
+#include "../gl_gpu_route.h"  // GL/D3D 同卡判定 + 显示器路由(header-only)
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <mutex>
 #include <condition_variable>
 
@@ -315,6 +317,43 @@ static ATOM ensureClass() {
     return s_wndClass;
 }
 
+// ── GL 卡与宿主 D3D 设备卡对齐 ─────────────────────────────────────────────
+// WGL 无法选卡（NVIDIA 新驱动移除 WGL_NV_gpu_affinity），窗口 DC 所在显示器
+// 决定 GL 上下文 GPU。宿主设备卡持有活动显示器时，dummy 窗口建在其上使
+// GL 与设备同卡（interop 可用）；否则窗口落主显示器（跨卡由 probe 保护禁用）。
+static std::string hostAdapterName(ID3D11Device* host) {
+    std::string out;
+    if (!host) return out;
+    IDXGIDevice* dxgiDev = nullptr;
+    if (FAILED(host->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) || !dxgiDev)
+        return out;
+    IDXGIAdapter* ad = nullptr;
+    dxgiDev->GetAdapter(&ad);
+    dxgiDev->Release();
+    if (!ad) return out;
+    DXGI_ADAPTER_DESC d = {};
+    if (SUCCEEDED(ad->GetDesc(&d)) && d.Description[0]) {
+        char n[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, n, sizeof(n) - 1,
+                            nullptr, nullptr);
+        out = n;
+    }
+    ad->Release();
+    return out;
+}
+
+// 当前线程 GL 上下文的 GL_RENDERER（GL1.0 核心函数经 opengl32 导出表取）
+static const char* currentGlRenderer() {
+    typedef const char* (*PFN_glGetString_)(unsigned int);
+    static PFN_glGetString_ p = nullptr;
+    if (!p) {
+        HMODULE ogl = GetModuleHandleW(L"opengl32.dll");
+        if (!ogl) ogl = LoadLibraryW(L"opengl32.dll");
+        p = ogl ? (PFN_glGetString_)GetProcAddress(ogl, "glGetString") : nullptr;
+    }
+    return p ? (const char*)p(0x1F01 /*GL_RENDERER*/) : nullptr;
+}
+
 static void setTexParams(unsigned tex) {
     pBindTex(GL_TEXTURE_2D, tex);
     if (pTexParam) {
@@ -402,6 +441,24 @@ void VideoGpuDx11::loadGlFuncs() {
 }
 
 bool VideoGpuDx11::probe() {
+    // 跨卡保护: GL 上下文卡 ≠ 宿主 D3D 设备卡（图形设置指定了无显示输出
+    // 的卡）时，NV-DX Register/Lock 与 memory_object 跨卡导入必失败（实测
+    // 双 N 卡 OpenDevice 成功而 Register 失败的半失败态）→ 主动禁用，
+    // 回退 SW 消费管线（已有能力）。
+    if (m_hostDev) {
+        const char* glr = currentGlRenderer();
+        std::string hostName = hostAdapterName((ID3D11Device*)m_hostDev);
+        if (!glgpr::sameAdapter(glr, hostName.c_str())) {
+            static bool s_crossLogged = false;   // 防多实例重试刷屏
+            if (!s_crossLogged) {
+                s_crossLogged = true;
+                gpuLog("[视频] GPU路径: GL卡(%s) != D3D卡(%s) → interop禁用, "
+                       "SW消费管线 (图形设置指定了无显示输出的卡, GL无法跨卡)\n",
+                       glr ? glr : "?", hostName.c_str());
+            }
+            return false;
+        }
+    }
     auto tryMode = [&](Mode mode) -> bool {
         m_mode = mode;
         Slot s{};
@@ -456,8 +513,19 @@ bool VideoGpuDx11::create(void* hostD3dDevice, bool lite) {
         gpuLog("[视频] GPU路径: OpenGL 初始化失败\n");
         return false;
     }
+    // dummy 窗口建在宿主设备卡的活动显示器上（有则路由，使 GL 上下文与
+    // 设备同卡）；该卡无活动显示器时保持主显示器默认位置
+    int wmx = 0, wmy = 0;
+    {
+        LONG mx = 0, my = 0;
+        std::string hostName = hostAdapterName((ID3D11Device*)hostD3dDevice);
+        if (!hostName.empty() && glgpr::adapterMonitorOrigin(hostName.c_str(), &mx, &my)) {
+            wmx = (int)mx;
+            wmy = (int)my;
+        }
+    }
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"fccMpvGlDummy", L"",
-                                WS_POPUP, 0, 0, 8, 8,
+                                WS_POPUP, wmx, wmy, 8, 8,
                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!hwnd) return false;
     HDC hdc = GetDC(hwnd);

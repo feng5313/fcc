@@ -10,9 +10,12 @@
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "cache_paths.h"
 #include "adaptive_quality.h" // 特效全禁时 MSAA 旁路(msaaOff)
+#include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
 #include <cstdio>
 #include <cstdarg>   // setLastShaderError va_list
 #include <cstring>
+#include <cwchar>    // swscanf (UserGpuPreferences 解析)
+#include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <mutex>     // s_lastErrMtx
 #include <string>
 #include <vector>
@@ -115,14 +118,81 @@ bool dx11IsBasicRenderDriver() {
 }
 
 // ============================================================================
+// 用户 GPU preference 检测 — Windows 图形设置(显示→显卡)per-app 指定
+// 注册表 HKCU\Software\Microsoft\DirectX\UserGpuPreferences:
+//   "<exe完整路径>" = "SpecificAdapter=10DE&1E04&37C41458;GpuPreference=1073741824;"
+// SpecificAdapter(指定特定卡, Win11新UI) 或 GpuPreference=1省电/2高性能(旧UI)
+// 为用户显式选择。该机制把指定卡重排到 DXGI 枚举 index0（并注入虚拟
+// 输出标记 primary），D3D11CreateDevice(nullptr) 随之落在指定卡上。
+// ============================================================================
+bool dx11HasUserGpuPreference() {
+    static int s_cached = -1;   // -1=未检测 0=否 1=是
+    if (s_cached >= 0) return s_cached != 0;
+    bool explicitGpu = false;
+    wchar_t exePath[1024] = {};
+    if (GetModuleFileNameW(nullptr, exePath, 1024)) {
+        HKEY hKey = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                          L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
+                          0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+            wchar_t val[512] = {};
+            DWORD size = sizeof(val);   // bytes
+            if (RegQueryValueExW(hKey, exePath, nullptr, nullptr,
+                                 (LPBYTE)val, &size) == ERROR_SUCCESS) {
+                val[511] = 0;           // 防 REG_SZ 非 NUL 结尾
+                // SpecificAdapter=VEN&DEV&SUBSYS → 指定特定卡(值非空才有效)
+                const wchar_t* sa = wcsstr(val, L"SpecificAdapter=");
+                if (sa && sa[16] != L';' && sa[16] != 0) explicitGpu = true;
+                // GpuPreference=1省电/2高性能 → 显式档位; 0=系统自动(不算)
+                const wchar_t* gp = wcsstr(val, L"GpuPreference=");
+                if (gp) {
+                    unsigned v = 0;
+                    if (swscanf(gp + 14, L"%u", &v) == 1 && (v == 1 || v == 2))
+                        explicitGpu = true;
+                }
+            }
+            RegCloseKey(hKey);
+        }
+    }
+    if (explicitGpu)
+        dbgPrint("[DX11] 图形设置GPU preference已检出 → 设备遵循系统默认适配器\n");
+    s_cached = explicitGpu ? 1 : 0;
+    return explicitGpu;
+}
+
+const char* dx11DeviceAdapterName() { return g_dx11.deviceAdapterName; }
+
+const char* dx11CurrentGlRenderer() {
+    typedef const char* (*PFN_glGetString_)(unsigned int);
+    static PFN_glGetString_ p = nullptr;
+    if (!p) {
+        HMODULE ogl = GetModuleHandleW(L"opengl32.dll");
+        if (!ogl) ogl = LoadLibraryW(L"opengl32.dll");
+        p = ogl ? (PFN_glGetString_)GetProcAddress(ogl, "glGetString") : nullptr;
+    }
+    return p ? (const char*)p(0x1F01 /*GL_RENDERER*/) : nullptr;
+}
+
+bool dx11GlSameAdapter(const char* glRenderer) {
+    return glgpr::sameAdapter(glRenderer, g_dx11.deviceAdapterName);
+}
+
+// ============================================================================
 // 显示适配器选择 — 设备应建在持有显示输出的GPU上
 // D3D11CreateDevice(nullptr)=适配器0; 多卡时若适配器0无任何显示输出而显示器
 // 接在另一块GPU上, DWM 需跨卡合成呈现(固定开销, 4K约数ms/帧, GPU被灌满)。
 // 规则: 适配器0持有任一显示输出(笔记本Optimus等正常拓扑)→维持默认不变;
 //       否则选持有主显示器(MonitorFromPoint(0,0))的硬件适配器。
+// 例外: 用户图形设置GPU preference(见 dx11HasUserGpuPreference)时适配器0
+//       即用户指定卡(系统已重排), 完全尊重 — 本函数的"切主显示器卡"优化
+//       会把设备覆盖回显示卡(即"设置2080Ti仍用4090D渲染"bug)。
 // 返回已AddRef的适配器(调用方Release); nullptr=维持默认。
 // ============================================================================
 static IDXGIAdapter1* pickDisplayAdapter() {
+    // 用户显式指定 GPU → 系统已把指定卡重排到适配器0(且 D3D 默认设备
+    // 落在该卡), 本函数的跨卡优化交还显示卡会覆盖用户选择 → 尊重默认
+    if (dx11HasUserGpuPreference()) return nullptr;
+
     typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
     HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
     if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
@@ -174,6 +244,51 @@ static IDXGIAdapter1* pickDisplayAdapter() {
     }
     return primaryOwner;
 }
+
+// ============================================================================
+// 渲染目标卡的真实活动显示器原点 — GL 上下文跟随渲染卡的路由信息
+// 目标卡 = pickDisplayAdapter() 裁定(含 GPU preference 尊重)结果; nullptr
+// 时=适配器0。GL 隐藏窗口创建在该卡活动显示器坐标上时窗口 DC 绑定该卡
+// (原生 WGL 无跨卡选择 API, NVIDIA 新驱动已移除 WGL_NV_gpu_affinity,
+// 显示器路由是 GL 与渲染卡对齐的唯一途径, 见 gl_gpu_route.h)。
+// ============================================================================
+bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y) {
+    if (!x || !y) return false;
+    *x = *y = 0;
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return false;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory)
+        return false;
+
+    // 目标卡: 用户 preference → 适配器0; 否则 pickDisplayAdapter 结果,
+    // 其 nullptr(维持默认)同样=适配器0
+    IDXGIAdapter1* target = dx11HasUserGpuPreference()
+                                ? nullptr
+                                : pickDisplayAdapter();
+    if (!target) {
+        if (FAILED(factory->EnumAdapters1(0, &target)) || !target) {
+            factory->Release();
+            return false;
+        }
+    }
+    DXGI_ADAPTER_DESC1 desc = {};
+    BOOL ok = SUCCEEDED(target->GetDesc1(&desc)) && desc.Description[0];
+    target->Release();
+    factory->Release();
+    if (!ok) return false;
+    char name[128] = {};
+    WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name,
+                        sizeof(name) - 1, nullptr, nullptr);
+    return glgpr::adapterMonitorOrigin(name, x, y);
+}
+
+
 
 // ============================================================================
 // 异步设备创建（与窗口创建并行执行）
@@ -255,12 +370,21 @@ bool dx11Init(HWND hwnd, int w, int h) {
     IDXGIAdapter* adapter = nullptr;
     g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
     if (adapter) {
+        // 记录实际承载设备的适配器名(跨卡判定/诊断日志)
+        DXGI_ADAPTER_DESC adesc = {};
+        if (SUCCEEDED(adapter->GetDesc(&adesc)) && adesc.Description[0])
+            WideCharToMultiByte(CP_UTF8, 0, adesc.Description, -1,
+                                g_dx11.deviceAdapterName,
+                                sizeof(g_dx11.deviceAdapterName) - 1,
+                                nullptr, nullptr);
         // 成员类型为 IDXGIFactory2*，必须查询 Factory2 接口（查询 Factory1
         // 会使指针指向 Factory1 vtable，后续虚调用越界）
         adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&g_dx11.dxgiFactory);
         adapter->Release();
     }
     if (!g_dx11.dxgiFactory) { dbgPrint("[DX11] IDXGIFactory2 获取失败\n"); return false; }
+    dbgPrint("[DX11] 设备适配器: %s%s\n", g_dx11.deviceAdapterName,
+             dx11HasUserGpuPreference() ? " (图形设置指定)" : "");
     double tDxgi = platformGetTime();
 
     // 3. 交换链

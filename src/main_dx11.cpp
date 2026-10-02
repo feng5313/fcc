@@ -1222,6 +1222,15 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
   cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
   double tg0 = platformGetTime();
   if (!glfwInit()) { cliPrint("Error: glfwInit failed\n"); return 1; }
+  // GL 卡跟随渲染卡（图形设置指定卡持有显示器时窗口建其上，
+  // 使 GL 缓存编译落在与运行期一致的 GPU；无显示器保持默认）
+  {
+    LONG mx = 0, my = 0;
+    if (dx11RenderAdapterMonitorOrigin(&mx, &my)) {
+        glfwWindowHint(GLFW_POSITION_X, (int)mx);
+        glfwWindowHint(GLFW_POSITION_Y, (int)my);
+    }
+  }
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -3147,7 +3156,20 @@ int main(int argc, char **argv) {
           return;
         }
         double wg1 = platformGetTime();
+        // GL 卡跟随渲染卡：图形设置指定卡持有活动显示器时，隐藏窗口建在
+        // 其上 → GL 上下文与 D3D 设备同卡（WGL 无法选卡，显示器路由是唯一
+        // 途径，见 dx11_context.h）。无活动显示器保持默认（主显示器卡，
+        // 跨卡由 interop 探测保护禁用）。
+        LONG glmX = 0, glmY = 0;
+        const bool glmHave = dx11RenderAdapterMonitorOrigin(&glmX, &glmY);
+        auto applyGlMonitorHint = [&]() {
+            if (glmHave) {
+                glfwWindowHint(GLFW_POSITION_X, (int)glmX);
+                glfwWindowHint(GLFW_POSITION_Y, (int)glmY);
+            }
+        };
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        applyGlMonitorHint();
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -3179,6 +3201,7 @@ int main(int argc, char **argv) {
         // 又加载失败 = 跨运行ping-pong冷编译(每次启动几十秒才出鱼)。
         {
             glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            applyGlMonitorHint();   // share ctx 必须与 worker ctx 同卡（同显示器）
             glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
             glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
             glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -3560,7 +3583,14 @@ int main(int argc, char **argv) {
       s_glCtxFailed = true;
       return;
     }
+    // GL 卡跟随渲染卡（与 worker 模式同款；详见 worker 路径注释）
+    LONG glmXL = 0, glmYL = 0;
+    const bool glmHaveL = dx11RenderAdapterMonitorOrigin(&glmXL, &glmYL);
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    if (glmHaveL) {
+        glfwWindowHint(GLFW_POSITION_X, (int)glmXL);
+        glfwWindowHint(GLFW_POSITION_Y, (int)glmYL);
+    }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
