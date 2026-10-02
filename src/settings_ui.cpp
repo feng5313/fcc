@@ -3463,6 +3463,109 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk) {
   else fpk::scanIdle(false);
 }
 
+// ---- 本地扩展/插件目录管理公共实现(#9320) ----
+// UI「添加本地扩展」按钮与 market.add_local/remove_local/list_local RPC
+// 同一实现(所有UI功能可经API调用)。UI 在主线程点击, RPC 在 HTTP/lua
+// worker 线程调用 — 全链路无 ImGui 依赖, settingsSave=置脏由帧循环落盘,
+// load/unloadExtensionPackage 内部经 plugins().luaExec 加锁(先例:
+// plugin_market removeWorker detached 线程直调)。
+static std::string localExeDir() {
+  wchar_t w[MAX_PATH * 4] = {};
+  DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 4);
+  return n ? fcc::pathToUtf8(std::filesystem::path(w).parent_path())
+           : std::string(".");
+}
+
+LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
+  LocalPkgResult r;
+  r.dir = dirU8;
+  std::filesystem::path src = fcc::utf8ToPath(dirU8);
+  std::string base = fcc::pathToUtf8(src.filename());
+  if (base.empty()) {
+    r.error = "无法识别目录名（请选择子目录）";
+    return r;
+  }
+  r.pkg = base;
+  std::error_code ec;
+  if (!std::filesystem::is_directory(src, ec)) {
+    r.error = "目录不存在: " + dirU8;
+    return r;
+  }
+  int kind = detectLocalPkgKind(src);
+  if (kind != 0 && kind != 1) {
+    r.error = "未识别为插件或扩展（目录需含 *.lua 或根级 fcc_*.dll）";
+    return r;
+  }
+  r.kind = (kind == 0) ? "extension" : "plugin";
+  auto& dirs = (kind == 0) ? g_config.localExtensionDirs
+                           : g_config.localPluginDirs;
+  for (auto& d : dirs) {
+    if (d == dirU8) {
+      r.ok = true;   // 幂等: 已注册
+      return r;
+    }
+  }
+  if (kind == 0) {
+    // 同名磁盘包优先(localDirs 装载去重规则) — 存在则拒绝
+    bool diskDup = std::filesystem::exists(
+        fcc::utf8ToPath(localExeDir()) / "extensions" /
+            fcc::utf8ToPath(base), ec);
+    if (diskDup) {
+      r.error = "同名扩展已存在（" + base + "）";
+      return r;
+    }
+    g_config.localExtensionDirs.push_back(dirU8);
+    settingsSave();
+    // fpk先挂载res.fpk再装载包(脚本load期资源链即就绪)
+    publishLocalExtensionDirsEnv(true);
+    hotreload::loadExtensionPackage(base, dirU8);
+  } else {
+    g_config.localPluginDirs.push_back(dirU8);
+    settingsSave();
+  }
+  r.ok = true;
+  return r;
+}
+
+LocalPkgResult removeLocalPkgDir(const std::string& dirU8) {
+  LocalPkgResult r;
+  r.dir = dirU8;
+  std::filesystem::path src = fcc::utf8ToPath(dirU8);
+  r.pkg = fcc::pathToUtf8(src.filename());
+  // 扩展目录: 移除注册 + 运行期清场(回调卸载)
+  for (size_t i = 0; i < g_config.localExtensionDirs.size(); i++) {
+    if (g_config.localExtensionDirs[i] == dirU8) {
+      g_config.localExtensionDirs.erase(
+          g_config.localExtensionDirs.begin() + i);
+      if (!r.pkg.empty()) g_config.extensionSwitches.erase(r.pkg);
+      settingsSave();
+      publishLocalExtensionDirsEnv(true);   // fpk即时卸载本地包
+      std::string prefix = fcc::utf8ToPath(dirU8).u8string() + "\\";
+      hotreload::unloadExtensionPackage(r.pkg, prefix);
+      r.ok = true;
+      r.kind = "extension";
+      return r;
+    }
+  }
+  // 插件目录: 仅移除注册
+  for (size_t i = 0; i < g_config.localPluginDirs.size(); i++) {
+    if (g_config.localPluginDirs[i] == dirU8) {
+      g_config.localPluginDirs.erase(g_config.localPluginDirs.begin() + i);
+      settingsSave();
+      r.ok = true;
+      r.kind = "plugin";
+      return r;
+    }
+  }
+  r.error = "目录未注册: " + dirU8;
+  return r;
+}
+
+std::vector<std::string> localPkgDirs(const std::string& kind) {
+  if (kind == "plugin") return g_config.localPluginDirs;
+  return g_config.localExtensionDirs;
+}
+
 
 
 // ============================================================================
@@ -4904,20 +5007,8 @@ void renderSettingsWindow() {
                                        .c_str())) {
               if (row.fromLocal) {
                 // 取消: config 移除 + Env 同步 + 运行期清场(回调卸载)
-                for (size_t i = 0; i < g_config.localExtensionDirs.size();
-                     i++) {
-                  if (g_config.localExtensionDirs[i] == localDir) {
-                    g_config.localExtensionDirs.erase(
-                        g_config.localExtensionDirs.begin() + i);
-                    break;
-                  }
-                }
-                g_config.extensionSwitches.erase(pkg);
-                settingsSave();
-                publishLocalExtensionDirsEnv(true);   // fpk即时卸载本地包
-                std::string prefix =
-                    fcc::utf8ToPath(localDir).u8string() + "\\";
-                hotreload::unloadExtensionPackage(pkg, prefix);
+                // (removeLocalPkgDir 公共实现; market.remove_local RPC同源)
+                removeLocalPkgDir(localDir);
               } else {
                 // 直接删除(#9326): 不弹确认 — removeAsync 后台执行,
                 // 行随目录消失, 失败仅红字提示
@@ -4983,6 +5074,7 @@ void renderSettingsWindow() {
         market::SearchSnap ss = market::searchSnap();
 
         // 第一行: [添加本地扩展] — 打开目录浏览, 不复制, junction 挂载原目录
+        // 注册/装载逻辑走 addLocalPkgDir 公共实现(market.add_local RPC同源)
         {
           static std::string s_localAddMsg;  // 挂载结果提示(空=无)
           if (ImGui::SmallButton(_("添加本地扩展"))) {
@@ -5002,47 +5094,8 @@ void renderSettingsWindow() {
               CoTaskMemFree(pidl);
             }
             if (!pick.empty()) {
-              std::filesystem::path src(pick);
-              std::string pickU8 = fcc::wideToUtf8(pick);  // 统一UTF-8存储
-              std::wstring baseW = src.filename().wstring();
-              if (baseW.empty()) {  // 盘根如 D:\ — 无法作为包名
-                s_localAddMsg = "无法识别目录名（请选择子目录）";
-              } else {
-                std::string base = fcc::wideToUtf8(baseW);
-                int kind = detectLocalPkgKind(src);
-                if (kind == 0) {  // 扩展 → 注册本地扩展目录
-                  bool dup = false;
-                  for (auto& d : g_config.localExtensionDirs)
-                    if (d == pickU8) dup = true;
-                  std::error_code ec;
-                  bool diskDup = std::filesystem::exists(
-                      fcc::utf8ToPath(s_exeDir) / "extensions" /
-                          fcc::utf8ToPath(base),
-                      ec);
-                  if (dup || diskDup) {
-                    s_localAddMsg = "同名扩展已存在（" + base + "）";
-                  } else {
-                    g_config.localExtensionDirs.push_back(pickU8);
-                    settingsSave();
-                    // fpk先挂载res.fpk再装载包(脚本load期资源链即就绪)
-                    publishLocalExtensionDirsEnv(true);
-                    hotreload::loadExtensionPackage(base, pickU8);
-                  }
-                } else if (kind == 1) {  // 插件 → 注册本地插件目录
-                  bool dup = false;
-                  for (auto& d : g_config.localPluginDirs)
-                    if (d == pickU8) dup = true;
-                  if (dup) {
-                    s_localAddMsg = "该目录已添加过（" + base + "）";
-                  } else {
-                    g_config.localPluginDirs.push_back(pickU8);
-                    settingsSave();
-                  }
-                } else {
-                  s_localAddMsg =
-                      "未识别为插件或扩展（目录需含 *.lua 或根级 fcc_*.dll）";
-                }
-              }
+              LocalPkgResult r = addLocalPkgDir(fcc::wideToUtf8(pick));
+              if (!r.ok) s_localAddMsg = r.error;
             }
 #endif
           }

@@ -361,8 +361,12 @@ nlohmann::json buildHelpJson() {
         "(fcc-plugin-*/fcc-extension-*) / download={repo|url}下载zip解压"
         "安装到 plugins/或extensions/(busy时ok=false) / cancel=取消当前下载"
         "任务 / remove={kind:extension|plugin,name}删除非内置插件/扩展 / "
+        "add_local={dir}添加本地目录为扩展/插件(自动识别,不复制,即时装载,"
+        "「添加本地扩展」按钮同源#9320) / remove_local={dir}移除注册(本地"
+        "文件不动) / list_local={kind}已注册本地目录清单 / "
         "status=任务与结果快照(download.phase=downloading|installing)",
-        {"search", "download", "cancel", "remove", "status"});
+        {"search", "download", "cancel", "remove", "add_local", "remove_local",
+         "list_local", "status"});
     dom("log",
         "统一日志查询(单文件%TEMP%\\fcc_log.txt, 512MB自动压缩): info=文件"
         "状态 / tail{n}=尾部行(环形缓冲) / read{from,n}=随机访问(文件行号) / "

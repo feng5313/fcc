@@ -155,3 +155,21 @@ float calcFileAssociationSectionHeight(float contentWidth);
 // 提示次数持久化到 fcc.json。返回 true 表示本次弹出了toast。
 bool tryShowHintToast(const std::string& hintKey, const std::string& text,
                       int maxCount = 5, double cooldownSec = 300.0);
+
+// ---- 本地扩展/插件目录管理 (#9320) ----
+// UI「添加本地扩展」按钮与 market.add_local / market.remove_local /
+// market.list_local RPC 同一实现（所有 UI 功能可经 API 调用）。
+struct LocalPkgResult {
+    bool ok = false;
+    std::string kind;   // "extension" | "plugin"(仅 add 有效)
+    std::string pkg;    // 目录 basename(=扩展包名)
+    std::string dir;    // 输入目录(UTF-8)
+    std::string error;  // 失败原因(成功为空)
+};
+// 添加本地目录为扩展/插件(自动识别: 递归含*.lua→扩展, 根级fcc_*.dll→插件;
+// 不复制不链接, 绝对路径注册进 config; 扩展即时运行期装载)。
+LocalPkgResult addLocalPkgDir(const std::string& dirU8);
+// 移除本地目录注册(本地文件不动); 扩展附带运行期清场(回调卸载)。
+LocalPkgResult removeLocalPkgDir(const std::string& dirU8);
+// 已注册本地目录清单(kind: "extension"(默认) | "plugin")
+std::vector<std::string> localPkgDirs(const std::string& kind = "extension");

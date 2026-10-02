@@ -48,6 +48,9 @@
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
+#include "settings_ui.h"    // market域 — addLocalPkgDir/removeLocalPkgDir/
+                            // localPkgDirs(本地扩展目录管理; UI「添加本地
+                            // 扩展」同源 #9320)
 #include "plugins/plugin_host.h"  // v34: 扩展RPC域桥(PluginHost::extRpcBridge)
 #include "debug_server.h"   // app.restart/screenshot_file —
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
@@ -668,6 +671,49 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
         }
         out["ok"] = true;
         out["note"] = "async; poll market.status";
+        return true;
+    }
+    if (!strcmp(op, "add_local")) {
+        // 添加本地目录为扩展/插件(设置「扩展」页[添加本地扩展]同源#9320;
+        // 自动识别: 递归含*.lua→扩展(即时运行期装载), 根级fcc_*.dll→插件;
+        // 不复制不链接, 绝对路径注册进 config, 本地文件不动)
+        std::string dir = args.value("dir", "");
+        if (dir.empty()) {
+            out["error"] = "market.add_local: missing 'dir'";
+            return true;
+        }
+        LocalPkgResult r = addLocalPkgDir(dir);
+        out["ok"] = r.ok;
+        out["kind"] = r.kind;
+        out["pkg"] = r.pkg;
+        if (!r.ok) out["error"] = r.error;
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto& d : localPkgDirs("extension")) arr.push_back(d);
+        out["dirs"] = std::move(arr);
+        return true;
+    }
+    if (!strcmp(op, "remove_local")) {
+        // 移除本地目录注册(设置页本地行[取消]同源; 本地文件不动;
+        // 扩展附带运行期清场: 回调卸载+fpk卸载)
+        std::string dir = args.value("dir", "");
+        if (dir.empty()) {
+            out["error"] = "market.remove_local: missing 'dir'";
+            return true;
+        }
+        LocalPkgResult r = removeLocalPkgDir(dir);
+        out["ok"] = r.ok;
+        out["kind"] = r.kind;
+        out["pkg"] = r.pkg;
+        if (!r.ok) out["error"] = r.error;
+        return true;
+    }
+    if (!strcmp(op, "list_local")) {
+        // 已注册本地目录清单(kind=extension(默认)|plugin)
+        std::string kind = args.value("kind", "extension");
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto& d : localPkgDirs(kind)) arr.push_back(d);
+        out[kind == "plugin" ? "plugins" : "extensions"] = std::move(arr);
+        out["ok"] = true;
         return true;
     }
     if (!strcmp(op, "status")) {
