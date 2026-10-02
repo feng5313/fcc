@@ -590,6 +590,30 @@
                 float spd3mF = length(vel);
                 if(spd3mF > 1.0) vel *= maxSpdF / spd3mF;
             }
+            // === #2079 鱼位置z物理钳带(mask场景硬兜底) ===
+            // F3钳航点z, 但鱼位置z可被事件逃离冲量/数值误差推出带 —
+            // 投影出池后岸线力只在(vx,vy)平面发力, 深度自由度(等值线)
+            // 无力约束=带外滞留~20s+贴边滑行+体轴扭曲(308次告警实测)。
+            // 带边=水面投影域边界(zBand=水域屏高半幅/|se|, 与f0 F3/出生
+            // 钳带三源同式): 出带即钳回+动量反弹(mode3 z钳同构语义,
+            // 纵深动量转回屏幕平面)。大水域/俯视带=半域上限=无操作,
+            // 特写vel=0不触发, 展台豁免, 无mask零改动。
+            if(uWaterMaskActive > 0.5 && !schoolShow){
+                float gzPz = max(bioGridStep().z, 1e-3);
+                float zMidPz = (uBioGridMin.z + uBioGridMax.z) * 0.5;
+                float spanPz = max(uFishPerspSpan.y - uFishPerspSpan.x, 0.02)
+                             * 2.0 * uFishMaskRect.w;
+                float zBandPz = clamp(spanPz * 0.5 / max(abs(fishViewSe), 0.15),
+                                      3.0 * gzPz,
+                                      (uBioGridMax.z - uBioGridMin.z) * 0.5);
+                if(pos.z > zMidPz + zBandPz){
+                    pos.z = zMidPz + zBandPz;
+                    vel.z = -abs(vel.z) * 0.5;
+                } else if(pos.z < zMidPz - zBandPz){
+                    pos.z = zMidPz - zBandPz;
+                    vel.z = abs(vel.z) * 0.5;
+                }
+            }
             // 头≡3D速度的水平方向; VS侧pitch=atan(vy,|vxz|)补垂直 → 头≡3D速度。
             // 分量EMA仅作平滑中间量, 权威朝向yawVel用角度最短弧直接平滑;
             // 大角差(>45°)立即贴合(头必须跟速度), 小角差快速平滑;

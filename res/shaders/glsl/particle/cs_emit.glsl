@@ -30,6 +30,9 @@ uniform sampler2D uWaterMaskTex;
 // mask矩形鱼域坐标单源 — 同cs_physics.glsl头注。
 // (鱼域px↔世界域换算仅"图居中+RT==AABB"时成立, 缩放(图心偏移+RT封顶/量化)即错位)
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
+// 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 出生z限带(f0 z带同源;
+// CPU bindWaterMaskUniforms每帧emit dispatch前上传, L4359)
+uniform vec2  uFishPerspSpan;
 // === 动态变体系统 ===
 // uTypeVariantCount[type]=随机发射变体域总数(=max(内置数, registry注册数))
 // — Lua注册的动态变体(槽位base+10..15)可被随机发射到
@@ -211,6 +214,21 @@ float fishCellZ(float zC4, float zHalf4){
     float kHi4 = clamp(floor((hi4 - uBioGridMin.z) / csz4), 0.0, dimZ4);
     float k4 = floor(kLo4 + rnd() * (kHi4 - kLo4 + 1.0));
     return clamp(uBioGridMin.z + (k4 + rnd()) * csz4, lo4, hi4);
+}
+// #2079 出生z限带(mask场景): 水面mask判定=投影域(sy=y·ce−z·se), (y,z)
+// 等值线自由度全放行 — 全网格z均匀出生会落等值线远端(z=−255实锤):
+// 屏幕看在水内但3D出池, 出生后由航点z带(f0 F3)渐进拉回浪费~10s/条
+// +过渡期垃圾航点。出生钳到与航点带同源带内(zBand=水域屏高半幅/|se|,
+// 俯视|se|→0带=半域上限=不钳, 大水域全图span同=零回归)。调用时机=
+// 出生点采样后/投影mask检查前(先钳后查, 判定与出生点3D自洽)。
+float fishSpawnZBand(float zIn, float ceB, float seB){
+    float gzB = max(bioGridStep().z, 1e-3);
+    float zMidB = (uBioGridMin.z + uBioGridMax.z) * 0.5;
+    float spanB = max(uFishPerspSpan.y - uFishPerspSpan.x, 0.02)
+                * 2.0 * uFishMaskRect.w;
+    float bandB = clamp(spanB * 0.5 / max(abs(seB), 0.15),
+                        3.0 * gzB, (uBioGridMax.z - uBioGridMin.z) * 0.5);
+    return clamp(zIn, zMidB - bandB, zMidB + bandB);
 }
 uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 弹出候选边界
 // 安全环抢 — freeList弹尽(窗口饥饿)时
@@ -845,6 +863,9 @@ void main(){
                                    pos))
                     continue;
                 if(uWaterMaskActive > 0.5){
+                    // #2079 出生z限带(先钳后查): 盘z自由度同样可落等值线
+                    // 远端(特写se≈0带=半域不钳, 零回归)
+                    pos.z = fishSpawnZBand(pos.z, ceE, seE);
                     if(waterMaskAt(fishScrXY(pos, ceE, seE)) > 0.99){
                         waterHit4 = true;
                         born4 = !bioBirthBlocked(pos, bioFwdE, bioLenE);
@@ -862,8 +883,12 @@ void main(){
                 if(uWaterMaskActive > 0.5){
                     vec2 xyF4;
                     if(fishBirthWaterSample(xyF4)){
-                        pos.z = fishCellZ(e.posShape.z,
-                                          (uBioGridMax.z - uBioGridMin.z) * 0.5);
+                        // #2079 fallback出生z同样限带(半域均匀=全网格z,
+                        // bug①的fallback路径)
+                        pos.z = fishSpawnZBand(
+                            fishCellZ(e.posShape.z,
+                                      (uBioGridMax.z - uBioGridMin.z) * 0.5),
+                            ceE, seE);
                         // 场点=屏幕px → 平面xy(保持z逆映射)
                         pos.xy = vec2(xyF4.x,
                                       fishPlaneY(xyF4.y, pos.z, ceE, seE));
@@ -916,6 +941,10 @@ void main(){
             for(int t2 = 0; t2 < 9 && !born2; t2++){
                 if(!fishGridSpawn(domLo2, domHi2, pos)) continue;
                 if(uWaterMaskActive > 0.5){
+                    // #2079 出生z限带(先钳后查): fishGridSpawn z域=全nz层
+                    // 均匀, 投影水检查(y,z)等值线自由度放行→等值线远端出生
+                    // (z=−255实锤)=3D出池, 航点带拉回浪费~10s/条
+                    pos.z = fishSpawnZBand(pos.z, ceE, seE);
                     // 出生判定=屏幕域(视投影; 出生平面点3D含z)
                     if(waterMaskAt(fishScrXY(pos, ceE, seE)) > 0.99){
                         waterHit2 = true;
@@ -936,8 +965,12 @@ void main(){
                     // 采样保活(出生点偏移域, 鱼被图边软域约束回水域)
                     vec2 xyF2;
                     if(fishBirthWaterSample(xyF2)){
-                        pos.z = fishCellZ(e.posShape.z,
-                                          (uBioGridMax.z - uBioGridMin.z) * 0.5);
+                        // #2079 fallback出生z同样限带(半域均匀=全网格z,
+                        // bug①的fallback路径)
+                        pos.z = fishSpawnZBand(
+                            fishCellZ(e.posShape.z,
+                                      (uBioGridMax.z - uBioGridMin.z) * 0.5),
+                            ceE, seE);
                         // 场点=屏幕px → 平面xy(保持z逆映射)
                         pos.xy = vec2(xyF2.x,
                                       fishPlaneY(xyF2.y, pos.z, ceE, seE));
