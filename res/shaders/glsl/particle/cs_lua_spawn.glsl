@@ -98,6 +98,10 @@ void main(){
     if (pinEnc > 0.5 && uImgContent.z > 1.0 && uImgContent.w > 1.0) {
         vec2 aP = (it.posSize.xy - uImgContent.xy) / uImgContent.zw;
         p.extra3.zw = clamp(aP, vec2(-2.5), vec2(3.5)) + vec2(10.0);
+        // 尺寸锚(extra.w, >0有效): 尺寸/图片高 归一化 → b1p每帧
+        // size=extra.w×imgRect.h。RT量化台阶不再使缩放中尺寸跳变
+        // (旧: size出生定死×VS的rtH/1080 → rtH量化±6%台阶=大小突变)。
+        p.extra.w = it.posSize.w / uImgContent.w;
     }
     particles[pi] = p;
 }
