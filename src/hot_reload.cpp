@@ -435,8 +435,31 @@ void dispatchParticles(unsigned long long seq) {
             if (anyBuilt) {
                 // injectDirty延迟清除: FIFO保证在两个adopt job之后;
                 // 同时落地"在飞"标记(此后新派发不再被合并)。
-                particles::particleRunOnOwner([gen] {
-                    shaderMgr::clearInjectDirtyIfUnchanged(gen);
+                // #2077: 编译失败保留dirty(keepDirty=true) — watcher按
+                // 冷却节奏自动重编直到成功(dedupe拦同内容重提交, dirty
+                // 再被清=失败的注入本进程内永不重试, tetris平面方块悬案
+                // 根因)。连续失败10次(语法错误等永久故障)停止重试防无限
+                // 空转, 等待内容变化再触发。
+                static unsigned s_failStreakGen = 0;
+                static int s_failStreak = 0;
+                bool keepDirty = false;
+                if (anyFail) {
+                    if (s_failStreakGen != gen) {
+                        s_failStreakGen = gen;
+                        s_failStreak = 0;
+                    }
+                    if (++s_failStreak < 10) {
+                        keepDirty = true;
+                    } else {
+                        dbgPrint("[hot-reload] #2077 particles组重建连续"
+                                 "失败%d次, 停止重试(等待注入内容变化)\n",
+                                 s_failStreak);
+                    }
+                } else {
+                    s_failStreak = 0;
+                }
+                particles::particleRunOnOwner([gen, keepDirty] {
+                    shaderMgr::clearInjectDirtyIfUnchanged(gen, keepDirty);
                     s_partInflight.store(false);
                 });
             } else {

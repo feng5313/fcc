@@ -1034,10 +1034,15 @@ int forcePoll(std::vector<std::string>& changedRelPaths,
 
 // 注入延迟消费的对账清除 — 仅当自投递以来无新注入提交(代数未前进)时
 // 才清 injectDirty; 有新提交则保留 dirty 由下轮带最新内容重编, 零丢失。
-void clearInjectDirtyIfUnchanged(unsigned gen) {
+// #2077: 编译失败路径必须传 keepDirty=true — dirty被清+setLuaInject幂等
+// 去重拦同内容重提交 = 失败的注入在本进程内永不重试(旧程序永久服役,
+// tetris平面方块悬案根因)。保留dirty走watcher冷却节奏自动重编。
+void clearInjectDirtyIfUnchanged(unsigned gen, bool keepDirty) {
     std::lock_guard<std::mutex> lk(g_mutex);
     if (gen != g_inflightInjectGen) return;   // 期间有新提交: 保留重试
-    for (auto& kv : g_entries) kv.second.injectDirty = false;
+    if (!keepDirty) {
+        for (auto& kv : g_entries) kv.second.injectDirty = false;
+    }
     g_inflightInjectGen = 0;
 }
 
