@@ -18,7 +18,6 @@
 #include <shlobj.h>   // SHBrowseForFolderW(工作目录浏览)
 
 #include <imgui.h>
-#include "imgui_internal.h"   // GetInputTextState/ActivateItemByID(选择模式)
 #include "stb_image.h"        // 事件缩略图PNG解码
 
 #ifdef FCC_USE_DX11
@@ -53,13 +52,6 @@ bool g_cfgReasoning = false;
 int g_cfgMaxTokens = 30000;
 bool g_cfgToolFile = true, g_cfgToolWeb = true, g_cfgToolCmd = true;
 
-// 选择文本模式(输出框ReadOnly multiline纯文本, 框选/Ctrl+C/右键复制)
-bool g_selectMode = false;
-std::string g_selBuf;            // 纯文本拼接缓冲
-int g_selVer = -1;               // 版本(=事件总数, 变化重建)
-bool g_selScrollArm = false;     // 滚底武装(版本变更下帧应用)
-ImGuiID g_selTextId = 0;         // multiline item id
-bool g_selFocused = false;       // 选择模式multiline激活态(供input_handler)
 bool g_inputFocused = false;     // 对话输入框激活态(供input_handler透传守卫)
 
 // 富模式右键菜单目标快照(右键时刻值拷贝, 防事件列表变化悬垂)
@@ -318,11 +310,10 @@ void setChatWindowOpen(bool open) {
 
 void toggleChatWindow() { setChatWindowOpen(!g_open); }
 bool isChatWindowOpen() { return g_open; }
-bool isTextSelectFocused() { return g_open && g_selectMode && g_selFocused; }
 
-// AI助手任一输入框(对话/选择文本)持有键盘焦点: input_handler据此拦截
-// 除Esc外的全部按键不透传全局keybind(打字场景防误触发删除/复制等)
-bool isInputFocused() { return isTextSelectFocused() || (g_open && g_inputFocused); }
+// AI助手对话输入框是否持有键盘焦点: input_handler据此拦截
+// 全部按键不透传全局keybind(打字场景防误触发删除/复制等)
+bool isInputFocused() { return g_open && g_inputFocused; }
 
 // 窗口(含子窗)是否持有键盘焦点(每帧由renderChatWindow刷新; Esc消费判定)
 bool g_winFocused = false;
@@ -338,8 +329,6 @@ static void resetEventVisuals() {
         if (kv.second.tex) dx11DestroyTexture(kv.second.tex);
 #endif
     g_thumbs.clear();
-    g_selVer = -1;
-    g_selBuf.clear();
 }
 
 // ── 窗口渲染 ────────────────────────────────────────────────────────────────
@@ -460,71 +449,13 @@ void renderChatWindow() {
     float reserve = ImGui::GetStyle().ItemSpacing.y + 72 +
                     ImGui::GetTextLineHeight() + 12;
     if (ImGui::BeginChild("##events", ImVec2(0, -reserve), true)) {
-        // 顶部: 视图切换(富文本=彩色+缩略图 / 选择文本=纯文本框选复制)
-        if (ImGui::SmallButton(g_selectMode ? _("富文本视图") : _("选择文本")))
-            g_selectMode = !g_selectMode;
-        int total = 0;
-        auto evs = eventsSnapshot(0, &total);
-        if (g_selectMode) {
-            // ── 选择模式: ReadOnly multiline(鼠标框选/Ctrl+C/右键复制全选) ──
-            if (g_selVer != total) {
-                g_selBuf.clear();
-                for (const auto& e : evs)
-                    g_selBuf += e.time + " " + tagOf(e.type) + " " + e.text +
-                                "\n\n";
-                g_selVer = total;
-                g_selScrollArm = true;   // 武装下帧滚底(multiline子窗口)
-            }
-            // 滚底应用(热重载报错窗口同款时序: 下一帧ContentSize生效)
-            if (g_selScrollArm && !ImGui::GetCurrentWindow()->SkipItems) {
-                int nLines = 1;
-                for (char c : g_selBuf)
-                    if (c == '\n') nLines++;
-                float lineH = ImGui::GetTextLineHeight();
-                float textH = ImGui::GetContentRegionAvail().y -
-                              ImGui::GetFrameHeight();
-                float target =
-                    std::max(0.0f, nLines * lineH + 8.0f - textH);
-                ImGui::SetNextWindowScroll(ImVec2(-1.0f, target));
-                g_selScrollArm = false;
-            }
-            float boxH = ImGui::GetContentRegionAvail().y;
-            ImGui::InputTextMultiline(
-                "##llm_sel_text",
-                const_cast<char*>(g_selBuf.empty() ? "" : g_selBuf.c_str()),
-                g_selBuf.size() + 1, ImVec2(-FLT_MIN, std::max(boxH, 60.0f)),
-                ImGuiInputTextFlags_ReadOnly);
-            g_selTextId = ImGui::GetItemID();
-            g_selFocused = ImGui::GetActiveID() == g_selTextId;
-            // 右键菜单: 复制(选区或全部) / 复制全部
-            if (ImGui::BeginPopupContextItem("##llm_sel_ctx")) {
-                if (ImGui::MenuItem(_("复制"), "Ctrl+C", false, true)) {
-                    std::string cp = g_selBuf;
-                    ImGuiInputTextState* ist =
-                        ImGui::GetInputTextState(g_selTextId);
-                    if (ist && ist->HasSelection()) {
-                        int s0 = ist->GetSelectionStart(),
-                            s1 = ist->GetSelectionEnd();
-                        if (s0 > s1) std::swap(s0, s1);
-                        if (s0 >= 0 && s1 <= (int)g_selBuf.size())
-                            cp = g_selBuf.substr((size_t)s0,
-                                                 (size_t)(s1 - s0));
-                    }
-                    if (!cp.empty()) ImGui::SetClipboardText(cp.c_str());
-                }
-                if (ImGui::MenuItem(_("复制全部"), nullptr, false,
-                                    !g_selBuf.empty()))
-                    ImGui::SetClipboardText(g_selBuf.c_str());
-                ImGui::EndPopup();
-            }
-        } else {
-            g_selFocused = false;
-            // ── 富模式: 彩色事件 + 多模态截图缩略图 + 流式 ──
-            // 渲染前记录用户滚动位置: 处于底部→跟随新内容; 上滚阅读→不打扰
-            float maxYBefore = ImGui::GetScrollMaxY();
-            bool wasBottom = ImGui::GetScrollY() >= maxYBefore - 60.0f;
-            // 右键目标捕获(本帧hover: 事件文本/缩略图/流式文本)
-            int hovIdx = -1;
+        auto evs = eventsSnapshot(0, nullptr);
+        // ── 富模式: 彩色事件 + 多模态截图缩略图 + 流式 ──
+        // 渲染前记录用户滚动位置: 处于底部→跟随新内容; 上滚阅读→不打扰
+        float maxYBefore = ImGui::GetScrollMaxY();
+        bool wasBottom = ImGui::GetScrollY() >= maxYBefore - 60.0f;
+        // 右键目标捕获(本帧hover: 事件文本/缩略图/流式文本)
+        int hovIdx = -1;
             bool hovImg = false;
             const AgentEvent* hovEv = nullptr;
             const std::string* hovStream = nullptr;
@@ -610,7 +541,6 @@ void renderChatWindow() {
             }
             // 仅当用户位于底部时贴底跟随新内容(修复running/新事件强制弹底)
             if (wasBottom) ImGui::SetScrollY(ImGui::GetScrollMaxY() + 100.0f);
-        }
     }
     ImGui::EndChild();
 
