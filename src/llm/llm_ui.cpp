@@ -556,12 +556,10 @@ void renderChatWindow() {
         ImGui::SetKeyboardFocusHere(0);
         g_focusInput = false;
     }
-    ImGui::PushStyleColor(ImGuiCol_Text, running ? ImVec4(0.6f, 0.6f, 0.6f, 1)
-                                                 : ImVec4(1, 1, 1, 1));
-    ImGui::InputTextMultiline(
-        "##llm_input", g_input, sizeof(g_input), ImVec2(-96, 72),
-        running ? ImGuiInputTextFlags_ReadOnly
-                : ImGuiInputTextFlags_None);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+    // 运行中仍可输入(预编辑下一句); Enter发送由!running守卫, 不会误发
+    ImGui::InputTextMultiline("##llm_input", g_input, sizeof(g_input),
+                              ImVec2(-96, 72), ImGuiInputTextFlags_None);
     if (!running && ImGui::IsItemFocused() &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter) ||
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
