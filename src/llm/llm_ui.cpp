@@ -53,6 +53,7 @@ int g_cfgMaxTokens = 30000;
 bool g_cfgToolFile = true, g_cfgToolWeb = true, g_cfgToolCmd = true;
 
 bool g_inputFocused = false;     // 对话输入框激活态(供input_handler透传守卫)
+bool g_focusInput = false;       // 开窗请求: 下帧输入框自动聚焦(一次)
 
 // 富模式右键菜单目标快照(右键时刻值拷贝, 防事件列表变化悬垂)
 bool g_richCtxValid = false;     // 右键时鼠标在某事件上
@@ -303,6 +304,7 @@ void setChatWindowOpen(bool open) {
             if (got > 0) Env::instance().debugServerPort = got;
         }
         if (!g_cfgLoaded) loadCfgBuffers();
+        g_focusInput = true;   // 开窗: 下帧输入框自动聚焦(直接打字)
     }
     g_open = open;
     g_viewer.needsUpdate = true;
@@ -549,6 +551,11 @@ void renderChatWindow() {
     // ── 底部: 输入区+按钮(固定, 不随历史滚动) ──
     // Enter发送 / Shift+Enter换行(Multiline默认行为); 空框灰色占位提示
     bool send = false;
+    // 开窗首帧: 键盘焦点给输入框(风主指示: 打开AI助手即可直接打字)
+    if (g_focusInput) {
+        ImGui::SetKeyboardFocusHere(0);
+        g_focusInput = false;
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, running ? ImVec4(0.6f, 0.6f, 0.6f, 1)
                                                  : ImVec4(1, 1, 1, 1));
     ImGui::InputTextMultiline(
