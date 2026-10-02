@@ -69,6 +69,16 @@ layout(std140) uniform Env {
     vec4 uMouseRadiusScale; // x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
     vec4 uViewScale2; // x=viewScaleY(RT高比例) — RT宽高量化/封顶异步跳变时
                       // y分量须按高比跟随(y用宽比会累计纵向漂移)
+    vec4 uImgContent; // 内容域矩形(居中世界系: min.xy+size.zw, px) —
+                      // ⚠不变式: ≡本帧实际FBO/CS世界域(main_dx11在cap/
+                      // 量化/云雾降采样全部生效后推送) — 锚点分数≡RT分数
+                      // ≡屏幕分数(overlay整幅RT→AABB拉伸精确逆映射)。
+                      // b1p钉住粒子锚点绝对定位基准(cs_lua_spawn写锚):
+                      // 幂等, 多次dispatch/跳帧/RT量化跳变全免疫, 替代增量
+                      // 比例法(量化帧失准=纵横压扁)。zw<1=无效。
+    vec4 uScreenRT;   // xy=RT宽高(px) — b1p尺寸锚消费(size=锚×h×1080/
+                      // rtH; imgRect≡RT域 ⇒ ≡锚×1080出生定死, 屏上∝图片高,
+                      // 消除VS screenScale与格距解耦漂移)。std140尾部追加。
 };
 // per-emitter 面板风场 (风力×风向/湍流随emitter独立)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase (CPU恒0: 无归属=无风)

@@ -2973,15 +2973,26 @@ int main(int argc, char **argv) {
         dx11UpdateTexture(s_particleTex, s_pwPx, r.w, r.h);
       s_particleUseInteropFlip = false;
     } else {
-      // 未渲染: 清理残留 (worker模式需加锁读retire; 此处只动主线程私产)
-      if (s_particleTex && s_particleTex != s_particleInterop.dxTexId) {
+      // 未渲染帧: 保帧(#9400自动消除UI闪烁修复) — 粒子层仍有内容
+      // (发射器在场或有活粒子)时保留上帧纹理继续合成, 单帧渲染跳过
+      // 不再整层闪黑; 层确已死亡才销毁(防死帧残留)。interop纹理所有权
+      // 在worker, 只清指针不销毁。
+      const bool layerAlive =
+          particles::g_particleUI &&
+          particles::g_particleUI->hasMainEmitters();
+      if (s_particleTex == s_particleInterop.dxTexId) {
+        s_particleTex = 0;
+      } else if (s_particleTex && !layerAlive) {
         dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;
-      } else if (s_particleTex == s_particleInterop.dxTexId) {
-        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+      } else if (s_particleTex && logDebugEnabled()) {
+        static int s_keepLogged = 0;
+        if (s_keepLogged++ < 8)
+          dbgPrint("[particle_path] rendered=false保帧(layerAlive=%d %dx%d)\n",
+                   (int)layerAlive, s_particleTexW, s_particleTexH);
       }
-      s_particleTexW = 0;
-      s_particleTexH = 0;
     }
     // ===== 全屏粒子第二RT呈现 — DComp合成交换链 =====
     // FS像素(预乘RGBA, RT=窗口1:1)上传流式纹理 → 全穿透overlay窗口上的
@@ -6806,6 +6817,7 @@ int main(int argc, char **argv) {
 
         // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
         s_overlayX = 0; s_overlayY = 0; s_overlayW = particleW; s_overlayH = particleH;
+        bool imgAreaRT = false;   // ImageArea: 帧末按最终FBO推imgContentRect
         if (particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
           float l, t, r, b;
           particles::g_particleUI->getScopeRect(l, t, r, b);
@@ -6861,6 +6873,8 @@ int main(int argc, char **argv) {
             particleW = qw;
             particleH = qh;
           }
+          // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
+          imgAreaRT = true;
         }
         // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
         // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
@@ -6912,6 +6926,23 @@ int main(int argc, char **argv) {
             particleH = (particleH + 3) / 4;
           }
         }
+
+        // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
+        // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
+        // 零重建#9501)。
+        // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的
+        // 最终尺寸)。锚点分数≡RT分数, overlay整幅RT→AABB拉伸精确逆映射 →
+        // ≡屏幕分数; 尺寸锚size=锚×imgRect.h×1080/rtH≡锚×1080出生定死,
+        // 屏上大小∝AABB_H — cap/量化滞回/窗口resize全免疫。
+        // 反例(#9513根因): imgRect若用量化前cap尺寸, 量化滞回期RT分配滞留
+        // 大于图片(实测1344 vs 668) → 锚点压至RT中央半高+屏上半尺寸, 且每次
+        // RT量化步进锚点屏上±5%跳动=缩放方块闪烁。
+        if (imgAreaRT && particles::g_particleSystem) {
+          particles::g_particleSystem->setImgContentRect(
+              -(float)particleW * 0.5f, -(float)particleH * 0.5f,
+              (float)particleW, (float)particleH);
+        }
+
 
         // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
         static double s_particleBudget = 0;

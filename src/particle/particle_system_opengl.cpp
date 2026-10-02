@@ -100,6 +100,13 @@ struct EnvUBO {
                                //  不破坏现有字段偏移, 其他shader的Env block较小无妨)
     float viewScale2[4];       // uViewScale2 — x=viewScaleY(RT高比例; 宽高
                                // 独立量化跳变时y须按高比跟随, std140末尾追加同理)
+    float imgContent[4];       // uImgContent — 图片内容矩形(居中世界系
+                               // min.xy+size.zw); b1p钉住粒子锚点绝对定位
+                               // 基准(幂等), spawn侧写锚同源。std140尾部追加
+    float screenRT[4];         // uScreenRT — xy=RT宽高(px)。b1p钉住粒子尺寸
+                               // 锚消费(显示∝图片高: size=锚×h×1080/rtH),
+                               // 消除VS端screenScale(rtH/1080)与格距(∝imgRect.h)
+                               // 的解耦漂移。std140尾部追加
 };
 
 // 鎵嬪姩鍔犺浇鐨凣L4.3+鍑芥暟鎸囬拡
@@ -179,11 +186,13 @@ typedef void (*PFN_DELETEFRAMEBUFFERS)(GLsizei, const GLuint*);
 typedef void (*PFN_BINDFRAMEBUFFER)(GLenum, GLuint);
 typedef void (*PFN_FRAMEBUFFERTEXTURE2D)(GLenum, GLenum, GLenum, GLuint, GLint);
 typedef GLenum (*PFN_CHECKFRAMEBUFFERSTATUS)(GLenum);
+typedef void (*PFN_GETFBATTACHPARAMIV)(GLenum, GLenum, GLenum, GLint*);
 static PFN_GENFRAMEBUFFERS myGenFramebuffers = nullptr;
 static PFN_DELETEFRAMEBUFFERS myDeleteFramebuffers = nullptr;
 static PFN_BINDFRAMEBUFFER myBindFramebuffer = nullptr;
 static PFN_FRAMEBUFFERTEXTURE2D myFramebufferTexture2D = nullptr;
 static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
+static PFN_GETFBATTACHPARAMIV myGetFramebufferAttachmentParameteriv = nullptr;
 
 // 缂哄け鐨凣L甯搁噺
 #ifndef GL_COMPUTE_SHADER
@@ -375,6 +384,7 @@ static bool loadGLFuncs() {
     myBindFramebuffer = (PFN_BINDFRAMEBUFFER)getGLFunc("glBindFramebuffer");
     myFramebufferTexture2D = (PFN_FRAMEBUFFERTEXTURE2D)getGLFunc("glFramebufferTexture2D");
     myCheckFramebufferStatus = (PFN_CHECKFRAMEBUFFERSTATUS)getGLFunc("glCheckFramebufferStatus");
+    myGetFramebufferAttachmentParameteriv = (PFN_GETFBATTACHPARAMIV)getGLFunc("glGetFramebufferAttachmentParameteriv");
     myTexImage2D = (PFN_TEXIMAGE2D)getGLFunc("glTexImage2D"); // RG32F必须驱动入口
 
     dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d fbo=%d\n",
@@ -942,6 +952,22 @@ static void uploadTypeUniforms(GLuint prog) {
         }
         myUniform1iv(loc, kMaxParticleTypes, vcCache);
     }
+    // 类型mesh深度模式表(版本缓存失效; set_mesh_depth_mode RPC设置) —
+    // VS按粒子type分流: depthMode类型的不透明粒子(alpha≥0.5)走真深度
+    // pass(uCurrentType==-3), 合并pass剔除防双绘; 半透明仍走合并pass
+    loc = myGetUniformLocation(prog, "uTypeDepthMode[0]");
+    if (loc >= 0 && myUniform1iv) {
+        static int dmCache[kMaxParticleTypes];
+        static uint32_t dmVer = 0xFFFFFFFFu;
+        uint32_t regVerDm = ParticleRegistry::instance().version();
+        if (dmVer != regVerDm) {
+            dmVer = regVerDm;
+            auto& regDm = ParticleRegistry::instance();
+            for (int i = 0; i < kMaxParticleTypes; i++)
+                dmCache[i] = regDm.meshDepthModeOf(i);
+        }
+        myUniform1iv(loc, kMaxParticleTypes, dmCache);
+    }
 }
 
 void ParticleSystem::initVariantParamsFromRegistry() {
@@ -1083,6 +1109,14 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                 vOff[i*258 + 256] = mesh.variantOffsets[nVar];
                 vOff[i*258 + 257] = maxV;
                 meshVarMaxVerts_[i] = maxV;                      // draw count上限
+                if (i >= 17 && logDebugEnabled()) {   // #2077诊断: 动态类型表上传
+                    std::string os;
+                    for (int k = 0; k <= nVar && k < 8; ++k)
+                        os += std::to_string(mesh.variantOffsets[k]) + ",";
+                    dbgPrint("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
+                             i, meshCounts_[i], (int)mesh.variantOffsets.size(),
+                             os.c_str(), maxV);
+                }
                 // 负值=VS偏移表模式+mesh变体数(VS钳mvidx防越表) —
                 // 鱼群=单chunk基础mesh(1变体)而粒子携带物种texIdx62-66,
                 // fvidx=texIdx-base须钳界, 否则fvidx≥1查零宽偏移(nv≤0)
@@ -1157,9 +1191,9 @@ void ParticleSystem::removeEmitter(int id) {
         if (emitters_[id].type == (int)ParticleType::Fire)
             pendingKillFire_ = true;
         // 鸟顶格30=无限寿命同理 — 销毁鸟发射器时清除鸟粒子(火焰同语义,
-        // 防孤儿永生鸟; uKillType整型清除, 存量鸟发射器按配额即时重发)
+        // 防孤儿永生鸟; killTypeParticles排队清除, 存量鸟发射器按配额即时重发)
         if (emitters_[id].type == (int)ParticleType::Bird)
-            pendingKillType_ = (int)ParticleType::Bird;
+            killTypeParticles((int)ParticleType::Bird);
 emitters_[id].type = -1; // 标记为无效(禁用Count当哨兵: 与动态类型17冲突)
         emitters_[id].emitRate = 0;
         emitterFreeList_.push_back(id);
@@ -1179,9 +1213,21 @@ void ParticleSystem::killTypeParticles(int typeIdx) {
     if (typeIdx == (int)ParticleType::Ripple || typeIdx == (int)ParticleType::Splash ||
         typeIdx == (int)ParticleType::Rain)
         return;
-    pendingKillType_ = typeIdx;
-    // 重发3帧: 兜杀spawn出生落在窗口外的高位槽
-    pendingKillRepeat_ = 3;
+    {
+        std::lock_guard<std::mutex> lk(killTypeMtx_);
+        // 当前槽命中: 重置重发窗口(持续spawn的兜杀窗口延长)
+        if (pendingKillType_ == typeIdx) {
+            pendingKillRepeat_ = 3;
+        } else {
+            // 已排队同type: 重置其重发窗口; 否则队尾入队 — 连发多type
+            // 不再互相覆盖(每帧消费一个type, 依次清场)
+            bool queued = false;
+            for (auto& k : pendingKillQueue_) {
+                if (k.first == typeIdx) { k.second = 3; queued = true; break; }
+            }
+            if (!queued) pendingKillQueue_.push_back({typeIdx, 3});
+        }
+    }
     // 同步清spawn出生类型渲染位(该类全灭后不再参与渲染pass)
     luaSpawnTypeMask_ &= ~(1ull << typeIdx);
 }
@@ -1252,8 +1298,19 @@ int ParticleSystem::snapshotBatch(const std::vector<float>& items,
                                    return (int)k.type == ty;
                                }),
                 luaKillPending_.end());
-            // 2. kill_type重发取消(重发兜杀会误杀新快照块)
-            if (pendingKillType_ == ty) { pendingKillRepeat_ = 0; }
+            // 2. kill_type重发取消(重发兜杀会误杀新快照块) — 当前槽+排队项
+            // (锁序: luaKillMtx_→killTypeMtx_, 与消费端单锁无环)
+            {
+                std::lock_guard<std::mutex> klk2(killTypeMtx_);
+                if (pendingKillType_ == ty) { pendingKillRepeat_ = 0; }
+                pendingKillQueue_.erase(
+                    std::remove_if(pendingKillQueue_.begin(),
+                                   pendingKillQueue_.end(),
+                                   [ty](const std::pair<int, int>& k) {
+                                       return k.first == ty;
+                                   }),
+                    pendingKillQueue_.end());
+            }
         }
     }
     {
@@ -1360,7 +1417,8 @@ void ParticleSystem::clearEmitters() {
     // 鸟顶格30=无限寿命同理 — 含鸟发射器时鸟粒子须随之消亡
     for (const auto& em : emitters_) {
         if (em.type == (int)ParticleType::Fire) pendingKillFire_ = true;
-        if (em.type == (int)ParticleType::Bird) pendingKillType_ = (int)ParticleType::Bird;
+        if (em.type == (int)ParticleType::Bird)
+            killTypeParticles((int)ParticleType::Bird);
     }
     emitters_.clear();
     emitterFreeList_.clear();
@@ -2240,6 +2298,16 @@ void ParticleSystem::update(float dt) {
             if (lsLoc >= 0)
                 myUniform1ui(lsLoc,
                              (GLuint)(env_.time * 1000.0) ^ 0x9E3779B9u);
+            // 图片内容矩形 — 钉住粒子出生锚点基准(与b1p消费同源)
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uImgContent");
+            if (lsLoc >= 0) myUniform4fv(lsLoc, 1, imgContentRect_);
+            // RT尺寸 — 钉住粒子出生尺寸直接消费式(显示∝图片高, 首帧即对)
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uScreenRT");
+            if (lsLoc >= 0) {
+                const float srt[4] = {(float)screenW_, (float)screenH_,
+                                      0.0f, 0.0f};
+                myUniform4fv(lsLoc, 1, srt);
+            }
             int lsGroups = (cnt + 63) / 64;
             myDispatchCompute(lsGroups, 1, 1);
             myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -2317,6 +2385,16 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[2] = env_.time;
 envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换粒子
     envUBO.viewScale2[0] = env_.viewScaleY; // RT高比例(y分量独立跟随)
+    // 图片内容矩形(居中世界系) — b1p锚点绝对定位/spawn写锚同源
+    envUBO.imgContent[0] = imgContentRect_[0];
+    envUBO.imgContent[1] = imgContentRect_[1];
+    envUBO.imgContent[2] = imgContentRect_[2];
+    envUBO.imgContent[3] = imgContentRect_[3];
+    // RT尺寸 — b1p尺寸锚消费(显示∝图片高, 与格距同源)
+    envUBO.screenRT[0] = (float)screenW_;
+    envUBO.screenRT[1] = (float)screenH_;
+    envUBO.screenRT[2] = 0.0f;
+    envUBO.screenRT[3] = 0.0f;
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
 // z=水花强度(vfxC); w仍作水波时长参考
@@ -2632,6 +2710,16 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         if (kfLoc >= 0) myUniform1i(kfLoc, pendingKillFire_ ? 1 : 0);
         pendingKillFire_ = false; // 本帧已消费
         // 清除指定类型粒子 (参数变更 → 即时重发射)
+        // 队列: 当前槽空闲时出队一个type(带重发窗口) — 连发多kill_type
+        // 依次清场, 不互相覆盖(俄罗斯方块restart叠层根因修复)
+        if (pendingKillType_ < 0) {
+            std::lock_guard<std::mutex> lk(killTypeMtx_);
+            if (!pendingKillQueue_.empty()) {
+                pendingKillType_ = pendingKillQueue_.front().first;
+                pendingKillRepeat_ = pendingKillQueue_.front().second;
+                pendingKillQueue_.erase(pendingKillQueue_.begin());
+            }
+        }
         GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
         if (ktLoc >= 0) myUniform1i(ktLoc, pendingKillType_);
         // killType(烟花)参数变更即时重发 — 本帧烟花粒子全灭。残留fwSfx
@@ -2645,10 +2733,15 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                             sizeof(zeros), zeros);
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
-        if (pendingKillRepeat_ > 1 && !physDeferred_) {
-            pendingKillRepeat_--;     // 重发帧: 窗口扩展后兜杀高位槽
-        } else {
-            pendingKillType_ = -1;    // 本帧已消费(或重发次数用尽)
+        // 仅在phys dispatch实际执行时消费(physDeferred启动收尾帧跳过
+        // dispatch → 保留到下帧, 与uKillEmitters同语义); 重发帧兜杀
+        // spawn出生落在窗口外高位槽。
+        if (!physDeferred_) {
+            if (pendingKillRepeat_ > 1) {
+                pendingKillRepeat_--;     // 重发帧: 窗口扩展后兜杀高位槽
+            } else {
+                pendingKillType_ = -1;    // 本帧已消费(或重发次数用尽)
+            }
         }
         // 清除指定发射器存量粒子 (面板删除slot → 立刻清除该slot粒子显示)
         {
@@ -5461,6 +5554,45 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             if (myDepthMask) myDepthMask(GL_FALSE);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
         }
+        // ===== Pass 1a00c: 不透明mesh类型真深度通道 (per-type数据驱动,
+        // registry set_mesh_depth_mode=1; 先例=鱼pass/纸片Pass 1a01) =====
+        // 场景: 静态布局粒子(如棋盘格)排序键(-z)全等 → bitonic结果随compact
+        // 顺序逐帧翻转 → 粒子间交替覆盖遮挡错乱。本pass对该类类型的不透明
+        // 粒子(VS按alpha≥0.5分流, uCurrentType=-3)清深度+LEQUAL+写深度
+        // 硬遮挡=顺序无关像素级正确; 半透明粒子(玻璃等)仍走Pass 1a透明
+        // 混合(材质透明度自动分流, 材质切换零同步)。放在合并pass前: 透明
+        // 粒子(云雾/fx)后画恒浮于不透明块上, 层序语义与既有pass一致。
+        {
+            int opqDraw = 0;
+            bool anyOpq = false;
+            auto& regOpq = ParticleRegistry::instance();
+            for (int t = 0; t < kMaxParticleTypes; t++) {
+                if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
+                // 专属pass类型/行为域6鱼不参与(自有深度通道)
+                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 ||
+                    t == 14 || t == 15) continue;
+                if (regOpq.behaviorOf(t) == 6) continue;
+                if (!regOpq.meshDepthModeOf(t)) continue;
+                anyOpq = true;
+                int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                   : meshCounts_[t];
+                if (dc > opqDraw) opqDraw = dc;
+            }
+            if (anyOpq) {
+                loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+                myUniform1i(loc, -3);
+                myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                glClear(0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+                glEnable(GL_DEPTH_TEST);
+                if (myDepthFunc) myDepthFunc(GL_LEQUAL);
+                if (myDepthMask) myDepthMask(GL_TRUE);
+                // GPU-driven: 实例数=lastMeshAlive_, VS按-3+alpha分流裁剪
+                myDrawArraysInstanced(GL_TRIANGLES, 0, opqDraw, lastMeshAlive_);
+                if (myDepthMask) myDepthMask(GL_FALSE);
+                glDisable(GL_DEPTH_TEST);
+                myUniform1i(loc, -1);
+            }
+        }
         // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
         // 合并前: 每种type一个draw call (最多9个), 合并后: 1个 draw call
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -5650,6 +5782,11 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
     if (!luaPipelines_.empty())
         luaPipelines_.renderVSFS(gpu_->dummyVAO, screenW_, screenH_,
                                  env_.time);
+    // FXAA后处理(3D渲染抗锯齿, 默认开启) — 全部pass完成后对当前FBO
+    // 颜色附件定向边滤波(messh硬边/方块棱线锯齿), interop/PBO两条上屏
+    // 路径通吃(取当前绑定FBO自识别)
+    if (fxaaEnabled_.load(std::memory_order_relaxed))
+        applyFxaaPass(screenW_, screenH_);
     rMark2(3);   // bb pass完成
     if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0)
         dbgPrint("[rndr#%d] head=%.1f sorts=%.1f mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d)\n",
@@ -5657,6 +5794,164 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                  s_rT2[2] - s_rT2[1], s_rT2[3] - s_rT2[2],
                  s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_);
 
+}
+
+// ============================================================================
+// FXAA后处理(3D渲染抗锯齿, 默认开启; FCC_FXAA=0可关)
+// render()末对当前FBO颜色附件做FXAA 3.11 console定向边滤波:
+//   Pass1: 目标纹理 →(fxaa)→ scratch FBO
+//   Pass2: scratch  →(拷回)→ 原FBO
+// 自识别当前绑定FBO(interop共享纹理/PBO回读FBO两条上屏路径通吃);
+// 预乘RGBA整vec4滤波(采样各自带alpha权重, 混合一致无光晕);
+// 平坦区直通(lMax-lMin阈值)零损耗; RT尺寸变化scratch惰性重建。
+// 开销=2个全屏pass(RGBA采样×5+混合), 1080p≈0.3ms/2080Ti。
+// ============================================================================
+static const char* kFxaaVS = R"(#version 330 core
+out vec2 vUV;
+void main() {
+    // 属性化无关全屏大三角: 3顶点(0,0)(2,0)(0,2), 屏内插值uv∈[0,1]
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    vUV = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+static const char* kFxaaFS = R"(#version 330 core
+in vec2 vUV;
+uniform sampler2D uTex;
+uniform vec2 uInvSize;   // 1/宽, 1/高
+out vec4 frag;
+float fxLuma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main() {
+    vec4 cM = texture(uTex, vUV);
+    vec3 rgbNW = texture(uTex, vUV + vec2(-1.0, -1.0) * uInvSize).rgb;
+    vec3 rgbNE = texture(uTex, vUV + vec2( 1.0, -1.0) * uInvSize).rgb;
+    vec3 rgbSW = texture(uTex, vUV + vec2(-1.0,  1.0) * uInvSize).rgb;
+    vec3 rgbSE = texture(uTex, vUV + vec2( 1.0,  1.0) * uInvSize).rgb;
+    float lNW = fxLuma(rgbNW), lNE = fxLuma(rgbNE);
+    float lSW = fxLuma(rgbSW), lSE = fxLuma(rgbSE);
+    float lM  = fxLuma(cM.rgb);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    // 平坦区直通(保alpha/颜色精确零损耗)
+    if (lMax - lMin < max(0.0625 * lMax, 1.0 / 384.0)) { frag = cM; return; }
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)),
+                     ((lNW + lSW) - (lNE + lSE)));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uInvSize;
+    vec4 rgbA = 0.5 * (texture(uTex, vUV + dir * (1.0 / 3.0 - 0.5))
+                     + texture(uTex, vUV + dir * (2.0 / 3.0 - 0.5)));
+    vec4 rgbB = rgbA * 0.5 + 0.25 * (texture(uTex, vUV + dir * -0.5)
+                                   + texture(uTex, vUV + dir *  0.5));
+    float lB = fxLuma(rgbB.rgb);
+    frag = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+}
+)";
+static const char* kFxaaCopyFS = R"(#version 330 core
+in vec2 vUV;
+uniform sampler2D uTex;
+out vec4 frag;
+void main() { frag = texture(uTex, vUV); }
+)";
+
+void ParticleSystem::applyFxaaPass(int w, int h) {
+    if (fxaaBroken_ || !gpu_ || w < 128 || h < 128) return;
+    // 自识别当前draw FBO(默认帧缓冲0无颜色纹理→跳过)
+    GLint curFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &curFbo);
+    if (curFbo == 0) return;
+    GLint attType = 0, texId = 0;
+    if (!myGetFramebufferAttachmentParameteriv) return;
+    myGetFramebufferAttachmentParameteriv(
+        GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+        0x8210 /*GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE*/, &attType);
+    if (attType != 0x1702 /*GL_TEXTURE*/) return;
+    myGetFramebufferAttachmentParameteriv(
+        GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+        0x8211 /*GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME*/, &texId);
+    if (!texId) return;
+    // 程序惰性构建(失败一次永久停用, 防每帧报错刷屏)
+    if (!fxaaProg_) {
+        GLuint vs = compileShader(0x8B31 /*GL_VERTEX_SHADER*/, kFxaaVS);
+        GLuint fs = compileShader(0x8B30 /*GL_FRAGMENT_SHADER*/, kFxaaFS);
+        fxaaProg_ = (vs && fs) ? linkProgram({vs, fs}) : 0;
+        GLuint cs = compileShader(0x8B30 /*GL_FRAGMENT_SHADER*/, kFxaaCopyFS);
+        fxaaCopyProg_ = (vs && cs) ? linkProgram({vs, cs}) : 0;
+        if (!fxaaProg_ || !fxaaCopyProg_) {
+            fxaaBroken_ = true;
+            dbgPrint("[particles] FXAA program build FAILED — disabled\n");
+            return;
+        }
+        static bool s_fxaaEnvInit = false;
+        if (!s_fxaaEnvInit) {
+            s_fxaaEnvInit = true;
+            const char* e = getenv("FCC_FXAA");
+            if (e && e[0] == '0') fxaaEnabled_.store(false);
+        }
+    }
+    // scratch纹理/FBO惰性重建(RT尺寸变化)
+    if (fxaaW_ != w || fxaaH_ != h) {
+        if (!fxaaTex_) glGenTextures(1, &fxaaTex_);
+        if (!fxaaFbo_) myGenFramebuffers(1, &fxaaFbo_);
+        glBindTexture(GL_TEXTURE_2D, fxaaTex_);
+        myTexImage2D(GL_TEXTURE_2D, 0, 0x8058 /*GL_RGBA8*/, w, h, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /*CLAMP*/);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /*CLAMP*/);
+        myBindFramebuffer(GL_FRAMEBUFFER, fxaaFbo_);
+        myFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, fxaaTex_, 0);
+        myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)curFbo);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        fxaaW_ = w;
+        fxaaH_ = h;
+    }
+    // 保存状态
+    GLint prevVp[4];
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    GLint prevProg = 0, prevActive = 0, prevTex0 = 0;
+    glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prevProg);
+    glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &prevActive);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
+    GLboolean prevBlend = glIsEnabled(GL_BLEND);
+    GLboolean prevDepth = glIsEnabled(GL_DEPTH_TEST);
+    GLint prevDepthMask = 0;
+    glGetIntegerv(0x0B72 /*GL_DEPTH_WRITEMASK*/, &prevDepthMask);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    if (myDepthMask) myDepthMask(GL_FALSE);
+    // Pass1: 目标纹理 →(FXAA)→ scratch
+    myBindFramebuffer(GL_FRAMEBUFFER, fxaaFbo_);
+    glViewport(0, 0, w, h);
+    glUseProgram(fxaaProg_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)texId);
+    GLint loc = myGetUniformLocation(fxaaProg_, "uTex");
+    if (loc >= 0) myUniform1i(loc, 0);
+    loc = myGetUniformLocation(fxaaProg_, "uInvSize");
+    if (loc >= 0) myUniform2f(loc, 1.0f / (float)w, 1.0f / (float)h);
+    myBindVertexArray(gpu_->dummyVAO);
+    myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    // Pass2: scratch →(拷回)→ 原FBO
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)curFbo);
+    glViewport(0, 0, w, h);
+    glUseProgram(fxaaCopyProg_);
+    glBindTexture(GL_TEXTURE_2D, fxaaTex_);
+    loc = myGetUniformLocation(fxaaCopyProg_, "uTex");
+    if (loc >= 0) myUniform1i(loc, 0);
+    myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    myBindVertexArray(0);
+    // 恢复状态
+    glUseProgram((GLuint)prevProg);
+    if (prevBlend) glEnable(GL_BLEND);
+    if (prevDepth) glEnable(GL_DEPTH_TEST);
+    if (myDepthMask) myDepthMask((GLboolean)prevDepthMask);
+    glActiveTexture((GLenum)prevActive);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex0);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)curFbo);
 }
 
 // 回读type6鱼状态 — 每粒子8 floats

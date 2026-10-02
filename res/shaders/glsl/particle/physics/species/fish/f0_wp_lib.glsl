@@ -43,6 +43,27 @@ vec3 bioCellCenter(int cell){
     return uBioGridMin + (vec3(bioCellXYZ(uint(cell))) + 0.5) * gsz;
 }
 
+// #2079 航点亚格抖动中心: 格中心精度使小水域轨迹=固定网格多边形
+// (循环转圈无随机性观感) — 确定性hash(cell,航点所有者idx,~3s纪元)偏移:
+// xy±0.40格/z±0.25格(z偏收紧=带沿目标不推z出带)。跨帧稳定免存储,
+// 不同格/不同鱼各异; 纪元floor(time/3)使同格重访点也变化(彻底破环,
+// 纪元切换目标点仅跳±5px=seek平滑无感); 偏移恒格内(同格水值语义
+// 不变, 决策/终检/避让仍格级零风险, 仅seek消费端轨迹自然化)。
+// 所有者idx传航点归属鱼(成员消费头鱼航点传头鱼idx=与头鱼自身消费
+// 同点, 群目标不分裂)。
+vec3 wpJitCenter(int cellJ, uint ownerJ){
+    vec3 cJ = bioCellCenter(cellJ);
+    vec3 gszJ = bioGridStep();
+    float fJ = float(cellJ) + floor(uWindParams.z * 0.33) * 17.0;
+    float oJ = float(ownerJ);
+    float h1 = fract(sin(fJ * 12.9898 + oJ * 78.233) * 43758.5453);
+    float h2 = fract(sin(fJ * 39.3467 + oJ * 12.1231) * 43758.5453);
+    float h3 = fract(sin(fJ * 73.1562 + oJ * 93.9872) * 43758.5453);
+    return cJ + vec3((h1 - 0.5) * gszJ.x * 0.80,
+                     (h2 - 0.5) * gszJ.y * 0.80,
+                     (h3 - 0.5) * gszJ.z * 0.50);
+}
+
 // 格子中心必须在鱼真正能停住的域里. 圆盘/方盒外的空格会被边墙挡成贴边滑行.
 // diskR>0.5 用圆盘, 否则用方盒. mask开时还得在水里. 不读视角.
 // z(水深)域=生物网格全域 — 深水/浅水由网格决定(格1..62
@@ -374,6 +395,7 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
     // 驱离距离下限=8格(寻路在窄河/遮挡截短时射线几何补足, 仍不足沿nd
     // 外推至8格并钳网格域内)。
     ivec3 use = cc;
+    float dAccW = wantD;   // #2079: 扇区命中档实际距离(距离终检同步自适应)
     if(evtC){
         float durE = (durOv > 0.1) ? durOv : 2.0;
         vec3 pB = fleePathGoal(fromPos, nd, max(spdOv, 1.0) * durE,
@@ -424,6 +446,11 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         // 对称旋转档位重试, 距离恒=速度×3~6s; 起始角=主向±30°随机
         // (直游偏好+边缘鱼方向多样化, 防统一沿边环游); 候选实际距离
         // <0.8×wantD跳过(长方格量化缩水防御)
+        // #2079 窄水域距离自适应: 前档保持wantD长航段; 后档(kR≥8)距离
+        // 逐档收缩至最低0.35×wantD(步进向量同步缩短=z分量同比收敛),
+        // 距离门随档放宽 — wantD>水域对角线时前档全灭, 后档在池内
+        // 找到合法近点(有合法航点优先于航段长度, 铁律#9497节律由
+        // 调用方最小持有期承载)。
         ivec3 useS = cc;
         bool okS = false;
         float rotOff = (fract(salt * 13.7) - 0.5) * 1.0472;  // ±30°
@@ -435,20 +462,22 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             float caR = cos(angR), saR = sin(angR);
             vec3 ndR = vec3(nd.x * caR - nd.y * saR,
                             nd.x * saR + nd.y * caR, nd.z);
-            ivec3 stR = ivec3(int(round(ndR.x * wantD / gszW3.x)),
-                              int(round(ndR.y * wantD / gszW3.y)),
-                              int(round(ndR.z * wantD / gszW3.z)));
+            float dK = (kR < 8) ? wantD
+                     : wantD * max(1.0 - 0.09 * float(kR - 7), 0.35);
+            ivec3 stR = ivec3(int(round(ndR.x * dK / gszW3.x)),
+                              int(round(ndR.y * dK / gszW3.y)),
+                              int(round(ndR.z * dK / gszW3.z)));
             if(stR.x == 0 && stR.y == 0 && stR.z == 0) continue;
             ivec3 cand = cc + stR;
             ivec3 dimC = ivec3(bioDim()) - ivec3(2);
             if(any(lessThan(cand, ivec3(1))) || any(greaterThan(cand, dimC))) continue;
             vec3 ctrC = bioCellCenter(int(bioCellIndex(cand)));
-            if(length(ctrC - fromPos) < wantD * 0.8) continue;
+            if(length(ctrC - fromPos) < dK * 0.8) continue;
             if(!bioWpInside(ctrC, domCn, domExt, diskR)) continue;
             if(bioCellRim(cand, domCn, domExt, diskR)) continue;
             if(uWaterMaskActive > 0.5 && waterAt3P(ctrC, ceW, seW) < 0.85) continue;
             if(wpPathBlocked(fromPos, ctrC, ceW, seW)) continue;
-            useS = cand; okS = true;
+            useS = cand; okS = true; dAccW = dK;
         }
         use = useS;
         if(!okS){
@@ -483,11 +512,14 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
                 }
             }
             // 兜底航点落岸(窄水带/blur岸线候选全灭)时改用水场深水点
-            // (恒在水内); 场点fishPlaneY逆映射回平面(保z)。
+            // (恒在水内); 场点fishPlaneY逆映射回平面。#2079: 保鱼自身z
+            // (弃pB.z) — 保远z会把航点放到(y,z)等值线远端=3D出池
+            // (z火箭/贴岸等值线滑行), 投影水检查对等值线全放行拦不住。
             if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.85
                && waterFieldOk()){
                 vec2 fldB0 = waterFieldAt(fishScrXY(pB, ceW, seW), true);
-                pB = vec3(fldB0.x, fishPlaneY(fldB0.y, pB.z, ceW, seW), pB.z);
+                pB = vec3(fldB0.x, fishPlaneY(fldB0.y, fromPos.z, ceW, seW),
+                          fromPos.z);
             }
             vec3 gszB = bioGridStep();
             vec3 relB = (pB - uBioGridMin) / gszB - 0.5;
@@ -516,20 +548,23 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
         if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 0.34)
             use.z = clamp(cc.z, 1, int(bioDim().z) - 2);
     }
-    // 巡航航点距离终检(rim内推/z拉回缩水防御): <0.75×wantD→直航点
-    // (同兜底语义, 无死锁); 事件航点不受限(8格下限独立保障)
+    // 巡航航点距离终检(rim内推/z拉回缩水防御): <0.75×命中档距离→直航点
+    // (同兜底语义, 无死锁); 事件航点不受限(8格下限独立保障)。
+    // #2079: 阈值/直航点距离用dAccW(扇区命中档) — 窄水域后档短距命中
+    // 若按wantD终检会被替换回远直航点(撤销距离自适应)。
     if(!evtC){
         int ciF = int(bioCellIndex(use));
-        if(length(bioCellCenter(ciF) - fromPos) < wantD * 0.75){
+        if(length(bioCellCenter(ciF) - fromPos) < dAccW * 0.75){
             vec3 dirV = (length(dir) > 1.0) ? normalize(dir) : nd;
             vec3 gszF = bioGridStep();
-            vec3 pF = clamp(fromPos + dirV * wantD,
+            vec3 pF = clamp(fromPos + dirV * dAccW,
                             uBioGridMin + gszF, uBioGridMax - gszF);
-            // 终检直航点落岸时改用水场深水点(同上兜底)
+            // 终检直航点落岸时改用水场深水点(同上兜底; #2079保鱼层z)
             if(uWaterMaskActive > 0.5 && waterAt3P(pF, ceW, seW) < 0.85
                && waterFieldOk()){
                 vec2 fldF0 = waterFieldAt(fishScrXY(pF, ceW, seW), true);
-                pF = vec3(fldF0.x, fishPlaneY(fldF0.y, pF.z, ceW, seW), pF.z);
+                pF = vec3(fldF0.x, fishPlaneY(fldF0.y, fromPos.z, ceW, seW),
+                          fromPos.z);
             }
             vec3 relF = (pF - uBioGridMin) / gszF - 0.5;
             use = clamp(ivec3(round(relF)), ivec3(1), ivec3(bioDim()) - ivec3(2));
@@ -564,6 +599,46 @@ int bioStepWp(ivec3 cc, vec3 dir, float salt, vec3 fromPos,
             use = clamp(ivec3(round(relFin)), ivec3(1),
                         ivec3(bioDim()) - ivec3(2));
         }
+    }
+    // #2079 mask场景z带+每腿Δz帽(最终修正, 在终检后防其回退远z):
+    // 投影水检查对(y,z)等值线全放行 — 远z航点=3D出池(z火箭
+    // |vz|≈150/z顶rim钉死16s, 终检fromPos.z逆映射把z边缘推离锁回)。
+    // ①|wp.z−鱼z|≤5格: 单腿深度渐进(多腿链仍可全域, 3~6s节律自然);
+    // ②|wp.z−网格z心|≤zBand: zBand=水域屏幕高半幅/|se|(俯视se→0
+    //   时带→全网格零回归), 下限3格 — 小池自动收紧深带, 大水域
+    //   (全图span)带=网格半域=原#9331全域语义保留。非mask场景零改动。
+    // #2079R2: 事件航点不再豁免 — 逃离航点z带外(实测z=−132/342)照样
+    // 3D出池=贴边滑行+z火箭源头; 逃离xy方向自由保留, 深度自由度
+    // 与常规航点同钳(带内逃离空间恒在)。
+    if(uWaterMaskActive > 0.5){
+        float gzZb = max(bioGridStep().z, 1e-3);
+        float zMidZb = (uBioGridMin.z + uBioGridMax.z) * 0.5;
+        float spanZb = max(uFishPerspSpan.y - uFishPerspSpan.x, 0.02)
+                     * 2.0 * uFishMaskRect.w;
+        float zBandZb = clamp(spanZb * 0.5 / max(abs(seW), 0.15),
+                              3.0 * gzZb, (uBioGridMax.z - uBioGridMin.z) * 0.5);
+        float ctrZZb = uBioGridMin.z + (float(use.z) + 0.5) * gzZb;
+        // 带外鱼(历史远z): Δz窗与带窗求交可空(下界>上界=clamp未定义)
+        // — min/max保序; 带外时窗=[带边,鱼∓5格]=逐腿向带内渐进返回
+        float zLoZb = max(fromPos.z - 5.0 * gzZb, zMidZb - zBandZb);
+        float zHiZb = min(fromPos.z + 5.0 * gzZb, zMidZb + zBandZb);
+        ctrZZb = clamp(ctrZZb, min(zLoZb, zHiZb), max(zLoZb, zHiZb));
+        ctrZZb = clamp(ctrZZb, uBioGridMin.z + 1.5 * gzZb,
+                       uBioGridMax.z - 1.5 * gzZb);
+        // #2079 z→格取整+格中心窗内双向校正(完备闭环):
+        // ① 纯int()向下截断: 格中心可低于窗下界半格(带下沿−76→格21中心
+        //   −81.7带外)→鱼到带沿格再钳带沿再落同格=z冻结钟摆(57s实锤);
+        // ② 纯round: 下界侧格中心恒≥窗下界, 但上界侧中心=round+0.5可
+        //   超窗最多1格(带上沿76→idx34.04→round34→中心81.7带外)→窗外格
+        //   成吸引子=z钉死带外(z=82钉cell34实测)。
+        // 修=round取整后按格中心与保序窗双向校正(超上界退1格/低下界进
+        // 1格): 格中心恒窗内, 带外鱼渐进窗语义不变(中心不越带边一步)。
+        int kzZb = int(round((ctrZZb - uBioGridMin.z) / gzZb));
+        float ctrKz = uBioGridMin.z + (float(kzZb) + 0.5) * gzZb;
+        if(ctrKz > max(zLoZb, zHiZb) && kzZb > 1) kzZb -= 1;
+        else if(ctrKz < min(zLoZb, zHiZb)
+                && kzZb < int(bioDim().z) - 2) kzZb += 1;
+        use.z = clamp(kzZb, 1, int(bioDim().z) - 2);
     }
     return int(bioCellIndex(use));
 }

@@ -121,7 +121,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
 // 设计天然兼容(仅读其编译时可见的前段字段)。
-#define FCC_PLUGIN_API_VERSION 34
+#define FCC_PLUGIN_API_VERSION 35
 // host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
 #define FCC_PLUGIN_API_VERSION_MIN 4
 
@@ -824,8 +824,16 @@ typedef struct FccHostApi {
     // 调用线程: HTTP线程或lua worker线程 — 插件实现需自行保证线程安全
     // (lua插件将非worker调用排队到lua worker串行执行, 同步等待≤10s)。
     void (*rpc_register_ext_bridge)(const char* (*bridge)(const char* domain,
-                                                          const char* op,
-                                                          const char* jsonArgs));
+                                                           const char* op,
+                                                           const char* jsonArgs));
+
+    // ---- v35: lua worker RPC调用者标记 (append-only) ----
+    // lua插件 l_rpc 入口调用: 置位thread_local标记(实现见particle_ui.cpp),
+    // rpcOnOwnerSync 据此对lua worker发起的粒子RPC用短超时(250ms) —
+    // owner忙(全粒子组shader编译0.3~7s)时10s阻塞=lua worker全停
+    // (tick/key/on_render冻结)。短超时快失败,lua侧重试节奏自然限流;
+    // HTTP/其他线程保持10s(交互级)。
+    void (*mark_rpc_caller_lua_worker)();
 
 } FccHostApi;
 

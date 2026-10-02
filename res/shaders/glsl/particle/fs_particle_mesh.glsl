@@ -2860,11 +2860,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
   vec4 tc=texture(uTextureAtlas, vec3(uv, (vTexIdx>=0&&vTexIdx<uAtlasCount)?float(uAtlasPages[vTexIdx]):0.0));
   float a=tc.a*vColor.a*endFade*atmosW;
-  // 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
-  // 防深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
-  if(uPaperDepthPass==1 && a<0.5) discard;
-   if(a<0.005)discard;
-  vec3 col;
+   // 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
+   // 防深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
+   if(uPaperDepthPass==1 && a<0.5) discard;
+   vec3 col;
    if(vAtlasColor!=0){
        col=tc.rgb;
    }else{
@@ -2882,5 +2881,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
     // 否则会被光照赋值覆盖=注入无效
    // @LUA_INJECT:fs_paper_color
+   // 透明discard在注入后: 注入可覆写a(粒子alpha全权, tc.a仅质感)
+   if(a<0.005)discard;
    fragColor=vec4(col*a,a);
   }

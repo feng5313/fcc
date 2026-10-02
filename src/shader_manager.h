@@ -128,7 +128,7 @@ void forceInjectRebuild();
 /// 仅当自投递(快照 gen)以来无新注入提交时才清除各 entry 的 injectDirty。
 /// 早退(pwMode 未就绪窗口等)不调用 → dirty 保留 → pollHotReload 下轮
 /// 重试, 防止启动窗口期注入被回调早退吞掉。
-void clearInjectDirtyIfUnchanged(unsigned gen);
+void clearInjectDirtyIfUnchanged(unsigned gen, bool keepDirty = false);
 
 /// 组重标脏 — 派发被放弃路径(启动静默期/在飞跳过)的文件dirty补偿
 /// (collectLocked消费dirty后才放弃会丢失重载; 重标后下轮重新收集派发,

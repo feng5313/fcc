@@ -55,6 +55,7 @@
                 if (slotEpoch[idx] == ep0) particles[idx] = p;
             } else {
                 // 标签批量变换(move_tagged, 4槽): 命中→围绕pivot缩放+平移+size缩放
+                bool mvHit = false;
                 for (int mv = 0; mv < 4; mv++) {
                     if (uLuaMove[mv * 3].w <= 0.5) break;
                     if (int(p.typeColor.x) != int(uLuaMove[mv * 3].x))
@@ -69,32 +70,97 @@
                         p.posSize.xy = pvM + (p.posSize.xy - pvM) * scM
                                      + uLuaMove[mv * 3 + 1].xy;
                         p.posSize.w *= uLuaMove[mv * 3 + 2].y;
+                        mvHit = true;
                     }
                 }
-                // --- 视图跟随 (与b4同式; 钉住粒子无速度积分) ---
-                // 尺寸出生时定死(与鱼一致): 缩放只等比位置空间, 零额外计算
-                // z同步等比: pin粒子xyz都是RT空间坐标, bio占格按xyz寻址,
-                // 只缩xy会使z滞留旧域(缩放后网格域变化→占格漂移/出域)
-                // y按高比(uViewScale2.x)独立跟随: RT宽高量化/封顶异步跳变时
-                // 宽比≠高比, y用宽比会累计纵向漂移(绝对坐标不自愈)
-                float viewScaleP = uWindParams.w;
-                float viewScaleYP = uViewScale2.x;
-                if (abs(viewScaleP - 1.0) > 1e-4 || abs(viewScaleYP - 1.0) > 1e-4) {
-                    vec2 pivotP = vec2(uBoundsMin.w, uBoundsMax.w);
-                    p.posSize.xy = pivotP
-                                 + (p.posSize.xy - pivotP)
-                                   * vec2(viewScaleP, viewScaleYP);
-                    p.posSize.z *= viewScaleP;
-                }
-                int emIdP = int(p.extra.y);
-                if (emIdP >= 0 && emIdP < uEmitterWindCount) {
-                    vec2 shP = emitters[emIdP].emitShift.xy;
-                    if (abs(shP.x) > 1e-6 || abs(shP.y) > 1e-6) {
-                        p.posSize.x += shP.x;
-                        p.posSize.y += shP.y;
+                // --- 视图跟随: 锚点绝对定位(幂等) ---
+                // extra3.zw=出生锚(图片归一化坐标, +10哨兵编码[7.5,13.5]):
+                // pos = imgRect.min + anchor×imgRect.size — 物理CS多次
+                // dispatch/跳帧/RT量化跳变(含图像居中平移分量)/cap降采样
+                // 全免疫。旧增量比例法(uWindParams.w/uViewScale2绕枢轴)
+                // 在RT量化帧丢失平移分量+多dispatch重复应用=累计漂移
+                // (实测纵横压扁2:1), 仅作无锚点旧粒子兜底保留。
+                // 尺寸出生时定死(与鱼一致): VS按rtH基准显示, 缩放自动等比。
+                bool ancOK = uImgContent.z > 1.0 && uImgContent.w > 1.0
+                          && abs(p.extra3.z - 10.0) < 4.5
+                          && abs(p.extra3.w - 10.0) < 4.5;
+                if (ancOK) {
+                    // move/发射器位移后重导出锚点(防绝对定位回弹覆盖位移)
+                    int emIdP = int(p.extra.y);
+                    if (emIdP >= 0 && emIdP < uEmitterWindCount) {
+                        vec2 shP = emitters[emIdP].emitShift.xy;
+                        if (abs(shP.x) > 1e-6 || abs(shP.y) > 1e-6) {
+                            p.posSize.xy += shP;
+                            mvHit = true;
+                        }
                     }
+                    if (abs(uFrameParams.z) + abs(uFrameParams.w) > 1e-9) {
+                        p.posSize.xy += uFrameParams.zw;
+                        mvHit = true;
+                    }
+                    if (mvHit) {
+                        vec2 aN = (p.posSize.xy - uImgContent.xy)
+                                / uImgContent.zw;
+                        p.extra3.zw = clamp(aN, vec2(-2.5), vec2(3.5))
+                                    + vec2(10.0);
+                        // move的sizeScale同样重导出进尺寸锚(防覆盖);
+                        // 锚语义=size/h×rtH/1080(消费式的逆运算)
+                        if (p.extra.w > 0.0 && uScreenRT.y > 1.0)
+                            p.extra.w = p.posSize.w * uScreenRT.y
+                                      / (uImgContent.w * 1080.0);
+                    }
+                    p.posSize.xy = uImgContent.xy
+                                 + (p.extra3.zw - vec2(10.0)) * uImgContent.zw;
+                    // 尺寸锚(extra.w>0): size=锚×imgRect.h×1080/rtH; 不变式
+                    // imgRect≡RT世界域(main_dx11帧末按最终FBO推送) ⇒
+                    // size≡锚×1080出生定死; VS×(rtH/1080)绘制=锚×rtH RTpx,
+                    // overlay整幅RT→AABB拉伸后屏上∝AABB_H(图片高), 与格距
+                    // (cell=imgRect.h/20)恒定比例 — cap/量化滞回/RT步进/窗口
+                    // resize/缩放全幂等, 出生后零重算(#9511)。
+                    // (imgRect≠RT域时: 滞回期RT滞留1344vs图片668 → 锚点压至
+                    //  RT中央半高+屏上半尺寸=#9513根因; 旧式size=锚×h的
+                    //  0.68~1.30漂移为同类问题的无量化版本)
+                    if (p.extra.w > 0.0 && uScreenRT.y > 1.0)
+                        p.posSize.w = p.extra.w * uImgContent.w
+                                    * 1080.0 / uScreenRT.y;
+                } else {
+                    float viewScaleP = uWindParams.w;
+                    float viewScaleYP = uViewScale2.x;
+                    if (abs(viewScaleP - 1.0) > 1e-4
+                        || abs(viewScaleYP - 1.0) > 1e-4) {
+                        vec2 pivotP = vec2(uBoundsMin.w, uBoundsMax.w);
+                        p.posSize.xy = pivotP
+                                     + (p.posSize.xy - pivotP)
+                                       * vec2(viewScaleP, viewScaleYP);
+                    }
+                    // z同步等比: pin粒子xyz都是世界空间坐标, bio占格按xyz
+                    // 寻址, 只缩xy会使z滞留旧域(缩放后网格域变化→占格漂移)
+                    int emIdP = int(p.extra.y);
+                    if (emIdP >= 0 && emIdP < uEmitterWindCount) {
+                        vec2 shP = emitters[emIdP].emitShift.xy;
+                        if (abs(shP.x) > 1e-6 || abs(shP.y) > 1e-6) {
+                            p.posSize.x += shP.x;
+                            p.posSize.y += shP.y;
+                        }
+                    }
+                    p.posSize.xy += uFrameParams.zw;
                 }
-                p.posSize.xy += uFrameParams.zw;
+                // --- 尺寸跟随(无锚粒子: 出生定死+增量等比) ---
+                // size×=√(vs×vsY)与b4水花/水波同式: 缩放事件增量乘法。
+                // (uWindParams.w=本帧RT比, CPU上传后复位, 单次消费防重复施加)
+                // 尺寸锚粒子(extra.w>0)豁免: 锚已绝对恒定(≡锚×1080, 见上),
+                // 再乘RT比=同帧瞬态误差(下帧锚覆盖自愈, 但RT量化步进密集时
+                // 表现为尺寸抖动)。
+                if (p.extra.w <= 0.0
+                    && (abs(uWindParams.w - 1.0) > 1e-4
+                    || abs(uViewScale2.x - 1.0) > 1e-4)) {
+                    p.posSize.w = clamp(
+                        p.posSize.w * sqrt(uWindParams.w * uViewScale2.x),
+                        2.0, 400.0);
+                }
+                // z宽比等比跟随(两路径共用): 比例乘积telescoping; z无居中
+                // 平移分量; 缩放帧多dispatch重复应用有界且bio占格自愈
+                if (abs(uWindParams.w - 1.0) > 1e-4) p.posSize.z *= uWindParams.w;
                 // --- 生物网格幂等占格 (pin12休眠=空格: 不占格不驱鱼) ---
                 bool dormantP = pinF >= 11.5;
                 if (uBioGrid.x > 0.5 && !dormantP) {

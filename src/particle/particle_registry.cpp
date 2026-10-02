@@ -196,6 +196,40 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
         def.vfx[5] = getDefaultVfxF(src);
     }
     std::lock_guard<std::mutex> lk(mtx_);
+    // 同名单单例(幂等注册): 同名类型已注册 → 复用既有type id与槽段。
+    // 重复register(扩展失败重试/热重载)重新分配texBase会导致base漂移,
+    // 已出生粒子texIdx(旧base)/纹理上传槽位/注入区间三者错位(实测
+    // 240→239 = 材质脱靶+倾角失效根因)。同variants=完全复用(texBase/
+    // 变体表/已上传pixels原样保留, 仅显式传入的behavior/defaults刷新);
+    // 容量不同=沿用id释放旧段重分配(纹理需重传, 粒子应重启会话)。
+    for (auto& [et, em] : types_) {
+        if (em.name != name) continue;
+        if (em.varCapacity == variants) {
+            if (behavior >= 0 && behavior != em.behavior) {
+                em.behavior = behavior;
+                version_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (defaultsFrom >= 0) {
+                em.defaults = def;
+                em.defaults.params.textureIndex = em.texBase;
+            }
+            return et;
+        }
+        releaseSlotSegment(em.texBase, em.varCapacity);
+        int nb = allocSlotSegment(variants);
+        if (nb < 0) {
+            err = "atlas dynamic slot segment exhausted (re-register)";
+            return -1;
+        }
+        em.texBase = nb;
+        em.varCapacity = variants;
+        em.defaults = def;
+        em.defaults.params.textureIndex = nb;
+        variants_[et].assign(variants, VariantMeta{});
+        params_[et].assign(variants, VariantParams{});
+        version_.fetch_add(1, std::memory_order_relaxed);
+        return et;
+    }
     // 分配类型id: ≥ParticleType::Count 的最小空闲
     int type = (int)ParticleType::Count;
     for (auto it = types_.begin(); it != types_.end() && it->first == type;
@@ -449,6 +483,24 @@ bool ParticleRegistry::setFsEnterDefaults(
     it->second.fsEnterDefaults = kv;
     return true;
 }
+// mesh渲染深度模式(#2077: 排序键相等的静态布局粒子间bitonic乱序遮挡
+// 错乱的通用修复 — 不透明粒子走真深度通道硬遮挡, 半透明仍透明混合)
+bool ParticleRegistry::setMeshDepthMode(int type, int mode) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    if (it->second.meshDepthMode == mode) return true;
+    it->second.meshDepthMode = mode;
+    version_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+int ParticleRegistry::meshDepthModeOf(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? 0 : it->second.meshDepthMode;
+}
+
 
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
@@ -660,10 +712,18 @@ static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
     // (注: f内部对调用方栈变量的引用捕获仍由各调用点自行保证安全 — 见
     //  fish_dump的rows走shared_ptr)
     particleRunOnOwner([pr, f] { pr->set_value(f()); });
-    if (fut.wait_for(std::chrono::seconds(10)) == std::future_status::ready)
+    // #2077: lua worker发起的RPC用短超时(250ms) — 10s阻塞会把lua worker
+    // 整个冻结(tick/key/on_render全停, 实测tetris: 游戏冻结+HUD消失+棋盘
+    // 缺行一体故障); owner忙(全粒子组shader编译0.3~7s)时每tick重试=每10s
+    // 阻塞。快失败+lua侧重试自然限流; HTTP线程保持10s(交互级)。
+    const bool luaCaller = particles::rpcCallerIsLuaWorker();
+    const auto waitMs = luaCaller ? std::chrono::milliseconds(250)
+                                  : std::chrono::seconds(10);
+    if (fut.wait_for(waitMs) == std::future_status::ready)
         return fut.get();
-    dbgPrint("[particle] rpcOnOwnerSync timeout(10s) - owner not pumping, "
-             "returning fail val\n");
+    dbgPrint("[particle] rpcOnOwnerSync timeout(%s) - owner not pumping, "
+             "returning fail val\n",
+             luaCaller ? "250ms/lua-worker" : "10s");
     return failVal;
 }
 static void rpcOnOwnerAsync(std::function<void()> f) {
@@ -1437,8 +1497,27 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["shader_reload_ok"] = g_particleSystem->lastShaderReloadOk();
             // #1822: 编译失败原因(驱动infoLog, 空串=无错) — 排障不再盲猜
             out["shader_reload_error"] = g_particleSystem->lastReloadError();
+            // FXAA后处理开关状态(3D渲染抗锯齿, 默认开)
+            out["fxaa"] = g_particleSystem->fxaaEnabled();
         }
         out["ready"] = g_particleSystem != nullptr;
+        return true;
+    }
+    // FXAA开关(3D渲染抗锯齿) — lua: fcc.rpc('particle','fxaa',{enabled=1})
+    // debug-server: POST /rpc/particle/fxaa {"enabled":0}; enabled缺省=查询
+    if (!strcmp(op, "fxaa")) {
+        if (!g_particleSystem) {
+            out["error"] = "fxaa: system not ready";
+            return true;
+        }
+        if (args.contains("enabled")) {
+            bool en = args.value("enabled", 1) != 0;
+            g_particleSystem->setFxaaEnabled(en);
+            if (g_particleSystemFS)
+                g_particleSystemFS->setFxaaEnabled(en);
+        }
+        out["ok"] = true;
+        out["enabled"] = g_particleSystem->fxaaEnabled();
         return true;
     }
     if (!strcmp(op, "register_variant")) {
@@ -1889,17 +1968,29 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             dst->vertices.clear();
             dst->indices.clear();
             dst->variantOffsets.clear();
-            int off = 0;
+            int vbase = 0;   // 顶点基: 变体局部索引→type内全局顶点索引
+            int ibase = 0;   // 展开索引流基: variantOffsets单位(与内置mesh/渲染表同构)
             for (const auto& m : parsed) {
-                dst->variantOffsets.push_back(off);
+                dst->variantOffsets.push_back(ibase);
                 // type内全局索引(setMeshData按 vertices[全局idx] 展开;
-                // 局部索引会令变体v1+全部读到v0顶点=渲染碎片根因)
-                for (uint32_t i : m.idx) dst->indices.push_back((uint32_t)(off + i));
+                // 局部索引会令变体v1+全部读到v0顶点=渲染碎片根因;
+                // #2077修复: 索引基须按顶点数累加, 原误用idx数→变体1+
+                // 索引越界=材质切换后整层消失根因)
+                for (uint32_t i : m.idx) dst->indices.push_back((uint32_t)(vbase + i));
                 for (const auto& mv : m.verts) dst->vertices.push_back(mv);
-                off += (int)m.idx.size();
+                ibase += (int)m.idx.size();
+                vbase += (int)m.verts.size();
             }
-            dst->variantOffsets.push_back(off);   // 末项=总展开数
+            dst->variantOffsets.push_back(ibase);   // 末项=总展开数
             dst->textureIndex = particleTypeTexBase(type);
+            if (logDebugEnabled()) {   // #2077诊断: set_mesh变体截断追踪
+                std::string os;
+                for (int vo : dst->variantOffsets)
+                    os += std::to_string(vo) + ",";
+                dbgPrint("[pmesh] commit type=%d vars=%d idx=%d verts=%d offs=%s\n",
+                         type, (int)parsed.size(), (int)dst->indices.size(),
+                         (int)dst->vertices.size(), os.c_str());
+            }
             g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                           g_particleMeshes->getMeshCount());
             // mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
@@ -1911,6 +2002,31 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
+        return true;
+    }
+    // === #2077: set_mesh_depth_mode — 类型级mesh渲染深度模式(通用API) ===
+    // mode=0: 默认(合并pass画家算法透明混合); mode=1: 不透明粒子(alpha≥0.5)
+    // 走真深度通道(深度测试+写入, 粒子间像素级硬遮挡), 半透明粒子(alpha<0.5)
+    // 仍走透明混合 — 同类型材质透明度自动分流, 材质切换零同步。
+    // 适用: 静态布局粒子排序键相等时bitonic乱序遮挡错乱(先例纸片t3)。
+    if (!strcmp(op, "set_mesh_depth_mode")) {
+        int type = args.value("type", -1);
+        int mode = args.value("mode", 0);
+        if (type < 0 || type >= kMaxParticleTypes) {
+            out["error"] = "set_mesh_depth_mode: invalid type";
+            return true;
+        }
+        if (mode < 0 || mode > 1) {
+            out["error"] = "set_mesh_depth_mode: mode must be 0 or 1";
+            return true;
+        }
+        if (!reg.setMeshDepthMode(type, mode)) {
+            out["error"] = "set_mesh_depth_mode: dynamic type not registered";
+            return true;
+        }
+        out["ok"] = true;
+        out["type"] = type;
+        out["mode"] = mode;
         return true;
     }
     // === #1873(风主#8759): fbx.model_to_particle — 单/多模型直通粒子系统 ===
@@ -2491,6 +2607,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             j["worldW"] = ww; j["worldH"] = wh;
             // 渲染size基准(vs_particle_mesh: screenScale=RT_H/1080)
             j["sizeBase"] = 1080;
+            // 图片内容矩形(居中世界系min.xy+size.zw) — 钉住粒子锚点
+            // 定位基准(b1p/spawn同源); zw<=1=无效(无图/非图片scope)。
+            // lua扩展几何(棋盘等)与此同源 → 缩放零重建锚点自动跟随。
+            const float* icr = ps->imgContentRect();
+            j["imgRect"] = {icr[0], icr[1], icr[2], icr[3]};
             return j;
         };
         out["ok"] = true;
@@ -2605,7 +2726,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 v0 = (size_t)pm.variantOffsets[mvidx];
                 v1 = (size_t)pm.variantOffsets[mvidx + 1];
             }
-            if (v1 > flat.size() || v1 <= v0) return false;
+            if (v1 > flat.size() || v1 <= v0) {
+                if (logDebugEnabled()) {   // #2077诊断: 失败时落偏移表真相
+                    std::string os;
+                    for (size_t k = 0; k < pm.variantOffsets.size(); ++k)
+                        os += std::to_string(pm.variantOffsets[k]) + ",";
+                    dbgPrint("[pmesh] dump_mesh t=%d v=%d FAIL v0=%zu v1=%zu "
+                             "flat=%zu nvo=%zu offs=%s "
+                             "LIVEverts=%d LIVEidx=%d libN=%d\n",
+                             type, variant, v0, v1, flat.size(),
+                             pm.variantOffsets.size(), os.c_str(),
+                             (int)pm.vertices.size(), (int)pm.indices.size(),
+                             g_particleMeshes->getMeshCount());
+                }
+                return false;
+            }
             count = (int)(v1 - v0);
             v.resize((size_t)count * 8);
             for (size_t i = v0; i < v1; ++i) {

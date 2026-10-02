@@ -70,6 +70,12 @@ void particleRunOnOwner(std::function<void()> f) {
   else
     f();
 }
+
+// #2077: lua worker调用者标记(thread_local) — l_rpc入口置位,
+// rpcOnOwnerSync据此短超时(见particle_ui.h注释)。
+static thread_local bool t_rpcCallerLuaWorker = false;
+void markRpcCallerLuaWorker() { t_rpcCallerLuaWorker = true; }
+bool rpcCallerIsLuaWorker() { return t_rpcCallerLuaWorker; }
 } // namespace particles
 
 // stbi_write_png for billboard test

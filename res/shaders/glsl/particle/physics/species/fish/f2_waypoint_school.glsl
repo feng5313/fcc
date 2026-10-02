@@ -109,7 +109,7 @@
                 int ipS = haveWpS ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                 int cellS = ipS - (ipS / 262144) * 262144;
                 bool cellWpS = haveWpS && cellS >= 0 && cellS < 262144;
-                vec3 wpS = cellWpS ? bioCellCenter(cellS) : pos;
+                vec3 wpS = cellWpS ? wpJitCenter(cellS, idx) : pos;
                 // 到达判定: 距航点 < max(速度×0.6s, 30pxS) → 重新决策;
                 // 事件航点真到达60px — 逃离速284时170px半径对200~300px
                 // 截断航点=出发30px即伪到达≈10Hz重决策=逃离中摆动源
@@ -132,7 +132,7 @@
                     p.extra3.y = phN; p.extra2.w = t0N;
                     if(cellA >= 0){
                         p.extra3.x = -(float(cellA) + 1.0);
-                        wpS = bioCellCenter(cellA);
+                        wpS = wpJitCenter(cellA, idx);
                         cellWpS = true;
                     }
                 } else {
@@ -158,9 +158,15 @@
                                      && !evtW
                                      && waterAt3P(wpS, fishViewCe,
                                                   fishViewSe) < 0.85);
-                    if(!cellWpS || length(wpS - pos) < reachRS || evtReS
-                       || wpBadW_S
-                       || (!bioInGrid && cellWpS)){
+                    // #2079 常规航点最小持有期(铁律#9497): 到达触发的
+                    // 重决策需持有≥1.3~2.2s — 小池航点收敛同格时防帧级
+                    // 重决策(到达→当帧重决策同结果→再到达=钉死循环)。
+                    // 事件接管/wpBad/出格/无航点豁免(安全优先于节律)。
+                    // extra2.w负区编码-(到期time); 夺食相位机用正time零冲突。
+                    bool holdWpS = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                    if(!cellWpS || evtReS || wpBadW_S
+                       || (!bioInGrid && cellWpS)
+                       || (length(wpS - pos) < reachRS && !holdWpS)){
                         ivec3 ccS = bioCellXYZ(myCellBg);
                         float saltS = fract(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
@@ -173,13 +179,16 @@
                         if(pickS >= 0){
                             // 常规航点避驱离圈(防航点引群回圈边对冲)
                             pickS = wpAvoidMouse(pickS, fishMouseAttract,
-                                                 fishViewCe, fishViewSe, pxS);
+                                                  fishViewCe, fishViewSe, pxS);
                             // 事件区段编码: 逃离语义标记(夺食抑制/锚点豁免消费)
                             p.extra3.x = evtW ? -(float(pickS) + 262145.0)
                                               : -(float(pickS) + 1.0);
+                            // 持有期时间戳: 常规1.3~2.2s; 事件清0(到达即恢复)
+                            p.extra2.w = evtW ? 0.0
+                                     : -(time + 1.3 + fract(saltS * 2.13) * 0.9);
                             cellS = pickS;
                             cellWpS = true;
-                            wpS = bioCellCenter(pickS);
+                            wpS = wpJitCenter(pickS, idx);
                         }
                     }
                 }
@@ -327,7 +336,7 @@
                         int ipW = int(-hqW.extra3.x - 1.0 + 0.5);
                         int cellW = ipW - (ipW / 262144) * 262144;
                         if(cellW >= 0 && cellW < 262144)
-                            schoolHeadWp = bioCellCenter(cellW);
+                            schoolHeadWp = wpJitCenter(cellW, hid);
                     }
                 }
                 // 邻格同种已入群: 入群判定(仅计数; 成员航点统一=头鱼
@@ -382,7 +391,7 @@
                     int ipM = haveWpM ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                     int cellM = ipM - (ipM / 262144) * 262144;
                     bool cellWpM = haveWpM && cellM >= 0 && cellM < 262144;
-                    vec3 wpM = cellWpM ? bioCellCenter(cellM) : pos;
+                    vec3 wpM = cellWpM ? wpJitCenter(cellM, idx) : pos;
                     float reachRM = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpM) reachRM = min(reachRM, 60.0 * pxS);
                     // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
@@ -413,13 +422,16 @@
                         // -1=无合规航点, 保持旧航点(同S)
                         if(pickM >= 0){
                             pickM = wpAvoidMouse(pickM, fishMouseAttract,
-                                                 fishViewCe, fishViewSe, pxS);
+                                                  fishViewCe, fishViewSe, pxS);
                             p.extra3.x = evtW ? -(float(pickM) + 262145.0)
                                               : -(float(pickM) + 1.0);
+                            // 持有期时间戳(同S/H; 事件清0)
+                            p.extra2.w = evtW ? 0.0
+                                     : -(time + 1.3 + fract(saltM * 2.13) * 0.9);
                             cellM = pickM;
                             cellWpM = true;
                             isEvtWpM = evtW;
-                            wpM = bioCellCenter(pickM);
+                            wpM = wpJitCenter(pickM, idx);
                         }
                     }
                     if(cellWpM && isEvtWpM){
@@ -460,7 +472,7 @@
                     vec3 headWp = pos;
                     bool cellWp = haveWp && cellH >= 0 && cellH < 262144;
                     if(cellWp)
-                        headWp = bioCellCenter(cellH);
+                        headWp = wpJitCenter(cellH, idx);
                     float reachRH = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpH) reachRH = min(reachRH, 60.0 * pxS);
                     if(attOn){
@@ -479,7 +491,7 @@
                         p.extra3.y = phN; p.extra2.w = t0N;
                         if(cellAh >= 0){
                             p.extra3.x = -(float(cellAh) + 1.0);
-                            headWp = bioCellCenter(cellAh);
+                            headWp = wpJitCenter(cellAh, idx);
                             cellWp = true;
                         }
                     } else {
@@ -495,9 +507,12 @@
                                          && !evtH
                                          && waterAt3P(headWp, fishViewCe,
                                                       fishViewSe) < 0.85);
-                        if(!cellWp || length(headWp - pos) < reachRH || evtReH
-                           || wpBadW_H
-                           || (!bioInGrid && cellWp)){
+                        // #2079 最小持有期(同S分支, 铁律#9497): 头鱼节律
+                        // 即全群节律(成员拷贝头鱼航点)。
+                        bool holdWpH = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                        if(!cellWp || evtReH || wpBadW_H
+                           || (!bioInGrid && cellWp)
+                           || (length(headWp - pos) < reachRH && !holdWpH)){
                             // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                             {
                                 ivec3 ccH = bioCellXYZ(myCellBg);
@@ -526,7 +541,10 @@
                                 // 事件区段编码: 逃离语义标记(成员拷贝传递全群)
                                 p.extra3.x = evtH ? -(float(bestCell) + 262145.0)
                                                   : -(float(bestCell) + 1.0);
-                                headWp = bioCellCenter(bestCell);
+                                // 持有期时间戳(同S分支)
+                                p.extra2.w = evtH ? 0.0
+                                         : -(time + 1.3 + fract(saltH * 2.13) * 0.9);
+                                headWp = wpJitCenter(bestCell, idx);
                                 cellWp = true;
                                 }
                             }
@@ -560,7 +578,7 @@
                         int ipF = int(-hqF.extra3.x - 1.0 + 0.5);
                         int cellF = ipF - (ipF / 262144) * 262144;
                         if(cellF >= 0 && cellF < 262144){
-                            vec3 wpH = bioCellCenter(cellF);
+                            vec3 wpH = wpJitCenter(cellF, hid);
                             if(bioWpInside(wpH, boundsCnF, boundsExtF, diskWp)
                                && !(uWaterMaskActive > 0.5
                                     && waterAt3P(wpH, fishViewCe, fishViewSe) < 0.5)){
@@ -600,7 +618,11 @@
                                         // 事件区段编码(逃离语义标记, 同S/H)
                                         p.extra3.x = evtW ? -(float(pickJ2) + 262145.0)
                                                           : -(float(pickJ2) + 1.0);
-                                        goalP = bioCellCenter(pickJ2);
+                                        // 持有期时间戳(同S/H; 夺槽一次性
+                                        // 决策后进入头鱼持有节律)
+                                        p.extra2.w = evtW ? 0.0
+                                                 : -(time + 1.3 + fract(saltJ2 * 2.13) * 0.9);
+                                        goalP = wpJitCenter(pickJ2, idx);
                                         haveGoal = true;
                                         gotH = true;
                                         takeOver = true;
@@ -651,7 +673,7 @@
                     int ipL = haveWpL ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                     int cellL = ipL - (ipL / 262144) * 262144;
                     bool cellWpL = haveWpL && cellL >= 0 && cellL < 262144;
-                    vec3 wpL = cellWpL ? bioCellCenter(cellL) : pos;
+                    vec3 wpL = cellWpL ? wpJitCenter(cellL, idx) : pos;
                     float reachRL = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpL) reachRL = min(reachRL, 60.0 * pxS);
                     // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
@@ -665,8 +687,10 @@
                                      && !evtW
                                      && waterAt3P(wpL, fishViewCe,
                                                   fishViewSe) < 0.85);
-                    if(!cellWpL || length(wpL - pos) < reachRL || evtReL
-                       || wpBadW_L){
+                    // #2079 最小持有期(同S/H, 铁律#9497)
+                    bool holdWpL = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                    if(!cellWpL || evtReL || wpBadW_L
+                       || (length(wpL - pos) < reachRL && !holdWpL)){
                         ivec3 ccL = bioCellXYZ(myCellBg);
                         float saltL = fract(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
@@ -683,9 +707,12 @@
                             // 事件区段编码(逃离语义标记, 同S/H/J2)
                             p.extra3.x = evtW ? -(float(pickL) + 262145.0)
                                               : -(float(pickL) + 1.0);
+                            // 持有期时间戳(同S/H)
+                            p.extra2.w = evtW ? 0.0
+                                     : -(time + 1.3 + fract(saltL * 2.13) * 0.9);
                             cellL = pickL;
                             cellWpL = true;
-                            wpL = bioCellCenter(pickL);
+                            wpL = wpJitCenter(pickL, idx);
                         }
                     }
                     if(cellWpL){

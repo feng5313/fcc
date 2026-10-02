@@ -422,14 +422,19 @@
             vec2 scrD = fishScrXY(pos, fishViewCe, fishViewSe);
             if(waterAt3Scr(scrD) >= 0.5){
                 // 双尺度梯度 — 尖滩宽软边平台(0.5~0.8宽30px+)6px梯度≈0
-                // =剪裁失效分离力照推; 28px大尺度跨平台检出趋势
+                // =剪裁失效分离力照推; 28px大尺度跨平台检出趋势。
+                // #2079: 28px回退仅软边带(水值<0.90)启用 — 深水侧(=1.0)
+                // 启用时把"禁向岸带"扩到岸内~36px, 窄水池(高84px)过半域
+                // 单向阀=贴岸等值线滑行/角落双法向钳制仅剩z自由翻滚;
+                // 深水鱼梯度约束由6px梯度承载(贴岸带内6px探测横跨岸线
+                // 梯度非零, 覆盖衔接无缝)。
                 vec2 eSD = vec2(6.0, 0.0);
                 vec2 gInD = vec2(waterAt3Scr(scrD + eSD) - waterAt3Scr(scrD - eSD),
                                  waterAt3Scr(scrD + eSD.yx) - waterAt3Scr(scrD - eSD.yx));
-                if(dot(gInD, gInD) <= 1e-6){
+                if(dot(gInD, gInD) <= 1e-6 && waterAt3Scr(scrD) < 0.90){
                     vec2 eS2 = vec2(28.0, 0.0);
                     gInD = vec2(waterAt3Scr(scrD + eS2) - waterAt3Scr(scrD - eS2),
-                                waterAt3Scr(scrD + eS2.yx) - waterAt3Scr(scrD - eS2.yx));
+                                 waterAt3Scr(scrD + eS2.yx) - waterAt3Scr(scrD - eS2.yx));
                 }
                 if(dot(gInD, gInD) > 1e-6){
                     // 屏幕向水向→平面单位向

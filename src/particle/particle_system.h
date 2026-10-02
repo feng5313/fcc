@@ -487,6 +487,9 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+    // FXAA后处理开关(3D渲染抗锯齿, 默认开启; FCC_FXAA=0可关)
+    void setFxaaEnabled(bool on) { fxaaEnabled_.store(on); }
+    bool fxaaEnabled() const { return fxaaEnabled_.load(); }
     // 世界域查询 (world_info RPC — lua生态位布局动态适配)
     void getScreenSize(int& w, int& h) const { w = screenW_; h = screenH_; }
     void getWorldScreenSize(int& w, int& h) const {
@@ -529,6 +532,15 @@ public:
         imgRectFbo_[0] = left; imgRectFbo_[1] = bottom;
         imgRectFbo_[2] = width; imgRectFbo_[3] = height;
     }
+    // 图片内容矩形(居中世界系: minX,minY,w,h) — b1p钉住粒子锚点绝对定位
+    // 基准 + world_info RPC暴露(lua几何同源)。居中世界系下图片恒以原点
+    // 为中心 → min=(-w/2,-h/2)。w/h=cap缩放后RT内图片显示尺寸(px)。
+    // zw<=1=无效(无图/全屏scope) → 钉住粒子回落增量比例法。
+    void setImgContentRect(float minX, float minY, float w, float h) {
+        imgContentRect_[0] = minX; imgContentRect_[1] = minY;
+        imgContentRect_[2] = w; imgContentRect_[3] = h;
+    }
+    const float* imgContentRect() const { return imgContentRect_; }
     void setWindowBounds(int x, int y, int w, int h) {
         winX_=x; winY_=y; winW_=w; winH_=h;
     }
@@ -963,6 +975,21 @@ private:
     // kill_type脉冲重发剩余帧数(spawn出生粒子可能落在高位槽, 窗口扩展后
     // 兜杀; 0=单帧)
     int pendingKillRepeat_ = 0;
+    // kill_type排队(每帧消费一type×重发帧): 多个kill_type连发(如扩展停止
+    // 清block/slot/fx三个type)时单槽互相覆盖 → 只杀最后一个, 其余类型粒子
+    // 永生叠加(俄罗斯方块"重新开始"每点一次叠一层根因)。跨线程生产
+    // (owner线程RPC/主线程面板)/owner线程消费, killTypeMtx_保护。
+    std::mutex killTypeMtx_;
+    std::vector<std::pair<int, int>> pendingKillQueue_;   // {type, repeat}
+    // === FXAA后处理(3D渲染抗锯齿, 默认开启) ===
+    // render()末对当前FBO颜色附件做FXAA定向边滤波(乒乓scratch纹理+拷回),
+    // interop/PBO两条上屏路径通吃; 编译失败/尺寸过小自动跳过。
+    std::atomic<bool> fxaaEnabled_{true};
+    unsigned int fxaaProg_ = 0, fxaaCopyProg_ = 0;   // FXAA滤波/拷回
+    unsigned int fxaaTex_ = 0, fxaaFbo_ = 0;         // scratch(RGBA8)
+    int fxaaW_ = 0, fxaaH_ = 0;
+    bool fxaaBroken_ = false;                        // 程序构建失败永久停用
+    void applyFxaaPass(int w, int h);
     // 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
@@ -1035,6 +1062,7 @@ private:
     int sceneUVMode_ = 0; // 0=全屏UV, 1=图片UV
     bool hasSceneBg_ = false; // 场景图已上传可供暗部采样
     float imgRectFbo_[4] = {0, 0, 1, 1}; // left,bottom,width,height in gl_FragCoord space
+    float imgContentRect_[4] = {0, 0, 0, 0}; // 图片内容矩形(居中世界系) — 锚点定位基准
 
     // 地面 mask (雨落地水花/水波落点); DX 像素 ImageMap
     // 纹理必须在粒子 GL 上下文上传 (main 线程设参时可能无上下文)
