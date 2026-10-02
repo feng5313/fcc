@@ -3045,6 +3045,14 @@ static int l_ui_pop_style_var(lua_State* L) {
         g_host->ui_pop_style_var((int)luaL_optinteger(L, 1, 1));
     return 0;
 }
+// v27 host API暴露: 下一个控件定宽(=ImGui::SetNextItemWidth)
+// combo/slider绝对定位行布局([<][控件定宽][>]说明)必需 — SameLine后
+// 默认宽度=剩余全宽会挤压同行控件
+static int l_ui_set_next_item_width(lua_State* L) {
+    if (g_host && g_host->ui_set_next_item_width)
+        g_host->ui_set_next_item_width((float)luaL_checknumber(L, 1));
+    return 0;
+}
 static int l_ui_begin_popup_context_item(lua_State* L) {
     if (g_host && g_host->ui_begin_popup_context_item)
         lua_pushboolean(L, g_host->ui_begin_popup_context_item(luaL_checkstring(L, 1)));
@@ -3530,6 +3538,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"ui_push_style_var_float",l_ui_push_style_var_float},
     {"ui_push_style_var_vec2",l_ui_push_style_var_vec2},
     {"ui_pop_style_var",l_ui_pop_style_var},
+    {"ui_set_next_item_width",l_ui_set_next_item_width},
     {"ui_begin_popup_context_item",l_ui_begin_popup_context_item},
     // v14: i18n and mouse position
     {"tr",l_tr},
