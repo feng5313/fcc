@@ -28,8 +28,6 @@ namespace {
 
 bool g_open = false;
 char g_input[4096] = "";
-bool g_follow = true;          // 历史区自动滚底(用户向上滚动时暂停)
-int g_lastTotal = -1;          // 事件总数变化 → 强制滚底
 
 // 配置编辑缓冲(首次开窗从 g_config 加载; 修改即应用)
 bool g_cfgLoaded = false;
@@ -44,7 +42,7 @@ ImVec4 evColor(const std::string& type) {
     if (type == "user") return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
     if (type == "assistant") return ImVec4(0.55f, 1.0f, 0.55f, 1.0f);
     if (type == "tool_call") return ImVec4(0.55f, 0.75f, 1.0f, 1.0f);
-    if (type == "tool_result") return ImVec4(0.65f, 0.65f, 0.65f, 1.0f);
+    if (type == "tool_result") return ImVec4(0.72f, 0.92f, 1.0f, 1.0f);
     if (type == "status") return ImVec4(1.0f, 0.85f, 0.3f, 1.0f);
     return ImVec4(1.0f, 0.45f, 0.45f, 1.0f);   // error
 }
@@ -78,16 +76,13 @@ void applyCfgBuffersNow() {
 void setChatWindowOpen(bool open) {
     if (open && !g_open) {
         // 开窗确保 debug-server(screenshot工具走渲染抓帧+远程调试可用) + 日志
+        // (端口信息显示在底部状态栏, 不弹toast)
         if (!debugServerRunning()) {
             setDebugEnabled(true);
             int want = Env::instance().debugServerPort > 0
                            ? Env::instance().debugServerPort : 8620;
             int got = debugServerStart(want);
-            if (got > 0) {
-                Env::instance().debugServerPort = got;
-                g_viewer.showToast("debug-server: http://127.0.0.1:" +
-                                       std::to_string(got), 4.0);
-            }
+            if (got > 0) Env::instance().debugServerPort = got;
         }
         if (!g_cfgLoaded) loadCfgBuffers();
     }
@@ -191,11 +186,17 @@ void renderChatWindow() {
     float reserve = ImGui::GetStyle().ItemSpacing.y + 72 +
                     ImGui::GetTextLineHeight() + 12;
     if (ImGui::BeginChild("##events", ImVec2(0, -reserve), true)) {
+        // 渲染前记录用户滚动位置: 处于底部→跟随新内容; 上滚阅读→不打扰
+        float maxYBefore = ImGui::GetScrollMaxY();
+        bool wasBottom = ImGui::GetScrollY() >= maxYBefore - 60.0f;
         int total = 0;
         auto evs = eventsSnapshot(0, &total);
         for (const auto& e : evs) {
             ImGui::PushStyleColor(ImGuiCol_Text, evColor(e.type));
-            ImGui::TextDisabled("%s", e.time.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImVec4(0.78f, 0.78f, 0.84f, 1.0f));
+            ImGui::TextUnformatted(e.time.c_str());
+            ImGui::PopStyleColor();
             ImGui::SameLine();
             const char* tag = e.type == "user"        ? "[我]"
                               : e.type == "assistant" ? "[AI]"
@@ -220,16 +221,8 @@ void renderChatWindow() {
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
         }
-        // 自动滚底: 事件数变化或运行中(用户上滚暂停跟随)
-        float maxY = ImGui::GetScrollMaxY();
-        if (ImGui::GetScrollY() < maxY - 60) g_follow = false;
-        if (total != g_lastTotal) {
-            g_lastTotal = total;
-            g_follow = true;
-        }
-        if (g_follow || running)
-            ImGui::SetScrollY(ImGui::GetScrollMaxY() + 100);
-        if (!running && !stream.empty() && !g_follow) g_follow = true;
+        // 仅当用户位于底部时贴底跟随新内容(修复running/新事件强制弹底)
+        if (wasBottom) ImGui::SetScrollY(ImGui::GetScrollMaxY() + 100.0f);
     }
     ImGui::EndChild();
 
@@ -264,10 +257,7 @@ void renderChatWindow() {
     } else {
         if (ImGui::Button(_("发送"), ImVec2(84, 34))) send = true;
     }
-    if (ImGui::Button(_("新对话"), ImVec2(84, 30))) {
-        clearSession();
-        g_lastTotal = 0;
-    }
+    if (ImGui::Button(_("新对话"), ImVec2(84, 30))) clearSession();
     ImGui::EndGroup();
     if (send && !running) {
         bool hasText = false;   // 纯空白(回车插入的\n/空格)不发送
@@ -280,7 +270,6 @@ void renderChatWindow() {
         if (hasText) {
             startChat(g_input);
             g_input[0] = '\0';
-            g_follow = true;
         }
     }
 
@@ -297,6 +286,11 @@ void renderChatWindow() {
     line += "  " + std::to_string(ms / 1000) + "s";
     std::string lt = st.value("last_tool", "");
     if (!lt.empty()) line += "  " + lt;
+    // debug-server 信息(开窗自动启动; 未运行显示off)
+    if (debugServerRunning() && Env::instance().debugServerPort > 0)
+        line += "  http://127.0.0.1:" + std::to_string(Env::instance().debugServerPort);
+    else
+        line += "  debug-server: off";
     ImVec4 c = running ? ImVec4(0.55f, 1.0f, 0.55f, 1.0f)
                        : (state == "error" ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f)
                                            : ImVec4(0.8f, 0.8f, 0.8f, 1.0f));
