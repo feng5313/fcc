@@ -3180,6 +3180,11 @@ static int l_rpc(lua_State* L) {
     if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
         lua_pushnil(L); return 1;
     }
+    // #2077(v35): 标记lua worker调用者(经host API桥, 实现见particle_ui.cpp)
+    // — rpcOnOwnerSync据此短超时(250ms): owner忙(shader编译0.3~7s)时10s
+    // 阻塞=lua worker全停(tick/key/on_render冻结)
+    if (g_host->version >= 35 && g_host->mark_rpc_caller_lua_worker)
+        g_host->mark_rpc_caller_lua_worker();
     const char* domain = luaL_checkstring(L, 1);
     const char* op = luaL_checkstring(L, 2);
     std::string args = "{}";

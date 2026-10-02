@@ -33,6 +33,7 @@
 #include "../fpk.h"
 #include "../input_events.h"   // cb_input_inject_key: glfw→vk反查+事件注入
 #include "../main_dispatch.h"  // cb_input_inject_*: 主线程路由
+#include "../particle/particle_ui.h"  // v35: markRpcCallerLuaWorker转发
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -469,6 +470,11 @@ PluginHost::ExtRpcBridgeFn PluginHost::extRpcBridge() {
 }
 static void cb_rpc_register_ext_bridge(PluginHost::ExtRpcBridgeFn bridge) {
     PluginHost::setExtRpcBridge(bridge);
+}
+
+// v35: lua worker RPC调用者标记 — l_rpc入口置位, rpcOnOwnerSync据此短超时
+static void cb_mark_rpc_caller_lua_worker() {
+    particles::markRpcCallerLuaWorker();
 }
 
 // Input hooks
@@ -2969,6 +2975,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_draw_set_active = cb_ui_draw_set_active;
     // v34: 扩展RPC域桥注册器(lua插件自注册RPC域)
     m_hostApi->rpc_register_ext_bridge = cb_rpc_register_ext_bridge;
+    // v35: lua worker RPC调用者标记(lua插件l_rpc入口调用)
+    m_hostApi->mark_rpc_caller_lua_worker = cb_mark_rpc_caller_lua_worker;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;

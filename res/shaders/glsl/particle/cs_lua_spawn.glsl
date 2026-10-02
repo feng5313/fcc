@@ -39,6 +39,8 @@ uniform int  uPhysRange;           // 物理CS扫描窗口(弹出候选边界)
 uniform int  uTypeVariantCount[64];
 uniform int  uTexBase[64];
 uniform uint uTimeSeedLS;
+uniform vec4 uImgContent;          // 图片内容矩形(居中世界系min.xy+size.zw)
+                                   // — 钉住粒子出生锚点基准(b1p绝对定位)
 void main(){
     uint i = gl_GlobalInvocationID.x;
     if (i >= spCount) return;
@@ -87,5 +89,15 @@ void main(){
     // pin编码重映射: Lua侧flags.x=0/1/2 → 槽内10/11(避开鱼夺食相位{1,2,3})
     float pinEnc = (it.flags.x > 0.5) ? (it.flags.x + 9.0) : 0.0;
     p.extra3   = vec4(it.misc.w, pinEnc, 0.0, 0.0);
+    // 钉住粒子出生锚点(extra3.zw, +10哨兵编码防旧数据误判):
+    // 锚=出生位置在图片内容矩形内的归一化坐标 → b1p每帧绝对定位
+    // pos=imgRect.min+anchor×imgRect.size。幂等: 物理CS多次dispatch/
+    // 跳帧/RT量化跳变(含居中平移分量)全免疫 — 增量比例法在这些场景
+    // 过/欠补偿累计漂移(实测纵横压扁2:1)。范围[7.5,13.5]外=无锚点
+    // (图片矩形无效时的出生) → b1p回落增量比例法。
+    if (pinEnc > 0.5 && uImgContent.z > 1.0 && uImgContent.w > 1.0) {
+        vec2 aP = (it.posSize.xy - uImgContent.xy) / uImgContent.zw;
+        p.extra3.zw = clamp(aP, vec2(-2.5), vec2(3.5)) + vec2(10.0);
+    }
     particles[pi] = p;
 }

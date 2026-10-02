@@ -529,6 +529,15 @@ public:
         imgRectFbo_[0] = left; imgRectFbo_[1] = bottom;
         imgRectFbo_[2] = width; imgRectFbo_[3] = height;
     }
+    // 图片内容矩形(居中世界系: minX,minY,w,h) — b1p钉住粒子锚点绝对定位
+    // 基准 + world_info RPC暴露(lua几何同源)。居中世界系下图片恒以原点
+    // 为中心 → min=(-w/2,-h/2)。w/h=cap缩放后RT内图片显示尺寸(px)。
+    // zw<=1=无效(无图/全屏scope) → 钉住粒子回落增量比例法。
+    void setImgContentRect(float minX, float minY, float w, float h) {
+        imgContentRect_[0] = minX; imgContentRect_[1] = minY;
+        imgContentRect_[2] = w; imgContentRect_[3] = h;
+    }
+    const float* imgContentRect() const { return imgContentRect_; }
     void setWindowBounds(int x, int y, int w, int h) {
         winX_=x; winY_=y; winW_=w; winH_=h;
     }
@@ -1035,6 +1044,7 @@ private:
     int sceneUVMode_ = 0; // 0=全屏UV, 1=图片UV
     bool hasSceneBg_ = false; // 场景图已上传可供暗部采样
     float imgRectFbo_[4] = {0, 0, 1, 1}; // left,bottom,width,height in gl_FragCoord space
+    float imgContentRect_[4] = {0, 0, 0, 0}; // 图片内容矩形(居中世界系) — 锚点定位基准
 
     // 地面 mask (雨落地水花/水波落点); DX 像素 ImageMap
     // 纹理必须在粒子 GL 上下文上传 (main 线程设参时可能无上下文)

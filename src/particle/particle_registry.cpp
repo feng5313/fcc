@@ -660,10 +660,18 @@ static T rpcOnOwnerSync(std::function<T()> f, T failVal) {
     // (注: f内部对调用方栈变量的引用捕获仍由各调用点自行保证安全 — 见
     //  fish_dump的rows走shared_ptr)
     particleRunOnOwner([pr, f] { pr->set_value(f()); });
-    if (fut.wait_for(std::chrono::seconds(10)) == std::future_status::ready)
+    // #2077: lua worker发起的RPC用短超时(250ms) — 10s阻塞会把lua worker
+    // 整个冻结(tick/key/on_render全停, 实测tetris: 游戏冻结+HUD消失+棋盘
+    // 缺行一体故障); owner忙(全粒子组shader编译0.3~7s)时每tick重试=每10s
+    // 阻塞。快失败+lua侧重试自然限流; HTTP线程保持10s(交互级)。
+    const bool luaCaller = particles::rpcCallerIsLuaWorker();
+    const auto waitMs = luaCaller ? std::chrono::milliseconds(250)
+                                  : std::chrono::seconds(10);
+    if (fut.wait_for(waitMs) == std::future_status::ready)
         return fut.get();
-    dbgPrint("[particle] rpcOnOwnerSync timeout(10s) - owner not pumping, "
-             "returning fail val\n");
+    dbgPrint("[particle] rpcOnOwnerSync timeout(%s) - owner not pumping, "
+             "returning fail val\n",
+             luaCaller ? "250ms/lua-worker" : "10s");
     return failVal;
 }
 static void rpcOnOwnerAsync(std::function<void()> f) {
@@ -2503,6 +2511,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             j["worldW"] = ww; j["worldH"] = wh;
             // 渲染size基准(vs_particle_mesh: screenScale=RT_H/1080)
             j["sizeBase"] = 1080;
+            // 图片内容矩形(居中世界系min.xy+size.zw) — 钉住粒子锚点
+            // 定位基准(b1p/spawn同源); zw<=1=无效(无图/非图片scope)。
+            // lua扩展几何(棋盘等)与此同源 → 缩放零重建锚点自动跟随。
+            const float* icr = ps->imgContentRect();
+            j["imgRect"] = {icr[0], icr[1], icr[2], icr[3]};
             return j;
         };
         out["ok"] = true;

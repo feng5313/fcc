@@ -6850,6 +6850,11 @@ int main(int argc, char **argv) {
               particleH = (std::max)(1, (int)((double)particleH * s));
             }
           }
+          // 图片内容尺寸(RT内px, cap缩放后/量化前) — b1p钉住粒子锚点
+          // 绝对定位基准(setImgContentRect, 方块出生后固定零重建#9501)。
+          // 居中世界系下图片恒以原点为中心 → min=(-w/2,-h/2)。
+          const int imgCapW = particleW;
+          const int imgCapH = particleH;
           // 方案B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
           // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收); 保持AABB宽高比(失真<1%)
           {
@@ -6866,6 +6871,12 @@ int main(int argc, char **argv) {
             s_rtAllocH = qh;
             particleW = qw;
             particleH = qh;
+          }
+          // 推送图片内容矩形(居中世界系) — b1p锚点绝对定位+world_info暴露
+          if (particles::g_particleSystem) {
+            particles::g_particleSystem->setImgContentRect(
+                -(float)imgCapW * 0.5f, -(float)imgCapH * 0.5f,
+                (float)imgCapW, (float)imgCapH);
           }
         }
         // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)

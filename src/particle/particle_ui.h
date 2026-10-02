@@ -39,6 +39,14 @@ void particleRunOnOwner(std::function<void()> f);   // owner直跑/否则投递
 bool ownerFirstFrameDone();
 void setOwnerFirstFrameDone();
 
+// #2077: lua worker调用者标记 — l_rpc入口置位(thread_local)。
+// rpcOnOwnerSync据此用短超时(250ms): lua worker被粒子RPC阻塞10s
+// =tick/key/on_render全停(实测: 游戏冻结+HUD消失+棋盘缺行一体故障),
+// owner忙(shader编译0.3~7s)时每tick重试=每10s阻塞。短超时快失败,
+// lua侧重试节奏自然限流; HTTP/其他线程保持10s(交互级)。
+void markRpcCallerLuaWorker();
+bool rpcCallerIsLuaWorker();
+
 // #2012变体补复活帧驱动检查点 — register_variant批量注册去抖(300ms
 // 安静)后restoreFromPersisted重建; 由owner帧循环(main_dx11 worker)
 // 每帧调用: 零sleep零阻塞(旧sleep/requeue方案教训见registry.cpp注释)。

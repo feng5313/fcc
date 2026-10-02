@@ -100,6 +100,9 @@ struct EnvUBO {
                                //  不破坏现有字段偏移, 其他shader的Env block较小无妨)
     float viewScale2[4];       // uViewScale2 — x=viewScaleY(RT高比例; 宽高
                                // 独立量化跳变时y须按高比跟随, std140末尾追加同理)
+    float imgContent[4];       // uImgContent — 图片内容矩形(居中世界系
+                               // min.xy+size.zw); b1p钉住粒子锚点绝对定位
+                               // 基准(幂等), spawn侧写锚同源。std140尾部追加
 };
 
 // 鎵嬪姩鍔犺浇鐨凣L4.3+鍑芥暟鎸囬拡
@@ -2248,6 +2251,9 @@ void ParticleSystem::update(float dt) {
             if (lsLoc >= 0)
                 myUniform1ui(lsLoc,
                              (GLuint)(env_.time * 1000.0) ^ 0x9E3779B9u);
+            // 图片内容矩形 — 钉住粒子出生锚点基准(与b1p消费同源)
+            lsLoc = myGetUniformLocation(gpu_->luaSpawnProgram, "uImgContent");
+            if (lsLoc >= 0) myUniform4fv(lsLoc, 1, imgContentRect_);
             int lsGroups = (cnt + 63) / 64;
             myDispatchCompute(lsGroups, 1, 1);
             myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -2325,6 +2331,11 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[2] = env_.time;
 envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换粒子
     envUBO.viewScale2[0] = env_.viewScaleY; // RT高比例(y分量独立跟随)
+    // 图片内容矩形(居中世界系) — b1p锚点绝对定位/spawn写锚同源
+    envUBO.imgContent[0] = imgContentRect_[0];
+    envUBO.imgContent[1] = imgContentRect_[1];
+    envUBO.imgContent[2] = imgContentRect_[2];
+    envUBO.imgContent[3] = imgContentRect_[3];
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
 // z=水花强度(vfxC); w仍作水波时长参考
