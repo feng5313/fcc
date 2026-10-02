@@ -1067,9 +1067,18 @@ void ensureWorker() {
 
 bool startChat(const std::string& prompt) {
     if (prompt.empty()) return false;
+    // 运行中: 不打断当前步骤 — 上下文追加user消息(同screenshot附图模式,
+    // 下一步LLM请求buildMsgs自动携带, AI在下一轮工具迭代即见新指令)
+    if (g_s.state.load() == (int)St::Running) {
+        pushEvent("user", prompt);
+        std::lock_guard<std::mutex> lk(g_s.mtx);
+        Msg m;
+        m.role = "user";
+        m.text = prompt;
+        g_s.history.push_back(std::move(m));
+        return true;
+    }
     ensureWorker();
-    // 运行中: 中止当前轮, worker 收尾后自动接新指令
-    if (g_s.state.load() == (int)St::Running) g_s.cancel = true;
     {
         std::lock_guard<std::mutex> lk(g_s.cvMtx);
         g_s.pendingPrompt = prompt;
