@@ -347,6 +347,21 @@ void renderChatWindow() {
         bi.hwndOwner = nullptr;
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
         bi.lpszTitle = L"AI assistant work directory";
+        // 默认定位当前工作目录 + 对话框置顶(BFFM_INITIALIZED; 模态期间局部缓冲有效)
+        wchar_t wdW[MAX_PATH] = {};
+        std::string wd0 = st.value("work_dir", "");
+        if (!wd0.empty())
+            MultiByteToWideChar(CP_UTF8, 0, wd0.c_str(), -1, wdW, MAX_PATH);
+        bi.lpfn = [](HWND hwnd, UINT msg, LPARAM, LPARAM data) -> int {
+            if (msg == BFFM_INITIALIZED) {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                SetForegroundWindow(hwnd);
+                if (data) SendMessageW(hwnd, BFFM_SETSELECTIONW, TRUE, data);
+            }
+            return 0;
+        };
+        bi.lParam = (LPARAM)(wdW[0] ? wdW : nullptr);
         LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
         if (pidl) {
             wchar_t pathW[MAX_PATH];
