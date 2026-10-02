@@ -57,4 +57,24 @@ void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
 // 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用,
 // 由per-frame curve-layer sync回写图层锚点后push统一历史(undo/redo生效)
 void editorNotifyCurveModifiedForHistory();
+
+// ============================================================================
+// 编程绘画接口 (RPC/大模型远程绘画) — 与鼠标绘画同一GPU paintDabs路径
+// 仅主线程调用(editor_rpc经mainThreadSync路由)
+// ============================================================================
+struct ProgStrokeParams {
+    float size = 20.f;            // 笔刷直径(画布像素)
+    float hardness = 0.8f;
+    float opacity = 1.f;
+    uint8_t color[4] = {255, 255, 255, 255};
+    int shape = 0;                // 0圆 1书法 2喷枪 3扁平
+    bool eraser = false;          // 橡皮擦(alpha擦除)
+    bool eraseOriginal = false;   // eraser=true时: mask图层擦除(影响全部下方层)
+};
+// 沿点列画完整笔画; layerIdx<0=自动选择/创建编辑层(ensureEditLayer语义)
+// pts=画布像素坐标; outBBox[4]=变化包围盒(minX,minY,maxX,maxY 画布像素)
+// 返回目标图层索引, 失败=-1
+int editorPaintStrokeProg(const std::vector<std::pair<float, float>>& pts,
+                          const ProgStrokeParams& p, int layerIdx,
+                          float outBBox[4]);
 }

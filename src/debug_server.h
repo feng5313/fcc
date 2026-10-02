@@ -25,6 +25,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>   // debugServerHelpJson 返回值
+
 // 启动 HTTP 调试服务(幂等; port<=0 用默认 8620)。
 // 返回实际监听端口, 失败返回 -1。
 int debugServerStart(int port);
@@ -46,6 +48,15 @@ bool debugServerHttpPost(const std::string& host, int port,
 // lua 结果共享 stash: 主循环 --lua pump 弹到"非本任务"结果时转入此处,
 // debug-server 等待者按 taskid 认领(跨线程结果路由, 防丢)。
 void debugServerStashLuaResult(int64_t taskId, const char* output);
+
+// ── help JSON 公开导出(app.help RPC 与 HTTP /help 共用) ──
+nlohmann::json debugServerHelpJson();
+
+// ── 截图PNG base64(降采样≤maxDim) — LLM多模态视觉用 ──
+// 抓取默认图片显示区(viewer.imgRect) → box降采样 → PNG → base64。
+// 纯内存处理不落盘; 返回false时errMsg填原因。
+bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
+                                 int* outH, std::string& errMsg);
 
 // ── /screenshot — 渲染帧区域抓取 ───────────────────────────────────────────
 // 需求: 禁止外部截屏, 只能截取 fcc 自渲染内容(图片/面板/设置窗口) —

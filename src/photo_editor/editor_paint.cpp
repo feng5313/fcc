@@ -989,4 +989,82 @@ void vignette(Layer* l, float amt, float sz, const Selection* sel) {
     applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=1.f-smoothstep(edge0,1.f,d)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});
 }
 
+// ── 多边形填充(CPU光栅化) — RPC编程绘画 ────────────────────────────────
+// even-odd扫描线: 每行y取多边形边与扫描线的交点, 排序后成对填充。
+// 与选区/通道过滤/blendOver混合语义一致; bbox只记实际混合(alpha>0)的像素。
+size_t fillPolygonProg(Layer* l, const std::vector<std::pair<float,float>>& poly,
+                       const uint8_t color[4], float opacity,
+                       const Selection* sel, int channelMask, float outBBox[4]) {
+    if (!l || l->w <= 0 || l->h <= 0 || poly.size() < 3) return 0;
+    if (opacity <= 0.f || color[3] == 0) return 0;
+    const int w = l->w, h = l->h;
+    // 多边形y范围
+    float minYf = poly[0].second, maxYf = poly[0].second;
+    for (auto& p : poly) {
+        minYf = std::min(minYf, p.second);
+        maxYf = std::max(maxYf, p.second);
+    }
+    int y0 = std::max(0, (int)std::floor(minYf));
+    int y1 = std::min(h - 1, (int)std::ceil(maxYf));
+    if (y0 > y1) return 0;
+
+    uint8_t src[4] = {color[0], color[1], color[2], color[3]};
+    size_t written = 0;
+    bool bboxValid = false;
+    float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+    std::vector<float> xs;
+    xs.reserve(poly.size());
+    for (int y = y0; y <= y1; y++) {
+        float sy = y + 0.5f;   // 像素中心采样
+        xs.clear();
+        const size_t n = poly.size();
+        for (size_t i = 0; i < n; i++) {
+            const auto& a = poly[i];
+            const auto& b = poly[(i + 1) % n];
+            float ya = a.second, yb = b.second;
+            if ((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) {
+                float t = (sy - ya) / (yb - ya);
+                xs.push_back(a.first + t * (b.first - a.first));
+            }
+        }
+        if (xs.size() < 2) continue;
+        std::sort(xs.begin(), xs.end());
+        for (size_t i = 0; i + 1 < xs.size(); i += 2) {
+            int px0 = std::max(0, (int)std::ceil(xs[i] - 0.5f));
+            int px1 = std::min(w - 1, (int)std::floor(xs[i + 1] - 0.5f));
+            for (int x = px0; x <= px1; x++) {
+                if (sel && !sel->isEmpty) {
+                    float st = sel->strengthAt(x, y);
+                    if (st <= 0.f) continue;
+                    // 选区强度与不透明度相乘
+                    uint8_t* dst = l->pixels.data() + ((size_t)y * w + x) * 4;
+                    uint8_t s2[4] = {src[0], src[1], src[2],
+                                     (uint8_t)(src[3] * st * opacity)};
+                    blendOver(dst, s2, 1.f, channelMask);
+                } else {
+                    uint8_t* dst = l->pixels.data() + ((size_t)y * w + x) * 4;
+                    uint8_t s2[4] = {src[0], src[1], src[2], src[3]};
+                    blendOver(dst, s2, opacity, channelMask);
+                }
+                if (!bboxValid) {
+                    bx0 = bx1 = (float)x; by0 = by1 = (float)y;
+                    bboxValid = true;
+                } else {
+                    bx0 = std::min(bx0, (float)x); bx1 = std::max(bx1, (float)x);
+                    by0 = std::min(by0, (float)y); by1 = std::max(by1, (float)y);
+                }
+                written++;
+            }
+        }
+    }
+    if (outBBox) {
+        if (bboxValid) {
+            outBBox[0] = bx0; outBBox[1] = by0; outBBox[2] = bx1; outBBox[3] = by1;
+        } else {
+            outBBox[0] = outBBox[1] = outBBox[2] = outBBox[3] = 0;
+        }
+    }
+    return written;
+}
+
 } // namespace editor

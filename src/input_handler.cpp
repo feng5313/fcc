@@ -16,6 +16,9 @@
 #include "keybind_system.h"
 #include "log.h"
 #include "adaptive_quality.h" // 特效级别切换
+#include "debug_server.h"     // toggle_debug_server 动作
+#include "env.h"              // debugServerPort 记录
+#include "llm/llm_ui.h"       // toggle_llm_chat 动作(AI助手窗口)
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
 #endif
@@ -1077,6 +1080,33 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           keybinds().executePluginAction(action);
         return;   // 单动作粒度=函数返回
       }
+      // 调试服务开关(F5) — 任意模式可用; 开启时同步开启统一日志文件
+      if (action == "toggle_debug_server") {
+        if (debugServerRunning()) {
+          debugServerStop();
+          v.showToast(_("调试服务已停止"));
+        } else {
+          setDebugEnabled(true);   // debug-server=调试模式, 日志文件同步开启
+          int want = Env::instance().debugServerPort > 0
+                         ? Env::instance().debugServerPort : 8620;
+          int got = debugServerStart(want);
+          if (got > 0) {
+            Env::instance().debugServerPort = got;
+            v.showToast("debug-server: http://127.0.0.1:" +
+                            std::to_string(got), 4.0);
+          } else {
+            v.showToast(_("调试服务启动失败(端口被占用)"));
+          }
+        }
+        v.needsUpdate = true;
+        return;   // 单动作粒度=函数返回
+      }
+      // AI助手窗口开关(L) — 任意模式可用; 开窗时确保debug-server+日志
+      if (action == "toggle_llm_chat") {
+        llm::toggleChatWindow();
+        v.needsUpdate = true;
+        return;   // 单动作粒度=函数返回
+      }
       // 编辑器模式: 跳过看图模式全局快捷键(与编辑器工具切换键冲突)
       // 编辑器专用action在下面单独处理
       // 注意: delete_curve/delete_all_curves 不跳过, 需要到达后面的处理逻辑
@@ -1804,6 +1834,17 @@ static void processKeyboard(double curTime) {
         if (has("edit_curve_physics")) {
           if (isCurvePhysicsOpen())
             closeCurvePhysicsParams();
+          break;
+        }
+        // 调试服务/AI助手开关: 工具类开关, 弹窗打开时仍可用(F5/L)
+        if (has("toggle_debug_server") || has("toggle_llm_chat")) {
+          bool dummyClosed = false;
+          std::string dummyNav;
+          for (const auto &a : acts) {
+            if (a == "toggle_debug_server" || a == "toggle_llm_chat")
+              dispatchUIAction(a, v, glfwKey, particlePanelOpen, dummyClosed,
+                               dummyNav);
+          }
           break;
         }
       }

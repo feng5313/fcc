@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <utility>
@@ -50,6 +51,17 @@ HttpResult post(const std::string& url,
                 const std::string& body,
                 const HttpHeaders& headers = {},
                 uint32_t timeoutMs = kDefaultTimeoutMs);
+
+// 流式 POST(SSE等): 每收到一个分块调用 onData(可多次); onData返回false=中止
+// (err=ERROR_CANCELLED)。noProxy=true 绕过系统代理直连(本地/LAN服务, 避免
+// Clash等代理劫持localhost)。仍为同步阻塞API: 仅 worker 线程调用。
+HttpResult postStream(const std::string& url,
+                      const std::string& body,
+                      const HttpHeaders& headers,
+                      uint32_t timeoutMs,
+                      const std::atomic<bool>* cancel,
+                      bool noProxy,
+                      const std::function<bool(const char* data, size_t len)>& onData);
 
 // 下载到文件（分块写盘；成功返回 true）。失败时可能留下部分文件，由调用方清理。
 bool downloadToFile(const std::string& url,

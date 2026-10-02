@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include "stb_image_write.h"   // /screenshot PNG编码(stbi_write_png_to_func)
+#include "stb_image.h"         // LLM截图助手: PNG解码(降采样重编码)
 
 #include "env.h"
 #include "fcc_rpc.h"
@@ -256,6 +257,16 @@ nlohmann::json buildHelpJson() {
     ep("GET|POST", "/model_render?src=fbx|particle&...",
        "单模型渲染PNG直出(GET query或POST JSON body; 参数同rpc "
        "model.render: 视角yaw/pitch/dist/fov/光照/w/h/path_out等)");
+    ep("GET", "/log",
+       "统一日志info: {enabled,path,fileBytes,fileLines,...} "
+       "(单文件%TEMP%\\fcc_log.txt, 总量512MB自动压缩)");
+    ep("GET", "/log/tail?n=50",
+       "日志尾部n行(内存环形缓冲, 无文件IO; 返回{lines:[{seq,fileLine,text}]}");
+    ep("GET", "/log/read?from=1&n=100",
+       "日志随机访问: 文件第from行(1基)起n行(跨会话全量)");
+    ep("GET", "/log/search?q=xx&limit=100&from_end=1",
+       "日志搜索: 大小写不敏感子串, from_end=1取最新limit条");
+    ep("POST", "/log/clear", "清空日志文件+内存缓冲");
     h["endpoints"] = std::move(eps);
 
     // ---- RPC 域(/rpc/<domain>/<op> 与 lua fcc.rpc 共用) ----
@@ -265,8 +276,9 @@ nlohmann::json buildHelpJson() {
                         {"desc", desc},
                         {"ops", std::move(ops)}});
     };
-    dom("app", "应用信息/重启/截图/安全退出/多语言",
-        {"info", "restart", "screenshot", "screenshot_file", "exit", "i18n"});
+    dom("app", "应用信息/重启/截图/安全退出/多语言/空白图片/API自发现",
+        {"info", "restart", "screenshot", "screenshot_file", "exit", "i18n",
+         "open_blank", "set_scale", "help"});
     dom("env", "Env字段读写(config.* 193字段全热改; viewer.*/app.* 只读)",
         {"get", "set", "list", "dump"});
     dom("ui",
@@ -277,9 +289,27 @@ nlohmann::json buildHelpJson() {
     dom("overlay",
         "属性线框(kind: cloth/water/sky/ground/prop/ornament/face/forest/"
         "grass; points=归一化坐标[[x,y]...]左上原点, rect=true→4角点矩形; "
-        "修改自动触发布料rebuild)",
+        "修改自动触发布料rebuild; 响应含曲线快照+bbox_norm+screen_rect坐标)",
         {"kinds", "list", "add", "remove", "clear", "set_kind", "set_inverted",
-         "set_points", "set_physics"});
+         "set_points", "set_physics", "undo", "redo"});
+    dom("physics",
+        "本图物理参数(PhysicsParams全字段: 布料/全图布料/微风/声浪/设置覆盖) "
+        "get=当前有效+覆盖快照 / set={字段:值}(apply+持久化) / reset=清除本图"
+        "覆盖 / global=全局默认读写 — 物理参数窗口/声浪面板全API化",
+        {"get", "set", "reset", "global"});
+    dom("editor",
+        "照片编辑器全API化: new_canvas空白画布/stroke画笔笔画(GPU同鼠标路径)/"
+        "draw图元(line|rect|ellipse|circle|polygon|polyline, filled填充)/"
+        "fill油漆桶/gradient渐变/text文字/select选区(rect|ellipse|lasso|magic|"
+        "all|none|invert)/layer.*(增删改/激活/合并)/adjust调光调色/filter滤镜/"
+        "undo/redo/save; 坐标=画布像素(或norm:true归一化); 响应含change_rect+"
+        "bbox_norm+screen_rect",
+        json::array({"info", "new_canvas", "enter", "exit", "tool", "brush",
+                     "stroke", "draw", "fill", "gradient", "text", "select",
+                     "layer.list", "layer.add", "layer.remove", "layer.set",
+                     "layer.activate", "layer.duplicate", "layer.merge_down",
+                     "layer.merge_visible", "layer.move", "adjust", "filter",
+                     "undo", "redo", "save"}));
     dom("particle",
         "粒子系统查询/控制/发射器/贴图/网格(粒子owner线程路由已内置)",
         json::array({"info", "select_type", "select_variant", "emitters.add",
@@ -333,6 +363,20 @@ nlohmann::json buildHelpJson() {
         "任务 / remove={kind:extension|plugin,name}删除非内置插件/扩展 / "
         "status=任务与结果快照(download.phase=downloading|installing)",
         {"search", "download", "cancel", "remove", "status"});
+    dom("log",
+        "统一日志查询(单文件%TEMP%\\fcc_log.txt, 512MB自动压缩): info=文件"
+        "状态 / tail{n}=尾部行(环形缓冲) / read{from,n}=随机访问(文件行号) / "
+        "search{q,limit,from_end}=搜索 / clear=清空",
+        {"info", "tail", "read", "search", "clear"});
+    dom("debug",
+        "debug-server运行控制(=F5热键同语义): status / stop / start{port?}"
+        "(start自动开启日志文件)",
+        {"status", "stop", "start"});
+    dom("llm",
+        "大模型AI助手(agent循环驱动fcc): chat{prompt}=发起任务 / status=运行"
+        "状态+事件日志 / stop=取消 / clear=清会话 / config{url?,model?,api_key?,"
+        "vision?,reasoning?}=配置",
+        {"chat", "status", "stop", "clear", "config"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----
@@ -484,6 +528,43 @@ void handleClient(SOCKET client) {
         h["version"] = std::string(FCC_VERSION_STR);
         h["app"] = Env::instance().dumpJson("app.");
         sendJson(client, 200, h);
+        return;
+    }
+    // ---- /log* — 统一日志查询(HTTP便捷端点, 与 rpc log域同实现) ----
+    if (path.rfind("/log", 0) == 0) {
+        nlohmann::json args = nlohmann::json::object();
+        const char* logOp = "info";
+        if (path == "/log/tail") {
+            logOp = "tail";
+            int n = atoi(queryParam("n").c_str());
+            if (n > 0) args["n"] = n;
+        } else if (path == "/log/read") {
+            logOp = "read";
+            long long from = atoll(queryParam("from").c_str());
+            int n = atoi(queryParam("n").c_str());
+            if (from > 0) args["from"] = from;
+            if (n > 0) args["n"] = n;
+        } else if (path == "/log/search") {
+            logOp = "search";
+            args["q"] = queryParam("q");
+            int lim = atoi(queryParam("limit").c_str());
+            if (lim > 0) args["limit"] = lim;
+            args["from_end"] = queryParam("from_end") != "0";
+        } else if (path == "/log/clear") {
+            if (!isPost) {
+                sendJson(client, 400, {{"error", "use POST /log/clear"}});
+                return;
+            }
+            logOp = "clear";
+        } else if (path != "/log") {
+            sendJson(client, 404, {{"error", "unknown log endpoint: " + path}});
+            return;
+        }
+        const char* result = fccRpcDispatch("log", logOp, args.dump().c_str());
+        nlohmann::json out = nlohmann::json::parse(result ? result : "{}",
+                                                   nullptr, false);
+        if (out.is_discarded()) out = {{"error", "invalid rpc result"}};
+        sendJson(client, 200, out);
         return;
     }
     // 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/
@@ -924,6 +1005,106 @@ bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
 }
 } // namespace
 
+// ── 公开导出: help JSON(app.help RPC 与 HTTP /help 共用; 匿名ns内实现) ──
+nlohmann::json debugServerHelpJson() { return buildHelpJson(); }
+
+// ── 公开导出: 截图PNG base64(降采样≤maxDim) — LLM多模态视觉用 ──
+// 抓取默认图片显示区(viewer.imgRect) → box降采样 → PNG → base64。
+// 纯内存处理不落盘; 返回false时errMsg填原因。
+bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
+                                 int* outH, std::string& errMsg) {
+    int x = 0, y = 0, w = 0, h = 0;
+    {
+        Env::JsonRef r;
+        if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
+            r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {
+            x = (int)r[0].get<double>();
+            y = (int)r[1].get<double>();
+            w = (int)r[2].get<double>();
+            h = (int)r[3].get<double>();
+        }
+    }
+    std::vector<uint8_t> img;
+    int ow = 0, oh = 0;
+    if (!debugServerCaptureFrame(x, y, w, h, false, &img, &ow, &oh)) {
+        errMsg = "capture failed (render not ready)";
+        return false;
+    }
+    // img=PNG字节 → 解码RGBA → 降采样 → 重编码PNG → base64
+    int iw = 0, ih = 0, ic = 0;
+    stbi_uc* rgba = stbi_load_from_memory(img.data(), (int)img.size(), &iw, &ih,
+                                          &ic, 4);
+    if (!rgba || iw <= 0 || ih <= 0) {
+        if (rgba) stbi_image_free(rgba);
+        errMsg = "png decode failed";
+        return false;
+    }
+    std::vector<uint8_t> outRgba;
+    int fw = iw, fh = ih;
+    if (maxDim > 0 && (iw > maxDim || ih > maxDim)) {
+        float sc = std::min((float)maxDim / iw, (float)maxDim / ih);
+        fw = std::max(1, (int)(iw * sc));
+        fh = std::max(1, (int)(ih * sc));
+        outRgba.resize((size_t)fw * fh * 4);
+        // box filter降采样(区块平均; RGBA)
+        for (int dy = 0; dy < fh; dy++) {
+            int sy0 = (int)((int64_t)dy * ih / fh);
+            int sy1 = (int)((int64_t)(dy + 1) * ih / fh);
+            if (sy1 <= sy0) sy1 = sy0 + 1;
+            for (int dx = 0; dx < fw; dx++) {
+                int sx0 = (int)((int64_t)dx * iw / fw);
+                int sx1 = (int)((int64_t)(dx + 1) * iw / fw);
+                if (sx1 <= sx0) sx1 = sx0 + 1;
+                uint64_t r = 0, g = 0, b = 0, a = 0, n = 0;
+                for (int sy = sy0; sy < sy1 && sy < ih; sy++)
+                    for (int sx = sx0; sx < sx1 && sx < iw; sx++) {
+                        const stbi_uc* p = rgba + ((size_t)sy * iw + sx) * 4;
+                        r += p[0]; g += p[1]; b += p[2]; a += p[3]; n++;
+                    }
+                uint8_t* d = outRgba.data() + ((size_t)dy * fw + dx) * 4;
+                if (n) {
+                    d[0] = (uint8_t)(r / n);
+                    d[1] = (uint8_t)(g / n);
+                    d[2] = (uint8_t)(b / n);
+                    d[3] = (uint8_t)(a / n);
+                }
+            }
+        }
+    } else {
+        outRgba.assign(rgba, rgba + (size_t)iw * ih * 4);
+    }
+    stbi_image_free(rgba);
+    std::vector<uint8_t> png;
+    if (!encodePngFromRgba(outRgba, fw, fh, &png)) {
+        errMsg = "png encode failed";
+        return false;
+    }
+    if (outW) *outW = fw;
+    if (outH) *outH = fh;
+    // base64(RFC 4648)
+    static const char* TBL =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    pngB64.clear();
+    pngB64.reserve(((png.size() + 2) / 3) * 4);
+    size_t i = 0;
+    for (; i + 2 < png.size(); i += 3) {
+        uint32_t v = (uint32_t(png[i]) << 16) | (uint32_t(png[i+1]) << 8) |
+                     png[i+2];
+        pngB64 += TBL[(v >> 18) & 63]; pngB64 += TBL[(v >> 12) & 63];
+        pngB64 += TBL[(v >> 6) & 63];  pngB64 += TBL[v & 63];
+    }
+    if (i + 1 == png.size()) {
+        uint32_t v = uint32_t(png[i]) << 16;
+        pngB64 += TBL[(v >> 18) & 63]; pngB64 += TBL[(v >> 12) & 63];
+        pngB64 += "==";
+    } else if (i + 2 == png.size()) {
+        uint32_t v = (uint32_t(png[i]) << 16) | (uint32_t(png[i+1]) << 8);
+        pngB64 += TBL[(v >> 18) & 63]; pngB64 += TBL[(v >> 12) & 63];
+        pngB64 += TBL[(v >> 6) & 63];  pngB64 += "=";
+    }
+    return true;
+}
+
 // ── debug-server API 的进程内等价实现(HTTP端点与 lua fcc.* 共用) ──
 // 重启进程: 默认按原命令行重放; newArgs 非空 = 绝对exe路径 + 新参数串。
 // 写延迟启动bat(2s后start, 等旧进程释放端口/文件锁) → CreateProcess →
@@ -1169,6 +1350,9 @@ void debugServerCaptureFrameTick() {
 int debugServerStart(int port) {
     if (s_running.load()) return s_port.load();
     if (port <= 0) port = kDefaultPort;
+
+    // debug-server=调试模式 → 统一日志文件同步开启(幂等)
+    setDebugEnabled(true);
 
     if (!s_wsaInited.exchange(true)) {
         WSADATA wsa;

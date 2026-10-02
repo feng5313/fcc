@@ -56,6 +56,14 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
 void featherSelection(Selection& s, float radius);
 void invertSelection(Selection& s);
 
+// 多边形填充(CPU光栅化, RPC编程绘画用): even-odd扫描线 + blendOver混合
+// poly=画布像素坐标(≥3点自动闭合); 尊重selection灰度/通道过滤;
+// outBBox[4]=实际写入像素包围盒(minX,minY,maxX,maxY); 返回写入像素数
+// 调用方负责: l->texDirty=true + markChangeRect + markDirty + pushHistorySnapshot
+size_t fillPolygonProg(Layer* l, const std::vector<std::pair<float,float>>& poly,
+                       const uint8_t color[4], float opacity,
+                       const Selection* sel, int channelMask, float outBBox[4]);
+
 // 剪贴板
 struct ClipboardData {
     std::vector<uint8_t> pixels;

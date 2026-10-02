@@ -39,7 +39,12 @@
                            // executeUIActionNow(所有模式所有UI功能调用)
 #include "main_dispatch.h" // mainThreadSync(ui.trigger_sync主线程执行)
 #include "keybind_system.h" // keybinds().actions() 动作清单
+#include "image_ops.h"      // app.open_blank — showImage
+#include "image_list.h"     // app.open_blank — images.addFile/indexOfPath
+#include "stb_image_write.h"// app.open_blank — 空白PNG编码
+#include <algorithm>        // std::clamp
 #include "hot_reload_error.h" // ui.reload_error → 报错窗口(reportError)
+#include "photo_editor/editor.h" // editor::isEditorActive (ui域上下文)
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
@@ -120,9 +125,12 @@ namespace fccrpc {
 bool rpcParticle(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcFbx(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out);
+bool rpcPhysics(const char* op, const nlohmann::json& args, nlohmann::json& out); // 本图物理参数域
+bool rpcEditor(const char* op, const nlohmann::json& args, nlohmann::json& out); // 照片编辑器域
 bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // 模型浏览/渲染域
 bool rpcXgl(const char* op, const nlohmann::json& args, nlohmann::json& out);   // Lua自注册渲染/计算管线
+bool rpcLlm(const char* op, const nlohmann::json& args, nlohmann::json& out);   // 大模型域(llm/llm_agent.cpp)
 } // namespace fccrpc
 
 // ---- shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
@@ -285,6 +293,80 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         }
         return true;
     }
+    if (!strcmp(op, "open_blank")) {
+        // 创建空白图片并显示(LLM"打开空白图片画XX"用例入口)
+        // {w=1024,h=768,color="#FFFFFF"} → 生成%TEMP%空白PNG → 加入列表并显示
+        int w = args.value("w", 1024), h = args.value("h", 768);
+        if (w < 8 || h < 8 || w > 16384 || h > 16384) {
+            out["error"] = "open_blank: w/h must be in [8,16384]";
+            return true;
+        }
+        uint8_t color[4] = {255, 255, 255, 255};
+        if (args.contains("color")) {
+            const auto& c = args["color"];
+            if (c.is_string()) {
+                std::string s = c.get<std::string>();
+                auto hexv = [](char ch) -> int {
+                    if (ch >= '0' && ch <= '9') return ch - '0';
+                    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+                    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+                    return -1;
+                };
+                if (s.size() == 7 && s[0] == '#') {
+                    int r = hexv(s[1]) * 16 + hexv(s[2]);
+                    int g = hexv(s[3]) * 16 + hexv(s[4]);
+                    int b = hexv(s[5]) * 16 + hexv(s[6]);
+                    if (r >= 0 && g >= 0 && b >= 0) {
+                        color[0] = (uint8_t)r; color[1] = (uint8_t)g;
+                        color[2] = (uint8_t)b;
+                    }
+                }
+            } else if (c.is_array() && c.size() >= 3) {
+                color[0] = (uint8_t)std::clamp(c[0].get<double>(), 0.0, 255.0);
+                color[1] = (uint8_t)std::clamp(c[1].get<double>(), 0.0, 255.0);
+                color[2] = (uint8_t)std::clamp(c[2].get<double>(), 0.0, 255.0);
+            }
+        }
+        // 生成PNG(任意线程) + 主线程入列显示
+        std::vector<uint8_t> px((size_t)w * h * 4);
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            px[i*4+0] = color[0]; px[i*4+1] = color[1];
+            px[i*4+2] = color[2]; px[i*4+3] = 255;
+        }
+        char tmp[MAX_PATH];
+        DWORD len = GetTempPathA(sizeof(tmp), tmp);
+        if (len == 0) { out["error"] = "open_blank: no temp dir"; return true; }
+        std::string path = std::string(tmp) + "fcc_blank_" + std::to_string(w) +
+                           "x" + std::to_string(h) + "_" +
+                           std::to_string(GetCurrentProcessId()) + ".png";
+        // stb写文件(ASCII路径, %TEMP%满足)
+        if (!stbi_write_png(path.c_str(), w, h, 4, px.data(), w * 4)) {
+            out["error"] = "open_blank: write png failed";
+            return true;
+        }
+        int idx = fcc::mainThreadSync<int>(
+            [&path] {
+                if (!g_viewer.images.contains(fcc::utf8ToPath(path)))
+                    g_viewer.images.addFile(fcc::utf8ToPath(path));
+                int i = g_viewer.images.indexOfPath(fcc::utf8ToPath(path));
+                if (i >= 0 && i != g_viewer.images.currentIndex())
+                    showImage(i);
+                return i;
+            },
+            -1);
+        if (idx < 0) { out["error"] = "open_blank: add/navigate failed"; return true; }
+        out["ok"] = true;
+        out["path"] = path;
+        out["idx"] = idx;
+        out["w"] = w;
+        out["h"] = h;
+        return true;
+    }
+    if (!strcmp(op, "help")) {
+        // debug-server /help 同源帮助(LLM自发现全部API用)
+        out = debugServerHelpJson();
+        return true;
+    }
     (void)args;
     out["error"] = std::string("app: unknown op '") + op + "'";
     return true;
@@ -332,6 +414,31 @@ bool rpcEnv(const char* op, const nlohmann::json& args, nlohmann::json& out) {
 // 看图(导航/缩放/旋转/全屏)、视频(暂停/seek/速度/音量/截帧)、音乐、
 // 线框编辑、照片编辑器(工具/选区/保存/退出)、粒子面板、设置窗口、
 // 性能面板、驻留模式、退出等约80个动作(完整清单: ui.actions)。
+
+// viewer上下文快照(动作执行后的变化/坐标信息; 主线程读)
+static nlohmann::json viewerContextJson() {
+    nlohmann::json c;
+    auto& v = g_viewer;
+    c["scale"] = v.scale;
+    c["offsetX"] = v.offsetX;
+    c["offsetY"] = v.offsetY;
+    c["rotation"] = v.rotation;
+    c["screenW"] = v.screenW;
+    c["screenH"] = v.screenH;
+    c["imageW"] = v.currentNaturalW;
+    c["imageH"] = v.currentNaturalH;
+    c["source"] = v.currentSource;
+    c["index"] = v.images.currentIndex();
+    c["count"] = (int)v.images.size();
+    c["editorActive"] = editor::isEditorActive();
+    // 图片显示区(屏幕像素) — 供截图比对
+    Env::JsonRef r;
+    if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
+        r.size() >= 4)
+        c["imgRect"] = r;
+    return c;
+}
+
 bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "actions")) {
         // 全部可调用动作(内置+插件注册): [{name,desc,category,fixed},...]
@@ -376,11 +483,25 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             out["error"] = "ui.trigger_sync: unknown action '" + action + "'";
             return true;
         }
-        bool ok = fcc::mainThreadSync<bool>(
-            [&action] { return executeUIActionNow(action); },
-            false, timeoutMs);
-        if (ok) { out["ok"] = true; out["executed"] = true; }
-        else    { out["error"] = "ui.trigger_sync: main thread busy (timeout)"; }
+        // 主线程执行+捕获执行后viewer上下文(变化/坐标信息)
+        nlohmann::json ctxAfter = fcc::mainThreadSync<nlohmann::json>(
+            [&action] {
+                bool ok = executeUIActionNow(action);
+                nlohmann::json r;
+                r["ok"] = ok;
+                if (ok) r["context"] = viewerContextJson();
+                return r;
+            },
+            nlohmann::json(), timeoutMs);
+        if (ctxAfter.is_null() || !ctxAfter.value("ok", false)) {
+            out["error"] = "ui.trigger_sync: main thread busy (timeout) or not executed";
+            return true;
+        }
+        out["ok"] = true;
+        out["executed"] = true;
+        out["action"] = action;
+        if (ctxAfter.contains("context"))
+            out["context"] = std::move(ctxAfter["context"]);
         return true;
     }
     // 热重载报错独立窗口 — lua扩展重跑失败/hot_reload中心/
@@ -614,6 +735,120 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ---- log 域 — 统一日志查询/搜索(log.cpp环形缓冲+文件) ----
+// info{}/tail{n}/read{from,n}/search{q,limit,from_end}/clear{}
+static bool rpcLog(const char* op, const nlohmann::json& args,
+                   nlohmann::json& out) {
+    if (!strcmp(op, "info")) {
+        LogInfo info = logQueryInfo();
+        out["enabled"] = info.enabled;
+        out["path"] = info.path;
+        out["fileBytes"] = info.fileBytes;
+        out["fileLines"] = info.fileLines;
+        out["sessionFirstFileLine"] = info.sessionFirstFileLine;
+        out["sessionLines"] = info.sessionLines;
+        out["ringDropped"] = info.ringDropped;
+        out["maxBytes"] = 512LL * 1024 * 1024;
+        return true;
+    }
+    if (!strcmp(op, "tail")) {
+        int n = args.value("n", 50);
+        if (n <= 0 || n > 5000) n = 50;
+        auto lines = logTailLines(n);
+        LogInfo info = logQueryInfo();
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto& [seq, text] : lines)
+            arr.push_back({{"seq", seq},
+                           {"fileLine", info.sessionFirstFileLine + seq - 1},
+                           {"text", text}});
+        out["lines"] = std::move(arr);
+        out["count"] = (int)lines.size();
+        return true;
+    }
+    if (!strcmp(op, "read")) {
+        long long from = args.value("from", 1);
+        int n = args.value("n", 100);
+        if (from < 1) from = 1;
+        if (n <= 0 || n > 5000) n = 100;
+        auto lines = logReadLines(from, n);
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto& [line, text] : lines)
+            arr.push_back({{"line", line}, {"text", text}});
+        out["lines"] = std::move(arr);
+        out["count"] = (int)lines.size();
+        out["from"] = from;
+        return true;
+    }
+    if (!strcmp(op, "search")) {
+        std::string q = args.value("q", "");
+        if (q.empty()) { out["error"] = "log.search: missing 'q'"; return true; }
+        int limit = args.value("limit", 100);
+        bool fromEnd = args.value("from_end", true);
+        if (limit <= 0 || limit > 5000) limit = 100;
+        auto lines = logSearchLines(q, limit, fromEnd);
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto& [line, text] : lines)
+            arr.push_back({{"line", line}, {"text", text}});
+        out["q"] = q;
+        out["matches"] = std::move(arr);
+        out["count"] = (int)lines.size();
+        return true;
+    }
+    if (!strcmp(op, "clear")) {
+        out["ok"] = logClearAll();
+        return true;
+    }
+    out["error"] = std::string("log: unknown op '") + op + "'";
+    return true;
+}
+
+// ---- debug 域 — debug-server 运行控制(F5热键同语义, 远程/自动化) ----
+static bool rpcDebug(const char* op, const nlohmann::json& args,
+                     nlohmann::json& out) {
+    if (!strcmp(op, "status")) {
+        out["running"] = debugServerRunning();
+        out["port"] = Env::instance().debugServerPort;
+        return true;
+    }
+    if (!strcmp(op, "stop")) {
+        bool was = debugServerRunning();
+        if (was) {
+            debugServerStop();
+            LOGI("[debug] rpc debug.stop\n");
+        }
+        out["ok"] = true;
+        out["was"] = was;
+        out["running"] = debugServerRunning();
+        return true;
+    }
+    if (!strcmp(op, "start")) {
+        if (debugServerRunning()) {
+            out["ok"] = true;
+            out["port"] = Env::instance().debugServerPort;
+            out["note"] = "already running";
+            return true;
+        }
+        setDebugEnabled(true);   // debug-server=调试模式 → 日志文件同步开启
+        int want = args.value("port", 0);
+        if (want <= 0)
+            want = Env::instance().debugServerPort > 0
+                       ? Env::instance().debugServerPort : 8620;
+        int got = debugServerStart(want);
+        if (got > 0) {
+            Env::instance().debugServerPort = got;
+            out["ok"] = true;
+            out["port"] = got;
+            out["url"] = "http://127.0.0.1:" + std::to_string(got);
+        } else {
+            out["error"] = "debug.start: bind failed (ports occupied?)";
+        }
+        return true;
+    }
+    (void)args;
+    out["error"] = std::string("debug: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -635,12 +870,17 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "audio") == 0) handled = rpcAudio(op, args, out);
         else if (strcmp(domain, "fbx") == 0) handled = fccrpc::rpcFbx(op, args, out);
         else if (strcmp(domain, "overlay") == 0) handled = fccrpc::rpcOverlay(op, args, out);
+        else if (strcmp(domain, "physics") == 0) handled = fccrpc::rpcPhysics(op, args, out);
+        else if (strcmp(domain, "editor") == 0) handled = fccrpc::rpcEditor(op, args, out);
         else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out);
         else if (strcmp(domain, "shader") == 0) handled = rpcShader(op, args, out);
         else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
         else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out);
         else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
         else if (strcmp(domain, "market") == 0) handled = rpcMarket(op, args, out);
+        else if (strcmp(domain, "log") == 0) handled = rpcLog(op, args, out);
+        else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
+        else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
         else {
             // v34: 扩展自注册RPC域 — Lua插件经fcc.rpc_register注册的
             // 域经桥分发(lua worker串行执行); 桥返回nullptr=未注册回落报错。

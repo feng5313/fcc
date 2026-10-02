@@ -1,0 +1,1248 @@
+// ============================================================================
+// editor_rpc.cpp — 照片编辑器 RPC 域 (fccRpcDispatch)
+//
+// 需求: 线框编辑/图片编辑/面板参数 全API化; debug-server操作返回变化+坐标。
+//
+// 坐标语义: 默认画布像素坐标(左上原点); args.norm=true → 归一化[0,1]自动换算。
+//           响应统一附带: change_rect(画布像素bbox) + bbox_norm(归一化) +
+//           screen_rect(屏幕像素矩形, canvasToScreen实时映射)。
+// 颜色: "#RGB"/"#RRGGBB"/"#RRGGBBAA" | [r,g,b,a] | 常用色名。
+//
+// op 一览:
+//   info       — 编辑器状态(画布/图层/工具/选区/保存进度)
+//   new_canvas — {w,h,color?} 创建空白画布直接进入编辑器(异步加载)
+//   enter      — {path?} 进入编辑器(缺省=当前图片)
+//   exit       — {force?} 退出(force=true丢弃未保存变更)
+//   tool       — {tool} 切换工具(brush/eraser/fill/gradient/eyedropper/...)
+//   brush      — {size?,hardness?,opacity?,color?,shape?,eraser?{...}} 笔刷参数
+//   stroke     — {points,layer?} GPU画笔笔画(与鼠标绘画同路径)
+//   draw       — {shape:line|rect|ellipse|circle|polygon|polyline, filled?,...}
+//   fill       — {x,y,color?,tolerance?,contiguous?,layer?} 油漆桶
+//   gradient   — {x0,y0,x1,y1,c1?,c2?,type?,layer?} 渐变
+//   text       — {x,y,text,size?,font?,color?,layer?} 文字
+//   select     — {mode:rect|ellipse|lasso|magic|all|none|invert,...} 选区
+//   layer.list/add/remove/set/activate/duplicate/merge_down/merge_visible/move
+//   adjust     — {字段:值} 调光调色(GPU实时+持久化.fcc.json)
+//   filter     — {name,layer?...,参数} CPU滤镜(尊重选区)
+//   undo/redo  — 统一历史(图层+曲线)
+//   save       — {path?} 异步保存(进度查info.saving)
+//
+// 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(编辑器上下文
+// 仅主线程安全; 与 overlay_rpc.cpp 同款模式)。所有 EditorContext 读取
+// 都在主线程 lambda 内完成, RPC线程只搬运参数/结果。
+// ============================================================================
+#include "fcc_rpc.h"
+#include "photo_editor/editor.h"
+#include "photo_editor/editor_paint.h"
+#include "photo_editor/editor_history.h"
+#include "photo_editor/editor_ui.h"
+#include "i18n.h"
+#include "viewer.h"
+#include "main_dispatch.h"
+#include "log.h"
+#include "stb_image_write.h"
+
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <unordered_map>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+using nlohmann::json;
+using fcc::mainThreadSync;
+
+namespace fccrpc {
+namespace {
+
+// ---- 颜色解析: "#RGB"/"#RRGGBB"/"#RRGGBBAA" | [r,g,b(,a)] | 常用色名 ----
+bool parseColor(const json& v, uint8_t out[4]) {
+    out[0] = out[1] = out[2] = 0; out[3] = 255;
+    if (v.is_string()) {
+        std::string s = v.get<std::string>();
+        for (auto& c : s) c = (char)tolower((unsigned char)c);
+        static const std::unordered_map<std::string, std::array<uint8_t, 3>> kNames = {
+            {"black", {0, 0, 0}}, {"white", {255, 255, 255}}, {"red", {255, 0, 0}},
+            {"green", {0, 128, 0}}, {"blue", {0, 0, 255}}, {"yellow", {255, 255, 0}},
+            {"orange", {255, 165, 0}}, {"brown", {139, 69, 19}},
+            {"saddlebrown", {139, 69, 19}}, {"sienna", {160, 82, 45}},
+            {"chocolate", {210, 105, 30}}, {"tan", {210, 180, 140}},
+            {"gray", {128, 128, 128}}, {"grey", {128, 128, 128}},
+            {"lightgray", {211, 211, 211}}, {"darkgray", {64, 64, 64}},
+            {"pink", {255, 192, 203}}, {"purple", {128, 0, 128}},
+            {"cyan", {0, 255, 255}}, {"magenta", {255, 0, 255}},
+            {"skyblue", {135, 206, 235}}, {"navy", {0, 0, 128}},
+            {"olive", {128, 128, 0}}, {"beige", {245, 245, 220}},
+            {"ivory", {255, 255, 240}}, {"gold", {255, 215, 0}},
+            {"silver", {192, 192, 192}},
+        };
+        auto it = kNames.find(s);
+        if (it != kNames.end()) {
+            out[0] = it->second[0]; out[1] = it->second[1]; out[2] = it->second[2];
+            return true;
+        }
+        if (!s.empty() && s[0] == '#') {
+            std::string hex = s.substr(1);
+            auto hexv = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                return -1;
+            };
+            if (hex.size() == 3) {
+                int r = hexv(hex[0]), g = hexv(hex[1]), b = hexv(hex[2]);
+                if (r < 0 || g < 0 || b < 0) return false;
+                out[0] = (uint8_t)(r * 17); out[1] = (uint8_t)(g * 17);
+                out[2] = (uint8_t)(b * 17);
+                return true;
+            }
+            if (hex.size() == 6 || hex.size() == 8) {
+                int comp[8];
+                for (size_t i = 0; i < hex.size(); i++) {
+                    comp[i] = hexv(hex[i]);
+                    if (comp[i] < 0) return false;
+                }
+                out[0] = (uint8_t)(comp[0] * 16 + comp[1]);
+                out[1] = (uint8_t)(comp[2] * 16 + comp[3]);
+                out[2] = (uint8_t)(comp[4] * 16 + comp[5]);
+                if (hex.size() == 8) out[3] = (uint8_t)(comp[6] * 16 + comp[7]);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (v.is_array() && v.size() >= 3 && v[0].is_number()) {
+        auto clamp8 = [](double d) { return (uint8_t)std::clamp(d, 0.0, 255.0); };
+        out[0] = clamp8(v[0].get<double>());
+        out[1] = clamp8(v[1].get<double>());
+        out[2] = clamp8(v[2].get<double>());
+        if (v.size() >= 4 && v[3].is_number()) out[3] = clamp8(v[3].get<double>());
+        return true;
+    }
+    return false;
+}
+
+// ---- 工具名解析 ----
+bool parseTool(const std::string& s, editor::Tool& out) {
+    static const std::unordered_map<std::string, editor::Tool> kTools = {
+        {"none", editor::Tool::None}, {"brush", editor::Tool::Brush},
+        {"eraser", editor::Tool::Eraser}, {"fill", editor::Tool::Fill},
+        {"gradient", editor::Tool::Gradient}, {"text", editor::Tool::Text},
+        {"eyedropper", editor::Tool::Eyedropper},
+        {"select_rect", editor::Tool::SelectRect},
+        {"select_lasso", editor::Tool::SelectLasso},
+        {"select_magic", editor::Tool::SelectMagic},
+        {"select_ellipse", editor::Tool::SelectEllipse},
+        {"move", editor::Tool::Move}, {"hand", editor::Tool::Hand},
+        {"zoom", editor::Tool::Zoom}, {"curve", editor::Tool::Curve},
+    };
+    std::string low;
+    for (char c : s) low += (char)tolower((unsigned char)c);
+    auto it = kTools.find(low);
+    if (it == kTools.end()) return false;
+    out = it->second;
+    return true;
+}
+
+// ---- 图层JSON(主线程内调用) ----
+json layerToJson(int idx, const editor::Layer& l) {
+    json j;
+    j["idx"] = idx;
+    j["name"] = l.name;
+    j["w"] = l.w;
+    j["h"] = l.h;
+    j["visible"] = l.visible;
+    j["opacity"] = l.opacity;
+    j["blendMode"] = l.blendMode;
+    j["offsetX"] = l.offsetX;
+    j["offsetY"] = l.offsetY;
+    j["rotation"] = l.rotation;
+    j["scaleX"] = l.scaleX;
+    j["scaleY"] = l.scaleY;
+    j["isMask"] = l.isMaskLayer;
+    j["isCurve"] = l.isCurveLayer;
+    j["isTextMask"] = l.isTextMask;
+    j["inverted"] = l.inverted;
+    j["locked"] = l.locked;
+    return j;
+}
+
+// ---- 变化区域响应(主线程内调用): bbox(画布像素)→change_rect/bbox_norm/screen ----
+void bboxResponseMT(json& out, const float bbox[4], int layerIdx,
+                    const editor::EditorContext& ctx) {
+    float x0 = bbox[0], y0 = bbox[1], x1 = bbox[2], y1 = bbox[3];
+    out["layer"] = layerIdx;
+    out["change_rect"] = {x0, y0, x1, y1};
+    if (ctx.canvasW > 0 && ctx.canvasH > 0) {
+        out["bbox_norm"] = {x0 / ctx.canvasW, y0 / ctx.canvasH,
+                            x1 / ctx.canvasW, y1 / ctx.canvasH};
+    }
+    float sx0, sy0, sx1, sy1;
+    ctx.canvasToScreen(x0, y0, sx0, sy0);
+    ctx.canvasToScreen(x1, y1, sx1, sy1);
+    out["screen_rect"] = {std::min(sx0, sx1), std::min(sy0, sy1),
+                          std::abs(sx1 - sx0), std::abs(sy1 - sy0)};
+    out["canvas"] = {ctx.canvasW, ctx.canvasH};
+}
+
+// ---- 空白PNG生成(写%TEMP%) — new_canvas 共用 ----
+bool writeBlankPng(int w, int h, const uint8_t color[4], std::string& outPath) {
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
+    std::vector<uint8_t> px((size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        px[i*4+0] = color[0]; px[i*4+1] = color[1];
+        px[i*4+2] = color[2]; px[i*4+3] = color[3];
+    }
+    char tmp[MAX_PATH];
+    DWORD len = GetTempPathA(sizeof(tmp), tmp);
+    if (len == 0) return false;
+    outPath = std::string(tmp) + "fcc_blank_" + std::to_string(w) + "x" +
+              std::to_string(h) + "_" +
+              std::to_string(GetCurrentProcessId()) + ".png";
+    return stbi_write_png(outPath.c_str(), w, h, 4, px.data(), w * 4) != 0;
+}
+
+// 目标图层索引解析(主线程内): layer参数有效性
+// 返回nullptr并填err
+editor::Layer* resolveLayerMT(const editor::EditorContext& ctx, int layerIdx,
+                              const char* opName, bool allowBase,
+                              std::string& err) {
+    if (layerIdx >= (int)ctx.layers.size()) {
+        err = std::string(opName) + ": bad layer idx";
+        return nullptr;
+    }
+    editor::Layer* el = ctx.layers[layerIdx].get();
+    if (!el) { err = std::string(opName) + ": bad layer"; return nullptr; }
+    if (el->isCurveLayer) {
+        err = std::string(opName) + ": curve layer not paintable";
+        return nullptr;
+    }
+    if (el->isMaskLayer && !allowBase) {
+        err = std::string(opName) + ": mask layer not paintable here";
+        return nullptr;
+    }
+    return el;
+}
+
+int layerIndexOfMT(const editor::EditorContext& ctx, editor::Layer* el) {
+    for (size_t i = 0; i < ctx.layers.size(); i++)
+        if (ctx.layers[i].get() == el) return (int)i;
+    return -1;
+}
+
+// 全画布bbox(fill/gradient/text/filter等全量变化的保守包围盒)
+const float* bboxFullMT(const editor::EditorContext& ctx) {
+    static thread_local float b[4];
+    b[0] = 0;
+    b[1] = 0;
+    b[2] = ctx.canvasW > 0 ? (float)ctx.canvasW - 1 : 0;
+    b[3] = ctx.canvasH > 0 ? (float)ctx.canvasH - 1 : 0;
+    return b;
+}
+
+} // namespace
+
+bool rpcEditor(const char* op, const json& args, json& out) {
+    // ---- info: 状态快照 ----
+    if (!strcmp(op, "info")) {
+        json j = mainThreadSync<json>(
+            [] {
+                json j;
+                j["active"] = editor::isEditorActive();
+                if (!editor::isEditorActive()) return j;
+                auto& ctx = editor::editorCtx();
+                j["canvas"] = {ctx.canvasW, ctx.canvasH};
+                j["source"] = ctx.sourceImagePath;
+                j["activeLayer"] = ctx.activeLayerIdx;
+                const char* toolName = "none";
+                switch (ctx.currentTool) {
+                case editor::Tool::Brush: toolName = "brush"; break;
+                case editor::Tool::Eraser: toolName = "eraser"; break;
+                case editor::Tool::Fill: toolName = "fill"; break;
+                case editor::Tool::Gradient: toolName = "gradient"; break;
+                case editor::Tool::Text: toolName = "text"; break;
+                case editor::Tool::Eyedropper: toolName = "eyedropper"; break;
+                case editor::Tool::SelectRect: toolName = "select_rect"; break;
+                case editor::Tool::SelectLasso: toolName = "select_lasso"; break;
+                case editor::Tool::SelectMagic: toolName = "select_magic"; break;
+                case editor::Tool::SelectEllipse: toolName = "select_ellipse"; break;
+                case editor::Tool::Move: toolName = "move"; break;
+                case editor::Tool::Hand: toolName = "hand"; break;
+                case editor::Tool::Zoom: toolName = "zoom"; break;
+                case editor::Tool::Curve: toolName = "curve"; break;
+                default: break;
+                }
+                j["tool"] = toolName;
+                json layers = json::array();
+                for (size_t i = 0; i < ctx.layers.size(); i++)
+                    layers.push_back(layerToJson((int)i, *ctx.layers[i]));
+                j["layers"] = std::move(layers);
+                j["layerCount"] = (int)ctx.layers.size();
+                if (ctx.selection.hasSelection()) {
+                    int minX = 1 << 30, minY = 1 << 30, maxX = -1, maxY = -1;
+                    for (int y = 0; y < ctx.selection.h; y++)
+                        for (int x = 0; x < ctx.selection.w; x++)
+                            if (ctx.selection
+                                    .mask[(size_t)y * ctx.selection.w + x] > 0) {
+                                minX = std::min(minX, x);
+                                minY = std::min(minY, y);
+                                maxX = std::max(maxX, x);
+                                maxY = std::max(maxY, y);
+                            }
+                    if (maxX >= minX)
+                        j["selection"] = {{"has", true},
+                                          {"rect", {minX, minY, maxX, maxY}}};
+                } else {
+                    j["selection"] = {{"has", false}};
+                }
+                j["view"] = {{"scale", ctx.viewScale},
+                             {"offsetX", ctx.viewOffsetX},
+                             {"offsetY", ctx.viewOffsetY},
+                             {"rotation", ctx.viewRotation}};
+                float sx, sy, ex, ey;
+                ctx.canvasToScreen(0, 0, sx, sy);
+                ctx.canvasToScreen((float)ctx.canvasW, (float)ctx.canvasH, ex, ey);
+                j["canvas_screen_rect"] = {std::min(sx, ex), std::min(sy, ey),
+                                           std::abs(ex - sx), std::abs(ey - sy)};
+                const auto& br = ctx.brush;
+                char hex[16];
+                snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", br.color[0],
+                         br.color[1], br.color[2], br.color[3]);
+                j["brush"] = {{"size", br.size},
+                              {"hardness", br.hardness},
+                              {"opacity", br.opacity},
+                              {"shape", (int)br.shape},
+                              {"color", hex}};
+                j["saving"] = editor::editorIsSaving();
+                j["saveProgress"] = editor::editorGetSaveProgress();
+                j["dirty"] = editor::editorHasUnsavedChanges();
+                j["canUndo"] = editor::canUndo();
+                j["canRedo"] = editor::canRedo();
+                j["readOnly"] = ctx.fcpReadOnly;
+                return j;
+            },
+            json());
+        if (j.is_null()) { out["error"] = "info: main thread busy (timeout)"; return true; }
+        out = std::move(j);
+        return true;
+    }
+
+    // ---- new_canvas: 空白画布直接进入编辑器(异步加载, poll info) ----
+    if (!strcmp(op, "new_canvas")) {
+        int w = args.value("w", 1024);
+        int h = args.value("h", 768);
+        if (w < 8 || h < 8 || w > 16384 || h > 16384) {
+            out["error"] = "new_canvas: w/h must be in [8,16384]";
+            return true;
+        }
+        uint8_t color[4] = {255, 255, 255, 255};
+        if (args.contains("color") && !parseColor(args["color"], color)) {
+            out["error"] = "new_canvas: invalid color";
+            return true;
+        }
+        std::string path;
+        if (!writeBlankPng(w, h, color, path)) {
+            out["error"] = "new_canvas: cannot write blank png";
+            return true;
+        }
+        bool ok = mainThreadSync<bool>(
+            [&path] {
+                if (editor::isEditorActive()) return false;
+                return editor::enterEditor(path);
+            },
+            false);
+        if (!ok) {
+            out["error"] = "new_canvas: editor busy (exit first) or enter failed";
+            return true;
+        }
+        out["ok"] = true;
+        out["path"] = path;
+        out["w"] = w;
+        out["h"] = h;
+        out["note"] = "loading async; poll editor.info until active && canvas";
+        return true;
+    }
+
+    // ---- enter / exit ----
+    if (!strcmp(op, "enter")) {
+        std::string path = args.value("path", "");
+        bool ok = mainThreadSync<bool>(
+            [&path] {
+                std::string p = path;
+                if (p.empty()) p = g_viewer.currentSource;
+                if (p.empty()) return false;
+                return editor::enterEditor(p);
+            },
+            false);
+        if (!ok) { out["error"] = "enter: no image or editor busy"; return true; }
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "exit")) {
+        bool force = args.value("force", false);
+        bool ok = mainThreadSync<bool>(
+            [force] {
+                if (!editor::isEditorActive()) return true;
+                if (force) { editor::forceExitEditor(); return true; }
+                return editor::requestExitEditor();
+            },
+            false);
+        out["ok"] = ok;
+        if (!ok)
+            out["error"] = "exit: unsaved changes (use force=true to discard, "
+                           "or save first)";
+        return true;
+    }
+
+    // ---- tool ----
+    if (!strcmp(op, "tool")) {
+        std::string tool = args.value("tool", "");
+        editor::Tool t;
+        if (!parseTool(tool, t)) {
+            out["error"] = "tool: unknown tool '" + tool + "'";
+            return true;
+        }
+        json r = mainThreadSync<json>(
+            [t] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "tool: editor not active"}};
+                editor::editorCtx().currentTool = t;
+                return json{{"ok", true}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- brush: 笔刷参数 ----
+    if (!strcmp(op, "brush")) {
+        json r = mainThreadSync<json>(
+            [&args] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "brush: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                auto apply = [&args](auto& b, bool isBrush) {
+                    if (args.contains("size"))
+                        b.size = std::clamp(args["size"].get<float>(), 1.f, 2000.f);
+                    if (args.contains("hardness"))
+                        b.hardness =
+                            std::clamp(args["hardness"].get<float>(), 0.f, 1.f);
+                    if (args.contains("opacity"))
+                        b.opacity =
+                            std::clamp(args["opacity"].get<float>(), 0.f, 1.f);
+                    if (isBrush) {
+                        if (args.contains("color"))
+                            parseColor(args["color"], b.color);
+                        if (args.contains("shape"))
+                            b.shape = (editor::BrushShape)std::clamp(
+                                args["shape"].get<int>(), 0, 3);
+                        if (args.contains("smooth"))
+                            b.smooth = args["smooth"].get<bool>();
+                    }
+                };
+                apply(ctx.brush, true);
+                if (args.contains("eraser") && args["eraser"].is_object()) {
+                    const json& e = args["eraser"];
+                    if (e.contains("size"))
+                        ctx.eraser.size =
+                            std::clamp(e["size"].get<float>(), 1.f, 2000.f);
+                    if (e.contains("hardness"))
+                        ctx.eraser.hardness =
+                            std::clamp(e["hardness"].get<float>(), 0.f, 1.f);
+                    if (e.contains("opacity"))
+                        ctx.eraser.opacity =
+                            std::clamp(e["opacity"].get<float>(), 0.f, 1.f);
+                    if (e.contains("eraseOriginal"))
+                        ctx.eraser.eraseOriginal = e["eraseOriginal"].get<bool>();
+                }
+                char hex[16];
+                snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", ctx.brush.color[0],
+                         ctx.brush.color[1], ctx.brush.color[2],
+                         ctx.brush.color[3]);
+                return json{{"ok", true},
+                            {"brush",
+                             {{"size", ctx.brush.size},
+                              {"hardness", ctx.brush.hardness},
+                              {"opacity", ctx.brush.opacity},
+                              {"color", hex}}},
+                            {"eraser",
+                             {{"size", ctx.eraser.size},
+                              {"hardness", ctx.eraser.hardness},
+                              {"opacity", ctx.eraser.opacity}}}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- stroke: GPU画笔笔画 ----
+    if (!strcmp(op, "stroke")) {
+        bool norm = args.value("norm", false);
+        std::vector<std::pair<float, float>> rawPts;
+        if (!args.contains("points") || !args["points"].is_array() ||
+            args["points"].empty()) {
+            out["error"] = "stroke: points must be [[x,y],...]";
+            return true;
+        }
+        for (const auto& p : args["points"]) {
+            if (!p.is_array() || p.size() < 2 || !p[0].is_number() ||
+                !p[1].is_number()) {
+                out["error"] = "stroke: bad point entry";
+                return true;
+            }
+            rawPts.push_back({p[0].get<float>(), p[1].get<float>()});
+        }
+        if (rawPts.size() > 4096) rawPts.resize(4096);
+        // 参数(RPC线程解析, 主线程消费)
+        float pSize = args.value("size", -1.f);      // -1=用当前笔刷
+        float pHardness = args.value("hardness", -1.f);
+        float pOpacity = args.value("opacity", -1.f);
+        int pShape = args.value("shape", -1);
+        bool pEraser = args.value("eraser", false);
+        bool pEraseOriginal = args.value("eraseOriginal", false);
+        uint8_t pColor[4] = {255, 255, 255, 255};
+        bool hasColor = false;
+        if (args.contains("color")) {
+            if (!parseColor(args["color"], pColor)) {
+                out["error"] = "stroke: invalid color";
+                return true;
+            }
+            hasColor = true;
+        }
+        int layerIdx = args.value("layer", -1);
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "stroke: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "stroke: canvas not ready"}};
+                std::vector<std::pair<float, float>> pts = rawPts;
+                if (norm)
+                    for (auto& p : pts) {
+                        p.first *= (float)ctx.canvasW;
+                        p.second *= (float)ctx.canvasH;
+                    }
+                editor::ProgStrokeParams p;
+                p.size = pSize > 0 ? pSize : ctx.brush.size;
+                p.hardness = pHardness >= 0 ? pHardness : ctx.brush.hardness;
+                p.opacity = pOpacity >= 0 ? pOpacity : ctx.brush.opacity;
+                p.shape = pShape >= 0 ? std::clamp(pShape, 0, 3)
+                                      : (int)ctx.brush.shape;
+                p.eraser = pEraser;
+                p.eraseOriginal = pEraseOriginal;
+                if (hasColor)
+                    memcpy(p.color, pColor, 4);
+                else
+                    memcpy(p.color, ctx.brush.color, 4);
+                float bbox[4] = {0, 0, 0, 0};
+                int target = editor::editorPaintStrokeProg(pts, p, layerIdx, bbox);
+                if (target < 0)
+                    return json{{"error", "stroke: failed (bad layer / empty)"}};
+                json res;
+                res["ok"] = true;
+                res["points"] = pts.size();
+                bboxResponseMT(res, bbox, target, ctx);
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- draw: 图元绘制 ----
+    if (!strcmp(op, "draw")) {
+        std::string shape = args.value("shape", "");
+        bool filled = args.value("filled", false);
+        float width = std::clamp(args.value("width", 8.0f), 1.f, 500.f);
+        float opacity = std::clamp(args.value("opacity", 1.0f), 0.f, 1.f);
+        float hardness = std::clamp(args.value("hardness", 0.9f), 0.f, 1.f);
+        uint8_t color[4] = {0, 0, 0, 255};
+        {
+            uint8_t def[4] = {255, 255, 255, 255};
+            memcpy(color, def, 4);
+        }
+        if (args.contains("color")) {
+            if (!parseColor(args["color"], color)) {
+                out["error"] = "draw: invalid color";
+                return true;
+            }
+        }
+        // 原始参数透传给主线程(norm换算需画布尺寸)
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "draw: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "draw: canvas not ready"}};
+                bool norm = args.value("norm", false);
+                float cw = (float)ctx.canvasW, ch = (float)ctx.canvasH;
+                auto px = [&](float v, bool isX) {
+                    return norm ? (isX ? v * cw : v * ch) : v;
+                };
+                std::vector<std::pair<float, float>> pts;
+                bool closed = false;
+                if (shape == "line") {
+                    if (!args.contains("points") || !args["points"].is_array() ||
+                        args["points"].size() < 2)
+                        return json{{"error", "draw line: need points >= 2"}};
+                    for (const auto& p : args["points"]) {
+                        if (!p.is_array() || p.size() < 2)
+                            return json{{"error", "draw: bad point"}};
+                        pts.push_back({px(p[0].get<float>(), true),
+                                       px(p[1].get<float>(), false)});
+                    }
+                } else if (shape == "rect") {
+                    if (!args.contains("rect") || !args["rect"].is_array() ||
+                        args["rect"].size() < 4)
+                        return json{{"error", "draw rect: need rect [x,y,w,h]"}};
+                    float x = px(args["rect"][0].get<float>(), true);
+                    float y = px(args["rect"][1].get<float>(), false);
+                    float w = px(args["rect"][2].get<float>(), true);
+                    float h = px(args["rect"][3].get<float>(), false);
+                    pts = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+                    closed = true;
+                } else if (shape == "ellipse" || shape == "circle") {
+                    float cx = px(args.value("cx", 0.f), true);
+                    float cy = px(args.value("cy", 0.f), false);
+                    float rx, ry;
+                    if (shape == "circle") {
+                        rx = ry = px(args.value("r", 0.f), true);
+                    } else {
+                        rx = px(args.value("rx", 0.f), true);
+                        ry = px(args.value("ry", 0.f), false);
+                    }
+                    if (rx <= 0 || ry <= 0)
+                        return json{{"error",
+                                     "draw " + shape + ": need cx,cy,r/rx,ry>0"}};
+                    int segs = std::clamp((int)std::max(rx, ry), 16, 256);
+                    for (int i = 0; i < segs; i++) {
+                        float a = (float)i / segs * 6.28318530718f;
+                        pts.push_back({cx + rx * std::cos(a),
+                                       cy + ry * std::sin(a)});
+                    }
+                    closed = true;
+                } else if (shape == "polygon" || shape == "polyline") {
+                    if (!args.contains("points") || !args["points"].is_array() ||
+                        args["points"].size() < 2)
+                        return json{{"error",
+                                     "draw " + shape + ": need points >= 2"}};
+                    for (const auto& p : args["points"]) {
+                        if (!p.is_array() || p.size() < 2)
+                            return json{{"error", "draw: bad point"}};
+                        pts.push_back({px(p[0].get<float>(), true),
+                                       px(p[1].get<float>(), false)});
+                    }
+                    closed = (shape == "polygon");
+                } else {
+                    return json{
+                        {"error",
+                         "draw: shape must be line|rect|ellipse|circle|polygon|"
+                         "polyline"}};
+                }
+                int layerIdx = args.value("layer", -1);
+                float bbox[4] = {0, 0, 0, 0};
+                int target = -1;
+                if (filled && pts.size() >= 3) {
+                    // 填充: CPU光栅化; 缺省目标=底图(画布填充语义)
+                    editor::Layer* el = nullptr;
+                    if (layerIdx >= 0) {
+                        std::string err;
+                        el = resolveLayerMT(ctx, layerIdx, "draw", false, err);
+                        if (!el) return json{{"error", err}};
+                    } else {
+                        el = ctx.layers[0].get();
+                    }
+                    if (!el || el->w <= 0)
+                        return json{{"error", "draw: bad layer"}};
+                    size_t n = editor::fillPolygonProg(
+                        el, pts, color, opacity,
+                        ctx.selection.hasSelection() ? &ctx.selection : nullptr,
+                        ctx.channelMask(), bbox);
+                    if (n == 0) return json{{"error", "draw: empty shape"}};
+                    el->texDirty = true;
+                    el->markChangeRect((int)bbox[0], (int)bbox[1], (int)bbox[2],
+                                       (int)bbox[3]);
+                    ctx.markDirty();
+                    editor::pushHistorySnapshot();
+                    target = layerIndexOfMT(ctx, el);
+                } else {
+                    // 描边: GPU画笔沿轮廓
+                    if (closed && pts.size() >= 3) pts.push_back(pts.front());
+                    editor::ProgStrokeParams p;
+                    p.size = width;
+                    p.hardness = hardness;
+                    p.opacity = opacity;
+                    p.shape = 0;
+                    memcpy(p.color, color, 4);
+                    target = editor::editorPaintStrokeProg(pts, p, layerIdx, bbox);
+                }
+                if (target < 0)
+                    return json{{"error", "draw: failed (bad layer / empty)"}};
+                json res;
+                res["ok"] = true;
+                res["shape"] = shape;
+                res["filled"] = filled;
+                bboxResponseMT(res, bbox, target, ctx);
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- fill ----
+    if (!strcmp(op, "fill")) {
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "fill: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "fill: canvas not ready"}};
+                float fx = args.value("x", -1.f), fy = args.value("y", -1.f);
+                if (args.value("norm", false)) {
+                    fx *= (float)ctx.canvasW;
+                    fy *= (float)ctx.canvasH;
+                }
+                int ix = (int)fx, iy = (int)fy;
+                if (ix < 0 || iy < 0 || ix >= ctx.canvasW || iy >= ctx.canvasH)
+                    return json{{"error", "fill: x/y out of canvas"}};
+                uint8_t color[4];
+                memcpy(color, ctx.brush.color, 4);
+                if (args.contains("color") &&
+                    !parseColor(args["color"], color))
+                    return json{{"error", "fill: invalid color"}};
+                float tol = args.value("tolerance", ctx.fillParams.tolerance);
+                bool contig = args.value("contiguous", ctx.fillParams.contiguous);
+                editor::Layer* el = nullptr;
+                int layerIdx = args.value("layer", -1);
+                if (layerIdx >= 0) {
+                    std::string err;
+                    el = resolveLayerMT(ctx, layerIdx, "fill", false, err);
+                    if (!el) return json{{"error", err}};
+                } else {
+                    el = ctx.layers[0].get();   // 油漆桶默认底图语义
+                }
+                if (!el || el->w <= 0)
+                    return json{{"error", "fill: bad layer"}};
+                editor::floodFill(el, ix, iy, color, tol, contig,
+                                  ctx.selection.hasSelection() ? &ctx.selection
+                                                               : nullptr,
+                                  ctx.channelMask());
+                el->texDirty = true;
+                el->markFullChange();
+                ctx.markDirty();
+                editor::pushHistorySnapshot();
+                json res;
+                res["ok"] = true;
+                bboxResponseMT(res, bboxFullMT(ctx), layerIndexOfMT(ctx, el), ctx);
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- gradient ----
+    if (!strcmp(op, "gradient")) {
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "gradient: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "gradient: canvas not ready"}};
+                float cw = (float)ctx.canvasW, ch = (float)ctx.canvasH;
+                bool norm = args.value("norm", false);
+                float x0 = args.value("x0", 0.f), y0 = args.value("y0", 0.f);
+                float x1 = args.value("x1", norm ? 1.f : cw);
+                float y1 = args.value("y1", 0.f);
+                if (norm) { x0 *= cw; y0 *= ch; x1 *= cw; y1 *= ch; }
+                uint8_t c1[4], c2[4];
+                memcpy(c1, ctx.gradient.c1, 4);
+                memcpy(c2, ctx.gradient.c2, 4);
+                if (args.contains("c1") && !parseColor(args["c1"], c1))
+                    return json{{"error", "gradient: invalid c1"}};
+                if (args.contains("c2") && !parseColor(args["c2"], c2))
+                    return json{{"error", "gradient: invalid c2"}};
+                int type = args.value("type", ctx.gradient.type);
+                editor::Layer* el = nullptr;
+                int layerIdx = args.value("layer", -1);
+                if (layerIdx >= 0) {
+                    std::string err;
+                    el = resolveLayerMT(ctx, layerIdx, "gradient", false, err);
+                    if (!el) return json{{"error", err}};
+                } else {
+                    el = ctx.layers[0].get();
+                }
+                if (!el || el->w <= 0)
+                    return json{{"error", "gradient: bad layer"}};
+                editor::drawGradient(el, x0, y0, x1, y1, c1, c2, type,
+                                     ctx.selection.hasSelection() ? &ctx.selection
+                                                                  : nullptr,
+                                     ctx.channelMask());
+                el->texDirty = true;
+                el->markFullChange();
+                ctx.markDirty();
+                editor::pushHistorySnapshot();
+                json res;
+                res["ok"] = true;
+                bboxResponseMT(res, bboxFullMT(ctx), layerIndexOfMT(ctx, el), ctx);
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- text ----
+    if (!strcmp(op, "text")) {
+        std::string text = args.value("text", "");
+        if (text.empty()) { out["error"] = "text: missing 'text'"; return true; }
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "text: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "text: canvas not ready"}};
+                float x = args.value("x", 20.f), y = args.value("y", 20.f);
+                if (args.value("norm", false)) {
+                    x *= (float)ctx.canvasW;
+                    y *= (float)ctx.canvasH;
+                }
+                float size = args.value("size", ctx.textParams.fontSize);
+                std::string font = args.value("font", ctx.textParams.fontFamily);
+                uint8_t color[4];
+                memcpy(color, ctx.brush.color, 4);
+                if (args.contains("color") && !parseColor(args["color"], color))
+                    return json{{"error", "text: invalid color"}};
+                editor::Layer* el = nullptr;
+                int layerIdx = args.value("layer", -1);
+                if (layerIdx >= 0) {
+                    std::string err;
+                    el = resolveLayerMT(ctx, layerIdx, "text", false, err);
+                    if (!el) return json{{"error", err}};
+                } else {
+                    el = ctx.addLayer(_("文字"));
+                }
+                if (!el || el->w <= 0)
+                    return json{{"error", "text: bad layer"}};
+                editor::renderTextToLayer(
+                    el, x, y, text, size, font, color,
+                    ctx.selection.hasSelection() ? &ctx.selection : nullptr,
+                    ctx.channelMask());
+                el->texDirty = true;
+                el->markFullChange();
+                ctx.markDirty();
+                editor::pushHistorySnapshot();
+                json res;
+                res["ok"] = true;
+                bboxResponseMT(res, bboxFullMT(ctx), layerIndexOfMT(ctx, el), ctx);
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- select ----
+    if (!strcmp(op, "select")) {
+        std::string mode = args.value("mode", "");
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "select: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "select: canvas not ready"}};
+                float cw = (float)ctx.canvasW, ch = (float)ctx.canvasH;
+                bool norm = args.value("norm", false);
+                if (mode == "all") {
+                    ctx.selection.selectAll(ctx.canvasW, ctx.canvasH);
+                } else if (mode == "none") {
+                    ctx.selection.clear();
+                } else if (mode == "invert") {
+                    if (ctx.selection.isEmpty)
+                        ctx.selection.selectAll(ctx.canvasW, ctx.canvasH);
+                    else
+                        editor::invertSelection(ctx.selection);
+                } else if (mode == "rect") {
+                    if (!args.contains("rect") || !args["rect"].is_array() ||
+                        args["rect"].size() < 4)
+                        return json{{"error", "select rect: need [x,y,w,h]"}};
+                    float x = args["rect"][0].get<float>();
+                    float y = args["rect"][1].get<float>();
+                    float w = args["rect"][2].get<float>();
+                    float h = args["rect"][3].get<float>();
+                    if (norm) { x *= cw; y *= ch; w *= cw; h *= ch; }
+                    editor::selectRect(ctx.selection, ctx.canvasW, ctx.canvasH,
+                                       (int)x, (int)y, (int)(x + w),
+                                       (int)(y + h), ctx.selectionFeather);
+                } else if (mode == "ellipse") {
+                    float cx = args.value("cx", 0.f), cy = args.value("cy", 0.f);
+                    float rx = args.value("rx", 0.f), ry = args.value("ry", 0.f);
+                    if (norm) { cx *= cw; cy *= ch; rx *= cw; ry *= ch; }
+                    if (rx <= 0 || ry <= 0)
+                        return json{{"error", "select ellipse: rx/ry>0"}};
+                    editor::selectEllipse(ctx.selection, ctx.canvasW, ctx.canvasH,
+                                          (int)cx, (int)cy, (int)rx, (int)ry,
+                                          ctx.selectionFeather);
+                } else if (mode == "lasso") {
+                    if (!args.contains("points") || !args["points"].is_array() ||
+                        args["points"].size() < 3)
+                        return json{{"error", "select lasso: need points>=3"}};
+                    std::vector<float> flat;
+                    for (const auto& p : args["points"]) {
+                        if (!p.is_array() || p.size() < 2)
+                            return json{{"error", "select lasso: bad point"}};
+                        float x = p[0].get<float>(), y = p[1].get<float>();
+                        if (norm) { x *= cw; y *= ch; }
+                        flat.push_back(x);
+                        flat.push_back(y);
+                    }
+                    editor::selectLasso(ctx.selection, ctx.canvasW, ctx.canvasH,
+                                        flat, ctx.selectionFeather);
+                } else if (mode == "magic") {
+                    float fx = args.value("x", -1.f), fy = args.value("y", -1.f);
+                    if (norm) { fx *= cw; fy *= ch; }
+                    int ix = (int)fx, iy = (int)fy;
+                    if (ix < 0 || iy < 0 || ix >= ctx.canvasW ||
+                        iy >= ctx.canvasH)
+                        return json{{"error", "select magic: x/y in canvas"}};
+                    editor::selectMagicWandComposite(
+                        ctx.selection, ctx.layers, ctx.canvasW, ctx.canvasH, ix,
+                        iy, args.value("tolerance", ctx.magicWand.tolerance),
+                        args.value("contiguous", ctx.magicWand.contiguous),
+                        args.value("feather", ctx.selectionFeather));
+                } else {
+                    return json{{"error",
+                                 "select: mode must be "
+                                 "rect|ellipse|lasso|magic|all|none|invert"}};
+                }
+                json res;
+                res["ok"] = true;
+                res["has"] = ctx.selection.hasSelection();
+                if (ctx.selection.hasSelection()) {
+                    int minX = 1 << 30, minY = 1 << 30, maxX = -1, maxY = -1;
+                    for (int y = 0; y < ctx.selection.h; y++)
+                        for (int x = 0; x < ctx.selection.w; x++)
+                            if (ctx.selection
+                                    .mask[(size_t)y * ctx.selection.w + x] > 0) {
+                                minX = std::min(minX, x);
+                                minY = std::min(minY, y);
+                                maxX = std::max(maxX, x);
+                                maxY = std::max(maxY, y);
+                            }
+                    if (maxX >= minX) {
+                        res["rect"] = {minX, minY, maxX, maxY};
+                        float sx0, sy0, sx1, sy1;
+                        ctx.canvasToScreen((float)minX, (float)minY, sx0, sy0);
+                        ctx.canvasToScreen((float)maxX, (float)maxY, sx1, sy1);
+                        res["screen_rect"] = {std::min(sx0, sx1),
+                                              std::min(sy0, sy1),
+                                              std::abs(sx1 - sx0),
+                                              std::abs(sy1 - sy0)};
+                    }
+                }
+                editor::pushHistorySnapshot();
+                return res;
+            },
+            json());
+        if (r.is_null()) { out["error"] = "select: main thread busy"; return true; }
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- layer.* ----
+    if (!strncmp(op, "layer.", 6)) {
+        std::string lop = op + 6;
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", std::string(op) + ": editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (lop == "list") {
+                    json arr = json::array();
+                    for (size_t i = 0; i < ctx.layers.size(); i++)
+                        arr.push_back(layerToJson((int)i, *ctx.layers[i]));
+                    return json{{"ok", true},
+                                {"layers", std::move(arr)},
+                                {"active", ctx.activeLayerIdx},
+                                {"count", (int)ctx.layers.size()}};
+                }
+                if (lop == "add") {
+                    std::string name = args.value("name", _("图层"));
+                    bool mask = args.value("mask", false);
+                    editor::Layer* el = ctx.addLayer(name);
+                    if (!el) return json{{"error", "layer.add failed"}};
+                    if (mask) {
+                        el->isMaskLayer = true;
+                        el->initEraseMask();
+                    }
+                    ctx.markDirty();
+                    editor::pushHistorySnapshot();
+                    return json{{"ok", true},
+                                {"layer", layerIndexOfMT(ctx, el)}};
+                }
+                if (lop == "remove" || lop == "duplicate" || lop == "activate" ||
+                    lop == "merge_down" || lop == "move") {
+                    int idx = args.value("idx", -1);
+                    int from = args.value("from", -1), to = args.value("to", -1);
+                    if (lop == "remove" || lop == "duplicate" ||
+                        lop == "activate" || lop == "merge_down") {
+                        if (idx < 0 || idx >= (int)ctx.layers.size())
+                            return json{{"error", "bad idx"}};
+                    } else {
+                        if (from < 0 || from >= (int)ctx.layers.size() || to < 0 ||
+                            to >= (int)ctx.layers.size())
+                            return json{{"error", "bad from/to"}};
+                    }
+                    if (lop == "remove") {
+                        ctx.deleteLayer(idx);
+                    } else if (lop == "duplicate") {
+                        if (!ctx.duplicateLayer(idx))
+                            return json{{"error", "duplicate failed"}};
+                    } else if (lop == "activate") {
+                        ctx.activeLayerIdx = idx;
+                        ctx.multiSelectIndices.clear();
+                        return json{{"ok", true}, {"layer", idx}};
+                    } else if (lop == "merge_down") {
+                        if (idx <= 0)
+                            return json{{"error", "merge_down: idx>0"}};
+                        ctx.mergeDown(idx);
+                    } else {
+                        ctx.moveLayer(from, to);
+                    }
+                    ctx.markDirty();
+                    editor::pushHistorySnapshot();
+                    return json{{"ok", true},
+                                {"count", (int)ctx.layers.size()},
+                                {"active", ctx.activeLayerIdx}};
+                }
+                if (lop == "set") {
+                    int idx = args.value("idx", -1);
+                    if (idx < 0 || idx >= (int)ctx.layers.size())
+                        return json{{"error", "bad idx"}};
+                    editor::Layer* l = ctx.layers[idx].get();
+                    if (!l) return json{{"error", "bad idx"}};
+                    if (args.contains("visible"))
+                        l->visible = args["visible"].get<bool>();
+                    if (args.contains("opacity"))
+                        l->opacity =
+                            std::clamp(args["opacity"].get<float>(), 0.f, 1.f);
+                    if (args.contains("blendMode"))
+                        l->blendMode = std::clamp(args["blendMode"].get<int>(), 0,
+                                                  (int)editor::BlendCount - 1);
+                    if (args.contains("name"))
+                        l->name = args["name"].get<std::string>();
+                    if (args.contains("offsetX"))
+                        l->offsetX = args["offsetX"].get<float>();
+                    if (args.contains("offsetY"))
+                        l->offsetY = args["offsetY"].get<float>();
+                    if (args.contains("rotation"))
+                        l->rotation = args["rotation"].get<float>();
+                    if (args.contains("scaleX"))
+                        l->scaleX = args["scaleX"].get<float>();
+                    if (args.contains("scaleY"))
+                        l->scaleY = args["scaleY"].get<float>();
+                    if (args.contains("locked"))
+                        l->locked = args["locked"].get<bool>();
+                    if (args.contains("inverted"))
+                        l->inverted = args["inverted"].get<bool>();
+                    l->texDirty = true;
+                    ctx.markDirty();
+                    return json{{"ok", true},
+                                {"layer", layerToJson(idx, *l)}};
+                }
+                if (lop == "merge_visible") {
+                    ctx.mergeVisible();
+                    ctx.markDirty();
+                    editor::pushHistorySnapshot();
+                    return json{{"ok", true}, {"count", (int)ctx.layers.size()}};
+                }
+                return json{{"error", std::string("editor: unknown op '") + op +
+                                          "'"}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = std::string(op) + ": main busy"; return true; }
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- adjust: 调光调色参数(GPU实时生效 + 持久化) ----
+    if (!strcmp(op, "adjust")) {
+        json r = mainThreadSync<json>(
+            [&args] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "adjust: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                auto& a = ctx.adjustData;
+                int set = 0;
+                auto f = [&](const char* key, float& dst) {
+                    if (args.contains(key) && args[key].is_number()) {
+                        dst = args[key].get<float>();
+                        set++;
+                    }
+                };
+                f("exposure", a.hdr_exposure);
+                f("highlight", a.hdr_highlight);
+                f("shadow", a.hdr_shadow);
+                f("brightness", a.bc_brightness);
+                f("contrast", a.bc_contrast);
+                f("hue", a.hsl_hue);
+                f("saturation", a.hsl_saturation);
+                f("lightness", a.hsl_lightness);
+                f("levels_black", a.levels_black);
+                f("levels_white", a.levels_white);
+                f("levels_gamma", a.levels_gamma);
+                f("temperature", a.cb_temp);
+                f("tint", a.cb_tint);
+                f("blur", a.blur_radius);
+                f("sharpen", a.sharpen_amount);
+                f("noise", a.noise_amount);
+                f("vignette", a.vignette_amount);
+                f("vignette_size", a.vignette_size);
+                f("beauty_smooth", a.beauty_smooth);
+                f("beauty_whiten", a.beauty_whiten);
+                f("beauty_redden", a.beauty_redden);
+                f("beauty_sharpen", a.beauty_sharpen);
+                f("beauty_eye_brighten", a.beauty_eye_brighten);
+                if (args.value("reset", false)) {
+                    a.reset();
+                    set = -1;
+                }
+                a.hasData = !a.isDefault();
+                if (set != 0) {
+                    editor::editorSaveAdjustData();
+                    ctx.compositeDirty = true;
+                    g_viewer.needsUpdate = true;
+                }
+                return json{{"ok", true}, {"set", set}, {"hasData", a.hasData}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = "adjust: main thread busy"; return true; }
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- filter ----
+    if (!strcmp(op, "filter")) {
+        std::string name = args.value("name", "");
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "filter: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (ctx.canvasW <= 0)
+                    return json{{"error", "filter: canvas not ready"}};
+                int layerIdx = args.value("layer", -2);   // -2=激活层
+                int idx = (layerIdx == -2) ? ctx.activeLayerIdx : layerIdx;
+                if (idx < 0 || idx >= (int)ctx.layers.size())
+                    return json{{"error", "filter: bad layer"}};
+                editor::Layer* l = ctx.layers[idx].get();
+                if (!l) return json{{"error", "filter: bad layer"}};
+                const editor::Selection* sel =
+                    ctx.selection.hasSelection() ? &ctx.selection : nullptr;
+                if (name == "blur") {
+                    if (l->isMaskLayer)
+                        return json{{"error", "filter: mask layer unsupported"}};
+                    editor::gaussianBlur(l, args.value("radius", 3.f), sel);
+                } else if (name == "motion_blur") {
+                    editor::motionBlur(l, args.value("radius", 8.f),
+                                       args.value("angle", 0.f), sel);
+                } else if (name == "sharpen") {
+                    editor::sharpen(l, args.value("amount", 0.5f), sel);
+                } else if (name == "emboss") {
+                    editor::emboss(l, sel);
+                } else if (name == "edge_detect") {
+                    editor::edgeDetect(l, sel);
+                } else if (name == "invert") {
+                    editor::invertColors(l, sel);
+                } else if (name == "grayscale") {
+                    editor::toGrayscale(l, sel);
+                } else if (name == "sepia") {
+                    editor::sepia(l, sel);
+                } else if (name == "noise") {
+                    editor::addNoise(l, args.value("amount", 20.f), sel);
+                } else if (name == "vignette") {
+                    editor::vignette(l, args.value("amount", 0.5f),
+                                     args.value("size", 1.f), sel);
+                } else {
+                    return json{{"error",
+                                 "filter: name must be blur|motion_blur|sharpen|"
+                                 "emboss|edge_detect|invert|grayscale|sepia|"
+                                 "noise|vignette"}};
+                }
+                l->texDirty = true;
+                l->markFullChange();
+                ctx.markDirty();
+                editor::pushHistorySnapshot();
+                json res;
+                res["ok"] = true;
+                bboxResponseMT(res, bboxFullMT(ctx), idx, ctx);
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- undo / redo ----
+    if (!strcmp(op, "undo") || !strcmp(op, "redo")) {
+        bool isUndo = (op[0] == 'u');
+        bool ok = mainThreadSync<bool>(
+            [isUndo] {
+                return isUndo ? editor::undoHistory() : editor::redoHistory();
+            },
+            false);
+        out["ok"] = ok;
+        if (!ok) out["error"] = std::string(op) + ": nothing to do";
+        return true;
+    }
+
+    // ---- save: 异步保存 ----
+    if (!strcmp(op, "save")) {
+        std::string path = args.value("path", "");
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "save: editor not active"}};
+                std::string p =
+                    path.empty() ? editor::editorCtx().sourceImagePath : path;
+                if (p.empty()) return json{{"error", "save: no path"}};
+                editor::editorSaveToPathAsync(p);
+                return json{{"ok", true}, {"path", p}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        r["note"] = "async; poll editor.info {saving, saveProgress}";
+        out = std::move(r);
+        return true;
+    }
+
+    out["error"] = std::string("editor: unknown op '") + op + "'";
+    return true;
+}
+
+} // namespace fccrpc

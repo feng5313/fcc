@@ -292,6 +292,19 @@ struct FccConfig {
     // fcc.json 的 debug 字段不控制日志输出）
     bool debug = false;
 
+    // 统一日志: 恒开启文件日志(%TEMP%\fcc_log.txt, 512MB上限)
+    bool debugLogAlways = false;
+
+    // 大模型 AI 助手 (OpenAI兼容 /v1/chat/completions; L键交互窗口)
+    std::string llmApiUrl = "http://epyc:8080/v1";  // API基础URL
+    std::string llmModel = "swift-1.5-iq3_xxs";     // 模型名
+    std::string llmApiKey = "dummy";                // API密钥
+    bool llmVision = true;       // 多模态: SCREENSHOT工具附截图(base64 PNG)
+    bool llmReasoning = false;   // Qwen3思考模式(enable_thinking; on: temp=0.6/top_p=0.95)
+    float llmTemperature = 0.6f; // 采样温度(reasoning自动覆盖)
+    int llmMaxSteps = 16;        // agent最大工具循环轮数
+    int llmMaxTokens = 4096;     // 单次请求max_tokens
+
     // 启动行为
     bool waitPhysicsReady = true;  // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)
 

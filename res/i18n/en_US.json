@@ -1501,6 +1501,25 @@
   "确认删除插件": "Delete Plugin",
   "确认删除插件 %s ？": "Delete plugin %s?",
   "文件将改名，重启程序后完全移除。": "The file will be renamed and fully removed after restart.",
-  "GitHub API 匿名额度已用完（60次/小时），请稍后重试；或在「关于」页配置 gh.token 提升为 5000次/小时": "GitHub anonymous quota exhausted (60/hour). Retry later, or set gh.token on the About page to raise it to 5000/hour"
+  "GitHub API 匿名额度已用完（60次/小时），请稍后重试；或在「关于」页配置 gh.token 提升为 5000次/小时": "GitHub anonymous quota exhausted (60/hour). Retry later, or set gh.token on the About page to raise it to 5000/hour",
+  "AI助手": "AI Assistant",
+  "状态": "State",
+  "错误": "Error",
+  "接口配置": "API Configuration",
+  "接口地址": "API URL",
+  "模型": "Model",
+  "API密钥": "API Key",
+  "视觉(截图)": "Vision (screenshot)",
+  "思考模式": "Thinking mode",
+  "最大步数": "Max steps",
+  "单次Token上限": "Max tokens per request",
+  "保存并应用": "Save & Apply",
+  "配置已保存": "Configuration saved",
+  "停止": "Stop",
+  "发送": "Send",
+  "Ctrl+Enter 发送": "Ctrl+Enter to send",
+  "调试": "Debug",
+  "启动/关闭调试服务 debug-server（含日志）": "Toggle debug-server (with logging)",
+  "打开/关闭AI助手窗口（自动启动debug-server）": "Toggle AI assistant window (auto-starts debug-server)"
  }
 }

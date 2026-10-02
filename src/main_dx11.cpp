@@ -59,6 +59,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "env.h"             // 全局状态统一单例(远程调试)
 #include "fcc_rpc.h"         // 通用RPC分发(app/env/particle/fbx域)
 #include "debug_server.h"    // --debug-server HTTP调试服务 + --host客户端
+#include "llm/llm_agent.h"   // AI助手agent(worker线程; 退出时shutdown join)
 #include "main_dispatch.h"   // 主线程任务分发(fbx等rpc域的主线程路由)
 #include "thumb_gen_cli.h"   // --gen-thumb 无头缩略图生成(资源管理器Shell扩展后端)
 
@@ -2425,6 +2426,10 @@ int main(int argc, char **argv) {
   // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
   dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
   aq::setMode(g_config.fxQuality);
+
+  // 统一日志: 配置要求始终记录 → 直接开启(%TEMP%\fcc_log.txt)
+  if (g_config.debugLogAlways && !logDebugEnabled())
+    setDebugEnabled(true);
 
   // ---- P5 自动更新接线（docs/pay.md §4.5）：settingsInit 之后（读 update
   // 配置与 last_check）、窗口创建之前；worker 延迟 3 分钟首检（mock 5 秒），
@@ -7383,6 +7388,7 @@ int main(int argc, char **argv) {
   hotreload::shutdown();   // 停watcher/GL后台线程(先于粒子GL worker销毁)
   fpk::shutdown();
   platformFsOverlayShutdown(); // 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)
+  llm::shutdown();     // AI助手agent worker取消+join(先于debug-server停止)
   debugServerStop();  // 关闭调试服务socket+线程(优雅退出)
   fccForceExitNow(0, 200);
 }

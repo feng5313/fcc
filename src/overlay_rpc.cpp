@@ -28,6 +28,8 @@
 // ============================================================================
 #include "fcc_rpc.h"
 #include "curve.h"
+#include "env.h"
+#include "settings_ui.h"   // settingsSave (physics.global持久化)
 #include "viewer.h"
 #include "softbody_render.h"
 #include "main_dispatch.h"
@@ -70,6 +72,12 @@ static bool parseObjectKind(const json& args, ObjectKind& outKind) {
             };
             for (const auto& p : table) {
                 if (s == p.name) { outKind = p.kind; return true; }
+            }
+            // 回退: 接受 overlay.kinds 返回的展示名(如"物体属性-地面")
+            for (int k = 0; k < (int)ObjectKind::Count; k++) {
+                std::string cn = objectKindKey((ObjectKind)k);
+                for (auto& c : cn) c = (char)tolower((unsigned char)c);
+                if (s == cn) { outKind = (ObjectKind)k; return true; }
             }
             return false;
         }
@@ -117,6 +125,42 @@ static json curveToJson(int idx, const BezierCurve& c) {
     return j;
 }
 
+// 曲线变化+坐标信息(主线程内调用): 归一化bbox + 屏幕矩形 + 逐锚点屏幕坐标
+// normalizedToScreen与渲染/命中测试同一换算(含旋转/翻转)。
+static json curveChangeJsonMT(int idx, const BezierCurve& c, bool withAnchorsScreen) {
+    json j = curveToJson(idx, c);
+    auto& v = g_viewer;
+    if (!c.anchors.empty() && v.dimsLoaded && v.baseW > 0) {
+        float minX = c.anchors[0].x, minY = c.anchors[0].y;
+        float maxX = minX, maxY = minY;
+        for (const auto& a : c.anchors) {
+            minX = std::min(minX, a.x); maxX = std::max(maxX, a.x);
+            minY = std::min(minY, a.y); maxY = std::max(maxY, a.y);
+        }
+        j["bbox_norm"] = {minX, minY, maxX, maxY};
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
+        float sMinX = 1e30f, sMinY = 1e30f, sMaxX = -1e30f, sMaxY = -1e30f;
+        json anchorsScr = json::array();
+        for (const auto& a : c.anchors) {
+            ImVec2 s = normalizedToScreen(a, cx, cy, dispW, dispH,
+                                          (float)v.rotation, v.flipHRendered());
+            sMinX = std::min(sMinX, s.x); sMaxX = std::max(sMaxX, s.x);
+            sMinY = std::min(sMinY, s.y); sMaxY = std::max(sMaxY, s.y);
+            if (withAnchorsScreen) anchorsScr.push_back({s.x, s.y});
+        }
+        j["screen_rect"] = {sMinX, sMinY, sMaxX - sMinX, sMaxY - sMinY};
+        if (withAnchorsScreen) j["anchors_screen"] = std::move(anchorsScr);
+        // 图片显示区(屏幕像素, 供截图比对)
+        Env::JsonRef r;
+        if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
+            r.size() >= 4)
+            j["img_rect"] = r;
+    }
+    return j;
+}
+
 bool rpcOverlay(const char* op, const json& args, json& out) {
     // ---- kinds: 属性枚举表(无需主线程) ----
     if (!strcmp(op, "kinds")) {
@@ -141,10 +185,12 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
                 const auto& curves = g_overlay.currentCurves();
                 json arr = json::array();
                 for (size_t i = 0; i < curves.size(); i++)
-                    arr.push_back(curveToJson((int)i, curves[i]));
+                    arr.push_back(curveChangeJsonMT((int)i, curves[i], false));
                 j["curves"] = std::move(arr);
                 j["count"] = (int)curves.size();
                 j["visible"] = g_overlay.visible;
+                j["canUndo"] = !g_overlay.undoStack.empty();
+                j["canRedo"] = !g_overlay.redoStack.empty();
                 return j;
             },
             json());
@@ -167,12 +213,20 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             out["error"] = "add: points must be [[x,y],...] normalized coords";
             return true;
         }
-        // 矩形4角点; 闭合曲线≥3锚点(与手绘一致); 上限同 kWireframeMaxAnchors
-        size_t minPts = rect ? 3 : 3;   // rect传4角最常见, ≥3角多边形也支持
+        // 矩形: 4角点或2对角点(自动补全); 闭合曲线≥3锚点(与手绘一致)
+        size_t minPts = rect ? 2 : 3;
         if (pts.size() < minPts || pts.size() > kWireframeMaxAnchors) {
             out["error"] = "add: points count must be in [3," +
-                           std::to_string(kWireframeMaxAnchors) + "]";
+                           std::to_string(kWireframeMaxAnchors) +
+                           "] (rect: 2对角点或4角点)";
             return true;
+        }
+        if (rect && pts.size() == 2) {
+            // 2对角点 → 4角(左上/右上/右下/左下)
+            ImVec2 a = pts[0], b = pts[1];
+            ImVec2 tl{std::min(a.x, b.x), std::min(a.y, b.y)};
+            ImVec2 br{std::max(a.x, b.x), std::max(a.y, b.y)};
+            pts = {{tl.x, tl.y}, {br.x, tl.y}, {br.x, br.y}, {tl.x, br.y}};
         }
         // 可选线框独立物理参数
         float massMult = 1.f, damping = 160.f, stiffness = 0.66f, springK = 16.f;
@@ -210,27 +264,42 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             out["error"] = "add: main thread busy (timeout) or curve limit";
             return true;
         }
+        // 新曲线快照(含屏幕坐标) — 主线程二次同步(索引+快照一次读全)
+        json added = mainThreadSync<json>(
+            [] {
+                auto& curves = g_overlay.currentCurves();
+                if (curves.empty()) return json();
+                return curveChangeJsonMT((int)curves.size() - 1,
+                                         curves.back(), true);
+            },
+            json());
         out["ok"] = true;
-        out["idx"] = mainThreadSync<int>(
-            [] { return (int)g_overlay.currentCurves().size() - 1; }, -1);
+        if (!added.is_null()) out["curve"] = std::move(added);
         return true;
     }
 
     // ---- remove / clear / set_* ----
     if (!strcmp(op, "remove")) {
         int idx = args.value("idx", -1);
-        bool ok = mainThreadSync<bool>(
+        json removed = mainThreadSync<json>(
             [idx] {
                 auto& curves = g_overlay.currentCurves();
-                if (idx < 0 || idx >= (int)curves.size()) return false;
+                if (idx < 0 || idx >= (int)curves.size()) return json();
+                json snap = curveChangeJsonMT(idx, curves[idx], false);
                 g_overlay.deleteCurve(idx);   // 含pushUndo+save+水面粒子清理
                 g_viewer.needsUpdate = true;
                 noteCurvesExternallyModified();
-                return true;
+                return snap;
             },
-            false);
-        if (!ok) { out["error"] = "remove: invalid idx or main thread busy"; return true; }
+            json());
+        if (removed.is_null()) {
+            out["error"] = "remove: invalid idx or main thread busy";
+            return true;
+        }
         out["ok"] = true;
+        out["removed"] = std::move(removed);
+        out["remaining"] = mainThreadSync<int>(
+            [] { return (int)g_overlay.currentCurves().size(); }, -1);
         return true;
     }
     if (!strcmp(op, "clear")) {
@@ -254,38 +323,40 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             out["error"] = "set_kind: invalid kind (see overlay.kinds)";
             return true;
         }
-        bool ok = mainThreadSync<bool>(
+        json r = mainThreadSync<json>(
             [idx, kind] {
                 auto& curves = g_overlay.currentCurves();
-                if (idx < 0 || idx >= (int)curves.size()) return false;
+                if (idx < 0 || idx >= (int)curves.size()) return json();
                 g_overlay.pushUndo();
                 curves[idx].objectKind = kind;
                 g_overlay.save(g_overlay.currentImage);
                 g_viewer.needsUpdate = true;
                 noteCurvesExternallyModified();   // 属性入rebuild hash
-                return true;
+                return curveChangeJsonMT(idx, curves[idx], false);
             },
-            false);
-        if (!ok) { out["error"] = "set_kind: invalid idx or main thread busy"; return true; }
+            json());
+        if (r.is_null()) { out["error"] = "set_kind: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
+        out["curve"] = std::move(r);
         return true;
     }
     if (!strcmp(op, "set_inverted")) {
         int idx = args.value("idx", -1);
         bool inverted = args.value("inverted", true);
-        bool ok = mainThreadSync<bool>(
+        json r = mainThreadSync<json>(
             [idx, inverted] {
                 auto& curves = g_overlay.currentCurves();
-                if (idx < 0 || idx >= (int)curves.size()) return false;
+                if (idx < 0 || idx >= (int)curves.size()) return json();
                 g_overlay.pushUndo();
                 curves[idx].inverted = inverted;
                 g_overlay.save(g_overlay.currentImage);
                 g_viewer.needsUpdate = true;
-                return true;
+                return curveChangeJsonMT(idx, curves[idx], false);
             },
-            false);
-        if (!ok) { out["error"] = "set_inverted: invalid idx or main thread busy"; return true; }
+            json());
+        if (r.is_null()) { out["error"] = "set_inverted: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
+        out["curve"] = std::move(r);
         return true;
     }
     if (!strcmp(op, "set_points")) {
@@ -297,10 +368,10 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
                            std::to_string(kWireframeMaxAnchors) + "]";
             return true;
         }
-        bool ok = mainThreadSync<bool>(
+        json r = mainThreadSync<json>(
             [idx, pts] {
                 auto& curves = g_overlay.currentCurves();
-                if (idx < 0 || idx >= (int)curves.size()) return false;
+                if (idx < 0 || idx >= (int)curves.size()) return json();
                 g_overlay.pushUndo();
                 curves[idx].anchors = pts;
                 if (curves[idx].isRect)
@@ -308,11 +379,12 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
                 g_overlay.save(g_overlay.currentImage);
                 g_viewer.needsUpdate = true;
                 noteCurvesExternallyModified();   // 同数量锚点修改须强制rebuild
-                return true;
+                return curveChangeJsonMT(idx, curves[idx], true);
             },
-            false);
-        if (!ok) { out["error"] = "set_points: invalid idx or main thread busy"; return true; }
+            json());
+        if (r.is_null()) { out["error"] = "set_points: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
+        out["curve"] = std::move(r);
         return true;
     }
     if (!strcmp(op, "set_physics")) {
@@ -328,10 +400,10 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
         float stiffness = args.value("stiffness", 0.66f);
         bool hasSpring = args.contains("springK");
         float springK = args.value("springK", 16.0f);
-        bool ok = mainThreadSync<bool>(
+        json r = mainThreadSync<json>(
             [=] {
                 auto& curves = g_overlay.currentCurves();
-                if (idx < 0 || idx >= (int)curves.size()) return false;
+                if (idx < 0 || idx >= (int)curves.size()) return json();
                 g_overlay.pushUndo();
                 auto& ph = curves[idx].physics;
                 if (hasActive) ph.active = active;
@@ -342,15 +414,257 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
                 g_overlay.save(g_overlay.currentImage);
                 g_viewer.needsUpdate = true;
                 noteCurvesExternallyModified();   // 物理参数入rebuild hash
-                return true;
+                return curveChangeJsonMT(idx, curves[idx], false);
             },
-            false);
-        if (!ok) { out["error"] = "set_physics: invalid idx or main thread busy"; return true; }
+            json());
+        if (r.is_null()) { out["error"] = "set_physics: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
+        out["curve"] = std::move(r);
+        return true;
+    }
+
+    // ---- undo / redo: 线框历史(与编辑器历史独立) ----
+    if (!strcmp(op, "undo") || !strcmp(op, "redo")) {
+        bool isUndo = (op[0] == 'u');
+        json r = mainThreadSync<json>(
+            [isUndo] {
+                bool ok = isUndo ? g_overlay.undo() : g_overlay.redo();
+                if (ok) {
+                    noteCurvesExternallyModified();
+                    g_viewer.needsUpdate = true;
+                }
+                return json{{"ok", ok},
+                            {"count", (int)g_overlay.currentCurves().size()}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = "undo/redo: main thread busy"; return true; }
+        out = std::move(r);
+        if (!out["ok"].get<bool>()) out["error"] = std::string(op) + ": nothing to do";
         return true;
     }
 
     out["error"] = std::string("overlay: unknown op '") + op + "'";
+    return true;
+}
+
+// ============================================================================
+// physics 域 — 本图物理参数(per-image PhysicsParams)读写 + 全局默认
+// 覆盖"物理参数窗口/声浪面板/图片设置面板"全部参数(面板全API化)。
+//   get    — 当前图有效参数(含active标志; 无覆盖时返回全局默认)
+//   set    — {字段:值,...} 更新本图覆盖(自动active=true)并应用+持久化
+//   reset  — 清除本图覆盖, 恢复全局默认
+//   global — 读/写全局默认(systemPhysics): 无参数=读, {field:value}=写
+// 字段名与 PhysicsParams 对应: sbMass/sbDamping/sbStiffness/sbSpringK/
+//   sbDomeHeight/sbScale/sbIterations/sbCollisionIterations/sbInitialImpulse/
+//   sbPokeStrength/sbDragInfluence/sbNestingMassMult/sbMaxStretch/
+//   sbClothMeshDivisions/sbClothMass/sbClothDamping/sbClothSpringK/
+//   sbClothStiffness/sbClothDragInfluence/sbClothInitialImpulse/sbClothMaxStretch/
+//   wind*(8字段)/airwave*(10字段)/shadow/bgmPath/bgmVolume/hidden/topmost
+// ============================================================================
+static json physicsParamsToJson(const PhysicsParams& p) {
+    json j;
+    j["active"] = p.active;
+    j["sb"] = {
+        {"scale", p.sbScale}, {"mass", p.sbMass}, {"damping", p.sbDamping},
+        {"stiffness", p.sbStiffness}, {"springK", p.sbSpringK},
+        {"domeHeight", p.sbDomeHeight}, {"initialImpulse", p.sbInitialImpulse},
+        {"pokeStrength", p.sbPokeStrength}, {"dragInfluence", p.sbDragInfluence},
+        {"nestingMassMult", p.sbNestingMassMult}, {"maxStretch", p.sbMaxStretch},
+        {"iterations", p.sbIterations},
+        {"collisionIterations", p.sbCollisionIterations}};
+    j["cloth"] = {
+        {"meshDivisions", p.sbClothMeshDivisions}, {"mass", p.sbClothMass},
+        {"damping", p.sbClothDamping}, {"springK", p.sbClothSpringK},
+        {"stiffness", p.sbClothStiffness},
+        {"dragInfluence", p.sbClothDragInfluence},
+        {"initialImpulse", p.sbClothInitialImpulse},
+        {"maxStretch", p.sbClothMaxStretch}};
+    j["wind"] = {
+        {"intervalMin", p.windIntervalMin}, {"intervalMax", p.windIntervalMax},
+        {"forceMin", p.windForceMin}, {"forceMax", p.windForceMax},
+        {"duration", p.windDuration}, {"direction", p.windDirection},
+        {"wavelength", p.windWavelength}, {"frequency", p.windFrequency}};
+    j["airwave"] = {
+        {"active", p.airwaveActive}, {"volume", p.airwaveVolume},
+        {"duration", p.airwaveDuration}, {"wavelength", p.airwaveWavelength},
+        {"frequency", p.airwaveFrequency}, {"beatMult", p.airwaveBeatMult},
+        {"bassMult", p.airwaveBassMult}, {"idleMult", p.airwaveIdleMult},
+        {"direction", p.airwaveDirection},
+        {"aeroDirection", p.airwaveAeroDirection},
+        {"soundField", p.airwaveSoundField}};
+    j["settings"] = {
+        {"active", p.settingsActive}, {"shadow", p.shadow},
+        {"bgmPath", p.bgmPath}, {"bgmVolume", p.bgmVolume},
+        {"hidden", p.hidden}, {"topmost", p.topmost}};
+    return j;
+}
+
+// 字段写入(数值型): 返回写入数
+static int physicsApplyFields(PhysicsParams& p, const json& args) {
+    int n = 0;
+    auto f = [&](const char* k, float& dst) {
+        if (args.contains(k) && args[k].is_number()) {
+            dst = args[k].get<float>();
+            n++;
+        }
+    };
+    auto i = [&](const char* k, int& dst) {
+        if (args.contains(k) && args[k].is_number_integer()) {
+            dst = args[k].get<int>();
+            n++;
+        }
+    };
+    auto b = [&](const char* k, bool& dst) {
+        if (args.contains(k) && args[k].is_boolean()) {
+            dst = args[k].get<bool>();
+            n++;
+        }
+    };
+    auto s = [&](const char* k, std::string& dst) {
+        if (args.contains(k) && args[k].is_string()) {
+            dst = args[k].get<std::string>();
+            n++;
+        }
+    };
+    f("scale", p.sbScale); f("mass", p.sbMass); f("damping", p.sbDamping);
+    f("stiffness", p.sbStiffness); f("springK", p.sbSpringK);
+    f("domeHeight", p.sbDomeHeight); f("initialImpulse", p.sbInitialImpulse);
+    f("pokeStrength", p.sbPokeStrength); f("dragInfluence", p.sbDragInfluence);
+    f("nestingMassMult", p.sbNestingMassMult); f("maxStretch", p.sbMaxStretch);
+    i("iterations", p.sbIterations); i("collisionIterations", p.sbCollisionIterations);
+    i("clothMeshDivisions", p.sbClothMeshDivisions); f("clothMass", p.sbClothMass);
+    f("clothDamping", p.sbClothDamping); f("clothSpringK", p.sbClothSpringK);
+    f("clothStiffness", p.sbClothStiffness);
+    f("clothDragInfluence", p.sbClothDragInfluence);
+    f("clothInitialImpulse", p.sbClothInitialImpulse);
+    f("clothMaxStretch", p.sbClothMaxStretch);
+    f("windIntervalMin", p.windIntervalMin); f("windIntervalMax", p.windIntervalMax);
+    f("windForceMin", p.windForceMin); f("windForceMax", p.windForceMax);
+    f("windDuration", p.windDuration); f("windDirection", p.windDirection);
+    f("windWavelength", p.windWavelength); f("windFrequency", p.windFrequency);
+    b("airwaveActive", p.airwaveActive); f("airwaveVolume", p.airwaveVolume);
+    f("airwaveDuration", p.airwaveDuration); f("airwaveWavelength", p.airwaveWavelength);
+    f("airwaveFrequency", p.airwaveFrequency); f("airwaveBeatMult", p.airwaveBeatMult);
+    f("airwaveBassMult", p.airwaveBassMult); f("airwaveIdleMult", p.airwaveIdleMult);
+    f("airwaveDirection", p.airwaveDirection);
+    f("airwaveAeroDirection", p.airwaveAeroDirection);
+    b("airwaveSoundField", p.airwaveSoundField);
+    b("settingsActive", p.settingsActive); b("shadow", p.shadow);
+    s("bgmPath", p.bgmPath); i("bgmVolume", p.bgmVolume);
+    b("hidden", p.hidden); b("topmost", p.topmost);
+    return n;
+}
+
+bool rpcPhysics(const char* op, const json& args, json& out) {
+    // ---- get: 当前图有效参数 ----
+    if (!strcmp(op, "get")) {
+        json j = mainThreadSync<json>(
+            [] {
+                json j;
+                j["image"] = g_overlay.currentImage;
+                auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);
+                if (it != g_overlay.imagePhysics.end()) {
+                    j["override"] = physicsParamsToJson(it->second);
+                    j["hasOverride"] = it->second.active ||
+                                       it->second.airwaveActive ||
+                                       it->second.settingsActive;
+                } else {
+                    j["hasOverride"] = false;
+                }
+                j["effective"] = physicsParamsToJson(getGlobalPhysicsDefaults());
+                return j;
+            },
+            json());
+        if (j.is_null()) { out["error"] = "physics.get: main thread busy"; return true; }
+        out = std::move(j);
+        return true;
+    }
+    // ---- set: 本图覆盖(应用+持久化) ----
+    if (!strcmp(op, "set")) {
+        bool physics = args.value("physics", true);   // 物理覆盖active标志
+        json r = mainThreadSync<json>(
+            [&args, physics] {
+                PhysicsParams& p = g_overlay.imagePhysics[g_overlay.currentImage];
+                int n = physicsApplyFields(p, args);
+                if (n == 0) return json{{"error", "physics.set: no valid fields"}};
+                // 物理字段存在 → 激活物理覆盖; 声浪/设置字段独立标志
+                bool hasPhys = args.contains("mass") || args.contains("damping") ||
+                               args.contains("stiffness") || args.contains("springK") ||
+                               args.contains("scale") || args.contains("iterations") ||
+                               args.contains("domeHeight") ||
+                               args.contains("collisionIterations") ||
+                               args.contains("initialImpulse") ||
+                               args.contains("pokeStrength") ||
+                               args.contains("dragInfluence") ||
+                               args.contains("nestingMassMult") ||
+                               args.contains("maxStretch") ||
+                               args.contains("clothMass") ||
+                               args.contains("clothDamping");
+                bool hasAirwave = args.contains("airwaveVolume") ||
+                                  args.contains("airwaveDuration") ||
+                                  args.contains("airwaveBeatMult") ||
+                                  args.contains("airwaveBassMult") ||
+                                  args.contains("airwaveIdleMult");
+                if (physics && hasPhys) p.active = true;
+                if (hasAirwave) p.airwaveActive = true;
+                if (args.contains("shadow") || args.contains("bgmPath") ||
+                    args.contains("hidden") || args.contains("topmost"))
+                    p.settingsActive = true;
+                p.applyToConfig(g_config);   // 应用到运行时(同物理参数窗口路径)
+                g_viewer.needsUpdate = true;
+                g_overlay.save(g_overlay.currentImage);   // 持久化
+                return json{{"ok", true},
+                            {"set", n},
+                            {"params", physicsParamsToJson(p)}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+    // ---- reset: 清除本图覆盖 ----
+    if (!strcmp(op, "reset")) {
+        json r = mainThreadSync<json>(
+            [] {
+                auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);
+                if (it == g_overlay.imagePhysics.end())
+                    return json{{"ok", true}, {"note", "no override"}};
+                g_overlay.imagePhysics.erase(it);
+                applySystemPhysicsToRuntime();   // 恢复全局默认到运行时
+                g_viewer.needsUpdate = true;
+                g_overlay.save(g_overlay.currentImage);
+                return json{{"ok", true}, {"reset", true}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = "physics.reset: main thread busy"; return true; }
+        out = std::move(r);
+        return true;
+    }
+    // ---- global: 全局默认参数读/写 ----
+    if (!strcmp(op, "global")) {
+        json r = mainThreadSync<json>(
+            [&args] {
+                PhysicsParams& sys = systemPhysics();
+                if (args.empty() || !args.is_object() || args.size() == 0)
+                    return json{{"ok", true},
+                                {"params", physicsParamsToJson(sys)}};
+                int n = physicsApplyFields(sys, args);
+                if (n == 0)
+                    return json{{"error", "physics.global: no valid fields"}};
+                applySystemPhysicsToRuntime();
+                updateGlobalPhysicsDefaults();
+                g_viewer.needsUpdate = true;
+                settingsSave();
+                return json{{"ok", true},
+                            {"set", n},
+                            {"params", physicsParamsToJson(sys)}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+    out["error"] = std::string("physics: unknown op '") + op + "'";
     return true;
 }
 

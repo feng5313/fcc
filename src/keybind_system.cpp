@@ -221,6 +221,12 @@ void KeyBindSystem::initDefaults() {
       // Extensions management (no default binding)
       {"open_extensions_settings", "打开设置「扩展」页（插件/扩展管理）", "设置",
        false},
+
+      // Debug / AI (热键可改; debug-server开启时同步开启日志文件)
+      {"toggle_debug_server", "启动/关闭调试服务 debug-server（含日志）", "调试",
+       false},
+      {"toggle_llm_chat", "打开/关闭AI助手窗口（自动启动debug-server）", "调试",
+       false},
   };
 
   // Default bindings
@@ -412,6 +418,12 @@ void KeyBindSystem::initDefaults() {
        "F10 (固定)"},
       {BindInputType::Keyboard, GLFW_KEY_F1, BIND_MOD_NONE,
        "toggle_keybind_settings", "F1 (固定)"},
+
+      // Debug / AI
+      {BindInputType::Keyboard, GLFW_KEY_F5, BIND_MOD_NONE,
+       "toggle_debug_server", "F5"},
+      {BindInputType::Keyboard, GLFW_KEY_L, BIND_MOD_NONE, "toggle_llm_chat",
+       "L"},
   };
 }
 

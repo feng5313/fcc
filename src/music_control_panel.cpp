@@ -377,8 +377,11 @@ void forceHideMusicControlPanel(){
     s_loopApplied=false;
     s_listPopupOpen=false;
     s_popupRectValid=false;
-    // 关闭所有可能的弹出框（在 ImGui frame 内调用）
-    if(ImGui::IsPopupOpen("##meqpop")) ImGui::CloseCurrentPopup();
+    // 关闭所有可能的弹出框 — 泵阶段(ImGui帧外)CurrentWindow=null,
+    // IsPopupOpen会解引用空窗口 → 仅在ImGui帧内才关popup
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (g && g->CurrentWindow && ImGui::IsPopupOpen("##meqpop"))
+        ImGui::CloseCurrentPopup();
 }
 
 // 收集所有音乐文件索引（带缓存，避免每帧遍历）

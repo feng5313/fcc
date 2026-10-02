@@ -718,6 +718,10 @@ add_executable(fcc WIN32
     src/fbx_rpc.cpp            # #1815: fbx rpc域(Lua加载/控制FBX+网格快照喂粒子)
     src/model_rpc.cpp          # #1877: model rpc域(模型浏览/单模型动画获取/单模型渲染, 指针+png双形态)
     src/overlay_rpc.cpp        # #1826: 属性线框rpc域(Lua添加/修改线框及物理参数)
+    src/editor_rpc.cpp         # 照片编辑器rpc域(画布/画笔/图元/图层/调色/滤镜 全API化)
+    src/llm/llm_client.cpp     # OpenAI兼容API客户端(SSE流式/多模态/工具调用)
+    src/llm/llm_agent.cpp      # AI助手agent(工具循环: fcc_rpc/screenshot/lua)
+    src/llm/llm_ui.cpp         # AI助手交互窗口(L键)
     src/media_rpc.cpp          # #1863: media/VR rpc域(立体模式/视角远程驱动, 自动化验证)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp

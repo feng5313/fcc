@@ -416,7 +416,11 @@ void forceHideVideoControlPanel(){
     s_alpha=0;
     s_loopApplied=false;
     s_popupRectValid=false;
-    if(ImGui::IsPopupOpen("##veqpop")) ImGui::CloseCurrentPopup();
+    // 泵阶段(mainThreadPump, ImGui帧外)调用时CurrentWindow=null,
+    // IsPopupOpen会解引用空窗口 → 仅在ImGui帧内才关popup
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (g && g->CurrentWindow && ImGui::IsPopupOpen("##veqpop"))
+        ImGui::CloseCurrentPopup();
 }
 
 static void toggleFS(){

@@ -19,6 +19,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "video_control_panel.h"
 #include "music_control_panel.h"
 #include "settings_ui.h"
+#include "llm/llm_ui.h"       // AI助手窗口(L键)
 #include "i18n.h"
 #include "ui_theme.h"
 #include "fcc_version.h"
@@ -2366,6 +2367,7 @@ void renderFrame() {
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
       renderAutoFitContourWindow(); // 自动匹配轮廓参数调节
+      llm::renderChatWindow();      // AI助手交互窗口(L键开关)
       // 付费角标+付费/礼遇对话框（密文 pay_ui；w/h=图片内容矩形右下角，
       // 原点=窗口左上；无图片内容时传 0 → 不画角标，对话框照常）
       {

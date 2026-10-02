@@ -917,6 +917,17 @@ static json configToJson() {
   j["update"]["last_check"] = g_config.updateLastCheckFt;
   // 崩溃报告（docs/pay.md §4.6 "crash" 节）
   j["crash"]["silent"] = g_config.crashSilent;
+  // 统一日志
+  j["debug"]["log_always"] = g_config.debugLogAlways;
+  // 大模型 AI 助手 (OpenAI兼容接口)
+  j["llm"]["api_url"] = g_config.llmApiUrl;
+  j["llm"]["model"] = g_config.llmModel;
+  j["llm"]["api_key"] = g_config.llmApiKey;
+  j["llm"]["vision"] = g_config.llmVision;
+  j["llm"]["reasoning"] = g_config.llmReasoning;
+  j["llm"]["temperature"] = g_config.llmTemperature;
+  j["llm"]["max_steps"] = g_config.llmMaxSteps;
+  j["llm"]["max_tokens"] = g_config.llmMaxTokens;
   return j;
 }
 
@@ -1370,6 +1381,17 @@ static void jsonToConfig(const json &j) {
   if (g_config.updateLastCheckFt < 0) g_config.updateLastCheckFt = 0;
   // 崩溃报告（docs/pay.md §4.6 "crash" 节）
   g_config.crashSilent = get("crash", "silent", g_config.crashSilent);
+  // 统一日志
+  g_config.debugLogAlways = get("debug", "log_always", g_config.debugLogAlways);
+  // 大模型 AI 助手
+  g_config.llmApiUrl = get("llm", "api_url", g_config.llmApiUrl);
+  g_config.llmModel = get("llm", "model", g_config.llmModel);
+  g_config.llmApiKey = get("llm", "api_key", g_config.llmApiKey);
+  g_config.llmVision = get("llm", "vision", g_config.llmVision);
+  g_config.llmReasoning = get("llm", "reasoning", g_config.llmReasoning);
+  g_config.llmTemperature = get("llm", "temperature", g_config.llmTemperature);
+  g_config.llmMaxSteps = get("llm", "max_steps", g_config.llmMaxSteps);
+  g_config.llmMaxTokens = get("llm", "max_tokens", g_config.llmMaxTokens);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }

@@ -5804,4 +5804,65 @@ extern "C" void editorOnTouchInput(const void* rawInputs, unsigned int count, vo
 #endif
 }
 
+// ============================================================================
+// 编程绘画接口 — RPC/大模型远程绘画(与鼠标绘画同一GPU paintDabs路径)
+// ============================================================================
+int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
+                          const ProgStrokeParams& p, int layerIdx,
+                          float outBBox[4]) {
+    auto& ctx = editorCtx();
+    if (!isEditorActive() || ctx.canvasW <= 0 || pts.empty()) return -1;
+    if (!render::g_backend) return -1;
+
+    // 目标图层: 指定索引(校验)或自动选择(同鼠标绘画ensure*语义)
+    Layer* el = nullptr;
+    if (layerIdx >= 0) {
+        if (layerIdx >= (int)ctx.layers.size()) return -1;
+        el = ctx.layers[layerIdx].get();
+        if (!el || el->isCurveLayer) return -1;
+    } else {
+        el = p.eraser ? (p.eraseOriginal ? ensureMaskLayer()
+                                         : ensureDirectEraseLayer())
+                      : ensureEditLayer();
+    }
+    if (!el) return -1;
+    int targetIdx = 0;
+    for (size_t i = 0; i < ctx.layers.size(); i++)
+        if (ctx.layers[i].get() == el) { targetIdx = (int)i; break; }
+
+    float radius = p.size * 0.5f;
+    render::TexHandle selTex = getSelectionTexture();
+
+    // 与鼠标绘画完全相同的dab序列: 初始点 + 逐段推进 + 释放回读
+    s_remDist = 0.f;
+    s_accumDabs = 0.f;
+    strokeBoundsBegin();
+    uint8_t ec[4] = {0, 0, 0, 0};
+    const uint8_t* color = p.eraser ? ec : p.color;
+    gpuPaintSegment(el, pts[0].first, pts[0].second, pts[0].first, pts[0].second,
+                    radius, p.hardness, p.opacity, color, p.eraser, 1.f, p.shape,
+                    selTex);
+    strokeBoundsAdd(pts[0].first, pts[0].second, radius);
+    for (size_t i = 1; i < pts.size(); i++) {
+        gpuPaintSegment(el, pts[i-1].first, pts[i-1].second, pts[i].first,
+                        pts[i].second, radius, p.hardness, p.opacity, color,
+                        p.eraser, 1.f, p.shape, selTex);
+        strokeBoundsAdd(pts[i-1].first, pts[i-1].second, radius);
+        strokeBoundsAdd(pts[i].first, pts[i].second, radius);
+    }
+    gpuPaintEnd(el, p.eraser);
+    ctx.markDirty();
+    pushHistorySnapshot();
+
+    if (outBBox) {
+        if (s_strokeBoundsValid) {
+            outBBox[0] = s_strokeMinX; outBBox[1] = s_strokeMinY;
+            outBBox[2] = s_strokeMaxX; outBBox[3] = s_strokeMaxY;
+        } else {
+            outBBox[0] = outBBox[1] = outBBox[2] = outBBox[3] = 0;
+        }
+    }
+    return targetIdx;
+}
+
 } // namespace editor

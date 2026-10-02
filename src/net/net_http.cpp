@@ -12,15 +12,86 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <winhttp.h>
+#include <ws2tcpip.h>
 
 #include <cstring>
+#include <functional>
 
 #include "net_http.h"
 #include "../fcc_version.h"
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "ws2_32.lib")
 
 namespace net {
+
+// ---- 内部: WSAStartup(供getaddrinfo; 进程级一次) ----
+static void ensureWSA() {
+    static WSADATA wsa = {};
+    static bool init = [] {
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    (void)init;
+}
+
+// ---- 内部: 主机名强制IPv4解析并重写URL(连接失败重试用) ----
+// 场景: 内网主机名(如LLM服务"epyc")仅经LLMNR解析为链路本地IPv6
+// (fe80::%scope), WinHttp直连易失败(12029); 强制AF_INET解析出IPv4后
+// 重写host再连(curl的happy-eyeballs等价行为)。
+static std::string rewriteUrlIpv4(const std::string& url) {
+    ensureWSA();
+    // 取host段: scheme://[user@]host[:port]/path
+    size_t p = url.find("://");
+    if (p == std::string::npos) return url;
+    size_t hs = p + 3;
+    size_t he = url.find('/', hs);
+    if (he == std::string::npos) he = url.size();
+    std::string hostport = url.substr(hs, he - hs);
+    // 去userinfo
+    size_t at = hostport.rfind('@');
+    std::string userinfo;
+    if (at != std::string::npos) {
+        userinfo = hostport.substr(0, at + 1);
+        hostport = hostport.substr(at + 1);
+    }
+    if (!hostport.empty() && hostport[0] == '[') return url;   // 已是IPv6字面量
+    std::string host, port;
+    size_t c = hostport.rfind(':');
+    if (c != std::string::npos) {
+        host = hostport.substr(0, c);
+        port = hostport.substr(c + 1);
+    } else {
+        host = hostport;
+    }
+    if (host.empty()) return url;
+    // 已是IPv4/数字host则不重写
+    bool numeric = true;
+    for (char ch : host)
+        if (!((ch >= '0' && ch <= '9') || ch == '.')) { numeric = false; break; }
+    if (numeric) return url;
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res)
+        return url;
+    char ip[64] = {};
+    sockaddr_in* sa = (sockaddr_in*)res->ai_addr;
+    if (sa->sin_family == AF_INET)
+        inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip));
+    freeaddrinfo(res);
+    if (!ip[0]) return url;
+    std::string rebuilt = url.substr(0, hs) + userinfo + ip;
+    if (!port.empty()) rebuilt += ":" + port;
+    rebuilt += url.substr(he);
+    return rebuilt;
+}
+
+// 连接类失败(可IPv4重试): 12029 CANNOT_CONNECT / 12007 NAME_NOT_RESOLVED
+static bool isConnectClassError(uint32_t err) {
+    return err == 12029 || err == 12007;
+}
 
 // ---- 内部：窄字符串(UTF-8) → 宽字符串 ----
 static std::wstring toWide(const std::string& s) {
@@ -158,12 +229,153 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
 
 HttpResult get(const std::string& url, const HttpHeaders& headers,
                uint32_t timeoutMs, const std::atomic<bool>* cancel) {
-    return requestOnce("GET", url, std::string(), headers, timeoutMs, cancel);
+    HttpResult rv = requestOnce("GET", url, std::string(), headers, timeoutMs, cancel);
+    if (!rv.ok() && isConnectClassError(rv.err))
+        rv = requestOnce("GET", rewriteUrlIpv4(url), std::string(), headers,
+                         timeoutMs, cancel);
+    return rv;
 }
 
 HttpResult post(const std::string& url, const std::string& body,
                 const HttpHeaders& headers, uint32_t timeoutMs) {
-    return requestOnce("POST", url, body, headers, timeoutMs);
+    HttpResult rv = requestOnce("POST", url, body, headers, timeoutMs);
+    if (!rv.ok() && isConnectClassError(rv.err))
+        rv = requestOnce("POST", rewriteUrlIpv4(url), body, headers, timeoutMs);
+    return rv;
+}
+
+// ---- 流式POST(SSE): 每分块回调onData; noProxy=绕过系统代理直连 ----
+// 连接类失败(12029/12007, 如内网主机名解析为链路本地IPv6)自动IPv4重试一次
+static HttpResult postStreamOnce(const std::string& url, const std::string& body,
+                                 const HttpHeaders& headers, uint32_t timeoutMs,
+                                 const std::atomic<bool>* cancel, bool noProxy,
+                                 const std::function<bool(const char*, size_t)>& onData) {
+    HttpResult rv;
+    if (cancel && cancel->load(std::memory_order_relaxed)) {
+        rv.err = ERROR_CANCELLED;
+        return rv;
+    }
+    wchar_t ua[64];
+    swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR);
+    // noProxy: 本地/LAN服务(localhost/内网IP/无点主机名)不走系统代理,
+    // 避免Clash等代理劫持本地连接导致卡死。
+    HINTERNET hSession = WinHttpOpen(
+        ua, noProxy ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) { rv.err = GetLastError(); return rv; }
+    WinHttpSetTimeouts(hSession, 5000, 5000, (int)timeoutMs, (int)timeoutMs);
+
+    std::wstring wurl = toWide(url);
+    URL_COMPONENTSW uc = {};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {}, path[2048] = {}, extra[2048] = {};
+    uc.lpszHostName = host;   uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;    uc.dwUrlPathLength = 2048;
+    uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;
+    if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) {
+        rv.err = GetLastError();
+        WinHttpCloseHandle(hSession);
+        return rv;
+    }
+    std::wstring fullPath = path;
+    if (uc.dwExtraInfoLength > 0) fullPath += extra;
+    if (fullPath.empty()) fullPath = L"/";
+
+    HINTERNET hConnect = WinHttpConnect(hSession, host,
+                                        (INTERNET_PORT)uc.nPort, 0);
+    if (!hConnect) { rv.err = GetLastError(); WinHttpCloseHandle(hSession); return rv; }
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", fullPath.c_str(),
+                                            nullptr, WINHTTP_NO_REFERER,
+                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        rv.err = GetLastError();
+        WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
+        return rv;
+    }
+    // 头部(缺省Content-Type)
+    HttpHeaders hdrs = headers;
+    bool hasCt = false;
+    for (auto& kv : hdrs)
+        if (_stricmp(kv.first.c_str(), "Content-Type") == 0) hasCt = true;
+    if (!hasCt) hdrs.emplace_back("Content-Type", "application/json");
+    addHeaders(hRequest, hdrs);
+
+    if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            (LPVOID)body.data(), (DWORD)body.size(),
+                            (DWORD)body.size(), 0) ||
+        !WinHttpReceiveResponse(hRequest, nullptr)) {
+        rv.err = GetLastError();
+        WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return rv;
+    }
+    DWORD status = 0, sz = sizeof(status);
+    if (!WinHttpQueryHeaders(hRequest,
+                             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        rv.err = GetLastError();
+    } else {
+        rv.status = status;
+        if (status >= 200 && status < 300) {
+            // 流式读取: 每分块回调; 取消/回调中止→ERROR_CANCELLED
+            for (;;) {
+                if (cancel && cancel->load(std::memory_order_relaxed)) {
+                    rv.err = ERROR_CANCELLED;
+                    rv.status = 0;
+                    break;
+                }
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
+                    rv.err = GetLastError();
+                    rv.status = 0;
+                    break;
+                }
+                if (avail == 0) break;   // EOF
+                if (rv.body.size() + avail > 512u * 1024 * 1024) {
+                    rv.err = ERROR_HANDLE_EOF;
+                    rv.status = 0;
+                    break;
+                }
+                size_t old = rv.body.size();
+                rv.body.resize(old + avail);
+                DWORD got = 0;
+                if (!WinHttpReadData(hRequest, &rv.body[old], avail, &got)) {
+                    rv.err = GetLastError();
+                    rv.status = 0;
+                    break;
+                }
+                rv.body.resize(old + got);
+                if (got == 0) break;
+                if (onData && !onData(rv.body.data() + old, got)) {
+                    // 中止: 调用方语义(用户取消或已收到完整流的正常完成)。
+                    // err=CANCELLED供调用方区分; 保留status(非2xx中止也可见)
+                    rv.err = ERROR_CANCELLED;
+                    break;
+                }
+            }
+        } else {
+            // 非成功状态: 收完body供错误诊断
+            readBody(hRequest, rv.body, cancel);
+        }
+    }
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return rv;
+}
+
+HttpResult postStream(const std::string& url, const std::string& body,
+                      const HttpHeaders& headers, uint32_t timeoutMs,
+                      const std::atomic<bool>* cancel, bool noProxy,
+                      const std::function<bool(const char*, size_t)>& onData) {
+    HttpResult rv = postStreamOnce(url, body, headers, timeoutMs, cancel,
+                                   noProxy, onData);
+    if (!rv.ok() && isConnectClassError(rv.err))
+        rv = postStreamOnce(rewriteUrlIpv4(url), body, headers, timeoutMs,
+                            cancel, noProxy, onData);
+    return rv;
 }
 
 bool downloadToFile(const std::string& url, const std::wstring& destPath,
