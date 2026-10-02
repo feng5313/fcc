@@ -2508,7 +2508,13 @@ static int l_register_menu_item(lua_State* L) {
 static void renderDrawCallback(void* /*userdata*/) {
     if (!g_host) return;
 
+    // 上一帧lua正常重建的draw队列 — on_render跳帧(worker持锁忙RPC>6ms)时
+    // swap出的队列已被上帧消费为空 → 屏幕层消失一帧=UI闪烁。重放保持画面;
+    // lua正常运行时缓存与本帧同步刷新(合法清空亦同步)。仅渲染线程访问。
+    static std::vector<DrawCmd> s_lastDrawCmds;
+
     // Execute Lua render-thread UI callbacks (inside ImGui frame, safe to call ImGui)
+    bool luaRan = false;
     if (g_L && !g_cbRenderUI.empty()) {
         std::vector<int> cbs;
         {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
@@ -2521,6 +2527,7 @@ static void renderDrawCallback(void* /*userdata*/) {
         // JSON编码2~5ms); 更长任务仍跳帧保主循环帧率。
         std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
         if (lk.try_lock_for(std::chrono::milliseconds(6))) {
+            luaRan = true;
             for (int ref : cbs) {
                 // 防stale-call: 拷贝到调用之间callbacks_drop可能已摘除该ref
                 // (扩展卸载, 需render锁才能unref renderUI段→本线程持锁期间
@@ -2555,6 +2562,12 @@ static void renderDrawCallback(void* /*userdata*/) {
     {
         std::lock_guard<std::mutex> lk(g_drawQueueMutex);
         cmds.swap(g_drawQueue);
+    }
+    // 跳帧重放: lua on_render被跳过时队列必空(上帧已swap消费) → 重放上一帧
+    if (luaRan) {
+        s_lastDrawCmds = cmds;
+    } else if (!s_lastDrawCmds.empty()) {
+        cmds = s_lastDrawCmds;
     }
     for (auto& c : cmds) {
         switch (c.type) {
