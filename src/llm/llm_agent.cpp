@@ -96,8 +96,8 @@ std::string nowTimeStr() {
     struct tm lt;
     localtime_s(&lt, &t);
     char buf[40];
-    snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03d", lt.tm_hour, lt.tm_min,
-             lt.tm_sec, ms);
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%02d", lt.tm_hour, lt.tm_min,
+             lt.tm_sec, ms / 10);   // 秒小数2位(厘秒)
     return buf;
 }
 
