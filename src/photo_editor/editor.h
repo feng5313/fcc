@@ -457,14 +457,19 @@ struct EditorContext {
     Selection selection;
 
     // 参数 (画笔/橡皮分离)
+    // pressureSize/pressureOpacity: 压感笔压力调制半径(pow(p,0.75))/不透明度;
+    // 触摸与鼠标=满压(1.0)不受影响 (见 editor_ui.cpp Tool::Brush/Eraser)
     struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,128,0,255}; bool smooth=true;   // (#2862) 前景色默认橙
              BrushShape shape=BrushShape::Round;
              bool vectorMode=true;    // (#2830/#14072-7风主令) 矢量图默认勾选: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
              bool bindFrame=false;    // (#2830) 绑定线框: 点击线框锚点绑定边线与画笔(不画不拖锚点)
+             bool pressureSize=true; bool pressureOpacity=false;   // 压感调制(8fe4410d9)
     } brush;
-    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round;
+             bool pressureSize=true; bool pressureOpacity=false; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={255,255,255,255}; int type=0; } gradient;   // (#2862) 背景色(c2)默认白
     struct { std::string text; float fontSize=32.f; std::string fontFamily; } textParams;
+
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
     // 线框(Curve)工具参数

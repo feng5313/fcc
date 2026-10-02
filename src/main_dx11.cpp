@@ -31,6 +31,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "image_transform.h"
 #include "input_handler.h"
 #include "input_events.h"
+#include "pointer_input.h"  // WM_POINTER统一触摸/压感笔输入
 #include "mouse_sampler.h"  // 统一鼠标位置采样/平滑（固定频率, 帧率无关）
 #include "keybind_system.h"
 #include "log.h"
@@ -879,8 +880,6 @@ static void syncDisplayOverrideToViewer() {
 bool g_fccKeyboardFocusLost = false;
 
 // Win32 消息处理
-// 编辑器触摸手势回调（定义在 photo_editor/editor_ui.cpp）
-extern "C" void editorOnTouchInput(const TOUCHINPUT* inputs, UINT count, HWND hwnd);
 
 // 编辑器延迟进入标记（settings_ui.cpp设置，主循环消费）
 bool g_pendingEnterEditor = false;
@@ -1072,6 +1071,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // 置于 ImGui 处理之前，确保不依赖 ImGui 对这两个消息的透传
     if (fccHiddenImageRestoreMsg(msg, wParam)) return 0;
 
+    // WM_POINTER(触摸/压感笔/精密触摸板) — 消费后抑制 DefWindowProc 的
+    // legacy 鼠标提升; 由 pointer_input 手势状态机自行合成鼠标输入
+    // (看图/预览条/线框编辑/图片编辑全部现有鼠标路径零改动生效)
+    if (ptrinput::wndProcFilter(hWnd, msg, wParam, lParam))
+        return 0;
+
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
     switch (msg) {
     case WM_DESTROY:
@@ -1090,19 +1095,6 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     case WM_INPUT:
         break;
-    case WM_TOUCH: {
-        // 触摸消息转发给编辑器（如果在编辑模式）
-        if (editor::isEditorActive()) {
-            UINT numInputs = LOWORD(wParam);
-            HTOUCHINPUT hTI = (HTOUCHINPUT)lParam;
-            std::vector<TOUCHINPUT> inputs(numInputs);
-            if (GetTouchInputInfo(hTI, numInputs, inputs.data(), sizeof(TOUCHINPUT))) {
-                editorOnTouchInput(inputs.data(), numInputs, hWnd);
-            }
-            CloseTouchInputHandle(hTI);
-        }
-        break;
-    }
     case WM_HOTKEY: {
         // 截屏全局热键（备用路径：RegisterHotKey(hwnd,...) 时走这里）
         // 主路径在消息泵中直接处理（RegisterHotKey(nullptr,...) 的 WM_HOTKEY 不经过 WndProc）
@@ -4460,8 +4452,8 @@ static int mainImpl(int argc, char** argv) {
             dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
     }
 
-    // 注册触摸支持（用于编辑器触摸手势）
-    RegisterTouchWindow(g_hwnd, 0);
+    // 触摸/压感笔: 不注册 WM_TOUCH(传统路径), 统一走 WM_POINTER
+    // (见 pointer_input.cpp; 触摸手势+笔压感+精密触摸板滚轮全支持)
 
     // ---- ImGui 上下文创建 + 字体加载 (不依赖DX11设备，提前与异步设备创建并行) ----
     IMGUI_CHECKVERSION();
@@ -5286,6 +5278,9 @@ static int mainImpl(int argc, char** argv) {
         }
 
         double curTime = platformGetTime();
+
+        // WM_POINTER手势帧驱动: 延迟按钮释放(tap点击边沿)/长按计时
+        ptrinput::frameTick(curTime);
 
         // (#2703统一采样) 统一鼠标采样/平滑 — 固定频率(mouseFps,默认90Hz,
         // 每步直接GetCursorPos=真采样率)帧率无关推进。必须在 processWin32Input

@@ -52,8 +52,6 @@ void renderBeautySection(EditorAdjustData& adj,
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();
-struct TouchGestureState { bool active=false,panning=false,zooming=false; float startDist=0,startScale=1.f,startX=0,startY=0,startOffsetX=0,startOffsetY=0; int touchPoints=0; };
-extern TouchGestureState g_touchGesture;
 
 // 面板状态 (供测试读取)
 struct PanelState {

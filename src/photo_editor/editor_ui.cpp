@@ -51,6 +51,7 @@ static ImTextureID toImTex(uint32_t h){return (ImTextureID)(intptr_t)h;}
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
+#include "../pointer_input.h" // ptrinput::penPressure 压感笔
 #endif
 #include <algorithm>
 #include <cmath>
@@ -1074,7 +1075,6 @@ static void rebuildCurveMasksFromAnchors(){
 }
 
 static bool s_frameBuilt=false;
-TouchGestureState g_touchGesture;
 
 // ── 面板状态 ──
 struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;float offX=0,offY=0;
@@ -1173,6 +1173,15 @@ render::TexHandle getSelectionTexture() {
         }
     }
     return s_selTex;
+}
+
+// 压感笔当前压力(0..1, 平滑后); 非笔接触(触摸/鼠标)=满压1.0
+static float editorPenPressure() {
+#ifdef _WIN32
+    return ptrinput::penInContact() ? ptrinput::penPressure() : 1.f;
+#else
+    return 1.f;
+#endif
 }
 
 // CPU路径用: 有效作用Selection = 当前选区 ∩ 范围(无范围时即当前选区)
@@ -5080,6 +5089,16 @@ static void renderLeftPanel(){
                 ctx.brush.color[3]=(uint8_t)(*pOpacity*255.f+0.5f);
             }
         }
+        // 压感笔压力调制(触摸/鼠标=满压不受影响)
+        {
+            bool* pPrSz = er?&ctx.eraser.pressureSize:&ctx.brush.pressureSize;
+            bool* pPrOp = er?&ctx.eraser.pressureOpacity:&ctx.brush.pressureOpacity;
+            ImGui::Checkbox(_("压感控制大小"), pPrSz);
+            ImGui::SameLine(0,12);
+            ImGui::Checkbox(_("压感控制不透明度"), pPrOp);
+            if(ImGui::IsItemHovered())
+                uiTip("%s",_("仅压感笔生效(触摸/鼠标为满压)"));
+        }
         // 4种笔刷形状 - 与工具按钮风格一致的自定义图标按钮
         ImGui::Separator();
         ImGui::Text("%s",_("笔刷形状"));
@@ -7665,6 +7684,14 @@ static void handleCanvasInteraction(){
         float radius = (eraser ? ctx.eraser.size : ctx.brush.size) * 0.5f;
         float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
         int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
+        // 压感笔: 压力调制半径/不透明度(触摸/鼠标=满压不受影响)
+        {
+            float press = editorPenPressure();
+            if (eraser ? ctx.eraser.pressureSize : ctx.brush.pressureSize)
+                radius *= std::max(0.05f, std::pow(press, 0.75f));
+            if (eraser ? ctx.eraser.pressureOpacity : ctx.brush.pressureOpacity)
+                paintOpacity *= std::max(0.02f, press);
+        }
         // (#14072-9) 右键=背景色笔迹(透明度=背景色alpha通道); 左键=前景色
         // (透明度=画笔透明度, 与前景色alpha经#14072-8双向同步)
         const uint8_t* strokeColor = eraser ? nullptr
@@ -7748,6 +7775,14 @@ static void handleCanvasInteraction(){
         float paintOpacity=ctx.eraser.opacity;
         float hardness=ctx.eraser.hardness;
         int brushShape=(int)ctx.eraser.shape;
+        // 压感笔: 压力调制半径/不透明度(触摸/鼠标=满压不受影响)
+        {
+            float press = editorPenPressure();
+            if (ctx.eraser.pressureSize)
+                radius *= std::max(0.05f, std::pow(press, 0.75f));
+            if (ctx.eraser.pressureOpacity)
+                paintOpacity *= std::max(0.02f, press);
+        }
         // (#14072-5) Shift+左键=矢量渐变填充(固定功能): 不起新擦除
         if(!s_paint.painting&&ImGui::GetIO().KeyShift)
             break;
@@ -8111,6 +8146,11 @@ static void handleCanvasInteraction(){
     if(onImage&&!bindCursor&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         bool er=ctx.currentTool==Tool::Eraser;
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
+        // 压感笔接触中: 光标环实时反映压力调制后的实际dab半径
+        if((er?ctx.eraser.pressureSize:ctx.brush.pressureSize)) {
+            float press=editorPenPressure();
+            if(press<1.f) cursorR*=std::max(0.05f,std::pow(press,0.75f));
+        }
         // (#2678风主令) 画笔光标最小1像素 — 不论画布缩放/笔刷大小设置
         if (cursorR < 1.0f) cursorR = 1.0f;
         int shape=(int)(er?ctx.eraser.shape:ctx.brush.shape);
@@ -9323,24 +9363,6 @@ void updateEditor(){
     // 此函数保留兼容但实际不执行帧管理
 }
 bool editorFrameBuilt(){return s_frameBuilt;}
-
-// 触摸输入回调
-extern "C" void editorOnTouchInput(const void* rawInputs, unsigned int count, void* hwndPtr){
-    if(!isEditorActive())return;
-#ifdef _WIN32
-    HWND hwnd=(HWND)hwndPtr;
-    const TOUCHINPUT* inputs=(const TOUCHINPUT*)rawInputs;
-    auto&ctx=editorCtx();auto&tg=g_touchGesture;
-    int ap[20];int n=0;
-    for(unsigned int i=0;i<count&&i<10;i++){
-        if(inputs[i].dwFlags&(TOUCHEVENTF_DOWN|TOUCHEVENTF_MOVE)){
-            POINT pt;pt.x=TOUCH_COORD_TO_PIXEL(inputs[i].x);pt.y=TOUCH_COORD_TO_PIXEL(inputs[i].y);
-            ScreenToClient(hwnd,&pt);ap[n*2]=pt.x;ap[n*2+1]=pt.y;n++;}}
-    if(n==0){tg.active=false;tg.panning=false;tg.zooming=false;tg.touchPoints=0;return;}
-    if(n==1){if(!tg.active){tg.active=true;tg.panning=true;tg.zooming=false;tg.touchPoints=1;tg.startX=ap[0];tg.startY=ap[1];tg.startOffsetX=g_viewer.offsetX;tg.startOffsetY=g_viewer.offsetY;}else if(tg.panning){g_viewer.offsetX=tg.startOffsetX+(ap[0]-tg.startX);g_viewer.offsetY=tg.startOffsetY+(ap[1]-tg.startY);g_viewer.targetOffsetX=g_viewer.offsetX;g_viewer.targetOffsetY=g_viewer.offsetY;}}
-    else if(n>=2){float dx=ap[2]-ap[0],dy=ap[3]-ap[1],dist=std::sqrt(dx*dx+dy*dy);if(!tg.zooming){tg.zooming=true;tg.panning=false;tg.startDist=dist;tg.startScale=g_viewer.scale;tg.touchPoints=2;}else if(tg.startDist>10){float f=dist/tg.startDist;float oldS=g_viewer.scale;float newS=std::clamp(tg.startScale*f,0.05f,32.f);/*严禁跳过50%整数倍(actualZoom空间)*/float ratio=(g_viewer.currentNaturalW>0&&g_viewer.baseW>0)?(float)g_viewer.currentNaturalW/g_viewer.baseW:1.0f;float oldZ=oldS/ratio,newZ=newS/ratio;float lo=std::min(oldZ,newZ),hi=std::max(oldZ,newZ);float snapZ=std::ceil(lo*2.f)*0.5f;if(snapZ>lo+0.001f&&snapZ<=hi){if((newZ<oldZ&&snapZ<oldZ)||(newZ>oldZ&&snapZ>oldZ))newS=snapZ*ratio;}g_viewer.scale=newS;g_viewer.targetScale=newS;g_viewer.needsUpdate=true;}}
-#endif
-}
 
 // ============================================================================
 // 编程绘画接口 — RPC/大模型远程绘画(与鼠标绘画同一GPU paintDabs路径)

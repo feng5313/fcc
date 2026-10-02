@@ -871,6 +871,7 @@ add_executable(fcc WIN32
     src/hot_reload_error.cpp
     src/input_handler.cpp
     src/input_events.cpp
+    src/pointer_input.cpp    # WM_POINTER统一触摸/压感笔输入(手势+鼠标合成+压感)
     src/mouse_sampler.cpp
     src/curve.cpp
     src/fx_cpu.cpp     # (#2790) 调色/滤镜/美颜 + 线框覆盖光栅化 CPU 移植(无GPU合成: 缩略图/内嵌缩略图)
