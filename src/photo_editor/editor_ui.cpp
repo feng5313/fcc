@@ -161,6 +161,8 @@ static bool s_autoMergeOn = true;
 // 避免每帧无条件执行mergeAllExceptBase导致帧率暴降
 static bool s_autoMergeDirty = false;
 
+void requestAutoMerge() { s_autoMergeDirty = true; }
+
 // GPU画笔: Krita-style dab spacing
 // CPU计算dab位置(仅浮点运算), GPU渲染所有dab像素
 // 沿路径以spacing=radius*0.1间距放置dab, 保证笔迹完全连续

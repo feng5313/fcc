@@ -4,6 +4,9 @@
 namespace editor {
 // 新架构: 在renderFrame()内调用的面板渲染
 void renderEditorPanels();
+// RPC等非UI路径的编辑操作: 请求自动合并(置脏标志, UI帧执行一次)
+// 防止RPC密集建层(add/draw/stroke/text等)导致巨量图层堆积
+void requestAutoMerge();
 // 通知图层结构变化(ora加载等), 重置curve同步状态
 void notifyLayersChanged();
 // 重置编辑器交互状态(工具切换时调用, 清除拖拽/绘画/选区等临时状态)

@@ -1970,6 +1970,13 @@ static void processKeyboard(double curTime) {
         continue;
     }
 
+    // 输入控件聚焦(WantCaptureKeyboard=ActiveId≠0, 覆盖ReadOnly输入框如
+    // AI助手running态): Del/Backspace归输入框编辑, 不透传keybind
+    // (曾致AI输入框按Del误触发"删除图片")
+    if (ImGui::GetIO().WantCaptureKeyboard &&
+        (glfwKey == GLFW_KEY_DELETE || glfwKey == GLFW_KEY_BACKSPACE))
+      continue;
+
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
