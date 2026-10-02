@@ -2968,15 +2968,26 @@ int main(int argc, char **argv) {
         dx11UpdateTexture(s_particleTex, s_pwPx, r.w, r.h);
       s_particleUseInteropFlip = false;
     } else {
-      // 未渲染: 清理残留 (worker模式需加锁读retire; 此处只动主线程私产)
-      if (s_particleTex && s_particleTex != s_particleInterop.dxTexId) {
+      // 未渲染帧: 保帧(#9400自动消除UI闪烁修复) — 粒子层仍有内容
+      // (发射器在场或有活粒子)时保留上帧纹理继续合成, 单帧渲染跳过
+      // 不再整层闪黑; 层确已死亡才销毁(防死帧残留)。interop纹理所有权
+      // 在worker, 只清指针不销毁。
+      const bool layerAlive =
+          particles::g_particleUI &&
+          particles::g_particleUI->hasMainEmitters();
+      if (s_particleTex == s_particleInterop.dxTexId) {
+        s_particleTex = 0;
+      } else if (s_particleTex && !layerAlive) {
         dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;
-      } else if (s_particleTex == s_particleInterop.dxTexId) {
-        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+      } else if (s_particleTex && logDebugEnabled()) {
+        static int s_keepLogged = 0;
+        if (s_keepLogged++ < 8)
+          dbgPrint("[particle_path] rendered=false保帧(layerAlive=%d %dx%d)\n",
+                   (int)layerAlive, s_particleTexW, s_particleTexH);
       }
-      s_particleTexW = 0;
-      s_particleTexH = 0;
     }
     // ===== 全屏粒子第二RT呈现 — DComp合成交换链 =====
     // FS像素(预乘RGBA, RT=窗口1:1)上传流式纹理 → 全穿透overlay窗口上的

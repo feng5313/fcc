@@ -1889,17 +1889,29 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             dst->vertices.clear();
             dst->indices.clear();
             dst->variantOffsets.clear();
-            int off = 0;
+            int vbase = 0;   // 顶点基: 变体局部索引→type内全局顶点索引
+            int ibase = 0;   // 展开索引流基: variantOffsets单位(与内置mesh/渲染表同构)
             for (const auto& m : parsed) {
-                dst->variantOffsets.push_back(off);
+                dst->variantOffsets.push_back(ibase);
                 // type内全局索引(setMeshData按 vertices[全局idx] 展开;
-                // 局部索引会令变体v1+全部读到v0顶点=渲染碎片根因)
-                for (uint32_t i : m.idx) dst->indices.push_back((uint32_t)(off + i));
+                // 局部索引会令变体v1+全部读到v0顶点=渲染碎片根因;
+                // #2077修复: 索引基须按顶点数累加, 原误用idx数→变体1+
+                // 索引越界=材质切换后整层消失根因)
+                for (uint32_t i : m.idx) dst->indices.push_back((uint32_t)(vbase + i));
                 for (const auto& mv : m.verts) dst->vertices.push_back(mv);
-                off += (int)m.idx.size();
+                ibase += (int)m.idx.size();
+                vbase += (int)m.verts.size();
             }
-            dst->variantOffsets.push_back(off);   // 末项=总展开数
+            dst->variantOffsets.push_back(ibase);   // 末项=总展开数
             dst->textureIndex = particleTypeTexBase(type);
+            if (logDebugEnabled()) {   // #2077诊断: set_mesh变体截断追踪
+                std::string os;
+                for (int vo : dst->variantOffsets)
+                    os += std::to_string(vo) + ",";
+                dbgPrint("[pmesh] commit type=%d vars=%d idx=%d verts=%d offs=%s\n",
+                         type, (int)parsed.size(), (int)dst->indices.size(),
+                         (int)dst->vertices.size(), os.c_str());
+            }
             g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
                                           g_particleMeshes->getMeshCount());
             // mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
@@ -2605,7 +2617,21 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 v0 = (size_t)pm.variantOffsets[mvidx];
                 v1 = (size_t)pm.variantOffsets[mvidx + 1];
             }
-            if (v1 > flat.size() || v1 <= v0) return false;
+            if (v1 > flat.size() || v1 <= v0) {
+                if (logDebugEnabled()) {   // #2077诊断: 失败时落偏移表真相
+                    std::string os;
+                    for (size_t k = 0; k < pm.variantOffsets.size(); ++k)
+                        os += std::to_string(pm.variantOffsets[k]) + ",";
+                    dbgPrint("[pmesh] dump_mesh t=%d v=%d FAIL v0=%zu v1=%zu "
+                             "flat=%zu nvo=%zu offs=%s "
+                             "LIVEverts=%d LIVEidx=%d libN=%d\n",
+                             type, variant, v0, v1, flat.size(),
+                             pm.variantOffsets.size(), os.c_str(),
+                             (int)pm.vertices.size(), (int)pm.indices.size(),
+                             g_particleMeshes->getMeshCount());
+                }
+                return false;
+            }
             count = (int)(v1 - v0);
             v.resize((size_t)count * 8);
             for (size_t i = v0; i < v1; ++i) {

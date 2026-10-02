@@ -1083,6 +1083,14 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                 vOff[i*258 + 256] = mesh.variantOffsets[nVar];
                 vOff[i*258 + 257] = maxV;
                 meshVarMaxVerts_[i] = maxV;                      // draw count上限
+                if (i >= 17 && logDebugEnabled()) {   // #2077诊断: 动态类型表上传
+                    std::string os;
+                    for (int k = 0; k <= nVar && k < 8; ++k)
+                        os += std::to_string(mesh.variantOffsets[k]) + ",";
+                    dbgPrint("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
+                             i, meshCounts_[i], (int)mesh.variantOffsets.size(),
+                             os.c_str(), maxV);
+                }
                 // 负值=VS偏移表模式+mesh变体数(VS钳mvidx防越表) —
                 // 鱼群=单chunk基础mesh(1变体)而粒子携带物种texIdx62-66,
                 // fvidx=texIdx-base须钳界, 否则fvidx≥1查零宽偏移(nv≤0)
