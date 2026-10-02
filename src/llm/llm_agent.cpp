@@ -5,7 +5,8 @@
 //   有 tool_calls → 执行工具 → role:tool 消息回填 → 循环(≤max_steps)；
 //   纯文本 → 终答(Done)。
 // 工具: fcc_rpc(软件全部RPC域) / screenshot(截图附下一条合成user消息) /
-//       lua(脚本执行)。
+//       lua(脚本执行) / read·write·grep(文件) / web_search(网页搜索) /
+//       cmd(命令执行; 后三组可配置开关)。
 //
 // 线程: 常驻 worker(条件变量驱动)。网络IO/工具执行均在 worker 线程;
 // mutex 只保护短临界区(历史追加/事件/流式文本)。主线程永不 join worker
@@ -20,16 +21,23 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <mutex>
+#include <regex>
 #include <thread>
+
+#include <windows.h>   // CreateProcessW(cmd工具)
 
 #include "../config.h"
 #include "../debug_server.h"
 #include "../fcc_rpc.h"
 #include "../log.h"
+#include "../net/net_http.h"
 #include "../plugins/plugin_host.h"
 #include "../settings_ui.h"
+#include "../viewer.h"   // currentSource(工作目录默认=图片目录)
 
 using nlohmann::json;
 
@@ -134,6 +142,27 @@ const char* systemPrompt(bool vision) {
         "2. lua(code): 在软件内执行lua脚本(fcc.* API)。\n";
     if (vision)
         s += "3. screenshot(max_dim): 截取当前软件界面查看效果(图片自动附到消息里)。\n";
+    {
+        int n = vision ? 4 : 3;
+        if (g_config.llmToolFile) {
+            s += std::to_string(n) +
+                 ". read(path,offset,limit)/write(path,content,append)/"
+                 "grep(pattern,path,max_results): 读写/正则搜索文件"
+                 "(相对路径基于工作目录; read返回行文本; write覆盖或追加; "
+                 "grep递归搜索)。\n";
+            n++;
+        }
+        if (g_config.llmToolWeb) {
+            s += std::to_string(n) +
+                 ". web_search(query): 网页搜索,返回标题/链接/摘要。\n";
+            n++;
+        }
+        if (g_config.llmToolCmd) {
+            s += std::to_string(n) +
+                 ". cmd(command,timeout_s): 在工作目录执行shell命令"
+                 "(合并输出,默认60s超时)。\n";
+        }
+    }
     s +=
         "\n绘图类任务标准流程:\n"
         "① editor.new_canvas 建画布(如{w:800,h:600})\n"
@@ -194,6 +223,82 @@ json toolDefs(bool vision) {
         json fn;
         fn["name"] = "lua";
         fn["description"] = "在fcc内执行lua脚本(fcc.* API), 返回print输出和返回值";
+        fn["parameters"] = std::move(params);
+        tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+    }
+    if (g_config.llmToolFile) {
+        {
+            json params;
+            params["type"] = "object";
+            json props;
+            props["path"] = {{"type", "string"},
+                             {"description", "文件路径(相对=工作目录)"}};
+            props["offset"] = {{"type", "integer"}, {"description", "起始行(1起,默认1)"}};
+            props["limit"] = {{"type", "integer"}, {"description", "行数(默认500)"}};
+            params["properties"] = std::move(props);
+            params["required"] = json::array({"path"});
+            json fn;
+            fn["name"] = "read";
+            fn["description"] = "读文本文件(返回行文本; 二进制文件报错)";
+            fn["parameters"] = std::move(params);
+            tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        }
+        {
+            json params;
+            params["type"] = "object";
+            json props;
+            props["path"] = {{"type", "string"},
+                             {"description", "文件路径(相对=工作目录; 父目录自动创建)"}};
+            props["content"] = {{"type", "string"}, {"description", "完整写入内容"}};
+            props["append"] = {{"type", "boolean"}, {"description", "true=追加(默认false覆盖)"}};
+            params["properties"] = std::move(props);
+            params["required"] = json::array({"path", "content"});
+            json fn;
+            fn["name"] = "write";
+            fn["description"] = "写文件(整文件覆盖或末尾追加)";
+            fn["parameters"] = std::move(params);
+            tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        }
+        {
+            json params;
+            params["type"] = "object";
+            json props;
+            props["pattern"] = {{"type", "string"}, {"description", "正则表达式(ECMAScript)"}};
+            props["path"] = {{"type", "string"}, {"description", "起始文件或目录(默认工作目录)"}};
+            props["max_results"] = {{"type", "integer"}, {"description", "最大匹配数(默认50)"}};
+            params["properties"] = std::move(props);
+            params["required"] = json::array({"pattern"});
+            json fn;
+            fn["name"] = "grep";
+            fn["description"] = "递归正则搜索文件,返回 file:line:text 匹配列表";
+            fn["parameters"] = std::move(params);
+            tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        }
+    }
+    if (g_config.llmToolWeb) {
+        json params;
+        params["type"] = "object";
+        json props;
+        props["query"] = {{"type", "string"}, {"description", "搜索词"}};
+        params["properties"] = std::move(props);
+        params["required"] = json::array({"query"});
+        json fn;
+        fn["name"] = "web_search";
+        fn["description"] = "网页搜索(DuckDuckGo),返回标题/链接/摘要列表";
+        fn["parameters"] = std::move(params);
+        tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+    }
+    if (g_config.llmToolCmd) {
+        json params;
+        params["type"] = "object";
+        json props;
+        props["command"] = {{"type", "string"}, {"description", "shell命令(cmd.exe)"}};
+        props["timeout_s"] = {{"type", "integer"}, {"description", "超时秒(5-300,默认60)"}};
+        params["properties"] = std::move(props);
+        params["required"] = json::array({"command"});
+        json fn;
+        fn["name"] = "cmd";
+        fn["description"] = "在工作目录执行shell命令,返回合并输出(exit_code/output)";
         fn["parameters"] = std::move(params);
         tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
     }
@@ -299,6 +404,464 @@ std::string toolLua(const json& args) {
     }
 }
 
+// ── 文件/网页/命令工具(read/write/grep/web_search/cmd) ─────────────────────
+
+std::wstring utf8ToW(const std::string& s) {
+    if (s.empty()) return {};
+    int wl = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(),
+                                 nullptr, 0);
+    if (wl <= 0) return {};
+    std::wstring w((size_t)wl, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), wl);
+    return w;
+}
+
+// 控制台输出(GBK 936) → UTF-8
+std::string ansiToUtf8(const std::string& s) {
+    if (s.empty()) return s;
+    int wl = MultiByteToWideChar(936, 0, s.data(), (int)s.size(), nullptr, 0);
+    if (wl <= 0) return s;
+    std::wstring w((size_t)wl, L'\0');
+    MultiByteToWideChar(936, 0, s.data(), (int)s.size(), w.data(), wl);
+    int ul = WideCharToMultiByte(CP_UTF8, 0, w.data(), wl, nullptr, 0,
+                                 nullptr, nullptr);
+    if (ul <= 0) return s;
+    std::string u((size_t)ul, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), wl, u.data(), ul, nullptr,
+                        nullptr);
+    return u;
+}
+
+// 工作目录: 配置优先; 空=当前图片所在目录; 再退回空(=进程当前目录)
+std::string workDir() {
+    if (!g_config.llmWorkDir.empty()) return g_config.llmWorkDir;
+    std::string src = g_viewer.currentSource;
+    if (src.empty()) return {};
+    size_t p = src.find_last_of("\\/");
+    return p == std::string::npos ? std::string() : src.substr(0, p);
+}
+
+// 相对路径 → 基于工作目录的绝对路径
+std::string resolveUnderWorkDir(const std::string& p) {
+    namespace fs = std::filesystem;
+    if (p.size() >= 2 &&
+        ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) &&
+        p[1] == ':')
+        return p;   // 盘符绝对路径
+    if (!p.empty() && (p[0] == '\\' || p[0] == '/')) return p;
+    std::string wd = workDir();
+    if (wd.empty() || p.empty()) return p;
+    return (fs::path(wd) / p).lexically_normal().string();
+}
+
+bool looksBinary(const std::string& head) {
+    return head.find('\0') != std::string::npos;
+}
+
+// read: 读文本文件(行范围; 二进制报错; 输出截断32KB)
+std::string toolRead(const json& args) {
+    std::string path = resolveUnderWorkDir(args.value("path", ""));
+    if (path.empty()) return json{{"error", "read: need path"}}.dump();
+    int offset = args.value("offset", 1);
+    int limit = args.value("limit", 500);
+    if (offset < 1) offset = 1;
+    if (limit < 1) limit = 1;
+    if (limit > 3000) limit = 3000;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return json{{"error", "read: cannot open " + path}}.dump();
+    std::string head(4096, '\0');
+    f.read(head.data(), 4096);
+    head.resize((size_t)f.gcount());
+    if (looksBinary(head))
+        return json{{"error", "read: binary file"}, {"path", path}}.dump();
+    f.clear();
+    f.seekg(0);
+    std::string line, content;
+    int shown = 0, total = 0;
+    const size_t contentMax = 32000;
+    while (std::getline(f, line)) {
+        total++;
+        if (total < offset || shown >= limit) continue;
+        if (line.size() > 500) line = line.substr(0, 500) + "…";
+        if (content.size() + line.size() + 1 > contentMax) {
+            content += "…(超出32KB截断)";
+            break;
+        }
+        content += line;
+        content += '\n';
+        shown++;
+    }
+    return json{{"path", path},
+                {"total_lines", total},
+                {"shown_lines", shown},
+                {"content", content}}.dump();
+}
+
+// write: 写文件(默认覆盖; append=true追加; 自动建父目录)
+std::string toolWrite(const json& args) {
+    std::string path = resolveUnderWorkDir(args.value("path", ""));
+    if (path.empty()) return json{{"error", "write: need path"}}.dump();
+    if (!args.contains("content") || !args["content"].is_string())
+        return json{{"error", "write: need content(string)"}}.dump();
+    std::string content = args["content"].get<std::string>();
+    bool append = args.value("append", false);
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path parent = fs::path(path).parent_path();
+    if (!parent.empty() && !fs::exists(parent))
+        fs::create_directories(parent, ec);
+    std::ofstream f(path,
+                    append ? std::ios::app : std::ios::trunc);
+    if (!f) return json{{"error", "write: cannot open " + path}}.dump();
+    f.write(content.data(), (std::streamsize)content.size());
+    bool ok = f.good();
+    f.close();
+    if (!ok) return json{{"error", "write: write failed " + path}}.dump();
+    return json{{"ok", true},
+                {"path", path},
+                {"bytes", content.size()},
+                {"append", append}}.dump();
+}
+
+// grep: 递归正则搜索(跳过.git/build等与二进制; 限文件数/匹配数)
+std::string toolGrep(const json& args) {
+    std::string pat = args.value("pattern", "");
+    if (pat.empty()) return json{{"error", "grep: need pattern"}}.dump();
+    std::regex re;
+    try {
+        re.assign(pat, std::regex::ECMAScript);
+    } catch (const std::regex_error& e) {
+        return json{{"error", std::string("grep: bad regex: ") + e.what()}}
+            .dump();
+    }
+    std::string start = resolveUnderWorkDir(args.value("path", "."));
+    if (start.empty()) start = ".";
+    int maxResults = args.value("max_results", 50);
+    if (maxResults < 1) maxResults = 1;
+    if (maxResults > 200) maxResults = 200;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists(start))
+        return json{{"error", "grep: path not found " + start}}.dump();
+
+    json matches = json::array();
+    auto grepFile = [&](const fs::path& p) -> bool {   // false=已达上限
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return true;
+        std::string head(2048, '\0');
+        f.read(head.data(), 2048);
+        head.resize((size_t)f.gcount());
+        if (looksBinary(head)) return true;
+        f.clear();
+        f.seekg(0);
+        std::string line;
+        int ln = 0;
+        while (std::getline(f, line)) {
+            ln++;
+            if (!std::regex_search(line, re)) continue;
+            if (line.size() > 400) line = line.substr(0, 400) + "…";
+            matches.push_back(
+                {{"file", p.string()}, {"line", ln}, {"text", line}});
+            if ((int)matches.size() >= maxResults) return false;
+        }
+        return true;
+    };
+    if (fs::is_regular_file(start)) {
+        grepFile(fs::path(start));
+    } else {
+        static const char* kSkipDirs[] = {".git",  "build", "node_modules",
+                                          ".vs",   ".peng", "__pycache__"};
+        int files = 0;
+        bool truncated = false;
+        for (fs::recursive_directory_iterator it(
+                 start, fs::directory_options::skip_permission_denied, ec);
+             it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (ec) break;
+            if (it->is_directory(ec)) {
+                std::string name = it->path().filename().string();
+                for (const char* d : kSkipDirs)
+                    if (name == d) {
+                        it.disable_recursion_pending();
+                        break;
+                    }
+                continue;
+            }
+            if (!it->is_regular_file(ec)) continue;
+            if (++files > 5000) {
+                truncated = true;
+                break;
+            }
+            auto fsize = it->file_size(ec);
+            if (ec || fsize > 4 * 1024 * 1024) continue;
+            if (!grepFile(it->path())) break;
+            if (g_s.cancel.load()) break;
+        }
+        int cnt = (int)matches.size();
+        return json{{"matches", std::move(matches)},
+                    {"count", cnt},
+                    {"files_scanned", files},
+                    {"truncated", truncated}}
+            .dump();
+    }
+    int cnt = (int)matches.size();
+    return json{{"matches", std::move(matches)},
+                {"count", cnt},
+                {"files_scanned", 1}}
+        .dump();
+}
+
+// web_search: DuckDuckGo html版(无需key) → title/url/snippet
+std::string toolWebSearch(const json& args) {
+    std::string q = args.value("query", "");
+    if (q.empty()) return json{{"error", "web_search: need query"}}.dump();
+    static const char* hex = "0123456789ABCDEF";
+    std::string enc;
+    for (unsigned char c : q) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+            enc += (char)c;
+        else if (c == ' ')
+            enc += '+';
+        else {
+            enc += '%';
+            enc += hex[c >> 4];
+            enc += hex[c & 15];
+        }
+    }
+    net::HttpHeaders hdr;
+    hdr.push_back({"User-Agent",
+                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko)"});
+    hdr.push_back({"Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"});
+    // Bing中国(DDG在国内网络不可达); noProxy直连避免代理出口被降级为推荐流;
+    // mkt=zh-CN降低纯英文query被降级概率
+    net::HttpResult r = net::get(
+        "https://cn.bing.com/search?q=" + enc + "&mkt=zh-CN&count=10", hdr,
+        15000, &g_s.cancel, /*noProxy=*/true);
+    if (!r.ok())
+        return json{{"error", "web_search: HTTP " + std::to_string(r.status) +
+                                  " err=" + std::to_string(r.err) +
+                                  " (网络不通或被拦截)"}}.dump();
+    // 解析 Bing 结果块: <li class="b_algo">内 <h2><a href>标题</a></h2> + 首个<p>摘要
+    auto decodeEntities = [](std::string s) {
+        auto appendUtf8 = [](std::string& out, unsigned cp) {
+            if (cp < 0x80) {
+                out += (char)cp;
+            } else if (cp < 0x800) {
+                out += (char)(0xC0 | (cp >> 6));
+                out += (char)(0x80 | (cp & 0x3F));
+            } else if (cp < 0x10000) {
+                out += (char)(0xE0 | (cp >> 12));
+                out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                out += (char)(0x80 | (cp & 0x3F));
+            } else {
+                out += (char)(0xF0 | (cp >> 18));
+                out += (char)(0x80 | ((cp >> 12) & 0x3F));
+                out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                out += (char)(0x80 | (cp & 0x3F));
+            }
+        };
+        std::string out;
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] != '&') {
+                out += s[i];
+                continue;
+            }
+            // 数字实体 &#123; / &#x1F600; 通用解码
+            if (s.compare(i, 2, "&#") == 0) {
+                size_t semi = s.find(';', i);
+                if (semi != std::string::npos && semi - i <= 12) {
+                    std::string ent = s.substr(i + 2, semi - i - 2);
+                    int base = 10;
+                    if (!ent.empty() && (ent[0] == 'x' || ent[0] == 'X')) {
+                        base = 16;
+                        ent = ent.substr(1);
+                    }
+                    char* endp = nullptr;
+                    long cp = strtol(ent.c_str(), &endp, base);
+                    if (endp && *endp == '\0' && cp > 0 && cp < 0x110000) {
+                        appendUtf8(out, (unsigned)cp);
+                        i = semi;
+                        continue;
+                    }
+                }
+                out += s[i];
+                continue;
+            }
+            if (s.compare(i, 5, "&amp;") == 0) {
+                out += '&';
+                i += 4;
+            } else if (s.compare(i, 4, "&lt;") == 0) {
+                out += '<';
+                i += 3;
+            } else if (s.compare(i, 4, "&gt;") == 0) {
+                out += '>';
+                i += 3;
+            } else if (s.compare(i, 6, "&quot;") == 0) {
+                out += '"';
+                i += 5;
+            } else if (s.compare(i, 6, "&#x27;") == 0) {
+                out += '\'';
+                i += 5;
+            } else if (s.compare(i, 5, "&#39;") == 0) {
+                out += '\'';
+                i += 4;
+            } else if (s.compare(i, 6, "&nbsp;") == 0) {
+                out += ' ';
+                i += 5;
+            } else if (s.compare(i, 5, "&ensp;") == 0) {
+                out += ' ';
+                i += 4;
+            } else if (s.compare(i, 5, "&emsp;") == 0) {
+                out += ' ';
+                i += 4;
+            } else if (s.compare(i, 7, "&middot;") == 0) {
+                out += "·";
+                i += 6;
+            } else if (s.compare(i, 7, "&hellip;") == 0) {
+                out += "…";
+                i += 6;
+            } else if (s.compare(i, 6, "&mdash;") == 0) {
+                out += "—";
+                i += 5;
+            } else if (s.compare(i, 6, "&ndash;") == 0) {
+                out += "–";
+                i += 5;
+            } else if (s.compare(i, 7, "&ldquo;") == 0) {
+                out += "“";
+                i += 6;
+            } else if (s.compare(i, 7, "&rdquo;") == 0) {
+                out += "”";
+                i += 6;
+            } else
+                out += s[i];
+        }
+        return out;
+    };
+    auto stripTags = [](const std::string& html) {
+        std::string text;
+        for (size_t i = 0; i < html.size(); i++) {
+            if (html[i] == '<') {
+                size_t gt = html.find('>', i);
+                if (gt == std::string::npos) break;
+                i = gt;
+            } else
+                text += html[i];
+        }
+        return text;
+    };
+    const std::string& h = r.body;
+    json results = json::array();
+    size_t pos = 0;
+    while (results.size() < 10) {
+        size_t li = h.find("class=\"b_algo\"", pos);
+        if (li == std::string::npos) break;
+        size_t liEnd = h.find("</li>", li);
+        if (liEnd == std::string::npos) break;
+        pos = liEnd + 5;
+        std::string block = h.substr(li, liEnd - li);
+        size_t h2 = block.find("<h2");
+        if (h2 == std::string::npos) continue;
+        size_t aTag = block.find("<a ", h2);
+        if (aTag == std::string::npos) continue;
+        size_t href0 = block.find("href=\"", aTag);
+        if (href0 == std::string::npos) continue;
+        href0 += 6;
+        size_t href1 = block.find('"', href0);
+        size_t aEnd = block.find("</a>", href0);
+        if (href1 == std::string::npos || aEnd == std::string::npos) continue;
+        std::string url = block.substr(href0, href1 - href0);
+        std::string title = decodeEntities(
+            stripTags(block.substr(aTag, aEnd + 4 - aTag)));
+        if (title.empty() || url.empty()) continue;
+        size_t p0 = block.find("<p", aEnd);
+        std::string snippet;
+        if (p0 != std::string::npos) {
+            size_t pEnd = block.find("</p>", p0);
+            if (pEnd != std::string::npos)
+                snippet = decodeEntities(
+                    stripTags(block.substr(p0, pEnd + 4 - p0)));
+        }
+        json item;
+        item["title"] = trunc(title, 300);
+        item["url"] = url;
+        if (!snippet.empty()) item["snippet"] = trunc(snippet, 400);
+        results.push_back(std::move(item));
+    }
+    if (results.empty())
+        return json{{"error", "web_search: no results (网络不可达或页面格式变化)"},
+                    {"body_head", trunc(r.body, 400)}}
+            .dump();
+    return json{{"results", std::move(results)}}.dump();
+}
+
+// cmd: 执行shell命令(cwd=工作目录; 合并stderr; 超时/取消可终止)
+std::string toolCmd(const json& args) {
+    std::string cmd = args.value("command", "");
+    if (cmd.empty()) return json{{"error", "cmd: need command"}}.dump();
+    int timeoutS = args.value("timeout_s", 60);
+    if (timeoutS < 5) timeoutS = 5;
+    if (timeoutS > 300) timeoutS = 300;
+
+    std::wstring wcmd = utf8ToW("cmd.exe /c " + cmd + " 2>&1");
+    std::wstring wcwd = utf8ToW(workDir());
+    SECURITY_ATTRIBUTES sa{(DWORD)sizeof(sa), nullptr, TRUE};
+    HANDLE rPipe = nullptr, wPipe = nullptr;
+    if (!CreatePipe(&rPipe, &wPipe, &sa, 1024 * 1024))   // 1MB防写满死锁
+        return json{{"error", "cmd: CreatePipe failed"}}.dump();
+    SetHandleInformation(rPipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wPipe;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdline(wcmd.begin(), wcmd.end());
+    cmdline.push_back(L'\0');
+    BOOL okc = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                              CREATE_NO_WINDOW, nullptr,
+                              wcwd.empty() ? nullptr : wcwd.c_str(), &si,
+                              &pi);
+    CloseHandle(wPipe);   // 关父进程写端 → 子退出后读端EOF
+    if (!okc) {
+        CloseHandle(rPipe);
+        return json{{"error", "cmd: CreateProcess failed err=" +
+                                  std::to_string(GetLastError())}}
+            .dump();
+    }
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeoutS * 1000;
+    bool timedOut = false;
+    while (true) {
+        DWORD wr = WaitForSingleObject(pi.hProcess, 200);
+        if (wr == WAIT_OBJECT_0) break;
+        if (g_s.cancel.load() || GetTickCount64() > deadline) {
+            TerminateProcess(pi.hProcess, 1);
+            timedOut = true;
+            break;
+        }
+    }
+    std::string out;
+    char buf[8192];
+    DWORD n = 0;
+    while (ReadFile(rPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        out.append(buf, n);
+        if (out.size() > 256 * 1024) {
+            out += "\n…(输出超256KB截断)";
+            break;
+        }
+    }
+    CloseHandle(rPipe);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (g_s.cancel.load()) return json{{"error", "cancelled"}}.dump();
+    json j;
+    j["ok"] = !timedOut && code == 0;
+    j["exit_code"] = (int)code;
+    j["output"] = trunc(ansiToUtf8(out), 30000);
+    if (timedOut) j["note"] = "超时" + std::to_string(timeoutS) + "s已终止";
+    return j.dump();
+}
+
 std::string execTool(const std::string& name, const std::string& argsStr) {
     json args = json::parse(argsStr, nullptr, false);
     if (args.is_discarded() || !args.is_object()) args = json::object();
@@ -326,6 +889,23 @@ std::string execTool(const std::string& name, const std::string& argsStr) {
     }
     if (name == "screenshot") return toolScreenshot(args);
     if (name == "lua") return toolLua(args);
+    if (name == "read" || name == "write" || name == "grep") {
+        if (!g_config.llmToolFile)
+            return json{{"error", name + " disabled (config llm.tool_file=false)"}}.dump();
+        if (name == "read") return toolRead(args);
+        if (name == "write") return toolWrite(args);
+        return toolGrep(args);
+    }
+    if (name == "web_search") {
+        if (!g_config.llmToolWeb)
+            return json{{"error", "web_search disabled (config llm.tool_web=false)"}}.dump();
+        return toolWebSearch(args);
+    }
+    if (name == "cmd") {
+        if (!g_config.llmToolCmd)
+            return json{{"error", "cmd disabled (config llm.tool_cmd=false)"}}.dump();
+        return toolCmd(args);
+    }
     return json{{"error", "unknown tool: " + name}}.dump();
 }
 
@@ -530,6 +1110,8 @@ nlohmann::json getStatus() {
         j["history_len"] = S.history.size();
     }
     j["model"] = g_config.llmModel;
+    j["work_dir"] = workDir();                    // 实际生效(空=图片目录且无图)
+    j["work_dir_configured"] = !g_config.llmWorkDir.empty();
     return j;
 }
 
@@ -598,6 +1180,10 @@ nlohmann::json configJson() {
     j["temperature"] = g_config.llmTemperature;
     j["max_steps"] = g_config.llmMaxSteps;
     j["max_tokens"] = g_config.llmMaxTokens;
+    j["work_dir"] = g_config.llmWorkDir;
+    j["tool_file"] = g_config.llmToolFile;
+    j["tool_web"] = g_config.llmToolWeb;
+    j["tool_cmd"] = g_config.llmToolCmd;
     j["local"] = isLocalUrl(g_config.llmApiUrl);
     return j;
 }
@@ -640,6 +1226,16 @@ bool applyConfig(const nlohmann::json& cfg) {
         g_config.llmMaxTokens = v < 256 ? 256 : (v > 65536 ? 65536 : v);
         changed = true;
     }
+    if (cfg.contains("work_dir") && cfg["work_dir"].is_string()) {
+        std::string v = cfg["work_dir"].get<std::string>();
+        if (g_config.llmWorkDir != v) {
+            g_config.llmWorkDir = v;
+            changed = true;
+        }
+    }
+    setBool("tool_file", g_config.llmToolFile);
+    setBool("tool_web", g_config.llmToolWeb);
+    setBool("tool_cmd", g_config.llmToolCmd);
     if (changed) settingsSave();
     return changed;
 }

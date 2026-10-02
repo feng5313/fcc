@@ -304,6 +304,10 @@ struct FccConfig {
     float llmTemperature = 0.6f; // 采样温度(reasoning自动覆盖)
     int llmMaxSteps = 99999999;  // agent最大工具循环轮数(风主指示: 默认不设限)
     int llmMaxTokens = 30000;    // 单次请求max_tokens
+    std::string llmWorkDir;      // agent工作目录(空=当前图片目录; read/write/grep/cmd相对路径基准)
+    bool llmToolFile = true;     // 工具: read/write/grep(文件读写搜索)
+    bool llmToolWeb = true;      // 工具: web_search(网页搜索)
+    bool llmToolCmd = true;      // 工具: cmd(命令执行)
 
     // 启动行为
     bool waitPhysicsReady = true;  // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)

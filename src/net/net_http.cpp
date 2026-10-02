@@ -140,7 +140,8 @@ static void addHeaders(HINTERNET hRequest, const HttpHeaders& headers) {
 static HttpResult requestOnce(const std::string& method, const std::string& url,
                               const std::string& body, const HttpHeaders& headers,
                               uint32_t timeoutMs,
-                              const std::atomic<bool>* cancel = nullptr) {
+                              const std::atomic<bool>* cancel = nullptr,
+                              bool noProxy = false) {
     HttpResult rv;
 
     if (cancel && cancel->load(std::memory_order_relaxed)) {
@@ -152,8 +153,11 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
     wchar_t ua[64];
     swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR);
 
-    HINTERNET hSession = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSession = WinHttpOpen(
+        ua,
+        noProxy ? WINHTTP_ACCESS_TYPE_NO_PROXY
+                : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) { rv.err = GetLastError(); return rv; }
 
     // 超时：resolve=5s, connect=5s, send/receive=timeoutMs
@@ -228,11 +232,13 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
 }
 
 HttpResult get(const std::string& url, const HttpHeaders& headers,
-               uint32_t timeoutMs, const std::atomic<bool>* cancel) {
-    HttpResult rv = requestOnce("GET", url, std::string(), headers, timeoutMs, cancel);
+               uint32_t timeoutMs, const std::atomic<bool>* cancel,
+               bool noProxy) {
+    HttpResult rv = requestOnce("GET", url, std::string(), headers, timeoutMs,
+                                cancel, noProxy);
     if (!rv.ok() && isConnectClassError(rv.err))
         rv = requestOnce("GET", rewriteUrlIpv4(url), std::string(), headers,
-                         timeoutMs, cancel);
+                         timeoutMs, cancel, noProxy);
     return rv;
 }
 

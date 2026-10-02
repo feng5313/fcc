@@ -11,6 +11,8 @@
 #include <cstring>
 #include <string>
 
+#include <shlobj.h>   // SHBrowseForFolderW(工作目录浏览)
+
 #include <imgui.h>
 
 #include "../config.h"
@@ -37,6 +39,7 @@ char g_cfgKey[256] = "";
 bool g_cfgVision = true;
 bool g_cfgReasoning = false;
 int g_cfgMaxTokens = 30000;
+bool g_cfgToolFile = true, g_cfgToolWeb = true, g_cfgToolCmd = true;
 
 ImVec4 evColor(const std::string& type) {
     if (type == "user") return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
@@ -54,6 +57,9 @@ void loadCfgBuffers() {
     g_cfgVision = g_config.llmVision;
     g_cfgReasoning = g_config.llmReasoning;
     g_cfgMaxTokens = g_config.llmMaxTokens;
+    g_cfgToolFile = g_config.llmToolFile;
+    g_cfgToolWeb = g_config.llmToolWeb;
+    g_cfgToolCmd = g_config.llmToolCmd;
     g_cfgLoaded = true;
 }
 
@@ -66,6 +72,9 @@ void applyCfgBuffersNow() {
     cfg["vision"] = g_cfgVision;
     cfg["reasoning"] = g_cfgReasoning;
     cfg["max_tokens"] = g_cfgMaxTokens;
+    cfg["tool_file"] = g_cfgToolFile;
+    cfg["tool_web"] = g_cfgToolWeb;
+    cfg["tool_cmd"] = g_cfgToolCmd;
     applyConfig(cfg);
     g_viewer.showToast(_("配置已保存"));
 }
@@ -145,6 +154,15 @@ void renderChatWindow() {
         ImGui::SameLine();
         ImGui::Checkbox(_("思考"), &g_cfgReasoning);
         if (ImGui::IsItemEdited()) cfgDirty = true;
+        // 工具开关(文件=read/write/grep)
+        ImGui::Checkbox(_("文件"), &g_cfgToolFile);
+        if (ImGui::IsItemEdited()) cfgDirty = true;
+        ImGui::SameLine();
+        ImGui::Checkbox(_("网页"), &g_cfgToolWeb);
+        if (ImGui::IsItemEdited()) cfgDirty = true;
+        ImGui::SameLine();
+        ImGui::Checkbox(_("命令"), &g_cfgToolCmd);
+        if (ImGui::IsItemEdited()) cfgDirty = true;
         // Token滑条: < 按钮+滑条+> 按钮+右侧标签(同设置/编辑器面板滑条布局);
         // 步进1000, 长按重复; 滑条释放(拖动结束)才落盘, 按钮点击即落盘
         {
@@ -182,9 +200,9 @@ void renderChatWindow() {
     }
 
     // ── 中部: 事件历史区(填充剩余空间, 底部预留固定控件高度) ──
-    // 预留 = Spacing + 输入框高(72; 按钮组SameLine并排不另占高) + 状态栏行高 + 下边距
+    // 预留 = Spacing + 输入框高(72) + 状态行 + 工作目录行 + 下边距
     float reserve = ImGui::GetStyle().ItemSpacing.y + 72 +
-                    ImGui::GetTextLineHeight() + 12;
+                    ImGui::GetTextLineHeight() * 2 + 12;
     if (ImGui::BeginChild("##events", ImVec2(0, -reserve), true)) {
         // 渲染前记录用户滚动位置: 处于底部→跟随新内容; 上滚阅读→不打扰
         float maxYBefore = ImGui::GetScrollMaxY();
@@ -297,6 +315,38 @@ void renderChatWindow() {
     ImGui::PushStyleColor(ImGuiCol_Text, c);
     ImGui::TextUnformatted(line.c_str());
     ImGui::PopStyleColor();
+
+    // ── 最底第二行: 工作目录(默认图片目录) + 浏览修改 ──
+    std::string wd = st.value("work_dir", "");
+    if (wd.empty()) wd = _("(图片目录)");
+    std::string wdLine = std::string(_("工作目录")) + ": " + wd;
+    if (wdLine.size() > 90) wdLine = "…" + wdLine.substr(wdLine.size() - 89);
+    ImGui::TextUnformatted(wdLine.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(_("浏览"))) {
+#ifdef _WIN32
+        BROWSEINFOW bi = {};
+        bi.hwndOwner = nullptr;
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        bi.lpszTitle = L"AI assistant work directory";
+        LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+        if (pidl) {
+            wchar_t pathW[MAX_PATH];
+            if (SHGetPathFromIDListW(pidl, pathW)) {
+                int len = WideCharToMultiByte(CP_UTF8, 0, pathW, -1, nullptr,
+                                              0, nullptr, nullptr);
+                std::string s(len > 0 ? len - 1 : 0, '\0');
+                if (len > 1)
+                    WideCharToMultiByte(CP_UTF8, 0, pathW, -1, s.data(), len,
+                                        nullptr, nullptr);
+                json cfg;
+                cfg["work_dir"] = s;
+                applyConfig(cfg);   // 内部 settingsSave 持久化
+            }
+            CoTaskMemFree(pidl);
+        }
+#endif
+    }
 
     g_open = open;
     ImGui::End();

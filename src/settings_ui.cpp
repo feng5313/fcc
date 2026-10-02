@@ -928,6 +928,10 @@ static json configToJson() {
   j["llm"]["temperature"] = g_config.llmTemperature;
   j["llm"]["max_steps"] = g_config.llmMaxSteps;
   j["llm"]["max_tokens"] = g_config.llmMaxTokens;
+  j["llm"]["work_dir"] = g_config.llmWorkDir;
+  j["llm"]["tool_file"] = g_config.llmToolFile;
+  j["llm"]["tool_web"] = g_config.llmToolWeb;
+  j["llm"]["tool_cmd"] = g_config.llmToolCmd;
   return j;
 }
 
@@ -1394,6 +1398,10 @@ static void jsonToConfig(const json &j) {
   if (g_config.llmMaxSteps < 1000)
     g_config.llmMaxSteps = 99999999;  // 迁移旧默认/旧clamp存量值(16/64)→不设限
   g_config.llmMaxTokens = get("llm", "max_tokens", g_config.llmMaxTokens);
+  g_config.llmWorkDir = get("llm", "work_dir", g_config.llmWorkDir);
+  g_config.llmToolFile = get("llm", "tool_file", g_config.llmToolFile);
+  g_config.llmToolWeb = get("llm", "tool_web", g_config.llmToolWeb);
+  g_config.llmToolCmd = get("llm", "tool_cmd", g_config.llmToolCmd);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }

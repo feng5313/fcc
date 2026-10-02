@@ -41,10 +41,12 @@ constexpr uint32_t kDefaultTimeoutMs = 15000;
 // GET 请求。url 形如 https://host/path?query（http 也支持）。
 // cancel 非空时在请求前与每个接收分块间检查，置位即中止
 // （err=ERROR_CANCELLED；供大文件下载的即时取消）。
+// noProxy=true 绕过系统代理直连(搜索类请求避免代理出口被降级)。
 HttpResult get(const std::string& url,
                const HttpHeaders& headers = {},
                uint32_t timeoutMs = kDefaultTimeoutMs,
-               const std::atomic<bool>* cancel = nullptr);
+               const std::atomic<bool>* cancel = nullptr,
+               bool noProxy = false);
 
 // POST 请求（body 原始字节；Content-Type 等由 headers 传入，缺省 application/json）。
 HttpResult post(const std::string& url,
