@@ -19,4 +19,12 @@ void renderChatWindow();
 // Ctrl+C/Ctrl+A 不透传全局keybind, 同热重载报错窗口语义)
 bool isTextSelectFocused();
 
+// AI助手任一输入框(对话输入/选择文本)是否持有键盘焦点:
+// input_handler据此拦截除Esc外的全部按键不透传全局keybind
+bool isInputFocused();
+
+// AI窗口打开且键盘焦点在窗口内(输入框/任意控件): 所有按键(含Esc,
+// Esc由窗口消费=隐藏)都不透传全局keybind
+bool wantsKeyCapture();
+
 } // namespace llm

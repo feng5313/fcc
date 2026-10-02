@@ -58,9 +58,16 @@ bool g_selectMode = false;
 std::string g_selBuf;            // 纯文本拼接缓冲
 int g_selVer = -1;               // 版本(=事件总数, 变化重建)
 bool g_selScrollArm = false;     // 滚底武装(版本变更下帧应用)
-bool g_selAllPending = false;    // Ctrl+A/菜单全选延迟状态机
 ImGuiID g_selTextId = 0;         // multiline item id
 bool g_selFocused = false;       // 选择模式multiline激活态(供input_handler)
+bool g_inputFocused = false;     // 对话输入框激活态(供input_handler透传守卫)
+
+// 富模式右键菜单目标快照(右键时刻值拷贝, 防事件列表变化悬垂)
+bool g_richCtxValid = false;     // 右键时鼠标在某事件上
+bool g_richCtxImg = false;       // 目标是缩略图(否则事件文本)
+bool g_richCtxStream = false;    // 目标是流式文本
+std::string g_richCtxText;       // 目标文本内容
+std::string g_richCtxB64;        // 目标缩略图b64 PNG
 
 // 事件缩略图纹理缓存(eventIndex → texture; 上限16张LRU式淘汰)
 struct ThumbTex {
@@ -98,6 +105,101 @@ bool b64DecodeTo(const std::string& in, std::vector<uint8_t>& out) {
         }
     }
     return !out.empty();
+}
+
+// PNG b64 → 系统剪贴板(CF_DIBV5+CF_DIB+PNG三格式, 兼容位图粘贴与透明度)
+bool copyPngB64ToClipboard(const std::string& b64Png) {
+#ifdef _WIN32
+    std::vector<uint8_t> png;
+    if (!b64DecodeTo(b64Png, png)) return false;
+    int w = 0, h = 0, n = 0;
+    stbi_uc* px = stbi_load_from_memory(png.data(), (int)png.size(), &w, &h,
+                                        &n, 4);
+    if (!px || w <= 0 || h <= 0) {
+        if (px) stbi_image_free(px);
+        return false;
+    }
+    // RGBA→BGRA(自上而下, bV5Height为正=bottom-up故取负)
+    const size_t pxBytes = (size_t)w * h * 4;
+    std::vector<uint8_t> bgra(pxBytes);
+    for (size_t i = 0; i < pxBytes; i += 4) {
+        bgra[i] = px[i + 2];
+        bgra[i + 1] = px[i + 1];
+        bgra[i + 2] = px[i];
+        bgra[i + 3] = px[i + 3];
+    }
+    stbi_image_free(px);
+    // DIBV5头 + 像素 / DIB头(BITMAPINFOHEADER) + 像素
+    BITMAPV5HEADER v5{};
+    v5.bV5Size = sizeof(v5);
+    v5.bV5Width = w;
+    v5.bV5Height = -h;   // 负=自上而下
+    v5.bV5Planes = 1;
+    v5.bV5BitCount = 32;
+    v5.bV5Compression = BI_BITFIELDS;
+    v5.bV5RedMask = 0x00FF0000;
+    v5.bV5GreenMask = 0x0000FF00;
+    v5.bV5BlueMask = 0x000000FF;
+    v5.bV5AlphaMask = 0xFF000000;
+    v5.bV5CSType = LCS_sRGB;
+    v5.bV5Intent = LCS_GM_IMAGES;
+    v5.bV5SizeImage = (DWORD)pxBytes;
+    bool ok = false;
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        // CF_DIBV5
+        HGLOBAL gv5 = GlobalAlloc(GMEM_MOVEABLE, sizeof(v5) + pxBytes);
+        if (gv5) {
+            uint8_t* dst = (uint8_t*)GlobalLock(gv5);
+            if (dst) {
+                memcpy(dst, &v5, sizeof(v5));
+                memcpy(dst + sizeof(v5), bgra.data(), pxBytes);
+                GlobalUnlock(gv5);
+                SetClipboardData(CF_DIBV5, gv5) ? ok = true : GlobalFree(gv5);
+            } else
+                GlobalFree(gv5);
+        }
+        // CF_DIB(老应用兼容: BITMAPINFOHEADER+像素)
+        BITMAPINFOHEADER bi{};
+        bi.biSize = sizeof(bi);
+        bi.biWidth = w;
+        bi.biHeight = -h;
+        bi.biPlanes = 1;
+        bi.biBitCount = 32;
+        bi.biCompression = BI_RGB;
+        bi.biSizeImage = (DWORD)pxBytes;
+        HGLOBAL gdib = GlobalAlloc(GMEM_MOVEABLE, sizeof(bi) + pxBytes);
+        if (gdib) {
+            uint8_t* dst = (uint8_t*)GlobalLock(gdib);
+            if (dst) {
+                memcpy(dst, &bi, sizeof(bi));
+                memcpy(dst + sizeof(bi), bgra.data(), pxBytes);
+                GlobalUnlock(gdib);
+                SetClipboardData(CF_DIB, gdib);
+            } else
+                GlobalFree(gdib);
+        }
+        // PNG format(透明度无损, 支持的应用优先取)
+        UINT pngFmt = RegisterClipboardFormatA("PNG");
+        if (pngFmt) {
+            HGLOBAL gp = GlobalAlloc(GMEM_MOVEABLE, png.size());
+            if (gp) {
+                uint8_t* dst = (uint8_t*)GlobalLock(gp);
+                if (dst) {
+                    memcpy(dst, png.data(), png.size());
+                    GlobalUnlock(gp);
+                    SetClipboardData(pngFmt, gp);
+                } else
+                    GlobalFree(gp);
+            }
+        }
+        CloseClipboard();
+    }
+    return ok;
+#else
+    (void)b64Png;
+    return false;
+#endif
 }
 
 const char* tagOf(const std::string& type) {
@@ -143,10 +245,12 @@ void drawEventThumb(int index, const std::string& b64) {
     if (it->second.tex) {
         void* srv = dx11GetTextureSRV(it->second.tex);
         if (srv) {
-            float maxW = ImGui::GetContentRegionAvail().x * 0.6f;
-            float scale = it->second.w > 0
-                              ? std::min(1.0f, maxW / (float)it->second.w)
-                              : 1.0f;
+            // 缩略图: 等比缩放, 长宽均不超过256
+            const float kMaxThumb = 256.0f;
+            float scale = 1.0f;
+            if (it->second.w > 0 && it->second.h > 0)
+                scale = std::min(1.0f, std::min(kMaxThumb / (float)it->second.w,
+                                                kMaxThumb / (float)it->second.h));
             ImGui::Image((ImTextureID)(intptr_t)srv,
                          ImVec2(it->second.w * scale, it->second.h * scale));
         }
@@ -216,6 +320,17 @@ void toggleChatWindow() { setChatWindowOpen(!g_open); }
 bool isChatWindowOpen() { return g_open; }
 bool isTextSelectFocused() { return g_open && g_selectMode && g_selFocused; }
 
+// AI助手任一输入框(对话/选择文本)持有键盘焦点: input_handler据此拦截
+// 除Esc外的全部按键不透传全局keybind(打字场景防误触发删除/复制等)
+bool isInputFocused() { return isTextSelectFocused() || (g_open && g_inputFocused); }
+
+// 窗口(含子窗)是否持有键盘焦点(每帧由renderChatWindow刷新; Esc消费判定)
+bool g_winFocused = false;
+
+// input_handler全键拦截判定: AI窗口打开且键盘焦点在本窗口(输入框/任意控件)
+// → 所有按键(含Esc, Esc由本窗口消费=隐藏窗口)不透传全局keybind
+bool wantsKeyCapture() { return g_open && (isInputFocused() || g_winFocused); }
+
 // 会话清空联动: 事件index归零, 缩略图纹理与选择缓冲必须重置(防index错配)
 static void resetEventVisuals() {
 #ifdef FCC_USE_DX11
@@ -253,6 +368,17 @@ void renderChatWindow() {
     bool open = g_open;
     if (!ImGui::Begin(_("AI助手"), &open)) {
         g_open = open;
+        g_winFocused = false;
+        ImGui::End();
+        return;
+    }
+
+    // 键盘焦点在本窗口(输入框/任意控件): 供input_handler全键拦截判定
+    g_winFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    // Esc: 隐藏窗口(会话内容/输入保留, 不清session); 消费后不透传全局keybind
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        setChatWindowOpen(false);
+        g_winFocused = false;
         ImGui::End();
         return;
     }
@@ -367,7 +493,7 @@ void renderChatWindow() {
                 ImGuiInputTextFlags_ReadOnly);
             g_selTextId = ImGui::GetItemID();
             g_selFocused = ImGui::GetActiveID() == g_selTextId;
-            // 右键菜单: 复制/全选
+            // 右键菜单: 复制(选区或全部) / 复制全部
             if (ImGui::BeginPopupContextItem("##llm_sel_ctx")) {
                 if (ImGui::MenuItem(_("复制"), "Ctrl+C", false, true)) {
                     std::string cp = g_selBuf;
@@ -383,27 +509,10 @@ void renderChatWindow() {
                     }
                     if (!cp.empty()) ImGui::SetClipboardText(cp.c_str());
                 }
-                if (ImGui::MenuItem(_("全选"), "Ctrl+A", false, true)) {
-                    ImGuiInputTextState* ist =
-                        ImGui::GetInputTextState(g_selTextId);
-                    if (ist && ImGui::GetActiveID() == g_selTextId)
-                        ist->SelectAll();
-                    else
-                        g_selAllPending = true;
-                }
+                if (ImGui::MenuItem(_("复制全部"), nullptr, false,
+                                    !g_selBuf.empty()))
+                    ImGui::SetClipboardText(g_selBuf.c_str());
                 ImGui::EndPopup();
-            }
-            // 全选延迟状态机(未激活先激活, 下帧补SelectAll)
-            if (g_selAllPending) {
-                ImGuiInputTextState* ist =
-                    ImGui::GetInputTextState(g_selTextId);
-                if (ist && ImGui::GetActiveID() == g_selTextId) {
-                    ist->SelectAll();
-                    ist->CursorFollow = true;
-                    g_selAllPending = false;
-                } else {
-                    ImGui::ActivateItemByID(g_selTextId);
-                }
             }
         } else {
             g_selFocused = false;
@@ -411,6 +520,11 @@ void renderChatWindow() {
             // 渲染前记录用户滚动位置: 处于底部→跟随新内容; 上滚阅读→不打扰
             float maxYBefore = ImGui::GetScrollMaxY();
             bool wasBottom = ImGui::GetScrollY() >= maxYBefore - 60.0f;
+            // 右键目标捕获(本帧hover: 事件文本/缩略图/流式文本)
+            int hovIdx = -1;
+            bool hovImg = false;
+            const AgentEvent* hovEv = nullptr;
+            const std::string* hovStream = nullptr;
             for (const auto& e : evs) {
                 ImGui::PushStyleColor(ImGuiCol_Text, evColor(e.type));
                 ImGui::PushStyleColor(ImGuiCol_Text,
@@ -424,10 +538,19 @@ void renderChatWindow() {
                 ImGui::TextUnformatted(e.text.c_str());
                 ImGui::PopTextWrapPos();
                 ImGui::PopStyleColor();
+                if (ImGui::IsItemHovered()) {   // 事件文本hover
+                    hovIdx = e.index;
+                    hovImg = false;
+                    hovEv = &e;
+                }
                 if (!e.imageB64Png.empty()) {   // 多模态截图缩略图
                     drawEventThumb(e.index, e.imageB64Png);
-                    if (ImGui::IsItemHovered())
+                    if (ImGui::IsItemHovered()) {   // 缩略图hover(优先)
+                        hovIdx = e.index;
+                        hovImg = true;
+                        hovEv = &e;
                         ImGui::SetTooltip("%s", _("多模态截图(已发给模型)"));
+                    }
                 }
                 ImGui::Spacing();
             }
@@ -440,6 +563,47 @@ void renderChatWindow() {
                 ImGui::TextUnformatted(stream.c_str());
                 ImGui::PopTextWrapPos();
                 ImGui::PopStyleColor();
+                if (ImGui::IsItemHovered()) {
+                    hovIdx = -2;   // 流式文本(非事件)
+                    hovEv = nullptr;
+                    hovImg = false;
+                    hovStream = &stream;
+                }
+            }
+            // 右键菜单: 复制(鼠标位置文本或缩略图) / 复制全部
+            if (ImGui::IsWindowHovered() &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+                !ImGui::IsAnyItemActive()) {
+                g_richCtxImg = hovImg;
+                g_richCtxValid = hovIdx != -1;
+                g_richCtxStream = hovIdx == -2;
+                g_richCtxText =
+                    hovStream ? *hovStream : (hovEv ? hovEv->text : "");
+                g_richCtxB64 = (hovEv && hovImg) ? hovEv->imageB64Png : "";
+                ImGui::OpenPopup("##llm_rich_ctx");
+            }
+            if (ImGui::BeginPopup("##llm_rich_ctx")) {
+                const char* cpLabel =
+                    g_richCtxImg ? _("复制(图像)")
+                    : g_richCtxStream ? _("复制(文本)")
+                                      : _("复制(文本)");
+                if (ImGui::MenuItem(cpLabel, nullptr, false, g_richCtxValid ||
+                                                           g_richCtxStream)) {
+                    if (g_richCtxImg)
+                        copyPngB64ToClipboard(g_richCtxB64);
+                    else if (!g_richCtxText.empty())
+                        ImGui::SetClipboardText(g_richCtxText.c_str());
+                }
+                bool hasAll = !evs.empty() || !stream.empty();
+                if (ImGui::MenuItem(_("复制全部"), nullptr, false, hasAll)) {
+                    std::string all;
+                    for (const auto& e : evs)
+                        all += e.time + " " + tagOf(e.type) + " " + e.text +
+                               "\n\n";
+                    if (!stream.empty()) all += stream;
+                    if (!all.empty()) ImGui::SetClipboardText(all.c_str());
+                }
+                ImGui::EndPopup();
             }
             // 仅当用户位于底部时贴底跟随新内容(修复running/新事件强制弹底)
             if (wasBottom) ImGui::SetScrollY(ImGui::GetScrollMaxY() + 100.0f);
@@ -463,6 +627,7 @@ void renderChatWindow() {
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
         !ImGui::IsKeyDown(ImGuiMod_Shift))
         send = true;
+    g_inputFocused = ImGui::IsItemFocused();   // 透传守卫: 含running只读态
     if (g_input[0] == '\0') {   // 占位提示(输入框内左上, 灰色)
         ImVec2 rmin = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddText(

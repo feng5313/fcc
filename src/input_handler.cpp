@@ -1950,10 +1950,11 @@ static void processKeyboard(double curTime) {
       continue;
     }
 
-    // AI助手选择文本模式multiline持有焦点: Ctrl+C/Ctrl+A由文本框处理,
-    // 不透传全局keybind(同热重载报错窗口语义; ReadOnly框WantTextInput不置位)
-    if (llm::isTextSelectFocused() && ctrl && !shift && !alt &&
-        (glfwKey == GLFW_KEY_C || glfwKey == GLFW_KEY_A))
+    // AI助手窗口持有键盘焦点(输入框/任意控件): 全部按键不透传全局keybind。
+    // Esc由AI窗口自身消费=隐藏窗口(保留会话); 其余键在打字场景防误触发
+    // 删除/复制/切换等。WantTextInput/WantCaptureKeyboard守卫不覆盖ReadOnly
+    // 框且只拦字符类, 不足以防F键/方向键/Delete/热键泄漏。
+    if (llm::wantsKeyCapture())
       continue;
 
     dbgPrint("[kbd-probe] edge glfw=%d vk=%X mods=%d wantText=%d\n", glfwKey,
