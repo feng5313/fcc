@@ -560,7 +560,8 @@ void renderChatWindow() {
     // 运行中仍可输入(预编辑下一句); Enter发送由!running守卫, 不会误发
     ImGui::InputTextMultiline("##llm_input", g_input, sizeof(g_input),
                               ImVec2(-96, 72), ImGuiInputTextFlags_None);
-    if (!running && ImGui::IsItemFocused() &&
+    // Enter发送(运行中亦可: startChat自动中止当前轮+接新指令) / Shift+Enter换行
+    if (ImGui::IsItemFocused() &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter) ||
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
         !ImGui::IsKeyDown(ImGuiMod_Shift))
@@ -586,7 +587,7 @@ void renderChatWindow() {
         resetEventVisuals();
     }
     ImGui::EndGroup();
-    if (send && !running) {
+    if (send) {
         bool hasText = false;   // 纯空白(回车插入的\n/空格)不发送
         for (const char* p = g_input; *p; ++p) {
             if (*p != '\n' && *p != '\r' && *p != ' ' && *p != '\t') {
@@ -595,7 +596,7 @@ void renderChatWindow() {
             }
         }
         if (hasText) {
-            startChat(g_input);
+            startChat(g_input);   // 运行中: 中止当前轮自动接新指令
             g_input[0] = '\0';
         }
     }
