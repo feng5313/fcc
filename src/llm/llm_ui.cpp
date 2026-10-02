@@ -149,20 +149,22 @@ void renderChatWindow() {
                          ImGuiInputTextFlags_Password);
         if (ImGui::IsItemDeactivatedAfterEdit()) cfgDirty = true;
         ImGui::PopItemWidth();
+        // 全部勾选框一行(宽窗5个一行; 窄窗自动换行不溢出)
+        auto cfgCheckbox = [&](const char* label, bool* v) {
+            float w = ImGui::CalcTextSize(label).x +
+                      ImGui::GetFrameHeight() + 20;
+            if (ImGui::GetCursorPosX() + w <=
+                ImGui::GetContentRegionMax().x)
+                ImGui::SameLine();
+            ImGui::Checkbox(label, v);
+            if (ImGui::IsItemEdited()) cfgDirty = true;
+        };
         ImGui::Checkbox(_("视觉"), &g_cfgVision);
         if (ImGui::IsItemEdited()) cfgDirty = true;
-        ImGui::SameLine();
-        ImGui::Checkbox(_("思考"), &g_cfgReasoning);
-        if (ImGui::IsItemEdited()) cfgDirty = true;
-        // 工具开关(文件=read/write/grep)
-        ImGui::Checkbox(_("文件"), &g_cfgToolFile);
-        if (ImGui::IsItemEdited()) cfgDirty = true;
-        ImGui::SameLine();
-        ImGui::Checkbox(_("网页"), &g_cfgToolWeb);
-        if (ImGui::IsItemEdited()) cfgDirty = true;
-        ImGui::SameLine();
-        ImGui::Checkbox(_("命令"), &g_cfgToolCmd);
-        if (ImGui::IsItemEdited()) cfgDirty = true;
+        cfgCheckbox(_("思考"), &g_cfgReasoning);
+        cfgCheckbox(_("文件"), &g_cfgToolFile);
+        cfgCheckbox(_("网页"), &g_cfgToolWeb);
+        cfgCheckbox(_("命令"), &g_cfgToolCmd);
         // Token滑条: < 按钮+滑条+> 按钮+右侧标签(同设置/编辑器面板滑条布局);
         // 步进1000, 长按重复; 滑条释放(拖动结束)才落盘, 按钮点击即落盘
         {
@@ -200,9 +202,9 @@ void renderChatWindow() {
     }
 
     // ── 中部: 事件历史区(填充剩余空间, 底部预留固定控件高度) ──
-    // 预留 = Spacing + 输入框高(72) + 状态行 + 工作目录行 + 下边距
+    // 预留 = Spacing + 输入框高(72) + 状态行(单行含工作目录) + 下边距
     float reserve = ImGui::GetStyle().ItemSpacing.y + 72 +
-                    ImGui::GetTextLineHeight() * 2 + 12;
+                    ImGui::GetTextLineHeight() + 12;
     if (ImGui::BeginChild("##events", ImVec2(0, -reserve), true)) {
         // 渲染前记录用户滚动位置: 处于底部→跟随新内容; 上滚阅读→不打扰
         float maxYBefore = ImGui::GetScrollMaxY();
@@ -216,11 +218,11 @@ void renderChatWindow() {
             ImGui::TextUnformatted(e.time.c_str());
             ImGui::PopStyleColor();
             ImGui::SameLine();
-            const char* tag = e.type == "user"        ? "[我]"
-                              : e.type == "assistant" ? "[AI]"
-                              : e.type == "tool_call" ? "[调用]"
-                              : e.type == "tool_result" ? "[结果]"
-                                                        : "[信息]";
+            const char* tag = e.type == "user"        ? _("[我]")
+                              : e.type == "assistant" ? _("[AI]")
+                              : e.type == "tool_call" ? _("[调用]")
+                              : e.type == "tool_result" ? _("[结果]")
+                                                        : _("[信息]");
             ImGui::TextUnformatted(tag);
             ImGui::SameLine();
             ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
@@ -291,37 +293,53 @@ void renderChatWindow() {
         }
     }
 
-    // ── 最底: 状态栏(输入框下方) ──
-    std::string line = std::string(_("状态")) + ": " + state;
+    // ── 最底: 状态栏单行(状态词高亮色 + 步/时长/工具/debug地址 + 工作目录 + 浏览) ──
+    ImVec4 stColor = ImVec4(0.75f, 0.75f, 0.75f, 1.0f);   // idle灰
+    if (state == "running") stColor = ImVec4(0.55f, 1.0f, 0.55f, 1.0f);
+    else if (state == "done") stColor = ImVec4(0.45f, 0.80f, 1.0f, 1.0f);
+    else if (state == "error") stColor = ImVec4(1.0f, 0.40f, 0.40f, 1.0f);
+    else if (state == "cancelled") stColor = ImVec4(1.0f, 0.85f, 0.30f, 1.0f);
+    const char* stateName = state == "running"     ? _("运行中")
+                            : state == "done"      ? _("完成")
+                            : state == "error"     ? _("错误")
+                            : state == "cancelled" ? _("已取消")
+                                                   : _("空闲");
+    auto seg = [](const std::string& s) {   // 默认色文本段+段间距
+        ImGui::TextUnformatted(s.c_str());
+        ImGui::SameLine(0, 12);
+    };
+    ImGui::TextUnformatted(_("状态"));
+    ImGui::SameLine(0, 0);
+    seg(":");
+    ImGui::PushStyleColor(ImGuiCol_Text, stColor);
+    ImGui::TextUnformatted(stateName);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0, 12);
     if (running) {
         int mx = st.value("max_steps", 0);
         int sp = st.value("step", 0);
-        line += mx < 99999999 ? "  " + std::to_string(sp) + "/" +
-                                  std::to_string(mx)
-                              : "  " + std::to_string(sp) + "步";
+        seg(mx < 99999999 ? std::to_string(sp) + "/" + std::to_string(mx)
+                          : std::to_string(sp) + _("步"));
     }
-    long long ms = st.value("elapsed_ms", (long long)0);
-    line += "  " + std::to_string(ms / 1000) + "s";
-    std::string lt = st.value("last_tool", "");
-    if (!lt.empty()) line += "  " + lt;
-    // debug-server 信息(开窗自动启动; 未运行显示off)
-    if (debugServerRunning() && Env::instance().debugServerPort > 0)
-        line += "  http://127.0.0.1:" + std::to_string(Env::instance().debugServerPort);
-    else
-        line += "  debug-server: off";
-    ImVec4 c = running ? ImVec4(0.55f, 1.0f, 0.55f, 1.0f)
-                       : (state == "error" ? ImVec4(1.0f, 0.45f, 0.45f, 1.0f)
-                                           : ImVec4(0.8f, 0.8f, 0.8f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text, c);
-    ImGui::TextUnformatted(line.c_str());
-    ImGui::PopStyleColor();
-
-    // ── 最底第二行: 工作目录(默认图片目录) + 浏览修改 ──
-    std::string wd = st.value("work_dir", "");
-    if (wd.empty()) wd = _("(图片目录)");
-    std::string wdLine = std::string(_("工作目录")) + ": " + wd;
-    if (wdLine.size() > 90) wdLine = "…" + wdLine.substr(wdLine.size() - 89);
-    ImGui::TextUnformatted(wdLine.c_str());
+    seg(std::to_string(st.value("elapsed_ms", (long long)0) / 1000) + "s");
+    {
+        std::string lt = st.value("last_tool", "");
+        if (!lt.empty()) seg(lt);
+    }
+    seg(debugServerRunning() && Env::instance().debugServerPort > 0
+            ? "http://127.0.0.1:" +
+                  std::to_string(Env::instance().debugServerPort)
+            : std::string("debug-server: off"));
+    {
+        // 工作目录(默认图片目录; 尾部50字符截断)
+        std::string wd = st.value("work_dir", "");
+        if (wd.empty()) wd = _("(图片目录)");
+        std::string wdLine = std::string(_("工作目录")) + ": " + wd;
+        if (wdLine.size() > 50) wdLine = "…" + wdLine.substr(wdLine.size() - 49);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.70f, 0.85f, 1.0f, 1.0f));
+        ImGui::TextUnformatted(wdLine.c_str());
+        ImGui::PopStyleColor();
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton(_("浏览"))) {
 #ifdef _WIN32
