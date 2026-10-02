@@ -449,6 +449,9 @@ void renderChatWindow() {
             ImGui::TextUnformatted(_("最大输出"));
             if (sliderDone) cfgDirty = true;
         }
+        // 任一配置项变更 → 立即应用+落盘(g_config+settingsSave持久化)
+        // (勾选"思考"等重启回退bug: cfgDirty只置位无消费)
+        if (cfgDirty) applyCfgBuffersNow();
         ImGui::Separator();
     }
 
