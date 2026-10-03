@@ -3175,8 +3175,17 @@ int main(int argc, char **argv) {
         InjectSuppressGuard isup;
         isup.engage();
         double wg0 = platformGetTime();
+        // #2108: GPU驱动初始化串行锁 — glfwInit(驱动wgl探测ctx)+worker窗口
+        // +热重载bg共享窗口的创建全在NV驱动全局锁上排队; 多实例并发启动时
+        // GL ctx创建与D3D设备创建互相无界阻塞(实测CreateWindow 11.6s, 无
+        // 并行fcc也被拖20s+未返回 → "鱼十几秒~2分钟"+双开忙碌光标根因)。
+        // 8s有界等待, 超时照跑(临界区=窗口创建~40-300ms短事务, 不死锁;
+        // 单实例常态立即获得=零开销)。
+        const bool gpuLk = gpuInitLockAcquire(8000);
+        if (!gpuLk) dbgPrint("[Z6c] GPU初始化锁8s超时, 无锁直跑\n");
         if (!glfwInit()) {
           dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
+          if (gpuLk) gpuInitLockRelease();
           s_glCtxFailed = true;
           s_partAsync.store(3);
           return;
@@ -3209,6 +3218,7 @@ int main(int argc, char **argv) {
         if (!win) {
           dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
                    "VM/无OpenGL驱动环境下粒子系统不可用)\n");
+          if (gpuLk) gpuInitLockRelease();
           s_glCtxFailed = true;
           s_partAsync.store(3);
           return;
@@ -3243,6 +3253,9 @@ int main(int argc, char **argv) {
                 dbgPrint("[Z6c] 热重载后台GL窗口创建失败(particles组走兜底)\n");
             }
         }
+        // #2108: 两次GL ctx创建完成 → 归还GPU初始化锁(initParticleUI是
+        // shader加载(GLCache命中~ms级), 不入临界区避免拉长占用)
+        if (gpuLk) gpuInitLockRelease();
         // base-first下init建基础版
         // 不依赖注入落地(注入版由part2后后台线程补编译adopt), 无需等
         // lua扫描(扫描~190ms, 慢机2.5s上限, 等待白拖启动)。
@@ -3604,8 +3617,11 @@ int main(int argc, char **argv) {
     // glfwInit / glfwCreateWindow 必须在主线程。Win32 下窗口归创建线程所有；
     // 若在 detach 后台线程里创建，线程退出后 HWND/GL 上下文失效 → 粒子永不显示。
     // 重活 (shader 编译 / initParticleUI) 仍放到后台，避免卡住 Present。
+    // #2108: 主线程GL ctx创建进GPU初始化串行锁(同worker路径语义, 8s有界)。
+    const bool gpuLkL = gpuInitLockAcquire(8000);
     if (!glfwInit()) {
       dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
+      if (gpuLkL) gpuInitLockRelease();
       s_glCtxFailed = true;
       return;
     }
@@ -3623,6 +3639,7 @@ int main(int argc, char **argv) {
     GLFWwindow* win =
         glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
     glfwDefaultWindowHints();
+    if (gpuLkL) gpuInitLockRelease();
     if (!win) {
       dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
                "VM/无OpenGL驱动环境下粒子系统不可用)\n");
@@ -5873,6 +5890,7 @@ int main(int argc, char **argv) {
         if (wDt < 0.0f) wDt = 0.0f;
         if (wDt > 0.25f) wDt = 0.25f;
         weather::frameUpdate(wDt);
+        weather::syncWeatherParticles(wDt);   // 天气→雨/雪/冰雹/闪电发射器 (#9632)
         weather::autoSaveIfChanged(wNow);
       }
 

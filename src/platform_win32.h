@@ -39,6 +39,15 @@ void killExistingInstance(bool killResident = false);
 /// 终止其他音乐模式 fcc.exe 进程（即使处于速退关闭(驻留)也终止）
 void killMusicInstances();
 
+/// GPU驱动初始化串行锁(#2108): 机器级命名互斥(同名对象跨进程+同进程线程间
+/// 均生效)。NV驱动对GL上下文创建与D3D设备创建有全局串行锁, 多实例/多线程
+/// 并发初始化在驱动锁上无界排队(实测GL CreateWindow 11.6s/20s+, 双开忙碌
+/// 光标十几秒)。fcc全部GL ctx创建(glfw窗口)与D3D11CreateDevice进本锁 →
+/// 初始化阶段串行化, 有界等待超时照跑(短临界区~40-300ms, 永不死锁)。
+/// 返回true=持锁(须gpuInitLockRelease归还); false=超时/失败, 调用方无锁直跑。
+bool gpuInitLockAcquire(DWORD timeoutMs);
+void gpuInitLockRelease();
+
 /// 注册窗口类 + 设置过程 AppUserModelID 用于任务栏
 void registerWindowClass(HICON hIcon);
 

@@ -265,6 +265,28 @@ void killExistingInstance(bool killResident) {
 }
 
 // ============================================================================
+// GPU驱动初始化串行锁(#2108) — 命名互斥对象" FCC gpu init serialize"
+// 同名内核对象跨进程+同进程多线程均生效。NV驱动对GL ctx创建与D3D设备
+// 创建有全局串行锁: 多实例/多线程并发初始化在驱动锁上无界排队
+// (实测GL CreateWindow 11.6s/20s+, 双开忙碌光标十几秒)。fcc全部GL ctx
+// 创建与D3D11CreateDevice进本锁 → 启动初始化串行化, 有界等待超时照跑
+// (临界区=短窗口创建~40-300ms, 永不死锁)。
+// ============================================================================
+static HANDLE g_hGpuInitLock = nullptr;
+
+bool gpuInitLockAcquire(DWORD timeoutMs) {
+    if (!g_hGpuInitLock) {
+        g_hGpuInitLock = CreateMutexW(nullptr, FALSE, L"FccGpuInitLock");
+        if (!g_hGpuInitLock) return false;  // 创建失败: 不阻塞启动, 无锁直跑
+    }
+    return WaitForSingleObject(g_hGpuInitLock, timeoutMs) == WAIT_OBJECT_0;
+}
+
+void gpuInitLockRelease() {
+    if (g_hGpuInitLock) ReleaseMutex(g_hGpuInitLock);  // 仅持锁线程调用(成对)
+}
+
+// ============================================================================
 // 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使速退关闭(驻留)也终止）
 // 注意：同样要求 exe 完整路径相同，避免开发版/发布版相互干扰
 // ============================================================================
