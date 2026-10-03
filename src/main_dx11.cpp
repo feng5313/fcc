@@ -3164,6 +3164,10 @@ int main(int argc, char **argv) {
       // 不因线程退出而失效; 主线程零GL/零建窗(建窗~40ms在worker与主线程
       // 启动并行, 不阻塞主线程出图路径)。
       std::thread([&]() {
+        // #2108: 启动关键链提权 — 本线程的GPU初始化(glfwInit驱动wgl探测/
+        // ctx创建)+A/B哑帧在编译风暴(多python/cl满载)下按默认继承优先级
+        // 被调度饿死(实测无并行fcc时glfwInit >20s未返回 → 鱼十几秒不出)。
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         double t0 = platformGetTime();
         auto zms = [&]() {
           return (platformGetTime() - g_fccBootT0) * 1000.0;   // 绝对启动时刻
@@ -3577,6 +3581,9 @@ int main(int argc, char **argv) {
             if (wantWaterW && particles::g_particleUI)
               particles::g_particleUI->ensureWaterRippleParticle();
             s_pwReady.store(true);
+            // #2108: 启动关键链完成 → 降回常规优先级(常驻帧循环低负载,
+            // 不长期抢占; 提权只覆盖GPU初始化+part1/part2启动链)
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
             // gate已在part1-B帧后解除, 此处无需再动
             // 注入版后台换装 — part2(phys warmup)完成即解除抑制,
             // injectDirty经watcher(≤150ms+0.25s静默)派发particles组后台编译:
@@ -5747,7 +5754,9 @@ int main(int argc, char **argv) {
         const bool anyWater = hasWaterSurfaceCurves();
         const bool anyGround = hasGroundSurfaceCurves();
         const bool anySky = hasSkySurfaceCurves();
-        const bool anyObstacle = !anySky && hasObstacleCurves();
+        // 障碍 mask 天空存在时同样栅格化 (#9634: 天空/海洋 pass 采样做前景遮挡);
+        // atmos 云雾消费保持 Sky 优先分支不变, ripples 落点避障在天空场景同样合理
+        const bool anyObstacle = hasObstacleCurves();
         const bool anyForest = hasForestSwayCurves();
         const bool anyGrass = hasGrassSwayCurves();
         // 出图后前几帧禁止重栅格化 (prebake 已完成); 只更新启用/停用

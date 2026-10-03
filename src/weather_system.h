@@ -35,6 +35,12 @@ struct Params {
     float moonPhase = 0.5f;        // 月相 0 新月 ~ 0.5 满月 ~ 1
     float starIntensity = 1.0f;    // 星空强度 0~2
     float exposure = 1.0f;         // 天空/海洋曝光 0.3~2
+    float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)
+
+    // ── 天气粒子联动 (#9632) ──
+    int   precipKind = 0;          // 降水: 0关 1雨 2暴雨 3雪 4冰雹
+    float lightning = 0.0f;        // 闪电强度 0~1 (暴风雨默认带)
+    float snowAmount = 1.0f;       // (保留) 降雪密度倍率
 
     // ── 大气 ──
     float turbidity = 2.8f;        // 浑浊度 1.5~10 (2 晴空 6 霾 10 浓雾)
@@ -48,7 +54,7 @@ struct Params {
     float cloudWind = 14.0f;       // 云风速 0~60 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360
     float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
-    int   cloudQuality = 1;        // 0 低(1/4分辨率) 1 中(1/2) 2 高(1/1) 3 极高(1/1+步数)
+    // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
 
     // ── 海洋 / 湖泊 ──
     float waveHeight = 0.45f;      // 有效波高 0~2 m
@@ -95,6 +101,7 @@ struct State {
     float cloudWindX = 0.0f;         // 云风世界向量 (m/s)
     float cloudWindZ = 0.0f;
     bool  autoHorizon = true;        // horizonV 是否为自动解析
+    float flash = 0.0f;              // 闪电瞬时亮度 0~1 (#9632, 帧间指数衰减)
 };
 
 // 当前生效参数 (全局单实例; 面板/JSON加载写入)
@@ -104,6 +111,10 @@ const State& state();
 
 // 主循环每帧调用 (渲染帧内, dt 秒): 时间推进 + 状态派生
 void frameUpdate(float dt);
+
+// 天气→粒子联动 (#9632): 依据 precipKind/lightning 增删/调节 雨/雪/冰雹/闪电
+// 发射器 (主循环每帧调用; precipKind=0 && lightning=0 → 移除联动发射器)
+void syncWeatherParticles(float dt);
 
 // 图片切换: 载入/重置该图天气参数 (main_dx11 切图路径调用)
 void loadForImage(const std::string& imagePath);
@@ -131,5 +142,11 @@ void registerEnv();
 // K键绑定 + 面板绘制 (weather_panel.cpp 实现; renderer/main 调用)
 void registerWeatherKeybinds();
 void drawWeatherPanel();
+
+// ── 可嵌入分区 (局部物体属性面板: 天空/水面 属性联动; weather_panel.cpp) ──
+namespace ui {
+void skySection();    // 动态天空+预设+时间+大气+体积云
+void waterSection();  // 海洋/水波 模式选择 + 海洋参数
+}
 
 } // namespace weather

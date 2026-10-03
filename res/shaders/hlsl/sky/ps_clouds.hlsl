@@ -74,8 +74,9 @@ float cloudShape(float3 p) {
     float hp = smoothstep(0.0, 0.14, hf) * smoothstep(1.0, 0.38, hf);
     if (hp <= 0.0) return 0.0;
 
-    // 风偏移 (xz) + 轻微时间抬升演化
-    float3 q = p + float3(windVec.x, 0.0, windVec.y) * time;
+    // 风偏移 (xz) + 轻微时间抬升演化; 漂移增益 4×: 物理风速(米/秒)在
+    // 千米级云场尺度上肉眼近乎静止, 放大后肉眼可见持续飘动 (#6)
+    float3 q = p + float3(windVec.x, 0.0, windVec.y) * time * 4.0;
     q *= noiseScale;
 
     // 域扭曲: 低频形态场扭曲主 FBM 采样域 → 卷积状翻滚结构
@@ -132,8 +133,10 @@ float4 main(PS_IN i) : SV_Target {
     t1 = min(t1, farM);
 
     // 光源: 太阳为主, 夜间/太阳落下切换月光
-    // (sunColor 为原始强度, 此处按太阳仰角乘穿透色 → 晨昏云染金红)
-    float sunUp = smoothstep(-0.06, 0.04, sunDir.y);
+    // sunUp 用宽过渡 (-0.14→0.04): 切换点附近太阳贡献已≈0 (修正后的气团
+    // 模型使低仰角透射自然衰减), 方向切换无可见跳变 (#9625);
+    // 云层海拔高 — 日落后仍受照 ~10° (太阳对云未落)
+    float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
     float3 L = (sunUp > 0.5) ? sunDir : moonDir;
     // 云光透射色向白偏移 25%: ACES 高亮端色相偏移会把暖白放大成粉橙
     // (太阳盘/光晕仍用原透射色, 仅云光去饱和)
@@ -145,9 +148,10 @@ float4 main(PS_IN i) : SV_Target {
     float occl = lerp(1.0, 0.42, saturate((saturate(coverage) - 0.35) / 0.65));
     float3 lightCol = (sunLit * 1.25 * sunUp
                      + moonColor * moonI * 0.75 * (1.0 - sunUp)) * occl;
-    // 暮光期云底染霞: 太阳在地平线下但暮光尚存
-    float duskGlow = smoothstep(-0.18, 0.0, sunDir.y) * (1.0 - dayF);
-    lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 0.8;
+    // 暮光期云底染霞 + 低角度前向散射金边 (修正气团后低仰角透射
+    // 为深橙而非 0 → 向阳云缘呈金边 #9)
+    float duskGlow = smoothstep(-0.24, 0.02, sunDir.y) * (1.0 - dayF);
+    lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 1.1;
 
     // 天空环境光 (云内散射的四周天光)
     float3 ambient = skSkyRadiance(float3(0.0, 0.65, 0.75), sunDir, turbidity,

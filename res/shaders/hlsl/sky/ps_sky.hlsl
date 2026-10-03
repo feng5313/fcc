@@ -18,7 +18,8 @@ cbuffer CB : register(b0) {
     float4 r5;   // xyz=sunColor, w=turbidity
     float4 r6;   // xyz=moonColor, w=moonPhase(0新月..0.5满月..1)
     float4 r7;   // x=starIntensity, y=fogDensity, z=dayFactor, w=cloudOn
-    float4 r8;  // xy=screenSize, z=cloudCoverage, w=保留
+    float4 r8;  // xy=screenSize, z=cloudCoverage, w=障碍mask有效(0/1)
+    float4 r9;  // x=图片平均亮度(CPU读回), y=光照影响强度, z=闪电亮度, w=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -43,10 +44,15 @@ cbuffer CB : register(b0) {
 #define cloudOn      r7.w
 #define screenSize   r8.xy
 #define cloudCov     r8.z
+#define obstOn       r8.w
+#define imgMeanLum   r9.x
+#define lightInfl    r9.y
+#define flashI       r9.z
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 RT (线性 L + alpha)
 Texture2D maskTex  : register(t2);    // 天空线框 mask (R8, 图片UV)
+Texture2D obstTex  : register(t3);    // 障碍线框 mask (#9634: 前景物体遮挡天空)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -60,46 +66,62 @@ float2 pixelToImageUV(float2 px) {
 }
 
 // ----------------------------------------------------------------------------
-// 程序化星空 — 天球网格单元 hash (两层) + 闪烁 + 色温 + 银河
+// 程序化星空 — 三层网格 hash + 真实天球角距离渲染 (chord²=2-2·dot)
+// 星星尺寸以 像素/弧度 标定: 背景星~1px / 主星~1.5px / 亮星≤3px (#9633);
+// 角距离各向同性 → 屏幕圆斑无椭圆。 4颗行星: hash选中, ~6px圆斑不闪烁。
 // ----------------------------------------------------------------------------
 float3 starField(float3 rd, float intensity) {
     float night = (1.0 - dayF);
     if (rd.y < 0.01 || night < 0.03 || intensity <= 0.001) return 0.0;
     float az = atan2(rd.x, rd.z);              // -π..π
     float el = asin(clamp(rd.y, -1.0, 1.0));   // -π/2..π/2
-    float horizExt = exp(-max(el, 0.0) * 6.0) * 0.75 + 0.25; // 低空减光(消光)
+    float horizExt = exp(-max(el, 0.0) * 5.0) * 0.8 + 0.2; // 低空大气消光
+    float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0); // 屏幕像素/弧度
 
     float3 col = 0.0;
-    // 两层: 细密暗星 / 稀疏亮星
-    [unroll] for (int layer = 0; layer < 2; layer++) {
-        float cellScale = (layer == 0) ? 96.0 : 34.0;
+    [unroll] for (int layer = 0; layer < 3; layer++) {
+        float cellScale = (layer == 0) ? 210.0 : (layer == 1) ? 72.0 : 28.0;
+        float magPow = (layer == 0) ? 4.5f : (layer == 1) ? 12.0 : 24.0;
+        float amp    = (layer == 0) ? 0.30f : (layer == 1) ? 1.2f  : 3.2f;
+        float pxSize = (layer == 0) ? 0.5f  : (layer == 1) ? 0.8f  : 1.35f;
         float2 sc = float2(az * cellScale / SKY_PI, el * cellScale * 2.0 / SKY_PI);
         float2 cell = floor(sc);
-        float2 f = frac(sc);
         float h = skHash12(cell + layer * 61.7);
-        // 星在单元内位置 (居中偏移)
-        float2 sp = 0.5 + (float2(skHash12(cell + 3.1), skHash12(cell + 9.7)) - 0.5) * 0.72;
-        float d = length(f - sp);
-        float bright = pow(h, 14.0) * (layer == 0 ? 0.35 : 1.0);
-        if (bright > 0.002) {
-            // 高斯点 + 闪烁
-            float core = exp(-d * d * (layer == 0 ? 320.0 : 180.0));
-            float tw = 0.72 + 0.28 * sin(time * (2.0 + 5.0 * h) + h * 43.0);
-            // 色温: 暖-冷
-            float3 tint = lerp(float3(1.0, 0.82, 0.62), float3(0.68, 0.78, 1.0),
-                               skHash12(cell + 17.3));
-            col += tint * core * bright * tw * intensity;
-        }
+        float2 sp = 0.5 + (float2(skHash12(cell + 3.1), skHash12(cell + 9.7)) - 0.5) * 0.8;
+        float bright = pow(h, magPow) * amp;
+        if (bright < 0.0025) continue;
+        // cell+偏移 → 天球方向 (与 rd 同参数化: az=π/cellScale×cell, el=π/2cS×cell)
+        float azC = (cell.x + sp.x) * SKY_PI / cellScale;
+        float elC = (cell.y + sp.y) * SKY_PI / (cellScale * 2.0);
+        float ce = cos(elC);
+        float3 dir = float3(sin(azC) * ce, sin(elC), cos(azC) * ce);
+        // 角距离 → 弦长平方 (小角近似, 各向同性圆)
+        float chord2 = max(2.0 - 2.0 * dot(rd, dir), 0.0);
+        float planet = (layer == 2 && h > 0.9965) ? 1.0 : 0.0;
+        float sigRad = (planet > 0.5 ? 2.3f : pxSize) / pxPerRad;   // σ(弧度)
+        float g = chord2 / (2.0 * sigRad * sigRad);
+        float core = exp(-g);
+        if (planet > 0.5) core = saturate(1.0 - g * 0.55);          // 圆斑 plateau
+        // 大气闪烁: 恒星闪 (低空湍流强), 行星不闪
+        float tw = lerp(1.0, 0.80 + 0.20 * sin(time * (1.6 + 5.5 * h) + h * 47.0),
+                        (layer == 2 ? 0.9 : 0.45) * horizExt * (1.0 - planet));
+        // B-V 色温
+        float bv = skHash12(cell + 17.3);
+        float3 tint = lerp(float3(1.0, 0.78, 0.55), float3(0.62, 0.74, 1.0), bv);
+        float starAmp = bright * (planet > 0.5 ? 2.2 : 1.0);
+        col += tint * core * starAmp * tw;
     }
-    // 银河: 沿大圆带的暗淡云絮
+    // 银河: 大圆带云絮 + 暗尘埃带 (吸收裂隙)
     float3 mwN = normalize(float3(0.42, 0.55, 0.72));
     float band = exp(-pow(dot(rd, mwN), 2.0) * 22.0);
     if (band > 0.02) {
-        float neb = skFbm3(rd * 7.0, 4, 2.5, 0.55) * band;
-        col += float3(0.55, 0.62, 0.85) * neb * 0.05 * intensity;
-        col += float3(0.7, 0.65, 0.6) * neb * neb * 0.04 * intensity;
+        float neb = skFbm3(rd * 7.0, 4, 2.5, 0.55);
+        float dust = skFbm3(rd * 11.0 + 5.7, 3, 2.7, 0.6);   // 尘埃带
+        float mw = neb * saturate(1.15 - dust * 1.25) * band;
+        col += float3(0.55, 0.62, 0.85) * mw * 0.05 * intensity;
+        col += float3(0.7, 0.65, 0.6) * mw * mw * 0.04 * intensity;
     }
-    return col * night * night * horizExt;
+    return col * intensity * night * night * horizExt;
 }
 
 // ----------------------------------------------------------------------------
@@ -123,7 +145,7 @@ float3 sunDisk(float3 rd, float3 sd) {
 float3 moonDisk(float3 rd, float3 md) {
     float cosA = dot(rd, md);
     float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
-    float radius = 0.62;
+    float radius = 1.24;   // 视觉尺度加倍 (#8): 与太阳盘(1.35)平衡
     if (angDeg > radius * 2.6) return 0.0;
     // 磁盘局部坐标 (bx,by ⊥ md)
     float3 up = abs(md.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
@@ -153,13 +175,54 @@ float3 moonDisk(float3 rd, float3 md) {
     return col;
 }
 
+// ----------------------------------------------------------------------------
+// 场景光照评分 (#9631): 天空线框外的原图区域也受日月昼夜光照影响 —
+// HDR 强度 + 亮度 + 色相统一。 昼=恒等(照片原样, 零回归); 暮=暖色相偏移;
+// 夜=月光蓝暗 + 亮度自适应 (亮图多压/暗图少压, 由 imgMeanLum 驱动);
+// 风暴=压暗。 gamma 往返保持照片反差特性, 不走 ACES。
+// ----------------------------------------------------------------------------
+float3 sceneLight(float3 disp) {
+    if (lightInfl <= 0.001) return disp;
+    float3 lin = pow(saturate(disp), 2.2);
+
+    // 基础光强: 昼 1.0 → 夜 0.14 (月光抬升)
+    float nightF = 1.0 - dayF;
+    float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);
+
+    // 亮度自适应: 以 0.45 为基准亮度, 亮图多压暗图少压 — 仅夜间段渐入
+    // (白天照片保持原样; 基准值来自典型户外照 sRGB 平均亮度)
+    float adapt = clamp(0.45 / max(imgMeanLum, 0.06), 0.55, 2.2);
+    inten *= lerp(1.0, adapt, nightF * 0.85);
+
+    // 色相: 晨昏暖橙 (透射色), 夜间月光蓝
+    float duskF = exp(-abs(sunDir.y) * 5.5);
+    float3 warmTint = lerp(float3(1, 1, 1), float3(1.08, 0.78, 0.55), duskF * 0.6);
+    float3 nightTint = lerp(float3(1, 1, 1), float3(0.62, 0.74, 1.12), nightF * 0.85);
+    float3 tint = warmTint * nightTint;
+
+    // 风暴压暗 (与天空同族, 略浅保持画面可读)
+    float storm = lerp(1.0, 0.52, smoothstep(0.55, 1.0, cloudCov));
+
+    // 闪电瞬时打光 (#9632): 全画面 HDR 提亮 (夜间效果最显著, 白天叠加轻微)
+    if (flashI > 0.001) {
+        inten += flashI * (2.6 + 1.6 * nightF);
+        lin *= lerp(1.0, float3(0.85, 0.92, 1.12), flashI * 0.35);  // 冷白闪光偏蓝
+    }
+
+    lin *= lerp(1.0, inten * tint * storm, lightInfl);
+    return pow(saturate(lin), 1.0 / 2.2);
+}
+
 float4 main(PS_IN i) : SV_Target {
     float4 scene = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return scene;
 
     float m = maskTex.Sample(sampMask, iuv).r;
-    if (m < 0.015) return scene;
+
+    // 线框外 (及融合带的原图分量): 施加场景光照评分 (#9631)
+    float3 sceneG = sceneLight(scene.rgb);
+    if (m < 0.015) return float4(sceneG, scene.a);
 
     float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);
 
@@ -197,8 +260,16 @@ float4 main(PS_IN i) : SV_Target {
     skyDisp += skDither(i.pos.xy) / 255.0;   // 去色带
 
     // mask 边缘柔性融合: edgeFade 控制融合带宽度 (mask 自带模糊柔边,
-    // 带宽窄→锐利过渡; 宽→渐进过渡)
-    float bandW = lerp(0.10, 0.55, saturate(edgeFade));
+    // 带宽窄→锐利过渡; 宽→渐进过渡); 范围加倍 (#4)
+    float bandW = lerp(0.20, 1.10, saturate(edgeFade));
     float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
-    return float4(lerp(scene.rgb, skyDisp, blend), scene.a);
+
+    // ── 障碍遮挡 (#9634): 前景物体(Prop/Face/Ornament/Cloth线框)在天空
+    //    线框内时, 其轮廓处保留原图 (山/塔/树等挡住天空), 与云雾避让障碍
+    //    同一套 Obstacle mask; blend *= (1-障碍度) 边缘柔化一致 ──
+    if (obstOn > 0.5) {
+        float ob = saturate(obstTex.Sample(sampMask, iuv).r);
+        blend *= (1.0 - ob);
+    }
+    return float4(lerp(sceneG, skyDisp, blend), scene.a);
 }

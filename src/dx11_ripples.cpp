@@ -18,6 +18,7 @@
 #include "viewer.h"
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
+#include "weather_system.h"  // 海洋模式: 交互波注入半径加大 (#2100)
 
 #include <cmath>
 #include <cstring>
@@ -711,6 +712,9 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免视觉断层
     radiusPx *= hCoef;
     strength *= hCoef;
+    // 海洋模式: 注入半径×2 — 3D水体尺度下涟漪环需更大才与波浪比例协调
+    // (#2100 反馈#10); 位置不变 (仅半径), 高度场分辨率按小半径档保持精细
+    if (weather::params().oceanEnabled) radiusPx *= 2.0f;
 
     float L = (std::max)(dw, dh);
     float radiusUV = radiusPx / L;

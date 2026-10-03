@@ -99,10 +99,14 @@ float skRemap(float v, float lo, float hi, float nlo, float nhi) {
 // 线性空间; 输入输出均为线性 RGB
 // ----------------------------------------------------------------------------
 
-// 相对气团 (Kasten-Young 简化): 天顶=1, 地平线≈10+
+// 相对气团 (Kasten-Young): 天顶=1, 地平线≈38
+// 正确形式基于太阳天顶角度数: am = 1/(cos z + 0.50572(96.07995-z°)^-1.6364)
+// (旧实现用 (1-c²)^-1.253 — 天顶算出 0.04, 地平线比值膨胀至 ~200, 日落透射
+//  过早归零 → 晨昏云光/太阳盘骤灭 → 天空颜色跳变 #9625)
 float skAirMass(float cosZenith) {
-    float c = max(cosZenith, -0.999);
-    return 1.0 / (c + 0.15 * pow(abs(1.0 - c * c) + 0.01, -1.253) * 0.5 + 0.05);
+    float zDeg = degrees(acos(clamp(cosZenith, -1.0, 1.0)));
+    float denom = cosZenith + 0.50572 * pow(max(96.07995 - zDeg, 1.5), -1.6364);
+    return 1.0 / max(denom, 0.02);
 }
 
 // 阳光穿透色 (低仰角→暖橙红, 浑浊度→整体衰减偏黄)

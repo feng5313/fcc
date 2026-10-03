@@ -81,7 +81,7 @@ struct CBClouds {                 // 160B
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
 };
-struct CBSky {                    // 144B
+struct CBSky {                    // 160B
     float imageCenter[2], imageDisp[2];          // r0
     float cosSin[2], horizonV, fovV;             // r1
     float aspect, time, exposure, edgeFade;      // r2
@@ -90,7 +90,8 @@ struct CBSky {                    // 144B
     float sunColor[3], turbidity;                // r5
     float moonColor[3], moonPhase;               // r6
     float starInt, fogDensity, dayF, cloudOn;    // r7
-    float screenSize[2], cloudCoverage, pad;   // r8 (coverage: 风暴压暗)
+    float screenSize[2], cloudCoverage, obstacleOn;   // r8 (#9634 遮挡)
+    float imgMeanLum, lightInfluence, flash, pad2;   // r9 (#9631/#9632)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -269,6 +270,96 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     return s_cloudRtv && s_cloudSrv;
 }
 
+// ── #9631 场景光照评分: 图片平均亮度读回 ──────────────────────────────
+// 16×16 降采样 + staging 读回 (1KB, ~µs 级), 4s 懒刷新 — 自动适配换图;
+// 仅统计图片区域内 texel (旋转忽略, 统计用途), sRGB→线性亮度与 shader 一致
+static ID3D11Texture2D* s_meanTex = nullptr;
+static ID3D11RenderTargetView* s_meanRtv = nullptr;
+static ID3D11Texture2D* s_meanStaging = nullptr;
+static ID3D11PixelShader* s_psMean = nullptr;
+static double s_lastMeanT = -1e9;
+static float s_imgMeanLum = 0.35f;
+
+static const char* kPSMean() {
+    return "Texture2D tex : register(t0); SamplerState samp : register(s0);\n"
+           "cbuffer CB : register(b0) { float4 r0; }\n"
+           "struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
+           "float4 main(PS_IN i) : SV_Target {\n"
+           "  float2 d = i.pos.xy - r0.xy;\n"
+           "  float2 iuv = d / max(r0.zw, 1e-3) + 0.5;\n"
+           "  if (any(iuv < 0.0) || any(iuv > 1.0)) return float4(0,0,0,0);\n"
+           "  return float4(tex.Sample(samp, i.uv).rgb, 1.0); }";
+}
+
+static void destroyMeanRT() {
+    SAFE_RELEASE(s_meanRtv);
+    SAFE_RELEASE(s_meanTex);
+    SAFE_RELEASE(s_meanStaging);
+    SAFE_RELEASE(s_psMean);
+}
+
+// drawQuad 定义在本块之后 (前置声明)
+void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH, ID3D11PixelShader* ps,
+              ID3D11ShaderResourceView* const* srvs, int nSrv,
+              ID3D11Buffer* cb, const void* cbData, size_t cbSize);
+
+static void computeSceneMean(double now) {
+    if (s_lastMeanT > 0.0 && now - s_lastMeanT < 4.0) return;
+    s_lastMeanT = now;
+    if (!g_dx11.device || !g_dx11.context || !s_sceneSrv) return;
+    if (!s_meanTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 16; td.Height = 16; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_meanTex))) return;
+        g_dx11.device->CreateRenderTargetView(s_meanTex, nullptr, &s_meanRtv);
+        D3D11_TEXTURE2D_DESC st = td;
+        st.BindFlags = 0;
+        st.Usage = D3D11_USAGE_STAGING;
+        st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dx11.device->CreateTexture2D(&st, nullptr, &s_meanStaging);
+    }
+    if (!s_psMean) {
+        ID3DBlob* b = nullptr;
+        if (dx11CompileShader(kPSMean(), "main", "ps_5_0", &b) && b) {
+            g_dx11.device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(),
+                                             nullptr, &s_psMean);
+            b->Release();
+        }
+        if (!s_psMean) return;
+    }
+    if (!s_meanRtv || !s_meanStaging) return;
+    // 复用 s_cbSky (16B: 图片中心/宽高 — 此刻 pass B 尚未填充)
+    ImageXform xf = makeImageXform();
+    if (xf.ok) {
+        float cb[4] = { xf.cx, xf.cy, xf.dw, xf.dh };
+        ID3D11ShaderResourceView* srvs[1] = { s_sceneSrv };
+        drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
+    }
+    g_dx11.context->CopyResource(s_meanStaging, s_meanTex);
+    D3D11_MAPPED_SUBRESOURCE mr;
+    if (SUCCEEDED(g_dx11.context->Map(s_meanStaging, 0, D3D11_MAP_READ, 0, &mr))) {
+        double sum = 0.0; int cnt = 0;
+        const unsigned char* px = (const unsigned char*)mr.pData;
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                const unsigned char* p = px + (size_t)y * mr.RowPitch + x * 4;
+                if (!p[3]) continue;   // 图片区域外
+                double r = pow(p[0] / 255.0, 2.2), g = pow(p[1] / 255.0, 2.2),
+                       b = pow(p[2] / 255.0, 2.2);
+                sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                cnt++;
+            }
+        }
+        g_dx11.context->Unmap(s_meanStaging, 0);
+        if (cnt > 8)
+            s_imgMeanLum = (float)(sum / cnt < 0.02 ? 0.02 : (sum / cnt > 1.0 ? 1.0 : sum / cnt));
+    }
+}
+
 // 全屏 quad 绘制 (ripples drawQuadTo 同族; 本模块自持状态对象)
 void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
               ID3D11PixelShader* ps,
@@ -297,25 +388,22 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     if (cb) g_dx11.context->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srv[3] = { nullptr, nullptr, nullptr };
-    for (int i = 0; i < nSrv && i < 3; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 3, srv);
+    ID3D11ShaderResourceView* srv[4] = { nullptr, nullptr, nullptr, nullptr };
+    for (int i = 0; i < nSrv && i < 4; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 4, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[3] = {};
-    g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[4] = {};
+    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
 }
 
-// 质量档: 云RT分辨率% / 主步数 / 向光步数
-void qualityFor(int quality, int& scalePct, float& steps, float& lightSteps) {
-    // 特效级别低/中 → 降一档 (aq 联动)
-    int q = quality;
-    if (aq::mode() == (int)aq::Mode::Low) q = 0;
-    else if (aq::mode() == (int)aq::Mode::Mid) q = (std::min)(q, 1);
-    switch (q) {
-        case 0:  scalePct = 25; steps = 24; lightSteps = 3; break;
-        case 1:  scalePct = 50; steps = 40; lightSteps = 4; break;
-        case 2:  scalePct = 75; steps = 56; lightSteps = 5; break;
-        default: scalePct = 100; steps = 72; lightSteps = 6; break;
+// 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)
+// (#2100 反馈#3: 不再单独设置; 自动档取高档, 性能由 aq 其余降级链管理)
+void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps) {
+    switch (aq::mode()) {
+        case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
+        case (int)aq::Mode::Mid:  scalePct = 50; steps = 40; lightSteps = 4; break;
+        case (int)aq::Mode::High: scalePct = 75; steps = 56; lightSteps = 5; break;
+        default:                  scalePct = 75; steps = 56; lightSteps = 5; break;
     }
 }
 
@@ -349,7 +437,7 @@ void warmUpForFirstFrame() {
     if (g_dx11.width > 0 && g_dx11.height > 0) {
         ensureScene(g_dx11.width, g_dx11.height);
         int sp; float st, ls;
-        qualityFor(weather::params().cloudQuality, sp, st, ls);
+        qualityFor(0, sp, st, ls);
         ensureCloudRT(g_dx11.width, g_dx11.height, sp);
     }
     dbgPrint("[sky] warmUp: %.1fms\n", (platformGetTime() - t0) * 1000.0);
@@ -396,7 +484,7 @@ void frame() {
 
     if (runClouds) {
         int sp; float steps, ls;
-        qualityFor(p.cloudQuality, sp, steps, ls);
+        qualityFor(0, sp, steps, ls);
         if (!ensureCloudRT(g_dx11.width, g_dx11.height, sp)) {
             // RT 建失败 → 云禁用, 合成走无云
         } else {
@@ -442,6 +530,7 @@ void frame() {
     }
 
     // ── pass B: 天空合成 (每帧, 廉价) ──
+    computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新)
     CBSky cb = {};
     cb.imageCenter[0] = xf.cx; cb.imageCenter[1] = xf.cy;
     cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
@@ -467,11 +556,18 @@ void frame() {
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
     cb.cloudCoverage = p.cloudCoverage;   // 风暴整幕压暗因子输入
+    cb.imgMeanLum = s_imgMeanLum;         // #9631 亮度自适应 (CPU 读回)
+    cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
+    cb.flash = st.flash;                  // #9632 闪电瞬时打光
+    const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
+    cb.obstacleOn = obstActive ? 1.0f : 0.0f;   // #9634 前景遮挡
 
-    ID3D11ShaderResourceView* srvs[3] = { s_sceneSrv, s_cloudSrv,
-                                          fxcurvemask::srv(fxcurvemask::Slot::Sky) };
+    ID3D11ShaderResourceView* srvs[4] = { s_sceneSrv, s_cloudSrv,
+                                          fxcurvemask::srv(fxcurvemask::Slot::Sky),
+                                          obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
+                                                     : fxcurvemask::srv(fxcurvemask::Slot::Sky) };
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, 3,
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, 4,
              s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
@@ -486,6 +582,7 @@ void frame() {
 void shutdown() {
     destroyScene();
     destroyCloudRT();
+    destroyMeanRT();
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psClouds);
     SAFE_RELEASE(s_psSky);

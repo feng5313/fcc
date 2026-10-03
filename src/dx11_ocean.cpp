@@ -81,8 +81,9 @@ struct CBOcean {
     float moonColor[3], edgeFade;                        // r11
     float screenSize[2], rippleRes, rippleStr;           // r12
     float rippleOn, fogDensity, waveLayers, cloudCover;   // r13
+    float flash, obstacleOn, pad3[2];                     // r14 (#9632打光/#9634遮挡)
 };
-static_assert(sizeof(CBOcean) == 224, "CBOcean must be 224 bytes");
+static_assert(sizeof(CBOcean) == 240, "CBOcean must be 240 bytes");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -232,12 +233,12 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-    ID3D11ShaderResourceView* srv[3] = { nullptr, nullptr, nullptr };
-    for (int i = 0; i < nSrv && i < 3; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 3, srv);
+    ID3D11ShaderResourceView* srv[4] = { nullptr, nullptr, nullptr, nullptr };
+    for (int i = 0; i < nSrv && i < 4; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 4, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[3] = {};
-    g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[4] = {};
+    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
 }
 
 } // namespace
@@ -341,16 +342,24 @@ void frame() {
 
     cb.fogDensity = p.fogDensity;
     cb.cloudCover = p.cloudCoverage;   // 云遮挡: 衰减直射耀斑/月光
+    cb.flash = st.flash;               // #9632 闪电瞬时打光
     // 波列层数: 特效级别低/中 → 降层 (aq 联动)
     cb.waveLayers = 8.0f;
     if (aq::mode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
     else if (aq::mode() == (int)aq::Mode::Mid) cb.waveLayers = 7.0f;
 
-    ID3D11ShaderResourceView* srvs[3] = { s_sceneSrv,
+    // #9634 前景遮挡: 障碍线框(船桥/岸景) mask 绑 t3; 未启用时绑水面 mask
+    // 占位 (obstacleOn=0, shader 不采样), 避免未绑定资源采样 UB
+    const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
+    cb.obstacleOn = obstActive ? 1.0f : 0.0f;
+
+    ID3D11ShaderResourceView* srvs[4] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
-                                          rippleSrv };
+                                          rippleSrv,
+                                          obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
+                                                     : fxcurvemask::srv(fxcurvemask::Slot::Ripple) };
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 3, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 4, &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};

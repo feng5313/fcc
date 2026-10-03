@@ -21,6 +21,9 @@
 
 #ifdef FCC_USE_DX11
 #include "fx_curve_mask.h"   // 地平线自动解析 (天空/水面 mask bounds)
+#include "particle/particle_system.h"   // 天气→粒子联动 (#9632)
+#include "dx11_context.h"               // g_fastRenderMode
+#include <random>
 #endif
 
 // g_overlay (curve.cpp 定义) — 仅主线程访问 (面板/frameUpdate/load)
@@ -77,12 +80,12 @@ bool Params::operator==(const Params& o) const {
            timeOfDay == o.timeOfDay && autoCycle == o.autoCycle &&
            cycleSecPerDay == o.cycleSecPerDay && sunAzimuth == o.sunAzimuth &&
            sunMaxElev == o.sunMaxElev && moonPhase == o.moonPhase &&
-           starIntensity == o.starIntensity && exposure == o.exposure &&
+            starIntensity == o.starIntensity && exposure == o.exposure &&
            turbidity == o.turbidity && fogDensity == o.fogDensity &&
            cloudCoverage == o.cloudCoverage && cloudDensity == o.cloudDensity &&
            cloudAltitude == o.cloudAltitude && cloudThickness == o.cloudThickness &&
            cloudWind == o.cloudWind && cloudWindDir == o.cloudWindDir &&
-           cloudDetail == o.cloudDetail && cloudQuality == o.cloudQuality &&
+           cloudDetail == o.cloudDetail &&
            waveHeight == o.waveHeight && waveLength == o.waveLength &&
            waveChoppy == o.waveChoppy && waveDetail == o.waveDetail &&
            waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
@@ -92,8 +95,10 @@ bool Params::operator==(const Params& o) const {
            foamAmount == o.foamAmount && reflectionStr == o.reflectionStr &&
            refractionStr == o.refractionStr && clarity == o.clarity &&
            sunGlitter == o.sunGlitter && rippleStr == o.rippleStr &&
-           shoreFoamWidth == o.shoreFoamWidth && horizonV == o.horizonV &&
-           edgeFade == o.edgeFade;
+            shoreFoamWidth == o.shoreFoamWidth && horizonV == o.horizonV &&
+            edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
+            precipKind == o.precipKind && lightning == o.lightning &&
+            snowAmount == o.snowAmount;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +116,10 @@ std::string paramsToJsonString(const Params& p) {
     j["moonPhase"] = p.moonPhase;
     j["starIntensity"] = p.starIntensity;
     j["exposure"] = p.exposure;
+    j["lightInfluence"] = p.lightInfluence;
+    j["precipKind"] = p.precipKind;
+    j["lightning"] = p.lightning;
+    j["snowAmount"] = p.snowAmount;
     j["turbidity"] = p.turbidity;
     j["fogDensity"] = p.fogDensity;
     j["cloudCoverage"] = p.cloudCoverage;
@@ -120,7 +129,6 @@ std::string paramsToJsonString(const Params& p) {
     j["cloudWind"] = p.cloudWind;
     j["cloudWindDir"] = p.cloudWindDir;
     j["cloudDetail"] = p.cloudDetail;
-    j["cloudQuality"] = p.cloudQuality;
     j["waveHeight"] = p.waveHeight;
     j["waveLength"] = p.waveLength;
     j["waveChoppy"] = p.waveChoppy;
@@ -154,7 +162,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
             return j.contains(k) && j[k].is_number() ? (float)j[k] : d;
         };
         auto getI = [&](const char* k, int d) {
-            return j.contains(k) && j[k].is_number_integer() ? (int)j[k] : d;
+            return j.contains(k) && j[k].is_number() ? (int)(double)j[k] : d;
         };
         auto getB = [&](const char* k, bool d) {
             return j.contains(k) && j[k].is_boolean() ? (bool)j[k] : d;
@@ -169,6 +177,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.moonPhase = getF("moonPhase", out.moonPhase);
         out.starIntensity = getF("starIntensity", out.starIntensity);
         out.exposure = getF("exposure", out.exposure);
+        out.lightInfluence = getF("lightInfluence", out.lightInfluence);
         out.turbidity = getF("turbidity", out.turbidity);
         out.fogDensity = getF("fogDensity", out.fogDensity);
         out.cloudCoverage = getF("cloudCoverage", out.cloudCoverage);
@@ -178,7 +187,6 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudWind = getF("cloudWind", out.cloudWind);
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
-        out.cloudQuality = getI("cloudQuality", out.cloudQuality);
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
@@ -200,6 +208,10 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.shoreFoamWidth = getF("shoreFoamWidth", out.shoreFoamWidth);
         out.horizonV = getF("horizonV", out.horizonV);
         out.edgeFade = getF("edgeFade", out.edgeFade);
+        out.lightInfluence = getF("lightInfluence", out.lightInfluence);
+        out.precipKind = getI("precipKind", out.precipKind);
+        out.lightning = getF("lightning", out.lightning);
+        out.snowAmount = getF("snowAmount", out.snowAmount);
         return true;
     } catch (...) {
         return false;
@@ -240,6 +252,7 @@ const Preset* builtinPresets(int* count) {
             p.timeOfDay = 12.0f; p.cloudCoverage = 0.95f; p.cloudDensity = 0.85f;
             p.turbidity = 6.0f; p.fogDensity = 0.35f; p.exposure = 0.92f;
             p.sunGlitter = 0.5f; p.waveHeight = 0.7f; p.cloudWind = 24.0f;
+            p.precipKind = 1;   // 细雨 (#9632)
             return p; }()},
         {"晨昏金辉", []() {    // 晨昏金辉
             Params p;
@@ -254,6 +267,8 @@ const Preset* builtinPresets(int* count) {
             p.cloudWind = 45.0f; p.cloudWindDir = 200.0f; p.cloudAltitude = 900.0f;
             p.waveHeight = 1.4f; p.waveChoppy = 1.5f; p.sunGlitter = 0.6f;
             p.foamAmount = 1.6f;
+            p.precipKind = 2;   // 暴雨+闪电 (#9632)
+            p.lightning = 0.7f;
             return p; }()},
         {"星空月夜", []() {    // 星空月夜
             Params p;
@@ -267,6 +282,38 @@ const Preset* builtinPresets(int* count) {
             p.cloudCoverage = 0.65f; p.cloudDensity = 0.6f; p.cloudAltitude = 700.0f;
             p.waveHeight = 0.10f; p.waveChoppy = 0.5f; p.clarity = 0.7f;
             p.reflectionStr = 1.3f; p.sunGlitter = 0.7f; p.exposure = 1.05f;
+            return p; }()},
+        {"日出黎明", []() {    // 日出黎明
+            Params p;
+            p.timeOfDay = 6.3f; p.cloudCoverage = 0.38f; p.cloudDensity = 0.5f;
+            p.turbidity = 3.4f; p.fogDensity = 0.35f; p.sunMaxElev = 40.0f;
+            p.waveHeight = 0.35f; p.sunGlitter = 1.5f; p.exposure = 1.1f;
+            return p; }()},
+        {"蓝调时刻", []() {    // 蓝调时刻 (日落后半小时)
+            Params p;
+            p.timeOfDay = 19.2f; p.cloudCoverage = 0.30f; p.cloudDensity = 0.45f;
+            p.turbidity = 2.2f; p.fogDensity = 0.18f; p.starIntensity = 1.4f;
+            p.exposure = 1.2f; p.waveHeight = 0.30f; p.sunGlitter = 0.6f;
+            return p; }()},
+        {"秋高气爽", []() {    // 秋高气爽 (通透蓝天)
+            Params p;
+            p.timeOfDay = 10.5f; p.cloudCoverage = 0.22f; p.cloudDensity = 0.38f;
+            p.turbidity = 1.8f; p.fogDensity = 0.05f; p.clarity = 0.75f;
+            p.exposure = 1.05f; p.waveHeight = 0.30f;
+            return p; }()},
+        {"乌云压境", []() {    // 乌云压境 (暴雨前奏)
+            Params p;
+            p.timeOfDay = 14.5f; p.cloudCoverage = 0.88f; p.cloudDensity = 0.9f;
+            p.turbidity = 6.5f; p.fogDensity = 0.5f; p.cloudWind = 38.0f;
+            p.exposure = 0.9f; p.waveHeight = 1.0f; p.waveChoppy = 1.3f;
+            p.precipKind = 1; p.lightning = 0.45f;   // 细雨+远雷 (#9632)
+            return p; }()},
+        {"雪夜静思", []() {    // 雪夜静思
+            Params p;
+            p.timeOfDay = 21.5f; p.moonPhase = 0.5f; p.cloudCoverage = 0.30f;
+            p.cloudDensity = 0.5f; p.starIntensity = 1.2f; p.turbidity = 2.2f;
+            p.fogDensity = 0.12f; p.exposure = 1.3f; p.waveHeight = 0.15f;
+            p.precipKind = 3;   // 降雪 (#9632)
             return p; }()},
     };
     if (count) *count = (int)(sizeof(presets) / sizeof(presets[0]));
@@ -301,15 +348,17 @@ void frameUpdate(float dt) {
 
     float t = p.timeOfDay;
 
-    // 太阳: 6h 升 (-90°) → 12h 正午 (0°) → 18h 落 (+90°); 夜间继续绕行
-    float sunYaw = ((t - 12.0f) / 12.0f) * 180.0f;
+    // 太阳: 6h 升 (-90°) → 12h 正午 (0°) → 18h 落 (+90°); 夜间继续绕行。
+    // sunAzimuth = 视线中心方位角 (180=默认正南): 整条轨迹方位偏移 (#8)
+    float azOffset = p.sunAzimuth - 180.0f;
+    float sunYaw = ((t - 12.0f) / 12.0f) * 180.0f + azOffset;
     float elevNorm = sinf(2.0f * 3.14159265f * (t - 6.0f) / 24.0f);
     float sunElev = elevNorm * p.sunMaxElev;
     yawElevToDir(sunYaw, sunElev, g_state.sunDir);
 
-    // 月亮: 反相 (+12h), 高度略低
+    // 月亮: 反相 (+12h), 高度略低 (同方位偏移 — 同一天球)
     float tm = fmodf(t + 12.0f, 24.0f);
-    float moonYaw = ((tm - 12.0f) / 12.0f) * 180.0f;
+    float moonYaw = ((tm - 12.0f) / 12.0f) * 180.0f + azOffset;
     float elevNormM = sinf(2.0f * 3.14159265f * (tm - 6.0f) / 24.0f);
     float moonElev = elevNormM * p.sunMaxElev * 0.85f;
     yawElevToDir(moonYaw, moonElev, g_state.moonDir);
@@ -340,6 +389,12 @@ void frameUpdate(float dt) {
 
     // 动画钟
     g_state.timeSec += dt;
+
+    // 闪电闪灭衰减 (#9632: ~70ms 快衰减, 双闪感由泊松重触发)
+    if (g_state.flash > 0.0f) {
+        g_state.flash *= expf(-dt * 14.0f);
+        if (g_state.flash < 0.003f) g_state.flash = 0.0f;
+    }
 
     // 地平线 v: 手动 > 自动 (天空mask底 / 水面mask顶), 平滑过渡防跳变
     float hv = p.horizonV;
@@ -383,6 +438,104 @@ void loadForImage(const std::string& imagePath) {
 void resetAnimClock() {
     g_state.timeSec = 0.0f;
 }
+
+// ---------------------------------------------------------------------------
+// 天气→粒子联动 (#9632): 面板降水类型/闪电强度 → 雨/雪/冰雹/闪电发射器。
+// 雨与冰雹发射器由 main_dx11 既有注入路径驱动水波高度场 (海洋与经典水波
+// 同源支持雨/冰雹/声场波纹); 雪花(变体0-3)不注水波 (物理正确)。
+// 仅管理本模块自建的发射器, 不触碰用户自己的发射器。
+// ---------------------------------------------------------------------------
+#ifdef FCC_USE_DX11
+void syncWeatherParticles(float dt) {
+    if (g_fastRenderMode) return;
+    particles::ParticleSystem* ps = particles::g_particleSystem;
+    if (!ps) return;
+
+    Params& p = g_params;
+
+    // ── 闪电闪灭信号: 泊松过程驱动全画面瞬时打光 (flash 在 frameUpdate 衰减)
+    if (p.lightning > 1e-4f) {
+        static std::mt19937 s_rng(0x21005eed);
+        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+        float prob = 1.0f - expf(-p.lightning * 1.1f * dt);   // 强度→每秒命中概率
+        if (u01(s_rng) < prob) g_state.flash = 1.0f;
+    }
+
+    // ── 联动发射器表: kind(降水) / lightning ──
+    static int s_precipId = -1;
+    static int s_precipKind = -1;
+    static int s_lightId = -1;
+
+    auto mkDefaults = [&](particles::ParticleType t, particles::EmitterConfig& c) {
+        c.type = (int)t;
+        particles::TypeParams tp = particles::getDefaultParams(t);
+        float a = 0.f, b = 0.f, cc = 0.f;
+        particles::getDefaultVfx(t, a, b, cc);
+        c.vfxA = a; c.vfxB = b; c.vfxC = cc;
+        c.vfxD = particles::getDefaultVfxD(t);
+        c.vfxE = particles::getDefaultVfxE(t);
+        c.vfxF = particles::getDefaultVfxF(t);
+        c.massOverride = particles::getDefaultMass(t);
+        c.sizeOverride = tp.sizeBase;
+        c.lifeOverride = tp.lifeBase;
+        c.speedOverride = tp.speedBase;
+        c.gravityOverride = tp.gravity;
+        c.windFactorOverride = tp.windFactor;
+        c.breezeScale = particles::getDefaultBreeze(t);
+        c.airwaveScale = particles::getDefaultAirwave(t);
+        c.viewAngle = particles::getDefaultViewAngle(t);
+        c.shape = particles::EmitterShape::Box;
+        c.posX = 0.0f; c.posY = 340.0f; c.posZ = 0.0f;   // 画面顶带上缘出生
+        c.sizeX = 950.0f; c.sizeY = 44.0f; c.sizeZ = 420.0f;
+        c.dirX = 0.0f; c.dirY = -1.0f; c.dirZ = 0.0f;
+        c.coneAngle = 30.0f;
+        c.textureIndex = -1;
+    };
+
+    // 降水 kind → (type, emitRate, maxParticles, textureIndex)
+    int pType = -1, rate = 0, maxp = 0, tex = -1;
+    switch (p.precipKind) {
+        case 1: pType = (int)particles::ParticleType::Rain;     rate = 90;  maxp = 2600; break;
+        case 2: pType = (int)particles::ParticleType::Rain;     rate = 300; maxp = 4200; break;
+        case 3: pType = (int)particles::ParticleType::SnowHail; rate = 140; maxp = 3000; tex = 1; break;
+        case 4: pType = (int)particles::ParticleType::SnowHail; rate = 60;  maxp = 1600; tex = 4; break;
+        default: break;
+    }
+
+    if (pType < 0) {
+        if (s_precipId >= 0) { ps->removeEmitter(s_precipId); s_precipId = -1; s_precipKind = -1; }
+    } else if (s_precipKind != p.precipKind) {
+        if (s_precipId >= 0) ps->removeEmitter(s_precipId);
+        particles::EmitterConfig c;
+        mkDefaults((particles::ParticleType)pType, c);
+        c.emitRate = (float)rate;
+        c.maxParticles = maxp;
+        c.textureIndex = tex;
+        s_precipId = ps->addEmitter(c);
+        s_precipKind = p.precipKind;
+    } else if (s_precipId >= 0) {
+        particles::EmitterConfig& c = ps->getEmitter(s_precipId);
+        c.emitRate = (float)rate;
+        c.maxParticles = maxp;
+    }
+
+    // 闪电发射器 (视觉 bolt; 打光由 flash 信号驱动)
+    if (p.lightning <= 1e-4f) {
+        if (s_lightId >= 0) { ps->removeEmitter(s_lightId); s_lightId = -1; }
+    } else if (s_lightId < 0) {
+        particles::EmitterConfig c;
+        mkDefaults(particles::ParticleType::Lightning, c);
+        c.emitRate = 4.0f + p.lightning * 12.0f;   // 每秒闪次
+        c.maxParticles = 400;
+        c.posY = 210.0f;
+        c.sizeX = 700.0f; c.sizeY = 220.0f;
+        s_lightId = ps->addEmitter(c);
+    } else {
+        particles::EmitterConfig& c = ps->getEmitter(s_lightId);
+        c.emitRate = 4.0f + p.lightning * 12.0f;
+    }
+}
+#endif // FCC_USE_DX11
 
 // 主循环节流调用: 参数变化 → 写回 imageWeather + 触发 .fcc.json 落盘
 void autoSaveIfChanged(double now) {
@@ -469,10 +622,6 @@ void registerEnv() {
                       [] { return params().cloudDetail; },
                       [](double v) { params().cloudDetail = (float)v; },
                       "云细节侵蚀量");
-    env.registerInt("weather.cloudQuality",
-                    [] { return params().cloudQuality; },
-                    [](long long v) { params().cloudQuality = (int)v; },
-                    "云质量 0低~3极高");
     env.registerFloat("weather.starIntensity",
                       [] { return params().starIntensity; },
                       [](double v) { params().starIntensity = (float)v; },
@@ -481,6 +630,21 @@ void registerEnv() {
                       [] { return params().exposure; },
                       [](double v) { params().exposure = (float)v; },
                       "天空/海洋曝光");
+    env.registerFloat("weather.lightInfluence",
+                      [] { return params().lightInfluence; },
+                      [](double v) { params().lightInfluence = (float)v; },
+                      "场景光照影响强度 0~2 (#9631)");
+    env.registerInt("weather.precipKind",
+                    [] { return params().precipKind; },
+                    [](long long v) { params().precipKind = (int)v; },
+                    "降水 0关/1雨/2暴雨/3雪/4冰雹 (#9632)");
+    env.registerFloat("weather.lightning",
+                      [] { return params().lightning; },
+                      [](double v) { params().lightning = (float)v; },
+                      "闪电强度 0~1 (#9632)");
+    env.registerFloat("weather.flash",
+                      [] { return state().flash; }, nullptr,
+                      "闪电瞬时亮度(只读)");
     env.registerFloat("weather.horizonV",
                       [] { return params().horizonV; },
                       [](double v) { params().horizonV = (float)v; },

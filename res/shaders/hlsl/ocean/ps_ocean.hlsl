@@ -26,8 +26,11 @@ cbuffer CB : register(b0) {
     float4 r11;  // xyz=moonColor, w=edgeFade
     float4 r12;  // xy=screenSize, z=rippleRes, w=rippleStr
     float4 r13;  // x=rippleOn, y=fogDensity, z=波数(层), w=云覆盖率
+    float4 r14;  // x=闪电亮度(#9632), y=障碍mask有效(0/1)(#9634), zw=保留
 };
 #define cloudCover  r13.w
+#define flashI      r14.x
+#define obstOn      r14.y
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
@@ -70,6 +73,7 @@ cbuffer CB : register(b0) {
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (反射/折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
 Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, 图片UV各向异性空间)
+Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -145,6 +149,8 @@ float2 detailNormal(float2 xz, float dist) {
 }
 
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
+// 采样保持与注入端同一映射 (位置精确对齐鼠标 #9630);
+// 波长加大由注入端半径承担 (海洋模式 radiusPx×2), 此处仅波幅增益
 float3 interactionRipple(float2 iuv) {
     if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
     float asp = aspect;
@@ -158,7 +164,8 @@ float3 interactionRipple(float2 iuv) {
     // HF空间梯度 → 图片UV空间 (与 ripples ps_render 同反向修正)
     if (asp < 1.0) g.x /= max(asp, 1e-4);
     else           g.y *= asp;
-    return float3(g * rippleStr * 0.028, h0);
+    // 波幅加倍 (#10): 交互波在海洋上的可见度
+    return float3(g * rippleStr * 0.056, h0);
 }
 
 // GGX 高光
@@ -173,6 +180,15 @@ float ggxSpec(float3 n, float3 v, float3 l, float rough) {
     float gv = ndv / (ndv * (1.0 - k) + k);
     float gl = ndl / (ndl * (1.0 - k) + k);
     return d * gv * gl * saturate(ndl);
+}
+
+// 世界点 → 图片UV (虚拟相机逆投影: skImageUVToRay 的反向, SSR 用)
+float2 worldToImageUV(float3 P) {
+    float3 d = normalize(P - float3(0.0, camH, 0.0));
+    float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
+    float yaw = atan2(d.x, d.z);
+    float pitch = asin(clamp(d.y, -1.0, 1.0));
+    return float2(0.5 + yaw / max(fovH, 1e-4), horizonV - pitch / max(fovV, 1e-4));
 }
 
 float4 main(PS_IN i) : SV_Target {
@@ -204,19 +220,32 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天空环境 (反射回退/环境光/雾色) ──
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
 
-    // ── 反射: 绕地平线的屏幕空间平面镜像 + 波动扭曲 ──
+    // ── SSR 平面反射 (#9624-5): 反射射线沿 rr 步进, 世界点逆投影回画面采样。
+    //    旧实现=绕地平线镜像 → 只能反射天空; 射线步进命中首个非水面像素 =
+    //    岸上山体/建筑/前景景物全部参与反射。出画/未命中 = 解析大气色续算。
     float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
-    float2 reflDist = n.xz * (0.045 + 0.075 * (1.0 - distFade)) * reflStr;
-    float2 mirrorUV = float2(iuv.x + reflDist.x, 2.0 * horizonV - iuv.y + reflDist.y);
-    float3 reflCol;
-    if (all(mirrorUV >= 0.0) && all(mirrorUV <= 1.0)) {
-        reflCol = sceneTex.Sample(samp, imageUVToScreenUV(mirrorUV)).rgb;
-        reflCol = pow(reflCol, 2.2);                 // 显示→线性
+    float3 rr = reflect(rd, n);
+    if (rr.y < 0.02) rr.y = 0.02;                   // 近乎向下反射: 抬升保底
+    rr = normalize(rr);
+    float3 P = rd * t;                              // 水面命中点 (相机在 y=camH, P=rd*t)
+    float stepLen = 6.0 + t * 0.15;                 // 步长随距离增大 (远处粗采样)
+    float3 reflCol = 0.0;
+    bool hit = false;
+    [unroll] for (int k = 0; k < 12; k++) {
+        P += rr * stepLen;
+        float2 suv = worldToImageUV(P);
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
+        if (maskTex.Sample(sampMask, suv).r > 0.5) continue;   // 跳过水面自身(自反射)
+        reflCol = pow(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb, 2.2);
+        hit = true;
+        break;
+    }
+    if (!hit) {
+        reflCol = skSkyRadiance(rr, sunDir, turbidity, moonI, moonColor) * 1.30;
     } else {
-        // 镜像出图: 直接求值反射射线的大气色
-        float3 rr = reflect(rd, n);
-        rr.y = abs(rr.y);
-        reflCol = skSkyRadiance(normalize(rr), sunDir, turbidity, moonI, moonColor) * 1.35;
+        // 远距反射细节收敛 (像素密度低 → 远处反射趋近雾化的天空色)
+        reflCol = lerp(reflCol, skSkyRadiance(rr, sunDir, turbidity, moonI, moonColor) * 1.30,
+                       distFade * 0.45);
     }
     // 反射混入水体吸收色 (掠射镜面不至于雪白; 波面粗糙度散射部分反射)
     float3 waterTint = lerp(shallowCol, deepCol, 0.6) * 2.2;
@@ -264,19 +293,24 @@ float4 main(PS_IN i) : SV_Target {
     spec = min(spec, float3(5.5, 5.5, 5.5));   // HDR 软帽 (ACES 后≈纯白)
 
     // ── 泡沫: 浪尖 + 岸边 + 交互波 (雨/声浪) ──
+    // 边缘消隐: 噪声与浪尖阈值均用宽过渡 smoothstep, 总量再过 smoothstep
+    // 曲线 — 泡沫斑块两侧在自身范围内柔和淡入淡出, 无硬边界 (#9629)
     float foamNoise = skFbm2(xz * 0.55 + windXZ * time * 0.8, 4, 2.5, 0.55);
-    foamNoise = saturate(foamNoise * 1.25);
-    float crest = saturate((ws.crest * 0.85 - 0.45) * 2.2) * foamNoise;
+    foamNoise = smoothstep(0.28, 0.78, foamNoise);
+    float crest = smoothstep(0.42, 1.05, ws.crest) * foamNoise;
     crest *= saturate(1.0 - distFade * 0.6);
-    float shoreFoam = shore * saturate(foamNoise * 1.6 - 0.15)
+    float shoreFoam = shore * smoothstep(0.15, 0.6, foamNoise)
                     * (0.5 + 0.5 * sin(t * 0.7 + foamNoise * 6.283 - time * 1.9));
     // 雨滴泡沫: 阈值收紧 (|h|≥~0.2 且噪声乘性调制) — 微风/声浪的 ambient
     // 小涟漪峰值不应触发, 仅真实雨滴冲击 (大凹陷) 翻白
-    float rainFoam = saturate(abs(rip.z) * 12.0 - 0.55) * saturate(foamNoise * 2.0);
+    float rainFoam = smoothstep(0.05, 0.35, abs(rip.z)) * foamNoise;
     float foam = saturate((crest + shoreFoam + rainFoam) * foamAmt);
+    foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F) + spec;
+    // 闪电打光 (#9632): 环境天光瞬提 + 镜面反射分量随掠射角增强 (闪光海道)
+    col += hazeCol * flashI * 1.6 + reflCol * flashI * F * 2.2;
     float3 foamCol = lerp(hazeCol, float3(0.9, 0.94, 1.0), 0.55) * (0.4 + 0.6 * dayF);
     col = lerp(col, foamCol, saturate(foam));
 
@@ -287,7 +321,14 @@ float4 main(PS_IN i) : SV_Target {
     // ── 色调映射 → 显示空间, mask 边缘柔性融合 ──
     float3 oceanDisp = skTonemap(max(col, 0.0), exposure);
     oceanDisp += skDither(i.pos.xy) / 255.0;
-    float bandW = lerp(0.10, 0.55, saturate(edgeFade));
+    float bandW = lerp(0.20, 1.10, saturate(edgeFade));   // 范围加倍 (#4)
     float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
+
+    // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
+    //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──
+    if (obstOn > 0.5) {
+        float ob = saturate(obstTex.Sample(sampMask, iuv).r);
+        blend *= (1.0 - ob);
+    }
     return float4(lerp(scene.rgb, oceanDisp, blend), scene.a);
 }
