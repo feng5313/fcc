@@ -302,6 +302,8 @@ nlohmann::json buildHelpJson() {
         "draw图元(line|rect|ellipse|circle|polygon|polyline, filled填充)/"
         "fill油漆桶/gradient渐变/text文字/select选区(rect|ellipse|lasso|magic|"
         "all|none|invert)/layer.*(增删改/激活/合并)/adjust调光调色/filter滤镜/"
+        "get_pixels={x,y,w,h,layer?=-1}像素直读b64 RGBA8(合成或指定图层; AI修图"
+        "反馈闭环)/set_pixels={x,y,w,h,b64,layer?}像素直写(脏区自动)/"
         "undo/redo/save; 坐标=画布像素(或norm:true归一化); 响应含change_rect+"
         "bbox_norm+screen_rect",
         json::array({"info", "new_canvas", "enter", "exit", "tool", "brush",
@@ -309,7 +311,7 @@ nlohmann::json buildHelpJson() {
                      "layer.list", "layer.add", "layer.remove", "layer.set",
                      "layer.activate", "layer.duplicate", "layer.merge_down",
                      "layer.merge_visible", "layer.move", "adjust", "filter",
-                     "undo", "redo", "save"}));
+                     "get_pixels", "set_pixels", "undo", "redo", "save"}));
     dom("particle",
         "粒子系统查询/控制/发射器/贴图/网格(粒子owner线程路由已内置)",
         json::array({"info", "select_type", "select_variant", "emitters.add",
@@ -341,10 +343,13 @@ nlohmann::json buildHelpJson() {
                      "uniforms", "pipeline_remove", "pipelines"}));
     dom("audio",
         "通用文件音频播放(WAV直解析/OGG异步解码→XAudio2; play路径"
-        "相对exe目录; play={path,volume,loop}→id, stop/stop_all/volume/"
-        "master/status)",
-        json::array({"play", "stop", "stop_all", "volume", "master",
-                     "status"}));
+        "相对exe目录, 绝对路径透传; play={path,volume,loop,x?,y?}→id"
+        "(带x/y=3D空间化: 2D等功率声像+距离衰减), pos={id,x,y}移动声源"
+        "实时重算, listener={x?,y?,ref_dist?,rolloff?,pan_range?}听者"
+        "与衰减模型(OpenAL式att=ref/(ref+rolloff*(d-ref))), "
+        "stop/stop_all/volume/master/status)",
+        json::array({"play", "pos", "listener", "stop", "stop_all", "volume",
+                     "master", "status"}));
     dom("shader",
         "GLSL运行时注入+热重载(args={hook, code}, code空=清除; 源标记行"
         "替换, ≤500ms经热重载组重建生效)",
@@ -381,6 +386,15 @@ nlohmann::json buildHelpJson() {
         "状态+事件日志 / stop=取消 / clear=清会话 / config{url?,model?,api_key?,"
         "vision?,reasoning?}=配置",
         {"chat", "status", "stop", "clear", "config"});
+    dom("net",
+        "TCP/WebSocket网络(TCP+WS客户端/TCP服务端; 联机游戏/实时流底座): "
+        "connect={host,port,proto=tcp|ws}或{url=ws://h[:p]/path,timeout_ms?}"
+        "异步握手(poll取connect/error事件) / listen={port,backlog?}TCP服务端"
+        "(accept事件自动入池) / send={id,data|data_b64,binary?}(WS帧/TCP字节)"
+        " / poll={id?,max?}取走事件(connect/accept/message/close/error) / "
+        "close={id}(<=0全部) / status={id?}连接清单。WS: RFC6455(mask/分片/"
+        "ping-pong/close回执, 消息≤16MB); TCP字节流每recv块=一事件(b64)",
+        {"connect", "listen", "send", "poll", "close", "status"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----

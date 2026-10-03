@@ -73,10 +73,54 @@ bool rpcAudio(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         if (path.empty()) { out["error"] = "play: path required"; return true; }
         float vol = args.value("volume", 1.0f);
         bool loop = args.value("loop", false);
-        int id = fccaudio::play(path.c_str(), vol, loop);
+        int id = 0;
+        if (args.contains("x") && args.contains("y")) {
+            // 3D空间化播放(2D声像+距离衰减; 坐标=调用方世界系)
+            id = fccaudio::playAt(path.c_str(), vol, loop,
+                                  (float)args["x"].get<double>(),
+                                  (float)args["y"].get<double>());
+        } else {
+            id = fccaudio::play(path.c_str(), vol, loop);
+        }
         out["ok"] = id > 0;
         out["id"] = id;
         if (id <= 0) out["error"] = "play: init failed or bad file";
+        return true;
+    }
+    if (!strcmp(op, "pos")) {
+        // 移动已定位声源{id,x,y}(实时重算衰减/声像)
+        if (!args.contains("id") || !args.contains("x") ||
+            !args.contains("y")) {
+            out["error"] = "pos: id/x/y required";
+            return true;
+        }
+        bool any = fccaudio::updatePos((int)args["id"].get<int64_t>(),
+                                       (float)args["x"].get<double>(),
+                                       (float)args["y"].get<double>());
+        out["ok"] = any;
+        if (!any) out["error"] = "pos: no live spatial channel";
+        return true;
+    }
+    if (!strcmp(op, "listener")) {
+        // 听者/衰减参数{x?,y?,ref_dist?,rolloff?,pan_range?}(缺省保留现值;
+        // 变更自动刷新全部已定位声源)
+        fccaudio::SpatialListener sl = fccaudio::listener();
+        if (args.contains("x")) sl.x = (float)args["x"].get<double>();
+        if (args.contains("y")) sl.y = (float)args["y"].get<double>();
+        if (args.contains("ref_dist"))
+            sl.refDist = std::max(1e-3f,
+                                  (float)args["ref_dist"].get<double>());
+        if (args.contains("rolloff"))
+            sl.rolloff = std::max(0.0f,
+                                  (float)args["rolloff"].get<double>());
+        if (args.contains("pan_range"))
+            sl.panRange = std::max(1e-3f,
+                                   (float)args["pan_range"].get<double>());
+        fccaudio::setListener(sl);
+        out["ok"] = true;
+        out["listener"] = {{"x", sl.x},   {"y", sl.y},
+                           {"ref_dist", sl.refDist}, {"rolloff", sl.rolloff},
+                           {"pan_range", sl.panRange}};
         return true;
     }
     if (!strcmp(op, "stop")) {
@@ -134,6 +178,7 @@ bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out);
 bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // 模型浏览/渲染域
 bool rpcXgl(const char* op, const nlohmann::json& args, nlohmann::json& out);   // Lua自注册渲染/计算管线
 bool rpcLlm(const char* op, const nlohmann::json& args, nlohmann::json& out);   // 大模型域(llm/llm_agent.cpp)
+bool rpcNet(const char* op, const nlohmann::json& args, nlohmann::json& out);    // 网络域(net_rpc.cpp: TCP/WebSocket)
 } // namespace fccrpc
 
 // ---- shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
@@ -927,6 +972,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "log") == 0) handled = rpcLog(op, args, out);
         else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
         else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
+        else if (strcmp(domain, "net") == 0) handled = fccrpc::rpcNet(op, args, out);
         else {
             // v34: 扩展自注册RPC域 — Lua插件经fcc.rpc_register注册的
             // 域经桥分发(lua worker串行执行); 桥返回nullptr=未注册回落报错。

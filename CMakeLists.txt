@@ -723,6 +723,7 @@ add_executable(fcc WIN32
     src/llm/llm_agent.cpp      # AI助手agent(工具循环: fcc_rpc/screenshot/lua)
     src/llm/llm_ui.cpp         # AI助手交互窗口(L键)
     src/media_rpc.cpp          # #1863: media/VR rpc域(立体模式/视角远程驱动, 自动化验证)
+    src/net_rpc.cpp            # net rpc域(TCP/WebSocket客户端+TCP服务端: 联机/实时流底座)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp

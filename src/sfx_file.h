@@ -37,6 +37,25 @@ float masterVolume();
 std::vector<ChannelInfo> channels();    // 含自动回收已结束的非循环通道
 bool ready();
 
+// ---- 3D空间化(2D声像pan+距离衰减; 坐标=调用方自定义世界系, 如画布像素) ----
+// 模型: att = refDist / (refDist + rolloff*max(0, dist-refDist)) (OpenAL式);
+//       pan = clamp((x-lx)/panRange, -1, 1) → 等功率声像近似(侧向整体
+//       弱化, 实测本机 XAudio2 2.9 播放中 per-channel API 会崩, 仅用
+//       SetVolume); 距离衰减(3D音效主要感知)完整保留。非空间化通道不受影响。
+struct SpatialListener {
+    float x = 0, y = 0;         // 听者位置
+    float refDist = 100.0f;     // 参考距离(内不衰减)
+    float rolloff = 1.0f;       // 衰减率(0=不衰减)
+    float panRange = 400.0f;    // 全右声像距离(|dx|>=panRange → pan=±1)
+};
+// 定位播放: 声源位于(x,y), 衰减/声像随听者实时(后续可updatePos移动)
+int playAt(const char* path, float volume, bool loop, float x, float y);
+// 移动已有声源(重算衰减/声像; 解码中的通道生效于开播时)
+bool updatePos(int id, float x, float y);
+// 换听者/衰减参数(自动刷新全部已定位声源)
+void setListener(const SpatialListener& sl);
+SpatialListener listener();
+
 void shutdown();
 
 } // namespace fccaudio

@@ -24,6 +24,8 @@
 //   layer.list/add/remove/set/activate/duplicate/merge_down/merge_visible/move
 //   adjust     — {字段:值} 调光调色(GPU实时+持久化.fcc.json)
 //   filter     — {name,layer?...,参数} CPU滤镜(尊重选区)
+//   get_pixels — {x,y,w,h,layer?=-1} 像素直读→b64 RGBA8(合成或指定图层)
+//   set_pixels — {x,y,w,h,b64,layer?=active} 像素直写(自动脏区+合成失效)
 //   undo/redo  — 统一历史(图层+曲线)
 //   save       — {path?} 异步保存(进度查info.saving)
 //
@@ -235,6 +237,51 @@ int layerIndexOfMT(const editor::EditorContext& ctx, editor::Layer* el) {
     for (size_t i = 0; i < ctx.layers.size(); i++)
         if (ctx.layers[i].get() == el) return (int)i;
     return -1;
+}
+
+// ---- b64 编解码(get_pixels/set_pixels 像素流) ----
+static std::string b64EncodeEditor(const uint8_t* p, size_t n) {
+    static const char* T =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    o.reserve((n + 2) / 3 * 4);
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = p[i] << 16;
+        if (i + 1 < n) v |= p[i + 1] << 8;
+        if (i + 2 < n) v |= p[i + 2];
+        o += T[(v >> 18) & 63];
+        o += T[(v >> 12) & 63];
+        o += (i + 1 < n) ? T[(v >> 6) & 63] : '=';
+        o += (i + 2 < n) ? T[v & 63] : '=';
+    }
+    return o;
+}
+static bool b64DecodeEditor(const std::string& in,
+                            std::vector<uint8_t>& out) {
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    out.clear();
+    out.reserve(in.size() / 4 * 3);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (char c : in) {
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        int v = val(c);
+        if (v < 0) return false;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back((uint8_t)(acc >> bits));
+        }
+    }
+    return true;
 }
 
 // 全画布bbox(fill/gradient/text/filter等全量变化的保守包围盒)
@@ -1208,6 +1255,140 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 res["ok"] = true;
                 bboxResponseMT(res, bboxFullMT(ctx), idx, ctx);
                 return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- get_pixels: 画布/图层像素直读(b64 RGBA8; AI修图反馈闭环) ----
+    // {x,y,w,h, layer?} layer=-1(缺省)=全图层合成结果(画布坐标);
+    // layer>=0=指定图层像素(图层本地坐标, 含不可见/锁定层)。越界裁剪。
+    if (!strcmp(op, "get_pixels")) {
+        int x = args.value("x", 0), y = args.value("y", 0);
+        int w = args.value("w", 0), h = args.value("h", 0);
+        int layerIdx = args.value("layer", -1);
+        if (w <= 0 || h <= 0) {
+            out["error"] = "get_pixels: w/h required (>0)";
+            return true;
+        }
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "get_pixels: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                // 裁剪到源范围(合成=画布; 图层=图层本地)
+                int maxW = ctx.canvasW, maxH = ctx.canvasH;
+                const editor::Layer* ly = nullptr;
+                if (layerIdx >= 0) {
+                    if (layerIdx >= (int)ctx.layers.size() ||
+                        !ctx.layers[layerIdx])
+                        return json{{"error",
+                                     "get_pixels: bad layer idx"}};
+                    ly = ctx.layers[layerIdx].get();
+                    maxW = ly->w; maxH = ly->h;
+                }
+                if (maxW <= 0 || maxH <= 0)
+                    return json{{"error", "get_pixels: empty source"}};
+                int cx0 = std::max(0, x), cy0 = std::max(0, y);
+                int cx1 = std::min(maxW, x + w), cy1 = std::min(maxH, y + h);
+                if (cx1 <= cx0 || cy1 <= cy0)
+                    return json{{"error", "get_pixels: rect out of range"}};
+                int rw = cx1 - cx0, rh = cy1 - cy0;
+                std::vector<uint8_t> px;
+                if (ly) {
+                    px.resize((size_t)rw * rh * 4);
+                    for (int yy = 0; yy < rh; yy++)
+                        memcpy(px.data() + (size_t)yy * rw * 4,
+                               ly->rowPtr(cy0 + yy) + (size_t)cx0 * 4,
+                               (size_t)rw * 4);
+                } else {
+                    // 合成(与导出同源语义)。⚠不调 editorSyncGpuPixels:
+                    // 它从GPU纹理回读会覆盖 set_pixels 刚写的CPU像素
+                    // (脏区上传在渲染循环, 未上传前回读=旧纹理抹掉新写入
+                    // =get_pixels读黑根因)。CPU侧pixels=编辑数据真值;
+                    // GPU调色等实时效果不在像素里(参数经 editor.info/
+                    // adjust 可查, 导出用 save 含全部)。
+                    std::vector<uint8_t> full((size_t)ctx.canvasW *
+                                              ctx.canvasH * 4);
+                    editor::compositeLayers(ctx.layers, ctx.canvasW,
+                                            ctx.canvasH, full.data());
+                    px.resize((size_t)rw * rh * 4);
+                    for (int yy = 0; yy < rh; yy++)
+                        memcpy(px.data() + (size_t)yy * rw * 4,
+                               full.data() +
+                                   ((size_t)(cy0 + yy) * ctx.canvasW + cx0) * 4,
+                               (size_t)rw * 4);
+                }
+                json j;
+                j["ok"] = true;
+                j["x"] = cx0; j["y"] = cy0;
+                j["w"] = rw; j["h"] = rh;
+                j["stride"] = 4;
+                j["b64"] = b64EncodeEditor(px.data(), px.size());
+                j["bytes"] = (int)px.size();
+                return j;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- set_pixels: 图层像素直写(b64 RGBA8; AI生成图直接铺画布) ----
+    // {x,y,w,h,b64, layer?=active} 目标层须可绘制(非曲线/纯蒙版);
+    // 写入自动标记脏区(纹理增量上传+合成失效), 越界裁剪。
+    if (!strcmp(op, "set_pixels")) {
+        int x = args.value("x", 0), y = args.value("y", 0);
+        int w = args.value("w", 0), h = args.value("h", 0);
+        if (w <= 0 || h <= 0 || !args.contains("b64")) {
+            out["error"] = "set_pixels: x/y/w/h/b64 required";
+            return true;
+        }
+        std::string b64 = args["b64"].get<std::string>();
+        int layerIdx = args.value("layer", -2);   // -2=活动层
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "set_pixels: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                int li = (layerIdx == -2) ? ctx.activeLayerIdx : layerIdx;
+                std::string lerr;
+                editor::Layer* ly = resolveLayerMT(ctx, li,
+                                                   "set_pixels", false, lerr);
+                if (!ly) return json{{"error", lerr}};
+                std::vector<uint8_t> px;
+                if (!b64DecodeEditor(b64, px) ||
+                    px.size() < (size_t)w * h * 4)
+                    return json{{"error",
+                                 "set_pixels: b64 decode failed or too small "
+                                 "(expect w*h*4 bytes)"}};
+                int cx0 = std::max(0, x), cy0 = std::max(0, y);
+                int cx1 = std::min(ly->w, x + w), cy1 = std::min(ly->h, y + h);
+                if (cx1 <= cx0 || cy1 <= cy0)
+                    return json{{"error", "set_pixels: rect out of range"}};
+                for (int yy = 0; yy < cy1 - cy0; yy++) {
+                    int sy = cy0 + yy - y;   // 源行(输入区域内)
+                    memcpy(ly->rowPtr(cy0 + yy) + (size_t)cx0 * 4,
+                           px.data() + ((size_t)sy * w + (cx0 - x)) * 4,
+                           (size_t)(cx1 - cx0) * 4);
+                }
+                ly->markDirtyRect(cx0, cy0, cx1 - 1, cy1 - 1);
+                ly->markChangeRect(cx0, cy0, cx1 - 1, cy1 - 1);
+                ctx.compositeDirty = true;
+                ctx.markDirty();
+                // 立即上传GPU纹理: compositeLayers内部会editorSyncGpuPixels
+                // 回读同步(GPU→CPU), 不上传则旧纹理覆盖刚写入的像素
+                // (=get_pixels读黑根因)。主线程内调用安全。
+                ly->uploadTexture();
+                json j;
+                j["ok"] = true;
+                j["layer"] = li;
+                float bb[4] = {(float)cx0, (float)cy0,
+                               (float)(cx1 - 1), (float)(cy1 - 1)};
+                bboxResponseMT(j, bb, li, ctx);
+                return j;
             },
             json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }

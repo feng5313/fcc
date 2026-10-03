@@ -37,6 +37,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "renderer.h"
 #include "ui_theme.h"
 #include "settings_ui.h"
+#include "sfx_file.h"   // fccaudio::ensure() 启动预热(COM MTA主线程永驻)
 #include "file_write_guard.h"
 #include "texture_cache.h"
 #include "fpk.h"
@@ -2431,6 +2432,11 @@ int main(int argc, char **argv) {
     exeDirPathW = exeDirPathW.parent_path();
     settingsInit(pathToUtf8(exeDirPathW));
   }
+  // ---- audio域预热(主线程; #2077): XAudio2 首次创建所在线程决定 COM MTA
+  // 生命周期 — 若惰性到 RPC/HTTP 线程创建, 该连接线程退出时隐式
+  // CoUninitialize 拆 MTA → XAudio2 内部线程随后崩溃(0xC0000005
+  // xaudio2_9.dll, 实测 audio.pos 后数秒必崩)。主线程启动即预热并永驻。
+  fccaudio::ensure();
   // 应用持久化的特效级别(默认自动; 固定档立即生效)。
   // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
   dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
