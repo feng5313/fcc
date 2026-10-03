@@ -158,7 +158,7 @@ void waterSection() {
     ImGui::RadioButton(_("水波 (涟漪特效)"), &oceanSel, 0);
     ImGui::PopStyleColor();
     p.oceanEnabled = (oceanSel == 1);
-    if (!ocean) {
+    if (oceanSel == 0) {
         ImGui::TextDisabled("%s", _("已切回经典水波折射 (交互/雨滴仍生效)"));
         return;
     }
