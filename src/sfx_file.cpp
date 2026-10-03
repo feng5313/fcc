@@ -693,12 +693,15 @@ void Player::threadLoop() {
         lk.unlock();     // 播放循环全程无锁(状态在局部变量, 共享只读evs)
 
         bool finished = false;
-        float vs = m_volScale.load();   // 音量快照(调滑块后新音即时跟随)
         while (!m_quit && !m_stopReq && m_epoch == myEpoch) {
             auto now = std::chrono::high_resolution_clock::now();
             double cur = seekOff + std::chrono::duration<double>(now - playStart).count();
             m_posAt.store(cur);
             size_t n = evs->size();
+            // 音量每轮实时读(风主#9605三修): 旧版循环外快照一次→调滑块
+            // 永不生效; GS Wavetable对CC7也不响应(风主实测), velocity缩放
+            // 是唯一有效通道(静态×2加倍已被听感实锤)
+            float vs = m_volScale.load();
             while (idx < n && (*evs)[idx].t <= cur) {
                 uint32_t msg = (*evs)[idx].msg;
                 // 软件音量(风主#9605): NoteOn velocity×volScale(CC7管持续音,

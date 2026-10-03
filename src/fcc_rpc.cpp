@@ -83,9 +83,12 @@ bool rpcAudio(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         } else {
             id = fccaudio::play(path.c_str(), vol, loop);
         }
-        out["ok"] = id > 0;
+        // ok判定: id!=0(负数=MIDI通道id, 与XAudio正数空间隔离#9602b;
+        // 旧判id>0会把MIDI成功播放误报fail → 扩展侧bgmId永不赋值=调音量
+        // 链路断裂的另一半根因)
+        out["ok"] = id != 0;
         out["id"] = id;
-        if (id <= 0) out["error"] = "play: init failed or bad file";
+        if (id == 0) out["error"] = "play: init failed or bad file";
         return true;
     }
     if (!strcmp(op, "pos")) {
