@@ -1813,7 +1813,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       pp.settingsActive = true;
       pp.shadow = st.value("shadow", true);
       pp.bgmPath = st.value("bgmPath", std::string());
-      pp.bgmVolume = st.value("bgmVolume", 0);
+      pp.bgmVolume = st.value("bgmVolume", 60);
       pp.hidden = st.value("hidden", false);
       pp.topmost = st.value("topmost", false);
     }
@@ -2234,7 +2234,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->settingsActive = true;
       outPhysics->shadow = st.value("shadow", true);
       outPhysics->bgmPath = st.value("bgmPath", std::string());
-      outPhysics->bgmVolume = st.value("bgmVolume", 0);
+      outPhysics->bgmVolume = st.value("bgmVolume", 60);
       outPhysics->hidden = st.value("hidden", false);
       outPhysics->topmost = st.value("topmost", false);
     }

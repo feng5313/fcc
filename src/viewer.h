@@ -227,7 +227,7 @@ struct ViewerState {
     double pendingVideoStartTime = -1.0;
     bool pendingVideoIsVideo = false;
     bool pendingVideoIsGif = false;
-    int videoVolume = 0;
+    int videoVolume = 50;
     int mutedVolumeBackup = -1;  // 静音前的音量，取消静音时恢复
     bool videoFullscreen = false;       // 双击切换全屏视频（displayMode==1时为true）
     int displayMode = 0;               // 双击三态：0=当前尺寸, 1=全屏, 2=原始尺寸

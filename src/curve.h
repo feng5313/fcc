@@ -237,7 +237,7 @@ struct PhysicsParams {
   bool settingsActive = false; // true = 此图有“设置”覆盖(阴影/背景音乐/隐藏/顶置)
   bool shadow = true;          // 阴影开关(settingsActive时覆盖全局shadowEnabled)
   std::string bgmPath;         // 背景音乐文件路径(空=无)
-  int bgmVolume = 0;           // 背景音乐音量 0~100(默认0=静音, #2077)
+  int bgmVolume = 60;          // 背景音乐音量 0~100
   bool hidden = false;         // 本图显示时隐藏图片与阴影(持久化,
                                // settingsActive时切图后生效)
   bool topmost = false;        // 本图显示时窗口顶置(持久化,

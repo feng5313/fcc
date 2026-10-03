@@ -57,8 +57,8 @@ struct Channel {
 std::mutex g_mu;                       // 保护以下全部状态
 IXAudio2* g_xa = nullptr;
 IXAudio2MasteringVoice* g_master = nullptr;
-float g_masterVol = 0.0f;   // audio域总音量默认0(静音, 风主#2077:
-                             // 测试声打扰; 用户经audio.master调高)
+float g_masterVol = 1.0f;   // 引擎总闸(滑块类音量在各功能域/扩展层
+                             // 自乘, 引擎默认1; #2077默认0误伤全部音量已回退)
 bool g_xaTried = false;
 SpatialListener g_listener;             // 空间化听者(默认原点/100/1/400)
 std::map<std::string, std::shared_ptr<Clip>> g_cache;   // 解码缓存(path→PCM)
