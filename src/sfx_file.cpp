@@ -1,18 +1,24 @@
 // sfx_file.cpp — 通用文件音频播放实现 (audio域)
 // WAV: RIFF PCM16直解析(含WAVE_FORMAT_EXTENSIBLE还原);
 // OGG: stb_vorbis worker异步解码(单TU实现, /GS-, 参照image_decoder先例);
-// XAudio2设备懒创建(独立于firework_sfx, 多实例官方支持)。
+// MID: SMF→midiOut(GS Wavetable)worker按时序发送(#9602); XAudio2设备懒创建
+// (独立于firework_sfx, 多实例官方支持)。
 #include "sfx_file.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <xaudio2.h>
+#include <mmsystem.h>
+
+#include "plugins/midi_parser.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
 #include <deque>
 #include <future>
 #include <map>
@@ -27,6 +33,7 @@
 
 #pragma comment(lib, "xaudio2.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace fccaudio {
 namespace {
@@ -418,7 +425,310 @@ bool ensureLocked(std::unique_lock<std::mutex>& lk) {   // lk持有g_mu
     return ok;
 }
 
-} // namespace
+// ============================================================================
+// MIDI播放(#9602, 风主: 扩展BGM=月光奏鸣曲.mid): SMF→midiOut(GS Wavetable)
+// 时序发送/静音收尾模型对齐video_player.cpp(本机长年实证); 差异:
+//  - 设备独占仲裁: 命名互斥量 Local\\fcc_midi_out — GS Wavetable同时只允许
+//    一个midiOut句柄(打开第二句柄必然失败), 与媒体播放器MIDI互斥;
+//    被占=本次播放优雅放弃(调用方降级无声, 不崩不卡)
+//  - loop=到末尾整曲重播; 无seek/pause(audio域语义=播/停/音量)
+// ============================================================================
+namespace midiplay {
+
+struct Ev { double t; uint32_t msg; };
+
+class Player {
+public:
+    ~Player() { quit(); }   // 进程退出兜底: joinable线程析构=terminate, 必须先quit
+    struct Status {
+        bool playing = false;
+        double pos = 0, dur = 0;
+        int pct = 0;
+        std::string path;
+        bool loop = false;
+        int id = 0;
+    };
+    bool start(const std::string& pathUtf8, float vol, bool loop);
+    void stopAll();                      // 静音+关设备+释放设备互斥量
+    void setVolumePct(int pct);          // 音量0..100(调用方算好的最终值)
+    Status status() const;               // 持锁快照(channels查询用)
+    void quit();                         // shutdown: 线程退出+关设备
+private:
+    void threadLoop();
+    std::pair<HMIDIOUT, HANDLE> openDevice();   // 失败返回(null,null)(占用/无设备)
+    void closeLocked();                  // 持锁: 静音+close+release互斥量
+    bool waitStoppedLocked(std::unique_lock<std::mutex>& lk);  // 解锁等线程停(≤400ms)
+    void applyVolLocked();               // 持锁: midiOutSetVolume(base×master)
+
+    mutable std::mutex m_mu;   // const方法(status)需加锁
+    std::condition_variable m_cv;
+    std::thread m_th;
+    bool m_hasThread = false;
+    std::atomic<bool> m_quit{false};     // 持锁写, 线程无锁读
+    std::atomic<bool> m_stopReq{true};   // 同上(播放循环无锁轮询)
+    std::atomic<uint64_t> m_epoch{0};
+    std::atomic<double> m_posAt{0};      // 播放线程无锁写, status读
+    HANDLE m_mtx = nullptr;              // Local\fcc_midi_out 持有
+    HMIDIOUT m_h = nullptr;
+    std::shared_ptr<std::vector<Ev>> m_evs;   // 播放期不可变(换曲/停先停线程)
+    std::string m_path;
+    double m_dur = 0;
+    size_t m_idx = 0;
+    double m_seekOff = 0;
+    int m_pct = 100;          // 生效音量(0..100): volume即最终值, 与XAudio通道同规则
+    std::atomic<bool> m_loop{false};   // 播放线程无锁读
+    bool m_playReq = false, m_stopped = true;   // cv/m_mu保护
+    int m_id = 0;
+public:
+    int idOf() const { return m_id; }   // 无锁读(status().id同源)
+};
+
+std::pair<HMIDIOUT, HANDLE> Player::openDevice() {
+    HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\fcc_midi_out");
+    if (!mtx) return {nullptr, nullptr};
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {   // 媒体播放器MIDI占用
+        CloseHandle(mtx);
+        dbgPrint("[audio][midi] device busy (media player), play declined\n");
+        return {nullptr, nullptr};
+    }
+    HMIDIOUT h = nullptr;
+    UINT n = midiOutGetNumDevs();
+    MMRESULT mmr = MMSYSERR_ERROR;
+    for (UINT i = 0; i < n; i++) {
+        mmr = midiOutOpen(&h, i, 0, 0, CALLBACK_NULL);
+        if (mmr == MMSYSERR_NOERROR) break;
+    }
+    if (mmr != MMSYSERR_NOERROR) {
+        ReleaseMutex(mtx);
+        CloseHandle(mtx);
+        dbgPrint("[audio][midi] midiOutOpen all failed (n=%u)\n", n);
+        return {nullptr, nullptr};
+    }
+    return {h, mtx};
+}
+
+void Player::closeLocked() {   // 调用方持m_mu; 播放线程须已确认停止
+    if (m_h) {
+        if (!m_stopped) {   // 未确认停: 句柄绝不close(防线程use-after-close),
+                            // 仲裁量同步保持(设备仍被本通道占用, 日志可查)
+            dbgPrint("[audio][midi] close deferred: play thread not stopped\n");
+            return;
+        }
+        for (int ch = 0; ch < 16; ch++) {
+            midiOutShortMsg(m_h, (0xB0 | ch) | (120 << 8));   // All Sound Off
+            midiOutShortMsg(m_h, (0xB0 | ch) | (123 << 8));   // All Notes Off
+            midiOutShortMsg(m_h, (0xB0 | ch) | (64 << 8));    // Sustain Off
+        }
+        midiOutReset(m_h);
+        midiOutClose(m_h);
+        m_h = nullptr;
+    }
+    if (m_mtx) { ReleaseMutex(m_mtx); CloseHandle(m_mtx); m_mtx = nullptr; }
+}
+
+bool Player::waitStoppedLocked(std::unique_lock<std::mutex>& lk) {
+    // 调用方持m_mu(unique_lock): 解锁→等线程确认停→重锁返回(保持调用方持锁)
+    for (int i = 0; i < 80; i++) {
+        lk.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        lk.lock();
+        if (m_stopped) return true;
+    }
+    return false;   // 400ms未确认: closeLocked将推迟(句柄不误关)
+}
+
+// 音量语义与XAudio通道一致: volume=调用方算好的最终值(扩展层已×master),
+// 引擎master不双乘(firework/xaudio通道同规则, 见sfx_file.h顶部注释)
+void Player::applyVolLocked() {   // 调用方持m_mu
+    if (m_h) {
+        DWORD vv = (DWORD)(m_pct * 655.35);
+        midiOutSetVolume(m_h, (vv << 16) | vv);
+    }
+}
+
+bool Player::start(const std::string& pathUtf8, float vol, bool loop) {
+    bool wasActive;
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        if (m_quit) return false;
+        if (m_h && m_path == pathUtf8 && !m_stopReq) return true;   // 同曲播放中
+        wasActive = (m_h != nullptr) || !m_path.empty();
+    }
+    // 锁外: 停旧播放(线程+设备; 含close被推迟的残留句柄)
+    if (wasActive) stopAll();
+
+    // 锁外: 解析SMF(文件IO慢路径) + 开设备(命名互斥量仲裁)
+    midi::MidiFile mf = midi::parseMidiFile(pathUtf8);
+    std::shared_ptr<std::vector<Ev>> evs = std::make_shared<std::vector<Ev>>();
+    // MIDI响度加倍(风主#9605): GS Wavetable响度∝NoteOn velocity, 设备音量
+    // 满格(0xFFFF)无法再增; 古典曲(月光)velocity偏低(pp/pm=40~80)才是音量
+    // 偏低根因 → NoteOn力度×2饱和127(激励强度翻倍, 不受设备音量上限约束)。
+    // NoteOff(status&0xF0==0x80 或 0x90 vel=0)不改。
+    for (const auto& e : mf.events) {
+        if (!e.isChannel) continue;
+        uint32_t msg = e.msg;
+        uint32_t st = msg & 0xFF;
+        if ((st & 0xF0) == 0x90) {            // NoteOn
+            uint32_t vel = (msg >> 16) & 0xFF;
+            if (vel > 0) {
+                vel = vel * 2;
+                if (vel > 127) vel = 127;
+                msg = (msg & 0x00FFFFu) | (vel << 16);
+            }
+        }
+        evs->push_back({e.timeSec, msg});
+    }
+    if (!mf.valid || evs->empty()) {
+        dbgPrint("[audio][midi] parse FAIL %s(valid=%d evs=%zu)\n",
+                 pathUtf8.c_str(), (int)mf.valid, evs->size());
+        return false;
+    }
+    auto hd = openDevice();
+    if (!hd.first) return false;
+
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        m_h = hd.first;
+        m_mtx = hd.second;
+        m_evs = evs;
+        m_path = pathUtf8;
+        m_dur = mf.duration > 0 ? mf.duration : evs->back().t;
+        m_pct = std::max(0, std::min(100, (int)(vol * 100.0f + 0.5f)));
+        m_loop = loop;
+        m_idx = 0; m_seekOff = 0; m_posAt = 0.0;
+        m_stopReq = false; m_stopped = false; m_playReq = true;
+        m_epoch++;
+        m_id++;
+        applyVolLocked();
+        for (int ch = 0; ch < 16; ch++) {
+            midiOutShortMsg(m_h, (0xB0 | ch) | (123 << 8));   // All Notes Off
+            midiOutShortMsg(m_h, (0xB0 | ch) | (121 << 8));   // Reset Controllers
+        }
+        if (!m_hasThread && !m_quit) {
+            m_hasThread = true;
+            m_th = std::thread([this] { threadLoop(); });
+        }
+    }
+    m_cv.notify_all();
+    dbgPrint("[audio][midi] play start: %s evs=%zu dur=%.1fs vol=%d%% loop=%d\n",
+             pathUtf8.c_str(), evs->size(), mf.duration, m_pct, (int)loop);
+    return true;
+}
+
+void Player::stopAll() {
+    {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_stopReq = true;
+        m_playReq = false;
+        m_epoch++;
+        m_cv.notify_all();
+        if (!m_h) return;
+        waitStoppedLocked(lk);   // 线程确认停后持锁返回(lk所有权归还)
+        closeLocked();
+        m_evs.reset();
+        m_path.clear();
+        m_posAt = 0.0; m_dur = 0; m_idx = 0; m_seekOff = 0;
+    }
+}
+
+void Player::setVolumePct(int pct) {
+    std::lock_guard<std::mutex> lk(m_mu);
+    m_pct = std::max(0, std::min(100, pct));
+    applyVolLocked();
+}
+
+void Player::quit() {
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        m_quit = true;
+        m_stopReq = true;
+        m_playReq = false;
+        m_epoch++;
+    }
+    m_cv.notify_all();
+    if (m_hasThread && m_th.joinable()) m_th.join();
+    std::lock_guard<std::mutex> lk(m_mu);
+    m_stopped = true;   // 线程已终止, 强制close安全(含deferred句柄回收)
+    closeLocked();
+}
+
+Player::Status Player::status() const {   // 持锁快照(播放线程持无锁只读evs)
+    std::lock_guard<std::mutex> lk(m_mu);
+    Status s;
+    s.playing = m_h != nullptr && !m_stopReq;
+    s.pos = m_posAt.load();
+    s.dur = m_dur;
+    s.pct = m_pct;
+    s.path = m_path;
+    s.loop = m_loop;
+    s.id = m_id;
+    return s;
+}
+
+void Player::threadLoop() {
+    for (;;) {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_cv.wait(lk, [this] { return m_quit || m_playReq; });
+        if (m_quit) return;
+        if (!m_playReq) continue;
+        m_playReq = false;
+        HMIDIOUT h = m_h;
+        auto evs = m_evs;
+        if (!h || !evs) { m_stopped = true; m_cv.notify_all(); continue; }
+
+        uint64_t myEpoch = m_epoch;
+        size_t idx = m_idx;
+        double seekOff = m_seekOff;
+        auto playStart = std::chrono::high_resolution_clock::now();
+        lk.unlock();     // 播放循环全程无锁(状态在局部变量, 共享只读evs)
+
+        bool finished = false;
+        while (!m_quit && !m_stopReq && m_epoch == myEpoch) {
+            auto now = std::chrono::high_resolution_clock::now();
+            double cur = seekOff + std::chrono::duration<double>(now - playStart).count();
+            m_posAt.store(cur);
+            size_t n = evs->size();
+            while (idx < n && (*evs)[idx].t <= cur) {
+                midiOutShortMsg(h, (*evs)[idx].msg);
+                idx++;
+            }
+            if (idx >= n) {
+                if (m_loop && !m_stopReq && m_epoch == myEpoch) {
+                    idx = 0; seekOff = 0;
+                    playStart = std::chrono::high_resolution_clock::now();
+                    m_posAt.store(0.0);
+                    continue;
+                }
+                finished = true;
+                break;
+            }
+            double wait = (*evs)[idx].t - cur;
+            if (wait > 0.001) {
+                std::this_thread::sleep_for(
+                    std::chrono::microseconds((int64_t)(wait * 1e6)));
+            }
+        }
+
+        lk.lock();
+        if (m_epoch == myEpoch) { m_idx = idx; m_seekOff = seekOff; }
+        if (m_h == h && (finished || m_stopReq || m_epoch == myEpoch)) {
+            // 收尾静音(悬挂音符/踏板延音): 到末尾或停止请求
+            for (int ch = 0; ch < 16; ch++) {
+                midiOutShortMsg(h, (0xB0 | ch) | (120 << 8));
+                midiOutShortMsg(h, (0xB0 | ch) | (123 << 8));
+                midiOutShortMsg(h, (0xB0 | ch) | (64 << 8));
+            }
+        }
+        m_stopped = true;
+        m_cv.notify_all();
+    }
+}
+
+} // namespace midiplay
+
+midiplay::Player g_midi;   // 进程唯一MIDI通道(设备独占)
+
+} // anonymous namespace
 
 bool ensure() {
     std::unique_lock<std::mutex> lk(g_mu);
@@ -428,6 +738,7 @@ bool ensure() {
 int play(const char* path, float volume, bool loop) {
     if (!path || !*path) return 0;
     std::string full = resolvePath(path);
+    if (midi::isMidiFile(full)) return playMidi(full.c_str(), volume, loop);
     std::unique_lock<std::mutex> lk(g_mu);
     if (!ensureLocked(lk)) return 0;
     if (g_failed.count(full)) return 0;
@@ -451,6 +762,16 @@ int play(const char* path, float volume, bool loop) {
     g_chs.push_back(std::move(ch));
     reapLocked();
     return id;
+}
+
+int playMidi(const char* path, float volume, bool loop) {
+    if (!path || !*path) return 0;
+    std::string full = resolvePath(path);
+    float v = volume < 0 ? 0 : (volume > 1 ? 1 : volume);
+    if (!g_midi.start(full, v, loop)) return 0;
+    // MIDI通道id=负数: 与XAudio通道(g_nextId正数)天然隔离 — 正数会碰撞
+    // (风主实测: 调音乐滑条音效音量同变 = id=1的MIDI与首个SFX同id双命中)
+    return -g_midi.idOf();
 }
 
 int playAt(const char* path, float volume, bool loop, float x, float y) {
@@ -541,6 +862,9 @@ SpatialListener listener() {
 }
 
 void stop(int id) {
+    // MIDI通道(负id匹配或id<=0全停): Player自带锁, 锁外调用
+    int mid = -g_midi.idOf();
+    if (id <= 0 || (mid < 0 && id == mid)) g_midi.stopAll();
     std::lock_guard<std::mutex> lk(g_mu);
     for (auto& ch : g_chs)
         if (id <= 0 || ch->id == id) {
@@ -550,15 +874,34 @@ void stop(int id) {
     reapLocked();
 }
 
-void stopAll() { stop(0); }
+void stopAll() {
+    g_midi.stopAll();
+    stop(0);
+}
 
 bool setVolume(int id, float volume) {
     if (volume < 0) volume = 0;
     if (volume > 4) volume = 4;
-    std::lock_guard<std::mutex> lk(g_mu);
     bool any = false;
+    int mid = -g_midi.idOf();   // MIDI通道=负数id(与XAudio正数空间隔离)
+    if (id == mid && g_midi.status().playing) {
+        g_midi.setVolumePct((int)(volume * 100.0f + 0.5f));
+        return true;
+    }
+    if (id > 0) {   // 正数id只属XAudio通道(id<=0全停在下面处理)
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& ch : g_chs)
+            if (ch->alive && ch->id == id) {
+                if (ch->spatial) { ch->baseVol = volume; applySpatialLocked(*ch); }
+                else { ch->volume = volume; if (ch->voice) ch->voice->SetVolume(volume); }
+                return true;
+            }
+        return false;
+    }
+    g_midi.setVolumePct((int)(volume * 100.0f + 0.5f));   // id<=0=全部含MIDI
+    std::lock_guard<std::mutex> lk(g_mu);
     for (auto& ch : g_chs)
-        if (ch->alive && (id <= 0 || ch->id == id)) {
+        if (ch->alive) {
             // 空间化通道: volume语义=基础音量(衰减由位置重算叠加)
             if (ch->spatial) {
                 ch->baseVol = volume;
@@ -569,7 +912,7 @@ bool setVolume(int id, float volume) {
             }
             any = true;
         }
-    return any;
+    return any || g_midi.status().playing;
 }
 
 void setMasterVolume(float v) {
@@ -586,10 +929,23 @@ float masterVolume() {
 }
 
 std::vector<ChannelInfo> channels() {
+    auto ms = g_midi.status();   // Player自带锁(与g_mu无交叉依赖)
     std::lock_guard<std::mutex> lk(g_mu);
     reapLocked();
     std::vector<ChannelInfo> out;
-    out.reserve(g_chs.size());
+    out.reserve(g_chs.size() + 1);
+    if (ms.playing) {
+        ChannelInfo mi;
+        mi.id = -ms.id;   // 负数id与playMidi返回值一致(stop/volume同源)
+        mi.path = ms.path;
+        mi.volume = ms.pct / 100.0f;
+        mi.loop = ms.loop;
+        mi.playing = true;
+        mi.midi = true;
+        mi.pos = ms.pos;
+        mi.duration = ms.dur;
+        out.push_back(std::move(mi));
+    }
     for (auto& ch : g_chs) {
         if (!ch->alive) continue;
         ChannelInfo ci;
@@ -609,6 +965,7 @@ bool ready() {
 }
 
 void shutdown() {
+    g_midi.quit();   // MIDI线程退出+关设备(静音收尾)
     std::unique_lock<std::mutex> lk(g_mu);
     if (g_worker.joinable()) {
         g_quit = true;

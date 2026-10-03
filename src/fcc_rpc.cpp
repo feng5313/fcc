@@ -157,7 +157,8 @@ bool rpcAudio(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         for (const auto& c : fccaudio::channels()) {
             arr.push_back({{"id", c.id}, {"path", c.path},
                            {"volume", c.volume}, {"loop", c.loop},
-                           {"playing", c.playing}});
+                           {"playing", c.playing}, {"midi", c.midi},
+                           {"pos", c.pos}, {"duration", c.duration}});
         }
         out["channels"] = arr;
         return true;

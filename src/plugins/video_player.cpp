@@ -3664,6 +3664,27 @@ static void midiApplyVolumeGlobal(int volPct) {
 
 // g_midiGlobalMutex / g_activeMidiOut / g_activeMidiPlayer 已在文件头部前向声明
 
+// ---- MIDI 设备独占仲裁(#9602) ----
+// GS Wavetable 同时只允许一个 midiOut 句柄; audio域(sfx_file.cpp)的BGM播放
+// 与本播放器共用命名互斥量 Local\fcc_midi_out: 谁先持有谁播放, 后者优雅放弃
+// (音频域占用时本播放器MIDI加载失败→该文件按普通文件走mpv/无音轨降级)。
+static HANDLE g_midiArbMtx = nullptr;
+static bool midiAcquireArb() {
+    if (g_midiArbMtx) return true;   // 已持有(同插件内多实例串行, 幂等)
+    HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\fcc_midi_out");
+    if (!h) return false;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        pluginLog("[MIDI] 仲裁: audio域BGM占用MIDI设备, 本次加载放弃\n");
+        return false;
+    }
+    g_midiArbMtx = h;
+    return true;
+}
+static void midiReleaseArb() {
+    if (g_midiArbMtx) { ReleaseMutex(g_midiArbMtx); CloseHandle(g_midiArbMtx); g_midiArbMtx = nullptr; }
+}
+
 // 供 mpv_plugin_impl.cpp 调用：关闭全局活跃MIDI设备（仅 active 槽切换时调用）
 void vp_forceCloseGlobalMidi() {
     std::unique_lock<std::mutex> gk(g_midiGlobalMutex);
@@ -3690,6 +3711,7 @@ void vp_forceCloseGlobalMidi() {
     old->m_isMidi = false;
     g_activeMidiOut = nullptr;
     g_activeMidiPlayer = nullptr;
+    midiReleaseArb();   // 归还设备仲裁量(#9602)
 }
 
 void VideoPlayer::midiApplyVolume(int volPct) {
@@ -3700,10 +3722,17 @@ void VideoPlayer::midiApplyVolume(int volPct) {
 bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool startPaused) {
     pluginLog("[MIDI] midiOpenDevice: %s\n", path.c_str());
 
+    // 设备独占仲裁(#9602): audio域BGM播放中则本次MIDI加载放弃(调用方降级)
+    if (!midiAcquireArb()) {
+        pluginLog("[MIDI] 仲裁失败(audio域占用), 放弃: %s\n", path.c_str());
+        return false;
+    }
+
     // 解析 MIDI 文件
     midi::MidiFile mf = midi::parseMidiFile(path);
     if (!mf.valid || mf.events.empty()) {
         pluginLog("[MIDI] 解析失败或无事件: %s\n", path.c_str());
+        midiReleaseArb();   // 仲裁量归还(否则audio域永占)
         return false;
     }
     m_midiDuration = mf.duration;
@@ -3762,6 +3791,7 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
     }
     if (mmr != MMSYSERR_NOERROR) {
         pluginLog("[MIDI] 所有 midiOutOpen 均失败\n");
+        midiReleaseArb();   // 打开失败归还仲裁量
         return false;
     }
     m_midiOutHandle = hMidi;
@@ -3855,6 +3885,7 @@ void VideoPlayer::midiCloseDevice() {
     m_midiPaused = false;
     m_midiPausePos = 0;
     m_isMidi = false;  // 标记不再处于MIDI模式，防止后续seek/pause走MIDI路径
+    midiReleaseArb();  // 归还设备仲裁量(#9602, audio域可接管)
     pluginLog("[MIDI] midiCloseDevice 完成\n");
 }
 

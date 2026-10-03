@@ -1,10 +1,12 @@
 #pragma once
 // ============================================================================
-// sfx_file.h — 通用文件音频播放 (audio域: WAV/OGG → XAudio2)
+// sfx_file.h — 通用文件音频播放 (audio域: WAV/OGG/MID → XAudio2/midiOut)
 //
 // 用途: Lua扩展与debug-server共用的音频播放API。
 //   - WAV: RIFF PCM16 直接内存解析(快, play内联完成)
 //   - OGG: stb_vorbis worker线程异步解码(慢, 完成后自动开播; 同path缓存)
+//   - MID: SMF→midiOut(GS Wavetable)异步播放(#9602; 进程单MIDI通道,
+//     与媒体播放器经命名互斥量Local\fcc_midi_out仲裁, 被占=优雅放弃)
 //   - 通道模型: 每次play=一个通道(id>0), stop/音量按id; 循环通道不自动回收
 // 线程安全: 全部接口任意线程调用(内部互斥)。
 // 路径解析: 相对路径基于exe目录(扩展资产与exe同布局, 不受cwd影响)。
@@ -20,13 +22,20 @@ struct ChannelInfo {
     float volume = 1.0f;
     bool loop = false;
     bool playing = false;   // false=解码中或已被stop
+    bool midi = false;      // MIDI通道(midiOut; 与XAudio通道并存)
+    double pos = -1.0;      // MIDI: 当前播放位置(秒); XAudio通道恒-1
+    double duration = 0.0;  // MIDI: 曲长(秒)
 };
 
 // XAudio2懒初始化(首次play自动调; 显式调可预热)
 bool ensure();
 
 // 播放: 返回通道id>0; OGG未解码时占位返回, 解码完成自动开播; 0=失败
+// .mid/.midi/.rmi/.kar按扩展名自动走MIDI通道(play透明分发)
 int play(const char* path, float volume = 1.0f, bool loop = false);
+
+// MIDI显式入口(同play语义; 单通道: 新播放作废旧播放)
+int playMidi(const char* path, float volume = 1.0f, bool loop = false);
 
 void stop(int id);          // id<=0 = 全部
 void stopAll();
