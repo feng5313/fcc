@@ -4594,14 +4594,21 @@ void renderSettingsWindow() {
       }
       // #9628: 扩展行是否有着色器在编译 — pkg与任一待编译注入的提交脚本
       // 路径匹配(包目录段"/pkg/"或脚本文件名==pkg[内置lua行])。
+      // caller先做'\\'→'/'归一化: Windows路径(lua传入setLuaInject的_caller)
+      // 常为反斜杠, 不归一化则真实扩展注入编译中匹配不到(实测fish真实caller
+      // ="D:\work\fcc-extension-fish-pack1\fish.lua")。
       auto extShaderCompiling = [&](const std::string& pkg) {
         for (auto& [owner, caller] : s_injPending) {
+          std::string norm;
+          norm.reserve(caller.size());
+          for (char c : caller)
+            norm.push_back(c == '\\' ? '/' : c);
           std::string seg = "/" + pkg + "/";
-          if (caller.find(seg) != std::string::npos ||
-              caller == pkg ||
-              (caller.size() > pkg.size() + 1 &&
-               caller.compare(caller.size() - pkg.size() - 1,
-                              pkg.size() + 1, "/" + pkg) == 0))
+          if (norm.find(seg) != std::string::npos ||
+              norm == pkg ||
+              (norm.size() > pkg.size() + 1 &&
+               norm.compare(norm.size() - pkg.size() - 1,
+                            pkg.size() + 1, "/" + pkg) == 0))
             return true;
         }
         return false;
