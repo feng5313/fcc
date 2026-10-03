@@ -107,8 +107,15 @@ unsigned g_evtLastInjectGen = 0;   // 上轮观察到的注入代数 (前进=新
 std::map<std::string, std::map<std::string, std::string>> g_injects;
 unsigned g_injectGen = 0;                       // 注入代数 (每次实际变化 +1)
 unsigned g_inflightInjectGen = 0;               // 已投递待编译的注入代数
-                                                // (pollHotReload投递回调前置位;
-                                                // clearInjectDirtyIfUnchanged对账后清)
+                                                 // (pollHotReload投递回调前置位;
+                                                 // clearInjectDirtyIfUnchanged对账后清)
+// #9628: 扩展着色器编译状态 — owner维度待编译跟踪。
+// setLuaInject实际变更时记录 pendingGen=新代数; 注入版重编译成功对账清除
+// (clearInjectDirtyIfUnchanged); 编译失败(keepDirty)保留=watcher自动重试期
+// 状态持续"编译中"。callers=owner→提交脚本路径(lua宿主_caller注入,
+// 设置页扩展行按包目录前缀归属)。
+std::map<std::string, unsigned> g_ownerPendingGen;
+std::map<std::string, std::string> g_ownerCaller;
 std::string g_injectsJson;                      // 诊断快照 (每次调用重建: inflightGen须实时)
 unsigned g_contentGen = 0;                      // 内容代数 (任一文件重载成功 +1)
 unsigned g_fpkGenSeen = 0;                      // 上次 detect 见到的 fpk 映射代数
@@ -1042,8 +1049,21 @@ void clearInjectDirtyIfUnchanged(unsigned gen, bool keepDirty) {
     if (gen != g_inflightInjectGen) return;   // 期间有新提交: 保留重试
     if (!keepDirty) {
         for (auto& kv : g_entries) kv.second.injectDirty = false;
+        // #9628: 本轮投递代数及之前的 owner 待编译记录 → 编译完成
+        // (设置页扩展行"正在编译着色器..."→"已启用")。
+        for (auto it = g_ownerPendingGen.begin();
+             it != g_ownerPendingGen.end();) {
+            if (it->second <= gen) it = g_ownerPendingGen.erase(it);
+            else ++it;
+        }
     }
     g_inflightInjectGen = 0;
+}
+
+void setInjectOwnerCaller(const char* owner, const char* caller) {
+    if (!owner || !*owner || !caller || !*caller) return;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_ownerCaller[owner] = caller;
 }
 
 unsigned injectGen() {
@@ -1111,6 +1131,9 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     }
     if (!changed) return g_injectGen;
     g_injectGen++;
+    // #9628: 该 owner 有待编译变更(新增/修改/清除均需重编) —
+    // 状态展示"编译中", 对账清除见 clearInjectDirtyIfUnchanged。
+    g_ownerPendingGen[own] = g_injectGen;
     // 标记含该 hook 标记行的已加载 entries → 下轮 pollHotReload (≤500ms)
     // 收组回调 rebuild → 重新 getSource (拼接新代码) → 内容寻址自动重编
     std::string tag = std::string(kInjectTag) + key;
@@ -1195,6 +1218,36 @@ const char* getLuaInjectsJson() {
             out += "}}";
         }
         out += ",\"gen\":" + std::to_string(g_injectGen);
+        // #9628: owner维度编译状态 — pending={owner:待编译代数}(空=全部
+        // 编译完成), callers={owner:提交脚本路径}(设置页扩展行归属+诊断)。
+        out += ",\"pending\":{";
+        {
+            bool pf = true;
+            for (const auto& op : g_ownerPendingGen) {
+                if (!pf) out += ",";
+                pf = false;
+                out += "\"" + op.first + "\":" + std::to_string(op.second);
+            }
+        }
+        out += "},\"callers\":{";
+        {
+            bool cf = true;
+            for (const auto& oc : g_ownerCaller) {
+                bool csafe = !oc.first.empty() && !oc.second.empty();
+                for (char c : oc.first)
+                    if (!(isalnum((unsigned char)c) || c == '_')) { csafe = false; break; }
+                if (!csafe) continue;
+                std::string esc;
+                for (char c : oc.second) {
+                    if (c == '\\' || c == '"') esc.push_back('\\');
+                    esc.push_back(c);
+                }
+                if (!cf) out += ",";
+                cf = false;
+                out += "\"" + oc.first + "\":\"" + esc + "\"";
+            }
+        }
+        out += "}";
         // 暴露注入重建在飞状态 —
         // 非0=已投递待编译换装(reloadPrograms执行后clearInjectDirtyIfUnchanged
         // 对账清0); 扩展出生门据此延到注入版编译+adopt完成后才放行出生

@@ -131,9 +131,13 @@ void forceInjectRebuild();
 
 /// injectDirty 延迟消费 — 组重建回调在 reloadPrograms 实际执行后调用;
 /// 仅当自投递(快照 gen)以来无新注入提交时才清除各 entry 的 injectDirty。
-/// 早退(pwMode 未就绪窗口等)不调用 → dirty 保留 → pollHotReload 下轮
-/// 重试, 防止启动窗口期注入被回调早退吞掉。
+/// #9628: 成功清除时一并清 pendingGen<=gen 的 owner 待编译记录
+/// (设置页"扩展着色器编译中"状态据此翻绿; keepDirty=编译失败保留重试)。
 void clearInjectDirtyIfUnchanged(unsigned gen, bool keepDirty = false);
+
+/// 记录注入提交者脚本路径(#9628: 扩展着色器编译状态归属; owner→_caller,
+/// lua 宿主注入; 空caller忽略)。仅诊断/状态展示用, 不影响编译链。
+void setInjectOwnerCaller(const char* owner, const char* caller);
 
 /// 组重标脏 — 派发被放弃路径(启动静默期/在飞跳过)的文件dirty补偿
 /// (collectLocked消费dirty后才放弃会丢失重载; 重标后下轮重新收集派发,

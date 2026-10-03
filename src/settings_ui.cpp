@@ -23,6 +23,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #endif
 #include "keybind_system.h"
 #include "log.h"
+#include "shader_manager.h"  // getLuaInjectsJson(#9628 扩展着色器编译状态)
 #include "pay/pay_stub.h" // 关于页付费区块挂载点（实现位于密文模块）
 #include "updater.h"      // 关于页更新区块挂载点（明文通用模块）
 #include "crash_report.h"  // 关于页反馈与贡献/加星区块挂载点（明文通用模块）
@@ -36,6 +37,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "plugins/mpv_fetch.h"  // libmpv-2.dll 一键下载
 #include "softbody_render.h"
 #include "curve.h" // imageShadowEnabled/applyImageBgmPlayback(g_overlay)
+#include "weather_system.h" // 天空/水面属性 → 天气/海洋设置分区 (#2100)
 #include "viewer.h"
 #include "font_registry.h"
 #include "photo_editor/editor.h"
@@ -4551,6 +4553,9 @@ void renderSettingsWindow() {
       static std::set<std::string> s_loadedExts;
       // 内置lua脚本路径映射(Env "lua.scriptPaths" 装载时发布; 勾选热装卸用)
       static std::map<std::string, std::string> s_luaScriptPaths;
+      // #9628: 待编译注入的 owner→提交脚本路径(shader_manager状态快照;
+      // 注入版重编译成功后清空 → 扩展行"正在编译着色器..."→"已启用")
+      static std::vector<std::pair<std::string, std::string>> s_injPending;
       static double s_loadedExtsAt = -10.0;
       if (ImGui::GetTime() - s_loadedExtsAt > 1.0) {
         s_loadedExtsAt = ImGui::GetTime();
@@ -4564,7 +4569,43 @@ void renderSettingsWindow() {
           for (auto it = jv.begin(); it != jv.end(); ++it)
             if (it.value().is_string())
               s_luaScriptPaths[it.key()] = it.value().get<std::string>();
+        s_injPending.clear();
+        {
+          // pending={owner:gen} + callers={owner:脚本路径}(getLuaInjectsJson
+          // 每次重建, 线程安全; 仅数条目, 1s轮询成本可忽略)
+          nlohmann::json inj = nlohmann::json::parse(
+              shaderMgr::getLuaInjectsJson(), nullptr, false);
+          if (!inj.is_discarded() && inj.contains("pending") &&
+              inj["pending"].is_object() && !inj["pending"].empty()) {
+            const auto& callers = inj.contains("callers") &&
+                                          inj["callers"].is_object()
+                                      ? inj["callers"]
+                                      : nlohmann::json::object();
+            for (auto it = inj["pending"].begin();
+                 it != inj["pending"].end(); ++it) {
+              std::string caller =
+                  callers.contains(it.key()) && callers[it.key()].is_string()
+                      ? callers[it.key()].get<std::string>()
+                      : it.key();  // 无caller回退owner名匹配
+              s_injPending.push_back({it.key(), caller});
+            }
+          }
+        }
       }
+      // #9628: 扩展行是否有着色器在编译 — pkg与任一待编译注入的提交脚本
+      // 路径匹配(包目录段"/pkg/"或脚本文件名==pkg[内置lua行])。
+      auto extShaderCompiling = [&](const std::string& pkg) {
+        for (auto& [owner, caller] : s_injPending) {
+          std::string seg = "/" + pkg + "/";
+          if (caller.find(seg) != std::string::npos ||
+              caller == pkg ||
+              (caller.size() > pkg.size() + 1 &&
+               caller.compare(caller.size() - pkg.size() - 1,
+                              pkg.size() + 1, "/" + pkg) == 0))
+            return true;
+        }
+        return false;
+      };
 
       // ---- 内置插件定义(顶置排序 + 友好名) ----
       struct BuiltinDef {
@@ -4997,6 +5038,12 @@ void renderSettingsWindow() {
           } else if (!enabled) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
             ImGui::TextUnformatted(_("已禁用"));
+            ImGui::PopStyleColor();
+          } else if (s_loadedExts.count(pkg) && extShaderCompiling(pkg)) {
+            // #9628: 扩展已装载但其注入着色器尚未编译完成(GL后台重编中/
+            // 失败重试中) — 不显示"已启用"; 编译完成自动翻绿。
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::TextUnformatted(_("正在编译着色器..."));
             ImGui::PopStyleColor();
           } else if (s_loadedExts.count(pkg)) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
@@ -6058,6 +6105,13 @@ void renderCurvePhysicsWindow() {
 
   float initW = 400.0f;
   float initH = 360.0f;
+  // 天空/水面属性 → 天气/海洋设置分区内容较多, 加高窗口 (#2100)
+  {
+    auto& curve = curves[s_curvePhysicsCurveIdx];
+    if (curve.objectKind == ObjectKind::Sky ||
+        curve.objectKind == ObjectKind::Water)
+      initH = 660.0f;
+  }
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
@@ -6067,8 +6121,7 @@ void renderCurvePhysicsWindow() {
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
                           ImGuiCond_Appearing);
 
-  ImGuiWindowFlags flags =
-      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
   char title[128];
   snprintf(title, sizeof(title), "%s #%d###CurvePhysicsWin",
            _("局部物体属性"), s_curvePhysicsCurveIdx + 1);
@@ -6151,6 +6204,19 @@ void renderCurvePhysicsWindow() {
   }
 
   ImGui::Separator();
+
+  // ── 天空/水面属性联动设置 (#2100): 天气系统UI集成于局部物体属性面板 ──
+  // 天空 → 动态天空/预设/时间/大气/体积云; 水面 → 海洋/水波模式+海洋参数
+  {
+    auto& curve = curves[s_curvePhysicsCurveIdx];
+    if (curve.objectKind == ObjectKind::Sky) {
+      weather::ui::skySection();
+      ImGui::Separator();
+    } else if (curve.objectKind == ObjectKind::Water) {
+      weather::ui::waterSection();
+      ImGui::Separator();
+    }
+  }
 
   // 启用开关
   bool wasActive = curvePhys.active;

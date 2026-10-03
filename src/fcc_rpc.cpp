@@ -206,6 +206,11 @@ bool rpcShader(const char* op, const nlohmann::json& args, nlohmann::json& out) 
         std::string owner = args.value("id", "");
         unsigned gen = shaderMgr::setLuaInject(hook.c_str(), code.c_str(),
                                                owner.c_str());
+        // #9628: 提交者脚本路径(lua宿主自动注入_caller) — 扩展着色器编译
+        // 状态归属(设置页扩展行"编译中/已启用"); 手动RPC/HTTP无_caller忽略。
+        std::string injCaller = args.value("_caller", "");
+        if (!injCaller.empty())
+            shaderMgr::setInjectOwnerCaller(owner.c_str(), injCaller.c_str());
         out["ok"] = true;
         out["gen"] = gen;
         out["cleared"] = code.empty();

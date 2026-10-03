@@ -3223,10 +3223,13 @@ static int l_rpc(lua_State* L) {
         args.clear();
         json_encode_value(L, 3, args);
     }
-    // particle 域注入调用者脚本源(_caller, JSON转义) — register_type 记录
-    // 注册者, 扩展卸载时 kill_types_by_src 按包前缀清粒子(#2059)。
+    // particle/shader 域注入调用者脚本源(_caller, JSON转义) —
+    // particle: register_type 记录注册者, 扩展卸载时 kill_types_by_src
+    // 按包前缀清粒子(#2059);
+    // shader: set_inject 记录注入属主归属(#9628 扩展着色器编译状态显示)。
     // 其余字段消费方按 key 读取, 多余键无影响。
-    if (domain && strcmp(domain, "particle") == 0 && args.size() >= 2) {
+    if (domain && (strcmp(domain, "particle") == 0 ||
+                   strcmp(domain, "shader") == 0) && args.size() >= 2) {
         std::string src = cbCallerSrc(L);
         if (!src.empty()) {
             std::string esc;
