@@ -37,6 +37,7 @@
                                  // g_overlay/g_imgPartMtx限定名引用(按名槽位id
                                  // 校正+当前媒体restoreFromPersisted重建发射器)
 #include "../viewer.h"           // g_viewer.requestParticleInit — 纯RPC场景kick
+#include "../hot_reload.h"       // #2077修复②: status().inFlight — info.busy防自愈风暴
 
 namespace particles {
 
@@ -1495,6 +1496,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                                              : 0;
             // #1822: 最近一次shader热重载(含Lua注入)编译成败 — 注入验证
             out["shader_reload_ok"] = g_particleSystem->lastShaderReloadOk();
+            // #2077修复②: 热重载管线在飞(全粒子组后台编译中) — ok在编译期
+            // 保持旧值=陈旧; 自愈逻辑须busy时顺延复查, 仅!busy且false才重试
+            // (防长编译期重提交→重编译排队的自愈风暴)
+            out["shader_reload_busy"] = hotreload::status().inFlight > 0;
             // #1822: 编译失败原因(驱动infoLog, 空串=无错) — 排障不再盲猜
             out["shader_reload_error"] = g_particleSystem->lastReloadError();
             // FXAA后处理开关状态(3D渲染抗锯齿, 默认开)

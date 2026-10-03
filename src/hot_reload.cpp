@@ -632,6 +632,14 @@ std::set<std::string> s_extPend;            // 冷却/静默期累积的变化�
 double s_extQuietUntil = 0.0;
 double s_extCooldownUntil = 0.0;
 
+// localDirs监视(#2077修复①): 本地扩展目录(绝对路径)与extensions包同语义
+// 热重载。写入=主/HTTP线程(setLocalExtensionDirs, publishLocalExtensionDirsEnv
+// 单一漏斗), 读取=watcher线程 → 互斥。seen=已入快照目录集('/'分隔):
+// 新目录只吸收不触发(启动装载/addLocalPkgDir已执行, 触发即双跑)。
+std::mutex s_localDirsMx;
+std::vector<std::string> s_localDirsUtf8;
+std::set<std::string> s_localSeenDirs;
+
 std::string exeDirUtf8() {
 #ifdef _WIN32
     wchar_t buf[MAX_PATH];
@@ -689,18 +697,78 @@ static void emitUnloadCode(const std::string& pkg,
 // loadExtensionPackage/unloadExtensionPackage 公共实现见匿名命名空间之后
 // (外部链接; 本 TU 内经由上述 emitUnloadCode 复用)。
 
+// localDirs收集+diff(#2077修复①): 根级*.lua非递归(镜像loadExtensionPackage
+// 装载语义), 键"@<目录>/<文件>"('/'分隔; '@'前缀与磁盘包相对路径键恒不
+// 冲突)。diffMode=true时对比s_extSnap填pend(extScan路径); 新目录(fresh)
+// 只吸收不触发 — 启动装载/addLocalPkgDir已执行脚本, 再触发=双跑。目录
+// 暂缺(盘上消失)不进cur → 键消失走既有删除清场。diskPkgs=磁盘一级子目录
+// 名集(同名磁盘包优先, 镜像启动装载hasLabel去重语义)。seen收缩=已注销目录。
+static void collectLocalExtFiles(bool diffMode,
+                                 const std::set<std::string>& diskPkgs,
+                                 std::map<std::string, FileSig>& cur,
+                                 bool& newChange) {
+    std::vector<std::string> dirs;
+    {
+        std::lock_guard<std::mutex> lk(s_localDirsMx);
+        dirs = s_localDirsUtf8;
+    }
+    std::set<std::string> used = diskPkgs;   // 磁盘包名已占
+    std::set<std::string> live;              // 本轮在册目录(keyDir)
+    std::error_code ec;
+    for (auto& d : dirs) {
+        // 组件重组折叠重复分隔符+消点(与addLocalPkgDir存储规范化同构,
+        // 保证键/清场前缀与loadfile来源严格一致)
+        fs::path p;
+        for (auto& c : fs::u8path(d)) p /= c;
+        p = p.lexically_normal();
+        std::string base = p.filename().u8string();
+        if (base.empty() || !used.insert(base).second) continue;
+        std::string keyDir = p.u8string();
+        std::replace(keyDir.begin(), keyDir.end(), '\\', '/');
+        live.insert(keyDir);
+        bool fresh = s_localSeenDirs.insert(keyDir).second;
+        if (!fs::is_directory(p, ec)) continue;   // 暂缺: 旧键走删除清场
+        for (fs::directory_iterator it(p, ec), end; it != end;
+             it.increment(ec)) {
+            if (ec) break;
+            if (!it->is_regular_file(ec)) continue;
+            if (it->path().extension() != ".lua") continue;
+            std::string key =
+                "@" + keyDir + "/" + it->path().filename().u8string();
+            FileSig sig;
+            auto lwt = fs::last_write_time(it->path(), ec);
+            if (!ec)
+                sig.mtime = (uint64_t)lwt.time_since_epoch().count();
+            sig.size = (int64_t)it->file_size(ec);
+            if (ec) sig.size = -1;
+            cur[key] = sig;
+            if (diffMode && s_extInit && !fresh) {
+                auto pit = s_extSnap.find(key);
+                if (pit == s_extSnap.end() || pit->second != sig) {
+                    s_extPend.insert(key);
+                    newChange = true;
+                }
+            }
+        }
+    }
+    for (auto it = s_localSeenDirs.begin(); it != s_localSeenDirs.end();) {
+        if (live.count(*it))
+            ++it;
+        else
+            it = s_localSeenDirs.erase(it);
+    }
+}
+
 // force=true 绕过静默窗/冷却立即触发(Ctrl+L 强制扫描)。
 // 返回: 实际投递重跑的扩展包数。
 int extScan(double now, bool force = false) {
     std::error_code ec;
     fs::path extDir = fs::path(exeDirUtf8()) / "extensions";
-    if (!fs::exists(extDir, ec) || !fs::is_directory(extDir, ec)) {
-        if (!s_extInit) s_extInit = true;
-        return 0;
-    }
     std::map<std::string, FileSig> cur;
     bool newChange = false;   // 静默窗只在新增变化时顺延(否则窗口
                               // 永不expire, 扩展重跑永不触发)
+    std::set<std::string> diskPkgs;   // 磁盘一级子目录名(localDirs同名去重)
+    // (目录不存在时ec重载的迭代器即end — 无早退, localDirs仍要扫#2077①)
     for (fs::recursive_directory_iterator it(extDir, ec), end; it != end;
          it.increment(ec)) {
         if (ec) break;
@@ -723,6 +791,8 @@ int extScan(double now, bool force = false) {
         // (重命名后的新键不进快照; 旧键消失→按删除清场, 启动期整目录清)
         {
             size_t sl = rel.find('/');
+            if (sl != std::string::npos)   // 含'/'=包目录内文件(散文件非包)
+                diskPkgs.insert(rel.substr(0, sl));
             std::string seg0 =
                 sl == std::string::npos ? rel : rel.substr(0, sl);
             if (seg0.size() > 8 &&
@@ -744,10 +814,13 @@ int extScan(double now, bool force = false) {
             }
         }
     }
+    // localDirs(#2077修复①): 收集+diff并入同一快照/pend池
+    collectLocalExtFiles(true, diskPkgs, cur, newChange);
     if (!s_extInit) {
         s_extSnap = std::move(cur);
         s_extInit = true;
-        dbgPrint("[hot-reload] extensions快照就绪 (%zu文件)\n", s_extSnap.size());
+        dbgPrint("[hot-reload] extensions快照就绪 (%zu文件, 本地目录%zu)\n",
+                 s_extSnap.size(), s_localSeenDirs.size());
         return 0;
     }
     // 增量快照同步: 变化/新增/删除的指纹立即并入(否则触发后pend虽清但
@@ -772,26 +845,68 @@ int extScan(double now, bool force = false) {
     if (!force && (now < s_extQuietUntil || now < s_extCooldownUntil))
         return 0;
     // ---- 触发: 按包(一级子目录)重跑lua ----
+    // 键格式: 磁盘包="<pkg>/<...>"; localDirs="@<绝对目录>/<file>" →
+    // 包分组取last'/'之前的"@目录"段(目录本体可含'/')
     int fired = 0;   // 实际投递重跑的包数(forceScanAll反馈用)
-    std::set<std::string> pkgs;   // 有文件变化的包(有序)
+    std::set<std::string> pkgs;   // 有文件变化的包(有序; '@'前缀=localDirs)
     for (auto& rel : s_extPend) {
-        size_t p = rel.find('/');
+        bool isLocal = !rel.empty() && rel[0] == '@';
+        size_t p = isLocal ? rel.find_last_of('/') : rel.find('/');
         pkgs.insert(p == std::string::npos ? rel : rel.substr(0, p));
     }
     std::string label;
-    if (s_extPend.size() == 1)
-        label = sanitizeLabel(*s_extPend.begin());   // 单文件: "xx文件已重载"
-    else
+    if (s_extPend.size() == 1) {
+        std::string k = *s_extPend.begin();   // 单文件: "xx文件已重载"
+        if (!k.empty() && k[0] == '@') {
+            // localDirs键 → "包名/文件名"(toast可读, 不带绝对路径)
+            size_t p = k.find_last_of('/');
+            std::string base = p == std::string::npos
+                                   ? ""
+                                   : fs::u8path(k.substr(1, p - 1))
+                                         .filename()
+                                         .u8string();
+            label = sanitizeLabel(
+                base + (p == std::string::npos ? "" : "/" + k.substr(p + 1)));
+        } else {
+            label = sanitizeLabel(k);
+        }
+    } else {
         label = "扩展" + std::to_string(s_extPend.size()) + "个文件";
+    }
     for (auto& pkg : pkgs) {
-        if (pkg.find('.') != std::string::npos && pkgs.size() == 1 &&
-            s_extPend.count(pkg)) {
+        bool isLocal = !pkg.empty() && pkg[0] == '@';
+        // 包目录: 磁盘包=extensions/<一级子目录>; localDirs=键去'@'(绝对路径)
+        fs::path pkgDir =
+            isLocal ? fs::u8path(pkg.substr(1)) : extDir / fs::u8path(pkg);
+        std::string pkgName = isLocal ? pkgDir.filename().u8string() : pkg;
+        if (!isLocal && pkg.find('.') != std::string::npos &&
+            pkgs.size() == 1 && s_extPend.count(pkg)) {
             // 变化的是extensions下的散文件(非包目录): 无lua可跑, 跳过
             dbgPrint("[hot-reload] 非包文件变化跳过: %s\n", pkg.c_str());
             continue;
         }
+        // 扩展开关(extension_enabled:<pkg>, 默认启用; 同启动装载语义):
+        // 禁用包不重跑 — 原缺口: 编辑禁用包文件被热重载拉起违反开关意图
+        {
+            auto sw = g_config.extensionSwitches.find(pkgName);
+            if (sw != g_config.extensionSwitches.end() && !sw->second) {
+                dbgPrint("[hot-reload] 扩展已禁用跳过重跑: %s\n",
+                         pkgName.c_str());
+                continue;
+            }
+        }
+        // 已注销的本地目录(remove_local/移除注册后键消失→pend): 盘上文件
+        // 还在也不重跑 — 只清场, 否则"移除注册"反而触发重载把它拉起
+        // (seen与键同源构造, 精确匹配; removeLocalPkgDir已即时卸载一次,
+        // 此处幂等兜底摘除lua.extensions)
+        if (isLocal && !s_localSeenDirs.count(pkg.substr(1))) {
+            emitUnloadCode(pkgName, pkgDir.u8string() + "\\");
+            fired++;
+            dbgPrint("[hot-reload] 本地扩展目录已注销, 清场: %s\n",
+                     pkgName.c_str());
+            continue;
+        }
         // 收集包内*.lua(按文件名排序=启动加载序)
-        fs::path pkgDir = extDir / fs::u8path(pkg);
         std::vector<std::string> scripts;
         for (fs::directory_iterator it(pkgDir, ec), end; it != end;
              it.increment(ec)) {
@@ -803,7 +918,7 @@ int extScan(double now, bool force = false) {
             // 包目录已消失(被删除): 运行期清场 — 卸掉该包注册的回调
             // (幽灵 on_update 永续触发) + 从 lua.extensions 摘除(#2059)
             std::string pkgDirU8 = pkgDir.u8string() + "\\";
-            emitUnloadCode(pkg, pkgDirU8);
+            emitUnloadCode(pkgName, pkgDirU8);
             fired++;
             continue;
         }
@@ -823,7 +938,7 @@ int extScan(double now, bool force = false) {
         // (host v30+; 老宿主 fcc.env_get 为 nil → pcall 静默跳过)。
         {
             std::string esc;  // 目录名最小Lua转义(引号/反斜杠)
-            for (char c : pkg)
+            for (char c : pkgName)
                 esc += (c == '"' || c == '\\') ? std::string("\\") + c
                                                : std::string(1, c);
             code += "pcall(function() ";
@@ -855,8 +970,9 @@ int extScan(double now, bool force = false) {
         code += "end end";
         int64_t id = plugins().luaExec(code.c_str());
         fired++;
-        dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s scripts=%zu task=%lld\n",
-                 pkg.c_str(), scripts.size(), (long long)id);
+        dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s%s scripts=%zu task=%lld\n",
+                 isLocal ? "(local) " : "", pkgName.c_str(), scripts.size(),
+                 (long long)id);
     }
     s_extPend.clear();
     s_extCooldownUntil = now + 1.2;   // 冷却1.2s(2s检测链要求)
@@ -1003,6 +1119,8 @@ std::map<std::string, FileSig> s_scanShSnap;    // shader根目录树
 bool s_scanShInit = false;
 std::map<std::string, FileSig> s_scanExtSnap;   // extensions树
 bool s_scanExtInit = false;
+std::map<std::string, FileSig> s_scanLocalSnap; // localDirs根级(④b)
+bool s_scanLocalInit = false;
 
 // 递归扫描root真目录(不存在/VFS路径返回false), 更新snap为当前盘态;
 // init后对比旧snap填diff。跳过规则与extScan一致(点开头/temp防.git等误报)。
@@ -1130,6 +1248,49 @@ static void forceScanAll(double now) {
             }
         }
     }
+    // ④b localDirs根级*.lua diff(#2077修复①) — 独立快照(自动watcher持续
+    // 同步s_extSnap, Ctrl+L需自有基线才报得出数字); 变化并入s_extPend由⑤
+    // 统一重跑, 删除仅报告(清场走extScan删除检测)。diskPkgs同名去重收集。
+    {
+        std::set<std::string> diskPkgs;
+        for (auto& kv : s_scanExtSnap) {
+            size_t p = kv.first.find('/');
+            diskPkgs.insert(p == std::string::npos ? kv.first
+                                                   : kv.first.substr(0, p));
+        }
+        std::map<std::string, FileSig> cur;
+        bool nc = false;
+        collectLocalExtFiles(false, diskPkgs, cur, nc);
+        if (s_scanLocalInit) {
+            int ch = 0, ad = 0, de = 0;
+            std::vector<std::string> changed;
+            for (auto& kv : cur) {
+                auto pit = s_scanLocalSnap.find(kv.first);
+                if (pit == s_scanLocalSnap.end()) {
+                    ad++;
+                    changed.push_back(kv.first);
+                } else if (pit->second != kv.second) {
+                    ch++;
+                    changed.push_back(kv.first);
+                }
+            }
+            for (auto& kv : s_scanLocalSnap)
+                if (!cur.count(kv.first)) de++;
+            if (ch || ad || de) {
+                any = true;
+                report += "本地扩展 " + std::to_string(ch) + "变更 " +
+                          std::to_string(ad) + "新增 " + std::to_string(de) +
+                          "删除; ";
+                for (auto& f : changed) {
+                    dbgPrint("[hot-reload] Ctrl+L 本地扩展变更/新增: %s\n",
+                             f.c_str());
+                    s_extPend.insert(f);
+                }
+            }
+        }
+        s_scanLocalSnap = std::move(cur);
+        s_scanLocalInit = true;
+    }
     // ⑤ extensions: 绕过静默窗/冷却立即扫描触发重跑(含④注入的变化集)
     if (extScan(now, true) > 0) any = true;
     // ⑥ lua/ 内置脚本: 快照对比重跑(本就是扫描级语义)
@@ -1220,6 +1381,11 @@ void setParticleShareGfx(void* hwnd, void* hglrc) {
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
 void requestForceScan() { s_forceReq.store(true); }   // Ctrl+L
+
+void setLocalExtensionDirs(const std::vector<std::string>& dirsUtf8) {
+    std::lock_guard<std::mutex> lk(s_localDirsMx);
+    s_localDirsUtf8 = dirsUtf8;
+}
 
 // ---- 运行状态快照(#2077) ----
 Status status() {

@@ -3474,6 +3474,9 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk) {
   for (auto &d : g_config.localExtensionDirs) arr.push_back(d);
   Env::instance().setJson("extensions.localDirs", arr);
   fpk::setExtraPackDirs(g_config.localExtensionDirs);
+  // watcher热重载监视目录同步(#2077修复①: localDirs热重载盲区 —
+  // 本地扩展lua编辑无需重启即生效); 单一漏斗=启动/增删全经此
+  hotreload::setLocalExtensionDirs(g_config.localExtensionDirs);
   if (rescanFpk) fpk::scan(false);
   else fpk::scanIdle(false);
 }
@@ -3493,8 +3496,12 @@ static std::string localExeDir() {
 
 LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
   LocalPkgResult r;
-  r.dir = dirU8;
-  std::filesystem::path src = fcc::utf8ToPath(dirU8);
+  // 路径规范化: 组件重组折叠重复分隔符(lexically_normal不折叠) + 消点;
+  // 存储统一canonical形 → 各消费端(watcher/lua装载/fpk)键与前缀一致
+  std::filesystem::path src;
+  for (auto& c : fcc::utf8ToPath(dirU8)) src /= c;
+  src = src.lexically_normal();
+  r.dir = fcc::pathToUtf8(src);
   std::string base = fcc::pathToUtf8(src.filename());
   if (base.empty()) {
     r.error = "无法识别目录名（请选择子目录）";
@@ -3514,9 +3521,14 @@ LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
   r.kind = (kind == 0) ? "extension" : "plugin";
   auto& dirs = (kind == 0) ? g_config.localExtensionDirs
                            : g_config.localPluginDirs;
+  auto canonOf = [](const std::string& s) {
+    std::filesystem::path p;
+    for (auto& c : fcc::utf8ToPath(s)) p /= c;
+    return fcc::pathToUtf8(p.lexically_normal());
+  };
   for (auto& d : dirs) {
-    if (d == dirU8) {
-      r.ok = true;   // 幂等: 已注册
+    if (canonOf(d) == r.dir) {
+      r.ok = true;   // 幂等: 已注册(规范化比对, 混写分隔符也算同目录)
       return r;
     }
   }
@@ -3529,13 +3541,13 @@ LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
       r.error = "同名扩展已存在（" + base + "）";
       return r;
     }
-    g_config.localExtensionDirs.push_back(dirU8);
+    g_config.localExtensionDirs.push_back(r.dir);   // canonical形存储
     settingsSave();
     // fpk先挂载res.fpk再装载包(脚本load期资源链即就绪)
     publishLocalExtensionDirsEnv(true);
-    hotreload::loadExtensionPackage(base, dirU8);
+    hotreload::loadExtensionPackage(base, r.dir);
   } else {
-    g_config.localPluginDirs.push_back(dirU8);
+    g_config.localPluginDirs.push_back(r.dir);
     settingsSave();
   }
   r.ok = true;
@@ -3544,19 +3556,38 @@ LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
 
 LocalPkgResult removeLocalPkgDir(const std::string& dirU8) {
   LocalPkgResult r;
-  r.dir = dirU8;
-  std::filesystem::path src = fcc::utf8ToPath(dirU8);
+  // 与addLocalPkgDir对称的规范化: 任意分隔符形态输入都匹配canonical存储
+  std::filesystem::path canon;
+  for (auto& c : fcc::utf8ToPath(dirU8)) canon /= c;
+  canon = canon.lexically_normal();
+  r.dir = fcc::pathToUtf8(canon);
+  std::filesystem::path src = canon;
   r.pkg = fcc::pathToUtf8(src.filename());
+  // 存储项逐条规范化比对(遗留混写分隔符条目也能匹配); 命中时以存储
+  // 原串作为清场前缀来源(与注册时loadfile来源一致)
+  auto canonOf = [](const std::string& s) {
+    std::filesystem::path p;
+    for (auto& c : fcc::utf8ToPath(s)) p /= c;
+    p = p.lexically_normal();
+    return fcc::pathToUtf8(p);
+  };
   // 扩展目录: 移除注册 + 运行期清场(回调卸载)
   for (size_t i = 0; i < g_config.localExtensionDirs.size(); i++) {
-    if (g_config.localExtensionDirs[i] == dirU8) {
+    // 按值拷贝(erase后引用悬空=use-after-erase, 清场前缀会读成空)
+    std::string stored = g_config.localExtensionDirs[i];
+    if (canonOf(stored) == r.dir) {
       g_config.localExtensionDirs.erase(
           g_config.localExtensionDirs.begin() + i);
       if (!r.pkg.empty()) g_config.extensionSwitches.erase(r.pkg);
       settingsSave();
       publishLocalExtensionDirsEnv(true);   // fpk即时卸载本地包
-      std::string prefix = fcc::utf8ToPath(dirU8).u8string() + "\\";
+      // 双前缀清场: 存储原串形(启动装载loadfile来源) + canonical形
+      // (watcher重跑装载来源) — 混写分隔符的遗留配置两种来源都摘干净
+      std::string prefix = fcc::utf8ToPath(stored).u8string() + "\\";
       hotreload::unloadExtensionPackage(r.pkg, prefix);
+      std::string prefix2 = canon.u8string() + "\\";
+      if (prefix2 != prefix)
+        hotreload::unloadExtensionPackage(r.pkg, prefix2);
       r.ok = true;
       r.kind = "extension";
       return r;
@@ -3564,8 +3595,9 @@ LocalPkgResult removeLocalPkgDir(const std::string& dirU8) {
   }
   // 插件目录: 仅移除注册
   for (size_t i = 0; i < g_config.localPluginDirs.size(); i++) {
-    if (g_config.localPluginDirs[i] == dirU8) {
-      g_config.localPluginDirs.erase(g_config.localPluginDirs.begin() + i);
+    if (canonOf(g_config.localPluginDirs[i]) == r.dir) {
+      g_config.localPluginDirs.erase(
+          g_config.localPluginDirs.begin() + i);
       settingsSave();
       r.ok = true;
       r.kind = "plugin";

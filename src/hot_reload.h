@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 // ============================================================================
 // hot_reload.h — 资源热重载中心
 //
@@ -47,6 +48,12 @@ void setParticlesLegacyFallback(int (*fn)());
 /// 变更+新增文件立即热重载(绕过常规轮询的节流/静默窗/冷却)。任意线程
 /// 可调(内部原子标志); watcher线程≤150ms内拾取执行。
 void requestForceScan();
+
+/// 同步watcher监视的本地扩展目录列表(#9320 localDirs, #2077修复①:
+/// localDirs热重载盲区 — 本地扩展lua编辑无需重启即生效)。UTF8绝对路径;
+/// 写入端=设置加载/addLocalPkgDir/removeLocalPkgDir(publishLocalExtensionDirsEnv
+/// 单一漏斗), 读取端=watcher线程(内部互斥)。
+void setLocalExtensionDirs(const std::vector<std::string>& dirsUtf8);
 
 /// 运行期装载扩展包目录(#9320 本地扩展添加): 顶层 *.lua 按文件名排序
 /// 经 luaExec 重跑 + lua.extensions 并入。任意线程可调。
