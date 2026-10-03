@@ -40,10 +40,12 @@ void killExistingInstance(bool killResident = false);
 void killMusicInstances();
 
 /// GPU驱动初始化串行锁(#2108): 机器级命名互斥(同名对象跨进程+同进程线程间
-/// 均生效)。NV驱动对GL上下文创建与D3D设备创建有全局串行锁, 多实例/多线程
-/// 并发初始化在驱动锁上无界排队(实测GL CreateWindow 11.6s/20s+, 双开忙碌
-/// 光标十几秒)。fcc全部GL ctx创建(glfw窗口)与D3D11CreateDevice进本锁 →
-/// 初始化阶段串行化, 有界等待超时照跑(短临界区~40-300ms, 永不死锁)。
+/// 均生效)。NV驱动对GL上下文创建有全局串行锁, 并发创建无界排队(实测: 双开
+/// GL CreateWindow 11.6s; 编译风暴下无并行fcc也>20s未返回 → "鱼十几秒~2分钟"
+/// +双开忙碌光标根因)。fcc全部GL ctx创建(glfw worker/legacy+热重载bg共享窗口)
+/// 进本锁 → 串行化, 有界等待超时照跑(临界区=两次窗口创建~40-300ms, 不死锁)。
+/// D3D11CreateDevice刻意不入锁: 设备创建实测仅~200-300ms且与GL互踩代价小,
+/// 入锁会把有特效图的出图推后~300ms破650ms目标。
 /// 返回true=持锁(须gpuInitLockRelease归还); false=超时/失败, 调用方无锁直跑。
 bool gpuInitLockAcquire(DWORD timeoutMs);
 void gpuInitLockRelease();

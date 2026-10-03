@@ -11,7 +11,6 @@
 #include "cache_paths.h"
 #include "adaptive_quality.h" // 特效全禁时 MSAA 旁路(msaaOff)
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
-#include "platform_win32.h"  // gpuInitLockAcquire/Release(#2108 GPU初始化串行锁)
 #include <cstdio>
 #include <cstdarg>   // setLastShaderError va_list
 #include <cstring>
@@ -319,15 +318,14 @@ void dx11CreateDeviceAsync() {
         D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
         D3D_FEATURE_LEVEL obtainedFL;
         IDXGIAdapter1* selAd = pickDisplayAdapter();
-        // #2108: D3D设备创建进GPU初始化串行锁 — 与GL ctx创建同锁序列化,
-        // 消除多实例并发启动时驱动全局锁无界排队(实测双开忙碌光标十几秒)。
-        const bool gpuLk = gpuInitLockAcquire(8000);
-        if (!gpuLk) dbgPrint("[DX11] GPU初始化锁8s超时, 无锁直跑\n");
+        // #2108: 不入GPU初始化串行锁 — 实测设备创建~200-300ms, 若排GL链锁
+        // 之后, 有特效图(早kick在前)出图被推后~300ms破650ms目标; D3D与
+        // GL互踩代价本就小(实测DX11 208-302ms并发正常)。跨进程GL链串行+
+        // worker提权+GLCache 4GB已消除无界排队主因。
         HRESULT hr = s_pD3D11CreateDevice(selAd,
             selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
             0, fls, 2, D3D11_SDK_VERSION,
             &g_dx11.device, &obtainedFL, &g_dx11.context);
-        if (gpuLk) gpuInitLockRelease();
         if (selAd) selAd->Release();
         if (SUCCEEDED(hr)) {
             dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
@@ -360,12 +358,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
             D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
             D3D_FEATURE_LEVEL obtainedFL;
             IDXGIAdapter1* selAd = pickDisplayAdapter();
-            const bool gpuLk = gpuInitLockAcquire(8000);  // #2108 同异步路径
             hr = s_pD3D11CreateDevice(selAd,
                 selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
                 0, fls2, 2, D3D11_SDK_VERSION,
                 &g_dx11.device, &obtainedFL, &g_dx11.context);
-            if (gpuLk) gpuInitLockRelease();
             if (selAd) selAd->Release();
         }
     }
