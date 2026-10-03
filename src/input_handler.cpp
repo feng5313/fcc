@@ -2456,9 +2456,12 @@ struct CursorTrackState {
   double mouseMoveDist = 0;
 };
 
+// LMB按下沿被插件独占capture订阅消费(文件级: 双击检测与广播块跨块共享;
+// #2077: 扩展注册独占响应截获双击, 棋盘连点不切换全屏)
+static bool s_lmbDownConsumedFS = false;
+
 static void processMouse(double curTime, bool wasSettingsOpen,
                          const CursorTrackState &track);
-
 static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &s) {
   auto &v = g_viewer;
 
@@ -3841,8 +3844,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
           // 双击：切换全屏
-          // 音乐模式：双击不触发任何操作
-          if (!v.isMusic) {
+          // 按下沿被插件独占capture消费 → 本次双击归插件(#2077), 跳过
+          if (!v.isMusic && !s_lmbDownConsumedFS) {
             toggleFullscreen(v);
           }
         }
@@ -3860,8 +3863,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     int mods = getCurrentMods();
     bool mmbDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
     if (lmbDown != s_lastLmb) {
-      plugins().broadcastInputEvent(lmbDown ? 3 : 4, 0 /*LMB*/,
-                                    (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      if (lmbDown) {
+        s_lmbDownConsumedFS = plugins().broadcastInputEvent(
+            3, 0 /*LMB*/, (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      } else {
+        plugins().broadcastInputEvent(4, 0 /*LMB*/,
+                                      (int)v.lastMouseX, (int)v.lastMouseY, mods);
+      }
       s_lastLmb = lmbDown;
     }
     if (mmbDown != s_lastMmb) {
