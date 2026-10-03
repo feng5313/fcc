@@ -476,6 +476,10 @@ private:
     size_t m_idx = 0;
     double m_seekOff = 0;
     int m_pct = 100;          // 生效音量(0..100): volume即最终值, 与XAudio通道同规则
+    // MIDI音量软件实现(风主#9605实测): midiOutSetVolume对GS Wavetable软合成器
+    // 无效(静默失败=调滑块音量不变根因) → CC7+velocity双通道真音量:
+    // CC7实时调制持续音( GS标准), volScale缩放新NoteOn激励(线性)
+    std::atomic<float> m_volScale{1.0f};
     std::atomic<bool> m_loop{false};   // 播放线程无锁读
     bool m_playReq = false, m_stopped = true;   // cv/m_mu保护
     int m_id = 0;
@@ -537,13 +541,18 @@ bool Player::waitStoppedLocked(std::unique_lock<std::mutex>& lk) {
     return false;   // 400ms未确认: closeLocked将推迟(句柄不误关)
 }
 
-// 音量语义与XAudio通道一致: volume=调用方算好的最终值(扩展层已×master),
-// 引擎master不双乘(firework/xaudio通道同规则, 见sfx_file.h顶部注释)
+// 音量语义与XAudio通道一致: volume=调用方算好的最终值。
+// MIDI真音量=CC7(0..127)×16通道实时调制持续音(GS标准, GS Wavetable支持;
+// midiOutSetVolume对软合成器无效仅作双保险) + volScale缩放后续NoteOn velocity
 void Player::applyVolLocked() {   // 调用方持m_mu
-    if (m_h) {
-        DWORD vv = (DWORD)(m_pct * 655.35);
-        midiOutSetVolume(m_h, (vv << 16) | vv);
-    }
+    if (!m_h) return;
+    m_volScale.store(m_pct / 100.0f);
+    int c7 = (int)(m_pct * 1.27f + 0.5f);
+    if (c7 > 127) c7 = 127;
+    for (int ch = 0; ch < 16; ch++)
+        midiOutShortMsg(m_h, (0xB0 | ch) | (7 << 8) | (c7 << 16));   // CC7
+    DWORD vv = (DWORD)(m_pct * 655.35);
+    midiOutSetVolume(m_h, (vv << 16) | vv);   // 设备音量(硬件波表才有效)
 }
 
 bool Player::start(const std::string& pathUtf8, float vol, bool loop) {
@@ -599,11 +608,12 @@ bool Player::start(const std::string& pathUtf8, float vol, bool loop) {
         m_stopReq = false; m_stopped = false; m_playReq = true;
         m_epoch++;
         m_id++;
-        applyVolLocked();
         for (int ch = 0; ch < 16; ch++) {
             midiOutShortMsg(m_h, (0xB0 | ch) | (123 << 8));   // All Notes Off
             midiOutShortMsg(m_h, (0xB0 | ch) | (121 << 8));   // Reset Controllers
         }
+        // CC7音量必须在Reset Controllers之后(CC121会复位CC7回默认100)
+        applyVolLocked();
         if (!m_hasThread && !m_quit) {
             m_hasThread = true;
             m_th = std::thread([this] { threadLoop(); });
@@ -683,13 +693,26 @@ void Player::threadLoop() {
         lk.unlock();     // 播放循环全程无锁(状态在局部变量, 共享只读evs)
 
         bool finished = false;
+        float vs = m_volScale.load();   // 音量快照(调滑块后新音即时跟随)
         while (!m_quit && !m_stopReq && m_epoch == myEpoch) {
             auto now = std::chrono::high_resolution_clock::now();
             double cur = seekOff + std::chrono::duration<double>(now - playStart).count();
             m_posAt.store(cur);
             size_t n = evs->size();
             while (idx < n && (*evs)[idx].t <= cur) {
-                midiOutShortMsg(h, (*evs)[idx].msg);
+                uint32_t msg = (*evs)[idx].msg;
+                // 软件音量(风主#9605): NoteOn velocity×volScale(CC7管持续音,
+                // 这里管新音激励; NoteOff/CC不受缩放)
+                uint32_t st = msg & 0xFF;
+                if (vs < 0.999f && (st & 0xF0) == 0x90) {
+                    uint32_t vel = (msg >> 16) & 0xFF;
+                    if (vel > 0) {
+                        vel = (uint32_t)(vel * vs);
+                        if (vel > 127) vel = 127;
+                        msg = (msg & 0x00FFFFu) | (vel << 16);
+                    }
+                }
+                midiOutShortMsg(h, msg);
                 idx++;
             }
             if (idx >= n) {
