@@ -664,6 +664,7 @@ else()
 endif()
 
 add_executable(fcc WIN32
+    src/cpu_affinity.cpp
     src/image_decoder.cpp
     # #1624: avif编解码剥离插件 — 主体保留门面(facade转发)
     src/avif_codec.cpp

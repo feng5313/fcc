@@ -746,6 +746,8 @@ static json configToJson() {
   j["config_version"] = compat::kConfigVersion;
   // Display
   j["display"]["preload_count"] = g_config.preloadCount;
+  if (!g_config.cpuAffinity.empty() && g_config.cpuAffinity != "all")
+    j["display"]["cpu_affinity"] = g_config.cpuAffinity;   // 空=不写键保持JSON干净
   j["display"]["fit_margin"] = g_config.fitMargin;
   j["display"]["mesh_divisions"] = g_config.meshDivisions;
   j["display"]["info_bar_duration_ms"] = g_config.infoBarDurationMs;
@@ -1029,6 +1031,7 @@ static void jsonToConfig(const json &j) {
   // Display
   g_config.preloadCount =
       get("display", "preload_count", g_config.preloadCount);
+  g_config.cpuAffinity = get("display", "cpu_affinity", g_config.cpuAffinity);
   g_config.fitMargin = get("display", "fit_margin", g_config.fitMargin);
   g_config.meshDivisions =
       get("display", "mesh_divisions", g_config.meshDivisions);

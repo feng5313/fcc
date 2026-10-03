@@ -17,6 +17,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "softbody.h"
 #include "config.h"
+#include "cpu_affinity.h"   // worker 数按 CPU 选核集合收缩
 #include "curve.h"
 #include "log.h"
 #include "viewer.h"
@@ -97,6 +98,7 @@ struct ParallelPool {
     if (nWorkers == 0)
       nWorkers = 4;
     nWorkers = std::max(2u, std::min(nWorkers, 16u));
+    nWorkers = (unsigned)cpuaff::limit((int)nWorkers);   // CPU 选核收缩
     started = true;
     s_poolWorkerCount.store(nWorkers, std::memory_order_relaxed);
     dbgPrint("[柔体CPU] 线程池启动: %u workers (team+barrier)\n", nWorkers);

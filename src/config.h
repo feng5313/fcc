@@ -11,6 +11,9 @@
 struct FccConfig {
     // 图像显示
     int preloadCount = 20;   // 后台预加载数量
+    // CPU 选核 (fcc.json "display.cpu_affinity")："48-63,70" 等 LP 规格；空/"all"=不限制。
+    // 与钉核计算池共存时把 fcc 线程钉到空闲核；--cpu-affinity 命令行覆盖。
+    std::string cpuAffinity;
     float fitMargin = 0.1f;  // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
 
     // 缩放

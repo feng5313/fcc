@@ -6,6 +6,7 @@
 #include "backward.hpp"
 
 #include "config.h"
+#include "cpu_affinity.h"   // CPU 选核（--cpu-affinity / fcc.json display.cpu_affinity）
 #include "curve.h"
 #include "adaptive_quality.h" // 弱GPU自适应画质
 #include "image_list.h"
@@ -2172,6 +2173,11 @@ int main(int argc, char **argv) {
       } else if (a == "--run" && i + 1 < argc) {
         // lua扩展注册的游戏/功能入口(--run <name>)
         s_runName = argv[++i] ? argv[i] : "";
+      } else if (a == "--cpu-affinity" && i + 1 < argc) {
+        // CPU 选核（预扫层剥离：值格式任意，不进 argparse 注册表）
+        cpuaff::setOverride(argv[++i] ? argv[i] : "");
+      } else if (a.rfind("--cpu-affinity=", 0) == 0) {
+        cpuaff::setOverride(a.c_str() + 15);
       } else if (a == "--host" && i + 1 < argc) {
         std::string hp = argv[++i] ? argv[i] : "";
         size_t colon = hp.rfind(':');
@@ -2439,6 +2445,10 @@ int main(int argc, char **argv) {
     exeDirPathW = exeDirPathW.parent_path();
     settingsInit(pathToUtf8(exeDirPathW));
   }
+  // ---- CPU 选核：settingsInit 之后、worker 线程创建之前。
+  // fcc.json display.cpu_affinity 或 --cpu-affinity（预扫已 setOverride，优先）。
+  // 钉全部现有线程 + 守护线程接管新线程；worker 数按该集合收缩。----
+  cpuaff::apply(g_config.cpuAffinity);
   // ---- audio域预热(主线程; #2077): XAudio2 首次创建所在线程决定 COM MTA
   // 生命周期 — 若惰性到 RPC/HTTP 线程创建, 该连接线程退出时隐式
   // CoUninitialize 拆 MTA → XAudio2 内部线程随后崩溃(0xC0000005
