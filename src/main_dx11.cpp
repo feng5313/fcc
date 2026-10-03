@@ -33,6 +33,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "log.h"
 #include "platform_time.h"
 #include "preloader.h"
+#include "busy_indicator.h"   // #2103: 后台忙碌提示(图片左下角黑边黄字)
 #include "render_backend.h"
 #include "renderer.h"
 #include "ui_theme.h"
@@ -5405,6 +5406,9 @@ int main(int argc, char **argv) {
           g_viewer.needsUpdate = true;
       }
       s_frameCountForFont++;
+
+      // 后台忙碌提示采样(#2103): 热重载/编译/插件/扩展/预加载/缩略图状态聚合
+      busy::tick();
 
       // 脏标志优化
       {

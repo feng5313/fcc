@@ -124,6 +124,9 @@ static std::recursive_timed_mutex g_luaRenderMutex;
 static std::thread g_workThread;
 static std::atomic<bool> g_workThreadRunning{false};
 static std::atomic<uint64_t> g_nextTaskId{1};
+// 忙碌标志(#2103): worker 正执行 exec 任务时置位, 供 fcc_lua_busy 查询
+// (扩展加载在飞判定)。队列深度并入 fcc_lua_busy 返回值(入队未消费也计)。
+static std::atomic<bool> g_luaExecuting{false};
 
 // Pending update/image events for worker thread to process
 static std::atomic<bool> g_needUpdateCallback{false};
@@ -4093,6 +4096,7 @@ static void workerThreadFunc() {
 
         for (auto& task : tasks) {
             if (!g_L) break;
+            g_luaExecuting.store(true);   // #2103: 进入任务执行(忙碌计入)
             std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
             int top = lua_gettop(g_L);
             // Execute code and capture return value as string
@@ -4132,6 +4136,7 @@ static void workerThreadFunc() {
                 std::lock_guard<std::mutex> lk(g_resultQueueMutex);
                 g_resultQueue.push_back({task.id, output, ok, errMsg});
             }
+            g_luaExecuting.store(false);  // #2103: 本任务执行结束(空闲)
         }
 
         // --- Process update callbacks (throttled) ---
@@ -4504,4 +4509,13 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
     memcpy(buf, combined.c_str(), n);
     buf[n] = 0;
     return (int64_t)r.id;
+}
+
+// 忙碌查询(#2103): worker 正执行任务 / 任务队列有未消费项时返回 >0。
+// 返回 = 未消费任务数 + (正在执行?1:0)。线程安全, 非阻塞, 供宿主节流采样
+// (扩展加载在飞判定 → 图片左下角"正在加载扩展..."提示)。
+extern "C" __declspec(dllexport) int64_t fcc_lua_busy(void) {
+    if (g_luaExecuting.load(std::memory_order_acquire)) return 1;
+    std::lock_guard<std::mutex> lk(g_taskQueueMutex);
+    return (int64_t)g_taskQueue.size();
 }

@@ -75,6 +75,8 @@ struct Status {
     bool watcherLive = false;       // watcher线程运行中
     bool glThreadLive = false;      // GL后台编译线程运行中
     int inFlight = 0;               // 进行中的重载周期数(组未全部完成)
+    std::string inFlightLabel;      // 在飞周期标签(#2103: 文件名/相对路径,
+                                    //   多周期合并; 空=无)。编译着色器提示用。
     std::string lastLabel;          // 最近完成周期标签(空=尚无)
     bool lastOk = false;            // 最近完成周期成败
     double lastDoneAt = 0.0;        // 最近完成时刻(进程steady秒, 0=无)

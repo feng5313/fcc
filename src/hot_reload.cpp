@@ -167,6 +167,7 @@ struct CycleState {
     std::string fullErr;    // 全部失败组完整错误(多行, 报错窗口用)
     bool silent = false;   // 纯注入派发(files空=lua启动/守护重提交, 非
                            // 用户文件改动)成功不toast; 失败仍toast
+    bool success = true;   // #2103: 周期成败(cycleDone 置位, i18n解耦文本前缀)
 };
 std::mutex s_cycMtx;
 std::map<unsigned long long, CycleState> s_cycles;
@@ -269,7 +270,7 @@ void cycleReport(unsigned long long seq, const char* group, bool ok,
 void cycleDone(unsigned long long seq) {
     std::string text, fullErr, label;
     double dur = 3.0;
-    bool silent = false, failed = false;
+    bool silent = false, failed = false, success = false;
     {
         std::lock_guard<std::mutex> lk(s_cycMtx);
         auto it = s_cycles.find(seq);
@@ -281,12 +282,18 @@ void cycleDone(unsigned long long seq) {
         label = c.label;
         if (c.failN > 0) {
             failed = true;
+            success = false;
             fullErr = std::move(c.fullErr);
-            text = "重载失败(" + std::to_string(c.failN) +
-                   "组, 保留旧): " + c.firstErr;
+            char buf[512];
+            snprintf(buf, sizeof(buf), _("重载失败(%d组, 保留旧): %s"), c.failN,
+                     c.firstErr.c_str());
+            text = buf;
             dur = 6.0;
         } else {
-            text = "已重载: " + c.label;
+            success = true;
+            char buf[512];
+            snprintf(buf, sizeof(buf), _("已重载: %s"), c.label.c_str());
+            text = buf;
         }
     }
     // #2077: hot_reload事件(lua events.emit) + 状态快照(rpc status)。
@@ -311,7 +318,7 @@ void cycleDone(unsigned long long seq) {
     // 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
     // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
     // silent成功仍走成功报告判定(失败后首次成功=修复闭环, 下方)。
-    if (silent && text.rfind("已重载", 0) == 0 && s_successReported) {
+    if (silent && success && s_successReported) {
         dbgPrint("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
                  text.c_str());
         return;
@@ -551,22 +558,33 @@ void dispatchParticles(unsigned long long seq) {
 // ---------------------------------------------------------------- shader组分发
 void dispatchGroups(const std::vector<std::string>& files,
                     const std::vector<std::string>& groups) {
-    // toast标签: 单文件=文件名; 多文件=N个shader; 纯注入=shader注入
+    // toast标签: 单文件=文件名(相对路径); 多文件=N着色器(i18n); 纯注入=注入
+    // 载体文件(#2103: "shader注入"要显示实际文件 — 取
+    // glsl/particle/inject/<hook>.glsl)。描述词一律 i18n + 正面表述("着色器/
+    // 扩展着色器"), 禁用 inject/注入 等贬义词(风主钦定)。
     std::string label;
-    if (files.empty()) {
-        label = "shader注入";
-    } else if (files.size() == 1) {
-        label = sanitizeLabel(files[0]);
-    } else {
-        std::string names;
-        for (size_t i = 0; i < files.size() && i < 3; i++) {
-            if (i) names += ", ";
-            size_t p = files[i].find_last_of('/');
-            names += p == std::string::npos ? files[i] : files[i].substr(p + 1);
+    {
+        std::vector<std::string> labelFiles = files;
+        if (labelFiles.empty())
+            labelFiles = shaderMgr::getInjectFiles();
+        if (labelFiles.empty()) {
+            label = _("扩展着色器");   // 无载体文件的纯注入派发兜底(正面 i18n)
+        } else if (labelFiles.size() == 1) {
+            label = sanitizeLabel(labelFiles[0]);   // 真实相对路径文件名
+        } else {
+            std::string names;
+            for (size_t i = 0; i < labelFiles.size() && i < 3; i++) {
+                if (i) names += ", ";
+                size_t p = labelFiles[i].find_last_of('/');
+                names += p == std::string::npos ? labelFiles[i]
+                                                : labelFiles[i].substr(p + 1);
+            }
+            if (labelFiles.size() > 3) names += " ...";
+            char buf[512];
+            snprintf(buf, sizeof(buf), _("%d个着色器(%s)"),
+                     (int)labelFiles.size(), sanitizeLabel(names).c_str());
+            label = buf;
         }
-        if (files.size() > 3) names += " ...";
-        label = std::to_string(files.size()) + "个shader(" +
-                sanitizeLabel(names) + ")";
     }
     // 计数需异步执行的组 (ripples/sway/ornament=ensureShaders每帧自动, 不计)
     // 派发时间戳(steady_clock) — 冷却(≥10s)与去抖验证的诊断锚点
@@ -585,7 +603,9 @@ void dispatchGroups(const std::vector<std::string>& files,
     unsigned long long seq = cycleBegin(label, n, injectOnly);
     if (n == 0) {   // 仅自动重建组: version已bump, 下帧ensureShaders生效
         if (!injectOnly) {
-            g_viewer.showToast("已重载: " + label, 3.0, kToastColReloadOk);
+            char buf[512];
+            snprintf(buf, sizeof(buf), _("已重载: %s"), label.c_str());
+            g_viewer.showToast(buf, 3.0, kToastColReloadOk);
             dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
         }
         return;
@@ -871,7 +891,9 @@ int extScan(double now, bool force = false) {
             label = sanitizeLabel(k);
         }
     } else {
-        label = "扩展" + std::to_string(s_extPend.size()) + "个文件";
+        char lb[128];
+        snprintf(lb, sizeof(lb), _("%d个扩展文件"), (int)s_extPend.size());
+        label = lb;
     }
     for (auto& pkg : pkgs) {
         bool isLocal = !pkg.empty() && pkg[0] == '@';
@@ -966,7 +988,13 @@ int extScan(double now, bool force = false) {
         code += "local gi1=fcc.rpc and fcc.rpc('shader','info') or {} ";
         code += "local g1=(gi1.injects and gi1.injects.gen) or -1 ";
         code += "if g1~=g0 and fcc.show_toast then ";
-        code += "fcc.show_toast('shader注入已变更, 后台重建中(完成自动生效)', 5) end ";
+        // i18n: 宿主无 lua 侧翻译能力, 经 app.i18n RPC 取当前语言译文;
+        // 正面表述"扩展着色器"(禁用 inject/注入 贬义, 风主钦定)。
+        // t nil 兜底=fcc.rpc 缺失(老host)时退中文原文, 防 show_toast(nil) 报错。
+        code += "local t=((fcc.rpc and fcc.rpc('app','i18n',{key='";
+        code += "扩展着色器已变更, 后台重建中(完成自动生效)'}) or {}).text) or '";
+        code += "扩展着色器已变更, 后台重建中(完成自动生效)' ";
+        code += "fcc.show_toast(t, 5) end ";
         code += "end end";
         int64_t id = plugins().luaExec(code.c_str());
         fired++;
@@ -1085,9 +1113,14 @@ static bool luaScanForce() {
         code += "if f then local ok,err=pcall(f) if not ok then bad[#bad+1]=err end ";
         code += "else bad[#bad+1]=tostring(e) end end\n";
     }
-    std::string label = changed.size() == 1
-                            ? sanitizeLabel(changed[0])
-                            : "lua " + std::to_string(changed.size()) + "个脚本";
+    std::string label;
+    if (changed.size() == 1) {
+        label = sanitizeLabel(changed[0]);   // 单文件=文件名(数据不翻译)
+    } else {
+        char lb[128];
+        snprintf(lb, sizeof(lb), _("lua %d个脚本"), (int)changed.size());
+        label = lb;
+    }
     // i18n: toast与窗口统一走宿主(fcc.rpc) — lua侧无翻译能力,
     // 宿主 _("重载失败"/"已重载") 拼label; 失败toast=首错单行化截断
     code += "if #bad>0 then print('[hot-reload] 重载错误:\\n'..table.concat(bad,'\\n')) ";
@@ -1212,9 +1245,12 @@ static void forceScanAll(double now) {
             scanTree(fs::u8path(shRoot), s_scanShInit, s_scanShSnap, d) &&
             (d.changed || d.added || d.deleted)) {
             any = true;
-            report += "shader " + std::to_string(d.changed) + "变更 " +
-                      std::to_string(d.added) + "新增 " +
-                      std::to_string(d.deleted) + "删除; ";
+            {
+                char rb[128];
+                snprintf(rb, sizeof(rb), _("%s %d变更 %d新增 %d删除; "),
+                         _("着色器"), d.changed, d.added, d.deleted);
+                report += rb;
+            }
             for (auto& f : d.changedAndAdded)
                 dbgPrint("[hot-reload] Ctrl+L shader变更/新增: %s\n",
                          f.c_str());
@@ -1239,9 +1275,12 @@ static void forceScanAll(double now) {
                      s_scanExtSnap, d) &&
             (d.changed || d.added || d.deleted)) {
             any = true;
-            report += "扩展 " + std::to_string(d.changed) + "变更 " +
-                      std::to_string(d.added) + "新增 " +
-                      std::to_string(d.deleted) + "删除; ";
+            {
+                char rb[128];
+                snprintf(rb, sizeof(rb), _("%s %d变更 %d新增 %d删除; "), _("扩展"),
+                         d.changed, d.added, d.deleted);
+                report += rb;
+            }
             for (auto& f : d.changedAndAdded) {
                 dbgPrint("[hot-reload] Ctrl+L 扩展变更/新增: %s\n", f.c_str());
                 s_extPend.insert(f);
@@ -1278,9 +1317,10 @@ static void forceScanAll(double now) {
                 if (!cur.count(kv.first)) de++;
             if (ch || ad || de) {
                 any = true;
-                report += "本地扩展 " + std::to_string(ch) + "变更 " +
-                          std::to_string(ad) + "新增 " + std::to_string(de) +
-                          "删除; ";
+                char rb[128];
+                snprintf(rb, sizeof(rb), _("%s %d变更 %d新增 %d删除; "),
+                         _("本地扩展"), ch, ad, de);
+                report += rb;
                 for (auto& f : changed) {
                     dbgPrint("[hot-reload] Ctrl+L 本地扩展变更/新增: %s\n",
                              f.c_str());
@@ -1305,9 +1345,10 @@ static void forceScanAll(double now) {
         while (end > 0 && (report[end - 1] == ' ' || report[end - 1] == ';'))
             end--;
         report.resize(end);
-        std::string t = "强制扫描: " + report;
+        char t[768];
+        snprintf(t, sizeof(t), _("强制扫描: %s"), report.c_str());
         g_viewer.showToast(t, 4.0);
-        dbgPrint("[hot-reload] toast: %s\n", t.c_str());
+        dbgPrint("[hot-reload] toast: %s\n", t);
     }
 }
 
@@ -1395,6 +1436,20 @@ Status status() {
     {
         std::lock_guard<std::mutex> lk(s_cycMtx);
         st.inFlight = (int)s_cycles.size();
+        // #2103: 在飞周期标签(文件相对路径) — 编译着色器提示含文件名。
+        // 多周期合并去重(分号分隔); 单周期直接取原标签。空label(纯注入
+        // 派发)不并入, 避免提示出现无意义空段。
+        if (!s_cycles.empty()) {
+            std::set<std::string> uniq;
+            for (auto& kv : s_cycles)
+                if (!kv.second.label.empty()) uniq.insert(kv.second.label);
+            std::string merged;
+            for (auto& l : uniq) {
+                if (!merged.empty()) merged += "; ";
+                merged += l;
+            }
+            st.inFlightLabel = merged;
+        }
     }
     {
         std::lock_guard<std::mutex> lk(s_lastMtx);
@@ -1443,8 +1498,10 @@ void loadExtensionPackage(const std::string& pkgUtf8,
     code += "if fcc.rpc then fcc.rpc('ui','reload_error',";
     code += "{text=table.concat(bad,'\\n'),";
     code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
-    code += "else if fcc.show_toast then fcc.show_toast('";
-    code += luaEsc(pkgUtf8) + " 已加载', 3) end end end";
+    code += "else if fcc.show_toast then ";
+    // i18n: 后缀"已加载"经 app.i18n RPC 取译文, 前缀包名是数据不翻译。
+    code += "local s=((fcc.rpc and fcc.rpc('app','i18n',{key='已加载'}) or {}).text) or '已加载' ";
+    code += "fcc.show_toast('" + luaEsc(pkgUtf8) + " '..s, 3) end end end";
     plugins().luaExec(code.c_str());
     dbgPrint("[hot-reload] 扩展包运行期装载: %s (%zu 脚本)\n", pkgUtf8.c_str(),
              scripts.size());

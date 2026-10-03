@@ -102,6 +102,10 @@ public:
     bool mpvFailed() const;
     bool waitForMPV(int timeoutMs = 10000);
 
+    // lua worker 忙碌(#2103): 扩展加载在飞判定。解析 lua_bridge 的
+    // fcc_lua_busy (未消费任务数 + 执行标志)。无插件/无导出返回0。
+    int luaBusy() const;
+
     // ---- Runtime enable/disable (called by settings UI) ----
     void toggleMpv(bool enabled);
 

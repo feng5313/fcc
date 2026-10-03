@@ -684,6 +684,7 @@ add_executable(fcc WIN32
     src/gpu_scene/gpu_scene.cpp  # #1876: 通用GPU场景渲染架构 (粒子+FBX统一, 纯GPU)
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
     src/preloader.cpp
+    src/busy_indicator.cpp   # #2103: 后台忙碌提示(图片左下角黑边黄字)
     src/image_ops.cpp
     src/image_bgm.cpp     # #8523: 图片背景音乐播放(MF+XAudio2流式循环)
     # #7817: 弱GPU自适应画质(帧率驱动特效降级)

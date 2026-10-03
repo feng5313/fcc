@@ -792,6 +792,8 @@ static json configToJson() {
   j["display"]["toast_duration"] = g_config.toastDuration;
   // 幻灯片切图间隔（秒）
   j["display"]["slideshow_interval"] = g_config.slideshowInterval;
+  // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图）
+  j["display"]["busy_indicator_extras"] = g_config.busyIndicatorExtras;
   // Interaction
   j["interaction"]["click_threshold_ms"] = g_config.clickThresholdMs;
   j["interaction"]["drag_threshold"] = g_config.dragThreshold;
@@ -1096,6 +1098,9 @@ static void jsonToConfig(const json &j) {
       get("display", "slideshow_interval", g_config.slideshowInterval);
   if (g_config.slideshowInterval < 1.0f) g_config.slideshowInterval = 1.0f;
   if (g_config.slideshowInterval > 60.0f) g_config.slideshowInterval = 60.0f;
+  // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图；默认关）
+  g_config.busyIndicatorExtras =
+      get("display", "busy_indicator_extras", g_config.busyIndicatorExtras);
   // Interaction
   g_config.clickThresholdMs =
       get("interaction", "click_threshold_ms", g_config.clickThresholdMs);
@@ -3770,6 +3775,7 @@ void renderSettingsWindow() {
           g_config.infoBarDurationMs = d.infoBarDurationMs;
           g_config.toastDuration = d.toastDuration;
           g_config.slideshowInterval = d.slideshowInterval; // 幻灯片间隔
+          g_config.busyIndicatorExtras = d.busyIndicatorExtras; // 后台加载提示(第2类)
           g_config.alwaysOnTop = d.alwaysOnTop;
           applyAlwaysOnTop(); // 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
@@ -3822,6 +3828,13 @@ void renderSettingsWindow() {
       // 幻灯片模式切图间隔（信息栏播放/暂停按钮开启）
       configSliderFloat(_("幻灯片间隔(秒)"), &g_config.slideshowInterval, 1.0f, 60.0f, "%.1f");
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
+      // 后台加载提示第2类(#2103): 图片左下角黑边黄字。热重载/编译Shader类
+      // 恒显示不受此开关影响；本开关只控制插件/扩展/预加载图片/视频/缩略图类。
+      configCheckbox(_("后台加载提示"),
+                     &g_config.busyIndicatorExtras);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("图片左下角显示后台加载状态(黑边黄字)。"
+                                  "热重载/编译着色器提示始终显示，不受此开关影响。"));
       {
         bool onTop = g_config.alwaysOnTop; // 勾选立即应用到窗口 z-order
         if (ImGui::Checkbox(_("始终置顶"), &onTop)) {

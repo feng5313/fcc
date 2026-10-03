@@ -72,6 +72,7 @@ using namespace fcc;
 #include "updater.h"      // 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
 #include "hot_reload_error.h"  // 热重载报错独立窗口渲染
+#include "busy_indicator.h"    // #2103: 后台忙碌提示(图片左下角黑边黄字)
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -2282,6 +2283,10 @@ void renderFrame() {
         v.toastText.clear();
         v.needsUpdate = true;
     }
+
+    // 后台忙碌提示(#2103) — 图片左下角黑边黄字(热重载/编译Shader/插件/
+    // 扩展/预加载图片/视频/缩略图)。前景绘制(最上层, 不被面板遮挡)。
+    busy::draw();
     // 右键菜单（桌面壁纸模式不显示；图片隐藏模式一并隐藏弹窗）
     if (!desktopWallpaperIsActive() && !v.imageHidden) {
       extern void settingsTryOpenContextMenu();

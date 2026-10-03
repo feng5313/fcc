@@ -4338,6 +4338,18 @@ int64_t PluginHost::luaPoll(char* buf, int bufSize) {
     return 0;
 }
 
+int PluginHost::luaBusy() const {
+    for (const auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_BUSY_FN)(void);
+            auto fn = (LUA_BUSY_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_busy");
+            if (fn) return fn() > 0 ? 1 : 0;
+            break;
+        }
+    }
+    return 0;
+}
+
 void PluginHost::requestThumbnailPri(const char* path, int maxDim, int priority) {
     cb_request_thumbnail_pri(path, maxDim, priority);
 }

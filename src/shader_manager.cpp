@@ -1051,6 +1051,26 @@ unsigned injectGen() {
     return g_injectGen;
 }
 
+// 已注册注入 hook 对应的磁盘载体文件相对路径(#2103: 热重载"shader注入"
+// 提示要显示实际文件)。注入代码经 @LUA_INJECT:hook 标记行拼接进粒子 shader,
+// 磁盘载体 = <root>/glsl/particle/inject/<hook>.glsl。返回正斜杠相对路径,
+// 文件名(去扩展)字典序。无注册 hook 返回空。
+std::vector<std::string> getInjectFiles() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::vector<std::string> out;
+    for (auto& kv : g_injects) {
+        if (kv.second.empty()) continue;   // 清除后遗留空槽不计
+        bool safe = !kv.first.empty();
+        for (char c : kv.first)
+            if (!(isalnum((unsigned char)c) || c == '_')) { safe = false; break; }
+        if (!safe) continue;
+        out.push_back(std::string(kParticleDirPrefix) + "inject/" + kv.first +
+                      ".glsl");
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 unsigned version() { return g_version.load(); }
 int reloadCount() { return g_reloadCount; }
 

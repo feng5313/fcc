@@ -108,6 +108,11 @@ unsigned setLuaInject(const char* hook, const char* code,
 /// 供诊断/RPC 状态回报。
 const char* getLuaInjectsJson();
 
+/// 已注册注入 hook 对应的实际文件相对路径(正斜杠, 形如
+/// "glsl/particle/inject/<hook>.glsl")。供热重载提示显示注入文件名(#2103)。
+/// 线程安全, 返回副本。
+std::vector<std::string> getInjectFiles();
+
 /// 当前注入代数 (setLuaInject 每次实际变化 +1)。
 /// 子系统 init 可快照比对: init 完成后 gen 已前进 → 说明 init 编译未含
 /// 最新注入 (lua 提交晚于 getSource 首调) → 主动 reload 一次补上。

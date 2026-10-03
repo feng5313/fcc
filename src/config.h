@@ -48,6 +48,9 @@ struct FccConfig {
     float toastDuration = 1.0f;      // Toast 显示时长（秒）
     // 幻灯片模式切图间隔（秒，信息栏播放/暂停按钮开启）
     float slideshowInterval = 3.0f;
+    // 后台加载提示(图片左下角黑边黄字)。第2类(插件/扩展/预加载图片/视频/
+    // 缩略图)受此开关控制(默认关); 第1类(热重载/编译Shader)恒显示不受影响。
+    bool busyIndicatorExtras = false;
 
     // 窗口
     bool alwaysOnTop = false;  // 窗口始终置顶
