@@ -727,6 +727,9 @@ add_executable(fcc WIN32
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp
+    # #2100: 天气系统 (动态天空/体积云/昼夜/海洋) — 共享状态+专业面板
+    src/weather_system.cpp
+    src/weather_panel.cpp
     src/system_audio_capture.cpp
     src/i18n.cpp
     src/settings_ui.cpp
@@ -856,7 +859,7 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
 else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()

@@ -330,6 +330,9 @@ bool s_softResetActive = false;
 double s_softResetDeadline = 0.0;   // 平台时间戳: 超过则停止
 float s_softResetDamp = 0.92f;      // 软重置期间使用的 damp 值
 
+// ── 渲染抑制 (海洋水体模式): 仅仿真, 渲染由 dx11ocean 接管 ──
+bool s_renderSuppressed = false;
+
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
@@ -1070,7 +1073,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float speedComp = 1.0f;
     int res = pickRes(L, radiusPx, speedComp, p.resolution);
     if (!ensureHeight((std::max)(64, res))) return;
-    if (!captureScene()) return;
+    if (!s_renderSuppressed && !captureScene()) return;
 
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
@@ -1251,12 +1254,15 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
-    applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf, p);
+    // 海洋水体模式: 渲染抑制 — 只仿真(落点/传播), 水面像素由 dx11ocean
+    // 接管渲染; 场景捕获/扭曲pass/跳帧缓存全部停用 (RT 保持 image+sky 原样)。
+    if (!s_renderSuppressed) {
+        applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf, p);
 
-    // 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
-    // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
-    captureDisp();
-
+        // 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
+        // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
+        captureDisp();
+    }
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -1384,6 +1390,25 @@ void clearHeightField() {
     s_dispValid = false;   // 波场已清零, 缓存扭曲画面随之失效
 }
 
+ID3D11ShaderResourceView* heightFieldSrv() {
+    return (s_heightTex[0] && s_res > 0) ? s_heightSrv[s_read] : nullptr;
+}
+
+int heightFieldRes() {
+    return s_res;
+}
+
+void setRenderSuppressed(bool suppressed) {
+    if (s_renderSuppressed == suppressed) return;
+    s_renderSuppressed = suppressed;
+    if (suppressed)
+        s_dispValid = false;   // 抑制期间不维护跳帧缓存
+}
+
+bool renderSuppressed() {
+    return s_renderSuppressed;
+}
+
 void shutdown() {
     destroyHeight();
     destroyScene();
@@ -1398,6 +1423,7 @@ void shutdown() {
     s_subStepFrac = 0.0f;
     s_dropDiagLeft = 30;
     s_softResetActive = false;
+    s_renderSuppressed = false;
     // 风生微波状态复位
     s_windLastTime = 0.0;
     s_windPhase = 0.0f;

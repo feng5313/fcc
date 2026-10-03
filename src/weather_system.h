@@ -1,0 +1,135 @@
+#pragma once
+// ============================================================================
+// weather_system.h — 动态天空/昼夜/天气/海洋 共享参数与状态
+//
+// 职责:
+//   1. Params: 全部可调参数 (per-image 持久化, .fcc.json "weather" 节;
+//      面板编辑 → weather::params() 单实例)
+//   2. State: 每帧 CPU 派生 (太阳/月亮方向、颜色、昼夜因子、地平线v、
+//      云风向量) — dx11_sky / dx11_ocean 两个渲染 pass 共享同一光照世界
+//   3. 预设: 内置天气预设 (晴/多云/阴/晨昏/暴风雨/夜/雾) + 时间推进
+//   4. Env 注册 (weather.*): debug-server / Lua 实时读写
+//
+// 时间模型: timeOfDay 0~24h; 太阳 6 点升 18 点落 (方位 -90°→+90° 绕视线
+//   中心), 正午高度 = sunMaxElev; 月亮反相 (+12h)。
+// ============================================================================
+#include <string>
+#include <cstdint>
+
+namespace weather {
+
+// ---------------------------------------------------------------------------
+// 可调参数 (面板 ↔ per-image JSON)
+// ---------------------------------------------------------------------------
+struct Params {
+    // ── 总开关 ──
+    bool skyEnabled = false;       // 动态天空 (替代天空线框内像素)
+    bool oceanEnabled = false;     // 3D 海洋水面 (替代水波折射渲染)
+
+    // ── 时间 / 昼夜 ──
+    float timeOfDay = 14.0f;       // 时刻 0~24 (6 日出 / 12 正午 / 18 日落)
+    bool  autoCycle = false;       // 自动昼夜循环
+    float cycleSecPerDay = 120.0f; // 循环速度: 现实秒 / 游戏一天
+    float sunAzimuth = 180.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
+    float sunMaxElev = 62.0f;      // 正午太阳高度角 (度)
+    float moonPhase = 0.5f;        // 月相 0 新月 ~ 0.5 满月 ~ 1
+    float starIntensity = 1.0f;    // 星空强度 0~2
+    float exposure = 1.0f;         // 天空/海洋曝光 0.3~2
+
+    // ── 大气 ──
+    float turbidity = 2.8f;        // 浑浊度 1.5~10 (2 晴空 6 霾 10 浓雾)
+    float fogDensity = 0.15f;      // 地平线雾 0~1
+
+    // ── 体积云 ──
+    float cloudCoverage = 0.42f;   // 覆盖率 0~1
+    float cloudDensity = 0.55f;    // 密度 0.05~1
+    float cloudAltitude = 1600.0f; // 云底高度 300~4000 m
+    float cloudThickness = 900.0f; // 云层厚度 100~2500 m
+    float cloudWind = 14.0f;       // 云风速 0~60 m/s
+    float cloudWindDir = 250.0f;   // 云风向 0~360
+    float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
+    int   cloudQuality = 1;        // 0 低(1/4分辨率) 1 中(1/2) 2 高(1/1) 3 极高(1/1+步数)
+
+    // ── 海洋 / 湖泊 ──
+    float waveHeight = 0.45f;      // 有效波高 0~2 m
+    float waveLength = 26.0f;      // 主波长 4~120 m
+    float waveChoppy = 1.0f;       // Gerstner 陡度 0~2
+    float waveDetail = 1.0f;       // 细节毛细波 0~2
+    float waveSpeed = 1.0f;        // 波速倍率 0.1~3
+    float camHeight = 4.5f;        // 相机离水面高度 1~30 m
+    float waterShallowR = 0.20f;   // 浅水色
+    float waterShallowG = 0.42f;
+    float waterShallowB = 0.38f;
+    float waterDeepR = 0.012f;     // 深水色
+    float waterDeepG = 0.10f;
+    float waterDeepB = 0.16f;
+    float foamAmount = 1.0f;       // 泡沫量 0~2
+    float reflectionStr = 1.0f;    // 反射强度 0~2
+    float refractionStr = 1.0f;    // 折射强度 0~2
+    float clarity = 0.45f;         // 清澈度 0~1 (高=透见湖底)
+    float sunGlitter = 1.0f;       // 太阳耀斑 0~2
+    float rippleStr = 1.0f;        // 交互波强度 0~2 (鼠标/雨/声浪)
+    float shoreFoamWidth = 0.03f;  // 岸边泡沫带宽 (图片UV) 0~0.15
+
+    // ── 几何 / 融合 ──
+    float horizonV = -1.0f;        // 地平线图片v (<0=自动: 天空mask底/水面mask顶)
+    float edgeFade = 0.5f;         // 线框边缘融合宽度 0~1
+
+    // 字段级比较 (memcmp 会连 padding 垃圾字节, 误判 changed → 每帧写盘)
+    bool operator==(const Params& o) const;
+    bool operator!=(const Params& o) const { return !(*this == o); }
+};
+
+// ---------------------------------------------------------------------------
+// 每帧派生状态 (渲染 pass 共享)
+// ---------------------------------------------------------------------------
+struct State {
+    float sunDir[3] = {0, 1, 0};     // 世界: +Y上 +Z视线中心 (单位向量)
+    float moonDir[3] = {0, -1, 0};
+    float sunColor[3] = {1, 1, 1};   // 线性太阳色 (含强度, 供云/海高光)
+    float moonColor[3] = {0.62f, 0.72f, 1.0f};
+    float moonI = 0.0f;              // 月光强度 (月相照度)
+    float dayF = 1.0f;               // 昼夜因子 0夜~1昼
+    float horizonV = 0.6f;           // 解析后的地平线图片v
+    float timeSec = 0.0f;            // 动画钟 (秒, 启用起累计)
+    float cloudWindX = 0.0f;         // 云风世界向量 (m/s)
+    float cloudWindZ = 0.0f;
+    bool  autoHorizon = true;        // horizonV 是否为自动解析
+};
+
+// 当前生效参数 (全局单实例; 面板/JSON加载写入)
+Params& params();
+// 每帧派生状态
+const State& state();
+
+// 主循环每帧调用 (渲染帧内, dt 秒): 时间推进 + 状态派生
+void frameUpdate(float dt);
+
+// 图片切换: 载入/重置该图天气参数 (main_dx11 切图路径调用)
+void loadForImage(const std::string& imagePath);
+// 图片切换时复位动画钟 (避免跨图相位跳变)
+void resetAnimClock();
+// 主循环节流调用: 参数变化 → 写回 imageWeather + .fcc.json 落盘
+void autoSaveIfChanged(double now);
+
+// ── 内置天气预设 ──
+struct Preset { const char* name; Params p; };
+const Preset* builtinPresets(int* count);
+void applyBuiltinPreset(int idx);   // 越界忽略
+
+// ── 序列化 (curve.cpp "weather" 节调用) ──
+//   以 nlohmann::json 指针风格解耦: toVoid/fromVoid 仅为内部桥
+void* paramsToJsonBridge(const Params& p);        // 返回 json* (调用方 delete)
+bool paramsFromJsonBridge(void* j, Params& out);  // j = json*
+// 直接字符串桥 (避免头文件泄漏 json 依赖): "k":v,... 平面 JSON
+std::string paramsToJsonString(const Params& p);
+bool paramsFromJsonString(const std::string& s, Params& out);
+
+// Env 注册 (weather.* — debug-server/Lua 实时控制)
+void registerEnv();
+
+// K键绑定 + 面板绘制 (weather_panel.cpp 实现; renderer/main 调用)
+void registerWeatherKeybinds();
+void drawWeatherPanel();
+
+} // namespace weather

@@ -337,6 +337,11 @@ struct OverlayState {
   // g_imgPartMtx 保护(worker读点+主写点; 主线程只读无需加锁)
   std::unordered_map<std::string, std::vector<particles::ParticleSettings>> imageParticles;
 
+  // 媒体文件路径 → 天气系统参数 (JSON串, weather_system 解析;
+  // "weather" JSON节持久化 — 动态天空/体积云/海洋 per-image 配置)。
+  // 仅主线程读写 (面板/frameUpdate/load), 无需互斥。
+  std::unordered_map<std::string, std::string> imageWeather;
+
   // 当前图片路径
   std::string currentImage;
 

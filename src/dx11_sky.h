@@ -1,0 +1,30 @@
+#pragma once
+// ============================================================================
+// dx11_sky.h — 动态天空/体积云 DX11 后处理 pass
+//
+// 在 image+softbody 画完后、水波之前执行:
+//   pass A (低分辨率): 体积云 raymarch → cloudRT (RGBA16F: L + alpha)
+//   pass B (全分辨率): 大气/日月/星空/云合成 → 天空线框 mask 内替换写回 RT
+// 与海洋/水波共享天气状态 (weather::params/state)。
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+namespace dx11sky {
+
+/// 仅预编译 HLSL → 磁盘 shader cache (无需 D3D 设备)。返回成功数 (3)。
+int precompileShaders();
+
+/// 首帧 Present 前预热 (shader/RT 预建, 避免出图后卡顿)
+void warmUpForFirstFrame();
+
+/// 当前帧是否应跑: 天气开 + 天空mask激活 + 特效未禁用
+bool shouldRun();
+
+/// 每帧渲染 (主循环在 mask sync 后、水波前调用)
+void frame();
+
+void shutdown();
+
+} // namespace dx11sky
+
+#endif

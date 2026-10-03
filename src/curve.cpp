@@ -8,6 +8,7 @@
 #include "input_handler.h"
 #include "log.h"
 #include "viewer.h"
+#include "weather_system.h" // imageWeather per-image 桥 (天气/天空/海洋参数)
 #include "particle/particle_registry.h" // 槽位动态类型按名持久化(typeByName/getTypeMeta)
 #include "fcp_format.h"   // loadFcpMetadata(fcp内嵌.fcc.json元数据读取)
 #include "compat.h"       // .fcc.json meta_version 迁移/落章
@@ -1571,6 +1572,23 @@ static json buildImageJsonObj(
   if (pit2 != imageParticles.end() && !pit2->second.empty())
     imgObj["particles"] = particlesListToJson(pit2->second);
 
+  // 天气系统参数 (动态天空/体积云/海洋; JSON串存储 → 原样对象写出)
+  {
+    const auto &weatherMap = overlay->imageWeather;
+    // 键路径规范化 (同 imageVrModes: 正斜杠)
+    std::string wKey = imagePath;
+    for (auto &c : wKey)
+      if (c == '\\')
+        c = '/';
+    auto wit = weatherMap.find(wKey);
+    if (wit != weatherMap.end() && !wit->second.empty()) {
+      try {
+        imgObj["weather"] = json::parse(wit->second);
+      } catch (...) {
+      }
+    }
+  }
+
   return imgObj;
 }
 
@@ -1819,6 +1837,11 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
       imageParticles[fullImgPath] = std::move(vec);
     }
+  }
+
+  // 天气系统参数 (动态天空/体积云/海洋) — 原样 JSON 串
+  if (imgObj.contains("weather") && imgObj["weather"].is_object()) {
+    imageWeather[fullImgPath] = imgObj["weather"].dump();
   }
 }
 
@@ -6516,3 +6539,36 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
 }
 
 // ============================================================================
+// 天气系统 per-image 桥 (weather_system.cpp 经 extern 声明调用 — 主线程)
+// ============================================================================
+bool weatherLoadFromOverlay(const std::string &path) {
+  if (path.empty())
+    return false;
+  // 键路径规范化 (loadFromJson 建键 = dir + "/" + fname, 正斜杠)
+  std::string key = path;
+  for (auto &c : key)
+    if (c == '\\')
+      c = '/';
+  auto it = g_overlay.imageWeather.find(key);
+  if (it == g_overlay.imageWeather.end() || it->second.empty())
+    return false;
+  weather::Params p;
+  if (!weather::paramsFromJsonString(it->second, p))
+    return false;
+  weather::params() = p;
+  return true;
+}
+
+bool weatherSaveToOverlay(const std::string &path, const std::string &jsonStr) {
+  if (path.empty())
+    return false;
+  std::string key = path;
+  for (auto &c : key)
+    if (c == '\\')
+      c = '/';
+  g_overlay.imageWeather[key] = jsonStr;
+  g_overlay.save(path);
+  return true;
+}
+
+std::string weatherCurrentImage() { return g_overlay.currentImage; }

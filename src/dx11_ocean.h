@@ -1,0 +1,30 @@
+#pragma once
+// ============================================================================
+// dx11_ocean.h — 3A 海洋/湖泊水体 DX11 后处理 pass (水波特效进阶版)
+//
+// 在 天空pass+水波仿真 之后执行:
+//   截屏(含天空) → 水面线框 mask 内以 Gerstner 海洋渲染替换写回 RT
+//   波浪交互: 复用水波高度场 (鼠标/雨/声浪落点) 作为叠加交互波
+// 启用时水波模块仅保留仿真 (渲染由本模块接管, 见 dx11ripples 抑制接口)。
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+namespace dx11ocean {
+
+/// 仅预编译 HLSL → 磁盘 shader cache (无需 D3D 设备)。返回成功数 (2)。
+int precompileShaders();
+
+/// 首帧 Present 前预热
+void warmUpForFirstFrame();
+
+/// 当前帧是否应跑: 海洋开 + 水面mask激活 + 特效未禁用
+bool shouldRun();
+
+/// 每帧渲染 (主循环在水波 frame 之后调用)
+void frame();
+
+void shutdown();
+
+} // namespace dx11ocean
+
+#endif

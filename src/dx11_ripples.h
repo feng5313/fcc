@@ -70,13 +70,23 @@ void injectDelayedDrops(int count, float radiusPx, float strength,
 
 /// 软重置: 临时强制 damp 衰减以快速消散高度场（用于切歌等场景）
 /// \param durationSec  持续时间（秒），超时后自动恢复
-/// \param decayVfxD    衰减速度（vfxD 空间: 0=不衰减, 0.6=标准0.995, 1.5=最大0.92）
+/// \param decayVfxD  衰减速度（vfxD 空间: 0=不衰减, 0.6=标准0.995, 1.5=最大0.92）
 void requestSoftReset(float durationSec, float decayVfxD);
 
 /// 立即清除水波高度场与待处理落点(用于进入图片编辑模式等场景):
 /// 清零双高度场 RTV + 清空 pendingDrops + 取消进行中的软重置,
 /// 使退出编辑模式时不残留波纹。需在 DX context 可用时调用(渲染循环内)。
 void clearHeightField();
+
+/// 高度场 SRV (海洋 pass 交互波采样用; 未建返回 nullptr)
+ID3D11ShaderResourceView* heightFieldSrv();
+/// 高度场分辨率 (未建返回 0)
+int heightFieldRes();
+
+/// 渲染抑制 (海洋水体模式): true=仅保留仿真(落点/传播), 扭曲渲染由
+/// dx11ocean 接管水面; 跳帧缓存/场景捕获一并停用 (无渲染无需)。
+void setRenderSuppressed(bool suppressed);
+bool renderSuppressed();
 
 void shutdown();
 

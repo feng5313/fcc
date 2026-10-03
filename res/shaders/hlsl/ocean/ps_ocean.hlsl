@@ -1,0 +1,293 @@
+
+// ============================================================================
+// ps_ocean.hlsl — 3A 海洋/湖泊水体 (全分辨率后处理通道)
+//
+// 水面线框 mask 内以物理化海洋渲染替代原图水面 (水波特效进阶版):
+//   Gerstner 多向倍频波 + 程序化细节法线 + 交互波 (水波高度场: 鼠标/雨/声浪)
+//   + 屏幕空间平面反射 (绕地平线镜像采样: 反射动态天空+岸上景物)
+//   + 折射 (采原图 + 水深吸收/散射) + Schlick Fresnel
+//   + GGX 太阳耀斑/月光 + 浪尖/岸边/雨滴泡沫 + 大气透视
+// 几何: 与天空同一虚拟相机 (地平线 v=horizonV); 相机高 camH, 水面平面 y=0。
+// ============================================================================
+#include "hlsl/common/sky_common.hlsl"
+
+cbuffer CB : register(b0) {
+    float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
+    float4 r1;   // xy=cosSin, z=horizonV, w=fovV(弧度)
+    float4 r2;   // x=aspect, y=time(秒), z=camHeight(m), w=exposure
+    float4 r3;   // xy=风Worldxz(单位向量), z=waveHeight(m), w=waveLength(m)
+    float4 r4;   // x=choppy, y=waveDetail, z=waveSpeed, w=reflStr
+    float4 r5;   // x=refrStr, y=clarity, z=foamAmt, w=sunGlitter
+    float4 r6;   // xyz=shallowColor, w=deepMixBias
+    float4 r7;   // xyz=deepColor, w=shoreFoamWidth(UV)
+    float4 r8;   // xyz=sunDir, w=dayFactor
+    float4 r9;   // xyz=moonDir, w=moonIntensity
+    float4 r10;  // xyz=sunColor, w=turbidity
+    float4 r11;  // xyz=moonColor, w=edgeFade
+    float4 r12;  // xy=screenSize, z=rippleRes, w=rippleStr
+    float4 r13;  // x=rippleOn, y=fogDensity, z=波数(层), w=云覆盖率
+};
+#define cloudCover  r13.w
+#define imageCenter  r0.xy
+#define imageDisp    r0.zw
+#define cosSin       r1.xy
+#define horizonV     r1.z
+#define fovV         r1.w
+#define aspect       r2.x
+#define time         r2.y
+#define camH         r2.z
+#define exposure     r2.w
+#define windXZ       r3.xy
+#define waveHeight   r3.z
+#define waveLength   r3.w
+#define choppy       r4.x
+#define waveDetail   r4.y
+#define waveSpeed    r4.z
+#define reflStr      r4.w
+#define refrStr      r5.x
+#define clarity      r5.y
+#define foamAmt      r5.z
+#define sunGlitter   r5.w
+#define shallowCol   r6.xyz
+#define deepMixBias  r6.w
+#define deepCol      r7.xyz
+#define shoreFoamW   r7.w
+#define sunDir       r8.xyz
+#define dayF         r8.w
+#define moonDir      r9.xyz
+#define moonI        r9.w
+#define sunColor     r10.xyz
+#define turbidity    r10.w
+#define moonColor    r11.xyz
+#define edgeFade     r11.w
+#define screenSize   r12.xy
+#define rippleRes    r12.z
+#define rippleStr    r12.w
+#define rippleOn     r13.x
+#define fogDensity   r13.y
+#define waveLayers   r13.z
+
+Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (反射/折射源)
+Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
+Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, 图片UV各向异性空间)
+SamplerState samp : register(s0);
+SamplerState sampMask : register(s1);
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+static const float G_ACC = 9.81;
+
+float2 pixelToImageUV(float2 px) {
+    float2 d = px - imageCenter;
+    float2 l = float2(cosSin.x * d.x + cosSin.y * d.y,
+                      -cosSin.y * d.x + cosSin.x * d.y);
+    return float2(l.x / max(imageDisp.x, 1e-3) + 0.5,
+                  l.y / max(imageDisp.y, 1e-3) + 0.5);
+}
+float2 imageUVToScreenUV(float2 iuv) {
+    float2 local = (iuv - 0.5) * imageDisp;
+    float2 sp = imageCenter + float2(
+        cosSin.x * local.x - cosSin.y * local.y,
+        cosSin.y * local.x + cosSin.x * local.y);
+    return sp / max(screenSize, float2(1, 1));
+}
+
+// 图片UV → 交互波高度场UV (与 dx11_ripples imageToHf 相同的各向异性映射)
+float2 imageToHf(float2 s, float asp) {
+    if (asp < 1.0) return float2(s.x * asp, s.y);
+    return float2(s.x, s.y / asp);
+}
+
+// ----------------------------------------------------------------------------
+// Gerstner 波列 — 多向倍频 (风向中心, 黄金角展开), 返回梯度和波高
+// LOD: 远距高频衰减 (亚像素波混叠防护)
+// ----------------------------------------------------------------------------
+struct WaveSum { float2 grad; float h; float crest; };
+
+WaveSum gerstnerWaves(float2 xz, float dist) {
+    WaveSum ws = { float2(0, 0), 0.0, 0.0 };
+    int n = (int)clamp(waveLayers, 2.0, 10.0);
+    float windAng = atan2(windXZ.y, windXZ.x);
+    float L0 = max(waveLength, 1.0);
+    float t = time * waveSpeed;
+    [loop] for (int i = 0; i < 10; i++) {
+        if (i >= n) break;
+        float L = L0 * pow(0.58, (float)i);              // 倍频缩短
+        float k = 2.0 * SKY_PI / L;
+        float w = sqrt(G_ACC * k);
+        // 振幅: 长波主导 (JONSWAP 走向), 总体=waveHeight
+        float A = waveHeight * 0.42 * pow(L / L0, 0.78);
+        // 方向: 绕风向 ±黄金角渐次展开 (多向不规则波场)
+        float ang = windAng + ((float)i - (n - 1) * 0.5) * 0.55;
+        float2 d = float2(cos(ang), sin(ang));
+        // LOD: 该波长在当前距离的像素投影 < ~2px 则衰减
+        float lodFade = 1.0 / (1.0 + dist * 0.0016 / L);
+        float ph = k * dot(d, xz) - w * t + (float)i * 1.7;
+        float s = sin(ph), c = cos(ph);
+        float steep = choppy * A * k;
+        ws.h += A * s * lodFade;
+        ws.grad += d * (A * k * c) * lodFade;
+        ws.crest += steep * s * lodFade;                 // 波尖因子 (泡沫)
+    }
+    return ws;
+}
+
+// 程序化细节法线 (高频毛细波, 远距淡出)
+float2 detailNormal(float2 xz, float dist) {
+    if (waveDetail <= 0.001) return 0.0;
+    float fade = exp(-dist * 0.0012) * waveDetail;
+    if (fade < 0.01) return 0.0;
+    float2 q = xz * 1.15 + windXZ * time * 1.1;
+    float e = 0.35;
+    float h0 = skFbm2(q, 4, 2.5, 0.55);
+    float hx = skFbm2(q + float2(e, 0), 4, 2.5, 0.55);
+    float hz = skFbm2(q + float2(0, e), 4, 2.5, 0.55);
+    return float2(hx - h0, hz - h0) * (-0.30) * fade;
+}
+
+// 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
+float3 interactionRipple(float2 iuv) {
+    if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
+    float asp = aspect;
+    float2 hf = imageToHf(iuv, asp);
+    float2 tc = saturate(hf);
+    float dt_ = 1.0 / max(rippleRes, 8.0);
+    float h0 = rippleTex.Sample(samp, tc).r;
+    float hx = rippleTex.Sample(samp, tc + float2(dt_, 0)).r;
+    float hy = rippleTex.Sample(samp, tc + float2(0, dt_)).r;
+    float2 g = float2(hx - h0, hy - h0) / dt_;
+    // HF空间梯度 → 图片UV空间 (与 ripples ps_render 同反向修正)
+    if (asp < 1.0) g.x /= max(asp, 1e-4);
+    else           g.y *= asp;
+    return float3(g * rippleStr * 0.028, h0);
+}
+
+// GGX 高光
+float ggxSpec(float3 n, float3 v, float3 l, float rough) {
+    float3 h = normalize(v + l);
+    float a = max(rough * rough, 1e-4);
+    float ndh = max(dot(n, h), 0.0);
+    float ndl = max(dot(n, l), 0.0);
+    float ndv = max(dot(n, v), 0.0);
+    float d = a * a / (SKY_PI * pow(ndh * ndh * (a * a - 1.0) + 1.0, 2.0));
+    float k = a * 0.5;
+    float gv = ndv / (ndv * (1.0 - k) + k);
+    float gl = ndl / (ndl * (1.0 - k) + k);
+    return d * gv * gl * saturate(ndl);
+}
+
+float4 main(PS_IN i) : SV_Target {
+    float4 scene = sceneTex.Sample(samp, i.uv);
+    float2 iuv = pixelToImageUV(i.pos.xy);
+    if (any(iuv < 0.0) || any(iuv > 1.0)) return scene;
+
+    float m = maskTex.Sample(sampMask, iuv).r;
+    if (m < 0.015) return scene;
+
+    float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);
+    if (rd.y >= -0.0015) return scene;    // 地平线以上: 非水面 (mask误绘保护)
+
+    // ── 水面平面求交 ──
+    float t = camH / (-rd.y);             // 距离 (m)
+    float2 xz = rd.xz * t;
+
+    // ── 波场法线 ──
+    WaveSum ws = gerstnerWaves(xz, t);
+    float3 n = normalize(float3(-ws.grad.x, 1.0, -ws.grad.y));
+    float2 det = detailNormal(xz, t);
+    n = normalize(float3(n.x + det.x, 1.0, n.z + det.y));
+    float3 rip = interactionRipple(iuv);
+    n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
+
+    float3 V = -rd;
+    float cosV = max(dot(-V, n), 0.0);    // 视线与法线夹角余弦
+
+    // ── 天空环境 (反射回退/环境光/雾色) ──
+    float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
+
+    // ── 反射: 绕地平线的屏幕空间平面镜像 + 波动扭曲 ──
+    float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
+    float2 reflDist = n.xz * (0.045 + 0.075 * (1.0 - distFade)) * reflStr;
+    float2 mirrorUV = float2(iuv.x + reflDist.x, 2.0 * horizonV - iuv.y + reflDist.y);
+    float3 reflCol;
+    if (all(mirrorUV >= 0.0) && all(mirrorUV <= 1.0)) {
+        reflCol = sceneTex.Sample(samp, imageUVToScreenUV(mirrorUV)).rgb;
+        reflCol = pow(reflCol, 2.2);                 // 显示→线性
+    } else {
+        // 镜像出图: 直接求值反射射线的大气色
+        float3 rr = reflect(rd, n);
+        rr.y = abs(rr.y);
+        reflCol = skSkyRadiance(normalize(rr), sunDir, turbidity, moonI, moonColor) * 1.35;
+    }
+    // 反射混入水体吸收色 (掠射镜面不至于雪白; 波面粗糙度散射部分反射)
+    float3 waterTint = lerp(shallowCol, deepCol, 0.6) * 2.2;
+    reflCol *= lerp(float3(1, 1, 1), saturate(waterTint), 0.68) * 0.86;
+
+    // ── 折射: 采原图 + 水深吸收 (近岸清/远深蓝) ──
+    float shore = 0.0;
+    if (shoreFoamW > 0.001) {
+        float sw = max(shoreFoamW, 0.004);
+        float mB = maskTex.Sample(sampMask, iuv + float2(0, sw)).r;
+        float mR = maskTex.Sample(sampMask, iuv + float2(sw, 0)).r;
+        float mL = maskTex.Sample(sampMask, iuv + float2(-sw, 0)).r;
+        shore = saturate(max(max(m - mB, m - mR), m - mL) * 3.0);  // 靠岸度
+    }
+    float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shore * 0.8) + deepMixBias);
+    depthN = lerp(depthN, 1.0, 1.0 - clarity * 0.7);  // 清澈度→透底
+    float2 refrOff = n.xz * (0.028 * refrStr) * (1.0 - distFade);
+    float2 refrUV = saturate(iuv + refrOff);
+    float3 bottom = pow(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb, 2.2);
+    float3 absorb = lerp(shallowCol, deepCol, depthN);
+    float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
+    float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
+                          saturate(depthN * (1.0 - clarity * 0.35)));
+
+    // ── Fresnel (Schlick, 水F0=0.02) ──
+    float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+    F = saturate(F * reflStr * 0.85);
+
+    // ── 太阳/月亮 GGX 耀斑: 高光用平滑法线 (细节波/交互波减半 —
+    //    毛细波高光收敛为耀道而非满屏散斑); 远距海面更平滑。
+    //    云遮挡: 覆盖率高时直射光被云层散射, 耀斑按覆盖度衰减
+    //    (暴风雨 cov=1 → ×0.10, 阴天 0.95 → ×0.15, 多云 0.58 → ×0.40) ──
+    float occl = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
+    float3 nSpec = normalize(float3(n.x - det.x * 0.6 - rip.x * 0.35, 1.0,
+                                    n.z - det.y * 0.6 - rip.y * 0.35));
+    // 近场粗糙下限 0.15: GGX D 峰 1/(π·α²), α<0.02 时逐像素尖峰成散斑;
+    // 远场抬升 0.33 → 耀道展宽连贯
+    float rough = lerp(0.15, 0.33, 1.0 - distFade);
+    // 增益 0.6: 高光锥内白色耀点稀疏分布 (水面主体保持深色),
+    // 过高会让亮区覆盖 >25% 像元成乳白汤
+    float3 spec = sunColor * ggxSpec(nSpec, V, sunDir, rough) * sunGlitter * 0.6
+                * smoothstep(-0.04, 0.03, sunDir.y) * occl;
+    spec += moonColor * moonI * ggxSpec(nSpec, V, moonDir, rough + 0.05)
+          * sunGlitter * 0.45 * occl;
+    spec = min(spec, float3(5.5, 5.5, 5.5));   // HDR 软帽 (ACES 后≈纯白)
+
+    // ── 泡沫: 浪尖 + 岸边 + 交互波 (雨/声浪) ──
+    float foamNoise = skFbm2(xz * 0.55 + windXZ * time * 0.8, 4, 2.5, 0.55);
+    foamNoise = saturate(foamNoise * 1.25);
+    float crest = saturate((ws.crest * 0.85 - 0.45) * 2.2) * foamNoise;
+    crest *= saturate(1.0 - distFade * 0.6);
+    float shoreFoam = shore * saturate(foamNoise * 1.6 - 0.15)
+                    * (0.5 + 0.5 * sin(t * 0.7 + foamNoise * 6.283 - time * 1.9));
+    // 雨滴泡沫: 阈值收紧 (|h|≥~0.2 且噪声乘性调制) — 微风/声浪的 ambient
+    // 小涟漪峰值不应触发, 仅真实雨滴冲击 (大凹陷) 翻白
+    float rainFoam = saturate(abs(rip.z) * 12.0 - 0.55) * saturate(foamNoise * 2.0);
+    float foam = saturate((crest + shoreFoam + rainFoam) * foamAmt);
+
+    // ── 合成 (线性) ──
+    float3 col = lerp(refrCol, reflCol, F) + spec;
+    float3 foamCol = lerp(hazeCol, float3(0.9, 0.94, 1.0), 0.55) * (0.4 + 0.6 * dayF);
+    col = lerp(col, foamCol, saturate(foam));
+
+    // ── 大气透视 (远海混入地平线雾) ──
+    float aero = 1.0 - exp(-t * 0.00012 * (1.0 + fogDensity * 5.0));
+    col = lerp(col, hazeCol, saturate(aero));
+
+    // ── 色调映射 → 显示空间, mask 边缘柔性融合 ──
+    float3 oceanDisp = skTonemap(max(col, 0.0), exposure);
+    oceanDisp += skDither(i.pos.xy) / 255.0;
+    float bandW = lerp(0.10, 0.55, saturate(edgeFade));
+    float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
+    return float4(lerp(scene.rgb, oceanDisp, blend), scene.a);
+}

@@ -898,6 +898,9 @@ static json configToJson() {
   j["particle"]["breeze_scale"] = g_config.particleBreezeScale;
   j["particle"]["airwave_scale"] = g_config.particleAirwaveScale;
   j["particle"]["custom_presets"] = g_config.particleCustomPresets;
+  // 天气系统 (动态天空/体积云/海洋) — 全局UI状态 (参数per-image)
+  j["weather"]["panel_open"] = g_config.weatherPanelOpen;
+  j["weather"]["custom_presets"] = g_config.weatherCustomPresets;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -1255,6 +1258,8 @@ static void jsonToConfig(const json &j) {
   g_config.particleBreezeScale = get("particle", "breeze_scale", g_config.particleBreezeScale);
   g_config.particleAirwaveScale = get("particle", "airwave_scale", g_config.particleAirwaveScale);
   g_config.particleCustomPresets = get("particle", "custom_presets", g_config.particleCustomPresets);
+  g_config.weatherPanelOpen = get("weather", "panel_open", g_config.weatherPanelOpen);
+  g_config.weatherCustomPresets = get("weather", "custom_presets", g_config.weatherCustomPresets);
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
@@ -2949,6 +2954,16 @@ void renderContextMenu() {
         if (ImGui::MenuItem(_("声浪/声场设置"), awSc.empty() ? nullptr : awSc.c_str())) {
           // 触发与J键相同的行为: 切换声浪面板
           g_config.airwavePanelOpen = !g_config.airwavePanelOpen;
+          s_configDirty = true;
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      // 天气/天空/海洋 (显示快捷键映射, 默认K键)
+      {
+        std::string wSc = keybinds().shortcutForAction("toggle_weather_panel");
+        if (ImGui::MenuItem(_("天气/天空/海洋设置"), wSc.empty() ? nullptr : wSc.c_str())) {
+          extern void weatherTogglePanel();
+          weatherTogglePanel();
           s_configDirty = true;
           ImGui::CloseCurrentPopup();
         }

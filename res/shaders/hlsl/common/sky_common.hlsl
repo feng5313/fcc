@@ -1,0 +1,209 @@
+
+// ============================================================================
+// sky_common.hlsl — 天空/海洋共享库: 程序化噪声 + 解析大气散射 + 虚拟相机
+//
+// 被 hlsl/sky/ps_clouds.hlsl, hlsl/sky/ps_sky.hlsl, hlsl/ocean/ps_ocean.hlsl
+// 经 #include 文本展开共用 (shaderMgr 加载期展开)。
+// 仅函数/常量, 不声明 cbuffer — 各 PS 自持 cbuffer 并以实参传入。
+//
+// 坐标系 (世界空间): +Y 上, +Z 视线中心前方, +X 右。
+// 图像 UV: (0,0)=左上, +v 向下 (与线框/mask 同空间)。
+// 相机模型: 全图高 = fovV, 全图宽 = fovH (由 aspect 派生),
+//   地平线 (仰角0) 位于图像 v = horizonV。
+// ============================================================================
+#ifndef FCC_SKY_COMMON_HLSL
+#define FCC_SKY_COMMON_HLSL
+
+static const float SKY_PI = 3.14159265358979;
+
+// ----------------------------------------------------------------------------
+// 噪声库 — 全程序化 (无纹理资源)
+// ----------------------------------------------------------------------------
+float skHash11(float p) {
+    p = frac(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return frac(p);
+}
+float skHash12(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+float skHash13(float3 p3) {
+    p3 = frac(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return frac((p3.x + p3.y) * p3.z);
+}
+float3 skHash33(float3 p3) {
+    p3 = frac(p3 * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return frac((p3.xxy + p3.yxx) * p3.zyx);
+}
+
+// value noise 2D — 平滑插值
+float skNoise2(float2 p) {
+    float2 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = skHash12(i);
+    float b = skHash12(i + float2(1, 0));
+    float c = skHash12(i + float2(0, 1));
+    float d = skHash12(i + float2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+// value noise 3D
+float skNoise3(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = skHash13(i);
+    float n100 = skHash13(i + float3(1, 0, 0));
+    float n010 = skHash13(i + float3(0, 1, 0));
+    float n110 = skHash13(i + float3(1, 1, 0));
+    float n001 = skHash13(i + float3(0, 0, 1));
+    float n101 = skHash13(i + float3(1, 0, 1));
+    float n011 = skHash13(i + float3(0, 1, 1));
+    float n111 = skHash13(i + float3(1, 1, 1));
+    return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y),
+                lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
+}
+
+// FBM 2D — octaves 固定上限, amp 控制实际用量 (编译期展开)
+float skFbm2(float2 p, int octaves, float lac, float gain) {
+    float v = 0.0, a = 0.5;
+    [unroll] for (int i = 0; i < 6; i++) {
+        if (i >= octaves) break;
+        v += a * skNoise2(p);
+        p = p * lac + float2(11.7, 27.3);
+        a *= gain;
+    }
+    return v;
+}
+// FBM 3D — 体积云主体
+float skFbm3(float3 p, int octaves, float lac, float gain) {
+    float v = 0.0, a = 0.5;
+    [unroll] for (int i = 0; i < 6; i++) {
+        if (i >= octaves) break;
+        v += a * skNoise3(p);
+        p = p * lac + float3(13.1, 7.7, 27.3);
+        a *= gain;
+    }
+    return v;
+}
+// remap — 云覆盖率塑形核心 (Guerrilla 风格)
+float skRemap(float v, float lo, float hi, float nlo, float nhi) {
+    return nlo + (nhi - nlo) * saturate((v - lo) / max(hi - lo, 1e-5));
+}
+
+// ----------------------------------------------------------------------------
+// 大气 — 解析单散射近似 (艺术导向曲线; 参考 Preetham 色彩走向 + 实时近似)
+// 线性空间; 输入输出均为线性 RGB
+// ----------------------------------------------------------------------------
+
+// 相对气团 (Kasten-Young 简化): 天顶=1, 地平线≈10+
+float skAirMass(float cosZenith) {
+    float c = max(cosZenith, -0.999);
+    return 1.0 / (c + 0.15 * pow(abs(1.0 - c * c) + 0.01, -1.253) * 0.5 + 0.05);
+}
+
+// 阳光穿透色 (低仰角→暖橙红, 浑浊度→整体衰减偏黄)
+// 瑞利散射 β∝λ⁻⁴: 蓝衰减最快 (B≈4.4×R, 650/450nm) — 系数通道必须
+// R<G<B, 否则正午直射光偏蓝、云/雾全染紫 (R>G>B 是反向错误)
+// 标定 (AM1.5 实测): 天顶太阳≈(0.91,0.84,0.72) 微暖白, 地平线≈(0.49,0.29,0.10) 橙红
+float3 skSunTransmit(float sunDirY, float turbidity) {
+    float am = skAirMass(sunDirY) / skAirMass(1.0);   // 相对天顶气团
+    float k = am * (0.35 + 0.22 * (turbidity - 1.0));
+    float3 extinct = exp(-float3(0.085, 0.15, 0.28) * k * 1.4);
+    // 地平线下快速衰减 (太阳落下)
+    extinct *= smoothstep(-0.12, 0.02, sunDirY);
+    return extinct;
+}
+
+// 天空基底辐射 (单次散射近似):
+//   rd 视线 / sunDir 太阳方向 / turbidity 浑浊度 / moonGlowMoon 夜间月光晕强度
+float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
+                     float moonLightI, float3 moonCol) {
+    float up = rd.y;
+    float sunElev = sunDir.y;
+    float dayF = smoothstep(-0.10, 0.14, sunElev);         // 昼夜过渡
+    float duskF = exp(-abs(sunElev) * 5.5);                 // 晨昏 (太阳近地平线) 峰值
+    float twiF = smoothstep(-0.28, -0.02, sunElev) * (1.0 - dayF); // 民用暮光余晖
+
+    // ── 瑞利梯度: 天顶色 / 地平线色 随太阳高度与晨昏混合 ──
+    float3 zenDay = float3(0.055, 0.13, 0.38);
+    float3 horDay = float3(0.44, 0.58, 0.83);
+    float3 zenNight = float3(0.0022, 0.0045, 0.011);
+    float3 horNight = float3(0.010, 0.017, 0.036);
+    float3 horDusk = float3(0.98, 0.38, 0.12);
+    float3 zenDusk = float3(0.10, 0.10, 0.26);
+
+    float3 zen = lerp(zenNight, zenDay, dayF);
+    float3 hor = lerp(horNight, horDay, dayF);
+    zen = lerp(zen, zenDusk, duskF * 0.75);
+    hor = lerp(hor, horDusk, duskF * 0.9);
+    hor = lerp(hor, hor * 0.55 + float3(0.10, 0.07, 0.12), twiF * 0.6);
+
+    // 浑浊度: 地平线雾霭增白, 天顶变灰
+    float hz = saturate(turbidity / 10.0);
+    hor = lerp(hor, float3(0.72, 0.74, 0.75) * lerp(1.0, 0.45, dayF * 0.0 + 1.0) * (0.25 + 0.75 * dayF), hz * 0.55);
+    zen = lerp(zen, zen * 0.6 + float3(0.10, 0.11, 0.13) * dayF, hz * 0.45);
+
+    // 垂直梯度: 地平线带宽随浑浊度/晨昏展宽
+    float kGrad = lerp(5.0, 2.6, hz) * lerp(1.0, 0.55, duskF);
+    float g = exp(-max(up, 0.0) * kGrad);
+    float3 col = lerp(zen, hor, g);
+
+    // ── 米氏前向散射: 太阳周围光晕 (晨昏增强) ──
+    float cosSun = dot(rd, sunDir);
+    float mieAmt = lerp(0.25, 1.0, duskF) * lerp(1.0, 2.2, hz);
+    float3 sunTint = skSunTransmit(sunElev, turbidity);
+    float glowBroad = pow(saturate(cosSun * 0.5 + 0.5), 6.0) * 0.25;
+    float glowMid = pow(saturate(cosSun), 24.0) * 0.55;
+    float glowTight = pow(saturate(cosSun), 320.0) * 1.6;
+    col += sunTint * (glowBroad + glowMid + glowTight) * mieAmt * dayF * (0.35 + 0.65 * g);
+
+    // ── 夜间: 月光晕 + 月色天空抬升 ──
+    col += moonCol * moonLightI * pow(saturate(cosSun * 0.5 + 0.5), 5.0) * 0.06 * (1.0 - dayF);
+
+    // 地平线下 (海面/地面方向的暗色收敛, 供反射回退用)
+    float below = smoothstep(0.0, -0.18, up);
+    col = lerp(col, hor * lerp(0.65, 0.30, hz), below * 0.85);
+    return col;
+}
+
+// 双叶 HG 相位 (体积云): 前向 g1 + 后向 g2
+float skPhaseHG(float cosT, float g1, float g2, float mixF) {
+    float p1 = (1.0 - g1 * g1) / (4.0 * SKY_PI * pow(1.0 + g1 * g1 - 2.0 * g1 * cosT, 1.5));
+    float p2 = (1.0 - g2 * g2) / (4.0 * SKY_PI * pow(1.0 + g2 * g2 - 2.0 * g2 * cosT, 1.5));
+    return lerp(p1, p2, mixF) * 4.0 * SKY_PI;   // 归一到 O(1)
+}
+
+// ----------------------------------------------------------------------------
+// 虚拟相机: 图像 UV → 世界射线
+// ----------------------------------------------------------------------------
+float3 skImageUVToRay(float2 iuv, float horizonV, float fovV, float aspect) {
+    float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
+    float yaw = (iuv.x - 0.5) * fovH;
+    float pitch = (horizonV - iuv.y) * fovV;
+    float cp = cos(pitch);
+    return float3(sin(yaw) * cp, sin(pitch), cos(yaw) * cp);
+}
+
+// 天空地平线颜色快捷取用 (海面环境光/雾色/泡沫光照)
+float3 skHorizonColor(float3 sunDir, float turbidity, float moonLightI, float3 moonCol) {
+    return skSkyRadiance(float3(0.0, 0.02, 1.0), sunDir, turbidity, moonLightI, moonCol);
+}
+
+// 简易色调映射 (线性→显示): 电影感 + 可控曝光
+float3 skTonemap(float3 c, float exposure) {
+    c *= exposure;
+    // ACES 近似 (Krzysztof Narkowicz)
+    c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+    return pow(saturate(c), 1.0 / 2.2);
+}
+
+// 有序抖动去色带
+float skDither(float2 px) {
+    return skHash12(px + 0.7) - 0.5;
+}
+
+#endif // FCC_SKY_COMMON_HLSL

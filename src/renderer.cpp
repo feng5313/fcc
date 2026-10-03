@@ -31,6 +31,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "font_registry.h"
 #include "softbody_render.h"
 #include "airwave.h"   // 声浪/声场面板(主体内置)
+#include "weather_system.h"  // 天气/天空/海洋面板(主体内置)
 
 // 照片编辑器
 #include "photo_editor/editor_ui.h"
@@ -2309,6 +2310,10 @@ void renderFrame() {
     // 图片隐藏模式一并隐藏设置面板
     if (!v.imageHidden)
         airwave::drawAirwavePanel();
+
+    // 天气/天空/海洋专业面板(主体内置) — 同样顶层窗口
+    if (!v.imageHidden)
+        weather::drawWeatherPanel();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     // 桌面壁纸模式：隐藏所有面板/信息栏

@@ -67,6 +67,9 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #ifdef _WIN32
 #include "dx11_context.h"
 #include "dx11_ripples.h"
+#include "dx11_sky.h"
+#include "dx11_ocean.h"
+#include "weather_system.h"   // 动态天空/体积云/海洋 天气状态
 #include "dx11_sway.h"
 #include "sway_recog_gpu.h"   // kMaskRes (sway 槽识别分辨率)
 #include "dx11_ornament.h"
@@ -1915,13 +1918,16 @@ int main(int argc, char **argv) {
     int nRipple = dx11ripples::precompileShaders();
     int nSway = dx11sway::precompileShaders();
     int nOrn = dx11orn::precompileShaders();
+    int nSky = dx11sky::precompileShaders();
+    int nOcean = dx11ocean::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
     // expect: sway 预编译清单 vs+ps+csSwaySolver 共 3 个
-    // (dx11_sway.cpp precompileShadersImpl)。全量 = 7+6+4+3+2 = 22。
-    const int expect = 7 + 6 + 4 + 3 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(3: vs+ps+cs) + ornament(2)
-    int got = nRender + nSoft + nRipple + nSway + nOrn;
-    cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d  (total %d/%d, %.0f ms)\n",
-             nRender, nSoft, nRipple, nSway, nOrn, got, expect, ms);
+    // (dx11_sway.cpp precompileShadersImpl)。
+    // 全量 = 7+6+4+3+2+3+2 = 27 (sky: vs+ps_clouds+ps_sky; ocean: vs+ps_ocean)。
+    const int expect = 7 + 6 + 4 + 3 + 2 + 3 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(3: vs+ps+cs) + ornament(2) + sky(3) + ocean(2)
+    int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean;
+    cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d  (total %d/%d, %.0f ms)\n",
+             nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, got, expect, ms);
 
     // GL 端 shader cache (粒子系统) — 统一helper(含运行lua: 注入版
     // 程序 + atlas/mesh登记数据一并预热落盘, 见 fccGenGLParticleCache 注释)
@@ -4128,6 +4134,12 @@ int main(int argc, char **argv) {
     shaderMgr::registerGroup("ripples", [](void*) {
       // ripples 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
     }, nullptr);
+    shaderMgr::registerGroup("sky", [](void*) {
+      // sky 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
+    }, nullptr);
+    shaderMgr::registerGroup("ocean", [](void*) {
+      // ocean 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
+    }, nullptr);
     shaderMgr::registerGroup("sway", [](void*) {
       // sway 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
     }, nullptr);
@@ -4170,6 +4182,11 @@ int main(int argc, char **argv) {
   hotreload::init();
   // 声浪系统主体内置 — 注册J键(面板开关), 不依赖mpv插件
   airwave::registerAirwaveKeybinds();
+  // 天气系统主体内置 — 注册K键(面板开关) + Env (debug-server/Lua weather.*)
+  {
+    weather::registerWeatherKeybinds();
+    weather::registerEnv();
+  }
   double tPluginEnd = platformGetTime();
 
   // 应用速退模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
@@ -4288,6 +4305,12 @@ int main(int argc, char **argv) {
     // 树林/草地摆动 shader 预热 (首帧 Present 前, 避免出图后编译卡顿)
     if (hasWindSwayCurves())
       dx11sway::shouldRun(); // 触发 ensureShaders 编译路径 (frame 内惰性编译)
+    // 动态天空/体积云 + 海洋水体 shader 预热 (首帧 Present 前)
+    // (仅天气开且有对应线框时 — 空载零成本)
+    if (hasSkySurfaceCurves() && weather::params().skyEnabled)
+      dx11sky::warmUpForFirstFrame();
+    if (hasWaterSurfaceCurves() && weather::params().oceanEnabled)
+      dx11ocean::warmUpForFirstFrame();
     // 挂饰摆动 shader 预热 (同样首帧前编译; 无独立预热入口,
     //         shouldRun 仅做曲线检查, 惰性编译由 frame() 首帧完成)
 #endif
@@ -5817,6 +5840,33 @@ int main(int argc, char **argv) {
         }
       }
 
+      // ── 天气系统帧推进 (时间/昼夜循环 + 日月向量派生) ──
+      // 切图检测: 载入该图天气参数 (.fcc.json "weather"节) + 复位动画钟
+      {
+        static std::string s_weatherImg;
+        if (g_overlay.currentImage != s_weatherImg) {
+          s_weatherImg = g_overlay.currentImage;
+          weather::loadForImage(s_weatherImg);
+          weather::resetAnimClock();
+        }
+        static double s_weatherLastT = 0.0;
+        double wNow = platformGetTime();
+        float wDt = (s_weatherLastT > 0.0) ? (float)(wNow - s_weatherLastT) : 0.016f;
+        s_weatherLastT = wNow;
+        if (wDt < 0.0f) wDt = 0.0f;
+        if (wDt > 0.25f) wDt = 0.25f;
+        weather::frameUpdate(wDt);
+        weather::autoSaveIfChanged(wNow);
+      }
+
+      // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
+      // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
+      if (contentReady && !editor::isEditorActive() &&
+          !g_viewer.imageHidden && dx11sky::shouldRun()) {
+        g_curStageStr = "sky";
+        dx11sky::frame();
+      }
+
       // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
       // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
       //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
@@ -6340,7 +6390,21 @@ int main(int argc, char **argv) {
           if (effTurb > 2.0f) effTurb = 2.0f;
           rp.windTurb = effTurb;
         }
+        // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
+        // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)
+        dx11ripples::setRenderSuppressed(
+            weather::params().oceanEnabled &&
+            fxcurvemask::active(fxcurvemask::Slot::Ripple));
         dx11ripples::frame(mx, my, inside, down, rp);
+      }
+
+      // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
+      // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
+      // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
+      if (contentReady && !rippleEditorActive &&
+          !g_viewer.imageHidden && dx11ocean::shouldRun()) {
+        g_curStageStr = "ocean";
+        dx11ocean::frame();
       }
 
       // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)

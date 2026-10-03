@@ -1,0 +1,378 @@
+// ============================================================================
+// dx11_ocean.cpp — 3A 海洋/湖泊水体 DX11 后处理 pass 实现
+//
+// 波面: Gerstner 多向倍频 (风向黄金角展开, 距离LOD) + 程序化细节法线
+//       + 交互波 (dx11ripples 高度场: 鼠标划水/雨滴/声浪冲击)。
+// 光照: 屏幕空间平面反射 (绕地平线镜像采样已渲染天空+景物)
+//       + 折射 (原图水底 + 水深吸收) + Schlick Fresnel + GGX 日/月耀斑
+//       + 浪尖/岸边/雨滴泡沫 + 大气透视。
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+#include "dx11_ocean.h"
+#include "dx11_context.h"
+#include "adaptive_quality.h"
+#include "dx11_ripples.h"
+#include "fx_curve_mask.h"
+#include "weather_system.h"
+#include "viewer.h"
+#include "log.h"
+#include "platform_time.h"
+#include "shader_manager.h"
+
+#include <cmath>
+#include <cstring>
+#include <algorithm>
+#include <d3dcompiler.h>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+extern ViewerState g_viewer;
+
+namespace dx11ocean {
+namespace {
+
+struct ImageXform {
+    float cx = 0, cy = 0, dw = 1, dh = 1, cosR = 1, sinR = 0;
+    bool ok = false;
+};
+
+ImageXform makeImageXform() {
+    ImageXform m;
+    if (!g_viewer.dimsLoaded || g_viewer.baseW < 1.0f || g_viewer.baseH < 1.0f)
+        return m;
+    float sx = (float)g_dx11.width /
+               (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+    float sy = (float)g_dx11.height /
+               (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+    m.cx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sx;
+    m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
+    m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
+    m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    m.cosR = cosf(rad);
+    m.sinR = sinf(rad);
+    m.ok = true;
+    return m;
+}
+
+const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "ocean"); }
+const char* kPSOcean() { return shaderMgr::getSource("hlsl/ocean/ps_ocean.hlsl", "ocean"); }
+
+// ── cbuffer 布局 (与 ps_ocean.hlsl 严格一致, 14×float4=224B) ──
+struct CBOcean {
+    float imageCenter[2], imageDisp[2];                  // r0
+    float cosSin[2], horizonV, fovV;                     // r1
+    float aspect, time, camHeight, exposure;             // r2
+    float windXZ[2], waveHeight, waveLength;             // r3
+    float choppy, waveDetail, waveSpeed, reflStr;        // r4
+    float refrStr, clarity, foamAmt, sunGlitter;         // r5
+    float shallowCol[3], deepMixBias;                    // r6
+    float deepCol[3], shoreFoamW;                        // r7
+    float sunDir[3], dayF;                               // r8
+    float moonDir[3], moonI;                             // r9
+    float sunColor[3], turbidity;                        // r10
+    float moonColor[3], edgeFade;                        // r11
+    float screenSize[2], rippleRes, rippleStr;           // r12
+    float rippleOn, fogDensity, waveLayers, cloudCover;   // r13
+};
+static_assert(sizeof(CBOcean) == 224, "CBOcean must be 224 bytes");
+
+ID3D11VertexShader* s_vs = nullptr;
+ID3D11PixelShader* s_ps = nullptr;
+ID3D11Buffer* s_cb = nullptr;
+ID3D11SamplerState* s_samp = nullptr;
+ID3D11SamplerState* s_sampMask = nullptr;
+ID3D11RasterizerState* s_rs = nullptr;
+ID3D11DepthStencilState* s_dss = nullptr;
+ID3D11BlendState* s_bs = nullptr;
+int s_shaderGen = -1;
+
+ID3D11Texture2D* s_sceneTex = nullptr;
+ID3D11ShaderResourceView* s_sceneSrv = nullptr;
+int s_sceneW = 0, s_sceneH = 0;
+
+bool ensureShaders() {
+    if (s_vs && s_ps && s_shaderGen == (int)shaderMgr::version()) return true;
+    ID3DBlob* vsBlob = nullptr;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    if (!dx11CompileShader(kVS(), "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
+    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                                   vsBlob->GetBufferSize(), nullptr, &vs);
+    vsBlob->Release();
+    if (FAILED(hr) || !vs) return false;
+    ID3DBlob* b = nullptr;
+    if (!dx11CompileShader(kPSOcean(), "main", "ps_5_0", &b) || !b) return false;
+    hr = g_dx11.device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(),
+                                          nullptr, &ps);
+    b->Release();
+    if (FAILED(hr) || !ps) return false;
+
+    SAFE_RELEASE(s_vs); SAFE_RELEASE(s_ps);
+    s_vs = vs; s_ps = ps;
+    s_shaderGen = (int)shaderMgr::version();
+
+    if (!s_cb) {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        d.ByteWidth = sizeof(CBOcean);
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cb);
+    }
+    if (!s_samp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_samp);
+    }
+    if (!s_sampMask) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_sampMask);
+    }
+    if (!s_rs) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+    }
+    if (!s_dss) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+    }
+    if (!s_bs) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_bs);
+    }
+    return true;
+}
+
+void destroyScene() {
+    SAFE_RELEASE(s_sceneSrv);
+    SAFE_RELEASE(s_sceneTex);
+    s_sceneW = s_sceneH = 0;
+}
+
+bool ensureScene(int w, int h) {
+    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
+    destroyScene();
+    s_sceneW = w;
+    s_sceneH = h;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
+    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
+    return s_sceneSrv != nullptr;
+}
+
+bool captureScene() {
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w < 1 || h < 1) return false;
+    if (!ensureScene(w, h)) return false;
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    if (g_dx11.msaaTex) {
+        if (g_dx11.msaaCount > 1)
+            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0,
+                                               DXGI_FORMAT_B8G8R8A8_UNORM);
+        else
+            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
+        if (!backBuf) return false;
+        g_dx11.context->CopyResource(s_sceneTex, backBuf);
+        backBuf->Release();
+    }
+    return true;
+}
+
+void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
+              ID3D11PixelShader* ps,
+              ID3D11ShaderResourceView* const* srvs, int nSrv,
+              const void* cbData, size_t cbSize) {
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)vpW;
+    vp.Height = (float)vpH;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    g_dx11.context->OMSetBlendState(s_bs, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+    g_dx11.context->RSSetState(s_rs);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(s_vs, nullptr, 0);
+    g_dx11.context->PSSetShader(ps, nullptr, 0);
+    ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
+    g_dx11.context->PSSetSamplers(0, 2, samps);
+    if (cbData && cbSize > 0) {
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            memcpy(mapped.pData, cbData, cbSize);
+            g_dx11.context->Unmap(s_cb, 0);
+        }
+    }
+    g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
+    ID3D11ShaderResourceView* srv[3] = { nullptr, nullptr, nullptr };
+    for (int i = 0; i < nSrv && i < 3; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 3, srv);
+    g_dx11.context->Draw(4, 0);
+    ID3D11ShaderResourceView* nullSrv[3] = {};
+    g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
+}
+
+} // namespace
+
+int precompileShaders() {
+    struct Item { const char* src; const char* target; };
+    const Item items[] = {
+        {kVS(), "vs_5_0"},
+        {kPSOcean(), "ps_5_0"},
+    };
+    int ok = 0;
+    for (const auto& it : items) {
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
+}
+
+void warmUpForFirstFrame() {
+    if (!g_dx11.device || !g_dx11.context) return;
+    double t0 = platformGetTime();
+    if (!ensureShaders()) return;
+    if (g_dx11.width > 0 && g_dx11.height > 0)
+        ensureScene(g_dx11.width, g_dx11.height);
+    dbgPrint("[ocean] warmUp: %.1fms\n", (platformGetTime() - t0) * 1000.0);
+}
+
+bool shouldRun() {
+    if (aq::effectsDisabled()) return false;
+    if (!weather::params().oceanEnabled) return false;
+    return fxcurvemask::active(fxcurvemask::Slot::Ripple);
+}
+
+void frame() {
+    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+    if (!ensureShaders()) return;
+    ImageXform xf = makeImageXform();
+    if (!xf.ok) return;
+    if (!captureScene()) return;
+
+    const weather::Params& p = weather::params();
+    const weather::State& st = weather::state();
+
+    CBOcean cb = {};
+    cb.imageCenter[0] = xf.cx; cb.imageCenter[1] = xf.cy;
+    cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
+    cb.cosSin[0] = xf.cosR; cb.cosSin[1] = xf.sinR;
+    cb.horizonV = st.horizonV;
+    cb.fovV = 62.0f * 3.14159265f / 180.0f;
+    cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
+    cb.time = st.timeSec;
+    cb.camHeight = p.camHeight;
+    cb.exposure = p.exposure;
+    // 风: 云风向 (世界xz) → 波场主向
+    float wl = sqrtf(st.cloudWindX * st.cloudWindX + st.cloudWindZ * st.cloudWindZ);
+    if (wl > 1e-4f) {
+        cb.windXZ[0] = st.cloudWindX / wl;
+        cb.windXZ[1] = st.cloudWindZ / wl;
+    } else {
+        cb.windXZ[0] = 0.0f;
+        cb.windXZ[1] = 1.0f;
+    }
+    // 风速联动波高 (微风时浪小, 云风大浪高): 波高×(0.5+风速/30)
+    cb.waveHeight = p.waveHeight * (0.55f + (std::min)(wl, 40.0f) / 34.0f);
+    cb.waveLength = p.waveLength;
+    cb.choppy = p.waveChoppy;
+    cb.waveDetail = p.waveDetail;
+    cb.waveSpeed = p.waveSpeed;
+    cb.reflStr = p.reflectionStr;
+    cb.refrStr = p.refractionStr;
+    cb.clarity = p.clarity;
+    cb.foamAmt = p.foamAmount;
+    cb.sunGlitter = p.sunGlitter;
+    cb.shallowCol[0] = p.waterShallowR;
+    cb.shallowCol[1] = p.waterShallowG;
+    cb.shallowCol[2] = p.waterShallowB;
+    cb.deepMixBias = 0.0f;
+    cb.deepCol[0] = p.waterDeepR;
+    cb.deepCol[1] = p.waterDeepG;
+    cb.deepCol[2] = p.waterDeepB;
+    cb.shoreFoamW = p.shoreFoamWidth;
+    memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
+    cb.dayF = st.dayF;
+    memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
+    cb.moonI = st.moonI;
+    memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
+    cb.turbidity = p.turbidity;
+    memcpy(cb.moonColor, st.moonColor, sizeof(cb.moonColor));
+    cb.edgeFade = p.edgeFade;
+    cb.screenSize[0] = (float)g_dx11.width;
+    cb.screenSize[1] = (float)g_dx11.height;
+
+    // 交互波 (水波高度场): 采样源 + 分辨率 + 强度
+    ID3D11ShaderResourceView* rippleSrv = dx11ripples::heightFieldSrv();
+    cb.rippleRes = (float)dx11ripples::heightFieldRes();
+    cb.rippleStr = p.rippleStr;
+    cb.rippleOn = (rippleSrv && cb.rippleRes > 8.0f && p.rippleStr > 0.001f) ? 1.0f : 0.0f;
+
+    cb.fogDensity = p.fogDensity;
+    cb.cloudCover = p.cloudCoverage;   // 云遮挡: 衰减直射耀斑/月光
+    // 波列层数: 特效级别低/中 → 降层 (aq 联动)
+    cb.waveLayers = 8.0f;
+    if (aq::mode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
+    else if (aq::mode() == (int)aq::Mode::Mid) cb.waveLayers = 7.0f;
+
+    ID3D11ShaderResourceView* srvs[3] = { s_sceneSrv,
+                                          fxcurvemask::srv(fxcurvemask::Slot::Ripple),
+                                          rippleSrv };
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 3, &cb, sizeof(cb));
+
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+}
+
+void shutdown() {
+    destroyScene();
+    SAFE_RELEASE(s_vs);
+    SAFE_RELEASE(s_ps);
+    SAFE_RELEASE(s_cb);
+    SAFE_RELEASE(s_samp);
+    SAFE_RELEASE(s_sampMask);
+    SAFE_RELEASE(s_rs);
+    SAFE_RELEASE(s_dss);
+    SAFE_RELEASE(s_bs);
+    s_shaderGen = -1;
+}
+
+} // namespace dx11ocean
+
+#endif

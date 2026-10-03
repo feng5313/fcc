@@ -273,6 +273,11 @@ struct FccConfig {
     // 粒子自定义预设 (JSON字符串, 包含用户保存的预设和内置预设改名)
     std::string particleCustomPresets;
 
+    // 天气系统 (动态天空/体积云/昼夜/海洋) — 可调参数为 per-image
+    // (.fcc_cache "weather"节); 此处仅全局 UI 状态与用户自定义预设
+    bool weatherPanelOpen = false;     // 天气面板开关 (K键切换)
+    std::string weatherCustomPresets;  // 用户自定义天气预设 (JSON串)
+
     // UI 主题（默认黑底白字 + 蓝色系强调）
     // 含 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效
     int themeBgR = 0;        // 背景色 R (0-255)
