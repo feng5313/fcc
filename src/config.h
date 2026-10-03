@@ -216,57 +216,61 @@ struct FccConfig {
     float windForceMin = 0.0f;     // 微风随机力最小值(牛顿)
     float windForceMax = 0.1f;     // 微风随机力最大值(牛顿)
     float windDuration = 0.3f;     // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
-    float windDirection = -1.0f;   // 微风方向: 角度0~360°(0=上,90=右,顺时针,与粒子面板同语义); -1=随机
-    float windWavelength = 0.4f;   // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
-    float windFrequency = 0.8f;    // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
+    float windDirection =
+        -1.0f;  // 微风方向: 角度0~360°(0=上,90=右,顺时针,与粒子面板同语义); -1=随机
+    float windWavelength = 0.4f;  // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
+    float windFrequency = 0.8f;   // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
     // 树林/草地随风摆动 — 识别=形态学几何, 摆动=树草共用弹簧
     // 位移∝windAmp 全程线性(稳态不触cap), cap 仅作阵风/惯性瞬态安全钳。
-    float swayCapTree = 0.006f;        // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px
-    float swayGrassAmpMult = 2.0f;     // 草摆动幅度上限 = 树上限 × 此倍数
-    float swayGrassFreqMin = 0.5f;     // 草摆动频率下限(Hz); 风速<阈值时固定
-    float swayGrassFreqMax = 2.0f;     // 草摆动频率上限(Hz)
-    float swayGrassFreqWindLo = 3.0f;  // 风速<此值 → 草频率固定FreqMin
-    float swayGrassFreqWindHi = 10.0f; // 风速≥此值 → 草频率取FreqMax (线性段)
+    float swayCapTree = 0.006f;         // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px
+    float swayGrassAmpMult = 2.0f;      // 草摆动幅度上限 = 树上限 × 此倍数
+    float swayGrassFreqMin = 0.5f;      // 草摆动频率下限(Hz); 风速<阈值时固定
+    float swayGrassFreqMax = 2.0f;      // 草摆动频率上限(Hz)
+    float swayGrassFreqWindLo = 3.0f;   // 风速<此值 → 草频率固定FreqMin
+    float swayGrassFreqWindHi = 10.0f;  // 风速≥此值 → 草频率取FreqMax (线性段)
     // 树摆动频率按树高线性插值 (范围0.5~1Hz — 高树慢矮树快)
-    float swayTreeFreqShort = 1.0f;    // 矮树摆动频率 (Hz) — 树高≈0 → 此值
-    float swayTreeFreqTall = 0.5f;     // 高树摆动频率 (Hz) — 树高≥HeightRef → 此值
-    float swayTreeFreqHeightRef = 0.25f; // 树高(UV=rootY-vTop)线性段上界: 0→FreqShort, 此值→FreqTall
-    float swayGrassBendVLen = 2.0f;    // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
-    float swayGrassBendVAmp = 5.0f;    // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
-    float swayGrassWaveHLen = 3.0f;    // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
-    float swayGrassStretchAmp = 0.12f; // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割)
-    float swayGrassWaveWindGain = 1.6f;// 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
-    float swayGrassWaveHTimeMul = 1.0f;// 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
-    float swayGrassBendVTimeMul = 1.0f;// 草纵弯时间频率倍率 (×grassFreq)
-    float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
-    float swayTreeBendAmp = 0.80f;     // 树弹簧角→UV位移系数 (满风顶摆≈12px@4K)
-    float swayGrassBendAmp = 12.0f;    // 草弹簧角→UV位移系数 (满风草梢≈28px@4K)
+    float swayTreeFreqShort = 1.0f;  // 矮树摆动频率 (Hz) — 树高≈0 → 此值
+    float swayTreeFreqTall = 0.5f;   // 高树摆动频率 (Hz) — 树高≥HeightRef → 此值
+    float swayTreeFreqHeightRef =
+        0.25f;                       // 树高(UV=rootY-vTop)线性段上界: 0→FreqShort, 此值→FreqTall
+    float swayGrassBendVLen = 2.0f;  // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
+    float swayGrassBendVAmp = 5.0f;  // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
+    float swayGrassWaveHLen = 3.0f;  // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
+    float swayGrassStretchAmp =
+        0.12f;  // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割)
+    float swayGrassWaveWindGain =
+        1.6f;  // 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
+    float swayGrassWaveHTimeMul =
+        1.0f;  // 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
+    float swayGrassBendVTimeMul = 1.0f;  // 草纵弯时间频率倍率 (×grassFreq)
+    float swayGrassDriveGain = 2.0f;     // 草弹簧驱动增益 (轻质: 同风响应倍数)
+    float swayTreeBendAmp = 0.80f;       // 树弹簧角→UV位移系数 (满风顶摆≈12px@4K)
+    float swayGrassBendAmp = 12.0f;      // 草弹簧角→UV位移系数 (满风草梢≈28px@4K)
     // 识别 (sway_recog 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
     float recogMinDepth = 0.006f;      // 最小凸起深度 (UV) — 去锚点抖动
     float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶
     float recogBladeMinDepth = 0.01f;  // 草叶最小凸起深 (UV)
-    float recogEllCrownV = 0.55f;      // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
-    float recogRootSkewMax = 1.0f;     // 草根水平偏移上限 (×凸起宽)
+    float recogEllCrownV = 0.55f;   // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时垂直半径压到线框底)
+    float recogRootSkewMax = 1.0f;  // 草根水平偏移上限 (×凸起宽)
     float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = peakV + 此值×(rootY−peakV) (0=峰点 1=线框底)
 
     // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统
-    bool airwaveEnabled = true;      // 声浪开关(默认开)
-    bool airwavePanelOpen = false;   // 声浪面板开关(默认关, 运行时不持久化)
-    float airwaveBaseForce = 0.03f;  // 声浪基础力度(×forceFactor后为实际力基准)
-    float airwaveVolume = 1.0f;      // 整体声浪力度系数(乘到所有力度上)
-    float airwaveDuration = 0.16f;   // 声浪持续时间(秒): 力度从峰值衰减的时间常数
-    float airwaveWavelength = 0.4f;  // 声浪波纹波长(米): 正弦波空间周期
-    float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz): 波纹随时间移动的速度
-    float airwaveBeatMult = 50.0f;   // 律动倍率(基础力度×此值)
-    float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
-    float airwaveIdleMult = 1.0f;    // 全图气动: 音乐模式默认1; 图片模式自动设置
-                                     // (有线框/水波/粒子→0, 无特效→音乐1/非音乐0), 用户可面板改
-    float airwaveDirection =
-        330.0f;  // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机
+    bool airwaveEnabled = true;       // 声浪开关(默认开)
+    bool airwavePanelOpen = false;    // 声浪面板开关(默认关, 运行时不持久化)
+    float airwaveBaseForce = 0.03f;   // 声浪基础力度(×forceFactor后为实际力基准)
+    float airwaveVolume = 1.0f;       // 整体声浪力度系数(乘到所有力度上)
+    float airwaveDuration = 0.16f;    // 声浪持续时间(秒): 力度从峰值衰减的时间常数
+    float airwaveWavelength = 0.4f;   // 声浪波纹波长(米): 正弦波空间周期
+    float airwaveFrequency = 2.0f;    // 声浪波纹频率(Hz): 波纹随时间移动的速度
+    float airwaveBeatMult = 50.0f;    // 律动倍率(基础力度×此值)
+    float airwaveBassMult = 100.0f;   // 重低音爆发力度倍率
+    float airwaveIdleMult = 1.0f;     // 全图气动: 音乐模式默认1; 图片模式自动设置
+                                      // (有线框/水波/粒子→0, 无特效→音乐1/非音乐0), 用户可面板改
+    float airwaveDirection = 330.0f;  // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机
     float airwaveAeroDirection = 300.0f;  // 气动方向(全图气动): 0~360°; -1=随机
-    float airwaveClothBoost = 10.0f;     // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
-    bool airwaveSoundField = true;       // 声场模式开关(默认开): 事件驱动的空间声场冲击
+    float airwaveClothBoost = 10.0f;  // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
+    bool airwaveSoundField = true;    // 声场模式开关(默认开): 事件驱动的空间声场冲击
     // 注: 声浪分析统一使用系统音频模式(WASAPI Loopback捕获), 捕获窗口固定50ms,
     //     不分析MIDI产生物理冲击 (无需配置项)
 
@@ -304,18 +308,18 @@ struct FccConfig {
     bool debugLogAlways = false;
 
     // 大模型 AI 助手 (OpenAI兼容 /v1/chat/completions; L键交互窗口)
-    std::string llmApiUrl = "http://epyc:8080/v1";  // API基础URL
-    std::string llmModel = "swift-1.5-iq3_xxs";     // 模型名
-    std::string llmApiKey = "dummy";                // API密钥
-    bool llmVision = true;       // 多模态: SCREENSHOT工具附截图(base64 PNG)
-    bool llmReasoning = false;   // Qwen3思考模式(enable_thinking; on: temp=0.6/top_p=0.95)
-    float llmTemperature = 0.6f; // 采样温度(reasoning自动覆盖)
-    int llmMaxSteps = 99999999;  // agent最大工具循环轮数(风主指示: 默认不设限)
-    int llmMaxTokens = 30000;    // 单次请求max_tokens
-    std::string llmWorkDir;      // agent工作目录(空=当前图片目录; read/write/grep/cmd相对路径基准)
-    bool llmToolFile = true;     // 工具: read/write/grep(文件读写搜索)
-    bool llmToolWeb = true;      // 工具: web_search(网页搜索)
-    bool llmToolCmd = true;      // 工具: cmd(命令执行)
+    std::string llmApiUrl = "";   // API基础URL
+    std::string llmModel = "";    // 模型名
+    std::string llmApiKey = "";   // API密钥
+    bool llmVision = true;        // 多模态: SCREENSHOT工具附截图(base64 PNG)
+    bool llmReasoning = false;    // Qwen3思考模式(enable_thinking; on: temp=0.6/top_p=0.95)
+    float llmTemperature = 0.6f;  // 采样温度(reasoning自动覆盖)
+    int llmMaxSteps = 99999999;   // agent最大工具循环轮数(风主指示: 默认不设限)
+    int llmMaxTokens = 30000;     // 单次请求max_tokens
+    std::string llmWorkDir;       // agent工作目录(空=当前图片目录; read/write/grep/cmd相对路径基准)
+    bool llmToolFile = true;      // 工具: read/write/grep(文件读写搜索)
+    bool llmToolWeb = true;       // 工具: web_search(网页搜索)
+    bool llmToolCmd = true;       // 工具: cmd(命令执行)
 
     // 启动行为
     bool waitPhysicsReady = true;  // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)
@@ -375,9 +379,9 @@ struct FccConfig {
     bool screenshotRegisterGlobal = true;  // 是否注册全局热键（安装时可选）
 
     // 自动更新（docs/pay.md §4.5 / §5.2 P5；fcc.json "update" 节）
-    bool updateRemindEnabled = true;    // 有新版本时提醒（Toast；默认开）
-    bool updateAutoEnabled = false;     // 自动下载并静默安装（默认关）
-    long long updateLastCheckFt = 0;    // 上次成功检查时刻（FILETIME；<24h 跳过检查）
+    bool updateRemindEnabled = true;  // 有新版本时提醒（Toast；默认开）
+    bool updateAutoEnabled = false;   // 自动下载并静默安装（默认关）
+    long long updateLastCheckFt = 0;  // 上次成功检查时刻（FILETIME；<24h 跳过检查）
 
     // 崩溃报告（docs/pay.md §4.6；fcc.json "crash" 节）
     bool crashSilent = false;  // 不再提示：崩溃后不自动弹报告窗口
