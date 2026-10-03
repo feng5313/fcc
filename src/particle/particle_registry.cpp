@@ -502,6 +502,21 @@ int ParticleRegistry::meshDepthModeOf(int type) const {
     return it == types_.end() ? 0 : it->second.meshDepthMode;
 }
 
+// 面板可见性(#2108): 扩展内部类型不出现在特效编辑面板按钮区
+bool ParticleRegistry::setTypeHidden(int type, bool hidden) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    it->second.hidden = hidden;
+    return true;
+}
+
+bool ParticleRegistry::isTypeHidden(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? false : it->second.hidden;
+}
+
 
 
 bool ParticleRegistry::getParams(int type, int variantIdx,
@@ -1034,6 +1049,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                                     nameEn.empty() ? name : nameEn);
             } catch (...) {}
         }
+        // #2108: 可选 hidden=true — 扩展内部类型不出现在特效编辑面板
+        // 类型按钮区(如方块对抗的槽位/特效辅助类型); 类型本身完全功能
+        // 可用(emit/持久化/按名复活/info rpc不受影响), 仅面板按钮过滤。
+        if (args.value("hidden", false)) {
+            if (reg.setTypeHidden(type, true))
+                out["hidden"] = true;
+        }
         const TypeMeta* m = reg.getTypeMeta(type);
         out["ok"] = true;
         out["type"] = type;
@@ -1394,6 +1416,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             entry["type"] = t;
             entry["name"] = m->name;
             entry["behavior"] = m->behavior;
+            if (m->hidden) entry["hidden"] = true;  // #2108 内部类型(面板不可见)
             std::vector<std::string> names;
             int n = reg.getVariantNames(t, names);
             json arr = json::array();

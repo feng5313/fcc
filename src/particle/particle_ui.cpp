@@ -2634,6 +2634,9 @@ void ParticleUI::renderUI() {
     s_dynTypeBtns.clear();
     for (int tid : ParticleRegistry::instance().dynamicTypes()) {
         const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
+        // #2108: hidden类型(扩展内部使用, register_type {hidden=true})
+        // 不显示面板按钮 — 已配置发射器照常工作(仅UI过滤)
+        if (tm && tm->hidden) continue;
         if (tm) s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
     }
     for (auto& [tid, tname] : s_dynTypeBtns) {

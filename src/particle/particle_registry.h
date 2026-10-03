@@ -128,6 +128,11 @@ struct TypeMeta {
     // 自动分流, 零材质切换同步 (#2077: 排序键相等的静态布局粒子间
     // bitonic乱序遮挡错乱的通用修复, 先例=纸片Pass 1a01)
     int meshDepthMode = 0;
+    // 隐藏标志(#2108): true=不出现在特效编辑面板类型按钮区(扩展内部
+    // 使用的粒子类型, 如方块对抗的槽位/特效辅助类型); 类型本身完全
+    // 功能可用(emit/持久化/按名复活/info rpc不受影响), 仅面板按钮过滤。
+    // register_type {hidden=true} 提交。
+    bool hidden = false;
 };
 
 class ParticleRegistry {
@@ -216,6 +221,10 @@ public:
     bool setMeshDepthMode(int type, int mode);
     // 类型mesh深度模式查询(内置/未注册=0)
     int meshDepthModeOf(int type) const;
+    // 面板可见性(#2108): true=特效编辑面板不显示类型按钮(扩展内部类型);
+    // 仅动态类型有效; 查询内置/未注册=false(可见)。功能零影响, 仅UI过滤。
+    bool setTypeHidden(int type, bool hidden);
+    bool isTypeHidden(int type) const;
 
 
     // 参数存取

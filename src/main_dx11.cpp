@@ -1558,7 +1558,7 @@ int main(int argc, char **argv) {
   // GLCache按exe分区~1GB上限且机器级共享(其他GL程序+fcc海量program变体
   // [多program×注入hash×pass模式]互相挤占): 分区写满后新源码hash永远
   // 写不进 → 每次启动对同样源码全量冷编译(cs_physics注入版30s+)。
-  // 专属目录独享1GB配额(驱动自LRU管理), 与机器共享池隔离
+  // 专属目录独享配额(驱动自LRU管理), 与机器共享池隔离
   // → 改shader/lua只冷编译一次。
   // ⚠必须在任何GL上下文创建(glfwInit)前设置 — 驱动在首个ctx创建时读取。
   {
@@ -1571,7 +1571,10 @@ int main(int argc, char **argv) {
       std::error_code ecGlc;
       std::filesystem::create_directories(std::filesystem::path(glc), ecGlc);
       _putenv(("__GL_SHADER_DISK_CACHE_PATH=" + glc).c_str());
-      _putenv("__GL_SHADER_DISK_CACHE_SIZE=1073741824");
+      // 4GB: 扩展注入变体(gens持续变异+fish/board组合)单会话可写600MB+;
+      // 1GB时LRU驱逐稳定变体 → 下次启动冷编译(cs_physics注入版71s实测,
+      // #2108: 鱼特效10s~2min延迟+双开忙碌光标的根因)。磁盘充裕(>100GB空闲)。
+      _putenv("__GL_SHADER_DISK_CACHE_SIZE=4294967296");
       dbgPrint("[fcc] GLCache专属目录: %s\n", glc.c_str());
     }
   }
