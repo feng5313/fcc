@@ -13,12 +13,14 @@ void fireworkSfxEnsureAsync();
 void fireworkSfxSetMasterVolume(float volume);
 float fireworkSfxGetMasterVolume();
 
-void fireworkSfxPlayMortar(float volume = 1.0f);
-void fireworkSfxPlayLightBoom(float volume = 1.0f);
-void fireworkSfxPlayHeavyBoom(float volume = 1.0f);
-void fireworkSfxPlayCrackle(float volume = 0.12f);
+// 播放(#2077: 经audio域空间化, 声像/衰减随(x,y)声源位置; 粒子世界系)
+void fireworkSfxPlayMortar(float volume = 1.0f, float x = 0.0f, float y = 0.0f);
+void fireworkSfxPlayLightBoom(float volume = 1.0f, float x = 0.0f, float y = 0.0f);
+void fireworkSfxPlayHeavyBoom(float volume = 1.0f, float x = 0.0f, float y = 0.0f);
+void fireworkSfxPlayCrackle(float volume = 0.12f, float x = 0.0f, float y = 0.0f);
 
 void fireworkSfxConsumeEvents(unsigned mortar, unsigned lightBoom,
-                              unsigned heavyBoom, unsigned crackle);
+                              unsigned heavyBoom, unsigned crackle,
+                              float x = 0.0f, float y = 0.0f);
 
 } // namespace particles

@@ -48,6 +48,7 @@
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
+#include "hot_reload.h"     // hotreload域 — 热重载/Shader编译状态查询(#2077)
 #include "settings_ui.h"    // market域 — addLocalPkgDir/removeLocalPkgDir/
                             // localPkgDirs(本地扩展目录管理; UI「添加本地
                             // 扩展」同源 #9320)
@@ -940,6 +941,27 @@ static bool rpcDebug(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ---- hotreload 域 — 热重载/Shader编译状态查询 (#2077) ----
+static bool rpcHotreload(const char* op, const nlohmann::json& args,
+                         nlohmann::json& out) {
+    if (!strcmp(op, "status")) {
+        // 线程/进行中周期/最近完成/Shader缓存统计(命中/编译/失败/最后错误)
+        hotreload::Status st = hotreload::status();
+        out["watcher_live"] = st.watcherLive;
+        out["gl_thread_live"] = st.glThreadLive;
+        out["in_flight"] = st.inFlight;
+        out["last"] = {{"label", st.lastLabel}, {"ok", st.lastOk},
+                       {"done_at", st.lastDoneAt}};
+        out["shader"] = {{"hits", st.shaderHits}, {"misses", st.shaderMisses},
+                         {"errors", st.shaderErrors},
+                         {"last_error", st.lastShaderError}};
+        return true;
+    }
+    (void)args;
+    out["error"] = std::string("hotreload: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -973,6 +995,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
         else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
         else if (strcmp(domain, "net") == 0) handled = fccrpc::rpcNet(op, args, out);
+        else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
         else {
             // v34: 扩展自注册RPC域 — Lua插件经fcc.rpc_register注册的
             // 域经桥分发(lua worker串行执行); 桥返回nullptr=未注册回落报错。

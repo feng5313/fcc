@@ -3056,8 +3056,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                          crackle = needSfx ? cntSnap[69] : 0;
 if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等第一响
                 if (mortar | lightB | heavyB | crackle) {
-// 大slot: 取活跃烟花发射器的最大音量
+                    // 大slot: 取活跃烟花发射器的最大音量+其位置(3D声源#2077)
                     float vol = 1.0f;
+                    float fx = 0.f, fy = 0.f;
                     bool gotVol = false;
                     for (size_t ei = 0; ei < emitters_.size(); ++ei) {
                         const auto& em = emitters_[ei];
@@ -3065,11 +3066,13 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
                         float v = em.sfxVolume;
                         if (v < 0.0f) v = 0.0f;
                         if (v > 1.0f) v = 1.0f;
-                        if (!gotVol) { vol = v; gotVol = true; }
-                        else if (v > vol) vol = v;
+                        if (!gotVol || v > vol) {
+                            vol = v; gotVol = true;
+                            fx = em.posX; fy = em.posY;   // 最大音量者定位
+                        }
                     }
                     fireworkSfxSetMasterVolume(vol);
-                    fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle);
+                    fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle, fx, fy);
                     uint32_t zeros[4] = {0, 0, 0, 0};
                     // 显式绑定源counterSSBO (异步路径可能改过当前绑定)
                     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);

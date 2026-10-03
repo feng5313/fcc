@@ -63,4 +63,19 @@ void unloadExtensionPackage(const std::string& pkgUtf8,
 /// loadfile+执行+lua.extensions 并入; pathUtf8=真实加载路径(Env lua.scriptPaths)
 void loadLuaScript(const std::string& pkgUtf8, const std::string& pathUtf8);
 
+/// ---- 运行状态查询(#2077: rpc域 hotreload.status / 扩展等shader就绪判定) ----
+struct Status {
+    bool watcherLive = false;       // watcher线程运行中
+    bool glThreadLive = false;      // GL后台编译线程运行中
+    int inFlight = 0;               // 进行中的重载周期数(组未全部完成)
+    std::string lastLabel;          // 最近完成周期标签(空=尚无)
+    bool lastOk = false;            // 最近完成周期成败
+    double lastDoneAt = 0.0;        // 最近完成时刻(进程steady秒, 0=无)
+    int shaderHits = 0;             // GL program binary缓存命中数
+    int shaderMisses = 0;           // 完整编译数
+    int shaderErrors = 0;           // 编译/链接失败数
+    std::string lastShaderError;    // 最近一次失败infoLog(粘性)
+};
+Status status();
+
 } // namespace hotreload

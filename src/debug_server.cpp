@@ -395,6 +395,14 @@ nlohmann::json buildHelpJson() {
         "close={id}(<=0全部) / status={id?}连接清单。WS: RFC6455(mask/分片/"
         "ping-pong/close回执, 消息≤16MB); TCP字节流每recv块=一事件(b64)",
         {"connect", "listen", "send", "poll", "close", "status"});
+    dom("hotreload",
+        "热重载/Shader编译状态查询(#2077): status→{watcher_live,"
+        "gl_thread_live,in_flight(进行中周期数),last{label,ok,done_at},"
+        "shader{hits,misses,errors,last_error}}。lua事件总线可订阅: "
+        "fcc.events.on('shader_compiled',fn)每个GL program构建完成"
+        "{name,ok,cached,ms}; fcc.events.on('hot_reload',fn)每周期完成"
+        "{label,ok,error} — 扩展可据此做'shader就绪前2D兜底/就绪后切3D'",
+        {"status"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----

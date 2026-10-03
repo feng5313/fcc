@@ -19,9 +19,8 @@
 
 #include "log.h"
 #include "fpk.h"
+#include "sfx_file.h"   // fccaudio::playPcm — 烟花3D空间播放(#2077)
 
-#pragma comment(lib, "xaudio2.lib")
-#pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
@@ -40,8 +39,8 @@ struct Bank {
     std::vector<WavBuf> clips;
 };
 
-IXAudio2* g_xa = nullptr;
-IXAudio2MasteringVoice* g_master = nullptr;
+IXAudio2* g_xa = nullptr;                 // 退役(#2077: 播放改经fccaudio,
+IXAudio2MasteringVoice* g_master = nullptr; // 保留字段仅为最小diff)
 Bank g_mortar, g_light, g_heavy, g_crackle;
 
 enum class InitState : int { Idle = 0, Starting = 1, Ready = 2, Failed = 3 };
@@ -51,10 +50,7 @@ std::thread g_initThread;
 std::atomic<bool> g_shutdown{false};
 
 std::mt19937 g_rng{std::random_device{}()};
-std::mutex g_voiceMu;
-std::vector<IXAudio2SourceVoice*> g_live;
-std::atomic<int> g_liveCount{0};
-constexpr int kMaxVoices = 24;
+// voice池退役(#2077: 播放经fccaudio::playPcm, 生命周期归audio域)
 
 // 写临时文件再 MF 解码 — 比内存 ByteStream 可靠 (需 content-type/容器探测)
 bool decodeMp3ToPcm(const unsigned char* mp3, size_t mp3Size, WavBuf& out) {
@@ -202,31 +198,15 @@ void loadBanksFromEmbeddedMp3() {
              (int)g_heavy.clips.size(), (int)g_crackle.clips.size());
 }
 
-void reapFinishedVoices() {
-    std::lock_guard<std::mutex> lock(g_voiceMu);
-    size_t w = 0;
-    for (size_t i = 0; i < g_live.size(); i++) {
-        IXAudio2SourceVoice* v = g_live[i];
-        if (!v) continue;
-        XAUDIO2_VOICE_STATE st{};
-        v->GetState(&st);
-        if (st.BuffersQueued == 0) {
-            v->Stop(0);
-            v->FlushSourceBuffers();
-            v->DestroyVoice();
-            g_liveCount.fetch_sub(1, std::memory_order_relaxed);
-        } else {
-            g_live[w++] = v;
-        }
-    }
-    g_live.resize(w);
+void reapFinishedVoices() {   // 退役: voice生命周期归fccaudio(#2077)
 }
 
 std::atomic<float> g_masterVol{1.0f};
 
-void playClip(Bank& bank, float volume) {
+// 播放(#2077: 经fccaudio::playPcm 3D空间化 — 声像/衰减随发射器位置;
+// WavBuf.pcm进程常驻, 播放期有效性天然满足)
+void playClip(Bank& bank, float volume, float x, float y) {
     if (g_state.load(std::memory_order_acquire) != (int)InitState::Ready) return;
-    if (!g_xa) return;
     volume *= g_masterVol.load(std::memory_order_relaxed);
     if (volume < 0.f) volume = 0.f;
     if (volume > 1.f) volume = 1.f;
@@ -239,27 +219,10 @@ void playClip(Bank& bank, float volume) {
         clipPtr = &bank.clips[dist(g_rng)];
         if (clipPtr->pcm.empty()) return;
     }
-
-    reapFinishedVoices();
-    if (g_liveCount.load(std::memory_order_relaxed) >= kMaxVoices) return;
-
-    IXAudio2SourceVoice* voice = nullptr;
-    if (FAILED(g_xa->CreateSourceVoice(&voice, &clipPtr->fmt))) return;
-    voice->SetVolume(volume);
-
-    XAUDIO2_BUFFER buf{};
-    buf.AudioBytes = (UINT32)clipPtr->pcm.size();
-    buf.pAudioData = clipPtr->pcm.data();
-    buf.Flags = XAUDIO2_END_OF_STREAM;
-    if (FAILED(voice->SubmitSourceBuffer(&buf)) || FAILED(voice->Start(0))) {
-        voice->DestroyVoice();
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_voiceMu);
-        g_live.push_back(voice);
-        g_liveCount.fetch_add(1, std::memory_order_relaxed);
-    }
+    fccaudio::playPcm((const int16_t*)clipPtr->pcm.data(),
+                      clipPtr->pcm.size() / 2,
+                      clipPtr->fmt.nChannels, clipPtr->fmt.nSamplesPerSec,
+                      volume, false, x, y);
 }
 
 void asyncInitWorker() {
@@ -271,22 +234,7 @@ void asyncInitWorker() {
         g_state.store((int)InitState::Failed, std::memory_order_release);
         return;
     }
-
-    if (FAILED(XAudio2Create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR))) {
-        g_xa = nullptr;
-        MFShutdown();
-        dbgPrint("[fw_sfx] XAudio2Create FAILED\n");
-        g_state.store((int)InitState::Failed, std::memory_order_release);
-        return;
-    }
-    if (FAILED(g_xa->CreateMasteringVoice(&g_master))) {
-        g_xa->Release();
-        g_xa = nullptr;
-        MFShutdown();
-        dbgPrint("[fw_sfx] CreateMasteringVoice FAILED\n");
-        g_state.store((int)InitState::Failed, std::memory_order_release);
-        return;
-    }
+    // 播放引擎退役为fccaudio(#2077): 本线程只负责MP3解码成bank
 
     loadBanksFromEmbeddedMp3();
 
@@ -331,17 +279,7 @@ void shutdownFireworkSfx() {
     g_shutdown.store(true, std::memory_order_relaxed);
     if (g_initThread.joinable()) g_initThread.join();
 
-    {
-        std::lock_guard<std::mutex> lock(g_voiceMu);
-        for (auto* v : g_live) {
-            if (!v) continue;
-            v->Stop(0);
-            v->FlushSourceBuffers();
-            v->DestroyVoice();
-        }
-        g_live.clear();
-        g_liveCount.store(0);
-    }
+    // voice生命周期已归fccaudio(#2077); 此处只清解码bank
     {
         std::lock_guard<std::mutex> lock(g_bankMu);
         g_mortar.clips.clear();
@@ -349,8 +287,6 @@ void shutdownFireworkSfx() {
         g_heavy.clips.clear();
         g_crackle.clips.clear();
     }
-    if (g_master) { g_master->DestroyVoice(); g_master = nullptr; }
-    if (g_xa) { g_xa->Release(); g_xa = nullptr; }
 
     int st = g_state.load(std::memory_order_acquire);
     if (st == (int)InitState::Ready || st == (int)InitState::Failed)
@@ -368,23 +304,24 @@ float fireworkSfxGetMasterVolume() {
     return g_masterVol.load(std::memory_order_relaxed);
 }
 
-void fireworkSfxPlayMortar(float volume) { playClip(g_mortar, volume); }
-void fireworkSfxPlayLightBoom(float volume) { playClip(g_light, volume); }
-void fireworkSfxPlayHeavyBoom(float volume) { playClip(g_heavy, volume); }
-void fireworkSfxPlayCrackle(float volume) { playClip(g_crackle, volume); }
+void fireworkSfxPlayMortar(float volume, float x, float y) { playClip(g_mortar, volume, x, y); }
+void fireworkSfxPlayLightBoom(float volume, float x, float y) { playClip(g_light, volume, x, y); }
+void fireworkSfxPlayHeavyBoom(float volume, float x, float y) { playClip(g_heavy, volume, x, y); }
+void fireworkSfxPlayCrackle(float volume, float x, float y) { playClip(g_crackle, volume, x, y); }
 
 void fireworkSfxConsumeEvents(unsigned mortar, unsigned lightBoom,
-                              unsigned heavyBoom, unsigned crackle) {
+                              unsigned heavyBoom, unsigned crackle,
+                              float x, float y) {
+    // (x,y)=声源世界坐标(粒子系, 原点=画面中心) — 3D空间播放(#2077)
     if (!(mortar | lightBoom | heavyBoom | crackle)) return;
     // 首次有事件 → 异步初始化; 未就绪则丢弃本帧音 (不卡主线程)
     fireworkSfxEnsureAsync();
     if (g_state.load(std::memory_order_acquire) != (int)InitState::Ready) return;
     if (g_masterVol.load(std::memory_order_relaxed) <= 0.0001f) return; // 静音
-    reapFinishedVoices();
-    if (mortar) fireworkSfxPlayMortar(1.0f);
-    if (heavyBoom) fireworkSfxPlayHeavyBoom(1.0f);
-    else if (lightBoom) fireworkSfxPlayLightBoom(1.0f);
-    if (crackle) fireworkSfxPlayCrackle(0.35f);
+    if (mortar) fireworkSfxPlayMortar(1.0f, x, y);
+    if (heavyBoom) fireworkSfxPlayHeavyBoom(1.0f, x, y);
+    else if (lightBoom) fireworkSfxPlayLightBoom(1.0f, x, y);
+    if (crackle) fireworkSfxPlayCrackle(0.35f, x, y);
 }
 
 } // namespace particles

@@ -178,7 +178,7 @@ struct FccConfig {
     int lyricsShadowB = 0;       // 歌词阴影色 B
 
     // 视频/音乐音量（持久化到 fcc.json）
-    int mediaVolume = 50;
+    int mediaVolume = 0;
 
     // 均衡器设置（持久化到 fcc.json）
     float audioBalance = 0.0f;  // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右

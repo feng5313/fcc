@@ -50,6 +50,10 @@ struct SpatialListener {
 };
 // 定位播放: 声源位于(x,y), 衰减/声像随听者实时(后续可updatePos移动)
 int playAt(const char* path, float volume, bool loop, float x, float y);
+// 内存PCM定位播放(#2077烟花3D): 不走文件/缓存; pcm须在播放期间保持有效
+// (调用方常驻缓冲; 非循环通道播完自动回收). channels=1|2, rate=采样率.
+int playPcm(const int16_t* pcm, size_t nSamples, int channels, int sampleRate,
+            float volume, bool loop, float x, float y);
 // 移动已有声源(重算衰减/声像; 解码中的通道生效于开播时)
 bool updatePos(int id, float x, float y);
 // 换听者/衰减参数(自动刷新全部已定位声源)

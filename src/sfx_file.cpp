@@ -57,7 +57,8 @@ struct Channel {
 std::mutex g_mu;                       // 保护以下全部状态
 IXAudio2* g_xa = nullptr;
 IXAudio2MasteringVoice* g_master = nullptr;
-float g_masterVol = 1.0f;
+float g_masterVol = 0.0f;   // audio域总音量默认0(静音, 风主#2077:
+                             // 测试声打扰; 用户经audio.master调高)
 bool g_xaTried = false;
 SpatialListener g_listener;             // 空间化听者(默认原点/100/1/400)
 std::map<std::string, std::shared_ptr<Clip>> g_cache;   // 解码缓存(path→PCM)
@@ -477,6 +478,40 @@ int playAt(const char* path, float volume, bool loop, float x, float y) {
         g_jobs.push_back(full);
         g_cv.notify_one();
     }
+    g_chs.push_back(std::move(ch));
+    reapLocked();
+    return id;
+}
+
+int playPcm(const int16_t* pcm, size_t nSamples, int channels, int sampleRate,
+            float volume, bool loop, float x, float y) {
+    // 内存PCM定位播放(#2077): 同playAt链路但clip不进缓存(调用方保证pcm
+    // 播放期间有效), 无重复解码/替换悬空问题(ch.clip留空)
+    if (!pcm || nSamples < 16 || (channels != 1 && channels != 2) ||
+        sampleRate < 4000 || sampleRate > 192000)
+        return 0;
+    std::unique_lock<std::mutex> lk(g_mu);
+    if (!ensureLocked(lk)) return 0;
+    auto clip = std::make_shared<Clip>();
+    clip->fmt.wFormatTag = WAVE_FORMAT_PCM;
+    clip->fmt.nChannels = (WORD)channels;
+    clip->fmt.nSamplesPerSec = sampleRate;
+    clip->fmt.wBitsPerSample = 16;
+    clip->fmt.nBlockAlign = (WORD)(channels * 2);
+    clip->fmt.nAvgBytesPerSec = sampleRate * channels * 2;
+    // 拷贝一份: 调用方缓冲可能在播放期回收(如动态生成), 拷贝语义最安全
+    clip->pcm.assign(pcm, pcm + nSamples);
+    auto ch = std::make_unique<Channel>();
+    ch->id = g_nextId.fetch_add(1);
+    ch->path = "<pcm>";
+    ch->baseVol = volume < 0 ? 0 : (volume > 4 ? 4 : volume);
+    ch->volume = ch->baseVol;
+    ch->loop = loop;
+    ch->spatial = true;
+    ch->x = x; ch->y = y;
+    ch->clip = clip;                 // 通道持有自拷贝(不进g_cache)
+    int id = ch->id;
+    startVoice(*ch, *clip);
     g_chs.push_back(std::move(ch));
     reapLocked();
     return id;

@@ -176,6 +176,54 @@ unsigned long long s_cycleSeq = 0;
 // failed时重置。
 bool s_successReported = true;
 
+// ---- #2077 lua事件总线投递(shader_compiled/hot_reload) ----
+// 经 plugins().luaExec 在 lua worker 线程同步 emit 到订阅者(自定义事件
+// 与订阅同线程分发, 零序列化直发); 无订阅者时emit为空操作。
+std::string jsonEsc(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if ((unsigned char)c < 0x20) {   // 控制字符\u化
+                    char b[8];
+                    snprintf(b, sizeof(b), "\\u%04x", c);
+                    out += b;
+                } else out += c;
+        }
+    }
+    return out;
+}
+
+void emitLuaEvent(const char* event, const std::string& payloadJson) {
+    std::string code = std::string("if fcc and fcc.events then fcc.events"
+                                   ".emit('") + event + "', " + payloadJson +
+                       ") end";
+    plugins().luaExec(code.c_str());
+}
+
+// gl_shader_cache 构建通知 → shader_compiled 事件(GL后台/粒子worker线程)
+void onGlShaderBuilt(const char* name, bool ok, bool cached, double ms,
+                     void* /*user*/) {
+    char p[512];
+    snprintf(p, sizeof(p),
+             "{name=\"%s\", ok=%s, cached=%s, ms=%.1f}",
+             jsonEsc(name ? name : "?").c_str(), ok ? "true" : "false",
+             cached ? "true" : "false", ms);
+    emitLuaEvent("shader_compiled", p);
+}
+
+// 最近完成周期快照(rpc hotreload.status数据源)
+std::mutex s_lastMtx;
+std::string s_lastLabel;
+bool s_lastOk = false;
+double s_lastDoneAt = 0.0;      // nowSec()时刻, 0=无
+
 std::string firstLineClamped(std::string s, size_t maxLen) {
     // 取首行(编译器错误关键行)+截断; 去尾空白
     size_t nl = s.find('\n');
@@ -240,6 +288,25 @@ void cycleDone(unsigned long long seq) {
         } else {
             text = "已重载: " + c.label;
         }
+    }
+    // #2077: hot_reload事件(lua events.emit) + 状态快照(rpc status)。
+    // 在silent早退**之前**: silent只免toast, 事件照发(扩展等待就绪信号)。
+    {
+        {
+            std::lock_guard<std::mutex> lk(s_lastMtx);
+            s_lastLabel = label;
+            s_lastOk = !failed;
+            s_lastDoneAt = nowSec();
+        }
+        char p[512];
+        snprintf(p, sizeof(p), "{label=\"%s\", ok=%s, error=\"%s\"}",
+                 jsonEsc(label).c_str(), failed ? "false" : "true",
+                 jsonEsc(failed ? firstLineClamped(fullErr.empty() ? text
+                                                                   : fullErr,
+                                                   200)
+                                : "")
+                     .c_str());
+        emitLuaEvent("hot_reload", p);
     }
     // 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
     // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
@@ -1115,6 +1182,8 @@ void init() {
     if (s_run.exchange(true)) return;   // 幂等
     luaScanInit();   // lua/ 快照就绪(Ctrl+L 对比基准)
     forceScanSnapInit();   // shader/extensions 扫描级快照基线
+    // #2077: GL program 构建结果 → lua事件 shader_compiled{name,ok,cached,ms}
+    glShaderCache::setBuildNotify(onGlShaderBuilt, nullptr);
     s_watchThr = std::thread(watchLoop);
 #ifdef _WIN32
     {
@@ -1128,6 +1197,7 @@ void init() {
 
 void shutdown() {
     if (!s_run.exchange(false)) return;
+    glShaderCache::setBuildNotify(nullptr, nullptr);   // 停shader事件
     if (s_watchThr.joinable()) s_watchThr.join();
 #ifdef _WIN32
     {
@@ -1150,6 +1220,29 @@ void setParticleShareGfx(void* hwnd, void* hglrc) {
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
 void requestForceScan() { s_forceReq.store(true); }   // Ctrl+L
+
+// ---- 运行状态快照(#2077) ----
+Status status() {
+    Status st;
+    st.watcherLive = s_run.load();
+    st.glThreadLive = s_glThr.joinable();
+    {
+        std::lock_guard<std::mutex> lk(s_cycMtx);
+        st.inFlight = (int)s_cycles.size();
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_lastMtx);
+        st.lastLabel = s_lastLabel;
+        st.lastOk = s_lastOk;
+        st.lastDoneAt = s_lastDoneAt;
+    }
+    st.shaderHits = glShaderCache::hitCount();
+    st.shaderMisses = glShaderCache::missCount();
+    st.shaderErrors = glShaderCache::errorCount();
+    if (const char* e = glShaderCache::lastBuildError())
+        if (*e) st.lastShaderError = e;
+    return st;
+}
 
 // ---- 扩展包运行期装载/卸载(公共; #9320 本地扩展 + #2059 市场删除) ----
 // 实现复用匿名命名空间内的 emitUnloadCode。

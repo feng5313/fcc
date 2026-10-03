@@ -87,4 +87,13 @@ const char* lastBuildError();
 /// 退出码消费: >0 → exit 3 (构建/安装可据此阻断坏 shader 静默发布)。
 int errorCount();
 
+/// 构建结果通知回调(#2077: lua事件shader_compiled的数据源)。
+/// buildProgram 每次返回前在调用线程(GL后台编译/粒子worker等)同步调用:
+///   name=逻辑名, ok=成败, cached=true(binary命中/进程内复用, 零编译),
+///   ms=编译耗时(cached=0)。回调须轻量(如仅投递事件); setBuildNotify
+/// 与 buildProgram 无锁序约束(set仅进程早期接线一次)。
+using BuildNotify = void (*)(const char* name, bool ok, bool cached,
+                             double ms, void* user);
+void setBuildNotify(BuildNotify fn, void* user);
+
 } // namespace glShaderCache

@@ -141,6 +141,9 @@ bool g_supported = false;
 std::vector<unsigned int> g_binaryFormats;
 std::atomic<int> g_hits{0};
 std::atomic<int> g_misses{0};
+// 构建结果通知(#2077 shader_compiled事件源); set一次后只读
+BuildNotify g_notify = nullptr;
+void* g_notifyUser = nullptr;
 // 本次进程 touch 过的缓存 key（完整stem），pruneOrphans 判活用
 // 后台GL编译线程与粒子worker可能并发 buildProgram — 加锁保护
 std::set<std::string> g_touchedKeys;
@@ -401,6 +404,8 @@ unsigned int buildProgram(const char* name,
             dbgPrint("[gl_shader_cache] ERROR %s: shader source %d is NULL "
                      "(shader file missing/unreadable — deployment error)\n",
                      name ? name : "?", i);
+            if (g_notify) g_notify(name ? name : "?", false, false, 0.0,
+                                   g_notifyUser);
             return 0;
         }
     }
@@ -420,6 +425,8 @@ unsigned int buildProgram(const char* name,
             if (it->second != 0 && glIsProgram(it->second)) {
                 dbgPrint("[gl_shader_cache] MEM %s (%s)\n",
                          name ? name : "?", key.c_str());
+                if (g_notify) g_notify(name ? name : "?", true, true, 0.0,
+                                       g_notifyUser);
                 return it->second;
             }
             g_memProgs.erase(it);   // 悬垂(外部已删): 吊销后走正常构建
@@ -442,6 +449,8 @@ unsigned int buildProgram(const char* name,
                 g_memProgs[key] = prog;
             }
             dbgPrint("[gl_shader_cache] HIT %s (%s)\n", name ? name : "?" , key.c_str());
+            if (g_notify) g_notify(name ? name : "?", true, true, 0.0,
+                                   g_notifyUser);
             return prog;
         }
     }
@@ -456,7 +465,11 @@ unsigned int buildProgram(const char* name,
                                            name, srcLabels);
         double cMs = std::chrono::duration<double, std::milli>(
                          std::chrono::steady_clock::now() - tC0).count();
-        if (!prog) return 0;
+        if (!prog) {
+            if (g_notify) g_notify(name ? name : "?", false, false, cMs,
+                                   g_notifyUser);
+            return 0;
+        }
         if (g_sourceFirst && cMs > 500.0)
             dbgPrint("[gl_shader_cache] SRC slow %s %.0fms (driver cache cold? "
                      "run --gen-shader-cache to warm)\n",
@@ -477,6 +490,8 @@ unsigned int buildProgram(const char* name,
                 dbgPrint("[gl_shader_cache] MISS→NOWRITE %s (%s)\n", name ? name : "?", key.c_str());
             }
         }
+        if (g_notify) g_notify(name ? name : "?", true, false, cMs,
+                               g_notifyUser);
         return prog;
     }
 }
@@ -530,6 +545,11 @@ std::string keyForCS(const char* name, const char* csSrc) {
 
 int hitCount()  { return g_hits.load(); }
 int missCount() { return g_misses.load(); }
+
+void setBuildNotify(BuildNotify fn, void* user) {
+    g_notify = fn;
+    g_notifyUser = user;
+}
 
 const char* lastBuildError() {
     std::lock_guard<std::mutex> lk(g_errMu);
