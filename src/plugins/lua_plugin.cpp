@@ -1745,6 +1745,11 @@ static void evRecomputeAtomics(double nowSec) {
     g_anyTickSub.store(anyTick, std::memory_order_relaxed);
     g_typeSubMask.store(mask, std::memory_order_relaxed);
     g_nextTimerDeadline.store(nextTimer, std::memory_order_relaxed);
+    // #2104修复: 鼠标键/滚轮消费位图必须随订阅重算落盘 — 此前只算不存,
+    // g_mouseCapButtons恒0 → busInputCallback的case3/4永远返回false,
+    // capture订阅"分发正常但消费失效" → 宿主双击检测(切全屏)照常触发
+    g_mouseCapButtons.store(mouseCap, std::memory_order_relaxed);
+    g_wheelCap.store(wheelCap ? 1u : 0u, std::memory_order_relaxed);
     (void)nowSec;
 }
 
@@ -2523,13 +2528,15 @@ static void renderDrawCallback(void* /*userdata*/) {
         {std::lock_guard<std::mutex> lk(g_callbackMutex); cbs = g_cbRenderUI;}
         // 限时获取 — lua worker可能正持锁执行长rpc任务(fcc.rpc主线程
         // 同步等待主循环pump), 若此处无限阻塞抢锁 → 主线程停摆 → pump永不执行
-        // → worker永等 → 互等死锁。改为6ms内拿不到就跳过本帧lua on_render
+        // → worker永等 → 互等死锁。改为12ms内拿不到就跳过本帧lua on_render
         // 回调(画面轻微停帧可接受, 主循环帧率不受损—同步往返更快); 下方
         // drawQueue段不涉lua状态, 照常执行。
-        // 阈值6ms: 覆盖游戏tick等常规RPC负载(粒子批量出生/缓冲上传
-        // JSON编码2~5ms); 更长任务仍跳帧保主循环帧率。
+        // 阈值12ms(#2104: 6→12): worker=全扩展共享线程, 壁纸系(声浪/微风/
+        // 水滴)常驻负载与扩展tick叠加时偶发>6ms → ImGui面板(立即模式, 无法
+        // 像屏幕层drawQueue那样跳帧重放)整帧消失=UI闪烁; 12ms仍在60fps帧
+        // 预算16.6ms内(等待+2ms绘制), 覆盖常规RPC负载后ImGui面板保持连续。
         std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
-        if (lk.try_lock_for(std::chrono::milliseconds(6))) {
+        if (lk.try_lock_for(std::chrono::milliseconds(12))) {
             luaRan = true;
             for (int ref : cbs) {
                 // 防stale-call: 拷贝到调用之间callbacks_drop可能已摘除该ref
