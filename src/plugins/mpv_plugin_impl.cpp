@@ -741,11 +741,13 @@ static int findSlotIndexByVp(VideoPluginHandle* h, VideoPlayer* vp) {
 static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double startTime) {
     if (!h || path.empty()) return;
     if (h->workerStop.load(std::memory_order_acquire) || !h->inited) return;
-    // #9640: mpv装载(解码器探测在驱动层创建D3D/CUDA对象)必须排在宿主GL窗口
-    // 创建阶段(粒子worker窗口/共享窗)之后 — 并发会互踢NV驱动全局锁(实测
-    // CreateWindow 8.7~13.7s + 主线程消息泵7.7~12.7s忙碌)。首个请求在启动
-    // 窗口期到达时在此有界等待; 之后事件恒已置位=零开销。
-    fccPluginGlWindowPhaseWait(15000);
+    // #9652: 纯音频装载零驱动级GPU对象(WASAPI+demux+SW rc纯CPU) — 跳过
+    // 阶段门, AI满载/GL风暴期音乐预读照常即时完成。视频装载(解码器探测在
+    // 驱动层创建D3D/CUDA对象)仍须排在宿主GL窗口创建阶段之后 — 并发会互踢
+    // NV驱动全局锁(实测CreateWindow 8.7~13.7s + 主线程消息泵7.7~12.7s忙碌)。
+    // 首个请求在启动窗口期到达时视频路径有界等待15s; 之后事件恒已置位=零开销。
+    if (!VideoPlayer::isAudioOnlyPath(path))
+        fccPluginGlWindowPhaseWait(15000);
     // MIDI 文件: 不预读。MCI 播放轻量且加载快, 由 vp_load_file/vp_try_promote
     // 直接在 active 槽加载; 预读 MIDI 会与 promote 产生 MCI 设备竞态 (263)。
     if (midi::isMidiFile(path)) return;
@@ -855,11 +857,12 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         return;
     }
     // 尽量等首帧锁存后再标 Ready（有画面秒切）；音频-only 等不到也照样 Ready
+    // 且无任何可等帧(跳过等待, 300ms白拖预读worker串行吞吐)
     // 等待上限 300ms — Ready 标记本就不依赖首帧(锁存由渲染线程
     // 异步完成, promote 后 GPU 帧接管)；1s 等待是 worker 串行吞吐瓶颈
     // (1.5s/文件 × 每次切换 focus 清队列重来 → Ready 槽稳态为空 →
     // 每次切换都 pending 兜底)。300ms 平衡锁存率与吞吐。
-    if (!vp->firstFrameReady()) {
+    if (!vp->firstFrameReady() && !VideoPlayer::isAudioOnlyPath(path)) {
         lk.unlock();
         for (int i = 0; i < 60 && !vp->firstFrameReady(); ++i) {
             if (h->workerStop.load(std::memory_order_acquire)) break;

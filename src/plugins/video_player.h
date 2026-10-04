@@ -60,6 +60,11 @@ public:
         return m_hasPendingLoad && m_pendingLoadPath == path;
     }
     void dropPendingLoad();
+    /// #9652: 纯音频文件判定(扩展名镜像宿主 ImageList::isMusicFile 的
+    /// musicExtensions — 插件DLL不链接宿主符号, 增删音频格式须两处同步)。
+    /// 纯音频槽 rc 走 SW 纯CPU路径: 零GL零GPU驱动(免lite-GL窗口/gpuInitLock
+    /// 排队/GL风暴/rc GL探测), AI满载下音乐照常秒响。
+    static bool isAudioOnlyPath(const std::string& path);
 
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
@@ -439,6 +444,16 @@ private:
     void flushPendingDemuxer();
     void reapplyAudioFilters();
     void reapplyVideoFilters();
+    /// #9652: rc类型相关的mpv options(hwdec/gpu-api/video-rotate/SW轻量缩放族)
+    /// — 从initBegin移至rc创建点下发(此前由lite-GL是否建成决定分支, 现由
+    /// 媒体类型裁定)。profile: 2=GL(nvdec-copy+opengl) 1=SW完整(auto-copy+
+    /// 轻量缩放, 音频/强制SW对照) 0=SW最小(rc GL失败回退: 仅hwdec+rotate,
+    /// 保持旧回退观感)。调用点恒在rc_create之前、loadfile之前(挂起补发
+    /// 机制保证loadfile晚于rc, video-rotate须先于任何首帧渲染)。
+    void applyMpvOptionsForRc(int profile);
+    /// #9652: rc创建公共尾(update callback+BLOCK_FOR_TARGET_TIME+observes+
+    /// 日志订阅+播放槽IMM监听+m_rcCreateInRenderThread落闸) — SW/GL两路共用。
+    void finishRcCommon();
     void queueVfFilter(const std::string& filter);
     void queueMpvVolume(int mpvVol);
     /// 渲染线程未跑时立即 flush；否则等渲染线程消费
@@ -464,6 +479,20 @@ private:
     bool m_aoDeadAtLoad = false;   // #9640 FILE_LOADED时AO死快照(音频链挂null, 恢复后须强制reload+aid cycle)
     std::atomic<bool> m_rcCreateInRenderThread{false};  // #9640 lazy rc移交标志(渲染线程消费)
     std::atomic<bool> m_rcFailed{false};                // lazy rc创建失败(诊断)
+    // #9652: rc类型需求 — 0=未决(等首个loadFile按媒体类型裁定), 1=SW(纯音频/
+    // 强制SW对照, 零GL零驱动), 2=GL(视频)。loadFile(持gate主线程)写,
+    // 渲染线程createRenderContextInThread读。音频全程不碰GPU驱动: 免锁排队/
+    // 免GL风暴/免lite-GL窗口/rc_create纯CPU毫秒级 → 秒响, 且不再与粒子worker
+    // 的shader编译在NV驱动全局锁上互踩(双卡实测GL全落AI满载4090D, 显示器
+    // 路由无效, 驱动616.92无WGL选卡API, 唯一出路=按需绕开GL)。
+    std::atomic<int> m_rcModeReq{0};
+    // 当前rc实际类型(false=SW, true=GL)。渲染线程在rc创建/重建完成点写入;
+    // loadFile用它判断是否需要类型变更重建(SW↔GL, 槽复用载不同媒体时)。
+    std::atomic<bool> m_rcIsGl{false};
+    // GL rc可达性(粘滞): lite-GL不可建(平台/env/驱动失败)或GL rc_create失败
+    // 后置false, 本槽永走SW(loadFile裁定want时塌缩为SW, 防GL不可达下
+    // 「want=GL≠rcIsGl=SW」重建死循环)。等价旧「init时lite建不成→槽恒SW」。
+    std::atomic<bool> m_rcGlAttainable{true};
     // #9640: rc进行中的挂起加载 — loadfile命令会被 rc_create 的 mpv 内部锁
     // 阻塞(实测28s), 挂起请求由主线程(tryCompletePendingVideo轮询)在rc完成后补发
     bool m_hasPendingLoad = false;
