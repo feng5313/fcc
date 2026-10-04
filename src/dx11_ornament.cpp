@@ -19,6 +19,7 @@
 #include "dx11_context.h"
 #include "adaptive_quality.h"   // 特效级别=无 → 挂饰摆动全禁
 #include "curve.h"              // g_overlay, sampleClosedCurve, pointInPolygon
+#include "config.h"             // g_config.ornSway*(挂饰摆动倍率)
 #include "softbody.h"           // pointInPolygon (PIP 栅格化)
 #include "object_kind.h"
 #include "viewer.h"
@@ -601,13 +602,15 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
         float tOm = (ty == 3) ? 1.50f : 1.0f;
         tOm *= 0.85f + ornHash01(sd * 0.73f, 5.19f) * 0.30f;
         float om0 = sqrtf(gRef / (std::max)(f.lenV, 0.006f)) * tOm;
-        // 类型参数: 段间耦合kC / 质量分布 / 阻尼c
+        // 类型参数: 段间耦合kC / 质量分布 / 阻尼c (×全局倍率 g_config.orn*)
         float kC, mTop, mBot, cDamp;
         if (ty == 3) {          // 穗: 上重下轻 + 高柔性 (底端大甩尾)
             kC = 14.0f; mTop = 2.2f; mBot = 0.30f; cDamp = 0.32f;
         } else {                // 链(含原坠/锤线框): 质量均匀, 中等柔性
             kC = 40.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.45f;
         }
+        kC *= (std::max)(g_config.ornSwayFlex, 0.05f);
+        cDamp *= (std::max)(g_config.ornSwayDamp, 0.05f);
         float waveMod = 0.72f + 0.28f *
             sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
         float thPrev = 0.0f;   // 悬点固定 θ_{-1}=0
@@ -624,6 +627,7 @@ static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
             //   顶到限幅边界; 常规风0.4~0.6→θ≈1.0~1.4 贴近但不饱和
             float F = ampSafe * 10.0f * drive * waveMod *
                       (1.0f + gustAmp * 0.8f);
+            F *= (std::max)(g_config.ornSwayAmp, 0.0f);   // 摆动幅度倍率
             // 段间离散曲率张力 (邻段角度差 = 弯曲回复力)
             float thNext = (s + 1 < kOrnSeg) ? s_segTh[base + s + 1] : thPrev;
             float couple = kC * (thPrev - 2.0f * s_segTh[base + s] + thNext);

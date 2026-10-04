@@ -1634,6 +1634,25 @@
     "云演化 (延时翻滚)": "Cloud Evolution (Timelapse)",
     "降水强度": "Precipitation Intensity",
     "⚡闪": "⚡Flash",
-    "高级": "Advanced"
+    "高级": "Advanced",
+    "树林摆动": "Forest Sway",
+    "草地摆动": "Grass Sway",
+    "挂饰摆动": "Ornament Sway",
+    "树摆动幅度": "Tree sway amplitude",
+    "树摆动位移系数": "Tree sway displacement factor",
+    "矮树频率 (Hz)": "Short tree frequency (Hz)",
+    "高树频率 (Hz)": "Tall tree frequency (Hz)",
+    "草幅度倍数": "Grass amplitude multiplier",
+    "草摆动位移系数": "Grass sway displacement factor",
+    "草频率下限 (Hz)": "Grass freq min (Hz)",
+    "草频率上限 (Hz)": "Grass freq max (Hz)",
+    "草驱动增益": "Grass drive gain",
+    "摆动幅度倍率": "Sway amplitude scale",
+    "柔性倍率": "Flexibility scale",
+    "阻尼倍率": "Damping scale",
+    "摆动参数全局生效 (所有图片的挂饰)": "Sway settings apply globally (ornaments in all images)",
+    "地面属性: 雨滴落地水花与水波落点仅在此区域生效\n(无水面线框时水波覆盖全图)": "Ground: rain splashes and ripple drops land only in this area\n(water covers the full image without water-surface curves)",
+    "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Prop: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area",
+    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Face: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area"
   }
 }

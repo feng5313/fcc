@@ -258,6 +258,11 @@ struct FccConfig {
     float recogRootSkewMax = 1.0f;  // 草根水平偏移上限 (×凸起宽)
     float recogTrunkTopRatio = 0.55f;  // 树干黄线顶 = peakV + 此值×(rootY−peakV) (0=峰点 1=线框底)
 
+    // 挂饰摆动 (dx11_ornament 多段链物理; 倍率作用于类型基准: 穗kC=14/c=0.32, 链kC=40/c=0.45)
+    float ornSwayAmp = 1.0f;   // 摆动幅度倍率 (乘微风/声浪驱动力幅)
+    float ornSwayFlex = 1.0f;  // 柔性倍率 (乘段间曲率张力kC; 高=甩尾幅度大传播快)
+    float ornSwayDamp = 1.0f;  // 阻尼倍率 (乘cDamp; 高=摆动收敛快, 低=余摆持久)
+
     // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统
     bool airwaveEnabled = true;       // 声浪开关(默认开)
     bool airwavePanelOpen = false;    // 声浪面板开关(默认关, 运行时不持久化)
@@ -330,7 +335,7 @@ struct FccConfig {
     // 插件动态加载
     bool opencvPluginEnabled = true;  // OpenCV SR插件开关（默认开）
     bool mpvPluginEnabled = true;     // MPV视频插件开关（默认开）
-    // 通用插件开关：key=DLL文件名(如"fcc_python_plugin.dll"), value=启用
+    // 通用插件开关：key=DLL文件名(如"fcc_lua_plugin.dll"), value=启用
     std::map<std::string, bool> pluginSwitches;
     // 扩展包开关：key=包名(extensions/一级子目录名), value=启用
     // (lua插件加载扩展包时经 config_get_bool("extension_enabled:<pkg>") 查询)

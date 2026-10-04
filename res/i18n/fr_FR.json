@@ -1516,6 +1516,25 @@
     "云演化 (延时翻滚)": "Évolution des nuages (timelapse)",
     "降水强度": "Intensité des précipitations",
     "⚡闪": "⚡Éclair",
-    "高级": "Avancé"
+    "高级": "Avancé",
+    "树林摆动": "Balancement des arbres",
+    "草地摆动": "Balancement de l'herbe",
+    "挂饰摆动": "Balancement des ornements",
+    "树摆动幅度": "Amplitude de balancement (arbres)",
+    "树摆动位移系数": "Facteur de déplacement (arbres)",
+    "矮树频率 (Hz)": "Fréquence arbuste (Hz)",
+    "高树频率 (Hz)": "Fréquence grand arbre (Hz)",
+    "草幅度倍数": "Multiplicateur d'amplitude (herbe)",
+    "草摆动位移系数": "Facteur de déplacement (herbe)",
+    "草频率下限 (Hz)": "Fréquence herbe min (Hz)",
+    "草频率上限 (Hz)": "Fréquence herbe max (Hz)",
+    "草驱动增益": "Gain d'entraînement (herbe)",
+    "摆动幅度倍率": "Échelle d'amplitude de balancement",
+    "柔性倍率": "Échelle de flexibilité",
+    "阻尼倍率": "Échelle d'amortissement",
+    "摆动参数全局生效 (所有图片的挂饰)": "Réglages globaux (ornements de toutes les images)",
+    "地面属性: 雨滴落地水花与水波落点仅在此区域生效\n(无水面线框时水波覆盖全图)": "Sol : les éclaboussures de pluie et gouttes d'ondulation n'apparaissent que dans cette zone\n(sans courbes de surface d'eau, l'eau couvre toute l'image)",
+    "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Objet : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone",
+    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Visage : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone"
   }
 }

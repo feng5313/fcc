@@ -1514,6 +1514,25 @@
     "云演化 (延时翻滚)": "Wolkenentwicklung (Timelapse)",
     "降水强度": "Niederschlagsintensität",
     "⚡闪": "⚡Blitz",
-    "高级": "Erweitert"
+    "高级": "Erweitert",
+    "树林摆动": "Baumschwanken",
+    "草地摆动": "grasschwanken",
+    "挂饰摆动": "Ornamentschwanken",
+    "树摆动幅度": "Baum-Schwingungsamplitude",
+    "树摆动位移系数": "Baum-Verschiebungsfaktor",
+    "矮树频率 (Hz)": "Frequenz kleiner Bäume (Hz)",
+    "高树频率 (Hz)": "Frequenz hoher Bäume (Hz)",
+    "草幅度倍数": "Gras-Amplitudenmultiplikator",
+    "草摆动位移系数": "Gras-Verschiebungsfaktor",
+    "草频率下限 (Hz)": "Gras-Frequenz min (Hz)",
+    "草频率上限 (Hz)": "Gras-Frequenz max (Hz)",
+    "草驱动增益": "Gras-Antriebsverstärkung",
+    "摆动幅度倍率": "Schwingungsamplitudenfaktor",
+    "柔性倍率": "Flexibilitätsfaktor",
+    "阻尼倍率": "Dämpfungsfaktor",
+    "摆动参数全局生效 (所有图片的挂饰)": "Globale Einstellung (Ornamente aller Bilder)",
+    "地面属性: 雨滴落地水花与水波落点仅在此区域生效\n(无水面线框时水波覆盖全图)": "Boden: Regenspritzer und Wellentropfen nur in diesem Bereich\n(ohne Wasserflächen-Kurven bedeckt Wasser das ganze Bild)",
+    "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Statisches Objekt: Bereich folgt starr dem Ganzbild-Stoff (Gesamtverschiebung, keine innere Verformung)\nWettereffekte (Regen/Schnee/Wolken) meiden diesen Bereich",
+    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Gesicht: Bereich folgt starr dem Ganzbild-Stoff (Gesamtverschiebung, keine innere Verformung)\nWettereffekte (Regen/Schnee/Wolken) meiden diesen Bereich"
   }
 }

@@ -886,6 +886,10 @@ static json configToJson() {
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
   j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
   j["sway"]["recog_trunk_top_ratio"] = g_config.recogTrunkTopRatio;
+  // 挂饰摆动 (局部物体属性=挂饰 专属设置; 倍率作用于dx11_ornament类型基准)
+  j["ornament"]["sway_amp"] = g_config.ornSwayAmp;
+  j["ornament"]["sway_flex"] = g_config.ornSwayFlex;
+  j["ornament"]["sway_damp"] = g_config.ornSwayDamp;
   // AirWave (PhysicsParams管理的字段用gp, 开关/基础参数用g_config)
   j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
   j["airwave"]["enabled"] = g_config.airwaveEnabled;
@@ -1235,6 +1239,10 @@ static void jsonToConfig(const json &j) {
     g_config.recogRootSkewMax = get("sway", "recog_root_skew_max", g_config.recogRootSkewMax);
     g_config.recogTrunkTopRatio = get("sway", "recog_trunk_top_ratio", g_config.recogTrunkTopRatio);
   }
+  // 挂饰摆动倍率 (v1 起字段; 缺失=保持默认1.0)
+  g_config.ornSwayAmp = get("ornament", "sway_amp", g_config.ornSwayAmp);
+  g_config.ornSwayFlex = get("ornament", "sway_flex", g_config.ornSwayFlex);
+  g_config.ornSwayDamp = get("ornament", "sway_damp", g_config.ornSwayDamp);
   // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
   {
       int awVer = get("airwave", "version", 0);
@@ -5998,6 +6006,62 @@ void renderPhysicsParamsWindow() {
 // 线框独立物理参数窗口 (per-curve) — 仿照物理参数窗口
 // ============================================================================
 
+// ── 各属性专属设置 (#9693): 树林/草地摆动 + 挂饰摆动 (全局参数, fcc.json) ──
+// 滑条同窗口统一用 uiSliderFloat(带左右微调按钮); 修改即时生效并标脏持久化。
+
+// 树林专属: 树摆动物理 (dx11_sway 弹簧; 参数全局)
+static void forestSwaySection() {
+  ImGui::TextColored(getAccentColor(), _("树林摆动"));
+  if (uiSliderFloat(_("树摆动幅度"), &g_config.swayCapTree, 0.001f, 0.02f,
+                    "%.4f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("树摆动位移系数"), &g_config.swayTreeBendAmp, 0.1f,
+                    3.0f, "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("矮树频率 (Hz)"), &g_config.swayTreeFreqShort, 0.1f,
+                    4.0f, "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("高树频率 (Hz)"), &g_config.swayTreeFreqTall, 0.1f,
+                    4.0f, "%.2f"))
+    s_configDirty = true;
+}
+
+// 草地专属: 草摆动物理 (dx11_sway 弹簧; 参数全局)
+static void grassSwaySection() {
+  ImGui::TextColored(getAccentColor(), _("草地摆动"));
+  if (uiSliderFloat(_("草幅度倍数"), &g_config.swayGrassAmpMult, 0.0f, 6.0f,
+                    "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("草摆动位移系数"), &g_config.swayGrassBendAmp, 0.0f,
+                    30.0f, "%.1f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("草频率下限 (Hz)"), &g_config.swayGrassFreqMin, 0.1f,
+                    4.0f, "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("草频率上限 (Hz)"), &g_config.swayGrassFreqMax, 0.1f,
+                    4.0f, "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("草驱动增益"), &g_config.swayGrassDriveGain, 0.0f, 6.0f,
+                    "%.2f"))
+    s_configDirty = true;
+}
+
+// 挂饰专属: 摆动物理倍率 (dx11_ornament 多段链; 参数全局)
+static void ornamentSwaySection() {
+  ImGui::TextColored(getAccentColor(), _("挂饰摆动"));
+  if (uiSliderFloat(_("摆动幅度倍率"), &g_config.ornSwayAmp, 0.0f, 3.0f,
+                    "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("柔性倍率"), &g_config.ornSwayFlex, 0.1f, 3.0f, "%.2f"))
+    s_configDirty = true;
+  if (uiSliderFloat(_("阻尼倍率"), &g_config.ornSwayDamp, 0.1f, 3.0f, "%.2f"))
+    s_configDirty = true;
+  ImGui::TextDisabled("%s", _("摆动参数全局生效 (所有图片的挂饰)"));
+}
+
+// 地面/静物/人脸: 纯 mask 语义无独立物理参数 — 显示作用说明
+static void kindNoteSection(const char *note) { ImGui::TextDisabled("%s", note); }
+
 void openCurvePhysicsParams(int curveIdx) {
   s_curvePhysicsOpen = true;
   s_curvePhysicsCurveIdx = curveIdx;
@@ -6114,12 +6178,16 @@ void renderCurvePhysicsWindow() {
 
   float initW = 400.0f;
   float initH = 360.0f;
-  // 天空/水面属性 → 天气/海洋设置分区内容较多, 加高窗口 (#2100)
+  // 天空/水面 → 天气/海洋分区内容多; 树林/草地/挂饰 → 摆动参数分区中等
   {
     auto& curve = curves[s_curvePhysicsCurveIdx];
     if (curve.objectKind == ObjectKind::Sky ||
         curve.objectKind == ObjectKind::Water)
       initH = 660.0f;
+    else if (curve.objectKind == ObjectKind::Forest ||
+             curve.objectKind == ObjectKind::Grass ||
+             curve.objectKind == ObjectKind::Ornament)
+      initH = 460.0f;
   }
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
@@ -6214,61 +6282,99 @@ void renderCurvePhysicsWindow() {
 
   ImGui::Separator();
 
-  // ── 天空/水面属性联动设置 (#2100): 天气系统UI集成于局部物体属性面板 ──
-  // 天空 → 动态天空/预设/时间/大气/体积云; 水面 → 海洋/水波模式+海洋参数
+  // ── 各属性专属设置 (#2100/#9693): 按物体属性显示对应分区 ──
+  // 天空→天气/大气; 水面→海洋/水波; 树林/草地/挂饰→摆动物理(全局);
+  // 布料→下方独立物理参数; 地面/静物/人脸→纯mask语义说明
   {
     auto& curve = curves[s_curvePhysicsCurveIdx];
-    if (curve.objectKind == ObjectKind::Sky) {
+    switch (curve.objectKind) {
+    case ObjectKind::Sky:
       weather::ui::skySection();
       ImGui::Separator();
-    } else if (curve.objectKind == ObjectKind::Water) {
+      break;
+    case ObjectKind::Water:
       weather::ui::waterSection();
       ImGui::Separator();
+      break;
+    case ObjectKind::Forest:
+      forestSwaySection();
+      ImGui::Separator();
+      break;
+    case ObjectKind::Grass:
+      grassSwaySection();
+      ImGui::Separator();
+      break;
+    case ObjectKind::Ornament:
+      ornamentSwaySection();
+      ImGui::Separator();
+      break;
+    case ObjectKind::Ground:
+      kindNoteSection(_("地面属性: 雨滴落地水花与水波落点仅在此区域生效\n"
+                        "(无水面线框时水波覆盖全图)"));
+      break;
+    case ObjectKind::Prop:
+      kindNoteSection(_("静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n"
+                        "天气效果(雨/雪/云雾)避开此区域"));
+      break;
+    case ObjectKind::Face:
+      kindNoteSection(_("人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n"
+                        "天气效果(雨/雪/云雾)避开此区域"));
+      break;
+    default:  // Cloth — 下方独立物理参数即布料专属设置
+      break;
     }
   }
 
-  // 启用开关
-  bool wasActive = curvePhys.active;
-  if (ImGui::Checkbox(_("启用独立物理参数"), &curvePhys.active)) {
-    if (curvePhys.active && !wasActive) {
-      // 首次启用: 从当前全局参数初始化
-      curvePhys.massMult = 1.0f;
-      curvePhys.damping = g_config.sbDamping;
-      curvePhys.stiffness = g_config.sbStiffness;
-      curvePhys.springK = g_config.sbSpringK;
+  // ── 布料专属: 独立物理参数 (仅布料属性线框参与柔体物理) ──
+  const bool isClothCurve =
+      curves[s_curvePhysicsCurveIdx].objectKind == ObjectKind::Cloth;
+  if (isClothCurve) {
+    // 启用开关
+    bool wasActive = curvePhys.active;
+    if (ImGui::Checkbox(_("启用独立物理参数"), &curvePhys.active)) {
+      if (curvePhys.active && !wasActive) {
+        // 首次启用: 从当前全局参数初始化
+        curvePhys.massMult = 1.0f;
+        curvePhys.damping = g_config.sbDamping;
+        curvePhys.stiffness = g_config.sbStiffness;
+        curvePhys.springK = g_config.sbSpringK;
+      }
+      s_cpDirty = true;
     }
-    s_cpDirty = true;
-  }
 
-  if (curvePhys.active) {
-    ImGui::Separator();
-    ImGui::TextColored(getAccentColor(), _("物理参数"));
-    if (uiSliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f, "%.1f")) {
-      curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
-      s_cpDirty = true;
+    if (curvePhys.active) {
+      ImGui::Separator();
+      ImGui::TextColored(getAccentColor(), _("物理参数"));
+      if (uiSliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f,
+                        "%.1f")) {
+        curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
+        s_cpDirty = true;
+      }
+      if (uiSliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 2000.0f, "%.0f"))
+        s_cpDirty = true;
+      if (uiSliderFloat(_("距离刚度"), &curvePhys.stiffness, 0.0f, 1.0f,
+                        "%.2f"))
+        s_cpDirty = true;
+      if (uiSliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 36.0f,
+                        "%.3f"))
+        s_cpDirty = true;
+    } else {
+      ImGui::Separator();
+      ImGui::TextDisabled("%s", _("未启用独立参数，使用全局/本图设置"));
     }
-    if (uiSliderFloat(_("阻尼"), &curvePhys.damping, 0.0f, 2000.0f, "%.0f"))
-      s_cpDirty = true;
-    if (uiSliderFloat(_("距离刚度"), &curvePhys.stiffness, 0.0f, 1.0f,
-                     "%.2f"))
-      s_cpDirty = true;
-    if (uiSliderFloat(_("弹簧刚度"), &curvePhys.springK, 0.0f, 36.0f,
-                     "%.3f"))
-      s_cpDirty = true;
-  } else {
-    ImGui::Separator();
-    ImGui::TextDisabled("%s", _("未启用独立参数，使用全局/本图设置"));
   }
 
   ImGui::PopItemWidth();
 
-  // 按钮
+  // 按钮 (清除=移除独立物理参数, 仅布料属性有意义)
   ImGui::Separator();
-  if (ImGui::Button(_("清除"), ImVec2(contentW * 0.45f, 0))) {
-    curvePhys.active = false;
-    s_cpDirty = true;
+  if (isClothCurve) {
+    if (ImGui::Button(_("清除"), ImVec2(contentW * 0.45f, 0))) {
+      curvePhys.active = false;
+      s_cpDirty = true;
+    }
+    ImGui::SameLine();
   }
-  ImGui::SameLine();
   if (ImGui::Button(_("关闭"), ImVec2(contentW * 0.45f, 0))) {
     // 先保存再关闭
     if (s_cpDirty) {
