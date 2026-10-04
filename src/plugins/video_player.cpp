@@ -615,6 +615,13 @@ void VideoPlayer::renderThreadFunc() {
     // 内于GPU初始化串行锁保护下进行(入口无锁makeCurrent会与粒子worker窗口
     // 创建互踢); rc已建(线程重启场景)时入口首绑同样入锁(3s有界), 锁忙则
     // 推迟到循环内重试 — 绝不无锁makeCurrent加入互踢风暴。
+    // #9640续: lazy-rc待建时即使 m_gpu 暂空(懒建lite进行中, rc段稍后才建)
+    // 也必须视为未绑定 — rc段成功后会 unbind, 真实绑定态=false; 若保持
+    // 初始true, 循环顶重绑重试(!glBound)永不执行, upgradeNv(keepCurrent=
+    // true)的probe()会在无current ctx下调glGetString进nvoglv64 → AV崩溃
+    // (实测mt.mp4卡后崩, 崩溃栈upgradeNv→probe→nvoglv64)。
+    if (m_rcCreateInRenderThread.load(std::memory_order_acquire))
+        glBound = false;
     if (m_gpuInterop && m_gpu) {
         if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
             glBound = false;  // 首绑延迟到rc段; 循环内重试同步跳过(见下)
@@ -1374,6 +1381,19 @@ void VideoPlayer::handleGpuUpgradeInThread() {
         m_gpuModeReq.store(1, std::memory_order_release);
         return;
     }
+#ifdef _WIN32
+    // #9640续: 硬防护 — 无 current ctx 绝不进GL。懒lite rc完成后到循环顶
+    // 重绑成功之间存在窗口期(重绑需gpuInitLock, 锁忙跳过本轮); glBound簿记
+    // 任何竞态下此处兜底: 重排队(m_gpuModeReq=1)下轮重试, 循环顶重绑成功后
+    // 再升级。upgradeNv(probe)的glGetString/试分配在空ctx下进nvoglv64=AV。
+    if (!wglGetCurrentContext()) {
+        m_gpuModeReq.store(1, std::memory_order_release);
+        static thread_local int s_noCtxLog = 0;
+        if (++s_noCtxLog <= 3)
+            videoGpuLog("[视频] #9640续 升级推迟: GL ctx未绑定(等循环顶重绑)\n");
+        return;
+    }
+#endif
     const uint64_t t0 = GetTickCount64();
     // keepCurrent=true: 本线程已 current 且须保持（升级后继续渲染），结尾不 unbind
     if (!m_gpu->upgradeNv(/*keepCurrent=*/true)) {
@@ -1422,7 +1442,16 @@ void VideoPlayer::handleGpuUpgradeInThread() {
 
 void VideoPlayer::handleGpuDemoteInThread() {
 #ifdef _WIN32
+    // #9640续: 同upgrade硬防护 — downgrade释放GL对象(InteropUnregister等)
+    // 需current ctx; 空ctx时重排队(m_gpuModeReq=2)下轮再降。
     if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
+        if (!wglGetCurrentContext()) {
+            m_gpuModeReq.store(2, std::memory_order_release);
+            static thread_local int s_noCtxLog = 0;
+            if (++s_noCtxLog <= 3)
+                videoGpuLog("[视频] #9640续 降级推迟: GL ctx未绑定(等循环顶重绑)\n");
+            return;
+        }
         const uint64_t t0 = GetTickCount64();
         // keepCurrent=true: 本线程持有上下文且降级后仍需渲染（lite 锁存）
         m_gpu->downgrade(/*keepCurrent=*/true);
@@ -2660,21 +2689,26 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 self->reapplyVideoFilters();
             }
 
-            // #9640: 加载时刻AO死快照 — FILE_LOADED时current-ao为空/null
-            // (audio-fallback-to-null把音频链挂到null AO) → 静音播放;
-            // AO稍后恢复(current-ao翻wasapi) ≠ 音频流自动重绑设备。记
-            // m_aoDeadAtLoad并把恢复类pending升级为「AO恢复后强制reload」
-            // (AllowHealthy, flush时不按已恢复丢弃) → reload + aid cycle
-            // 重开音频路径。修复音乐/视频"播放中无声音"(实测 current-ao
-            // (none)->wasapi 后 ao-reload 被"已恢复"丢弃, 声浪bass恒0)。
+            // #9640: 加载时刻AO死快照 — 区分两种"未就绪":
+            // ① "null": audio-fallback-to-null把音频链挂到null AO → 真死,
+            //    AO稍后翻wasapi ≠ 音频流自动重绑 → AllowHealthy强制reload+
+            //    aid cycle重开音频路径(原#9640修复语义, 保留)。
+            // ② 空: mpv时序上 FILE_LOADED 先于音频启动(AO init发生在首帧
+            //    音频), 属正常未启动而非死。旧逻辑把它也判死+AllowHealthy
+            //    → 500ms后已在健康 wasapi 上强推 ao-reload → 流销毁重建+
+            //    AUDIO_RECONFIG风暴+wasapi↔(none)振荡(实测每首歌开头)。
+            //    改为 AllowHealthy=false: flush时AO已健康则按既有"已恢复
+            //    丢弃"语义跳过(2351行); 仍空/翻null才真正reload。
             if (self && !self->m_standby) {
-                bool aoDead = self->m_currentAo.empty() || self->m_currentAo == "null";
-                self->m_aoDeadAtLoad = aoDead;
-                if (aoDead) {
-                    self->scheduleAoReload("loaded-dead-ao");
-                    self->m_aoReloadAllowHealthy = true;  // 恢复后不丢弃
-                    dbgPrint("[视频] FILE_LOADED: AO未就绪(%s) — 恢复后强制ao-reload\n",
-                             self->m_currentAo.empty() ? "(none)" : "null");
+                const bool aoNull = self->m_currentAo == "null";
+                const bool aoEmpty = self->m_currentAo.empty();
+                self->m_aoDeadAtLoad = aoNull || aoEmpty;
+                if (aoNull || aoEmpty) {
+                    self->scheduleAoReload(aoNull ? "loaded-null-ao" : "loaded-no-ao");
+                    self->m_aoReloadAllowHealthy = aoNull;  // 仅null链强制; 空串=未启动
+                    dbgPrint("[视频] FILE_LOADED: AO未就绪(%s) — %s\n",
+                             aoNull ? "null" : "(none)",
+                             aoNull ? "恢复后强制ao-reload" : "恢复即丢弃(未启动非死)");
                 }
             }
         }

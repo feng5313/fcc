@@ -569,6 +569,18 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     if (h->slots[toIdx].state != SlotState::Ready)
         return false;
 
+    // #9640/#9666: 同路径去重 — 活跃槽已装载/正在装载与晋升槽相同的文件
+    // (EOF 自动切歌竞态: 0.3s 冷加载兜底先在 from 上 loadFile, 预读槽稍后
+    // Ready 又 promote)。若照常换槽: from 被 demote(pending pause+mute) 而
+    // 其 loadfile 仍在途, FILE_LOADED 落在被降级槽 → 活跃槽暂停+volume=0
+    // 卡死(实测切歌后 paused=true、设 100 仍静音)。此时 promote 冗余: 不换
+    // 槽不降级, to 保持 Ready 复用, from 的加载按冷加载语义自然恢复音量/播放。
+    if (from->currentPath() == to->currentPath()) {
+        dbgPrint("[视频] promote 同路径跳过(活跃槽已受理同文件): %s\n",
+                 to->currentPath().c_str());
+        return true;
+    }
+
     const int vol = from->volume();
     const bool loop = from->loop();
     const double speed = from->speed();
@@ -862,9 +874,17 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     // 异步完成, promote 后 GPU 帧接管)；1s 等待是 worker 串行吞吐瓶颈
     // (1.5s/文件 × 每次切换 focus 清队列重来 → Ready 槽稳态为空 →
     // 每次切换都 pending 兜底)。300ms 平衡锁存率与吞吐。
-    if (!vp->firstFrameReady() && !VideoPlayer::isAudioOnlyPath(path)) {
+    // #9640续: 挂起加载未补发(懒rc进行中)不得标 Ready — mpv 内尚无文件,
+    // promoteSlot 的 mpvFileMatchesCurrent 校验必失败 → 拒绝+clearPathState
+    // 拆槽 → 僵尸补发与二次预读交织成双加载(实测 EOF 切歌后活跃槽 paused+
+    // volume=0 静音卡死)。与首帧等待合并等待(同 300ms 上限); 超时保持
+    // Loading 不标 Ready, 主线程冷加载兜底接管(该槽后续可被抢占复用)。
+    const bool audioOnly = VideoPlayer::isAudioOnlyPath(path);
+    const bool needFrame = !vp->firstFrameReady() && !audioOnly;
+    if (needFrame || vp->hasPendingLoadAfterRc()) {
         lk.unlock();
-        for (int i = 0; i < 60 && !vp->firstFrameReady(); ++i) {
+        for (int i = 0; i < 60 && ((!vp->firstFrameReady() && !audioOnly) ||
+                                   vp->hasPendingLoadAfterRc()); ++i) {
             if (h->workerStop.load(std::memory_order_acquire)) break;
             // 等待期发现本 load 已过时(焦点移走/epoch 变化) → 立即中止。
             // 否则过时邻居的加载+等待串行挡在目标前面, 远跳出画比新开还慢。
@@ -891,6 +911,12 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         if (stale2) {
             try { vp->stop(); } catch (...) {}
             markSlotIdleLocked(h, vp);
+            return;
+        }
+        // 挂起仍未落盘(懒rc超时) — 不标 Ready, 留 Loading 由冷加载兜底
+        if (vp->hasPendingLoadAfterRc()) {
+            dbgPrint("[视频] 预读挂起未落盘(懒rc未完成) — 暂不标Ready: %s\n",
+                     path.c_str());
             return;
         }
     }
