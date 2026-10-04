@@ -118,16 +118,23 @@ void skySection() {
     sliderF(_("云风向 (度)"), &p.cloudWindDir, 0.0f, 360.0f, "%.0f");
     ImGui::Separator();
 
-    // ── 天气粒子联动 (#9632): 雨/暴雨/雪/冰雹 + 闪电 ──
+    // ── 天气粒子联动 (#9632/#9656): 雨/雪/冰雹 + 强度滑条 + 闪电 ──
     sectionTitle(_("天气粒子 (雨/雪/冰雹/闪电)"));
     {
-        static const char* pkNames[5] = {"关", "雨", "暴雨", "雪", "冰雹"};
-        float btnW = (ImGui::GetContentRegionAvail().x - 8.0f * 4) / 5.0f;
-        for (int i = 0; i < 5; i++) {
+        static const char* pkNames[4] = {"关", "雨", "雪", "冰雹"};
+        static const int pkKinds[4] = {0, 1, 3, 4};   // 2暴雨已删 (#9656)
+        float btnW = (ImGui::GetContentRegionAvail().x - 8.0f * 3) / 4.0f;
+        for (int i = 0; i < 4; i++) {
             if (i > 0) ImGui::SameLine();
+            bool sel = (p.precipKind == pkKinds[i]);
+            if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
+                                           ImVec4(0.35f, 0.55f, 0.85f, 1.0f));
             if (ImGui::Button(_(pkNames[i]), ImVec2(btnW, 0)))
-                p.precipKind = i;
+                p.precipKind = pkKinds[i];
+            if (sel) ImGui::PopStyleColor();
         }
+        if (p.precipKind == 1 || p.precipKind == 3 || p.precipKind == 4)
+            sliderF(_("降水强度"), &p.precipIntensity, 0.05f, 1.0f);
     }
     sliderF(_("闪电强度"), &p.lightning, 0.0f, 1.0f);
     if (st.flash > 0.01f) {
@@ -249,7 +256,7 @@ void registerWeatherKeybinds() {
 #endif
         // 视频模式禁用 (天空/海洋为图片特效)
         if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
-            dbgPrint("[天气] 视频模式: K键已禁用\n");
+            dbgPrint("[天气] 视频模式: Ctrl+W 已禁用\n");
             return;
         }
         weatherTogglePanel();
@@ -259,7 +266,7 @@ void registerWeatherKeybinds() {
         cb, nullptr);
     keybinds().registerPluginBinding(
         "toggle_weather_panel", BindInputType::Keyboard,
-        75 /*K*/, 0 /*no mods*/, "K");
+        87 /*W*/, 1 /*Ctrl*/, "Ctrl+W");   // #9661: K → Ctrl+W (K与标注等冲突)
 }
 
 // ============================================================================

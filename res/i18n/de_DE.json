@@ -1508,6 +1508,12 @@
     "水波 (涟漪特效)": "Wellen (klassisch)",
     "已切回经典水波折射 (交互/雨滴仍生效)": "Zurück zu klassischer Wellenbrechung (Interaktion/Regen aktiv)",
     "关": "Aus",
-    "暴雨": "Starkregen"
+    "暴雨": "Starkregen",
+    "多云": "Teilweise bewölkt",
+    "云海翻涌": "Wogendes Wolkenmeer",
+    "云演化 (延时翻滚)": "Wolkenentwicklung (Timelapse)",
+    "降水强度": "Niederschlagsintensität",
+    "⚡闪": "⚡Blitz",
+    "高级": "Erweitert"
   }
 }

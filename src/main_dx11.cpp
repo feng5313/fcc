@@ -2300,7 +2300,7 @@ int main(int argc, char **argv) {
   // 语法: fcc convert <in> <out> [--quality N]
   //       fcc resize <in> <out> <WxH|N%|Wx|xH>
   //       fcc rotate <in> <out> <deg> [--bg #RRGGBB]
-  // 位置: 在插件子命令(python等)之前 — 内建词优先; 插件扫描开销也省了
+  // 位置: 在插件子命令(lua等)之前 — 内建词优先; 插件扫描开销也省了
   if (argc >= 2 && argv[1][0] != '-' && !strchr(argv[1], '\\') &&
       !strchr(argv[1], '/') && !strchr(argv[1], '.')) {
     std::string sub = argv[1];
@@ -2312,7 +2312,7 @@ int main(int argc, char **argv) {
   }
 
   // ---- Plugin subcommand dispatch ----
-  // e.g. "fcc python pip install numpy" → python plugin handles it
+  // e.g. "fcc lua script.lua" → lua plugin handles it
   if (plugins().tryCommand(argc, argv)) fccForceExitNow(0);
 
   // ---- argparse 命令行解析 ----
@@ -6335,7 +6335,9 @@ int main(int argc, char **argv) {
             if (dtDrop > 0.25) dtDrop = 0.25;
             if (rainN > 0 && rainRate > 0.0f) {
               if (rainRate > 60.0f) rainRate = 60.0f; // 限频: 每帧最多1个落点 (避免多水波叠加→棋盘纹)
-              float rad = baseRad * kWeatherRadMul;
+              // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
+              float rad = baseRad * kWeatherRadMul
+                        * std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
               float str = kRainStr * baseStr * rainSplashCoef;
               s_rainDropAccum += (double)rainRate * dtDrop;
               int n = (int)s_rainDropAccum;
@@ -6463,6 +6465,41 @@ int main(int argc, char **argv) {
             weather::params().oceanEnabled &&
             fxcurvemask::active(fxcurvemask::Slot::Ripple));
         dx11ripples::frame(mx, my, inside, down, rp);
+      }
+
+      // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
+      //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
+      //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
+      //    表现落点); 非海洋帧顺序不变(粒子仍在涟漪之上)。
+      //    纹理为本帧粒子渲染尚未更新前的上一帧内容(16ms滞后不可感)。
+      static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
+      int partOX = s_overlayX, partOY = s_overlayY;
+      int partOW = s_overlayW, partOH = s_overlayH;
+      // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
+      if (partOW <= 0 || partOH <= 0) {
+        partOX = 0; partOY = 0;
+        partOW = g_dx11.width; partOH = g_dx11.height;
+      }
+      if (contentReady && s_particleTex && !g_viewer.imageHidden) {
+        float map8[8] = {};
+        ID3D11ShaderResourceView* msrv = nullptr;
+        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
+                                   true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
+      }
+      // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
+      // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
+      // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
+      // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
+      if (dx11ocean::shouldRun()) {
+        static int s_noPart = -1;
+        if (s_noPart < 0) {
+          s_noPart = 0;
+          if (const char* e = getenv("FCC_OCEAN_NO_PART"))
+            if (*e) s_noPart = atoi(e);
+        }
+        dx11ocean::setParticleOverlay(
+            (s_particleTex && !s_noPart) ? dx11GetTextureSRV(s_particleTex) : nullptr,
+            s_particleUseInteropFlip, partOX, partOY, partOW, partOH);
       }
 
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
@@ -6730,11 +6767,11 @@ int main(int argc, char **argv) {
       // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
       g_curStageStr = "particle";
       double _tPartStart = platformGetTime();
+      // (s_overlayX/Y/W/H 已提升至涟漪后合成点之前 — #9657 粒子合成前移海洋下)
       // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
       // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
       // (PBO缓冲s_pwPx/interop翻转s_particleUseInteropFlip在
       //  基础设施区, worker/legacy两路共用)
-      static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
       // 特效级别=无 — 粒子渲染全跳过; 但需在GL ctx内执行一次 killAll
       // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
       if (aq::effectsDisabled() && s_particleInitDone && glParticleCtx &&
@@ -7234,19 +7271,8 @@ int main(int argc, char **argv) {
         s_particleTexW = 0; s_particleTexH = 0;
       }
 
-      // 粒子纹理叠加: ImageArea 只混合图片矩形 (hold 帧期间不叠加, 避免错图特效)
-      // 图片隐藏时不叠加(图片区域粒子随图隐藏; 全屏粒子在独立overlay不受影响)
-      if (contentReady && s_particleTex && !g_viewer.imageHidden) {
-        float map8[8] = {};
-        ID3D11ShaderResourceView* msrv = nullptr;
-        int ox = s_overlayX, oy = s_overlayY, ow = s_overlayW, oh = s_overlayH;
-        // ImageArea 已算好图片像素矩形; 勿因「铺满屏」误判回退成全屏
-        if (ow <= 0 || oh <= 0) {
-          ox = 0; oy = 0; ow = g_dx11.width; oh = g_dx11.height;
-        }
-        dx11DrawTexturedRectMasked(s_particleTex, ox, oy, ow, oh,
-                                   true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
-      }
+      // 粒子纹理叠加已前移至涟漪后/海洋前 (#9657 鱼群水下: 海洋折射底部
+      // 含粒子overlay; 旧位置=海洋之上会让鱼群"飘在海面上")
       // 全屏粒子不进主swapchain合成 — DComp合成交换链overlay呈现
       // (见consumeParticleGLResult内dx11FsOverlayPresent)
 

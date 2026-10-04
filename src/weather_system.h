@@ -38,8 +38,11 @@ struct Params {
     float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)
 
     // ── 天气粒子联动 (#9632) ──
-    int   precipKind = 0;          // 降水: 0关 1雨 2暴雨 3雪 4冰雹
-    float lightning = 0.0f;        // 闪电强度 0~1 (暴风雨默认带)
+    int   precipKind = 0;          // 降水: 0关 1雨 3雪 4冰雹 (2暴雨已删#9656,
+                                   // 强度滑条取代; 旧持久化2→按关处理)
+    float precipIntensity = 1.0f;  // 降水强度 0~1 (#9656: 雨→不透明度/密度/
+                                   // 雨丝粗细/水花大小; 雪雹→发射率2~30/大小2~12)
+    float lightning = 0.0f;        // 闪电强度 0~1 (云内闪1次/秒+云外1次/分钟×I)
     float snowAmount = 1.0f;       // (保留) 降雪密度倍率
 
     // ── 大气 ──
@@ -104,6 +107,9 @@ struct State {
     float cloudWindZ = 0.0f;
     bool  autoHorizon = true;        // horizonV 是否为自动解析
     float flash = 0.0f;              // 闪电瞬时亮度 0~1 (#9632, 帧间指数衰减)
+    float flashScene = 0.0f;         // 全画面打光分量 (#9656: 云内闪仅0.15,
+                                     // 云外bolt全量; 与flash独立衰减)
+    float flashX = 0.5f, flashY = 0.3f;  // 云内闪点 (图片UV, #9656 云层内部照亮)
 };
 
 // 当前生效参数 (全局单实例; 面板/JSON加载写入)

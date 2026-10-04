@@ -81,9 +81,10 @@ struct CBOcean {
     float moonColor[3], edgeFade;                        // r11
     float screenSize[2], rippleRes, rippleStr;           // r12
     float rippleOn, fogDensity, waveLayers, cloudCover;   // r13
-    float flash, obstacleOn, histOn, pad3;                // r14 (#9632/#9634/#9642-5)
+    float flash, obstacleOn, histOn, partFlip;           // r14 (#9632/#9634/#9642-5/#9657)
+    float partOrig[2], partSize[2];                      // r15 (#9657 overlay绘制矩形, 窗口像素)
 };
-static_assert(sizeof(CBOcean) == 240, "CBOcean must be 240 bytes");
+static_assert(sizeof(CBOcean) == 256, "CBOcean must be 256 bytes (r0~r15)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -102,6 +103,11 @@ int s_sceneW = 0, s_sceneH = 0;
 // SSR 历史帧 (#9642-5): 上一帧最终画面 (含全部动态特效), Present 前更新
 ID3D11Texture2D* s_histTex = nullptr;
 ID3D11ShaderResourceView* s_histSrv = nullptr;
+
+// 粒子overlay (#9657 折射底部水下粒子) — 主循环每帧注入, 不持有引用
+ID3D11ShaderResourceView* s_partSrv = nullptr;
+bool s_partFlip = false;
+int s_partOX = 0, s_partOY = 0, s_partOW = 0, s_partOH = 0;
 int s_histW = 0, s_histH = 0;
 
 bool ensureShaders() {
@@ -238,12 +244,13 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-    ID3D11ShaderResourceView* srv[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
-    for (int i = 0; i < nSrv && i < 5; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 5, srv);
+    ID3D11ShaderResourceView* srv[6] = { nullptr, nullptr, nullptr, nullptr,
+                                         nullptr, nullptr };
+    for (int i = 0; i < nSrv && i < 6; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 6, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[5] = {};
-    g_dx11.context->PSSetShaderResources(0, 5, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[6] = {};
+    g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
 }
 
 } // namespace
@@ -391,7 +398,7 @@ void frame() {
 
     cb.fogDensity = p.fogDensity;
     cb.cloudCover = p.cloudCoverage;   // 云遮挡: 衰减直射耀斑/月光
-    cb.flash = st.flash;               // #9632 闪电瞬时打光
+    cb.flash = st.flashScene;          // #9632/#9656 全图打光(云内闪仅轻微)
     // 波列层数: 特效级别低/中 → 降层 (aq 联动)
     cb.waveLayers = 8.0f;
     if (aq::mode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
@@ -404,14 +411,20 @@ void frame() {
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     cb.histOn = s_histSrv ? 1.0f : 0.0f;
 
-    ID3D11ShaderResourceView* srvs[5] = { s_sceneSrv,
+    ID3D11ShaderResourceView* srvs[6] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
                                                      : fxcurvemask::srv(fxcurvemask::Slot::Ripple),
-                                          s_histSrv ? s_histSrv : s_sceneSrv };
+                                          s_histSrv ? s_histSrv : s_sceneSrv,
+                                          s_partSrv };   // t5 粒子overlay (#9657)
+    cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
+    cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
+    cb.partOrig[1] = (float)s_partOY;
+    cb.partSize[0] = (float)(s_partOW > 0 ? s_partOW : 1);
+    cb.partSize[1] = (float)(s_partOH > 0 ? s_partOH : 1);
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 5, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 6, &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -419,6 +432,13 @@ void frame() {
     vp.Height = (float)g_dx11.height;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+}
+
+void setParticleOverlay(void* srv, bool flipY,
+                        int ox, int oy, int ow, int oh) {   // #9657
+    s_partSrv = (ID3D11ShaderResourceView*)srv;
+    s_partFlip = flipY;
+    s_partOX = ox; s_partOY = oy; s_partOW = ow; s_partOH = oh;
 }
 
 void shutdown() {

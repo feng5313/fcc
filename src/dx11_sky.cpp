@@ -80,7 +80,7 @@ struct CBClouds {                 // 160B
     float sunColor[3], turbidity;                // r7
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
-    float evolve, r10pad[3];                     // r10 (#9649 云内部演化/延时)
+    float evolve, flashI, flashX, flashY;        // r10 (#9649演化 + #9656云内闪)
 };
 struct CBSky {                    // 160B
     float imageCenter[2], imageDisp[2];          // r0
@@ -516,6 +516,9 @@ void frame() {
             // 噪声尺度: 世界米 → 噪声域 (典型积云单体 ~900m)
             cb.noiseScale = 1.0f / 900.0f;
             cb.evolve = p.cloudEvolve;   // #9649 云内部演化 (0=冻结)
+            cb.flashI = st.flash;        // #9656 云内闪亮度
+            cb.flashX = st.flashX;       // 云内闪点 (图片UV)
+            cb.flashY = st.flashY;
             memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
             cb.dayF = st.dayF;
             memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
@@ -563,7 +566,8 @@ void frame() {
     cb.cloudCoverage = p.cloudCoverage;   // 风暴整幕压暗因子输入
     cb.imgMeanLum = s_imgMeanLum;         // #9631 亮度自适应 (CPU 读回)
     cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
-    cb.flash = st.flash;                  // #9632 闪电瞬时打光
+    cb.flash = st.flashScene;             // #9632/#9656 全图打光=云外bolt分量
+                                          // (云内闪仅0.15, 主打云层内部)
     // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地 (按需采样,
     // 未激活层绑天空 mask 占位避免未绑定采样 UB)
     const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);

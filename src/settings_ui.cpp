@@ -1269,6 +1269,8 @@ static void jsonToConfig(const json &j) {
   g_config.particleAirwaveScale = get("particle", "airwave_scale", g_config.particleAirwaveScale);
   g_config.particleCustomPresets = get("particle", "custom_presets", g_config.particleCustomPresets);
   g_config.weatherPanelOpen = get("weather", "panel_open", g_config.weatherPanelOpen);
+  g_config.weatherPanelOpen = false;   // #9661: 启动默认隐藏 (持久化保存
+                                       // 的是会话内状态, 重启不再自动弹出)
   g_config.weatherCustomPresets = get("weather", "custom_presets", g_config.weatherCustomPresets);
   // Plugins
   g_config.opencvPluginEnabled =

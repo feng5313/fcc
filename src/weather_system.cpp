@@ -101,7 +101,8 @@ bool Params::operator==(const Params& o) const {
            sunGlitter == o.sunGlitter && rippleStr == o.rippleStr &&
             shoreFoamWidth == o.shoreFoamWidth && horizonV == o.horizonV &&
             edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
-            precipKind == o.precipKind && lightning == o.lightning &&
+            precipKind == o.precipKind &&
+           precipIntensity == o.precipIntensity && lightning == o.lightning &&
             snowAmount == o.snowAmount;
 }
 
@@ -122,6 +123,7 @@ std::string paramsToJsonString(const Params& p) {
     j["exposure"] = p.exposure;
     j["lightInfluence"] = p.lightInfluence;
     j["precipKind"] = p.precipKind;
+    j["precipIntensity"] = p.precipIntensity;
     j["lightning"] = p.lightning;
     j["snowAmount"] = p.snowAmount;
     j["turbidity"] = p.turbidity;
@@ -216,6 +218,8 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.edgeFade = getF("edgeFade", out.edgeFade);
         out.lightInfluence = getF("lightInfluence", out.lightInfluence);
         out.precipKind = getI("precipKind", out.precipKind);
+        out.precipIntensity = getF("precipIntensity", out.precipIntensity);
+        if (out.precipKind == 2) out.precipKind = 0;   // 旧暴雨档已删(#9656)
         out.lightning = getF("lightning", out.lightning);
         out.snowAmount = getF("snowAmount", out.snowAmount);
         return true;
@@ -258,7 +262,7 @@ const Preset* builtinPresets(int* count) {
             p.timeOfDay = 12.0f; p.cloudCoverage = 0.95f; p.cloudDensity = 0.85f;
             p.turbidity = 6.0f; p.fogDensity = 0.35f; p.exposure = 0.92f;
             p.sunGlitter = 0.5f; p.waveHeight = 0.7f; p.cloudWind = 24.0f;
-            p.precipKind = 1;   // 细雨 (#9632)
+            p.precipKind = 1; p.precipIntensity = 0.35f;   // 细雨 (#9632/#9656)
             return p; }()},
         {"晨昏金辉", []() {    // 晨昏金辉
             Params p;
@@ -274,7 +278,7 @@ const Preset* builtinPresets(int* count) {
             p.waveHeight = 1.4f; p.waveChoppy = 1.5f; p.sunGlitter = 0.6f;
             p.foamAmount = 1.6f;
             p.cloudEvolve = 0.9f;   // 风暴云翻滚 (#9649)
-            p.precipKind = 2;   // 暴雨+闪电 (#9632)
+            p.precipKind = 1; p.precipIntensity = 1.0f;   // 强降雨 (#9656 暴雨档删)
             p.lightning = 0.7f;
             return p; }()},
         {"星空月夜", []() {    // 星空月夜
@@ -314,7 +318,8 @@ const Preset* builtinPresets(int* count) {
             p.turbidity = 6.5f; p.fogDensity = 0.5f; p.cloudWind = 38.0f;
             p.exposure = 0.9f; p.waveHeight = 1.0f; p.waveChoppy = 1.3f;
             p.cloudEvolve = 0.8f;   // 乌云滚动 (#9649)
-            p.precipKind = 1; p.lightning = 0.45f;   // 细雨+远雷 (#9632)
+            p.precipKind = 1; p.precipIntensity = 0.45f;   // 细雨 (#9656)
+            p.lightning = 0.45f;   // 细雨+远雷 (#9632)
             return p; }()},
         {"雪夜静思", []() {    // 雪夜静思
             Params p;
@@ -412,6 +417,10 @@ void frameUpdate(float dt) {
         g_state.flash *= expf(-dt * 14.0f);
         if (g_state.flash < 0.003f) g_state.flash = 0.0f;
     }
+    if (g_state.flashScene > 0.0f) {   // 全图打光衰减略慢 (bolt余晖, #9656)
+        g_state.flashScene *= expf(-dt * 10.0f);
+        if (g_state.flashScene < 0.003f) g_state.flashScene = 0.0f;
+    }
 
     // 地平线 v: 手动 > 自动 (天空mask底 / 水面mask顶), 平滑过渡防跳变
     float hv = p.horizonV;
@@ -476,21 +485,43 @@ void syncWeatherParticles(float dt) {
 
     Params& p = g_params;
 
-    // ── 闪电闪灭信号: 泊松过程驱动全画面瞬时打光 (flash 在 frameUpdate 衰减)
+    // ── 闪电 (#9656-D): 双泊松分频 — 云内闪 (I=1 平均1次/秒, 云层内部
+    //    照亮+轻微全图提亮) 与 云外bolt (I=1 平均1次/分钟, 触顶半区可视
+    //    条纹+全量打光), <1 线性缩放; flash/flashScene 在 frameUpdate 衰减
+    static float s_boltWin = 0.0f;      // bolt发射窗口余量(秒)
     if (p.lightning > 1e-4f) {
         static std::mt19937 s_rng(0x21005eed);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
-        float prob = 1.0f - expf(-p.lightning * 1.1f * dt);   // 强度→每秒命中概率
-        if (u01(s_rng) < prob) g_state.flash = 1.0f;
+        // 云内闪: 1次/秒 × I (回闪连击 1~3 发, 间隔极短 → 肉眼读作一次频闪)
+        if (u01(s_rng) < 1.0f - expf(-p.lightning * 1.0f * dt)) {
+            g_state.flash = 1.0f;
+            g_state.flashScene = 0.15f;          // 主要在云内, 全图仅微亮
+            g_state.flashX = 0.12f + u01(s_rng) * 0.76f;
+            float hTop = clampf(g_state.horizonV - 0.06f, 0.08f, 0.9f);
+            g_state.flashY = 0.06f + u01(s_rng) * (hTop - 0.06f);
+            if (u01(s_rng) < 0.45f) {            // 部分事件带1~2次回击
+                g_state.flash = 1.0f;            // (衰减14/s, 70ms后仍>0.35,
+            }                                    //  视觉合并为一次强闪)
+        }
+        // 云外bolt: 1次/60秒 × I — 条纹仅顶半区(触及画面中线为限)
+        if (u01(s_rng) < 1.0f - expf(-p.lightning * dt / 60.0f)) {
+            g_state.flash = 1.0f;
+            g_state.flashScene = 1.0f;
+            g_state.flashX = 0.2f + u01(s_rng) * 0.6f;
+            float hTop = clampf(g_state.horizonV - 0.04f, 0.06f, 0.9f);
+            g_state.flashY = 0.10f + u01(s_rng) * (hTop - 0.10f) * 0.55f;
+            s_boltWin = 0.034f;                  // ~2帧@60fps 窗口发1~2根
+        }
     }
 
     const float sw = (float)g_viewer.screenW;
     const float sh = (float)g_viewer.screenH;
     if (sw < 8.0f || sh < 8.0f) return;
 
-    // 云风 → 面板风力同式 (θ°顺时针, 0=上; 强度 0~3 档, 云风60m/s→满档)
+    // 云风 → 粒子风 (#9656: 与云风速/风向一致 — 线性同源不再clamp档位;
+    // 60m/s≈旧满档3, 300m/s=15(飓风级粒子横扫))
     const float windRad = p.cloudWindDir * 3.14159265f / 180.0f;
-    const float windStr = clampf(p.cloudWind * 0.08f, 0.0f, 3.0f);
+    const float windStr = p.cloudWind * 0.05f;
 
     static int s_precipId = -1;
     static int s_precipKind = -1;
@@ -546,29 +577,32 @@ void syncWeatherParticles(float dt) {
         }
     };
 
-    // 降水 kind → (type, rate, max, tex, alpha, vfxA)
+    // 降水 kind → (type, rate, max, tex, alpha, vfxA) — 参数随强度滑条联动
+    // (#9656-C): 雨调 不透明度/密度/雨丝粗细; 雪雹 发射率2~30/大小2~12/
+    // 最大粒子300固定; I=1 时与旧权威默认一致 (雨rate40/max64/alpha0.3)
+    const float I = clampf(p.precipIntensity, 0.05f, 1.0f);
     int pType = -1, tex = -1;
-    float rate = 0, vfxA = 0.85f, alpha = 1.0f;
+    float rate = 0, vfxA = 0.85f, alpha = 1.0f, size = 0.0f;
     int maxp = 64;
     switch (p.precipKind) {
-        case 1:  // 雨 (面板默认: rate40/max64/alpha0.3)
+        case 1:  // 雨 (面板默认@I=1: rate40/max64/alpha0.3/粗细=基准)
             pType = (int)particles::ParticleType::Rain;
-            rate = 40.0f; maxp = 64; alpha = 0.3f; vfxA = 0.85f;
+            rate = 8.0f + 32.0f * I;            // 密度 8~40
+            maxp = 16 + (int)(48.0f * I + 0.5f); // 16~64
+            alpha = 0.10f + 0.20f * I;          // 不透明度 0.10~0.30
+            vfxA = 0.47f + 0.38f * I;           // 雨丝视觉密度 0.47~0.85
             break;
-        case 2:  // 暴雨 (加密: 3.5× 速率/容量, 密度vfxA拉高)
-            pType = (int)particles::ParticleType::Rain;
-            rate = 140.0f; maxp = 300; alpha = 0.3f; vfxA = 1.25f;
-            break;
-        case 3:  // 雪 (flake变体0; 慢速飘落由CS质量0.1+风感0.8驱动)
+        case 3:  // 雪 (flake变体0; 发射率2~30/大小2~12/上限300)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = 80.0f * clampf(p.snowAmount, 0.1f, 3.0f);
-            maxp = 150; tex = 0;
+            rate = 2.0f + 28.0f * I;
+            maxp = 300; tex = 0; size = 2.0f + 10.0f * I;
             break;
-        case 4:  // 冰雹 (实心雹变体4)
+        case 4:  // 冰雹 (实心雹变体4; 同雪参数域)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = 30.0f; maxp = 48; tex = 4;
+            rate = 2.0f + 28.0f * I;
+            maxp = 300; tex = 4; size = 2.0f + 10.0f * I;
             break;
-        default: break;
+        default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
     }
 
     if (pType < 0) {
@@ -582,34 +616,42 @@ void syncWeatherParticles(float dt) {
         c.textureIndex = tex;
         c.colorAlpha = alpha;
         c.vfxA = vfxA;
+        if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
         applyWind(c, false);
         s_precipId = ps->addEmitter(c);
         s_precipKind = p.precipKind;
     } else if (s_precipId >= 0) {
-        // 已存在: 实时同步速率/容量/密度/风 (强度滑条即时生效)
+        // 已存在: 实时同步速率/容量/密度/透明度/大小/风 (强度滑条即时生效)
         particles::EmitterConfig& c = ps->getEmitter(s_precipId);
         c.emitRate = rate;
         c.maxParticles = maxp;
         c.vfxA = vfxA;
+        c.colorAlpha = alpha;
+        if (size > 0.0f) c.sizeOverride = size;
         applyWind(c, false);
     }
 
-    // 闪电发射器 (视觉bolt; 全画面打光由 flash 信号驱动)
-    // 面板默认 rate3/max4/风0/湍流0; 强度→频率 2.5~9/s
+    // 闪电bolt发射器 (#9656-D): 常态零速率; 云外bolt事件开 0.034s 发射窗
+    // (60/s×2帧≈1~2根, max2封顶), 条纹域=顶半区 (最多触及画面中线)
     if (p.lightning <= 1e-4f) {
         if (s_lightId >= 0) { ps->removeEmitter(s_lightId); s_lightId = -1; }
+        s_boltWin = 0.0f;
     } else {
-        const float lRate = 2.5f + p.lightning * 6.5f;
+        if (s_boltWin > 0.0f) s_boltWin -= dt;
+        const float lRate = s_boltWin > 0.0f ? 60.0f : 0.0f;
         if (s_lightId < 0) {
             particles::EmitterConfig c;
             mkBase(particles::ParticleType::Lightning, c, false);
+            c.posY = 0.0f;
+            c.sizeY = sh * 0.5f;      // 云层内→画面中线 (#9656: 不再全图)
             c.emitRate = lRate;
-            c.maxParticles = 6;
+            c.maxParticles = 2;
             applyWind(c, true);
             s_lightId = ps->addEmitter(c);
         } else {
             particles::EmitterConfig& c = ps->getEmitter(s_lightId);
             c.emitRate = lRate;
+            c.sizeY = sh * 0.5f;
         }
     }
 }
@@ -719,7 +761,11 @@ void registerEnv() {
     env.registerInt("weather.precipKind",
                     [] { return params().precipKind; },
                     [](long long v) { params().precipKind = (int)v; },
-                    "降水 0关/1雨/2暴雨/3雪/4冰雹 (#9632)");
+                    "降水 0关/1雨/3雪/4冰雹 (#9632/#9656)");
+    env.registerFloat("weather.precipIntensity",
+                      [] { return params().precipIntensity; },
+                      [](double v) { params().precipIntensity = (float)v; },
+                      "降水强度 0~1 (#9656 粒子参数联动)");
     env.registerFloat("weather.lightning",
                       [] { return params().lightning; },
                       [](double v) { params().lightning = (float)v; },

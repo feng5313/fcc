@@ -1509,6 +1509,12 @@
     "水波 (涟漪特效)": "Ondas (clásico)",
     "已切回经典水波折射 (交互/雨滴仍生效)": "Vuelve a refracción de ondas clásica (interacción/lluvia activa)",
     "关": "Apagado",
-    "暴雨": "Chubascos"
+    "暴雨": "Chubascos",
+    "多云": "Parcialmente nublado",
+    "云海翻涌": "Mar de nubes ondulante",
+    "云演化 (延时翻滚)": "Evolución de nubes (timelapse)",
+    "降水强度": "Intensidad de precipitación",
+    "⚡闪": "⚡Relámpago",
+    "高级": "Avanzado"
   }
 }

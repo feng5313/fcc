@@ -25,7 +25,7 @@ cbuffer CB : register(b0) {
     float4 r7;   // xyz=sunColor, w=turbidity
     float4 r8;   // xyz=moonColor, w=distFadeKm
     float4 r9;   // xy=屏幕尺寸(DX), z=frameId(抖动), w=远裁剪km
-    float4 r10;  // x=evolve(#9649 云内部演化 0~5, 延时摄影翻滚), yzw=保留
+    float4 r10;  // x=evolve(#9649 云演化), y=云内闪电亮度, zw=闪点图片UV (#9656)
 };
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
@@ -55,6 +55,9 @@ cbuffer CB : register(b0) {
 #define frameId       r9.z
 #define farKm         r9.w
 #define evolve        r10.x
+#define cflashI       r10.y
+#define cflashX       r10.z
+#define cflashY       r10.w
 
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
@@ -81,20 +84,22 @@ float cloudShape(float3 p) {
     float3 q = p + float3(windVec.x, 0.0, windVec.y) * time * 4.0;
     q *= noiseScale;
 
-    // 域扭曲: 低频形态场扭曲主 FBM 采样域 → 卷积状翻滚结构;
-    // evolve 加速扭曲场漂移 (云形整体重构的宏观驱动)
-    float2 warp = float2(skFbm2(q.xz * 0.28 + time * (0.006 + evolve * 0.05), 3, 2.6, 0.55),
-                         skFbm2(q.xz * 0.28 + 7.3 - time * (0.005 + evolve * 0.04),
-                                3, 2.6, 0.55)) - 0.44;
+    // 域扭曲: 低频形态场扭曲主 FBM 采样域 → 卷积状结构 (静态场;
+    // 原时漂加速曾产生整体正弦扭动感, 已移除 #9656)
+    float2 warp = float2(skFbm2(q.xz * 0.28 + time * 0.006, 3, 2.6, 0.55),
+                         skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
     float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
 
-    // 内部演化 (#9649 延时摄影): 噪声域沿对角+向上切片滚动 — 云体生长/
-    // 消亡/翻滚的核心 (1域单位≈900m; evolve=1 每分钟一次形态更替,
-    // 5=狂暴延时档); 与风平移(advect)独立正交
-    wq += float3(0.009, 0.022, 0.006) * time * evolve;
-
-    // 主体: 5倍频 FBM (低频主导=大团积云轮廓)
+    // 内部演化 (#9649/#9656): 两个静态相位场乒乓交叉淡化 — 云体原地
+    // 生长/消亡 (延时摄影翻滚), 无方向平移/无正弦扭曲; evolve=0 走单
+    // 采样路径 = 旧观感字节等效
     float shape = skFbm3(wq, 5, 2.42, 0.52);
+    if (evolve > 0.01) {
+        float3 wq2 = wq + float3(37.7, 11.3, 53.1);   // 大偏移去相关第二相位
+        float ph = time * evolve * (1.0 / 60.0);      // evolve=1: 每分钟一轮
+        float tt = abs(frac(ph) * 2.0 - 1.0);          // 0→1→0 乒乓
+        shape = lerp(shape, skFbm3(wq2, 5, 2.42, 0.52), tt);
+    }
     // 覆盖率→密度阈值: fbm 分布均值≈0.50, c=0.62 时阈值≈均值
     // (c=0 → 全无云; c=1 → 全覆盖); remap 带宽 0.20 控制云体饱满度
     float thr = clamp(0.46 + (0.62 - saturate(coverage)) * 0.8, 0.05, 0.95);
@@ -103,12 +108,9 @@ float cloudShape(float3 p) {
     if (d <= 0.004) return 0.0;
 
     // 细节侵蚀: 高频 FBM 消蚀边缘 (weathering, Guerrilla 式 remap) —
-    // detailAmp 控制侵蚀量 (0=无, 1=标准, 2=絮状);
-    // evolve 沿异向漂移 → 云缘"沸腾"感 (延时摄影边缘消蚀翻卷)
+    // detailAmp 控制侵蚀量 (0=无, 1=标准, 2=絮状)
     if (detailAmp > 0.01) {
-        float3 dOff = float3(0.0, time * 0.02, 0.0)
-                    + float3(0.045, -0.025, 0.033) * time * evolve;
-        float det = skFbm3(wq * 5.3 + dOff, 3, 2.45, 0.55);
+        float det = skFbm3(wq * 5.3 + float3(0.0, time * 0.02, 0.0), 3, 2.45, 0.55);
         d = skRemap(d, det * 0.30 * detailAmp, 1.0, 0.0, 1.0);
     }
     // 锐化: smoothstep 曲线 → 团块边缘清晰 (去雾感)
@@ -180,6 +182,12 @@ float4 main(PS_IN i) : SV_Target {
     float phaseA = skPhaseHG(cosT, 0.76, -0.18, 0.28);
     float phaseB = skPhaseHG(cosT, 0.32, -0.10, 0.5);
 
+    // 云内闪电照亮 (#9656-D): 闪点为中心高斯晕, 只照亮云体(乘d)并受
+    // 累积透射T自遮挡 — 云层内部区域闪亮而非全屏白闪
+    float2 fduv = iuv - float2(cflashX, cflashY);
+    float3 cloudFlash = float3(1.0, 0.97, 1.0) * cflashI
+                      * exp(-dot(fduv, fduv) * 26.0) * 3.2;
+
     // 消光系数 (1/m): 真实积云 ~0.02-0.06/m; 密度d为0~1归一化
     float sigmaE = 0.045;
     float sigmaS = 0.045;   // 云滴散射/消光比≈1
@@ -209,7 +217,8 @@ float4 main(PS_IN i) : SV_Target {
             // 环境光: 天空色向灰白偏移 0.62 (云阴影偏灰白, 不返紫蓝)
             float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62);
             float3 scatter = ms * lerp(1.0, powder, 0.40) * phaseA
-                           + amb * (0.30 + 0.70 * hf);
+                           + amb * (0.30 + 0.70 * hf)
+                           + cloudFlash;   // 云内闪电 (#9656)
             // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
             //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —
             //    低角度日光 (晨昏) 时薄缘被染成金边勾出云轮廓。

@@ -26,12 +26,16 @@ cbuffer CB : register(b0) {
     float4 r11;  // xyz=moonColor, w=edgeFade
     float4 r12;  // xy=screenSize, z=rippleRes, w=rippleStr
     float4 r13;  // x=rippleOn, y=fogDensity, z=波数(层), w=云覆盖率
-    float4 r14;  // x=闪电亮度(#9632), y=障碍mask有效(#9634), z=历史帧有效(#9642-5), w=保留
+    float4 r14;  // x=闪电亮度(#9632), y=障碍mask有效(#9634), z=历史帧有效(#9642-5), w=粒子overlay翻转(#9657)
+    float4 r15;  // xy=粒子overlay绘制矩形origin(窗口像素), zw=矩形尺寸 (#9657)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
 #define obstOn      r14.y
 #define histOn      r14.z
+#define partFlip    r14.w
+#define partOrig    r15.xy
+#define partSize    r15.zw
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
@@ -76,6 +80,7 @@ Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
 Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, 图片UV各向异性空间)
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
+Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -159,11 +164,18 @@ float3 interactionRipple(float2 iuv) {
     float asp = aspect;
     float2 hf = imageToHf(iuv, asp);
     float2 tc = saturate(hf);
-    float dt_ = 2.0 / max(rippleRes, 8.0);    // 2texel: 低通小尺度雨环
+    // 3texel 对称差分 (#9657: 与 ripples ps_render 同语义) — 鱼群微尾流
+    // 使 HF 充满逐texel微涟漪, 前向2texel差分将其放大成法线粉碎噪点;
+    // 对称大步长天然低通 (涟漪pass同款干净), 雨环/鼠标大环保留
+    float dt_ = 3.0 / max(rippleRes, 8.0);
+    float hP = rippleTex.Sample(samp, saturate(tc + float2(dt_, 0))).r
+             - rippleTex.Sample(samp, saturate(tc - float2(dt_, 0))).r;
+    float hQ = rippleTex.Sample(samp, saturate(tc + float2(0, dt_))).r
+             - rippleTex.Sample(samp, saturate(tc - float2(0, dt_))).r;
     float h0 = rippleTex.Sample(samp, tc).r;
-    float hx = rippleTex.Sample(samp, tc + float2(dt_, 0)).r;
-    float hy = rippleTex.Sample(samp, tc + float2(0, dt_)).r;
-    float2 g = float2(hx - h0, hy - h0) / dt_;
+    float2 g = float2(hP, hQ) / (2.0 * dt_);
+    // 梯度钳制 (安全上限, 正常雨环远低于此)
+    g = clamp(g, float2(-2.5, -2.5), float2(2.5, 2.5));
     // HF空间梯度 → 图片UV空间 (与 ripples ps_render 同反向修正)
     if (asp < 1.0) g.x /= max(asp, 1e-4);
     else           g.y *= asp;
@@ -223,16 +235,21 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天空环境 (反射回退/环境光/雾色) ──
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
 
-    // ── SSR 平面反射 (#9624-5/#9642-5): 反射射线沿 rr 步进, 世界点逆投影回画面采样。
-    //    反射源=历史帧 (上一帧含天空/云/粒子全部动态特效), 无历史时回退当前
-    //    场景快照; 命中首个非水面像素 = 岸上山体/建筑/前景景物; 出画/未命中 =
-    //    解析大气色续算。
+    // ── SSR 平面反射 (#9624-5/#9642-5/#9658): 反射射线沿 rr 步进, 世界点逆投
+    //    影回画面采样。反射源=历史帧 (上一帧含天空/云/粒子全部动态特效),
+    //    无历史时回退当前场景快照; 命中首个非水面像素 = 岸上山体/建筑/前景
+    //    景物; 出画/未命中 = 解析大气色续算。
+    //    #9658 条带根治: ①步长细化(6+t*0.15→3.5+t*0.08) ②逐像素抖动步进
+    //    起点打散离散步聚成的水平条带 ③采样逼近画面边缘(高度拉伸区)淡回
+    //    解析天空
     float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
     float3 rr = reflect(rd, n);
     if (rr.y < 0.02) rr.y = 0.02;                   // 近乎向下反射: 抬升保底
     rr = normalize(rr);
     float3 P = rd * t;                              // 水面命中点 (相机在 y=camH, P=rd*t)
-    float stepLen = 6.0 + t * 0.15;                 // 步长随距离增大 (远处粗采样)
+    float stepLen = 3.5 + t * 0.08;                 // 步长随距离增大 (远处粗采样)
+    // P += rr * stepLen * skHash12(i.pos.xy * 1.37 + 29.7);  // [A/B验证: 抖动疑似碎屑源]
+    float3 skyRef = skSkyRadiance(rr, sunDir, turbidity, moonI, moonColor) * 1.30;
     float3 reflCol = 0.0;
     bool hit = false;
     [unroll] for (int k = 0; k < 12; k++) {
@@ -248,16 +265,18 @@ float4 main(PS_IN i) : SV_Target {
             hitCol = histTex.Sample(samp, imageUVToScreenUV(suv)).rgb;
         else
             hitCol = sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb;
-        reflCol = pow(hitCol, 2.2);
+        // 边缘衰减 (#9658): 逼近画面边缘=逆投影高度压缩区 → 淡回解析天空
+        float edge = smoothstep(0.0, 0.10, suv.x) * smoothstep(1.0, 0.90, suv.x)
+                   * smoothstep(0.0, 0.12, suv.y) * smoothstep(1.0, 0.88, suv.y);
+        reflCol = lerp(skyRef, pow(hitCol, 2.2), edge);
         hit = true;
         break;
     }
     if (!hit) {
-        reflCol = skSkyRadiance(rr, sunDir, turbidity, moonI, moonColor) * 1.30;
+        reflCol = skyRef;
     } else {
         // 远距反射细节收敛 (像素密度低 → 远处反射趋近雾化的天空色)
-        reflCol = lerp(reflCol, skSkyRadiance(rr, sunDir, turbidity, moonI, moonColor) * 1.30,
-                       distFade * 0.45);
+        reflCol = lerp(reflCol, skyRef, distFade * 0.45);
     }
     // 反射混入水体吸收色 (掠射镜面不至于雪白; 波面粗糙度散射部分反射)
     float3 waterTint = lerp(shallowCol, deepCol, 0.6) * 2.2;
@@ -270,7 +289,9 @@ float4 main(PS_IN i) : SV_Target {
         float mB = maskTex.Sample(sampMask, iuv + float2(0, sw)).r;
         float mR = maskTex.Sample(sampMask, iuv + float2(sw, 0)).r;
         float mL = maskTex.Sample(sampMask, iuv + float2(-sw, 0)).r;
-        shore = saturate(max(max(m - mB, m - mR), m - mL) * 3.0);  // 靠岸度
+        // 靠岸度 — smoothstep软跟软肩 (#9656: 梯度直取的硬边=泡沫带
+        // 与水面之间的切割线, S曲线两端零斜率彻底柔化过渡)
+        shore = smoothstep(0.02, 0.98, saturate(max(max(m - mB, m - mR), m - mL) * 3.0));
     }
     float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shore * 0.8) + deepMixBias);
     // 清澈度直接缩放吸收深度 (#9644): clarity=1 → 近乎全透 (鱼群/湖底清晰
@@ -280,6 +301,18 @@ float4 main(PS_IN i) : SV_Target {
     float2 refrOff = n.xz * (0.028 * refrStr) * (1.0 - distFade);
     float2 refrUV = saturate(iuv + refrOff);
     float3 bottom = pow(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb, 2.2);
+    // 水下粒子层 (#9657): 折射底部合成粒子overlay — 鱼群经波浪折射+水体
+    // 吸收染色呈现水下观感 (overlay已合成于海洋之下, 此处为折射采样源);
+    // alpha平滑门槛: 剔除GL FBO背景的低alpha噪声底, 只合成实体精灵
+    // (鱼/涟漪环); 画外/无粒子时 alpha=0 零影响
+    {
+        float2 sp = imageUVToScreenUV(refrUV) * screenSize;      // 窗口像素
+        float2 puv = (sp - partOrig) / max(partSize, float2(1.0, 1.0));
+        if (partFlip > 0.5) puv.y = 1.0 - puv.y;   // interop纹理上下翻转
+        float4 pov = partTex.Sample(samp, saturate(puv));
+        float pa = smoothstep(0.25, 0.55, pov.a);  // 背景低alpha噪声→0
+        bottom = lerp(bottom, pow(pov.rgb, 2.2), pa);
+    }
     float3 absorb = lerp(shallowCol, deepCol, depthN);
     float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
@@ -311,22 +344,23 @@ float4 main(PS_IN i) : SV_Target {
     // 边缘消隐 (#9629 二次强化): ①噪声与浪尖阈值宽过渡 smoothstep
     // ②总量再乘一层大尺度低频羽化 — 泡沫斑块在自身范围内逐级柔和淡出,
     // 两侧边界无硬切; ③软上限后再 S 塑形 (高泡沫量时曲线仍有效)
-    float foamNoise = skFbm2(xz * 0.55 + windXZ * time * 0.8, 4, 2.5, 0.55);
+    // #9656: 泡沫相对静止 — 平流系数0.8→0.025 (极慢漂移=内部缓慢变化),
+    // 不再随风快速流动
+    float foamNoise = skFbm2(xz * 0.55 + windXZ * time * 0.025, 4, 2.5, 0.55);
     foamNoise = smoothstep(0.30, 0.75, foamNoise);
     float crest = smoothstep(0.45, 1.15, ws.crest) * foamNoise;
     crest *= saturate(1.0 - distFade * 0.6);
-    // 岸边泡沫 (#9642-12): 基量×1.8 + 常驻底 0.62 (海浪拍岸持续白沫,
-    // 正弦仅做±0.38 呼吸起伏 — 旧版正弦门控会在半周期把泡沫清零)
+    // 岸边泡沫 (#9642-12/#9656): 常驻白沫 + 极慢呼吸 (周期~63s 的涌浪
+    // 拍岸节律, 旧的 1.9Hz 快速起伏已移除)
     float shoreFoam = shore * 1.8 * smoothstep(0.10, 0.45, foamNoise)
-                    * (0.62 + 0.38 * sin(t * 0.7 + foamNoise * 6.283 - time * 1.9));
-    // 雨滴泡沫: 阈值收紧 (微风/声浪的 ambient 小涟漪峰值不应触发,
-    // 仅真实雨滴冲击 (大凹陷) 翻白
-    float rainFoam = smoothstep(0.05, 0.42, abs(rip.z)) * foamNoise;
+                    * (0.72 + 0.28 * sin(time * 0.10 + foamNoise * 6.283));
+    // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称
+    // 小幅涟漪不再触发全面白沫; 旧0.05阈值被尾流场全域击穿)
+    float rainFoam = smoothstep(0.12, 0.42, -rip.z) * foamNoise;
     float foamRaw = (crest + shoreFoam + rainFoam) * foamAmt;
     // 大尺度羽化: 第二层低频噪声只做衰减 (0.55~1.0) — 泡沫斑块轮廓
-    // 二次柔化但绝不新增覆盖区域 (0 覆盖处仍为 0)
-    float feather = smoothstep(0.30, 0.55,
-                               skFbm2(xz * 0.22 + windXZ * time * 0.3, 3, 2.4, 0.55));
+    // 二次柔化但绝不新增覆盖区域 (0 覆盖处仍为 0); 静态 (#9656)
+    float feather = smoothstep(0.30, 0.55, skFbm2(xz * 0.22, 3, 2.4, 0.55));
     foamRaw = min(foamRaw, 1.30) * lerp(0.55, 1.0, feather);
     float foam = saturate(foamRaw);
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率

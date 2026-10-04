@@ -1628,6 +1628,12 @@
     "水波 (涟漪特效)": "Ripples (classic)",
     "已切回经典水波折射 (交互/雨滴仍生效)": "Back to classic ripple refraction (interaction/rain still active)",
     "关": "Off",
-    "暴雨": "Downpour"
+    "暴雨": "Downpour",
+    "多云": "Partly Cloudy",
+    "云海翻涌": "Rolling Cloud Sea",
+    "云演化 (延时翻滚)": "Cloud Evolution (Timelapse)",
+    "降水强度": "Precipitation Intensity",
+    "⚡闪": "⚡Flash",
+    "高级": "Advanced"
   }
 }

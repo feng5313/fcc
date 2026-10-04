@@ -1510,6 +1510,12 @@
     "水波 (涟漪特效)": "Ondulations (classique)",
     "已切回经典水波折射 (交互/雨滴仍生效)": "Retour à la réfraction classique (interaction/pluie actives)",
     "关": "Off",
-    "暴雨": "Averse"
+    "暴雨": "Averse",
+    "多云": "Partiellement nuageux",
+    "云海翻涌": "Mer de nuages déferlante",
+    "云演化 (延时翻滚)": "Évolution des nuages (timelapse)",
+    "降水强度": "Intensité des précipitations",
+    "⚡闪": "⚡Éclair",
+    "高级": "Avancé"
   }
 }

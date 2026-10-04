@@ -27,6 +27,12 @@ void frame();
 /// (含本帧全部动态特效: 天空/云/海洋/粒子) 到历史纹理, 供下一帧 SSR 反射
 void updateHistory();
 
+/// 粒子overlay纹理注入 (#9657): 折射底部合成水下粒子(鱼群); 主循环在
+/// frame() 前传入 (srv=nullptr 关闭; flip=interop纹理上下翻转标记;
+/// ox/oy/ow/oh=overlay绘制矩形(窗口像素) — 纹理按该矩形映射, 图片非满
+/// 窗时 screenUV≠纹理UV, 必须用矩形换算)
+void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh);
+
 void shutdown();
 
 } // namespace dx11ocean
