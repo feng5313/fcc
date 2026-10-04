@@ -1020,6 +1020,12 @@ void warmUpForFirstFrame() {
 bool shouldRun() {
     // 特效级别=无 — 水波全禁
     if (aq::effectsDisabled()) return false;
+    // 海洋水体模式 (#9656三轮): 海洋开启+水面mask → 高度场常驻 (鼠标
+    // 轨迹波/雨雹冲击供 ocean interactionRipple 采样; 旧版需雨发射器才
+    // 跑仿真 = 海洋模式下鼠标波纹完全无响应的根因)
+    if (weather::params().oceanEnabled &&
+        fxcurvemask::active(fxcurvemask::Slot::Ripple))
+        return true;
     // 多 slot: 不以当前编辑槽 active_ 为准 (水面自动补的水波可能在其它槽)
     if (!particles::g_particleUI || !particles::g_particleSystem) return false;
     bool hasWeather = false;

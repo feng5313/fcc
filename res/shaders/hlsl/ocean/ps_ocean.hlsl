@@ -237,52 +237,60 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天空环境 (反射回退/环境光/雾色) ──
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
 
-    // ── SSR 平面反射 (#9624-5/#9642-5/#9658): 反射射线沿 rr 步进, 世界点逆投
-    //    影回画面采样。反射源=历史帧 (上一帧含天空/云/粒子全部动态特效),
-    //    无历史时回退当前场景快照; 命中首个非水面像素 = 岸上山体/建筑/前景
-    //    景物; 出画/未命中 = 解析大气色续算。
-    //    #9658 条带根治: ①步长细化(6+t*0.15→3.5+t*0.08) ②逐像素抖动步进
-    //    起点打散离散步聚成的水平条带 ③采样逼近画面边缘(高度拉伸区)淡回
-    //    解析天空
+    // ── SSR 平面镜像反射 (#9656三轮重设计: 水线支点镜像+全FB不均匀拉伸) ──
+    // 镜面支点=当前列水线 (GPU列向二分搜索 mask 顶缘, mask本就在GPU):
+    // 倒影根部 1:1 上下镜像贴合岸物 (旧版绕 horizonV 镜像+tan减半: 支点错+
+    // 源压回岸带自身 → 无上下镜像观感, 且源落水区被回退解析天空=平板色带)。
+    // 深度方向不均匀拉伸: φ(u)=top·(1-(1-u)^γ), γ=dMax/top → 根部斜率=1(镜像),
+    // 近处收敛到图片顶 — 完整FB(天空/云/岸景/粒子)全利用, 无裁切无出界。
     float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
-    float3 rr = reflect(rd, n);
-    // 反射仰角保底随相机高度抬升 (#9656二轮-8: camH>5m 条带根治) —
-    // 仰角下限锁住逆投影命中点远离图片顶部强压缩区 = 限制反射纹理
-    // 高度压缩范围; camH=5→0.04rad, 12m→0.096rad (命中点离地平线≥8%fov)
-    rr.y = max(rr.y, clamp(camH * 0.008, 0.02, 0.15));
-    rr = normalize(rr);
-    float3 P = rd * t;                              // 水面命中点 (相机在 y=camH, P=rd*t)
-    float stepLen = 3.5 + t * 0.08;                 // 步长随距离增大 (远处粗采样)
-    // P += rr * stepLen * skHash12(i.pos.xy * 1.37 + 29.7);  // [A/B验证: 抖动疑似碎屑源]
-    float3 skyRef = skSkyRadiance(rr, sunDir, turbidity, moonI, moonColor) * 1.30;
-    float3 reflCol = 0.0;
-    bool hit = false;
-    [unroll] for (int k = 0; k < 12; k++) {
-        P += rr * stepLen;
-        float2 suv = worldToImageUV(P);
-        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
-        if (maskTex.Sample(sampMask, suv).r > 0.5) continue;   // 跳过水面自身(自反射)
-        // 注: HLSL 不允许对纹理对象三元选择 (fxc 内部错误崩溃, 4e8762b9
-        //     曾致 ps_ocean 编译失败→海洋pass整死+每帧900ms重试);
-        //     histOn 为 CB 常量级条件, 显式分支连贯不打散
-        float3 hitCol;
-        if (histOn > 0.5)
-            hitCol = histTex.Sample(samp, imageUVToScreenUV(suv)).rgb;
-        else
-            hitCol = sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb;
-        // 边缘衰减 (#9658): 逼近画面边缘=逆投影高度压缩区 → 淡回解析天空
-        float edge = smoothstep(0.0, 0.10, suv.x) * smoothstep(1.0, 0.90, suv.x)
-                   * smoothstep(0.0, 0.12, suv.y) * smoothstep(1.0, 0.88, suv.y);
-        reflCol = lerp(skyRef, pow(hitCol, 2.2), edge);
-        hit = true;
-        break;
+    float3 rrMir = float3(rd.x, -rd.y, rd.z);       // 镜像方向 (解析天空用)
+    float3 skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 1.30;
+    // 当前列水线: [0, iuv.y] 二分搜索 mask 顶缘 (mask单调向下填充假设)
+    float yLo = 0.0, yHi = iuv.y;
+    [unroll] for (int k = 0; k < 8; k++) {
+        float ym = 0.5 * (yLo + yHi);
+        if (maskTex.Sample(sampMask, float2(iuv.x, ym)).r > 0.5) yHi = ym;
+        else yLo = ym;
     }
-    if (!hit) {
-        reflCol = skyRef;
-    } else {
-        // 远距反射细节收敛 (像素密度低 → 远处反射趋近雾化的天空色)
-        reflCol = lerp(reflCol, skyRef, distFade * 0.45);
-    }
+    float waterY = yHi;
+    // 波面法线扰动 → uv 偏移: 距水线越远(=近处水面)扰动越大 (根部稳/近处碎
+    // =倒影拉丝), 垂直分量额外拉伸产生条状 streak
+    float dpt = max(iuv.y - waterY, 0.0);
+    float dBelow = saturate(dpt * 2.5);
+    float2 wob = float2(n.x, n.z) * (0.55 * dBelow + 0.045);
+    float2 wobUV = float2(wob.x * 0.35, wob.y - wob.y * 0.55 * dBelow);
+    // 不均匀拉伸映射 (方向不变式, 与水线位置无关): φ=C·u^β, β<1 →
+    // 斜率单调递减: 根部压缩窄带(倒影紧贴水线=拉伸小), 底部内容铺开(拉伸大)。
+    // C=min(top, s1·dMax/β): 源跨度够小时=完整FB(底部行映射图片顶); 极端
+    // 窄水带(top>dMax/β)时源跨度饱和于s1拉伸, 永不出界无钳制条带。
+    // (旧版γ=dMax/top同时强求根部1:1+完整FB, top>dMax时数学上被迫凸化=
+    // 底部压缩方向翻转 — 参数化伪影非物理, 已废弃)
+    float top = max(waterY, 1e-3);                  // 水线上方可用FB高度
+    float dMax = max(1.0 - waterY, 1e-3);           // 该列水区高度
+    float u = saturate(dpt / dMax);
+    const float betaE = 0.60;                       // 拉伸指数(<1: 根压底拉)
+    // #9702/#9703: 相机离水高度 = 反射天空露出量 (越高看到的天空越多) —
+    // 低相机(0.5m)=岸带镜像窄带为主, 高相机=天空尽量全露 (楔形窄水带也
+    // 放开到8·dMax, #9702二改: 6m封顶+0.917系数使大量天空永不可见)。
+    // 波场世界足迹(t=camH/-rd.y)与远距雾化同时随高度变化 (3D一致性通道)。
+    float satH = saturate((camH - 0.5) / 11.5);
+    float C = min(top, dMax * lerp(0.30, 8.0, satH));
+    float phi = C * pow(u, betaE);
+    float2 suv = float2(iuv.x + wobUV.x, waterY - phi + wobUV.y);
+    suv = saturate(suv);
+    // 源出画(图片顶/侧缘) → 淡回解析天空
+    float edge = smoothstep(0.0, 0.02, suv.x) * smoothstep(1.0, 0.98, suv.x)
+               * smoothstep(0.0, 0.03, suv.y);
+    // 源行选择: mask水行(含堤岸走道) → sceneTex(海洋pass前的照片原景, 防
+    // histTex上帧水反馈回路); 非水行 → histTex(上一帧全特效, 含粒子倒影)
+    float wHist = (histOn > 0.5)
+        ? (1.0 - smoothstep(0.35, 0.65, maskTex.Sample(sampMask, suv).r)) : 0.0;
+    float3 hitCol = lerp(pow(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb, 2.2),
+                         pow(histTex.Sample(samp, imageUVToScreenUV(suv)).rgb, 2.2),
+                         wHist);
+    float3 reflCol = lerp(skyRef, hitCol, edge);
+    reflCol = lerp(reflCol, skyRef, distFade * 0.35);   // 远处收敛雾化
     // 反射混入水体吸收色 (掠射镜面不至于雪白; 波面粗糙度散射部分反射)
     float3 waterTint = lerp(shallowCol, deepCol, 0.6) * 2.2;
     reflCol *= lerp(float3(1, 1, 1), saturate(waterTint), 0.68) * 0.86;
@@ -290,18 +298,21 @@ float4 main(PS_IN i) : SV_Target {
     // ── 折射: 采原图 + 水深吸收 (近岸清/远深蓝) ──
     float shore = 0.0;
     if (shoreFoamW > 0.001) {
-        float sw = max(shoreFoamW, 0.004);
-        float mB = maskTex.Sample(sampMask, iuv + float2(0, sw)).r;
-        float mR = maskTex.Sample(sampMask, iuv + float2(sw, 0)).r;
-        float mL = maskTex.Sample(sampMask, iuv + float2(-sw, 0)).r;
+        float sfs = max(shoreFoamW, 0.004);
+        // 四方向梯度 (#9656三轮: 旧版缺"上方"采样 — 岸线在画面上方的图
+        // (河岸/湖岸在上) 梯度恒0 → 岸边泡沫完全不显示)
+        float mB = maskTex.Sample(sampMask, iuv + float2(0, sfs)).r;
+        float mT = maskTex.Sample(sampMask, iuv + float2(0, -sfs)).r;
+        float mR = maskTex.Sample(sampMask, iuv + float2(sfs, 0)).r;
+        float mL = maskTex.Sample(sampMask, iuv + float2(-sfs, 0)).r;
         // 靠岸度 — smoothstep软跟软肩 (#9656: 梯度直取的硬边=泡沫带
         // 与水面之间的切割线, S曲线两端零斜率彻底柔化过渡)
-        shore = smoothstep(0.02, 0.98, saturate(max(max(m - mB, m - mR), m - mL) * 3.0));
+        float dEdge = max(max(max(m - mB, m - mT), m - mR), m - mL);
+        shore = smoothstep(0.02, 0.98, saturate(dEdge * 3.0));
     }
     float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shore * 0.8) + deepMixBias);
-    // 清澈度全链生效 (#9656二轮-6: 旧公式 clarity 只缩放吸收混合, 近岸恒清
-    // → 观感"参数无效"): ①低清澈度强制基础浑浊(近岸也雾) ②折射偏移随
-    // 浑浊度增强(毛玻璃感) — clarity=0/1 两端观感对比鲜明
+    // 清澈度全链 (#9656三轮: 低清澈=浑浊 → 水体更暗): ①低清澈强制深水
+    // 吸收主导 ②散射按清澈度压暗 (旧版反向混入亮雾色=越浑越亮的根因)
     depthN = max(depthN, (1.0 - clarity) * 0.75);
     float depthAbs = depthN * (1.0 - clarity * 0.95);
     float2 refrOff = n.xz * (0.028 * refrStr) * (1.0 - distFade)
@@ -324,13 +335,14 @@ float4 main(PS_IN i) : SV_Target {
     }
     float3 absorb = lerp(shallowCol, deepCol, depthN);
     float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
-    scatter += hazeCol * 0.20 * (1.0 - clarity);   // 浑浊白化 (悬浮颗粒漫射)
+    scatter *= 0.78 + 0.22 * clarity;    // 浑浊吸光: 低清澈压暗 (#9656三轮)
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
                           saturate(depthAbs));
 
-    // ── Fresnel (Schlick, 水F0=0.02) ──
-    float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
-    F = saturate(F * reflStr * 0.85);
+    // ── Fresnel (Schlick基准+艺术增益): F0 0.02物理中角度仅2~5%反射不可见
+    //    (#9656 v6平板蓝根因), 提到0.05+增益0.95让全FB倒影在深水区仍可辨 ──
+    float F = 0.05 + 0.95 * pow(1.0 - cosV, 5.0);
+    F = saturate(F * reflStr * 0.95);
 
     // ── 太阳/月亮 GGX 耀斑: 高光用平滑法线 (细节波/交互波减半 —
     //    毛细波高光收敛为耀道而非满屏散斑); 远距海面更平滑。
@@ -354,7 +366,7 @@ float4 main(PS_IN i) : SV_Target {
     // #9656二轮: worley 图集形态 (与云层同方案) + 随大波梯度变形 (泡沫贴
     // 波形流动) + 双相位内部慢演化 + 岸界三排波次带 (切割线根治)
     float2 fuv = xz * 0.55 + ws.grad * 0.85;      // 波变形: 梯度扭曲uv
-    fuv += windXZ * time * 0.025;                  // 极慢漂 (#9656)
+    fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
     float3 wn1 = worleyTex.Sample(sampW, fuv).rgb;
     float foamNoise = dot(wn1, float3(0.52, 0.32, 0.16));
     // 内部演化: ~20s 慢乒乓双相位 (泡沫自身缓慢翻新, 非快速流动)

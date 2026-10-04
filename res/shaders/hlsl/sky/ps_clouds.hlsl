@@ -11,6 +11,12 @@
 //   - 光照: 向光 March (Beer-Powder) + 双叶 HG 相位 + 多散射八度近似
 //         + 天空环境光 (高度渐变) + 月光/暮光
 //   - 帧间随机抖动起始步长 (去带状), 远距淡出 (大气透视)
+//
+// #9656三轮: 应风主指令恢复 4020a78e 的 ALU fbm 形态 (纹理化两轮
+// 引入洋葱纹/羽毛/棋盘格/放射条纹伪影) — 在原基底上仅做三处安全增量:
+//   ① 风偏移取负 (云沿面板风向漂移, 与雨/浪一致)
+//   ② 演化区域随机相位 (双尺度高频场调制, 整层同步胀缩根治)
+//   ③ 晨昏金边增强 (clayjohn 式)
 // ============================================================================
 #include "hlsl/common/sky_common.hlsl"
 
@@ -59,20 +65,6 @@ cbuffer CB : register(b0) {
 #define cflashX       r10.z
 #define cflashY       r10.w
 
-// 云形态图集 t1 (#9712 洋葱纹/羽毛根治): R=Perlin-Worley质量场(perlin主导
-// 有机团块, worley正值基形态的径向渐变等值面=洋葱纹根因) G/A=perlin平滑
-// 扭曲场(worley梯度是径向辐条=羽毛根因) B=worley高频(减性边缘消蚀);
-// 双UV相位交叉淡化 — 等效128帧图集且零 ALU 噪声; 三平面采样保持体积感
-Texture2D cloudNoiseTex : register(t1);
-SamplerState sampW : register(s2);   // WRAP (dx11worley::wrapSamp, s2)
-
-// 三平面采样 (固定等权 — raymarch 方向多变, 稳定优先)
-float4 cloudTri(float3 p) {
-    return (cloudNoiseTex.Sample(sampW, p.xy)
-          + cloudNoiseTex.Sample(sampW, p.yz)
-          + cloudNoiseTex.Sample(sampW, p.zx)) * (1.0 / 3.0);
-}
-
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
 // 屏幕像素 → 图像 UV (与 ripples/sway 同一公式)
@@ -93,32 +85,32 @@ float cloudShape(float3 p) {
     float hp = smoothstep(0.0, 0.14, hf) * smoothstep(1.0, 0.38, hf);
     if (hp <= 0.0) return 0.0;
 
-    // 风偏移 (xz) + 轻微时间抬升演化; 漂移增益 4×: 物理风速(米/秒)在
-    // 千米级云场尺度上肉眼近乎静止, 放大后肉眼可见持续飘动 (#6)
-    float3 q = p + float3(windVec.x, 0.0, windVec.y) * time * 4.0;
+    // 风偏移 (xz): 采样域取 -wind → 云团沿 +windVec (面板风向) 漂移 —
+    // 与雨/浪同向 (#9656三轮: 旧 +wind 使云团逆风移动, 与粒子风向相反)
+    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time * 4.0;
     q *= noiseScale;
 
-    // 域扭曲: perlin 平滑场 (A主/G副通道) — 卷积状结构;
-    // #9712: worley 梯度=径向辐条(羽毛质感根因), 幅度也从 2.4 收敛到 0.8
-    float4 wq0 = cloudTri(q * 0.28);
-    float2 warp = float2(wq0.a - 0.5, wq0.g - 0.5);
-    float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 0.8;
+    // 域扭曲: 低频形态场扭曲主 FBM 采样域 → 卷积状结构 (静态场;
+    // 原时漂加速曾产生整体正弦扭动感, 已移除 #9656)
+    float2 warp = float2(skFbm2(q.xz * 0.28 + time * 0.006, 3, 2.6, 0.55),
+                         skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
+    float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
 
-    // 云形态: Perlin-Worley 质量场 R 通道 (#9712 — 每步1次三平面=3采样,
-    // 替代 skFbm3 5oct 逐oct ALU; evolve=0 单相位静态)
-    float4 w1 = cloudTri(wq * 0.85);
-    float shape = w1.r;
-    // 内部演化 (#9649/#9712): 双 UV 相位交叉淡化 — 相位2大偏移去相关;
-    // 演化速度×5 (evolve=1 → 12s一轮); 相位进度经低频通道空间调制 →
-    // 不同云区轮转错开 = 随机分布的独立生长/消亡 (整层同步缩放的根治)
+    // 内部演化 (#9649/#9656三轮): 两个静态相位场乒乓交叉淡化 — 云体原地
+    // 生长/消亡 (延时摄影翻滚), 无方向平移/无正弦扭曲; evolve=0 走单
+    // 采样路径 = 旧观感字节等效。
+    // 三轮: 相位进度经双尺度高频场空间调制 (~1km 宏观区 + ~400m 次级
+    // 混合) → 相邻云团各自错相 = 随机分布的独立生长/消亡方向 (整层
+    // 同步胀缩的根治); 速度×5 (evolve=1 → 12s一轮)
+    float shape = skFbm3(wq, 5, 2.42, 0.52);
     if (evolve > 0.01) {
+        float3 wq2 = wq + float3(37.7, 11.3, 53.1);   // 大偏移去相关第二相位
         float ph = time * evolve * (5.0 / 60.0);
-        // 区域随机进度 — 双尺度错相 (R质量场0.7轮宏观分区 + G中频0.45轮
-        // 次级混合 → 视场内多区独立演化方向, 非整层同步)
-        float local = frac(ph + w1.r * 0.70 + w1.g * 0.45);
-        float tt = abs(local * 2.0 - 1.0);          // 0→1→0 乒乓
-        float4 w2 = cloudTri(wq * 0.85 + float3(37.7, 11.3, 53.1));
-        shape = lerp(shape, w2.r, tt);
+        float v1 = skFbm3(wq * 0.90 + 17.0, 2, 2.7, 0.55);
+        float v2 = skFbm3(wq * 2.30 + 91.0, 2, 2.7, 0.55);
+        float local = frac(ph + v1 * 1.05 + v2 * 0.42);
+        float tt = abs(local * 2.0 - 1.0);            // 0→1→0 乒乓
+        shape = lerp(shape, skFbm3(wq2, 5, 2.42, 0.52), tt);
     }
     // 覆盖率→密度阈值: fbm 分布均值≈0.50, c=0.62 时阈值≈均值
     // (c=0 → 全无云; c=1 → 全覆盖); remap 带宽 0.20 控制云体饱满度
@@ -127,11 +119,10 @@ float cloudShape(float3 p) {
     d *= hp;
     if (d <= 0.004) return 0.0;
 
-    // 细节侵蚀: worley 高频 B 通道消蚀边缘 (weathering, Guerrilla 式 remap
-    // — 减性用法, worley 的正确角色 #9712); detailAmp 控制侵蚀量
-    // (0=无, 1=标准, 2=絮状)
+    // 细节侵蚀: 高频 FBM 消蚀边缘 (weathering, Guerrilla 式 remap) —
+    // detailAmp 控制侵蚀量 (0=无, 1=标准, 2=絮状)
     if (detailAmp > 0.01) {
-        float det = cloudTri(wq * 4.4 + float3(0.0, time * 0.02, 0.0)).b;
+        float det = skFbm3(wq * 5.3 + float3(0.0, time * 0.02, 0.0), 3, 2.45, 0.55);
         d = skRemap(d, det * 0.30 * detailAmp, 1.0, 0.0, 1.0);
     }
     // 锐化: smoothstep 曲线 → 团块边缘清晰 (去雾感)
@@ -179,22 +170,29 @@ float4 main(PS_IN i) : SV_Target {
                             float3(1, 1, 1), 0.25);
     float3 sunLit = sunColor * transmitW;
     // 月光弱于日光两个量级 (moonColor 已×0.25): 夜云呈暗灰不泛白;
-    // 阴天/全覆盖时云层自遮挡 → 直射光衰减为漫射灰光 (云幕压暗)
-    float occl = lerp(1.0, 0.42, saturate((saturate(coverage) - 0.35) / 0.65));
+    // 阴天/全覆盖时云层自遮挡 → 直射光+环境光衰减为漫射灰光 (云幕压暗;
+    // #9656五轮: 0.42→0.20 — 体积修复后od不再饱和, 需更深幕衰减达成
+    // storm天空比晴天暗的物理观感, cov≤0.35时系数=1零影响)
+    float occl = lerp(1.0, 0.12, saturate((saturate(coverage) - 0.35) / 0.65));
     float3 lightCol = (sunLit * 1.25 * sunUp
                      + moonColor * moonI * 0.75 * (1.0 - sunUp)) * occl;
     // 暮光期云底染霞 + 低角度前向散射金边 (修正气团后低仰角透射
-    // 为深橙而非 0 → 向阳云缘呈金边 #9)
-    float duskGlow = smoothstep(-0.24, 0.02, sunDir.y) * (1.0 - dayF);
+    // 为深橙而非 0 → 向阳云缘呈金边 #9); #9656三轮: 带拉宽 (-0.30~0.06)
+    float duskGlow = smoothstep(-0.30, 0.06, sunDir.y) * (1.0 - dayF);
     lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 1.1;
 
     // 天空环境光 (云内散射的四周天光)
     float3 ambient = skSkyRadiance(float3(0.0, 0.65, 0.75), sunDir, turbidity,
                                    moonI, moonColor);
 
-    // 步进 (帧间抖动去带状; 步长随距离拉伸)
+    // 步进 (帧间抖动去带状; #9656五轮: 自适应步长根治单层白剪影 —
+    // 旧固定 dt=max(壳程/n, 厚·0.06)=54m 配 σE=0.045 → 2.4 OD/步,
+    // 首步透射率即≈0.09 = 体积积分退化为表面 = 平坦白纸剪影根因)。
+    // 现近处细步长 (OD/步≤0.8 恢复体积层次) + 沿程指数增长 + 上限
+    // 厚度·0.25 (远距 grazing 长程覆盖), 步数预算不变零成本)
     float nSteps = clamp(steps, 12.0, 96.0);
-    float dt = max((t1 - t0) / nSteps, cloudThick * 0.06);
+    float dt = max(5.0, cloudThick * 0.02);
+    float dtCap = max(dt * 2.0, cloudThick * 0.25);
     float jitter = skHash12(i.pos.xy + frameId * 17.13) ;
     float t = t0 + dt * jitter;
 
@@ -203,15 +201,18 @@ float4 main(PS_IN i) : SV_Target {
     float phaseA = skPhaseHG(cosT, 0.76, -0.18, 0.28);
     float phaseB = skPhaseHG(cosT, 0.32, -0.10, 0.5);
 
-    // 云内闪电照亮 (#9656-D/二轮增强): 闪点为中心高斯晕, 只照亮云体(乘d)并受
+    // 云内闪电照亮 (#9656-D/二轮): 闪点为中心高斯晕, 只照亮云体(乘d)并受
     // 累积透射T自遮挡 — 云层内部区域闪亮而非全屏白闪
     float2 fduv = iuv - float2(cflashX, cflashY);
     float3 cloudFlash = float3(1.0, 0.97, 1.0) * cflashI
                       * exp(-dot(fduv, fduv) * 20.0) * 5.0;
 
-    // 消光系数 (1/m): 真实积云 ~0.02-0.06/m; 密度d为0~1归一化
-    float sigmaE = 0.045;
-    float sigmaS = 0.045;   // 云滴散射/消光比≈1
+    // 消光系数 (#9656五轮: 厚度自适应 σE=6/层厚 — 旧固定0.045/m 配 900m
+    // 层厚=40 OD, 向光od全饱和(e^-34)→多散射octave全灭→光照只剩均匀环境
+    // 项 = 平坦白纸剪影根因; 现 900m层≈6 OD → od在octave工作区间, 体积
+    // 明暗/厚度滑条直接控制云体不透明感; 密度d为0~1归一化)
+    float sigmaE = 6.0 / max(cloudThick, 100.0);
+    float sigmaS = sigmaE;  // 云滴散射/消光比≈1
     float3 Lacc = 0.0;
     float T = 1.0;
 
@@ -235,24 +236,39 @@ float4 main(PS_IN i) : SV_Target {
             // Powder 项: 深处增益边缘 (云的"银衬"感)
             float powder = 1.0 - exp(-od * sigmaE * 2.2);
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-            // 环境光: 天空色向灰白偏移 0.62 (云阴影偏灰白, 不返紫蓝)
-            float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62);
+            // 环境光: 天空色向灰白偏移 0.62 (云阴影偏灰白, 不返紫蓝);
+            // 乘 occl — 全覆盖云幕下天光被遮挡衰减 (E2E storm-sky-dark:
+            // 体积修复后od不再饱和, 不乘occl则阴天反而比晴天亮)
+            float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62)
+                       * occl;
             float3 scatter = ms * lerp(1.0, powder, 0.40) * phaseA
                            + amb * (0.30 + 0.70 * hf)
                            + cloudFlash;   // 云内闪电 (#9656)
             // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
             //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —
             //    低角度日光 (晨昏) 时薄缘被染成金边勾出云轮廓。
-            //    #9656二轮增强: 触发带加宽 (1-d*3) + 晨昏增益 2.6 + 阈值
-            //    降 (fwd^8) — 晨昏云层醒目金边 (#9677批次同诉求强化) ──
-            float edgeThin = saturate(1.0 - d * 3.0);
-            float fwd = pow(saturate(cosT), 8.0);
+            //    #9656三轮增强: 触发带加宽 (1-d*2.2) + 前向叶展宽 (fwd^4)
+            //    + 增益 3.2 — 晨昏云缘醒目金边 ──
+            //    #9656五轮: 四轮版(fwd^2+phaseA地板+平坦常数)日间中角度银边
+            //    放大10~40倍=云缘全线炸白碎纸化, 已回退。金边改纯加性扩展:
+            //    光源直取日光透射色(绕occl/sunUp衰减 — 日落光源弱才是金边
+            //    不可见真因) + duskGlow门控(=0时精确为零, 日间观感同基线)
+            //    + fwd^2·phaseA地板放宽视线对齐(日落太阳贴地平线, 高云夹角大)
+            float edgeThin = saturate(1.0 - d * 2.2);
+            float fwd = pow(saturate(cosT), 4.0);
             float3 silver = lightCol * edgeThin * fwd
-                          * (0.45 + 2.6 * duskGlow) * phaseA;
+                          * (0.55 + 3.2 * duskGlow) * phaseA;
+            // 金边轮廓: (1-4d)^2 收窄到最外缘薄环 → 描边式金边 (非整面暖洗)
+            silver += (skSunTransmit(sunDir.y, turbidity) * 3.0
+                     + float3(1.0, 0.42, 0.10) * 1.6)
+                    * pow(saturate(1.0 - d * 4.0), 2.0)
+                    * (pow(saturate(cosT), 1.5) * 7.0 * duskGlow)
+                    * max(phaseA, 0.5);
             Lacc += T * (scatter + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);
         }
         t += dt;
+        dt = min(dt * 1.045, dtCap);   // 自适应: 沿程指数增长封顶 (近细远粗)
     }
 
     // 远距大气透视: 远处云混入地平线色 (薄雾感)

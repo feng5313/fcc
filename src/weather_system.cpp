@@ -494,8 +494,8 @@ void syncWeatherParticles(float dt) {
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         // 云内闪: 1次/秒 × I (回闪连击 1~3 发, 间隔极短 → 肉眼读作一次频闪)
         if (u01(s_rng) < 1.0f - expf(-p.lightning * 1.0f * dt)) {
-            g_state.flash = 1.35f;                 // 二轮: 峰值增强(云内亮核)
-            g_state.flashScene = 0.32f;            // 二轮: 全图同步轻微亮(天空可见变化)
+            g_state.flash = 1.35f;                 // 云内亮核
+            g_state.flashScene = 0.10f;            // 全图轻微同步 (#9656三轮: ×0.3 降过亮)
             g_state.flashX = 0.12f + u01(s_rng) * 0.76f;
             float hTop = clampf(g_state.horizonV - 0.06f, 0.08f, 0.9f);
             g_state.flashY = 0.06f + u01(s_rng) * (hTop - 0.06f);
@@ -503,14 +503,15 @@ void syncWeatherParticles(float dt) {
                 g_state.flash = 1.0f;            // (衰减14/s, 70ms后仍>0.35,
             }                                    //  视觉合并为一次强闪)
         }
-        // 云外bolt: 1次/60秒 × I — 条纹仅顶半区(触及画面中线为限)
-        if (u01(s_rng) < 1.0f - expf(-p.lightning * dt / 60.0f)) {
+        // 云外bolt (#9656三轮): 1次/9秒 × I — 旧1次/分钟肉眼几乎看不到
+        // 闪电粒子 ("没有闪电粒子"根因); bolt发射窗0.05s
+        if (u01(s_rng) < 1.0f - expf(-p.lightning * dt / 9.0f)) {
             g_state.flash = 1.0f;
-            g_state.flashScene = 1.0f;
+            g_state.flashScene = 0.30f;           // 全量打光 (三轮: ×0.3)
             g_state.flashX = 0.2f + u01(s_rng) * 0.6f;
             float hTop = clampf(g_state.horizonV - 0.04f, 0.06f, 0.9f);
             g_state.flashY = 0.10f + u01(s_rng) * (hTop - 0.10f) * 0.55f;
-            s_boltWin = 0.034f;                  // ~2帧@60fps 窗口发1~2根
+            s_boltWin = 0.05f;                   // ~3帧@60fps 窗口发2~4根
         }
     }
 
@@ -526,7 +527,6 @@ void syncWeatherParticles(float dt) {
     static int s_precipId = -1;
     static int s_precipKind = -1;
     static int s_lightId = -1;
-    static int s_snowUpId = -1;    // 雪上飘卷扬流 (#9656二轮)
 
     // 面板/物理权威默认 (rpcMakeEmitter 同源) + 顶部发射带几何
     auto mkBase = [&](particles::ParticleType t, particles::EmitterConfig& c,
@@ -610,12 +610,10 @@ void syncWeatherParticles(float dt) {
 
     if (pType < 0) {
         if (s_precipId >= 0) { ps->removeEmitter(s_precipId); s_precipId = -1; s_precipKind = -1; }
-        if (s_snowUpId >= 0) { ps->removeEmitter(s_snowUpId); s_snowUpId = -1; }
     } else if (s_precipKind != p.precipKind) {
         if (s_precipId >= 0) ps->removeEmitter(s_precipId);
-        if (s_snowUpId >= 0) { ps->removeEmitter(s_snowUpId); s_snowUpId = -1; }
         particles::EmitterConfig c;
-        mkBase((particles::ParticleType)pType, c, true);
+        mkBase((particles::ParticleType)pType, c, true);   // 顶部出生带 (#9656三轮)
         c.emitRate = rate;
         c.maxParticles = maxp;
         c.textureIndex = tex;
@@ -631,30 +629,6 @@ void syncWeatherParticles(float dt) {
         applyWind(c, false);
         s_precipId = ps->addEmitter(c);
         s_precipKind = p.precipKind;
-        // 雪双流 (#9656二轮): 下落主流 + 上飘卷扬流 — 地表积雪被风卷起的
-        // 雪雾 (dirY=+1 慢速上飘 + 高湍流 + 小尺寸 + 强风感)
-        if (p.precipKind == 3) {
-            particles::EmitterConfig u;
-            mkBase(particles::ParticleType::SnowHail, u, false);
-            u.textureIndex = 0;
-            u.emitRate = rate * 0.30f;
-            u.maxParticles = maxp / 3;
-            u.colorAlpha = alpha * 0.75f;
-            u.sizeOverride = size * 0.55f;
-            u.speedOverride = 55.0f;          // 缓慢上飘
-            u.lifeOverride = 6.5f;
-            u.gravityOverride = -0.015f;      // 微负重力=持续升腾
-            u.windTurbulence = 2.6f;         // 强卷扬 (发射器风湍流)
-            u.windFactorOverride = 1.3f;     // 强风感
-            // 底部出生带 (画面下部 1/4 域, 贴"地面"卷起)
-            u.posY = -sh * 0.38f;
-            u.sizeY = sh * 0.26f;
-            u.sizeX = sw * 1.05f;
-            u.dirX = 0.0f; u.dirY = 1.0f;
-            applyWind(u, false);
-            u.windTurbulence = 2.2f;
-            s_snowUpId = ps->addEmitter(u);
-        }
     } else if (s_precipId >= 0) {
         // 已存在: 实时同步速率/容量/密度/透明度/大小/风 (强度滑条即时生效)
         particles::EmitterConfig& c = ps->getEmitter(s_precipId);
@@ -666,27 +640,35 @@ void syncWeatherParticles(float dt) {
         applyWind(c, false);
     }
 
-    // 闪电bolt发射器 (#9656-D / 二轮增强): 常态零速率; 云外bolt事件开
-    // 0.05s 发射窗 (90/s≈3~4根, max4封顶), 条纹域=顶半区 (最多触及画面中线)
+    // 闪电bolt发射器 (#9656-D/三轮): 常态零速率; 云外bolt事件开0.05s
+    // 发射窗 (90/s≈3~4根); 发射域=闪点邻域 (bolt出现在云闪处, 视觉连贯)
     if (p.lightning <= 1e-4f) {
         if (s_lightId >= 0) { ps->removeEmitter(s_lightId); s_lightId = -1; }
         s_boltWin = 0.0f;
     } else {
         if (s_boltWin > 0.0f) s_boltWin -= dt;
         const float lRate = s_boltWin > 0.0f ? 90.0f : 0.0f;
+        // 闪点 (图片UV) → 粒子坐标 (+Y上); 邻域盒
+        const float bx = (g_state.flashX - 0.5f) * sw;
+        const float by = (0.5f - g_state.flashY) * sh;
         if (s_lightId < 0) {
             particles::EmitterConfig c;
             mkBase(particles::ParticleType::Lightning, c, false);
-            c.posY = 0.0f;
-            c.sizeY = sh * 0.5f;      // 云层内→画面中线 (#9656: 不再全图)
+            c.posX = bx;
+            c.posY = by;
+            c.sizeX = sw * 0.22f;
+            c.sizeY = sh * 0.16f;
             c.emitRate = lRate;
-            c.maxParticles = 4;
+            c.maxParticles = 6;
             applyWind(c, true);
             s_lightId = ps->addEmitter(c);
         } else {
             particles::EmitterConfig& c = ps->getEmitter(s_lightId);
             c.emitRate = lRate;
-            c.sizeY = sh * 0.5f;
+            c.posX = bx;
+            c.posY = by;
+            c.sizeX = sw * 0.22f;
+            c.sizeY = sh * 0.16f;
         }
     }
 }
@@ -841,6 +823,10 @@ void registerEnv() {
                       [] { return params().foamAmount; },
                       [](double v) { params().foamAmount = (float)v; },
                       "泡沫量 0~2");
+    env.registerFloat("weather.shoreFoamWidth",
+                      [] { return params().shoreFoamWidth; },
+                      [](double v) { params().shoreFoamWidth = (float)v; },
+                      "岸边泡沫带宽(图片UV) 0~0.15 (#9656三轮: 原漏注册env)");
     env.registerFloat("weather.reflectionStr",
                       [] { return params().reflectionStr; },
                       [](double v) { params().reflectionStr = (float)v; },

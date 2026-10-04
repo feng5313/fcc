@@ -194,22 +194,33 @@ float3 starField(float3 rd, float intensity) {
     // 增强: 带宽聚焦(30) + 内部细纹尺度加密(9/15) + 亮度提升 —
     // "星河带"质感而非雾团
     float3 mwN = float3(-0.8676, -0.1984, 0.4560);
-    float band = exp(-pow(dot(rq, mwN), 2.0) * 30.0);
+    float bd = dot(rq, mwN);
+    float band = exp(-bd * bd * 30.0);
     if (band > 0.02) {
-        // 银河质感 = 柔和雾底 + 尘埃暗缝 + 双层密集微星 (非团块雾,
-        // smoothstep锐化会产生积云状团块 — 实测修正 #9656二轮)
-        float neb = skFbm3(rq * 9.0, 4, 2.5, 0.55);
-        float dust = skFbm3(rq * 15.0 + 5.7, 3, 2.7, 0.6);
-        float mw = neb * saturate(1.0 - dust * 1.35) * band;
-        col += float3(0.55, 0.62, 0.85) * mw * (0.07 + 0.13 * dens) * intensity;
-        col += float3(0.7, 0.65, 0.6) * mw * mw * (0.05 + 0.10 * dens) * intensity;
-        // 微星双层: 稀疏亮微点 + 密集暗微点 (星河带的"沙"质感)
+        // 银河 (#9656三轮 固定函数重设计): 旧 skFbm3 星云=积云状白云感;
+        // 改全固定函数 — 带轮廓 + 中央亮核(沿银经) + 固定尘埃暗缝 + 色带
+        // (蓝白外围 → 暖黄核 → 红缘), 零时变噪声零雾团
+        float lon = atan2(rq.x, rq.z);                    // 银经 (近似)
+        float core = exp(-bd * bd * 260.0);               // 中央亮核 (窄)
+        float warp = bd - 0.045 * sin(lon * 2.0 + 0.9);   // 带中心微扭 (真实弯曲)
+        float bandW = exp(-warp * warp * 42.0);
+        // 尘埃暗缝: 银经固定函数 (真实大裂缝在人马-船底方向)
+        float dust = 0.50 + 0.26 * sin(lon * 2.0 + 1.7)
+                   - 0.42 * exp(-pow(sin(lon - 0.8), 2.0) * 6.0)
+                   - 0.18 * exp(-pow(sin(lon + 2.2), 2.0) * 9.0);
+        dust = saturate(dust);
+        float mwI = bandW * dust * (0.42 + 0.58 * core);
+        // 色带: 外围蓝白 → 核心暖黄 → 尘缘暗红
+        float3 mwCol = lerp(float3(0.52, 0.60, 0.86), float3(0.95, 0.83, 0.58), core);
+        mwCol = lerp(mwCol, float3(0.55, 0.36, 0.32), saturate(abs(bd) * 3.2) * 0.5);
+        col += mwCol * mwI * (0.10 + 0.12 * dens) * intensity;
+        // 密集点星: 固定hash网格两层 (星河的"沙"质感, 全固定无噪声)
         float ms1 = skHash12(floor(rq.xy * 640.0) + floor(rq.zz * 640.0) * 7.31)
-                  * band * saturate(neb * 1.4);
-        col += float3(0.85, 0.90, 1.0) * step(0.958, ms1) * 1.7 * intensity;
+                  * bandW * dust;
+        col += float3(0.85, 0.90, 1.0) * step(0.935, ms1) * 1.5 * intensity;
         float ms2 = skHash12(floor(rq.xy * 320.0) + floor(rq.zz * 320.0) * 3.71)
-                  * band * saturate(neb * 1.3);
-        col += float3(0.72, 0.78, 0.95) * step(0.87, ms2) * 0.45 * intensity;
+                  * bandW * dust;
+        col += float3(0.68, 0.75, 0.95) * step(0.80, ms2) * 0.5 * intensity;
     }
     return col * intensity * night * night * horizExt;
 }
