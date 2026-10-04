@@ -240,8 +240,14 @@ float4 main(PS_IN i) : SV_Target {
         float2 suv = worldToImageUV(P);
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
         if (maskTex.Sample(sampMask, suv).r > 0.5) continue;   // 跳过水面自身(自反射)
-        float3 hitCol = (histOn > 0.5 ? histTex : sceneTex)
-                            .Sample(samp, imageUVToScreenUV(suv)).rgb;
+        // 注: HLSL 不允许对纹理对象三元选择 (fxc 内部错误崩溃, 4e8762b9
+        //     曾致 ps_ocean 编译失败→海洋pass整死+每帧900ms重试);
+        //     histOn 为 CB 常量级条件, 显式分支连贯不打散
+        float3 hitCol;
+        if (histOn > 0.5)
+            hitCol = histTex.Sample(samp, imageUVToScreenUV(suv)).rgb;
+        else
+            hitCol = sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb;
         reflCol = pow(hitCol, 2.2);
         hit = true;
         break;

@@ -128,8 +128,8 @@ float3 starField(float3 rd, float intensity) {
         float neb = skFbm3(rd * 7.0, 4, 2.5, 0.55);
         float dust = skFbm3(rd * 11.0 + 5.7, 3, 2.7, 0.6);   // 尘埃带
         float mw = neb * saturate(1.15 - dust * 1.25) * band;
-        col += float3(0.55, 0.62, 0.85) * mw * (0.05 + 0.06 * dens) * intensity;
-        col += float3(0.7, 0.65, 0.6) * mw * mw * (0.04 + 0.05 * dens) * intensity;
+        col += float3(0.55, 0.62, 0.85) * mw * (0.06 + 0.11 * dens) * intensity;
+        col += float3(0.7, 0.65, 0.6) * mw * mw * (0.05 + 0.09 * dens) * intensity;
     }
     return col * intensity * night * night * horizExt;
 }
