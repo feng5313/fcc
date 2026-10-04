@@ -1522,6 +1522,13 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         if (gpu->create(d3dDev, /*lite=*/true)) {
             m_gpu = std::move(gpu);
             m_gpuInterop = true;
+            // #9640: create后立即unbind — 旧单阶段init在主线程makeCurrent+
+            // rc_create后才unbind; 两阶段lazy-rc把rc_create移渲染线程,
+            // 主线程若保持ctx current(gle=170 ERROR_BUSY), 渲染线程
+            // makeCurrent失败 → rc_create "not supported" 被迫回退SW丢
+            // GL interop。此处释放, 渲染线程createRenderContextInThread
+            // 自行makeCurrent。
+            m_gpu->unbind();
             dbgPrint("[视频] GPU路径: lite-GL 上下文已建 (standby=%d, 晋升免重建ctx)\n",
                      (int)standby);
         } else {
