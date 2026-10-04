@@ -295,6 +295,92 @@ void VideoPlayer::invalidatePublishedSW() {
     }
 }
 
+void VideoPlayer::createRenderContextInThread() {
+    // #9640: 渲染线程lazy rc创建(原initFinish主线程rc段逐行等价搬运)。
+    // 线程独占GL ctx(m_gpuInterop时makeCurrent)与mpv; 失败按原序回退SW。
+    auto t0 = std::chrono::steady_clock::now();
+    int err = 0;
+#ifdef _WIN32
+    if (m_useDx11 && m_gpuInterop && m_gpu) {
+        // lite-GL 槽出生即建 GL render context（渲染时才需 GL 上下文
+        // current；创建时 getProcAddress 也要求 current）。
+        m_gpu->makeCurrent();
+        mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
+            {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+        if (err < 0) {
+            dbgPrint("[视频] GPU OpenGL render_context_create 失败: %s，回退 SW\n",
+                     mpv_error_string(err));
+            m_gpu->destroy();
+            m_gpu.reset();
+            m_gpuInterop = false;
+            // GL 回退 SW：恢复 SW 安全的 hwdec/rotate（SW 旋转崩溃防护）
+            mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+            mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+            mpv_set_property_string(m_mpv, "video-rotate", "no");
+            m_appliedRotate.store(-1, std::memory_order_relaxed);
+        } else {
+            m_gpu->unbind();
+        }
+    }
+#endif
+    if (m_useDx11 && !m_mpvGl) {
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    }
+    if (err < 0 || !m_mpvGl) {
+        dbgPrint("[视频] lazy render_context_create 失败(渲染线程): %s (useDx11=%d)\n",
+                 err < 0 ? mpv_error_string(err) : "null ctx", m_useDx11);
+        m_rcFailed.store(true, std::memory_order_release);
+        m_rcCreateInRenderThread.store(false, std::memory_order_release);
+        return;
+    }
+
+    mpv_render_context_set_update_callback(m_mpvGl, VideoPlayer::s_updateCallback, this);
+
+    // render() 内部默认对「帧显示目标时间」做阻塞等待 — SW路径设0立即返回
+    // (见原 initFinish 注释: 主线程~60fps消费节奏决定显示帧率)。
+    if (m_useDx11) {
+        int blockFlag = 0;
+        mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
+        mpv_render_context_set_parameter(m_mpvGl, blockParam);
+    }
+
+    mpv_observe_property(m_mpv, 1, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 2, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 3, "speed", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 4, "width", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 11, "video-params/w", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 12, "video-params/h", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 23, "video-out-params/w", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 24, "video-out-params/h", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
+    // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
+    mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NONE);
+    mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
+    mpv_observe_property(m_mpv, 10, "container-fps", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 22, "estimated-vf-fps", MPV_FORMAT_DOUBLE);
+    mpv_request_log_messages(m_mpv, "warn");
+
+    // 播放槽IMM声卡热插拔监听(原initFinish尾部; 预读槽省一轮回调)
+    if (!m_standby)
+        startAudioDeviceWatch();
+
+    m_rcCreateInRenderThread.store(false, std::memory_order_release);
+    double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+    dbgPrint("[视频] lazy rc创建完成(渲染线程): %.0fms\n", ms);
+}
+
 void VideoPlayer::renderThreadFunc() {
 #ifdef _WIN32
     // 播放槽渲染线程不用 TIME_CRITICAL。4K HEVC 实测(见 SW诊断日志):
@@ -343,6 +429,13 @@ void VideoPlayer::renderThreadFunc() {
         }
 #endif
         if (!m_mpvGl || !m_mpv) {
+            // #9640 lazy rc创建(渲染线程): initFinish把DX11路径的rc_create+
+            // callback+observe+IMM移到此处(GL探测在GPU高负载下可达60s,
+            // 主线程执行=忙碌)。完成后进正常循环; 失败置m_rcFailed(主线程
+            // 状态机后续诊断可查, 渲染线程保持空转不崩溃)。
+            if (m_rcCreateInRenderThread.load(std::memory_order_acquire) && m_mpv) {
+                createRenderContextInThread();
+            }
             Sleep(1);
             continue;
         }
@@ -1614,6 +1707,37 @@ bool VideoPlayer::initFinish() {
     // 与官方 lua 一致：initialize 后再确认一次（部分构建对 init 前 option 不生效）
     mpv_set_property_string(m_mpv, "options/audio-fallback-to-null", "yes");
     tRc0 = segMs();
+#ifdef _WIN32
+    if (useDx11) {
+        // #9640 lazy rc创建: rc_create的GL探测(WGL getProcAddress/扩展查询,
+        // GL卡=4090D)在GPU高负载(AI推理满载)下可达60s, 主线程执行=单帧卡死
+        // →忙碌。DX11路径的 rc_create+callback+observe+IMM 全部移渲染线程
+        // (它拥有GL ctx与mpv事件循环, L345空转分支等待rc就绪); 主线程仅
+        // startRenderThread(快速)。loadFile/promote只用mpv命令(不依赖
+        // render context), 首帧自然延后至rc就绪(display-gate hold语义正确)。
+        m_rcCreateInRenderThread.store(true, std::memory_order_release);
+        m_rcFailed.store(false, std::memory_order_release);
+        err = 0;  // 成功占位(下方err<0检查跳过)
+        tRc = segMs();
+        startRenderThread();
+        tRt = segMs();
+        // IMM监听也移渲染线程(createRenderContextInThread末尾) — COM枚举
+        // 在音频子系统忙时同样可能慢
+        tImm = segMs();
+        const size_t wsAfter = processWorkingSetBytes();
+        if (wsAfter > m_wsBeforeInit)
+            m_baseOverheadBytes = wsAfter - m_wsBeforeInit;
+        else
+            m_baseOverheadBytes = standby ? (48ull << 20) : (64ull << 20);
+        dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)"
+                 " [lazy-rc: 渲染线程异步创建 | finish主线程耗时=%.0fms]\n",
+                 useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0),
+                 tRt);
+        m_finishCalled = true;
+        return true;
+    }
+#endif
+    // ── 以下=GL backend路径(!useDx11)与极端fallback: 保持主线程原序 ──
 
     // Create render context based on backend
 #ifdef _WIN32

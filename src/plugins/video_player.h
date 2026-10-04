@@ -47,6 +47,10 @@ public:
     bool initCoreDone() const { return m_coreState.load(std::memory_order_acquire) == 2; }
     bool initCoreFailed() const { return m_coreState.load(std::memory_order_acquire) == 3; }
     bool initFinish();
+    /// #9640 lazy rc创建(渲染线程执行, initFinish DX11路径移交): rc_create的
+    /// GL探测在GPU高负载下可达60s, 主线程执行=单帧卡死忙碌; 渲染线程拥有
+    /// GL ctx与mpv事件循环, 此处执行主线程零卡顿(首帧自然延后)。
+    void createRenderContextInThread();
 
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
@@ -449,6 +453,8 @@ private:
     bool m_finishCalled = false;   // initFinish 已成功(幂等保护)
     size_t m_wsBeforeInit = 0;     // initBegin 时工作集(overhead 跨两阶段计算)
     bool m_aoDeadAtLoad = false;   // #9640 FILE_LOADED时AO死快照(音频链挂null, 恢复后须强制reload+aid cycle)
+    std::atomic<bool> m_rcCreateInRenderThread{false};  // #9640 lazy rc移交标志(渲染线程消费)
+    std::atomic<bool> m_rcFailed{false};                // lazy rc创建失败(诊断)
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;
