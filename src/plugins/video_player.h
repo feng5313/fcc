@@ -66,7 +66,8 @@ public:
     /// 排队/GL风暴/rc GL探测), AI满载下音乐照常秒响。
     static bool isAudioOnlyPath(const std::string& path);
 
-    bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
+    bool loadFile(const std::string& path, double startTime = -1.0,
+                  bool startPaused = false, bool hotReload = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
     /// DX11 GPU 硬解直出：渲染线程把帧写进 D3D11 共享纹理，主线程直接采样。
@@ -369,6 +370,21 @@ private:
     std::atomic<uint64_t> m_gpuPubCount{0};      // GPU 帧发布计数(渲染线程递增)
     std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
     std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace
+
+    // #9668 首帧看门狗 — 视频轨"硬解假死"运行期自适应。根因: hwdec 为显式
+    // 列表(nvdec-copy,d3d11va-copy)时，若该 codec 在本机无可用 hwdevice
+    // (NVDEC 无 AV1 / mpv d3d11 hwdevice init 失败)，lavc 逐帧 decode 报错
+    // 且永不产出帧 → 视频轨零发布(pos=0/无画面)，而音频时钟独立照播。
+    // 策略: 仅当"播放意图 + 视频参数就绪"连续 8s 零帧发布时，实测判定该
+    // codec 硬解假死 → 把它追加进 hwdec-codec 排除表并 replace 重载(软解)。
+    // 硬解健康的机器首帧秒出即解除武装、配置零改动 → 不影响通用性。
+    std::atomic<uint32_t> m_firstFrameT0Ms{0};   // 武装起点tick(0=未武装)
+    std::atomic<uint64_t> m_firstFramePubAt{0};  // 武装时发布计数基线
+    std::atomic<bool> m_firstFrameDone{false};   // 本文件已做过自适应(防循环)
+    std::string m_hwdecExcluded;                 // 会话级已实测假死codec表(逗号)
+
+    // #9668 首帧看门狗接口（渲染线程调用；武装条件在 tick 内自判）
+    void firstFrameWatchTick(uint32_t nowMs);
 
     // GL 队列楔死检测 — 渲染线程连续 20 次双 fence 超时后置位并停靠
     // （Sleep 等待），主线程 vp_acquire_gpu_frame 每帧检查并执行

@@ -19,6 +19,8 @@ extern void pluginLog(const char* fmt, ...);
 #include <mutex>
 #include <atomic>
 #include <memory>
+#include <set>
+#include <string>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -337,8 +339,13 @@ void VideoPlayer::flushPendingLoadAfterRc() {
     m_pendingLoadPath.clear();
     double st = m_pendingLoadStart;
     bool paused = m_pendingLoadPaused;
-    dbgPrint("[视频] lazy-rc完成, 补发挂起加载: %s\n", path.c_str());
-    loadFile(path, st, paused);
+    dbgPrint("[视频] lazy-rc完成, 补发挂起加载(热重载): %s\n", path.c_str());
+    // #9668: hotReload — 不停渲染线程。挂起场景=本槽从未成功加载任何文件
+    // (mpv 内无文件, 无残留事件), 渲染线程活着且空转等待；停线程再重启会
+    // 触发新线程 makeCurrent 失败(gle=2004, ctx 归属交接竞态, 实测 mt.mp4
+    // rc创建14s 后补发 → rt#2 首绑永久失败 → GL 渲染管线死 → 有声无画面)。
+    // 热重载: 跳过停线程/降级/事件排空/线程重启, 只走标志清零+loadfile。
+    loadFile(path, st, paused, /*hotReload=*/true);
 }
 
 void VideoPlayer::dropPendingLoad() {
@@ -346,6 +353,9 @@ void VideoPlayer::dropPendingLoad() {
     if (!m_hasPendingLoad) return;
     m_hasPendingLoad = false;
     dbgPrint("[视频] 丢弃过期挂起加载(已切走): %s\n", m_pendingLoadPath.c_str());
+    // 受理时预写的 currentPath 同步回滚(槽回到"无路径"状态)
+    if (m_currentPath == m_pendingLoadPath)
+        m_currentPath.clear();
     m_pendingLoadPath.clear();
 }
 
@@ -833,6 +843,13 @@ void VideoPlayer::renderThreadFunc() {
                 }
             }
         }
+#endif
+
+        // #9668: 首帧看门狗 — 视频轨"硬解假死"运行期自适应（细节见
+        // firstFrameWatchTick 注释）；纯音频/待命槽不参与。
+#ifdef _WIN32
+        if (m_videoEnabled && m_hasVideo && !m_standby)
+            firstFrameWatchTick((uint32_t)GetTickCount());
 #endif
 
         // Check if mpv has a new frame to render
@@ -1334,6 +1351,89 @@ void VideoPlayer::applyGpuHwdec() {
     // 零拷贝 nvdec/d3d11va 会与主机 D3D / NV lock 抢设备。copy 回 GL 再共享。
     mpv_set_property_string(m_mpv, "hwdec", "nvdec-copy,d3d11va-copy");
     mpv_set_property_string(m_mpv, "gpu-api", "opengl");
+}
+
+// #9668 首帧看门狗 — 视频轨"硬解假死"运行期自适应（渲染线程每轮调用）。
+// 根因: hwdec 为显式列表(nvdec-copy,d3d11va-copy)时，本机若该 codec 无可用
+// hwdevice（NVDEC 无 AV1 / mpv d3d11 hwdevice init 失败），lavc 逐帧 decode
+// 报错且永不产出帧 → 视频轨零发布(pos=0/无画面)，音频时钟独立照播。
+// 通用性: 只在"播放意图+视频参数就绪"连续 8s 零帧发布、且实测 mpv 处于硬解
+// 态时才动作 — 硬解健康的机器首帧秒出即解除武装、配置零改动。动作 = 把实测
+// 假死的 codec 追加进 hwdec-codec 排除表(会话累积) + replace 重载 → 软解出帧。
+void VideoPlayer::firstFrameWatchTick(uint32_t nowMs) {
+    if (!m_mpv || m_standby) return;
+    const uint32_t t0 = m_firstFrameT0Ms.load(std::memory_order_relaxed);
+    if (!t0) {
+        // 未武装：全部条件满足才起表（播放意图 + 视频轨参数就绪 + 本文件未做过）
+        if (m_firstFrameDone.load(std::memory_order_relaxed)) return;
+        if (m_paused || !m_hasVideo || !m_fileLoaded) return;
+        if (m_frameW <= 0 || m_frameH <= 0) return;
+        m_firstFramePubAt.store(m_gpuPubCount.load(std::memory_order_relaxed),
+                                std::memory_order_relaxed);
+        m_firstFrameT0Ms.store(nowMs, std::memory_order_relaxed);
+        return;
+    }
+    // 有帧发布 → 管线健康，解除武装并结束本文件监视（此后永不干预）
+    if (m_gpuPubCount.load(std::memory_order_relaxed) !=
+        m_firstFramePubAt.load(std::memory_order_relaxed)) {
+        m_firstFrameT0Ms.store(0, std::memory_order_relaxed);
+        m_firstFrameDone.store(true, std::memory_order_relaxed);
+        return;
+    }
+    // 用户已切走/暂停：不干预（窗口随文件切换在 loadFile 中重开）
+    if (m_paused) { m_firstFrameT0Ms.store(0, std::memory_order_relaxed); return; }
+    if ((int32_t)(nowMs - t0) < 8000) return;   // 首帧窗口未到（软解 4K60 首帧可达数秒）
+
+    // ── 超窗零帧：实测确认是否为"硬解假死"（不是则不动配置）──
+    char* hw = mpv_get_property_string(m_mpv, "hwdec-current");
+    const std::string hwcur = hw ? hw : "";
+    if (hw) mpv_free(hw);
+    char* codecS = mpv_get_property_string(m_mpv, "current-tracks/video/codec");
+    const std::string codec = codecS ? codecS : "";
+    if (codecS) mpv_free(codecS);
+    // hwdec-current=no/空 = 已在软解（首帧慢≠硬解假死）；codec 查不到 = 不瞎猜。
+    // 两种情形均只结束本文件监视，配置零改动。
+    if (codec.empty() || hwcur.empty() || hwcur == "no") {
+        m_firstFrameT0Ms.store(0, std::memory_order_relaxed);
+        m_firstFrameDone.store(true, std::memory_order_relaxed);
+        videoGpuLog("[视频] #9668 首帧看门狗: 8s零发布但非硬解态(hwdec=%s codec=%s) — 不动配置\n",
+                    hwcur.empty() ? "(none)" : hwcur.c_str(),
+                    codec.empty() ? "(none)" : codec.c_str());
+        return;
+    }
+
+    // 累积会话排除表（去重），"no,<codec1,codec2,...>" 语义 = 这些 codec 一律软解
+    std::set<std::string> ex;
+    size_t pos = 0;
+    while ((pos = m_hwdecExcluded.find(',', pos)) != std::string::npos) {
+        std::string tok = m_hwdecExcluded.substr(0, pos);
+        if (tok != "no" && !tok.empty()) ex.insert(tok);
+        m_hwdecExcluded.erase(0, pos + 1);
+    }
+    if (!m_hwdecExcluded.empty() && m_hwdecExcluded != "no") ex.insert(m_hwdecExcluded);
+    m_hwdecExcluded.clear();
+    ex.insert(codec);
+    std::string val = "no";
+    for (const auto& c : ex) { val += ","; val += c; }
+    mpv_set_property_string(m_mpv, "hwdec-codec", val.c_str());
+
+    // replace 重载（解码器按新 hwdec-codec 重建 → 软解出帧）；本文件监视到此为止
+    m_firstFrameT0Ms.store(0, std::memory_order_relaxed);
+    m_firstFrameDone.store(true, std::memory_order_relaxed);
+    m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
+    m_pendingPause = false;
+    m_pendingPauseCmd.store(0, std::memory_order_release);
+    m_paused = false;
+    m_fileLoaded = false;
+    m_videoReconfigured = false;
+    m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
+    m_hwdecLogged = false;
+    const std::string p = m_currentPath;
+    const char* args[] = {"loadfile", p.c_str(), "replace", nullptr};
+    const int r = mpv_command_async(m_mpv, 0, args);
+    videoGpuLog("[视频] #9668 首帧看门狗: 8s零发布+硬解态(hwdec=%s) — %s 实测假死, "
+                "hwdec-codec=%s + replace 重载转软解 ret=%d\n",
+                hwcur.c_str(), codec.c_str(), val.c_str(), r);
 }
 
 // 当前文件选中的视频轨是否只是「内嵌封面图」(attached picture/album art)。
@@ -2396,7 +2496,8 @@ void VideoPlayer::flushPendingAoReload() {
     m_aoDeadAtLoad = false;
 }
 
-bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
+bool VideoPlayer::loadFile(const std::string& path, double startTime,
+                           bool startPaused, bool hotReload) {
     // ---- MIDI 文件: 使用 midiOut API 播放 ----
     if (midi::isMidiFile(path)) {
         pluginLog("[loadFile] MIDI: %s (isMidi=%d handle=%p this=%p)\n",
@@ -2495,6 +2596,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
         m_pendingLoadStart = startTime;
         m_pendingLoadPaused = startPaused;
         m_hasPendingLoad = true;
+        // #9668: 受理即预写 currentPath(渲染线程此后可见最终路径) — 补发热
+        // 重载时无需再写(消除跨线程 string 竞态); 预读侧 prefetchDoSync 的
+        // active->currentPath()==path 判断也据此提前跳过重复预读。
+        m_currentPath = path;
         // #9652: 渲染线程可能已停靠(Ready预读槽requestRenderPark) — rc创建/
         // 重建无人执行=挂起永久滞留。拉起(startRenderThread幂等: running
         // =false时join旧线程(已退出, 立即返回)+起新线程消费rc请求)。
@@ -2502,7 +2607,11 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
             startRenderThread();
         return true;  // 受理(真正加载在rc完成后补发)
     }
-    if (m_renderThreadRunning.load(std::memory_order_relaxed))
+    // #9668: hotReload(挂起补发)不停线程 — 渲染线程活着且 current(ctx 归它),
+    // 停/重启会触发新线程 makeCurrent 失败(gle=2004, 实测永久失败 → GL 渲染
+    // 管线死 → 有声无画面)。此场景无旧文件(mpv 内无文件), 停线程防的
+    // "旧事件/旧像素 publish"风险不存在。
+    if (!hotReload && m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
 #ifdef _WIN32
     // 冻结防护: 线程已停时绝不能残留完整 interop。快速连切时本槽（旧
@@ -2510,7 +2619,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     // 新晋升槽的 upgradeNv 就会等设备 3 秒（渲染线程阻塞 = 画面冻结），连续
     // 切换逐次叠加成"卡顿 5 秒以上"。此处（gate 已持有 + 线程已停，GL 上下文
     // 归本线程独占）同步降级，设备即刻释放；lite 状态时为无开销 no-op。
-    if (m_gpu && !m_gpu->lite())
+    // #9668: hotReload 时线程活着(GL ctx 归渲染线程), 主线程绝不触碰 GL。
+    if (!hotReload && m_gpu && !m_gpu->lite())
         m_gpu->downgrade();
 #endif
 
@@ -2518,7 +2628,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     // 可能仍滞留在队列里。若不排空，新启动的渲染线程会把它们当成新文件的事件，
     // 误把 fileLoaded 置位、按旧 duration 触发错位 seek，甚至解码出上一文件的帧
     // 并在新路径下 publish —— 表现为「被跳过的视频帧后来插在另外两个视频之间」。
-    if (m_mpv) {
+    // #9668: hotReload 跳过 — 无旧文件即无残留事件; 且主线程 mpv_wait_event
+    // 与活跃渲染线程的事件循环争锁(实测拖慢), 本就该避免。
+    if (!hotReload && m_mpv) {
         for (;;) {
             mpv_event* ev = mpv_wait_event(m_mpv, 0);
             if (!ev || ev->event_id == MPV_EVENT_NONE) break;
@@ -2546,7 +2658,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
 #endif
     m_containerFps.store(0.0, std::memory_order_relaxed);
     // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
-    m_currentPath = path;
+    // #9668: hotReload 已在受理时预写, 跳过赋值(避免与活跃渲染线程的 string 竞态)
+    if (!hotReload)
+        m_currentPath = path;
     m_loadedPath.clear();
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
@@ -2681,6 +2795,17 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             const char* loopVal = loop ? "inf" : "no";
             mpv_set_property_string(mpv, "loop-file", loopVal);
             dbgPrint("[视频] FILE_LOADED: 应用 loop-file=%s\n", loopVal);
+
+            // #9668: 每个新文件 FILE_LOADED 重开首帧看门狗窗口（旧文件的监视
+            // 随文件终结；防循环的 done 也在此复位 — replace 重载后若软解首帧
+            // 同样超窗，tick 会以"非硬解态"分支结束监视，不会无限重载）。
+            // 音乐内嵌封面轨(mpv 不再推 UPDATE_FRAME)不武装：置 done 跳过。
+            if (self) {
+                self->m_firstFrameT0Ms.store(0, std::memory_order_relaxed);
+                self->m_firstFramePubAt.store(0, std::memory_order_relaxed);
+                self->m_firstFrameDone.store(mpvSelectedVideoIsAlbumArt(mpv),
+                                             std::memory_order_relaxed);
+            }
 
             // 重新应用音频滤镜（mpv 加载新文件时音频滤镜链被重置）
             if (self) {
