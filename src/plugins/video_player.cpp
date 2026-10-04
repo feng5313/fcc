@@ -1603,8 +1603,17 @@ bool VideoPlayer::initFinish() {
     bool useDx11 = m_useDx11;
     bool standby = m_standby;
     int err = 0;  // render_context_create 结果(原 init 内声明随 mpv_initialize 段移出)
+    // #9640: 分段计时 — 实测 initFinish 在 GPU 高负载下可达 60s, 需定位
+    // 罪魁段(render_context_create/startRenderThread/IMM监听)
+    auto tF0 = std::chrono::steady_clock::now();
+    auto segMs = [tF0]() {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - tF0).count();
+    };
+    double tRc0 = 0, tRc = 0, tRt = 0, tImm = 0;
     // 与官方 lua 一致：initialize 后再确认一次（部分构建对 init 前 option 不生效）
     mpv_set_property_string(m_mpv, "options/audio-fallback-to-null", "yes");
+    tRc0 = segMs();
 
     // Create render context based on backend
 #ifdef _WIN32
@@ -1704,13 +1713,16 @@ bool VideoPlayer::initFinish() {
     mpv_request_log_messages(m_mpv, "warn");
 
     // Start async render thread for SW (DX11) path
+    tRc = segMs();
     if (useDx11) {
         startRenderThread();
     }
+    tRt = segMs();
 
     // 仅播放槽监听声卡热插拔；预读槽省一轮 IMM 回调
     if (!standby)
         startAudioDeviceWatch();
+    tImm = segMs();
 
     const size_t wsAfter = processWorkingSetBytes();
     if (wsAfter > m_wsBeforeInit)
@@ -1718,8 +1730,10 @@ bool VideoPlayer::initFinish() {
     else
         m_baseOverheadBytes = standby ? (48ull << 20) : (64ull << 20); // 回退估计
 
-    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)\n",
-             useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0));
+    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)"
+             " [finish分段: opts=%.0f rc_create=%.0f render_thread=%.0f imm=%.0fms]\n",
+             useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0),
+             tRc0, tRc - tRc0, tRt - tRc, tImm - tRt);
     m_finishCalled = true;
     return true;
 }
