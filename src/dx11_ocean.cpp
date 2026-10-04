@@ -11,6 +11,7 @@
 
 #include "dx11_ocean.h"
 #include "dx11_context.h"
+#include "dx11_worley.h"   // #9656二轮: 泡沫worley图集
 #include "adaptive_quality.h"
 #include "dx11_ripples.h"
 #include "fx_curve_mask.h"
@@ -411,13 +412,17 @@ void frame() {
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     cb.histOn = s_histSrv ? 1.0f : 0.0f;
 
-    ID3D11ShaderResourceView* srvs[6] = { s_sceneSrv,
+    ID3D11ShaderResourceView* wsrv = dx11worley::srv();   // t6 (#9656二轮)
+    if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
+        g_dx11.context->PSSetSamplers(2, 1, &ws);   // s2 WRAP (drawQuad只设s0/s1)
+    ID3D11ShaderResourceView* srvs[7] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
                                                      : fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           s_histSrv ? s_histSrv : s_sceneSrv,
-                                          s_partSrv };   // t5 粒子overlay (#9657)
+                                          s_partSrv,   // t5 粒子overlay (#9657)
+                                          wsrv ? wsrv : s_sceneSrv };  // t6 worley(占位同mask惯例)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;

@@ -11,6 +11,7 @@
 
 #include "dx11_sky.h"
 #include "dx11_context.h"
+#include "dx11_worley.h"
 #include "adaptive_quality.h"
 #include "fx_curve_mask.h"
 #include "weather_system.h"
@@ -82,7 +83,7 @@ struct CBClouds {                 // 160B
     float screenSize[2], frameId, farKm;         // r9
     float evolve, flashI, flashX, flashY;        // r10 (#9649演化 + #9656云内闪)
 };
-struct CBSky {                    // 160B
+struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
     float imageCenter[2], imageDisp[2];          // r0
     float cosSin[2], horizonV, fovV;             // r1
     float aspect, time, exposure, edgeFade;      // r2
@@ -93,6 +94,13 @@ struct CBSky {                    // 160B
     float starInt, fogDensity, dayF, cloudOn;    // r7
     float screenSize[2], cloudCoverage, occlBits;      // r8 (#9634/#9641 遮挡位掩码)
     float imgMeanLum, lightInfluence, flash, pad2;   // r9 (#9631/#9632)
+    float rotR0[4];                              // r10 天球旋转矩阵行0 (#9656二轮)
+    float rotR1[4];                              // r11
+    float rotR2[4];                              // r12
+    float planet0[4];                            // r13 xyz=世界方向 w=亮度 (#9656二轮)
+    float planet1[4];                            // r14
+    float planet2[4];                            // r15
+    float planet3[4];                            // r16
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -118,6 +126,117 @@ ID3D11RenderTargetView* s_cloudRtv = nullptr;
 ID3D11ShaderResourceView* s_cloudSrv = nullptr;
 int s_cloudW = 0, s_cloudH = 0;
 int s_cloudScalePct = -1;   // 建RT时的分辨率百分比 (变更重建)
+
+// ── 真实星空 (#9656二轮): 亮星星表 StructuredBuffer t6 ──
+// 布局 stride=32B: [0]=float4 dir_eq(xyz赤道系单位向量, w=星等),
+//                  [1]=float4 meta(x=色温0..3, y=尺寸倍率, z=亮度倍率, w=保留)
+static ID3D11Buffer* s_starBuf = nullptr;
+static ID3D11ShaderResourceView* s_starSrv = nullptr;
+
+struct StarDef { float raH, dec, mag, colorIdx, sizeMul, ampMul; };
+// 主要星座骨干 ~60 颗 (RA小时, Dec度, 星等, 色0蓝白/1白/2黄/3橙红)
+static const StarDef kStars[] = {
+    // 猎户座
+    {6.752, -16.72, -1.46, 0, 1.0, 1.0},   // Sirius 大犬(随猎户冬空)
+    {5.55,   7.41,  0.42, 3, 1.0, 1.0},   // Betelgeuse 参宿四
+    {5.24,  -8.20,  0.13, 0, 1.0, 1.0},   // Rigel 参宿七
+    {5.42,   6.35,  1.64, 0, 0.9, 1.0},   // Bellatrix 参宿五
+    {5.80,  -9.67,  2.09, 1, 0.8, 1.0},   // Saiph 参宿六
+    {5.53,  -0.30,  2.23, 0, 0.8, 1.0},   // Alnitak 腰带东
+    {5.60,  -1.20,  1.69, 0, 0.8, 1.0},   // Alnilam 腰带中
+    {5.68,  -1.94,  1.77, 0, 0.8, 1.0},   // Mintaka 腰带西
+    // 大熊座北斗
+    {11.06, 61.75,  1.79, 2, 1.0, 1.0},   // Dubhe 天枢
+    {11.03, 56.38,  2.37, 1, 0.8, 1.0},   // Merak 天璇
+    {11.90, 53.70,  2.44, 1, 0.8, 1.0},   // Phecda 天玑
+    {12.26, 57.03,  3.31, 1, 0.7, 0.9},   // Megrez 天权
+    {12.90, 55.96,  1.77, 1, 0.9, 1.0},   // Alioth 玉衡
+    {13.40, 54.93,  2.23, 1, 0.8, 1.0},   // Mizar 开阳
+    {13.79, 49.31,  1.86, 0, 0.9, 1.0},   // Alkaid 摇光
+    {2.53,  89.26,  1.98, 2, 1.0, 1.0},   // Polaris 北极星(小熊)
+    {14.85, 74.16,  2.08, 1, 0.8, 1.0},   // Kochab 帝(小北斗)
+    // 仙后座 W
+    {0.675, 56.54,  2.24, 2, 0.9, 1.0},   // Schedar 王良四
+    {0.15,  59.15,  2.28, 1, 0.8, 1.0},   // Caph 王良一
+    {0.945, 60.72,  2.47, 0, 0.8, 1.0},   // Tsih 策
+    {1.43,  60.24,  2.68, 1, 0.7, 1.0},   // Ruchbah 阁道三
+    {1.9,   60.72,  3.35, 1, 0.6, 0.9},   // Segin
+    // 天鹅座北十字
+    {20.69, 45.28,  1.25, 1, 1.0, 1.0},   // Deneb 天津四
+    {20.37, 40.26,  2.23, 1, 0.8, 1.0},   // Sadr 天津一
+    {20.77, 33.97,  2.48, 2, 0.7, 1.0},   // Gienah
+    {19.75, 45.13,  2.87, 1, 0.7, 1.0},   // Delta Cyg
+    {19.51, 27.96,  3.05, 2, 0.7, 1.0},   // Albireo 辇道增七
+    // 天蝎座
+    {16.49, -26.43, 1.06, 3, 1.0, 1.0},   // Antares 心宿二
+    {17.56, -37.10, 1.62, 0, 0.8, 1.0},   // Shaula 尾宿八
+    {17.62, -43.00, 1.86, 1, 0.7, 1.0},   // Sargas
+    {16.00, -22.62, 2.29, 0, 0.7, 1.0},   // Dschubba 房宿四
+    // 夏季大三角 + 春秋亮星
+    {18.615, 38.78, 0.03, 0, 1.0, 1.0},   // Vega 织女
+    {19.846, 8.87,  0.77, 1, 1.0, 1.0},   // Altair 牛郎
+    {14.26, 19.18, -0.05, 2, 1.0, 1.0},   // Arcturus 大角
+    {13.42, -11.16, 0.97, 0, 1.0, 1.0},   // Spica 角宿一
+    {10.13, 11.97,  1.35, 0, 0.9, 1.0},   // Regulus 轩辕十四
+    // 冬春亮星
+    {5.28,  46.00,  0.08, 2, 1.0, 1.0},   // Capella 五车二
+    {4.60,  16.51,  0.85, 3, 1.0, 1.0},   // Aldebaran 毕宿五
+    {5.44,  28.61,  1.65, 1, 0.8, 1.0},   // Elnath 五车五
+    {7.655, 5.22,   0.34, 2, 1.0, 1.0},   // Procyon 南河三
+    {7.45,  28.03,  1.14, 3, 0.9, 1.0},   // Pollux 北河三
+    {7.58,  31.89,  1.57, 1, 0.8, 1.0},   // Castor 北河二
+    // 飞马座大四边形
+    {23.08, 15.21,  2.49, 1, 0.8, 1.0},   // Markab 室宿一
+    {23.06, 28.08,  2.42, 2, 0.8, 1.0},   // Scheat 室宿二
+    {0.22,  15.18,  2.83, 1, 0.7, 1.0},   // Algenib 壁宿一
+    {21.74, 9.87,   2.38, 2, 0.8, 1.0},   // Enif 危宿三
+    // 南天 (低纬可见, 增天象真实感)
+    {12.44, -63.10, 0.76, 0, 0.9, 1.0},   // Acrux 十字架二
+    {12.79, -59.69, 1.25, 0, 0.8, 1.0},   // Mimosa 十字架三
+    {6.40,  -52.70, -0.74, 0, 1.0, 1.0},  // Canopus 老人星
+    {14.06, -60.37, 0.61, 0, 0.9, 1.0},   // Hadar 马腹一
+    {14.66, -60.83, -0.27, 2, 1.0, 1.0},  // Rigil Kent 南门二
+    {22.96, -29.62, 1.16, 1, 0.9, 1.0},   // Fomalhaut 北落师门
+    {9.47,  -8.66,  2.00, 3, 0.8, 1.0},   // Alphard 星宿一
+    {17.57, 12.56,  2.08, 1, 0.8, 1.0},   // Rasalhague 侯
+};
+
+// 行星定义: 黄道经度初值/公转周期(游戏天, 夸张可感知)/亮度/色温idx
+struct PlanetDef { float lon0, periodDays, amp; int colorIdx; };
+static const PlanetDef kPlanets[] = {
+    {131.0f,  8.0f,  3.2f, 2},   // 金星 (昏星, 最亮)
+    {290.0f, 20.0f, 1.1f, 3},   // 火星 (红)
+    { 25.0f, 60.0f, 2.2f, 1},   // 木星
+    {330.0f, 120.0f, 1.0f, 2},  // 土星
+};
+
+static void ensureStarBuf() {
+    if (s_starSrv || !g_dx11.device) return;
+    const int n = sizeof(kStars) / sizeof(kStars[0]);
+    std::vector<float> data;
+    data.reserve((size_t)n * 8);
+    for (const StarDef& s : kStars) {
+        float ra = s.raH * 3.14159265f / 12.0f;
+        float dec = s.dec * 3.14159265f / 180.0f;
+        float cd = cosf(dec);
+        // 赤道系: x=cos(dec)cos(ra), y=cos(dec)sin(ra), z=sin(dec)
+        data.push_back(cd * cosf(ra)); data.push_back(cd * sinf(ra));
+        data.push_back(sinf(dec));     data.push_back(s.mag);
+        data.push_back(s.colorIdx);    data.push_back(s.sizeMul);
+        data.push_back(s.ampMul);      data.push_back(0.0f);
+    }
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.ByteWidth = (UINT)(data.size() * sizeof(float));
+    D3D11_SUBRESOURCE_DATA srd = { data.data(), 0, 0 };
+    if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_starBuf))) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+    sv.Format = DXGI_FORMAT_R32_FLOAT;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sv.Buffer.NumElements = (UINT)data.size();
+    g_dx11.device->CreateShaderResourceView(s_starBuf, &sv, &s_starSrv);
+}
 
 bool ensureShaders() {
     if (s_vs && s_psClouds && s_psSky && s_shaderGen == (int)shaderMgr::version())
@@ -531,9 +650,13 @@ void frame() {
             cb.screenSize[1] = (float)g_dx11.height;
             cb.frameId = (float)(s_frameId % 1024);
             cb.farKm = 40.0f;
-            ID3D11ShaderResourceView* srvs[1] = { nullptr };
-            drawQuad(s_cloudRtv, s_cloudW, s_cloudH, s_psClouds, srvs, 0,
-                     s_cbClouds, &cb, sizeof(cb));
+            // worley图集 t1 + WRAP采样器 s2 (#9656二轮: 云演化纹理化, 零ALU噪声)
+            ID3D11ShaderResourceView* wsrv = dx11worley::srv();
+            ID3D11ShaderResourceView* srvs[2] = { nullptr, wsrv };
+            if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
+                g_dx11.context->PSSetSamplers(2, 1, &ws);   // drawQuad只设s0/s1
+            drawQuad(s_cloudRtv, s_cloudW, s_cloudH, s_psClouds, srvs,
+                     wsrv ? 2 : 0, s_cbClouds, &cb, sizeof(cb));
         }
     }
 
@@ -568,6 +691,50 @@ void frame() {
     cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
     cb.flash = st.flashScene;             // #9632/#9656 全图打光=云外bolt分量
                                           // (云内闪仅0.15, 主打云层内部)
+    // ── 天球旋转 + 行星 (#9656二轮): 恒星时使天球绕北天极旋转 —
+    //    链: dir_world = A · M0 · dir_eq
+    //    M0: 赤道系→世界系基变换 (北天极z→世界(0,sL,-cL), RA6h→东+X);
+    //        北极星(0,0,1)→M0→天轴方向 (常显不落 ✓)
+    //    A : 绕世界天轴 w 转 -θ_sid (恒星东升西落); timeOfDay 24h=一周
+    //    (实测修正: 原直接 Rodrigues·dir_eq 缺基变换, 北极星被转到地平线) ──
+    {
+        const float lat = 35.0f * 3.14159265f / 180.0f;
+        const float sL = sinf(lat), cL = cosf(lat);
+        const float M0[3][3] = { { 1, 0, 0 },
+                                 { 0, cL, sL },
+                                 { 0, sL, -cL } };
+        const float wx = 0.0f, wy = sL, wz = -cL;      // 世界天轴(北天极)
+        const float theta = -2.0f * 3.14159265f * p.timeOfDay / 24.0f;
+        const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
+        const float A[3][3] = {
+            { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },
+            { wy * wx * t + wz * s, c + wy * wy * t,      wy * wz * t - wx * s },
+            { wz * wx * t - wy * s, wz * wy * t + wx * s, c + wz * wz * t      },
+        };
+        float R[3][3];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                R[i][j] = A[i][0] * M0[0][j] + A[i][1] * M0[1][j] + A[i][2] * M0[2][j];
+        memcpy(cb.rotR0, R[0], sizeof(float) * 3);
+        memcpy(cb.rotR1, R[1], sizeof(float) * 3);
+        memcpy(cb.rotR2, R[2], sizeof(float) * 3);
+        // 4行星: 黄道简化圆轨道 (黄经随游戏天推进, 夸张周期可感知运转)
+        // → 赤道系 (黄赤交角) → 世界方向 (同天球矩阵 R)
+        const float epsE = 23.44f * 3.14159265f / 180.0f;
+        const float gDays = (float)(st.timeSec / (std::max)(p.cycleSecPerDay, 1.0f));
+        float* dst[4] = { cb.planet0, cb.planet1, cb.planet2, cb.planet3 };
+        for (int i = 0; i < 4; i++) {
+            float lam = (kPlanets[i].lon0 + 360.0f * gDays / kPlanets[i].periodDays)
+                        * 3.14159265f / 180.0f;
+            float ex = cosf(lam);
+            float ey = sinf(lam) * cosf(epsE);
+            float ez = sinf(lam) * sinf(epsE);
+            dst[i][0] = R[0][0] * ex + R[0][1] * ey + R[0][2] * ez;
+            dst[i][1] = R[1][0] * ex + R[1][1] * ey + R[1][2] * ez;
+            dst[i][2] = R[2][0] * ex + R[2][1] * ey + R[2][2] * ez;
+            dst[i][3] = kPlanets[i].amp;
+        }
+    }
     // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地 (按需采样,
     // 未激活层绑天空 mask 占位避免未绑定采样 UB)
     const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
@@ -577,12 +744,14 @@ void frame() {
                           (grassActive ? 4 : 0));
 
     ID3D11ShaderResourceView* skySrv = fxcurvemask::srv(fxcurvemask::Slot::Sky);
-    ID3D11ShaderResourceView* srvs[6] = { s_sceneSrv, s_cloudSrv, skySrv,
+    ensureStarBuf();   // #9656二轮: 亮星星表 t6 (一次)
+    ID3D11ShaderResourceView* srvs[7] = { s_sceneSrv, s_cloudSrv, skySrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
-                                          grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv };
+                                          grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
+                                          s_starSrv };
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, 6,
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, s_starSrv ? 7 : 6,
              s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
@@ -598,6 +767,9 @@ void shutdown() {
     destroyScene();
     destroyCloudRT();
     destroyMeanRT();
+    dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
+    SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
+    SAFE_RELEASE(s_starSrv);
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psClouds);
     SAFE_RELEASE(s_psSky);

@@ -46,7 +46,7 @@ struct Params {
     float snowAmount = 1.0f;       // (保留) 降雪密度倍率
 
     // ── 大气 ──
-    float turbidity = 2.8f;        // 浑浊度 1.5~10 (2 晴空 6 霾 10 浓雾)
+    float turbidity = 2.0f;        // 浑浊度 0~10 (0纯瑞利湛蓝 #9677; 2 晴空 6 霾 10 浓雾)
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
     // ── 体积云 ──
@@ -78,7 +78,7 @@ struct Params {
     float reflectionStr = 1.0f;    // 反射强度 0~2
     float refractionStr = 1.0f;    // 折射强度 0~2
     float clarity = 0.45f;         // 清澈度 0~1 (高=透见湖底)
-    float sunGlitter = 1.0f;       // 太阳耀斑 0~2
+    float sunGlitter = 0.2f;       // 太阳耀斑 0~2 (#9656二轮: 默认减档)
     float rippleStr = 1.0f;        // 交互波强度 0~2 (鼠标/雨/声浪)
     float shoreFoamWidth = 0.03f;  // 岸边泡沫带宽 (图片UV) 0~0.15
 

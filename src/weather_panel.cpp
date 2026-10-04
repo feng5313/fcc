@@ -100,7 +100,7 @@ void skySection() {
 
     // ── 天空 / 大气 ──
     sectionTitle(_("天空与大气"));
-    sliderF(_("大气浑浊度"), &p.turbidity, 1.5f, 10.0f);
+    sliderF(_("大气浑浊度"), &p.turbidity, 0.0f, 10.0f);
     sliderF(_("地平线雾"), &p.fogDensity, 0.0f, 1.0f);
     sliderF(_("星空强度"), &p.starIntensity, 0.0f, 2.0f);
     sliderF(_("曝光"), &p.exposure, 0.3f, 2.0f);

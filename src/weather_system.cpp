@@ -248,8 +248,8 @@ const Preset* builtinPresets(int* count) {
         {"晴朗正午", []() {   // 晴朗正午
             Params p;
             p.timeOfDay = 13.5f; p.cloudCoverage = 0.15f; p.cloudDensity = 0.42f;
-            p.turbidity = 2.0f; p.fogDensity = 0.05f; p.starIntensity = 0.6f;
-            p.waveHeight = 0.35f; p.sunGlitter = 1.2f; p.moonPhase = 0.5f;
+            p.turbidity = 1.2f; p.fogDensity = 0.0f; p.starIntensity = 0.6f;
+            p.waveHeight = 0.35f; p.sunGlitter = 0.2f; p.moonPhase = 0.5f;
             return p; }()},
         {"多云", []() {                            // 多云
             Params p;
@@ -412,13 +412,13 @@ void frameUpdate(float dt) {
     // 动画钟
     g_state.timeSec += dt;
 
-    // 闪电闪灭衰减 (#9632: ~70ms 快衰减, 双闪感由泊松重触发)
+    // 闪电闪灭衰减 (#9632 / 二轮放慢: 云内闪要肉眼可辨云层明暗节奏)
     if (g_state.flash > 0.0f) {
-        g_state.flash *= expf(-dt * 14.0f);
+        g_state.flash *= expf(-dt * 8.0f);
         if (g_state.flash < 0.003f) g_state.flash = 0.0f;
     }
     if (g_state.flashScene > 0.0f) {   // 全图打光衰减略慢 (bolt余晖, #9656)
-        g_state.flashScene *= expf(-dt * 10.0f);
+        g_state.flashScene *= expf(-dt * 7.0f);
         if (g_state.flashScene < 0.003f) g_state.flashScene = 0.0f;
     }
 
@@ -494,8 +494,8 @@ void syncWeatherParticles(float dt) {
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         // 云内闪: 1次/秒 × I (回闪连击 1~3 发, 间隔极短 → 肉眼读作一次频闪)
         if (u01(s_rng) < 1.0f - expf(-p.lightning * 1.0f * dt)) {
-            g_state.flash = 1.0f;
-            g_state.flashScene = 0.15f;          // 主要在云内, 全图仅微亮
+            g_state.flash = 1.35f;                 // 二轮: 峰值增强(云内亮核)
+            g_state.flashScene = 0.32f;            // 二轮: 全图同步轻微亮(天空可见变化)
             g_state.flashX = 0.12f + u01(s_rng) * 0.76f;
             float hTop = clampf(g_state.horizonV - 0.06f, 0.08f, 0.9f);
             g_state.flashY = 0.06f + u01(s_rng) * (hTop - 0.06f);
@@ -526,6 +526,7 @@ void syncWeatherParticles(float dt) {
     static int s_precipId = -1;
     static int s_precipKind = -1;
     static int s_lightId = -1;
+    static int s_snowUpId = -1;    // 雪上飘卷扬流 (#9656二轮)
 
     // 面板/物理权威默认 (rpcMakeEmitter 同源) + 顶部发射带几何
     auto mkBase = [&](particles::ParticleType t, particles::EmitterConfig& c,
@@ -571,44 +572,48 @@ void syncWeatherParticles(float dt) {
         if (calm) {   // 闪电: 面板默认风0湍流0
             c.windBaseX = 0.0f; c.windBaseY = 0.0f; c.windTurbulence = 0.0f;
         } else {
+            // 云风0°=朝画面深处(Z+, 视觉向上) — 粒子屏幕Y向下, cos取负对齐
+            // (#9656二轮: 修复粒子风向与云风向视觉效果相反)
             c.windBaseX = sinf(windRad) * windStr;
-            c.windBaseY = cosf(windRad) * windStr;
+            c.windBaseY = -cosf(windRad) * windStr;
             c.windTurbulence = 1.0f;   // 面板默认湍流
         }
     };
 
     // 降水 kind → (type, rate, max, tex, alpha, vfxA) — 参数随强度滑条联动
-    // (#9656-C): 雨调 不透明度/密度/雨丝粗细; 雪雹 发射率2~30/大小2~12/
-    // 最大粒子300固定; I=1 时与旧权威默认一致 (雨rate40/max64/alpha0.3)
+    // (#9656-C / 二轮×4增强): 雨调 不透明度/密度/雨丝粗细; 雪雹 发射率/
+    // 大小域×4; I=1 雨rate160/max320/alpha0.7 (旧40/64/0.3观感太弱)
     const float I = clampf(p.precipIntensity, 0.05f, 1.0f);
     int pType = -1, tex = -1;
     float rate = 0, vfxA = 0.85f, alpha = 1.0f, size = 0.0f;
     int maxp = 64;
     switch (p.precipKind) {
-        case 1:  // 雨 (面板默认@I=1: rate40/max64/alpha0.3/粗细=基准)
+        case 1:  // 雨 (面板默认@I=1: rate160/max320/alpha0.70/粗细0.85)
             pType = (int)particles::ParticleType::Rain;
-            rate = 8.0f + 32.0f * I;            // 密度 8~40
-            maxp = 16 + (int)(48.0f * I + 0.5f); // 16~64
-            alpha = 0.10f + 0.20f * I;          // 不透明度 0.10~0.30
-            vfxA = 0.47f + 0.38f * I;           // 雨丝视觉密度 0.47~0.85
+            rate = 32.0f + 128.0f * I;           // 密度 32~160
+            maxp = 64 + (int)(256.0f * I + 0.5f); // 64~320
+            alpha = 0.25f + 0.45f * I;           // 不透明度 0.25~0.70
+            vfxA = 0.55f + 0.40f * I;            // 雨丝视觉密度 0.55~0.95
             break;
-        case 3:  // 雪 (flake变体0; 发射率2~30/大小2~12/上限300)
+        case 3:  // 雪 (flake变体0; 发射率8~120/大小8~40/上限600)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = 2.0f + 28.0f * I;
-            maxp = 300; tex = 0; size = 2.0f + 10.0f * I;
+            rate = 8.0f + 112.0f * I;
+            maxp = 600; tex = 0; size = 8.0f + 32.0f * I;
             break;
-        case 4:  // 冰雹 (实心雹变体4; 同雪参数域)
+        case 4:  // 冰雹 (实心雹变体4; 同雪增强域+减速修复不显示)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = 2.0f + 28.0f * I;
-            maxp = 300; tex = 4; size = 2.0f + 10.0f * I;
+            rate = 8.0f + 112.0f * I;
+            maxp = 600; tex = 4; size = 8.0f + 32.0f * I;
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
     }
 
     if (pType < 0) {
         if (s_precipId >= 0) { ps->removeEmitter(s_precipId); s_precipId = -1; s_precipKind = -1; }
+        if (s_snowUpId >= 0) { ps->removeEmitter(s_snowUpId); s_snowUpId = -1; }
     } else if (s_precipKind != p.precipKind) {
         if (s_precipId >= 0) ps->removeEmitter(s_precipId);
+        if (s_snowUpId >= 0) { ps->removeEmitter(s_snowUpId); s_snowUpId = -1; }
         particles::EmitterConfig c;
         mkBase((particles::ParticleType)pType, c, true);
         c.emitRate = rate;
@@ -617,9 +622,39 @@ void syncWeatherParticles(float dt) {
         c.colorAlpha = alpha;
         c.vfxA = vfxA;
         if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
+        // 冰雹修复 (#9656二轮): 1600px/s基准+图外出生带 → 穿越0.6s且尺寸小
+        // = 视觉"毫无效果"; 减速到420px/s (可见坠落轨迹) + 寿命3.2s
+        if (p.precipKind == 4) {
+            c.speedOverride = 420.0f;
+            c.lifeOverride = 3.2f;
+        }
         applyWind(c, false);
         s_precipId = ps->addEmitter(c);
         s_precipKind = p.precipKind;
+        // 雪双流 (#9656二轮): 下落主流 + 上飘卷扬流 — 地表积雪被风卷起的
+        // 雪雾 (dirY=+1 慢速上飘 + 高湍流 + 小尺寸 + 强风感)
+        if (p.precipKind == 3) {
+            particles::EmitterConfig u;
+            mkBase(particles::ParticleType::SnowHail, u, false);
+            u.textureIndex = 0;
+            u.emitRate = rate * 0.30f;
+            u.maxParticles = maxp / 3;
+            u.colorAlpha = alpha * 0.75f;
+            u.sizeOverride = size * 0.55f;
+            u.speedOverride = 55.0f;          // 缓慢上飘
+            u.lifeOverride = 6.5f;
+            u.gravityOverride = -0.015f;      // 微负重力=持续升腾
+            u.windTurbulence = 2.6f;         // 强卷扬 (发射器风湍流)
+            u.windFactorOverride = 1.3f;     // 强风感
+            // 底部出生带 (画面下部 1/4 域, 贴"地面"卷起)
+            u.posY = -sh * 0.38f;
+            u.sizeY = sh * 0.26f;
+            u.sizeX = sw * 1.05f;
+            u.dirX = 0.0f; u.dirY = 1.0f;
+            applyWind(u, false);
+            u.windTurbulence = 2.2f;
+            s_snowUpId = ps->addEmitter(u);
+        }
     } else if (s_precipId >= 0) {
         // 已存在: 实时同步速率/容量/密度/透明度/大小/风 (强度滑条即时生效)
         particles::EmitterConfig& c = ps->getEmitter(s_precipId);
@@ -631,21 +666,21 @@ void syncWeatherParticles(float dt) {
         applyWind(c, false);
     }
 
-    // 闪电bolt发射器 (#9656-D): 常态零速率; 云外bolt事件开 0.034s 发射窗
-    // (60/s×2帧≈1~2根, max2封顶), 条纹域=顶半区 (最多触及画面中线)
+    // 闪电bolt发射器 (#9656-D / 二轮增强): 常态零速率; 云外bolt事件开
+    // 0.05s 发射窗 (90/s≈3~4根, max4封顶), 条纹域=顶半区 (最多触及画面中线)
     if (p.lightning <= 1e-4f) {
         if (s_lightId >= 0) { ps->removeEmitter(s_lightId); s_lightId = -1; }
         s_boltWin = 0.0f;
     } else {
         if (s_boltWin > 0.0f) s_boltWin -= dt;
-        const float lRate = s_boltWin > 0.0f ? 60.0f : 0.0f;
+        const float lRate = s_boltWin > 0.0f ? 90.0f : 0.0f;
         if (s_lightId < 0) {
             particles::EmitterConfig c;
             mkBase(particles::ParticleType::Lightning, c, false);
             c.posY = 0.0f;
             c.sizeY = sh * 0.5f;      // 云层内→画面中线 (#9656: 不再全图)
             c.emitRate = lRate;
-            c.maxParticles = 2;
+            c.maxParticles = 4;
             applyWind(c, true);
             s_lightId = ps->addEmitter(c);
         } else {
@@ -708,8 +743,9 @@ void registerEnv() {
                       "月相 0新月~0.5满月~1");
     env.registerFloat("weather.turbidity",
                       [] { return params().turbidity; },
-                      [](double v) { params().turbidity = (float)v; },
-                      "大气浑浊度 1.5~10");
+                      [](double v) { params().turbidity =
+                          (float)(v < 0.0 ? 0.0 : (v > 10.0 ? 10.0 : v)); },
+                      "大气浑浊度 0~10 (#9677: 0=纯瑞利湛蓝)");
     env.registerFloat("weather.fogDensity",
                       [] { return params().fogDensity; },
                       [](double v) { params().fogDensity = (float)v; },

@@ -133,8 +133,10 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     float twiF = smoothstep(-0.28, -0.02, sunElev) * (1.0 - dayF); // 民用暮光余晖
 
     // ── 瑞利梯度: 天顶色 / 地平线色 随太阳高度与晨昏混合 ──
-    float3 zenDay = float3(0.055, 0.13, 0.38);
-    float3 horDay = float3(0.44, 0.58, 0.83);
+    // #9677: 天顶加深加饱和 (纯瑞利湛蓝), 低浊区 (<0.8) 完全无灰化 —
+    // 浑浊度0+雾0 → 高饱和深蓝天空
+    float3 zenDay = float3(0.036, 0.105, 0.42);
+    float3 horDay = float3(0.36, 0.52, 0.88);
     float3 zenNight = float3(0.0022, 0.0045, 0.011);
     float3 horNight = float3(0.010, 0.017, 0.036);
     float3 horDusk = float3(0.98, 0.38, 0.12);
@@ -146,8 +148,9 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     hor = lerp(hor, horDusk, duskF * 0.9);
     hor = lerp(hor, hor * 0.55 + float3(0.10, 0.07, 0.12), twiF * 0.6);
 
-    // 浑浊度: 地平线雾霭增白, 天顶变灰
-    float hz = saturate(turbidity / 10.0);
+    // 浑浊度: 地平线雾霭增白, 天顶变灰 — 低浊纯净区后移 (#9677:
+    // t<0.8 零灰化=纯瑞利; hz 曲线 (t-0.8)/9.2)
+    float hz = saturate((turbidity - 0.8) / 9.2);
     hor = lerp(hor, float3(0.72, 0.74, 0.75) * lerp(1.0, 0.45, dayF * 0.0 + 1.0) * (0.25 + 0.75 * dayF), hz * 0.55);
     zen = lerp(zen, zen * 0.6 + float3(0.10, 0.11, 0.13) * dayF, hz * 0.45);
 
