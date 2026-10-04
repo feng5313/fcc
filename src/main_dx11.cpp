@@ -82,6 +82,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
 #include <windowsx.h>
+#include <tlhelp32.h>
 #include <mmsystem.h> // timeBeginPeriod/timeEndPeriod
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "winmm.lib")
@@ -1518,6 +1519,74 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
   glfwDestroyWindow(gw);
   glfwTerminate();
   return rv;
+}
+
+// 卡顿现场快照 (#9705): 主循环帧间隔超2s时枚举本进程全部线程抓RIP+所在
+// 模块偏移(仅 GetThreadContext, 无 StackWalk64/符号锁; 跨线程 Suspend 每线程
+// 仅数 ms 且 10s 冷却) — 显存紧张/WDDM整理期的"假死卡顿"此前只有帧间隔日志
+// 无现场证据(实测 pump=10180ms/pres=3000ms 无法定位持有者)。fcc.exe 内偏移
+// 可用 build\Release\fcc.map 事后符号化。跳过主线程(即本检测点自身)。
+static void dumpStallThreadSnapshot(double dtMs) {
+  static double s_lastDumpT = -100.0;
+  double now = platformGetTime();
+  if (now - s_lastDumpT < 10.0) return;
+  s_lastDumpT = now;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return;
+  DWORD pid = GetCurrentProcessId();
+  DWORD selfTid = GetCurrentThreadId();
+  THREADENTRY32 te{};
+  te.dwSize = sizeof(te);
+  int n = 0;
+  dbgPrint("[卡顿现场] dt=%.0fms 全线程RIP快照(主线程=本检测点):\n", dtMs);
+  if (Thread32First(snap, &te)) {
+    do {
+      if (te.th32OwnerProcessID != pid || te.th32ThreadID == selfTid) continue;
+      HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE,
+                            te.th32ThreadID);
+      if (!h) continue;
+      if (SuspendThread(h) != (DWORD)-1) {
+        CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_CONTROL;
+        if (GetThreadContext(h, &ctx)) {
+#ifdef _M_X64
+          uint64_t rip = (uint64_t)ctx.Rip;
+#else
+          uint64_t rip = (uint64_t)ctx.Eip;
+#endif
+          HMODULE hm = nullptr;
+          char name[96] = "(heap/stack)";
+          if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 (LPCWSTR)rip, &hm) &&
+              hm) {
+            wchar_t wpath[MAX_PATH] = {};
+            if (GetModuleFileNameW(hm, wpath, MAX_PATH) > 0) {
+              const wchar_t* base = wpath;
+              for (const wchar_t* q = wpath; *q; ++q)
+                if (*q == L'\\' || *q == L'/') base = q + 1;
+              int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, name, 95,
+                                            nullptr, nullptr);
+              if (len <= 0) snprintf(name, sizeof(name), "?");
+            }
+            dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=%s+0x%llx\n",
+                     te.th32ThreadID, te.tpBasePri, name,
+                     (unsigned long long)(rip - (uint64_t)(uintptr_t)hm));
+          } else {
+            dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=0x%llx (%s)\n",
+                     te.th32ThreadID, te.tpBasePri, (unsigned long long)rip,
+                     name);
+          }
+          n++;
+        }
+        ResumeThread(h);
+      }
+      CloseHandle(h);
+      if (n >= 256) break;
+    } while (Thread32Next(snap, &te));
+  }
+  CloseHandle(snap);
+  dbgPrint("[卡顿现场] 完成, %d线程\n", n);
 }
 
 int main(int argc, char **argv) {
@@ -4642,6 +4711,8 @@ int main(int argc, char **argv) {
         double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
         if (dtMs > 30.0) {
           dbgPrint("[帧间隔] dt=%.1fms (上一帧含异常处理/pumpParticle/收尾)\n", dtMs);
+          if (dtMs > 2000.0)
+            dumpStallThreadSnapshot(dtMs); // #9705 假死卡顿现场抓线程RIP
         }
       }
       s_lastFrameStart = frameStart;

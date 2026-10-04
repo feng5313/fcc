@@ -1114,7 +1114,10 @@ void dx11Present(int syncInterval) {
     // FLIP_DISCARD + DComp: Present(syncInterval)的效果
     //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
     //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率
-    g_dx11.swapChain->Present(syncInterval, 0);
+    // DO_NOT_WAIT: 显存紧张/WDDM整理期(AI任务大量释放显存)DWM提交路径可在内核
+    // 同步等待数秒(实测 pres=3000ms 单帧卡死) — 忙时立即返回 STILL_DRAWING
+    // 跳过本帧(backbuffer保留, 下一帧覆盖重提), 主循环保持响应; 正常时零差异。
+    g_dx11.swapChain->Present(syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
 }
 
 void dx11WaitForVBlank() {
