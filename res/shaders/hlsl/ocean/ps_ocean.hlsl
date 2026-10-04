@@ -305,12 +305,14 @@ float4 main(PS_IN i) : SV_Target {
     // 吸收染色呈现水下观感 (overlay已合成于海洋之下, 此处为折射采样源);
     // alpha平滑门槛: 剔除GL FBO背景的低alpha噪声底, 只合成实体精灵
     // (鱼/涟漪环); 画外/无粒子时 alpha=0 零影响
+    float4 pov = 0.0;
+    float pa = 0.0;
     {
         float2 sp = imageUVToScreenUV(refrUV) * screenSize;      // 窗口像素
         float2 puv = (sp - partOrig) / max(partSize, float2(1.0, 1.0));
         if (partFlip > 0.5) puv.y = 1.0 - puv.y;   // interop纹理上下翻转
-        float4 pov = partTex.Sample(samp, saturate(puv));
-        float pa = smoothstep(0.25, 0.55, pov.a);  // 背景低alpha噪声→0
+        pov = partTex.Sample(samp, saturate(puv));
+        pa = smoothstep(0.18, 0.45, pov.a);        // 背景低alpha噪声→0 (软粒子边缘保留)
         bottom = lerp(bottom, pow(pov.rgb, 2.2), pa);
     }
     float3 absorb = lerp(shallowCol, deepCol, depthN);
@@ -366,7 +368,16 @@ float4 main(PS_IN i) : SV_Target {
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
 
     // ── 合成 (线性) ──
-    float3 col = lerp(refrCol, reflCol, F) + spec;
+    float3 col = lerp(refrCol, reflCol, F);
+    // 掠射水下透出补偿 (#9657续): 鱼群栖息于视野中心带 = 掠射水面, 那里
+    // Fresnel F≈1 关闭折射通路 → 鱼完全不可见。真实浅水湖远看仍见鱼(散射
+    // 透光), 按反射强度补一份吸收染色的粒子色, 泡沫/太阳耀斑在其上覆盖 =
+    // 水下观感; 陡视角(F<0.12)不叠加避免双重显示, 远距收敛避免雾区显形
+    {
+        float grazing = pa * saturate(F - 0.12) * 0.42 * (1.0 - distFade * 0.7);
+        col = lerp(col, pow(pov.rgb, 2.2), grazing);
+    }
+    col += spec;
     // 闪电打光 (#9632): 环境天光瞬提 + 镜面反射分量随掠射角增强 (闪光海道)
     col += hazeCol * flashI * 1.6 + reflCol * flashI * F * 2.2;
     float3 foamCol = lerp(hazeCol, float3(0.9, 0.94, 1.0), 0.55) * (0.4 + 0.6 * dayF);
