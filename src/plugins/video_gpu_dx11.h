@@ -40,6 +40,11 @@ public:
     bool makeCurrent() const;
     void unbind() const;
 
+    /// #9621b 跨卡判定：GL_RENDERER 与宿主 D3D 设备适配器是否同一物理 GPU。
+    /// 与 probe() 的跨卡保护段同源（不走完整 interop 探测）。要求调用线程
+    /// 已 makeCurrent（create(lite) 尾部保持绑定）。
+    bool isCrossCard() const;
+
     bool ready() const { return m_ok; }
     const char* interopName() const;
     bool nvLockMode() const { return m_mode == Mode::NvHost; }

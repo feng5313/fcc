@@ -269,6 +269,13 @@ void VideoPlayer::resumeRenderThread() {
 }
 
 // ── 主线程零阻塞 promote/demote 支持 ──────────────────────────────────────
+// #9621b: 跨卡机(GL卡≠D3D卡, 图形设置指定无显示输出的卡)粘滞标记 — 首次
+// lite-GL 创建后由 createRenderContextInThread 探测写入。跨卡时 interop
+// 恒不可用(无法跨卡共享), GL rc 纯负担: 其每帧 rc_render 的 GL 调用与
+// 粒子 GL 链(CreateWindow/initParticleUI/ptex贴图上传)在 NV 驱动级串行
+// → 视频帧全迟到被丢(实测 mt.mp4 首帧后 Dropped 暴涨 74s 才恢复)。
+// want 裁定为 SW rc(纯 CPU 渲染直写内存, 零 GL)后, 播放与粒子 GL 完全解耦。
+static std::atomic<bool> g_glCrossCard{false};
 // GPU interop 升/降级全部移到渲染线程执行（GL 上下文与 mpv 由它独占）；
 // 主线程只置原子请求。升级期间 lite 锁存帧继续经 SW 管线显示（无缝接管），
 // 降级后自停靠（省 CPU + promote 时 join≈0）。
@@ -536,14 +543,25 @@ void VideoPlayer::createRenderContextInThread() {
         fccPluginGetDx11Device(&d3dDev, nullptr);
         auto gpu = std::make_unique<VideoGpuDx11>();
         if (gpu->create(d3dDev, /*lite=*/true)) {
-            m_gpu = std::move(gpu);
-            m_gpuInterop = true;
-            // create后立即unbind — 主线程若保持ctx current(gle=170
-            // ERROR_BUSY), 本线程makeCurrent失败 → rc_create "not supported"
-            // 被迫回退SW丢GL interop。此处释放, 下方自行makeCurrent。
-            m_gpu->unbind();
-            dbgPrint("[视频] GPU路径: lite-GL 上下文已建(懒, standby=%d, 晋升免重建ctx)\n",
-                     (int)m_standby);
+            // #9621b 跨卡探测（create(lite) 尾部保持 ctx current，此刻可直接查）：
+            // GL卡≠D3D卡 → interop 恒不可用，GL rc 纯负担（每帧 rc_render 与
+            // 粒子 GL/ptex 上传在驱动级串行 → 帧全迟到被丢，实测卡 74s）。
+            // 弃 lite（unique_ptr 作用域析构即 destroy），glPath=false → 下方
+            // 自动走 SW rc_create（纯 CPU 渲染零 GL，与粒子 GL 完全解耦）。
+            if (gpu->isCrossCard()) {
+                g_glCrossCard.store(true, std::memory_order_release);
+                videoGpuLog("[视频] #9621b 跨卡机(GL≠D3D): 弃GL rc改SW rc — "
+                            "interop恒不可用且GL渲染与粒子GL驱动级串行拖垮播放帧\n");
+            } else {
+                m_gpu = std::move(gpu);
+                m_gpuInterop = true;
+                // create后立即unbind — 主线程若保持ctx current(gle=170
+                // ERROR_BUSY), 本线程makeCurrent失败 → rc_create "not supported"
+                // 被迫回退SW丢GL interop。此处释放, 下方自行makeCurrent。
+                m_gpu->unbind();
+                dbgPrint("[视频] GPU路径: lite-GL 上下文已建(懒, standby=%d, 晋升免重建ctx)\n",
+                         (int)m_standby);
+            }
         } else {
             dbgPrint("[视频] GPU路径: lite-GL 创建失败，回退 SW 渲染 (standby=%d)\n",
                      (int)m_standby);
@@ -554,7 +572,11 @@ void VideoPlayer::createRenderContextInThread() {
     const bool glPath = m_gpuInterop && m_gpu;
     if (!glPath)
         m_rcGlAttainable.store(false, std::memory_order_release);  // 粘滞: lite不可建→槽恒SW
-    applyMpvOptionsForRc(glPath ? 2 : 0);
+    // #9621b: 跨卡机的SW rc用profile 1(SW完整: sw-fast/framedrop=vo/bilinear
+    // 缩放族 — 软解性能优先, 与纯音频SW路径同款观感); 仅GL创建失败的旧回退
+    // 分支保持profile 0(观感字节级等价旧路径)
+    applyMpvOptionsForRc(glPath ? 2
+                                : (g_glCrossCard.load(std::memory_order_acquire) ? 1 : 0));
 #ifdef _WIN32
     if (glPath) {
         m_gpu->makeCurrent();
@@ -2578,6 +2600,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         int want = (forceSw || isAudioOnlyPath(path)) ? 1 : 2;
         if (want == 2 && !m_rcGlAttainable.load(std::memory_order_acquire))
             want = 1;   // GL不可达(粘滞): 塌缩SW
+        // #9621b: 跨卡机(粘滞) — GL rc纯负担(渲染与粒子GL驱动级串行),
+        // 后续视频加载直接SW rc(连lite-GL都不建, 省创建耗时)
+        if (want == 2 && g_glCrossCard.load(std::memory_order_acquire))
+            want = 1;
         if (m_mpvGl && want == 2 &&
             !m_rcIsGl.load(std::memory_order_acquire))
             m_rcCreateInRenderThread.store(true, std::memory_order_release);

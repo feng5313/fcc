@@ -3186,7 +3186,11 @@ int main(int argc, char **argv) {
         // #2108: 启动关键链提权 — 本线程的GPU初始化(glfwInit驱动wgl探测/
         // ctx创建)+A/B哑帧在编译风暴(多python/cl满载)下按默认继承优先级
         // 被调度饿死(实测无并行fcc时glfwInit >20s未返回 → 鱼十几秒不出)。
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        // 风主#9621b: 启动即视频时降为NORMAL — 视频模式不需要粒子特效,
+        // 粒子链CPU让位视频软解(dav1d多线程)与mpv缓冲建立。
+        SetThreadPriority(GetCurrentThread(), bootVideo
+                                              ? THREAD_PRIORITY_NORMAL
+                                              : THREAD_PRIORITY_ABOVE_NORMAL);
         double t0 = platformGetTime();
         auto zms = [&]() {
           return (platformGetTime() - g_fccBootT0) * 1000.0;   // 绝对启动时刻
@@ -3220,10 +3224,21 @@ int main(int argc, char **argv) {
                  platformGetTime() - wy0 < 12.0 &&
                  !g_videoFirstFrameShown.load(std::memory_order_acquire))
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-          dbgPrint("[Z6c] #9621 视频优先让路%s(等待%.1fs) → 粒子GL开跑\n",
-                   g_videoFirstFrameShown.load(std::memory_order_relaxed)
-                       ? "完成(首帧已上屏)" : "12s兜底超时",
-                   platformGetTime() - wy0);
+          const bool wyFf = g_videoFirstFrameShown.load(std::memory_order_relaxed);
+          double wyStab = 0.0;
+          // 风主#9621b: 视频模式不需要粒子特效 — 首帧后再让10s播放稳定期
+          // (mpv缓冲建立+软解全速+AO起播)。粒子链延后跑只为可能的切图
+          // 模式准备(不完全禁止); 视频模式粒子pump本就停用。
+          if (wyFf && !s_pwStop) {
+            double ws0 = platformGetTime();
+            while (!s_pwStop && platformGetTime() - ws0 < 10.0)
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            wyStab = platformGetTime() - ws0;
+          }
+          dbgPrint("[Z6c] #9621 视频优先让路%s(首帧等待%.1fs+稳定期%.1fs)"
+                   " → 粒子GL开跑\n",
+                   wyFf ? "完成(首帧已上屏)" : "12s兜底超时",
+                   platformGetTime() - wy0 - wyStab, wyStab);
         }
         // #2108: GPU驱动初始化串行锁 — glfwInit(驱动wgl探测ctx)+worker窗口
         // +热重载bg共享窗口的创建全在NV驱动全局锁上排队; 多实例并发启动时

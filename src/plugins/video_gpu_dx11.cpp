@@ -440,6 +440,16 @@ void VideoGpuDx11::loadGlFuncs() {
     pSetShare = (PFN_wglDXSetResourceShareHandleNV)loadGl("wglDXSetResourceShareHandleNV");
 }
 
+bool VideoGpuDx11::isCrossCard() const {
+    // #9621b: 与 probe() 跨卡保护段同源 — GL 上下文卡 != 宿主 D3D 设备卡
+    // （图形设置指定了无显示输出的卡时, WGL 路由无效 GL 全落 AI 卡）。
+    // 要求本线程 ctx current（调用方保证）。
+    if (!m_hostDev) return false;
+    const char* glr = currentGlRenderer();
+    std::string hostName = hostAdapterName((ID3D11Device*)m_hostDev);
+    return !glgpr::sameAdapter(glr, hostName.c_str());
+}
+
 bool VideoGpuDx11::probe() {
     // 跨卡保护: GL 上下文卡 ≠ 宿主 D3D 设备卡（图形设置指定了无显示输出
     // 的卡）时，NV-DX Register/Lock 与 memory_object 跨卡导入必失败（实测
