@@ -26,7 +26,7 @@ src/viewer.h  config.h   ★ 全局 g_viewer / g_config（190+ 字段）
 src/env.cpp              ★ Env 单例：点分名注册全局状态，供 Lua/debug-server 读写
 src/fcc_rpc.cpp          RPC 分发（app/env/ui/overlay/particle/fbx/model）
 src/particle/            粒子系统（16 类型 GPU Compute + RPC 注册表）
-src/plugins/             插件宿主 + C ABI（fcc_plugin_api.h v30）+ mpv/lua/webm/python
+src/plugins/             插件宿主 + C ABI（fcc_plugin_api.h v37）+ mpv/lua/webm
 src/settings_ui.cpp      设置面板 + 配置序列化（configToJson/jsonToConfig 全量桥）
 src/{softbody*,photo_editor/,debug_server.cpp,image_decoder.cpp,...}
 3rd/  第三方库    res/  资源（shaders/i18n/模型/音效）    lua/  运行期脚本
@@ -37,7 +37,7 @@ AGENTS.md ★ 开发规则必读
 
 - **渲染**：D3D11 → SwapChain → DirectComposition → DWM，零 CPU 回读。所有渲染走 `render::Backend` 抽象，新能力需同时补 DX11/GL 两端。
 - **线程**：主线程=渲染线程**禁止阻塞**（长任务异步）；粒子 GL 调用必须 `particleRunOnOwner` 路由；解码池/插件线程不得碰 GL。
-- **插件**（C ABI v30）：DLL 导出唯一函数 `fcc_plugin_get_api()`；生命周期 init(hostApi) → update() → shutdown()；宿主经 `FccHostApi` 回调表（190+ 指针）供配置/纹理/UI/输入/日志能力；加载 `<exe>/plugins/*.dll`。
+- **插件**（C ABI v37）：DLL 导出唯一函数 `fcc_plugin_get_api()`；生命周期 init(hostApi) → update() → shutdown()；宿主经 `FccHostApi` 回调表（190+ 指针）供配置/纹理/UI/输入/日志能力；加载 `<exe>/plugins/*.dll`。插件可经 `rpc_register_domains` 注册 RPC 域（RPC `plugin.list/rpc_domains/call` 枚举与调用）。
 - **全局状态**：`g_viewer` / `g_config` / `g_backend` / `plugins()` / `Env::instance()`。跨线程访问须加锁或原子。
 
 ## 4. 调试

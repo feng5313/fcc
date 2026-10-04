@@ -403,12 +403,20 @@ nlohmann::json buildHelpJson() {
         "{name,ok,cached,ms}; fcc.events.on('hot_reload',fn)每周期完成"
         "{label,ok,error} — 扩展可据此做'shader就绪前2D兜底/就绪后切3D'",
         {"status"});
+    dom("plugin",
+        "插件枚举与插件API调用(#9647): list=已加载插件清单{name,description,"
+        "category,version,dll,initialized} / rpc_domains=插件注册的扩展RPC"
+        "域清单{domain,plugin}(lua扩展fcc.rpc_register注册的域即在此) / "
+        "call={domain,op,args?}定向调用插件API(只查插件注册表, 区别于"
+        "/rpc/<domain>/<op>的内建域优先)",
+        {"list", "rpc_domains", "call"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----
     h["lua_api"] = json::array({
         "fcc.action(name) / fcc.action_sync(name, timeoutMs) — UI动作",
         "fcc.rpc(domain, op, argsTable) — 通用RPC直通(全部域)",
+        "fcc.plugins() / fcc.plugin_rpc_domains() — 插件枚举/插件RPC域清单",
         "fcc.env_get(name) / fcc.env_set(name, value) — Env读写",
         "fcc.actions() / fcc.config_get/set / fcc.show_toast / "
         "fcc.viewer_*() / fcc.video_*() / fcc.http_get/post",

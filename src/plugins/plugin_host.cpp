@@ -475,6 +475,57 @@ static void cb_rpc_register_ext_bridge(PluginHost::ExtRpcBridgeFn bridge) {
     PluginHost::setExtRpcBridge(bridge);
 }
 
+// v37: 多插件RPC域注册表 — plugin.list/rpc_domains/call 数据源;
+// 分发优先级: v37域名匹配 → v34单桥 → unknown domain
+static std::mutex s_extRpcRegsMutex;
+static std::vector<PluginHost::ExtRpcDomainReg> s_extRpcRegs;
+void PluginHost::registerExtRpcDomains(const char* pluginName,
+                                       const char* domainsCsv,
+                                       ExtRpcBridgeFn bridge) {
+    if (!pluginName || !pluginName[0]) return;
+    std::lock_guard<std::mutex> lk(s_extRpcRegsMutex);
+    auto it = std::find_if(s_extRpcRegs.begin(), s_extRpcRegs.end(),
+        [&](const ExtRpcDomainReg& r) { return r.pluginName == pluginName; });
+    if (!bridge) {   // 注销
+        if (it != s_extRpcRegs.end()) s_extRpcRegs.erase(it);
+        return;
+    }
+    ExtRpcDomainReg reg;
+    reg.pluginName = pluginName;
+    reg.domainsCsv = domainsCsv ? domainsCsv : "";
+    reg.bridge = bridge;
+    if (it != s_extRpcRegs.end()) *it = std::move(reg);   // 按名刷新
+    else s_extRpcRegs.push_back(std::move(reg));
+}
+std::vector<PluginHost::ExtRpcDomainReg> PluginHost::extRpcDomainRegs() {
+    std::lock_guard<std::mutex> lk(s_extRpcRegsMutex);
+    return s_extRpcRegs;
+}
+PluginHost::ExtRpcBridgeFn PluginHost::findExtRpcDomainBridge(
+        const char* domain, std::string* outPlugin) {
+    if (!domain || !domain[0]) return nullptr;
+    std::lock_guard<std::mutex> lk(s_extRpcRegsMutex);
+    for (const auto& reg : s_extRpcRegs) {
+        // csv内词匹配(按','切分, 忽略空词; 域名不含逗号)
+        const char* p = reg.domainsCsv.c_str();
+        while (p && *p) {
+            const char* comma = strchr(p, ',');
+            size_t len = comma ? (size_t)(comma - p) : strlen(p);
+            if (len == strlen(domain) && strncmp(p, domain, len) == 0) {
+                if (outPlugin) *outPlugin = reg.pluginName;
+                return reg.bridge;
+            }
+            p = comma ? comma + 1 : nullptr;
+        }
+    }
+    return nullptr;
+}
+static void cb_rpc_register_domains(const char* plugin_name,
+                                    const char* domains_csv,
+                                    PluginHost::ExtRpcBridgeFn bridge) {
+    PluginHost::registerExtRpcDomains(plugin_name, domains_csv, bridge);
+}
+
 // v35: lua worker RPC调用者标记 — l_rpc入口置位, rpcOnOwnerSync据此短超时
 static void cb_mark_rpc_caller_lua_worker() {
     particles::markRpcCallerLuaWorker();
@@ -556,18 +607,6 @@ static void cb_log(const char* fmt, ...) {
     va_end(args);
     dbgPrint("[Plugin] %s", buf);
 }
-
-// Python bridge — stub for now (will be implemented in python bridge)
-static int cb_python_exec(const char* script) {
-    return PluginHost::instance().pythonExec(script);
-}
-static int cb_python_exec_file(const char* path) {
-    return PluginHost::instance().pythonExecFile(path);
-}
-static const char* cb_python_eval(const char* expr) {
-    return PluginHost::instance().pythonEval(expr);
-}
-static void cb_python_register_event(const char* event_name) {}
 
 // Window
 static void cb_window_set_always_on_top(bool on_top) {
@@ -3017,6 +3056,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_draw_set_active = cb_ui_draw_set_active;
     // v34: 扩展RPC域桥注册器(lua插件自注册RPC域)
     m_hostApi->rpc_register_ext_bridge = cb_rpc_register_ext_bridge;
+    // v37: 多插件RPC域注册(plugin.list/rpc_domains/call数据源)
+    m_hostApi->rpc_register_domains = cb_rpc_register_domains;
     // v35: lua worker RPC调用者标记(lua插件l_rpc入口调用)
     m_hostApi->mark_rpc_caller_lua_worker = cb_mark_rpc_caller_lua_worker;
     // v36: GPU驱动初始化串行锁桥(视频插件GL创建入锁与粒子worker排队)
@@ -3030,10 +3071,6 @@ void PluginHost::buildHostApi() {
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;
     m_hostApi->input_inject_wheel = cb_input_inject_wheel;
     m_hostApi->log = cb_log;
-    m_hostApi->python_exec = cb_python_exec;
-    m_hostApi->python_exec_file = cb_python_exec_file;
-    m_hostApi->python_eval = cb_python_eval;
-    m_hostApi->python_register_event = cb_python_register_event;
     m_hostApi->window_set_always_on_top = cb_window_set_always_on_top;
     m_hostApi->window_set_opacity = cb_window_set_opacity;
     m_hostApi->window_invalidate = cb_window_invalidate;
@@ -3637,32 +3674,6 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 // ============================================================================
 
 // ============================================================================
-// Python bridge (basic embedding)
-// ============================================================================
-
-void PluginHost::initPython() {
-    // Python is NOT loaded by main exe — it's a plugin's responsibility.
-    // fcc main exe must NOT depend on Python DLLs to avoid startup overhead.
-    m_pythonInitialized = false;
-}
-
-int PluginHost::pythonExec(const char* script) {
-    // TODO: implement via PyRun_SimpleString
-    dbgPrint("[Plugin] pythonExec: %s\n", script);
-    return 0;
-}
-
-int PluginHost::pythonExecFile(const char* path) {
-    dbgPrint("[Plugin] pythonExecFile: %s\n", path);
-    return 0;
-}
-
-const char* PluginHost::pythonEval(const char* expr) {
-    m_pythonResult = "";
-    return m_pythonResult.c_str();
-}
-
-// ============================================================================
 // Update / event broadcast
 // ============================================================================
 
@@ -3836,9 +3847,6 @@ bool PluginHost::load(bool mpvEnabled) {
         }
 
         m_pluginsScanning.store(false, std::memory_order_release);
-
-        // 3. Python bridge (non-blocking: just probe DLL availability)
-        initPython();
 
         // v4: Mark scanning complete (after all plugins loaded + formats registered)
         m_pluginsScanned.store(true, std::memory_order_release);

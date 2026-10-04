@@ -21,6 +21,8 @@
 //   fpk     — 资源包: info / scan / exists
 //   market  — 插件/扩展市场(设置「扩展」页同源): search / download /
 //             remove / status
+//   plugin  — 插件枚举与插件API调用(#9647): list(已加载插件清单) /
+//             rpc_domains(插件注册的扩展RPC域) / call(定向调用插件API)
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -971,6 +973,115 @@ static bool rpcHotreload(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ---- plugin 域 — 插件枚举 + 插件注册RPC域的发现/调用 (#9647) ----
+// 数据源: PluginHost 已加载插件表 + v37 多插件RPC域注册表(v34单桥兼容)。
+static const char* pluginCategoryName(int cat) {
+    switch (cat) {
+        case 1: return "video";
+        case 2: return "image_processing";
+        case 3: return "ui";
+        case 4: return "input";
+        case 5: return "softbody";
+        case 6: return "renderer";
+        case 7: return "script";
+        case 8: return "file_format";
+        case 9: return "audio";
+        case 10: return "physics";
+        case 99: return "custom";
+        default: return "unknown";
+    }
+}
+
+static bool rpcPlugin(const char* op, const nlohmann::json& args,
+                      nlohmann::json& out) {
+    // 枚举全部已加载插件(name/category/version/dll/初始化状态)
+    if (!strcmp(op, "list")) {
+        const auto& plugins = PluginHost::instance().plugins();
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& p : plugins) {
+            nlohmann::json j;
+            j["name"] = p.name;
+            j["description"] = p.description;
+            j["category"] = pluginCategoryName((int)p.category);
+            j["category_id"] = (int)p.category;
+            j["version"] = p.api ? (int)p.api->version : 0;
+            j["initialized"] = p.initialized;
+            // dllPath → 文件名(路径含部署目录信息, 枚举输出只留dll名)
+            const char* base = p.dllPath.c_str();
+            if (const char* s1 = strrchr(base, '\\')) base = s1 + 1;
+            if (const char* s2 = strrchr(base, '/')) base = s2 + 1;
+            j["dll"] = base;
+            arr.push_back(std::move(j));
+        }
+        out["plugins"] = std::move(arr);
+        out["count"] = (int)plugins.size();
+        out["scanned"] = PluginHost::instance().pluginsScanned();
+        return true;
+    }
+    // 枚举插件注册的扩展RPC域(含注册插件名) — "从插件获取API"的自发现入口
+    if (!strcmp(op, "rpc_domains")) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& reg : PluginHost::extRpcDomainRegs()) {
+            if (reg.domainsCsv.empty()) continue;
+            // csv展开为逐域条目
+            const char* p = reg.domainsCsv.c_str();
+            while (p && *p) {
+                const char* comma = strchr(p, ',');
+                std::string dom(p, comma ? (size_t)(comma - p) : strlen(p));
+                if (!dom.empty())
+                    arr.push_back({{"domain", dom}, {"plugin", reg.pluginName}});
+                p = comma ? comma + 1 : nullptr;
+            }
+        }
+        // v34 单桥兼容条目(未升级v37的注册方; 现行lua插件v37+已带域名)
+        if (auto legacy = PluginHost::extRpcBridge())
+            arr.push_back({{"domain", "*"}, {"plugin", "(v34 bridge)"}});
+        out["domains"] = std::move(arr);
+        out["count"] = out["domains"].size();
+        return true;
+    }
+    // 定向调用插件注册的RPC域API: {domain, op, args?}
+    // 与 fccRpcDispatch("<domain>",...) 的区别: 只查插件注册表(不落内建域),
+    // 语义=显式"调用插件API"; 未注册域明确报错。
+    if (!strcmp(op, "call")) {
+        std::string domain = args.value("domain", "");
+        std::string subOp = args.value("op", "");
+        if (domain.empty() || subOp.empty()) {
+            out["error"] = "call: domain/op required";
+            return true;
+        }
+        std::string pluginName;
+        auto bridge = PluginHost::findExtRpcDomainBridge(domain.c_str(),
+                                                         &pluginName);
+        if (!bridge) {
+            out["error"] = "call: domain '" + domain +
+                           "' not registered by any plugin "
+                           "(see plugin.rpc_domains)";
+            return true;
+        }
+        std::string argsJson = "{}";
+        if (args.contains("args")) argsJson = args["args"].dump();
+        const char* r = bridge(domain.c_str(), subOp.c_str(),
+                               argsJson.c_str());
+        if (!r || !*r) {
+            out["error"] = "call: plugin '" + pluginName +
+                           "' returned no result for op '" + subOp + "'";
+            return true;
+        }
+        nlohmann::json parsed = nlohmann::json::parse(r, nullptr, false);
+        if (parsed.is_discarded()) {
+            out["error"] = "call: invalid JSON from plugin bridge";
+            out["raw"] = r;
+            return true;
+        }
+        out = std::move(parsed);   // 插件结果原样透传
+        return true;
+    }
+    (void)args;
+    out["error"] = std::string("plugin: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -1005,11 +1116,19 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
         else if (strcmp(domain, "net") == 0) handled = fccrpc::rpcNet(op, args, out);
         else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
+        else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
         else {
-            // v34: 扩展自注册RPC域 — Lua插件经fcc.rpc_register注册的
-            // 域经桥分发(lua worker串行执行); 桥返回nullptr=未注册回落报错。
-            // 桥结果=完整JSON字符串(lua侧编码), 直接透传(绕过本函数的
+            // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;
+            // v34: 单桥兼容(未升级注册的旧插件); 均未命中回落报错。
+            // 桥结果=完整JSON字符串(插件侧编码), 直接透传(绕过本函数的
             // out dump — 桥负责保证合法JSON)。
+            if (auto bridge = PluginHost::findExtRpcDomainBridge(domain)) {
+                const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
+                if (r && *r) {
+                    s_buf = r;
+                    return s_buf.c_str();
+                }
+            }
             if (auto bridge = PluginHost::extRpcBridge()) {
                 const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
                 if (r && *r) {

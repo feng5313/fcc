@@ -1,5 +1,5 @@
 // ============================================================================
-// fcc Plugin API v32 - Standard Third-Party Plugin Interface
+// fcc Plugin API v37 - Standard Third-Party Plugin Interface
 //
 // Design principles:
 // 1. Pure DLL - no headers needed by plugin developers
@@ -12,6 +12,8 @@
 //      - 旧插件(小 version)只读前段字段, 在新 host 上天然兼容;
 //      - 插件在 init 里应检查 host->version >= 需要的 vN 再调用该 vN 函数;
 //      - host 拒绝 version > FCC_PLUGIN_API_VERSION 的插件(其可能读越界)。
+//   v37 例外: v32~v36 的 python_* 4字段已删除(python plugin 移除), 中段
+//   布局变化 → MIN 同步提到 37, 拒绝一切旧布局插件(字段错位=崩溃)。
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
@@ -22,7 +24,7 @@
 //
 // Plugin categories (set via api->category field after init):
 //   video, image_processing, ui, input, softbody, renderer,
-//   python, file_format, audio, physics, custom
+//   script, file_format, audio, physics, custom
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -119,11 +121,12 @@ extern "C" {
 // API Version
 // ============================================================================
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
-// host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
-// 设计天然兼容(仅读其编译时可见的前段字段)。
-#define FCC_PLUGIN_API_VERSION 36
-// host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
-#define FCC_PLUGIN_API_VERSION_MIN 4
+// host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
+// 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
+#define FCC_PLUGIN_API_VERSION 37
+// host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
+// 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
+#define FCC_PLUGIN_API_VERSION_MIN 37
 
 // Plugin categories
 typedef enum {
@@ -134,7 +137,7 @@ typedef enum {
     FCC_CAT_INPUT        = 4,   // Input handling (keyboard/mouse hooks)
     FCC_CAT_SOFTBODY     = 5,   // Soft body physics
     FCC_CAT_RENDERER     = 6,   // Custom rendering hooks
-    FCC_CAT_PYTHON       = 7,   // Python script bridge
+    FCC_CAT_SCRIPT       = 7,   // Script bridge (lua; v37前为python, 数值不变)
     FCC_CAT_FILE_FORMAT  = 8,   // File format decoder/encoder (images, docs, archives, etc.)
     FCC_CAT_AUDIO        = 9,   // Audio playback/processing
     FCC_CAT_PHYSICS      = 10,  // Full physics system takeover
@@ -238,16 +241,6 @@ typedef struct FccHostApi {
 
     // ---- Logging ----
     void (*log)(const char* fmt, ...);
-
-    // ---- Python bridge ----
-    // Execute a Python script string, returns 0 on success
-    int  (*python_exec)(const char* script);
-    // Execute a Python file, returns 0 on success
-    int  (*python_exec_file)(const char* path);
-    // Get a Python value as string
-    const char* (*python_eval)(const char* expression);
-    // Register a Python callback for an event name
-    void (*python_register_event)(const char* event_name);
 
     // ---- Window control ----
     void (*window_set_always_on_top)(bool on_top);
@@ -858,6 +851,21 @@ typedef struct FccHostApi {
     // DWM同步实测卡数十秒, 且win32k锁饿死主线程消息泵(窗口忙碌40s)。
     void (*gl_storm_begin)();
     void (*gl_storm_end)();
+
+    // ---- v37: 插件RPC域注册v2 (append-only) ----
+    // v34 rpc_register_ext_bridge 的升级版: 带插件身份与声明的域清单,
+    // 宿主 plugin RPC 域(plugin.list/rpc_domains/call)据此枚举与定向分发。
+    //   plugin_name: 注册者插件名(如 "lua_bridge"; 空=拒绝)
+    //   domains_csv: 当前声明的域, 逗号分隔(如 "game,tools"); 可多次调用
+    //                刷新全量清单(lua侧 rpc_register 后同步); 空串=未声明
+    //   bridge:      桥函数(签名同v34); 传 nullptr = 按 plugin_name 注销
+    // 分发优先级: v37注册表域名匹配 → v34单桥(兼容) → unknown domain。
+    // 调用线程: 插件自身线程(lua worker等) — 宿主侧注册表自带锁。
+    void (*rpc_register_domains)(const char* plugin_name,
+                                 const char* domains_csv,
+                                 const char* (*bridge)(const char* domain,
+                                                       const char* op,
+                                                       const char* jsonArgs));
 
 } FccHostApi;
 

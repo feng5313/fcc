@@ -5,7 +5,6 @@
 // 1. Scans plugin directory for *.dll files
 // 2. Each DLL exports fcc_plugin_get_api()
 // 3. Plugin receives FccHostApi callbacks for full control
-// 4. Supports Python bridge plugins
 // ============================================================================
 #pragma once
 #include "fcc_plugin_api.h"
@@ -220,12 +219,6 @@ public:
         return m_mpvLoaded.load(std::memory_order_acquire) ? &m_mpvFuncs : nullptr;
     }
 
-    // ---- Python bridge ----
-    bool pythonAvailable() const { return m_pythonInitialized; }
-    int  pythonExec(const char* script);
-    int  pythonExecFile(const char* path);
-    const char* pythonEval(const char* expr);
-
     // ---- Input event broadcast to plugins ----
     // 返回true=有插件消费该事件(键盘捕获/滚轮拦截; 调用方可跳过默认处理)
     bool broadcastInputEvent(int eventType, int key, int x, int y, int modifiers);
@@ -317,7 +310,7 @@ public:
 
 
     // ---- v6: Command dispatch ----
-    // Check if argv[1] is a plugin subcommand (e.g. "python", "mpv").
+    // Check if argv[1] is a plugin subcommand (e.g. "lua", "mpv").
     // If so, load plugins, dispatch command, unload, return true (caller should exit).
     // If not a subcommand or no plugin handled it, return false (normal launch).
     bool tryCommand(int argc, char** argv);
@@ -392,6 +385,23 @@ public:
     static void setExtRpcBridge(ExtRpcBridgeFn fn);
     static ExtRpcBridgeFn extRpcBridge();
 
+    // ---- v37: 多插件RPC域注册表(plugin.list/rpc_domains/call数据源) ----
+    struct ExtRpcDomainReg {
+        std::string pluginName;   // 注册者插件名
+        std::string domainsCsv;   // 声明的域(逗号分隔; 空=未声明)
+        ExtRpcBridgeFn bridge;    // 桥(非空)
+    };
+    // 注册/按名刷新全量域清单; bridge=nullptr=按 plugin_name 注销
+    static void registerExtRpcDomains(const char* pluginName,
+                                      const char* domainsCsv,
+                                      ExtRpcBridgeFn bridge);
+    // 注册表快照(拷贝, RPC枚举/分发用)
+    static std::vector<ExtRpcDomainReg> extRpcDomainRegs();
+    // 域→桥查找: 返回注册表内 domainsCsv 声明了该域的首个桥;
+    // outPlugin(可空)回填注册者名。未匹配返回 nullptr。
+    static ExtRpcBridgeFn findExtRpcDomainBridge(const char* domain,
+                                                 std::string* outPlugin = nullptr);
+
 private:
     PluginHost();
     ~PluginHost();
@@ -408,9 +418,6 @@ private:
 
     // Build host API table
     void buildHostApi();
-
-    // Python init
-    void initPython();
 
     std::vector<LoadedPlugin> m_plugins;
     std::unique_ptr<FccHostApi> m_hostApi;
@@ -448,10 +455,6 @@ private:
 
     // Legacy MPV funcs
     MpvPluginFuncsLegacy m_mpvFuncs{};
-
-    // Python state
-    bool m_pythonInitialized = false;
-    std::string m_pythonResult;  // buffer for pythonEval
 
     // Input callbacks from plugins
     struct InputCallback {

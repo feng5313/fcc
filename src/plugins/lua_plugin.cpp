@@ -7,7 +7,7 @@
 // 3. Auto-loads scripts from <exe_dir>/lua/*.lua
 // 4. Supports event callbacks: on_update(time), on_image_loaded(source, w, h)
 // 5. HTTP functions: http_get, http_post (via WinINet)
-// 6. Category: FCC_CAT_PYTHON (reuse same category for scripting bridge)
+// 6. Category: FCC_CAT_SCRIPT (scripting bridge; v37前复用python类别值)
 //
 // Build: Links against lua51.lib (LuaJIT static), no external DLL needed
 // ============================================================================
@@ -3264,8 +3264,39 @@ struct ExtRpcJob {
 static std::deque<ExtRpcJob> g_extRpcJobs;
 static std::mutex g_extRpcMutex;
 
+// v37: 同步 __FCC_EXT_RPC 当前全部域名到宿主注册表(宿主 plugin.rpc_domains
+// /plugin.call 可枚举定向分发)。lua worker线程内调用(fcc.rpc_register后),
+// 宿主侧注册表自带锁。key严格LUA_TSTRING(lua_next遍历中tolstring数字key
+// 会原地转换破坏遍历)。
+static const char* extRpcBridge(const char* domain, const char* op,
+                                const char* jsonArgs);   // 定义见下方
+static int l_rpc_sync_domains(lua_State* L) {
+    if (!g_host || g_host->version < 37 || !g_host->rpc_register_domains)
+        return 0;
+    std::string csv;
+    lua_getglobal(L, "__FCC_EXT_RPC");
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2) != 0) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_isfunction(L, -1)) {
+                size_t len = 0;
+                const char* s = lua_tolstring(L, -2, &len);
+                if (s && len) {
+                    if (!csv.empty()) csv += ",";
+                    csv.append(s, len);
+                }
+            }
+            lua_pop(L, 1);   // value; 保留key供lua_next
+        }
+    }
+    lua_pop(L, 1);
+    g_host->rpc_register_domains("lua_bridge", csv.c_str(), extRpcBridge);
+    return 0;
+}
+
 // lua侧胶水: __FCC_EXT_RPC表/__fcc_ext_rpc分发/fcc.rpc_register/
 // fcc.register_run/fcc.run — worker线程持锁安装一次。
+// (__fcc_rpc_sync_domains为C函数, 安装胶水前lua_register注入全局)
 static const char* kExtRpcLuaGlue = R"LUAGLUE(
 __FCC_EXT_RPC = {}
 __FCC_RUNS = {}
@@ -3293,6 +3324,7 @@ function fcc.rpc_register(domain, handler)
     error('fcc.rpc_register(domain, handler): bad args', 2)
   end
   __FCC_EXT_RPC[domain] = handler
+  if __fcc_rpc_sync_domains then __fcc_rpc_sync_domains() end
   return true
 end
 function fcc.register_run(name, fn)
@@ -3435,6 +3467,43 @@ static int l_action_sync(lua_State* L) {
     return 1;
 }
 
+// fcc.plugins() → {{name=,description=,category=,version=,dll=,initialized=},...}
+// (nil=host不支持) — 插件枚举(#9647)
+static int l_plugins(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushnil(L); return 1;
+    }
+    const char* r = g_host->fcc_rpc("plugin", "list", "{}");
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    // 解包: {plugins=[...],count=N} → 返回 plugins 数组本身(调用更顺手)
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "plugins");
+        if (lua_istable(L, -1)) { lua_remove(L, -2); return 1; }
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
+// fcc.plugin_rpc_domains() → {{domain=,plugin=},...} (nil=host不支持)
+// — 插件注册的扩展RPC域清单("从插件获取API"的自发现; #9647)
+static int l_plugin_rpc_domains(lua_State* L) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) {
+        lua_pushnil(L); return 1;
+    }
+    const char* r = g_host->fcc_rpc("plugin", "rpc_domains", "{}");
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "domains");
+        if (lua_istable(L, -1)) { lua_remove(L, -2); return 1; }
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
 // fcc.exit() → ok(bool)  主动安全退出 fcc — 复用 app/exit rpc 置
 // shouldExit 标志, 主循环走正常清理路径(配置落盘/GL/DX资源回收), lua
 // 线程绝不直接 ExitProcess。与 fcc.rpc('app','exit') / ui 'exit' action
@@ -3573,6 +3642,8 @@ static const luaL_Reg fcc_funcs[] = {
     {"env_get",l_env_get},{"env_set",l_env_set},
     {"env_list",l_env_list},{"env_dump",l_env_dump},
     {"rpc",l_rpc},
+    // 插件枚举/插件RPC域清单(#9647; 调用走fcc.rpc任意域)
+    {"plugins",l_plugins},{"plugin_rpc_domains",l_plugin_rpc_domains},
     // 编程式UI动作 — 所有模式所有UI功能调用(overlay/particle/fbx/env
     // 参数走 fcc.rpc 对应域)
     {"actions",l_actions},{"action",l_action},{"action_sync",l_action_sync},
@@ -4058,9 +4129,11 @@ static void workerThreadFunc() {
     // 持g_luaRenderMutex防renderDrawCallback并发访问Lua state。
     {
         std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
-        // v34: 扩展RPC域/run入口lua胶水 — 必须在启动脚本之前安装
+        // v37: 域清单同步C函数(胶水fcc.rpc_register调用) — 先于胶水安装
+        // v34: 扩展RPC域/run入口lua胶水 — 必须在启动脚本之前执行
         // (扩展load即调fcc.rpc_register/register_run); 胶水为纯函数
         // 定义幂等, 不依赖任何脚本侧设施)
+        lua_register(g_L, "__fcc_rpc_sync_domains", l_rpc_sync_domains);
         luaL_dostring(g_L, kExtRpcLuaGlue);
         loadAutoScripts();
     }
@@ -4357,9 +4430,13 @@ static bool pluginInit(const FccHostApi* host) {
         host->log("[Lua] Registered input callback (event bus)");
     }
 
-    // v34: 扩展RPC域桥注册 — fccRpcDispatch未知域→lua handler
-    // (fcc.rpc_register注册的域; HTTP/lua worker双线程安全)
-    if (host->version >= 34 && host->rpc_register_ext_bridge) {
+    // v37: 多插件RPC域注册(带插件名+域清单) — plugin.list/rpc_domains/call
+    // 数据源; fccRpcDispatch未知域→v37注册表→v34单桥→报错。
+    // 老宿主(<37)回退v34单桥注册。
+    if (host->version >= 37 && host->rpc_register_domains) {
+        host->rpc_register_domains("lua_bridge", "", extRpcBridge);
+        host->log("[Lua] Registered ext RPC domains (v37)");
+    } else if (host->version >= 34 && host->rpc_register_ext_bridge) {
         host->rpc_register_ext_bridge(extRpcBridge);
         host->log("[Lua] Registered ext RPC bridge (v34)");
     }
@@ -4379,9 +4456,11 @@ static bool pluginInit(const FccHostApi* host) {
 static void pluginShutdown() {
     if (g_host) g_host->log("[Lua] Shutting down...");
     g_shuttingDown.store(true);
-    // v34: 先摘扩展RPC桥(此后fccRpcDispatch未知域直接报错,
+    // v37/v34: 先摘RPC域注册(此后fccRpcDispatch未知域直接报错,
     // 不再排队到即将停止的worker) + 清空积压任务(残留promise被丢弃方
-    // fut.wait超时自然回落)
+    // fut.wait超时自然回落); 两代接口都摘(v37路径未注册v34, 调nullptr幂等)
+    if (g_host && g_host->version >= 37 && g_host->rpc_register_domains)
+        g_host->rpc_register_domains("lua_bridge", "", nullptr);
     if (g_host && g_host->version >= 34 && g_host->rpc_register_ext_bridge)
         g_host->rpc_register_ext_bridge(nullptr);
     {std::lock_guard<std::mutex> lk(g_extRpcMutex); g_extRpcJobs.clear();}
@@ -4465,7 +4544,7 @@ static int pluginCommand(int argc, char** argv) {
 const FccPluginApi* fcc_plugin_get_api(void) {
     if (s_api) return s_api;
     s_pluginApi.version = FCC_PLUGIN_API_VERSION;
-    s_pluginApi.category = FCC_CAT_PYTHON;
+    s_pluginApi.category = FCC_CAT_SCRIPT;
     s_pluginApi.name = "lua_bridge";
     s_pluginApi.description = "LuaJIT embedded interpreter for fcc scripting";
     s_pluginApi.init = pluginInit;

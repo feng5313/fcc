@@ -132,8 +132,7 @@ fcc.app
 │  │  ├─ lua/                ← explorer.lua lrc.lua
 │  │  ├─ shaders/            ← 预编译 SPIR-V 缓存
 │  │  └─ Info.plist          ← CFBundleDocumentTypes / LSMinimumSystemVersion 13.0
-│  └─ _CodeSignature         ← Developer ID + notarization ticket
-└─ （可选）embedded JRE 式 Python 运行时 → 沿用 python plugin 打包思路（Python.framework）
+ │  └─ _CodeSignature         ← Developer ID + notarization ticket
 ```
 
 进程模型保持与 Windows 一致：主 exe + 插件 dylib + 独立截屏子进程（`--shot`）。
@@ -218,7 +217,6 @@ fcc.app
 | 5.2 | mpv 插件 macOS 移植：libmpv.dylib 获取（Homebrew/官方）、WIC 贴图→宿主 API、音频走 Core Audio（libmpv 内建） | 视频/音乐播放 | mp4 播放+字幕+EQ |
 | 5.3 | AirWave：CoreAudioTap / ScreenCaptureKit 音频捕获 → 现有频谱→物理桥接 | 声浪驱动布料 | 播放音乐布料律动 |
 | 5.4 | Lua 插件：LuaJIT arm64 构建 + explorer/lrc 脚本适配（路径分隔符/HTTP：WinINet→URLSession 或 libcurl） | 脚本可用 | explorer.lua 浏览正常 |
-| 5.5 | Python 插件（可选后置）：Python.framework embed（python.org 官方 installer 或 python-build-standalone） | 可选构建 | fcc python 命令可用 |
 | 5.6 | 插件 CMake：plugin_cmake.cmake 增加 APPLE 分支（MODULE library、@rpath install name） | 构建产物正确 | otool -L 无绝对路径 |
 
 ### M6：打包、签名、分发（~8 pd）
