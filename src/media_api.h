@@ -37,6 +37,35 @@ inline bool init(bool useDx11) {
     return vf && vh && vf->init ? vf->init(vh, useDx11) : false;
 }
 
+// ---- #9640 两阶段 init（mpv核心后台 + GL收尾主线程）----
+// mpv_initialize 在 GPU 高负载(AI推理占满)下可达 18~30s(实测 tryComplete
+// PendingVideo 单帧卡 18378ms/风主体感30s): 原同步 init 在主线程执行 =
+// 窗口忙碌无法操作+无画面无声音体感。两阶段: begin(主线程快: lite-GL ctx
+// +mpv_create+options) → core(mpv_initialize 后台线程, 帧间轮询) →
+// finish(主线程快: render_context_create+observe+渲染线程)。
+// 调用方状态机: tryCompletePendingVideo 每帧轮询 core_done, 主循环泵消息。
+// 表无两阶段函数(老路径)时返回 false, 调用方回退同步 init()。
+inline bool initBeginTwoPhase(bool useDx11) {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->init_begin ? vf->init_begin(vh, useDx11) : false;
+}
+inline bool initCoreDone() {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->init_core_done ? vf->init_core_done(vh) : false;
+}
+inline bool initCoreFailed() {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->init_core_failed ? vf->init_core_failed(vh) : false;
+}
+inline bool initFinishTwoPhase() {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->init_finish ? vf->init_finish(vh) : false;
+}
+
 // ---- 异步 init 基础设施（当前未启用 — GL ctx 跨线程创建在 NVIDIA
 // 驱动失效: 临时线程创建 lite-GL ctx 后退出, 驱动把 ctx 永久绑定死线程,
 // 渲染线程 makeCurrent 永久 ERROR_INVALID_HANDLE(gle=6) → 黑屏/帧错位/

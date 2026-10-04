@@ -1045,6 +1045,46 @@ bool vp_init(VideoPluginHandle* h, bool useDx11) {
     }
 }
 
+// #9640 两阶段init: 播放槽 begin(主线程)→core后台→finish(主线程)。
+// finish成功才置 h->inited/启动预读worker(等价原 vp_init 完成语义)。
+bool vp_init_begin(VideoPluginHandle* h, bool useDx11) {
+    if (!h || h->slots.empty() || !h->slots[0].vp) return false;
+    try {
+        h->useDx11 = useDx11;
+        return h->slots[0].vp->initBegin(useDx11, false);
+    } catch (...) { return false; }
+}
+bool vp_init_core_done(VideoPluginHandle* h) {
+    return h && !h->slots.empty() && h->slots[0].vp
+               ? h->slots[0].vp->initCoreDone() : false;
+}
+bool vp_init_core_failed(VideoPluginHandle* h) {
+    return h && !h->slots.empty() && h->slots[0].vp
+               ? h->slots[0].vp->initCoreFailed() : false;
+}
+bool vp_init_finish(VideoPluginHandle* h) {
+    if (!h || h->slots.empty() || !h->slots[0].vp) return false;
+    try {
+        if (!h->slots[0].vp->initFinish())
+            return false;
+        h->activeIdx = 0;
+        h->syncPlayerPtr();
+        h->touch(0);
+        h->inited = true;
+        ensurePrefetchWorker(h);
+        dbgPrint("[视频] 播放实例已初始化(两阶段)；预读池槽=%d 内存预算=一半空闲(当前%.1fMB)\n",
+                 videoPrefetchPoolCapacity(),
+                 videoPrefetchMemBudgetBytes() / (1024.0 * 1024.0));
+        return true;
+    } catch (const std::exception& e) {
+        dbgPrint("[插件] vp_init_finish 异常: %s\n", e.what());
+        return false;
+    } catch (...) {
+        dbgPrint("[插件] vp_init_finish 未知异常\n");
+        return false;
+    }
+}
+
 void vp_shutdown(VideoPluginHandle* h) {
     if (!h) return;
     try {
@@ -2067,6 +2107,20 @@ static void std_audio_channel_mode(void* handle, char* buf, int sz) {
     vp_audio_channel_mode((VideoPluginHandle*)handle, buf, sz);
 }
 
+// #9640 两阶段init包装
+static bool std_init_begin(void* handle, bool useDx11) {
+    return vp_init_begin((VideoPluginHandle*)handle, useDx11);
+}
+static bool std_init_core_done(void* handle) {
+    return vp_init_core_done((VideoPluginHandle*)handle);
+}
+static bool std_init_core_failed(void* handle) {
+    return vp_init_core_failed((VideoPluginHandle*)handle);
+}
+static bool std_init_finish(void* handle) {
+    return vp_init_finish((VideoPluginHandle*)handle);
+}
+
 static FccVideoPluginFuncs s_videoFuncs = {
     std_create, std_destroy, std_init, std_shutdown,
     std_load_file, std_render_to_sw, std_render_to_fbo,
@@ -2082,7 +2136,9 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_track_count, std_track_info,
     std_set_sid, std_get_sid,
     std_set_aid, std_get_aid,
-    std_audio_channels, std_set_audio_channels, std_audio_channel_mode
+    std_audio_channels, std_set_audio_channels, std_audio_channel_mode,
+    // #9640 两阶段init(尾部追加)
+    std_init_begin, std_init_core_done, std_init_core_failed, std_init_finish
 };
 
 // 音乐模式双击不触发全屏（仅F键/菜单可切换）

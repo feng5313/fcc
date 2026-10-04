@@ -1395,15 +1395,20 @@ void VideoPlayer::applyRotateForPlayback() {
              gl ? "0" : "no", (int)gl, (int)m_standby);
 }
 
-bool VideoPlayer::init(bool useDx11, bool standby) {
-    // init 全程持锁 — 异步 media::init 后台线程与罕见同步调用
-    // （fcp 帧音频等）并发时串行化，防双 mpv_create 竞态。
+bool VideoPlayer::initBegin(bool useDx11, bool standby) {
+    // #9640 阶段1(主线程, 快): 锁+mpv_create+lite-GL ctx+全部options;
+    // 末尾启动后台线程跑 mpv_initialize(GPU高负载下可达18-30s的唯一黑洞段)。
     std::lock_guard<std::mutex> initLk(m_initMu);
-    if (m_mpv) return true;
+    if (m_mpv) {
+        // 已有实例: 重复begin=此前begin过(core可能进行/完成/失败), 状态沿用
+        return m_coreState.load(std::memory_order_acquire) != 3;
+    }
     m_useDx11 = useDx11;
     m_standby = standby;
+    m_finishCalled = false;
+    m_coreInitErr = 0;
 
-    const size_t wsBefore = processWorkingSetBytes();
+    m_wsBeforeInit = processWorkingSetBytes();
 
     m_mpv = mpv_create();
     if (!m_mpv) { dbgPrint("[视频] mpv_create 失败\n"); return false; }
@@ -1548,9 +1553,41 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
         m_volume = 0;
     }
 
-    int err = mpv_initialize(m_mpv);
-    if (err < 0) {
-        dbgPrint("[视频] mpv_initialize 失败: %s\n", mpv_error_string(err));
+    // #9640: mpv_initialize 移后台线程 — GPU高负载(AI推理占满)下可达
+    // 18~30s(核心+音频设备初始化被驱动拖), 原主线程同步执行 =
+    // tryCompletePendingVideo 单帧卡死 → 窗口忙碌无法操作。后台完成后
+    // m_coreState=2, 主线程 initFinish() 做GL收尾(帧间轮询, 主循环泵消息)。
+    // 失败不在此清理(m_gpu等GL对象须主线程销毁) — 置state=3由initFinish处理。
+    m_coreState.store(1, std::memory_order_release);
+    if (m_coreThread.joinable()) m_coreThread.join();  // 失败重试场景: 旧后台线程已结束
+    auto tCore0 = std::chrono::steady_clock::now();
+    m_coreThread = std::thread([this, tCore0]() {
+        int err = mpv_initialize(m_mpv);
+        if (err < 0) {
+            dbgPrint("[视频] mpv_initialize 失败(后台): %s\n", mpv_error_string(err));
+            m_coreInitErr = err;
+            m_coreState.store(3, std::memory_order_release);
+            return;
+        }
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tCore0).count();
+        dbgPrint("[视频] mpv_initialize 完成(后台): %.0fms\n", ms);
+        m_coreState.store(2, std::memory_order_release);
+    });
+    return true;
+}
+
+bool VideoPlayer::initFinish() {
+    // #9640 阶段3(主线程, 快): 后台核心完成后做GL约束部分收尾。
+    // 前置: initCoreDone()或initCoreFailed()已为真(调用方状态机保证);
+    // 同步包装 init() 内部spin等待后调用。
+    if (m_finishCalled) return true;
+    std::lock_guard<std::mutex> initLk(m_initMu);
+    if (m_finishCalled) return true;
+    if (!m_mpv) return false;
+
+    if (m_coreState.load(std::memory_order_acquire) == 3) {
+        // 后台 mpv_initialize 失败 — 清理(主线程, m_gpu GL对象安全销毁)
         mpv_destroy(m_mpv);
         m_mpv = nullptr;
 #ifdef _WIN32
@@ -1562,6 +1599,10 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
 #endif
         return false;
     }
+
+    bool useDx11 = m_useDx11;
+    bool standby = m_standby;
+    int err = 0;  // render_context_create 结果(原 init 内声明随 mpv_initialize 段移出)
     // 与官方 lua 一致：initialize 后再确认一次（部分构建对 init 前 option 不生效）
     mpv_set_property_string(m_mpv, "options/audio-fallback-to-null", "yes");
 
@@ -1672,14 +1713,26 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
         startAudioDeviceWatch();
 
     const size_t wsAfter = processWorkingSetBytes();
-    if (wsAfter > wsBefore)
-        m_baseOverheadBytes = wsAfter - wsBefore;
+    if (wsAfter > m_wsBeforeInit)
+        m_baseOverheadBytes = wsAfter - m_wsBeforeInit;
     else
         m_baseOverheadBytes = standby ? (48ull << 20) : (64ull << 20); // 回退估计
 
     dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)\n",
              useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0));
+    m_finishCalled = true;
     return true;
+}
+
+bool VideoPlayer::init(bool useDx11, bool standby) {
+    // #9640: 同步包装 = initBegin + 等后台核心 + initFinish。
+    // 调用者=预读worker线程(standby槽, 后台等待无妨)与罕见主线程同步路径
+    // (fcp帧音频等); 主线程常态路径走两阶段(tryCompletePendingVideo状态机,
+    // 帧间轮询+主循环泵消息, 不卡窗口)。
+    if (!initBegin(useDx11, standby)) return false;
+    while (m_coreState.load(std::memory_order_acquire) == 1)
+        Sleep(2);
+    return initFinish();
 }
 
 size_t VideoPlayer::estimateMemoryBytes() const {
@@ -1739,6 +1792,14 @@ void VideoPlayer::refreshMemoryEstimateFromMpv() {
 }
 
 void VideoPlayer::shutdown() {
+    // #9640: 后台 mpv_initialize 线程先收尾 — 与下方 m_mpvGate 内
+    // mpv_terminate_destroy 竞态防护(等当前initialize返回, 极端GPU高负载
+    // 下最长=剩余初始化时长; 通常<1s)。
+    if (m_coreThread.joinable()) {
+        if (m_coreState.load(std::memory_order_acquire) == 1)
+            dbgPrint("[视频] shutdown: 等待后台mpv_initialize收尾...\n");
+        m_coreThread.join();
+    }
     // MIDI: 关闭设备并停止工作线程
     midiCloseDevice();
     m_isMidi = false;

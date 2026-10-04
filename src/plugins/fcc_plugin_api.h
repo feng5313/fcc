@@ -921,6 +921,14 @@ typedef struct FccVideoPluginFuncs {
     int    (*audio_channels)(void* handle);
     void   (*set_audio_channels)(void* handle, const char* mode);
     void   (*audio_channel_mode)(void* handle, char* buf, int sz);
+    // #9640 两阶段init(尾部追加, 同包构建ABI一致): mpv_initialize 在GPU高负载
+    // 下可达18~30s, 原单阶段 init 主线程同步执行→tryCompletePendingVideo 单帧
+    // 卡死→窗口忙碌。begin(主线程快)+core后台+finish(主线程快)。可空指针
+    // (老路径/未支持时调用方回退同步 init)。
+    bool   (*init_begin)(void* handle, bool useDx11);
+    bool   (*init_core_done)(void* handle);
+    bool   (*init_core_failed)(void* handle);
+    bool   (*init_finish)(void* handle);
 } FccVideoPluginFuncs;
 
 // ---- Image processing plugin functions ----

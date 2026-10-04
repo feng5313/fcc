@@ -1678,21 +1678,56 @@ void tryCompletePendingVideo() {
     if (!plugins().videoReady()) return;  // MPV仍在加载中(或handle未就绪)
 
     if (!v.mediaInitialized) {
-        // 保持主线程同步（GL ctx 跨线程创建在 NVIDIA 驱动失效,
-        // 见 showImage 注释）— 启动后首帧 330ms 一次性代价。
+        // #9640 两阶段非阻塞初始化 — mpv_initialize 在GPU高负载(AI推理占满)
+        // 下可达18~30s, 原主线程同步 media::init = 单帧卡死(实测18378ms) →
+        // 窗口忙碌无法操作。改为: stage0 启动 begin(主线程快)+core(后台)本帧
+        // 返回; stage1 每帧轮询 core 状态(主循环帧间泵消息, 窗口保持响应);
+        // core完成后 stage2 主线程 finish(快) + 轻量属性设置。
+        // 表无两阶段函数(回退)或begin失败时退回同步路径(保持原行为)。
+        static int s_mediaStage = 0;  // 主线程串行(主循环调用), 无需原子
+        if (s_mediaStage == 0) {
+            bool began = false;
 #ifdef FCC_USE_DX11
-        if (!media::init(true)) {
+            began = media::initBeginTwoPhase(true);
 #else
-        if (!media::init(false)) {
+            began = media::initBeginTwoPhase(false);
 #endif
-            v.pendingVideoInit = false;
-            // 打印函数表/句柄状态, 定位静默失败点
-            dbgPrint("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
-                     (const void*)plugins().videoFuncs(), (const void*)plugins().videoHandle(),
-                     plugins().videoFuncs() ? (const void*)plugins().videoFuncs()->init : nullptr,
-                     (int)plugins().mpvAvailable());
-            return;
+            if (began) {
+                s_mediaStage = 1;
+                dbgPrint("[视频] 两阶段init: mpv核心后台初始化已启动(主线程不阻塞)\n");
+                return;  // 本帧返回 — 关键: 主循环泵消息, 窗口可响应
+            }
+            // 回退: 同步单阶段(老函数表)
+#ifdef FCC_USE_DX11
+            if (!media::init(true)) {
+#else
+            if (!media::init(false)) {
+#endif
+                v.pendingVideoInit = false;
+                dbgPrint("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
+                         (const void*)plugins().videoFuncs(), (const void*)plugins().videoHandle(),
+                         plugins().videoFuncs() ? (const void*)plugins().videoFuncs()->init : nullptr,
+                         (int)plugins().mpvAvailable());
+                return;
+            }
+            s_mediaStage = 2;
+        } else if (s_mediaStage == 1) {
+            if (media::initCoreFailed()) {
+                s_mediaStage = 0;
+                v.pendingVideoInit = false;
+                dbgPrint("[视频] 两阶段init: 后台mpv_initialize失败, 放弃pending\n");
+                return;
+            }
+            if (!media::initCoreDone()) return;  // 后台进行中 — 帧间等待, 泵消息
+            if (!media::initFinishTwoPhase()) {
+                s_mediaStage = 0;
+                v.pendingVideoInit = false;
+                dbgPrint("[视频] 两阶段init: initFinish失败, 放弃pending\n");
+                return;
+            }
+            s_mediaStage = 2;
         }
+        // stage 2: 初始化完成 — 轻量属性设置(主线程, µs级)
         media::setVolume(v.videoVolume);
         // 从配置应用均衡器和声道平衡
         if (g_config.audioBalance != 0.0f) media::setAudioBalance(g_config.audioBalance);
@@ -1702,7 +1737,7 @@ void tryCompletePendingVideo() {
         // VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
         media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
         v.mediaInitialized = true;
-        dbgPrint("[视频] 媒体播放器已初始化（主线程同步）\n");
+        dbgPrint("[视频] 媒体播放器已初始化（两阶段: mpv核心后台+GL主线程收尾）\n");
         // 计时公平窗口 — init 完成后重新起算, 预读获得完整窗口
         s_pendingT0 = platformGetTime();
     }

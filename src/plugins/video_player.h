@@ -33,6 +33,21 @@ public:
     bool init(bool useDx11 = false, bool standby = false);
     void shutdown();
 
+    // #9640 两阶段init — mpv_initialize 在 GPU 高负载(AI推理占满)下可达
+    // 18s(声卡枚举/核心初始化被驱动拖), 原单阶段 init 在主线程同步执行 =
+    // tryCompletePendingVideo 单帧卡 18s → 窗口忙碌无法操作。拆分:
+    //   initBegin  (主线程): 锁+mpv_create+lite-GL ctx+全部options(全部快操作,
+    //                        GL ctx 约束部分) + 启动后台线程跑 mpv_initialize
+    //   initCoreDone/Failed   : 后台核心状态查询(帧间轮询, 主循环泵消息)
+    //   initFinish(主线程): render_context_create(GL current 约束)+observe+
+    //                        渲染线程+IMM监听(全快操作)
+    // 原 init() = initBegin+等核心+initFinish 的同步包装(预读worker等
+    // 后台调用者不受影响; 罕见主线程同步路径同样受益于锁语义)。
+    bool initBegin(bool useDx11, bool standby);
+    bool initCoreDone() const { return m_coreState.load(std::memory_order_acquire) == 2; }
+    bool initCoreFailed() const { return m_coreState.load(std::memory_order_acquire) == 3; }
+    bool initFinish();
+
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
@@ -426,6 +441,13 @@ private:
     /// 串行化 mpv_create + option 批设置 + mpv_initialize（无此锁则双 mpv 实例
     /// 泄漏 + h->inited 状态错乱）。锁内初始化耗时 ~330ms，罕见路径阻塞可接受。
     std::mutex m_initMu;
+    // #9640 两阶段init状态: 0=未启动 1=后台mpv_initialize进行 2=成功 3=失败
+    // (后台线程仅 mpv_initialize 一项; 失败清理/收尾全在主线程 initFinish)
+    std::atomic<int> m_coreState{0};
+    std::thread m_coreThread;      // 后台 mpv_initialize 线程(shutdown join)
+    int m_coreInitErr = 0;         // 后台 mpv_initialize 错误码(state==3有效)
+    bool m_finishCalled = false;   // initFinish 已成功(幂等保护)
+    size_t m_wsBeforeInit = 0;     // initBegin 时工作集(overhead 跨两阶段计算)
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;
