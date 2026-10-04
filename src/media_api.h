@@ -65,6 +65,17 @@ inline bool initFinishTwoPhase() {
     auto* vh = plugins().videoHandle();
     return vf && vh && vf->init_finish ? vf->init_finish(vh) : false;
 }
+// #9640: rc进行中挂起的加载(tryCompletePendingVideo每帧轮询, rc完成后补发)
+inline bool videoHasPendingLoadAfterRc() {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    return vf && vh && vf->has_pending_load ? vf->has_pending_load(vh) : false;
+}
+inline void videoFlushPendingLoadAfterRc() {
+    auto* vf = plugins().videoFuncs();
+    auto* vh = plugins().videoHandle();
+    if (vf && vh && vf->flush_pending_load) vf->flush_pending_load(vh);
+}
 
 // ---- 异步 init 基础设施（当前未启用 — GL ctx 跨线程创建在 NVIDIA
 // 驱动失效: 临时线程创建 lite-GL ctx 后退出, 驱动把 ctx 永久绑定死线程,

@@ -929,6 +929,10 @@ typedef struct FccVideoPluginFuncs {
     bool   (*init_core_done)(void* handle);
     bool   (*init_core_failed)(void* handle);
     bool   (*init_finish)(void* handle);
+    // #9640: rc进行中挂起的加载(loadfile命令被rc_create的mpv内部锁阻塞,
+    // 挂起由主线程tryCompletePendingVideo轮询在rc完成后补发)
+    bool   (*has_pending_load)(void* handle);
+    void   (*flush_pending_load)(void* handle);
 } FccVideoPluginFuncs;
 
 // ---- Image processing plugin functions ----

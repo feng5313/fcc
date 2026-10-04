@@ -1760,6 +1760,13 @@ void tryCompletePendingVideo() {
         return;
     }
 
+    // #9640: rc进行中挂起的加载 — loadfile命令被rc_create的mpv内部锁阻塞,
+    // 挂起后每帧在此轮询, rc完成后补发(主线程帧间, 泵消息不卡窗口)
+    if (media::videoHasPendingLoadAfterRc()) {
+        media::videoFlushPendingLoadAfterRc();
+        return;
+    }
+
     // 只尝试晋升 Ready 槽，绝不在主线程 cold load（避免卡预览条滚动）
     media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
 

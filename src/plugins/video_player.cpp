@@ -295,6 +295,19 @@ void VideoPlayer::invalidatePublishedSW() {
     }
 }
 
+void VideoPlayer::flushPendingLoadAfterRc() {
+    // #9640: rc完成后主线程补发挂起的加载(完整重跑loadFile, 那时命令畅通)
+    if (!m_hasPendingLoad) return;
+    if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) return; // 仍在rc中
+    m_hasPendingLoad = false;
+    std::string path = std::move(m_pendingLoadPath);
+    m_pendingLoadPath.clear();
+    double st = m_pendingLoadStart;
+    bool paused = m_pendingLoadPaused;
+    dbgPrint("[视频] lazy-rc完成, 补发挂起加载: %s\n", path.c_str());
+    loadFile(path, st, paused);
+}
+
 void VideoPlayer::createRenderContextInThread() {
     // #9640: 渲染线程lazy rc创建(原initFinish主线程rc段逐行等价搬运)。
     // 线程独占GL ctx(m_gpuInterop时makeCurrent)与mpv; 失败按原序回退SW。
@@ -2226,15 +2239,21 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     // 渲染线程持有同一 mpv：必须先停线程再作废 SW / loadfile。
     // 若先清 latestReady 再 join，渲染线程可能把上一文件帧重新 publish → 切视频闪邻居画面。
     std::lock_guard<std::mutex> gate(m_mpvGate);
-    // #9640: lazy rc创建进行中不 join — 渲染线程此时在 createRenderContextInThread
+    // #9640: lazy rc创建进行中 — 渲染线程在 createRenderContextInThread
     // (GL ctx创建于GPU高负载/AI满载4090D下可达数十秒), 主线程 join 等它=被连累
-    // 单帧卡49.7s(实测 mt.mp4)。rc进行中渲染线程不 publish 任何帧(在rc里,
-    // 未进渲染循环), invalidatePublishedSW 与 loadfile 均安全(mpv API线程安全);
-    // rc完成后渲染线程自然进入循环消费新文件(currentPath已更新+pathEpoch屏障)。
-    const bool rcInFlight = m_rcCreateInRenderThread.load(std::memory_order_acquire);
-    if (rcInFlight)
-        dbgPrint("[视频] loadFile: lazy-rc进行中, 跳过join渲染线程(主线程不阻塞)\n");
-    else if (m_renderThreadRunning.load(std::memory_order_relaxed))
+    // 单帧卡49.7s(实测); 且 loadfile 命令会被 rc_create 的 mpv 内部锁阻塞
+    // (实测28s)。挂起请求: rc完成后由主线程(tryCompletePendingVideo轮询
+    // flushPendingLoadAfterRc)完整重跑本函数(那时rc完成, 命令畅通)。
+    if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
+        dbgPrint("[视频] loadFile: lazy-rc进行中, 挂起加载请求(rc完成后补发): %s\n",
+                 path.c_str());
+        m_pendingLoadPath = path;
+        m_pendingLoadStart = startTime;
+        m_pendingLoadPaused = startPaused;
+        m_hasPendingLoad = true;
+        return true;  // 受理(真正加载在rc完成后补发)
+    }
+    if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
 #ifdef _WIN32
     // 冻结防护: 线程已停时绝不能残留完整 interop。快速连切时本槽（旧

@@ -2120,6 +2120,17 @@ static bool std_init_core_failed(void* handle) {
 static bool std_init_finish(void* handle) {
     return vp_init_finish((VideoPluginHandle*)handle);
 }
+// #9640 挂起加载包装(播放槽)
+static bool std_has_pending_load(void* handle) {
+    auto* h = (VideoPluginHandle*)handle;
+    return h && !h->slots.empty() && h->slots[0].vp
+               ? h->slots[0].vp->hasPendingLoadAfterRc() : false;
+}
+static void std_flush_pending_load(void* handle) {
+    auto* h = (VideoPluginHandle*)handle;
+    if (h && !h->slots.empty() && h->slots[0].vp)
+        h->slots[0].vp->flushPendingLoadAfterRc();
+}
 
 static FccVideoPluginFuncs s_videoFuncs = {
     std_create, std_destroy, std_init, std_shutdown,
@@ -2138,7 +2149,8 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_set_aid, std_get_aid,
     std_audio_channels, std_set_audio_channels, std_audio_channel_mode,
     // #9640 两阶段init(尾部追加)
-    std_init_begin, std_init_core_done, std_init_core_failed, std_init_finish
+    std_init_begin, std_init_core_done, std_init_core_failed, std_init_finish,
+    std_has_pending_load, std_flush_pending_load
 };
 
 // 音乐模式双击不触发全屏（仅F键/菜单可切换）

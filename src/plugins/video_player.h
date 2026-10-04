@@ -51,6 +51,10 @@ public:
     /// GL探测在GPU高负载下可达60s, 主线程执行=单帧卡死忙碌; 渲染线程拥有
     /// GL ctx与mpv事件循环, 此处执行主线程零卡顿(首帧自然延后)。
     void createRenderContextInThread();
+    /// #9640: rc进行中挂起的加载请求(rc完成后主线程 flush 补发)
+    bool hasPendingLoadAfterRc() const { return m_hasPendingLoad; }
+    bool rcCreateInFlight() const { return m_rcCreateInRenderThread.load(std::memory_order_acquire); }
+    void flushPendingLoadAfterRc();
 
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
@@ -455,6 +459,12 @@ private:
     bool m_aoDeadAtLoad = false;   // #9640 FILE_LOADED时AO死快照(音频链挂null, 恢复后须强制reload+aid cycle)
     std::atomic<bool> m_rcCreateInRenderThread{false};  // #9640 lazy rc移交标志(渲染线程消费)
     std::atomic<bool> m_rcFailed{false};                // lazy rc创建失败(诊断)
+    // #9640: rc进行中的挂起加载 — loadfile命令会被 rc_create 的 mpv 内部锁
+    // 阻塞(实测28s), 挂起请求由主线程(tryCompletePendingVideo轮询)在rc完成后补发
+    bool m_hasPendingLoad = false;
+    std::string m_pendingLoadPath;
+    double m_pendingLoadStart = -1.0;
+    bool m_pendingLoadPaused = false;
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;
