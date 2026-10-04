@@ -89,6 +89,7 @@ bool Params::operator==(const Params& o) const {
            cloudAltitude == o.cloudAltitude && cloudThickness == o.cloudThickness &&
            cloudWind == o.cloudWind && cloudWindDir == o.cloudWindDir &&
            cloudDetail == o.cloudDetail &&
+           cloudEvolve == o.cloudEvolve &&
            waveHeight == o.waveHeight && waveLength == o.waveLength &&
            waveChoppy == o.waveChoppy && waveDetail == o.waveDetail &&
            waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
@@ -132,6 +133,7 @@ std::string paramsToJsonString(const Params& p) {
     j["cloudWind"] = p.cloudWind;
     j["cloudWindDir"] = p.cloudWindDir;
     j["cloudDetail"] = p.cloudDetail;
+    j["cloudEvolve"] = p.cloudEvolve;
     j["waveHeight"] = p.waveHeight;
     j["waveLength"] = p.waveLength;
     j["waveChoppy"] = p.waveChoppy;
@@ -190,6 +192,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudWind = getF("cloudWind", out.cloudWind);
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
+        out.cloudEvolve = getF("cloudEvolve", out.cloudEvolve);
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
@@ -270,6 +273,7 @@ const Preset* builtinPresets(int* count) {
             p.cloudWind = 45.0f; p.cloudWindDir = 200.0f; p.cloudAltitude = 900.0f;
             p.waveHeight = 1.4f; p.waveChoppy = 1.5f; p.sunGlitter = 0.6f;
             p.foamAmount = 1.6f;
+            p.cloudEvolve = 0.9f;   // 风暴云翻滚 (#9649)
             p.precipKind = 2;   // 暴雨+闪电 (#9632)
             p.lightning = 0.7f;
             return p; }()},
@@ -309,6 +313,7 @@ const Preset* builtinPresets(int* count) {
             p.timeOfDay = 14.5f; p.cloudCoverage = 0.88f; p.cloudDensity = 0.9f;
             p.turbidity = 6.5f; p.fogDensity = 0.5f; p.cloudWind = 38.0f;
             p.exposure = 0.9f; p.waveHeight = 1.0f; p.waveChoppy = 1.3f;
+            p.cloudEvolve = 0.8f;   // 乌云滚动 (#9649)
             p.precipKind = 1; p.lightning = 0.45f;   // 细雨+远雷 (#9632)
             return p; }()},
         {"雪夜静思", []() {    // 雪夜静思
@@ -317,6 +322,15 @@ const Preset* builtinPresets(int* count) {
             p.cloudDensity = 0.5f; p.starIntensity = 1.2f; p.turbidity = 2.2f;
             p.fogDensity = 0.12f; p.exposure = 1.3f; p.waveHeight = 0.15f;
             p.precipKind = 3;   // 降雪 (#9632)
+            return p; }()},
+        {"云海翻涌", []() {    // 云海翻涌 (#9649: 延时摄影级翻滚云海)
+            Params p;
+            p.timeOfDay = 11.5f; p.cloudCoverage = 0.92f; p.cloudDensity = 0.80f;
+            p.cloudAltitude = 550.0f; p.cloudThickness = 1300.0f;
+            p.cloudWind = 26.0f; p.cloudWindDir = 230.0f;
+            p.cloudEvolve = 2.6f;   // 高演化: 云体持续生长消亡
+            p.turbidity = 3.0f; p.fogDensity = 0.18f; p.exposure = 1.0f;
+            p.waveHeight = 0.5f; p.sunGlitter = 1.1f;
             return p; }()},
     };
     if (count) *count = (int)(sizeof(presets) / sizeof(presets[0]));
@@ -686,6 +700,10 @@ void registerEnv() {
                       [] { return params().cloudDetail; },
                       [](double v) { params().cloudDetail = (float)v; },
                       "云细节侵蚀量");
+    env.registerFloat("weather.cloudEvolve",
+                      [] { return params().cloudEvolve; },
+                      [](double v) { params().cloudEvolve = (float)v; },
+                      "云内部演化速度 0~5 (#9649 延时摄影翻滚)");
     env.registerFloat("weather.starIntensity",
                       [] { return params().starIntensity; },
                       [](double v) { params().starIntensity = (float)v; },

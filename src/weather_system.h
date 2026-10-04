@@ -54,6 +54,8 @@ struct Params {
     float cloudWind = 14.0f;       // 云风速 0~300 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360
     float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
+    float cloudEvolve = 0.4f;      // 云内部演化速度 0~5 (#9649: 0=冻结, 1=自然,
+                                   // 3+=延时摄影级翻滚; 云海高覆盖配高演化)
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
 
     // ── 海洋 / 湖泊 ──

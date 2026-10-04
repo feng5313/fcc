@@ -80,6 +80,7 @@ struct CBClouds {                 // 160B
     float sunColor[3], turbidity;                // r7
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
+    float evolve, r10pad[3];                     // r10 (#9649 云内部演化/延时)
 };
 struct CBSky {                    // 160B
     float imageCenter[2], imageDisp[2];          // r0
@@ -514,6 +515,7 @@ void frame() {
             cb.lightSteps = ls;
             // 噪声尺度: 世界米 → 噪声域 (典型积云单体 ~900m)
             cb.noiseScale = 1.0f / 900.0f;
+            cb.evolve = p.cloudEvolve;   // #9649 云内部演化 (0=冻结)
             memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
             cb.dayF = st.dayF;
             memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
