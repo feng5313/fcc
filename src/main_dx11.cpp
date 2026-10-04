@@ -3114,8 +3114,12 @@ int main(int argc, char **argv) {
     static bool s_glCtxFailed = false;
     // 快速渲染模式(无GPU/VM) — 粒子系统直接禁用(建了也跑不动,
     // 且GL在无ICD环境必然失败)。DX11水波依赖粒子系统, shouldRun 自动false。
-    if (s_glCtxFailed || g_fastRenderMode) return;
+    if (s_glCtxFailed || g_fastRenderMode) {
+      glWindowPhaseMarkDone();  // #9640: 粒子禁用 — 无窗口创建, 放行预读
+      return;
+    }
     if (s_particleInitDone && particles::g_particleUI) {
+      glWindowPhaseMarkDone();  // #9640: 已初始化(窗口早已建完) — 放行预读
       if (openPanel) s_partWantPanel.store(true);
       if (wantWater) s_partWantWater.store(true);
       if (particlesReadyFlag()) {
@@ -3201,6 +3205,7 @@ int main(int argc, char **argv) {
         if (!glfwInit()) {
           dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
           if (gpuLk) gpuInitLockRelease();
+          glWindowPhaseMarkDone();  // #9640: 阶段结束(失败) — 放行预读装载
           s_glCtxFailed = true;
           s_partAsync.store(3);
           return;
@@ -3234,6 +3239,7 @@ int main(int argc, char **argv) {
           dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
                    "VM/无OpenGL驱动环境下粒子系统不可用)\n");
           if (gpuLk) gpuInitLockRelease();
+          glWindowPhaseMarkDone();  // #9640: 阶段结束(失败) — 放行预读装载
           s_glCtxFailed = true;
           s_partAsync.store(3);
           return;
@@ -3271,6 +3277,9 @@ int main(int argc, char **argv) {
         // #2108: 两次GL ctx创建完成 → 归还GPU初始化锁(initParticleUI是
         // shader加载(GLCache命中~ms级), 不入临界区避免拉长占用)
         if (gpuLk) gpuInitLockRelease();
+        // #9640: 窗口创建阶段完成 — 放行视频预读的mpv装载(解码器探测的
+        // 驱动级D3D/CUDA创建须排在窗口创建之后, 并发=NV驱动全局锁互踢)
+        glWindowPhaseMarkDone();
         // base-first下init建基础版
         // 不依赖注入落地(注入版由part2后后台线程补编译adopt), 无需等
         // lua扫描(扫描~190ms, 慢机2.5s上限, 等待白拖启动)。
@@ -3640,6 +3649,7 @@ int main(int argc, char **argv) {
     if (!glfwInit()) {
       dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
       if (gpuLkL) gpuInitLockRelease();
+      glWindowPhaseMarkDone();  // #9640: 阶段结束(失败) — 放行预读装载
       s_glCtxFailed = true;
       return;
     }
@@ -3658,6 +3668,7 @@ int main(int argc, char **argv) {
         glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
     glfwDefaultWindowHints();
     if (gpuLkL) gpuInitLockRelease();
+    glWindowPhaseMarkDone();  // #9640: 主线程窗口创建完成 — 放行预读装载
     if (!win) {
       dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
                "VM/无OpenGL驱动环境下粒子系统不可用)\n");

@@ -50,6 +50,24 @@ void killMusicInstances();
 bool gpuInitLockAcquire(DWORD timeoutMs);
 void gpuInitLockRelease();
 
+/// #9640 GL窗口创建阶段门: 粒子worker窗口/共享窗/MakeCurrent创建阶段完成
+/// 信号(manual-reset一次性)。视频预读的mpv装载(解码器探测在驱动层创建
+/// D3D/CUDA对象)须等此门 — 与窗口创建并发会互踢NV驱动全局锁(实测
+/// CreateWindow 8.7~13.7s + 主线程消息泵7.7~12.7s忙碌)。
+/// glWindowPhaseMarkDone: 各窗口创建路径完成/失败/禁用判定处调用(幂等)。
+/// glWindowPhaseWait: 有界等待, false=超时(调用方照跑)。事件惰性创建,
+/// 首个调用者创建后全局共享(C++11 magic static线程安全)。
+void glWindowPhaseMarkDone();
+bool glWindowPhaseWait(DWORD maxMs);
+/// 阶段是否已完成(非阻塞查询)
+bool glWindowPhaseDone();
+/// #9640 GL初始化风暴计数 — 视频插件rc_create/lite-GL创建的驱动争用窗口。
+/// 风暴期SetWindowRgn的DWM同步会卡数十秒且其win32k锁饿死主线程消息泵
+/// (实测mt.mp4忙碌40s), 区域提交跳过等风暴结束(Begin/End成对, RAII保证)。
+void glStormBegin();
+void glStormEnd();
+bool glStormActive();
+
 /// 注册窗口类 + 设置过程 AppUserModelID 用于任务栏
 void registerWindowClass(HICON hIcon);
 

@@ -78,6 +78,37 @@ void fccPluginGetDx11Device(void** device, void** context) {
     }
 }
 
+// #9640: GL初始化串行锁桥 — 详见fcc_plugin_api.h v36注释(视频插件GL ctx
+// 创建/rc_create与宿主粒子worker窗口创建在NV驱动全局锁上互踢根治)。
+// 老宿主(version<36)或无API时返回false, 调用方无锁直跑(旧观感兼容)。
+bool fccPluginGpuInitLockAcquire(int timeoutMs) {
+    if (s_hostApi && s_hostApi->version >= 36 && s_hostApi->gpu_init_lock_acquire)
+        return s_hostApi->gpu_init_lock_acquire(timeoutMs);
+    return false;
+}
+void fccPluginGpuInitLockRelease() {
+    if (s_hostApi && s_hostApi->version >= 36 && s_hostApi->gpu_init_lock_release)
+        s_hostApi->gpu_init_lock_release();
+}
+// #9640: GL窗口创建阶段门 — mpv装载(解码器探测的驱动级D3D/CUDA创建)须
+// 排在宿主粒子worker窗口创建之后(并发=NV驱动全局锁互踢, 实测CreateWindow
+// 8.7~13.7s+主线程消息泵7.7~12.7s忙碌)。老宿主无门时立即放行(旧行为)。
+bool fccPluginGlWindowPhaseWait(int timeoutMs) {
+    if (s_hostApi && s_hostApi->version >= 36 && s_hostApi->gl_window_phase_wait)
+        return s_hostApi->gl_window_phase_wait(timeoutMs);
+    return true;
+}
+// #9640: GL初始化风暴标记 — rc_create/lite-GL创建驱动争用窗口内成对调用,
+// 宿主风暴期跳过SetWindowRgn(DWM同步卡死+win32k锁饿死主线程消息泵根治)。
+void fccPluginGlStormBegin() {
+    if (s_hostApi && s_hostApi->version >= 36 && s_hostApi->gl_storm_begin)
+        s_hostApi->gl_storm_begin();
+}
+void fccPluginGlStormEnd() {
+    if (s_hostApi && s_hostApi->version >= 36 && s_hostApi->gl_storm_end)
+        s_hostApi->gl_storm_end();
+}
+
 #ifdef _WIN32
 bool fccPluginWaitDx11Copies(int maxMs) {
     if (!s_hostApi || !s_hostApi->dx11_copy_issued || !s_hostApi->dx11_copy_completed)
@@ -710,6 +741,11 @@ static int findSlotIndexByVp(VideoPluginHandle* h, VideoPlayer* vp) {
 static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double startTime) {
     if (!h || path.empty()) return;
     if (h->workerStop.load(std::memory_order_acquire) || !h->inited) return;
+    // #9640: mpv装载(解码器探测在驱动层创建D3D/CUDA对象)必须排在宿主GL窗口
+    // 创建阶段(粒子worker窗口/共享窗)之后 — 并发会互踢NV驱动全局锁(实测
+    // CreateWindow 8.7~13.7s + 主线程消息泵7.7~12.7s忙碌)。首个请求在启动
+    // 窗口期到达时在此有界等待; 之后事件恒已置位=零开销。
+    fccPluginGlWindowPhaseWait(15000);
     // MIDI 文件: 不预读。MCI 播放轻量且加载快, 由 vp_load_file/vp_try_promote
     // 直接在 active 槽加载; 预读 MIDI 会与 promote 产生 MCI 设备竞态 (263)。
     if (midi::isMidiFile(path)) return;
@@ -725,6 +761,11 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
 
         VideoPlayer* active = h->active();
         if (active && active->currentPath() == path) return;
+        // #9640: 活跃槽挂起加载同文件(rc进行中受理, rc完成后补发) — 同样
+        // 无需预读(补发即装载), 避免双解码器并发探测/解码同一文件。
+        if (active && active->hasPendingLoadAfterRc() &&
+            active->pendingLoadMatches(path.c_str()))
+            return;
 
         int existing = findSlotByPath(h, path.c_str(), false);
         if (existing >= 0) {
@@ -2120,16 +2161,24 @@ static bool std_init_core_failed(void* handle) {
 static bool std_init_finish(void* handle) {
     return vp_init_finish((VideoPluginHandle*)handle);
 }
-// #9640 挂起加载包装(播放槽)
+// #9640 挂起加载包装(播放槽 — h->player=当前活跃槽, promote后activeIdx
+// 会移动, 不能硬编码slots[0])
 static bool std_has_pending_load(void* handle) {
     auto* h = (VideoPluginHandle*)handle;
-    return h && !h->slots.empty() && h->slots[0].vp
-               ? h->slots[0].vp->hasPendingLoadAfterRc() : false;
+    return h && h->player ? h->player->hasPendingLoadAfterRc() : false;
 }
 static void std_flush_pending_load(void* handle) {
     auto* h = (VideoPluginHandle*)handle;
-    if (h && !h->slots.empty() && h->slots[0].vp)
-        h->slots[0].vp->flushPendingLoadAfterRc();
+    if (h && h->player) h->player->flushPendingLoadAfterRc();
+}
+// 挂起路径校验/过期丢弃 — 补发前校验仍是当前文件, 已切走则丢弃
+static bool std_pending_load_matches(void* handle, const char* path) {
+    auto* h = (VideoPluginHandle*)handle;
+    return h && h->player ? h->player->pendingLoadMatches(path) : false;
+}
+static void std_drop_pending_load(void* handle) {
+    auto* h = (VideoPluginHandle*)handle;
+    if (h && h->player) h->player->dropPendingLoad();
 }
 
 static FccVideoPluginFuncs s_videoFuncs = {
@@ -2150,7 +2199,9 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_audio_channels, std_set_audio_channels, std_audio_channel_mode,
     // #9640 两阶段init(尾部追加)
     std_init_begin, std_init_core_done, std_init_core_failed, std_init_finish,
-    std_has_pending_load, std_flush_pending_load
+    std_has_pending_load, std_flush_pending_load,
+    // #9640续: 挂起路径校验/过期丢弃(尾部追加)
+    std_pending_load_matches, std_drop_pending_load
 };
 
 // 音乐模式双击不触发全屏（仅F键/菜单可切换）

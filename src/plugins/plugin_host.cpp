@@ -34,6 +34,9 @@
 #include "../input_events.h"   // cb_input_inject_key: glfw→vk反查+事件注入
 #include "../main_dispatch.h"  // cb_input_inject_*: 主线程路由
 #include "../particle/particle_ui.h"  // v35: markRpcCallerLuaWorker转发
+#ifdef _WIN32
+#include "../platform_win32.h"  // v36: gpuInitLockAcquire/Release 锁桥
+#endif
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -475,6 +478,45 @@ static void cb_rpc_register_ext_bridge(PluginHost::ExtRpcBridgeFn bridge) {
 // v35: lua worker RPC调用者标记 — l_rpc入口置位, rpcOnOwnerSync据此短超时
 static void cb_mark_rpc_caller_lua_worker() {
     particles::markRpcCallerLuaWorker();
+}
+
+// v36: GPU驱动初始化串行锁桥 — 视频插件GL ctx创建/rc_create与宿主粒子
+// worker窗口创建在NV驱动全局锁上排队(同进程互踢根治, 见api头v36注释)
+static bool cb_gpu_init_lock_acquire(int timeoutMs) {
+#ifdef _WIN32
+    return gpuInitLockAcquire(timeoutMs < 0 ? 0 : (DWORD)timeoutMs);
+#else
+    (void)timeoutMs;
+    return false;
+#endif
+}
+static void cb_gpu_init_lock_release() {
+#ifdef _WIN32
+    gpuInitLockRelease();
+#endif
+}
+
+// v36: GL窗口创建阶段门 — 视频预读的mpv装载(解码器探测的驱动级D3D/CUDA
+// 创建)须排在宿主窗口创建阶段后(并发=NV驱动全局锁互踢, 见api头v36注释)
+static bool cb_gl_window_phase_wait(int timeoutMs) {
+#ifdef _WIN32
+    return glWindowPhaseWait(timeoutMs < 0 ? 0 : (DWORD)timeoutMs);
+#else
+    (void)timeoutMs;
+    return true;
+#endif
+}
+
+// v36: GL初始化风暴标记 — 宿主据此跳过SetWindowRgn(见api头v36注释)
+static void cb_gl_storm_begin() {
+#ifdef _WIN32
+    glStormBegin();
+#endif
+}
+static void cb_gl_storm_end() {
+#ifdef _WIN32
+    glStormEnd();
+#endif
 }
 
 // Input hooks
@@ -2977,6 +3019,12 @@ void PluginHost::buildHostApi() {
     m_hostApi->rpc_register_ext_bridge = cb_rpc_register_ext_bridge;
     // v35: lua worker RPC调用者标记(lua插件l_rpc入口调用)
     m_hostApi->mark_rpc_caller_lua_worker = cb_mark_rpc_caller_lua_worker;
+    // v36: GPU驱动初始化串行锁桥(视频插件GL创建入锁与粒子worker排队)
+    m_hostApi->gpu_init_lock_acquire = cb_gpu_init_lock_acquire;
+    m_hostApi->gpu_init_lock_release = cb_gpu_init_lock_release;
+    m_hostApi->gl_window_phase_wait = cb_gl_window_phase_wait;
+    m_hostApi->gl_storm_begin = cb_gl_storm_begin;
+    m_hostApi->gl_storm_end = cb_gl_storm_end;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;

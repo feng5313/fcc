@@ -121,7 +121,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; 旧版插件(version < 本值)按尾部追加
 // 设计天然兼容(仅读其编译时可见的前段字段)。
-#define FCC_PLUGIN_API_VERSION 35
+#define FCC_PLUGIN_API_VERSION 36
 // host 接受的插件最低版本(低于此为远古不兼容布局, 直接拒绝)
 #define FCC_PLUGIN_API_VERSION_MIN 4
 
@@ -835,6 +835,30 @@ typedef struct FccHostApi {
     // HTTP/其他线程保持10s(交互级)。
     void (*mark_rpc_caller_lua_worker)();
 
+    // ---- v36: GPU驱动初始化串行锁桥 (append-only) ----
+    // NV驱动对GL上下文/窗口创建持全局串行锁: 同进程并发的GL创建会互踢
+    // (实测: 视频渲染线程rc_create首绑 vs 粒子worker glfwCreateWindow并发
+    // → CreateWindow 13.7s + rc_create与worker后续MakeContextCurrent永久
+    // 互卡 + 主线程消息泵12.7s(窗口忙碌) + 挂起加载永不补发(视频无画面))。
+    // 宿主侧粒子worker窗口/热重载bg窗口已进命名互斥体FccGpuInitLock;
+    // 视频插件的lite-GL ctx创建(预读槽)与rc_create(GL探测/首绑)经本桥
+    // 同样入锁排队。timeoutMs有界等待; true=持锁(须gpu_init_lock_release
+    // 归还); false=超时/失败(调用方无锁直跑, 与旧行为一致)。
+    bool (*gpu_init_lock_acquire)(int timeoutMs);
+    void (*gpu_init_lock_release)(void);
+    // #9640续: 等待宿主GL窗口创建阶段完成(粒子worker窗口+共享窗+
+    // MakeContextCurrent, 或粒子系统禁用/失败判定完成)。视频预读的mpv
+    // 装载(解码器探测在驱动层创建D3D/CUDA对象)须排在其后 — 与worker
+    // CreateWindow并发会互踢NV驱动全局锁(实测CreateWindow 8.7~13.7s+
+    // 主线程消息泵7.7~12.7s忙碌)。maxMs有界; true=阶段完成, false=超时
+    // (调用方照跑)。
+    bool (*gl_window_phase_wait)(int maxMs);
+    // #9640续: GL初始化风暴标记 — rc_create/lite-GL创建的驱动争用窗口内
+    // 成对调用(Enter/Exit, RAII保证)。风暴期宿主跳过SetWindowRgn提交: 其
+    // DWM同步实测卡数十秒, 且win32k锁饿死主线程消息泵(窗口忙碌40s)。
+    void (*gl_storm_begin)();
+    void (*gl_storm_end)();
+
 } FccHostApi;
 
 // ============================================================================
@@ -933,6 +957,10 @@ typedef struct FccVideoPluginFuncs {
     // 挂起由主线程tryCompletePendingVideo轮询在rc完成后补发)
     bool   (*has_pending_load)(void* handle);
     void   (*flush_pending_load)(void* handle);
+    // #9640续: 挂起路径校验与过期丢弃 — 补发前校验挂起路径仍为当前文件,
+    // 用户已切走时丢弃(补发旧文件=错画面闪烁)。可空指针(老表视为恒匹配)。
+    bool   (*pending_load_matches)(void* handle, const char* path);
+    void   (*drop_pending_load)(void* handle);
 } FccVideoPluginFuncs;
 
 // ---- Image processing plugin functions ----

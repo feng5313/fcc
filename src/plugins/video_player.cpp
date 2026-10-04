@@ -41,8 +41,41 @@ static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 #include <psapi.h>
 #include "video_gpu_dx11.h"
 void fccPluginGetDx11Device(void** device, void** context);
+bool fccPluginGpuInitLockAcquire(int timeoutMs);  // mpv_plugin_impl: 宿主v36锁桥
+void fccPluginGpuInitLockRelease();
+bool fccPluginGlWindowPhaseWait(int timeoutMs);    // mpv_plugin_impl: 宿主v36阶段门
+void fccPluginGlStormBegin();                      // mpv_plugin_impl: 宿主v36风暴标记
+void fccPluginGlStormEnd();
 
 namespace {
+
+// #9640: GL初始化串行守卫 — lite-GL ctx创建/rc_create(GL探测+首绑)与宿主
+// 粒子worker窗口创建在NV驱动全局锁上并发互踢(实测CreateWindow 13.7s +
+// rc_create与worker MakeContextCurrent永久互卡 + 主线程消息泵12.7s忙碌 +
+// 挂起加载永不补发)。进跨进程命名互斥体FccGpuInitLock排队; 超时无锁直跑
+// (有界, 不死锁)。
+struct VideoGlInitLock {
+    bool held = false;
+    bool acquire(int timeoutMs) {
+        held = fccPluginGpuInitLockAcquire(timeoutMs);
+        return held;
+    }
+    ~VideoGlInitLock() {
+        if (held) fccPluginGpuInitLockRelease();
+    }
+};
+
+// #9640: GL风暴守卫 — 本段GL创建期间宿主跳过SetWindowRgn(其DWM同步在
+// 驱动争用下卡数十秒+win32k锁饿死主线程消息泵, 实测mt.mp4忙碌40s)。
+struct VideoGlStormGuard {
+    bool active = false;
+    void begin() {
+        if (!active) { active = true; fccPluginGlStormBegin(); }
+    }
+    ~VideoGlStormGuard() {
+        if (active) fccPluginGlStormEnd();
+    }
+};
 
 // DX11 走 mpv SW 渲染(CPU YUV→RGBA)。4K 全屏每帧 ~33MB, 单线程 scaler
 // 无法实时; GPU 负责把 ≤1080p 纹理放大到屏幕。硬顶必须在请求侧和渲染侧都做,
@@ -308,10 +341,31 @@ void VideoPlayer::flushPendingLoadAfterRc() {
     loadFile(path, st, paused);
 }
 
+void VideoPlayer::dropPendingLoad() {
+    // #9640: 丢弃过期挂起(用户已切走) — 补发会加载旧文件=错画面闪烁
+    if (!m_hasPendingLoad) return;
+    m_hasPendingLoad = false;
+    dbgPrint("[视频] 丢弃过期挂起加载(已切走): %s\n", m_pendingLoadPath.c_str());
+    m_pendingLoadPath.clear();
+}
+
 void VideoPlayer::createRenderContextInThread() {
     // #9640: 渲染线程lazy rc创建(原initFinish主线程rc段逐行等价搬运)。
     // 线程独占GL ctx(m_gpuInterop时makeCurrent)与mpv; 失败按原序回退SW。
     auto t0 = std::chrono::steady_clock::now();
+    // #9640: 本段makeCurrent+rc_create(GL探测)与宿主粒子worker窗口创建在
+    // NV驱动全局锁上同进程互踢(实测互踢时CreateWindow 13.7s+rc_create与
+    // worker MakeContextCurrent永久互卡+挂起加载永不补发) → 进GPU初始化
+    // 串行锁排队(本段空闲~5ms/AI满载可达60s; 30s界覆盖worker窗口满载最坏
+    // 21.8s)。超时不无锁直跑(会加入互踢风暴) — 直接返回, 循环下轮重试。
+    // 全程标记GL风暴(含锁等待): 宿主跳过SetWindowRgn防DWM卡死连累主线程。
+    VideoGlStormGuard storm;
+    storm.begin();
+    VideoGlInitLock glLk;
+    if (!glLk.acquire(30000)) {
+        dbgPrint("[视频] GPU初始化锁等待30s超时, rc_create推迟重试(持锁方GL创建进行中)\n");
+        return;  // lazy标志保持true — renderThreadFunc下轮再进
+    }
     int err = 0;
 #ifdef _WIN32
     if (m_useDx11 && m_gpuInterop && m_gpu) {
@@ -413,11 +467,25 @@ void VideoPlayer::renderThreadFunc() {
     // 线程占用时整条 GL/latch 路径静默失效）。失败则在循环内周期重试。
     static thread_local bool s_mcFailLogged = false;
     bool glBound = true; // 本线程是否已成功绑定 GL 上下文（无 GPU 路径恒 true）
-    if (m_gpuInterop && m_gpu && !(glBound = m_gpu->makeCurrent())) {
-        if (!s_mcFailLogged) {
-            s_mcFailLogged = true;
-            videoGpuLog("[视频] #1806 渲染线程 makeCurrent 失败(将循环重试) gle=%lu\n",
-                        GetLastError());
+    // #9640: lazy-rc待建时跳过入口首绑 — 首绑在createRenderContextInThread
+    // 内于GPU初始化串行锁保护下进行(入口无锁makeCurrent会与粒子worker窗口
+    // 创建互踢); rc已建(线程重启场景)时入口首绑同样入锁(3s有界), 锁忙则
+    // 推迟到循环内重试 — 绝不无锁makeCurrent加入互踢风暴。
+    if (m_gpuInterop && m_gpu) {
+        if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
+            glBound = false;  // 首绑延迟到rc段; 循环内重试同步跳过(见下)
+        } else {
+            VideoGlInitLock glLk;
+            if (glLk.acquire(3000)) {
+                glBound = m_gpu->makeCurrent();
+                if (!glBound && !s_mcFailLogged) {
+                    s_mcFailLogged = true;
+                    videoGpuLog("[视频] #1806 渲染线程 makeCurrent 失败(将循环重试) gle=%lu\n",
+                                GetLastError());
+                }
+            } else {
+                glBound = false;  // 锁忙: 循环内重试
+            }
         }
     }
 #endif
@@ -433,11 +501,17 @@ void VideoPlayer::renderThreadFunc() {
         }
         // makeCurrent 失败后重试（WGL 上下文可能被 upgradeNv/downgrade
         // 短暂占用后被释放；绑定成功才允许 GL 分支真正工作）
+        // #9640: lazy-rc待建期间跳过(首绑归rc段锁内); 重试同样入锁, 锁忙
+        // 跳过本轮 — 绝不无锁makeCurrent(3s节奏×多线程会延长互踢风暴)。
 #ifdef _WIN32
-        if (!glBound && m_gpuInterop && m_gpu) {
-            if (m_gpu->makeCurrent()) {
-                glBound = true;
-                videoGpuLog("[视频] #1806 渲染线程 makeCurrent 重试成功\n");
+        if (!glBound && m_gpuInterop && m_gpu &&
+            !m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
+            VideoGlInitLock glLk;
+            if (glLk.acquire(3000)) {
+                if (m_gpu->makeCurrent()) {
+                    glBound = true;
+                    videoGpuLog("[视频] #1806 渲染线程 makeCurrent 重试成功\n");
+                }
             }
         }
 #endif
@@ -1532,6 +1606,18 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         void* d3dDev = nullptr;
         fccPluginGetDx11Device(&d3dDev, nullptr);
         auto gpu = std::make_unique<VideoGpuDx11>();
+        // #9640: lite-GL=CreateWindow+wglCreateContext链。预读槽在prefetch
+        // 后台线程初始化(时序晚, 可与粒子worker窗口创建重叠)→入GPU初始化
+        // 串行锁排队(10s有界)。活跃槽在主线程initBegin(时序恒早于worker
+        // 窗口)不锁 — 锁等待会阻塞UI帧, 与650ms出图目标冲突。
+        // 全程标记GL风暴(宿主跳过SetWindowRgn防DWM卡死连累主线程)。
+        VideoGlStormGuard storm;
+        VideoGlInitLock glLk;
+        if (standby) {
+            storm.begin();
+            if (!glLk.acquire(10000))
+                dbgPrint("[视频] GPU初始化锁等待10s超时, lite-GL无锁直跑(standby)\n");
+        }
         if (gpu->create(d3dDev, /*lite=*/true)) {
             m_gpu = std::move(gpu);
             m_gpuInterop = true;

@@ -288,6 +288,37 @@ void gpuInitLockRelease() {
 }
 
 // ============================================================================
+// #9640 GL窗口创建阶段门 — 语义见 platform_win32.h 声明处注释。
+// 惰性创建 manual-reset 事件(首个调用者创建, 全局共享); 未标记时等待方
+// 有界阻塞, 标记后恒立即返回。
+// ============================================================================
+static HANDLE glWinPhaseEvent() {
+    static HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return ev;
+}
+void glWindowPhaseMarkDone() {
+    HANDLE ev = glWinPhaseEvent();
+    if (ev) SetEvent(ev);
+}
+bool glWindowPhaseWait(DWORD maxMs) {
+    HANDLE ev = glWinPhaseEvent();
+    if (!ev) return false;  // 事件创建失败: 不阻塞调用方
+    return WaitForSingleObject(ev, maxMs) == WAIT_OBJECT_0;
+}
+bool glWindowPhaseDone() {
+    HANDLE ev = glWinPhaseEvent();
+    return ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+}
+
+// #9640 GL初始化风暴计数 — 语义见 platform_win32.h 声明处注释。
+static std::atomic<int> s_glStorm{0};
+void glStormBegin() { s_glStorm.fetch_add(1, std::memory_order_acq_rel); }
+void glStormEnd() { s_glStorm.fetch_sub(1, std::memory_order_acq_rel); }
+bool glStormActive() {
+    return s_glStorm.load(std::memory_order_acquire) > 0 || !glWindowPhaseDone();
+}
+
+// ============================================================================
 // 音乐模式单实例：终止其他音乐模式的 fcc.exe 进程（即使速退关闭(驻留)也终止）
 // 注意：同样要求 exe 完整路径相同，避免开发版/发布版相互干扰
 // ============================================================================
@@ -705,6 +736,13 @@ void updateWindowHitRegion() {
 
     // EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
     if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
+        DeleteObject(targetRgn);
+    } else if (glStormActive()) {
+        // #9640: GL初始化风暴期(worker窗口创建/视频rc_create驱动争用窗口) —
+        // SetWindowRgn的DWM同步实测卡数十秒(侧线程NtUserSetWindowRgn 27s+),
+        // 且win32k锁饿死主线程PeekMessageW(=窗口忙碌40s, 实测mt.mp4视频启动)。
+        // 风暴期保留旧区域跳过提交且不更新s_lastSetRgn(风暴结束下一帧
+        // EqualRgn失配自动补设); s_interactiveRgn已照常更新, 鼠标命中不受影响。
         DeleteObject(targetRgn);
     } else {
         if (s_lastSetRgn) DeleteObject(s_lastSetRgn);

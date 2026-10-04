@@ -55,6 +55,11 @@ public:
     bool hasPendingLoadAfterRc() const { return m_hasPendingLoad; }
     bool rcCreateInFlight() const { return m_rcCreateInRenderThread.load(std::memory_order_acquire); }
     void flushPendingLoadAfterRc();
+    // #9640续: 挂起路径校验/过期丢弃 — 补发前校验仍是当前文件, 已切走丢弃
+    bool pendingLoadMatches(const char* path) const {
+        return m_hasPendingLoad && m_pendingLoadPath == path;
+    }
+    void dropPendingLoad();
 
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);

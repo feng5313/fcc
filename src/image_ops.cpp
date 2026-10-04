@@ -1645,6 +1645,24 @@ void toggleWheelMode() {
 // ============================================================================
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
+    // #9640: rc完成后的挂起加载补发 — 必须在 pendingVideoInit 早退守卫之前:
+    // 冷加载路径 loadFile 受理挂起(rc进行中)即返回 true, 主线程随即清
+    // pendingVideoInit(视为加载完成), 之后本函数每帧早退 — 轮询若在守卫后,
+    // 挂起的加载永远无人补发(mt.mp4实测: rc完成14s后26s无补发, mediaReady=0
+    // 全程无画面)。has_pending_load=原子读ns级; 补发在主线程帧间(泵消息)。
+    // 过期挂起(用户已切走)不补发, 直接丢弃(补发会加载旧文件)。
+    if (plugins().videoReady()) {
+        if (media::videoHasPendingLoadAfterRc()) {
+            if (media::videoPendingLoadMatches(v.currentSource.c_str())) {
+                media::videoFlushPendingLoadAfterRc();
+            } else {
+                media::videoDropPendingLoad();
+                dbgPrint("[视频] 丢弃过期挂起加载(已切走): 当前=%s\n",
+                         v.currentSource.c_str());
+            }
+            return;
+        }
+    }
     if (!v.pendingVideoInit) return;
     // pending 超时计时 — pendingVideoPath 变化时重置。
     // 仅主线程访问（主循环串行），无需原子。
@@ -1760,12 +1778,7 @@ void tryCompletePendingVideo() {
         return;
     }
 
-    // #9640: rc进行中挂起的加载 — loadfile命令被rc_create的mpv内部锁阻塞,
-    // 挂起后每帧在此轮询, rc完成后补发(主线程帧间, 泵消息不卡窗口)
-    if (media::videoHasPendingLoadAfterRc()) {
-        media::videoFlushPendingLoadAfterRc();
-        return;
-    }
+    // (#9640 挂起加载轮询已移至函数入口 — 见 tryCompletePendingVideo 开头注释)
 
     // 只尝试晋升 Ready 槽，绝不在主线程 cold load（避免卡预览条滚动）
     media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
