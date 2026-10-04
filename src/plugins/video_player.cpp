@@ -1981,7 +1981,10 @@ void VideoPlayer::flushPendingAoReload() {
     // 默认设备变化）不需要 aid cycle —— aid no→1 会强制重开音频路径，产生
     // AUDIO_RECONFIG 风暴 + device-list 变化 → 又触发 ao-reload 的死循环
     // （直开实测：可闻卡顿 + "Track switched" 反复刷屏）。
-    const bool aoWasDead = m_currentAo.empty() || m_currentAo == "null";
+    // #9640: m_aoDeadAtLoad=加载时刻AO死(FILE_LOADED快照) — 即使当前
+    // current-ao已恢复wasapi, 音频链仍可能挂在null fallback上 → 必须cycle。
+    const bool aoWasDead = m_currentAo.empty() || m_currentAo == "null"
+                           || m_aoDeadAtLoad;
 
     // 强制回到 auto，避免曾写死的 device id 在设备重现后仍指向失效端点
     mpv_set_property_string(m_mpv, "audio-device", "auto");
@@ -2003,6 +2006,8 @@ void VideoPlayer::flushPendingAoReload() {
         if (aidStr) mpv_free(aidStr);
         dbgPrint("[视频] aid cycled after ao-reload\n");
     }
+    // #9640: reload+cycle已执行 — 清加载时刻死快照(避免后续无谓reload)
+    m_aoDeadAtLoad = false;
 }
 
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
@@ -2261,6 +2266,24 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 self->reapplyAudioFilters();
                 // 视频滤镜链(VR立体模式)同理被重置, 重应用 vf
                 self->reapplyVideoFilters();
+            }
+
+            // #9640: 加载时刻AO死快照 — FILE_LOADED时current-ao为空/null
+            // (audio-fallback-to-null把音频链挂到null AO) → 静音播放;
+            // AO稍后恢复(current-ao翻wasapi) ≠ 音频流自动重绑设备。记
+            // m_aoDeadAtLoad并把恢复类pending升级为「AO恢复后强制reload」
+            // (AllowHealthy, flush时不按已恢复丢弃) → reload + aid cycle
+            // 重开音频路径。修复音乐/视频"播放中无声音"(实测 current-ao
+            // (none)->wasapi 后 ao-reload 被"已恢复"丢弃, 声浪bass恒0)。
+            if (self && !self->m_standby) {
+                bool aoDead = self->m_currentAo.empty() || self->m_currentAo == "null";
+                self->m_aoDeadAtLoad = aoDead;
+                if (aoDead) {
+                    self->scheduleAoReload("loaded-dead-ao");
+                    self->m_aoReloadAllowHealthy = true;  // 恢复后不丢弃
+                    dbgPrint("[视频] FILE_LOADED: AO未就绪(%s) — 恢复后强制ao-reload\n",
+                             self->m_currentAo.empty() ? "(none)" : "null");
+                }
             }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {

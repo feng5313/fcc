@@ -448,6 +448,7 @@ private:
     int m_coreInitErr = 0;         // 后台 mpv_initialize 错误码(state==3有效)
     bool m_finishCalled = false;   // initFinish 已成功(幂等保护)
     size_t m_wsBeforeInit = 0;     // initBegin 时工作集(overhead 跨两阶段计算)
+    bool m_aoDeadAtLoad = false;   // #9640 FILE_LOADED时AO死快照(音频链挂null, 恢复后须强制reload+aid cycle)
 
     mpv_handle* m_mpv = nullptr;
     mpv_render_context* m_mpvGl = nullptr;
