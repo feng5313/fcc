@@ -2226,7 +2226,15 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     // 渲染线程持有同一 mpv：必须先停线程再作废 SW / loadfile。
     // 若先清 latestReady 再 join，渲染线程可能把上一文件帧重新 publish → 切视频闪邻居画面。
     std::lock_guard<std::mutex> gate(m_mpvGate);
-    if (m_renderThreadRunning.load(std::memory_order_relaxed))
+    // #9640: lazy rc创建进行中不 join — 渲染线程此时在 createRenderContextInThread
+    // (GL ctx创建于GPU高负载/AI满载4090D下可达数十秒), 主线程 join 等它=被连累
+    // 单帧卡49.7s(实测 mt.mp4)。rc进行中渲染线程不 publish 任何帧(在rc里,
+    // 未进渲染循环), invalidatePublishedSW 与 loadfile 均安全(mpv API线程安全);
+    // rc完成后渲染线程自然进入循环消费新文件(currentPath已更新+pathEpoch屏障)。
+    const bool rcInFlight = m_rcCreateInRenderThread.load(std::memory_order_acquire);
+    if (rcInFlight)
+        dbgPrint("[视频] loadFile: lazy-rc进行中, 跳过join渲染线程(主线程不阻塞)\n");
+    else if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
 #ifdef _WIN32
     // 冻结防护: 线程已停时绝不能残留完整 interop。快速连切时本槽（旧
