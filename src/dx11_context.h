@@ -95,8 +95,12 @@ bool dx11Init(HWND hwnd, int w, int h);
 /// 后台异步创建D3D11设备（不依赖窗口，可与窗口创建并行）
 void dx11CreateDeviceAsync();
 
-/// 等待异步设备创建完成（内部已检查状态）
+/// 等待异步设备创建完成（内部已检查状态; 等待期间泵消息维持窗口响应）
 void dx11WaitDevice();
+
+/// #9640: 等D3D设备创建结束事件(成败均set; 粒子worker GL链调用, 保证
+/// 进程内D3D先/GL后有序, 消除驱动内互踢)。超时照跑(如--gen-shader-cache无D3D)。
+void dx11WaitD3dCreateDone(DWORD timeoutMs);
 
 /// 窗口尺寸变化时重建交换链缓冲
 void dx11Resize(int w, int h);

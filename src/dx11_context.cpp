@@ -295,9 +295,51 @@ bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y) {
 // ============================================================================
 #include <thread>
 #include <atomic>
+#include "platform_win32.h"  // gpuInitLockAcquire/Release (GPU驱动初始化串行锁)
 
 static std::atomic<bool> s_deviceCreating{false};
 static std::atomic<bool> s_deviceCreated{false};
+
+// #9640: D3D设备创建结束事件(manual-reset, 成败均set) — 粒子worker的GL链
+// 等此事件后再取GPU初始化锁, 保证进程内 D3D先/GL后 严格有序: 消除两者在
+// NV驱动全局锁上的同进程互踢交错(实测互踢下DX11 1.3-2.1s随机波动+
+// CreateWindow 1.2-2.7s, AI推理负载下放大到十几秒且桌面忙碌)。出图链
+// (dx11WaitDevice→SwapChain)只等D3D, 不再被GL拖累。
+static HANDLE s_d3dCreateDone = nullptr;
+
+static void ensureD3dDoneEvent() {
+    if (!s_d3dCreateDone)
+        s_d3dCreateDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+}
+static void signalD3dCreateDone() {
+    ensureD3dDoneEvent();
+    SetEvent(s_d3dCreateDone);
+}
+
+void dx11WaitD3dCreateDone(DWORD timeoutMs) {
+    ensureD3dDoneEvent();
+    WaitForSingleObject(s_d3dCreateDone, timeoutMs);
+}
+
+// D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
+// 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
+// 见main_dx11.cpp worker链)。锁等待/创建分别计时。
+static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
+                                  double* devMs, D3D_FEATURE_LEVEL* flOut) {
+    D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    double t0 = platformGetTime();
+    const bool lk = gpuInitLockAcquire(8000);
+    double t1 = platformGetTime();
+    HRESULT hr = s_pD3D11CreateDevice(selAd,
+        selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        0, fls, 2, D3D11_SDK_VERSION,
+        &g_dx11.device, flOut, &g_dx11.context);
+    double t2 = platformGetTime();
+    if (lk) gpuInitLockRelease();
+    if (lockWaitMs) *lockWaitMs = (t1 - t0) * 1000.0;
+    if (devMs) *devMs = (t2 - t1) * 1000.0;
+    return hr;
+}
 
 void dx11CreateDeviceAsync() {
     if (s_deviceCreated.load(std::memory_order_acquire)) return;
@@ -312,21 +354,16 @@ void dx11CreateDeviceAsync() {
         if (!s_pD3D11CreateDevice) {
             dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
             s_deviceCreating.store(false, std::memory_order_release);
+            signalD3dCreateDone();
             return;
         }
 
-        D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-        D3D_FEATURE_LEVEL obtainedFL;
         IDXGIAdapter1* selAd = pickDisplayAdapter();
-        // #2108: 不入GPU初始化串行锁 — 实测设备创建~200-300ms, 若排GL链锁
-        // 之后, 有特效图(早kick在前)出图被推后~300ms破650ms目标; D3D与
-        // GL互踩代价本就小(实测DX11 208-302ms并发正常)。跨进程GL链串行+
-        // worker提权+GLCache 4GB已消除无界排队主因。
-        HRESULT hr = s_pD3D11CreateDevice(selAd,
-            selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            0, fls, 2, D3D11_SDK_VERSION,
-            &g_dx11.device, &obtainedFL, &g_dx11.context);
+        double lockWaitMs = 0, devMs = 0;
+        D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
+        HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
         if (selAd) selAd->Release();
+        dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
         if (SUCCEEDED(hr)) {
             dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
             s_deviceCreated.store(true, std::memory_order_release);
@@ -334,12 +371,23 @@ void dx11CreateDeviceAsync() {
             dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
         }
         s_deviceCreating.store(false, std::memory_order_release);
+        signalD3dCreateDone();  // 锁已释放, worker GL链可acquire
     }).detach();
 }
 
 void dx11WaitDevice() {
+    // #9640: 等设备期间泵消息 — 设备创建在GPU高负载(AI推理占满)下可达
+    // 数秒~十几秒, 主线程原Sleep(1)自旋不取消息 → 窗口"未响应"+忙碌光标
+    // 无法操作。PeekMessage维持窗口响应(可关闭/可交互); WM_QUIT跳过dispatch
+    // (主流程消息循环稍后自取)。
     while (s_deviceCreating.load(std::memory_order_acquire)) {
-        Sleep(1);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(8);
     }
 }
 
@@ -355,15 +403,16 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 等待异步设备创建完成
         dx11WaitDevice();
         if (!g_dx11.device) {
-            D3D_FEATURE_LEVEL fls2[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-            D3D_FEATURE_LEVEL obtainedFL;
+            // 同步fallback: 同样入GPU串行锁(#9640), 完成后set事件
             IDXGIAdapter1* selAd = pickDisplayAdapter();
-            hr = s_pD3D11CreateDevice(selAd,
-                selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                0, fls2, 2, D3D11_SDK_VERSION,
-                &g_dx11.device, &obtainedFL, &g_dx11.context);
+            double lw = 0, dm = 0;
+            D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
+            hr = createDeviceLocked(selAd, &lw, &dm, &obtainedFL);
+            dbgPrint("[DX11] 同步fallback设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms)\n",
+                     hr, dm, lw);
             if (selAd) selAd->Release();
         }
+        signalD3dCreateDone();
     }
     double tDevice = platformGetTime();
 

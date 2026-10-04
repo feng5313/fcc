@@ -3163,6 +3163,13 @@ int main(int argc, char **argv) {
       // 本worker永不退出(常驻帧循环, 进程退出走TerminateProcess), HWND/GL ctx
       // 不因线程退出而失效; 主线程零GL/零建窗(建窗~40ms在worker与主线程
       // 启动并行, 不阻塞主线程出图路径)。
+      // #9640: D3D设备创建提前到worker线程启动之前 — 进程内D3D先行/GL排队
+      // 其后(worker内等d3dCreateDone再取GPU锁), 消除D3D与GL创建在NV驱动全局
+      // 锁上的同进程互踢交错(实测互踢: DX11 1.3-2.1s随机+CreateWindow 1.2-2.7s,
+      // AI推理负载下放大到十几秒+桌面忙碌光标)。出图链只等D3D, 不被GL拖累。
+      // (L3750处dx11CreateDeviceAsync幂等跳过; --gen-shader-cache等skip场景
+      //  worker侧15s事件超时照跑, 有界)
+      dx11CreateDeviceAsync();
       std::thread([&]() {
         // #2108: 启动关键链提权 — 本线程的GPU初始化(glfwInit驱动wgl探测/
         // ctx创建)+A/B哑帧在编译风暴(多python/cl满载)下按默认继承优先级
@@ -3179,6 +3186,10 @@ int main(int argc, char **argv) {
         InjectSuppressGuard isup;
         isup.engage();
         double wg0 = platformGetTime();
+        // #9640: 进程内D3D先行 — 等D3D设备创建结束(其GPU锁已释放)再acquire,
+        // 本进程内GL恒排在D3D之后(不互踢不交错); 出图链(dx11WaitDevice)在
+        // 主线程独立等D3D完成即出图。15s兜底(--gen-shader-cache等无D3D场景)。
+        dx11WaitD3dCreateDone(15000);
         // #2108: GPU驱动初始化串行锁 — glfwInit(驱动wgl探测ctx)+worker窗口
         // +热重载bg共享窗口的创建全在NV驱动全局锁上排队; 多实例并发启动时
         // GL ctx创建与D3D设备创建互相无界阻塞(实测CreateWindow 11.6s, 无
@@ -3747,10 +3758,11 @@ int main(int argc, char **argv) {
           : g_viewer.images.source(g_viewer.images.currentIndex()));
   s_sidecarReady.store(true);   // worker part1可读imageParticles/curves
 
-  // === D3D11设备异步创建 (GL worker先行拿驱动锁) ===
-  // 与粒子worker GL窗口创建并发会争抢NV驱动初始化锁(GL窗口创建231ms,
-  // 无争抢~80ms); 先GL后D3D, D3D在sidecar解析完成的
-  // 同时启动, dx11Init(窗口创建后)等到的时刻相近, 出图不受影响。
+  // === D3D11设备异步创建(幂等; 通常已在粒子worker线程启动前提前发起) ===
+  // #9640新时序: D3D先行/GL worker等d3dCreateDone事件后取锁(进程内严格
+  // D3D先/GL后, 详见粒子worker链注释) — 出图链只等D3D不被GL拖累,
+  // 且两者不再在NV驱动全局锁上互踢交错(旧"先GL后D3D"并发设计在AI推理
+  // 负载下随机放大到十几秒+桌面忙碌)。
   // --gen-shader-cache / --gen-gl-shader-cache 不需要 DX11 设备
 #ifdef FCC_USE_DX11
   {
