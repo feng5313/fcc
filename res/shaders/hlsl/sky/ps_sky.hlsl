@@ -18,7 +18,7 @@ cbuffer CB : register(b0) {
     float4 r5;   // xyz=sunColor, w=turbidity
     float4 r6;   // xyz=moonColor, w=moonPhase(0新月..0.5满月..1)
     float4 r7;   // x=starIntensity, y=fogDensity, z=dayFactor, w=cloudOn
-    float4 r8;  // xy=screenSize, z=cloudCoverage, w=障碍mask有效(0/1)
+    float4 r8;  // xy=screenSize, z=cloudCoverage, w=遮挡层位掩码 bit0障碍|bit1树林|bit2草地
     float4 r9;  // x=图片平均亮度(CPU读回), y=光照影响强度, z=闪电亮度, w=保留
 };
 #define imageCenter  r0.xy
@@ -44,7 +44,7 @@ cbuffer CB : register(b0) {
 #define cloudOn      r7.w
 #define screenSize   r8.xy
 #define cloudCov     r8.z
-#define obstOn       r8.w
+#define occlBits     r8.w
 #define imgMeanLum   r9.x
 #define lightInfl    r9.y
 #define flashI       r9.z
@@ -52,7 +52,9 @@ cbuffer CB : register(b0) {
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 RT (线性 L + alpha)
 Texture2D maskTex  : register(t2);    // 天空线框 mask (R8, 图片UV)
-Texture2D obstTex  : register(t3);    // 障碍线框 mask (#9634: 前景物体遮挡天空)
+Texture2D obstTex  : register(t3);    // 遮挡层1: 障碍线框 (Prop/Face/Cloth)
+Texture2D forestTex : register(t4);   // 遮挡层2: 树林线框 (#9641 树冠遮挡天空)
+Texture2D grassTex : register(t5);    // 遮挡层3: 草地线框 (#9641 草丛遮挡天空)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -265,12 +267,18 @@ float4 main(PS_IN i) : SV_Target {
     float bandW = lerp(0.20, 1.10, saturate(edgeFade));
     float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
 
-    // ── 障碍遮挡 (#9634): 前景物体(Prop/Face/Ornament/Cloth线框)在天空
-    //    线框内时, 其轮廓处保留原图 (山/塔/树等挡住天空), 与云雾避让障碍
-    //    同一套 Obstacle mask; blend *= (1-障碍度) 边缘柔化一致 ──
-    if (obstOn > 0.5) {
-        float ob = saturate(obstTex.Sample(sampMask, iuv).r);
-        blend *= (1.0 - ob);
-    }
+    // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
+    //    线框在天空线框内时, 其轮廓处保留原图 (树/山/塔挡住天空);
+    //    位掩码按需采样未激活层, blend *= (1-遮挡度) 边缘柔化一致 ──
+    uint bits = (uint)occlBits;
+    float occl = 0.0;
+    if (bits & 1u)
+        occl = max(occl, obstTex.Sample(sampMask, iuv).r);
+    if (bits & 2u)
+        occl = max(occl, forestTex.Sample(sampMask, iuv).r);
+    if (bits & 4u)
+        occl = max(occl, grassTex.Sample(sampMask, iuv).r);
+    if (occl > 0.001)
+        blend *= (1.0 - saturate(occl));
     return float4(lerp(sceneG, skyDisp, blend), scene.a);
 }

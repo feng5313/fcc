@@ -90,7 +90,7 @@ struct CBSky {                    // 160B
     float sunColor[3], turbidity;                // r5
     float moonColor[3], moonPhase;               // r6
     float starInt, fogDensity, dayF, cloudOn;    // r7
-    float screenSize[2], cloudCoverage, obstacleOn;   // r8 (#9634 遮挡)
+    float screenSize[2], cloudCoverage, occlBits;      // r8 (#9634/#9641 遮挡位掩码)
     float imgMeanLum, lightInfluence, flash, pad2;   // r9 (#9631/#9632)
 };
 
@@ -388,12 +388,12 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     if (cb) g_dx11.context->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srv[4] = { nullptr, nullptr, nullptr, nullptr };
-    for (int i = 0; i < nSrv && i < 4; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 4, srv);
+    ID3D11ShaderResourceView* srv[6] = {};
+    for (int i = 0; i < nSrv && i < 6; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 6, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[4] = {};
-    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[6] = {};
+    g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
 }
 
 // 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)
@@ -559,15 +559,21 @@ void frame() {
     cb.imgMeanLum = s_imgMeanLum;         // #9631 亮度自适应 (CPU 读回)
     cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
     cb.flash = st.flash;                  // #9632 闪电瞬时打光
+    // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地 (按需采样,
+    // 未激活层绑天空 mask 占位避免未绑定采样 UB)
     const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
-    cb.obstacleOn = obstActive ? 1.0f : 0.0f;   // #9634 前景遮挡
+    const bool forestActive = fxcurvemask::active(fxcurvemask::Slot::Forest);
+    const bool grassActive = fxcurvemask::active(fxcurvemask::Slot::Grass);
+    cb.occlBits = (float)((obstActive ? 1 : 0) | (forestActive ? 2 : 0) |
+                          (grassActive ? 4 : 0));
 
-    ID3D11ShaderResourceView* srvs[4] = { s_sceneSrv, s_cloudSrv,
-                                          fxcurvemask::srv(fxcurvemask::Slot::Sky),
-                                          obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
-                                                     : fxcurvemask::srv(fxcurvemask::Slot::Sky) };
+    ID3D11ShaderResourceView* skySrv = fxcurvemask::srv(fxcurvemask::Slot::Sky);
+    ID3D11ShaderResourceView* srvs[6] = { s_sceneSrv, s_cloudSrv, skySrv,
+                                          obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
+                                          forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
+                                          grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv };
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, 4,
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, 6,
              s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
