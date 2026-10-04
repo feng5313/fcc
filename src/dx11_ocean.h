@@ -23,6 +23,10 @@ bool shouldRun();
 /// 每帧渲染 (主循环在水波 frame 之后调用)
 void frame();
 
+/// SSR 历史帧更新 (#9642-5): Present 前由主循环调用 — 复制交换链后台缓冲
+/// (含本帧全部动态特效: 天空/云/海洋/粒子) 到历史纹理, 供下一帧 SSR 反射
+void updateHistory();
+
 void shutdown();
 
 } // namespace dx11ocean

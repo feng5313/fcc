@@ -713,8 +713,15 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     radiusPx *= hCoef;
     strength *= hCoef;
     // 海洋模式: 注入半径×2 — 3D水体尺度下涟漪环需更大才与波浪比例协调
-    // (#2100 反馈#10); 位置不变 (仅半径), 高度场分辨率按小半径档保持精细
-    if (weather::params().oceanEnabled) radiusPx *= 2.0f;
+    // (#2100 反馈#10); 位置不变 (仅半径), 高度场分辨率按小半径档保持精细。
+    // 同时跳稀 60% (#9642): 雨滴 40/s 全域注入×半径2 = 涟漪环全域重叠干涉
+    // (水面撕成细胞纹), 稀释后环距>环径 (确定性奇偶跳, 无随机开销)
+    if (weather::params().oceanEnabled) {
+        radiusPx *= 2.0f;
+        static unsigned s_oceanSkip = 0;
+        s_oceanSkip++;
+        if (s_oceanSkip % 5u < 3u) return;   // 保留 40% 落点
+    }
 
     float L = (std::max)(dw, dh);
     float radiusUV = radiusPx / L;

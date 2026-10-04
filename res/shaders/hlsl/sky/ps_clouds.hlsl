@@ -198,7 +198,16 @@ float4 main(PS_IN i) : SV_Target {
             float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62);
             float3 scatter = ms * lerp(1.0, powder, 0.40) * phaseA
                            + amb * (0.30 + 0.70 * hf);
-            Lacc += T * scatter * sigmaS * d * dt;
+            // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
+            //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —
+            //    低角度日光 (晨昏) 时薄缘被染成金边勾出云轮廓。
+            //    edgeThin: 薄缘因子 (局部密度低); fwd: 太阳方向前向瓣;
+            //    duskGlow 提升晨昏权重 (正午仅轻微, 日出日落最强) ──
+            float edgeThin = saturate(1.0 - d * 3.0);
+            float fwd = pow(saturate(cosT), 10.0);
+            float3 silver = lightCol * edgeThin * fwd
+                          * (0.55 + 2.6 * duskGlow) * phaseA;
+            Lacc += T * (scatter + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);
         }
         t += dt;

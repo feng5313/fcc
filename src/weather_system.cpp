@@ -18,6 +18,9 @@
 #include "env.h"
 #include "log.h"
 #include "platform_time.h"
+#include "viewer.h"          // g_viewer.screenW/H — 天气粒子发射几何 (#9642)
+
+extern ViewerState g_viewer;
 
 #ifdef FCC_USE_DX11
 #include "fx_curve_mask.h"   // 地平线自动解析 (天空/水面 mask bounds)
@@ -440,10 +443,16 @@ void resetAnimClock() {
 }
 
 // ---------------------------------------------------------------------------
-// 天气→粒子联动 (#9632): 面板降水类型/闪电强度 → 雨/雪/冰雹/闪电发射器。
-// 雨与冰雹发射器由 main_dx11 既有注入路径驱动水波高度场 (海洋与经典水波
-// 同源支持雨/冰雹/声场波纹); 雪花(变体0-3)不注水波 (物理正确)。
-// 仅管理本模块自建的发射器, 不触碰用户自己的发射器。
+// 天气→粒子联动 (#9632/#9642): 面板降水类型/闪电强度 → 雨/雪/冰雹/闪电
+// 发射器。 参数与面板/物理三源权威默认严格同源 (particle_ui applyTypeDefaults
+// + createCustomEmitter 几何 + getDefaultParams/Vfx/Mass):
+//   - 雨: alpha=0.3 / 顶部发射带(图外 sh*0.15 落入画面) / 寿命2s / 500px/s
+//   - 雪: 雪flake变体(textureIndex 0-3 域, 锁定0) / 顶部带 / 慢速飘落
+//   - 冰雹: 实心雹变体4 / 顶部带 / 1600px/s 快坠
+//   - 闪电: 全图模式 / 寿命0.48s / vfxB=100 抖动 / vfxD=7 递归 / 风=0
+//   - 风: 云风向/速 → per-emitter windBase (与面板同式 sin/cos, 0°=上)
+// 雨与冰雹由 main_dx11 既有注入路径驱动水波高度场 (海洋与经典水波同源);
+// 雪flake不注水波 (物理正确)。 仅管理本模块自建发射器, 不碰用户发射器。
 // ---------------------------------------------------------------------------
 #ifdef FCC_USE_DX11
 void syncWeatherParticles(float dt) {
@@ -461,12 +470,21 @@ void syncWeatherParticles(float dt) {
         if (u01(s_rng) < prob) g_state.flash = 1.0f;
     }
 
-    // ── 联动发射器表: kind(降水) / lightning ──
+    const float sw = (float)g_viewer.screenW;
+    const float sh = (float)g_viewer.screenH;
+    if (sw < 8.0f || sh < 8.0f) return;
+
+    // 云风 → 面板风力同式 (θ°顺时针, 0=上; 强度 0~3 档, 云风60m/s→满档)
+    const float windRad = p.cloudWindDir * 3.14159265f / 180.0f;
+    const float windStr = clampf(p.cloudWind * 0.08f, 0.0f, 3.0f);
+
     static int s_precipId = -1;
     static int s_precipKind = -1;
     static int s_lightId = -1;
 
-    auto mkDefaults = [&](particles::ParticleType t, particles::EmitterConfig& c) {
+    // 面板/物理权威默认 (rpcMakeEmitter 同源) + 顶部发射带几何
+    auto mkBase = [&](particles::ParticleType t, particles::EmitterConfig& c,
+                      bool topBand) {
         c.type = (int)t;
         particles::TypeParams tp = particles::getDefaultParams(t);
         float a = 0.f, b = 0.f, cc = 0.f;
@@ -485,20 +503,57 @@ void syncWeatherParticles(float dt) {
         c.airwaveScale = particles::getDefaultAirwave(t);
         c.viewAngle = particles::getDefaultViewAngle(t);
         c.shape = particles::EmitterShape::Box;
-        c.posX = 0.0f; c.posY = 340.0f; c.posZ = 0.0f;   // 画面顶带上缘出生
-        c.sizeX = 950.0f; c.sizeY = 44.0f; c.sizeZ = 420.0f;
         c.dirX = 0.0f; c.dirY = -1.0f; c.dirZ = 0.0f;
         c.coneAngle = 30.0f;
         c.textureIndex = -1;
+        if (topBand) {
+            // createCustomEmitter mode1 (雨/雪/雹): 图外顶带出生落入画面
+            c.posX = 0.0f;
+            c.posY = sh * 0.5f + sh * 0.15f;
+            c.posZ = 0.0f;
+            c.sizeX = sw;
+            c.sizeY = sh * 0.15f;
+            c.sizeZ = 200.0f;
+        } else {
+            // mode0 全图 (闪电)
+            c.posX = 0.0f; c.posY = 0.0f; c.posZ = 0.0f;
+            c.sizeX = sw * 0.8f;
+            c.sizeY = sh * 0.8f;
+            c.sizeZ = 200.0f;
+        }
+    };
+    auto applyWind = [&](particles::EmitterConfig& c, bool calm) {
+        if (calm) {   // 闪电: 面板默认风0湍流0
+            c.windBaseX = 0.0f; c.windBaseY = 0.0f; c.windTurbulence = 0.0f;
+        } else {
+            c.windBaseX = sinf(windRad) * windStr;
+            c.windBaseY = cosf(windRad) * windStr;
+            c.windTurbulence = 1.0f;   // 面板默认湍流
+        }
     };
 
-    // 降水 kind → (type, emitRate, maxParticles, textureIndex)
-    int pType = -1, rate = 0, maxp = 0, tex = -1;
+    // 降水 kind → (type, rate, max, tex, alpha, vfxA)
+    int pType = -1, tex = -1;
+    float rate = 0, vfxA = 0.85f, alpha = 1.0f;
+    int maxp = 64;
     switch (p.precipKind) {
-        case 1: pType = (int)particles::ParticleType::Rain;     rate = 90;  maxp = 2600; break;
-        case 2: pType = (int)particles::ParticleType::Rain;     rate = 300; maxp = 4200; break;
-        case 3: pType = (int)particles::ParticleType::SnowHail; rate = 140; maxp = 3000; tex = 1; break;
-        case 4: pType = (int)particles::ParticleType::SnowHail; rate = 60;  maxp = 1600; tex = 4; break;
+        case 1:  // 雨 (面板默认: rate40/max64/alpha0.3)
+            pType = (int)particles::ParticleType::Rain;
+            rate = 40.0f; maxp = 64; alpha = 0.3f; vfxA = 0.85f;
+            break;
+        case 2:  // 暴雨 (加密: 3.5× 速率/容量, 密度vfxA拉高)
+            pType = (int)particles::ParticleType::Rain;
+            rate = 140.0f; maxp = 300; alpha = 0.3f; vfxA = 1.25f;
+            break;
+        case 3:  // 雪 (flake变体0; 慢速飘落由CS质量0.1+风感0.8驱动)
+            pType = (int)particles::ParticleType::SnowHail;
+            rate = 80.0f * clampf(p.snowAmount, 0.1f, 3.0f);
+            maxp = 150; tex = 0;
+            break;
+        case 4:  // 冰雹 (实心雹变体4)
+            pType = (int)particles::ParticleType::SnowHail;
+            rate = 30.0f; maxp = 48; tex = 4;
+            break;
         default: break;
     }
 
@@ -507,32 +562,41 @@ void syncWeatherParticles(float dt) {
     } else if (s_precipKind != p.precipKind) {
         if (s_precipId >= 0) ps->removeEmitter(s_precipId);
         particles::EmitterConfig c;
-        mkDefaults((particles::ParticleType)pType, c);
-        c.emitRate = (float)rate;
+        mkBase((particles::ParticleType)pType, c, true);
+        c.emitRate = rate;
         c.maxParticles = maxp;
         c.textureIndex = tex;
+        c.colorAlpha = alpha;
+        c.vfxA = vfxA;
+        applyWind(c, false);
         s_precipId = ps->addEmitter(c);
         s_precipKind = p.precipKind;
     } else if (s_precipId >= 0) {
+        // 已存在: 实时同步速率/容量/密度/风 (强度滑条即时生效)
         particles::EmitterConfig& c = ps->getEmitter(s_precipId);
-        c.emitRate = (float)rate;
+        c.emitRate = rate;
         c.maxParticles = maxp;
+        c.vfxA = vfxA;
+        applyWind(c, false);
     }
 
-    // 闪电发射器 (视觉 bolt; 打光由 flash 信号驱动)
+    // 闪电发射器 (视觉bolt; 全画面打光由 flash 信号驱动)
+    // 面板默认 rate3/max4/风0/湍流0; 强度→频率 2.5~9/s
     if (p.lightning <= 1e-4f) {
         if (s_lightId >= 0) { ps->removeEmitter(s_lightId); s_lightId = -1; }
-    } else if (s_lightId < 0) {
-        particles::EmitterConfig c;
-        mkDefaults(particles::ParticleType::Lightning, c);
-        c.emitRate = 4.0f + p.lightning * 12.0f;   // 每秒闪次
-        c.maxParticles = 400;
-        c.posY = 210.0f;
-        c.sizeX = 700.0f; c.sizeY = 220.0f;
-        s_lightId = ps->addEmitter(c);
     } else {
-        particles::EmitterConfig& c = ps->getEmitter(s_lightId);
-        c.emitRate = 4.0f + p.lightning * 12.0f;
+        const float lRate = 2.5f + p.lightning * 6.5f;
+        if (s_lightId < 0) {
+            particles::EmitterConfig c;
+            mkBase(particles::ParticleType::Lightning, c, false);
+            c.emitRate = lRate;
+            c.maxParticles = 6;
+            applyWind(c, true);
+            s_lightId = ps->addEmitter(c);
+        } else {
+            particles::EmitterConfig& c = ps->getEmitter(s_lightId);
+            c.emitRate = lRate;
+        }
     }
 }
 #endif // FCC_USE_DX11

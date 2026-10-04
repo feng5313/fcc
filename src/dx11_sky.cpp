@@ -397,12 +397,12 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 }
 
 // 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)
-// (#2100 反馈#3: 不再单独设置; 自动档取高档, 性能由 aq 其余降级链管理)
+// (#2100 反馈#3: 不再单独设置; 高=最高设置→全分辨率+最多步数 #9642-3)
 void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps) {
     switch (aq::mode()) {
         case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
         case (int)aq::Mode::Mid:  scalePct = 50; steps = 40; lightSteps = 4; break;
-        case (int)aq::Mode::High: scalePct = 75; steps = 56; lightSteps = 5; break;
+        case (int)aq::Mode::High: scalePct = 100; steps = 72; lightSteps = 6; break;
         default:                  scalePct = 75; steps = 56; lightSteps = 5; break;
     }
 }
@@ -445,8 +445,11 @@ void warmUpForFirstFrame() {
 
 bool shouldRun() {
     if (aq::effectsDisabled()) return false;
-    if (!weather::params().skyEnabled) return false;
-    return fxcurvemask::active(fxcurvemask::Slot::Sky);
+    // 海洋开启时也运行: 场景光照评分(#9631)需作用全图(无天空线框时
+    // 天空 pass 对全画面输出 sceneG, 天空分支自然跳过 m=0)
+    const weather::Params& wp = weather::params();
+    if (!wp.skyEnabled && !wp.oceanEnabled) return false;
+    return fxcurvemask::active(fxcurvemask::Slot::Sky) || wp.oceanEnabled;
 }
 
 void frame() {

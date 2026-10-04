@@ -51,7 +51,7 @@ struct Params {
     float cloudDensity = 0.55f;    // 密度 0.05~1
     float cloudAltitude = 1600.0f; // 云底高度 300~4000 m
     float cloudThickness = 900.0f; // 云层厚度 100~2500 m
-    float cloudWind = 14.0f;       // 云风速 0~60 m/s
+    float cloudWind = 14.0f;       // 云风速 0~300 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360
     float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)

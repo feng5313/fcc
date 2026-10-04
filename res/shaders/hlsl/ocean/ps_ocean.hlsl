@@ -26,11 +26,12 @@ cbuffer CB : register(b0) {
     float4 r11;  // xyz=moonColor, w=edgeFade
     float4 r12;  // xy=screenSize, z=rippleRes, w=rippleStr
     float4 r13;  // x=rippleOn, y=fogDensity, z=波数(层), w=云覆盖率
-    float4 r14;  // x=闪电亮度(#9632), y=障碍mask有效(0/1)(#9634), zw=保留
+    float4 r14;  // x=闪电亮度(#9632), y=障碍mask有效(#9634), z=历史帧有效(#9642-5), w=保留
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
 #define obstOn      r14.y
+#define histOn      r14.z
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
@@ -70,10 +71,11 @@ cbuffer CB : register(b0) {
 #define fogDensity   r13.y
 #define waveLayers   r13.z
 
-Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (反射/折射源)
+Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
 Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, 图片UV各向异性空间)
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
+Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -150,13 +152,14 @@ float2 detailNormal(float2 xz, float dist) {
 
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
 // 采样保持与注入端同一映射 (位置精确对齐鼠标 #9630);
-// 波长加大由注入端半径承担 (海洋模式 radiusPx×2), 此处仅波幅增益
+// 2texel 步长低通: 雨滴小环被平滑 (密集雨点不撕碎法线场 #9642),
+// 鼠标大环保留; 波幅增益 0.056 (#10 加倍)
 float3 interactionRipple(float2 iuv) {
     if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
     float asp = aspect;
     float2 hf = imageToHf(iuv, asp);
     float2 tc = saturate(hf);
-    float dt_ = 1.0 / max(rippleRes, 8.0);
+    float dt_ = 2.0 / max(rippleRes, 8.0);    // 2texel: 低通小尺度雨环
     float h0 = rippleTex.Sample(samp, tc).r;
     float hx = rippleTex.Sample(samp, tc + float2(dt_, 0)).r;
     float hy = rippleTex.Sample(samp, tc + float2(0, dt_)).r;
@@ -220,9 +223,10 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天空环境 (反射回退/环境光/雾色) ──
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
 
-    // ── SSR 平面反射 (#9624-5): 反射射线沿 rr 步进, 世界点逆投影回画面采样。
-    //    旧实现=绕地平线镜像 → 只能反射天空; 射线步进命中首个非水面像素 =
-    //    岸上山体/建筑/前景景物全部参与反射。出画/未命中 = 解析大气色续算。
+    // ── SSR 平面反射 (#9624-5/#9642-5): 反射射线沿 rr 步进, 世界点逆投影回画面采样。
+    //    反射源=历史帧 (上一帧含天空/云/粒子全部动态特效), 无历史时回退当前
+    //    场景快照; 命中首个非水面像素 = 岸上山体/建筑/前景景物; 出画/未命中 =
+    //    解析大气色续算。
     float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
     float3 rr = reflect(rd, n);
     if (rr.y < 0.02) rr.y = 0.02;                   // 近乎向下反射: 抬升保底
@@ -236,7 +240,9 @@ float4 main(PS_IN i) : SV_Target {
         float2 suv = worldToImageUV(P);
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
         if (maskTex.Sample(sampMask, suv).r > 0.5) continue;   // 跳过水面自身(自反射)
-        reflCol = pow(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb, 2.2);
+        float3 hitCol = (histOn > 0.5 ? histTex : sceneTex)
+                            .Sample(samp, imageUVToScreenUV(suv)).rgb;
+        reflCol = pow(hitCol, 2.2);
         hit = true;
         break;
     }
@@ -261,14 +267,17 @@ float4 main(PS_IN i) : SV_Target {
         shore = saturate(max(max(m - mB, m - mR), m - mL) * 3.0);  // 靠岸度
     }
     float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shore * 0.8) + deepMixBias);
-    depthN = lerp(depthN, 1.0, 1.0 - clarity * 0.7);  // 清澈度→透底
+    // 清澈度直接缩放吸收深度 (#9644): clarity=1 → 近乎全透 (鱼群/湖底清晰
+    // 折射可见), clarity=0 → 强散射; 旧公式 lerp(depthN,1,1-clarity*0.7)
+    // 在高清澈度仍强制≥30% 吸收 → 鱼群被散射色吞掉无折射感
+    float depthAbs = depthN * (1.0 - clarity * 0.85);
     float2 refrOff = n.xz * (0.028 * refrStr) * (1.0 - distFade);
     float2 refrUV = saturate(iuv + refrOff);
     float3 bottom = pow(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb, 2.2);
     float3 absorb = lerp(shallowCol, deepCol, depthN);
     float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
-                          saturate(depthN * (1.0 - clarity * 0.35)));
+                          saturate(depthAbs));
 
     // ── Fresnel (Schlick, 水F0=0.02) ──
     float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
@@ -293,18 +302,27 @@ float4 main(PS_IN i) : SV_Target {
     spec = min(spec, float3(5.5, 5.5, 5.5));   // HDR 软帽 (ACES 后≈纯白)
 
     // ── 泡沫: 浪尖 + 岸边 + 交互波 (雨/声浪) ──
-    // 边缘消隐: 噪声与浪尖阈值均用宽过渡 smoothstep, 总量再过 smoothstep
-    // 曲线 — 泡沫斑块两侧在自身范围内柔和淡入淡出, 无硬边界 (#9629)
+    // 边缘消隐 (#9629 二次强化): ①噪声与浪尖阈值宽过渡 smoothstep
+    // ②总量再乘一层大尺度低频羽化 — 泡沫斑块在自身范围内逐级柔和淡出,
+    // 两侧边界无硬切; ③软上限后再 S 塑形 (高泡沫量时曲线仍有效)
     float foamNoise = skFbm2(xz * 0.55 + windXZ * time * 0.8, 4, 2.5, 0.55);
-    foamNoise = smoothstep(0.28, 0.78, foamNoise);
-    float crest = smoothstep(0.42, 1.05, ws.crest) * foamNoise;
+    foamNoise = smoothstep(0.30, 0.75, foamNoise);
+    float crest = smoothstep(0.45, 1.15, ws.crest) * foamNoise;
     crest *= saturate(1.0 - distFade * 0.6);
-    float shoreFoam = shore * smoothstep(0.15, 0.6, foamNoise)
-                    * (0.5 + 0.5 * sin(t * 0.7 + foamNoise * 6.283 - time * 1.9));
-    // 雨滴泡沫: 阈值收紧 (|h|≥~0.2 且噪声乘性调制) — 微风/声浪的 ambient
-    // 小涟漪峰值不应触发, 仅真实雨滴冲击 (大凹陷) 翻白
-    float rainFoam = smoothstep(0.05, 0.35, abs(rip.z)) * foamNoise;
-    float foam = saturate((crest + shoreFoam + rainFoam) * foamAmt);
+    // 岸边泡沫 (#9642-12): 基量×1.8 + 常驻底 0.62 (海浪拍岸持续白沫,
+    // 正弦仅做±0.38 呼吸起伏 — 旧版正弦门控会在半周期把泡沫清零)
+    float shoreFoam = shore * 1.8 * smoothstep(0.10, 0.45, foamNoise)
+                    * (0.62 + 0.38 * sin(t * 0.7 + foamNoise * 6.283 - time * 1.9));
+    // 雨滴泡沫: 阈值收紧 (微风/声浪的 ambient 小涟漪峰值不应触发,
+    // 仅真实雨滴冲击 (大凹陷) 翻白
+    float rainFoam = smoothstep(0.05, 0.42, abs(rip.z)) * foamNoise;
+    float foamRaw = (crest + shoreFoam + rainFoam) * foamAmt;
+    // 大尺度羽化: 第二层低频噪声只做衰减 (0.55~1.0) — 泡沫斑块轮廓
+    // 二次柔化但绝不新增覆盖区域 (0 覆盖处仍为 0)
+    float feather = smoothstep(0.30, 0.55,
+                               skFbm2(xz * 0.22 + windXZ * time * 0.3, 3, 2.4, 0.55));
+    foamRaw = min(foamRaw, 1.30) * lerp(0.55, 1.0, feather);
+    float foam = saturate(foamRaw);
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
 
     // ── 合成 (线性) ──

@@ -7324,6 +7324,9 @@ int main(int argc, char **argv) {
       //      主线程+GL驱动线程双核占满(150%);
       //   3. Present(0)+预睡: GPU 队列浅, GL 提交即时, 主线程在预睡中真正休眠。
       int syncInterval = 0;
+      // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
+      // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
+      dx11ocean::updateHistory();
       dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
 

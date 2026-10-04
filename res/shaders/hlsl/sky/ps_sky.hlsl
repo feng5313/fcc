@@ -81,10 +81,15 @@ float3 starField(float3 rd, float intensity) {
     float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0); // 屏幕像素/弧度
 
     float3 col = 0.0;
+    // 强度→密度 (#9624-11): 高强度时星等幂律放松 (更多暗星可见) —
+    // 满档时星空浓密 + 银河醒目
+    float dens = saturate(intensity * 0.5 - 0.15);
     [unroll] for (int layer = 0; layer < 3; layer++) {
         float cellScale = (layer == 0) ? 210.0 : (layer == 1) ? 72.0 : 28.0;
         float magPow = (layer == 0) ? 4.5f : (layer == 1) ? 12.0 : 24.0;
+        magPow *= 1.0 - 0.38 * dens;              // 放松星等阈值 → 增密
         float amp    = (layer == 0) ? 0.30f : (layer == 1) ? 1.2f  : 3.2f;
+        amp *= 1.0 + 0.5 * dens;
         float pxSize = (layer == 0) ? 0.5f  : (layer == 1) ? 0.8f  : 1.35f;
         float2 sc = float2(az * cellScale / SKY_PI, el * cellScale * 2.0 / SKY_PI);
         float2 cell = floor(sc);
@@ -104,24 +109,27 @@ float3 starField(float3 rd, float intensity) {
         float g = chord2 / (2.0 * sigRad * sigRad);
         float core = exp(-g);
         if (planet > 0.5) core = saturate(1.0 - g * 0.55);          // 圆斑 plateau
-        // 大气闪烁: 恒星闪 (低空湍流强), 行星不闪
-        float tw = lerp(1.0, 0.80 + 0.20 * sin(time * (1.6 + 5.5 * h) + h * 47.0),
-                        (layer == 2 ? 0.9 : 0.45) * horizExt * (1.0 - planet));
+        // 大气闪烁: 双频拍频 (湍流包络×快速抖动), 低空湍流强;
+        // 行星不闪 (角直径大, 湍流平均)
+        float twf = sin(time * (1.6 + 5.5 * h) + h * 47.0)
+                  * sin(time * (7.0 + 11.0 * h) + h * 13.0);
+        float tw = lerp(1.0, 0.70 + 0.30 * twf,
+                        (layer == 2 ? 0.95 : 0.5) * horizExt * (1.0 - planet));
         // B-V 色温
         float bv = skHash12(cell + 17.3);
         float3 tint = lerp(float3(1.0, 0.78, 0.55), float3(0.62, 0.74, 1.0), bv);
         float starAmp = bright * (planet > 0.5 ? 2.2 : 1.0);
         col += tint * core * starAmp * tw;
     }
-    // 银河: 大圆带云絮 + 暗尘埃带 (吸收裂隙)
+    // 银河: 大圆带云絮 + 暗尘埃带 (吸收裂隙); 高强度时云絮/核心增亮
     float3 mwN = normalize(float3(0.42, 0.55, 0.72));
     float band = exp(-pow(dot(rd, mwN), 2.0) * 22.0);
     if (band > 0.02) {
         float neb = skFbm3(rd * 7.0, 4, 2.5, 0.55);
         float dust = skFbm3(rd * 11.0 + 5.7, 3, 2.7, 0.6);   // 尘埃带
         float mw = neb * saturate(1.15 - dust * 1.25) * band;
-        col += float3(0.55, 0.62, 0.85) * mw * 0.05 * intensity;
-        col += float3(0.7, 0.65, 0.6) * mw * mw * 0.04 * intensity;
+        col += float3(0.55, 0.62, 0.85) * mw * (0.05 + 0.06 * dens) * intensity;
+        col += float3(0.7, 0.65, 0.6) * mw * mw * (0.04 + 0.05 * dens) * intensity;
     }
     return col * intensity * night * night * horizExt;
 }
@@ -178,41 +186,62 @@ float3 moonDisk(float3 rd, float3 md) {
 }
 
 // ----------------------------------------------------------------------------
-// 场景光照评分 (#9631): 天空线框外的原图区域也受日月昼夜光照影响 —
-// HDR 强度 + 亮度 + 色相统一。 昼=恒等(照片原样, 零回归); 暮=暖色相偏移;
-// 夜=月光蓝暗 + 亮度自适应 (亮图多压/暗图少压, 由 imgMeanLum 驱动);
-// 风暴=压暗。 gamma 往返保持照片反差特性, 不走 ACES。
+// 场景光照评分 (#9631): 时间/天气导致的明暗/颜色影响全图(含非天空/水面
+// 区域)。 图片编辑式调光调色: HDR强度 + 亮度自适应(评估整图均值) +
+// 色相(暮暖/夜蓝) + 饱和度 + 对比度, 昼=恒等(照片原样, 零回归)。
+// gamma 往返保持照片反差特性, 不走 ACES。
 // ----------------------------------------------------------------------------
 float3 sceneLight(float3 disp) {
     if (lightInfl <= 0.001) return disp;
-    float3 lin = pow(saturate(disp), 2.2);
-
-    // 基础光强: 昼 1.0 → 夜 0.14 (月光抬升)
     float nightF = 1.0 - dayF;
+    float duskF = exp(-abs(sunDir.y) * 5.5);
+    float stormF = smoothstep(0.55, 1.0, cloudCov);
+
+    // ── HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升) ──
     float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);
 
-    // 亮度自适应: 以 0.45 为基准亮度, 亮图多压暗图少压 — 仅夜间段渐入
-    // (白天照片保持原样; 基准值来自典型户外照 sRGB 平均亮度)
+    // ── 亮度自适应: 以 0.45 为基准线性亮度, 亮图多压暗图少压
+    //    (CPU 16×16 读回 imgMeanLum, 4s 懒刷新自动适配换图) ──
     float adapt = clamp(0.45 / max(imgMeanLum, 0.06), 0.55, 2.2);
     inten *= lerp(1.0, adapt, nightF * 0.85);
 
-    // 色相: 晨昏暖橙 (透射色), 夜间月光蓝
-    float duskF = exp(-abs(sunDir.y) * 5.5);
-    float3 warmTint = lerp(float3(1, 1, 1), float3(1.08, 0.78, 0.55), duskF * 0.6);
-    float3 nightTint = lerp(float3(1, 1, 1), float3(0.62, 0.74, 1.12), nightF * 0.85);
-    float3 tint = warmTint * nightTint;
+    // ── 风暴压暗 (与天空同族, 略浅保持画面可读) ──
+    float storm = lerp(1.0, 0.52, stormF);
 
-    // 风暴压暗 (与天空同族, 略浅保持画面可读)
-    float storm = lerp(1.0, 0.52, smoothstep(0.55, 1.0, cloudCov));
-
-    // 闪电瞬时打光 (#9632): 全画面 HDR 提亮 (夜间效果最显著, 白天叠加轻微)
+    // ── 闪电瞬时打光 (#9632): 夜间效果最显著 ──
+    float flashTint = 0.0;
     if (flashI > 0.001) {
         inten += flashI * (2.6 + 1.6 * nightF);
-        lin *= lerp(1.0, float3(0.85, 0.92, 1.12), flashI * 0.35);  // 冷白闪光偏蓝
+        flashTint = flashI * 0.35;
     }
 
+    // ── 色相: 晨昏暖橙 / 夜间月光蓝 / 闪光冷白 ──
+    float3 warmTint  = lerp(float3(1, 1, 1), float3(1.08, 0.78, 0.55), duskF * 0.6);
+    float3 nightTint = lerp(float3(1, 1, 1), float3(0.62, 0.74, 1.12), nightF * 0.85);
+    float3 tint = warmTint * nightTint;
+    tint = lerp(tint, float3(0.85, 0.92, 1.12), flashTint);
+
+    // ── HDR 曝光 (线性域) ──
+    float3 lin = pow(saturate(disp), 2.2);
     lin *= lerp(1.0, inten * tint * storm, lightInfl);
-    return pow(saturate(lin), 1.0 / 2.2);
+    float3 g = pow(saturate(lin), 1.0 / 2.2);
+
+    // ── 调色 (gamma 域, 图片编辑式): 饱和度 + 对比度 ──
+    // 夜: 去饱和 0.74/柔对比 0.94 (月光下色彩衰减); 晨昏: 饱和 1.12/
+    // 对比 1.06 (金辉浓郁); 风暴: 去饱和 0.88 (灰调)
+    float sat = lerp(1.0, 0.74, nightF * 0.8)
+              * lerp(1.0, 1.12, duskF * 0.5)
+              * lerp(1.0, 0.88, stormF * 0.7);
+    float con = lerp(1.0, 0.94, nightF * 0.7)
+              * lerp(1.0, 1.06, duskF * 0.4);
+    if (abs(sat - 1.0) > 0.003) {
+        float lum = dot(g, float3(0.299, 0.587, 0.114));
+        g = lerp(float3(lum, lum, lum), g, sat);
+    }
+    if (abs(con - 1.0) > 0.003)
+        g = lerp(float3(0.5, 0.5, 0.5), g, con);
+
+    return lerp(disp, saturate(g), saturate(lightInfl));
 }
 
 float4 main(PS_IN i) : SV_Target {

@@ -81,7 +81,7 @@ struct CBOcean {
     float moonColor[3], edgeFade;                        // r11
     float screenSize[2], rippleRes, rippleStr;           // r12
     float rippleOn, fogDensity, waveLayers, cloudCover;   // r13
-    float flash, obstacleOn, pad3[2];                     // r14 (#9632打光/#9634遮挡)
+    float flash, obstacleOn, histOn, pad3;                // r14 (#9632/#9634/#9642-5)
 };
 static_assert(sizeof(CBOcean) == 240, "CBOcean must be 240 bytes");
 
@@ -98,6 +98,11 @@ int s_shaderGen = -1;
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
+
+// SSR 历史帧 (#9642-5): 上一帧最终画面 (含全部动态特效), Present 前更新
+ID3D11Texture2D* s_histTex = nullptr;
+ID3D11ShaderResourceView* s_histSrv = nullptr;
+int s_histW = 0, s_histH = 0;
 
 bool ensureShaders() {
     if (s_vs && s_ps && s_shaderGen == (int)shaderMgr::version()) return true;
@@ -233,12 +238,12 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-    ID3D11ShaderResourceView* srv[4] = { nullptr, nullptr, nullptr, nullptr };
-    for (int i = 0; i < nSrv && i < 4; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 4, srv);
+    ID3D11ShaderResourceView* srv[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+    for (int i = 0; i < nSrv && i < 5; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 5, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[4] = {};
-    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[5] = {};
+    g_dx11.context->PSSetShaderResources(0, 5, nullSrv);
 }
 
 } // namespace
@@ -267,6 +272,50 @@ void warmUpForFirstFrame() {
     if (g_dx11.width > 0 && g_dx11.height > 0)
         ensureScene(g_dx11.width, g_dx11.height);
     dbgPrint("[ocean] warmUp: %.1fms\n", (platformGetTime() - t0) * 1000.0);
+}
+
+// SSR 历史帧更新 (#9642-5): Present 前由主循环调用。 复制本帧最终画面
+// (含天空/云/海洋/粒子全部动态特效) 到历史纹理 — 下一帧 SSR 反射采到
+// 完整动态世界而非静态图片。 MSAA 时从 msaaTex resolve, 否则拷贝后台缓冲。
+void updateHistory() {
+    // 海洋未启用零开销早退 (主循环每帧无条件调用)
+    if (!weather::params().oceanEnabled) return;
+    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+    ID3D11Texture2D* src = nullptr;
+    bool needResolve = false;
+    if (g_dx11.msaaCount > 1 && g_dx11.msaaTex) {
+        src = g_dx11.msaaTex;
+        needResolve = true;
+    } else {
+        if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                               (void**)&src)) || !src)
+            return;
+    }
+    D3D11_TEXTURE2D_DESC sd = {};
+    src->GetDesc(&sd);
+    if (!s_histTex || s_histW != (int)sd.Width || s_histH != (int)sd.Height) {
+        SAFE_RELEASE(s_histSrv);
+        SAFE_RELEASE(s_histTex);
+        D3D11_TEXTURE2D_DESC hd = sd;
+        hd.SampleDesc.Count = 1;
+        hd.SampleDesc.Quality = 0;
+        hd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        hd.MiscFlags = 0;
+        hd.CPUAccessFlags = 0;
+        hd.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(g_dx11.device->CreateTexture2D(&hd, nullptr, &s_histTex))) {
+            if (!needResolve) src->Release();
+            return;
+        }
+        g_dx11.device->CreateShaderResourceView(s_histTex, nullptr, &s_histSrv);
+        s_histW = (int)sd.Width;
+        s_histH = (int)sd.Height;
+    }
+    if (needResolve)
+        g_dx11.context->ResolveSubresource(s_histTex, 0, src, 0, sd.Format);
+    else
+        g_dx11.context->CopyResource(s_histTex, src);
+    if (!needResolve) src->Release();   // GetBuffer 增加的引用
 }
 
 bool shouldRun() {
@@ -352,14 +401,17 @@ void frame() {
     // 占位 (obstacleOn=0, shader 不采样), 避免未绑定资源采样 UB
     const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
     cb.obstacleOn = obstActive ? 1.0f : 0.0f;
+    // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
+    cb.histOn = s_histSrv ? 1.0f : 0.0f;
 
-    ID3D11ShaderResourceView* srvs[4] = { s_sceneSrv,
+    ID3D11ShaderResourceView* srvs[5] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
-                                                     : fxcurvemask::srv(fxcurvemask::Slot::Ripple) };
+                                                     : fxcurvemask::srv(fxcurvemask::Slot::Ripple),
+                                          s_histSrv ? s_histSrv : s_sceneSrv };
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 4, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 5, &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -371,6 +423,9 @@ void frame() {
 
 void shutdown() {
     destroyScene();
+    SAFE_RELEASE(s_histSrv);
+    SAFE_RELEASE(s_histTex);
+    s_histW = s_histH = 0;
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_ps);
     SAFE_RELEASE(s_cb);
