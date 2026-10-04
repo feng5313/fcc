@@ -136,6 +136,8 @@ static void setupCommon() {
     g_starLastArg = false;
     std::error_code ec;
     std::filesystem::remove_all(g_crashDir, ec);
+    // 隔离: 清上一用例注入 exe 目录的 fcc.map（"无 map" 用例依赖其缺席）
+    std::filesystem::remove(g_exeDir / "fcc.map", ec);
 }
 
 // 制造一份「待提交报告 + 标记」（模拟 filter 落盘产物）。
@@ -177,7 +179,7 @@ static void seedPendingV2(const char *exeDir,
 }
 
 // MSVC /MAP x64 真实格式 fixture（节选；Preferred load address 0x140000000；
-// Rva+Base 列为 16 位十六进制 VA）
+// Rva+Base 列为 16 位十六进制 VA；含 $ 编译器标签行 — 应被过滤）
 static const char *kMapFixture =
     " fcc.exe\n"
     "\n"
@@ -195,6 +197,7 @@ static const char *kMapFixture =
     " 0001:00000100       _main                       0000000140001100 f   main.obj\n"
     " 0001:00000200       ?renderFrame@@YAXXZ         0000000140001200 f   renderer.obj\n"
     " garbage line without proper columns\n"
+    " 0001:00000280       $LN12                       0000000140001280 f   renderer.obj\n"
     " 0001:000004a0       ?loadImage@@YAXXZ          00000001400014a0 f   image.obj\n"
     " 0001:0000a1b0      ?crashPoint@@YAXXZ         000000014000b1b0 f   test.obj\n"
     " 0002:00000100       ??_C@_0FI@abc@hello?$AA@   00000001400d1100     strings.obj\n"
@@ -211,8 +214,9 @@ static void testMapSymbolize() {
 
     std::vector<crashrep::MapSym> syms;
     CHECK(crashrep::parseMapSymbols(kMapFixture, syms));
-    // 6 个合法行（垃圾行被跳过；含 Static symbols 段）
+    // 6 个合法行（垃圾行被跳过；含 Static symbols 段；$LN12 标签被过滤）
     CHECK_EQ_ULL(syms.size(), 6u);
+    for (const auto &s : syms) CHECK(s.name.empty() || s.name[0] != '$');
     // 排序后首 = _main @ rva 0x1000（00001100-140000000=0x1100? 不对：
     // 0x1100 = 4352；验证：va 0x140001100 - pref 0x140000000 = 0x1100）
     CHECK_EQ_ULL(syms[0].rva, 0x1100u);
@@ -653,7 +657,7 @@ static void testStarCheck() {
 // T9 MAP 符号化注入端到端（exe 目录 fixture → symText 标注）
 // =====================================================================================
 static void testSymbolizeEndToEnd() {
-    banner("symbolize: exe-dir fcc.map enriches preview body");
+    banner("symbolize: exe-dir fcc.map enriches preview body (demangled)");
 
     setupCommon();
     seedPending();
@@ -666,11 +670,12 @@ static void testSymbolizeEndToEnd() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
     std::string body = crashrep::lastBodyForTest();
-    // fcc.exe 帧被标注（rva 0x9a1b0 > 0xb1b0? 0x9a1b0=630960 vs 0xb1b0=45488
-    // → 0x9a1b0 在 ?crashPoint 之后的下一符号 ?renderFrame? 不 — 排序表：
-    // 0x1100,0x1200,0x1300,0x14a0,0xb1b0,0xd1100；0x9a1b0 落在 0xb1b0 区间
-    // → ?crashPoint@@YAXXZ+0x8f100）
-    CHECK(body.find("fcc.exe+0009a1b0 -> ?crashPoint@@YAXXZ+0x8f000") != std::string::npos);
+    // fcc.exe 帧被标注为 demangled 名（排序表 0x1100,0x1200,0x1300,0x14a0,
+    // 0xb1b0,0xd1100；0x9a1b0 落在 0xb1b0 区间 → crashPoint+0x8f000）
+    CHECK(body.find("fcc.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
+    // exc_module 行同样标注（人类可读异常点）
+    CHECK(body.find("exc_module: fcc.exe+0009a1b0 -> crashPoint+0x8f000") !=
+          std::string::npos);
     // ntdll.dll 帧不标注
     CHECK(body.find("ntdll.dll+001a2b3c ->") == std::string::npos);
 
@@ -699,8 +704,9 @@ static void testSymbolizeEndToEnd() {
     CHECK(crashrep::pendingLoadedForTest());
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
-    CHECK(body.find("fcc.exe+0009a1b0 -> ?crashPoint@@YAXXZ+0x8f000") != std::string::npos);
+    CHECK(body.find("fcc.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
     // 错误指纹（本地 map 与崩溃实例非同次链接）→ 宁缺毋错，跳过符号化
+    // （附 note 行说明原因）
     seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
     g_httpStatus = 201;
     g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/202\"}";
@@ -710,6 +716,52 @@ static void testSymbolizeEndToEnd() {
     body = crashrep::lastBodyForTest();
     CHECK(body.find("fcc.exe+0009a1b0 -> ") == std::string::npos);   // 原样无标注
     CHECK(body.find("fcc.exe+0009a1b0") != std::string::npos);       // 帧行仍在
+    CHECK(body.find("note: fcc.map fingerprint != report map_hash") !=
+          std::string::npos);                                        // 原因可见
+
+    // --- 一键调用链 + 无 map 时 note 行 ---
+    // 多函数调用链：帧分别命中 _main(0x1100区) / renderFrame(0x1200区) /
+    // loadImage(0x14a0区)，期望 "call chain: _main <- renderFrame <- loadImage"
+    setupCommon();
+    {
+        std::string rep =
+            "=== fcc crash report ===\n"
+            "time: 2026-09-14 05:00:00\n"
+            "version: 1.2.13\nbuild: Release\nos: Windows 10.0 build 26100\n"
+            "exc_code: c0000005\nexc_addr: 00007ff6a81b2340\n"
+            "exc_module: fcc.exe+00001205\nthread: 8124\n"
+            "stack:\n"
+            "  0: fcc.exe+00001205\n"
+            "  1: fcc.exe+000014b0\n"
+            "  2: fcc.exe+00001105\n"
+            "  3: ntdll.dll+001a2b3c\n"
+            "=== end ===\n";
+        writeFileStr(g_crashDir / "20260914_050000_C0000005.txt", rep);
+        writeFileStr(g_crashDir / "pending.flag",
+                     "20260914_050000_C0000005.txt\n");
+        writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    }
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/203\"}";
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::runSubmitForTest(false, nullptr);
+    body = crashrep::lastBodyForTest();
+    CHECK(body.find("exc_module: fcc.exe+00001205 -> renderFrame+0x5") !=
+          std::string::npos);
+    CHECK(body.find("call chain: renderFrame <- loadImage <- _main") !=
+          std::string::npos);
+
+    // 无 map：帧原样 + note 行说明（安装缺 map/误删场景）
+    setupCommon();
+    seedPending();
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/204\"}";
+    crashrep::startupCoreForTest();
+    crashrep::runSubmitForTest(false, nullptr);
+    body = crashrep::lastBodyForTest();
+    CHECK(body.find("note: fcc.map not found next to exe") != std::string::npos);
+    CHECK(body.find("fcc.exe+0009a1b0 -> ") == std::string::npos);
 }
 
 // =====================================================================================
@@ -816,6 +868,76 @@ static void testRealFormatRoundtrip() {
     CHECK(crashrep::pendingLoadedForTest());
 }
 
+// =====================================================================================
+// T13 demangle（MSVC 修饰名 → 人类可读名）
+// =====================================================================================
+static void testDemangle() {
+    banner("demangle: MSVC decorated -> human readable (dbghelp)");
+
+    // void __cdecl crashPoint(void) → "crashPoint"
+    CHECK(crashrep::demangleMsvc("?crashPoint@@YAXXZ") == "crashPoint");
+    CHECK(crashrep::demangleMsvc("?renderFrame@@YAXXZ") == "renderFrame");
+    CHECK(crashrep::demangleMsvc("?x@@YAXXZ") == "x");
+    // 非修饰名（C 符号/绝对符号）原样返回
+    CHECK(crashrep::demangleMsvc("_main") == "_main");
+    CHECK(crashrep::demangleMsvc("malloc") == "malloc");
+    // 空串原样
+    CHECK(crashrep::demangleMsvc("").empty());
+    // '?' 开头但非法修饰名 → dbghelp 失败原样返回或产生任意输出（不崩即可）
+    std::string junk = "?@@@";
+    std::string junkOut = crashrep::demangleMsvc(junk);
+    (void)junkOut;   // 仅验证不崩溃
+}
+
+// =====================================================================================
+// T14 大 map 读取回归（readFileAllW 1MB 上限曾挡住 27MB fcc.map）
+// =====================================================================================
+static void testLargeMapSymbolize() {
+    banner("large map: >1MB fcc.map still loads and symbolizes");
+
+    setupCommon();
+    // 生成 ~2.5MB map（3.5 万符号行）：首符号 rva 0x1100 与 fixture 对齐
+    std::string mapText;
+    mapText.reserve(3u << 20);
+    mapText +=
+        " fcc.exe\n\n Timestamp is 66e4a1b2\n\n"
+        " Preferred load address is 0000000140000000\n\n"
+        " Address         Publics by Value           Rva+Base            Lib:Object\n\n";
+    char line[160];
+    for (int i = 0; i < 35000; i++) {
+        // rva 从 0x1100 递增 0x10；VA = 0x140000000 + rva（16 位 hex）
+        unsigned long long va = 0x140000000ull + 0x1100ull + (unsigned long long)i * 0x10;
+        snprintf(line, sizeof(line),
+                 " 0001:%08x       ?fn%05d@@YAXXZ         %016llx f   t.obj\n",
+                 0x100 + i * 0x10, i, va);
+        mapText += line;
+    }
+    CHECK(mapText.size() > 1024 * 1024);   // 确实超过旧 1MB 上限
+    writeFileStr(g_exeDir / "fcc.map", mapText);
+    // 报告帧 0 = rva 0x1100 → 首符号 fn00000+0x0；帧 1 落在 fn00001 区间
+    writeFileStr(g_crashDir / "20260914_060000_C0000005.txt",
+                 "=== fcc crash report ===\n"
+                 "time: 2026-09-14 06:00:00\nversion: 1.2.13\nbuild: Release\n"
+                 "exc_code: c0000005\nexc_addr: 00007ff6a81b2340\n"
+                 "exc_module: fcc.exe+00001100\nthread: 8124\n"
+                 "stack:\n"
+                 "  0: fcc.exe+00001100\n"
+                 "  1: fcc.exe+00001115\n"
+                 "=== end ===\n");
+    writeFileStr(g_crashDir / "pending.flag", "20260914_060000_C0000005.txt\n");
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/300\"}";
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
+    std::string body = crashrep::lastBodyForTest();
+    CHECK(body.find("fcc.exe+00001100 -> fn00000+0x0") != std::string::npos);
+    CHECK(body.find("fcc.exe+00001115 -> fn00001+0x5") != std::string::npos);
+    CHECK(body.find("call chain: fn00000 <- fn00001") != std::string::npos);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     {
@@ -844,6 +966,8 @@ int main() {
     testTokenFileRoundtrip();
     testInstanceAttribution();
     testRealFormatRoundtrip();
+    testDemangle();
+    testLargeMapSymbolize();
 
     // 收尾清理
     crashrep::resetForTest();

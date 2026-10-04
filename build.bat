@@ -266,8 +266,9 @@ if "%BUILD_INSTALLER%"=="1" (
     )
     echo OK: installer EXE generated
     dir /b fcc-setup-*-x64.exe 2>nul
-    rem #8849: keep the Release map reachable after install for offline
-    rem crash symbolization - it is NOT shipped inside the installer.
+    rem #8849/#9662: fcc.map ships compressed inside the installer
+    rem (fcc.map.lz, LZMS ~8% of raw) and is decompressed at install time;
+    rem the build-tree copy stays reachable for offline symbolization too.
     if exist "Release\fcc.map" (
         echo MAP OK - %CD%\Release\fcc.map
     ) else (
@@ -342,6 +343,8 @@ if exist "%BUILD_CONFIG%\fcc.exe" (
     rem #8849: Release must emit fcc.map next to fcc.exe - linker /MAP is set
     rem for Release in CMakeLists.txt (#1637); crash reports (crashrep) and
     rem scripts/crash_to_callstack.py symbolize stack RVAs through this map.
+    rem #9662: install packs it compressed (fcc.map.lz) + decompresses on
+    rem install - installed copies can symbolize their own crash reports.
     if /I "%BUILD_CONFIG%"=="Release" (
         if exist "%BUILD_CONFIG%\fcc.map" (
             echo MAP OK - %CD%\%BUILD_CONFIG%\fcc.map

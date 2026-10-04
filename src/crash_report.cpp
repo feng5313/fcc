@@ -19,6 +19,7 @@
 #endif
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <dbghelp.h>  // UnDecorateSymbolName (MSVC 修饰名 demangle)
 #include <wincrypt.h>  // CryptProtectData / CryptUnprotectData (DPAPI)
 
 #include <algorithm>
@@ -31,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "crash_report.h"
@@ -243,7 +245,9 @@ void hex16Of(const uint8_t digest[32], char out[17]) {
 }
 
 // exe 旁 map.hash（构建期 scripts/gen_map_hash.cmake 生成的
-// fcc.map SHA-256 前 8 字节 hex16，随安装包分发；map 本体不进包）。
+// fcc.map SHA-256 前 8 字节 hex16，随安装包分发；map 本体由安装器以
+// fcc.map.lz(LZMS 压缩)携带，安装时解压还原到 exe 旁 → 安装版崩溃报告
+// 可直接符号化为可读调用栈）。
 // install 时在正常上下文预读到静态快照，filter 免文件 IO；报告 map_hash
 // 行让符号化端（app 内 symbolizeText / scripts/crash_to_callstack.py）
 // 确定所用 fcc.map 与崩溃实例是同一次链接产物。解析容错：只接受
@@ -678,33 +682,44 @@ bool isHexDigitChar(char c) {
 }
 
 // "Publics by Value" 符号行：` sect:off  name  Rva+Base [flags] [file]`
-bool parseOneMapLine(const char* line, uint64_t& va, std::string& name) {
-    int i = 0;
-    while (line[i] == ' ' || line[i] == '\t') i++;
-    int h = 0;
-    while (h < 4 && isHexDigitChar(line[i + h])) h++;
-    if (h != 4 || line[i + 4] != ':') return false;
-    i += 5;
-    int o = 0;
-    while (o < 9 && isHexDigitChar(line[i + o])) o++;
-    if (o != 8) return false;
-    i += 8;
-    while (line[i] == ' ' || line[i] == '\t') i++;
-    int ns = i;
-    while (line[i] && line[i] != ' ' && line[i] != '\t') i++;
-    if (i == ns) return false;
-    name.assign(line + ns, (size_t)(i - ns));
-    while (line[i] == ' ' || line[i] == '\t') i++;
-    int vs = i;
-    while (isHexDigitChar(line[i])) i++;
-    if (i - vs < 8 || i - vs > 16) return false;
+// [ls, le) 半开区间解析（免逐行 substr，27MB map 数十万行）
+bool parseOneMapLine(const char* ls, const char* le, uint64_t& va,
+                     std::string& name) {
+    const char* p = ls;
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    for (int h = 0; h < 4; h++)
+        if (p + h >= le || !isHexDigitChar(p[h])) return false;
+    if (p + 4 >= le || p[4] != ':') return false;
+    p += 5;
+    for (int o = 0; o < 8; o++)
+        if (p + o >= le || !isHexDigitChar(p[o])) return false;
+    p += 8;
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    const char* ns = p;
+    while (p < le && *p != ' ' && *p != '\t') p++;
+    if (p == ns) return false;
+    const char* ne = p;
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    const char* vs = p;
+    while (p < le && isHexDigitChar(*p)) p++;
+    if (p - vs < 8 || p - vs > 16) return false;
     va = 0;
-    for (int k = vs; k < i; k++) {
-        char c = line[k];
+    for (const char* k = vs; k < p; k++) {
+        char c = *k;
         int d = c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
         va = (va << 4) | (uint64_t)d;
     }
+    name.assign(ns, (size_t)(ne - ns));
     return true;
+}
+
+// 行内子串查找（头两行可能在任意空白位置）
+bool lineContains(const char* ls, const char* le, const char* needle) {
+    size_t nl = strlen(needle);
+    if (nl == 0 || (size_t)(le - ls) < nl) return false;
+    for (const char* p = ls; p + nl <= le; p++)
+        if (memcmp(p, needle, nl) == 0) return true;
+    return false;
 }
 
 }  // anonymous namespace
@@ -715,34 +730,49 @@ bool parseMapSymbols(const std::string& mapText, std::vector<MapSym>& out) {
     uint64_t prefBase = 0;
     bool havePref = false;
     bool inPublics = false;
-    size_t pos = 0;
-    while (pos <= mapText.size()) {
-        size_t eol = mapText.find('\n', pos);
-        if (eol == std::string::npos) eol = mapText.size();
-        std::string line = mapText.substr(pos, eol - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!havePref &&
-            line.find("Preferred load address is") != std::string::npos) {
-            size_t h = line.find_last_not_of("0123456789abcdefABCDEF");
-            if (h != std::string::npos && h + 1 < line.size()) {
-                prefBase = strtoull(line.substr(h + 1).c_str(), nullptr, 16);
+    const char* base = mapText.data();
+    const char* end = base + mapText.size();
+    const char* pos = base;
+    while (pos <= end) {
+        const char* eol =
+            (const char*)memchr(pos, '\n', (size_t)(end - pos));
+        if (!eol) eol = end;
+        const char* ls = pos;
+        const char* le = eol;
+        if (le > ls && le[-1] == '\r') le--;
+        if (!havePref && lineContains(ls, le, "Preferred load address is")) {
+            // 行尾连续 hex 尾巴 = 基址（与 strtoull(尾串) 等价）
+            const char* hs = le;
+            while (hs > ls && isHexDigitChar(hs[-1])) hs--;
+            if (hs < le && hs > ls && !isHexDigitChar(hs[-1])) {
+                uint64_t v = 0;
+                for (const char* k = hs; k < le; k++) {
+                    char c = *k;
+                    int d = c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
+                    v = (v << 4) | (uint64_t)d;
+                }
+                prefBase = v;
                 havePref = true;
             }
         }
-        if (line.find("Publics by Value") != std::string::npos) inPublics = true;
+        if (lineContains(ls, le, "Publics by Value")) inPublics = true;
         if (inPublics && havePref) {
             uint64_t va = 0;
             std::string name;
-            if (parseOneMapLine(line.c_str(), va, name)) {
-                if (va >= prefBase && va - prefBase >= 0x1000) {
-                    MapSym s;
-                    s.rva = va - prefBase;
-                    s.name = std::move(name);
-                    out.push_back(std::move(s));
+            if (parseOneMapLine(ls, le, va, name)) {
+                // $LN../$T1/$pdata.. 编译器标签遮蔽真实函数符号 — 与
+                // scripts/crash_to_callstack.py 默认行为一致过滤
+                if (name.empty() || name[0] != '$') {
+                    if (va >= prefBase && va - prefBase >= 0x1000) {
+                        MapSym s;
+                        s.rva = va - prefBase;
+                        s.name = std::move(name);
+                        out.push_back(std::move(s));
+                    }
                 }
             }
         }
-        if (eol == mapText.size()) break;
+        if (eol == end) break;
         pos = eol + 1;
     }
     if (out.empty()) return false;
@@ -765,6 +795,34 @@ bool lookupSymbol(const std::vector<MapSym>& sorted, uint64_t rva,
              (unsigned long long)(rva - sorted[lo].rva));
     out = sorted[lo].name + off;
     return true;
+}
+
+// MSVC 修饰名 → 人类可读名（dbghelp UnDecorateSymbolName, NAME_ONLY）。
+// 非修饰名/失败原样返回。dbghelp 动态加载（单测二进制不链 dbghelp.lib，
+// 且宿主进程可能尚未加载它）。调用点: startup 符号化（主线程）— dbghelp
+// 非线程安全, 互斥锁内调用 + 结果缓存。
+std::string demangleMsvc(const std::string& decorated) {
+    if (decorated.empty() || decorated[0] != '?') return decorated;
+    using UnDecorateFn = DWORD(WINAPI*)(PCSTR, PSTR, DWORD, DWORD);
+    static UnDecorateFn s_fn = []() -> UnDecorateFn {
+        HMODULE h = GetModuleHandleW(L"dbghelp.dll");
+        if (!h) h = LoadLibraryW(L"dbghelp.dll");
+        return h ? (UnDecorateFn)GetProcAddress(h, "UnDecorateSymbolName")
+                 : nullptr;
+    }();
+    static std::mutex s_mx;
+    static std::unordered_map<std::string, std::string> s_cache;
+    std::lock_guard<std::mutex> lk(s_mx);
+    auto it = s_cache.find(decorated);
+    if (it != s_cache.end()) return it->second;
+    std::string out = decorated;
+    if (s_fn) {
+        char buf[1024];
+        if (s_fn(decorated.c_str(), buf, sizeof(buf), UNDNAME_NAME_ONLY) > 0)
+            out = buf;
+    }
+    s_cache.emplace(decorated, out);
+    return out;
 }
 
 bool parseIssueUrl(const std::string& json, std::string& url) {
@@ -813,7 +871,8 @@ bool unprotectToken(const std::string& blob, std::string& outPat) {
 // ============================================================================
 namespace {
 
-bool readFileAllW(const std::wstring& path, std::string& out) {
+bool readFileAllW(const std::wstring& path, std::string& out,
+                  size_t maxLen = 1024 * 1024) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
@@ -824,7 +883,7 @@ bool readFileAllW(const std::wstring& path, std::string& out) {
         if (!ReadFile(f, buf, sizeof(buf), &got, nullptr)) { CloseHandle(f); return false; }
         if (got == 0) break;
         out.append(buf, got);
-        if (out.size() > 1024 * 1024) { CloseHandle(f); return false; }
+        if (out.size() > maxLen) { CloseHandle(f); return false; }
     }
     CloseHandle(f);
     return true;
@@ -998,9 +1057,25 @@ bool parseReportText(const std::string& raw, Pending& p) {
     return haveExc && !p.excCode.empty() && !p.rawStack.empty();
 }
 
-// 符号化：exe 模块帧附 " -> name+0xoff"（map 缺失/未命中保持原样=容错）。
-// 报告携带 map_hash(exe 旁 map.hash 的指纹)时校验当前 fcc.map —
-// 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
+// 符号化：exe 模块帧附 " -> 可读名+0xoff"（demangleMsvc 反修饰），并标注
+// exc_module 行、追加一键调用链与未符号化原因 note 行。
+// map 缺失/未命中保持原样=容错。报告携带 map_hash(exe 旁 map.hash 的指纹)
+// 时校验当前 fcc.map — 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
+namespace {
+// "mangled+0xoff" → (mangled, "+0xoff")；后缀非纯 hex 不拆（修饰名中
+// 可能含 '+'，仅认可恰好位于串尾且其后全为 hex 的拆分点）
+bool splitSymOffset(const std::string& sym, std::string& name,
+                    std::string& off) {
+    size_t pl = sym.rfind("+0x");
+    if (pl == std::string::npos) return false;
+    for (size_t i = pl + 3; i < sym.size(); i++)
+        if (!isHexDigitChar(sym[i])) return false;
+    name = sym.substr(0, pl);
+    off = sym.substr(pl);
+    return true;
+}
+}  // anonymous namespace
+
 std::string symbolizeText(const std::string& raw, const std::string& expectMapHash) {
     std::string exeBase =
 #ifdef CRASH_TESTS
@@ -1009,10 +1084,14 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         (!g_exeBaseName.empty() ? g_exeBaseName : std::string("fcc.exe"));
     std::vector<MapSym> syms;
     bool haveSyms = false;
+    std::string note;   // 未符号化原因（附注行，随预览/提交体可见）
     {
         std::string mapText;
-        if (readFileAllW(exeDirW() + L"\\fcc.map", mapText) &&
-            mapText.size() < 32u * 1024 * 1024) {
+        if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
+            note = "note: fcc.map not found next to exe - callstack shown as raw module+rva\n";
+        else if (mapText.size() >= 32u * 1024 * 1024)
+            note = "note: fcc.map too large - callstack shown as raw module+rva\n";
+        else {
             bool hashOk = true;
             if (!expectMapHash.empty()) {
                 uint8_t d[32];
@@ -1020,14 +1099,21 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
                 char hex[17];
                 hex16Of(d, hex);
                 hashOk = expectMapHash == hex;
-                if (!hashOk)
+                if (!hashOk) {
                     LOGW("[crash] fcc.map 指纹与报告不符(%s != %.16s)，"
                          "跳过符号化\n", hex, expectMapHash.c_str());
+                    note = "note: fcc.map fingerprint != report map_hash "
+                           "(exe rebuilt after crash?) - callstack NOT symbolized\n";
+                }
             }
-            if (hashOk)
+            if (hashOk) {
                 haveSyms = parseMapSymbols(mapText, syms);
+                if (!haveSyms)
+                    note = "note: fcc.map parse failed - callstack shown as raw module+rva\n";
+            }
         }
     }
+    std::vector<std::string> chain;   // 自有模块帧调用链（demangled，连续去重）
     std::string out;
     out.reserve(raw.size() + 512);
     size_t pos = 0;
@@ -1038,8 +1124,12 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         if (!line.empty() && line.back() == '\r') line.pop_back();
         out += line;
         if (haveSyms) {
+            // 栈帧行（" N: mod+rva"）或异常点行（"exc_module: mod+rva"）
             std::string tok;
-            if (parseStackLineToken(line, tok)) {
+            bool isFrame = parseStackLineToken(line, tok);
+            if (!isFrame && line.rfind("exc_module: ", 0) == 0)
+                tok = line.substr(12);
+            if (!tok.empty()) {
                 size_t plus = tok.rfind('+');
                 if (plus != std::string::npos) {
                     std::string mod = toLowerAsciiStr(tok.substr(0, plus));
@@ -1051,8 +1141,19 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
                         uint64_t rva = strtoull(rvaHex.c_str(), nullptr, 16);
                         std::string sym;
                         if (lookupSymbol(syms, rva, sym)) {
-                            out += " -> ";
-                            out += sym;
+                            std::string name, off;
+                            if (splitSymOffset(sym, name, off)) {
+                                std::string dm = demangleMsvc(name);
+                                out += " -> ";
+                                out += dm;
+                                out += off;
+                                if (isFrame &&
+                                    (chain.empty() || chain.back() != dm))
+                                    chain.push_back(dm);
+                            } else {
+                                out += " -> ";
+                                out += sym;
+                            }
                         }
                     }
                 }
@@ -1062,6 +1163,15 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         if (eol == raw.size()) break;
         pos = eol + 1;
     }
+    if (chain.size() >= 2) {
+        out += "\ncall chain: ";
+        for (size_t i = 0; i < chain.size(); i++) {
+            if (i) out += " <- ";
+            out += chain[i];
+        }
+        out += '\n';
+    }
+    if (!note.empty()) out += note;
     return out;
 }
 
@@ -1653,9 +1763,11 @@ bool getCrashReportWindowRect(float& left, float& top, float& right,
 
 namespace {
 
-// 报告预览逐行渲染
+// 报告预览逐行渲染（横向滚动：demangled 符号行可能长于窗口宽）
 void renderPreviewLines(const std::string& preview, const char* childId) {
-    if (ImGui::BeginChild(childId, ImVec2(0, dpi(170.0f)), true)) {
+    if (ImGui::BeginChild(childId, ImVec2(0, dpi(170.0f)),
+                          ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar)) {
         size_t pos = 0;
         while (pos <= preview.size()) {
             size_t eol = preview.find('\n', pos);

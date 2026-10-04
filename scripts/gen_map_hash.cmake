@@ -1,6 +1,7 @@
 # ============================================================================
 # gen_map_hash.cmake — #1923: 计算 fcc.map 的 SHA-256 前 8 字节 hex16，
-# 写入 exe 旁 map.hash（约 17 字节，随安装包分发；19MB 的 map 本体留构建机）。
+# 写入 exe 旁 map.hash（约 17 字节，随安装包分发；map 本体由 makeInstaller
+# 压缩为 fcc.map.lz 进包，安装时解压还原 — 指纹校验对象即解压后的 map）。
 #
 # 用法: cmake -DFCC_EXE=<fcc.exe 完整路径> -P gen_map_hash.cmake
 #

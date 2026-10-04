@@ -788,8 +788,9 @@ endif()
 # ============================================================================
 # #1923: map.hash — fcc.map 的 SHA-256 前 8 字节 hex16 指纹文件
 # (scripts/gen_map_hash.cmake 生成)。链接后产出于 exe 旁；installer 打包
-# 安装它(map 本体留构建机)；崩溃报告(crashrep)读它记录 map_hash 行 →
+# 安装它；崩溃报告(crashrep)读它记录 map_hash 行 →
 # 符号化端据此确定所用 fcc.map 与崩溃实例是同一次链接产物。
+# map 本体由 makeInstaller 压缩(fcc.map.lz, LZMS)进包, 安装时解压还原。
 # stamp 模式(#1764): DEPENDS fcc → 重链接才重算, 增量构建零开销。
 # MinGW 无 /MAP(无 fcc.map) → 脚本写空指纹文件, 语义=无 map 可校验。
 # ============================================================================
@@ -1087,9 +1088,14 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         # #1954: 资源管理器缩略图 Shell 扩展（随安装分发, installThread 注册）
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:FccThumb>" "${INSTALLER_STAGING_DIR}/FccThumb.dll"
         # #1923: map.hash(fcc.map 指纹)随安装包分发 — 崩溃报告读取它记录
-        # map_hash 行, 符号化端据此确定 MAP 正确(map 本体不进包)。
+        # map_hash 行, 符号化端据此确定 MAP 正确。
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE_DIR:fcc>/map.hash" "${INSTALLER_STAGING_DIR}/map.hash"
+        # #9662: fcc.map(Release 符号表)staging 收集 — makeInstaller 打包时
+        # 压缩为 fcc.map.lz(LZMS ~8.4%), 安装时解压还原到安装目录, 供崩溃
+        # 报告符号化为人类可读调用栈(crashrep::symbolizeText)。
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE_DIR:fcc>/fcc.map" "${INSTALLER_STAGING_DIR}/fcc.map"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${INSTALLER_STAGING_DIR}/LICENSE"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"

@@ -1,7 +1,7 @@
 // ============================================================================
 // self_installer.h — fcc 自安装单文件支持
 // ============================================================================
-// 设计: fcc.exe 自身可作为安装程序 —— 把需安装的文件(不压缩)附加在 exe 尾部:
+// 设计: fcc.exe 自身可作为安装程序 —— 把需安装的文件附加在 exe 尾部:
 //
 //   [原始 fcc.exe 字节][payload: 文件数据连续存放][文件表][40字节 trailer]
 //
@@ -15,6 +15,11 @@
 //     28..31 u32 fileCount
 //     32..35 u32 crc32(payload+table)
 //     36..39 u32 trailerSize(=40)
+//
+//   压缩条目(.lz): 名字以 ".lz" 结尾且 blob 以 "FCLZ" magic 开头的条目
+//   为 LZMS 压缩(Win32 Compression API) — blob = magic(4B)+u64原始大小+
+//   LZMS流, 安装时解压并按去后缀真名落盘(如 fcc.map.lz → fcc.map)。
+//   现用于 fcc.map(Release 符号表, 27MB→~2.3MB, 崩溃报告符号化用)。
 //
 // - fcc.exe 启动时读自身末尾 40 字节判断安装版/已安装版 (selfInstDetect)
 // - 安装版: plugins/lua 提取到临时目录; *.fpk 由 fpk 直接读 payload

@@ -29,7 +29,8 @@ build_pay_tests\crash_tests.exe
 
 | 组 | 内容 |
 |----|------|
-| map symbolize | x64 真实格式 fixture（16 位 VA/Preferred load address/Publics+Static symbols 双段/垃圾行）→ rva 升序表；最近 ≤ 查找（命中/区间/低于首符号/超界）；容错：空文本/无头/头有但无符号行/无 preferred load address |
+| map symbolize | x64 真实格式 fixture（16 位 VA/Preferred load address/Publics+Static symbols 双段/垃圾行/$ 编译器标签过滤）→ rva 升序表；最近 ≤ 查找（命中/区间/低于首符号/超界）；容错：空文本/无头/头有但无符号行/无 preferred load address |
+| demangle | MSVC 修饰名 → 可读名（`?x@@YAXXZ`→`x`）；非修饰名/空串原样；非法修饰名不崩 |
 | report text | ReportInput → 确定性快照（逐字节比对）；未知模块 (unknown)/空文件名/两位序号帧；极小缓冲截断安全 |
 | fingerprint | 同栈两次一致/一帧之差即不同/空栈有定义值；与自含 SHA-256 一致；SHA-256 KAT("abc") |
 | dpapi | protect/unprotect 往返；密文不含明文；空 token；损坏 blob/垃圾/空输入拒绝不崩 |
@@ -37,7 +38,8 @@ build_pay_tests\crash_tests.exe
 | submit flow | 注入 http+pay 钩子：201→OK（fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；pay 拒绝→DUP；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
 | retention | 14 份→保留最新 10 份（字典序=时间序） |
 | star check | 无 token→NEED_TOKEN 不发网不动 pay；204→pay(true)/STARRED+URL 断言；404→pay(false)/NOT_STARRED；500/传输失败→FAILED 且 pay 不动（24h 离线宽限语义） |
-| symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> name+0xoff`；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹→跳过符号化（宁缺毋错）/ 无 map_hash 行→兼容照常 |
+| symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹→跳过符号化+note 行（宁缺毋错）/ 无 map_hash 行→兼容照常；无 map→note 行说明 |
+| large map | ~2.5MB（3.5 万符号）map 正常读取与符号化 — readFileAllW 曾有 1MB 上限挡住 27MB 真实 fcc.map 的回归防线 |
 | token file | save→exists；落盘为 DPAPI 密文（不含明文）；过短 token 拒绝 |
 | attribution | pending.flag exe= 行=当前 exe 目录→加载；大小写不敏感；归属其他实例→不加载且标记/报告保留；无归属行（v1）→兼容加载 |
 

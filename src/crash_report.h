@@ -74,7 +74,8 @@ void sha256(const void* data, size_t len, uint8_t out[32]);
 // 栈指纹：原始栈文本（"mod+rva\n" 行）→ SHA-256 前 16 字节
 void stackFingerprint(const std::string& rawStackText, uint8_t fpOut[16]);
 
-// MSVC /MAP 文本解析：收集 (rva, name) 升序表；容错（垃圾行/无头/空文本 → false）
+// MSVC /MAP 文本解析：收集 (rva, name) 升序表；容错（垃圾行/无头/空文本 → false）。
+// $ 前缀编译器标签（$LN../$T1 等编译器生成符号）被过滤 — 遮蔽真实函数名
 struct MapSym {
     uint64_t rva;
     std::string name;
@@ -84,6 +85,10 @@ bool parseMapSymbols(const std::string& mapText, std::vector<MapSym>& out);
 // 查找 addr 最近的 ≤ 符号 → "name+0xoff"；找不到返回 false
 bool lookupSymbol(const std::vector<MapSym>& sorted, uint64_t rva,
                   std::string& out);
+
+// MSVC 修饰名 → 人类可读名（dbghelp UnDecorateSymbolName NAME_ONLY，
+// 动态加载 dbghelp.dll）；非修饰名/失败原样返回
+std::string demangleMsvc(const std::string& decorated);
 
 // 崩溃报告文本（filter 与测试同源构建器；零 CRT 依赖，截断安全）
 struct StackFrameInput {

@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <compressapi.h>  // Win32 Compression API (LZMS) — fcc.map 压缩进包
 #include <shellapi.h>  // ShellExecuteExW (FccThumb.dll 提升 regsvr32 注册)
 #include <shlobj.h>
 
@@ -49,6 +50,7 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "Cabinet.lib")  // Win32 Compression API (LZMS)
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
                                                              LPARAM);
@@ -134,6 +136,84 @@ static void wrU32(uint8_t* p, uint32_t v) {
 }
 static void wrU64(uint8_t* p, uint64_t v) {
     wrU32(p, (uint32_t)v); wrU32(p + 4, (uint32_t)(v >> 32));
+}
+
+// ============================================================================
+// .lz 压缩条目（Win32 Compression API / LZMS）
+// ============================================================================
+// #9662: fcc.map(Release /MAP, ~27MB)压缩到 ~2.3MB(LZMS 8.4%)打进安装包尾部,
+// 安装时解压还原到安装目录 — 安装版崩溃报告据此符号化为可读调用栈
+// (crashrep::symbolizeText 读 exe 旁 fcc.map; map.hash 指纹校验的是解压后
+// 的 fcc.map, 语义不变)。
+// 条目名约定: "<落盘真名>.lz"; blob = "FCLZ" magic(4B) + u64 原始大小 + LZMS流。
+// 解压触发双判定(名字后缀 + blob magic): 收集到的用户自带普通 .lz 文件
+// (magic 不符)按普通文件原样落盘, 不会误解压。
+static const char kLzMagic[4] = {'F', 'C', 'L', 'Z'};
+static const char* kLzSuffix = ".lz";
+
+static bool isLzEntryName(const std::string& name) {
+    return name.size() > 3 && name.compare(name.size() - 3, 3, kLzSuffix) == 0;
+}
+
+// 条目落盘名: .lz 条目去掉压缩后缀
+static std::string entryDiskName(const std::string& name) {
+    if (!isLzEntryName(name)) return name;
+    return name.substr(0, name.size() - 3);
+}
+
+// blob 头校验: magic + u64 原始大小(非零且 <4GB)
+static bool lzHeader(const uint8_t* p, size_t n, uint64_t& rawSize) {
+    if (n < 12 || memcmp(p, kLzMagic, 4) != 0) return false;
+    rawSize = rdU64(p + 4);
+    return rawSize != 0 && rawSize < (1ull << 32);
+}
+
+// LZMS 压缩 → blob。空输入/失败返回 false。
+static bool lzCompressBlob(const uint8_t* in, size_t n, std::vector<uint8_t>& out) {
+    if (n == 0) return false;
+    COMPRESSOR_HANDLE hc = nullptr;
+    if (!CreateCompressor(COMPRESS_ALGORITHM_LZMS, nullptr, &hc)) return false;
+    bool ok = false;
+    do {
+        SIZE_T need = 0;
+        BOOL r = Compress(hc, in, n, nullptr, 0, &need);
+        if (!r && GetLastError() != ERROR_INSUFFICIENT_BUFFER) break;
+        if (need == 0) break;
+        out.assign(12 + (size_t)need, 0);
+        SIZE_T got = 0;
+        if (!Compress(hc, in, n, out.data() + 12, need, &got)) break;
+        memcpy(out.data(), kLzMagic, 4);
+        wrU64(out.data() + 4, (uint64_t)n);
+        out.resize(12 + (size_t)got);
+        ok = true;
+    } while (false);
+    CloseCompressor(hc);
+    return ok;
+}
+
+// blob 解压(magic 校验)。损坏/解压失败返回 false。
+static bool lzDecompressBlob(const uint8_t* in, size_t n, std::vector<uint8_t>& out) {
+    uint64_t raw = 0;
+    if (!lzHeader(in, n, raw) || n <= 12) return false;
+    DECOMPRESSOR_HANDLE hd = nullptr;
+    if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, nullptr, &hd)) return false;
+    out.resize((size_t)raw);
+    SIZE_T got = 0;
+    BOOL ok = Decompress(hd, in + 12, n - 12, out.data(), (SIZE_T)raw, &got);
+    CloseDecompressor(hd);
+    return ok && got == (SIZE_T)raw;
+}
+
+// 条目落盘大小(安装后校验用): .lz = 解压后原始大小; 坏 blob 返回不可能
+// 相等的值让校验失败暴露。
+static uint64_t entryDiskSize(const State& s, const Entry& e) {
+    if (!isLzEntryName(e.name)) return e.size;
+    if (e.offset > s.payload.size() ||
+        e.size > s.payload.size() - (size_t)e.offset) return e.size + 1;
+    uint64_t raw = 0;
+    if (!lzHeader(s.payload.data() + (size_t)e.offset, (size_t)e.size, raw))
+        return e.size + 1;
+    return raw;
 }
 
 // 惰性检测 + 解析
@@ -262,6 +342,7 @@ struct PackItem {
     fs::path diskPath;
     uint64_t tailOffset = 0;
     uint64_t tailSize = 0;
+    std::vector<uint8_t> memData;  // 内存条目(LZMS 压缩产物); 非空优先于其余来源
 };
 
 std::string makeInstaller(const std::string& targetPath,
@@ -354,10 +435,13 @@ std::string makeInstaller(const std::string& targetPath,
             // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收;
             // 用户协议页数据源)
             // map.hash: fcc.map 指纹 — 打包进安装包, 崩溃报告
-            // 读取它记录 map_hash 行供符号化端校验(map 本体不进包)
+            // 读取它记录 map_hash 行供符号化端校验
+            // fcc.map: Release 链接器符号表(存在才收, 下方统一转 LZMS
+            // 压缩条目 fcc.map.lz)
             // FccThumb.dll: 资源管理器缩略图 Shell 扩展
             for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe",
-                                  "LICENSE", "map.hash", "FccThumb.dll"}) {
+                                  "LICENSE", "map.hash", "FccThumb.dll",
+                                  "fcc.map"}) {
                 fs::path p = exeDir / f;
                 if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
                     disk.push_back({f, p});
@@ -483,8 +567,38 @@ std::string makeInstaller(const std::string& targetPath,
             }
             // 扩展包不纳入安装器 — 安装包不带extensions目录
         }
-        for (auto& [name, path] : disk)
+        // fcc.map → LZMS 压缩条目 "fcc.map.lz"（#9662: map 本体压缩进包,
+        // 安装时解压还原; 27MB → ~2.3MB。map.hash 校验的是解压后内容,
+        // 语义不变）。压缩失败=硬错误: 静默缺 map 会让安装版崩溃报告
+        // 退化为裸地址。开发树(白名单)与已安装布局(全量)在此统一处理;
+        // 尾部条目(重打包场景)已是压缩形态, 原样透传。
+        for (auto& [name, path] : disk) {
+            if (name != "fcc.map") continue;
+            std::error_code cec;
+            uint64_t msz = fs::file_size(path, cec);
+            std::vector<uint8_t> raw;
+            bool readOk = false;
+            if (!cec && msz > 0 && msz < 256ull * 1024 * 1024) {
+                raw.resize((size_t)msz);
+                std::ifstream mf(path, std::ios::binary);
+                if (mf) {
+                    mf.read((char*)raw.data(), (std::streamsize)msz);
+                    readOk = (uint64_t)mf.gcount() == msz;
+                }
+            }
+            std::vector<uint8_t> comp;
+            if (!readOk || !lzCompressBlob(raw.data(), raw.size(), comp))
+                return _("错误: fcc.map 读取/压缩失败(崩溃符号表无法打包)\n");
+            PackItem it;
+            it.name = "fcc.map.lz";
+            it.memData = std::move(comp);
+            items.push_back(std::move(it));
+            name.clear();  // 已转压缩条目, 跳过普通落盘
+        }
+        for (auto& [name, path] : disk) {
+            if (name.empty()) continue;
             items.push_back({name, false, path, 0, 0});
+        }
     }
     // 排序+去重(同名: 尾部条目排在磁盘前 → unique 保留尾部版本)
     std::stable_sort(items.begin(), items.end(),
@@ -510,7 +624,10 @@ std::string makeInstaller(const std::string& targetPath,
     for (const auto& it : items) {
         uint64_t sz = 0;
         uint64_t start = payload.size();
-        if (it.fromTail) {
+        if (!it.memData.empty()) {
+            sz = it.memData.size();
+            payload.insert(payload.end(), it.memData.begin(), it.memData.end());
+        } else if (it.fromTail) {
             sz = it.tailSize;
             payload.resize((size_t)(start + sz));
             memcpy(payload.data() + start, s.payload.data() + it.tailOffset,
@@ -610,14 +727,24 @@ static std::string extractToTemp(const std::string& dirPrefix) {
             for (auto& c : ext) c = (char)tolower((unsigned char)c);
             if (ext == ".fpk") continue;
         }
-        fs::path dst = root / fcc::utf8ToPath(e.name);
+        bool lz = isLzEntryName(e.name);
+        fs::path dst = root / fcc::utf8ToPath(entryDiskName(e.name));
         if (fs::exists(dst, ec) &&
-            (uint64_t)fs::file_size(dst, ec) == e.size)
+            (uint64_t)fs::file_size(dst, ec) == entryDiskSize(s, e))
             continue;  // 已提取
         fs::create_directories(dst.parent_path(), ec);
         std::ofstream f(dst, std::ios::binary | std::ios::trunc);
         if (!f) continue;
-        f.write((const char*)s.payload.data() + e.offset, (std::streamsize)e.size);
+        if (lz) {
+            std::vector<uint8_t> out;
+            if (!lzDecompressBlob(s.payload.data() + e.offset,
+                                  (size_t)e.size, out))
+                continue;
+            f.write((const char*)out.data(), (std::streamsize)out.size());
+        } else {
+            f.write((const char*)s.payload.data() + e.offset,
+                    (std::streamsize)e.size);
+        }
         any = true;
     }
     (void)any;

@@ -12,6 +12,10 @@ Release 构建产出的 MSVC 链接器 MAP 文件（build\\Release\\fcc.map，/M
 生成)与本脚本计算的 fcc.map SHA-256 比对 → 确定 MAP 文件正确(同一次链接
 产物)，不符则醒目告警(符号可能全错)。
 
+map 来源: 开发树 build\\Release\\fcc.map(默认)；安装目录报告
+(%LOCALAPPDATA%\\fcc\\crash 等)自动改用报告旁 fcc.map(安装包以 fcc.map.lz
+压缩携带, 安装时解压还原, #9662)。
+
 用法:
   python scripts/crash_to_callstack.py                          # 默认目录最新一份
   python scripts/crash_to_callstack.py 20260917_051041_C0000005.txt
@@ -442,24 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, OSError):
             pass
 
-    # map 目录/文件定位
-    default_dir = Path(__file__).resolve().parent.parent / 'build' / 'Release'
-    mp = Path(args.map) if args.map else None
-    if mp is not None and mp.is_file():
-        map_dir = mp.parent
-    elif mp is not None:
-        map_dir = mp
-    else:
-        map_dir = default_dir
-
-    try:
-        sym = Symbolizer(map_dir, args.compact, args.raw, args.force)
-    except FileNotFoundError as e:
-        print('ERROR: %s' % e)
-        return 2
-    if mp is not None and mp.is_file():
-        sym.map_stems.setdefault(mp.stem.lower(), mp)
-
+    # 报告定位（先于 map 定位 — 安装目录报告可用旁边的 fcc.map）
     rc = 0
     report_args = list(args.reports)
     if args.crash:
@@ -469,6 +456,35 @@ def main(argv: list[str] | None = None) -> int:
     except FileNotFoundError as e:
         print('ERROR: %s' % e)
         return 2
+
+    # map 目录/文件定位
+    default_dir = Path(__file__).resolve().parent.parent / 'build' / 'Release'
+    mp = Path(args.map) if args.map else None
+    if mp is not None and mp.is_file():
+        map_dir = mp.parent
+    elif mp is not None:
+        map_dir = mp
+    else:
+        # 安装版报告（<安装目录>\crash\*.txt）：安装包带 fcc.map（安装时由
+        # fcc.map.lz 解压还原），优先用报告旁的 map；否则回退开发树
+        # build\Release。
+        map_dir = default_dir
+        for rp in reports:
+            parent = rp.parent
+            if parent.name.lower() == 'crash' and \
+                    (parent.parent / 'fcc.map').is_file():
+                map_dir = parent.parent
+                print('map dir: %s (next to crash reports)' % map_dir)
+                break
+
+    try:
+        sym = Symbolizer(map_dir, args.compact, args.raw, args.force)
+    except FileNotFoundError as e:
+        print('ERROR: %s' % e)
+        return 2
+    if mp is not None and mp.is_file():
+        sym.map_stems.setdefault(mp.stem.lower(), mp)
+
     if not sym.map_stems:
         print('ERROR: no .map files in %s - build Release first '
               '(build.bat emits fcc.map)' % map_dir)

@@ -394,14 +394,25 @@ static void setProg(InstallState& st, float p, const char* step) {
 }
 
 // 提取单个尾文件到目录
+// ".lz" 条目 = LZMS 压缩 blob(见 self_installer.cpp 头部注释), 解压后按
+// 去后缀真名落盘(如 fcc.map.lz → fcc.map)
 static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
                        std::error_code& ec) {
-    fs::path dst = dir / fcc::utf8ToPath(e.name);
+    fs::path dst = dir / fcc::utf8ToPath(entryDiskName(e.name));
     fs::create_directories(dst.parent_path(), ec);
     if (ec) return false;
     std::ofstream f(dst, std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f.write((const char*)s.payload.data() + e.offset, (std::streamsize)e.size);
+    if (isLzEntryName(e.name)) {
+        std::vector<uint8_t> out;
+        if (!lzDecompressBlob(s.payload.data() + (size_t)e.offset,
+                              (size_t)e.size, out))
+            return false;
+        f.write((const char*)out.data(), (std::streamsize)out.size());
+    } else {
+        f.write((const char*)s.payload.data() + e.offset,
+                (std::streamsize)e.size);
+    }
     return f.good();
 }
 
@@ -503,20 +514,23 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 写安装清单文件 — 卸载器优先按本清单删除(文件与安装包尾部
     // 100% 同步), 无清单时回退内置 kInstallFiles(内置清单易与实际
     // 文件集漂移 — 漏删残留或误删新装文件)。
+    // .lz 条目按解压后真名记录(卸载器删的是落盘文件)。
     {
         std::ofstream mf(dir / "uninstall_manifest.txt",
                          std::ios::binary | std::ios::trunc);
-        for (const auto& e : s.entries) mf << e.name << "\n";
+        for (const auto& e : s.entries) mf << entryDiskName(e.name) << "\n";
     }
     // 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
     // 隔离等一切外部干扰)。缺失时明确失败, 不静默"安装完成"。
+    // (.lz 条目比对解压后原始大小)
     for (const auto& e : s.entries) {
         std::error_code ec2;
-        fs::path p = dir / fcc::utf8ToPath(e.name);
+        fs::path p = dir / fcc::utf8ToPath(entryDiskName(e.name));
         if (!fs::exists(p, ec2) ||
-            (uint64_t)fs::file_size(p, ec2) != e.size) {
+            (uint64_t)fs::file_size(p, ec2) != entryDiskSize(s, e)) {
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 安装后校验失败(文件缺失或大小不符): ") + e.name;
+            st.error = _("错误: 安装后校验失败(文件缺失或大小不符): ") +
+                       entryDiskName(e.name);
             st.done = true; st.ok = false;
             return;
         }
