@@ -176,13 +176,13 @@ float3 interactionRipple(float2 iuv) {
              - rippleTex.Sample(samp, saturate(tc - float2(0, dt_))).r;
     float h0 = rippleTex.Sample(samp, tc).r;
     float2 g = float2(hP, hQ) / (2.0 * dt_);
-    // 梯度钳制 (安全上限, 正常雨环远低于此)
-    g = clamp(g, float2(-2.5, -2.5), float2(2.5, 2.5));
+    // 波幅增强 (#9656二轮-9: ×4观感 0.224 实测法线过锐产生"描边" —
+    // 回调 0.15 = 旧 2.7 倍观感) + 钳制收紧 ±1.5 防粉碎
+    g = clamp(g, float2(-1.5, -1.5), float2(1.5, 1.5));
     // HF空间梯度 → 图片UV空间 (与 ripples ps_render 同反向修正)
     if (asp < 1.0) g.x /= max(asp, 1e-4);
     else           g.y *= asp;
-    // 波幅×4 (#9656二轮-9: 鼠标交互波加强; 3texel对称差分+钳制保持防粉碎)
-    return float3(g * rippleStr * 0.224, h0);
+    return float3(g * rippleStr * 0.15, h0);
 }
 
 // GGX 高光
@@ -302,8 +302,8 @@ float4 main(PS_IN i) : SV_Target {
     // 清澈度全链生效 (#9656二轮-6: 旧公式 clarity 只缩放吸收混合, 近岸恒清
     // → 观感"参数无效"): ①低清澈度强制基础浑浊(近岸也雾) ②折射偏移随
     // 浑浊度增强(毛玻璃感) — clarity=0/1 两端观感对比鲜明
-    depthN = max(depthN, (1.0 - clarity) * 0.62);
-    float depthAbs = depthN * (1.0 - clarity * 0.85);
+    depthN = max(depthN, (1.0 - clarity) * 0.75);
+    float depthAbs = depthN * (1.0 - clarity * 0.95);
     float2 refrOff = n.xz * (0.028 * refrStr) * (1.0 - distFade)
                    * (0.6 + 0.9 * (1.0 - clarity));
     float2 refrUV = saturate(iuv + refrOff);
@@ -324,6 +324,7 @@ float4 main(PS_IN i) : SV_Target {
     }
     float3 absorb = lerp(shallowCol, deepCol, depthN);
     float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
+    scatter += hazeCol * 0.20 * (1.0 - clarity);   // 浑浊白化 (悬浮颗粒漫射)
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
                           saturate(depthAbs));
 
@@ -362,15 +363,17 @@ float4 main(PS_IN i) : SV_Target {
         float3 wn2 = worleyTex.Sample(sampW, fuv + float2(0.37, 0.71)).rgb;
         foamNoise = lerp(foamNoise, dot(wn2, float3(0.52, 0.32, 0.16)), tt * 0.5);
     }
-    foamNoise = smoothstep(0.30, 0.75, foamNoise);
-    float crest = smoothstep(0.45, 1.15, ws.crest) * foamNoise;
+    // 门限收紧 (#9656二轮实测: worley 合成值分布宽于旧 fbm, 0.30/0.75 门
+    // 覆盖过大 → 全水面白花; 0.50/0.88 = 平静湖面波纹为主泡沫点缀)
+    foamNoise = smoothstep(0.50, 0.88, foamNoise);
+    float crest = smoothstep(0.70, 1.45, ws.crest) * foamNoise;   // 只认高波峰
     crest *= saturate(1.0 - distFade * 0.6);
     // 岸边泡沫三排波次带 (#9656二轮): 按靠岸度分区, 每带独立门控+沿深度
     // 错相呼吸 (涌浪依次拍岸), 外沿带最弱先起 → 渐强到贴岸主带, 全程无
-    // 硬切边界 (旧单带 shore*1.8 在岸线处强度突跳 = 切割线感根源)
-    float bandOut = smoothstep(0.15, 0.40, shore) * 0.45;
-    float bandMid = smoothstep(0.40, 0.68, shore) * 0.80;
-    float bandIn  = smoothstep(0.68, 0.90, shore) * 1.15;
+    // 硬切边界; 总幅1.85≈旧单带1.8 (过量修正)
+    float bandOut = smoothstep(0.15, 0.40, shore) * 0.35;
+    float bandMid = smoothstep(0.40, 0.68, shore) * 0.60;
+    float bandIn  = smoothstep(0.68, 0.90, shore) * 0.90;
     float shoreFoam = (bandOut + bandMid + bandIn) * smoothstep(0.10, 0.45, foamNoise)
                     * (0.72 + 0.28 * sin(time * 0.10 - shore * 9.0 + foamNoise * 6.283));
     // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称

@@ -650,8 +650,9 @@ void frame() {
             cb.screenSize[1] = (float)g_dx11.height;
             cb.frameId = (float)(s_frameId % 1024);
             cb.farKm = 40.0f;
-            // worley图集 t1 + WRAP采样器 s2 (#9656二轮: 云演化纹理化, 零ALU噪声)
-            ID3D11ShaderResourceView* wsrv = dx11worley::srv();
+            // 云形态图集 t1 + WRAP采样器 s2 (#9712: Perlin主导质量场,
+            // 洋葱纹/羽毛根治 — 通道布局见 dx11_worley.h; 零ALU噪声)
+            ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
             ID3D11ShaderResourceView* srvs[2] = { nullptr, wsrv };
             if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
                 g_dx11.context->PSSetSamplers(2, 1, &ws);   // drawQuad只设s0/s1

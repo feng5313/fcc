@@ -59,20 +59,18 @@ cbuffer CB : register(b0) {
 #define cflashX       r10.z
 #define cflashY       r10.w
 
-// worley 图集 t1 (#9656二轮: 预生成纹理+双UV相位动画 — 等效128帧图集且
-// 零 ALU 噪声; R低频/G中频/B高频/A相位2, 三平面采样保持体积感)
-Texture2D worleyTex : register(t1);
+// 云形态图集 t1 (#9712 洋葱纹/羽毛根治): R=Perlin-Worley质量场(perlin主导
+// 有机团块, worley正值基形态的径向渐变等值面=洋葱纹根因) G/A=perlin平滑
+// 扭曲场(worley梯度是径向辐条=羽毛根因) B=worley高频(减性边缘消蚀);
+// 双UV相位交叉淡化 — 等效128帧图集且零 ALU 噪声; 三平面采样保持体积感
+Texture2D cloudNoiseTex : register(t1);
 SamplerState sampW : register(s2);   // WRAP (dx11worley::wrapSamp, s2)
 
 // 三平面采样 (固定等权 — raymarch 方向多变, 稳定优先)
-float4 worleyTri(float3 p) {
-    return (worleyTex.Sample(sampW, p.xy)
-          + worleyTex.Sample(sampW, p.yz)
-          + worleyTex.Sample(sampW, p.zx)) * (1.0 / 3.0);
-}
-// 三频率合成形态 (等效 5oct fbm 的团块结构, worley 胞状更像云)
-float worleyShape(float4 w) {
-    return dot(w.rgb, float3(0.52, 0.32, 0.16));
+float4 cloudTri(float3 p) {
+    return (cloudNoiseTex.Sample(sampW, p.xy)
+          + cloudNoiseTex.Sample(sampW, p.yz)
+          + cloudNoiseTex.Sample(sampW, p.zx)) * (1.0 / 3.0);
 }
 
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -100,26 +98,27 @@ float cloudShape(float3 p) {
     float3 q = p + float3(windVec.x, 0.0, windVec.y) * time * 4.0;
     q *= noiseScale;
 
-    // 域扭曲: 低频 worley 相位2 通道扭曲主采样域 → 卷积状结构 (纹理化, #9656二轮)
-    float4 wq0 = worleyTri(q * 0.28);
-    float2 warp = (wq0.ag - 0.5) * 1.6;
-    float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
+    // 域扭曲: perlin 平滑场 (A主/G副通道) — 卷积状结构;
+    // #9712: worley 梯度=径向辐条(羽毛质感根因), 幅度也从 2.4 收敛到 0.8
+    float4 wq0 = cloudTri(q * 0.28);
+    float2 warp = float2(wq0.a - 0.5, wq0.g - 0.5);
+    float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 0.8;
 
-    // 云形态: worley 三频率合成 (#9656二轮 — 每步1次三平面=3采样,
+    // 云形态: Perlin-Worley 质量场 R 通道 (#9712 — 每步1次三平面=3采样,
     // 替代 skFbm3 5oct 逐oct ALU; evolve=0 单相位静态)
-    float4 w1 = worleyTri(wq * 0.85);
-    float shape = worleyShape(w1);
-    // 内部演化 (#9649/#9656二轮): 双 UV 相位交叉淡化 — 相位2大偏移去相关;
-    // 演化速度×5 (evolve=1 → 12s一轮); 相位进度经高频通道空间调制 →
+    float4 w1 = cloudTri(wq * 0.85);
+    float shape = w1.r;
+    // 内部演化 (#9649/#9712): 双 UV 相位交叉淡化 — 相位2大偏移去相关;
+    // 演化速度×5 (evolve=1 → 12s一轮); 相位进度经低频通道空间调制 →
     // 不同云区轮转错开 = 随机分布的独立生长/消亡 (整层同步缩放的根治)
     if (evolve > 0.01) {
         float ph = time * evolve * (5.0 / 60.0);
-        // 区域随机进度 — 低频通道调制 (大尺度空间错相 → 宏观上不同云区
-        // 独立生长/消亡, 幅度1.05轮=足够翻转方向) #9656二轮
-        float local = frac(ph + w1.r * 1.05);
+        // 区域随机进度 — 双尺度错相 (R质量场0.7轮宏观分区 + G中频0.45轮
+        // 次级混合 → 视场内多区独立演化方向, 非整层同步)
+        float local = frac(ph + w1.r * 0.70 + w1.g * 0.45);
         float tt = abs(local * 2.0 - 1.0);          // 0→1→0 乒乓
-        float4 w2 = worleyTri(wq * 0.85 + float3(37.7, 11.3, 53.1));
-        shape = lerp(shape, worleyShape(w2), tt);
+        float4 w2 = cloudTri(wq * 0.85 + float3(37.7, 11.3, 53.1));
+        shape = lerp(shape, w2.r, tt);
     }
     // 覆盖率→密度阈值: fbm 分布均值≈0.50, c=0.62 时阈值≈均值
     // (c=0 → 全无云; c=1 → 全覆盖); remap 带宽 0.20 控制云体饱满度
@@ -128,10 +127,11 @@ float cloudShape(float3 p) {
     d *= hp;
     if (d <= 0.004) return 0.0;
 
-    // 细节侵蚀: 高频 worley B 通道消蚀边缘 (weathering, Guerrilla 式 remap)
-    // — detailAmp 控制侵蚀量 (0=无, 1=标准, 2=絮状); 纹理化 (#9656二轮)
+    // 细节侵蚀: worley 高频 B 通道消蚀边缘 (weathering, Guerrilla 式 remap
+    // — 减性用法, worley 的正确角色 #9712); detailAmp 控制侵蚀量
+    // (0=无, 1=标准, 2=絮状)
     if (detailAmp > 0.01) {
-        float det = worleyTri(wq * 4.4 + float3(0.0, time * 0.02, 0.0)).b;
+        float det = cloudTri(wq * 4.4 + float3(0.0, time * 0.02, 0.0)).b;
         d = skRemap(d, det * 0.30 * detailAmp, 1.0, 0.0, 1.0);
     }
     // 锐化: smoothstep 曲线 → 团块边缘清晰 (去雾感)

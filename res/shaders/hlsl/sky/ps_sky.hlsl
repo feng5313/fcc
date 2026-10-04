@@ -97,7 +97,10 @@ float3 starField(float3 rd, float intensity) {
     float3 rq = float3(dot(rd, rotM0.xyz), dot(rd, rotM1.xyz), dot(rd, rotM2.xyz));
     float az = atan2(rq.x, rq.z);                 // -π..π
     float el = asin(clamp(rq.y, -1.0, 1.0));      // -π/2..π/2
-    float horizExt = exp(-max(rd.y, 0.0) * 5.0) * 0.8 + 0.2; // 低空大气消光
+    // 大气消光: 地平线方向穿大气最厚 → 星最暗; 天顶=1 (#9656二轮修正:
+    // 旧公式 exp(-el*5) 方向反了(天顶0.2/地平线1.0)且用赤道系el —
+    // 高空行星/亮星全被压到20%不可见)
+    float horizExt = 0.22 + 0.78 * saturate(1.0 - exp(-max(rd.y, 0.0) * 3.2));
     float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0); // 屏幕像素/弧度
 
     float3 col = 0.0;
@@ -193,16 +196,20 @@ float3 starField(float3 rd, float intensity) {
     float3 mwN = float3(-0.8676, -0.1984, 0.4560);
     float band = exp(-pow(dot(rq, mwN), 2.0) * 30.0);
     if (band > 0.02) {
+        // 银河质感 = 柔和雾底 + 尘埃暗缝 + 双层密集微星 (非团块雾,
+        // smoothstep锐化会产生积云状团块 — 实测修正 #9656二轮)
         float neb = skFbm3(rq * 9.0, 4, 2.5, 0.55);
-        float dust = skFbm3(rq * 15.0 + 5.7, 3, 2.7, 0.6);   // 尘埃带
-        float mw = neb * saturate(1.15 - dust * 1.25) * band;
-        col += float3(0.55, 0.62, 0.85) * mw * (0.09 + 0.16 * dens) * intensity;
-        col += float3(0.7, 0.65, 0.6) * mw * mw * (0.07 + 0.13 * dens) * intensity;
-        // 银河内暗星加密: 带内背景星视密度提升 (真实银河=密集微星)
-        // (背景星层已画, 此处补一层带内高频微点)
-        float mwStar = skHash12(floor(rq.xy * 640.0) + floor(rq.zz * 640.0) * 7.31)
-                     * band * smoothstep(0.35, 0.9, neb);
-        col += float3(0.8, 0.85, 1.0) * step(0.972, mwStar) * 1.3 * intensity;
+        float dust = skFbm3(rq * 15.0 + 5.7, 3, 2.7, 0.6);
+        float mw = neb * saturate(1.0 - dust * 1.35) * band;
+        col += float3(0.55, 0.62, 0.85) * mw * (0.07 + 0.13 * dens) * intensity;
+        col += float3(0.7, 0.65, 0.6) * mw * mw * (0.05 + 0.10 * dens) * intensity;
+        // 微星双层: 稀疏亮微点 + 密集暗微点 (星河带的"沙"质感)
+        float ms1 = skHash12(floor(rq.xy * 640.0) + floor(rq.zz * 640.0) * 7.31)
+                  * band * saturate(neb * 1.4);
+        col += float3(0.85, 0.90, 1.0) * step(0.958, ms1) * 1.7 * intensity;
+        float ms2 = skHash12(floor(rq.xy * 320.0) + floor(rq.zz * 320.0) * 3.71)
+                  * band * saturate(neb * 1.3);
+        col += float3(0.72, 0.78, 0.95) * step(0.87, ms2) * 0.45 * intensity;
     }
     return col * intensity * night * night * horizExt;
 }
