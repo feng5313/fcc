@@ -3142,6 +3142,14 @@ int main(int argc, char **argv) {
     s_partAsyncFbW = fbW;
     s_partAsyncFbH = fbH;
     s_partAsync.store(1);
+    // #9621: 启动媒体判定快照(按值捕获进worker) — 启动即视频时粒子GL
+    // 让路视频首帧(见worker内让路块注释); isVideoFile纯视频容器表,
+    // 图片/音乐/GIF恒false → 零等待零改变。
+    bool bootVideo = false;
+    if (!g_viewer.images.empty()) {
+      bootVideo = ImageList::isVideoFile(
+          g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+    }
     // ===== 模式裁定 (一次性) =====
     // worker模式=粒子全部GL搬专用线程(主线程零GL);
     // 诊断/自动测试模式保持legacy主线程路径(CI时序稳定, 诊断自带MakeCurrent)。
@@ -3174,7 +3182,7 @@ int main(int argc, char **argv) {
       // (L3750处dx11CreateDeviceAsync幂等跳过; --gen-shader-cache等skip场景
       //  worker侧15s事件超时照跑, 有界)
       dx11CreateDeviceAsync();
-      std::thread([&]() {
+      std::thread([&, bootVideo]() {
         // #2108: 启动关键链提权 — 本线程的GPU初始化(glfwInit驱动wgl探测/
         // ctx创建)+A/B哑帧在编译风暴(多python/cl满载)下按默认继承优先级
         // 被调度饿死(实测无并行fcc时glfwInit >20s未返回 → 鱼十几秒不出)。
@@ -3194,6 +3202,29 @@ int main(int argc, char **argv) {
         // 本进程内GL恒排在D3D之后(不互踢不交错); 出图链(dx11WaitDevice)在
         // 主线程独立等D3D完成即出图。15s兜底(--gen-shader-cache等无D3D场景)。
         dx11WaitD3dCreateDone(15000);
+        // #9621: 启动即视频 → 粒子GL让路视频首帧。
+        // 双卡机(显示2080Ti + AI 4090D)GL上下文全被NV驱动放4090D(无视
+        // 显示器归属, 无WGL选卡API), AI占显存时驱动GL操作被放大数倍
+        // (实测粒子CreateWindow 7.5s + initParticleUI 4.7s); 视频rc
+        // (lite-GL+GL探测)与粒子GL链(窗口创建+shader编译)在NV驱动全局
+        // 锁上串行 → 视频首帧被拖到13.6s(AI满载时成倍放大=风主"卡1分钟"
+        // 启动侧主因)。视频是启动核心体验, 粒子渐进出现晚数秒无感:
+        // 让路 = 视频rc先拿GPU锁(无竞争亚秒完成), 挂起补发装载mpv出
+        // 首帧, 之后粒子GL再开跑(CreateWindow不与mpv装载并发, 避免驱动
+        // 互踢, 见#9640 glWindowPhase门同因)。
+        // 退出: 首帧已上屏 / 12s兜底(rc或装载异常不饿死粒子) / 进程退出。
+        // 图片/音乐/GIF启动: isVideoFile=false零等待零改变。
+        if (bootVideo) {
+          double wy0 = platformGetTime();
+          while (!s_pwStop &&
+                 platformGetTime() - wy0 < 12.0 &&
+                 !g_videoFirstFrameShown.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          dbgPrint("[Z6c] #9621 视频优先让路%s(等待%.1fs) → 粒子GL开跑\n",
+                   g_videoFirstFrameShown.load(std::memory_order_relaxed)
+                       ? "完成(首帧已上屏)" : "12s兜底超时",
+                   platformGetTime() - wy0);
+        }
         // #2108: GPU驱动初始化串行锁 — glfwInit(驱动wgl探测ctx)+worker窗口
         // +热重载bg共享窗口的创建全在NV驱动全局锁上排队; 多实例并发启动时
         // GL ctx创建与D3D设备创建互相无界阻塞(实测CreateWindow 11.6s, 无
@@ -6034,19 +6065,28 @@ int main(int argc, char **argv) {
           float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
           mx = 2.0f * cxPx - mx;
         }
-        // 鼠标轨迹水波: 只要有水波粒子在跑就启用 (与面板当前选中类型无关)
+        // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
+        // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
+        // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)
         bool inside = false;
         bool down = false;
-        if (hasRippleEmitter) {
-          inside = (mx >= 0.0f && my >= 0.0f &&
-                    mx < (float)g_dx11.width && my < (float)g_dx11.height);
-          if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
-            inside = inside && g_viewer.mouseOnImage;
-          if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-            inside = fxcurvemask::containsScreenPixel(
-                fxcurvemask::Slot::Ripple, mx, my);
-          }
-          down = mousesample::get().leftDown; // 统一按钮读取
+        const bool oceanRipple = weather::params().oceanEnabled &&
+                                 fxcurvemask::active(fxcurvemask::Slot::Ripple);
+        if (hasRippleEmitter || oceanRipple) {
+            inside = (mx >= 0.0f && my >= 0.0f &&
+                      mx < (float)g_dx11.width && my < (float)g_dx11.height);
+            if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
+                inside = inside && g_viewer.mouseOnImage;
+            if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+                inside = fxcurvemask::containsScreenPixel(
+                    fxcurvemask::Slot::Ripple, mx, my);
+            }
+            down = mousesample::get().leftDown; // 统一按钮读取
+        }
+        // 海洋模式无水波发射器: 交互波默认参数 (半径收紧=细轨迹)
+        if (!hasRippleEmitter && oceanRipple) {
+            rp.dropRadiusPx = 8.0f;
+            rp.strengthScale = 1.0f;
         }
         // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
         // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config

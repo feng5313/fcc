@@ -104,6 +104,8 @@ using namespace fcc;
 // 本模块拥有的全局变量
 // g_backend 在 render_backend.h 中声明
 render::MeshHandle g_mesh = render::INVALID_MESH;
+// #9621: 视频首帧上屏信号（见 renderer.h 声明处注释）
+std::atomic<bool> g_videoFirstFrameShown{false};
 #ifndef FCC_USE_DX11
 GLFWwindow* g_window = nullptr;
 #endif
@@ -2859,6 +2861,7 @@ void renderVideoFrame() {
             static std::string s_loggedSource;
             if (s_loggedSource != v.currentSource) {
                 s_loggedSource = v.currentSource;
+                g_videoFirstFrameShown.store(true, std::memory_order_release);
                 dbgPrint("[视频] 首帧已上传: %dx%d gpu=%d zeroCopy=%d tex=%u src=%s\n",
                          renderW, renderH, (int)gpuPresented, (int)(slotPixels != nullptr),
                          (unsigned)s_videoTex, v.currentSource.c_str());

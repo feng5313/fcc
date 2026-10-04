@@ -5,6 +5,8 @@
 
 #include "render_backend.h"
 
+#include <atomic>
+
 #ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -88,6 +90,10 @@ bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH);
 // renderer 模块拥有的全局变量
 // g_backend 在 render_backend.h，由所有渲染消费者共享
 extern render::MeshHandle g_mesh;
+// #9621: 视频首帧已上屏信号（renderVideoFrame 首帧上传点置位，进程 lifetime
+// 恒 true）— main_dx11 粒子worker启动让路用：视频模式下粒子GL等首帧再开跑，
+// 避免视频rc(lite-GL+GL探测)/mpv装载与粒子GL链在NV驱动锁上串行互踢。
+extern std::atomic<bool> g_videoFirstFrameShown;
 #ifdef FCC_USE_DX11
 // DX11 模式：没有 GLFW 窗口
 #else
