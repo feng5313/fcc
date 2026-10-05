@@ -29,7 +29,11 @@ struct Params {
     // ── 时间 / 昼夜 ──
     float timeOfDay = 14.0f;       // 时刻 0~24 (6 日出 / 12 正午 / 18 日落)
     bool  autoCycle = false;       // 自动昼夜循环
-    float cycleSecPerDay = 120.0f; // 循环速度: 现实秒 / 游戏一天
+    // #9736 循环速度: 每秒现实时间对应图片天空特效的分钟数 (分/秒)。
+    // 值越大循环越快; 范围 0~120 (最大: 现实 1 秒 = 特效 2 小时);
+    // 0 = 对应现实时间 (1:1 实时, 1 现实秒 = 1 特效秒)。
+    // 旧字段 cycleSecPerDay(秒/天) 兼容迁移: speed = 1440 / 旧值
+    float cycleSpeed = 12.0f;      // (旧默认 120秒/天 = 12 分/秒)
     float sunAzimuth = 180.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
     float sunMaxElev = 62.0f;      // 正午太阳高度角 (度)
     float moonPhase = 0.5f;        // 月相 0 新月 ~ 0.5 满月 ~ 1

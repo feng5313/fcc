@@ -106,6 +106,12 @@ void renderWatchdogOverlay();
 // 本模块拥有的全局变量
 // g_backend 在 render_backend.h 中声明
 render::MeshHandle g_mesh = render::INVALID_MESH;
+// renderFrame 内部分段诊断标记 (#9656 vsync切换卡顿定位:
+// SLOW帧打印此标记 = 冻结发生时renderFrame执行到的段)
+const char* g_rfStage = "";
+// ui段细分标记 (#9656: u.renderFrame=renderFrame内部 / u.hitRegion=
+// updateWindowHitRegion / u.frameLogic=跳帧路径updateViewerFrameLogic)
+const char* g_uiStage = "";
 // #9621: 视频首帧上屏信号（见 renderer.h 声明处注释）
 std::atomic<bool> g_videoFirstFrameShown{false};
 #ifndef FCC_USE_DX11
@@ -1172,6 +1178,7 @@ bool shouldRebuildImGui(double now, double minIntervalSec) {
 }
 
 void renderFrame() {
+    g_rfStage = "rf.logic";
     updateViewerFrameLogic();
 
     auto& v = g_viewer;
@@ -1191,6 +1198,7 @@ void renderFrame() {
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     ImGui::NewFrame();
+    g_rfStage = "rf.theme";
 
     // 应用 UI 主题颜色（每帧，影响所有后续 ImGui 窗口/面板/弹窗）
     applyUITheme();
@@ -1217,6 +1225,7 @@ void renderFrame() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##fcc", nullptr, flags);
+    g_rfStage = "rf.imgwin";
 
     if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId &&
         !v.imageHidden) { // 隐藏模式不建 ##img 占位/不画曲线overlay
@@ -1244,6 +1253,7 @@ void renderFrame() {
     }
 
     // 信息栏（桌面壁纸模式不显示；音乐封面不显示）
+    g_rfStage = "rf.infobar";
     if (v.infoBarVisible && !desktopWallpaperIsActive()) {
         float alpha = 1.0f;
         float rem = (float)(v.infoBarHideTime - v.currentTime);
@@ -2256,6 +2266,7 @@ void renderFrame() {
 
     // 提示文字（Toast）— 显示在鼠标光标上方
     // 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
+    g_rfStage = "rf.toast";
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
@@ -2288,6 +2299,7 @@ void renderFrame() {
         v.needsUpdate = true;
     }
 
+    g_rfStage = "rf.popups";
     // 后台忙碌提示(#2103) — 图片左下角黑边黄字(热重载/编译Shader/插件/
     // 扩展/预加载图片/视频/缩略图)。前景绘制(最上层, 不被面板遮挡)。
     busy::draw();
@@ -2311,6 +2323,7 @@ void renderFrame() {
     ImGui::End();
     ImGui::PopStyleVar(2);
 
+    g_rfStage = "rf.panels";
     // 安装向导窗口(##fcc End 之后作为独立顶层窗口, 需要交互!)
     selfInstWizardHook();
 
@@ -2396,6 +2409,7 @@ void renderFrame() {
       }
     }
 
+    g_rfStage = "rf.tick";
     // 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
     // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 为纯置脏）。
     // 桌面壁纸模式的 persistConfig 走 settingsSaveNow 立即落盘，不依赖本 tick。
@@ -2416,13 +2430,12 @@ void renderFrame() {
     if (particles::g_particleUI && !v.imageHidden)
         particles::g_particleUI->renderUI();
 
+    // 照片编辑器面板 (在renderFrame内渲染, 非全屏模式)
     // 混合撤销/重做: 帧行末观察粒子持久化数据变化 —
     // imageParticles[currentImage]相对观察基准有变化时把"变化前状态"入栈。
     // 放在本帧全部面板/输入处理之后: 保证下帧输入阶段(线框pushUndo/undo等)
     // 观察基准永远新鲜, 混合时间线入栈顺序正确。
     g_overlay.observeParticlesForUndo();
-
-    // 照片编辑器面板 (在renderFrame内渲染, 非全屏模式)
     {
         extern bool g_pendingEnterEditor;
         extern std::string g_pendingEditorPath;
@@ -2504,6 +2517,7 @@ void renderFrame() {
         }
     }
 
+    g_rfStage = "rf.render";
     // 弹出全局UI字体
     if (uiFont)
         ImGui::PopFont();
@@ -2511,6 +2525,7 @@ void renderFrame() {
     ImGui::PopFont();
 
     ImGui::Render();
+    g_rfStage = "";
 }
 
 // ============================================================================

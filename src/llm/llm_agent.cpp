@@ -1230,7 +1230,23 @@ bool applyConfig(const nlohmann::json& cfg) {
     };
     setStr({"api_url", "url"}, g_config.llmApiUrl);
     setStr({"model"}, g_config.llmModel);
-    setStr({"api_key", "key"}, g_config.llmApiKey);
+    // #9656: api_key超长防御 — 巨key(实测329MB)曾致fcc.json膨胀, 每次设置
+    // 保存需序列化329MB=21s冻结(信息栏切换vsync/fps"严重卡顿"根因)。
+    // 正常key<200字符, 上限4KB; 超长拒绝+警告
+    for (const char* k : {"api_key", "key"}) {
+        if (cfg.contains(k) && cfg[k].is_string()) {
+            std::string v = cfg[k].get<std::string>();
+            if (v.empty()) break;
+            if (v.size() > 4096) {
+                dbgPrint("[llm] api_key超长(%zu字节)已拒绝(防fcc.json膨胀冻结)\n",
+                         v.size());
+                break;
+            }
+            g_config.llmApiKey = v;
+            changed = true;
+            break;
+        }
+    }
     setBool("vision", g_config.llmVision);
     setBool("reasoning", g_config.llmReasoning);
     if (cfg.contains("temperature") && cfg["temperature"].is_number()) {

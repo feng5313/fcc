@@ -173,6 +173,7 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
         }
         if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
             extern int g_maxTextureSize;
+            watchdog::selfBudget(30000);  // 同步解码不可分片, 预算窗口
             pd = decodeFileDownsampled(v.currentSource, g_maxTextureSize);
             if (pd.pixels && pd.w > 8 && pd.h > 8) {
                 std::lock_guard<std::mutex> lk(g_pixelMutex);
@@ -1010,7 +1011,17 @@ static json configToJson() {
   // 大模型 AI 助手 (OpenAI兼容接口)
   j["llm"]["api_url"] = g_config.llmApiUrl;
   j["llm"]["model"] = g_config.llmModel;
-  j["llm"]["api_key"] = encryptLlmApiKey(g_config.llmApiKey);
+  // #9656: 巨key防御(实测329MB曾致每次保存序列化21s冻结) — 加密后>64KB
+  // 视为异常, 落盘空值(key本就是垃圾, 弃置防膨胀)
+  {
+    std::string keyEnc = encryptLlmApiKey(g_config.llmApiKey);
+    if (keyEnc.size() > 64 * 1024) {
+      dbgPrint("[设置] llm api_key异常(%zu字节)不落盘(防fcc.json膨胀)\n",
+               keyEnc.size());
+      keyEnc.clear();
+    }
+    j["llm"]["api_key"] = keyEnc;
+  }
   j["llm"]["vision"] = g_config.llmVision;
   j["llm"]["reasoning"] = g_config.llmReasoning;
   j["llm"]["temperature"] = g_config.llmTemperature;
@@ -1490,8 +1501,16 @@ static void jsonToConfig(const json &j) {
   // 大模型 AI 助手
   g_config.llmApiUrl = get("llm", "api_url", g_config.llmApiUrl);
   g_config.llmModel = get("llm", "model", g_config.llmModel);
-  g_config.llmApiKey =
-      decryptLlmApiKey(get("llm", "api_key", g_config.llmApiKey));
+  // #9656: 读侧防御 — 巨key密文(实测329MB)不解密直接弃置(解析/解密/驻留三重浪费)
+  {
+    std::string keyEnc = get("llm", "api_key", std::string());
+    if (keyEnc.size() > 64 * 1024) {
+      dbgPrint("[设置] llm api_key密文异常(%zu字节)已弃置\n", keyEnc.size());
+      g_config.llmApiKey.clear();
+    } else if (!keyEnc.empty()) {
+      g_config.llmApiKey = decryptLlmApiKey(keyEnc);
+    }
+  }
   g_config.llmVision = get("llm", "vision", g_config.llmVision);
   g_config.llmReasoning = get("llm", "reasoning", g_config.llmReasoning);
   g_config.llmTemperature = get("llm", "temperature", g_config.llmTemperature);

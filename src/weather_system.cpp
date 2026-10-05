@@ -81,7 +81,7 @@ const State& state() { return g_state; }
 bool Params::operator==(const Params& o) const {
     return skyEnabled == o.skyEnabled && oceanEnabled == o.oceanEnabled &&
            timeOfDay == o.timeOfDay && autoCycle == o.autoCycle &&
-           cycleSecPerDay == o.cycleSecPerDay && sunAzimuth == o.sunAzimuth &&
+           cycleSpeed == o.cycleSpeed && sunAzimuth == o.sunAzimuth &&
            sunMaxElev == o.sunMaxElev && moonPhase == o.moonPhase &&
             starIntensity == o.starIntensity && exposure == o.exposure &&
            turbidity == o.turbidity && fogDensity == o.fogDensity &&
@@ -115,7 +115,7 @@ std::string paramsToJsonString(const Params& p) {
     j["oceanEnabled"] = p.oceanEnabled;
     j["timeOfDay"] = p.timeOfDay;
     j["autoCycle"] = p.autoCycle;
-    j["cycleSecPerDay"] = p.cycleSecPerDay;
+    j["cycleSpeed"] = p.cycleSpeed;   // #9736 分/秒 (旧名cycleSecPerDay兼容读取)
     j["sunAzimuth"] = p.sunAzimuth;
     j["sunMaxElev"] = p.sunMaxElev;
     j["moonPhase"] = p.moonPhase;
@@ -178,7 +178,13 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.oceanEnabled = getB("oceanEnabled", out.oceanEnabled);
         out.timeOfDay = getF("timeOfDay", out.timeOfDay);
         out.autoCycle = getB("autoCycle", out.autoCycle);
-        out.cycleSecPerDay = getF("cycleSecPerDay", out.cycleSecPerDay);
+        // #9736: 优先读新名; 旧 cycleSecPerDay(秒/天)兼容迁移 speed=1440/旧值
+        if (j.contains("cycleSpeed") && j["cycleSpeed"].is_number()) {
+            out.cycleSpeed = (float)j["cycleSpeed"];
+        } else if (j.contains("cycleSecPerDay") && j["cycleSecPerDay"].is_number()) {
+            float oldSecPerDay = (float)j["cycleSecPerDay"];
+            out.cycleSpeed = oldSecPerDay > 0.01f ? 1440.0f / oldSecPerDay : 0.0f;
+        }
         out.sunAzimuth = getF("sunAzimuth", out.sunAzimuth);
         out.sunMaxElev = getF("sunMaxElev", out.sunMaxElev);
         out.moonPhase = getF("moonPhase", out.moonPhase);
@@ -361,9 +367,13 @@ void applyBuiltinPreset(int idx) {
 void frameUpdate(float dt) {
     Params& p = g_params;
 
-    // 自动昼夜循环
-    if (p.autoCycle && p.cycleSecPerDay > 0.01f) {
-        p.timeOfDay += dt * 24.0f / p.cycleSecPerDay;
+    // 自动昼夜循环 (#9736: cycleSpeed=每现实秒对应的特效分钟数, 分/秒;
+    // 0=1:1实时(1现实秒=1特效秒), 值越大循环越快)
+    if (p.autoCycle) {
+        if (p.cycleSpeed > 0.01f)
+            p.timeOfDay += dt * p.cycleSpeed / 60.0f;   // speed分/秒 → /60=小时
+        else
+            p.timeOfDay += dt / 3600.0f;                // 实时: 1秒=1秒
         if (p.timeOfDay >= 24.0f) p.timeOfDay -= 24.0f;
         if (p.timeOfDay < 0.0f) p.timeOfDay += 24.0f;
     }
@@ -777,10 +787,10 @@ void registerEnv() {
                      [] { return params().autoCycle; },
                      [](bool v) { params().autoCycle = v; },
                      "自动昼夜循环");
-    env.registerFloat("weather.cycleSecPerDay",
-                      [] { return params().cycleSecPerDay; },
-                      [](double v) { params().cycleSecPerDay = (float)v; },
-                      "循环速度: 现实秒/游戏天");
+    env.registerFloat("weather.cycleSpeed",
+                      [] { return params().cycleSpeed; },
+                      [](double v) { params().cycleSpeed = (float)v; },
+                      "循环速度: 每现实秒=特效分钟数(分/秒, 0=实时)");
     env.registerFloat("weather.sunAzimuth",
                       [] { return params().sunAzimuth; },
                       [](double v) { params().sunAzimuth = (float)v; },

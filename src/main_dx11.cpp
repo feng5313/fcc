@@ -1612,6 +1612,29 @@ static void wdForceExitNow() {
   // 主线程已死, 正常清理路径不可用; 报告已落盘, 直接终止
   TerminateProcess(GetCurrentProcess(), 1);
 }
+// 看门狗弹窗避让矩形: 非全屏图片模式的图片内容屏幕矩形(badge 锚定同源
+// 公式; 视频模式/未加载/图片铺满客户区时返回 false 不避让)
+static bool wdAvoidImageRect(RECT& out) {
+  if (!g_hwnd || !g_viewer.dimsLoaded || g_viewer.baseW <= 0 ||
+      g_viewer.baseH <= 0 || g_viewer.screenW <= 0)
+    return false;
+  RECT rc;
+  GetClientRect(g_hwnd, &rc);
+  if (rc.right <= 0 || rc.bottom <= 0) return false;
+  const float sc = rc.right / (float)g_viewer.screenW;  // 逻辑→客户像素
+  const float cx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sc;
+  const float cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sc;
+  float hw = g_viewer.baseW * g_viewer.scale * 0.5f * sc;
+  float hh = g_viewer.baseH * g_viewer.scale * 0.5f * sc;
+  if (g_viewer.isRotated90()) std::swap(hw, hh);
+  POINT org{0, 0};
+  ClientToScreen(g_hwnd, &org);
+  out = {(LONG)(org.x + cx - hw), (LONG)(org.y + cy - hh),
+         (LONG)(org.x + cx + hw), (LONG)(org.y + cy + hh)};
+  // 图片几乎铺满客户区(全屏/最大化贴合)=无避让意义
+  return (out.right - out.left) < rc.right * 9 / 10 ||
+         (out.bottom - out.top) < rc.bottom * 9 / 10;
+}
 static int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用)
 
 int main(int argc, char **argv) {
@@ -4723,6 +4746,7 @@ int main(int argc, char **argv) {
     watchdog::setCurrentFileHook(wdCurrentFile);
     watchdog::setRestartHook(wdRestartWithFile);
     watchdog::setForceExitHook(wdForceExitNow);
+    watchdog::setPopupAvoidRectHook(wdAvoidImageRect);
     watchdog::start();
   }
 
@@ -5742,19 +5766,32 @@ int main(int argc, char **argv) {
       double _tUIStart = platformGetTime();
       // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。
       // 跳过的帧复用上一帧 DrawData 做 Present。
+      extern const char* g_uiStage;   // ui段细分标记(#9656卡顿定位,
+      g_uiStage = "";                 // 每帧重置; SLOW打印在帧尾读最后段值)
       clearPerfPanelDrawMs();
       static bool s_imguiEverBuilt = false;
       // 分段诊断标记
       g_curStageStr = "plugin.render";
       // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
       if (editor::isEditorActive() || !s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
+        g_uiStage = "u.renderFrame";
+        double _tRFS = platformGetTime();
         renderFrame();
+        double _rfMs = (platformGetTime() - _tRFS) * 1000.0;
+        if (_rfMs > 30.0)
+          dbgPrint("[ui探针] renderFrame %.1fms\n", _rfMs);
         s_imguiEverBuilt = true;
         // 渲染完成后立即更新窗口命中区域：
         // 本帧新弹出的ImGui Popup（颜色调色板/下拉菜单等）此时已在g.Windows中，
         // 立即纳入命中区域，防止鼠标点击透穿到图片或桌面导致无法操作
+        g_uiStage = "u.hitRegion";
+        double _tHRS = platformGetTime();
         updateWindowHitRegion();
+        double _hrMs = (platformGetTime() - _tHRS) * 1000.0;
+        if (_hrMs > 30.0)
+          dbgPrint("[ui探针] hitRegion %.1fms\n", _hrMs);
       } else {
+        g_uiStage = "u.frameLogic";
         updateViewerFrameLogic();
       }
       tUI = platformGetTime() - _tUIStart;
@@ -7593,8 +7630,12 @@ int main(int argc, char **argv) {
         updateFramePerfStats(perf);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms fno=%d (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f pump=%.1f input=%.1f cur=%.1f pre=%.1f pend=%.1f nav=%.1f dxb=%.1f 其它=%.1f) #%d\n",
-                   frameMs, g_frameNo, tUI * 1000.0, tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0,
+          extern const char* g_rfStage; // renderer.cpp renderFrame 分段标记(#9656)
+          extern const char* g_uiStage; // ui段细分标记(#9656)
+          dbgPrint("[帧时序] SLOW %.0fms fno=%d rf=%s ui=%s (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f pump=%.1f input=%.1f cur=%.1f pre=%.1f pend=%.1f nav=%.1f dxb=%.1f 其它=%.1f) #%d\n",
+                   frameMs, g_frameNo, (g_rfStage && *g_rfStage) ? g_rfStage : "-",
+                   (g_uiStage && *g_uiStage) ? g_uiStage : "-",
+                   tUI * 1000.0, tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0,
                    tPhysics * 1000.0, tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0,
                    tPump * 1000.0, tInput * 1000.0, tCursor * 1000.0, tPre * 1000.0,
                    tPending * 1000.0, tNav * 1000.0, tDxBegin * 1000.0,

@@ -737,8 +737,13 @@ void frame() {
         memcpy(cb.rotR2, R[2], sizeof(float) * 3);
         // 4行星: 黄道简化圆轨道 (黄经随游戏天推进, 夸张周期可感知运转)
         // → 赤道系 (黄赤交角) → 世界方向 (同天球矩阵 R)
+        // #9736: cycleSpeed(分/秒, 0=1:1实时) — 现实秒×speed分/1440=游戏天
         const float epsE = 23.44f * 3.14159265f / 180.0f;
-        const float gDays = (float)(st.timeSec / (std::max)(p.cycleSecPerDay, 1.0f));
+        float gDays;
+        if (p.cycleSpeed > 0.01f)
+            gDays = (float)(st.timeSec * p.cycleSpeed / 1440.0);
+        else
+            gDays = (float)(st.timeSec / 86400.0);   // 实时: 1天=86400秒
         float* dst[4] = { cb.planet0, cb.planet1, cb.planet2, cb.planet3 };
         for (int i = 0; i < 4; i++) {
             float lam = (kPlanets[i].lon0 + 360.0f * gDays / kPlanets[i].periodDays)

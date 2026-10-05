@@ -129,8 +129,11 @@ float cloudShape(float3 p) {
     // detailAmp 控制侵蚀量 (0=无, 1=标准, 2=絮状)
     // 八轮b(雷火Cloud Lut式高度分化): 侵蚀随高度增强 — 顶部絮状侵蚀+
     // 底部致密实体 = 积云垂直结构(饼状/均匀碎片的形态学根治)
+    // #9737: 移除独立时间漂移(time*0.02) — 高频值噪声(5.3×3oct)的格点
+    // 在时间轴漂移时, 边缘 remap 高梯度区帧间跳变 = "网纹状闪烁"根因;
+    // detail 纹理已随云团漂移(wq 含 wind*time), 演化由 shape 摆动承担
     if (detailAmp > 0.01) {
-        float det = skFbm3(wq * 5.3 + float3(0.0, time * 0.02, 0.0), 3, 2.45, 0.55);
+        float det = skFbm3(wq * 5.3, 3, 2.45, 0.55);
         float eroAmp = 0.30 * detailAmp * (0.62 + 0.55 * hf);
         d = skRemap(d, det * eroAmp, 1.0, 0.0, 1.0);
     }
