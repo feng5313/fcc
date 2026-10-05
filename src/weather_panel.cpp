@@ -320,6 +320,24 @@ void registerWeatherKeybinds() {
     keybinds().registerPluginAction(
         "toggle_weather_panel", "天气/天空/海洋面板", "物理模拟",
         cb, nullptr);
+    // #9656十一轮: 旧默认K绑定迁移 — 用户fcc.json存有K键旧绑定时
+    // registerPluginBinding的hasExisting语义会跳过新默认注册, 风主按
+    // Ctrl+W无反应的根因("一直漠视"其实是绑定迁移缺失); 识别旧默认
+    // (K无修饰)改写为Ctrl+W, 用户自定义其他键不动
+    {
+        auto& bs = keybinds().bindings();
+        for (int i = (int)bs.size() - 1; i >= 0; i--) {
+            if (bs[i].action == "toggle_weather_panel" &&
+                bs[i].key == 75 /*GLFW_KEY_K*/ &&
+                bs[i].modifiers == BIND_MOD_NONE) {
+                keybinds().removeBinding(i);
+                KeyBinding nb{BindInputType::Keyboard, 87 /*W*/, BIND_MOD_CTRL,
+                              "toggle_weather_panel", "Ctrl+W"};
+                keybinds().addBinding(nb);
+                dbgPrint("[天气] 旧K键绑定已迁移为Ctrl+W\n");
+            }
+        }
+    }
     keybinds().registerPluginBinding(
         "toggle_weather_panel", BindInputType::Keyboard,
         87 /*W*/, 1 /*Ctrl*/, "Ctrl+W");   // #9661: K → Ctrl+W (K与标注等冲突)

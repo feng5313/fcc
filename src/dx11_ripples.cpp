@@ -1070,6 +1070,20 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         }
     }
     if (s_maxHz <= 0.0f) return;
+    // #9656十一轮: 点击上升沿锁存(每渲染帧检测, 节流执行帧消费) — 根治
+    // "点击大概率无效": 低帧率/节流间隔内完成的快点击(按下+释放都在帧
+    // 间隙)被节流早退跳过, 执行帧只看到未按下=边沿丢失; 卡顿环境帧间隔
+    // 50ms+ 尤甚. 锁存点击时刻屏幕坐标, 执行帧独立判定落点(不依赖
+    // onImage 传递链).
+    static bool s_clickLatch = false;
+    static float s_latchX = 0.0f, s_latchY = 0.0f;
+    static bool s_lbPrev = false;
+    if (buttonDown && !s_lbPrev) {
+        s_clickLatch = true;
+        s_latchX = mouseX;
+        s_latchY = mouseY;
+    }
+    s_lbPrev = buttonDown;
     static double s_frameLastT = -1.0;
     const double tNow = platformGetTime();
     if (s_frameLastT >= 0.0 && (tNow - s_frameLastT) < 1.0 / (double)s_maxHz) {
@@ -1194,15 +1208,27 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
     // 鼠标交互: 点击=边沿触发1个落点 (独立); 移动=线段轨迹连续触发 (仅未按下时)
     // 点击水波和轨迹水波完全独立: 按住鼠标不产生轨迹水波
+    // #9656十一轮: 点击改锁存消费 — 当帧边沿或锁存(节流间隙快点击),
+    // 落点用点击时刻坐标独立判定(不依赖onImage), "大概率无效"根治
+    bool clickEdge = (onImage && buttonDown && !s_prevDown);
+    float clickX = mouseX, clickY = mouseY;
+    if (!clickEdge && s_clickLatch) {
+        clickEdge = true;
+        clickX = s_latchX;
+        clickY = s_latchY;
+    }
+    s_clickLatch = false;
+    if (clickEdge && allowNewDrops) {
+        float cu, cv;
+        if (screenToImageUV(xf, clickX, clickY, cu, cv)) {
+            // #9656十一轮: 半径与移动交互统一(0.75→2.0) — 波幅波长一致
+            dropAtImageUV(cu, cv, xf.dw, xf.dh, radiusPx * 2.0f, clickStr, "click", false);
+            s_dropU = cu;
+            s_dropV = cv;
+        }
+    }
     if (onImage && allowNewDrops) {
-        if (buttonDown && !s_prevDown) {
-            // 点击: 上升沿触发单个水波 (smU/smV 已是 mousesample 平滑值, 直接用)
-            smU = mu;
-            smV = mv;
-            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 0.75f, clickStr, "click", false);
-            s_dropU = smU;
-            s_dropV = smV;
-        } else if (!buttonDown) {
+        if (!buttonDown) {
             // 轨迹: 像插入水中的棍子划出连续线状 — 上基准点→当前点整段触发
             // (点到线段 SDF 负高斯一次 pass 覆盖整段, 快速移动不再断点)
             if (s_dropU < 0.0f) {
