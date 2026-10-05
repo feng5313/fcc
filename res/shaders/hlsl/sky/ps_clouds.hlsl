@@ -105,7 +105,12 @@ float cloudShape(float3 p) {
     float shape = skFbm3(wq, 5, 2.42, 0.52);
     // 覆盖率→密度阈值: fbm 分布均值≈0.50, c=0.62 时阈值≈均值
     // (c=0 → 全无云; c=1 → 全覆盖); remap 带宽 0.20 控制云体饱满度
-    float thr = clamp(0.46 + (0.62 - saturate(coverage)) * 0.8, 0.05, 0.95);
+    // #9656十一轮: 大尺度云图分异(雷火Cloud Map) — 超低频(0.06×, ~17km)
+    // 场调制阈值±0.18: 天空有的区域大云团连片/有区域晴空云隙 =
+    // 光影明暗分异的结构基础("只会整体亮度变化"根因=阈值全局恒定)
+    float macro = skFbm2(q.xz * 0.06 + 31.7, 2, 2.5, 0.55);
+    float thr = clamp(0.46 + (0.62 - saturate(coverage)) * 0.8
+                      + (macro - 0.5) * 0.36, 0.05, 0.95);
     if (evolve > 0.01) {
         float ph = time * evolve * (5.0 / 60.0);
         float v1 = skFbm2(wq.xz * 0.90 + 17.0, 2, 2.7, 0.55);
