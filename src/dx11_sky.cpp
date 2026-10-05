@@ -721,7 +721,14 @@ void frame() {
         if (dtSid < 0.0) dtSid = 0.0;
         if (dtSid > 0.25) dtSid = 0.25;
         s_sidH += (float)dtSid * (24.0f / 86164.0f);   // 恒星时推进
-        const float theta = -2.0f * 3.14159265f * s_sidH / 24.0f;
+        // #9656十四轮b: 天球整体RA相位偏移 — 赤道系银河(随天球转=正确)在
+        // 北向相机(35°N)夜间基本不入画(几何复算: 带只在凌晨3-5.5时边缘擦过
+        // = 风主"银河明暗层次"无从judge的可见性根因)。虚拟天球本为虚构
+        // (纬度35°风格化), 星表+银河+行星整体偏移Δ — 相对关系(星座/银河/
+        // 银心) 不变, 仅初始朝向不同。
+        // 不变, 仅初始朝向不同。Δ=0.5h: 实测标定 (调试相位迭代6.5h+基线18h
+        // ≡0.5h) — tod=24 银河带落在天空 mask 区中左, 银心亮核入画
+        const float theta = -2.0f * 3.14159265f * (s_sidH + 0.5f) / 24.0f;
         const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
         const float A[3][3] = {
             { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },

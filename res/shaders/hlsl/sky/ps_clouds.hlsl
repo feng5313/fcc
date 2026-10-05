@@ -138,21 +138,39 @@ float cloudShape(float3 p) {
         d = skRemap(d, det * eroAmp, 1.0, 0.0, 1.0);
     }
     // 锐化: smoothstep 曲线 → 团块边缘清晰 (去雾感)
+    // #9744 十五轮: 密度高度 pow (clayjohn pow(d,(1-hf)·0.8+0.5) 同式) —
+    // 顶部指数<1 抬升低密度=絮状云顶, 底部指数>1 压低低密度=致密云底
+    // (积云垂直形态学: 底实体顶絮化)
     d = saturate(d);
+    d = pow(d, lerp(1.30, 0.55, hf));
     d = d * d * (3.0 - 2.0 * d);
     return d * density;
 }
 
 // 向光光学深度 (Beer 定律输入)
+// #9744 十五轮 (clayjohn v2 移植): ①锥形扩展 — 每步随机向偏移随步数递增
+// (光锥扩散平均, 软化光照梯度); ②远采样一步 (~3.3 步距, 密度按高度 pow
+// 衰减) = 大尺度云柱自阴影: 整片厚云朝光侧仍暗 / 独立薄云透亮 (光影
+// 明暗分异的低频结构, +1 采样 ≈ +5% 成本)
 float lightOpticalDepth(float3 p, float3 L) {
+    static const float3 kRV[6] = {
+        float3(0.0, 0.0, 0.0),
+        float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
+        float3(0.090, -0.274, 0.958),   float3(0.281, 0.424, -0.861),
+        float3(-0.169, 0.147, 0.975) };
     float od = 0.0;
     float ls = cloudThick * 0.28;   // 每步跨 ~1/4 层厚
     float3 sp = p;
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
-        sp += L * ls;
+        sp += L * ls + kRV[i] * ls * 0.40 * (float)i;   // 锥形扩散偏移
         od += cloudShape(sp) * ls;
     }
+    // 远采样: 整片云柱朝光侧的大尺度遮挡 (密度 pow 高度衰减 — 远处只算
+    // 云柱主体, 边缘絮体不计)
+    float3 dp = p + L * (ls * 3.3);
+    float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
+    od += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5) * ls * 2.0;
     return od;
 }
 
@@ -269,14 +287,21 @@ float4 main(PS_IN i) : SV_Target {
             // 体积修复后od不再饱和, 不乘occl则阴天反而比晴天亮)
             // 九轮: 垂直梯度加强 (云底阴影更深=底暗顶亮的体积读向)
             // 十二轮: 底 0.15→0.05 (风主: 立体感仍不足, 云底近乎剪影)
-            float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62)
-                       * occl;
+            // #9744 十五轮: 环境光分两层 (clayjohn v2 同构) — 天空光(冷)与
+            // 地面反弹光(暖暗, 地平色×地面反照率)按高度混合: 云底受大地
+            // 暖光照亮 = 垂直光结构多一层读向; 旧版单色×hf 因子移除(由
+            // 双色 lerp 承担垂直分布)
+            float3 ambSky = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35,
+                                 0.62);
+            float3 ambGnd = skHorizonColor(sunDir, turbidity, moonI, moonColor)
+                          * float3(1.0, 0.84, 0.66) * 0.22;
+            float3 amb = lerp(ambGnd, ambSky, smoothstep(0.0, 0.55, hf)) * occl;
             // #9656五轮: 晨昏云体环境光压暗 (金边对比根因: 云体与金边同亮=
             // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
             amb *= 1.0 - 0.45 * duskGlow;
             float3 scatter = ms * lerp(1.0, powder, 0.60) * phaseA
                            * (0.45 + 0.55 * saturate(1.0 - d))   // 十轮: 薄缘亮厚心暗
-                           + amb * (0.05 + 0.95 * hf)
+                           + amb
                            + cloudFlash;   // 云内闪电 (#9656)
             // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
             //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —

@@ -94,6 +94,7 @@ float3 starField(float3 rd, float intensity) {
     float night = (1.0 - dayF);
     if (rd.y < 0.01 || night < 0.03 || intensity <= 0.001) return 0.0;
     // 世界 → 赤道系 (R^T·rd): 背景星/银河在赤道系固定 → 随天球旋转
+    // (天球相位偏移已烘焙进 dx11_sky.cpp Δ=0.5h — tod24 银河带入画标定)
     float3 rq = float3(dot(rd, rotM0.xyz), dot(rd, rotM1.xyz), dot(rd, rotM2.xyz));
     float az = atan2(rq.x, rq.z);                 // -π..π
     float el = asin(clamp(rq.y, -1.0, 1.0));      // -π/2..π/2
@@ -105,7 +106,11 @@ float3 starField(float3 rd, float intensity) {
 
     float3 col = 0.0;
     // 强度→密度 (#9624-11): 高强度时星等幂律放松 (更多暗星可见)
-    float dens = saturate(intensity * 0.5 - 0.15);
+    // #9746 十五轮b: dens 以 intensity=1 为零点线性 — 旧 0.5·I-0.15 在
+    // I≈2 时 dens=0.85, magPow 松弛 4.5→2.8 = 全部星格过亮度阈值 →
+    // 整天空变成逐格光斑马赛克 (窗口放大后暴露); 现最大 dens=0.35,
+    // 星格保持稀疏, 高强度只加亮不改密度
+    float dens = saturate((intensity - 1.0) * 0.35);
     [unroll] for (int layer = 0; layer < 3; layer++) {
         float cellScale = (layer == 0) ? 210.0 : (layer == 1) ? 72.0 : 28.0;
         float magPow = (layer == 0) ? 4.5f : (layer == 1) ? 12.0 : 24.0;
@@ -129,11 +134,16 @@ float3 starField(float3 rd, float intensity) {
         float sigRad = pxSize / pxPerRad;
         float g = chord2 / (2.0 * sigRad * sigRad);
         float core = exp(-g);
-        // 大气闪烁: 双频拍频 (湍流包络×快速抖动), 低空湍流强
-        float twf = sin(time * (1.6 + 5.5 * h) + h * 47.0)
-                  * sin(time * (7.0 + 11.0 * h) + h * 13.0);
-        float tw = lerp(1.0, 0.70 + 0.30 * twf,
-                        (layer == 2 ? 0.95 : 0.5) * horizExt);
+        // 大气闪烁 (#9746 十五轮b): 各星独立低频闪烁 — 频率0.05~0.26Hz
+        // (3.8~20s周期), 独立hash频率/相位彻底去同步, 幅度±35%;
+        // 云量耦合: 晴空近宁静, 阴天湍流强 (云层越少闪耀越少);
+        // 低空湍流强 (horizExt), 远层小星闪得最欢 (layer2)
+        float hTw = skHash12(cell + 23.7);
+        float twA = 0.65 + 0.35 * sin(time * (0.31 + 1.31 * h) + hTw * 61.7)
+                              * sin(time * (0.47 + 1.17 * hTw) + h * 23.9);
+        float tw = lerp(1.0, twA,
+                        (layer == 2 ? 0.92 : 0.5) * horizExt
+                        * lerp(0.15, 1.0, saturate(cloudCov)));
         // B-V 色温
         float bv = skHash12(cell + 17.3);
         float3 tint = lerp(float3(1.0, 0.78, 0.55), float3(0.62, 0.74, 1.0), bv);
@@ -162,11 +172,17 @@ float3 starField(float3 rd, float intensity) {
             float amp = exp(-(mag + 1.5) * 0.58) * 5.5 * mt.z;
             float sig = lerp(3.8, 1.4, saturate((mag + 1.5) / 3.8)) * mt.y / pxPerRad;
             float g = chord2 / (2.0 * sig * sig);
-            float core = exp(-g) + 0.38 * exp(-g * 0.14);   // 核 + 光晕
+            // 核 + 光晕 — #9746: 光晕收紧 (旧 exp(-g*0.14)=光斑半径4.5σ+
+            // 幅0.38 → 高强度下大颗光斑; 现 0.35/0.22 紧贴核缘)
+            float core = exp(-g) + 0.22 * exp(-g * 0.35);   // 核 + 光晕
+            // 亮星闪烁 (#9746): 同背景星低频独立方案 — 亮星视宁静度更高
+            // (真实大气), 幅度±20%且更慢; 云量耦合同款
             float h = frac(mag * 13.73 + 0.31);
-            float twf = sin(time * (1.2 + 3.5 * h) + h * 47.0)
-                      * sin(time * (5.5 + 8.0 * h) + h * 13.0);
-            float tw = lerp(1.0, 0.80 + 0.20 * twf, 0.40 * horizExt);
+            float hTw = frac(h * 7.13);
+            float twA = 0.80 + 0.20 * sin(time * (0.23 + 0.71 * h) + hTw * 71.3)
+                                    * sin(time * (0.41 + 0.63 * hTw) + h * 19.7);
+            float tw = lerp(1.0, twA,
+                            0.40 * horizExt * lerp(0.15, 1.0, saturate(cloudCov)));
             col += kTint[(int)mt.x] * core * amp * tw;
         }
     }
@@ -182,10 +198,12 @@ float3 starField(float3 rd, float intensity) {
         float4 pl[4] = { planet0, planet1, planet2, planet3 };
         [unroll] for (int pi = 0; pi < 4; pi++) {
             float chord2 = max(2.0 - 2.0 * dot(rd, pl[pi].xyz), 0.0);
-            float sigP = 3.4 / pxPerRad;                    // ~6-7px 圆盘
+            // #9746: 圆盘直径 ≤8px — σ=1.8px, core 半径 2σ=3.6px;
+            // 光晕紧贴 (旧 σ3.4+宽晕 exp(-g*0.1)·0.45 → 近地大光团)
+            float sigP = 1.8 / pxPerRad;
             float g = chord2 / (2.0 * sigP * sigP);
-            float core = saturate(1.0 - g * 0.5);           // plateau 圆斑
-            float halo = exp(-g * 0.10) * 0.45;
+            float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
+            float halo = exp(-g * 0.35) * 0.30;
             col += kPCol[pi] * (core + halo) * pl[pi].w;
         }
     }
@@ -195,9 +213,17 @@ float3 starField(float3 rd, float intensity) {
     //   法线=J2000北银极 (RA192.85° Dec27.13°) 在赤道系固定 → 银河带
     //   是天球固定图案, 随天球旋转 (银河转到视野外=真实天文现象,
     //   autoCycle 下周期性升落)。带心弯曲/云絮/尘埃缝/银心全保留。
-    float3 mwN = float3(-0.1997, 0.4560, -0.8671);   // J2000北银极(赤道系)
+    // 十五轮b: mwN 真赤道系修正 — 旧值(-0.1997,0.4560,-0.8671)把"el当dec"
+    // 参数图的向量误当赤道系向量(银极与天极夹角错成150°, 真值63°) → 带与
+    // 旋转轴几何全错 = 任何相位下夜间带都不入画(几何复算实证)。
+    // 真J2000北银极(RA192.86° Dec27.13°, NCP=+z系): (-0.8677,-0.1981,0.4560)
+    float3 mwN = float3(-0.8677, -0.1981, 0.4560);
     float bd = dot(rq, mwN);
-    if (bd > -0.30 && bd < 0.30) {
+    // #9746 十五轮c: 覆盖范围×2 (风主指令) — 带宽系数 34→9 (σ×1.94);
+    // 硬边界根治: 旧 |bd|<0.30 硬裁剪在亮度提升后切出可见台阶(右侧硬边),
+    // 改平滑门限 smoothstep 渐隐 (0.32→0.55), 门内全带宽有效
+    if (bd > -0.55 && bd < 0.55) {
+        float bandGate = 1.0 - smoothstep(0.32, 0.55, abs(bd));
         float lon = atan2(rq.x, rq.z);   // 赤道系 (随天球转)
         float wel = asin(clamp(rq.y, -1.0, 1.0));
         // 带心弯曲: 多谐波固定函数 (弧形+扭曲, 非直线)
@@ -206,7 +232,7 @@ float3 starField(float3 rd, float intensity) {
                     + 0.022 * sin(lon * 5.0 + 2.2);
         float db = bd - bandC;
         float wMod = 1.0 + 0.30 * sin(lon * 1.7 + 0.4);   // 带宽沿银经变化
-        float band = exp(-db * db * (34.0 / (wMod * wMod)));
+        float band = exp(-db * db * (9.0 / (wMod * wMod))) * bandGate;
         // 固定柏林云絮结构 (世界系=屏幕上静止图案)
         float3 fq = rd * 5.5;
         float neb = skFbm3(fq, 3, 2.6, 0.55) * 0.62
@@ -219,12 +245,12 @@ float3 starField(float3 rd, float intensity) {
                    - 0.18 * exp(-pow((db + 0.045) * 13.0, 2.0))
                      * saturate(sin(lon * 1.3 + 2.0));
         rift = saturate(rift);
-        // 银心亮核 (暖金; 赤道系下银心方向 RA~266.4° 即 lon≈0.72 可见性
-        // 随天球, 尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)
+        // 银心亮核 (暖金; 银心 RA266.4° Dec-28.9° → 本lon图 atan2(x,z)
+        // 峰位 0.11, 尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)
         // #9656十三轮b: 银心暗化加强(风主"银心偏暗毫无改善") —
         // ①暗核半径扩大: exp(-db²·230)→·85 (σ 2.7°→4.4°, 约带半宽一半)
         // ②暗化深度 0.55→0.75 (亮环包围暗心更醒目)
-        float core = exp(-db * db * 85.0) * exp(-pow(sin(lon - 0.30), 2.0) * 1.8);
+        float core = exp(-db * db * 85.0) * exp(-pow(sin(lon - 0.11), 2.0) * 1.8);
         float coreDark = 1.0 - core * 0.75;
         // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红 (固定函数)
         float3 mwCol = lerp(lerp(float3(0.42, 0.52, 0.80), float3(0.98, 0.82, 0.55),
@@ -232,11 +258,11 @@ float3 starField(float3 rd, float intensity) {
                             float3(0.46, 0.32, 0.32),
                             saturate((0.55 - rift) * 1.7) * 0.55);
         float mwI = band * rift * neb * coreDark;
-        // 风主九轮: 银河亮度减半 + 星光强度>1 才从0递增 (≤1=纯净点星夜空
-        // 无银河雾; "像雾气太浓缺乏层次"根治 — 雾带与点星解耦, 星光滑条
-        // 先亮星后银河的分层控制)
         float mwGate = saturate(intensity - 1.0);
-        col += mwCol * (mwI * 0.11 + mwI * mwI * 0.07) * (0.5 + 0.5 * dens) * mwGate;
+        // #9746 十五轮b: 参照 galaxy.jpeg 戏剧化 — 带辉光/纹理分层主导
+        // (旧 0.11/0.07 实测峰值 mwI<0.1 输出≈不可见); 亮环-暗心-尘缝层次
+        // 由 rift/coreDark 已有结构承担
+        col += mwCol * (mwI * 0.45 + mwI * mwI * 0.30) * (0.5 + 0.5 * dens) * mwGate;
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         [unroll] for (int m = 0; m < 3; m++) {
             float cs = (m == 0) ? 840.0 : (m == 1) ? 430.0 : 215.0;

@@ -1144,8 +1144,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         if (sp < -1e-3f) {
             float Su = 4.5f * cosf(pitch) * fovH / (-sp);
             const weather::Params& op = weather::params();
-            float c0 = sqrtf(9.81f * (std::max)(op.waveLength, 1.0f) / 6.28318f)
-                     * (std::max)(op.waveSpeed, 0.05f);
+            // 有限水深色散 (#9743 十五轮与 ps_ocean gerstnerWaves 同源):
+            // ω=√(g·k·tanh(k·D)), D=6m — 主波长≥13m 时 tanh≈1 与旧深水式
+            // 差<1%, 长波档(L>25m)修正最多 (相位速度显著低于深水)
+            float kp = 6.28318f / (std::max)(op.waveLength, 1.0f);
+            float wp = sqrtf(9.81f * kp * tanhf(kp * 6.0f));
+            float c0 = wp / kp * (std::max)(op.waveSpeed, 0.05f);
             // 涟漪滑条相对倍率: 基准=vfxF默认0.6→1.5; 无 emitter 时 Params
             // 默认 1.0 (非用户意图) → max(.,1.0) 保满速对齐, 显式调低仍生效
             float rel = (std::max)(p.waveSpeed, 1.0f) / 1.5f;

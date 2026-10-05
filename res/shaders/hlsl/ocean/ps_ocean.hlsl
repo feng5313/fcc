@@ -111,35 +111,77 @@ float2 imageToHf(float2 s, float asp) {
 }
 
 // ----------------------------------------------------------------------------
-// Gerstner 波列 — 多向倍频 (风向中心, 黄金角展开), 返回梯度和波高
+// Gerstner 波列 — #9743 GodotOceanWaves 移植: TMA/JONSWAP 谱形八度振幅
+// (能量峰=waveLength, 能级=waveHeight, UI 语义不变) + Hasselmann 方向权重
+// (长波窄/短波宽) + 有限水深色散 ω=√(g·k·tanh(k·D)), D=6m 河/湖尺度
+// (与 dx11_ripples 波速对齐公式同值)。返回坡度/波高/位移 Jacobian 分量
+// (Jacobian 供白帽泡沫与坡度修正法线)。
 // LOD: 远距高频衰减 (亚像素波混叠防护)
 // ----------------------------------------------------------------------------
-struct WaveSum { float2 grad; float h; float crest; };
+struct WaveSum { float2 grad; float h; float3 jac; };  // jac=(∂Dx/∂x, ∂Dz/∂z, ∂Dx/∂z)
 
 WaveSum gerstnerWaves(float2 xz, float dist) {
-    WaveSum ws = { float2(0, 0), 0.0, 0.0 };
+    WaveSum ws = { float2(0, 0), 0.0, float3(0, 0, 0) };
     int n = (int)clamp(waveLayers, 2.0, 10.0);
     float windAng = atan2(windXZ.y, windXZ.x);
     float L0 = max(waveLength, 1.0);
     float t = time * waveSpeed;
+    const float DEPTH = 6.0;                          // 水深 m (dx11_ripples 同值)
+    float kp = 2.0 * SKY_PI / L0;
+    float wp = sqrt(G_ACC * kp * tanh(kp * DEPTH));   // 峰频率 (谱峰固定在 L0)
+
+    // 第一遍: 谱形八度振幅 (JONSWAP γ=3.3; a∝√(S·Δω), 方向权重并入后归一)
+    // 性能(#9745): 谱形只依赖uniform但PS无法跨像素共享 — 每像素计算已极简:
+    // γ^r 并入exp指数 + w⁻⁵ 乘法化, 每八度仅 2×exp + 1×pow + 1×sqrt
+    float ampRaw[10];
+    float ampSum = 0.0;
+    [loop] for (int i = 0; i < 10; i++) {
+        ampRaw[i] = 0.0;
+        if (i >= n) break;
+        float L = L0 * pow(0.58, (float)i);
+        float k = 2.0 * SKY_PI / L;
+        float w = sqrt(G_ACC * k * tanh(min(k * DEPTH, 20.0)));
+        float sig = (w <= wp) ? 0.07 : 0.09;
+        float dw_n = (w - wp) / (sig * wp);           // (ω-ωp)/(σ·ωp)
+        // S·dw ∝ exp(-1.25·q⁴ - 1.1939·exp项)·ω⁻⁴ — q=ωp/ω, ln(3.3)=1.1939
+        float q = wp / w;
+        float q2 = q * q;
+        float Sx = exp(-1.25 * q2 * q2 - 1.1939 * exp(-0.5 * dw_n * dw_n))
+                 / (w * w * w * w);
+        float dw = w * 0.5448;                        // 对数八度 Δω=ln(1/0.58)
+        // Hasselmann 方向展宽: 谱峰处 s≈7 (窄), 高频 s→小 (宽) — 0.35 混合
+        // 扁平分量防宽 fan 边缘八度能量归零 (repo spread 混合同义)
+        float dth = ((float)i - (n - 1) * 0.5) * 0.55;
+        float pF = w / wp;
+        float sH = (w <= wp) ? 6.97 * pF * pF * pF * pF
+                             : 9.77 / (pF * pF * pF);  // ±2.33-1.69≈±0.64次≈1/pF³·常数
+        float dirW = lerp(1.0, pow(abs(cos(dth * 0.5)), 2.0 * clamp(sH, 0.5, 12.0)), 0.65);
+        float a = sqrt(max(Sx * dw, 0.0)) * dirW;
+        ampRaw[i] = a;
+        ampSum += a * a;
+    }
+    // 归一: Σa²/2 = (0.52·waveHeight)² — 与旧版 (0.42·A0 + 倍频) 观感等能级
+    float cN = 0.52 * waveHeight * sqrt(2.0) / max(sqrt(ampSum), 1e-5);
+
+    // 第二遍: 相位/坡度/波高/Jacobian
     [loop] for (int i = 0; i < 10; i++) {
         if (i >= n) break;
-        float L = L0 * pow(0.58, (float)i);              // 倍频缩短
+        float L = L0 * pow(0.58, (float)i);
         float k = 2.0 * SKY_PI / L;
-        float w = sqrt(G_ACC * k);
-        // 振幅: 长波主导 (JONSWAP 走向), 总体=waveHeight
-        float A = waveHeight * 0.42 * pow(L / L0, 0.78);
-        // 方向: 绕风向 ±黄金角渐次展开 (多向不规则波场)
+        float w = sqrt(G_ACC * k * tanh(min(k * DEPTH, 20.0)));
+        float A = cN * ampRaw[i];
         float ang = windAng + ((float)i - (n - 1) * 0.5) * 0.55;
         float2 d = float2(cos(ang), sin(ang));
-        // LOD: 该波长在当前距离的像素投影 < ~2px 则衰减
         float lodFade = 1.0 / (1.0 + dist * 0.0016 / L);
         float ph = k * dot(d, xz) - w * t + (float)i * 1.7;
         float s = sin(ph), c = cos(ph);
-        float steep = choppy * A * k;
         ws.h += A * s * lodFade;
         ws.grad += d * (A * k * c) * lodFade;
-        ws.crest += steep * s * lodFade;                 // 波尖因子 (泡沫)
+        // 水平位移 D = -choppy·A·d·cos(ph) 的 Jacobian 分量 (∝ sin(ph))
+        float jc = choppy * A * k * s * lodFade;
+        ws.jac.x += jc * d.x * d.x;
+        ws.jac.y += jc * d.y * d.y;
+        ws.jac.z += jc * d.x * d.y;
     }
     return ws;
 }
@@ -230,7 +272,10 @@ float4 main(PS_IN i) : SV_Target {
 
     // ── 波场法线 ──
     WaveSum ws = gerstnerWaves(xzW, t);
-    float3 n = normalize(float3(-ws.grad.x, 1.0, -ws.grad.y));
+    // 坡度修正 (#9743 GodotOceanWaves fft_unpack): 水平位移压缩区坡度除以
+    // (1+|∂D/∂x|) — 波峰侧面 (位移收敛) 表面变陡的几何修正
+    float3 n = normalize(float3(-ws.grad.x / (1.0 + abs(ws.jac.x)), 1.0,
+                                -ws.grad.y / (1.0 + abs(ws.jac.y))));
     float2 det = detailNormal(xzW, t);
     n = normalize(float3(n.x + det.x, 1.0, n.z + det.y));
     float3 rip = interactionRipple(iuv);
@@ -348,6 +393,21 @@ float4 main(PS_IN i) : SV_Target {
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
                           saturate(depthAbs));
 
+    // ── Atlas SSS 透光 (#9743 GodotOceanWaves water.gdshader 同源):
+    //    背光侧浪峰水体透光发绿 — 浪高偏置×(光逆视)⁴×(掠射光)³ + 近场
+    //    视角项; 色向 (0.9,1.15,0.85) 绿偏 (浅水色调制)。清澈度门控:
+    //    浑浊水不透光 ──
+    {
+        float occlS = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
+        float sssH = 0.60 * max(0.0, ws.h + waveHeight * 0.35)
+                   * pow(max(dot(sunDir, -V), 0.0), 4.0)
+                   * pow(0.5 - 0.5 * dot(sunDir, n), 3.0);
+        float sssNear = 0.5 * cosV * cosV;
+        refrCol += lerp(shallowCol, shallowCol * float3(0.90, 1.15, 0.85), 0.60)
+                 * (sssH + sssNear * 0.30) * sunColor * occlS * clarity
+                 * smoothstep(-0.04, 0.03, sunDir.y) * 0.90;
+    }
+
     // ── Fresnel (Schlick基准+艺术增益): F0 0.02物理中角度仅2~5%反射不可见
     //    (#9656 v6平板蓝根因), 提到0.05+增益0.95让全FB倒影在深水区仍可辨 ──
     float F = 0.05 + 0.95 * pow(1.0 - cosV, 5.0);
@@ -392,7 +452,12 @@ float4 main(PS_IN i) : SV_Target {
     // 根因=乘法门链逐级衰减(noise门×crest门×岸带noise门×呼吸0.72底×
     // feather腰斩×塑形², 峰值仅0.28). 泡沫纹理只调制幅值(±20%), 不再门控;
     // 泡沫是白色漫反射, 亮度保底夜间灰白可见
-    float crest = smoothstep(0.35, 1.10, ws.crest) * (0.55 + 0.45 * foamNoise);
+    // #9743 十五轮: Jacobian 白帽 (GodotOceanWaves fft_unpack.glsl) —
+    // 波峰自折叠 J=(1+∂Dx/∂x)(1+∂Dz/∂z)-(∂Dx/∂z)² 起沫替换旧 steep·sin
+    // 启发式。十五轮c: 阈值 0.32→0.82 — 实测夜间小浪(waveHeight 0.4)全网
+    // 触发=水面泡沫铺满; 现仅强折叠波前起沫 (J 基线≈1.0, 0.82=陡峰)
+    float jacJ = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
+    float crest = smoothstep(0.30, -0.15, jacJ - 0.82) * (0.55 + 0.45 * foamNoise);
     crest *= saturate(1.0 - distFade * 0.6);
     // 岸边泡沫 (#9656二轮~十一轮: 三排波次带→图案主导→波头弧线 逐轮迭代)
     // #9656十三轮b 根修(风主连续两轮"硬边/透明-纯白切换毫无改善"):
