@@ -1242,9 +1242,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                 // 小位移 (<0.75 texel) 不发 pass — 静止悬停时不空转 GPU;
                 // 位移一超过阈值立即触发线段, 慢速/快速移动都连续无缝
                 if (dist >= kMoveSegMinUV) {
-                    // 跨屏瞬移 (跨屏/跳变>120px 已由 mousesample 跳变重置对齐):
-                    // 不拖长线, 视为新划水起点 (单点起手, 下帧继续线段)
-                    bool jump = dist > dropSpacingUV * 4.0f;
+                    // 跨屏瞬移(跨屏/跳变, mousesample跳变重置后首段) 不拖
+                    // 长线=新划水起点; #9656十二轮: 阈值4×spacing→0.45UV
+                    // (半屏) — 快速移动正常跨多段spacing被误判jump只注入
+                    // 单点=轨迹断续("不连续/木棍划水感"根因); 真跳变(跨屏)
+                    // 仍单点起手
+                    bool jump = dist > 0.45f;
                     if (jump)
                         dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
                     else

@@ -407,9 +407,13 @@ float4 main(PS_IN i) : SV_Target {
     float bandMid = smoothstep(0.40, 0.68, shore) * 0.30;
     float bandIn  = smoothstep(0.68, 0.90, shore) * 0.44;
     float surgePh = time * 0.35 - shore * 4.0;
-    float front = pow(saturate(sin(surgePh)), 8.0);        // 波头窄脉冲
-    float resid = smoothstep(0.45, 0.80, foamNoise);        // 残留斑块
-    float foamPat = saturate(front * 1.10 + resid * 0.45); // 波头主导+残迹
+    // #9656十二轮: "透明/纯白切换"根治 — 波前脉冲本身乘worley(锋面破碎,
+    // 弧线由斑块串成) + sin^8→sin^5(脉冲宽化过渡渐变) + 残留幅提高(波后
+    // 滞留白沫缓慢消退, 不瞬切)
+    float front = pow(saturate(sin(surgePh)), 5.0)
+                * (0.35 + 0.65 * smoothstep(0.35, 0.70, foamNoise));
+    float resid = smoothstep(0.50, 0.85, foamNoise);        // 残留斑块
+    float foamPat = saturate(front * 1.05 + resid * 0.55); // 波头主导+残迹
     float shoreFoam = (bandOut + bandMid + bandIn) * foamPat;
     // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称
     // 小幅涟漪不再触发全面白沫; 旧0.05阈值被尾流场全域击穿)

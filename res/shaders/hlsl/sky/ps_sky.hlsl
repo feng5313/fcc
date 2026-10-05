@@ -221,13 +221,16 @@ float3 starField(float3 rd, float intensity) {
         rift = saturate(rift);
         // 银心亮核 (暖金; 世界锚定后置于拱顶右侧 az~17° 可见区内,
         // 尘埃大裂缝(lon0.8)斜切核缘 = galaxy.jpeg 经典造型)
+        // #9656十二轮: 银心偏暗(风主: 中心应偏暗=真实尘埃遮核观感) —
+        // 核心区乘尘埃暗化 exp(-core·2.2): 亮环包围暗心的层次结构
         float core = exp(-db * db * 230.0) * exp(-pow(sin(lon - 0.30), 2.0) * 1.8);
+        float coreDark = 1.0 - core * 0.55;
         // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红 (固定函数)
         float3 mwCol = lerp(lerp(float3(0.42, 0.52, 0.80), float3(0.98, 0.82, 0.55),
                                  saturate(core * 1.6)),
                             float3(0.46, 0.32, 0.32),
                             saturate((0.55 - rift) * 1.7) * 0.55);
-        float mwI = band * rift * neb;
+        float mwI = band * rift * neb * coreDark;
         // 风主九轮: 银河亮度减半 + 星光强度>1 才从0递增 (≤1=纯净点星夜空
         // 无银河雾; "像雾气太浓缺乏层次"根治 — 雾带与点星解耦, 星光滑条
         // 先亮星后银河的分层控制)
