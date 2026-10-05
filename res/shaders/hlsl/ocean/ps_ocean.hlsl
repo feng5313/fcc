@@ -457,19 +457,24 @@ float4 main(PS_IN i) : SV_Target {
     // 上限 0.85 防纯白板; 夜间光照系数下调 (旧 0.55 底在 tod24 泡沫≈194/255)。
     float2 fuv = xzW * 0.55 + ws.grad * 1.15 + rip.xy * 0.05;
     fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
-    float3 wn1 = worleyTex.Sample(sampW, fuv).rgb;
-    float3 wn2 = worleyTex.Sample(sampW, fuv + float2(0.37, 0.71)).rgb;
+    // #9656十六轮: worley 图集 t6 真实绑定后的门控重标定 — 基线门槛
+    // (dot·4.8, p50≈0.48) 是在 t6 未绑定 (采样恒 0) 时推演的, 真实图集
+    // (值域 [0.1,1.0] 均值 0.5) 下 dot·4.8 恒饱和 1.0 = patchW 恒 ≈1 =
+    // 全水面白板 (实测白奶渍灾难截图)。
+    // SampleLevel mip0: 泡沫斑块需锐利特征 (mip 平均把 worley 退化成
+    // 0.5 灰 = 斑块全灭); 远处泡沫由 crest 的 distFade 淡出承担
+    float wR = worleyTex.SampleLevel(sampW, fuv, 0).r;
+    float wG = worleyTex.SampleLevel(sampW, fuv * 2.31 + float2(0.37, 0.71), 0).g;
+    float wA = worleyTex.SampleLevel(sampW, fuv * 0.77 + float2(0.11, 0.53), 0).a;
     float tt = abs(frac(time * 0.05) * 2.0 - 1.0);   // ~20s 慢乒乓双相位
-    float foamNoise = lerp(dot(wn1, float3(0.52, 0.32, 0.16)),
-                           dot(wn2, float3(0.52, 0.32, 0.16)), tt * 0.5);
-    foamNoise = saturate(foamNoise * 4.8);
-    // 斑块场: 双频门限 (worley 单元边界天然碎边) + 大尺度成片分异
-    // #9750 三改: 门槛下调 — worley dot和分布 p50≈0.10·4.8≈0.48, 旧门
-    // (0.22/0.38起)把典型值压在 smoothstep 起点以下 = 幅值链 ~0.1 级 =
-    // 岸沫读作"消失"; 现典型值落中段 (斑块幅值 0.3~0.7)
-    float patch = smoothstep(0.08, 0.50, foamNoise);
-    float patchFine = smoothstep(0.20, 0.70, foamNoise);
-    float feather = smoothstep(0.06, 0.30, worleyTex.Sample(sampW, xzW * 0.22).r);
+    float wMix = lerp(wR * 0.55 + wG * 0.45,
+                      wA * 0.55 + wG * 0.45, tt * 0.5);
+    // 门限按真实 worley 1-d 分布 (P50≈0.55 P75≈0.66 P90≈0.75):
+    // 0.60-0.80 ≈ 20% 面积成斑 = 破碎白沫团 (细胞中心亮缘暗)
+    float patch = smoothstep(0.60, 0.80, wMix);
+    float patchFine = smoothstep(0.66, 0.84, wG);
+    float feather = smoothstep(0.35, 0.60,
+                               worleyTex.SampleLevel(sampW, xzW * 0.22, 0).r);
     float patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
 
     // Jacobian 白帽 (GodotOceanWaves fft_unpack: J=(1+Jxx)(1+Jzz)-Jxz²,
@@ -493,7 +498,7 @@ float4 main(PS_IN i) : SV_Target {
     float pulse = pow(saturate(sin(surgePh)), 3.0);          // 波前弧形脉冲
     // #9750 三改: 基底 0.28→0.42 (斑块场驱动下常驻白沫可见), 脉冲峰 0.58→0.72
     float shoreFoam = env * patchW * (0.42 + pulse * 0.72);
-    shoreFoam += env * 0.30 * smoothstep(0.50, 0.90, foamNoise);  // 残留薄沫
+    shoreFoam += env * 0.30 * smoothstep(0.70, 0.90, wMix);  // 残留薄沫
     // 雨滴泡沫 (#9657: 只认雨滴强凹陷 (-h); 八轮b 0.16 门槛根治 hover 白带)
     float rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
     float foamRaw = min(crest + shoreFoam + rainFoam, 0.85) * foamAmt;
