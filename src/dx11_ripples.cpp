@@ -786,12 +786,14 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 }
 
 // vfxD衰减速度(damp) → 高度耗散(heightDamp) 联动映射
-// damp=1.0(永不衰减)→hd=0.9990 保底; damp=0.92(顶档)→hd=0.9900
+// #9656十六轮 (风主: 鼠标交互水波衰减太慢, 需3秒内衰减为0):
+// 60Hz模拟下 3s=180步, hd^180 ≤ 0.013 (视觉零) → hd ≤ 0.9760。
+// 档位重标: damp=1.0(永不衰减)→hd=0.9760 (3s→1.3%); damp=0.92(顶档)→hd=0.9680 (3s→0.3%)
 float dampToHeightDamp(float damp) {
     float t = (1.0f - damp) / 0.08f; // damp=1→0, damp=0.92→1
     if (t < 0.0f) t = 0.0f;
     if (t > 1.0f) t = 1.0f;
-    return 0.9990f + (0.9900f - 0.9990f) * t;
+    return 0.9760f + (0.9680f - 0.9760f) * t;
 }
 
 void updateSim(float damp, float heightDamp = -1.0f) {

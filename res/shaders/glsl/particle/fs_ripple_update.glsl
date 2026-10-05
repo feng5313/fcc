@@ -21,5 +21,8 @@ void main(){
     info.g *= 0.995;
     // 高度沿速度推进
     info.r += info.g;
+    // #9656十六轮: 高度显式耗散 3s 归零 (60Hz 下 0.9760^180 ≈ 1.3%, 与
+    // dx11_ripples dampToHeightDamp 同标定 — 风主: 交互波需3秒内衰减为0)
+    info.r *= 0.9760;
     fragColor = info;
 }
