@@ -245,13 +245,20 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-    ID3D11ShaderResourceView* srv[6] = { nullptr, nullptr, nullptr, nullptr,
-                                         nullptr, nullptr };
-    for (int i = 0; i < nSrv && i < 6; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 6, srv);
+    // t6/t7 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
+    // t6/t7, 会把主渲染管线依赖的残留绑定干掉 → 下一帧画面纹理丢失 =
+    // 黑屏/驱动异常 (旧代码只清 t0-t5 所以安全; 扩到 8 槽时必须恢复)
+    ID3D11ShaderResourceView* sv67[2] = {};
+    g_dx11.context->PSGetShaderResources(6, 2, sv67);
+    ID3D11ShaderResourceView* srv[8] = {};
+    for (int i = 0; i < nSrv && i < 8; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 8, srv);
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[6] = {};
     g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
+    g_dx11.context->PSSetShaderResources(6, 2, sv67);   // 恢复主管线绑定
+    if (sv67[0]) sv67[0]->Release();
+    if (sv67[1]) sv67[1]->Release();
 }
 
 } // namespace
@@ -429,7 +436,7 @@ void frame() {
     cb.partSize[0] = (float)(s_partOW > 0 ? s_partOW : 1);
     cb.partSize[1] = (float)(s_partOH > 0 ? s_partOH : 1);
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 6, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 7, &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};

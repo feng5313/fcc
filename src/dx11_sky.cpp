@@ -231,10 +231,14 @@ static void ensureStarBuf() {
     bd.ByteWidth = (UINT)(data.size() * sizeof(float));
     D3D11_SUBRESOURCE_DATA srd = { data.data(), 0, 0 };
     if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_starBuf))) return;
+    // #9656十六轮 驱动崩溃根修: SRV 格式必须与 shader 声明的
+    // StructuredBuffer<float4> stride 一致 (16B/元素) — 旧 R32_FLOAT(4B)
+    // 类型不匹配, 但 t6 从未被绑定 (drawQuad 6槽截断) 从未暴露;
+    // t6 绑定修复后真实采样 → NVIDIA 驱动崩溃/黑屏
     D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
-    sv.Format = DXGI_FORMAT_R32_FLOAT;
+    sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    sv.Buffer.NumElements = (UINT)data.size();
+    sv.Buffer.NumElements = (UINT)(data.size() / 4);
     g_dx11.device->CreateShaderResourceView(s_starBuf, &sv, &s_starSrv);
 }
 
@@ -508,12 +512,20 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     if (cb) g_dx11.context->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srv[6] = {};
-    for (int i = 0; i < nSrv && i < 6; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 6, srv);
+    // t6/t7 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
+    // t6/t7, 会把主渲染管线依赖的残留绑定干掉 → 黑屏/驱动异常 (旧代码只清
+    // t0-t5 安全; 本 pass t6=starBuf 需真实绑定, 扩槽后必须恢复原绑定)
+    ID3D11ShaderResourceView* sv67[2] = {};
+    g_dx11.context->PSGetShaderResources(6, 2, sv67);
+    ID3D11ShaderResourceView* srv[8] = {};
+    for (int i = 0; i < nSrv && i < 8; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 8, srv);
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[6] = {};
     g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
+    g_dx11.context->PSSetShaderResources(6, 2, sv67);   // 恢复主管线绑定
+    if (sv67[0]) sv67[0]->Release();
+    if (sv67[1]) sv67[1]->Release();
 }
 
 // 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)

@@ -99,24 +99,41 @@ void normalizeMean(std::vector<float>& v) {
 
 void uploadTex(const std::vector<uint8_t>& px, int sz,
                ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSrv) {
+    // #9656十六轮: 生成 mipmap 链 — 云/泡沫在掠射角(minification)采样
+    // 无 mip 时高频 worley/perlin 混叠 = 白色细丝条纹 (风主: 严重倒退)
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = sz; td.Height = sz;
-    td.MipLevels = 1; td.ArraySize = 1;
+    td.MipLevels = 0;                    // 自动全链
+    td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_IMMUTABLE;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA srd = {};
-    srd.pSysMem = px.data();
-    srd.SysMemPitch = sz * 4;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, &srd, outTex))) return;
-    D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
-    sv.Format = td.Format;
-    sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    sv.Texture2D.MipLevels = 1;
-    if (FAILED(g_dx11.device->CreateShaderResourceView(*outTex, &sv, outSrv))) {
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, outTex))) return;
+    g_dx11.device->CreateShaderResourceView(*outTex, nullptr, outSrv);
+    if (!*outSrv) { (*outTex)->Release(); *outTex = nullptr; return; }
+    // 初始数据经 staging 上传 mip0, 再 GPU 生成 mips
+    D3D11_TEXTURE2D_DESC st = td;
+    st.MipLevels = 1;
+    st.BindFlags = 0;
+    st.Usage = D3D11_USAGE_STAGING;
+    st.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    st.MiscFlags = 0;
+    ID3D11Texture2D* stage = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&st, nullptr, &stage))) {
         (*outTex)->Release(); *outTex = nullptr;
+        (*outSrv)->Release(); *outSrv = nullptr;
+        return;
     }
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (SUCCEEDED(g_dx11.context->Map(stage, 0, D3D11_MAP_WRITE, 0, &mp))) {
+        memcpy(mp.pData, px.data(), (size_t)sz * sz * 4);
+        g_dx11.context->Unmap(stage, 0);
+        g_dx11.context->CopyResource(*outTex, stage);
+        g_dx11.context->GenerateMips(*outSrv);
+    }
+    stage->Release();
 }
 
 void generate() {
@@ -168,7 +185,9 @@ void generate() {
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
     sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    sd.MinLOD = 0; sd.MaxLOD = 0;
+    sd.MinLOD = 0;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;   // #9656十六轮: mip链可用 (旧0禁用)
+    sd.MipLODBias = 0.0f;
     g_dx11.device->CreateSamplerState(&sd, &s_samp);
 }
 
