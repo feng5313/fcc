@@ -4713,12 +4713,12 @@ int main(int argc, char **argv) {
     throw std::runtime_error(name);
   });
 
-  // #9707/#9710/#9711 看门狗: 主线程注册(500ms超时纪律)+钩子注入+启动
-  // (250ms轮询零CPU); 卡死报告走崩溃报告管线(pending.flag), 启动时由
-  // crashrep::startup() 自动加载弹窗
+  // #9707/#9710/#9711 看门狗: 主线程注册(5s 阈值)+钩子注入+启动;
+  // 卡死报告走崩溃报告管线(pending.flag), 启动时由 crashrep::startup()
+  // 自动加载弹窗
   {
     s_wdMainSlot = watchdog::registerThread("main", "main/frame-loop",
-                                            watchdog::kDefaultTimeoutMs);
+                                            watchdog::kMainThreadTimeoutMs);
     watchdog::setMainThreadSlot(s_wdMainSlot);
     watchdog::setCurrentFileHook(wdCurrentFile);
     watchdog::setRestartHook(wdRestartWithFile);

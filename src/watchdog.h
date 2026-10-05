@@ -10,9 +10,11 @@
 //   * 卡死现场搜集(栈采样/符号化/落盘/弹窗)仅异常路径执行。
 //
 // 超时纪律 (#9711: 所有心跳线程超时 ≤500ms, 否则设计不合理):
-//   * 短循环线程(主循环/mpv渲染/预读worker): 注册 500ms, 循环顶 beat。
+//   * 短循环线程(mpv渲染/预读worker): 注册 500ms, 循环顶 beat。
 //     已知的长单操作(rc_create 最长60s/预读整文件装载/GPU升降级)用
 //     setTimeout() 临时抬高预算并事后复原 — 预算外即视为卡死。
+//   * 主线程 = 帧循环: 单帧可合法超过 500ms(重渲染/驱动抖动),
+//     阈值 kMainThreadTimeoutMs(5s), 连续无心跳才算 UI 真死。
 //   * 事件驱动/IO 等待线程(llm/debug-server/net/hotreload): 本质是"等待"
 //     而非循环卡死, 不适用心跳(#9707 原意归"超时机制", 各自已有内部超时)。
 //
@@ -40,10 +42,14 @@ namespace watchdog {
 inline constexpr int kMaxThreads = 40;
 // #9711 默认超时: 心跳线程一律 500ms(长操作用 setTimeout 临时抬高预算)
 inline constexpr uint32_t kDefaultTimeoutMs = 500;
+// 主线程(帧循环)超时阈值: 单帧可合法超过 500ms
+inline constexpr uint32_t kMainThreadTimeoutMs = 5000;
 
 struct BeatSlot {
     std::atomic<uint64_t> lastBeat{0};       // 最近心跳 tick ms
     std::atomic<uint64_t> bornMs{0};         // 注册时刻(排除启动慢误报)
+    std::atomic<uint64_t> silenceUntil{0};   // 报告静默截止 tick ms; 静默期
+                                             // 内不重复触发, 不受心跳影响
     std::atomic<uint32_t> tid{0};            // 线程 id(栈采样用)
     const char* name = "";                   // 线程名(静态串)
     const char* entry = "";                  // 入口函数名(静态串)

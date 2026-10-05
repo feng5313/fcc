@@ -21,6 +21,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #pragma comment(lib, "dbghelp.lib")
 
@@ -40,6 +42,8 @@ static std::string g_stallHint;
 
 // ── 看门狗自保护: 单飞(同一时刻只做一次现场搜集/弹窗) ──────────────────
 static std::atomic<bool> g_busy{false};
+// 主线程系统弹窗互斥: 上一弹窗未关闭时不叠加新窗
+static std::atomic<bool> g_popupActive{false};
 
 // ── main_dx11 注入的钩子 ────────────────────────────────────────────────
 static const char* (*g_currentFileHook)() = nullptr;
@@ -63,6 +67,7 @@ int registerThread(const char* name, const char* entry, uint32_t timeoutMs) {
     s.lastBeat.store(GetTickCount64(), std::memory_order_relaxed);
     s.tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
     s.reported.store(0, std::memory_order_relaxed);
+    s.silenceUntil.store(0, std::memory_order_relaxed);  // 槽复用清残留静默
     return idx;
 }
 
@@ -239,6 +244,48 @@ const char* stallKindStr(StallKind k) {
     return "?";
 }
 
+// 报告日志尾: 内存 ring 优先, 空时回读日志文件末 4KB 兜底
+std::vector<std::pair<long long, std::string>> tailWithFileFallback(int n) {
+    auto v = logTailLines(n);
+    if (!v.empty()) return v;
+    std::string p = logFilePath();
+    if (p.empty()) return v;
+    int wl = MultiByteToWideChar(CP_UTF8, 0, p.c_str(), -1, nullptr, 0);
+    if (wl <= 0) return v;
+    std::wstring wp(wl - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, p.c_str(), -1, wp.data(), wl);
+    HANDLE f = CreateFileW(wp.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return v;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0) { CloseHandle(f); return v; }
+    const int64_t kTail = 4096;
+    int64_t off = sz.QuadPart > kTail ? sz.QuadPart - kTail : 0;
+    LARGE_INTEGER mv{};
+    mv.QuadPart = off;
+    SetFilePointerEx(f, mv, nullptr, FILE_BEGIN);
+    char buf[kTail + 1];
+    DWORD got = 0;
+    if (!ReadFile(f, buf, (DWORD)(sz.QuadPart - off), &got, nullptr) || !got) {
+        CloseHandle(f);
+        return v;
+    }
+    CloseHandle(f);
+    buf[got] = 0;
+    std::vector<std::string> lines;
+    char* ctx = nullptr;
+    for (char* ln = strtok_s(buf, "\n", &ctx); ln;
+         ln = strtok_s(nullptr, "\n", &ctx))
+        lines.push_back(ln);
+    if (off > 0 && !lines.empty()) lines.erase(lines.begin());  // 首行截半丢弃
+    int start = (int)lines.size() > n ? (int)lines.size() - n : 0;
+    std::vector<std::pair<long long, std::string>> out;
+    for (int i = start; i < (int)lines.size(); i++)
+        out.push_back({0, lines[i]});
+    return out;
+}
+
 // 崩溃报告兼容全文: 标准 header + exc_code=e00d0001 + 3 轮栈 + 日志尾
 std::string buildStallReport(BeatSlot& s, uint64_t stallMs, StallKind kind,
                              int hotFrameIdx, const SampledStack& st0,
@@ -316,12 +363,12 @@ std::string buildStallReport(BeatSlot& s, uint64_t stallMs, StallKind kind,
     const SampledStack* sts[3] = {&st0, &st1, &st2};
     for (int round = 0; round < 3; round++) {
         if (round > 0) {
-            snprintf(buf, sizeof(buf), "[stack sample %d/3]\n", round + 1);
+            snprintf(buf, sizeof(buf), "[stack snapshot %d/3]\n", round + 1);
             out += buf;
         }
         const SampledStack* stx = sts[round];
         if (!stx->ok) {
-            out += " (sample failed)\n";
+            out += " (snapshot failed)\n";
             continue;
         }
         for (int i = 0; i < stx->nFrames; i++) {
@@ -331,7 +378,7 @@ std::string buildStallReport(BeatSlot& s, uint64_t stallMs, StallKind kind,
         }
     }
 
-    auto tail = logTailLines(30);
+    auto tail = tailWithFileFallback(30);
     out += "\n[log tail]\n";
     for (auto& [seq, text] : tail) {
         out += text;
@@ -388,30 +435,133 @@ void saveReport(const std::string& text) {
 
 // 主线程卡死时的系统窗(看门狗线程直接弹 — 它无其他职责)。
 // 返回用户选择: 0=继续等待 1=强制退出 2=重启并重开当前文件。
+// 自建窗口(非 MessageBox): 按钮文案需自定义(强制退出/重启应用/继续等待),
+// MessageBox 按钮系统固定; TaskDialog 需 comctl32 v6 manifest(本项目未启用,
+// 直接链接 v6 导出会致无 manifest 进程无法启动)。
+// 文本区=只读 EDIT 控件: 自带文本选择+右键复制。
+namespace wdpopup {
+constexpr int IDBTN_FORCE = 101;
+constexpr int IDBTN_RESTART = 102;
+constexpr int IDBTN_WAIT = 103;
+constexpr int IDC_TEXT = 200;
+std::wstring g_text;
+int g_result = 0;
+
+LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)l;
+        HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        // 文本区: 只读多行 EDIT(右键复制自带), 内容随窗口宽度换行
+        HWND txt = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", g_text.c_str(),
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                       ES_MULTILINE | ES_READONLY |
+                                       ES_AUTOVSCROLL | WS_VSCROLL,
+                                   14, 14, cs->cx - 28, cs->cy - 68,
+                                   h, (HMENU)(INT_PTR)IDC_TEXT, cs->hInstance, nullptr);
+        SendMessageW(txt, WM_SETFONT, (WPARAM)font, TRUE);
+        // 按钮行: 强制退出 | 重启应用 | 继续等待(默认焦点)
+        const wchar_t* caps[3] = {L"强制退出", L"重启应用", L"继续等待"};
+        const int ids[3] = {IDBTN_FORCE, IDBTN_RESTART, IDBTN_WAIT};
+        int bw = 110, bh = 30, gap = 10;
+        int total = bw * 3 + gap * 2;
+        int x = (cs->cx - total) / 2, by = cs->cy - bh - 14;
+        for (int i = 0; i < 3; i++, x += bw + gap) {
+            HWND b = CreateWindowExW(0, L"BUTTON", caps[i],
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                         BS_PUSHBUTTON,
+                                     x, by, bw, bh, h, (HMENU)(INT_PTR)ids[i],
+                                     cs->hInstance, nullptr);
+            SendMessageW(b, WM_SETFONT, (WPARAM)font, TRUE);
+            if (ids[i] == IDBTN_WAIT) SetFocus(b);
+        }
+        FLASHWINFO fi{};
+        fi.cbSize = sizeof(fi);
+        fi.hwnd = h;
+        fi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+        FlashWindowEx(&fi);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (HIWORD(w) == BN_CLICKED) {
+            g_result = LOWORD(w) == IDBTN_FORCE ? 1
+                     : LOWORD(w) == IDBTN_RESTART ? 2 : 0;
+            DestroyWindow(h);
+        }
+        return 0;
+    case WM_CLOSE:
+        g_result = 0;   // 关闭/Esc = 继续等待
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+}  // namespace wdpopup
+
 int popupFatal(const char* threadName, double stallSec, const char* fileUtf8) {
     // 先落盘由调用方完成(弹窗可能永远不返回 — 用户离开了)
     char msg[1024];
     if (fileUtf8 && fileUtf8[0]) {
         snprintf(msg, sizeof(msg),
-                 "检测到线程卡死!\n\n线程: %s (卡死 %.1f 秒)\n当前文件: %s\n\n"
-                 "报告已保存, 可在崩溃报告窗口提交。\n\n"
-                 "[是] 强制退出   [否] 重启并重新打开   [取消] 继续等待",
+                 "检测到线程卡死!\r\n\r\n线程: %s (卡死 %.1f 秒)\r\n当前文件: %s\r\n\r\n"
+                 "报告已保存, 可在崩溃报告窗口提交。\r\n"
+                 "文本可选中右键复制。",
                  threadName, stallSec, fileUtf8);
     } else {
         snprintf(msg, sizeof(msg),
-                 "检测到线程卡死!\n\n线程: %s (卡死 %.1f 秒)\n\n"
-                 "报告已保存, 可在崩溃报告窗口提交。\n\n"
-                 "[是] 强制退出   [否] 重启   [取消] 继续等待",
+                 "检测到线程卡死!\r\n\r\n线程: %s (卡死 %.1f 秒)\r\n\r\n"
+                 "报告已保存, 可在崩溃报告窗口提交。\r\n"
+                 "文本可选中右键复制。",
                  threadName, stallSec);
     }
-    // MessageBoxW + UTF-16: msg/标题均为 UTF-8 字节(全局 /utf-8 编译),
-    // MessageBoxA 会按 ANSI 代码页(GBK)解释 → 中文乱码(风主 2026-10-05)
-    std::wstring wmsg = fcc::utf8ToWide(msg);
-    std::wstring wtitle = fcc::utf8ToWide("fcc 看门狗");
-    int r = MessageBoxW(nullptr, wmsg.c_str(), wtitle.c_str(),
-                        MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND |
-                            MB_TOPMOST);
-    return r == IDYES ? 1 : r == IDNO ? 2 : 0;
+    wdpopup::g_text = fcc::utf8ToWide(msg);
+    wdpopup::g_result = 0;
+
+    static bool s_reg = [] {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = wdpopup::wndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+        wc.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_WARNING);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"fcc_watchdog_popup";
+        return RegisterClassW(&wc) != 0;
+    }();
+    if (!s_reg) {
+        // 回退: 描述转义式 MessageBoxW(W 版中文不乱码)
+        std::wstring wmsg = wdpopup::g_text;
+        int r = MessageBoxW(nullptr, wmsg.c_str(), L"fcc 看门狗",
+                            MB_YESNOCANCEL | MB_ICONWARNING |
+                                MB_SETFOREGROUND | MB_TOPMOST);
+        return r == IDYES ? 1 : r == IDNO ? 2 : 0;
+    }
+
+    const int W = 560, H = 420;
+    int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
+    int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
+    HWND h = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, L"fcc_watchdog_popup",
+        L"fcc 看门狗", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, sx, sy, W, H,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!h) {
+        int r = MessageBoxW(nullptr, wdpopup::g_text.c_str(), L"fcc 看门狗",
+                            MB_YESNOCANCEL | MB_ICONWARNING |
+                                MB_SETFOREGROUND | MB_TOPMOST);
+        return r == IDYES ? 1 : r == IDNO ? 2 : 0;
+    }
+    ShowWindow(h, SW_SHOW);
+    SetForegroundWindow(h);
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(h, &m)) {   // Tab/Enter/Esc 对话框导航
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    return wdpopup::g_result;
 }
 
 }  // anonymous namespace
@@ -471,11 +621,11 @@ void handleStuck(BeatSlot& s, int slotIdx) {
                          : hotIdx >= 0 ? StallKind::Spinning
                                        : StallKind::Slow;
     if (kind == StallKind::Slow) {
-        // 慢而非卡: 不打扰用户(RIP 在移动=有进展), 日志记录+冷却重武装
+        // 慢而非卡: RIP 在移动=有进展, 仅日志记录, 静默 30s
         LOGW("[watchdog] 线程慢(非卡死): %s %.1fs无心跳, RIP在移动\n",
              s.name, stallMs / 1000.0);
-        s.lastBeat.store(GetTickCount64() - s.timeoutA.load(std::memory_order_relaxed) + 30000,
-                         std::memory_order_relaxed);
+        s.silenceUntil.store(GetTickCount64() + 30000,
+                             std::memory_order_relaxed);
         g_busy.store(false, std::memory_order_release);
         return;
     }
@@ -487,11 +637,15 @@ void handleStuck(BeatSlot& s, int slotIdx) {
          s.name, stallMs / 1000.0);
 
     if (slotIdx == g_mainSlotIdx.load(std::memory_order_acquire)) {
-        // 主线程卡死: 系统窗(强退/重启/等待) — #9716 独立线程执行弹窗,
-        // 看门狗线程立即返回继续扫描(弹窗期间其他线程卡死仍可检出)。
-        // 冷却先置: 弹窗线程按用户选择覆盖。
-        s.lastBeat.store(GetTickCount64() - s.timeoutA.load(std::memory_order_relaxed) + 30000,
-                         std::memory_order_relaxed);
+        // 主线程卡死: 系统窗(强退/重启/等待), 独立线程执行, 看门狗继续扫描
+        s.silenceUntil.store(GetTickCount64() + 30000,
+                             std::memory_order_relaxed);
+        // 上一弹窗未关闭时不叠加新窗(报告已落盘可查)
+        if (g_popupActive.exchange(true, std::memory_order_acq_rel)) {
+            LOGW("[watchdog] 主线程卡死: 系统弹窗已存在, 本次仅落盘不重复弹\n");
+            g_busy.store(false, std::memory_order_release);
+            return;
+        }
         const char* file = g_currentFileHook ? g_currentFileHook() : nullptr;
         const std::string name = s.name;
         const std::string fileStr = file ? file : "";
@@ -500,11 +654,12 @@ void handleStuck(BeatSlot& s, int slotIdx) {
         std::thread([name, fileStr, stallSec, idx]() {
             int choice = popupFatal(name.c_str(), stallSec,
                                     fileStr.empty() ? nullptr : fileStr.c_str());
+            g_popupActive.store(false, std::memory_order_release);
             if (choice == 1)
                 wdRequestForceExit();
             else if (choice == 2)
                 wdRequestRestart(fileStr.empty() ? nullptr : fileStr.c_str());
-            // 0=继续等待: 冷却已置(30s 后可再触发)
+            // 0=继续等待: 静默期过后仍卡死可再触发
             (void)idx;
         }).detach();
     } else {
@@ -519,9 +674,8 @@ void handleStuck(BeatSlot& s, int slotIdx) {
                 g_stallHint = hint;
             }
             g_stallEvent.store(true, std::memory_order_release);
-            // 冷却: 60s 内不重复触发同一线程
-            s.lastBeat.store(GetTickCount64() - s.timeoutA.load(std::memory_order_relaxed) + 60000,
-                             std::memory_order_relaxed);
+            s.silenceUntil.store(GetTickCount64() + 60000,
+                                 std::memory_order_relaxed);
         }
     }
     g_busy.store(false, std::memory_order_release);
@@ -578,13 +732,14 @@ void watchdogMain() {
             // 生后宽限(首帧解码/rc首绑等已知冷启动): 10s 内 4× 预算
             uint64_t grace = (now - born < 10000) ? (uint64_t)to * 4 : to;
             if (rep == 1) {
-                // 已报过: 心跳恢复(或冷却到期)自动重武装, 之后再次卡死可再报;
-                // 卡死持续期(lastBeat 被推后到未来)不重报。
-                if (now - last <= grace)
+                // 已报过: 心跳间隔回到宽限内则重武装; 重报受 silenceUntil 管控
+                if (last <= now && now - last <= grace)
                     s.reported.store(0, std::memory_order_relaxed);
                 continue;
             }
-            if (now - last > grace)
+            // last>now(时钟回拨/残留)不触发; 报告静默期内不重复触发
+            if (last <= now && now - last > grace &&
+                now >= s.silenceUntil.load(std::memory_order_relaxed))
                 handleStuck(s, i);
         }
     }
@@ -612,8 +767,9 @@ void setForceExitHook(void (*exitFn)()) { g_forceExitHook = exitFn; }
 void suspendMainThreadCheck() {
     int idx = g_mainSlotIdx.load(std::memory_order_acquire);
     if (idx < 0 || idx >= kMaxThreads) return;
-    // 退出排空(钩子/配置落盘)可慢: 主线程心跳推后 1h = 冻结检测
-    g_slots[idx].lastBeat.fetch_add(3600ull * 1000, std::memory_order_relaxed);
+    // 退出排空(钩子/配置落盘)可慢: 静默 1h 冻结检测
+    g_slots[idx].silenceUntil.store(GetTickCount64() + 3600ull * 1000,
+                                    std::memory_order_relaxed);
     g_slots[idx].reported.store(1, std::memory_order_relaxed);
 }
 

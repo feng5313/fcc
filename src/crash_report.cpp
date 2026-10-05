@@ -1788,6 +1788,12 @@ void renderPreviewLines(const std::string& preview, const char* childId) {
         }
     }
     ImGui::EndChild();
+    // 右键菜单: 复制报告全文(EndChild 后 child 即 last item, hover 矩形=child)
+    if (ImGui::BeginPopupContextItem((std::string(childId) + "_ctx").c_str())) {
+        if (ImGui::MenuItem(_("复制"), "Ctrl+C", false, true))
+            ImGui::SetClipboardText(preview.c_str());
+        ImGui::EndPopup();
+    }
 }
 
 // 提交状态行（Idle 时占一行空白，保持窗口高度稳定）
