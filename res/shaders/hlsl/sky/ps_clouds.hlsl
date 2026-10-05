@@ -222,7 +222,8 @@ float4 main(PS_IN i) : SV_Target {
     // 层厚=40 OD, 向光od全饱和(e^-34)→多散射octave全灭→光照只剩均匀环境
     // 项 = 平坦白纸剪影根因; 现 900m层≈6 OD → od在octave工作区间, 体积
     // 明暗/厚度滑条直接控制云体不透明感; 密度d为0~1归一化)
-    float sigmaE = 6.0 / max(cloudThick, 100.0);
+    // #9656九轮: 6→7 (饼状根治: 自阴影更深=厚云心暗薄缘亮)
+    float sigmaE = 7.0 / max(cloudThick, 100.0);
     float sigmaS = sigmaE;  // 云滴散射/消光比≈1
     float3 Lacc = 0.0;
     float T = 1.0;
@@ -235,18 +236,20 @@ float4 main(PS_IN i) : SV_Target {
             float od = lightOpticalDepth(p, L);
             // 多散射八度 (Wrenninge): a^n 衰减 + b^n 增益 + 相位逐级展宽
             // od=sigmaE·path: 厚云 od~20 → beer1≈0, 低阶全灭;
-            // b≈1.15 (>1) 让高阶 octaves 补回深部能量 (od=8 → Σ≈0.87 亮核,
-            // od=20 → Σ≈0.31 暗部渐变) — 双衰减(a<1,b<1)会使云内部发黑
+            // b>1 让高阶 octaves 补回深部能量 — 双衰减(a<1,b<1)会使云内部发黑
+            // #9656九轮(饼状根治): gn 1.15→1.06+sigmaE 7 — 高阶补能减弱=
+            // 厚云心更暗/薄缘亮, 明暗梯度=体积立体感(旧版云内部均匀亮=饼)
             float3 ms = 0.0;
             float att = 1.0, gn = 1.0;
             [unroll] for (int n = 0; n < 3; n++) {
                 float beer = exp(-od * sigmaE * att);
                 ms += lightCol * beer * gn * phaseB;
-                att *= 0.25; gn *= 1.15;
+                att *= 0.25; gn *= 1.06;
             }
             // Powder 项: 深处增益边缘 (云的"银衬"感)
             // 八轮b(地平线规范): 暗边是视点相关效果 — 仅视线接近光向时
             // 可见(顺光看云); 背光侧不衰减(powderGate渐变无硬切)
+            // 九轮: 对比深度 0.40→0.60 (边缘暗化更明显=轮廓立体)
             float powder = 1.0 - exp(-od * sigmaE * 2.2);
             float powderGate = smoothstep(-0.2, 0.55, cosT);
             powder = lerp(1.0, powder, powderGate);
@@ -254,13 +257,15 @@ float4 main(PS_IN i) : SV_Target {
             // 环境光: 天空色向灰白偏移 0.62 (云阴影偏灰白, 不返紫蓝);
             // 乘 occl — 全覆盖云幕下天光被遮挡衰减 (E2E storm-sky-dark:
             // 体积修复后od不再饱和, 不乘occl则阴天反而比晴天亮)
+            // 九轮: 垂直梯度加强 0.30+0.70hf→0.15+0.85hf (云底阴影更深=
+            // 底暗顶亮的体积读向, 饼状平面感根治)
             float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62)
                        * occl;
             // #9656五轮: 晨昏云体环境光压暗 (金边对比根因: 云体与金边同亮=
             // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
             amb *= 1.0 - 0.45 * duskGlow;
-            float3 scatter = ms * lerp(1.0, powder, 0.40) * phaseA
-                           + amb * (0.30 + 0.70 * hf)
+            float3 scatter = ms * lerp(1.0, powder, 0.60) * phaseA
+                           + amb * (0.15 + 0.85 * hf)
                            + cloudFlash;   // 云内闪电 (#9656)
             // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
             //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —
@@ -276,18 +281,16 @@ float4 main(PS_IN i) : SV_Target {
             float fwd = pow(saturate(cosT), 4.0);
             float3 silver = lightCol * edgeThin * fwd
                           * (0.55 + 3.2 * duskGlow) * phaseA;
-            // 金边轮廓: (1-4d)^2.2 外缘薄环+峰22 → 描线式金边 (非柔光晕/
-            // 非整面暖洗); 太阳地平线下transmit≈黑(tod18.1实测(0.05,0.01,0)),
-            // 金边色以常数暖橙为主 (4.2)
-            // #9656五轮b: cosT^1.5纯乘在相机背对落日时=0 (z2实测: 太阳方位
-            // 出视野则金边全灭) — 改温和门控0.35+0.65·cosT: 背日侧仍有
-            // 35%金边(夕照镀边观感), 朝日侧满额前向散射
-            // #9656八轮: 幅度增强(风主: tod19.2观察无效果 — 常数2.6→4.2,
-            // 峰18→22, 环带(1-5d)^3→(1-4d)^2.2微放宽)
+            // 金边轮廓: (1-5d)^3 外缘薄环 → 描线式金边 (非柔光晕/非整面暖洗)
+            // #9656五轮b: cosT^1.5纯乘在相机背对落日时=0 — 改温和门控
+            // 0.35+0.65·cosT: 背日侧仍有35%金边, 朝日侧满额前向散射
+            // #9656八轮: 幅度增强(tod19.2观察无效果, 常数2.6→4.2峰18→22)
+            // #9656九轮: 过曝回调 (风主: 云层过亮过曝 — 4.2/22把薄缘全程推
+            // 饱和成洗亮; 描线金边=低常数窄环, 云体明暗主导层次)
             silver += (skSunTransmit(sunDir.y, turbidity) * 3.0
-                     + float3(1.0, 0.42, 0.10) * 4.2)
-                    * pow(saturate(1.0 - d * 4.0), 2.2)
-                    * ((0.35 + 0.65 * saturate(cosT)) * 22.0 * duskGlow)
+                     + float3(1.0, 0.42, 0.10) * 1.7)
+                    * pow(saturate(1.0 - d * 5.0), 3.0)
+                    * ((0.35 + 0.65 * saturate(cosT)) * 9.0 * duskGlow)
                     * max(phaseA, 0.55);
             Lacc += T * (scatter + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);

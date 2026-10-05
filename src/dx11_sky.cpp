@@ -518,12 +518,15 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 
 // 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)
 // (#2100 反馈#3: 不再单独设置; 高=最高设置→全分辨率+最多步数 #9642-3)
+// (#9656九轮: High 100→50 — 雷火/地平线标准: 高配也1/2分辨率march
+// (云低频体积半分无损, 双线性上采样); 全屏4K下100%分辨率72步march
+// =小窗口测试fps虚高/真机卡顿的根因, 半分=天空pass成本×0.25)
 void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps) {
     switch (aq::mode()) {
         case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
         case (int)aq::Mode::Mid:  scalePct = 50; steps = 40; lightSteps = 4; break;
-        case (int)aq::Mode::High: scalePct = 100; steps = 72; lightSteps = 6; break;
-        default:                  scalePct = 75; steps = 56; lightSteps = 5; break;
+        case (int)aq::Mode::High: scalePct = 50; steps = 72; lightSteps = 6; break;
+        default:                  scalePct = 50; steps = 56; lightSteps = 5; break;
     }
 }
 

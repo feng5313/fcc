@@ -398,12 +398,13 @@ float4 main(PS_IN i) : SV_Target {
     // 八轮: noise 从门控改为调制 — 泡沫贴岸就该有, noise 只做斑块纹理
     // 八轮b: 首版实测白天岸带13%亮像素=实心白条无纹理(worley被20%微调
     // 埋没, saturate后全实心) — 改图案主导: worley泡沫斑块直接调制alpha
-    // (0.35+0.65n), 带幅降档(峰1.18), 斑块白度0.2~0.55透水光=真实泡沫观感
-    float bandOut = smoothstep(0.15, 0.40, shore) * 0.22;
-    float bandMid = smoothstep(0.40, 0.68, shore) * 0.38;
-    float bandIn  = smoothstep(0.68, 0.90, shore) * 0.58;
-    float shoreFoam = (bandOut + bandMid + bandIn) * (0.35 + 0.65 * foamNoise)
-                    * (0.82 + 0.18 * sin(time * 0.10 - shore * 9.0 + foamNoise * 6.283));
+    // #9656九轮: "纯粹白边"根治 — 涌浪周期大幅呼吸(0.30~1.0, 泡沫带随
+    // 涌浪拍岸涌上退下, 非恒定白边) + 带幅再降 + 图案权重0.70
+    float bandOut = smoothstep(0.15, 0.40, shore) * 0.18;
+    float bandMid = smoothstep(0.40, 0.68, shore) * 0.30;
+    float bandIn  = smoothstep(0.68, 0.90, shore) * 0.44;
+    float surge = 0.30 + 0.70 * saturate(0.5 + 0.5 * sin(time * 0.35 - shore * 4.0));
+    float shoreFoam = (bandOut + bandMid + bandIn) * surge * (0.30 + 0.70 * foamNoise);
     // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称
     // 小幅涟漪不再触发全面白沫; 旧0.05阈值被尾流场全域击穿)
     // 八轮b: 0.12→0.16 — hover波幅提升后其波谷不再触发白沫(鼠标轨迹白带根治),
@@ -447,7 +448,7 @@ float4 main(PS_IN i) : SV_Target {
     // ── 色调映射 → 显示空间, mask 边缘柔性融合 ──
     float3 oceanDisp = skTonemap(max(col, 0.0), exposure);
     oceanDisp += skDither(i.pos.xy) / 255.0;
-    float bandW = lerp(0.20, 1.10, saturate(edgeFade));   // 范围加倍 (#4)
+    float bandW = lerp(0.40, 2.20, saturate(edgeFade));   // 范围加倍 (风主九轮)
     float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)

@@ -84,7 +84,7 @@ struct Params {
 
     // ── 几何 / 融合 ──
     float horizonV = -1.0f;        // 地平线图片v (<0=自动: 天空mask底/水面mask顶)
-    float edgeFade = 0.5f;         // 线框边缘融合宽度 0~1
+    float edgeFade = 1.0f;         // 线框边缘融合宽度 0~1 (风主九轮: 默认最高)
 
     // 字段级比较 (memcmp 会连 padding 垃圾字节, 误判 changed → 每帧写盘)
     bool operator==(const Params& o) const;

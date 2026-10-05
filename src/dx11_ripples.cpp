@@ -302,9 +302,8 @@ double s_simLastTime = 0.0;
 float s_subStepFrac = 0.0f; // waveSpeed>1 子步分数累加 (时间平均精确控速)
 static constexpr double kSimHz = 60.0;
 static constexpr double kSimDt = 1.0 / kSimHz;
-static constexpr float kMoveStrength = 0.06f;  // hover波幅提升3倍(旧0.02太浅,
-                                               // 风主指示加强; 0.14=点击满档时
-                                               // 连续注入+雨沫联动实测白带轨迹)
+static constexpr float kMoveStrength = 0.14f;  // hover=点击同强度 (风主九轮再指示;
+                                               // 白带已由雨沫门槛0.16根治, 波谷不触发白沫)
 static constexpr float kClickStrength = 0.14f;
 
 float s_perspective = 0.0f;

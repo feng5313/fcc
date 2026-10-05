@@ -228,7 +228,11 @@ float3 starField(float3 rd, float intensity) {
                             float3(0.46, 0.32, 0.32),
                             saturate((0.55 - rift) * 1.7) * 0.55);
         float mwI = band * rift * neb;
-        col += mwCol * (mwI * 0.22 + mwI * mwI * 0.14) * (0.5 + 0.5 * dens) * intensity;
+        // 风主九轮: 银河亮度减半 + 星光强度>1 才从0递增 (≤1=纯净点星夜空
+        // 无银河雾; "像雾气太浓缺乏层次"根治 — 雾带与点星解耦, 星光滑条
+        // 先亮星后银河的分层控制)
+        float mwGate = saturate(intensity - 1.0);
+        col += mwCol * (mwI * 0.11 + mwI * mwI * 0.07) * (0.5 + 0.5 * dens) * mwGate;
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         [unroll] for (int m = 0; m < 3; m++) {
             float cs = (m == 0) ? 840.0 : (m == 1) ? 430.0 : 215.0;
@@ -250,7 +254,7 @@ float3 starField(float3 rd, float intensity) {
             float bM = pow(skHash12(cellM + 13.7), 5.0) * (0.30 + 1.5 * densM);
             float3 tintM = lerp(float3(0.74, 0.82, 1.0), float3(1.0, 0.88, 0.72),
                                 skHash12(cellM + 29.9) * 0.45 + saturate(core) * 0.4);
-            col += tintM * exp(-gM) * bM * intensity * (m == 2 ? 0.85 : 1.0);
+            col += tintM * exp(-gM) * bM * mwGate * (m == 2 ? 0.85 : 1.0);
         }
     }
     return col * intensity * night * night * horizExt;
@@ -415,7 +419,7 @@ float4 main(PS_IN i) : SV_Target {
 
     // mask 边缘柔性融合: edgeFade 控制融合带宽度 (mask 自带模糊柔边,
     // 带宽窄→锐利过渡; 宽→渐进过渡); 范围加倍 (#4)
-    float bandW = lerp(0.20, 1.10, saturate(edgeFade));
+    float bandW = lerp(0.40, 2.20, saturate(edgeFade));   // 范围加倍 (风主九轮)
     float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
