@@ -10,6 +10,11 @@
 
 // DLL 内日志 (直接写 stderr, 不受主程序 g_debugEnabled 影响)
 extern void pluginLog(const char* fmt, ...);
+// #9707: 看门狗心跳桥(mpv_plugin_impl 提供; 老宿主-1安全)
+int fccWatchdogRegister(const char* name, const char* entry, unsigned timeoutMs);
+void fccWatchdogBeat(int slot);
+void fccWatchdogUnregister(int slot);
+void fccWatchdogSetTimeout(int slot, unsigned ms);
 
 #include <cstdio>
 #include <cstring>
@@ -654,6 +659,21 @@ void VideoPlayer::renderThreadFunc() {
     // (实测mt.mp4卡后崩, 崩溃栈upgradeNv→probe→nvoglv64)。
     if (m_rcCreateInRenderThread.load(std::memory_order_acquire))
         glBound = false;
+    // #9707/#9710/#9711: 渲染线程心跳注册(500ms超时纪律; beat=宿主relaxed
+    // 原子零成本)。已知长单操作(rc_create/GPU升降级/预读装载)用
+    // fccWatchdogSetTimeout 临时抬高预算事后复原。卡死时宿主看门狗抓栈/
+    // 落盘(崩溃报告管线)/提示。thread_local 名(实例唯一#序号) — 槽表存裸
+    // 指针须线程存活期有效。
+    static std::atomic<int> s_vpSeq{0};
+    static thread_local char t_wdName[32];
+    snprintf(t_wdName, sizeof(t_wdName), "mpv-render#%d", s_vpSeq.fetch_add(1) + 1);
+    const int wdSlot = fccWatchdogRegister(t_wdName, "renderThreadFunc", 500);
+    // 线程任意路径退出时停检看门狗槽 — 否则 stopRenderThread join 后
+    // 悬空槽在超时后被误报"卡死"(切回图片模式即触发)。
+    struct WdSlotGuard {
+        int slot;
+        ~WdSlotGuard() { fccWatchdogUnregister(slot); }
+    } wdGuard{wdSlot};
     if (m_gpuInterop && m_gpu) {
         if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
             glBound = false;  // 首绑延迟到rc段; 循环内重试同步跳过(见下)
@@ -673,6 +693,7 @@ void VideoPlayer::renderThreadFunc() {
     }
 #endif
     while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
+        fccWatchdogBeat(wdSlot);  // #9707 心跳(relaxed原子, 零成本; -1安全)
         // GL 队列楔死已触发 → 停靠等待主线程 recoverFromGpuWedge()。
         // 拆 interop/重建 SW ctx 必须在主线程做：m_gpu 指针被 acquireGpuFrame/
         // gpuPathActive 等主线程路径裸读（现有时序保证=渲染线程先停），且
@@ -710,7 +731,11 @@ void VideoPlayer::renderThreadFunc() {
                     Sleep(5);   // 未决 — 首个loadFile尚未到达
                     continue;
                 }
+                // rc_create(含GL探测)是已知长单操作(高负载可达60s) —
+                // 看门狗预算窗口(#9711), 事后复原500ms
+                fccWatchdogSetTimeout(wdSlot, 95000);
                 createRenderContextInThread();
+                fccWatchdogSetTimeout(wdSlot, 500);
             }
             Sleep(1);
             continue;
@@ -721,10 +746,15 @@ void VideoPlayer::renderThreadFunc() {
         // （主线程同步执行 upgradeNv/downgrade 含 D3D 设备创建+OpenDevice,
         // 实测 19-290ms, 会造成切换卡顿与 NV 设备抖动楔死。）
         int gpuReq = m_gpuModeReq.exchange(0, std::memory_order_acq_rel);
-        if (gpuReq == 1)
-            handleGpuUpgradeInThread();
-        else if (gpuReq == 2)
-            handleGpuDemoteInThread();
+        if (gpuReq == 1 || gpuReq == 2) {
+            // GPU升降级含D3D设备创建+GL probe(高负载可长) — 预算窗口(#9711)
+            fccWatchdogSetTimeout(wdSlot, 30000);
+            if (gpuReq == 1)
+                handleGpuUpgradeInThread();
+            else
+                handleGpuDemoteInThread();
+            fccWatchdogSetTimeout(wdSlot, 500);
+        }
 
         // ── Ready 预读槽自停靠 ──
         // 首帧已锁存(prefetchDoSync 标记 Ready 后置位)且无 GPU 模式请求时
@@ -1236,7 +1266,22 @@ void VideoPlayer::renderThreadFunc() {
 #endif
         {
             double nowT = (double)GetTickCount64() / 1000.0;
-            if (!m_swRateArmed) {
+            // #9708: seek重置评估(重新热身) — seek期间发布率骤降是解码管线
+            // flush的固有现象, 不是SW渲染能力不足, 误降档后回升门槛过严会
+            // 长期卡低分辨率(seek几次→0.75^n速降, 正常丢帧率92~97%区间
+            // 既不降也不升=卡死在低档)
+            if (m_swEvalResetReq.exchange(false, std::memory_order_acq_rel)) {
+                m_swRateArmed = false;
+                m_swRateStartT = 0.0;
+            }
+            if (m_paused) {
+                // #9708: 暂停期零新帧, 发布率无意义 — 窗口起点持续前移,
+                // 恢复播放后首个窗口即真实发布率
+                m_swRateT0 = nowT;
+                m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
+                m_swRenderMsSum = 0.0; m_swRenderCount = 0;
+                m_swGapMsSum = 0.0; m_swGapCount = 0;
+            } else if (!m_swRateArmed) {
                 // 热身: 0.5s 后开始评估(原先 2s, 卡顿窗口过长)
                 if (m_swRateStartT <= 0) m_swRateStartT = nowT;
                 else if (nowT - m_swRateStartT > 0.5) {
@@ -1277,8 +1322,10 @@ void VideoPlayer::renderThreadFunc() {
                                  "建议降低播放分辨率或换低码率源\n",
                                  m_swScale * 100.0f, rate, cfps);
                     }
-                } else if (rate >= cfps * 0.97 && m_swScale < 1.0f) {
+                } else if (rate >= cfps * 0.93 && m_swScale < 1.0f) {
                     // 只从降级档回升到 1080p 硬顶内的 100%, 绝不升回 4K SW
+                    // #9708: 0.97→0.93 — 正常运行零星丢帧(92~97%)长期不满足
+                    // 97%门槛=降档后卡死低档; 0.93与降档线0.92留1%防震荡
                     if (++m_swGoodWindows >= 2) {
                         m_swGoodWindows = 0;
                         m_swScale = std::min(1.0f, m_swScale / 0.85f);
@@ -3593,6 +3640,7 @@ void VideoPlayer::seek(double seconds) {
         return;
     }
     m_pendingSeekAbsMs.store((int)(seconds * 1000.0 + 0.5), std::memory_order_release);
+    m_swEvalResetReq.store(true, std::memory_order_release); // #9708 seek重置SW发布率评估
     kickPendingControls();
 }
 
@@ -3608,6 +3656,7 @@ void VideoPlayer::seekRelative(double delta) {
     m_pendingSeekRelMs.store((int)(delta * 1000.0 + (delta >= 0 ? 0.5 : -0.5)),
                              std::memory_order_release);
     m_hasPendingSeekRel.store(true, std::memory_order_release);
+    m_swEvalResetReq.store(true, std::memory_order_release); // #9708 seek重置SW发布率评估
     kickPendingControls();
 }
 

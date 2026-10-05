@@ -109,6 +109,30 @@ void fccPluginGlStormEnd() {
         s_hostApi->gl_storm_end();
 }
 
+// #9707/#9710: 看门狗心跳桥 — mpv渲染线程等插件线程经此注册/心跳。
+// 宿主侧relaxed原子(x86普通mov零成本)。老宿主(version<38)返回-1,
+// beat(-1)由调用方判掉(video_player侧inline守卫)。
+int fccWatchdogRegister(const char* name, const char* entry, unsigned timeoutMs) {
+    if (s_hostApi && s_hostApi->version >= 38 && s_hostApi->watchdog_register)
+        return s_hostApi->watchdog_register(name, entry, timeoutMs);
+    return -1;
+}
+void fccWatchdogBeat(int slot) {
+    if (slot < 0) return;
+    if (s_hostApi && s_hostApi->version >= 38 && s_hostApi->watchdog_beat)
+        s_hostApi->watchdog_beat(slot);
+}
+void fccWatchdogUnregister(int slot) {
+    if (slot < 0) return;
+    if (s_hostApi && s_hostApi->version >= 38 && s_hostApi->watchdog_unregister)
+        s_hostApi->watchdog_unregister(slot);
+}
+void fccWatchdogSetTimeout(int slot, unsigned ms) {
+    if (slot < 0) return;
+    if (s_hostApi && s_hostApi->version >= 38 && s_hostApi->watchdog_set_timeout)
+        s_hostApi->watchdog_set_timeout(slot, ms);
+}
+
 #ifdef _WIN32
 bool fccPluginWaitDx11Copies(int maxMs) {
     if (!s_hostApi || !s_hostApi->dx11_copy_issued || !s_hostApi->dx11_copy_completed)
@@ -960,10 +984,25 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
     // 低于 UI，但高于 IDLE，避免预读太慢导致切过去一直停在上一帧
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
+    // #9707/#9711: 预读worker心跳(500ms纪律; 整文件装载是已知长操作用
+    // 预算窗口覆盖; 空闲=200ms cv等待+beat 每轮循环)
+    static std::atomic<int> s_pfSeq{0};
+    char wdName[32];
+    snprintf(wdName, sizeof(wdName), "mpv-prefetch#%d",
+             s_pfSeq.fetch_add(1) + 1);
+    const int wdSlot = fccWatchdogRegister(wdName, "prefetchWorkerMain", 500);
+    struct WdSlotGuard {
+        int slot;
+        ~WdSlotGuard() { fccWatchdogUnregister(slot); }
+    } wdGuard{wdSlot};
     while (!h->workerStop.load(std::memory_order_acquire)) {
+        fccWatchdogBeat(wdSlot);
         // 先排空延迟销毁队列（evict 移交的实例, mpv_terminate_destroy
         // 50-150ms 在此后台执行; 200ms 空闲轮询保证销毁延迟上界）。
+        // 多实例销毁可长 — 预算窗口(#9711)
+        fccWatchdogSetTimeout(wdSlot, 8000);
         drainDisposeQueue(h);
+        fccWatchdogSetTimeout(wdSlot, 500);
         PrefetchReq req;
         bool have = false;
         {
@@ -993,10 +1032,13 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
             if (!inFocus) continue;
         }
         try {
+            // 整文件装载+等首帧(~1.5s/个, 大文件更长) — 预算窗口(#9711)
+            fccWatchdogSetTimeout(wdSlot, 30000);
             prefetchDoSync(h, req.path, req.startTime);
         } catch (...) {
             dbgPrint("[视频] 预读线程异常\n");
         }
+        fccWatchdogSetTimeout(wdSlot, 500);
     }
 }
 

@@ -56,6 +56,9 @@ void testCrashMainTick();   // main 主循环调用（主循环触发点）
 // ---- UI ----
 // 独立崩溃报告窗口（主线程调用）
 void openCrashReportWindow();
+// #9707/#9711: 看门狗卡死报告 — 重载 pending.flag 并打开崩溃报告窗
+// (符号化 callstack + 提交 GitHub 流程复用; 主线程调用)
+void openStallReport();
 void closeCrashReportWindow();
 bool isCrashReportWindowOpen();
 bool isPointInCrashReportWindow(float x, float y);
@@ -85,6 +88,10 @@ bool parseMapSymbols(const std::string& mapText, std::vector<MapSym>& out);
 // 查找 addr 最近的 ≤ 符号 → "name+0xoff"；找不到返回 false
 bool lookupSymbol(const std::vector<MapSym>& sorted, uint64_t rva,
                   std::string& out);
+
+// 报告文本符号化（#9707 看门狗报告复用）：exe 帧附 " -> 可读名+0xoff"。
+// expectMapHash 空 = 不校验 map 指纹（看门狗报告不携带 map_hash）。
+std::string symbolizeText(const std::string& raw, const std::string& expectMapHash);
 
 // MSVC 修饰名 → 人类可读名（dbghelp UnDecorateSymbolName NAME_ONLY，
 // 动态加载 dbghelp.dll）；非修饰名/失败原样返回

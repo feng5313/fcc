@@ -84,6 +84,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include <windowsx.h>
 #include <tlhelp32.h>
 #include <mmsystem.h> // timeBeginPeriod/timeEndPeriod
+#include "watchdog.h"
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "winmm.lib")
 #endif
@@ -1588,6 +1589,30 @@ static void dumpStallThreadSnapshot(double dtMs) {
   CloseHandle(snap);
   dbgPrint("[卡顿现场] 完成, %d线程\n", n);
 }
+
+// ── #9707 看门狗钩子(供 watchdog.cpp 主线程卡死时调用) ──────────────────
+// 当前文件: 主线程卡死后不再改写 currentSource, 跨线程读安全
+static const char* wdCurrentFile() {
+  return g_viewer.currentSource.c_str();
+}
+static void wdRestartWithFile(const char* fileUtf8) {
+  // 重启重开: debugServerRestartProcess(参数=绝对exe+文件); 失败兜底强退
+  std::string launch, wd, err;
+  std::string args = (fileUtf8 && fileUtf8[0])
+                         ? ("\"" + std::string(fileUtf8) + "\"")
+                         : std::string();
+  if (!debugServerRestartProcess(args, launch, wd, err)) {
+    dbgPrint("[watchdog] 重启失败: %s — 强制退出\n", err.c_str());
+    TerminateProcess(GetCurrentProcess(), 1);
+    return;
+  }
+  g_viewer.shouldExit = true;
+}
+static void wdForceExitNow() {
+  // 主线程已死, 正常清理路径不可用; 报告已落盘, 直接终止
+  TerminateProcess(GetCurrentProcess(), 1);
+}
+static int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用)
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
@@ -4688,11 +4713,25 @@ int main(int argc, char **argv) {
     throw std::runtime_error(name);
   });
 
+  // #9707/#9710/#9711 看门狗: 主线程注册(500ms超时纪律)+钩子注入+启动
+  // (250ms轮询零CPU); 卡死报告走崩溃报告管线(pending.flag), 启动时由
+  // crashrep::startup() 自动加载弹窗
+  {
+    s_wdMainSlot = watchdog::registerThread("main", "main/frame-loop",
+                                            watchdog::kDefaultTimeoutMs);
+    watchdog::setMainThreadSlot(s_wdMainSlot);
+    watchdog::setCurrentFileHook(wdCurrentFile);
+    watchdog::setRestartHook(wdRestartWithFile);
+    watchdog::setForceExitHook(wdForceExitNow);
+    watchdog::start();
+  }
+
   // --exit-sec: N秒后自动退出（调试用）
   static double s_exitSecStart = 0;
   while (running) {
     double frameStart = platformGetTime();
     g_frameNo++;   // 主循环帧号(文件级定义见上方)
+    watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
     // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
     crashrep::testCrashMainTick();
     if (exitSec > 0) {
@@ -6635,6 +6674,28 @@ int main(int argc, char **argv) {
           !g_viewer.imageHidden && dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
+        // 天气粒子水面直绘 (#9656五轮): 海洋pass重绘水面mask区域会覆盖先行
+        // 的overlay合成 → 雪/雨/雹在水面上"被海洋遮挡"; 海洋帧后在水面mask
+        // 内再直绘一层 (鱼群若与天气同启会有折射+直绘双份, 罕见组合可接受;
+        // 非海洋帧顺序不变)。 map8=图片放置 (与makeImageXform同公式)。
+        if (s_particleTex) {
+          if (ID3D11ShaderResourceView* wmask =
+                  fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
+            float scX2 = (float)g_dx11.width /
+                         (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+            float scY2 = (float)g_dx11.height /
+                         (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+            float rotRad = g_viewer.rotation * 3.14159265f / 180.0f;
+            float mapRow8[8] = { 1.0f, 0.0f,
+                            (g_viewer.screenW * 0.5f + g_viewer.offsetX) * scX2,
+                            (g_viewer.screenH * 0.5f + g_viewer.offsetY) * scY2,
+                            (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * scX2),
+                            (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * scY2),
+                            cosf(rotRad), sinf(rotRad) };
+            dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
+                                       true, s_particleUseInteropFlip, wmask, mapRow8);
+          }
+        }
       }
 
       // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
@@ -7738,6 +7799,7 @@ int main(int argc, char **argv) {
   }
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
+  watchdog::stop();      // #9707 停看门狗线程(join≤1s; 此后主线程不再beat也不误报)
   hotreload::shutdown();   // 停watcher/GL后台线程(先于粒子GL worker销毁)
   fpk::shutdown();
   platformFsOverlayShutdown(); // 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)

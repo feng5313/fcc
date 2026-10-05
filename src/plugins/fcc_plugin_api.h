@@ -123,7 +123,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 37
+#define FCC_PLUGIN_API_VERSION 38
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -866,6 +866,20 @@ typedef struct FccHostApi {
                                  const char* (*bridge)(const char* domain,
                                                        const char* op,
                                                        const char* jsonArgs));
+
+    // ---- v38: 看门狗心跳桥 (#9707/#9710, append-only) ----
+    // 插件线程(如 mpv 渲染线程)经此注册/心跳; 宿主侧 relaxed 原子实现
+    // (x86 普通 mov, 零性能损失)。register 返回槽句柄(供 beat); 旧宿主
+    // (version<38)返回 -1, beat(-1) 安全无操作。
+    int (*watchdog_register)(const char* name, const char* entry,
+                             unsigned timeoutMs);
+    void (*watchdog_beat)(int slot);
+    // 线程退出时停检本槽 — 防已死线程的槽在超时后误报"卡死"。
+    // beat(-1)/unregister(-1) 均安全无操作。
+    void (*watchdog_unregister)(int slot);
+    // 临时调整槽超时预算(#9711: 默认500ms纪律; 已知长操作如 rc_create
+    // 最长60s/预读整文件装载 临时抬高, 事后复原)。
+    void (*watchdog_set_timeout)(int slot, unsigned ms);
 
 } FccHostApi;
 

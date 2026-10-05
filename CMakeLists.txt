@@ -725,6 +725,7 @@ add_executable(fcc WIN32
     src/llm/llm_agent.cpp      # AI助手agent(工具循环: fcc_rpc/screenshot/lua)
     src/llm/llm_ui.cpp         # AI助手交互窗口(L键)
     src/media_rpc.cpp          # #1863: media/VR rpc域(立体模式/视角远程驱动, 自动化验证)
+    src/video_rpc.cpp          # 视频播放控制rpc域(seek/暂停/音量/速度/info含SW降尺度诊断)
     src/net_rpc.cpp            # net rpc域(TCP/WebSocket客户端+TCP服务端: 联机/实时流底座)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
@@ -771,6 +772,9 @@ if(WIN32)
         src/net/net_http.cpp
         src/updater.cpp
         src/crash_report.cpp
+        # #9707/#9710: 线程心跳/卡死看门狗 — 零性能损失(relaxed原子心跳)
+        src/watchdog.cpp
+        src/watchdog_ui.cpp
         # #2059: 插件/扩展市场 — 设置「扩展」页 GitHub 搜索 + 仓库 zip 下载安装
         src/plugin_market.cpp
         ${PAY_FCC_SRC}

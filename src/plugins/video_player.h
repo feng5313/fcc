@@ -560,6 +560,10 @@ private:
     uint64_t m_swGapCount = 0;
     bool m_swCapHinted = false;                    // 已提示过硬件能力不足(每文件一次)
     int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
+    // #9708: seek/暂停期发布率骤降是管线flush固有现象而非渲染能力不足 —
+    // 主线程 seek()/seekRelative() 置位, 渲染线程评估块消费(重置热身重新评估),
+    // 防seek风暴快速误降档(0.75×/秒)且回升门槛97%过严卡死低档。
+    std::atomic<bool> m_swEvalResetReq{false};
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
     // GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求

@@ -36,6 +36,7 @@
 #include "../particle/particle_ui.h"  // v35: markRpcCallerLuaWorker转发
 #ifdef _WIN32
 #include "../platform_win32.h"  // v36: gpuInitLockAcquire/Release 锁桥
+#include "../watchdog.h"       // v38: 看门狗心跳桥(cb_watchdog_register/beat)
 #endif
 
 #ifdef FCC_USE_DX11
@@ -567,6 +568,32 @@ static void cb_gl_storm_begin() {
 static void cb_gl_storm_end() {
 #ifdef _WIN32
     glStormEnd();
+#endif
+}
+
+// v38: 看门狗心跳桥(#9707/#9710) — 插件线程注册/心跳, 宿主relaxed原子零成本
+static int cb_watchdog_register(const char* name, const char* entry,
+                                unsigned timeoutMs) {
+#ifdef _WIN32
+    return watchdog::registerThread(name, entry, timeoutMs);
+#else
+    (void)name; (void)entry; (void)timeoutMs;
+    return -1;
+#endif
+}
+static void cb_watchdog_beat(int slot) {
+#ifdef _WIN32
+    watchdog::beat(slot);
+#endif
+}
+static void cb_watchdog_unregister(int slot) {
+#ifdef _WIN32
+    watchdog::markDead(slot);   // 线程退出停检(防悬空槽误报)
+#endif
+}
+static void cb_watchdog_set_timeout(int slot, unsigned ms) {
+#ifdef _WIN32
+    watchdog::setTimeout(slot, ms);   // #9711 长操作预算窗口
 #endif
 }
 
@@ -3066,6 +3093,11 @@ void PluginHost::buildHostApi() {
     m_hostApi->gl_window_phase_wait = cb_gl_window_phase_wait;
     m_hostApi->gl_storm_begin = cb_gl_storm_begin;
     m_hostApi->gl_storm_end = cb_gl_storm_end;
+    // v38: 看门狗心跳桥(#9707/#9710 — 插件线程经宿主relaxed原子心跳)
+    m_hostApi->watchdog_register = cb_watchdog_register;
+    m_hostApi->watchdog_beat = cb_watchdog_beat;
+    m_hostApi->watchdog_unregister = cb_watchdog_unregister;
+    m_hostApi->watchdog_set_timeout = cb_watchdog_set_timeout;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;

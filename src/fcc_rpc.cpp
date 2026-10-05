@@ -182,6 +182,7 @@ bool rpcOverlay(const char* op, const nlohmann::json& args, nlohmann::json& out)
 bool rpcPhysics(const char* op, const nlohmann::json& args, nlohmann::json& out); // 本图物理参数域
 bool rpcEditor(const char* op, const nlohmann::json& args, nlohmann::json& out); // 照片编辑器域
 bool rpcMedia(const char* op, const nlohmann::json& args, nlohmann::json& out);
+bool rpcVideo(const char* op, const nlohmann::json& args, nlohmann::json& out); // 视频播放控制域(video_rpc.cpp)
 bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); // 模型浏览/渲染域
 bool rpcXgl(const char* op, const nlohmann::json& args, nlohmann::json& out);   // Lua自注册渲染/计算管线
 bool rpcLlm(const char* op, const nlohmann::json& args, nlohmann::json& out);   // 大模型域(llm/llm_agent.cpp)
@@ -1106,6 +1107,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "physics") == 0) handled = fccrpc::rpcPhysics(op, args, out);
         else if (strcmp(domain, "editor") == 0) handled = fccrpc::rpcEditor(op, args, out);
         else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out);
+        else if (strcmp(domain, "video") == 0) handled = fccrpc::rpcVideo(op, args, out);
         else if (strcmp(domain, "shader") == 0) handled = rpcShader(op, args, out);
         else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
         else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out);

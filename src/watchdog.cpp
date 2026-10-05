@@ -1,0 +1,613 @@
+// ============================================================================
+// watchdog.cpp — 线程心跳/卡死看门狗实现 (#9707/#9710/#9711)
+//
+// 性能红线(#9710): 心跳=relaxed 原子 store; 看门狗 250ms Sleep BELOW_NORMAL;
+// 本文件全部重活(栈采样/报告落盘/弹窗)都在"已确认卡死"的异常路径。
+//
+// 报告(#9711): 崩溃报告兼容格式(exc_code=e00d0001 + "N: mod+rva" 栈行) —
+// crashrep::loadPendingAndSymbolize 解析+symbolizeText MAP 符号化+提交
+// GitHub 流程全复用; 落盘后写 pending.flag, 下次启动崩溃报告窗自动弹出。
+// ============================================================================
+#include "watchdog.h"
+#include "crash_report.h"
+#include "fcc_version.h"
+#include "log.h"
+
+#include <dbghelp.h>
+#include <tlhelp32.h>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#pragma comment(lib, "dbghelp.lib")
+
+namespace watchdog {
+
+BeatSlot g_slots[kMaxThreads];
+std::atomic<int> g_slotCount{0};
+static std::atomic<bool> g_running{false};
+static std::atomic<bool> g_stopReq{false};
+static std::thread g_thread;
+static std::atomic<int> g_mainSlotIdx{-1};
+
+// ── 事件(后台线程卡死 → 主循环 UI 左下角提示) ─────────────────────────
+static std::atomic<bool> g_stallEvent{false};
+static std::mutex g_hintMx;
+static std::string g_stallHint;
+
+// ── 看门狗自保护: 单飞(同一时刻只做一次现场搜集/弹窗) ──────────────────
+static std::atomic<bool> g_busy{false};
+
+// ── main_dx11 注入的钩子 ────────────────────────────────────────────────
+static const char* (*g_currentFileHook)() = nullptr;
+static void (*g_restartHook)(const char*) = nullptr;
+static void (*g_forceExitHook)() = nullptr;
+
+// #9711: 看门狗卡死伪异常码(崩溃报告 exc_code 行; 与真实异常码区隔)
+inline constexpr uint32_t kStallExcCode = 0xe00d0001;
+
+int registerThread(const char* name, const char* entry, uint32_t timeoutMs) {
+    int idx = g_slotCount.fetch_add(1, std::memory_order_acq_rel);
+    if (idx >= kMaxThreads) {
+        g_slotCount.store(kMaxThreads, std::memory_order_release);
+        return -1;
+    }
+    BeatSlot& s = g_slots[idx];
+    s.name = name ? name : "?";
+    s.entry = entry ? entry : "?";
+    s.timeoutA.store(timeoutMs, std::memory_order_relaxed);
+    s.bornMs.store(GetTickCount64(), std::memory_order_relaxed);
+    s.lastBeat.store(GetTickCount64(), std::memory_order_relaxed);
+    s.tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
+    s.reported.store(0, std::memory_order_relaxed);
+    return idx;
+}
+
+bool mainThreadAlive() {
+    int idx = g_mainSlotIdx.load(std::memory_order_acquire);
+    if (idx < 0) return true;   // 主线程未注册(极早期/已停) — 不下结论
+    BeatSlot& s = g_slots[idx];
+    uint64_t last = s.lastBeat.load(std::memory_order_relaxed);
+    uint32_t to = s.timeoutA.load(std::memory_order_relaxed);
+    return GetTickCount64() - last <= (uint64_t)to * 4 + 2000;
+}
+
+bool consumeStallEvent() {
+    return g_stallEvent.exchange(false, std::memory_order_acq_rel);
+}
+
+std::string consumeStallHint() {
+    std::lock_guard<std::mutex> lk(g_hintMx);
+    std::string out;
+    out.swap(g_stallHint);
+    return out;
+}
+
+std::string stallSummary() {
+    std::string out;
+    uint64_t now = GetTickCount64();
+    for (int i = 0; i < g_slotCount.load(std::memory_order_acquire); i++) {
+        BeatSlot& s = g_slots[i];
+        uint32_t to = s.timeoutA.load(std::memory_order_relaxed);
+        if (!to) continue;
+        if (s.reported.load(std::memory_order_relaxed)) continue;
+        uint64_t age = now - s.lastBeat.load(std::memory_order_relaxed);
+        if (age <= to) continue;
+        char line[256];
+        snprintf(line, sizeof(line), "%s: stalled %.1fs (timeout %ums)\n",
+                 s.name, age / 1000.0, to);
+        out += line;
+    }
+    return out;
+}
+
+bool testMode() {
+    char buf[8] = {};
+    DWORD n = GetEnvironmentVariableA("FCC_WATCHDOG_TEST", buf, sizeof(buf));
+    return n > 0 && n < sizeof(buf) && strcmp(buf, "1") == 0;
+}
+
+// ============================================================================
+// 现场搜集(仅异常路径 — 性能无关)
+// ============================================================================
+namespace {
+
+// 目标线程栈采样: Suspend + StackWalk64(进程内符号已由 main_dx11 SEH 路径
+// SymInitialize(GetCurrentProcess) 初始化; 未初始化时帧仍是 mod+rva 可落盘,
+// 加载时 symbolizeText 用 MAP 符号化 — 崩溃报告同款链路)。
+struct SampledStack {
+    uint64_t rip = 0;
+    uint64_t frames[24] = {};
+    int nFrames = 0;
+    bool ok = false;
+};
+
+bool sampleThreadStack(uint32_t tid, SampledStack& out) {
+    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
+    if (!h) return false;
+    if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); return false; }
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    bool ok = false;
+    if (GetThreadContext(h, &ctx)) {
+        out.rip = ctx.Rip;
+        STACKFRAME64 sf{};
+        sf.AddrPC.Mode = AddrModeFlat;
+        sf.AddrStack.Mode = AddrModeFlat;
+        sf.AddrFrame.Mode = AddrModeFlat;
+        sf.AddrPC.Offset = ctx.Rip;
+        sf.AddrStack.Offset = ctx.Rsp;
+        sf.AddrFrame.Offset = ctx.Rbp;
+        HANDLE hP = GetCurrentProcess();
+        int n = 0;
+        while (n < 24) {
+            if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, hP, h, &sf, &ctx, nullptr,
+                             SymFunctionTableAccess64, SymGetModuleBase64, nullptr))
+                break;
+            if (sf.AddrPC.Offset == 0) break;
+            out.frames[n++] = sf.AddrPC.Offset;
+            ok = true;
+            if (sf.AddrFrame.Offset == 0 && n > 1) break;
+        }
+        out.nFrames = n;
+    }
+    ResumeThread(h);
+    CloseHandle(h);
+    out.ok = ok;
+    return ok;
+}
+
+// 地址 → "mod+rva"(帧行 token); 未命中模块 → 16hex 原始地址
+void frameToken(uint64_t addr, char* out, size_t cap) {
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)addr, &hm) &&
+        hm) {
+        wchar_t wpath[MAX_PATH] = {};
+        if (GetModuleFileNameW(hm, wpath, MAX_PATH) > 0) {
+            const wchar_t* base = wpath;
+            for (const wchar_t* q = wpath; *q; q++)
+                if (*q == L'\\' || *q == L'/') base = q + 1;
+            char name[96] = "?";
+            WideCharToMultiByte(CP_UTF8, 0, base, -1, name, 90, nullptr, nullptr);
+            snprintf(out, cap, "%s+0x%llx", name,
+                     (unsigned long long)(addr - (uint64_t)(uintptr_t)hm));
+            return;
+        }
+    }
+    snprintf(out, cap, "0x%llx", (unsigned long long)addr);
+}
+
+// ---- 崩溃报告兼容文本(#9711 复用 crashrep 加载/符号化/提交管线) ----
+// 格式契约(crashrep::parseReportText): 必须含 "exc_code: " 行 + 至少一行
+// " N: mod+rva" 栈帧; time/map_hash 可选; 其余行自由(诊断增强)。
+std::string osVersionStr() {
+    static std::string s_cached;
+    if (!s_cached.empty()) return s_cached;
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    if (!nt) return "Windows (unknown)";
+    typedef LONG (WINAPI *RtlGetVersionFn)(void*);
+    RtlGetVersionFn gv = (RtlGetVersionFn)GetProcAddress(nt, "RtlGetVersion");
+    if (!gv) return "Windows (unknown)";
+    RTL_OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (gv(&vi) == 0) {
+        char b[96];
+        snprintf(b, sizeof(b), "Windows %lu.%lu build %lu",
+                 vi.dwMajorVersion, vi.dwMinorVersion, vi.dwBuildNumber);
+        s_cached = b;
+        return s_cached;
+    }
+    return "Windows (unknown)";
+}
+
+// exe 旁 map.hash(构建期生成, 16 hex) — 崩溃报告 map_hash 行同源
+std::string readMapHash() {
+    wchar_t exe[MAX_PATH * 4] = {};
+    if (GetModuleFileNameW(nullptr, exe, MAX_PATH * 4) == 0) return "";
+    std::wstring dir(exe);
+    size_t p = dir.find_last_of(L'\\');
+    if (p == std::wstring::npos) return "";
+    HANDLE f = CreateFileW((dir.substr(0, p) + L"\\map.hash").c_str(),
+                           GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return "";
+    char buf[64] = {};
+    DWORD got = 0;
+    ReadFile(f, buf, sizeof(buf) - 1, &got, nullptr);
+    CloseHandle(f);
+    std::string h;
+    for (char* q = buf; *q && h.size() < 16; q++)
+        if ((*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'f') ||
+            (*q >= 'A' && *q <= 'F'))
+            h += *q;
+    return h;
+}
+
+// 卡死分类(#9707 第2点: 区分阻塞/死循环/慢)
+enum class StallKind { Blocked, Spinning, Slow };
+const char* stallKindStr(StallKind k) {
+    switch (k) {
+    case StallKind::Blocked: return "blocked (kernel wait / lock / IO)";
+    case StallKind::Spinning: return "busy-loop (hot frame repeats)";
+    case StallKind::Slow: return "slow (RIP moving, not stuck)";
+    }
+    return "?";
+}
+
+// 崩溃报告兼容全文: 标准 header + exc_code=e00d0001 + 3 轮栈 + 日志尾
+std::string buildStallReport(BeatSlot& s, uint64_t stallMs, StallKind kind,
+                             int hotFrameIdx, const SampledStack& st0,
+                             const SampledStack& st1, const SampledStack& st2) {
+    char buf[512];
+    std::string out;
+    out.reserve(6144);
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+
+    // 当前文件(basename + hash16, 崩溃报告脱敏同款)
+    const char* file = g_currentFileHook ? g_currentFileHook() : nullptr;
+    std::string fileRaw, fileHash;
+    if (file && file[0]) {
+        const char* base = file;
+        for (const char* q = file; *q; q++)
+            if (*q == '/' || *q == '\\') base = q + 1;
+        fileRaw = base;
+        uint8_t d[32];
+        crashrep::sha256(fileRaw.data(), fileRaw.size(), d);
+        char hex[33];
+        for (int i = 0; i < 16; i++)
+            snprintf(hex + i * 2, 3, "%02x", d[i]);
+        fileHash.assign(hex, 16);
+    }
+
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatusEx(&ms);
+
+    char ripTok[48]{}, tok[160]{};
+    frameToken(st0.ok ? st0.rip : 0, ripTok, sizeof(ripTok));
+
+    snprintf(buf, sizeof(buf),
+             "=== fcc stall report ===\n"
+             "time: %04d-%02d-%02d %02d:%02d:%02d\n"
+             "version: %s\n"
+             "build: %s\n"
+             "os: %s\n"
+             "kind: watchdog-stall (thread-stuck)\n"
+             "thread: %s (entry %s, tid %u)\n"
+             "stall_ms: %llu (timeout %ums)\n"
+             "symptom: %s\n",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+             FCC_VERSION_STR, FCC_BUILD_TYPE, osVersionStr().c_str(),
+             s.name, s.entry, s.tid.load(std::memory_order_relaxed),
+             (unsigned long long)stallMs,
+             s.timeoutA.load(std::memory_order_relaxed),
+             stallKindStr(kind));
+    out += buf;
+    if (hotFrameIdx >= 0) {
+        frameToken(st0.frames[hotFrameIdx], tok, sizeof(tok));
+        snprintf(buf, sizeof(buf), "hot_frame: %d: %s\n", hotFrameIdx, tok);
+        out += buf;
+    }
+    snprintf(buf, sizeof(buf),
+             "exc_code: %08x\n"
+             "exc_addr: %016llx\n"
+             "exc_module: %s\n"
+             "mem_phys_mb: %lu/%lu\n"
+             "mem_virt_mb: %lu/%lu\n"
+             "file_hash: %s\n"
+             "file_raw: %s\n"
+             "map_hash: %s\n"
+             "stack:\n",
+             kStallExcCode,
+             (unsigned long long)(st0.ok ? st0.rip : 0), ripTok,
+             (unsigned long)(ms.ullAvailPhys >> 20),
+             (unsigned long)(ms.ullTotalPhys >> 20),
+             (unsigned long)(ms.ullAvailVirtual >> 20),
+             (unsigned long)(ms.ullTotalVirtual >> 20),
+             fileHash.c_str(), fileRaw.c_str(), readMapHash().c_str());
+    out += buf;
+
+    const SampledStack* sts[3] = {&st0, &st1, &st2};
+    for (int round = 0; round < 3; round++) {
+        if (round > 0) {
+            snprintf(buf, sizeof(buf), "[stack sample %d/3]\n", round + 1);
+            out += buf;
+        }
+        const SampledStack* stx = sts[round];
+        if (!stx->ok) {
+            out += " (sample failed)\n";
+            continue;
+        }
+        for (int i = 0; i < stx->nFrames; i++) {
+            frameToken(stx->frames[i], tok, sizeof(tok));
+            snprintf(buf, sizeof(buf), " %s%d: %s\n", i < 10 ? " " : "", i, tok);
+            out += buf;
+        }
+    }
+
+    auto tail = logTailLines(30);
+    out += "\n[log tail]\n";
+    for (auto& [seq, text] : tail) {
+        out += text;
+        out += '\n';
+    }
+    out += "=== end ===\n";
+    return out;
+}
+
+// 落盘 crash 目录 + pending.flag(崩溃报告管线: 下次启动自动弹窗/或
+// crashrep::openStallReport() 即时重载)。复用 crashrep 目录约定(exe\crash)。
+void saveReport(const std::string& text) {
+    wchar_t exe[MAX_PATH * 4] = {};
+    if (GetModuleFileNameW(nullptr, exe, MAX_PATH * 4) == 0) return;
+    std::wstring dir(exe);
+    size_t p = dir.find_last_of(L'\\');
+    if (p == std::wstring::npos) return;
+    dir = dir.substr(0, p) + L"\\crash";
+    for (size_t i = 0; i < dir.size(); i++)
+        if (dir[i] == L'\\' && i)
+            CreateDirectoryW(dir.substr(0, i).c_str(), nullptr);
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t wname[96];
+    swprintf(wname, 96, L"\\wd_%04d%02d%02d_%02d%02d%02d.txt",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::wstring path = dir + wname;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD wrote = 0;
+    WriteFile(f, text.data(), (DWORD)text.size(), &wrote, nullptr);
+    CloseHandle(f);
+    // pending.flag(崩溃报告约定): 首行=报告文件名(ASCII), exe=<崩溃实例
+    // exe 目录>(归属比对 — 注意是 exe 目录非 crash 目录, crashrep 的
+    // exeDirLineMatches 与当前 exe 目录比对)
+    char flag[1400];
+    char nameA[96];
+    WideCharToMultiByte(CP_UTF8, 0, wname + 1, -1, nameA, sizeof(nameA),
+                        nullptr, nullptr);  // 去掉前导 '\'
+    std::wstring exeDirW = dir.substr(0, dir.size() - 6);  // 去掉 "\crash"
+    char exeA[1024] = {};
+    WideCharToMultiByte(CP_UTF8, 0, exeDirW.c_str(), -1, exeA,
+                        sizeof(exeA) - 64, nullptr, nullptr);
+    snprintf(flag, sizeof(flag), "%s\nexe=%s\n", nameA, exeA);
+    HANDLE ff = CreateFileW((dir + L"\\pending.flag").c_str(), GENERIC_WRITE,
+                            0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                            nullptr);
+    if (ff != INVALID_HANDLE_VALUE) {
+        WriteFile(ff, flag, (DWORD)strlen(flag), &wrote, nullptr);
+        CloseHandle(ff);
+    }
+}
+
+// 主线程卡死时的系统窗(看门狗线程直接弹 — 它无其他职责)。
+// 返回用户选择: 0=继续等待 1=强制退出 2=重启并重开当前文件。
+int popupFatal(const char* threadName, double stallSec, const char* fileUtf8) {
+    // 先落盘由调用方完成(弹窗可能永远不返回 — 用户离开了)
+    char msg[1024];
+    if (fileUtf8 && fileUtf8[0]) {
+        snprintf(msg, sizeof(msg),
+                 "检测到线程卡死!\n\n线程: %s (卡死 %.1f 秒)\n当前文件: %s\n\n"
+                 "报告已保存, 可在崩溃报告窗口提交。\n\n"
+                 "[是] 强制退出   [否] 重启并重新打开   [取消] 继续等待",
+                 threadName, stallSec, fileUtf8);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "检测到线程卡死!\n\n线程: %s (卡死 %.1f 秒)\n\n"
+                 "报告已保存, 可在崩溃报告窗口提交。\n\n"
+                 "[是] 强制退出   [否] 重启   [取消] 继续等待",
+                 threadName, stallSec);
+    }
+    int r = MessageBoxA(nullptr, msg, "fcc 看门狗", MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    return r == IDYES ? 1 : r == IDNO ? 2 : 0;
+}
+
+}  // anonymous namespace
+
+// ============================================================================
+// 看门狗主循环
+// ============================================================================
+namespace {
+
+void wdRequestRestart(const char* fileUtf8) {
+    if (g_restartHook) g_restartHook(fileUtf8);
+}
+void wdRequestForceExit() {
+    if (g_forceExitHook) g_forceExitHook();
+    else TerminateProcess(GetCurrentProcess(), 1);  // 兜底: 主线程已死
+}
+
+void handleStuck(BeatSlot& s, int slotIdx) {
+    if (g_busy.exchange(true, std::memory_order_acq_rel)) return;  // 单飞
+    s.reported.store(1, std::memory_order_relaxed);
+    const uint64_t tEnter = GetTickCount64();
+    uint64_t stallMs = tEnter - s.lastBeat.load(std::memory_order_relaxed);
+    // 3 轮采样(600ms 间隔) — 多次对比区分阻塞/死循环/慢(#9707 第2点)
+    SampledStack st0{}, st1{}, st2{};
+    uint32_t tid = s.tid.load(std::memory_order_relaxed);
+    sampleThreadStack(tid, st0);
+    Sleep(600);
+    sampleThreadStack(tid, st1);
+    Sleep(600);
+    sampleThreadStack(tid, st2);
+    // #9716 再确认: 采样期间心跳恢复 = 短暂卡顿已自愈, 非真卡死 —
+    // 不打扰用户, 冷却重武装即可(采样仅 Suspend 微秒级, 不伤原线程流程)
+    if (s.lastBeat.load(std::memory_order_relaxed) >= tEnter) {
+        LOGW("[watchdog] 线程已自愈(采样期间恢复心跳): %s 卡了%.1fs\n",
+             s.name, stallMs / 1000.0);
+        s.reported.store(0, std::memory_order_relaxed);
+        g_busy.store(false, std::memory_order_release);
+        return;
+    }
+    const bool sameRip = st0.ok && st1.ok && st2.ok &&
+                         st0.rip == st1.rip && st1.rip == st2.rip;
+    // 死循环热点: 三轮中重复出现次数最多的帧
+    int hotIdx = -1;
+    if (!(st0.ok && st1.ok && st2.ok && sameRip)) {
+        int best = 0;
+        for (int i = 0; i < st0.nFrames && i < 24; i++) {
+            int cnt = 0;
+            for (int j = 0; j < st1.nFrames && j < 24; j++)
+                if (st1.frames[j] == st0.frames[i]) cnt++;
+            for (int j = 0; j < st2.nFrames && j < 24; j++)
+                if (st2.frames[j] == st0.frames[i]) cnt++;
+            if (cnt > best) { best = cnt; hotIdx = i; }
+        }
+    }
+    // 分类: RIP 相同=阻塞; 热点帧重复=死循环; 否则=慢(非卡死)
+    const StallKind kind = sameRip ? StallKind::Blocked
+                         : hotIdx >= 0 ? StallKind::Spinning
+                                       : StallKind::Slow;
+    if (kind == StallKind::Slow) {
+        // 慢而非卡: 不打扰用户(RIP 在移动=有进展), 日志记录+冷却重武装
+        LOGW("[watchdog] 线程慢(非卡死): %s %.1fs无心跳, RIP在移动\n",
+             s.name, stallMs / 1000.0);
+        s.lastBeat.store(GetTickCount64() - s.timeoutA.load(std::memory_order_relaxed) + 30000,
+                         std::memory_order_relaxed);
+        g_busy.store(false, std::memory_order_release);
+        return;
+    }
+
+    std::string report = buildStallReport(s, stallMs, kind, hotIdx, st0, st1, st2);
+    saveReport(report);
+    LOGW("[watchdog] 线程卡死已落盘(%s): %s stall=%.1fs — 崩溃报告窗可查/提交\n",
+         kind == StallKind::Blocked ? "blocked" : "spinning",
+         s.name, stallMs / 1000.0);
+
+    if (slotIdx == g_mainSlotIdx.load(std::memory_order_acquire)) {
+        // 主线程卡死: 系统窗(强退/重启/等待) — #9716 独立线程执行弹窗,
+        // 看门狗线程立即返回继续扫描(弹窗期间其他线程卡死仍可检出)。
+        // 冷却先置: 弹窗线程按用户选择覆盖。
+        s.lastBeat.store(GetTickCount64() - s.timeoutA.load(std::memory_order_relaxed) + 30000,
+                         std::memory_order_relaxed);
+        const char* file = g_currentFileHook ? g_currentFileHook() : nullptr;
+        const std::string name = s.name;
+        const std::string fileStr = file ? file : "";
+        const double stallSec = stallMs / 1000.0;
+        const int idx = slotIdx;
+        std::thread([name, fileStr, stallSec, idx]() {
+            int choice = popupFatal(name.c_str(), stallSec,
+                                    fileStr.empty() ? nullptr : fileStr.c_str());
+            if (choice == 1)
+                wdRequestForceExit();
+            else if (choice == 2)
+                wdRequestRestart(fileStr.empty() ? nullptr : fileStr.c_str());
+            // 0=继续等待: 冷却已置(30s 后可再触发)
+            (void)idx;
+        }).detach();
+    } else {
+        // 后台线程卡死 + 主线程活着: 提示事件 → 主循环左下角提示
+        // (点击 → crashrep::openStallReport() 重载 pending 并开崩溃报告窗)
+        if (mainThreadAlive()) {
+            char hint[96];
+            snprintf(hint, sizeof(hint), "%s 卡死 %.1fs", s.name,
+                     stallMs / 1000.0);
+            {
+                std::lock_guard<std::mutex> lk(g_hintMx);
+                g_stallHint = hint;
+            }
+            g_stallEvent.store(true, std::memory_order_release);
+            // 冷却: 60s 内不重复触发同一线程
+            s.lastBeat.store(GetTickCount64() - s.timeoutA.load(std::memory_order_relaxed) + 60000,
+                             std::memory_order_relaxed);
+        }
+    }
+    g_busy.store(false, std::memory_order_release);
+}
+
+void watchdogMain() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    uint64_t lastTestInject = 0;
+    while (!g_stopReq.load(std::memory_order_acquire)) {
+        Sleep(250);
+        if (g_stopReq.load(std::memory_order_acquire)) break;
+        // 测试模式: 周期注入假事件(验证 UI 提示/落盘/pending.flag 链路)
+        if (testMode()) {
+            uint64_t now = GetTickCount64();
+            if (now - lastTestInject > 45000) {
+                lastTestInject = now;
+                // 崩溃报告兼容假报告(parseReportText 可解析 → 开窗全链路)
+                char ver[160];
+                snprintf(ver, sizeof(ver), "version: %s\nbuild: %s\n",
+                         FCC_VERSION_STR, FCC_BUILD_TYPE);
+                std::string fake =
+                    std::string("=== fcc stall report ===\n"
+                                "time: (test)\n") + ver +
+                    "kind: watchdog-stall (thread-stuck)\n"
+                    "thread: watchdog-test (entry FCC_WATCHDOG_TEST)\n"
+                    "stall_ms: 4200 (timeout 500)\n"
+                    "symptom: blocked (kernel wait / lock / IO)\n"
+                    "exc_code: e00d0001\n"
+                    "exc_addr: 0000000000000000\n"
+                    "exc_module: ntdll.dll+0xa6b2c\n"
+                    "stack:\n"
+                    " 0: ntdll.dll+0xa6b2c\n"
+                    " 1: ntdll.dll+0x5d4e1\n"
+                    " 2: fcc.exe+0x123456\n";
+                saveReport(fake);
+                {
+                    std::lock_guard<std::mutex> lk(g_hintMx);
+                    g_stallHint = "watchdog-test 卡死 4.2s";
+                }
+                g_stallEvent.store(true, std::memory_order_release);
+            }
+        }
+        int n = g_slotCount.load(std::memory_order_acquire);
+        if (n > kMaxThreads) n = kMaxThreads;
+        uint64_t now = GetTickCount64();
+        for (int i = 0; i < n; i++) {
+            BeatSlot& s = g_slots[i];
+            uint32_t to = s.timeoutA.load(std::memory_order_relaxed);
+            if (!to) continue;
+            int rep = s.reported.load(std::memory_order_relaxed);
+            if (rep == 2) continue;  // markDead: 线程已退出, 永不再检
+            uint64_t last = s.lastBeat.load(std::memory_order_relaxed);
+            uint64_t born = s.bornMs.load(std::memory_order_relaxed);
+            // 生后宽限(首帧解码/rc首绑等已知冷启动): 10s 内 4× 预算
+            uint64_t grace = (now - born < 10000) ? (uint64_t)to * 4 : to;
+            if (rep == 1) {
+                // 已报过: 心跳恢复(或冷却到期)自动重武装, 之后再次卡死可再报;
+                // 卡死持续期(lastBeat 被推后到未来)不重报。
+                if (now - last <= grace)
+                    s.reported.store(0, std::memory_order_relaxed);
+                continue;
+            }
+            if (now - last > grace)
+                handleStuck(s, i);
+        }
+    }
+}
+
+}  // anonymous namespace
+
+void start() {
+    if (g_running.exchange(true, std::memory_order_acq_rel)) return;
+    g_stopReq.store(false, std::memory_order_release);
+    g_thread = std::thread(watchdogMain);
+}
+
+void stop() {
+    if (!g_running.exchange(false, std::memory_order_acq_rel)) return;
+    g_stopReq.store(true, std::memory_order_release);
+    if (g_thread.joinable()) g_thread.join();
+}
+
+void setMainThreadSlot(int idx) { g_mainSlotIdx.store(idx, std::memory_order_release); }
+void setCurrentFileHook(const char* (*hook)()) { g_currentFileHook = hook; }
+void setRestartHook(void (*restart)(const char*)) { g_restartHook = restart; }
+void setForceExitHook(void (*exitFn)()) { g_forceExitHook = exitFn; }
+
+void suspendMainThreadCheck() {
+    int idx = g_mainSlotIdx.load(std::memory_order_acquire);
+    if (idx < 0 || idx >= kMaxThreads) return;
+    // 退出排空(钩子/配置落盘)可慢: 主线程心跳推后 1h = 冻结检测
+    g_slots[idx].lastBeat.fetch_add(3600ull * 1000, std::memory_order_relaxed);
+    g_slots[idx].reported.store(1, std::memory_order_relaxed);
+}
+
+}  // namespace watchdog

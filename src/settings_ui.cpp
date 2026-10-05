@@ -38,6 +38,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "softbody_render.h"
 #include "curve.h" // imageShadowEnabled/applyImageBgmPlayback(g_overlay)
 #include "weather_system.h" // 天空/水面属性 → 天气/海洋设置分区 (#2100)
+#include "watchdog.h"       // #9707 fccForceExitNow 冻结主线程卡死检测
 #include "viewer.h"
 #include "font_registry.h"
 #include "photo_editor/editor.h"
@@ -2012,6 +2013,9 @@ FccPreExitFn g_fccPreExitHook = nullptr;
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
   // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
   upd::requestCancel();
+  // #9707: 冻结看门狗主线程卡死检测 — 排空钩子(--lua结果)/配置落盘可慢,
+  // 不应误报"主线程卡死"弹窗
+  watchdog::suspendMainThreadCheck();
   // 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
   // 走钩子 — 排干待打印的 --lua 结果, 保证 fcc_cli 单命令输出不丢。
   if (g_fccPreExitHook) {

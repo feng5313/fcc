@@ -335,6 +335,13 @@ nlohmann::json buildHelpJson() {
                      "mesh_release", "model_to_particle"}));
     dom("media", "媒体播放/立体声/VR投影(#1863)",
         {"status", "set_stereo", "set_vr_view", "set_fov", "set_out_proj"});
+    dom("video",
+        "视频播放控制(与面板/键盘同路径): info=全量快照(含源分辨率frame_w/h"
+        "与SW实际渲染分辨率render_w/h — render<frame=SW降尺度诊断#9708, "
+        "est_fps/gpu_path/tracks)",
+        json::array({"info", "seek", "seek_relative", "pause", "resume",
+                     "toggle_pause", "set_paused", "set_volume", "set_speed",
+                     "set_loop", "frame_step", "position", "duration"}));
     dom("xgl",
         "Lua自注册渲染/计算管线(vs+fs→render末实例化绘制, cs→"
         "update末dispatch, buffers≤4→SSBO binding20..23; 自动uniform: "

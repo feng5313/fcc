@@ -1057,10 +1057,6 @@ bool parseReportText(const std::string& raw, Pending& p) {
     return haveExc && !p.excCode.empty() && !p.rawStack.empty();
 }
 
-// 符号化：exe 模块帧附 " -> 可读名+0xoff"（demangleMsvc 反修饰），并标注
-// exc_module 行、追加一键调用链与未符号化原因 note 行。
-// map 缺失/未命中保持原样=容错。报告携带 map_hash(exe 旁 map.hash 的指纹)
-// 时校验当前 fcc.map — 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
 namespace {
 // "mangled+0xoff" → (mangled, "+0xoff")；后缀非纯 hex 不拆（修饰名中
 // 可能含 '+'，仅认可恰好位于串尾且其后全为 hex 的拆分点）
@@ -1075,105 +1071,6 @@ bool splitSymOffset(const std::string& sym, std::string& name,
     return true;
 }
 }  // anonymous namespace
-
-std::string symbolizeText(const std::string& raw, const std::string& expectMapHash) {
-    std::string exeBase =
-#ifdef CRASH_TESTS
-        !g_testExeBase.empty() ? g_testExeBase :
-#endif
-        (!g_exeBaseName.empty() ? g_exeBaseName : std::string("fcc.exe"));
-    std::vector<MapSym> syms;
-    bool haveSyms = false;
-    std::string note;   // 未符号化原因（附注行，随预览/提交体可见）
-    {
-        std::string mapText;
-        if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
-            note = "note: fcc.map not found next to exe - callstack shown as raw module+rva\n";
-        else if (mapText.size() >= 32u * 1024 * 1024)
-            note = "note: fcc.map too large - callstack shown as raw module+rva\n";
-        else {
-            bool hashOk = true;
-            if (!expectMapHash.empty()) {
-                uint8_t d[32];
-                sha256(mapText.data(), mapText.size(), d);
-                char hex[17];
-                hex16Of(d, hex);
-                hashOk = expectMapHash == hex;
-                if (!hashOk) {
-                    LOGW("[crash] fcc.map 指纹与报告不符(%s != %.16s)，"
-                         "跳过符号化\n", hex, expectMapHash.c_str());
-                    note = "note: fcc.map fingerprint != report map_hash "
-                           "(exe rebuilt after crash?) - callstack NOT symbolized\n";
-                }
-            }
-            if (hashOk) {
-                haveSyms = parseMapSymbols(mapText, syms);
-                if (!haveSyms)
-                    note = "note: fcc.map parse failed - callstack shown as raw module+rva\n";
-            }
-        }
-    }
-    std::vector<std::string> chain;   // 自有模块帧调用链（demangled，连续去重）
-    std::string out;
-    out.reserve(raw.size() + 512);
-    size_t pos = 0;
-    while (pos <= raw.size()) {
-        size_t eol = raw.find('\n', pos);
-        if (eol == std::string::npos) eol = raw.size();
-        std::string line = raw.substr(pos, eol - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        out += line;
-        if (haveSyms) {
-            // 栈帧行（" N: mod+rva"）或异常点行（"exc_module: mod+rva"）
-            std::string tok;
-            bool isFrame = parseStackLineToken(line, tok);
-            if (!isFrame && line.rfind("exc_module: ", 0) == 0)
-                tok = line.substr(12);
-            if (!tok.empty()) {
-                size_t plus = tok.rfind('+');
-                if (plus != std::string::npos) {
-                    std::string mod = toLowerAsciiStr(tok.substr(0, plus));
-                    std::string rvaHex = tok.substr(plus + 1);
-                    if (mod == exeBase &&
-                        !rvaHex.empty() &&
-                        rvaHex.find_first_not_of("0123456789abcdefABCDEF") ==
-                            std::string::npos) {
-                        uint64_t rva = strtoull(rvaHex.c_str(), nullptr, 16);
-                        std::string sym;
-                        if (lookupSymbol(syms, rva, sym)) {
-                            std::string name, off;
-                            if (splitSymOffset(sym, name, off)) {
-                                std::string dm = demangleMsvc(name);
-                                out += " -> ";
-                                out += dm;
-                                out += off;
-                                if (isFrame &&
-                                    (chain.empty() || chain.back() != dm))
-                                    chain.push_back(dm);
-                            } else {
-                                out += " -> ";
-                                out += sym;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        out += '\n';
-        if (eol == raw.size()) break;
-        pos = eol + 1;
-    }
-    if (chain.size() >= 2) {
-        out += "\ncall chain: ";
-        for (size_t i = 0; i < chain.size(); i++) {
-            if (i) out += " <- ";
-            out += chain[i];
-        }
-        out += '\n';
-    }
-    if (!note.empty()) out += note;
-    return out;
-}
 
 void loadPendingAndSymbolize() {
     std::lock_guard<std::mutex> lk(g_stMx);
@@ -1544,6 +1441,112 @@ uint32_t testCrashRotateSeq() {
 
 
 }  // anonymous namespace
+// 符号化：exe 模块帧附 " -> 可读名+0xoff"（demangleMsvc 反修饰），并标注
+// exc_module 行、追加一键调用链与未符号化原因 note 行。
+// map 缺失/未命中保持原样=容错。报告携带 map_hash(exe 旁 map.hash 的指纹)
+// 时校验当前 fcc.map — 不符(崩溃后本地重编译过)则跳过符号化，宁缺毋错。
+// #9707: 由匿名命名空间移至 crashrep 作用域导出(看门狗报告复用);
+// 依赖的内部 helper 经未命名空间 using-directive 仍可见。
+std::string symbolizeText(const std::string& raw, const std::string& expectMapHash) {
+    std::string exeBase =
+#ifdef CRASH_TESTS
+        !g_testExeBase.empty() ? g_testExeBase :
+#endif
+        (!g_exeBaseName.empty() ? g_exeBaseName : std::string("fcc.exe"));
+    std::vector<MapSym> syms;
+    bool haveSyms = false;
+    std::string note;   // 未符号化原因（附注行，随预览/提交体可见）
+    {
+        std::string mapText;
+        if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
+            note = "note: fcc.map not found next to exe - callstack shown as raw module+rva\n";
+        else if (mapText.size() >= 32u * 1024 * 1024)
+            note = "note: fcc.map too large - callstack shown as raw module+rva\n";
+        else {
+            bool hashOk = true;
+            if (!expectMapHash.empty()) {
+                uint8_t d[32];
+                sha256(mapText.data(), mapText.size(), d);
+                char hex[17];
+                hex16Of(d, hex);
+                hashOk = expectMapHash == hex;
+                if (!hashOk) {
+                    LOGW("[crash] fcc.map 指纹与报告不符(%s != %.16s)，"
+                         "跳过符号化\n", hex, expectMapHash.c_str());
+                    note = "note: fcc.map fingerprint != report map_hash "
+                           "(exe rebuilt after crash?) - callstack NOT symbolized\n";
+                }
+            }
+            if (hashOk) {
+                haveSyms = parseMapSymbols(mapText, syms);
+                if (!haveSyms)
+                    note = "note: fcc.map parse failed - callstack shown as raw module+rva\n";
+            }
+        }
+    }
+    std::vector<std::string> chain;   // 自有模块帧调用链（demangled，连续去重）
+    std::string out;
+    out.reserve(raw.size() + 512);
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        size_t eol = raw.find('\n', pos);
+        if (eol == std::string::npos) eol = raw.size();
+        std::string line = raw.substr(pos, eol - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        out += line;
+        if (haveSyms) {
+            // 栈帧行（" N: mod+rva"）或异常点行（"exc_module: mod+rva"）
+            std::string tok;
+            bool isFrame = parseStackLineToken(line, tok);
+            if (!isFrame && line.rfind("exc_module: ", 0) == 0)
+                tok = line.substr(12);
+            if (!tok.empty()) {
+                size_t plus = tok.rfind('+');
+                if (plus != std::string::npos) {
+                    std::string mod = toLowerAsciiStr(tok.substr(0, plus));
+                    std::string rvaHex = tok.substr(plus + 1);
+                    if (mod == exeBase &&
+                        !rvaHex.empty() &&
+                        rvaHex.find_first_not_of("0123456789abcdefABCDEF") ==
+                            std::string::npos) {
+                        uint64_t rva = strtoull(rvaHex.c_str(), nullptr, 16);
+                        std::string sym;
+                        if (lookupSymbol(syms, rva, sym)) {
+                            std::string name, off;
+                            if (splitSymOffset(sym, name, off)) {
+                                std::string dm = demangleMsvc(name);
+                                out += " -> ";
+                                out += dm;
+                                out += off;
+                                if (isFrame &&
+                                    (chain.empty() || chain.back() != dm))
+                                    chain.push_back(dm);
+                            } else {
+                                out += " -> ";
+                                out += sym;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out += '\n';
+        if (eol == raw.size()) break;
+        pos = eol + 1;
+    }
+    if (chain.size() >= 2) {
+        out += "\ncall chain: ";
+        for (size_t i = 0; i < chain.size(); i++) {
+            if (i) out += " <- ";
+            out += chain[i];
+        }
+        out += '\n';
+    }
+    if (!note.empty()) out += note;
+    return out;
+}
+
+
 
 // ============================================================================
 // 生产接线：独立报告窗口 / 文件快照 / Env / worker / --test-crash
@@ -1739,6 +1742,13 @@ void testCrashMainTick() {
 // ---- 窗口状态 API（主线程调用）----
 
 void openCrashReportWindow() { g_winOpen = true; }
+// #9707/#9711: 看门狗卡死报告入口 — 重载 pending.flag(看门狗落盘的
+// wd_*.txt 崩溃兼容报告)并打开崩溃报告窗(符号化 callstack+提交流程全复用)。
+// 主线程调用(左下角提示点击路径)。
+void openStallReport() {
+    loadPendingAndSymbolize();
+    g_winOpen = true;
+}
 void closeCrashReportWindow() {
     g_winOpen = false;
     g_winValid = false;
@@ -2036,6 +2046,7 @@ void renderAboutStarSection() {
 void startup() {}
 void tick(const std::string&) {}
 void openCrashReportWindow() {}
+void openStallReport() {}
 void closeCrashReportWindow() {}
 bool isCrashReportWindowOpen() { return false; }
 bool isPointInCrashReportWindow(float, float) { return false; }
