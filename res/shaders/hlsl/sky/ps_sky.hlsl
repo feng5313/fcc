@@ -189,38 +189,69 @@ float3 starField(float3 rd, float intensity) {
             col += kPCol[pi] * (core + halo) * pl[pi].w;
         }
     }
-    // 银河: 大圆带云絮 + 暗尘埃带; 银道面法向 (J2000 银极 RA192.86°
-    // Dec27.13°) 固定在赤道系 → 随天球旋转 (#9656二轮)
-    // 增强: 带宽聚焦(30) + 内部细纹尺度加密(9/15) + 亮度提升 —
-    // "星河带"质感而非雾团
-    float3 mwN = float3(-0.8676, -0.1984, 0.4560);
-    float bd = dot(rq, mwN);
-    float band = exp(-bd * bd * 30.0);
-    if (band > 0.02) {
-        // 银河 (#9656三轮 固定函数重设计): 旧 skFbm3 星云=积云状白云感;
-        // 改全固定函数 — 带轮廓 + 中央亮核(沿银经) + 固定尘埃暗缝 + 色带
-        // (蓝白外围 → 暖黄核 → 红缘), 零时变噪声零雾团
-        float lon = atan2(rq.x, rq.z);                    // 银经 (近似)
-        float core = exp(-bd * bd * 260.0);               // 中央亮核 (窄)
-        float warp = bd - 0.045 * sin(lon * 2.0 + 0.9);   // 带中心微扭 (真实弯曲)
-        float bandW = exp(-warp * warp * 42.0);
-        // 尘埃暗缝: 银经固定函数 (真实大裂缝在人马-船底方向)
-        float dust = 0.50 + 0.26 * sin(lon * 2.0 + 1.7)
-                   - 0.42 * exp(-pow(sin(lon - 0.8), 2.0) * 6.0)
-                   - 0.18 * exp(-pow(sin(lon + 2.2), 2.0) * 9.0);
-        dust = saturate(dust);
-        float mwI = bandW * dust * (0.42 + 0.58 * core);
-        // 色带: 外围蓝白 → 核心暖黄 → 尘缘暗红
-        float3 mwCol = lerp(float3(0.52, 0.60, 0.86), float3(0.95, 0.83, 0.58), core);
-        mwCol = lerp(mwCol, float3(0.55, 0.36, 0.32), saturate(abs(bd) * 3.2) * 0.5);
-        col += mwCol * mwI * (0.10 + 0.12 * dens) * intensity;
-        // 密集点星: 固定hash网格两层 (星河的"沙"质感, 全固定无噪声)
-        float ms1 = skHash12(floor(rq.xy * 640.0) + floor(rq.zz * 640.0) * 7.31)
-                  * bandW * dust;
-        col += float3(0.85, 0.90, 1.0) * step(0.935, ms1) * 1.5 * intensity;
-        float ms2 = skHash12(floor(rq.xy * 320.0) + floor(rq.zz * 320.0) * 3.71)
-                  * bandW * dust;
-        col += float3(0.68, 0.75, 0.95) * step(0.80, ms2) * 0.5 * intensity;
+    // 银河 (#9656五轮 世界锚定): J2000银道面+恒星时相位下带峰落点随tod漂移,
+    // 实测tod21.5带峰az72°在照片FOV(±42°)外; 一改世界锚定拱峰alt65°又在
+    // 照片天空区(alt≤25°, fovV=62°/horizonV~0.4)之上 — 二改低空斜拱:
+    // 带心 az-42°→alt4° 升至 az+36°→alt23°, 对角斜跨可见天空条带;
+    // 亮星表/背景星照常随天球转, 带与天球解耦 (真实恒星速率下不可察觉);
+    // 弯曲带+固定柏林云絮+尘埃缝+银心色分布+三层密集点星全保留
+    float3 mwN = float3(-0.2384, 0.9219, -0.3053);
+    float bd = dot(rd, mwN);
+    if (bd > -0.30 && bd < 0.30) {
+        float lon = atan2(rd.x, rd.z);   // 世界系 (带静态锚定)
+        float wel = asin(clamp(rd.y, -1.0, 1.0));
+        // 带心弯曲: 多谐波固定函数 (弧形+扭曲, 非直线)
+        float bandC = 0.065 * sin(lon * 2.0 + 0.9)
+                    + 0.040 * sin(lon * 3.0 - 1.2)
+                    + 0.022 * sin(lon * 5.0 + 2.2);
+        float db = bd - bandC;
+        float wMod = 1.0 + 0.30 * sin(lon * 1.7 + 0.4);   // 带宽沿银经变化
+        float band = exp(-db * db * (34.0 / (wMod * wMod)));
+        // 固定柏林云絮结构 (世界系=屏幕上静止图案)
+        float3 fq = rd * 5.5;
+        float neb = skFbm3(fq, 3, 2.6, 0.55) * 0.62
+                  + skFbm3(fq * 3.1 + 7.7, 2, 2.7, 0.55) * 0.38;
+        neb = lerp(0.45, 1.45, saturate(neb * 1.7 - 0.18));
+        // 尘埃暗缝: 银经大裂缝 (人马-船底) + 带内暗缝
+        float rift = 0.52 + 0.24 * sin(lon * 2.0 + 1.7)
+                   - 0.46 * exp(-pow(sin(lon - 0.8), 2.0) * 7.0)
+                   - 0.20 * exp(-pow(sin(lon + 2.2), 2.0) * 10.0)
+                   - 0.18 * exp(-pow((db + 0.045) * 13.0, 2.0))
+                     * saturate(sin(lon * 1.3 + 2.0));
+        rift = saturate(rift);
+        // 银心亮核 (暖金; 世界锚定后置于拱顶右侧 az~17° 可见区内,
+        // 尘埃大裂缝(lon0.8)斜切核缘 = galaxy.jpeg 经典造型)
+        float core = exp(-db * db * 230.0) * exp(-pow(sin(lon - 0.30), 2.0) * 1.8);
+        // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红 (固定函数)
+        float3 mwCol = lerp(lerp(float3(0.42, 0.52, 0.80), float3(0.98, 0.82, 0.55),
+                                 saturate(core * 1.6)),
+                            float3(0.46, 0.32, 0.32),
+                            saturate((0.55 - rift) * 1.7) * 0.55);
+        float mwI = band * rift * neb;
+        col += mwCol * (mwI * 0.22 + mwI * mwI * 0.14) * (0.5 + 0.5 * dens) * intensity;
+        // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
+        [unroll] for (int m = 0; m < 3; m++) {
+            float cs = (m == 0) ? 840.0 : (m == 1) ? 430.0 : 215.0;
+            float2 sc = float2(lon * cs / SKY_PI, wel * cs * 2.0 / SKY_PI);
+            float2 cellM = floor(sc);
+            float hm = skHash12(cellM + 900.7 + m * 37.1);
+            float densM = band * rift * neb;
+            float thrM = lerp(0.996, 0.70, densM);    // 带内密 带外稀
+            if (hm < thrM) continue;                  // 本格不生成
+            float2 spM = 0.5 + (float2(skHash12(cellM + 51.3),
+                                       skHash12(cellM + 77.9)) - 0.5) * 0.9;
+            float lonC = (cellM.x + spM.x) * SKY_PI / cs;
+            float elC  = (cellM.y + spM.y) * SKY_PI / (cs * 2.0);
+            float ceM = cos(elC);
+            float3 dirM = float3(sin(lonC) * ceM, sin(elC), cos(lonC) * ceM);
+            float ch2 = max(2.0 - 2.0 * dot(rd, dirM), 0.0);
+            float sgM = ((m == 0) ? 0.5 : (m == 1) ? 0.8 : 1.15) / pxPerRad;
+            float gM = ch2 / (2.0 * sgM * sgM);
+            float bM = pow(skHash12(cellM + 13.7), 5.0) * (0.30 + 1.5 * densM);
+            float3 tintM = lerp(float3(0.74, 0.82, 1.0), float3(1.0, 0.88, 0.72),
+                                skHash12(cellM + 29.9) * 0.45 + saturate(core) * 0.4);
+            col += tintM * exp(-gM) * bM * intensity * (m == 2 ? 0.85 : 1.0);
+        }
     }
     return col * intensity * night * night * horizExt;
 }

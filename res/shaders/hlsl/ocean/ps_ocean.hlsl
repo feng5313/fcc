@@ -334,8 +334,12 @@ float4 main(PS_IN i) : SV_Target {
         bottom = lerp(bottom, pow(pov.rgb, 2.2), pa);
     }
     float3 absorb = lerp(shallowCol, deepCol, depthN);
+    // #9656五轮: 清澈度单调变暗链 — 旧版散射色由用户深水色主导, 深水色亮于
+    // 照片底色时"越浑越亮"(散射替换了更暗的照片底); 现: 浑浊加深吸收色
+    // (平方压暗) + 散射亮度按清澈度单调缩放 → 低清澈恒更暗
+    absorb = lerp(absorb, absorb * absorb * 2.4, (1.0 - clarity) * 0.65);
     float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
-    scatter *= 0.78 + 0.22 * clarity;    // 浑浊吸光: 低清澈压暗 (#9656三轮)
+    scatter *= 0.38 + 0.62 * clarity;  // 浑浊吸光: 清澈度→水体亮度单调 (#9656五轮)
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
                           saturate(depthAbs));
 
@@ -375,10 +379,11 @@ float4 main(PS_IN i) : SV_Target {
         float3 wn2 = worleyTex.Sample(sampW, fuv + float2(0.37, 0.71)).rgb;
         foamNoise = lerp(foamNoise, dot(wn2, float3(0.52, 0.32, 0.16)), tt * 0.5);
     }
-    // 门限收紧 (#9656二轮实测: worley 合成值分布宽于旧 fbm, 0.30/0.75 门
-    // 覆盖过大 → 全水面白花; 0.50/0.88 = 平静湖面波纹为主泡沫点缀)
-    foamNoise = smoothstep(0.50, 0.88, foamNoise);
-    float crest = smoothstep(0.70, 1.45, ws.crest) * foamNoise;   // 只认高波峰
+    // 门限重标定 (#9656五轮: 可视化实测图集dot加权和分布仅[0,0.2]p99≈0.08,
+    // 旧门限0.50/0.88恒不触发 = 泡沫全灭"滑条无反应"根因; 拉宽到全幅再门控)
+    foamNoise = saturate(foamNoise * 4.8);
+    foamNoise = smoothstep(0.25, 0.82, foamNoise);
+    float crest = smoothstep(0.40, 1.20, ws.crest) * foamNoise;   // 波高0.2~0.4也可见浪尖花
     crest *= saturate(1.0 - distFade * 0.6);
     // 岸边泡沫三排波次带 (#9656二轮): 按靠岸度分区, 每带独立门控+沿深度
     // 错相呼吸 (涌浪依次拍岸), 外沿带最弱先起 → 渐强到贴岸主带, 全程无
@@ -393,14 +398,18 @@ float4 main(PS_IN i) : SV_Target {
     float rainFoam = smoothstep(0.12, 0.42, -rip.z) * foamNoise;
     float foamRaw = (crest + shoreFoam + rainFoam) * foamAmt;
     // 大尺度羽化: worley 低频通道只做衰减 (0.55~1.0) — 泡沫斑块轮廓
-    // 二次柔化但绝不新增覆盖区域 (0 覆盖处仍为 0); 静态 (#9656)
-    float feather = smoothstep(0.30, 0.55, worleyTex.Sample(sampW, xz * 0.22).r);
+    // (#9656五轮: 门限0.30/0.55对图集R通道同样过高恒≈0=泡沫再腰斩, 重标定)
+    float feather = smoothstep(0.06, 0.28, worleyTex.Sample(sampW, xz * 0.22).r);
     foamRaw = min(foamRaw, 1.30) * lerp(0.55, 1.0, feather);
     float foam = saturate(foamRaw);
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);
+    // 浑浊整体压暗 (#9656五轮: 折射链已单调但仅占F补集, 掠射区反射主导=
+    // 滑条观感"无反应"; 泡沫/耀斑/闪电除外, 水体(折射+反射)按(1-c)²单调
+    // 压暗 — c=1 字节等价旧版, c=0.45(风主档)≈-14%, c=0.05≈-41%)
+    col *= 1.0 - 0.45 * (1.0 - clarity) * (1.0 - clarity);
     // 掠射水下透出补偿 (#9657续): 鱼群栖息于视野中心带 = 掠射水面, 那里
     // Fresnel F≈1 关闭折射通路 → 鱼完全不可见。真实浅水湖远看仍见鱼(散射
     // 透光), 按反射强度补一份吸收染色的粒子色, 泡沫/太阳耀斑在其上覆盖 =
@@ -411,7 +420,8 @@ float4 main(PS_IN i) : SV_Target {
     }
     col += spec;
     // 闪电打光 (#9632): 环境天光瞬提 + 镜面反射分量随掠射角增强 (闪光海道)
-    col += hazeCol * flashI * 1.6 + reflCol * flashI * F * 2.2;
+    // #9656五轮: ×0.3 (风主: 非天空区域闪光过亮 — 0.30基准下水域打光仍刺眼)
+    col += hazeCol * flashI * 0.5 + reflCol * flashI * F * 0.65;
     float3 foamCol = lerp(hazeCol, float3(0.9, 0.94, 1.0), 0.55) * (0.4 + 0.6 * dayF);
     col = lerp(col, foamCol, saturate(foam));
 

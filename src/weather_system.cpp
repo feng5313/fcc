@@ -523,6 +523,12 @@ void syncWeatherParticles(float dt) {
     // 60m/s≈旧满档3, 300m/s=15(飓风级粒子横扫))
     const float windRad = p.cloudWindDir * 3.14159265f / 180.0f;
     const float windStr = p.cloudWind * 0.05f;
+    // 风漂移余量 (#9656五轮: 实测cloudWind=14/dir250°下雪雹出生后被横扫
+    // 出画面(posX达-5718, 一屏仅剩零星) — 顶部发射带向上风侧外扩漂移行程,
+    // 雪从顶部落入并横穿画面; rate×bandMul维持画面内密度不变)
+    const float windXN = sinf(windRad) * windStr;             // [-1..1]+
+    const float driftW = fabsf(windXN) * sw * 1.5f;           // 漂移行程(图宽比)
+    const float bandMul = 1.0f + driftW / (sw > 1.0f ? sw : 1.0f);
 
     static int s_precipId = -1;
     static int s_precipKind = -1;
@@ -554,10 +560,11 @@ void syncWeatherParticles(float dt) {
         c.textureIndex = -1;
         if (topBand) {
             // createCustomEmitter mode1 (雨/雪/雹): 图外顶带出生落入画面
-            c.posX = 0.0f;
+            // #9656五轮: 带向上风侧偏移+外扩 (雪雹被云风横扫出画面根治)
+            c.posX = -windXN * driftW * 0.5f;   // 上风侧偏移 (风把粒子吹进画面)
             c.posY = sh * 0.5f + sh * 0.15f;
             c.posZ = 0.0f;
-            c.sizeX = sw;
+            c.sizeX = sw + driftW;
             c.sizeY = sh * 0.15f;
             c.sizeZ = 200.0f;
         } else {
@@ -576,7 +583,9 @@ void syncWeatherParticles(float dt) {
             // (#9656二轮: 修复粒子风向与云风向视觉效果相反)
             c.windBaseX = sinf(windRad) * windStr;
             c.windBaseY = -cosf(windRad) * windStr;
-            c.windTurbulence = 1.0f;   // 面板默认湍流
+            // #9656五轮: 湍流 1.0 太强 (雪乱舞/雹上升观感来源), 降 0.3~0.6
+            // (I 在 lambda 之后声明, 此处直接钳制取值)
+            c.windTurbulence = 0.3f + 0.3f * clampf(p.precipIntensity, 0.05f, 1.0f);
         }
     };
 
@@ -595,55 +604,116 @@ void syncWeatherParticles(float dt) {
             alpha = 0.25f + 0.45f * I;           // 不透明度 0.25~0.70
             vfxA = 0.55f + 0.40f * I;            // 雨丝视觉密度 0.55~0.95
             break;
-        case 3:  // 雪 (flake变体0; 发射率8~120/大小8~40/上限600)
+        case 3:  // 雪 (flake变体0; #9656五轮: 大小域2~10随强度, 湍流0.3~0.6)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = 8.0f + 112.0f * I;
-            maxp = 600; tex = 0; size = 8.0f + 32.0f * I;
+            rate = (8.0f + 112.0f * I) * bandMul;   // 带外扩×带宽维持屏内密度
+            // 六轮: flake终端坠速=famK0.14×1600=224px/s — 寿命10s(家族默认)
+            // =2240px行程才够全屏穿越(屏高2137+屏外顶带); 速率×10s需上限1000
+            maxp = (int)(1000.0f * bandMul + 0.5f);
+            tex = 0; size = 2.0f + 8.0f * I;
             break;
-        case 4:  // 冰雹 (实心雹变体4; 同雪增强域+减速修复不显示)
+        case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = 8.0f + 112.0f * I;
-            maxp = 600; tex = 4; size = 8.0f + 32.0f * I;
+            rate = (8.0f + 112.0f * I) * bandMul;
+            maxp = (int)(600.0f * bandMul + 0.5f);
+            tex = 4; size = 3.0f + 9.0f * I;
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
     }
 
+    // #9656五轮: 发射器槽位归属校验 — clearEmitters(切图sidecar应用/面板
+    // 重建/applySettingsList)清空全部发射器后, s_precipId失效且槽位可能被
+    // sidecar发射器复用; 旧逻辑按id盲写=污染用户slot + 天气发射器永久消失
+    // (雪雹只显示sidecar旧雹槽/参数全错乱的根因)。签名=type+textureIndex。
+    auto ownEmitterValid = [&](int id, int wantType, int wantTex) {
+        if (id < 0 || id >= ps->getEmitterCount()) return false;
+        const particles::EmitterConfig& c = ps->getEmitter(id);
+        return c.type == wantType && c.textureIndex == wantTex;
+    };
     if (pType < 0) {
-        if (s_precipId >= 0) { ps->removeEmitter(s_precipId); s_precipId = -1; s_precipKind = -1; }
-    } else if (s_precipKind != p.precipKind) {
-        if (s_precipId >= 0) ps->removeEmitter(s_precipId);
-        particles::EmitterConfig c;
-        mkBase((particles::ParticleType)pType, c, true);   // 顶部出生带 (#9656三轮)
-        c.emitRate = rate;
-        c.maxParticles = maxp;
-        c.textureIndex = tex;
-        c.colorAlpha = alpha;
-        c.vfxA = vfxA;
-        if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
-        // 冰雹修复 (#9656二轮): 1600px/s基准+图外出生带 → 穿越0.6s且尺寸小
-        // = 视觉"毫无效果"; 减速到420px/s (可见坠落轨迹) + 寿命3.2s
-        if (p.precipKind == 4) {
-            c.speedOverride = 420.0f;
-            c.lifeOverride = 3.2f;
+        // 关降水: 只移除确实归属我们的槽 (防误杀sidecar复用槽)
+        // 七轮: 同款规避 — 置rate=0+定向清场+销毁, 不依赖remove→复用链
+        if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
+            particles::EmitterConfig& c = ps->getEmitter(s_precipId);
+            const int t = c.type;
+            if (t == (int)particles::ParticleType::Rain ||
+                t == (int)particles::ParticleType::SnowHail) {
+                c.emitRate = 0.0f;
+                ps->killEmitterParticles({s_precipId});
+                ps->removeEmitter(s_precipId);
+            }
         }
-        applyWind(c, false);
-        s_precipId = ps->addEmitter(c);
-        s_precipKind = p.precipKind;
-    } else if (s_precipId >= 0) {
-        // 已存在: 实时同步速率/容量/密度/透明度/大小/风 (强度滑条即时生效)
-        particles::EmitterConfig& c = ps->getEmitter(s_precipId);
-        c.emitRate = rate;
-        c.maxParticles = maxp;
-        c.vfxA = vfxA;
-        c.colorAlpha = alpha;
-        if (size > 0.0f) c.sizeOverride = size;
-        applyWind(c, false);
+        s_precipId = -1; s_precipKind = -1;
+    } else {
+        const bool kindChanged = (s_precipKind != p.precipKind);
+        const bool stale = kindChanged || !ownEmitterValid(s_precipId, pType, tex);
+        if (stale) {
+            // 槽位被他人复用时不remove (归属他人), 直接新建自愈
+            particles::EmitterConfig c;
+            mkBase((particles::ParticleType)pType, c, true);   // 顶部出生带 (#9656三轮)
+            c.emitRate = rate;
+            c.maxParticles = maxp;
+            c.textureIndex = tex;
+            c.colorAlpha = alpha;
+            c.vfxA = vfxA;
+            if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
+            // 冰雹 (#9656二轮减速可见轨迹 + 六轮全屏穿越): 雹famK=1.2 →
+            // 700×1.2=840px/s; GPU cs_emit对雹寿命钳2.8s (hv4-9防堆积) →
+            // 840×2.8=2352px ≥ 全屏行程(屏2137+屏外带) — 不再下半屏消失
+            if (p.precipKind == 4) {
+                c.speedOverride = 700.0f;
+                c.lifeOverride = 2.8f;
+            }
+            // #9656五轮: 天气降水温和风耦合 — 方向与云风线性同源(风向不变),
+            // 幅度0.35 (type默认0.8在cloudWind≥14时横扫出屏); 极端风40m/s仍
+            // 达原0.66水平=暴风雪观感保留。
+            c.windFactorOverride = 0.35f;
+            // 雪寿命=家族默认10s (六轮: flake终端坠速224px/s×10s=2240px
+            // 全屏穿越; 湍流已降0.3~0.6+坠速主导, 无上升滞留堆积, 不再钳短)
+            applyWind(c, false);
+            if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
+                // 七轮: 旧槽归属我方(type8/rain同族) → 就地改写+定向清场
+                // (面板参数变更同语义), 不走 remove→add 复用路径 —
+                // #9733实测该路径GPU配额计数(2+slot)中毒, 槽内零发射
+                // (clear重建新槽立即恢复, 同config排除参数因素);
+                // 归属他人(如sidecar槽)不动其槽, 走新建。
+                particles::EmitterConfig& old = ps->getEmitter(s_precipId);
+                if (old.type == (int)particles::ParticleType::SnowHail ||
+                    old.type == (int)particles::ParticleType::Rain) {
+                    old = c;                          // 就地改写(槽位/几何不变)
+                    ps->killEmitterParticles({s_precipId});  // 旧参数粒子清场(面板语义)
+                } else {
+                    s_precipId = ps->addEmitter(c);   // 他人槽: 新建
+                }
+            } else {
+                s_precipId = ps->addEmitter(c);
+            }
+            s_precipKind = p.precipKind;
+        } else {
+            // 已存在: 实时同步速率/容量/密度/透明度/大小/风 (强度滑条即时生效)
+            particles::EmitterConfig& c = ps->getEmitter(s_precipId);
+            c.emitRate = rate;
+            c.maxParticles = maxp;
+            c.vfxA = vfxA;
+            c.colorAlpha = alpha;
+            if (size > 0.0f) c.sizeOverride = size;
+            applyWind(c, false);
+        }
     }
 
     // 闪电bolt发射器 (#9656-D/三轮): 常态零速率; 云外bolt事件开0.05s
     // 发射窗 (90/s≈3~4根); 发射域=闪点邻域 (bolt出现在云闪处, 视觉连贯)
+    // (#9656五轮: 同降水发射器槽位归属校验, clearEmitters后自愈重建)
+    const bool lightValid = s_lightId >= 0 && s_lightId < ps->getEmitterCount()
+        && ps->getEmitter(s_lightId).type == (int)particles::ParticleType::Lightning;
     if (p.lightning <= 1e-4f) {
-        if (s_lightId >= 0) { ps->removeEmitter(s_lightId); s_lightId = -1; }
+        // 七轮: 关闭路径同降水 — 就地置rate=0+清场, 不走removeEmitter
+        // (复用链槽位中毒同款规避; remove被吞/复用后残留s_lightId幽灵写)
+        if (lightValid) {
+            ps->getEmitter(s_lightId).emitRate = 0.0f;
+            ps->killEmitterParticles({s_lightId});
+        }
+        s_lightId = -1;
         s_boltWin = 0.0f;
     } else {
         if (s_boltWin > 0.0f) s_boltWin -= dt;
@@ -651,7 +721,7 @@ void syncWeatherParticles(float dt) {
         // 闪点 (图片UV) → 粒子坐标 (+Y上); 邻域盒
         const float bx = (g_state.flashX - 0.5f) * sw;
         const float by = (0.5f - g_state.flashY) * sh;
-        if (s_lightId < 0) {
+        if (!lightValid) {
             particles::EmitterConfig c;
             mkBase(particles::ParticleType::Lightning, c, false);
             c.posX = bx;

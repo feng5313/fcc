@@ -96,26 +96,27 @@ float cloudShape(float3 p) {
                          skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
     float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
 
-    // 内部演化 (#9649/#9656三轮): 两个静态相位场乒乓交叉淡化 — 云体原地
-    // 生长/消亡 (延时摄影翻滚), 无方向平移/无正弦扭曲; evolve=0 走单
-    // 采样路径 = 旧观感字节等效。
-    // 三轮: 相位进度经双尺度高频场空间调制 (~1km 宏观区 + ~400m 次级
-    // 混合) → 相邻云团各自错相 = 随机分布的独立生长/消亡方向 (整层
-    // 同步胀缩的根治); 速度×5 (evolve=1 → 12s一轮)
+    // 内部演化 (#9649/#9656五轮三改): 区域阈值摆动+摆动band雾化 — 各云团
+    // 独立生长/消亡 (延时摄影), 无方向平移。二改(纯±0.15阈值摆动)实测云场
+    // 孤岛化=剪纸硬边碎块(z2/AB实证): thr抬过fbm峰值后残留圆孤岛, 0.20窄
+    // remap带在远景掠射下=硬描边。三改: 摆动端点同步加宽remap带(0.20→0.55)
+    // → 云缘雾化消散(絮状蒸散), 摆幅降至±0.11限孤岛化; evolve=0 时band恒
+    // 0.20 字节等效。旧双相位双形态场(成本+140%=帧率暴降)已废弃。
     float shape = skFbm3(wq, 5, 2.42, 0.52);
-    if (evolve > 0.01) {
-        float3 wq2 = wq + float3(37.7, 11.3, 53.1);   // 大偏移去相关第二相位
-        float ph = time * evolve * (5.0 / 60.0);
-        float v1 = skFbm3(wq * 0.90 + 17.0, 2, 2.7, 0.55);
-        float v2 = skFbm3(wq * 2.30 + 91.0, 2, 2.7, 0.55);
-        float local = frac(ph + v1 * 1.05 + v2 * 0.42);
-        float tt = abs(local * 2.0 - 1.0);            // 0→1→0 乒乓
-        shape = lerp(shape, skFbm3(wq2, 5, 2.42, 0.52), tt);
-    }
     // 覆盖率→密度阈值: fbm 分布均值≈0.50, c=0.62 时阈值≈均值
     // (c=0 → 全无云; c=1 → 全覆盖); remap 带宽 0.20 控制云体饱满度
     float thr = clamp(0.46 + (0.62 - saturate(coverage)) * 0.8, 0.05, 0.95);
-    float d = skRemap(shape, thr, thr + 0.20, 0.0, 1.0);
+    float swing = 0.0;   // 区域摆动量 (evolve=0 恒0)
+    if (evolve > 0.01) {
+        float ph = time * evolve * (5.0 / 60.0);
+        float v1 = skFbm2(wq.xz * 0.90 + 17.0, 2, 2.7, 0.55);
+        float v2 = skFbm2(wq.xz * 2.30 + 91.0, 2, 2.7, 0.55);
+        float local = frac(ph + v1 * 1.05 + v2 * 0.42);
+        float tt = 0.5 - 0.5 * cos(local * 6.2831853);   // 0→1→0 平滑乒乓
+        swing = tt - 0.5;
+        thr = clamp(thr + swing * 0.22, 0.05, 0.95);
+    }
+    float d = skRemap(shape, thr, thr + 0.20 + 0.70 * abs(swing), 0.0, 1.0);
     d *= hp;
     if (d <= 0.004) return 0.0;
 
@@ -193,8 +194,12 @@ float4 main(PS_IN i) : SV_Target {
     float nSteps = clamp(steps, 12.0, 96.0);
     float dt = max(5.0, cloudThick * 0.02);
     float dtCap = max(dt * 2.0, cloudThick * 0.25);
-    float jitter = skHash12(i.pos.xy + frameId * 17.13) ;
-    float t = t0 + dt * jitter;
+    // #9656五轮: 起始白噪hash→IGN交错梯度噪(空间结构化), 且逐步黄金比例
+    // 相位抖动(步进均值恒1.0) — 旧版只抖起点, 远区dt膨胀到厚·0.25后常t面
+    // 量化=云缘横向条纹(风主实测); 逐步随机化将条带转为细颗粒噪声
+    float ignP = 0.06711056 * i.pos.x + 0.00583715 * i.pos.y + frameId * 0.0871;
+    float ign = frac(52.9829189 * frac(ignP));
+    float t = t0 + dt * ign;
 
     float cosT = dot(rd, L);
     // 主相位 (强前向) + 宽相位 (多次散射近似)
@@ -241,6 +246,9 @@ float4 main(PS_IN i) : SV_Target {
             // 体积修复后od不再饱和, 不乘occl则阴天反而比晴天亮)
             float3 amb = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35, 0.62)
                        * occl;
+            // #9656五轮: 晨昏云体环境光压暗 (金边对比根因: 云体与金边同亮=
+            // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
+            amb *= 1.0 - 0.45 * duskGlow;
             float3 scatter = ms * lerp(1.0, powder, 0.40) * phaseA
                            + amb * (0.30 + 0.70 * hf)
                            + cloudFlash;   // 云内闪电 (#9656)
@@ -258,16 +266,21 @@ float4 main(PS_IN i) : SV_Target {
             float fwd = pow(saturate(cosT), 4.0);
             float3 silver = lightCol * edgeThin * fwd
                           * (0.55 + 3.2 * duskGlow) * phaseA;
-            // 金边轮廓: (1-4d)^2 收窄到最外缘薄环 → 描边式金边 (非整面暖洗)
+            // 金边轮廓: (1-5d)^3 更窄外缘薄环+峰18 → 描线式金边 (非柔光晕/
+            // 非整面暖洗); 太阳地平线下transmit≈黑(tod18.1实测(0.05,0.01,0)),
+            // 金边色以常数暖橙为主 (2.6)
+            // #9656五轮b: cosT^1.5纯乘在相机背对落日时=0 (z2实测: 太阳方位
+            // 出视野则金边全灭) — 改温和门控0.35+0.65·cosT: 背日侧仍有
+            // 35%金边(夕照镀边观感), 朝日侧满额前向散射
             silver += (skSunTransmit(sunDir.y, turbidity) * 3.0
-                     + float3(1.0, 0.42, 0.10) * 1.6)
-                    * pow(saturate(1.0 - d * 4.0), 2.0)
-                    * (pow(saturate(cosT), 1.5) * 7.0 * duskGlow)
-                    * max(phaseA, 0.5);
+                     + float3(1.0, 0.42, 0.10) * 2.6)
+                    * pow(saturate(1.0 - d * 5.0), 3.0)
+                    * ((0.35 + 0.65 * saturate(cosT)) * 18.0 * duskGlow)
+                    * max(phaseA, 0.55);
             Lacc += T * (scatter + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);
         }
-        t += dt;
+        t += dt * (0.82 + 0.36 * frac(52.9829189 * frac(ignP + float(s) * 0.618034)));
         dt = min(dt * 1.045, dtCap);   // 自适应: 沿程指数增长封顶 (近细远粗)
     }
 
