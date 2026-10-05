@@ -246,12 +246,15 @@ float4 main(PS_IN i) : SV_Target {
             // b>1 让高阶 octaves 补回深部能量 — 双衰减(a<1,b<1)会使云内部发黑
             // #9656九轮(饼状根治): gn 1.15→1.06+sigmaE 7 — 高阶补能减弱=
             // 厚云心更暗/薄缘亮, 明暗梯度=体积立体感(旧版云内部均匀亮=饼)
+            // #9656十三轮b(立体感根修): att 0.25→0.32 + gn 1.06→1.18 —
+            // 高阶补能更足但低阶(对od敏感=向光/背光差异)权重相对提升,
+            // 云体向光面亮/背光面暗的对比增强 ("只会整体亮度变化"根治)
             float3 ms = 0.0;
             float att = 1.0, gn = 1.0;
             [unroll] for (int n = 0; n < 3; n++) {
                 float beer = exp(-od * sigmaE * att);
                 ms += lightCol * beer * gn * phaseB;
-                att *= 0.25; gn *= 1.06;
+                att *= 0.32; gn *= 1.18;
             }
             // Powder 项: 深处增益边缘 (云的"银衬"感)
             // 八轮b(地平线规范): 暗边是视点相关效果 — 仅视线接近光向时
@@ -300,7 +303,12 @@ float4 main(PS_IN i) : SV_Target {
                     * pow(saturate(1.0 - d * 5.0), 3.0)
                     * ((0.35 + 0.65 * saturate(cosT)) * 9.0 * duskGlow)
                     * max(phaseA, 0.55);
-            Lacc += T * (scatter + silver) * sigmaS * d * dt;
+            // #9656十三轮b(立体感第二项): 视线厚度明暗 — viewOd=-ln(T)为到达
+            // 当前采样点的累积视光学厚度; 权重=表面满亮, 深入云体后降35%+
+            // 云团读向=边缘亮心暗的球状体积感 (T自衰减之外的额外深度梯度)
+            float viewOd = -log(max(T, 1e-4));
+            float thickShade = lerp(0.55, 1.0, exp(-viewOd * 0.35));
+            Lacc += T * (scatter * thickShade + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);
         }
         t += dt * (0.82 + 0.36 * frac(52.9829189 * frac(ignP + float(s) * 0.618034)));

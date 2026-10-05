@@ -269,6 +269,17 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
     return res;
 }
 
+// 海洋水体模式: 高度场分辨率封顶 1024 (#9745 十四轮b)。
+// 海洋模式下高度场只驱动 ps_ocean interactionRipple 法线采样 (渲染抑制,
+// 无折射扭曲 pass), 1024 texel≈2px 已含交互环全部中频 (2texel 对称差分
+// 即按 1024 档设计); 而 #9745 波速对齐要求 s_waveSpeed∝res (texel/步),
+// 1:1 档(~L)比 1024 多 2×+ 子步通行费 — 封顶后典型对齐速度 ~5.4 子步
+// (1:1 档要 ~11), 带宽省 4×+。非海洋路径不受影响 (字节等效)。
+int oceanResCap(int res) {
+    if (weather::params().oceanEnabled && res > 1024) return 1024;
+    return res;
+}
+
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
@@ -715,13 +726,12 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     strength *= hCoef;
     // 海洋模式: 注入半径×2 — 3D水体尺度下涟漪环需更大才与波浪比例协调
     // (#2100 反馈#10); 位置不变 (仅半径), 高度场分辨率按小半径档保持精细。
-    // 同时跳稀 60% (#9642): 雨滴 40/s 全域注入×半径2 = 涟漪环全域重叠干涉
-    // (水面撕成细胞纹), 稀释后环距>环径 (确定性奇偶跳, 无随机开销)
+    // #9642 的"保留40%跳稀"已移至 injectRandomDrops 入队时 (只稀疏雨/雹/微风
+    // 环境注入): 此处是 click/move/声场/鱼群全部注入的共用路径, 跳稀会丢
+    // 60% 点击落点(#9656 "点击大概率无效"根因) + 划水线段断续(十二轮前
+    // jump阈值/锁存修复无效的真因 — 它们修在错误层面)
     if (weather::params().oceanEnabled) {
         radiusPx *= 2.0f;
-        static unsigned s_oceanSkip = 0;
-        s_oceanSkip++;
-        if (s_oceanSkip % 5u < 3u) return;   // 保留 40% 落点
     }
 
     float L = (std::max)(dw, dh);
@@ -1006,7 +1016,7 @@ void warmUpForFirstFrame() {
     // 与 frame() 同一套 pickRes (cap=0 特效:高 → 1:1 像素对齐档),
     // 防止首帧从低档升到 1:1 重建纹理 → 出图后巨卡。
     float speedComp = 1.0f;
-    int res = pickRes(L, radiusPx, speedComp);
+    int res = oceanResCap(pickRes(L, radiusPx, speedComp));
     ensureHeight((std::max)(64, res));
 
     // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
@@ -1103,7 +1113,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 统一档位选择 — cap>0(低/中/自动降级): 原 256/512/1024 档;
     // cap==0(特效:高/自动全开): res=1:1 显示像素对齐 (与 warmUpForFirstFrame 同源)
     float speedComp = 1.0f;
-    int res = pickRes(L, radiusPx, speedComp, p.resolution);
+    int res = oceanResCap(pickRes(L, radiusPx, speedComp, p.resolution));
     if (!ensureHeight((std::max)(64, res))) return;
     if (!s_renderSuppressed && !captureScene()) return;
 
@@ -1112,6 +1122,46 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (s_perspective > 1.0f) s_perspective = 1.0f;
     // 换档补偿 — res 变化时保持屏幕波速一致 (升档×res/heuristic, 降档×cap/res)
     s_waveSpeed = (std::max)(0.01f, p.waveSpeed * speedComp);
+
+    // #9745(十四轮b) 海洋模式: 交互波传播速度与 Gerstner 主波对齐 (同屏等速)。
+    // 交互波波前速度 = s_waveSpeed(texel/步)×60(步/s)×maxSide/res (图px/s);
+    // 主波相速度 c0 = sqrt(g·L0/2π)·waveSpeed (xzW/s, L0=waveLength, ps_ocean
+    // gerstnerWaves 同式), 世界→图片换算 (xzW = 4.5·rd.xz/(-rd.y) 与 camH 无关):
+    //   水域中点俯角 P = (horizonV-1)/2·fovV → u 方向尺度
+    //   Su = 4.5·cos(P)·fovH/(-sin(P))  [xzW/图u]  (skImageUVToRay 同投影)
+    // → 对齐 s_ws = c0·res/(60·Su) · 用户涟漪滑条相对倍率(默认 vfxF0.6×2.5=1.5)。
+    // 典型值(L0=26m, hzv≈0.35, res1024)≈5.4 — 子步通行费远低于 1:1 档。
+    if (weather::params().oceanEnabled &&
+        fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+        const float fovV = 62.0f * 3.14159265f / 180.0f;  // = dx11_ocean.cpp 常量
+        float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+        float fovH = 2.0f * atanf(tanf(fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        float hzv = weather::state().horizonV;
+        if (hzv < 0.0f) hzv = 0.0f;
+        if (hzv > 0.92f) hzv = 0.92f;
+        float pitch = (hzv - 1.0f) * 0.5f * fovV;         // 水域中点俯角(<0)
+        float sp = sinf(pitch);
+        if (sp < -1e-3f) {
+            float Su = 4.5f * cosf(pitch) * fovH / (-sp);
+            const weather::Params& op = weather::params();
+            float c0 = sqrtf(9.81f * (std::max)(op.waveLength, 1.0f) / 6.28318f)
+                     * (std::max)(op.waveSpeed, 0.05f);
+            // 涟漪滑条相对倍率: 基准=vfxF默认0.6→1.5; 无 emitter 时 Params
+            // 默认 1.0 (非用户意图) → max(.,1.0) 保满速对齐, 显式调低仍生效
+            float rel = (std::max)(p.waveSpeed, 1.0f) / 1.5f;
+            if (rel > 3.0f) rel = 3.0f;
+            float wsAlign = c0 * (float)s_res / (60.0f * Su) * rel;
+            if (wsAlign < 0.05f) wsAlign = 0.05f;
+            if (wsAlign > 12.0f) wsAlign = 12.0f;  // 子步上限封顶 (极端参数)
+            s_waveSpeed = wsAlign;
+            static float s_dbgWs = -1.0f;
+            if (std::fabs(wsAlign - s_dbgWs) > 0.25f) {
+                s_dbgWs = wsAlign;
+                dbgPrint("[ripples] oceanSpeedAlign ws=%.2f (c0=%.2f Su=%.1f res=%d)\n",
+                         wsAlign, c0, Su, s_res);
+            }
+        }
+    }
 
     {
         static int s_prevMaskOn = -1;
@@ -1270,13 +1320,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     int steps = 0;
     const int kMaxSteps = 3;
     // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
-    // 子步上限 4: 每子步是整张 RTV pass, 60fps 下 3×4=12 pass/帧 (720/s);
-    // 常见档(≤1.6)完全不受影响; 顶端档物理速度封顶 4 texel/步,
-    // 属速度参数而非质量损失。
-    // 1:1 像素对齐档(res>L)下 texel 变小 — speedComp 已把 waveSpeed 按
-    // res/heuristicRes 放大(4K 1:1: ×3.75), 子步上限同步 4→8 防止波速被封顶
-    // (RG32F 每子步整张 RTV pass, 8×3=24 pass/帧, 且纹理带宽已减半)。
-    const int kMaxSubSteps = s_res > 1024 ? 8 : 4;
+    // 子步上限: 每子步是整张 RTV pass; res≤1024 档 4→12 (#9745十四轮b:
+    // 海洋模式 HF 封顶 1024 后波速对齐典型需 ~5.4 子步, 极端参数封顶 12;
+    // 12×1024²×16B×60fps ≈ 12GB/s, 可接受), 常见档(≤1.6)完全不受影响。
+    // 1:1 像素对齐档(res>1024)保持 8: 非海洋滑条语义不变 (RG32F 每子步
+    // 整张 RTV pass, 8×3=24 pass/帧, 且纹理带宽已减半)。
+    const int kMaxSubSteps = s_res > 1024 ? 8 : 12;
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
@@ -1330,6 +1379,11 @@ void injectRandomDrops(int count, float radiusPx, float strength,
     const bool maskOn = fxcurvemask::active(maskSlot);
     const bool obstOn = avoidObstacle && fxcurvemask::active(fxcurvemask::Slot::Obstacle);
     s_pendingDrops.reserve(s_pendingDrops.size() + (size_t)count);
+    // 海洋模式环境注入跳稀 (#9642: 雨滴 40/s 全域×半径2 = 涟漪环全域重叠
+    // 干涉细胞纹; 保留40% → 环距>环径, 确定性奇偶跳无随机开销)。
+    // #9656十四轮b: 从 dropSegAtImageUV(所有注入共用路径, click/move 被
+    // 误伤60%) 移到此处入队时 — 只稀疏雨/雹/微风等环境量注入
+    static unsigned s_oceanSkip = 0;
     for (int i = 0; i < count; i++) {
         float u = 0.5f, v = 0.5f;
         bool ok = false;
@@ -1342,6 +1396,10 @@ void injectRandomDrops(int count, float radiusPx, float strength,
             break;
         }
         if (!ok) continue;
+        if (weather::params().oceanEnabled) {
+            s_oceanSkip++;
+            if (s_oceanSkip % 5u < 3u) continue;   // 保留 40% 落点
+        }
         s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot, 0.0});
     }
 }

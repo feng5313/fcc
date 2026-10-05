@@ -189,17 +189,17 @@ float3 starField(float3 rd, float intensity) {
             col += kPCol[pi] * (core + halo) * pl[pi].w;
         }
     }
-    // 银河 (#9656五轮 世界锚定): J2000银道面+恒星时相位下带峰落点随tod漂移,
-    // 实测tod21.5带峰az72°在照片FOV(±42°)外; 一改世界锚定拱峰alt65°又在
-    // 照片天空区(alt≤25°, fovV=62°/horizonV~0.4)之上 — 二改低空斜拱:
-    // 带心 az-42°→alt4° 升至 az+36°→alt23°, 对角斜跨可见天空条带;
-    // 亮星表/背景星照常随天球转, 带与天球解耦 (真实恒星速率下不可察觉);
-    // 弯曲带+固定柏林云絮+尘埃缝+银心色分布+三层密集点星全保留
-    float3 mwN = float3(-0.2384, 0.9219, -0.3053);
-    float bd = dot(rd, mwN);
+    // 银河 (#9656十三轮b 随天球旋转根修): 风主"天球旋转时银河和非常见
+    // 星座部分要一起旋转" — 旧五轮世界锚定(带静止)与亮星/背景星(随天球
+    // 转)脱节=观感割裂根源。现改回赤道系 rq (与背景星同系):
+    //   法线=J2000北银极 (RA192.85° Dec27.13°) 在赤道系固定 → 银河带
+    //   是天球固定图案, 随天球旋转 (银河转到视野外=真实天文现象,
+    //   autoCycle 下周期性升落)。带心弯曲/云絮/尘埃缝/银心全保留。
+    float3 mwN = float3(-0.1997, 0.4560, -0.8671);   // J2000北银极(赤道系)
+    float bd = dot(rq, mwN);
     if (bd > -0.30 && bd < 0.30) {
-        float lon = atan2(rd.x, rd.z);   // 世界系 (带静态锚定)
-        float wel = asin(clamp(rd.y, -1.0, 1.0));
+        float lon = atan2(rq.x, rq.z);   // 赤道系 (随天球转)
+        float wel = asin(clamp(rq.y, -1.0, 1.0));
         // 带心弯曲: 多谐波固定函数 (弧形+扭曲, 非直线)
         float bandC = 0.065 * sin(lon * 2.0 + 0.9)
                     + 0.040 * sin(lon * 3.0 - 1.2)
@@ -219,12 +219,13 @@ float3 starField(float3 rd, float intensity) {
                    - 0.18 * exp(-pow((db + 0.045) * 13.0, 2.0))
                      * saturate(sin(lon * 1.3 + 2.0));
         rift = saturate(rift);
-        // 银心亮核 (暖金; 世界锚定后置于拱顶右侧 az~17° 可见区内,
-        // 尘埃大裂缝(lon0.8)斜切核缘 = galaxy.jpeg 经典造型)
-        // #9656十二轮: 银心偏暗(风主: 中心应偏暗=真实尘埃遮核观感) —
-        // 核心区乘尘埃暗化 exp(-core·2.2): 亮环包围暗心的层次结构
-        float core = exp(-db * db * 230.0) * exp(-pow(sin(lon - 0.30), 2.0) * 1.8);
-        float coreDark = 1.0 - core * 0.55;
+        // 银心亮核 (暖金; 赤道系下银心方向 RA~266.4° 即 lon≈0.72 可见性
+        // 随天球, 尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)
+        // #9656十三轮b: 银心暗化加强(风主"银心偏暗毫无改善") —
+        // ①暗核半径扩大: exp(-db²·230)→·85 (σ 2.7°→4.4°, 约带半宽一半)
+        // ②暗化深度 0.55→0.75 (亮环包围暗心更醒目)
+        float core = exp(-db * db * 85.0) * exp(-pow(sin(lon - 0.30), 2.0) * 1.8);
+        float coreDark = 1.0 - core * 0.75;
         // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红 (固定函数)
         float3 mwCol = lerp(lerp(float3(0.42, 0.52, 0.80), float3(0.98, 0.82, 0.55),
                                  saturate(core * 1.6)),
@@ -251,7 +252,7 @@ float3 starField(float3 rd, float intensity) {
             float elC  = (cellM.y + spM.y) * SKY_PI / (cs * 2.0);
             float ceM = cos(elC);
             float3 dirM = float3(sin(lonC) * ceM, sin(elC), cos(lonC) * ceM);
-            float ch2 = max(2.0 - 2.0 * dot(rd, dirM), 0.0);
+            float ch2 = max(2.0 - 2.0 * dot(rq, dirM), 0.0);  // 赤道系比较(随天球转)
             float sgM = ((m == 0) ? 0.5 : (m == 1) ? 0.8 : 1.15) / pxPerRad;
             float gM = ch2 / (2.0 * sgM * sgM);
             float bM = pow(skHash12(cellM + 13.7), 5.0) * (0.30 + 1.5 * densM);
