@@ -38,6 +38,7 @@
 #include "fcc_rpc.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "str_convert.h"  // utf8ToWide/wideToUtf8: 重启命令行中文路径零编码损耗
 #include "plugins/plugin_host.h"
 #include "viewer.h"
 
@@ -1148,33 +1149,35 @@ bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
 
 // ── debug-server API 的进程内等价实现(HTTP端点与 lua fcc.* 共用) ──
 // 重启进程: 默认按原命令行重放; newArgs 非空 = 绝对exe路径 + 新参数串。
-// 写延迟启动bat(2s后start, 等旧进程释放端口/文件锁) → CreateProcess →
-// g_viewer.shouldExit 走正常清理退出。返回 false 时 errMsg 填原因。
+// cmd /c 宽命令行直接承载 2s 延迟(ping)+start(命令行解析全程 Unicode,
+// 中文安装路径/中文媒体路径零乱码 — 旧版 A 版 API + bat 落盘中转在中文
+// 路径下 bat 按 ANSI 代码页解析必乱码, 2026-10-05 根治) → CreateProcessW
+// → g_viewer.shouldExit 走正常清理退出。返回 false 时 errMsg 填原因。
+// outLaunch/outWorkDir 出参为 UTF-8(调用方日志/JSON 响应语义)。
 bool debugServerRestartProcess(const std::string& newArgs,
                                std::string& outLaunch, std::string& outWorkDir,
                                std::string& errMsg) {
-  char exePath[MAX_PATH] = {0};
-  GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-  char workDir[MAX_PATH] = {0};
-  GetCurrentDirectoryA(MAX_PATH, workDir);
-  char tmpDir[MAX_PATH] = {0};
-  GetTempPathA(MAX_PATH, tmpDir);
-  outLaunch = newArgs.empty() ? std::string(GetCommandLineA())
-                              : std::string("\"") + exePath + "\" " + newArgs;
-  outWorkDir = workDir;
-  std::string batPath = std::string(tmpDir) + "fcc_restart.bat";
-  {
-    FILE* f = fopen(batPath.c_str(), "wb");
-    if (!f) { errMsg = "cannot write restart bat: " + batPath; return false; }
-    fprintf(f, "@echo off\r\nping -n 3 127.0.0.1 >nul\r\ncd /d \"%s\"\r\n"
-               "start \"\" %s\r\n", workDir, outLaunch.c_str());
-    fclose(f);
+  wchar_t workDirW[MAX_PATH * 2] = {0};
+  GetCurrentDirectoryW(MAX_PATH * 2, workDirW);
+  std::wstring launchW;
+  if (newArgs.empty()) {
+    launchW = GetCommandLineW();
+  } else {
+    wchar_t exePathW[MAX_PATH * 2] = {0};
+    GetModuleFileNameW(nullptr, exePathW, MAX_PATH * 2);
+    launchW = std::wstring(L"\"") + exePathW + L"\" " +
+              fcc::utf8ToWide(newArgs);
   }
-  STARTUPINFOA si{};
+  outLaunch = fcc::wideToUtf8(launchW);
+  outWorkDir = fcc::wideToUtf8(workDirW);
+  // ping -n 3 ≈2s 等旧进程释放端口/文件锁; start 让新实例脱离 cmd 生存期
+  std::wstring inner = L"ping -n 3 127.0.0.1 >nul & cd /d \"" +
+                       std::wstring(workDirW) + L"\" & start \"\" " + launchW;
+  std::wstring cmdLine = L"cmd.exe /c " + inner;
+  STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  std::string cmdLine = "cmd.exe /c \"" + batPath + "\"";
-  BOOL created = CreateProcessA(nullptr, cmdLine.data(), nullptr, nullptr,
+  BOOL created = CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr,
                                 FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
                                 &si, &pi);
   if (!created) {

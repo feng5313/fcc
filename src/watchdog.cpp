@@ -12,6 +12,7 @@
 #include "crash_report.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "str_convert.h"  // utf8ToWide: MessageBoxW 中文(MessageBoxA 按 ANSI 解释 UTF-8 必乱码)
 
 #include <dbghelp.h>
 #include <tlhelp32.h>
@@ -403,7 +404,13 @@ int popupFatal(const char* threadName, double stallSec, const char* fileUtf8) {
                  "[是] 强制退出   [否] 重启   [取消] 继续等待",
                  threadName, stallSec);
     }
-    int r = MessageBoxA(nullptr, msg, "fcc 看门狗", MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    // MessageBoxW + UTF-16: msg/标题均为 UTF-8 字节(全局 /utf-8 编译),
+    // MessageBoxA 会按 ANSI 代码页(GBK)解释 → 中文乱码(风主 2026-10-05)
+    std::wstring wmsg = fcc::utf8ToWide(msg);
+    std::wstring wtitle = fcc::utf8ToWide("fcc 看门狗");
+    int r = MessageBoxW(nullptr, wmsg.c_str(), wtitle.c_str(),
+                        MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND |
+                            MB_TOPMOST);
     return r == IDYES ? 1 : r == IDNO ? 2 : 0;
 }
 
