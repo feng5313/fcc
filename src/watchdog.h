@@ -50,6 +50,8 @@ struct BeatSlot {
     std::atomic<uint64_t> bornMs{0};         // 注册时刻(排除启动慢误报)
     std::atomic<uint64_t> silenceUntil{0};   // 报告静默截止 tick ms; 静默期
                                              // 内不重复触发, 不受心跳影响
+    std::atomic<uint64_t> budgetUntil{0};    // 长操作预算截止 tick ms(同步
+                                             // 解码/编码等不可分片单操作)
     std::atomic<uint32_t> tid{0};            // 线程 id(栈采样用)
     const char* name = "";                   // 线程名(静态串)
     const char* entry = "";                  // 入口函数名(静态串)
@@ -85,6 +87,15 @@ inline void setTimeout(int idx, uint32_t ms) {
                                 std::memory_order_relaxed);
 }
 
+/// 全局检测暂停窗口(热重载/Shader编译等已知全局长操作期间, 主线程换装/
+/// 渲染线程等锁都属合法停顿): 到期自动恢复, 卡死线程在窗口后仍会被检出
+/// (仅延迟不漏检)。ms=0 提前结束窗口。线程安全。
+void suspendAll(uint32_t ms);
+
+/// 调用线程的一次性长操作预算窗口(同步解码/编码等库层不可分片的单操作):
+/// 本线程注册过心跳才生效(否则 no-op), 到期自动恢复。线程安全。
+void selfBudget(uint32_t ms);
+
 /// 启动/停止看门狗线程(main 初始化后 / 退出前; 幂等)。
 void start();
 void stop();
@@ -94,6 +105,9 @@ void setMainThreadSlot(int idx);              // 主线程槽句柄(判主线程
 void setCurrentFileHook(const char* (*hook)());          // 当前显示/播放文件(重启重开用)
 void setRestartHook(void (*restart)(const char* file));  // 重启重开实现
 void setForceExitHook(void (*exitFn)());                 // 强制退出(主线程死时用)
+void setPopupAvoidRectHook(bool (*hook)(RECT& outScreen));  // 弹窗避让矩形
+                                                        // (图片内容屏幕矩形;
+                                                        //  false=无避让)
 /// 冻结主线程卡死检测(退出路径调用 — fccPreExitHook 排空/落盘可慢, 不误报)。
 void suspendMainThreadCheck();
 

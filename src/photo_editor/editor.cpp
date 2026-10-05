@@ -21,6 +21,7 @@
 #include "../image_decoder.h"
 #include "../image_ops.h"
 #include "../cursor_format.h"
+#include "../watchdog.h"  // selfBudget(同步解码预算窗口)
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "zip_reader.h"
@@ -1764,6 +1765,7 @@ bool ensureEditorInitialized() {
     // maxDim=0: 不降采样, 保持原始分辨率（编辑保存不允许改变分辨率）
     // (8/15前曾是2048, 大图进编辑器被强制缩小导致保存后分辨率改变)
     int maxDim = 0;
+    watchdog::selfBudget(30000);  // 同步解码不可分片, 预算窗口
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] decode failed: %s\n", path.c_str());
@@ -2021,6 +2023,7 @@ bool editorImportLayers(const std::string& path) {
 
     // 普通图片格式: maxDim=0 不降采样（导入图层保持原始分辨率）
     int maxDim = 0;
+    watchdog::selfBudget(30000);  // 同步解码不可分片, 预算窗口
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] import decode failed: %s\n", path.c_str());

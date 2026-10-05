@@ -10,6 +10,7 @@
 #include "stb_image.h"
 #include "softbody_render.h"  // suppressTextureRebuildFrames
 #include "photo_editor/editor.h"
+#include "watchdog.h"  // selfBudget(同步解码不可分片, 预算窗口防误报)
 
 #include <atomic>   // getMemoryBudget 节流缓存
 #include <chrono>
@@ -421,6 +422,10 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
     // 先查缓存
     GLTexture cached = loadTexture(path);
     if (cached.id) return cached;
+
+    // 同步解码为不可分片长操作(stb/WIC 库层无分片 API):
+    // 调用线程(通常主线程)开 30s 预算窗口防看门狗误报
+    watchdog::selfBudget(30000);
 
     // quickMaxDim>0: 走快速缩略图路径（渐进式加载首屏）
     // quickMaxDim=0: 走原有全分辨率降采样路径（向后兼容）

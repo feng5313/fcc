@@ -16,6 +16,7 @@
 #include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
 #include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
 #include "plugins/plugin_host.h"  // plugins().luaExec
+#include "watchdog.h"             // suspendAll(重载周期内看门狗放宽)
 #include "fpk.h"
 
 #include <algorithm>
@@ -244,6 +245,9 @@ unsigned long long cycleBegin(const std::string& label, int n, bool silent) {
     c.silent = silent;
     if (s_cycles.size() > 8)   // 防御: 异常滞留的老周期不无限累积
         s_cycles.erase(s_cycles.begin());
+    // 重载周期内 Shader 编译/主线程换装等长操作合法停顿 → 看门狗全局放宽
+    // (60s 窗口; 周期全部完成时 cycleDone 提前结束)
+    watchdog::suspendAll(60000);
     return seq;
 }
 
@@ -278,6 +282,8 @@ void cycleDone(unsigned long long seq) {
         if (++it->second.done < it->second.total) return;
         CycleState c = std::move(it->second);
         s_cycles.erase(it);
+        if (s_cycles.empty())   // 周期全部完成: 提前结束看门狗放宽窗口
+            watchdog::suspendAll(0);
         silent = c.silent;
         label = c.label;
         if (c.failN > 0) {
@@ -367,6 +373,7 @@ std::string sanitizeLabel(std::string s) {
 void cycleAbandon(unsigned long long seq) {
     std::lock_guard<std::mutex> lk(s_cycMtx);
     s_cycles.erase(seq);
+    if (s_cycles.empty()) watchdog::suspendAll(0);
 }
 
 // ---------------------------------------------------------------- particles组

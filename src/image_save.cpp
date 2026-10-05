@@ -12,6 +12,8 @@
 #include "cursor_format.h"
 #include "gif_player.h"
 #include "log.h"
+#include "main_dispatch.h"  // fcc::mainThreadPost(保存异步化完成回主线程)
+#include "watchdog.h"       // selfBudget(同步转码预算窗口)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -39,6 +41,7 @@
 
 #include <filesystem>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <cstdio>
 #include <cstdarg>
@@ -1471,6 +1474,48 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 // ============================================================================
 // showSaveAsDialog — GUI 弹出 Save As 对话框
 // ============================================================================
+// 后台保存执行器: 转码(解码+编码)为不可分片长操作(动画多帧分钟级),
+// 主线程同步执行会触发看门狗误报且冻结 UI — 挪后台线程, 完成回主线程
+// toast。进行中标志防并发写同文件。selfBudget 双保险(后台线程未注册
+// 心跳时 no-op)。
+static std::atomic<bool> s_saveInFlight{false};
+static void saveAsync(const std::string& srcUtf8, const std::string& dstUtf8,
+                      const std::wstring& dstW, const std::string& nameUtf8,
+                      bool useConvert, Fmt fmt) {
+    if (s_saveInFlight.exchange(true)) {
+        g_viewer.showToast(_("保存进行中, 请稍候"));
+        return;
+    }
+    g_viewer.showToast(_("保存中…"));
+    std::thread([srcUtf8, dstUtf8, dstW, nameUtf8, useConvert, fmt]() {
+        watchdog::selfBudget(600000);
+        bool ok = false;
+        std::string errMsg;
+        if (useConvert) {
+            ok = convertImage(srcUtf8, dstUtf8, g_config.jpegQuality);
+            if (!ok) errMsg = "convert";
+        } else {
+            PixelData pd = decodeFile(srcUtf8);
+            if (pd.pixels && pd.w > 0)
+                ok = doEncode(dstW, pd.pixels->data(), pd.w, pd.h, fmt,
+                              g_config.jpegQuality, errMsg, srcUtf8);
+            else
+                errMsg = "decode";
+        }
+        dbgPrint("[另存为] %s → %s (%s)\n", srcUtf8.c_str(), dstUtf8.c_str(),
+                 ok ? "ok" : errMsg.c_str());
+        fcc::mainThreadPost([ok, dstW, nameUtf8, errMsg]() {
+            s_saveInFlight.store(false);
+            if (ok) {
+                g_viewer.showToast("已保存: " + nameUtf8);
+            } else {
+                DeleteFileW(dstW.c_str());
+                g_viewer.showToast(std::string(_("保存失败")));
+            }
+        });
+    }).detach();
+}
+
 bool showSaveAsDialog() {
 #ifdef _WIN32
     auto& v = g_viewer;
@@ -1544,35 +1589,18 @@ bool showSaveAsDialog() {
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
-    // ---- 解码原始图片 ----
     // WebM 输出: 委托 convertImage (动画源多帧/静态源单帧 统一处理)
     if (fmt == Fmt::WebM) {
-        std::string srcUtf8 = pathToUtf8(srcFs);
-        std::string dstUtf8 = pathToUtf8(outPath);
-        if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
-            std::string msg = "已保存: " + pathToUtf8(outPath.filename());
-            v.showToast(msg);
-            return true;
-        } else {
-            v.showToast(_("保存失败"));
-            DeleteFileW(outPathW.c_str());
-            return false;
-        }
+        saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
+                  pathToUtf8(outPath.filename()), true, fmt);
+        return true;
     }
 
     // ANI 输出需要多帧，直接用 convertImage 逻辑
     if (fmt == Fmt::ANI) {
-        std::string srcUtf8 = pathToUtf8(srcFs);
-        std::string dstUtf8 = pathToUtf8(outPath);
-        if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
-            std::string msg = "已保存: " + pathToUtf8(outPath.filename());
-            v.showToast(msg);
-            return true;
-        } else {
-            v.showToast(_("保存失败"));
-            DeleteFileW(outPathW.c_str());
-            return false;
-        }
+        saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
+                  pathToUtf8(outPath.filename()), true, fmt);
+        return true;
     }
 
     // WebP 输出：如果是动画源（GIF/ANI），委托 convertImage 处理 Animated WebP
@@ -1580,17 +1608,9 @@ bool showSaveAsDialog() {
         std::string srcExt = srcFs.extension().string();
         std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         if (srcExt == ".gif" || srcExt == ".ani") {
-            std::string srcUtf8 = pathToUtf8(srcFs);
-            std::string dstUtf8 = pathToUtf8(outPath);
-            if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
-                std::string msg = "已保存: " + pathToUtf8(outPath.filename());
-                v.showToast(msg);
-                return true;
-            } else {
-                v.showToast(_("保存失败"));
-                DeleteFileW(outPathW.c_str());
-                return false;
-            }
+            saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
+                      pathToUtf8(outPath.filename()), true, fmt);
+            return true;
         }
     }
 
@@ -1599,55 +1619,23 @@ bool showSaveAsDialog() {
         std::string srcExt = srcFs.extension().string();
         std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         if (srcExt == ".gif" || srcExt == ".ani") {
-            std::string srcUtf8 = pathToUtf8(srcFs);
-            std::string dstUtf8 = pathToUtf8(outPath);
-            if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
-                std::string msg = "已保存: " + pathToUtf8(outPath.filename());
-                v.showToast(msg);
-                return true;
-            } else {
-                v.showToast(_("保存失败"));
-                DeleteFileW(outPathW.c_str());
-                return false;
-            }
+            saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
+                      pathToUtf8(outPath.filename()), true, fmt);
+            return true;
         }
     }
 
     // FCP 输出 — 委托 convertImage 统一处理(动画源多帧→FCP动画帧层;
     // 静态源→doEncode内FCP分支: ORA/FCP多层转码/普通单层)
     if (fmt == Fmt::FCP) {
-        std::string srcUtf8 = pathToUtf8(srcFs);
-        std::string dstUtf8 = pathToUtf8(outPath);
-        if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
-            std::string msg = "已保存: " + pathToUtf8(outPath.filename());
-            v.showToast(msg);
-            return true;
-        } else {
-            v.showToast(_("保存失败"));
-            DeleteFileW(outPathW.c_str());
-            return false;
-        }
+        saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
+                  pathToUtf8(outPath.filename()), true, fmt);
+        return true;
     }
 
-    PixelData pd = decodeFile(srcPath);
-    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-        v.showToast(_("解码失败"));
-        return false;
-    }
-
-    // ---- 编码 ----
-    std::string errMsg;
-    if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, g_config.jpegQuality, errMsg, srcPath)) {
-        DeleteFileW(outPathW.c_str());
-        v.showToast(std::string(_("保存失败: ")) + errMsg);
-        dbgPrint("[另存为] %s: %s\n", errMsg.c_str(), srcPath.c_str());
-        return false;
-    }
-
-    std::string msg = "已保存: " + pathToUtf8(outPath.filename());
-    v.showToast(msg);
-    dbgPrint("[另存为] %s → %s (%dx%d)\n", srcPath.c_str(),
-             pathToUtf8(outPath).c_str(), pd.w, pd.h);
+    // 静态单帧(含 ORA/FCP 多层): 后台解码+编码
+    saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
+              pathToUtf8(outPath.filename()), false, fmt);
     return true;
 
 #else
