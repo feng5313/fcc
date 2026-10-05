@@ -96,35 +96,39 @@ float cloudShape(float3 p) {
                          skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
     float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
 
-    // 内部演化 (#9649/#9656五轮三改): 区域阈值摆动+摆动band雾化 — 各云团
-    // 独立生长/消亡 (延时摄影), 无方向平移。二改(纯±0.15阈值摆动)实测云场
-    // 孤岛化=剪纸硬边碎块(z2/AB实证): thr抬过fbm峰值后残留圆孤岛, 0.20窄
-    // remap带在远景掠射下=硬描边。三改: 摆动端点同步加宽remap带(0.20→0.55)
-    // → 云缘雾化消散(絮状蒸散), 摆幅降至±0.11限孤岛化; evolve=0 时band恒
-    // 0.20 字节等效。旧双相位双形态场(成本+140%=帧率暴降)已废弃。
+    // 内部演化 (#9649/#9656八轮四改): 形状场区域摆动 — 各云团独立生长/消亡
+    // (延时摄影), 无方向平移。历史: 二改纯阈值摆动→云场孤岛化剪纸硬边;
+    // 三改band随swing雾化(0.20+0.70|swing|)→带宽0.9把密度梯度压平=饼状
+    // 平面感(风主实测"明显饼状结构"); 四改改回形状场摆动: thr与band恒定
+    // (remap梯度陡=立体感核心), 区域相位场调制 shape 起伏穿门=生长/消亡,
+    // 边缘随 detail 侵蚀自然絮化。v1/v2 区域场复用(零新增采样成本)。
     float shape = skFbm3(wq, 5, 2.42, 0.52);
     // 覆盖率→密度阈值: fbm 分布均值≈0.50, c=0.62 时阈值≈均值
     // (c=0 → 全无云; c=1 → 全覆盖); remap 带宽 0.20 控制云体饱满度
     float thr = clamp(0.46 + (0.62 - saturate(coverage)) * 0.8, 0.05, 0.95);
-    float swing = 0.0;   // 区域摆动量 (evolve=0 恒0)
     if (evolve > 0.01) {
         float ph = time * evolve * (5.0 / 60.0);
         float v1 = skFbm2(wq.xz * 0.90 + 17.0, 2, 2.7, 0.55);
         float v2 = skFbm2(wq.xz * 2.30 + 91.0, 2, 2.7, 0.55);
         float local = frac(ph + v1 * 1.05 + v2 * 0.42);
         float tt = 0.5 - 0.5 * cos(local * 6.2831853);   // 0→1→0 平滑乒乓
-        swing = tt - 0.5;
-        thr = clamp(thr + swing * 0.22, 0.05, 0.95);
+        // 八轮b: 摆幅收敛 ±0.28×0.5=±0.14 — 首版±0.30×v2高频调制实测云场
+        // 碎裂成贴片(相邻区域相位差+v2高频让摆动空间尺度细碎=剪纸碎片);
+        // 固定幅+区域错相(v1/v2在相位里) = 大云团整体缓慢生长消亡
+        shape += (tt - 0.5) * 0.28;
     }
-    float d = skRemap(shape, thr, thr + 0.20 + 0.70 * abs(swing), 0.0, 1.0);
+    float d = skRemap(shape, thr, thr + 0.20, 0.0, 1.0);
     d *= hp;
     if (d <= 0.004) return 0.0;
 
     // 细节侵蚀: 高频 FBM 消蚀边缘 (weathering, Guerrilla 式 remap) —
     // detailAmp 控制侵蚀量 (0=无, 1=标准, 2=絮状)
+    // 八轮b(雷火Cloud Lut式高度分化): 侵蚀随高度增强 — 顶部絮状侵蚀+
+    // 底部致密实体 = 积云垂直结构(饼状/均匀碎片的形态学根治)
     if (detailAmp > 0.01) {
         float det = skFbm3(wq * 5.3 + float3(0.0, time * 0.02, 0.0), 3, 2.45, 0.55);
-        d = skRemap(d, det * 0.30 * detailAmp, 1.0, 0.0, 1.0);
+        float eroAmp = 0.30 * detailAmp * (0.62 + 0.55 * hf);
+        d = skRemap(d, det * eroAmp, 1.0, 0.0, 1.0);
     }
     // 锐化: smoothstep 曲线 → 团块边缘清晰 (去雾感)
     d = saturate(d);
@@ -179,7 +183,9 @@ float4 main(PS_IN i) : SV_Target {
                      + moonColor * moonI * 0.75 * (1.0 - sunUp)) * occl;
     // 暮光期云底染霞 + 低角度前向散射金边 (修正气团后低仰角透射
     // 为深橙而非 0 → 向阳云缘呈金边 #9); #9656三轮: 带拉宽 (-0.30~0.06)
-    float duskGlow = smoothstep(-0.30, 0.06, sunDir.y) * (1.0 - dayF);
+    // #9656八轮: 下沿再拉宽到-0.45 (风主tod19.2观察点无金边 — 日落后
+    // 更深时段云缘仍有余晖镀边)
+    float duskGlow = smoothstep(-0.45, 0.06, sunDir.y) * (1.0 - dayF);
     lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 1.1;
 
     // 天空环境光 (云内散射的四周天光)
@@ -239,7 +245,11 @@ float4 main(PS_IN i) : SV_Target {
                 att *= 0.25; gn *= 1.15;
             }
             // Powder 项: 深处增益边缘 (云的"银衬"感)
+            // 八轮b(地平线规范): 暗边是视点相关效果 — 仅视线接近光向时
+            // 可见(顺光看云); 背光侧不衰减(powderGate渐变无硬切)
             float powder = 1.0 - exp(-od * sigmaE * 2.2);
+            float powderGate = smoothstep(-0.2, 0.55, cosT);
+            powder = lerp(1.0, powder, powderGate);
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
             // 环境光: 天空色向灰白偏移 0.62 (云阴影偏灰白, 不返紫蓝);
             // 乘 occl — 全覆盖云幕下天光被遮挡衰减 (E2E storm-sky-dark:
@@ -266,16 +276,18 @@ float4 main(PS_IN i) : SV_Target {
             float fwd = pow(saturate(cosT), 4.0);
             float3 silver = lightCol * edgeThin * fwd
                           * (0.55 + 3.2 * duskGlow) * phaseA;
-            // 金边轮廓: (1-5d)^3 更窄外缘薄环+峰18 → 描线式金边 (非柔光晕/
+            // 金边轮廓: (1-4d)^2.2 外缘薄环+峰22 → 描线式金边 (非柔光晕/
             // 非整面暖洗); 太阳地平线下transmit≈黑(tod18.1实测(0.05,0.01,0)),
-            // 金边色以常数暖橙为主 (2.6)
+            // 金边色以常数暖橙为主 (4.2)
             // #9656五轮b: cosT^1.5纯乘在相机背对落日时=0 (z2实测: 太阳方位
             // 出视野则金边全灭) — 改温和门控0.35+0.65·cosT: 背日侧仍有
             // 35%金边(夕照镀边观感), 朝日侧满额前向散射
+            // #9656八轮: 幅度增强(风主: tod19.2观察无效果 — 常数2.6→4.2,
+            // 峰18→22, 环带(1-5d)^3→(1-4d)^2.2微放宽)
             silver += (skSunTransmit(sunDir.y, turbidity) * 3.0
-                     + float3(1.0, 0.42, 0.10) * 2.6)
-                    * pow(saturate(1.0 - d * 5.0), 3.0)
-                    * ((0.35 + 0.65 * saturate(cosT)) * 18.0 * duskGlow)
+                     + float3(1.0, 0.42, 0.10) * 4.2)
+                    * pow(saturate(1.0 - d * 4.0), 2.2)
+                    * ((0.35 + 0.65 * saturate(cosT)) * 22.0 * duskGlow)
                     * max(phaseA, 0.55);
             Lacc += T * (scatter + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);

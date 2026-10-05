@@ -222,11 +222,15 @@ float4 main(PS_IN i) : SV_Target {
     // ── 水面平面求交 ──
     float t = camH / (-rd.y);             // 距离 (m)
     float2 xz = rd.xz * t;
+    // #9734(八轮): 波场采样域按 camH 补偿 — 相机高→世界足迹拉伸会把屏幕
+    // 波长观感压缩(调相机离水高=波长联动观感, 风主指示解耦)。基准 4.5m:
+    // camH=4.5 时采样域不变(字节等效); dist(LOD/雾化)保持物理距离。
+    float2 xzW = xz * (4.5 / max(camH, 0.5));
 
     // ── 波场法线 ──
-    WaveSum ws = gerstnerWaves(xz, t);
+    WaveSum ws = gerstnerWaves(xzW, t);
     float3 n = normalize(float3(-ws.grad.x, 1.0, -ws.grad.y));
-    float2 det = detailNormal(xz, t);
+    float2 det = detailNormal(xzW, t);
     n = normalize(float3(n.x + det.x, 1.0, n.z + det.y));
     float3 rip = interactionRipple(iuv);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
@@ -369,7 +373,7 @@ float4 main(PS_IN i) : SV_Target {
     // ── 泡沫: 浪尖 + 岸边 + 交互波 (雨/声浪) ──
     // #9656二轮: worley 图集形态 (与云层同方案) + 随大波梯度变形 (泡沫贴
     // 波形流动) + 双相位内部慢演化 + 岸界三排波次带 (切割线根治)
-    float2 fuv = xz * 0.55 + ws.grad * 0.85;      // 波变形: 梯度扭曲uv
+    float2 fuv = xzW * 0.55 + ws.grad * 0.85;      // 波变形: 梯度扭曲uv
     fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
     float3 wn1 = worleyTex.Sample(sampW, fuv).rgb;
     float foamNoise = dot(wn1, float3(0.52, 0.32, 0.16));
@@ -382,25 +386,34 @@ float4 main(PS_IN i) : SV_Target {
     // 门限重标定 (#9656五轮: 可视化实测图集dot加权和分布仅[0,0.2]p99≈0.08,
     // 旧门限0.50/0.88恒不触发 = 泡沫全灭"滑条无反应"根因; 拉宽到全幅再门控)
     foamNoise = saturate(foamNoise * 4.8);
-    foamNoise = smoothstep(0.25, 0.82, foamNoise);
-    float crest = smoothstep(0.40, 1.20, ws.crest) * foamNoise;   // 波高0.2~0.4也可见浪尖花
+    foamNoise = smoothstep(0.18, 0.62, foamNoise);
+    // 八轮重定标: 五轮修后实测泡沫仍不可见(tod19.2与正午亮像素均<0.05%) —
+    // 根因=乘法门链逐级衰减(noise门×crest门×岸带noise门×呼吸0.72底×
+    // feather腰斩×塑形², 峰值仅0.28). 泡沫纹理只调制幅值(±20%), 不再门控;
+    // 泡沫是白色漫反射, 亮度保底夜间灰白可见
+    float crest = smoothstep(0.35, 1.10, ws.crest) * (0.55 + 0.45 * foamNoise);
     crest *= saturate(1.0 - distFade * 0.6);
     // 岸边泡沫三排波次带 (#9656二轮): 按靠岸度分区, 每带独立门控+沿深度
-    // 错相呼吸 (涌浪依次拍岸), 外沿带最弱先起 → 渐强到贴岸主带, 全程无
-    // 硬切边界; 总幅1.85≈旧单带1.8 (过量修正)
-    float bandOut = smoothstep(0.15, 0.40, shore) * 0.35;
-    float bandMid = smoothstep(0.40, 0.68, shore) * 0.60;
-    float bandIn  = smoothstep(0.68, 0.90, shore) * 0.90;
-    float shoreFoam = (bandOut + bandMid + bandIn) * smoothstep(0.10, 0.45, foamNoise)
-                    * (0.72 + 0.28 * sin(time * 0.10 - shore * 9.0 + foamNoise * 6.283));
+    // 错相呼吸 (涌浪依次拍岸), 外沿带最弱先起 → 渐强到贴岸主带
+    // 八轮: noise 从门控改为调制 — 泡沫贴岸就该有, noise 只做斑块纹理
+    // 八轮b: 首版实测白天岸带13%亮像素=实心白条无纹理(worley被20%微调
+    // 埋没, saturate后全实心) — 改图案主导: worley泡沫斑块直接调制alpha
+    // (0.35+0.65n), 带幅降档(峰1.18), 斑块白度0.2~0.55透水光=真实泡沫观感
+    float bandOut = smoothstep(0.15, 0.40, shore) * 0.22;
+    float bandMid = smoothstep(0.40, 0.68, shore) * 0.38;
+    float bandIn  = smoothstep(0.68, 0.90, shore) * 0.58;
+    float shoreFoam = (bandOut + bandMid + bandIn) * (0.35 + 0.65 * foamNoise)
+                    * (0.82 + 0.18 * sin(time * 0.10 - shore * 9.0 + foamNoise * 6.283));
     // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称
     // 小幅涟漪不再触发全面白沫; 旧0.05阈值被尾流场全域击穿)
-    float rainFoam = smoothstep(0.12, 0.42, -rip.z) * foamNoise;
-    float foamRaw = (crest + shoreFoam + rainFoam) * foamAmt;
-    // 大尺度羽化: worley 低频通道只做衰减 (0.55~1.0) — 泡沫斑块轮廓
-    // (#9656五轮: 门限0.30/0.55对图集R通道同样过高恒≈0=泡沫再腰斩, 重标定)
-    float feather = smoothstep(0.06, 0.28, worleyTex.Sample(sampW, xz * 0.22).r);
-    foamRaw = min(foamRaw, 1.30) * lerp(0.55, 1.0, feather);
+    // 八轮b: 0.12→0.16 — hover波幅提升后其波谷不再触发白沫(鼠标轨迹白带根治),
+    // 点击(0.14)波峰谷仍触发水花白沫
+    float rainFoam = smoothstep(0.16, 0.45, -rip.z) * foamNoise;
+    float foamRaw = min(crest + shoreFoam + rainFoam, 1.0) * foamAmt;
+    // 大尺度羽化: worley 低频通道做纹理衰减 (≥0.80, 不腰斩 — 五轮0.55底
+    // 实测把泡沫亮度再砍近半)
+    float feather = smoothstep(0.06, 0.28, worleyTex.Sample(sampW, xzW * 0.22).r);
+    foamRaw *= lerp(0.80, 1.0, feather);
     float foam = saturate(foamRaw);
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
 
@@ -422,7 +435,9 @@ float4 main(PS_IN i) : SV_Target {
     // 闪电打光 (#9632): 环境天光瞬提 + 镜面反射分量随掠射角增强 (闪光海道)
     // #9656五轮: ×0.3 (风主: 非天空区域闪光过亮 — 0.30基准下水域打光仍刺眼)
     col += hazeCol * flashI * 0.5 + reflCol * flashI * F * 0.65;
-    float3 foamCol = lerp(hazeCol, float3(0.9, 0.94, 1.0), 0.55) * (0.4 + 0.6 * dayF);
+    // 泡沫色: 白色漫反射 — 白度0.75保底(夜间/晨昏灰白可见, 八轮: 旧0.55
+    // 在tod19.2实测foamCol≈暗水色, 泡沫lerp后与背景无对比)
+    float3 foamCol = lerp(hazeCol, float3(0.92, 0.95, 1.0), 0.75) * (0.55 + 0.45 * dayF);
     col = lerp(col, foamCol, saturate(foam));
 
     // ── 大气透视 (远海混入地平线雾) ──

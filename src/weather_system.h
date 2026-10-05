@@ -75,11 +75,10 @@ struct Params {
     float waterDeepG = 0.10f;
     float waterDeepB = 0.16f;
     float foamAmount = 1.0f;       // 泡沫量 0~2
-    float reflectionStr = 1.0f;    // 反射强度 0~2
+    float reflectionStr = 0.33f;   // 反射强度 0~2 (风主: 默认0.33)
     float refractionStr = 1.0f;    // 折射强度 0~2
     float clarity = 0.45f;         // 清澈度 0~1 (高=透见湖底)
-    float sunGlitter = 0.1f;       // 太阳耀斑 0~2 (#9656五轮: 默认再减档 —
-                                    // 风主实测默认0.2白天耀道成片过亮)
+    float sunGlitter = 0.33f;      // 太阳耀斑 0~0.5 (风主: 默认0.33域减半)
     float rippleStr = 1.0f;        // 交互波强度 0~2 (鼠标/雨/声浪)
     float shoreFoamWidth = 0.03f;  // 岸边泡沫带宽 (图片UV) 0~0.15
 

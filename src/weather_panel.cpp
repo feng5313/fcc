@@ -291,7 +291,7 @@ void waterSection() {
     sliderF(_("反射强度"), &p.reflectionStr, 0.0f, 2.0f);
     sliderF(_("折射强度"), &p.refractionStr, 0.0f, 2.0f);
     sliderF(_("泡沫量"), &p.foamAmount, 0.0f, 2.0f);
-    sliderF(_("太阳耀斑"), &p.sunGlitter, 0.0f, 2.0f);
+    sliderF(_("太阳耀斑"), &p.sunGlitter, 0.0f, 0.5f);
     sliderF(_("交互波强度"), &p.rippleStr, 0.0f, 2.0f);
     sliderF(_("岸边泡沫宽"), &p.shoreFoamWidth, 0.0f, 0.15f, "%.3f");
 }

@@ -249,7 +249,7 @@ const Preset* builtinPresets(int* count) {
             Params p;
             p.timeOfDay = 13.5f; p.cloudCoverage = 0.15f; p.cloudDensity = 0.42f;
             p.turbidity = 1.2f; p.fogDensity = 0.0f; p.starIntensity = 0.6f;
-            p.waveHeight = 0.35f; p.sunGlitter = 0.2f; p.moonPhase = 0.5f;
+            p.waveHeight = 0.35f; p.sunGlitter = 0.05f; p.moonPhase = 0.5f;
             return p; }()},
         {"多云", []() {                            // 多云
             Params p;
@@ -261,21 +261,21 @@ const Preset* builtinPresets(int* count) {
             Params p;
             p.timeOfDay = 12.0f; p.cloudCoverage = 0.95f; p.cloudDensity = 0.85f;
             p.turbidity = 6.0f; p.fogDensity = 0.35f; p.exposure = 0.92f;
-            p.sunGlitter = 0.5f; p.waveHeight = 0.7f; p.cloudWind = 24.0f;
+            p.sunGlitter = 0.13f; p.waveHeight = 0.7f; p.cloudWind = 24.0f;
             p.precipKind = 1; p.precipIntensity = 0.35f;   // 细雨 (#9632/#9656)
             return p; }()},
         {"晨昏金辉", []() {    // 晨昏金辉
             Params p;
             p.timeOfDay = 17.7f; p.cloudCoverage = 0.40f; p.cloudDensity = 0.55f;
             p.turbidity = 3.6f; p.fogDensity = 0.22f; p.starIntensity = 1.2f;
-            p.waveHeight = 0.5f; p.sunGlitter = 1.5f; p.moonPhase = 0.35f;
+            p.waveHeight = 0.5f; p.sunGlitter = 0.38f; p.moonPhase = 0.35f;
             return p; }()},
         {"暴风雨", []() {                // 暴风雨
             Params p;
             p.timeOfDay = 10.0f; p.cloudCoverage = 1.0f; p.cloudDensity = 0.95f;
             p.turbidity = 8.0f; p.fogDensity = 0.65f; p.exposure = 0.85f;
             p.cloudWind = 45.0f; p.cloudWindDir = 200.0f; p.cloudAltitude = 900.0f;
-            p.waveHeight = 1.4f; p.waveChoppy = 1.5f; p.sunGlitter = 0.6f;
+            p.waveHeight = 1.4f; p.waveChoppy = 1.5f; p.sunGlitter = 0.15f;
             p.foamAmount = 1.6f;
             p.cloudEvolve = 0.9f;   // 风暴云翻滚 (#9649)
             p.precipKind = 1; p.precipIntensity = 1.0f;   // 强降雨 (#9656 暴雨档删)
@@ -285,14 +285,14 @@ const Preset* builtinPresets(int* count) {
             Params p;
             p.timeOfDay = 0.5f; p.moonPhase = 0.5f; p.cloudCoverage = 0.12f;
             p.cloudDensity = 0.35f; p.starIntensity = 1.8f; p.turbidity = 2.0f;
-            p.exposure = 1.25f; p.waveHeight = 0.22f; p.sunGlitter = 0.8f;
+            p.exposure = 1.25f; p.waveHeight = 0.22f; p.sunGlitter = 0.20f;
             return p; }()},
         {"晨雾湖面", []() {    // 晨雾湖面
             Params p;
             p.timeOfDay = 7.2f; p.fogDensity = 0.9f; p.turbidity = 6.5f;
             p.cloudCoverage = 0.65f; p.cloudDensity = 0.6f; p.cloudAltitude = 700.0f;
             p.waveHeight = 0.10f; p.waveChoppy = 0.5f; p.clarity = 0.7f;
-            p.reflectionStr = 1.3f; p.sunGlitter = 0.7f; p.exposure = 1.05f;
+            p.sunGlitter = 0.18f; p.exposure = 1.05f;   // 反射强度=默认0.33(风主)
             return p; }()},
         {"日出黎明", []() {    // 日出黎明
             Params p;
