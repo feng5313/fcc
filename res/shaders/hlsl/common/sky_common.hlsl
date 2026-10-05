@@ -208,6 +208,29 @@ float3 skTonemap(float3 c, float exposure) {
     return pow(saturate(c), 1.0 / 2.2);
 }
 
+// ----------------------------------------------------------------------------
+// 线框 mask 宽羽化 (#9750 十五轮D)
+// CPU 栅格化 mask 仅 256² (1 texel ≈ 5.5 屏幕px) 且盒模糊半径=1 → 软边总
+// 宽 ~5px。天空/海洋这类"大面积内容替换"在该窄边上必然读出硬边界 (实测
+// 亮度 2px 内落差 30/255)。本函数 9 taps 采样 (±radiusUV 方环 + 半环)
+// 把过渡带展宽到 ~40px, 边界位置不变 (对称平均), 内容边缘彻底无硬边。
+// radiusUV 建议 0.014 (≈20 屏幕px @1425宽)。
+// ----------------------------------------------------------------------------
+float skMaskBlur(Texture2D tex, SamplerState smp, float2 uv, float radiusUV) {
+    float r = radiusUV;
+    float acc = tex.Sample(smp, uv).r * 4.0;
+    acc += tex.Sample(smp, uv + float2(r, 0.0)).r * 2.0;
+    acc += tex.Sample(smp, uv - float2(r, 0.0)).r * 2.0;
+    acc += tex.Sample(smp, uv + float2(0.0, r)).r * 2.0;
+    acc += tex.Sample(smp, uv - float2(0.0, r)).r * 2.0;
+    float d = r * 0.7071;
+    acc += tex.Sample(smp, uv + float2(d, d)).r;
+    acc += tex.Sample(smp, uv + float2(d, -d)).r;
+    acc += tex.Sample(smp, uv + float2(-d, d)).r;
+    acc += tex.Sample(smp, uv + float2(-d, -d)).r;
+    return acc / 16.0;
+}
+
 // 有序抖动去色带
 float skDither(float2 px) {
     return skHash12(px + 0.7) - 0.5;

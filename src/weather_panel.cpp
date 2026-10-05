@@ -117,10 +117,9 @@ void skySection() {
     Params& p = params();
     const State& st = state();
 
-    bool sky = p.skyEnabled;
-    if (ImGui::Checkbox(_("动态天空"), &sky)) p.skyEnabled = sky;
-    ImGui::Separator();
-
+    // #9750: "动态天空"勾选框移除 (风主指示, 天气面板+局部物理属性面板同源) —
+    // 天空特效由「天空」线框存在与否决定 (线框即开关, 与布料/水面特效一致),
+    // 派生在 weather::frameUpdate 完成
     // ── 天气预设 ──
     sectionTitle(_("天气预设"));
     {

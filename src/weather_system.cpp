@@ -24,6 +24,7 @@ extern ViewerState g_viewer;
 
 #ifdef FCC_USE_DX11
 #include "fx_curve_mask.h"   // 地平线自动解析 (天空/水面 mask bounds)
+#include "curve.h"           // hasSkySurfaceCurves — 天空特效开关派生 (#9750)
 #include "particle/particle_system.h"   // 天气→粒子联动 (#9632)
 #include "dx11_context.h"               // g_fastRenderMode
 #include <random>
@@ -366,6 +367,12 @@ void applyBuiltinPreset(int idx) {
 // ---------------------------------------------------------------------------
 void frameUpdate(float dt) {
     Params& p = g_params;
+
+    // #9750: "动态天空"勾选框已移除 — 天空特效开关语义 =「天空」线框存在
+    // (与布料/水面特效一致, 线框即开关); 派生状态每帧同步, 持久化字段保留
+#ifdef FCC_USE_DX11
+    p.skyEnabled = hasSkySurfaceCurves();
+#endif
 
     // 自动昼夜循环 (#9736: cycleSpeed=每现实秒对应的特效分钟数, 分/秒;
     // 0=1:1实时(1现实秒=1特效秒), 值越大循环越快)

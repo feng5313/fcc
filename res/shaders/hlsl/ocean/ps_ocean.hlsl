@@ -351,13 +351,22 @@ float4 main(PS_IN i) : SV_Target {
         float sfs = max(shoreFoamW, 0.004);
         // 四方向梯度 (#9656三轮: 旧版缺"上方"采样 — 岸线在画面上方的图
         // (河岸/湖岸在上) 梯度恒0 → 岸边泡沫完全不显示)
-        float mB = maskTex.Sample(sampMask, iuv + float2(0, sfs)).r;
-        float mT = maskTex.Sample(sampMask, iuv + float2(0, -sfs)).r;
-        float mR = maskTex.Sample(sampMask, iuv + float2(sfs, 0)).r;
-        float mL = maskTex.Sample(sampMask, iuv + float2(-sfs, 0)).r;
-        // 靠岸度 — smoothstep软跟软肩 (#9656: 梯度直取的硬边=泡沫带
-        // 与水面之间的切割线, S曲线两端零斜率彻底柔化过渡)
-        float dEdge = max(max(max(m - mB, m - mT), m - mR), m - mL);
+        // #9750 十五轮D二改: 四向 max 恢复 (十四轮 max 在斜岸 mask 量化下
+        // 阶梯弧带 = 硬边; 一改四向平均在直岸把幅值砍 4 倍 = 泡沫全灭)。
+        // 现取 max 但采样距离 ×2 (跨越 256² mask 两个 texel, 平均掉单 texel
+        // 量化) + smoothstep 输入端软肩加宽 (0.02→0.005 起) — 幅值保留,
+        // 阶梯被采样间距低通
+        float mB = maskTex.Sample(sampMask, iuv + float2(0, sfs * 2.0)).r;
+        float mT = maskTex.Sample(sampMask, iuv + float2(0, -sfs * 2.0)).r;
+        float mR = maskTex.Sample(sampMask, iuv + float2(sfs * 2.0, 0)).r;
+        float mL = maskTex.Sample(sampMask, iuv + float2(-sfs * 2.0, 0)).r;
+        float mB1 = maskTex.Sample(sampMask, iuv + float2(0, sfs)).r;
+        float mT1 = maskTex.Sample(sampMask, iuv + float2(0, -sfs)).r;
+        float mR1 = maskTex.Sample(sampMask, iuv + float2(sfs, 0)).r;
+        float mL1 = maskTex.Sample(sampMask, iuv + float2(-sfs, 0)).r;
+        float dEdge = max(max(max(max(m - mB, m - mT), max(m - mR, m - mL)),
+                              max(m - mB1, m - mT1)),
+                          max(m - mR1, m - mL1));
         shore = smoothstep(0.02, 0.98, saturate(dEdge * 3.0));
     }
     float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shore * 0.8) + deepMixBias);
@@ -431,60 +440,64 @@ float4 main(PS_IN i) : SV_Target {
           * sunGlitter * 0.22 * occl;
     spec = min(spec, float3(5.5, 5.5, 5.5));   // HDR 软帽 (ACES 后≈纯白)
 
-    // ── 泡沫: 浪尖 + 岸边 + 交互波 (雨/声浪) ──
-    // #9656二轮: worley 图集形态 (与云层同方案) + 随大波梯度变形 (泡沫贴
-    // 波形流动) + 双相位内部慢演化 + 岸界三排波次带 (切割线根治)
-    float2 fuv = xzW * 0.55 + ws.grad * 0.85;      // 波变形: 梯度扭曲uv
+    // ── 泡沫: 浪尖白帽 + 岸边 + 交互波 (雨/声浪) ──
+    // #9750 十五轮D 重做 (风主: "岸边泡沫只是白色硬边；应是泡沫区域内
+    // worley 噪生成的不规则白沫，随波纹扭曲变形")。
+    // 取证 (tod24/cov0.03/waveHeight0.4, 截图 720-880 带): 41% 像素亮度>120
+    // 且 0% 与原图相近 → 白沫由 shader 铺满水面。三重根因:
+    // ①whitecap 阈值 smoothstep(0.30,-0.15, J-0.82): 基线 J≈1.0 时 x=0.18
+    //   已输出 0.16 = 全水面常驻白沫地板; 波谷相 J<1 冲到 0.9 = 整片白斑,
+    //   白斑边界 = J 跨阈值的陡坡 ("白色硬边")。Jacobian 物理 (fft_unpack):
+    //   波面**自折叠** J→0 才起沫 → 现阈值 J≤0.46 满幅 / J≥0.72 零。
+    // ②岸带 0.30 常量底 × env 硬边界 = 沿岸实心白带 (纯白硬边)。现: 零常量
+    //   底, 幅度全部由 worley 斑块场驱动 = 不规则白沫斑块。
+    // ③worley 门控与幅度分离: 斑块场双频 (大团块 + 细碎) 在**波变形 UV**
+    //   (Gerstner 梯度 + 交互波法线扭曲) 采样 → 白沫贴波形扭曲流动。
+    // 泡沫是反照率混合 (Atlas/GodotOceanWaves: ALBEDO=mix(water,foam,f)),
+    // 上限 0.85 防纯白板; 夜间光照系数下调 (旧 0.55 底在 tod24 泡沫≈194/255)。
+    float2 fuv = xzW * 0.55 + ws.grad * 1.15 + rip.xy * 0.05;
     fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
     float3 wn1 = worleyTex.Sample(sampW, fuv).rgb;
-    float foamNoise = dot(wn1, float3(0.52, 0.32, 0.16));
-    // 内部演化: ~20s 慢乒乓双相位 (泡沫自身缓慢翻新, 非快速流动)
-    {
-        float tt = abs(frac(time * 0.05) * 2.0 - 1.0);
-        float3 wn2 = worleyTex.Sample(sampW, fuv + float2(0.37, 0.71)).rgb;
-        foamNoise = lerp(foamNoise, dot(wn2, float3(0.52, 0.32, 0.16)), tt * 0.5);
-    }
-    // 门限重标定 (#9656五轮: 可视化实测图集dot加权和分布仅[0,0.2]p99≈0.08,
-    // 旧门限0.50/0.88恒不触发 = 泡沫全灭"滑条无反应"根因; 拉宽到全幅再门控)
+    float3 wn2 = worleyTex.Sample(sampW, fuv + float2(0.37, 0.71)).rgb;
+    float tt = abs(frac(time * 0.05) * 2.0 - 1.0);   // ~20s 慢乒乓双相位
+    float foamNoise = lerp(dot(wn1, float3(0.52, 0.32, 0.16)),
+                           dot(wn2, float3(0.52, 0.32, 0.16)), tt * 0.5);
     foamNoise = saturate(foamNoise * 4.8);
-    foamNoise = smoothstep(0.18, 0.62, foamNoise);
-    // 八轮重定标: 五轮修后实测泡沫仍不可见(tod19.2与正午亮像素均<0.05%) —
-    // 根因=乘法门链逐级衰减(noise门×crest门×岸带noise门×呼吸0.72底×
-    // feather腰斩×塑形², 峰值仅0.28). 泡沫纹理只调制幅值(±20%), 不再门控;
-    // 泡沫是白色漫反射, 亮度保底夜间灰白可见
-    // #9743 十五轮: Jacobian 白帽 (GodotOceanWaves fft_unpack.glsl) —
-    // 波峰自折叠 J=(1+∂Dx/∂x)(1+∂Dz/∂z)-(∂Dx/∂z)² 起沫替换旧 steep·sin
-    // 启发式。十五轮c: 阈值 0.32→0.82 — 实测夜间小浪(waveHeight 0.4)全网
-    // 触发=水面泡沫铺满; 现仅强折叠波前起沫 (J 基线≈1.0, 0.82=陡峰)
+    // 斑块场: 双频门限 (worley 单元边界天然碎边) + 大尺度成片分异
+    // #9750 三改: 门槛下调 — worley dot和分布 p50≈0.10·4.8≈0.48, 旧门
+    // (0.22/0.38起)把典型值压在 smoothstep 起点以下 = 幅值链 ~0.1 级 =
+    // 岸沫读作"消失"; 现典型值落中段 (斑块幅值 0.3~0.7)
+    float patch = smoothstep(0.08, 0.50, foamNoise);
+    float patchFine = smoothstep(0.20, 0.70, foamNoise);
+    float feather = smoothstep(0.06, 0.30, worleyTex.Sample(sampW, xzW * 0.22).r);
+    float patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
+
+    // Jacobian 白帽 (GodotOceanWaves fft_unpack: J=(1+Jxx)(1+Jzz)-Jxz²,
+    // 起沫条件 J 远低于基线 = 波面强折叠)
+    // #9750 十五轮D二改: 数值标定 (jac_calc.py 蒙特卡洛, 现场参数 L0=13m/
+    // wh=0.4/choppy=1): J 分布 p50=0.705, J<0.80 占 53%, J<0.72 占 50% —
+    // 旧阈值 0.82 = 全水面一半像素触发 = 白沫铺满; J<0.40 仅 38%, J<0.20
+    // 约 1/4。现 J≤0.30 满幅 (强折叠波峰, ~22% 像素), J≥0.62 归零 ×worley
+    // 斑块 = 浪尖白沫只在波峰折叠处成斑, 小浪夜间不铺满
     float jacJ = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
-    float crest = smoothstep(0.30, -0.15, jacJ - 0.82) * (0.55 + 0.45 * foamNoise);
+    float crest = smoothstep(0.62, 0.30, jacJ) * patchW * 0.85;
     crest *= saturate(1.0 - distFade * 0.6);
-    // 岸边泡沫 (#9656二轮~十一轮: 三排波次带→图案主导→波头弧线 逐轮迭代)
-    // #9656十三轮b 根修(风主连续两轮"硬边/透明-纯白切换毫无改善"):
-    // 旧结构 = 三排band × sin(time-shore*4) 全局呼吸 — 段内相位差<1.2rad
-    // 高度同相 → 波谷整条水线消失/波峰整条纯白 = "整体透明↔纯白切换"根源。
-    // 新结构: ①单一连续包络(无分排硬界) ②沿岸去相关相位(弧形波头错位
-    // 推进 — 真实海浪各点不同时到达) ③常驻底噪(泡沫永不全灭)
-    // ④worley斑块破碎波前+残留
-    float env = smoothstep(0.12, 0.92, shore);
+
+    // 岸边泡沫: 软包络 × 斑块场 (零常量底) + 沿岸去相涌浪 (弧形波头各点
+    // 不同时到达) + 残留薄沫。env 宽 smoothstep + 靠岸度取四向**平均**
+    // (旧 max: 单向极值在 256² mask 量化下切出阶梯弧带 = 硬边来源)
+    float env = smoothstep(0.05, 0.95, shore);
     float along = xzW.x * 0.55 + xzW.y * 0.85;      // 沿岸向坐标(近似平行岸线)
-    float surgePh = time * 0.4 - shore * 5.0
+    float surgePh = time * 0.4 - shore * 4.0
                   + sin(along * 0.35 + time * 0.11) * 1.5;  // 错相: 弧形波头
-    float pulse = pow(saturate(sin(surgePh)), 4.0);          // 波前弧形脉冲
-    float shoreFoam = env * 0.46 * saturate(
-        0.30                                                   // 常驻底噪
-      + pulse * (0.35 + 0.65 * smoothstep(0.30, 0.62, foamNoise)) // 破碎波前×斑块
-      + smoothstep(0.42, 0.78, foamNoise) * 0.55);              // 残留白沫斑块
-    // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称
-    // 小幅涟漪不再触发全面白沫; 旧0.05阈值被尾流场全域击穿)
-    // 八轮b: 0.12→0.16 — hover波幅提升后其波谷不再触发白沫(鼠标轨迹白带根治),
-    // 点击(0.14)波峰谷仍触发水花白沫
-    float rainFoam = smoothstep(0.16, 0.45, -rip.z) * foamNoise;
-    float foamRaw = min(crest + shoreFoam + rainFoam, 1.0) * foamAmt;
-    // 大尺度羽化: worley 低频通道做纹理衰减 (≥0.80, 不腰斩 — 五轮0.55底
-    // 实测把泡沫亮度再砍近半)
-    float feather = smoothstep(0.06, 0.28, worleyTex.Sample(sampW, xzW * 0.22).r);
-    foamRaw *= lerp(0.80, 1.0, feather);
+    float pulse = pow(saturate(sin(surgePh)), 3.0);          // 波前弧形脉冲
+    // #9750 三改: 基底 0.28→0.42 (斑块场驱动下常驻白沫可见), 脉冲峰 0.58→0.72
+    float shoreFoam = env * patchW * (0.42 + pulse * 0.72);
+    shoreFoam += env * 0.30 * smoothstep(0.50, 0.90, foamNoise);  // 残留薄沫
+    // 雨滴泡沫 (#9657: 只认雨滴强凹陷 (-h); 八轮b 0.16 门槛根治 hover 白带)
+    float rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
+    float foamRaw = min(crest + shoreFoam + rainFoam, 0.85) * foamAmt;
+    foamRaw = min(foamRaw, 0.85);          // 上限: 泡沫区最亮≈灰白, 非纯白板
     float foam = saturate(foamRaw);
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
 
@@ -506,9 +519,10 @@ float4 main(PS_IN i) : SV_Target {
     // 闪电打光 (#9632): 环境天光瞬提 + 镜面反射分量随掠射角增强 (闪光海道)
     // #9656五轮: ×0.3 (风主: 非天空区域闪光过亮 — 0.30基准下水域打光仍刺眼)
     col += hazeCol * flashI * 0.5 + reflCol * flashI * F * 0.65;
-    // 泡沫色: 白色漫反射 — 白度0.75保底(夜间/晨昏灰白可见, 八轮: 旧0.55
-    // 在tod19.2实测foamCol≈暗水色, 泡沫lerp后与背景无对比)
-    float3 foamCol = lerp(hazeCol, float3(0.92, 0.95, 1.0), 0.75) * (0.55 + 0.45 * dayF);
+    // 泡沫色: 白色漫反射 (foam 是反照率混合且封顶 0.85, 不再纯白)
+    // #9750 十五轮D: 夜间保底 0.75→0.60 — 旧版 0.75 保底 + foam 铺满
+    // (whitecap 地板) = tod24 实测 41% 水面像素≈194/255 灰白汤
+    float3 foamCol = lerp(hazeCol, float3(0.92, 0.95, 1.0), 0.60) * (0.60 + 0.40 * dayF);
     col = lerp(col, foamCol, saturate(foam));
 
     // ── 大气透视 (远海混入地平线雾) ──
@@ -518,8 +532,11 @@ float4 main(PS_IN i) : SV_Target {
     // ── 色调映射 → 显示空间, mask 边缘柔性融合 ──
     float3 oceanDisp = skTonemap(max(col, 0.0), exposure);
     oceanDisp += skDither(i.pos.xy) / 255.0;
+    // #9750 十五轮D: 宽羽化掩码融合 — mask 256² 软边仅~5px, 海洋内容与
+    // 原图在 5px 内硬切 (风主"硬边"共因); skMaskBlur 9 taps 展宽过渡带
+    float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.014);
     float bandW = lerp(0.40, 2.20, saturate(edgeFade));   // 范围加倍 (风主九轮)
-    float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
+    float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, mBlur);
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
     //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──
@@ -529,3 +546,4 @@ float4 main(PS_IN i) : SV_Target {
     }
     return float4(lerp(scene.rgb, oceanDisp, blend), scene.a);
 }
+// busyfix-test  

@@ -609,6 +609,10 @@ void dispatchGroups(const std::vector<std::string>& files,
     }
     unsigned long long seq = cycleBegin(label, n, injectOnly);
     if (n == 0) {   // 仅自动重建组: version已bump, 下帧ensureShaders生效
+        // #2100(风主): 自动重建组(sky/ocean/clouds/ripples等)无异步收尾方,
+        // 必须立即关闭周期 — 旧版直接 return 把周期遗留在 s_cycles →
+        // status().inFlight 永远≥1 = "正在编译着色器"提示编译结束也不隐藏
+        cycleAbandon(seq);
         if (!injectOnly) {
             char buf[512];
             snprintf(buf, sizeof(buf), _("已重载: %s"), label.c_str());
