@@ -525,7 +525,7 @@ void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps)
     switch (aq::mode()) {
         case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
         case (int)aq::Mode::Mid:  scalePct = 50; steps = 40; lightSteps = 4; break;
-        case (int)aq::Mode::High: scalePct = 50; steps = 72; lightSteps = 6; break;
+        case (int)aq::Mode::High: scalePct = 66; steps = 72; lightSteps = 6; break;
         default:                  scalePct = 50; steps = 56; lightSteps = 5; break;
     }
 }

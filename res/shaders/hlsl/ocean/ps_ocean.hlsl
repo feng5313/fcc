@@ -166,23 +166,23 @@ float3 interactionRipple(float2 iuv) {
     float asp = aspect;
     float2 hf = imageToHf(iuv, asp);
     float2 tc = saturate(hf);
-    // 3texel 对称差分 (#9657: 与 ripples ps_render 同语义) — 鱼群微尾流
-    // 使 HF 充满逐texel微涟漪, 前向2texel差分将其放大成法线粉碎噪点;
-    // 对称大步长天然低通 (涟漪pass同款干净), 雨环/鼠标大环保留
-    float dt_ = 3.0 / max(rippleRes, 8.0);
+    // 2texel 对称差分 (#9656十轮: 3texel对点击小环(radius·0.75)过度低通=
+    // 点击/hover波在海洋模式被Gerstner主波法线淹没"大概率无效"根因;
+    // 2texel保留中频+对称仍低通鱼群微尾流)
+    float dt_ = 2.0 / max(rippleRes, 8.0);
     float hP = rippleTex.Sample(samp, saturate(tc + float2(dt_, 0))).r
              - rippleTex.Sample(samp, saturate(tc - float2(dt_, 0))).r;
     float hQ = rippleTex.Sample(samp, saturate(tc + float2(0, dt_))).r
              - rippleTex.Sample(samp, saturate(tc - float2(0, dt_))).r;
     float h0 = rippleTex.Sample(samp, tc).r;
     float2 g = float2(hP, hQ) / (2.0 * dt_);
-    // 波幅增强 (#9656二轮-9: ×4观感 0.224 实测法线过锐产生"描边" —
-    // 回调 0.15 = 旧 2.7 倍观感) + 钳制收紧 ±1.5 防粉碎
+    // #9656十轮: 增益 0.15→0.55 — 海洋模式交互波只走法线扰动(纯水波模式
+    // 还有折射perturbance), 0.15实测点击波不可见; 钳制±1.5防粉碎
     g = clamp(g, float2(-1.5, -1.5), float2(1.5, 1.5));
     // HF空间梯度 → 图片UV空间 (与 ripples ps_render 同反向修正)
     if (asp < 1.0) g.x /= max(asp, 1e-4);
     else           g.y *= asp;
-    return float3(g * rippleStr * 0.15, h0);
+    return float3(g * rippleStr * 0.55, h0);
 }
 
 // GGX 高光
@@ -398,13 +398,17 @@ float4 main(PS_IN i) : SV_Target {
     // 八轮: noise 从门控改为调制 — 泡沫贴岸就该有, noise 只做斑块纹理
     // 八轮b: 首版实测白天岸带13%亮像素=实心白条无纹理(worley被20%微调
     // 埋没, saturate后全实心) — 改图案主导: worley泡沫斑块直接调制alpha
-    // #9656九轮: "纯粹白边"根治 — 涌浪周期大幅呼吸(0.30~1.0, 泡沫带随
-    // 涌浪拍岸涌上退下, 非恒定白边) + 带幅再降 + 图案权重0.70
+    // #9656九轮: 涌浪周期大幅呼吸 — 泡沫带随涌浪拍岸涌上退下
+    // #9656十轮: "纯粹白边"终极根治 — 泡沫图案峰化硬阈值(smoothstep
+    // 0.42→0.78): 覆盖率~70%→~25%, 只留斑块弧线(波与波之间是清水),
+    // 岸带不再被白边连续勾出; 泡沫=弧形斑块残迹而非连续带
     float bandOut = smoothstep(0.15, 0.40, shore) * 0.18;
     float bandMid = smoothstep(0.40, 0.68, shore) * 0.30;
     float bandIn  = smoothstep(0.68, 0.90, shore) * 0.44;
     float surge = 0.30 + 0.70 * saturate(0.5 + 0.5 * sin(time * 0.35 - shore * 4.0));
-    float shoreFoam = (bandOut + bandMid + bandIn) * surge * (0.30 + 0.70 * foamNoise);
+    float foamPat = smoothstep(0.42, 0.78, foamNoise);   // 峰化: 大部分区域无泡沫
+    float shoreFoam = (bandOut + bandMid + bandIn) * surge
+                    * (0.15 + 0.85 * foamPat);
     // 雨滴泡沫: 阈值收紧 (#9657: 只认雨滴的强凹陷 (-h), 鱼群尾流是对称
     // 小幅涟漪不再触发全面白沫; 旧0.05阈值被尾流场全域击穿)
     // 八轮b: 0.12→0.16 — hover波幅提升后其波谷不再触发白沫(鼠标轨迹白带根治),

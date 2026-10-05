@@ -265,6 +265,7 @@ float4 main(PS_IN i) : SV_Target {
             // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
             amb *= 1.0 - 0.45 * duskGlow;
             float3 scatter = ms * lerp(1.0, powder, 0.60) * phaseA
+                           * (0.45 + 0.55 * saturate(1.0 - d))   // 十轮: 薄缘亮厚心暗
                            + amb * (0.15 + 0.85 * hf)
                            + cloudFlash;   // 云内闪电 (#9656)
             // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
