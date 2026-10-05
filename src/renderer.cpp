@@ -2438,6 +2438,40 @@ void renderFrame() {
         }
     }
 
+    // 音频会话音量守卫(#2118): 媒体加载完成后读一次 Windows 音量混合器为
+    // fcc.exe 记忆的会话音量 — 被调低时 fcc 内部音量拉满实际输出仍偏小且
+    // 用户无法自查。仅诊断提示(toast+日志), 不擅自改系统状态(尊重用户显式
+    // 调整)。注意不可用 media::hasAudio() 做前提: mpv aid 是 choice 属性,
+    // FLAG 观察对 auto→1 不投递事件, 音乐模式恒 false(#2118 实测)。
+    // 会话在首次实际出声后才存在: 查询无会话(-1)时不置完成标记,
+    // 0.5s 节流重试; 60s 仍无会话(如全程无音频输出)放弃。
+    {
+        static bool s_sessionVolDone = false;
+        static double s_sessionVolStart = -1.0;
+        static double s_sessionVolNextTry = 0.0;
+        if (!s_sessionVolDone && media::available() && media::isReady() &&
+            g_viewer.currentTime >= s_sessionVolNextTry) {
+            if (s_sessionVolStart < 0.0) s_sessionVolStart = g_viewer.currentTime;
+            if (g_viewer.currentTime - s_sessionVolStart > 60.0) {
+                s_sessionVolDone = true;
+            } else {
+                s_sessionVolNextTry = g_viewer.currentTime + 0.5;
+                float sv = win32QueryAppSessionVolume();
+                if (sv >= 0.0f) {
+                    s_sessionVolDone = true;
+                    LOGD("[音频] 会话音量守卫: %.1f%%\n", sv * 100.0f);
+                    if (sv < 0.995f) {
+                        char msg[128];
+                        snprintf(msg, sizeof(msg), "音量受限: Windows音量混合器中fcc=%d%%",
+                                 (int)(sv * 100.0f + 0.5f));
+                        g_viewer.showToast(msg, 5.0f);
+                        dbgPrint("[音频] %s (会话音量%.3f)\n", msg, sv);
+                    }
+                }
+            }
+        }
+    }
+
     // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {
         g_config.mediaVolume = g_viewer.videoVolume;

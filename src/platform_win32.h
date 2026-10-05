@@ -115,6 +115,11 @@ void invalidateHitRegionCache();
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
+/// 查询本进程 WASAPI 会话音量(Windows音量混合器按应用记忆的百分比)。
+/// 音频会话在进程首次音频输出后才存在。返回 0.0~1.0；-1 = 无会话/查询失败。
+/// 只读诊断用(#2118): 会话音量被系统记忆调低时, fcc内部音量拉满实际输出仍偏小。
+float win32QueryAppSessionVolume();
+
 /// 图片隐藏模式恢复触发 — 在主窗口 WndProc 中调用。
 /// WM_ACTIVATE(激活)且图片隐藏 → 恢复显示(不消费消息)；
 /// WM_SYSCOMMAND(SC_MINIMIZE)且图片隐藏 → 恢复显示并拦截(任务栏已激活态
@@ -142,4 +147,5 @@ void platformFsOverlayShutdown();
 inline float dpiScale() { return 1.0f; }
 inline float dpi(float logicalPx) { return logicalPx; }
 inline int dpii(int logicalPx) { return logicalPx; }
+inline float win32QueryAppSessionVolume() { return -1.0f; }
 #endif

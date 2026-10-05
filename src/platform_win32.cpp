@@ -1373,6 +1373,82 @@ bool copyFileToClipboard(const std::string& utf8Path) {
 }
 
 // ============================================================================
+// WASAPI 会话音量只读查询(#2118 诊断)
+// ============================================================================
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
+#pragma comment(lib, "ole32")
+
+float win32QueryAppSessionVolume() {
+    // COM 自备初始化配对(调用线程可能未初始化COM — GUI主线程非必然);
+    // 已初始化返回S_FALSE同样SUCCEEDED, 须配对CoUninitialize。
+    // RPC_E_CHANGED_MODE(线程为MTA)时沿用既有COM, 不做配对。
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = SUCCEEDED(hrInit);
+
+    float result = -1.0f;
+    IMMDeviceEnumerator* devEnum = nullptr;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                  IID_PPV_ARGS(&devEnum));
+    if (FAILED(hr) || !devEnum) {
+        if (needUninit) CoUninitialize();
+        return -1.0f;
+    }
+
+    IMMDevice* dev = nullptr;
+    hr = devEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev);
+    devEnum->Release();
+    if (FAILED(hr) || !dev) {
+        if (needUninit) CoUninitialize();
+        return -1.0f;
+    }
+
+    IAudioSessionManager2* mgr = nullptr;
+    hr = dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL,
+                       nullptr, (void**)&mgr);
+    dev->Release();
+    if (FAILED(hr) || !mgr) {
+        if (needUninit) CoUninitialize();
+        return -1.0f;
+    }
+
+    IAudioSessionEnumerator* sesEnum = nullptr;
+    hr = mgr->GetSessionEnumerator(&sesEnum);
+    mgr->Release();
+    if (FAILED(hr) || !sesEnum) {
+        if (needUninit) CoUninitialize();
+        return -1.0f;
+    }
+
+    int count = 0;
+    if (SUCCEEDED(sesEnum->GetCount(&count))) {
+        const DWORD selfPid = GetCurrentProcessId();
+        for (int i = 0; i < count; i++) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(sesEnum->GetSession(i, &ctrl)) || !ctrl) continue;
+            IAudioSessionControl2* ctrl2 = nullptr;
+            if (SUCCEEDED(ctrl->QueryInterface(&ctrl2)) && ctrl2) {
+                DWORD pid = 0;
+                if (SUCCEEDED(ctrl2->GetProcessId(&pid)) && pid == selfPid) {
+                    ISimpleAudioVolume* sav = nullptr;
+                    if (SUCCEEDED(ctrl2->QueryInterface(&sav)) && sav) {
+                        float v = 1.0f;
+                        if (SUCCEEDED(sav->GetMasterVolume(&v))) result = v;
+                        sav->Release();
+                    }
+                }
+                ctrl2->Release();
+            }
+            ctrl->Release();
+            if (result >= 0.0f) break;
+        }
+    }
+    sesEnum->Release();
+    if (needUninit) CoUninitialize();
+    return result;
+}
+
+// ============================================================================
 // 清理（关闭时调用）
 // ============================================================================
 void cleanupPlatformWin32() {
