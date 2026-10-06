@@ -572,7 +572,7 @@ float4 main(PS_IN i) : SV_Target {
     // 演化累计, 渲染端 Godot 公式 smoothstep(0,1,foam·0.75)·exp(-d·0.0075));
     // Gerstner 回退: 阈值 0.46-0.24 强折叠 + worley 斑块门控 (十六轮b)
     float crest = (r18.x > 0.5)
-        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
+        ? smoothstep(0.35, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);

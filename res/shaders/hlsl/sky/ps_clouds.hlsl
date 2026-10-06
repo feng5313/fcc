@@ -293,7 +293,7 @@ float4 main(PS_IN i) : SV_Target {
             // 不透明度不变): odS ∈ 0.44~2.6 → beersT 0.16~0.50, 顶/底差
             // 3.1× + 直射 ×1.3 幅度补偿 = 顶亮底暗真实体积梯度
             float odS = od * sigmaE * 2.2;
-            float beersT = 2.0 * exp(-odS) * (1.0 - exp(-odS * 2.0)) * 1.3;
+            float beersT = 2.0 * exp(-odS) * (1.0 - exp(-odS * 2.0)) * 1.45;
             // 深部补能: odS 大区 beersT→0, 补宽相位项 — 云体深处不死黑
             float3 ms = lightCol * beersT * phaseC
                       + lightCol * exp(-odS * 0.20) * 0.34 * phaseB;
@@ -320,6 +320,11 @@ float4 main(PS_IN i) : SV_Target {
             float3 ambGnd = skHorizonColor(sunDir, turbidity, moonI, moonColor)
                           * float3(1.0, 0.84, 0.66) * 0.16;
             float3 amb = lerp(ambGnd, ambSky, smoothstep(0.0, 0.55, hf)) * occl;
+            // #9656十八轮立体感: 环境光压暗 ×0.72 + 深度梯度加深 — 实测云区
+            // 亮/暗对比仅 1.4:1 (3A 参考 ≈2.4:1), 环境项稀释直射/阴影对比 =
+            // "6~18点没有光影立体感"持续主因; amb 全局压暗拉对比 (阴天由
+            // occl 独立控制不受影响)
+            amb *= 0.72;
             // #9656五轮: 晨昏云体环境光压暗 (金边对比根因: 云体与金边同亮=
             // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
             amb *= 1.0 - 0.45 * duskGlow;
@@ -359,7 +364,7 @@ float4 main(PS_IN i) : SV_Target {
             // 当前采样点的累积视光学厚度; 权重=表面满亮, 深入云体后降35%+
             // 云团读向=边缘亮心暗的球状体积感 (T自衰减之外的额外深度梯度)
             float viewOd = -log(max(T, 1e-4));
-            float thickShade = lerp(0.55, 1.0, exp(-viewOd * 0.35));
+            float thickShade = lerp(0.40, 1.0, exp(-viewOd * 0.35));
             Lacc += T * (scatter * thickShade + silver) * sigmaS * d * dt;
             T *= exp(-d * sigmaE * dt);
         }
