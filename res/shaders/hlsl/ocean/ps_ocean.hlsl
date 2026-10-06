@@ -623,7 +623,12 @@ float4 main(PS_IN i) : SV_Target {
     //   (Gerstner 梯度 + 交互波法线扭曲) 采样 → 白沫贴波形扭曲流动。
     // 泡沫是反照率混合 (Atlas/GodotOceanWaves: ALBEDO=mix(water,foam,f)),
     // 上限 0.85 防纯白板; 夜间光照系数下调 (旧 0.55 底在 tod24 泡沫≈194/255)。
-    float2 fuv = xzW * 0.55 + waveGrad * 1.15 + rip.xy * 0.05;
+    // #9656三改: FFT 路径 fuv 扭曲源改稳定 — waveGrad 在 FFT 模式是逐帧高频
+    // 噪声 (50Hz 纹理更新 + texel 尺度梯度), 扭曲 worley 采样 = 白沫纹理
+    // 高频爬行 ("电磁雪花杂波闪烁"根因)。FFT 模式岸沫纹理只留风漂+交互波
+    // (低频稳定); Gerstner 回退保留原扭曲 (其梯度是解析低频, 天然平滑)。
+    float2 fuv = xzW * 0.55 + rip.xy * 0.05;
+    if (r18.x <= 0.5) fuv += waveGrad * 1.15;
     fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
     // #9656十六轮: worley 图集 t6 真实绑定后的门控重标定 — 基线门槛
     // (dot·4.8, p50≈0.48) 是在 t6 未绑定 (采样恒 0) 时推演的, 真实图集

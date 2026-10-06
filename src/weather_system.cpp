@@ -905,6 +905,10 @@ void registerEnv() {
                       [] { return params().waveChoppy; },
                       [](double v) { params().waveChoppy = (float)v; },
                       "波峰陡度 0~2");
+    env.registerFloat("weather.waveDetail",
+                      [] { return params().waveDetail; },
+                      [](double v) { params().waveDetail = (float)v; },
+                      "细节毛细波 0~2 (#2100: 漏注册env补)");
     env.registerFloat("weather.waveSpeed",
                       [] { return params().waveSpeed; },
                       [](double v) { params().waveSpeed = (float)v; },
