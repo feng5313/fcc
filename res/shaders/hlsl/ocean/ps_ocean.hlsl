@@ -623,32 +623,28 @@ float4 main(PS_IN i) : SV_Target {
     //   (Gerstner 梯度 + 交互波法线扭曲) 采样 → 白沫贴波形扭曲流动。
     // 泡沫是反照率混合 (Atlas/GodotOceanWaves: ALBEDO=mix(water,foam,f)),
     // 上限 0.85 防纯白板; 夜间光照系数下调 (旧 0.55 底在 tod24 泡沫≈194/255)。
-    // #9656三改: FFT 路径 fuv 扭曲源改稳定 — waveGrad 在 FFT 模式是逐帧高频
-    // 噪声 (50Hz 纹理更新 + texel 尺度梯度), 扭曲 worley 采样 = 白沫纹理
-    // 高频爬行 ("电磁雪花杂波闪烁"根因)。FFT 模式岸沫纹理只留风漂+交互波
-    // (低频稳定); Gerstner 回退保留原扭曲 (其梯度是解析低频, 天然平滑)。
-    float2 fuv = xzW * 0.55 + rip.xy * 0.05;
-    if (r18.x <= 0.5) fuv += waveGrad * 1.15;
-    fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
-    // #9656十六轮: worley 图集 t6 真实绑定后的门控重标定 — 基线门槛
-    // (dot·4.8, p50≈0.48) 是在 t6 未绑定 (采样恒 0) 时推演的, 真实图集
-    // (值域 [0.1,1.0] 均值 0.5) 下 dot·4.8 恒饱和 1.0 = patchW 恒 ≈1 =
-    // 全水面白板 (实测白奶渍灾难截图)。
-    // SampleLevel mip0: 泡沫斑块需锐利特征 (mip 平均把 worley 退化成
-    // 0.5 灰 = 斑块全灭); 远处泡沫由 crest 的 distFade 淡出承担
-    float wR = worleyTex.SampleLevel(sampW, fuv, 0).r;
-    float wG = worleyTex.SampleLevel(sampW, fuv * 2.31 + float2(0.37, 0.71), 0).g;
-    float wA = worleyTex.SampleLevel(sampW, fuv * 0.77 + float2(0.11, 0.53), 0).a;
-    float tt = abs(frac(time * 0.05) * 2.0 - 1.0);   // ~20s 慢乒乓双相位
-    float wMix = lerp(wR * 0.55 + wG * 0.45,
-                      wA * 0.55 + wG * 0.45, tt * 0.5);
-    // 门限按真实 worley 1-d 分布 (P50≈0.55 P75≈0.66 P90≈0.75):
-    // 0.60-0.80 ≈ 20% 面积成斑 = 破碎白沫团 (细胞中心亮缘暗)
-    float patch = smoothstep(0.60, 0.80, wMix);
-    float patchFine = smoothstep(0.66, 0.84, wG);
-    float feather = smoothstep(0.35, 0.60,
-                               worleyTex.SampleLevel(sampW, xzW * 0.22, 0).r);
-    float patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
+    // worley 采样块 — #2100风主令: FFT 路径泡沫全改 Jacobian 场
+    // (worley 固定网格细胞 = "固定圆形菌斑"根因), 仅 Gerstner 回退路径
+    // 采样 (回退无 FFT 泡沫场, worley 是必要代理); FFT 省 4 次采样
+    float wMix = 0.0; float patchW = 0.0;
+    if (r18.x <= 0.5) {
+        // #9656三改: Gerstner 梯度解析低频, 扭曲 worley 天然平滑
+        float2 fuv = xzW * 0.55 + rip.xy * 0.05 + waveGrad * 1.15;
+        fuv -= windXZ * time * 0.025;              // 慢漂沿+风向 (与云/浪一致)
+        // SampleLevel mip0: 泡沫斑块需锐利特征 (mip 平均退化成 0.5 灰)
+        float wR = worleyTex.SampleLevel(sampW, fuv, 0).r;
+        float wG = worleyTex.SampleLevel(sampW, fuv * 2.31 + float2(0.37, 0.71), 0).g;
+        float wA = worleyTex.SampleLevel(sampW, fuv * 0.77 + float2(0.11, 0.53), 0).a;
+        float tt = abs(frac(time * 0.05) * 2.0 - 1.0);   // ~20s 慢乒乓双相位
+        wMix = lerp(wR * 0.55 + wG * 0.45,
+                    wA * 0.55 + wG * 0.45, tt * 0.5);
+        // 门限按真实 worley 1-d 分布 (P50≈0.55 P75≈0.66 P90≈0.75)
+        float patch = smoothstep(0.60, 0.80, wMix);
+        float patchFine = smoothstep(0.66, 0.84, wG);
+        float feather = smoothstep(0.35, 0.60,
+                                   worleyTex.SampleLevel(sampW, xzW * 0.22, 0).r);
+        patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
+    }
 
     // 白帽 (#2100 FFT: Jacobian 白帽泡沫场 — unpack 端 J=(1+Jxx)(1+Jzz)-Jxz²
     // 演化累计, 渲染端 Godot 公式 smoothstep(0,1,foam·0.75)·exp(-d·0.0075));
@@ -659,28 +655,42 @@ float4 main(PS_IN i) : SV_Target {
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
 
-    // ── 岸边泡沫 (#9656十六轮b 重写: 3A/GodotOceanWaves 岸沫 = 连续白水带
-    //    × 拍岸涌浪推进 × worley 纹理明暗 — 不是碎片斑块门控):
-    //    shoreEnv=岸距离指数衰减带 (折射段已算: mask 0.5 穿越点插值距离) +
-    //    涌浪 2-4s 周期推向岸边 + wMix 连续纹理(泡沫内部明暗不均匀) ──
+    // ── 岸边泡沫 (#2100风主令: 删worley"固定圆形菌斑", FFT路径纹理改
+    //    Jacobian演化场对齐 GodotOceanWaves: foam=texture(foam).r 连续
+    //    泡沫量+smoothstep(0,1,foam·0.75), 无固定网格 = 无菌斑;
+    //    岸带保留 shoreEnv 距离带 + 涌浪推进; Gerstner 回退无 FFT 泡沫
+    //    场, 保留 worley 代理) ──
     float along = xzW.x * 0.55 + xzW.y * 0.85;      // 沿岸向坐标(近似平行岸线)
     float surgePh = time * 1.6 - shoreEnv * 6.0
                   + sin(along * 0.60 + time * 0.11) * 2.2;  // 错相: 弧形波头
     float pulse = pow(saturate(surgePh * 0.5 + 0.5), 2.0);  // 0→1→0 拍岸推进
-    // 泡沫纹理 (#9656十七轮v5): v4 低频单尺度 worley → 苍白浅滩状匀带
-    // (实测全图)。v5: 双尺度纹理 (wMix 4/8格 + 细纹8格) 对比3× + B通道
-    // 16格细撕边 ±40% — 不规则白沫斑块贴岸带随波纹明暗
-    float fineW = worleyTex.SampleLevel(sampW, fuv * 2.31 + float2(0.37, 0.71), 0).g;
-    float foamTex = saturate((wMix * 0.55 + fineW * 0.45 - 0.28) * 2.6);
-    float rag = worleyTex.SampleLevel(sampW, float2(along * 0.30, shoreEnv * 2.5), 0).b;
-    float band = shoreEnv * (0.60 + 0.40 * rag);
-    // 增益 0.5: 总链 ×foamAmt(风主1.74)=0.87 峰值 — 钳位 0.85 只在
-    // pulse+纹理双峰触发, 纹理变化不被削平 (旧 1.35: ×1.74=2.35, tex>0.35
-    // 全饱和 = 平滑白条带无纹理, 实测截图)
-    float shoreFoam = band * (0.45 + 0.55 * pulse)
-                    * (0.30 + 0.70 * foamTex) * 0.5;
-    // 雨滴泡沫 (#9657: 只认雨滴强凹陷 (-h); 八轮b 0.16 门槛根治 hover 白带)
-    float rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
+    float shoreFoam; float rainFoam;
+    if (r18.x > 0.5) {
+        // FFT: GodotOceanWaves water.gdshader L86 原式 — foam_factor =
+        // smoothstep(0,1, foam·0.75), 泡沫量**完全**由 Jacobian 演化场驱动
+        // (波折叠处起沫, 随波移动变形 = 场本身动态; 旧 0.55 常量底把
+        // 纹理变化淹没成静态奶白带 — 实测 std7.8/差分6.3 取证)。
+        // shoreEnv 仅作贴岸可见性软门 (参考项目无岸线项, 此为 mask 场
+        // 适配), + exp(-t·0.0075) 与 crest 同源相机距离衰减
+        float jFoam = saturate(fftFoam * 0.9 + max(-rip.z, 0.0) * 1.6);
+        float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75);
+        shoreFoam = foamTex * shoreEnv * exp(-t * 0.0075);
+        // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
+        rainFoam = smoothstep(0.16, 0.45, -rip.z) * saturate(fftFoam * 1.3);
+    } else {
+        // Gerstner 回退: worley 代理纹理 (无 FFT 泡沫场可用)
+        float2 fuvG = xzW * 0.55 + rip.xy * 0.05 + waveGrad * 1.15
+                    - windXZ * time * 0.025;
+        float fineW = worleyTex.SampleLevel(sampW, fuvG * 2.31 + float2(0.37, 0.71), 0).g;
+        float foamTex = saturate((wMix * 0.55 + fineW * 0.45 - 0.28) * 2.6);
+        float rag = worleyTex.SampleLevel(sampW, float2(along * 0.30, shoreEnv * 2.5), 0).b;
+        float band = shoreEnv * (0.60 + 0.40 * rag);
+        shoreFoam = band * (0.45 + 0.55 * pulse)
+                * (0.30 + 0.70 * foamTex) * 0.5;
+        // 增益 0.5: 总链 ×foamAmt(风主1.74)=0.87 峰值 — 钳位 0.85 只在
+        // pulse+纹理双峰触发, 纹理变化不被削平
+        rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
+    }
     // #9766: crest 不再 ×foamAmt — 白帽量已由演化端 foamAmount 控制(原版
     // ALBEDO=mix(water,foam,f) 无二次放大); ×1.74 后 min(·,0.85) 把中间
     // 灰度整体推到 cap = 白帽二值化雪花。foamAmt 只调岸沫(UI 语义直观)
