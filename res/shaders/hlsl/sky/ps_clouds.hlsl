@@ -265,10 +265,11 @@ float4 main(PS_IN i) : SV_Target {
     float nSteps = clamp(steps * 1.28, 12.0, 96.0);
     float dt = max(5.0, cloudThick * 0.02);
     float dtCap = max(dt * 2.0, cloudThick * 0.12);
-    // #2100 颗粒: 起始抖动 3dt(120m) 在近云缘 = 白噪斑 (50%RT 放大);
-    // 降 1.5dt 保幅度 (3cfd9c10 实测 1dt 行相干不足, 取中值)。
-    // hash 保持低频平滑系数 (IGN 高频白噪实测颗粒 +30% — #9750 同坑)
-    float ign = skHash12(i.pos.xy * float2(0.7471, 1.3413) + 11.7);
+    // #2100 横条纹根除: 同图像行 rd.y 恒定 → 云层高度剖面扫描相同 → 行间
+    // 亮度周期变化 = 横向洋葱层 (实测行谱 51 行峰从未消除)。抖动 hash 加入
+    // rd.y 维 (·911 放大: 相邻行 rd.y 差~0.001 → hash 相位完全跳变) =
+    // 行间采样序列彻底去相关; x 维保留列去相关
+    float ign = skHash12(float2(rd.y * 911.7, i.pos.x * 0.7471));
     float t = t0 + dt * ign * 1.5;
 
     float cosT = dot(rd, L);

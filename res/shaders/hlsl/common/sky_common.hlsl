@@ -51,20 +51,22 @@ float skNoise2(float2 p) {
     float d = skHash12(i + float2(1, 1));
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
-// value noise 3D
+// gradient noise 3D (Perlin) — #2100 颗粒根治: value noise 的格点值
+// 经三线性插值在云面放大后呈"块粒"质感 (风主"颗粒感严重"); 梯度噪声
+// 内插的是方向点积 (C² 连续) = 参考项目预烘 Perlin-Worley 的 ALU 等价
 float skNoise3(float3 p) {
     float3 i = floor(p), f = frac(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float n000 = skHash13(i);
-    float n100 = skHash13(i + float3(1, 0, 0));
-    float n010 = skHash13(i + float3(0, 1, 0));
-    float n110 = skHash13(i + float3(1, 1, 0));
-    float n001 = skHash13(i + float3(0, 0, 1));
-    float n101 = skHash13(i + float3(1, 0, 1));
-    float n011 = skHash13(i + float3(0, 1, 1));
-    float n111 = skHash13(i + float3(1, 1, 1));
-    return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y),
-                lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // quintic C²
+    float n = 0.0;
+    [unroll] for (int c = 0; c < 8; c++) {
+        float3 o = float3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
+        float3 g = normalize(skHash13(i + o) * 2.0 - 1.0) * 2.0 - 1.0;
+        n += dot(g, f - o)
+           * ((c & 1) ? u.x : 1.0 - u.x)
+           * (((c >> 1) & 1) ? u.y : 1.0 - u.y)
+           * (((c >> 2) & 1) ? u.z : 1.0 - u.z);
+    }
+    return saturate(n * 0.7071 + 0.5);   // 归一化到 0..1 (保持 fbm 幅度域)
 }
 
 // FBM 2D — octaves 固定上限, amp 控制实际用量 (编译期展开)
