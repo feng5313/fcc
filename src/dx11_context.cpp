@@ -21,6 +21,9 @@
 
 // 启动子阶段计时辅助（仅在dx11Init中使用）
 #include "platform_time.h"
+// #2100二十二期: D3DCompile可合法阻塞主线程(大shader+系统负载时>5s),
+// 看门狗误杀根修 — 编译窗口挂一次性长操作预算(纹理解码同款机制)
+#include "watchdog.h"
 
 DX11Ctx g_dx11;
 
@@ -1629,6 +1632,11 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
     }
 
     if (!loadedFromCache) {
+        // 编译窗口看门狗预算: 主线程ensureShaders(自动重建组热重载下一帧)
+        // 的D3DCompile属不可分片同步长操作, 大shader+系统高负载实测可>5s
+        // (wd_20261006_172747: ps_clouds 5141ms被watchdog误杀)。
+        // selfBudget只对已注册心跳的调用线程生效(主线程), 后台编译线程no-op。
+        watchdog::selfBudget(30000);
         ID3DBlob* error = nullptr;
         HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr, nullptr,
             entry, target, 0, 0, outBlob, &error);
