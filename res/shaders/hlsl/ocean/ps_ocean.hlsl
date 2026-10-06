@@ -489,8 +489,11 @@ float4 main(PS_IN i) : SV_Target {
     // (平方压暗) + 散射亮度按清澈度单调缩放 → 低清澈恒更暗
     absorb = lerp(absorb, absorb * absorb * 2.4, (1.0 - clarity) * 0.65);
     float3 scatter = absorb * (0.35 + 0.65 * lerp(1.0, dayF, 0.8));
+    // #9656十八轮: 散射×0.85 去艳 (黄金参数 clarity0.75 下水体青蓝过艳,
+    // 取证图 refrCol 主导层确认; 真实城市河=灰绿低饱和)
     scatter *= 0.38 + 0.62 * clarity;  // 浑浊吸光: 清澈度→水体亮度单调 (#9656五轮)
-    float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.6), scatter,
+    scatter *= 0.85;
+    float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.42), scatter,
                           saturate(depthAbs));
 
     // ── Atlas SSS 透光 (#9743 GodotOceanWaves water.gdshader 同源):
@@ -572,7 +575,7 @@ float4 main(PS_IN i) : SV_Target {
     // 演化累计, 渲染端 Godot 公式 smoothstep(0,1,foam·0.75)·exp(-d·0.0075));
     // Gerstner 回退: 阈值 0.46-0.24 强折叠 + worley 斑块门控 (十六轮b)
     float crest = (r18.x > 0.5)
-        ? smoothstep(0.35, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
+        ? smoothstep(0.42, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
