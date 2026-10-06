@@ -91,6 +91,34 @@ float skFbm3(float3 p, int octaves, float lac, float gain) {
     }
     return v;
 }
+// 真 Perlin 梯度噪声 (#2100 云专用): 旧 skNoise3 的 normalize(标量)=sign()
+// 退化为 (1,1,1)/(-3,-3,-3) 对角平面波, fbm 对比度过高 (n std 0.225 vs 真
+// Perlin 0.09) = 云面海绵状微斑驳源。ps_ocean/ps_sky 已认可观感不动, 仅
+// ps_clouds 换用本版 (C² 连续单位梯度, 值域 saturate(n·0.7071+0.5) 同族)
+float skNoise3P(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float n = 0.0;
+    [unroll] for (int c = 0; c < 8; c++) {
+        float3 o = float3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
+        float3 g = normalize(skHash33(i + o) * 2.0 - 1.0);
+        n += dot(g, f - o)
+           * ((c & 1) ? u.x : 1.0 - u.x)
+           * (((c >> 1) & 1) ? u.y : 1.0 - u.y)
+           * (((c >> 2) & 1) ? u.z : 1.0 - u.z);
+    }
+    return saturate(n * 0.7071 + 0.5);
+}
+float skFbm3P(float3 p, int octaves, float lac, float gain) {
+    float v = 0.0, a = 0.5;
+    [unroll] for (int i = 0; i < 6; i++) {
+        if (i >= octaves) break;
+        v += a * skNoise3P(p);
+        p = p * lac + float3(13.1, 7.7, 27.3);
+        a *= gain;
+    }
+    return v;
+}
 // remap — 云覆盖率塑形核心 (Guerrilla 风格)
 float skRemap(float v, float lo, float hi, float nlo, float nhi) {
     return nlo + (nhi - nlo) * saturate((v - lo) / max(hi - lo, 1e-5));
@@ -200,6 +228,20 @@ float3 skImageUVToRay(float2 iuv, float horizonV, float fovV, float aspect) {
 // 天空地平线颜色快捷取用 (海面环境光/雾色/泡沫光照)
 float3 skHorizonColor(float3 sunDir, float turbidity, float moonLightI, float3 moonCol) {
     return skSkyRadiance(float3(0.0, 0.02, 1.0), sunDir, turbidity, moonLightI, moonCol);
+}
+
+// 八面体半球映射 (参考 clayjohn v2 clouds.glsl oct_to_vec3 同源)
+// 上半球 (y>0) 无 wrap 情况 — encode/decode 互逆
+float3 skOctDecode(float2 e) {          // uv[0,1]² → 单位方向 (y>0)
+    float X = e.x - e.y;
+    float Z = e.x + e.y - 1.0;
+    float Y = 1.0 - abs(X) - abs(Z);
+    return normalize(float3(X, Y, Z));
+}
+float2 skOctEncode(float3 d) {          // 方向 (y>0) → uv[0,1]²
+    float s = abs(d.x) + abs(d.y) + abs(d.z);
+    float X = d.x / s, Z = d.z / s;
+    return float2((X + Z + 1.0) * 0.5, (Z + 1.0 - X) * 0.5);
 }
 
 // 简易色调映射 (线性→显示): 电影感 + 可控曝光

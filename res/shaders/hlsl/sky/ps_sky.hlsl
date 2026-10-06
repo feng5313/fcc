@@ -27,6 +27,8 @@ cbuffer CB : register(b0) {
     float4 r14;  // 行星1
     float4 r15;  // 行星2
     float4 r16;  // 行星3
+    float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
+    float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -55,6 +57,7 @@ cbuffer CB : register(b0) {
 #define imgMeanLum   r9.x
 #define lightInfl    r9.y
 #define flashI       r9.z
+#define cloudBlend   r9.w
 #define rotM0        r10
 #define rotM1        r11
 #define rotM2        r12
@@ -62,14 +65,19 @@ cbuffer CB : register(b0) {
 #define planet1      r14
 #define planet2      r15
 #define planet3      r16
+#define cloudWind2   r17.xy
+#define cloudAltM    r17.z
+#define ageShow      r18.x
+#define agePrev      r18.y
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
-Texture2D cloudTex : register(t1);    // 体积云 RT (线性 L + alpha)
+Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
 Texture2D maskTex  : register(t2);    // 天空线框 mask (R8, 图片UV)
 Texture2D obstTex  : register(t3);    // 遮挡层1: 障碍线框 (Prop/Face/Cloth)
 Texture2D forestTex : register(t4);   // 遮挡层2: 树林线框 (#9641 树冠遮挡天空)
 Texture2D grassTex : register(t5);    // 遮挡层3: 草地线框 (#9641 草丛遮挡天空)
 StructuredBuffer<float4> starBuf : register(t6);  // 真实亮星表 (#9656二轮)
+Texture2D cloudPrevTex : register(t7); // #2100 上一快照 (时域混合 crossfade 源)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -556,13 +564,20 @@ float4 main(PS_IN i) : SV_Target {
     // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
     if (cloudOn > 0.5) {
-        // #2100 颗粒根治: 云RT 50%分辨率双线性上采样 = 2x2 texel 块噪声
-        // (云缘/侵蚀絮区被放大成颗粒, 风主"颗粒感太严重")。参考 clayjohn
-        // texture_bicubic 同款 cubic B-spline 16tap (全正权重 = 无
-        // Catmull-Rom 负权重 ringing, 358e7132 回退教训规避), 正交可分离
+        // #2100 dome 架构: 云在 768² 八面体半球全景纹理 (参考 cloud_sky.gd),
+        // 屏幕方向 → oct uv 采样 (屏幕端零 march); rd.y≤0 地平线下门控
+        // #2100 advection: 快照冻结于各自 captureT — 合成端按
+        // p_snap = p_now - wind·age 回查采样方向 (平板几何 p = rd·alt/rd.y,
+        // 视距随仰角真实变化 = 近快远慢正确视差; wind·1.0 与 march 同标度)
+        // → 漂移逐帧连续, 两快照各自对齐当前时刻 = crossfade 零重影,
+        // 快照步进 ("2Hz跳变") 根治
+        float domeGate = smoothstep(0.0, 0.02, rd.y);
         float2 dims;
         cloudTex.GetDimensions(dims.x, dims.y);
-        float2 uvw = i.uv * dims - 0.5;
+        float3 pBase = rd * (cloudAltM / max(rd.y, 0.02));
+        float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
+        float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
+        float2 uvw = cduv * dims - 0.5;
         float2 fl = floor(uvw);
         float2 f = uvw - fl;
         // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
@@ -584,8 +599,35 @@ float4 main(PS_IN i) : SV_Target {
                     (fl + float2(xx, yy) + 0.5) / dims);
             cl += ch[yy] * row;
         }
-        cloudA = cl.a;
-        lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0);
+        // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
+        // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
+        if (cloudBlend < 0.999) {
+            float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
+                       * dims - 0.5;
+            float2 fl2 = floor(puv);
+            float2 g = puv - fl2;
+            float2 g2 = g * g;
+            float2 g3 = g2 * g;
+            float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
+                                 3.0 * g3.x - 6.0 * g2.x + 4.0,
+                                -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
+                                 g3.x) / 6.0;
+            float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
+                                 3.0 * g3.y - 6.0 * g2.y + 4.0,
+                                -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
+                                 g3.y) / 6.0;
+            float4 cp = 0.0;
+            [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
+                float4 row2 = 0.0;
+                [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
+                    row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
+                        (fl2 + float2(xx2, yy2) + 0.5) / dims);
+                cp += ch2[yy2] * row2;
+            }
+            cl = lerp(cp, cl, cloudBlend);
+        }
+        cloudA = cl.a * domeGate;
+        lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0) * domeGate;
     }
 
     // ── 地平线雾 (海面/低空空气透视) ──
