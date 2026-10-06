@@ -476,6 +476,7 @@ float4 main(PS_IN i) : SV_Target {
     // 白水带, s=0.5·sfs 处 ≈0.3 渐隐, 中河无 foam
     float sfs = max(shoreFoamW, 0.004);
     float shoreEnv = 0.0;
+    float shoreDist = 1e3;      // 岸距离(UV) — 岸沫破碎带模型用 (#2100)
     if (shoreFoamW > 0.001) {
         // 远场门 (#9656十七轮b): 最外环 (2·sfs) 4 向采样全为水 → 岸在检测
         // 范围外 → 跳过层级搜索 (中河像素占多数: 33 采样砍到 5; 近带全搜)
@@ -498,7 +499,6 @@ float4 main(PS_IN i) : SV_Target {
         // tap 与前级线性插值 → 水线 est≈0.125·sfs env≈0.8, 外侧逐级衰减
         float2 dirs[4] = { float2(0, 1), float2(0, -1), float2(1, 0), float2(-1, 0) };
         float lv[4] = { 0.25, 0.5, 1.0, 2.0 };
-        float shoreDist = 1e3;
         [unroll] for (int q = 0; q < 4; q++) {
             float prevM = m, prevD = 0.0;
             [unroll] for (int k = 0; k < 4; k++) {
@@ -648,9 +648,11 @@ float4 main(PS_IN i) : SV_Target {
 
     // 白帽 (#2100 FFT: Jacobian 白帽泡沫场 — unpack 端 J=(1+Jxx)(1+Jzz)-Jxz²
     // 演化累计, 渲染端 Godot 公式 smoothstep(0,1,foam·0.75)·exp(-d·0.0075));
-    // Gerstner 回退: 阈值 0.46-0.24 强折叠 + worley 斑块门控 (十六轮b)
+    // #2100 浪尖纯白像素块根修: 旧 smoothstep(0.42,1.0) 陡坎把 256² FFT RT
+    // 场二值化 (参考 Godot water.gdshader L86 = smoothstep(0,1,f·0.75)
+    // 0 起软渐入, 无阈坎) — 改参考原式, 白帽灰白连续渐入
     float crest = (r18.x > 0.5)
-        ? smoothstep(0.42, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
+        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
@@ -666,15 +668,22 @@ float4 main(PS_IN i) : SV_Target {
     float pulse = pow(saturate(surgePh * 0.5 + 0.5), 2.0);  // 0→1→0 拍岸推进
     float shoreFoam; float rainFoam;
     if (r18.x > 0.5) {
-        // FFT: GodotOceanWaves water.gdshader L86 原式 — foam_factor =
-        // smoothstep(0,1, foam·0.75), 泡沫量**完全**由 Jacobian 演化场驱动
-        // (波折叠处起沫, 随波移动变形 = 场本身动态; 旧 0.55 常量底把
-        // 纹理变化淹没成静态奶白带 — 实测 std7.8/差分6.3 取证)。
-        // shoreEnv 仅作贴岸可见性软门 (参考项目无岸线项, 此为 mask 场
-        // 适配), + exp(-t·0.0075) 与 crest 同源相机距离衰减
+        // ── 岸沫破碎带模型 (#2100 风主令 00:53: "岸边应该自然形成浪尖泡沫
+        //    产生条件") — 3A surf-zone 物理: 波浪进入浅水 (水深<λ/2) 波陡
+        //    增大破碎。mask 场无水深 → 距岸代理 (距岸<4×带宽 = 破碎带);
+        //    破碎只在**波群相位峰**到达时发生 (涌浪拍岸节奏), 能量=
+        //    浅水系数×波群包络; Jacobian 演化场作湍流纹理调制 (连续场,
+        //    无 worley 网格)。泡沫宽滑条 = sfs 进距离/波数/带宽三处生效 ──
         float jFoam = saturate(fftFoam * 0.9 + max(-rip.z, 0.0) * 1.6);
         float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75);
-        shoreFoam = foamTex * shoreEnv * exp(-t * 0.0075);
+        float shal = 1.0 - saturate(shoreDist / (sfs * 4.0));
+        // 波群向岸传播: 相位随距岸延迟 (岸线先破), 沿岸错相 (弧形波头);
+        // 波长 = 2.5×破碎带宽 (带内 4 个波头, 随滑条等比缩放 = 采样友好)
+        float surgePh = time * 0.85 - shoreDist * (2.5 / max(sfs, 1e-3))
+                      + sin(along * 0.60 + time * 0.11) * 2.2;
+        float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 2.0);
+        float breakE = shal * waveGrp;
+        shoreFoam = breakE * (0.30 + 0.70 * foamTex) * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         rainFoam = smoothstep(0.16, 0.45, -rip.z) * saturate(fftFoam * 1.3);
     } else {
