@@ -439,7 +439,7 @@ nlohmann::json buildHelpJson() {
 // ----------------------------------------------------------------------------
 // 连接处理
 // ----------------------------------------------------------------------------
-void handleClient(SOCKET client) {
+void handleClientImpl(SOCKET client) {
     struct Guard {
         ~Guard() {
             closesocket(client);
@@ -903,6 +903,39 @@ void handleClient(SOCKET client) {
     }
 
     sendJson(client, 404, {{"error", "unknown endpoint: " + path}});
+}
+
+// 客户端处理总入口 — 全端点异常装甲: 任何未捕获异常不允许逃出线程入口
+// (std::thread 语义 = terminate → abort 整个进程; #2100: 空getter的
+// bad_function_call 曾经此路径灭进程)。catch 里不用 nlohmann/sendJson
+// (异常路径再抛 = 二次 terminate), 直接原始字节响应。
+void handleClient(SOCKET client) {
+    try {
+        handleClientImpl(client);
+    } catch (const std::exception& e) {
+        char body[300];
+        int bn = snprintf(body, sizeof(body),
+                          "{\"error\":\"internal: %.220s\"}", e.what());
+        if (bn < 0) bn = 0;
+        char hdr[192];
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "HTTP/1.1 500 Internal Server Error\r\n"
+                          "Content-Type: application/json\r\n"
+                          "Content-Length: %d\r\n"
+                          "Connection: close\r\n\r\n", bn);
+        if (hn > 0) {
+            sendAll(client, hdr, (size_t)hn);
+            sendAll(client, body, (size_t)bn);
+        }
+        dbgPrint("[debug-server] handleClient 异常(已拦截): %s\n", e.what());
+    } catch (...) {
+        const char* r = "HTTP/1.1 500 Internal Server Error\r\n"
+                        "Content-Type: application/json\r\n"
+                        "Content-Length: 27\r\nConnection: close\r\n\r\n"
+                        "{\"error\":\"internal: unknown\"}";
+        sendAll(client, r, strlen(r));
+        dbgPrint("[debug-server] handleClient 未知异常(已拦截)\n");
+    }
 }
 
 void acceptLoop(int port) {

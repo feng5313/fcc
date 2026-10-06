@@ -64,12 +64,17 @@ double uptimeSeconds(int64_t startQpc) {
 
 // ============================================================================
 // 便捷值型注册实现
+// g=nullptr 时 get 闭包必须置空(而非包裹空调用) — Field.get 非空但内部
+// std::function 为空时, getJson 的判空检查形同虚设, 调用即抛
+// bad_function_call; 该异常逃出 debug-server HTTP 线程曾致 terminate/abort
+// (#2100: GET /env/weather.preset 崩进程根因)。
 // ============================================================================
 void Env::registerFloat(const std::string& name, std::function<double()> g,
                         std::function<void(double)> s,
                         const std::string& desc) {
     registerField(name, "float", !s,
-        [g](JsonRef& out) { out = g(); return true; },
+        g ? GetFn([g](JsonRef& out) { out = g(); return true; })
+          : GetFn(nullptr),
         s ? [s](const JsonRef& v) {
             if (!v.is_number()) return false;
             s(v.get<double>());
@@ -82,7 +87,8 @@ void Env::registerInt(const std::string& name, std::function<long long()> g,
                       std::function<void(long long)> s,
                       const std::string& desc) {
     registerField(name, "int", !s,
-        [g](JsonRef& out) { out = g(); return true; },
+        g ? GetFn([g](JsonRef& out) { out = g(); return true; })
+          : GetFn(nullptr),
         s ? [s](const JsonRef& v) {
             if (!v.is_number_integer()) return false;
             s(v.get<long long>());
@@ -95,7 +101,8 @@ void Env::registerBool(const std::string& name, std::function<bool()> g,
                        std::function<void(bool)> s,
                        const std::string& desc) {
     registerField(name, "bool", !s,
-        [g](JsonRef& out) { out = g(); return true; },
+        g ? GetFn([g](JsonRef& out) { out = g(); return true; })
+          : GetFn(nullptr),
         s ? [s](const JsonRef& v) {
             if (!v.is_boolean()) return false;
             s(v.get<bool>());
@@ -108,7 +115,8 @@ void Env::registerString(const std::string& name, std::function<std::string()> g
                          std::function<void(const std::string&)> s,
                          const std::string& desc) {
     registerField(name, "string", !s,
-        [g](JsonRef& out) { out = g(); return true; },
+        g ? GetFn([g](JsonRef& out) { out = g(); return true; })
+          : GetFn(nullptr),
         s ? [s](const JsonRef& v) {
             if (!v.is_string()) return false;
             s(v.get<std::string>());
