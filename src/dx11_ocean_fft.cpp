@@ -452,10 +452,13 @@ void frameUpdate(bool enabled) {
                                  : (std::max)(p.waveLength * 0.28f, 1.5f);
         float tile = peakLen * ((c == 0) ? 2.2f : 2.0f);
         float wind = (c == 0) ? wl : (std::min)(wl * 1.4f, 34.0f);
-        // auto-fetch: 把 JONSWAP 峰放进 tile (k_p=2π/peakLen; ω_p=深水色散)
+        // auto-fetch: 把 JONSWAP 峰放进 tile (k_p=2π/peakLen; ω_p=深水色散)。
+        // 系数 266700 → fetch≈550km (Godot 默认域, α≈0.008): 旧 10648 反推
+        // fetch≈22km → α=0.017 (2.5× 能量密度), 26m 峰波长带内高能 → 波陡
+        // Jacobian 全域折叠 (J<0.5 遍地) → 白帽泡沫饱和铺满全水面 (实测)
         float kp = 2.0f * kPi / peakLen;
         float wp = sqrtf(kG * kp * tanhf(kp * kDepth));
-        float fetch = 10648.0f * kG * kG / (std::max)(wind * wp * wp * wp, 1e-3f);
+        float fetch = 266700.0f * kG * kG / (std::max)(wind * wp * wp * wp, 1e-3f);
         float alpha = jonswapAlpha(wind, fetch);
         float foamAmtG = (std::min)((std::max)(p.foamAmount, 0.0f) * 4.0f, 10.0f);
         float dispS = p.waveHeight * ((c == 0) ? 0.85f : 0.30f);

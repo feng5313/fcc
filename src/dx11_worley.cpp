@@ -130,7 +130,12 @@ void uploadTex(const std::vector<uint8_t>& px, int sz,
     if (SUCCEEDED(g_dx11.context->Map(stage, 0, D3D11_MAP_WRITE, 0, &mp))) {
         memcpy(mp.pData, px.data(), (size_t)sz * sz * 4);
         g_dx11.context->Unmap(stage, 0);
-        g_dx11.context->CopyResource(*outTex, stage);
+        // 只拷 mip0: CopyResource 要求两资源 mip 级数一致 (dst 自动全链
+        // 9级 vs src staging 1级 → 静默 E_INVALIDARG → 纹理永久全黑,
+        // 泡沫 worley 采样恒 0 = 岸沫/白帽全灭的根因), GenerateMips
+        // 会从 mip0 生成整条链
+        g_dx11.context->CopySubresourceRegion(*outTex, 0, 0, 0, 0, stage, 0,
+                                              nullptr);
         g_dx11.context->GenerateMips(*outSrv);
     }
     stage->Release();
