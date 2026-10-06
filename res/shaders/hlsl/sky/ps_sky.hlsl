@@ -148,23 +148,30 @@ float3 starField(float3 rd, float intensity) {
         float tw = lerp(1.0, twA,
                         (layer == 2 ? 0.92 : 0.5) * horizExt
                         * lerp(0.15, 1.0, saturate(cloudCov)));
-        // B-V 色温 — #9656十八轮: 参考galaxy.jpeg概率分布随机化 (旧均匀
-        // 两端 lerp = 颜色单一): 橙红M 24% / 黄GK 38% / 白FA 24% / 蓝白 11% /
-        // 蓝 3%, 档内再连续抖动
+        // B-V 色温 — #2100: 实测galaxy.jpeg恒星色分布(235颗检出): 蓝54.5%/
+        // 蓝白25.1%/纯白11.5%/黄白5.5%/橙金3.0%/橙红0.4%, 饱和度P50≈0.22
+        // (旧天文真值暖星占62%+高饱和 = 长曝光观感"颜色单一"根因);
+        // 档内连续抖动, 代表色取自实测归一均值
         float bv = skHash12(cell + 17.3);
         float3 tint;
-        if (bv < 0.24)
-            tint = lerp(float3(1.00, 0.45, 0.20), float3(1.00, 0.65, 0.38),
-                        bv / 0.24);
-        else if (bv < 0.62)
-            tint = lerp(float3(1.00, 0.74, 0.48), float3(1.00, 0.93, 0.75),
-                        (bv - 0.24) / 0.38);
-        else if (bv < 0.86)
-            tint = lerp(float3(1.00, 0.97, 0.90), float3(0.92, 0.95, 1.00),
-                        (bv - 0.62) / 0.24);
+        if (bv < 0.545)
+            tint = lerp(float3(0.70, 0.82, 1.00), float3(0.80, 0.90, 1.00),
+                        bv / 0.545);
+        else if (bv < 0.796)
+            tint = lerp(float3(0.82, 0.86, 1.00), float3(0.93, 0.95, 1.00),
+                        (bv - 0.545) / 0.251);
+        else if (bv < 0.911)
+            tint = lerp(float3(0.96, 0.97, 1.00), float3(1.00, 0.97, 0.98),
+                        (bv - 0.796) / 0.115);
+        else if (bv < 0.966)
+            tint = lerp(float3(1.00, 0.94, 0.87), float3(1.00, 0.88, 0.74),
+                        (bv - 0.911) / 0.055);
+        else if (bv < 0.996)
+            tint = lerp(float3(1.00, 0.91, 0.77), float3(1.00, 0.83, 0.65),
+                        (bv - 0.966) / 0.030);
         else
-            tint = lerp(float3(0.80, 0.87, 1.00), float3(0.55, 0.68, 1.00),
-                        (bv - 0.86) / 0.14);
+            tint = lerp(float3(1.00, 0.71, 0.51), float3(1.00, 0.62, 0.42),
+                        (bv - 0.996) / 0.004);
         col += tint * core * bright * tw;
     }
     // ── 真实亮星表: 星座骨干 (猎户/北斗/仙后/天鹅/天蝎/夏季三角/冬季六边…)
@@ -201,7 +208,13 @@ float3 starField(float3 rd, float intensity) {
                                     * sin(time * (0.41 + 0.63 * hTw) + h * 19.7);
             float tw = lerp(1.0, twA,
                             0.40 * horizExt * lerp(0.15, 1.0, saturate(cloudCov)));
-            col += kTint[(int)mt.x] * core * amp * tw;
+            // #2100: 亮星档内逐星抖动 (固定4色=最显眼星无变化, "颜色单一"
+            // 主因之一); 每通道±12%围绕光谱型基准色 = 同类星自然色散
+            float3 jit = float3(skHash12(float2(sd.w, mt.y) * 71.3),
+                                skHash12(float2(mt.z, sd.w) * 47.9),
+                                skHash12(float2(mt.y, mt.z) * 29.7));
+            float3 tint = saturate(kTint[(int)mt.x] * (0.88 + 0.24 * jit));
+            col += tint * core * amp * tw;
         }
     }
     // ── 4行星 (金星/火星/木星/土星): CB 世界方向(含天球旋转), 圆盘+光晕
@@ -378,19 +391,25 @@ float3 starField(float3 rd, float intensity) {
             if (m == 0) bM *= lerp(0.22, 1.0, bGate);
             float3 tintM = lerp(float3(0.74, 0.82, 1.0), float3(1.0, 0.88, 0.72),
                                 skHash12(cellM + 29.9) * 0.45 + saturate(gc) * 0.4);
-            // #9656十八轮: 密星同步概率色随机 (旧蓝白↔暖黄窄带=单一):
-            // 30% 橙红 / 40% 黄白 / 22% 蓝白 / 8% 深红变星
+            // #2100: 密星同步实测分布 (galaxy.jpeg 235颗: 蓝54.5/蓝白25.1/
+            // 纯白11.5/黄白5.5/橙金3.0/橙红0.4 — 旧30%橙红/40%黄白暖主导
+            // = 单一感); 带内密星与参考图同为长曝光银道面星场
             float hsc = skHash12(cellM + 63.1);
-            float3 tintExt = (hsc < 0.30) ? lerp(float3(1.0, 0.70, 0.46),
-                                                 float3(1.0, 0.82, 0.62),
-                                                 hsc / 0.30)
-                          : (hsc < 0.70) ? lerp(float3(1.0, 0.90, 0.72),
-                                                 float3(1.0, 0.98, 0.90),
-                                                 (hsc - 0.30) / 0.40)
-                          : (hsc < 0.92) ? lerp(float3(0.86, 0.90, 1.0),
-                                                 float3(0.70, 0.78, 1.0),
-                                                 (hsc - 0.70) / 0.22)
-                                         : float3(1.0, 0.55, 0.35);
+            float3 tintExt = (hsc < 0.545) ? lerp(float3(0.70, 0.82, 1.00),
+                                                  float3(0.80, 0.90, 1.00),
+                                                  hsc / 0.545)
+                           : (hsc < 0.796) ? lerp(float3(0.82, 0.86, 1.00),
+                                                  float3(0.93, 0.95, 1.00),
+                                                  (hsc - 0.545) / 0.251)
+                           : (hsc < 0.911) ? lerp(float3(0.96, 0.97, 1.00),
+                                                  float3(1.00, 0.97, 0.98),
+                                                  (hsc - 0.796) / 0.115)
+                           : (hsc < 0.996) ? lerp(float3(1.00, 0.90, 0.75),
+                                                  float3(1.00, 0.80, 0.60),
+                                                  (hsc - 0.911) / 0.085)
+                                           : lerp(float3(1.00, 0.71, 0.51),
+                                                  float3(1.00, 0.62, 0.42),
+                                                  (hsc - 0.996) / 0.004);
             tintM = lerp(tintM, tintExt, 0.72);
             col += tintM * exp(-gM) * bM * mwGate * (m == 2 ? 0.85 : 1.0);
         }
