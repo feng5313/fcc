@@ -83,40 +83,8 @@ float2 pixelToImageUV(float2 px) {
 }
 
 // ----------------------------------------------------------------------------
-// 低分辨率 cloudRT 上采样 — Catmull-Rom bicubic 4x4 (#2100 云缘软锯齿根治)
-// cloudRT 为 58% 分辨率(High档), 双线性放大在高梯度 alpha 云缘呈像素阶梯
-// (每低分辨率 texel 放大 ~1.7px, 1 texel 过渡带 = 阶梯宽度)。三次核把过渡
-// 带展开为连续梯度且负权重保持边缘锐度 (3A 标准低分RT上采样法)。
-// cloudA 输出经 saturate (CR ringing 可使 alpha 微溢 [0,1])。
-// sky pass 为廉价合成 pass, 16-tap 采样相对体积云 raymarch 成本可忽略。
+// (bicubic 上采样已回退 #9656三改 — 见 main 内体积云合成注释)
 // ----------------------------------------------------------------------------
-float4 sampleCloudBicubic(float2 uv) {
-    float2 sz;
-    cloudTex.GetDimensions(sz.x, sz.y);
-    float2 tc = uv * sz - 0.5;
-    float2 t = frac(tc);
-    float2 t2 = t * t;
-    float2 t3 = t2 * t;
-    // Catmull-Rom 基函数 w(-1..2) (列 x / 行 y 同式)
-    float4 wx = float4(0.5 * (-t3.x + 2.0 * t2.x - t.x),
-                       0.5 * (3.0 * t3.x - 5.0 * t2.x + 2.0),
-                       0.5 * (-3.0 * t3.x + 4.0 * t2.x + t.x),
-                       0.5 * (t3.x - t2.x));
-    float4 wy = float4(0.5 * (-t3.y + 2.0 * t2.y - t.y),
-                       0.5 * (3.0 * t3.y - 5.0 * t2.y + 2.0),
-                       0.5 * (-3.0 * t3.y + 4.0 * t2.y + t.y),
-                       0.5 * (t3.y - t2.y));
-    float2 ti = floor(tc);
-    float4 sum = 0.0;
-    [unroll] for (int m = 0; m < 4; m++) {
-        [unroll] for (int n = 0; n < 4; n++) {
-            float2 off = float2((float)n - 1.0, (float)m - 1.0);
-            sum += cloudTex.Sample(samp, (ti + off + 0.5) / sz)
-                   * (wx[n] * wy[m]);
-        }
-    }
-    return sum;
-}
 
 // ----------------------------------------------------------------------------
 // 程序化星空 — 真实天球 (#9656二轮): 天球绕北天极(纬35°N)随 timeOfDay 旋转
@@ -528,20 +496,17 @@ float4 main(PS_IN i) : SV_Target {
     lin += sunDisk(rd, sunDir) * smoothstep(-0.06, 0.02, sunDir.y);
     if (moonI > 0.001) lin += moonDisk(rd, moonDir);
 
-    // [探针] 热重载生效验证: 图片区左上角红块
-    if (iuv.x < 0.10 && iuv.y < 0.10) lin = float3(1.0, 0.0, 0.0);
-
-    // [探针] 热重载生效验证: 图片区左上角红块
-    if (iuv.x < 0.10 && iuv.y < 0.10) lin = float3(1.0, 0.0, 0.0);
     // ── 体积云合成: C = base*T + L ──
+    // #9656三改: 回退358e7132 — ①删除[探针]遗留(图片左上角红色矩形=测试
+    // 残留, 风主定罪) ②bicubic上采样回退双线性 (Catmull-Rom负权重在云alpha
+    // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
+    // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
     if (cloudOn > 0.5) {
-        float4 cl = sampleCloudBicubic(i.uv);   // #2100 双线性→Catmull-Rom
-        cloudA = saturate(cl.a);
+        float4 cl = cloudTex.Sample(samp, i.uv);
+        cloudA = cl.a;
         lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0);
     }
-    // [探针] 热重载生效验证: 左上角红块
-    if (i.uv.x < 0.05 && i.uv.y < 0.05) lin = float3(1.0, 0.0, 0.0);
 
     // ── 地平线雾 (海面/低空空气透视) ──
     if (fogDensity > 0.001) {
