@@ -30,7 +30,7 @@ cbuffer CB : register(b0) {
 #ifdef PASS_MODULATE
 cbuffer CBM : register(b0) {
     float4 m0;   // x=tile.x, y=tile.y, z=depth, w=time
-    float4 m1;   // x=cascadeIndex, y=mapSize, z=dbgMode, w=0
+    float4 m1;   // x=cascadeIndex, y=mapSize, z=0, w=0
 };
 #endif
 #ifdef PASS_BUTTERFLY
@@ -195,34 +195,16 @@ void main(uint3 gid : SV_DispatchThreadID) {
     uint N = (uint)m1.y;
     if (gid.x >= N || gid.y >= N) return;
     uint cascade = (uint)m1.x;
-    uint dbg = (uint)m1.z;
-    // dbg=1: 写路径取证(常量, 不读任何输入)
-    if (dbg == 1u) {
-        fftBuf[FFTIDX(gid.x, gid.y, 0, 0, cascade, N).x] = float2(1.5, 2.5);
-        fftBuf[FFTIDX(gid.x, gid.y, 1, 0, cascade, N).x] = float2(3.5, 4.5);
-        fftBuf[FFTIDX(gid.x, gid.y, 2, 0, cascade, N).x] = float2(5.5, 6.5);
-        fftBuf[FFTIDX(gid.x, gid.y, 3, 0, cascade, N).x] = float2(7.5, 8.5);
-        return;
-    }
     float2 tile = m0.xy;
     float depth = m0.z;
     float time = m0.w;
     float2 kv = (float2(gid.xy) - N * 0.5) * (2.0 * SK_PI / tile);
     float k = length(kv) + 1e-6;
     float2 ku = kv / k;
-    float ph = sqrt(G_ACC * k * tanhSat(k * depth)) * time;
-    // dbg=2: 纯数学取证(色散相移, 不读谱)
-    if (dbg == 2u) {
-        float2 modE2 = expc(ph);
-        fftBuf[FFTIDX(gid.x, gid.y, 0, 0, cascade, N).x] = modE2;
-        fftBuf[FFTIDX(gid.x, gid.y, 1, 0, cascade, N).x] = conjc(modE2);
-        fftBuf[FFTIDX(gid.x, gid.y, 2, 0, cascade, N).x] = float2(ph, modE2.x);
-        fftBuf[FFTIDX(gid.x, gid.y, 3, 0, cascade, N).x] = float2(ph, modE2.y);
-        return;
-    }
     // texel fetch (等价 imageLoad): R32G32B32A32 不可过滤格式;
     // HLSL Texture2DArray.Load 必须 int4=(x,y,slice,mip), int3 不编译!
     float4 h0 = specT.Load(int4(int2(gid.xy), (int)cascade, 0));
+    float ph = sqrt(G_ACC * k * tanhSat(k * depth)) * time;
     float2 modE = expc(ph);
     float2 h = cmul(h0.xy, modE) + cmul(h0.zw, conjc(modE));
     float2 hi = float2(-h.y, h.x);               // j·h

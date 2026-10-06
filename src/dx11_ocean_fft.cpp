@@ -94,21 +94,6 @@ struct Cascade {
 Cascade s_c[kCascades];
 const I2 kSeeds[kCascades] = { {0, 0}, {1237, 3719} };
 float s_waveSpeedMul = 1.0f;
-// FCC_FFT_STAGES 取证截断: 1=仅modulate 2=+FFT行 3=+transpose 4=+FFT列
-// 5=+unpack(默认全跑)。NaN首现阶段二分用, 读一次环境变量。
-int s_dbgStages = [] {
-    const char* e = getenv("FCC_FFT_STAGES");
-    if (!e || !*e) return 5;
-    int v = atoi(e);
-    return (v >= 1 && v <= 5) ? v : 5;
-}();
-// FCC_FFT_DBG modulate取证: 0=完整 1=常量写 2=纯数学(不读谱)
-int s_dbgMode = [] {
-    const char* e = getenv("FCC_FFT_DBG");
-    if (!e || !*e) return 0;
-    int v = atoi(e);
-    return (v >= 0 && v <= 2) ? v : 0;
-}();
 
 // ── cbuffer (单 256B, 每 dispatch WRITE_DISCARD) ──
 struct FftCB { F4 q[16]; };
@@ -361,13 +346,13 @@ void updateCascade(int c, float dtStep) {
         g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
         FftCB cb = {};
         cb.q[0] = F4(C.tile, C.tile, kDepth, C.time);
-        cb.q[1] = F4((float)c, (float)kMapSize, (float)s_dbgMode, 0);
+        cb.q[1] = F4((float)c, (float)kMapSize, 0, 0);
         setCB(&cb);
         g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
         clearCsBindings();
     }
-    // ③④ 行 FFT → 转置 → 列 FFT (FCC_FFT_STAGES 截断取证)
-    if (s_dbgStages >= 2) {
+    // ③④ 行 FFT → 转置 → 列 FFT
+    {
         FftCB cb = {};
         cb.q[0] = F4((float)c, (float)kMapSize, 0, 0);
         ID3D11ShaderResourceView* bsrv = s_butterflySrv;
@@ -377,18 +362,14 @@ void updateCascade(int c, float dtStep) {
         setCB(&cb);
         g_dx11.context->CSSetShader(s_fft.cs, nullptr, 0);
         g_dx11.context->Dispatch(1, kMapSize, 4);
-        if (s_dbgStages >= 3) {
-            g_dx11.context->CSSetShader(s_transpose.cs, nullptr, 0);
-            g_dx11.context->Dispatch(kMapSize / 32, kMapSize / 32, 4);
-        }
-        if (s_dbgStages >= 4) {
-            g_dx11.context->CSSetShader(s_fft.cs, nullptr, 0);
-            g_dx11.context->Dispatch(1, kMapSize, 4);
-        }
+        g_dx11.context->CSSetShader(s_transpose.cs, nullptr, 0);
+        g_dx11.context->Dispatch(kMapSize / 32, kMapSize / 32, 4);
+        g_dx11.context->CSSetShader(s_fft.cs, nullptr, 0);
+        g_dx11.context->Dispatch(1, kMapSize, 4);
         clearCsBindings();
     }
     // ⑤ 拆包: 位移/法线/泡沫 (泡沫率 = dt·Godot公式)
-    if (s_dbgStages >= 5) {
+    {
         g_dx11.context->CSSetShader(s_unpack.cs, nullptr, 0);
         ID3D11UnorderedAccessView* uavs[4] = { s_fftUav, s_dispUav, s_normUav,
                                                s_foamUav };
@@ -496,223 +477,6 @@ void frameUpdate(bool enabled) {
         s_c[best].time += step * p.waveSpeed;
         updateCascade(best, step);
         s_c[best].acc = 0.0f;
-    }
-    // DEBUG-READBACK: 1/s CPU回读位移/法线纹理内容 (动画链路终极取证)
-    {
-        static ID3D11Texture2D* stage = nullptr;
-        static double tRB = 0.0;
-        double nowRB = platformGetTime();
-        if (nowRB - tRB < 1.0) goto skipRB;
-        tRB = nowRB;
-        if (!stage) {
-            D3D11_TEXTURE2D_DESC sd = {};
-            sd.Width = sd.Height = (UINT)kMapSize;
-            sd.MipLevels = 1; sd.ArraySize = (UINT)kCascades;
-            sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-            sd.SampleDesc.Count = 1;
-            sd.Usage = D3D11_USAGE_STAGING;
-            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            g_dx11.device->CreateTexture2D(&sd, nullptr, &stage);
-        }
-        if (stage) {
-            auto h2f = [](unsigned short h) {
-                unsigned s = (h >> 15) & 1u, e = (h >> 10) & 0x1fu, m = h & 0x3ffu;
-                if (e == 0) return (s ? -1.0f : 1.0f) * m * 5.9604645e-08f;
-                unsigned bits = (s << 31) | ((e - 15 + 127) << 23) | (m << 13);
-                float f; memcpy(&f, &bits, 4); return f;
-            };
-            auto dumpTex = [&](ID3D11Texture2D* tex, const char* name) {
-                if (!tex) return;
-                g_dx11.context->CopyResource(stage, tex);
-                for (int slice = 0; slice < kCascades; ++slice) {
-                    UINT sub = D3D11CalcSubresource(0, (UINT)slice, 1);
-                    D3D11_MAPPED_SUBRESOURCE mr = {};
-                    if (FAILED(g_dx11.context->Map(stage, sub, D3D11_MAP_READ,
-                                                   0, &mr)))
-                        continue;
-                    auto rd = [&](int x, int y, float o[2]) {
-                        const unsigned short* q = (const unsigned short*)
-                            ((char*)mr.pData + (size_t)y * mr.RowPitch +
-                             (size_t)x * 8);
-                        for (int i = 0; i < 2; ++i) o[i] = h2f(q[i]);
-                    };
-                    float a[2], b[2];
-                    rd(128, 128, a); rd(80, 160, b);
-                    dbgPrint("[fftRB]%s c%d (128,128)=(%+.4f,%+.4f) "
-                             "(80,160)=(%+.4f,%+.4f)\n",
-                             name, slice, a[0], a[1], b[0], b[1]);
-                    g_dx11.context->Unmap(stage, sub);
-                }
-            };
-            dumpTex(s_dispTex, "disp");
-            dumpTex(s_normTex, "norm");
-            // h0 谱纹理 (R32G32B32A32) + fftBuf (half0/half1) 阶段取证
-            {
-                static ID3D11Texture2D* stage32 = nullptr;
-                if (!stage32) {
-                    D3D11_TEXTURE2D_DESC sd = {};
-                    sd.Width = sd.Height = (UINT)kMapSize;
-                    sd.MipLevels = 1; sd.ArraySize = (UINT)kCascades;
-                    sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-                    sd.SampleDesc.Count = 1;
-                    sd.Usage = D3D11_USAGE_STAGING;
-                    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                    g_dx11.device->CreateTexture2D(&sd, nullptr, &stage32);
-                }
-                if (stage32 && s_specTex) {
-                    g_dx11.context->CopyResource(stage32, s_specTex);
-                    D3D11_MAPPED_SUBRESOURCE mr = {};
-                    UINT sub = D3D11CalcSubresource(0, 0, 1);
-                    if (SUCCEEDED(g_dx11.context->Map(stage32, sub,
-                                                      D3D11_MAP_READ, 0, &mr))) {
-                        // 全量扫描 slice0: NaN/Inf计数+最大幅值位置
-                        int nNan = 0, nInf = 0, nBig = 0;
-                        float mx = 0; int mxX = 0, mxY = 0;
-                        int fnX = -1, fnY = -1;
-                        for (int y = 0; y < kMapSize; ++y) {
-                            const float* row = (const float*)
-                                ((char*)mr.pData + (size_t)y * mr.RowPitch);
-                            for (int x = 0; x < kMapSize; ++x) {
-                                const float* q = row + x * 4;
-                                for (int i = 0; i < 4; ++i) {
-                                    float v = q[i];
-                                    if (v != v) { nNan++;
-                                        if (fnX < 0) { fnX = x; fnY = y; } }
-                                    else if (v > 1e30f || v < -1e30f) nInf++;
-                                    float a = fabsf(v);
-                                    if (a > 1.0f) nBig++;
-                                    if (a > mx && a < 1e30f) {
-                                        mx = a; mxX = x; mxY = y; }
-                                }
-                            }
-                        }
-                        const float* qq = (const float*)
-                            ((char*)mr.pData + (size_t)mxY * mr.RowPitch +
-                             (size_t)mxX * 16);
-                        dbgPrint("[fftRB]h0scan nan=%d inf=%d big>1=%d "
-                                 "max=%.4f@(%d,%d)=(%+.3f,%+.3f,%+.3f,%+.3f) "
-                                 "firstNaN@(%d,%d)\n",
-                                 nNan, nInf, nBig, mx, mxX, mxY,
-                                 qq[0], qq[1], qq[2], qq[3], fnX, fnY);
-                        g_dx11.context->Unmap(stage32, sub);
-                    }
-                }
-                static ID3D11Buffer* stageBuf = nullptr;
-                if (!stageBuf) {
-                    D3D11_BUFFER_DESC bd = {};
-                    bd.ByteWidth = (UINT64)kMapSize * kMapSize * 4 * 2 *
-                                   kCascades * 8;
-                    bd.Usage = D3D11_USAGE_STAGING;
-                    bd.BindFlags = 0;
-                    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-                    bd.StructureByteStride = 8;
-                    g_dx11.device->CreateBuffer(&bd, nullptr, &stageBuf);
-                }
-                if (stageBuf && s_fftBuf) {
-                    g_dx11.context->CopyResource(stageBuf, s_fftBuf);
-                    D3D11_MAPPED_SUBRESOURCE mr = {};
-                    if (SUCCEEDED(g_dx11.context->Map(stageBuf, 0,
-                                                      D3D11_MAP_READ, 0, &mr))) {
-                        const float* b = (const float*)mr.pData;
-                        // idx = (y·N+x), half0 层0/2, half1 层0/2, cascade0
-                        size_t NN = (size_t)kMapSize * kMapSize;
-                        size_t e = 128 * kMapSize + 128;
-                        const float* h0l0 = b + e * 2;
-                        const float* h0l2 = b + (NN * 2 + e) * 2;
-                        const float* h1l0 = b + (NN * 4 + e) * 2;
-                        const float* h1l2 = b + (NN * 4 + NN * 2 + e) * 2;
-                        dbgPrint("[fftRB]buf h0c0L0=(%+.4f,%+.4f) L2=(%+.4f,"
-                                 "%+.4f) | h1 L0=(%+.4f,%+.4f) L2=(%+.4f,"
-                                 "%+.4f)\n",
-                                 h0l0[0], h0l0[1], h0l2[0], h0l2[1],
-                                 h1l0[0], h1l0[1], h1l2[0], h1l2[1]);
-                        // half0/half1 层0 全扫描 NaN 计数+幅值 (截断取证:
-                        // half0=modulate(截断在3前)/transpose输出, half1=FFT输出)
-                        int n0 = 0, n1 = 0;
-                        float m0 = 0, m1 = 0;
-                        for (size_t i = 0; i < NN; ++i) {
-                            float a = b[i * 2], c = b[i * 2 + 1];
-                            if (a != a || c != c) n0++;
-                            else {
-                                float t = fabsf(a) > fabsf(c) ? fabsf(a) : fabsf(c);
-                                if (t > m0) m0 = t;
-                            }
-                            float d = b[(NN * 4 + i) * 2],
-                                  f = b[(NN * 4 + i) * 2 + 1];
-                            if (d != d || f != f) n1++;
-                            else {
-                                float t = fabsf(d) > fabsf(f) ? fabsf(d) : fabsf(f);
-                                if (t > m1) m1 = t;
-                            }
-                        }
-                        dbgPrint("[fftRB]scan h0L0 nan=%d/%d max=%.4f | "
-                                 "h1L0 nan=%d/%d max=%.4f stages=%d mode=%d\n",
-                                 n0, (int)NN, m0, n1, (int)NN, m1, s_dbgStages,
-                                 s_dbgMode);
-                        g_dx11.context->Unmap(stageBuf, 0);
-                    }
-                }
-                // butterfly 表取证: 索引位 asuint 必须 ∈[0,N), |tw|≈1
-                static ID3D11Buffer* stageBf = nullptr;
-                int nStg = 0;
-                { int n = kMapSize; while (n > 1) { n >>= 1; nStg++; } }
-                if (!stageBf) {
-                    D3D11_BUFFER_DESC bd = {};
-                    bd.ByteWidth = (UINT)(nStg * kMapSize * 16);
-                    bd.Usage = D3D11_USAGE_STAGING;
-                    bd.BindFlags = 0;
-                    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-                    bd.StructureByteStride = 16;
-                    g_dx11.device->CreateBuffer(&bd, nullptr, &stageBf);
-                }
-                if (stageBf && s_butterflyBuf) {
-                    g_dx11.context->CopyResource(stageBf, s_butterflyBuf);
-                    D3D11_MAPPED_SUBRESOURCE mr = {};
-                    if (SUCCEEDED(g_dx11.context->Map(stageBf, 0,
-                                                      D3D11_MAP_READ, 0, &mr))) {
-                        const float* bf = (const float*)mr.pData;
-                        int total = nStg * kMapSize, nBad = 0;
-                        float mxTw = 0, mnTw = 1e9f;
-                        for (int i = 0; i < total; ++i) {
-                            const float* q = bf + i * 4;
-                            unsigned rx, ry;
-                            memcpy(&rx, q, 4); memcpy(&ry, q + 1, 4);
-                            if (rx >= (unsigned)kMapSize ||
-                                ry >= (unsigned)kMapSize) nBad++;
-                            float tw = sqrtf(q[2] * q[2] + q[3] * q[3]);
-                            if (tw > mxTw) mxTw = tw;
-                            if (tw < mnTw) mnTw = tw;
-                        }
-                        const float* q0 = bf;
-                        unsigned e0x, e0y;
-                        memcpy(&e0x, q0, 4); memcpy(&e0y, q0 + 1, 4);
-                        dbgPrint("[fftRB]bf badIdx=%d/%d twRange=[%.4f,%.4f] "
-                                 "s0w0=(ri=%u,%u tw=%+.3f,%+.3f)\n",
-                                 nBad, total, mnTw, mxTw, e0x, e0y, q0[2],
-                                 q0[3]);
-                        g_dx11.context->Unmap(stageBf, 0);
-                    }
-                }
-            }
-        }
-    }
-skipRB:
-    // 诊断: 1/s 节流打印波场时钟/脏标记/风派生参数 (冻结排查)
-    static double s_diagT = 0.0;
-    static int s_dirtyCnt[2] = {0, 0};
-    static int s_dispCnt = 0;
-    for (int c = 0; c < kCascades; ++c) if (s_c[c].dirty) s_dirtyCnt[c]++;
-    if (best >= 0) s_dispCnt++;
-    double nowD = platformGetTime();
-    if (nowD - s_diagT > 1.0) {
-        dbgPrint("[fftState] t0=%.3f t1=%.3f dirtyN=%d/%d dispN=%d wl=%.3f "
-                 "ang=%.3f w0=%.2f a0=%.6f wp0=%.4f\n",
-                 s_c[0].time, s_c[1].time, s_dirtyCnt[0], s_dirtyCnt[1],
-                 s_dispCnt, wl, ang, s_c[0].windSpeed, s_c[0].alpha, s_c[0].wp);
-        s_diagT = nowD;
-        s_dirtyCnt[0] = s_dirtyCnt[1] = s_dispCnt = 0;
     }
 }
 
