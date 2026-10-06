@@ -18,7 +18,10 @@ cbuffer CB : register(b0) {
 #define FXAA_REDUCE_MUL   (1.0/8.0)
 #define FXAA_REDUCE_MIN   (1.0/128.0)
 
-float3 fxaaTex(float2 uv) { return sceneTex.SampleLevel(samp, uv, 0).rgb; }
+// #9656三改: 保留源alpha — 交换链 PREMULTIPLIED 逐像素透明(图片周边软阴影/
+// 桌面透出)依赖 sceneTex 的 alpha; 旧版钉死 alpha=1 = 整窗不透明 → "图片周边
+// 阴影全黑"根因。alpha 与 rgb 同混合路径(边缘/平坦分支同参)。
+float4 fxaaTex(float2 uv) { return sceneTex.SampleLevel(samp, uv, 0); }
 
 // luma 估算 (显示空间 sRGB 近似)
 float fxaaLuma(float3 rgb) { return dot(rgb, float3(0.299, 0.587, 0.114)); }
@@ -58,16 +61,16 @@ float4 main(PS_IN i) : SV_Target {
     dir = clamp(dir * rcpDirMin, -FXAA_SPAN_MAX, FXAA_SPAN_MAX) * rcp;
 
     // 3 向采样 (1/3, 2/3 处两侧 + 中点)
-    float3 rgbA = 0.5 * (fxaaTex(uv + dir * (1.0/3.0 - 0.5)) +
+    float4 rgbA = 0.5 * (fxaaTex(uv + dir * (1.0/3.0 - 0.5)) +
                          fxaaTex(uv + dir * (2.0/3.0 - 0.5)));
-    float3 rgbB = rgbA * 0.5 + 0.25 * (fxaaTex(uv + dir * -0.5) +
+    float4 rgbB = rgbA * 0.5 + 0.25 * (fxaaTex(uv + dir * -0.5) +
                                        fxaaTex(uv + dir *  0.5));
-    float lumaB = fxaaLuma(rgbB);
-    float3 rgbOut;
+    float lumaB = fxaaLuma(rgbB.rgb);
+    float4 out4;
     if ((lumaB < lumaMin) || (lumaB > lumaMax)) {
-        rgbOut = rgbA;   // 边缘: 用两端平均 (更保守)
+        out4 = rgbA;   // 边缘: 用两端平均 (更保守)
     } else {
-        rgbOut = rgbB;   // 平坦: 5 tap 平均
+        out4 = rgbB;   // 平坦: 5 tap 平均
     }
-    return float4(rgbOut, 1.0);
+    return float4(out4.rgb, out4.a);   // alpha 随分支同参混合 (#9656三改)
 }

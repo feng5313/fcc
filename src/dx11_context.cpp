@@ -27,6 +27,10 @@
 
 DX11Ctx g_dx11;
 
+// sceneTex 创建后清零色 (预乘全透明) — #9656: 未定义内容在 DComp
+// PREMULTIPLIED 呈现下呈不透明黑 ("启动黑屏几秒"根因)
+static const float k_sceneInitClear[4] = { 0.f, 0.f, 0.f, 0.f };
+
 // 快速渲染模式 — 无GPU(VM/BasicRenderDriver)时禁用特效、quad渲染
 bool g_fastRenderMode = false;
 
@@ -556,6 +560,9 @@ bool dx11Init(HWND hwnd, int w, int h) {
             SAFE_RELEASE(g_dx11.rtv);
             if (SUCCEEDED(g_dx11.device->CreateRenderTargetView(
                     g_dx11.sceneTex, nullptr, &g_dx11.rtv)) && g_dx11.rtv) {
+                // 清零 (全透明): 新建纹理内容未定义 — DComp PREMULTIPLIED 下
+                // 随机 alpha>0 的未渲染区呈不透明黑 = "启动黑屏几秒"根因 (#9656)
+                g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k_sceneInitClear);
                 dbgPrint("[DX11] 离屏场景RT就绪 (%dx%d), FXAA路径\n", w, h);
             } else {
                 // RTV 创建失败: 回退 backbuffer 直渲
@@ -620,7 +627,8 @@ void dx11Resize(int w, int h) {
             SAFE_RELEASE(g_dx11.rtv);
             if (SUCCEEDED(g_dx11.device->CreateRenderTargetView(
                     g_dx11.sceneTex, nullptr, &g_dx11.rtv)) && g_dx11.rtv) {
-                // 离屏视图接管
+                // 离屏视图接管 (清零同 init: 防未定义内容闪现)
+                g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k_sceneInitClear);
             } else {
                 SAFE_RELEASE(g_dx11.sceneTex);
                 SAFE_RELEASE(g_dx11.sceneSrv);
@@ -1156,33 +1164,24 @@ static bool ensureFxaaPipeline() {
     return ok;
 }
 
-void dx11Present(int syncInterval) {
-    // #9656三改: fpsMode=2 提交节流已移除 — 节流+DO_NOT_WAIT空转=主循环
-    // 2000+迭代而呈现<10fps (显示幻灯片, 水波细节每呈现帧重随机="电磁雪花"
-    // 观感根因)。现: 每帧提交, DO_NOT_WAIT失败(SyncInterval=0+FLIP 下仅出现在
-    // WDDM 整理/DWM 饱和期)退避 2ms — 主循环率=真实呈现率, 不烧GPU不虚标。
-
-    // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 FXAA/无 Present)
+// #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (FXAA/直拷/DLSS)。
+// UI(ImGui) 在本函数之后直绘后备缓冲: FXAA 只作用于图片区域内容,
+// UI 文本不被滤糊 (风主令 "FXAA只算图片区域, UI区域分离")。
+// 完成后保持后备缓冲 RTV 绑定 (下一帧 dx11BeginFrame 重绑 sceneTex)。
+// WARP 快速模式: UI 保持画 sceneTex (present 端整体回读含 UI)。
+void dx11CompositeScene() {
     if (g_fastRenderMode) {
-        extern void presentFastUplw(uint8_t* bgra);
-        int w = g_dx11.width, h = g_dx11.height;
-        static uint8_t* s_uplwBuf = nullptr;
-        static int s_bufW = 0, s_bufH = 0;
-        if (w > 0 && h > 0) {
-            if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
-                delete[] s_uplwBuf;
-                s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4];
-                s_bufW = w; s_bufH = h;
-            }
-            if (s_uplwBuf) {
-                dx11Readback(s_uplwBuf, w, h);
-                presentFastUplw(s_uplwBuf);
-            }
-        }
+        if (g_dx11.rtv)
+            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        return;
+    }
+    if (!g_dx11.sceneTex || !g_dx11.swapChain) {
+        // 早退: 保持 sceneTex RTV 绑定 (ImGui RenderDrawData 需非null RT)
+        if (g_dx11.rtv)
+            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         return;
     }
 
-    // 优先级: v39 插件 upscaler(DLSS) → FXAA → 直拷
     // 解绑RT (sceneTex 不能同时作为 RTV 绑定)
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
@@ -1236,9 +1235,7 @@ void dx11Present(int syncInterval) {
                 g_dx11.context->PSSetConstantBuffers(0, 1, &s_fxaaCB);
                 g_dx11.context->VSSetConstantBuffers(0, 1, &s_fxaaCB);
                 g_dx11.context->Draw(3, 0);
-                bbRtv->Release();
-                // 恢复离屏 RT 绑定 (后续帧渲染)
-                g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+                bbRtv->Release();   // 绑定保持 (context 持引用), UI 随后直绘
             } else {
                 g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
             }
@@ -1246,7 +1243,48 @@ void dx11Present(int syncInterval) {
             g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
         }
         }   // !done (内置 FXAA/直拷)
+        // 非 FXAA 路径: UI 直绘后备缓冲需 RTV 绑定 (FXAA 分支已绑)
+        ID3D11RenderTargetView* cur = nullptr;
+        g_dx11.context->OMGetRenderTargets(1, &cur, nullptr);
+        if (cur) {
+            cur->Release();
+        } else {
+            ID3D11RenderTargetView* bbRtv2 = nullptr;
+            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &bbRtv2);
+            if (bbRtv2) {
+                g_dx11.context->OMSetRenderTargets(1, &bbRtv2, nullptr);
+                bbRtv2->Release();
+            }
+        }
         backBuf->Release();
+    }
+}
+
+void dx11Present(int syncInterval) {
+    // #9656三改: fpsMode=2 提交节流已移除 — 节流+DO_NOT_WAIT空转=主循环
+    // 2000+迭代而呈现<10fps (显示幻灯片, 水波细节每呈现帧重随机="电磁雪花"
+    // 观感根因)。现: 每帧提交, DO_NOT_WAIT失败(SyncInterval=0+FLIP 下仅出现在
+    // WDDM 整理/DWM 饱和期)退避 2ms — 主循环率=真实呈现率, 不烧GPU不虚标。
+
+    // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 FXAA/无 Present)
+    // (UI 已由 dx11CompositeScene 保持画在 sceneTex, 回读含 UI)
+    if (g_fastRenderMode) {
+        extern void presentFastUplw(uint8_t* bgra);
+        int w = g_dx11.width, h = g_dx11.height;
+        static uint8_t* s_uplwBuf = nullptr;
+        static int s_bufW = 0, s_bufH = 0;
+        if (w > 0 && h > 0) {
+            if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
+                delete[] s_uplwBuf;
+                s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4];
+                s_bufW = w; s_bufH = h;
+            }
+            if (s_uplwBuf) {
+                dx11Readback(s_uplwBuf, w, h);
+                presentFastUplw(s_uplwBuf);
+            }
+        }
+        return;
     }
 
     // FLIP_DISCARD + DComp: Present(syncInterval)的效果

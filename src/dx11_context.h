@@ -120,6 +120,11 @@ void dx11BeginFrame();
 /// 清屏（预乘 Alpha：颜色 * alpha）
 void dx11Clear(float r, float g, float b, float a);
 
+/// 合成一帧：sceneTex → 后备缓冲 (插件upscaler → FXAA → 直拷)。
+/// #9656三改: 与呈现分离 — 完成后后备缓冲 RTV 保持绑定, 供 UI(ImGui)
+/// 直绘后备缓冲 (UI 不经 FXAA); WARP 模式绑回 sceneTex RTV。
+void dx11CompositeScene();
+
 /// 呈现：FXAA(sceneTex→backbuffer) → Present (fpsMode=2 按刷新率节流)
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
