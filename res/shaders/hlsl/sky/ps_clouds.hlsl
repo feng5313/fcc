@@ -84,28 +84,23 @@ float2 pixelToImageUV(float2 px) {
 // ----------------------------------------------------------------------------
 float cloudShape(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-    // 云型高度梯度 (STRATOCUMULUS 档) + #2100 深度分异: 顶沿 0.42~0.80
-    // 随 ~5km 场变化 → 有的区域浅饼层云、有的区域厚塔积云 (旧固定剖面
-    // = 全天同一高度带 = "大饼"/"横向分布偏好"根因)
-    float gVar = skFbm2(p.xz / 6000.0 * 1.3 + 51.7, 2, 2.5, 0.55);
-    float topK = lerp(0.40, 0.80, saturate(gVar * 1.7 - 0.30));
-    float g = smoothstep(0.02, 0.20, hf) - smoothstep(topK - 0.14, topK, hf);
-    if (g <= 0.0) return 0.0;
 
     // 风偏移 (xz): 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)
-    // #2100 残影/跳变/边缘快变根修: 旧 ×4.0 (212m/s 竞速); ×0.22=12m/s
-    // 温和漂移 + 合成端 advection 逐帧连续; 每快照周期位移3m 的板视差
-    // 误差<0.7px = 边缘稳定 (演化0时边缘静止)
-    // #2100 径向 billboard 场: 相位取视线-板中(altEff=1.2km)交点 — 密度
-    // 沿视线恒定仅随高度剖面变化 → 合成端方向 advection 与 march 场逐点
-    // 一致 = 任意风速视差误差恒0 (边缘跳变/回缩数学性根治; 3D水平相位
-    // 在 dome 分辨率下本就不可分辨)
-    float3 rdir = normalize(p);
-    float3 pRef = rdir * (1200.0 / max(rdir.y, 0.02));
-    float3 q = pRef - float3(windVec.x, 0.0, windVec.y) * time * 0.22;
-    // #2100 质感细碎根修: 基础特征 6km (参考 clayjohn large_scale=12.5km
-    // 量级; 旧 900m 在 3km 距离=17°碎片云); 覆盖 cb.noiseScale(1/900)
+    // #2100 真实 3D 场 (各向同性): 垂直压缩 (×2.5/×4) 会使层内呈整数个
+    // 垂直准周期 → 掠射积分亮暗交替 = "横向连续条带"根因 (风主 04:33);
+    // 各向同性 6km 下 2366m 层 0.33 周期 = 垂直交流分量最小。垂直读向
+    // 由 g 单调剖面 + det 顶部反转承担 (单调不产生周期调制)。
+    // 水平真实 3D (advection 视差误差 <2texel/快照)
+    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time * 0.22;
     q *= 1.0 / 6000.0;
+
+    // 云型高度梯度 (STRATOCUMULUS 档) + #2100 深度分异: 顶沿 0.40~0.80
+    // 随 ~5km 场变化 → 浅饼/厚塔混合 (固定剖面=全天同高度带
+    // = "大饼"/"横向分布偏好"根因); 顶截 0.22 顶部渐散
+    float gVar = skFbm2(q.xz * 1.2 + 51.7, 2, 2.5, 0.55);
+    float topK = lerp(0.40, 0.80, saturate(gVar * 1.7 - 0.30));
+    float g = smoothstep(0.02, 0.20, hf) - smoothstep(topK - 0.22, topK, hf);
+    if (g <= 0.0) return 0.0;
 
     // 基础形状 + 自侵蚀 (参考: fbm=n.g·0.625+n.b·0.25+n.a·0.125,
     // base=remap(n.r, -(1-fbm), 1, 0, 1) — R 做 shape, gba 做 fbm 扰动;
@@ -119,43 +114,47 @@ float cloudShape(float3 p) {
     // 覆盖率 (#2100 cov响应根修): 参考直译式 wc=cov·(0.30+1.05wb)+阈值
     // 1-wc 在 ALU fbm 值域下高悬 → cov≤0.6 全程无云 (实测 0.0~0.36 屏幕
     // 字节级相同)。改回认可阈值式按 skFbm3P 分布标定 (镜像表):
-    // cov=0.05 晴(wisp<1%) / 0.36 疏积云场(~12%体) / 0.7 多云(~58%) /
-    // 1.0 漫覆盖(~77%); macro=大尺度云图分异 (17km 超低频, ±0.08 区域差)
-    // 覆盖率 (#2100 cov响应根修): 参考直译式 wc=cov·(0.30+1.05wb)+阈值
-    // 1-wc 在 ALU fbm 值域下高悬 → cov≤0.6 全程无云 (实测 0.0~0.36 屏幕
-    // 字节级相同)。改回认可阈值式按 skFbm3P 分布标定 (镜像表):
-    // cov=0.05 晴(wisp<1%) / 0.36 疏积云场(~12%体) / 0.7 多云(~58%) /
+    // cov=0.05 晴(wisp<1%) / 0.36 疏积云场(~12%体) / 0.7 多云(~58%体) /
     // 1.0 漫覆盖(~77%); macro=大尺度云图分异 (16km, ±0.08 区域差)
     float macro = skFbm2(q.xz * 0.36 + 17.3, 2, 2.5, 0.55);
     float thr = clamp(0.98 - 0.72 * saturate(coverage)
                       + (macro - 0.39) * 0.72, 0.15, 0.97);
-    // 云演化 (#9649 延时摄影): 区域相位场调制穿门 = 各云团独立生长/消亡
-    // (dome 重写时遗漏移植 → 风主"演化参数无效"; v1/v2=6km/10km 区域
-    // — 旧系数 3.6/9.2 算错为 1.7km/650m = "演化>0.05 细碎"根因;
-    //  time=快照冻结时刻, 演化随快照推进, crossfade 平滑)
+    // 云演化 (#9649 延时摄影): 区域相位场调制 = 各云团独立生长/消亡
+    // (#2100 机制根修): 旧加性偏移 (base*g+(tt-0.5)*0.28) 被下方 remap
+    // 带宽放大 1/0.16=6.25× → evolve 高档快照间 Δbase'≈0.5 = 云团
+    // 突现/突灭 (风主"演化跳变")。现: ①浓度=remap 后乘法调制
+    // (0.55~1.45, 无阈值硬穿 = 任意速率零 pops); ②形状=thr 轻调制
+    // (±0.05 在 0.42 带宽内平滑胀缩)。time=快照冻结时刻
+    float evMul = 1.0;
     if (evolve > 0.01) {
         float ph = time * evolve * (5.0 / 60.0);
         float v1 = skFbm2(q.xz * 1.00 + 17.0, 2, 2.7, 0.55);
         float v2 = skFbm2(q.xz * 0.60 + 91.0, 2, 2.7, 0.55);
         float local = frac(ph + v1 * 1.05 + v2 * 0.42);
         float tt = 0.5 - 0.5 * cos(local * 6.2831853);
-        base = base * g + (tt - 0.5) * 0.28;
-    } else {
-        base = base * g;
+        evMul = 0.55 + 0.90 * tt;          // 浓度呼吸 (生长变浓/消亡变淡)
+        thr = clamp(thr - (tt - 0.5) * 0.10, 0.15, 0.97);   // 形状轻胀缩
     }
-    base = skRemap(base, thr, thr + 0.16, 0.0, 1.0);
+    base = skRemap(base * g, thr, thr + 0.42, 0.0, 1.0);
     if (base <= 0.001) return 0.0;
 
-    // #2100 颗粒/细碎根治 (参考 mip LOD 语义): ①侵蚀绝对频率 1.9km
-    // (noiseScale 1/6000 × 3.2; 参考 small_scale 1km 量级); ②幅度随采样
-    // 距离衰减 (>25km 消隐 — 旧 9km 为 281m 特征时代防混叠设定, 在
-    // 1.9km 特征下把可视距离侵蚀全杀 = "实心胶体"根因); ③边缘权重 —
-    // 核心致密区少蚀 (×0.5) 边缘多蚀 → 云团成片 + 边缘絮化
+    // #2100 颗粒/细碎根治 (参考 mip LOD 语义): ①侵蚀绝对频率 1km
+    // (q·6.0; 参考 small_scale 1km — 云团边界过渡从 3km 锐化到 1km =
+    // 分立云团轮廓, 治"横向连续条带"的云体连片); ②幅度随采样距离衰减
+    // (>25km 消隐); ③边缘权重 — 核心致密区少蚀边缘多蚀
+    // #2100 胶体根修: 侵蚀量 = det·0.52·hf·detailAmp — detailAmp 滑条
+    // 低档 (0.09) 时侵蚀 ≈0 → remap 后密度恒 1 = 垂直剖面矩形硬块 =
+    // "饼状实心胶体" (CPU 复现实测 hf0.21~0.50 全饱和 1.000)。现拆双项:
+    // 基础侵蚀 0.45 (形状固有+边界锐化, 滑条 0 也不塌) + detailAmp·0.35
     float detFade = saturate(1.0 - length(p) / 25000.0);
-    float det = skFbm3P(q * 3.2, 2, 2.45, 0.55);
+    float det = skFbm3P(q * 6.0, 2, 2.45, 0.55);
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
     float eroW = lerp(1.0, 0.5, saturate(base * 1.6));
-    base = skRemap(base, det * 0.52 * hf * detailAmp * detFade * eroW, 1.0, 0.0, 1.0);
+    float eroAmt = 0.45 + 0.35 * detailAmp;
+    base = skRemap(base, det * 0.52 * max(hf, 0.25) * eroAmt * detFade * eroW,
+                   1.0, 0.0, 1.0);
+    // 浓度演化 (乘法调制, 见上)
+    base *= evMul;
 
     // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮)
     return pow(saturate(base), (1.0 - hf) * 0.8 + 0.5);
@@ -178,19 +177,27 @@ float lightOpticalDepth(float3 p, float3 L) {
     float od = 0.0;
     // #2100 风主认可光影版 (00:26"光影有改善"): 参考对齐 — lss=层厚/64
     // (clayjohn v2 L149, 2500m层=39m 局部短步) 保留局部 od 梯度;
-    // od 计入消光标度 density·0.13 (与 extK 同源)
+    // od 计入消光标度 density·0.0055 (与 extK 同源, #2100 胶体根修同步)
     float ls = cloudThick / 64.0;
     float3 sp = p;
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * 0.40 * (float)i;   // 锥形扩散偏移
-        od += cloudShape(sp) * ls * density * 0.13;
+        od += cloudShape(sp) * ls * density * 0.0055;
     }
-    // 远采样: 整片云柱朝光侧的大尺度遮挡 (密度 pow 高度衰减 — 远处只算
-    // 云柱主体, 边缘絮体不计); 距离 18·ls 同参考 L195
-    float3 dp = p + L * (ls * 18.0);
-    float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    od += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5) * ls * 2.0 * density * 0.13;
+    // 远采样: 大尺度云柱自遮挡 — #2100 无立体感根修 (风主 04:33): 旧单点
+    // 18·ls=666m + 局部 6 步 296m 共 ~1km, 仅覆盖层厚向光程 2.7km 的 36%
+    // → 云顶/云底 od 仅差 4% (CPU 实测 0.497 vs 0.517) = 直射光无空间
+    // 梯度 = "无光影立体感"。现 3 段×18·ls 共 2km + 局部 ≈ 全层覆盖:
+    // 云顶 od≈0.5 (亮) → 云底 od≈4.4 (整柱遮挡暗) = 顶亮底暗体积读向
+    // (密度 pow 高度衰减 — 远处只算云柱主体)
+    float3 dp = p;
+    [loop] for (int k = 0; k < 3; k++) {
+        dp += L * (ls * 18.0);
+        float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
+        od += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5)
+            * ls * 2.0 * density * 0.0055;
+    }
     return od;
 }
 
@@ -294,16 +301,14 @@ float4 main(PS_IN i) : SV_Target {
     float3 cloudFlash = float3(1.0, 0.97, 1.0) * cflashI
                       * exp(-dot(fduv, fduv) * 20.0) * 5.0;
 
-    // 消光系数 (#9656五轮: 厚度自适应 σE=6/层厚 — 旧固定0.045/m 配 900m
-    // 层厚=40 OD, 向光od全饱和(e^-34)→多散射octave全灭→光照只剩均匀环境
-    // 项 = 平坦白纸剪影根因; 现 900m层≈6 OD → od在octave工作区间, 体积
-    // 明暗/厚度滑条直接控制云体不透明感; 密度d为0~1归一化)
-    // #9656九轮: 6→7 (饼状根治: 自阴影更深=厚云心暗薄缘亮)
-    // #2100 风主认可光影版回放: 消光标度 extK=density·0.13 (参考语义:
-    // density 滑条=消光标度 exp(-d·k·s), 旧版 d 内嵌×density(0.38) 使有效
-    // 消光仅 0.017·d/m — 任何云都无法不透明 = 苍白半透明板, 实测对比
-    // P95/P5 仅 1.16; 本版实测 1.63~1.70, 风主"光影有改善")
-    float extK = density * 0.13;
+    // 消光系数 (#2100 立体感数值根修·二轮): beersT=2e^{-x}(1-e^{-2x})·1.45
+    // 在 x<1.5 为非单调段 (powder 谷→峰 0.55→0.81) — 旧 0.0055 标度下
+    // 全柱 odS 仅 0.12~1.17 = "越厚越亮"反常段 = 顶暗底亮反向。参考语义
+    // sigma_e·层厚·d 量级 ~40·d (云体落峰右单调递减段 = 越厚越暗)。
+    // 现标定: 表面薄层 odS≈0.5-1.4 (beersT 0.61~0.81 亮) / 云中 4.5
+    // (0.24) / 云底 16 (0.01, 环境光承担) = 顶亮底暗体积梯度;
+    // 视消光: 3km 掠射 od≈12 (厚云核不透明) / 边缘 <300m 渐透
+    float extK = density * 0.012;
     float3 Lacc = 0.0;
     float T = 1.0;
 
@@ -329,7 +334,12 @@ float4 main(PS_IN i) : SV_Target {
             // 现: 光照 odS 单独 ×2.2 (σS/σE 解耦 — 视消光 T 仍用 σE, 云
             // 不透明度不变): odS ∈ 0.44~2.6 → beersT 0.16~0.50, 顶/底差
             // 3.1× + 直射 ×1.3 幅度补偿 = 顶亮底暗真实体积梯度
-            float odS = od * 3.0;
+            // 现: 光照 odS 单独 ×1.8 (σS/σE 解耦 — 视消光 T 仍用 σE, 云
+            // 不透明度不变): 全层 od 后云顶 odS≈0.9 (beersT 0.75 亮) /
+            // 云底 odS≈7.9 (整柱遮挡, beersT≈0 暗部由环境光承担)
+            // = 顶亮底暗真实体积梯度; #2100 标度重定 (0.13→0.0055 后 ×3
+            // 会使满柱 odS=13 全灭, 降到 ×1.8 梯度落 beersT 工作区)
+            float odS = od * 1.8;
             float beersT = 2.0 * exp(-odS) * (1.0 - exp(-odS * 2.0)) * 1.45;
             // 深部补能: odS 大区 beersT→0, 补宽相位项 — 云体深处不死黑
             float3 ms = lightCol * beersT * phaseC
