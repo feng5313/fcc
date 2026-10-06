@@ -646,13 +646,22 @@ float4 main(PS_IN i) : SV_Target {
         patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
     }
 
+    // 程序化碎浪纹理 (#2100 泡沫质感根修, 风主#9656 "浪尖纯白像素块"):
+    // FFT Jacobian 场 256² 分辨率不足 + 岸边浅水值普遍低 → 泡沫无细节
+    // 呈块状/纯色带。细尺度翻滚 (0.9m) + 中尺度团簇 (4m) 提供像素级
+    // 斑驳, 乘性调制 crest/岸沫/雨沫 (白帽边缘絮化)
+    float2 fuvF = xzW * 1.1 + rip.xy * 0.06 - windXZ * time * 0.02;
+    float fineTex = skFbm2(fuvF, 2, 2.5, 0.55);
+    float midTex = skFbm2(fuvF * 0.22 + 3.7, 2, 2.5, 0.55);
+    float foamGrain = lerp(0.50, 1.0, fineTex) * lerp(0.70, 1.0, midTex);
+
     // 白帽 (#2100 FFT: Jacobian 白帽泡沫场 — unpack 端 J=(1+Jxx)(1+Jzz)-Jxz²
     // 演化累计, 渲染端 Godot 公式 smoothstep(0,1,foam·0.75)·exp(-d·0.0075));
     // #2100 浪尖纯白像素块根修: 旧 smoothstep(0.42,1.0) 陡坎把 256² FFT RT
     // 场二值化 (参考 Godot water.gdshader L86 = smoothstep(0,1,f·0.75)
-    // 0 起软渐入, 无阈坎) — 改参考原式, 白帽灰白连续渐入
+    // 0 起软渐入, 无阈坎) — 改参考原式, 白帽灰白连续渐入 ×foamGrain 絮化
     float crest = (r18.x > 0.5)
-        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
+        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075) * foamGrain
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
@@ -675,7 +684,7 @@ float4 main(PS_IN i) : SV_Target {
         //    浅水系数×波群包络; Jacobian 演化场作湍流纹理调制 (连续场,
         //    无 worley 网格)。泡沫宽滑条 = sfs 进距离/波数/带宽三处生效 ──
         float jFoam = saturate(fftFoam * 0.9 + max(-rip.z, 0.0) * 1.6);
-        float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75);
+        float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75) * foamGrain;
         float shal = 1.0 - saturate(shoreDist / (sfs * 4.0));
         // 波群向岸传播: 相位随距岸延迟 (岸线先破), 沿岸错相 (弧形波头);
         // 波长 = 2.5×破碎带宽 (带内 4 个波头, 随滑条等比缩放 = 采样友好)
@@ -685,7 +694,8 @@ float4 main(PS_IN i) : SV_Target {
         float breakE = shal * waveGrp;
         shoreFoam = breakE * (0.30 + 0.70 * foamTex) * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
-        rainFoam = smoothstep(0.16, 0.45, -rip.z) * saturate(fftFoam * 1.3);
+        rainFoam = smoothstep(0.16, 0.45, -rip.z) * saturate(fftFoam * 1.3)
+                 * foamGrain;
     } else {
         // Gerstner 回退: worley 代理纹理 (无 FFT 泡沫场可用)
         float2 fuvG = xzW * 0.55 + rip.xy * 0.05 + waveGrad * 1.15
@@ -710,7 +720,6 @@ float4 main(PS_IN i) : SV_Target {
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);
-    // 浑浊整体压暗 (#9656五轮: 折射链已单调但仅占F补集, 掠射区反射主导=
     // 滑条观感"无反应"; 泡沫/耀斑/闪电除外, 水体(折射+反射)按(1-c)²单调
     // 压暗 — c=1 字节等价旧版, c=0.45(风主档)≈-14%, c=0.05≈-41%)
     col *= 1.0 - 0.45 * (1.0 - clarity) * (1.0 - clarity);
@@ -729,7 +738,9 @@ float4 main(PS_IN i) : SV_Target {
     // 泡沫色: 白色漫反射 (foam 是反照率混合且封顶 0.85, 不再纯白)
     // #9750 十五轮D: 夜间保底 0.75→0.60 — 旧版 0.75 保底 + foam 铺满
     // (whitecap 地板) = tod24 实测 41% 水面像素≈194/255 灰白汤
-    float3 foamCol = lerp(hazeCol, float3(0.92, 0.95, 1.0), 0.60) * (0.60 + 0.40 * dayF);
+    // 泡沫色 (#2100 参考对齐): GodotOceanWaves foam_color=(0.73,0.67,0.62)
+    // 暖灰 — 旧 (0.92,0.95,1.0) 冷白 = "纯白板"感; 暖灰+夜保底 0.60
+    float3 foamCol = lerp(hazeCol, float3(0.73, 0.67, 0.62), 0.60) * (0.60 + 0.40 * dayF);
     col = lerp(col, foamCol, saturate(foam));
 
     // ── 大气透视 (远海混入地平线雾) ──
@@ -753,4 +764,3 @@ float4 main(PS_IN i) : SV_Target {
     }
     return float4(lerp(scene.rgb, oceanDisp, blend), scene.a);
 }
-// busyfix-test  
