@@ -138,16 +138,20 @@ float cloudShape(float3 p) {
     // 现: ①侵蚀权重 (1-d) — 致密云体不受高频噪声影响, 只在边缘絮化;
     // ②幅度 0.30→0.18 ③remap 后与侵蚀前密度按权重 lerp (梯度连续, 无跳变)
     if (detailAmp > 0.01) {
-        // #2100 颗粒感根治 (认可光影版上单变量): 侵蚀高频 (5.3×≈28m 特征)
-        // 在远处 (像素足迹>7m@5km) 欠采样混叠 = 云缘碎米粒絮 (风主00:36
-        // "颗粒感太严重")。仅降**远处侵蚀幅度** (近距不变), 中低频造型与
-        // 光影结构不动 — mip全混合版(棉花糖教训)只动低频, 此处只削高频絮
-        float farW = smoothstep(2200.0, 7000.0, length(p));
-        float det = skFbm3(wq * 5.3, 3, 2.45, 0.55);
-        float eroAmp = 0.18 * detailAmp * (0.62 + 0.55 * hf)
-                     * lerp(1.0, 0.30, farW);
-        float dEro = skRemap(d, det * eroAmp, 1.0, 0.0, 1.0);
-        d = lerp(d, dEro, saturate((1.0 - d) * 1.6));
+        // #2100 颗粒/洋葱层根治 (参考 clayjohn L132-136 形态学对齐):
+        // ① 双段频谱 detail (模拟参考三通道预烘 noise: r·0.625+g·0.25+b·0.125
+        //    = 中频不断档) — 旧单序列 5.3×3oct 频谱断档: 低频环状等值线
+        //    ("洋葱层") + 高频渣粒 ("颗粒感") 并存
+        // ② 顶部反转 mix(det, 1-det, hf·4) (参考 L134 同式) — 云顶絮化
+        // ③ **全替换 remap** (参考 L135: base=remap(base, hfbm·0.4·hf, 1),
+        //    非 lerp 混合) — 侵蚀高频直接打断等值线; 权重随高度: 底部保形
+        //    (致密云底) 顶部全蚀 (絮状云顶)
+        float det = 0.625 * skFbm3(wq * 4.2, 2, 2.45, 0.55)
+                  + 0.375 * skFbm3(wq * 9.4, 2, 2.45, 0.55);
+        det = lerp(det, 1.0 - det, saturate(hf * 4.0));
+        float dEro = skRemap(d, det * 0.42 * saturate(hf * 1.2) * detailAmp + 0.04,
+                             1.0, 0.0, 1.0);
+        d = lerp(d, dEro, saturate(0.25 + hf));
     }
     // 锐化: smoothstep 曲线 → 团块边缘清晰 (去雾感)
     // #9744 十五轮: 密度高度 pow (clayjohn pow(d,(1-hf)·0.8+0.5) 同式) —

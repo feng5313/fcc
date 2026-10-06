@@ -544,7 +544,10 @@ void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps)
         case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
         case (int)aq::Mode::Mid:  scalePct = 50; steps = 40; lightSteps = 4; break;
         case (int)aq::Mode::High: scalePct = 58; steps = 72; lightSteps = 6; break;
-        default:                  scalePct = 50; steps = 56; lightSteps = 5; break;
+        // #2100 颗粒感 (风主01:24仍报): 50%RT 双线性上采样 2× = 2x2 texel
+        // 块噪声主源 (B-spline 软化后渣感仍存); 75% 上采样 1.33× 颗粒物理
+        // 减半 — 3d 预算 0.55ms/帧 (900fps=1.1ms/帧) 内
+        default:                  scalePct = 75; steps = 56; lightSteps = 5; break;
     }
 }
 
