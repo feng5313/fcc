@@ -239,7 +239,11 @@ float4 main(PS_IN i) : SV_Target {
     float dt = max(5.0, cloudThick * 0.02);
     float dtCap = max(dt * 2.0, cloudThick * 0.25);
     float ign = skHash12(i.pos.xy * float2(0.7471, 1.3413) + 11.7);
-    float t = t0 + dt * ign;
+    // #9766 横条纹根治: 旧起始抖动 1×dt(thick2000时40m)不足以解相干 —
+    // 相邻像素采样序列大部分重叠, 步进量化误差行相关 = 云缘水平梯田纹
+    // (实测: 抖动×5 条纹彻底消失)。×3 (thick2000→120m) 去相干足够,
+    // 均值不变 (静态 hash, 帧间稳定)
+    float t = t0 + dt * ign * 3.0;
 
     float cosT = dot(rd, L);
     // 主相位 (强前向) + 宽相位 (多次散射近似)
