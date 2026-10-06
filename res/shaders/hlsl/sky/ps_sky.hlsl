@@ -556,7 +556,34 @@ float4 main(PS_IN i) : SV_Target {
     // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
     if (cloudOn > 0.5) {
-        float4 cl = cloudTex.Sample(samp, i.uv);
+        // #2100 颗粒根治: 云RT 50%分辨率双线性上采样 = 2x2 texel 块噪声
+        // (云缘/侵蚀絮区被放大成颗粒, 风主"颗粒感太严重")。参考 clayjohn
+        // texture_bicubic 同款 cubic B-spline 16tap (全正权重 = 无
+        // Catmull-Rom 负权重 ringing, 358e7132 回退教训规避), 正交可分离
+        float2 dims;
+        cloudTex.GetDimensions(dims.x, dims.y);
+        float2 uvw = i.uv * dims - 0.5;
+        float2 fl = floor(uvw);
+        float2 f = uvw - fl;
+        // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
+        float2 f2 = f * f;
+        float2 f3 = f2 * f;
+        float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
+                            3.0 * f3.x - 6.0 * f2.x + 4.0,
+                           -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
+                            f3.x) / 6.0;
+        float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
+                            3.0 * f3.y - 6.0 * f2.y + 4.0,
+                           -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
+                            f3.y) / 6.0;
+        float4 cl = 0.0;
+        [unroll] for (int yy = 0; yy < 4; yy++) {
+            float4 row = 0.0;
+            [unroll] for (int xx = 0; xx < 4; xx++)
+                row += cw[xx] * cloudTex.Sample(samp,
+                    (fl + float2(xx, yy) + 0.5) / dims);
+            cl += ch[yy] * row;
+        }
         cloudA = cl.a;
         lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0);
     }

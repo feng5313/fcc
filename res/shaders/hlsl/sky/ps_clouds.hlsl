@@ -213,12 +213,18 @@ float4 main(PS_IN i) : SV_Target {
     // 模型使低仰角透射自然衰减), 方向切换无可见跳变 (#9625);
     // 云层海拔高 — 日落后仍受照 ~10° (太阳对云未落)
     float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
+    // #2100 早晚亮度过量: skSunTransmit 在低仰角(16°)仅衰减 12% (真实
+    // 气团 3× 应衰减 ~60%) → 晨昏云与正午同亮 (实测 P50 199/193 vs 188)。
+    // 云光照按仰角补偿衰减 (6°→33° 线性 0.6→1.0); sunUp 门控保夜间月光
+    // 分支与正午 (≥33°) 不变
+    float elevK = lerp(0.60, 1.0, smoothstep(0.10, 0.55, sunDir.y));
+    elevK = lerp(1.0, elevK, sunUp);
     float3 L = (sunUp > 0.5) ? sunDir : moonDir;
     // 云光透射色向白偏移 25%: ACES 高亮端色相偏移会把暖白放大成粉橙
     // (太阳盘/光晕仍用原透射色, 仅云光去饱和)
     float3 transmitW = lerp(skSunTransmit(sunDir.y, turbidity),
                             float3(1, 1, 1), 0.25);
-    float3 sunLit = sunColor * transmitW;
+    float3 sunLit = sunColor * transmitW * elevK;
     // 月光弱于日光两个量级 (moonColor 已×0.25): 夜云呈暗灰不泛白;
     // 阴天/全覆盖时云层自遮挡 → 直射光+环境光衰减为漫射灰光 (云幕压暗;
     // #9656五轮: 0.42→0.20 — 体积修复后od不再饱和, 需更深幕衰减达成
@@ -232,11 +238,13 @@ float4 main(PS_IN i) : SV_Target {
     // #9656八轮: 下沿再拉宽到-0.45 (风主tod19.2观察点无金边 — 日落后
     // 更深时段云缘仍有余晖镀边)
     float duskGlow = smoothstep(-0.45, 0.06, sunDir.y) * (1.0 - dayF);
-    lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 1.1;
+    // #2100 早晚亮度过量 (风主01:00): 旧 ·1.1 暖光把晨昏云体整体洗亮
+    // (tod7/17 实测云P50 204/196 ≈ 正午197); 0.45 只保低角度余晖不洗体
+    lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 0.45;
 
     // 天空环境光 (云内散射的四周天光)
     float3 ambient = skSkyRadiance(float3(0.0, 0.65, 0.75), sunDir, turbidity,
-                                   moonI, moonColor);
+                                   moonI, moonColor) * elevK;   // 早晚同步衰减 (#2100)
 
     // 步进 (clayjohn v2 同构: 起点 per-pixel hash 抖动 + 固定步长增长)
     // #9750 十五轮D 网纹闪烁根治: 旧版 = IGN 空间格点抖动 + frameId 逐帧变化
@@ -246,16 +254,18 @@ float4 main(PS_IN i) : SV_Target {
     // 形成网纹状花纹。现: ①抖动只用**空间静态** hash (frameId 移除 → 帧间
     // 完全稳定) ②步长增长确定化 (去逐步随机)。带状伪影由半分辨率双线性
     // 上采样 + ps_sky 末端有序抖动 (skDither) 承担。
-    // 近处细步长 (OD/步≤0.8 体积层次) + 沿程指数增长 + 上限厚度·0.25
-    float nSteps = clamp(steps, 12.0, 96.0);
+    // 近处细步长 (OD/步≤0.8 体积层次) + 沿程指数增长 + 上限厚度·0.12
+    // #2100 洋葱层/颗粒 (风主01:00): dtCap 0.25厚(500m)在掠射路径上高度
+    // 每步跳 50m (rd.y 0.1) = 280m 渐入带仅 5-6 步 = 量化台阶横带;
+    // 0.12 (240m) 步数由 56 上调 72 补偿覆盖 (3d 成本 +0.1ms 级)
+    float nSteps = clamp(steps * 1.28, 12.0, 96.0);
     float dt = max(5.0, cloudThick * 0.02);
-    float dtCap = max(dt * 2.0, cloudThick * 0.25);
+    float dtCap = max(dt * 2.0, cloudThick * 0.12);
+    // #2100 颗粒: 起始抖动 3dt(120m) 在近云缘 = 白噪斑 (50%RT 放大);
+    // 降 1.5dt 保幅度 (3cfd9c10 实测 1dt 行相干不足, 取中值)。
+    // hash 保持低频平滑系数 (IGN 高频白噪实测颗粒 +30% — #9750 同坑)
     float ign = skHash12(i.pos.xy * float2(0.7471, 1.3413) + 11.7);
-    // #9766 横条纹根治: 旧起始抖动 1×dt(thick2000时40m)不足以解相干 —
-    // 相邻像素采样序列大部分重叠, 步进量化误差行相关 = 云缘水平梯田纹
-    // (实测: 抖动×5 条纹彻底消失)。×3 (thick2000→120m) 去相干足够,
-    // 均值不变 (静态 hash, 帧间稳定)
-    float t = t0 + dt * ign * 3.0;
+    float t = t0 + dt * ign * 1.5;
 
     float cosT = dot(rd, L);
     // 主相位 (强前向) + 宽相位 (多次散射近似)
