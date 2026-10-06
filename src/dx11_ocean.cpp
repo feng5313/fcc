@@ -11,6 +11,7 @@
 
 #include "dx11_ocean.h"
 #include "dx11_context.h"
+#include "dx11_ocean_fft.h"   // #2100 FFT 波场 (GodotOceanWaves 移植)
 #include "dx11_worley.h"   // #9656二轮: 泡沫worley图集
 #include "adaptive_quality.h"
 #include "dx11_ripples.h"
@@ -84,8 +85,11 @@ struct CBOcean {
     float rippleOn, fogDensity, waveLayers, cloudCover;   // r13
     float flash, obstacleOn, histOn, partFlip;           // r14 (#9632/#9634/#9642-5/#9657)
     float partOrig[2], partSize[2];                      // r15 (#9657 overlay绘制矩形, 窗口像素)
+    float casc0[4];                                      // r16 (#2100 FFT: uvScale.xy, dispScale, normScale)
+    float casc1[4];                                      // r17 (级联1)
+    float fftOn, normalStr, fftPad0, fftPad1;            // r18 (#2100 FFT: 就绪标记/法线强度)
 };
-static_assert(sizeof(CBOcean) == 256, "CBOcean must be 256 bytes (r0~r15)");
+static_assert(sizeof(CBOcean) == 304, "CBOcean must be 304 bytes (r0~r18)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -245,20 +249,18 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-    // t6/t7 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
-    // t6/t7, 会把主渲染管线依赖的残留绑定干掉 → 下一帧画面纹理丢失 =
-    // 黑屏/驱动异常 (旧代码只清 t0-t5 所以安全; 扩到 8 槽时必须恢复)
-    ID3D11ShaderResourceView* sv67[2] = {};
-    g_dx11.context->PSGetShaderResources(6, 2, sv67);
-    ID3D11ShaderResourceView* srv[8] = {};
-    for (int i = 0; i < nSrv && i < 8; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 8, srv);
+    // t6~t9 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
+    // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
+    ID3D11ShaderResourceView* sv69[4] = {};
+    g_dx11.context->PSGetShaderResources(6, 4, sv69);
+    ID3D11ShaderResourceView* srv[10] = {};
+    for (int i = 0; i < nSrv && i < 10; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 10, srv);
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[6] = {};
     g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
-    g_dx11.context->PSSetShaderResources(6, 2, sv67);   // 恢复主管线绑定
-    if (sv67[0]) sv67[0]->Release();
-    if (sv67[1]) sv67[1]->Release();
+    g_dx11.context->PSSetShaderResources(6, 4, sv69);    // 恢复主管线绑定
+    for (int i = 0; i < 4; i++) if (sv69[i]) sv69[i]->Release();
 }
 
 } // namespace
@@ -349,6 +351,19 @@ void frame() {
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
 
+    // ── #2100 FFT 波场更新 (compute 管线: 谱→调制→IFFT→拆包, 每帧1级联) ──
+    double tFft0 = platformGetTime();
+    dx11oceanfft::frameUpdate(true);
+    auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
+    auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
+    bool fftOn = dx11oceanfft::ready() && fftDisp && fftNorm;
+    auto ci0 = dx11oceanfft::cascadeInfo(0);
+    auto ci1 = dx11oceanfft::cascadeInfo(1);
+    // DEBUG-TEMP: FFT vs drawQuad 耗时分解 (1/s 节流)
+    static double s_dbgT = 0.0;
+    static double s_sumFft = 0.0, s_sumDraw = 0.0;
+    static int s_dbgN = 0;
+
     CBOcean cb = {};
     cb.imageCenter[0] = xf.cx; cb.imageCenter[1] = xf.cy;
     cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
@@ -422,21 +437,46 @@ void frame() {
     ID3D11ShaderResourceView* wsrv = dx11worley::srv();   // t6 (#9656二轮)
     if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
         g_dx11.context->PSSetSamplers(2, 1, &ws);   // s2 WRAP (drawQuad只设s0/s1)
-    ID3D11ShaderResourceView* srvs[7] = { s_sceneSrv,
+    ID3D11ShaderResourceView* srvs[9] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
                                                      : fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           s_histSrv ? s_histSrv : s_sceneSrv,
                                           s_partSrv,   // t5 粒子overlay (#9657)
-                                          wsrv ? wsrv : s_sceneSrv };  // t6 worley(占位同mask惯例)
+                                          wsrv ? wsrv : s_sceneSrv,  // t6 worley(占位同mask惯例)
+                                          fftOn ? fftDisp
+                                                : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t7 FFT位移(占位mask)
+                                          fftOn ? fftNorm
+                                                : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple) }; // t8 FFT法线(占位)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
     cb.partSize[0] = (float)(s_partOW > 0 ? s_partOW : 1);
     cb.partSize[1] = (float)(s_partOH > 0 ? s_partOH : 1);
+    // r16~r18: FFT 级联 (#2100)
+    cb.casc0[0] = ci0.uvScaleX; cb.casc0[1] = ci0.uvScaleY;
+    cb.casc0[2] = ci0.dispScale; cb.casc0[3] = ci0.normScale;
+    cb.casc1[0] = ci1.uvScaleX; cb.casc1[1] = ci1.uvScaleY;
+    cb.casc1[2] = ci1.dispScale; cb.casc1[3] = ci1.normScale;
+    cb.fftOn = fftOn ? 1.0f : 0.0f;
+    cb.normalStr = 1.0f;
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 7, &cb, sizeof(cb));
+    double tDraw0 = platformGetTime();
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
+    // DEBUG-TEMP: 耗时分解打印
+    {
+        double now = platformGetTime();
+        s_sumFft += tDraw0 - tFft0;
+        s_sumDraw += now - tDraw0;
+        s_dbgN++;
+        if (now - s_dbgT > 1.0) {
+            dbgPrint("[oceanperf] fft=%.2fms draw=%.2fms fftOn=%d n=%d\n",
+                     s_sumFft * 1000.0 / s_dbgN, s_sumDraw * 1000.0 / s_dbgN,
+                     (int)fftOn, s_dbgN);
+            s_dbgT = now; s_sumFft = s_sumDraw = 0; s_dbgN = 0;
+        }
+    }
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -455,6 +495,7 @@ void setParticleOverlay(void* srv, bool flipY,
 
 void shutdown() {
     destroyScene();
+    dx11oceanfft::shutdown();   // #2100 FFT 波场资源
     SAFE_RELEASE(s_histSrv);
     SAFE_RELEASE(s_histTex);
     s_histW = s_histH = 0;

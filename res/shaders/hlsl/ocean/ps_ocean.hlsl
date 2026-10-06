@@ -28,6 +28,9 @@ cbuffer CB : register(b0) {
     float4 r13;  // x=rippleOn, y=fogDensity, z=波数(层), w=云覆盖率
     float4 r14;  // x=闪电亮度(#9632), y=障碍mask有效(#9634), z=历史帧有效(#9642-5), w=粒子overlay翻转(#9657)
     float4 r15;  // xy=粒子overlay绘制矩形origin(窗口像素), zw=矩形尺寸 (#9657)
+    float4 r16;  // xy=FFT级联0 uvScale(1/tile), z=dispScale, w=normScale (#2100)
+    float4 r17;  // FFT级联1 同上
+    float4 r18;  // x=fftOn, y=normalStr, zw=保留 (#2100)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -82,6 +85,8 @@ Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)
 Texture2D worleyTex : register(t6);   // worley图集 (#9656二轮: 泡沫形态/演化)
+Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (#2100: 级联0/1)
+Texture2DArray fftNormTex : register(t8);  // FFT 法线图 xy=梯度 z=Jxx w=泡沫场 (#2100)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 SamplerState sampW : register(s2);   // WRAP (#9656二轮: worley平铺采样)
@@ -200,6 +205,40 @@ float2 detailNormal(float2 xz, float dist) {
     return float2(hx - h0, hz - h0) * (-0.34) * fade;
 }
 
+// ----------------------------------------------------------------------------
+// FFT 波场采样 (#2100 GodotOceanWaves 移植): 级联位移/法线/泡沫纹理采样。
+//   位移 xyz (choppy 水平位移内禀于谱) + 法线 xy 梯度 (slope, 已含坡度修正
+//   /(1+|Jxx|)) + 泡沫场 (Jacobian 白帽演化, unpack 端计算)。
+//   LOD: 每级联按 tile 尺度距离衰减 (高频细节远处淡出防混叠);
+//   法线远场趋平 (Godot: mix(0.015, ns, exp(-dist·0.0175)) 同源)。
+// ----------------------------------------------------------------------------
+struct FftSum { float h; float2 grad; float foam; };
+
+// 后处理平面无几何位移 (GodotOceanWaves 靠顶点位移显浪, 此处靠法线坡度),
+// 物理坡度 (~0.1 @ 14m/s 风) 观感过平 — 视觉坡度增益
+#define kFftSlopeGain 5.0
+
+FftSum fftWaves(float2 xz, float dist) {
+    FftSum s = { 0.0, float2(0, 0), 0.0 };
+    [unroll] for (int c = 0; c < 2; c++) {
+        float4 sc = (c == 0) ? r16 : r17;
+        float2 uv = xz * sc.xy;
+        // 距离LOD: tile 越小 (细节级联) 越早淡出 — 像素足迹 > 波长时丢弃
+        float tileLen = 1.0 / max(min(sc.x, sc.y), 1e-6);
+        float fade = saturate(1.0 - dist / (tileLen * 55.0));
+        if (fade <= 0.0) continue;
+        float4 d = fftDispTex.Sample(sampW, float3(uv, (float)c));
+        float4 n4 = fftNormTex.Sample(sampW, float3(uv, (float)c));
+        s.h += d.y * sc.z * fade;
+        s.grad += n4.xy * sc.w * fade;
+        s.foam += n4.w * fade;
+    }
+    // 法线远场趋平 (Godot water.gdshader: 与地形法线混合的等价)
+    float flat = lerp(0.015, 1.0, exp(-dist * 0.0175));
+    s.grad *= flat * kFftSlopeGain;
+    return s;
+}
+
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
 // 采样保持与注入端同一映射 (位置精确对齐鼠标 #9630);
 // 2texel 步长低通: 雨滴小环被平滑 (密集雨点不撕碎法线场 #9642),
@@ -270,14 +309,30 @@ float4 main(PS_IN i) : SV_Target {
     // camH=4.5 时采样域不变(字节等效); dist(LOD/雾化)保持物理距离。
     float2 xzW = xz * (4.5 / max(camH, 0.5));
 
-    // ── 波场法线 ──
-    WaveSum ws = gerstnerWaves(xzW, t);
-    // 坡度修正 (#9743 GodotOceanWaves fft_unpack): 水平位移压缩区坡度除以
-    // (1+|∂D/∂x|) — 波峰侧面 (位移收敛) 表面变陡的几何修正
-    float3 n = normalize(float3(-ws.grad.x / (1.0 + abs(ws.jac.x)), 1.0,
-                                -ws.grad.y / (1.0 + abs(ws.jac.y))));
-    float2 det = detailNormal(xzW, t);
-    n = normalize(float3(n.x + det.x, 1.0, n.z + det.y));
+    // ── 波场法线 ── (#2100: FFT 级联波场优先, Gerstner 计算失败回退)
+    float wsH = 0.0;          // 波高 (SSS 用)
+    float2 waveGrad = 0.0;    // 波梯度 (泡沫纹理扭曲用)
+    float jacProxy = 1.0;     // Jacobian 代理 (Gerstner 回退路径 crest 用)
+    float fftFoam = 0.0;      // FFT 泡沫场 (演化累计)
+    float3 n = 0.0;
+    if (r18.x > 0.5) {
+        FftSum fs = fftWaves(xzW, t);
+        wsH = fs.h;
+        waveGrad = fs.grad;
+        fftFoam = fs.foam;
+        n = normalize(float3(-fs.grad.x, 1.0, -fs.grad.y));
+    } else {
+        WaveSum ws = gerstnerWaves(xzW, t);
+        // 坡度修正 (#9743 GodotOceanWaves fft_unpack): 水平位移压缩区坡度除以
+        // (1+|∂D/∂x|) — 波峰侧面 (位移收敛) 表面变陡的几何修正
+        n = normalize(float3(-ws.grad.x / (1.0 + abs(ws.jac.x)), 1.0,
+                             -ws.grad.y / (1.0 + abs(ws.jac.y))));
+        float2 det = detailNormal(xzW, t);
+        n = normalize(float3(n.x + det.x, 1.0, n.z + det.y));
+        wsH = ws.h;
+        waveGrad = ws.grad;
+        jacProxy = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
+    }
     float3 rip = interactionRipple(iuv);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
 
@@ -353,8 +408,20 @@ float4 main(PS_IN i) : SV_Target {
     // 白水带, s=0.5·sfs 处 ≈0.3 渐隐, 中河无 foam
     float sfs = max(shoreFoamW, 0.004);
     float shoreEnv = 0.0;
-    float shoreDistDbg = 1e3;
     if (shoreFoamW > 0.001) {
+        // 远场门 (#9656十七轮b): 最外环 (2·sfs) 4 向采样全为水 → 岸在检测
+        // 范围外 → 跳过层级搜索 (中河像素占多数: 33 采样砍到 5; 近带全搜)
+        bool nearShore = (m < 0.5);      // 像素在 mask 软边 = 水线上
+        {
+            float2 gd[4] = { float2(0, 1), float2(0, -1), float2(1, 0), float2(-1, 0) };
+            [unroll] for (int g = 0; g < 4; g++) {
+                float2 uv2 = iuv + gd[g] * (sfs * 2.0);
+                float mt2 = maskTex.Sample(sampMask, uv2).r;
+                float vt2 = obstOn > 0.5 ? saturate(obstTex.Sample(sampMask, uv2).r) : 0.0;
+                if (mt2 * (1.0 - vt2) < 0.5) nearShore = true;
+            }
+        }
+        if (nearShore) {
         // 可见水域 = 水 mask × (1-障碍 mask) (#9634: 岩石/船桥遮挡区显示
         // 原图 → 可见水线是障碍 mask 边缘)。十七轮v3-v5 只测水 mask 边
         // (=岩顶线, debug 截图证实) 且单级 tap 中点插值把水线距离高估
@@ -380,10 +447,9 @@ float4 main(PS_IN i) : SV_Target {
                 prevM = vm; prevD = d;
             }
         }
-        shoreDistDbg = shoreDist;
-        // mask 软边过渡像素 (0.015<m<0.5, 即水线本体): prevM<0.5 起始使
-        // 搜索跳过 → 视为在岸线上 env=1 (水线全白沫, 合成端 mBlur 羽化)
+        // mask 软边过渡像素 (0.015<m<0.5, 即水线本体): 视为在岸线上 env=1
         shoreEnv = (m < 0.5) ? 1.0 : exp(-shoreDist * 1.6 / sfs);
+        }
     }
     float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shoreEnv * 0.8) + deepMixBias);
     // 清澈度全链 (#9656三轮: 低清澈=浑浊 → 水体更暗): ①低清澈强制深水
@@ -433,7 +499,7 @@ float4 main(PS_IN i) : SV_Target {
     //    浑浊水不透光 ──
     {
         float occlS = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
-        float sssH = 0.60 * max(0.0, ws.h + waveHeight * 0.35)
+        float sssH = 0.60 * max(0.0, wsH + waveHeight * 0.35)
                    * pow(max(dot(sunDir, -V), 0.0), 4.0)
                    * pow(0.5 - 0.5 * dot(sunDir, n), 3.0);
         float sssNear = 0.5 * cosV * cosV;
@@ -452,8 +518,8 @@ float4 main(PS_IN i) : SV_Target {
     //    云遮挡: 覆盖率高时直射光被云层散射, 耀斑按覆盖度衰减
     //    (暴风雨 cov=1 → ×0.10, 阴天 0.95 → ×0.15, 多云 0.58 → ×0.40) ──
     float occl = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
-    float3 nSpec = normalize(float3(n.x - det.x * 0.6 - rip.x * 0.35, 1.0,
-                                    n.z - det.y * 0.6 - rip.y * 0.35));
+    float3 nSpec = normalize(float3(n.x - rip.x * 0.35, 1.0,
+                                    n.z - rip.y * 0.35));
     // 近场粗糙下限 0.15: GGX D 峰 1/(π·α²), α<0.02 时逐像素尖峰成散斑;
     // 远场抬升 0.33 → 耀道展宽连贯
     float rough = lerp(0.15, 0.33, 1.0 - distFade);
@@ -480,7 +546,7 @@ float4 main(PS_IN i) : SV_Target {
     //   (Gerstner 梯度 + 交互波法线扭曲) 采样 → 白沫贴波形扭曲流动。
     // 泡沫是反照率混合 (Atlas/GodotOceanWaves: ALBEDO=mix(water,foam,f)),
     // 上限 0.85 防纯白板; 夜间光照系数下调 (旧 0.55 底在 tod24 泡沫≈194/255)。
-    float2 fuv = xzW * 0.55 + ws.grad * 1.15 + rip.xy * 0.05;
+    float2 fuv = xzW * 0.55 + waveGrad * 1.15 + rip.xy * 0.05;
     fuv -= windXZ * time * 0.025;                  // 慢漂沿+风向 (与云/浪一致)
     // #9656十六轮: worley 图集 t6 真实绑定后的门控重标定 — 基线门槛
     // (dot·4.8, p50≈0.48) 是在 t6 未绑定 (采样恒 0) 时推演的, 真实图集
@@ -502,13 +568,13 @@ float4 main(PS_IN i) : SV_Target {
                                worleyTex.SampleLevel(sampW, xzW * 0.22, 0).r);
     float patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
 
-    // Jacobian 白帽 (GodotOceanWaves fft_unpack: J=(1+Jxx)(1+Jzz)-Jxz²,
-    // 起沫条件 J 远低于基线 = 波面强折叠)
-    // #9656十六轮b: 阈值收紧 0.62→0.46 (强折叠才起沫 ~10% 像素; 旧值
-    // 在风主观感 = "水面源不明高光斑") + 夜间降权 (月光下白帽弱, 白天满额)
-    float jacJ = (1.0 + ws.jac.x) * (1.0 + ws.jac.y) - ws.jac.z * ws.jac.z;
-    float crest = smoothstep(0.46, 0.24, jacJ) * patchW * 0.85;
-    crest *= saturate(1.0 - distFade * 0.6);
+    // 白帽 (#2100 FFT: Jacobian 白帽泡沫场 — unpack 端 J=(1+Jxx)(1+Jzz)-Jxz²
+    // 演化累计, 渲染端 Godot 公式 smoothstep(0,1,foam·0.75)·exp(-d·0.0075));
+    // Gerstner 回退: 阈值 0.46-0.24 强折叠 + worley 斑块门控 (十六轮b)
+    float crest = (r18.x > 0.5)
+        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075)
+        : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
+          * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
 
     // ── 岸边泡沫 (#9656十六轮b 重写: 3A/GodotOceanWaves 岸沫 = 连续白水带
