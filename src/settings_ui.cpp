@@ -1363,14 +1363,22 @@ static void jsonToConfig(const json &j) {
   g_config.srScaleFactor = get("sr", "scale_factor", g_config.srScaleFactor);
   // Window
   g_config.alwaysOnTop = get("window", "always_on_top", g_config.alwaysOnTop);
-  // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
-  {
-      // 优先读取新字段 fps_mode
-      bool hasFpsMode = false;
-      if (s_userSettings.contains("window") && s_userSettings["window"].contains("fps_mode")) {
-          g_config.fpsMode = s_userSettings["window"]["fps_mode"].get<int>();
-          hasFpsMode = true;
-      }
+   // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
+   {
+       // 优先读取新字段 fps_mode — 从参数 j 读(env_set 传入的是单键 patch,
+       // 旧代码读 s_userSettings = 加载时快照 → 热改 config.window.fps_mode
+       // 被静默忽略, applyFpsMode(0) 反把 vsync 打开 = fps 恒锁 60)
+       bool hasFpsMode = false;
+       if (j.contains("window") && j["window"].contains("fps_mode")) {
+           g_config.fpsMode = j["window"]["fps_mode"].get<int>();
+           hasFpsMode = true;
+       }
+       if (!hasFpsMode && s_userSettings.contains("window") &&
+           s_userSettings["window"].contains("fps_mode")) {
+           // 启动全量加载路径: j 未含 fps_mode 时回落已加载快照
+           g_config.fpsMode = s_userSettings["window"]["fps_mode"].get<int>();
+           hasFpsMode = true;
+       }
       // 向后兼容：旧版没有 fps_mode 但有 vsync/max_fps
       if (!hasFpsMode) {
           bool oldVsync = get("window", "vsync", g_config.vsync);
