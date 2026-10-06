@@ -33,10 +33,12 @@ struct DX11Ctx {
     bool                    hwndSwapChain = false;
     // #9656: 离屏场景RT — 全部渲染写 sceneTex (rtv 即其视图), dx11Present
     // 时 FXAA(sceneTex→backbuffer)→Present。MSAA 已移除(4x resolve 慢 +
-    // FLIP 模型 DWM 合成队列吞吐墙), 抗锯齿统一 FXAA; fpsMode=2 时 Present
-    // 按刷新率节流摊销 (主循环全速迭代, 显示按刷新率提交)
+    // FLIP 模型 DWM 合成队列吞吐墙), 抗锯齿统一 FXAA; 每帧提交, Present
+    // 失败退避 (主循环率=真实呈现率)
     ID3D11Texture2D*        sceneTex = nullptr;
     ID3D11ShaderResourceView* sceneSrv = nullptr;
+    // #9656三改: 真实呈现帧率 (0.5s窗口, dx11Present 维护) — 信息栏FPS数据源
+    double                  presentedFps = 0.0;
     // 全屏粒子全穿透overlay窗口的合成交换链 (与主窗同一DComp设备)
     IDXGISwapChain1*        fsSwapChain = nullptr;
     ID3D11RenderTargetView* fsRtv = nullptr;
@@ -121,6 +123,9 @@ void dx11Clear(float r, float g, float b, float a);
 /// 呈现：FXAA(sceneTex→backbuffer) → Present (fpsMode=2 按刷新率节流)
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
+
+/// 真实呈现帧率 (#9656三改: 只计 Present 成功帧, 0.5s 窗口 EMA)
+double dx11GetPresentedFps();
 
 /// v39: 注册插件上采样/抗锯齿回调(#2100 DLSS插件) — Present 路径
 /// sceneTex→backbuffer 优先于内置 FXAA; nullptr=注销回内置。渲染线程调用。

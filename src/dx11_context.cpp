@@ -1157,23 +1157,10 @@ static bool ensureFxaaPipeline() {
 }
 
 void dx11Present(int syncInterval) {
-    // #9656 900fps架构: fpsMode=2(无限制)时 Present 按刷新率节流 —
-    // FLIP 模型 DWM 合成队列吞吐墙(60Hz×3帧≈180fps)是 pres 2.9-5.3ms
-    // 的实质; 主循环全速迭代(渲染写离屏sceneTex, 900fps), 提交帧节流到
-    // 刷新率(显示本来只有60Hz) → pres 摊销≈刷新率分之一, fps=主循环
-    // 迭代率=真实响应速度, 显示按屏幕能力更新 (不虚标)
-    {
-        static double s_lastSubmitT = -1e9;
-        if (g_config.fpsMode == 2 && !g_fastRenderMode) {
-            double now = platformGetTime();
-            int hz = dx11RefreshRateHz();
-            double minInt = (hz > 0) ? (0.98 / hz) : (1.0 / 60.0);
-            if (now - s_lastSubmitT < minInt) {
-                return;   // 本帧不提交 (sceneTex 已含最新内容, 下次提交带出)
-            }
-            s_lastSubmitT = now;
-        }
-    }
+    // #9656三改: fpsMode=2 提交节流已移除 — 节流+DO_NOT_WAIT空转=主循环
+    // 2000+迭代而呈现<10fps (显示幻灯片, 水波细节每呈现帧重随机="电磁雪花"
+    // 观感根因)。现: 每帧提交, DO_NOT_WAIT失败(SyncInterval=0+FLIP 下仅出现在
+    // WDDM 整理/DWM 饱和期)退避 2ms — 主循环率=真实呈现率, 不烧GPU不虚标。
 
     // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 FXAA/无 Present)
     if (g_fastRenderMode) {
@@ -1266,9 +1253,31 @@ void dx11Present(int syncInterval) {
     //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
     //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率
     // DO_NOT_WAIT: 显存紧张/WDDM整理期(AI任务大量释放显存)DWM提交路径可在内核
-    // 同步等待数秒(实测 pres=3000ms 单帧卡死) — 忙时立即返回 STILL_DRAWING
-    // 跳过本帧(backbuffer保留, 下一帧覆盖重提), 主循环保持响应; 正常时零差异。
-    g_dx11.swapChain->Present(syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
+    // 同步等待数秒(实测 pres=3000ms 单帧卡死) — 忙时立即返回 STILL_DRAWING,
+    // 退避 2ms 重试由下一主循环承担 (主循环保持响应, 不空转烧GPU)。
+    HRESULT phr = g_dx11.swapChain->Present(syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
+    // #9656三改: 真实呈现帧计数 — 信息栏FPS唯一数据源 (主循环迭代率在
+    // 丢帧期≠显示率, 禁止虚标)。0.5s 窗口 EMA。
+    {
+        static double s_winT = -1e9;
+        static unsigned s_winN = 0;
+        static double s_presentedFps = 0.0;
+        double now = platformGetTime();
+        bool presented = SUCCEEDED(phr);
+        if (presented) s_winN++;
+        if (s_winT < 0.0) s_winT = now;
+        if (now - s_winT >= 0.5) {
+            s_presentedFps = (double)s_winN / (now - s_winT);
+            s_winT = now;
+            s_winN = 0;
+        }
+        g_dx11.presentedFps = s_presentedFps;   // 供 renderer 信息栏读取
+        if (!presented) Sleep(2);               // 退避: 不空转烧GPU
+    }
+}
+
+double dx11GetPresentedFps() {
+    return g_dx11.presentedFps;
 }
 
 void dx11WaitForVBlank() {

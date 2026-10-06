@@ -1144,25 +1144,23 @@ void updateViewerFrameLogic() {
     }
 
     // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
-    // #9656: fpsMin = 统计窗口内最大帧间隔的倒数 — 主循环均值 fps 掩盖
-    // 帧间波动 (pres/DWM 合步: 均值 450 但最差帧 30fps = 卡顿观感),
-    // 信息栏同时显示均值与最差帧才是真实读数 (禁止弄虚作假)
-    v.frameCount++;
+    // #9656三改: DX11 下 FPS = 真实呈现帧率 (dx11Present 只计 Present 成功帧;
+    // 主循环迭代率在 DWM 饱和/丢帧期≠显示率, 用迭代率=虚标)。GL 构建保持
+    // 帧计数 (无 Present 概念)。
+#ifdef FCC_USE_DX11
     {
-        static double s_lastFT = -1e9;
-        static double s_maxDt = 0.0;
-        double fdt = v.currentTime - s_lastFT;
-        s_lastFT = v.currentTime;
-        if (fdt > 0.0 && fdt < 1.0)              // 忽略暂停/换图/最小化大间隔
-            s_maxDt = (std::max)(s_maxDt, fdt);
-        if (v.currentTime - v.fpsUpdateTime >= 0.5) {
-            v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
-            v.fpsMin = (s_maxDt > 0.0) ? (1.0 / s_maxDt) : v.fps;
-            v.fpsUpdateTime = v.currentTime;
-            v.frameCount = 0;
-            s_maxDt = 0.0;
-        }
+        extern double dx11GetPresentedFps();
+        double pf = dx11GetPresentedFps();
+        if (pf > 0.0) v.fps = pf;
     }
+#else
+    v.frameCount++;
+    if (v.currentTime - v.fpsUpdateTime >= 0.5) {
+        v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
+        v.fpsUpdateTime = v.currentTime;
+        v.frameCount = 0;
+    }
+#endif
 }
 
 bool shouldRebuildImGui(double now, double minIntervalSec) {
