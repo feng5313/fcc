@@ -97,7 +97,9 @@ float cloudShape(float3 p) {
     // 高塔 — 空间变化 = 不同区域不同高度分布 (风主"高度分布无差别"根修,
     // 参考 mixGradients 三档按 weather.r 混合直译)
     float wType = skFbm2(q.xz * 0.36 + 3.3, 2, 2.5, 0.55);
-    float cloudType = saturate((wType - 0.20) * 2.2);   // 偏层积/积云主导
+    // #2100 黄金基准对齐 (Clouds.png): 参考是 CUMULUS 主导的立体塔状
+    // 云团 (非 SC 层积幕) — 映射偏移使均值落 CUMULUS 区, 残留 SC 过渡
+    float cloudType = saturate((wType - 0.10) * 2.6);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
     float wC = saturate(cloudType - 0.5) * 2.0;
@@ -123,8 +125,17 @@ float cloudShape(float3 p) {
     float wb = lerp(0.15, 1.0, skFbm2(q.xz * 0.60 + 77.7, 2, 2.5, 0.55));
     float wcEff = saturate(coverage) * wb * 1.35;
     float thr = 0.80 - 0.65 * wcEff;
+    // remap 带宽 = 分布宽度 (#2100 黄金基准对齐): CPU 实测 base·g 上尾
+    // P95~max 仅 0.17 宽 — 旧带宽 0.42≫分布宽 → 密度峰值 0.40×浓度=0.26
+    // = 淡灰雾疤 (风主 05:05"和参考有一毛钱关系吗")。参考云核不透明白亮:
+    // 带宽 0.10 → 云心 (thr+0.10) 即饱和 1.0 = 白亮实心, 缘 0→1 锐利
+    // 蓬松轮廓 (Clouds.png 基准)
+    float bwd = 0.10;
+    base = skRemap(base * g, thr, thr + bwd, 0.0, 1.0);
+    base *= 0.55 + 0.45 * saturate(wcEff);
+
     // 云演化 (#9649): remap 后乘法浓度呼吸 (无阈值硬穿 = 零 pops;
-    // 旧加性偏移被 remap 带宽放大 6.25× = evolve 高档快照跳变根因)
+    // 旧加性偏移被 remap 带宽放大 = evolve 高档快照跳变根因)
     float evMul = 1.0;
     if (evolve > 0.01) {
         float ph = time * evolve * (5.0 / 60.0);
@@ -134,19 +145,19 @@ float cloudShape(float3 p) {
         float tt = 0.5 - 0.5 * cos(local * 6.2831853);
         evMul = 0.55 + 0.90 * tt;      // 各云团独立生长/消亡
     }
-    base = skRemap(base * g, thr, thr + 0.42, 0.0, 1.0);
-    base *= 0.55 + 0.45 * saturate(wcEff);   // 云集区浓度高 (参考 ×wc 浓度)
 
     // ── detail 侵蚀 (参考 L127-135 直译): 1km 特征 + 垂直上升流 ──
     // qd.y -= time·0.04 (40m/s 在 1km 域) — 参考 p.y-=time·40 积云对流
     // 翻涌活感的直译 (time=快照冻结, 随快照推进 crossfade 平滑);
-    // 幅度 det·0.4·hf (参考固定 0.4; detailAmp 滑条 0.6~1.4× 调制)
+    // 幅度 det·0.4·hf (#2100 基准对齐: 旧 detailAmp 直译 0.09 滑条 →
+    // 侵蚀 0.05 = 云面无翻涌细节; 现地板 0.4 = 参考固定值, 滑条调制)
     float detFade = saturate(1.0 - length(p) / 25000.0);
     float3 qd = q * 6.0;
     qd.y -= time * 0.04;
     float det = skFbm3P(qd, 2, 2.45, 0.55);
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
-    base = skRemap(base, det * 0.4 * hf * lerp(0.6, 1.4, detailAmp) * detFade,
+    base = skRemap(base, det * 0.4 * hf
+                        * lerp(0.55, 1.35, saturate(detailAmp * 2.5)) * detFade,
                    1.0, 0.0, 1.0);
     base *= evMul;
 
@@ -346,9 +357,11 @@ float4 main(PS_IN i) : SV_Target {
             // 相位 (phaseC 三叶max / phaseB 宽叶); 旧版再乘 phaseA(强前向叶,
             // 白天视线偏离太阳时≈0.4) 把 od 相关项整体压平 = 立体感杀手
             float3 scatter = ms * lerp(1.0, powder, 0.60)
-                           * (0.45 + 0.55 * saturate(1.0 - d))   // 十轮: 薄缘亮厚心暗
-                           + amb
-                           + cloudFlash;   // 云内闪电 (#9656)
+                            + amb
+                            + cloudFlash;   // 云内闪电 (#9656)
+                            // (#2100 参考对齐: 去 (0.45+0.55·(1-d)) 薄缘亮
+                            // 项 — 参考无此; 薄缘亮度由 (1-dt) 首步满额 +
+                            // od 亮环自然承担)
             // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
             //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —
             //    低角度日光 (晨昏) 时薄缘被染成金边勾出云轮廓。
@@ -379,8 +392,15 @@ float4 main(PS_IN i) : SV_Target {
             // 云团读向=边缘亮心暗的球状体积感 (T自衰减之外的额外深度梯度)
             float viewOd = -log(max(T, 1e-4));
             float thickShade = lerp(0.40, 1.0, exp(-viewOd * 0.35));
-            Lacc += T * (scatter * thickShade + silver) * extK * d * dt;
-            T *= exp(-d * extK * dt);
+            // ── #2100 参考直译能量守恒体散射 (clouds.glsl L207-210) ──
+            // L += T·radiance·(1-dt): 每步散射=吸收比例(1-dt), **不∝密度d**
+            // — 密度只控制 T 衰减 (云缘由 T 累积自然渐变, 云体满额散射)。
+            // 旧 ∝d·extK·dt 发射近似: 密度 0.2 → 亮度 0.2×满额 = "淡雾疤"
+            // 根源 (风主"和参考有一毛钱关系吗"); 参考 Clouds.png 的白亮
+            // 实心云团=本式 + T 快速饱和的联合结果
+            float dT = exp(-d * extK * dt);
+            Lacc += T * (scatter * thickShade + silver) * (1.0 - dT);
+            T *= dT;
         }
         // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
         // 同一图像行 rd.y 相同 → 步长表相同 → 采样相位沿行相干 = 密度场
