@@ -11,12 +11,13 @@ Texture2D sceneTex : register(t0);    // 离屏场景RT (DX11Ctx::sceneTex)
 SamplerState samp : register(s0);     // CLAMP POINT (FXAA 自带插值)
 
 cbuffer CB : register(b0) {
-    float4 rcpM;   // xy = 1/w, 1/h; z = 子像素混合开关(1=开); w = 保留
+    float4 rcpM;       // xy = 1/w, 1/h; zw = 保留
+    // #2100 抗锯齿级别 (0=关在CPU端走直拷, 不进本shader):
+    //   1=标准(span8/rM1/8/rMin1/128/sub0=旧观感字节等价)
+    //   2=高(span5/rM1/10/rMin1/256/sub0.25)
+    //   3=超高(span3/rM1/12/rMin1/384/sub0.5)
+    float4 quality;    // x=SPAN_MAX y=REDUCE_MUL z=REDUCE_MIN w=子像素混合
 };
-
-#define FXAA_SPAN_MAX     8.0
-#define FXAA_REDUCE_MUL   (1.0/8.0)
-#define FXAA_REDUCE_MIN   (1.0/128.0)
 
 // #9656三改: 保留源alpha — 交换链 PREMULTIPLIED 逐像素透明(图片周边软阴影/
 // 桌面透出)依赖 sceneTex 的 alpha; 旧版钉死 alpha=1 = 整窗不透明 → "图片周边
@@ -32,11 +33,16 @@ float4 main(PS_IN i) : SV_Target {
     float2 rcp = rcpM.xy;
     float2 uv = i.uv;
 
-    float3 rgbNW = fxaaTex(uv + float2(-1.0, -1.0) * rcp);
-    float3 rgbNE = fxaaTex(uv + float2( 1.0, -1.0) * rcp);
-    float3 rgbSW = fxaaTex(uv + float2(-1.0,  1.0) * rcp);
-    float3 rgbSE = fxaaTex(uv + float2( 1.0,  1.0) * rcp);
-    float3 rgbM  = fxaaTex(uv);
+    float4 rgbaNW = fxaaTex(uv + float2(-1.0, -1.0) * rcp);
+    float4 rgbaNE = fxaaTex(uv + float2( 1.0, -1.0) * rcp);
+    float4 rgbaSW = fxaaTex(uv + float2(-1.0,  1.0) * rcp);
+    float4 rgbaSE = fxaaTex(uv + float2( 1.0,  1.0) * rcp);
+    float4 rgbaM  = fxaaTex(uv);
+    float3 rgbNW = rgbaNW.rgb;
+    float3 rgbNE = rgbaNE.rgb;
+    float3 rgbSW = rgbaSW.rgb;
+    float3 rgbSE = rgbaSE.rgb;
+    float3 rgbM = rgbaM.rgb;
 
     float lumaNW = fxaaLuma(rgbNW);
     float lumaNE = fxaaLuma(rgbNE);
@@ -55,10 +61,10 @@ float4 main(PS_IN i) : SV_Target {
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
     dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
 
-    float dirReduce = max((lumaMaxNS + lumaMaxSWSE + lumaM) * FXAA_REDUCE_MUL * 0.25,
-                          FXAA_REDUCE_MIN);
+    float dirReduce = max((lumaMaxNS + lumaMaxSWSE + lumaM) * quality.y * 0.25,
+                          quality.z);
     float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-    dir = clamp(dir * rcpDirMin, -FXAA_SPAN_MAX, FXAA_SPAN_MAX) * rcp;
+    dir = clamp(dir * rcpDirMin, -quality.x, quality.x) * rcp;
 
     // 3 向采样 (1/3, 2/3 处两侧 + 中点)
     float4 rgbA = 0.5 * (fxaaTex(uv + dir * (1.0/3.0 - 0.5)) +
@@ -71,6 +77,15 @@ float4 main(PS_IN i) : SV_Target {
         out4 = rgbA;   // 边缘: 用两端平均 (更保守)
     } else {
         out4 = rgbB;   // 平坦: 5 tap 平均
+    }
+    // 子像素混合 (#2100 高/超高档): FXAA 3.11 subpixelQuality — 与局部
+    // 5tap 均值 (NW+NE+SW+SE+2M)/6 按权重混合, 细纹理更平滑不过锐;
+    // 标准档 w=0 = 与旧观感字节等价
+    float sub = saturate(quality.w);
+    if (sub > 0.0) {
+        // 5tap 均值含各自源alpha (中心双权, FXAA 3.11 公式) — 透明链不破坏
+        float4 avg4 = (rgbaNW + rgbaNE + rgbaSW + rgbaSE + rgbaM * 2.0) / 6.0;
+        out4 = lerp(out4, avg4, sub);
     }
     return float4(out4.rgb, out4.a);   // alpha 随分支同参混合 (#9656三改)
 }

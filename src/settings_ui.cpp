@@ -942,6 +942,7 @@ static json configToJson() {
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
   j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
+  j["window"]["anti_alias_level"] = g_config.antiAliasLevel; // 抗锯齿级别
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -1403,6 +1404,12 @@ static void jsonToConfig(const json &j) {
       int fq = get("window", "fx_quality", g_config.fxQuality);
       if (fq < 0 || fq > 4) fq = 4;
       g_config.fxQuality = fq;
+  }
+  // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认1=旧FXAA观感)
+  {
+      int aa = get("window", "anti_alias_level", g_config.antiAliasLevel);
+      if (aa < 0 || aa > 3) aa = 1;
+      g_config.antiAliasLevel = aa;
   }
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
@@ -3929,6 +3936,17 @@ void renderSettingsWindow() {
           applyFpsMode(fpsModeVal);
           s_configDirty = true;
         }
+      }
+      // 抗锯齿级别 (#2100 风主令: 显示设置滑动条) — 0=关闭 1=标准 2=高 3=超高
+      {
+        const char* aaNames[] = {_("关闭"), _("标准"), _("高"), _("超高")};
+        int aaVal = g_config.antiAliasLevel;
+        if (uiSliderInt(_("抗锯齿级别"), &aaVal, 0, 3)) {
+          g_config.antiAliasLevel = aaVal;
+          s_configDirty = true;
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(aaNames[g_config.antiAliasLevel]);
       }
       // 物理帧率与鼠标更新频率(帧率无关)显示于FPS模式下方
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);

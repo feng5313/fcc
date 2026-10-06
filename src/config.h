@@ -65,6 +65,10 @@ struct FccConfig {
     // 特效级别 (信息栏开关, 持久化)
     //   0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
     int fxQuality = 4;
+    // 抗锯齿级别 (设置-显示页滑条, 持久化) — 控制合成阶段 FXAA
+    //   0=关闭(直拷) 1=标准(默认=旧观感) 2=高 3=超高
+    // 级别映射 FXAA 参数: 边缘搜索半径 SPAN_MAX 与阈值收紧 + 子像素混合
+    int antiAliasLevel = 1;
     // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
     bool vsync = false;              // 垂直同步（由 fpsMode 派生）
     int maxFps = 180;                // 最大帧率（由 fpsMode 派生）

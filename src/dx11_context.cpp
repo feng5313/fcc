@@ -1134,7 +1134,7 @@ static bool ensureFxaaPipeline() {
     if (!s_fxaaCB) {
         D3D11_BUFFER_DESC bd = {};
         bd.Usage = D3D11_USAGE_DYNAMIC;
-        bd.ByteWidth = 16;
+        bd.ByteWidth = 32;   // float4 rcpM + float4 quality (#2100 抗锯齿级别)
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         g_dx11.device->CreateBuffer(&bd, nullptr, &s_fxaaCB);
@@ -1198,7 +1198,16 @@ void dx11CompositeScene() {
                                 s_upscalerReset);
             s_upscalerReset = false;
         }
-        // ② 内置 FXAA / 直拷
+        // ② 内置 FXAA / 直拷 (#2100: 抗锯齿级别 0=关 1=标准 2=高 3=超高)
+        int aaLevel = g_config.antiAliasLevel;
+        if (aaLevel < 0) aaLevel = 0;
+        if (aaLevel > 3) aaLevel = 3;
+        if (!done && aaLevel == 0) {
+            // 关闭: 直拷 (无任何滤波, 边缘原生锯齿)
+            if (g_dx11.sceneTex)
+                g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
+            done = true;
+        }
         if (!done) {
         if (g_dx11.sceneSrv && ensureFxaaPipeline()) {
             ID3D11RenderTargetView* bbRtv = nullptr;
@@ -1210,10 +1219,20 @@ void dx11CompositeScene() {
                 vp.Height = (float)g_dx11.height;
                 vp.MaxDepth = 1.0f;
                 g_dx11.context->RSSetViewports(1, &vp);
-                // cbuffer: rcpM
+                // cbuffer: rcpM + quality (#2100 级别参数: spanMax/reduceMul/
+                // reduceMin/subpixel — 沿用 FXAA 3.11 preset 收紧思路:
+                // 高档=短搜索半径+低阈值+子像素混合)
                 {
-                    struct { float x, y, z, w; } cb = {
-                        1.0f / g_dx11.width, 1.0f / g_dx11.height, 1.0f, 0.0f };
+                    struct QP { float spanMax, reduceMul, reduceMin, subpixel; };
+                    static const QP s_aaQP[3] = {
+                        { 8.0f, 1.0f / 8.0f,  1.0f / 128.0f, 0.0f },   // 1 标准(=旧观感)
+                        { 5.0f, 1.0f / 10.0f, 1.0f / 256.0f, 0.25f },  // 2 高
+                        { 3.0f, 1.0f / 12.0f, 1.0f / 384.0f, 0.50f },  // 3 超高
+                    };
+                    const QP& qp = s_aaQP[aaLevel - 1];
+                    struct { float x, y, z, w; QP q; } cb = {
+                        1.0f / g_dx11.width, 1.0f / g_dx11.height, 1.0f, 0.0f,
+                        qp };
                     D3D11_MAPPED_SUBRESOURCE mp = {};
                     if (SUCCEEDED(g_dx11.context->Map(s_fxaaCB, 0,
                                                       D3D11_MAP_WRITE_DISCARD,
