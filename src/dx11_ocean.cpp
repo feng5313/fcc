@@ -346,17 +346,12 @@ void frame() {
     const weather::State& st = weather::state();
 
     // ── #2100 FFT 波场更新 (compute 管线: 谱→调制→IFFT→拆包, 每帧1级联) ──
-    double tFft0 = platformGetTime();
     dx11oceanfft::frameUpdate(true);
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
     bool fftOn = dx11oceanfft::ready() && fftDisp && fftNorm;
     auto ci0 = dx11oceanfft::cascadeInfo(0);
     auto ci1 = dx11oceanfft::cascadeInfo(1);
-    // DEBUG-TEMP: FFT vs drawQuad 耗时分解 (1/s 节流)
-    static double s_dbgT = 0.0;
-    static double s_sumFft = 0.0, s_sumDraw = 0.0;
-    static int s_dbgN = 0;
 
     CBOcean cb = {};
     cb.imageCenter[0] = xf.cx; cb.imageCenter[1] = xf.cy;
@@ -456,21 +451,7 @@ void frame() {
     cb.fftOn = fftOn ? 1.0f : 0.0f;
     cb.normalStr = 1.0f;
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
-    double tDraw0 = platformGetTime();
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
-    // DEBUG-TEMP: 耗时分解打印
-    {
-        double now = platformGetTime();
-        s_sumFft += tDraw0 - tFft0;
-        s_sumDraw += now - tDraw0;
-        s_dbgN++;
-        if (now - s_dbgT > 1.0) {
-            dbgPrint("[oceanperf] fft=%.2fms draw=%.2fms fftOn=%d n=%d\n",
-                     s_sumFft * 1000.0 / s_dbgN, s_sumDraw * 1000.0 / s_dbgN,
-                     (int)fftOn, s_dbgN);
-            s_dbgT = now; s_sumFft = s_sumDraw = 0; s_dbgN = 0;
-        }
-    }
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
