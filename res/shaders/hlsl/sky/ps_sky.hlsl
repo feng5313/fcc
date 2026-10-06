@@ -272,6 +272,11 @@ float3 starField(float3 rd, float intensity) {
                     + 0.040 * sin(lon * 3.0 - 1.5083)
                     + 0.022 * sin(lon * 5.0 + 1.8917);
         float db = bd - bandC;
+        // #2100 风主令23:33: 银河宽度×0.66 — db域统一缩放 1/0.66=1.5152,
+        // 下游 core/haze/gc/centerDark/rift暗缝/红框边 全部按比例收窄
+        // (带缘雾扰动 fogW*0.15 保持db域值 → 物理 raggedness 同步×0.66,
+        // 造型比例不变)
+        db *= 1.5152;
         // 带宽沿银经变化 — #9750 硬边界根修: 旧 lon*1.7 非 2π 周期, atan2 在
         // lon=±π 回绕 → wMod 0.842→1.292 跳变 54% → 带核 (∝σ²) 亮度翻倍 =
         // 实测银河右侧 1px 硬边 (fine_profile y=160: x=764 56 → x=766 38,
@@ -346,17 +351,6 @@ float3 starField(float3 rd, float intensity) {
         col += mwCol * (core * rift * neb * coreDark * 0.06
                         + mwI * mwI * 2.5) * centerDark
              * (0.5 + 0.5 * dens) * mwGate * 2.0;
-        // TEMP #2100 风主校准: 银河带范围红色边框 (db=±0.30 轮廓 + 亮弧端线,
-        // 风主确认对齐后去除)
-        {
-            float bandW = 0.30 * wMod;
-            float eLo = 1.0 - smoothstep(0.012, 0.030, abs(abs(db) - bandW));
-            float arc = saturate(0.5 + 0.5 * cos(lon + 0.5172));
-            float eEnd = 1.0 - smoothstep(0.10, 0.16, abs(arc - 0.35));
-            float frame = saturate(max(eLo * saturate(arc * 2.2),
-                                      eEnd * (1.0 - smoothstep(0.05, 0.12, abs(abs(db) - bandW - 0.06)))));
-            col = lerp(col, float3(1.0, 0.08, 0.08), saturate(frame * 1.6) * mwGate);
-        }
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         // #9750: 密星**无阈值门控** — 亮度连续乘 densM (旧 thrM 在带缘阶跃
         // = 硬边界主因), 硬边彻底消除
