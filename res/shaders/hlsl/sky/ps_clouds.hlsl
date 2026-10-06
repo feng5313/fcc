@@ -84,16 +84,28 @@ float2 pixelToImageUV(float2 px) {
 // ----------------------------------------------------------------------------
 float cloudShape(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-    // 云型高度梯度 (参考 STRATOCUMULUS_GRADIENT 档: 0.02/0.20/0.48/0.625)
-    float g = smoothstep(0.02, 0.20, hf) - smoothstep(0.48, 0.625, hf);
+    // 云型高度梯度 (STRATOCUMULUS 档) + #2100 深度分异: 顶沿 0.42~0.80
+    // 随 ~5km 场变化 → 有的区域浅饼层云、有的区域厚塔积云 (旧固定剖面
+    // = 全天同一高度带 = "大饼"/"横向分布偏好"根因)
+    float gVar = skFbm2(p.xz / 6000.0 * 1.3 + 51.7, 2, 2.5, 0.55);
+    float topK = lerp(0.40, 0.80, saturate(gVar * 1.7 - 0.30));
+    float g = smoothstep(0.02, 0.20, hf) - smoothstep(topK - 0.14, topK, hf);
     if (g <= 0.0) return 0.0;
 
     // 风偏移 (xz): 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)
-    // #2100 残影/跳变根修: 旧 ×4.0 (cloudWind53→212m/s 竞速+crossfade双曝光
-    // 残影); ×0.5=26m/s → 顶部行~3px/s 漂移; 合成端 advection 承担周期内
-    // 逐帧连续 (快照步进根治), 每周期位移7m的平板视差误差<1px 不可感知
-    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time * 0.5;
-    q *= noiseScale;
+    // #2100 残影/跳变/边缘快变根修: 旧 ×4.0 (212m/s 竞速); ×0.22=12m/s
+    // 温和漂移 + 合成端 advection 逐帧连续; 每快照周期位移3m 的板视差
+    // 误差<0.7px = 边缘稳定 (演化0时边缘静止)
+    // #2100 径向 billboard 场: 相位取视线-板中(altEff=1.2km)交点 — 密度
+    // 沿视线恒定仅随高度剖面变化 → 合成端方向 advection 与 march 场逐点
+    // 一致 = 任意风速视差误差恒0 (边缘跳变/回缩数学性根治; 3D水平相位
+    // 在 dome 分辨率下本就不可分辨)
+    float3 rdir = normalize(p);
+    float3 pRef = rdir * (1200.0 / max(rdir.y, 0.02));
+    float3 q = pRef - float3(windVec.x, 0.0, windVec.y) * time * 0.22;
+    // #2100 质感细碎根修: 基础特征 6km (参考 clayjohn large_scale=12.5km
+    // 量级; 旧 900m 在 3km 距离=17°碎片云); 覆盖 cb.noiseScale(1/900)
+    q *= 1.0 / 6000.0;
 
     // 基础形状 + 自侵蚀 (参考: fbm=n.g·0.625+n.b·0.25+n.a·0.125,
     // base=remap(n.r, -(1-fbm), 1, 0, 1) — R 做 shape, gba 做 fbm 扰动;
@@ -109,36 +121,41 @@ float cloudShape(float3 p) {
     // 字节级相同)。改回认可阈值式按 skFbm3P 分布标定 (镜像表):
     // cov=0.05 晴(wisp<1%) / 0.36 疏积云场(~12%体) / 0.7 多云(~58%) /
     // 1.0 漫覆盖(~77%); macro=大尺度云图分异 (17km 超低频, ±0.08 区域差)
-    float macro = skFbm2(q.xz * 0.06 + 17.3, 2, 2.5, 0.55);
-    float thr = clamp(0.87 - 0.568 * saturate(coverage)
-                      + (macro - 0.39) * 0.72, 0.15, 0.94);
+    // 覆盖率 (#2100 cov响应根修): 参考直译式 wc=cov·(0.30+1.05wb)+阈值
+    // 1-wc 在 ALU fbm 值域下高悬 → cov≤0.6 全程无云 (实测 0.0~0.36 屏幕
+    // 字节级相同)。改回认可阈值式按 skFbm3P 分布标定 (镜像表):
+    // cov=0.05 晴(wisp<1%) / 0.36 疏积云场(~12%体) / 0.7 多云(~58%) /
+    // 1.0 漫覆盖(~77%); macro=大尺度云图分异 (16km, ±0.08 区域差)
+    float macro = skFbm2(q.xz * 0.36 + 17.3, 2, 2.5, 0.55);
+    float thr = clamp(0.98 - 0.72 * saturate(coverage)
+                      + (macro - 0.39) * 0.72, 0.15, 0.97);
     // 云演化 (#9649 延时摄影): 区域相位场调制穿门 = 各云团独立生长/消亡
-    // (dome 重写时遗漏移植 → 风主"演化参数无效"; time=快照冻结时刻,
-    //  演化随快照推进, crossfade 平滑)
+    // (dome 重写时遗漏移植 → 风主"演化参数无效"; v1/v2=6km/10km 区域
+    // — 旧系数 3.6/9.2 算错为 1.7km/650m = "演化>0.05 细碎"根因;
+    //  time=快照冻结时刻, 演化随快照推进, crossfade 平滑)
     if (evolve > 0.01) {
         float ph = time * evolve * (5.0 / 60.0);
-        float v1 = skFbm2(q.xz * 0.90 + 17.0, 2, 2.7, 0.55);
-        float v2 = skFbm2(q.xz * 2.30 + 91.0, 2, 2.7, 0.55);
+        float v1 = skFbm2(q.xz * 1.00 + 17.0, 2, 2.7, 0.55);
+        float v2 = skFbm2(q.xz * 0.60 + 91.0, 2, 2.7, 0.55);
         float local = frac(ph + v1 * 1.05 + v2 * 0.42);
         float tt = 0.5 - 0.5 * cos(local * 6.2831853);
         base = base * g + (tt - 0.5) * 0.28;
     } else {
         base = base * g;
     }
-    base = skRemap(base, thr, thr + 0.24, 0.0, 1.0);
+    base = skRemap(base, thr, thr + 0.16, 0.0, 1.0);
     if (base <= 0.001) return 0.0;
 
-    // #2100 颗粒根治二轮 (参考 mip LOD 语义): ①侵蚀频率 5.3→3.2 (波长
-    // 281m, march 步长 40~70m 下 ≥4 采样/特征 = 过 Nyquist, 旧 170m 在
-    // 中距欠采样 → 积分混叠皱褶); ②幅度随采样距离衰减 (>9km 消隐, 近景
-    // zenith 全额); ③边缘权重 — 参考同式成立靠 Worley 平台结构, Perlin
-    // 值噪声整面雕刻 = "爆米花碎裂"; 核心致密区少蚀 (×0.5) 边缘多蚀 →
-    // 云团成片 + 边缘絮化 (旧认可版软调制语义)
-    float detFade = saturate(1.0 - length(p) / 9000.0);
+    // #2100 颗粒/细碎根治 (参考 mip LOD 语义): ①侵蚀绝对频率 1.9km
+    // (noiseScale 1/6000 × 3.2; 参考 small_scale 1km 量级); ②幅度随采样
+    // 距离衰减 (>25km 消隐 — 旧 9km 为 281m 特征时代防混叠设定, 在
+    // 1.9km 特征下把可视距离侵蚀全杀 = "实心胶体"根因); ③边缘权重 —
+    // 核心致密区少蚀 (×0.5) 边缘多蚀 → 云团成片 + 边缘絮化
+    float detFade = saturate(1.0 - length(p) / 25000.0);
     float det = skFbm3P(q * 3.2, 2, 2.45, 0.55);
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
     float eroW = lerp(1.0, 0.5, saturate(base * 1.6));
-    base = skRemap(base, det * 0.38 * hf * detailAmp * detFade * eroW, 1.0, 0.0, 1.0);
+    base = skRemap(base, det * 0.52 * hf * detailAmp * detFade * eroW, 1.0, 0.0, 1.0);
 
     // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮)
     return pow(saturate(base), (1.0 - hf) * 0.8 + 0.5);
