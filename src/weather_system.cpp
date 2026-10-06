@@ -99,7 +99,8 @@ bool Params::operator==(const Params& o) const {
            waterDeepG == o.waterDeepG && waterDeepB == o.waterDeepB &&
            foamAmount == o.foamAmount && reflectionStr == o.reflectionStr &&
            refractionStr == o.refractionStr && clarity == o.clarity &&
-           sunGlitter == o.sunGlitter && rippleStr == o.rippleStr &&
+            sunGlitter == o.sunGlitter && rippleStr == o.rippleStr &&
+            cloudShadow == o.cloudShadow &&
             shoreFoamWidth == o.shoreFoamWidth && horizonV == o.horizonV &&
             edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
             precipKind == o.precipKind &&
@@ -154,6 +155,7 @@ std::string paramsToJsonString(const Params& p) {
     j["refractionStr"] = p.refractionStr;
     j["clarity"] = p.clarity;
     j["sunGlitter"] = p.sunGlitter;
+    j["cloudShadow"] = p.cloudShadow;
     j["rippleStr"] = p.rippleStr;
     j["shoreFoamWidth"] = p.shoreFoamWidth;
     j["horizonV"] = p.horizonV;
@@ -219,6 +221,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.refractionStr = getF("refractionStr", out.refractionStr);
         out.clarity = getF("clarity", out.clarity);
         out.sunGlitter = getF("sunGlitter", out.sunGlitter);
+        out.cloudShadow = getF("cloudShadow", out.cloudShadow);
         out.rippleStr = getF("rippleStr", out.rippleStr);
         out.shoreFoamWidth = getF("shoreFoamWidth", out.shoreFoamWidth);
         out.horizonV = getF("horizonV", out.horizonV);
@@ -926,6 +929,10 @@ void registerEnv() {
                       [] { return params().sunGlitter; },
                       [](double v) { params().sunGlitter = (float)v; },
                       "太阳耀斑 0~2");
+    env.registerFloat("weather.cloudShadow",
+                      [] { return params().cloudShadow; },
+                      [](double v) { params().cloudShadow = (float)v; },
+                      "云影强度 0~1 (0=全局覆盖遮挡; 1=沿光路径云密度光斑) #2100");
     env.registerFloat("weather.camHeight",
                       [] { return params().camHeight; },
                       [](double v) { params().camHeight = (float)v; },

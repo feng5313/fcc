@@ -88,8 +88,10 @@ struct CBOcean {
     float casc0[4];                                      // r16 (#2100 FFT: uvScale.xy, dispScale, normScale)
     float casc1[4];                                      // r17 (级联1)
     float fftOn, normalStr, fftPad0, fftPad1;            // r18 (#2100 FFT: 就绪标记/法线强度)
+    float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
+    float windVX, windVZ, cloudDens, csPad1;             // r20 (云风 m/s 世界xz + 云密度, 云场对齐)
 };
-static_assert(sizeof(CBOcean) == 304, "CBOcean must be 304 bytes (r0~r18)");
+static_assert(sizeof(CBOcean) == 336, "CBOcean must be 336 bytes (r0~r20)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -450,6 +452,15 @@ void frame() {
     cb.casc1[2] = ci1.dispScale; cb.casc1[3] = ci1.normScale;
     cb.fftOn = fftOn ? 1.0f : 0.0f;
     cb.normalStr = 1.0f;
+    // 云影 (#2100): 云场参数与 dx11_sky 云CB同源 (noiseScale=1/900 在 shader 端
+    // 硬编码) — 影子密度场与可见云逐点对齐
+    cb.cloudShadow = p.cloudShadow;
+    cb.cloudBase = p.cloudAltitude;
+    cb.cloudThick = p.cloudThickness;
+    cb.cloudEvolve = p.cloudEvolve;
+    cb.windVX = st.cloudWindX;
+    cb.windVZ = st.cloudWindZ;
+    cb.cloudDens = p.cloudDensity;
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
 

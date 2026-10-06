@@ -31,6 +31,8 @@ cbuffer CB : register(b0) {
     float4 r16;  // xy=FFT级联0 uvScale(1/tile), z=dispScale, w=normScale (#2100)
     float4 r17;  // FFT级联1 同上
     float4 r18;  // x=fftOn, y=normalStr, zw=保留 (#2100)
+    float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve (#2100云影)
+    float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -77,6 +79,13 @@ cbuffer CB : register(b0) {
 #define rippleOn     r13.x
 #define fogDensity   r13.y
 #define waveLayers   r13.z
+#define cloudShadow  r19.x
+#define cloudBase    r19.y
+#define cloudThick   r19.z
+#define cloudEvolve  r19.w
+#define windVX       r20.x
+#define windVZ       r20.y
+#define cloudDens    r20.z
 
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
@@ -239,6 +248,55 @@ FftSum fftWaves(float2 xz, float dist) {
     return s;
 }
 
+// ----------------------------------------------------------------------------
+// 云影 (#2100): 与 ps_clouds.hlsl cloudShape 同式复刻 (跨文件同步! ps_clouds
+// 改形态时此处必须同步) — 云层密度场逐点对齐可见云。省略细节侵蚀 (仅影响
+// 边缘絮化 ~0.18 幅度, 影子场不可见); 常数/阈值/演化与 ps_clouds 完全一致。
+// noiseScale=1/900 与 dx11_sky 云CB同值, 此处硬编码。
+// ----------------------------------------------------------------------------
+float oceanCloudDensity(float3 p) {
+    float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
+    float hp = smoothstep(0.0, 0.14, hf) * smoothstep(1.0, 0.38, hf);
+    if (hp <= 0.0) return 0.0;
+    float3 q = p - float3(windVX, 0.0, windVZ) * time * 4.0;
+    q *= (1.0 / 900.0);
+    float2 warp = float2(skFbm2(q.xz * 0.28 + time * 0.006, 3, 2.6, 0.55),
+                         skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
+    float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
+    float shape = skFbm3(wq, 5, 2.42, 0.52);
+    float macro = skFbm2(q.xz * 0.06 + 31.7, 2, 2.5, 0.55);
+    float thr = clamp(0.46 + (0.62 - saturate(cloudCover)) * 0.8
+                      + (macro - 0.5) * 0.52, 0.05, 0.95);
+    if (cloudEvolve > 0.01) {
+        float ph = time * cloudEvolve * (5.0 / 60.0);
+        float v1 = skFbm2(wq.xz * 0.90 + 17.0, 2, 2.7, 0.55);
+        float v2 = skFbm2(wq.xz * 2.30 + 91.0, 2, 2.7, 0.55);
+        float local = frac(ph + v1 * 1.05 + v2 * 0.42);
+        float tt = 0.5 - 0.5 * cos(local * 6.2831853);
+        shape += (tt - 0.5) * 0.28;
+    }
+    float d = skRemap(shape, thr, thr + 0.20, 0.0, 1.0);
+    d *= hp;
+    if (d <= 0.004) return 0.0;
+    d = saturate(d);
+    d = pow(d, lerp(1.30, 0.55, hf));
+    d = d * d * (3.0 - 2.0 * d);
+    return d * cloudDens;
+}
+
+// 云影透过率: 水面物理点 (xz, 非 xzW 波域) 沿光路径单采样 Beer (性能: 双采样
+// 实测+0.54ms@4K/2080Ti, 单采样减半; 影子是软效果, 位置由 thr/macro 场决定)。
+// od = 密度 × 层内路径(thick/Ly) × σE(7/thick, ps_clouds 同源) = d·7/Ly;
+// 采样高度 0.35·thick (hp 峰带), 0.9 标定双点平均。
+// Ly 下限 0.15: 低角度光斜程封顶 (×47), 物理上掠射光穿云衰减极深。
+float lightCloudShadow(float2 xz, float3 L) {
+    if (L.y <= 0.02) return 1.0;               // 光在地平线下: 无直射无影
+    float Ly = max(L.y, 0.15);
+    float3 p0 = float3(xz.x, 0.0, xz.y);
+    float d = oceanCloudDensity(p0 + L * ((cloudBase + cloudThick * 0.35) / Ly));
+    return exp(-d * 6.3 / Ly);
+}
+
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
 // 采样保持与注入端同一映射 (位置精确对齐鼠标 #9630);
 // 2texel 步长低通: 雨滴小环被平滑 (密集雨点不撕碎法线场 #9642),
@@ -335,6 +393,16 @@ float4 main(PS_IN i) : SV_Target {
     }
     float3 rip = interactionRipple(iuv);
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
+
+    // ── 云影 (#2100): 直射光(耀斑/SSS)遮挡 — 全局覆盖遮挡 → 逐点云隙光斑。
+    //    cloudShadow=0 精确等价旧全局式 (短路跳过采样零成本); 光源随昼夜
+    //    切换 (ps_clouds 同源 sunUp 阈值); 采样域=物理水面点 xz (非 xzW 波域)。
+    float cloudOcc = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
+    if (cloudShadow > 0.001 && cloudCover > 0.003) {
+        float sunUpSh = smoothstep(-0.14, 0.04, sunDir.y);
+        float3 Lsh = (sunUpSh > 0.5) ? sunDir : moonDir;
+        cloudOcc = lerp(cloudOcc, lightCloudShadow(xz, Lsh), saturate(cloudShadow));
+    }
 
     float3 V = -rd;
     float cosV = max(dot(-V, n), 0.0);    // 视线与法线夹角余弦
@@ -495,13 +563,18 @@ float4 main(PS_IN i) : SV_Target {
     scatter *= 0.85;
     float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.42), scatter,
                           saturate(depthAbs));
+    // 云影直射分量 (#2100): 水体散射/透射的水底受光被云遮挡压暗 — 天空环境
+    // 光与镜面反射(映的是天空)不受影 (物理: 影下暗斑在深水区最明显, 掠射
+    // 反射主导区不可见)。太阳约占水体受照 55%, 影下沉暗不死黑
+    refrCol *= lerp(1.0, lerp(1.0, cloudOcc, 0.55), saturate(cloudShadow))
+             * lerp(1.0, saturate(depthAbs) * 0.75 + 0.25, saturate(cloudShadow));
 
     // ── Atlas SSS 透光 (#9743 GodotOceanWaves water.gdshader 同源):
     //    背光侧浪峰水体透光发绿 — 浪高偏置×(光逆视)⁴×(掠射光)³ + 近场
     //    视角项; 色向 (0.9,1.15,0.85) 绿偏 (浅水色调制)。清澈度门控:
     //    浑浊水不透光 ──
     {
-        float occlS = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
+        float occlS = cloudOcc;   // 云影调制 (#2100)
         float sssH = 0.60 * max(0.0, wsH + waveHeight * 0.35)
                    * pow(max(dot(sunDir, -V), 0.0), 4.0)
                    * pow(0.5 - 0.5 * dot(sunDir, n), 3.0);
@@ -520,7 +593,8 @@ float4 main(PS_IN i) : SV_Target {
     //    毛细波高光收敛为耀道而非满屏散斑); 远距海面更平滑。
     //    云遮挡: 覆盖率高时直射光被云层散射, 耀斑按覆盖度衰减
     //    (暴风雨 cov=1 → ×0.10, 阴天 0.95 → ×0.15, 多云 0.58 → ×0.40) ──
-    float occl = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
+    // #2100 云影: cloudOcc 已含逐点光斑调制 (cloudShadow=0 时=旧全局式)
+    float occl = cloudOcc;
     float3 nSpec = normalize(float3(n.x - rip.x * 0.35, 1.0,
                                     n.z - rip.y * 0.35));
     // 近场粗糙下限 0.15: GGX D 峰 1/(π·α²), α<0.02 时逐像素尖峰成散斑;
