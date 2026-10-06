@@ -235,7 +235,20 @@ float3 starField(float3 rd, float intensity) {
     // 参数图的向量误当赤道系向量(银极与天极夹角错成150°, 真值63°) → 带与
     // 旋转轴几何全错 = 任何相位下夜间带都不入画(几何复算实证)。
     // 真J2000北银极(RA192.86° Dec27.13°, NCP=+z系): (-0.8677,-0.1981,0.4560)
-    float3 mwN = float3(-0.8677, -0.1981, 0.4560);
+    // #9656三改 (风主: 银河"太偏→居中/覆盖减半/与地平线75°向右倾斜"):
+    // 带法线数值解 — tod24 视图天空区中心 (u=0.5,v=0.3, horizonV=0.6) 过带
+    // + 带切向右倾75° (校验: db(P)=0, 切向≡设计T)。带内正交标架 mwE1/mwE2
+    // 给出带内经度 (2π 周期连续, 替代赤道 lon — 带面与天极轴解耦后赤道经度
+    // 参数化错误)。银心亮核锚 lonC-0.35。推导: temp/galaxy_geom.py
+    // #2100风主令 (最高优先级): "24点时银河在图片外部上方形状好, 图片内
+    // 部分太空 → 整体下移" — 带中心 v0.10 (自动hv=0.27天空mask底边, 可见
+    // 天空区中部)。两处根修: ①shader 102行 rq=R·rd(rotM=R行) — 旧解误用
+    // R^T, 带形/倾角全错; ②horizonV实为自动mask底边0.27 非0.6 — pitch
+    // 基准差20.5°。现参数 galaxy_geom.py (hv0.27) 重解, mw_line.py 验证:
+    // 带线精确过(0.500,0.100), 屏幕倾角78.7°≈75°设计, 斜穿可见区。
+    float3 mwN = float3(-0.9909, 0.0762, 0.1112);
+    float3 mwE1 = float3(-0.1115, 0.0000, -0.9938);
+    float3 mwE2 = float3(0.0757, 0.9971, -0.0085);
     float bd = dot(rq, mwN);
     // ── #9750 十五轮D 银河重构 (风主: "右侧有硬边界 / 中心应是分形暗区 /
     //    两侧不规则薄雾状 / 明暗层次不够, 中心应偏暗") ──
@@ -245,7 +258,7 @@ float3 starField(float3 rd, float intensity) {
     // ②带缘是高斯解析式直接截幅。现: 无分支 + 无阈值门控密度 — 全部连续
     // 强度场 (带辉光 = 窄核 + 宽薄雾双量, 密星按连续 alpha 权重叠加)。
     {
-        float lon = atan2(rq.x, rq.z);   // 赤道系 (随天球转)
+        float lon = atan2(dot(rq, mwE1), dot(rq, mwE2));   // 带内经度 (#9656三改)
         float wel = asin(clamp(rq.y, -1.0, 1.0));
         // 带心弯曲: 多谐波固定函数 (弧形+扭曲, 非直线)
         float bandC = 0.065 * sin(lon * 2.0 + 0.9)
@@ -270,6 +283,9 @@ float3 starField(float3 rd, float intensity) {
         float core = exp(-db * db * (32.0 / (wMod * wMod)));      // 主带窄核
         float haze = exp(-dbF * dbF / (wF * wF * 0.25)) * 0.24;   // 外缘薄雾
         float band = core + haze;
+        // #2100下移: 亮弧包络以带内经度 lonC=0.7748 (tod24 下移后屏幕
+        // 中心) 为峰, 反方向光滑归零 (2π 周期无硬边)
+        band *= pow(saturate(0.5 + 0.5 * cos(lon - 0.7748)), 2.2);
         // 固定柏林云絮结构 — #9750: 输入改**赤道系方向 rq** (旧用世界系 rd =
         // 屏幕上静止图案, 与随天球旋转的带体脱节; 且 lon 参数化的 fbm 在
         // lon=±π 处不连续 = 第二处硬边源。rq 球面函数天然周期且随天球转)
@@ -278,18 +294,19 @@ float3 starField(float3 rd, float intensity) {
                   + skFbm3(fq * 3.1 + 7.7, 2, 2.7, 0.55) * 0.38;
         neb = lerp(0.45, 1.45, saturate(neb * 1.7 - 0.18));
         // 尘埃暗缝: 银经大裂缝 (人马-船底) + 带内暗缝 (整次谐波, 2π周期)
+        // (#2100下移: 暗缝锚随银心平移, 保持裂缝-核缘相对造型)
         float rift = 0.52 + 0.24 * sin(lon * 2.0 + 1.7)
-                   - 0.46 * exp(-pow(sin(lon - 0.8), 2.0) * 7.0)
-                   - 0.20 * exp(-pow(sin(lon + 2.2), 2.0) * 10.0)
+                   - 0.46 * exp(-pow(sin(lon - 0.9846), 2.0) * 7.0)
+                   - 0.20 * exp(-pow(sin(lon + 2.0154), 2.0) * 10.0)
                    - 0.18 * exp(-pow((db + 0.045) * 13.0, 2.0))
                      * saturate(sin(lon * 2.0 + 2.0));
         rift = saturate(rift);
         // ── 银心分形枝状暗区 (风主: 中间分形枝状暗区 — #9656十八轮 ridged
         // 枝杈化) ──
-        // 定位: 银心 RA266.4° Dec-28.9° → 本 lon 图峰位 0.11 (尘埃大裂缝斜切
-        // 核缘 = galaxy.jpeg 经典造型)。枝状 = ridged fbm (1-|2n-1| 多频叠
-        // = 细长枝杈裂缝网络, 替代旧碎块状暗斑): 暗枝之间透出亮尘环
-        float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon - 0.11), 2.0) * 1.8);
+        // 定位: 银心 = 带内经度 lonC-0.35=0.4248 (#2100下移+hv0.27修正)
+        // (尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)。枝状 = ridged fbm
+        // (1-|2n-1| 多频叠 = 细长枝杈裂缝网络, 替代旧碎块状暗斑): 暗枝之间透出亮尘环
+        float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon - 0.4248), 2.0) * 1.8);
         float dustA = skFbm3(rq * 15.0 + 21.7, 4, 2.4, 0.55);
         float dustR = 1.0 - abs(2.0 * skFbm3(rq * 11.0 + 33.9, 4, 2.6, 0.55) - 1.0);
         dustR *= 1.0 - abs(2.0 * skFbm3(rq * 23.0 + 51.2, 3, 2.7, 0.55) - 1.0) * 0.5;
@@ -315,8 +332,10 @@ float3 starField(float3 rd, float intensity) {
         col += float3(0.46, 0.52, 0.78) * hazeLayer * 0.30 * mwGate;
         // #9656十八轮亮度: starInt=2 时银河带亮度=galaxy.jpeg 的 1/2
         // (参考量化: 带峰155-200/带均70-80 → 目标带峰≈78/带均≈35)
-        col += mwCol * (core * rift * neb * coreDark * 0.45
-                        + mwI * mwI * 0.26) * (0.5 + 0.5 * dens) * mwGate;
+        // #2100 结构对比增强 (#风主令"图片内部分太空"): 线性项降/二次项升
+        // — 亮核/亮尘结构增强, 暗枝更深 (峰值总量保持≈78 目标不变)
+        col += mwCol * (core * rift * neb * coreDark * 0.30
+                        + mwI * mwI * 0.58) * (0.5 + 0.5 * dens) * mwGate;
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         // #9750: 密星**无阈值门控** — 亮度连续乘 densM (旧 thrM 在带缘阶跃
         // = 硬边界主因), 硬边彻底消除
