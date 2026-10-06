@@ -164,8 +164,11 @@ float cloudShape(float3 p) {
     float det = dT.g * 0.625 + dT.b * 0.25 + dT.a * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
     float detFade = saturate(1.0 - length(p) / 25000.0);
+    // 侵蚀地板 0.8 (云面明暗根修): 侵蚀幅度传导 od→beersT 高频明暗 —
+    // 旧 0.55 地板下密度波动 ±25% → 明暗仅 20% = 灰白均匀幕;
+    // 参考 0.4·hf 满额 + detailAmp 窄带调制
     base = skRemap(base, det * 0.4 * hf
-                        * lerp(0.55, 1.35, saturate(detailAmp * 2.5)) * detFade,
+                        * lerp(0.60, 1.20, saturate(detailAmp)) * detFade,
                    1.0, 0.0, 1.0);
     base *= evMul;
 

@@ -694,8 +694,11 @@ float4 main(PS_IN i) : SV_Target {
         float breakE = shal * waveGrp;
         shoreFoam = breakE * (0.30 + 0.70 * foamTex) * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
-        rainFoam = smoothstep(0.16, 0.45, -rip.z) * saturate(fftFoam * 1.3)
-                 * foamGrain;
+        // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
+        // #2100 触发收紧 (0.16→0.28): choppy 高陡度下 -rip.z 深凹陷遍地
+        // → 白斑满河面 (foamAmt=1.74 放大后过曝)
+        rainFoam = smoothstep(0.28, 0.52, -rip.z) * saturate(fftFoam * 1.3)
+                 * foamGrain * 0.7;
     } else {
         // Gerstner 回退: worley 代理纹理 (无 FFT 泡沫场可用)
         float2 fuvG = xzW * 0.55 + rip.xy * 0.05 + waveGrad * 1.15
