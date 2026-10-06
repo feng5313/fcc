@@ -1378,20 +1378,15 @@ void renderFrame() {
         // 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
         // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
         // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落主循环帧率。
-        // #9656: 图片模式追加 min (窗口最差帧) — 均值掩盖 pres/DWM 波动,
-        // "450 FPS (min 30)" 才是与卡顿观感一致的真实读数
+        // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 由 Present 阻塞
+        // 保证主循环率=真实呈现率, 单一数字即为诚实读数
         {
             float shownFps = v.fps;
-            float shownMin = v.fpsMin;
             if ((v.isVideo || v.isAnimatedGif) && media::available()) {
                 double efps = media::estimatedFps();
-                if (efps > 0) { shownFps = (float)efps; shownMin = 0.0f; }
+                if (efps > 0) shownFps = (float)efps;
             }
-            if (shownMin > 0.5f && shownMin < shownFps * 0.85f)
-                snprintf(fpsStr, sizeof(fpsStr), "%.0f (min %.0f) FPS",
-                         shownFps, shownMin);
-            else
-                snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
         }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {
