@@ -68,6 +68,7 @@ ImageXform makeImageXform() {
 const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "sky"); }
 const char* kPSClouds() { return shaderMgr::getSource("hlsl/sky/ps_clouds.hlsl", "sky"); }
 const char* kPSSky() { return shaderMgr::getSource("hlsl/sky/ps_sky.hlsl", "sky"); }
+const char* kCSBake() { return shaderMgr::getSource("hlsl/sky/cs_bake_cloud_noise.hlsl", "sky"); }
 
 // ── cbuffer 布局 (与 HLSL 严格一致) ──
 struct CBClouds {                 // 192B
@@ -117,6 +118,92 @@ ID3D11RasterizerState* s_rs = nullptr;
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bs = nullptr;
 int s_shaderGen = -1;
+
+// #2100 云噪声 3D 纹理 (参考 clayjohn v2 large/small_scale 3D 资产的
+// 程序化等价): 启动时 CS 一次性烘焙 128³ Perlin-Worley + worley octaves,
+// 全链 mip; R=基础形状 (PW), GBA=侵蚀 fbm octaves — worley 细胞结构
+// 产生云团轮廓/花椰菜细节 (ALU perlin 无细胞 = 云团 blob 化的根因)
+ID3D11Texture3D* s_noise3D = nullptr;
+ID3D11ShaderResourceView* s_noise3DSrv = nullptr;
+ID3D11SamplerState* s_samp3D = nullptr;
+ID3D11ComputeShader* s_csBake = nullptr;
+ID3D11Buffer* s_cbBake = nullptr;
+
+// #2100 云噪声 3D 纹理烘焙 (一次性, 幂等): 128³ Perlin-Worley + mip。
+// 参考 large_scale_noise/small_scale_noise 3D 资产的程序化等价 — CS 单次
+// dispatch(32³ 组×4³ 线程) ~几 ms; mip 自动生成供采样端 LOD 细节衰减。
+void bakeCloudNoise() {
+    static bool s_bakeDone = false;         // 失败也只试一次 (防每帧重试刷屏)
+    if (s_bakeDone || s_noise3DSrv || !g_dx11.device || !g_dx11.context) return;
+    s_bakeDone = true;
+    const UINT N = 128;
+    if (!s_csBake) {
+        ID3DBlob* b = nullptr;
+        if (!dx11CompileShader(kCSBake(), "main", "cs_5_0", &b) || !b) {
+            dbgPrint("[sky] bake CS 编译失败\n");
+            return;
+        }
+        HRESULT hr = g_dx11.device->CreateComputeShader(b->GetBufferPointer(),
+                                                        b->GetBufferSize(), nullptr, &s_csBake);
+        b->Release();
+        if (FAILED(hr) || !s_csBake) return;
+    }
+    D3D11_TEXTURE3D_DESC td = {};
+    td.Width = N; td.Height = N; td.Depth = N;
+    td.MipLevels = 1;                       // 单 mip (TEXTURE3D 不支持 RT
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; // bind → GenerateMips 不可
+    td.Usage = D3D11_USAGE_DEFAULT;         // 用; 距离 LOD 由 detFade 承担)
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    if (FAILED(g_dx11.device->CreateTexture3D(&td, nullptr, &s_noise3D)) || !s_noise3D) {
+        dbgPrint("[sky] 噪声 3D 纹理创建失败\n");
+        return;
+    }
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.Format = td.Format;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
+    ud.Texture3D.MipSlice = 0;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    if (FAILED(g_dx11.device->CreateUnorderedAccessView(s_noise3D, &ud, &uav)) || !uav)
+        return;
+    if (!s_cbBake) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = 16;
+        g_dx11.device->CreateBuffer(&bd, nullptr, &s_cbBake);
+    }
+    if (s_cbBake) {
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(g_dx11.context->Map(s_cbBake, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            float* f = (float*)m.pData;
+            f[0] = (float)N; f[1] = (float)N; f[2] = (float)N;
+            f[3] = 7.31f;   // 固定种子 (确定性烘焙)
+            g_dx11.context->Unmap(s_cbBake, 0);
+        }
+        g_dx11.context->CSSetShader(s_csBake, nullptr, 0);
+        g_dx11.context->CSSetConstantBuffers(0, 1, &s_cbBake);
+        g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+        g_dx11.context->Dispatch(N / 4, N / 4, N / 4);
+        ID3D11UnorderedAccessView* nu = nullptr;
+        g_dx11.context->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+    }
+    uav->Release();
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+    sd.Texture3D.MostDetailedMip = 0;
+    sd.Texture3D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(s_noise3D, &sd, &s_noise3DSrv);
+    D3D11_SAMPLER_DESC spd = {};
+    spd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    spd.AddressU = spd.AddressV = spd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    spd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    spd.MinLOD = 0;
+    spd.MaxLOD = D3D11_FLOAT32_MAX;
+    g_dx11.device->CreateSamplerState(&spd, &s_samp3D);
+    dbgPrint("[sky] 云噪声 3D 纹理烘焙完成 (128³ PW+mip)\n");
+}
 
 // 场景快照 (合成 pass 基底)
 ID3D11Texture2D* s_sceneTex = nullptr;
@@ -624,6 +711,7 @@ void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     double t0 = platformGetTime();
     if (!ensureShaders()) return;
+    bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次)
     if (g_dx11.width > 0 && g_dx11.height > 0) {
         ensureScene(g_dx11.width, g_dx11.height);
         int sp; float st, ls;
@@ -645,6 +733,8 @@ bool shouldRun() {
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
+    bakeCloudNoise();   // #2100 幂等首帧烘焙 (warmUp 需天空线框, 无线框
+                        // 实例由 frame 路径兜底 — 否则 t7 空绑定云全灭)
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
     if (!captureScene()) return;
@@ -820,11 +910,16 @@ void frame() {
                 cb.blockY = (float)by;
                 cb.domeSize = 768.0f;
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
-                ID3D11ShaderResourceView* srvs[2] = { nullptr, wsrv };
+                ID3D11ShaderResourceView* srvs[8] = { nullptr, wsrv, nullptr, nullptr,
+                                                      nullptr, nullptr, nullptr,
+                                                      s_noise3DSrv };   // t7=噪声3D (#2100)
                 if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
                     g_dx11.context->PSSetSamplers(2, 1, &ws);
+                if (s_samp3D)
+                    g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
                 drawQuadSub(s_dome[s_domeWrite].rtv, bx, by, kBlk, kBlk, s_psClouds,
-                            srvs, wsrv ? 2 : 0, s_cbClouds, &cb, sizeof(cb));
+                            srvs, s_noise3DSrv ? 8 : (wsrv ? 2 : 0),
+                            s_cbClouds, &cb, sizeof(cb));
             }
         }
     }

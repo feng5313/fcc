@@ -20,6 +20,15 @@
 // ============================================================================
 #include "hlsl/common/sky_common.hlsl"
 
+// #2100 云噪声 3D 纹理 (dx11_sky 启动 CS 烘焙 128³ + 全链 mip):
+// 参考 clayjohn v2 large/small_scale 3D 资产的程序化等价 — R=Perlin-
+// Worley 基础形状 (细胞云团轮廓), GBA=worley octaves (4/8/16 周期/纹理
+// = 侵蚀 fbm: g·0.625+b·0.25+a·0.125 参考同权)。ALU perlin 无细胞结构
+// = 云团 blob 化 ("和参考没一毛钱关系"的形态学根源)。
+// 128³ 纹素 = 12.5km 基础域 (参考 large_scale 量级); mip 供距离 LOD。
+Texture3D cloudNoiseT : register(t7);
+SamplerState sampCN : register(s3);
+
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
     float4 r1;   // xy=cosSin(图片旋转), z=horizonV, w=fovV(弧度)
@@ -86,19 +95,17 @@ float cloudShape(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
 
     // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
-    // #2100 风速标度统一: 旧 ×0.22 与合成端 advection(×1.0) 错配 4.5×
-    // → 快照轮换回缩 0.78·wind·ΔT = "云风速无效"根因; 现两端同 ×1.0
-    // (数学一致 = 任意风速零跳变, wind 滑条直接控制云速)
+    // #2100 风速标度统一: march ×1.0 = 合成端 advection ×1.0 (零跳变)
     float3 q = p - float3(windVec.x, 0.0, windVec.y) * time;
     q *= 1.0 / 6000.0;
+    // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
+    float3 nq = q * 0.48;
 
     // ── 天气图 (参考 weather_noise 16.7km 两场) ──
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
     // 高塔 — 空间变化 = 不同区域不同高度分布 (风主"高度分布无差别"根修,
     // 参考 mixGradients 三档按 weather.r 混合直译)
     float wType = skFbm2(q.xz * 0.36 + 3.3, 2, 2.5, 0.55);
-    // #2100 黄金基准对齐 (Clouds.png): 参考是 CUMULUS 主导的立体塔状
-    // 云团 (非 SC 层积幕) — 映射偏移使均值落 CUMULUS 区, 残留 SC 过渡
     float cloudType = saturate((wType - 0.10) * 2.6);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
@@ -109,10 +116,11 @@ float cloudShape(float3 p) {
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
     if (g <= 0.0) return 0.0;
 
-    // 基础形状 + 自侵蚀 (参考 L117-122: R 做 shape, gba 做 fbm 扰动;
-    // ALU 等价 = 两序列: n=shape, e=侵蚀 fbm)
-    float n = skFbm3P(q, 3, 2.42, 0.55);
-    float e = skFbm3P(q * 1.9 + 31.7, 2, 2.45, 0.55);
+    // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
+    // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
+    float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, 0.0);
+    float n = nT.r;
+    float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
 
     // ── coverage (天气分异 + 数据驱动标定) ──
@@ -146,16 +154,16 @@ float cloudShape(float3 p) {
         evMul = 0.55 + 0.90 * tt;      // 各云团独立生长/消亡
     }
 
-    // ── detail 侵蚀 (参考 L127-135 直译): 1km 特征 + 垂直上升流 ──
-    // qd.y -= time·0.04 (40m/s 在 1km 域) — 参考 p.y-=time·40 积云对流
-    // 翻涌活感的直译 (time=快照冻结, 随快照推进 crossfade 平滑);
-    // 幅度 det·0.4·hf (#2100 基准对齐: 旧 detailAmp 直译 0.09 滑条 →
-    // 侵蚀 0.05 = 云面无翻涌细节; 现地板 0.4 = 参考固定值, 滑条调制)
-    float detFade = saturate(1.0 - length(p) / 25000.0);
-    float3 qd = q * 6.0;
-    qd.y -= time * 0.04;
-    float det = skFbm3P(qd, 2, 2.45, 0.55);
+    // ── detail 侵蚀 (#2100 3D 纹理 + 参考 L127-135): 高频域 ×2.88 ──
+    // (GBA g-octave 3.1km → 1.08km ≈ 参考 small_scale 1km); 垂直上升流
+    // 40m/s (参考 p.y-=time·40 积云对流翻涌; time=快照冻结随快照推进);
+    // 距离衰减 detFade (单 mip 纹理, 远云细节渐隐防噪)
+    float3 qd = q * 2.88;
+    qd.y -= time * 40.0 / 12500.0 * 2.88;
+    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
+    float det = dT.g * 0.625 + dT.b * 0.25 + dT.a * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
+    float detFade = saturate(1.0 - length(p) / 25000.0);
     base = skRemap(base, det * 0.4 * hf
                         * lerp(0.55, 1.35, saturate(detailAmp * 2.5)) * detFade,
                    1.0, 0.0, 1.0);

@@ -127,7 +127,11 @@ float3 starField(float3 rd, float intensity) {
         float cellScale = (layer == 0) ? 210.0 : (layer == 1) ? 72.0 : 28.0;
         float magPow = (layer == 0) ? 4.5f : (layer == 1) ? 12.0 : 24.0;
         magPow *= 1.0 - 0.38 * dens;
-        float amp    = (layer == 0) ? 0.30f : (layer == 1) ? 1.2f  : 3.2f;
+        // #2100 单像素恒星不可见根修 (#9656): 旧 amp (0.3/1.2/3.2) 下
+        // P50 存活星 bright≈0.031 → tonemap 后 ≈8/255 < 夜空基底 ≈20/255
+        // = 星点淹没。标定 ×2.5~3: P50 星 ≈0.09 → 23/255 清晰可见,
+        // 亮星 3.2→8 经 tonemap 0.97 不过曝 (星等幂律层次保持)
+        float amp    = (layer == 0) ? 0.9f  : (layer == 1) ? 3.0f  : 8.0f;
         amp *= 1.0 + 0.5 * dens;
         float pxSize = (layer == 0) ? 0.5f  : (layer == 1) ? 0.8f  : 1.35f;
         float2 sc = float2(az * cellScale / SKY_PI, el * cellScale * 2.0 / SKY_PI);
