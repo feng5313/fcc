@@ -755,9 +755,13 @@ float4 main(PS_IN i) : SV_Target {
     oceanDisp += skDither(i.pos.xy) / 255.0;
     // #9750 十五轮D: 宽羽化掩码融合 — mask 256² 软边仅~5px, 海洋内容与
     // 原图在 5px 内硬切 (风主"硬边"共因); skMaskBlur 9 taps 展宽过渡带
+    // #2100 越界根修 (#9656): 旧 bandW 上限 2.20 → smoothstep 下限
+    // 0.5-1.1=-0.6 → mask 外 (mBlur=0) blend≈0.27 = "海洋超出水面mask
+    // 边界"+外侧硬边的数学根源; 上限收紧 0.90 (<0.5 = mBlur=0 处
+    // blend 恒 0, 边界外零溢出; mBlur 值域~0.05 → ±0.45 过渡 ≈45px 柔带)
     float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.014);
-    float bandW = lerp(0.40, 2.20, saturate(edgeFade));   // 范围加倍 (风主九轮)
-    float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, mBlur);
+    float bandW = lerp(0.20, 0.90, saturate(edgeFade));
+    float blend = smoothstep(0.5 - bandW, 0.5 + bandW, mBlur);
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
     //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──
