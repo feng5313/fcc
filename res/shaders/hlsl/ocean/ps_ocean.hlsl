@@ -244,7 +244,10 @@ FftSum fftWaves(float2 xz, float dist) {
     }
     // 法线远场趋平 (Godot water.gdshader: 与地形法线混合的等价)
     float flat = lerp(0.015, 1.0, exp(-dist * 0.0175));
-    s.grad *= flat * kFftSlopeGain;
+    // #2100 波峰陡度补链 (#9656): choppy 在 FFT 谱无对应 (Gerstner 才有
+    // 水平位移) — 渲染端语义: 陡度=坡度增益 0.55~1.6× (choppy 滑条控制
+    // 波峰锐利程度); 后处理平面无几何位移, 陡度观感由法线坡度承担
+    s.grad *= flat * kFftSlopeGain * lerp(0.55, 1.60, saturate(choppy));
     return s;
 }
 
@@ -256,27 +259,34 @@ FftSum fftWaves(float2 xz, float dist) {
 // ----------------------------------------------------------------------------
 float oceanCloudDensity(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-    float hp = smoothstep(0.0, 0.14, hf) * smoothstep(1.0, 0.38, hf);
+    // 云型高度梯度 (ps_clouds mixGradients SC 档近似 — 影子取中档即可)
+    float hp = smoothstep(0.02, 0.20, hf) * smoothstep(0.62, 0.48, hf);
     if (hp <= 0.0) return 0.0;
-    float3 q = p - float3(windVX, 0.0, windVZ) * time * 4.0;
-    q *= (1.0 / 900.0);
+    // #2100 参数同步 (ps_clouds 3D 纹理版): 域 12.5km + 风速×1.0
+    // (旧 900m/×4.0 = 影云不对齐 + 影漂移 4× 速)
+    float3 q = p - float3(windVX, 0.0, windVZ) * time;
+    q *= 1.0 / 12500.0;
+    // ALU 近似 PW (影子软效果无需纹理级对齐, 尺度/阈值/风速对齐即可)
     float2 warp = float2(skFbm2(q.xz * 0.28 + time * 0.006, 3, 2.6, 0.55),
                          skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
     float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
     float shape = skFbm3(wq, 5, 2.42, 0.52);
-    float macro = skFbm2(q.xz * 0.06 + 31.7, 2, 2.5, 0.55);
-    float thr = clamp(0.46 + (0.62 - saturate(cloudCover)) * 0.8
-                      + (macro - 0.5) * 0.52, 0.05, 0.95);
+    float wb = lerp(0.15, 1.0, skFbm2(q.xz * 0.60 + 77.7, 2, 2.5, 0.55));
+    float wMid = skFbm2(q.xz * 2.2 + 55.5, 2, 2.5, 0.55);
+    wb *= lerp(0.30, 1.0, saturate(wMid * 1.5 - 0.15));
+    float wcEff = saturate(cloudCover) * wb * 1.35;
+    float thr = 0.80 - 0.65 * wcEff;
+    float evMul = 1.0;
     if (cloudEvolve > 0.01) {
         float ph = time * cloudEvolve * (5.0 / 60.0);
         float v1 = skFbm2(wq.xz * 0.90 + 17.0, 2, 2.7, 0.55);
         float v2 = skFbm2(wq.xz * 2.30 + 91.0, 2, 2.7, 0.55);
         float local = frac(ph + v1 * 1.05 + v2 * 0.42);
         float tt = 0.5 - 0.5 * cos(local * 6.2831853);
-        shape += (tt - 0.5) * 0.28;
+        evMul = 0.55 + 0.90 * tt;      // 乘法浓度 (同步 ps_clouds)
     }
-    float d = skRemap(shape, thr, thr + 0.20, 0.0, 1.0);
-    d *= hp;
+    float d = skRemap(shape, thr, thr + 0.12, 0.0, 1.0);
+    d *= hp * evMul;
     if (d <= 0.004) return 0.0;
     d = saturate(d);
     d = pow(d, lerp(1.30, 0.55, hf));
