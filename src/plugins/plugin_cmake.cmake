@@ -195,3 +195,22 @@ set_target_properties(fcc_webm_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
 set_target_properties(fcc_webm_plugin PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
     LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
+
+# ============================================================================
+# fcc_dlss_plugin.dll — NVIDIA DLSS/DLAA AI抗锯齿 (#2100)
+# dlss.dll 由用户自备(NVIDIA 许可禁止再分发), 运行时探测加载;
+# 无 dlss.dll 时插件常驻不激活(内置 FXAA 不受影响)。
+# ============================================================================
+add_library(fcc_dlss_plugin SHARED src/plugins/dlss/dlss_plugin.cpp)
+target_include_directories(fcc_dlss_plugin PRIVATE src src/plugins)
+if(MSVC)
+    target_compile_options(fcc_dlss_plugin PRIVATE /utf-8 /W1)
+    set_target_properties(fcc_dlss_plugin PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+if(WIN32)
+    target_link_libraries(fcc_dlss_plugin PRIVATE d3d11 dxgi user32)
+endif()
+set_target_properties(fcc_dlss_plugin PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+    LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})

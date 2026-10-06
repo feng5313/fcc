@@ -1106,6 +1106,8 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
+        # #2100: DLSS/DLAA 插件(无dlss.dll时常驻不激活,内置FXAA兜底)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_dlss_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll"
         # #2059: 插件API头文件随安装器分发(include/fcc_plugin_api.h) — 设置
         # 「扩展」页插件API文本运行期读取, 不再编译进 exe(消除文档漂移)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -1119,7 +1121,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
                 "${CMAKE_CURRENT_SOURCE_DIR}/res"
                 "${INSTALLER_STAGING_DIR}/fpk/res.fpk"
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
-        DEPENDS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
+        DEPENDS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin fcc_dlss_plugin
         DEPENDS fcc_map_hash
         DEPENDS ${FCC_INSTALLER_RES_DEPS}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"

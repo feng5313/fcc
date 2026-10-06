@@ -122,6 +122,13 @@ void dx11Clear(float r, float g, float b, float a);
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
 
+/// v39: 注册插件上采样/抗锯齿回调(#2100 DLSS插件) — Present 路径
+/// sceneTex→backbuffer 优先于内置 FXAA; nullptr=注销回内置。渲染线程调用。
+typedef bool (*FccUpscaleFn)(void* device, void* context,
+                             void* srcTex, void* dstTex,
+                             int sw, int sh, int dw, int dh, bool reset);
+void dx11RegisterUpscaler(FccUpscaleFn fn);
+
 /// 等待显示器垂直回扫（VSync，支持任意刷新率）
 void dx11WaitForVBlank();
 

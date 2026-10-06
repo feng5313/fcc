@@ -578,6 +578,18 @@ static void releaseFlipPipeline();
 // FXAA管线资源(定义见 dx11Present 之前) — shutdown 前向声明
 static void releaseFxaaPipeline();
 
+// v39 插件上采样/抗锯齿器(#2100 DLSS插件) — 注册后优先于 FXAA
+// (插件回调在渲染线程同步执行; 返回 false 逐帧回退内置路径)
+static FccUpscaleFn s_upscalerFn = nullptr;
+static bool s_upscalerReset = true;   // 尺寸/场景变化时置 true 供回调
+
+void dx11RegisterUpscaler(FccUpscaleFn fn) {
+    s_upscalerFn = fn;
+    s_upscalerReset = true;   // 换实现时重置插件时序历史
+    dbgPrint("[DX11] upscaler %s\n", fn ? "registered (DLSS/插件优先)" : "cleared (内置FXAA)");
+}
+static void dx11UpscalerNotifyReset() { s_upscalerReset = true; }
+
 void dx11Resize(int w, int h) {
     if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;    SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
@@ -618,6 +630,7 @@ void dx11Resize(int w, int h) {
         }
         g_dx11.width = w; g_dx11.height = h;
         dx11HoldFrameInvalidate();
+        dx11UpscalerNotifyReset();   // v39: 尺寸变化 → 插件(DLSS)重置时序历史
     }
 }
 
@@ -1179,13 +1192,25 @@ void dx11Present(int syncInterval) {
         return;
     }
 
-    // FXAA: sceneTex → backbuffer (失败/无离屏回退时直拷)
+    // 优先级: v39 插件 upscaler(DLSS) → FXAA → 直拷
     // 解绑RT (sceneTex 不能同时作为 RTV 绑定)
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     ID3D11Texture2D* backBuf = nullptr;
     if (SUCCEEDED(g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_,
                                               (void**)&backBuf)) && backBuf) {
+        bool done = false;
+        // ① 插件 upscaler (#2100 DLSS: DLAA 模式 AI 抗锯齿)
+        if (s_upscalerFn && g_dx11.sceneTex) {
+            done = s_upscalerFn(g_dx11.device, g_dx11.context,
+                                g_dx11.sceneTex, backBuf,
+                                g_dx11.width, g_dx11.height,
+                                g_dx11.width, g_dx11.height,
+                                s_upscalerReset);
+            s_upscalerReset = false;
+        }
+        // ② 内置 FXAA / 直拷
+        if (!done) {
         if (g_dx11.sceneSrv && ensureFxaaPipeline()) {
             ID3D11RenderTargetView* bbRtv = nullptr;
             g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &bbRtv);
@@ -1230,6 +1255,7 @@ void dx11Present(int syncInterval) {
         } else if (g_dx11.sceneTex) {
             g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
         }
+        }   // !done (内置 FXAA/直拷)
         backBuf->Release();
     }
 

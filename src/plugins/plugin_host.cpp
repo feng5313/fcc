@@ -597,6 +597,12 @@ static void cb_watchdog_set_timeout(int slot, unsigned ms) {
 #endif
 }
 
+// v39: 上采样/抗锯齿器挂载(#2100 DLSS插件) — 转发 dx11 侧 Present 路径钩子
+static void cb_register_upscaler(FccUpscaleFn fn) {
+    extern void dx11RegisterUpscaler(FccUpscaleFn);
+    dx11RegisterUpscaler(fn);
+}
+
 // Input hooks
 static void cb_input_register(bool(*callback)(int,int,int,int,int,void*), void* userdata) {
     PluginHost::instance().registerInput(callback, userdata);
@@ -3098,6 +3104,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->watchdog_beat = cb_watchdog_beat;
     m_hostApi->watchdog_unregister = cb_watchdog_unregister;
     m_hostApi->watchdog_set_timeout = cb_watchdog_set_timeout;
+    // v39: 上采样/抗锯齿器挂载(#2100 DLSS插件 — Present路径sceneTex→backbuffer)
+    m_hostApi->register_upscaler = cb_register_upscaler;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;

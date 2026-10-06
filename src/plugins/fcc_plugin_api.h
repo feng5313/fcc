@@ -26,9 +26,19 @@
 //   video, image_processing, ui, input, softbody, renderer,
 //   script, file_format, audio, physics, custom
 // ============================================================================
+
+// ============================================================================
+
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+
+// v39: 全屏上采样/抗锯齿回调 (#2100 DLSS插件) — Present 路径
+// sceneTex→backbuffer, 优先于内置 FXAA。渲染线程同步调用。
+typedef bool (*FccUpscaleFn)(void* device, void* context,
+                             void* srcTex, void* dstTex,
+                             int sw, int sh, int dw, int dh,
+                             bool reset);
 
 #ifdef __cplusplus
 extern "C" {
@@ -123,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 38
+#define FCC_PLUGIN_API_VERSION 39
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -880,6 +890,18 @@ typedef struct FccHostApi {
     // 临时调整槽超时预算(#9711: 默认500ms纪律; 已知长操作如 rc_create
     // 最长60s/预读整文件装载 临时抬高, 事后复原)。
     void (*watchdog_set_timeout)(int slot, unsigned ms);
+
+    // ---- v39: 上采样/抗锯齿器挂载 (#2100 DLSS插件, append-only) ----
+    // 插件(DLSS等)注册全屏处理回调: Present 路径 sceneTex→backbuffer,
+    // 优先于内置 FXAA/直拷。同分辨率(DLAA 模式 AI 抗锯齿)或未来低→高
+    // 超分。回调在渲染线程(主线程) Present 时调用, 必须同步完成并返回:
+    //   true  = 已处理 backbuffer 内容(跳过内置 FXAA/copy)
+    //   false = 本帧不处理(回退内置路径; 插件可按需逐帧决策)
+    // device/context: ID3D11Device*/ID3D11DeviceContext*
+    // src/dst: ID3D11Texture2D* (src=sceneTex 离屏场景, dst=backbuffer)
+    // reset: 场景/尺寸切换等时序断裂(插件应重置时序累积历史)
+    // 传 nullptr 注销。
+    void (*register_upscaler)(FccUpscaleFn upscale);
 
 } FccHostApi;
 
