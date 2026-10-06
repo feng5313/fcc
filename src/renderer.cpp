@@ -1144,11 +1144,24 @@ void updateViewerFrameLogic() {
     }
 
     // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
+    // #9656: fpsMin = 统计窗口内最大帧间隔的倒数 — 主循环均值 fps 掩盖
+    // 帧间波动 (pres/DWM 合步: 均值 450 但最差帧 30fps = 卡顿观感),
+    // 信息栏同时显示均值与最差帧才是真实读数 (禁止弄虚作假)
     v.frameCount++;
-    if (v.currentTime - v.fpsUpdateTime >= 0.5) {
-        v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
-        v.fpsUpdateTime = v.currentTime;
-        v.frameCount = 0;
+    {
+        static double s_lastFT = -1e9;
+        static double s_maxDt = 0.0;
+        double fdt = v.currentTime - s_lastFT;
+        s_lastFT = v.currentTime;
+        if (fdt > 0.0 && fdt < 1.0)              // 忽略暂停/换图/最小化大间隔
+            s_maxDt = (std::max)(s_maxDt, fdt);
+        if (v.currentTime - v.fpsUpdateTime >= 0.5) {
+            v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
+            v.fpsMin = (s_maxDt > 0.0) ? (1.0 / s_maxDt) : v.fps;
+            v.fpsUpdateTime = v.currentTime;
+            v.frameCount = 0;
+            s_maxDt = 0.0;
+        }
     }
 }
 
@@ -1365,13 +1378,20 @@ void renderFrame() {
         // 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
         // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
         // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落主循环帧率。
+        // #9656: 图片模式追加 min (窗口最差帧) — 均值掩盖 pres/DWM 波动,
+        // "450 FPS (min 30)" 才是与卡顿观感一致的真实读数
         {
             float shownFps = v.fps;
+            float shownMin = v.fpsMin;
             if ((v.isVideo || v.isAnimatedGif) && media::available()) {
                 double efps = media::estimatedFps();
-                if (efps > 0) shownFps = (float)efps;
+                if (efps > 0) { shownFps = (float)efps; shownMin = 0.0f; }
             }
-            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+            if (shownMin > 0.5f && shownMin < shownFps * 0.85f)
+                snprintf(fpsStr, sizeof(fpsStr), "%.0f (min %.0f) FPS",
+                         shownFps, shownMin);
+            else
+                snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
         }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {

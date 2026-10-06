@@ -163,6 +163,7 @@ struct ViewerState {
 
     // FPS 跟踪
     double fps = 0.0;
+    double fpsMin = 0.0;   // 窗口内最差帧率 (1/最大帧间隔, 卡顿真实读数)
     double fpsUpdateTime = 0;
     int frameCount = 0;
 
