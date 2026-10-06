@@ -348,12 +348,9 @@ bool captureScene() {
     if (!ensureScene(w, h)) return false;
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-    if (g_dx11.msaaTex) {
-        if (g_dx11.msaaCount > 1)
-            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0,
-                                               DXGI_FORMAT_B8G8R8A8_UNORM);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
+    if (g_dx11.sceneTex) {
+        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
@@ -791,7 +788,7 @@ void frame() {
                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                           grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
                                           s_starSrv };
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, s_starSrv ? 7 : 6,
              s_cbSky, &cb, sizeof(cb));
 

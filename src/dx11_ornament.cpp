@@ -879,11 +879,9 @@ bool captureScene() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    if (g_dx11.msaaTex) {
-        if (g_dx11.msaaCount > 1)
-            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    if (g_dx11.sceneTex) {
+        // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
+        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
@@ -1075,7 +1073,7 @@ void frame(const Params& p) {
     //   每层: viewport=该线框bb(外扩8px)投影的屏幕小矩形 + cb.r6.y=层号;
     //   shader 只算/只画这一个线框。SV_Position=RT绝对像素坐标,
     //   小viewport与pixelToImageUV全兼容; 线框间空间分离互不覆写。
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     {
         const float cx = cb.r0[0], cyT = cb.r0[1];   // imageCenter(屏幕px)
         const float dxI = cb.r0[2], dyI = cb.r0[3];  // imageDisp

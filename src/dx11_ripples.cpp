@@ -550,11 +550,9 @@ bool captureScene() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    if (g_dx11.msaaTex) {
-        if (g_dx11.msaaCount > 1)
-            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
+    if (g_dx11.sceneTex) {
+        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
@@ -610,11 +608,9 @@ static void captureDisp() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    if (g_dx11.msaaTex) {
-        if (g_dx11.msaaCount > 1)
-            g_dx11.context->ResolveSubresource(s_dispTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        else
-            g_dx11.context->CopyResource(s_dispTex, g_dx11.msaaTex);
+    // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
+    if (g_dx11.sceneTex) {
+        g_dx11.context->CopyResource(s_dispTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf)) || !backBuf)
@@ -632,28 +628,21 @@ static void blitDispFrame() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1 || w != s_dispW || h != s_dispH) return;
 
-    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !dx11MsaaBypass()) {
-        // MSAA RT: non-MSAA 缓存 → MSAA 目标只能走 draw quad (PS 输出自动 resolve)
-        drawQuadTo(rtv, w, h, s_psCopy, s_dispSrv, nullptr, nullptr, nullptr, 0);
-        // drawQuadTo 内部已设 viewport/RT; 恢复主 RT 绑定交由后续 stage
-        ID3D11RenderTargetView* rtv2 = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
-        g_dx11.context->OMSetRenderTargets(1, &rtv2, nullptr);
-    } else if (g_dx11.msaaTex) {
-        // 非 MSAA msaaTex: CopyResource 需先解绑 RT (目标不能同时绑定为 RT)
+    // #9656: MSAA 已移除 — 离屏 sceneTex 拷贝回写 (解绑RT后 Copy, 重绑)
+    if (g_dx11.sceneTex) {
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-        g_dx11.context->CopyResource(g_dx11.msaaTex, s_dispTex);
-        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+        g_dx11.context->CopyResource(g_dx11.sceneTex, s_dispTex);
+        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
     } else {
-        // backbuffer 直渲 (无 msaaTex)
+        // backbuffer 直渲回退 (无 sceneTex)
         ID3D11Texture2D* backBuf = nullptr;
         if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf)) || !backBuf)
             return;
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
         g_dx11.context->CopyResource(backBuf, s_dispTex);
-        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         backBuf->Release();
     }
     D3D11_VIEWPORT vp = {};
@@ -938,7 +927,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                 g_dx11.width, g_dx11.height);
     }
 
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
                s_sceneSrv, s_heightSrv[s_read],
                maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
@@ -1365,7 +1354,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
         captureDisp();
     }
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;

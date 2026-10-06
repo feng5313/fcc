@@ -967,13 +967,11 @@ bool captureScene(int cpX, int cpY, int cpW, int cpH) {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    if (g_dx11.msaaTex) {
-        // ResolveSubresource 不支持子区域 → MSAA 路径保持全量
-        // (低分辨率屏才启用 MSAA, 全量损失可忽略; 4K 已禁 MSAA 走下方区域拷贝)
-        if (g_dx11.msaaCount > 1)
-            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    if (g_dx11.sceneTex) {
+        // #9656: 离屏 sceneTex 拷贝 (MSAA 已移除)。
+        // ResolveSubresource 不支持子区域 → 保持全量 (区域拷贝走 backbuffer
+        // 回退路径; sceneTex 常态路径全量拷贝开销可接受)
+        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
@@ -1402,7 +1400,7 @@ void frame(const Params& p) {
     double swayT0 = platformGetTime();
 
     // ── 绘制: 全屏quad, 不透明替换写回 (scissor 限 sway 覆盖区) ──
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     {
         D3D11_VIEWPORT vp = {};
         vp.Width = (float)g_dx11.width;

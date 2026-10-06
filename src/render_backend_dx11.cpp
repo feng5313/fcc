@@ -25,8 +25,6 @@
 
 namespace render {
 
-// MSAA resolve标志: drawInvertCursor已执行resolve, dx11Present应跳过
-bool s_cursorAlreadyResolved = false;
 
 Backend* g_backend = nullptr;
 
@@ -1227,25 +1225,8 @@ public:
             ctx->Unmap(m_cursorCB, 0);
         }
 
-        // MSAA模式: 先将MSAA RT resolve到backbuffer, 然后切换到非MSAA backbuffer绘制光标
-        // 原因: 颗粒随机hash在MSAA下每个子样本结果不同, 导致"半颗粒半圆饼"
-        // bypass帧(特效全禁)本帧直接渲染在backbuffer, msaaTex是陈旧内容,
-        // 若在此resolve会用旧帧覆盖本帧 → 必须跳过
-        if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !dx11MsaaBypass()) {
-            // 解绑RT (resolve前必须解绑)
-            ID3D11RenderTargetView* nullRTV = nullptr;
-            ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
-            // MSAA → backbuffer resolve
-            ID3D11Texture2D* backBuf = nullptr;
-            g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-            if (backBuf) {
-                ctx->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-                backBuf->Release();
-            }
-            // 标记: dx11Present需要知道已resolve, 避免重复resolve覆盖光标
-            s_cursorAlreadyResolved = true;
-        }
-
+        // #9656: MSAA 已移除 — 光标直接画在当前离屏 RT (sceneTex),
+        // FXAA 在 Present 路径覆盖 (颗粒hash逐像素一致, 无子样本问题)
         // 保存当前RT/viewport
         ID3D11RenderTargetView* prevRTV = nullptr;
         ID3D11DepthStencilView* prevDSV = nullptr;
@@ -1253,7 +1234,7 @@ public:
         UINT numVp = 1; D3D11_VIEWPORT prevVP;
         ctx->RSGetViewports(&numVp, &prevVP);
 
-        // 绑定非MSAA backbuffer RT (避免MSAA导致颗粒shader每子样本结果不一致)
+        // 绑定离屏场景 RT (rtv 即 sceneTex 视图, 颗粒hash逐像素一致)
         ID3D11RenderTargetView* rtv = g_dx11.rtv;
         if (!rtv) { if (prevRTV) prevRTV->Release(); if (prevDSV) prevDSV->Release(); return; }
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -2058,8 +2039,8 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
 void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool alphaBlend, bool flipY,
                                 ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
     if (!g_dx11.rtv) return;
-    // 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
-    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
+    // #9656: MSAA 已移除 — 统一离屏场景 RT
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawTexturedRectMaskedInternal(rtv, g_dx11.width, g_dx11.height, texId, x, y,
                                    w, h, alphaBlend, flipY, maskSrv, imageMap8);
 }

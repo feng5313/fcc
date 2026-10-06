@@ -258,10 +258,9 @@ static void consumeShotRequest() {
     ID3D11Texture2D* stg = nullptr;
     if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &stg)) || !stg)
         return;
-    // MSAA→resolve / 直接copy backbuffer
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
-        g_dx11.context->ResolveSubresource(stg, 0, g_dx11.msaaTex, 0,
-                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+    // #9656: 离屏 sceneTex 直拷 (MSAA 已移除) / 回退 backbuffer
+    if (g_dx11.sceneTex) {
+        g_dx11.context->CopyResource(stg, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* bb = nullptr;
         if (SUCCEEDED(g_dx11.swapChain->GetBuffer(

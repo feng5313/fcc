@@ -206,12 +206,9 @@ bool captureScene() {
     if (!ensureScene(w, h)) return false;
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-    if (g_dx11.msaaTex) {
-        if (g_dx11.msaaCount > 1)
-            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0,
-                                               DXGI_FORMAT_B8G8R8A8_UNORM);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    // #9656: 离屏 sceneTex 直拷 (无 MSAA resolve); 无离屏回退 backbuffer
+    if (g_dx11.sceneTex) {
+        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
@@ -293,20 +290,20 @@ void warmUpForFirstFrame() {
 
 // SSR 历史帧更新 (#9642-5): Present 前由主循环调用。 复制本帧最终画面
 // (含天空/云/海洋/粒子全部动态特效) 到历史纹理 — 下一帧 SSR 反射采到
-// 完整动态世界而非静态图片。 MSAA 时从 msaaTex resolve, 否则拷贝后台缓冲。
+// 完整动态世界而非静态图片。 #9656: 离屏 sceneTex 直拷 (MSAA 已移除)。
 void updateHistory() {
     // 海洋未启用零开销早退 (主循环每帧无条件调用)
     if (!weather::params().oceanEnabled) return;
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     ID3D11Texture2D* src = nullptr;
-    bool needResolve = false;
-    if (g_dx11.msaaCount > 1 && g_dx11.msaaTex) {
-        src = g_dx11.msaaTex;
-        needResolve = true;
+    bool owned = false;
+    if (g_dx11.sceneTex) {
+        src = g_dx11.sceneTex;
     } else {
         if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
                                                (void**)&src)) || !src)
             return;
+        owned = true;
     }
     D3D11_TEXTURE2D_DESC sd = {};
     src->GetDesc(&sd);
@@ -321,18 +318,15 @@ void updateHistory() {
         hd.CPUAccessFlags = 0;
         hd.Usage = D3D11_USAGE_DEFAULT;
         if (FAILED(g_dx11.device->CreateTexture2D(&hd, nullptr, &s_histTex))) {
-            if (!needResolve) src->Release();
+            if (owned) src->Release();
             return;
         }
         g_dx11.device->CreateShaderResourceView(s_histTex, nullptr, &s_histSrv);
         s_histW = (int)sd.Width;
         s_histH = (int)sd.Height;
     }
-    if (needResolve)
-        g_dx11.context->ResolveSubresource(s_histTex, 0, src, 0, sd.Format);
-    else
-        g_dx11.context->CopyResource(s_histTex, src);
-    if (!needResolve) src->Release();   // GetBuffer 增加的引用
+    g_dx11.context->CopyResource(s_histTex, src);
+    if (owned) src->Release();   // GetBuffer 增加的引用
 }
 
 bool shouldRun() {
@@ -461,7 +455,7 @@ void frame() {
     cb.casc1[2] = ci1.dispScale; cb.casc1[3] = ci1.normScale;
     cb.fftOn = fftOn ? 1.0f : 0.0f;
     cb.normalStr = 1.0f;
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     double tDraw0 = platformGetTime();
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
     // DEBUG-TEMP: 耗时分解打印

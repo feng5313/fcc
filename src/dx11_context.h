@@ -31,11 +31,12 @@ struct DX11Ctx {
     // VM/Basic Render Driver(如Hyper-V视频)下 DComp 内容不上屏 →
     // 改用 CreateSwapChainForHwnd 不透明路径（DWM 重定向表面，兼容性最高）
     bool                    hwndSwapChain = false;
-    // MSAA: 渲染到MSAA纹理, Present前resolve到backbuffer
-    ID3D11Texture2D*        msaaTex = nullptr;
-    ID3D11RenderTargetView* msaaRtv = nullptr;
-    UINT                    msaaCount = 1;   // 1=禁用, 4=4xMSAA
-    UINT                    msaaQuality = 0;
+    // #9656: 离屏场景RT — 全部渲染写 sceneTex (rtv 即其视图), dx11Present
+    // 时 FXAA(sceneTex→backbuffer)→Present。MSAA 已移除(4x resolve 慢 +
+    // FLIP 模型 DWM 合成队列吞吐墙), 抗锯齿统一 FXAA; fpsMode=2 时 Present
+    // 按刷新率节流摊销 (主循环全速迭代, 显示按刷新率提交)
+    ID3D11Texture2D*        sceneTex = nullptr;
+    ID3D11ShaderResourceView* sceneSrv = nullptr;
     // 全屏粒子全穿透overlay窗口的合成交换链 (与主窗同一DComp设备)
     IDXGISwapChain1*        fsSwapChain = nullptr;
     ID3D11RenderTargetView* fsRtv = nullptr;
@@ -114,16 +115,10 @@ void dx11Shutdown();
 /// 开始一帧：设置 RTV + viewport
 void dx11BeginFrame();
 
-/// 本帧是否旁路MSAA(特效全禁时 BeginFrame 采样 aq::msaaOff())。
-/// 帧内所有 RTV 选择/resolve 必须统一用此值, 避免模式切换竞态花屏。
-/// bypass 时 msaaTex 是陈旧内容(本帧未写入), 任何 resolve-from-msaaTex
-/// 路径(hold capture/readback/captureBackground/cursor)都必须跳过。
-bool dx11MsaaBypass();
-
 /// 清屏（预乘 Alpha：颜色 * alpha）
 void dx11Clear(float r, float g, float b, float a);
 
-/// 呈现：异步 Present，DWM 在 GPU 上合成
+/// 呈现：FXAA(sceneTex→backbuffer) → Present (fpsMode=2 按刷新率节流)
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
 
@@ -137,7 +132,7 @@ int dx11RefreshRateHz();
 /// 回读像素（仅测试用：staging texture）
 void dx11Readback(uint8_t* buffer, int w, int h);
 
-// 从DX11 MSAA RT直接捕获当前背景到staging buffer (不修改backbuffer, 不影响后续Present)
+// 捕获当前离屏场景到staging buffer (不修改backbuffer, 不影响后续Present)
 // 用于粒子碰撞: 在图片渲染后、粒子渲染前调用
 void dx11CaptureBackground(uint8_t* buffer, int w, int h);
 
@@ -161,7 +156,7 @@ bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 /// 上一帧保持：切换图/视频/布料 rebuild 时禁止透明漏桌面
 /// 规则：从首图起任意时刻都必须有画面（无 hold 时用不透明黑底兜底）
 bool dx11HoldFrameValid();
-void dx11HoldFrameCapture(); // 从当前 RT (MSAA/backbuffer) 抓取
+void dx11HoldFrameCapture(); // 从当前离屏RT抓取
 void dx11HoldFrameBlit();    // 不透明铺满当前 RT
 void dx11HoldFrameInvalidate();
 
