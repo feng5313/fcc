@@ -248,9 +248,13 @@ float3 starField(float3 rd, float intensity) {
     // 带线精确过(0.500,0.100), 屏幕倾角78.7°≈75°设计, 斜穿可见区。
     // #2100 风主令(红框校准+绿箭头): 倾角对齐绿箭头60.6°负倾("\"),
     // 带心(0.45,0.20)。mw_final53.py数值解(tau=53°), R_sim探针已验证。
-    float3 mwN = float3(0.8678, -0.3289, -0.3726);
-    float3 mwE1 = float3(0.3946, 0.0000, 0.9189);
-    float3 mwE2 = float3(0.3022, 0.9444, -0.1298);
+    // #2100 风主令23:17 (截图fcc_screenshot_20261006_231646绿箭头): 刚性平移
+    // Δuv=(+0.155,-0.210)·0.261UV (尾390,142→头542,5), tau不变 → 带心
+    // P'=(0.605,-0.010)。mw_move.py数值解, lonC=-0.5172 (δ=+0.3083, 全部
+    // lon锚点常数C'=C-δ同步平移=图案随带刚移)。
+    float3 mwN = float3(0.8653, -0.3579, -0.3509);
+    float3 mwE1 = float3(0.3758, 0.0000, 0.9267);
+    float3 mwE2 = float3(0.3317, 0.9338, -0.1345);
     float bd = dot(rq, mwN);
     // ── #9750 十五轮D 银河重构 (风主: "右侧有硬边界 / 中心应是分形暗区 /
     //    两侧不规则薄雾状 / 明暗层次不够, 中心应偏暗") ──
@@ -264,16 +268,16 @@ float3 starField(float3 rd, float intensity) {
         float wel = asin(clamp(rq.y, -1.0, 1.0));
         // 带心弯曲: 多谐波固定函数 (弧形+扭曲, 非直线)
         float bandC = 0.0
-                    + 0.065 * sin(lon * 2.0 + 0.9)
-                    + 0.040 * sin(lon * 3.0 - 1.2)
-                    + 0.022 * sin(lon * 5.0 + 2.2);
+                    + 0.065 * sin(lon * 2.0 + 0.5917)
+                    + 0.040 * sin(lon * 3.0 - 1.5083)
+                    + 0.022 * sin(lon * 5.0 + 1.8917);
         float db = bd - bandC;
         // 带宽沿银经变化 — #9750 硬边界根修: 旧 lon*1.7 非 2π 周期, atan2 在
         // lon=±π 回绕 → wMod 0.842→1.292 跳变 54% → 带核 (∝σ²) 亮度翻倍 =
         // 实测银河右侧 1px 硬边 (fine_profile y=160: x=764 56 → x=766 38,
         // 沿 y 斜向延伸 = 银道面与 lon=±π 大圆的交线)。全部 lon 项改整次谐波
-        float wMod = 1.0 + 0.28 * sin(lon * 2.0 + 0.4)
-                         + 0.12 * sin(lon * 3.0 - 1.1);
+        float wMod = 1.0 + 0.28 * sin(lon * 2.0 + 0.0917)
+                         + 0.12 * sin(lon * 3.0 - 1.4083);
         // 薄雾扰动场: 大尺度 fbm 扭曲带缘 → 两侧不规则 (旧版带缘是完美高斯
         // = "两侧规整无薄雾"; 扰动幅度 0.085 ≈ 薄雾宽度的 1/3)
         // #9750: 输入 = 球面方向 rq (旧 lon*2.4 非 2π 周期 = lon=±π 处 fbm
@@ -286,9 +290,9 @@ float3 starField(float3 rd, float intensity) {
         float core = exp(-db * db * (32.0 / (wMod * wMod)));      // 主带窄核
         float haze = exp(-dbF * dbF / (wF * wF * 0.25)) * 0.24;   // 外缘薄雾
         float band = core + haze;
-        // #2100下移: 亮弧包络以带内经度 lonC=-0.728 (新带心rq_p) 为峰,
+        // #2100下移: 亮弧包络以带内经度 lonC=-0.5172 (新带心rq_p) 为峰,
         // 反方向光滑归零 (2π 周期无硬边)
-        band *= pow(saturate(0.5 + 0.5 * cos(lon + 0.8255)), 2.2);
+        band *= pow(saturate(0.5 + 0.5 * cos(lon + 0.5172)), 2.2);
         // 固定柏林云絮结构 — #9750: 输入改**赤道系方向 rq** (旧用世界系 rd =
         // 屏幕上静止图案, 与随天球旋转的带体脱节; 且 lon 参数化的 fbm 在
         // lon=±π 处不连续 = 第二处硬边源。rq 球面函数天然周期且随天球转)
@@ -298,18 +302,18 @@ float3 starField(float3 rd, float intensity) {
         neb = lerp(0.45, 1.45, saturate(neb * 1.7 - 0.18));
         // 尘埃暗缝: 银经大裂缝 (人马-船底) + 带内暗缝 (整次谐波, 2π周期)
         // (#2100下移: 暗缝锚随银心平移, 保持裂缝-核缘相对造型)
-        float rift = 0.52 + 0.24 * sin(lon * 2.0 + 1.7)
-                   - 0.46 * exp(-pow(sin(lon + 0.6157), 2.0) * 7.0)
-                   - 0.20 * exp(-pow(sin(lon + 3.6155), 2.0) * 10.0)
+        float rift = 0.52 + 0.24 * sin(lon * 2.0 + 1.3917)
+                   - 0.46 * exp(-pow(sin(lon + 0.3074), 2.0) * 7.0)
+                   - 0.20 * exp(-pow(sin(lon + 3.3072), 2.0) * 10.0)
                    - 0.18 * exp(-pow((db + 0.045) * 13.0, 2.0))
-                     * saturate(sin(lon * 2.0 + 2.0));
+                     * saturate(sin(lon * 2.0 + 1.6917));
         rift = saturate(rift);
         // ── 银心分形枝状暗区 (风主: 中间分形枝状暗区 — #9656十八轮 ridged
         // 枝杈化) ──
-        // 定位: 银心 = 带内经度 lonC-0.35=0.4248 (#2100下移+hv0.27修正)
+        // 定位: 银心 = 带内经度 lonC-0.35=-0.8672 (#2100绿箭头平移后)
         // (尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)。枝状 = ridged fbm
         // (1-|2n-1| 多频叠 = 细长枝杈裂缝网络, 替代旧碎块状暗斑): 暗枝之间透出亮尘环
-        float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon + 1.1755), 2.0) * 1.8);
+        float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon + 0.8672), 2.0) * 1.8);
         float dustA = skFbm3(rq * 15.0 + 21.7, 4, 2.4, 0.55);
         float dustR = 1.0 - abs(2.0 * skFbm3(rq * 11.0 + 33.9, 4, 2.6, 0.55) - 1.0);
         dustR *= 1.0 - abs(2.0 * skFbm3(rq * 23.0 + 51.2, 3, 2.7, 0.55) - 1.0) * 0.5;
@@ -347,7 +351,7 @@ float3 starField(float3 rd, float intensity) {
         {
             float bandW = 0.30 * wMod;
             float eLo = 1.0 - smoothstep(0.012, 0.030, abs(abs(db) - bandW));
-            float arc = saturate(0.5 + 0.5 * cos(lon + 0.8255));
+            float arc = saturate(0.5 + 0.5 * cos(lon + 0.5172));
             float eEnd = 1.0 - smoothstep(0.10, 0.16, abs(arc - 0.35));
             float frame = saturate(max(eLo * saturate(arc * 2.2),
                                       eEnd * (1.0 - smoothstep(0.05, 0.12, abs(abs(db) - bandW - 0.06)))));
