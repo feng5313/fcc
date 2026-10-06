@@ -602,7 +602,10 @@ float4 main(PS_IN i) : SV_Target {
                     * (0.30 + 0.70 * foamTex) * 0.5;
     // 雨滴泡沫 (#9657: 只认雨滴强凹陷 (-h); 八轮b 0.16 门槛根治 hover 白带)
     float rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
-    float foamRaw = min(crest + shoreFoam + rainFoam, 0.85) * foamAmt;
+    // #9766: crest 不再 ×foamAmt — 白帽量已由演化端 foamAmount 控制(原版
+    // ALBEDO=mix(water,foam,f) 无二次放大); ×1.74 后 min(·,0.85) 把中间
+    // 灰度整体推到 cap = 白帽二值化雪花。foamAmt 只调岸沫(UI 语义直观)
+    float foamRaw = min(crest + shoreFoam * foamAmt + rainFoam, 0.85);
     foamRaw = min(foamRaw, 0.85);          // 上限: 泡沫区最亮≈灰白, 非纯白板
     float foam = saturate(foamRaw);
     foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率

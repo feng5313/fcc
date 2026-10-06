@@ -441,7 +441,10 @@ void frameUpdate(bool enabled) {
         float wp = sqrtf(kG * kp * tanhf(kp * kDepth));
         float fetch = 266700.0f * kG * kG / (std::max)(wind * wp * wp * wp, 1e-3f);
         float alpha = jonswapAlpha(wind, fetch);
-        float foamAmtG = (std::min)((std::max)(p.foamAmount, 0.0f) * 4.0f, 10.0f);
+        float foamAmtG = (c == 0)
+            ? (std::min)((std::max)(p.foamAmount, 0.0f) * 4.0f, 10.0f)
+            : 0.0f;   // #9766 细节级联不起沫 (原版 main.tscn cascade1 foam=0):
+                      // 细波(峰7.3m/tile52m)折叠散布全水面 = 雪花斑根因
         float dispS = p.waveHeight * ((c == 0) ? 0.85f : 0.30f);
         float normS = (c == 0) ? 1.0f
                                : (std::min)((std::max)(p.waveDetail, 0.0f) * 0.6f, 1.2f);
