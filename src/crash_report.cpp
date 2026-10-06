@@ -1183,9 +1183,60 @@ void pruneOldReports() {
         DeleteFileW((dir + L"\\" + names[i]).c_str());
 }
 
-// 脱敏：file_raw 行按勾选保留/剔除（预览与提交体同源）
+// 脱敏(预览与提交体同源):
+//  * 行内 Windows 路径(盘符:\ 或 UNC \\)整体替换为 "(.扩展名)"(无合理
+//    扩展名则 "(path)") — 路径起点后吃除引号/圆括号外的全部字符(含
+//    空格与中文文件名), 终点=引号/圆括号/行尾
+//  * file_raw 行: 默认同样只留扩展名; 勾选附原始名(attachRaw)时保留
 std::string applyPrivacy(const std::string& text, bool attachRaw) {
-    if (attachRaw) return text;
+    auto scrubLine = [&](const std::string& line) -> std::string {
+        std::string out;
+        out.reserve(line.size());
+        size_t i = 0;
+        while (i < line.size()) {
+            bool isPath = false;
+            bool prevAlpha =
+                i > 0 && isalpha((unsigned char)line[i - 1]);
+            if (!prevAlpha && i + 2 < line.size() &&
+                ((line[i] >= 'A' && line[i] <= 'Z') ||
+                 (line[i] >= 'a' && line[i] <= 'z')) &&
+                line[i + 1] == ':' &&
+                (line[i + 2] == '\\' || line[i + 2] == '/')) {
+                isPath = true;   // 盘符绝对路径(单字母, 排除 https:// 等 scheme)
+            } else if (i == 0 && line.size() > 1 && line[0] == '\\' &&
+                       line[1] == '\\') {
+                isPath = true;   // UNC(仅行首, 避免误吞转义)
+            }
+            if (!isPath) {
+                out += line[i];
+                i++;
+                continue;
+            }
+            size_t end = i;
+            while (end < line.size() && line[end] != '"' && line[end] != '\'' &&
+                   line[end] != '(' && line[end] != ')')
+                end++;
+            size_t adj = end;   // 剥尾部粘连标点
+            while (adj > i && (line[adj - 1] == ',' || line[adj - 1] == ';' ||
+                               line[adj - 1] == ':' || line[adj - 1] == ']'))
+                adj--;
+            std::string path = line.substr(i, adj - i);
+            size_t dot = path.rfind('.');
+            size_t slash = path.find_last_of("\\/");
+            std::string repl = "(path)";
+            if (dot != std::string::npos && dot > slash && dot + 1 < path.size()) {
+                std::string ext = path.substr(dot + 1);
+                bool okExt = ext.size() <= 8 && !ext.empty();
+                for (char c : ext)
+                    if (!isalnum((unsigned char)c)) { okExt = false; break; }
+                if (okExt) repl = "(." + ext + ")";
+            }
+            out += repl;
+            for (size_t k = adj; k < end; k++) out += line[k];
+            i = end;
+        }
+        return out;
+    };
     std::string out;
     out.reserve(text.size());
     size_t pos = 0;
@@ -1193,8 +1244,24 @@ std::string applyPrivacy(const std::string& text, bool attachRaw) {
         size_t eol = text.find('\n', pos);
         if (eol == std::string::npos) eol = text.size();
         std::string line = text.substr(pos, eol - pos);
-        if (line.rfind("file_raw: ", 0) != 0) {
-            out += line;
+        if (line.rfind("file_raw: ", 0) == 0) {
+            if (attachRaw) {
+                out += line;
+            } else {
+                std::string raw = line.substr(9);
+                size_t dot = raw.rfind('.');
+                std::string ext = (dot != std::string::npos && dot + 1 < raw.size() &&
+                                   raw.size() - dot - 1 <= 8)
+                                      ? raw.substr(dot + 1)
+                                      : std::string();
+                bool okExt = !ext.empty();
+                for (char c : ext)
+                    if (!isalnum((unsigned char)c)) { okExt = false; break; }
+                out += okExt ? "file_raw: (." + ext + ")" : "file_raw: (hidden)";
+            }
+            out += '\n';
+        } else {
+            out += scrubLine(line);
             out += '\n';
         }
         if (eol == text.size()) break;
