@@ -138,8 +138,14 @@ float cloudShape(float3 p) {
     // 现: ①侵蚀权重 (1-d) — 致密云体不受高频噪声影响, 只在边缘絮化;
     // ②幅度 0.30→0.18 ③remap 后与侵蚀前密度按权重 lerp (梯度连续, 无跳变)
     if (detailAmp > 0.01) {
+        // #2100 颗粒感根治 (认可光影版上单变量): 侵蚀高频 (5.3×≈28m 特征)
+        // 在远处 (像素足迹>7m@5km) 欠采样混叠 = 云缘碎米粒絮 (风主00:36
+        // "颗粒感太严重")。仅降**远处侵蚀幅度** (近距不变), 中低频造型与
+        // 光影结构不动 — mip全混合版(棉花糖教训)只动低频, 此处只削高频絮
+        float farW = smoothstep(2200.0, 7000.0, length(p));
         float det = skFbm3(wq * 5.3, 3, 2.45, 0.55);
-        float eroAmp = 0.18 * detailAmp * (0.62 + 0.55 * hf);
+        float eroAmp = 0.18 * detailAmp * (0.62 + 0.55 * hf)
+                     * lerp(1.0, 0.30, farW);
         float dEro = skRemap(d, det * eroAmp, 1.0, 0.0, 1.0);
         d = lerp(d, dEro, saturate((1.0 - d) * 1.6));
     }
@@ -150,7 +156,9 @@ float cloudShape(float3 p) {
     d = saturate(d);
     d = pow(d, lerp(1.30, 0.55, hf));
     d = d * d * (3.0 - 2.0 * d);
-    return d * density;
+    // #2100 风主认可光影版: 返回裸密度 — density 滑条语义=消光标度(extK),
+    // 不再乘进 d (旧 ×density(0.38) 有效消光 0.017·d/m = 永不不透明白板)
+    return d;
 }
 
 // 向光光学深度 (Beer 定律输入)
@@ -168,18 +176,21 @@ float lightOpticalDepth(float3 p, float3 L) {
         float3(0.090, -0.274, 0.958),   float3(0.281, 0.424, -0.861),
         float3(-0.169, 0.147, 0.975) };
     float od = 0.0;
-    float ls = cloudThick * 0.09;   // 每步跨 ~1/11 层厚 (层内采样)
+    // #2100 风主认可光影版 (00:26"光影有改善"): 参考对齐 — lss=层厚/64
+    // (clayjohn v2 L149, 2500m层=39m 局部短步) 保留局部 od 梯度;
+    // od 计入消光标度 density·0.13 (与 extK 同源)
+    float ls = cloudThick / 64.0;
     float3 sp = p;
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * 0.40 * (float)i;   // 锥形扩散偏移
-        od += cloudShape(sp) * ls;
+        od += cloudShape(sp) * ls * density * 0.13;
     }
     // 远采样: 整片云柱朝光侧的大尺度遮挡 (密度 pow 高度衰减 — 远处只算
-    // 云柱主体, 边缘絮体不计)
-    float3 dp = p + L * (ls * 8.0);
+    // 云柱主体, 边缘絮体不计); 距离 18·ls 同参考 L195
+    float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    od += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5) * ls * 2.0;
+    od += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5) * ls * 2.0 * density * 0.13;
     return od;
 }
 
@@ -215,6 +226,7 @@ float4 main(PS_IN i) : SV_Target {
     float occl = lerp(1.0, 0.12, saturate((saturate(coverage) - 0.35) / 0.65));
     float3 lightCol = (sunLit * 1.25 * sunUp
                      + moonColor * moonI * 0.75 * (1.0 - sunUp)) * occl;
+    lightCol *= 0.5;   // #2100 认可版: 直射减半回 tonemap 响应区 (sunColor HDR 2.6)
     // 暮光期云底染霞 + 低角度前向散射金边 (修正气团后低仰角透射
     // 为深橙而非 0 → 向阳云缘呈金边 #9); #9656三轮: 带拉宽 (-0.30~0.06)
     // #9656八轮: 下沿再拉宽到-0.45 (风主tod19.2观察点无金边 — 日落后
@@ -239,7 +251,11 @@ float4 main(PS_IN i) : SV_Target {
     float dt = max(5.0, cloudThick * 0.02);
     float dtCap = max(dt * 2.0, cloudThick * 0.25);
     float ign = skHash12(i.pos.xy * float2(0.7471, 1.3413) + 11.7);
-    float t = t0 + dt * ign;
+    // #9766 横条纹根治: 旧起始抖动 1×dt(thick2000时40m)不足以解相干 —
+    // 相邻像素采样序列大部分重叠, 步进量化误差行相关 = 云缘水平梯田纹
+    // (实测: 抖动×5 条纹彻底消失)。×3 (thick2000→120m) 去相干足够,
+    // 均值不变 (静态 hash, 帧间稳定)
+    float t = t0 + dt * ign * 3.0;
 
     float cosT = dot(rd, L);
     // 主相位 (强前向) + 宽相位 (多次散射近似)
@@ -265,8 +281,11 @@ float4 main(PS_IN i) : SV_Target {
     // 项 = 平坦白纸剪影根因; 现 900m层≈6 OD → od在octave工作区间, 体积
     // 明暗/厚度滑条直接控制云体不透明感; 密度d为0~1归一化)
     // #9656九轮: 6→7 (饼状根治: 自阴影更深=厚云心暗薄缘亮)
-    float sigmaE = 7.0 / max(cloudThick, 100.0);
-    float sigmaS = sigmaE;  // 云滴散射/消光比≈1
+    // #2100 风主认可光影版回放: 消光标度 extK=density·0.13 (参考语义:
+    // density 滑条=消光标度 exp(-d·k·s), 旧版 d 内嵌×density(0.38) 使有效
+    // 消光仅 0.017·d/m — 任何云都无法不透明 = 苍白半透明板, 实测对比
+    // P95/P5 仅 1.16; 本版实测 1.63~1.70, 风主"光影有改善")
+    float extK = density * 0.13;
     float3 Lacc = 0.0;
     float T = 1.0;
 
@@ -292,11 +311,11 @@ float4 main(PS_IN i) : SV_Target {
             // 现: 光照 odS 单独 ×2.2 (σS/σE 解耦 — 视消光 T 仍用 σE, 云
             // 不透明度不变): odS ∈ 0.44~2.6 → beersT 0.16~0.50, 顶/底差
             // 3.1× + 直射 ×1.3 幅度补偿 = 顶亮底暗真实体积梯度
-            float odS = od * sigmaE * 2.2;
-            float beersT = 2.0 * exp(-odS) * (1.0 - exp(-odS * 2.0)) * 1.3;
+            float odS = od * 3.0;
+            float beersT = 2.0 * exp(-odS) * (1.0 - exp(-odS * 2.0)) * 1.45;
             // 深部补能: odS 大区 beersT→0, 补宽相位项 — 云体深处不死黑
             float3 ms = lightCol * beersT * phaseC
-                      + lightCol * exp(-odS * 0.20) * 0.34 * phaseB;
+                      + lightCol * exp(-odS * 0.20) * 0.12 * phaseB;
             // Powder 项: 深处增益边缘 (云的"银衬"感)
             // 八轮b(地平线规范): 暗边是视点相关效果 — 仅视线接近光向时
             // 可见(顺光看云); 背光侧不衰减(powderGate渐变无硬切)
@@ -320,6 +339,11 @@ float4 main(PS_IN i) : SV_Target {
             float3 ambGnd = skHorizonColor(sunDir, turbidity, moonI, moonColor)
                           * float3(1.0, 0.84, 0.66) * 0.16;
             float3 amb = lerp(ambGnd, ambSky, smoothstep(0.0, 0.55, hf)) * occl;
+            // #9656十八轮立体感: 环境光压暗 ×0.72 + 深度梯度加深 — 实测云区
+            // 亮/暗对比仅 1.4:1 (3A 参考 ≈2.4:1), 环境项稀释直射/阴影对比 =
+            // "6~18点没有光影立体感"持续主因; amb 全局压暗拉对比 (阴天由
+            // occl 独立控制不受影响)
+            amb *= 0.25;
             // #9656五轮: 晨昏云体环境光压暗 (金边对比根因: 云体与金边同亮=
             // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
             amb *= 1.0 - 0.45 * duskGlow;
@@ -359,9 +383,9 @@ float4 main(PS_IN i) : SV_Target {
             // 当前采样点的累积视光学厚度; 权重=表面满亮, 深入云体后降35%+
             // 云团读向=边缘亮心暗的球状体积感 (T自衰减之外的额外深度梯度)
             float viewOd = -log(max(T, 1e-4));
-            float thickShade = lerp(0.55, 1.0, exp(-viewOd * 0.35));
-            Lacc += T * (scatter * thickShade + silver) * sigmaS * d * dt;
-            T *= exp(-d * sigmaE * dt);
+            float thickShade = lerp(0.40, 1.0, exp(-viewOd * 0.35));
+            Lacc += T * (scatter * thickShade + silver) * extK * d * dt;
+            T *= exp(-d * extK * dt);
         }
         // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
         // 同一图像行 rd.y 相同 → 步长表相同 → 采样相位沿行相干 = 密度场

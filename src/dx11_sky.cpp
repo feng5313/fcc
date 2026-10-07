@@ -388,6 +388,15 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_cloudTex))) return false;
     g_dx11.device->CreateRenderTargetView(s_cloudTex, nullptr, &s_cloudRtv);
     g_dx11.device->CreateShaderResourceView(s_cloudTex, nullptr, &s_cloudSrv);
+    // #9656三改: 创建即清零 — 默认池纹理=显存垃圾(典型红色图案), 合成pass
+    // 每帧读/云pass节流写的窗口期会读到垃圾 ("天空左上角红色矩形"根因)
+    if (s_cloudRtv) {
+        g_dx11.context->OMSetRenderTargets(1, &s_cloudRtv, nullptr);
+        const float zero[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(s_cloudRtv, zero);
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    }
     return s_cloudRtv && s_cloudSrv;
 }
 
@@ -788,7 +797,7 @@ void frame() {
                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                           grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
                                           s_starSrv };
-    ID3D11RenderTargetView* rtv = g_dx11.rtv;   // #9656: MSAA 已移除
+    ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, s_starSrv ? 7 : 6,
              s_cbSky, &cb, sizeof(cb));
 
