@@ -16,6 +16,9 @@
 #include <cwchar>    // swscanf (UserGpuPreferences 解析)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <mutex>     // s_lastErrMtx
+#include <atomic>
+#include <thread>
+#include <condition_variable>
 #include <string>
 #include <vector>
 
@@ -30,6 +33,13 @@ DX11Ctx g_dx11;
 // sceneTex 创建后清零色 (预乘全透明) — #9656: 未定义内容在 DComp
 // PREMULTIPLIED 呈现下呈不透明黑 ("启动黑屏几秒"根因)
 static const float k_sceneInitClear[4] = { 0.f, 0.f, 0.f, 0.f };
+
+// #2100 呈现线程 (实现见 dx11Present 前) — dx11Init/dx11Shutdown 调用
+namespace { void presentThreadStart(); void presentThreadStop(); }
+// #2100 swapChain 互斥: 呈现线程 Present ↔ 主线程 ResizeBuffers (前部定义
+// 供 dx11Resize 使用; 呈现线程其余状态见 dx11Present 前)
+#include <mutex>
+namespace { std::mutex s_scMtx; }
 
 // 快速渲染模式 — 无GPU(VM/BasicRenderDriver)时禁用特效、quad渲染
 bool g_fastRenderMode = false;
@@ -581,6 +591,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
         }
     }
 
+    presentThreadStart();   // #2100 呈现线程分离 (dx11Present 见注释)
     return true;
 }
 
@@ -605,6 +616,9 @@ void dx11Resize(int w, int h) {
     if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;    SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
     SAFE_RELEASE(g_dx11.sceneTex);
+    // #2100: ResizeBuffers 与呈现线程 Present 互斥 (缓冲重配期间 Present
+    // 访问交换链 = 未定义)
+    std::lock_guard<std::mutex> sc(s_scMtx);
     HRESULT hr = g_dx11.swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
     if (SUCCEEDED(hr)) {
         ID3D11Texture2D* backBuf = nullptr;
@@ -647,6 +661,7 @@ void dx11Resize(int w, int h) {
 }
 
 void dx11Shutdown() {
+    presentThreadStop();   // #2100 呈现线程先于交换链释放 join
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
     releaseFlipPipeline();  // 翻转FB管线
@@ -1280,12 +1295,88 @@ void dx11CompositeScene() {
     }
 }
 
-void dx11Present(int syncInterval) {
-    // #9656三改: fpsMode=2 提交节流已移除 — 节流+DO_NOT_WAIT空转=主循环
-    // 2000+迭代而呈现<10fps (显示幻灯片, 水波细节每呈现帧重随机="电磁雪花"
-    // 观感根因)。现: 每帧提交, DO_NOT_WAIT失败(SyncInterval=0+FLIP 下仅出现在
-    // WDDM 整理/DWM 饱和期)退避 2ms — 主循环率=真实呈现率, 不烧GPU不虚标。
+// ============================================================================
+// #2100 呈现线程分离 (#9656 mode2 60fps锁死+鼠标事件丢失根修)
+//
+// 根因链 (8624实例实测): FLIP_DISCARD + MaximumFrameLatency=1 + DComp合成
+// 路径下, Present(0, DO_NOT_WAIT) 的成功节奏被 DWM 取帧节奏 (~60/s) 锁死,
+// 且该路径 DO_NOT_WAIT **不被驱动尊重** — 缓冲满时同步阻塞内核等 DWM
+// (实测每16.7ms一次; DWM整理期100-230ms尖峰)。主循环被拖到60fps
+// (avgMs=0.9ms 本应1100fps), 尖峰期消息泵停摆 → RawInput 队列溢出 =
+// "鼠标事件大部分丢失"; 重启退出期 DWM 不取帧 Present 不再阻塞, 主循环
+// 408fps (n=1223) 反证根因。
+//
+// 修复: Present 移独立呈现线程。主线程 dx11Present 只置请求标志(合并
+// 语义=总是呈现最新帧), 全速渲染+高频消息泵(鼠标事件零丢失)。呈现线程
+// 成功后清标志; 失败 2ms 退避重试(阻塞只烧呈现线程, 不占主循环)。
+// 线程安全: IDXGISwapChain 方法 free-threaded; Present 从辅助线程调用
+// 为标准多线程呈现架构; GetBuffer/绘制仍在主线程(immediate context
+// 单线程独占不变); ResizeBuffers 与 Present 经 s_scMtx 互斥。
+// ============================================================================
+namespace {
+    std::atomic<bool> s_presReq{false};    // 呈现请求 (置位=有帧待呈现)
+    std::atomic<int>  s_presSync{0};       // syncInterval 快照
+    std::atomic<bool> s_presRun{false};    // 线程生命周期
+    std::thread       s_presTh;
+    std::mutex        s_presMtx;
+    std::condition_variable s_presCv;
+    std::atomic<double> s_presFpsAtom{0.0}; // presentedFps (呈现线程写/主线程读)
 
+    void presentThreadMain() {
+        double winT = -1e9;
+        unsigned winN = 0;
+        while (s_presRun.load(std::memory_order_acquire)) {
+            {
+                std::unique_lock<std::mutex> lk(s_presMtx);
+                s_presCv.wait_for(lk, std::chrono::milliseconds(100), [] {
+                    return s_presReq.load(std::memory_order_acquire) ||
+                           !s_presRun.load(std::memory_order_acquire);
+                });
+            }
+            if (!s_presRun.load(std::memory_order_acquire)) break;
+            if (!s_presReq.load(std::memory_order_acquire)) continue;
+            int si = s_presSync.load(std::memory_order_relaxed);
+            HRESULT hr = E_FAIL;
+            {
+                std::lock_guard<std::mutex> sc(s_scMtx);
+                if (g_dx11.swapChain)
+                    // Present(0) 排队语义 (flip 插 GPU 命令队列尾): 主循环
+                    // 高频渲染下队列恒有 backbuffer 未完成绘制, DO_NOT_WAIT
+                    // "队列非空即失败" → 呈现率崩到 ~2fps (实测)。排队语义
+                    // latency 满时阻塞**呈现线程**(等 DWM 取帧 ≈60/s 节奏),
+                    // 主循环不受牵连。
+                    hr = g_dx11.swapChain->Present(si, 0);
+            }
+            if (SUCCEEDED(hr)) {
+                s_presReq.store(false, std::memory_order_release);
+                double now = platformGetTime();
+                if (winT < 0.0) winT = now;
+                winN++;
+                if (now - winT >= 0.5) {   // 0.5s 窗口 (同旧口径)
+                    s_presFpsAtom.store((double)winN / (now - winT));
+                    winT = now; winN = 0;
+                }
+            } else {
+                // 失败(设备移除等)退避, 避免错误风暴
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+    }
+
+    void presentThreadStart() {
+        if (s_presRun.load(std::memory_order_relaxed)) return;
+        s_presRun.store(true, std::memory_order_release);
+        s_presTh = std::thread(presentThreadMain);
+    }
+    void presentThreadStop() {
+        if (!s_presRun.load(std::memory_order_relaxed)) return;
+        s_presRun.store(false, std::memory_order_release);
+        s_presCv.notify_all();
+        if (s_presTh.joinable()) s_presTh.join();
+    }
+} // namespace
+
+void dx11Present(int syncInterval) {
     // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 FXAA/无 Present)
     // (UI 已由 dx11CompositeScene 保持画在 sceneTex, 回读含 UI)
     if (g_fastRenderMode) {
@@ -1307,66 +1398,31 @@ void dx11Present(int syncInterval) {
         return;
     }
 
-    // FLIP_DISCARD + DComp: Present(syncInterval)的效果
-    //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
-    //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率
-    // DO_NOT_WAIT: 显存紧张/WDDM整理期(AI任务大量释放显存)DWM提交路径可在内核
-    // 同步等待数秒(实测 pres=3000ms 单帧卡死) — 忙时立即返回 STILL_DRAWING。
-    // #9656四改 呈现节流: 旧版每主循环迭代都调 Present(0,DO_NOT_WAIT) —
-    // 无限制模式实测 494 次调用/秒, pres=1.78ms/次 = 88% CPU 烧在失败重试上
-    // (主循环被压到 ~500fps 达不到 900+), 且高频失败重试打满 DWM 提交路径 →
-    // 成功呈现骤降 ~8fps (屏幕幻灯片 = 风主"关垂直同步反而降到十几帧"根因)。
-    // 现: 最小尝试间隔 4ms, 失败退避 ×1.5 封顶 12ms, 成功恢复 4ms — 呈现
-    // 率回归 DWM 合成吞吐 (间隔 < 16.7ms 合成周期, 窗口可见时逐 vsync 捕获
-    // 缓冲释放), 主循环摆脱 Present 开销全速渲染 (每次尝试 ~1.1ms 内核开销,
-    // 4ms 间隔 = 摊薄 27%→14%)。fpsMode 0/1 主循环间隔 ≥5.6ms, 行为近似
-    // 零变化。
-    static double s_nextTryT = -1e9;
-    static double s_presGap = 0.004;
-    double nowT = platformGetTime();
-    bool presented = false;
-    if (nowT >= s_nextTryT) {
-        HRESULT phr = g_dx11.swapChain->Present(syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
-        presented = SUCCEEDED(phr);
-        s_presGap = presented ? 0.004
-                    : (s_presGap * 1.5 < 0.012 ? s_presGap * 1.5 : 0.012);
-        s_nextTryT = nowT + s_presGap;
-    }
-    // #9656三改: 真实呈现帧计数 (0.5s 窗口 EMA) — 日志诊断用
-    {
-        static double s_winT = -1e9;
-        static unsigned s_winN = 0;
-        static double s_presentedFps = 0.0;
-        if (presented) s_winN++;
-        if (s_winT < 0.0) s_winT = nowT;
-        if (nowT - s_winT >= 0.5) {
-            s_presentedFps = (double)s_winN / (nowT - s_winT);
-            s_winT = nowT;
-            s_winN = 0;
-        }
-        g_dx11.presentedFps = s_presentedFps;
-    }
-    // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定 — 0.5s 在 100ms 级 Present
-    // 内核阻塞尖峰下读数 5↔1250 摆动) — 信息栏 FPS 数据源 (真实性能=渲染
-    // 吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡步进, 本值与呈现
-    // 率一致, 口径无变化)
+    // #2100 呈现线程分离: 主线程只请求(合并=最新帧), Present 由呈现线程
+    // 执行 — 主循环摆脱 DWM 合成节奏的同步阻塞 (60fps锁死+输入丢失根修)
+    s_presSync.store(syncInterval, std::memory_order_relaxed);
+    s_presReq.store(true, std::memory_order_release);
+    s_presCv.notify_one();
+
+    // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
+    // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
+    // 步进, 本值与呈现率一致, 口径无变化)
     {
         static double s_loopT = -1e9;
         static unsigned s_loopN = 0;
         s_loopN++;
-        if (s_loopT < 0.0) s_loopT = nowT;
-        if (nowT - s_loopT >= 1.0) {
-            g_dx11.loopFps = (double)s_loopN / (nowT - s_loopT);
-            s_loopT = nowT;
+        double now = platformGetTime();
+        if (s_loopT < 0.0) s_loopT = now;
+        if (now - s_loopT >= 1.0) {
+            g_dx11.loopFps = (double)s_loopN / (now - s_loopT);
+            s_loopT = now;
             s_loopN = 0;
         }
-        // 失败时轻让出 CPU (主循环保持响应, 不空转烧核)
-        if (!presented) SwitchToThread();
     }
 }
 
 double dx11GetPresentedFps() {
-    return g_dx11.presentedFps;
+    return s_presFpsAtom.load(std::memory_order_relaxed);
 }
 
 double dx11GetLoopFps() {
