@@ -111,11 +111,14 @@ float cloudShape(float3 p) {
                           skFbm2(wq * 0.55 - time * 0.04 * evolve + 9.7, 2, 2.5, 0.55)) - 0.44;
     float2 wdq = (wq + morph * 0.8) * 1.20;
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
-    // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
-    // stratus) → 本场从ALU fbm重映射到同窄幅: 消除stratus梯度水平条纹
-    // #2100 参考weather纹理特征尺度 2-6km → 场单元 5km (视野内多团块/晴隙并存)
+    // 高塔 — 参考weather.bmp R [0.59,0.91]μ0.748 空间全幅变化 (SC区云顶
+    // 低0.625层/C区满板塔 = 高度形态差异可读)
+    // #2100 展宽根修 (风主: 不同高度形态无差异): 旧 0.59+(wType-0.25)·1.2
+    // → cloudType 挤 0.75±0.1 (wSC/wC 比全场恒定=同剖面饼状); 现
+    // 0.70+(wType-0.3875)·1.5 → P5-P95≈[0.50,0.90] 区域性交替;
+    // μ0.70 高位 = 无 stratus (低值横条纹根因, wS=1-2·0.70<0)
     float wType = skFbm2(wdq + 3.3, 2, 2.5, 0.55);
-    float cloudType = saturate(0.59 + (wType - 0.25) * 1.2);
+    float cloudType = saturate(0.70 + (wType - 0.3875) * 1.5);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
     float wC = saturate(cloudType - 0.5) * 2.0;
