@@ -270,8 +270,10 @@ float oceanCloudDensity(float3 p) {
     // (天空 R=wv+pf(1-wv) μ0.885 窄幅); 影子软效果无需纹理级细节
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
-    // #2100 wb 宽幅同式 (ps_clouds 直译; 尺度 1.20·12500/6000=2.5)
-    float wb = saturate((skFbm2(q.xz * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    // #2100 wb 宽幅同式 (ps_clouds 直译; 尺度 1.20·12500/6000=2.5);
+    // 采样域=慢漂 wq (同 ps_clouds: 3%风速, 全速漂移=影/云分钟级错位)
+    float2 wq = (p.xz - float2(windVX, windVZ) * time * 0.03) / 12500.0;
+    float wb = saturate((skFbm2(wq * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     float wc = saturate(cloudCover) * wb;
     float evMul = 1.0;
     if (cloudEvolve > 0.01) {

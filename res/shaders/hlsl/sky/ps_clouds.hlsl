@@ -102,13 +102,17 @@ float cloudShape(float3 p) {
     float3 nq = q * 0.48;
 
     // ── 天气图 (参考 weather_noise 16.7km 两场) ──
+    // #2100 天气宏场慢漂域 (参考 weather_pos≈静态 0.1%级): 全风速漂移=覆盖区
+    // 分钟级扫过视野 (满deck↔全空分钟级摆动, 4分钟内 sky mean 180↔78 实证)
+    // → 3%风速漂移 = 90min 特征过顶, 云团在区内漂移而宏覆盖稳定
+    float2 wq = (p.xz - windVec * time * 0.03) / 6000.0;
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
     // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
     // stratus) → 本场从ALU fbm重映射到同窄幅: 消除stratus梯度水平条纹
     // #2100 参考weather纹理特征尺度 2-6km (512px/16.7km tile 内含多尺度团块)
     // → 场单元 5km (视野内多个云团/晴隙并存); 旧 16-20km 单元 = 整个视野
     // 同涨同落 (一blob盖满视野: 要么密云要么全空)
-    float wType = skFbm2(q.xz * 1.20 + 3.3, 2, 2.5, 0.55);
+    float wType = skFbm2(wq * 1.20 + 3.3, 2, 2.5, 0.55);
     float cloudType = saturate(0.59 + (wType - 0.25) * 1.2);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
@@ -135,8 +139,8 @@ float cloudShape(float3 p) {
     // #2100 覆盖场宽幅化 (云团分立/蓝天隙根修): 参考weather.b实测 μ0.577
     // 全幅 [0.07,1.0] p25-p75 [0.49,0.68] — 空间巨变 = 大团密云区与晴空区
     // 分立。对比拉伸 (fbm2 μ0.3875 σ0.08 → 输出 μ≈0.55 p5≈0.16 p95≈0.94);
-    // 尺度1.20 = 5km 单元 (同 wType, 视野内多云团并存)
-    float wb = saturate((skFbm2(q.xz * 1.20 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    // 尺度1.20 = 5km 单元; 采样域=wq 慢漂 (同 wType)
+    float wb = saturate((skFbm2(wq * 1.20 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     float wc = saturate(coverage) * wb;
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
     base *= wc;
