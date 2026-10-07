@@ -27,8 +27,6 @@ cbuffer CB : register(b0) {
     float4 r14;  // 行星1
     float4 r15;  // 行星2
     float4 r16;  // 行星3
-    float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
-    float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -57,7 +55,6 @@ cbuffer CB : register(b0) {
 #define imgMeanLum   r9.x
 #define lightInfl    r9.y
 #define flashI       r9.z
-#define cloudBlend   r9.w
 #define rotM0        r10
 #define rotM1        r11
 #define rotM2        r12
@@ -65,19 +62,14 @@ cbuffer CB : register(b0) {
 #define planet1      r14
 #define planet2      r15
 #define planet3      r16
-#define cloudWind2   r17.xy
-#define cloudAltM    r17.z
-#define ageShow      r18.x
-#define agePrev      r18.y
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
-Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
+Texture2D cloudTex : register(t1);    // 体积云 RT (线性 L + alpha)
 Texture2D maskTex  : register(t2);    // 天空线框 mask (R8, 图片UV)
 Texture2D obstTex  : register(t3);    // 遮挡层1: 障碍线框 (Prop/Face/Cloth)
 Texture2D forestTex : register(t4);   // 遮挡层2: 树林线框 (#9641 树冠遮挡天空)
 Texture2D grassTex : register(t5);    // 遮挡层3: 草地线框 (#9641 草丛遮挡天空)
 StructuredBuffer<float4> starBuf : register(t6);  // 真实亮星表 (#9656二轮)
-Texture2D cloudPrevTex : register(t7); // #2100 上一快照 (时域混合 crossfade 源)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -89,10 +81,6 @@ float2 pixelToImageUV(float2 px) {
     return float2(l.x / max(imageDisp.x, 1e-3) + 0.5,
                   l.y / max(imageDisp.y, 1e-3) + 0.5);
 }
-
-// ----------------------------------------------------------------------------
-// (bicubic 上采样已回退 #9656三改 — 见 main 内体积云合成注释)
-// ----------------------------------------------------------------------------
 
 // ----------------------------------------------------------------------------
 // 程序化星空 — 真实天球 (#9656二轮): 天球绕北天极(纬35°N)随 timeOfDay 旋转
@@ -127,11 +115,7 @@ float3 starField(float3 rd, float intensity) {
         float cellScale = (layer == 0) ? 210.0 : (layer == 1) ? 72.0 : 28.0;
         float magPow = (layer == 0) ? 4.5f : (layer == 1) ? 12.0 : 24.0;
         magPow *= 1.0 - 0.38 * dens;
-        // #2100 单像素恒星不可见根修 (#9656): 旧 amp (0.3/1.2/3.2) 下
-        // P50 存活星 bright≈0.031 → tonemap 后 ≈8/255 < 夜空基底 ≈20/255
-        // = 星点淹没。标定 ×2.5~3: P50 星 ≈0.09 → 23/255 清晰可见,
-        // 亮星 3.2→8 经 tonemap 0.97 不过曝 (星等幂律层次保持)
-        float amp    = (layer == 0) ? 0.9f  : (layer == 1) ? 3.0f  : 8.0f;
+        float amp    = (layer == 0) ? 0.30f : (layer == 1) ? 1.2f  : 3.2f;
         amp *= 1.0 + 0.5 * dens;
         float pxSize = (layer == 0) ? 0.5f  : (layer == 1) ? 0.8f  : 1.35f;
         float2 sc = float2(az * cellScale / SKY_PI, el * cellScale * 2.0 / SKY_PI);
@@ -160,30 +144,9 @@ float3 starField(float3 rd, float intensity) {
         float tw = lerp(1.0, twA,
                         (layer == 2 ? 0.92 : 0.5) * horizExt
                         * lerp(0.15, 1.0, saturate(cloudCov)));
-        // B-V 色温 — #2100: 实测galaxy.jpeg恒星色分布(235颗检出): 蓝54.5%/
-        // 蓝白25.1%/纯白11.5%/黄白5.5%/橙金3.0%/橙红0.4%, 饱和度P50≈0.22
-        // (旧天文真值暖星占62%+高饱和 = 长曝光观感"颜色单一"根因);
-        // 档内连续抖动, 代表色取自实测归一均值
+        // B-V 色温
         float bv = skHash12(cell + 17.3);
-        float3 tint;
-        if (bv < 0.545)
-            tint = lerp(float3(0.70, 0.82, 1.00), float3(0.80, 0.90, 1.00),
-                        bv / 0.545);
-        else if (bv < 0.796)
-            tint = lerp(float3(0.82, 0.86, 1.00), float3(0.93, 0.95, 1.00),
-                        (bv - 0.545) / 0.251);
-        else if (bv < 0.911)
-            tint = lerp(float3(0.96, 0.97, 1.00), float3(1.00, 0.97, 0.98),
-                        (bv - 0.796) / 0.115);
-        else if (bv < 0.966)
-            tint = lerp(float3(1.00, 0.94, 0.87), float3(1.00, 0.88, 0.74),
-                        (bv - 0.911) / 0.055);
-        else if (bv < 0.996)
-            tint = lerp(float3(1.00, 0.91, 0.77), float3(1.00, 0.83, 0.65),
-                        (bv - 0.966) / 0.030);
-        else
-            tint = lerp(float3(1.00, 0.71, 0.51), float3(1.00, 0.62, 0.42),
-                        (bv - 0.996) / 0.004);
+        float3 tint = lerp(float3(1.0, 0.78, 0.55), float3(0.62, 0.74, 1.0), bv);
         col += tint * core * bright * tw;
     }
     // ── 真实亮星表: 星座骨干 (猎户/北斗/仙后/天鹅/天蝎/夏季三角/冬季六边…)
@@ -220,13 +183,7 @@ float3 starField(float3 rd, float intensity) {
                                     * sin(time * (0.41 + 0.63 * hTw) + h * 19.7);
             float tw = lerp(1.0, twA,
                             0.40 * horizExt * lerp(0.15, 1.0, saturate(cloudCov)));
-            // #2100: 亮星档内逐星抖动 (固定4色=最显眼星无变化, "颜色单一"
-            // 主因之一); 每通道±12%围绕光谱型基准色 = 同类星自然色散
-            float3 jit = float3(skHash12(float2(sd.w, mt.y) * 71.3),
-                                skHash12(float2(mt.z, sd.w) * 47.9),
-                                skHash12(float2(mt.y, mt.z) * 29.7));
-            float3 tint = saturate(kTint[(int)mt.x] * (0.88 + 0.24 * jit));
-            col += tint * core * amp * tw;
+            col += kTint[(int)mt.x] * core * amp * tw;
         }
     }
     // ── 4行星 (金星/火星/木星/土星): CB 世界方向(含天球旋转), 圆盘+光晕
@@ -260,26 +217,7 @@ float3 starField(float3 rd, float intensity) {
     // 参数图的向量误当赤道系向量(银极与天极夹角错成150°, 真值63°) → 带与
     // 旋转轴几何全错 = 任何相位下夜间带都不入画(几何复算实证)。
     // 真J2000北银极(RA192.86° Dec27.13°, NCP=+z系): (-0.8677,-0.1981,0.4560)
-    // #9656三改 (风主: 银河"太偏→居中/覆盖减半/与地平线75°向右倾斜"):
-    // 带法线数值解 — tod24 视图天空区中心 (u=0.5,v=0.3, horizonV=0.6) 过带
-    // + 带切向右倾75° (校验: db(P)=0, 切向≡设计T)。带内正交标架 mwE1/mwE2
-    // 给出带内经度 (2π 周期连续, 替代赤道 lon — 带面与天极轴解耦后赤道经度
-    // 参数化错误)。银心亮核锚 lonC-0.35。推导: temp/galaxy_geom.py
-    // #2100风主令 (最高优先级): "24点时银河在图片外部上方形状好, 图片内
-    // 部分太空 → 整体下移" — 带中心 v0.10 (自动hv=0.27天空mask底边, 可见
-    // 天空区中部)。两处根修: ①shader 102行 rq=R·rd(rotM=R行) — 旧解误用
-    // R^T, 带形/倾角全错; ②horizonV实为自动mask底边0.27 非0.6 — pitch
-    // 基准差20.5°。现参数 galaxy_geom.py (hv0.27) 重解, mw_line.py 验证:
-    // 带线精确过(0.500,0.100), 屏幕倾角78.7°≈75°设计, 斜穿可见区。
-    // #2100 风主令(红框校准+绿箭头): 倾角对齐绿箭头60.6°负倾("\"),
-    // 带心(0.45,0.20)。mw_final53.py数值解(tau=53°), R_sim探针已验证。
-    // #2100 风主令23:17 (截图fcc_screenshot_20261006_231646绿箭头): 刚性平移
-    // Δuv=(+0.155,-0.210)·0.261UV (尾390,142→头542,5), tau不变 → 带心
-    // P'=(0.605,-0.010)。mw_move.py数值解, lonC=-0.5172 (δ=+0.3083, 全部
-    // lon锚点常数C'=C-δ同步平移=图案随带刚移)。
-    float3 mwN = float3(0.8653, -0.3579, -0.3509);
-    float3 mwE1 = float3(0.3758, 0.0000, 0.9267);
-    float3 mwE2 = float3(0.3317, 0.9338, -0.1345);
+    float3 mwN = float3(-0.8677, -0.1981, 0.4560);
     float bd = dot(rq, mwN);
     // ── #9750 十五轮D 银河重构 (风主: "右侧有硬边界 / 中心应是分形暗区 /
     //    两侧不规则薄雾状 / 明暗层次不够, 中心应偏暗") ──
@@ -289,40 +227,31 @@ float3 starField(float3 rd, float intensity) {
     // ②带缘是高斯解析式直接截幅。现: 无分支 + 无阈值门控密度 — 全部连续
     // 强度场 (带辉光 = 窄核 + 宽薄雾双量, 密星按连续 alpha 权重叠加)。
     {
-        float lon = atan2(dot(rq, mwE1), dot(rq, mwE2));   // 带内经度 (#9656三改)
+        float lon = atan2(rq.x, rq.z);   // 赤道系 (随天球转)
         float wel = asin(clamp(rq.y, -1.0, 1.0));
         // 带心弯曲: 多谐波固定函数 (弧形+扭曲, 非直线)
-        float bandC = 0.0
-                    + 0.065 * sin(lon * 2.0 + 0.5917)
-                    + 0.040 * sin(lon * 3.0 - 1.5083)
-                    + 0.022 * sin(lon * 5.0 + 1.8917);
+        float bandC = 0.065 * sin(lon * 2.0 + 0.9)
+                    + 0.040 * sin(lon * 3.0 - 1.2)
+                    + 0.022 * sin(lon * 5.0 + 2.2);
         float db = bd - bandC;
-        // #2100 风主令23:33: 银河宽度×0.66 — db域统一缩放 1/0.66=1.5152,
-        // 下游 core/haze/gc/centerDark/rift暗缝/红框边 全部按比例收窄
-        // (带缘雾扰动 fogW*0.15 保持db域值 → 物理 raggedness 同步×0.66,
-        // 造型比例不变)
-        db *= 1.5152;
         // 带宽沿银经变化 — #9750 硬边界根修: 旧 lon*1.7 非 2π 周期, atan2 在
         // lon=±π 回绕 → wMod 0.842→1.292 跳变 54% → 带核 (∝σ²) 亮度翻倍 =
         // 实测银河右侧 1px 硬边 (fine_profile y=160: x=764 56 → x=766 38,
         // 沿 y 斜向延伸 = 银道面与 lon=±π 大圆的交线)。全部 lon 项改整次谐波
-        float wMod = 1.0 + 0.28 * sin(lon * 2.0 + 0.0917)
-                         + 0.12 * sin(lon * 3.0 - 1.4083);
+        float wMod = 1.0 + 0.28 * sin(lon * 2.0 + 0.4)
+                         + 0.12 * sin(lon * 3.0 - 1.1);
         // 薄雾扰动场: 大尺度 fbm 扭曲带缘 → 两侧不规则 (旧版带缘是完美高斯
         // = "两侧规整无薄雾"; 扰动幅度 0.085 ≈ 薄雾宽度的 1/3)
         // #9750: 输入 = 球面方向 rq (旧 lon*2.4 非 2π 周期 = lon=±π 处 fbm
         // 值跳变 = 硬边; rq 参数化天然周期连续且随天球旋转)
         float fogW = skFbm3(rq * 6.2 + 5.3, 4, 2.3, 0.55) - 0.5;
         float dbF = db + fogW * 0.15;
-        // #9750 三改 + #9656十八轮: 覆盖再减半 (风主"覆盖范围过大,减半!") —
-        // 薄雾宽 1.10→0.60×wMod, 主带核 9.0→32.0 (σ≈wMod/5.7, 带核宽减半)
-        float wF = wMod * 0.60;
-        float core = exp(-db * db * (32.0 / (wMod * wMod)));      // 主带窄核
-        float haze = exp(-dbF * dbF / (wF * wF * 0.25)) * 0.24;   // 外缘薄雾
+        // #9750 三改: 覆盖收窄 (风主"覆盖范围过大") — 薄雾宽 1.75→1.10×wMod
+        // (σ≈0.55·wMod, 约主带核 1.65×), 幅度 0.42→0.30; 扰动 0.17→0.15
+        float wF = wMod * 1.10;
+        float core = exp(-db * db * (9.0 / (wMod * wMod)));       // 主带窄核
+        float haze = exp(-dbF * dbF / (wF * wF * 0.25)) * 0.30;   // 外缘薄雾
         float band = core + haze;
-        // #2100下移: 亮弧包络以带内经度 lonC=-0.5172 (新带心rq_p) 为峰,
-        // 反方向光滑归零 (2π 周期无硬边)
-        band *= pow(saturate(0.5 + 0.5 * cos(lon + 0.5172)), 2.2);
         // 固定柏林云絮结构 — #9750: 输入改**赤道系方向 rq** (旧用世界系 rd =
         // 屏幕上静止图案, 与随天球旋转的带体脱节; 且 lon 参数化的 fbm 在
         // lon=±π 处不连续 = 第二处硬边源。rq 球面函数天然周期且随天球转)
@@ -331,51 +260,33 @@ float3 starField(float3 rd, float intensity) {
                   + skFbm3(fq * 3.1 + 7.7, 2, 2.7, 0.55) * 0.38;
         neb = lerp(0.45, 1.45, saturate(neb * 1.7 - 0.18));
         // 尘埃暗缝: 银经大裂缝 (人马-船底) + 带内暗缝 (整次谐波, 2π周期)
-        // (#2100下移: 暗缝锚随银心平移, 保持裂缝-核缘相对造型)
-        float rift = 0.52 + 0.24 * sin(lon * 2.0 + 1.3917)
-                   - 0.46 * exp(-pow(sin(lon + 0.3074), 2.0) * 7.0)
-                   - 0.20 * exp(-pow(sin(lon + 3.3072), 2.0) * 10.0)
+        float rift = 0.52 + 0.24 * sin(lon * 2.0 + 1.7)
+                   - 0.46 * exp(-pow(sin(lon - 0.8), 2.0) * 7.0)
+                   - 0.20 * exp(-pow(sin(lon + 2.2), 2.0) * 10.0)
                    - 0.18 * exp(-pow((db + 0.045) * 13.0, 2.0))
-                     * saturate(sin(lon * 2.0 + 1.6917));
+                     * saturate(sin(lon * 2.0 + 2.0));
         rift = saturate(rift);
-        // ── 银心分形枝状暗区 (风主: 中间分形枝状暗区 — #9656十八轮 ridged
-        // 枝杈化) ──
-        // 定位: 银心 = 带内经度 lonC-0.35=-0.8672 (#2100绿箭头平移后)
-        // (尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)。枝状 = ridged fbm
-        // (1-|2n-1| 多频叠 = 细长枝杈裂缝网络, 替代旧碎块状暗斑): 暗枝之间透出亮尘环
-        float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon + 0.8672), 2.0) * 1.8);
-        float dustA = skFbm3(rq * 15.0 + 21.7, 4, 2.4, 0.55);
-        float dustR = 1.0 - abs(2.0 * skFbm3(rq * 11.0 + 33.9, 4, 2.6, 0.55) - 1.0);
-        dustR *= 1.0 - abs(2.0 * skFbm3(rq * 23.0 + 51.2, 3, 2.7, 0.55) - 1.0) * 0.5;
-        float coreDark = 1.0 - gc * (0.24 + 0.74 * smoothstep(0.24, 0.80,
-                                        dustR * 0.72 + dustA * 0.28));
-        // 深紫 H-alpha 斑块 (#9656十八轮: 部分区域深紫, 参考 galaxy.jpeg
-        // 紫块 (141,112,129)/255 玫紫 → 饱和核心深紫): 独立高频 fbm 门控,
-        // 只在带内 rift 亮尘区散布
-        float purpF = smoothstep(0.60, 0.86, skFbm3(rq * 9.7 + 61.3, 3, 2.5, 0.55))
-                    * saturate(rift * 1.2) * saturate(gc * 1.3 + core * 0.5);
-        // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红紫
+        // ── 银心分形暗区 (风主: 银心应偏暗 + 中心是分形暗区) ──
+        // 定位: 银心 RA266.4° Dec-28.9° → 本 lon 图峰位 0.11 (尘埃大裂缝斜切
+        // 核缘 = galaxy.jpeg 经典造型)。暗区 = 高斯定位 × 多频 fbm 门控
+        // (碎块状暗斑, 非解析圆斑): 暗斑之间透出亮尘环 = 戏剧明暗层次
+        float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon - 0.11), 2.0) * 1.8);
+        float dustF = skFbm3(rq * 15.0 + 21.7, 4, 2.4, 0.55);
+        float coreDark = 1.0 - gc * (0.30 + 0.62 * smoothstep(0.30, 0.72, dustF));
+        // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红 (固定函数)
         float3 mwCol = lerp(lerp(float3(0.42, 0.52, 0.80), float3(0.98, 0.82, 0.55),
                                  saturate(gc * 1.6)),
-                            float3(0.44, 0.26, 0.50),
-                            saturate((0.55 - rift) * 1.7) * 0.60);
-        mwCol = lerp(mwCol, float3(0.52, 0.28, 0.55), purpF * 0.75);
+                            float3(0.46, 0.32, 0.32),
+                            saturate((0.55 - rift) * 1.7) * 0.55);
         // 层次分离: 薄雾只带低辉光 (蓝灰, 无纹理), 主带带完整明暗结构 —
         // 风主"两侧不规则薄雾状, 中心分形暗区"的读向 = 三层 (雾/带/暗区)
         float mwI = band * rift * neb * coreDark;
         float mwGate = saturate(intensity - 1.0);
         float hazeLayer = haze * (0.55 + 0.45 * neb)
                         * saturate(1.0 - core * 0.9);   // 薄雾不侵入主带
-        col += float3(0.46, 0.52, 0.78) * hazeLayer * 0.22 * mwGate;
-        // #9656十八轮亮度: starInt=2 时银河带亮度=galaxy.jpeg 的 1/2
-        // (参考量化: 带峰155-200/带均70-80 → 目标带峰≈78/带均≈35)
-        // #2100风主令23:11+23:15: 对比度再×2+亮度×2+中心带×0.1 —
-        // 中间调0.06/高光2.5(明暗差≈4x), 整体×2; centerDark=带心线
-        // (db≈0)压至0.1 = 中央枝状暗区+两侧亮带 (galaxy.jpeg造型)
-        float centerDark = 1.0 - 0.9 * exp(-db * db * 300.0);
-        col += mwCol * (core * rift * neb * coreDark * 0.06
-                        + mwI * mwI * 2.5) * centerDark
-             * (0.5 + 0.5 * dens) * mwGate * 2.0;
+        col += float3(0.46, 0.52, 0.78) * hazeLayer * 0.34 * mwGate;
+        col += mwCol * (core * rift * neb * coreDark * 0.48
+                        + mwI * mwI * 0.34) * (0.5 + 0.5 * dens) * mwGate;
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         // #9750: 密星**无阈值门控** — 亮度连续乘 densM (旧 thrM 在带缘阶跃
         // = 硬边界主因), 硬边彻底消除
@@ -395,34 +306,9 @@ float3 starField(float3 rd, float intensity) {
             float ch2 = max(2.0 - 2.0 * dot(rq, dirM), 0.0);  // 赤道系比较(随天球转)
             float sgM = ((m == 0) ? 0.5 : (m == 1) ? 0.8 : 1.15) / pxPerRad;
             float gM = ch2 / (2.0 * sgM * sgM);
-            float bM = pow(skHash12(cellM + 13.7), 5.0) * (0.03 + 0.95 * densM);
-            // #9656十八轮: 最细层(840格)带外衰减 ×0.22 — 星距≈1.2px 全天
-            // 分布连成灰霭 (实测新月夜背景 p50=47 vs 参考图≈20), 银河对比
-            // 被淹没; 带内保留星河"沙"质感
-            float bGate = saturate(band * 3.0);
-            if (m == 0) bM *= lerp(0.22, 1.0, bGate);
+            float bM = pow(skHash12(cellM + 13.7), 5.0) * (0.04 + 1.5 * densM);
             float3 tintM = lerp(float3(0.74, 0.82, 1.0), float3(1.0, 0.88, 0.72),
                                 skHash12(cellM + 29.9) * 0.45 + saturate(gc) * 0.4);
-            // #2100: 密星同步实测分布 (galaxy.jpeg 235颗: 蓝54.5/蓝白25.1/
-            // 纯白11.5/黄白5.5/橙金3.0/橙红0.4 — 旧30%橙红/40%黄白暖主导
-            // = 单一感); 带内密星与参考图同为长曝光银道面星场
-            float hsc = skHash12(cellM + 63.1);
-            float3 tintExt = (hsc < 0.545) ? lerp(float3(0.70, 0.82, 1.00),
-                                                  float3(0.80, 0.90, 1.00),
-                                                  hsc / 0.545)
-                           : (hsc < 0.796) ? lerp(float3(0.82, 0.86, 1.00),
-                                                  float3(0.93, 0.95, 1.00),
-                                                  (hsc - 0.545) / 0.251)
-                           : (hsc < 0.911) ? lerp(float3(0.96, 0.97, 1.00),
-                                                  float3(1.00, 0.97, 0.98),
-                                                  (hsc - 0.796) / 0.115)
-                           : (hsc < 0.996) ? lerp(float3(1.00, 0.90, 0.75),
-                                                  float3(1.00, 0.80, 0.60),
-                                                  (hsc - 0.911) / 0.085)
-                                           : lerp(float3(1.00, 0.71, 0.51),
-                                                  float3(1.00, 0.62, 0.42),
-                                                  (hsc - 0.996) / 0.004);
-            tintM = lerp(tintM, tintExt, 0.72);
             col += tintM * exp(-gM) * bM * mwGate * (m == 2 ? 0.85 : 1.0);
         }
     }
@@ -562,76 +448,11 @@ float4 main(PS_IN i) : SV_Target {
     if (moonI > 0.001) lin += moonDisk(rd, moonDir);
 
     // ── 体积云合成: C = base*T + L ──
-    // #9656三改: 回退358e7132 — ①删除[探针]遗留(图片左上角红色矩形=测试
-    // 残留, 风主定罪) ②bicubic上采样回退双线性 (Catmull-Rom负权重在云alpha
-    // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
-    // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
     if (cloudOn > 0.5) {
-        // #2100 dome 架构: 云在 768² 八面体半球全景纹理 (参考 cloud_sky.gd),
-        // 屏幕方向 → oct uv 采样 (屏幕端零 march); rd.y≤0 地平线下门控
-        // #2100 advection: 快照冻结于各自 captureT — 合成端按
-        // p_snap = p_now - wind·age 回查采样方向 (平板几何 p = rd·alt/rd.y,
-        // 视距随仰角真实变化 = 近快远慢正确视差; wind·1.0 与 march 同标度)
-        // → 漂移逐帧连续, 两快照各自对齐当前时刻 = crossfade 零重影,
-        // 快照步进 ("2Hz跳变") 根治
-        float domeGate = smoothstep(0.0, 0.02, rd.y);
-        float2 dims;
-        cloudTex.GetDimensions(dims.x, dims.y);
-        float3 pBase = rd * (cloudAltM / max(rd.y, 0.02));
-        float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
-        float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
-        float2 uvw = cduv * dims - 0.5;
-        float2 fl = floor(uvw);
-        float2 f = uvw - fl;
-        // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
-        float2 f2 = f * f;
-        float2 f3 = f2 * f;
-        float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
-                            3.0 * f3.x - 6.0 * f2.x + 4.0,
-                           -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
-                            f3.x) / 6.0;
-        float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
-                            3.0 * f3.y - 6.0 * f2.y + 4.0,
-                           -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
-                            f3.y) / 6.0;
-        float4 cl = 0.0;
-        [unroll] for (int yy = 0; yy < 4; yy++) {
-            float4 row = 0.0;
-            [unroll] for (int xx = 0; xx < 4; xx++)
-                row += cw[xx] * cloudTex.Sample(samp,
-                    (fl + float2(xx, yy) + 0.5) / dims);
-            cl += ch[yy] * row;
-        }
-        // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
-        // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
-        if (cloudBlend < 0.999) {
-            float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
-                       * dims - 0.5;
-            float2 fl2 = floor(puv);
-            float2 g = puv - fl2;
-            float2 g2 = g * g;
-            float2 g3 = g2 * g;
-            float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
-                                 3.0 * g3.x - 6.0 * g2.x + 4.0,
-                                -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
-                                 g3.x) / 6.0;
-            float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
-                                 3.0 * g3.y - 6.0 * g2.y + 4.0,
-                                -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
-                                 g3.y) / 6.0;
-            float4 cp = 0.0;
-            [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
-                float4 row2 = 0.0;
-                [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
-                    row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
-                        (fl2 + float2(xx2, yy2) + 0.5) / dims);
-                cp += ch2[yy2] * row2;
-            }
-            cl = lerp(cp, cl, cloudBlend);
-        }
-        cloudA = cl.a * domeGate;
-        lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0) * domeGate;
+        float4 cl = cloudTex.Sample(samp, i.uv);
+        cloudA = cl.a;
+        lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0);
     }
 
     // ── 地平线雾 (海面/低空空气透视) ──
@@ -653,7 +474,7 @@ float4 main(PS_IN i) : SV_Target {
 
     // mask 边缘柔性融合: edgeFade 控制融合带宽度 (mask 自带模糊柔边,
     // 带宽窄→锐利过渡; 宽→渐进过渡)
-    // #2100 bandW 2.2→0.9 (与 ocean a91a226f 同源修复): 2.2 时
+    // #2100 bandW 2.2→0.9 (cf55ff1b 与 ocean a91a226f 同源): 2.2 时
     // smoothstep 下限 0.5-1.1=-0.6 → mask 外 (m≈0.27) 仍有 27% 天空内容
     // = 云变白后显形的"城市鬼影/白纱越界"; 0.9 → mask 外 blend≈0
     float bandW = lerp(0.40, 0.90, saturate(edgeFade));
