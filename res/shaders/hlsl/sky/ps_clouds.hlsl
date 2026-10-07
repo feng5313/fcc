@@ -163,7 +163,9 @@ float cloudShape(float3 p) {
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
     float det = dT.g * 0.625 + dT.b * 0.25 + dT.a * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
-    float detFade = saturate(1.0 - length(p) / 25000.0);
+    // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
+    // 细节侵蚀≈0 = 光滑透镜blob; 16F纹理+dome1152²下保留40%细节不闪
+    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0));
     // 侵蚀地板 0.8 (云面明暗根修): 侵蚀幅度传导 od→beersT 高频明暗 —
     // 旧 0.55 地板下密度波动 ±25% → 明暗仅 20% = 灰白均匀幕;
     // 参考 0.4·hf 满额 + detailAmp 窄带调制

@@ -1049,7 +1049,10 @@ void frame() {
                 memcpy(cb.sunColor, s_snap.sunColor, sizeof(cb.sunColor));
                 cb.turbidity = s_snap.turbidity;
                 memcpy(cb.moonColor, s_snap.moonColor, sizeof(cb.moonColor));
-                cb.distFadeKm = 26.0f;
+                // #2100 26→36: 可见地平带云在5-30km, 旧26使10-20km云雾化
+                // 42-46%=奶白感; 36让主体带保留对比, ≤3.5°仍全程雾化掩
+                // 盖 farKm=40 裁剪孔 (40km处 fade≈1.11 饱和同旧端点)
+                cb.distFadeKm = 36.0f;
                 cb.screenSize[0] = (float)g_dx11.width;
                 cb.screenSize[1] = (float)g_dx11.height;
                 cb.frameId = (float)(s_frameId % 1024);
