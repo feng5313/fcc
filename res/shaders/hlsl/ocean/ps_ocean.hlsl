@@ -86,7 +86,6 @@ cbuffer CB : register(b0) {
 #define windVX       r20.x
 #define windVZ       r20.y
 #define cloudDens    r20.z
-#define morphPhase   r20.w   // #2100 演化相位 CPU积分 (与 ps_clouds r11.w 同源)
 
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
@@ -277,10 +276,10 @@ float oceanCloudDensity(float3 p) {
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
     // #2100 wb 全速漂移+演化流形同步 ps_clouds (尺度 ×12500/6000);
-    // morphPhase = CPU 积分相位 (滑条零跳变, 与 ps_clouds 同源)
+    // 演化速率×5 同步 (0.05/0.04), warp 0.8 同步 (b5cb1c12 二分态)
     float2 wq = (p.xz - float2(windVX, windVZ) * time) / 12500.0;
-    float2 morph = float2(skFbm2(wq * 1.146 + morphPhase + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 1.146 - 0.8 * morphPhase + 9.7, 2, 2.5, 0.55)) - 0.44;
+    float2 morph = float2(skFbm2(wq * 1.146 + time * 0.05 * cloudEvolve + 5.2, 2, 2.5, 0.55),
+                          skFbm2(wq * 1.146 - time * 0.04 * cloudEvolve + 9.7, 2, 2.5, 0.55)) - 0.44;
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));   // #2100 同 ps_clouds
     float wc = saturate(cloudCover) * wb;
