@@ -691,30 +691,25 @@ float4 main(PS_IN i) : SV_Target {
     float pulse = pow(saturate(surgePh * 0.5 + 0.5), 2.0);  // 0→1→0 拍岸推进
     float shoreFoam; float rainFoam;
     if (r18.x > 0.5) {
-        // ── 岸沫破碎带模型 (#2100 风主令 00:53: "岸边应该自然形成浪尖泡沫
-        //    产生条件") — 3A surf-zone 物理: 波浪进入浅水 (水深<λ/2) 波陡
-        //    增大破碎。mask 场无水深 → 距岸代理 (距岸<4×带宽 = 破碎带);
-        //    破碎只在**波群相位峰**到达时发生 (涌浪拍岸节奏), 能量=
-        //    浅水系数×波群包络; Jacobian 演化场作湍流纹理调制 (连续场,
-        //    无 worley 网格)。泡沫宽滑条 = sfs 进距离/波数/带宽三处生效 ──
+        // ── #9833 岸沫=水面高度差自然形成 (风主令: 删人工范围带) ──
+        // 物理链: 浅水 shoaling (波高∝1/√水深; shoreEnv 距岸指数=水深
+        // 代理 → 岸边波高增益) → 波陡 |∇h| 增大 → 浪头破碎起沫。
+        // 无人工边界 — 泡沫范围=物理涌现 (岸边浅水自然密集/河心稀疏),
+        // shoreFoamWidth 滑条=浅水区宽度 (shoal 增益范围); 涌浪波群
+        // 节奏仍调制幅度 (拍岸呼吸感)
         float jFoam = saturate(fftFoam * 0.9 + max(-rip.z, 0.0) * 1.6);
         float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75) * foamGrain;
-        float shal = 1.0 - saturate(shoreDist / (sfs * 4.0));
-        // 波群向岸传播: 相位随距岸延迟 (岸线先破), 沿岸错相 (弧形波头);
-        // 波长 = 2.5×破碎带宽 (带内 4 个波头, 随滑条等比缩放 = 采样友好)
-        // #2100 条带根修 (#9656 岸沫纯白条带): ①相位加湍流噪声 (fineTex)
-        // 弯折平行波头 → 不规则弧/斑; ②删 0.30 常量底 (连续白线源),
-        // 幅度由泡沫纹理场驱动 → 破碎带内明暗斑块起伏, 波谷处断开
-        surgePh += (fineTex - 0.5) * 3.5;
-        // #2100 泡沫毯+节奏调制 (#9656 岸沫几条硬边界): 旧 waveGrp² 波头
-        // 条带之间完全断光 (谷=0×纹理) = 4 条平行硬边界; 参考项目泡沫=纯
-        // Jacobian 连续场无波群条带。现 波群只调制幅度 0.45~1.0 (波头到达
-        // 增强/退去残留 45% 泡沫毯, pow1.5 软化边缘), 泡沫量由连续纹理场
-        // 主导 = 无条带, 岸线自然残留泡沫斑
+        float2 e = float2(2.2, 0.0);
+        float hX = fftWaves(xzW + e, t).h;      // 主采样 wsH 复用作 hC
+        float hY = fftWaves(xzW + e.yx, t).h;
+        float shoal = 1.0 + shoreEnv * 1.6;
+        float steep = length(float2(hX - wsH, hY - wsH)) / e.x * shoal;
+        surgePh += (fineTex - 0.5) * 3.5;       // 湍流弯折波头
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
         float pulseK = lerp(0.45, 1.0, waveGrp);
-        // #9832 风主: 岸边泡沫概率×5 — saturate 前×5 低值纹理区拉满起沫
-        shoreFoam = saturate(shal * pulseK * foamTex * 5.0) * exp(-t * 0.0075);
+        float breakF = smoothstep(0.25, 0.60, steep);   // 陡浪头破碎
+        shoreFoam = saturate(breakF * 2.2) * pulseK * foamTex
+                  * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
         // #2100 触发收紧 (0.16→0.28): choppy 高陡度下 -rip.z 深凹陷遍地
