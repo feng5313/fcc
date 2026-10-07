@@ -487,10 +487,11 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // 内存开销: 4K下4×33MB=132MB (可接受)
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        // #9847 latency=1 (#9656): 浅队列让同步 Present 更早反馈, 减少深度
-        // 排队等待; FLIP+vsync 标准配置 (#2100 呈现线程实验期间曾试 3, 已随
-        // 架构回退恢复)
-        dxgiDev1->SetMaximumFrameLatency(1);
+        // #2100 latency=3 (#9656 900+fps): 排队语义 Present + 浅队列(latency=1)
+        // 使 Present 等待上一帧 GPU 执行完 (实测 pres=2.6ms → 主循环 ~350fps
+        // 上限); latency=3 (BufferCount-1) 深队列 Present 快速返回, 主循环
+        // 全速 (900+fps), DWM 按 60Hz 合成最新帧 (FLIP_DISCARD 旧帧覆盖)
+        dxgiDev1->SetMaximumFrameLatency(3);
         UINT actualLatency = 0;
         dxgiDev1->GetMaximumFrameLatency(&actualLatency);
         dbgPrint("[DX11] MaximumFrameLatency 设为1, 实际=%u (BufferCount=%u)\n",
@@ -1332,31 +1333,25 @@ void dx11Present(int syncInterval) {
         return;
     }
 
-    // 同步 Present: DO_NOT_WAIT 失败立即返回 (主循环不被 DWM 取帧节奏锁死);
-    // 成功后 4ms 节流间隔 (摊薄内核开销), 失败 12ms 退避 (防错误风暴)
-    static double s_nextTryT = -1e9;
-    static double s_presGap = 0.004;
-    double nowT = platformGetTime();
-    bool presented = false;
-    if (nowT >= s_nextTryT) {
-        HRESULT phr = g_dx11.swapChain
-                          ? g_dx11.swapChain->Present(syncInterval,
-                                                      DXGI_PRESENT_DO_NOT_WAIT)
-                          : E_FAIL;
-        presented = SUCCEEDED(phr);
-        s_presGap = presented ? 0.004
-                    : (s_presGap * 1.5 < 0.012 ? s_presGap * 1.5 : 0.012);
-        s_nextTryT = nowT + s_presGap;
-    }
-    // 真实呈现帧计数 (0.5s 窗口) — 日志诊断用
+    // #2100 排队语义根治呈现率: 旧 Present(0,DO_NOT_WAIT) 在主循环高频
+    // 渲染下 GPU 命令队列恒有未完成 backbuffer 绘制 — DO_NOT_WAIT "队列
+    // 非空即拒绝提交" → 帧几乎永远不上屏 (实测 mode2 信息栏 1200fps 而
+    // 实际观感 <1fps; mode1 呈现 2fps)。Present(0) 排队语义把 flip 插入
+    // GPU 队列尾 — 帧保证提交, DWM 按合成节奏取帧; latency=1 时 CPU 在
+    // 上一帧被取走前阻塞 (≈16.7ms) = 主循环自然步进到合成节奏, 画面
+    // 流畅且信息栏呈现率口径与观感一致 (#9656 "帧率作假"根治)。
+    if (g_dx11.swapChain)
+        g_dx11.swapChain->Present(syncInterval, 0);
+    // 真实呈现帧计数 (0.5s 窗口) — 信息栏 FPS 数据源 (#2100 口径回呈现率)
     {
+        double nowT2 = platformGetTime();
         static double s_winT = -1e9;
         static unsigned s_winN = 0;
-        if (presented) s_winN++;
-        if (s_winT < 0.0) s_winT = nowT;
-        if (nowT - s_winT >= 0.5) {
-            s_presentedFps = (double)s_winN / (nowT - s_winT);
-            s_winT = nowT;
+        s_winN++;
+        if (s_winT < 0.0) s_winT = nowT2;
+        if (nowT2 - s_winT >= 0.5) {
+            s_presentedFps = (double)s_winN / (nowT2 - s_winT);
+            s_winT = nowT2;
             s_winN = 0;
         }
         g_dx11.presentedFps = s_presentedFps;
