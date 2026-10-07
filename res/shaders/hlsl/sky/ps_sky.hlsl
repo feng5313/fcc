@@ -296,11 +296,18 @@ float3 starField(float3 rd, float intensity) {
                     + 0.040 * sin(lon * 3.0 - 1.5083)
                     + 0.022 * sin(lon * 5.0 + 1.8917);
         float db = bd - bandC;
-        // #2100 风主令23:33: 银河宽度×0.66 — db域统一缩放 1/0.66=1.5152,
+        // #2100 银河宽度×0.66 — db域统一缩放 1/0.66=1.5152,
         // 下游 core/haze/gc/centerDark/rift暗缝/红框边 全部按比例收窄
         // (带缘雾扰动 fogW*0.15 保持db域值 → 物理 raggedness 同步×0.66,
         // 造型比例不变)
         db *= 1.5152;
+        // #2100 带外早退: |db|>2.6 时 core≈exp(-110) haze≈exp(-38) 全部
+        // 指数归零, 密星 densM=0 (残 0.03×pow5 底亮 ≈1/255 不可见) —
+        // 23 octaves 3D fbm + 密星 3 层全跳过 (深夜天空 ~90% 像素, GPU
+        // Prof 实测 sky 为渲染最大头)。fogW 扰动域 ±0.075 已含在余量内。
+        // (SIMT: quad 混合区两边都执行, 大片带外区域整 quad 真跳过)
+        float band = 0.0;
+        if (abs(db) <= 2.6) {
         // 带宽沿银经变化 — #9750 硬边界根修: 旧 lon*1.7 非 2π 周期, atan2 在
         // lon=±π 回绕 → wMod 0.842→1.292 跳变 54% → 带核 (∝σ²) 亮度翻倍 =
         // 实测银河右侧 1px 硬边 (fine_profile y=160: x=764 56 → x=766 38,
@@ -318,7 +325,7 @@ float3 starField(float3 rd, float intensity) {
         float wF = wMod * 0.60;
         float core = exp(-db * db * (32.0 / (wMod * wMod)));      // 主带窄核
         float haze = exp(-dbF * dbF / (wF * wF * 0.25)) * 0.24;   // 外缘薄雾
-        float band = core + haze;
+        band = core + haze;
         // #2100下移: 亮弧包络以带内经度 lonC=-0.5172 (新带心rq_p) 为峰,
         // 反方向光滑归零 (2π 周期无硬边)
         band *= pow(saturate(0.5 + 0.5 * cos(lon + 0.5172)), 2.2);
@@ -430,6 +437,7 @@ float3 starField(float3 rd, float intensity) {
             tintM = lerp(tintM, tintExt, 0.72);
             col += tintM * exp(-gM) * bM * mwGate * (m == 2 ? 0.85 : 1.0);
         }
+        } // 带外早退闭合 (|db|>2.6)
         // ── #2100 全天微星: 白噪声星表桶查找 (#9656 格子纹终局) ──
         // 格子hash各变体"每格一星"拓扑=格子纹根源, 柏林噪声密度受限;
         // 白噪声球面均匀星表 (C++ 生成 t8/t9) = 位置完全去相关, 数学上
