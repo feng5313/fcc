@@ -195,7 +195,9 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     float3 sunTint = skSunTransmit(sunElev, turbidity);
     float glowBroad = pow(saturate(cosSun * 0.5 + 0.5), 6.0) * 0.25;
     float glowMid = pow(saturate(cosSun), 24.0) * 0.55;
-    float glowTight = pow(saturate(cosSun), 320.0) * 1.6;
+    // #9656 太阳盘直径减半 (风主: 太阳太大): pow 指数×4 = 角半径减半
+    // (7.5°→3.75° 直径)
+    float glowTight = pow(saturate(cosSun), 1280.0) * 1.6;
     col += sunTint * (glowBroad + glowMid + glowTight) * mieAmt * dayF * (0.35 + 0.65 * g);
 
     // ── 夜间: 月光晕 + 月色天空抬升 ──

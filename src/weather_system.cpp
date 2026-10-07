@@ -395,14 +395,22 @@ void frameUpdate(float dt) {
     float azOffset = p.sunAzimuth - 180.0f;
     float sunYaw = ((t - 12.0f) / 12.0f) * 180.0f + azOffset;
     float elevNorm = sinf(2.0f * 3.14159265f * (t - 6.0f) / 24.0f);
-    float sunElev = elevNorm * p.sunMaxElev;
+    // #9656 夜间加深: 夜侧下沉幅值平滑切换到 ≥45° (午夜 -45° 深夜)
+    float ampD = p.sunMaxElev
+               + (((p.sunMaxElev > 45.0f) ? p.sunMaxElev : 45.0f) - p.sunMaxElev)
+                 * smoothstepf(0.0f, -0.25f, elevNorm);
+    float sunElev = elevNorm * ampD;
     yawElevToDir(sunYaw, sunElev, g_state.sunDir);
 
-    // 月亮: 反相 (+12h), 高度略低 (同方位偏移 — 同一天球)
+    // 月亮: 反相 (+12h), 高度略低; 夜深同步 (幅值 ≥40°)
     float tm = fmodf(t + 12.0f, 24.0f);
     float moonYaw = ((tm - 12.0f) / 12.0f) * 180.0f + azOffset;
     float elevNormM = sinf(2.0f * 3.14159265f * (tm - 6.0f) / 24.0f);
-    float moonElev = elevNormM * p.sunMaxElev * 0.85f;
+    float ampDayM = p.sunMaxElev * 0.85f;
+    float ampM = ampDayM
+               + (((ampDayM > 40.0f) ? ampDayM : 40.0f) - ampDayM)
+                 * smoothstepf(0.0f, -0.25f, elevNormM);
+    float moonElev = elevNormM * ampM;
     yawElevToDir(moonYaw, moonElev, g_state.moonDir);
 
     // 昼夜因子 (与 shader skSkyRadiance 同曲线)
