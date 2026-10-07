@@ -76,10 +76,11 @@ Texture2D maskTex  : register(t2);    // 天空线框 mask (R8, 图片UV)
 Texture2D obstTex  : register(t3);    // 遮挡层1: 障碍线框 (Prop/Face/Cloth)
 Texture2D forestTex : register(t4);   // 遮挡层2: 树林线框 (#9641 树冠遮挡天空)
 Texture2D grassTex : register(t5);    // 遮挡层3: 草地线框 (#9641 草丛遮挡天空)
-StructuredBuffer<float4> starBuf : register(t6);  // 真实亮星表 (#9656二轮)
+StructuredBuffer<float4> starBuf : register(t6);  // 真实星表 (Yale BSC, 桶序)
 Texture2D cloudPrevTex : register(t7); // #2100 上一快照 (时域混合 crossfade 源)
 StructuredBuffer<float4> microBuf : register(t8);     // #2100 微星表 (白噪声)
 StructuredBuffer<uint2> microCell : register(t9);     // #2100 桶索引 (start,count)
+StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表桶索引
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -131,6 +132,26 @@ float4 skStarCellular(float2 sc, float2 seed, float gate, out float scoreWin) {
     return bestv;
 }
 
+// #2100风主八轮: 星场专用正确梯度噪声 — 共享 skNoise3 梯度
+// normalize(h)*2-1 = 单位向量再线性变换, 分量偏斜 [-2.15,0.15]
+// (方向性偏差 → 双噪声交集峰锁在格点 = 柏林星场"格子纹"顽固根源,
+// 实测放大图斜向行列结构)。星场独立使用正确单位向量梯度。
+// (共享 skFbm3 服务银河/云的已认可观感, 不动)
+float starNoise3(float3 p) {
+    float3 i = floor(p), f = frac(p);
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // quintic C2
+    float n = 0.0;
+    [unroll] for (int c = 0; c < 8; c++) {
+        float3 o = float3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
+        float3 g = normalize(skHash13(i + o) * 2.0 - 1.0);  // 正确: 单位向量
+        n += dot(g, f - o)
+           * ((c & 1) ? u.x : 1.0 - u.x)
+           * (((c >> 1) & 1) ? u.y : 1.0 - u.y)
+           * (((c >> 2) & 1) ? u.z : 1.0 - u.z);
+    }
+    return saturate(n * 1.2 + 0.5);
+}
+
 float3 starField(float3 rd, float intensity) {
     float night = (1.0 - dayF);
     if (rd.y < 0.01 || night < 0.03 || intensity <= 0.001) return 0.0;
@@ -146,89 +167,65 @@ float3 starField(float3 rd, float intensity) {
     float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0); // 屏幕像素/弧度
 
     float3 col = 0.0;
-    // 强度→密度 (#9624-11): 高强度时星等幂律放松 (更多暗星可见)
-    // #2100风主五轮 格子纹根治: 背景星3层 hash 格网 (87%/40%/38% 存活
-    // + 格距 15.6/45/116px = "单像素恒星格子纹"主源) 全部柏林噪声化 —
-    // 双幂律交集尖峰, 位置连续随机无格子拓扑; 频率分层=星等大小分层,
-    // 闪烁相位/色温用连续噪声 (同一星同相位同色, 相邻星不同)。
-    // dens: 高强度 gate 放松 → 密度升 (不提亮)
-    float dens = saturate((intensity - 1.0) * 0.35);
-    [unroll] for (int layer = 0; layer < 3; layer++) {
-        float fs = (layer == 0) ? 46.0 : (layer == 1) ? 128.0 : 350.0;
-        float amp = (layer == 0) ? 2.5f : (layer == 1) ? 6.0f : 14.0f;
-        // #风主七轮: 密度语义 — 亮度不随强度 (原 ×(1+0.5dens) 违反)
-        float3 ps = rq * fs + layer * 71.3;
-        float nA = skFbm3(ps, 1, 2.0, 0.5);
-        float nB = skFbm3(ps + 17.7, 1, 2.0, 0.5);
-        float peak = pow(saturate(nA), 4.0) * pow(saturate(nB), 4.0);
-        float gateB = lerp(0.012, 0.004, dens)
-                    * ((layer == 0) ? 1.0f : (layer == 1) ? 0.7f : 0.5f);
-        float starB = saturate((peak - gateB) * 12.0);
-        if (starB <= 0.0) continue;
-        float bright = peak * starB * amp;
-        if (bright < 0.0015) continue;
-        // 闪烁: 相位/频率 = 连续噪声 (各星独立, 低频 0.05~0.26Hz);
-        // 云量耦合 (晴空近宁静), 远层小星闪得最欢
-        float hTw = skFbm3(ps * 0.7 + 23.9, 1, 2.0, 0.5);
-        float hFq = skFbm3(ps * 1.3 + 57.1, 1, 2.0, 0.5);
-        float twA = 0.65 + 0.35 * sin(time * (0.31 + 1.31 * hFq) + hTw * 61.7)
-                              * sin(time * (0.47 + 1.17 * hTw) + hFq * 23.9);
-        float tw = lerp(1.0, twA,
-                        (layer == 2 ? 0.92 : 0.5) * horizExt
-                        * lerp(0.15, 1.0, saturate(cloudCov)));
-        // B-V 色温: 低频连续噪声 (蓝54.5%/蓝白25.1%/白11.5%/暖9% 实测分布)
-        float bv = skFbm3(ps * 0.21 + 17.3, 1, 2.0, 0.5);
-        float3 tint = lerp(float3(0.70, 0.82, 1.00), float3(0.93, 0.95, 1.00),
-                           saturate(bv * 2.0));
-        tint = lerp(tint, float3(1.00, 0.90, 0.75),
-                    saturate((bv - 0.5) * 2.0));
-        tint = lerp(tint, float3(1.00, 0.71, 0.51),
-                    saturate((bv - 0.8) * 5.0));
-        // #9850 星色增强: 居中放大 1.7x (蓝更蓝/橙更红)
-        tint = saturate(0.5 + (tint - 0.5) * 1.7);
-        col += tint * bright * tw;
-    }
-    // ── 真实亮星表: 星座骨干 (猎户/北斗/仙后/天鹅/天蝎/夏季三角/冬季六边…)
-    //    星等→亮度指数 + 尺寸分层; 亮星弱闪 (真实大气: 亮星视宁静度更高) ──
+    // ── 真实星表 t6/t10 (#风主十一轮: Yale BSC 全量 9069 颗, 真实
+    //    RA/Dec/星等/光谱色卡, 数据源 open-sky/stars.js)。
+    //    桶 CSR 索引 3x3 邻桶查找 (均 0.28 星/桶 ≈ 2.5 星/像素)。
+    //    星表数据在锚定域 (C++ T_eq 已乘, 猎户群入画面可见带), 桶查找
+    //    前把 rq 转到锚定域 (rqA = T_eq^T·rq); 银河/微星域不动。
+    //    星等→亮度: 每等 ×2.05 (视觉可辨层次); 色卡饱和度 ×1.5 ──
     {
-        static const float3 kTint[4] = {
-            float3(0.70, 0.79, 1.00),   // 0 蓝白 (B/A型)
-            float3(1.00, 1.00, 1.00),   // 1 白
-            float3(1.00, 0.93, 0.78),   // 2 黄 (G/K)
-            float3(1.00, 0.72, 0.50),   // 3 橙红 (M型)
-        };
-        uint ns = 0, stride4 = 0;
-        starBuf.GetDimensions(ns, stride4);
-        ns /= 2;   // 每星2×float4 (dir+meta)
-        [loop] for (uint k = 0; k < ns; k++) {
-            float4 sd = starBuf[k * 2 + 0];
-            float4 mt = starBuf[k * 2 + 1];
-            // 赤道系 → 世界 (R·dir)
-            float3 dir = float3(dot(rotM0.xyz, sd.xyz), dot(rotM1.xyz, sd.xyz),
-                                dot(rotM2.xyz, sd.xyz));
-            float chord2 = max(2.0 - 2.0 * dot(rd, dir), 0.0);
-            float mag = sd.w;
-            float amp = exp(-(mag + 1.5) * 0.58) * 5.5 * mt.z;
-            float sig = lerp(3.8, 1.4, saturate((mag + 1.5) / 3.8)) * mt.y / pxPerRad;
-            float g = chord2 / (2.0 * sig * sig);
-            // 核 + 光晕 — #9746: 光晕收紧 (旧 exp(-g*0.14)=光斑半径4.5σ+
-            // 幅0.38 → 高强度下大颗光斑; 现 0.35/0.22 紧贴核缘)
-            float core = exp(-g) + 0.22 * exp(-g * 0.35);   // 核 + 光晕
-            // 亮星闪烁 (#9746): 同背景星低频独立方案 — 亮星视宁静度更高
-            // (真实大气), 幅度±20%且更慢; 云量耦合同款
-            float h = frac(mag * 13.73 + 0.31);
-            float hTw = frac(h * 7.13);
-            float twA = 0.80 + 0.20 * sin(time * (0.23 + 0.71 * h) + hTw * 71.3)
-                                    * sin(time * (0.41 + 0.63 * hTw) + h * 19.7);
-            float tw = lerp(1.0, twA,
-                            0.40 * horizExt * lerp(0.15, 1.0, saturate(cloudCov)));
-            // #2100: 亮星档内逐星抖动 (固定4色=最显眼星无变化, "颜色单一"
-            // 主因之一); 每通道±12%围绕光谱型基准色 = 同类星自然色散
-            float3 jit = float3(skHash12(float2(sd.w, mt.y) * 71.3),
-                                skHash12(float2(mt.z, sd.w) * 47.9),
-                                skHash12(float2(mt.y, mt.z) * 29.7));
-            float3 tint = saturate(kTint[(int)mt.x] * (0.88 + 0.24 * jit));
-            col += tint * core * amp * tw;
+        static const float3x3 kStarT = float3x3(
+            0.993490, -0.104420, 0.045551,
+            0.038157, 0.681745, 0.730595,
+            -0.107343, -0.724100, 0.681290);   // T_eq 本身 (rqA=T·rq,
+        // 与 sd=T·eq 同域; 正交保内积 dot(T·rq,T·eq)=dot(rq,eq))
+        float3 rqA = mul(kStarT, rq);
+        float azS = atan2(rqA.x, rqA.z);
+        float elS = asin(clamp(rqA.y, -1.0, 1.0));
+        float gxS = (azS / 6.2831853 + 0.5) * 256.0;
+        float gyS = (elS / 3.14159265 + 0.5) * 128.0;
+        [unroll] for (int dyS = -1; dyS <= 1; dyS++) {
+            [unroll] for (int dxS = -1; dxS <= 1; dxS++) {
+                uint cx = (uint)((int)floor(gxS) + dxS) & 255u;
+                int  cyi = (int)floor(gyS) + dyS;
+                if (cyi < 0 || cyi > 127) continue;
+                uint2 sc = starCell[cyi * 256 + cx];
+                uint cnt = min(sc.y, 64u);
+                [loop] for (uint k = 0; k < cnt; k++) {
+                    uint si = (sc.x + k) * 2u;
+                    float4 sd = starBuf[si];       // dir_eq.xyz, mag (锚定域)
+                    float4 mt = starBuf[si + 1u];  // rgb 色卡
+                    float mag = sd.w;
+                    // 星等→点尺寸 (#风主十二轮: 星座恒星 ≤3x3px 严格,
+                    // 核+晕边界 ~1.5px 半径)
+                    float sigPx = lerp(0.78, 0.55, saturate((mag + 1.5) / 5.0));
+                    // 远星剔除 (光晕边界 ~2σ; 差向量防消差)
+                    float rMax = 2.1 * sigPx / pxPerRad;
+                    float3 dvS = rqA - sd.xyz;
+                    float chord2 = dot(dvS, dvS);
+                    if (chord2 > rMax * rMax) continue;
+                    // 星等→HDR 强度: 每等 ×2.05; #风主十二轮: 整体×2
+                    // (mag-1.5→13 / 0→8.6 / 2→2.05 / 4→0.49, 层次拉开)
+                    float amp = 13.0 * exp2(-(mag + 1.5) * 1.036);
+                    float sig = sigPx / pxPerRad;
+                    float g = chord2 / (2.0 * sig * sig);
+                    float core = exp(-g) + 0.15 * exp(-g * 1.0);
+                    // 亮星闪烁: 低频独立 (亮星视宁静度高, ±20%更慢)
+                    float h = frac(mag * 13.73 + 0.31);
+                    float hTw = frac(h * 7.13);
+                    float twA = 0.80 + 0.20 * sin(time * (0.23 + 0.71 * h) + hTw * 71.3)
+                                            * sin(time * (0.41 + 0.63 * hTw) + h * 19.7);
+                    float tw = lerp(1.0, twA,
+                                    0.40 * horizExt * lerp(0.15, 1.0, saturate(cloudCov)));
+                    // 真实光谱色卡: 饱和度 ×1.5 居中增强 (B-V 色温可辨);
+                    // ±6% 逐星抖动 = 同类星自然色散
+                    float3 jit = 0.94 + 0.06 * float3(skHash12(float2(mag, si) * 71.3),
+                                                      skHash12(float2(si, mag) * 47.9),
+                                                      skHash12(float2(mag + si, si) * 29.7));
+                    float3 tint = saturate(0.5 + (mt.rgb - 0.5) * 1.5) * jit;
+                    col += tint * core * amp * tw;
+                }
+            }
         }
     }
     // ── 4行星 (金星/火星/木星/土星): CB 世界方向(含天球旋转), 圆盘+光晕
@@ -242,13 +239,14 @@ float3 starField(float3 rd, float intensity) {
         };
         float4 pl[4] = { planet0, planet1, planet2, planet3 };
         [unroll] for (int pi = 0; pi < 4; pi++) {
-            float chord2 = max(2.0 - 2.0 * dot(rd, pl[pi].xyz), 0.0);
-            // #9746: 圆盘直径 ≤8px — σ=1.8px, core 半径 2σ=3.6px;
-            // 光晕紧贴 (旧 σ3.4+宽晕 exp(-g*0.1)·0.45 → 近地大光团)
-            float sigP = 1.8 / pxPerRad;
+            float3 dvP = rd - pl[pi].xyz;
+            float chord2 = dot(dvP, dvP);
+            // #风主十轮: 行星同恒星 ≤6px — σ=1.4px (边界 3px 半径),
+            // 晕收紧贴核缘
+            float sigP = 1.4 / pxPerRad;
             float g = chord2 / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
-            float halo = exp(-g * 0.35) * 0.30;
+            float halo = exp(-g * 0.55) * 0.25;
             col += kPCol[pi] * (core + halo) * pl[pi].w;
         }
     }
@@ -379,10 +377,11 @@ float3 starField(float3 rd, float intensity) {
          // (0.24°/0.1° 特征 = 屏 8px/3px 细粒), 星沙门 0.30→0.15 加密
          float nebFine = skFbm2(float2(lon * 260.0, wel * 520.0), 2, 2.4, 0.55);
          float nebFine2 = skFbm2(float2(lon * 640.0 + 7.7, wel * 1280.0), 2, 2.4, 0.55);
-         float grainMW = 0.55 + 0.45 * nebFine * nebFine2;
-         col += mwCol * (core * rift * neb * coreDark * 0.06
-                         + mwI * mwI * 2.5) * centerDark * grainMW
-              * (0.5 + 0.5 * dens) * mwGate * 2.0;
+          float grainMW = 0.55 + 0.45 * nebFine * nebFine2;
+          float dens = saturate((intensity - 1.0) * 0.35);   // 高强度→银河密度升
+          col += mwCol * (core * rift * neb * coreDark * 0.06
+                          + mwI * mwI * 2.5) * centerDark * grainMW
+               * (0.5 + 0.5 * dens) * mwGate * 2.0;
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         // #9750: 密星**无阈值门控** — 亮度连续乘 densM (旧 thrM 在带缘阶跃
         // = 硬边界主因), 硬边彻底消除
@@ -399,7 +398,7 @@ float3 starField(float3 rd, float intensity) {
             float elC  = (cellM.y + spM.y) * SKY_PI / (cs * 2.0);
             float ceM = cos(elC);
             float3 dirM = float3(sin(lonC) * ceM, sin(elC), cos(lonC) * ceM);
-            float ch2 = max(2.0 - 2.0 * dot(rq, dirM), 0.0);  // 赤道系比较(随天球转)
+            float ch2 = dot(rq - dirM, rq - dirM);  // 差向量防消差(随天球转)
             float sgM = ((m == 0) ? 0.5 : (m == 1) ? 0.8 : 1.15) / pxPerRad;
             float gM = ch2 / (2.0 * sgM * sgM);
             float bM = pow(skHash12(cellM + 13.7), 5.0) * (0.03 + 0.95 * densM);
@@ -439,37 +438,48 @@ float3 starField(float3 rd, float intensity) {
         // 拉高见更多暗星 (星距 ~8px→~3.2px); 亮度=rank 幂律固定分布。
         // 桶 256x128 (赤道系 equirect), 星点 σ0.55px 跨桶 → 3x3 邻桶查询
         {
-            float densG = saturate((intensity - 1.0) * 1.1);
+            float densG = saturate((intensity - 0.5) * 1.1);   // 0.5零点: 低强度也有星
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - 0.85 * densG;
                 float azC = atan2(rq.x, rq.z);
                 float elC = asin(clamp(rq.y, -1.0, 1.0));
-                float gx = (azC / 6.2831853 + 0.5) * 256.0;
-                float gy = (elC / 3.14159265 + 0.5) * 128.0;
+                float gx = (azC / 6.2831853 + 0.5) * 1024.0;
+                float gy = (elC / 3.14159265 + 0.5) * 512.0;
                 float sgMs = 0.55 / pxPerRad;         // 单像素星 σ
                 [unroll] for (int dyC = -1; dyC <= 1; dyC++) {
                     [unroll] for (int dxC = -1; dxC <= 1; dxC++) {
-                        uint cx = (uint)((int)floor(gx) + dxC) & 255u;
+                        uint cx = (uint)((int)floor(gx) + dxC) & 1023u;
                         int  cyi = (int)floor(gy) + dyC;
-                        if (cyi < 0 || cyi > 127) continue;
-                        uint2 sc = microCell[cyi * 256 + cx];
-                        uint cnt = min(sc.y, 8u);
+                        if (cyi < 0 || cyi > 511) continue;
+                        uint2 sc = microCell[cyi * 1024 + cx];
+                        uint cnt = min(sc.y, 16u);
                         [loop] for (uint k = 0; k < cnt; k++) {
                             uint si = (sc.x + k) * 2u;
                             float4 sd = microBuf[si];       // dir_eq.xyz, rank
                             if (sd.w < rankGate) continue;
-                            float chM = max(2.0 - 2.0 * dot(rq, sd.xyz), 0.0);
-                            float gM = chM / (2.0 * sgMs * sgMs);
-                            float core = exp(-gM);
-                            if (core < 0.004) continue;
                             float4 mtM = microBuf[si + 1u]; // tint, twPhase
-                            // 亮度: rank 幂律星等分布 (固定, 不随强度)
-                            float bM = pow(sd.w, 3.0) * 1.6;
-                            // 低频闪烁: 桶噪声相位独立
+                            // #风主九轮: 屏幕空间严格单像素 — 无视窗口
+                            // 缩放/分辨率; #风主十三轮格子纹根修: 旧 1px
+                            // 弦长门控在星中心近像素边界时同时点亮相邻
+                            // 2 像素 (横界→横哑铃/角→对角) = 大量星的
+                            // 0°/90°/45° 方向偏好 = 方格纹 (实测 NND 方向
+                            // 直方图峰/中位 1.63>1.6 阈值)。收紧到 0.5px:
+                            // 每星只点亮最近像素中心 (唯一), 哑铃归零;
+                            // 像素角落星 (~21%) 不亮 = 密度×0.79 无感。
+                            // chM 用差向量 (2-2·dot 在 dot≈1 时灾难性
+                            // 消差, 0.5px² ≈1.6e-7 与 float 误差同量级)
+                            float3 dvM = rq - sd.xyz;
+                            float chM = dot(dvM, dvM);
+                            float pxCh = 0.5 / pxPerRad;
+                            if (chM > pxCh * pxCh) continue;
+                            // 亮度/颜色强差异化 (pow4 星等跨4量级);
+                            // #风主十二轮: ×0.66 (密度x10 后防星海过亮)
+                            float bM = pow(sd.w, 4.0) * 4.0;
                             float twM = 0.8 + 0.2 * sin(time * (0.9 + mtM.y)
                                                        + mtM.y * 71.3);
-                            // 色温: 蓝白→白→暖 连续
+                            // 色温: 饱和度×1.5 (中亮星显色, 亮星白)
+                            float satM = 1.0 - sd.w * 0.55;
                             float3 tM = lerp(float3(0.70, 0.82, 1.00),
                                              float3(0.93, 0.95, 1.00),
                                              saturate(mtM.x * 2.0));
@@ -477,7 +487,8 @@ float3 starField(float3 rd, float intensity) {
                                       saturate((mtM.x - 0.5) * 2.0));
                             tM = lerp(tM, float3(1.00, 0.71, 0.51),
                                       saturate((mtM.x - 0.8) * 5.0));
-                            col += tM * core * bM * twM * bandGate;
+                            tM = lerp(float3(0.93, 0.93, 0.93), tM, satM * 1.5);
+                            col += tM * bM * twM * bandGate;
                         }
                     }
                 }
@@ -539,19 +550,24 @@ float4 moonDisk(float3 rd, float3 md) {
     // 地照: 暗面微弱蓝光 (地球反照)
     float earthshine = 0.012 * (1.0 - lam) * smoothstep(0.0, 0.35, moonPhase)
                      * smoothstep(1.0, 0.3, abs(moonPhase - 0.5) * 2.0 + 0.3);
-    float3 col = moonColor * albedo * (lam + earthshine) * moonI * 2.4;
+    // #风主七轮: 自发光 — ×2.4 tonemap 后 ~0.46 灰 (无光感), ×9 = HDR
+    // 亮部 tonemap 纯白 + 月海纹理保持
+    float3 col = moonColor * albedo * (lam + earthshine) * moonI * 9.0;
     float edge = smoothstep(1.0, 0.92, r2);             // 临边
     return float4(col, edge);
 }
 
 // 月晕 (薄, 加性 — 盘外)
+// #风主七轮: 外圈硬边界根修 — 旧 if(angDeg>radius*2.6)return 0 截止在
+// smoothstep(radius*5, radius*2, angDeg) 值仍 0.8 处 = 硬切; 截止点移到
+// smoothstep 归零点外, exp+smoothstep 双衰减自然趋零
 float3 moonGlow(float3 rd, float3 md) {
     float cosA = dot(rd, md);
     float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
     float radius = 1.24;
-    if (angDeg > radius * 2.6) return 0.0;
+    if (angDeg > radius * 5.2) return 0.0;
     return moonColor * moonI * exp(-angDeg / (radius * 1.6)) * 0.10
-         * smoothstep(radius * 5.0, radius * 2.0, angDeg);   // #9851 月晕远端平滑(参考月亮无bloom, 淡晕防截止跳变)
+         * smoothstep(radius * 5.0, radius * 2.0, angDeg);
 }
 
 // ----------------------------------------------------------------------------
