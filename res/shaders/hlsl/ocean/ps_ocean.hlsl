@@ -256,6 +256,21 @@ FftSum fftWaves(float2 xz, float dist) {
     return s;
 }
 
+// 纯高度采样 (#2100 性能: 岸沫 shoaling 差分只需 .h — fftWaves 全量
+// 多取法线/泡沫 2 纹理/级联全白采样)。h 表达式与 fftWaves 严格一致
+float fftHeight(float2 xz, float dist) {
+    float h = 0.0;
+    [unroll] for (int c = 0; c < 2; c++) {
+        float4 sc = (c == 0) ? r16 : r17;
+        float2 uv = xz * sc.xy;
+        float tileLen = 1.0 / max(min(sc.x, sc.y), 1e-6);
+        float fade = saturate(1.0 - dist / (tileLen * 55.0));
+        if (fade <= 0.0) continue;
+        h += fftDispTex.Sample(sampW, float3(uv, (float)c)).y * sc.z * fade;
+    }
+    return h;
+}
+
 // ----------------------------------------------------------------------------
 // 云影 (#2100): 与 ps_clouds.hlsl cloudShape 同式复刻 (跨文件同步! ps_clouds
 // 改形态时此处必须同步) — 云层密度场逐点对齐可见云。省略细节侵蚀 (仅影响
@@ -727,8 +742,8 @@ float4 main(PS_IN i) : SV_Target {
         // (岸沫概率增强); 增强源=波陡 (浅水 shoaling 增益, 岸边浪头物理
         // 增强) — 阈值0.25定标未验(位移场量级未知)只作增量不作主源
         float2 e = float2(2.2, 0.0);
-        float hX = fftWaves(xzW + e, t).h;
-        float hY = fftWaves(xzW + e.yx, t).h;
+        float hX = fftHeight(xzW + e, t);      // #2100 纯高度 (省 norm/foam 采样)
+        float hY = fftHeight(xzW + e.yx, t);
         float shoal = 1.0 + shoreEnv * 1.6;
         float steep = length(float2(hX - wsH, hY - wsH)) / e.x * shoal;
         float breakF = smoothstep(0.25, 0.60, steep);

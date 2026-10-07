@@ -57,6 +57,27 @@ float4 main(PS_IN i) : SV_Target {
     float lumaMin = min(lumaMinNS, lumaMinSWSE);
     float lumaMax = max(lumaMaxNS, lumaMaxSWSE);
 
+    // #2100 平坦早退 (FXAA 3.11 reference early-exit, PRESET39 绝对阈
+    // 1/128≈2/255): 局部 luma+alpha 双平坦 = 无边缘无透明梯度 → 跳过
+    // 4 次方向采样 (屏幕大像素主体是平坦区; 旧版全像素付 9 tap)。
+    // alpha 守卫: 图片周边 PREMULTIPLIED 软阴影 luma 可能平坦但 alpha
+    // 有梯度 — 只查 luma 会跳过方向平滑导致透明边锯齿, 故双条件。
+    // 早退输出=rgbaM(±dither噪声差≤1/255, 与旧5tap噪声均值不可分辨);
+    // 高/超高档仍做子像素混合 (5tap已加载零额外成本)
+    {
+        float aMin = min(min(rgbaNW.a, rgbaNE.a), min(rgbaSW.a, rgbaSE.a));
+        float aMax = max(max(rgbaNW.a, rgbaNE.a), max(rgbaSW.a, rgbaSE.a));
+        if (lumaMax - lumaMin < 2.0 / 255.0 && aMax - aMin < 2.0 / 255.0) {
+            float4 outF = rgbaM;
+            if (quality.w > 0.0) {
+                float4 avgF = (rgbaNW + rgbaNE + rgbaSW + rgbaSE
+                               + rgbaM * 2.0) / 6.0;
+                outF = lerp(outF, avgF, saturate(quality.w));
+            }
+            return float4(outF.rgb, outF.a);
+        }
+    }
+
     float2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
     dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
