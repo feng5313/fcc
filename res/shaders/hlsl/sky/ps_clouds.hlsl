@@ -127,14 +127,9 @@ float cloudShape(float3 p) {
     // weather_coverage = coverage · weather.b; remap(base·g, 1-wc, 1)·wc
     // 旧 thr=0.80-0.65·wcEff 是按已损坏纹理(平场0.108)标定的错误映射 —
     // 烘焙修复后 R=PW μ0.63/G μ0.71 (与 Python 模拟一致), 直接用参考式
+    // #2100 [实验] 禁用硬门控: 真纹理的PW细胞自带聚类 (旧"弥散无团"是
+    // 平场纹理无细胞所致), 掠射视线穿门控单元=瓦片伪影 (cloud_v14)
     float wb = lerp(0.15, 1.0, skFbm2(q.xz * 0.60 + 77.7, 2, 2.5, 0.55));
-    // 中尺度团簇硬门控 (#2100 参考对齐): 参考weather.bmp存在真零区 —
-    // 旧 wb 下限0.15永不为零 → 掠射视线穿10~30km云场全部积累成"白纱"
-    // (cov0.5实测整幅蒙灰); 参考的蓝天隙=coverage真零块。门限随cov反向
-    // 移动: 低cov大片隙 (隙区 wMid<阈值 → wb=0), 高cov仅小块隙
-    float wMid = skFbm2(q.xz * 2.2 + 55.5, 2, 2.5, 0.55);
-    float gapThr = lerp(0.72, 0.22, saturate(coverage));
-    wb *= smoothstep(gapThr - 0.12, gapThr + 0.12, wMid);
     float wc = saturate(coverage) * wb;
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
     base *= wc;
