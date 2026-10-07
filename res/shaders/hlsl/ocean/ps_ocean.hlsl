@@ -270,17 +270,17 @@ float oceanCloudDensity(float3 p) {
     // (天空 R=wv+pf(1-wv) μ0.885 窄幅); 影子软效果无需纹理级细节
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
-    // #2100 wb 宽幅同式 (ps_clouds L137 直译; 尺度 0.30·12500/6000=0.625)
-    float wb = saturate((skFbm2(q.xz * 0.625 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    // #2100 wb 宽幅同式 (ps_clouds 直译; 尺度 1.20·12500/6000=2.5)
+    float wb = saturate((skFbm2(q.xz * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     float wc = saturate(cloudCover) * wb;
     float evMul = 1.0;
     if (cloudEvolve > 0.01) {
-        float ph = time * cloudEvolve * (5.0 / 60.0);
-        // #2100 演化场尺度同步 ps_clouds (q_sky·1.00/0.60 → ·2.083/1.25)
+        // #2100 演化场尺度同步 ps_clouds (q_sky·1.00/0.60 → ·2.083/1.25);
+        // 相位连续化同步 (frac 整数边界 = 移动弧环, 天空端已修)
+        float ph = time * cloudEvolve * (5.0 / 60.0) * 6.2831853;
         float v1 = skFbm2(q.xz * 2.083 + 17.0, 2, 2.7, 0.55);
         float v2 = skFbm2(q.xz * 1.250 + 91.0, 2, 2.7, 0.55);
-        float local = frac(ph + v1 * 1.05 + v2 * 0.42);
-        float tt = 0.5 - 0.5 * cos(local * 6.2831853);
+        float tt = 0.5 - 0.5 * cos(ph + (v1 * 1.05 + v2 * 0.42) * 6.2831853);
         evMul = 0.55 + 0.90 * tt;      // 乘法浓度 (同步 ps_clouds)
     }
     // 覆盖 remap 参考式同构 (ps_clouds L134-135): presence=base·hp>1-wc
