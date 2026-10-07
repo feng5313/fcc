@@ -211,8 +211,9 @@ float lightOpticalDepth(float3 p, float3 L) {
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
     // #2100 光od与视od同标度 (物理一致): 视 extK 0.20→0.023 重标定后
-    // 保持 9:1 掠射补偿比例不变 (0.60→0.069)
-    return density * 0.069 * cd * ls * 3.0;
+    // 保持 9:1 掠射补偿比例不变 (0.60→0.069); 高端 densGain 同步 (浓云深影)
+    return density * 0.069 * lerp(1.0, 4.0, smoothstep(0.5, 1.0, density))
+         * cd * ls * 3.0;
 }
 
 float4 main(PS_IN i) : SV_Target {
@@ -325,8 +326,10 @@ float4 main(PS_IN i) : SV_Target {
     // #2100 密度滑条全域重标定 (风主: 密度0.05云层仍然太厚重): 旧 0.20
     // 标定下 density=0.05 垂直 od≈4.3 (e^-4.3=0.013) = 最低档仍不透明,
     // 滑条全域只有"厚→极厚"无薄纱区。新 0.023: 0.05→od≈0.5 薄纱透光 /
-    // 0.3(默认)→od≈3 立体 / 1.0→od≈10 浓厚 — 与光od同系数保物理一致
-    float extK = density * 0.023;
+    // 0.3(默认)→od≈3 立体 / ≥0.5 高端×4 平滑增益 (风主: 拉满不够厚实 —
+    // 线性 od(1.0)≈7 仍偏透, ×4 后 od≈33 浓云厚实); 低段≤0.5 精确不变
+    float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
+    float extK = density * 0.023 * densGain;
     float3 Lacc = 0.0;
     float T = 1.0;
 
