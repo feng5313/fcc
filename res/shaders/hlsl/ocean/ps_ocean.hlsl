@@ -276,6 +276,7 @@ float oceanCloudDensity(float3 p) {
     float2 morph = float2(skFbm2(wq * 1.146 + time * 0.05 * cloudEvolve + 5.2, 2, 2.5, 0.55),
                           skFbm2(wq * 1.146 - time * 0.04 * cloudEvolve + 9.7, 2, 2.5, 0.55)) - 0.44;
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));   // #2100 同 ps_clouds
     float wc = saturate(cloudCover) * wb;
     // 覆盖 remap 参考式同构 (ps_clouds L134-135): presence=base·hp>1-wc
     float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
