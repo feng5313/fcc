@@ -156,7 +156,7 @@ float3 starField(float3 rd, float intensity) {
     [unroll] for (int layer = 0; layer < 3; layer++) {
         float fs = (layer == 0) ? 46.0 : (layer == 1) ? 128.0 : 350.0;
         float amp = (layer == 0) ? 2.5f : (layer == 1) ? 6.0f : 14.0f;
-        amp *= 1.0 + 0.5 * dens;
+        // #风主七轮: 密度语义 — 亮度不随强度 (原 ×(1+0.5dens) 违反)
         float3 ps = rq * fs + layer * 71.3;
         float nA = skFbm3(ps, 1, 2.0, 0.5);
         float nB = skFbm3(ps + 17.7, 1, 2.0, 0.5);
@@ -484,7 +484,10 @@ float3 starField(float3 rd, float intensity) {
             }
         }
     }
-    return col * intensity * night * night * horizExt;
+    // #风主七轮: starIntensity = 密度语义 — >1 只加星数不加亮度;
+    // ≤1 保留压暗 (阴雨/月光天气预设)
+    float brightK = min(intensity, 1.0);
+    return col * brightK * night * night * horizExt;
 }
 
 // ----------------------------------------------------------------------------
