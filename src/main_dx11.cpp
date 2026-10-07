@@ -71,6 +71,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "dx11_ripples.h"
 #include "dx11_sky.h"
 #include "dx11_ocean.h"
+#include "gpu_profiler.h"      // GPU timestamp query pass级剖析
 #include "weather_system.h"   // 动态天空/体积云/海洋 天气状态
 #include "dx11_sway.h"
 #include "sway_recog_gpu.h"   // kMaskRes (sway 槽识别分辨率)
@@ -5925,7 +5926,10 @@ int main(int argc, char **argv) {
 
       double t3DStart = platformGetTime();
       g_curStageStr = "3d-draw";
-      if (contentReady && !g_viewer.imageHidden) {
+      // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
+      const bool doRender = dx11RenderDue();
+      if (doRender) gpuprof::frameBegin(g_dx11.context);
+      if (doRender && contentReady && !g_viewer.imageHidden) {
 #ifdef _WIN32
         if (desktopWallpaperIsActive())
           dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -5962,6 +5966,7 @@ int main(int argc, char **argv) {
           s_holdGateLog++;
         }
       }
+      if (doRender) gpuprof::mark("img3d");
 
       // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
       // 内容未就绪时仍可轻量 sync 停用, 但不跑重活/特效 (避免画在 hold 上错乱)
@@ -6120,11 +6125,12 @@ int main(int argc, char **argv) {
 
       // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
       // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
-      if (contentReady && !editor::isEditorActive() &&
+      if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && dx11sky::shouldRun()) {
         g_curStageStr = "sky";
         dx11sky::frame();
       }
+      if (doRender) gpuprof::mark("sky");
 
       // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
       // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
@@ -6138,7 +6144,7 @@ int main(int argc, char **argv) {
         plugins().consumeSoundFieldImpacts(); // 编辑期间持续排空(丢弃), 防退出爆发
       }
       s_ripplePrevEditorActive = rippleEditorActive;
-      if (contentReady && particlesReadyFlag() && !rippleEditorActive &&
+      if (doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
           dx11ripples::shouldRun()) {
         g_curStageStr = "ripples";   // 异常定位标记
@@ -6687,6 +6693,8 @@ int main(int argc, char **argv) {
         dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
                                    true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
       }
+      if (doRender) gpuprof::mark("ripple");
+
       // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
       // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
       // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
@@ -6706,7 +6714,7 @@ int main(int argc, char **argv) {
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
       // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
       // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
-      if (contentReady && !rippleEditorActive &&
+      if (doRender && contentReady && !rippleEditorActive &&
           !g_viewer.imageHidden && dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
@@ -6729,10 +6737,11 @@ int main(int argc, char **argv) {
                             (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * scY2),
                             cosf(rotRad), sinf(rotRad) };
             dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                       true, s_particleUseInteropFlip, wmask, mapRow8);
+                                        true, s_particleUseInteropFlip, wmask, mapRow8);
           }
         }
       }
+      if (doRender) gpuprof::mark("ocean");
 
       // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
       // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
@@ -6741,7 +6750,7 @@ int main(int argc, char **argv) {
       //   无粒子配置的图没人kickParticleInitAsync→stage永0, 若以
       //   s_partFinishStage>=4 为条件挂饰会被永久拦截。粒子未就绪时粒子层
       //   本就不绘制, 不存在覆盖问题.
-      const bool ornRun = contentReady && !editor::isEditorActive() &&
+      const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
                           !g_viewer.imageHidden && // 隐藏图片时挂饰不绘制
                           dx11orn::shouldRun();
       // TEMP诊断(节流5次): ornRun各条件值
@@ -6756,7 +6765,7 @@ int main(int argc, char **argv) {
       // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
       //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
       //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
-      if (contentReady && !editor::isEditorActive() &&
+      if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && // 隐藏图片时摆动后处理不绘制(暂停)
           dx11sway::shouldRun()) {
         g_curStageStr = "sway";      // 临时异常定位标记
@@ -6985,6 +6994,7 @@ int main(int argc, char **argv) {
         }
         dx11orn::frame(op);
       }
+      if (doRender) gpuprof::mark("swayorn");
       tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
@@ -7412,7 +7422,8 @@ int main(int argc, char **argv) {
                 hasNew = true;
               }
             }
-            if (hasNew) consumeParticleGLResult(r);
+            // #9656 渲染门控: 跳帧时不消费(worker产出留单槽, 下帧消费最新)
+            if (hasNew && doRender) consumeParticleGLResult(r);
           }
           // 场景同步快照 (currentSource字符串/plugins override 不能跨线程直读;
           // g_pixelCache自带g_pixelMutex可worker内安全访问)
@@ -7465,8 +7476,10 @@ int main(int argc, char **argv) {
           s_pwCv.notify_all();
         } else {
           // ===== legacy(auto-test/诊断): 主线程直跑GL核心+立即消费 =====
-          PwResult r = runParticleGLCore(particleW, particleH, particleDt);
-          consumeParticleGLResult(r);
+          if (doRender) {
+            PwResult r = runParticleGLCore(particleW, particleH, particleDt);
+            consumeParticleGLResult(r);
+          }
           glfwMakeContextCurrent(nullptr);
         }
         } // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
@@ -7500,6 +7513,7 @@ int main(int argc, char **argv) {
       // (见consumeParticleGLResult内dx11FsOverlayPresent)
 
       double _tAfterPart = platformGetTime();
+      if (doRender) gpuprof::mark("part");
       tPart = _tAfterPart - _tPartStart;
       // 诊断: FCC_PARTDBG=1时逐帧记录partMs, 每秒汇总(均值/最大/尖峰计数)
       // 性能面板"Particles now"列=本帧tPart; SLOW日志阈值30ms会掩盖尖峰
@@ -7540,7 +7554,7 @@ int main(int argc, char **argv) {
                             ? (float)g_dx11.width / g_viewer.screenW
                             : 1.0f;
         float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
-        dx11FlipFrameH(cxPx / (float)g_dx11.width);
+        if (doRender) dx11FlipFrameH(cxPx / (float)g_dx11.width);
       }
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
@@ -7548,7 +7562,7 @@ int main(int argc, char **argv) {
       g_curStageStr = "holdCapture";
 
 
-      if (contentReady && !editor::isEditorActive() &&
+      if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden) // 隐藏帧(全透明)不入hold
         dx11HoldFrameCapture();
 
@@ -7557,12 +7571,18 @@ int main(int argc, char **argv) {
       // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
       // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
       // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
-      dx11CompositeScene();
-      g_curStageStr = "imgui";
-      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-      // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标
-      if (editor::isEditorActive())
-        editor::drawEditorCursorGPU();
+      // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
+      // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
+      if (doRender) {
+        dx11CompositeScene();
+        gpuprof::mark("fxaa");
+        g_curStageStr = "imgui";
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标
+        if (editor::isEditorActive())
+          editor::drawEditorCursorGPU();
+        gpuprof::mark("ui");
+      }
       double _tAfterImGui = platformGetTime();
       tImGui = _tAfterImGui - _tAfterPart;
       t3D = _tAfterImGui - t3DStart;
@@ -7586,8 +7606,9 @@ int main(int argc, char **argv) {
       int syncInterval = 0;
       // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
       // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-      dx11ocean::updateHistory();
+      if (doRender) dx11ocean::updateHistory();
       dx11Present(syncInterval);
+      if (doRender) gpuprof::frameEnd();
       tPresent = platformGetTime() - _tPresStart;
 
 
@@ -7800,6 +7821,10 @@ int main(int argc, char **argv) {
           } else if (mediaMode && vsyncFrameTime > 0.0 &&
                      (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
             targetFrameTime = vsyncFrameTime * 0.98; // 兜底(内容fps未知)
+          // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
+          // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
+          if (!doRender && targetFrameTime < 1.0 / 900.0)
+            targetFrameTime = 1.0 / 900.0;
           if (targetFrameTime > 0.0)
             hpWaitUntil(frameStart + targetFrameTime);
           else if (mediaMode) {

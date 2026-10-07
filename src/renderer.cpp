@@ -1144,16 +1144,14 @@ void updateViewerFrameLogic() {
     }
 
     // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
-    // #2100 口径回呈现率 (#9656 风主: 信息栏1200fps实际观感<1fps="作假"):
-    // 旧 presented-only→loopFps(主循环率) 切换在无限制模式下显示渲染率
-    // (1200fps) 而呈现率 2fps — 数字与观感脱节。排队语义 Present 后主循
-    // 环被合成节奏自然步进, 两口径收敛; 信息栏=呈现率 (诚实=观感)。
-    // GL 构建保持帧计数 (无 Present 概念)。
-#ifdef FCC_USE_DX11
+    // #9656 口径: 主循环率 (loopFps)。排队语义 Present 下主循环被 GPU 反压
+    // 步进, 主循环率=呈现率, 单一数字诚实; FCC_PRESENT_MODE=2 渲染门控下
+    // 主循环率=程序真实性能(输入响应/逻辑吞吐), 呈现率(presFps)日志诊断。
+    #ifdef FCC_USE_DX11
     {
-        extern double dx11GetPresentedFps();
-        double pf = dx11GetPresentedFps();
-        if (pf > 0.0) v.fps = pf;
+        extern double dx11GetLoopFps();
+        double lf = dx11GetLoopFps();
+        if (lf > 0.0) v.fps = lf;
     }
 #endif
 }

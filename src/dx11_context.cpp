@@ -10,8 +10,10 @@
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "cache_paths.h"
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
+#include "gpu_profiler.h"    // GPU timestamp query pass级剖析
 #include <cstdio>
 #include <cstdarg>   // setLastShaderError va_list
+#include <cstdlib>   // getenv (FCC_PRESENT_MODE)
 #include <cstring>
 #include <cwchar>    // swscanf (UserGpuPreferences 解析)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
@@ -536,6 +538,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
     double tRTV = platformGetTime();
 
     g_dx11.width = w; g_dx11.height = h;
+    gpuprof::init(g_dx11.device);
     dbgPrint("[DX11] 初始化完成: %dx%d (设备=%.0fms DXGI=%.0fms SwapChain=%.0fms DComp=%.0fms RTV=%.0fms 总计=%.0fms)\n",
              w, h,
              (tDevice - tInitStart) * 1000,
@@ -653,6 +656,7 @@ void dx11Resize(int w, int h) {
 }
 
 void dx11Shutdown() {
+    gpuprof::shutdown();
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
     releaseFlipPipeline();  // 翻转FB管线
@@ -1307,6 +1311,44 @@ void dx11PresentSetPaused(bool paused) {
     (void)paused;
 }
 
+// ── pmode2 渲染门控节流器状态 ──
+static double& pkLastOk() { static double v = -1e9; return v; }
+static double& pkBackoff(){ static double v = 0.0;  return v; }
+static double& pkLastTick(){ static double v = 0.0; return v; }
+static bool&   pkDueFlag(){ static bool v = true;   return v; }
+
+static int presentModeCached() {
+    static int m = -1;
+    if (m < 0) {
+        m = 0;
+        if (const char* e = getenv("FCC_PRESENT_MODE"))
+            if (*e) m = atoi(e);
+        else
+            m = (g_config.fpsMode == 2) ? 2 : 0;  // 无限制模式默认渲染门控
+    }
+    return m;
+}
+
+// 渲染门控: pmode2 下退避驱动 — Present 失败→渲染退避(×1.5 封顶12ms),
+// 成功→至少隔 2ms 再渲染(防 latency 深度内 burst 塞队)。EMA 门控实测
+// 自激死锁(EMA学的是被自身节流后的间隔→渲染率6fps), 弃用。
+bool dx11RenderDue() {
+    if (presentModeCached() != 2) return true;
+    double now = platformGetTime();
+    // 退避按真实时间流逝递减 (主循环迭代率无关)
+    if (pkLastTick() > 0.0) {
+        double dt = now - pkLastTick();
+        if (pkBackoff() > 0.0) {
+            pkBackoff() -= dt;
+            if (pkBackoff() < 0.0) pkBackoff() = 0.0;
+        }
+    }
+    pkLastTick() = now;
+    bool due = pkBackoff() <= 0.0 && (now - pkLastOk()) >= 0.002;
+    pkDueFlag() = due;
+    return due;
+}
+
 bool dx11PresentIdle() {
     return true;   // 同步架构: 调用点即帧尾, 无在途 Present
 }
@@ -1340,14 +1382,46 @@ void dx11Present(int syncInterval) {
     // GPU 队列尾 — 帧保证提交, DWM 按合成节奏取帧; latency=1 时 CPU 在
     // 上一帧被取走前阻塞 (≈16.7ms) = 主循环自然步进到合成节奏, 画面
     // 流畅且信息栏呈现率口径与观感一致 (#9656 "帧率作假"根治)。
-    if (g_dx11.swapChain)
-        g_dx11.swapChain->Present(syncInterval, 0);
-    // 真实呈现帧计数 (0.5s 窗口) — 信息栏 FPS 数据源 (#2100 口径回呈现率)
+    // #9656 风主: 无限制模式要有900+fps。排队语义 Present(0) 吞吐=DWM
+    // 消费率(GPU Prof 实测: 渲染仅1-2ms 而 Present 等待6ms=150fps, 瓶颈
+    // 是 DWM 合成消费而非渲染) — GPU渲染能力(1ms/帧)被呈现反压浪费。
+    // FCC_PRESENT_MODE=2: 主循环全速 + 渲染门控 + DO_NOT_WAIT:
+    //   dx11RenderDue() 按 EMA成功间隔×1.05 判定本帧是否渲染(未到期跳过
+    //   全部 GPU pass, 主循环只跑输入/逻辑/消息泵);
+    //   Present(DO_NOT_WAIT) 失败=队列满 → 渲染退避(×1.5封顶12ms)。
+    // 纯 DO_NOT_WAIT 不跳帧渲染的方案实测失败(presFps=0): 主循环2000fps
+    // 持续提交渲染塞满 GPU 命令队列 → 队列恒非空 → Present 恒失败(复现
+    // 3431ee78 记录的"帧几乎永不上屏")。跳帧渲染是队列出现空窗的前提。
+    static int s_pmode = -1;
+    if (s_pmode < 0) s_pmode = presentModeCached();
+    bool presented = false;
+    if (g_dx11.swapChain) {
+        if (s_pmode == 2) {
+            // 仅渲染帧到达此处(dx11RenderDue==true 才渲染+Present);
+            // 未渲染帧直接跳过(backbuffer 无新内容, Present 无意义)
+            if (pkDueFlag()) {
+                HRESULT hr = g_dx11.swapChain->Present(
+                    syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
+                if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+                    pkBackoff() = (pkBackoff() > 0.0 ? pkBackoff() * 1.5 : 0.001);
+                    if (pkBackoff() > 0.012) pkBackoff() = 0.012;
+                } else if (SUCCEEDED(hr)) {
+                    pkLastOk() = platformGetTime();
+                    pkBackoff() = 0.0;
+                    presented = true;
+                }
+            }
+        } else {
+            g_dx11.swapChain->Present(syncInterval, 0);
+            presented = true;
+        }
+    }
+    // 真实呈现帧计数 (0.5s 窗口) — 呈现率诊断 (日志 presFps)
     {
         double nowT2 = platformGetTime();
         static double s_winT = -1e9;
         static unsigned s_winN = 0;
-        s_winN++;
+        if (presented) s_winN++;
         if (s_winT < 0.0) s_winT = nowT2;
         if (nowT2 - s_winT >= 0.5) {
             s_presentedFps = (double)s_winN / (nowT2 - s_winT);

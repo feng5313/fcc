@@ -1,0 +1,170 @@
+// GPU timestamp query 实现 — 见 gpu_profiler.h
+#include "gpu_profiler.h"
+#include "log.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace gpuprof {
+
+namespace {
+
+constexpr int kMaxSlots = 12;      // mark 点上限 (slot0=帧首, label 从 1 起)
+constexpr int kRingN = 4;          // 回读延迟帧数 (GPU 滞后 >1 帧时 1 帧回读恒 S_FALSE)
+
+double wallNow() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// 每帧一组 query — ring 轮换, 帧 N 写入, 帧 N+kRingN 内回读
+struct FrameQ {
+    ID3D11Query* ts[kMaxSlots] = {};
+    ID3D11Query* dis = nullptr;
+    int n = 0;                     // 已用 slot 数 (含首点)
+    bool issued = false;
+};
+
+ID3D11Device* s_dev = nullptr;
+ID3D11DeviceContext* s_ctx = nullptr;
+FrameQ s_ring[kRingN];
+int s_cur = 0;                     // 当前写入槽
+std::string s_labels[kMaxSlots];   // slot 1.. → label (帧间一致)
+int s_nLabels = 0;                 // 最大占用 label 下标 (从 1 起)
+
+// 回读累计 (3s 窗口)
+double s_winT = -1e9;
+int s_winN = 0;
+double s_sumMs[kMaxSlots] = {};
+
+int labelIndex(const char* label) {
+    for (int i = 1; i <= s_nLabels; i++)
+        if (s_labels[i] == label)
+            return i;
+    if (s_nLabels + 1 < kMaxSlots)
+        s_labels[++s_nLabels] = label;
+    return s_nLabels;
+}
+
+void releaseFrameQ(FrameQ& f) {
+    for (int i = 0; i < kMaxSlots; i++) {
+        if (f.ts[i]) { f.ts[i]->Release(); f.ts[i] = nullptr; }
+    }
+    if (f.dis) { f.dis->Release(); f.dis = nullptr; }
+    f.n = 0;
+    f.issued = false;
+}
+
+// 回读 issued 帧 — 就绪则累计并释放, 未就绪保留下一帧再试
+void readbackFrame(FrameQ& f) {
+    if (!s_ctx || !f.issued || !f.dis) return;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    HRESULT hr = s_ctx->GetData(f.dis, &dj, sizeof(dj), 0);
+    if (hr != S_OK) return;
+    f.issued = false;
+    if (dj.Disjoint || dj.Frequency == 0) return;
+
+    UINT64 t0 = 0;
+    if (!f.ts[0] || s_ctx->GetData(f.ts[0], &t0, sizeof(UINT64), 0) != S_OK)
+        return;
+    for (int i = 1; i < f.n; i++) {
+        UINT64 t = 0;
+        if (!f.ts[i] ||
+            s_ctx->GetData(f.ts[i], &t, sizeof(UINT64), 0) != S_OK)
+            continue;
+        double dt = (double)(t - t0);
+        if (dt < 0) dt = 0;
+        s_sumMs[i] += dt / (double)dj.Frequency * 1000.0;
+    }
+    s_winN++;
+
+    double now = wallNow();
+    if (s_winT < 0) s_winT = now;
+    if (now - s_winT >= 3.0 && s_winN > 0) {
+        std::string out = "[GPU Prof] gpu=";
+        char buf[32];
+        int last = s_nLabels;
+        snprintf(buf, sizeof(buf), "%.2f", s_sumMs[last] / s_winN);
+        out += buf;
+        out += "ms";
+        for (int i = 1; i <= last; i++) {
+            double seg = (s_sumMs[i] - s_sumMs[i - 1]) / s_winN;
+            snprintf(buf, sizeof(buf), "%.2f", seg < 0 ? 0.0 : seg);
+            out += " " + s_labels[i] + "=" + buf;
+        }
+        snprintf(buf, sizeof(buf), " (n=%d)", s_winN);
+        out += buf;
+        dbgPrint("%s\n", out.c_str());
+        for (int i = 0; i < kMaxSlots; i++) s_sumMs[i] = 0.0;
+        s_winN = 0;
+        s_winT = now;
+    }
+}
+
+ID3D11Query* makeQuery(D3D11_QUERY type) {
+    D3D11_QUERY_DESC qd = {};
+    qd.Query = type;
+    ID3D11Query* q = nullptr;
+    if (s_dev && SUCCEEDED(s_dev->CreateQuery(&qd, &q)))
+        return q;
+    return nullptr;
+}
+
+} // namespace
+
+void init(ID3D11Device* dev) {
+    shutdown();
+    s_dev = dev;
+    if (dev) dev->GetImmediateContext(&s_ctx);
+}
+
+void shutdown() {
+    for (int i = 0; i < kRingN; i++) releaseFrameQ(s_ring[i]);
+    for (int i = 0; i < kMaxSlots; i++) s_labels[i].clear();
+    s_nLabels = 0;
+    if (s_ctx) { s_ctx->Release(); s_ctx = nullptr; }
+    s_dev = nullptr;
+}
+
+void frameBegin(ID3D11DeviceContext* ctx) {
+    if (!s_dev || !ctx) return;
+    s_ctx = ctx;
+    for (int i = 0; i < kRingN; i++)
+        readbackFrame(s_ring[i]);  // 就绪帧累计, 在途帧保留
+
+    FrameQ& f = s_ring[s_cur];
+    if (f.issued) { f.n = 0; return; }   // 槽在途: 本帧跳过测量
+    f.n = 0;
+    if (!f.dis) f.dis = makeQuery(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    if (!f.ts[0]) f.ts[0] = makeQuery(D3D11_QUERY_TIMESTAMP);
+    if (!f.dis || !f.ts[0]) return;
+    ctx->Begin(f.dis);
+    ctx->End(f.ts[0]);
+    f.n = 1;
+}
+
+void mark(const char* label) {
+    if (!s_dev || !s_ctx || !label || !label[0]) return;
+    FrameQ& f = s_ring[s_cur];
+    if (f.n < 1) return;                  // 本帧未测量
+    int li = labelIndex(label);
+    if (li < 1 || li < f.n) return;       // 乱序保护: slot 须严格递增
+    if (!f.ts[li]) f.ts[li] = makeQuery(D3D11_QUERY_TIMESTAMP);
+    if (!f.ts[li]) return;
+    s_ctx->End(f.ts[li]);
+    f.n = li + 1;
+}
+
+void frameEnd() {
+    if (!s_dev || !s_ctx) return;
+    FrameQ& f = s_ring[s_cur];
+    if (f.n < 1) return;
+    if (f.dis) s_ctx->End(f.dis);
+    f.issued = true;
+    s_cur = (s_cur + 1) % kRingN;
+}
+
+} // namespace gpuprof

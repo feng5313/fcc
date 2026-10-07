@@ -132,6 +132,10 @@ void dx11CompositeScene();
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
 
+/// #9656 渲染门控 (FCC_PRESENT_MODE=2): false=本帧跳过全部 GPU pass
+/// (主循环只跑输入/逻辑/消息泵) — EMA呈现间隔自适应, 主循环全速。
+bool dx11RenderDue();
+
 /// #2100 呈现暂停 (截图回读协调): paused=true 时呈现线程不再进入 Present —
 /// 保证后备缓冲 Copy 不被 GPU 队列中等待 DWM 取帧的 flip 阻挡。
 void dx11PresentSetPaused(bool paused);
