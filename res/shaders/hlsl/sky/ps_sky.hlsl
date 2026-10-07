@@ -443,20 +443,27 @@ float3 starField(float3 rd, float intensity) {
 // ----------------------------------------------------------------------------
 // 太阳盘 — 参考直译 nishita_sky L278-282: 盘形=max(cosA-cosR,0) 线性渐变
 // (边缘0中心亮) — 无硬边无bloom无截止=无圆环; 大气透射色衰减
+// #2100 亮度根修 (#风主: 太阳太淡无发光感): 旧 disk×200 未归一化 —
+// 1-cos(1.35°)≈2.8e-4 → 峰值 0.056 比天空背景(0.3-0.5)还暗 = 太阳不可见。
+// disk 归一化 0..1 × HDR 强度 60 (tonemap 后纯白发光体, 边缘线性渐变保留)
 // ----------------------------------------------------------------------------
 float3 sunDisk(float3 rd, float3 sd) {
     float radius = max(sunDiskSize, 0.05);
     float cosR = cos(radians(radius));
-    float disk = max(dot(rd, sd) - cosR, 0.0);
+    float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);
     if (disk <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    return trans * disk * 200.0;
+    return trans * disk * 60.0;
 }
 
 // ----------------------------------------------------------------------------
 // 月亮盘 — 球面明暗 + 月相 + 程序化月海/环形山 + 地照
+// #2100 返回 float4: rgb=月面辐射, a=盘体遮罩 — 调用处 lerp 替换背景
+// (#风主: 月亮暗区没有挡住天空球, 月亮球体应该完全不透明): 旧版纯加法
+// 合成, 暗区(lam≈0)加 0 = 星空/天空透出 = 月亮半透明; 盘内改实体替换后
+// 暗区=地照微光深灰实体, 挡住背后星空 ✓
 // ----------------------------------------------------------------------------
-float3 moonDisk(float3 rd, float3 md) {
+float4 moonDisk(float3 rd, float3 md) {
     float cosA = dot(rd, md);
     float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
     float radius = 1.24;   // 视觉尺度加倍 (#8): 与太阳盘(1.35)平衡
@@ -479,15 +486,22 @@ float3 moonDisk(float3 rd, float3 md) {
     float3 Lm = normalize(float3(sin(ang), 0.18, cos(ang)));
     float lam = saturate(dot(N, Lm));
     lam = pow(lam, 0.8) * smoothstep(-0.02, 0.12, lam); // 明暗界线柔化
-    float edgeSoft = smoothstep(1.0, 0.92, r2);          // 临边
     // 地照: 暗面微弱蓝光 (地球反照)
     float earthshine = 0.012 * (1.0 - lam) * smoothstep(0.0, 0.35, moonPhase)
                      * smoothstep(1.0, 0.3, abs(moonPhase - 0.5) * 2.0 + 0.3);
-    float3 col = moonColor * albedo * (lam + earthshine) * edgeSoft * moonI * 2.4;
-    // 月晕 (薄)
-    col += moonColor * moonI * exp(-angDeg / (radius * 1.6)) * 0.10
+    float3 col = moonColor * albedo * (lam + earthshine) * moonI * 2.4;
+    float edge = smoothstep(1.0, 0.92, r2);             // 临边
+    return float4(col, edge);
+}
+
+// 月晕 (薄, 加性 — 盘外)
+float3 moonGlow(float3 rd, float3 md) {
+    float cosA = dot(rd, md);
+    float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
+    float radius = 1.24;
+    if (angDeg > radius * 2.6) return 0.0;
+    return moonColor * moonI * exp(-angDeg / (radius * 1.6)) * 0.10
          * smoothstep(radius * 5.0, radius * 2.0, angDeg);   // #9851 月晕远端平滑(参考月亮无bloom, 淡晕防截止跳变)
-    return col;
 }
 
 // ----------------------------------------------------------------------------
@@ -569,7 +583,13 @@ float4 main(PS_IN i) : SV_Target {
     // 星空 / 太阳 / 月亮 (全被云遮挡)
     lin += starField(rd, starInt);
     lin += sunDisk(rd, sunDir) * smoothstep(-0.06, 0.02, sunDir.y);
-    if (moonI > 0.001) lin += moonDisk(rd, moonDir);
+    if (moonI > 0.001) {
+        // #2100 月亮盘不透明实体: 盘内 lerp 替换背景 (暗区=地照微光深灰
+        // 实体挡住星空), 月晕盘外加性
+        float4 m = moonDisk(rd, moonDir);
+        lin = lerp(lin, m.rgb, m.a);
+        lin += moonGlow(rd, moonDir);
+    }
 
     // ── 体积云合成: C = base*T + L ──
     // #9656三改: 回退358e7132 — ①删除[探针]遗留(图片左上角红色矩形=测试

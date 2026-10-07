@@ -1145,15 +1145,18 @@ void frame() {
     cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
     cb.flash = st.flashScene;             // #9632/#9656 全图打光=云外bolt分量
                                           // (云内闪仅0.15, 主打云层内部)
-    // ── 天球旋转 + 行星 (#9656二轮): 恒星时使天球绕北天极旋转 —
+    // ── 天球旋转 + 行星: 恒星时使天球绕北天极旋转 —
     //    链: dir_world = A · M0 · dir_eq
     //    M0: 赤道系→世界系基变换 (北天极z→世界(0,sL,-cL), RA6h→东+X);
     //        北极星(0,0,1)→M0→天轴方向 (常显不落 ✓)
     //    A : 绕世界天轴 w 转 -θ_sid (恒星东升西落)
-    //    #9656三轮: 旋转速率=真实恒星日 (86164s/周) — 旧版 θ∝timeOfDay,
-    //    autoCycle 120s/天时天球 3°/s 疾转; 与昼夜压缩解耦后 autoCycle 下
-    //    恒星几乎静止 (真实世界几分钟内星空不动)。手动大幅拨动 timeOfDay
-    //    (>0.05h/帧) 时重定位姿态, 滑杆仍可调星空。
+    //    #2100 天球跟随昼夜循环实时旋转 (#风主: "天空球没有跟随自动昼夜
+    //    循环实时旋转而是跳变; 手动切换时间天空球正常旋转"): 旧两版缺陷 —
+    //    ①真实恒星日速率(86164s/周): autoCycle 120s/天下天球几乎静止
+    //    (太阳疾转星空不动, 不一致); ②"tod增量>0.05h/帧重定位"兜底在帧率
+    //    波动帧(autoCycle高速时单帧tod增量超限)触发 = 天球瞬跳30°+级跳变。
+    //    现: θ=tod 的连续函数 (autoCycle/手动拨杆均连续, 120s/天=3°/s 平滑
+    //    旋转, 无重定位路径 = 跳变不可能)
     {
         const float lat = 35.0f * 3.14159265f / 180.0f;
         const float sL = sinf(lat), cL = cosf(lat);
@@ -1161,16 +1164,6 @@ void frame() {
                                  { 0, cL, sL },
                                  { 0, sL, -cL } };
         const float wx = 0.0f, wy = sL, wz = -cL;      // 世界天轴(北天极)
-        static float s_sidH = -1e9f, s_lastTod = -1e9f;
-        static double s_lastT = -1.0;
-        if (s_sidH < -1e8f || fabsf(p.timeOfDay - s_lastTod) > 0.05f)
-            s_sidH = p.timeOfDay;               // 初始姿态 / 手动拨杆重定位
-        s_lastTod = p.timeOfDay;
-        double dtSid = (s_lastT > 0.0) ? (st.timeSec - s_lastT) : 0.0;
-        s_lastT = st.timeSec;
-        if (dtSid < 0.0) dtSid = 0.0;
-        if (dtSid > 0.25) dtSid = 0.25;
-        s_sidH += (float)dtSid * (24.0f / 86164.0f);   // 恒星时推进
         // #9656十四轮b: 天球整体RA相位偏移 — 赤道系银河(随天球转=正确)在
         // 北向相机(35°N)夜间基本不入画(几何复算: 带只在凌晨3-5.5时边缘擦过
         // = 风主"银河明暗层次"无从judge的可见性根因)。虚拟天球本为虚构
@@ -1178,7 +1171,7 @@ void frame() {
         // 银心) 不变, 仅初始朝向不同。
         // 不变, 仅初始朝向不同。Δ=0.5h: 实测标定 (调试相位迭代6.5h+基线18h
         // ≡0.5h) — tod=24 银河带落在天空 mask 区中左, 银心亮核入画
-        const float theta = -2.0f * 3.14159265f * (s_sidH + 0.5f) / 24.0f;
+        const float theta = -2.0f * 3.14159265f * (p.timeOfDay + 0.5f) / 24.0f;
         const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
         const float A[3][3] = {
             { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },

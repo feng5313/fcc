@@ -254,10 +254,10 @@ float4 main(PS_IN i) : SV_Target {
     float3 L = (sunUp > 0.5) ? sunDir : moonDir;
     // 太阳直射色 = 气团透射色 (天顶暖白→低仰角橙红, 即参考 skyLUT(sunDir)
     // 前向散射峰的色彩等价, 低仰角自然橙红化); sunColor(白,2.6·sunUp) 载
-    // 能量门控; 3.0 = 参考 sun:amb 采样亮度比 ≈10:1 标定 (参考 LUT 前向
-    // 峰≈5×天侧亮度 ×5 权重 = 25×; 扣除合成端标度与相位中角度损耗后取
-    // 3.0 — 实测1.5时中角度被HG相位压扁 → 环境光主导 = 平坦薄纱洗白)
-    float3 atmoSun = sunColor * skSunTransmit(sunDir.y, turbidity) * 3.0 * sunUp
+    // 能量门控; #2100 ×3.0→×6.0 (#风主: 太阳对云层毫无影响): 实测中角度
+    // HG 相位≈0.1 压扁直射 → sun 项与 amb 同量级 = 云无太阳方向性;
+    // ×6 后向光侧云亮带明显 (sun:amb≈16:1 标定参考前向峰)
+    float3 atmoSun = sunColor * skSunTransmit(sunDir.y, turbidity) * 6.0 * sunUp
                    + moonColor * moonI * 0.75 * (1.0 - sunUp);
     // 天空环境光 — #2100 量级重标定 (#9800 灰白贴片无立体根修): 参考
     // sun:amb ≈ 10:1 (amb=LUT(up45)×0.05 vs sun=LUT(sunDir)×0.1×E), 直射
