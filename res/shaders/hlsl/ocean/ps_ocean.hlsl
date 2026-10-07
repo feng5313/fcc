@@ -711,7 +711,11 @@ float4 main(PS_IN i) : SV_Target {
         surgePh += (fineTex - 0.5) * 3.5;       // 湍流弯折波头
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
         float pulseK = lerp(0.45, 1.0, waveGrp);
-        shoreFoam = saturate(jFoam * 2.2 + breakF) * pulseK * foamTex
+        // #9835 岸/心泡沫比例 (风主: 岸边x5/浪尖x0.2): shoreEnv 距岸指数
+        // 混合 — 贴岸x5(概率: 低值区拉满起沫) / 河心浪尖x0.2(弱化), 指数
+        // 过渡无边界
+        float locK = lerp(0.2, 5.0, saturate(shoreEnv * 1.4));
+        shoreFoam = saturate(jFoam * locK + breakF) * pulseK * foamTex
                   * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
