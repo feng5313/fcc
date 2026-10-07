@@ -697,11 +697,13 @@ float4 main(PS_IN i) : SV_Target {
         float shal = 1.0 - saturate(shoreDist / (sfs * 4.0));
         // 波群向岸传播: 相位随距岸延迟 (岸线先破), 沿岸错相 (弧形波头);
         // 波长 = 2.5×破碎带宽 (带内 4 个波头, 随滑条等比缩放 = 采样友好)
-        float surgePh = time * 0.85 - shoreDist * (2.5 / max(sfs, 1e-3))
-                      + sin(along * 0.60 + time * 0.11) * 2.2;
+        // #2100 条带根修 (#9656 岸沫纯白条带): ①相位加湍流噪声 (fineTex)
+        // 弯折平行波头 → 不规则弧/斑; ②删 0.30 常量底 (连续白线源),
+        // 幅度由泡沫纹理场驱动 → 破碎带内明暗斑块起伏, 波谷处断开
+        surgePh += (fineTex - 0.5) * 3.5;
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 2.0);
         float breakE = shal * waveGrp;
-        shoreFoam = breakE * (0.30 + 0.70 * foamTex) * exp(-t * 0.0075);
+        shoreFoam = breakE * (0.08 + 0.92 * foamTex) * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
         // #2100 触发收紧 (0.16→0.28): choppy 高陡度下 -rip.z 深凹陷遍地
