@@ -740,7 +740,14 @@ float4 main(PS_IN i) : SV_Target {
     // 中间调全被推过截断点 = 均匀纯白。参考 water.gdshader: ALBEDO=mix(
     // water, foam, smoothstep(0,1,j·0.75)) 无 cap 无放大, 场值直接承载。
     // saturate 自然饱和: 峰 1.0=真实泡沫白, 中低值 0.2~0.8 纹理全程可读
-    float foam = saturate(crest + shoreFoam * foamAmt + rainFoam);
+    // #9827 泡沫内部圆圈小气泡: worley F1 细胞场 (圈心亮/圈边暗) 双尺度
+    // ~0.4m 小泡(G) + ~2.4m 中泡(A), 交互波扭曲+风漂移; 只乘泡沫亮度
+    // (细节调制, 非形状门控 = 无固定菌斑); 泡沫外零影响
+    float2 buv = xzW * 0.55 + rip.xy * 0.04 - windXZ * time * 0.025;
+    float bub1 = worleyTex.SampleLevel(sampW, buv * 2.31 + float2(0.37, 0.71), 0).g;
+    float bub2 = worleyTex.SampleLevel(sampW, buv * 0.77 + float2(0.11, 0.53), 0).a;
+    float bubble = lerp(0.45, 1.0, bub1) * lerp(0.65, 1.0, bub2);
+    float foam = saturate(crest + shoreFoam * foamAmt + rainFoam) * bubble;
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);
