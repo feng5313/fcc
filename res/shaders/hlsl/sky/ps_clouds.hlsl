@@ -257,17 +257,21 @@ float4 main(PS_IN i) : SV_Target {
     // 3.0 — 实测1.5时中角度被HG相位压扁 → 环境光主导 = 平坦薄纱洗白)
     float3 atmoSun = sunColor * skSunTransmit(sunDir.y, turbidity) * 3.0 * sunUp
                    + moonColor * moonI * 0.75 * (1.0 - sunUp);
-    // 天空环境光 = 45°仰角天空色 ×2.5 (参考LUT权重 0.05, LUT=显示×50,
-    // 含合成端 1.30 标度) 向灰混50% (参考 L165: mix(amb, length, 0.5))
+    // 天空环境光 — #2100 量级重标定 (#9800 灰白贴片无立体根修): 参考
+    // sun:amb ≈ 10:1 (amb=LUT(up45)×0.05 vs sun=LUT(sunDir)×0.1×E), 直射
+    // 主导明暗结构; 旧 ×3.25 使 sun:amb≈3:1 = 环境光淹没直射衰减的明暗
+    // 对比 (云体只剩均匀灰白)。×1.3 → sun:amb≈8:1 (直射主导, 环境托底)
     float3 ambS = skSkyRadiance(float3(0.7071, 0.7071, 0.0), sunDir, turbidity,
-                                moonI, moonColor) * 3.25;
+                                moonI, moonColor) * 1.3;
     ambS = lerp(ambS, float3(length(ambS), length(ambS), length(ambS)), 0.5);
-    // 地面反弹 = 地平线下采样 ×1.30 向暖地反照率混50% (参考 L166-167:
-    // mix(gnd, albedo·length(gnd), 0.5); 参考LUT下半球采样天然暗, 我们
-    // 的解析式下半球≈地平色 — 权重取 1.30 保持反弹弱于天空环境光)
+    // 地面反弹 — #2100 参考直译 (L166-167): LUT(down45°)×5×0.05=×0.25 混
+    // 暗棕 ground_color(0.27,0.19,0.03); 参考 LUT 下半球=地面方向暗辐射。
+    // 旧 ×1.30 权重 × skSkyRadiance 下半球地平亮色收敛 = 云底亮蓝灰
+    // (顶:底≈1.5:1) vs 参考云底暗棕 (4:1+) = 无底部阴影无体积感
+    static const float3 kGndAlbedo = float3(0.27, 0.19, 0.03);
     float3 gndS = skSkyRadiance(float3(0.7071, -0.7071, 0.0), sunDir, turbidity,
-                                moonI, moonColor) * 1.30;
-    float3 atmoGnd = lerp(gndS, float3(0.30, 0.22, 0.12) * length(gndS), 0.5);
+                                moonI, moonColor) * 0.25;
+    float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
 
     // 步进 (clayjohn v2 同构: 起点 per-pixel hash 抖动 + 固定步长增长)
     // #9750 十五轮D 网纹闪烁根治: 旧版 = IGN 空间格点抖动 + frameId 逐帧变化
