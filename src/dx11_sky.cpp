@@ -1286,9 +1286,11 @@ void frame() {
         memcpy(cb.rotR0, R[0], sizeof(float) * 3);
         memcpy(cb.rotR1, R[1], sizeof(float) * 3);
         memcpy(cb.rotR2, R[2], sizeof(float) * 3);
-        // 4行星: 黄道简化圆轨道 (黄经随游戏天推进, 夸张周期可感知运转)
-        // → 赤道系 (黄赤交角) → 世界方向 (同天球矩阵 R)
-        // #9736: cycleSpeed(分/秒, 0=1:1实时) — 现实秒×speed分/1440=游戏天
+        // 4行星: 黄道简化圆轨道 — #2100 (#风主: "4大近地行星运行方向反了"):
+        // 屏幕复算 (temp/iter4_planet_dir.py): λ+方向投影=屏幕左上, 而太阳/
+        // 月亮 (weather独立公式) tod 增加均向右 → 行星沿 λ+ 走 = 与日月反向。
+        // 现 λ 随游戏天递减: 行星沿弧向右下 = 与日月西移同向 (观感一致优先
+        // — 本黄道本为锚定入画的虚构弧, 非真实天文黄道)
         const float epsE = 23.44f * 3.14159265f / 180.0f;
         float gDays;
         if (p.cycleSpeed > 0.01f)
@@ -1297,7 +1299,7 @@ void frame() {
             gDays = (float)(st.timeSec / 86400.0);   // 实时: 1天=86400秒
         float* dst[4] = { cb.planet0, cb.planet1, cb.planet2, cb.planet3 };
         for (int i = 0; i < 4; i++) {
-            float lam = (kPlanets[i].lon0 + 360.0f * gDays / kPlanets[i].periodDays)
+            float lam = (kPlanets[i].lon0 - 360.0f * gDays / kPlanets[i].periodDays)
                         * 3.14159265f / 180.0f;
             float ex0 = cosf(lam);
             float ey0 = sinf(lam) * cosf(epsE);
