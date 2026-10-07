@@ -7664,6 +7664,7 @@ int main(int argc, char **argv) {
           dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
                    "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
                    "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
+                   "presFps=%.0f "
                    "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
                    "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
                    "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
@@ -7671,6 +7672,7 @@ int main(int argc, char **argv) {
                    s_sumUI * inv, s_sumHit * inv, s_sumVid * inv, s_sumPlug * inv,
                    s_sumPhys * inv, s_sumMesh * inv, s_sumPart * inv, s_sumImGui * inv,
                    s_sum3D * inv, s_sumPres * inv, s_sumN,
+                   dx11GetPresentedFps(),
                    sbBackend, (int)sb.forceCPU, (int)sb.gpuInited,
                    (unsigned long long)sb.cpuSteps, (unsigned long long)sb.gpuSteps,
                    (int)sb.active, (int)sb.hybridMode, sb.physDiv, sb.particleCount,

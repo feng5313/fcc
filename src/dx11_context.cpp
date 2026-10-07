@@ -1311,34 +1311,66 @@ void dx11Present(int syncInterval) {
     //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
     //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率
     // DO_NOT_WAIT: 显存紧张/WDDM整理期(AI任务大量释放显存)DWM提交路径可在内核
-    // 同步等待数秒(实测 pres=3000ms 单帧卡死) — 忙时立即返回 STILL_DRAWING,
-    // 退避 2ms 重试由下一主循环承担 (主循环保持响应, 不空转烧GPU)。
-    HRESULT phr = g_dx11.swapChain->Present(syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
-    // #9656三改: 真实呈现帧计数 — 信息栏FPS唯一数据源 (主循环迭代率在
-    // 丢帧期≠显示率, 禁止虚标)。0.5s 窗口 EMA。
+    // 同步等待数秒(实测 pres=3000ms 单帧卡死) — 忙时立即返回 STILL_DRAWING。
+    // #9656四改 呈现节流: 旧版每主循环迭代都调 Present(0,DO_NOT_WAIT) —
+    // 无限制模式实测 494 次调用/秒, pres=1.78ms/次 = 88% CPU 烧在失败重试上
+    // (主循环被压到 ~500fps 达不到 900+), 且高频失败重试打满 DWM 提交路径 →
+    // 成功呈现骤降 ~8fps (屏幕幻灯片 = 风主"关垂直同步反而降到十几帧"根因)。
+    // 现: 最小尝试间隔 4ms, 失败退避 ×1.5 封顶 12ms, 成功恢复 4ms — 呈现
+    // 率回归 DWM 合成吞吐 (间隔 < 16.7ms 合成周期, 窗口可见时逐 vsync 捕获
+    // 缓冲释放), 主循环摆脱 Present 开销全速渲染 (每次尝试 ~1.1ms 内核开销,
+    // 4ms 间隔 = 摊薄 27%→14%)。fpsMode 0/1 主循环间隔 ≥5.6ms, 行为近似
+    // 零变化。
+    static double s_nextTryT = -1e9;
+    static double s_presGap = 0.004;
+    double nowT = platformGetTime();
+    bool presented = false;
+    if (nowT >= s_nextTryT) {
+        HRESULT phr = g_dx11.swapChain->Present(syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
+        presented = SUCCEEDED(phr);
+        s_presGap = presented ? 0.004
+                    : (s_presGap * 1.5 < 0.012 ? s_presGap * 1.5 : 0.012);
+        s_nextTryT = nowT + s_presGap;
+    }
+    // #9656三改: 真实呈现帧计数 (0.5s 窗口 EMA) — 日志诊断用
     {
         static double s_winT = -1e9;
         static unsigned s_winN = 0;
         static double s_presentedFps = 0.0;
-        double now = platformGetTime();
-        bool presented = SUCCEEDED(phr);
         if (presented) s_winN++;
-        if (s_winT < 0.0) s_winT = now;
-        if (now - s_winT >= 0.5) {
-            s_presentedFps = (double)s_winN / (now - s_winT);
-            s_winT = now;
+        if (s_winT < 0.0) s_winT = nowT;
+        if (nowT - s_winT >= 0.5) {
+            s_presentedFps = (double)s_winN / (nowT - s_winT);
+            s_winT = nowT;
             s_winN = 0;
         }
-        g_dx11.presentedFps = s_presentedFps;   // 供 renderer 信息栏读取
-        // #9847 无限制模式主循环全速 (#9656 900+fps): 旧 Sleep(2) 退避把
-        // 主循环节流到 DWM 吞吐(~450fps)。去 Sleep — 主循环迭代率与呈现
-        // 率解耦: 渲染照常 + Present 失败立即重试 (vsync 模式不受影响)
+        g_dx11.presentedFps = s_presentedFps;
+    }
+    // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定 — 0.5s 在 100ms 级 Present
+    // 内核阻塞尖峰下读数 5↔1250 摆动) — 信息栏 FPS 数据源 (真实性能=渲染
+    // 吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡步进, 本值与呈现
+    // 率一致, 口径无变化)
+    {
+        static double s_loopT = -1e9;
+        static unsigned s_loopN = 0;
+        s_loopN++;
+        if (s_loopT < 0.0) s_loopT = nowT;
+        if (nowT - s_loopT >= 1.0) {
+            g_dx11.loopFps = (double)s_loopN / (nowT - s_loopT);
+            s_loopT = nowT;
+            s_loopN = 0;
+        }
+        // 失败时轻让出 CPU (主循环保持响应, 不空转烧核)
         if (!presented) SwitchToThread();
     }
 }
 
 double dx11GetPresentedFps() {
     return g_dx11.presentedFps;
+}
+
+double dx11GetLoopFps() {
+    return g_dx11.loopFps;
 }
 
 void dx11WaitForVBlank() {

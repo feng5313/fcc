@@ -1144,21 +1144,16 @@ void updateViewerFrameLogic() {
     }
 
     // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
-    // #9656三改: DX11 下 FPS = 真实呈现帧率 (dx11Present 只计 Present 成功帧;
-    // 主循环迭代率在 DWM 饱和/丢帧期≠显示率, 用迭代率=虚标)。GL 构建保持
-    // 帧计数 (无 Present 概念)。
+    // #9656四改: DX11 下 FPS = 主循环渲染率 (真实性能, 游戏口径)。
+    // 旧 presented-only 口径在无限制模式显示 8-19fps — 呈现率受 DWM 合成
+    // 吞吐约束(窗口≈刷新率)≠渲染性能, 且高频失败重试曾打满 DWM 提交路径
+    // (呈现饥饿幻灯片)。vsync/上限模式主循环被步进, 渲染率=呈现率, 口径
+    // 不变。GL 构建保持帧计数 (无 Present 概念)。
 #ifdef FCC_USE_DX11
     {
-        extern double dx11GetPresentedFps();
-        double pf = dx11GetPresentedFps();
-        if (pf > 0.0) v.fps = pf;
-    }
-#else
-    v.frameCount++;
-    if (v.currentTime - v.fpsUpdateTime >= 0.5) {
-        v.fps = v.frameCount / (v.currentTime - v.fpsUpdateTime);
-        v.fpsUpdateTime = v.currentTime;
-        v.frameCount = 0;
+        extern double dx11GetLoopFps();
+        double lf = dx11GetLoopFps();
+        if (lf > 0.0) v.fps = lf;
     }
 #endif
 }

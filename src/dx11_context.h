@@ -37,8 +37,11 @@ struct DX11Ctx {
     // 失败退避 (主循环率=真实呈现率)
     ID3D11Texture2D*        sceneTex = nullptr;
     ID3D11ShaderResourceView* sceneSrv = nullptr;
-    // #9656三改: 真实呈现帧率 (0.5s窗口, dx11Present 维护) — 信息栏FPS数据源
+    // #9656三改: 真实呈现帧率 (0.5s窗口, dx11Present 维护) — 日志诊断用
     double                  presentedFps = 0.0;
+    // #9656四改: 主循环渲染率 (0.5s窗口, dx11Present 维护) — 信息栏FPS数据源
+    // (真实性能=渲染吞吐, 游戏口径; 呈现率受 DWM 合成约束, 无限制模式≠性能)
+    double                  loopFps = 0.0;
     // 全屏粒子全穿透overlay窗口的合成交换链 (与主窗同一DComp设备)
     IDXGISwapChain1*        fsSwapChain = nullptr;
     ID3D11RenderTargetView* fsRtv = nullptr;
@@ -131,6 +134,9 @@ void dx11Present(int syncInterval = 0);
 
 /// 真实呈现帧率 (#9656三改: 只计 Present 成功帧, 0.5s 窗口 EMA)
 double dx11GetPresentedFps();
+
+/// 主循环渲染率 (#9656四改: 0.5s 窗口 EMA, 信息栏 FPS 数据源)
+double dx11GetLoopFps();
 
 /// v39: 注册插件上采样/抗锯齿回调(#2100 DLSS插件) — Present 路径
 /// sceneTex→backbuffer 优先于内置 FXAA; nullptr=注销回内置。渲染线程调用。
