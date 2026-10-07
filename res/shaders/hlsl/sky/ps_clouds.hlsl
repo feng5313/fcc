@@ -158,12 +158,13 @@ float cloudShape(float3 p) {
     // 门限承担 — cov 高只加填充区域, 不加单点厚度
     base *= min(wc, 0.35);
 
-    // ── detail 侵蚀 (#2100 参考small_scale同构): 高频域 ×2.88 ──
+    // ── detail 侵蚀 (#2100 参考small_scale同构) ──
     // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=
-    // r·0.625+g·0.25+b·0.125) — 旧GBA纯worley=直裂隙无胞状 = "胶体"主因;
-    // 垂直上升流 40m/s + 演化churn (detail域额外演化平移=形状翻涌)
-    float3 qd = q * 2.88;
-    qd.y -= time * 40.0 / 12500.0 * 2.88;
+    // r·0.625+g·0.25+b·0.125) — 旧GBA纯worley=直裂隙无胞状 = "胶体"主因
+    // #2100五轮 (风主: 边缘"过于细碎"): 域频率 2.88→1.8 (+60% 特征尺度,
+    // 碎块更大更整) + 垂直上升流 8→2.4 m/s (演化再×0.3) + churn 保留
+    float3 qd = q * 1.8;
+    qd.y -= time * 2.4 / 12500.0 * 1.8;
     qd.xz += time * evolve * 0.018 * float2(0.31, 0.25);
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
