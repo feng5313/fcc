@@ -1031,8 +1031,8 @@ void frame() {
                 cb.density = p.cloudDensity;
                 cb.detailAmp = p.cloudDetail;
                 cb.steps = steps;
-                cb.windX = st.cloudWindX;
-                cb.windZ = st.cloudWindZ;
+                cb.windX = st.cloudWindX * 10.0f;   // #2100 ×10 (风主: 云速太慢)
+                cb.windZ = st.cloudWindZ * 10.0f;
                 cb.lightSteps = ls;
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = p.cloudEvolve;
@@ -1210,8 +1210,8 @@ void frame() {
                                                             : nullptr;
     cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
         ? (float)std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0f;
-    cb.cloudWind2[0] = st.cloudWindX;
-    cb.cloudWind2[1] = st.cloudWindZ;
+    cb.cloudWind2[0] = st.cloudWindX * 10.0f;   // #2100 ×10 与 march 同值
+    cb.cloudWind2[1] = st.cloudWindZ * 10.0f;
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
     // 上下半板视差误差对称相消 (旧用板底 → 上板特征角误差~1°=近景回缩)
     cb.cloudAltM = p.cloudAltitude + p.cloudThickness * 0.35f;

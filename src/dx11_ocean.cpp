@@ -458,8 +458,8 @@ void frame() {
     cb.cloudBase = p.cloudAltitude;
     cb.cloudThick = p.cloudThickness;
     cb.cloudEvolve = p.cloudEvolve;
-    cb.windVX = st.cloudWindX;
-    cb.windVZ = st.cloudWindZ;
+    cb.windVX = st.cloudWindX * 10.0f;   // #2100 ×10 与云 march/advection 同值
+    cb.windVZ = st.cloudWindZ * 10.0f;
     cb.cloudDens = p.cloudDensity;
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
