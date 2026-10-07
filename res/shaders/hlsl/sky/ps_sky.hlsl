@@ -192,6 +192,45 @@ float3 starField(float3 rd, float intensity) {
         tint = saturate(0.5 + (tint - 0.5) * 1.7);
         col += tint * core * bright * tw;
     }
+    // ── #2100风主三轮 全天微星层: 单像素恒星密度随星光强度 → 银河1/3 ──
+    // 密度核算: 银河带内密星3层(cs=840/430/215)合计~49星/deg²; 背景星3层
+    // (cs=210/72/28)全天合计~0.02星/deg² = 差距2400倍 = "太稀疏"根因。
+    // 新层 cs=540 (格0.33°×0.17°) 满强度存活门0.85 ≈15星/deg² ≈ 银河1/3。
+    // densG 门控: starInt=1 → 0 (低强度零出现=观感零回归), starInt=2 → 1
+    {
+        float densG = saturate((intensity - 1.0) * 1.1);
+        if (densG > 0.01) {
+            const float csMs = 540.0;
+            float2 scMs = float2(az * csMs / SKY_PI, el * csMs * 2.0 / SKY_PI);
+            float2 cellMs = floor(scMs);
+            float hmMs = skHash12(cellMs + 700.3);
+            if (hmMs < 0.15 + 0.70 * densG) {
+                float2 spMs = 0.5 + (float2(skHash12(cellMs + 51.3),
+                                            skHash12(cellMs + 77.9)) - 0.5) * 0.9;
+                float azMs = (cellMs.x + spMs.x) * SKY_PI / csMs;
+                float elMs = (cellMs.y + spMs.y) * SKY_PI / (csMs * 2.0);
+                float ceMs = cos(elMs);
+                float3 dirMs = float3(sin(azMs) * ceMs, sin(elMs), cos(azMs) * ceMs);
+                float chMs = max(2.0 - 2.0 * dot(rq, dirMs), 0.0);
+                float sgMs = 0.55 / pxPerRad;             // 单像素微星
+                float gMs = chMs / (2.0 * sgMs * sgMs);
+                float bMs = pow(skHash12(cellMs + 13.7), 3.5) * (0.06 + 0.50 * densG);
+                // 色温: 与亮星同款实测分布 (蓝54.5%/蓝白25.1%/白11.5%/暖9%)
+                float hMs = skHash12(cellMs + 63.1);
+                float3 tMs = (hMs < 0.545) ? lerp(float3(0.70, 0.82, 1.00),
+                                                  float3(0.80, 0.90, 1.00), hMs / 0.545)
+                           : (hMs < 0.796) ? lerp(float3(0.82, 0.86, 1.00),
+                                                  float3(0.93, 0.95, 1.00), (hMs - 0.545) / 0.251)
+                           : (hMs < 0.911) ? lerp(float3(0.96, 0.97, 1.00),
+                                                  float3(1.00, 0.97, 0.98), (hMs - 0.796) / 0.115)
+                           : (hMs < 0.996) ? lerp(float3(1.00, 0.90, 0.75),
+                                                  float3(1.00, 0.80, 0.60), (hMs - 0.911) / 0.085)
+                                           : lerp(float3(1.00, 0.71, 0.51),
+                                                  float3(1.00, 0.62, 0.42), (hMs - 0.996) / 0.004);
+                col += tMs * exp(-gMs) * bMs * densG;
+            }
+        }
+    }
     // ── 真实亮星表: 星座骨干 (猎户/北斗/仙后/天鹅/天蝎/夏季三角/冬季六边…)
     //    星等→亮度指数 + 尺寸分层; 亮星弱闪 (真实大气: 亮星视宁静度更高) ──
     {
