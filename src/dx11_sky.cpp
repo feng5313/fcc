@@ -432,7 +432,10 @@ static ID3D11ShaderResourceView* s_microSrv = nullptr;
 static ID3D11Buffer* s_microCellBuf = nullptr;
 static ID3D11ShaderResourceView* s_microCellSrv = nullptr;
 static const int kMicroN = 1310720;  // #风主十二轮: 密度x10 (128K→1.31M)
-static const int kMicroGX = 1024, kMicroGY = 512;   // 桶加密: 均2.5星/桶
+// #9656 桶 2048x1024 (均0.625星/桶): 每像素 3x3 邻桶候选 22.5→5.6 星
+// (GPU Prof: sky 为渲染最大头, 微星桶查找是深夜主要剩余成本);
+// 3x3 覆盖 ±0.176° >> 星点半径 0.5px(≈0.009°@4K) 跨界安全不变
+static const int kMicroGX = 2048, kMicroGY = 1024;
 
 static void ensureMicroBuf() {
     if (s_microSrv || !g_dx11.device) return;

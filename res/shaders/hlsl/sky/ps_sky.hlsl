@@ -451,15 +451,15 @@ float3 starField(float3 rd, float intensity) {
                 float rankGate = 1.0 - 0.85 * densG;
                 float azC = atan2(rq.x, rq.z);
                 float elC = asin(clamp(rq.y, -1.0, 1.0));
-                float gx = (azC / 6.2831853 + 0.5) * 1024.0;
-                float gy = (elC / 3.14159265 + 0.5) * 512.0;
+                float gx = (azC / 6.2831853 + 0.5) * 2048.0;
+                float gy = (elC / 3.14159265 + 0.5) * 1024.0;
                 float sgMs = 0.55 / pxPerRad;         // 单像素星 σ
                 [unroll] for (int dyC = -1; dyC <= 1; dyC++) {
                     [unroll] for (int dxC = -1; dxC <= 1; dxC++) {
-                        uint cx = (uint)((int)floor(gx) + dxC) & 1023u;
+                        uint cx = (uint)((int)floor(gx) + dxC) & 2047u;
                         int  cyi = (int)floor(gy) + dyC;
-                        if (cyi < 0 || cyi > 511) continue;
-                        uint2 sc = microCell[cyi * 1024 + cx];
+                        if (cyi < 0 || cyi > 1023) continue;
+                        uint2 sc = microCell[cyi * 2048 + cx];
                         uint cnt = min(sc.y, 16u);
                         [loop] for (uint k = 0; k < cnt; k++) {
                             uint si = (sc.x + k) * 2u;
