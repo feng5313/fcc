@@ -940,7 +940,7 @@ void frame() {
             static bool s_snapInit = false;
             static int s_snapIdx = 0;   // 快照序号 (抖动相位交错/crossfade去颗粒)
             static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
-            static float s_lastAlt = -9e9f, s_lastThk = -9e9f, s_lastTod2 = -9e9f;
+            static float s_lastAlt = -9e9f, s_lastThk = -9e9f;
             static float s_lastWind[2] = {-9e9f, -9e9f};
             if (!s_snapInit) {
                 // 首块前初始化快照 (进程启动后的第一周期)
@@ -956,13 +956,18 @@ void frame() {
                 s_snap.turbidity = p.turbidity;
                 s_snap.horizonV = st.horizonV;
             }
+            // #2100 tod 不在参数触发列表: autoCycle 连续推进 tod, 任何阈值都会
+            // 周期性触发全刷 → 周期中途重冻结 s_snap (同周期前后块不同太阳 =
+            // 块接缝跳变) / 精确比较则永不轮换 (拉丝+不随昼夜)。太阳变化一律
+            // 由周期轮换原子更新 (整周期单一冻结, crossfade 平滑); 手动拖 tod
+            // 云最迟 0.27s 内跟上
             if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
                 p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
-                p.cloudThickness != s_lastThk || p.timeOfDay != s_lastTod2 ||
+                p.cloudThickness != s_lastThk ||
                 st.cloudWindX != s_lastWind[0] || st.cloudWindZ != s_lastWind[1]) {
                 s_lastCov = p.cloudCoverage; s_lastDen = p.cloudDensity;
                 s_lastDet = p.cloudDetail; s_lastAlt = p.cloudAltitude;
-                s_lastThk = p.cloudThickness; s_lastTod2 = p.timeOfDay;
+                s_lastThk = p.cloudThickness;
                 s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
                 s_domeFull = true; s_domeBlock = 0;
                 // 参数突变: 重冻结快照 (云形/光照立即反映新参数)
@@ -976,7 +981,9 @@ void frame() {
                 s_snap.turbidity = p.turbidity;
                 s_snap.horizonV = st.horizonV;
             }
-            const int blocksPerFrame = s_domeFull ? 8 : 4;   // 稳态周期16帧0.27s
+            // #2100 autoCycle 稳态 8 块/帧: 周期 8 帧 0.13s, 太阳滞后 ≤2°;
+            // 非循环稳态 4 块/帧不变 (默认观感/性能零变化)
+            const int blocksPerFrame = (s_domeFull || p.autoCycle) ? 8 : 4;
             const int kBlk = 144;   // 1152/8 (#2100 dome 1152²)
             for (int b = 0; b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
