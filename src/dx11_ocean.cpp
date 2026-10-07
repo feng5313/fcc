@@ -15,6 +15,7 @@
 #include "dx11_worley.h"   // #9656二轮: 泡沫worley图集
 #include "adaptive_quality.h"
 #include "dx11_ripples.h"
+#include "dx11_sky.h"   // #2100 morphPhase (云影演化同步)
 #include "fx_curve_mask.h"
 #include "weather_system.h"
 #include "viewer.h"
@@ -89,7 +90,7 @@ struct CBOcean {
     float casc1[4];                                      // r17 (级联1)
     float fftOn, normalStr, fftPad0, fftPad1;            // r18 (#2100 FFT: 就绪标记/法线强度)
     float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
-    float windVX, windVZ, cloudDens, csPad1;             // r20 (云风 m/s 世界xz + 云密度, 云场对齐)
+    float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
 };
 static_assert(sizeof(CBOcean) == 336, "CBOcean must be 336 bytes (r0~r20)");
 
@@ -461,6 +462,7 @@ void frame() {
     cb.windVX = st.cloudWindX * 10.0f;   // #2100 ×10 与云 march/advection 同值
     cb.windVZ = st.cloudWindZ * 10.0f;
     cb.cloudDens = p.cloudDensity;
+    cb.morphPhase = dx11sky::morphPhase();   // #2100 演化相位 CPU 积分同步
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
 

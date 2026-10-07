@@ -88,7 +88,7 @@ struct CBClouds {                 // 192B
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
     float evolve, flashI, flashX, flashY;        // r10
-    float blockX, blockY, domeSize, pad;         // r11 (#2100 dome: 块偏移/尺寸)
+    float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位)
 };
 struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
     float imageCenter[2], imageDisp[2];          // r0
@@ -385,11 +385,17 @@ static int s_cloudW = 0, s_cloudH = 0;
 // 周期冻结快照状态 (march CB 的全部时变量)
 struct DomeSnap {
     double t;                              // st.timeSec
+    double morph;                          // #2100 演化相位 (CPU积分, 快照冻结)
     float sunDir[3], moonDir[3], dayF, moonI;
     float sunColor[3], moonColor[3], flash, flashX, flashY;
     float turbidity, horizonV;
 };
 static DomeSnap s_snap = {};
+// #2100 演化相位 CPU 积分: 滑条变更只改速率不改相位 (旧 time·0.05·evolve
+// 直接乘 = uptime 小时级相位×Δevolve 瞬移 = 演化跳变根因; 参考 cloud_sky.gd
+// 位置积分同构)
+static double s_morphPhase = 0.0;
+static double s_morphLastT = -1.0;
 static double s_swapT = -1.0, s_cycleDur = 0.53;
 static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
 
@@ -889,6 +895,8 @@ bool shouldRun() {
     return fxcurvemask::active(fxcurvemask::Slot::Sky) || wp.oceanEnabled;
 }
 
+float morphPhase() { return (float)s_morphPhase; }
+
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
@@ -901,6 +909,13 @@ void frame() {
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
     s_frameId++;
+    // #2100 演化相位积分 (每帧, dt>1s 视为休眠恢复不累积)
+    if (s_morphLastT >= 0.0) {
+        double dtp = st.timeSec - s_morphLastT;
+        if (dtp > 0.0 && dtp < 1.0)
+            s_morphPhase += dtp * 0.05 * (double)p.cloudEvolve;
+    }
+    s_morphLastT = st.timeSec;
 
     // ── pass A: 体积云 raymarch (节流: 云演化慢, 30~60Hz 足够) ──
     float cloudMaxHz = 60.0f;
@@ -945,7 +960,7 @@ void frame() {
             if (!s_snapInit) {
                 // 首块前初始化快照 (进程启动后的第一周期)
                 s_snapInit = true;
-                s_snap.t = st.timeSec;
+                s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
                 memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
                 memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
                 s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
@@ -971,7 +986,7 @@ void frame() {
                 s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
                 s_domeFull = true; s_domeBlock = 0;
                 // 参数突变: 重冻结快照 (云形/光照立即反映新参数)
-                s_snap.t = st.timeSec;
+                s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
                 memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
                 memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
                 s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
@@ -1012,7 +1027,7 @@ void frame() {
                         s_cycleDur = s_cycleDur * 0.5 + (nowSwp - s_swapT) * 0.5;
                     s_swapT = nowSwp;
                     // 新周期快照: 冻结当前 time/太阳/风 (内容跨块一致性的根)
-                    s_snap.t = st.timeSec;
+                    s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
                     memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
                     memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
                     s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
@@ -1082,6 +1097,7 @@ void frame() {
                 cb.blockX = (float)(s_snapIdx % 64) * 1.7f;  // r11.x=快照种子(抖动相位交错)
                 cb.blockY = (float)by;
                 cb.domeSize = 1152.0f;   // #2100 dome 1152² (ps_clouds duv=dome像素/domeSize)
+                cb.morphPhase = (float)s_snap.morph;
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
                 ID3D11ShaderResourceView* srvs[8] = { nullptr, wsrv, nullptr, nullptr,
                                                       nullptr, nullptr, nullptr,

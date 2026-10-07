@@ -23,6 +23,9 @@ bool shouldRun();
 /// 每帧渲染 (主循环在 mask sync 后、水波前调用)
 void frame();
 
+/// 演化相位 (CPU积分, 秒级; 供 ps_ocean 云影同步 #2100)
+float morphPhase();
+
 void shutdown();
 
 } // namespace dx11sky

@@ -41,7 +41,7 @@ cbuffer CB : register(b0) {
     float4 r8;   // xyz=moonColor, w=distFadeKm
     float4 r9;   // xy=屏幕尺寸(DX), z=frameId(抖动), w=远裁剪km
     float4 r10;  // x=evolve(#9649 云演化), y=云内闪电亮度, zw=闪点dome UV (#2100)
-    float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=保留 (#2100 dome架构)
+    float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=morphPhase 演化相位 (#2100 CPU积分)
 };
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
@@ -74,6 +74,7 @@ cbuffer CB : register(b0) {
 #define cflashI       r10.y
 #define cflashX       r10.z
 #define cflashY       r10.w
+#define morphPhase    r11.w
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
 // 屏幕像素 → 图像 UV (与 ripples/sway 同一公式)
@@ -107,8 +108,10 @@ float cloudShape(float3 p) {
     float2 wq = (p.xz - windVec * time) / 6000.0;
     // 演化 (#9649→#2100 流形): 变形场平移 (evolve=2.6时 ~40s/特征可见生长
     // 消融, 非周期无呼吸; 旧振幅cos=全场同步呼吸已删)
-    float2 morph = float2(skFbm2(wq * 0.55 + time * 0.05 * evolve + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 0.55 - time * 0.04 * evolve + 9.7, 2, 2.5, 0.55)) - 0.44;
+    // #2100 morphPhase = CPU积分相位 (滑条只改速率不改相位 = 跳变根修;
+    // 旧 time·0.05·evolve 直接乘, uptime 小时级×Δevolve = 云形瞬移)
+    float2 morph = float2(skFbm2(wq * 0.55 + morphPhase + 5.2, 2, 2.5, 0.55),
+                          skFbm2(wq * 0.55 - 0.8 * morphPhase + 9.7, 2, 2.5, 0.55)) - 0.44;
     float2 wdq = (wq + morph * 0.8) * 1.20;
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
     // 高塔 — 参考weather.bmp R [0.59,0.91]μ0.748 空间全幅变化 (SC区云顶
@@ -164,7 +167,7 @@ float cloudShape(float3 p) {
     // 垂直上升流 40m/s + 演化churn (detail域额外演化平移=形状翻涌)
     float3 qd = q * 2.88;
     qd.y -= time * 40.0 / 12500.0 * 2.88;
-    qd.xz += time * evolve * 0.018 * float2(0.31, 0.25);
+    qd.xz += morphPhase * 0.36 * float2(0.31, 0.25);
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
