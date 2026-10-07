@@ -678,6 +678,7 @@ float4 main(PS_IN i) : SV_Target {
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
+    crest *= 0.2;   // #9832 风主: 浪尖泡沫概率×0.2 (白帽大面积弱化消失)
 
     // ── 岸边泡沫 (#2100风主令: 删worley"固定圆形菌斑", FFT路径纹理改
     //    Jacobian演化场对齐 GodotOceanWaves: foam=texture(foam).r 连续
@@ -712,7 +713,8 @@ float4 main(PS_IN i) : SV_Target {
         // 主导 = 无条带, 岸线自然残留泡沫斑
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
         float pulseK = lerp(0.45, 1.0, waveGrp);
-        shoreFoam = shal * pulseK * foamTex * exp(-t * 0.0075);
+        // #9832 风主: 岸边泡沫概率×5 — saturate 前×5 低值纹理区拉满起沫
+        shoreFoam = saturate(shal * pulseK * foamTex * 5.0) * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
         // #2100 触发收紧 (0.16→0.28): choppy 高陡度下 -rip.z 深凹陷遍地
