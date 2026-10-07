@@ -699,16 +699,19 @@ float4 main(PS_IN i) : SV_Target {
         // 节奏仍调制幅度 (拍岸呼吸感)
         float jFoam = saturate(fftFoam * 0.9 + max(-rip.z, 0.0) * 1.6);
         float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75) * foamGrain;
+        // #9833 泡沫双源: 主源=演化Jacobian场 (量级已验证) ×2.2 覆盖增益
+        // (岸沫概率增强); 增强源=波陡 (浅水 shoaling 增益, 岸边浪头物理
+        // 增强) — 阈值0.25定标未验(位移场量级未知)只作增量不作主源
         float2 e = float2(2.2, 0.0);
-        float hX = fftWaves(xzW + e, t).h;      // 主采样 wsH 复用作 hC
+        float hX = fftWaves(xzW + e, t).h;
         float hY = fftWaves(xzW + e.yx, t).h;
         float shoal = 1.0 + shoreEnv * 1.6;
         float steep = length(float2(hX - wsH, hY - wsH)) / e.x * shoal;
+        float breakF = smoothstep(0.25, 0.60, steep);
         surgePh += (fineTex - 0.5) * 3.5;       // 湍流弯折波头
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
         float pulseK = lerp(0.45, 1.0, waveGrp);
-        float breakF = smoothstep(0.25, 0.60, steep);   // 陡浪头破碎
-        shoreFoam = saturate(breakF * 2.2) * pulseK * foamTex
+        shoreFoam = saturate(jFoam * 2.2 + breakF) * pulseK * foamTex
                   * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
