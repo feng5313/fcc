@@ -836,10 +836,18 @@ float4 main(PS_IN i) : SV_Target {
     // #9837 浓沫下边界融合强化 (#9656 泡沫更明显后越界/硬边放大): 浓沫
     // ×25 使 mask 边缘截止扎眼 — ①blur 0.045→0.08 (过渡带 45→80px)
     // ②blend 不对称: smoothstep(0.50, 0.88) 只在多边形内侧渐入, 边缘处
-    // blend=0 (泡沫向内退让, 外侧精确零溢出); edgeFade 控内退深度
-    float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.08);
-    float bandLo = lerp(0.50, 0.62, saturate(edgeFade));
-    float blend = smoothstep(bandLo, 0.88, mBlur);
+    // blend=0 (泡沫向内退让, 外侧精确零溢出)
+    // #9656五轮(风主: 岸边64px静态模糊带+edgeFade=0应硬边界): 旧版 blur
+    // 半径固定 0.08 (80px) + bandLo 只挪起点 → edgeFade=0 时 mBlur 0.50→0.88
+    // 值域跨度仍对应 ~64px 混合带 (=岸下静态模糊带宽来源), 且 edgeFade=1
+    // 反而更窄 = 与 ps_sky bandW 语义相反。现对齐天空语义: blur 半径由
+    // edgeFade 直接控制 (0→4px≈硬边界仅盖 mask 自带软边 / 1→80px 宽融合),
+    // 过渡上界同步 (窄档 [0.50,0.62]≈2px / 宽档 [0.50,0.88] 保持旧观感);
+    // 下界 0.50 不变: mBlur<0.5 (mask 外) blend=0 外侧零溢出语义保留
+    float blurR = lerp(0.004, 0.08, saturate(edgeFade));
+    float mBlur = skMaskBlur(maskTex, sampMask, iuv, blurR);
+    float bandHi = lerp(0.62, 0.88, saturate(edgeFade));
+    float blend = smoothstep(0.50, bandHi, mBlur);
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
     //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──
