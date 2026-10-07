@@ -187,6 +187,9 @@ float3 starField(float3 rd, float intensity) {
         else
             tint = lerp(float3(1.00, 0.71, 0.51), float3(1.00, 0.62, 0.42),
                         (bv - 0.996) / 0.004);
+        // #9850 星色增强 (风主: 恒星/银河缺乏颜色变化): 代表色饱和度低
+        // (蓝星仅 0.70-1.00) — 居中放大 1.7× (蓝更蓝/橙更红)
+        tint = saturate(0.5 + (tint - 0.5) * 1.7);
         col += tint * core * bright * tw;
     }
     // ── 真实亮星表: 星座骨干 (猎户/北斗/仙后/天鹅/天蝎/夏季三角/冬季六边…)
@@ -438,18 +441,16 @@ float3 starField(float3 rd, float intensity) {
 }
 
 // ----------------------------------------------------------------------------
-// 太阳盘 — 临边昏暗 + 过渡边
+// 太阳盘 — 参考直译 nishita_sky L278-282: 盘形=max(cosA-cosR,0) 线性渐变
+// (边缘0中心亮) — 无硬边无bloom无截止=无圆环; 大气透射色衰减
 // ----------------------------------------------------------------------------
 float3 sunDisk(float3 rd, float3 sd) {
-    float cosA = dot(rd, sd);
-    float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
     float radius = max(sunDiskSize, 0.05);
-    if (angDeg > radius * 3.0) return 0.0;
+    float cosR = cos(radians(radius));
+    float disk = max(dot(rd, sd) - cosR, 0.0);
+    if (disk <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    float edge = smoothstep(radius * 1.9, radius * 0.85, angDeg);
-    float limb = pow(saturate(cosA), 0.42);          // 临边昏暗
-    float glow = exp(-angDeg / (radius * 0.9)) * 0.5;
-    return sunColor * trans * (edge * limb * 90.0 + glow * 2.2);
+    return trans * disk * 200.0;
 }
 
 // ----------------------------------------------------------------------------
@@ -484,7 +485,8 @@ float3 moonDisk(float3 rd, float3 md) {
                      * smoothstep(1.0, 0.3, abs(moonPhase - 0.5) * 2.0 + 0.3);
     float3 col = moonColor * albedo * (lam + earthshine) * edgeSoft * moonI * 2.4;
     // 月晕 (薄)
-    col += moonColor * moonI * exp(-angDeg / (radius * 1.6)) * 0.10;
+    col += moonColor * moonI * exp(-angDeg / (radius * 1.6)) * 0.10
+         * smoothstep(radius * 5.0, radius * 2.0, angDeg);   // #9851 月晕远端平滑(参考月亮无bloom, 淡晕防截止跳变)
     return col;
 }
 
