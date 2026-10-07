@@ -794,9 +794,13 @@ float4 main(PS_IN i) : SV_Target {
     // 处 blend=0.125≠0 (旧注释"恒0"错误) = 12.5% 海洋溢出线框外+边界跳变。
     // 上限 0.49 (<0.5): mBlur=0 处 blend 精确 0, 零溢出; 过渡带=整个 mBlur
     // 软边区 (mask 边缘 ~10px RT 软边+blur), edgeFade 滑条仍控带宽
-    float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.045);
-    float bandW = lerp(0.20, 0.49, saturate(edgeFade));
-    float blend = smoothstep(0.5 - bandW, 0.5 + bandW, mBlur);
+    // #9837 浓沫下边界融合强化 (#9656 泡沫更明显后越界/硬边放大): 浓沫
+    // ×25 使 mask 边缘截止扎眼 — ①blur 0.045→0.08 (过渡带 45→80px)
+    // ②blend 不对称: smoothstep(0.50, 0.88) 只在多边形内侧渐入, 边缘处
+    // blend=0 (泡沫向内退让, 外侧精确零溢出); edgeFade 控内退深度
+    float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.08);
+    float bandLo = lerp(0.50, 0.62, saturate(edgeFade));
+    float blend = smoothstep(bandLo, 0.88, mBlur);
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
     //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──
