@@ -137,7 +137,25 @@ ID3D11Buffer* s_cbBake = nullptr;
 // #2100 云噪声 3D 纹理烘焙 (一次性, 幂等): 128³ RGBA8_UNORM Perlin-Worley。
 // 参考 large_scale_noise/small_scale_noise 3D 资产的程序化等价 — CS 单次
 // dispatch(32³ 组×4³ 线程) ~几 ms; 8bit 精度 = 参考 tga 资产同级。
-// #2100 烘焙诊断: 直写文件 (dbgPrint 受日志开关门控会丢)
+// half↔float (RGBA16F CPU 烘焙; 8bit 量化等值线产生棱角隙/闪粉, 实证后升回16F)
+static inline unsigned short bakeFToH(float v) {
+    unsigned bits;
+    memcpy(&bits, &v, 4);
+    unsigned sign = (bits >> 16) & 0x8000u;
+    int e = (int)((bits >> 23) & 0xffu) - 127 + 15;
+    unsigned man = (bits >> 13) & 0x3ffu;
+    if (e <= 0) return (unsigned short)sign;
+    if (e >= 31) return (unsigned short)(sign | 0x7c00u);
+    return (unsigned short)(sign | ((unsigned)e << 10) | man);
+}
+static inline float bakeHToF(unsigned short h) {
+    unsigned sign = (h >> 15) & 1u, exp = (h >> 10) & 0x1fu, man = h & 0x3ffu;
+    float v;
+    if (exp == 0) v = ldexpf((float)man, -24);
+    else if (exp == 31) v = man ? NAN : INFINITY;
+    else v = ldexpf((float)(man | 0x400u), (int)exp - 25);
+    return sign ? -v : v;
+}
 static void bakeLog(const char* fmt, ...) {
     char buf[512];
     va_list args;
@@ -210,17 +228,17 @@ static inline float bakePerlin(float u, float v, float w, float freq, float off)
 }
 struct BakeStats {
     std::atomic<int> next{ 0 };
-    unsigned char* data;
+    unsigned short* data;
 };
 static void bakeWorker(BakeStats* s, int N) {
     for (;;) {
         int z = s->next.fetch_add(1);
         if (z >= N) return;
         float w = ((float)z + 0.5f) / (float)N;
-        unsigned char* row = s->data + (size_t)z * N * N * 4;
+        unsigned short* row = s->data + (size_t)z * N * N * 4;
         for (int y = 0; y < N; y++) {
             float v = ((float)y + 0.5f) / (float)N;
-            unsigned char* px = row + (size_t)y * N * 4;
+            unsigned short* px = row + (size_t)y * N * 4;
             for (int x = 0; x < N; x++) {
                 float u = ((float)x + 0.5f) / (float)N;
                 // perlin 3 阶 fbm (基础形状连续分量)
@@ -236,10 +254,11 @@ static void bakeWorker(BakeStats* s, int N) {
                 float pwv = (pf - (1.0f - wv)) / denom;
                 if (pwv < 0.0f) pwv = 0.0f;
                 if (pwv > 1.0f) pwv = 1.0f;
-                px[0] = (unsigned char)(pwv * 255.0f + 0.5f);
-                px[1] = (unsigned char)(bakeWorley(u, v, w, 4.0f) * 255.0f + 0.5f);
-                px[2] = (unsigned char)(bakeWorley(u, v, w, 8.0f) * 255.0f + 0.5f);
-                px[3] = (unsigned char)(bakeWorley(u, v, w, 16.0f) * 255.0f + 0.5f);
+                // RGBA16F: 8bit 量化等值线 = 棱角隙/边缘闪粉 (实证), 16F 消除
+                px[0] = bakeFToH(pwv);
+                px[1] = bakeFToH(bakeWorley(u, v, w, 4.0f));
+                px[2] = bakeFToH(bakeWorley(u, v, w, 8.0f));
+                px[3] = bakeFToH(bakeWorley(u, v, w, 16.0f));
                 px += 4;
             }
         }
@@ -252,7 +271,7 @@ void bakeCloudNoise() {
     bakeLog("[sky] bake 开始");
     const UINT N = 128;
     // ── CPU 生成噪声 (多线程, 与 cs_bake 同源数学) ──
-    std::vector<unsigned char> vox((size_t)N * N * N * 4);
+    std::vector<unsigned short> vox((size_t)N * N * N * 4);
     {
         BakeStats st;
         st.data = vox.data();
@@ -270,19 +289,20 @@ void bakeCloudNoise() {
     // #2100 根因: 本机驱动 TEXTURE3D typed UAV 全格式 E_INVALIDARG
     // (uav_test.cpp 实证: RGBA8/RGBA16F/R32* 均 0x80070057, 2D UAV 正常)
     // → GPU CS 烘焙从未写入, t7 一直采样空纹理 → 云密度均匀 = 无云
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; // 8bit = clayjohn tga 资产同级
+    // CPU 烘焙后无 UAV 需求 → 直接 16F (8bit 量化等值线 = 棱角隙/闪粉)
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     td.Usage = D3D11_USAGE_IMMUTABLE;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA init = {};
     init.pSysMem = vox.data();
-    init.SysMemPitch = (UINT)N * 4;
-    init.SysMemSlicePitch = (UINT)N * N * 4;
+    init.SysMemPitch = (UINT)N * 8;
+    init.SysMemSlicePitch = (UINT)N * N * 8;
     HRESULT hrt = g_dx11.device->CreateTexture3D(&td, &init, &s_noise3D);
     if (FAILED(hrt) || !s_noise3D) {
         bakeLog("[sky] 噪声 3D 纹理创建失败 hr=0x%08lx", (unsigned long)hrt);
         return;
     }
-    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA8_UNORM 128^3)");
+    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA16F 128^3)");
     // ── 读回验证 (一次性): 统计各通道 min/max/mean — 平场/空纹理直接暴露
     //    (#2100 0.108 平场事故的根因定位器) ──
     {
@@ -292,10 +312,10 @@ void bakeCloudNoise() {
         for (int z = 0; z < (int)N; z += 17)
             for (int y = 0; y < (int)N; y += 13)
                 for (int x = 0; x < (int)N; x += 11) {
-                    const unsigned char* hp = vox.data()
+                    const unsigned short* hp = vox.data()
                         + ((size_t)z * N + y) * N * 4 + (size_t)x * 4;
                     for (int c = 0; c < 4; c++) {
-                        float v = hp[c] / 255.0f;
+                        float v = bakeHToF(hp[c]);
                         sum[c] += v;
                         if (v < mn[c]) mn[c] = v;
                         if (v > mx[c]) mx[c] = v;
@@ -605,10 +625,14 @@ void destroyCloudRT() {
 }
 
 bool ensureCloudRT(int w, int h, int scalePct) {
-    // #2100 dome 架构 (参考 cloud_sky.gd): 固定 768² 八面体半球全景纹理 ×3,
+    // #2100 dome 架构 (参考 cloud_sky.gd): 固定八面体半球全景纹理 ×3,
     // 不随窗口/scalePct 变化 (屏幕合成只读 = 零 march)
+    // #2100 768→1152: 掠射带 (风主线框可见天区=仰角3~17°) 占半球立体角
+    // 仅 ~4.4%, 768² 下可见带 ~130 纹理行 → 每texel≈15屏幕px = 云形块状
+    // 量化 (实测 cloud_v9); 1152² → ×2.25 texel, march 预算仍摊在分块
+    // 快照内 (8块/帧)
     (void)w; (void)h; (void)scalePct;
-    const int kDome = 768;
+    const int kDome = 1152;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -940,7 +964,7 @@ void frame() {
                 s_snap.horizonV = st.horizonV;
             }
             const int blocksPerFrame = s_domeFull ? 8 : 4;   // 稳态周期16帧0.27s
-            const int kBlk = 96;
+            const int kBlk = 144;   // 1152/8 (#2100 dome 1152²)
             for (int b = 0; b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
@@ -1030,7 +1054,7 @@ void frame() {
                 cb.farKm = 40.0f;
                 cb.blockX = (float)(s_snapIdx % 64) * 1.7f;  // r11.x=快照种子(抖动相位交错)
                 cb.blockY = (float)by;
-                cb.domeSize = 768.0f;
+                cb.domeSize = 1152.0f;   // #2100 dome 1152² (ps_clouds duv=dome像素/domeSize)
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
                 ID3D11ShaderResourceView* srvs[8] = { nullptr, wsrv, nullptr, nullptr,
                                                       nullptr, nullptr, nullptr,
