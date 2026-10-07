@@ -29,6 +29,7 @@
 #include <thread>
 #include <atomic>
 #include <algorithm>
+#include <random>
 #include <d3dcompiler.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -473,6 +474,83 @@ static const StarDef kStars[] = {
     {17.57, 12.56,  2.08, 1, 0.8, 1.0},   // Rasalhague 侯
 };
 
+// ── #2100 全天微星星表: 白噪声球面均匀 (格子纹根治) ──
+// 格子hash各变体 (jitter/cellular/warp) 的"每格一星"拓扑 = 格子纹根源;
+// 柏林噪声双交集密度受分布集中限制。白噪声点场 = 位置完全去相关,
+// 数学上无格子结构。启动时 CPU 生成 32768 颗 (mt19937), equirect
+// 256x128 桶 CSR 索引 (星表按桶序排列, 无独立 idx buffer)。
+// 布局: microBuf[i*2]=float4(dir_eq.xyz, rank亮度0..1),
+//       microBuf[i*2+1]=float4(tint色温, tw闪烁相位, 0, 0)
+// microCell[j]=uint2(start, count) — 桶内星连续存放
+static ID3D11Buffer* s_microBuf = nullptr;
+static ID3D11ShaderResourceView* s_microSrv = nullptr;
+static ID3D11Buffer* s_microCellBuf = nullptr;
+static ID3D11ShaderResourceView* s_microCellSrv = nullptr;
+static const int kMicroN = 32768;
+static const int kMicroGX = 256, kMicroGY = 128;
+
+static void ensureMicroBuf() {
+    if (s_microSrv || !g_dx11.device) return;
+    struct MS { float d[3]; float rank, tint, tw; int cell; };
+    std::vector<MS> stars(kMicroN);
+    {
+        std::mt19937 rng(20261007u);
+        std::uniform_real_distribution<float> U(0.f, 1.f);
+        for (auto& s : stars) {
+            float z = 2.f * U(rng) - 1.f;
+            float a = 2.f * 3.14159265f * U(rng);
+            float r = sqrtf(std::max(0.f, 1.f - z * z));
+            s.d[0] = r * cosf(a); s.d[1] = z; s.d[2] = r * sinf(a);
+            s.rank = U(rng);
+            s.tint = U(rng);
+            s.tw = U(rng);
+            float az = atan2f(s.d[0], s.d[2]);
+            float el = asinf(std::max(-1.f, std::min(1.f, s.d[1])));
+            int cx = (int)((az / 6.2831853f + 0.5f) * kMicroGX) & (kMicroGX - 1);
+            int cy = (int)((el / 3.14159265f + 0.5f) * kMicroGY);
+            cy = std::max(0, std::min(kMicroGY - 1, cy));
+            s.cell = cy * kMicroGX + cx;
+        }
+        std::sort(stars.begin(), stars.end(),
+                  [](const MS& a, const MS& b) { return a.cell < b.cell; });
+    }
+    std::vector<float> data;
+    data.reserve((size_t)kMicroN * 8);
+    std::vector<uint32_t> cellData(kMicroGX * kMicroGY + 1, 0);
+    for (auto& s : stars) {
+        data.push_back(s.d[0]); data.push_back(s.d[1]);
+        data.push_back(s.d[2]); data.push_back(s.rank);
+        data.push_back(s.tint); data.push_back(s.tw);
+        data.push_back(0.f);    data.push_back(0.f);
+        cellData[s.cell + 1]++;
+    }
+    for (int i = 0; i < kMicroGX * kMicroGY; i++)
+        cellData[i + 1] += cellData[i];      // 前缀和 → start
+    // uint2 buffer: (start, count)
+    std::vector<uint32_t> cell2(cellData.size() * 2);
+    for (size_t i = 0; i < kMicroGX * kMicroGY; i++) {
+        cell2[i * 2] = cellData[i];
+        cell2[i * 2 + 1] = cellData[i + 1] - cellData[i];
+    }
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+    sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    bd.ByteWidth = (UINT)(data.size() * sizeof(float));
+    D3D11_SUBRESOURCE_DATA srd = { data.data(), 0, 0 };
+    if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_microBuf))) return;
+    sv.Buffer.NumElements = (UINT)(data.size() / 4);
+    g_dx11.device->CreateShaderResourceView(s_microBuf, &sv, &s_microSrv);
+    bd.ByteWidth = (UINT)(cell2.size() * sizeof(uint32_t));
+    srd = { cell2.data(), 0, 0 };
+    if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_microCellBuf))) return;
+    sv.Format = DXGI_FORMAT_R32G32_UINT;
+    sv.Buffer.NumElements = (UINT)(cell2.size() / 2);
+    g_dx11.device->CreateShaderResourceView(s_microCellBuf, &sv, &s_microCellSrv);
+}
+
 // 行星定义: 黄道经度初值/公转周期(游戏天, 夸张可感知)/亮度/色温idx
 struct PlanetDef { float lon0, periodDays, amp; int colorIdx; };
 static const PlanetDef kPlanets[] = {
@@ -816,20 +894,18 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
         }
     }
     if (cb) g_dx11.context->PSSetConstantBuffers(0, 1, &cb);
-    // t6/t7 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
-    // t6/t7, 会把主渲染管线依赖的残留绑定干掉 → 黑屏/驱动异常 (旧代码只清
-    // t0-t5 安全; 本 pass t6=starBuf 需真实绑定, 扩槽后必须恢复原绑定)
-    ID3D11ShaderResourceView* sv67[2] = {};
-    g_dx11.context->PSGetShaderResources(6, 2, sv67);
-    ID3D11ShaderResourceView* srv[8] = {};
-    for (int i = 0; i < nSrv && i < 8; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 8, srv);
+    // t6-t9 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
+    // 主管线依赖的绑定会黑屏/驱动异常; t6=starBuf/t7=cloudPrev/t8,t9=微星表
+    ID3D11ShaderResourceView* sv6789[4] = {};
+    g_dx11.context->PSGetShaderResources(6, 4, sv6789);
+    ID3D11ShaderResourceView* srv[10] = {};
+    for (int i = 0; i < nSrv && i < 10; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 10, srv);
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[6] = {};
     g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
-    g_dx11.context->PSSetShaderResources(6, 2, sv67);   // 恢复主管线绑定
-    if (sv67[0]) sv67[0]->Release();
-    if (sv67[1]) sv67[1]->Release();
+    g_dx11.context->PSSetShaderResources(6, 4, sv6789);   // 恢复主管线绑定
+    for (int i = 0; i < 4; i++) if (sv6789[i]) sv6789[i]->Release();
 }
 
 // 质量档: 云RT分辨率% / 主步数 / 向光步数 — 跟随全局特效级别 (aq)
@@ -1171,11 +1247,16 @@ void frame() {
         // 银心) 不变, 仅初始朝向不同。
         // 不变, 仅初始朝向不同。Δ=0.5h: 实测标定 (调试相位迭代6.5h+基线18h
         // ≡0.5h) — tod=24 银河带落在天空 mask 区中左, 银心亮核入画
-        // #2100风主三轮: 天球角速度×0.3 — θ 用连续累积器 st.skyTurnAcc
-        // (weather_system frameUpdate 维护, tod 24→0 回绕不跳变; 初值=tod0-23.5
-        // 对齐旧式 tod=23.5 锚定 = 银河带标定朝向零回归)
+        // #2100风主五轮: 天球角速度×0.3 + 每日重置 — θ = tod 的 24h 周期
+        // 连续函数 (wrapDiff = ±12h 最短差): 每天同时刻天球同朝向, 24 点
+        // 银河位置恒定不变 (累积器方案每天偏移 108° 不满足); 夜间随 tod
+        // 慢转 ×0.3, 正午(星空不可见) wrapDiff ±12h 边界跳变 108° = 等效
+        // "白天重置回锚定", 观感零影响。手动拨杆: 连续函数无重定位瞬跳。
+        float dtod = p.timeOfDay - 23.5f;
+        if (dtod > 12.0f) dtod -= 24.0f;
+        if (dtod < -12.0f) dtod += 24.0f;
         const float theta = -2.0f * 3.14159265f
-                          - 0.3f * 2.0f * 3.14159265f / 24.0f * st.skyTurnAcc;
+                          - 0.3f * 2.0f * 3.14159265f / 24.0f * dtod;
         const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
         const float A[3][3] = {
             { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },
@@ -1221,6 +1302,7 @@ void frame() {
 
     ID3D11ShaderResourceView* skySrv = fxcurvemask::srv(fxcurvemask::Slot::Sky);
     ensureStarBuf();   // #9656二轮: 亮星星表 t6 (一次)
+    ensureMicroBuf();  // #2100 白噪声微星表 t8/t9 (一次)
     // #2100 时域混合+advection: t1=当前快照, t7=上一快照; 两端按各自
     // capture时刻在合成端逐帧回查 (连续漂移); blend=周期进度 (advection
     // 对齐后残差仅形态演化, 全周期线性混合 = 无脉动)
@@ -1237,14 +1319,14 @@ void frame() {
     cb.cloudAltM = p.cloudAltitude + p.cloudThickness * 0.35f;
     cb.ageShow = (float)std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
     cb.agePrev = (float)std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
-    ID3D11ShaderResourceView* srvs[8] = { s_sceneSrv, cloudShow, skySrv,
+    ID3D11ShaderResourceView* srvs[10] = { s_sceneSrv, cloudShow, skySrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                           grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
-                                          s_starSrv, cloudPrev };
+                                          s_starSrv, cloudPrev, s_microSrv, s_microCellSrv };
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs,
-             (s_starSrv || cloudPrev) ? 8 : 6, s_cbSky, &cb, sizeof(cb));
+             (s_starSrv || cloudPrev) ? 10 : 6, s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1262,6 +1344,10 @@ void shutdown() {
     dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
     SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
     SAFE_RELEASE(s_starSrv);
+    SAFE_RELEASE(s_microBuf);      // #2100 微星星表
+    SAFE_RELEASE(s_microSrv);
+    SAFE_RELEASE(s_microCellBuf);
+    SAFE_RELEASE(s_microCellSrv);
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psClouds);
     SAFE_RELEASE(s_psSky);
