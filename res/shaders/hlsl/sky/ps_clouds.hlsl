@@ -103,14 +103,14 @@ float cloudShape(float3 p) {
 
     // ── 天气图 (参考 weather_noise 16.7km 两场) ──
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
-    // 高塔 — 空间变化 = 不同区域不同高度分布 (风主"高度分布无差别"根修,
-    // 参考 mixGradients 三档按 weather.r 混合直译)
+    // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
+    // stratus) → 本场从ALU fbm重映射到同窄幅: 消除stratus梯度水平条纹
     float wType = skFbm2(q.xz * 0.36 + 3.3, 2, 2.5, 0.55);
-    float cloudType = saturate((wType - 0.10) * 2.6);
+    float cloudType = saturate(0.59 + (wType - 0.25) * 1.2);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
     float wC = saturate(cloudType - 0.5) * 2.0;
-    float4 grad = float4(0.02, 0.05, 0.09, 0.11) * wS * 0.35
+    float4 grad = float4(0.02, 0.05, 0.09, 0.11) * wS
                 + float4(0.02, 0.20, 0.48, 0.625) * wSC
                 + float4(0.01, 0.0625, 0.78, 1.0) * wC;
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
@@ -129,7 +129,12 @@ float cloudShape(float3 p) {
     // 烘焙修复后 R=PW μ0.63/G μ0.71 (与 Python 模拟一致), 直接用参考式
     // #2100 [实验] 禁用硬门控: 真纹理的PW细胞自带聚类 (旧"弥散无团"是
     // 平场纹理无细胞所致), 掠射视线穿门控单元=瓦片伪影 (cloud_v14)
-    float wb = lerp(0.15, 1.0, skFbm2(q.xz * 0.60 + 77.7, 2, 2.5, 0.55));
+    // #2100 覆盖场宽幅化 (云团分立/蓝天隙根修): 参考weather.b实测 μ0.577
+    // 全幅 [0.07,1.0] p25-p75 [0.49,0.68] — 空间巨变 = 大团密云区与晴空区
+    // 分立。旧 lerp(0.15,1,fbm2) 输出 σ≈0.04 (p5-p95 0.15-0.20) 近常数 =
+    // 均匀乳白deck无云隙。对比拉伸至同宽幅 (fbm2 μ0.3875 σ0.08 → 输出
+    // μ≈0.55 p5≈0.16 p95≈0.94), 尺度0.30→周期3.3km = 参考天气图团块量级
+    float wb = saturate((skFbm2(q.xz * 0.30 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     float wc = saturate(coverage) * wb;
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
     base *= wc;
@@ -198,7 +203,9 @@ float lightOpticalDepth(float3 p, float3 L) {
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
     cd += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5);
-    return density * cd * ls * 3.0;
+    // #2100 K=0.2 与视消光 extK 同标度 (同 σ 物理耦合): 风主0.6下 odS
+    // ≈0.2·0.6·cd0.21·111≈2.8 (参考默认0.05下≈4.1 同量级) — 亮环/体暗平衡
+    return density * 0.20 * cd * ls * 3.0;
 }
 
 float4 main(PS_IN i) : SV_Target {
@@ -301,11 +308,12 @@ float4 main(PS_IN i) : SV_Target {
     float3 cloudFlash = float3(1.0, 0.97, 1.0) * cflashI
                       * exp(-dot(fduv, fduv) * 20.0) * 5.0;
 
-    // 视消光 (#2100 参考对齐): 参考式 dt=exp(-density·t·ss) 一步即近饱和
-    // (云=不透明面读向); 取 σ=density·0.02 折中 — 每步 od≈0.3, 4~6 步
-    // 饱和 = 云面感 + 边缘 2~3 步半透渐变。光照 od 链独立 (见
-    // lightOpticalDepth, density·cd·ls·3 参考直译)
-    float extK = density * 0.02;
+    // 视/光消光统一标度 K=0.2 (#2100 参考场值域对齐): 参考链 od=density·d·路径
+    // (density默认0.05, d~0.1) → 垂直od≈12; 我们 R 修复后 d~0.02-0.10 (参考
+    // 同量级), extK=density·0.2 在风主0.6下: 垂直od≈10/光odS≈2.8 = 实心云团
+    // +薄缘亮环。旧 0.02 系数为旧大值场(0.3-0.5)标定, 新场下 od 0.65=半透明
+    // 淡雾 (field_sim.py 仿真: 不透明占比0%)
+    float extK = density * 0.20;
     float3 Lacc = 0.0;
     float T = 1.0;
 

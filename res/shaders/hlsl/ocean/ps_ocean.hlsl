@@ -259,34 +259,33 @@ FftSum fftWaves(float2 xz, float dist) {
 // ----------------------------------------------------------------------------
 float oceanCloudDensity(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-    // 云型高度梯度 (ps_clouds mixGradients SC 档近似 — 影子取中档即可)
+    // 云型高度梯度 (ps_clouds cumulus/SC 混合档近似 — 影子取中档即可)
     float hp = smoothstep(0.02, 0.20, hf) * smoothstep(0.62, 0.48, hf);
     if (hp <= 0.0) return 0.0;
-    // #2100 参数同步 (ps_clouds 3D 纹理版): 域 12.5km + 风速×1.0
-    // (旧 900m/×4.0 = 影云不对齐 + 影漂移 4× 速)
+    // #2100 与 ps_clouds cloudShape 同标度: q=p/12500 = 天空端 nq(q_sky·0.48)
+    // — 影/云宏场逐点对齐; 旧 900m 域/×4.0 风速已废弃
     float3 q = p - float3(windVX, 0.0, windVZ) * time;
     q *= 1.0 / 12500.0;
-    // ALU 近似 PW (影子软效果无需纹理级对齐, 尺度/阈值/风速对齐即可)
-    float2 warp = float2(skFbm2(q.xz * 0.28 + time * 0.006, 3, 2.6, 0.55),
-                         skFbm2(q.xz * 0.28 + 7.3 - time * 0.005, 3, 2.6, 0.55)) - 0.44;
-    float3 wq = q + float3(warp.x, warp.y * 0.35, warp.y) * 2.4;
-    float shape = skFbm3(wq, 5, 2.42, 0.52);
-    float wb = lerp(0.15, 1.0, skFbm2(q.xz * 0.60 + 77.7, 2, 2.5, 0.55));
-    float wMid = skFbm2(q.xz * 2.2 + 55.5, 2, 2.5, 0.55);
-    wb *= lerp(0.30, 1.0, saturate(wMid * 1.5 - 0.15));
-    float wcEff = saturate(cloudCover) * wb * 1.35;
-    float thr = 0.80 - 0.65 * wcEff;
+    // ALU perlin fbm (bake pf 同频 4/8/16 同权) → base 统计映射
+    // (天空 R=wv+pf(1-wv) μ0.885 窄幅); 影子软效果无需纹理级细节
+    float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
+    float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
+    // #2100 wb 宽幅同式 (ps_clouds L137 直译; 尺度 0.30·12500/6000=0.625)
+    float wb = saturate((skFbm2(q.xz * 0.625 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    float wc = saturate(cloudCover) * wb;
     float evMul = 1.0;
     if (cloudEvolve > 0.01) {
         float ph = time * cloudEvolve * (5.0 / 60.0);
-        float v1 = skFbm2(wq.xz * 0.90 + 17.0, 2, 2.7, 0.55);
-        float v2 = skFbm2(wq.xz * 2.30 + 91.0, 2, 2.7, 0.55);
+        // #2100 演化场尺度同步 ps_clouds (q_sky·1.00/0.60 → ·2.083/1.25)
+        float v1 = skFbm2(q.xz * 2.083 + 17.0, 2, 2.7, 0.55);
+        float v2 = skFbm2(q.xz * 1.250 + 91.0, 2, 2.7, 0.55);
         float local = frac(ph + v1 * 1.05 + v2 * 0.42);
         float tt = 0.5 - 0.5 * cos(local * 6.2831853);
         evMul = 0.55 + 0.90 * tt;      // 乘法浓度 (同步 ps_clouds)
     }
-    float d = skRemap(shape, thr, thr + 0.12, 0.0, 1.0);
-    d *= hp * evMul;
+    // 覆盖 remap 参考式同构 (ps_clouds L134-135): presence=base·hp>1-wc
+    float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
+    d *= evMul;
     if (d <= 0.004) return 0.0;
     d = saturate(d);
     d = pow(d, lerp(1.30, 0.55, hf));
