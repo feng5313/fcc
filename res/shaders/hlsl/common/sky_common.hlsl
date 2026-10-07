@@ -231,16 +231,24 @@ float3 skHorizonColor(float3 sunDir, float turbidity, float moonLightI, float3 m
 }
 
 // 八面体半球映射 (参考 clayjohn v2 clouds.glsl oct_to_vec3 同源)
-// 上半球 (y>0) 无 wrap 情况 — encode/decode 互逆
+// 上半球 (y>0) 无 wrap 情形 — encode/decode 互逆
+// #2100 45°Y预旋: wrap 角点 (水平圈穿过方形四角=uv wrap不连续点) 从
+// yaw 0/90/180/270 移至 yaw±45/±135 — 相机视野±41.5°外 (旧映射正前方
+// 水平圈穿 wrap 点 = bicubic 跨边采样污染 = 屏幕中心竖缝根因)
+static const float skOctK = 0.70710678;
 float3 skOctDecode(float2 e) {          // uv[0,1]² → 单位方向 (y>0)
     float X = e.x - e.y;
     float Z = e.x + e.y - 1.0;
     float Y = 1.0 - abs(X) - abs(Z);
-    return normalize(float3(X, Y, Z));
+    float3 r = normalize(float3(X, Y, Z));
+    return float3(r.x * skOctK + r.z * skOctK, r.y,
+                 -r.x * skOctK + r.z * skOctK);   // 逆旋 -45°
 }
 float2 skOctEncode(float3 d) {          // 方向 (y>0) → uv[0,1]²
-    float s = abs(d.x) + abs(d.y) + abs(d.z);
-    float X = d.x / s, Z = d.z / s;
+    float3 r = float3(d.x * skOctK - d.z * skOctK, d.y,
+                      d.x * skOctK + d.z * skOctK);  // 预旋 +45°
+    float s = abs(r.x) + abs(r.y) + abs(r.z);
+    float X = r.x / s, Z = r.z / s;
     return float2((X + Z + 1.0) * 0.5, (Z + 1.0 - X) * 0.5);
 }
 

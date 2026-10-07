@@ -23,6 +23,11 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
+#include <vector>
+#include <thread>
+#include <atomic>
 #include <algorithm>
 #include <d3dcompiler.h>
 
@@ -68,9 +73,10 @@ ImageXform makeImageXform() {
 const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "sky"); }
 const char* kPSClouds() { return shaderMgr::getSource("hlsl/sky/ps_clouds.hlsl", "sky"); }
 const char* kPSSky() { return shaderMgr::getSource("hlsl/sky/ps_sky.hlsl", "sky"); }
+const char* kCSBake() { return shaderMgr::getSource("hlsl/sky/cs_bake_cloud_noise.hlsl", "sky"); }
 
 // ── cbuffer 布局 (与 HLSL 严格一致) ──
-struct CBClouds {                 // 160B
+struct CBClouds {                 // 192B
     float imageCenter[2], imageDisp[2];          // r0
     float cosSin[2], horizonV, fovV;             // r1
     float aspect, time, cloudBase, cloudThick;   // r2
@@ -81,7 +87,8 @@ struct CBClouds {                 // 160B
     float sunColor[3], turbidity;                // r7
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
-    float evolve, flashI, flashX, flashY;        // r10 (#9649演化 + #9656云内闪)
+    float evolve, flashI, flashX, flashY;        // r10
+    float blockX, blockY, domeSize, pad;         // r11 (#2100 dome: 块偏移/尺寸)
 };
 struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
     float imageCenter[2], imageDisp[2];          // r0
@@ -93,7 +100,7 @@ struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
     float moonColor[3], moonPhase;               // r6
     float starInt, fogDensity, dayF, cloudOn;    // r7
     float screenSize[2], cloudCoverage, occlBits;      // r8 (#9634/#9641 遮挡位掩码)
-    float imgMeanLum, lightInfluence, flash, pad2;   // r9 (#9631/#9632)
+    float imgMeanLum, lightInfluence, flash, cloudBlend; // r9 (#9631/#9632/#2100时域混合)
     float rotR0[4];                              // r10 天球旋转矩阵行0 (#9656二轮)
     float rotR1[4];                              // r11
     float rotR2[4];                              // r12
@@ -101,6 +108,8 @@ struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
     float planet1[4];                            // r14
     float planet2[4];                            // r15
     float planet3[4];                            // r16
+    float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
+    float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -115,17 +124,274 @@ ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bs = nullptr;
 int s_shaderGen = -1;
 
+// #2100 云噪声 3D 纹理 (参考 clayjohn v2 large/small_scale 3D 资产的
+// 程序化等价): 启动时 CS 一次性烘焙 128³ Perlin-Worley + worley octaves,
+// 全链 mip; R=基础形状 (PW), GBA=侵蚀 fbm octaves — worley 细胞结构
+// 产生云团轮廓/花椰菜细节 (ALU perlin 无细胞 = 云团 blob 化的根因)
+ID3D11Texture3D* s_noise3D = nullptr;
+ID3D11ShaderResourceView* s_noise3DSrv = nullptr;
+ID3D11SamplerState* s_samp3D = nullptr;
+ID3D11ComputeShader* s_csBake = nullptr;
+ID3D11Buffer* s_cbBake = nullptr;
+
+// #2100 云噪声 3D 纹理烘焙 (一次性, 幂等): 128³ RGBA8_UNORM Perlin-Worley。
+// 参考 large_scale_noise/small_scale_noise 3D 资产的程序化等价 — CS 单次
+// dispatch(32³ 组×4³ 线程) ~几 ms; 8bit 精度 = 参考 tga 资产同级。
+// half↔float (RGBA16F CPU 烘焙; 8bit 量化等值线产生棱角隙/闪粉, 实证后升回16F)
+static inline unsigned short bakeFToH(float v) {
+    unsigned bits;
+    memcpy(&bits, &v, 4);
+    unsigned sign = (bits >> 16) & 0x8000u;
+    int e = (int)((bits >> 23) & 0xffu) - 127 + 15;
+    unsigned man = (bits >> 13) & 0x3ffu;
+    if (e <= 0) return (unsigned short)sign;
+    if (e >= 31) return (unsigned short)(sign | 0x7c00u);
+    return (unsigned short)(sign | ((unsigned)e << 10) | man);
+}
+static inline float bakeHToF(unsigned short h) {
+    unsigned sign = (h >> 15) & 1u, exp = (h >> 10) & 0x1fu, man = h & 0x3ffu;
+    float v;
+    if (exp == 0) v = ldexpf((float)man, -24);
+    else if (exp == 31) v = man ? NAN : INFINITY;
+    else v = ldexpf((float)(man | 0x400u), (int)exp - 25);
+    return sign ? -v : v;
+}
+static void bakeLog(const char* fmt, ...) {
+    char buf[512];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    FILE* f = fopen("temp/bake_diag.txt", "a");
+    if (f) { fprintf(f, "%s\n", buf); fclose(f); }
+    dbgPrint("%s", buf);
+}
+// ── #2100 CPU 烘焙 (与 cs_bake 同源数学): 本机驱动 TEXTURE3D typed UAV
+// 全格式 E_INVALIDARG (2D UAV 正常, uav_test.cpp 实证) → GPU CS 烘焙不可
+// 行; CPU 生成 128³ RGBA8 (与 clayjohn tga 资产同级) 一次性上传。 ──
+static inline float bakeFrac(float x) { return x - floorf(x); }
+static inline void bakeHash33(float p0, float p1, float p2, float out[3]) {
+    float px = bakeFrac(p0 * 0.1031f), py = bakeFrac(p1 * 0.1030f), pz = bakeFrac(p2 * 0.0973f);
+    float d = px * (py + 33.33f) + py * (pz + 33.33f) + pz * (px + 33.33f);
+    px += d; py += d; pz += d;
+    // frac((p.xxy + p.yxx) * p.zyx) — 与 HLSL hash33 逐分量一致
+    out[0] = bakeFrac((px + py) * pz);
+    out[1] = bakeFrac((px + px) * py);
+    out[2] = bakeFrac((py + px) * px);
+}
+static inline float bakeWorley(float u, float v, float w, float freq) {
+    float pu = u * freq, pv = v * freq, pw = w * freq;
+    float iu = floorf(pu), iv = floorf(pv), iw = floorf(pw);
+    float fu = pu - iu, fv = pv - iv, fw = pw - iw;
+    float minD2 = 8.0f;
+    // #2100 参考标定 (perlworlnoise.tga 实测 μ0.708/σ0.121/p5 0.486):
+    // jit=1.0 σ0.184 谷过深 (硬裂隙); jit=0.75 → μ0.733/σ0.156/p5 0.453 最近似
+    // (剩余差=参考烘焙后轻度低通)。周期化 hash(mod freq) = 3D 无缝平铺
+    // (旧非周期: 12.5km 边界跳变)
+    for (int z = -1; z <= 1; z++)
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) {
+                float h[3];
+                float cu = fmodf(iu + (float)x + freq, freq);
+                float cv = fmodf(iv + (float)y + freq, freq);
+                float cw = fmodf(iw + (float)z + freq, freq);
+                bakeHash33(cu + 7.31f, cv + 7.31f, cw + 7.31f, h);
+                float d0 = x + h[0] * 0.75f - fu, d1 = y + h[1] * 0.75f - fv, d2 = z + h[2] * 0.75f - fw;
+                float d2s = d0 * d0 + d1 * d1 + d2 * d2;
+                if (d2s < minD2) minD2 = d2s;
+            }
+    if (minD2 > 1.0f) minD2 = 1.0f;
+    if (minD2 < 0.0f) minD2 = 0.0f;
+    return 1.0f - minD2;
+}
+// 梯度 perlin (quintic 插值, 8角), 与 cs_bake perlin 同式
+static inline float bakePerlin(float u, float v, float w, float freq, float off) {
+    float pu = u * freq + off, pv = v * freq + off, pw = w * freq + off;
+    float iu = floorf(pu), iv = floorf(pv), iw = floorf(pw);
+    float fu = pu - iu, fv = pv - iv, fw = pw - iw;
+    float ux = fu * fu * fu * (fu * (fu * 6.0f - 15.0f) + 10.0f);
+    float uy = fv * fv * fv * (fv * (fv * 6.0f - 15.0f) + 10.0f);
+    float uz = fw * fw * fw * (fw * (fw * 6.0f - 15.0f) + 10.0f);
+    float n = 0.0f;
+    for (int c = 0; c < 8; c++) {
+        float ox = (float)(c & 1), oy = (float)((c >> 1) & 1), oz = (float)((c >> 2) & 1);
+        float g[3];
+        // 周期化 (同 worley): 3D 无缝平铺
+        float cu = fmodf(iu + ox + freq, freq);
+        float cv = fmodf(iv + oy + freq, freq);
+        float cw = fmodf(iw + oz + freq, freq);
+        bakeHash33(cu + 7.31f, cv + 7.31f, cw + 7.31f, g);
+        // normalize(g*2-1) — 标定用单位球随机方向 (CPU 稳定, 与 GPU 归一化同义)
+        float gx = g[0] * 2.0f - 1.0f, gy = g[1] * 2.0f - 1.0f, gz = g[2] * 2.0f - 1.0f;
+        float len = sqrtf(gx * gx + gy * gy + gz * gz);
+        if (len < 1e-5f) len = 1e-5f;
+        gx /= len; gy /= len; gz /= len;
+        float d = gx * (fu - ox) + gy * (fv - oy) + gz * (fw - oz);
+        float wx = (c & 1) ? ux : 1.0f - ux;
+        float wy = ((c >> 1) & 1) ? uy : 1.0f - uy;
+        float wz = ((c >> 2) & 1) ? uz : 1.0f - uz;
+        n += d * wx * wy * wz;
+    }
+    float r = n * 0.7071f + 0.5f;
+    if (r < 0.0f) r = 0.0f;
+    if (r > 1.0f) r = 1.0f;
+    return r;
+}
+struct BakeStats {
+    std::atomic<int> next{ 0 };
+    unsigned short* data;
+};
+static void bakeWorker(BakeStats* s, int N) {
+    for (;;) {
+        int z = s->next.fetch_add(1);
+        if (z >= N) return;
+        float w = ((float)z + 0.5f) / (float)N;
+        unsigned short* row = s->data + (size_t)z * N * N * 4;
+        for (int y = 0; y < N; y++) {
+            float v = ((float)y + 0.5f) / (float)N;
+            unsigned short* px = row + (size_t)y * N * 4;
+            for (int x = 0; x < N; x++) {
+                float u = ((float)x + 0.5f) / (float)N;
+                // perlin 3 阶 fbm (基础形状连续分量)
+                float pf = bakePerlin(u, v, w, 4.0f, 0.0f) * 0.625f
+                         + bakePerlin(u, v, w, 8.0f, 17.3f) * 0.25f
+                         + bakePerlin(u, v, w, 16.0f, 31.7f) * 0.125f;
+                float wv = bakeWorley(u, v, w, 4.0f) * 0.625f
+                         + bakeWorley(u, v, w, 8.0f) * 0.25f
+                         + bakeWorley(u, v, w, 16.0f) * 0.125f;
+                // Perlin-Worley (Horizon 式): R = remap(pf,0,1,wv,1) = wv+pf·(1-wv)
+                // — worley 高地板(μ0.71)托底, perlin 在其上调制 → μ≈0.855, min≈0.4
+                // 永不穿零 = 软边大团块 (参考 perlworlnoise 实测 μ0.854/min0.39)。
+                // 旧式 remap(pf,1-wv,1) 被蚀穿成 [0,1] 全幅奶酪 μ0.634 → 覆盖阈值
+                // 1-wc 下只剩稀疏峰值小胞 = 扁平薄层根因
+                float pwv = wv + pf * (1.0f - wv);
+                if (pwv < 0.0f) pwv = 0.0f;
+                if (pwv > 1.0f) pwv = 1.0f;
+                // RGBA16F: 8bit 量化等值线 = 棱角隙/边缘闪粉 (实证), 16F 消除
+                px[0] = bakeFToH(pwv);
+                px[1] = bakeFToH(bakeWorley(u, v, w, 4.0f));
+                px[2] = bakeFToH(bakeWorley(u, v, w, 8.0f));
+                px[3] = bakeFToH(bakeWorley(u, v, w, 16.0f));
+                px += 4;
+            }
+        }
+    }
+}
+void bakeCloudNoise() {
+    static bool s_bakeDone = false;         // 失败也只试一次 (防每帧重试刷屏)
+    if (s_bakeDone || s_noise3DSrv || !g_dx11.device || !g_dx11.context) return;
+    s_bakeDone = true;
+    bakeLog("[sky] bake 开始");
+    const UINT N = 128;
+    // ── CPU 生成噪声 (多线程, 与 cs_bake 同源数学) ──
+    std::vector<unsigned short> vox((size_t)N * N * N * 4);
+    {
+        BakeStats st;
+        st.data = vox.data();
+        int nth = (int)std::thread::hardware_concurrency();
+        if (nth < 1) nth = 1;
+        if (nth > 16) nth = 16;
+        std::vector<std::thread> ths;
+        for (int i = 0; i < nth; i++) ths.emplace_back(bakeWorker, &st, (int)N);
+        for (auto& t : ths) t.join();
+    }
+    // ── 纹理创建 (初始数据上传; TEXTURE3D UAV 本机不可用 → 无需 UAV) ──
+    D3D11_TEXTURE3D_DESC td = {};
+    td.Width = N; td.Height = N; td.Depth = N;
+    td.MipLevels = 1;                       // 单 mip (距离 LOD 由 detFade 承担)
+    // #2100 根因: 本机驱动 TEXTURE3D typed UAV 全格式 E_INVALIDARG
+    // (uav_test.cpp 实证: RGBA8/RGBA16F/R32* 均 0x80070057, 2D UAV 正常)
+    // → GPU CS 烘焙从未写入, t7 一直采样空纹理 → 云密度均匀 = 无云
+    // CPU 烘焙后无 UAV 需求 → 直接 16F (8bit 量化等值线 = 棱角隙/闪粉)
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init = {};
+    init.pSysMem = vox.data();
+    init.SysMemPitch = (UINT)N * 8;
+    init.SysMemSlicePitch = (UINT)N * N * 8;
+    HRESULT hrt = g_dx11.device->CreateTexture3D(&td, &init, &s_noise3D);
+    if (FAILED(hrt) || !s_noise3D) {
+        bakeLog("[sky] 噪声 3D 纹理创建失败 hr=0x%08lx", (unsigned long)hrt);
+        return;
+    }
+    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA16F 128^3)");
+    // ── 读回验证 (一次性): 统计各通道 min/max/mean — 平场/空纹理直接暴露
+    //    (#2100 0.108 平场事故的根因定位器) ──
+    {
+        double sum[4] = { 0, 0, 0, 0 };
+        float mn[4] = { 1e9f, 1e9f, 1e9f, 1e9f }, mx[4] = { -1e9f, -1e9f, -1e9f, -1e9f };
+        int cnt = 0;
+        for (int z = 0; z < (int)N; z += 17)
+            for (int y = 0; y < (int)N; y += 13)
+                for (int x = 0; x < (int)N; x += 11) {
+                    const unsigned short* hp = vox.data()
+                        + ((size_t)z * N + y) * N * 4 + (size_t)x * 4;
+                    for (int c = 0; c < 4; c++) {
+                        float v = bakeHToF(hp[c]);
+                        sum[c] += v;
+                        if (v < mn[c]) mn[c] = v;
+                        if (v > mx[c]) mx[c] = v;
+                    }
+                    cnt++;
+                }
+        if (cnt > 0)
+            bakeLog("[sky] bake 验证 n=%d R[%.3f,%.3f]μ%.3f G[%.3f,%.3f]μ%.3f "
+                    "B[%.3f,%.3f]μ%.3f A[%.3f,%.3f]μ%.3f",
+                    cnt,
+                    mn[0], mx[0], sum[0] / cnt,
+                    mn[1], mx[1], sum[1] / cnt,
+                    mn[2], mx[2], sum[2] / cnt,
+                    mn[3], mx[3], sum[3] / cnt);
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+    sd.Texture3D.MostDetailedMip = 0;
+    sd.Texture3D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(s_noise3D, &sd, &s_noise3DSrv);
+    D3D11_SAMPLER_DESC spd = {};
+    spd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    spd.AddressU = spd.AddressV = spd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    spd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    spd.MinLOD = 0;
+    spd.MaxLOD = D3D11_FLOAT32_MAX;
+    g_dx11.device->CreateSamplerState(&spd, &s_samp3D);
+    bakeLog("[sky] 云噪声 3D 纹理烘焙完成 srv=%d", s_noise3DSrv ? 1 : 0);
+}
+
 // 场景快照 (合成 pass 基底)
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
 
-// 体积云 RT (低分辨率, RGBA16F: rgb=L, a=遮挡)
-ID3D11Texture2D* s_cloudTex = nullptr;
-ID3D11RenderTargetView* s_cloudRtv = nullptr;
-ID3D11ShaderResourceView* s_cloudSrv = nullptr;
-int s_cloudW = 0, s_cloudH = 0;
-int s_cloudScalePct = -1;   // 建RT时的分辨率百分比 (变更重建)
+// ── #2100 体积云 dome: 768² 八面体半球全景 ×3 快照轮换 ──
+// (参考 cloud_sky.gd 分块更新 + 3A amortized-update 时域混合):
+//   write: 本周期分块 march 写入 (合成不可见)
+//   show : 最新完整快照;  prev: 上一个完整快照 (crossfade 源)
+// 周期内冻结 time/太阳/风状态 → 64 块内容像素级一致 = 分块边界零台阶
+// (旧版逐帧漂移的 sunDir/time 使相邻块差 ~1s → "移动撕裂"根因);
+// 合成端 lerp(prev, show, α) α=周期进度 → 云演化平滑无跳变
+struct DomeRT {
+    ID3D11Texture2D* tex;
+    ID3D11RenderTargetView* rtv;
+    ID3D11ShaderResourceView* srv;
+};
+static DomeRT s_dome[3] = {{nullptr, nullptr, nullptr}};
+static int s_domeWrite = 0, s_domeShow = -1, s_domePrev = -1;
+static bool s_domeReady = false;      // 首个完整快照完成前不合成
+static int s_cloudW = 0, s_cloudH = 0;
+
+// 周期冻结快照状态 (march CB 的全部时变量)
+struct DomeSnap {
+    double t;                              // st.timeSec
+    float sunDir[3], moonDir[3], dayF, moonI;
+    float sunColor[3], moonColor[3], flash, flashX, flashY;
+    float turbidity, horizonV;
+};
+static DomeSnap s_snap = {};
+static double s_swapT = -1.0, s_cycleDur = 0.53;
+static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
 
 // ── 真实星空 (#9656二轮): 亮星星表 StructuredBuffer t6 ──
 // 布局 stride=32B: [0]=float4 dir_eq(xyz赤道系单位向量, w=星等),
@@ -362,20 +628,29 @@ bool captureScene() {
 }
 
 void destroyCloudRT() {
-    SAFE_RELEASE(s_cloudSrv);
-    SAFE_RELEASE(s_cloudRtv);
-    SAFE_RELEASE(s_cloudTex);
+    for (int i = 0; i < 3; i++) {
+        SAFE_RELEASE(s_dome[i].srv);
+        SAFE_RELEASE(s_dome[i].rtv);
+        SAFE_RELEASE(s_dome[i].tex);
+    }
     s_cloudW = s_cloudH = 0;
-    s_cloudScalePct = -1;
+    s_domeWrite = 0; s_domeShow = -1; s_domePrev = -1; s_domeReady = false;
 }
 
 bool ensureCloudRT(int w, int h, int scalePct) {
-    if (s_cloudTex && s_cloudScalePct == scalePct && s_cloudW == w && s_cloudH == h)
+    // #2100 dome 架构 (参考 cloud_sky.gd): 固定八面体半球全景纹理 ×3,
+    // 不随窗口/scalePct 变化 (屏幕合成只读 = 零 march)
+    // #2100 768→1152: 掠射带 (风主线框可见天区=仰角3~17°) 占半球立体角
+    // 仅 ~4.4%, 768² 下可见带 ~130 纹理行 → 每texel≈15屏幕px = 云形块状
+    // 量化 (实测 cloud_v9); 1152² → ×2.25 texel, march 预算仍摊在分块
+    // 快照内 (8块/帧)
+    (void)w; (void)h; (void)scalePct;
+    const int kDome = 1152;
+    if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
-    s_cloudScalePct = scalePct;
-    s_cloudW = (std::max)(8, w * scalePct / 100);
-    s_cloudH = (std::max)(8, h * scalePct / 100);
+    s_cloudW = kDome;
+    s_cloudH = kDome;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)s_cloudW;
     td.Height = (UINT)s_cloudH;
@@ -385,19 +660,22 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_cloudTex))) return false;
-    g_dx11.device->CreateRenderTargetView(s_cloudTex, nullptr, &s_cloudRtv);
-    g_dx11.device->CreateShaderResourceView(s_cloudTex, nullptr, &s_cloudSrv);
-    // #9656三改: 创建即清零 — 默认池纹理=显存垃圾(典型红色图案), 合成pass
-    // 每帧读/云pass节流写的窗口期会读到垃圾 ("天空左上角红色矩形"根因)
-    if (s_cloudRtv) {
-        g_dx11.context->OMSetRenderTargets(1, &s_cloudRtv, nullptr);
-        const float zero[4] = {0, 0, 0, 0};
-        g_dx11.context->ClearRenderTargetView(s_cloudRtv, zero);
-        ID3D11RenderTargetView* nullRtv = nullptr;
-        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    for (int i = 0; i < 3; i++) {
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_dome[i].tex)))
+            return false;
+        g_dx11.device->CreateRenderTargetView(s_dome[i].tex, nullptr, &s_dome[i].rtv);
+        g_dx11.device->CreateShaderResourceView(s_dome[i].tex, nullptr, &s_dome[i].srv);
+        if (!s_dome[i].rtv || !s_dome[i].srv) return false;
+        // 创建即清零 — 默认池纹理=显存垃圾, 快照未完成期合成采样会读到
+        if (s_dome[i].rtv) {
+            g_dx11.context->OMSetRenderTargets(1, &s_dome[i].rtv, nullptr);
+            const float zero[4] = {0, 0, 0, 0};
+            g_dx11.context->ClearRenderTargetView(s_dome[i].rtv, zero);
+        }
     }
-    return s_cloudRtv && s_cloudSrv;
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    return true;
 }
 
 // ── #9631 场景光照评分: 图片平均亮度读回 ──────────────────────────────
@@ -432,6 +710,10 @@ static void destroyMeanRT() {
 void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH, ID3D11PixelShader* ps,
               ID3D11ShaderResourceView* const* srvs, int nSrv,
               ID3D11Buffer* cb, const void* cbData, size_t cbSize);
+void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH,
+                 ID3D11PixelShader* ps,
+                 ID3D11ShaderResourceView* const* srvs, int nSrv,
+                 ID3D11Buffer* cb, const void* cbData, size_t cbSize);
 
 static void computeSceneMean(double now) {
     if (s_lastMeanT > 0.0 && now - s_lastMeanT < 4.0) return;
@@ -495,7 +777,17 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
               ID3D11PixelShader* ps,
               ID3D11ShaderResourceView* const* srvs, int nSrv,
               ID3D11Buffer* cb, const void* cbData, size_t cbSize) {
+    drawQuadSub(rtv, 0, 0, vpW, vpH, ps, srvs, nSrv, cb, cbData, cbSize);
+}
+
+// #2100 dome 分块绘制: viewport 带偏移 (VS 全屏 quad 在 viewport 内)
+void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH,
+                 ID3D11PixelShader* ps,
+                 ID3D11ShaderResourceView* const* srvs, int nSrv,
+                 ID3D11Buffer* cb, const void* cbData, size_t cbSize) {
     D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = (float)vpX;
+    vp.TopLeftY = (float)vpY;
     vp.Width = (float)vpW;
     vp.Height = (float)vpH;
     vp.MaxDepth = 1.0f;
@@ -544,7 +836,10 @@ void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps)
         case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
         case (int)aq::Mode::Mid:  scalePct = 50; steps = 40; lightSteps = 4; break;
         case (int)aq::Mode::High: scalePct = 58; steps = 72; lightSteps = 6; break;
-        default:                  scalePct = 50; steps = 56; lightSteps = 5; break;
+        // #2100 颗粒感 (风主01:24仍报): 50%RT 双线性上采样 2× = 2x2 texel
+        // 块噪声主源 (B-spline 软化后渣感仍存); 75% 上采样 1.33× 颗粒物理
+        // 减半 — 3d 预算 0.55ms/帧 (900fps=1.1ms/帧) 内
+        default:                  scalePct = 75; steps = 56; lightSteps = 5; break;
     }
 }
 
@@ -575,6 +870,7 @@ void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     double t0 = platformGetTime();
     if (!ensureShaders()) return;
+    bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次)
     if (g_dx11.width > 0 && g_dx11.height > 0) {
         ensureScene(g_dx11.width, g_dx11.height);
         int sp; float st, ls;
@@ -596,6 +892,8 @@ bool shouldRun() {
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
+    bakeCloudNoise();   // #2100 幂等首帧烘焙 (warmUp 需天空线框, 无线框
+                        // 实例由 frame 路径兜底 — 否则 t7 空绑定云全灭)
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
     if (!captureScene()) return;
@@ -632,53 +930,163 @@ void frame() {
         if (!ensureCloudRT(g_dx11.width, g_dx11.height, sp)) {
             // RT 建失败 → 云禁用, 合成走无云
         } else {
-            CBClouds cb = {};
-            // 云 RT 为低分辨率 viewport — 图像映射坐标同比例缩放
-            // (pixelToImageUV 以本pass像素坐标除以 imageDisp, 必须同空间)
-            float scx = (float)s_cloudW / (float)g_dx11.width;
-            float scy = (float)s_cloudH / (float)g_dx11.height;
-            cb.imageCenter[0] = xf.cx * scx; cb.imageCenter[1] = xf.cy * scy;
-            cb.imageDisp[0] = xf.dw * scx; cb.imageDisp[1] = xf.dh * scy;
-            cb.cosSin[0] = xf.cosR; cb.cosSin[1] = xf.sinR;
-            cb.horizonV = st.horizonV;
-            cb.fovV = 62.0f * 3.14159265f / 180.0f;
-            cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
-            cb.time = st.timeSec;
-            cb.cloudBase = p.cloudAltitude;
-            cb.cloudThick = p.cloudThickness;
-            cb.coverage = p.cloudCoverage;
-            cb.density = p.cloudDensity;
-            cb.detailAmp = p.cloudDetail;
-            cb.steps = steps;
-            cb.windX = st.cloudWindX;
-            cb.windZ = st.cloudWindZ;
-            cb.lightSteps = ls;
-            // 噪声尺度: 世界米 → 噪声域 (典型积云单体 ~900m)
-            cb.noiseScale = 1.0f / 900.0f;
-            cb.evolve = p.cloudEvolve;   // #9649 云内部演化 (0=冻结)
-            cb.flashI = st.flash;        // #9656 云内闪亮度
-            cb.flashX = st.flashX;       // 云内闪点 (图片UV)
-            cb.flashY = st.flashY;
-            memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
-            cb.dayF = st.dayF;
-            memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
-            cb.moonI = st.moonI;
-            memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
-            cb.turbidity = p.turbidity;
-            memcpy(cb.moonColor, st.moonColor, sizeof(cb.moonColor));
-            cb.distFadeKm = 26.0f;
-            cb.screenSize[0] = (float)g_dx11.width;
-            cb.screenSize[1] = (float)g_dx11.height;
-            cb.frameId = (float)(s_frameId % 1024);
-            cb.farKm = 40.0f;
-            // 云形态图集 t1 + WRAP采样器 s2 (#9712: Perlin主导质量场,
-            // 洋葱纹/羽毛根治 — 通道布局见 dx11_worley.h; 零ALU噪声)
-            ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
-            ID3D11ShaderResourceView* srvs[2] = { nullptr, wsrv };
-            if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
-                g_dx11.context->PSSetSamplers(2, 1, &ws);   // drawQuad只设s0/s1
-            drawQuad(s_cloudRtv, s_cloudW, s_cloudH, s_psClouds, srvs,
-                     wsrv ? 2 : 0, s_cbClouds, &cb, sizeof(cb));
+            // #2100 dome 分块快照更新 (参考 cloud_sky.gd: 64 块轮换):
+            // 768²/8×8=96²块; 参数变化 → 全刷 (8 块/帧 ~0.13s 追赶);
+            // 平时 2 块/帧 = 全图 32 帧 (0.53s@60Hz) 一快照周期。
+            // 周期内冻结 s_snap (time/太阳/风) → 64 块内容像素级一致
+            // = 分块边界零台阶 (旧逐帧漂移 sunDir/time → 边界撕裂根因)
+            static int s_domeBlock = 0;
+            static bool s_domeFull = true;
+            static bool s_snapInit = false;
+            static int s_snapIdx = 0;   // 快照序号 (抖动相位交错/crossfade去颗粒)
+            static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
+            static float s_lastAlt = -9e9f, s_lastThk = -9e9f, s_lastTod2 = -9e9f;
+            static float s_lastWind[2] = {-9e9f, -9e9f};
+            if (!s_snapInit) {
+                // 首块前初始化快照 (进程启动后的第一周期)
+                s_snapInit = true;
+                s_snap.t = st.timeSec;
+                memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
+                memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
+                s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
+                memcpy(s_snap.sunColor, st.sunColor, sizeof(s_snap.sunColor));
+                memcpy(s_snap.moonColor, st.moonColor, sizeof(s_snap.moonColor));
+                s_snap.flash = st.flash; s_snap.flashX = st.flashX;
+                s_snap.flashY = st.flashY;
+                s_snap.turbidity = p.turbidity;
+                s_snap.horizonV = st.horizonV;
+            }
+            if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
+                p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
+                p.cloudThickness != s_lastThk || p.timeOfDay != s_lastTod2 ||
+                st.cloudWindX != s_lastWind[0] || st.cloudWindZ != s_lastWind[1]) {
+                s_lastCov = p.cloudCoverage; s_lastDen = p.cloudDensity;
+                s_lastDet = p.cloudDetail; s_lastAlt = p.cloudAltitude;
+                s_lastThk = p.cloudThickness; s_lastTod2 = p.timeOfDay;
+                s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
+                s_domeFull = true; s_domeBlock = 0;
+                // 参数突变: 重冻结快照 (云形/光照立即反映新参数)
+                s_snap.t = st.timeSec;
+                memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
+                memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
+                s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
+                memcpy(s_snap.sunColor, st.sunColor, sizeof(s_snap.sunColor));
+                memcpy(s_snap.moonColor, st.moonColor, sizeof(s_snap.moonColor));
+                s_snap.flash = st.flash;
+                s_snap.turbidity = p.turbidity;
+                s_snap.horizonV = st.horizonV;
+            }
+            const int blocksPerFrame = s_domeFull ? 8 : 4;   // 稳态周期16帧0.27s
+            const int kBlk = 144;   // 1152/8 (#2100 dome 1152²)
+            for (int b = 0; b < blocksPerFrame; b++) {
+                if (s_domeBlock >= 64) {
+                    // 快照周期完成: 轮换 write→show→prev, 记录周期时长
+                    s_domeBlock = 0;
+                    s_domeFull = false;
+                    if (s_domeShow >= 0) {
+                        int freed = s_domePrev >= 0 ? s_domePrev : -1;
+                        s_domePrev = s_domeShow;
+                        s_domeShow = s_domeWrite;
+                        // 退役 prev 作新 write (3 纹理环)
+                        s_domeWrite = (freed >= 0) ? freed
+                                                   : 3 - s_domeShow - s_domePrev;
+                    } else {
+                        s_domeShow = s_domeWrite;
+                        s_domeWrite = (s_domeWrite + 1) % 3;
+                        s_domePrev = -1;
+                    }
+                    s_domeReady = true;
+                    s_snapIdx++;
+                    // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
+                    s_prevT = s_showT;
+                    s_showT = s_snap.t;
+                    double nowSwp = platformGetTime();
+                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
+                        s_cycleDur = s_cycleDur * 0.5 + (nowSwp - s_swapT) * 0.5;
+                    s_swapT = nowSwp;
+                    // 新周期快照: 冻结当前 time/太阳/风 (内容跨块一致性的根)
+                    s_snap.t = st.timeSec;
+                    memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
+                    memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
+                    s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
+                    memcpy(s_snap.sunColor, st.sunColor, sizeof(s_snap.sunColor));
+                    memcpy(s_snap.moonColor, st.moonColor, sizeof(s_snap.moonColor));
+                    s_snap.flash = st.flash; s_snap.flashX = st.flashX;
+                    s_snap.flashY = st.flashY;
+                    s_snap.turbidity = p.turbidity;
+                    s_snap.horizonV = st.horizonV;
+                }
+                int bx = (s_domeBlock % 8) * kBlk;
+                int by = (s_domeBlock / 8) * kBlk;
+                s_domeBlock++;
+                CBClouds cb = {};
+                // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
+                cb.horizonV = s_snap.horizonV;
+                cb.fovV = 62.0f * 3.14159265f / 180.0f;
+                cb.aspect = 1.5f;
+                cb.time = (float)s_snap.t;
+                cb.cloudBase = p.cloudAltitude;
+                cb.cloudThick = p.cloudThickness;
+                cb.coverage = p.cloudCoverage;
+                cb.density = p.cloudDensity;
+                cb.detailAmp = p.cloudDetail;
+                cb.steps = steps;
+                cb.windX = st.cloudWindX;
+                cb.windZ = st.cloudWindZ;
+                cb.lightSteps = ls;
+                cb.noiseScale = 1.0f / 900.0f;
+                cb.evolve = p.cloudEvolve;
+                cb.flashI = s_snap.flash;
+                // 闪点: 快照时的图片UV → dome oct uv (CPU 换算)
+                {
+                    float iu = s_snap.flashX, iv = s_snap.flashY;
+                    float fv = 62.0f * 3.14159265f / 180.0f;
+                    float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+                    float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
+                    float yaw = (iu - 0.5f) * fovH;
+                    float pitch = (s_snap.horizonV - iv) * fv;
+                    float cy = cosf(yaw), sy = sinf(yaw);
+                    float cp = cosf(pitch), sp = sinf(pitch);
+                    float dx = sy * cp, dy = sp, dz = cy * cp;
+                    // #2100 45°Y预旋 (同 sky_common skOctEncode): wrap 角点
+                    // 移至 yaw±45 (视野外), 旧映射正前方=wrap点=屏幕中心竖缝
+                    const float kR = 0.70710678f;
+                    float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
+                    float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz);
+                    float X = rx / s1, Z = rz / s1;
+                    cb.flashX = (X + Z + 1.0f) * 0.5f;
+                    cb.flashY = (Z + 1.0f - X) * 0.5f;
+                }
+                memcpy(cb.sunDir, s_snap.sunDir, sizeof(cb.sunDir));
+                cb.dayF = s_snap.dayF;
+                memcpy(cb.moonDir, s_snap.moonDir, sizeof(cb.moonDir));
+                cb.moonI = s_snap.moonI;
+                memcpy(cb.sunColor, s_snap.sunColor, sizeof(cb.sunColor));
+                cb.turbidity = s_snap.turbidity;
+                memcpy(cb.moonColor, s_snap.moonColor, sizeof(cb.moonColor));
+                // #2100 26→36: 可见地平带云在5-30km, 旧26使10-20km云雾化
+                // 42-46%=奶白感; 36让主体带保留对比, ≤3.5°仍全程雾化掩
+                // 盖 farKm=40 裁剪孔 (40km处 fade≈1.11 饱和同旧端点)
+                cb.distFadeKm = 36.0f;
+                cb.screenSize[0] = (float)g_dx11.width;
+                cb.screenSize[1] = (float)g_dx11.height;
+                cb.frameId = (float)(s_frameId % 1024);
+                cb.farKm = 40.0f;
+                cb.blockX = (float)(s_snapIdx % 64) * 1.7f;  // r11.x=快照种子(抖动相位交错)
+                cb.blockY = (float)by;
+                cb.domeSize = 1152.0f;   // #2100 dome 1152² (ps_clouds duv=dome像素/domeSize)
+                ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
+                ID3D11ShaderResourceView* srvs[8] = { nullptr, wsrv, nullptr, nullptr,
+                                                      nullptr, nullptr, nullptr,
+                                                      s_noise3DSrv };   // t7=噪声3D (#2100)
+                if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
+                    g_dx11.context->PSSetSamplers(2, 1, &ws);
+                if (s_samp3D)
+                    g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
+                drawQuadSub(s_dome[s_domeWrite].rtv, bx, by, kBlk, kBlk, s_psClouds,
+                            srvs, s_noise3DSrv ? 8 : (wsrv ? 2 : 0),
+                            s_cbClouds, &cb, sizeof(cb));
+            }
         }
     }
 
@@ -705,7 +1113,8 @@ void frame() {
     cb.starInt = p.starIntensity;
     cb.fogDensity = p.fogDensity;
     cb.dayF = st.dayF;
-    cb.cloudOn = (s_cloudSrv && p.cloudCoverage > 0.003f) ? 1.0f : 0.0f;
+    cb.cloudOn = (s_domeReady && s_domeShow >= 0 && s_dome[s_domeShow].srv &&
+                  p.cloudCoverage > 0.003f) ? 1.0f : 0.0f;
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
     cb.cloudCoverage = p.cloudCoverage;   // 风暴整幕压暗因子输入
@@ -792,14 +1201,30 @@ void frame() {
 
     ID3D11ShaderResourceView* skySrv = fxcurvemask::srv(fxcurvemask::Slot::Sky);
     ensureStarBuf();   // #9656二轮: 亮星星表 t6 (一次)
-    ID3D11ShaderResourceView* srvs[7] = { s_sceneSrv, s_cloudSrv, skySrv,
+    // #2100 时域混合+advection: t1=当前快照, t7=上一快照; 两端按各自
+    // capture时刻在合成端逐帧回查 (连续漂移); blend=周期进度 (advection
+    // 对齐后残差仅形态演化, 全周期线性混合 = 无脉动)
+    ID3D11ShaderResourceView* cloudShow = (s_domeShow >= 0) ? s_dome[s_domeShow].srv
+                                                            : s_dome[s_domeWrite].srv;
+    ID3D11ShaderResourceView* cloudPrev = (s_domePrev >= 0) ? s_dome[s_domePrev].srv
+                                                            : nullptr;
+    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
+        ? (float)std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0f;
+    cb.cloudWind2[0] = st.cloudWindX;
+    cb.cloudWind2[1] = st.cloudWindZ;
+    // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
+    // 上下半板视差误差对称相消 (旧用板底 → 上板特征角误差~1°=近景回缩)
+    cb.cloudAltM = p.cloudAltitude + p.cloudThickness * 0.35f;
+    cb.ageShow = (float)std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
+    cb.agePrev = (float)std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
+    ID3D11ShaderResourceView* srvs[8] = { s_sceneSrv, cloudShow, skySrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                           grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
-                                          s_starSrv };
+                                          s_starSrv, cloudPrev };
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs, s_starSrv ? 7 : 6,
-             s_cbSky, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs,
+             (s_starSrv || cloudPrev) ? 8 : 6, s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
