@@ -175,14 +175,15 @@ float3 starField(float3 rd, float intensity) {
     //    前把 rq 转到锚定域 (rqA = T_eq^T·rq); 银河/微星域不动。
     //    星等→亮度: 每等 ×2.05 (视觉可辨层次); 色卡饱和度 ×1.5 ──
     {
-        static const float3x3 kStarT = float3x3(
-            0.993717, -0.104444, 0.040219,
-            0.050916, 0.741887, 0.668589,
-            -0.099668, -0.662341, 0.742544);   // T_eq (与 C++ kStarAlign 同,
-        // 锚 pitch13°: 腰带入天空窗顶部避建筑带; sd=T·eq 同域)
-        float3 rqA = mul(kStarT, rq);   // 锚定域视线
-        float azS = atan2(rqA.x, rqA.z);
-        float elS = asin(clamp(rqA.y, -1.0, 1.0));
+        // #2100四轮 星座错位根修: 旧版 rqA=mul(kStarT,rq) 与星表存储侧
+        // (C++ kStarAlign·e) 同域查找 → 锚定互消 (A·rq ≡ A·e ⟺ rq≡e),
+        // 星座呈无锚定自然位置 (猎户冬季群 pitch53° 在画外, GPU Prof信标
+        // 实测363/374命中H0互消假设)。锚定单侧化: 星表保持锚定域存储
+        // (A·e, 桶网格=锚定az/el), 查找用赤道系 rq 直接查 → 匹配 rq≈A·e
+        // → 屏幕 rd=R^T·A·e = 设计锚定位 (推导: A·e(猎户)≈rq(yaw0,pitch13)
+        // ✓ T_eq=M0⁻¹·Tw·M0 原设计)。
+        float azS = atan2(rq.x, rq.z);
+        float elS = asin(clamp(rq.y, -1.0, 1.0));
         float gxS = (azS / 6.2831853 + 0.5) * 512.0;
         float gyS = (elS / 3.14159265 + 0.5) * 256.0;
         [unroll] for (int dyS = -1; dyS <= 1; dyS++) {
@@ -201,7 +202,7 @@ float3 starField(float3 rd, float intensity) {
                     float sigPx = lerp(0.78, 0.55, saturate((mag + 1.5) / 5.0));
                     // 远星剔除 (光晕边界 ~2σ; 差向量防消差)
                     float rMax = 2.1 * sigPx / pxPerRad;
-                    float3 dvS = rqA - sd.xyz;
+                    float3 dvS = rq - sd.xyz;
                     float chord2 = dot(dvS, dvS);
                     if (chord2 > rMax * rMax) continue;
                     // rgb 色卡 — 弦长剔除后加载 (~99% 候选被剔,
