@@ -536,13 +536,37 @@ float4 main(PS_IN i) : SV_Target {
                    * (0.6 + 0.9 * (1.0 - clarity));
     float2 refrUV = saturate(iuv + refrOff);
     // 折射越界门控 (#9656十七轮): 波动偏移把近岸采样点推过水线 → 采到
-    // 草地/岩石当"水底" = 贴岸白绿色"沙洲"伪影 (实测全图)。采样点离开
-    // 可见水域 → 平滑退回无偏移 UV
+    // 草地/岩石当"水底" = 贴岸白绿色"沙洲"伪影 (实测全图)。
+    // #风主十五轮 岸边静态模糊带根修: 旧版 keep→0 完全退回无偏移 UV =
+    // 岸带折射静止 = 静态模糊带 (实测时序方差: 岸下 40px 带静态 22%)。
+    // 现: 偏移岸法向分量按 keep 衰减 (不越水线, 无沙洲伪影), 切向分量
+    // 保留 (沿岸折射波动动态) — 岸带水体持续晃动
     {
         float mRefr = maskTex.Sample(sampMask, refrUV).r;
         if (obstOn > 0.5)
             mRefr *= 1.0 - saturate(obstTex.Sample(sampMask, refrUV).r);
-        refrUV = lerp(iuv, refrUV, smoothstep(0.25, 0.60, mRefr));
+        float keep = smoothstep(0.25, 0.60, mRefr);
+        float2 dR = refrUV - iuv;
+        if (keep < 0.999 && dot(dR, dR) > 1e-9) {
+            // 岸法向 = ∇mask (mask 岸0→水1, 梯度指向水内)
+            float e = 1.5 / max(screenSize.x, 1.0);
+            float mRx = maskTex.Sample(sampMask, iuv + float2(e, 0)).r;
+            float mRy = maskTex.Sample(sampMask, iuv + float2(0, e)).r;
+            if (obstOn > 0.5) {
+                mRx *= 1.0 - saturate(obstTex.Sample(sampMask, iuv + float2(e, 0)).r);
+                mRy *= 1.0 - saturate(obstTex.Sample(sampMask, iuv + float2(0, e)).r);
+            }
+            float2 g = float2(mRx - m, mRy - m);
+            float gl = length(g);
+            if (gl > 1e-4) {
+                float2 nShore = g / gl;
+                float dN = dot(dR, nShore);
+                float2 dT = dR - nShore * dN;            // 切向 (沿岸)
+                refrUV = saturate(iuv + dT + nShore * dN * keep);
+            } else {
+                refrUV = saturate(iuv + dR * max(keep, 0.30));
+            }
+        }
     }
     float3 bottom = pow(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb, 2.2);
     // 水下粒子层 (#9657): 折射底部合成粒子overlay — 鱼群经波浪折射+水体
@@ -808,5 +832,11 @@ float4 main(PS_IN i) : SV_Target {
         float ob = saturate(obstTex.Sample(sampMask, iuv).r);
         blend *= (1.0 - ob);
     }
-    return float4(lerp(scene.rgb, oceanDisp, blend), scene.a);
+    // #风主十五轮: 混合带原图分量动态化 — mask 软边区 lerp(原图, 海洋)
+    // 中原图占比 (1-blend) 是静态照片水 = 贴岸静态残留;连续波纹亮度调制
+    // ±18% (fbm 流动) → 过渡带整体持续晃动 (焦散网纹方案已删 — 白天
+    // 全海细网状高亮副作用)
+    float wobC = skFbm2(xzW * 1.4 + windXZ * time * 1.8, 2, 2.4, 0.55) - 0.5;
+    float3 sceneDyn = scene.rgb * (1.0 + wobC * 0.18 * (0.30 + 0.70 * dayF));
+    return float4(lerp(sceneDyn, oceanDisp, blend), scene.a);
 }

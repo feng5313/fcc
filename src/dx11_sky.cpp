@@ -524,9 +524,9 @@ static const float kPlanetAlign[3][3] = {
 // 锚到画面中央 (yaw0°/pitch8°): 星座形状不变, 随天球转动; 银河 mwN 数值
 // 解锚定不动。T_eq = M0⁻¹·Tw·M0 共轭到赤道系 (推导 temp/star_anchor.py)
 static const float kStarAlign[3][3] = {
-    { 0.993490f, -0.104420f, 0.045551f },
-    { 0.038157f,  0.681745f, 0.730595f },
-    { -0.107343f, -0.724100f, 0.681290f },
+    { 0.993717f, -0.104444f, 0.040219f },
+    { 0.050916f,  0.741887f, 0.668589f },
+    { -0.099668f, -0.662341f, 0.742544f },
 };
 
 static void ensureStarBuf() {

@@ -175,11 +175,11 @@ float3 starField(float3 rd, float intensity) {
     //    星等→亮度: 每等 ×2.05 (视觉可辨层次); 色卡饱和度 ×1.5 ──
     {
         static const float3x3 kStarT = float3x3(
-            0.993490, -0.104420, 0.045551,
-            0.038157, 0.681745, 0.730595,
-            -0.107343, -0.724100, 0.681290);   // T_eq 本身 (rqA=T·rq,
-        // 与 sd=T·eq 同域; 正交保内积 dot(T·rq,T·eq)=dot(rq,eq))
-        float3 rqA = mul(kStarT, rq);
+            0.993717, -0.104444, 0.040219,
+            0.050916, 0.741887, 0.668589,
+            -0.099668, -0.662341, 0.742544);   // T_eq (与 C++ kStarAlign 同,
+        // 锚 pitch13°: 腰带入天空窗顶部避建筑带; sd=T·eq 同域)
+        float3 rqA = mul(kStarT, rq);   // 锚定域视线
         float azS = atan2(rqA.x, rqA.z);
         float elS = asin(clamp(rqA.y, -1.0, 1.0));
         float gxS = (azS / 6.2831853 + 0.5) * 256.0;
@@ -475,8 +475,9 @@ float3 starField(float3 rd, float intensity) {
                             // 亮度/颜色强差异化 (pow4 星等跨4量级);
                             // #风主十二轮: ×0.66 (密度x10 后防星海过亮)
                             // #风主十四轮: 每星亮度随机抖动 ×0.35-1.65
-                            // (pow4 中位挤中段 = "亮度完全一样"观感主因)
-                            float bM = pow(sd.w, 4.0) * 4.0
+                            // (pow4 中位挤中段 = "亮度完全一样"观感主因);
+                            // #风主十六轮 ×0.66 (微星海压暗, 让位星座骨干)
+                            float bM = pow(sd.w, 4.0) * 2.7
                                      * (0.35 + 1.3 * skHash12(float2(mtM.y, si) * 37.1));
                             float twM = 0.8 + 0.2 * sin(time * (0.9 + mtM.y)
                                                        + mtM.y * 71.3);
