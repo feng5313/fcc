@@ -459,6 +459,17 @@ float3 starField(float3 rd, float intensity) {
                 float gy = (elC / 3.14159265 + 0.5) * 1024.0;
                 float sgMs = 0.55 / pxPerRad;         // 单像素星 σ
                 float pxCh = 0.5 / pxPerRad;          // 0.5px 弦长门控 (循环不变量外提)
+                // #2100六轮 autoCycle滑动闪烁根修 (#风主: 自动昼夜循环时单像素
+                // 恒星严重闪烁): 旧欧氏 0.5px 门控 = "最近像素"实现, 但星滑向
+                // 像素角落 (对角 0.707px) 时必然 >0.5px 熄灭 → 天球旋转 0.34px/帧
+                // 下星沿路径周期性熄灭复亮 ≈3Hz = "严重闪烁"。改分量式 round
+                // 门控 (屏幕 x/y 各 |d|<0.5px): 唯一像素语义保持 (无双像素哑铃=
+                // 十三轮格子纹修复保持), 角落星不灭 (密度 ×0.79→×1.0 恢复),
+                // 滑动跨像素边界瞬间两像素分量距对称 (0.5,dy) → 亮度连续交接
+                // 无跳变。屏幕轴投影: east/north 切向 (像素级常量, 一阶角近似)
+                float3 eE = float3(rq.z, 0.0, -rq.x);
+                eE /= max(length(eE), 1e-5);
+                float3 eN = cross(eE, rq);
                 [unroll] for (int dyC = -1; dyC <= 1; dyC++) {
                     [unroll] for (int dxC = -1; dxC <= 1; dxC++) {
                         uint cx = (uint)((int)floor(gx) + dxC) & 2047u;
@@ -475,14 +486,12 @@ float3 starField(float3 rd, float intensity) {
                             // 弦长门控在星中心近像素边界时同时点亮相邻
                             // 2 像素 (横界→横哑铃/角→对角) = 大量星的
                             // 0°/90°/45° 方向偏好 = 方格纹 (实测 NND 方向
-                            // 直方图峰/中位 1.63>1.6 阈值)。收紧到 0.5px:
-                            // 每星只点亮最近像素中心 (唯一), 哑铃归零;
-                            // 像素角落星 (~21%) 不亮 = 密度×0.79 无感。
-                            // chM 用差向量 (2-2·dot 在 dot≈1 时灾难性
-                            // 消差, 0.5px² ≈1.6e-7 与 float 误差同量级)
+                            // 直方图峰/中位 1.63>1.6 阈值)。
+                            // #2100六轮: 欧氏0.5px门控→分量式round (见上注释)
                             float3 dvM = rq - sd.xyz;
-                            float chM = dot(dvM, dvM);
-                            if (chM > pxCh * pxCh) continue;
+                            float dPx = dot(dvM, eE) * pxPerRad;
+                            float dPy = dot(dvM, eN) * pxPerRad;
+                            if (abs(dPx) >= 0.5 || abs(dPy) >= 0.5) continue;
                             // tint/闪烁相位 — 弦长+rank 剔除后加载
                             // (候选 ~5.6 星/像素, ~99% 在此之前被剔)
                             float4 mtM = microBuf[si + 1u];
