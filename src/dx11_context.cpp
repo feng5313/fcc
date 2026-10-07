@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cwchar>    // swscanf (UserGpuPreferences 解析)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
+#include <dxgi1_3.h> // IDXGISwapChain2 帧延迟可等待对象 (#9656 pmode2)
 #include <mutex>     // s_lastErrMtx
 #include <atomic>
 #include <thread>
@@ -31,6 +32,13 @@
 #include "watchdog.h"
 
 DX11Ctx g_dx11;
+
+// pmode2 帧节奏: 交换链帧延迟可等待对象(定义见后部 pk 状态块) —
+// dx11Init 设置, dx11RenderDue 消费
+static HANDLE& pkLatencyHandle();
+static IDXGISwapChain*& pkLatencySc();
+static bool& pkScWaitableFlag();
+bool pkLatencySlotFree();
 
 // sceneTex 创建后清零色 (预乘全透明) — #9656: 未定义内容在 DComp
 // PREMULTIPLIED 呈现下呈不透明黑 ("启动黑屏几秒"根因)
@@ -478,9 +486,21 @@ bool dx11Init(HWND hwnd, int w, int h) {
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        // #9656 pmode2 帧节奏: FRAME_LATENCY_WAITABLE_OBJECT 标志 —
+        // GetFrameLatencyWaitableObject() 无此标志必返回 NULL (实测句柄
+        // 恒空 → 槽位探询退化为空转, 深争用下 DO_NOT_WAIT 失败风暴
+        // fail=1062/3s 且失败本身阻塞1.5-6ms → loop 跌至424-671fps)
+        scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
             (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
-        if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
+        if (FAILED(hr)) {
+            // 老驱动不支持该标志 → 无标志重试(退回 DO_NOT_WAIT 退避门控)
+            scd.Flags = 0;
+            hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+                (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
+            if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
+            dbgPrint("[DX11] WAITABLE_OBJECT 标志不受支持, 退回退避门控\n");
+        }
     }
 
     // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
@@ -496,9 +516,35 @@ bool dx11Init(HWND hwnd, int w, int h) {
         dxgiDev1->SetMaximumFrameLatency(3);
         UINT actualLatency = 0;
         dxgiDev1->GetMaximumFrameLatency(&actualLatency);
-        dbgPrint("[DX11] MaximumFrameLatency 设为1, 实际=%u (BufferCount=%u)\n",
+        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=%u)\n",
                  actualLatency, scd.BufferCount);
         dxgiDev1->Release();
+    }
+    // #9656 pmode2 帧节奏: IDXGISwapChain2 帧延迟可等待对象 — 渲染前
+    // WaitForSingleObject(h,0) 零成本探询延迟槽位(GPU 帧退役即出槽),
+    // 槽空才渲染+Present → Present 永不阻塞主循环(实测 DO_NOT_WAIT 在
+    // 队列满的深争用下失败返回本身也阻塞 1-2ms, fail=1270/3s → loop 585fps)。
+    // 槽位信号按 GPU 帧退役率(350-1000/s)天然限速, 渲染率=min(槽位, 2ms门控)。
+    {
+        IDXGISwapChain2* sc2 = nullptr;
+        if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
+                __uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2) {
+            sc2->SetMaximumFrameLatency(3);
+            HANDLE h = sc2->GetFrameLatencyWaitableObject();
+            // 句柄归交换链所有(不 CloseHandle); 交换链代次变化时 pkLatencyHandle 重取
+            pkLatencyHandle() = h;
+            pkLatencySc() = g_dx11.swapChain;
+            // 无 WAITABLE_OBJECT 标志的交换链此处 h=NULL — 如实报告走兜底
+            if (h) {
+                pkScWaitableFlag() = true;
+                dbgPrint("[DX11] FrameLatencyWaitableObject 就绪 (pmode2 帧节奏)\n");
+            } else {
+                dbgPrint("[DX11] waitable 句柄为 NULL — pmode2 回退退避门控\n");
+            }
+            sc2->Release();
+        } else {
+            dbgPrint("[DX11] IDXGISwapChain2 不可用 — pmode2 回退退避门控\n");
+        }
     }
     double tSwapChain = platformGetTime();
 
@@ -614,7 +660,20 @@ void dx11Resize(int w, int h) {
     SAFE_RELEASE(g_dx11.sceneSrv);
     SAFE_RELEASE(g_dx11.sceneTex);
     // #2100: ResizeBuffers (呈现线程已回退, 同步架构无并发)
-    HRESULT hr = g_dx11.swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    // WAITABLE_OBJECT 交换链必须传同标志否则 DXGI_ERROR_INVALIDCALL
+    UINT rsFlags = pkScWaitableFlag() ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0;
+    HRESULT hr = g_dx11.swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, rsFlags);
+    if (SUCCEEDED(hr) && pkScWaitableFlag()) {
+        // ResizeBuffers 后按文档重取 waitable 句柄(句柄可能被重循环)
+        IDXGISwapChain2* sc2 = nullptr;
+        if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
+                __uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2) {
+            sc2->SetMaximumFrameLatency(3);
+            pkLatencyHandle() = sc2->GetFrameLatencyWaitableObject();
+            pkLatencySc() = g_dx11.swapChain;
+            sc2->Release();
+        }
+    }
     if (SUCCEEDED(hr)) {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
@@ -1297,9 +1356,11 @@ void dx11CompositeScene() {
 // ACCESS_VIOLATION imgui 阶段崩溃风暴 (latency=1/3 均复现; 显存 95% 满的
 // 共卡环境 Present 阻塞加长 → 竞态窗口暴涨)。回退主线程同步 Present。
 //
-// mode2 无限制行为 (#9656): Present(0, DO_NOT_WAIT) + 失败快速退避 — 失败
-// 立即返回不阻塞主循环 (loopFps 600-3400fps 实测); 成功时刻的阻塞 ≤1 帧
-// 合成周期 (DWM 正常时), DWM 异常 (显存满) 时偶发尖峰为环境限制。
+// mode2 无限制行为 (#9656): 帧延迟槽位探询 (SwapChain2 waitable object,
+// Wait(0) 零成本) + 2ms 成功间隔门控 — 槽空才渲染+Present(0,DO_NOT_WAIT),
+// Present 永不阻塞主循环; 实测深争用下 DO_NOT_WAIT 失败返回本身也阻塞
+// 1-2ms (fail=1270/3s, presAvg=1.43ms → loop 585fps), 槽位探询根治之。
+// 无 SwapChain2 时回退: Present 失败→退避×1.5 封顶12ms。
 // ============================================================================
 namespace {
     // presentedFps: 主线程统计 (0.5s 窗口)
@@ -1316,22 +1377,76 @@ static double& pkLastOk() { static double v = -1e9; return v; }
 static double& pkBackoff(){ static double v = 0.0;  return v; }
 static double& pkLastTick(){ static double v = 0.0; return v; }
 static bool&   pkDueFlag(){ static bool v = true;   return v; }
+// 帧延迟可等待对象(句柄归交换链所有, 勿 CloseHandle); 交换链重建后代次失配→置空
+static HANDLE& pkLatencyHandle() { static HANDLE v = nullptr; return v; }
+static IDXGISwapChain*& pkLatencySc() { static IDXGISwapChain* v = nullptr; return v; }
+// 交换链是否带 FRAME_LATENCY_WAITABLE_OBJECT 标志(RGBA ResizeBuffers 须同标志)
+static bool& pkScWaitableFlag() { static bool v = false; return v; }
+
+// 延迟槽位探询: 交换链代次一致且有句柄时 Wait(0) 零成本探询
+// (GPU 帧退役即释放槽位信号, 按退役率 350-1000/s 天然限速)。
+// 无句柄/代次失配 → 返回 true 走旧退避门控路径兜底。
+bool pkLatencySlotFree() {
+    HANDLE h = pkLatencyHandle();
+    if (!h || pkLatencySc() != g_dx11.swapChain) return true;
+    return WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+}
+
+// ── #9656 pmode2 动态诊断 (3s 窗口): due/notDue/ok/fail/presMs/gap ──
+namespace pkdiag {
+    long long dueN = 0, notDueN = 0, okN = 0, failN = 0;
+    long long slotN = 0, dnwN = 0;      // Present 走槽位/DO_NOT_WAIT 路径次数
+    long long hrStill = 0, hrOther = 0; // 失败 hr 分类: WAS_STILL_DRAWING / 其它
+    double presMsSum = 0, gapSum = 0, maxPresMs = 0;
+    double winT = 0;
+    void tick(bool due, double gap) {
+        if (due) { dueN++; gapSum += gap; } else notDueN++;
+    }
+    void presentResult(double ms, bool ok, bool slot, HRESULT hrFail) {
+        presMsSum += ms; if (ms > maxPresMs) maxPresMs = ms;
+        if (slot) slotN++; else dnwN++;
+        if (ok) { okN++; }
+        else {
+            failN++;
+            if (hrFail == DXGI_ERROR_WAS_STILL_DRAWING) hrStill++; else hrOther++;
+        }
+        double now = platformGetTime();
+        if (winT <= 0) winT = now;
+        if (now - winT >= 3.0) {
+            dbgPrint("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms\n",
+                     dueN + notDueN, dueN, dueN ? (gapSum * 1000.0 / dueN) : 0.0,
+                     notDueN, okN, failN, hrStill, hrOther, slotN, dnwN,
+                     (slotN + dnwN) ? presMsSum * 1000.0 / (slotN + dnwN) : 0.0,
+                     maxPresMs * 1000.0, pkBackoff() * 1000.0);
+            dueN = notDueN = okN = failN = slotN = dnwN = hrStill = hrOther = 0;
+            presMsSum = gapSum = maxPresMs = 0;
+            winT = now;
+        }
+    }
+}
 
 static int presentModeCached() {
     static int m = -1;
     if (m < 0) {
         m = 0;
-        if (const char* e = getenv("FCC_PRESENT_MODE"))
+        // ⚠️ 显式大括号: 旧版 dangling-else (else 绑定内层 if(*e) 而非
+        // if(getenv)) 使 env 未设置时 m 恒为 0 — 渲染门控(fpsMode=2)从未
+        // 激活, Present(0,0) 排队阻塞 ~2ms/帧 → 主循环仅 ~430fps (#9656)
+        if (const char* e = getenv("FCC_PRESENT_MODE")) {
             if (*e) m = atoi(e);
-        else
+        } else {
             m = (g_config.fpsMode == 2) ? 2 : 0;  // 无限制模式默认渲染门控
+        }
     }
     return m;
 }
 
-// 渲染门控: pmode2 下退避驱动 — Present 失败→渲染退避(×1.5 封顶12ms),
-// 成功→至少隔 2ms 再渲染(防 latency 深度内 burst 塞队)。EMA 门控实测
-// 自激死锁(EMA学的是被自身节流后的间隔→渲染率6fps), 弃用。
+// 渲染门控 (pmode2): 延迟槽位探询为主, 退避门控为兜底 —
+// ① 槽位路径(正常): IDXGISwapChain2 帧延迟可等待对象 Wait(0) 探询,
+//   GPU 帧退役即出槽(按退役率限速), 槽空+距上次成功 Present≥2ms 才渲染;
+//   Present 在槽空保证下永不阻塞主循环。
+// ② 兜底路径(无 SwapChain2/交换链重建窗口): Present 失败→退避×1.5 封顶
+//   12ms; EMA 门控曾实测自激死锁(EMA学的是被自身节流后的间隔→6fps), 弃用。
 bool dx11RenderDue() {
     if (presentModeCached() != 2) return true;
     double now = platformGetTime();
@@ -1344,8 +1459,10 @@ bool dx11RenderDue() {
         }
     }
     pkLastTick() = now;
-    bool due = pkBackoff() <= 0.0 && (now - pkLastOk()) >= 0.002;
+    bool gapOk = (now - pkLastOk()) >= 0.002;   // 成功 Present 后至少隔 2ms
+    bool due = gapOk && pkBackoff() <= 0.0 && pkLatencySlotFree();
     pkDueFlag() = due;
+    pkdiag::tick(due, now - pkLastOk());
     return due;
 }
 
@@ -1377,21 +1494,16 @@ void dx11Present(int syncInterval) {
 
     // #2100 排队语义根治呈现率: 旧 Present(0,DO_NOT_WAIT) 在主循环高频
     // 渲染下 GPU 命令队列恒有未完成 backbuffer 绘制 — DO_NOT_WAIT "队列
+    // #2100 排队语义根治呈现率: 旧 Present(0,DO_NOT_WAIT) 在主循环高频
+    // 渲染下 GPU 命令队列恒有未完成 backbuffer 绘制 — DO_NOT_WAIT "队列
     // 非空即拒绝提交" → 帧几乎永远不上屏 (实测 mode2 信息栏 1200fps 而
     // 实际观感 <1fps; mode1 呈现 2fps)。Present(0) 排队语义把 flip 插入
-    // GPU 队列尾 — 帧保证提交, DWM 按合成节奏取帧; latency=1 时 CPU 在
-    // 上一帧被取走前阻塞 (≈16.7ms) = 主循环自然步进到合成节奏, 画面
-    // 流畅且信息栏呈现率口径与观感一致 (#9656 "帧率作假"根治)。
-    // #9656 风主: 无限制模式要有900+fps。排队语义 Present(0) 吞吐=DWM
-    // 消费率(GPU Prof 实测: 渲染仅1-2ms 而 Present 等待6ms=150fps, 瓶颈
-    // 是 DWM 合成消费而非渲染) — GPU渲染能力(1ms/帧)被呈现反压浪费。
-    // FCC_PRESENT_MODE=2: 主循环全速 + 渲染门控 + DO_NOT_WAIT:
-    //   dx11RenderDue() 按 EMA成功间隔×1.05 判定本帧是否渲染(未到期跳过
-    //   全部 GPU pass, 主循环只跑输入/逻辑/消息泵);
-    //   Present(DO_NOT_WAIT) 失败=队列满 → 渲染退避(×1.5封顶12ms)。
-    // 纯 DO_NOT_WAIT 不跳帧渲染的方案实测失败(presFps=0): 主循环2000fps
-    // 持续提交渲染塞满 GPU 命令队列 → 队列恒非空 → Present 恒失败(复现
-    // 3431ee78 记录的"帧几乎永不上屏")。跳帧渲染是队列出现空窗的前提。
+    // GPU 队列尾 — 帧保证提交, DWM 按合成节奏取帧。
+    // #9656 pmode2 (900+fps): dx11RenderDue 帧延迟槽位探询(SwapChain2
+    // waitable object) + 2ms 成功间隔门控 — 槽空才渲染, Present 永不阻塞;
+    // 未到期帧跳过全部 GPU pass, 主循环只跑输入/逻辑/消息泵(跳帧迭代节流
+    // 900fps)。DO_NOT_WAIT 失败仅剩兜底路径(无 SwapChain2)会持续出现:
+    // 失败→退避×1.5 封顶12ms; 槽位路径偶发失败(信号竞争)自愈不退避。
     static int s_pmode = -1;
     if (s_pmode < 0) s_pmode = presentModeCached();
     bool presented = false;
@@ -1400,15 +1512,37 @@ void dx11Present(int syncInterval) {
             // 仅渲染帧到达此处(dx11RenderDue==true 才渲染+Present);
             // 未渲染帧直接跳过(backbuffer 无新内容, Present 无意义)
             if (pkDueFlag()) {
+                double _p0 = platformGetTime();
+                // 槽位路径: 普通 Present(0,0) — 槽已空保证快速入队返回, 绝不
+                // 阻塞(实测 DO_NOT_WAIT 语义="GPU命令队列全空才提交", 争用时
+                // 与槽位状态无关恒失败且失败本身阻塞1.5-2ms, fail=1062/3s);
+                // 兜底路径: DO_NOT_WAIT 快速失败→退避节流
+                bool slotPath = pkLatencyHandle() &&
+                                pkLatencySc() == g_dx11.swapChain;
+                static bool s_lastSlotPath = true;
+                if (slotPath != s_lastSlotPath) {
+                    dbgPrint("[P9Diag] slotPath翻转 -> %d (handle=%p scMatch=%d)\n",
+                             (int)slotPath, (void*)pkLatencyHandle(),
+                             (int)(pkLatencySc() == g_dx11.swapChain));
+                    s_lastSlotPath = slotPath;
+                }
                 HRESULT hr = g_dx11.swapChain->Present(
-                    syncInterval, DXGI_PRESENT_DO_NOT_WAIT);
+                    syncInterval, slotPath ? 0 : DXGI_PRESENT_DO_NOT_WAIT);
+                double _pMs = platformGetTime() - _p0;
                 if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-                    pkBackoff() = (pkBackoff() > 0.0 ? pkBackoff() * 1.5 : 0.001);
-                    if (pkBackoff() > 0.012) pkBackoff() = 0.012;
+                    // 兜底路径(无句柄): 退避节流
+                    if (!slotPath) {
+                        pkBackoff() = (pkBackoff() > 0.0 ? pkBackoff() * 1.5 : 0.001);
+                        if (pkBackoff() > 0.012) pkBackoff() = 0.012;
+                    }
+                    pkdiag::presentResult(_pMs, false, slotPath, hr);
                 } else if (SUCCEEDED(hr)) {
                     pkLastOk() = platformGetTime();
                     pkBackoff() = 0.0;
                     presented = true;
+                    pkdiag::presentResult(_pMs, true, slotPath, S_OK);
+                } else {
+                    pkdiag::presentResult(_pMs, false, slotPath, hr);
                 }
             }
         } else {
