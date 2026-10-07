@@ -125,7 +125,10 @@ float3 starField(float3 rd, float intensity) {
     float dens = saturate((intensity - 1.0) * 0.35);
     [unroll] for (int layer = 0; layer < 3; layer++) {
         float cellScale = (layer == 0) ? 210.0 : (layer == 1) ? 72.0 : 28.0;
-        float magPow = (layer == 0) ? 4.5f : (layer == 1) ? 12.0 : 24.0;
+        // #9848 恒星密度提升 (风主: 太稀疏, 随星光强度到银河 1/5):
+        // 幂律 4.5/12/24 → 3.8/9/18 (存活星 ×2.5) + 阈值 0.0025→0.0015
+        // (暗星存活 ×1.7) — starIntensity 拉高经 dens 再放松
+        float magPow = (layer == 0) ? 3.8f : (layer == 1) ? 9.0 : 18.0;
         magPow *= 1.0 - 0.38 * dens;
         // #2100 单像素恒星不可见根修 (#9656): 旧 amp (0.3/1.2/3.2) 下
         // P50 存活星 bright≈0.031 → tonemap 后 ≈8/255 < 夜空基底 ≈20/255
@@ -139,7 +142,7 @@ float3 starField(float3 rd, float intensity) {
         float h = skHash12(cell + layer * 61.7);
         float2 sp = 0.5 + (float2(skHash12(cell + 3.1), skHash12(cell + 9.7)) - 0.5) * 0.8;
         float bright = pow(h, magPow) * amp;
-        if (bright < 0.0025) continue;
+        if (bright < 0.0015) continue;   // #9848 暗星存活阈值 0.0025→0.0015
         // cell+偏移 → 赤道系方向 (与 rq 同参数化)
         float azC = (cell.x + sp.x) * SKY_PI / cellScale;
         float elC = (cell.y + sp.y) * SKY_PI / (cellScale * 2.0);
@@ -372,10 +375,15 @@ float3 starField(float3 rd, float intensity) {
         // #2100风主令23:11+23:15: 对比度再×2+亮度×2+中心带×0.1 —
         // 中间调0.06/高光2.5(明暗差≈4x), 整体×2; centerDark=带心线
         // (db≈0)压至0.1 = 中央枝状暗区+两侧亮带 (galaxy.jpeg造型)
-        float centerDark = 1.0 - 0.9 * exp(-db * db * 300.0);
-        col += mwCol * (core * rift * neb * coreDark * 0.06
-                        + mwI * mwI * 2.5) * centerDark
-             * (0.5 + 0.5 * dens) * mwGate * 2.0;
+         float centerDark = 1.0 - 0.9 * exp(-db * db * 300.0);
+         // #9849 银河细密噪点 (风主: 均匀雾状): 雾光乘双频 fbm 碎絮
+         // (0.24°/0.1° 特征 = 屏 8px/3px 细粒), 星沙门 0.30→0.15 加密
+         float nebFine = skFbm2(float2(lon * 260.0, wel * 520.0), 2, 2.4, 0.55);
+         float nebFine2 = skFbm2(float2(lon * 640.0 + 7.7, wel * 1280.0), 2, 2.4, 0.55);
+         float grainMW = 0.55 + 0.45 * nebFine * nebFine2;
+         col += mwCol * (core * rift * neb * coreDark * 0.06
+                         + mwI * mwI * 2.5) * centerDark * grainMW
+              * (0.5 + 0.5 * dens) * mwGate * 2.0;
         // 密集点星 3层: 带内密度加权 (星河"沙"质感; 全固定hash网格)
         // #9750: 密星**无阈值门控** — 亮度连续乘 densM (旧 thrM 在带缘阶跃
         // = 硬边界主因), 硬边彻底消除
@@ -384,7 +392,7 @@ float3 starField(float3 rd, float intensity) {
             float2 sc = float2(lon * cs / SKY_PI, wel * cs * 2.0 / SKY_PI);
             float2 cellM = floor(sc);
             float hm = skHash12(cellM + 900.7 + m * 37.1);
-            if (hm < 0.30) continue;                  // 仅空间分布门 (与带无关)
+            if (hm < 0.15) continue;                  // #9849 密星门 0.30→0.15 加密
             float densM = band * rift * neb;
             float2 spM = 0.5 + (float2(skHash12(cellM + 51.3),
                                        skHash12(cellM + 77.9)) - 0.5) * 0.9;

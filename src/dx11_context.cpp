@@ -484,11 +484,12 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // 内存开销: 4K下4×33MB=132MB (可接受)
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        dxgiDev1->SetMaximumFrameLatency(3);
-        // 验证设置是否生效
+        // #9847 latency 3→1 (#9656 900+fps): 浅队列让 Present 更早反馈,
+        // 减少深度排队等待; FLIP+vsync 标准配置
+        dxgiDev1->SetMaximumFrameLatency(1);
         UINT actualLatency = 0;
         dxgiDev1->GetMaximumFrameLatency(&actualLatency);
-        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=%u)\n",
+        dbgPrint("[DX11] MaximumFrameLatency 设为1, 实际=%u (BufferCount=%u)\n",
                  actualLatency, scd.BufferCount);
         dxgiDev1->Release();
     }
@@ -1329,7 +1330,10 @@ void dx11Present(int syncInterval) {
             s_winN = 0;
         }
         g_dx11.presentedFps = s_presentedFps;   // 供 renderer 信息栏读取
-        if (!presented) Sleep(2);               // 退避: 不空转烧GPU
+        // #9847 无限制模式主循环全速 (#9656 900+fps): 旧 Sleep(2) 退避把
+        // 主循环节流到 DWM 吞吐(~450fps)。去 Sleep — 主循环迭代率与呈现
+        // 率解耦: 渲染照常 + Present 失败立即重试 (vsync 模式不受影响)
+        if (!presented) SwitchToThread();
     }
 }
 

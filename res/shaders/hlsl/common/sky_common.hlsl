@@ -189,16 +189,18 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     float g = exp(-max(up, 0.0) * kGrad);
     float3 col = lerp(zen, hor, g);
 
-    // ── 米氏前向散射: 太阳周围光晕 (晨昏增强) ──
+    // ── 米氏前向散射: 太阳盘 + 平滑辉光 ──
+    // #9848 太阳重做 (风主: 太阳太大+辉光薄膜环): 旧 pow(cosSun,24/6)
+    // 双中频带边界=环感; 参考式平滑晕 — 紧贴高斯+远场反比 (无环带),
+    // 盘指数 1280→5120 (角直径 3.75°→1.875° 再减半)
     float cosSun = dot(rd, sunDir);
     float mieAmt = lerp(0.25, 1.0, duskF) * lerp(1.0, 2.2, hz);
     float3 sunTint = skSunTransmit(sunElev, turbidity);
-    float glowBroad = pow(saturate(cosSun * 0.5 + 0.5), 6.0) * 0.25;
-    float glowMid = pow(saturate(cosSun), 24.0) * 0.55;
-    // #9656 太阳盘直径减半 (风主: 太阳太大): pow 指数×4 = 角半径减半
-    // (7.5°→3.75° 直径)
-    float glowTight = pow(saturate(cosSun), 1280.0) * 1.6;
-    col += sunTint * (glowBroad + glowMid + glowTight) * mieAmt * dayF * (0.35 + 0.65 * g);
+    float ang = acos(clamp(cosSun, -1.0, 1.0));
+    float sunDisk = pow(saturate(cosSun), 5120.0) * 1.6;
+    float glow = exp(-ang * 60.0) * 0.10
+               + 1.0 / (0.02 + ang * 55.0) * 0.0006;
+    col += sunTint * (sunDisk + glow) * mieAmt * dayF * (0.35 + 0.65 * g);
 
     // ── 夜间: 月光晕 + 月色天空抬升 ──
     col += moonCol * moonLightI * pow(saturate(cosSun * 0.5 + 0.5), 5.0) * 0.06 * (1.0 - dayF);
