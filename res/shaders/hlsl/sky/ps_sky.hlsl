@@ -169,7 +169,8 @@ float3 starField(float3 rd, float intensity) {
     float3 col = 0.0;
     // ── 真实星表 t6/t10 (#风主十一轮: Yale BSC 全量 9069 颗, 真实
     //    RA/Dec/星等/光谱色卡, 数据源 open-sky/stars.js)。
-    //    桶 CSR 索引 3x3 邻桶查找 (均 0.28 星/桶 ≈ 2.5 星/像素)。
+    //    桶 CSR 索引 3x3 邻桶查找 (#2100 桶 512x256, 均 0.07 星/桶
+    //    ≈ 0.62 候选/像素, 与 C++ kStarGX/GY 同步)。
     //    星表数据在锚定域 (C++ T_eq 已乘, 猎户群入画面可见带), 桶查找
     //    前把 rq 转到锚定域 (rqA = T_eq^T·rq); 银河/微星域不动。
     //    星等→亮度: 每等 ×2.05 (视觉可辨层次); 色卡饱和度 ×1.5 ──
@@ -182,19 +183,18 @@ float3 starField(float3 rd, float intensity) {
         float3 rqA = mul(kStarT, rq);   // 锚定域视线
         float azS = atan2(rqA.x, rqA.z);
         float elS = asin(clamp(rqA.y, -1.0, 1.0));
-        float gxS = (azS / 6.2831853 + 0.5) * 256.0;
-        float gyS = (elS / 3.14159265 + 0.5) * 128.0;
+        float gxS = (azS / 6.2831853 + 0.5) * 512.0;
+        float gyS = (elS / 3.14159265 + 0.5) * 256.0;
         [unroll] for (int dyS = -1; dyS <= 1; dyS++) {
             [unroll] for (int dxS = -1; dxS <= 1; dxS++) {
-                uint cx = (uint)((int)floor(gxS) + dxS) & 255u;
+                uint cx = (uint)((int)floor(gxS) + dxS) & 511u;
                 int  cyi = (int)floor(gyS) + dyS;
-                if (cyi < 0 || cyi > 127) continue;
-                uint2 sc = starCell[cyi * 256 + cx];
+                if (cyi < 0 || cyi > 255) continue;
+                uint2 sc = starCell[cyi * 512 + cx];
                 uint cnt = min(sc.y, 64u);
                 [loop] for (uint k = 0; k < cnt; k++) {
                     uint si = (sc.x + k) * 2u;
                     float4 sd = starBuf[si];       // dir_eq.xyz, mag (锚定域)
-                    float4 mt = starBuf[si + 1u];  // rgb 色卡
                     float mag = sd.w;
                     // 星等→点尺寸 (#风主十二轮: 星座恒星 ≤3x3px 严格,
                     // 核+晕边界 ~1.5px 半径)
@@ -204,6 +204,9 @@ float3 starField(float3 rd, float intensity) {
                     float3 dvS = rqA - sd.xyz;
                     float chord2 = dot(dvS, dvS);
                     if (chord2 > rMax * rMax) continue;
+                    // rgb 色卡 — 弦长剔除后加载 (~99% 候选被剔,
+                    // SB 加载是深夜 sky pass 主要成本之一)
+                    float4 mt = starBuf[si + 1u];
                     // 星等→HDR 强度: 每等 ×2.05; #风主十二轮: 整体×2
                     // (mag-1.5→13 / 0→8.6 / 2→2.05 / 4→0.49, 层次拉开)
                     float amp = 13.0 * exp2(-(mag + 1.5) * 1.036);
@@ -454,6 +457,7 @@ float3 starField(float3 rd, float intensity) {
                 float gx = (azC / 6.2831853 + 0.5) * 2048.0;
                 float gy = (elC / 3.14159265 + 0.5) * 1024.0;
                 float sgMs = 0.55 / pxPerRad;         // 单像素星 σ
+                float pxCh = 0.5 / pxPerRad;          // 0.5px 弦长门控 (循环不变量外提)
                 [unroll] for (int dyC = -1; dyC <= 1; dyC++) {
                     [unroll] for (int dxC = -1; dxC <= 1; dxC++) {
                         uint cx = (uint)((int)floor(gx) + dxC) & 2047u;
@@ -465,7 +469,6 @@ float3 starField(float3 rd, float intensity) {
                             uint si = (sc.x + k) * 2u;
                             float4 sd = microBuf[si];       // dir_eq.xyz, rank
                             if (sd.w < rankGate) continue;
-                            float4 mtM = microBuf[si + 1u]; // tint, twPhase
                             // #风主九轮: 屏幕空间严格单像素 — 无视窗口
                             // 缩放/分辨率; #风主十三轮格子纹根修: 旧 1px
                             // 弦长门控在星中心近像素边界时同时点亮相邻
@@ -478,8 +481,10 @@ float3 starField(float3 rd, float intensity) {
                             // 消差, 0.5px² ≈1.6e-7 与 float 误差同量级)
                             float3 dvM = rq - sd.xyz;
                             float chM = dot(dvM, dvM);
-                            float pxCh = 0.5 / pxPerRad;
                             if (chM > pxCh * pxCh) continue;
+                            // tint/闪烁相位 — 弦长+rank 剔除后加载
+                            // (候选 ~5.6 星/像素, ~99% 在此之前被剔)
+                            float4 mtM = microBuf[si + 1u];
                             // 亮度/颜色强差异化 (pow4 星等跨4量级);
                             // #风主十二轮: ×0.66 (密度x10 后防星海过亮)
                             // #风主十四轮: 每星亮度随机抖动 ×0.35-1.65

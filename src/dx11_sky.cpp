@@ -401,8 +401,8 @@ static double s_swapT = -1.0, s_cycleDur = 0.53;
 static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
-// 全量 Yale BSC 9069 颗 — 9110 循环/像素不可行, equirect 256x128 桶 CSR
-// 索引 (均 0.28 星/桶, shader 3x3 邻桶查找 ≈2.5 星/像素)
+// 全量 Yale BSC 9069 颗 — 9110 循环/像素不可行, equirect 512x256 桶 CSR
+// 索引 (均 0.07 星/桶, shader 3x3 邻桶查找 ≈0.62 星/像素)
 // 布局 stride=32B: [0]=float4 dir_eq(xyz赤道系单位向量, w=星等),
 //                  [1]=float4 rgb(显示空间光谱色卡), w=保留
 // starCell[j]=uint2(start, count) — 桶内星连续存放 (桶序)
@@ -410,7 +410,13 @@ static ID3D11Buffer* s_starBuf = nullptr;
 static ID3D11ShaderResourceView* s_starSrv = nullptr;
 static ID3D11Buffer* s_starCellBuf = nullptr;
 static ID3D11ShaderResourceView* s_starCellSrv = nullptr;
-static const int kStarGX = 256, kStarGY = 128;
+// #2100 桶加密 256x128→512x256 (均0.07星/桶): 每像素 3x3 邻桶候选
+// 2.5→0.62 星 (-75% 循环+SB加载; 与微星桶加密 24dc2991 同法)。
+// 安全余量: 桶 0.703°(equirect az/el), 星晕 rMax=2.1σ≤1.64px, 窗高
+// ≥200px 时 rMax≤0.51° < 0.703° (小窗更小 pxPerRad 是最坏情形);
+// 高仰角 az 桶真角缩 cos(el), el≤62° (地平线在画面内的几何上限) 时
+// 桶真角≥0.33° 仍 >4x 余量
+static const int kStarGX = 512, kStarGY = 256;
 
 struct StarDef { float raH, dec, mag, r, g, b; };   // 真实星表 (Yale BSC)
 // #风主十一轮: 全量 9069 颗 (数据源 open-sky/stars.js, Yale BSC;
