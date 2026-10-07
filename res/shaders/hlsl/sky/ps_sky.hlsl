@@ -449,7 +449,12 @@ float3 starField(float3 rd, float intensity) {
         // 拉高见更多暗星 (星距 ~8px→~3.2px); 亮度=rank 幂律固定分布。
         // 桶 256x128 (赤道系 equirect), 星点 σ0.55px 跨桶 → 3x3 邻桶查询
         {
-            float densG = saturate((intensity - 0.5) * 1.1);   // 0.5零点: 低强度也有星
+            // #9656六轮 (风主: 单像素恒星密度要跟随星空强度变化): 旧斜率
+            // 1.1 使 densG 在 intensity=1.41 即饱和 → 实测 si 1.4→2.0 星峰
+            // 零变化 (7564→7546); 滑条范围 0~2, 斜率 1/1.5 → 0.5..2.0 全段
+            // 线性且 si=2.0 恰满密度 (85%=旧观感零回归):
+            // si=1: 28% / 1.4: 51% / 2.0: 85%
+            float densG = saturate((intensity - 0.5) * 0.667);   // 0.5零点: 低强度也有星
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - 0.85 * densG;
