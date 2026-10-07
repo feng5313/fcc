@@ -102,16 +102,14 @@ float cloudShape(float3 p) {
     float3 nq = q * 0.48;
 
     // ── 天气图 (参考 weather_noise 16.7km 两场) ──
-    // #2100 天气宏场慢漂域 (参考 weather_pos≈静态 0.1%级): 全风速漂移=覆盖区
-    // 分钟级扫过视野 (满deck↔全空分钟级摆动, 4分钟内 sky mean 180↔78 实证)
-    // → 3%风速漂移 = 90min 特征过顶, 云团在区内漂移而宏覆盖稳定
-    float2 wq = (p.xz - windVec * time * 0.03) / 6000.0;
-    // 演化 (#9649→#2100 流形重设计): 旧振幅cos=全场同步呼吸往复 (风主定罪);
-    // 现=天气场流形变形 — 变形场自身单向平移(~2min/特征) → 团块原地生长/
-    // 消融, 非周期无呼吸; 形变幅度±3.3km, 演化滑条=变形速率
-    float2 morph = float2(skFbm2(wq * 0.55 + time * 0.011 * evolve + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 0.55 - time * 0.009 * evolve + 9.7, 2, 2.5, 0.55)) - 0.44;
-    float2 wdq = (wq + morph * 0.55) * 1.20;
+    // #2100 风速全速 (风主: 实际漂移≈参数/10 严重不符 — 旧3%慢漂砍的是宏
+    // 覆盖岛=肉眼追踪的运动主体; 云团必须按面板风速过顶)
+    float2 wq = (p.xz - windVec * time) / 6000.0;
+    // 演化 (#9649→#2100 流形): 变形场平移 (evolve=2.6时 ~40s/特征可见生长
+    // 消融, 非周期无呼吸; 旧振幅cos=全场同步呼吸已删)
+    float2 morph = float2(skFbm2(wq * 0.55 + time * 0.05 * evolve + 5.2, 2, 2.5, 0.55),
+                          skFbm2(wq * 0.55 - time * 0.04 * evolve + 9.7, 2, 2.5, 0.55)) - 0.44;
+    float2 wdq = (wq + morph * 0.8) * 1.20;
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
     // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
     // stratus) → 本场从ALU fbm重映射到同窄幅: 消除stratus梯度水平条纹
@@ -152,10 +150,10 @@ float cloudShape(float3 p) {
     // ── detail 侵蚀 (#2100 参考small_scale同构): 高频域 ×2.88 ──
     // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=
     // r·0.625+g·0.25+b·0.125) — 旧GBA纯worley=直裂隙无胞状 = "胶体"主因;
-    // R在2.88×域=520m花椰菜胞 (参考small R≈250-500m 量级)
-    // 垂直上升流 40m/s (参考 p.y-=time·40 积云对流翻涌)
+    // 垂直上升流 40m/s + 演化churn (detail域额外演化平移=形状翻涌)
     float3 qd = q * 2.88;
     qd.y -= time * 40.0 / 12500.0 * 2.88;
+    qd.xz += time * evolve * 0.018 * float2(0.31, 0.25);
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
@@ -202,9 +200,10 @@ float lightOpticalDepth(float3 p, float3 L) {
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
     cd += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5);
-    // #2100 K=0.2 与视消光 extK 同标度 (同 σ 物理耦合): 风主0.6下 odS
-    // ≈0.2·0.6·cd0.21·111≈2.8 (参考默认0.05下≈4.1 同量级) — 亮环/体暗平衡
-    return density * 0.20 * cd * ls * 3.0;
+    // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
+    // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
+    // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
+    return density * 0.60 * cd * ls * 3.0;
 }
 
 float4 main(PS_IN i) : SV_Target {

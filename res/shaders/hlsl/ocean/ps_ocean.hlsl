@@ -270,12 +270,12 @@ float oceanCloudDensity(float3 p) {
     // (天空 R=wv+pf(1-wv) μ0.885 窄幅); 影子软效果无需纹理级细节
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
-    // #2100 wb 宽幅同式 (ps_clouds 直译; 尺度 ×12500/6000); 演化流形同步
-    // (变形场平移无振幅呼吸; 风空两端同式, 尺度 0.55·12500/6000=1.146)
-    float2 wq = (p.xz - float2(windVX, windVZ) * time * 0.03) / 12500.0;
-    float2 morph = float2(skFbm2(wq * 1.146 + time * 0.011 * cloudEvolve + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 1.146 - time * 0.009 * cloudEvolve + 9.7, 2, 2.5, 0.55)) - 0.44;
-    float wb = saturate((skFbm2((wq + morph * 1.146) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    // #2100 wb 全速漂移+演化流形同步 ps_clouds (尺度 ×12500/6000);
+    // 演化速率×5 同步 (0.05/0.04), warp 0.8 同步
+    float2 wq = (p.xz - float2(windVX, windVZ) * time) / 12500.0;
+    float2 morph = float2(skFbm2(wq * 1.146 + time * 0.05 * cloudEvolve + 5.2, 2, 2.5, 0.55),
+                          skFbm2(wq * 1.146 - time * 0.04 * cloudEvolve + 9.7, 2, 2.5, 0.55)) - 0.44;
+    float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     float wc = saturate(cloudCover) * wb;
     // 覆盖 remap 参考式同构 (ps_clouds L134-135): presence=base·hp>1-wc
     float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
