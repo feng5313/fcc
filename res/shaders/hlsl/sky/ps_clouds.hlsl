@@ -5,11 +5,13 @@
 // 输出 RT (RGBA16F): rgb = 累积散射辐射 L (线性, 含云后天空透过率),
 //                    a   = 遮挡度 (1 - 透射率 T)。合成式: C = skyBase*T + L。
 //
-// 算法 (3A 标准实践, 参考 Horizon: Zero Dawn / Wrenninge 多散射八度 / Frostbite):
+// 算法 (参考直译 clayjohn v2 clouds.glsl + Schneider HZD):
 //   - 云层平板 [cloudBase, cloudBase+thickness], 风切变多层 FBM 域扭曲
 //   - 覆盖率 remap 塑形 + 高度剖面 (积云圆顶) + 细节侵蚀 (边缘消蚀)
-//   - 光照: 向光 March (Beer-Powder) + 双叶 HG 相位 + 多散射八度近似
-//         + 天空环境光 (高度渐变) + 月光/暮光
+//   - 光照 (#9851 参考直译): 光照三色全取自天空模型采样
+//     (直射=气团透射色·sunColor / 环境=45°天空色·2.5混灰 / 地面反弹),
+//     向光 March od + 三叶 max HG 相位(原式) + 双 Beer·Powder,
+//     能量守恒 L += T·(amb+beersT·sun·phase)·(1-dt)
 //   - 帧间随机抖动起始步长 (去带状), 远距淡出 (大气透视)
 //
 // #9656三轮: 应风主指令恢复 4020a78e 的 ALU fbm 形态 (纹理化两轮
@@ -216,6 +218,13 @@ float lightOpticalDepth(float3 p, float3 L) {
          * cd * ls * 3.0;
 }
 
+// HG 相位原式 (参考 clouds.glsl L72-75 未归一, k=1/4π; skPhaseHG 为
+// ×4π 归一版供他处 — 直译参考光照链必须用本原式, 量级才与参考一致)
+float skHG(float cosT, float g) {
+    return 0.0795775 * (1.0 - g * g)
+         / pow(1.0 + g * g - 2.0 * g * cosT, 1.5);
+}
+
 float4 main(PS_IN i) : SV_Target {
     // #2100 dome 架构 (参考 cloud_sky.gd: 768² 八面体半球全景纹理, 分块
     // 更新): 本 pass 画的是 dome 的一个子块 — 方向 = skOctDecode(uv)。
@@ -235,48 +244,30 @@ float4 main(PS_IN i) : SV_Target {
     if (t0 > farM) return float4(0, 0, 0, 0);
     t1 = min(t1, farM);
 
-    // 光源: 太阳为主, 夜间/太阳落下切换月光
-    // sunUp 用宽过渡 (-0.14→0.04): 切换点附近太阳贡献已≈0 (修正后的气团
-    // 模型使低仰角透射自然衰减), 方向切换无可见跳变 (#9625);
-    // 云层海拔高 — 日落后仍受照 ~10° (太阳对云未落)
+    // ── 光照三色 — 参考直译 (clayjohn v2 clouds.glsl L163-167): 全部取自
+    // 天空模型采样, 与背景天空物理一致 (无白偏/elevK/加性橙/魔法常数) ──
+    // sunUp 宽过渡 (-0.14→0.04): 切换点附近太阳贡献已≈0 (气团透射自然
+    // 衰减), 云层海拔高 — 日落后仍受照 ~10° (#9625)
     float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
-    // #2100 早晚亮度过量: skSunTransmit 在低仰角(16°)仅衰减 12% (真实
-    // 气团 3× 应衰减 ~60%) → 晨昏云与正午同亮 (实测 P50 199/193 vs 188)。
-    // 云光照按仰角补偿衰减 (6°→33° 线性 0.6→1.0); sunUp 门控保夜间月光
-    // 分支与正午 (≥33°) 不变
-    float elevK = lerp(0.60, 1.0, smoothstep(0.10, 0.55, sunDir.y));
-    elevK = lerp(1.0, elevK, sunUp);
     float3 L = (sunUp > 0.5) ? sunDir : moonDir;
-    // 云光透射色向白偏移 25%: ACES 高亮端色相偏移会把暖白放大成粉橙
-    // (太阳盘/光晕仍用原透射色, 仅云光去饱和)
-    float3 transmitW = lerp(skSunTransmit(sunDir.y, turbidity),
-                            float3(1, 1, 1), 0.25);
-    float3 sunLit = sunColor * transmitW * elevK;
-    // 月光弱于日光两个量级 (moonColor 已×0.25): 夜云呈暗灰不泛白;
-    // 阴天/全覆盖时云层自遮挡 → 直射光+环境光衰减为漫射灰光 (云幕压暗;
-    // #9656五轮: 0.42→0.20 — 体积修复后od不再饱和, 需更深幕衰减达成
-    // storm天空比晴天暗的物理观感, cov≤0.35时系数=1零影响)
-    // #2100 覆盖率不压暗光照 (风主: >0.6 使天空变黑完全是狗屎 — 0.6 已
-    // 满铺足够, 更高只该更满不该变黑): 删 occl×0.12 阴天压暗链, 恒 1.0
-    float occl = 1.0;
-    float3 lightCol = (sunLit * 1.25 * sunUp
-                     + moonColor * moonI * 0.75 * (1.0 - sunUp)) * occl;
-    lightCol *= 0.5;   // #2100 认可版: 直射减半回 tonemap 响应区 (sunColor HDR 2.6)
-    // 暮光期云底染霞 + 低角度前向散射金边 (修正气团后低仰角透射
-    // 为深橙而非 0 → 向阳云缘呈金边 #9); #9656三轮: 带拉宽 (-0.30~0.06)
-    // #9656八轮: 下沿再拉宽到-0.45 (风主tod19.2观察点无金边 — 日落后
-    // 更深时段云缘仍有余晖镀边)
-    // #9656 金边错乱根修 (风主: 月出时云反而有金边): 旧带 (-0.45,0.06) 太
-    // 宽 — 太阳沉到 -0.29 仍 0.23 金边 (配合夜深不足 = 月出金边错乱);
-    // 收窄 (-0.15,0.05) = 只在日出日落紧邻时段, 夜间太阳深沉后精确零
-    float duskGlow = smoothstep(-0.15, 0.05, sunDir.y) * (1.0 - dayF);
-    // #2100 早晚亮度过量 (风主01:00): 旧 ·1.1 暖光把晨昏云体整体洗亮
-    // (tod7/17 实测云P50 204/196 ≈ 正午197); 0.45 只保低角度余晖不洗体
-    lightCol += float3(1.2, 0.45, 0.18) * duskGlow * 0.45;
-
-    // 天空环境光 (云内散射的四周天光)
-    float3 ambient = skSkyRadiance(float3(0.0, 0.65, 0.75), sunDir, turbidity,
-                                   moonI, moonColor) * elevK;   // 早晚同步衰减 (#2100)
+    // 太阳直射色 = 气团透射色 (天顶暖白→低仰角橙红, 即参考 skyLUT(sunDir)
+    // 前向散射峰的色彩等价, 低仰角自然橙红化); sunColor(白,2.6·sunUp) 载
+    // 能量门控; 3.0 = 参考 sun:amb 采样亮度比 ≈10:1 标定 (参考 LUT 前向
+    // 峰≈5×天侧亮度 ×5 权重 = 25×; 扣除合成端标度与相位中角度损耗后取
+    // 3.0 — 实测1.5时中角度被HG相位压扁 → 环境光主导 = 平坦薄纱洗白)
+    float3 atmoSun = sunColor * skSunTransmit(sunDir.y, turbidity) * 3.0 * sunUp
+                   + moonColor * moonI * 0.75 * (1.0 - sunUp);
+    // 天空环境光 = 45°仰角天空色 ×2.5 (参考LUT权重 0.05, LUT=显示×50,
+    // 含合成端 1.30 标度) 向灰混50% (参考 L165: mix(amb, length, 0.5))
+    float3 ambS = skSkyRadiance(float3(0.7071, 0.7071, 0.0), sunDir, turbidity,
+                                moonI, moonColor) * 3.25;
+    ambS = lerp(ambS, float3(length(ambS), length(ambS), length(ambS)), 0.5);
+    // 地面反弹 = 地平线下采样 ×1.30 向暖地反照率混50% (参考 L166-167:
+    // mix(gnd, albedo·length(gnd), 0.5); 参考LUT下半球采样天然暗, 我们
+    // 的解析式下半球≈地平色 — 权重取 1.30 保持反弹弱于天空环境光)
+    float3 gndS = skSkyRadiance(float3(0.7071, -0.7071, 0.0), sunDir, turbidity,
+                                moonI, moonColor) * 1.30;
+    float3 atmoGnd = lerp(gndS, float3(0.30, 0.22, 0.12) * length(gndS), 0.5);
 
     // 步进 (clayjohn v2 同构: 起点 per-pixel hash 抖动 + 固定步长增长)
     // #9750 十五轮D 网纹闪烁根治: 旧版 = IGN 空间格点抖动 + frameId 逐帧变化
@@ -303,17 +294,13 @@ float4 main(PS_IN i) : SV_Target {
     float t = t0 + dt * ign * 1.5;
 
     float cosT = dot(rd, L);
-    // 主相位 (强前向) + 宽相位 (多次散射近似)
-    float phaseA = skPhaseHG(cosT, 0.76, -0.18, 0.28);
-    float phaseB = skPhaseHG(cosT, 0.32, -0.10, 0.5);
-    // #9750 十五轮D: clayjohn v2 三叶 max 相位 (per-pixel 计算, 循环外) —
-    // max(HG(0.6), HG(0.4-1.4·太阳仰角), HG(-0.2)): 太阳高时后向叶主导 =
-    // 逆光云缘发光/向阳面亮, 太阳低时前向叶主导 = 晨昏金边 (相位随太阳
-    // 高度自动切换, 白天立体感的关键; 旧双叶混合在正午过于平坦)
+    // 参考三叶 max 相位 (L158-160 原式, HG 未归一 — 前向峰值 0.8):
+    // max(HG(0.6), HG(0.4-1.4·光源仰角), HG(-0.2)) — 太阳高时中/后向叶
+    // 主导 = 逆光云缘发光/向阳面亮, 太阳低时前向叶主导 = 晨昏金边;
+    // 银边由前向叶+透射色自然承担 (参考无独立 silver 加性项)
     float gMid = clamp(0.4 - 1.4 * L.y, -0.95, 0.95);
-    float phaseC = max(max(skPhaseHG(cosT, 0.6, 0.6, 0.0),
-                           skPhaseHG(cosT, gMid, gMid, 0.0)),
-                       skPhaseHG(cosT, -0.2, -0.2, 0.0));
+    float phase = max(max(skHG(cosT, 0.6), skHG(cosT, gMid)),
+                      skHG(cosT, -0.2));
 
     // 云内闪电照亮 (#9656-D/二轮): 闪点为中心高斯晕, 只照亮云体(乘d)并受
     // 累积透射T自遮挡 — 云层内部区域闪亮而非全屏白闪
@@ -342,94 +329,18 @@ float4 main(PS_IN i) : SV_Target {
         float d = cloudShape(p);
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
-            // ── #2100 参考直译 (clayjohn v2 L201-204) ──
-            // od=density·cd·lss·3 已在 lightOpticalDepth 内; beers_total
-            // = 2·Beer·Powder 直接用 od — 薄缘(odS<1)亮环 0.47~0.67 /
-            // 云体(odS>3)→0.1 = 锐利明暗对比(立体感主源)。旧链 odS 全云
-            // 0.1~2.6 宽平区(beersT 0.16~0.75 缓变) = 无明暗结构平面感
-            float odS = od;
-            float beersT = 2.0 * exp(-odS) * (1.0 - exp(-odS * 2.0)) * 1.45;
-            // 深部补能: odS 大区 beersT→0, 补宽相位项 — 云体深处不死黑
-            float3 ms = lightCol * beersT * phaseC
-                      + lightCol * exp(-odS * 0.20) * 0.12 * phaseB;
-            // Powder 项: 深处增益边缘 (云的"银衬"感)
-            // 八轮b(地平线规范): 暗边是视点相关效果 — 仅视线接近光向时
-            // 可见(顺光看云); 背光侧不衰减(powderGate渐变无硬切)
-            // #9750: 增益深度 2.2→0.55 — 旧值在层内 odS 区间(1~7)恒≈1(饱和),
-            // 起不到空间增益作用; 现随层内厚度真实变化
-            float powder = 1.0 - exp(-odS * 0.55);
-            float powderGate = smoothstep(-0.2, 0.55, cosT);
-            powder = lerp(1.0, powder, powderGate);
+            // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
+            // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
+            // = 锐利明暗对比 (立体感主源) ──
+            float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
+            // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
+            // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-            // 环境光: 天空色向灰白偏移 0.62 (云阴影偏灰白, 不返紫蓝);
-            // 乘 occl — 全覆盖云幕下天光被遮挡衰减 (E2E storm-sky-dark:
-            // 体积修复后od不再饱和, 不乘occl则阴天反而比晴天亮)
-            // 九轮: 垂直梯度加强 (云底阴影更深=底暗顶亮的体积读向)
-            // 十二轮: 底 0.15→0.05 (风主: 立体感仍不足, 云底近乎剪影)
-            // #9744 十五轮: 环境光分两层 (clayjohn v2 同构) — 天空光(冷)与
-            // 地面反弹光(暖暗, 地平色×地面反照率)按高度混合: 云底受大地
-            // 暖光照亮 = 垂直光结构多一层读向; 旧版单色×hf 因子移除(由
-            // 双色 lerp 承担垂直分布)
-            float3 ambSky = lerp(ambient, dot(ambient, float3(0.33, 0.33, 0.34)) * 1.35,
-                                 0.62);
-            float3 ambGnd = skHorizonColor(sunDir, turbidity, moonI, moonColor)
-                          * float3(1.0, 0.84, 0.66) * 0.16;
-            float3 amb = lerp(ambGnd, ambSky, smoothstep(0.0, 0.55, hf)) * occl;
-            // #9656十八轮立体感: 环境光压暗 ×0.72 + 深度梯度加深 — 实测云区
-            // 亮/暗对比仅 1.4:1 (3A 参考 ≈2.4:1), 环境项稀释直射/阴影对比 =
-            // "6~18点没有光影立体感"持续主因; amb 全局压暗拉对比 (阴天由
-            // occl 独立控制不受影响)
-            amb *= 0.25;
-            // #9656五轮: 晨昏云体环境光压暗 (金边对比根因: 云体与金边同亮=
-            // 镀边读不出; 背光剪影化让描线浮起) — duskGlow=0 日/夜精确零改变
-            amb *= 1.0 - 0.45 * duskGlow;
-            // #9750 十五轮D: 移除 scatter 上的 *phaseA 二次相位乘 — ms 已含
-            // 相位 (phaseC 三叶max / phaseB 宽叶); 旧版再乘 phaseA(强前向叶,
-            // 白天视线偏离太阳时≈0.4) 把 od 相关项整体压平 = 立体感杀手
-            float3 scatter = ms * lerp(1.0, powder, 0.60)
-                            + amb
-                            + cloudFlash;   // 云内闪电 (#9656)
-                            // (#2100 参考对齐: 去 (0.45+0.55·(1-d)) 薄缘亮
-                            // 项 — 参考无此; 薄缘亮度由 (1-dt) 首步满额 +
-                            // od 亮环自然承担)
-            // ── 银边 silver lining (#9624-9, 参考 clayjohn/godot 云 demo):
-            //    云体朝光侧薄缘 (局部密度低 + 视线近太阳) 前向散射增强 —
-            //    低角度日光 (晨昏) 时薄缘被染成金边勾出云轮廓。
-            //    #9656三轮增强: 触发带加宽 (1-d*2.2) + 前向叶展宽 (fwd^4)
-            //    + 增益 3.2 — 晨昏云缘醒目金边 ──
-            //    #9656五轮: 四轮版(fwd^2+phaseA地板+平坦常数)日间中角度银边
-            //    放大10~40倍=云缘全线炸白碎纸化, 已回退。金边改纯加性扩展:
-            //    光源直取日光透射色(绕occl/sunUp衰减 — 日落光源弱才是金边
-            //    不可见真因) + duskGlow门控(=0时精确为零, 日间观感同基线)
-            //    + fwd^2·phaseA地板放宽视线对齐(日落太阳贴地平线, 高云夹角大)
-            float edgeThin = saturate(1.0 - d * 2.2);
-            float fwd = pow(saturate(cosT), 4.0);
-            float3 silver = lightCol * edgeThin * fwd
-                          * (0.55 + 3.2 * duskGlow) * phaseA;
-            // 金边轮廓: (1-5d)^3 外缘薄环 → 描线式金边 (非柔光晕/非整面暖洗)
-            // #9656五轮b: cosT^1.5纯乘在相机背对落日时=0 — 改温和门控
-            // 0.35+0.65·cosT: 背日侧仍有35%金边, 朝日侧满额前向散射
-            // #9656八轮: 幅度增强(tod19.2观察无效果, 常数2.6→4.2峰18→22)
-            // #9656九轮: 过曝回调 (风主: 云层过亮过曝 — 4.2/22把薄缘全程推
-            // 饱和成洗亮; 描线金边=低常数窄环, 云体明暗主导层次)
-            silver += (skSunTransmit(sunDir.y, turbidity) * 3.0
-                     + float3(1.0, 0.42, 0.10) * 1.7)
-                    * pow(saturate(1.0 - d * 5.0), 3.0)
-                    * ((0.35 + 0.65 * saturate(cosT)) * 9.0 * duskGlow)
-                    * max(phaseA, 0.55);
-            // #9656十三轮b(立体感第二项): 视线厚度明暗 — viewOd=-ln(T)为到达
-            // 当前采样点的累积视光学厚度; 权重=表面满亮, 深入云体后降35%+
-            // 云团读向=边缘亮心暗的球状体积感 (T自衰减之外的额外深度梯度)
-            float viewOd = -log(max(T, 1e-4));
-            float thickShade = lerp(0.40, 1.0, exp(-viewOd * 0.35));
-            // ── #2100 参考直译能量守恒体散射 (clouds.glsl L207-210) ──
-            // L += T·radiance·(1-dt): 每步散射=吸收比例(1-dt), **不∝密度d**
-            // — 密度只控制 T 衰减 (云缘由 T 累积自然渐变, 云体满额散射)。
-            // 旧 ∝d·extK·dt 发射近似: 密度 0.2 → 亮度 0.2×满额 = "淡雾疤"
-            // 根源 (风主"和参考有一毛钱关系吗"); 参考 Clouds.png 的白亮
-            // 实心云团=本式 + T 快速饱和的联合结果
+            float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
+            // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
+            // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
             float dT = exp(-d * extK * dt);
-            Lacc += T * (scatter * thickShade + silver) * (1.0 - dT);
+            Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
         }
         // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
