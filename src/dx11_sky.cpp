@@ -184,10 +184,8 @@ static inline float bakeWorley(float u, float v, float w, float freq) {
     float iu = floorf(pu), iv = floorf(pv), iw = floorf(pw);
     float fu = pu - iu, fv = pv - iv, fw = pw - iw;
     float minD2 = 8.0f;
-    // #2100 参考标定 (perlworlnoise.tga 实测 μ0.708/σ0.121/p5 0.486):
-    // jit=1.0 σ0.184 谷过深 (硬裂隙); jit=0.75 → μ0.733/σ0.156/p5 0.453 最近似
-    // (剩余差=参考烘焙后轻度低通)。周期化 hash(mod freq) = 3D 无缝平铺
-    // (旧非周期: 12.5km 边界跳变)
+    // #2100 参考标定: jit=1.0 深谷 (R 皱褶刻痕来源; jit0.75柔化抹掉R对比=
+    // 平白场根因); 周期化 hash(mod freq) = 3D 无缝平铺 (旧非周期: 12.5km缝)
     for (int z = -1; z <= 1; z++)
         for (int y = -1; y <= 1; y++)
             for (int x = -1; x <= 1; x++) {
@@ -196,7 +194,7 @@ static inline float bakeWorley(float u, float v, float w, float freq) {
                 float cv = fmodf(iv + (float)y + freq, freq);
                 float cw = fmodf(iw + (float)z + freq, freq);
                 bakeHash33(cu + 7.31f, cv + 7.31f, cw + 7.31f, h);
-                float d0 = x + h[0] * 0.75f - fu, d1 = y + h[1] * 0.75f - fv, d2 = z + h[2] * 0.75f - fw;
+                float d0 = x + h[0] - fu, d1 = y + h[1] - fv, d2 = z + h[2] - fw;
                 float d2s = d0 * d0 + d1 * d1 + d2 * d2;
                 if (d2s < minD2) minD2 = d2s;
             }
@@ -252,13 +250,15 @@ static void bakeWorker(BakeStats* s, int N) {
             unsigned short* px = row + (size_t)y * N * 4;
             for (int x = 0; x < N; x++) {
                 float u = ((float)x + 0.5f) / (float)N;
-                // perlin 3 阶 fbm (基础形状连续分量)
+                // #2100 频率标定 (参考tga气泡计数实测: G≈13px/B≈9px/A≈6.5px
+                // = freq 10/14/20, 比 1:1.4:2): 取 12/17/24 (直方图验证 μ0.723
+                // vs 参考 0.708); 旧 4/8/16 细胞大 2.5 倍 = 云团粗大光秃根因
                 float pf = bakePerlin(u, v, w, 4.0f, 0.0f) * 0.625f
                          + bakePerlin(u, v, w, 8.0f, 17.3f) * 0.25f
                          + bakePerlin(u, v, w, 16.0f, 31.7f) * 0.125f;
-                float wv = bakeWorley(u, v, w, 4.0f) * 0.625f
-                         + bakeWorley(u, v, w, 8.0f) * 0.25f
-                         + bakeWorley(u, v, w, 16.0f) * 0.125f;
+                float wv = bakeWorley(u, v, w, 12.0f) * 0.625f
+                         + bakeWorley(u, v, w, 17.0f) * 0.25f
+                         + bakeWorley(u, v, w, 24.0f) * 0.125f;
                 // Perlin-Worley (Horizon 式): R = remap(pf,0,1,wv,1) = wv+pf·(1-wv)
                 // — worley 高地板(μ0.71)托底, perlin 在其上调制 → μ≈0.855, min≈0.4
                 // 永不穿零 = 软边大团块 (参考 perlworlnoise 实测 μ0.854/min0.39)。
@@ -269,9 +269,9 @@ static void bakeWorker(BakeStats* s, int N) {
                 if (pwv > 1.0f) pwv = 1.0f;
                 // RGBA16F: 8bit 量化等值线 = 棱角隙/边缘闪粉 (实证), 16F 消除
                 px[0] = bakeFToH(pwv);
-                px[1] = bakeFToH(bakeWorley(u, v, w, 4.0f));
-                px[2] = bakeFToH(bakeWorley(u, v, w, 8.0f));
-                px[3] = bakeFToH(bakeWorley(u, v, w, 16.0f));
+                px[1] = bakeFToH(bakeWorley(u, v, w, 12.0f));
+                px[2] = bakeFToH(bakeWorley(u, v, w, 17.0f));
+                px[3] = bakeFToH(bakeWorley(u, v, w, 24.0f));
                 px += 4;
             }
         }

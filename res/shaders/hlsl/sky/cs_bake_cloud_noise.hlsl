@@ -74,19 +74,19 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (any(id >= uint3(res.xyz))) return;
     // 单位立方体坐标 (Repeat 采样; 128³ = 12.5km 基础域)
     float3 uvw = (id + 0.5) / res.xyz;
-    // perlin 3 阶 fbm (基础形状的连续分量)
+    // perlin 3 阶 fbm (基础形状连续分量); worley 频率 12/17/24 = 参考 tga
+    // 气泡实测比 1:1.4:2 (#2100, 与 dx11_sky CPU 烘焙同式)
     float pf = perlin(uvw * 4.0) * 0.625
              + perlin(uvw * 8.0 + 17.3) * 0.25
              + perlin(uvw * 16.0 + 31.7) * 0.125;
     // Perlin-Worley (Horizon 式): R = remap(pf,0,1,w,1) = w+pf·(1-w) —
-    // worley 高地板托底 + perlin 调制 (μ≈0.855 永不穿零 = 软边大团块);
-    // 与 dx11_sky.cpp CPU 烘焙同式
-    float w = worleyFbm(uvw, 4.0);
+    // worley 高地板托底 + perlin 调制 (μ≈0.855 永不穿零 = 软边大团块)
+    float w = worleyFbm(uvw, 12.0);
     float pw = saturate(w + pf * (1.0 - w));
     float4 outC;
     outC.r = pw;
-    outC.g = worley(uvw, 4.0);
-    outC.b = worley(uvw, 8.0);
-    outC.a = worley(uvw, 16.0);
+    outC.g = worley(uvw, 12.0);
+    outC.b = worley(uvw, 17.0);
+    outC.a = worley(uvw, 24.0);
     dst[id] = outC;
 }
