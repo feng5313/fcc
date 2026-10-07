@@ -700,9 +700,14 @@ float4 main(PS_IN i) : SV_Target {
         // 弯折平行波头 → 不规则弧/斑; ②删 0.30 常量底 (连续白线源),
         // 幅度由泡沫纹理场驱动 → 破碎带内明暗斑块起伏, 波谷处断开
         surgePh += (fineTex - 0.5) * 3.5;
-        float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 2.0);
-        float breakE = shal * waveGrp;
-        shoreFoam = breakE * (0.08 + 0.92 * foamTex) * exp(-t * 0.0075);
+        // #2100 泡沫毯+节奏调制 (#9656 岸沫几条硬边界): 旧 waveGrp² 波头
+        // 条带之间完全断光 (谷=0×纹理) = 4 条平行硬边界; 参考项目泡沫=纯
+        // Jacobian 连续场无波群条带。现 波群只调制幅度 0.45~1.0 (波头到达
+        // 增强/退去残留 45% 泡沫毯, pow1.5 软化边缘), 泡沫量由连续纹理场
+        // 主导 = 无条带, 岸线自然残留泡沫斑
+        float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
+        float pulseK = lerp(0.45, 1.0, waveGrp);
+        shoreFoam = shal * pulseK * foamTex * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一);
         // #2100 触发收紧 (0.16→0.28): choppy 高陡度下 -rip.z 深凹陷遍地
