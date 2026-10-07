@@ -740,14 +740,18 @@ float4 main(PS_IN i) : SV_Target {
     // 中间调全被推过截断点 = 均匀纯白。参考 water.gdshader: ALBEDO=mix(
     // water, foam, smoothstep(0,1,j·0.75)) 无 cap 无放大, 场值直接承载。
     // saturate 自然饱和: 峰 1.0=真实泡沫白, 中低值 0.2~0.8 纹理全程可读
-    // #9827 泡沫内部圆圈小气泡: worley F1 细胞场 (圈心亮/圈边暗) 双尺度
-    // ~0.4m 小泡(G) + ~2.4m 中泡(A), 交互波扭曲+风漂移; 只乘泡沫亮度
-    // (细节调制, 非形状门控 = 无固定菌斑); 泡沫外零影响
-    float2 buv = xzW * 0.55 + rip.xy * 0.04 - windXZ * time * 0.025;
-    float bub1 = worleyTex.SampleLevel(sampW, buv * 2.31 + float2(0.37, 0.71), 0).g;
-    float bub2 = worleyTex.SampleLevel(sampW, buv * 0.77 + float2(0.11, 0.53), 0).a;
-    float bubble = lerp(0.45, 1.0, bub1) * lerp(0.65, 1.0, bub2);
-    float foam = saturate(crest + shoreFoam * foamAmt + rainFoam) * bubble;
+    // #9827 细密中空气泡 (风主: 大块白菌斑→要细密中空圈): F1 实心圆斑=
+    // 菌斑感; 改等值环 — value=v0 处窄高斯环带 = 圈壁亮, 圈心/圈外暗
+    // (中空)。两层: G(8cell)@0.31 细环 ~3px + B(16cell)@0.16 环 ~6px,
+    // 环径 v0 0.70/0.62 = 独立居中圈 (非细胞边界网络); 扭曲+漂移
+    float2 auv = xzW + rip.xy * 0.05 - windXZ * time * 0.02;
+    float wa = worleyTex.SampleLevel(sampW, auv * 0.31 + float2(0.37, 0.71), 0).g;
+    float wb = worleyTex.SampleLevel(sampW, auv * 0.16 + float2(0.11, 0.53), 0).b;
+    float ra = exp(-pow((wa - 0.70) * 10.0, 2.0));
+    float rb = exp(-pow((wb - 0.62) * 8.0, 2.0));
+    float rings = saturate(ra * 0.60 + rb * 0.55);
+    float foam = saturate(crest + shoreFoam * foamAmt + rainFoam)
+               * lerp(0.30, 1.0, rings);   // 圈间暗 / 圈壁亮 = 中空气泡
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);
