@@ -388,6 +388,20 @@ void frameUpdate(float dt) {
         if (p.timeOfDay < 0.0f) p.timeOfDay += 24.0f;
     }
 
+    // #2100风主三轮 (天球角速度×0.3): 连续累积器 — θ 直接用 tod 在
+    // 24→0 回绕时 (tod±锚点) 跳变 0.3×24h×15°/h=108° = 瞬跳; 改累积
+    // wrap 感知的 dTod (±12h 最短差), 手动拨杆/autoCycle/回绕全连续。
+    // 初值对齐旧式 tod=23.5 锚定 (银河带标定朝向)。
+    if (g_state.skyTurnTod < -900.0f)
+        g_state.skyTurnAcc = p.timeOfDay - 23.5f;
+    else {
+        float dTod = p.timeOfDay - g_state.skyTurnTod;
+        if (dTod > 12.0f) dTod -= 24.0f;
+        if (dTod < -12.0f) dTod += 24.0f;
+        g_state.skyTurnAcc += dTod;
+    }
+    g_state.skyTurnTod = p.timeOfDay;
+
     float t = p.timeOfDay;
 
     // 太阳: 6h 升 (-90°) → 12h 正午 (0°) → 18h 落 (+90°); 夜间继续绕行。

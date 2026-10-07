@@ -1171,7 +1171,11 @@ void frame() {
         // 银心) 不变, 仅初始朝向不同。
         // 不变, 仅初始朝向不同。Δ=0.5h: 实测标定 (调试相位迭代6.5h+基线18h
         // ≡0.5h) — tod=24 银河带落在天空 mask 区中左, 银心亮核入画
-        const float theta = -2.0f * 3.14159265f * (p.timeOfDay + 0.5f) / 24.0f;
+        // #2100风主三轮: 天球角速度×0.3 — θ 用连续累积器 st.skyTurnAcc
+        // (weather_system frameUpdate 维护, tod 24→0 回绕不跳变; 初值=tod0-23.5
+        // 对齐旧式 tod=23.5 锚定 = 银河带标定朝向零回归)
+        const float theta = -2.0f * 3.14159265f
+                          - 0.3f * 2.0f * 3.14159265f / 24.0f * st.skyTurnAcc;
         const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
         const float A[3][3] = {
             { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },

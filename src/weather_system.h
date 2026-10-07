@@ -114,6 +114,8 @@ struct State {
     bool  autoHorizon = true;        // horizonV 是否为自动解析
     float flash = 0.0f;              // 闪电瞬时亮度 0~1 (#9632, 帧间指数衰减)
     float flashScene = 0.0f;         // 全画面打光分量 (#9656: 云内闪仅0.15,
+    float skyTurnTod = -999.0f;      // 上一帧 tod (wrap 感知) #2100天球连续累积
+    float skyTurnAcc = 0.0f;         // 天球连续累积游戏小时 (tod 24→0 回绕不跳)
                                      // 云外bolt全量; 与flash独立衰减)
     float flashX = 0.5f, flashY = 0.3f;  // 云内闪点 (图片UV, #9656 云层内部照亮)
 };
