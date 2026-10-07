@@ -248,10 +248,12 @@ static void bakeWorker(BakeStats* s, int N) {
                 float wv = bakeWorley(u, v, w, 4.0f) * 0.625f
                          + bakeWorley(u, v, w, 8.0f) * 0.25f
                          + bakeWorley(u, v, w, 16.0f) * 0.125f;
-                // Perlin-Worley: perlin 被 worley 蚀出细胞云团轮廓
-                float denom = (1.0f - wv) > 1.0f ? 1.0f : (1.0f - wv);
-                if (denom < 1e-5f) denom = 1e-5f;
-                float pwv = (pf - (1.0f - wv)) / denom;
+                // Perlin-Worley (Horizon 式): R = remap(pf,0,1,wv,1) = wv+pf·(1-wv)
+                // — worley 高地板(μ0.71)托底, perlin 在其上调制 → μ≈0.855, min≈0.4
+                // 永不穿零 = 软边大团块 (参考 perlworlnoise 实测 μ0.854/min0.39)。
+                // 旧式 remap(pf,1-wv,1) 被蚀穿成 [0,1] 全幅奶酪 μ0.634 → 覆盖阈值
+                // 1-wc 下只剩稀疏峰值小胞 = 扁平薄层根因
+                float pwv = wv + pf * (1.0f - wv);
                 if (pwv < 0.0f) pwv = 0.0f;
                 if (pwv > 1.0f) pwv = 1.0f;
                 // RGBA16F: 8bit 量化等值线 = 棱角隙/边缘闪粉 (实证), 16F 消除

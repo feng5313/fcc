@@ -78,10 +78,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float pf = perlin(uvw * 4.0) * 0.625
              + perlin(uvw * 8.0 + 17.3) * 0.25
              + perlin(uvw * 16.0 + 31.7) * 0.125;
-    // Perlin-Worley: 参考 large_scale R 通道结构 (perlin 被 worley 蚀出
-    // 细胞) — remap(pf, 1-w, 1) 使细胞边缘 (w 低) 被蚀空 = 云团轮廓
+    // Perlin-Worley (Horizon 式): R = remap(pf,0,1,w,1) = w+pf·(1-w) —
+    // worley 高地板托底 + perlin 调制 (μ≈0.855 永不穿零 = 软边大团块);
+    // 与 dx11_sky.cpp CPU 烘焙同式
     float w = worleyFbm(uvw, 4.0);
-    float pw = remap(pf, 1.0 - w, 1.0);
+    float pw = saturate(w + pf * (1.0 - w));
     float4 outC;
     outC.r = pw;
     outC.g = worley(uvw, 4.0);
