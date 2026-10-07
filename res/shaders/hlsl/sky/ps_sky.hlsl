@@ -241,8 +241,7 @@ float3 starField(float3 rd, float intensity) {
         [unroll] for (int pi = 0; pi < 4; pi++) {
             float3 dvP = rd - pl[pi].xyz;
             float chord2 = dot(dvP, dvP);
-            // #风主十轮: 行星同恒星 ≤6px — σ=1.4px (边界 3px 半径),
-            // 晕收紧贴核缘
+            // #风主十轮: 行星同恒星 ≤6px — σ=1.4px (边界 3px 半径)
             float sigP = 1.4 / pxPerRad;
             float g = chord2 / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
@@ -654,16 +653,15 @@ float4 main(PS_IN i) : SV_Target {
     float3 lin = skSkyRadiance(rd, sunDir, turbidity, moonI, moonColor);
     lin *= 1.30;   // 整体系数 (曲线标定于观感, 压地平线过曝)
 
-    // 星空 / 太阳 / 月亮 (全被云遮挡)
-    lin += starField(rd, starInt);
-    lin += sunDisk(rd, sunDir) * smoothstep(-0.06, 0.02, sunDir.y);
-    if (moonI > 0.001) {
-        // #2100 月亮盘不透明实体: 盘内 lerp 替换背景 (暗区=地照微光深灰
-        // 实体挡住星空), 月晕盘外加性
-        float4 m = moonDisk(rd, moonDir);
-        lin = lerp(lin, m.rgb, m.a);
-        lin += moonGlow(rd, moonDir);
-    }
+    // 天体辐射 (云后合成 — #风主: 云覆盖率/密度拉满仍遮不住星空/太阳):
+    // 旧版天体在云合成前直加 lin, 云合成 lin*(1-cloudA) 线性衰减对 HDR
+    // 星值 (tonemap 高段压缩) 不彻底 = 拉满仍有星透出。现云合成后按
+    // occ=(1-cloudA·1.2)^2.5 叠加: cloudA→1 时 occ→0 完全遮蔽
+    float3 starsC = starField(rd, starInt);
+    float3 sunD = sunDisk(rd, sunDir) * smoothstep(-0.06, 0.02, sunDir.y);
+    float4 moon4 = 0.0;
+    if (moonI > 0.001) moon4 = moonDisk(rd, moonDir);
+    float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir) : 0.0;
 
     // ── 体积云合成: C = base*T + L ──
     // #9656三改: 回退358e7132 — ①删除[探针]遗留(图片左上角红色矩形=测试
@@ -736,6 +734,16 @@ float4 main(PS_IN i) : SV_Target {
         }
         cloudA = cl.a * domeGate;
         lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0) * domeGate;
+    }
+
+    // ── 天体云遮蔽合成 (#风主: 云拉满遮不住星空/太阳) ──
+    // occ: cloudA 拉满 → 0 (完全遮蔽); 云缝/薄云 → 天体透出
+    float occ = pow(saturate(1.0 - cloudA * 1.2), 2.5);
+    lin += (starsC + sunD) * occ;
+    if (moonI > 0.001) {
+        // 月亮盘: 不透明实体 (暗区=地照微光深灰), 云遮蔽降低盘可见度
+        lin = lerp(lin, moon4.rgb, moon4.a * occ);
+        lin += moonG * occ;
     }
 
     // ── 地平线雾 (海面/低空空气透视) ──

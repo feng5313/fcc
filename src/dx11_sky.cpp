@@ -497,12 +497,24 @@ static void ensureMicroBuf() {
 }
 
 // 行星定义: 黄道经度初值/公转周期(游戏天, 夸张可感知)/亮度/色温idx
+// #风主十四轮: lon0 分布在入画黄经弧 44°-114° (T_p 锚定后 tod=23.5
+// 启动即 4 颗行星全部可见, 沿黄道轨迹周期性扫过)
 struct PlanetDef { float lon0, periodDays, amp; int colorIdx; };
 static const PlanetDef kPlanets[] = {
-    {131.0f,  8.0f,  3.2f, 2},   // 金星 (昏星, 最亮)
-    {290.0f, 20.0f, 1.1f, 3},   // 火星 (红)
-    { 25.0f, 60.0f, 2.2f, 1},   // 木星
-    {330.0f, 120.0f, 1.0f, 2},  // 土星
+    { 52.0f,  8.0f,  3.2f, 2},   // 金星 (昏星, 最亮, 96s/圈轨迹最明显)
+    { 68.0f, 20.0f, 1.1f, 3},   // 火星 (红)
+    { 84.0f, 60.0f,  2.2f, 1},   // 木星
+    {106.0f, 120.0f, 1.0f, 2},  // 土星
+};
+
+// 行星黄道锚定 T_p (#风主十四轮 "4大近地恒星没有正确显示运行轨迹"):
+// 黄道在锚定系位于猎户北 ~20° = 画面上方外 (几何复算全黄经 0/180 入画)。
+// T_p 把黄道 λ=78° 点转到画面 (yaw0°, pitch10°), 黄道 44°-114° 弧入画,
+// 行星沿弧移动 = 可感知运行轨迹 (推导 temp/planet_anchor.py)
+static const float kPlanetAlign[3][3] = {
+    { 0.991153f, -0.109164f,  0.075492f },
+    { 0.075492f,  0.931497f,  0.355828f },
+    { -0.109164f, -0.346981f, 0.931497f },
 };
 
 // 星表/行星风格化锚定变换 (#2100 风主: "预定义星座完全不显示"):
@@ -1278,10 +1290,14 @@ void frame() {
             float ex0 = cosf(lam);
             float ey0 = sinf(lam) * cosf(epsE);
             float ez0 = sinf(lam) * sinf(epsE);
-            // 与星表同一锚定变换 (行星随虚构天球, 保星座-行星同系)
-            float ex = kStarAlign[0][0] * ex0 + kStarAlign[0][1] * ey0 + kStarAlign[0][2] * ez0;
-            float ey = kStarAlign[1][0] * ex0 + kStarAlign[1][1] * ey0 + kStarAlign[1][2] * ez0;
-            float ez = kStarAlign[2][0] * ex0 + kStarAlign[2][1] * ey0 + kStarAlign[2][2] * ez0;
+            // 锚定链 T_p·(T_eq·e): 黄道弧入画面可见带 (T_eq 星座锚定后
+            // 黄道在猎户北20°=画面外, T_p 把黄道带转入可见弧 44°-114°)
+            float tx = kStarAlign[0][0] * ex0 + kStarAlign[0][1] * ey0 + kStarAlign[0][2] * ez0;
+            float ty = kStarAlign[1][0] * ex0 + kStarAlign[1][1] * ey0 + kStarAlign[1][2] * ez0;
+            float tz = kStarAlign[2][0] * ex0 + kStarAlign[2][1] * ey0 + kStarAlign[2][2] * ez0;
+            float ex = kPlanetAlign[0][0] * tx + kPlanetAlign[0][1] * ty + kPlanetAlign[0][2] * tz;
+            float ey = kPlanetAlign[1][0] * tx + kPlanetAlign[1][1] * ty + kPlanetAlign[1][2] * tz;
+            float ez = kPlanetAlign[2][0] * tx + kPlanetAlign[2][1] * ty + kPlanetAlign[2][2] * tz;
             dst[i][0] = R[0][0] * ex + R[0][1] * ey + R[0][2] * ez;
             dst[i][1] = R[1][0] * ex + R[1][1] * ey + R[1][2] * ez;
             dst[i][2] = R[2][0] * ex + R[2][1] * ey + R[2][2] * ez;
