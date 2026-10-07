@@ -245,10 +245,15 @@ FftSum fftWaves(float2 xz, float dist) {
     }
     // 法线远场趋平 (Godot water.gdshader: 与地形法线混合的等价)
     float flat = lerp(0.015, 1.0, exp(-dist * 0.0175));
-    // #2100 波峰陡度补链 (#9656): choppy 在 FFT 谱无对应 (Gerstner 才有
-    // 水平位移) — 渲染端语义: 陡度=坡度增益 0.55~1.6× (choppy 滑条控制
-    // 波峰锐利程度); 后处理平面无几何位移, 陡度观感由法线坡度承担
-    s.grad *= flat * kFftSlopeGain * lerp(0.55, 1.60, saturate(choppy));
+    // #2100 波高/陡度滑条生效根修 (#9656: 调节完全无效): 后处理平面无
+    // 几何位移, 波高观感完全由法线幅度承担 — 旧链 waveHeight 只进 s.h
+    // (SSS 微弱提示) 法线幅度与之无关 = 波高滑条死的根因。
+    // 现: 法线幅度 ∝ waveHeight (默认 1.54 基准); choppy 增益带展宽
+    // 0.55~1.6 → 0.4~2.4, 联合常数 0.669 使默认 (1.54, 0.98) 增益
+    // = 旧 1.579 精确不变 (默认观感字节级等价)
+    float hGain = waveHeight / 1.54;
+    float cGain = lerp(0.4, 2.4, saturate(choppy)) * 0.669;
+    s.grad *= flat * kFftSlopeGain * hGain * cGain;
     return s;
 }
 
