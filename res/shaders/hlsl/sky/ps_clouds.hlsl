@@ -143,9 +143,16 @@ float cloudShape(float3 p) {
     // 分立。对比拉伸 (fbm2 μ0.3875 σ0.08 → 输出 μ≈0.55 p5≈0.16 p95≈0.94);
     // 尺度1.20 = 5km 单元; 采样域=wdq 慢漂+演化流形 (同 wType)
     float wb = saturate((skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
+    // #2100 覆盖率语义 (风主: cov拉满有明显空洞): wb 低谷区 (fbm→0) 使
+    // wc=1·0=0 → remap 门限=1 → base=0 = 空洞。cov² 渐进满铺: cov=1 时
+    // wb≡1 无洞, cov0.3(默认) 仅 9% 偏移 = 低覆盖观感不变
+    wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
     float wc = saturate(coverage) * wb;
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
-    base *= wc;
+    // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
+    // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
+    // 门限承担 — cov 高只加填充区域, 不加单点厚度
+    base *= min(wc, 0.35);
 
     // ── detail 侵蚀 (#2100 参考small_scale同构): 高频域 ×2.88 ──
     // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=
@@ -203,7 +210,9 @@ float lightOpticalDepth(float3 p, float3 L) {
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
-    return density * 0.60 * cd * ls * 3.0;
+    // #2100 光od与视od同标度 (物理一致): 视 extK 0.20→0.023 重标定后
+    // 保持 9:1 掠射补偿比例不变 (0.60→0.069)
+    return density * 0.069 * cd * ls * 3.0;
 }
 
 float4 main(PS_IN i) : SV_Target {
@@ -246,7 +255,9 @@ float4 main(PS_IN i) : SV_Target {
     // 阴天/全覆盖时云层自遮挡 → 直射光+环境光衰减为漫射灰光 (云幕压暗;
     // #9656五轮: 0.42→0.20 — 体积修复后od不再饱和, 需更深幕衰减达成
     // storm天空比晴天暗的物理观感, cov≤0.35时系数=1零影响)
-    float occl = lerp(1.0, 0.12, saturate((saturate(coverage) - 0.35) / 0.65));
+    // #2100 覆盖率不压暗光照 (风主: >0.6 使天空变黑完全是狗屎 — 0.6 已
+    // 满铺足够, 更高只该更满不该变黑): 删 occl×0.12 阴天压暗链, 恒 1.0
+    float occl = 1.0;
     float3 lightCol = (sunLit * 1.25 * sunUp
                      + moonColor * moonI * 0.75 * (1.0 - sunUp)) * occl;
     lightCol *= 0.5;   // #2100 认可版: 直射减半回 tonemap 响应区 (sunColor HDR 2.6)
@@ -311,7 +322,11 @@ float4 main(PS_IN i) : SV_Target {
     // 同量级), extK=density·0.2 在风主0.6下: 垂直od≈10/光odS≈2.8 = 实心云团
     // +薄缘亮环。旧 0.02 系数为旧大值场(0.3-0.5)标定, 新场下 od 0.65=半透明
     // 淡雾 (field_sim.py 仿真: 不透明占比0%)
-    float extK = density * 0.20;
+    // #2100 密度滑条全域重标定 (风主: 密度0.05云层仍然太厚重): 旧 0.20
+    // 标定下 density=0.05 垂直 od≈4.3 (e^-4.3=0.013) = 最低档仍不透明,
+    // 滑条全域只有"厚→极厚"无薄纱区。新 0.023: 0.05→od≈0.5 薄纱透光 /
+    // 0.3(默认)→od≈3 立体 / 1.0→od≈10 浓厚 — 与光od同系数保物理一致
+    float extK = density * 0.023;
     float3 Lacc = 0.0;
     float T = 1.0;
 
