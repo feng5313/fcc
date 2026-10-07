@@ -475,19 +475,27 @@ float3 starField(float3 rd, float intensity) {
                             if (chM > pxCh * pxCh) continue;
                             // 亮度/颜色强差异化 (pow4 星等跨4量级);
                             // #风主十二轮: ×0.66 (密度x10 后防星海过亮)
-                            float bM = pow(sd.w, 4.0) * 4.0;
+                            // #风主十四轮: 每星亮度随机抖动 ×0.35-1.65
+                            // (pow4 中位挤中段 = "亮度完全一样"观感主因)
+                            float bM = pow(sd.w, 4.0) * 4.0
+                                     * (0.35 + 1.3 * skHash12(float2(mtM.y, si) * 37.1));
                             float twM = 0.8 + 0.2 * sin(time * (0.9 + mtM.y)
                                                        + mtM.y * 71.3);
-                            // 色温: 饱和度×1.5 (中亮星显色, 亮星白)
-                            float satM = 1.0 - sd.w * 0.55;
-                            float3 tM = lerp(float3(0.70, 0.82, 1.00),
-                                             float3(0.93, 0.95, 1.00),
+                            // 色温 (#风主十四轮): 饱和蓝白↔橙红全谱, 暗星
+                            // 8bit 色差可辨 (旧 lerp 链近白段+灰白混合=全白)
+                            float3 tM = lerp(float3(0.52, 0.66, 1.00),
+                                             float3(0.88, 0.92, 1.00),
                                              saturate(mtM.x * 2.0));
-                            tM = lerp(tM, float3(1.00, 0.90, 0.75),
+                            tM = lerp(tM, float3(1.00, 0.85, 0.58),
                                       saturate((mtM.x - 0.5) * 2.0));
-                            tM = lerp(tM, float3(1.00, 0.71, 0.51),
+                            tM = lerp(tM, float3(1.00, 0.58, 0.32),
                                       saturate((mtM.x - 0.8) * 5.0));
-                            tM = lerp(float3(0.93, 0.93, 0.93), tM, satM * 1.5);
+                            tM = lerp(tM, float3(1.00, 0.58, 0.32),
+                                      saturate((mtM.x - 0.8) * 5.0));
+                            // 色散居中放大 1.4x (中亮星蓝/橙色感可辨),
+                            // 最亮 35% 趋白 (真实: 视锥细胞只在亮光下显色)
+                            tM = saturate(0.5 + (tM - 0.5) * 1.4);
+                            tM = lerp(tM, 1.0, sd.w * 0.35);
                             col += tM * bM * twM * bandGate;
                         }
                     }
