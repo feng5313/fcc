@@ -678,7 +678,7 @@ float4 main(PS_IN i) : SV_Target {
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
-    crest *= 0.2;   // #9832 风主: 浪尖泡沫概率×0.2 (白帽大面积弱化消失)
+    crest *= 0.1;   // #9836 风主: 浪尖泡沫概率x0.5 (累计0.2x0.5=0.1)
 
     // ── 岸边泡沫 (#2100风主令: 删worley"固定圆形菌斑", FFT路径纹理改
     //    Jacobian演化场对齐 GodotOceanWaves: foam=texture(foam).r 连续
@@ -711,10 +711,9 @@ float4 main(PS_IN i) : SV_Target {
         surgePh += (fineTex - 0.5) * 3.5;       // 湍流弯折波头
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
         float pulseK = lerp(0.45, 1.0, waveGrp);
-        // #9835 岸/心泡沫比例 (风主: 岸边x5/浪尖x0.2): shoreEnv 距岸指数
-        // 混合 — 贴岸x5(概率: 低值区拉满起沫) / 河心浪尖x0.2(弱化), 指数
-        // 过渡无边界
-        float locK = lerp(0.2, 5.0, saturate(shoreEnv * 1.4));
+        // #9836 岸/心泡沫比例二调 (风主: 差异不够, 基础上岸边x5浪尖x0.5):
+        // 贴岸 5→25 (几乎必然起沫) / 河心浪尖 0.2→0.1, 指数过渡
+        float locK = lerp(0.1, 25.0, saturate(shoreEnv * 1.4));
         shoreFoam = saturate(jFoam * locK + breakF) * pulseK * foamTex
                   * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
