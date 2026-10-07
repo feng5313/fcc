@@ -132,6 +132,12 @@ void dx11CompositeScene();
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
 
+/// #2100 呈现暂停 (截图回读协调): paused=true 时呈现线程不再进入 Present —
+/// 保证后备缓冲 Copy 不被 GPU 队列中等待 DWM 取帧的 flip 阻挡。
+void dx11PresentSetPaused(bool paused);
+/// 呈现线程空闲 (不在 Present 调用中且已暂停/无请求) — 回读前置条件
+bool dx11PresentIdle();
+
 /// 真实呈现帧率 (#9656三改: 只计 Present 成功帧, 0.5s 窗口 EMA)
 double dx11GetPresentedFps();
 
