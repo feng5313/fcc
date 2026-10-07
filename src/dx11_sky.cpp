@@ -506,14 +506,22 @@ static void ensureMicroBuf() {
 }
 
 // 行星定义: 黄道经度初值/公转周期(游戏天, 夸张可感知)/亮度/色温idx
-// #风主十四轮: lon0 分布在入画黄经弧 44°-114° (T_p 锚定后 tod=23.5
-// 启动即 4 颗行星全部可见, 沿黄道轨迹周期性扫过)
-struct PlanetDef { float lon0, periodDays, amp; int colorIdx; };
+// /轨道倾角β幅度(rad)/升交点(rad) — #2100六轮 (#风主: 4行星过于集中):
+// 旧 4 颗全贴黄道面 (β=0) 沿一条弧排队 (启动实测 px=(813,99)(622,67)
+// (427,46)(154,38) 一条斜线); 各自独立轨道倾角使运动轨迹散开成
+// 黄道带 ±inc 的 4 条弧, 运行中行星散布不同高度不再排队。
+// 周期互质化 8/20/60/120 → 7.3/19.7/53.9/127.4 (旧有公倍 120 游戏天
+// = cycleSpeed120 下 24 分钟实时全体重聚回 lon0 排队; 互质后相位
+// 永不整体重合, 观感速度不变)
+struct PlanetDef { float lon0, periodDays, amp, betaInc, betaNode; int colorIdx; };
 static const PlanetDef kPlanets[] = {
-    { 52.0f,  8.0f,  3.2f, 2},   // 金星 (昏星, 最亮, 96s/圈轨迹最明显)
-    { 68.0f, 20.0f, 1.1f, 3},   // 火星 (红)
-    { 84.0f, 60.0f,  2.2f, 1},   // 木星
-    {106.0f, 120.0f, 1.0f, 2},  // 土星
+    { 52.0f,   7.3f,  3.2f,  0.0f,          0.0f,  2},  // 金星 (贴黄道, 晨星)
+    { 68.0f,  19.7f,  1.1f, -5.0f * 3.14159265f / 180.0f,
+                                  -1.0f,  3},                 // 火星 (弧下 ~5°)
+    { 84.0f,  53.9f,  2.2f, -9.0f * 3.14159265f / 180.0f,
+                                  -1.0f,  1},                 // 木星 (弧下 ~9°)
+    {106.0f, 127.4f,  1.0f, -13.0f * 3.14159265f / 180.0f,
+                                  -1.0f,  2},                 // 土星 (弧下 ~13°)
 };
 
 // 行星黄道锚定 T_p (#风主十四轮 "4大近地恒星没有正确显示运行轨迹"):
@@ -1301,9 +1309,14 @@ void frame() {
         for (int i = 0; i < 4; i++) {
             float lam = (kPlanets[i].lon0 - 360.0f * gDays / kPlanets[i].periodDays)
                         * 3.14159265f / 180.0f;
-            float ex0 = cosf(lam);
-            float ey0 = sinf(lam) * cosf(epsE);
-            float ez0 = sinf(lam) * sinf(epsE);
+            // #2100六轮 轨道倾角: β=sin(λ-node)·inc → 黄道坐标(λ,β)直角化
+            // 后转赤道系 (绕x轴 -ε), 行星轨迹散开成黄道带 4 条弧
+            float beta = sinf(lam - kPlanets[i].betaNode) * kPlanets[i].betaInc;
+            float cb = cosf(beta), sb = sinf(beta);
+            float cl = cosf(lam), sl = sinf(lam);
+            float ex0 = cb * cl;
+            float ey0 = cb * sl * cosf(epsE) - sb * sinf(epsE);
+            float ez0 = cb * sl * sinf(epsE) + sb * cosf(epsE);
             // 锚定链 T_p·(T_eq·e): 黄道弧入画面可见带 (T_eq 星座锚定后
             // 黄道在猎户北20°=画面外, T_p 把黄道带转入可见弧 44°-114°)
             float tx = kStarAlign[0][0] * ex0 + kStarAlign[0][1] * ey0 + kStarAlign[0][2] * ez0;
