@@ -733,16 +733,14 @@ float4 main(PS_IN i) : SV_Target {
         // pulse+纹理双峰触发, 纹理变化不被削平
         rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
     }
-    // #9766: crest 不再 ×foamAmt — 白帽量已由演化端 foamAmount 控制(原版
-    // ALBEDO=mix(water,foam,f) 无二次放大); foamAmt 只调岸沫(UI 语义直观)
-    // #2100 泡沫纹理防钳平 (风主14:35: 泡沫无细节纹理只有均匀纯白): 旧
-    // min(Σ,0.85) 硬钳 — foamAmt≈2 时岸沫纹理中间调 (0.4~0.85) 全部
-    // ≥cap = 被钳平成纯白板。软钳 1-e^-Σ: 0.4→0.33 / 0.8→0.55 / 1.6→0.80
-    // — 中间调动态完整保留, 峰值自然封顶 ≈0.85
-    float foamSum = crest + shoreFoam * foamAmt + rainFoam;
-    float foamRaw = min(1.0 - exp(-foamSum), 0.85);
-    float foam = saturate(foamRaw);
-    foam = foam * foam * (3.0 - 2.0 * foam);   // smoothstep 塑形: 两端零斜率
+    // #9766: crest 不再 ×foamAmt — 白帽量已由演化端 foamAmount 控制;
+    // foamAmt 只调岸沫(UI 语义直观)
+    // #2100 泡沫参考直译 (#9656 均匀纯白, 风主: 修了个寂寞): 历版 min(0.85)
+    // 平顶cap / smoothstep塑形 / 软钳三层都在截断纹理动态 — foamAmt≈2 时
+    // 中间调全被推过截断点 = 均匀纯白。参考 water.gdshader: ALBEDO=mix(
+    // water, foam, smoothstep(0,1,j·0.75)) 无 cap 无放大, 场值直接承载。
+    // saturate 自然饱和: 峰 1.0=真实泡沫白, 中低值 0.2~0.8 纹理全程可读
+    float foam = saturate(crest + shoreFoam * foamAmt + rainFoam);
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);
@@ -781,7 +779,7 @@ float4 main(PS_IN i) : SV_Target {
     // 处 blend=0.125≠0 (旧注释"恒0"错误) = 12.5% 海洋溢出线框外+边界跳变。
     // 上限 0.49 (<0.5): mBlur=0 处 blend 精确 0, 零溢出; 过渡带=整个 mBlur
     // 软边区 (mask 边缘 ~10px RT 软边+blur), edgeFade 滑条仍控带宽
-    float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.014);
+    float mBlur = skMaskBlur(maskTex, sampMask, iuv, 0.045);
     float bandW = lerp(0.20, 0.49, saturate(edgeFade));
     float blend = smoothstep(0.5 - bandW, 0.5 + bandW, mBlur);
 
