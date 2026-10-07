@@ -780,7 +780,12 @@ float4 main(PS_IN i) : SV_Target {
     // #2100 bandW 2.2→0.9 (与 ocean a91a226f 同源修复): 2.2 时
     // smoothstep 下限 0.5-1.1=-0.6 → mask 外 (m≈0.27) 仍有 27% 天空内容
     // = 云变白后显形的"城市鬼影/白纱越界"; 0.9 → mask 外 blend≈0
-    float bandW = lerp(0.40, 0.90, saturate(edgeFade));
+    // #9656五轮 (风主: edgeFade=0 时天空边缘仍模糊, 应为硬边界): Sky mask
+    // 软边 = 3texel@256² ≈12px 图片宽, 旧低档 bandW=0.40 → smoothstep
+    // (0.30,0.70,m) 仍占软边中间 ~8px 渐变 = 模糊带。低档 0.40→0.06
+    // (smoothstep(0.47,0.53): 过渡≈1px = 硬边界, 仅留 AA 级衔接);
+    // 高档 0.90 宽融合观感不变 (与 ocean blurR=lerp(0.004,0.08) 同语义)
+    float bandW = lerp(0.06, 0.90, saturate(edgeFade));
     float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)

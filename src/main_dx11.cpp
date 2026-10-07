@@ -5992,10 +5992,16 @@ int main(int argc, char **argv) {
         struct MaskJob { fxcurvemask::Slot slot; bool en; int res; };
         // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
         //   其余特效槽 256² 默认)
+        // #9656五轮 Sky 256→512 (风主: 天空mask没有严格对齐天空线框):
+        //   256² 时 1texel≈4px图片宽, m=0.5 等值线 ±4px 不确定性 +
+        //   blur(1) 3texel 软边 12px = 天空边缘与线框可感错位 (塔尖光晕
+        //   溢出建筑轮廓的来源); 512² 误差减半 + 软边 6px, 配合 ps_sky
+        //   bandW 低档 0.06 硬边界 = 边缘贴合线框 (编辑拖拽时 1 槽/帧
+        //   节流已有, 512² PIP 单次 ~20ms 一次性成本可接受)
         const MaskJob jobs[] = {
             { fxcurvemask::Slot::Ripple, anyWater, 256 },
             { fxcurvemask::Slot::Ground, anyGround, 256 },
-            { fxcurvemask::Slot::Sky, anySky, 256 },
+            { fxcurvemask::Slot::Sky, anySky, 512 },
             { fxcurvemask::Slot::Obstacle, anyObstacle, 256 },
             { fxcurvemask::Slot::Forest, anyForest,
               swayrecog::kMaskRes },
