@@ -123,24 +123,21 @@ float cloudShape(float3 p) {
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
 
-    // ── coverage (天气分异 + 数据驱动标定) ──
-    // ⚠️ ALU fbm 上尾极窄 (CPU 实测 515 样本: P50=0.624 P95=0.743 max=
-    // 0.800) — 旧 thr=0.98-0.62·wc 在 cov=0.36 时 ≈0.745 > P95 = 全场
-    // 0% 云; 残存极值点被 1/rd.y 掠射路径积分连成横贯天区的一条亮带 =
-    // "横向连续条带"三症(条带/高度无差别/无立体)的同源根因。
-    // 实测分布反推标定: cov0.36·wb0.53 → thr=0.633(P70≈30%云量);
-    // wb 高区 thr→0.48(成片密集) / 低区 thr→0.75(晴空 wisp) = 大分异
+    // ── coverage — #2100 参考直译 (clouds.glsl L123-125) ──
+    // weather_coverage = coverage · weather.b; remap(base·g, 1-wc, 1)·wc
+    // 旧 thr=0.80-0.65·wcEff 是按已损坏纹理(平场0.108)标定的错误映射 —
+    // 烘焙修复后 R=PW μ0.63/G μ0.71 (与 Python 模拟一致), 直接用参考式
     float wb = lerp(0.15, 1.0, skFbm2(q.xz * 0.60 + 77.7, 2, 2.5, 0.55));
-    float wcEff = saturate(coverage) * wb * 1.35;
-    float thr = 0.80 - 0.65 * wcEff;
-    // remap 带宽 = 分布宽度 (#2100 黄金基准对齐): CPU 实测 base·g 上尾
-    // P95~max 仅 0.17 宽 — 旧带宽 0.42≫分布宽 → 密度峰值 0.40×浓度=0.26
-    // = 淡灰雾疤 (风主 05:05"和参考有一毛钱关系吗")。参考云核不透明白亮:
-    // 带宽 0.10 → 云心 (thr+0.10) 即饱和 1.0 = 白亮实心, 缘 0→1 锐利
-    // 蓬松轮廓 (Clouds.png 基准)
-    float bwd = 0.10;
-    base = skRemap(base * g, thr, thr + bwd, 0.0, 1.0);
-    base *= 0.55 + 0.45 * saturate(wcEff);
+    // 中尺度团簇硬门控 (#2100 参考对齐): 参考weather.bmp存在真零区 —
+    // 旧 wb 下限0.15永不为零 → 掠射视线穿10~30km云场全部积累成"白纱"
+    // (cov0.5实测整幅蒙灰); 参考的蓝天隙=coverage真零块。门限随cov反向
+    // 移动: 低cov大片隙 (隙区 wMid<阈值 → wb=0), 高cov仅小块隙
+    float wMid = skFbm2(q.xz * 2.2 + 55.5, 2, 2.5, 0.55);
+    float gapThr = lerp(0.72, 0.22, saturate(coverage));
+    wb *= smoothstep(gapThr - 0.12, gapThr + 0.12, wMid);
+    float wc = saturate(coverage) * wb;
+    base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
+    base *= wc;
 
     // 云演化 (#9649): remap 后乘法浓度呼吸 (无阈值硬穿 = 零 pops;
     // 旧加性偏移被 remap 带宽放大 = evolve 高档快照跳变根因)

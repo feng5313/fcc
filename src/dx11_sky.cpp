@@ -23,6 +23,11 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
+#include <vector>
+#include <thread>
+#include <atomic>
 #include <algorithm>
 #include <d3dcompiler.h>
 
@@ -129,66 +134,183 @@ ID3D11SamplerState* s_samp3D = nullptr;
 ID3D11ComputeShader* s_csBake = nullptr;
 ID3D11Buffer* s_cbBake = nullptr;
 
-// #2100 云噪声 3D 纹理烘焙 (一次性, 幂等): 128³ Perlin-Worley + mip。
+// #2100 云噪声 3D 纹理烘焙 (一次性, 幂等): 128³ RGBA8_UNORM Perlin-Worley。
 // 参考 large_scale_noise/small_scale_noise 3D 资产的程序化等价 — CS 单次
-// dispatch(32³ 组×4³ 线程) ~几 ms; mip 自动生成供采样端 LOD 细节衰减。
+// dispatch(32³ 组×4³ 线程) ~几 ms; 8bit 精度 = 参考 tga 资产同级。
+// #2100 烘焙诊断: 直写文件 (dbgPrint 受日志开关门控会丢)
+static void bakeLog(const char* fmt, ...) {
+    char buf[512];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    FILE* f = fopen("temp/bake_diag.txt", "a");
+    if (f) { fprintf(f, "%s\n", buf); fclose(f); }
+    dbgPrint("%s", buf);
+}
+// ── #2100 CPU 烘焙 (与 cs_bake 同源数学): 本机驱动 TEXTURE3D typed UAV
+// 全格式 E_INVALIDARG (2D UAV 正常, uav_test.cpp 实证) → GPU CS 烘焙不可
+// 行; CPU 生成 128³ RGBA8 (与 clayjohn tga 资产同级) 一次性上传。 ──
+static inline float bakeFrac(float x) { return x - floorf(x); }
+static inline void bakeHash33(float p0, float p1, float p2, float out[3]) {
+    float px = bakeFrac(p0 * 0.1031f), py = bakeFrac(p1 * 0.1030f), pz = bakeFrac(p2 * 0.0973f);
+    float d = px * (py + 33.33f) + py * (pz + 33.33f) + pz * (px + 33.33f);
+    px += d; py += d; pz += d;
+    // frac((p.xxy + p.yxx) * p.zyx) — 与 HLSL hash33 逐分量一致
+    out[0] = bakeFrac((px + py) * pz);
+    out[1] = bakeFrac((px + px) * py);
+    out[2] = bakeFrac((py + px) * px);
+}
+static inline float bakeWorley(float u, float v, float w, float freq) {
+    float pu = u * freq, pv = v * freq, pw = w * freq;
+    float iu = floorf(pu), iv = floorf(pv), iw = floorf(pw);
+    float fu = pu - iu, fv = pv - iv, fw = pw - iw;
+    float minD2 = 8.0f;
+    for (int z = -1; z <= 1; z++)
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) {
+                float h[3];
+                bakeHash33(iu + x + 7.31f, iv + y + 7.31f, iw + z + 7.31f, h);
+                float d0 = x + h[0] - fu, d1 = y + h[1] - fv, d2 = z + h[2] - fw;
+                float d2s = d0 * d0 + d1 * d1 + d2 * d2;
+                if (d2s < minD2) minD2 = d2s;
+            }
+    if (minD2 > 1.0f) minD2 = 1.0f;
+    if (minD2 < 0.0f) minD2 = 0.0f;
+    return 1.0f - minD2;
+}
+// 梯度 perlin (quintic 插值, 8角), 与 cs_bake perlin 同式
+static inline float bakePerlin(float u, float v, float w, float freq, float off) {
+    float pu = u * freq + off, pv = v * freq + off, pw = w * freq + off;
+    float iu = floorf(pu), iv = floorf(pv), iw = floorf(pw);
+    float fu = pu - iu, fv = pv - iv, fw = pw - iw;
+    float ux = fu * fu * fu * (fu * (fu * 6.0f - 15.0f) + 10.0f);
+    float uy = fv * fv * fv * (fv * (fv * 6.0f - 15.0f) + 10.0f);
+    float uz = fw * fw * fw * (fw * (fw * 6.0f - 15.0f) + 10.0f);
+    float n = 0.0f;
+    for (int c = 0; c < 8; c++) {
+        float ox = (float)(c & 1), oy = (float)((c >> 1) & 1), oz = (float)((c >> 2) & 1);
+        float g[3];
+        bakeHash33(iu + ox + 7.31f, iv + oy + 7.31f, iw + oz + 7.31f, g);
+        // normalize(g*2-1) — 标定用单位球随机方向 (CPU 稳定, 与 GPU 归一化同义)
+        float gx = g[0] * 2.0f - 1.0f, gy = g[1] * 2.0f - 1.0f, gz = g[2] * 2.0f - 1.0f;
+        float len = sqrtf(gx * gx + gy * gy + gz * gz);
+        if (len < 1e-5f) len = 1e-5f;
+        gx /= len; gy /= len; gz /= len;
+        float d = gx * (fu - ox) + gy * (fv - oy) + gz * (fw - oz);
+        float wx = (c & 1) ? ux : 1.0f - ux;
+        float wy = ((c >> 1) & 1) ? uy : 1.0f - uy;
+        float wz = ((c >> 2) & 1) ? uz : 1.0f - uz;
+        n += d * wx * wy * wz;
+    }
+    float r = n * 0.7071f + 0.5f;
+    if (r < 0.0f) r = 0.0f;
+    if (r > 1.0f) r = 1.0f;
+    return r;
+}
+struct BakeStats {
+    std::atomic<int> next{ 0 };
+    unsigned char* data;
+};
+static void bakeWorker(BakeStats* s, int N) {
+    for (;;) {
+        int z = s->next.fetch_add(1);
+        if (z >= N) return;
+        float w = ((float)z + 0.5f) / (float)N;
+        unsigned char* row = s->data + (size_t)z * N * N * 4;
+        for (int y = 0; y < N; y++) {
+            float v = ((float)y + 0.5f) / (float)N;
+            unsigned char* px = row + (size_t)y * N * 4;
+            for (int x = 0; x < N; x++) {
+                float u = ((float)x + 0.5f) / (float)N;
+                // perlin 3 阶 fbm (基础形状连续分量)
+                float pf = bakePerlin(u, v, w, 4.0f, 0.0f) * 0.625f
+                         + bakePerlin(u, v, w, 8.0f, 17.3f) * 0.25f
+                         + bakePerlin(u, v, w, 16.0f, 31.7f) * 0.125f;
+                float wv = bakeWorley(u, v, w, 4.0f) * 0.625f
+                         + bakeWorley(u, v, w, 8.0f) * 0.25f
+                         + bakeWorley(u, v, w, 16.0f) * 0.125f;
+                // Perlin-Worley: perlin 被 worley 蚀出细胞云团轮廓
+                float denom = (1.0f - wv) > 1.0f ? 1.0f : (1.0f - wv);
+                if (denom < 1e-5f) denom = 1e-5f;
+                float pwv = (pf - (1.0f - wv)) / denom;
+                if (pwv < 0.0f) pwv = 0.0f;
+                if (pwv > 1.0f) pwv = 1.0f;
+                px[0] = (unsigned char)(pwv * 255.0f + 0.5f);
+                px[1] = (unsigned char)(bakeWorley(u, v, w, 4.0f) * 255.0f + 0.5f);
+                px[2] = (unsigned char)(bakeWorley(u, v, w, 8.0f) * 255.0f + 0.5f);
+                px[3] = (unsigned char)(bakeWorley(u, v, w, 16.0f) * 255.0f + 0.5f);
+                px += 4;
+            }
+        }
+    }
+}
 void bakeCloudNoise() {
     static bool s_bakeDone = false;         // 失败也只试一次 (防每帧重试刷屏)
     if (s_bakeDone || s_noise3DSrv || !g_dx11.device || !g_dx11.context) return;
     s_bakeDone = true;
+    bakeLog("[sky] bake 开始");
     const UINT N = 128;
-    if (!s_csBake) {
-        ID3DBlob* b = nullptr;
-        if (!dx11CompileShader(kCSBake(), "main", "cs_5_0", &b) || !b) {
-            dbgPrint("[sky] bake CS 编译失败\n");
-            return;
-        }
-        HRESULT hr = g_dx11.device->CreateComputeShader(b->GetBufferPointer(),
-                                                        b->GetBufferSize(), nullptr, &s_csBake);
-        b->Release();
-        if (FAILED(hr) || !s_csBake) return;
+    // ── CPU 生成噪声 (多线程, 与 cs_bake 同源数学) ──
+    std::vector<unsigned char> vox((size_t)N * N * N * 4);
+    {
+        BakeStats st;
+        st.data = vox.data();
+        int nth = (int)std::thread::hardware_concurrency();
+        if (nth < 1) nth = 1;
+        if (nth > 16) nth = 16;
+        std::vector<std::thread> ths;
+        for (int i = 0; i < nth; i++) ths.emplace_back(bakeWorker, &st, (int)N);
+        for (auto& t : ths) t.join();
     }
+    // ── 纹理创建 (初始数据上传; TEXTURE3D UAV 本机不可用 → 无需 UAV) ──
     D3D11_TEXTURE3D_DESC td = {};
     td.Width = N; td.Height = N; td.Depth = N;
-    td.MipLevels = 1;                       // 单 mip (TEXTURE3D 不支持 RT
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; // bind → GenerateMips 不可
-    td.Usage = D3D11_USAGE_DEFAULT;         // 用; 距离 LOD 由 detFade 承担)
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    if (FAILED(g_dx11.device->CreateTexture3D(&td, nullptr, &s_noise3D)) || !s_noise3D) {
-        dbgPrint("[sky] 噪声 3D 纹理创建失败\n");
+    td.MipLevels = 1;                       // 单 mip (距离 LOD 由 detFade 承担)
+    // #2100 根因: 本机驱动 TEXTURE3D typed UAV 全格式 E_INVALIDARG
+    // (uav_test.cpp 实证: RGBA8/RGBA16F/R32* 均 0x80070057, 2D UAV 正常)
+    // → GPU CS 烘焙从未写入, t7 一直采样空纹理 → 云密度均匀 = 无云
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; // 8bit = clayjohn tga 资产同级
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init = {};
+    init.pSysMem = vox.data();
+    init.SysMemPitch = (UINT)N * 4;
+    init.SysMemSlicePitch = (UINT)N * N * 4;
+    HRESULT hrt = g_dx11.device->CreateTexture3D(&td, &init, &s_noise3D);
+    if (FAILED(hrt) || !s_noise3D) {
+        bakeLog("[sky] 噪声 3D 纹理创建失败 hr=0x%08lx", (unsigned long)hrt);
         return;
     }
-    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-    ud.Format = td.Format;
-    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
-    ud.Texture3D.MipSlice = 0;
-    ID3D11UnorderedAccessView* uav = nullptr;
-    if (FAILED(g_dx11.device->CreateUnorderedAccessView(s_noise3D, &ud, &uav)) || !uav)
-        return;
-    if (!s_cbBake) {
-        D3D11_BUFFER_DESC bd = {};
-        bd.Usage = D3D11_USAGE_DYNAMIC;
-        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        bd.ByteWidth = 16;
-        g_dx11.device->CreateBuffer(&bd, nullptr, &s_cbBake);
+    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA8_UNORM 128^3)");
+    // ── 读回验证 (一次性): 统计各通道 min/max/mean — 平场/空纹理直接暴露
+    //    (#2100 0.108 平场事故的根因定位器) ──
+    {
+        double sum[4] = { 0, 0, 0, 0 };
+        float mn[4] = { 1e9f, 1e9f, 1e9f, 1e9f }, mx[4] = { -1e9f, -1e9f, -1e9f, -1e9f };
+        int cnt = 0;
+        for (int z = 0; z < (int)N; z += 17)
+            for (int y = 0; y < (int)N; y += 13)
+                for (int x = 0; x < (int)N; x += 11) {
+                    const unsigned char* hp = vox.data()
+                        + ((size_t)z * N + y) * N * 4 + (size_t)x * 4;
+                    for (int c = 0; c < 4; c++) {
+                        float v = hp[c] / 255.0f;
+                        sum[c] += v;
+                        if (v < mn[c]) mn[c] = v;
+                        if (v > mx[c]) mx[c] = v;
+                    }
+                    cnt++;
+                }
+        if (cnt > 0)
+            bakeLog("[sky] bake 验证 n=%d R[%.3f,%.3f]μ%.3f G[%.3f,%.3f]μ%.3f "
+                    "B[%.3f,%.3f]μ%.3f A[%.3f,%.3f]μ%.3f",
+                    cnt,
+                    mn[0], mx[0], sum[0] / cnt,
+                    mn[1], mx[1], sum[1] / cnt,
+                    mn[2], mx[2], sum[2] / cnt,
+                    mn[3], mx[3], sum[3] / cnt);
     }
-    if (s_cbBake) {
-        D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(g_dx11.context->Map(s_cbBake, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-            float* f = (float*)m.pData;
-            f[0] = (float)N; f[1] = (float)N; f[2] = (float)N;
-            f[3] = 7.31f;   // 固定种子 (确定性烘焙)
-            g_dx11.context->Unmap(s_cbBake, 0);
-        }
-        g_dx11.context->CSSetShader(s_csBake, nullptr, 0);
-        g_dx11.context->CSSetConstantBuffers(0, 1, &s_cbBake);
-        g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-        g_dx11.context->Dispatch(N / 4, N / 4, N / 4);
-        ID3D11UnorderedAccessView* nu = nullptr;
-        g_dx11.context->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
-    }
-    uav->Release();
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.Format = td.Format;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
@@ -202,7 +324,7 @@ void bakeCloudNoise() {
     spd.MinLOD = 0;
     spd.MaxLOD = D3D11_FLOAT32_MAX;
     g_dx11.device->CreateSamplerState(&spd, &s_samp3D);
-    dbgPrint("[sky] 云噪声 3D 纹理烘焙完成 (128³ PW+mip)\n");
+    bakeLog("[sky] 云噪声 3D 纹理烘焙完成 srv=%d", s_noise3DSrv ? 1 : 0);
 }
 
 // 场景快照 (合成 pass 基底)
