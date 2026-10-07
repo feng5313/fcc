@@ -195,16 +195,17 @@ float3 starField(float3 rd, float intensity) {
     // ── #2100风主三轮 全天微星层: 单像素恒星密度随星光强度 → 银河1/3 ──
     // 密度核算: 银河带内密星3层(cs=840/430/215)合计~49星/deg²; 背景星3层
     // (cs=210/72/28)全天合计~0.02星/deg² = 差距2400倍 = "太稀疏"根因。
-    // 新层 cs=540 (格0.33°×0.17°) 满强度存活门0.85 ≈15星/deg² ≈ 银河1/3。
+    // #2100风主四轮: 密度×10 — cs 540→1300 (格0.128°×0.064°=屏2.2×1.1px,
+    // 星距~2px 噪点级) + 存活门/亮度可见率提升 ≈ 全天星距1.9px 星河沙感。
     // densG 门控: starInt=1 → 0 (低强度零出现=观感零回归), starInt=2 → 1
     {
         float densG = saturate((intensity - 1.0) * 1.1);
         if (densG > 0.01) {
-            const float csMs = 540.0;
+            const float csMs = 1300.0;
             float2 scMs = float2(az * csMs / SKY_PI, el * csMs * 2.0 / SKY_PI);
             float2 cellMs = floor(scMs);
             float hmMs = skHash12(cellMs + 700.3);
-            if (hmMs < 0.15 + 0.70 * densG) {
+            if (hmMs < 0.15 + 0.75 * densG) {
                 float2 spMs = 0.5 + (float2(skHash12(cellMs + 51.3),
                                             skHash12(cellMs + 77.9)) - 0.5) * 0.9;
                 float azMs = (cellMs.x + spMs.x) * SKY_PI / csMs;
@@ -214,7 +215,7 @@ float3 starField(float3 rd, float intensity) {
                 float chMs = max(2.0 - 2.0 * dot(rq, dirMs), 0.0);
                 float sgMs = 0.55 / pxPerRad;             // 单像素微星
                 float gMs = chMs / (2.0 * sgMs * sgMs);
-                float bMs = pow(skHash12(cellMs + 13.7), 3.5) * (0.06 + 0.50 * densG);
+                float bMs = pow(skHash12(cellMs + 13.7), 2.6) * (0.08 + 0.55 * densG);
                 // 色温: 与亮星同款实测分布 (蓝54.5%/蓝白25.1%/白11.5%/暖9%)
                 float hMs = skHash12(cellMs + 63.1);
                 float3 tMs = (hMs < 0.545) ? lerp(float3(0.70, 0.82, 1.00),
