@@ -88,98 +88,86 @@ float2 pixelToImageUV(float2 px) {
 }
 
 // ----------------------------------------------------------------------------
-// 云密度场 — #2100 参考直译 (clayjohn v2 clouds.glsl density() L109-137):
-// 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
-// → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
-// (extK 链, 风主认可光影版语义)
+// 天气场查询 — 只依赖水平位置 (morph 特征 ~11km / wType/wb ~5km)。
+// 输出: grad=云型高度梯度 4 系数, wc=coverage 门限。
+// #2100 性能: 光 od 锥形采样点距根点 <300m → 天气场变化 <5%, 沿光锥
+// 复用根点值 = 每采样点省 5×skFbm2 (10 次 noise2, 光 od ALU ~70%)。
+// 高度剖面 grad(hf) 与 detail 3D 采样仍在各采样点本值计算。
 // ----------------------------------------------------------------------------
-float cloudShape(float3 p) {
-    float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-
+void skWeather(float3 p, out float4 grad, out float wc) {
     // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
-    // #2100 风速标度统一: march ×1.0 = 合成端 advection ×1.0 (零跳变)
-    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time;
-    q *= 1.0 / 6000.0;
-    // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
-    float3 nq = q * 0.48;
-
-    // ── 天气图 (参考 weather_noise 16.7km 两场) ──
-    // #2100 风速全速 (风主: 实际漂移≈参数/10 严重不符 — 旧3%慢漂砍的是宏
-    // 覆盖岛=肉眼追踪的运动主体; 云团必须按面板风速过顶)
+    // 风速标度 march ×1.0 = 合成端 advection ×1.0 (零跳变)
     float2 wq = (p.xz - windVec * time) / 6000.0;
     // 演化 (#9649→#2100 流形): 变形场平移 (evolve=2.6时 ~40s/特征可见生长
-    // 消融, 非周期无呼吸; 旧振幅cos=全场同步呼吸已删)
+    // 消融, 非周期无呼吸)
     float2 morph = float2(skFbm2(wq * 0.55 + time * 0.05 * evolve + 5.2, 2, 2.5, 0.55),
                           skFbm2(wq * 0.55 - time * 0.04 * evolve + 9.7, 2, 2.5, 0.55)) - 0.44;
     float2 wdq = (wq + morph * 0.8) * 1.20;
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
-    // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
-    // stratus) → 本场从ALU fbm重映射到同窄幅: 消除stratus梯度水平条纹
-    // #2100 参考weather纹理特征尺度 2-6km → 场单元 5km (视野内多团块/晴隙并存)
+    // 高塔; 场单元 5km (视野内多团块/晴隙并存)
     float wType = skFbm2(wdq + 3.3, 2, 2.5, 0.55);
     float cloudType = saturate(0.59 + (wType - 0.25) * 1.2);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
     float wC = saturate(cloudType - 0.5) * 2.0;
-    float4 grad = float4(0.02, 0.05, 0.09, 0.11) * wS
-                + float4(0.02, 0.20, 0.48, 0.625) * wSC
-                + float4(0.01, 0.0625, 0.78, 1.0) * wC;
+    grad = float4(0.02, 0.05, 0.09, 0.11) * wS
+         + float4(0.02, 0.20, 0.48, 0.625) * wSC
+         + float4(0.01, 0.0625, 0.78, 1.0) * wC;
+    // 覆盖场宽幅化 (云团分立/蓝天隙): 锐化低偏 ((v-0.30)×4.0) + cov² 渐进
+    // 满铺 (cov=1 无洞, 低覆盖观感不变); 覆盖率≠密度: 幅度封顶 0.35
+    float wb = saturate((skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.30) * 4.0);
+    wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
+    wc = saturate(coverage) * wb;
+}
+
+// ----------------------------------------------------------------------------
+// 密度场求值 (#2100 参考直译 clayjohn v2 clouds.glsl density() L109-137):
+// 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
+// → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
+// ----------------------------------------------------------------------------
+float cloudShapeAt(float3 p, float4 grad, float wc) {
+    float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
     if (g <= 0.0) return 0.0;
 
-    // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
-    // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
+    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time;
+    q *= 1.0 / 6000.0;
+    // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
+    float3 nq = q * 0.48;
+
+    // 基础形状 + 自侵蚀 (R=PW 形状, GBA=worley fbm 侵蚀):
+    // base=remap(R, -(1-fbm),1)
     float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, 0.0);
     float n = nT.r;
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
 
-    // ── coverage — #2100 参考直译 (clouds.glsl L123-125) ──
-    // weather_coverage = coverage · weather.b; remap(base·g, 1-wc, 1)·wc
-    // 旧 thr=0.80-0.65·wcEff 是按已损坏纹理(平场0.108)标定的错误映射 —
-    // 烘焙修复后 R=PW μ0.63/G μ0.71 (与 Python 模拟一致), 直接用参考式
-    // #2100 [实验] 禁用硬门控: 真纹理的PW细胞自带聚类 (旧"弥散无团"是
-    // 平场纹理无细胞所致), 掠射视线穿门控单元=瓦片伪影 (cloud_v14)
-    // #2100 覆盖场宽幅化 (云团分立/蓝天隙根修): 参考weather.b实测 μ0.577
-    // 全幅 [0.07,1.0] p25-p75 [0.49,0.68] — 空间巨变 = 大团密云区与晴空区
-    // 分立。#2100 锐化低偏 ((v-0.30)×4.0: μ0.36 σ0.34, p25≈0.12 p75≈0.55,
-    // ~14%纯晴区) — 旧 (v-0.19)×2.8 分布过窄 (p25≈0.32), cov0.45 时门限
-    // 0.71 被 80%+ 采样点超过 = 全天灰毯无蓝天 ("和参考没关系"主形态差异;
-    // 参考 cov0.2 门限 0.885 仅峰值区过 = 50% 蓝天); 尺度1.20 = 5km 单元
-    float wb = saturate((skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.30) * 4.0);
-    // #2100 覆盖率语义 (风主: cov拉满有明显空洞): wb 低谷区 (fbm→0) 使
-    // wc=1·0=0 → remap 门限=1 → base=0 = 空洞。cov² 渐进满铺: cov=1 时
-    // wb≡1 无洞, cov0.3(默认) 仅 9% 偏移 = 低覆盖观感不变
-    wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
-    float wc = saturate(coverage) * wb;
+    // coverage remap: remap(base·g, 1-wc, 1)·min(wc,0.35)
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
-    // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
-    // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
-    // 门限承担 — cov 高只加填充区域, 不加单点厚度
     base *= min(wc, 0.35);
 
-    // ── detail 侵蚀 (#2100 参考small_scale同构) ──
-    // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=
-    // r·0.625+g·0.25+b·0.125) — 旧GBA纯worley=直裂隙无胞状 = "胶体"主因
-    // #2100五轮 (风主: 边缘"过于细碎"): 域频率 2.88→1.8 (+60% 特征尺度,
-    // 碎块更大更整) + 垂直上升流 8→2.4 m/s (演化再×0.3) + churn 保留
+    // detail 侵蚀 (R 入 detail fbm = 胞状侵蚀); 域频率 1.8 + 垂直上升流
+    // 2.4 m/s (演化再×0.3) + churn; detFade 0.4 地板 + 40km 衰减
     float3 qd = q * 1.8;
     qd.y -= time * 2.4 / 12500.0 * 1.8;
     qd.xz += time * evolve * 0.018 * float2(0.31, 0.25);
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
-    // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
-    // 细节侵蚀≈0 = 光滑透镜blob; 16F纹理+dome1152²下保留40%细节不闪
     float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0));
-    // 侵蚀强度: 参考 hfbm·0.4·hf 满额; detailAmp滑条 0.75~1.75 增益带
-    // (风主观值0.09 → ×0.84 ≈ 参考强度; 旧0.6~1.2带在0.09处仅0.65过弱)
     base = skRemap(base, det * 0.4 * hf
                         * lerp(0.75, 1.75, saturate(detailAmp)) * detFade,
                    1.0, 0.0, 1.0);
 
     // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮)
     return pow(saturate(base), (1.0 - hf) * 0.8 + 0.5);
+}
+
+// 主视路径全价密度 (天气场本点查询)
+float cloudShape(float3 p) {
+    float4 grad; float wc;
+    skWeather(p, grad, wc);
+    return cloudShapeAt(p, grad, wc);
 }
 
 // 向光光学深度 (Beer 定律输入)
@@ -196,27 +184,28 @@ float lightOpticalDepth(float3 p, float3 L) {
         float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
         float3(0.090, -0.274, 0.958),   float3(0.281, 0.424, -0.861),
         float3(-0.169, 0.147, 0.975) };
-    // #2100 参考直译 (clayjohn v2 L186-204): cd = 6 步密度和 + 远采样
-    // pow 密度; od = density·cd·lss·3 — 薄缘 odS~0.3-1 (beers_total
-    // 0.67-0.47 亮环) / 云体 odS>3 (→0.1) = 锐利边缘对比 = 立体感主源
-    // (旧 0.012 标度下全云 odS 0.1~2.6 宽平区 = 无明暗结构 = "无立体")
     float ls = cloudThick / 64.0;
     float cd = 0.0;
+    // #2100 性能双优化 (厚云光 od 占 march 成本 ~7/8):
+    // ① 天气场 (morph/wType/wb 水平低频 5-11km) 沿光锥复用根点值 —
+    //    锥采样点距根点 <300m, 场变化 <5%, 每采样点省 5×skFbm2
+    // ② od 饱和早退: od>7 时 2·exp(-7)≈1.8e-3 (×atmoSun·phase 峰值后
+    //    仍 <Lacc 0.3%) — 厚云 2-3 步即饱和, 余步纯浪费
+    float4 grad; float wc;
+    skWeather(p, grad, wc);
+    float kOd = density * 0.069 * lerp(1.0, 4.0, smoothstep(0.5, 1.0, density))
+              * ls * 3.0;
     float3 sp = p;
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp);
+        cd += cloudShapeAt(sp, grad, wc);
+        if (cd * kOd > 7.0) break;               // od 饱和早退
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5);
-    // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
-    // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
-    // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
-    // #2100 光od与视od同标度 (物理一致): 视 extK 0.20→0.023 重标定后
-    // 保持 9:1 掠射补偿比例不变 (0.60→0.069); 高端 densGain 同步 (浓云深影)
+    cd += pow(cloudShapeAt(dp, grad, wc), (1.0 - dhf) * 0.8 + 0.5);
     return density * 0.069 * lerp(1.0, 4.0, smoothstep(0.5, 1.0, density))
          * cd * ls * 3.0;
 }
