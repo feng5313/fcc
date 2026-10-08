@@ -661,10 +661,10 @@ float sunCloudA(float3 rd) {
 float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     float mu = dot(rd, sd);
     float elevK = smoothstep(0.03, 0.30, sd.y);
-    if (elevK < 0.001 || mu < 0.0) return 0.0;     // 夜侧/背向早退
+    if (elevK < 0.001 || mu < -0.06) return 0.0;  // 夜侧/深背向 (域内平滑归零)
     // 角距近似 cosθ≈1-θ²/2 → θ≈sqrt(2(1-μ)) (省 acos, 小角误差<2%)
     float ang = sqrt(max(2.0 * (1.0 - mu), 0.0));
-    if (ang > 1.6) return 0.0;                      // 远场零贡献
+    if (ang > 1.7) return 0.0;                      // 窗外零贡献区
     float hz = saturate((turbidity - 0.8) / 9.2);
     // 宽halo: Mie前向散射 (#风主 无效果根修: 旧衰减30/14=可见范围仅~3°,
     // 参考 sun1/sun2 需 20°+ 大晕) — 低浊紧贴(12=半衰3.3°), 高浊大弥散
@@ -684,8 +684,8 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     // 视觉影响, 盘缘处 (halo+inner+rays)·2.6≈5·trans 与盘内 ACES 同段
     // 平滑衔接
     float rays = 0.0;
-    if (ang < 0.9) {
-        const int n = (ang < 0.45) ? 4 : 2;
+    if (ang < 0.92) {
+        const int n = 4;   // 固定4步 (#风主硬边界: 旧ang<0.45切2步=采样数跳变→T跳变→26°同心圆)
         float Tsum = 0.0;
         [loop] for (int k = 0; k < 4; k++) {
             if (k >= n || Tsum < -0.85f * n) break;
@@ -698,8 +698,13 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
         // 峰值 1.3+2.2hz (晴空 T≈1 时 ang=0.1 处 ~1.1 HDR = 大范围渐变晕)
         rays = T * exp(-ang * lerp(5.5, 2.6, hz)) * (1.3 + 2.2 * hz);
     }
+    // #风主 硬边界根修: rays 域截断 (旧 ang<0.9 跳 0) = 52° 半径圆上亮度
+    // 跳变 (高浊度 exp(-0.9·2.6)·3.5·3·trans ≈1.0 HDR 直接跳 0 = 明显
+    // 硬圆边); 0.70→0.92 平滑窗淡出。背向 (mu) 与远场 (ang) 域界同理平滑。
+    rays *= smoothstep(0.92, 0.70, ang);
+    float edge = smoothstep(-0.06, 0.05, mu) * smoothstep(1.70, 1.52, ang);
     // 峰~6 HDR (<盘60): tonemap 后晕心近白, 云隙光柱随云动态
-    return trans * (halo + inner + rays) * elevK * 3.0;
+    return trans * (halo + inner + rays) * elevK * 3.0 * edge;
 }
 
 
