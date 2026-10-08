@@ -675,8 +675,14 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     // T 高=该方向云缝畅通=光柱亮; 途中云挡=T 低=光柱灭; 云动→T 动
     // LOD/早退 (#性能): 内圈(ang<0.45) 4步=光柱核心, 外圈 2步=低频尾;
     // Tsum 累计早退 (厚云方向快速退出)
+    // #9895 (风主: 太阳圆盘有黑边): 旧下限 ang>0.025(1.43°) > 盘半径
+    // sunDiskSize=1.35°(0.0236 rad) — 盘缘至 1.43° 间 rays 空洞环带
+    // 只有 halo+inner(~1.1·trans), 内侧盘白/外侧 rays 环(~4.9·trans)
+    // = 暗环夹两亮区 = 黑边。删下限: 盘内 rays 叠加于 60·disk 之上无
+    // 视觉影响, 盘缘处 (halo+inner+rays)·2.6≈5·trans 与盘内 ACES 同段
+    // 平滑衔接
     float rays = 0.0;
-    if (ang > 0.025 && ang < 0.9) {
+    if (ang < 0.9) {
         const int n = (ang < 0.45) ? 4 : 2;
         float Tsum = 0.0;
         [loop] for (int k = 0; k < 4; k++) {
