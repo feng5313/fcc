@@ -296,40 +296,10 @@ void bakeCloudNoise() {
         for (int i = 0; i < nth; i++) ths.emplace_back(bakeWorker, &st, (int)N);
         for (auto& t : ths) t.join();
     }
-    // ── mip 链 (层纹根修): march 步距 44~264m vs 纹理 texel 97.7m(基础)/
-    // 26m(detail) 欠采样 → 密度场混叠伪影; 预滤波 mip 链 + 按步距 LOD 采样
-    // (shader 端) = 任意步距满足 Nyquist。CPU box 2×2×2 下采样 (噪声值域
-    // 0-1, 半精度解码平均精度足; 128=2^7 各 mip 整除无 wrap 问题) ──
-    static const int kMips = 8;   // 128,64,32,16,8,4,2,1
-    std::vector<std::vector<unsigned short>> mips(kMips);
-    mips[0] = std::move(vox);
-    for (int m = 1; m < kMips; m++) {
-        const int ns = N >> m, nb = N >> (m - 1);
-        mips[m].resize((size_t)ns * ns * ns * 4);
-        const unsigned short* src = mips[m - 1].data();
-        unsigned short* dst = mips[m].data();
-        const size_t xy = (size_t)nb * 4;        // y+1 行
-        const size_t zp = (size_t)nb * nb * 4;   // z+1 切片
-        for (int z = 0; z < ns; z++)
-            for (int y = 0; y < ns; y++)
-                for (int x = 0; x < ns; x++) {
-                    const unsigned short* p = src
-                        + ((size_t)(z * 2) * nb * nb + (size_t)(y * 2) * nb
-                           + (size_t)(x * 2)) * 4;
-                    for (int c = 0; c < 4; c++) {
-                        float v = bakeHToF(p[c]) + bakeHToF(p[c + 4])
-                                + bakeHToF(p[c + xy]) + bakeHToF(p[c + 4 + xy])
-                                + bakeHToF(p[c + zp]) + bakeHToF(p[c + 4 + zp])
-                                + bakeHToF(p[c + xy + zp])
-                                + bakeHToF(p[c + 4 + xy + zp]);
-                        *dst++ = bakeFToH(v * 0.125f);
-                    }
-                }
-    }
     // ── 纹理创建 (初始数据上传; TEXTURE3D UAV 本机不可用 → 无需 UAV) ──
     D3D11_TEXTURE3D_DESC td = {};
     td.Width = N; td.Height = N; td.Depth = N;
-    td.MipLevels = kMips;                   // 全链 (march 按步距 LOD 抗混叠)
+    td.MipLevels = 1;                       // 单 mip (距离 LOD 由 detFade 承担)
     // #2100 根因: 本机驱动 TEXTURE3D typed UAV 全格式 E_INVALIDARG
     // (uav_test.cpp 实证: RGBA8/RGBA16F/R32* 均 0x80070057, 2D UAV 正常)
     // → GPU CS 烘焙从未写入, t7 一直采样空纹理 → 云密度均匀 = 无云
@@ -337,19 +307,16 @@ void bakeCloudNoise() {
     td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     td.Usage = D3D11_USAGE_IMMUTABLE;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA init[kMips] = {};
-    for (int m = 0; m < kMips; m++) {
-        const UINT ns = (UINT)N >> m;
-        init[m].pSysMem = mips[m].data();
-        init[m].SysMemPitch = ns * 8;
-        init[m].SysMemSlicePitch = ns * ns * 8;
-    }
-    HRESULT hrt = g_dx11.device->CreateTexture3D(&td, init, &s_noise3D);
+    D3D11_SUBRESOURCE_DATA init = {};
+    init.pSysMem = vox.data();
+    init.SysMemPitch = (UINT)N * 8;
+    init.SysMemSlicePitch = (UINT)N * N * 8;
+    HRESULT hrt = g_dx11.device->CreateTexture3D(&td, &init, &s_noise3D);
     if (FAILED(hrt) || !s_noise3D) {
         bakeLog("[sky] 噪声 3D 纹理创建失败 hr=0x%08lx", (unsigned long)hrt);
         return;
     }
-    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA16F 128^3 + %d级mip链)", kMips);
+    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA16F 128^3)");
     // ── 读回验证 (一次性): 统计各通道 min/max/mean — 平场/空纹理直接暴露
     //    (#2100 0.108 平场事故的根因定位器) ──
     {
@@ -359,7 +326,7 @@ void bakeCloudNoise() {
         for (int z = 0; z < (int)N; z += 17)
             for (int y = 0; y < (int)N; y += 13)
                 for (int x = 0; x < (int)N; x += 11) {
-                    const unsigned short* hp = mips[0].data()
+                    const unsigned short* hp = vox.data()
                         + ((size_t)z * N + y) * N * 4 + (size_t)x * 4;
                     for (int c = 0; c < 4; c++) {
                         float v = bakeHToF(hp[c]);
@@ -382,7 +349,7 @@ void bakeCloudNoise() {
     sd.Format = td.Format;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
     sd.Texture3D.MostDetailedMip = 0;
-    sd.Texture3D.MipLevels = kMips;
+    sd.Texture3D.MipLevels = 1;
     g_dx11.device->CreateShaderResourceView(s_noise3D, &sd, &s_noise3DSrv);
     D3D11_SAMPLER_DESC spd = {};
     spd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;

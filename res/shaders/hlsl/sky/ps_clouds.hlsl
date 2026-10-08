@@ -92,12 +92,12 @@ float2 pixelToImageUV(float2 px) {
 // 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
 // → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
 // (extK 链, 风主认可光影版语义)
-// lod = 基础域 mip 级 (#风主 层纹根修): 3D 纹理 128³=12.5km 周期 → 基础
-// texel=97.7m/detail 域(qd=q·1.8)频率×3.75 → texel=26m; 视 march 步距
-// 44~264m(dtCap=0.12·thick) 对两场欠采样 (最高 10:1) → 密度场混叠伪影
-// (屏幕层纹/波浪 = 混叠的低频投影形态, 非云的垂直结构)。预滤波 mip 链
-// (烘焙端 box 2×2×2 下采样 8 级) + 按步距选 mip = 任意步距满足 Nyquist;
-// detail 域自动 +log2(3.75)=1.907 级。光 od (ls=thick/64) 基础 mip0。
+// lod = detail 抗混叠系数 (#风主 厚云层纹根修): detail 纹理最小特征 26m
+// (6000/(1.8·128) texel), 视 march 步距上限 dtCap=0.12·thick (厚 2200m 时
+// 264m) = 10:1 欠采样 → 步进序列×detail 网格拍频 = 规则层纹; 步距超过
+// Nyquist 上限 (56m≈2×特征留余量) 时按调用方传入的 lod 指数压制 detail
+// 幅度 (预滤波) — 近距/天顶细步区零变化, 掠射远端平滑化
+// ----------------------------------------------------------------------------
 float cloudShape(float3 p, float lod) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
 
@@ -134,7 +134,7 @@ float cloudShape(float3 p, float lod) {
 
     // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
     // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
-    float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, lod);
+    float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, 0.0);
     float n = nT.r;
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
@@ -171,13 +171,13 @@ float cloudShape(float3 p, float lod) {
     float3 qd = q * 1.8;
     qd.y -= time * 2.4 / 12500.0 * 1.8;
     qd.xz += time * evolve * 0.018 * float2(0.31, 0.25);
-    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, lod + 1.907);
+    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
     // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
     // 细节侵蚀≈0 = 光滑透镜blob; 16F纹理+dome1152²下保留40%细节不闪
-    // (混叠抗性已由 mip 预滤波承担, 此处只保留幅度距离衰减)
-    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0));
+    // ×lod: 步距>56m 时指数压制 (抗混叠, 见函数头注释)
+    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0)) * lod;
     // 侵蚀强度: 参考 hfbm·0.4·hf 满额; detailAmp滑条 0.75~1.75 增益带
     // (风主观值0.09 → ×0.84 ≈ 参考强度; 旧0.6~1.2带在0.09处仅0.65过弱)
     base = skRemap(base, det * 0.4 * hf
@@ -212,12 +212,12 @@ float lightOpticalDepth(float3 p, float3 L) {
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp, 0.0);               // 光od: ls=thick/64 基础mip0
+        cd += cloudShape(sp, 1.0);               // 光od: 密度积分低通, 全额
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp, 0.0), (1.0 - dhf) * 0.8 + 0.5);
+    cd += pow(cloudShape(dp, 1.0), (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -282,21 +282,29 @@ float4 main(PS_IN i) : SV_Target {
                                 moonI, moonColor) * 0.25;
     float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
 
-    // ── height-sliced march (#风主 层纹总根修) ──
-    // 视距域步进的采样序列依赖 rd.y: 同一 dome 行 rd.y 相同 → 高度采样
-    // 序列相同 → 积分亮度沿等 rd.y 线相干 = 以 dome 极点为中心的同心弧
-    // 层纹 (抖动只能把相干条纹换形态为噪声颗粒/锯齿, 不消除误差本身 —
-    // 历次修复全败的原因)。固定高度网格积分 (Nubis/HZD height-slicing):
-    // 层中心 h_i = base+(i+0.5)·dh 对所有 rd.y 一致, p = rd·(h/rd.y) 随
-    // rd.y 连续移动 → 积分亮度对 rd.y 连续 → 行相干数学上消除。层段
-    // [tPrev, t] 的截断按实际覆盖路径分数积分 (云顶/farM 连续化无阶跃)。
-    // 掠射视线步长 dtView=dh/rd.y 自动变大 → mip 按实际步长放大 (物理
-    // 正确的距离 LOD); 步数预算与每步成本不变 = 零性能变化。
-    // 纯确定无抖动: 高度网格已消除行相干, 任何随机抖动在 dome 1152²×
-    // 屏幕 3.3× 放大下都会变成 texel 级锯齿纹 (历次教训), 不再使用。
+    // 步进 (clayjohn v2 同构: 起点 per-pixel hash 抖动 + 固定步长增长)
+    // #9750 十五轮D 网纹闪烁根治: 旧版 = IGN 空间格点抖动 + frameId 逐帧变化
+    // + 每步黄金比再抖动。frameId 让每个像素的采样落点逐帧跳动, 在半分辨率
+    // RT 上双线性放大后 = 云缘细颗粒逐帧翻动 (风主"边缘网纹状闪烁"根因);
+    // IGN 的 52.98·frac() 高频 hash 本身在相邻像素间是白噪, 与逐步抖动相乘
+    // 形成网纹状花纹。现: ①抖动只用**空间静态** hash (frameId 移除 → 帧间
+    // 完全稳定) ②步长增长确定化 (去逐步随机)。带状伪影由半分辨率双线性
+    // 上采样 + ps_sky 末端有序抖动 (skDither) 承担。
+    // 近处细步长 (OD/步≤0.8 体积层次) + 沿程指数增长 + 上限厚度·0.12
+    // #2100 洋葱层/颗粒 (风主01:00): dtCap 0.25厚(500m)在掠射路径上高度
+    // 每步跳 50m (rd.y 0.1) = 280m 渐入带仅 5-6 步 = 量化台阶横带;
+    // 0.12 (240m) 步数由 56 上调 72 补偿覆盖 (3d 成本 +0.1ms 级)
     float nSteps = clamp(steps * 1.28, 12.0, 96.0);
-    float dh = cloudThick / nSteps;
-    float tPrev = t0;   // 云底进入点 (首层段起点)
+    float dt = max(5.0, cloudThick * 0.02);
+    float dtCap = max(dt * 2.0, cloudThick * 0.12);
+    // #2100 横条纹→颗粒演进: ①白噪 hash 加 rd.y 维 (行去相关) 根治横带,
+    // 但逐 texel 白噪 = dome 分辨率积分颗粒; ②现改**平滑值噪声场** (duv·56,
+    // 相关长度 ~12 texel, C¹ 双线性) — 相位连续无周期性 = 横带不复发,
+    // 相邻 texel 积分噪声相关 = 颗粒软化。⚠️ 无逐快照种子: 种子交错使边缘
+    // 积分噪声每周期翻动 = 风主"边缘快速细碎跳变"; march 逐 texel 确定性
+    // → 快照间边缘像素级稳定, crossfade 残差仅真实演化
+    float ign = skNoise2(duv * 56.0);
+    float t = t0 + dt * ign * 1.5;
 
     float cosT = dot(rd, L);
     // 参考三叶 max 相位 (L158-160 原式, HG 未归一 — 前向峰值 0.8):
@@ -335,22 +343,12 @@ float4 main(PS_IN i) : SV_Target {
     float T = 1.0;
 
     [loop] for (int s = 0; s < 96; s++) {
-        if ((float)s >= nSteps || T < 0.01) break;
-        float hm = cloudBase + ((float)s + 0.5) * dh;   // 层中心 (对所有 rd.y 一致)
-        float t = hm / rd.y;                // 层中心的视线距离 (连续依赖 rd.y)
-        // 分数层连续截断 (#风主 远处层纹根修): 整层砍除 (旧 t>t1 break)
-        // 使有效层数 N(rd.y) 整数阶跃 → 每砍一层=亮度跳变一行 = 地平线
-        // 方向梯状层纹 (越远 rd.y 越小阶跃越密)。该层在 [tPrev, min(t,t1)]
-        // 的实际覆盖路径积分 (云顶/farM 截断均连续化, 无阶跃)。
-        float dtStep = min(t, t1) - tPrev;  // ≤ dtView, 截断层为剩余比例
-        if (dtStep <= 0.0) break;
-        float3 p = rd * ((tPrev + min(t, t1)) * 0.5);   // 层段中点采样
-        float dtView = dh / rd.y;          // 视线方向全步长 (mip 标定用)
-        // 步长→mip (预滤波抗混叠): 基础域 texel=12500/128=97.7m, texel
-        // ≥1.4·dtView 安全余量; detail 域 cloudShape 内部自动 +1.907 级。
-        // 场特征≥2.8×步距过采样 → 混叠/拍频/高度层化数学上消除
-        float mip = max(0.0, log2(dtView * 1.4 / 97.66));
-        float d = cloudShape(p, mip);
+        if ((float)s >= nSteps || T < 0.02) break;
+        float3 p = rd * t;
+        // 层纹根修: 当前步距→detail LOD (dt=56m 全额 → dtCap 264m 时 ×0.42
+        // → 500m 时 ×0.15); 天顶细步/近距零变化
+        float dtLod = exp(-max(dt - 56.0, 0.0) / 240.0);
+        float d = cloudShape(p, dtLod);
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
@@ -359,16 +357,21 @@ float4 main(PS_IN i) : SV_Target {
             float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
-            float hf = saturate((hm - cloudBase) / max(cloudThick, 1.0));
+            float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
             float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
-            // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dT),
+            // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
-            float dT = exp(-d * extK * dtStep);   // 按实际覆盖路径
+            float dT = exp(-d * extK * dt);
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
         }
-        tPrev = t;
-        if (t >= t1) break;   // 层段已到云层顶/farM (截断贡献已计入)
+        // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
+        // 同一图像行 rd.y 相同 → 步长表相同 → 采样相位沿行相干 = 密度场
+        // 条纹被半分辨率 RT 拉直成横带。恢复逐步变步长但用**静态** ign
+        // (per-pixel 固定随机, 黄金比低差异序列去行相干), 均值仍=1.0,
+        // 帧间完全稳定 (无 frameId → 不闪)
+        t += dt * (0.82 + 0.36 * frac(ign * 7.31 + float(s) * 0.618034));
+        dt = min(dt * 1.045, dtCap);   // 自适应: 沿程指数增长封顶 (近细远粗)
     }
 
     // 远距大气透视: 远处云混入地平线色 (薄雾感)
