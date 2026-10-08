@@ -172,7 +172,7 @@ void skySection() {
     sliderF(_("云层厚度 (米)"), &p.cloudThickness, 100.0f, 2500.0f, "%.0f");
     sliderF(_("云细节侵蚀"), &p.cloudDetail, 0.0f, 2.0f);
     sliderF(_("云演化"), &p.cloudEvolve, 0.0f, 3.0f, "%.2f");
-    sliderF(_("云风速 (米/秒)"), &p.cloudWind, 0.0f, 300.0f, "%.0f");
+    sliderF(_("云风速 (米/秒)"), &p.cloudWind, 0.0f, 1000.0f, "%.0f");
     sliderF(_("云风向 (度)"), &p.cloudWindDir, 0.0f, 360.0f, "%.0f");
     ImGui::Separator();
 

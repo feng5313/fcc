@@ -201,7 +201,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudDensity = getF("cloudDensity", out.cloudDensity);
         out.cloudAltitude = getF("cloudAltitude", out.cloudAltitude);
         out.cloudThickness = getF("cloudThickness", out.cloudThickness);
-        out.cloudWind = getF("cloudWind", out.cloudWind);
+        out.cloudWind = (std::min)(getF("cloudWind", out.cloudWind), 1000.0f);  // 0~1000 (#9888)
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
         out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 旧0~5配置兼容→clamp到0~3
@@ -549,7 +549,7 @@ void syncWeatherParticles(float dt) {
     if (sw < 8.0f || sh < 8.0f) return;
 
     // 云风 → 粒子风 (#9656: 与云风速/风向一致 — 线性同源不再clamp档位;
-    // 60m/s≈旧满档3, 300m/s=15(飓风级粒子横扫))
+    // 60m/s≈旧满档3, 1000m/s=50(#9888上限, 飓风级粒子横扫))
     const float windRad = p.cloudWindDir * 3.14159265f / 180.0f;
     const float windStr = p.cloudWind * 0.05f;
     // 风漂移余量 (#9656五轮: 实测cloudWind=14/dir250°下雪雹出生后被横扫
@@ -841,8 +841,9 @@ void registerEnv() {
                       "云密度 0.05~1");
     env.registerFloat("weather.cloudWind",
                       [] { return params().cloudWind; },
-                      [](double v) { params().cloudWind = (float)v; },
-                      "云风速 m/s");
+                      [](double v) { params().cloudWind =
+                          (float)(v < 0.0 ? 0.0 : (v > 1000.0 ? 1000.0 : v)); },
+                      "云风速 0~1000 m/s");
     env.registerFloat("weather.cloudWindDir",
                       [] { return params().cloudWindDir; },
                       [](double v) { params().cloudWindDir = (float)v; },

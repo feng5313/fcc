@@ -58,7 +58,7 @@ struct Params {
     float cloudDensity = 0.55f;    // 密度 0.05~1
     float cloudAltitude = 1600.0f; // 云底高度 300~4000 m
     float cloudThickness = 900.0f; // 云层厚度 100~2500 m
-    float cloudWind = 14.0f;       // 云风速 0~300 m/s
+    float cloudWind = 14.0f;       // 云风速 0~1000 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360
     float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
     float cloudEvolve = 0.4f;      // 云内部演化速度 0~3 (0=冻结, 1=自然,
