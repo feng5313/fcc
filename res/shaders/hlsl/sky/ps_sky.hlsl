@@ -467,12 +467,14 @@ float3 starField(float3 rd, float intensity) {
             // #9656六轮 (风主: 单像素恒星密度要跟随星空强度变化): 旧斜率
             // 1.1 使 densG 在 intensity=1.41 即饱和 → 实测 si 1.4→2.0 星峰
             // 零变化 (7564→7546); 滑条范围 0~2, 斜率 1/1.5 → 0.5..2.0 全段
-            // 线性且 si=2.0 恰满密度 (85%=旧观感零回归):
+            // 线性且 si=2.0 恰满密度:
             // si=1: 28% / 1.4: 51% / 2.0: 85%
+            // #9888 (风主: 微星太多太亮): 密度×0.3 — 系数 0.85→0.255,
+            // si=2.0 满密度 85%→25.5%
             float densG = saturate((intensity - 0.5) * 0.667);   // 0.5零点: 低强度也有星
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
-                float rankGate = 1.0 - 0.85 * densG;
+                float rankGate = 1.0 - 0.255 * densG;
                 float azC = atan2(rq.x, rq.z);
                 float elC = asin(clamp(rq.y, -1.0, 1.0));
                 float gx = (azC / 6.2831853 + 0.5) * 2048.0;
@@ -527,11 +529,12 @@ float3 starField(float3 rd, float intensity) {
                             // 幅度 3.2→4.0 (双峰分布更明显)
                             // #9656八轮 (风主: 单像素恒星太亮): bM 整体
                             // ×0.66 (两分量同步缩放, 20:1 带宽/双峰分布保持)
+                            // #9888 (风主: 微星太亮): 再减半 ×0.33
                             float hB = skHash12(float2(mtM.y, si) * 37.1);
                             float bM = (pow(sd.w, 3.0) * 2.7 * (0.12 + 2.28 * hB)
                                      + smoothstep(0.40, 0.88,
                                          skHash12(float2(si, mtM.y) * 53.7))
-                                       * pow(sd.w, 1.4) * 4.0) * 0.66;
+                                       * pow(sd.w, 1.4) * 4.0) * 0.33;
                             float twM = 0.8 + 0.2 * sin(time * (0.9 + mtM.y)
                                                        + mtM.y * 71.3);
                             // 色温四档全谱 (#2100四轮: 旧链暖门 mtM.x>0.8 太窄
