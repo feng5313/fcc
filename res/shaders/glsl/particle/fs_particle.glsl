@@ -28,7 +28,16 @@ uniform int uMaskUvLocal; // 1=FBO即图片矩形 (ImageArea)
 uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
-out vec4 fragColor;
+// ── 海洋分层输出 (#9888 MRT): 水上/水下按 vUnder 分写 (同 fs_particle_mesh;
+// additive/over 混合均为线性, 权重和=1 → 两层合成与单层等效) ──
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out vec4 fragUnder;
+in float vUnder;
+void fragSet(vec4 c){
+    float u = clamp(vUnder, 0.0, 1.0);
+    fragColor = vec4(c.rgb * (1.0 - u), c.a * (1.0 - u));
+    fragUnder = vec4(c.rgb * u, c.a * u);
+}
 
 vec2 fragToImageUv(){
   if(uMaskUvLocal != 0){
@@ -899,7 +908,7 @@ void main(){
         vec3 rgb; float a; renderFirework(rgb, a);
         a *= atmosW;
         if(a < 0.004) discard;
-        fragColor = vec4(rgb * atmosW, a); // additive SRC_ALPHA,ONE
+        fragSet(vec4(rgb * atmosW, a)); // additive SRC_ALPHA,ONE
         return;
     }
 
@@ -918,7 +927,7 @@ void main(){
         // 预乘over下a=0像素rgb×a=0无贡献, discard纯浪费
         if(a < 0.004 && vType != 10u) discard;
         // 预乘 over (与蒸汽/烟 mesh 一致); 禁非预乘倾倒亮 rgb
-        fragColor = vec4(rgb * a, a);
+        fragSet(vec4(rgb * a, a));
         return;
     }
 
@@ -966,7 +975,7 @@ void main(){
             }
         }
         // additive SRC_ALPHA,ONE: 直通色×形状alpha; 贴图边必须已归零
-        fragColor=vec4(col * atmosW, a);
+        fragSet(vec4(col * atmosW, a));
         return;
     } else {
         if(vAtlasColor != 0){
@@ -982,6 +991,6 @@ void main(){
             col = mix(col, tc.rgb * tintCol() * 2.0, 0.3);
         }
     }
-    fragColor=vec4(col*a,a);
+    fragSet(vec4(col*a,a));
 }
 

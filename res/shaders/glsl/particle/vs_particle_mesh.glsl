@@ -78,6 +78,8 @@ flat out float vWindDrv;    // 本粒子emitter的drive(0~1): |面板风|×风�
 flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
 // 模型绑定空间位置(roll/pitch/世界朝向前) — FS红锦鲤3D球矢量眼绘制用
 out vec3 vMeshPos;
+// 海洋水下权重 (#9888): 0=水上(直绘层) 1=水下(折射层), 按粒子3D位置判定
+out float vUnder;
 
 // ── 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
 uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
@@ -91,6 +93,34 @@ uniform float uFishCamBack;    // #2073: 鱼域取景相机后移量(=鱼域z上
 uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (风生微波同源)
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
 uniform vec4 uRippleE;         // [0, 0, active, 0]
+// ── 海洋3D对齐 (#9888): 粒子3D位置 vs 海洋水面高度 → 水下权重 ──
+// 对齐: P=(0,camH,0)+rd·(viewZ·k), rd 与 sky/ocean skImageUVToRay 同式;
+// k(m/px)=CPU动态标定(水域mask中心 z=0 粒子沉水下1m)。vUnder=1水下 →
+// FS写折射层(t5); 波高作软过渡带 (粒子贴水面半浸没)。
+uniform vec4 uOceanAlignA;     // x=enable, y=camH(m), z=k(m/px), w=保留
+uniform vec4 uOceanAlignB;     // x=horizonV, y=fovV(rad), z=aspect, w=waveHeight(m)
+uniform vec4 uOceanAlignC;     // 粒子域中心px→图片UV仿射: iuv = pos.xy·C.xy + C.zw
+// 类型高度域 (对齐海洋世界y坐标, 米): 按粒子特性约束其3D运动空间 —
+// 鱼行为域(内置+动态鱼缸)恒在水下层, 空中实体恒在水上层, 水面实体贴波面。
+// 折射判定读此3D高度位置 vs 波面(y=0), 类型不进折射通路 (#9888)。
+float oceanTypeHeight(uint type, uint beh) {
+    if (beh == 6u) return -1.2;                                // 鱼行为域: 水下1.2m
+    if (type == 6u) return -1.2;                               // 内置鱼群
+    if (type == 5u) return 6.0;                                // 飞鸟
+    if (type == 0u || type == 1u || type == 2u) return 2.5;    // 叶/瓣/蒲公英
+    if (type == 3u) return 2.5;                                // 纸片
+    if (type == 16u) return 1.5;                               // 昆虫
+    if (type == 8u) return 3.0;                                // 雪雹
+    if (type == 4u) return 3.0;                                // 火星
+    if (type == 9u) return 8.0;                                // 闪电
+    if (type == 10u) return 2.0;                               // 火焰
+    if (type == 13u) return 10.0;                              // 烟花
+    if (type == 12u) return 5.0;                               // 烟雾
+    if (type == 11u) return 6.0;                               // 云汽
+    if (type == 14u) return 30.0;                              // 体积云雾: 高空
+    if (type == 15u) return 0.8;                               // 水花/涟漪环: 贴波面上方
+    return 2.0;                                                 // 其余(雨等billboard): 低空
+}
 
 // 风生微波公共库: rippleHash/Noise/Fbm/DPhase + windRippleVec
 // (与fs_particle_mesh统一; vs消费=windSwellOffset低通涌浪版;
@@ -1816,6 +1846,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
+        float viewZRaw = viewZ;   // #9888 clamp前原始深度 (3D判定用)
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
         // type6鱼禁用nearFade(鱼特写viewZ波动会被smoothstep边缘吞掉;
         // 鱼是屏内受控实体无贴脸语义)
@@ -1833,6 +1864,15 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             vNearFade = 1.0;
         }
         vec2 screenPos = worldPos.xy * persp;
+        // ── 海洋3D水下判定 v2 (#9888 坐标对齐): 粒子在对齐海洋世界的3D
+        //    高度坐标 y (按特性约束的运动空间, oceanTypeHeight) vs 波面
+        //    (y=0±waveH 软过渡) — 鱼群恒水下折射层, 空中实体恒水上直绘层。
+        if (uOceanAlignA.x > 0.5) {
+            float yW = oceanTypeHeight(type, uBehaviorAlias[min(uint(ti), 63u)]);
+            vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
+        } else {
+            vUnder = 0.0;
+        }
         // ── 鱼群水波折射 (GL自有水波sim直采) ──
         // dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
         // 鱼每顶点采样同一GL波场 → 顶点间折射梯度不同 → 鱼随波变形, 与背景折射同源
@@ -1904,6 +1944,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     } else {
     // === 体积粒子: raymarch投影 ===
     vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
+    vUnder = 0.0;     // 云雾/烟雾高空实体, 恒水上层 (#9888)
     float perspStrength = 0.05;
     float worldZPersp = pos.z * 0.0005f;
     float perspFactor = 1.0 / (1.0 + worldZPersp + rp.z * perspStrength);

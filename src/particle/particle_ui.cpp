@@ -6116,7 +6116,7 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 }
 
 bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
-                                float dt) {
+                                float dt, unsigned char *fishBuffer) {
   if (!g_particleSystem || !pixelBuffer)
     return false;
 
@@ -6180,6 +6180,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
     return false;
 
   static unsigned int s_fbo = 0, s_fboTex = 0, s_fboDepthRb = 0; // 深度附件
+  static unsigned int s_fboTex2 = 0;   // 水下层附件 (#9888 MRT color1)
   static int s_fboW = 0, s_fboH = 0;
 
   // 尺寸变化时重建FBO
@@ -6187,6 +6188,10 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
     if (s_fboTex) {
       glDeleteTextures(1, &s_fboTex);
       s_fboTex = 0;
+    }
+    if (s_fboTex2) {
+      glDeleteTextures(1, &s_fboTex2);
+      s_fboTex2 = 0;
     }
     if (s_fboDepthRb) { // 旧深度附件
       typedef void (*GLDeleteRenderbuffersProc)(int, const unsigned int *);
@@ -6209,9 +6214,31 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
                  nullptr); // GL_RGBA8
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // 水下层 color1 (#9888 MRT): FS 按 vUnder 分写, 非海洋帧恒0
+    glGenTextures(1, &s_fboTex2);
+    glBindTexture(GL_TEXTURE_2D, s_fboTex2);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex,
                 0);
+#ifndef GL_COLOR_ATTACHMENT1
+#define GL_COLOR_ATTACHMENT1 0x8CE1
+#endif
+    pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, s_fboTex2,
+                0);
+    // MRT draw buffers: 两附件都启用 (FS未写color1的类型=该层无贡献=恒水上)
+    {
+      typedef void (*PFN_DRAWBUFFERS)(int, const unsigned int*);
+      static PFN_DRAWBUFFERS pDrawBufs =
+          (PFN_DRAWBUFFERS)glfwGetProcAddress("glDrawBuffers");
+      if (pDrawBufs) {
+        const unsigned int bufs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+        pDrawBufs(2, bufs);
+      }
+    }
     // PBO回读FBO挂24bit深度附件(纯GL侧资源) —
     // 使鱼/纸片真深度通道在本路径真实生效(无深度附件则深度语义全no-op)
     {
@@ -6424,6 +6451,62 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   } else {
     // 最终回退: 同步glReadPixels
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+  }
+
+  // ── 水下层回读 (#9888 MRT): attachment1 → fishBuffer, 独立PBO双缓冲
+  //    (与主层同款时序: 读上一帧内容, 1帧滞后与主层一致) ──
+  if (fishBuffer) {
+    if (pMapRange && pUnmapBuf) {
+      static unsigned int s_fpbo[2] = {0, 0};
+      static int s_fpboIdx = 0, s_fpboReady = 0;
+      static long long s_fpboSize = 0;
+      if (s_fpboSize != (long long)frameSize) {
+        for (int i = 0; i < 2; i++) {
+          if (s_fpbo[i]) {
+            glDeleteBuffers(1, &s_fpbo[i]);
+            s_fpbo[i] = 0;
+          }
+          glGenBuffers(1, &s_fpbo[i]);
+          glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fpbo[i]);
+          glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        s_fpboSize = (long long)frameSize;
+        s_fpboReady = 0;
+      }
+      typedef void (*PFN_READBUFFER)(unsigned int);
+      static PFN_READBUFFER pReadBuf =
+          (PFN_READBUFFER)glfwGetProcAddress("glReadBuffer");
+      if (pReadBuf) {
+        pReadBuf(GL_COLOR_ATTACHMENT1);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fpbo[s_fpboIdx]);
+        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
+        if (s_fpboReady > 0) {
+          int prev = 1 - s_fpboIdx;
+          glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fpbo[prev]);
+          void *fptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0,
+                                 (long long)frameSize, GL_MAP_READ_BIT);
+          if (fptr) {
+            memcpy(fishBuffer, fptr, frameSize);
+            pUnmapBuf(GL_PIXEL_PACK_BUFFER);
+          } else {
+            memset(fishBuffer, 0, frameSize);
+          }
+        } else {
+          glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+          glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, fishBuffer);
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        s_fpboIdx = 1 - s_fpboIdx;
+        s_fpboReady++;
+        pReadBuf(GL_COLOR_ATTACHMENT0);   // 恢复主层读源
+      } else {
+        memset(fishBuffer, 0, frameSize);
+      }
+    } else {
+      // 无 mapRange 回退路径: 水下层置空 (退化为全水上)
+      memset(fishBuffer, 0, frameSize);
+    }
   }
 
   pBindFBO(GL_FRAMEBUFFER, 0);

@@ -7,13 +7,15 @@
 //      面板编辑 → weather::params() 单实例)
 //   2. State: 每帧 CPU 派生 (太阳/月亮方向、颜色、昼夜因子、地平线v、
 //      云风向量) — dx11_sky / dx11_ocean 两个渲染 pass 共享同一光照世界
-//   3. 预设: 内置天气预设 (晴/多云/阴/晨昏/暴风雨/夜/雾) + 时间推进
+//   3. 预设: 用户自定义天空/海洋预设 (g_config.weatherCustomPresets
+//      持久化) + 时间推进
 //   4. Env 注册 (weather.*): debug-server / Lua 实时读写
 //
 // 时间模型: timeOfDay 0~24h; 太阳 6 点升 18 点落 (方位 -90°→+90° 绕视线
 //   中心), 正午高度 = sunMaxElev; 月亮反相 (+12h)。
 // ============================================================================
 #include <string>
+#include <vector>
 #include <cstdint>
 
 namespace weather {
@@ -137,10 +139,21 @@ void resetAnimClock();
 // 主循环节流调用: 参数变化 → 写回 imageWeather + .fcc.json 落盘
 void autoSaveIfChanged(double now);
 
-// ── 内置天气预设 ──
-struct Preset { const char* name; Params p; };
-const Preset* builtinPresets(int* count);
-void applyBuiltinPreset(int idx);   // 越界忽略
+// ── 用户自定义预设 (天空/海洋分域保存, fcc.json weather.custom_presets) ──
+struct CustomPreset { std::string name; std::string paramsJson; };
+std::vector<CustomPreset>& skyPresets();   // 引用直出 (面板遍历/改名)
+std::vector<CustomPreset>& oceanPresets();
+void saveSkyPreset(const char* name);      // name空=自动"天空N"
+void applySkyPreset(int idx);              // 越界忽略
+void deleteSkyPreset(int idx);
+void restoreSkyDefaults();                 // 天空域参数恢复默认
+void saveOceanPreset(const char* name);    // name空=自动"海洋N"
+void applyOceanPreset(int idx);
+void deleteOceanPreset(int idx);
+void restoreOceanDefaults();
+bool loadCustomPresets(const std::string& json);  // 启动时载入 config 串
+std::string customPresetsToJson();                // 序列化 (写回 config)
+void persistCustomPresets();                      // 预设变更后落盘 fcc.json
 
 // ── 序列化 (curve.cpp "weather" 节调用) ──
 //   以 nlohmann::json 指针风格解耦: toVoid/fromVoid 仅为内部桥

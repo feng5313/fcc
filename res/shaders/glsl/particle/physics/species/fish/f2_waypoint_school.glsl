@@ -241,6 +241,18 @@
                            ? int(bioSpecies)
                            : (bioSpecies >= 256 && bioSpecies <= 291
                               ? int(bioSpecies - 246) : -1);
+                // #2100 海洋3D对齐: 物种槽×9空间zone(bioGrid xy 3×3, 按鱼
+                // 当前位置) — 同物种多群分布全水域(全图1群→9群), zone=选举
+                // 分区不限活动(群跨界巡游自然, 跨界成员汇入邻zone群或换届
+                // 重组=鱼群分裂/聚合动力学)。
+                if(shSlot >= 0){
+                    vec3 zg3 = clamp((pos - uBioGridMin)
+                                     / max(uBioGridMax - uBioGridMin,
+                                           vec3(1e-4)),
+                                     vec3(0.0), vec3(0.999));
+                    shSlot = shSlot * 9 + int(zg3.y * 3.0) * 3
+                           + int(zg3.x * 3.0);
+                }
                 bool headOk = false;
                 bool amHead = false;
                 uint hid = 0u;
@@ -251,23 +263,36 @@
                 uint termBits = curH >> 21;
                 bool slotAlive = false;
                 bool speciesOk = false;
-                if(hid > 0u && hid <= uint(uMaxParticlesPhys)){
-                    Particle hq = particles[hid - 1u];
-                    if(hq.velLife.w > 0.0){
-                        slotAlive = true;
-                        uint tpQ = uint(hq.typeColor.x + 0.5);
-                        bool aliasQ = (uBehaviorAlias[min(tpQ, 63u)] != tpQ);
-                        uint spQ = aliasQ ? (256u + uint(clamp(hq.angVel.z, 0.0, 255.0)))
-                                         : uint(clamp(int(hq.angVel.z + 0.5), 0, 9));
-                        speciesOk = (spQ == bioSpecies);
-                        if(speciesOk && termBits == termNow){
-                            headOk = true;
-                            schoolHeadPos = hq.posSize.xyz;
-                            schoolHeadVel = hq.velLife.xyz;
-                            schoolHaveHead = true;
-                        }
-                    }
-                }
+                 if(hid > 0u && hid <= uint(uMaxParticlesPhys)){
+                     Particle hq = particles[hid - 1u];
+                     if(hq.velLife.w > 0.0){
+                         slotAlive = true;
+                         // #2100 zone失效: 头鱼游出槽zone(跨区巡游)→槽视
+                         // 为stale→本zone留守成员重选新头鱼(群分裂); 头鱼
+                         // 进入邻zone后按当前位置抢槽/入群=新群种子 —
+                         // 群吸附zone, 遏制群合并富集(全图1巨群缺陷)。
+                         vec3 hzQ = clamp((hq.posSize.xyz - uBioGridMin)
+                                          / max(uBioGridMax - uBioGridMin,
+                                                vec3(1e-4)),
+                                          vec3(0.0), vec3(0.999));
+                         if(int(hzQ.y * 3.0) * 3 + int(hzQ.x * 3.0)
+                            != shSlot - (shSlot / 9) * 9){
+                             slotAlive = false;
+                         } else {
+                         uint tpQ = uint(hq.typeColor.x + 0.5);
+                         bool aliasQ = (uBehaviorAlias[min(tpQ, 63u)] != tpQ);
+                         uint spQ = aliasQ ? (256u + uint(clamp(hq.angVel.z, 0.0, 255.0)))
+                                          : uint(clamp(int(hq.angVel.z + 0.5), 0, 9));
+                         speciesOk = (spQ == bioSpecies);
+                         if(speciesOk && termBits == termNow){
+                             headOk = true;
+                             schoolHeadPos = hq.posSize.xyz;
+                             schoolHeadVel = hq.velLife.xyz;
+                             schoolHaveHead = true;
+                         }
+                         }
+                     }
+                 }
                 bool expired = slotAlive && speciesOk && (termBits != termNow);
                 bool stale = slotAlive && !speciesOk;   // 槽被异种占据: 无条件夺回
                 if(!headOk && (!slotAlive || expired || stale)){
@@ -517,23 +542,37 @@
                             {
                                 ivec3 ccH = bioCellXYZ(myCellBg);
                                 float saltH = fract(sin((float(idx + 1u) * 17.13
-                                                         + time * 1.7321) * 43758.5453))
-                                              * 977.0 + seed * 78.233;
+                                                          + time * 1.7321) * 43758.5453))
+                                               * 977.0 + seed * 78.23;
+                                // #2100 群吸附zone: 头鱼常规航点域=本zone子域
+                                // (bioGrid xy 3×3宫格之一, z全深度带) — 群中心
+                                // 恒锚定zone内巡游=稳定多群分布; 事件逃离航点
+                                // 保持全域(逃离距离不受zone钳)。
+                                vec3 zStepW = (uBioGridMax - uBioGridMin) / 3.0;
+                                int zIdxW = shSlot - (shSlot / 9) * 9;
+                                vec3 zCnW = uBioGridMin
+                                          + vec3(float(zIdxW % 3) + 0.5,
+                                                 float(zIdxW / 3) + 0.5, 0.5)
+                                            * zStepW;
+                                vec3 zExtW = vec3(zStepW.x * 0.5, zStepW.y * 0.5,
+                                                  (uBioGridMax.z - uBioGridMin.z) * 0.5);
+                                vec3 domCnW = evtH ? boundsCnF : zCnW;
+                                vec3 domExtW = evtH ? boundsExtF : zExtW;
                                 // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
-                                 int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, boundsCnF, boundsExtF,
-                                                           diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                           mouseWpP, inflR_W, paceSp,
-                                                           fishViewCe, fishViewSe);
-                                 // -1=无合规航点, 保持旧航点(同S)
-                                 if(bestCell >= 0){
-                                 // 航点6邻格有同类 → 向前延伸重决策
-                                 bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                                evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                                bioSpecies, idx + 1u, pos, boundsCnF,
-                                                                boundsExtF, diskWp,
-                                                                mouseWpP, inflR_W, paceSp,
-                                                                fishViewCe, fishViewSe);
-                                // 常规航点避驱离圈(避让同类延伸后兜底)
+                                  int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, domCnW, domExtW,
+                                                            diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                            mouseWpP, inflR_W, paceSp,
+                                                            fishViewCe, fishViewSe);
+                                   // -1=无合规航点, 保持旧航点(同S)
+                                   if(bestCell >= 0){
+                                  // 航点6邻格有同类 → 向前延伸重决策
+                                  bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
+                                                                 evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                                 bioSpecies, idx + 1u, pos, domCnW,
+                                                                 domExtW, diskWp,
+                                                                 mouseWpP, inflR_W, paceSp,
+                                                                 fishViewCe, fishViewSe);
+                                 // 常规航点避驱离圈(避让同类延伸后兜底)
                                 if(!evtH)
                                     bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
                                                             fishViewCe, fishViewSe, pxS);

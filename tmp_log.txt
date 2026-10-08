@@ -1,0 +1,26 @@
+2215
+[updater] state=CHECKING
+[updater] state=FAILED (network
+[澹版氮#1669] active=1 enabled=1 sys=1 panel=0 music=0 video=0 curves=0 parts=4096 skipNoFx=0 capReady=1 avail=96000 bass=0 #1691 beat=50.0 bassM=100.0 idle=0.00 vol=1.00 dur=0.160 base=3e-05
+[寰�椋�#1691] runtime=1 cfg=1 active=1 fx=-0.000017 fy=0.000025
+[updater] state=CHECKING
+[updater] state=FAILED (network
+[pwFrame#4731] GL鏍稿績=50.8ms rendered=1 0x1024
+[fpk] 鎵�鎻忓畬鎴� packs=1 files=37 changed=0
+[澹版氮#1669] active=1 enabled=1 sys=1 panel=0 music=0 video=0 curves=0 parts=4096 skipNoFx=0 capReady=1 avail=96000 bass=2.5455e-08 #1691 beat=50.0 bassM=100.0 idle=0.00 vol=1.00 dur=0.160 base=3e-05
+[寰�椋�#1691] runtime=1 cfg=1 active=1 fx=-0.000003 fy=0.000013
+[updater] state=CHECKING
+[updater] state=FAILED (network
+[甯х巼] mode=image fps=60 avgMs=1.862 (ui=0.305 hit=0.090 vid=0.000 plug=0.009 phys=0.084 mesh=0.497 part=0.329 imgui=0.084 3d=0.909 pres=0.099 n=180) presFps=60 sb(backend=GPU forceCPU=0 gpuInit=1 cpuSteps=0 gpuSteps=22463 active=1 hybrid=0 div=64 particles=4096 forceDis=0 gpuActive=1) wind(br=-0.0000/0.0000 aw=-0.0000/-0.0001 cl=-0.0001/-0.0000)
+[GPU Prof] gpu=4.36ms img3d=0.10 sky=2.30 ripple=0.05 ocean=1.08 swayorn=0.00 part=0.32 fxaa=0.50 ui=0.01 (n=180)
+[澹版氮#1669] active=1 enabled=1 sys=1 panel=0 music=0 video=0 curves=0 parts=4096 skipNoFx=0 capReady=1 avail=96000 bass=1.6182e-08 #1691 beat=50.0 bassM=100.0 idle=0.00 vol=1.00 dur=0.160 base=3e-05
+[寰�椋�#1691] runtime=1 cfg=1 active=1 fx=0.000029 fy=0.000039
+[updater] state=CHECKING
+[updater] state=FAILED (network
+[澹版氮#1669] active=1 enabled=1 sys=1 panel=0 music=0 video=0 curves=0 parts=4096 skipNoFx=0 capReady=1 avail=96000 bass=1.5391e-09 #1691 beat=50.0 bassM=100.0 idle=0.00 vol=1.00 dur=0.160 base=3e-05
+[寰�椋�#1691] runtime=1 cfg=1 active=1 fx=0.000017 fy=0.000028
+[fpk] 鎵�鎻忓畬鎴� packs=1 files=37 changed=0
+[pumpDiag] frame=15000 fno=15000 async=2 initDone=1 stage=0
+[updater] state=CHECKING
+[updater] state=FAILED (network
+[pwFrame#4809] GL鏍稿績=50.7ms rendered=1 0x1024

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@ extern OverlayState g_overlay;
 bool weatherLoadFromOverlay(const std::string& path);
 bool weatherSaveToOverlay(const std::string& path, const std::string& jsonStr);
 std::string weatherCurrentImage();
+extern void settingsSave();   // settings_ui.cpp: 全局 config 落盘
 
 namespace weather {
 
@@ -252,118 +254,183 @@ bool paramsFromJsonBridge(void* jv, Params& out) {
 }
 
 // ---------------------------------------------------------------------------
-// 内置天气预设
+// 用户自定义预设 (天空/海洋分域) — fcc.json weather.custom_presets:
+//   {"sky":[{"name":..,"params":"{平面JSON}"},..],"ocean":[..]}
+// 域隔离: 天空预设只存取天空域 (时间/昼夜/大气/云/降水), 海洋预设只存取
+// 海洋域 (波浪/水色/光学); 几何融合 (horizonV/edgeFade) 与总开关不随预设。
 // ---------------------------------------------------------------------------
-const Preset* builtinPresets(int* count) {
-    static const Preset presets[] = {
-        {"晴朗正午", []() {   // 晴朗正午
-            Params p;
-            p.timeOfDay = 13.5f; p.cloudCoverage = 0.15f; p.cloudDensity = 0.42f;
-            p.turbidity = 1.2f; p.fogDensity = 0.0f; p.starIntensity = 0.6f;
-            p.waveHeight = 0.35f; p.sunGlitter = 0.05f; p.moonPhase = 0.5f;
-            return p; }()},
-        {"多云", []() {                            // 多云
-            Params p;
-            p.timeOfDay = 15.0f; p.cloudCoverage = 0.58f; p.cloudDensity = 0.60f;
-            p.turbidity = 2.8f; p.fogDensity = 0.12f; p.cloudWind = 18.0f;
-            p.waveHeight = 0.55f;
-            return p; }()},
-        {"阴天", []() {                            // 阴天
-            Params p;
-            p.timeOfDay = 12.0f; p.cloudCoverage = 0.95f; p.cloudDensity = 0.85f;
-            p.turbidity = 6.0f; p.fogDensity = 0.35f; p.exposure = 0.92f;
-            p.sunGlitter = 0.13f; p.waveHeight = 0.7f; p.cloudWind = 24.0f;
-            p.precipKind = 1; p.precipIntensity = 0.35f;   // 细雨 (#9632/#9656)
-            return p; }()},
-        {"晨昏金辉", []() {    // 晨昏金辉
-            Params p;
-            p.timeOfDay = 17.7f; p.cloudCoverage = 0.40f; p.cloudDensity = 0.55f;
-            p.turbidity = 3.6f; p.fogDensity = 0.22f; p.starIntensity = 1.2f;
-            p.waveHeight = 0.5f; p.sunGlitter = 0.38f; p.moonPhase = 0.35f;
-            return p; }()},
-        {"暴风雨", []() {                // 暴风雨
-            Params p;
-            p.timeOfDay = 10.0f; p.cloudCoverage = 1.0f; p.cloudDensity = 0.95f;
-            p.turbidity = 8.0f; p.fogDensity = 0.65f; p.exposure = 0.85f;
-            p.cloudWind = 45.0f; p.cloudWindDir = 200.0f; p.cloudAltitude = 900.0f;
-            p.waveHeight = 1.4f; p.waveChoppy = 1.5f; p.sunGlitter = 0.15f;
-            p.foamAmount = 1.6f;
-            p.cloudEvolve = 0.9f;   // 风暴云翻滚 (#9649)
-            p.precipKind = 1; p.precipIntensity = 1.0f;   // 强降雨 (#9656 暴雨档删)
-            p.lightning = 0.7f;
-            return p; }()},
-        {"星空月夜", []() {    // 星空月夜
-            Params p;
-            p.timeOfDay = 0.5f; p.moonPhase = 0.5f; p.cloudCoverage = 0.12f;
-            p.cloudDensity = 0.35f; p.starIntensity = 1.8f; p.turbidity = 2.0f;
-            p.exposure = 1.25f; p.waveHeight = 0.22f; p.sunGlitter = 0.20f;
-            return p; }()},
-        {"晨雾湖面", []() {    // 晨雾湖面
-            Params p;
-            p.timeOfDay = 7.2f; p.fogDensity = 0.9f; p.turbidity = 6.5f;
-            p.cloudCoverage = 0.65f; p.cloudDensity = 0.6f; p.cloudAltitude = 700.0f;
-            p.waveHeight = 0.10f; p.waveChoppy = 0.5f; p.clarity = 0.7f;
-            p.sunGlitter = 0.18f; p.exposure = 1.05f;   // 反射强度=默认0.33(风主)
-            return p; }()},
-        {"日出黎明", []() {    // 日出黎明
-            Params p;
-            p.timeOfDay = 6.3f; p.cloudCoverage = 0.38f; p.cloudDensity = 0.5f;
-            p.turbidity = 3.4f; p.fogDensity = 0.35f; p.sunMaxElev = 40.0f;
-            p.waveHeight = 0.35f; p.sunGlitter = 1.5f; p.exposure = 1.1f;
-            return p; }()},
-        {"蓝调时刻", []() {    // 蓝调时刻 (日落后半小时)
-            Params p;
-            p.timeOfDay = 19.2f; p.cloudCoverage = 0.30f; p.cloudDensity = 0.45f;
-            p.turbidity = 2.2f; p.fogDensity = 0.18f; p.starIntensity = 1.4f;
-            p.exposure = 1.2f; p.waveHeight = 0.30f; p.sunGlitter = 0.6f;
-            return p; }()},
-        {"秋高气爽", []() {    // 秋高气爽 (通透蓝天)
-            Params p;
-            p.timeOfDay = 10.5f; p.cloudCoverage = 0.22f; p.cloudDensity = 0.38f;
-            p.turbidity = 1.8f; p.fogDensity = 0.05f; p.clarity = 0.75f;
-            p.exposure = 1.05f; p.waveHeight = 0.30f;
-            return p; }()},
-        {"乌云压境", []() {    // 乌云压境 (暴雨前奏)
-            Params p;
-            p.timeOfDay = 14.5f; p.cloudCoverage = 0.88f; p.cloudDensity = 0.9f;
-            p.turbidity = 6.5f; p.fogDensity = 0.5f; p.cloudWind = 38.0f;
-            p.exposure = 0.9f; p.waveHeight = 1.0f; p.waveChoppy = 1.3f;
-            p.cloudEvolve = 0.8f;   // 乌云滚动 (#9649)
-            p.precipKind = 1; p.precipIntensity = 0.45f;   // 细雨 (#9656)
-            p.lightning = 0.45f;   // 细雨+远雷 (#9632)
-            return p; }()},
-        {"雪夜静思", []() {    // 雪夜静思
-            Params p;
-            p.timeOfDay = 21.5f; p.moonPhase = 0.5f; p.cloudCoverage = 0.30f;
-            p.cloudDensity = 0.5f; p.starIntensity = 1.2f; p.turbidity = 2.2f;
-            p.fogDensity = 0.12f; p.exposure = 1.3f; p.waveHeight = 0.15f;
-            p.precipKind = 3;   // 降雪 (#9632)
-            return p; }()},
-        {"云海翻涌", []() {    // 云海翻涌 (#9649: 延时摄影级翻滚云海)
-            Params p;
-            p.timeOfDay = 11.5f; p.cloudCoverage = 0.92f; p.cloudDensity = 0.80f;
-            p.cloudAltitude = 550.0f; p.cloudThickness = 1300.0f;
-            p.cloudWind = 26.0f; p.cloudWindDir = 230.0f;
-            p.cloudEvolve = 2.6f;   // 高演化: 云体持续生长消亡
-            p.turbidity = 3.0f; p.fogDensity = 0.18f; p.exposure = 1.0f;
-            p.waveHeight = 0.5f; p.sunGlitter = 1.1f;
-            return p; }()},
-    };
-    if (count) *count = (int)(sizeof(presets) / sizeof(presets[0]));
-    return presets;
+namespace {
+std::vector<CustomPreset> g_skyPresets;
+std::vector<CustomPreset> g_oceanPresets;
+
+// 天空域字段 (skySection 面板全部可调项)
+void copySkyFields(Params& dst, const Params& src) {
+    dst.timeOfDay = src.timeOfDay;
+    dst.autoCycle = src.autoCycle;
+    dst.cycleSpeed = src.cycleSpeed;
+    dst.sunAzimuth = src.sunAzimuth;
+    dst.sunMaxElev = src.sunMaxElev;
+    dst.moonPhase = src.moonPhase;
+    dst.starIntensity = src.starIntensity;
+    dst.exposure = src.exposure;
+    dst.lightInfluence = src.lightInfluence;
+    dst.precipKind = src.precipKind;
+    dst.precipIntensity = src.precipIntensity;
+    dst.lightning = src.lightning;
+    dst.snowAmount = src.snowAmount;
+    dst.turbidity = src.turbidity;
+    dst.fogDensity = src.fogDensity;
+    dst.cloudCoverage = src.cloudCoverage;
+    dst.cloudDensity = src.cloudDensity;
+    dst.cloudAltitude = src.cloudAltitude;
+    dst.cloudThickness = src.cloudThickness;
+    dst.cloudWind = src.cloudWind;
+    dst.cloudWindDir = src.cloudWindDir;
+    dst.cloudDetail = src.cloudDetail;
+    dst.cloudEvolve = src.cloudEvolve;
 }
 
-void applyBuiltinPreset(int idx) {
-    int n = 0;
-    const Preset* ps = builtinPresets(&n);
-    if (idx < 0 || idx >= n) return;
-    bool sky = g_params.skyEnabled, ocean = g_params.oceanEnabled;
-    g_params = ps[idx].p;               // 预设重置全部视觉参数
-    g_params.skyEnabled = sky;          // 开关状态不随预设改变
-    g_params.oceanEnabled = ocean;
-    dbgPrint("[weather] preset %d (%s): time=%.1fh cov=%.2f turb=%.1f\n",
-             idx, ps[idx].name, g_params.timeOfDay, g_params.cloudCoverage,
-             g_params.turbidity);
+// 海洋域字段 (waterSection 面板可调项, 不含 oceanEnabled)
+void copyOceanFields(Params& dst, const Params& src) {
+    dst.waveHeight = src.waveHeight;
+    dst.waveLength = src.waveLength;
+    dst.waveChoppy = src.waveChoppy;
+    dst.waveDetail = src.waveDetail;
+    dst.waveSpeed = src.waveSpeed;
+    dst.camHeight = src.camHeight;
+    dst.waterShallowR = src.waterShallowR;
+    dst.waterShallowG = src.waterShallowG;
+    dst.waterShallowB = src.waterShallowB;
+    dst.waterDeepR = src.waterDeepR;
+    dst.waterDeepG = src.waterDeepG;
+    dst.waterDeepB = src.waterDeepB;
+    dst.foamAmount = src.foamAmount;
+    dst.reflectionStr = src.reflectionStr;
+    dst.refractionStr = src.refractionStr;
+    dst.clarity = src.clarity;
+    dst.sunGlitter = src.sunGlitter;
+    dst.cloudShadow = src.cloudShadow;
+    dst.rippleStr = src.rippleStr;
+    dst.shoreFoamWidth = src.shoreFoamWidth;
+}
+
+// 自动名 "基名N": 取现有同名前缀最大N+1 (防删除后重名)
+std::string autoPresetName(const std::vector<CustomPreset>& ps, const char* base) {
+    int maxN = 0;
+    size_t bl = strlen(base);
+    for (const auto& cp : ps) {
+        if (cp.name.size() > bl && cp.name.compare(0, bl, base) == 0)
+            maxN = (std::max)(maxN, atoi(cp.name.c_str() + bl));
+    }
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s%d", base, maxN + 1);
+    return buf;
+}
+} // namespace
+
+std::vector<CustomPreset>& skyPresets() { return g_skyPresets; }
+std::vector<CustomPreset>& oceanPresets() { return g_oceanPresets; }
+
+std::string customPresetsToJson() {
+    auto dump = [](const std::vector<CustomPreset>& ps) {
+        nlohmann::json a = nlohmann::json::array();
+        for (const auto& cp : ps)
+            a.push_back({{"name", cp.name}, {"params", cp.paramsJson}});
+        return a;
+    };
+    nlohmann::json j;
+    j["sky"] = dump(g_skyPresets);
+    j["ocean"] = dump(g_oceanPresets);
+    return j.dump();
+}
+
+bool loadCustomPresets(const std::string& json) {
+    g_skyPresets.clear();
+    g_oceanPresets.clear();
+    if (json.empty()) return true;
+    try {
+        nlohmann::json j = nlohmann::json::parse(json);
+        if (!j.is_object()) return false;
+        auto loadArr = [](const nlohmann::json& a, std::vector<CustomPreset>& out) {
+            if (!a.is_array()) return;
+            for (const auto& e : a) {
+                if (!e.is_object()) continue;
+                CustomPreset cp;
+                if (e.contains("name") && e["name"].is_string())
+                    cp.name = e["name"].get<std::string>();
+                if (e.contains("params") && e["params"].is_string())
+                    cp.paramsJson = e["params"].get<std::string>();
+                if (!cp.name.empty() && !cp.paramsJson.empty())
+                    out.push_back(std::move(cp));
+            }
+        };
+        if (j.contains("sky")) loadArr(j["sky"], g_skyPresets);
+        if (j.contains("ocean")) loadArr(j["ocean"], g_oceanPresets);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void persistCustomPresets() {
+    g_config.weatherCustomPresets = customPresetsToJson();
+    settingsSave();
+}
+
+void saveSkyPreset(const char* name) {
+    Params tmp;                   // 非域字段=默认值 (读取端缺省容忍)
+    copySkyFields(tmp, g_params);
+    g_skyPresets.push_back({
+        name && *name ? name : autoPresetName(g_skyPresets, "天空"),
+        paramsToJsonString(tmp)});
+    persistCustomPresets();
+}
+
+void applySkyPreset(int idx) {
+    if (idx < 0 || idx >= (int)g_skyPresets.size()) return;
+    Params tmp;
+    if (!paramsFromJsonString(g_skyPresets[idx].paramsJson, tmp)) return;
+    copySkyFields(g_params, tmp);   // 只覆盖天空域
+    dbgPrint("[weather] 应用天空预设 '%s'\n", g_skyPresets[idx].name.c_str());
+}
+
+void deleteSkyPreset(int idx) {
+    if (idx < 0 || idx >= (int)g_skyPresets.size()) return;
+    g_skyPresets.erase(g_skyPresets.begin() + idx);
+    persistCustomPresets();
+}
+
+void restoreSkyDefaults() {
+    Params d;
+    copySkyFields(g_params, d);
+}
+
+void saveOceanPreset(const char* name) {
+    Params tmp;
+    copyOceanFields(tmp, g_params);
+    g_oceanPresets.push_back({
+        name && *name ? name : autoPresetName(g_oceanPresets, "海洋"),
+        paramsToJsonString(tmp)});
+    persistCustomPresets();
+}
+
+void applyOceanPreset(int idx) {
+    if (idx < 0 || idx >= (int)g_oceanPresets.size()) return;
+    Params tmp;
+    if (!paramsFromJsonString(g_oceanPresets[idx].paramsJson, tmp)) return;
+    copyOceanFields(g_params, tmp);   // 只覆盖海洋域
+    dbgPrint("[weather] 应用海洋预设 '%s'\n", g_oceanPresets[idx].name.c_str());
+}
+
+void deleteOceanPreset(int idx) {
+    if (idx < 0 || idx >= (int)g_oceanPresets.size()) return;
+    g_oceanPresets.erase(g_oceanPresets.begin() + idx);
+    persistCustomPresets();
+}
+
+void restoreOceanDefaults() {
+    Params d;
+    copyOceanFields(g_params, d);
 }
 
 // ---------------------------------------------------------------------------
@@ -897,8 +964,8 @@ void registerEnv() {
                       [](double v) { params().horizonV = (float)v; },
                       "地平线图片v (负值=自动)");
     env.registerInt("weather.preset", nullptr,
-                    [](long long v) { applyBuiltinPreset((int)v); },
-                    "写入: 应用内置天气预设 0~6");
+                    [](long long v) { applySkyPreset((int)v); },
+                    "写入: 应用自定义天空预设 (索引越界忽略)");
     env.registerFloat("weather.dayFactor", [] { return state().dayF; }, nullptr,
                       "昼夜因子(只读)");
     env.registerFloat("weather.sunElevDeg",

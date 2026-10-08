@@ -443,7 +443,10 @@ public:
   // DX11模式: 在GL上下文中渲染粒子到FBO并读回像素
   // 调用前需已 glfwMakeContextCurrent 到GL窗口
   // 输出: pixelBuffer (RGBA, w*h*4)
-  bool renderToPixels(unsigned char *pixelBuffer, int w, int h, float dt);
+  // fishBuffer 非空 (#9888): 启用海洋分层 — FBO双附件MRT, 输出两份:
+  //   pixelBuffer=水上层(直绘), fishBuffer=水下层(海洋折射源); 均预乘RGBA
+  bool renderToPixels(unsigned char *pixelBuffer, int w, int h, float dt,
+                      unsigned char *fishBuffer = nullptr);
 
   // DX11零拷贝: 渲染到当前已绑定的FBO（不读回），返回是否有内容需叠加
   // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理

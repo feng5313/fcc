@@ -547,6 +547,15 @@ public:
     // 视角: 0=俯视 … 0.5=平视 … 1=仰视 (渲染 VS 绕 X 旋转)
     void setViewAngle(float a) { viewAngle_ = a; }
     float getViewAngle() const { return viewAngle_; }
+    // 海洋3D对齐 (#9888): 粒子3D位置 vs 海洋水面高度 → 水下权重(渲染分层)
+    //   a = (enable, camH_m, k_m/px, 0); b = (horizonV, fovV_rad, aspect, waveH_m)
+    //   c = 粒子域中心px→图片UV仿射 (iuv = pos.xy·c.xy + c.zw)
+    //   由 main_dx11 每帧计算注入 (worker GL线程消费); enable=0 → 全水上=现状
+    void setOceanAlign(const float a[4], const float b[4], const float c[4]) {
+        for (int i = 0; i < 4; i++) {
+            oceanAlignA_[i] = a[i]; oceanAlignB_[i] = b[i]; oceanAlignC_[i] = c[i];
+        }
+    }
     // 昆虫展示模式: 1=单粒子展示(头向上翅膀展平居中, 仅影响炫彩蝶渲染), 0=正式飞行
     void setInsectDisplayMode(bool m) { insectDisplayMode_ = m ? 1.0f : 0.0f; }
     bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
@@ -911,6 +920,9 @@ private:
     int worldW_ = 0, worldH_ = 0;
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
     float insectDisplayMode_ = 0.0f; // 1=单粒子展示模式(仅炫彩蝶头向上展平居中), 0=正式飞行
+    float oceanAlignA_[4] = {0, 0, 0, 0};  // 海洋3D对齐 (#9888) 见 setOceanAlign
+    float oceanAlignB_[4] = {0, 0, 1, 0};
+    float oceanAlignC_[4] = {0, 0, 0.5f, 0.5f};
 
     // === #2073/#9361: 鱼群取景与生物网格域 ===
     // 内置鱼群(type=Fish槽)且发射位置=全图(0)/全屏(5)在场 → 生物网格

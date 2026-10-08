@@ -110,6 +110,80 @@ static void sectionTitle(const char* title) {
 }
 
 // ============================================================================
+// 自定义预设区 (天空/海洋共用; 布局参考特效编辑面板 particle_ui)
+//   预设行: [名称按钮=应用][改名][删除]   编辑行: [输入框][确定][取消]
+//   尾行:   [保存为预设][恢复默认]
+// ============================================================================
+static void customPresetUI(bool sky) {
+    auto& presets = sky ? skyPresets() : oceanPresets();
+    static int  s_editIdx[2]   = {-1, -1};      // 正在改名的预设索引
+    static bool s_editFocus[2] = {false, false};
+    static char s_editBuf[2][128];
+    const int dom = sky ? 0 : 1;
+    const float contentW = ImGui::GetContentRegionAvail().x;
+    // 域级ID隔离: 天空/海洋区同画一个窗口, 控件label相同需ID栈分流
+    ImGui::PushID(sky ? "wsky" : "wocean");
+
+    for (int i = 0; i < (int)presets.size(); i++) {
+        ImGui::PushID(i);
+        if (s_editIdx[dom] == i) {
+            if (s_editFocus[dom]) {
+                ImGui::SetKeyboardFocusHere();
+                s_editFocus[dom] = false;
+            }
+            ImGui::PushItemWidth(contentW * 0.5f);
+            bool entered = ImGui::InputText(
+                "##wrename", s_editBuf[dom], sizeof(s_editBuf[dom]),
+                ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            if (ImGui::Button(_("确定"), ImVec2(44, 0)) || entered) {
+                s_editIdx[dom] = -1;
+                if (s_editBuf[dom][0]) {   // 空名=放弃修改
+                    presets[i].name = s_editBuf[dom];
+                    persistCustomPresets();
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("取消"), ImVec2(44, 0))) s_editIdx[dom] = -1;
+        } else {
+            if (ImGui::Button(presets[i].name.c_str(),
+                              ImVec2(contentW * 0.5f, 0))) {
+                if (sky) applySkyPreset(i);
+                else     applyOceanPreset(i);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("改名"), ImVec2(44, 0))) {
+                s_editIdx[dom] = i;
+                s_editFocus[dom] = true;
+                snprintf(s_editBuf[dom], sizeof(s_editBuf[dom]), "%s",
+                         presets[i].name.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("删除"), ImVec2(44, 0))) {
+                if (sky) deleteSkyPreset(i);
+                else     deleteOceanPreset(i);
+                ImGui::PopID();
+                break;   // 列表已变, 后续索引失效
+            }
+        }
+        ImGui::PopID();
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button(_("保存为预设"))) {
+        if (sky) saveSkyPreset(nullptr);
+        else     saveOceanPreset(nullptr);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_("恢复默认"))) {
+        if (sky) restoreSkyDefaults();
+        else     restoreOceanDefaults();
+    }
+    ImGui::PopID();
+}
+
+// ============================================================================
 // 天空分区: 总开关 + 预设 + 时间昼夜 + 大气 + 体积云
 // (局部物体属性=天空 / 独立面板共用)
 // ============================================================================
@@ -120,18 +194,9 @@ void skySection() {
     // #9750: "动态天空"勾选框移除 (风主指示, 天气面板+局部物理属性面板同源) —
     // 天空特效由「天空」线框存在与否决定 (线框即开关, 与布料/水面特效一致),
     // 派生在 weather::frameUpdate 完成
-    // ── 天气预设 ──
-    sectionTitle(_("天气预设"));
-    {
-        int n = 0;
-        const Preset* ps = builtinPresets(&n);
-        float btnW = (ImGui::GetContentRegionAvail().x - 8.0f * 3) / 4.0f;
-        for (int i = 0; i < n; i++) {
-            if (i > 0 && i % 4 != 0) ImGui::SameLine();
-            if (ImGui::Button(_(ps[i].name), ImVec2(btnW, 0)))
-                applyBuiltinPreset(i);
-        }
-    }
+    // ── 天空预设 (用户自定义; 保存/恢复默认/应用/改名/删除) ──
+    sectionTitle(_("天空预设"));
+    customPresetUI(true);
     ImGui::Separator();
 
     // ── 时间 / 昼夜 ──
@@ -213,6 +278,11 @@ void skySection() {
 // ============================================================================
 void waterSection() {
     Params& p = params();
+
+    // ── 海洋预设 (风主钦定: 置于水面模式上方; 保存/恢复默认/应用/改名/删除) ──
+    sectionTitle(_("海洋预设"));
+    customPresetUI(false);
+    ImGui::Separator();
 
     // 模式: 海洋(3D水体) / 水波(经典涟漪特效) — RadioButton 需 int* 目标
     sectionTitle(_("水面模式"));

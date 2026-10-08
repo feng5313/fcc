@@ -24,6 +24,18 @@ uniform int uEmitterWindCount;
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)
 uniform vec4 uTypeVfx[64]; // 雪花蓬松→尺寸等 (含type16昆虫; [64]动态类型)
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
+// ── 海洋3D对齐 (#9888): 同 vs_particle_mesh — 类型高度域(对齐海洋世界y)
+uniform vec2 uWorldScreen;   // 世界域尺寸(粒子pos坐标域)
+uniform vec4 uOceanAlignA;   // x=enable, y=camH(m), z=k(m/px), w=保留
+uniform vec4 uOceanAlignB;   // x=horizonV, y=fovV(rad), z=aspect, w=waveHeight(m)
+uniform vec4 uOceanAlignC;   // 粒子域中心px→图片UV仿射: iuv = pos.xy·C.xy + C.zw
+// billboard全为空中实体 (鱼走mesh pass): 恒水上; 仅水花/涟漪环贴波面上方
+float oceanTypeHeightBB(uint type) {
+    if (type == 14u || type == 15u) return 0.8;   // 水花/涟漪环
+    if (type == 9u) return 8.0;                    // 闪电
+    if (type == 13u) return 10.0;                  // 烟花
+    return 3.0;                                    // 雨/雪/火星/火等: 低空
+}
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vFlipScale;
 out float vBlink;
@@ -32,6 +44,7 @@ out float vSplash;
 flat out uint vType;
 flat out int vAtlasColor; // 1=随机模型: 用贴图色, 禁止伪青色哨兵
 flat out float vBillRs; // billboard 半宽(像素), 供闪电 3px 热芯
+out float vUnder;       // 海洋水下权重 (#9888): 1=水下(折射层)
 vec3 typeClassicRGB(uint type){
     if(type==4u) return vec3(1.00, 0.28, 0.04); // 火星橙红 (hue18,s0.95,l0.62)
     if(type==5u) return vec3(0.55, 0.42, 0.30); // 飞鸟暖棕 (hue30,s0.40,l0.60; 随机模型时由贴图主导)
@@ -55,7 +68,7 @@ void main(){
     int pi=int(bbIdx[gl_InstanceID]);
     // bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
     if(pi==int(0xffffffff)){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;vUnder=0.0;return;
     }
     int base=pi*32; // 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
@@ -355,6 +368,14 @@ void main(){
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
+    // ── 海洋3D水下判定 v2 (#9888 坐标对齐): billboard类型高度域 vs 波面
+    //    (雨/雪/火星恒水上直绘, 入水由涟漪/水花表现; 水花贴波面上方)
+    if (uOceanAlignA.x > 0.5) {
+        float yW = oceanTypeHeightBB(type);
+        vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
+    } else {
+        vUnder = 0.0;
+    }
     vBillRs = max(rs, 1.0);
     vUV = (type==10u && gl_VertexID < FIRE_VERTS) ? uvq : qu[vi];
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;

@@ -1,0 +1,8 @@
+[Z6c t=  2647ms] part1-B鍝戝抚瀹屾垚(楸肩兢鐖嗗彂+蹇�娓叉煋) rendered=1 3840x2160 鑰�36ms
+[Z6c t=  2647ms] part1瀹屾垚 鈫� 楸煎彲鏄剧ず(绛変富寰�鐜痗onsume)
+[Plugin] [Lua print] [papers] shader娉ㄥ叆: vs_type_deform=true cs_paper_aero=true fs_paper_color=true (gen=9/9/9)[pwFrame#1] GL鏍稿績=18.1ms rendered=1 0x1024
+[pwFrame#2] GL鏍稿績=4.3ms rendered=1 0x1024
+[pwFrame#3] GL鏍稿績=7.9ms rendered=1 0x1024
+[pwFrame#18] GL鏍稿績=71.1ms rendered=1 0x1024
+[pwFrame#20] GL鏍稿績=53.7ms rendered=1 0x1024
+[pwFrame#967] GL鏍稿績=72.6ms rendered=1 0x1024

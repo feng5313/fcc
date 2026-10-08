@@ -599,13 +599,13 @@ bool ParticleSystem::init(int maxParticles) {
     // ---- 创建计数器SSBO ----
     // [0]=freeCount, [1]=aliveCount, [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
     // [70]=fwRing, [71..80]=fwKindAlive[10], [81]=maxLiveSlot, [82]=liveCount
-    // [83..86]=bio统计, [87]=废弃旧全局头鱼槽, [88..133]=每物种头鱼槽x46
-    // (内置0..9→[88..97], 动态speciesQ256..291→[98..133]), [134..135]留余量.
+    // [83..86]=bio统计, [87]=schoolDisband, [88..501]=头鱼槽: 物种×9空间zone
+    // (#2100多群: 内置0..9→9槽/种, 动态speciesQ256..291→9槽/种), [502..505]留余量.
     // emitterAlive 64槽与发射器SSBO容量同步(否则动态类型36变体分组
     // 发射器 em≥32 越界写踩 fwSfx/fwRing = 配额门控失效超发)。
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-std::vector<uint32_t> counters(136, 0); // 136=头鱼槽46+余量(快照cntSnap[88]路径不动, 不缩减)
+std::vector<uint32_t> counters(506, 0); // 506=头鱼槽414(46物种×9zone)+余量(快照cntSnap[88]路径不动, 不缩减)
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
@@ -746,11 +746,11 @@ std::vector<uint32_t> counters(136, 0); // 136=头鱼槽46+余量(快照cntSnap[
     uint32_t initAlive[16] = {}; // 全零
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAlive), initAlive, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    // 2Hz统计异步读中转buffer (136 uint, 与counterSSBO同构;
-    // 头鱼槽[88..133]每物种一槽+余量2 → 136)
+    // 2Hz统计异步读中转buffer (506 uint, 与counterSSBO同构;
+    // 头鱼槽[88..501]物种×9空间zone(#2100多群)+余量4 → 506)
     glGenBuffers(1, &gpu_->counterReadSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterReadSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 136 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 506 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     // compact分类计数异步回读中转 [meshAlive,bbAlive,hailAlive,fishAlive]
     glGenBuffers(1, &gpu_->counterAliveReadSSBO);
@@ -1438,9 +1438,9 @@ void ParticleSystem::killAllParticles() {
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     maxParticles_ * sizeof(uint32_t), freeIndices.data());
 
-// 重置计数器: freeCount=maxParticles, 其余清零(含每物种头鱼槽[88..133])
+// 重置计数器: freeCount=maxParticles, 其余清零(含头鱼槽[88..501])
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(136, 0);
+    std::vector<uint32_t> counters(506, 0);
     counters[0] = (uint32_t)maxParticles_;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     counters.size() * sizeof(uint32_t), counters.data());
@@ -5349,6 +5349,13 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
+        // 海洋3D对齐 (#9888): VS水下判定 uniforms
+        loc = myGetUniformLocation(meshProgram_, "uOceanAlignA");
+        if (loc >= 0) myUniform4fv(loc, 1, oceanAlignA_);
+        loc = myGetUniformLocation(meshProgram_, "uOceanAlignB");
+        if (loc >= 0) myUniform4fv(loc, 1, oceanAlignB_);
+        loc = myGetUniformLocation(meshProgram_, "uOceanAlignC");
+        if (loc >= 0) myUniform4fv(loc, 1, oceanAlignC_);
         // 世界域尺寸 — VS鱼群透视cameraDist/focalLen消费
         // (pos是世界域坐标, RT尺寸≠世界尺寸时persp跳变; worldW_≤0回退RT)
         loc = myGetUniformLocation(meshProgram_, "uWorldScreen");
@@ -5695,6 +5702,17 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         glUseProgram(gpu_->renderProgram);
         loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
+        // 海洋3D对齐 (#9888): VS水下判定 uniforms + 世界域尺寸
+        loc = myGetUniformLocation(gpu_->renderProgram, "uOceanAlignA");
+        if (loc >= 0) myUniform4fv(loc, 1, oceanAlignA_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uOceanAlignB");
+        if (loc >= 0) myUniform4fv(loc, 1, oceanAlignB_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uOceanAlignC");
+        if (loc >= 0) myUniform4fv(loc, 1, oceanAlignC_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uWorldScreen");
+        if (loc >= 0) myUniform2f(loc,
+                                  (float)(worldW_ > 0 ? worldW_ : screenW_),
+                                  (float)(worldH_ > 0 ? worldH_ : screenH_));
         loc = myGetUniformLocation(gpu_->renderProgram, "uTextureAtlas");
         myUniform1i(loc, 0);
         loc = myGetUniformLocation(gpu_->renderProgram, "uAtlasCount");

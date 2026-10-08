@@ -2798,6 +2798,10 @@ int main(int argc, char **argv) {
   static uint32_t s_particleTex = 0;
   static int s_particleTexW = 0, s_particleTexH = 0;
   static bool s_particleTexIsStreaming = false;
+  // #9888 水下层纹理 (海洋折射源 t5): MRT attachment1 像素上传;
+  // 生命周期跟随 s_particleTex (rendered=false 时一并销毁)
+  static uint32_t s_fishTex = 0;
+  static int s_fishTexW = 0, s_fishTexH = 0;
   // 全屏粒子流式纹理 — 主线程consume上传(dx11UpdateTexture)后经
   // DComp合成交换链GPU呈现(dx11FsOverlayEnsure/Present), 零CPU拉伸零UPLW
   static uint32_t s_fsParticleTex = 0;
@@ -2833,6 +2837,7 @@ int main(int argc, char **argv) {
   struct PwResult {
     bool rendered = false; bool usedInterop = false; int w = 0, h = 0;
     bool fsRendered = false; int fsW = 0, fsH = 0;
+    bool fishRendered = false;   // #9888 水下层有效 (MRT attachment1)
   };
   static PwResult s_pwResult;            // worker最新帧产出(主线程消费)
   static uint64_t s_pwResultSeq = 0;     // worker完成序号
@@ -2844,6 +2849,13 @@ int main(int argc, char **argv) {
   static std::vector<std::function<void()>> s_pwJobs;  // 一次性GL任务队列
   static uint8_t* s_pwPx = nullptr;      // PBO路径共享像素buffer(worker写/主读)
   static int s_pwPxSize = 0;
+  static uint8_t* s_fishPwPx = nullptr;  // #9888 水下层像素buffer(worker写/主读)
+  static int s_fishPwPxSize = 0;
+  // #9888 海洋折射分层: 主线程每帧更新 (worker GL核心读取; 标量宽松一致)
+  static bool s_oceanSplit = false;
+  // 对齐参数 a=(enable,camH,k,0) b=(horizonV,fovV,aspect,waveH):
+  // 主线程合成段写 / worker setOceanAlign读 (值平缓, 撕裂帧无感)
+  static float s_oceanAlignParams[8] = {};
   static uint8_t* s_fsPwPx = nullptr;    // 全屏粒子RT像素buffer(worker写/主读)
   static int s_fsPwPxSize = 0;
   // 投递一次性GL任务(任意线程; 主线程面板/切图/热重载路径)
@@ -2931,6 +2943,14 @@ int main(int argc, char **argv) {
     // 消费; 与RT尺寸(图片AABB量化)分离(RT泄漏进物理=4K鱼速缩到27%)。
     if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
       particles::g_particleSystem->setWorldScreenSize(g_dx11.width, g_dx11.height);
+    // #9888 海洋3D对齐注入: 主线程语义参数 + RT域→图片UV仿射
+    // (粒子RT=图片AABB 1:1 → iuv.x=0.5+pos.x/Wrt, iuv.y=0.5-pos.y/Hrt)
+    if (particles::g_particleSystem) {
+      float c[4] = { 1.0f / (std::max)(particleW, 1),
+                    -1.0f / (std::max)(particleH, 1), 0.5f, 0.5f };
+      particles::g_particleSystem->setOceanAlign(&s_oceanAlignParams[0],
+                                                 &s_oceanAlignParams[4], c);
+    }
     static bool s_fboFuncsInitCore = false;
     if (!s_fboFuncsInitCore) {
       initFBOFuncs();
@@ -3001,7 +3021,9 @@ int main(int argc, char **argv) {
       // ---- 零拷贝路径 (仅legacy; interop的NV mutex/GL lock与主线程DXGI
       // Present并发会驱动级死锁(t=10s冻结于present段),
       // worker模式强制PBO: 无interop/无共享DX纹理/worker零D3D调用) ----
-      if (!s_pwMode &&
+      // #9888 海洋分层例外: interop FBO单附件无法承载MRT水下层 → 分层
+      // 帧强制走PBO (worker模式本就恒PBO, 仅legacy+海洋受影响)
+      if (!s_pwMode && !s_oceanSplit &&
           (s_particleInterop.available || s_particleInterop.dxDevice)) {
         if (!s_particleInterop.available)
           particleInteropOpen(s_particleInterop);
@@ -3063,9 +3085,20 @@ int main(int argc, char **argv) {
           s_pwPx = new uint8_t[need];
           s_pwPxSize = need;
         }
+        // #9888 海洋分层: 水下层像素buffer (MRT attachment1)
+        uint8_t* fishPx = nullptr;
+        if (s_oceanSplit) {
+          if (need > s_fishPwPxSize) {
+            delete[] s_fishPwPx;
+            s_fishPwPx = new uint8_t[need];
+            s_fishPwPxSize = need;
+          }
+          fishPx = s_fishPwPx;
+        }
         coreTag("pre-mainpass");
         r.rendered = particles::g_particleUI->renderToPixels(
-            s_pwPx, particleW, particleH, particleDt);
+            s_pwPx, particleW, particleH, particleDt, fishPx);
+        r.fishRendered = r.rendered && fishPx != nullptr;
         coreTag("main-pass");
         // 像素写入完成后由主线程consume消费(互斥由doneSeq先后序保证:
         // 主线程consume严格先于下一次post, worker此点空闲)
@@ -3128,6 +3161,25 @@ int main(int argc, char **argv) {
       if (s_particleTex)
         dx11UpdateTexture(s_particleTex, s_pwPx, r.w, r.h);
       s_particleUseInteropFlip = false;
+      // #9888 水下层: 同款streaming纹理 (鱼层像素=渲染worker写出)
+      if (r.fishRendered && s_fishPwPx) {
+        if (s_fishTex && (s_fishTexW != r.w || s_fishTexH != r.h)) {
+          dx11DestroyTexture(s_fishTex);
+          s_fishTex = 0;
+        }
+        if (!s_fishTex) {
+          s_fishTex = dx11CreateStreamingTexture(r.w, r.h);
+          s_fishTexW = r.w;
+          s_fishTexH = r.h;
+        }
+        if (s_fishTex)
+          dx11UpdateTexture(s_fishTex, s_fishPwPx, r.w, r.h);
+      } else if (s_fishTex) {
+        // 分层关闭/鱼层无产出: 清除 (防旧鱼残影滞留折射)
+        dx11DestroyTexture(s_fishTex);
+        s_fishTex = 0;
+        s_fishTexW = s_fishTexH = 0;
+      }
     } else {
       // 未渲染帧: 保帧(#9400自动消除UI闪烁修复) — 粒子层仍有内容
       // (发射器在场或有活粒子)时保留上帧纹理继续合成, 单帧渲染跳过
@@ -3148,6 +3200,12 @@ int main(int argc, char **argv) {
         if (s_keepLogged++ < 8)
           dbgPrint("[particle_path] rendered=false保帧(layerAlive=%d %dx%d)\n",
                    (int)layerAlive, s_particleTexW, s_particleTexH);
+      }
+      // #9888 水下层跟主层同生命周期: 层死亡销毁 (防死帧鱼残影滞留折射)
+      if (s_fishTex && !layerAlive) {
+        dx11DestroyTexture(s_fishTex);
+        s_fishTex = 0;
+        s_fishTexW = s_fishTexH = 0;
       }
     }
     // ===== 全屏粒子第二RT呈现 — DComp合成交换链 =====
@@ -4416,6 +4474,7 @@ int main(int argc, char **argv) {
   {
     weather::registerWeatherKeybinds();
     weather::registerEnv();
+    weather::loadCustomPresets(g_config.weatherCustomPresets);  // 用户自定义预设
   }
   double tPluginEnd = platformGetTime();
 
@@ -6687,6 +6746,41 @@ int main(int argc, char **argv) {
         dx11ripples::frame(mx, my, inside, down, rp);
       }
 
+      // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
+      //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
+      s_oceanSplit = dx11ocean::shouldRun();
+      {
+        float oa[8] = {};
+        if (s_oceanSplit) {
+          const weather::Params& wp = weather::params();
+          const weather::State& wst = weather::state();
+          const float fovV = 62.0f * 3.14159265f / 180.0f;   // ocean CB 同源
+          float uMin, vMin, uMax, vMax;
+          float vC = 0.75f;   // mask不可用兜底: 水域典型中带
+          if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
+                                       uMax, vMax))
+            vC = (vMin + vMax) * 0.5f;
+          const float sinWm = sinf((wst.horizonV - vC) * fovV);
+          float aspect = g_viewer.isRotated90()
+              ? (float)g_viewer.baseH / (std::max)((float)g_viewer.baseW, 1.0f)
+              : (float)g_viewer.baseW / (std::max)((float)g_viewer.baseH, 1.0f);
+          // 水域中心在地平线下足够深才启用 (否则全水上=现状折射关闭)
+          if (sinWm < -0.05f && g_dx11.height > 16) {
+            float cPx = 2.0f * (float)g_dx11.height;   // 粒子相机距离(显示域高×2)
+            // 锚定: 贴屏浅层最近端 z=+0.14C 恰在水面 (y=0), 浅层主体(z≤0)
+            // 沉水下~0.16·camH — 鱼域整体水下✓, 比例与分辨率无关
+            oa[0] = 1.0f;
+            oa[1] = wp.camHeight;
+            oa[2] = wp.camHeight / (cPx * 0.86f * (-sinWm));   // k m/px
+            oa[4] = wst.horizonV;
+            oa[5] = fovV;
+            oa[6] = aspect;
+            oa[7] = (std::max)(wp.waveHeight, 0.05f);   // 波高软过渡带(m)
+          }
+        }
+        for (int i = 0; i < 8; i++) s_oceanAlignParams[i] = oa[i];
+      }
+
       // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —
       //    海洋pass在其水面mask内重绘水面(折射采样下方场景), 粒子合成
       //    先于海洋 → 鱼群落入折射底部=水下观感; 雨丝入水即隐(交互波纹
@@ -6711,6 +6805,8 @@ int main(int argc, char **argv) {
       // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
       // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
       // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
+      // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
+      // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
       // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
       if (dx11ocean::shouldRun()) {
         static int s_noPart = -1;
@@ -6720,8 +6816,8 @@ int main(int argc, char **argv) {
             if (*e) s_noPart = atoi(e);
         }
         dx11ocean::setParticleOverlay(
-            (s_particleTex && !s_noPart) ? dx11GetTextureSRV(s_particleTex) : nullptr,
-            s_particleUseInteropFlip, partOX, partOY, partOW, partOH);
+            (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr,
+            false, partOX, partOY, partOW, partOH);
       }
 
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
@@ -6731,16 +6827,12 @@ int main(int argc, char **argv) {
           !g_viewer.imageHidden && dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
-        // 天气粒子水面直绘 (#9656五轮): 海洋pass重绘水面mask区域会覆盖先行
-        // 的overlay合成 → 雪/雨/雹在水面上"被海洋遮挡"; 海洋帧后在水面mask
-        // 内再直绘一层。 map8=图片放置 (与makeImageXform同公式)。
-        // #9888 鱼群重影根修 (风主: 海洋折射导致水中鱼群重影, 鱼本体无折射):
-        // 直绘的是整份overlay纹理 — 鱼群也被无折射直绘在海洋输出之上, 与
-        // 折射采样副本 (波浪位移) 错位 = 重影, 且鱼本体无折射。此直绘只为
-        // 降水粒子 (雨/雪/雹在空中, 必须浮于水面之上); gate 改为仅降水激活
-        // — 无雨雪时鱼群只走折射通路 (折射生效且无重影)。雨+鱼并存时鱼仍有
-        // 直绘副本 (overlay单纹理无法按发射器分离, 罕见组合维持原trade-off)。
-        if (s_particleTex && weather::params().precipKind != 0) {
+        // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
+        // 海洋pass重绘水面mask区域覆盖先行overlay合成 → 在水面mask内再
+        // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
+        // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
+        // map8=图片放置 (与makeImageXform同公式)。
+        if (s_particleTex) {
           if (ID3D11ShaderResourceView* wmask =
                   fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
             float scX2 = (float)g_dx11.width /
@@ -7040,6 +7132,11 @@ int main(int argc, char **argv) {
         s_particleTexW = 0;
         s_particleTexH = 0;
         s_pwPxSize = 0;   // (buffer容量保留, 复位标记)
+        if (s_fishTex) {                  // 水下层一并清理 (#9888)
+          dx11DestroyTexture(s_fishTex);
+          s_fishTex = 0;
+          s_fishTexW = s_fishTexH = 0;
+        }
         if (s_fsParticleTex) {                // FS纹理一并清理
           dx11DestroyTexture(s_fsParticleTex);
           s_fsParticleTex = 0;
@@ -7550,6 +7647,11 @@ int main(int argc, char **argv) {
           dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;
         s_particleTexW = 0; s_particleTexH = 0;
+        if (s_fishTex) {                  // 水下层一并清理 (#9888)
+          dx11DestroyTexture(s_fishTex);
+          s_fishTex = 0;
+          s_fishTexW = s_fishTexH = 0;
+        }
       }
 
       // 粒子纹理叠加已前移至涟漪后/海洋前 (#9657 鱼群水下: 海洋折射底部

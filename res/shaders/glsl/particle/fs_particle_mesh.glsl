@@ -82,7 +82,17 @@ uniform vec4 uRippleE;         // [0, 0, active, 0]
 // 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
 // vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
 // vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
-out vec4 fragColor;
+// ── 海洋分层输出 (#9888 MRT): 水上层(直绘) + 水下层(海洋折射源) ──
+// 预乘色按 vUnder 权重分写两附件 (各自 over 混合, 数学与单层严格一致);
+// 非海洋模式 vUnder≡0 → 水下层恒0, 水上层=旧单层字节等效。
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out vec4 fragUnder;
+in float vUnder;
+void fragSet(vec4 c){
+    float u = clamp(vUnder, 0.0, 1.0);
+    fragColor = vec4(c.rgb * (1.0 - u), c.a * (1.0 - u));
+    fragUnder = vec4(c.rgb * u, c.a * u);
+}
 vec3 fshsl(float h,float l,float s){
  float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
  vec3 rgb;
@@ -1724,12 +1734,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // IGN dither会在云内部产生可见格纹, 保持纯净输出
     float aOut=clamp(a, 0.0, 1.0);
     if(aOut<0.002)discard;
-    fragColor=vec4(col*aOut, aOut);
+    fragSet(vec4(col*aOut, aOut));
   } else {
    if(a<0.004)discard;
    // 闪电: 非预乘, 配合 SRC_ALPHA,ONE 只乘一次 a
-   if(vType==9u) fragColor=vec4(rgb * atmosW, clamp(a,0.0,1.0));
-   else fragColor=vec4(rgb*a, a);
+   if(vType==9u) fragSet(vec4(rgb * atmosW, clamp(a,0.0,1.0)));
+   else fragSet(vec4(rgb*a, a));
   }
   return;
  }
@@ -1759,7 +1769,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             // alpha提高50%(保证光晕可见)
             float a = haloF * (0.25 + gs * 0.18) * 1.5;
             if(a < 0.005) discard;
-            fragColor = vec4(rgb * a, a); // premultiplied over blend
+            fragSet(vec4(rgb * a, a)); // premultiplied over blend
             return;
         }
         // 非发光昆虫或身体部分: halo pass跳过
@@ -1819,7 +1829,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
         a *= (1.0 - vein*0.15);
         if(a < 0.005) discard;
-        fragColor = vec4(col*a, a);
+        fragSet(vec4(col*a, a));
        return;
        }
         // === 翅膀贴图采样: 飞鸟走 TEX_FLY_BASE; 凤蝶等走内嵌PNG slot ===
@@ -2093,7 +2103,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异
         // 归一化会把增亮的眩光斑点压回1.0, 抹掉明暗对比
         col = clamp(col, 0.0, 4.0);
-        fragColor = vec4(col*a, a);
+        fragSet(vec4(col*a, a));
         return;
       } else if(vType==5u){
        // 飞鸟非翅部件: 物种 albedo, 着色参数与凤蝶身体完全相同
@@ -2180,7 +2190,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
        // 与凤蝶身体同一行 pbrShadeMesh 参数 (isv==1 蝴蝶身体)
        col = pbrShadeMesh(col, shadeUV, vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
        if(vAtlasColor == 0 && utag >= 4.0) col += vColor.rgb * vRim * 0.3;
-       fragColor = vec4(col*bodyA, bodyA);
+       fragSet(vec4(col*bodyA, bodyA));
        return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
@@ -2254,7 +2264,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           bodyCol += vColor.rgb * vRim * 0.3;
           if(vGlow>0.01) bodyCol += vColor.rgb * vGlow * 0.5;
          }
-        fragColor=vec4(bodyCol*bodyA,bodyA);
+        fragSet(vec4(bodyCol*bodyA,bodyA));
         return;
       } else if(utag >= 4.0) {
        // === 复眼: 光泽球体 (增亮+强高光) ===
@@ -2271,7 +2281,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         eyeCol = vColor.rgb * (0.7 + vLight * 0.35);
        }
        if(vGlow > 0.01) eyeCol += vColor.rgb * vGlow * 0.3;
-       fragColor = vec4(eyeCol * bodyA, bodyA);
+       fragSet(vec4(eyeCol * bodyA, bodyA));
        return;
       } else if(utag >= 2.55) {
        // === 腿 (增亮+分节高光) ===
@@ -2298,7 +2308,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
        } else {
         legCol = vColor.rgb * (0.5 + vLight * 0.5);
        }
-       fragColor = vec4(legCol * bodyA, bodyA);
+       fragSet(vec4(legCol * bodyA, bodyA));
        return;
       } else {
        // === 触角 (增亮+末端球杆) ===
@@ -2324,7 +2334,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
        } else {
         antCol = vColor.rgb * (0.5 + vLight * 0.5);
        }
-        fragColor = vec4(antCol * bodyA, bodyA);
+        fragSet(vec4(antCol * bodyA, bodyA));
         return;
        }
    }
@@ -2480,7 +2490,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // =特定角度穿模, 深度测试兜底浅背面, 薄片/弯曲flank/胸鳍
     // 摆动面(±0.6~0.7)永不误剔, 仅深背面(端面/远侧壁<-0.75)保留过度绘制优化
     if(isBodyU && dot(normalize(vNormalTrueVS), toCamFish) < -0.75){
-        fragColor = vec4(0.0);
+        fragSet(vec4(0.0));
         return;
     }
     // 不做鳍膜双面受光旁路补偿 — 光照全部在pbrShadeMesh内vNormalVS双面
@@ -2726,7 +2736,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
     // 群鱼半透明暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹
     // if(fsv>=5) a*=0.86;
-    fragColor=vec4(body*a,a);
+    fragSet(vec4(body*a,a));
     return;
    }
    // 雪雹实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
@@ -2854,7 +2864,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白(激波白炽1.6)
   }
   if(a<0.005)discard;
-  fragColor=vec4(col*a,a);
+  fragSet(vec4(col*a,a));
   return;
  }
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
@@ -2883,5 +2893,5 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    // @LUA_INJECT:fs_paper_color
    // 透明discard在注入后: 注入可覆写a(粒子alpha全权, tc.a仅质感)
    if(a<0.005)discard;
-   fragColor=vec4(col*a,a);
+   fragSet(vec4(col*a,a));
   }
