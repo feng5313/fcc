@@ -666,9 +666,11 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     float ang = sqrt(max(2.0 * (1.0 - mu), 0.0));
     if (ang > 1.6) return 0.0;                      // 远场零贡献
     float hz = saturate((turbidity - 0.8) / 9.2);
-    // 宽halo: Mie前向散射 — 低浊紧贴(30衰减), 高浊大范围(14)+远场雾霭
-    float halo = exp(-ang * lerp(30.0, 14.0, hz)) * (0.55 + 0.55 * hz)
-               + exp(-ang * 6.0) * 0.10 * (0.3 + 0.7 * hz);
+    // 宽halo: Mie前向散射 (#风主 无效果根修: 旧衰减30/14=可见范围仅~3°,
+    // 参考 sun1/sun2 需 20°+ 大晕) — 低浊紧贴(12=半衰3.3°), 高浊大弥散
+    // (6=半衰6.6°); 远场雾霭辉光 (3.5 衰减, 30°+ 渐进亮化融入天空)
+    float halo = exp(-ang * lerp(12.0, 6.0, hz)) * (0.9 + 0.7 * hz)
+               + exp(-ang * 3.5) * 0.16 * (0.3 + 0.7 * hz);
     // 内晕: 盘→halo 过渡 (无环带)
     float inner = exp(-ang * 110.0) * 1.4;
     // ── 动态云隙光: 沿太阳→像素角路径积分云透明度 ──
@@ -691,12 +693,13 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
             Tsum -= sunCloudA(normalize(lerp(sd, rd, t)));
         }
         float T = saturate(1.0 + Tsum / n);
-        // 径向衰减随浊度放慢 (高浊=长光柱), 强度∝散射介质密度;
-        // 标定: 云缝处峰~1.5 HDR, 17° 处 ~0.35 (sun2 可见光柱延伸)
-        rays = T * exp(-ang * lerp(8.0, 3.5, hz)) * (1.1 + 1.8 * hz);
+        // 径向衰减随浊度放慢 (#风主 无效果根修: 旧 8/3.5 衰减=光柱 15°
+        // 即灭, 参考 sun1/sun2 星芒延伸 45°+) — 低浊 5.5 / 高浊 2.6;
+        // 峰值 1.3+2.2hz (晴空 T≈1 时 ang=0.1 处 ~1.1 HDR = 大范围渐变晕)
+        rays = T * exp(-ang * lerp(5.5, 2.6, hz)) * (1.3 + 2.2 * hz);
     }
-    // 峰~5 HDR (<盘60): tonemap 后晕心近白, 云隙光柱随云动态
-    return trans * (halo + inner + rays) * elevK * 2.6;
+    // 峰~6 HDR (<盘60): tonemap 后晕心近白, 云隙光柱随云动态
+    return trans * (halo + inner + rays) * elevK * 3.0;
 }
 
 
