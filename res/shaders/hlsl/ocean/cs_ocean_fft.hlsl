@@ -2,8 +2,9 @@
 // ============================================================================
 // cs_ocean_fft.hlsl — FFT 海洋波场 compute 管线 (#2100 GodotOceanWaves 移植)
 //
-// 一个文件 6 个 entry, 编译期以 PASS_* 宏选择 (dx11_ocean_fft.cpp 注入):
-//   PASS_SPECTRUM   JONSWAP+TMA 谱 + Hasselmann 方向扩展 → h0(k) 谱纹理
+// 一个文件 7 个 entry, 编译期以 PASS_* 宏选择 (dx11_ocean_fft.cpp 注入):
+//   PASS_SPECTRUM   JONSWAP+TMA 谱 + Hasselmann 方向扩展 → h0(k) 目标谱
+//   PASS_EVOLVE     当前谱指数趋近目标谱 (参数过渡平滑, 波面连续变形)
 //   PASS_MODULATE   h(k,t)=h0·e^{iωt}+conj(h0(-k))·e^{-iωt} + 4 谱打包
 //   PASS_BUTTERFLY  Stockham 蝴蝶因子表 (初始化一次)
 //   PASS_FFT        行 IFFT (groupshared ping-pong)
@@ -152,6 +153,31 @@ void main(uint3 gid : SV_DispatchThreadID) {
     int3 coord = int3(gid.xy, (int)c3.x);
     specU[coord] = float4(getSpectrumAmp(id0, dims),
                           conjc(getSpectrumAmp(id1, dims)));
+}
+
+#elif defined(PASS_EVOLVE)
+// ============================================================================
+// PASS_EVOLVE — 当前谱指数趋近目标谱 (参数过渡平滑)
+//   dispatch (N/16)²×1: 单 cascade 层 (cb 传 layer); 收敛率编译期常量。
+//   seed 固定 → 新旧谱 h0(k) 相位结构相同, lerp 复振幅 = 幅度线性插值,
+//   波面连续变形零跳变; h0(-k) 共轭对称对 lerp 线性保持。
+// ============================================================================
+#ifndef MAP_SIZE
+#define MAP_SIZE 256
+#endif
+cbuffer CBE : register(b0) {
+    float4 e0_;  // x=cascadeIndex (演化层)
+};
+Texture2DArray<float4> specCur : register(t0);
+Texture2DArray<float4> specTgt : register(t1);
+RWTexture2DArray<float4> specOut : register(u0);
+[numthreads(16, 16, 1)]
+void main(uint3 gid : SV_DispatchThreadID) {
+    if (gid.x >= MAP_SIZE || gid.y >= MAP_SIZE) return;
+    int layer = (int)e0_.x;
+    int4 rc = int4(int2(gid.xy), layer, 0);
+    specOut[int3(gid.xy, layer)] =
+        lerp(specCur.Load(rc), specTgt.Load(rc), 0.25);
 }
 
 #elif defined(PASS_BUTTERFLY)

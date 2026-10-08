@@ -1,11 +1,12 @@
 // ============================================================================
 // dx11_ocean_fft.cpp — FFT 海洋波场 compute 管线 (#2100 GodotOceanWaves 移植)
 //
-// 资源: spectrum(RGBA32F N²×C) / butterfly(RW float4[log2N·N]) /
-//   fftBuffer(RW float2[N²·4谱·2半·C]) / disp+norm(RGBA16F N²×C) /
-//   foam(RW float[N²·C], D3D11 RGBA16F 无法 typed-UAV-load 的状态替身)
-// Passes: butterfly(一次) → spectrum(参数变) → modulate → fft行 → transpose
-//   → fft列 → unpack(泡沫演化) — 每帧 1 个 cascade, 更新率封顶 50Hz。
+// 资源: spectrum ping-pong×2 + target(RGBA32F N²×C) / butterfly(RW float4
+//   [log2N·N]) / fftBuffer(RW float2[N²·4谱·2半·C]) / disp+norm(RGBA16F
+//   N²×C) / foam(RW float[N²·C], D3D11 RGBA16F 无法 typed-UAV-load 的状态替身)
+// Passes: butterfly(一次) → spectrum(参数变,写target) → evolve(谱平滑趋近)
+//   → modulate → fft行 → transpose → fft列 → unpack(泡沫演化)
+//   — 每帧 1 个 cascade, 更新率封顶 50Hz。
 // 参数映射 (fcc UI → GodotOceanWaves 语义):
 //   waveLength=谱峰波长 (auto-fetch 把 JONSWAP 峰放进 tile),
 //   waveHeight→displacement_scale, cloudWind→wind_speed/方向,
@@ -47,16 +48,22 @@ const float kUpdateHz = 50.0f; // 每级联更新率上限 (Godot updates_per_se
 const float kPi = 3.14159265358979f;
 const float kG = 9.81f;
 
-// ── 着色器 (6 个 entry, PASS_* 宏选择; MAP_SIZE 编译期注入) ──
+// ── 着色器 (7 个 entry, PASS_* 宏选择; MAP_SIZE 编译期注入) ──
 struct CsProg { ID3D11ComputeShader* cs = nullptr; };
-CsProg s_spectrum, s_modulate, s_butterfly, s_fft, s_transpose, s_unpack;
+CsProg s_spectrum, s_modulate, s_butterfly, s_fft, s_transpose, s_unpack,
+    s_evolve;
 int s_shaderGen = -1;
 
 ID3D11Buffer* s_cb = nullptr;
 
-ID3D11Texture2D* s_specTex = nullptr;
-ID3D11ShaderResourceView* s_specSrv = nullptr;
-ID3D11UnorderedAccessView* s_specUav = nullptr;
+// 谱: 当前谱 ping-pong A/B (evolve 读写交替) + 目标谱 (spectrum 写)
+ID3D11Texture2D* s_specTex[2] = {nullptr, nullptr};
+ID3D11ShaderResourceView* s_specSrv[2] = {nullptr, nullptr};
+ID3D11UnorderedAccessView* s_specUav[2] = {nullptr, nullptr};
+ID3D11Texture2D* s_specTgtTex = nullptr;
+ID3D11ShaderResourceView* s_specTgtSrv = nullptr;
+ID3D11UnorderedAccessView* s_specTgtUav = nullptr;
+int s_specRead = 0;          // 当前读侧 (modulate 采样)
 
 ID3D11Buffer* s_butterflyBuf = nullptr;
 ID3D11ShaderResourceView* s_butterflySrv = nullptr;
@@ -90,10 +97,13 @@ struct Cascade {
     float time = 120.0f;         // 模拟钟 (Godot: 120+π·i 起始错相)
     float acc = 0;               // 更新累计
     bool dirty = true;           // 谱需重算
+    int evolveLeft = 0;          // 谱演化剩余步 (参数过渡平滑)
+    bool specInit = false;       // 该层 cur 已初始化 (首谱直拷)
 };
 Cascade s_c[kCascades];
 const I2 kSeeds[kCascades] = { {0, 0}, {1237, 3719} };
 float s_waveSpeedMul = 1.0f;
+const int kEvolveSteps = 16;     // evolve 收敛步数 (0.25^16≈1%, 50Hz≈0.32s)
 
 // ── cbuffer (单 256B, 每 dispatch WRITE_DISCARD) ──
 struct FftCB { F4 q[16]; };
@@ -111,8 +121,10 @@ void setCB(const void* data) {
 void clearCsBindings() {
     ID3D11UnorderedAccessView* nullUav[4] = {};
     g_dx11.context->CSSetUnorderedAccessViews(0, 4, nullUav, nullptr);
-    ID3D11ShaderResourceView* nullSrv[1] = {};
-    g_dx11.context->CSSetShaderResources(0, 1, nullSrv);
+    // 清 t0+t1: EVOLVE 绑双 SRV, t1 残留指向 tgt 会使下帧 spectrum
+    // 的 tgt UAV 与之同资源并发 (SRV+UAV 同绑 = D3D11 UB)
+    ID3D11ShaderResourceView* nullSrv[2] = {};
+    g_dx11.context->CSSetShaderResources(0, 2, nullSrv);
     g_dx11.context->CSSetShader(nullptr, nullptr, 0);
 }
 
@@ -137,24 +149,27 @@ bool compileEntry(const char* passDefine, const char* entry,
 bool ensureShaders() {
     if (s_spectrum.cs && s_shaderGen == (int)shaderMgr::version()) return true;
     ID3D11ComputeShader *sp = nullptr, *sm = nullptr, *sb = nullptr, *sf = nullptr,
-                        *st = nullptr, *su = nullptr;
+                        *st = nullptr, *su = nullptr, *se = nullptr;
     if (!compileEntry("PASS_SPECTRUM", "main", &sp) ||
         !compileEntry("PASS_MODULATE", "main", &sm) ||
         !compileEntry("PASS_BUTTERFLY", "main", &sb) ||
         !compileEntry("PASS_FFT", "main", &sf) ||
         !compileEntry("PASS_TRANSPOSE", "main", &st) ||
-        !compileEntry("PASS_UNPACK", "main", &su)) {
+        !compileEntry("PASS_UNPACK", "main", &su) ||
+        !compileEntry("PASS_EVOLVE", "main", &se)) {
         // 部分失败 → 全释放, 下一帧重试
         SAFE_RELEASE(sp); SAFE_RELEASE(sm); SAFE_RELEASE(sb);
         SAFE_RELEASE(sf); SAFE_RELEASE(st); SAFE_RELEASE(su);
+        SAFE_RELEASE(se);
         dbgPrint("[oceanfft] shader compile FAIL\n");
         return false;
     }
     SAFE_RELEASE(s_spectrum.cs); SAFE_RELEASE(s_modulate.cs);
     SAFE_RELEASE(s_butterfly.cs); SAFE_RELEASE(s_fft.cs);
     SAFE_RELEASE(s_transpose.cs); SAFE_RELEASE(s_unpack.cs);
+    SAFE_RELEASE(s_evolve.cs);
     s_spectrum.cs = sp; s_modulate.cs = sm; s_butterfly.cs = sb;
-    s_fft.cs = sf; s_transpose.cs = st; s_unpack.cs = su;
+    s_fft.cs = sf; s_transpose.cs = st; s_unpack.cs = su; s_evolve.cs = se;
     s_shaderGen = (int)shaderMgr::version();
     s_butterflyDone = false;   // 着色器重建 → 蝴蝶表重算 (buffer 若还在也无害)
     return true;
@@ -250,9 +265,14 @@ bool createBuffer(UINT byteWidth, UINT bindFlags, UINT cpuAccess, UINT stride,
 }
 
 // 创建失败时释放所有半成品资源 (view 成员残留非空会让
-// `s_specTex && s_cb` 快路径跳过重试, 带着空 SRV/UAV 跑出全零波场)
+// `s_specTex[0] && s_cb` 快路径跳过重试, 带着空 SRV/UAV 跑出全零波场)
 void releaseResources() {
-    SAFE_RELEASE(s_specSrv); SAFE_RELEASE(s_specUav); SAFE_RELEASE(s_specTex);
+    for (int i = 0; i < 2; ++i) {
+        SAFE_RELEASE(s_specSrv[i]); SAFE_RELEASE(s_specUav[i]);
+        SAFE_RELEASE(s_specTex[i]);
+    }
+    SAFE_RELEASE(s_specTgtSrv); SAFE_RELEASE(s_specTgtUav);
+    SAFE_RELEASE(s_specTgtTex);
     SAFE_RELEASE(s_butterflySrv); SAFE_RELEASE(s_butterflyUav);
     SAFE_RELEASE(s_butterflyBuf);
     SAFE_RELEASE(s_fftUav); SAFE_RELEASE(s_fftBuf);
@@ -262,8 +282,11 @@ void releaseResources() {
 }
 
 bool ensureResources() {
-    if (s_specTex && s_cb) return true;
+    // #2100 热重载: CS 重建须独立于资源快路径 — 旧序 (先查资源后 ensure-
+    // Shaders) 资源存在时永不重建 CS, cs_ocean_fft.hlsl 热重载不生效。
+    // ensureShaders 自带 gen 快路径, 稳态每帧仅一次整数比较。
     if (!ensureShaders()) return false;
+    if (s_specTex[0] && s_cb) return true;
     if (!s_cb) {
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 256;
@@ -275,17 +298,21 @@ bool ensureResources() {
             return false;
         }
     }
-    if (!s_specTex) {
+    if (!s_specTex[0]) {
         int stages = 0;
         { int n = kMapSize; while (n > 1) { n >>= 1; stages++; } }
         bool ok =
-            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTex,
-                           &s_specSrv, &s_specUav) &&
+            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTex[0],
+                           &s_specSrv[0], &s_specUav[0]) &&
+            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTex[1],
+                           &s_specSrv[1], &s_specUav[1]) &&
+            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTgtTex,
+                           &s_specTgtSrv, &s_specTgtUav) &&
             createBuffer((UINT)(stages * kMapSize) * 16,
-                         D3D11_BIND_SHADER_RESOURCE |
-                             D3D11_BIND_UNORDERED_ACCESS,
-                         0, 16, &s_butterflyBuf, &s_butterflySrv,
-                         &s_butterflyUav) &&
+                          D3D11_BIND_SHADER_RESOURCE |
+                              D3D11_BIND_UNORDERED_ACCESS,
+                          0, 16, &s_butterflyBuf, &s_butterflySrv,
+                          &s_butterflyUav) &&
             // N²·4谱·2半·C 个 float2 (8B)
             createBuffer(
                 (UINT64)kMapSize * kMapSize * 4 * 2 * kCascades * 8,
@@ -296,12 +323,13 @@ bool ensureResources() {
             createTexArray(DXGI_FORMAT_R16G16B16A16_FLOAT, 1, &s_normTex,
                            &s_normSrv, &s_normUav) &&
             createBuffer((UINT64)kMapSize * kMapSize * kCascades * 4,
-                         D3D11_BIND_UNORDERED_ACCESS, 0, 4, &s_foamBuf,
-                         nullptr, &s_foamUav);
+                          D3D11_BIND_UNORDERED_ACCESS, 0, 4, &s_foamBuf,
+                          nullptr, &s_foamUav);
         if (!ok) {
             releaseResources();
             return false;   // 下一帧从头干净重试
         }
+        s_specRead = 0;
     }
     return true;
 }
@@ -321,11 +349,11 @@ void dispatchButterfly() {
 }
 
 void updateCascade(int c, float dtStep) {
-    const Cascade& C = s_c[c];
-    // ① 谱重算 (参数变化)
+    Cascade& C = s_c[c];
+    // ① 谱重算 (参数变化) → 目标谱
     if (C.dirty) {
         g_dx11.context->CSSetShader(s_spectrum.cs, nullptr, 0);
-        ID3D11UnorderedAccessView* uav = s_specUav;
+        ID3D11UnorderedAccessView* uav = s_specTgtUav;
         g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
         FftCB cb = {};
         cb.q[0] = F4((float)kSeeds[c].x, (float)kSeeds[c].y, C.tile, C.tile);
@@ -336,11 +364,42 @@ void updateCascade(int c, float dtStep) {
         g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
         clearCsBindings();
         s_c[c].dirty = false;
+        s_c[c].evolveLeft = kEvolveSteps;
+        // 层首谱: cur 直拷 target (未初始化显存垃圾 lerp 会进 FFT)。
+        // CopySubresourceRegion 只拷本 cascade 层 (mip0, slice=c)
+        if (!C.specInit) {
+            g_dx11.context->CopySubresourceRegion(s_specTex[0], (UINT)c,
+                                                  0, 0, 0, s_specTgtTex,
+                                                  (UINT)c, nullptr);
+            g_dx11.context->CopySubresourceRegion(s_specTex[1], (UINT)c,
+                                                  0, 0, 0, s_specTgtTex,
+                                                  (UINT)c, nullptr);
+            s_c[c].evolveLeft = 0;
+            s_c[c].specInit = true;
+        }
+    }
+    // ①b 谱平滑演化: cur ← lerp(cur, target) 指数趋近。
+    // seed 固定 → 相位结构不变, 波面连续变形; 替代旧版 time 重置的整幅跳变
+    if (C.evolveLeft > 0) {
+        int w = 1 - s_specRead;
+        g_dx11.context->CSSetShader(s_evolve.cs, nullptr, 0);
+        ID3D11ShaderResourceView* srvs[2] = { s_specSrv[s_specRead],
+                                              s_specTgtSrv };
+        g_dx11.context->CSSetShaderResources(0, 2, srvs);
+        ID3D11UnorderedAccessView* uav = s_specUav[w];
+        g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+        FftCB cb = {};
+        cb.q[0] = F4((float)c, 0, 0, 0);
+        setCB(&cb);
+        g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
+        clearCsBindings();
+        s_specRead = w;
+        --s_c[c].evolveLeft;
     }
     // ② 时间调制 → fftBuffer 前半
     {
         g_dx11.context->CSSetShader(s_modulate.cs, nullptr, 0);
-        ID3D11ShaderResourceView* srv = s_specSrv;
+        ID3D11ShaderResourceView* srv = s_specSrv[s_specRead];
         g_dx11.context->CSSetShaderResources(0, 1, &srv);
         ID3D11UnorderedAccessView* uav = s_fftUav;
         g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -450,7 +509,7 @@ void frameUpdate(bool enabled) {
                                : (std::min)((std::max)(p.waveDetail, 0.0f) * 0.6f, 1.2f);
         // 参数变化 → 谱重算 (幅度/泡沫类只影响 modulate/unpack, 不触发)。
         // ε比较: 云风矢量在静风时抖动 (日志 wind=±0.0001) → ang 每帧跳变,
-        // 精确比较会每帧重谱+时间重置 = 波冻结 + GPU 满载 (实测 fps 100-300)
+        // 精确比较会每帧重谱+GPU 满载 (实测 fps 100-300)
         auto eps = [](float a, float b, float e) { return fabsf(a - b) <= e; };
         if (!eps(tile, C.tile, tile * 0.005f) ||
             !eps(wind, C.windSpeed, wind * 0.02f + 0.05f) ||
@@ -458,7 +517,9 @@ void frameUpdate(bool enabled) {
             !eps(alpha, C.alpha, alpha * 0.02f + 1e-5f) ||
             !eps(wp, C.wp, wp * 0.005f)) {
             C.dirty = true;
-            C.time = 120.0f + kPi * (float)c;   // 换谱重置相位 (避免跳变)
+            // time 不重置: 谱经 EVOLVE 平滑演化 (相位结构不变), time 连续
+            // → 波面连续变形; 旧版 time=120+πc 重置会让拖动滑条时波面冻结
+            // + 松手整幅换波 (跳变)
         }
         C.tile = tile; C.windSpeed = wind; C.angle = ang;
         C.alpha = alpha; C.wp = wp;
@@ -500,9 +561,15 @@ void shutdown() {
     SAFE_RELEASE(s_spectrum.cs); SAFE_RELEASE(s_modulate.cs);
     SAFE_RELEASE(s_butterfly.cs); SAFE_RELEASE(s_fft.cs);
     SAFE_RELEASE(s_transpose.cs); SAFE_RELEASE(s_unpack.cs);
+    SAFE_RELEASE(s_evolve.cs);
     s_shaderGen = -1;
     SAFE_RELEASE(s_cb);
-    SAFE_RELEASE(s_specSrv); SAFE_RELEASE(s_specUav); SAFE_RELEASE(s_specTex);
+    for (int i = 0; i < 2; ++i) {
+        SAFE_RELEASE(s_specSrv[i]); SAFE_RELEASE(s_specUav[i]);
+        SAFE_RELEASE(s_specTex[i]);
+    }
+    SAFE_RELEASE(s_specTgtSrv); SAFE_RELEASE(s_specTgtUav);
+    SAFE_RELEASE(s_specTgtTex);
     SAFE_RELEASE(s_butterflySrv); SAFE_RELEASE(s_butterflyUav);
     SAFE_RELEASE(s_butterflyBuf);
     SAFE_RELEASE(s_fftUav); SAFE_RELEASE(s_fftBuf);
@@ -511,7 +578,11 @@ void shutdown() {
     SAFE_RELEASE(s_foamUav); SAFE_RELEASE(s_foamBuf);
     s_butterflyDone = false;
     s_unpackedOnce = false;
-    for (auto& c : s_c) { c.acc = 0; c.dirty = true; c.time = 120.0f; }
+    s_specRead = 0;
+    for (auto& c : s_c) {
+        c.acc = 0; c.dirty = true; c.time = 120.0f;
+        c.evolveLeft = 0; c.specInit = false;
+    }
 }
 
 } // namespace dx11oceanfft
