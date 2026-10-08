@@ -694,7 +694,13 @@ float4 main(PS_IN i) : SV_Target {
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return scene;
 
-    float m = skMaskBlur(maskTex, sampMask, iuv, 0.014);
+    // #9656八轮 (风主: 天空mask没有严格对齐天空线框/线框有锐角mask没有):
+    // 旧固定 blur 0.014 (≈20屏幕px) 对称羽化 = 天空渗出+锐角磨圆; 对齐 ocean
+    // (a91a226f/70e3c876) 语义 — blur 半径由 edgeFade 控制 (0→0.0015≈1.1px
+    // texel级AA, CPU端Sky槽blur已同步清零 → 折线锐角保留 / 1→0.014 旧羽化量),
+    // 且 blend 不对称 (行~830): mBlur<0.5 线框外 blend=0 严格零溢出
+    float skBlurR = lerp(0.0015, 0.014, saturate(edgeFade));
+    float m = skMaskBlur(maskTex, sampMask, iuv, skBlurR);
 
     // 线框外 (及融合带的原图分量): 施加场景光照评分 (#9631)
     float3 sceneG = sceneLight(scene.rgb);
@@ -815,16 +821,15 @@ float4 main(PS_IN i) : SV_Target {
 
     // mask 边缘柔性融合: edgeFade 控制融合带宽度 (mask 自带模糊柔边,
     // 带宽窄→锐利过渡; 宽→渐进过渡)
-    // #2100 bandW 2.2→0.9 (与 ocean a91a226f 同源修复): 2.2 时
-    // smoothstep 下限 0.5-1.1=-0.6 → mask 外 (m≈0.27) 仍有 27% 天空内容
-    // = 云变白后显形的"城市鬼影/白纱越界"; 0.9 → mask 外 blend≈0
-    // #9656五轮 (风主: edgeFade=0 时天空边缘仍模糊, 应为硬边界): Sky mask
-    // 软边 = 3texel@256² ≈12px 图片宽, 旧低档 bandW=0.40 → smoothstep
-    // (0.30,0.70,m) 仍占软边中间 ~8px 渐变 = 模糊带。低档 0.40→0.06
-    // (smoothstep(0.47,0.53): 过渡≈1px = 硬边界, 仅留 AA 级衔接);
-    // 高档 0.90 宽融合观感不变 (与 ocean blurR=lerp(0.004,0.08) 同语义)
-    float bandW = lerp(0.06, 0.90, saturate(edgeFade));
-    float blend = smoothstep(0.5 - bandW * 0.5, 0.5 + bandW * 0.5, m);
+    // #9656五轮: bandW 2.2→0.9 (mask 外 m≈0.27 仍有 27% 天空内容
+    // = "城市鬼影/白纱越界"); 低档 0.40→0.06 (硬边界)
+    // #9656八轮 (风主: 天空mask没有严格对齐天空线框): 对称 smoothstep
+    // (0.5±bandW/2) 在 mask 几何边缘处 blend=0.5 = 天空半渗线框外;
+    // 改 ocean 同款不对称 smoothstep(0.50, bandHi): mBlur<0.5 (线框外)
+    // blend=0 严格零溢出, 融合带只在 mask 内侧渐入 (低档 [0.50,0.53]≈2px
+    // 硬边界 / 高档 0.95 宽融合单侧渐入, 线框外一律原图)
+    float bandHi = lerp(0.53, 0.95, saturate(edgeFade));
+    float blend = smoothstep(0.50, bandHi, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
     //    线框在天空线框内时, 其轮廓处保留原图 (树/山/塔挡住天空);

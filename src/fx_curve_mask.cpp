@@ -200,11 +200,10 @@ void collectSlotPolys(const std::vector<BezierCurve>& curves, Slot slot,
 /// 纯CPU栅格化: 正片并集 − 挖除并集 → R8 (255=mask内); 末尾单次盒模糊柔边
 void rasterizePolys(std::vector<uint8_t>& cpu, int res,
                     const std::vector<PolyBB>& pos,
-                    const std::vector<PolyBB>& excl) {
+                    const std::vector<PolyBB>& excl, int blurR = 1) {
     cpu.assign((size_t)res * (size_t)res, 0);
     if (pos.empty()) return;
 
-    const int blurR = 1; // 窄柔边: 水波/雨花不溢出水面线框 (blur3@128 曾致 ~5.5% 宽溢出)
     const float pad = ((float)blurR + 1.0f) / (float)res;
 
     for (int y = 0; y < res; y++) {
@@ -241,13 +240,19 @@ void rasterizePolys(std::vector<uint8_t>& cpu, int res,
 
     // 单次盒模糊 + 线性采样即可柔边; blur=1 保持 3 纹素窄柔边 (≈1.2%@256),
     // 避免 128+blur3 时 ~5.5% 图片宽的柔边让水波溢出水面线框 (远超 AA 像素范围)
-    boxBlurR8(cpu, res, blurR);
+    if (blurR > 0)
+        boxBlurR8(cpu, res, blurR);
 }
 
 void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot slot, int res) {
     std::vector<PolyBB> pos, excl;
     collectSlotPolys(curves, slot, pos, excl);
-    rasterizePolys(s.cpu, res, pos, excl);
+    // #9656八轮 (风主: 线框有明显锐角, 天空mask没有): Sky线框=密集折线锚点
+    // (实测38处>45°折角), CPU blur1(~3px)+GPU blur(~3px)+smoothstep 三层模糊
+    // 把全部锐角磨圆 5-7px = 边界"缩进圆滑"错位观感根因。Sky槽 blur=0 —
+    // PIP 锐角精确保留(512²量化±1.5px), 边缘AA由 GPU 端 skMaskBlur(texel级)
+    // 处理; 水面/地面/障碍等槽保留 blur1 柔边语义不变
+    rasterizePolys(s.cpu, res, pos, excl, slot == Slot::Sky ? 0 : 1);
 }
 
 bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
