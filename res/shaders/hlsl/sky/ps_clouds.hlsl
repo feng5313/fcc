@@ -294,9 +294,12 @@ float4 main(PS_IN i) : SV_Target {
     // #2100 洋葱层/颗粒 (风主01:00): dtCap 0.25厚(500m)在掠射路径上高度
     // 每步跳 50m (rd.y 0.1) = 280m 渐入带仅 5-6 步 = 量化台阶横带;
     // 0.12 (240m) 步数由 56 上调 72 补偿覆盖 (3d 成本 +0.1ms 级)
+    // #风主指令(04:12): 垂直步距×3 — 层纹间隔×3 变厚自然化; mip 按步距
+    // 自动跟随 (792m 步距→mip3.5→texel 1100m 首次覆盖 worley 1042m 格线
+    // 周期 = 周期波动幅度大降); 22km 掠射路径 28 步完成 = 步数预算富余
     float nSteps = clamp(steps * 1.28, 12.0, 96.0);
-    float dt = max(5.0, cloudThick * 0.02);
-    float dtCap = max(dt * 2.0, cloudThick * 0.12);
+    float dt = max(5.0, cloudThick * 0.06);
+    float dtCap = max(dt * 2.0, cloudThick * 0.36);
     // #2100 横条纹→颗粒演进: ①白噪 hash 加 rd.y 维 (行去相关) 根治横带,
     // 但逐 texel 白噪 = dome 分辨率积分颗粒; ②现改**平滑值噪声场** (duv·56,
     // 相关长度 ~12 texel, C¹ 双线性) — 相位连续无周期性 = 横带不复发,
