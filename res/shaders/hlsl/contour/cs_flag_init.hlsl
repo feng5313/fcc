@@ -1,13 +1,15 @@
 // ============================================================================
-// 自动匹配轮廓 — 外侧泛洪种子初始化: 工作窗边界上的非U像素 → gFlag=1,
-// 经 cs_flag_scan 沿 ~U(mask==0) 扫描线传播 = O(外侧可达区)。
-// 内侧 I 无需单独泛洪: I = ~(U∪O) 即 ~U 中被 U 包围的封闭口袋
-// (白背景围目标时窗口边界全为U → O=∅ → I=整个~U目标)。
+// 自动匹配轮廓 — 泛洪种子初始化:
+//   dir=0 (外扩O): 工作窗边界上的非U像素 → gFlag=1, 经 cs_flag_scan
+//     沿 ~U(mask==0) 传播 = 外侧可达区
+//   dir=1 (收缩I): 线框多边形内部(锚点环射线法)的非U像素 → gFlag=1,
+//     传播后 = 线框内部~U可达区 — 收缩边界恒与原线框相关
+//     (全图口袋判定会把远处塔尖/桥墩等误当目标, 收缩结果跑到线框外)
 // ============================================================================
 cbuffer CB : register(b0) {
     uint  gW;
     uint  gH;
-    uint  gDir;     // 保留(0)
+    uint  gDir;     // 0=O边界种子 1=I线框内部种子
     uint  gUseHsv;
     float gTol2;
     float gHueW;
@@ -20,16 +22,38 @@ cbuffer CB : register(b0) {
     uint  gSeedX;
     uint  gSeedY;
     uint  gCap;
-    uint  gCount;
+    uint  gCount;   // dir=1: 线框锚点数
 };
 
 Texture2D<uint>    gMask : register(t0); // U匹配联合mask(0/1)
-RWTexture2D<uint>  gFlag : register(u0); // O泛洪标记(调用前已清零)
+StructuredBuffer<float4> gPoly : register(t1); // 线框锚点环(窗口局部像素xy)
+RWTexture2D<uint>  gFlag : register(u0); // 泛洪标记(调用前已清零)
+
+// 射线法点在多边形内(与CPU pointInPoly同源)
+bool pointInPoly(uint x, uint y) {
+    bool inside = false;
+    int n = (int)gCount;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float2 a = gPoly[i].xy;
+        float2 b = gPoly[j].xy;
+        if ((a.y > (float)y) != (b.y > (float)y)) {
+            float t = ((float)y - a.y) / (b.y - a.y);
+            if ((float)x < a.x + t * (b.x - a.x))
+                inside = !inside;
+        }
+    }
+    return inside;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= gW || tid.y >= gH) return;
-    if (gMask[int2(tid.xy)] != 0) return;      // U内不可作为泛洪种子
-    if (tid.x == 0 || tid.y == 0 || tid.x == gW - 1 || tid.y == gH - 1)
-        gFlag[int2(tid.xy)] = 1;
+    if (gMask[int2(tid.xy)] != 0) return; // U内不可作为泛洪种子
+    if (gDir == 0) {
+        if (tid.x == 0 || tid.y == 0 || tid.x == gW - 1 || tid.y == gH - 1)
+            gFlag[int2(tid.xy)] = 1;
+    } else {
+        if (pointInPoly(tid.x, tid.y))
+            gFlag[int2(tid.xy)] = 1;
+    }
 }

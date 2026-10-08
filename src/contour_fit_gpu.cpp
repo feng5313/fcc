@@ -7,12 +7,13 @@
 //      像素采纳邻居标签前须过该标签容差判定 — 单调传播保持
 //      "同色链连通回种子"不变式 → 标签并集 = N个魔术棒区域并集
 //   3. 羽化(cs_mask_float→cs_blur×2→cs_mask_build): σ=r/2高斯, 0.5等值线
-//   4. 泛洪(cs_flag_init→cs_flag_scan): O=窗口边界经~U扫描线可达(外侧);
-//      I = ~(U∪O) 即 ~U 中被 U 包围的封闭口袋(内侧, 无需单独泛洪)
-//   5. 边界(cs_edge_extract): U邻接O=外扩边界 / U邻接I=收缩边界 → append
+//   4. 泛洪(cs_flag_init→cs_flag_scan): 外扩=窗口边界经~U可达(外侧);
+//      收缩=线框多边形内部~U可达(锚点环GPU射线法, 恒与原线框相关 —
+//      全图口袋判定会把远处塔尖/桥墩误当目标使结果跑到线框外)
+//   5. 边界(cs_edge_extract): U邻接泛洪区 → append
 //   6. 读回边界像素 → CPU Moore追踪成有序闭环(供贝塞尔拟合)
 // 专用D3D11设备(独立于渲染线程的immediate context, 无竞争);
-// U触及工作窗边(泄漏)→margin×2重试, 全图仍泄漏且外扩模式→拒绝。
+// U触及工作窗边(泄漏)→margin×2重试至全图, 整片背景泛洪由环面积守卫拒绝。
 // ============================================================================
 #include "contour_fit_gpu.h"
 #include "log.h"
@@ -50,6 +51,9 @@ bool fitContourGpu(const std::vector<ImVec2> &, const uint8_t *, int, int,
 #else // FCC_USE_DX11 — 纯GPU实现
 
 namespace {
+
+// 收缩I种子的线框锚点环上限(与kWireframeMaxAnchors一致)
+constexpr size_t kPolyCap = 256;
 
 // ---- 阶段耗时剖析 (FCC_FIT_PROF=1 时输出stderr) ----
 static const bool s_prof = std::getenv("FCC_FIT_PROF") != nullptr;
@@ -144,7 +148,9 @@ struct Work {
     ID3D11Buffer *bufSeedPos = nullptr, *bufSeedCol = nullptr, *bufCb = nullptr;
     ID3D11Buffer *bufCounter = nullptr, *bufEdge = nullptr;
     ID3D11Buffer *stageCounter = nullptr, *stageEdge = nullptr;
+    ID3D11Buffer *bufPoly = nullptr; // 收缩I种子: 线框锚点环(常驻256)
     ID3D11ShaderResourceView *srvSeedPos = nullptr, *srvSeedCol = nullptr;
+    ID3D11ShaderResourceView *srvPoly = nullptr;
     ID3D11UnorderedAccessView *uavCounter = nullptr, *uavEdge = nullptr;
     int seedCap = 0;
     size_t edgeCap = 0;
@@ -170,6 +176,7 @@ static void releaseWork() {
     rel(s_w.uavEdge);
     rel(s_w.bufSeedPos); rel(s_w.bufSeedCol); rel(s_w.bufCb);
     rel(s_w.bufCounter); rel(s_w.bufEdge);
+    rel(s_w.bufPoly);
     rel(s_w.stageCounter); rel(s_w.stageEdge);
     s_w.W = s_w.H = 0;
     s_w.seedCap = 0;
@@ -261,6 +268,8 @@ static bool ensureWork(int W, int H, int seedN) {
                 false, nullptr) ||
         !makeSb(&s_w.bufSeedCol, (size_t)seedN * 2, 16, true, &s_w.srvSeedCol,
                 false, nullptr) ||
+        !makeSb(&s_w.bufPoly, kPolyCap, 16, true, &s_w.srvPoly, false,
+                nullptr) ||
         !makeSb(&s_w.bufCounter, 2, 4, false, nullptr, true, &s_w.uavCounter) ||
         !makeSb(&s_w.bufEdge, edgeCap, 4, false, nullptr, true, &s_w.uavEdge))
         return false;
@@ -776,18 +785,29 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
         }
         prof.stage("mask");
 
-        // 泛洪: O = 窗口边界经~U可达 (I = ~(U∪O) 口袋, 由edge着色器隐式判定)
+        // 泛洪: 外扩=窗口边界经~U可达; 收缩=线框多边形内部~U可达
         clearUavUint(s_w.uavFlag);
         s_cb = Cb{};
         s_cb.w = (uint32_t)ww;
         s_cb.h = (uint32_t)wh;
-        s_cb.dir = 0;
+        s_cb.dir = mode == 1 ? 0u : 1u;
+        if (mode == 0) { // 收缩: 上传线框锚点环(窗口局部坐标, 弧长均匀256)
+            auto ring = arcSample(poly, (int)kPolyCap);
+            std::vector<float> polyUp(kPolyCap * 4, 0.0f);
+            for (size_t i = 0; i < ring.size(); i++) {
+                polyUp[i * 4] = ring[i].x - (float)wx0;
+                polyUp[i * 4 + 1] = ring[i].y - (float)wy0;
+            }
+            s_cb.count = (uint32_t)ring.size();
+            s_ctx->UpdateSubresource(s_w.bufPoly, 0, nullptr, polyUp.data(),
+                                     0, 0);
+        }
         if (!writeCb())
             return false;
         {
-            ID3D11ShaderResourceView *srvs[1] = {s_w.srvMask};
+            ID3D11ShaderResourceView *srvs[2] = {s_w.srvMask, s_w.srvPoly};
             ID3D11UnorderedAccessView *uavs[1] = {s_w.uavFlag};
-            dispatchCs(s_cs.flagInit, srvs, 1, uavs, 1, gx, gy);
+            dispatchCs(s_cs.flagInit, srvs, 2, uavs, 1, gx, gy);
         }
         {
             bool changed = true;
