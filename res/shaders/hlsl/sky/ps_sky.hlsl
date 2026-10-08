@@ -197,9 +197,15 @@ float3 starField(float3 rd, float intensity) {
                     uint si = (sc.x + k) * 2u;
                     float4 sd = starBuf[si];       // dir_eq.xyz, mag (锚定域)
                     float mag = sd.w;
-                    // 星等→点尺寸 (#风主十二轮: 星座恒星 ≤3x3px 严格,
-                    // 核+晕边界 ~1.5px 半径)
-                    float sigPx = lerp(0.78, 0.55, saturate((mag + 1.5) / 5.0));
+                    // 星等→点尺寸: 亮骨干段光斑放大 (σ→1.3px 级) — 光晕
+                    // 尺寸是单像素微星无法模仿的区分器 (#风主: 星座恒星被
+                    // 微星海淹没不可辨 = "星座没显示"; 4c0fdbab 微星让位
+                    // 被 ad14627f/0ba41ece 提升层(峰值10.5)反超骨干(7-8)
+                    // 破坏后重建压制关系)。分段: mag<2.5: 1.30→0.95px,
+                    // 暗段 0.95→0.55px (2.5 处连续)
+                    float sigPx = (mag < 2.5)
+                        ? lerp(1.30, 0.95, saturate((mag + 1.5) / 4.0))
+                        : lerp(0.95, 0.55, saturate((mag - 2.5) / 3.5));
                     // 远星剔除 (光晕边界 ~2σ; 差向量防消差)
                     float rMax = 2.1 * sigPx / pxPerRad;
                     float3 dvS = rq - sd.xyz;
@@ -213,12 +219,13 @@ float3 starField(float3 rd, float intensity) {
                     // 位置正确但腰带三星 (mag1.7-2.23) 峰值仅 20-55/255 =
                     // 星座骨干暗淡不可辨 = "星座没显示"观感根因 (与微星
                     // 混淆, 图案不可读)。星等斜率分段 (层次压缩换可读性):
-                    // 骨干段 mag<2.5 每等×1.35 基点 12 (峰 150-255 从微星
-                    // 中突显, 顶级星 ACES 饱和纯白) / 暗段每等×1.7 (中段
-                    // 星可见度提升, mag0:mag6 亮度比 ~37:1 层次保留)
+                    // 骨干段 mag<2.5 每等×1.35 / 暗段每等×1.7 (2.5 连续)
+                    // #9656八轮: 基点 12→18 — 微星提升层 (0ba41ece 峰值
+                    // ~10.5) 反超骨干 (7-8) = 星座淹没根因; ×1.5 重建
+                    // 0..2px 邻域全面压制 (≥1.2x) 且补偿 σ 放大的能量摊薄
                     float amp = (mag < 2.5)
-                        ? 12.0 * exp2(-mag * 0.475)
-                        : 12.0 * exp2(-2.5 * 0.475) * exp2(-(mag - 2.5) * 1.176);
+                        ? 18.0 * exp2(-mag * 0.475)
+                        : 18.0 * exp2(-2.5 * 0.475) * exp2(-(mag - 2.5) * 1.176);
                     float sig = sigPx / pxPerRad;
                     float g = chord2 / (2.0 * sig * sig);
                     float core = exp(-g) + 0.15 * exp(-g * 1.0);
