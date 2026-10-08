@@ -6733,9 +6733,14 @@ int main(int argc, char **argv) {
         dx11ocean::frame();
         // 天气粒子水面直绘 (#9656五轮): 海洋pass重绘水面mask区域会覆盖先行
         // 的overlay合成 → 雪/雨/雹在水面上"被海洋遮挡"; 海洋帧后在水面mask
-        // 内再直绘一层 (鱼群若与天气同启会有折射+直绘双份, 罕见组合可接受;
-        // 非海洋帧顺序不变)。 map8=图片放置 (与makeImageXform同公式)。
-        if (s_particleTex) {
+        // 内再直绘一层。 map8=图片放置 (与makeImageXform同公式)。
+        // #9888 鱼群重影根修 (风主: 海洋折射导致水中鱼群重影, 鱼本体无折射):
+        // 直绘的是整份overlay纹理 — 鱼群也被无折射直绘在海洋输出之上, 与
+        // 折射采样副本 (波浪位移) 错位 = 重影, 且鱼本体无折射。此直绘只为
+        // 降水粒子 (雨/雪/雹在空中, 必须浮于水面之上); gate 改为仅降水激活
+        // — 无雨雪时鱼群只走折射通路 (折射生效且无重影)。雨+鱼并存时鱼仍有
+        // 直绘副本 (overlay单纹理无法按发射器分离, 罕见组合维持原trade-off)。
+        if (s_particleTex && weather::params().precipKind != 0) {
           if (ID3D11ShaderResourceView* wmask =
                   fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
             float scX2 = (float)g_dx11.width /
