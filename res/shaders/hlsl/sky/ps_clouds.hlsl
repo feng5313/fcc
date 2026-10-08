@@ -341,13 +341,28 @@ float4 main(PS_IN i) : SV_Target {
     float extK = density * 0.023 * densGain;
     float3 Lacc = 0.0;
     float T = 1.0;
+    float dPrev = 0.0;   // 上步密度: od-limited 步长预估 (空区=0→标称步长)
+
+    // ── od-limited 步进 (#风主 层纹总根修) ──
+    // 根因 (#风主黄金线索"密度小时无层纹"→纯数学定位): 高密度云
+    // extK≈0.066·d~0.3 → 每步 T 衰减 42% → 仅 ~8 步(350m) T<0.02 早退,
+    // 2200m 云厚只积分 16% → 亮度完全由前 8 个采样点的阶梯近似决定 =
+    // 离散阶梯误差可见; 同行 rd.y 相同→采样网格相同→阶梯误差沿等
+    // rd.y 线相干 = 同心弧层纹。抖动只改阶梯相位(波浪↔锯齿)不改阶梯
+    // 本质 = 历次修复全败原因。密度小时 T 缓降→72 步全路径积分→误差
+    // 被平均 = 无层纹 (吻合)。
+    // 正解 (3A 标准 opacity-limited stepping): 步长按局部光学厚度自适应
+    // dtOd=τ/(d·extK) — 云内细步 (每步 od 增量恒定 τ=0.3, 有效步数
+    // 恢复 8→15, 阶梯误差<1% 低于 JND), 空区/低密度=标称 dt 不变;
+    // 步数预算 96 不变, 高密度 T 早退补偿细步成本。
+    static const float kTau = 0.3;
 
     [loop] for (int s = 0; s < 96; s++) {
         if ((float)s >= nSteps || T < 0.02) break;
+        float dtOd = clamp(kTau / max(dPrev * extK, 1e-5), 8.0, dt);
         float3 p = rd * t;
-        // 层纹根修: 当前步距→detail LOD (dt=56m 全额 → dtCap 264m 时 ×0.42
-        // → 500m 时 ×0.15); 天顶细步/近距零变化
-        float dtLod = exp(-max(dt - 56.0, 0.0) / 240.0);
+        // detail LOD 按实际步距: 细步(dtOd<56m)全额细节, 粗步指数压制
+        float dtLod = exp(-max(dtOd - 56.0, 0.0) / 240.0);
         float d = cloudShape(p, dtLod);
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
@@ -359,19 +374,22 @@ float4 main(PS_IN i) : SV_Target {
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
             float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
-            // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
+            // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dT),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
-            float dT = exp(-d * extK * dt);
+            float dT = exp(-d * extK * dtOd);
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
+            dPrev = d;
+        } else {
+            dPrev = 0.0;   // 空区: 下一步回到标称步长
         }
         // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
         // 同一图像行 rd.y 相同 → 步长表相同 → 采样相位沿行相干 = 密度场
         // 条纹被半分辨率 RT 拉直成横带。恢复逐步变步长但用**静态** ign
         // (per-pixel 固定随机, 黄金比低差异序列去行相干), 均值仍=1.0,
         // 帧间完全稳定 (无 frameId → 不闪)
-        t += dt * (0.82 + 0.36 * frac(ign * 7.31 + float(s) * 0.618034));
-        dt = min(dt * 1.045, dtCap);   // 自适应: 沿程指数增长封顶 (近细远粗)
+        t += dtOd * (0.82 + 0.36 * frac(ign * 7.31 + float(s) * 0.618034));
+        dt = min(dt * 1.045, dtCap);   // 标称步长: 沿程指数增长封顶 (近细远粗)
     }
 
     // 远距大气透视: 远处云混入地平线色 (薄雾感)
