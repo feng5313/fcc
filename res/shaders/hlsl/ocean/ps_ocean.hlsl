@@ -752,7 +752,12 @@ float4 main(PS_IN i) : SV_Target {
         float pulseK = lerp(0.45, 1.0, waveGrp);
         // #9836 岸/心泡沫比例二调 (风主: 差异不够, 基础上岸边x5浪尖x0.5):
         // 贴岸 5→25 (几乎必然起沫) / 河心浪尖 0.2→0.1, 指数过渡
-        float locK = lerp(0.1, 25.0, saturate(shoreEnv * 1.4));
+        // #9888 岸沫内侧硬边界根修: 旧 lerp(0.1,25,sat(env·1.4)) 线性ramp —
+        // shoreEnv 在检测半径 2·sfs 处悬崖 (0.041→0), 线性斜率把 0.041 跳变
+        // 放大成 locK 1.53→0.1 (15×) = 沿岸平行硬边; 且中段斜率 24.9·1.4
+        // 过陡。对数ramp 0.1·250^sat: 端点不变 (水线25/远场0.1/贴岸饱和区
+        // env≥0.714 恒25 同旧), 悬崖处仅 1.38×, 内缘渐隐宽 ~0.5·sfs 软过渡
+        float locK = 0.1 * pow(250.0, saturate(shoreEnv * 1.4));
         shoreFoam = saturate(jFoam * locK + breakF) * pulseK * foamTex
                   * exp(-t * 0.0075);
         // 雨沫: 强凹陷 × Jacobian纹理 (原 worley patchW = 菌斑源之一)
