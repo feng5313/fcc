@@ -92,8 +92,13 @@ float2 pixelToImageUV(float2 px) {
 // 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
 // → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
 // (extK 链, 风主认可光影版语义)
+// lod = detail 抗混叠系数 (#风主 厚云层纹根修): detail 纹理最小特征 26m
+// (6000/(1.8·128) texel), 视 march 步距上限 dtCap=0.12·thick (厚 2200m 时
+// 264m) = 10:1 欠采样 → 步进序列×detail 网格拍频 = 规则层纹; 步距超过
+// Nyquist 上限 (56m≈2×特征留余量) 时按调用方传入的 lod 指数压制 detail
+// 幅度 (预滤波) — 近距/天顶细步区零变化, 掠射远端平滑化
 // ----------------------------------------------------------------------------
-float cloudShape(float3 p) {
+float cloudShape(float3 p, float lod) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
 
     // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
@@ -171,7 +176,8 @@ float cloudShape(float3 p) {
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
     // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
     // 细节侵蚀≈0 = 光滑透镜blob; 16F纹理+dome1152²下保留40%细节不闪
-    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0));
+    // ×lod: 步距>56m 时指数压制 (抗混叠, 见函数头注释)
+    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0)) * lod;
     // 侵蚀强度: 参考 hfbm·0.4·hf 满额; detailAmp滑条 0.75~1.75 增益带
     // (风主观值0.09 → ×0.84 ≈ 参考强度; 旧0.6~1.2带在0.09处仅0.65过弱)
     base = skRemap(base, det * 0.4 * hf
@@ -206,12 +212,12 @@ float lightOpticalDepth(float3 p, float3 L) {
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp);
+        cd += cloudShape(sp, 1.0);               // 光od: 密度积分低通, 全额
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp), (1.0 - dhf) * 0.8 + 0.5);
+    cd += pow(cloudShape(dp, 1.0), (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -339,7 +345,10 @@ float4 main(PS_IN i) : SV_Target {
     [loop] for (int s = 0; s < 96; s++) {
         if ((float)s >= nSteps || T < 0.02) break;
         float3 p = rd * t;
-        float d = cloudShape(p);
+        // 层纹根修: 当前步距→detail LOD (dt=56m 全额 → dtCap 264m 时 ×0.42
+        // → 500m 时 ×0.15); 天顶细步/近距零变化
+        float dtLod = exp(-max(dt - 56.0, 0.0) / 240.0);
+        float d = cloudShape(p, dtLod);
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
