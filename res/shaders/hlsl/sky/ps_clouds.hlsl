@@ -325,11 +325,26 @@ float4 main(PS_IN i) : SV_Target {
     float3 Lacc = 0.0;
     float T = 1.0;
 
+    // #2100 空区加速: 连续 3 空步确认晴隙 → 步长 ×1.6 温和增长 (上限
+    // 3×dtCap), 进云第一步回退半步 + 步长复位 = 薄云缘壳不被跨跳 (低覆盖
+    // 大晴隙场景满 96 步空扫的主成本); t>=t1 物理终点 (掠射长路径跑完
+    // 全程即退出, 免空转)
+    int blank = 0;
     [loop] for (int s = 0; s < 96; s++) {
-        if ((float)s >= nSteps || T < 0.02) break;
+        if ((float)s >= nSteps || T < 0.02 || t >= t1) break;
         float3 p = rd * t;
         float d = cloudShape(p);
+        if (d > 0.005 && blank >= 3) {
+            // 空区大步跳进云: 回退半步+步长复位, 本步不积分 — 薄云缘
+            // 壳由后续细步完整覆盖 (此处积分会与后续步双重计贡献);
+            // blank 清零保证最多回退一次, 无死循环
+            t -= dt * 0.55;
+            dt = min(dt, dtCap);
+            blank = 0;
+            continue;
+        }
         if (d > 0.005) {
+            blank = 0;
             float od = lightOpticalDepth(p, L);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
@@ -344,6 +359,8 @@ float4 main(PS_IN i) : SV_Target {
             float dT = exp(-d * extK * dt);
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
+        } else {
+            blank++;
         }
         // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
         // 同一图像行 rd.y 相同 → 步长表相同 → 采样相位沿行相干 = 密度场
@@ -351,7 +368,9 @@ float4 main(PS_IN i) : SV_Target {
         // (per-pixel 固定随机, 黄金比低差异序列去行相干), 均值仍=1.0,
         // 帧间完全稳定 (无 frameId → 不闪)
         t += dt * (0.82 + 0.36 * frac(ign * 7.31 + float(s) * 0.618034));
-        dt = min(dt * 1.045, dtCap);   // 自适应: 沿程指数增长封顶 (近细远粗)
+        // 自适应: 沿程指数增长封顶 (近细远粗); 空区 (blank≥3) 再 ×1.6
+        dt = min(dt * 1.045 * ((blank >= 3) ? 1.6 : 1.0),
+                 (blank >= 3) ? dtCap * 3.0 : dtCap);
     }
 
     // 远距大气透视: 远处云混入地平线色 (薄雾感)
