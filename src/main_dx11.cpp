@@ -2837,6 +2837,10 @@ int main(int argc, char **argv) {
   static PwResult s_pwResult;            // worker最新帧产出(主线程消费)
   static uint64_t s_pwResultSeq = 0;     // worker完成序号
   static uint64_t s_pwConsumedSeq = 0;   // 主线程已消费序号
+  // #9882 节律诊断(FCC_PARTDBG): worker产出/主线程消费/投递延迟计数(每秒打印)
+  static std::atomic<int> s_pwStatProduced{0};
+  static std::atomic<int> s_pwStatConsumed{0};
+  static std::atomic<int> s_pwStatDeferred{0};
   static std::vector<std::function<void()>> s_pwJobs;  // 一次性GL任务队列
   static uint8_t* s_pwPx = nullptr;      // PBO路径共享像素buffer(worker写/主读)
   static int s_pwPxSize = 0;
@@ -3652,6 +3656,7 @@ int main(int argc, char **argv) {
             s_pwResult = r0;
             s_pwResultSeq++;
           }
+          s_pwStatProduced++;   // #9882 节律诊断(哑帧一次产出)
           dbgPrint("[Z6c t=%6.0fms] part1-B哑帧完成(鱼群爆发+快渲染) rendered=%d %dx%d 耗%.0fms\n",
                    zms(), (int)r0.rendered, dw, dh,
                    (platformGetTime() - tf0) * 1000.0);
@@ -3722,6 +3727,7 @@ int main(int argc, char **argv) {
               s_pwResult = r;
               s_pwResultSeq++;
             }
+            s_pwStatProduced++;   // #9882 节律诊断
             frameN++;
             double ms = (platformGetTime() - tf0) * 1000.0;
             if (frameN <= 3 || ms > 50.0)
@@ -7423,14 +7429,23 @@ int main(int argc, char **argv) {
             PwResult r;
             {
               std::lock_guard<std::mutex> lk(s_pwMtx);
-              if (s_pwResultSeq != s_pwConsumedSeq) {
+              // #9882 根修(风主: 关vsync不限帧率时粒子系统非常卡顿): 旧版在
+              // 锁内无条件推进 s_pwConsumedSeq 后才判 doRender — 落在跳帧迭代
+              // (mode2渲染门控下约半数迭代 doRender=false)的 worker 结果被静默
+              // 丢弃且永不补消费 = ~50% 粒子帧丢失(60Hz→随机20-30Hz纹理更新)
+              // = 严重卡顿; vsync/上限模式 doRender 恒true零影响。
+              // 现: doRender=false 的迭代不取结果(单槽保留), 下个渲染帧消费
+              // 最新 — 落实"#9656 跳帧时不消费留单槽"的原设计意图。
+              if (doRender && s_pwResultSeq != s_pwConsumedSeq) {
                 r = s_pwResult;
                 s_pwConsumedSeq = s_pwResultSeq;
                 hasNew = true;
               }
             }
-            // #9656 渲染门控: 跳帧时不消费(worker产出留单槽, 下帧消费最新)
-            if (hasNew && doRender) consumeParticleGLResult(r);
+            if (hasNew) {
+              s_pwStatConsumed++;   // #9882 节律诊断
+              consumeParticleGLResult(r);
+            }
           }
           // 场景同步快照 (currentSource字符串/plugins override 不能跨线程直读;
           // g_pixelCache自带g_pixelMutex可worker内安全访问)
@@ -7459,33 +7474,51 @@ int main(int argc, char **argv) {
             }
             particles::g_particleUI->setSceneSnap(snap);
           }
+          bool pwPostDeferred = false;
           {
             std::lock_guard<std::mutex> lk(s_pwMtx);
             // dt合并守恒 — worker未消费上一帧(单槽仍valid)时新dt累加
             // 进待处理帧而非覆盖: 覆盖=已扣预算(s_particleBudget清零)的dt凭空
             // 蒸发 → 模拟时间变慢且∝worker吞吐/post率。上限0.25s与上方stall
             // 恢复语义一致(极慢worker下一次大步进, 有界不爆)。
-            if (s_pwFrameValid)
-              s_pwFrame.dt = (std::min)(s_pwFrame.dt + particleDt, 0.25f);
-            else
-              s_pwFrame.dt = particleDt;
-            s_pwFrame.w = particleW;
-            s_pwFrame.h = particleH;
-            s_pwFrameValid = true;
+            // #9882 单飞行帧纪律: 上一结果未被消费(跳帧期)时不投递新帧 —
+            // 否则 worker 立即开写 s_pwPx/s_fsPwPx, 与主线程稍后消费旧结果的
+            // 读取并发(撕裂帧); dt退还budget守恒, 渲染帧到来即投递, 模拟时间
+            // 零损失(粒子纹理更新率自适应=渲染帧率封顶, 显示看不到的不白算)。
+            if (s_pwResultSeq != s_pwConsumedSeq) {
+              pwPostDeferred = true;
+            } else {
+              if (s_pwFrameValid)
+                s_pwFrame.dt = (std::min)(s_pwFrame.dt + particleDt, 0.25f);
+              else
+                s_pwFrame.dt = particleDt;
+              s_pwFrame.w = particleW;
+              s_pwFrame.h = particleH;
+              s_pwFrameValid = true;
+            }
           }
-          static bool s_z6FirstPost = false;
-          if (!s_z6FirstPost) {
-            s_z6FirstPost = true;
-            dbgPrint("[Z6c t=%6.0fms] 主循环首帧post %dx%d\n",
-                     (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
-                     particleH);
+          if (pwPostDeferred) {
+            s_pwStatDeferred++;   // #9882 节律诊断
+            s_particleBudget = particleDt;   // dt退还(budget仅主线程读写, 锁外安全)
+          } else {
+            static bool s_z6FirstPost = false;
+            if (!s_z6FirstPost) {
+              s_z6FirstPost = true;
+              dbgPrint("[Z6c t=%6.0fms] 主循环首帧post %dx%d\n",
+                       (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
+                       particleH);
+            }
+            s_pwCv.notify_all();
           }
-          s_pwCv.notify_all();
         } else {
           // ===== legacy(auto-test/诊断): 主线程直跑GL核心+立即消费 =====
           if (doRender) {
             PwResult r = runParticleGLCore(particleW, particleH, particleDt);
             consumeParticleGLResult(r);
+          } else {
+            // #9882: 跳帧迭代未跑GL核心 — dt退还budget守恒(mode2下模拟
+            // 时间不随渲染门控丢帧而变慢)
+            s_particleBudget = particleDt;
           }
           glfwMakeContextCurrent(nullptr);
         }
@@ -7541,8 +7574,15 @@ int main(int argc, char **argv) {
           if (ms > s_pdMax) s_pdMax = ms;
           if (ms > 4.0) s_pdSpikes++;
           if (curTime - s_pdStamp >= 1.0) {
-            printf("[partPerf] avg=%.2fms max=%.2fms spikes4ms=%d/%d frames\n",
-                   s_pdSum / std::max(s_pdN, 1), s_pdMax, s_pdSpikes, s_pdN);
+            // #9882 节律: produced=worker产出帧数(其GL核心节拍) /
+            // consumed=实际上传DX纹理的帧数(修复后≈produced, 修复前mode2
+            // 约半数落空) / deferred=结果未消费而延迟投递次数
+            printf("[partPerf] avg=%.2fms max=%.2fms spikes4ms=%d/%d frames "
+                   "pwCadence produced=%d consumed=%d deferred=%d\n",
+                   s_pdSum / std::max(s_pdN, 1), s_pdMax, s_pdSpikes, s_pdN,
+                   s_pwStatProduced.exchange(0),
+                   s_pwStatConsumed.exchange(0),
+                   s_pwStatDeferred.exchange(0));
             fflush(stdout);
             s_pdSum = 0; s_pdN = 0; s_pdMax = 0; s_pdSpikes = 0;
             s_pdStamp = curTime;
