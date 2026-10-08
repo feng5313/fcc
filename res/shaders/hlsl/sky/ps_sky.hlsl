@@ -673,8 +673,9 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     // — 低浊快速归零(4.05°处~2.4%), 高浊半衰5°=30°拖尾融入天空
     float halo = exp(-ang * lerp(65.0, 26.0, hz)) * (0.9 + 0.7 * hz)
                + exp(-ang * lerp(25.0, 4.5, hz)) * 0.16 * (0.3 + 0.7 * hz);
-    // 内晕: 盘→halo 过渡 (无环带)
-    float inner = exp(-ang * 110.0) * 1.4;
+    // 内晕: 盘→halo 过渡 (无环带) — 峰值0.35 (#风主04:37: 太阳盘永远
+    // 可见: 旧1.4使晕心达12HDR→ACES≈盘=融合看不出圆盘)
+    float inner = exp(-ang * 110.0) * 0.35;
     // ── 动态云隙光: 沿太阳→像素角路径积分云透明度 ──
     // T 高=该方向云缝畅通=光柱亮; 途中云挡=T 低=光柱灭; 云动→T 动
     // LOD/早退 (#性能): 内圈(ang<0.45) 4步=光柱核心, 外圈 2步=低频尾;
@@ -705,8 +706,13 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     // 硬圆边); 0.70→0.92 平滑窗淡出。背向 (mu) 与远场 (ang) 域界同理平滑。
     rays *= smoothstep(0.92, 0.70, ang);
     float edge = smoothstep(-0.06, 0.05, mu) * smoothstep(1.70, 1.52, ang);
-    // 峰~6 HDR (<盘60): tonemap 后晕心近白, 云隙光柱随云动态
-    return trans * (halo + inner + rays) * elevK * 3.0 * edge;
+    // #风主04:37 太阳盘永远可见: 晕心总HDR≤2.2 (ACES≈0.73 vs 盘60→1.0
+    // = 27%对比清晰可辨; 旧总强3.0时晕心~12HDR→ACES 0.99与盘融合)。
+    // 总强浊度联动: 低浊0.8/高浊0.45 (高浊rays峰3.5更高需压更多)。
+    // 峰值自检: 低浊(0.99+0.35+1.59T)·0.8·0.93≈2.2 / 高浊(1.6+0.35+
+    // 3.5T)·0.45·0.93≈2.3 — 两端晕心一致且盘清晰; 范围衰减不变(8.1°
+    // 规格浊度联动)
+    return trans * (halo + inner + rays) * elevK * lerp(0.8, 0.45, hz) * edge;
 }
 
 
