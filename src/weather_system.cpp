@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -203,7 +204,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudWind = getF("cloudWind", out.cloudWind);
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
-        out.cloudEvolve = getF("cloudEvolve", out.cloudEvolve);
+        out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 旧0~5配置兼容→clamp到0~3
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
@@ -860,8 +861,9 @@ void registerEnv() {
                       "云细节侵蚀量");
     env.registerFloat("weather.cloudEvolve",
                       [] { return params().cloudEvolve; },
-                      [](double v) { params().cloudEvolve = (float)v; },
-                      "云内部演化速度 0~5 (#9649 延时摄影翻滚)");
+                      [](double v) { params().cloudEvolve =
+                          (float)(v < 0.0 ? 0.0 : (v > 3.0 ? 3.0 : v)); },
+                       "云内部演化速度 0~3");
     env.registerFloat("weather.starIntensity",
                       [] { return params().starIntensity; },
                       [](double v) { params().starIntensity = (float)v; },
