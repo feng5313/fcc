@@ -699,7 +699,7 @@ float4 main(PS_IN i) : SV_Target {
     // (a91a226f/70e3c876) 语义 — blur 半径由 edgeFade 控制 (0→0.0015≈1.1px
     // texel级AA, CPU端Sky槽blur已同步清零 → 折线锐角保留 / 1→0.014 旧羽化量),
     // 且 blend 不对称 (行~830): mBlur<0.5 线框外 blend=0 严格零溢出
-    float skBlurR = lerp(0.0015, 0.014, saturate(edgeFade));
+    float skBlurR = lerp(0.002, 0.014, saturate(edgeFade));
     float m = skMaskBlur(maskTex, sampMask, iuv, skBlurR);
 
     // 线框外 (及融合带的原图分量): 施加场景光照评分 (#9631)

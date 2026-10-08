@@ -6001,7 +6001,7 @@ int main(int argc, char **argv) {
         const MaskJob jobs[] = {
             { fxcurvemask::Slot::Ripple, anyWater, 256 },
             { fxcurvemask::Slot::Ground, anyGround, 256 },
-            { fxcurvemask::Slot::Sky, anySky, 512 },
+            { fxcurvemask::Slot::Sky, anySky, 1024 },
             { fxcurvemask::Slot::Obstacle, anyObstacle, 256 },
             { fxcurvemask::Slot::Forest, anyForest,
               swayrecog::kMaskRes },

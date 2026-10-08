@@ -247,12 +247,11 @@ void rasterizePolys(std::vector<uint8_t>& cpu, int res,
 void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot slot, int res) {
     std::vector<PolyBB> pos, excl;
     collectSlotPolys(curves, slot, pos, excl);
-    // #9656八轮 (风主: 线框有明显锐角, 天空mask没有): Sky线框=密集折线锚点
-    // (实测38处>45°折角), CPU blur1(~3px)+GPU blur(~3px)+smoothstep 三层模糊
-    // 把全部锐角磨圆 5-7px = 边界"缩进圆滑"错位观感根因。Sky槽 blur=0 —
-    // PIP 锐角精确保留(512²量化±1.5px), 边缘AA由 GPU 端 skMaskBlur(texel级)
-    // 处理; 水面/地面/障碍等槽保留 blur1 柔边语义不变
-    rasterizePolys(s.cpu, res, pos, excl, slot == Slot::Sky ? 0 : 1);
+    // #9656八轮 (风主: 线框有明显锐角mask没有 → blur0后报大锯齿):
+    // Sky槽 1024²(锯齿基底1.28px) + blurR=1(3texel≈3.8px AA) — 锐角圆化仅
+    // ~4px(塔尖保留) vs 旧512²+双层blur的5-20px磨圆; 对齐精度=PIP精确边界。
+    // 水面/地面/障碍等槽 256²+blur1 语义不变
+    rasterizePolys(s.cpu, res, pos, excl);
 }
 
 bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
@@ -302,7 +301,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
 
     const auto& curves = g_overlay.currentCurves();
     bool any = anyCurvesForSlot(curves, slot);
-    int res = std::clamp(resolution, 64, 512);
+    int res = std::clamp(resolution, 64, 1024);   // #9656八轮: Sky槽1024(锯齿AA)
     size_t sig = curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
     const std::string& img = g_overlay.currentImage;
     if (s.active && s.lastEnabled && s.lastCurveSig == sig &&
@@ -358,7 +357,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
 bool wouldRasterize(Slot slot, bool enabled, int resolution) {
     if (!enabled || (int)slot < 0 || (int)slot >= (int)Slot::Count) return false;
     if (!g_dx11.device) return false;
-    int res = std::clamp(resolution, 64, 512);
+    int res = std::clamp(resolution, 64, 1024);   // #9656八轮: Sky槽1024(锯齿AA)
     return slotNeedsRasterize(slotRef(slot), g_overlay.currentCurves(), slot, enabled, res, nullptr);
 }
 
