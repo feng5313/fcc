@@ -525,11 +525,13 @@ float3 starField(float3 rd, float intensity) {
                             // 0.25-2.05 (8:1) → 0.12-2.40 (20:1, 暗星压进背景
                             // 亮星拉开); 提升层门 0.45-0.85→0.40-0.88 (~35%星)
                             // 幅度 3.2→4.0 (双峰分布更明显)
+                            // #9656八轮 (风主: 单像素恒星太亮): bM 整体
+                            // ×0.66 (两分量同步缩放, 20:1 带宽/双峰分布保持)
                             float hB = skHash12(float2(mtM.y, si) * 37.1);
-                            float bM = pow(sd.w, 3.0) * 2.7 * (0.12 + 2.28 * hB)
+                            float bM = (pow(sd.w, 3.0) * 2.7 * (0.12 + 2.28 * hB)
                                      + smoothstep(0.40, 0.88,
                                          skHash12(float2(si, mtM.y) * 53.7))
-                                       * pow(sd.w, 1.4) * 4.0;
+                                       * pow(sd.w, 1.4) * 4.0) * 0.66;
                             float twM = 0.8 + 0.2 * sin(time * (0.9 + mtM.y)
                                                        + mtM.y * 71.3);
                             // 色温四档全谱 (#2100四轮: 旧链暖门 mtM.x>0.8 太窄
