@@ -698,6 +698,7 @@ add_executable(fcc WIN32
     src/input_events.cpp
     src/mouse_sampler.cpp
     src/curve.cpp
+    src/contour_fit_gpu.cpp # 自动匹配轮廓 纯GPU管线(D3D11 Compute; GL后端桩)
     src/softbody.cpp
     src/softbody_render.cpp
     src/image_meta.cpp

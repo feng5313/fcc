@@ -19,6 +19,9 @@
 //   set_points   — {idx, points}             重设锚点集
 //   set_physics  — {idx, active?, massMult?, damping?, stiffness?, springK?}
 //                                            线框独立物理参数
+//   autofit      — {idx, tolerance?, feather?, precision?, mode?}
+//                  自动匹配轮廓(纯GPU N点并发魔术棒): mode 1=外扩(环外侧
+//                  边界,默认) 0=收缩(环内侧边界); 成功写回新锚点并持久化
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(g_overlay 非线程安全;
 // 与 fbx_rpc.cpp 同款模式, 主循环卡顿时超时报错不挂死HTTP连接)。
@@ -34,11 +37,17 @@
 #include "softbody_render.h"
 #include "main_dispatch.h"
 #include "log.h"
+#include "texture_cache.h"      // g_pixelCache (autofit像素源)
+#include "image_decoder.h"      // decodeFileDownsampled / PixelData
+#include "gl_helpers.h"         // g_maxTextureSize (解码上限)
+#include "photo_editor/editor.h" // 编辑器画布合成 (autofit像素源)
 
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <mutex>
+#include <vector>
 
 using nlohmann::json;
 using fcc::mainThreadSync;
@@ -384,6 +393,117 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             json());
         if (r.is_null()) { out["error"] = "set_points: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
+        out["curve"] = std::move(r);
+        return true;
+    }
+    // ---- autofit: 自动匹配轮廓(纯GPU N点并发魔术棒) — 脚本/测试入口 ----
+    // 与右键菜单"自动匹配轮廓"同一算法(curveAutoFitContour), 参数可选覆盖;
+    // 成功: 新锚点写回+undo+持久化; 失败: 曲线不变(error字段说明原因)。
+    if (!strcmp(op, "autofit")) {
+        int idx = args.value("idx", -1);
+        ContourFitParams prm; // 默认参数(同UI窗口), 可选覆盖
+        prm.tolerance = args.value("tolerance", prm.tolerance);
+        prm.feather = args.value("feather", prm.feather);
+        prm.precision = args.value("precision", prm.precision);
+        prm.mode = args.value("mode", 1); // 1=外扩 0=收缩
+        prm.hueWeight = args.value("hueWeight", prm.hueWeight);
+        prm.satWeight = args.value("satWeight", prm.satWeight);
+        prm.valWeight = args.value("valWeight", prm.valWeight);
+        struct Snap {
+            bool ok = false;
+            bool editor = false;
+            std::string src;
+            BezierCurve c;
+        };
+        Snap snap = mainThreadSync<Snap>(
+            [idx] {
+                Snap s;
+                auto& curves = g_overlay.currentCurves();
+                if (idx < 0 || idx >= (int)curves.size()) return s;
+                s.ok = true;
+                s.c = curves[idx];
+                s.editor = editor::isEditorActive();
+                s.src = g_overlay.currentImage;
+                return s;
+            },
+            Snap());
+        if (!snap.ok) {
+            out["error"] = "autofit: invalid idx or main thread busy";
+            return true;
+        }
+        // 像素获取: 编辑器=主线程合成画布; 看图=像素缓存(必要时同步解码)
+        std::vector<uint8_t> pix;
+        int pw = 0, ph = 0;
+        if (snap.editor) {
+            pix = mainThreadSync<std::vector<uint8_t>>(
+                [] {
+                    auto& ectx = editor::editorCtx();
+                    if (ectx.canvasW <= 8 || ectx.canvasH <= 8 ||
+                        ectx.layers.empty())
+                        return std::vector<uint8_t>();
+                    std::vector<uint8_t> p((size_t)ectx.canvasW *
+                                           ectx.canvasH * 4);
+                    editor::compositeLayers(ectx.layers, ectx.canvasW,
+                                            ectx.canvasH, p.data());
+                    return p;
+                },
+                std::vector<uint8_t>());
+            if (!pix.empty()) {
+                auto& ectx = editor::editorCtx();
+                pw = ectx.canvasW;
+                ph = ectx.canvasH;
+            }
+        } else {
+            PixelData pd;
+            {
+                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                auto it = g_pixelCache.find(snap.src);
+                if (it != g_pixelCache.end() && it->second.pixels &&
+                    it->second.w > 8 && it->second.h > 8)
+                    pd = it->second;
+            }
+            if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
+                pd = decodeFileDownsampled(snap.src, g_maxTextureSize);
+            }
+            if (pd.pixels && pd.w > 8 && pd.h > 8) {
+                pix.assign(pd.pixels->begin(), pd.pixels->end());
+                pw = pd.w;
+                ph = pd.h;
+            }
+        }
+        if (pw <= 8) {
+            out["error"] = "autofit: pixels unavailable";
+            return true;
+        }
+        // GPU拟合(本线程; contourGpu专用D3D11设备, 不占渲染线程)
+        BezierCurve fitted;
+        float ratio = 0;
+        bool ok = curveAutoFitContour(snap.c, fitted, pix.data(), pw, ph, prm,
+                                      &ratio);
+        if (!ok) {
+            out["error"] = "autofit: contour match failed (adjust tolerance/mode)";
+            return true;
+        }
+        // 主线程写回 + undo + 持久化
+        json r = mainThreadSync<json>(
+            [idx, &fitted, ratio] {
+                auto& curves = g_overlay.currentCurves();
+                if (idx < 0 || idx >= (int)curves.size()) return json();
+                g_overlay.pushUndo();
+                curves[idx] = fitted;
+                g_overlay.save(g_overlay.currentImage);
+                g_viewer.needsUpdate = true;
+                noteCurvesExternallyModified();
+                return curveChangeJsonMT(idx, curves[idx], true);
+            },
+            json());
+        if (r.is_null()) {
+            out["error"] = "autofit: main thread busy on writeback";
+            return true;
+        }
+        out["ok"] = true;
+        out["snap_ratio"] = ratio;
+        out["anchors"] = (int)fitted.anchors.size();
         out["curve"] = std::move(r);
         return true;
     }

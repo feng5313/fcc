@@ -103,7 +103,7 @@ static int s_menuCtrlPtAnchor = -1;  // 触发时控制点锚点索引(-1=不在
 static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
 
 // ============================================================================
-// 自动匹配轮廓 — 参数调节小窗口 (魔术棒参数: 容差/羽化/粒度/缩放)
+// 自动匹配轮廓 — 参数调节小窗口 (魔术棒参数: 容差/羽化/粒度/边界外扩·收缩)
 // ============================================================================
 // 打开时快照: 原始曲线 + 像素缓冲(编辑器合成/看图解码)
 // 滑块变动 → 立即重拟合写回曲线(实时生效) → 停止变动时落盘(去抖)
@@ -190,7 +190,7 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     s_afCurveIdx = curveIdx;
     s_afOrigCurve = curves[curveIdx];
     s_afParams = ContourFitParams();          // 默认参数
-    s_afLastFitParams = ContourFitParams{-1, -1, -1, -1}; // 强制首次拟合
+    s_afLastFitParams = ContourFitParams{-1, -1, -1, -1}; // 哨兵: tolerance<0强制首次拟合
     s_afLastFitOk = false;
     s_afSnapRatio = 0;
     s_afTouched = false;
@@ -555,12 +555,39 @@ void renderAutoFitContourWindow() {
             ImGui::SetTooltip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
         changed |= ch;
     }
+    // 边界模式 (替换旧"缩放"滑条): 外扩=匹配环外侧边界, 收缩=环内侧边界
     {
         bool ch = false;
-        bool hov = s_afSliderFloat(_("缩放"), &s_afParams.scale, 0.0f, 1.0f,
-                                   "%.2f", &ch);
+        float btnH = ImGui::GetFrameHeight();
+        float btnW = std::max((contentW - ImGui::CalcTextSize(_("边界")).x -
+                               ImGui::GetStyle().ItemSpacing.x * 4.0f) *
+                                  0.5f,
+                              40.0f);
+        ImGui::PushID("afmode");
+        ImVec4 acc = getAccentColor();
+        bool hov = false;
+        for (int m = 1; m >= 0; m--) { // 左=外扩(默认) 右=收缩
+            if (m != 1)
+                ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
+            bool active = s_afParams.mode == m;
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button, acc);
+            if (ImGui::Button(m == 1 ? _("外扩") : _("收缩"),
+                              ImVec2(btnW, btnH))) {
+                if (!active) {
+                    s_afParams.mode = m;
+                    ch = true;
+                }
+            }
+            hov = hov || ImGui::IsItemHovered();
+            if (active)
+                ImGui::PopStyleColor();
+        }
+        ImGui::PopID();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(_("边界"));
         if (hov)
-            ImGui::SetTooltip("%s", _("以原线框为基准中心缩放并在偏移位置匹配轮廓\n0.50=原样匹配\n减小=向内收缩匹配(0=收缩至消失)\n增大=向外扩张匹配(1=扩张至全图)"));
+            ImGui::SetTooltip("%s", _("N点魔术棒匹配像素形成环绕线框的环\n外扩=吸到环外侧边界(线框画在目标内部/边框上)\n收缩=吸到环内侧边界(线框画在背景上时收紧到目标轮廓)"));
         changed |= ch;
     }
     // (HSV 三个权重参数滑块不在UI中)
@@ -586,7 +613,7 @@ void renderAutoFitContourWindow() {
         ImGui::TextDisabled("%s", _("匹配中..."));
     } else {
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "%s",
-                           _("匹配失败 — 调整容差或缩放参数"));
+                           _("匹配失败 — 调整容差或切换外扩/收缩"));
     }
 
     // 滑块停止拖动 → 落盘(去抖: 拖动中不save, 每帧检查是否无新变动)

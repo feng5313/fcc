@@ -625,15 +625,15 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
                           int maxAnchors = (int)kWireframeMaxAnchors);
 
 // 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
-// 语义参照图片编辑模式"魔术棒": 容差flood fill + 羽化 + 轮廓追踪 + RDP简化
+// 语义参照图片编辑模式"魔术棒": 线框N点并发容差生长 → 匹配环边界
 struct ContourFitParams {
-  float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的RGBA通道差平方和阈值)
+  float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的YCbCr通道差平方和阈值)
   float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
-  float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
-  float scale = 0.5f;       // 缩放 0~1 (以原线框为基准中心缩放,
-                            //       寻找轮廓边界改变线框形状匹配;
-                            //       0.5=原样匹配; <0.5 mask腐蚀内收(0=收缩至
-                            //       消失→拒绝); >0.5 mask膨胀外扩(1.0=扩张至全图))
+  float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节;
+                            //       亦决定魔术棒种子数 N=clamp(64/粒度, 8, 128))
+  int mode = 1;             // 边界模式: 1=外扩(N点匹配环的外侧边界, 线框画在
+                            //       目标内部/边框上时吸到外缘); 0=收缩(环的
+                            //       内侧边界, 线框画在背景上时收紧到目标轮廓)
   // HSV 多维判据权重: 各维度差异归一化后加权计入颜色距离
   // (0=不启用, 全0时与纯YCbCr判据行为完全一致; 低饱和度区域Cb/Cr抖动大而
   //  色相环距离稳定 — 色相权重对症亮度相近但颜色不同的弱对比边界)
@@ -642,19 +642,20 @@ struct ContourFitParams {
   float valWeight = 0.0f;   // 明度权重 0~1 (HSV明度=通道最大值, 与YCbCr亮度互补)
   bool operator==(const ContourFitParams &o) const {
     return tolerance == o.tolerance && feather == o.feather &&
-           precision == o.precision && scale == o.scale &&
+           precision == o.precision && mode == o.mode &&
            hueWeight == o.hueWeight && satWeight == o.satWeight &&
            valWeight == o.valWeight;
   }
 };
 
 
-// 自动匹配轮廓 — 魔术棒式轮廓匹配
+// 自动匹配轮廓 — 魔术棒式轮廓匹配 (纯GPU: D3D11 Compute多点并发)
 // inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)
 // 成功时outCurve=继承属性+新锚点集(矩形→曲线isRect=false); 失败返回false不改outCurve
-// 算法: 线框内部取种子点 → 容差flood fill → 羽化 → 缩放(距离变换内收/外扩) →
-//   最大连通域边界追踪 → 平滑 → RDP简化(粒度) → 长直边细分
-// snapRatio(可选)=原线框采样点落入匹配区域的比例输出 (0~1)
+// 算法: 线框弧长均匀取N点(8~128,与粒度成反比)作魔术棒种子 → GPU标签传播
+//   (全部种子并发容差生长) → 匹配并集=环绕线框的环 → 外扩=环外侧边界 /
+//   收缩=环内侧边界 → Moore闭环 → 平滑 → RDP简化(粒度) → 尖角结构化
+// snapRatio(可选)=线框弧长采样点落入结果环内的比例输出 (0~1)
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                          const uint8_t *rgba, int W, int H,
                          const ContourFitParams &params = ContourFitParams(),
