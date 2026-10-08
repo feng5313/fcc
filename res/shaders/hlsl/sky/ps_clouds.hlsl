@@ -92,12 +92,12 @@ float2 pixelToImageUV(float2 px) {
 // 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
 // → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
 // (extK 链, 风主认可光影版语义)
-// lod = detail 抗混叠系数 (#风主 厚云层纹根修): detail 纹理最小特征 26m
-// (6000/(1.8·128) texel), 视 march 步距上限 dtCap=0.12·thick (厚 2200m 时
-// 264m) = 10:1 欠采样 → 步进序列×detail 网格拍频 = 规则层纹; 步距超过
-// Nyquist 上限 (56m≈2×特征留余量) 时按调用方传入的 lod 指数压制 detail
-// 幅度 (预滤波) — 近距/天顶细步区零变化, 掠射远端平滑化
-// ----------------------------------------------------------------------------
+// lod = 基础域 mip 级 (层纹根修 #风主 S4 实锤步距拍频): march 步距 44~
+// 264m vs 纹理 texel 基础 97.7m/detail 26m 欠采样 → 步进×worley 格线周期
+// (1042m)+detail 高频拍频 = 层纹 (S4: dtCap 固定 88m 有改善)。预滤波 mip
+// 链 + 按步距选 mip = 任意步距等效过采样 (88m 小步距的无层纹效果, 但步距
+// /覆盖不变 → 云厚度感不变, 性能零变化); detail 域 (qd=q·1.8, 频率×3.75)
+// 自动 +log2(3.75)=1.907 级。光 od (ls=thick/64≤34m) 基础 mip0。
 float cloudShape(float3 p, float lod) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
 
@@ -134,7 +134,7 @@ float cloudShape(float3 p, float lod) {
 
     // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
     // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
-    float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, 0.0);
+    float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, lod);
     float n = nT.r;
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
@@ -171,13 +171,13 @@ float cloudShape(float3 p, float lod) {
     float3 qd = q * 1.8;
     qd.y -= time * 2.4 / 12500.0 * 1.8;
     qd.xz += time * evolve * 0.018 * float2(0.31, 0.25);
-    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, 0.0);
+    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, lod + 1.907);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));
     // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
     // 细节侵蚀≈0 = 光滑透镜blob; 16F纹理+dome1152²下保留40%细节不闪
-    // ×lod: 步距>56m 时指数压制 (抗混叠, 见函数头注释)
-    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0)) * lod;
+    // (步距抗混叠已由 mip 预滤波承担, 此处只保留幅度距离衰减)
+    float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0));
     // 侵蚀强度: 参考 hfbm·0.4·hf 满额; detailAmp滑条 0.75~1.75 增益带
     // (风主观值0.09 → ×0.84 ≈ 参考强度; 旧0.6~1.2带在0.09处仅0.65过弱)
     base = skRemap(base, det * 0.4 * hf
@@ -212,12 +212,12 @@ float lightOpticalDepth(float3 p, float3 L) {
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp, 1.0);               // 光od: 密度积分低通, 全额
+        cd += cloudShape(sp, 0.0);               // 光od: ls=thick/64≤34m 基础mip0
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp, 1.0), (1.0 - dhf) * 0.8 + 0.5);
+    cd += pow(cloudShape(dp, 0.0), (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -345,10 +345,12 @@ float4 main(PS_IN i) : SV_Target {
     [loop] for (int s = 0; s < 96; s++) {
         if ((float)s >= nSteps || T < 0.02) break;
         float3 p = rd * t;
-        // 层纹根修: 当前步距→detail LOD (dt=56m 全额 → dtCap 264m 时 ×0.42
-        // → 500m 时 ×0.15); 天顶细步/近距零变化
-        float dtLod = exp(-max(dt - 56.0, 0.0) / 240.0);
-        float d = cloudShape(p, dtLod);
+        // 步距→mip (层纹根修 #风主 S4 实锤): 基础 texel=12500/128=97.7m,
+        // texel≥1.4·dt 安全余量 (dt=44m→mip0 / 264m→1.91 → texel 366m);
+        // detail 域 cloudShape 内部自动 +1.907。等效于 S4 的 88m 小步距
+        // 过采样效果, 但步距/覆盖不变 (云厚度感不变), 性能零变化。
+        float mip = max(0.0, log2(dt * 1.4 / 97.66));
+        float d = cloudShape(p, mip);
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
