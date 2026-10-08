@@ -287,16 +287,16 @@ float4 main(PS_IN i) : SV_Target {
     // 序列相同 → 积分亮度沿等 rd.y 线相干 = 以 dome 极点为中心的同心弧
     // 层纹 (抖动只能把相干条纹换形态为噪声颗粒/锯齿, 不消除误差本身 —
     // 历次修复全败的原因)。固定高度网格积分 (Nubis/HZD height-slicing):
-    // h_i = base + i·dh 对所有 rd.y 一致, p = rd·(h/rd.y) 随 rd.y 连续
-    // 移动 → 积分亮度对 rd.y 连续 → 行相干数学上消除。掠射视线步长
-    // dtView = dh/rd.y 自动变大 → mip 按实际步长放大 (物理正确的距离
-    // LOD); 步数预算与每步成本不变 = 零性能变化。
-    // ign: 白噪微抖 ±0.12·dh 仅打散高度离散化残差 (低于 dome texel
-    // 可见阈值; 大幅抖动在 dome 1152²×屏幕3.3 放大下 = 锯齿纹)
+    // 层中心 h_i = base+(i+0.5)·dh 对所有 rd.y 一致, p = rd·(h/rd.y) 随
+    // rd.y 连续移动 → 积分亮度对 rd.y 连续 → 行相干数学上消除。层段
+    // [tPrev, t] 的截断按实际覆盖路径分数积分 (云顶/farM 连续化无阶跃)。
+    // 掠射视线步长 dtView=dh/rd.y 自动变大 → mip 按实际步长放大 (物理
+    // 正确的距离 LOD); 步数预算与每步成本不变 = 零性能变化。
+    // 纯确定无抖动: 高度网格已消除行相干, 任何随机抖动在 dome 1152²×
+    // 屏幕 3.3× 放大下都会变成 texel 级锯齿纹 (历次教训), 不再使用。
     float nSteps = clamp(steps * 1.28, 12.0, 96.0);
     float dh = cloudThick / nSteps;
-    float ign = skHash12(duv);
-    float h = cloudBase + dh * ign * 0.12;
+    float tPrev = t0;   // 云底进入点 (首层段起点)
 
     float cosT = dot(rd, L);
     // 参考三叶 max 相位 (L158-160 原式, HG 未归一 — 前向峰值 0.8):
@@ -335,11 +335,17 @@ float4 main(PS_IN i) : SV_Target {
     float T = 1.0;
 
     [loop] for (int s = 0; s < 96; s++) {
-        if ((float)s >= nSteps || T < 0.02) break;
-        float t = h / rd.y;               // 该高度层的视线距离 (连续依赖 rd.y)
-        if (t > t1) break;                // 云层顶 / farM 封顶
-        float3 p = rd * t;                // p.y == h
-        float dtView = dh / rd.y;         // 视线方向步长 (掠射自动变大)
+        if ((float)s >= nSteps || T < 0.01) break;
+        float hm = cloudBase + ((float)s + 0.5) * dh;   // 层中心 (对所有 rd.y 一致)
+        float t = hm / rd.y;                // 层中心的视线距离 (连续依赖 rd.y)
+        // 分数层连续截断 (#风主 远处层纹根修): 整层砍除 (旧 t>t1 break)
+        // 使有效层数 N(rd.y) 整数阶跃 → 每砍一层=亮度跳变一行 = 地平线
+        // 方向梯状层纹 (越远 rd.y 越小阶跃越密)。该层在 [tPrev, min(t,t1)]
+        // 的实际覆盖路径积分 (云顶/farM 截断均连续化, 无阶跃)。
+        float dtStep = min(t, t1) - tPrev;  // ≤ dtView, 截断层为剩余比例
+        if (dtStep <= 0.0) break;
+        float3 p = rd * ((tPrev + min(t, t1)) * 0.5);   // 层段中点采样
+        float dtView = dh / rd.y;          // 视线方向全步长 (mip 标定用)
         // 步长→mip (预滤波抗混叠): 基础域 texel=12500/128=97.7m, texel
         // ≥1.4·dtView 安全余量; detail 域 cloudShape 内部自动 +1.907 级。
         // 场特征≥2.8×步距过采样 → 混叠/拍频/高度层化数学上消除
@@ -353,15 +359,16 @@ float4 main(PS_IN i) : SV_Target {
             float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
-            float hf = saturate((h - cloudBase) / max(cloudThick, 1.0));
+            float hf = saturate((hm - cloudBase) / max(cloudThick, 1.0));
             float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dT),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
-            float dT = exp(-d * extK * dtView);
+            float dT = exp(-d * extK * dtStep);   // 按实际覆盖路径
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
         }
-        h += dh;   // 固定高度网格步进 (对所有 rd.y 一致)
+        tPrev = t;
+        if (t >= t1) break;   // 层段已到云层顶/farM (截断贡献已计入)
     }
 
     // 远距大气透视: 远处云混入地平线色 (薄雾感)
