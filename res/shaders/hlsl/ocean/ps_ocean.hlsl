@@ -819,11 +819,15 @@ float4 main(PS_IN i) : SV_Target {
     // #9656五轮: ×0.3 (风主: 非天空区域闪光过亮 — 0.30基准下水域打光仍刺眼)
     col += hazeCol * flashI * 0.5 + reflCol * flashI * F * 0.65;
     // 泡沫色: 白色漫反射 (foam 是反照率混合且封顶 0.85, 不再纯白)
-    // #9750 十五轮D: 夜间保底 0.75→0.60 — 旧版 0.75 保底 + foam 铺满
-    // (whitecap 地板) = tod24 实测 41% 水面像素≈194/255 灰白汤
     // 泡沫色 (#2100 参考对齐): GodotOceanWaves foam_color=(0.73,0.67,0.62)
-    // 暖灰 — 旧 (0.92,0.95,1.0) 冷白 = "纯白板"感; 暖灰+夜保底 0.60
-    float3 foamCol = lerp(hazeCol, float3(0.73, 0.67, 0.62), 0.60) * (0.60 + 0.40 * dayF);
+    // 暖灰 — 旧 (0.92,0.95,1.0) 冷白 = "纯白板"感
+    // #9888 (风主: 海洋泡沫在晚上亮度太高, 应跟随整体光照): 旧夜间恒
+    // ×0.60 底 (暖灰 60% 常量分量不随光照) = 夜间泡沫自发光。改 ps_sky
+    // sceneLight 同源曲线: 夜 0.14+0.06·moonI / 风暴 0.52, 白天恒等零回归
+    float foamStormF = smoothstep(0.55, 1.0, cloudCover);
+    float foamLitK = lerp(1.0, 0.14 + 0.06 * moonI, 1.0 - dayF)
+                   * lerp(1.0, 0.52, foamStormF);
+    float3 foamCol = lerp(hazeCol, float3(0.73, 0.67, 0.62), 0.60) * foamLitK;
     col = lerp(col, foamCol, saturate(foam));
 
     // ── 大气透视 (远海混入地平线雾) ──
