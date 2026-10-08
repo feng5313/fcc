@@ -661,8 +661,11 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
         
         // CR拐角结构化 — 拐角(转角≥60°且邻边≥6px)替换为
         // [入,角,角,出]4锚(入段切线精确沿入边/出段沿出边):
-        // 直边0中间点, 精确匹配下控制点最少; 噪声转角保留单点防4×膨胀
-        simplified = crCornerStructureAnchorsP(simplified);
+        // 直边0中间点, 精确匹配下控制点最少; 噪声转角保留单点防4×膨胀;
+        // minRounding=epsilon 偏差驱动: 圆角偏差≤容差的小弯保留单锚
+        // (自然轮廓免C×2重复控制点)
+        simplified = crCornerStructureAnchorsP(simplified, 60.0f, 6.0f,
+                                               epsilon);
         
         // 限制最大锚点数(避免过于复杂) — 上限与精度联动: 精度越低(值越小)允许锚点越多
         // 0.1→256, 0.5→128, 1.0→64, 3.0→32; 保证低精度时精确匹配轮廓细节

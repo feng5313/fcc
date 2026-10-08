@@ -586,20 +586,24 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // (每直边≤2结构点, 简单弧段≤4点)。
 // cornerDeg=60°: 只结构化真尖角(矩形90°✓); 自然轮廓噪声级转角(<60°)保留单点
 // 避免4×膨胀。minEdge=6px: 毛刺小特征不结构化。
+// minRounding>0(建议=RDP容差): 偏差驱动 — 不结构化时CR圆角偏差
+// min边/4×sin(转角/2) ≤ minRounding 的角保留单锚(自然轮廓小弯圆角在
+// 容差内, 免C×2字面重复控制点); 矩形级真直角偏差数十px仍精确结构化。
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
                          float cornerDeg = 60.0f, float minEdge = 6.0f,
-                         int maxExpand = -1);
+                         int maxExpand = -1, float minRounding = 0.0f);
 
 // pair<float,float> 坐标版(编辑器魔术棒像素坐标容器): 逐点转换→结构化→转回
 inline std::vector<std::pair<float, float>>
 crCornerStructureAnchorsP(const std::vector<std::pair<float, float>> &pts,
-                          float cornerDeg = 60.0f, float minEdge = 6.0f) {
+                          float cornerDeg = 60.0f, float minEdge = 6.0f,
+                          float minRounding = 0.0f) {
   std::vector<ImVec2> v;
   v.reserve(pts.size());
   for (const auto &p : pts)
     v.push_back({p.first, p.second});
-  v = crCornerStructureAnchors(v, cornerDeg, minEdge);
+  v = crCornerStructureAnchors(v, cornerDeg, minEdge, -1, minRounding);
   std::vector<std::pair<float, float>> out;
   out.reserve(v.size());
   for (const auto &p : v)

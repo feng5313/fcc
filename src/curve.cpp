@@ -2859,12 +2859,13 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
   // CR拐角结构化(贝塞尔特性精确表达): 尖角(转角≥60°且两邻边≥6px)→
   // [入,角,角,出] 4锚结构, centripetal CR 下直边/尖角零偏差; 平缓点保留
   // 单点; 直边零中间点(4共线CR点严格保直) → 控制点无冗余。
-  // maxExpand 预算 = 上限-当前, 预算内全部尖角结构化(结构化角数≤budget/3,
-  // 数学保证输出≤maxAnchors)。
+  // minRounding=eps: 偏差驱动 — 圆角偏差≤容差的自然轮廓小弯保留单锚
+  // (免C×2重复控制点); maxExpand 预算 = 上限-当前, 预算内全部尖角结构化
+  // (结构化角数≤budget/3, 数学保证输出≤maxAnchors)。
   {
     int budget = maxAnchors - (int)anchors.size();
     int maxExpand = budget > 0 ? budget / 3 : 0;
-    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand);
+    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand, eps);
   }
   return anchors;
 }
@@ -2922,16 +2923,27 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // yields the minimal anchor set at the precision tolerance). Straight edges
 // get ZERO middle anchors (4 collinear CR points reproduce the line exactly),
 // so lines/simple arcs do not accumulate redundant control points.
+// minRounding>0: 偏差驱动判据 — 不结构化时CR圆角偏差估算
+// d = min(lin,lout)/4 * sin(转角/2), 仅 d>minRounding 的角才值得4锚展开
+// (矩形级真直角 d≈数十px ✓; 自然轮廓噪声小弯 d≈1~2px<容差 → 单锚,
+// 消除C×2字面重复控制点与入/出点聚集)。0=旧语义(角度判据全结构化)。
 // ============================================================================
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
-                         float cornerDeg, float minEdge, int maxExpand) {
+                         float cornerDeg, float minEdge, int maxExpand,
+                         float minRounding) {
   const int n = (int)anchors.size();
   if (n < 3)
     return anchors;
   const float cosThresh = std::cos(cornerDeg * 3.14159265f / 180.0f);
   auto vlen = [](const ImVec2 &v) {
     return std::sqrt(v.x * v.x + v.y * v.y);
+  };
+  auto roundingOf = [&](float lin, float lout, float cosA) {
+    // 不结构化时CR过角点的圆角偏差(对称边情形精确, 其余保守):
+    // 相邻两段各 (len/8)*sin(转角/2) → 合计 min边/4 * sin(转角/2)
+    float turn = std::acos(std::clamp(cosA, -1.0f, 1.0f));
+    return 0.25f * std::min(lin, lout) * std::sin(turn * 0.5f);
   };
   // maxExpand>=0 时为角结构化预算 — 仅展开最尖锐的 maxExpand 个角
   // (每个角膨胀+3锚点), 总数≤硬上限下保留视觉最关键硬角; -1=全部结构化
@@ -2950,6 +2962,9 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
       const float cosA = (dinx * doutx + diny * douty) / (lin * lout);
       if (cosA > cosThresh)
         continue;
+      if (minRounding > 0.0f &&
+          roundingOf(lin, lout, cosA) <= minRounding)
+        continue; // 圆角偏差在容差内: 单锚即可, 免重复控制点
       sharp.push_back({cosA, i});
     }
     std::sort(sharp.begin(), sharp.end());
@@ -2983,6 +2998,11 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
         (dinx * doutx + diny * douty) / (lin * lout);
     if (cosA > cosThresh) { // turn angle < cornerDeg: gentle point, keep
       out.push_back(c);
+      continue;
+    }
+    if (minRounding > 0.0f &&
+        roundingOf(lin, lout, cosA) <= minRounding) {
+      out.push_back(c); // 圆角偏差≤容差: 单锚即可, 免重复控制点
       continue;
     }
     if (maxExpand >= 0 && !isSharpAllowed(i)) {
@@ -3198,11 +3218,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
   // ---- 5b. CR corner structuring: 直边零中间锚点, 尖角(≥60°且邻边
   // ≥6px)展开为精确4锚结构 [入,角,角,出] (入/出点0.25×短邻边 — CR切线
-  // 精确沿入边/出边, 零偏差)。预算不足时只结构化最尖锐角(总数≤256)
+  // 精确沿入边/出边, 零偏差)。minRounding=eps 偏差驱动: 自然轮廓噪声小弯
+  // (圆角偏差≤容差)保留单锚 — 消除C×2字面重复控制点; 预算不足时只结构化
+  // 最尖锐角(总数≤256)
   {
     int budget = (int)kWireframeMaxAnchors - (int)anchors.size();
     int maxExpand = budget > 0 ? budget / 3 : 0;
-    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand);
+    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand, eps);
   }
   if (anchors.size() > kWireframeMaxAnchors) {
     // hard cap 256 anchors per wireframe.
