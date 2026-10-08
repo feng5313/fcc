@@ -198,43 +198,65 @@ void collectSlotPolys(const std::vector<BezierCurve>& curves, Slot slot,
 }
 
 /// 纯CPU栅格化: 正片并集 − 挖除并集 → R8 (255=mask内); 末尾单次盒模糊柔边
+/// 扫描线偶奇填充: 每行收集与多边形边的交点(条件与公式和 pointInPolygon
+/// 严格同源, 偶奇语义逐像素等价), 排序配对成 span 后整段写入。
+/// 复杂度 O(res·E+面积); 1024² 天空槽从逐像素 PIP 的数十ms 降到几ms
+/// (拖动线框时每帧重栅格化, 旧算法阻塞主渲染线程致拖动卡顿)。
 void rasterizePolys(std::vector<uint8_t>& cpu, int res,
                     const std::vector<PolyBB>& pos,
                     const std::vector<PolyBB>& excl, int blurR = 1) {
     cpu.assign((size_t)res * (size_t)res, 0);
     if (pos.empty()) return;
 
-    const float pad = ((float)blurR + 1.0f) / (float)res;
-
+    std::vector<float> xs;
+    xs.reserve(64);
     for (int y = 0; y < res; y++) {
         float v = ((float)y + 0.5f) / (float)res;
-        for (int x = 0; x < res; x++) {
-            float u = ((float)x + 0.5f) / (float)res;
-            // 正片: 任一正片多边形内
-            bool inPos = false;
-            for (const auto& poly : pos) {
-                if (u < poly.minU - pad || u > poly.maxU + pad ||
-                    v < poly.minV - pad || v > poly.maxV + pad)
-                    continue;
-                if (pointInPolygon(u, v, poly.pts)) {
-                    inPos = true;
-                    break;
-                }
+        uint8_t* row = &cpu[(size_t)y * (size_t)res];
+        // 正片: 逐多边形独立偶奇 span (并集语义, 同逐像素 PIP 的"任一内")
+        for (const auto& poly : pos) {
+            if (v < poly.minV || v > poly.maxV) continue;
+            const auto& p = poly.pts;
+            const int n = (int)p.size();
+            xs.clear();
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                float yi = p[i].y, yj = p[j].y;
+                if ((yi > v) != (yj > v))
+                    xs.push_back((p[j].x - p[i].x) * (v - yi) / (yj - yi) +
+                                 p[i].x);
             }
-            if (!inPos) continue;
-            // 挖除: 落入任一挖除多边形(其他线框内容) → 保持0
-            bool inExcl = false;
-            for (const auto& poly : excl) {
-                if (u < poly.minU - pad || u > poly.maxU + pad ||
-                    v < poly.minV - pad || v > poly.maxV + pad)
-                    continue;
-                if (pointInPolygon(u, v, poly.pts)) {
-                    inExcl = true;
-                    break;
-                }
+            if (xs.size() < 2) continue;
+            std::sort(xs.begin(), xs.end());
+            // 像素x中心 u=(x+0.5)/res ∈ (a,b) ⇔ x ∈ (a·res−0.5, b·res−0.5)
+            for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+                float a = xs[k], b = xs[k + 1];
+                if (b <= a) continue;
+                int x0 = std::clamp((int)std::floor(a * res - 0.5f) + 1, 0, res);
+                int x1 = std::clamp((int)std::ceil(b * res - 0.5f), 0, res);
+                for (int x = x0; x < x1; x++) row[x] = 255;
             }
-            if (!inExcl)
-                cpu[(size_t)y * (size_t)res + (size_t)x] = 255;
+        }
+        // 挖除: 逐多边形独立偶奇 span 清零 (挖除优先, 同逐像素"落入任一即0")
+        for (const auto& poly : excl) {
+            if (v < poly.minV || v > poly.maxV) continue;
+            const auto& p = poly.pts;
+            const int n = (int)p.size();
+            xs.clear();
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                float yi = p[i].y, yj = p[j].y;
+                if ((yi > v) != (yj > v))
+                    xs.push_back((p[j].x - p[i].x) * (v - yi) / (yj - yi) +
+                                 p[i].x);
+            }
+            if (xs.size() < 2) continue;
+            std::sort(xs.begin(), xs.end());
+            for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+                float a = xs[k], b = xs[k + 1];
+                if (b <= a) continue;
+                int x0 = std::clamp((int)std::floor(a * res - 0.5f) + 1, 0, res);
+                int x1 = std::clamp((int)std::ceil(b * res - 0.5f), 0, res);
+                for (int x = x0; x < x1; x++) row[x] = 0;
+            }
         }
     }
 

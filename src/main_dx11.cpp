@@ -5992,21 +5992,22 @@ int main(int argc, char **argv) {
         struct MaskJob { fxcurvemask::Slot slot; bool en; int res; };
         // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
         //   其余特效槽 256² 默认)
-        // #9656五轮 Sky 256→512 (风主: 天空mask没有严格对齐天空线框):
-        //   256² 时 1texel≈4px图片宽, m=0.5 等值线 ±4px 不确定性 +
-        //   blur(1) 3texel 软边 12px = 天空边缘与线框可感错位 (塔尖光晕
-        //   溢出建筑轮廓的来源); 512² 误差减半 + 软边 6px, 配合 ps_sky
-        //   bandW 低档 0.06 硬边界 = 边缘贴合线框 (编辑拖拽时 1 槽/帧
-        //   节流已有, 512² PIP 单次 ~20ms 一次性成本可接受)
+        // Sky 1024²: 锐角AA基底1.28px (#9656); 扫描线栅格化后单次~几ms
+        // 交互中(拖控制点/拖整框/手绘)锚点每帧变化 → 所属槽每帧重栅格化,
+        // 交互分辨率摊薄单帧成本(Sky 1024→256), 松手后 res 恢复触发
+        // 一次全精度重建 (res 参与 sync 缓存键, 自动失效重建)
+        const bool curveInteract = g_overlay.isDraggingPoint ||
+                                   g_overlay.isDraggingCurve ||
+                                   g_overlay.isDrawing;
         const MaskJob jobs[] = {
             { fxcurvemask::Slot::Ripple, anyWater, 256 },
             { fxcurvemask::Slot::Ground, anyGround, 256 },
-            { fxcurvemask::Slot::Sky, anySky, 1024 },
+            { fxcurvemask::Slot::Sky, anySky, curveInteract ? 256 : 1024 },
             { fxcurvemask::Slot::Obstacle, anyObstacle, 256 },
             { fxcurvemask::Slot::Forest, anyForest,
-              swayrecog::kMaskRes },
+              curveInteract ? 256 : swayrecog::kMaskRes },
             { fxcurvemask::Slot::Grass, anyGrass,
-              swayrecog::kMaskRes },
+              curveInteract ? 256 : swayrecog::kMaskRes },
         };
         if (!allowHeavy) {
           // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake 的保留
