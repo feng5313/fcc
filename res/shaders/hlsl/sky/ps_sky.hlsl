@@ -639,6 +639,62 @@ float3 moonGlow(float3 rd, float3 md) {
 }
 
 // ----------------------------------------------------------------------------
+// 太阳圣光 (#风主 #9888轮次10: 必须多参数动态计算, 禁止静态圣光) —
+//   动态云隙光 (god rays): 沿太阳→像素角路径积分云 dome 透明度 —
+//     云缝方向亮/云挡方向暗, 云漂移演化 (dome advection 同参数化=与
+//     可见云逐点对齐) → 光柱形态随 cloudTex 实时内容变化;
+//     覆盖率/厚度/密度 由 dome alpha 内容本身承载
+//   相对地平线位置: 仰角门控 (地平线=蛋黄大气路径长 Mie光再吸收=无光晕)
+//   大气混浊度: 气溶胶=散射介质 — 低浊紧凑晕弱光柱, 高浊大弥散强光柱
+//   云遮挡: 调用处 occGlow 松门 + 路径积分双重衰减
+// trans 由调用方传入 (循环不变量, 免每像素 2×acos+2×pow)
+// ----------------------------------------------------------------------------
+float sunCloudA(float3 rd) {
+    // 与主合成完全同参数化 (平板几何 + advection 风偏移) = 遮挡与
+    // 可见云逐点对齐; 双线性 (光柱低频, 无需 B-spline)
+    float3 pBase = rd * (cloudAltM / max(rd.y, 0.02));
+    float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
+    float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
+    return cloudTex.Sample(samp, uv).a;
+}
+
+float3 sunGlow(float3 rd, float3 sd, float3 trans) {
+    float mu = dot(rd, sd);
+    float elevK = smoothstep(0.03, 0.30, sd.y);
+    if (elevK < 0.001 || mu < 0.0) return 0.0;     // 夜侧/背向早退
+    // 角距近似 cosθ≈1-θ²/2 → θ≈sqrt(2(1-μ)) (省 acos, 小角误差<2%)
+    float ang = sqrt(max(2.0 * (1.0 - mu), 0.0));
+    if (ang > 1.6) return 0.0;                      // 远场零贡献
+    float hz = saturate((turbidity - 0.8) / 9.2);
+    // 宽halo: Mie前向散射 — 低浊紧贴(30衰减), 高浊大范围(14)+远场雾霭
+    float halo = exp(-ang * lerp(30.0, 14.0, hz)) * (0.55 + 0.55 * hz)
+               + exp(-ang * 6.0) * 0.10 * (0.3 + 0.7 * hz);
+    // 内晕: 盘→halo 过渡 (无环带)
+    float inner = exp(-ang * 110.0) * 1.4;
+    // ── 动态云隙光: 沿太阳→像素角路径积分云透明度 ──
+    // T 高=该方向云缝畅通=光柱亮; 途中云挡=T 低=光柱灭; 云动→T 动
+    // LOD/早退 (#性能): 内圈(ang<0.45) 4步=光柱核心, 外圈 2步=低频尾;
+    // Tsum 累计早退 (厚云方向快速退出)
+    float rays = 0.0;
+    if (ang > 0.025 && ang < 0.9) {
+        const int n = (ang < 0.45) ? 4 : 2;
+        float Tsum = 0.0;
+        [loop] for (int k = 0; k < 4; k++) {
+            if (k >= n || Tsum < -0.85f * n) break;
+            float t = 0.15 + (k + 0.5) * (0.80 / n);
+            Tsum -= sunCloudA(normalize(lerp(sd, rd, t)));
+        }
+        float T = saturate(1.0 + Tsum / n);
+        // 径向衰减随浊度放慢 (高浊=长光柱), 强度∝散射介质密度;
+        // 标定: 云缝处峰~1.5 HDR, 17° 处 ~0.35 (sun2 可见光柱延伸)
+        rays = T * exp(-ang * lerp(8.0, 3.5, hz)) * (1.1 + 1.8 * hz);
+    }
+    // 峰~5 HDR (<盘60): tonemap 后晕心近白, 云隙光柱随云动态
+    return trans * (halo + inner + rays) * elevK * 2.6;
+}
+
+
+// ----------------------------------------------------------------------------
 // 场景光照评分 (#9631): 时间/天气导致的明暗/颜色影响全图(含非天空/水面
 // 区域)。 图片编辑式调光调色: HDR强度 + 亮度自适应(评估整图均值) +
 // 色相(暮暖/夜蓝) + 饱和度 + 对比度, 昼=恒等(照片原样, 零回归)。
@@ -807,6 +863,10 @@ float4 main(PS_IN i) : SV_Target {
     // occ: cloudA 拉满 → 0 (完全遮蔽); 云缝/薄云 → 天体透出
     float occ = pow(saturate(1.0 - cloudA * 1.2), 2.5);
     lin += (starsC + sunD) * occ;
+    // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
+    // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
+    float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
+    lin += sunGlow(rd, sunDir, skSunTransmit(sunDir.y, turbidity)) * occGlow;
     if (moonI > 0.001) {
         // 月亮盘: 不透明实体 (暗区=地照微光深灰), 云遮蔽降低盘可见度
         lin = lerp(lin, moon4.rgb, moon4.a * occ);
