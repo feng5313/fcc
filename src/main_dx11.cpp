@@ -2272,6 +2272,7 @@ int main(int argc, char **argv) {
   // s_luaCode/s_luaIsFile 为文件级(pump/drain 函数共享)
   static std::string s_hostAddr;      // --host 目标(空=本地执行)
   static int s_hostPort = 8620;
+  static std::string s_cudaDevicesOverride;  // --cuda-visible-devices(空=用 fcc.json 配置)
   {
     std::vector<std::string> kept;
     for (int i = 0; i < argc; i++) {
@@ -2298,6 +2299,11 @@ int main(int argc, char **argv) {
         cpuaff::setOverride(argv[++i] ? argv[i] : "");
       } else if (a.rfind("--cpu-affinity=", 0) == 0) {
         cpuaff::setOverride(a.c_str() + 15);
+      } else if (a == "--cuda-visible-devices" && i + 1 < argc) {
+        // CUDA 可见设备（预扫层剥离，同 --cpu-affinity 模式）
+        s_cudaDevicesOverride = argv[++i] ? argv[i] : "";
+      } else if (a.rfind("--cuda-visible-devices=", 0) == 0) {
+        s_cudaDevicesOverride = a.c_str() + 23;   // "--cuda-visible-devices=" 恰 23 字符
       } else if (a == "--host" && i + 1 < argc) {
         std::string hp = argv[++i] ? argv[i] : "";
         size_t colon = hp.rfind(':');
@@ -2569,6 +2575,20 @@ int main(int argc, char **argv) {
   // fcc.json display.cpu_affinity 或 --cpu-affinity（预扫已 setOverride，优先）。
   // 钉全部现有线程 + 守护线程接管新线程；worker 数按该集合收缩。----
   cpuaff::apply(g_config.cpuAffinity);
+  // ---- CUDA 可见设备：settingsInit 之后、一切 CUDA 上下文创建之前
+  // (mpv 装载的解码器探测/插件加载/特效初始化都在后面)。非空值导出为
+  // CUDA_VISIBLE_DEVICES，把 fcc 进程内全部 CUDA 消费者(nvdec 硬解、DLSS 等)
+  // 固定到指定卡 — 与计算服务(如 Strata 推理)共卡时避免 CUDA 上下文抢 SM。----
+  {
+    const std::string cvd = s_cudaDevicesOverride.empty() ? g_config.cudaVisibleDevices
+                                                          : s_cudaDevicesOverride;
+    if (!cvd.empty()) {
+      SetEnvironmentVariableA("CUDA_VISIBLE_DEVICES", cvd.c_str());
+      dbgPrint("[CUDA设备] CUDA_VISIBLE_DEVICES=%s (%s)\n", cvd.c_str(),
+               s_cudaDevicesOverride.empty() ? "fcc.json display.cuda_visible_devices"
+                                             : "--cuda-visible-devices");
+    }
+  }
   // ---- audio域预热(主线程; #2077): XAudio2 首次创建所在线程决定 COM MTA
   // 生命周期 — 若惰性到 RPC/HTTP 线程创建, 该连接线程退出时隐式
   // CoUninitialize 拆 MTA → XAudio2 内部线程随后崩溃(0xC0000005

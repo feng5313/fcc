@@ -28,6 +28,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "updater.h"      // 关于页更新区块挂载点（明文通用模块）
 #include "crash_report.h"  // 关于页反馈与贡献/加星区块挂载点（明文通用模块）
 #include "compat.h"       // config_version 迁移链（明文纯迁移框架）
+#include "cuda_device.h"  // NVML 枚举 CUDA 设备（CUDA可见设备下拉框）
 #include "str_convert.h"  // utf8ToWide/wideToUtf8(另存为对话框过滤器/路径)
 #include "media_api.h"
 #include "particle/particle_ui.h"
@@ -779,6 +780,8 @@ static json configToJson() {
   j["display"]["preload_count"] = g_config.preloadCount;
   if (!g_config.cpuAffinity.empty() && g_config.cpuAffinity != "all")
     j["display"]["cpu_affinity"] = g_config.cpuAffinity;   // 空=不写键保持JSON干净
+  if (!g_config.cudaVisibleDevices.empty())
+    j["display"]["cuda_visible_devices"] = g_config.cudaVisibleDevices;  // 空=不写键
   j["display"]["fit_margin"] = g_config.fitMargin;
   j["display"]["mesh_divisions"] = g_config.meshDivisions;
   j["display"]["info_bar_duration_ms"] = g_config.infoBarDurationMs;
@@ -1078,6 +1081,7 @@ static void jsonToConfig(const json &j) {
   g_config.preloadCount =
       get("display", "preload_count", g_config.preloadCount);
   g_config.cpuAffinity = get("display", "cpu_affinity", g_config.cpuAffinity);
+  g_config.cudaVisibleDevices = get("display", "cuda_visible_devices", g_config.cudaVisibleDevices);
   g_config.fitMargin = get("display", "fit_margin", g_config.fitMargin);
   g_config.meshDivisions =
       get("display", "mesh_divisions", g_config.meshDivisions);
@@ -3453,6 +3457,45 @@ static void configSliderFloat(const char *label, float *v, float min, float max,
     s_configDirty = true;
 }
 
+// 带左右微调按钮的下拉框（布局照粒子面板"分类"pComboInt：
+// <按钮> <下拉框> <按钮> + 右侧标签；长按重复）。items[i]=第i项显示名指针，
+// v=选中下标。ImGui BeginCombo 预览标签跨帧存指针——items 各项必须指向稳定
+// 存储（i18n map/全局容器），指针数组本身可为栈上局部量（仅本帧使用）。
+static bool uiComboVec(const char *label, int *v,
+                       std::vector<const char *> &items) {
+  bool changed = false;
+  if (*v < 0 || *v >= (int)items.size())
+    *v = 0;
+  float btnW = ImGui::GetFrameHeight() * 0.7f;
+  float comboW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
+  ImGui::PushID(label);
+  if (s_uiRepeatButton("<", {btnW, 0}) && *v > 0) {
+    *v -= 1;
+    changed = true;
+  }
+  ImGui::SameLine(0, 2);
+  ImGui::SetNextItemWidth(comboW);
+  if (ImGui::BeginCombo("##c", items[*v])) {
+    for (int i = 0; i < (int)items.size(); i++) {
+      bool sel = (*v == i);
+      if (ImGui::Selectable(items[i], sel)) {
+        *v = i;
+        changed = true;
+      }
+      if (sel) ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SameLine(0, 2);
+  if (s_uiRepeatButton(">", {btnW, 0}) && *v + 1 < (int)items.size()) {
+    *v += 1;
+    changed = true;
+  }
+  ImGui::PopID();
+  s_uiLabelRight(label);
+  return changed;
+}
+
 static void configSliderInt(const char *label, int *v, int min, int max) {
   if (uiSliderInt(label, v, min, max))
     s_configDirty = true;
@@ -3903,6 +3946,51 @@ void renderSettingsWindow() {
         }
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
+      // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
+      // 把 mpv 硬解/DLSS 等 CUDA 上下文固定到指定卡；仅启动时读取，改动重启生效。
+      // uiComboVec 统一布局（<下拉> <按钮> + 右侧标签，与上下行宽度对齐）；
+      // 数据源 NVML 异步枚举，idx 0=不限制，1..=设备序号串；
+      // 值不在枚举内(无NVML/手写多卡)时附加一项直显配置串。
+      {
+        const auto &devs = cudadev::list();  // 异步，首帧可能为空，就绪后自愈
+        std::vector<const char *> items;
+        items.push_back(_("不限制"));
+        for (const auto &d : devs)
+          items.push_back(d.name.c_str());
+        int extra = -1;  // 配置串不在枚举内的附加项下标
+        if (!g_config.cudaVisibleDevices.empty()) {
+          bool found = false;
+          for (const auto &d : devs) {
+            if (g_config.cudaVisibleDevices == std::to_string(d.index)) {
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
+            extra = (int)items.size();
+            items.push_back(g_config.cudaVisibleDevices.c_str());
+          }
+        }
+        int idx = 0;
+        if (!g_config.cudaVisibleDevices.empty()) {
+          for (size_t i = 0; i < devs.size(); i++) {
+            if (g_config.cudaVisibleDevices == std::to_string(devs[i].index)) {
+              idx = (int)i + 1;
+              break;
+            }
+          }
+          if (idx == 0 && extra >= 0)
+            idx = extra;
+        }
+        if (uiComboVec(_("CUDA设备选择"), &idx, items)) {
+          if (idx == 0)
+            g_config.cudaVisibleDevices.clear();
+          else if (idx <= (int)devs.size())
+            g_config.cudaVisibleDevices = std::to_string(devs[idx - 1].index);
+          // 附加项(=原值): 值不变
+          settingsSave();
+        }
+      }
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
       // 幻灯片模式切图间隔（信息栏播放/暂停按钮开启）
@@ -3948,18 +4036,18 @@ void renderSettingsWindow() {
         }
       }
       {
-        const char* wheelModeNames[] = {_("滚轮缩放"), _("滚轮切换")};
+        std::vector<const char*> wheelModeNames = {_("滚轮缩放"), _("滚轮切换")};
         int wheelModeVal = g_config.defaultWheelMode;
-        if (ImGui::Combo(_("默认滚轮模式"), &wheelModeVal, wheelModeNames, 2)) {
+        if (uiComboVec(_("默认滚轮模式"), &wheelModeVal, wheelModeNames)) {
           g_config.defaultWheelMode = wheelModeVal;
           s_configDirty = true;
         }
       }
       configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       {
-        const char* fpsModeNames[] = {_("垂直同步"), _("帧率上限180"), _("无限制")};
+        std::vector<const char*> fpsModeNames = {_("垂直同步"), _("帧率上限180"), _("无限制")};
         int fpsModeVal = g_config.fpsMode;
-        if (ImGui::Combo(_("FPS模式"), &fpsModeVal, fpsModeNames, 3)) {
+        if (uiComboVec(_("FPS模式"), &fpsModeVal, fpsModeNames)) {
           applyFpsMode(fpsModeVal);
           s_configDirty = true;
         }
@@ -3984,30 +4072,17 @@ void renderSettingsWindow() {
       // ---- UI字体选择 ----
       if (!g_fontFamilies.empty()) {
         ImGui::Dummy(ImVec2(0, 2));
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(_("界面字体"));
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(contentW * 0.4f);
-        const char* curUiFont = "Default";
-        for (auto& ff : g_fontFamilies) {
-          if (ff.name == g_config.uiFontName) { curUiFont = ff.name.c_str(); break; }
+        std::vector<const char*> fontItems;
+        fontItems.push_back("Default");
+        for (auto& ff : g_fontFamilies)
+          fontItems.push_back(ff.name.c_str());
+        int uiFontIdx = 0;
+        for (size_t i = 0; i < g_fontFamilies.size(); i++) {
+          if (g_fontFamilies[i].name == g_config.uiFontName) { uiFontIdx = (int)i + 1; break; }
         }
-        if (ImGui::BeginCombo("##uiFont", curUiFont)) {
-          // 默认字体选项
-          if (ImGui::Selectable("Default", g_config.uiFontName.empty())) {
-            g_config.uiFontName.clear();
-            s_configDirty = true;
-          }
-          if (g_config.uiFontName.empty()) ImGui::SetItemDefaultFocus();
-          for (int i = 0; i < (int)g_fontFamilies.size(); i++) {
-            bool isSelected = (g_fontFamilies[i].name == g_config.uiFontName);
-            if (ImGui::Selectable(g_fontFamilies[i].name.c_str(), isSelected)) {
-              g_config.uiFontName = g_fontFamilies[i].name;
-              s_configDirty = true;
-            }
-            if (isSelected) ImGui::SetItemDefaultFocus();
-          }
-          ImGui::EndCombo();
+        if (uiComboVec(_("界面字体"), &uiFontIdx, fontItems)) {
+          g_config.uiFontName = (uiFontIdx == 0) ? "" : std::string(fontItems[uiFontIdx]);
+          s_configDirty = true;
         }
       }
 
@@ -4121,24 +4196,17 @@ void renderSettingsWindow() {
 
         // 字体Family下拉选择
         if (!g_fontFamilies.empty()) {
-          ImGui::AlignTextToFramePadding();
-          ImGui::TextUnformatted(_("歌词字体"));
-          ImGui::SameLine();
-          ImGui::SetNextItemWidth(contentW * 0.4f);
-          const char* curName = "Default";
-          for (auto& ff : g_fontFamilies) {
-            if (ff.name == g_config.lyricsFontName) { curName = ff.name.c_str(); break; }
+          std::vector<const char*> fontItems;
+          fontItems.push_back("Default");
+          for (auto& ff : g_fontFamilies)
+            fontItems.push_back(ff.name.c_str());
+          int lyrFontIdx = 0;
+          for (size_t i = 0; i < g_fontFamilies.size(); i++) {
+            if (g_fontFamilies[i].name == g_config.lyricsFontName) { lyrFontIdx = (int)i + 1; break; }
           }
-          if (ImGui::BeginCombo("##lyrFont", curName)) {
-            for (int i = 0; i < (int)g_fontFamilies.size(); i++) {
-              bool isSelected = (g_fontFamilies[i].name == g_config.lyricsFontName);
-              if (ImGui::Selectable(g_fontFamilies[i].name.c_str(), isSelected)) {
-                g_config.lyricsFontName = g_fontFamilies[i].name;
-                s_configDirty = true;
-              }
-              if (isSelected) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
+          if (uiComboVec(_("歌词字体"), &lyrFontIdx, fontItems)) {
+            g_config.lyricsFontName = (lyrFontIdx == 0) ? "" : std::string(fontItems[lyrFontIdx]);
+            s_configDirty = true;
           }
         }
 
@@ -6320,10 +6388,6 @@ void renderCurvePhysicsWindow() {
     static_assert((int)(sizeof(kKindOrder) / sizeof(kKindOrder[0])) ==
                       (int)ObjectKind::Count,
                   "kind order must cover all kinds");
-    int sel = 0;
-    for (int i = 0; i < (int)ObjectKind::Count; i++) {
-      if (kKindOrder[i] == curve.objectKind) { sel = i; break; }
-    }
     const char* kindNames[] = {
         _(objectKindKey(kKindOrder[0])),
         _(objectKindKey(kKindOrder[1])),
@@ -6335,6 +6399,10 @@ void renderCurvePhysicsWindow() {
         _(objectKindKey(kKindOrder[7])),
         _(objectKindKey(kKindOrder[8])),
     };
+    int sel = 0;
+    for (int i = 0; i < (int)ObjectKind::Count; i++) {
+      if (kKindOrder[i] == curve.objectKind) { sel = i; break; }
+    }
     {
       ImVec4 swatch = ImGui::ColorConvertU32ToFloat4(
           objectKindColor(curve.objectKind));
@@ -6345,14 +6413,35 @@ void renderCurvePhysicsWindow() {
                                 ImGui::GetFrameHeight()));
       ImGui::SameLine();
     }
-    // 下拉框自适应高度、去除滚动条 — 传入 popup_max_height_in_items=全部项数(9)，
-    // 使弹出列表最大高度恰好容纳所有物体属性项，不出现滚动条。
-    if (ImGui::Combo(_("物体属性"), &sel, kindNames, (int)ObjectKind::Count,
-                     (int)ObjectKind::Count)) {
-      if (sel < 0) sel = 0;
-      if (sel >= (int)ObjectKind::Count) sel = 0; // 布料
-      curve.objectKind = kKindOrder[sel];
-      s_cpDirty = true;
+    // 下拉框自适应高度、去除滚动条 — Combo 第5参=全部项数(9)，使弹出列表
+    // 恰好容纳所有物体属性项；左右微调按钮照 pComboInt 布局(< 下拉 >)。
+    {
+      float btnW = ImGui::GetFrameHeight() * 0.7f;
+      float lblW = ImGui::CalcTextSize(_("物体属性")).x + ImGui::GetStyle().ItemSpacing.x;
+      ImGui::PushID("objkind");
+      if (s_uiRepeatButton("<", {btnW, 0}) && sel > 0) {
+        sel -= 1;
+        curve.objectKind = kKindOrder[sel];
+        s_cpDirty = true;
+      }
+      ImGui::SameLine(0, 2);
+      ImGui::SetNextItemWidth((std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - lblW - 6.0f,
+                                         40.0f));
+      if (ImGui::Combo("##c", &sel, kindNames, (int)ObjectKind::Count,
+                       (int)ObjectKind::Count)) {
+        sel = std::clamp(sel, 0, (int)ObjectKind::Count - 1);  // 布料
+        curve.objectKind = kKindOrder[sel];
+        s_cpDirty = true;
+      }
+      ImGui::SameLine(0, 2);
+      if (s_uiRepeatButton(">", {btnW, 0}) && sel + 1 < (int)ObjectKind::Count) {
+        sel += 1;
+        curve.objectKind = kKindOrder[sel];
+        s_cpDirty = true;
+      }
+      ImGui::PopID();
+      ImGui::SameLine();
+      ImGui::TextUnformatted(_("物体属性"));
     }
   }
 
