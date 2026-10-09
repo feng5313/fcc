@@ -137,6 +137,17 @@
             p.extra.w = 0.0;
             vel = vec3(0.0);
         }
+    } else if(type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5
+              && !overWater && pos.y > floorY){
+        // === #9951 搁浅: 曾漂浮的叶/瓣/蒲/纸漂出水mask(斜边/岸线) ===
+        // 保持浮面高度(冻结y), 禁止落体到groundY — 斜边mask翻转时
+        // 浮线y≈f(z)与地线y=groundY相差~200px, 落体+回水重钉线=y乒乓
+        // 乱抖根源(风主: 斜边落叶乱抖)。水平速度阻尼=沿岸搁浅静止;
+        // 漂回水内(mask翻转回)时下方浮态分支自然接管(重钉线平滑)。
+        vel.y = 0.0;
+        vel.x *= max(0.0, 1.0 - 2.5 * dt);
+        vel.z = 0.0;
+        p.extra2.x = 2.0;   // 搁浅态(c1翻滚门控/bob单发事件不重触发)
     } else if(pos.y < floorY) {
         // 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
@@ -223,6 +234,25 @@
                                max(6.0, 8.0 + size * 0.10) * screenScale, 0.045);
                     life = min(life, 7.0 + seedB * 9.0);  // 漂浮租约(无限寿命也消亡=防水面积累)
                 }
+                // #9951 漂浮深度重采样(惰性初始化: extra2.y≈0=未设; 覆盖存量
+                // 浮叶): 钉线y=f(z)把任意z坍缩成一条屏线(f平坦: z跨460px仅摊
+                // ~130px屏y, 风主: 只落中间一条线) — 目标屏v均匀采自水域纵向
+                // 范围(uFishPerspSpan), 逆投影f⁻¹得漂浮深度z*, 漂浮期z缓漂到
+                // z* = 叶摊开到全水面(近处叶大且低, 远处小且近岸, 透视自然)
+                if(abs(p.extra2.y) < 1e-4){
+                    // vT钳[0.97上限]: 水面多边形常画超出图底(v>1), 逆投影
+                    // z*会钉到图外不可见; 叶保持在图内水面
+                    float vT = mix(uFishPerspSpan.x,
+                                   min(uFishPerspSpan.y, 0.97),
+                                   fract(seed * 5.137));
+                    float pcT = (uOceanAlignB.x - vT) * uOceanAlignB.y;
+                    float sT = sin(pcT);             // <0(水域在地平线下)
+                    float dMT = (sT < -0.02) ? (-uOceanAlignA.y / sT) : 1e9;
+                    p.extra2.y = clamp(uOceanAlignA.w
+                                       - dMT / max(uOceanAlignA.z, 1e-7),
+                                       -uOceanAlignA.w * 0.50,
+                                       uOceanAlignA.w * 0.62);
+                }
                 // 随波起伏: 解析涌浪(幅度∝pxPerM·波高, 全GPU无FFT场近似) + GL交互波场
                 float pxPerM = uCollision2.x
                              / max(cos(surfPitchC) * surfDM * uOceanAlignB.y, 1e-3);
@@ -237,6 +267,9 @@
                 }
                 // 末期浸没下沉(最后3s最多6px, 淡出即沉没观感)
                 float sink = (1.0 - clamp(life * 0.333, 0.0, 1.0)) * 6.0 * screenScale;
+                // #9951 深度缓漂到重采样目标(extra2.y): 摊开期间y=f(z)随之
+                // 平滑滑动(落点→漂浮位=水流携带观感), 帧间连续无跳变
+                pos.z += (p.extra2.y - pos.z) * min(1.0, 0.6 * dt);
                 pos.y = (floorYW + bob - sink + pos.z*vSe) / vCeC;   // 屏幕线逆Rx落地
                 vel.y = 0.0;
                 // 水面漂移: 面板风弱分量 + 轨道摆动
