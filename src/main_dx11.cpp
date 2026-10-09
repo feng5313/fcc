@@ -1863,13 +1863,11 @@ int main(int argc, char **argv) {
     srand((unsigned int)(ns & 0xFFFFFFFFu));
   }
 
-  // === D3D11设备异步创建 (在早kick后) ===
-  // D3D设备创建(驱动级~260ms)与粒子worker的GL上下文创建并发争抢NV驱动
-  // 初始化锁 — 争抢时GL窗口创建231ms(无争抢时~80ms), 反而拖慢鱼上屏
-  // 关键路径。先让GL worker拿锁建窗, D3D随后(sidecar解析~90ms期间)
-  // 并行启动, dx11Init等到的时刻相近, 出图不受影响。
-  // --gen-shader-cache / --gen-gl-shader-cache 不需要 DX11 设备
-  // (D3D启动点见 早kick块 之后; skipDevice扫描保留在此函数位置不变)
+  // === D3D11设备异步创建 ===
+  // 历史设计曾为"GL worker先拿锁建窗, D3D随后"避免互踢; #9640 起改为
+  // D3D先行/GL排队(worker等d3dCreateDone事件), #2131 进一步把启动点
+  // 提前到 tStart 后(多语言/配置初始化之前, 见该处注释),
+  // 3535/4185两处幂等调用仅兜底。
 
   // Vectored Exception Handler: 捕获所有线程的崩溃（包括 mpv 内部线程）
   // 在崩溃时立即写入崩溃日志（backward 的 SetUnhandledExceptionFilter
@@ -2712,6 +2710,28 @@ int main(int argc, char **argv) {
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
+  // ---- D3D11设备异步创建·最前置 (#2131 启动提速) ----
+  // D3D11CreateDevice 是启动关键路径(驱动级200~800ms, 双峰由驱动状态决定),
+  // 越早启动出图越早(实测前置110ms: 总计1020→~910ms)。与配置/I18n/CUDA env
+  // 全无关(pickDisplayAdapter只读注册表GPU preference), 可在全部初始化前跑。
+  // 线程先于cpuaff::apply创建 → 被其"钉全部现有线程"一并钉住, 与原行为一致。
+  // 顺序保证: 粒子GL worker等d3dCreateDone事件后才取GPU锁(#9640 D3D先行),
+  // 提前D3D只会更早放行GL; 此处到3535之间无进程退出路径(killExistingInstance
+  // 只杀旧不退新), 无浪费设备工作。3535/4185调用幂等跳过。
+  // --gen-shader-cache / --gen-gl-shader-cache 不需要 DX11 设备;
+  // --screenshot 已在上方独立模式提前退出, 不经过此处。
+#ifdef FCC_USE_DX11
+  {
+    bool skipDeviceEarly = false;
+    for (int i = 1; i < argc; i++) {
+      if (!strcmp(argv[i], "--gen-shader-cache") ||
+          !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDeviceEarly = true; break; }
+    }
+    if (!skipDeviceEarly)
+      dx11CreateDeviceAsync();
+  }
+#endif
+
   // ---- 多语言 + 设置初始化（必须尽早执行，mpvPluginEnabled 等配置在此加载） ----
   I18n::instance().init();
   {
@@ -3526,12 +3546,12 @@ int main(int argc, char **argv) {
       // 本worker永不退出(常驻帧循环, 进程退出走TerminateProcess), HWND/GL ctx
       // 不因线程退出而失效; 主线程零GL/零建窗(建窗~40ms在worker与主线程
       // 启动并行, 不阻塞主线程出图路径)。
-      // #9640: D3D设备创建提前到worker线程启动之前 — 进程内D3D先行/GL排队
+      // #9640: D3D设备创建先于worker线程启动 — 进程内D3D先行/GL排队
       // 其后(worker内等d3dCreateDone再取GPU锁), 消除D3D与GL创建在NV驱动全局
       // 锁上的同进程互踢交错(实测互踢: DX11 1.3-2.1s随机+CreateWindow 1.2-2.7s,
       // AI推理负载下放大到十几秒+桌面忙碌光标)。出图链只等D3D, 不被GL拖累。
-      // (L3750处dx11CreateDeviceAsync幂等跳过; --gen-shader-cache等skip场景
-      //  worker侧15s事件超时照跑, 有界)
+      // (#2131 已把首启点提前到main入口tStart后, 此处幂等跳过, 仅兜底;
+      //  --gen-shader-cache等skip场景 worker侧15s事件超时照跑, 有界)
       dx11CreateDeviceAsync();
       std::thread([&, bootVideo]() {
         // #2108: 启动关键链提权 — 本线程的GPU初始化(glfwInit驱动wgl探测/
