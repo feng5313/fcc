@@ -518,7 +518,8 @@ void frameUpdate(float dt) {
         if (g_state.flashScene < 0.003f) g_state.flashScene = 0.0f;
     }
 
-    // 地平线 v: 手动 > 自动 (天空mask底 / 水面mask顶), 平滑过渡防跳变
+    // 天际线 v: 手动 > 自动 (天空mask底 / 水面mask顶), 平滑过渡防跳变
+    // (面板"天际线"参数=1-v: 0=图底全天空, 1=图顶全地面; 旧档负值=自动兼容)
     float hv = p.horizonV;
     g_state.autoHorizon = hv < 0.0f;
     if (g_state.autoHorizon) {
@@ -536,7 +537,7 @@ void frameUpdate(float dt) {
 #endif
         hv = clampf(hv, 0.15f, 0.97f);
     } else {
-        hv = clampf(hv, 0.05f, 0.99f);
+        hv = clampf(hv, 0.0f, 1.0f);   // #2131 天际线全义 0=图底(全天空)~1=图顶(全地面)
     }
     // 一阶平滑 (τ=0.15s): 线框编辑拖动时地平线连续移动
     static float s_hvSmooth = -1.0f;
@@ -962,7 +963,8 @@ void registerEnv() {
     env.registerFloat("weather.horizonV",
                       [] { return params().horizonV; },
                       [](double v) { params().horizonV = (float)v; },
-                      "地平线图片v (负值=自动)");
+                      "天际线(图片v): 0=图顶全地面/1=图底全天空, 面板天际线参数=1-v, "
+                      "默认0.5; 旧档负值=自动(天空mask底/水面mask顶)");
     env.registerInt("weather.preset", nullptr,
                     [](long long v) { applySkyPreset((int)v); },
                     "写入: 应用自定义天空预设 (索引越界忽略)");

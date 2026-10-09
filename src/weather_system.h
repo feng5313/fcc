@@ -91,7 +91,9 @@ struct Params {
     float shoreFoamWidth = 0.03f;  // 岸边泡沫带宽 (图片UV) 0~0.15
 
     // ── 几何 / 融合 ──
-    float horizonV = -1.0f;        // 地平线图片v (<0=自动: 天空mask底/水面mask顶)
+    float horizonV = 0.5f;        // 天际线(图片v, 0=顶部/1=底部; 天际线参数=1-v:
+                                  // 0=图底全图天空, 1=图顶全图地面/海面, 默认0.5)
+                                  // (旧档负值=自动: 天空mask底/水面mask顶, 兼容保留)
     float edgeFade = 1.0f;         // 线框边缘融合宽度 0~1 (风主九轮: 默认最高)
 
     // 字段级比较 (memcmp 会连 padding 垃圾字节, 误判 changed → 每帧写盘)

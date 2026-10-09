@@ -2676,6 +2676,26 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
 }
 
 // ============================================================================
+// 天际线 (#2131) — 浅蓝横线, 线框编辑模式且有水面/天空线框时显示
+// ============================================================================
+namespace editor {
+bool isEditorActive(); // photo_editor/editor.h (前置声明避免头依赖)
+}
+
+bool skyLineSegmentScreen(ImVec2 &a, ImVec2 &b, float centerX, float centerY,
+                          float dispW, float dispH, float rotationDeg,
+                          bool flipH) {
+  if (!hasWaterSurfaceCurves() && !hasSkySurfaceCurves())
+    return false;
+  float hv = weather::state().horizonV; // 平滑生效值 (手动/自动解析)
+  a = normalizedToScreen(ImVec2(0.0f, hv), centerX, centerY, dispW, dispH,
+                         rotationDeg, flipH);
+  b = normalizedToScreen(ImVec2(1.0f, hv), centerX, centerY, dispW, dispH,
+                         rotationDeg, flipH);
+  return true;
+}
+
+// ============================================================================
 // 曲线拟合
 // ============================================================================
 
@@ -3763,6 +3783,21 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
         dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
                     drawHintColor, 1.0f);
       }
+    }
+  }
+
+  // 天际线 (#2131): 线框编辑模式且有水面/天空线框 → 浅蓝横线;
+  // hover/拖动加亮 (交互在 input_handler, 拖动同步 weather 天际线参数)
+  if (!editor::isEditorActive()) {
+    ImVec2 sa, sb;
+    if (skyLineSegmentScreen(sa, sb, centerX, centerY, dispW, dispH,
+                             rotationDeg, flipH)) {
+      bool act = g_overlay.skyLineHover || g_overlay.skyLineDragging;
+      ImU32 skyCol = act ? IM_COL32(160, 228, 255, 240)
+                         : IM_COL32(96, 190, 255, 190);
+      dl->AddLine(sa, sb, skyCol, act ? 3.0f : 2.0f);
+      ImVec2 mid((sa.x + sb.x) * 0.5f, (sa.y + sb.y) * 0.5f);
+      dl->AddCircleFilled(mid, act ? 6.0f : 5.0f, skyCol);
     }
   }
 

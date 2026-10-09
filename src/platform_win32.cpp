@@ -12,6 +12,8 @@
 #include "adaptive_quality.h" // 阴影降级查询(命中区域同步)
 #include "crash_report.h" // 崩溃报告窗口命中区域
 #include "curve.h" // imageShadowEnabled(本图"设置"阴影覆盖, 命中区域同步)
+// 照片编辑器激活态 (photo_editor/editor.h; 前置声明避免头依赖)
+namespace editor { bool isEditorActive(); }
 #include "settings_ui.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -507,6 +509,37 @@ void updateWindowHitRegion() {
         softX2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
         softY2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
         softValid = (softX2 > softX1 && softY2 > softY1);
+
+        // #2131 线框编辑模式: 图片AABB外的线框控制点并入命中区域 —
+        // 控制点可拖出图片外, 区域外点击透穿到桌面将无法hover/拖动这些点。
+        // 仅图外锚点建小矩形(通常极少), AABB内锚点已被图片矩形覆盖;
+        // 区域不变时 EqualRgn 缓存跳过 SetWindowRgn → 静止时零开销。
+        if (g_overlay.visible) {
+            const float ar = g_config.bezierHandleRadius + 4.0f;
+            const bool flipH = g_viewer.flipHRendered() && !editor::isEditorActive();
+            int merged = 0;
+            for (const BezierCurve &cv : g_overlay.currentCurves()) {
+                for (const ImVec2 &a : cv.anchors) {
+                    ImVec2 sp = normalizedToScreen(
+                        a, cx, cy, halfW * 2.0f, halfH * 2.0f,
+                        g_viewer.rotation, flipH);
+                    if (sp.x >= hx1 - ar && sp.x <= hx2 + ar &&
+                        sp.y >= hy1 - ar && sp.y <= hy2 + ar)
+                        continue;   // 图片AABB(+余量)内已被覆盖
+                    int x1 = std::max(0, (int)(sp.x - ar));
+                    int y1 = std::max(0, (int)(sp.y - ar));
+                    int x2 = std::min((int)g_viewer.screenW, (int)(sp.x + ar) + 1);
+                    int y2 = std::min((int)g_viewer.screenH, (int)(sp.y + ar) + 1);
+                    if (x2 > x1 && y2 > y1) {
+                        HRGN pr = CreateRectRgn(x1, y1, x2, y2);
+                        CombineRgn(hitRgn, hitRgn, pr, RGN_OR);
+                        DeleteObject(pr);
+                        if (++merged >= 64) break;   // 防御上限(异常数据)
+                    }
+                }
+                if (merged >= 64) break;
+            }
+        }
     }
 
     // 信息栏

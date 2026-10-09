@@ -8,6 +8,7 @@
 #include "hot_reload_error.h" // 热重载报错窗口键鼠拦截; Ctrl+C/Ctrl+A实际复制/全选
 #include "hot_reload.h"      // requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
+#include "weather_system.h" // 天际线拖动 → weather 天际线参数 (#2131)
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "image_list.h"
@@ -3549,6 +3550,30 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
   static bool s_dragWholeCurve = false;
 
+  // --- 天际线交互 (#2131): 鼠标到天际线屏幕线段的距离 ---
+  auto skyLineDist = [&](float *segX1, float *segY1, float *segX2,
+                         float *segY2) -> float {
+    float dispW = v.baseW * v.scale;
+    float dispH = v.baseH * v.scale;
+    float cx = v.screenW * 0.5f + v.offsetX;
+    float cy = v.screenH * 0.5f + v.offsetY;
+    ImVec2 sa, sb;
+    if (!skyLineSegmentScreen(sa, sb, cx, cy, dispW, dispH, (float)v.rotation,
+                              v.flipHRendered() && !editor::isEditorActive()))
+      return 1e9f;
+    if (segX1) { *segX1 = sa.x; *segY1 = sa.y; *segX2 = sb.x; *segY2 = sb.y; }
+    // 点到线段最近距离 (旋转下线段可能任意方向, 用参数投影)
+    float mx = (float)cursorPos.x, my = (float)cursorPos.y;
+    float ex = sb.x - sa.x, ey = sb.y - sa.y;
+    float len2 = ex * ex + ey * ey;
+    float t = len2 > 1e-12f
+                  ? ((mx - sa.x) * ex + (my - sa.y) * ey) / len2
+                  : 0.0f;
+    t = std::clamp(t, 0.0f, 1.0f);
+    float px = sa.x + ex * t, py = sa.y + ey * t;
+    return std::sqrt((mx - px) * (mx - px) + (my - py) * (my - py));
+  };
+
   // 面板区域：控件交给ImGui，空白区域允许拖动图片/视频
   if (mouseOnPanel) {
     // 弹出框（选歌/字幕/音轨等）上不启动拖拽——交给ImGui处理
@@ -3637,6 +3662,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       return;
     }
     bool startedAnchorDrag = false;
+    bool startedSkyLineDrag = false;
     if (v.dimsLoaded && g_overlay.visible) {
       float dispW = v.baseW * v.scale;
       float dispH = v.baseH * v.scale;
@@ -3687,7 +3713,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         } // end if(canDrag)
       }
     }
-    if (!startedAnchorDrag && !editor::isEditorActive()) {
+    // 次优先：天际线拖拽 (#2131) — 控制点未命中且非编辑器模式;
+    // 浅蓝横线上按下 → 上下拖动同步 weather 天际线参数 (转手动)
+    if (!startedAnchorDrag && !editor::isEditorActive() && v.dimsLoaded &&
+        g_overlay.visible && skyLineDist(nullptr, nullptr, nullptr, nullptr) <= 8.0f) {
+      g_overlay.skyLineDragging = true;
+      startedSkyLineDrag = true;
+      v.needsUpdate = true;
+    }
+    if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive()) {
       v.isDragging = true;
       v.hasDragged = false;
       v.mouseDownTime = curTime;
@@ -3697,7 +3731,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.dragOffY = v.offsetY;
     }
     // 编辑器模式 + Curve工具: 左键启动曲线绘制
-    if (!startedAnchorDrag && editor::isEditorActive() &&
+    if (!startedAnchorDrag && !startedSkyLineDrag && editor::isEditorActive() &&
         editor::editorCtx().currentTool == editor::Tool::Curve &&
         g_overlay.visible && v.dimsLoaded &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
@@ -3755,6 +3789,20 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     v.needsUpdate = true;
   }
 
+  // 天际线拖动更新 (#2131): 鼠标位置反算图片v → 直接写 weather 参数(转手动);
+  // 越界仅clamp到[0,1], 线框编辑外拖出图片边缘也不失效
+  if (g_overlay.skyLineDragging && lmbDown && v.dimsLoaded) {
+    float dispW = v.baseW * v.scale;
+    float dispH = v.baseH * v.scale;
+    float cx = v.screenW * 0.5f + v.offsetX;
+    float cy = v.screenH * 0.5f + v.offsetY;
+    ImVec2 npos =
+        screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
+                           cy, dispW, dispH, (float)v.rotation, false);
+    weather::params().horizonV = std::clamp(npos.y, 0.0f, 1.0f);
+    v.needsUpdate = true;
+  }
+
   // LMB 曲线绘制采样 (编辑器模式 + Curve工具)
   // 注意: 严格检查currentTool==Curve, 防止右键功能切换工具后(临时覆盖currentTool)
   // 左键按住期间误把普通工具操作当成曲线绘制采样
@@ -3803,6 +3851,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0) {
         tryShowHintToast("drag_curve_hint", "Alt+左键 拖动线框");
       }
+
+      // 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)
+      bool prevSky = g_overlay.skyLineHover;
+      g_overlay.skyLineHover =
+          g_overlay.hoverCurveIdx < 0 && !editor::isEditorActive() &&
+          skyLineDist(nullptr, nullptr, nullptr, nullptr) <= 8.0f;
+      if (g_overlay.skyLineHover != prevSky)
+        v.needsUpdate = true;
+      if (g_overlay.skyLineHover && !prevSky) {
+        tryShowHintToast("skyline_drag_hint", "拖动调节天际线");
+      }
     }
   }
 
@@ -3836,6 +3895,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       s_dragAnchorIdx = -1;
       s_dragWholeCurve = false;
       g_overlay.save(g_overlay.currentImage);
+      v.needsUpdate = true;
+    }
+    // 天际线拖拽释放 (#2131): 参数由 weather autoSaveIfChanged 持久化
+    if (g_overlay.skyLineDragging) {
+      g_overlay.skyLineDragging = false;
       v.needsUpdate = true;
     }
     if (v.isDragging) {

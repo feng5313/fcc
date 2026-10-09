@@ -16,6 +16,7 @@
 #include <cstdlib>   // getenv (FCC_PRESENT_MODE)
 #include <cstring>
 #include <cwchar>    // swscanf (UserGpuPreferences 解析)
+#include <algorithm> // std::max/min (#2131 pmode2 自适应due间隔)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <dxgi1_3.h> // IDXGISwapChain2 帧延迟可等待对象 (#9656 pmode2)
 #include <mutex>     // s_lastErrMtx
@@ -1377,6 +1378,12 @@ static double& pkLastOk() { static double v = -1e9; return v; }
 static double& pkBackoff(){ static double v = 0.0;  return v; }
 static double& pkLastTick(){ static double v = 0.0; return v; }
 static bool&   pkDueFlag(){ static bool v = true;   return v; }
+// #2131 成功 Present 耗时 EMA — GPU 慢时 Present(0) 排队阻塞等 DWM 取帧,
+// 固定 2ms 间隔下每次阻塞都冻结主循环 (loop fps≈GPU 吞吐, 实测 5-17fps)。
+// 由 EMA 自适应抬高 due 间隔: 渲染提交率对齐 GPU 吞吐 → Present 几乎不再
+// 阻塞, 主循环在间隔期全速跑输入/逻辑/消息泵 (#9656 900fps 行为恢复);
+// 呈现率不变 (帧仍逐个上屏, #2100 排队语义保留), GPU 快时 EMA→0 恒走 2ms。
+static double& pkPresEma() { static double v = 0.0; return v; }
 // 帧延迟可等待对象(句柄归交换链所有, 勿 CloseHandle); 交换链重建后代次失配→置空
 static HANDLE& pkLatencyHandle() { static HANDLE v = nullptr; return v; }
 static IDXGISwapChain*& pkLatencySc() { static IDXGISwapChain* v = nullptr; return v; }
@@ -1459,7 +1466,12 @@ bool dx11RenderDue() {
         }
     }
     pkLastTick() = now;
-    bool gapOk = (now - pkLastOk()) >= 0.002;   // 成功 Present 后至少隔 2ms
+    // #2131: due 间隔 = max(2ms, Present耗时EMA×1.15+1ms) — GPU 慢时
+    // 与吞吐对齐 (Present 不再阻塞主循环), GPU 快时 EMA≈0 恒为原 2ms。
+    double gapMin = 0.002;
+    if (pkPresEma() > 0.003)
+        gapMin = std::max(gapMin, std::min(pkPresEma() * 1.15 + 0.001, 0.5));
+    bool gapOk = (now - pkLastOk()) >= gapMin;
     bool due = gapOk && pkBackoff() <= 0.0 && pkLatencySlotFree();
     pkDueFlag() = due;
     pkdiag::tick(due, now - pkLastOk());
@@ -1539,6 +1551,10 @@ void dx11Present(int syncInterval) {
                 } else if (SUCCEEDED(hr)) {
                     pkLastOk() = platformGetTime();
                     pkBackoff() = 0.0;
+                    // #2131: 成功 Present 耗时进 EMA (α=1/4 快收敛,
+                    // 负反馈自平衡: 间隔↑→缓冲深→Present快→EMA↓→间隔↓)
+                    pkPresEma() += 0.25 * (_pMs - pkPresEma());
+                    if (pkPresEma() < 0.0) pkPresEma() = 0.0;
                     presented = true;
                     pkdiag::presentResult(_pMs, true, slotPath, S_OK);
                 } else {

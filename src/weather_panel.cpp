@@ -268,7 +268,16 @@ void skySection() {
 
     // ── 高级 ──
     sectionTitle(_("高级"));
-    sliderF(_("地平线位置 (-1=自动)"), &p.horizonV, -1.0f, 0.99f);
+    // 天际线: 0=图片底部(全图天空) 1=图片顶部(全图地面/海面), 默认0.5;
+    // 参数存储=图片v(1-天际线)。旧档负值=自动跟随天空/水面线框 —
+    // 滑条显示当前实际生效位置, 用户拖动后转手动
+    {
+        float sl = (p.horizonV >= 0.0f)
+                       ? 1.0f - p.horizonV
+                       : 1.0f - std::clamp(st.horizonV, 0.0f, 1.0f);
+        if (sliderF(_("天际线 (0=底部天空,1=顶部地面)"), &sl, 0.0f, 1.0f))
+            p.horizonV = 1.0f - std::clamp(sl, 0.0f, 1.0f);
+    }
     sliderF(_("线框边缘融合"), &p.edgeFade, 0.0f, 1.0f);
     sliderF(_("场景光照影响"), &p.lightInfluence, 0.0f, 2.0f);
 }

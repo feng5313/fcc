@@ -1613,7 +1613,7 @@
     "太阳耀斑": "Sun glitter",
     "交互波强度": "Interactive ripple strength",
     "岸边泡沫宽": "Shore foam width",
-    "地平线位置 (-1=自动)": "Horizon position (-1 = auto)",
+    "天际线 (0=底部天空,1=顶部地面)": "Skyline (0=bottom sky, 1=top ground)",
     "线框边缘融合": "Wireframe edge blending",
     "白天": "Day",
     "晨昏": "Twilight",

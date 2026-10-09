@@ -1493,7 +1493,7 @@
     "太阳耀斑": "Sonnenglitzer",
     "交互波强度": "Interaktive Wellenstärke",
     "岸边泡沫宽": "Uferschaumbreite",
-    "地平线位置 (-1=自动)": "Horizontposition (-1 = auto)",
+    "天际线 (0=底部天空,1=顶部地面)": "Skyline (0=unten Himmel, 1=oben Boden)",
     "线框边缘融合": "Rahmenkanten-Blending",
     "白天": "Tag",
     "晨昏": "Dämmerung",

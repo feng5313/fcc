@@ -1494,7 +1494,7 @@
     "太阳耀斑": "Brillo solar",
     "交互波强度": "Intensidad de ondas interactivas",
     "岸边泡沫宽": "Ancho de espuma en orilla",
-    "地平线位置 (-1=自动)": "Posición del horizonte (-1 = auto)",
+    "天际线 (0=底部天空,1=顶部地面)": "Horizonte (0=abajo cielo, 1=arriba suelo)",
     "线框边缘融合": "Fusión de bordes del marco",
     "白天": "Día",
     "晨昏": "Crepúsculo",

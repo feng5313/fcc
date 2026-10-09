@@ -368,6 +368,11 @@ struct OverlayState {
   int hoverCurveIdx = -1;
   int hoverAnchorIdx = -1;
 
+  // 天际线(浅蓝横线)交互状态 (#2131): 绘制在 drawOverlay,
+  // 命中/拖动在 input_handler — 拖动同步到 weather 天际线参数
+  bool skyLineHover = false;
+  bool skyLineDragging = false;
+
   // --- Undo/Redo (Memento 模式) ---
   // 混合撤销/重做: 快照=持久化数据(曲线+粒子配置列表)统一时间线 —
   // 线框编辑与粒子编辑共用一条历史, Ctrl+Z按时间顺序依次回退两类编辑;
@@ -540,6 +545,8 @@ struct OverlayState {
     dragAnchorIdx = -1;
     hoverCurveIdx = -1;
     hoverAnchorIdx = -1;
+    skyLineHover = false;
+    skyLineDragging = false;
   }
 };
 
@@ -558,6 +565,12 @@ ImVec2 normalizedToScreen(const ImVec2 &npos, float centerX, float centerY,
                           bool flipH = false);
 
 ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
+                          float dispW, float dispH, float rotationDeg,
+                          bool flipH = false);
+
+// 天际线屏幕线段 (#2131): 有水面/天空线框时返回 true 并输出线段两端点
+// (图片u向 0→1, 旋转/翻转正确), v=weather 天际线平滑生效值(图片v)
+bool skyLineSegmentScreen(ImVec2 &a, ImVec2 &b, float centerX, float centerY,
                           float dispW, float dispH, float rotationDeg,
                           bool flipH = false);
 

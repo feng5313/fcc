@@ -1495,7 +1495,7 @@
     "太阳耀斑": "Scintillement solaire",
     "交互波强度": "Intensité des ondulations interactives",
     "岸边泡沫宽": "Largeur d'écume du rivage",
-    "地平线位置 (-1=自动)": "Position de l'horizon (-1 = auto)",
+    "天际线 (0=底部天空,1=顶部地面)": "Ligne d'horizon (0=bas ciel, 1=haut sol)",
     "线框边缘融合": "Fusion des bords du cadre",
     "白天": "Jour",
     "晨昏": "Crépuscule",
